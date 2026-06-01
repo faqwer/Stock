@@ -1,0 +1,1 @@
+- [Battery/2차전지 Sector](sector_battery.md) — 삼성SDI 소속 업종; 글로벌 경쟁사·정책·사이클 위치 (2026-06 기준)

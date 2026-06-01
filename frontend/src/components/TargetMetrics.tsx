@@ -109,6 +109,14 @@ export default function TargetMetrics({ targets, currentPrice }: Props) {
             : targets.entryTiming}
         </div>
       </div>
+
+      {/* 펀더멘털 손절 트리거 (있을 때만 표시) */}
+      {!isMissing(targets.fundamentalStopNote) && (
+        <div className={styles.fundamentalStopBox} role="note" aria-label="펀더멘털 손절 트리거">
+          <div className={styles.fundamentalStopLabel}>펀더멘털 손절 트리거</div>
+          <div className={styles.fundamentalStopText}>{targets.fundamentalStopNote}</div>
+        </div>
+      )}
     </section>
   )
 }

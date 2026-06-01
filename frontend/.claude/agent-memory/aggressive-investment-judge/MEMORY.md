@@ -1,0 +1,1 @@
+- [EV 배터리 사이클 바닥 패턴](pattern_battery_cycle_bottom.md) — 적자 사이클 셀메이커 신호 해석: 시간축 분해 + D강등 손절 게이트

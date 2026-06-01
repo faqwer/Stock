@@ -5,9 +5,31 @@ import ReportList from './components/ReportList'
 import InvestmentReportView from './components/InvestmentReport'
 import styles from './App.module.css'
 
+const DELETED_TICKERS_KEY = 'investment-report:deleted-tickers'
+
+function loadDeletedTickers(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_TICKERS_KEY)
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) return new Set<string>(parsed)
+  } catch {
+    // 파싱 실패 시 빈 셋으로 초기화
+  }
+  return new Set()
+}
+
+function saveDeletedTickers(tickers: Set<string>): void {
+  localStorage.setItem(DELETED_TICKERS_KEY, JSON.stringify([...tickers]))
+}
+
 export default function App() {
+  const [deletedTickers, setDeletedTickers] = useState<Set<string>>(loadDeletedTickers)
+
+  const visibleItems = reportList.filter((item) => !deletedTickers.has(item.ticker))
+
   const [selectedItem, setSelectedItem] = useState<ReportListItem | null>(
-    reportList.length > 0 ? reportList[0] : null
+    visibleItems.length > 0 ? visibleItems[0] : null
   )
   const [report, setReport] = useState<InvestmentReport | null>(null)
   const [loading, setLoading] = useState(false)
@@ -32,15 +54,50 @@ export default function App() {
   useEffect(() => {
     if (selectedItem) {
       loadReport(selectedItem)
+    } else {
+      setReport(null)
+      setError(null)
     }
   }, [selectedItem, loadReport])
+
+  const handleDelete = useCallback((ticker: string) => {
+    const target = reportList.find((i) => i.ticker === ticker)
+    const name = target?.name ?? ticker
+    if (!window.confirm(`"${name}" 리포트를 목록에서 삭제하시겠습니까?\n(새로고침 후에도 삭제 상태가 유지됩니다)`)) return
+
+    setDeletedTickers((prev) => {
+      const next = new Set(prev)
+      next.add(ticker)
+      saveDeletedTickers(next)
+      return next
+    })
+
+    setSelectedItem((prev) => {
+      if (prev?.ticker !== ticker) return prev
+      // 삭제된 항목이 선택 중이면 다음 표시 가능 항목으로 이동
+      const remaining = reportList.filter((i) => i.ticker !== ticker && !deletedTickers.has(i.ticker))
+      return remaining.length > 0 ? remaining[0] : null
+    })
+  }, [deletedTickers])
+
+  const handleRestore = useCallback(() => {
+    setDeletedTickers(new Set())
+    saveDeletedTickers(new Set())
+    // 복원 후 첫 번째 항목 자동 선택
+    if (reportList.length > 0) {
+      setSelectedItem(reportList[0])
+    }
+  }, [])
 
   return (
     <div className={styles.layout}>
       <ReportList
-        items={reportList}
+        items={visibleItems}
         selectedTicker={selectedItem?.ticker ?? null}
         onSelect={setSelectedItem}
+        onDelete={handleDelete}
+        hasDeleted={deletedTickers.size > 0}
+        onRestore={handleRestore}
       />
       <InvestmentReportView report={report} loading={loading} error={error} />
     </div>

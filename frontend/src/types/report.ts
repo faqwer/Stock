@@ -11,6 +11,7 @@ export interface ReportTargets {
   stopLossPct1: number | null
   stopLossPriceAll: number | null
   stopLossPctAll: number | null
+  fundamentalStopNote?: string | null
   entryTiming: string | null
   riskRewardRatioFirst: string | null
   riskRewardRatioAverage: string | null
