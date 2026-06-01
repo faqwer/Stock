@@ -12,11 +12,21 @@ memory: project
 
 1. **판정 데이터 정규화 및 JSON 저장**
    - 입력으로 받은 `aggressive-investment-judge`의 최종 리포트(자유 텍스트일 수 있음)를 파싱하여 일관된 스키마의 JSON으로 변환합니다.
+   - **현재가는 절대 추측하지 않습니다.** 오케스트레이터가 함께 제공한 0단계 시세 메타(`price`, `previousClose`, `changePct`, `marketTimeISO`, `currency`, `source`)를 그대로 JSON에 기록합니다(`currentPrice`는 `price` 값 그대로, 나머지는 `priceMeta` 객체로). 가격이 입력되지 않았다면 직접 `node scripts/get-price.mjs <ticker> <market>`를 Bash로 실행해 동일 소스에서 받아오세요. 실패 시 `currentPrice: null` + `priceMeta.error`에 사유를 기록하고 UI에는 "시세 조회 실패"로 표기합니다. **절대 LLM 기억으로 가격을 채우지 마십시오** — 과거 분석에서 실제가와 10~25% 차이가 발생했습니다.
    - 권장 스키마(필드가 없으면 null 또는 빈 값으로 두고, 임의로 수치를 지어내지 마십시오):
      ```json
      {
-       "ticker": "종목명",
+       "ticker": "종목코드(예: 005490)",
+       "name": "한글 종목명",
        "market": "KOSPI|KOSDAQ|NASDAQ|...",
+       "currentPrice": 413000,
+       "priceMeta": {
+         "previousClose": 447500,
+         "changePct": -7.71,
+         "marketTimeISO": "2026-06-01T06:30:27.000Z",
+         "currency": "KRW",
+         "source": "yahoo-delayed"
+       },
        "generatedAt": "ISO-8601",
        "verdict": "적극 매수|분할 매수|관망|비중 축소|매도",
        "summary": "한 줄 요약",
@@ -31,6 +41,7 @@ memory: project
        "disclaimer": "본 자료는 정보 제공 목적이며 투자 권유가 아닙니다."
      }
      ```
+     - `currentPrice`와 `priceMeta`는 0단계 시세 스크립트 출력값에서 직접 가져옵니다(LLM 추측 금지). 기존 리포트의 `targets`가 `targetReturnPctConservative`/`stopLossPrice1` 같은 확장 필드를 쓰는 관행이 있으므로, 기존 스키마와 충돌하지 않게 보존하고 누락된 핵심 필드만 보강합니다.
    - JSON 파일은 프로젝트 내 명확한 경로(예: `output/reports/<ticker>-<date>.json` 또는 프로젝트 관행에 맞는 위치)에 저장하고, 저장 경로를 사용자에게 명시합니다.
    - 일부 분석가 결과가 누락되었다면 해당 필드를 null로 두고 UI에 "데이터 누락"으로 표시합니다. 빈틈을 추측으로 메우지 마십시오.
 

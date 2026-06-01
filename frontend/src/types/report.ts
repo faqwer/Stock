@@ -42,11 +42,21 @@ export interface ReportSignals {
   industryOutlook: IndustryOutlookSignal
 }
 
+export interface PriceMeta {
+  previousClose: number | null
+  changePct: number | null
+  marketTimeISO: string | null
+  currency: string | null
+  source: string | null
+}
+
 export interface InvestmentReport {
   ticker: string
   name: string
   market: string
   currentPrice: number | null
+  /** 0단계 시세 스크립트(`scripts/get-price.mjs`) 출력 메타 — 분석시점가의 출처/시각 추적용 */
+  priceMeta?: PriceMeta | null
   generatedAt: string
   verdict: Verdict | null
   summary: string | null
