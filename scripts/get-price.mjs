@@ -1,102 +1,166 @@
 #!/usr/bin/env node
 /**
- * 종목 현재가(지연 시세) 조회 CLI — Yahoo Finance 직접 호출.
+ * 종목 현재가 조회 CLI — 한국투자증권(KIS) Open API 사용.
  *
  * 에이전트(재무 분석가·전략가·프론트엔드)가 LLM 추측으로 currentPrice를
- * 채우는 문제를 막기 위해, 프론트엔드 프록시(`frontend/api/quote.ts`)와
- * **동일한 데이터 소스/심볼 규칙**을 그대로 옮긴 단일 실행 스크립트.
+ * 채우는 문제를 막기 위한 단일 실행 스크립트. 프론트엔드 프록시
+ * (`frontend/api/quote.ts`)와 **동일한 KIS 엔드포인트/심볼 규칙**을
+ * Node 환경에 맞춰 옮긴 것.
  *
  * 사용:
- *   node scripts/get-price.mjs <ticker> [market]
- *   - ticker: 6자리(KOSPI/KOSDAQ) 또는 미국 티커(NASDAQ/NYSE)
- *   - market: KOSPI(기본) | KOSDAQ | NASDAQ | NYSE
+ *   node --env-file=.env scripts/get-price.mjs <ticker> [market]
+ *   (또는 환경변수가 이미 export 되어 있다면 --env-file 생략 가능)
+ *
+ *   - ticker: 6자리(KOSPI/KOSDAQ) 또는 미국 티커(NASDAQ/NYSE/AMEX)
+ *   - market: KOSPI(기본) | KOSDAQ | NASDAQ | NYSE | AMEX
+ *
+ * 필수 환경변수:
+ *   KIS_APP_KEY, KIS_APP_SECRET, KIS_BASE_URL
+ *   (모의: https://openapivts.koreainvestment.com:29443 / 실전: https://openapi.koreainvestment.com:9443)
  *
  * 출력(stdout, JSON 한 줄):
  *   { ticker, market, symbol, price, previousClose, changePct,
- *     marketTime, marketTimeISO, currency, source: "yahoo-delayed" }
+ *     marketTime, marketTimeISO, currency, source: "kis-vts" | "kis-real" }
  *
- * 실패: 종료코드 1 + stderr에 에러 메시지.
- * Yahoo는 약 15~20분 지연 시세이며 비공식 엔드포인트이므로 UI/리포트에
- * "지연 시세" 표기를 함께 사용한다.
+ * 실패: 종료코드 1 + stderr 메시지.
  */
 
 const args = process.argv.slice(2)
 if (args.length < 1) {
-  process.stderr.write('Usage: node scripts/get-price.mjs <ticker> [market]\n')
+  process.stderr.write('Usage: node --env-file=.env scripts/get-price.mjs <ticker> [market]\n')
   process.exit(2)
 }
 
 const ticker = String(args[0]).trim()
 const market = String(args[1] ?? 'KOSPI').trim().toUpperCase()
 
-function symbolFor(ticker, market) {
-  if (market === 'KOSPI') {
-    if (!/^\d{6}$/.test(ticker)) throw new Error('KOSPI ticker는 6자리 숫자여야 합니다.')
-    return `${ticker}.KS`
+const baseUrl = (process.env.KIS_BASE_URL ?? '').trim().replace(/\/$/, '')
+const appKey = (process.env.KIS_APP_KEY ?? '').trim()
+const appSecret = (process.env.KIS_APP_SECRET ?? '').trim()
+if (!baseUrl || !appKey || !appSecret) {
+  process.stderr.write(
+    '[get-price] KIS 환경변수가 비어 있습니다(KIS_BASE_URL/KIS_APP_KEY/KIS_APP_SECRET).\n' +
+      '            `.env` 파일에 등록 후 `node --env-file=.env scripts/get-price.mjs ...` 로 실행하세요.\n',
+  )
+  process.exit(1)
+}
+
+const isVts = baseUrl.includes('openapivts')
+const sourceTag = isVts ? 'kis-vts' : 'kis-real'
+
+const DOMESTIC = new Set(['KOSPI', 'KOSDAQ'])
+const OVERSEAS_EXCD = { NASDAQ: 'NAS', NYSE: 'NYS', AMEX: 'AMS', US: 'NAS' }
+
+async function getToken() {
+  const res = await fetch(`${baseUrl}/oauth2/tokenP`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      grant_type: 'client_credentials',
+      appkey: appKey,
+      appsecret: appSecret,
+    }),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`KIS 토큰 발급 실패 (${res.status}): ${text.slice(0, 200)}`)
   }
-  if (market === 'KOSDAQ') {
-    if (!/^\d{6}$/.test(ticker)) throw new Error('KOSDAQ ticker는 6자리 숫자여야 합니다.')
-    return `${ticker}.KQ`
+  const j = await res.json()
+  if (!j?.access_token) throw new Error(`KIS 토큰 응답이 비어 있음: ${JSON.stringify(j).slice(0, 200)}`)
+  return j.access_token
+}
+
+function authHeaders(token, trId) {
+  return {
+    authorization: `Bearer ${token}`,
+    appkey: appKey,
+    appsecret: appSecret,
+    tr_id: trId,
+    custtype: 'P',
+    'content-type': 'application/json; charset=utf-8',
   }
-  if (market === 'NASDAQ' || market === 'NYSE' || market === 'AMEX' || market === 'US') {
-    if (!/^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(ticker)) {
-      throw new Error('US ticker 형식이 올바르지 않습니다.')
-    }
-    return ticker.toUpperCase()
+}
+
+async function fetchDomestic() {
+  if (!/^\d{6}$/.test(ticker)) throw new Error('국내 ticker는 6자리 숫자여야 합니다.')
+  const token = await getToken()
+  const url = new URL(`${baseUrl}/uapi/domestic-stock/v1/quotations/inquire-price`)
+  url.searchParams.set('fid_cond_mrkt_div_code', 'J')
+  url.searchParams.set('fid_input_iscd', ticker)
+  const res = await fetch(url, { headers: authHeaders(token, 'FHKST01010100') })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`KIS 국내 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
   }
-  throw new Error(`지원하지 않는 market: ${market}`)
+  const j = await res.json()
+  if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '시세 없음'}`)
+  const o = j?.output ?? {}
+  return {
+    symbol: ticker,
+    price: num(o.stck_prpr),
+    previousClose: num(o.stck_prdy_clpr ?? o.stck_sdpr),
+    currency: 'KRW',
+  }
+}
+
+async function fetchOverseas(excd) {
+  const symbol = ticker.toUpperCase()
+  if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(symbol)) throw new Error('해외 ticker 형식이 올바르지 않습니다.')
+  const token = await getToken()
+  const url = new URL(`${baseUrl}/uapi/overseas-price/v1/quotations/price`)
+  url.searchParams.set('AUTH', '')
+  url.searchParams.set('EXCD', excd)
+  url.searchParams.set('SYMB', symbol)
+  const res = await fetch(url, { headers: authHeaders(token, 'HHDFS00000300') })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`KIS 해외 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
+  }
+  const j = await res.json()
+  if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '해외 시세 없음'}`)
+  const o = j?.output ?? {}
+  return {
+    symbol,
+    price: num(o.last),
+    previousClose: num(o.base),
+    currency: 'USD',
+  }
+}
+
+function num(v) {
+  if (v === null || v === undefined || v === '') return null
+  const n = typeof v === 'string' ? Number(v) : v
+  return Number.isFinite(n) ? n : null
 }
 
 async function main() {
-  const symbol = symbolFor(ticker, market)
-  const url =
-    `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}` +
-    `?interval=1d&range=5d`
-
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-        '(KHTML, like Gecko) Chrome/120.0 Safari/537.36',
-      Accept: 'application/json',
-    },
-  })
-
-  if (!res.ok) {
-    throw new Error(`Yahoo 응답 오류 (${res.status})`)
+  let data
+  if (DOMESTIC.has(market)) {
+    data = await fetchDomestic()
+  } else if (OVERSEAS_EXCD[market]) {
+    data = await fetchOverseas(OVERSEAS_EXCD[market])
+  } else {
+    throw new Error(`지원하지 않는 market: ${market}`)
   }
-
-  const json = await res.json()
-  const result = json?.chart?.result?.[0]
-  if (!result) {
-    const desc = json?.chart?.error?.description ?? '데이터 없음'
-    throw new Error(`시세를 찾을 수 없습니다: ${desc}`)
-  }
-
-  const meta = result.meta ?? {}
-  const price = meta.regularMarketPrice ?? null
-  const previousClose = meta.chartPreviousClose ?? meta.previousClose ?? null
-  const marketTime = meta.regularMarketTime ?? null
-  const currency = meta.currency ?? (market === 'KOSPI' || market === 'KOSDAQ' ? 'KRW' : 'USD')
 
   const changePct =
-    typeof price === 'number' && typeof previousClose === 'number' && previousClose !== 0
-      ? Number((((price - previousClose) / previousClose) * 100).toFixed(2))
+    data.price != null && data.previousClose != null && data.previousClose !== 0
+      ? Number((((data.price - data.previousClose) / data.previousClose) * 100).toFixed(2))
       : null
+  const marketTime = Math.floor(Date.now() / 1000)
 
   const out = {
     ticker,
     market,
-    symbol,
-    price,
-    previousClose,
+    symbol: data.symbol,
+    price: data.price,
+    previousClose: data.previousClose,
     changePct,
     marketTime,
-    marketTimeISO: typeof marketTime === 'number' ? new Date(marketTime * 1000).toISOString() : null,
-    currency,
-    source: 'yahoo-delayed',
+    marketTimeISO: new Date(marketTime * 1000).toISOString(),
+    currency: data.currency,
+    source: sourceTag,
   }
-
   process.stdout.write(JSON.stringify(out) + '\n')
 }
 

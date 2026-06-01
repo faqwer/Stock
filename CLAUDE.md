@@ -19,18 +19,19 @@
 
 ## 오케스트레이션 워크플로우 (핵심)
 
-### 0단계 — 현재가(지연 시세) 선조회 ⚡ 필수
-분석가들을 띄우기 전에 **오케스트레이터(메인 Claude)** 가 직접 다음 명령을 Bash로 실행해 권위 있는 지연 시세를 확보한다. LLM 추측으로 currentPrice를 채우는 것은 **금지**(과거 분석에서 실제가와 10~25% 차이 발생 사례 있음).
+### 0단계 — 현재가 선조회 ⚡ 필수
+분석가들을 띄우기 전에 **오케스트레이터(메인 Claude)** 가 직접 다음 명령을 Bash로 실행해 권위 있는 시세를 확보한다. LLM 추측으로 currentPrice를 채우는 것은 **금지**(과거 분석에서 실제가와 10~25% 차이 발생 사례 있음).
 
 ```bash
-node scripts/get-price.mjs <ticker> <market>
-# 예: node scripts/get-price.mjs 005490 KOSPI
-# 출력 예: {"ticker":"005490","market":"KOSPI","symbol":"005490.KS","price":413000,"previousClose":447500,"changePct":-7.71,"marketTime":...,"currency":"KRW","source":"yahoo-delayed"}
+node --env-file=.env scripts/get-price.mjs <ticker> <market>
+# 예: node --env-file=.env scripts/get-price.mjs 005490 KOSPI
+# 출력 예: {"ticker":"005490","market":"KOSPI","symbol":"005490","price":...,"previousClose":...,"changePct":...,"marketTime":...,"currency":"KRW","source":"kis-vts"}
 ```
 
-- 데이터 소스는 프론트엔드 시세 프록시(`frontend/api/quote.ts`)와 **동일한 Yahoo Finance 엔드포인트**이므로 페이지의 LivePrice와 정합성이 유지된다.
-- 종목명만 받은 경우 오케스트레이터가 먼저 **공식 종목코드와 시장(KOSPI/KOSDAQ/NASDAQ/NYSE)** 을 확인한 뒤 호출한다(모호하면 사용자에게 선확인).
-- 스크립트가 실패하면 **추측으로 메우지 말고** 사용자에게 알린 뒤 진행 여부를 묻는다. 임시로 진행해야 한다면 JSON에 `"currentPrice": null` + UI에 "시세 조회 실패"로 표기한다.
+- 데이터 소스는 프론트엔드 시세 프록시(`frontend/api/quote.ts`)와 **동일한 KIS Open API 엔드포인트**이므로 페이지의 LivePrice와 정합성이 유지된다.
+- 종목명만 받은 경우 오케스트레이터가 먼저 **공식 종목코드와 시장(KOSPI/KOSDAQ/NASDAQ/NYSE/AMEX)** 을 확인한 뒤 호출한다(모호하면 사용자에게 선확인).
+- 스크립트가 KIS 환경변수 미설정으로 실패하면 사용자에게 `.env` 등록을 안내한다(파일 위치: 프로젝트 루트 `.env`, 템플릿: `.env.example`).
+- 시세 조회 자체가 실패하면 **추측으로 메우지 말고** 사용자에게 알린 뒤 진행 여부를 묻는다. 임시로 진행해야 한다면 JSON에 `"currentPrice": null` + UI에 "시세 조회 실패"로 표기한다.
 - 이 단계에서 얻은 `price / previousClose / changePct / marketTimeISO / currency`를 **이후 1·3·4단계 에이전트 프롬프트에 그대로 전달**한다. 각 에이전트는 이 값을 권위값으로 사용하며 임의로 다른 값을 쓰지 않는다.
 
 ### 1단계 — 병렬 분석 (분석가 팀 동시 실행)
@@ -86,22 +87,27 @@ node scripts/get-price.mjs <ticker> <market>
 
 ## 실시간 시세·차트 (프론트엔드 라이브 데이터)
 
-AI 분석 리포트는 **분석 시점의 스냅샷**(`report.currentPrice`, `generatedAt`)으로 저장되지만, 프론트엔드는 그 위에 **라이브(지연) 시세와 주봉/월봉 차트**를 얹어 보여준다. AI 분석(LLM)은 비용이 크므로 그대로 두고, 시세·차트만 무료 데이터로 갱신하는 구조다.
+AI 분석 리포트는 **분석 시점의 스냅샷**(`report.currentPrice`, `generatedAt`)으로 저장되지만, 프론트엔드는 그 위에 **실시간 시세와 주봉/월봉 차트**를 얹어 보여준다. AI 분석(LLM)은 비용이 크므로 그대로 두고, 시세·차트만 KIS 무료 API로 갱신하는 구조다.
 
 **데이터 흐름**
-- 데이터 소스: **Yahoo Finance**(가입·키 불필요, 무료). KOSPI=`.KS`, KOSDAQ=`.KQ` 접미사.
-- 정적 SPA라 브라우저에서 Yahoo를 직접 부르면 CORS로 막히므로 **서버리스 프록시**(`frontend/api/quote.ts`)가 서버측에서 대신 호출한다. 코어 로직은 `frontend/api/_yahoo.ts`에 분리(프록시·개발 미들웨어가 공유).
-- 로컬 `npm run dev`도 동작하도록 `frontend/vite.config.ts`에 동일 로직을 쓰는 `/api/quote` **개발 미들웨어**를 둠(Vercel CLI 불필요).
+- 데이터 소스: **한국투자증권(KIS) Open API**. 무료(증권사 계좌 + 앱키 발급 필요). 모의투자(VTS)와 실전 환경 모두 지원, 시세 데이터는 동일.
+- 정적 SPA라 브라우저에서 KIS를 직접 부르면 CORS·앱키 노출 문제가 있으므로 **서버리스 프록시**(`frontend/api/quote.ts`)가 서버측에서 OAuth 토큰 발급·캐시 후 KIS REST를 호출한다.
+- 로컬 `npm run dev`도 동작하도록 `frontend/vite.config.ts`에 동일 `getQuote`를 import한 `/api/quote` **개발 미들웨어**를 둠(Vercel CLI 불필요).
 - 프론트: `frontend/src/hooks/useQuote.ts`(시세·캔들 fetch) → `LivePrice`(분석시점가 vs 실시간가+변동률) / `PriceChart`(lightweight-charts 캔들, 주봉/월봉 토글, 분석시점가 점선).
+- 시장 매핑: 국내(KOSPI/KOSDAQ)는 6자리 종목코드 그대로, 해외(NASDAQ/NYSE/AMEX)는 KIS EXCD(`NAS`/`NYS`/`AMS`)로 변환.
 
-**주의·한계**
-- Yahoo는 비공식 엔드포인트 + **약 15~20분 지연 시세** → UI에 "지연 시세"로 명시한다. 안정성·약관 리스크 존재.
+**환경변수 (절대 프론트에 노출 금지)**
+- `KIS_APP_KEY` / `KIS_APP_SECRET` : [KIS API 포털](https://apiportal.koreainvestment.com/)에서 앱 등록 후 발급
+- `KIS_BASE_URL` : 모의 `https://openapivts.koreainvestment.com:29443` / 실전 `https://openapi.koreainvestment.com:9443`
+- **로컬**: 프로젝트 루트 `.env`(템플릿: `.env.example`). Node 실행 시 `--env-file=.env`로 로드.
+- **Vercel 배포**: 대시보드 → Settings → Environment Variables에 세 변수 등록.
+- `.env`는 `.gitignore`로 보호되며 절대 커밋되지 않는다.
+
+**KIS 사용 주의**
+- 토큰 발급은 **1분당 1회 rate-limit** + 24h 유효 → `quote.ts`의 모듈 스코프 캐시로 처리(Vercel 인스턴스 cold start 시 재발급). 트래픽이 크게 늘면 Upstash 등 외부 캐시로 승급.
+- 시세 호출은 초당 20건 정도 한도 — 프록시 응답에 5분 CDN 캐시를 걸어 보호한다.
 - 한국 관례 색상: 상승=빨강, 하락=파랑.
-
-**진짜 실시간(틱 단위)이 필요해지면 — 한국투자증권(KIS) Open API로 교체**
-- KIS Open API는 **무료**이며 실시간 웹소켓 시세까지 제공한다. 단 **증권 계좌 개설 + 앱키(App Key/Secret) 발급**(사용자가 직접 등록)이 필요하고 호출 한도가 있다.
-- 교체는 **데이터 소스 어댑터(`frontend/api/_yahoo.ts`)만 교체**하면 되도록 설계돼 있다. 프록시 인터페이스(`getQuote` → `{price, previousClose, marketTime, currency, candles[]}`)와 프론트(`useQuote`/`LivePrice`/`PriceChart`)는 그대로 두고, 내부 호출만 KIS로 바꾼다.
-- KIS는 OAuth 토큰·앱키가 필요하므로 키는 **서버리스 함수의 환경변수**(Vercel 대시보드)로 주입하고 절대 프론트에 노출하지 않는다.
+- 해외 시세는 KIS에서 별도 신청이 필요할 수 있다(거래소별 시세 약관). 미신청 시 해외 종목 호출이 거부될 수 있다.
 
 ---
 
