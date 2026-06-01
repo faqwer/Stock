@@ -1,0 +1,1 @@
+- [LG에너지솔루션 (373220)](stock_lg_energy_solution.md) — ESS 밸류시프트 진행 중, EV 적자 지속. 2026-06-01 심리 판정: 긍정

@@ -1,0 +1,2 @@
+- [전환기 종목 신호충돌 해석법](pattern_turnaround_signal_conflict.md) — 본업적자+신성장모멘텀 충돌 시 분할매수로 귀결되는 가중 패턴
+- [2차전지/배터리 업종 메모](sector_battery_ess.md) — EV캐즘→ESS 밸류시프트, AMPC 의존·부채급증 공통 리스크

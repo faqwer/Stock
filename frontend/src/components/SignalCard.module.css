@@ -1,0 +1,115 @@
+.card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 0.75rem;
+  padding: 1.25rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.cardTitle {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: #374151;
+}
+
+/* 등급 배지 */
+.gradeBadge {
+  display: inline-block;
+  padding: 0.2rem 0.75rem;
+  border-radius: 9999px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.gradeA { background: #dcfce7; color: #14532d; }
+.gradeB { background: #d1fae5; color: #065f46; }
+.gradeC { background: #fff7ed; color: #7c2d12; }
+.gradeD { background: #fee2e2; color: #7f1d1d; }
+
+/* 감성 배지 */
+.sentimentBadge {
+  display: inline-block;
+  padding: 0.2rem 0.75rem;
+  border-radius: 9999px;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.sentimentPositive { background: #dcfce7; color: #14532d; }
+.sentimentNeutral  { background: #f3f4f6; color: #374151; }
+.sentimentNegative { background: #fee2e2; color: #7f1d1d; }
+
+.sentimentCount {
+  font-size: 0.8125rem;
+  color: #6b7280;
+}
+
+/* 리스트 */
+.listGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.listLabel {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin-bottom: 0.25rem;
+}
+
+.listLabel.positive { color: #059669; }
+.listLabel.negative { color: #dc2626; }
+.listLabel.highlight { color: #2563eb; }
+.listLabel.risk      { color: #f97316; }
+.listLabel.note      { color: #7c3aed; }
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.listItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  color: #374151;
+  line-height: 1.55;
+}
+
+.bullet {
+  flex-shrink: 0;
+  margin-top: 0.2rem;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.bullet.positive { background: #059669; }
+.bullet.negative { background: #dc2626; }
+.bullet.highlight { background: #2563eb; }
+.bullet.risk      { background: #f97316; }
+.bullet.note      { background: #7c3aed; }
+
+.missing {
+  color: #9ca3af;
+  font-style: italic;
+  font-size: 0.875rem;
+}

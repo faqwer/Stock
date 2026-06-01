@@ -1,0 +1,76 @@
+{
+  "ticker": "373220",
+  "name": "LG에너지솔루션",
+  "market": "KOSPI",
+  "currentPrice": 443000,
+  "generatedAt": "2026-06-01T00:00:00+09:00",
+  "verdict": "분할 매수",
+  "summary": "ESS/BESS 신성장 테마의 명확한 상방 잠재력에도 재무 C등급(부채비율 140%·본업 적자) 구조적 취약성 존재 — 3단계 분할 진입으로 리스크 분산 대응",
+  "targets": {
+    "targetReturnPctConservative": 24,
+    "targetReturnPctOptimistic": 51,
+    "targetPriceConservative": 550000,
+    "targetPriceOptimistic": 670000,
+    "stopLossPrice1": 385000,
+    "stopLossPct1": -13,
+    "stopLossPriceAll": 360000,
+    "stopLossPctAll": -19,
+    "entryTiming": "3단계 분할 — 즉시 1/3 → 42만원 지지선 1/3 → 2026 2Q 실적 확인 후 1/3",
+    "riskRewardRatioFirst": "1:1.8",
+    "riskRewardRatioAverage": "1:3.9"
+  },
+  "signals": {
+    "financial": {
+      "grade": "C",
+      "highlights": [
+        "적자폭 축소세",
+        "모회사 LG화학(지분 79.4%) 강한 지원 여력",
+        "배터리 구조적 성장 산업"
+      ],
+      "risks": [
+        "3년 연속 매출 역성장(2023 33.7조 → 2024 25.6조 → 2025 23.7조)",
+        "본업(AMPC 제외) 2년 연속 영업적자 · ROE 마이너스",
+        "부채비율 95% → 129% → 140% 급상승",
+        "수익성 IRA(AMPC) 의존",
+        "PBR 4배대 밸류 부담"
+      ]
+    },
+    "newsSentiment": {
+      "sentiment": "긍정",
+      "positiveCount": 4,
+      "negativeCount": 2,
+      "positives": [
+        "미국 최대 에너지기업과 2.4조원 ESS 공급계약(OpenAI 데이터센터 전력망)",
+        "북미 ESS 거점 5곳 확대(테네시 LFP 양산)",
+        "증권사 목표가 일제 상향(55~67만원)",
+        "ESS 수주잔고 140GWh 돌파 · 2026 신규수주 목표 90GWh"
+      ],
+      "negatives": [
+        "1분기 매출 6조 5550억 · 영업손실 2078억 적자전환(EV 파우치 물량 감소)",
+        "북미 ESS 램프업 비용 부담"
+      ]
+    },
+    "industryOutlook": {
+      "outlook": "중립",
+      "notes": [
+        "글로벌 EV배터리 1Q +9.1%이나 구조적 전환기",
+        "미국 EV판매 -28.4% · CATL 점유율 40.7%로 격차 확대",
+        "ESS/AI데이터센터가 새 성장축(BESS 2026~2033 연 +28%, LGES 2026 ESS설치 +40% 전망)",
+        "AMPC 2030 phase-down · 2033 종료로 유예(버팀목)",
+        "FEOC로 중국기업 배제 → 한국 반사이익"
+      ]
+    }
+  },
+  "rationale": [
+    "세 분석가가 ESS/BESS 신성장 테마에서 일관되게 긍정 정렬되어 상방 잠재력이 명확",
+    "재무 C등급(부채비율 140% 급등 · AMPC 의존 · 본업 적자)이라는 구조적 취약성 존재",
+    "분할 매수로 시간축 분산하여 턴어라운드 내러티브와 하방 리스크를 동시 대응",
+    "증권사 컨센서스 목표가 55~67만원, 현재가 44.3만원 대비 24~51% 상방 여력 확인"
+  ],
+  "conflicts": [
+    "재무(취약) ↔ 감성(강세) ↔ 업종(양분)의 전형적 전환기(턴어라운드) 신호 충돌",
+    "본업 적자·재무 취약은 하방 리스크이나, ESS 모멘텀과 '실적 저점 통과' 내러티브가 상방 견인",
+    "AMPC 의존 수익구조는 2033년 종료 예정으로 중장기 수익성 전환 여부가 핵심 변수"
+  ],
+  "disclaimer": "본 자료는 정보 제공 목적이며 투자 권유가 아닙니다. 투자 판단과 결과에 대한 책임은 투자자 본인에게 있습니다."
+}

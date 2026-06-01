@@ -1,0 +1,2 @@
+- [프론트엔드 스택 및 디렉터리 구조](project-frontend-stack.md) — Vite+React+CSS Modules, JSON 저장 경로 규칙, 리스트 관리 정책
+- [판정 컬러·아이콘 매핑](project-verdict-color-mapping.md) — 5단계 판정 및 감성/등급별 컬러 시맨틱 표
