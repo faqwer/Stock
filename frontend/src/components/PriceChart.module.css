@@ -1,0 +1,98 @@
+.section {
+  margin-bottom: 2rem;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 2px solid #e5e7eb;
+}
+
+.title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: #374151;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.toggle {
+  display: inline-flex;
+  border: 1px solid #e5e7eb;
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.toggleBtn {
+  border: none;
+  background: #ffffff;
+  color: #6b7280;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  padding: 0.375rem 0.875rem;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.toggleBtn:not(:last-child) {
+  border-right: 1px solid #e5e7eb;
+}
+
+.toggleBtn:hover {
+  background: #f9fafb;
+}
+
+.active {
+  background: #111827;
+  color: #ffffff;
+}
+
+.active:hover {
+  background: #111827;
+}
+
+.chartArea {
+  position: relative;
+  width: 100%;
+}
+
+.chart {
+  width: 100%;
+  min-height: 320px;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.75);
+  color: #9ca3af;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.legend {
+  margin-top: 0.625rem;
+  font-size: 0.75rem;
+  color: #9ca3af;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+}
+
+.legendLine {
+  display: inline-block;
+  width: 1.5rem;
+  border-top: 1px dashed #9ca3af;
+}
+
+.delayed {
+  color: #b45309;
+}

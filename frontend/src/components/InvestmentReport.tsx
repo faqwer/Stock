@@ -1,6 +1,10 @@
+import { useState } from 'react'
 import type { InvestmentReport as IReport } from '../types/report'
+import { useQuote, type ChartInterval } from '../hooks/useQuote'
 import VerdictBadge from './VerdictBadge'
 import TargetMetrics from './TargetMetrics'
+import LivePrice from './LivePrice'
+import PriceChart from './PriceChart'
 import { FinancialSignalCard, NewsSentimentCard, IndustryOutlookCard } from './SignalCard'
 import RationaleList from './RationaleList'
 import Disclaimer from './Disclaimer'
@@ -17,12 +21,11 @@ function formatDate(iso: string): string {
   return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 분석`
 }
 
-function formatPrice(n: number | null): string {
-  if (n === null) return '—'
-  return (n / 10000).toLocaleString('ko-KR', { maximumFractionDigits: 1 }) + '만원'
-}
-
 export default function InvestmentReport({ report, loading, error }: Props) {
+  // 차트 주기(주봉/월봉) — 훅은 조기 return 전에 호출해야 하므로 최상단에 둔다.
+  const [chartInterval, setChartInterval] = useState<ChartInterval>('1wk')
+  const quote = useQuote(report?.ticker ?? null, report?.market ?? null, chartInterval)
+
   if (loading) {
     return <div className={styles.emptyState} role="status" aria-live="polite">리포트를 불러오는 중...</div>
   }
@@ -46,10 +49,16 @@ export default function InvestmentReport({ report, loading, error }: Props) {
 
         <div className={styles.verdictRow}>
           <VerdictBadge verdict={report.verdict} />
-          {report.currentPrice !== null && (
-            <span className={styles.currentPrice}>현재가 {formatPrice(report.currentPrice)}</span>
-          )}
         </div>
+
+        {/* 분석시점가 vs 실시간(지연) 현재가 */}
+        <LivePrice
+          snapshot={report.currentPrice}
+          live={quote.data?.price}
+          marketTime={quote.data?.marketTime}
+          loading={quote.loading}
+          error={quote.error}
+        />
 
         {report.summary && (
           <p className={styles.summary}>{report.summary}</p>
@@ -57,6 +66,16 @@ export default function InvestmentReport({ report, loading, error }: Props) {
 
         <p className={styles.analysisDate}>{formatDate(report.generatedAt)}</p>
       </header>
+
+      {/* 주가 차트 (주봉/월봉) */}
+      <PriceChart
+        candles={quote.data?.candles}
+        interval={chartInterval}
+        onIntervalChange={setChartInterval}
+        analysisPrice={report.currentPrice}
+        loading={quote.loading}
+        error={quote.error}
+      />
 
       {/* 목표 수치 */}
       <TargetMetrics targets={report.targets} currentPrice={report.currentPrice} />

@@ -67,12 +67,33 @@
 
 ---
 
+## 실시간 시세·차트 (프론트엔드 라이브 데이터)
+
+AI 분석 리포트는 **분석 시점의 스냅샷**(`report.currentPrice`, `generatedAt`)으로 저장되지만, 프론트엔드는 그 위에 **라이브(지연) 시세와 주봉/월봉 차트**를 얹어 보여준다. AI 분석(LLM)은 비용이 크므로 그대로 두고, 시세·차트만 무료 데이터로 갱신하는 구조다.
+
+**데이터 흐름**
+- 데이터 소스: **Yahoo Finance**(가입·키 불필요, 무료). KOSPI=`.KS`, KOSDAQ=`.KQ` 접미사.
+- 정적 SPA라 브라우저에서 Yahoo를 직접 부르면 CORS로 막히므로 **서버리스 프록시**(`frontend/api/quote.ts`)가 서버측에서 대신 호출한다. 코어 로직은 `frontend/api/_yahoo.ts`에 분리(프록시·개발 미들웨어가 공유).
+- 로컬 `npm run dev`도 동작하도록 `frontend/vite.config.ts`에 동일 로직을 쓰는 `/api/quote` **개발 미들웨어**를 둠(Vercel CLI 불필요).
+- 프론트: `frontend/src/hooks/useQuote.ts`(시세·캔들 fetch) → `LivePrice`(분석시점가 vs 실시간가+변동률) / `PriceChart`(lightweight-charts 캔들, 주봉/월봉 토글, 분석시점가 점선).
+
+**주의·한계**
+- Yahoo는 비공식 엔드포인트 + **약 15~20분 지연 시세** → UI에 "지연 시세"로 명시한다. 안정성·약관 리스크 존재.
+- 한국 관례 색상: 상승=빨강, 하락=파랑.
+
+**진짜 실시간(틱 단위)이 필요해지면 — 한국투자증권(KIS) Open API로 교체**
+- KIS Open API는 **무료**이며 실시간 웹소켓 시세까지 제공한다. 단 **증권 계좌 개설 + 앱키(App Key/Secret) 발급**(사용자가 직접 등록)이 필요하고 호출 한도가 있다.
+- 교체는 **데이터 소스 어댑터(`frontend/api/_yahoo.ts`)만 교체**하면 되도록 설계돼 있다. 프록시 인터페이스(`getQuote` → `{price, previousClose, marketTime, currency, candles[]}`)와 프론트(`useQuote`/`LivePrice`/`PriceChart`)는 그대로 두고, 내부 호출만 KIS로 바꾼다.
+- KIS는 OAuth 토큰·앱키가 필요하므로 키는 **서버리스 함수의 환경변수**(Vercel 대시보드)로 주입하고 절대 프론트에 노출하지 않는다.
+
+---
+
 ## 운영 규칙
 
 1. **종목명 모호 시 선확인**: 동명 기업이거나 상장 시장(KOSPI/KOSDAQ/해외)이 불분명하면, 병렬 실행 전에 사용자에게 먼저 종목을 특정해 달라고 묻는다.
 2. **단일 영역 요청 시 파이프라인 생략**: 사용자가 특정 분석만 원하면 해당 에이전트만 단독 실행한다(이 경우 최종 판정·프론트엔드 시각화 단계는 생략 가능).
 5. **리포트 페이지 직접 요청**: 사용자가 기존 리포트 페이지의 디자인 개선·리스트 정리·특정 종목 리포트 삭제만 요청하면, 분석 파이프라인 없이 `investment-report-frontend` 에이전트만 단독 실행한다.
-6. **배포는 사용자 요청 시에만 (자동 아님)**: 사용자가 "배포/퍼블리시/사이트에 올려줘"라고 **명시적으로 요청할 때만** `github-vercel-deployer` 에이전트를 실행한다. 분석·페이지 생성이 끝났다고 자동으로 배포하지 않는다. 배포 정책: **소스만 커밋**(빌드 산출물 `dist/`·`node_modules/`는 `.gitignore`로 제외, Vercel이 자체 빌드), `origin`(faqwer/Stock) push → Vercel GitHub 연동 자동 배포. 모노레포라 Vercel Root Directory는 `frontend`(최초 1회 대시보드 설정 필요).
+6. **배포는 사용자 요청 시에만 (자동 아님)**: 사용자가 "배포/퍼블리시/사이트에 올려줘"라고 **명시적으로 요청할 때만** `github-vercel-deployer` 에이전트를 실행한다. 분석·페이지 생성이 끝났다고 자동으로 배포하지 않는다. 배포 정책: **소스만 커밋**(빌드 산출물 `dist/`·`node_modules/`는 `.gitignore`로 제외, Vercel이 자체 빌드), `origin`(faqwer/Stock) push → Vercel GitHub 연동 자동 배포. 모노레포라 Vercel Root Directory는 `frontend`(최초 1회 대시보드 설정 필요). 시세 프록시 서버리스 함수(`frontend/api/quote.ts`)가 있으므로 Root Directory가 `frontend`여야 `/api/quote`가 인식되며, `@vercel/node`는 devDependency로 포함돼 Vercel 빌드 시 설치된다.
 3. **투자 자문 아님 고지**: 모든 산출물은 정보 제공 목적이며 투자 권유가 아니다(각 에이전트가 자체 면책 문구를 포함).
 4. **한국어**: 모든 산출물과 사용자 커뮤니케이션은 한국어로 작성한다.
 
