@@ -1,6 +1,8 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import { getQuote, QuoteError } from './api/_yahoo'
+// 코어 로직(getQuote)을 서버리스 함수와 공유한다. quote.ts의 @vercel/node는
+// `import type`이라 런타임에서 erase되므로 dev 서버에서 import해도 영향이 없다.
+import { getQuote, QuoteError } from './api/quote'
 
 /**
  * 개발 서버용 /api/quote 미들웨어.
