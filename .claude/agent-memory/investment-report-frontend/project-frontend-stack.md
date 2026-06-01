@@ -50,5 +50,19 @@ frontend/
 - 재분석: 동일 ticker 항목의 generatedAt·filePath 갱신 (중복 항목 금지)
 - 삭제: ticker로 필터링하여 항목 제거
 
+## 현재 등록 종목 (2026-06-01 기준)
+
+| 순번 | ticker | 종목명 | 판정 |
+|------|--------|--------|------|
+| 1 | 005490 | 포스코홀딩스 | 분할 매수 |
+| 2 | 006400 | 삼성SDI | 분할 매수 |
+| 3 | 373220 | LG에너지솔루션 | 분할 매수 |
+
+## 손절 스키마 관행
+
+- **2단계 손절 구조**: `stopLossPrice1`/`stopLossPct1`(1차 부분 손절) + `stopLossPriceAll`/`stopLossPctAll`(전량 손절)
+- **펀더멘털 트리거**: `fundamentalStopNote` 필드 — 해당 판정에 펀더멘털 손절 조건이 명시된 경우 포함(삼성SDI·포스코홀딩스 사례), 없으면 생략
+- **R:R 비율**: `riskRewardRatioFirst`(1차 기준)·`riskRewardRatioAverage`(평균) 두 필드로 분리
+
 **Why:** 초기 프로젝트에 프론트엔드 관행 없어 Vite+React+CSS Modules로 신규 구성.
 **How to apply:** 추후 컴포넌트 추가 시 동일 src/components/ 패턴 따름.

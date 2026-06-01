@@ -1,2 +1,3 @@
 - [전환기 종목 신호충돌 해석법](pattern_turnaround_signal_conflict.md) — 본업적자+신성장모멘텀 충돌 시 분할매수로 귀결되는 가중 패턴
 - [2차전지/배터리 업종 메모](sector_battery_ess.md) — EV캐즘→ESS 밸류시프트, AMPC 의존·부채급증 공통 리스크
+- [철강+2차전지 복합 전환기 메모](sector_steel_turnaround.md) — 우량본업 자산주(포스코홀딩스류)는 본업회복+신성장 동시정렬, 저PBR 안전마진
