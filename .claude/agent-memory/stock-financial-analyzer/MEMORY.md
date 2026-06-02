@@ -5,3 +5,5 @@
 - [등급 판정 휴리스틱](feedback_grading_heuristics.md) — 적자·고PER 성장주의 등급 경계 처리
 - [철강 지주사/포스코홀딩스](sector_steel_posco.md) — 시클리컬 저마진·저PBR·저부채 지주사 분석 기준
 - [IT서비스/SI 섹터](sector_it_services.md) — LG CNS·삼성SDS 등 자산경량 저부채·저마진 SI 분석 기준
+- [가전/전장 복합 제조사](sector_consumer_electronics.md) — LG전자 등 저마진·중부채·저멀티플 가전+전장 분석 기준
+- [반도체 대형주](sector_semiconductor_largecap.md) — 삼성전자 등 순현금·저부채 안정성·사이클성 마진·우선주 밸류에이션 기준

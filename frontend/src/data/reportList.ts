@@ -6,6 +6,30 @@ import type { ReportListItem } from '../types/report'
  */
 export const reportList: ReportListItem[] = [
   {
+    ticker: '005935',
+    name: '삼성전자우',
+    market: 'KOSPI',
+    verdict: '적극 매수',
+    generatedAt: '2026-06-02T06:27:03.000Z',
+    filePath: '005935-2026-06-02',
+  },
+  {
+    ticker: '005930',
+    name: '삼성전자',
+    market: 'KOSPI',
+    verdict: '적극 매수',
+    generatedAt: '2026-06-02T06:27:02.000Z',
+    filePath: '005930-2026-06-02',
+  },
+  {
+    ticker: '066570',
+    name: 'LG전자',
+    market: 'KOSPI',
+    verdict: '분할 매수',
+    generatedAt: '2026-06-02T06:17:33.000Z',
+    filePath: '066570-2026-06-02',
+  },
+  {
     ticker: '064400',
     name: 'LG씨엔에스',
     market: 'KOSPI',

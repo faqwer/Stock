@@ -1,3 +1,5 @@
 - [LG에너지솔루션 (373220)](stock_lg_energy_solution.md) — ESS 밸류시프트 진행 중, EV 적자 지속. 2026-06-01 심리 판정: 긍정
 - [포스코홀딩스 (005490)](stock_posco_holdings.md) — 철강 부진 vs 리튬 재평가 양면 구도. 2026-06-01 심리 판정: 긍정
 - [LG CNS (064400)](stock_lg_cns.md) — 피지컬AI/엔비디아 테마 급등 vs 오버행/차익실현. 2026-06-02 심리 판정: 긍정
+- [LG전자 (066570)](stock_lg_electronics.md) — 역대 최대 1Q 실적 + 피지컬AI 테마 vs 단기과열/관세. 2026-06-02 심리 판정: 긍정
+- [삼성전자 (005930/005935)](stock_samsung_electronics.md) — HBM 모멘텀+1Q 영업익 57조 vs 노조파업(봉합)·관세. 2026-06-02 심리 판정: 긍정
