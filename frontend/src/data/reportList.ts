@@ -6,27 +6,27 @@ import type { ReportListItem } from '../types/report'
  */
 export const reportList: ReportListItem[] = [
   {
-    ticker: '005490',
-    name: '포스코홀딩스',
+    ticker: '373220',
+    name: 'LG에너지솔루션',
     market: 'KOSPI',
     verdict: '분할 매수',
-    generatedAt: '2026-06-01T00:00:00+09:00',
-    filePath: '005490-2026-06-01',
+    generatedAt: '2026-06-02T00:18:12.000Z',
+    filePath: '373220-2026-06-02',
   },
   {
     ticker: '006400',
     name: '삼성SDI',
     market: 'KOSPI',
     verdict: '분할 매수',
-    generatedAt: '2026-06-01T00:00:00+09:00',
-    filePath: '006400-2026-06-01',
+    generatedAt: '2026-06-02T00:16:36.000Z',
+    filePath: '006400-2026-06-02',
   },
   {
-    ticker: '373220',
-    name: 'LG에너지솔루션',
+    ticker: '005490',
+    name: '포스코홀딩스',
     market: 'KOSPI',
     verdict: '분할 매수',
-    generatedAt: '2026-06-01T00:00:00+09:00',
-    filePath: '373220-2026-06-01',
+    generatedAt: '2026-06-02T00:03:45.000Z',
+    filePath: '005490-2026-06-02',
   },
 ]

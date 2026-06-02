@@ -39,24 +39,26 @@ frontend/
 ## JSON 저장 경로 규칙
 
 - 원본(정규): `S:\wd\Stock\output\reports\<ticker>-<YYYY-MM-DD>.json`
-- 프론트엔드 fetch용 복사본: `S:\wd\Stock\frontend\public\reports\<ticker>-<YYYY-MM-DD>.json`
-- 새 종목 분석 시 두 경로 모두 생성. 재분석 시 동일 파일명 덮어쓰기 + reportList.ts의 generatedAt 갱신.
+- 프론트엔드 fetch용: `S:\wd\Stock\frontend\public\reports\<ticker>-<YYYY-MM-DD>.json` — **이 경로가 실제 서빙 경로**
+- `frontend/public/reports/`는 워킹트리에서 `ls`(bash)로 빈 것처럼 보일 수 있으나 실제로는 파일이 존재. Python `os.path.exists()`나 `git ls-files`로 확인할 것.
+- 새 종목 분석 시 두 경로 모두 생성. 재분석 시 **새 날짜 파일명으로 신규 생성** + reportList.ts의 generatedAt·filePath 갱신.
+- 구버전 파일(이전 날짜)은 그대로 두어도 됨(filePath가 변경되어 더 이상 참조되지 않음).
 
 ## 리포트 리스트 관리 정책
 
 - `src/data/reportList.ts`에서 종목 목록 관리
 - 정렬: generatedAt 내림차순 (최신 상단)
 - 신규 종목: 배열 앞에 push
-- 재분석: 동일 ticker 항목의 generatedAt·filePath 갱신 (중복 항목 금지)
+- 재분석: 동일 ticker 항목의 generatedAt·filePath 갱신 (중복 항목 금지), 배열에서 해당 항목을 index 0으로 이동
 - 삭제: ticker로 필터링하여 항목 제거
 
-## 현재 등록 종목 (2026-06-01 기준)
+## 현재 등록 종목 (2026-06-02 기준)
 
-| 순번 | ticker | 종목명 | 판정 |
-|------|--------|--------|------|
-| 1 | 005490 | 포스코홀딩스 | 분할 매수 |
-| 2 | 006400 | 삼성SDI | 분할 매수 |
-| 3 | 373220 | LG에너지솔루션 | 분할 매수 |
+| 순번 | ticker | 종목명 | 판정 | 최신 파일 |
+|------|--------|--------|------|-----------|
+| 1 | 005490 | 포스코홀딩스 | 분할 매수 | 005490-2026-06-02.json |
+| 2 | 006400 | 삼성SDI | 분할 매수 | 006400-2026-06-01.json |
+| 3 | 373220 | LG에너지솔루션 | 분할 매수 | 373220-2026-06-01.json |
 
 ## 손절 스키마 관행
 
