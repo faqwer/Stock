@@ -1,8 +1,8 @@
 .sidebar {
   width: 260px;
   flex-shrink: 0;
-  background: #f9fafb;
-  border-right: 1px solid #e5e7eb;
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
   min-height: 100vh;
@@ -13,19 +13,19 @@
     width: 100%;
     min-height: auto;
     border-right: none;
-    border-bottom: 1px solid #e5e7eb;
+    border-bottom: 1px solid var(--color-border);
   }
 }
 
 .sidebarHeader {
   padding: 1.25rem 1.25rem 0.875rem;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--color-border);
 }
 
 .sidebarTitle {
   font-size: 0.875rem;
   font-weight: 700;
-  color: #374151;
+  color: var(--color-text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -62,23 +62,23 @@
 }
 
 .itemButton:hover {
-  background: #f3f4f6;
+  background: var(--color-surface-hover);
 }
 
 .itemButton:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
 
 .itemButton.active {
-  background: #eff6ff;
-  border-left: 3px solid #2563eb;
+  background: var(--color-accent-soft-bg);
+  border-left: 3px solid var(--color-accent);
 }
 
 .itemName {
   font-size: 0.9375rem;
   font-weight: 600;
-  color: #111827;
+  color: var(--color-text-primary);
 }
 
 .itemMeta {
@@ -90,12 +90,13 @@
 
 .itemMarket {
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--color-text-muted);
 }
 
 .itemDate {
   font-size: 0.75rem;
-  color: #9ca3af;
+  color: var(--color-text-faint);
+  font-family: var(--font-numeric);
 }
 
 /* 미니 판정 뱃지 */
@@ -103,15 +104,15 @@
   font-size: 0.6875rem;
   font-weight: 700;
   padding: 0.1rem 0.5rem;
-  border-radius: 9999px;
+  border-radius: var(--radius-pill);
 }
 
-.aggressiveBuy { background: #dcfce7; color: #14532d; }
-.splitBuy      { background: #d1fae5; color: #065f46; }
-.hold          { background: #f3f4f6; color: #374151; }
-.reduce        { background: #fff7ed; color: #7c2d12; }
-.sell          { background: #fee2e2; color: #7f1d1d; }
-.unknown       { background: #f3f4f6; color: #6b7280; }
+.aggressiveBuy { background: var(--tone-strong-bg); color: var(--tone-strong-fg); }
+.splitBuy      { background: var(--tone-buy-bg); color: var(--tone-buy-fg); }
+.hold          { background: var(--tone-neutral-bg); color: var(--tone-neutral-fg); }
+.reduce        { background: var(--tone-caution-bg); color: var(--tone-caution-fg); }
+.sell          { background: var(--tone-danger-bg); color: var(--tone-danger-fg); }
+.unknown       { background: var(--tone-neutral-bg); color: var(--color-text-muted); }
 
 /* 삭제 버튼 */
 .deleteButton {
@@ -127,22 +128,22 @@
   padding: 0;
   background: transparent;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  color: #d1d5db;
+  color: var(--color-delete);
   opacity: 0;
   transition: opacity 0.15s, color 0.15s, background 0.15s;
   flex-shrink: 0;
 }
 
 .deleteButton:hover {
-  color: #ef4444;
-  background: #fee2e2;
+  color: var(--color-delete-active);
+  background: var(--color-delete-bg);
   opacity: 1;
 }
 
 .deleteButton:focus-visible {
-  outline: 2px solid #ef4444;
+  outline: 2px solid var(--color-delete-active);
   outline-offset: 1px;
   opacity: 1;
 }
@@ -158,7 +159,7 @@
 
 .emptyMessage {
   font-size: 0.875rem;
-  color: #9ca3af;
+  color: var(--color-text-faint);
   font-style: italic;
   margin: 0;
   text-align: center;
@@ -167,7 +168,7 @@
 /* 복원 버튼 (빈 상태 내부 + 사이드바 하단 바) */
 .restoreBar {
   padding: 0.75rem 1.25rem;
-  border-top: 1px solid #e5e7eb;
+  border-top: 1px solid var(--color-border);
   margin-top: auto;
 }
 
@@ -175,22 +176,34 @@
   width: 100%;
   padding: 0.4375rem 0.75rem;
   background: transparent;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--color-text-muted);
   cursor: pointer;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
   white-space: nowrap;
 }
 
 .restoreButton:hover {
-  background: #f3f4f6;
-  color: #374151;
-  border-color: #9ca3af;
+  background: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+  border-color: var(--color-text-faint);
 }
 
 .restoreButton:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--color-accent);
   outline-offset: 1px;
+}
+
+/* 엑셀: 사이드바 제목 녹색 헤더, 항목 행 격자선 */
+:global([data-theme='excel']) .sidebarTitle {
+  background: var(--excel-header-bg);
+  color: var(--excel-header-fg);
+  padding: 0.4rem 0.75rem;
+  margin: -1.25rem -1.25rem 0;
+}
+
+:global([data-theme='excel']) .itemButton {
+  border-bottom: 1px solid var(--color-border);
 }

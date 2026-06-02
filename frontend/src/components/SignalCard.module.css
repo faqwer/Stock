@@ -1,7 +1,7 @@
 .card {
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.75rem;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
   padding: 1.25rem 1.5rem;
   display: flex;
   flex-direction: column;
@@ -19,40 +19,41 @@
 .cardTitle {
   font-size: 0.9375rem;
   font-weight: 700;
-  color: #374151;
+  color: var(--color-text-secondary);
 }
 
 /* 등급 배지 */
 .gradeBadge {
   display: inline-block;
   padding: 0.2rem 0.75rem;
-  border-radius: 9999px;
+  border-radius: var(--radius-pill);
   font-size: 0.875rem;
   font-weight: 700;
   letter-spacing: 0.04em;
 }
 
-.gradeA { background: #dcfce7; color: #14532d; }
-.gradeB { background: #d1fae5; color: #065f46; }
-.gradeC { background: #fff7ed; color: #7c2d12; }
-.gradeD { background: #fee2e2; color: #7f1d1d; }
+.gradeA { background: var(--tone-strong-bg); color: var(--tone-strong-fg); }
+.gradeB { background: var(--tone-buy-bg); color: var(--tone-buy-fg); }
+.gradeC { background: var(--tone-caution-bg); color: var(--tone-caution-fg); }
+.gradeD { background: var(--tone-danger-bg); color: var(--tone-danger-fg); }
 
 /* 감성 배지 */
 .sentimentBadge {
   display: inline-block;
   padding: 0.2rem 0.75rem;
-  border-radius: 9999px;
+  border-radius: var(--radius-pill);
   font-size: 0.875rem;
   font-weight: 700;
 }
 
-.sentimentPositive { background: #dcfce7; color: #14532d; }
-.sentimentNeutral  { background: #f3f4f6; color: #374151; }
-.sentimentNegative { background: #fee2e2; color: #7f1d1d; }
+.sentimentPositive { background: var(--tone-strong-bg); color: var(--tone-strong-fg); }
+.sentimentNeutral  { background: var(--tone-neutral-bg); color: var(--tone-neutral-fg); }
+.sentimentNegative { background: var(--tone-danger-bg); color: var(--tone-danger-fg); }
 
 .sentimentCount {
   font-size: 0.8125rem;
-  color: #6b7280;
+  color: var(--color-text-muted);
+  font-family: var(--font-numeric);
 }
 
 /* 리스트 */
@@ -70,11 +71,11 @@
   margin-bottom: 0.25rem;
 }
 
-.listLabel.positive { color: #059669; }
-.listLabel.negative { color: #dc2626; }
-.listLabel.highlight { color: #2563eb; }
-.listLabel.risk      { color: #f97316; }
-.listLabel.note      { color: #7c3aed; }
+.listLabel.positive { color: var(--color-success); }
+.listLabel.negative { color: var(--color-danger); }
+.listLabel.highlight { color: var(--color-highlight); }
+.listLabel.risk      { color: var(--color-risk); }
+.listLabel.note      { color: var(--color-note); }
 
 .list {
   list-style: none;
@@ -90,7 +91,7 @@
   align-items: flex-start;
   gap: 0.5rem;
   font-size: 0.875rem;
-  color: #374151;
+  color: var(--color-text-secondary);
   line-height: 1.55;
 }
 
@@ -102,14 +103,24 @@
   border-radius: 50%;
 }
 
-.bullet.positive { background: #059669; }
-.bullet.negative { background: #dc2626; }
-.bullet.highlight { background: #2563eb; }
-.bullet.risk      { background: #f97316; }
-.bullet.note      { background: #7c3aed; }
+.bullet.positive { background: var(--color-success); }
+.bullet.negative { background: var(--color-danger); }
+.bullet.highlight { background: var(--color-highlight); }
+.bullet.risk      { background: var(--color-risk); }
+.bullet.note      { background: var(--color-note); }
 
 .missing {
-  color: #9ca3af;
+  color: var(--color-text-faint);
   font-style: italic;
   font-size: 0.875rem;
+}
+
+/* 엑셀: 배지 사각형 + 등급/감성에 셀 테두리 */
+:global([data-theme='excel']) .gradeBadge,
+:global([data-theme='excel']) .sentimentBadge {
+  border: 1px solid var(--color-border);
+}
+
+:global([data-theme='excel']) .bullet {
+  border-radius: 0;
 }

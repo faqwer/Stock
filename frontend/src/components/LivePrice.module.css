@@ -14,7 +14,7 @@
 .label {
   font-size: 0.6875rem;
   font-weight: 600;
-  color: #9ca3af;
+  color: var(--color-text-faint);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   display: flex;
@@ -25,10 +25,10 @@
 .delayedBadge {
   font-size: 0.625rem;
   font-weight: 700;
-  color: #b45309;
-  background: #fef3c7;
-  border: 1px solid #fde68a;
-  border-radius: 0.25rem;
+  color: var(--color-warn-fg);
+  background: var(--color-warn-bg);
+  border: 1px solid var(--color-warn-border);
+  border-radius: var(--radius-sm);
   padding: 0.05rem 0.3rem;
   letter-spacing: 0;
   text-transform: none;
@@ -37,7 +37,8 @@
 .snapshot {
   font-size: 1.0625rem;
   font-weight: 700;
-  color: #6b7280;
+  color: var(--color-text-muted);
+  font-family: var(--font-numeric);
 }
 
 .live {
@@ -46,6 +47,7 @@
   display: inline-flex;
   align-items: baseline;
   gap: 0.4rem;
+  font-family: var(--font-numeric);
 }
 
 .change {
@@ -55,17 +57,17 @@
 
 /* 한국 관례: 상승=빨강, 하락=파랑 */
 .up {
-  color: #dc2626;
+  color: var(--color-up);
 }
 .down {
-  color: #2563eb;
+  color: var(--color-down);
 }
 .flat {
-  color: #374151;
+  color: var(--color-flat);
 }
 
 .arrow {
-  color: #d1d5db;
+  color: var(--color-text-faint);
   font-size: 1.125rem;
   font-weight: 700;
 }
@@ -73,11 +75,12 @@
 .muted {
   font-size: 1rem;
   font-weight: 600;
-  color: #9ca3af;
+  color: var(--color-text-faint);
 }
 
 .time {
   font-size: 0.75rem;
-  color: #9ca3af;
+  color: var(--color-text-faint);
   margin-left: 0.25rem;
+  font-family: var(--font-numeric);
 }

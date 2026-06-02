@@ -9,28 +9,28 @@
   gap: 1rem;
   margin-bottom: 1rem;
   padding-bottom: 0.5rem;
-  border-bottom: 2px solid #e5e7eb;
+  border-bottom: 2px solid var(--color-border-strong);
 }
 
 .title {
   font-size: 1rem;
   font-weight: 700;
-  color: #374151;
+  color: var(--color-text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
 
 .toggle {
   display: inline-flex;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
   overflow: hidden;
 }
 
 .toggleBtn {
   border: none;
-  background: #ffffff;
-  color: #6b7280;
+  background: var(--color-surface-raised);
+  color: var(--color-text-muted);
   font-size: 0.8125rem;
   font-weight: 600;
   padding: 0.375rem 0.875rem;
@@ -39,20 +39,20 @@
 }
 
 .toggleBtn:not(:last-child) {
-  border-right: 1px solid #e5e7eb;
+  border-right: 1px solid var(--color-border);
 }
 
 .toggleBtn:hover {
-  background: #f9fafb;
+  background: var(--color-surface-hover);
 }
 
 .active {
-  background: #111827;
+  background: var(--color-accent);
   color: #ffffff;
 }
 
 .active:hover {
-  background: #111827;
+  background: var(--color-accent);
 }
 
 .chartArea {
@@ -71,8 +71,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.75);
-  color: #9ca3af;
+  background: var(--chart-overlay-bg);
+  color: var(--color-text-faint);
   font-size: 0.9375rem;
   font-weight: 600;
 }
@@ -80,7 +80,7 @@
 .legend {
   margin-top: 0.625rem;
   font-size: 0.75rem;
-  color: #9ca3af;
+  color: var(--color-text-faint);
   display: flex;
   align-items: center;
   gap: 0.375rem;
@@ -90,9 +90,20 @@
 .legendLine {
   display: inline-block;
   width: 1.5rem;
-  border-top: 1px dashed #9ca3af;
+  border-top: 1px dashed var(--chart-baseline);
 }
 
 .delayed {
-  color: #b45309;
+  color: var(--color-warn-fg);
+}
+
+/* 엑셀: 제목 녹색 헤더 */
+:global([data-theme='excel']) .title {
+  background: var(--excel-header-bg);
+  color: var(--excel-header-fg);
+  padding: 0.4rem 0.75rem;
+}
+
+:global([data-theme='excel']) .header {
+  border-bottom-width: 1px;
 }

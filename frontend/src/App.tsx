@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import type { InvestmentReport, ReportListItem } from './types/report'
 import { reportList } from './data/reportList'
+import { useTheme } from './hooks/useTheme'
 import ReportList from './components/ReportList'
 import InvestmentReportView from './components/InvestmentReport'
+import ThemeToggle from './components/ThemeToggle'
 import styles from './App.module.css'
 
 const DELETED_TICKERS_KEY = 'investment-report:deleted-tickers'
@@ -24,6 +26,7 @@ function saveDeletedTickers(tickers: Set<string>): void {
 }
 
 export default function App() {
+  const [theme, setTheme] = useTheme()
   const [deletedTickers, setDeletedTickers] = useState<Set<string>>(loadDeletedTickers)
 
   const visibleItems = reportList.filter((item) => !deletedTickers.has(item.ticker))
@@ -91,6 +94,7 @@ export default function App() {
 
   return (
     <div className={styles.layout}>
+      <ThemeToggle theme={theme} onChange={setTheme} />
       <ReportList
         items={visibleItems}
         selectedTicker={selectedItem?.ticker ?? null}

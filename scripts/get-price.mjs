@@ -25,6 +25,10 @@
  * 실패: 종료코드 1 + stderr 메시지.
  */
 
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readFileSync, writeFileSync } from 'node:fs'
+
 const args = process.argv.slice(2)
 if (args.length < 1) {
   process.stderr.write('Usage: node --env-file=.env scripts/get-price.mjs <ticker> [market]\n')
@@ -51,7 +55,48 @@ const sourceTag = isVts ? 'kis-vts' : 'kis-real'
 const DOMESTIC = new Set(['KOSPI', 'KOSDAQ'])
 const OVERSEAS_EXCD = { NASDAQ: 'NAS', NYSE: 'NYS', AMEX: 'AMS', US: 'NAS' }
 
+// ---------------------------------------------------------------------------
+// 토큰 파일 캐시
+// ---------------------------------------------------------------------------
+// KIS access token은 24h 유효 + 발급이 1분당 1회로 제한된다. 이 스크립트는 매 호출이
+// 별도 프로세스라 모듈 스코프 캐시가 공유되지 않으므로(예: 두 종목 연속 조회 시 두 번째가
+// EGW00133 rate-limit에 걸림), OS 임시 디렉토리에 토큰을 파일로 캐시해 재사용한다.
+// 프록시(frontend/api/quote.ts)의 모듈 캐시와 같은 정책(만료 60초 전 갱신).
+// 파일에는 24h 만료 토큰만 담기며(앱키/시크릿 아님) 0600 권한으로 저장한다.
+const TOKEN_CACHE_FILE = join(tmpdir(), 'kis-token-cache.json')
+
+function readCachedToken(cacheKey) {
+  try {
+    const all = JSON.parse(readFileSync(TOKEN_CACHE_FILE, 'utf8'))
+    const entry = all?.[cacheKey]
+    const now = Math.floor(Date.now() / 1000)
+    if (entry?.accessToken && entry.expiresAt - 60 > now) return entry.accessToken
+  } catch {
+    // 캐시 파일 없음/파손 — 무시하고 새로 발급
+  }
+  return null
+}
+
+function writeCachedToken(cacheKey, accessToken, expiresAt) {
+  let all = {}
+  try {
+    all = JSON.parse(readFileSync(TOKEN_CACHE_FILE, 'utf8')) ?? {}
+  } catch {
+    // 기존 캐시 없음 — 새 객체로 시작
+  }
+  all[cacheKey] = { accessToken, expiresAt }
+  try {
+    writeFileSync(TOKEN_CACHE_FILE, JSON.stringify(all), { mode: 0o600 })
+  } catch {
+    // 캐시 기록 실패는 치명적이지 않음(다음 호출에서 재발급)
+  }
+}
+
 async function getToken() {
+  const cacheKey = baseUrl
+  const cached = readCachedToken(cacheKey)
+  if (cached) return cached
+
   const res = await fetch(`${baseUrl}/oauth2/tokenP`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -63,10 +108,17 @@ async function getToken() {
   })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new Error(`KIS 토큰 발급 실패 (${res.status}): ${text.slice(0, 200)}`)
+    // 토큰 rate-limit(1분 1회)은 캐시가 있으면 거의 안 나지만, 캐시 만료 직후 동시 호출 시 가능
+    const hint = text.includes('EGW00133')
+      ? ' — 토큰 발급은 1분당 1회 제한입니다. 약 1분 후 재시도하세요(직전 호출의 캐시가 곧 재사용됩니다).'
+      : ''
+    throw new Error(`KIS 토큰 발급 실패 (${res.status}): ${text.slice(0, 200)}${hint}`)
   }
   const j = await res.json()
   if (!j?.access_token) throw new Error(`KIS 토큰 응답이 비어 있음: ${JSON.stringify(j).slice(0, 200)}`)
+  const expiresIn = Number(j?.expires_in ?? 0)
+  const expiresAt = Math.floor(Date.now() / 1000) + (expiresIn > 0 ? expiresIn : 86400)
+  writeCachedToken(cacheKey, j.access_token, expiresAt)
   return j.access_token
 }
 

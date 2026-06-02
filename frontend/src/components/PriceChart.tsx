@@ -13,6 +13,21 @@ import type { Candle, ChartInterval } from '../hooks/useQuote'
 import { formatPrice } from '../utils/format'
 import styles from './PriceChart.module.css'
 
+/** 현재 테마의 차트 색을 CSS 변수에서 읽는다(테마 무관, 토큰만 참조). */
+function readChartColors() {
+  const s = getComputedStyle(document.documentElement)
+  const v = (name: string, fallback: string) => s.getPropertyValue(name).trim() || fallback
+  return {
+    bg: v('--chart-bg', '#ffffff'),
+    text: v('--chart-text', '#6b7280'),
+    grid: v('--chart-grid', '#f3f4f6'),
+    scaleBorder: v('--chart-scale-border', '#e5e7eb'),
+    up: v('--chart-up', '#dc2626'),
+    down: v('--chart-down', '#2563eb'),
+    baseline: v('--chart-baseline', '#9ca3af'),
+  }
+}
+
 interface Props {
   candles: Candle[] | undefined
   interval: ChartInterval
@@ -41,32 +56,33 @@ export default function PriceChart({
     const container = containerRef.current
     if (!container) return
 
+    const c = readChartColors()
     const chart = createChart(container, {
       layout: {
-        background: { type: ColorType.Solid, color: '#ffffff' },
-        textColor: '#6b7280',
+        background: { type: ColorType.Solid, color: c.bg },
+        textColor: c.text,
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: '#f3f4f6' },
-        horzLines: { color: '#f3f4f6' },
+        vertLines: { color: c.grid },
+        horzLines: { color: c.grid },
       },
-      rightPriceScale: { borderColor: '#e5e7eb' },
-      timeScale: { borderColor: '#e5e7eb', timeVisible: false },
+      rightPriceScale: { borderColor: c.scaleBorder },
+      timeScale: { borderColor: c.scaleBorder, timeVisible: false },
       crosshair: { mode: 0 },
       height: 320,
       autoSize: false,
       width: container.clientWidth,
     })
 
-    // 한국 관례: 상승=빨강, 하락=파랑
+    // 한국 관례: 상승=빨강, 하락=파랑 (테마 토큰에서 읽음)
     const series = chart.addSeries(CandlestickSeries, {
-      upColor: '#dc2626',
-      downColor: '#2563eb',
-      borderUpColor: '#dc2626',
-      borderDownColor: '#2563eb',
-      wickUpColor: '#dc2626',
-      wickDownColor: '#2563eb',
+      upColor: c.up,
+      downColor: c.down,
+      borderUpColor: c.up,
+      borderDownColor: c.down,
+      wickUpColor: c.up,
+      wickDownColor: c.down,
       priceFormat: { type: 'price', precision: 0, minMove: 1 },
     })
 
@@ -86,6 +102,34 @@ export default function PriceChart({
       seriesRef.current = null
       priceLineRef.current = null
     }
+  }, [])
+
+  // 테마 변경 감지 — <html data-theme> 변화 시 차트 색을 토큰값으로 재적용
+  useEffect(() => {
+    function applyTheme() {
+      const chart = chartRef.current
+      const series = seriesRef.current
+      if (!chart || !series) return
+      const c = readChartColors()
+      chart.applyOptions({
+        layout: { background: { type: ColorType.Solid, color: c.bg }, textColor: c.text },
+        grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
+        rightPriceScale: { borderColor: c.scaleBorder },
+        timeScale: { borderColor: c.scaleBorder },
+      })
+      series.applyOptions({
+        upColor: c.up,
+        downColor: c.down,
+        borderUpColor: c.up,
+        borderDownColor: c.down,
+        wickUpColor: c.up,
+        wickDownColor: c.down,
+      })
+      priceLineRef.current?.applyOptions({ color: c.baseline })
+    }
+    const observer = new MutationObserver(applyTheme)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
   }, [])
 
   // 캔들 데이터 갱신
@@ -119,7 +163,7 @@ export default function PriceChart({
     if (analysisPrice != null) {
       priceLineRef.current = series.createPriceLine({
         price: analysisPrice,
-        color: '#9ca3af',
+        color: readChartColors().baseline,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,

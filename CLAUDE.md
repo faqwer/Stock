@@ -93,8 +93,13 @@ AI 분석 리포트는 **분석 시점의 스냅샷**(`report.currentPrice`, `ge
 - 데이터 소스: **한국투자증권(KIS) Open API**. 무료(증권사 계좌 + 앱키 발급 필요). 모의투자(VTS)와 실전 환경 모두 지원, 시세 데이터는 동일.
 - 정적 SPA라 브라우저에서 KIS를 직접 부르면 CORS·앱키 노출 문제가 있으므로 **서버리스 프록시**(`frontend/api/quote.ts`)가 서버측에서 OAuth 토큰 발급·캐시 후 KIS REST를 호출한다.
 - 로컬 `npm run dev`도 동작하도록 `frontend/vite.config.ts`에 동일 `getQuote`를 import한 `/api/quote` **개발 미들웨어**를 둠(Vercel CLI 불필요).
-- 프론트: `frontend/src/hooks/useQuote.ts`(시세·캔들 fetch) → `LivePrice`(분석시점가 vs 실시간가+변동률) / `PriceChart`(lightweight-charts 캔들, 주봉/월봉 토글, 분석시점가 점선).
+- 프론트: `frontend/src/hooks/useQuote.ts`(시세·캔들 fetch, 백오프 재시도) → `LivePrice`(분석시점가 vs 실시간가+변동률) / `PriceChart`(lightweight-charts 캔들, 주봉/월봉 토글, 분석시점가 점선).
 - 시장 매핑: 국내(KOSPI/KOSDAQ)는 6자리 종목코드 그대로, 해외(NASDAQ/NYSE/AMEX)는 KIS EXCD(`NAS`/`NYS`/`AMS`)로 변환.
+
+**테마 (라이트/다크/엑셀)**
+- `useTheme` 훅 + `<html data-theme>` 속성 + CSS 변수 토큰(`index.css`)으로 3종 테마 전환. **라이트=기본(현행 디자인)**, **다크**, **엑셀=스프레드시트 그리드 룩**(실제 엑셀 조건부서식 색 차용: 좋음 `#C6EFCE`/`#006100`, 보통 `#FFEB9C`, 나쁨 `#FFC7CE` + 격자 보더·모노스페이스 숫자·녹색 헤더 `#217346`).
+- 우상단 `ThemeToggle`로 전환, 선택은 localStorage 유지, 최초 진입은 OS 다크모드 선호를 따름(`index.html` 인라인 스크립트로 FOUC 방지).
+- 컴포넌트 색은 전부 토큰 참조(하드코딩 금지). `PriceChart`는 JS로 색을 칠하므로 `data-theme` 변화를 **MutationObserver**로 감지해 캔들·축 색을 토큰값으로 재적용한다.
 
 **환경변수 (절대 프론트에 노출 금지)**
 - `KIS_APP_KEY` / `KIS_APP_SECRET` : [KIS API 포털](https://apiportal.koreainvestment.com/)에서 앱 등록 후 발급
@@ -103,11 +108,19 @@ AI 분석 리포트는 **분석 시점의 스냅샷**(`report.currentPrice`, `ge
 - **Vercel 배포**: 대시보드 → Settings → Environment Variables에 세 변수 등록.
 - `.env`는 `.gitignore`로 보호되며 절대 커밋되지 않는다.
 
-**KIS 사용 주의**
-- 토큰 발급은 **1분당 1회 rate-limit** + 24h 유효 → `quote.ts`의 모듈 스코프 캐시로 처리(Vercel 인스턴스 cold start 시 재발급). 트래픽이 크게 늘면 Upstash 등 외부 캐시로 승급.
-- 시세 호출은 초당 20건 정도 한도 — 프록시 응답에 5분 CDN 캐시를 걸어 보호한다.
+**KIS 비용 (더블체크 완료 — 2026-06 기준)**
+- **API 사용료 없음(무료)**: 앱키 발급·국내 시세/차트 호출 모두 무과금이다. 매매 *주문*에만 일반 매매수수료가 붙는데, 본 프로젝트는 **시세 조회만** 사용하므로 비용이 발생하지 않는다. (출처: [KIS Developers 이용안내](https://apiportal.koreainvestment.com/howto-use))
+- **예외적으로 비용/신청이 필요한 경우 2가지**:
+  1. **해외 실시간 시세**는 거래소별 유료 시세 약관 신청이 필요할 수 있다(미신청 시 해외 종목 호출 거부 — 예: CME 등 일부 거래소는 시세비용 인상 안내가 별도 공지된다). 국내(KOSPI/KOSDAQ)는 무료.
+  2. **3개월 이상 미거래 시 API 서비스가 자동 해지**될 수 있어 앱키 재발급이 필요할 수 있다.
+- 결론: 현재 구조(국내 시세 조회)에서는 **추가 비용 0원**. 해외 종목으로 확장하거나 실거래를 붙일 때만 위 조건을 재확인한다.
+
+**KIS 사용 주의 (rate-limit·복원력)**
+- 토큰 발급은 **1분당 1회 rate-limit** + 24h 유효:
+  - 프록시(`quote.ts`)는 **모듈 스코프 캐시**(Vercel cold start 시 재발급). 트래픽이 크게 늘면 Upstash 등 외부 캐시로 승급.
+  - 0단계 스크립트(`scripts/get-price.mjs`)는 매 호출이 별도 프로세스라 모듈 캐시가 공유되지 않으므로 **OS 임시 디렉토리에 토큰을 파일 캐시**한다(`kis-token-cache.json`, 0600). 이 캐시가 없으면 두 종목 연속 조회 시 두 번째가 `EGW00133`로 실패한다.
+- 시세 호출은 초당 20건 정도 한도 — 프록시 응답에 5분 CDN 캐시를 걸어 보호한다. 프론트(`useQuote`)는 **429(토큰 한도)·5xx·네트워크 오류 시 백오프 자동 재시도(최대 2회)**, 4xx(종목없음 등)는 즉시 중단한다. 에러 메시지는 상태코드별로 구분되며, 시세 조회가 실패해도 리포트 본문은 그대로 렌더되고 시세·차트 영역만 "시세 없음"으로 degrade된다.
 - 한국 관례 색상: 상승=빨강, 하락=파랑.
-- 해외 시세는 KIS에서 별도 신청이 필요할 수 있다(거래소별 시세 약관). 미신청 시 해외 종목 호출이 거부될 수 있다.
 
 ---
 

@@ -116,7 +116,14 @@ async function getAccessToken(): Promise<string> {
   })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new QuoteError(502, `KIS 토큰 발급 실패 (${res.status}): ${text.slice(0, 200)}`)
+    // EGW00133 = 토큰 발급 1분당 1회 제한. 429로 분류해 클라이언트가 재시도하도록 한다.
+    const isRateLimit = text.includes('EGW00133')
+    throw new QuoteError(
+      isRateLimit ? 429 : 502,
+      isRateLimit
+        ? 'KIS 토큰 발급 한도(1분당 1회)에 걸렸습니다. 잠시 후 다시 시도해 주세요.'
+        : `KIS 토큰 발급 실패 (${res.status}): ${text.slice(0, 200)}`,
+    )
   }
   const json: any = await res.json()
   const accessToken = json?.access_token
@@ -304,7 +311,11 @@ async function getOverseas(params: QuoteParams, excd: string): Promise<QuoteResu
   }
   const priceJson: any = await priceRes.json()
   if (priceJson?.rt_cd && priceJson.rt_cd !== '0') {
-    throw new QuoteError(404, `KIS 응답 오류: ${priceJson.msg1 ?? '해외 시세 없음'}`)
+    // 해외 시세는 KIS에서 거래소별 시세 약관 신청이 필요할 수 있어 거부될 수 있다.
+    throw new QuoteError(
+      404,
+      `KIS 응답 오류: ${priceJson.msg1 ?? '해외 시세 없음'} (해외 시세는 KIS 포털에서 별도 신청이 필요할 수 있습니다)`,
+    )
   }
   const po = priceJson?.output ?? {}
   // 해외 현재가 응답 필드: last=현재가, base=전일종가 (KIS 해외주식 시세 표준)

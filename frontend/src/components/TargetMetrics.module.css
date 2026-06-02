@@ -5,12 +5,12 @@
 .sectionTitle {
   font-size: 1rem;
   font-weight: 700;
-  color: #374151;
+  color: var(--color-text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   margin-bottom: 1rem;
   padding-bottom: 0.5rem;
-  border-bottom: 2px solid #e5e7eb;
+  border-bottom: 2px solid var(--color-border-strong);
 }
 
 .grid {
@@ -20,9 +20,9 @@
 }
 
 .metricCard {
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.75rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
   padding: 1rem 1.25rem;
   display: flex;
   flex-direction: column;
@@ -31,7 +31,7 @@
 
 .metricLabel {
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--color-text-muted);
   font-weight: 600;
   letter-spacing: 0.04em;
 }
@@ -39,37 +39,39 @@
 .metricValue {
   font-size: 1.25rem;
   font-weight: 700;
-  color: #111827;
+  color: var(--color-text-primary);
+  font-family: var(--font-numeric);
 }
 
 .metricValue.positive {
-  color: #059669;
+  color: var(--color-success);
 }
 
 .metricValue.negative {
-  color: #dc2626;
+  color: var(--color-danger);
 }
 
 .metricValue.neutral {
-  color: #374151;
+  color: var(--color-text-secondary);
 }
 
 .metricSub {
   font-size: 0.8rem;
-  color: #9ca3af;
+  color: var(--color-text-faint);
+  font-family: var(--font-numeric);
 }
 
 .entryBox {
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
-  border-radius: 0.75rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
   padding: 1rem 1.25rem;
   margin-top: 1rem;
 }
 
 .entryLabel {
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--color-text-muted);
   font-weight: 600;
   letter-spacing: 0.04em;
   margin-bottom: 0.375rem;
@@ -77,27 +79,27 @@
 
 .entryText {
   font-size: 0.9375rem;
-  color: #111827;
+  color: var(--color-text-primary);
   line-height: 1.6;
 }
 
 .missing {
-  color: #9ca3af;
+  color: var(--color-text-faint);
   font-style: italic;
 }
 
 .fundamentalStopBox {
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
-  border-left: 4px solid #ea580c;
-  border-radius: 0.75rem;
+  background: var(--fstop-bg);
+  border: 1px solid var(--fstop-border);
+  border-left: 4px solid var(--fstop-accent);
+  border-radius: var(--radius-card);
   padding: 0.875rem 1.25rem;
   margin-top: 0.75rem;
 }
 
 .fundamentalStopLabel {
   font-size: 0.75rem;
-  color: #9a3412;
+  color: var(--fstop-label);
   font-weight: 700;
   letter-spacing: 0.04em;
   margin-bottom: 0.375rem;
@@ -105,6 +107,36 @@
 
 .fundamentalStopText {
   font-size: 0.875rem;
-  color: #7c2d12;
+  color: var(--fstop-text);
   line-height: 1.6;
+}
+
+/* 엑셀: 셀 격자 + 값 우측정렬 + hover 하이라이트 + 녹색 헤더 */
+:global([data-theme='excel']) .sectionTitle {
+  background: var(--excel-header-bg);
+  color: var(--excel-header-fg);
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+:global([data-theme='excel']) .grid {
+  gap: 0;
+}
+
+:global([data-theme='excel']) .metricCard {
+  margin: -0.5px;
+  transition: background 0.1s;
+}
+
+:global([data-theme='excel']) .metricCard:hover {
+  background: var(--color-surface-hover);
+}
+
+:global([data-theme='excel']) .metricValue {
+  text-align: right;
+  font-size: 1.125rem;
+}
+
+:global([data-theme='excel']) .metricLabel {
+  text-transform: none;
 }
