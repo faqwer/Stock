@@ -4,3 +4,4 @@
 - [데이터 출처 신뢰도](reference_data_sources.md) — FnGuide/한경/회사 IR 출처별 특성과 시차
 - [등급 판정 휴리스틱](feedback_grading_heuristics.md) — 적자·고PER 성장주의 등급 경계 처리
 - [철강 지주사/포스코홀딩스](sector_steel_posco.md) — 시클리컬 저마진·저PBR·저부채 지주사 분석 기준
+- [IT서비스/SI 섹터](sector_it_services.md) — LG CNS·삼성SDS 등 자산경량 저부채·저마진 SI 분석 기준

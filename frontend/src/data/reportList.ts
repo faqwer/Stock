@@ -6,6 +6,14 @@ import type { ReportListItem } from '../types/report'
  */
 export const reportList: ReportListItem[] = [
   {
+    ticker: '064400',
+    name: 'LG씨엔에스',
+    market: 'KOSPI',
+    verdict: '분할 매수',
+    generatedAt: '2026-06-02T00:29:21.000Z',
+    filePath: '064400-2026-06-02',
+  },
+  {
     ticker: '373220',
     name: 'LG에너지솔루션',
     market: 'KOSPI',
