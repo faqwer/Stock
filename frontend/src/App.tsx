@@ -4,8 +4,11 @@ import { reportList } from './data/reportList'
 import { useTheme } from './hooks/useTheme'
 import ReportList from './components/ReportList'
 import InvestmentReportView from './components/InvestmentReport'
+import DiscoveryPanel from './components/DiscoveryPanel'
 import ThemeToggle from './components/ThemeToggle'
 import styles from './App.module.css'
+
+type Tab = 'reports' | 'discovery'
 
 const DELETED_TICKERS_KEY = 'investment-report:deleted-tickers'
 
@@ -27,6 +30,7 @@ function saveDeletedTickers(tickers: Set<string>): void {
 
 export default function App() {
   const [theme, setTheme] = useTheme()
+  const [tab, setTab] = useState<Tab>('reports')
   const [deletedTickers, setDeletedTickers] = useState<Set<string>>(loadDeletedTickers)
 
   const visibleItems = reportList.filter((item) => !deletedTickers.has(item.ticker))
@@ -93,17 +97,42 @@ export default function App() {
   }, [])
 
   return (
-    <div className={styles.layout}>
+    <div className={styles.shell}>
       <ThemeToggle theme={theme} onChange={setTheme} />
-      <ReportList
-        items={visibleItems}
-        selectedTicker={selectedItem?.ticker ?? null}
-        onSelect={setSelectedItem}
-        onDelete={handleDelete}
-        hasDeleted={deletedTickers.size > 0}
-        onRestore={handleRestore}
-      />
-      <InvestmentReportView report={report} loading={loading} error={error} />
+      <nav className={styles.tabBar} aria-label="페이지 탭">
+        <button
+          type="button"
+          className={`${styles.tab} ${tab === 'reports' ? styles.active : ''}`}
+          onClick={() => setTab('reports')}
+          aria-current={tab === 'reports'}
+        >
+          종목 리포트
+        </button>
+        <button
+          type="button"
+          className={`${styles.tab} ${tab === 'discovery' ? styles.active : ''}`}
+          onClick={() => setTab('discovery')}
+          aria-current={tab === 'discovery'}
+        >
+          🚀 유망 발굴
+        </button>
+      </nav>
+
+      {tab === 'reports' ? (
+        <div className={styles.layout}>
+          <ReportList
+            items={visibleItems}
+            selectedTicker={selectedItem?.ticker ?? null}
+            onSelect={setSelectedItem}
+            onDelete={handleDelete}
+            hasDeleted={deletedTickers.size > 0}
+            onRestore={handleRestore}
+          />
+          <InvestmentReportView report={report} loading={loading} error={error} />
+        </div>
+      ) : (
+        <DiscoveryPanel />
+      )}
     </div>
   )
 }

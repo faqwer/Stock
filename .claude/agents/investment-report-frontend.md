@@ -59,6 +59,42 @@ memory: project
    - 판정 컬러 시맨틱이 일관되고 대비비가 충분한가?
    - 면책 문구가 포함되었는가?
 
+## 유망 종목 발굴 리스트 처리 (Discovery)
+
+`emerging-stock-scout` 에이전트가 산출한 **유망 종목 발굴 리스트**를 입력으로 받으면, 이를 프론트엔드의 **"유망 발굴" 탭**에 반영합니다. (이 작업은 개별 종목 리포트와 별개이며, 풀 분석 파이프라인과 무관하게 호출될 수 있습니다.)
+
+- **데이터 저장(날짜 기준 병합 규칙)**: 발굴 리스트는 `frontend/public/discovery/discovered-list.json` **단일 파일**로 관리합니다. 새 발굴을 반영할 때 기존 파일의 `asOfDate`와 새 발굴의 `asOfDate`를 비교합니다.
+  - **같은 날(asOfDate 동일)** → **누적(append)**: 기존 파일을 읽어 새 종목을 **추가**합니다. `stocks`는 `ticker` 기준 중복 제거(같은 종목이면 새 항목으로 갱신), `leadingThemes`는 `name` 기준 중복 제거하여 병합합니다. 리스트를 리셋하지 않습니다.
+  - **다른 날(asOfDate 상이) 또는 파일 없음** → **초기화(replace)**: 기존 내용을 버리고 새 발굴 결과로 **전량 교체**합니다(새로운 하루의 리스트 시작).
+  - 두 경우 모두 `generatedAt`을 갱신 시각으로 최신화하고, `asOfDate`는 발굴 기준일로 둡니다.
+  - 참고: 프론트엔드(`DiscoveryPanel`)는 표시 시점에도 `asOfDate`가 **로컬 오늘 날짜와 다르면 자동으로 빈 상태로 초기화**해 보여줍니다(stale 가드). 따라서 데이터가 남아 있어도 다른 날에는 "오늘 발굴 없음"으로 노출됩니다.
+- **스키마**(`frontend/src/types/report.ts`의 `DiscoveryListData`와 일치해야 함):
+  ```json
+  {
+    "generatedAt": "ISO-8601",
+    "asOfDate": "YYYY-MM-DD",
+    "marketScope": "KOSPI/KOSDAQ",
+    "leadingThemes": [{ "name": "테마명", "reason": "부각 사유" }],
+    "stocks": [
+      {
+        "ticker": "000000",
+        "name": "한글 종목명",
+        "market": "KOSPI|KOSDAQ",
+        "sector": "소속 섹터/테마",
+        "style": "momentum|stable",
+        "conviction": 4,
+        "riskLevel": "Low|Medium|High",
+        "signals": ["정책 수혜", "외국인 순매수"],
+        "comment": "2~3줄 코멘트"
+      }
+    ],
+    "disclaimer": "본 자료는 정보 제공 목적의 탐색적 스캔이며 투자 권유가 아닙니다."
+  }
+  ```
+- **가격 금지**: 발굴 리스트에는 가격 필드를 넣지 않습니다(스카우트 정책상 LLM 추측가 금지). `conviction`은 1~5 정수, `riskLevel`은 `Low`/`Medium`/`High` 중 하나, `ticker`는 6자리 코드여야 합니다.
+- **컴포넌트는 이미 존재**: 탭 UI(`frontend/src/App.tsx`의 페이지 탭), 발굴 패널(`frontend/src/components/DiscoveryPanel.tsx` + `.module.css`), 타입(`DiscoveryListData`)은 이미 구현돼 있습니다. **평상시에는 JSON 파일만 갱신**하면 되고, 컴포넌트를 다시 만들 필요가 없습니다. (구조가 없거나 변경이 필요할 때만 컴포넌트를 손봅니다.)
+- 저장 후 사용자에게 저장 경로(`frontend/public/discovery/discovered-list.json`)와 확인 방법("유망 발굴" 탭)을 안내합니다.
+
 ## 작업 방식
 
 - 먼저 기존 프로젝트 구조와 프론트엔드 관행(빌드 도구, 디렉터리, 스타일링 방식)을 파악한 뒤 그에 맞춰 작업합니다. 관행이 불명확하면 합리적 기본값(Vite + React + CSS Modules)을 제안하고 진행 전 확인을 받습니다.

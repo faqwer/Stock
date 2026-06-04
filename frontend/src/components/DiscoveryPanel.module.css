@@ -1,0 +1,380 @@
+.panel {
+  flex: 1;
+  min-width: 0;
+  padding: 2rem 2.5rem 3rem;
+  background: var(--color-bg);
+  overflow-y: auto;
+}
+
+@media (max-width: 768px) {
+  .panel {
+    padding: 1.25rem 1rem 2rem;
+  }
+}
+
+/* ── 상태 메시지 ─────────────────────────────── */
+.stateMessage {
+  color: var(--color-text-muted);
+  font-size: 0.9375rem;
+  padding: 2rem 0;
+}
+
+/* ── 헤더 ────────────────────────────────────── */
+.header {
+  margin-bottom: 1.5rem;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.title {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--color-text-primary);
+}
+
+.scope {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-accent);
+  background: var(--color-accent-soft-bg);
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--radius-pill);
+  letter-spacing: 0.02em;
+}
+
+.asOf {
+  margin-top: 0.4rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  font-family: var(--font-numeric);
+}
+
+/* ── 빈 상태 ─────────────────────────────────── */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 3.5rem 1.5rem;
+  text-align: center;
+  background: var(--color-surface);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-card);
+}
+
+.emptyTitle {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}
+
+.emptyHint {
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+  max-width: 32rem;
+  line-height: 1.6;
+}
+
+/* ── 섹션 공통 ───────────────────────────────── */
+.sectionTitle {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 0.75rem;
+}
+
+/* ── 주도 테마 칩 ────────────────────────────── */
+.themes {
+  margin-bottom: 1.75rem;
+}
+
+.themeList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.625rem;
+}
+
+.themeChip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.625rem 0.875rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-accent);
+  border-radius: var(--radius-box);
+  max-width: 22rem;
+}
+
+.themeName {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.themeReason {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
+/* ── 종목 테이블 ─────────────────────────────── */
+.listSection {
+  margin-bottom: 1.25rem;
+}
+
+.listHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.listHeader .sectionTitle {
+  margin-bottom: 0;
+}
+
+/* 유형 필터(전체/모멘텀/안정) */
+.filterGroup {
+  display: inline-flex;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+  overflow: hidden;
+}
+
+.filterBtn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.filterBtn:not(:last-child) {
+  border-right: 1px solid var(--color-border);
+}
+
+.filterBtn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+.filterActive {
+  background: var(--color-accent);
+  color: #ffffff;
+}
+
+.filterActive:hover {
+  background: var(--color-accent);
+  color: #ffffff;
+}
+
+.tableWrap {
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-raised);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.table thead th {
+  text-align: left;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.75rem 0.875rem;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border-strong);
+  white-space: nowrap;
+}
+
+.table tbody td {
+  padding: 0.875rem;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+  color: var(--color-text-secondary);
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.table tbody tr:hover {
+  background: var(--color-surface-hover);
+}
+
+.colRank {
+  width: 2.5rem;
+  color: var(--color-text-faint);
+  font-family: var(--font-numeric);
+}
+
+.colName {
+  min-width: 13rem;
+}
+
+.stockName {
+  display: block;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.stockMeta {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+  font-family: var(--font-numeric);
+  margin-top: 0.1rem;
+}
+
+.stockComment {
+  display: block;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  line-height: 1.45;
+  margin-top: 0.4rem;
+}
+
+.colStyle {
+  width: 4.5rem;
+}
+
+.styleBadge {
+  display: inline-block;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  padding: 0.15rem 0.55rem;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.styleMomentum {
+  background: var(--color-accent-soft-bg);
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.styleStable {
+  background: var(--tone-strong-bg);
+  color: var(--tone-strong-fg);
+  border-color: var(--tone-strong-border);
+}
+
+.colSector {
+  min-width: 7rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.colConv {
+  width: 6rem;
+  white-space: nowrap;
+}
+
+.stars {
+  color: var(--color-risk);
+  letter-spacing: 0.05em;
+  font-size: 0.875rem;
+}
+
+.colRisk {
+  width: 4rem;
+}
+
+.riskBadge {
+  display: inline-block;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  padding: 0.15rem 0.55rem;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.riskLow {
+  background: var(--tone-strong-bg);
+  color: var(--tone-strong-fg);
+}
+
+.riskMedium {
+  background: var(--tone-neutral-bg);
+  color: var(--tone-neutral-fg);
+}
+
+.riskHigh {
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
+}
+
+.colSignals {
+  min-width: 14rem;
+}
+
+.signalTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.signalTag {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  padding: 0.12rem 0.5rem;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+/* ── 다음 단계 안내 / 면책 ───────────────────── */
+.nextStep {
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  padding: 0.75rem 0;
+}
+
+.disclaimer {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border);
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+  line-height: 1.5;
+}
+
+/* ── 엑셀 테마: 격자·녹색 헤더 ──────────────── */
+:global([data-theme='excel']) .table thead th {
+  background: var(--excel-header-bg);
+  color: var(--excel-header-fg);
+  border-right: 1px solid var(--color-border);
+}
+
+:global([data-theme='excel']) .table tbody td {
+  border-right: 1px solid var(--color-border);
+}
+
+:global([data-theme='excel']) .signalTag,
+:global([data-theme='excel']) .themeChip {
+  border-radius: 0;
+}
