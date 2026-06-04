@@ -7,3 +7,4 @@
 - [IT서비스/SI 섹터](sector_it_services.md) — LG CNS·삼성SDS 등 자산경량 저부채·저마진 SI 분석 기준
 - [가전/전장 복합 제조사](sector_consumer_electronics.md) — LG전자 등 저마진·중부채·저멀티플 가전+전장 분석 기준
 - [반도체 대형주](sector_semiconductor_largecap.md) — 삼성전자 등 순현금·저부채 안정성·사이클성 마진·우선주 밸류에이션 기준
+- [로봇 콘셉트주](sector_robotics_concept.md) — 두산로보틱스 등 무차입 순현금 + 깊은 적자 상충(수익성 D/안정성 A) 분석 기준

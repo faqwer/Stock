@@ -6,6 +6,14 @@ import type { ReportListItem } from '../types/report'
  */
 export const reportList: ReportListItem[] = [
   {
+    ticker: '454910',
+    name: '두산로보틱스',
+    market: 'KOSPI',
+    verdict: '분할 매수',
+    generatedAt: '2026-06-04T06:52:30.000Z',
+    filePath: '454910-2026-06-04',
+  },
+  {
     ticker: '005935',
     name: '삼성전자우',
     market: 'KOSPI',
