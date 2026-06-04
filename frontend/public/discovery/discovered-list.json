@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-06-04T09:30:00.000Z",
+  "generatedAt": "2026-06-04T10:00:00.000Z",
   "asOfDate": "2026-06-04",
   "marketScope": "KOSPI/KOSDAQ",
   "leadingThemes": [
@@ -13,7 +13,15 @@
     { "name": "통신(현금흐름·배당 정상화)", "reason": "경기 무관 안정적 현금흐름, 통신3사 영업이익 4조 회복·배당 정상화" },
     { "name": "필수소비재(해자·고배당)", "reason": "비탄력 수요 기반 강한 해자, KT&G 4년 2.4조 배당계획·해외궐련 고성장" },
     { "name": "손해보험(자본력·CSM)", "reason": "업계1위 자본력·CSM 14.4조 미래이익 버퍼, 밸류업 배당 확대 여력" },
-    { "name": "유틸리티(흑자 기조)", "reason": "한전 1Q OP 3.78조 흑자기조 유지(연료비 변동 변수 상존)" }
+    { "name": "유틸리티(흑자 기조)", "reason": "한전 1Q OP 3.78조 흑자기조 유지(연료비 변동 변수 상존)" },
+    { "name": "휴머노이드/협동로봇 완성·플랫폼", "reason": "미·중 휴머노이드 경쟁 본격화, 피지컬 AI 키워드로 로봇 밸류체인 재평가·외국인 로테이션 유입" },
+    { "name": "로봇 액추에이터", "reason": "휴머노이드 1대당 다수의 정밀 액추에이터 필요, NVIDIA 시뮬레이터 생태계 연계로 채택 모멘텀" },
+    { "name": "정밀 감속기(하모닉/RV)", "reason": "휴머노이드 관절 핵심 부품, 일제 의존 탈피·국산화가 투자 포인트" },
+    { "name": "로봇 구동 모터/드라이브", "reason": "액추에이터 내재화 밸류체인 확장, 산업용 모터 기반의 로봇 진출" },
+    { "name": "HBM4/메모리 슈퍼사이클", "reason": "SK하이닉스 1Q26 영업익 사상최대·HBM4 점유 54~55%, 목표가 270~300만원 상향·메모리 리레이팅" },
+    { "name": "HBM TC본더 장비", "reason": "HBM4(6세대) 전환기 열압착 본더 수요, 1Q 수주공백→2Q 수주재개 사이클" },
+    { "name": "HBM 검사·레이저 소부장", "reason": "다이 단위 검사(큐브프로버)·레이저 가공 수요 확대" },
+    { "name": "시스템반도체 후공정 테스트", "reason": "AI 가속기·HBM 증설로 후공정 투자 비중 확대" }
   ],
   "stocks": [
     {
@@ -86,12 +94,12 @@
       "ticker": "454910",
       "name": "두산로보틱스",
       "market": "KOSPI",
-      "sector": "로봇/피지컬AI",
+      "sector": "로봇·협동로봇",
       "style": "momentum",
-      "conviction": 4,
+      "conviction": 3,
       "riskLevel": "High",
-      "signals": ["외국인 순매수", "신고가(장중 급등)", "휴머노이드 기대"],
-      "comment": "협동로봇 선두로 산업 자동화 수요와 휴머노이드 기대가 결합. 외국인 순매수와 신고가 흐름. 밸류 부담·기대 선반영으로 변동성 큼."
+      "signals": ["주도 테마 편입", "외국인 로테이션 유입"],
+      "comment": "협동로봇 대표주로 피지컬 AI 테마 외국인 로테이션 유입. 밸류에이션 부담은 있으나 테마 대표성 높음."
     },
     {
       "ticker": "064350",
@@ -136,6 +144,116 @@
       "riskLevel": "Medium",
       "signals": ["사업 모멘텀(중동 대공방어 수출 논의)", "천궁-II·L-SAM 추가 수출", "주도 테마 편입"],
       "comment": "사우디·UAE·이라크 등과 천궁-II 및 L-SAM 추가 수출 논의 활발. 방산 테마 내 유도무기 수혜주로 수주 확정 시 모멘텀 강화."
+    },
+    {
+      "ticker": "000660",
+      "name": "SK하이닉스",
+      "market": "KOSPI",
+      "sector": "반도체·HBM4 메모리",
+      "style": "momentum",
+      "conviction": 5,
+      "riskLevel": "Medium",
+      "signals": ["실적 서프라이즈", "목표가 상향", "신고가 돌파", "외국인 순매수"],
+      "comment": "1Q26 영업이익 사상 최대, HBM4 시장 점유 54~55%. 증권가 목표가 270~300만원 상향, 종가 사상최고가 경신. 메모리 리레이팅의 핵심 대장주."
+    },
+    {
+      "ticker": "108490",
+      "name": "로보티즈",
+      "market": "KOSDAQ",
+      "sector": "로봇·액추에이터",
+      "style": "momentum",
+      "conviction": 4,
+      "riskLevel": "High",
+      "signals": ["주도 테마 편입", "사업 모멘텀", "신제품 공개"],
+      "comment": "다이나믹셀이 NVIDIA 시뮬레이터 표준에 등록, 자체 휴머노이드 'AI Sapiens' 공개. 액추에이터 100만개 시대로 피지컬 AI 순도 높음. 변동성 큰 테마주."
+    },
+    {
+      "ticker": "042700",
+      "name": "한미반도체",
+      "market": "KOSPI",
+      "sector": "반도체·HBM TC본더",
+      "style": "momentum",
+      "conviction": 4,
+      "riskLevel": "High",
+      "signals": ["사업 모멘텀", "수급 유입", "수주 재개"],
+      "comment": "1Q 실적쇼크는 HBM 기술교체 일시 수주공백 해석. 2Q부터 HBM4용 TC본더 수주 재개가 반등 트리거이며 외국인 순매수 유입. 실적·수급 베팅 성격."
+    },
+    {
+      "ticker": "089030",
+      "name": "테크윙",
+      "market": "KOSDAQ",
+      "sector": "반도체·HBM 검사",
+      "style": "momentum",
+      "conviction": 4,
+      "riskLevel": "High",
+      "signals": ["주도 테마 편입", "사업 모멘텀", "대형 납품"],
+      "comment": "큐브프로버(다이 단위 HBM 검사)가 SK하이닉스 라인 진입 + 삼성 양산 공급 시작. HBM 검사 소부장 대표 순수주."
+    },
+    {
+      "ticker": "058610",
+      "name": "에스피지",
+      "market": "KOSDAQ",
+      "sector": "로봇·감속기",
+      "style": "momentum",
+      "conviction": 4,
+      "riskLevel": "High",
+      "signals": ["주도 테마 편입", "사업 모멘텀"],
+      "comment": "SH(하모닉)+SR(RV) 감속기 풀라인업이 강점. 2월 신고가 후 조정 구간이나 휴머노이드 관절 감속기 수요의 대표주."
+    },
+    {
+      "ticker": "005930",
+      "name": "삼성전자",
+      "market": "KOSPI",
+      "sector": "반도체·HBM4/파운드리",
+      "style": "momentum",
+      "conviction": 4,
+      "riskLevel": "Medium",
+      "signals": ["사업 모멘텀", "수주 확보", "대형주 수급"],
+      "comment": "HBM4 업계 최초 양산 출하·AMD 수주로 SK 독주에 균열. 파운드리·메모리 동시 레버리지 대형주, 수급 안정성으로 위험 Medium."
+    },
+    {
+      "ticker": "039030",
+      "name": "이오테크닉스",
+      "market": "KOSDAQ",
+      "sector": "반도체·레이저 소부장",
+      "style": "momentum",
+      "conviction": 4,
+      "riskLevel": "Medium",
+      "signals": ["주도 테마 편입", "실적 모멘텀"],
+      "comment": "HBM 레이저 공정(그루빙·마킹 등) 소부장. AI·HBM 증설 사이클 수혜로 실적 모멘텀 부각."
+    },
+    {
+      "ticker": "131970",
+      "name": "두산테스나",
+      "market": "KOSDAQ",
+      "sector": "반도체·후공정 테스트",
+      "style": "momentum",
+      "conviction": 3,
+      "riskLevel": "Medium",
+      "signals": ["사업 모멘텀", "후공정 투자 확대"],
+      "comment": "시스템반도체 후공정 테스트 전문. 패키징 고도화·AI가속기 수요로 후공정 투자 비중 확대 수혜."
+    },
+    {
+      "ticker": "389500",
+      "name": "에스비비테크",
+      "market": "KOSDAQ",
+      "sector": "로봇·감속기 국산화",
+      "style": "momentum",
+      "conviction": 3,
+      "riskLevel": "High",
+      "signals": ["주도 테마 편입", "사업 모멘텀"],
+      "comment": "하모닉 감속기 국산화로 일제 대비 약 30% 저렴, 원가절감 수요처에 매력. 테마 순도 높지만 소형주라 변동성 큼."
+    },
+    {
+      "ticker": "160190",
+      "name": "하이젠알앤엠",
+      "market": "KOSDAQ",
+      "sector": "로봇·모터/드라이브",
+      "style": "momentum",
+      "conviction": 3,
+      "riskLevel": "High",
+      "signals": ["주도 테마 편입", "사업 모멘텀"],
+      "comment": "로봇용 모터·드라이브로 액추에이터 내재화 밸류체인의 한 축. 소형 테마주로 변동성 높음."
     },
     {
       "ticker": "105560",
