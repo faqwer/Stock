@@ -1,0 +1,26 @@
+.wrap {
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+}
+.table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.table th, .table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--color-border); }
+.table th { font-weight: 600; color: var(--color-text-muted); font-size: 0.8rem; background: var(--color-surface); }
+.table tbody tr:last-child td { border-bottom: 0; }
+.table tbody tr:hover { background: var(--color-surface-hover); }
+.num { text-align: right; font-family: var(--font-numeric); font-variant-numeric: tabular-nums; }
+.time { font-family: var(--font-numeric); color: var(--color-text-muted); }
+.buy { color: var(--color-up); font-weight: 600; }
+.sell { color: var(--color-down); font-weight: 600; }
+.dryrun {
+  margin-left: 6px; padding: 1px 6px; font-size: 0.65rem; font-weight: 600;
+  color: var(--color-warn-fg); background: var(--color-warn-bg); border: 1px solid var(--color-warn-border);
+  border-radius: 3px;
+}
+.strategy { font-size: 0.75rem; color: var(--color-text-muted); margin-top: 2px; }
+.reason { color: var(--color-text-secondary); }
+.empty {
+  padding: 32px 20px; border-radius: 12px; border: 1px dashed var(--color-border);
+  color: var(--color-text-muted); text-align: center; font-size: 0.95rem;
+}

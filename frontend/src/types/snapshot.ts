@@ -1,0 +1,74 @@
+/**
+ * 대시보드가 소비하는 스냅샷 스키마.
+ * 생성자: scripts/settle-day.mjs (docs/ARCHITECTURE.md §11)
+ * 위치: frontend/public/state/snapshot.json
+ */
+
+export type Regime = 'UPTREND' | 'SIDEWAYS' | 'CORRECTION' | 'DOWNTREND'
+export type Side = 'BUY' | 'SELL'
+export type Conviction = 'HIGH' | 'MEDIUM' | 'LOW'
+export type TradingMode = 'paper' | 'live'
+
+export interface RegimeInfo {
+  regime: Regime
+  confidence: number
+  evidence: string[]
+}
+
+export interface PortfolioSummary {
+  positionsCount: number
+  totalUnrealizedPct: number
+  todayRealizedPnlPct: number
+  todayTradeCount: number
+}
+
+export interface EodExit {
+  reason: string
+  scheduledAt: string
+}
+
+export interface PositionInfo {
+  ticker: string
+  name: string | null
+  qty: number
+  avgPrice: number
+  lastPrice: number
+  unrealizedPct: number | null
+  holdingDays: number
+  strategyTag: string | null
+  stopLoss: number | null
+  tp1: number | null
+  tp2: number | null
+  trailingActive: boolean
+  eodExit: EodExit | null
+}
+
+export interface TradeInfo {
+  time: string | null
+  ticker: string
+  side: Side
+  qty: number
+  price: number | null
+  reason: string
+  strategyTag: string | null
+  dryRun: boolean
+}
+
+export interface WatchlistItem {
+  ticker: string
+  name: string | null
+  strategyTag: string | null
+  conviction: Conviction | null
+}
+
+export interface Snapshot {
+  date: string
+  generatedAt: string
+  mode: TradingMode
+  regime: RegimeInfo | null
+  portfolio: PortfolioSummary
+  positions: PositionInfo[]
+  todayTrades: TradeInfo[]
+  watchlist: WatchlistItem[]
+  disclaimer: string
+}

@@ -1,0 +1,16 @@
+{
+  "date": "2026-07-28",
+  "generatedAt": "2026-07-28T13:32:51.671Z",
+  "mode": "paper",
+  "regime": null,
+  "portfolio": {
+    "positionsCount": 0,
+    "totalUnrealizedPct": 0,
+    "todayRealizedPnlPct": 0,
+    "todayTradeCount": 0
+  },
+  "positions": [],
+  "todayTrades": [],
+  "watchlist": [],
+  "disclaimer": "본 정보는 자동매매 시스템의 스냅샷으로 투자 자문이 아닙니다."
+}

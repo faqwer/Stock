@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+/**
+ * 카카오톡 연동 점검 CLI.
+ *
+ * 사용:
+ *   node --env-file=.env scripts/kakao-test.mjs
+ *   node --env-file=.env scripts/kakao-test.mjs "임의 메시지"
+ *
+ * 검증 항목:
+ *   1) KAKAO_REST_API_KEY / KAKAO_REFRESH_TOKEN 로드 여부
+ *   2) access_token 자동 갱신 (state/kakao-token.json)
+ *   3) 실제 "나에게 보내기" 발송 성공
+ */
+
+import { readJSON, statePath } from '../engine/state.mjs'
+import { sendText } from '../engine/notify/kakao.mjs'
+
+const custom = process.argv.slice(2).join(' ').trim()
+const text =
+  custom ||
+  `카카오톡 연동 점검 — 자동매매\n\n시각: ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}\n환경: ${(process.env.TRADING_MODE ?? 'paper').toUpperCase()}\n\n이 메시지가 보이면 매매 알림이 정상 동작합니다.`
+
+if (!process.env.KAKAO_REST_API_KEY?.trim() || !process.env.KAKAO_REFRESH_TOKEN?.trim()) {
+  process.stderr.write('❌ .env에 KAKAO_REST_API_KEY / KAKAO_REFRESH_TOKEN 이 없습니다.\n')
+  process.exit(1)
+}
+
+console.log('메시지 발송 중...')
+const r = await sendText(text)
+if (r.ok) {
+  console.log('✅ 발송 성공')
+  const st = readJSON(statePath('kakao-token.json'))
+  if (st?.accessTokenExpiresAt) {
+    const remaining = st.accessTokenExpiresAt - Math.floor(Date.now() / 1000)
+    console.log(`   access_token 만료까지 ${Math.floor(remaining / 60)}분 남음`)
+  }
+  process.exit(0)
+} else {
+  console.error('❌ 발송 실패:', r.error ?? r.response ?? r)
+  process.exit(1)
+}

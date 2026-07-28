@@ -1,0 +1,102 @@
+/**
+ * KIS 국내 시세 조회 (docs/ARCHITECTURE.md §5.2)
+ *
+ * 현재가(FHKST01010100)와 일/주/월봉(FHKST03010100) 두 API만 다룬다.
+ * 해외 종목은 이 프로젝트 대상 밖(국내 KOSPI/KOSDAQ만).
+ *
+ * 모든 호출은 limiter.acquire()를 통과한다. 가격 sanity check(§9.4)는 호출자 책임.
+ */
+
+import { getToken, kisConfig, commonHeaders } from './auth.mjs'
+import { acquire } from './limiter.mjs'
+
+function num(v) {
+  if (v === null || v === undefined || v === '') return null
+  const n = typeof v === 'string' ? Number(v) : v
+  return Number.isFinite(n) ? n : null
+}
+
+function assertTicker(ticker) {
+  if (!/^\d{6}$/.test(String(ticker))) {
+    throw new Error(`국내 ticker는 6자리 숫자여야 합니다: ${ticker}`)
+  }
+}
+
+/** 현재가 조회. { price, previousClose, open, high, low, volume, changePct } */
+export async function getPrice(ticker, config = kisConfig()) {
+  assertTicker(ticker)
+  await acquire()
+  const token = await getToken(config)
+  const url = new URL(`${config.baseUrl}/uapi/domestic-stock/v1/quotations/inquire-price`)
+  url.searchParams.set('fid_cond_mrkt_div_code', 'J')
+  url.searchParams.set('fid_input_iscd', ticker)
+  const res = await fetch(url, { headers: commonHeaders(config, token, 'FHKST01010100') })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`KIS 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
+  }
+  const j = await res.json()
+  if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '시세 없음'}`)
+  const o = j?.output ?? {}
+  return {
+    ticker,
+    price: num(o.stck_prpr),
+    previousClose: num(o.stck_prdy_clpr ?? o.stck_sdpr),
+    open: num(o.stck_oprc),
+    high: num(o.stck_hgpr),
+    low: num(o.stck_lwpr),
+    volume: num(o.acml_vol),
+    changePct: num(o.prdy_ctrt),
+    asOfEpochSec: Math.floor(Date.now() / 1000),
+  }
+}
+
+function yyyymmdd(d) {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}${m}${day}`
+}
+
+/**
+ * 일/주/월봉 조회. period: 'D' | 'W' | 'M' | 'Y'
+ * from/to 미지정 시 오늘 기준 최근 100 영업일 정도(달력 150일)로 자동 설정.
+ * 반환: [{ date, open, high, low, close, volume }, ...] — 최신이 앞
+ */
+export async function getCandles(
+  ticker,
+  { period = 'D', from, to, adjusted = true } = {},
+  config = kisConfig(),
+) {
+  assertTicker(ticker)
+  const today = new Date()
+  const start = from ?? yyyymmdd(new Date(today.getTime() - 150 * 86400_000))
+  const end = to ?? yyyymmdd(today)
+
+  await acquire()
+  const token = await getToken(config)
+  const url = new URL(`${config.baseUrl}/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice`)
+  url.searchParams.set('FID_COND_MRKT_DIV_CODE', 'J')
+  url.searchParams.set('FID_INPUT_ISCD', ticker)
+  url.searchParams.set('FID_INPUT_DATE_1', start)
+  url.searchParams.set('FID_INPUT_DATE_2', end)
+  url.searchParams.set('FID_PERIOD_DIV_CODE', period)
+  url.searchParams.set('FID_ORG_ADJ_PRC', adjusted ? '0' : '1')
+
+  const res = await fetch(url, { headers: commonHeaders(config, token, 'FHKST03010100') })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`KIS 캔들 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
+  }
+  const j = await res.json()
+  if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '캔들 없음'}`)
+  const arr = Array.isArray(j?.output2) ? j.output2 : []
+  return arr.map((r) => ({
+    date: r.stck_bsop_date,
+    open: num(r.stck_oprc),
+    high: num(r.stck_hgpr),
+    low: num(r.stck_lwpr),
+    close: num(r.stck_clpr),
+    volume: num(r.acml_vol),
+  }))
+}
