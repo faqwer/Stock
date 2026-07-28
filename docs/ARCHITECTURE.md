@@ -1,0 +1,463 @@
+# 아키텍처 — 자동매매(모의) 시스템
+
+> 이 문서는 **단일 진실 원천(SSOT)** 이다. 에이전트 정의는 이 문서를 참조만 하고 내용을 복사하지 않는다.
+> 에이전트가 필요한 절만 읽도록 설계돼 있다(§번호로 지정해 전달).
+
+---
+
+## §1. 시스템 개요
+
+국내(KOSPI/KOSDAQ) 주식을 대상으로,
+
+1. **시장 국면**(상승/조정/하락/횡보)을 판정해 국면별 리스크 파라미터를 정한다.
+2. 정량 스크리닝 + 재무제표 분석으로 **상승 확률이 높은 종목**을 선발한다.
+3. 선발 종목에 **진입가·손절선·익절선·포지션 사이즈**를 확정한 당일 매매계획을 만든다.
+4. 장중에는 **LLM 없이** 결정론적 엔진이 계획을 집행한다(감시·진입·손절·익절).
+5. 매수/매도 시점마다 **카카오톡으로 전략 근거를 포함한 메시지**를 보낸다.
+6. 당일 청산되지 않은 포지션은 **장후에 손절·익절선을 재배치**해 다음 날로 넘긴다.
+
+주문은 **KIS 모의투자(VTS) 실주문 API**로 전송한다. 체결·잔고·수익률은 증권사가 관리한다.
+
+### 실행 구조
+
+```
+[로컬 PC — 트레이딩 엔진]                    [Vercel Hobby — 대시보드]
+08:30  장전 브리핑 (LLM 호출 유일 구간)
+         → state/plan-YYYY-MM-DD.json
+08:50  데몬 기동
+         → 보유 10초 / 관심 60초 폴링              읽기 전용 뷰어
+         → 손절·익절 판정 (룰, LLM 0토큰)          state/*.json 스냅샷을
+         → KIS 모의주문 전송                  ←──  public/state/ 로 커밋해 표시
+         → 카카오톡 알림
+15:30  장 종료
+15:40  장후 정산 + 익일 라인 재배치 + git push
+```
+
+**Vercel Cron은 사용하지 않는다.** Hobby 플랜은 크론 최소 간격이 **1일 1회**이고 실행 시각 정밀도가 **±59분**이어서(`*/5 * * * *` 같은 표현은 배포 자체가 거부됨) 장중 감시에 쓸 수 없다. Vercel은 순수 뷰어 역할만 한다.
+
+---
+
+## §2. 토큰 예산 — 설계 제1원칙
+
+LLM은 **판단이 필요한 곳에만** 쓴다. 반복·계산·감시는 전부 Node 코드가 한다.
+
+### 2.1 절감 레버 (효과 순)
+
+| # | 레버 | 내용 | 효과 |
+|---|------|------|------|
+| 1 | **장중 LLM 0토큰** | 09:00~15:30 감시 루프는 순수 결정론 엔진. 하루 약 2,000틱을 LLM에 태우지 않는다 | 절감의 99% |
+| 2 | **사전 정량 압축** | LLM에 넘기기 전 스크립트가 후보를 수백 종목 → 12~15종목으로 축소 | 입력 토큰 20배↓ |
+| 3 | **지표만 전달** | 원시 캔들·재무 원문 금지. 스크립트가 계산한 숫자 요약(20~40줄)만 전달 | 입력 토큰 10배↓ |
+| 4 | **재무 분석 캐시** | 종목당 `cache/fundamentals/<code>.json`, TTL 30일. 분기 실적 발표 시에만 무효화 | 재분석 대부분 제거 |
+| 5 | **모델 등급 배분** | git·정산은 Haiku, 분석은 Sonnet, 최종 판단·설계만 Opus | 단가 최적화 |
+| 6 | **JSON 전용 출력** | 에이전트 산출물은 구조화 JSON. 산문 설명 금지 | 출력 토큰 3~5배↓ |
+| 7 | **에이전트 정의 경량화** | 정의 파일은 목표 2~5KB. 공용 스펙은 이 문서를 §참조 | 스폰당 고정비↓ |
+| 8 | **일일 호출 상한** | `state/llm-budget.json`에 호출 카운트. 상한 초과 시 중단하고 사람에게 보고 | 폭주 방지 |
+| 9 | **ponytail 개발 방식** | 코드를 쓰기 전 결정 사다리로 필요성 검증. 요청되지 않은 추상화·보일러플레이트 금지 | 생성 토큰 20%대↓ |
+
+레버 9의 근거: [ponytail](https://github.com/DietrichGebert/ponytail) 벤치마크(FastAPI+React 12개 실과제)에서 LOC 54%↓, 토큰 22%↓, 비용 20%↓, 안전성 준수 100% 유지. 코드가 짧아지면 그 코드를 **읽고 수정하는 이후 모든 세션**의 입력 토큰도 함께 줄어들기 때문에 복리로 작용한다.
+
+**단, 이 레버는 §9 안전장치에 적용되지 않는다.** 멱등성 가드·rate limiter·원자적 쓰기·입력 검증은 짧아서 가치 있는 코드가 아니라 있어서 가치 있는 코드다. 간결성을 이유로 이들을 줄이는 것은 절감이 아니라 손실 위험이다. `code-reviewer`도 이 구분을 지킨다.
+
+### 2.2 일일 LLM 호출 예산
+
+| 시각 | 에이전트 | 모델 | 호출 | 조건 |
+|------|----------|------|------|------|
+| 08:30 | `market-regime-analyst` | Sonnet | 1 | 매일 |
+| 08:35 | `stock-screener` | Sonnet | 1 | 매일 |
+| 08:40 | `fundamental-analyst` | Sonnet | 0~3 | **캐시 미스 종목만** |
+| 08:45 | `trade-strategist` | Opus | 1 | 매일 |
+| 15:40 | `trade-strategist` | Opus | 0~1 | **국면 변경 or 미청산 포지션 존재 시만** |
+| 15:45 | `git-release-manager` | Haiku | 1 | 매일 |
+
+**정상 운영일 상한: 8회.** 장중 추가 호출은 원칙적으로 0. 예외는 §2.3.
+
+### 2.3 장중 LLM 호출이 허용되는 유일한 경우
+
+엔진이 **룰로 판정 불가한 이상 상황**을 만났을 때만, `state/escalation.json`에 사유를 쓰고 사람에게 카톡으로 알린다. 엔진이 스스로 에이전트를 부르지 않는다 — 사용자가 판단해 호출한다.
+
+에스컬레이션 대상: 거래정지·VI 발동 반복, 주문 거부 3회 연속, 지수 -3% 이상 급락, KIS 인증 실패 지속.
+
+---
+
+## §3. 디렉토리 구조
+
+```
+Stock/
+├── CLAUDE.md                     # 오케스트레이션 규칙 (얇게 유지)
+├── docs/ARCHITECTURE.md          # 이 문서 — SSOT
+├── .env                          # 시크릿 (git 무시)
+│
+├── engine/                       # 장중 트레이딩 엔진 — LLM 0토큰
+│   ├── daemon.mjs                # 메인 루프. 08:50 기동 → 15:40 종료
+│   ├── calendar.mjs              # 휴장일·장 시간·동시호가 구간 판정
+│   ├── kis/
+│   │   ├── auth.mjs              # 토큰 발급 + 파일 캐시 (§5.1)
+│   │   ├── quote.mjs             # 현재가·캔들 조회
+│   │   ├── order.mjs             # 매수·매도·정정취소 (§5.2)
+│   │   ├── balance.mjs           # 잔고·체결 조회
+│   │   └── limiter.mjs           # 전역 rate limiter (§5.3) — 필수
+│   ├── risk.mjs                  # 손절·익절·트레일링 판정 (§6)
+│   ├── executor.mjs              # 시그널 → 주문 실행 + 멱등성 보장
+│   ├── notify/
+│   │   ├── kakao.mjs             # 나에게 보내기 + 토큰 갱신 (§7)
+│   │   └── templates.mjs         # 메시지 템플릿 (§7.3)
+│   └── state.mjs                 # 원자적 상태 read/write (§4.5)
+│
+├── scripts/                      # 에이전트가 호출하는 CLI — 토큰 절감 도구
+│   ├── get-price.mjs             # (기존) 단건 현재가
+│   ├── market-indicators.mjs     # 지수·이평·등락비율 → 국면 지표 JSON
+│   ├── screen-candidates.mjs     # 정량 스크리닝 → 상위 N 후보
+│   ├── financial-snapshot.mjs    # KIS 재무비율 → 재무 원시지표
+│   ├── apply-plan.mjs            # 계획 JSON 스키마 검증 후 state/ 저장
+│   ├── rollover-lines.mjs        # 익일 손절·익절선 룰 기반 재배치 (§6.4)
+│   ├── settle-day.mjs            # 장후 정산 → 프론트용 스냅샷
+│   └── kakao-test.mjs            # 카톡 연동 점검
+│
+├── state/                        # 런타임 상태 (git 무시)
+│   ├── plan-YYYY-MM-DD.json      # 당일 매매계획
+│   ├── positions.json            # 보유 포지션 + 유효 손절·익절선
+│   ├── trades.jsonl              # 체결 로그 (append-only)
+│   ├── regime.json               # 현재 시장 국면
+│   ├── llm-budget.json           # 일일 LLM 호출 카운트
+│   └── escalation.json           # 사람 판단 필요 사유
+│
+├── cache/fundamentals/<code>.json  # 재무 분석 캐시 (TTL 30일)
+└── frontend/                       # Vercel 대시보드 (읽기 전용 뷰어)
+    └── public/state/               # 장후 커밋되는 상태 스냅샷
+```
+
+**엔진과 에이전트의 경계**: `engine/`은 사람도 LLM도 개입 없이 돌아야 한다. `scripts/`는 LLM이 부르는 도구다. 이 경계를 흐리면 토큰 예산이 무너진다.
+
+---
+
+## §4. 상태 스키마
+
+### 4.1 `state/regime.json` — 시장 국면
+
+```json
+{
+  "asOfDate": "2026-07-28",
+  "regime": "UPTREND",
+  "confidence": 0.72,
+  "evidence": ["KOSPI 20일선 상회 12일 연속", "등락비율 1.4", "외국인 5일 순매수"],
+  "params": {
+    "maxPositions": 5,
+    "positionSizePct": 15,
+    "stopLossPct": -4.0,
+    "takeProfit1Pct": 6.0,
+    "takeProfit2Pct": 12.0,
+    "trailingStopPct": 3.0,
+    "maxDailyLossPct": -5.0,
+    "allowNewEntry": true
+  }
+}
+```
+
+`regime` 값: `UPTREND`(상승) · `CORRECTION`(조정) · `DOWNTREND`(하락) · `SIDEWAYS`(횡보)
+
+**국면별 기본 파라미터** — `trade-strategist`가 조정할 수 있으나 이 범위를 벗어나면 안 된다:
+
+| 국면 | 최대 종목 | 종목당 비중 | 손절 | 1차 익절 | 2차 익절 | 신규진입 |
+|------|-----------|-------------|------|----------|----------|----------|
+| UPTREND | 5 | 15% | -4% | +6% | +12% | 허용 |
+| SIDEWAYS | 3 | 10% | -3% | +4% | +8% | 허용 |
+| CORRECTION | 2 | 8% | -2.5% | +3% | +6% | 신중 |
+| DOWNTREND | 0 | 0% | -2% | +2% | — | **금지** |
+
+DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다.
+
+### 4.2 `state/plan-YYYY-MM-DD.json` — 당일 매매계획
+
+```json
+{
+  "asOfDate": "2026-07-28",
+  "regime": "UPTREND",
+  "generatedAt": "2026-07-28T08:45:00+09:00",
+  "cashKRW": 10000000,
+  "candidates": [
+    {
+      "ticker": "005930",
+      "name": "삼성전자",
+      "market": "KOSPI",
+      "conviction": "HIGH",
+      "strategyTag": "HBM 수급 개선 + 20일선 돌파",
+      "financialGrade": "A",
+      "entry": {
+        "mode": "LIMIT_ON_DIP",
+        "triggerPrice": 78500,
+        "maxPrice": 79500,
+        "splits": [
+          { "seq": 1, "pctOfBudget": 60, "price": 78500 },
+          { "seq": 2, "pctOfBudget": 40, "price": 77000 }
+        ]
+      },
+      "budgetKRW": 1500000,
+      "stopLoss":   { "price": 75400, "pct": -4.0 },
+      "takeProfit": [
+        { "seq": 1, "price": 83200, "pct": 6.0,  "sellPctOfPosition": 50 },
+        { "seq": 2, "price": 87900, "pct": 12.0, "sellPctOfPosition": 50 }
+      ],
+      "trailingStop": { "activateAtPct": 6.0, "trailPct": 3.0 },
+      "riskReward": 1.5,
+      "rationale": "재무 A등급·부채비율 28%, 뉴스 긍정 68%, 반도체 업황 회복 초입"
+    }
+  ]
+}
+```
+
+`entry.mode`: `MARKET_OPEN`(시초가) · `LIMIT_ON_DIP`(지정가 눌림목) · `BREAKOUT`(돌파 시 추격)
+
+### 4.3 `state/positions.json` — 보유 포지션
+
+```json
+{
+  "updatedAt": "2026-07-28T10:12:33+09:00",
+  "positions": [
+    {
+      "ticker": "005930",
+      "name": "삼성전자",
+      "qty": 19,
+      "avgPrice": 78500,
+      "entryDate": "2026-07-28",
+      "holdingDays": 1,
+      "strategyTag": "HBM 수급 개선 + 20일선 돌파",
+      "stopLoss":   { "price": 75400, "pct": -4.0, "rolledOver": false },
+      "takeProfit": [
+        { "seq": 1, "price": 83200, "sellPctOfPosition": 50, "filled": false },
+        { "seq": 2, "price": 87900, "sellPctOfPosition": 50, "filled": false }
+      ],
+      "trailingStop": { "activateAtPct": 6.0, "trailPct": 3.0, "active": false, "peakPrice": null },
+      "lastPrice": 79100,
+      "unrealizedPct": 0.76
+    }
+  ]
+}
+```
+
+### 4.4 `state/trades.jsonl` — 체결 로그 (한 줄 = 한 체결)
+
+```json
+{"ts":"2026-07-28T09:03:11+09:00","ticker":"005930","side":"BUY","qty":19,"price":78500,"reason":"PLAN_ENTRY_1","strategyTag":"HBM 수급 개선 + 20일선 돌파","orderId":"0000123456","notified":true}
+```
+
+`reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `MANUAL`
+
+### 4.5 상태 쓰기 규칙 — 원자성
+
+모든 상태 쓰기는 **임시파일 → rename** 방식이다. 데몬이 중간에 죽어도 파일이 반쪽으로 남지 않아야 한다. `trades.jsonl`만 append 허용.
+
+```js
+// engine/state.mjs 패턴
+writeFileSync(path + '.tmp', JSON.stringify(data, null, 2))
+renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
+```
+
+---
+
+## §5. KIS Open API
+
+### 5.1 인증
+
+- `POST /oauth2/tokenP` — `grant_type=client_credentials` + appkey/appsecret
+- 토큰 유효 24h, **발급은 1분당 1회 제한**(초과 시 `EGW00133`)
+- 파일 캐시 필수: `tmpdir()/kis-token-cache.json`, 권한 0600, 만료 60초 전 갱신
+- 기존 `scripts/get-price.mjs`의 캐시 구현이 검증된 참조 구현이다 — `engine/kis/auth.mjs`로 추출해 공유한다
+
+### 5.2 주요 엔드포인트
+
+| 기능 | 경로 | tr_id (모의) | tr_id (실전) |
+|------|------|--------------|--------------|
+| 국내 현재가 | `/uapi/domestic-stock/v1/quotations/inquire-price` | `FHKST01010100` | 동일 |
+| 일/주/월봉 | `/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice` | `FHKST03010100` | 동일 |
+| **현금 매수** | `/uapi/domestic-stock/v1/trading/order-cash` | `VTTC0802U` | `TTTC0802U` |
+| **현금 매도** | `/uapi/domestic-stock/v1/trading/order-cash` | `VTTC0801U` | `TTTC0801U` |
+| 주문 정정·취소 | `/uapi/domestic-stock/v1/trading/order-rvsecncl` | `VTTC0803U` | `TTTC0803U` |
+| 잔고 조회 | `/uapi/domestic-stock/v1/trading/inquire-balance` | `VTTC8434R` | `TTTC8434R` |
+| 주문 체결 조회 | `/uapi/domestic-stock/v1/trading/inquire-daily-ccld` | `VTTC8001R` | `TTTC8001R` |
+
+주문 body 필수 필드:
+
+```json
+{
+  "CANO": "50123456",        // 계좌 앞 8자리
+  "ACNT_PRDT_CD": "01",      // 계좌 뒤 2자리
+  "PDNO": "005930",          // 종목코드
+  "ORD_DVSN": "00",          // 00=지정가, 01=시장가
+  "ORD_QTY": "19",
+  "ORD_UNPR": "78500"        // 시장가면 "0"
+}
+```
+
+> **구현 시 반드시 KIS 공식 문서로 tr_id를 재확인한다.** 모의/실전 접두사(`V`/`T`)를 잘못 쓰면 주문이 거부된다. 공식 예제: https://github.com/koreainvestment/open-trading-api
+
+### 5.3 Rate limit — 설계상 가장 중요한 제약
+
+- **모의투자 계좌는 실전보다 호출 한도가 낮다**(실전 약 초당 20건, 모의는 그보다 낮음). 한도를 넘기면 조회가 실패해 손절 감시에 구멍이 생긴다.
+- 따라서 `engine/kis/limiter.mjs`에 **전역 토큰버킷 rate limiter를 두고 모든 KIS 호출을 통과시킨다.** 보수적으로 **초당 2건**을 기본값으로 하고 `.env`로 조정 가능하게 한다.
+- 폴링 예산 검산: 보유 5종목 × 10초 주기 = 30건/분, 관심 15종목 × 60초 = 15건/분, 잔고·주문 여유 15건/분 → 합계 60건/분 = **초당 1건**. 초당 2건 한도 안에 들어온다.
+- 보유 종목이 늘어 예산을 초과하면 **관심종목 주기를 자동으로 늘린다**(보유 감시 우선). 보유 감시 주기는 절대 희생하지 않는다.
+- (선택) 시세는 실전 앱키, 주문은 모의 앱키로 분리하면 조회 한도가 넉넉해진다. 앱키를 두 세트 발급해야 하므로 기본 구성에는 넣지 않되 `.env`로 지원한다.
+
+### 5.4 모의투자 계좌 준비
+
+KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페이지에서 모의투자 참가 신청 → 모의계좌 발급 → API 포털에서 해당 계좌에 앱키 연결**이 선행돼야 한다. 미완료 상태면 주문 API가 계좌 오류를 반환한다.
+
+---
+
+## §6. 리스크 관리 — 손절·익절
+
+### 6.1 판정 우선순위 (엔진이 매 틱에 이 순서로 검사)
+
+1. **전량 손절** — 현재가 ≤ `stopLoss.price` → 시장가 전량 매도
+2. **트레일링 스톱** — 활성화 상태에서 `peakPrice × (1 - trailPct/100)` 이탈 → 잔량 전량 매도
+3. **2차 익절** — 현재가 ≥ `takeProfit[1].price` → 잔량 매도
+4. **1차 익절** — 현재가 ≥ `takeProfit[0].price` → 지정 비율 매도 + 트레일링 활성화
+5. **일일 손실 한도** — 당일 실현+미실현 손실이 `maxDailyLossPct` 초과 → 전량 청산 + 당일 신규 진입 중단
+6. **신규 진입** — 계획의 `entry` 조건 충족 && `allowNewEntry` && 포지션 수 여유
+
+손절이 항상 익절보다 먼저 검사된다. 갭으로 손절선과 익절선이 동시에 걸리는 상황에서 **손실 회피를 우선**한다.
+
+### 6.2 멱등성 — 중복 주문 방지
+
+같은 조건이 연속 틱에서 계속 참이므로, 주문 전송 후 반드시:
+
+- `positions.json`에 `pendingOrder: { orderId, side, qty, submittedAt }` 기록
+- pending이 있는 종목은 **다음 판정을 건너뛴다**
+- 체결 확인(`inquire-daily-ccld`) 후 pending 해제 + `trades.jsonl` append
+- 30초 내 미체결이면 정정(지정가 → 시장가) 또는 취소 후 재시도, 3회 실패 시 에스컬레이션
+
+**이 멱등성 처리가 빠지면 손절 한 번에 주문이 수십 건 나간다.** 구현 시 최우선 검증 항목.
+
+### 6.3 장 마감 정책
+
+- 15:15 이후에는 신규 진입을 하지 않는다(동시호가 슬리피지 회피).
+- 데이트레이딩 강제 청산은 **하지 않는다** — 당일 미청산 포지션은 익일로 넘기고 §6.4로 라인을 재배치한다.
+- 단, `DOWNTREND` 국면이거나 일일 손실 한도를 넘겼으면 15:20에 전량 청산한다.
+
+### 6.4 익일 손절·익절선 재배치 (사용자 요구사항)
+
+당일 매도되지 않은 포지션은 **장후에 라인을 새로 배치**한다. 기본은 **룰 기반이라 LLM 토큰이 들지 않는다**(`scripts/rollover-lines.mjs`).
+
+재배치 규칙:
+
+| 상황 | 손절선 | 익절선 |
+|------|--------|--------|
+| 수익 +6% 이상 | **본전(평단가)까지 상향** — 이익 보전 | 2차 목표 유지, 트레일링 활성 |
+| 수익 0~+6% | 종가 기준 국면 손절% 재계산, **하향은 금지** | 유지 |
+| 손실 0~-2% | 기존 손절선 유지 | 국면 익절%로 재계산 |
+| 손실 -2% 이하 | 기존 손절선 유지 | **1차 익절을 낮춰 탈출 우선** |
+| 보유 5일 초과 & 수익 <+2% | 익일 시초가 청산 예약 | — |
+
+핵심 불변식 두 가지:
+
+- **손절선은 절대 아래로 내리지 않는다**(손실 확대 방지). 상향만 허용.
+- 종가가 이미 손절선 아래면 **익일 시초가 즉시 청산**을 예약한다.
+
+**LLM(`trade-strategist`)을 장후에 호출하는 경우는 둘뿐이다**: 국면이 바뀌었거나, 룰로 처리 불가한 포지션이 있을 때.
+
+---
+
+## §7. 카카오톡 알림
+
+### 7.1 방식
+
+카카오 **"나에게 보내기"**(`/v2/api/talk/memo/default/send`). 무료, 앱 검수 불필요, 수신자는 본인 한 명.
+
+- 엔드포인트: `POST https://kapi.kakao.com/v2/api/talk/memo/default/send`
+- 헤더: `Authorization: Bearer {access_token}`
+- 본문: `template_object` (form-urlencoded)
+- 필수 scope: **`talk_message`** (Kakao Developers → 카카오 로그인 → 동의항목에서 활성화)
+
+### 7.2 토큰 갱신 — 실패 지점 1순위
+
+- `access_token` 유효 **6시간** → 장중에 반드시 만료된다. **매 전송 시 만료 확인 후 자동 갱신 필수.**
+- `refresh_token` 유효 약 2개월. `POST https://kauth.kakao.com/oauth/token` + `grant_type=refresh_token`
+- 갱신된 refresh_token이 응답에 오면 **덮어써 보관**한다(1개월 미만 남으면 재발급됨).
+- 보관 위치: `state/kakao-token.json` (0600, git 무시). `.env`의 값은 최초 부트스트랩용.
+- **카톡 전송 실패가 매매를 막아서는 안 된다.** 알림은 best-effort — 실패 시 `logs/`에 기록하고 매매는 계속한다. 반대로 매매 실패는 반드시 알린다.
+
+### 7.3 메시지 템플릿 (사용자 요구: 어떤 전략으로 거래했는지)
+
+**매수 시**
+
+```
+🔵 매수 체결 — 삼성전자(005930)
+
+전략  HBM 수급 개선 + 20일선 돌파
+국면  상승장 (신뢰도 72%)
+근거  재무 A등급·부채비율 28% / 뉴스 긍정 68%
+
+체결  78,500원 × 19주 = 1,491,500원
+비중  포트폴리오 15%
+
+🛑 손절  75,400원 (-4.0%)
+🎯 익절1 83,200원 (+6.0%) — 50% 매도
+🎯 익절2 87,900원 (+12.0%) — 잔량 매도
+R:R  1.5
+
+09:03:11 · 모의투자
+```
+
+**매도 시** — 매도 사유(손절/익절1/익절2/트레일링/국면청산)를 반드시 명시하고 실현 손익과 보유일을 함께 보낸다.
+
+**장후 요약** — 당일 실현손익, 보유 포지션 현황, **익일 재배치된 손절·익절선**, 내일 관심종목.
+
+메시지는 카카오 텍스트 템플릿 기준 **1,000자 제한**이 있다. 초과 시 잘라내고 상세는 대시보드 링크로 넘긴다.
+
+---
+
+## §8. 환경변수
+
+`.env`(git 무시) — 템플릿은 `.env.example` 참조. 시크릿은 절대 프론트엔드 번들이나 커밋에 들어가지 않는다.
+
+| 변수 | 용도 |
+|------|------|
+| `KIS_BASE_URL` | 모의 `https://openapivts.koreainvestment.com:29443` / 실전 `https://openapi.koreainvestment.com:9443` |
+| `KIS_APP_KEY` / `KIS_APP_SECRET` | KIS 앱키 |
+| `KIS_CANO` / `KIS_ACNT_PRDT_CD` | 모의계좌 번호 앞 8자리 / 뒤 2자리 |
+| `KIS_RATE_LIMIT_PER_SEC` | 전역 limiter 한도 (기본 `2`) |
+| `KAKAO_REST_API_KEY` | 카카오 앱 REST API 키 |
+| `KAKAO_REFRESH_TOKEN` | 최초 부트스트랩용 refresh token |
+| `TRADING_MODE` | `paper`(KIS 모의) / `live`(실전 — 기본 비활성) |
+| `POLL_HOLDING_SEC` / `POLL_WATCH_SEC` | 폴링 주기 (기본 `10` / `60`) |
+| `MAX_DAILY_LOSS_PCT` | 일일 손실 한도 (기본 `-5`) |
+| `LLM_DAILY_CALL_LIMIT` | 일일 LLM 호출 상한 (기본 `10`) |
+
+---
+
+## §9. 안전장치 (구현 필수)
+
+1. **`TRADING_MODE=live`는 기본 비활성.** 실전 전환은 명시적 환경변수 + 기동 시 경고 출력.
+2. **일일 손실 한도** 도달 시 전량 청산 + 당일 신규 진입 영구 중단.
+3. **주문 수량 상한** — 종목당 계획 예산의 100%를 넘는 주문은 엔진이 거부한다.
+4. **가격 sanity check** — 시세가 전일종가 대비 ±30% 밖이면 오류로 간주하고 주문하지 않는다.
+5. **중복 실행 방지** — 데몬은 PID lock 파일을 쓴다. 두 개가 동시에 돌면 주문이 두 배로 나간다.
+6. **주문 실패 3회** 연속 시 해당 종목 거래 중단 + 에스컬레이션.
+7. **드라이런 모드** — `--dry-run`으로 주문 전송 없이 전 로직 검증. 신규 전략은 반드시 먼저 드라이런.
+
+---
+
+## §10. 데이터 출처 (재무 분석용)
+
+- **FnGuide**(`comp.fnguide.com`, `A`+종목코드) — 표준화 연결 재무지표. 가장 신뢰할 만한 1차 정량 출처. 회사 발표와 영업이익 정의가 다를 수 있음(조정 항목 제외 기준).
+- **KIS 재무비율 API** — 스크립트로 자동 수집 가능해 토큰이 들지 않는다. **1순위로 사용**.
+- **한국경제**(`markets.hankyung.com/stock/<code>/financial-summary`) — 컨센서스 포함. 미래 연도 수치는 추정치.
+- 회사 IR 자료 — 헤드라인은 회사 기준이라 긍정 편향 주의.
+
+시차: 연간 확정 실적 1월 말, 사업보고서(상세 재무상태표) 3월. 회사 발표와 FnGuide가 충돌하면 둘 다 제시하고 기준 차이를 명시한다.
+
+---
+
+## §11. 배포 (Vercel 뷰어)
+
+- `origin` = `https://github.com/faqwer/Stock.git`, `main` push → Vercel 자동 배포
+- Vercel Root Directory: **`frontend`** (모노레포이므로 필수 설정). Framework: Vite
+- **소스만 커밋.** `dist/`·`node_modules/`·`.env`·`state/`·`cache/`는 `.gitignore`로 제외. 로컬 빌드는 하지 않는다(Vercel이 빌드)
+- 예외: 대시보드가 읽을 `frontend/public/state/` 스냅샷은 커밋한다(민감정보 없는 요약만 — 계좌번호·잔고 절대액 제외)
+
+---
+
+## §12. 면책
+
+본 시스템의 모든 산출물은 정보 제공 목적이며 투자 권유가 아니다. 모의투자 성과는 실거래 성과를 보장하지 않는다(슬리피지·유동성·체결 우선순위 차이). 모든 사용자 노출 산출물에 면책 문구를 포함한다.

@@ -1,1 +1,0 @@
-- [프론트엔드 스택 및 경로 규칙](project-frontend-stack.md) — Vite+React+CSS Modules, reportList.ts 신규 종목 맨 앞 삽입, fetch는 BASE_URL 기반

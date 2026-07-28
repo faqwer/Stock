@@ -1,7 +1,0 @@
-- [전환기 종목 신호충돌 해석법](pattern_turnaround_signal_conflict.md) — 본업적자+신성장모멘텀 충돌 시 분할매수로 귀결되는 가중 패턴
-- [2차전지/배터리 업종 메모](sector_battery_ess.md) — EV캐즘→ESS 밸류시프트, AMPC 의존·부채급증 공통 리스크
-- [철강+2차전지 복합 전환기 메모](sector_steel_turnaround.md) — 우량본업 자산주(포스코홀딩스류)는 본업회복+신성장 동시정렬, 저PBR 안전마진
-- [IT서비스/SI AI모멘텀 메모](sector_it_si_ai_momentum.md) — LG CNS류 본업흑자+AI성장엔진 3중정렬, 테마주변동성·고PBR·오버행 충돌, 손절선을 갭직전 지지선에 앵커
-- [가전+피지컬AI 리레이팅 메모](sector_consumer_electronics_physical_ai.md) — LG전자류 부진본업+전장/공조/엔비디아 모멘텀, 상한가후 과열 충돌, PBR1배 안전마진이 분할매수 정당화
-- [반도체 HBM 슈퍼사이클 메모](sector_semiconductor_hbm_supercycle.md) — 삼성전자류 재무A+뉴스+업종 3중정렬, AMD HBM4 지명=재평가트리거, 정점PER은 forward로 해소, 계약가QoQ가 핵심 손절트리거
-- [로봇/휴머노이드 콘셉트주 메모](sector_robotics_concept_stock.md) — 두산로보틱스류 본업적자+PBR29배(안전마진 제로), 무차입순현금만 매도배제 근거, ±8~15% 변동성에 진입규모 축소·소규모 분할매수

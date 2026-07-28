@@ -1,2 +1,0 @@
-- [2차전지/배터리 업종 벤치마크](sector_battery_benchmarks.md) — 배터리 셀 제조사 재무 평가 기준과 반복 리스크 패턴
-- [데이터 출처 신뢰도](reference_data_sources.md) — 국내 종목 재무 데이터 출처별 신뢰도와 시차

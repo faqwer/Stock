@@ -1,4 +1,0 @@
-- [Market Regime 2026-H1](market-regime-2026h1.md) — 2026년 상반기 국내 증시 국면: 반도체 쏠림 후 피지컬AI(로봇)·방산·조선·전력기기·원전·바이오로 자금 회전
-- [Leading Themes & Tickers 2026-06](leading-themes-2026-06.md) — 기준일 2026-06-04 주도 테마별 대표 수혜주 + 종목코드 매핑 (스냅샷, 재검증 필요)
-- [Stable/Defensive Picks 2026-06](stable-defensive-2026-06.md) — 안정형(고배당·경기방어) 발굴: 금융지주·통신·KT&G·삼성화재·한전 매핑 (스냅샷)
-- [Robot & Semi Valuechain 2026-06](robot-semi-valuechain-2026-06.md) — 로봇/피지컬AI·반도체 두 섹터 집중 발굴: 감속기·액추에이터·HBM·후공정 밸류체인 종목코드 (스냅샷)
