@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl -s -A \"Mozilla/5.0\" \"https://query1.finance.yahoo.com/v8/finance/chart/005490.KS?interval=1d&range=5d\")",
+      "Bash(node C:/code/Stock/scripts/get-price.mjs 005490 KOSPI)",
+      "Bash(node C:/code/Stock/scripts/get-price.mjs 006400 KOSPI)",
+      "Bash(node C:/code/Stock/scripts/get-price.mjs 373220 KOSPI)",
+      "Bash(node *)",
+      "Bash(npx tsc *)",
+      "Bash(npx -p typescript@5 tsc --noEmit)",
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git check-ignore *)",
+      "WebSearch",
+      "Bash(git add *)",
+      "Bash(git pull *)",
+      "Bash(git checkout *)",
+      "Bash(gh repo *)",
+      "Bash(git remote *)"
+    ]
+  }
+}
