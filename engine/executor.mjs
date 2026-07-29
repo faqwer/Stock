@@ -205,6 +205,7 @@ export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
     })
   } else {
     const byOrderId = new Map()
+    const canceledByOrigin = new Set()
     for (const e of await getExecutions({ filled: 'all' })) {
       // 취소 레코드를 버리면 그 주문이 영원히 pending으로 남는다. canceled도 종료 사유다.
       // 같은 orderId가 여럿이면 filledQty는 누적값이므로 최댓값이 최신이고, canceled는 OR로 합친다.
@@ -218,9 +219,14 @@ export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
         avgFillPrice: newer ? e.avgFillPrice : prev.avgFillPrice,
         canceled: !!(prev?.canceled || e.canceled),
       })
+      // KIS가 취소를 **별도 주문번호**로 반환하면 원주문 행의 cncl_yn만 봐서는 닫히지 않는다.
+      // 취소 행은 orgn_odno로 원주문을 가리키므로 그 관계로도 종료를 인식한다.
+      if (e.orgOrderId && e.canceled) canceledByOrigin.add(e.orgOrderId)
     }
-    fillOf = (p) =>
-      byOrderId.get(p.pendingOrder.orderId) ?? { filledQty: 0, canceled: false }
+    fillOf = (p) => {
+      const hit = byOrderId.get(p.pendingOrder.orderId) ?? { filledQty: 0, canceled: false }
+      return canceledByOrigin.has(p.pendingOrder.orderId) ? { ...hit, canceled: true } : hit
+    }
   }
 
   const next = []

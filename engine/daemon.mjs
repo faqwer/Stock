@@ -35,6 +35,7 @@ import {
   resolvePendingOrders,
 } from './executor.mjs'
 import { cancel } from './kis/order.mjs'
+import { getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as kakaoConfigured, sendText } from './notify/kakao.mjs'
 import { buyMessage, sellMessage } from './notify/templates.mjs'
 import { readJSON, readJSONL, statePath, writeJSON } from './state.mjs'
@@ -51,7 +52,9 @@ const TICK_SEC = 5
 const PID_FILE = statePath('daemon.pid')
 const POSITIONS_FILE = statePath('positions.json')
 const REGIME_FILE = statePath('regime.json')
-const DAILY_RISK_FILE = statePath('daily-risk.json')
+// 드라이런과 실거래가 앵커를 공유하면, 장중 드라이런 기동이 08:50에 확정한 실거래 기준을
+// 덮어써 이후 재시작 때 잘못된 분모를 쓰게 된다. trades.jsonl처럼 여기도 분리한다.
+const DAILY_RISK_FILE = statePath(DRY_RUN ? 'daily-risk.dryrun.json' : 'daily-risk.json')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const log = (msg) => process.stdout.write(`${new Date().toISOString()} ${msg}\n`)
@@ -147,9 +150,12 @@ let baseEquityKRW = 0 // 당일 시작 자산. 기동 시 확정 후 불변 — 
 let realizedPnlToday = 0 // 당일 실현손익 누계(원)
 
 // 매도 주문 실패 스트릭 (§9.6). 손절·익절·청산 **모든** 매도 경로가 같은 상한을 받는다.
-const sellFailStreak = new Map() // ticker → 연속 실패 횟수
+const sellFailStreak = new Map() // ticker → { count, lastAt }
 const sellFailAlerted = new Set() // 중단 경보는 티커당 1회
 const SELL_FAIL_MAX = 3
+// 상한 도달 후 이 시간이 지나면 1회 재시도를 허용한다. 영구 중단이면 30초짜리 일시 장애
+// (EGW00201·5xx·네트워크)로 그 종목의 손절이 당일 봉인된다 — 손절 상실이 예산 소모보다 비싸다.
+const SELL_FAIL_COOLDOWN_SEC = 60
 
 // ---------- 메인 tick ----------
 
@@ -365,7 +371,7 @@ async function runDailyLossExit(positionsData, nowSec) {
   const givenUpOf = () =>
     new Set(
       positionsData.positions
-        .filter((p) => (sellFailStreak.get(p.ticker) ?? 0) >= SELL_FAIL_MAX)
+        .filter((p) => (sellFailStreak.get(p.ticker)?.count ?? 0) >= SELL_FAIL_MAX)
         .map((p) => p.ticker),
     )
 
@@ -456,8 +462,8 @@ function handleEntrySkip(candidate, result) {
  * @returns 주문 전송 성공 여부
  */
 async function executeSellSignal(sig, positionsData, ctx) {
-  if ((sellFailStreak.get(sig.ticker) ?? 0) >= SELL_FAIL_MAX) {
-    log(`[${sig.ticker}] 매도 주문 중단 상태 — 전송 생략 (reason=${sig.reason})`)
+  if (isSellBlocked(sig.ticker)) {
+    log(`[${sig.ticker}] 매도 주문 억제 중 — 전송 생략 (reason=${sig.reason})`)
     return false // 주문 API를 호출하지 않는다. 예산 보호가 목적이다.
   }
   try {
@@ -544,7 +550,10 @@ async function cancelStalePendings(positionsData) {
       continue
     }
     try {
-      await cancel({ ticker: p.ticker, orderId: po.orderId, orgNo: po.orgNo, qty: po.qty })
+      // qty를 넘기지 않는다 — order.mjs가 QTY_ALL_ORD_YN='Y'(잔량 전부 취소)로 보낸다.
+      // 원주문 수량을 넘기면 부분체결분만큼 취소가능수량이 줄어 있어 KIS가 수량 초과로 거부하는데,
+      // 그게 바로 이 기능이 막으려는 시나리오(부분체결 후 잔량이 영구 pending)다.
+      await cancel({ ticker: p.ticker, orderId: po.orderId, orgNo: po.orgNo })
       log(`[${p.ticker}] 미체결 주문 취소 요청 (${po.orderId})`)
     } catch (e) {
       log(`[${p.ticker}] 취소 요청 실패: ${e.message}`)
@@ -560,10 +569,20 @@ async function cancelStalePendings(positionsData) {
   }
 }
 
-/** 매도 전송 실패 1건 기록. 상한 도달 시 당일 해당 종목 주문을 중단하고 알린다(§9.6). */
+/**
+ * 매도 주문을 지금 억제해야 하는가. 상한에 걸렸어도 쿨다운이 지나면 1회 재시도를 허용한다
+ * — 일시 장애로 손절이 당일 봉인되는 것을 막는다.
+ */
+function isSellBlocked(ticker) {
+  const rec = sellFailStreak.get(ticker)
+  if (!rec || rec.count < SELL_FAIL_MAX) return false
+  return (Date.now() - rec.lastAt) / 1000 < SELL_FAIL_COOLDOWN_SEC
+}
+
+/** 매도 전송 실패 1건 기록. 상한 도달 시 알리고, 쿨다운 동안 재전송을 억제한다(§9.6). */
 function noteSellFailure(ticker) {
-  const n = (sellFailStreak.get(ticker) ?? 0) + 1
-  sellFailStreak.set(ticker, n)
+  const n = (sellFailStreak.get(ticker)?.count ?? 0) + 1
+  sellFailStreak.set(ticker, { count: n, lastAt: Date.now() })
   if (n >= SELL_FAIL_MAX && !sellFailAlerted.has(ticker)) {
     sellFailAlerted.add(ticker)
     log(`⚠️ [${ticker}] 매도 주문 ${SELL_FAIL_MAX}회 연속 실패 — 당일 해당 종목 주문 중단`)
@@ -594,18 +613,34 @@ function dailyPnlPct(positions) {
  * plan.cashKRW는 apply-plan이 KIS 실측 orderableCash로 덮어쓴 값이고 avgPrice는 체결가다.
  * 같은 날 재시작이면 저장값을 그대로 써서 분모가 흔들리지 않게 한다.
  */
-function establishBaseEquity(positionsData, plan) {
+async function establishBaseEquity(positionsData, plan) {
   const today = kstDate()
   const saved = readJSON(DAILY_RISK_FILE)
-  if (saved?.date === today && !!saved.dryRun === DRY_RUN && Number(saved.baseEquityKRW) > 0) {
-    return Number(saved.baseEquityKRW)
+  if (saved?.date === today && Number(saved.baseEquityKRW) > 0) return Number(saved.baseEquityKRW)
+
+  // plan.cashKRW는 apply-plan의 현금 검증을 통과한 날에만 KIS 실측값이다.
+  // DOWNTREND(후보 0건)·--no-cash-check·계획 없음(이월 포지션만)에서는 추정치거나 아예 없어서,
+  // 그대로 쓰면 분모가 통째로 빠진다 — 보유 2천만·현금 8천만이면 -5% 한도가 실제 -1%에서
+  // 발동해 전량 강제 청산이 나간다. 못 믿는 날은 KIS에서 직접 가져온다(기동 시 1콜).
+  let cash = plan?.cashCheck?.skipped === false ? Number(plan.cashKRW) : NaN
+  let cashSource = 'plan'
+  if (!Number.isFinite(cash) || cash < 0) {
+    try {
+      cash = (await getOrderableCash()).orderableCash
+      cashSource = 'kis'
+    } catch (e) {
+      log(`기준 자산 확정 실패 — 주문가능현금 조회 오류: ${e.message}`)
+      return 0 // 추측으로 메우지 않는다. 판정 비활성 + 경보로 간다.
+    }
   }
-  let base = Number(plan?.cashKRW ?? 0)
+  let base = cash
   for (const p of positionsData.positions) base += p.avgPrice * p.qty
   writeJSON(DAILY_RISK_FILE, {
     date: today,
     dryRun: DRY_RUN,
     baseEquityKRW: base,
+    cashKRW: cash,
+    cashSource,
     establishedAt: new Date().toISOString(),
   })
   return base
@@ -654,7 +689,7 @@ async function main() {
 
   // 당일 손익 지표 초기화 (§6.1-5). 기준 자산은 재시작해도 흔들리면 안 되고,
   // 실현손익은 재시작 시 유실되면 한도가 리셋된다 — 둘 다 기동 시 1회 복원한다.
-  baseEquityKRW = establishBaseEquity(
+  baseEquityKRW = await establishBaseEquity(
     readJSON(POSITIONS_FILE) ?? { positions: [] },
     loadTodayPlan(),
   )
