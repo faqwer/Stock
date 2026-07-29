@@ -52,38 +52,40 @@ const todaysTrades = trades.filter((t) => {
   return t.ts.slice(0, 10) === targetDate
 })
 
-// ---------- 실현손익 대략 집계 ----------
-// executor.mjs가 trade에 realizedPnl을 저장하지 않으므로,
-// 종목별 BUY 평단 × SELL 수량으로 근사한다.
-// (정확한 값은 KIS 잔고 API로 다시 조회. 지금은 요약치.)
+// ---------- 실현손익 집계 ----------
+// FILL_CONFIRMED.realizedPnl(executor.applyPendingFill이 기록)을 진실 원천으로 삼는다.
+// 데몬의 daemon.restoreRealizedToday와 동일한 원천 — 대시보드와 카톡·데몬 로그가
+// 어긋나지 않게 한다. BUY 트레이드 재계산 방식(옛 근사치)은 부분체결·평단 갱신·취소가
+// 얽힌 경로에서 데몬 계산값과 어긋난다.
+//
+// realizedPnl === null(체결가 불명) 건은 % 계산에서 제외하고 unpricedSellCount로 표기한다.
+// 낙관치로 메우지 않는다.
 
 function estimateRealized() {
-  const byTicker = {}
-  for (const t of todaysTrades) {
-    if (t.event === 'FILL_CONFIRMED') continue
-    const bucket = (byTicker[t.ticker] ??= { buys: [], sells: [] })
-    if (t.side === 'BUY') bucket.buys.push(t)
-    else if (t.side === 'SELL') bucket.sells.push(t)
-  }
   let realizedTotal = 0
-  let realizedBase = 0
-  for (const [ticker, b] of Object.entries(byTicker)) {
-    if (!b.sells.length) continue
-    const buyPrice = b.buys.length
-      ? b.buys.reduce((s, x) => s + (x.price ?? 0) * x.qty, 0) /
-        b.buys.reduce((s, x) => s + x.qty, 0)
-      : positionsData.positions.find((p) => p.ticker === ticker)?.avgPrice ?? null
-    if (!buyPrice) continue
-    for (const s of b.sells) {
-      const px = s.price ?? s.avgFillPrice ?? null
-      if (!px) continue
-      realizedTotal += (px - buyPrice) * s.qty
-      realizedBase += buyPrice * s.qty
+  let realizedBase = 0 // 취득원가 합(SELL 체결 기준). 카톡 장후요약의 계좌자산 분모와는 다르다 — 표기 시 유의.
+  let unpricedSellCount = 0
+  let sellFillCount = 0
+  for (const t of todaysTrades) {
+    if (t.event !== 'FILL_CONFIRMED') continue
+    if (t.side !== 'sell') continue // BUY는 realizedPnl=0이라 합산해도 무해하지만 base 산정에서 배제
+    sellFillCount += 1
+    if (t.realizedPnl === null || t.realizedPnl === undefined) {
+      unpricedSellCount += 1
+      continue
     }
+    if (!Number.isFinite(t.realizedPnl)) continue
+    realizedTotal += t.realizedPnl
+    // 취득원가 = avgPrice × filledQty. executor.applyPendingFill이 두 값 모두 기록한다.
+    const base = Number(t.avgPrice) * Number(t.filledQty)
+    if (Number.isFinite(base) && base > 0) realizedBase += base
   }
   return {
+    realizedPnlKRW: Math.round(realizedTotal),
     realizedPnlPct: realizedBase > 0 ? Number(((realizedTotal / realizedBase) * 100).toFixed(2)) : 0,
-    sampleSize: Object.keys(byTicker).length,
+    realizedBaseKRW: Math.round(realizedBase),
+    unpricedSellCount,
+    sellFillCount,
   }
 }
 
@@ -133,7 +135,15 @@ const snapshot = {
   portfolio: {
     positionsCount: pos.positionsCount,
     totalUnrealizedPct: pos.totalUnrealizedPct,
+    // todayRealizedPnlPct의 분모는 취득원가 합(realizedBase)이다.
+    // 카톡 장후요약(eodSummary)의 분모는 계좌 전체(baseEquityKRW) 기준이라 두 지표의
+    // 절대값 크기가 다를 수 있다. 데몬 로그의 실현손익(원)은 realizedPnlKRW와 정확히 일치.
     todayRealizedPnlPct: realized.realizedPnlPct,
+    todayRealizedPnlKRW: realized.realizedPnlKRW,
+    todayRealizedBaseKRW: realized.realizedBaseKRW,
+    // 체결가 불명(applyPendingFill의 realizedPnl === null) 건수. 대시보드에서 % 신뢰도
+    // 힌트로 쓴다 — 이 값이 크면 표기 %가 실체결과 어긋날 수 있다는 뜻.
+    unpricedSellCount: realized.unpricedSellCount,
     todayTradeCount: todaysTrades.filter((t) => !t.event).length,
   },
   positions: pos.positions,
@@ -168,4 +178,10 @@ renameSync(tmp, SNAPSHOT_FILE)
 console.log(`✅ 스냅샷 저장: ${SNAPSHOT_FILE}`)
 console.log(`   국면: ${snapshot.regime?.regime ?? '-'}`)
 console.log(`   보유: ${snapshot.portfolio.positionsCount}종목, 미실현 ${snapshot.portfolio.totalUnrealizedPct}%`)
-console.log(`   오늘 실현: ${snapshot.portfolio.todayRealizedPnlPct}% (${snapshot.portfolio.todayTradeCount}건 체결)`)
+console.log(
+  `   오늘 실현: ${snapshot.portfolio.todayRealizedPnlPct}% ` +
+    `(${snapshot.portfolio.todayRealizedPnlKRW.toLocaleString('ko-KR')}원, ` +
+    `${snapshot.portfolio.todayTradeCount}건 체결` +
+    (snapshot.portfolio.unpricedSellCount ? `, 체결가불명 ${snapshot.portfolio.unpricedSellCount}건 제외` : '') +
+    `)`,
+)

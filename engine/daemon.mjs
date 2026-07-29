@@ -23,6 +23,7 @@ import { getPrice } from './kis/quote.mjs'
 import {
   dailyLossExitSignals,
   evaluateEntry,
+  evaluateEodExit,
   evaluateHolding,
   isDailyLossBreached,
   priceIsSane,
@@ -325,6 +326,31 @@ async function maybeHoldingPass(positionsData, phase) {
     if (p.qty <= 0) continue // 방어 — 정상 경로에선 제거되어 존재하지 않는다
     if (hasPendingOrder(p)) continue
 
+    // eodExit(§6.4 불변식 2) — 손절·익절 판정보다 먼저. REGULAR에서만, PRE/POST_AUCTION은
+    // 슬리피지 회피로 배제한다(§6.3과 일관). pendingOrder 가드는 위에서 이미 통과했으므로
+    // 중복 방지가 보장된다.
+    if (phase === 'REGULAR' && p.eodExit) {
+      const sig = evaluateEodExit(p)
+      if (sig) {
+        const q0 = await fetchPriceSafe(p.ticker)
+        const currentPrice = q0?.price ?? p.lastPrice ?? p.avgPrice
+        const sent = await executeSellSignal(sig, positionsData, {
+          name: p.name,
+          currentPrice,
+          avgBuyPrice: p.avgPrice,
+          reasonLabel: eodExitLabel(p.eodExit.reason),
+        })
+        // 전송 성공 시에만 eodExit 제거. 실패 시 유지해 다음 tick 재시도(스펙 불변식).
+        if (sent) {
+          positionsData.positions = positionsData.positions.map((x) =>
+            x.ticker === p.ticker ? removeEodExit(x) : x,
+          )
+          changed = true
+        }
+        continue // 같은 tick에서 손절·익절 재평가 금지 (pending도 붙어 있다)
+      }
+    }
+
     const q = await fetchPriceSafe(p.ticker)
     if (!q) continue
     if (!priceIsSane(q.price, q.previousClose)) {
@@ -496,6 +522,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
         price: sig.market ? ctx.currentPrice : sig.price,
         qty: sig.qty,
         reason: sig.reason,
+        reasonLabel: ctx.reasonLabel, // eodExit 하위 사유 문구 우회
         strategyTag: sig.strategyTag,
         realizedPnl,
         realizedPnlPct,
@@ -667,6 +694,19 @@ function restoreRealizedToday() {
 
 function findName(positionsData, ticker) {
   return positionsData.positions.find((p) => p.ticker === ticker)?.name
+}
+
+/** eodExit 하위 사유별 카톡 라벨 (스펙 §1.4). 미지정 코드는 기본 EOD 라벨을 쓴다. */
+function eodExitLabel(reason) {
+  if (reason === 'STOP_BELOW_CLOSE') return '🔴 장전 손절선 하회 청산'
+  if (reason === 'STALE_POSITION') return '🔴 보유 장기화 청산'
+  return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
+}
+
+/** eodExit만 제거한 새 포지션 객체 반환. 다른 필드는 유지. */
+function removeEodExit(position) {
+  const { eodExit, ...rest } = position
+  return rest
 }
 
 function kstDate() {

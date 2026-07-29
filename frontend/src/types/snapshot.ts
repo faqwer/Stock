@@ -20,6 +20,11 @@ export interface PortfolioSummary {
   totalUnrealizedPct: number
   todayRealizedPnlPct: number
   todayTradeCount: number
+  // 신규(2026-07-29): settle-day.estimateRealized 재작성. 대시보드에서 참조하지 않아도
+  // 스냅샷과 타입이 어긋나지 않게 optional로 노출한다. 표기는 dashboard-designer 담당.
+  todayRealizedPnlKRW?: number
+  todayRealizedBaseKRW?: number
+  unpricedSellCount?: number
 }
 
 export interface EodExit {

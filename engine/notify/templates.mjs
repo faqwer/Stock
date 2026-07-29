@@ -90,7 +90,10 @@ export function buyMessage(p) {
  * }
  */
 export function sellMessage(p) {
-  const reasonKo = REASON_KO[p.reason] ?? p.reason ?? '매도'
+  // reasonLabel이 있으면 그것으로 라벨을 대체한다 — EOD_LIQUIDATE는 하위 사유
+  // (STOP_BELOW_CLOSE / STALE_POSITION)에 따라 문구가 달라져야 하는데, REASON_KO는
+  // reason 코드 하나에 라벨 하나뿐이라 여기서만 우회한다. 다른 매도 경로는 종전과 동일.
+  const reasonKo = p.reasonLabel ?? REASON_KO[p.reason] ?? p.reason ?? '매도'
   const amount = p.price != null && p.qty != null ? p.price * p.qty : null
   const pnlSign = p.realizedPnl != null && p.realizedPnl >= 0 ? '+' : ''
 
