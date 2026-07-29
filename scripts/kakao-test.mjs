@@ -13,15 +13,19 @@
  */
 
 import { readJSON, statePath } from '../engine/state.mjs'
-import { sendText } from '../engine/notify/kakao.mjs'
+import { isConfigured, sendText } from '../engine/notify/kakao.mjs'
 
 const custom = process.argv.slice(2).join(' ').trim()
 const text =
   custom ||
   `카카오톡 연동 점검 — 자동매매\n\n시각: ${new Date().toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}\n환경: ${(process.env.TRADING_MODE ?? 'paper').toUpperCase()}\n\n이 메시지가 보이면 매매 알림이 정상 동작합니다.`
 
-if (!process.env.KAKAO_REST_API_KEY?.trim() || !process.env.KAKAO_REFRESH_TOKEN?.trim()) {
-  process.stderr.write('❌ .env에 KAKAO_REST_API_KEY / KAKAO_REFRESH_TOKEN 이 없습니다.\n')
+if (!isConfigured()) {
+  process.stderr.write(
+    '❌ 카카오 토큰 미설정 — .env의 KAKAO_REST_API_KEY / KAKAO_REFRESH_TOKEN 을 확인하세요.\n' +
+      '   (.env.example의 플레이스홀더가 그대로 남아 있어도 미설정으로 봅니다)\n' +
+      '   엔진은 이 상태로도 동작하며, 매매 알림만 건너뜁니다.\n',
+  )
   process.exit(1)
 }
 

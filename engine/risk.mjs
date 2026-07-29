@@ -6,6 +6,20 @@
  * 손절이 항상 익절보다 먼저. 갭으로 동시 조건 발생 시 손실 회피 우선.
  */
 
+/**
+ * 매수 금액에 얹는 현금 여유분(수수료·호가 반올림). apply-plan의 예산 축소와
+ * executor의 매수 게이트가 같은 값을 써야 하므로 여기 한 곳에만 둔다. .env로 노출하지 않는다.
+ */
+export const CASH_RESERVE_RATIO = 0.005
+
+/**
+ * 시장가 매수에 얹는 슬리피지 여유(비율). executor의 게이트가 필요 금액을 계산할 때와
+ * apply-plan이 예산을 축소할 때 같은 값을 써야 한다 — 한쪽만 반영하면 축소된 계획의
+ * 마지막 후보가 게이트에 걸려 통째로 진입 불가가 된다.
+ * CASH_RESERVE_RATIO와 같은 "비율" 규약이다(배수가 아니다). 쓸 때는 `1 + 이 값`.
+ */
+export const MARKET_SLIPPAGE_RATIO = 0.03
+
 export const REASON = Object.freeze({
   STOP_LOSS: 'STOP_LOSS',
   TRAILING_STOP: 'TRAILING_STOP',
@@ -68,10 +82,34 @@ export function evaluateHolding(position, price) {
   return { signal: null, patch: null }
 }
 
-/** 일일 손실 한도 초과 시 전 포지션 시장가 청산 시그널 배열. */
-export function evaluateDailyLoss(portfolioPnlPct, maxDailyLossPct, positions) {
-  if (!(portfolioPnlPct <= maxDailyLossPct)) return []
-  return positions.map((p) => sell(p, p.qty, true, REASON.DAILY_LOSS_LIQUIDATE))
+/**
+ * 포트폴리오 손익률이 일일 손실 한도에 도달했는가. **임계 판정 전용.**
+ * 시그널 생성과 분리해 둔 이유: 한 함수가 겸하면 트립 이후 재시도 패스에서 평가손이
+ * 회복됐을 때 빈 배열을 반환해 청산이 중도 중단된다(안전장치의 자기 무장 해제).
+ * NaN이면 false.
+ */
+export function isDailyLossBreached(portfolioPnlPct, maxDailyLossPct) {
+  return portfolioPnlPct <= maxDailyLossPct
+}
+
+/**
+ * 일일 손실 청산 대상 시그널. **임계 판정을 하지 않는다** — 호출부가 이미 트립을
+ * 래치했다는 전제로 동작한다.
+ * @param positions state/positions.json의 positions
+ * @param excludeTickers 이미 청산 주문이 나갔거나 시도 상한을 소진한 티커
+ */
+export function dailyLossExitSignals(positions, excludeTickers = new Set()) {
+  return positions
+    .filter(
+      (p) =>
+        p.qty > 0 &&
+        // 미체결 주문이 있는 종목에는 청산 주문을 겹쳐 내지 않는다. 그 주문 자체가 이미
+        // 나가 있는 청산이며, 덮어쓰면 먼저 낸 orderId가 유실돼 체결 추적이 끊긴다.
+        // side가 buy든 sell이든 동일하게 보류한다(미체결 매수분은 아직 보유 물량이 아니다).
+        !p.pendingOrder &&
+        !excludeTickers.has(p.ticker),
+    )
+    .map((p) => sell(p, p.qty, true, REASON.DAILY_LOSS_LIQUIDATE))
 }
 
 /**
@@ -99,7 +137,7 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
 
   const orderPrice = entry.mode === 'MARKET_OPEN' ? price : split1.price
   const qty = Math.floor((candidate.budgetKRW * (split1.pctOfBudget / 100)) / orderPrice)
-  if (qty <= 0) return null
+  if (!(qty > 0)) return null // NaN도 걸러낸다 (qty <= 0 은 NaN을 통과시킨다)
 
   return {
     type: REASON.PLAN_ENTRY_1,
@@ -110,6 +148,9 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
     price: entry.mode === 'MARKET_OPEN' ? null : split1.price,
     reason: REASON.PLAN_ENTRY_1,
     strategyTag: candidate.strategyTag,
+    // 시장가 주문은 price가 null이라 executor의 현금 게이트가 금액을 계산할 수 없다.
+    // 판정 시점 현재가를 넘겨 게이트가 슬리피지 여유를 얹어 쓰게 한다. 매도에는 붙이지 않는다.
+    refPrice: price,
   }
 }
 

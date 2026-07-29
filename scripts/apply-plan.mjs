@@ -6,7 +6,7 @@
  * 검증 실패 시 exit 1 + stderr에 사유. 통과 시 state/에 원자적 저장.
  *
  * 사용:
- *   node --env-file=.env scripts/apply-plan.mjs <draft.json> [--no-price-check]
+ *   node --env-file=.env scripts/apply-plan.mjs <draft.json> [--no-price-check] [--no-cash-check]
  *
  * 검증 (docs/ARCHITECTURE.md §4.2, §9.4):
  *   - 스키마: 필수 필드 존재, 타입, 열거값
@@ -14,20 +14,25 @@
  *   - DOWNTREND면 candidates.length === 0
  *   - 각 candidate: splits 합=100%, stopLoss<price, tp 오름차순
  *   - --no-price-check가 아니면 KIS 시세로 sanity(가격이 현재가와 ±30% 이내)
+ *   - --no-cash-check가 아니면 KIS 주문가능현금과 예산 합계 대조(부족률 10% 이내면 비례 축소)
  */
 
 import { readFileSync } from 'node:fs'
 
 import { kstParts } from '../engine/calendar.mjs'
+import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
-import { priceIsSane } from '../engine/risk.mjs'
+import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
 import { statePath, writeJSON } from '../engine/state.mjs'
 
 const args = process.argv.slice(2)
 const skipPriceCheck = args.includes('--no-price-check')
+const skipCashCheck = args.includes('--no-cash-check')
 const draftPath = args.find((a) => !a.startsWith('--'))
 if (!draftPath) {
-  process.stderr.write('사용: node --env-file=.env scripts/apply-plan.mjs <draft.json> [--no-price-check]\n')
+  process.stderr.write(
+    '사용: node --env-file=.env scripts/apply-plan.mjs <draft.json> [--no-price-check] [--no-cash-check]\n',
+  )
   process.exit(2)
 }
 
@@ -160,6 +165,76 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
   }
 }
 
+// ---------- 예수금 검증 (KIS 주문가능현금 대조) ----------
+//
+// 실제로 나갈 돈은 plan.cashKRW가 아니라 후보 예산의 합계다. 부족률 10% 이내(예수금 1억 vs
+// 주문가능 9,950만처럼 상시 발생하는 소액 차이)는 예산을 비례 축소하고, 그보다 크면 구조적
+// 불일치이므로 거부한다 — 조용히 축소하면 포지션이 수수료·슬리피지에 잠식되는 크기가 된다.
+
+let cashLogLine = null
+
+if (errors.length === 0) {
+  const requiredKRW = (plan.candidates ?? []).reduce((s, c) => s + c.budgetKRW, 0)
+  // 장중 게이트(executor)는 시장가 진입에 슬리피지 여유를 얹어 현금을 요구한다. 축소 계수가
+  // 이를 모르면 factor<1인 계획의 마지막 후보가 게이트에 걸려 통째로 진입 불가가 된다.
+  const gatedKRW = (plan.candidates ?? []).reduce(
+    (s, c) => s + c.budgetKRW * (c.entry?.mode === 'MARKET_OPEN' ? 1 + MARKET_SLIPPAGE_RATIO : 1),
+    0,
+  )
+
+  if (skipCashCheck) {
+    plan.cashCheck = { skipped: true }
+    process.stderr.write('⚠️ 예수금 검증 생략 — 실계좌 대조 없이 저장됨\n')
+  } else if (!plan.candidates?.length) {
+    // DOWNTREND — 나갈 돈이 없으니 조회하지 않는다. cashKRW가 KIS 실측값이 아니므로 skipped로 표기한다.
+    plan.cashCheck = { requiredKRW: 0, skipped: true, reason: 'no-candidates' }
+  } else if (plan.cashKRW < requiredKRW) {
+    push('cashKRW', `예산 합계(${requiredKRW})보다 작음`) // 내부 불일치는 KIS 호출 전에 잡는다
+  } else {
+    try {
+      const { orderableCash, checkedAt } = await getOrderableCash()
+      const factor = Math.min(1, (orderableCash * (1 - CASH_RESERVE_RATIO)) / gatedKRW)
+
+      if (factor < 0.9) {
+        push(
+          'cashCheck',
+          `주문가능현금(${orderableCash})이 필요액(${Math.ceil(gatedKRW)}, 예산 합계 ${requiredKRW})의 ` +
+            `${(factor * 100).toFixed(1)}% — 부족률 10% 초과. trade-strategist를 실제 예수금 기준으로 재실행하세요.`,
+        )
+      } else {
+        if (factor < 1) {
+          for (const c of plan.candidates) c.budgetKRW = Math.floor(c.budgetKRW * factor)
+        }
+        // 축소가 1주도 못 사는 예산을 만들면 계획 자체가 무의미하다
+        for (let i = 0; i < plan.candidates.length; i++) {
+          const c = plan.candidates[i]
+          const s0 = c.entry.splits[0]
+          if (Math.floor((c.budgetKRW * (s0.pctOfBudget / 100)) / s0.price) <= 0) {
+            push(`candidates[${i}].budgetKRW`, '축소 후 1주도 매수 불가')
+          }
+        }
+        plan.cashCheck = {
+          checkedAt,
+          orderableCash,
+          plannedCashKRW: plan.cashKRW, // 원본 보존
+          requiredKRW,
+          gatedKRW: Math.ceil(gatedKRW), // 시장가 슬리피지 여유를 포함한 실제 필요액 = 축소 계수의 분모
+          scaleFactor: factor,
+          skipped: false,
+        }
+        plan.cashKRW = orderableCash // 저장되는 값은 항상 KIS 실측값
+        cashLogLine =
+          `   주문가능현금: ${orderableCash.toLocaleString('ko-KR')}원 ` +
+          `(예산 합계 ${requiredKRW.toLocaleString('ko-KR')}원, 게이트 기준 필요액 ` +
+          `${Math.ceil(gatedKRW).toLocaleString('ko-KR')}원, 축소율 ${factor.toFixed(4)})`
+      }
+    } catch (e) {
+      // fail-closed: 추측으로 메우지 않는다
+      push('cashCheck', `주문가능현금 조회 실패: ${e.message}`)
+    }
+  }
+}
+
 // ---------- 결과 ----------
 
 if (errors.length) {
@@ -172,3 +247,4 @@ const outPath = statePath(`plan-${todayIso}.json`)
 writeJSON(outPath, plan)
 console.log(`✅ 계획 저장: ${outPath}`)
 console.log(`   국면: ${plan.regime}, 후보: ${plan.candidates.length}종목, 예수금: ${plan.cashKRW.toLocaleString('ko-KR')}원`)
+if (cashLogLine) console.log(cashLogLine)

@@ -202,11 +202,24 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다.
       "riskReward": 1.5,
       "rationale": "재무 A등급·부채비율 28%, 뉴스 긍정 68%, 반도체 업황 회복 초입"
     }
-  ]
+  ],
+  "cashCheck": {
+    "checkedAt": "2026-07-28T08:45:12+09:00",
+    "orderableCash": 99500000,
+    "plannedCashKRW": 100000000,
+    "requiredKRW": 98000000,
+    "gatedKRW": 98000000,
+    "scaleFactor": 1,
+    "skipped": false
+  }
 }
 ```
 
 `entry.mode`: `MARKET_OPEN`(시초가) · `LIMIT_ON_DIP`(지정가 눌림목) · `BREAKOUT`(돌파 시 추격)
+
+`cashCheck`(선택): `apply-plan.mjs`가 KIS 주문가능현금과 예산 합계(`sum(budgetKRW)`)를 대조한 기록. 구속 조건은 `cashKRW`가 아니라 예산 합계다 — 실제로 나갈 돈이기 때문. 부족률 10% 이내면 각 후보 `budgetKRW`를 `scaleFactor`로 비례 축소하고, 초과하면 계획을 거부한다(exit 1). 통과 후 `cashKRW`는 항상 KIS 실측값이거나 `cashCheck.skipped === true`다. 조회 실패는 fail-closed(추측값으로 메우지 않는다). `--no-cash-check`는 탈출구.
+
+`gatedKRW`는 축소 계수의 분모다 — `MARKET_OPEN` 후보는 장중 게이트가 시장가 슬리피지 여유(`MARKET_SLIPPAGE`)를 얹어 현금을 요구하므로 여기에도 같은 여유를 반영한다. 반영하지 않으면 축소된 계획의 마지막 후보가 게이트에 걸려 진입 자체를 못 한다. 후보가 0건(DOWNTREND)이면 KIS를 호출하지 않으므로 `{ requiredKRW: 0, skipped: true, reason: "no-candidates" }`로 남긴다(`cashKRW`가 실측값이 아님을 명시).
 
 ### 4.3 `state/positions.json` — 보유 포지션
 
@@ -275,6 +288,9 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 | 주문 정정·취소 | `/uapi/domestic-stock/v1/trading/order-rvsecncl` | `VTTC0803U` | `TTTC0803U` |
 | 잔고 조회 | `/uapi/domestic-stock/v1/trading/inquire-balance` | `VTTC8434R` | `TTTC8434R` |
 | 주문 체결 조회 | `/uapi/domestic-stock/v1/trading/inquire-daily-ccld` | `VTTC8001R` | `TTTC8001R` |
+| 매수가능(주문가능현금) 조회 | `/uapi/domestic-stock/v1/trading/inquire-psbl-order` | `VTTC8908R` | `TTTC8908R` |
+
+`inquire-psbl-order`의 `output.ord_psbl_cash`는 **계좌 단위 값**이다(2026-07-29 실측: 종목·주문구분·주문단가를 바꿔도 동일). API가 `PDNO`를 요구하므로 계좌 단위 조회는 `PDNO=005930` · `ORD_DVSN=01` · `ORD_UNPR=0` 고정 규약을 쓴다. `max_buy_qty`는 종목·가격에 종속되므로 이 용도로 쓰지 않는다. 실패 응답에는 `output`이 통째로 없으므로 **필드 부재를 0으로 대체하면 안 된다**(모든 매수가 조용히 막힌다).
 
 주문 body 필수 필드:
 
@@ -294,9 +310,13 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 ### 5.3 Rate limit — 설계상 가장 중요한 제약
 
 - **모의투자 계좌는 실전보다 호출 한도가 낮다**(실전 약 초당 20건, 모의는 그보다 낮음). 한도를 넘기면 조회가 실패해 손절 감시에 구멍이 생긴다.
-- 따라서 `engine/kis/limiter.mjs`에 **전역 토큰버킷 rate limiter를 두고 모든 KIS 호출을 통과시킨다.** 보수적으로 **초당 2건**을 기본값으로 하고 `.env`로 조정 가능하게 한다.
-- 폴링 예산 검산: 보유 5종목 × 10초 주기 = 30건/분, 관심 15종목 × 60초 = 15건/분, 잔고·주문 여유 15건/분 → 합계 60건/분 = **초당 1건**. 초당 2건 한도 안에 들어온다.
-- 보유 종목이 늘어 예산을 초과하면 **관심종목 주기를 자동으로 늘린다**(보유 감시 우선). 보유 감시 주기는 절대 희생하지 않는다.
+- 따라서 `engine/kis/limiter.mjs`에 **전역 토큰버킷 rate limiter를 두고 모든 KIS 호출을 통과시킨다.** 기본값은 **초당 0.8건(1,250ms 간격)**이며 `.env`(`KIS_RATE_LIMIT_PER_SEC`)로 조정한다.
+- **초당 2건은 모의계좌에서 동작하지 않는다.** 2026-07-29 실측(`inquire-price` + `inquire-psbl-order` 연속 호출): 2건/초 → 6/12 실패, 1.5건/초 → 4/12 실패, 1건/초 → 연속 24건은 통과했으나 데몬 구동 중 간헐 실패, 0.8건/초 → 0/30 실패. 실패는 전부 `EGW00201`(HTTP 500, `output` 없음). 모의계좌의 실효 한도는 **초당 1건**이고 1,000ms 간격은 경계값이라 20% 여유가 필요하다. 초당 2건으로 두면 **시세 조회의 절반이 조용히 실패해 손절 감시에 구멍이 난다.**
+- 폴링 예산 검산: 보유 5종목 × 10초 주기 = 30건/분, 관심 15종목 × 60초 = 15건/분, 잔고·주문 여유 15건/분 → 합계 60건/분. 여기에 **진입 시그널 1건당 주문가능현금 조회 1건**이 붙는다(매수 게이트, §4.2 `cashCheck`. 매도에는 없다).
+- **이 예산은 실효 한도(48건/분)를 넘는다.** 초당 0.8건 × 60초 = 48건/분이므로 위 검산은 감당되지 않는다. 관심 15종목 한 바퀴만 약 19초가 걸린다.
+- **보유 감시 우선은 코드로 강제한다.** 데몬의 관심종목 루프는 후보 1건을 처리할 때마다 보유 감시 만기를 확인하고, 만기가 지났으면 그 자리에서 보유 감시 한 바퀴를 먼저 돈다(`maybeHoldingPass`). 관심종목 한 바퀴가 길어져도 손절 판정 간격은 `POLL_HOLDING_SEC` + 종목 수 × 호출 간격으로 유지된다.
+  - 그래도 **`POLL_HOLDING_SEC=10`은 보유 4종목까지만 지켜진다**(4 × 1.25초 + 10 ≈ 15초). 보유가 더 늘면 `POLL_WATCH_SEC`를 키우거나 limiter에 우선순위 큐를 도입해야 한다(우선순위 큐는 미구현).
+- **버킷 용량은 1이다(버스트 금지).** 용량을 `perSec`으로 두면 같은 1초 창에 최대 `2×perSec`건이 몰려 `EGW00201`을 맞는다.
 - (선택) 시세는 실전 앱키, 주문은 모의 앱키로 분리하면 조회 한도가 넉넉해진다. 앱키를 두 세트 발급해야 하므로 기본 구성에는 넣지 않되 `.env`로 지원한다.
 
 ### 5.4 모의투자 계좌 준비
@@ -416,7 +436,7 @@ R:R  1.5
 | `KIS_BASE_URL` | 모의 `https://openapivts.koreainvestment.com:29443` / 실전 `https://openapi.koreainvestment.com:9443` |
 | `KIS_APP_KEY` / `KIS_APP_SECRET` | KIS 앱키 |
 | `KIS_CANO` / `KIS_ACNT_PRDT_CD` | 모의계좌 번호 앞 8자리 / 뒤 2자리 |
-| `KIS_RATE_LIMIT_PER_SEC` | 전역 limiter 한도 (기본 `2`) |
+| `KIS_RATE_LIMIT_PER_SEC` | 전역 limiter 한도 (기본 `0.8` — 모의계좌 실측 한도 기준, §5.3) |
 | `KAKAO_REST_API_KEY` | 카카오 앱 REST API 키 |
 | `KAKAO_REFRESH_TOKEN` | 최초 부트스트랩용 refresh token |
 | `TRADING_MODE` | `paper`(KIS 모의) / `live`(실전 — 기본 비활성) |
