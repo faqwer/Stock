@@ -28,38 +28,14 @@
 - 이미 `pendingOrder`가 있으면 스킵(중복 주문 금지).
 - 주문 전송 성공 후에만 `eodExit` 제거. 실패 시 유지해 다음 tick 재시도.
 
----
-
-### #2 — `settle-day` 실현손익을 `FILL_CONFIRMED` 기반으로 재정의 (데이터 정합)
-
-**문제.** `executor.applyPendingFill`이 `FILL_CONFIRMED` 이벤트에 `realizedPnl`을 정확히 기록하고 데몬은 이를 진실 원천으로 사용(`daemon.restoreRealizedToday`)한다. 반면 `scripts/settle-day.mjs`의 `estimateRealized()`는 이 이벤트를 `continue`로 건너뛰고 BUY 트레이드에서 취득 평단을 재계산하는 근사치 방식. 결과: 대시보드 스냅샷의 `todayRealizedPnlPct`가 데몬 계산값과 어긋나 사용자가 카톡·대시보드에서 다른 손익을 본다.
-
-**구현 지점.** `scripts/settle-day.mjs`의 `estimateRealized()` 재작성.
-
-**결정 사항 (기획자 확정).**
-
-1. **집계 원천:** `FILL_CONFIRMED` 이벤트의 `realizedPnl` 필드를 합산. BUY 트레이드 재계산 로직 제거.
-2. **`realizedPnl === null` (체결가 불명) 처리:** 별도 필드 `unpricedSellCount`로 스냅샷에 표시하고 `%` 계산에서 제외. 현재의 낙관치보다 정직한 표기.
-3. **분모(`todayRealizedPnlPct`):** 취득원가 합(realizedBase) 유지. 카톡 장후 요약은 계좌 전체(baseEquityKRW) 기준이라 표기 차이 주석 필요.
-
----
-
-## 검증
-
-1. `node --env-file=.env engine/daemon.mjs --dry-run --once` — eodExit 설정된 이월 포지션이 있는지 시나리오로 확인.
-2. 이월 포지션이 없으면 임시 `state/`에 `eodExit` 필드를 심은 fixture로 유닛 확인.
-3. `node --env-file=.env scripts/settle-day.mjs --dry-run` — 스냅샷의 `todayRealizedPnlPct`가 데몬의 마지막 로그값과 일치하는지 대조.
-
----
-
 ## 진행 체크리스트
 
 - [x] trading-engineer: #1 `eodExit` 집행 구현 (risk.mjs + daemon.mjs)
 - [x] trading-engineer: #2 `settle-day.estimateRealized` 재작성
 - [x] trading-engineer: 드라이런 검증 로그 캡처
 - [x] code-reviewer: 차단 등급 리뷰 (특히 `idem:` `order:` `stoploss:` `race:`)
-- [ ] (조건부) 리뷰 지적 반영 → 재리뷰
-- [ ] git-release-manager: 사용자 요청 시 커밋·푸시
+- [x] (조건부) 리뷰 지적 반영 → 재리뷰
+- [x] git-release-manager: 사용자 요청 시 커밋·푸시
 
 ---
 
@@ -72,3 +48,4 @@
 | 2026-07-29 | #2 구현 완료 | `scripts/settle-day.mjs` `estimateRealized` 재작성: `FILL_CONFIRMED.realizedPnl` 합산, `unpricedSellCount`로 체결가 불명 건 제외, `realizedPnlKRW`/`realizedBaseKRW` 스냅샷 노출 · `frontend/src/types/snapshot.ts` optional 필드 추가 |
 | 2026-07-29 | 검증 통과 | `scripts/test-eodexit-settle.mjs` 11건 통과 · 기존 `scripts/test-gate.mjs` 30건 회귀 없음 · settle-day fixture 실행 결과 계산값 정확(15,000원 / 1.03% / unpricedSellCount=1) · `daemon --dry-run --once` 정상 기동(현재 KST가 CLOSED라 eodExit 경로는 유닛 fixture로 커버) |
 | 2026-07-29 | 리뷰 통과 | code-reviewer: 차단 0건. #1 `hasPendingOrder` 가드가 eodExit 판정 앞(daemon L327 → L332)에 위치·전송 실패 시 `removeEodExit` 미호출로 다음 tick 재시도 확인·`continue`로 같은 tick 재평가 차단 · #2 `t.event==="FILL_CONFIRMED" && t.side==="sell"` 필터가 `pendingOrder.side`(소문자) 규약과 일관·null/undefined 건은 realizedBase에도 넣지 않아 % 왜곡 없음 · 주의(WARN) 1건: 시세 폴백 `currentPrice`는 카톡 표기·손익 계산용일 뿐 시장가 주문 자체는 정상 전송(스펙 취지 부합) · 정리(NIT) 2건: `snapshot.ts`의 `Side="BUY"|"SELL"` 대문자 타입과 실 데이터 소문자 불일치(기존 코드, 이번 범위 밖) / `unpricedSellCount>0`이고 `realizedPnlPct===0`일 때 대시보드가 "체결 없음"과 구분 불가(표기 이슈, dashboard-designer 담당) |
+| 2026-07-29 16:45 | git 커밋 완료 | c77fead · fix(engine+settle): 장후 손절 청산+실현손익 정합 · .claude/settings.local.json/flow.png 제외 · 스테이징: CLAUDE.md + engine/ + frontend/ + scripts/(settle-day.mjs + test-eodexit-settle.mjs) + docs/WORK-2026-07-29-eodexit-settle.md |
