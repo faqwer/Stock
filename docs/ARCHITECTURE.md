@@ -119,6 +119,7 @@ Stock/
 │   ├── positions.json            # 보유 포지션 + 유효 손절·익절선
 │   ├── trades.jsonl              # 체결 로그 (append-only)
 │   ├── regime.json               # 현재 시장 국면
+│   ├── daily-risk.json           # 당일 기준 자산 (일일 손실 한도의 분모)
 │   ├── llm-budget.json           # 일일 LLM 호출 카운트
 │   └── escalation.json           # 사람 판단 필요 사유
 │

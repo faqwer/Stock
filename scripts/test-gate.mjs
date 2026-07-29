@@ -218,6 +218,54 @@ check('filledQty가 쓰레기값이어도 qty가 깨지지 않는다', () => {
 
 // resolvePendingOrders는 trades.jsonl에 append하므로 순수 함수가 아니다 — 여기서 부르면
 // state/를 오염시킨다. 그 경로(전량 체결 반영·removed·배열 제거)는 데몬 드라이런으로 검증한다.
+console.log('\n실현손익 (applyPendingFill)')
+
+check('매도 전량체결 → (체결가 - 평단) × 수량', () => {
+  const r = applyPendingFill(withPending('sell', 10), { filledQty: 10, avgFillPrice: 94000 })
+  assert.equal(r.realizedPnl, (94000 - 100000) * 10) // -60,000원
+})
+
+check('매도 부분체결+취소 → 체결분만큼만 계산', () => {
+  const r = applyPendingFill(withPending('sell', 10), {
+    filledQty: 4,
+    avgFillPrice: 94000,
+    canceled: true,
+  })
+  assert.equal(r.realizedPnl, (94000 - 100000) * 4) // -24,000원
+})
+
+check('★ 체결가 불명 → null (0이 아니다)', () => {
+  // 0을 넣으면 손실이 없었던 것처럼 집계된다. 집계에서 빼야 할 값과 "손익 0"은 다르다.
+  const r = applyPendingFill(withPending('sell', 10), { filledQty: 10, avgFillPrice: 0 })
+  assert.equal(r.realizedPnl, null)
+})
+
+check('매수 체결 → 실현손익 0', () => {
+  const r = applyPendingFill(withPending('buy', 10), { filledQty: 10, avgFillPrice: 98000 })
+  assert.equal(r.realizedPnl, 0)
+})
+
+check('미종료(부분체결 미취소) → 실현손익 0, 포지션 불변', () => {
+  const before = withPending('sell', 10)
+  const r = applyPendingFill(before, { filledQty: 4, canceled: false })
+  assert.equal(r.realizedPnl, 0)
+  assert.equal(r.position, before)
+})
+
+check('★ 분할 2차 매수여도 기보유분이 지워지지 않는다', () => {
+  // qty=30(1차 20 + 2차 주문 10), pendingOrder.qty=10 → 체결 10주면 30 유지.
+  // 옛 `qty = filled` 방식은 10이 되어 1차 물량 20주가 증발했다.
+  const p = { ...withPending('buy', 10), qty: 30 }
+  const r = applyPendingFill(p, { filledQty: 10, avgFillPrice: 98000 })
+  assert.equal(r.position.qty, 30)
+})
+
+check('★ 2차 매수 부분체결 → 기보유 + 실제 체결분', () => {
+  const p = { ...withPending('buy', 10), qty: 30 }
+  const r = applyPendingFill(p, { filledQty: 3, avgFillPrice: 98000, canceled: true })
+  assert.equal(r.position.qty, 23) // 기보유 20 + 체결 3
+})
+
 const noPending = [pos('005930')]
 const noPendingResult = await resolvePendingOrders(noPending, { dryRun: true })
 check('pending이 없으면 배열을 그대로 돌려준다 (IO 없음)', () => {

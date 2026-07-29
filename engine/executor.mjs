@@ -147,15 +147,25 @@ export function applyPendingFill(position, fill) {
   const closed = filled >= ordered || fill?.canceled === true
 
   // 부분체결 중간 상태는 반영하지 않는다. pending 가드가 이미 감시를 막고 있어 이득이 없다.
-  if (!closed) return { position, closed: false, appliedQty: 0 }
+  if (!closed) return { position, closed: false, appliedQty: 0, realizedPnl: 0 }
 
   const { pendingOrder, ...rest } = position
   const isBuy = pendingOrder.side === 'buy'
-  // 매도는 보유에서 뺀다. 매수는 낙관적으로 기록해 둔 주문 수량을 실제 체결량으로 대체한다.
-  const qty = isBuy ? filled : Math.max(0, position.qty - filled)
-  if (qty === 0) return { position: null, closed: true, appliedQty: filled }
-
   const avgFill = Number(fill?.avgFillPrice)
+
+  // 실현손익은 **여기서** 계산한다. 나중에 구하려면 취득 평단이 이미 사라져 있다.
+  // 체결가를 모를 때 0을 넣으면 손실이 없었던 것처럼 집계되므로 null(집계 제외)로 구분한다.
+  const realizedPnl = isBuy
+    ? 0
+    : avgFill > 0 && Number.isFinite(avgFill)
+      ? (avgFill - position.avgPrice) * filled
+      : null
+
+  // 매도는 보유에서 뺀다. 매수는 주문 수량만큼 낙관적으로 기록해 둔 것을 실제 체결량으로 되돌린다
+  // — 기보유분(분할 2차 매수)이 있으면 그건 건드리지 않는다.
+  const qty = isBuy ? Math.max(0, position.qty - ordered) + filled : Math.max(0, position.qty - filled)
+  if (qty === 0) return { position: null, closed: true, appliedQty: filled, realizedPnl }
+
   return {
     // stopLoss·takeProfit·trailingStop·entryDate는 전부 가격 기준선이라 수량과 무관하다 — 유지한다.
     // 매도는 평단을 바꾸지 않는다.
@@ -166,6 +176,7 @@ export function applyPendingFill(position, fill) {
     },
     closed: true,
     appliedQty: filled,
+    realizedPnl,
   }
 }
 
@@ -175,19 +186,21 @@ export function applyPendingFill(position, fill) {
  * **드라이런은 전량 체결을 가정하므로 부분체결·취소 경로를 검증하지 못한다.**
  * 그 경로는 applyPendingFill 단위 테스트(scripts/test-gate.mjs)로만 커버된다.
  *
- * 미체결 주문의 정정·취소 재시도(§6.2)는 이 함수의 책임이 아니다.
- * @returns { positions, resolved, removed, stillPending }
+ * 미체결 주문의 취소는 daemon의 만기 점검이 담당한다(§6.2).
+ * @returns { positions, resolved, removed, stillPending, realizedPnlKRW, unpricedSells }
  */
 export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
   if (!positions.some((p) => p.pendingOrder)) {
-    return { positions, resolved: [], removed: [], stillPending: [] }
+    return { positions, resolved: [], removed: [], stillPending: [], realizedPnlKRW: 0, unpricedSells: [] }
   }
 
   let fillOf
   if (dryRun) {
+    // 시장가는 pendingOrder.price가 null이다. 평단으로 대신하면 실현손익이 항상 0이 되어
+    // 손익 경로를 드라이런으로 전혀 검증할 수 없으므로, 최근 시세를 체결가로 가정한다.
     fillOf = (p) => ({
       filledQty: p.pendingOrder.qty,
-      avgFillPrice: p.pendingOrder.price ?? p.avgPrice,
+      avgFillPrice: p.pendingOrder.price ?? p.lastPrice ?? p.avgPrice,
       canceled: false,
     })
   } else {
@@ -195,10 +208,14 @@ export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
     for (const e of await getExecutions({ filled: 'all' })) {
       // 취소 레코드를 버리면 그 주문이 영원히 pending으로 남는다. canceled도 종료 사유다.
       // 같은 orderId가 여럿이면 filledQty는 누적값이므로 최댓값이 최신이고, canceled는 OR로 합친다.
+      // **filledQty와 avgFillPrice는 짝으로 갱신한다** — 실현손익이 이 평단을 쓰므로,
+      // 수량은 최신인데 가격은 옛 부분체결가인 조합이 나오면 손익이 틀어진다.
       const prev = byOrderId.get(e.orderId)
+      const qty = e.filledQty ?? 0
+      const newer = !prev || qty > prev.filledQty
       byOrderId.set(e.orderId, {
-        filledQty: Math.max(prev?.filledQty ?? 0, e.filledQty ?? 0),
-        avgFillPrice: e.avgFillPrice ?? prev?.avgFillPrice,
+        filledQty: newer ? qty : prev.filledQty,
+        avgFillPrice: newer ? e.avgFillPrice : prev.avgFillPrice,
         canceled: !!(prev?.canceled || e.canceled),
       })
     }
@@ -210,17 +227,22 @@ export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
   const resolved = []
   const removed = []
   const stillPending = []
+  const unpricedSells = []
+  let realizedPnlKRW = 0
   for (const p of positions) {
     if (!p.pendingOrder) {
       next.push(p)
       continue
     }
-    const { position, closed, appliedQty } = applyPendingFill(p, fillOf(p))
+    const fill = fillOf(p)
+    const { position, closed, appliedQty, realizedPnl } = applyPendingFill(p, fill)
     if (!closed) {
       stillPending.push(p.ticker)
       next.push(p)
       continue
     }
+    if (realizedPnl === null) unpricedSells.push(p.ticker)
+    else realizedPnlKRW += realizedPnl
     appendJSONL(statePath('trades.jsonl'), {
       ts: new Date().toISOString(),
       ticker: p.ticker,
@@ -229,13 +251,16 @@ export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
       side: p.pendingOrder.side,
       filledQty: appliedQty,
       remainingQty: position?.qty ?? 0,
-      avgFillPrice: fillOf(p).avgFillPrice ?? null,
+      avgFillPrice: fill.avgFillPrice ?? null,
+      avgPrice: p.avgPrice, // 실현손익의 근거를 로그만으로 재구성할 수 있게 남긴다
+      realizedPnl,
+      dryRun, // 드라이런 체결이 실거래 집계에 섞이지 않게 하는 표식
     })
     resolved.push(p.ticker)
     if (position) next.push(position)
     else removed.push(p.ticker)
   }
-  return { positions: next, resolved, removed, stillPending }
+  return { positions: next, resolved, removed, stillPending, realizedPnlKRW, unpricedSells }
 }
 
 /** pending 주문이 얼마나 오래됐는지(ms). daemon이 30초 초과 판단에 사용. */

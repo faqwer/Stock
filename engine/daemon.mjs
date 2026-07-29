@@ -31,11 +31,13 @@ import {
   attachPending,
   executeSignal,
   hasPendingOrder,
+  pendingAgeMs,
   resolvePendingOrders,
 } from './executor.mjs'
+import { cancel } from './kis/order.mjs'
 import { isConfigured as kakaoConfigured, sendText } from './notify/kakao.mjs'
 import { buyMessage, sellMessage } from './notify/templates.mjs'
-import { readJSON, statePath, writeJSON } from './state.mjs'
+import { readJSON, readJSONL, statePath, writeJSON } from './state.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
 const ONCE = process.argv.includes('--once') // 1틱 후 종료. 검증 자동화 전용.
@@ -49,6 +51,7 @@ const TICK_SEC = 5
 const PID_FILE = statePath('daemon.pid')
 const POSITIONS_FILE = statePath('positions.json')
 const REGIME_FILE = statePath('regime.json')
+const DAILY_RISK_FILE = statePath('daily-risk.json')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const log = (msg) => process.stdout.write(`${new Date().toISOString()} ${msg}\n`)
@@ -125,14 +128,28 @@ const insufficientCashNotified = new Set() // 현금 부족 카톡은 종목당 
 const invalidAmountNotified = new Set() // 주문금액 산출 실패 카톡도 종목당 하루 1회
 
 // 일일 손실 청산 (§6.1-5, §9.2)
-const DAILY_LOSS_EXIT_MAX_ATTEMPTS = 3 // §9.6 주문 실패 3회와 동일 수치
 const DAILY_LOSS_EXIT_DEADLINE_SEC = 300 // 트립 후 5분
+
+// 미체결 지정가 주문 만료 (§6.2)
+const PENDING_STALE_SEC = 90
+const PENDING_CANCEL_MAX = 3
+const PENDING_CANCEL_RETRY_SEC = 60
+const pendingCancelAlerted = new Set() // 취소 실패 경보는 종목당 1회
 
 let dailyLossTripped = false // **영구 래치** — 어떤 경로에서도 false로 되돌리지 않는다
 let dailyLossTrippedAt = 0 // epoch sec
 let dailyLossSettledLogged = false // "청산 완료" 로그 1회
-let dailyLossAlertSent = false // 미완료 경보 카톡 1회
-const dailyLossExit = new Map() // ticker → { attempts }
+const dailyLossGivenUpAlerted = new Set() // 포기 경보는 티커당 1회
+let dailyLossOverdueAlerted = false // 데드라인 경보 1회
+
+// 당일 손익 지표 (§6.1-5)
+let baseEquityKRW = 0 // 당일 시작 자산. 기동 시 확정 후 불변 — 분모가 수축하면 과잉 트립한다
+let realizedPnlToday = 0 // 당일 실현손익 누계(원)
+
+// 매도 주문 실패 스트릭 (§9.6). 손절·익절·청산 **모든** 매도 경로가 같은 상한을 받는다.
+const sellFailStreak = new Map() // ticker → 연속 실패 횟수
+const sellFailAlerted = new Set() // 중단 경보는 티커당 1회
+const SELL_FAIL_MAX = 3
 
 // ---------- 메인 tick ----------
 
@@ -155,18 +172,22 @@ async function tick() {
       // 길이를 바꾸지 않는다.
       const r = await resolvePendingOrders(positionsData.positions, { dryRun: DRY_RUN })
       positionsData.positions = r.positions
+      realizedPnlToday += r.realizedPnlKRW
+      for (const t of r.unpricedSells) log(`[${t}] 체결가 불명 — 실현손익 집계 제외`)
       if (r.resolved.length || r.removed.length) {
         positionsData.updatedAt = new Date().toISOString()
         writeJSON(POSITIONS_FILE, positionsData)
         log(
           `체결 반영 → 해제: ${r.resolved.join(', ') || '-'}` +
-            (r.removed.length ? ` / 청산완료 제거: ${r.removed.join(', ')}` : ''),
+            (r.removed.length ? ` / 청산완료 제거: ${r.removed.join(', ')}` : '') +
+            ` | 당일 실현손익 누계 ${Math.round(realizedPnlToday).toLocaleString('ko-KR')}원`,
         )
       }
     } catch (e) {
       // 조회 실패 시 pending을 임의로 닫지 않는다 — 미체결을 체결로 오인하면 재매도가 나간다.
       log(`체결 조회 실패: ${e.message}`)
     }
+    await cancelStalePendings(positionsData)
   }
 
   // 2) 보유 종목 리스크 판정 (10s)
@@ -274,10 +295,10 @@ async function maybeHoldingPass(positionsData, phase) {
   const nowSec = Math.floor(Date.now() / 1000)
 
   // 일일 손실 한도 — 임계 판정은 1회만 (§6.1-5)
-  if (!dailyLossTripped && isDailyLossBreached(portfolioPnlPct(positionsData.positions), MAX_DAILY_LOSS_PCT)) {
+  const pnlPct = dailyPnlPct(positionsData.positions)
+  if (!dailyLossTripped && isDailyLossBreached(pnlPct, MAX_DAILY_LOSS_PCT)) {
     dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 3곳이 이 플래그를 본다
     dailyLossTrippedAt = nowSec
-    const pnlPct = portfolioPnlPct(positionsData.positions)
     log(`⚠️ 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%) — 전 포지션 시장가 청산`)
     notifySafe(
       `🚨 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%)\n전 포지션 시장가 청산 + 당일 신규 진입 중단`,
@@ -339,44 +360,42 @@ async function maybeHoldingPass(positionsData, phase) {
  * @returns 주문을 1건이라도 전송했는지
  */
 async function runDailyLossExit(positionsData, nowSec) {
-  const givenUp = new Set()
-  for (const [ticker, rec] of dailyLossExit) {
-    if (rec.attempts >= DAILY_LOSS_EXIT_MAX_ATTEMPTS) givenUp.add(ticker)
-  }
+  // 포기 판정은 매도 실패 스트릭 하나로 통일한다 — 청산 전송 실패 후 같은 패스의 손절 경로가
+  // 대체 재시도로 나가도 같은 상한을 소비하므로 상한 밖으로 새지 않는다.
+  const givenUpOf = () =>
+    new Set(
+      positionsData.positions
+        .filter((p) => (sellFailStreak.get(p.ticker) ?? 0) >= SELL_FAIL_MAX)
+        .map((p) => p.ticker),
+    )
 
   let sent = false
-  let newlyGivenUp = false
-  for (const sig of dailyLossExitSignals(positionsData.positions, givenUp)) {
-    const rec = dailyLossExit.get(sig.ticker) ?? { attempts: 0 }
-    rec.attempts += 1
-    dailyLossExit.set(sig.ticker, rec)
-    // 전송 성공 후 재주문은 pendingOrder·qty가 막으므로 attempts를 되돌리지 않는다.
+  for (const sig of dailyLossExitSignals(positionsData.positions, givenUpOf())) {
     if (await executeSellSignal(sig, positionsData, { name: findName(positionsData, sig.ticker) })) {
       sent = true
-    } else if (rec.attempts >= DAILY_LOSS_EXIT_MAX_ATTEMPTS) {
-      givenUp.add(sig.ticker)
-      newlyGivenUp = true
-      log(
-        `[${sig.ticker}] 일일손실 청산 ${DAILY_LOSS_EXIT_MAX_ATTEMPTS}회 실패 — 재시도 포기 (손절·익절 감시는 계속)`,
-      )
     }
   }
 
+  const givenUp = givenUpOf()
   // 대기 중인 종목도 미완료로 센다. 체결로 qty가 0이 되면 포지션 자체가 제거된다.
   const outstanding = positionsData.positions.filter((p) => p.qty > 0 && !givenUp.has(p.ticker))
 
-  if (outstanding.length === 0 && givenUp.size === 0) {
+  if (outstanding.length === 0) {
+    // 포기 종목이 나중에 손절로 정리돼도 완료가 찍히도록, givenUp 유무로 막지 않는다.
     if (!dailyLossSettledLogged) {
       dailyLossSettledLogged = true
-      log('일일손실 청산 완료 — 보유 잔량 0') // 개별 매도 카톡이 이미 나갔으므로 알림 없음
+      const note = givenUp.size ? ` (재시도 포기 ${givenUp.size}건 포함)` : ''
+      log(`일일손실 청산 완료 — 보유 잔량 0${note}`) // 개별 매도 카톡이 이미 나갔으므로 알림 없음
     }
     return sent
   }
 
-  // 데드라인은 절차를 끝내지 않는다 — 사실을 알릴 뿐이다. 이후에도 재시도와 감시는 계속된다.
+  // 경보 래치를 원인별로 나눈다. 하나로 묶으면 포기로 먼저 울린 뒤 데드라인 경과가 침묵한다.
+  const fresh = [...givenUp].filter((t) => !dailyLossGivenUpAlerted.has(t))
   const overdue = nowSec - dailyLossTrippedAt >= DAILY_LOSS_EXIT_DEADLINE_SEC
-  if (!dailyLossAlertSent && (newlyGivenUp || overdue)) {
-    dailyLossAlertSent = true
+  if (fresh.length || (overdue && !dailyLossOverdueAlerted)) {
+    for (const t of fresh) dailyLossGivenUpAlerted.add(t)
+    if (overdue) dailyLossOverdueAlerted = true
     const tickers = [...new Set([...outstanding.map((p) => p.ticker), ...givenUp])].join(', ')
     log(`⚠️ 일일손실 청산 미완료 — 미청산: ${tickers} (대기 ${outstanding.length} / 포기 ${givenUp.size})`)
     notifySafe(
@@ -384,6 +403,7 @@ async function runDailyLossExit(positionsData, nowSec) {
         '손절·익절 감시는 계속됩니다. 수동 확인이 필요합니다.',
     )
   }
+  // 데드라인은 절차를 끝내지 않는다 — 사실을 알릴 뿐이다. 이후에도 재시도와 감시는 계속된다.
   return sent
 }
 
@@ -429,8 +449,17 @@ function handleEntrySkip(candidate, result) {
   }
 }
 
-/** @returns 주문 전송 성공 여부. 일일손실 청산이 재시도 판단에 쓴다. */
+/**
+ * 매도 주문 전송. **모든** 매도 경로(손절·트레일링·익절·일일손실 청산)가 여기를 지나므로
+ * 실패 상한도 여기 한 곳에 둔다 — 예전에는 일일손실 경로에만 상한이 있어, 거래정지 종목의
+ * 손절이 10초마다 무한 재주문하며 limiter 예산을 태웠다(§9.6).
+ * @returns 주문 전송 성공 여부
+ */
 async function executeSellSignal(sig, positionsData, ctx) {
+  if ((sellFailStreak.get(sig.ticker) ?? 0) >= SELL_FAIL_MAX) {
+    log(`[${sig.ticker}] 매도 주문 중단 상태 — 전송 생략 (reason=${sig.reason})`)
+    return false // 주문 API를 호출하지 않는다. 예산 보호가 목적이다.
+  }
   try {
     const result = await executeSignal(sig, { dryRun: DRY_RUN })
     const { pending } = result
@@ -438,8 +467,10 @@ async function executeSellSignal(sig, positionsData, ctx) {
     // 기존 pendingOrder를 지워 멱등성 가드를 무력화하므로 막아 둔다.
     if (result.skipped || !pending) {
       log(`[${sig.ticker}] 매도 주문 미전송 (${result.reason ?? 'pending 없음'})`)
+      noteSellFailure(sig.ticker)
       return false
     }
+    sellFailStreak.delete(sig.ticker)
     positionsData.positions = attachPending(positionsData.positions, sig.ticker, pending)
     log(
       `[${sig.ticker}] 매도 주문 전송 (${sig.qty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}`,
@@ -470,22 +501,133 @@ async function executeSellSignal(sig, positionsData, ctx) {
     return true
   } catch (e) {
     log(`[${sig.ticker}] 매도 주문 실패: ${e.message}`)
+    noteSellFailure(sig.ticker)
     return false
+  }
+}
+
+/**
+ * 오래 미체결된 **지정가** pending을 취소 요청한다 (§6.2).
+ *
+ * pendingOrder는 중복 주문을 막는 가드인데, 지정가가 부분체결 후 남으면 그 가드가 영구화되어
+ * 잔량이 손절·익절 판정을 영영 못 받는다(1차 익절 부분체결 직후 급락이 실제 경로다).
+ *
+ * **시장가 pending은 대상이 아니다** — 90초 미체결이면 거래정지·상하한가이고, 취소 후
+ * 재주문해도 같은 이유로 안 붙는다. 원 주문을 살려두는 편이 낫다.
+ * **취소가 확인되기 전에는 로컬에서 pendingOrder를 지우지 않는다** — 다음 resolve 패스가
+ * canceled를 보고 부분체결분까지 반영해 닫는다(이중 매도 방지 > 감시 복구 속도).
+ */
+async function cancelStalePendings(positionsData) {
+  const nowMs = Date.now()
+  let changed = false
+  for (const p of positionsData.positions) {
+    const po = p.pendingOrder
+    if (!po || po.market === true) continue
+    if (pendingAgeMs(po, nowMs) < PENDING_STALE_SEC * 1000) continue
+
+    const attempts = po.cancelAttempts ?? 0
+    if (attempts >= PENDING_CANCEL_MAX) {
+      if (!pendingCancelAlerted.has(p.ticker)) {
+        pendingCancelAlerted.add(p.ticker)
+        log(`⚠️ [${p.ticker}] 미체결 주문 취소 ${PENDING_CANCEL_MAX}회 실패 — 잔량이 감시 밖`)
+        notifySafe(
+          `⚠️ ${p.name ?? p.ticker} 미체결 주문 취소 실패\n잔량 ${p.qty}주가 손절 감시 밖에 있습니다. 수동 확인이 필요합니다.`,
+        )
+      }
+      continue
+    }
+    const since = po.cancelRequestedAt ? (nowMs - Date.parse(po.cancelRequestedAt)) / 1000 : Infinity
+    if (since < PENDING_CANCEL_RETRY_SEC) continue
+
+    if (DRY_RUN) {
+      log(`[${p.ticker}] (드라이런) 미체결 지정가 ${Math.round(pendingAgeMs(po, nowMs) / 1000)}초 — 취소 대상`)
+      continue
+    }
+    try {
+      await cancel({ ticker: p.ticker, orderId: po.orderId, orgNo: po.orgNo, qty: po.qty })
+      log(`[${p.ticker}] 미체결 주문 취소 요청 (${po.orderId})`)
+    } catch (e) {
+      log(`[${p.ticker}] 취소 요청 실패: ${e.message}`)
+    }
+    // 성공·실패 무관하게 기록한다. 실패도 재시도 간격·상한의 대상이다.
+    po.cancelRequestedAt = new Date().toISOString()
+    po.cancelAttempts = attempts + 1
+    changed = true
+  }
+  if (changed) {
+    positionsData.updatedAt = new Date().toISOString()
+    writeJSON(POSITIONS_FILE, positionsData)
+  }
+}
+
+/** 매도 전송 실패 1건 기록. 상한 도달 시 당일 해당 종목 주문을 중단하고 알린다(§9.6). */
+function noteSellFailure(ticker) {
+  const n = (sellFailStreak.get(ticker) ?? 0) + 1
+  sellFailStreak.set(ticker, n)
+  if (n >= SELL_FAIL_MAX && !sellFailAlerted.has(ticker)) {
+    sellFailAlerted.add(ticker)
+    log(`⚠️ [${ticker}] 매도 주문 ${SELL_FAIL_MAX}회 연속 실패 — 당일 해당 종목 주문 중단`)
+    notifySafe(
+      `⚠️ ${ticker} 매도 주문 ${SELL_FAIL_MAX}회 연속 실패\n당일 해당 종목 주문을 중단합니다. 수동 확인이 필요합니다.`,
+    )
   }
 }
 
 // ---------- helpers ----------
 
-function portfolioPnlPct(positions) {
-  let total = 0
+/**
+ * 당일 손익률(%) = (실현 + 미실현) / 당일 시작 자산.
+ *
+ * 옛 portfolioPnlPct는 "현재 보유분의 미실현률"이었다. 체결로 포지션이 사라지면 그 손실이
+ * 지표에서 증발하고(→ 한도가 안 걸림), 남은 종목만으로 분모가 수축한다(→ 과잉 트립).
+ * 분자에 실현분을 더하고 분모를 당일 시작 자산으로 고정해 둘 다 막는다.
+ */
+function dailyPnlPct(positions) {
+  if (!(baseEquityKRW > 0)) return 0 // 판정 불가 — 트립하지 않는다
   let unreal = 0
-  for (const p of positions) {
-    const bought = p.avgPrice * p.qty
-    const now = (p.lastPrice ?? p.avgPrice) * p.qty
-    total += bought
-    unreal += now - bought
+  for (const p of positions) unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * p.qty
+  return ((realizedPnlToday + unreal) / baseEquityKRW) * 100
+}
+
+/**
+ * 당일 시작 자산을 확정한다. 기동 시 1회. KIS 추가 조회 없음 —
+ * plan.cashKRW는 apply-plan이 KIS 실측 orderableCash로 덮어쓴 값이고 avgPrice는 체결가다.
+ * 같은 날 재시작이면 저장값을 그대로 써서 분모가 흔들리지 않게 한다.
+ */
+function establishBaseEquity(positionsData, plan) {
+  const today = kstDate()
+  const saved = readJSON(DAILY_RISK_FILE)
+  if (saved?.date === today && !!saved.dryRun === DRY_RUN && Number(saved.baseEquityKRW) > 0) {
+    return Number(saved.baseEquityKRW)
   }
-  return total > 0 ? (unreal / total) * 100 : 0
+  let base = Number(plan?.cashKRW ?? 0)
+  for (const p of positionsData.positions) base += p.avgPrice * p.qty
+  writeJSON(DAILY_RISK_FILE, {
+    date: today,
+    dryRun: DRY_RUN,
+    baseEquityKRW: base,
+    establishedAt: new Date().toISOString(),
+  })
+  return base
+}
+
+/**
+ * 당일 실현손익을 trades.jsonl에서 재생한다. 기동 시 1회.
+ * 별도 파일에 누계를 저장하지 않는 이유: append-only 로그에서 파생 가능한 값을 이중으로
+ * 관리하면 두 개의 진실이 생긴다.
+ */
+function restoreRealizedToday() {
+  const today = kstDate()
+  let sum = 0
+  for (const r of readJSONL(statePath('trades.jsonl'))) {
+    if (r?.event !== 'FILL_CONFIRMED') continue
+    if (!Number.isFinite(r.realizedPnl)) continue
+    if (!!r.dryRun !== DRY_RUN) continue
+    // ts는 UTC ISO다. slice(0,10)으로 자르면 08:50~09:00 KST가 전일 UTC로 잡혀 하루가 쪼개진다.
+    if (kstParts(new Date(r.ts)).isoDate !== today) continue
+    sum += r.realizedPnl
+  }
+  return sum
 }
 
 function findName(positionsData, ticker) {
@@ -509,6 +651,24 @@ async function main() {
       : '⚠️  카카오 알림: 미설정 — 매매 알림이 발송되지 않습니다 (.env의 KAKAO_* 확인)',
   )
   acquireLock()
+
+  // 당일 손익 지표 초기화 (§6.1-5). 기준 자산은 재시작해도 흔들리면 안 되고,
+  // 실현손익은 재시작 시 유실되면 한도가 리셋된다 — 둘 다 기동 시 1회 복원한다.
+  baseEquityKRW = establishBaseEquity(
+    readJSON(POSITIONS_FILE) ?? { positions: [] },
+    loadTodayPlan(),
+  )
+  realizedPnlToday = restoreRealizedToday()
+  if (baseEquityKRW > 0) {
+    log(
+      `당일 기준 자산 ${baseEquityKRW.toLocaleString('ko-KR')}원` +
+        ` / 실현손익 누계 ${Math.round(realizedPnlToday).toLocaleString('ko-KR')}원` +
+        ` (한도 ${MAX_DAILY_LOSS_PCT}%)`,
+    )
+  } else {
+    log('⚠️  기준 자산 0 — 일일 손실 한도 판정 비활성 (계획·보유 없음)')
+    notifySafe('⚠️ 기준 자산 0 — 일일 손실 한도 판정이 비활성입니다 (계획·보유 없음)')
+  }
 
   while (true) {
     const tickStart = Date.now()
