@@ -86,16 +86,29 @@ export function buyMessage(p) {
  * 매도 체결 알림.
  * @param p {
  *   ticker, name, price, qty, reason, strategyTag,
- *   realizedPnl, realizedPnlPct, holdingDays, avgBuyPrice, mode, ts
+ *   realizedPnl, realizedPnlPct, holdingDays, avgBuyPrice, pricingUnknown, mode, ts
  * }
+ *
+ * pricingUnknown=true일 때는 시세 폴백이 avgPrice까지 내려간 상태다 — 이 경우 실현손익을
+ * 계산해 봐야 0원/0%가 나와 무손실 청산으로 오독될 수 있으니, 숫자 대신 "체결가 미확인"
+ * 배지를 노출한다. 판별은 daemon에서 계산해 넘긴다(여기는 순수 프리젠테이션).
  */
 export function sellMessage(p) {
   // reasonLabel이 있으면 그것으로 라벨을 대체한다 — EOD_LIQUIDATE는 하위 사유
   // (STOP_BELOW_CLOSE / STALE_POSITION)에 따라 문구가 달라져야 하는데, REASON_KO는
   // reason 코드 하나에 라벨 하나뿐이라 여기서만 우회한다. 다른 매도 경로는 종전과 동일.
   const reasonKo = p.reasonLabel ?? REASON_KO[p.reason] ?? p.reason ?? '매도'
+  const priceUnknown = p.pricingUnknown === true
   const amount = p.price != null && p.qty != null ? p.price * p.qty : null
   const pnlSign = p.realizedPnl != null && p.realizedPnl >= 0 ? '+' : ''
+
+  // 시세 폴백이 avgPrice까지 내려가면 실현손익이 0원/0%로 계산돼 "무손실 청산"으로 오독된다.
+  // 스펙(§3): 실현손익 라인의 숫자 표기를 대체해 오해 원천을 차단한다. daemon이 판별해 넘긴다.
+  const pnlLine = priceUnknown
+    ? `실현손익  참고값 · 체결가 미확인 (실제 체결가 확인 필요)`
+    : p.realizedPnl != null
+      ? `실현손익  ${pnlSign}${n(p.realizedPnl)}원 (${pctSigned(p.realizedPnlPct)})`
+      : null
 
   const lines = [
     `${reasonKo} — ${p.name ?? ''}(${p.ticker})`,
@@ -104,9 +117,7 @@ export function sellMessage(p) {
     ``,
     `체결  ${n(p.price)}원 × ${n(p.qty)}주 = ${n(amount)}원`,
     p.avgBuyPrice != null ? `평단  ${n(p.avgBuyPrice)}원` : null,
-    p.realizedPnl != null
-      ? `실현손익  ${pnlSign}${n(p.realizedPnl)}원 (${pctSigned(p.realizedPnlPct)})`
-      : null,
+    pnlLine,
     p.holdingDays != null ? `보유  ${p.holdingDays}일` : null,
     ``,
     `${hhmmss(p.ts)} · ${modeTag(p.mode)}`,
