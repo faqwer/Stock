@@ -1,7 +1,7 @@
 # CLAUDE.md
 
-> **현재 진행 중인 작업:** [`docs/WORK-2026-07-29-eodexit-settle.md`](docs/WORK-2026-07-29-eodexit-settle.md)
-> 세션 시작 시 이 문서를 먼저 읽고 진행 상태를 파악한다. 새 작업이 시작되면 이 링크를 그 작업 MD로 교체한다.
+> **다음 작업 후보 (선택 대기):** [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)
+> 세션 시작 시 이 문서를 먼저 읽고 사용자와 다음 후보를 확정한다. 착수 시 새 `WORK-YYYY-MM-DD-*.md`를 만들고 이 링크를 그 파일로 교체한다.
 
 ## 프로젝트
 
