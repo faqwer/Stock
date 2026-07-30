@@ -33,6 +33,21 @@ export const REASON = Object.freeze({
 })
 
 /**
+ * `eodExit`이 설정된 포지션의 시초가 청산 시그널. rollover-lines가 심은 필드를 소비한다.
+ * REGULAR 첫 tick에서 손절·익절 판정보다 먼저 호출된다(§6.4 불변식 2).
+ *
+ * 함수 자체는 phase를 검사하지 않는다 — 호출부가 phase === 'REGULAR' 게이트를 걸고,
+ * pendingOrder 가드로 중복 주문을 막는다. 여기서는 필드 유무와 수량만 본다.
+ *
+ * @returns 시그널 또는 null (필드 없음/수량 0)
+ */
+export function evaluateEodExit(position) {
+  if (!position?.eodExit) return null
+  if (!(position.qty > 0)) return null
+  return sell(position, position.qty, true, REASON.EOD_LIQUIDATE)
+}
+
+/**
  * 보유 포지션 1개 평가. 매 틱 호출.
  * @param position state/positions.json의 한 요소
  * @param price 현재가 (숫자)
