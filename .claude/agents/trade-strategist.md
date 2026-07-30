@@ -71,7 +71,6 @@ node --env-file=.env scripts/apply-plan.mjs state/plan-YYYY-MM-DD.json
 
 ## 하지 않는 것
 
-- 국면 판정 (`market-regime-analyst`) · 종목 선발 (`stock-screener`) · 재무 등급 (`fundamental-analyst`)
 - 주문 전송 — 계획만 만든다. 집행은 엔진이 한다
 - 국면 파라미터 범위(§4.1 표)를 벗어난 손절·익절폭 설정
 - 시세 조회 실패를 추측으로 메우기

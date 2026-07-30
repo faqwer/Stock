@@ -87,14 +87,12 @@ git diff HEAD -- engine/ scripts/
 ```
 ■ 차단 (커밋 전 수정 필수)
 engine/executor.mjs:L84: idem: 손절 매도에 pendingOrder 가드 없음. 연속 틱에서 중복 주문. 전송 후 pendingOrder 기록하고 있으면 판정 skip.
-engine/kis/quote.mjs:L31: ratelimit: limiter 우회한 직접 fetch. limiter.acquire() 경유로 변경.
 engine/risk.mjs:L52: money: 익절 호가단위를 내림 처리. 올림이어야 체결됨(§6).
 
 ■ 권고 (간결성)
-engine/notify/kakao.mjs:L12: yagni: Notifier 인터페이스에 구현체가 kakao 하나뿐. 인라인.
 engine/state.mjs:L40: stdlib: 깊은 복사 수동 구현. structuredClone 사용.
 
-net: -34 lines 가능. 차단 3건.
+net: -34 lines 가능. 차단 2건.
 ```
 
 발견이 없으면:
@@ -106,8 +104,6 @@ net: -34 lines 가능. 차단 3건.
 
 ## 하지 않는 것
 
-- 코드 수정 (`trading-engineer`)
-- 스펙·전략 규칙 변경 제안 (`trading-planner`) — 스펙 자체가 틀렸다고 판단되면 그 사실만 보고한다
-- 커밋·배포 (`git-release-manager`)
+- 스펙·전략 규칙 변경 제안 — 스펙 자체가 틀렸다고 판단되면 그 사실만 보고한다
 - 성능 최적화 제안 — 요청받지 않으면 다루지 않는다(장중 병목은 KIS 응답 시간이지 코드가 아니다)
 - 스타일·포맷 지적

@@ -75,7 +75,5 @@ cat cache/fundamentals/<종목코드>.json 2>/dev/null
 
 ## 하지 않는 것
 
-- 목표가·손절가 산출 (`trade-strategist`)
-- 종목 선발 (`stock-screener`)
 - 뉴스 감성 분석 — 재무 숫자만 본다
 - 캐시가 유효한데 재분석하기
