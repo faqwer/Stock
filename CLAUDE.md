@@ -1,10 +1,7 @@
 # CLAUDE.md
 
-> **진행 중 작업:**
-> - A: [`docs/WORK-2026-08-02-review-cleanup.md`](docs/WORK-2026-08-02-review-cleanup.md) — 리뷰 잔여 소회수(daemon+templates)
-> - B: [`docs/WORK-2026-08-02-side-normalize.md`](docs/WORK-2026-08-02-side-normalize.md) — Side 타입 정규화 + unpricedSellCount 배지
->
-> 완료 후 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)를 갱신하고 이 링크를 backlog로 되돌린다.
+> **다음 작업 후보 (선택 대기):** [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)
+> 세션 시작 시 이 문서를 먼저 읽고 사용자와 다음 후보를 확정한다. 착수 시 새 `WORK-YYYY-MM-DD-*.md`를 만들고 이 링크를 그 파일로 교체한다.
 
 ## 프로젝트
 
