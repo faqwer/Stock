@@ -29,14 +29,15 @@
 
 ---
 
-## 후보 B — 대시보드 정리 잔여 NIT (크기 XS, ~10분)
+## 후보 B — 잔여 NIT + Side 정규화 관통 완결 (크기 XS, ~15분)
 
-직전 리뷰의 NIT 유지 항목:
+직전 리뷰의 NIT + 리뷰어가 무시 대상으로 넘긴 잔재:
 
 1. `PortfolioSummary.tsx:L37-39` — `todayTradeCount === 0` 분기가 value/suffix/valueClass 3항에 반복. 지역변수 `noTrade` 하나로 축약.
+2. `scripts/test-eodexit-settle.mjs:L164-165` — Side 소문자 정규화 후 남은 `'BUY'/'SELL'` 대문자 리터럴. 필터에서 걸러지는 무시 케이스라 동작 영향 없지만, 소문자로 통일해야 관통 계약이 완결됨.
 
-**담당:** dashboard-designer 단독. 리뷰 생략 가능.
-**왜 지금:** 오래 두면 다음 리뷰에서 재지적.
+**담당:** dashboard-designer(1) + trading-engineer(2) 또는 한 명이 병합. 리뷰 생략 가능.
+**왜 지금:** 오래 두면 다음 리뷰에서 재지적. 2번은 정규화 관통 감사에 남는 유일한 잔재.
 
 ---
 
