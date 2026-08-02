@@ -47,8 +47,8 @@ export default function TradeLog({ trades }: Props) {
                 {t.strategyTag && <div className={styles.strategy}>{t.strategyTag}</div>}
               </td>
               <td>
-                <span className={t.side === 'BUY' ? styles.buy : styles.sell}>
-                  {t.side === 'BUY' ? '매수' : '매도'}
+                <span className={t.side === 'buy' ? styles.buy : styles.sell}>
+                  {t.side === 'buy' ? '매수' : '매도'}
                 </span>
                 {t.dryRun && <span className={styles.dryrun}>DRY</span>}
               </td>

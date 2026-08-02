@@ -17,6 +17,7 @@ function fmtPct(v: number): string {
 }
 
 export default function PortfolioSummary({ data }: Props) {
+  const unpricedCount = data.unpricedSellCount ?? 0
   return (
     <div className={styles.grid}>
       <Stat label="보유 종목" value={String(data.positionsCount)} suffix="종목" />
@@ -29,13 +30,19 @@ export default function PortfolioSummary({ data }: Props) {
         label="오늘 실현"
         value={fmtPct(data.todayRealizedPnlPct)}
         valueClass={pctClass(data.todayRealizedPnlPct)}
+        badge={unpricedCount > 0 ? `체결가 불명 ${unpricedCount}건 제외` : undefined}
       />
-      <Stat label="체결" value={String(data.todayTradeCount)} suffix="건" />
+      <Stat
+        label="체결"
+        value={data.todayTradeCount === 0 ? '체결 없음' : String(data.todayTradeCount)}
+        suffix={data.todayTradeCount === 0 ? undefined : '건'}
+        valueClass={data.todayTradeCount === 0 ? styles.flat : undefined}
+      />
     </div>
   )
 }
 
-function Stat({ label, value, valueClass, suffix }: { label: string; value: string; valueClass?: string; suffix?: string }) {
+function Stat({ label, value, valueClass, suffix, badge }: { label: string; value: string; valueClass?: string; suffix?: string; badge?: string }) {
   return (
     <div className={styles.stat}>
       <div className={styles.label}>{label}</div>
@@ -43,6 +50,7 @@ function Stat({ label, value, valueClass, suffix }: { label: string; value: stri
         {value}
         {suffix && <span className={styles.suffix}>{suffix}</span>}
       </div>
+      {badge && <div className={styles.badge}>{badge}</div>}
     </div>
   )
 }

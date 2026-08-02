@@ -336,6 +336,7 @@ async function maybeHoldingPass(positionsData, phase) {
         // 폴백이 avgPrice까지 내려가면 실현손익이 0으로 계산돼 카톡의 "+0원/+0.0%" 표기가
         // 사용자에게 무손실 청산으로 오독된다. 판별을 여기서 계산해 알림 페이로드로 전달하고
         // templates가 표기를 대체하게 한다. (WORK-2026-07-29-kakao-unpriced-sell)
+        // 0/음수 값은 priceIsSane 경로에서 별도로 걸러진다. 여기서는 순수 null 판별만 본다.
         const pricingUnknown = q0?.price == null && p.lastPrice == null
         const currentPrice = q0?.price ?? p.lastPrice ?? p.avgPrice
         const sent = await executeSellSignal(sig, positionsData, {
@@ -532,7 +533,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
         realizedPnl,
         realizedPnlPct,
         avgBuyPrice: ctx.avgBuyPrice,
-        pricingUnknown: ctx.pricingUnknown === true, // eodExit 시세 폴백이 avgPrice까지 간 경우
+        pricingUnknown: ctx.pricingUnknown ?? false, // eodExit 시세 폴백이 avgPrice까지 간 경우
         mode: MODE,
         ts: new Date(),
       }),

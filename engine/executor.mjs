@@ -98,7 +98,7 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
   const trade = {
     ts: new Date().toISOString(),
     ticker: signal.ticker,
-    side: signal.side.toUpperCase(),
+    side: signal.side,
     qty: signal.qty,
     price: signal.market ? null : signal.price,
     market: !!signal.market,

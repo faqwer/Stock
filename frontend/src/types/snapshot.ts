@@ -5,7 +5,7 @@
  */
 
 export type Regime = 'UPTREND' | 'SIDEWAYS' | 'CORRECTION' | 'DOWNTREND'
-export type Side = 'BUY' | 'SELL'
+export type Side = 'buy' | 'sell'
 export type Conviction = 'HIGH' | 'MEDIUM' | 'LOW'
 export type TradingMode = 'paper' | 'live'
 

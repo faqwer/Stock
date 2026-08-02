@@ -98,13 +98,13 @@ export function sellMessage(p) {
   // (STOP_BELOW_CLOSE / STALE_POSITION)에 따라 문구가 달라져야 하는데, REASON_KO는
   // reason 코드 하나에 라벨 하나뿐이라 여기서만 우회한다. 다른 매도 경로는 종전과 동일.
   const reasonKo = p.reasonLabel ?? REASON_KO[p.reason] ?? p.reason ?? '매도'
-  const priceUnknown = p.pricingUnknown === true
+  const pricingUnknown = p.pricingUnknown === true
   const amount = p.price != null && p.qty != null ? p.price * p.qty : null
   const pnlSign = p.realizedPnl != null && p.realizedPnl >= 0 ? '+' : ''
 
   // 시세 폴백이 avgPrice까지 내려가면 실현손익이 0원/0%로 계산돼 "무손실 청산"으로 오독된다.
   // 스펙(§3): 실현손익 라인의 숫자 표기를 대체해 오해 원천을 차단한다. daemon이 판별해 넘긴다.
-  const pnlLine = priceUnknown
+  const pnlLine = pricingUnknown
     ? `실현손익  참고값 · 체결가 미확인 (실제 체결가 확인 필요)`
     : p.realizedPnl != null
       ? `실현손익  ${pnlSign}${n(p.realizedPnl)}원 (${pctSigned(p.realizedPnlPct)})`
