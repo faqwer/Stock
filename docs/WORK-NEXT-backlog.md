@@ -8,14 +8,6 @@
 
 **아래 항목이 남아 있는 동안 실전 전환을 승인하지 않는다.** 모의투자·드라이런에서는 손실이 나지 않지만, 실계좌에서는 상태 오염이 곧 돈이다. `CLAUDE.md` 운영규칙 4가 이 절을 가리킨다.
 
-### S-2b. `state/regime.json`의 국면 파라미터가 불완전하다 (크기 XS) · **운영 차단 중**
-
-S-2가 검증을 넣으면서 드러난 **데이터 문제**. 현재 `params`에 `allowNewEntry`·`maxPositions`만 있고 §4.1이 요구하는 `stopLossPct`·`takeProfit1Pct` 등이 없다.
-
-- 이제 `rollover-lines`가 이 상태를 거부하므로(`exit 1`) **장후 워크플로우 C-2가 실행되지 않는다.**
-- 예전에는 실행됐지만 손절선을 `null`로 만들었다 — 멈추는 쪽이 옳다.
-- 해결: `market-regime-analyst`를 실행해 국면 파라미터를 채운다. 코드 변경 불필요.
-
 ### S-3. 드라이런 정산이 실거래 대시보드를 덮어쓴다 (크기 S)
 
 S-1 리뷰에서 발견. `snapshot.json`은 모드와 무관하게 한 파일이라 `settle-day --dry-run`이 실거래 스냅샷을 소실시킨다. DRY RUN 배지로 표시는 되지만 데이터는 돌아오지 않는다.
@@ -44,6 +36,22 @@ S-1 리뷰에서 발견. `snapshot.json`은 모드와 무관하게 한 파일이
 
 ---
 
+## 후보 G — `regime.params` 절반이 미사용 (크기 S) · 스펙과 구현의 괴리
+
+S-2b에서 확인. `params` 8개 키 중 코드가 읽는 것은 4개뿐이다.
+
+| 키 | 소비처 |
+|---|---|
+| `allowNewEntry` `maxPositions` | `risk.evaluateEntry` |
+| `stopLossPct` `takeProfit1Pct` | `rollover-lines` |
+| `positionSizePct` `takeProfit2Pct` `trailingStopPct` `maxDailyLossPct` | **없음** |
+
+특히 **`maxDailyLossPct`는 데몬이 환경변수 `MAX_DAILY_LOSS_PCT`를 쓴다** — 국면별로 손실 한도를 조이려 해도 무시된다. DOWNTREND에서 -2%를 의도해도 실제로는 -5%로 동작한다.
+
+미사용 키를 구현할지, 스펙(§4.1)에서 뺄지 결정 필요.
+
+---
+
 ## 후보 F — 무감시 포지션의 지속 시간 제한 (크기 S) · **리스크 스펙 변경**
 
 S-2 리뷰가 제안한 제3의 선택지. 현재 손절선을 확정하지 못한 포지션은 **경보만 하고 무한정 방치**된다(자동 청산은 새 리스크라 하지 않는다).
@@ -68,6 +76,11 @@ S-2 리뷰가 제안한 제3의 선택지. 현재 손절선을 확정하지 못�
 
 ### 2026-08-03
 
+- **S-2b 완료** — 국면 파라미터 복구 (스펙 `docs/WORK-2026-08-03-regime-params.md`)
+  - "코드 변경 불필요"라는 전제가 틀렸다. **지수 일봉이 6개월 낡아 있었다** — `FID_INPUT_DATE_1`은 시작일이 아니라 **기준일**인데 180일 전을 넣고 있었다
+  - `current`(실시간 API)와 `ma*`(캔들 API)의 시점이 어긋나 **이평 배열이 정반대**로 읽혔다(정배열 강세 → 실제는 역배열 약세). 국면이 손절폭을 정하므로 곧 손절선 오류
+  - 기준일 수정 + `assertCandlesFresh` 신선도 검증(7일 초과 시 실패). 국면 재판정 → DOWNTREND 유지, confidence 0.68
+  - 잔여 → **후보 G**(params 절반 미사용)
 - **S-2 완료** — 손절 감시 소실 차단 (스펙 `docs/WORK-2026-08-03-stoploss-guard.md`)
   - 3층 방어: `params` 부호 검증 / 계산 결과 검증 / 감시 불가 경보(`isStopLossArmed`)
   - 리뷰가 **내 검증 계층의 결함 3건**을 잡음 — 부호 미검증으로 손절선이 종가 위에 놓여 익일 즉시 청산되는 경로 2건, 조용한 성공 보고 1건
