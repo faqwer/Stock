@@ -1,7 +1,7 @@
 # CLAUDE.md
 
-> **진행 중 작업:** [`docs/WORK-2026-08-03-dryrun-split.md`](docs/WORK-2026-08-03-dryrun-split.md) — settle-day dryRun 집계 분리
-> 완료 후 이 링크를 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)로 원복하고 다음 후보를 확정한다.
+> **다음 작업 후보 (선택 대기):** [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)
+> 세션 시작 시 이 문서를 먼저 읽고 사용자와 다음 후보를 확정한다. 착수 시 새 `WORK-YYYY-MM-DD-*.md`를 만들고 이 링크를 그 파일로 교체한다.
 
 ## 프로젝트
 
@@ -110,7 +110,7 @@ node --env-file=.env engine/daemon.mjs
 1. **가격 추측 금지.** 모든 가격은 `scripts/get-price.mjs` 또는 KIS API에서 온 값만 쓴다. 조회 실패 시 추측으로 메우지 말고 해당 종목을 제외하거나 사용자에게 알린다. (과거 LLM 추측가가 실제와 10~25% 어긋난 사례 있음 — 손절선이 현재가 위에 놓이면 진입 즉시 청산된다.)
 2. **손절 우선.** 손절 판정이 항상 익절보다 먼저 검사된다(§6.1). 손절선은 **상향만 허용, 하향 금지**(§6.4).
 3. **`DOWNTREND`에서 신규 진입 금지.** 어떤 에이전트도 이 규칙을 우회하지 않는다.
-4. **`TRADING_MODE=live`는 기본 비활성.** 실전 전환은 사용자의 명시적 지시가 있을 때만.
+4. **`TRADING_MODE=live`는 기본 비활성.** 실전 전환은 사용자의 명시적 지시가 있을 때만. **전환 전 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)의 "실운영 전 선결 과제"가 비어 있어야 한다** — 남아 있으면 사용자에게 그 목록을 먼저 알린다.
 5. **배포는 사용자 요청 시에만.** 분석·구현이 끝났다고 자동 커밋·배포하지 않는다.
 6. **로컬 `npm run build` 금지.** Vercel이 빌드한다. 타입 확인은 `npx tsc --noEmit`.
 7. **시크릿 보호.** `.env`·`state/`·`cache/`는 커밋하지 않는다. 앱키를 프론트 번들에 넣지 않는다.
