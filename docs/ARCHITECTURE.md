@@ -252,7 +252,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다.
 ### 4.4 `state/trades.jsonl` — 체결 로그 (한 줄 = 한 체결)
 
 ```json
-{"ts":"2026-07-28T09:03:11+09:00","ticker":"005930","side":"BUY","qty":19,"price":78500,"reason":"PLAN_ENTRY_1","strategyTag":"HBM 수급 개선 + 20일선 돌파","orderId":"0000123456","notified":true}
+{"ts":"2026-07-28T09:03:11+09:00","ticker":"005930","side":"buy","qty":19,"price":78500,"reason":"PLAN_ENTRY_1","strategyTag":"HBM 수급 개선 + 20일선 돌파","orderId":"0000123456","notified":true}
 ```
 
 `reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `MANUAL`

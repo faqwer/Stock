@@ -23,7 +23,7 @@ function fmt(v: number | null): string {
 
 export default function TradeLog({ trades }: Props) {
   if (trades.length === 0) {
-    return <div className={styles.empty}>오늘 체결 없음</div>
+    return <div className={styles.empty}>오늘 주문 없음</div>
   }
   return (
     <div className={styles.wrap}>

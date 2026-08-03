@@ -18,6 +18,7 @@ function fmtPct(v: number): string {
 
 export default function PortfolioSummary({ data }: Props) {
   const unpricedCount = data.unpricedSellCount ?? 0
+  const noOrder = data.todayTradeCount === 0
   return (
     <div className={styles.grid}>
       <Stat label="보유 종목" value={String(data.positionsCount)} suffix="종목" />
@@ -32,11 +33,13 @@ export default function PortfolioSummary({ data }: Props) {
         valueClass={pctClass(data.todayRealizedPnlPct)}
         badge={unpricedCount > 0 ? `체결가 불명 ${unpricedCount}건 제외` : undefined}
       />
+      {/* todayTradeCount는 주문 이벤트 건수다(settle-day.mjs: !t.event). 체결 건수가 아니므로
+          "체결"로 표기하면 어제 주문분이 오늘 체결된 날 "체결 없음"이 거짓이 된다. */}
       <Stat
-        label="체결"
-        value={data.todayTradeCount === 0 ? '체결 없음' : String(data.todayTradeCount)}
-        suffix={data.todayTradeCount === 0 ? undefined : '건'}
-        valueClass={data.todayTradeCount === 0 ? styles.flat : undefined}
+        label="주문"
+        value={noOrder ? '주문 없음' : String(data.todayTradeCount)}
+        suffix={noOrder ? undefined : '건'}
+        valueClass={noOrder ? styles.flat : undefined}
       />
     </div>
   )

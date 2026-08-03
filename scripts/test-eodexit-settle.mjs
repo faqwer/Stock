@@ -161,8 +161,8 @@ check('realizedPnl === null은 unpricedSellCount로만 세고 %에서 제외', (
 
 check('비-FILL_CONFIRMED(주문 이벤트)는 모두 무시', () => {
   const r = estimateRealizedInline([
-    { ts: '2026-07-29', side: 'BUY', qty: 10, price: 10000, ticker: 'X' }, // 원 주문 로그
-    { ts: '2026-07-29', side: 'SELL', qty: 10, price: 11000, ticker: 'X' },
+    { ts: '2026-07-29', side: 'buy', qty: 10, price: 10000, ticker: 'X' }, // 원 주문 로그
+    { ts: '2026-07-29', side: 'sell', qty: 10, price: 11000, ticker: 'X' },
     { event: 'FILL_CONFIRMED', side: 'sell', filledQty: 10, avgPrice: 10000, realizedPnl: 10000 },
   ])
   assert.equal(r.realizedPnlKRW, 10000) // 주문 이벤트는 세지 않는다 — FILL_CONFIRMED 1건만

@@ -60,7 +60,7 @@ export default function App() {
 
           <section className={styles.grid2}>
             <div>
-              <h2 className={styles.sectionTitle}>오늘 체결</h2>
+              <h2 className={styles.sectionTitle}>오늘 주문</h2>
               <TradeLog trades={snapshot.data.todayTrades} />
             </div>
             <div>

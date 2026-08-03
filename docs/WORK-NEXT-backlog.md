@@ -6,6 +6,9 @@
 
 ## 직전 완료 작업 (컨텍스트)
 
+- **(2026-08-03, 커밋 대기)** 후보 A+B 병합 — 주문/체결 라벨 정정 + Side 관통 완결 (스펙 `docs/WORK-2026-08-03-summary-label-fix.md`)
+  - 후보 A의 WARN은 **라벨 오류의 증상**이었음: `todayTradeCount`는 `!t.event`(주문 이벤트)를 세는데 UI가 "체결"로 표기. 우회안 대신 라벨을 "주문"으로 정정(3곳)
+  - 후보 B 잔재 전량 소거 + 백로그 미기재였던 `ARCHITECTURE.md:255` 스키마 예시 대문자까지 흡수
 - `dffebdb` — Side 정규화 관통 + eodExit 알림 잔재 정리 (스펙 `docs/WORK-2026-08-02-review-cleanup.md`, `docs/WORK-2026-08-02-side-normalize.md`)
   - A(리뷰 잔여 소회수): daemon 코멘트·축약, templates 변수명 통일
   - B(대시보드): Side 타입 소문자 통일 — 매수를 매도로 표기하던 실 버그 fix
@@ -15,29 +18,18 @@
 
 ---
 
-## 후보 A — PortfolioSummary WARN 대응 (크기 XS, ~15분)
+## 후보 A — 대시보드에 실제 체결 내역 노출 (크기 S, ~1시간) · **신규**
 
-직전 code-reviewer가 WARN으로 남긴 지적:
+2026-08-03 라벨 정정 과정에서 드러난 구멍. 라벨은 정직해졌지만 요구가 미충족이다.
 
-`frontend/src/components/PortfolioSummary.tsx` — 이론적으로 `todayTradeCount === 0`(오늘 주문 이벤트 0건) + `unpricedSellCount > 0`(어제 pending이 오늘 아침 체결) 조합이 가능. 두 카드가 각각 "체결 없음"과 "체결가 불명 N건 제외"로 서로 모순되는 문구를 낸다. 즉각 오독은 제한적이지만 개념적 정합 결함.
+`scripts/settle-day.mjs:150-151`의 `todayTrades`가 `!t.event` 필터라 **주문 이벤트만** 스냅샷에 실린다. 즉 `TradeLog` 테이블은 "무엇을 주문했나"를 보여줄 뿐, **실제 체결 내역(`FILL_CONFIRMED`: 체결 수량·평균단가·실현손익)은 대시보드에 아예 표시되지 않는다.** 실현손익 집계(`estimateRealized`)는 이미 `FILL_CONFIRMED`를 읽고 있으므로 데이터는 있고 노출만 없다.
 
-- `todayTradeCount === 0 && unpricedSellCount > 0`일 때 "체결 카드"를 "체결 없음(어제 잔여 체결 N건)"으로 우회하거나, 배지 문구를 "어제 pending 체결가 불명 N건 제외"로 명확화.
-- 실 시나리오 확인 필요(dry-run 픽스처로 재현).
+- `settle-day.mjs`가 `todayFills`(또는 `todayTrades`에 event 구분 필드 유지)를 스냅샷에 추가.
+- `TradeLog`를 주문/체결 2탭으로 하거나, 체결 테이블을 별도 추가(실현손익 컬럼 포함).
+- `unpricedSellCount` 배지와 자연히 연결됨 — 체결 행에서 어느 건이 체결가 불명인지 짚을 수 있다.
 
-**담당:** dashboard-designer (실 시나리오 재현이 필요하면 trading-engineer 협조).
-**왜 지금:** 리뷰 부채가 커지기 전에 정리. 프리젠테이션 계층이라 리스크 낮음.
-
----
-
-## 후보 B — 잔여 NIT + Side 정규화 관통 완결 (크기 XS, ~15분)
-
-직전 리뷰의 NIT + 리뷰어가 무시 대상으로 넘긴 잔재:
-
-1. `PortfolioSummary.tsx:L37-39` — `todayTradeCount === 0` 분기가 value/suffix/valueClass 3항에 반복. 지역변수 `noTrade` 하나로 축약.
-2. `scripts/test-eodexit-settle.mjs:L164-165` — Side 소문자 정규화 후 남은 `'BUY'/'SELL'` 대문자 리터럴. 필터에서 걸러지는 무시 케이스라 동작 영향 없지만, 소문자로 통일해야 관통 계약이 완결됨.
-
-**담당:** dashboard-designer(1) + trading-engineer(2) 또는 한 명이 병합. 리뷰 생략 가능.
-**왜 지금:** 오래 두면 다음 리뷰에서 재지적. 2번은 정규화 관통 감사에 남는 유일한 잔재.
+**담당:** trading-planner(노출 범위 결정) → engineer(스냅샷) + designer(UI).
+**왜 지금:** 자동매매 대시보드에서 실제 체결 내역이 안 보이는 건 기능 공백이다. 다만 감시 구멍은 아님(카톡·CLI에는 나옴).
 
 ---
 
