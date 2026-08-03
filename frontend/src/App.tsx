@@ -4,6 +4,7 @@ import PositionList from './components/PositionList'
 import RegimeBadge from './components/RegimeBadge'
 import ThemeToggle from './components/ThemeToggle'
 import TradeLog from './components/TradeLog'
+import FillLog from './components/FillLog'
 import WatchlistPanel from './components/WatchlistPanel'
 import { useSnapshot } from './hooks/useSnapshot'
 import { useTheme } from './hooks/useTheme'
@@ -56,6 +57,11 @@ export default function App() {
           <section className={styles.section}>
             <h2 className={styles.sectionTitle}>보유 포지션</h2>
             <PositionList positions={snapshot.data.positions} />
+          </section>
+
+          <section className={styles.section}>
+            <h2 className={styles.sectionTitle}>오늘 체결</h2>
+            <FillLog fills={snapshot.data.todayFills ?? []} />
           </section>
 
           <section className={styles.grid2}>

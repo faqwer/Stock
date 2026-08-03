@@ -46,11 +46,30 @@ const positionsData = readJSON(statePath('positions.json')) ?? { positions: [] }
 const regime = readJSON(statePath('regime.json')) ?? null
 const plan = readJSON(statePath(`plan-${targetDate}.json`))
 
-// 오늘 체결만
-const todaysTrades = trades.filter((t) => {
-  if (!t.ts) return false
-  return t.ts.slice(0, 10) === targetDate
+// trades.jsonl의 ts는 UTC ISO(`toISOString()`)다. 문자열을 그대로 자르면 KST 기준으로
+// 하루가 쪼개진다 — 09:00 KST가 00:00 UTC라 PRE_AUCTION(08:30~09:00 KST) 체결은
+// 통째로 전일로 잡혀 오늘 집계에서 누락된다. daemon.restoreRealizedToday가 같은 이유로
+// kstParts를 쓴다(daemon.mjs 주석). 날짜·시각 모두 KST로 변환해서 본다.
+const KST_TIME_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Seoul',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
 })
+
+function kstDateOf(ts) {
+  const d = new Date(ts)
+  return Number.isFinite(d.getTime()) ? kstParts(d).isoDate : null
+}
+
+function kstTimeOf(ts) {
+  const d = new Date(ts)
+  return Number.isFinite(d.getTime()) ? KST_TIME_FMT.format(d) : null
+}
+
+// 오늘 체결만 (KST 기준)
+const todaysTrades = trades.filter((t) => t.ts && kstDateOf(t.ts) === targetDate)
 
 // ---------- 실현손익 집계 ----------
 // FILL_CONFIRMED.realizedPnl(executor.applyPendingFill이 기록)을 진실 원천으로 삼는다.
@@ -69,6 +88,9 @@ function estimateRealized() {
   for (const t of todaysTrades) {
     if (t.event !== 'FILL_CONFIRMED') continue
     if (t.side !== 'sell') continue // BUY는 realizedPnl=0이라 합산해도 무해하지만 base 산정에서 배제
+    // 취소도 FILL_CONFIRMED를 남긴다(§4.4). realizedPnl이 null이라 거르지 않으면
+    // "체결가 불명"으로 잘못 세어 UI 배지가 실제보다 큰 숫자를 보인다. 체결이 아니다.
+    if (!(Number(t.filledQty) > 0)) continue
     sellFillCount += 1
     if (t.realizedPnl === null || t.realizedPnl === undefined) {
       unpricedSellCount += 1
@@ -87,6 +109,58 @@ function estimateRealized() {
     unpricedSellCount,
     sellFillCount,
   }
+}
+
+// ---------- 체결 내역 ----------
+// FILL_CONFIRMED에는 reason·strategyTag가 없다(주문 이벤트에만 있음). orderId로 조인한다.
+// 조인 원천은 todaysTrades가 아니라 trades 전체다 — 어제 낸 주문이 오늘 체결되면
+// 오늘 파일에 주문 이벤트가 없어서 오늘분만 훑으면 사유가 통째로 비어버린다.
+// 그래도 못 찾으면 null로 두고 UI가 '-'를 표시한다. 조인 실패가 렌더를 막지 않는다.
+
+// KIS 주문번호(ODNO)는 주문일자 단위로 유일하다. trades.jsonl은 영구 append-only라
+// 다른 날 주문이 같은 번호를 받으면 last-wins가 엉뚱한 사유를 붙일 수 있다. ticker를 함께
+// 저장해 두고 체결 종목과 다르면 조인을 버린다 — 틀린 사유를 붙이느니 비우는 게 낫다.
+function orderMetaById() {
+  const map = new Map()
+  for (const t of trades) {
+    if (t.event || !t.orderId) continue
+    map.set(t.orderId, {
+      ticker: t.ticker,
+      reason: t.reason ?? null,
+      strategyTag: t.strategyTag ?? null,
+    })
+  }
+  return map
+}
+
+function fillList() {
+  const meta = orderMetaById()
+  return todaysTrades
+    .filter((t) => t.event === 'FILL_CONFIRMED')
+    // 취소도 종료 사유라 executor가 FILL_CONFIRMED를 남긴다(applyPendingFill: canceled면
+    // filled=0이어도 closed). 그대로 실으면 체결 0주가 "매도 / 0주 / 체결가 미확인"으로
+    // 렌더돼 손절이 미지의 가격에 나간 것처럼 읽힌다. 데몬이 30초 만기 주문을 상시
+    // 취소하므로 드문 경우도 아니다. 체결 내역에는 실제로 체결된 건만 싣는다.
+    .filter((t) => Number(t.filledQty) > 0)
+    .map((t) => {
+      const hit = meta.get(t.orderId)
+      const m = hit && hit.ticker === t.ticker ? hit : null
+      return {
+        time: kstTimeOf(t.ts),
+        ticker: t.ticker,
+        side: t.side,
+        filledQty: t.filledQty ?? null,
+        avgFillPrice: t.avgFillPrice ?? null,
+        // 매수는 applyPendingFill이 0을 넣지만 실현손익 개념이 없다. 0원 확정 손익으로
+        // 오독되지 않게 null로 싣는다. UI(FillLog.PnlCell)도 side를 다시 판별하는데,
+        // 이는 중복이 아니라 계층별 책임이다 — 스냅샷은 외부(옛 파일·수기 편집)에서도
+        // 오므로 UI가 side만 보고도 안전한 표기를 내야 한다.
+        realizedPnl: t.side === 'sell' ? (t.realizedPnl ?? null) : null,
+        reason: m?.reason ?? null,
+        strategyTag: m?.strategyTag ?? null,
+        dryRun: !!t.dryRun,
+      }
+    })
 }
 
 // ---------- 포지션 요약 (민감정보 제외) ----------
@@ -150,7 +224,7 @@ const snapshot = {
   todayTrades: todaysTrades
     .filter((t) => !t.event)
     .map((t) => ({
-      time: t.ts?.slice(11, 19) ?? null,
+      time: kstTimeOf(t.ts),
       ticker: t.ticker,
       side: t.side,
       qty: t.qty,
@@ -159,6 +233,9 @@ const snapshot = {
       strategyTag: t.strategyTag ?? null,
       dryRun: !!t.dryRun,
     })),
+  // 실제 체결 결과(FILL_CONFIRMED). todayTrades는 주문 이벤트라 체결 수량·단가·실현손익이
+  // 없다 — 대시보드가 주문만 보여주던 공백을 메운다.
+  todayFills: fillList(),
   watchlist: (plan?.candidates ?? []).map((c) => ({
     ticker: c.ticker,
     name: c.name,
@@ -181,7 +258,9 @@ console.log(`   보유: ${snapshot.portfolio.positionsCount}종목, 미실현 ${
 console.log(
   `   오늘 실현: ${snapshot.portfolio.todayRealizedPnlPct}% ` +
     `(${snapshot.portfolio.todayRealizedPnlKRW.toLocaleString('ko-KR')}원, ` +
-    `${snapshot.portfolio.todayTradeCount}건 체결` +
+    // todayTradeCount는 주문 건수다. 체결 건수는 todayFills가 센다 — 두 값은 다르다
+    // (어제 주문이 오늘 체결되면 주문 0건에 체결 N건). 6fccfc4가 UI에서 고친 라벨.
+    `주문 ${snapshot.portfolio.todayTradeCount}건 · 체결 ${snapshot.todayFills.length}건` +
     (snapshot.portfolio.unpricedSellCount ? `, 체결가불명 ${snapshot.portfolio.unpricedSellCount}건 제외` : '') +
     `)`,
 )

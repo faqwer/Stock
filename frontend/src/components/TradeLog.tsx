@@ -5,7 +5,8 @@ interface Props {
   trades: TradeInfo[]
 }
 
-const REASON_KO: Record<string, string> = {
+/** FillLog(체결 내역)도 같은 사유 코드를 표기한다 — 중복 정의하지 않게 공유한다. */
+export const REASON_KO: Record<string, string> = {
   PLAN_ENTRY_1: '진입 1차',
   PLAN_ENTRY_2: '진입 2차',
   STOP_LOSS: '손절',
@@ -17,7 +18,8 @@ const REASON_KO: Record<string, string> = {
   REGIME_EXIT: '국면 청산',
 }
 
-function fmt(v: number | null): string {
+/** FillLog도 같은 표기를 쓴다. */
+export function fmt(v: number | null): string {
   return v == null ? '-' : v.toLocaleString('ko-KR')
 }
 

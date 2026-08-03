@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **진행 중 작업:** [`docs/WORK-2026-08-03-summary-label-fix.md`](docs/WORK-2026-08-03-summary-label-fix.md) — 구현·검증 완료, 커밋 대기
+> **진행 중 작업:** [`docs/WORK-2026-08-03-fill-log.md`](docs/WORK-2026-08-03-fill-log.md) — 대시보드 체결 내역 노출
 > 완료 후 이 링크를 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)로 원복하고 다음 후보를 확정한다.
 
 ## 프로젝트

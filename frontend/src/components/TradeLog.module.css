@@ -20,6 +20,11 @@
 }
 .strategy { font-size: 0.75rem; color: var(--color-text-muted); margin-top: 2px; }
 .reason { color: var(--color-text-secondary); }
+/* 아래 3개는 FillLog(체결 내역)가 함께 쓴다 — 테이블 골격이 같아 이 파일을 공유한다.
+   buy/sell과 색이 겹치지만 의미가 달라(구분 vs 손익) 별도 클래스로 둔다. */
+.pnlUp { color: var(--color-up); font-weight: 600; }
+.pnlDown { color: var(--color-down); font-weight: 600; }
+.unpriced { color: var(--color-warn-fg); font-size: 0.8rem; }
 .empty {
   padding: 32px 20px; border-radius: 12px; border: 1px dashed var(--color-border);
   color: var(--color-text-muted); text-align: center; font-size: 0.95rem;

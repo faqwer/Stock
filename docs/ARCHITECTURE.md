@@ -249,11 +249,27 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다.
 }
 ```
 
-### 4.4 `state/trades.jsonl` — 체결 로그 (한 줄 = 한 체결)
+### 4.4 `state/trades.jsonl` — 매매 로그 (한 줄 = 한 이벤트)
+
+**주문과 체결이 섞인 append-only 로그다.** `event` 필드 유무로 구분한다 — 주문을 냈다고 체결된 것이 아니므로 두 레코드가 별개로 쌓인다.
+
+**주문 이벤트** (`event` 없음). 주문 전송 직후 기록:
 
 ```json
-{"ts":"2026-07-28T09:03:11+09:00","ticker":"005930","side":"buy","qty":19,"price":78500,"reason":"PLAN_ENTRY_1","strategyTag":"HBM 수급 개선 + 20일선 돌파","orderId":"0000123456","notified":true}
+{"ts":"2026-07-28T00:03:11.482Z","ticker":"005930","side":"buy","qty":19,"price":78500,"reason":"PLAN_ENTRY_1","strategyTag":"HBM 수급 개선 + 20일선 돌파","orderId":"0000123456","notified":true}
 ```
+
+**체결 이벤트** (`event: "FILL_CONFIRMED"`). 주문이 종료될 때 기록:
+
+```json
+{"ts":"2026-07-28T00:03:19.115Z","ticker":"005930","orderId":"0000123456","event":"FILL_CONFIRMED","side":"buy","filledQty":19,"remainingQty":19,"avgFillPrice":78450,"avgPrice":78450,"realizedPnl":0,"dryRun":false}
+```
+
+- **`ts`는 UTC ISO다**(`new Date().toISOString()`). KST가 아니다 — 09:00 KST가 00:00 UTC이므로 **문자열을 그대로 잘라 날짜·시각을 얻으면 안 된다.** 그렇게 하면 PRE_AUCTION(08:30~09:00 KST) 체결이 전일로 잡혀 당일 집계에서 통째로 빠진다. 날짜 비교와 표기는 `kstParts(new Date(ts))`를 거친다.
+- `side`는 **소문자**(`buy`/`sell`)로 관통한다. 정규화 지점을 따로 두지 않으므로 새 경로도 소문자로 쓴다.
+- 체결 레코드에는 `reason`·`strategyTag`가 없다. 필요하면 **`orderId`로 주문 이벤트와 조인**한다. 어제 주문이 오늘 체결될 수 있으므로 조인 원천은 당일분이 아니라 로그 전체다. 단 ODNO는 주문일자 단위로만 유일하므로 `ticker`가 일치할 때만 조인을 채택한다.
+- **`FILL_CONFIRMED`는 "체결"이 아니라 "주문 종료"를 뜻한다.** 취소도 종료 사유라 `filledQty: 0`인 레코드가 남는다(`applyPendingFill`: `canceled`면 체결량 0이어도 `closed`). 데몬이 30초 만기 주문을 상시 취소하므로 흔하다. **체결 건수를 세거나 체결 내역을 표기할 때는 `filledQty > 0`으로 걸러야 한다.**
+- `realizedPnl`이 `null`인 경우는 둘이다: **① 체결가 미확인**(체결은 됐으나 가격이 안 넘어옴) **② 취소**(위 항목). ①은 낙관치로 메우지 않고 집계에서 제외한 뒤 건수만 표기한다(§7.3). ②는 애초에 체결이 아니므로 `filledQty`로 먼저 걸러낸다.
 
 `reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `MANUAL`
 

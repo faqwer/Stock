@@ -61,6 +61,23 @@ export interface TradeInfo {
   dryRun: boolean
 }
 
+/**
+ * 실제 체결 결과(trades.jsonl의 FILL_CONFIRMED). TradeInfo는 주문 이벤트라 별개다.
+ * reason·strategyTag는 orderId 조인 결과라 어제 주문의 오늘 체결에서는 null일 수 있다.
+ */
+export interface FillInfo {
+  time: string | null
+  ticker: string
+  side: Side
+  filledQty: number | null
+  avgFillPrice: number | null
+  /** 매도만 값을 갖는다. null이면 매수이거나 체결가 미확인 — side로 구분한다. */
+  realizedPnl: number | null
+  reason: string | null
+  strategyTag: string | null
+  dryRun: boolean
+}
+
 export interface WatchlistItem {
   ticker: string
   name: string | null
@@ -76,6 +93,8 @@ export interface Snapshot {
   portfolio: PortfolioSummary
   positions: PositionInfo[]
   todayTrades: TradeInfo[]
+  /** 신규(2026-08-03). 옛 스냅샷에는 없으므로 optional — 소비 측에서 `?? []`로 방어한다. */
+  todayFills?: FillInfo[]
   watchlist: WatchlistItem[]
   disclaimer: string
 }
