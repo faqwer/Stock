@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { canOpenNewPosition, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
 import { getPrice } from './kis/quote.mjs'
 import {
+  DEFAULT_DAILY_LOSS_PCT,
   dailyLossExitSignals,
   evaluateEntry,
   evaluateEodExit,
@@ -28,6 +29,7 @@ import {
   isDailyLossBreached,
   isStopLossArmed,
   priceIsSane,
+  resolveDailyLossLimit,
 } from './risk.mjs'
 import {
   attachPending,
@@ -47,7 +49,12 @@ const ONCE = process.argv.includes('--once') // 1틱 후 종료. 검증 자동�
 const MODE = (process.env.TRADING_MODE ?? 'paper').toLowerCase()
 const POLL_HOLDING_SEC = Number(process.env.POLL_HOLDING_SEC ?? 10)
 const POLL_WATCH_SEC = Number(process.env.POLL_WATCH_SEC ?? 60)
-const MAX_DAILY_LOSS_PCT = Number(process.env.MAX_DAILY_LOSS_PCT ?? -5)
+// 기본값은 risk.mjs가 소유한다 — 두 곳에 두면 한쪽만 고쳤을 때 조용히 갈라진다.
+const ENV_MAX_DAILY_LOSS_PCT = Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT)
+// 국면값과 합쳐 기동 시 확정한다(main). 분모(baseEquityKRW)가 당일 고정이듯 한도도
+// 고정이어야 한다 — 장중에 regime.json이 바뀌어 한도가 풀리면 트립 직전에 안전장치가
+// 사라진다. 확정 전까지는 환경변수 값을 쓴다.
+let maxDailyLossPct = ENV_MAX_DAILY_LOSS_PCT
 const RESOLVE_PENDING_SEC = 30
 const TICK_SEC = 5
 
@@ -306,7 +313,7 @@ async function maybeHoldingPass(positionsData, phase) {
 
   // 일일 손실 한도 — 임계 판정은 1회만 (§6.1-5)
   const pnlPct = dailyPnlPct(positionsData.positions)
-  if (!dailyLossTripped && isDailyLossBreached(pnlPct, MAX_DAILY_LOSS_PCT)) {
+  if (!dailyLossTripped && isDailyLossBreached(pnlPct, maxDailyLossPct)) {
     dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 3곳이 이 플래그를 본다
     dailyLossTrippedAt = nowSec
     log(`⚠️ 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%) — 전 포지션 시장가 청산`)
@@ -770,6 +777,31 @@ async function main() {
 
   // 당일 손익 지표 초기화 (§6.1-5). 기준 자산은 재시작해도 흔들리면 안 되고,
   // 실현손익은 재시작 시 유실되면 한도가 리셋된다 — 둘 다 기동 시 1회 복원한다.
+  // 국면별 손실 한도를 반영한다(§6.1-5). 환경변수는 운영자의 하드 상한, 국면값은 그 안에서
+  // 조이는 용도라 **더 엄격한 쪽**을 쓴다 — 어느 방향으로도 한도가 느슨해지지 않는다.
+  // 기동 시 1회 확정: 분모(baseEquityKRW)가 당일 고정이듯 한도도 장중에 흔들리면 안 된다.
+  // 어제 국면을 오늘 청산 트리거로 쓰지 않는다. 08:30 워크플로우 A가 돌지 않은 날
+  // (운영자 부재·LLM 예산 소진) regime.json에는 전일 값이 그대로 남는데, 어제 DOWNTREND의
+  // -2%가 오늘 한도가 되면 1억 계좌가 200만 원 손실에서 전량 청산된다.
+  // establishBaseEquity가 daily-risk에 거는 날짜 게이트와 같은 방침이다 — 그쪽은 stale해도
+  // 분모만 틀리지만, 여기는 stale이 곧 주문이라 더 엄격해야 한다.
+  const regimeRaw = readJSON(REGIME_FILE)
+  const regimeStale = regimeRaw?.asOfDate !== kstDate()
+  if (regimeStale && regimeRaw?.params?.maxDailyLossPct != null) {
+    log(
+      `⚠️  국면 파일이 오늘 것이 아니다 (asOfDate=${regimeRaw?.asOfDate ?? '없음'}, 오늘=${kstDate()})` +
+        ` — 국면 손실 한도를 무시하고 환경변수를 쓴다. 장전 브리핑(워크플로우 A)을 확인하라.`,
+    )
+  }
+  const regimePct = regimeStale ? undefined : regimeRaw?.params?.maxDailyLossPct
+  const limit = resolveDailyLossLimit(ENV_MAX_DAILY_LOSS_PCT, regimePct)
+  maxDailyLossPct = limit.pct // **대입은 여기 한 곳뿐** — 장중에 바꾸지 않는다
+  for (const w of limit.warnings) log(`⚠️  ${w}`)
+  log(
+    `일일 손실 한도 ${maxDailyLossPct}% ` +
+      `(env ${ENV_MAX_DAILY_LOSS_PCT}% / 국면 ${regimePct ?? (regimeStale ? 'stale' : '없음')} → ${limit.source} 채택)`,
+  )
+
   const startupPositions = readJSON(POSITIONS_FILE) ?? { positions: [] }
   baseEquityKRW = await establishBaseEquity(startupPositions, loadTodayPlan())
   realizedPnlToday = restoreRealizedToday()
@@ -786,7 +818,7 @@ async function main() {
     log(
       `당일 기준 자산 ${baseEquityKRW.toLocaleString('ko-KR')}원` +
         ` / 실현손익 누계 ${Math.round(realizedPnlToday).toLocaleString('ko-KR')}원` +
-        ` (한도 ${MAX_DAILY_LOSS_PCT}%)`,
+        ` (한도 ${maxDailyLossPct}%)`,
     )
   } else {
     log('⚠️  기준 자산 0 — 일일 손실 한도 판정 비활성 (계획·보유 없음)')

@@ -140,6 +140,69 @@ export function evaluateHolding(position, price) {
   return { signal: null, patch: null }
 }
 
+/** 두 원천이 모두 탈락했을 때의 최종 폴백. 한도가 통째로 사라지는 것보다 낫다. */
+export const DEFAULT_DAILY_LOSS_PCT = -5
+
+/**
+ * 일일 손실 한도로 성립하는 범위. **이 검사가 이 함수의 핵심이다.**
+ *
+ * `regime.json`은 LLM(market-regime-analyst)이 쓰고 스키마 검증을 거치지 않는데, 이 값은
+ * **전 포지션 시장가 청산 트리거**다. 퍼센트/비율 혼동으로 `-0.02`가 들어오면 1억 계좌가
+ * 평가손 2만 원에 통째로 청산된다.
+ *
+ * 부호만 보면 위험한 이유: **아래의 "엄격한 쪽" 규칙이 스케일 오류를 골라서 증폭한다.**
+ * 느슨한 오류(`-200`)는 `Math.max`가 무해하게 걸러내지만, 엄격한 오류(`-0.02`)는 정확히
+ * 통과한다. 그래서 크기 하한이 반드시 있어야 한다.
+ */
+const MIN_SANE_LOSS_PCT = -20 // 이보다 느슨하면 한도로서 의미가 없다
+const MAX_SANE_LOSS_PCT = -0.5 // 이보다 엄격하면 스케일 오류로 본다
+
+function isSaneLossPct(v) {
+  return Number.isFinite(v) && v <= MAX_SANE_LOSS_PCT && v >= MIN_SANE_LOSS_PCT
+}
+
+/**
+ * 당일 손실 한도를 확정한다. 원천이 둘이라 **더 엄격한(0에 가까운) 쪽**을 쓴다.
+ *
+ * - 환경변수 `MAX_DAILY_LOSS_PCT` — 운영자가 건 하드 상한(안전망)
+ * - `regime.params.maxDailyLossPct` — 국면별 조임. 하락장일수록 한도를 좁힌다(§4.1)
+ *
+ * 어느 한쪽만 쓰면 각각 구멍이 난다. 국면값만 쓰면 국면 파일이 잘못됐을 때 한도가 통째로
+ * 느슨해지고, 환경변수만 쓰면 국면별 조임이 죽는다(이 결함이 실재했다 — DOWNTREND에서
+ * -2%를 의도했는데 -5%로 동작했다). 둘 다 음수이므로 `Math.max`가 엄격한 쪽이다.
+ *
+ * **탈락한 입력은 조용히 넘기지 않는다.** `MAX_DAILY_LOSS_PCT=2`(부호 누락 오타)를 말없이
+ * `-5`로 대체하면 운영자가 의도한 -2보다 3%p 늦게 트립하는데, 그건 이 작업이 고치려던
+ * 결함과 똑같은 손해다. `warnings`로 돌려 호출부가 로그에 남기게 한다.
+ *
+ * @param envPct 환경변수 값
+ * @param regimePct regime.params.maxDailyLossPct (없거나 오염됐을 수 있음)
+ * @returns { pct, source, warnings } source: 'env' | 'regime' | 'default'
+ */
+export function resolveDailyLossLimit(envPct, regimePct) {
+  const warnings = []
+  const envOk = isSaneLossPct(envPct)
+  const regimeOk = isSaneLossPct(regimePct)
+
+  if (envPct != null && !envOk) {
+    warnings.push(`환경변수 MAX_DAILY_LOSS_PCT=${envPct} 은(는) 한도로 쓸 수 없다 (${MIN_SANE_LOSS_PCT}~${MAX_SANE_LOSS_PCT} 범위의 음수여야 함)`)
+  }
+  if (regimePct != null && !regimeOk) {
+    warnings.push(`국면 maxDailyLossPct=${regimePct} 은(는) 한도로 쓸 수 없다 (${MIN_SANE_LOSS_PCT}~${MAX_SANE_LOSS_PCT} 범위의 음수여야 함)`)
+  }
+
+  if (!envOk && !regimeOk) {
+    warnings.push(`두 원천 모두 무효 — 기본값 ${DEFAULT_DAILY_LOSS_PCT}% 사용`)
+    return { pct: DEFAULT_DAILY_LOSS_PCT, source: 'default', warnings }
+  }
+  if (!regimeOk) return { pct: envPct, source: 'env', warnings }
+  if (!envOk) return { pct: regimePct, source: 'regime', warnings }
+  // 둘 다 유효 — 엄격한(0에 가까운) 쪽
+  return regimePct > envPct
+    ? { pct: regimePct, source: 'regime', warnings }
+    : { pct: envPct, source: 'env', warnings }
+}
+
 /**
  * 포트폴리오 손익률이 일일 손실 한도에 도달했는가. **임계 판정 전용.**
  * 시그널 생성과 분리해 둔 이유: 한 함수가 겸하면 트립 이후 재시도 패스에서 평가손이

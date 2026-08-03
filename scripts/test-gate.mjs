@@ -23,6 +23,7 @@ import {
   isValidStopPrice,
   isValidTakeProfitPrice,
   REASON,
+  resolveDailyLossLimit,
 } from '../engine/risk.mjs'
 
 let passed = 0
@@ -332,6 +333,70 @@ check('NaN·0·음수·Infinity는 손절·익절 가격이 될 수 없다 (para
   // 기준가가 오염돼도 거부한다 — 비교 자체가 무의미해진다
   assert.equal(isValidStopPrice(95000, NaN), false)
   assert.equal(isValidTakeProfitPrice(106000, 0), false)
+})
+
+// ---------- 일일 손실 한도의 국면 반영 (후보 G) ----------
+// 원천이 둘(환경변수·국면)이라 더 엄격한 쪽을 쓴다. 어느 방향으로도 한도가 느슨해지면 안 된다.
+
+check('★ 국면이 더 엄격하면 국면값을 쓴다 (하락장에서 한도를 조인다)', () => {
+  const r = resolveDailyLossLimit(-5, -2)
+  assert.equal(r.pct, -2)
+  assert.equal(r.source, 'regime')
+})
+
+check('★ 환경변수가 더 엄격하면 국면이 한도를 풀지 못한다', () => {
+  const r = resolveDailyLossLimit(-2, -5)
+  assert.equal(r.pct, -2)
+  assert.equal(r.source, 'env')
+})
+
+check('국면값이 없거나 오염되면 환경변수로 떨어진다', () => {
+  for (const bad of [undefined, null, NaN, 0, 2, 'abc']) {
+    assert.equal(resolveDailyLossLimit(-5, bad).pct, -5, `regime=${bad}`)
+  }
+})
+
+check('★ 스케일 오류(-0.02)를 거부한다 — 엄격한 쪽 규칙이 이 오류만 골라 증폭한다', () => {
+  // 퍼센트/비율 혼동. 부호만 검사하면 통과해 1억 계좌가 평가손 2만원에 전량 청산된다.
+  const r = resolveDailyLossLimit(-5, -0.02)
+  assert.equal(r.pct, -5)
+  assert.equal(r.source, 'env')
+  assert.ok(r.warnings.length > 0, '경고 없이 조용히 넘기면 안 된다')
+  // 반대 방향(느슨한 오류)은 Math.max가 이미 걸러내지만 범위 검사로도 막는다
+  assert.equal(resolveDailyLossLimit(-5, -200).pct, -5)
+})
+
+check('★ 오염된 환경변수를 조용히 기본값으로 덮지 않는다 (부호 누락 오타)', () => {
+  // MAX_DAILY_LOSS_PCT=2 → 운영자 의도는 -2인데 조용히 -5가 되면 3%p 늦게 트립한다.
+  const r = resolveDailyLossLimit(2, undefined)
+  assert.equal(r.pct, -5)
+  assert.equal(r.source, 'default') // 'env'로 위장하지 않는다
+  assert.ok(r.warnings.some((w) => w.includes('MAX_DAILY_LOSS_PCT')))
+})
+
+check('환경변수가 오염돼도 국면값이 정상이면 그쪽이 살아난다', () => {
+  const r = resolveDailyLossLimit(NaN, -3)
+  assert.equal(r.pct, -3)
+  assert.equal(r.source, 'regime')
+  assert.ok(r.warnings.length > 0)
+})
+
+check('두 원천이 모두 무효면 기본값 + source=default', () => {
+  const r = resolveDailyLossLimit(NaN, undefined)
+  assert.equal(r.pct, -5)
+  assert.equal(r.source, 'default')
+})
+
+check('국면 채택값에서의 경계 — 한도와 정확히 같으면 트립한다', () => {
+  const { pct } = resolveDailyLossLimit(-5, -2)
+  assert.equal(isDailyLossBreached(-2, pct), true) // 등호 포함
+  assert.equal(isDailyLossBreached(-1.99, pct), false)
+})
+
+check('트립 판정이 확정된 한도를 그대로 쓴다 (-2%에서 -3% 손실이면 트립)', () => {
+  const { pct } = resolveDailyLossLimit(-5, -2)
+  assert.equal(isDailyLossBreached(-3, pct), true) // 국면 반영 전(-5)이면 false였다
+  assert.equal(isDailyLossBreached(-1, pct), false)
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
