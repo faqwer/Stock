@@ -25,6 +25,8 @@ S-1 리뷰에서 발견. `snapshot.json`은 모드와 무관하게 한 파일이
 - Vercel Hobby가 5분 크론 불가라 정적 파일 갱신하려면 git push 필요 → 장중 push 빈도가 문제.
 - 인프라 추가(Blob/Redis) 여부.
 
+⚠️ **비용 승인 대상**(CLAUDE.md 제0원칙). Blob·Redis·플랜 상향은 물론, 폴링 주기 단축도 호출량 증가라 승인이 필요하다. **무료로 가능한 방식을 먼저 제안한다.**
+
 **담당:** trading-planner(방향 결정) → engineer + designer.
 **왜 지금:** 병목이지만 감시 구멍 아님. 사용자 명시 요청 있을 때만 착수.
 
