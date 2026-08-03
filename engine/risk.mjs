@@ -48,6 +48,49 @@ export function evaluateEodExit(position) {
 }
 
 /**
+ * 이 포지션의 손절 감시가 살아 있는가.
+ *
+ * `evaluateHolding`의 손절 분기(`stopLoss?.price &&`)는 값이 falsy면 **조용히 건너뛴다.**
+ * 그 자체는 옳은 동작이지만(없는 손절선으로 팔 수는 없다), 문제는 아무도 모른다는 것이다.
+ * `rollover-lines`가 불완전한 국면 파라미터로 NaN을 계산하면 JSON에 `null`로 저장되고,
+ * 그 포지션은 이후 무한정 무감시가 된다(S-2에서 실제 재현).
+ *
+ * 감시 불가를 판정 가능한 상태로 만들어 데몬이 경보하게 한다. 손절 판정과 같은 계약이
+ * 되도록 이 파일에 둔다 — 한쪽만 고치면 다시 어긋난다.
+ *
+ * @param position state/positions.json의 한 요소
+ * @returns true면 손절 감시 정상. false면 손절이 절대 발동하지 않는다.
+ */
+export function isStopLossArmed(position) {
+  const p = position?.stopLoss?.price
+  return Number.isFinite(p) && p > 0
+}
+
+const isPositiveFinite = (v) => Number.isFinite(v) && v > 0
+
+/**
+ * 손절선으로 쓸 수 있는 값인가. **기준가 아래**여야 한다.
+ *
+ * 유한한 양수인 것만으로는 부족하다 — 종가 위에 놓인 손절선은 익일 첫 틱에
+ * `price <= stopLoss.price`로 전량 시장가 청산을 낸다(CLAUDE.md 운영규칙 1).
+ * `apply-plan.mjs`가 진입 경로에 거는 불변식과 같은 계약을 재배치 경로에도 건다.
+ *
+ * @param newStop 후보 손절가
+ * @param refPrice 기준가 (재배치는 종가, 진입은 현재가)
+ */
+export function isValidStopPrice(newStop, refPrice) {
+  return isPositiveFinite(newStop) && isPositiveFinite(refPrice) && newStop < refPrice
+}
+
+/**
+ * 익절선으로 쓸 수 있는 값인가. **기준가 위**여야 한다.
+ * 아래에 놓이면 다음 틱에 즉시 익절이 발동해 의도하지 않은 청산이 된다.
+ */
+export function isValidTakeProfitPrice(newTp, refPrice) {
+  return isPositiveFinite(newTp) && isPositiveFinite(refPrice) && newTp > refPrice
+}
+
+/**
  * 보유 포지션 1개 평가. 매 틱 호출.
  * @param position state/positions.json의 한 요소
  * @param price 현재가 (숫자)

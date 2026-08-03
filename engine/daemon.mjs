@@ -26,6 +26,7 @@ import {
   evaluateEodExit,
   evaluateHolding,
   isDailyLossBreached,
+  isStopLossArmed,
   priceIsSane,
 } from './risk.mjs'
 import {
@@ -154,6 +155,7 @@ let realizedPnlToday = 0 // 당일 실현손익 누계(원)
 // 매도 주문 실패 스트릭 (§9.6). 손절·익절·청산 **모든** 매도 경로가 같은 상한을 받는다.
 const sellFailStreak = new Map() // ticker → { count, lastAt }
 const sellFailAlerted = new Set() // 중단 경보는 티커당 1회
+const stopLossUnarmedAlerted = new Set() // 손절 감시 없음 경보도 티커당 1회 (틱마다 쏘면 마비된다)
 const SELL_FAIL_MAX = 3
 // 상한 도달 후 이 시간이 지나면 1회 재시도를 허용한다. 영구 중단이면 30초짜리 일시 장애
 // (EGW00201·5xx·네트워크)로 그 종목의 손절이 당일 봉인된다 — 손절 상실이 예산 소모보다 비싸다.
@@ -325,6 +327,12 @@ async function maybeHoldingPass(positionsData, phase) {
   for (let i = 0; i < positionsData.positions.length; i++) {
     const p = positionsData.positions[i]
     if (p.qty <= 0) continue // 방어 — 정상 경로에선 제거되어 존재하지 않는다
+
+    // 손절선이 무효면 evaluateHolding의 손절 분기가 조용히 건너뛴다 — 이 포지션은
+    // 가격이 얼마가 되든 손절이 발동하지 않는다(S-2). 감시 구멍을 시끄럽게 만든다.
+    // 자동 청산은 하지 않는다: 손절선을 모르는 상태의 임의 청산은 새 리스크다(§2.3).
+    warnIfStopLossUnarmed(p)
+
     if (hasPendingOrder(p)) continue
 
     // eodExit(§6.4 불변식 2) — 손절·익절 판정보다 먼저. REGULAR에서만, PRE/POST_AUCTION은
@@ -627,6 +635,31 @@ function noteSellFailure(ticker) {
   }
 }
 
+/**
+ * 손절 감시가 죽은 포지션을 알린다.
+ *
+ * `evaluateHolding`의 손절 분기는 `stopLoss.price`가 falsy면 조용히 건너뛴다 — 그 포지션은
+ * 가격이 얼마가 되든 팔리지 않는다. `rollover-lines`가 불완전한 국면 파라미터로 NaN을
+ * 계산해 `null`로 저장하면 이 상태가 된다(S-2에서 실제 재현). 운영규칙 2가 "손절 우선"인데
+ * 손절 자체가 없는 것이므로, 감시 구멍을 조용히 두지 않는다.
+ *
+ * 틱마다 쏘면 알림이 마비되므로 종목당 1회만. 자동 청산은 하지 않는다 — 손절선을 모르는
+ * 상태에서 임의 청산은 새 리스크다. 사용자가 판단하도록 알리는 데서 멈춘다(§2.3).
+ */
+function warnIfStopLossUnarmed(position) {
+  if (isStopLossArmed(position)) return
+  if (stopLossUnarmedAlerted.has(position.ticker)) return
+  stopLossUnarmedAlerted.add(position.ticker)
+  const raw = JSON.stringify(position.stopLoss ?? null)
+  log(`🚨 [${position.ticker}] 손절선 무효(${raw}) — 이 포지션은 손절이 발동하지 않는다`)
+  notifySafe(
+    `🚨 ${position.name ?? position.ticker} 손절 감시 없음\n\n` +
+      `손절선 값: ${raw}\n보유 ${position.qty}주 · 평단 ${position.avgPrice?.toLocaleString('ko-KR') ?? '불명'}원\n\n` +
+      `이 종목은 가격이 떨어져도 자동 손절되지 않습니다. ` +
+      `state/regime.json의 국면 파라미터를 확인하고 손절선을 다시 설정하세요.`,
+  )
+}
+
 // ---------- helpers ----------
 
 /**
@@ -737,11 +770,18 @@ async function main() {
 
   // 당일 손익 지표 초기화 (§6.1-5). 기준 자산은 재시작해도 흔들리면 안 되고,
   // 실현손익은 재시작 시 유실되면 한도가 리셋된다 — 둘 다 기동 시 1회 복원한다.
-  baseEquityKRW = await establishBaseEquity(
-    readJSON(POSITIONS_FILE) ?? { positions: [] },
-    loadTodayPlan(),
-  )
+  const startupPositions = readJSON(POSITIONS_FILE) ?? { positions: [] }
+  baseEquityKRW = await establishBaseEquity(startupPositions, loadTodayPlan())
   realizedPnlToday = restoreRealizedToday()
+
+  // 손절 감시 점검은 **기동 시**가 핵심이다. 오염은 장후 rollover에서 생기는데
+  // 감시 루프는 REGULAR/POST_AUCTION에만 돌아, 거기에만 두면 다음 날 장이 열려야 알게 된다.
+  // 08:50 기동에서 알리면 장 시작 전에 손절선을 고칠 시간이 있다.
+  // qty<=0은 감시 루프와 같은 기준으로 건너뛴다 — 잔여 0주에 오경보를 내지 않는다.
+  for (const p of startupPositions.positions ?? []) {
+    if (p.qty > 0) warnIfStopLossUnarmed(p)
+  }
+
   if (baseEquityKRW > 0) {
     log(
       `당일 기준 자산 ${baseEquityKRW.toLocaleString('ko-KR')}원` +

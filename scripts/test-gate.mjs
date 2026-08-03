@@ -17,7 +17,11 @@ import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
 import {
   dailyLossExitSignals,
   evaluateEntry,
+  evaluateHolding,
   isDailyLossBreached,
+  isStopLossArmed,
+  isValidStopPrice,
+  isValidTakeProfitPrice,
   REASON,
 } from '../engine/risk.mjs'
 
@@ -272,6 +276,62 @@ check('pending이 없으면 배열을 그대로 돌려준다 (IO 없음)', () =>
   assert.equal(noPendingResult.positions, noPending)
   assert.equal(noPendingResult.resolved.length, 0)
   assert.equal(noPendingResult.removed.length, 0)
+})
+
+// ---------- 손절 감시 유효성 (S-2) ----------
+// evaluateHolding의 손절 분기는 stopLoss.price가 falsy면 조용히 건너뛴다. rollover가
+// 불완전한 국면 파라미터로 NaN을 계산하면 JSON에 null로 저장돼 그 포지션이 무한정
+// 무감시가 된다. 감시 불가를 판정 가능한 상태로 잠근다.
+
+check('★ stopLoss.price가 null이면 감시 불가로 판정한다 (NaN → JSON null 경로)', () => {
+  assert.equal(isStopLossArmed({ stopLoss: { price: null, rolledOver: true } }), false)
+})
+
+check('★ 손절선이 무효면 evaluateHolding이 손절을 내지 않는다 — 경보가 유일한 방어', () => {
+  const p = { ticker: '005930', qty: 10, avgPrice: 100000, stopLoss: { price: null } }
+  // 폭락해도 손절 시그널이 없다. isStopLossArmed가 false를 반환하는 것이 이 상태의 유일한 신호다.
+  assert.equal(evaluateHolding(p, 10).signal, null)
+  assert.equal(isStopLossArmed(p), false)
+})
+
+check('stopLoss 자체가 없거나 NaN·0·음수도 감시 불가', () => {
+  for (const sl of [undefined, null, { price: undefined }, { price: NaN }, { price: 0 }, { price: -1 }]) {
+    assert.equal(isStopLossArmed({ stopLoss: sl }), false, `stopLoss=${JSON.stringify(sl)}`)
+  }
+})
+
+check('정상 손절선은 감시 정상으로 판정하고 손절도 발동한다', () => {
+  const p = { ticker: '005930', qty: 10, avgPrice: 100000, stopLoss: { price: 95000 } }
+  assert.equal(isStopLossArmed(p), true)
+  assert.equal(evaluateHolding(p, 94000)?.signal?.reason, REASON.STOP_LOSS)
+})
+
+// ---------- 재배치 시 손절·익절 가격 불변식 (S-2 층 2) ----------
+// 유한한 양수인 것만으로는 부족하다. stopLossPct 부호가 뒤집히면 손절선이 기준가 위에
+// 놓이고 익일 첫 틱에 전량 청산된다 — CLAUDE.md 운영규칙 1이 경고하는 사고.
+
+check('★ 손절선이 기준가 위면 거부한다 (stopLossPct 부호 뒤집힘 → 익일 즉시 청산)', () => {
+  // 103000 × (1 + 2/100) = 105060 — 유한 양수지만 종가 위다
+  assert.equal(isValidStopPrice(105060, 103000), false)
+  assert.equal(isValidStopPrice(103000, 103000), false) // 같아도 즉시 발동
+  assert.equal(isValidStopPrice(100940, 103000), true) // 103000 × 0.98 — 정상
+})
+
+check('★ 익절선이 기준가 아래면 거부한다 (takeProfit1Pct 음수 → 즉시 익절)', () => {
+  // 100000 × (1 - 6/100) = 94000 — 평단 아래
+  assert.equal(isValidTakeProfitPrice(94000, 100000), false)
+  assert.equal(isValidTakeProfitPrice(100000, 100000), false)
+  assert.equal(isValidTakeProfitPrice(106000, 100000), true)
+})
+
+check('NaN·0·음수·Infinity는 손절·익절 가격이 될 수 없다 (params 키 누락 경로)', () => {
+  for (const bad of [NaN, 0, -1, Infinity, undefined, null]) {
+    assert.equal(isValidStopPrice(bad, 100000), false, `stop=${bad}`)
+    assert.equal(isValidTakeProfitPrice(bad, 100000), false, `tp=${bad}`)
+  }
+  // 기준가가 오염돼도 거부한다 — 비교 자체가 무의미해진다
+  assert.equal(isValidStopPrice(95000, NaN), false)
+  assert.equal(isValidTakeProfitPrice(106000, 0), false)
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

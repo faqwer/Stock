@@ -28,6 +28,7 @@
  * 포지션의 손절선을 재배치하는 사고가 난다. 저장 억제는 --preview로 분리했다.
  */
 
+import { isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
 
 const args = process.argv.slice(2)
@@ -58,9 +59,39 @@ if (!regime?.params) {
 }
 const params = regime.params
 
+// params 객체가 있다고 끝이 아니다. 개별 키가 없으면 `undefined / 100` → NaN이 손절선까지
+// 흘러가고, JSON.stringify가 이를 null로 저장한다. 그러면 risk.mjs의 `stopLoss?.price &&`가
+// falsy로 건너뛰어 **손절 감시가 조용히 사라진다**(§6.1). 이 스크립트가 쓰는 키만 검증한다.
+// 부호까지 본다. 숫자이기만 하면 통과시키면 stopLossPct가 양수일 때 손절선이 종가 **위**에
+// 놓이고, 익일 첫 틱에 `price <= stopLoss.price`로 전량 시장가 청산된다 — CLAUDE.md 운영규칙 1이
+// 경고하는 사고다. apply-plan.mjs가 진입 경로에 거는 불변식(pct<0, price<현재가)을 재배치
+// 경로에도 똑같이 건다. 익절은 반대로 양수여야 평단 위에 놓인다.
+const PARAM_RULES = {
+  stopLossPct: { ok: (v) => Number.isFinite(v) && v < 0, want: '음수(예: -4)' },
+  takeProfit1Pct: { ok: (v) => Number.isFinite(v) && v > 0, want: '양수(예: 6)' },
+}
+const badParams = Object.entries(PARAM_RULES)
+  .filter(([k, r]) => !r.ok(params[k]))
+  .map(([k, r]) => `${k}=${JSON.stringify(params[k])} (${r.want} 필요)`)
+if (badParams.length) {
+  process.stderr.write(
+    `state/regime.json 의 params가 손절·익절 재계산에 쓸 수 없다:\n` +
+      badParams.map((s) => `  - ${s}\n`).join('') +
+      `현재 params: ${JSON.stringify(params)}\n` +
+      `→ market-regime-analyst를 다시 실행해 국면 파라미터를 채운다(ARCHITECTURE §4.1).\n` +
+      `  잘못된 값으로 재배치하면 손절선이 사라지거나 종가 위에 놓여 익일 즉시 청산된다.\n`,
+  )
+  process.exit(1)
+}
+
 function round(v) {
   return Math.round(v)
 }
+
+// 층 2의 판정은 risk.mjs가 소유한다 — 손절·익절 계약을 한 곳에 두어야 판정(엔진)과
+// 쓰기(재배치)가 어긋나지 않고, 순수 함수라 test-gate가 회귀로 잠글 수 있다.
+const isValidStop = isValidStopPrice
+const isValidTp = isValidTakeProfitPrice
 
 function rollover(pos) {
   const closingPrice = pos.lastPrice ?? pos.avgPrice
@@ -90,7 +121,9 @@ function rollover(pos) {
   if (pnlPct >= 6) {
     // 손절을 평단가(본전)로 상향
     const newStop = pos.avgPrice
-    if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
+    if (!isValidStop(newStop, closingPrice)) {
+      changes.push(`⚠️ 손절 본전 상향 실패(avgPrice=${newStop}, 종가=${closingPrice}) — 기존 값 유지`)
+    } else if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
       patch.stopLoss = { price: round(newStop), pct: 0, rolledOver: true }
       changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${round(newStop)} (본전 상향)`)
     }
@@ -102,7 +135,12 @@ function rollover(pos) {
   } else if (pnlPct >= 0) {
     // 국면 손절% 재계산, 하향 금지
     const newStop = closingPrice * (1 + params.stopLossPct / 100)
-    if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
+    // 층 2: 계산이 어긋났으면 손절선을 건드리지 않는다. null을 쓰면 감시가 사라지므로
+    // 기존 값(없으면 없는 대로)을 남기고 경고한다 — 잘못된 값보다 변경 없음이 안전하다.
+    // 종가 위에 놓이면 익일 첫 틱에 전량 청산된다 — 값이 유한하다고 안전한 게 아니다.
+    if (!isValidStop(newStop, closingPrice)) {
+      changes.push(`⚠️ 손절 재계산 실패(${newStop}, 종가=${closingPrice}) — 기존 값 유지`)
+    } else if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
       patch.stopLoss = { price: round(newStop), pct: params.stopLossPct, rolledOver: true }
       changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${round(newStop)} (국면 재계산)`)
     }
@@ -110,17 +148,24 @@ function rollover(pos) {
     // 익절만 국면값으로 재계산 (아직 미체결 익절 단계만)
     if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
       const newTp1 = pos.avgPrice * (1 + params.takeProfit1Pct / 100)
-      patch.takeProfit = pos.takeProfit.map((t, i) =>
-        i === 0 ? { ...t, price: round(newTp1), pct: params.takeProfit1Pct, rolledOver: true } : t,
-      )
-      changes.push(`익절1 → ${round(newTp1)} (국면값 재계산)`)
+      // 평단 아래면 다음 틱에 즉시 익절이 터진다.
+      if (!isValidTp(newTp1, pos.avgPrice)) {
+        changes.push(`⚠️ 익절1 재계산 실패(${newTp1}, 평단=${pos.avgPrice}) — 기존 값 유지`)
+      } else {
+        patch.takeProfit = pos.takeProfit.map((t, i) =>
+          i === 0 ? { ...t, price: round(newTp1), pct: params.takeProfit1Pct, rolledOver: true } : t,
+        )
+        changes.push(`익절1 → ${round(newTp1)} (국면값 재계산)`)
+      }
     }
   } else {
     // 손실 -2% 이하: 1차 익절을 낮춰 탈출 우선 (평단 + 2%)
     if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
       const escapeTp = pos.avgPrice * 1.02
       // 현재 익절가보다 낮을 때만 조정 (임의로 올리지 않음)
-      if (escapeTp < pos.takeProfit[0].price) {
+      if (!isValidTp(escapeTp, pos.avgPrice)) {
+        changes.push(`⚠️ 익절1 탈출가 계산 실패(${escapeTp}, 평단=${pos.avgPrice}) — 기존 값 유지`)
+      } else if (escapeTp < pos.takeProfit[0].price) {
         patch.takeProfit = pos.takeProfit.map((t, i) =>
           i === 0 ? { ...t, price: round(escapeTp), pct: 2, rolledOver: true, escape: true } : t,
         )
@@ -159,6 +204,11 @@ if (PREVIEW) {
   process.exit(0)
 }
 
+// 층 2가 손절선 설정을 건너뛴 포지션은 무감시로 남는다. 그대로 exit 0으로 끝내면
+// 원 결함("NaN 출력 후 ✅ 재배치 완료")과 같은 형태의 조용한 실패다 — 운영자도 자동화도
+// 성공으로 읽는다. eodExit이 예약된 포지션은 익일 시초가에 청산되므로 제외한다.
+const unarmed = rolled.filter((p) => !p.eodExit && !(Number.isFinite(p.stopLoss?.price) && p.stopLoss.price > 0))
+
 // 저장 (rolloverChanges 필드는 저장하지 않음 — 요약용)
 const cleaned = rolled.map(({ rolloverChanges, ...rest }) => rest)
 writeJSON(POSITIONS_FILE, {
@@ -167,3 +217,13 @@ writeJSON(POSITIONS_FILE, {
   positions: cleaned,
 })
 console.log(`\n✅ ${cleaned.length}개 포지션 재배치 완료 → ${DRY_RUN ? '드라이런' : '실거래'}`)
+
+if (unarmed.length) {
+  process.stderr.write(
+    `\n🚨 손절선 없이 남은 포지션 ${unarmed.length}건 — 이 종목들은 손절이 발동하지 않는다:\n` +
+      unarmed.map((p) => `  - ${p.ticker} ${p.name ?? ''} (손절선: ${JSON.stringify(p.stopLoss ?? null)})\n`).join('') +
+      `→ state/regime.json 파라미터를 확인하고 손절선을 직접 설정하거나 trade-strategist를 호출한다.\n` +
+      `  (재배치 자체는 저장됐다. 데몬도 기동 시 같은 종목을 경보한다.)\n`,
+  )
+  process.exit(1)
+}

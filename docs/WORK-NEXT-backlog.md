@@ -8,15 +8,13 @@
 
 **아래 항목이 남아 있는 동안 실전 전환을 승인하지 않는다.** 모의투자·드라이런에서는 손실이 나지 않지만, 실계좌에서는 상태 오염이 곧 돈이다. `CLAUDE.md` 운영규칙 4가 이 절을 가리킨다.
 
-### S-2. `rollover-lines`가 국면 파라미터의 개별 키를 검증하지 않는다 (크기 S) · **손절 감시 소실**
+### S-2b. `state/regime.json`의 국면 파라미터가 불완전하다 (크기 XS) · **운영 차단 중**
 
-S-1 리뷰에서 발견. `scripts/rollover-lines.mjs`는 `if (!regime?.params)`만 보고 `stopLossPct`·`takeProfit1Pct`의 존재는 확인하지 않는다.
+S-2가 검증을 넣으면서 드러난 **데이터 문제**. 현재 `params`에 `allowNewEntry`·`maxPositions`만 있고 §4.1이 요구하는 `stopLossPct`·`takeProfit1Pct` 등이 없다.
 
-- 키가 없으면 `newStop = NaN` → `JSON.stringify`가 `null`로 저장 → `engine/risk.mjs:61`의 `position.stopLoss?.price &&`가 falsy로 건너뛴다. **손절 감시가 조용히 사라진다.**
-- 기존 손절선이 있으면 `NaN > price`가 false라 살아남지만, **손절선이 없던 포지션에서 발동한다.**
-- **현재 `state/regime.json`의 `params`가 정확히 그 상태다**(두 키 없음).
-
-**담당:** trading-engineer. 리스크 로직이라 code-reviewer 필수.
+- 이제 `rollover-lines`가 이 상태를 거부하므로(`exit 1`) **장후 워크플로우 C-2가 실행되지 않는다.**
+- 예전에는 실행됐지만 손절선을 `null`로 만들었다 — 멈추는 쪽이 옳다.
+- 해결: `market-regime-analyst`를 실행해 국면 파라미터를 채운다. 코드 변경 불필요.
 
 ### S-3. 드라이런 정산이 실거래 대시보드를 덮어쓴다 (크기 S)
 
@@ -46,6 +44,16 @@ S-1 리뷰에서 발견. `snapshot.json`은 모드와 무관하게 한 파일이
 
 ---
 
+## 후보 F — 무감시 포지션의 지속 시간 제한 (크기 S) · **리스크 스펙 변경**
+
+S-2 리뷰가 제안한 제3의 선택지. 현재 손절선을 확정하지 못한 포지션은 **경보만 하고 무한정 방치**된다(자동 청산은 새 리스크라 하지 않는다).
+
+`rollover-lines`에 이미 있는 `eodExit: { scheduledAt: 'NEXT_OPEN' }` 메커니즘을 쓰면, 재배치 시점에 손절선을 못 정한 포지션을 익일 시초가 청산으로 예약해 **무감시 지속 시간을 하루로 제한**할 수 있다. 임의 청산이 아니라 기존 스펙 메커니즘이다.
+
+**리스크 스펙 변경이라 `trading-planner` 판단이 필요하다** — "손절선을 모르니 판다"가 항상 옳지는 않다.
+
+---
+
 ## 후보 E — S-1 리뷰가 남긴 기타 항목 (크기 S~M)
 
 선결 과제만큼 급하지 않지만 기록해 둔다.
@@ -60,6 +68,11 @@ S-1 리뷰에서 발견. `snapshot.json`은 모드와 무관하게 한 파일이
 
 ### 2026-08-03
 
+- **S-2 완료** — 손절 감시 소실 차단 (스펙 `docs/WORK-2026-08-03-stoploss-guard.md`)
+  - 3층 방어: `params` 부호 검증 / 계산 결과 검증 / 감시 불가 경보(`isStopLossArmed`)
+  - 리뷰가 **내 검증 계층의 결함 3건**을 잡음 — 부호 미검증으로 손절선이 종가 위에 놓여 익일 즉시 청산되는 경로 2건, 조용한 성공 보고 1건
+  - 판정을 `risk.mjs`로 이관해 엔진과 재배치가 같은 계약을 쓰고 테스트로 잠김 (30 → 37건)
+  - 잔여 → **S-2b**(데이터 문제), **후보 F**(무감시 지속 시간 제한)
 - **S-1 완료** — `positions.json` 드라이런 분리 (스펙 `docs/WORK-2026-08-03-positions-dryrun-split.md`)
   - `state.positionsPath(dryRun)` 헬퍼로 경로 규칙 집약. 기본값 없이 boolean 필수 — 인자 누락은 `TypeError`
   - `rollover-lines`의 `--dry-run`이 "저장 안 함"이라는 **다른 의미**였음을 발견. 모드 플래그로 통일하고 저장 억제는 `--preview`로 분리
