@@ -18,7 +18,22 @@
 
 ---
 
-## 후보 A0 — settle-day의 dryRun 집계 분리 (크기 S) · **신규 · 돈 계산 영향**
+## 후보 A1 — positions.json의 드라이런 분리 (크기 M) · **신규**
+
+`5213d41`·A0 작업에서 반복해 드러난 한계. `engine/daemon.mjs:54`의 `POSITIONS_FILE`이 `statePath('positions.json')` 하나뿐이라 **드라이런 실행이 실거래 포지션 파일을 그대로 읽고 쓴다.**
+
+- A0가 매매 집계(실현손익·체결·주문)는 모드별로 갈랐지만 **보유 포지션은 여전히 섞인다.** 대시보드의 `positions`·`positionsCount`·`totalUnrealizedPct`가 이에 해당한다.
+- 데몬은 `daily-risk.dryrun.json`으로 리스크 상태는 이미 분리한다(`daemon.mjs:58`). positions만 예외다.
+- 드라이런으로 엔진을 돌리면 실거래 포지션의 손절선·pending이 오염될 수 있다.
+
+**미결 결정:** 파일을 `positions.dryrun.json`으로 가를지, 아니면 레코드에 모드 표식을 넣을지. `rollover-lines.mjs`·`settle-day.mjs`도 같은 경로를 쓰므로 함께 바뀐다.
+
+**담당:** trading-planner → trading-engineer. `engine/` 상태 관리 변경이라 code-reviewer 필수.
+**왜 지금:** 드라이런 테스트가 실거래 상태를 건드릴 수 있다. 실운영 전에 정리하는 게 싸다.
+
+---
+
+## ~~후보 A0 — settle-day의 dryRun 집계 분리~~ ✅ 완료 (2026-08-03)
 
 2026-08-03 체결 내역 작업의 code-reviewer 리뷰에서 나온 **미해결 지적**.
 

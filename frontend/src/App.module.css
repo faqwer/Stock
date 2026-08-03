@@ -33,14 +33,24 @@
   align-items: center;
   gap: 8px;
 }
-.liveBadge {
+/* 두 배지는 동시에 뜰 수 있다(LIVE=계좌 종류, DRY RUN=집계 기준 — 별개 축).
+   골격은 공유하고 색조만 가른다. 간격은 부모 .freshness의 gap이 맡는다. */
+.liveBadge,
+.dryRunBadge {
   padding: 2px 8px;
   border-radius: 4px;
+  font-weight: 700;
+  font-size: 0.7rem;
+}
+.liveBadge {
   background: var(--tone-danger-bg);
   color: var(--tone-danger-fg);
   border: 1px solid var(--tone-danger-border);
-  font-weight: 700;
-  font-size: 0.7rem;
+}
+.dryRunBadge {
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+  border: 1px solid var(--color-warn-border);
 }
 
 .state {

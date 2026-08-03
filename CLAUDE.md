@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **진행 중 작업:** [`docs/WORK-2026-08-03-fill-log.md`](docs/WORK-2026-08-03-fill-log.md) — 대시보드 체결 내역 노출
+> **진행 중 작업:** [`docs/WORK-2026-08-03-dryrun-split.md`](docs/WORK-2026-08-03-dryrun-split.md) — settle-day dryRun 집계 분리
 > 완료 후 이 링크를 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)로 원복하고 다음 후보를 확정한다.
 
 ## 프로젝트

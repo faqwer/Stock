@@ -95,6 +95,7 @@ function estimateRealizedInline(trades) {
   for (const t of trades) {
     if (t.event !== 'FILL_CONFIRMED') continue
     if (t.side !== 'sell') continue
+    if (!(Number(t.filledQty) > 0)) continue // 취소도 FILL_CONFIRMED를 남긴다 — 체결이 아니다
     sellFillCount += 1
     if (t.realizedPnl === null || t.realizedPnl === undefined) {
       unpricedSellCount += 1
@@ -157,6 +158,18 @@ check('realizedPnl === null은 unpricedSellCount로만 세고 %에서 제외', (
   assert.equal(r.realizedPnlPct, 5.0)
   assert.equal(r.unpricedSellCount, 1)
   assert.equal(r.sellFillCount, 2)
+})
+
+check('취소(filledQty=0)는 체결로도 체결가불명으로도 세지 않는다', () => {
+  // applyPendingFill이 canceled에도 closed=true라 취소가 FILL_CONFIRMED를 남긴다.
+  // realizedPnl이 null이라 거르지 않으면 "체결가 불명"으로 잘못 세어 UI 배지가 부풀려진다.
+  const r = estimateRealizedInline([
+    { event: 'FILL_CONFIRMED', side: 'sell', filledQty: 0, avgPrice: 10000, realizedPnl: null },
+    { event: 'FILL_CONFIRMED', side: 'sell', filledQty: 10, avgPrice: 10000, realizedPnl: 5000 },
+  ])
+  assert.equal(r.sellFillCount, 1)
+  assert.equal(r.unpricedSellCount, 0)
+  assert.equal(r.realizedPnlKRW, 5000)
 })
 
 check('비-FILL_CONFIRMED(주문 이벤트)는 모두 무시', () => {

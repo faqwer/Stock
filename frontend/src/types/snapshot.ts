@@ -89,6 +89,13 @@ export interface Snapshot {
   date: string
   generatedAt: string
   mode: TradingMode
+  /**
+   * 신규(2026-08-03). mode와 별개 축이다 — paper여도 실제 모의주문이 나가므로 dryRun=false다.
+   * true면 이 스냅샷의 매매 집계가 전부 드라이런이라 실적이 아니다. 옛 스냅샷에는 없어 optional.
+   * 주의: positions는 원천(state/positions.json)이 모드별로 분리되지 않아 이 플래그가
+   * 보증하지 못한다. trades.jsonl 기반 집계(실현손익·체결·주문)에만 해당한다.
+   */
+  dryRun?: boolean
   regime: RegimeInfo | null
   portfolio: PortfolioSummary
   positions: PositionInfo[]

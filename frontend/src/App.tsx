@@ -28,6 +28,17 @@ export default function App() {
             <div className={styles.freshness}>
               스냅샷 {snapshot.data.date} · 갱신 {snapshot.loadedAt.toLocaleTimeString('ko-KR')}
               {snapshot.data.mode === 'live' && <span className={styles.liveBadge}>LIVE</span>}
+              {/* 드라이런 집계는 실적이 아니다. mode와 별개 축이라 LIVE와 함께 뜰 수 있다.
+                  "집계"로 좁힌 이유: positions.json은 모드별로 분리되지 않아(daemon.mjs:54)
+                  보유 포지션·미실현은 이 배지가 보증하지 못한다. 매매 집계에만 해당한다. */}
+              {snapshot.data.dryRun && (
+                <span
+                  className={styles.dryRunBadge}
+                  title="매매 집계(실현손익·체결·주문)가 드라이런 기준입니다. 보유 포지션은 모드별로 분리되지 않습니다."
+                >
+                  DRY RUN 집계
+                </span>
+              )}
             </div>
           )}
           <ThemeToggle theme={theme} onChange={setTheme} />

@@ -13,7 +13,10 @@
  *   - 손익은 절대액 아니라 %로만
  *
  * 사용:
- *   node --env-file=.env scripts/settle-day.mjs [--date YYYY-MM-DD]
+ *   node --env-file=.env scripts/settle-day.mjs [--date YYYY-MM-DD] [--dry-run]
+ *
+ * --dry-run은 데몬의 같은 플래그와 짝이다. 드라이런으로 돌린 엔진의 결과를 정산하려면
+ * 붙인다. 기본은 실거래 집계이며, 두 모드의 레코드는 절대 섞이지 않는다(§4.4).
  */
 
 import { mkdirSync, writeFileSync, renameSync } from 'node:fs'
@@ -35,9 +38,20 @@ function todayKstIso() {
 const args = process.argv.slice(2)
 const dateArg = (() => {
   const i = args.indexOf('--date')
-  return i >= 0 ? args[i + 1] : null
+  if (i < 0) return null
+  const v = args[i + 1]
+  // `--date --dry-run` 순서면 v가 플래그다. 검증 없이 받으면 targetDate='--dry-run'이 되어
+  // 아무것도 매칭되지 않는 빈 스냅샷이 조용히 저장된다. 조용한 오답보다 즉시 실패가 낫다.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) {
+    console.error(`--date 값이 YYYY-MM-DD 형식이 아닙니다: ${v ?? '(없음)'}`)
+    process.exit(1)
+  }
+  return v
 })()
 const targetDate = dateArg || todayKstIso()
+// 데몬(daemon.mjs:44)과 동일한 플래그다. 드라이런 체결이 실거래 집계에 섞이지 않게 하는
+// executor.mjs:263의 표식을 여기서 실제로 쓴다 — 그 약속이 정산에서만 지켜지지 않고 있었다.
+const DRY_RUN = args.includes('--dry-run')
 
 // ---------- 데이터 로드 ----------
 
@@ -68,8 +82,18 @@ function kstTimeOf(ts) {
   return Number.isFinite(d.getTime()) ? KST_TIME_FMT.format(d) : null
 }
 
-// 오늘 체결만 (KST 기준)
-const todaysTrades = trades.filter((t) => t.ts && kstDateOf(t.ts) === targetDate)
+// 오늘분만 (KST 기준) + 현재 실행 모드와 일치하는 레코드만.
+// 모드 필터를 여기 한 곳에 걸어 estimateRealized·fillList·todayTrades가 모두 상속하게 한다.
+// 집계마다 따로 걸면 한 곳을 빠뜨렸을 때 실현손익%는 실거래인데 체결 테이블에는
+// 드라이런이 남는 식으로 화면이 서로 모순된다.
+// 식은 daemon.restoreRealizedToday(daemon.mjs:694)와 동일하게 맞춘다 — 두 집계가
+// 다른 값을 내면 카톡·데몬 로그와 대시보드가 어긋난다.
+const todaysDated = trades.filter((t) => t.ts && kstDateOf(t.ts) === targetDate)
+const todaysTrades = todaysDated.filter((t) => !!t.dryRun === DRY_RUN)
+// 모드가 안 맞아 버린 건수. 0이 아닌데 집계가 비면 "매매가 없던 날"이 아니라 "플래그를
+// 안 붙였다"는 뜻이다 — 드라이런으로 돌린 날을 그냥 정산하면 하루가 통째로 사라져
+// 보이므로 CLI가 그 사실을 말해준다. 워크플로우 C의 명령에는 플래그가 없어 밟기 쉽다.
+const excludedByMode = todaysDated.length - todaysTrades.length
 
 // ---------- 실현손익 집계 ----------
 // FILL_CONFIRMED.realizedPnl(executor.applyPendingFill이 기록)을 진실 원천으로 삼는다.
@@ -203,6 +227,9 @@ const snapshot = {
   date: targetDate,
   generatedAt: new Date().toISOString(),
   mode: (process.env.TRADING_MODE ?? 'paper').toLowerCase(),
+  // mode(paper/live)와 별개 축이다 — paper여도 실제 모의주문이 나가므로 dryRun=false다.
+  // 이 스냅샷이 어느 쪽 집계인지 대시보드가 알아야 드라이런 손익을 실적으로 오독하지 않는다.
+  dryRun: DRY_RUN,
   regime: regime
     ? { regime: regime.regime, confidence: regime.confidence, evidence: regime.evidence ?? [] }
     : null,
@@ -253,6 +280,14 @@ writeFileSync(tmp, JSON.stringify(snapshot, null, 2))
 renameSync(tmp, SNAPSHOT_FILE)
 
 console.log(`✅ 스냅샷 저장: ${SNAPSHOT_FILE}`)
+console.log(
+  `   집계 대상: ${DRY_RUN ? '드라이런' : '실거래'} (mode=${snapshot.mode})` +
+    (excludedByMode
+      ? ` — ${DRY_RUN ? '실거래' : '드라이런'} 레코드 ${excludedByMode}건 제외${
+          todaysTrades.length === 0 ? ' ⚠️ 오늘 집계가 비었다. --dry-run 플래그를 확인하라.' : ''
+        }`
+      : ''),
+)
 console.log(`   국면: ${snapshot.regime?.regime ?? '-'}`)
 console.log(`   보유: ${snapshot.portfolio.positionsCount}종목, 미실현 ${snapshot.portfolio.totalUnrealizedPct}%`)
 console.log(

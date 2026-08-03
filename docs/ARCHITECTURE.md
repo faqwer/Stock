@@ -269,6 +269,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다.
 - `side`는 **소문자**(`buy`/`sell`)로 관통한다. 정규화 지점을 따로 두지 않으므로 새 경로도 소문자로 쓴다.
 - 체결 레코드에는 `reason`·`strategyTag`가 없다. 필요하면 **`orderId`로 주문 이벤트와 조인**한다. 어제 주문이 오늘 체결될 수 있으므로 조인 원천은 당일분이 아니라 로그 전체다. 단 ODNO는 주문일자 단위로만 유일하므로 `ticker`가 일치할 때만 조인을 채택한다.
 - **`FILL_CONFIRMED`는 "체결"이 아니라 "주문 종료"를 뜻한다.** 취소도 종료 사유라 `filledQty: 0`인 레코드가 남는다(`applyPendingFill`: `canceled`면 체결량 0이어도 `closed`). 데몬이 30초 만기 주문을 상시 취소하므로 흔하다. **체결 건수를 세거나 체결 내역을 표기할 때는 `filledQty > 0`으로 걸러야 한다.**
+- **`dryRun`은 집계 경계다.** 드라이런 레코드는 실거래 집계에 섞이지 않는다. 소비자(`daemon.restoreRealizedToday`, `settle-day`)는 자신의 `--dry-run` 플래그와 `!!t.dryRun === DRY_RUN`으로 대조해 한쪽만 읽는다. 같은 식을 쓰는 것은 **필요조건일 뿐이다** — 두 집계의 나머지 필터는 다르고(`settle-day`만 `side === 'sell'`·`filledQty > 0`을 본다), 합계가 일치하는 것은 매수의 `realizedPnl`이 `0`이고 취소의 기여분도 `0`이라는 별도 사실에 기댄다. **어느 한쪽에 조건을 더할 때 이 등식이 깨지지 않는지 확인해야 한다.** (`TRADING_MODE`와는 **별개 축**이다 — `paper`여도 실제 모의주문이 나가므로 `dryRun`은 `false`다.)
 - `realizedPnl`이 `null`인 경우는 둘이다: **① 체결가 미확인**(체결은 됐으나 가격이 안 넘어옴) **② 취소**(위 항목). ①은 낙관치로 메우지 않고 집계에서 제외한 뒤 건수만 표기한다(§7.3). ②는 애초에 체결이 아니므로 `filledQty`로 먼저 걸러낸다.
 
 `reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `MANUAL`
