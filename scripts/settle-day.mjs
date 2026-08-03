@@ -24,7 +24,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { kstParts } from '../engine/calendar.mjs'
-import { readJSON, readJSONL, statePath } from '../engine/state.mjs'
+import { positionsPath, readJSON, readJSONL, statePath } from '../engine/state.mjs'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const SNAPSHOT_DIR = join(ROOT, 'frontend', 'public', 'state')
@@ -56,7 +56,7 @@ const DRY_RUN = args.includes('--dry-run')
 // ---------- 데이터 로드 ----------
 
 const trades = readJSONL(statePath('trades.jsonl'))
-const positionsData = readJSON(statePath('positions.json')) ?? { positions: [] }
+const positionsData = readJSON(positionsPath(DRY_RUN)) ?? { positions: [] }
 const regime = readJSON(statePath('regime.json')) ?? null
 const plan = readJSON(statePath(`plan-${targetDate}.json`))
 

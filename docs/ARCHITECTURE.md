@@ -117,9 +117,11 @@ Stock/
 ├── state/                        # 런타임 상태 (git 무시)
 │   ├── plan-YYYY-MM-DD.json      # 당일 매매계획
 │   ├── positions.json            # 보유 포지션 + 유효 손절·익절선
-│   ├── trades.jsonl              # 체결 로그 (append-only)
+│   ├── positions.dryrun.json     #   └ 드라이런 전용 (실거래와 절대 공유 금지)
+│   ├── trades.jsonl              # 매매 로그 (주문+체결, append-only)
 │   ├── regime.json               # 현재 시장 국면
 │   ├── daily-risk.json           # 당일 기준 자산 (일일 손실 한도의 분모)
+│   ├── daily-risk.dryrun.json    #   └ 드라이런 전용
 │   ├── llm-budget.json           # 일일 LLM 호출 카운트
 │   └── escalation.json           # 사람 판단 필요 사유
 │
@@ -223,6 +225,10 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다.
 `gatedKRW`는 축소 계수의 분모다 — `MARKET_OPEN` 후보는 장중 게이트가 시장가 슬리피지 여유(`MARKET_SLIPPAGE`)를 얹어 현금을 요구하므로 여기에도 같은 여유를 반영한다. 반영하지 않으면 축소된 계획의 마지막 후보가 게이트에 걸려 진입 자체를 못 한다. 후보가 0건(DOWNTREND)이면 KIS를 호출하지 않으므로 `{ requiredKRW: 0, skipped: true, reason: "no-candidates" }`로 남긴다(`cashKRW`가 실측값이 아님을 명시).
 
 ### 4.3 `state/positions.json` — 보유 포지션
+
+> **드라이런은 `positions.dryrun.json`을 쓴다.** 코드에서 경로는 `state.positionsPath(dryRun)` 한 곳에서만 계산한다 — 각자 계산하면 한 곳을 빠뜨렸을 때 조용히 실거래 파일을 건드린다. 이 파일은 전체 rewrite 방식이라 `trades.jsonl`처럼 레코드 표식으로 섞을 수 없다(두 프로세스가 서로의 포지션을 날린다).
+>
+> **소비처는 넷이다:** `engine/daemon.mjs` · `scripts/rollover-lines.mjs` · `scripts/settle-day.mjs` — 그리고 **`trade-strategist` 에이전트**(장후 라인 재배치, 워크플로우 C-3). 앞의 셋은 헬퍼를 지나지만 **에이전트는 코드가 아니라 지침으로 통제된다** — 새 소비처를 만들 때 코드 밖 경로를 빠뜨리지 않는다.
 
 ```json
 {

@@ -39,7 +39,7 @@ import { cancel } from './kis/order.mjs'
 import { getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as kakaoConfigured, sendText } from './notify/kakao.mjs'
 import { buyMessage, sellMessage } from './notify/templates.mjs'
-import { readJSON, readJSONL, statePath, writeJSON } from './state.mjs'
+import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from './state.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
 const ONCE = process.argv.includes('--once') // 1틱 후 종료. 검증 자동화 전용.
@@ -51,7 +51,8 @@ const RESOLVE_PENDING_SEC = 30
 const TICK_SEC = 5
 
 const PID_FILE = statePath('daemon.pid')
-const POSITIONS_FILE = statePath('positions.json')
+// 드라이런이 실보유 포지션의 손절선·pending을 덮어쓰지 않게 파일을 가른다(state.positionsPath).
+const POSITIONS_FILE = positionsPath(DRY_RUN)
 const REGIME_FILE = statePath('regime.json')
 // 드라이런과 실거래가 앵커를 공유하면, 장중 드라이런 기동이 08:50에 확정한 실거래 기준을
 // 덮어써 이후 재시작 때 잘못된 분모를 쓰게 된다. trades.jsonl처럼 여기도 분리한다.

@@ -87,6 +87,8 @@ node --env-file=.env engine/daemon.mjs
 3. **국면 변경 또는 룰 처리 불가 포지션이 있을 때만** `trade-strategist` 호출
 4. 사용자가 요청하면 `git-release-manager`로 스냅샷 커밋·배포
 
+**드라이런으로 엔진을 돌린 날은 1~3 전부를 드라이런 대상으로 한다.** 1·2는 `--dry-run`을 붙이고, 3의 에이전트에게는 `state/positions.dryrun.json`을 고치라고 명시한다. 빠뜨리면 테스트가 실보유 종목의 손절선을 바꾼다(§4.3).
+
 ### D. 개발·변경 요청
 
 1. `trading-planner` — 스펙 확정 (사다리 1번 YAGNI 판단은 기획자 권한)
@@ -129,8 +131,14 @@ node --env-file=.env scripts/get-price.mjs 005930 KOSPI
 node --env-file=.env scripts/market-indicators.mjs
 node --env-file=.env scripts/screen-candidates.mjs --regime UPTREND
 
-# 엔진 (드라이런 — 주문 전송 없음)
+# 엔진 (드라이런 — 주문 전송 없음. positions·daily-risk는 *.dryrun.json으로 갈린다.
+#        trades.jsonl은 공유하되 레코드의 dryRun 표식으로 구분한다)
 node --env-file=.env engine/daemon.mjs --dry-run
+
+# 드라이런 장후 처리 (--dry-run 없으면 실거래 상태를 건드린다)
+node --env-file=.env scripts/settle-day.mjs --dry-run
+node --env-file=.env scripts/rollover-lines.mjs --dry-run
+node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만, 저장 안 함
 
 # 연동 점검
 node --env-file=.env scripts/kakao-test.mjs

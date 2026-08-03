@@ -17,16 +17,37 @@
  *   | 보유 5일 초과 & 수익 <2% | eodExit 플래그 설정 (익일 시초가 청산 예약)  |
  *
  * 사용:
- *   node --env-file=.env scripts/rollover-lines.mjs [--dry-run]
+ *   node --env-file=.env scripts/rollover-lines.mjs [--dry-run] [--preview]
+ *
+ *   --dry-run  드라이런 포지션(positions.dryrun.json)을 대상으로 한다. daemon·settle-day의
+ *              같은 플래그와 의미가 같다. 붙이지 않으면 실거래 포지션을 재배치한다.
+ *   --preview  계산 결과만 출력하고 저장하지 않는다. (구 --dry-run의 동작)
+ *
+ * ⚠️ --dry-run은 2026-08-03에 의미가 바뀌었다. 이전에는 "저장 안 함"이었으나, 같은 플래그가
+ * 스크립트마다 다르게 해석되면 드라이런 테스트 후 이 스크립트를 플래그 없이 돌려 실거래
+ * 포지션의 손절선을 재배치하는 사고가 난다. 저장 억제는 --preview로 분리했다.
  */
 
-import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
 
-const DRY_RUN = process.argv.includes('--dry-run')
+const args = process.argv.slice(2)
+// 오타(`--dryrun`, `--dry-run=1`)를 조용히 무시하면 실거래 포지션이 재배치된다 —
+// holdingDays 증가와 eodExit 예약은 익일 시초가 매도로 이어진다. 모르는 인자는 즉시 거부.
+const KNOWN_ARGS = new Set(['--dry-run', '--preview'])
+const unknown = args.filter((a) => !KNOWN_ARGS.has(a))
+if (unknown.length) {
+  process.stderr.write(`알 수 없는 인자: ${unknown.join(' ')}\n사용 가능: --dry-run, --preview\n`)
+  process.exit(1)
+}
 
-const positionsData = readJSON(statePath('positions.json'))
+const DRY_RUN = args.includes('--dry-run')
+const PREVIEW = args.includes('--preview')
+const POSITIONS_FILE = positionsPath(DRY_RUN)
+
+const positionsData = readJSON(POSITIONS_FILE)
 if (!positionsData?.positions?.length) {
-  console.log('보유 포지션 없음 — rollover 스킵')
+  // 어느 파일을 봤는지 밝힌다 — 플래그를 잘못 줘서 빈 파일을 읽은 것과 진짜 무포지션이 구분된다.
+  console.log(`보유 포지션 없음 — rollover 스킵 (${DRY_RUN ? '드라이런' : '실거래'}: ${POSITIONS_FILE})`)
   process.exit(0)
 }
 
@@ -133,16 +154,16 @@ for (const s of summary) {
   console.log(`    현재 손절 ${s.stopLoss ?? '-'} / 익절1 ${s.tp1 ?? '-'}${s.eodExit ? ` / eodExit=${s.eodExit.reason}` : ''}`)
 }
 
-if (DRY_RUN) {
-  console.log('\n--dry-run: 저장하지 않음')
+if (PREVIEW) {
+  console.log('\n--preview: 저장하지 않음')
   process.exit(0)
 }
 
 // 저장 (rolloverChanges 필드는 저장하지 않음 — 요약용)
 const cleaned = rolled.map(({ rolloverChanges, ...rest }) => rest)
-writeJSON(statePath('positions.json'), {
+writeJSON(POSITIONS_FILE, {
   updatedAt: now,
   rolledOverAt: now,
   positions: cleaned,
 })
-console.log(`\n✅ ${cleaned.length}개 포지션 재배치 완료`)
+console.log(`\n✅ ${cleaned.length}개 포지션 재배치 완료 → ${DRY_RUN ? '드라이런' : '실거래'}`)

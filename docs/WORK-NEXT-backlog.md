@@ -8,17 +8,21 @@
 
 **아래 항목이 남아 있는 동안 실전 전환을 승인하지 않는다.** 모의투자·드라이런에서는 손실이 나지 않지만, 실계좌에서는 상태 오염이 곧 돈이다. `CLAUDE.md` 운영규칙 4가 이 절을 가리킨다.
 
-### S-1. `positions.json`이 드라이런과 실거래를 구분하지 않는다 (크기 M)
+### S-2. `rollover-lines`가 국면 파라미터의 개별 키를 검증하지 않는다 (크기 S) · **손절 감시 소실**
 
-`engine/daemon.mjs:54`의 `POSITIONS_FILE`이 `statePath('positions.json')` 하나뿐이다. **드라이런 실행이 실거래 포지션 파일을 그대로 읽고 쓴다.**
+S-1 리뷰에서 발견. `scripts/rollover-lines.mjs`는 `if (!regime?.params)`만 보고 `stopLossPct`·`takeProfit1Pct`의 존재는 확인하지 않는다.
 
-- 드라이런으로 엔진을 돌리면 실거래 포지션의 **손절선·pending 주문이 오염될 수 있다.** 실계좌 운영 중 테스트 한 번이 실보유 종목의 손절선을 건드린다.
-- 데몬은 `daily-risk.dryrun.json`으로 리스크 상태를 이미 분리한다(`daemon.mjs:58`). **positions만 예외다** — 규약이 있는데 한 곳만 빠진 형태라 설계 의도가 아니라 누락으로 보인다.
-- `6dd3f66`(A0)이 매매 집계는 모드별로 갈랐지만 보유 포지션은 여전히 섞인다. 대시보드의 `positions`·`positionsCount`·`totalUnrealizedPct`가 이에 해당하며, "DRY RUN 집계" 배지가 이 부분을 보증하지 못한다고 명시한 이유다.
+- 키가 없으면 `newStop = NaN` → `JSON.stringify`가 `null`로 저장 → `engine/risk.mjs:61`의 `position.stopLoss?.price &&`가 falsy로 건너뛴다. **손절 감시가 조용히 사라진다.**
+- 기존 손절선이 있으면 `NaN > price`가 false라 살아남지만, **손절선이 없던 포지션에서 발동한다.**
+- **현재 `state/regime.json`의 `params`가 정확히 그 상태다**(두 키 없음).
 
-**미결 결정:** 파일을 `positions.dryrun.json`으로 가를지, 레코드에 모드 표식을 넣을지. `rollover-lines.mjs`·`settle-day.mjs`도 같은 경로를 쓰므로 함께 바뀐다.
+**담당:** trading-engineer. 리스크 로직이라 code-reviewer 필수.
 
-**담당:** trading-planner → trading-engineer. `engine/` 상태 관리 변경이라 code-reviewer 필수.
+### S-3. 드라이런 정산이 실거래 대시보드를 덮어쓴다 (크기 S)
+
+S-1 리뷰에서 발견. `snapshot.json`은 모드와 무관하게 한 파일이라 `settle-day --dry-run`이 실거래 스냅샷을 소실시킨다. DRY RUN 배지로 표시는 되지만 데이터는 돌아오지 않는다.
+
+`positions`·`daily-risk`처럼 파일을 가를지, 프론트가 모드를 선택하게 할지 결정 필요(Vercel이 읽는 경로가 고정이라 단순 분리로는 안 끝난다).
 
 ---
 
@@ -42,9 +46,25 @@
 
 ---
 
+## 후보 E — S-1 리뷰가 남긴 기타 항목 (크기 S~M)
+
+선결 과제만큼 급하지 않지만 기록해 둔다.
+
+1. `rollover-lines`를 데몬 가동 중 실행하면 같은 파일 동시 쓰기 — 데몬이 틱마다 read-modify-write 하므로 재배치가 통째로 유실될 수 있다. PID lock은 데몬끼리만 건다.
+2. `daemon.pid`가 모드 공유라 드라이런 데몬이 떠 있으면 실거래 데몬이 기동 실패한다. KIS 한도가 계좌 단위라 상호배제 자체는 옳지만, S-1 분리가 "동시 실행 가능"이라는 인상을 주므로 문서에 못 박을 값이 있다.
+3. 데몬 기동 시 positions를 KIS 잔고와 대조하지 않는다 — 파일이 비면 실보유가 무감시로 방치되고 경보도 없다.
+
+---
+
 ## 완료 이력 (컨텍스트)
 
 ### 2026-08-03
+
+- **S-1 완료** — `positions.json` 드라이런 분리 (스펙 `docs/WORK-2026-08-03-positions-dryrun-split.md`)
+  - `state.positionsPath(dryRun)` 헬퍼로 경로 규칙 집약. 기본값 없이 boolean 필수 — 인자 누락은 `TypeError`
+  - `rollover-lines`의 `--dry-run`이 "저장 안 함"이라는 **다른 의미**였음을 발견. 모드 플래그로 통일하고 저장 억제는 `--preview`로 분리
+  - 리뷰가 **코드 밖 네 번째 소비처**(`trade-strategist` 에이전트 지침의 하드코딩)를 찾아냄 — grep이 코드만 훑어 놓친 지점
+  - 양방향 md5 격리 검증 5경로 통과
 
 - `6dd3f66` — **드라이런 손익이 실거래 집계에 섞이던 결함 수정** (스펙 `docs/WORK-2026-08-03-dryrun-split.md`)
   - `settle-day`에 `--dry-run` 플래그. 필터를 `todaysTrades` 한 곳에 걸어 모든 집계가 상속. 데몬과 동일 식이라 두 집계가 자동 일치

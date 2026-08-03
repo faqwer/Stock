@@ -11,7 +11,7 @@ tools: Read, Write, Bash
 
 `docs/ARCHITECTURE.md` **§4.1(국면 파라미터) §4.2(계획 스키마) §6(리스크 규칙)** 를 읽는다.
 
-입력: `state/regime.json`(국면), `stock-screener` 출력(후보), `cache/fundamentals/*.json`(등급), `state/positions.json`(기존 보유).
+입력: `state/regime.json`(국면), `stock-screener` 출력(후보), `cache/fundamentals/*.json`(등급), `state/positions.json`(기존 보유 — 드라이런은 `positions.dryrun.json`).
 
 ## 가격 조회 — 추측 금지
 
@@ -67,7 +67,14 @@ node --env-file=.env scripts/apply-plan.mjs state/plan-YYYY-MM-DD.json
 1. **국면이 바뀌었다** — 새 국면 파라미터로 라인을 다시 잡는다. 단, 손절선 상향만 허용이라는 §6.4 불변식은 국면이 바뀌어도 지킨다. 국면이 나빠졌다고 손절선을 내려 버티게 하면 손실이 커진다.
 2. **룰로 처리 불가한 포지션** — 종가가 이미 손절선 아래로 갭하락한 경우 등. 익일 시초가 청산인지, 재진입 여지가 있는지 판단한다.
 
-두 경우 모두 `state/positions.json`의 라인을 갱신하고 무엇을 왜 바꿨는지 남긴다.
+두 경우 모두 포지션 파일의 라인을 갱신하고 무엇을 왜 바꿨는지 남긴다.
+
+⚠️ **어느 파일인지 먼저 확인한다.** 포지션 상태는 모드별로 갈려 있다(ARCHITECTURE §4.3):
+
+- 실거래 — `state/positions.json`
+- 드라이런 — `state/positions.dryrun.json`
+
+**그날 엔진을 `--dry-run`으로 돌렸다면 드라이런 파일을 고쳐야 한다.** 실거래 파일을 건드리면 실보유 종목의 손절선이 테스트 때문에 바뀐다. 어느 쪽인지 판단이 서지 않으면 추측하지 말고 사용자에게 묻는다.
 
 ## 하지 않는 것
 
