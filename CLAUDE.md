@@ -1,7 +1,8 @@
 # CLAUDE.md
 
-> **다음 작업 후보 (선택 대기):** [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)
-> 세션 시작 시 이 문서를 먼저 읽고 사용자와 다음 후보를 확정한다. 착수 시 새 `WORK-YYYY-MM-DD-*.md`를 만들고 이 링크를 그 파일로 교체한다.
+> **진행 중 작업:** [`docs/WORK-2026-08-04-position-detail.md`](docs/WORK-2026-08-04-position-detail.md) — 종목 상세 뷰(전략 근거 + 캔들 + 손절·익절선). **구현·리뷰 완료(차단 0건). 미커밋.**
+> **남은 것은 브라우저 육안 검증뿐이고, 다음 장전 브리핑이 도는 날로 미뤄져 있다** — 지금은 스냅샷의 포지션·관심종목이 0건이라 클릭할 대상이 없다. 계획이 실린 날 스펙의 "검증 5" 절을 실행한다.
+> 완료 후 이 링크를 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)로 되돌리고 다음 후보를 확정한다.
 
 ## 프로젝트
 

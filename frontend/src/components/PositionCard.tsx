@@ -3,6 +3,7 @@ import styles from './PositionCard.module.css'
 
 interface Props {
   position: PositionInfo
+  onSelect: (ticker: string) => void
 }
 
 function fmt(v: number | null): string {
@@ -29,7 +30,7 @@ function gaugePercent(value: number | null, min: number | null, max: number | nu
   return Math.max(0, Math.min(100, p))
 }
 
-export default function PositionCard({ position: p }: Props) {
+export default function PositionCard({ position: p, onSelect }: Props) {
   const min = p.stopLoss
   const max = p.tp2 ?? p.tp1 ?? (p.avgPrice * 1.12)
   const posCurrent = gaugePercent(p.lastPrice, min, max)
@@ -37,7 +38,20 @@ export default function PositionCard({ position: p }: Props) {
   const posTp1 = gaugePercent(p.tp1, min, max)
 
   return (
-    <article className={styles.card}>
+    <article
+      className={styles.card}
+      onClick={() => onSelect(p.ticker)}
+      // 카드 전체가 클릭 대상이라 키보드로도 열려야 한다.
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onSelect(p.ticker)
+        }
+      }}
+      role="button"
+      tabIndex={0}
+      aria-label={`${p.name ?? p.ticker} 상세 보기`}
+    >
       <header className={styles.header}>
         <div>
           <h3 className={styles.name}>{p.name ?? p.ticker}</h3>

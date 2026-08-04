@@ -1,4 +1,6 @@
-import { defineConfig, type Plugin } from 'vite'
+import { fileURLToPath } from 'node:url'
+
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 // 코어 로직(getQuote)을 서버리스 함수와 공유한다. quote.ts의 @vercel/node는
 // `import type`이라 런타임에서 erase되므로 dev 서버에서 import해도 영향이 없다.
@@ -38,8 +40,24 @@ function devQuoteApi(): Plugin {
   }
 }
 
-export default defineConfig({
-  // 상대경로로 빌드 → 루트가 아닌 하위 경로/정적 서버에서도 자산을 찾도록
-  base: './',
-  plugins: [react(), devQuoteApi()],
+export default defineConfig(({ mode }) => {
+  // vite는 .env를 import.meta.env(VITE_ 접두사)로만 노출하고 process.env에는 넣지 않는다.
+  // 위 미들웨어가 부르는 getQuote는 **서버측 코드**라 process.env를 읽으므로, 리포 루트의
+  // .env에서 KIS_* 만 골라 주입한다. 그러지 않으면 로컬 dev의 /api/quote가 항상
+  // "환경변수가 설정되지 않았습니다"로 500을 낸다.
+  //
+  // 접두사를 KIS_로 좁혀 카카오 토큰 등 다른 시크릿은 읽지 않는다. 값은 process.env에만
+  // 들어가고 define으로 치환되지 않으므로 **클라이언트 번들에 포함되지 않는다.**
+  // 프로덕션은 이 파일을 쓰지 않는다(Vercel 서버리스 함수 + 대시보드 환경변수).
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+  for (const [k, v] of Object.entries(loadEnv(mode, repoRoot, 'KIS_'))) {
+    // 셸에서 이미 내보낸 값이 있으면 그쪽을 우선한다.
+    if (!process.env[k]) process.env[k] = v
+  }
+
+  return {
+    // 상대경로로 빌드 → 루트가 아닌 하위 경로/정적 서버에서도 자산을 찾도록
+    base: './',
+    plugins: [react(), devQuoteApi()],
+  }
 })

@@ -258,6 +258,9 @@ async function tick() {
           entryDate: kstDate(),
           holdingDays: 0,
           strategyTag: c.strategyTag,
+          // 진입 근거(LLM 자연어). 카톡(:280)에만 나가던 값을 포지션에도 남겨
+          // settle-day → 스냅샷 → 대시보드 상세 뷰까지 흐르게 한다. 소급 적용은 없다.
+          rationale: c.rationale ?? null,
           stopLoss: c.stopLoss,
           takeProfit: c.takeProfit,
           trailingStop: c.trailingStop,

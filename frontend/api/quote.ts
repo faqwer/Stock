@@ -52,6 +52,12 @@ export interface QuoteResult {
   marketTime: number | null // unix seconds
   currency: string
   candles: Candle[]
+  /**
+   * 이 응답을 KIS에서 실제로 만든 시각(unix seconds). CDN이 캐시된 본문을 그대로 주므로
+   * 클라이언트의 fetch 시각을 "현재 시각"으로 표기하면 낡음이 숨는다. marketTime은
+   * 마지막 **봉**의 시각(국내 일봉이면 15:30 KST)이라 현재가의 시각이 아니다 — 혼동 금지.
+   */
+  fetchedAt: number
 }
 
 export class QuoteError extends Error {
@@ -198,6 +204,17 @@ function ymdToOverseasCloseUnix(yyyymmdd: string): number {
   return Math.floor(Date.UTC(y, m, d, 21, 0) / 1000)
 }
 
+/**
+ * KIS 초당 거래건수 한도 회피용 간격.
+ *
+ * 모의계좌 실효 한도는 **초당 1건**이다. 현재가와 기간시세를 간격 없이 연속 호출하면
+ * 데몬이 꺼져 있어도 **두 번째 호출이 자기 자신과 겹쳐** EGW00201로 실패한다
+ * (2026-08-04 실측: 3회 시도 전부 실패, 100% 재현). 재시도가 아니라 간격으로 푼다 —
+ * 재시도는 실패한 호출까지 한도를 태워 데몬의 손절 감시 예산을 두 배로 잠식한다.
+ */
+const KIS_CALL_GAP_MS = 1100
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
 function toNumberOrNull(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null
   const n = typeof v === 'string' ? Number(v) : (v as number)
@@ -207,7 +224,10 @@ function toNumberOrNull(v: unknown): number | null {
 // ---------------------------------------------------------------------------
 // 국내(KOSPI/KOSDAQ)
 // ---------------------------------------------------------------------------
-async function getDomestic(params: QuoteParams): Promise<QuoteResult> {
+/** 시장별 조회 함수의 반환. fetchedAt은 디스패처가 한 곳에서 붙인다. */
+type QuoteBase = Omit<QuoteResult, 'fetchedAt'>
+
+async function getDomestic(params: QuoteParams): Promise<QuoteBase> {
   const ticker = params.ticker
   if (!/^\d{6}$/.test(ticker)) throw new QuoteError(400, '국내 ticker는 6자리 숫자여야 합니다.')
 
@@ -250,6 +270,7 @@ async function getDomestic(params: QuoteParams): Promise<QuoteResult> {
   chartUrl.searchParams.set('fid_period_div_code', periodCode)
   chartUrl.searchParams.set('fid_org_adj_prc', '0') // 0=수정주가, 1=원주가
 
+  await sleep(KIS_CALL_GAP_MS) // 현재가 호출과 같은 1초 창에 들어가지 않게 한다
   const chartRes = await fetch(chartUrl, {
     headers: buildAuthHeaders(accessToken, 'FHKST03010100'),
   })
@@ -288,7 +309,7 @@ async function getDomestic(params: QuoteParams): Promise<QuoteResult> {
 // ---------------------------------------------------------------------------
 // 해외(NASDAQ/NYSE/AMEX)
 // ---------------------------------------------------------------------------
-async function getOverseas(params: QuoteParams, excd: string): Promise<QuoteResult> {
+async function getOverseas(params: QuoteParams, excd: string): Promise<QuoteBase> {
   const symbol = params.ticker.toUpperCase()
   if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(symbol)) {
     throw new QuoteError(400, '해외 ticker 형식이 올바르지 않습니다.')
@@ -339,6 +360,8 @@ async function getOverseas(params: QuoteParams, excd: string): Promise<QuoteResu
   // 일부 환경에서 EXCD 추가 필요 — 빈값으로 두면 SYMB 매칭으로 동작
   chartUrl.searchParams.set('FID_EXCH_CODE', excd)
 
+  // 초당 한도는 앱키 단위 계정 전역이라 해외 경로도 같은 제약을 받는다(국내에서 실측).
+  await sleep(KIS_CALL_GAP_MS)
   const chartRes = await fetch(chartUrl, {
     headers: buildAuthHeaders(accessToken, 'FHKST03030100'),
   })
@@ -389,12 +412,16 @@ export async function getQuote(params: QuoteParams): Promise<QuoteResult> {
 
   const normalized = { ticker, market, interval, range }
 
+  // fetchedAt은 여기 한 곳에서 붙인다 — Vercel 함수와 vite dev 미들웨어가 이 함수를
+  // 공유하므로 둘 다 동일하게 시각을 얻는다.
+  const stamp = (r: QuoteBase): QuoteResult => ({ ...r, fetchedAt: Math.floor(Date.now() / 1000) })
+
   if (DOMESTIC_MARKETS.has(market)) {
-    return getDomestic(normalized)
+    return stamp(await getDomestic(normalized))
   }
   const excd = OVERSEAS_EXCD[market]
   if (excd) {
-    return getOverseas(normalized, excd)
+    return stamp(await getOverseas(normalized, excd))
   }
   throw new QuoteError(400, `지원하지 않는 market: ${market}`)
 }
@@ -407,8 +434,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       interval: String(req.query.interval ?? '1wk'),
       range: String(req.query.range ?? '2y'),
     })
-    // CDN 5분 캐시 — KIS rate-limit 보호 + 모의/실전 모두 비용 절감.
-    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600')
+    // CDN 1분 캐시 — KIS rate-limit 보호와 신선도의 절충(A-4).
+    // 이전 값(300/600)은 최악 15분 낡은 시세를 줬다. 손절선 근접도를 보는 화면에서
+    // 15분 지연은 오판을 부른다. 60/60이면 최악 2분이고, 상세 패널이 자동 폴링을 하지
+    // 않으므로(A-1) KIS 호출은 종목당 분당 최대 2건에 그친다.
+    res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=60')
     res.status(200).json(data)
   } catch (e) {
     if (e instanceof QuoteError) {

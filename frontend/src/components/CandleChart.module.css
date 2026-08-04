@@ -1,0 +1,16 @@
+/* 차트 컨테이너 — 폭은 ResizeObserver가 JS로 맞춘다. 고정 px 금지. */
+.chart {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden; /* canvas가 컨테이너를 넘겨 페이지에 가로 스크롤을 만들지 않게 */
+}
+
+.empty {
+  padding: 2rem 1rem;
+  text-align: center;
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+}

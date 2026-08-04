@@ -1,3 +1,5 @@
+import { useMemo, useState } from 'react'
+
 import Disclaimer from './components/Disclaimer'
 import PortfolioSummary from './components/PortfolioSummary'
 import PositionList from './components/PositionList'
@@ -6,13 +8,30 @@ import ThemeToggle from './components/ThemeToggle'
 import TradeLog from './components/TradeLog'
 import FillLog from './components/FillLog'
 import WatchlistPanel from './components/WatchlistPanel'
+import StockDetail, { type DetailTarget } from './components/StockDetail'
 import { useSnapshot } from './hooks/useSnapshot'
 import { useTheme } from './hooks/useTheme'
 import styles from './App.module.css'
 
+/** 상세 패널 선택 상태. 라우터를 두지 않는다 — 화면 하나에 오버레이 하나다. */
+type Selected = { kind: 'position' | 'watch'; ticker: string } | null
+
 export default function App() {
   const [theme, setTheme] = useTheme()
   const snapshot = useSnapshot()
+  const [selected, setSelected] = useState<Selected>(null)
+
+  // 티커만 들고 있다가 렌더 시점의 스냅샷에서 찾는다 — 스냅샷이 갱신되면 패널도 따라간다.
+  // 종목이 스냅샷에서 사라지면(정산으로 청산) target이 null이 되어 패널이 닫힌다.
+  const target = useMemo<DetailTarget | null>(() => {
+    if (!selected || snapshot.status !== 'ready') return null
+    if (selected.kind === 'position') {
+      const p = snapshot.data.positions.find((x) => x.ticker === selected.ticker)
+      return p ? { kind: 'position', position: p } : null
+    }
+    const w = snapshot.data.watchlist.find((x) => x.ticker === selected.ticker)
+    return w ? { kind: 'watch', item: w } : null
+  }, [selected, snapshot])
 
   return (
     <div className={styles.shell}>
@@ -67,7 +86,10 @@ export default function App() {
 
           <section className={styles.section}>
             <h2 className={styles.sectionTitle}>보유 포지션</h2>
-            <PositionList positions={snapshot.data.positions} />
+            <PositionList
+              positions={snapshot.data.positions}
+              onSelect={(ticker) => setSelected({ kind: 'position', ticker })}
+            />
           </section>
 
           <section className={styles.section}>
@@ -82,12 +104,24 @@ export default function App() {
             </div>
             <div>
               <h2 className={styles.sectionTitle}>관심 종목</h2>
-              <WatchlistPanel items={snapshot.data.watchlist} />
+              <WatchlistPanel
+                items={snapshot.data.watchlist}
+                onSelect={(ticker) => setSelected({ kind: 'watch', ticker })}
+              />
             </div>
           </section>
 
           <Disclaimer text={snapshot.data.disclaimer} />
         </main>
+      )}
+
+      {target && snapshot.status === 'ready' && (
+        <StockDetail
+          target={target}
+          theme={theme}
+          disclaimer={snapshot.data.disclaimer}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   )

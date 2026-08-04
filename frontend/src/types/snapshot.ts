@@ -48,6 +48,17 @@ export interface PositionInfo {
   tp2: number | null
   trailingActive: boolean
   eodExit: EodExit | null
+  /**
+   * 신규(2026-08-04) — 상세 뷰. 전부 optional이라 옛 스냅샷이 그대로 로드된다.
+   * rationale은 daemon이 진입 시 기록하므로 그 이전 보유분은 null이다(소급 없음).
+   * settle-day가 300자로 자르고 개행을 정규화해서 싣는다 — 소비 측에서 다시 자르지 않는다.
+   */
+  rationale?: string | null
+  /** 'YYYY-MM-DD'(KST). 캔들 위 진입 마커용 */
+  entryDate?: string | null
+  /** 트레일링선 = peakPrice × (1 - trailPct/100). trailingActive 불리언만으로는 못 그린다. */
+  peakPrice?: number | null
+  trailPct?: number | null
 }
 
 export interface TradeInfo {
@@ -78,11 +89,28 @@ export interface FillInfo {
   dryRun: boolean
 }
 
+/** plan-*.json의 entry.mode. 진입 조건의 성격을 가른다. */
+export type EntryMode = 'MARKET_OPEN' | 'LIMIT_ON_DIP' | 'BREAKOUT'
+
 export interface WatchlistItem {
   ticker: string
   name: string | null
   strategyTag: string | null
   conviction: Conviction | null
+  /**
+   * 신규(2026-08-04) — 상세 뷰. 전부 optional(옛 스냅샷은 4필드만 갖는다).
+   * 출처는 전부 plan-*.json의 candidates[]다. budgetKRW·entry.splits[]는 의도적으로
+   * 빠져 있다 — 예산 절대액·비중은 계좌 규모를 역산하는 단서다(§11).
+   */
+  rationale?: string | null
+  financialGrade?: string | null
+  entryMode?: EntryMode | null
+  triggerPrice?: number | null
+  maxPrice?: number | null
+  plannedStopLoss?: number | null
+  plannedTp1?: number | null
+  plannedTp2?: number | null
+  riskReward?: number | null
 }
 
 export interface Snapshot {

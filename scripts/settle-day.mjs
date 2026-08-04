@@ -189,6 +189,22 @@ function fillList() {
     })
 }
 
+// ---------- 근거 텍스트 정규화 ----------
+// rationale은 LLM이 쓴 자연어다. 스냅샷은 공개 URL로 배포되는 파일이라 임의 길이·임의
+// 개행이 그대로 실리면 안 된다. 길이 제한을 쓰기 측에 두면 소비처가 늘어도 한 곳에서 잠긴다.
+// (XSS는 React 기본 이스케이프가 막는다 — 소비 측에서 dangerouslySetInnerHTML을 쓰지 않는다.)
+const RATIONALE_MAX = 300
+
+function normalizeRationale(v) {
+  if (typeof v !== 'string') return null
+  const s = v
+    .replace(/\r\n?/g, '\n') // CRLF·CR → LF
+    .replace(/\n{3,}/g, '\n\n') // 3연속 이상 개행은 2개로
+    .trim()
+  if (!s) return null
+  return s.length > RATIONALE_MAX ? `${s.slice(0, RATIONALE_MAX)}…` : s
+}
+
 // ---------- 포지션 요약 (민감정보 제외) ----------
 
 function positionSummary() {
@@ -209,6 +225,13 @@ function positionSummary() {
       tp2: p.takeProfit?.[1]?.price ?? null,
       trailingActive: !!p.trailingStop?.active,
       eodExit: p.eodExit ?? null,
+      // 상세 뷰용(2026-08-04). rationale은 daemon이 진입 시 기록한다 — 그 이전 보유분은
+      // null이고 UI가 "근거 기록 없음"을 표기한다(소급 조인하지 않는다).
+      rationale: normalizeRationale(p.rationale),
+      entryDate: p.entryDate ?? null, // 캔들 위 진입 마커용
+      // 트레일링선을 그리려면 기준값이 있어야 한다. trailingActive 불리언만으로는 못 그린다.
+      peakPrice: p.trailingStop?.peakPrice ?? null,
+      trailPct: p.trailingStop?.trailPct ?? null,
     }
   })
   const totalUnreal = rows.reduce((s, r) => s + (r.unrealizedPct ?? 0) * (r.avgPrice ?? 0) * (r.qty ?? 0), 0)
@@ -265,11 +288,23 @@ const snapshot = {
   // 실제 체결 결과(FILL_CONFIRMED). todayTrades는 주문 이벤트라 체결 수량·단가·실현손익이
   // 없다 — 대시보드가 주문만 보여주던 공백을 메운다.
   todayFills: fillList(),
+  // 상세 뷰(2026-08-04): "왜 보고 있나 / 어떤 조건이면 사나 / 사면 어디서 자르나"에
+  // 답하는 필드만 싣는다. budgetKRW·entry.splits[]는 넣지 않는다 — 예산 절대액과
+  // 그 %는 계좌 규모를 역산하는 단서라 §11이 금지하는 잔고 노출에 해당한다.
   watchlist: (plan?.candidates ?? []).map((c) => ({
     ticker: c.ticker,
     name: c.name,
     strategyTag: c.strategyTag ?? null,
     conviction: c.conviction ?? null,
+    rationale: normalizeRationale(c.rationale),
+    financialGrade: c.financialGrade ?? null,
+    entryMode: c.entry?.mode ?? null,
+    triggerPrice: c.entry?.triggerPrice ?? null,
+    maxPrice: c.entry?.maxPrice ?? null,
+    plannedStopLoss: c.stopLoss?.price ?? null,
+    plannedTp1: c.takeProfit?.[0]?.price ?? null,
+    plannedTp2: c.takeProfit?.[1]?.price ?? null,
+    riskReward: c.riskReward ?? null,
   })),
   disclaimer: '본 정보는 자동매매 시스템의 스냅샷으로 투자 자문이 아닙니다.',
 }
