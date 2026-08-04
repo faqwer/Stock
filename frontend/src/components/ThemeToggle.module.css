@@ -1,8 +1,4 @@
 .toggle {
-  position: fixed;
-  top: 0.75rem;
-  right: 0.75rem;
-  z-index: 50;
   display: inline-flex;
   background: var(--color-surface-raised);
   border: 1px solid var(--color-border);
