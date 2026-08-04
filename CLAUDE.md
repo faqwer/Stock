@@ -1,11 +1,8 @@
 # CLAUDE.md
 
-> **진행 중 작업:** [`docs/WORK-2026-08-05-daemon-gui.md`](docs/WORK-2026-08-05-daemon-gui.md) — 데몬 운영 GUI(로컬 전용 제어·상태 + 장중 실시간 갱신). **스펙 확정·사용자 승인 완료. 구현 미착수 — 워크플로우 D 2단계부터 시작한다.**
-> 확정 사항 3개는 재논의 대상이 아니다: 기존 `frontend/` 확장 · 관측+데몬 제어까지만 · **GUI에서 `TRADING_MODE=live` 기동 금지**.
+> **진행 중 작업:** 없음 — 다음 후보는 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)에서 사용자가 고른다.
 >
-> 직전 작업 [`docs/WORK-2026-08-04-position-detail.md`](docs/WORK-2026-08-04-position-detail.md)(종목 상세 뷰)는 구현·리뷰·커밋·푸시 완료(`b88d869`). **브라우저 육안 검증만 다음 장전 브리핑일로 미뤄져 있다** — 백로그 후보 H 참조.
->
-> 완료 후 이 링크를 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)로 되돌리고 다음 후보를 확정한다.
+> 직전 작업 [`docs/WORK-2026-08-05-daemon-gui.md`](docs/WORK-2026-08-05-daemon-gui.md)(데몬 운영 GUI)는 구현·리뷰·재리뷰·차단 수정·커밋 완료(`bc431d4`, `edf907d`). **브라우저 육안 검증(§검증 11)과 정합성 3경로(§검증 8 나머지)만 다음 장중으로 미뤄져 있다** — 백로그 후보 H와 함께.
 
 ## 프로젝트
 
