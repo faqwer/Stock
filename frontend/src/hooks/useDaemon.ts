@@ -25,7 +25,8 @@ export interface DaemonStatus {
   pendingCount: number
   startBlocked: { reason: string; detail: string } | null
   lastExit: { code: number | null; signal: string | null; at: string } | null
-  positions: PositionInfo[]
+  /** null이면 포지션 파일이 없음 — 오버레이 병합을 건너뛰고 스냅샷을 유지한다(§C-3). */
+  positions: PositionInfo[] | null
   totalUnrealizedPct: number
   positionsCount: number
   positionsUpdatedAt: string | null

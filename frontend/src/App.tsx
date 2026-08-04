@@ -102,7 +102,7 @@ export default function App() {
 
       {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
           실보유로 오독한다. 배포 스냅샷은 실거래 전용이므로(S-3) 경고가 필수다. */}
-      {live?.positionsSource === 'dryrun' && live.positions.length > 0 && (
+      {live?.positionsSource === 'dryrun' && live.positions && live.positions.length > 0 && (
         <div className={styles.dryRunBanner}>
           ⚠️ 아래 <strong>보유 포지션</strong>은 <strong>드라이런</strong> 기록입니다 — 실보유가
           아닙니다. 체결·주문·실현손익은 장후 실거래 스냅샷 기준입니다.

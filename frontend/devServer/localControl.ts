@@ -229,7 +229,9 @@ function buildStatus(repoRoot: string, mode: string) {
 
   const posFile = statePathOf(posDryRun ? 'positions.dryrun.json' : 'positions.json')
   const posData = readJsonFile(posFile)
-  const summary = summarizePositions(posData?.positions ?? [])
+  // 파일 부재와 "0종목"을 구분한다. 부재를 [](0종목)로 눙치면 클라이언트가 스냅샷의
+  // 실보유 포지션을 빈 배열로 덮어 화면에서 사라뜨린다(드라이런 첫 기동·최초 설치 등).
+  const summary = posData ? summarizePositions(posData.positions ?? []) : null
   const pendingCount = (posData?.positions ?? []).filter((p: any) => p?.pendingOrder).length
 
   // 오늘 하트비트가 있어야 장후 명령을 안내한다(§C-4). 근거 없는 명령은 새 실수의 원천이다.
@@ -251,9 +253,11 @@ function buildStatus(repoRoot: string, mode: string) {
     pendingCount,
     startBlocked: checkStartBlocked(repoRoot, mode),
     lastExit,
-    positions: summary.positions,
-    totalUnrealizedPct: summary.totalUnrealizedPct,
-    positionsCount: summary.positionsCount,
+    // positions === null은 "포지션 파일이 없다"는 명시 신호다(스펙 §C-3).
+    // 클라이언트는 이때 오버레이 병합을 건너뛰고 스냅샷을 그대로 유지한다.
+    positions: summary ? summary.positions : null,
+    totalUnrealizedPct: summary ? summary.totalUnrealizedPct : 0,
+    positionsCount: summary ? summary.positionsCount : 0,
     positionsUpdatedAt: posData?.updatedAt ?? null,
     positionsSource: posDryRun ? 'dryrun' : 'real',
     todayHeartbeat,
@@ -337,7 +341,22 @@ function startDaemon(repoRoot: string, mode: string, dryRun: boolean) {
       }
     })
     c.on('error', (e) => {
+      // spawn 자체가 실패하면 'exit'가 안 올 수 있다(ENOENT 등). fd·child를 여기서
+      // 정리하지 않으면 fd가 누수되고 이후 buildStatus에서 exitCode===null로 남아
+      // "가동 중"으로 오판한다. 'exit'가 뒤따라도 exit 핸들러의 null 가드가 이중정리를 막는다.
       lastExit = { code: null, signal: null, at: new Date().toISOString() }
+      if (logFd !== null) {
+        try {
+          closeSync(logFd)
+        } catch {
+          /* noop */
+        }
+        logFd = null
+      }
+      if (child === c) {
+        child = null
+        childDryRun = null
+      }
       console.error(`[local-control] 데몬 기동 실패: ${e.message}`)
     })
 
