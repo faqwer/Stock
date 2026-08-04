@@ -6,7 +6,8 @@
  *   1) state/trades.jsonl 에서 오늘 체결만 집계 (매수/매도, 실현손익 대략치)
  *   2) state/positions.json 현재 보유 요약
  *   3) state/regime.json + state/plan-YYYY-MM-DD.json 병합
- *   4) frontend/public/state/snapshot.json 으로 저장 (Vercel 대시보드가 읽음)
+ *   4) 스냅샷 저장 — 실거래는 frontend/public/state/snapshot.json (Vercel 대시보드가 읽음),
+ *      드라이런은 state/snapshot.dryrun.json (커밋·배포되지 않음)
  *
  * 스냅샷 정책 (§11):
  *   - 계좌번호·예수금 절대액 등 민감정보 제외
@@ -19,16 +20,10 @@
  * 붙인다. 기본은 실거래 집계이며, 두 모드의 레코드는 절대 섞이지 않는다(§4.4).
  */
 
-import { mkdirSync, writeFileSync, renameSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { kstParts } from '../engine/calendar.mjs'
-import { positionsPath, readJSON, readJSONL, statePath } from '../engine/state.mjs'
-
-const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const SNAPSHOT_DIR = join(ROOT, 'frontend', 'public', 'state')
-const SNAPSHOT_FILE = join(SNAPSHOT_DIR, 'snapshot.json')
+import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from '../engine/state.mjs'
 
 function todayKstIso() {
   const p = kstParts()
@@ -52,6 +47,13 @@ const targetDate = dateArg || todayKstIso()
 // 데몬(daemon.mjs:44)과 동일한 플래그다. 드라이런 체결이 실거래 집계에 섞이지 않게 하는
 // executor.mjs:263의 표식을 여기서 실제로 쓴다 — 그 약속이 정산에서만 지켜지지 않고 있었다.
 const DRY_RUN = args.includes('--dry-run')
+
+// 실거래 스냅샷은 커밋·배포되는 산출물이고, 드라이런 스냅샷은 로컬 테스트 산출물이다.
+// 한 파일을 공유하면 드라이런 정산 한 번이 배포된 실거래 스냅샷을 되돌릴 수 없게 지운다(S-3).
+// state/는 .gitignore 대상이라 드라이런 결과가 커밋·배포로 새지 않는다.
+const SNAPSHOT_FILE = DRY_RUN
+  ? statePath('snapshot.dryrun.json')
+  : fileURLToPath(new URL('../frontend/public/state/snapshot.json', import.meta.url))
 
 // ---------- 데이터 로드 ----------
 
@@ -274,12 +276,12 @@ const snapshot = {
 
 // ---------- 저장 (원자적) ----------
 
-mkdirSync(SNAPSHOT_DIR, { recursive: true })
-const tmp = `${SNAPSHOT_FILE}.tmp`
-writeFileSync(tmp, JSON.stringify(snapshot, null, 2))
-renameSync(tmp, SNAPSHOT_FILE)
+writeJSON(SNAPSHOT_FILE, snapshot) // mkdir → tmp → rename (§4.5)
 
 console.log(`✅ 스냅샷 저장: ${SNAPSHOT_FILE}`)
+// 조용한 정상은 조용한 오류와 구분되지 않는다. 드라이런 정산 후 대시보드에 옛 값이 그대로인
+// 것이 정상임을 실행 시점에 알려, "정산이 안 됐나"로 오독하지 않게 한다.
+if (DRY_RUN) console.log('   ↳ 드라이런 산출물이라 대시보드(frontend/public/state/snapshot.json)에는 반영되지 않는다.')
 console.log(
   `   집계 대상: ${DRY_RUN ? '드라이런' : '실거래'} (mode=${snapshot.mode})` +
     (excludedByMode

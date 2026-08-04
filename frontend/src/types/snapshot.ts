@@ -94,6 +94,8 @@ export interface Snapshot {
    * true면 이 스냅샷 전체가 드라이런 실행 기준이라 실거래 실적이 아니다.
    * 매매 집계는 trades.jsonl의 dryRun 표식으로, 포지션은 positions.dryrun.json 분리로
    * 각각 격리된다(S-1). 옛 스냅샷에는 필드가 없어 optional.
+   * 스냅샷 파일 자체도 모드별로 갈린다(S-3) — 드라이런은 state/snapshot.dryrun.json에 쓰고
+   * 커밋되지 않는다. 배포된 이 파일에 dryRun: true가 보인다면 수동 복사 등 비정상 경로다.
    */
   dryRun?: boolean
   regime: RegimeInfo | null

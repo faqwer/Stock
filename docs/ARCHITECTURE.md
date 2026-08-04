@@ -122,12 +122,13 @@ Stock/
 │   ├── regime.json               # 현재 시장 국면
 │   ├── daily-risk.json           # 당일 기준 자산 (일일 손실 한도의 분모)
 │   ├── daily-risk.dryrun.json    #   └ 드라이런 전용
+│   ├── snapshot.dryrun.json      # 드라이런 정산 스냅샷 (커밋·배포 안 함)
 │   ├── llm-budget.json           # 일일 LLM 호출 카운트
 │   └── escalation.json           # 사람 판단 필요 사유
 │
 ├── cache/fundamentals/<code>.json  # 재무 분석 캐시 (TTL 30일)
 └── frontend/                       # Vercel 대시보드 (읽기 전용 뷰어)
-    └── public/state/               # 장후 커밋되는 상태 스냅샷
+    └── public/state/               # 장후 커밋되는 상태 스냅샷 (실거래 기준만)
 ```
 
 **엔진과 에이전트의 경계**: `engine/`은 사람도 LLM도 개입 없이 돌아야 한다. `scripts/`는 LLM이 부르는 도구다. 이 경계를 흐리면 토큰 예산이 무너진다.
@@ -558,6 +559,7 @@ R:R  1.5
 - Vercel Root Directory: **`frontend`** (모노레포이므로 필수 설정). Framework: Vite
 - **소스만 커밋.** `dist/`·`node_modules/`·`.env`·`state/`·`cache/`는 `.gitignore`로 제외. 로컬 빌드는 하지 않는다(Vercel이 빌드)
 - 예외: 대시보드가 읽을 `frontend/public/state/` 스냅샷은 커밋한다(민감정보 없는 요약만 — 계좌번호·잔고 절대액 제외)
+- 이 스냅샷은 **실거래 정산 결과만** 담는다. `settle-day.mjs --dry-run`은 `state/snapshot.dryrun.json`에 쓰므로 커밋·배포되지 않는다(S-3)
 
 ---
 
