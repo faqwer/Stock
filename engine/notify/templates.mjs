@@ -127,6 +127,48 @@ export function sellMessage(p) {
 }
 
 /**
+ * 기동 잔고 대조 경보 (§9-8). `risk.reconcilePositions`의 반환값을 그대로 받는다.
+ *
+ * sendText가 1000자에서 **조용히 자르므로** 배치 순서가 안전장치다: 가장 위험한
+ * UNTRACKED(손절 감시가 아예 없는 실보유)를 맨 앞에 두어 절단돼도 살아남게 한다.
+ * 유형당 5종목까지만 나열하고 나머지는 "외 N건"으로 접는다(전체 목록은 로그에 남는다).
+ */
+export function reconcileMessage(r, { mode } = {}) {
+  const total = r.untracked.length + r.phantom.length + r.qtyOver.length + r.qtyUnder.length
+  const blocks = [
+    section('🚨 미추적 실보유', r.untracked, (p) => `• ${p.name ?? ''}(${p.ticker}) 잔고 ${n(p.qty)}주 @${n(p.avgPrice)}`),
+    section('⚠️ 유령 포지션(파일에만)', r.phantom, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)}주`),
+    section('⚠️ 수량 초과(파일>잔고)', r.qtyOver, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)} / 잔고 ${n(p.brokerQty)}주`),
+    section('⚠️ 수량 부족(파일<잔고)', r.qtyUnder, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)} / 잔고 ${n(p.brokerQty)}주`),
+  ].filter((b) => b !== null)
+
+  const lines = [
+    `🚨 기동 잔고 대조 — 불일치 ${total}건`,
+    ``,
+    ...blocks,
+    r.excludedCount ? `미체결로 대조 제외 ${r.excludedCount}건\n` : null,
+    `자동 편입·삭제하지 않습니다 — 손절선을 알 수 없어 편입하면 무감시 포지션이 됩니다.`,
+    r.untracked.length ? `미추적분은 일일 손실 한도 분모에도 빠져 있습니다.` : null,
+    `감시는 파일 기준으로 계속됩니다. → 장전 계획을 다시 만들거나 HTS에서 직접 확인하세요.`,
+    ``,
+    `${modeTag(mode)}`,
+  ].filter((l) => l !== null)
+
+  return trim(lines.join('\n'))
+}
+
+const RECONCILE_LIST_MAX = 5
+
+function section(title, rows, fmt) {
+  if (!rows?.length) return null
+  const shown = rows.slice(0, RECONCILE_LIST_MAX).map(fmt)
+  const rest = rows.length - shown.length
+  return [`[${title} ${rows.length}건]`, ...shown, rest > 0 ? `외 ${rest}건` : null, ``]
+    .filter((l) => l !== null)
+    .join('\n')
+}
+
+/**
  * 장후 요약.
  * @param p {
  *   date, realizedPnl, realizedPnlPct, positions:[{ticker,name,qty,unrealizedPct,newStopLoss,newTp1}],

@@ -23,67 +23,116 @@ function yyyymmdd(d) {
   return `${y}${m}${day}`
 }
 
-/** 계좌 잔고 조회. { positions: [...], summary: {...} } */
-export async function getBalance(kis = kisConfig(), trading = tradingConfig()) {
-  await acquire()
-  const token = await getToken(kis)
-  const trId = trading.isPaper ? 'VTTC8434R' : 'TTTC8434R'
-  const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/inquire-balance`)
-  const params = {
-    CANO: trading.cano,
-    ACNT_PRDT_CD: trading.acntPrdtCd,
-    AFHR_FLPR_YN: 'N',
-    OFL_YN: '',
-    INQR_DVSN: '02',
-    UNPR_DVSN: '01',
-    FUND_STTL_ICLD_YN: 'N',
-    FNCG_AMT_AUTO_RDPT_YN: 'N',
-    PRCS_DVSN: '00',
-    CTX_AREA_FK100: '',
-    CTX_AREA_NK100: '',
-  }
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
+/**
+ * 잔고 연속조회 페이지 상한.
+ *
+ * 한 번의 호출로 오는 보유 종목은 실전 50건·모의 20건까지다(KIS 공식 예제 명시). 그 이상은
+ * 연속조회로만 받을 수 있는데, **잘린 목록을 그대로 돌려주면 안 된다** — 기동 잔고 대조가
+ * 다음 페이지의 종목을 "파일에만 있는 유령 포지션"으로 오분류한다. 상한을 넘으면 조용히
+ * 자르지 말고 throw해서 "모른다"로 처리한다(호출부가 대조 실패로 알린다).
+ */
+const MAX_BALANCE_PAGES = 5
 
-  const res = await fetch(url, { headers: commonHeaders(kis, token, trId) })
-  const text = await res.text()
-  let j = {}
-  try {
-    j = text ? JSON.parse(text) : {}
-  } catch {
-    /* non-JSON */
-  }
-  if (!res.ok || j?.rt_cd !== '0') {
-    throw new Error(`KIS 잔고 조회 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
-  }
-
-  const positions = (j.output1 ?? [])
-    .map((r) => ({
-      ticker: r.pdno,
-      name: r.prdt_name,
-      qty: num(r.hldg_qty),
-      availableQty: num(r.ord_psbl_qty),
-      avgPrice: num(r.pchs_avg_pric),
-      buyAmount: num(r.pchs_amt),
-      marketValue: num(r.evlu_amt),
-      pnl: num(r.evlu_pfls_amt),
-      pnlPct: num(r.evlu_pfls_rt),
-      lastPrice: num(r.prpr),
-    }))
-    .filter((p) => p.qty > 0)
-
-  const s = (j.output2 ?? [])[0] ?? {}
+function toPosition(r) {
   return {
-    positions,
-    summary: {
-      // 주문가능현금은 여기에 두지 않는다. inquire-balance의 ord_psbl_cash는 계좌 상태에 따라
-      // 비어 오는 경우가 있어 num()이 조용히 0으로 만든다 → getOrderableCash()를 쓸 것.
-      cash: num(s.dnca_tot_amt),
-      totalBuyAmount: num(s.pchs_amt_smtl_amt),
-      totalMarketValue: num(s.evlu_amt_smtl_amt),
-      totalPnl: num(s.evlu_pfls_smtl_amt),
-      totalAssets: num(s.tot_evlu_amt),
-    },
+    ticker: r.pdno,
+    name: r.prdt_name,
+    qty: num(r.hldg_qty),
+    availableQty: num(r.ord_psbl_qty),
+    avgPrice: num(r.pchs_avg_pric),
+    buyAmount: num(r.pchs_amt),
+    marketValue: num(r.evlu_amt),
+    pnl: num(r.evlu_pfls_amt),
+    pnlPct: num(r.evlu_pfls_rt),
+    lastPrice: num(r.prpr),
   }
+}
+
+/**
+ * 계좌 잔고 조회. { positions: [...], summary: {...} }
+ *
+ * 연속조회 규약(2026-08-04 KIS 공식 예제 `examples_llm/domestic_stock/inquire_balance` 기준):
+ * 요청 헤더 `tr_cont`는 최초 공백·이후 `'N'`, 응답 헤더 `tr_cont`가 `'F'`/`'M'`이면 다음
+ * 페이지가 있고 다음 요청의 `CTX_AREA_FK100/NK100`을 **응답 본문의 동명 필드**로 채운다.
+ * 그 외 값(`'D'`/`'E'`/공백/미상)은 마지막 페이지로 본다 — 모르는 값에 루프를 계속 도는 것보다
+ * 단일 페이지 계정의 기존 동작을 보존하는 쪽이 안전하다.
+ */
+export async function getBalance(kis = kisConfig(), trading = tradingConfig()) {
+  const trId = trading.isPaper ? 'VTTC8434R' : 'TTTC8434R'
+  const positions = []
+  let summary = null
+  let ctxFk = ''
+  let ctxNk = ''
+  let trCont = ''
+
+  for (let page = 1; page <= MAX_BALANCE_PAGES; page++) {
+    // limiter는 페이지마다 지난다. 루프 밖에 한 번만 두면 연속조회분이 한도를 우회해
+    // EGW00201을 부르고, 그 실패가 같은 틱의 시세 조회(손절 감시)까지 끌고 내려간다.
+    await acquire()
+    const token = await getToken(kis)
+    const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/inquire-balance`)
+    const params = {
+      CANO: trading.cano,
+      ACNT_PRDT_CD: trading.acntPrdtCd,
+      AFHR_FLPR_YN: 'N',
+      OFL_YN: '',
+      INQR_DVSN: '02',
+      UNPR_DVSN: '01',
+      FUND_STTL_ICLD_YN: 'N',
+      FNCG_AMT_AUTO_RDPT_YN: 'N',
+      PRCS_DVSN: '00',
+      CTX_AREA_FK100: ctxFk,
+      CTX_AREA_NK100: ctxNk,
+    }
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
+
+    const res = await fetch(url, { headers: { ...commonHeaders(kis, token, trId), tr_cont: trCont } })
+    const text = await res.text()
+    let j = {}
+    try {
+      j = text ? JSON.parse(text) : {}
+    } catch {
+      /* non-JSON */
+    }
+    if (!res.ok || j?.rt_cd !== '0') {
+      throw new Error(
+        `KIS 잔고 조회 실패 (${res.status}, ${page}페이지): ${j?.msg1 ?? text.slice(0, 200)}`,
+      )
+    }
+
+    for (const r of j.output1 ?? []) {
+      const p = toPosition(r)
+      if (p.qty > 0) positions.push(p)
+    }
+    // summary(output2)는 계좌 요약이라 페이지마다 같은 값이 온다. 마지막 것을 쓴다.
+    summary = (j.output2 ?? [])[0] ?? {}
+
+    const next = String(res.headers.get('tr_cont') ?? '').trim().toUpperCase()
+    if (next !== 'F' && next !== 'M') {
+      const s = summary
+      return {
+        positions,
+        summary: {
+          // 주문가능현금은 여기에 두지 않는다. inquire-balance의 ord_psbl_cash는 계좌 상태에 따라
+          // 비어 오는 경우가 있어 num()이 조용히 0으로 만든다 → getOrderableCash()를 쓸 것.
+          cash: num(s.dnca_tot_amt),
+          totalBuyAmount: num(s.pchs_amt_smtl_amt),
+          totalMarketValue: num(s.evlu_amt_smtl_amt),
+          totalPnl: num(s.evlu_pfls_smtl_amt),
+          totalAssets: num(s.tot_evlu_amt),
+        },
+      }
+    }
+
+    // 패딩(공백)까지 그대로 되돌려준다 — 공식 예제가 응답값을 가공 없이 다음 요청에 넘긴다.
+    ctxFk = j.ctx_area_fk100 ?? ''
+    ctxNk = j.ctx_area_nk100 ?? ''
+    trCont = 'N'
+  }
+
+  throw new Error(
+    `KIS 잔고 연속조회가 ${MAX_BALANCE_PAGES}페이지에서 끝나지 않음 — 보유 목록이 잘려 잔고 대조를 신뢰할 수 없다`,
+  )
 }
 
 /**

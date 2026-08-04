@@ -29,6 +29,7 @@ import {
   isDailyLossBreached,
   isStopLossArmed,
   priceIsSane,
+  reconcilePositions,
   resolveDailyLossLimit,
 } from './risk.mjs'
 import {
@@ -39,9 +40,9 @@ import {
   resolvePendingOrders,
 } from './executor.mjs'
 import { cancel } from './kis/order.mjs'
-import { getOrderableCash } from './kis/balance.mjs'
+import { getBalance, getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as kakaoConfigured, sendText } from './notify/kakao.mjs'
-import { buyMessage, sellMessage } from './notify/templates.mjs'
+import { buyMessage, reconcileMessage, sellMessage } from './notify/templates.mjs'
 import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from './state.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -667,6 +668,91 @@ function warnIfStopLossUnarmed(position) {
   )
 }
 
+/**
+ * 기동 시 파일 포지션 ↔ KIS 실잔고 대조 (§9-8). **경보로 끝낸다.**
+ *
+ * 감시 루프는 positions 파일에 있는 종목만 순회한다 — 파일에 없는 실보유는 가격 조회조차
+ * 되지 않아 손절·익절·청산 어느 경로에도 걸리지 않는다. 파일 소실·모드 혼동(--dry-run)·
+ * 수동 매수·체결 직후 크래시가 모두 이 상태를 만들며, 지금까지는 로그 한 줄도 남지 않았다.
+ *
+ * **파일을 고치지 않는다.** 잔고 API는 수량·평단만 주고 손절선을 모른다. 편입하면
+ * isStopLossArmed가 즉시 false인 포지션이 생겨 무감시를 숨기기만 하고, 일일손실 트립 시
+ * dailyLossExitSignals가 사용자의 수동 보유분까지 시장가로 판다.
+ * **기동도 막지 않는다.** 불일치 1건으로 거부하면 정상 감시 중이던 포지션까지 전부 무감시가
+ * 된다 — 이 시스템에서 멈춤은 안전이 아니라 손절 상실이다. 그래서 이 함수는 **어떤
+ * 경로에서도 throw하지 않는다**(main()의 catch가 process.exit(1)이다).
+ */
+async function reconcileWithBroker(filePositions) {
+  // 갈리는 축은 --dry-run이지 TRADING_MODE가 아니다(paper 주문도 실제로 나가므로 대조 대상).
+  // 드라이런 포지션은 가상이라 실잔고와 항상 어긋나고, 그 경보는 정보량이 0이면서
+  // 사용자가 이 경보를 무시하도록 학습시킨다 → 실거래 기동의 진짜 경보까지 죽는다.
+  if (DRY_RUN) {
+    log('잔고 대조 생략 — 드라이런 포지션은 가상이라 실잔고와 대조할 대상이 아니다 (KIS 호출 0)')
+    return
+  }
+  // ── 1단계: 조회·판정. 여기서 실패하면 **아무것도 모르는 상태**다.
+  let broker
+  let r
+  try {
+    broker = (await getBalance()).positions
+    r = reconcilePositions(filePositions, broker)
+  } catch (e) {
+    // "대조 실패"와 "불일치 0건"은 다른 사건이다. 같은 문구로 알리면 사용자가 무감시를
+    // "이상 없음"으로 오독한다. 재시도하지 않는다 — 기동 지연이 개장 전 시간을 먹는다.
+    log(`🚨 잔고 대조 실패 — 무감시 실보유 여부를 확인할 수 없다: ${e.message}`)
+    await notifySafe(
+      `🚨 잔고 대조 실패\n\n` +
+        `KIS 잔고를 조회하지 못해 파일(state/positions.json)과 실보유가 일치하는지 확인하지 못했습니다.\n` +
+        `사유: ${e.message}\n\n` +
+        `※ "불일치 없음"이 아니라 "확인 불가"입니다. 감시는 파일 기준으로 계속됩니다.\n` +
+        `→ HTS/MTS에서 실보유를 직접 확인하세요.`,
+    )
+    return
+  }
+
+  // ── 2단계: 포맷·통지. **1단계와 catch를 공유하지 않는다.** 포맷 단계의 예외가 위 catch로
+  // 떨어지면 "KIS 잔고를 조회하지 못했다"고 알리게 되는데, 실제로는 조회에 성공했고 불일치
+  // 판정도 이미 로그에 남은 상태다 — 두 실패는 운영자가 취할 조치가 다르다.
+  // 두 try 사이에 있으므로 여기서 던지면 그대로 main()의 process.exit(1)로 간다(=탈락시킨
+  // fail-fast). 옵셔널 체이닝으로 어떤 반환값에도 던지지 않게 고정한다.
+  const total =
+    (r.untracked?.length ?? 0) +
+    (r.phantom?.length ?? 0) +
+    (r.qtyOver?.length ?? 0) +
+    (r.qtyUnder?.length ?? 0)
+  try {
+    const excl = r.excludedCount ? ` / 미체결로 대조 제외 ${r.excludedCount}건` : ''
+    if (r.clean) {
+      // 조용한 정상은 조용한 오류와 구분되지 않는다 — 0건/0건이어도 한 줄 남긴다.
+      // 판정 결과(불일치 0건)를 맨 앞에 둔다. 뒤의 두 수치는 축이 달라서(대조 대상은
+      // qty>0·미체결 제외, 잔고는 qty>0 전부) 서로 다를 수 있고, 그 자체는 정상이다.
+      log(`잔고 대조 정상 — 불일치 0건 (대조 대상 ${r.comparedCount}건 / 잔고 보유 ${broker.length}건${excl})`)
+      return
+    }
+    // 로그는 절단 없이 전 종목을 남긴다. 유형당 5종목 상한은 카톡에만 걸린다.
+    log(`🚨 잔고 대조 불일치 ${total}건${excl} — 자동 보정하지 않는다(손절선 미상). 감시는 파일 기준으로 계속된다.`)
+    for (const p of r.untracked) {
+      log(`  [미추적 실보유] ${p.name ?? ''}(${p.ticker}) 잔고 ${p.qty}주 평단 ${p.avgPrice ?? '불명'} — 손절·익절·청산 어느 경로에도 없다`)
+    }
+    for (const p of r.phantom) log(`  [유령 포지션] ${p.name ?? ''}(${p.ticker}) 파일 ${p.fileQty}주 / 잔고 없음`)
+    for (const p of r.qtyOver) log(`  [수량 초과] ${p.name ?? ''}(${p.ticker}) 파일 ${p.fileQty}주 > 잔고 ${p.brokerQty}주`)
+    for (const p of r.qtyUnder) log(`  [수량 부족] ${p.name ?? ''}(${p.ticker}) 파일 ${p.fileQty}주 < 잔고 ${p.brokerQty}주`)
+    // 기동당 최대 1건으로 합친다. --once가 곧바로 exit해도 전송이 끊기지 않게 여기서만 await한다.
+    await notifySafe(reconcileMessage(r, { mode: MODE }))
+  } catch (e) {
+    // 조회는 됐고 판정도 났는데 알림을 못 만든 경우. 위 상세 로그는 이미 남아 있으므로
+    // 그 사실을 명시한다 — "조회 실패"로 알리면 운영자가 엉뚱한 곳(KIS 인증·계좌)을 본다.
+    log(`⚠️ 잔고 대조 알림 생성 실패 — 조회·판정은 완료됐다(불일치 ${total}건). 위 상세 로그를 확인하라: ${e.message}`)
+    await notifySafe(
+      `⚠️ 잔고 대조 알림 생성 실패\n\n` +
+        `잔고 조회와 대조는 완료됐고 불일치 ${total}건이 데몬 로그에 남았습니다. 알림 본문만 만들지 못했습니다.\n` +
+        `사유: ${e.message}\n\n` +
+        `※ 조회 실패가 아닙니다. 감시는 파일 기준으로 계속됩니다.\n` +
+        `→ 데몬 로그의 "잔고 대조 불일치" 줄을 확인하세요.`,
+    )
+  }
+}
+
 // ---------- helpers ----------
 
 /**
@@ -813,6 +899,9 @@ async function main() {
   for (const p of startupPositions.positions ?? []) {
     if (p.qty > 0) warnIfStopLossUnarmed(p)
   }
+  // 파일에 **있는** 포지션의 감시 유효성은 위에서 봤다. 파일에 **없는** 실보유는 위 루프가
+  // 볼 수 없으므로 증권사에 직접 묻는다. 파일 재읽기 없이 같은 스냅샷을 쓴다.
+  await reconcileWithBroker(startupPositions.positions ?? [])
 
   if (baseEquityKRW > 0) {
     log(

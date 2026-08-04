@@ -66,6 +66,81 @@ export function isStopLossArmed(position) {
   return Number.isFinite(p) && p > 0
 }
 
+/**
+ * 파일 포지션 ↔ KIS 실잔고 대조. **순수 함수 — I/O·네트워크·부작용 0.**
+ *
+ * `isStopLossArmed`와 같은 성격이라 여기 둔다: 가격 판정이 아니라 "이 포지션이 감시받고
+ * 있는가"의 판정이다. 파일에 없는 실보유는 손절·트레일링·익절·일일손실 청산 **어느 경로에도
+ * 걸리지 않는다** — 경보할 대상조차 없는 상태를 판정 가능한 사실로 만든다.
+ *
+ * 판정만 하고 아무것도 고치지 않는다. 자동 편입은 손절선을 모르는 포지션을 파일에 심어
+ * 무감시를 숨기고, 일일손실 트립 시 사용자의 수동 보유분까지 시장가 청산 대상으로 만든다.
+ *
+ * @param filePositions state/positions.json의 positions
+ * @param brokerPositions getBalance().positions
+ * @returns { untracked, phantom, qtyOver, qtyUnder, excludedCount, comparedCount, clean }
+ *   comparedCount는 실제로 대조한 파일 포지션 수(qty>0 && 미체결 제외)다. 정상 로그의
+ *   "대조 대상 N건"이 이 값이며, 호출부가 같은 필터를 복제하면 규칙 변경 시 로그만
+ *   조용히 거짓이 되므로 여기서 낸다.
+ */
+export function reconcilePositions(filePositions, brokerPositions) {
+  const file = Array.isArray(filePositions) ? filePositions : []
+  const broker = Array.isArray(brokerPositions) ? brokerPositions : []
+  // 티커는 문자열로만 비교한다. Number()를 쓰면 '005930'의 앞 0이 사라져 전 종목이 오분류된다.
+  const key = (t) => String(t ?? '')
+
+  // 미체결 주문이 붙은 포지션은 파일과 잔고가 어긋나는 것이 **정상**이다(체결 대기 구간).
+  // 30초마다 도는 resolvePendingOrders가 이 수렴의 정본이므로, 기동 대조가 같은 사실을
+  // 다른 이름으로 다시 알리지 않는다 — 오경보는 진짜 경보를 죽인다.
+  const excluded = file.filter((p) => p?.pendingOrder)
+  const target = file.filter((p) => p?.qty > 0 && !p?.pendingOrder)
+
+  const brokerByTicker = new Map()
+  for (const b of broker) if (b?.qty > 0) brokerByTicker.set(key(b.ticker), b)
+
+  // UNTRACKED 판정용 인덱스에는 pending 항목도 넣는다 — 미체결 매수 종목이 잔고에 먼저
+  // 잡혔을 때 "미추적 실보유"로 뒤집어 세지 않기 위해서다.
+  const known = new Set([...target, ...excluded].map((p) => key(p.ticker)))
+
+  const untracked = []
+  for (const [ticker, b] of brokerByTicker) {
+    if (known.has(ticker)) continue
+    untracked.push({ ticker, name: b.name ?? null, qty: b.qty, avgPrice: b.avgPrice ?? null })
+  }
+
+  const phantom = []
+  const qtyOver = []
+  const qtyUnder = []
+  for (const p of target) {
+    const ticker = key(p.ticker)
+    const b = brokerByTicker.get(ticker)
+    if (!b) {
+      phantom.push({ ticker, name: p.name ?? null, fileQty: p.qty })
+      continue
+    }
+    const fileQty = Number(p.qty)
+    const brokerQty = Number(b.qty)
+    if (fileQty === brokerQty) continue
+    const row = { ticker, name: p.name ?? b.name ?? null, fileQty, brokerQty }
+    ;(fileQty > brokerQty ? qtyOver : qtyUnder).push(row)
+  }
+
+  return {
+    untracked,
+    phantom,
+    qtyOver,
+    qtyUnder,
+    // 실제로 잔고와 맞춰 본 파일 포지션 수. 호출부의 정상 로그가 "파일 N건 / 잔고 M건"을
+    // 찍을 때 두 수치의 축이 달라(파일은 pending·잔량0 포함, 잔고는 qty>0만) 정상 상태가
+    // 불일치로 오독됐다. 대상 판정 규칙은 여기 하나뿐이므로 건수도 여기서 낸다 —
+    // 호출부가 필터를 복제하면 규칙이 바뀔 때 로그만 조용히 거짓이 된다.
+    comparedCount: target.length,
+    excludedCount: excluded.length,
+    clean:
+      untracked.length === 0 && phantom.length === 0 && qtyOver.length === 0 && qtyUnder.length === 0,
+  }
+}
+
 const isPositiveFinite = (v) => Number.isFinite(v) && v > 0
 
 /**

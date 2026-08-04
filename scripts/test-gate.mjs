@@ -23,6 +23,7 @@ import {
   isValidStopPrice,
   isValidTakeProfitPrice,
   REASON,
+  reconcilePositions,
   resolveDailyLossLimit,
 } from '../engine/risk.mjs'
 
@@ -397,6 +398,102 @@ check('트립 판정이 확정된 한도를 그대로 쓴다 (-2%에서 -3% 손�
   const { pct } = resolveDailyLossLimit(-5, -2)
   assert.equal(isDailyLossBreached(-3, pct), true) // 국면 반영 전(-5)이면 false였다
   assert.equal(isDailyLossBreached(-1, pct), false)
+})
+
+// ---------- 기동 잔고 대조 (E-3) ----------
+// 감시 루프는 positions 파일에 있는 종목만 순회한다. 파일에 없는 실보유는 가격 조회조차
+// 되지 않아 손절이 통째로 없다 — 그 상태를 판정 가능한 사실로 만드는 함수다.
+// 4개 유형을 실계좌로 재현하려면 실제 주문이 필요하므로 분류 규칙 전체를 여기서 잠근다.
+
+console.log('\n기동 잔고 대조 (reconcilePositions)')
+
+const bal = (ticker, qty, extra = {}) => ({ ticker, name: `종목${ticker}`, qty, avgPrice: 10000, ...extra })
+
+check('★ 잔고에만 있는 종목은 untracked — 손절 감시가 아예 없는 상태', () => {
+  const r = reconcilePositions([pos('005930')], [bal('005930', 10), bal('000660', 7)])
+  assert.deepEqual(r.untracked.map((p) => p.ticker), ['000660'])
+  assert.equal(r.untracked[0].qty, 7)
+  assert.equal(r.clean, false)
+})
+
+check('★ 파일에만 있는 종목은 phantom — 없는 수량을 팔려 한다', () => {
+  const r = reconcilePositions([pos('005930'), pos('000660')], [bal('005930', 10)])
+  assert.deepEqual(r.phantom.map((p) => p.ticker), ['000660'])
+  assert.equal(r.phantom[0].fileQty, 10)
+  assert.equal(r.untracked.length, 0)
+})
+
+check('수량 차이는 방향별로 qtyOver / qtyUnder에 들어간다', () => {
+  const r = reconcilePositions(
+    [pos('005930', { qty: 10 }), pos('000660', { qty: 3 })],
+    [bal('005930', 4), bal('000660', 9)],
+  )
+  assert.deepEqual(r.qtyOver.map((p) => [p.ticker, p.fileQty, p.brokerQty]), [['005930', 10, 4]])
+  assert.deepEqual(r.qtyUnder.map((p) => [p.ticker, p.fileQty, p.brokerQty]), [['000660', 3, 9]])
+  assert.equal(r.phantom.length, 0)
+  assert.equal(r.comparedCount, 2) // 정상 로그의 "대조 대상 N건"이 이 값이다
+})
+
+check('수량 0인 파일 항목은 대조 대상도 phantom도 아니다', () => {
+  // target 필터의 `qty > 0`을 잠근다. 이게 없으면 청산 완료 잔재가 유령으로 잡혀
+  // 매 기동마다 오경보가 나고, comparedCount가 부풀어 로그의 두 수치가 축을 잃는다.
+  const r = reconcilePositions([pos('005930', { qty: 0 }), pos('000660', { qty: 5 })], [bal('000660', 5)])
+  assert.equal(r.phantom.length, 0)
+  assert.equal(r.comparedCount, 1)
+  assert.equal(r.clean, true)
+})
+
+check('★ pendingOrder가 붙은 포지션은 잔고에 없어도 phantom이 아니다 (멱등성 가드 보호)', () => {
+  // 미체결 매수는 파일에만 있는 것이 정상이다. 여기서 경보하면 재시작마다 오경보가 나고,
+  // 오경보는 진짜 경보를 죽인다. 수렴은 resolvePendingOrders가 30초마다 한다.
+  const r = reconcilePositions([pos('005930', { pendingOrder: { orderId: 'A1', side: 'buy' } })], [])
+  assert.equal(r.phantom.length, 0)
+  assert.equal(r.qtyOver.length, 0)
+  assert.equal(r.qtyUnder.length, 0)
+  assert.equal(r.excludedCount, 1)
+  assert.equal(r.clean, true)
+  // 제외분은 대조 대상이 아니다 — 로그의 "대조 대상"과 "잔고 보유"가 축을 공유해야 한다
+  assert.equal(r.comparedCount, 0)
+})
+
+check('★ 미체결 매수 종목이 잔고에 나타나도 untracked가 아니다 (파일 인덱스에 pending 포함)', () => {
+  // 부분체결로 잔고에 먼저 잡히는 구간. 파일 인덱스에서 pending을 빼면 자기 주문을
+  // "사용자가 손으로 산 미추적 종목"으로 뒤집어 센다.
+  const r = reconcilePositions(
+    [pos('005930', { qty: 10, pendingOrder: { orderId: 'A1', side: 'buy' } })],
+    [bal('005930', 4)],
+  )
+  assert.equal(r.untracked.length, 0)
+  assert.equal(r.excludedCount, 1)
+  assert.equal(r.clean, true)
+})
+
+check("★ '005930'과 '5930'을 같은 종목으로 보지 않는다 (Number() 금지 잠금)", () => {
+  // 숫자 변환이 섞이면 앞 0이 사라져 전 종목이 오분류된다.
+  const r = reconcilePositions([pos('005930')], [bal('5930', 10)])
+  assert.deepEqual(r.untracked.map((p) => p.ticker), ['5930'])
+  assert.deepEqual(r.phantom.map((p) => p.ticker), ['005930'])
+})
+
+check('양쪽 모두 비면 clean: true (보유 0건 / 잔고 0건도 정상)', () => {
+  const r = reconcilePositions([], [])
+  assert.equal(r.clean, true)
+  assert.equal(r.excludedCount, 0)
+})
+
+check('★ 잔고가 비배열·null이어도 예외를 던지지 않고 clean: true도 반환하지 않는다', () => {
+  // "판단 불가"를 "이상 없음"으로 둔갑시키지 않는다. 별도 분기 없이 전 파일 포지션이
+  // phantom으로 잡혀 자연히 clean이 아니게 되는 성질을 잠근다.
+  for (const bad of [null, undefined, 'abc', 42, {}]) {
+    const r = reconcilePositions([pos('005930')], bad)
+    assert.equal(r.clean, false, `broker=${JSON.stringify(bad)}`)
+    assert.deepEqual(r.phantom.map((p) => p.ticker), ['005930'])
+  }
+  // 입력 객체를 변형하지 않는다(부작용 0)
+  const file = [pos('005930')]
+  const snapshot = JSON.stringify(file)
+  reconcilePositions(file, null)
+  assert.equal(JSON.stringify(file), snapshot)
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
