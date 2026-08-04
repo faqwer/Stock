@@ -41,6 +41,15 @@
 > 2026-08-04의 후보 D(종목 상세 뷰)는 착수·구현 완료. [`WORK-2026-08-04-position-detail.md`](WORK-2026-08-04-position-detail.md) 참조. 아래 후보 H가 그 잔여 항목이다.
 >
 > **후보 D-2 — 데몬 운영 GUI: 스펙 작성 완료, 사용자 승인 대기(구현 미착수).** [`WORK-2026-08-05-daemon-gui.md`](WORK-2026-08-05-daemon-gui.md). 기존 대시보드에 로컬 전용 제어·상태 레이어를 붙여 데몬 기동·종료·상태 표시와 장중 실시간 포지션 갱신을 제공한다. `TRADING_MODE=live` 기동은 GUI에서 금지. **이 스펙이 후보 C(장중 스냅샷 갱신)를 인프라 추가 없이 함께 해소한다.**
+>
+> **후보 D-3 — 데몬 제어 GUI를 Electron 데스크톱 앱으로 이관: 스펙 작성 완료, 사용자 결정 3건 대기(구현 미착수).** [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md). D-2 산출물을 Electron 앱으로 옮기고 웹 대시보드는 read-only 관측 전용으로 후퇴. **크기 M~L** (신규 파일 9개 이내, 3세션 분할 권고). **의존성:** D-2 완료 커밋(`bc431d4`·`edf907d`·`ef6e926`) 기반, `engine/daemon.mjs`·`engine/summary.mjs` 무변경. **비용 0원**(코드사이닝·자동 업데이트 없음).
+>
+> **결정 대기 3건 (착수 전 필수 — 답을 정해야 개발자에게 배정 가능):**
+> 1. **후보 C 재판단** — Electron 이관 후 웹은 장중 실시간 포지션을 잃고 어제 스냅샷만 본다. **A안(planner 권고, 무비용):** 웹 후퇴 감수, 실시간이 필요하면 GUI를 쓴다. **B안:** 웹에도 라이브 유지 → 인프라 추가(Blob·Redis·git push 자동화 등) 필요 · **제0원칙 승인 대상**
+> 2. **배포 형태** — **NSIS installer(planner 권고):** 시작 메뉴·아이콘·"프로그램 및 기능"에 뜸. **Portable .exe:** 설치 없이 폴더에서 바로 실행
+> 3. **repoRoot 결정 방식** — Electron이 `C:\code\Stock\state` 경로를 어떻게 찾을지. **3단 폴백(planner 권고):** `STOCK_REPO_ROOT` env → `%APPDATA%/stock-gui/config.json` → 첫 실행 시 폴더 선택 다이얼로그. 하드코딩 등 대안 가능
+>
+> **CLAUDE.md 최상단이 이 후보를 이미 가리키고 있다** — 3건 결정하면 다음 세션에서 `trading-planner`가 스펙 확정 갱신 → `trading-engineer` 착수.
 
 ---
 
