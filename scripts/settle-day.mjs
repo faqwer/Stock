@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 
 import { kstParts } from '../engine/calendar.mjs'
 import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from '../engine/state.mjs'
+import { normalizeRationale, summarizePositions } from '../engine/summary.mjs'
 
 function todayKstIso() {
   const p = kstParts()
@@ -189,64 +190,14 @@ function fillList() {
     })
 }
 
-// ---------- 근거 텍스트 정규화 ----------
-// rationale은 LLM이 쓴 자연어다. 스냅샷은 공개 URL로 배포되는 파일이라 임의 길이·임의
-// 개행이 그대로 실리면 안 된다. 길이 제한을 쓰기 측에 두면 소비처가 늘어도 한 곳에서 잠긴다.
-// (XSS는 React 기본 이스케이프가 막는다 — 소비 측에서 dangerouslySetInnerHTML을 쓰지 않는다.)
-const RATIONALE_MAX = 300
-
-function normalizeRationale(v) {
-  if (typeof v !== 'string') return null
-  const s = v
-    .replace(/\r\n?/g, '\n') // CRLF·CR → LF
-    .replace(/\n{3,}/g, '\n\n') // 3연속 이상 개행은 2개로
-    .trim()
-  if (!s) return null
-  return s.length > RATIONALE_MAX ? `${s.slice(0, RATIONALE_MAX)}…` : s
-}
-
 // ---------- 포지션 요약 (민감정보 제외) ----------
-
-function positionSummary() {
-  const rows = (positionsData.positions ?? []).map((p) => {
-    const last = p.lastPrice ?? p.avgPrice
-    const unrealizedPct = p.avgPrice ? Number((((last - p.avgPrice) / p.avgPrice) * 100).toFixed(2)) : null
-    return {
-      ticker: p.ticker,
-      name: p.name,
-      qty: p.qty,
-      avgPrice: p.avgPrice,
-      lastPrice: last,
-      unrealizedPct,
-      holdingDays: p.holdingDays ?? 0,
-      strategyTag: p.strategyTag ?? null,
-      stopLoss: p.stopLoss?.price ?? null,
-      tp1: p.takeProfit?.[0]?.price ?? null,
-      tp2: p.takeProfit?.[1]?.price ?? null,
-      trailingActive: !!p.trailingStop?.active,
-      eodExit: p.eodExit ?? null,
-      // 상세 뷰용(2026-08-04). rationale은 daemon이 진입 시 기록한다 — 그 이전 보유분은
-      // null이고 UI가 "근거 기록 없음"을 표기한다(소급 조인하지 않는다).
-      rationale: normalizeRationale(p.rationale),
-      entryDate: p.entryDate ?? null, // 캔들 위 진입 마커용
-      // 트레일링선을 그리려면 기준값이 있어야 한다. trailingActive 불리언만으로는 못 그린다.
-      peakPrice: p.trailingStop?.peakPrice ?? null,
-      trailPct: p.trailingStop?.trailPct ?? null,
-    }
-  })
-  const totalUnreal = rows.reduce((s, r) => s + (r.unrealizedPct ?? 0) * (r.avgPrice ?? 0) * (r.qty ?? 0), 0)
-  const totalBase = rows.reduce((s, r) => s + (r.avgPrice ?? 0) * (r.qty ?? 0), 0)
-  return {
-    positions: rows,
-    totalUnrealizedPct: totalBase > 0 ? Number((totalUnreal / totalBase).toFixed(2)) : 0,
-    positionsCount: rows.length,
-  }
-}
+// 매핑 본문은 engine/summary.mjs가 소유한다 — 장중 제어 서버(GUI)가 같은 함수를 쓴다.
+// 각자 매핑을 들고 있으면 필드가 하나 추가될 때 장중 화면과 장후 스냅샷이 조용히 갈라진다.
 
 // ---------- 조립 ----------
 
 const realized = estimateRealized()
-const pos = positionSummary()
+const pos = summarizePositions(positionsData.positions ?? [])
 
 const snapshot = {
   date: targetDate,

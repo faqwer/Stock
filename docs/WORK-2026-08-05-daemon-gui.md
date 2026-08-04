@@ -1,6 +1,31 @@
 # 스펙: 데몬 제어·관측 GUI (로컬 대시보드 확장)
 
-**상태:** 사용자 승인 대기(구현 미착수) · **작성:** 2026-08-05 · **기획:** trading-planner
+**상태:** 구현 완료 · 자동 검증 통과 · **브라우저 육안 검증(검증 11)만 남음** · **작성:** 2026-08-05 · **기획:** trading-planner
+
+## 검증 결과 (2026-08-04 실행)
+
+| # | 항목 | 결과 |
+|---|---|---|
+| 1 | `GET /api/local/status` | ✅ 200. **단, vite가 이 환경에서 IPv6(`::1`)에만 바인딩해 `127.0.0.1`로는 닿지 않는다** — `localhost`로 접근한다. A-3의 loopback 허용 목록에 `::1`이 있어 통과 |
+| 2 | §A-3 방어 실증 | ✅ `Host: evil.com`→403 · 교차 `Origin`→403 · `X-Local-Control` 없는 POST→403 · `GET /daemon/start`→405 · `POST /status`→405 · `dryRun` 누락/문자열/숫자→400 · 깨진 JSON→400 · 미지 경로→404 |
+| 3 | 드라이런 기동 | ✅ spawn 성공 · `daemon-status.json`에 `dryRun:true, mode:"paper"` · `logs/daemon-2026-08-04.log` 생성 · **`state/positions.json`이 생성되지 않음**(S-1 격리 유지) |
+| 4 | 공유 함수 실증 | ✅ `/api/local/status`의 `positions`와 `snapshot.dryrun.json`의 `positions`가 **바이트·필드 순서까지 동일**. 합계도 일치 |
+| 5 | live 차단 | ✅ `.env`에 `TRADING_MODE=live` → `startBlocked` 반환, POST start **409**. 원복 후 `null`(md5 대조로 원복 확인) |
+| 6 | `--env-file` 우선순위 | ✅ 실측 완료 — §A-4에 기록 |
+| 7 | 배포 유출 | ✅ `frontend/api/` 신규 0건 · `apply:'serve'` 존재 · `src/`에서 제어 코드 import 0건 · **`daemon.mjs`를 import하는 프론트 코드 0건** |
+| 8 | 외부 기동 인식 | ✅ 실제 Windows pid 주입 → `owner:'external'`, `dryRun:null`(하트비트 pid 불일치 → 모드 불명), start/stop 모두 **409** |
+| 9 | `test-gate.mjs` | ✅ 55건 전건 통과 |
+| 10 | `tsc --noEmit` | ✅ 오류 0 |
+| 11 | 브라우저 육안(3테마·반응형·배너) | ⏸ **미완료** |
+
+**구현 중 발견해 고친 것 2건**
+1. 잘못된 JSON 본문에 **500(서버 오류)**을 반환했다. 클라이언트 오류를 서버 고장으로 보고하면 원인 추적이 엉뚱한 곳으로 간다 → **400**으로 수정.
+2. `logTail`을 `owner === 'gui'`일 때만 채웠다. **자식이 즉시 죽었을 때가 바로 로그를 봐야 할 때**인데 그 순간 비어버린다(§C-2의 "조용한 실패를 만들지 않는다"에 반한다) → 가동 여부와 무관하게 채우도록 수정. CLI 기동 데몬의 로그는 `logFilePath`가 없어 자연히 빈 배열이다.
+
+**검증 8의 나머지 3경로(CLI 기동 중 상태 전환·GUI 기동 후 외부 강제 종료·dev 재시작 후 생존)는 실행 시각이 15:40 이후라 데몬이 1틱 만에 정상 종료되어 관측할 수 없었다.** 장중에 재확인한다.
+
+---
+
 **선행 문서:** [`WORK-2026-08-04-position-detail-decision.md`](WORK-2026-08-04-position-detail-decision.md) §B-1 — 이 스펙은 그 문서가 이미 검증한 "로컬 브라우저" 구조(신선도 10~60초 · KIS 추가 호출 0건 · 배포·커밋 0회 · 비용 0원)를 그대로 쓴다. 재조사하지 않는다.
 
 ---
@@ -96,7 +121,13 @@ spawn된 프로세스에서는 `process.argv[1]`이 데몬 경로와 일치하�
 | **사전 검사** | 기동 요청 처리 전에 `loadEnv(mode, repoRoot, 'TRADING_')`(vite 기본 제공, `KIS_` 주입 선례와 동일)와 `process.env.TRADING_MODE`를 읽는다. **둘 중 하나라도 소문자 `'live'`면 두 버튼 모두 비활성**이고 요청은 409. 사유를 `startBlocked.reason`으로 내려 UI에 그대로 띄운다 |
 | **spawn env** | `TRADING_MODE: 'paper'`를 명시적으로 넣는다(§A-1) |
 
-> **확인 필요 — 추측하지 않는다.** Node `--env-file`이 이미 설정된 환경변수를 덮어쓰는지는 실측한다(§검증 6). **어느 쪽이든 사전 검사가 live를 막으므로 설계는 답에 의존하지 않는다.** 실측값은 이 문서에 기록한다.
+> **실측 완료(2026-08-04).** Node `--env-file`은 **이미 설정된 환경변수를 덮어쓰지 않는다** — 셸 env가 이긴다.
+> ```
+> .env에 TRADING_MODE=live 를 넣고:
+>   node --env-file=… -e "…"                      → live    (셸 미설정이면 파일값)
+>   TRADING_MODE=paper node --env-file=… -e "…"   → paper   (셸이 이긴다)
+> ```
+> 따라서 spawn 시 주는 `TRADING_MODE: 'paper'`가 `.env`의 `live`를 **실제로 이긴다.** 2중 방어의 두 번째 층이 실효성 있음이 확인됐다. 그래도 사전 검사를 1차로 둔다 — Node 버전이 이 동작을 바꾸더라도 설계가 답에 의존하지 않아야 한다.
 
 추가로 `.env` 파일이 없으면 기동 요청은 409(사유 표시). `--env-file` 실패로 자식이 즉시 죽는 것보다 먼저 알린다.
 

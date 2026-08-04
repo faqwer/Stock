@@ -123,12 +123,18 @@ Stock/
 │   ├── daily-risk.json           # 당일 기준 자산 (일일 손실 한도의 분모)
 │   ├── daily-risk.dryrun.json    #   └ 드라이런 전용
 │   ├── snapshot.dryrun.json      # 드라이런 정산 스냅샷 (커밋·배포 안 함)
+│   ├── daemon-status.json        # 데몬 하트비트 (GUI 관측 전용 — 어떤 판정에도 입력 안 됨)
 │   ├── llm-budget.json           # 일일 LLM 호출 카운트
 │   └── escalation.json           # 사람 판단 필요 사유
 │
+├── logs/                         # 데몬 stdout (GUI 기동 세션만, git 무시)
+│   └── daemon-YYYY-MM-DD.log
+│
 ├── cache/fundamentals/<code>.json  # 재무 분석 캐시 (TTL 30일)
 └── frontend/                       # Vercel 대시보드 (읽기 전용 뷰어)
-    └── public/state/               # 장후 커밋되는 상태 스냅샷 (실거래 기준만)
+    ├── public/state/               # 장후 커밋되는 상태 스냅샷 (실거래 기준만)
+    └── devServer/                  # 로컬 dev 전용 플러그인 — **배포되지 않는다**
+        └── localControl.ts         #   데몬 제어·관측 API (/api/local/*)
 ```
 
 **엔진과 에이전트의 경계**: `engine/`은 사람도 LLM도 개입 없이 돌아야 한다. `scripts/`는 LLM이 부르는 도구다. 이 경계를 흐리면 토큰 예산이 무너진다.
@@ -281,7 +287,26 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다.
 
 `reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `MANUAL`
 
-### 4.5 상태 쓰기 규칙 — 원자성
+### 4.5 `daemon-status.json` — 데몬 하트비트 (GUI 관측 전용)
+
+```json
+{
+  "pid": 12345,
+  "dryRun": true,
+  "mode": "paper",
+  "startedAt": "2026-08-05T08:50:02.001Z",
+  "lastTickAt": "2026-08-05T10:12:30.417Z"
+}
+```
+
+- **쓰기 주체는 `engine/daemon.mjs` 단독.** 기동 시 1회 + 틱 루프마다(5초). 로컬 제어 서버는 이 파일을 **읽기만** 한다.
+- **어떤 판정에도 입력되지 않는다.** `risk.mjs`·`rollover-lines`·`settle-day` 어느 것도 읽지 않는다. 순전히 관측용이다.
+- **쓰기 실패는 삼킨다**(로그만). 하트비트 실패가 틱을 중단시키면 관측이 감시를 죽인다.
+- **드라이런/실거래로 파일을 가르지 않는다.** `daemon.pid` 공유로 두 모드는 동시 실행이 불가능하고(E-2), 하나여야 장후에 "오늘 어느 모드로 돌았나"를 읽어 정산 명령을 안내할 수 있다.
+- **종료 시 삭제하지 않는다.** 위 장후 안내가 종료 후에 필요하다.
+- 소비 측은 `pid`가 실제 실행 중인 pid와 **일치할 때만 신뢰한다.** 불일치하면 모드 불명(`null`)으로 다룬다 — 죽은 데몬의 stale 하트비트를 현재 프로세스의 모드로 오인하면 안 된다.
+
+### 4.6 상태 쓰기 규칙 — 원자성
 
 모든 상태 쓰기는 **임시파일 → rename** 방식이다. 데몬이 중간에 죽어도 파일이 반쪽으로 남지 않아야 한다. `trades.jsonl`만 append 허용.
 

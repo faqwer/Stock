@@ -66,10 +66,35 @@ const REGIME_FILE = statePath('regime.json')
 // 드라이런과 실거래가 앵커를 공유하면, 장중 드라이런 기동이 08:50에 확정한 실거래 기준을
 // 덮어써 이후 재시작 때 잘못된 분모를 쓰게 된다. trades.jsonl처럼 여기도 분리한다.
 const DAILY_RISK_FILE = statePath(DRY_RUN ? 'daily-risk.dryrun.json' : 'daily-risk.json')
+// 하트비트 — 로컬 GUI 관측 전용. **어떤 판정에도 입력되지 않는다**(risk·rollover·settle-day
+// 어느 것도 읽지 않는다). 그래서 드라이런/실거래로 파일을 가르지 않는다 — daemon.pid 공유로
+// 두 모드는 애초에 동시 실행이 불가능하고(E-2), 하나여야 "마지막 세션이 어느 쪽이었나"를
+// 장후에 알 수 있다.
+const DAEMON_STATUS_FILE = statePath('daemon-status.json')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const log = (msg) => process.stdout.write(`${new Date().toISOString()} ${msg}\n`)
 const notifySafe = (msg) => sendText(msg).catch(() => ({ ok: false }))
+
+// ---------- 하트비트 (GUI 관측 전용) ----------
+// 쓰기 실패가 틱을 중단시키면 **관측이 감시를 죽인다.** 반드시 삼키고 로그만 남긴다.
+// 종료 시 삭제하지 않는다 — 장후에 GUI가 "오늘 어느 모드로 돌았나"를 읽어 정산 명령을
+// 안내한다(드라이런 플래그 짝 실수 방지).
+let daemonStartedAt = null
+
+function writeHeartbeat() {
+  try {
+    writeJSON(DAEMON_STATUS_FILE, {
+      pid: process.pid,
+      dryRun: DRY_RUN,
+      mode: MODE,
+      startedAt: daemonStartedAt,
+      lastTickAt: new Date().toISOString(),
+    })
+  } catch (e) {
+    log(`하트비트 기록 실패(무시): ${e.message}`)
+  }
+}
 
 // ---------- PID lock (§9.5) ----------
 
@@ -863,6 +888,8 @@ async function main() {
       : '⚠️  카카오 알림: 미설정 — 매매 알림이 발송되지 않습니다 (.env의 KAKAO_* 확인)',
   )
   acquireLock()
+  daemonStartedAt = new Date().toISOString()
+  writeHeartbeat()
 
   // 당일 손익 지표 초기화 (§6.1-5). 기준 자산은 재시작해도 흔들리면 안 되고,
   // 실현손익은 재시작 시 유실되면 한도가 리셋된다 — 둘 다 기동 시 1회 복원한다.
@@ -919,6 +946,7 @@ async function main() {
 
   while (true) {
     const tickStart = Date.now()
+    writeHeartbeat()
     try {
       await tick()
     } catch (e) {

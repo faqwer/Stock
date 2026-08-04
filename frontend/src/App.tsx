@@ -9,6 +9,8 @@ import TradeLog from './components/TradeLog'
 import FillLog from './components/FillLog'
 import WatchlistPanel from './components/WatchlistPanel'
 import StockDetail, { type DetailTarget } from './components/StockDetail'
+import DaemonControl from './components/DaemonControl'
+import { useDaemon } from './hooks/useDaemon'
 import { useSnapshot } from './hooks/useSnapshot'
 import { useTheme } from './hooks/useTheme'
 import styles from './App.module.css'
@@ -16,22 +18,53 @@ import styles from './App.module.css'
 /** 상세 패널 선택 상태. 라우터를 두지 않는다 — 화면 하나에 오버레이 하나다. */
 type Selected = { kind: 'position' | 'watch'; ticker: string } | null
 
+/** unix ISO → 'HH:MM:SS'. 낡음을 숨기지 않으려면 브라우저 fetch 시각이 아니라 원천 시각을 쓴다. */
+function clock(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return Number.isFinite(d.getTime()) ? d.toLocaleTimeString('ko-KR', { hour12: false }) : '—'
+}
+
 export default function App() {
   const [theme, setTheme] = useTheme()
   const snapshot = useSnapshot()
+  const daemon = useDaemon()
   const [selected, setSelected] = useState<Selected>(null)
 
-  // 티커만 들고 있다가 렌더 시점의 스냅샷에서 찾는다 — 스냅샷이 갱신되면 패널도 따라간다.
-  // 종목이 스냅샷에서 사라지면(정산으로 청산) target이 null이 되어 패널이 닫힌다.
+  const live = daemon.status
+
+  // 장중 라이브 오버레이: 데몬이 틱마다 갱신하는 positions.json을 스냅샷 위에 덮는다.
+  // 포지션 배열은 **통째로 교체**한다 — 오늘 새로 진입한 종목이 장후 스냅샷에 없던
+  // 문제까지 함께 풀린다.
+  // 덮지 **않는 것**: todayTrades·todayFills·실현손익·watchlist·regime. 이들은 §4.4의
+  // 필터 등식에 의존해서 제어 서버가 재현하면 두 집계가 조용히 어긋난다(장후 기준 유지).
+  const data = useMemo(() => {
+    if (snapshot.status !== 'ready') return null
+    const base = snapshot.data
+    if (!live?.positions) return base
+    return {
+      ...base,
+      positions: live.positions,
+      portfolio: {
+        ...base.portfolio,
+        positionsCount: live.positionsCount,
+        totalUnrealizedPct: live.totalUnrealizedPct,
+      },
+    }
+  }, [snapshot, live])
+
+  // 티커만 들고 있다가 렌더 시점의 데이터에서 찾는다 — 병합된 배열을 쓰므로 상세 뷰의
+  // 손절선·트레일링선도 장중 갱신값을 반영한다.
+  // 종목이 사라지면(정산으로 청산) target이 null이 되어 패널이 닫힌다.
   const target = useMemo<DetailTarget | null>(() => {
-    if (!selected || snapshot.status !== 'ready') return null
+    if (!selected || !data) return null
     if (selected.kind === 'position') {
-      const p = snapshot.data.positions.find((x) => x.ticker === selected.ticker)
+      const p = data.positions.find((x) => x.ticker === selected.ticker)
       return p ? { kind: 'position', position: p } : null
     }
-    const w = snapshot.data.watchlist.find((x) => x.ticker === selected.ticker)
+    const w = data.watchlist.find((x) => x.ticker === selected.ticker)
     return w ? { kind: 'watch', item: w } : null
-  }, [selected, snapshot])
+  }, [selected, data])
 
   return (
     <div className={styles.shell}>
@@ -64,6 +97,18 @@ export default function App() {
         </div>
       </header>
 
+      {/* 로컬 dev 전용. 배포본에서는 status가 null이라 패널이 렌더되지 않는다. */}
+      <DaemonControl daemon={daemon} />
+
+      {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
+          실보유로 오독한다. 배포 스냅샷은 실거래 전용이므로(S-3) 경고가 필수다. */}
+      {live?.positionsSource === 'dryrun' && live.positions.length > 0 && (
+        <div className={styles.dryRunBanner}>
+          ⚠️ 아래 <strong>보유 포지션</strong>은 <strong>드라이런</strong> 기록입니다 — 실보유가
+          아닙니다. 체결·주문·실현손익은 장후 실거래 스냅샷 기준입니다.
+        </div>
+      )}
+
       {snapshot.status === 'loading' && (
         <div className={styles.state}>스냅샷 불러오는 중...</div>
       )}
@@ -77,49 +122,69 @@ export default function App() {
         </div>
       )}
 
-      {snapshot.status === 'ready' && (
+      {data && (
         <main className={styles.main}>
           <section className={styles.overview}>
-            <RegimeBadge regime={snapshot.data.regime} />
-            <PortfolioSummary data={snapshot.data.portfolio} />
+            <RegimeBadge regime={data.regime} />
+            <PortfolioSummary data={data.portfolio} />
           </section>
 
           <section className={styles.section}>
-            <h2 className={styles.sectionTitle}>보유 포지션</h2>
+            <h2 className={styles.sectionTitle}>
+              보유 포지션
+              {/* 기준 시각은 positions 파일의 updatedAt이다. 브라우저 fetch 시각을 쓰면
+                  낡음이 숨는다(상세 뷰 A-5와 같은 규칙). */}
+              {live && (
+                <span className={styles.sectionMeta}>
+                  {live.running
+                    ? `장중 실시간 · ${clock(live.positionsUpdatedAt)} 기준`
+                    : `마지막 기록 ${clock(live.positionsUpdatedAt)}`}
+                  {live.positionsSource === 'dryrun' && (
+                    <span className={styles.dryRunBadge}>DRY RUN</span>
+                  )}
+                </span>
+              )}
+            </h2>
             <PositionList
-              positions={snapshot.data.positions}
+              positions={data.positions}
               onSelect={(ticker) => setSelected({ kind: 'position', ticker })}
             />
           </section>
 
           <section className={styles.section}>
-            <h2 className={styles.sectionTitle}>오늘 체결</h2>
-            <FillLog fills={snapshot.data.todayFills ?? []} />
+            <h2 className={styles.sectionTitle}>
+              오늘 체결
+              {live && <span className={styles.sectionMeta}>장후 기준</span>}
+            </h2>
+            <FillLog fills={data.todayFills ?? []} />
           </section>
 
           <section className={styles.grid2}>
             <div>
-              <h2 className={styles.sectionTitle}>오늘 주문</h2>
-              <TradeLog trades={snapshot.data.todayTrades} />
+              <h2 className={styles.sectionTitle}>
+                오늘 주문
+                {live && <span className={styles.sectionMeta}>장후 기준</span>}
+              </h2>
+              <TradeLog trades={data.todayTrades} />
             </div>
             <div>
               <h2 className={styles.sectionTitle}>관심 종목</h2>
               <WatchlistPanel
-                items={snapshot.data.watchlist}
+                items={data.watchlist}
                 onSelect={(ticker) => setSelected({ kind: 'watch', ticker })}
               />
             </div>
           </section>
 
-          <Disclaimer text={snapshot.data.disclaimer} />
+          <Disclaimer text={data.disclaimer} />
         </main>
       )}
 
-      {target && snapshot.status === 'ready' && (
+      {target && data && (
         <StockDetail
           target={target}
           theme={theme}
-          disclaimer={snapshot.data.disclaimer}
+          disclaimer={data.disclaimer}
           onClose={() => setSelected(null)}
         />
       )}

@@ -5,6 +5,8 @@ import react from '@vitejs/plugin-react'
 // 코어 로직(getQuote)을 서버리스 함수와 공유한다. quote.ts의 @vercel/node는
 // `import type`이라 런타임에서 erase되므로 dev 서버에서 import해도 영향이 없다.
 import { getQuote, QuoteError } from './api/quote'
+// 로컬 전용 데몬 제어·관측 API. apply:'serve'라 배포 산출물에 들어가지 않는다.
+import { localControlApi } from './devServer/localControl'
 
 /**
  * 개발 서버용 /api/quote 미들웨어.
@@ -58,6 +60,6 @@ export default defineConfig(({ mode }) => {
   return {
     // 상대경로로 빌드 → 루트가 아닌 하위 경로/정적 서버에서도 자산을 찾도록
     base: './',
-    plugins: [react(), devQuoteApi()],
+    plugins: [react(), devQuoteApi(), localControlApi()],
   }
 })

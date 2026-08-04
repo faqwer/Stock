@@ -105,6 +105,31 @@
   font-size: 1.1rem;
   font-weight: 600;
   color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 섹션 데이터의 기준 시각·출처. 어느 값이 실시간이고 어느 값이 장후인지 구분한다. */
+.sectionMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-numeric);
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--color-text-muted);
+}
+
+/* 드라이런 포지션이 실거래 화면에 얹힐 때의 경고. 배지 없이 렌더되면 안 된다. */
+.dryRunBanner {
+  padding: 10px 14px;
+  font-size: 0.85rem;
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+  border: 1px solid var(--color-warn-border);
+  border-radius: var(--radius-box);
 }
 
 .grid2 {
