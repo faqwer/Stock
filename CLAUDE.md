@@ -1,13 +1,14 @@
 # CLAUDE.md
 
-> **다음 작업:** [`docs/WORK-2026-08-05-electron-gui.md`](docs/WORK-2026-08-05-electron-gui.md) §세션 4 — Electron 이관의 마지막 단계인 **웹 정리**. 세션 1~3은 구현·리뷰·차단수정·커밋 완료(`7a5c5f8`·`55ec5d7`·`7745fe9`).
+> **다음 작업:** [`docs/WORK-2026-08-05-electron-gui.md`](docs/WORK-2026-08-05-electron-gui.md) **미완 2건 검증** — Electron 이관 코드는 세션 1~4 전부 완료(`7a5c5f8`·`55ec5d7`·`7745fe9`·`3c64302`). 남은 것은 실기기 검증뿐이다.
 >
-> **세션 4 범위 (`trading-engineer`):** `frontend/`에서 데몬 제어 코드를 **물리적으로 제거한다 — 숨김·플래그 처리가 아니다.** `devServer/` 삭제 · `vite.config.ts`의 `localControlApi()` 등록 2줄 · `components/DaemonControl.*`·`hooks/useDaemon.ts` 삭제 · `App.tsx`의 `<DaemonControl>` 렌더·라이브 오버레이 병합·드라이런 배너 판정 제거. `docs/ARCHITECTURE.md` §3 트리를 `gui/` 서브트리로 교체.
-> **완료 조건:** `grep -rn "daemon\|DaemonControl\|useDaemon\|localControl" frontend/src frontend/api frontend/vite.config.ts` = **0건** · `npx tsc -p frontend --noEmit` 오류 0 · 배포 URL에서 `/api/local/status` → 404.
+> **미완 2건 (사용자 실기 검증 필요):**
+> ① **NSIS 실제 빌드 1회** — `gui/`에서 `electron-builder` 실행 → 생성된 설치본을 실행 → `[gui] 기동 실패` 없이 데몬 제어·스냅샷 뷰가 뜨는지 확인. asar 밖 `engine/summary.mjs`·`calendar.mjs`의 ESM 로딩이 설치본에서 아직 미실측이다.
+> ② **웹 갱신 버튼 end-to-end 1회** — 실행 중인 Electron 앱에서 "웹 갱신" 버튼을 눌러 실제 origin(GitHub)에 push가 성공하는지 확인. 지금까지 로컬 bare 원격으로만 검증됐다.
 >
-> **함께 닫을 미완 2건:** ① **NSIS 실제 빌드 1회** — 설치본 기동 시 `[gui] 기동 실패`가 없어야 한다(asar 밖 `engine/summary.mjs`·`calendar.mjs`의 ESM 로딩이 설치본에서 미실측). ② **웹 갱신 버튼 end-to-end 1회** — 지금까지 실제 origin push는 0회이며 로컬 bare 원격으로만 검증됐다.
+> **두 검증 모두 통과하면 Electron 이관이 완전히 닫힌다.** 실패 시 스펙 §검증 8·§리스크로 돌아가 원인 분류 후 별도 세션.
 >
-> 직전 작업 [`docs/WORK-2026-08-05-daemon-gui.md`](docs/WORK-2026-08-05-daemon-gui.md)(D-2, vite dev 플러그인 방식)은 세션 2에서 Electron으로 이관 완료. **세션 4가 그 원본을 삭제하면 D-2는 폐기된다** — 백로그 후보 H-0b(D-2 장중 육안 검증)도 함께 소멸한다.
+> 직전 작업 [`docs/WORK-2026-08-05-daemon-gui.md`](docs/WORK-2026-08-05-daemon-gui.md)(D-2, vite dev 플러그인 방식)은 세션 2에서 Electron으로 이관 완료. **세션 4(`3c64302`)에서 원본을 삭제하며 D-2는 폐기됐다** — 백로그 후보 H-0b(D-2 장중 육안 검증)도 함께 소멸.
 
 ## 프로젝트
 
