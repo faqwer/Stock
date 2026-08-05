@@ -1,8 +1,13 @@
 # CLAUDE.md
 
-> **다음 작업:** [`docs/WORK-2026-08-05-electron-gui.md`](docs/WORK-2026-08-05-electron-gui.md) — Electron 이관 + 웹 스냅샷 온디맨드 푸시. **사용자 결정 3건 완료 · 스펙 확정 · 세션 1(Electron 스캐폴딩)부터 구현 착수.** 4세션 분할, 각 세션 종료 시 `code-reviewer`.
+> **다음 작업:** [`docs/WORK-2026-08-05-electron-gui.md`](docs/WORK-2026-08-05-electron-gui.md) §세션 4 — Electron 이관의 마지막 단계인 **웹 정리**. 세션 1~3은 구현·리뷰·차단수정·커밋 완료(`7a5c5f8`·`55ec5d7`·`7745fe9`).
 >
-> 직전 작업 [`docs/WORK-2026-08-05-daemon-gui.md`](docs/WORK-2026-08-05-daemon-gui.md)(D-2 데몬 GUI, vite dev 플러그인 방식)은 구현·리뷰·재리뷰·차단 수정·CSS 정리 완료(`bc431d4`·`edf907d`·`ef6e926`). 브라우저 육안 검증(§검증 11)과 정합성 3경로(§검증 8 나머지)는 다음 장중으로 미뤄져 있다(백로그 후보 H-0b). **D-3이 착수되면 D-2 산출물은 Electron으로 이관·폐기된다.**
+> **세션 4 범위 (`trading-engineer`):** `frontend/`에서 데몬 제어 코드를 **물리적으로 제거한다 — 숨김·플래그 처리가 아니다.** `devServer/` 삭제 · `vite.config.ts`의 `localControlApi()` 등록 2줄 · `components/DaemonControl.*`·`hooks/useDaemon.ts` 삭제 · `App.tsx`의 `<DaemonControl>` 렌더·라이브 오버레이 병합·드라이런 배너 판정 제거. `docs/ARCHITECTURE.md` §3 트리를 `gui/` 서브트리로 교체.
+> **완료 조건:** `grep -rn "daemon\|DaemonControl\|useDaemon\|localControl" frontend/src frontend/api frontend/vite.config.ts` = **0건** · `npx tsc -p frontend --noEmit` 오류 0 · 배포 URL에서 `/api/local/status` → 404.
+>
+> **함께 닫을 미완 2건:** ① **NSIS 실제 빌드 1회** — 설치본 기동 시 `[gui] 기동 실패`가 없어야 한다(asar 밖 `engine/summary.mjs`·`calendar.mjs`의 ESM 로딩이 설치본에서 미실측). ② **웹 갱신 버튼 end-to-end 1회** — 지금까지 실제 origin push는 0회이며 로컬 bare 원격으로만 검증됐다.
+>
+> 직전 작업 [`docs/WORK-2026-08-05-daemon-gui.md`](docs/WORK-2026-08-05-daemon-gui.md)(D-2, vite dev 플러그인 방식)은 세션 2에서 Electron으로 이관 완료. **세션 4가 그 원본을 삭제하면 D-2는 폐기된다** — 백로그 후보 H-0b(D-2 장중 육안 검증)도 함께 소멸한다.
 
 ## 프로젝트
 
