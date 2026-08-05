@@ -34,24 +34,16 @@
   align-items: center;
   gap: 8px;
 }
-/* 두 배지는 동시에 뜰 수 있다(LIVE=계좌 종류, DRY RUN=집계 기준 — 별개 축).
-   골격은 공유하고 색조만 가른다. 간격은 부모 .freshness의 gap이 맡는다. */
-.liveBadge,
-.dryRunBadge {
+/* 배포 스냅샷은 실거래 전용이므로(S-3) LIVE 배지만 남는다. 드라이런 배지·배너는
+   세션 4에서 데몬 제어와 함께 제거됐다(스펙 §B). */
+.liveBadge {
   padding: 2px 8px;
   border-radius: 4px;
   font-weight: 700;
   font-size: 0.7rem;
-}
-.liveBadge {
   background: var(--tone-danger-bg);
   color: var(--tone-danger-fg);
   border: 1px solid var(--tone-danger-border);
-}
-.dryRunBadge {
-  background: var(--color-warn-bg);
-  color: var(--color-warn-fg);
-  border: 1px solid var(--color-warn-border);
 }
 
 .state {
@@ -106,34 +98,6 @@
   font-size: 1.1rem;
   font-weight: 600;
   color: var(--color-text-primary);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-/* 섹션 데이터의 기준 시각·출처. 어느 값이 실시간이고 어느 값이 장후인지 구분한다. */
-.sectionMeta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-numeric);
-  font-size: 0.75rem;
-  font-weight: 400;
-  color: var(--color-text-muted);
-}
-
-/* 드라이런 포지션이 실거래 화면에 얹힐 때의 경고. 배지 없이 렌더되면 안 된다. */
-.dryRunBanner {
-  /* .shell은 block이라 형제 간격을 gap으로 못 준다. .header가 그렇듯 자기 아래 여백을
-     직접 갖는다 — 없으면 바로 뒤의 .main(시장 국면 카드)에 배너가 달라붙는다. */
-  margin-bottom: 24px;
-  padding: 10px 14px;
-  font-size: 0.85rem;
-  background: var(--color-warn-bg);
-  color: var(--color-warn-fg);
-  border: 1px solid var(--color-warn-border);
-  border-radius: var(--radius-box);
 }
 
 .grid2 {

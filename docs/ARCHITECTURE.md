@@ -131,10 +131,25 @@ Stock/
 │   └── daemon-YYYY-MM-DD.log
 │
 ├── cache/fundamentals/<code>.json  # 재무 분석 캐시 (TTL 30일)
-└── frontend/                       # Vercel 대시보드 (읽기 전용 뷰어)
-    ├── public/state/               # 장후 커밋되는 상태 스냅샷 (실거래 기준만)
-    └── devServer/                  # 로컬 dev 전용 플러그인 — **배포되지 않는다**
-        └── localControl.ts         #   데몬 제어·관측 API (/api/local/*)
+│
+├── frontend/                       # Vercel 대시보드 (읽기 전용 뷰어)
+│   └── public/state/               # 장후 커밋되는 상태 스냅샷 (실거래 기준만)
+│                                   #   Electron이 밀어올린다(수동 + 08:50·15:45 자동 2회)
+│
+└── gui/                            # Electron 데스크톱 앱 — 데몬 제어·관측 + 웹 스냅샷 푸시
+    ├── main/
+    │   ├── index.ts                # Electron 앱 진입 + 자동 트리거 타이머
+    │   ├── daemonControl.ts        # spawn·하트비트·상태 판정 (구 devServer/localControl.ts 이관)
+    │   ├── webPush.ts              # settle-day spawn + git add/commit/push (W-1~W-7)
+    │   ├── config.ts               # repoRoot 결정 (env → userData → 다이얼로그, .git 검증)
+    │   └── preload.ts              # contextBridge로 window.daemon/web/snapshot 노출
+    ├── renderer/                   # React UI (@shared alias로 frontend/src 뷰 재사용)
+    │   ├── src/
+    │   │   ├── App.tsx
+    │   │   ├── components/DaemonControl.tsx
+    │   │   └── hooks/useDaemon.ts
+    │   └── vite.config.ts          # alias '@shared' → ../../frontend/src
+    └── electron-builder.yml        # NSIS installer, win x64 (코드사이닝·자동 업데이트 없음)
 ```
 
 **엔진과 에이전트의 경계**: `engine/`은 사람도 LLM도 개입 없이 돌아야 한다. `scripts/`는 LLM이 부르는 도구다. 이 경계를 흐리면 토큰 예산이 무너진다.

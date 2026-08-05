@@ -50,7 +50,7 @@ export interface PositionInfo {
   eodExit: EodExit | null
   /**
    * 신규(2026-08-04) — 상세 뷰. 전부 optional이라 옛 스냅샷이 그대로 로드된다.
-   * rationale은 daemon이 진입 시 기록하므로 그 이전 보유분은 null이다(소급 없음).
+   * rationale은 엔진이 진입 시 기록하므로 그 이전 보유분은 null이다(소급 없음).
    * settle-day가 300자로 자르고 개행을 정규화해서 싣는다 — 소비 측에서 다시 자르지 않는다.
    */
   rationale?: string | null
