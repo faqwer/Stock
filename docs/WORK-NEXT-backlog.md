@@ -18,19 +18,19 @@
 
 ---
 
-## 후보 C — 장중 스냅샷 자동 갱신 (크기 M, 사용자 결정 필요)
+## ~~후보 C — 장중 스냅샷 자동 갱신~~ → **D-3 웹 푸시로 해소 예정 (2026-08-05 결정 완료)**
 
-`snapshot.json`이 `settle-day.mjs`(장후)에만 갱신되어 장중 대시보드가 어제 데이터를 보여준다.
+`snapshot.json`이 `settle-day.mjs`(장후)에만 갱신되어 장중 대시보드가 어제 데이터를 보여주던 문제.
 
-**미결 결정 사항 (스펙 착수 전 사용자 확인 필수):**
-- 갱신 방식: 데몬이 파일 rewrite? 별도 인터벌(30~60초)? Vercel Blob/Edge Config 폴링?
-- Vercel Hobby가 5분 크론 불가라 정적 파일 갱신하려면 git push 필요 → 장중 push 빈도가 문제.
-- 인프라 추가(Blob/Redis) 여부.
+**해소 방식 — 온디맨드 푸시 (사용자 확정, 재논의 대상 아님):** Electron 앱이 스냅샷을 밀어올린다. 트리거 3종 — (a) "웹 갱신" 버튼 클릭, (b) 08:50 KST 자동 1회, (c) 15:45 KST 자동 1회. `scripts/settle-day.mjs`를 `--dry-run` 없이 spawn → `frontend/public/state/snapshot.json` 갱신 → 단일 경로 `git add`·commit·push → Vercel 재배포.
 
-⚠️ **비용 승인 대상**(CLAUDE.md 제0원칙). Blob·Redis·플랜 상향은 물론, 폴링 주기 단축도 호출량 증가라 승인이 필요하다. **무료로 가능한 방식을 먼저 제안한다.**
+- **미결 결정 사항 없음.** 갱신 방식·인프라 여부 모두 확정
+- **인프라 추가 0, 비용 0원.** Blob·Redis·플랜 상향 없음. Vercel Hobby 한도 100건/일 대비 실사용 2~5건
+- **정기 자동 push(구 C안, 15분 주기)는 반려 유지** — 커밋 폭증 + S-3 충돌. 온디맨드는 빈도가 낮고 `--dry-run` 없이 부르므로 실거래 스냅샷만 배포 경로에 쓰인다
+- **웹은 상시 라이브가 아니라 "푸시 시점의 스냅샷"이다.** 이 후퇴는 사용자가 수용
 
-**담당:** trading-planner(방향 결정) → engineer + designer.
-**왜 지금:** 병목이지만 감시 구멍 아님. 사용자 명시 요청 있을 때만 착수.
+**스펙:** [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md) §6 · §웹 스냅샷 푸시 (세션 3).
+**이 항목은 D-3 세션 3 완료 시 닫힌다. 백로그로 되돌아가지 않는다.**
 
 ---
 
@@ -42,14 +42,14 @@
 >
 > **후보 D-2 — 데몬 운영 GUI: 스펙 작성 완료, 사용자 승인 대기(구현 미착수).** [`WORK-2026-08-05-daemon-gui.md`](WORK-2026-08-05-daemon-gui.md). 기존 대시보드에 로컬 전용 제어·상태 레이어를 붙여 데몬 기동·종료·상태 표시와 장중 실시간 포지션 갱신을 제공한다. `TRADING_MODE=live` 기동은 GUI에서 금지. **이 스펙이 후보 C(장중 스냅샷 갱신)를 인프라 추가 없이 함께 해소한다.**
 >
-> **후보 D-3 — 데몬 제어 GUI를 Electron 데스크톱 앱으로 이관: 스펙 작성 완료, 사용자 결정 3건 대기(구현 미착수).** [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md). D-2 산출물을 Electron 앱으로 옮기고 웹 대시보드는 read-only 관측 전용으로 후퇴. **크기 M~L** (신규 파일 9개 이내, 3세션 분할 권고). **의존성:** D-2 완료 커밋(`bc431d4`·`edf907d`·`ef6e926`) 기반, `engine/daemon.mjs`·`engine/summary.mjs` 무변경. **비용 0원**(코드사이닝·자동 업데이트 없음).
+> **후보 D-3 — Electron 이관 + 웹 스냅샷 온디맨드 푸시: 스펙 확정 · 결정 완료 · 구현 착수 가능.** [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md). D-2 산출물을 Electron 앱으로 옮기고, 웹 대시보드는 데몬 제어 코드가 **물리적으로 제거된** read-only 관측 전용으로 남으며, 스냅샷은 Electron이 밀어올린다. **크기 L** (신규 파일 10개 이내, **4세션 분할**). **의존성:** D-2 완료 커밋(`bc431d4`·`edf907d`·`ef6e926`) 기반. `engine/daemon.mjs`·`risk.mjs`·`executor.mjs`·`summary.mjs`·`scripts/settle-day.mjs` **전부 무변경**. **비용 0원**(코드사이닝·자동 업데이트·인프라 추가 없음).
 >
-> **결정 대기 3건 (착수 전 필수 — 답을 정해야 개발자에게 배정 가능):**
-> 1. **후보 C 재판단** — Electron 이관 후 웹은 장중 실시간 포지션을 잃고 어제 스냅샷만 본다. **A안(planner 권고, 무비용):** 웹 후퇴 감수, 실시간이 필요하면 GUI를 쓴다. **B안:** 웹에도 라이브 유지 → 인프라 추가(Blob·Redis·git push 자동화 등) 필요 · **제0원칙 승인 대상**
-> 2. **배포 형태** — **NSIS installer(planner 권고):** 시작 메뉴·아이콘·"프로그램 및 기능"에 뜸. **Portable .exe:** 설치 없이 폴더에서 바로 실행
-> 3. **repoRoot 결정 방식** — Electron이 `C:\code\Stock\state` 경로를 어떻게 찾을지. **3단 폴백(planner 권고):** `STOCK_REPO_ROOT` env → `%APPDATA%/stock-gui/config.json` → 첫 실행 시 폴더 선택 다이얼로그. 하드코딩 등 대안 가능
+> **사용자 결정 3건 — 모두 확정(2026-08-05, 재논의 대상 아님):**
+> 1. **후보 C 재판단** → **제3의 안 채택: 온디맨드 푸시.** 수동 "웹 갱신" 버튼 + 08:50·15:45 자동 2회. A안(웹 후퇴)·B안(라이브 유지, 비용 발생)·C안(정기 push) 모두 미채택. **인프라 0, 비용 0원. 후보 C는 백로그로 되돌아가지 않는다**
+> 2. **배포 형태** → **NSIS installer** (planner 권고 채택)
+> 3. **repoRoot 결정 방식** → **3단 폴백** (`STOCK_REPO_ROOT` env → `userData/config.json` → 폴더 선택 다이얼로그). **검증 강화: `engine/daemon.mjs` + `.git` 동시 존재 확인**(git 작업을 하므로 상위 리포 오염 차단)
 >
-> **CLAUDE.md 최상단이 이 후보를 이미 가리키고 있다** — 3건 결정하면 다음 세션에서 `trading-planner`가 스펙 확정 갱신 → `trading-engineer` 착수.
+> **세션 분할:** 1) Electron 스캐폴딩 → 2) 제어 로직 이관 → 3) 웹 푸시(`gui/main/webPush.ts` + W-1~W-6) → 4) 웹 정리·`ARCHITECTURE.md` §3 갱신. 각 세션 종료 시 `code-reviewer`.
 
 ---
 

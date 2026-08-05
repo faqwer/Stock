@@ -1,11 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** [`docs/WORK-2026-08-05-electron-gui.md`](docs/WORK-2026-08-05-electron-gui.md) — 데몬 제어 GUI를 Electron 앱으로 이관 + 웹 대시보드는 read-only 후퇴. **스펙 작성 완료, 사용자 결정 3건 대기 → 결정 후 구현 착수.**
->
-> **결정 대기 3건 (착수 전 필수):**
-> 1. **후보 C 재판단** — 웹이 장중 실시간을 잃고 스냅샷만 보여도 되는가(A안, planner 권고) vs 웹에도 라이브 유지(B안, 인프라 추가 필요·제0원칙 승인 대상)
-> 2. **배포 형태** — NSIS installer(planner 권고) vs Portable .exe
-> 3. **repoRoot 결정 방식** — 3단 폴백(env → config → 다이얼로그, planner 권고) vs 하드코딩 등
+> **다음 작업:** [`docs/WORK-2026-08-05-electron-gui.md`](docs/WORK-2026-08-05-electron-gui.md) — Electron 이관 + 웹 스냅샷 온디맨드 푸시. **사용자 결정 3건 완료 · 스펙 확정 · 세션 1(Electron 스캐폴딩)부터 구현 착수.** 4세션 분할, 각 세션 종료 시 `code-reviewer`.
 >
 > 직전 작업 [`docs/WORK-2026-08-05-daemon-gui.md`](docs/WORK-2026-08-05-daemon-gui.md)(D-2 데몬 GUI, vite dev 플러그인 방식)은 구현·리뷰·재리뷰·차단 수정·CSS 정리 완료(`bc431d4`·`edf907d`·`ef6e926`). 브라우저 육안 검증(§검증 11)과 정합성 3경로(§검증 8 나머지)는 다음 장중으로 미뤄져 있다(백로그 후보 H-0b). **D-3이 착수되면 D-2 산출물은 Electron으로 이관·폐기된다.**
 

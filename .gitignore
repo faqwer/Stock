@@ -7,6 +7,8 @@ dist/
 **/dist/
 dist-ssr/
 build/
+# electron-builder 산출물 (NSIS 설치본 — 수백 MB)
+gui/release/
 
 # Logs
 logs/
