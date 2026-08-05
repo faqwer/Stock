@@ -16,7 +16,9 @@
       "Bash(git pull *)",
       "Bash(git checkout *)",
       "Bash(gh repo *)",
-      "Bash(git remote *)"
+      "Bash(git remote *)",
+      "Bash(./node_modules/.bin/tsc --noEmit)",
+      "Bash(git *)"
     ]
   }
 }
