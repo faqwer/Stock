@@ -9,36 +9,38 @@ import StockDetail, { type DetailTarget } from '@shared/components/StockDetail'
 import ThemeToggle from '@shared/components/ThemeToggle'
 import TradeLog from '@shared/components/TradeLog'
 import WatchlistPanel from '@shared/components/WatchlistPanel'
-import { useSnapshot } from '@shared/hooks/useSnapshot'
 import { useTheme } from '@shared/hooks/useTheme'
 // 레이아웃 CSS도 웹과 공유한다 — 카드·그리드·배지 마크업을 두 벌 유지하지 않는다.
 import sharedStyles from '@shared/App.module.css'
 
 import DaemonControl from './components/DaemonControl'
 import { useDaemon } from './hooks/useDaemon'
+// @shared/hooks/useSnapshot이 아니라 Electron 전용 사본을 쓴다 — 원본은 fetch(정적 파일)
+// 기반이라 loadFile()로 연 빌드 산출물에서는 404가 난다(§useSnapshot 주석). 웹은 원본을 그대로 쓴다.
+import { useSnapshot } from './hooks/useSnapshot'
+import { usePush } from './hooks/usePush'
 
 /**
  * Electron 렌더러 진입 화면.
  *
  * `frontend/src`의 스냅샷 뷰 컴포넌트를 `@shared` alias로 그대로 재사용한다
- * (§아키텍처 결정 2 — 복제하면 표시 로직이 조용히 갈라진다). `DaemonControl`·`useDaemon`만
- * Electron 전용(gui/renderer/src)이다.
+ * (§아키텍처 결정 2 — 복제하면 표시 로직이 조용히 갈라진다). `DaemonControl`·`useDaemon`·
+ * `usePush`·`useSnapshot`(이 파일 내 사본)만 Electron 전용(gui/renderer/src)이다.
  *
  * 장중 라이브 오버레이 병합(아래 useMemo)은 원본 웹 App.tsx의 로직을 그대로 옮겼다 —
  * **이게 Electron 화면의 핵심 가치다**(웹은 세션 4에서 이 병합을 제거하고 푸시된
  * 스냅샷만 보여준다).
  *
  * ── 스냅샷 로딩 경로의 차이(웹 대비) ──
- * `useSnapshot`(@shared)은 원본 그대로 `fetch('${BASE_URL}state/snapshot.json')`을 쓴다.
- * 웹은 Vercel이 매 배포마다 이 정적 파일을 새로 서빙하지만, Electron은 `vite build` 산출물을
- * `loadFile()`로 여는 구조라서(§아키텍처 결정 1) 이 스냅샷도 **렌더러 빌드 시점에 고정**된다
- * — `gui/renderer/vite.config.ts`의 `publicDir`이 `frontend/public`을 가리키게 해서 같은
- * 파일을 그대로 번들에 포함시켰다. 즉 리포의 `frontend/public/state/snapshot.json`이 바뀌어도
- * (예: 세션 3의 "웹 갱신" 푸시) **렌더러를 다시 빌드하기 전까지는 반영되지 않는다.**
- * 장중 포지션만은 `window.daemon.status()`의 라이브 오버레이로 실시간 갱신되므로(위 useMemo)
- * "보유 포지션" 카드는 최신이지만, watchlist·체결·주문·국면·면책 문구 등 나머지 필드는
- * 마지막 빌드 시점 값이다. 라이브 파일 재읽기가 필요해지면 별도 IPC 채널(예: `state:read`)이
- * 필요하며, 이는 이번 세션 범위(gui/main 변경 금지) 밖이라 보고로 남긴다.
+ * 웹의 `useSnapshot`(@shared)은 `fetch('${BASE_URL}state/snapshot.json')`으로 정적 파일을
+ * 받는다. Electron은 `vite build` 산출물을 `loadFile()`로 여는 구조라(§아키텍처 결정 1)
+ * 같은 방식을 쓰면 렌더러 빌드 시점에 스냅샷이 고정된다 — 그래서 `gui/renderer/vite.config.ts`가
+ * 번들의 `state/` 사본을 제거했고(세션 3), 이 파일이 아니라 `./hooks/useSnapshot`
+ * (`window.snapshot.read()` = IPC `state:snapshot`)을 쓴다. main이 매 호출마다 리포의
+ * `frontend/public/state/snapshot.json`을 다시 읽으므로 장후 정산·"웹 갱신" 푸시 결과가
+ * **재빌드 없이** 이 화면에 반영된다(§검증 4).
+ * 장중 포지션은 추가로 `window.daemon.status()`의 라이브 오버레이로 갱신되므로(위 useMemo)
+ * "보유 포지션" 카드는 스냅샷 폴링 주기보다도 더 자주 최신화된다.
  *
  * 드라이런 배지·배너는 원본 그대로 유지한다 — 배지 없이 드라이런 포지션을 표시하지
  * 않는 것은 불변식이다.
@@ -56,6 +58,7 @@ export default function App() {
   const [theme, setTheme] = useTheme()
   const snapshot = useSnapshot()
   const daemon = useDaemon()
+  const push = usePush()
   const [selected, setSelected] = useState<Selected>(null)
 
   const live = daemon.status
@@ -125,7 +128,7 @@ export default function App() {
         </div>
       </header>
 
-      <DaemonControl daemon={daemon} />
+      <DaemonControl daemon={daemon} push={push} />
 
       {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
           실보유로 오독한다. 불변식 — 경고 없이 렌더되면 안 된다. */}

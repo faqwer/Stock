@@ -183,6 +183,58 @@
   background: var(--color-surface-hover);
 }
 
+/* ── 웹 갱신 ──────────────────────────────────────────── */
+.pushSection {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--color-border);
+}
+
+/* 라벨과 같은 줄에 두지 않는다 — 배지를 제 줄에 둬 pushSection의 세로 gap이 여백으로 산다. */
+.staleBadge {
+  align-self: flex-start; /* .pushSection이 column이라 stretch 기본값이면 배지가 가로로 늘어난다 */
+}
+
+.pushResult {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.625rem;
+  padding: 0.5rem 0.625rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  border: 1px solid;
+  border-radius: var(--radius-sm);
+}
+/* pushed — 갱신 완료(성공) */
+.pushOk {
+  background: var(--tone-strong-bg);
+  color: var(--tone-strong-fg);
+  border-color: var(--tone-strong-border);
+}
+/* unchanged — 정상 상태다. 실패(.pushFail)와 톤을 분리해 오독을 막는다(W-4). */
+.pushNeutral {
+  background: var(--tone-neutral-bg);
+  color: var(--tone-neutral-fg);
+  border-color: var(--tone-neutral-border);
+}
+/* settle-failed · git-failed */
+.pushFail {
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
+  border-color: var(--tone-danger-border);
+}
+
+.pushResultTime {
+  margin-left: auto;
+  font-weight: 400;
+  font-family: var(--font-numeric);
+  font-size: 0.75rem;
+  opacity: 0.85;
+}
+
 /* ── 로그 꼬리 ────────────────────────────────────────── */
 .logBlock {
   display: flex;

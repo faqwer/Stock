@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import react from '@vitejs/plugin-react'
@@ -13,12 +14,21 @@ export default defineConfig({
   base: './',
   // 뷰 컴포넌트는 웹(frontend/src)의 것을 재사용한다. 의존 방향은 gui → frontend 단방향(§2).
   resolve: { alias: { '@shared': resolve(root, '..', '..', 'frontend', 'src') } },
-  // frontend/public(favicon·icons·state/snapshot.json)을 그대로 번들에 포함한다 —
-  // @shared/hooks/useSnapshot이 원본 그대로 fetch('state/snapshot.json')을 쓰므로
-  // 같은 상대경로에 실제 파일이 있어야 한다. 단, 이 복사는 **빌드 시점 스냅샷**이다 —
-  // Electron은 loadFile()로 빌드 산출물을 여는 구조라(dev 서버 없음) 리포의 원본 파일이
-  // 바뀌어도 렌더러를 재빌드하기 전까지 반영되지 않는다(App.tsx 상단 주석 참조).
+  // frontend/public의 정적 자산(favicon·icons)은 그대로 번들에 포함한다.
   publicDir: resolve(root, '..', '..', 'frontend', 'public'),
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      // 단, state/snapshot.json은 **번들에 넣지 않는다.** 복사본은 빌드 시점에 고정돼
+      // 장후 정산·웹 푸시로 파일이 갱신돼도 화면이 옛 데이터에 멈춘다. 렌더러는
+      // `window.snapshot.read()`(IPC `state:snapshot`)로 리포의 원본을 매번 읽는다.
+      // publicDir은 부분 제외를 지원하지 않으므로 복사 후 지운다.
+      name: 'drop-bundled-snapshot',
+      apply: 'build',
+      closeBundle() {
+        rmSync(resolve(root, 'dist', 'state'), { recursive: true, force: true })
+      },
+    },
+  ],
   build: { outDir: 'dist', emptyOutDir: true },
 })

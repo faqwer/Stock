@@ -126,7 +126,7 @@ HTTP 미들웨어를 IPC로 바꾸면 CSRF·CORS·loopback 방어 대부분이 �
 
 ### 4. IPC 채널 설계
 
-**결정: 5채널(데몬 3 + 웹 2), 요청/응답 형태로 매핑.**
+**결정: 6채널(데몬 3 + 웹 2 + 스냅샷 읽기 1), 요청/응답 형태로 매핑.**
 
 | 기존 HTTP | Electron IPC | 페이로드 |
 |---|---|---|
@@ -135,16 +135,23 @@ HTTP 미들웨어를 IPC로 바꾸면 CSRF·CORS·loopback 방어 대부분이 �
 | `POST /api/local/daemon/stop` | `daemon:stop` (invoke) | 응답 `{ stopped: true } \| { error }` |
 | (신규) | `web:push` (invoke) | 요청 없음, 응답 §웹 스냅샷 푸시 §응답 계약 |
 | (신규) | `web:pushStatus` (invoke) | 응답 `{ running, lastPushAt, lastResult, staleToday }` |
+| (신규, 세션 2 리뷰 확정) | `state:snapshot` (invoke) | 요청 없음, 응답 `frontend/public/state/snapshot.json` 파싱 결과 \| `null`(부재) |
+
+`state:snapshot`이 필요한 이유: 렌더러는 `loadFile()`로 **빌드 산출물**을 연다. 스냅샷을 번들에 복사하면
+장후 정산·웹 푸시로 파일이 갱신돼도 화면이 빌드 시점에 고정된다(국면·관심종목·체결·주문이 정지 화면).
+main이 repoRoot 기준으로 매 호출 다시 읽는다 — 설치본·asar에서도 동일하게 동작한다.
+`gui/renderer/vite.config.ts`는 `publicDir` 복사분 중 `state/`만 빌드 후 제거한다(favicon·icons는 유지).
 
 - **`ipcMain.handle` + `ipcRenderer.invoke`** (비동기 요청/응답). 별도 의존성 0
-- **`contextBridge`로 `window.daemon`·`window.web` 노출.** preload가 안전한 API 표면만 열고 `ipcRenderer` 원객체는 렌더러에 노출하지 않는다
+- **`contextBridge`로 `window.daemon`·`window.web`·`window.snapshot` 노출.** preload가 안전한 API 표면만 열고 `ipcRenderer` 원객체는 렌더러에 노출하지 않는다
 - **`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`**
 - **preload 표면(전체):**
   ```
-  window.daemon = { status(), start(dryRun: boolean), stop() }
-  window.web    = { push(), pushStatus() }
+  window.daemon   = { status(), start(dryRun: boolean), stop() }
+  window.web      = { push(), pushStatus() }
+  window.snapshot = { read() }
   ```
-- **채널명 whitelist:** 위 5개 외 경로는 존재하지 않는다. 렌더러가 임의 채널명·페이로드로 IPC를 던질 수 없다
+- **채널명 whitelist:** 위 6개 외 경로는 존재하지 않는다. 렌더러가 임의 채널명·페이로드로 IPC를 던질 수 없다
 
 **폴링 vs push 결정: 폴링 유지(5초).**
 근거: (a) 서버 push(하트비트 변경 시 IPC send)는 `fs.watch`를 추가해야 하고 Windows에서 신뢰성이 낮다. (b) 5초 폴링은 IPC라 네트워크 왕복이 없고 저비용. (c) 기존 훅 로직 재사용으로 회귀 위험 0. push 최적화는 요청되지 않았다(YAGNI).
@@ -231,12 +238,24 @@ HTTP 미들웨어를 IPC로 바꾸면 CSRF·CORS·loopback 방어 대부분이 �
 
 ```
 { ok: true,  result: 'pushed',    at, commit }        // 5·6 성공
-{ ok: true,  result: 'unchanged', at }                 // 4에서 변경 없음
+{ ok: true,  result: 'unchanged', at }                 // 4에서 변경 없음 + 원격도 최신(ahead 0)
 { ok: false, result: 'settle-failed', at, stage: 'settle', exitCode, stderrTail }
-{ ok: false, result: 'git-failed',    at, stage: 'add'|'commit'|'push', exitCode, stderrTail }
+{ ok: false, result: 'git-failed',    at, stage: 'add'|'diff'|'commit'|'push', exitCode, stderrTail }
 { ok: false, result: 'busy' }                          // W-6 동시 실행 가드
 { ok: false, result: 'blocked', reason }               // W-2 드라이런 데몬 가동 중
+{ ok: false, result: 'unpushed-commits', at, reason }  // W-7 스냅샷 외 미푸시 커밋 존재
 ```
+
+**W-7 (세션 3 리뷰에서 추가) — 푸시 범위 검사.** `git add`는 파일 단위지만 **`git push`는 브랜치
+단위**다. 미푸시 로컬 커밋이 있으면 사용자가 요청한 적 없는 코드가 공개 리포로 나가고 Vercel이
+그것으로 재배포한다(운영규칙 5 위반). 그래서 **settle-day를 돌리기 전에** `@{u}..HEAD`가 건드린
+파일 집합을 보고, 스냅샷 경로 외의 것이 하나라도 있으면 중단한다. 업스트림이 없어도 중단한다.
+스냅샷 경로만 있는 미푸시 커밋(직전 push 실패)은 통과시키고 **커밋 없이 push만 재시도**한다 —
+막아 버리면 실패한 푸시를 GUI가 영영 복구하지 못한다.
+
+**커밋에는 pathspec을 붙인다:** `git commit -m <msg> -- frontend/public/state/snapshot.json`.
+pathspec이 없으면 인덱스 전체가 커밋되어 사용자가 미리 스테이징해 둔 파일이 자동 트리거 커밋에
+흡수된다(리뷰 실측: `.env`·`state/positions.json`이 함께 커밋됨).
 
 **`unchanged`와 실패를 같은 UI 표현으로 묶지 않는다** (§리뷰 `bug:`). `stderrTail`은 최근 몇 줄로 자르고, 앱키·계좌번호가 섞이면 표시하지 않는다.
 
@@ -267,6 +286,7 @@ HTTP 미들웨어를 IPC로 바꾸면 CSRF·CORS·loopback 방어 대부분이 �
 | **W-4** | 푸시 결과(성공·변경없음·실패)를 **UI에 남긴다** | 조용한 실패가 "웹이 최신"이라는 오독을 만든다 |
 | **W-5** | **`rollover-lines`는 GUI에서 실행하지 않는다** | 후보 E-1 — `positions.json` read-modify-write. 데몬 동시 쓰기로 재배치 유실 |
 | **W-6** | **동시 실행 가드.** 푸시 진행 중 재클릭·자동 트리거 중복은 무시(`busy` 응답) | git index 경합(`index.lock`) 및 `settle-day` 중복 실행 방지 |
+| **W-7** | **푸시 범위 검사.** 스냅샷 외의 미푸시 로컬 커밋이 있으면 중단(`unpushed-commits`). 커밋에는 pathspec을 붙인다 | `git push`의 단위는 브랜치다 — W-1이 `git add`만 좁혀서는 리뷰되지 않은 로컬 커밋이 자동 트리거로 배포된다(운영규칙 5) |
 
 ---
 
@@ -279,11 +299,12 @@ HTTP 미들웨어를 IPC로 바꾸면 CSRF·CORS·loopback 방어 대부분이 �
 | `daemon:stop` | — | `{ stopped: true }` \| `{ error, code: 409 }` |
 | `web:push` | — | §웹 스냅샷 푸시 §응답 계약 |
 | `web:pushStatus` | — | `{ running: boolean, lastPushAt, lastResult, staleToday: boolean }` |
+| `state:snapshot` | — | 스냅샷 객체 \| `null`(파일 부재) |
 
 **입력 검증:**
 - `daemon:start`의 `dryRun`이 boolean이 아니면 **거부**(기존 400 대응). 기본값으로 메우지 않음
-- `web:push`·`web:pushStatus`는 **인자를 받지 않는다.** 경로·커밋 메시지·브랜치를 렌더러가 지정할 수 없다(W-1의 전제)
-- **채널명 whitelist:** preload가 위 5개만 노출. 그 외 채널은 존재하지 않음
+- `web:push`·`web:pushStatus`·`state:snapshot`은 **인자를 받지 않는다.** 경로·커밋 메시지·브랜치를 렌더러가 지정할 수 없다(W-1의 전제)
+- **채널명 whitelist:** preload가 위 6개만 노출. 그 외 채널은 존재하지 않음
 
 **에러 표현:** HTTP status code 대신 응답 객체의 `code`/`result` 필드로 구분.
 
@@ -338,15 +359,16 @@ Stock/
 │   │   ├── daemonControl.ts                     # 구 localControl.ts 이관 (spawn·하트비트·상태 판정)
 │   │   ├── webPush.ts                           # 신규 — settle-day spawn + git add/commit/push
 │   │   ├── config.ts                            # repoRoot 결정 (env → userData → 다이얼로그, .git 검증)
-│   │   └── preload.ts                           # contextBridge로 window.daemon·window.web 노출
+│   │   └── preload.ts                           # contextBridge로 window.daemon·window.web·window.snapshot 노출
 │   ├── renderer/
 │   │   ├── index.html
 │   │   ├── src/
 │   │   │   ├── App.tsx                          # @shared 뷰 재사용 + DaemonControl + 웹 푸시 패널
 │   │   │   ├── components/DaemonControl.tsx     # 이관됨 (웹 푸시 패널 포함)
 │   │   │   ├── components/DaemonControl.module.css
-│   │   │   └── hooks/useDaemon.ts               # fetch → window.daemon.*() / window.web.*()
-│   │   ├── vite.config.ts                       # resolve.alias '@shared' → '../../frontend/src'
+│   │   │   ├── hooks/useDaemon.ts               # fetch → window.daemon.*() / window.web.*()
+│   │   │   └── types/daemon.d.ts                # window.daemon·web·snapshot 전역 타입
+│   │   ├── vite.config.ts                       # alias '@shared' + 번들 state/ 제거(state:snapshot 사용)
 │   │   └── tsconfig.json
 │   ├── package.json                             # electron·electron-builder
 │   ├── electron-builder.yml                     # NSIS, win x64
@@ -355,6 +377,7 @@ Stock/
 ```
 
 **신규 파일 상한: 10개 이내** (main 5 + renderer 2 + 빌드 설정 3). 이관 파일 3개(`DaemonControl.*` 2개 + `useDaemon.ts`)는 신규가 아니라 이동으로 카운트.
+→ **실적(세션 1~3): main 5개**(`index.ts`·`config.ts`·`preload.ts`·`daemonControl.ts`·`webPush.ts`) **+ renderer 4개**(`index.html`·`main.tsx`·`vite-env.d.ts`·`types/daemon.d.ts`) **+ 빌드 설정 4개**(`package.json`·`tsconfig.json` 2개·`electron-builder.yml`) = 13개. 렌더러 타입 선언 2개와 tsconfig 분리가 상한 산정에서 빠져 있었다 — 기능 파일 기준으로는 상한 내다.
 **신규 npm 의존성: `electron`·`electron-builder` 외 0개.** git 래퍼 라이브러리 도입 금지.
 
 **폐기 파일 명시:**

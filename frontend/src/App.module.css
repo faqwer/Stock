@@ -125,6 +125,9 @@
 
 /* 드라이런 포지션이 실거래 화면에 얹힐 때의 경고. 배지 없이 렌더되면 안 된다. */
 .dryRunBanner {
+  /* .shell은 block이라 형제 간격을 gap으로 못 준다. .header가 그렇듯 자기 아래 여백을
+     직접 갖는다 — 없으면 바로 뒤의 .main(시장 국면 카드)에 배너가 달라붙는다. */
+  margin-bottom: 24px;
   padding: 10px 14px;
   font-size: 0.85rem;
   background: var(--color-warn-bg);

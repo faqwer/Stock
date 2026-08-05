@@ -26,11 +26,13 @@ import { ipcMain } from 'electron'
 // 채널명은 preload가 단일 출처다. **타입 위치로만** 참조한다 — 값 import(`import { CHANNELS }`)를
 // 하면 main이 preload를 실행하게 되고, 거기엔 contextBridge가 없어 기동 즉시 크래시한다.
 // 타입 위치라 컴파일 후 require가 남지 않으면서, 채널명이 어긋나면 컴파일이 깨진다.
-const CHANNELS: typeof import('./preload').CHANNELS = {
-  status: 'daemon:status',
-  start: 'daemon:start',
-  stop: 'daemon:stop',
-}
+const CHANNELS: Pick<typeof import('./preload').CHANNELS, 'status' | 'start' | 'stop' | 'snapshot'> =
+  {
+    status: 'daemon:status',
+    start: 'daemon:start',
+    stop: 'daemon:stop',
+    snapshot: 'state:snapshot',
+  }
 
 // ---------------------------------------------------------------------------
 // 프로세스 상태 (모듈 스코프 — 앱 수명과 같다)
@@ -273,6 +275,22 @@ function buildStatus(repoRoot: string, summarizePositions: SummarizeFn) {
   }
 }
 
+/**
+ * W-2용: 지금 가동 중인 데몬이 **드라이런인가.**
+ *
+ * 실행 상태 판정은 buildStatus와 같은 근거를 쓴다(GUI 자식 우선, 없으면 pid 파일 + 하트비트).
+ * 모드 불명(외부 데몬 + 하트비트 pid 불일치)은 false로 둔다 — 푸시 산출물은 어차피 실거래
+ * 경로라 데이터상 위험이 없고, stale pid 하나로 웹 갱신이 영구 차단되는 쪽이 더 나쁘다.
+ */
+export function dryRunDaemonRunning(repoRoot: string): boolean {
+  if (child && child.exitCode === null) return childDryRun === true
+  const raw = readFileSync_safe(resolve(repoRoot, 'state', 'daemon.pid'))
+  const filePid = raw ? Number(raw.trim()) : NaN
+  if (!pidAlive(filePid)) return false
+  const hb = readJsonFile(resolve(repoRoot, 'state', 'daemon-status.json'))
+  return hb?.pid === filePid && !!hb.dryRun
+}
+
 // ---------------------------------------------------------------------------
 // 기동 / 정지
 // ---------------------------------------------------------------------------
@@ -445,4 +463,11 @@ export async function registerDaemonControl(repoRoot: string): Promise<void> {
   )
 
   ipcMain.handle(CHANNELS.stop, () => guard(() => stopDaemon()))
+
+  // 매 호출마다 파일을 다시 읽는다. 렌더러 번들에 복사된 사본을 쓰면 장후 정산·웹 푸시로
+  // 파일이 갱신돼도 화면은 빌드 시점에 멈춘다(국면·관심종목·체결이 전부 정지 화면).
+  // 부재는 null — 렌더러의 기존 "스냅샷 없음" 표시가 그대로 산다.
+  ipcMain.handle(CHANNELS.snapshot, () =>
+    guard(() => readJsonFile(resolve(repoRoot, 'frontend', 'public', 'state', 'snapshot.json'))),
+  )
 }

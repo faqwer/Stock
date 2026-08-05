@@ -76,6 +76,10 @@ export function useDaemon(): UseDaemon {
   const [status, setStatus] = useState<DaemonStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  // 폴링 오류와 액션 오류를 분리한다. 한 상태를 공유하면 run()의 finally가 부르는
+  // refresh()가 방금 설정한 실패 사유를 즉시 지워, 버튼을 눌러도 화면에 아무 변화가
+  // 없는 것처럼 보인다(409 "외부 데몬 가동 중" 등이 통째로 사라진다).
+  const [pollError, setPollError] = useState<string | null>(null)
   // 폴링 응답이 액션 직후의 상태를 덮어쓰지 않게, 요청 중에는 갱신을 건너뛴다.
   const busyRef = useRef(false)
 
@@ -85,16 +89,16 @@ export function useDaemon(): UseDaemon {
       if (isIpcError(res)) {
         // main에서 상태 조립 중 예외(code:500). 화면이 깜빡이며 비는 것보다 마지막으로
         // 알려진 상태를 유지하는 편이 오독을 줄인다 — status는 건드리지 않는다.
-        setActionError(`상태 조회 실패: ${res.error}`)
+        setPollError(`상태 조회 실패: ${res.error}`)
         return
       }
-      setActionError(null)
+      setPollError(null)
       setStatus(res)
     } catch (e) {
       // 채널 호출 자체가 실패한 경우(preload 미로드로 window.daemon이 undefined, invoke reject 등).
       // 삼키면 status가 영구히 null로 남아 세 버튼이 !!status 게이트에 잠긴 채
       // "상태 조회 중…"만 표시된다 — 데몬을 띄울 유일한 표면이 사유 없이 막힌다.
-      setActionError(`상태 조회 실패: ${e instanceof Error ? e.message : String(e)}`)
+      setPollError(`상태 조회 실패: ${e instanceof Error ? e.message : String(e)}`)
     }
   }, [])
 
@@ -170,5 +174,15 @@ export function useDaemon(): UseDaemon {
   // 정지는 **자기 자식일 때만**. 외부 데몬은 pid 재사용 위험 때문에 건드리지 않는다.
   const canStop = !!status && !busy && status.running && status.owner === 'gui'
 
-  return { status, busy, actionError, canStart, canStop, blockReason, start, stop }
+  // 액션 사유가 우선한다 — 방금 누른 버튼의 결과가 배경 폴링 오류에 가려지면 안 된다.
+  return {
+    status,
+    busy,
+    actionError: actionError ?? pollError,
+    canStart,
+    canStop,
+    blockReason,
+    start,
+    stop,
+  }
 }

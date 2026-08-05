@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import type { UseDaemon } from '../hooks/useDaemon'
+import type { PushResponse, UsePush } from '../hooks/usePush'
 import styles from './DaemonControl.module.css'
 
 /**
@@ -13,10 +14,35 @@ import styles from './DaemonControl.module.css'
  *
  * 장후 스크립트를 **실행하지 않는다.** 데몬 가동 중 실행하면 재배치가 유실되므로
  * (후보 E-1) 버튼을 만들지 않고, 하트비트의 모드에서 파생한 명령 문자열만 보여준다.
+ *
+ * ── 웹 갱신(세션 3, 신규) ──
+ * `push` 섹션은 W-4(조용한 실패 금지)를 지킨다:
+ * - `unchanged`(정상 — 웹이 이미 최신)와 실패(`settle-failed`·`git-failed`)를 다른 톤·표현으로
+ *   분리한다(§resultMeta).
+ * - `busy`·`blocked`는 `status.lastResult`를 갱신하지 않는다(main이 그렇게 기록한다) — 이
+ *   컴포넌트도 그 값을 건드리지 않고, 클릭 직접 응답의 안내(`push.actionError`)로만 보여준다.
+ * - `staleToday`는 별도 배지로 상시 노출한다 — 앱이 꺼져 있어 자동 트리거를 놓쳤을 때
+ *   사용자가 알아채는 유일한 수단이다.
+ * - 드라이런 데몬 가동 중에는(W-2) 클릭 전에 이미 버튼을 막는다 — `daemon.status`로 판정하므로
+ *   왕복 없이 즉시 차단·사유 표시가 된다(main도 같은 조건을 W-2로 한 번 더 막는다).
  */
 
 interface Props {
   daemon: UseDaemon
+  push: UsePush
+}
+
+const RESULT_META: Record<
+  'pushed' | 'unchanged' | 'settle-failed' | 'git-failed' | 'unpushed-commits',
+  { cls: keyof typeof styles; mark: string; label: string }
+> = {
+  pushed: { cls: 'pushOk', mark: '●', label: '갱신 완료' },
+  unchanged: { cls: 'pushNeutral', mark: '○', label: '변경 없음 — 웹은 이미 최신' },
+  'settle-failed': { cls: 'pushFail', mark: '✕', label: '정산 실패' },
+  'git-failed': { cls: 'pushFail', mark: '✕', label: 'git 실패' },
+  // 실패가 아니라 의도된 중단이다(W-7). 다만 웹이 갱신되지 **않은** 상태이므로
+  // 조치가 필요하다는 것이 드러나야 한다 — 톤은 경고, 기호는 오류(✕)와 구분한다.
+  'unpushed-commits': { cls: 'pushFail', mark: '⚠', label: '중단 — 푸시되지 않은 커밋' },
 }
 
 function fmtClock(iso: string | null): string {
@@ -34,7 +60,7 @@ function fmtElapsed(startedAt: string | null, now: string): string {
   return h > 0 ? `${h}시간 ${min % 60}분` : `${min}분`
 }
 
-export default function DaemonControl({ daemon }: Props) {
+export default function DaemonControl({ daemon, push }: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
   const [logOpen, setLogOpen] = useState(false)
 
@@ -75,6 +101,29 @@ export default function DaemonControl({ daemon }: Props) {
         : ['scripts/settle-day.mjs', 'scripts/rollover-lines.mjs']
       ).map((s) => `node --env-file=.env ${s}`)
     : null
+
+  // ── 웹 갱신(W-2 사전 차단) ──
+  // main도 pushSnapshot 내부에서 dryRunDaemonRunning()으로 같은 조건을 한 번 더 막는다(최종
+  // 방어선). 여기서는 daemon.status로 왕복 없이 즉시 판정해 "드라이런 결과가 웹에 올라간다"는
+  // 오해가 클릭 전에 이미 사라지게 한다.
+  const dryRunBlocked = status.running && status.dryRun === true
+  const pushDisabled = !push.status || push.busy || push.status.running || dryRunBlocked
+  const pushBlockReason = !push.status
+    ? '상태 조회 중…'
+    : push.busy
+      ? '요청 처리 중…'
+      : dryRunBlocked
+        ? '드라이런 데몬 가동 중 — 정지 후 이용하세요.'
+        : push.status.running
+          ? '다른 웹 갱신이 진행 중입니다.'
+          : null
+  const lastResult: PushResponse | null = push.status?.lastResult ?? null
+  // main이 busy·blocked를 lastResult에 절대 남기지 않으므로(§usePush 주석) 다섯 가지만 온다.
+  // 그럼에도 타입은 전체를 허용하므로 방어적으로 optional 접근한다.
+  const resultMeta =
+    lastResult && lastResult.result in RESULT_META
+      ? RESULT_META[lastResult.result as keyof typeof RESULT_META]
+      : null
 
   return (
     <section className={styles.panel}>
@@ -174,6 +223,77 @@ export default function DaemonControl({ daemon }: Props) {
           </>
         ) : (
           <p className={styles.note}>오늘 데몬 기동 이력 없음</p>
+        )}
+      </div>
+
+      {/* 웹 갱신(세션 3) — settle-day 재실행 + 단일 파일 커밋·푸시로 Vercel 스냅샷을 올린다. */}
+      <div className={styles.pushSection}>
+        <span className={styles.postRunLabel}>웹 갱신</span>
+
+        {/* 라벨과 같은 줄에 붙이지 않는다 — 배지가 라벨에 달라붙어 보이면 경고 무게가 죽는다.
+            자기 줄을 갖게 해 pushSection의 세로 gap(0.5rem)이 여백으로 그대로 적용된다. */}
+        {push.status?.staleToday && (
+          <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
+            <span aria-hidden="true">▲</span> 오늘 아직 웹 갱신 안 됨 — 버튼으로 만회하세요
+          </span>
+        )}
+
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => void push.push()}
+            disabled={pushDisabled}
+            title={
+              pushDisabled
+                ? (pushBlockReason ?? '')
+                : '스냅샷(장후 정산)을 다시 생성하고 웹(Vercel)에 반영합니다.'
+            }
+          >
+            웹 갱신
+          </button>
+          {push.busy && <span className={styles.hint}>갱신 중…</span>}
+        </div>
+
+        {dryRunBlocked && (
+          <p className={styles.warn}>
+            드라이런 데몬이 가동 중입니다 — 정지 후 웹 갱신이 가능합니다. (푸시 산출물은 항상
+            실거래 스냅샷이라 데이터상 위험은 없지만, 혼동을 막기 위해 막아둡니다.)
+          </p>
+        )}
+
+        {/* busy·blocked의 즉시 안내. status.lastResult(아래 패널)와는 분리해서 보여준다. */}
+        {push.actionError && <p className={styles.alert}>{push.actionError}</p>}
+
+        {resultMeta && lastResult && (
+          <div className={`${styles.pushResult} ${styles[resultMeta.cls]}`}>
+            <span aria-hidden="true">{resultMeta.mark}</span>
+            <span>{resultMeta.label}</span>
+            {lastResult.commit && <code className={styles.code}>#{lastResult.commit}</code>}
+            <span className={styles.pushResultTime}>
+              마지막 시도 {fmtClock(push.status?.lastPushAt ?? null)}
+            </span>
+          </div>
+        )}
+
+        {/* W-7 중단 사유. reason 하나가 완결된 문장(몇 건이 밀렸는지 + 조치)이고
+            stderrTail이 없으므로 아래 details 블록 대신 여기서 그대로 보여준다. */}
+        {lastResult?.result === 'unpushed-commits' && lastResult.reason && (
+          <p className={styles.alert}>{lastResult.reason}</p>
+        )}
+
+        {/* 실패 원인 — stage·exitCode·stderr 꼬리(main이 자격증명·계좌번호를 마스킹해 보낸다). */}
+        {lastResult && (lastResult.result === 'settle-failed' || lastResult.result === 'git-failed') && (
+          <details className={styles.logBlock}>
+            <summary className={styles.logToggle}>
+              실패 원인 · {lastResult.stage ?? '?'} 단계 (exit {lastResult.exitCode ?? '—'})
+            </summary>
+            <pre className={styles.log}>
+              {lastResult.stderrTail && lastResult.stderrTail.length > 0
+                ? lastResult.stderrTail.join('\n')
+                : '(출력 없음)'}
+            </pre>
+          </details>
         )}
       </div>
 

@@ -4,6 +4,7 @@ import { app, BrowserWindow } from 'electron'
 
 import { resolveRepoRoot } from './config'
 import { registerDaemonControl } from './daemonControl'
+import { registerWebPush } from './webPush'
 
 // 렌더러 빌드 산출물. 개발 실행(gui/)과 패키징(asar) 모두 이 상대 위치가 유지된다.
 const RENDERER_HTML = join(__dirname, '..', '..', 'renderer', 'dist', 'index.html')
@@ -63,6 +64,8 @@ app.whenReady().then(async () => {
   // 창보다 먼저 등록한다. 렌더러의 첫 폴링이 없는 채널을 때리면 invoke가 reject된다.
   // repoRoot는 여기서 한 번 결정해 넘긴다 — daemonControl이 경로를 다시 계산하지 않는다.
   await registerDaemonControl(repoRoot)
+  // 웹 푸시 핸들러 + 자동 트리거 타이머(08:50·15:45 KST, 거래일만). 앱이 떠 있는 동안만 돈다.
+  await registerWebPush(repoRoot)
   createWindow()
 }).catch((e: unknown) => {
   // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.

@@ -17,12 +17,37 @@ export const CHANNELS = {
   status: 'daemon:status',
   start: 'daemon:start',
   stop: 'daemon:stop',
+  webPush: 'web:push',
+  webPushStatus: 'web:pushStatus',
+  snapshot: 'state:snapshot',
 } as const
 
 export interface DaemonApi {
   status(): Promise<unknown>
   start(dryRun: boolean): Promise<unknown>
   stop(): Promise<unknown>
+}
+
+/**
+ * 웹 배포 표면. **두 함수 모두 인자를 받지 않는다** — 경로·커밋 메시지·브랜치를 렌더러가
+ * 지정할 수 있으면 W-1(단일 경로 스테이징)이 무너진다. 대상은 main이 상수로 못 박는다.
+ *
+ * `push()`의 `result`: `pushed` | `unchanged` | `settle-failed` | `git-failed` | `busy` |
+ * `blocked` | `unpushed-commits`. 성공 2종(`pushed`·`unchanged`)과 실패를 같은 표현으로
+ * 묶지 않는다 — 실패를 "최신"으로 읽히게 하면 안 된다(W-4).
+ */
+export interface WebApi {
+  push(): Promise<unknown>
+  pushStatus(): Promise<unknown>
+}
+
+/**
+ * 리포의 `frontend/public/state/snapshot.json`을 매 호출마다 다시 읽는다.
+ * 렌더러 번들에 복사된 사본을 쓰면 빌드 시점에 화면이 고정된다(장후 정산·웹 푸시가 반영 안 됨).
+ * 경로는 main이 repoRoot 기준으로 고정한다 — 여기도 인자가 없다.
+ */
+export interface SnapshotApi {
+  read(): Promise<unknown>
 }
 
 const daemon: DaemonApi = {
@@ -33,4 +58,15 @@ const daemon: DaemonApi = {
   stop: () => ipcRenderer.invoke(CHANNELS.stop),
 }
 
+const web: WebApi = {
+  push: () => ipcRenderer.invoke(CHANNELS.webPush),
+  pushStatus: () => ipcRenderer.invoke(CHANNELS.webPushStatus),
+}
+
+const snapshot: SnapshotApi = {
+  read: () => ipcRenderer.invoke(CHANNELS.snapshot),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
+contextBridge.exposeInMainWorld('web', web)
+contextBridge.exposeInMainWorld('snapshot', snapshot)
