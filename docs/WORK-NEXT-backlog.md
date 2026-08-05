@@ -1,6 +1,6 @@
 # 다음 작업 후보 (선택 대기)
 
-**상태:** 대기 · **갱신:** 2026-08-04 · **원칙:** 사용자가 후보 하나를 골라 착수할 때 새 `WORK-YYYY-MM-DD-*.md`를 만들고 `CLAUDE.md` 최상단 링크를 그 파일로 교체.
+**상태:** 대기 · **갱신:** 2026-08-05 · **원칙:** 사용자가 후보 하나를 골라 착수할 때 새 `WORK-YYYY-MM-DD-*.md`를 만들고 `CLAUDE.md` 최상단 링크를 그 파일로 교체.
 
 ---
 
@@ -18,19 +18,9 @@
 
 ---
 
-## ~~후보 C — 장중 스냅샷 자동 갱신~~ → **D-3 웹 푸시로 해소 예정 (2026-08-05 결정 완료)**
+## ~~후보 C — 장중 스냅샷 자동 갱신~~ → **완료 (2026-08-05, D-3 세션 3 `7745fe9` + 실기 e2e 검증 `d294ceb`)**
 
-`snapshot.json`이 `settle-day.mjs`(장후)에만 갱신되어 장중 대시보드가 어제 데이터를 보여주던 문제.
-
-**해소 방식 — 온디맨드 푸시 (사용자 확정, 재논의 대상 아님):** Electron 앱이 스냅샷을 밀어올린다. 트리거 3종 — (a) "웹 갱신" 버튼 클릭, (b) 08:50 KST 자동 1회, (c) 15:45 KST 자동 1회. `scripts/settle-day.mjs`를 `--dry-run` 없이 spawn → `frontend/public/state/snapshot.json` 갱신 → 단일 경로 `git add`·commit·push → Vercel 재배포.
-
-- **미결 결정 사항 없음.** 갱신 방식·인프라 여부 모두 확정
-- **인프라 추가 0, 비용 0원.** Blob·Redis·플랜 상향 없음. Vercel Hobby 한도 100건/일 대비 실사용 2~5건
-- **정기 자동 push(구 C안, 15분 주기)는 반려 유지** — 커밋 폭증 + S-3 충돌. 온디맨드는 빈도가 낮고 `--dry-run` 없이 부르므로 실거래 스냅샷만 배포 경로에 쓰인다
-- **웹은 상시 라이브가 아니라 "푸시 시점의 스냅샷"이다.** 이 후퇴는 사용자가 수용
-
-**스펙:** [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md) §6 · §웹 스냅샷 푸시 (세션 3).
-**이 항목은 D-3 세션 3 완료 시 닫힌다. 백로그로 되돌아가지 않는다.**
+Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완료 이력 §2026-08-05 참조.
 
 ---
 
@@ -40,16 +30,7 @@
 
 > 2026-08-04의 후보 D(종목 상세 뷰)는 착수·구현 완료. [`WORK-2026-08-04-position-detail.md`](WORK-2026-08-04-position-detail.md) 참조. 아래 후보 H가 그 잔여 항목이다.
 >
-> **후보 D-2 — 데몬 운영 GUI: 스펙 작성 완료, 사용자 승인 대기(구현 미착수).** [`WORK-2026-08-05-daemon-gui.md`](WORK-2026-08-05-daemon-gui.md). 기존 대시보드에 로컬 전용 제어·상태 레이어를 붙여 데몬 기동·종료·상태 표시와 장중 실시간 포지션 갱신을 제공한다. `TRADING_MODE=live` 기동은 GUI에서 금지. **이 스펙이 후보 C(장중 스냅샷 갱신)를 인프라 추가 없이 함께 해소한다.**
->
-> **후보 D-3 — Electron 이관 + 웹 스냅샷 온디맨드 푸시: 스펙 확정 · 결정 완료 · 구현 착수 가능.** [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md). D-2 산출물을 Electron 앱으로 옮기고, 웹 대시보드는 데몬 제어 코드가 **물리적으로 제거된** read-only 관측 전용으로 남으며, 스냅샷은 Electron이 밀어올린다. **크기 L** (신규 파일 10개 이내, **4세션 분할**). **의존성:** D-2 완료 커밋(`bc431d4`·`edf907d`·`ef6e926`) 기반. `engine/daemon.mjs`·`risk.mjs`·`executor.mjs`·`summary.mjs`·`scripts/settle-day.mjs` **전부 무변경**. **비용 0원**(코드사이닝·자동 업데이트·인프라 추가 없음).
->
-> **사용자 결정 3건 — 모두 확정(2026-08-05, 재논의 대상 아님):**
-> 1. **후보 C 재판단** → **제3의 안 채택: 온디맨드 푸시.** 수동 "웹 갱신" 버튼 + 08:50·15:45 자동 2회. A안(웹 후퇴)·B안(라이브 유지, 비용 발생)·C안(정기 push) 모두 미채택. **인프라 0, 비용 0원. 후보 C는 백로그로 되돌아가지 않는다**
-> 2. **배포 형태** → **NSIS installer** (planner 권고 채택)
-> 3. **repoRoot 결정 방식** → **3단 폴백** (`STOCK_REPO_ROOT` env → `userData/config.json` → 폴더 선택 다이얼로그). **검증 강화: `engine/daemon.mjs` + `.git` 동시 존재 확인**(git 작업을 하므로 상위 리포 오염 차단)
->
-> **세션 분할:** 1) Electron 스캐폴딩 → 2) 제어 로직 이관 → 3) 웹 푸시(`gui/main/webPush.ts` + W-1~W-6) → 4) 웹 정리·`ARCHITECTURE.md` §3 갱신. 각 세션 종료 시 `code-reviewer`.
+> **후보 D-2·D-3 완료.** D-2(데몬 GUI, vite dev 플러그인 방식)는 D-3 세션 2에서 Electron으로 이관 후 세션 4에서 폐기. D-3(Electron 이관 + 웹 스냅샷 온디맨드 푸시, [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md))은 세션 1~4 커밋 완료 + 미완 2건 실기 검증 완료. 상세는 완료 이력 §2026-08-05 참조.
 
 ---
 
@@ -59,7 +40,7 @@
 
 0. **브라우저 육안 검증이 아직 안 끝났다(크기 XS).** 구현·리뷰·커밋·푸시(`b88d869`)는 완료했지만, 배포 스냅샷의 포지션·관심종목이 **둘 다 0건**이라 클릭할 카드가 없어 미뤘다. **재개 조건: 워크플로우 A가 돌아 `plan-YYYY-MM-DD.json`이 스냅샷에 실린 날.** 그날 `npm run dev`로 [`WORK-2026-08-04-position-detail.md`](WORK-2026-08-04-position-detail.md)의 "검증 5" 절 6개 항목(3테마·가로 스크롤·A-6 폴백·A-3 연타 포함)을 확인한다.
 
-0b. **데몬 GUI 육안 검증(크기 XS).** `bc431d4`·`edf907d` 구현·리뷰·재리뷰·차단 수정 완료. [`WORK-2026-08-05-daemon-gui.md`](WORK-2026-08-05-daemon-gui.md) §검증 11(3테마·반응형·드라이런 배너·기준 시각) + §검증 8의 나머지 3경로(CLI 기동 중 상태 전환·GUI 기동 후 외부 강제 종료·dev 재시작 후 생존)가 남아 있다. **재개 조건: 다음 장중** — 데몬이 1틱 만에 정상 종료되지 않고 계속 도는 시간대여야 관측 가능.
+0b. ~~**데몬 GUI 육안 검증**~~ → **소멸 (2026-08-05, D-3 세션 4 `3c64302`).** D-2 원본이 물리적으로 제거되며 이 검증도 함께 폐기. Electron 앱의 등가 관측은 D-3 미완 ①(NSIS 설치본 실기 기동)으로 대체·통과.
 
 1. **`/api/quote`는 인증 없는 공개 엔드포인트다.** 제3자가 임의 티커로 반복 호출하면 KIS 초당 한도를 태워 데몬의 손절 감시를 방해할 수 있다. **사전 존재 위험이며 상세 뷰가 노출을 늘리지 않았다**(엔드포인트는 이전부터 배포돼 있었다). 티커 화이트리스트는 함수가 배포된 스냅샷을 역으로 fetch해야 해 콜드스타트마다 왕복이 생기므로 반려했다 — 다른 방식(레이트리밋·referer 검사)을 검토할 값이 있다.
 2. **`KIS_CALL_GAP_MS`(1100ms)가 하드코딩이다.** 모의계좌 실효 한도가 초당 1건이라 `api/quote`의 현재가↔차트 연속 호출이 자기들끼리 겹쳐 `EGW00201`이 **100% 재현**됐고(2026-08-04 실측, 데몬 정지 상태), 간격 삽입으로 해결했다. 데몬은 `KIS_RATE_LIMIT_PER_SEC`를 env로 읽는데 여기만 고정이라, **실전 계좌(초당 약 20건) 전환 시 요청당 1.1초가 순수 지연으로 남고 조정 수단이 없다.** live 전환 시 함께 본다.
@@ -90,6 +71,18 @@ S-2 리뷰가 제안한 제3의 선택지. 현재 손절선을 확정하지 못�
 ---
 
 ## 완료 이력 (컨텍스트)
+
+### 2026-08-05
+
+- **후보 D-3 완료 (Electron 이관 + 웹 스냅샷 온디맨드 푸시)** — 스펙 [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md), 세션 4개
+  - **세션 1(`7a5c5f8`) — Electron 스캐폴딩.** `gui/main/index.ts`·`preload.ts`·`config.ts` + `renderer/` 진입. 보안 3옵션 켬(`contextIsolation:true`·`nodeIntegration:false`·`sandbox:true`) + preload 3함수(`window.daemon.status/start/stop`)만 노출. repoRoot 결정 3단 폴백(env → `userData/config.json` → 다이얼로그), 검증에 `engine/daemon.mjs` + `.git` 동시 존재 요구
+  - **세션 2(`55ec5d7`) — 제어 로직 이관.** 구 `frontend/devServer/localControl.ts`(HTTP)를 `gui/main/daemonControl.ts`(IPC)로 이관. spawn 계약·하트비트·상태 판정 3분기·live 사전 검사 무변경. HTTP 4중 방어(loopback·Host·Origin·CSRF) 3개 폐기 + preload whitelist 1개 신규
+  - **세션 3(`7745fe9`) — 웹 스냅샷 온디맨드 푸시.** `gui/main/webPush.ts` + `state:snapshot` IPC. 트리거 3종(수동 버튼·08:50·15:45), 항상 `--dry-run` 없이 spawn → `frontend/public/state/snapshot.json` 갱신 → 단일 경로 add/commit/push. W-1~W-6 안전조항(드라이런 시 push 차단, 단일 파일 add, in-flight 게이트 등). **후보 C를 인프라 추가 없이 해소**
+  - **세션 4(`3c64302`) — 웹 정리.** `frontend/`에서 데몬 제어 코드 물리적 제거. 순 -1154 / +36줄. §검증 6(grep 0건)·§검증 7(`tsc --noEmit` 오류 0)·§검증 8(모든 관련 파일 삭제) 통과. `App.module.css` dead selector 정리 및 `types/snapshot.ts` 주석어 통일 포함
+  - **미완 2건 실기 검증 완료.** ① NSIS 설치본 정상 기동, asar 밖 `engine/summary.mjs`·`calendar.mjs`·`kakao.mjs` ESM 로딩 실증(`logs/daemon-2026-08-05.log` 두 번 spawn 초기화 시퀀스 완결). ② 웹 갱신 버튼 실 origin push 성공(`d294ceb chore(snapshot): 웹 갱신 2026-08-05 22:18 KST`, 로컬 HEAD == origin/main)
+  - **비용 0원.** electron·electron-builder 무료, Windows 코드사이닝 없음(SmartScreen 첫 실행 경고 감수), 자동 업데이트 없음, 신규 유료 인프라 없음. Vercel Hobby 한도 100건/일 대비 실사용 2~5건
+  - **소멸된 백로그:** 후보 C(장중 스냅샷 갱신, 세션 3에서 해소), 후보 H-0b(D-2 장중 육안 검증, 세션 4에서 원본 폐기)
+  - `engine/daemon.mjs`·`risk.mjs`·`executor.mjs`·`summary.mjs`·`scripts/settle-day.mjs` **전부 diff 0**(주문·리스크 로직 무변경). Electron main은 `state/`에 쓰지 않음(A-5 유효)
 
 ### 2026-08-04
 
