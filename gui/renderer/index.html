@@ -12,37 +12,10 @@
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>데몬 제어 GUI</title>
-    <style>
-      body {
-        margin: 0;
-        padding: 2.5rem;
-        font-family: 'Segoe UI', system-ui, sans-serif;
-        background: #12151a;
-        color: #e6e9ef;
-      }
-      h1 {
-        font-size: 1.25rem;
-        margin: 0 0 0.75rem;
-      }
-      p {
-        margin: 0.35rem 0;
-        color: #9aa4b2;
-        font-size: 0.9rem;
-      }
-      code {
-        color: #7dd3fc;
-      }
-    </style>
+    <title>자동매매 데몬 제어 GUI</title>
   </head>
   <body>
-    <!-- 세션 1은 스캐폴딩만이다. 실제 패널(DaemonControl 등)은 세션 2에서 src/에 붙는다. -->
-    <h1>데몬 제어 GUI — 스캐폴딩</h1>
-    <p>붙잡은 리포 루트는 실행 콘솔의 <code>[gui] repoRoot = ...</code> 줄에 출력됩니다.</p>
-    <p>
-      개발자 도구(Ctrl+Shift+I) 콘솔에서 <code>Object.keys(window.daemon)</code> 로 IPC 표면을
-      확인할 수 있습니다.
-    </p>
-    <p>제어 패널은 세션 2에서 추가됩니다.</p>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

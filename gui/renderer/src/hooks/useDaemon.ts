@@ -1,0 +1,174 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+import type { PositionInfo } from '@shared/types/snapshot'
+
+/**
+ * Electron 데몬 제어·관측 훅.
+ *
+ * `frontend/src/hooks/useDaemon.ts`(웹 dev 전용)의 이관본이다. **필드·의미는 완전히
+ * 동일**하고, 통신 수단만 `fetch('/api/local/...')`에서 `window.daemon.*()`(IPC)로
+ * 바뀌었다. 원본의 `res.ok` 분기는 여기서 `'error' in res` 분기로 1:1 대응한다 —
+ * IPC 핸들러는 절대 reject하지 않고 실패도 `{ error, code }` 객체로 resolve한다
+ * (gui/main/preload.ts, gui/main/daemonControl.ts의 `guard()`).
+ *
+ * 원본과 달리 "제어 서버 없음 → status:null → 패널 숨김" 분기가 없다. Electron에서는
+ * `window.daemon` 채널이 앱 수명 내내 존재하므로(gui/main/index.ts가 창을 띄우기 전에
+ * registerDaemonControl을 등록) 그 케이스가 발생하지 않는다. `status`가 null인 유일한
+ * 순간은 "아직 첫 조회가 끝나지 않음"뿐이다 — 컴포넌트 쪽에서 로딩으로 표시한다.
+ *
+ * 버튼 비활성 판정과 확인 대화상자 게이트가 **표시가 아니라 안전 규칙**이라 여기서 잠근다.
+ * main의 409는 최종 방어선이지 1차 방어가 아니다.
+ *
+ * 폴링은 이 훅 **하나·5초**뿐이다(§4 결정 — push로 바꾸지 않는다). IPC라 네트워크 왕복이
+ * 없고, KIS를 부르지 않고 로컬 파일만 읽으므로 어떤 한도도 건드리지 않는다.
+ */
+
+export interface DaemonStatus {
+  running: boolean
+  owner: 'gui' | 'external' | null
+  pid: number | null
+  /** null이면 모드 불명(외부 기동 + 하트비트 불일치). 추측해 채우지 않는다. */
+  dryRun: boolean | null
+  mode: string | null
+  startedAt: string | null
+  lastTickAt: string | null
+  heartbeatStale: boolean
+  pendingCount: number
+  startBlocked: { reason: string; detail: string } | null
+  lastExit: { code: number | null; signal: string | null; at: string } | null
+  /** null이면 포지션 파일이 없음 — 오버레이 병합을 건너뛰고 스냅샷을 유지한다. 빈 배열로 바꾸지 않는다. */
+  positions: PositionInfo[] | null
+  totalUnrealizedPct: number
+  positionsCount: number
+  positionsUpdatedAt: string | null
+  positionsSource: 'dryrun' | 'real'
+  /** 오늘(KST) 기동 이력이 있을 때만 값이 있다. 없으면 장후 명령을 띄우지 않는다. */
+  todayHeartbeat: { dryRun: boolean } | null
+  serverTime: string
+  /** running:false일 때도 채워진다 — 자식이 즉시 죽었을 때 원인을 보여줘야 한다. */
+  logTail: string[]
+}
+
+export interface IpcError {
+  error: string
+  code: 400 | 409 | 500
+}
+
+const POLL_MS = 5000
+
+export interface UseDaemon {
+  status: DaemonStatus | null
+  busy: boolean
+  actionError: string | null
+  canStart: boolean
+  canStop: boolean
+  /** 버튼이 비활성인 이유. 활성이면 null. */
+  blockReason: string | null
+  start: (dryRun: boolean) => Promise<void>
+  stop: () => Promise<void>
+}
+
+function isIpcError(res: unknown): res is IpcError {
+  return typeof res === 'object' && res !== null && 'error' in res
+}
+
+export function useDaemon(): UseDaemon {
+  const [status, setStatus] = useState<DaemonStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  // 폴링 응답이 액션 직후의 상태를 덮어쓰지 않게, 요청 중에는 갱신을 건너뛴다.
+  const busyRef = useRef(false)
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await window.daemon.status()
+      if (isIpcError(res)) {
+        // main에서 상태 조립 중 예외(code:500). 화면이 깜빡이며 비는 것보다 마지막으로
+        // 알려진 상태를 유지하는 편이 오독을 줄인다 — status는 건드리지 않는다.
+        setActionError(`상태 조회 실패: ${res.error}`)
+        return
+      }
+      setActionError(null)
+      setStatus(res)
+    } catch (e) {
+      // 채널 호출 자체가 실패한 경우(preload 미로드로 window.daemon이 undefined, invoke reject 등).
+      // 삼키면 status가 영구히 null로 남아 세 버튼이 !!status 게이트에 잠긴 채
+      // "상태 조회 중…"만 표시된다 — 데몬을 띄울 유일한 표면이 사유 없이 막힌다.
+      setActionError(`상태 조회 실패: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const tick = async () => {
+      if (cancelled || busyRef.current) return
+      await refresh()
+    }
+    tick()
+    const id = window.setInterval(tick, POLL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [refresh])
+
+  const run = useCallback(
+    async (fn: () => Promise<unknown>) => {
+      setBusy(true)
+      busyRef.current = true
+      setActionError(null)
+      try {
+        const res = await fn()
+        // 조용한 실패를 만들지 않는다. 사유를 패널에 그대로 띄운다.
+        if (isIpcError(res)) setActionError(res.error)
+      } finally {
+        setBusy(false)
+        busyRef.current = false
+        await refresh()
+      }
+    },
+    [refresh],
+  )
+
+  const start = useCallback(
+    async (dryRun: boolean) => {
+      if (!dryRun) {
+        // paper는 실제 모의계좌 주문이 나간다. 확인 없이 띄우지 않는다.
+        const ok = window.confirm(
+          '모의(paper) 모드로 데몬을 기동합니다.\n\n' +
+            '실제 모의계좌 주문이 나갑니다.\n' +
+            '창을 닫아도 데몬은 계속 동작합니다.',
+        )
+        if (!ok) return
+      }
+      await run(() => window.daemon.start(dryRun))
+    },
+    [run],
+  )
+
+  const stop = useCallback(async () => {
+    const pending = status?.pendingCount ?? 0
+    const ok = window.confirm(
+      '데몬을 정지합니다. 즉시 종료됩니다.' +
+        (pending > 0
+          ? `\n\n⚠️ 미체결 주문 ${pending}건 — 정지하면 취소 요청이 나가지 않습니다.`
+          : ''),
+    )
+    if (!ok) return
+    await run(() => window.daemon.stop())
+  }, [run, status?.pendingCount])
+
+  // ---- 버튼 게이트 (안전 규칙) ----
+  let blockReason: string | null = null
+  if (!status) blockReason = '상태 조회 중…'
+  else if (busy) blockReason = '요청 처리 중…'
+  else if (status.startBlocked) blockReason = status.startBlocked.detail
+  else if (status.owner === 'external') blockReason = `외부 데몬 가동 중 (pid ${status.pid})`
+  else if (status.running) blockReason = '이미 가동 중'
+
+  const canStart = !!status && !busy && !status.startBlocked && !status.running
+  // 정지는 **자기 자식일 때만**. 외부 데몬은 pid 재사용 위험 때문에 건드리지 않는다.
+  const canStop = !!status && !busy && status.running && status.owner === 'gui'
+
+  return { status, busy, actionError, canStart, canStop, blockReason, start, stop }
+}

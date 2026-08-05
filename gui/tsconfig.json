@@ -4,8 +4,11 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022"],
-    "module": "CommonJS",
-    "moduleResolution": "Node",
+    // Node16: package.json에 "type"이 없으므로 emit은 그대로 CJS다. CommonJS와 다른 점은
+    // **동적 import()를 require()로 낮추지 않는다**는 것뿐 — ESM인 engine/summary.mjs를
+    // main에서 부르려면 이게 필요하다(CommonJS 설정에서는 require()가 되어 ERR_REQUIRE_ESM).
+    "module": "Node16",
+    "moduleResolution": "Node16",
     "rootDir": ".",
     "outDir": "dist",
     "strict": true,
