@@ -1,0 +1,22 @@
+{
+  // 렌더러 전용(빌드 설정 + 세션 2에서 추가될 src/). main은 상위 gui/tsconfig.json이 담당한다.
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "paths": { "@shared/*": ["../../frontend/src/*"] }
+  },
+  // vite build는 esbuild transpile-only라 타입을 보지 않는다. build:renderer가 이 설정으로
+  // tsc를 먼저 돌려야 preload 시그니처와 렌더러 호출부의 불일치가 빌드에서 잡힌다.
+  "include": ["vite.config.ts", "src"]
+}

@@ -1,0 +1,19 @@
+{
+  // main 프로세스 전용. preload는 sandbox:true에서 CommonJS만 허용되므로(§E-1)
+  // 이 프로젝트 전체를 CJS로 emit한다 — gui/package.json에 "type": "module"을 두지 않는 이유.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "rootDir": ".",
+    "outDir": "dist",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true
+  },
+  "include": ["main/**/*"]
+}

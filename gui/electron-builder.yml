@@ -1,0 +1,27 @@
+appId: com.stock.daemon-gui
+productName: Stock Daemon GUI
+
+directories:
+  output: release
+
+# 소스(main/*.ts, renderer/index.html)는 넣지 않는다. 빌드 산출물만 패키징한다.
+# 빌드 순서: tsc -p . → vite build → electron-builder (npm run electron:build)
+files:
+  - dist/main/**/*
+  - renderer/dist/**/*
+  - package.json
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+
+# 코드사이닝 없음(스펙 §7 · 비용 반려). 첫 실행 시 SmartScreen 경고는 감수한다.

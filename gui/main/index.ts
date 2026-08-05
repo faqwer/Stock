@@ -1,0 +1,71 @@
+import { join } from 'node:path'
+
+import { app, BrowserWindow } from 'electron'
+
+import { resolveRepoRoot } from './config'
+
+// 렌더러 빌드 산출물. 개발 실행(gui/)과 패키징(asar) 모두 이 상대 위치가 유지된다.
+const RENDERER_HTML = join(__dirname, '..', '..', 'renderer', 'dist', 'index.html')
+
+// 앱 인스턴스는 하나만 허용한다. 두 인스턴스가 각자 데몬을 spawn하면 in-memory 가드도
+// 엔진의 PID lock(check-then-write)도 경합을 막지 못해 **데몬 2개**가 뜨고,
+// 같은 손절 신호로 중복 매도가 나간다. 세션 3의 푸시 가드(W-6)도 같은 이유로 프로세스 단위 잠금이 전제다.
+if (!app.requestSingleInstanceLock()) app.quit()
+
+function createWindow(): void {
+  const win = new BrowserWindow({
+    width: 1200,
+    height: 820,
+    webPreferences: {
+      preload: join(__dirname, 'preload.js'),
+      // E-1: 세 옵션 모두 명시한다. Electron 기본값에 기대지 않는다(버전마다 바뀐 이력이 있다).
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+
+  // E-4: 새 창(target=_blank·window.open)은 전부 거부. 외부 페이지가 IPC에 닿을 경로를 막는다.
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // E-3의 보강: 링크 클릭 등으로 **현재 창**이 외부 문서로 이동하는 것도 막는다.
+  // setWindowOpenHandler는 새 창만 막고 top-level 네비게이션은 막지 못한다.
+  win.webContents.on('will-navigate', (event) => event.preventDefault())
+
+  // E-3: loadFile만 사용한다. loadURL('http://...')은 쓰지 않는다.
+  // 실패(대개 렌더러 미빌드)를 삼키면 빈 창만 뜨고 원인을 알 수 없다 — 경로를 찍고 끝낸다.
+  win.loadFile(RENDERER_HTML).catch((e: unknown) => {
+    console.error(`[gui] 렌더러 로드 실패(${RENDERER_HTML}) — npm run build 를 먼저 실행하세요:`, e)
+    app.quit()
+  })
+}
+
+// 두 번째 인스턴스는 조용히 죽는 대신 원래 창을 띄워 준다(더블클릭이 먹통으로 보이지 않게).
+app.on('second-instance', () => {
+  const [win] = BrowserWindow.getAllWindows()
+  if (!win) return
+  if (win.isMinimized()) win.restore()
+  win.focus()
+})
+
+app.whenReady().then(async () => {
+  // 잠금을 못 얻은 인스턴스는 여기까지 오더라도 창·다이얼로그를 만들지 않는다.
+  if (!app.hasSingleInstanceLock()) return
+  const repoRoot = await resolveRepoRoot()
+  if (!repoRoot) {
+    // 경로 없이 반쪽으로 뜨지 않는다 — 상태 파일도 데몬도 못 찾는 창은 오해만 만든다.
+    console.error('[gui] 리포 경로가 결정되지 않아 종료합니다.')
+    app.quit()
+    return
+  }
+  // 어느 리포를 붙잡았는지 남긴다. 화면 표시는 세션 2(제어 패널)에서 붙는다.
+  console.log(`[gui] repoRoot = ${repoRoot}`)
+  createWindow()
+}).catch((e: unknown) => {
+  // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.
+  console.error('[gui] 기동 실패:', e)
+  app.quit()
+})
+
+// Windows 전용(스펙 §범위 밖: macOS/Linux 빌드 없음) — 창을 닫으면 앱을 끝낸다.
+// spawn된 데몬은 detached라 앱 종료와 무관하게 살아 있다(§A-7, 세션 2).
+app.on('window-all-closed', () => app.quit())
