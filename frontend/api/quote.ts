@@ -426,14 +426,224 @@ export async function getQuote(params: QuoteParams): Promise<QuoteResult> {
   throw new QuoteError(400, `지원하지 않는 market: ${market}`)
 }
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+// ---------------------------------------------------------------------------
+// 공개 엔드포인트 남용 방지 (H-1)
+// ---------------------------------------------------------------------------
+/**
+ * 이 함수는 **인증 없이 공개**되어 있다. 제3자가 임의 티커로 반복 호출하면 KIS 초당
+ * 한도(모의 1건/실전 약 20건)를 태워 **데몬의 손절 감시 틱을 EGW00201로 실패시킨다.**
+ * 아래 방어는 그 예산을 지키는 것이 목적이며, 완전 차단이 아니라 "1인 크롤러가 KIS
+ * 예산을 태울 확률을 실용적으로 낮추기"가 목표다(잔여 리스크는 스펙 §1.7).
+ *
+ * 판정은 **전부 KIS 호출 이전**에 끝난다 — 429가 KIS를 태우면 방어 의미가 없다.
+ */
+const ALLOWED_MARKETS = new Set([...DOMESTIC_MARKETS, ...Object.keys(OVERSEAS_EXCD)])
+// 국내는 6자리 숫자, 해외는 대문자 영숫자에 점·하이픈(BRK.B 등)까지.
+// getOverseas/getDomestic의 정밀 검증보다 **넓게** 잡아, 여기서 잘리는 요청이
+// 정상 사용자에게 기능 축소로 보이지 않게 한다. 목적은 KIS 호출 없이 쓰레기를 거르는 것.
+const TICKER_RE = /^[A-Z0-9.\-]{1,10}$/
+
+const RATE_WINDOW_MS = 60_000
+const RATE_IP_LIMIT = 30 // 2초에 1번씩 새로고침해도 사람은 도달하기 어렵다
+const RATE_GLOBAL_LIMIT = 120 // KIS 실전 한도(20건/초)의 10% — quote가 데몬 예산을 잠식하지 못하게
+const RATE_MAX_KEYS = 1000 // 인스턴스가 오래 살 때 Map이 무한히 커지는 것을 막는다
+
+const ipHits: Map<string, number[]> = new Map()
+let globalHits: number[] = []
+
+/** 슬라이딩 창 밖의 타임스탬프를 잘라낸 새 배열. push 순서가 오름차순이라 앞에서만 자르면 된다. */
+function withinWindow(hits: number[], now: number): number[] {
+  const cutoff = now - RATE_WINDOW_MS
+  let i = 0
+  while (i < hits.length && hits[i] <= cutoff) i++
+  return i === 0 ? hits : hits.slice(i)
+}
+
+/** 키 수가 상한을 넘으면 마지막 요청이 오래된 순으로 절반을 버린다(간이 LRU). */
+function capRateKeys(): void {
+  if (ipHits.size <= RATE_MAX_KEYS) return
+  // 순회 중 in-place 삭제를 피하려고 스냅샷을 뜬 뒤 지운다.
+  const entries = [...ipHits.entries()].sort(
+    (a, b) => (a[1][a[1].length - 1] ?? 0) - (b[1][b[1].length - 1] ?? 0),
+  )
+  const drop = Math.floor(entries.length / 2)
+  for (let i = 0; i < drop; i++) ipHits.delete(entries[i][0])
+}
+
+type HeaderBag = Record<string, string | string[] | undefined>
+
+/** 호출부는 전부 소문자 리터럴을 쓴다 — Node가 수신 헤더명을 소문자로 정규화하므로 그것으로 충분하다. */
+function headerValue(headers: HeaderBag, name: string): string | undefined {
+  const v = headers[name]
+  const s = Array.isArray(v) ? v[0] : v
+  const t = s?.trim()
+  return t ? t : undefined
+}
+
+/**
+ * `x-forwarded-for`는 Vercel에서 `client, proxy1, proxy2` 형태로 오므로 첫 값이 클라이언트다.
+ * 헤더가 없는 요청은 전부 `unknown` **한 키를 공유**한다 — 헤더를 지운 공격이 매 요청
+ * 다른 키로 흩어져 L1을 우회하지 못하게 한다.
+ */
+function clientIp(headers: HeaderBag): string {
+  const xff = headerValue(headers, 'x-forwarded-for')
+  if (xff) {
+    const first = xff.split(',')[0]?.trim()
+    if (first) return first
+  }
+  return headerValue(headers, 'x-real-ip') ?? 'unknown'
+}
+
+/**
+ * Origin/Referer **소프트** 검사. 차단하지 않고 관측만 한다 — 브라우저 확장·프리렌더·
+ * 프록시가 헤더를 지울 수 있어 오탐이 진짜 사용자를 막을 위험이 더 크다.
+ * `ALLOWED_ORIGINS` 미설정은 오류가 아니라 "검사 안 함"이다(로컬 dev 침묵).
+ */
+function originStatus(headers: HeaderBag): 'ok' | 'unknown' | 'skip' {
+  const configured = process.env.ALLOWED_ORIGINS?.trim()
+  if (!configured) return 'skip'
+  const allowed = configured
+    .split(',')
+    .map((s) => s.trim().replace(/\/$/, ''))
+    .filter(Boolean)
+  if (!allowed.length) return 'skip'
+
+  const raw = headerValue(headers, 'origin') ?? headerValue(headers, 'referer')
+  if (!raw) return 'skip' // 헤더 자체가 없으면 판단 근거가 없다
+
+  let origin = raw.replace(/\/$/, '')
   try {
-    const data = await getQuote({
-      ticker: String(req.query.ticker ?? ''),
-      market: String(req.query.market ?? 'KOSPI'),
-      interval: String(req.query.interval ?? '1wk'),
-      range: String(req.query.range ?? '2y'),
-    })
+    origin = new URL(raw).origin // Referer는 전체 URL이라 origin만 뽑는다
+  } catch {
+    /* Origin 헤더는 이미 origin 형태 */
+  }
+  return allowed.includes(origin) ? 'ok' : 'unknown'
+}
+
+export interface GuardResult {
+  ok: boolean
+  /** 거절 시 HTTP 상태. ok=true면 undefined. */
+  status?: number
+  error?: string
+  /** 성공·거절 무관하게 응답에 붙일 헤더. */
+  headers: Record<string, string>
+  /** 통과 시 정규화된 파라미터. 그대로 getQuote에 넘긴다. */
+  params?: QuoteParams
+}
+
+/**
+ * 요청 검증 3단 + 레이트리밋 2층. Vercel 서버리스 핸들러와 vite dev 미들웨어가
+ * **같은 함수**를 쓴다 — dev에서 통과한 요청이 프로덕션에서 400을 받는 괴리를 막는다.
+ *
+ * 레이트리밋 자료구조는 인스턴스 로컬이라 재시작하면 카운터가 0에서 시작한다.
+ * 이는 **정상 사용자가 429를 받지 않는 방향의 안전 실패**다.
+ */
+export function guardQuoteRequest(input: {
+  method: string
+  query: Record<string, string | string[] | undefined>
+  headers: HeaderBag
+}): GuardResult {
+  const noStore = { 'Cache-Control': 'no-store' }
+  const first = (v: string | string[] | undefined): string | undefined => {
+    const s = Array.isArray(v) ? v[0] : v
+    const t = s?.trim()
+    return t ? t : undefined
+  }
+
+  // --- 1단: HTTP 메서드 화이트리스트 ---
+  if (input.method.toUpperCase() !== 'GET') {
+    return { ok: false, status: 405, error: 'GET만 허용됩니다.', headers: { ...noStore, Allow: 'GET' } }
+  }
+
+  // --- 2단: 파라미터 sanity. 알 수 없는 쿼리 파라미터는 조용히 무시한다. ---
+  const ticker = first(input.query.ticker)?.toUpperCase()
+  if (!ticker || !TICKER_RE.test(ticker)) {
+    return { ok: false, status: 400, error: 'ticker 형식이 올바르지 않습니다.', headers: noStore }
+  }
+  const market = first(input.query.market)?.toUpperCase()
+  if (!market || !ALLOWED_MARKETS.has(market)) {
+    return { ok: false, status: 400, error: '지원하지 않는 market입니다.', headers: noStore }
+  }
+  const interval = first(input.query.interval) ?? '1wk'
+  if (!ALLOWED_INTERVALS.has(interval)) {
+    return { ok: false, status: 400, error: `허용되지 않은 interval: ${interval}`, headers: noStore }
+  }
+  const range = first(input.query.range) ?? '2y'
+  if (!ALLOWED_RANGES.has(range)) {
+    return { ok: false, status: 400, error: `허용되지 않은 range: ${range}`, headers: noStore }
+  }
+
+  // --- 3단: Origin/Referer 소프트 검사(관측 전용, 차단하지 않음) ---
+  const observed: Record<string, string> = {}
+  if (originStatus(input.headers) === 'unknown') {
+    observed['X-Quote-Origin'] = 'unknown'
+    const raw = headerValue(input.headers, 'origin') ?? headerValue(input.headers, 'referer')
+    // 공격자가 제어하는 문자열이라 KIS 응답 본문과 같은 길이 제한을 건다.
+    console.warn('[quote] 허용 목록에 없는 origin:', raw?.slice(0, 200))
+  }
+
+  // --- 레이트리밋 2층 (KIS 호출 이전에 판정) ---
+  const now = Date.now()
+  const ip = clientIp(input.headers)
+  const ipWindow = withinWindow(ipHits.get(ip) ?? [], now)
+  globalHits = withinWindow(globalHits, now)
+
+  // 거절 경로에서 **빈 창을 저장하지 않는다.** 전역 한도가 소진된 동안에는 어떤 요청도
+  // 성공 경로(capRateKeys 호출 지점)에 닿지 못하므로, 여기서 새 키를 만들면 1000키 상한이
+  // 정확히 필요한 순간에 죽고 ipHits가 무한히 커진다(매 요청 IP를 바꾸는 부하에서 재현).
+  const remember = (window: number[]): void => {
+    if (window.length) ipHits.set(ip, window)
+  }
+
+  if (ipWindow.length >= RATE_IP_LIMIT) {
+    remember(ipWindow) // 창이 30건 이상이라 항상 저장된다
+    return {
+      ok: false,
+      status: 429,
+      error: '요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.',
+      headers: { ...noStore, ...observed, 'Retry-After': '60', 'X-RateLimit-Remaining-Ip': '0' },
+    }
+  }
+  if (globalHits.length >= RATE_GLOBAL_LIMIT) {
+    remember(ipWindow)
+    return {
+      ok: false,
+      status: 429,
+      error: '서버가 혼잡합니다. 잠시 후 다시 시도해 주세요.',
+      headers: { ...noStore, ...observed, 'Retry-After': '60', 'X-RateLimit-Remaining-Global': '0' },
+    }
+  }
+
+  ipWindow.push(now)
+  ipHits.set(ip, ipWindow)
+  capRateKeys()
+  globalHits.push(now)
+
+  return {
+    ok: true,
+    params: { ticker, market, interval, range },
+    headers: {
+      ...observed,
+      'X-RateLimit-Remaining-Ip': String(RATE_IP_LIMIT - ipWindow.length),
+      'X-RateLimit-Remaining-Global': String(RATE_GLOBAL_LIMIT - globalHits.length),
+    },
+  }
+}
+
+export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const guard = guardQuoteRequest({
+    method: req.method ?? 'GET',
+    query: req.query as Record<string, string | string[] | undefined>,
+    headers: req.headers as HeaderBag,
+  })
+  for (const [k, v] of Object.entries(guard.headers)) res.setHeader(k, v)
+  if (!guard.ok) {
+    res.status(guard.status ?? 400).json({ error: guard.error })
+    return
+  }
+
+  try {
+    const data = await getQuote(guard.params!)
     // CDN 1분 캐시 — KIS rate-limit 보호와 신선도의 절충(A-4).
     // 이전 값(300/600)은 최악 15분 낡은 시세를 줬다. 손절선 근접도를 보는 화면에서
     // 15분 지연은 오판을 부른다. 60/60이면 최악 2분이고, 상세 패널이 자동 폴링을 하지
@@ -441,6 +651,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=60')
     res.status(200).json(data)
   } catch (e) {
+    // 오류를 CDN이 캐시하면 정상 요청까지 오류로 답한다(§1.4.3). KIS 토큰 한도 429가 특히 위험.
+    res.setHeader('Cache-Control', 'no-store')
     if (e instanceof QuoteError) {
       res.status(e.status).json({ error: e.message })
     } else {

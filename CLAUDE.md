@@ -3,8 +3,8 @@
 > **다음 작업:** [`docs/WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md) — 후보 H 5건 처리 스펙 확정. 사용자 결정 완료: **다음 세션부터 착수**. 5건 중 실제 진행 2건(H-1·H-3), 보류 3건(H-0·H-2·H-4).
 >
 > **세션 분할:**
-> - **세션 1 (`trading-engineer`)** — H-1 공개 `/api/quote` 남용 방지: 검증 3단 + IP/전역 레이트리밋 2층 + `Cache-Control: no-store`. 열 파일 4개 이내.
-> - **세션 2 (`dashboard-designer`)** — H-3 티커 전환 시 이전 fetch AbortController 취소(~5줄) + H-0 상세 뷰 브라우저 육안 검증 6항목. **재개 조건: 스냅샷에 `positions`·`watchlist`·`plan` 중 최소 하나가 실린 날**(오늘 전부 0건). 열 파일 3~5개.
+> - ~~**세션 1 (`trading-engineer`)** — H-1 공개 `/api/quote` 남용 방지~~ → **완료 (2026-08-06).** 검증 3단 + IP/전역 레이트리밋 2층 + 오류 응답 `no-store`. 리뷰 차단 1건(전역 429 경로가 키 상한을 무력화) 수정 후 재측정 통과. **배포 시 `x-forwarded-for` 프로덕션 실측이 남아 있다** — 스푸핑 가능하면 `x-real-ip` 우선으로 교체. 상세: 스펙 §1.10.
+> - **세션 2 (`dashboard-designer`)** — H-3 티커 전환 시 이전 fetch AbortController 취소(~5줄) + H-0 상세 뷰 브라우저 육안 검증 6항목. **재개 조건: 스냅샷에 `positions`·`watchlist`·`plan` 중 최소 하나가 실린 날**(2026-08-06 기준 여전히 전부 0건). 열 파일 3~5개.
 >
 > **보류 항목:** H-0(재개 조건 대기) · H-2(`KIS_CALL_GAP_MS` env화 — `live` 전환 스펙과 함께) · H-4(목록 카드 실시간화 — H-0 후 재판단) · 후보 F(무감시 지속 시간 — `live` 전환 스펙과 함께) · 후보 E-1/E-2(rollover 동시 쓰기·pid 모드 공유).
 >

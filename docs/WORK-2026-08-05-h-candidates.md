@@ -53,7 +53,8 @@
 
 1. **HTTP 메서드 화이트리스트.** `GET`이 아니면 **`405 Method Not Allowed`.** `Allow: GET` 헤더 필수. 다른 메서드는 대시보드가 쓰지 않는다.
 2. **파라미터 sanity.**
-   - `ticker`: 필수. 문자열 길이 1~10. **정규식 `^[A-Z0-9]{1,10}$`** (국내는 6자리 숫자, 해외 대문자 영숫자·점·하이픈). 조건 미충족은 `400`. **내부 `getQuote`의 검증과 중복이지만 여기서 먼저 잘라 KIS 호출 없이 거절한다** — KIS 호출로 400을 유도하지 않는다.
+   - `ticker`: 필수. 문자열 길이 1~10. **정규식 `^[A-Z0-9.\-]{1,10}$`** (대문자로 정규화한 뒤 검사. 국내는 6자리 숫자, 해외 대문자 영숫자·점·하이픈 — `BRK.B`). 조건 미충족은 `400`.
+     > **2026-08-06 정정.** 초안 리터럴은 `^[A-Z0-9]{1,10}$`였으나 점·하이픈을 빠뜨려 `BRK.B`가 400이 되고 §1.2의 "기능 무변경" 불변식을 깼다(내부 `getOverseas`는 `^[A-Z][A-Z0-9.\-]{0,9}$` 허용). 구현·리뷰에서 같은 줄 주석의 의도가 옳다고 판정해 리터럴을 고쳤다. 넓어진 만큼 통과하는 쓰레기는 `getDomestic`/`getOverseas`가 **KIS 호출 이전에** 400으로 잘라낸다. **내부 `getQuote`의 검증과 중복이지만 여기서 먼저 잘라 KIS 호출 없이 거절한다** — KIS 호출로 400을 유도하지 않는다.
    - `market`: 필수. `KOSPI`·`KOSDAQ`·`NASDAQ`·`NYSE`·`AMEX`·`US` 중 하나(대소문자 무관). 그 외는 `400`.
    - `interval`: 없으면 `1wk`. `1d`·`1wk`·`1mo` 중 하나. 그 외는 `400`.
    - `range`: 없으면 `2y`. 기존 허용 목록. 그 외는 `400`.
@@ -131,6 +132,50 @@ Vercel 서버리스는 인스턴스가 여럿일 수 있어 완벽하지 않다.
 | `.env.example`·Vercel 대시보드 `ALLOWED_ORIGINS` 문서화 (해당 파일이 없으면 생략) | trading-engineer |
 | 구현 리뷰 | code-reviewer |
 | 커밋·배포 (사용자 요청 시) | git-release-manager |
+
+---
+
+### 1.10 진행 결과 (2026-08-06, 세션 1) — **구현·검증·리뷰 완료**
+
+**변경 파일 3개** (`engine/`·`scripts/`·`frontend/src` diff 0):
+
+| 파일 | 변경 |
+|---|---|
+| `frontend/api/quote.ts` | `guardQuoteRequest()` 신규 + `handler()` 교체. `getQuote()` 이하 무변경 |
+| `frontend/vite.config.ts` | dev 미들웨어가 같은 `guardQuoteRequest()` 사용 + `loadEnv` 접두사에 `ALLOWED_ORIGINS` 추가 |
+| `.env.example` | `ALLOWED_ORIGINS` 주석 블록(값은 주석 처리) |
+
+**스펙 편차 2건 — 리뷰에서 둘 다 타당 판정:**
+
+1. **티커 정규식** — §1.4.1 위 정정 참조.
+2. **dev 미들웨어 공유.** `vite.config.ts`의 dev 미들웨어는 `handler`가 아니라 `getQuote`를 직접 부른다. 검증을 handler 안에만 두면 **§1.6-2의 dev 검증 절차 자체가 실행 불가능**하고 dev/prod 동작이 갈린다. `guardQuoteRequest()`를 export해 두 진입점이 공유한다. §1.6-3이 경계한 "유닛 테스트용 분리"와 목적이 다르다(새 파일 0·새 의존성 0).
+
+**검증 결과 (§1.6):**
+
+| # | 항목 | 결과 |
+|---|---|---|
+| 1 | `tsc -p frontend --noEmit` / `vite.config.ts` 단독 | 오류 0 / 0 |
+| 2 | 정상 `005930·KOSPI·1d·3mo` | `200`, candles 64, `X-RateLimit-Remaining-Ip: 29` |
+| 2 | `POST` | `405` + `Allow: GET` + `no-store` |
+| 2 | `ticker=<script>` · `market=CHINA` · `interval=5m` · ticker 누락 | 각 `400` + `no-store`, **KIS 호출 0** |
+| 2 | `ticker=BRK.B&market=NASDAQ&junk=1` | `200` (점 허용·미지 파라미터 무시 확인) |
+| 2 | L1: 동일 IP 31회 | 31번째 `429` + `Retry-After: 60` + `no-store`, remaining 29→0 |
+| 2 | L2: IP를 매번 바꿔 95회 | 정확히 91번째(누적 120 소진 직후) `429` + `RemainingGlobal: 0` |
+| 2 | Origin `evil.example.com` | `200`·`429` 양쪽에 `X-Quote-Origin: unknown` + `console.warn` |
+| 3 | `node scripts/test-gate.mjs` | 55건 전건 통과 |
+| 4 | `grep KIS_APP_KEY\|KIS_APP_SECRET\|ALLOWED_ORIGINS frontend/src` | 0건 |
+| 5 | Vercel 프리뷰 4경로 | **미실행 — 배포 시 수행** |
+
+L1·L2·400·405 검증은 `KIS_BASE_URL`을 무효화한 별도 dev 인스턴스에서 수행해 **KIS 실호출 0건**으로 처리했다(장중 데몬 예산 보호). 실호출은 정상 경로 확인 3회(국내 2·해외 1)뿐.
+
+**리뷰 결과 — 차단 1건 수정 완료 + 권고 3건 반영:**
+
+- **차단 `ratelimit:`** — L2(전역) 429 경로가 `ipHits`에 **빈 배열 키**를 만드는데 `capRateKeys()`는 성공 경로에만 있었다. 전역 한도가 소진된 동안에는 어떤 요청도 성공 경로에 닿지 못하므로 **1000키 상한이 정확히 필요한 순간에 죽고** `ipHits`가 무한 증가한다(IP를 매 요청 바꾸는 부하에서 재현). → 거절 경로는 빈 창을 저장하지 않도록 `remember()` 도입. 수정 후 L1·L2·405·400 전부 회귀 없음(동일 결과 재측정).
+- 권고 반영: `catch` 경로에 `Cache-Control: no-store` 추가(KIS 토큰 한도 `429`가 CDN에 캐시되는 것 방지) · `console.warn`의 origin 원문 `slice(0, 200)` · `headerValue`의 도달 불가 분기 제거.
+
+**남은 권고 (배포 시 확인) — `guess:`** `x-forwarded-for` 첫 값을 Vercel 프로덕션에서 실측하지 않았다. 클라이언트가 보낸 값이 그대로 살아 오면 **L1은 스푸핑으로 우회 가능**하다(위 L2 테스트가 그 증거다). 프리뷰에서 `x-forwarded-for` 원문과 `x-real-ip`를 함께 찍어 확인하고, 클라이언트 값이 살아 오면 `x-real-ip` 우선으로 바꾼다. **차단이 아닌 이유:** L2(120/60초)는 키와 무관하게 상한을 지키므로 "KIS 예산 방어"라는 목표 자체는 스푸핑에도 유지된다.
+
+**라인 예산:** §1.8의 "함수 총 라인 100줄 이내" 대비 `quote.ts` +209(주석·빈 줄 제외 148). 초과분 대부분이 주석과 `GuardResult` 타입이고 나머지는 레이트리밋·검증 본체 — CLAUDE.md상 안전장치는 축약 대상이 아니라 재작성하지 않고 기록만 남긴다.
 
 ---
 
