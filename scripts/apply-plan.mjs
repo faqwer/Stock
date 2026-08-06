@@ -83,6 +83,22 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   // entry
   const e = c.entry
   if (!e || !VALID_ENTRY_MODES.has(e.mode)) push(at('entry.mode'), `MARKET_OPEN/LIMIT_ON_DIP/BREAKOUT 아님`)
+  // entry.minPrice — 갭하락 진입 차단(§2.1.1). **누락을 통과시키지 않는다.**
+  // "없으면 검사 생략"으로 두면 손절선이 진입가 위에 놓이는 구멍이 조용히 되살아난다.
+  if (typeof e?.minPrice !== 'number' || !Number.isFinite(e.minPrice)) {
+    push(at('entry.minPrice'), '숫자여야 함 — 갭하락 시 진입 즉시 손절을 막는 하한선')
+  } else {
+    // `sl`은 아래 stopLoss 절에서 선언되므로 여기서는 원본을 직접 본다(TDZ 회피).
+    const slPrice = c.stopLoss?.price
+    if (typeof slPrice === 'number' && !(slPrice < e.minPrice)) {
+      push(at('entry.minPrice'), `손절가(${slPrice})보다 커야 함: ${e.minPrice}`)
+    }
+    const s0price = e?.splits?.[0]?.price
+    if (typeof s0price === 'number' && e.minPrice > s0price) {
+      push(at('entry.minPrice'), `1차 분할가(${s0price}) 이하여야 함: ${e.minPrice}`)
+    }
+  }
+
   if (!Array.isArray(e?.splits) || e.splits.length === 0) {
     push(at('entry.splits'), '최소 1개 필요')
   } else {

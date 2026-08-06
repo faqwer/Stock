@@ -325,6 +325,11 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
   const split1 = entry?.splits?.[0]
   if (!split1) return null
 
+  // 갭하락 하한. LIMIT_ON_DIP는 `price <= splits[0].price`면 진입하는데 **하한이 없어서**,
+  // 개장가가 기준가보다 손절폭보다 깊게 빠지면 손절선이 이미 진입가 위에 놓인다 —
+  // 진입 즉시 손절이 나간다. minPrice가 없는 계획(구버전)은 이 검사를 건너뛴다.
+  if (Number.isFinite(entry.minPrice) && price < entry.minPrice) return null
+
   let triggered = false
   if (entry.mode === 'MARKET_OPEN') triggered = true
   else if (entry.mode === 'LIMIT_ON_DIP') triggered = price <= split1.price

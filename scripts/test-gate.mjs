@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict'
 
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
+import { ceilToTick, floorToTick, planCandidate, tickSize } from './build-plan.mjs'
 import {
   dailyLossExitSignals,
   evaluateEntry,
@@ -494,6 +495,233 @@ check('★ 잔고가 비배열·null이어도 예외를 던지지 않고 clean: 
   const snapshot = JSON.stringify(file)
   reconcilePositions(file, null)
   assert.equal(JSON.stringify(file), snapshot)
+})
+
+// ---------------------------------------------------------------------------
+// 계획 생성 (build-plan.mjs) — 룰이 trade-strategist를 대체한다
+// ---------------------------------------------------------------------------
+console.log('\n계획 생성 (build-plan)')
+
+check('★ 호가단위 경계 — 경계값 자체는 위 구간에 속한다 (5만원까지는 두 시장 공통)', () => {
+  for (const m of ['KOSPI', 'KOSDAQ']) {
+    assert.equal(tickSize(1999, m), 1)
+    assert.equal(tickSize(2000, m), 5) // 2천원 "미만"이 1원이므로 2000은 5원
+    assert.equal(tickSize(4999, m), 5)
+    assert.equal(tickSize(5000, m), 10)
+    assert.equal(tickSize(19999, m), 10)
+    assert.equal(tickSize(20000, m), 50)
+    assert.equal(tickSize(49999, m), 50)
+    assert.equal(tickSize(50000, m), 100)
+  }
+})
+
+check('★ 5만원 위는 시장이 갈린다 — KOSPI 20만/50만 구간(2023-01 개편)', () => {
+  // KOSPI: 20만 미만 100 / 50만 미만 500 / 그 위 1,000
+  assert.equal(tickSize(199_999, 'KOSPI'), 100)
+  assert.equal(tickSize(200_000, 'KOSPI'), 500)
+  assert.equal(tickSize(499_999, 'KOSPI'), 500)
+  assert.equal(tickSize(500_000, 'KOSPI'), 1000)
+  assert.equal(tickSize(1_540_000, 'KOSPI'), 1000)
+  // KOSDAQ: 5만 이상 전부 100원 고정
+  assert.equal(tickSize(200_000, 'KOSDAQ'), 100)
+  assert.equal(tickSize(1_540_000, 'KOSDAQ'), 100)
+})
+
+check('★ market 미지정은 KOSPI로 접는다 — 반대로 접으면 고가 KOSPI 주문이 거부된다', () => {
+  // 500·1000은 100의 배수라 KOSDAQ에서도 유효한 가격이 나온다(보수적 방향).
+  assert.equal(tickSize(300_000), 500)
+  assert.equal(tickSize(600_000), 1000)
+  assert.equal(tickSize(300_000, '알수없음'), 500)
+})
+
+check('★ 손절선은 내림, 익절선은 올림 — 반대면 체결이 안 된다', () => {
+  assert.equal(floorToTick(5307), 5300)
+  assert.equal(ceilToTick(5301), 5310)
+  assert.equal(floorToTick(1999.9), 1999)
+  assert.equal(ceilToTick(19990.1), 20000)
+  // 이미 호가에 맞은 값은 움직이지 않는다
+  assert.equal(floorToTick(5300), 5300)
+  assert.equal(ceilToTick(5300), 5300)
+})
+
+check('★ 부동소수 오차가 익절선을 한 틱 밀어올리지 않는다', () => {
+  // 5000 × 1.06 = 5300.000000000001 (IEEE754). 5310이 되면 안 된다.
+  assert.equal(ceilToTick(5000 * 1.06), 5300)
+  assert.equal(floorToTick(10000 * 0.96), 9600)
+})
+
+const upParams = {
+  maxPositions: 5,
+  positionSizePct: 15,
+  stopLossPct: -4,
+  takeProfit1Pct: 6,
+  takeProfit2Pct: 12,
+  trailingStopPct: 3,
+  allowNewEntry: true,
+}
+const planArgs = (over = {}) => ({
+  ticker: '005930',
+  name: '삼성전자',
+  market: 'KOSPI',
+  ref: 70000,
+  params: upParams,
+  baseEquityKRW: 100_000_000,
+  regime: 'UPTREND',
+  ...over,
+})
+
+check('정상 후보: 손절 내림·익절 올림·부등호·예산이 전부 맞는다', () => {
+  const r = planCandidate(planArgs())
+  assert.equal(r.ok, true, r.reason)
+  const c = r.candidate
+  assert.equal(c.stopLoss.price, 67200) // 70000 × 0.96
+  assert.equal(c.takeProfit[0].price, 74200) // 70000 × 1.06
+  assert.equal(c.takeProfit[1].price, 78400) // 70000 × 1.12
+  assert.ok(c.stopLoss.price < 70000 && 70000 < c.takeProfit[0].price)
+  assert.equal(c.budgetKRW, 15_000_000) // 1억 × 15%
+  assert.equal(c.entry.mode, 'LIMIT_ON_DIP')
+  assert.equal(c.entry.splits[0].price, 70000)
+})
+
+check('★ 고가주 익절선이 실제 호가에 맞는다 (리뷰 차단 사례 재현)', () => {
+  // ref 1,540,000(KOSPI) → 1,000원 호가. 100원으로 계산하면 1,632,400이 나와 KIS가 주문을 거부한다.
+  const c = planCandidate(planArgs({ ref: 1_540_000, market: 'KOSPI', baseEquityKRW: 1_000_000_000 }))
+  assert.equal(c.ok, true, c.reason)
+  const prices = [
+    c.candidate.stopLoss.price,
+    c.candidate.takeProfit[0].price,
+    c.candidate.takeProfit[1].price,
+    c.candidate.entry.minPrice,
+    c.candidate.entry.maxPrice,
+  ]
+  for (const v of prices) assert.equal(v % 1000, 0, `${v}는 1,000원 호가 배수가 아니다`)
+  // 같은 가격이라도 KOSDAQ이면 100원 단위가 유효하다
+  const k = planCandidate(planArgs({ ref: 1_540_000, market: 'KOSDAQ', baseEquityKRW: 1_000_000_000 }))
+  assert.equal(k.candidate.takeProfit[0].price % 100, 0)
+})
+
+check('★ R:R은 호가 반올림 **이후에** 재고, 1.5 미만이면 후보를 버린다', () => {
+  // 기준 70000 · 손절 -4% → 67200(risk 2800). 익절 +6% → 74200(reward 4200) = R:R 1.5 경계 통과.
+  assert.equal(planCandidate(planArgs()).ok, true)
+
+  // +5.8% → 74060을 100원 호가로 **올림**해 74100(reward 4100) → R:R 1.464 → 거부.
+  const tight = planCandidate(planArgs({ params: { ...upParams, takeProfit1Pct: 5.8 } }))
+  assert.equal(tight.ok, false)
+  assert.match(tight.reason, /R:R/)
+
+  // 반대 방향도 잠근다: +5.9%는 반올림 **전**이면 1.475로 미달이지만, 올림이 74200을 만들어
+  // R:R이 정확히 1.5가 된다 — 반올림 전 값으로 판정하면 이걸 잘못 버린다.
+  assert.equal(planCandidate(planArgs({ params: { ...upParams, takeProfit1Pct: 5.9 } })).ok, true)
+})
+
+check('★ 부등호가 역전되면 계획을 내지 않는다 (경고 후 통과 금지)', () => {
+  // 익절폭 0 → tp1 == ref → ref < tp1 이 깨진다
+  const r = planCandidate(planArgs({ params: { ...upParams, takeProfit1Pct: 0 } }))
+  assert.equal(r.ok, false)
+  assert.match(r.reason, /부등호 역전/)
+  // 2차가 1차보다 낮아도 거부
+  const r2 = planCandidate(planArgs({ params: { ...upParams, takeProfit2Pct: 3 } }))
+  assert.equal(r2.ok, false)
+})
+
+check('★ NaN/Infinity는 계획에 실리지 않는다 (JSON이 null로 저장해 감시 불가가 된다)', () => {
+  for (const bad of [NaN, Infinity, undefined, null, '70000']) {
+    assert.equal(planCandidate(planArgs({ ref: bad })).ok, false, `ref=${bad}`)
+    assert.equal(planCandidate(planArgs({ baseEquityKRW: bad })).ok, false, `equity=${bad}`)
+  }
+  for (const key of ['stopLossPct', 'takeProfit1Pct', 'takeProfit2Pct', 'positionSizePct', 'trailingStopPct']) {
+    const r = planCandidate(planArgs({ params: { ...upParams, [key]: NaN } }))
+    assert.equal(r.ok, false, key)
+  }
+})
+
+check('★ params 키가 누락되면 값을 지어내지 않고 후보를 버린다', () => {
+  // trailingStopPct를 takeProfit1Pct/2로 메우면 "params를 조정하지 않는다"는 불변식이 깨지고
+  // 오염된 regime.json이 조용히 통과한다.
+  for (const key of ['stopLossPct', 'takeProfit1Pct', 'takeProfit2Pct', 'positionSizePct', 'trailingStopPct']) {
+    const params = { ...upParams }
+    delete params[key]
+    const r = planCandidate(planArgs({ params }))
+    assert.equal(r.ok, false, `${key} 누락이 통과했다`)
+    assert.match(r.reason, new RegExp(key))
+  }
+  // trailPct는 부등호 검사에 안 걸려 계획에 그대로 실린다 — apply-plan이 계획 **전체**를
+  // 거부하기 전에 후보 단위로 버린다.
+  for (const bad of [0, -3]) {
+    const r = planCandidate(planArgs({ params: { ...upParams, trailingStopPct: bad } }))
+    assert.equal(r.ok, false, `trailingStopPct=${bad}가 통과했다`)
+  }
+})
+
+check('1주도 못 사는 예산이면 후보를 버린다', () => {
+  const r = planCandidate(planArgs({ ref: 900_000, baseEquityKRW: 1_000_000 })) // 예산 15만
+  assert.equal(r.ok, false)
+  assert.match(r.reason, /1주/)
+})
+
+check('★ minPrice는 손절폭의 절반 — 손절가 < minPrice ≤ 기준가', () => {
+  const c = planCandidate(planArgs()).candidate
+  assert.equal(c.entry.minPrice, 68600) // 70000 × (1 - 0.02)
+  assert.ok(c.stopLoss.price < c.entry.minPrice)
+  assert.ok(c.entry.minPrice <= c.entry.splits[0].price)
+})
+
+check('근거 문장은 지표에서 조립하고, 지표가 없으면 그 항목을 뺀다', () => {
+  const withM = planCandidate(planArgs({ metrics: { priceVsMA20Pct: 2.3, change5DPct: -1.1 } })).candidate
+  assert.match(withM.rationale, /20일선 \+2\.3%/)
+  assert.match(withM.rationale, /5일 -1\.1%/)
+  assert.match(withM.strategyTag, /^UPTREND · /)
+  const bare = planCandidate(planArgs()).candidate
+  assert.equal(bare.strategyTag, 'UPTREND')
+  assert.match(bare.rationale, /^국면 UPTREND · 손절/)
+})
+
+// ---------------------------------------------------------------------------
+// 갭하락 진입 차단 (entry.minPrice → evaluateEntry)
+// ---------------------------------------------------------------------------
+console.log('\n갭하락 진입 차단')
+
+const entryCand = (over = {}) => ({
+  ticker: '005930',
+  budgetKRW: 15_000_000,
+  entry: { mode: 'LIMIT_ON_DIP', minPrice: 68600, splits: [{ seq: 1, pctOfBudget: 100, price: 70000 }] },
+  ...over,
+})
+const emptyPortfolio = { positionsCount: 0, holdings: [] }
+const upRegime = { allowNewEntry: true, maxPositions: 5 }
+
+check('★ 개장 갭하락이 minPrice 아래면 진입하지 않는다 (진입 즉시 손절 방지)', () => {
+  // 손절선 67200. 개장가 68000이면 진입가 68000 > 손절 67200이라 당장은 안 팔리지만,
+  // 손절폭이 1.2%밖에 안 남아 첫 진동에 털린다. minPrice(68600)가 이걸 막는다.
+  assert.equal(evaluateEntry(entryCand(), 68000, emptyPortfolio, upRegime), null)
+  // 손절선보다 더 빠진 경우는 말할 것도 없다
+  assert.equal(evaluateEntry(entryCand(), 67000, emptyPortfolio, upRegime), null)
+})
+
+check('★ minPrice 경계: 같으면 진입, 한 틱 아래면 거부', () => {
+  const at = evaluateEntry(entryCand(), 68600, emptyPortfolio, upRegime)
+  assert.ok(at, 'minPrice와 같으면 진입해야 한다')
+  assert.equal(at.side, 'buy')
+  assert.equal(evaluateEntry(entryCand(), 68599, emptyPortfolio, upRegime), null)
+})
+
+check('minPrice가 없는 구버전 계획은 이 검사를 건너뛴다 (회귀 방지)', () => {
+  const legacy = entryCand({
+    entry: { mode: 'LIMIT_ON_DIP', splits: [{ seq: 1, pctOfBudget: 100, price: 70000 }] },
+  })
+  assert.ok(evaluateEntry(legacy, 60000, emptyPortfolio, upRegime))
+})
+
+check('minPrice는 mode와 무관하게 적용된다 (MARKET_OPEN 갭하락도 막는다)', () => {
+  const mkt = entryCand({
+    entry: {
+      mode: 'MARKET_OPEN',
+      minPrice: 68600,
+      splits: [{ seq: 1, pctOfBudget: 100, price: 70000 }],
+    },
+  })
+  assert.equal(evaluateEntry(mkt, 68000, emptyPortfolio, upRegime), null)
+  assert.ok(evaluateEntry(mkt, 69000, emptyPortfolio, upRegime))
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
