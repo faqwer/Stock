@@ -55,20 +55,31 @@ function num(v) {
   return Number.isFinite(n) ? n : null
 }
 
-const MARKET_CODE = { KOSPI: '1', KOSDAQ: '2' }
+/**
+ * 시장 구분은 **`FID_INPUT_ISCD`**가 한다 (0000 전체 / 0001 KOSPI / 1001 KOSDAQ / 2001 KOSPI200).
+ *
+ * ⚠️ **2026-08-06 실호출로 확인한 정정.** 이전 코드는 `FID_DIV_CLS_CODE`에 시장 코드를
+ *    넣었는데(KOSPI→'1', KOSDAQ→'2'), 이 파라미터는 시장이 아니라 **주식 종류**다
+ *    (0 전체 / 1 보통주 / 2 우선주). 그래서 실제로는:
+ *      - "KOSPI" 풀 = 전 시장 보통주 (KOSDAQ 종목이 KOSPI로 라벨링됐다)
+ *      - "KOSDAQ" 풀 = 전 시장 **우선주** (KOSDAQ 보통주가 한 종목도 안 들어왔다)
+ *    `market` 라벨은 `build-plan`의 `tickSize(price, market)`로 흘러가므로 오라벨은
+ *    호가 비적합가 → **KIS 주문 거부**를 만든다(세션 1이 고친 것과 같은 결함 경로).
+ */
+const MARKET_ISCD = { KOSPI: '0001', KOSDAQ: '1001' }
 
 /** 거래량 순위 상위 N (FHPST01710000). */
 async function volumeRank(marketKey, kis, token) {
-  const marketCode = MARKET_CODE[marketKey]
-  if (!marketCode) throw new Error(`unsupported market: ${marketKey}`)
+  const iscd = MARKET_ISCD[marketKey]
+  if (!iscd) throw new Error(`unsupported market: ${marketKey}`)
 
   await acquire()
   const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/quotations/volume-rank`)
   const params = {
     FID_COND_MRKT_DIV_CODE: 'J',
     FID_COND_SCR_DIV_CODE: '20171',
-    FID_INPUT_ISCD: '0000',
-    FID_DIV_CLS_CODE: marketCode,
+    FID_INPUT_ISCD: iscd,
+    FID_DIV_CLS_CODE: '1', // 보통주만. 우선주·ETF/ETN은 이 단계에서 빠진다
     FID_BLNG_CLS_CODE: '0',
     FID_TRGT_CLS_CODE: '111111111',
     FID_TRGT_EXLS_CLS_CODE: '0000000000',
@@ -90,6 +101,9 @@ async function volumeRank(marketKey, kis, token) {
     throw new Error(`거래량 순위 조회 실패 [${marketKey}] (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
   }
   return (j.output ?? [])
+    // 6자리 숫자가 아닌 코드는 보통주가 아니다(신주인수권·ETN 등 — `0039P0`·`Q530107` 실측).
+    // getPrice/getCandles가 어차피 던지지만, 여기서 빼면 그만큼 KIS 호출을 아낀다.
+    .filter((r) => /^\d{6}$/.test(r.mksc_shrn_iscd ?? ''))
     .filter((r) => !isProductLike(r.hts_kor_isnm))
     .slice(0, PER_MARKET_POOL)
     .map((r) => ({

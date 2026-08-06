@@ -22,7 +22,37 @@ function assertTicker(ticker) {
   }
 }
 
-/** 현재가 조회. { price, previousClose, open, high, low, volume, changePct } */
+/**
+ * `inquire-price` 응답의 종목 상태 플래그 (WORK-2026-08-06 §2.3-A).
+ *
+ * **2026-08-06 실호출로 필드 존재·값을 확인했다**(문서만 보고 쓰지 않는다 — 운영규칙 1).
+ *
+ * ⚠️ **`iscdStatCode`의 정상값은 `'00'`이 아니다.** 삼성전자·SK하이닉스가 `'55'`(신용가능),
+ *    JW신약·알트가 `'57'`(증거금100%)이고, 투자경고 종목이 `'53'`·투자주의가 `'54'`였다.
+ *    이 필드는 서로 다른 개념을 한 칸에 욱여넣은 코드라 `!== '00'` 비교는 **전 종목을 배제한다.**
+ *    배제 판정은 아래 전용 Y/N 필드와 `marketWarnCode`로 한다 — 셋 다 "해당없음" 값을
+ *    실호출로 관측했다(`'N'` / `'00'`).
+ *
+ * 키가 없으면 `null`을 넣는다. 소비처는 `null`을 **제외 사유로** 다뤄야 한다
+ * (없는 필드를 `undefined` 비교로 "이상 없음" 통과시키는 것이 최악이다 — §9 `guess:`).
+ */
+function statusOf(o) {
+  const yn = (v) => (v === 'Y' || v === 'N' ? v : null)
+  const cap = num(o.hts_avls)
+  return {
+    iscdStatCode: typeof o.iscd_stat_cls_code === 'string' ? o.iscd_stat_cls_code : null, // 관측용(판정에 쓰지 않는다)
+    marketWarnCode: /^\d{2}$/.test(o.mrkt_warn_cls_code ?? '') ? o.mrkt_warn_cls_code : null, // 00 없음/01 주의/02 경고/03 위험
+    managedIssue: yn(o.mang_issu_cls_code), // 관리종목
+    tempStop: yn(o.temp_stop_yn), // 거래정지
+    liquidation: yn(o.sltr_yn), // 정리매매
+    cautionIssue: yn(o.invt_caful_yn), // 투자유의
+    shortOverheat: yn(o.short_over_yn), // 단기과열
+    marketCapKRW: cap != null ? cap * 100_000_000 : null, // hts_avls는 억원 단위
+    sectorName: typeof o.bstp_kor_isnm === 'string' && o.bstp_kor_isnm ? o.bstp_kor_isnm : null,
+  }
+}
+
+/** 현재가 조회. { price, previousClose, open, high, low, volume, changePct, status } */
 export async function getPrice(ticker, config = kisConfig()) {
   assertTicker(ticker)
   await acquire()
@@ -47,6 +77,8 @@ export async function getPrice(ticker, config = kisConfig()) {
     low: num(o.stck_lwpr),
     volume: num(o.acml_vol),
     changePct: num(o.prdy_ctrt),
+    // 추가만 한다 — 기존 필드·시그니처는 무변경(데몬이 틱마다 쓰는 함수다).
+    status: statusOf(o),
     asOfEpochSec: Math.floor(Date.now() / 1000),
   }
 }

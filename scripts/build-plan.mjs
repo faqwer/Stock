@@ -30,6 +30,83 @@ import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { priceIsSane } from '../engine/risk.mjs'
 import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { getFundamentals } from './financial-snapshot.mjs'
+
+// ---------------------------------------------------------------------------
+// 배제 게이트 (WORK-2026-08-06 §2.3) — 좋은 종목을 고르는 게 아니라 위험을 뺀다
+// ---------------------------------------------------------------------------
+/** 시가총액 하한. 이 아래는 호가가 얇아 손절 지정가가 체결되지 않는다. */
+export const MIN_MARKET_CAP_KRW = 100_000_000_000 // 1,000억
+
+const MARKET_WARN_LABEL = { '01': '투자주의', '02': '투자경고', '03': '투자위험' }
+
+/** `quote.getPrice().status`의 Y/N 플래그 — 하나라도 'Y'면 배제한다. */
+const STATUS_FLAGS = [
+  ['managedIssue', '관리종목'],
+  ['tempStop', '거래정지'],
+  ['liquidation', '정리매매'],
+  ['cautionIssue', '투자유의'],
+  ['shortOverheat', '단기과열'],
+]
+
+/**
+ * 종목 상태·규모 게이트. 통과면 `null`, 아니면 제외 사유 문자열.
+ *
+ * **fail-closed다.** 필드가 없거나(`null`) 값이 예상 밖이면 통과시키지 않는다 —
+ * 없는 필드를 `undefined` 비교로 "이상 없음"으로 흘려보내는 것이 최악이기 때문이다(§9 `guess:`).
+ *
+ * `iscdStatCode`는 **쓰지 않는다.** 정상 종목의 값이 `'55'`/`'57'`이고 `'00'`이 아니라
+ * (2026-08-06 실측), 이 코드로 판정하면 전 종목이 배제되거나 조건이 발명된다.
+ */
+export function screenStatus(status) {
+  if (!status || typeof status !== 'object') return '상태 플래그 없음'
+  for (const [key, label] of STATUS_FLAGS) {
+    const v = status[key]
+    if (v !== 'Y' && v !== 'N') return `${label} 플래그 없음 (${key}=${v})`
+    if (v === 'Y') return label
+  }
+  const warn = status.marketWarnCode
+  if (warn == null) return '시장경고 코드 없음'
+  if (warn !== '00') return `시장경고 — ${MARKET_WARN_LABEL[warn] ?? warn}`
+  const cap = status.marketCapKRW
+  if (!Number.isFinite(cap) || cap <= 0) return `시가총액 조회 불가 (${cap})`
+  if (cap < MIN_MARKET_CAP_KRW) {
+    return `시가총액 ${Math.round(cap / 100_000_000).toLocaleString('ko-KR')}억 < 1,000억`
+  }
+  return null
+}
+
+/**
+ * 재무 D 게이트. 통과면 `null`, 아니면 제외 사유.
+ *
+ * **A/B/C 등급은 판정하지 않는다**(업종 보정 없는 등급은 오판을 만든다 — §2.3-D).
+ * 매매 가부만 가르고 `financialGrade`는 `null`로 남긴다.
+ *
+ * D 조건 셋은 전부 기존 에이전트 정의에 숫자로 적혀 있던 것이다:
+ *   부채비율 ≥ 300% · 자본잠식(자본총계 ≤ 0) · 영업이익 2개 기간 연속 적자.
+ *
+ * 필수 지표가 없으면 **제외**한다 — "재무를 모르는 종목은 거래하지 않는다".
+ */
+export function financialVerdict(f) {
+  if (!f || typeof f !== 'object') return '재무 수집 실패'
+
+  const debt = f.stability?.debtRatioPct
+  if (!Number.isFinite(debt)) return '부채비율 없음'
+  if (debt >= 300) return `부채비율 ${debt}% ≥ 300%`
+
+  const equity = f.stability?.totalEquity
+  if (!Number.isFinite(equity)) return '자본총계 없음'
+  if (equity <= 0) return `자본잠식 (자본총계 ${equity})`
+
+  // KIS 손익계산서는 누적(YTD) 값이고 최신이 앞이다. 2개 기간 모두 적자면 배제.
+  const ops = f.history?.operatingIncome
+  if (!Array.isArray(ops) || ops.length < 2) return '영업이익 이력 부족'
+  const [q0, q1] = ops
+  if (!Number.isFinite(q0) || !Number.isFinite(q1)) return '영업이익 값 없음'
+  if (q0 < 0 && q1 < 0) return `영업이익 2기 연속 적자 (${q0}, ${q1})`
+
+  return null
+}
 
 // ---------------------------------------------------------------------------
 // 호가단위 (국내)
@@ -309,6 +386,13 @@ async function main() {
       continue
     }
 
+    // 상태·규모 게이트 — 같은 getPrice 응답에서 나오므로 KIS 추가 호출 0건
+    const bad = screenStatus(q.status)
+    if (bad) {
+      skipped.push(`${ticker} ${bad}`)
+      continue
+    }
+
     const r = planCandidate({
       ticker,
       name: c.name,
@@ -323,6 +407,22 @@ async function main() {
       skipped.push(`${ticker} ${r.reason}`)
       continue
     }
+
+    // 재무 D 게이트는 **마지막**에 본다. 캐시 미스면 KIS 6건이 드는데, 위 산술 게이트에서
+    // 떨어질 종목에 그 비용을 쓸 이유가 없다.
+    let fundamentals
+    try {
+      fundamentals = await getFundamentals(ticker)
+    } catch (e) {
+      skipped.push(`${ticker} 재무 수집 실패 (${e.message})`)
+      continue
+    }
+    const dq = financialVerdict(fundamentals)
+    if (dq) {
+      skipped.push(`${ticker} ${dq}`)
+      continue
+    }
+
     accepted.push(r.candidate)
   }
 

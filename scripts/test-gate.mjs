@@ -14,7 +14,15 @@
 import assert from 'node:assert/strict'
 
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
-import { ceilToTick, floorToTick, planCandidate, tickSize } from './build-plan.mjs'
+import {
+  ceilToTick,
+  financialVerdict,
+  floorToTick,
+  MIN_MARKET_CAP_KRW,
+  planCandidate,
+  screenStatus,
+  tickSize,
+} from './build-plan.mjs'
 import { BAND_PCT, decideRegime, hysteresisInput, isPrevFresh, paramsFor } from './decide-regime.mjs'
 import {
   dailyLossExitSignals,
@@ -929,6 +937,135 @@ check('★ evidence는 §4.1의 3~5개를 항상 만족한다 (두 지수가 같
     // 판정 요약에는 재현에 필요한 밴드·이전 국면이 들어 있다
     assert.match(r.evidence[r.evidence.length - 1], /밴드 ±/)
   }
+})
+
+// ---------------------------------------------------------------------------
+// 악재 배제 게이트 (build-plan.screenStatus) — 세션 3
+// ---------------------------------------------------------------------------
+console.log('\n악재 배제 게이트 (screenStatus)')
+
+/** 2026-08-06 삼성전자 실호출 응답을 그대로 옮긴 정상 상태. */
+const okStatus = (over = {}) => ({
+  iscdStatCode: '55',
+  marketWarnCode: '00',
+  managedIssue: 'N',
+  tempStop: 'N',
+  liquidation: 'N',
+  cautionIssue: 'N',
+  shortOverheat: 'N',
+  marketCapKRW: 1_347_567_200_000_000,
+  sectorName: '전기·전자',
+  ...over,
+})
+
+check('정상 종목은 통과한다 (005930 실응답 기준)', () => {
+  assert.equal(screenStatus(okStatus()), null)
+  // 000660(SK하이닉스)도 같은 형태였다
+  assert.equal(screenStatus(okStatus({ marketCapKRW: 1_090_625_100_000_000 })), null)
+})
+
+check('★ iscd_stat_cls_code로 판정하지 않는다 — 정상값이 00이 아니다', () => {
+  // 2026-08-06 실측: 삼성전자·SK하이닉스 '55'(신용가능), JW신약·알트 '57'(증거금100%),
+  // 투자경고 '53', 투자주의 '54'. `!== '00'`으로 재면 **전 종목이 배제된다.**
+  for (const code of ['55', '57', '53', '54', '00', null]) {
+    assert.equal(screenStatus(okStatus({ iscdStatCode: code })), null, `iscdStatCode=${code}`)
+  }
+})
+
+check('★ 관리·정지·정리매매·유의·과열 플래그는 하나라도 Y면 배제한다', () => {
+  const cases = [
+    ['managedIssue', '관리종목'],
+    ['tempStop', '거래정지'],
+    ['liquidation', '정리매매'],
+    ['cautionIssue', '투자유의'],
+    ['shortOverheat', '단기과열'],
+  ]
+  for (const [key, label] of cases) {
+    const r = screenStatus(okStatus({ [key]: 'Y' }))
+    assert.equal(r, label, key)
+  }
+})
+
+check('★ 시장경고는 주의(01)부터 배제한다 — 손절이 안 나가는 종목을 피하는 게 목적이다', () => {
+  // 2026-08-06 실측: 대한광통신·우리기술·휴림로봇 등 '01', 본느 '02'.
+  assert.match(screenStatus(okStatus({ marketWarnCode: '01' })), /투자주의/)
+  assert.match(screenStatus(okStatus({ marketWarnCode: '02' })), /투자경고/)
+  assert.match(screenStatus(okStatus({ marketWarnCode: '03' })), /투자위험/)
+  assert.equal(screenStatus(okStatus({ marketWarnCode: '00' })), null)
+})
+
+check('★ 필드가 없으면 통과시키지 않는다 (fail-closed — undefined 비교 금지)', () => {
+  assert.match(screenStatus(null), /상태 플래그 없음/)
+  assert.match(screenStatus(undefined), /상태 플래그 없음/)
+  assert.match(screenStatus({}), /플래그 없음/)
+  for (const key of ['managedIssue', 'tempStop', 'liquidation', 'cautionIssue', 'shortOverheat']) {
+    for (const bad of [null, undefined, '', 'y', 0]) {
+      assert.ok(screenStatus(okStatus({ [key]: bad })), `${key}=${bad}가 통과했다`)
+    }
+  }
+  assert.match(screenStatus(okStatus({ marketWarnCode: null })), /시장경고 코드 없음/)
+})
+
+check('★ 시가총액 1,000억 미만은 배제하고, 조회 불가도 배제한다', () => {
+  assert.equal(MIN_MARKET_CAP_KRW, 100_000_000_000)
+  assert.equal(screenStatus(okStatus({ marketCapKRW: MIN_MARKET_CAP_KRW })), null) // 경계는 통과
+  assert.match(screenStatus(okStatus({ marketCapKRW: MIN_MARKET_CAP_KRW - 1 })), /1,000억/)
+  // 본느 실측 401억
+  assert.match(screenStatus(okStatus({ marketCapKRW: 40_100_000_000 })), /401억/)
+  for (const bad of [null, undefined, NaN, 0, -1, '1e15']) {
+    assert.ok(screenStatus(okStatus({ marketCapKRW: bad })), `marketCap=${bad}가 통과했다`)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 재무 D 게이트 (build-plan.financialVerdict) — 세션 3
+// ---------------------------------------------------------------------------
+console.log('\n재무 D 게이트 (financialVerdict)')
+
+/** 2026-08-06 005930 실응답 기준(단위 억원, 손익은 누적·최신 앞). */
+const okFin = (over = {}) => ({
+  stability: { debtRatioPct: 30.15, totalEquity: 4_866_360, ...(over.stability ?? {}) },
+  history: { operatingIncome: [572_328, 436_011, 235_274], ...(over.history ?? {}) },
+})
+
+check('정상 재무는 통과한다 (005930 실응답 기준)', () => {
+  assert.equal(financialVerdict(okFin()), null)
+})
+
+check('★ D 조건 셋 — 부채비율 300%·자본잠식·영업적자 2기 연속', () => {
+  assert.match(financialVerdict(okFin({ stability: { debtRatioPct: 300, totalEquity: 100 } })), /부채비율/)
+  assert.equal(financialVerdict(okFin({ stability: { debtRatioPct: 299.99, totalEquity: 100 } })), null) // 경계
+  assert.match(financialVerdict(okFin({ stability: { debtRatioPct: 30, totalEquity: 0 } })), /자본잠식/)
+  assert.match(financialVerdict(okFin({ stability: { debtRatioPct: 30, totalEquity: -5 } })), /자본잠식/)
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [-10, -20, 5] } })), /2기 연속 적자/)
+})
+
+check('★ 적자가 연속이 아니면 통과한다 (한 기만 적자는 배제 사유가 아니다)', () => {
+  assert.equal(financialVerdict(okFin({ history: { operatingIncome: [-10, 20, 30] } })), null)
+  assert.equal(financialVerdict(okFin({ history: { operatingIncome: [10, -20, -30] } })), null)
+})
+
+check('★ 재무를 모르는 종목은 거래하지 않는다 (fail-closed)', () => {
+  assert.match(financialVerdict(null), /재무 수집 실패/)
+  assert.match(financialVerdict({}), /부채비율 없음/)
+  for (const bad of [null, undefined, NaN, '30']) {
+    assert.ok(financialVerdict(okFin({ stability: { debtRatioPct: bad, totalEquity: 100 } })), `debt=${bad}`)
+    assert.ok(financialVerdict(okFin({ stability: { debtRatioPct: 30, totalEquity: bad } })), `equity=${bad}`)
+  }
+  // 손익 이력이 2기 미만이거나 값이 비면 판정할 수 없다 → 배제
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [100] } })), /이력 부족/)
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [] } })), /이력 부족/)
+  // history 키 자체가 없는 스냅샷 (구버전 캐시 형태)
+  assert.match(financialVerdict({ stability: { debtRatioPct: 30, totalEquity: 100 } }), /이력 부족/)
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [null, null] } })), /값 없음/)
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [100, null] } })), /값 없음/)
+})
+
+check('★ 등급은 판정하지 않는다 — 매매 가부만 가른다', () => {
+  // financialVerdict의 반환은 null(통과) 아니면 사유 문자열뿐이다. A/B/C 등급을 만들지 않는다.
+  const r = financialVerdict(okFin())
+  assert.equal(r, null)
+  assert.equal(planCandidate(planArgs()).candidate.financialGrade, null)
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
