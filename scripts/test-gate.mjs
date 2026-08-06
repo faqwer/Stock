@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
 import { ceilToTick, floorToTick, planCandidate, tickSize } from './build-plan.mjs'
+import { BAND_PCT, decideRegime, hysteresisInput, isPrevFresh, paramsFor } from './decide-regime.mjs'
 import {
   dailyLossExitSignals,
   evaluateEntry,
@@ -722,6 +723,212 @@ check('minPrice는 mode와 무관하게 적용된다 (MARKET_OPEN 갭하락도 �
   })
   assert.equal(evaluateEntry(mkt, 68000, emptyPortfolio, upRegime), null)
   assert.ok(evaluateEntry(mkt, 69000, emptyPortfolio, upRegime))
+})
+
+// ---------------------------------------------------------------------------
+// 국면 판정 (decide-regime.mjs)
+// ---------------------------------------------------------------------------
+console.log('\n국면 판정 (decide-regime)')
+
+const B = BAND_PCT
+/** 지수 하나의 지표. 기본은 어느 조건도 만족하지 않는 중립대(→ SIDEWAYS). */
+const ix = (over = {}) => ({
+  priceVsMA20Pct: 0,
+  priceVsMA60Pct: 0,
+  aboveMA20Days: 0,
+  aboveMA60Days: 30,
+  change5DPct: 0,
+  sampleCandles: 100,
+  ...over,
+})
+const both = (o) => ({ KOSPI: ix(o), KOSDAQ: ix(o) })
+
+const DOWN = { priceVsMA60Pct: -5, aboveMA60Days: 0, change5DPct: -3, priceVsMA20Pct: -6 }
+const CORR = { priceVsMA20Pct: -3, priceVsMA60Pct: 1 }
+const UP = { priceVsMA20Pct: 3, priceVsMA60Pct: 4, aboveMA20Days: 12 }
+
+check('4국면을 각각 판정한다', () => {
+  assert.equal(decideRegime(both(DOWN)).regime, 'DOWNTREND')
+  assert.equal(decideRegime(both(CORR)).regime, 'CORRECTION')
+  assert.equal(decideRegime(both(UP)).regime, 'UPTREND')
+  assert.equal(decideRegime(both({})).regime, 'SIDEWAYS') // 중립대
+})
+
+check('★ 나쁜 것부터 본다 — DOWNTREND 조건이 서면 UPTREND 조건과 무관하게 하락장', () => {
+  // 20일선은 위인데 60일선을 이탈하고 5일 하락인 모순 지표
+  const weird = { ...UP, priceVsMA60Pct: -5, aboveMA60Days: 0, change5DPct: -1 }
+  assert.equal(decideRegime(both(weird)).regime, 'DOWNTREND')
+})
+
+check('★ 60일선을 크게 이탈했으면 5일 반등이 있어도 하락장이다', () => {
+  // 실제 2026-08-05 KOSPI: 60일선 -14.02%, 20일선 -1.13%, 5일 +16.51%, 60일선 상회 0일.
+  // 초안 스펙은 DOWNTREND에 `change5DPct < 0`을 요구해 이 날이 탈락했고, CORRECTION은
+  // 60일선 지지를 요구하므로 어느 조건에도 안 걸려 **SIDEWAYS**로 떨어졌다 —
+  // SIDEWAYS는 allowNewEntry: true라 하락장 한복판에서 신규 진입이 열린다.
+  const rebound = { priceVsMA60Pct: -14.02, priceVsMA20Pct: -1.13, change5DPct: 16.51, aboveMA60Days: 0 }
+  assert.equal(decideRegime(both(rebound)).regime, 'DOWNTREND')
+  assert.equal(paramsFor(decideRegime(both(rebound)).regime).allowNewEntry, false)
+  // 60일선을 회복하면 그때 다른 국면이 열린다(영원히 갇히지 않는다)
+  assert.notEqual(decideRegime(both({ ...rebound, priceVsMA60Pct: 1 })).regime, 'DOWNTREND')
+})
+
+check('★ 실시간가와 캔들이 어긋나도 60일선 아래면 하락장이다 (두 번째 갭 경로)', () => {
+  // priceVsMA60Pct는 실시간 지수, aboveMA60Days는 캔들 종가로 계산된다. 갭하락 개장이나
+  // 일봉 미갱신으로 두 원천이 어긋나면 `aboveMA60Days === 0` 연언이 DOWNTREND를 탈락시켰고,
+  // CORRECTION은 60일선 지지를 요구하므로 SIDEWAYS(신규 진입 허용)로 떨어졌다.
+  const skewed = { priceVsMA60Pct: -3, aboveMA60Days: 2, priceVsMA20Pct: 0 }
+  assert.equal(decideRegime(both(skewed)).regime, 'DOWNTREND')
+  assert.equal(paramsFor(decideRegime(both(skewed)).regime).allowNewEntry, false)
+})
+
+check('판정에 쓰이지 않는 지표가 없어도 판정한다 (거부는 손실한도를 느슨하게 만든다)', () => {
+  // change5DPct·aboveMA60Days는 evidence 표시용이다. 이것 때문에 판정을 거부하면
+  // regime.json이 갱신되지 않아 국면 손실한도 조임(DOWNTREND -2%)을 잃는다.
+  const r = decideRegime(both({ ...DOWN, change5DPct: null, aboveMA60Days: null }))
+  assert.equal(r.ok, true)
+  assert.equal(r.regime, 'DOWNTREND')
+})
+
+check('★ 밴드 경계 양쪽 — ±B 안쪽은 중립대라 SIDEWAYS로 떨어진다', () => {
+  // UPTREND는 +B "초과"여야 한다
+  assert.equal(decideRegime(both({ priceVsMA20Pct: B, priceVsMA60Pct: B, aboveMA20Days: 5 })).regime, 'SIDEWAYS')
+  assert.equal(
+    decideRegime(both({ priceVsMA20Pct: B + 0.01, priceVsMA60Pct: B + 0.01, aboveMA20Days: 5 })).regime,
+    'UPTREND',
+  )
+  // CORRECTION은 -B "미만"이어야 한다
+  assert.equal(decideRegime(both({ priceVsMA20Pct: -B })).regime, 'SIDEWAYS')
+  assert.equal(decideRegime(both({ priceVsMA20Pct: -B - 0.01 })).regime, 'CORRECTION')
+})
+
+check('★ UPTREND는 20일선 상회 2일 이상을 요구한다 (하루짜리 반등을 추세로 보지 않는다)', () => {
+  assert.equal(decideRegime(both({ ...UP, aboveMA20Days: 1 })).regime, 'SIDEWAYS')
+  assert.equal(decideRegime(both({ ...UP, aboveMA20Days: 2 })).regime, 'UPTREND')
+})
+
+check('★ 두 지수가 다르면 더 보수적인 쪽을 채택한다', () => {
+  assert.equal(decideRegime({ KOSPI: ix(UP), KOSDAQ: ix(DOWN) }).regime, 'DOWNTREND')
+  assert.equal(decideRegime({ KOSPI: ix(CORR), KOSDAQ: ix(UP) }).regime, 'CORRECTION')
+  assert.equal(decideRegime({ KOSPI: ix({}), KOSDAQ: ix(UP) }).regime, 'SIDEWAYS')
+})
+
+check('★ 히스테리시스: 나빠지는 방향은 즉시 (확인을 요구하지 않는다)', () => {
+  assert.equal(decideRegime(both(DOWN), 'UPTREND').regime, 'DOWNTREND')
+  assert.equal(decideRegime(both(CORR), 'UPTREND').regime, 'CORRECTION')
+})
+
+check('★ 히스테리시스: 완화는 2B 초과 확인 + 한 단계씩 — 둘 다 요구한다', () => {
+  // 2B 이하 개선이면 완화하지 않는다 (이전 국면 유지)
+  const weak = { priceVsMA20Pct: 2 * B, priceVsMA60Pct: 4, aboveMA20Days: 12 }
+  assert.equal(decideRegime(both(weak), 'DOWNTREND').regime, 'DOWNTREND')
+  // 2B를 넘겨도 한 단계씩만 — DOWNTREND에서 UPTREND로 하루에 점프하지 않는다
+  const strong = { priceVsMA20Pct: 2 * B + 0.01, priceVsMA60Pct: 4, aboveMA20Days: 12 }
+  assert.equal(decideRegime(both(strong), 'DOWNTREND').regime, 'CORRECTION')
+  // 개선이 지속되면 그다음 단계가 열린다
+  assert.equal(decideRegime(both(strong), 'CORRECTION').regime, 'SIDEWAYS')
+  assert.equal(decideRegime(both(strong), 'SIDEWAYS').regime, 'UPTREND')
+})
+
+check('★ 인접 단계 완화도 확인을 면제받지 않는다 (비중 10→15%가 조용히 열리던 구멍)', () => {
+  const weak = { priceVsMA20Pct: 2 * B, priceVsMA60Pct: 4, aboveMA20Days: 12 } // UPTREND 후보
+  assert.equal(decideRegime(both(weak), 'SIDEWAYS').regime, 'SIDEWAYS')
+  assert.equal(paramsFor(decideRegime(both(weak), 'SIDEWAYS').regime).positionSizePct, 10)
+})
+
+check('★ 완화 판정은 두 지수 중 나쁜 쪽을 본다 (한쪽만 좋으면 완화하지 않는다)', () => {
+  const r = decideRegime({ KOSPI: ix({ ...UP, priceVsMA20Pct: 5 }), KOSDAQ: ix({ ...UP, priceVsMA20Pct: 0.6 }) }, 'DOWNTREND')
+  assert.equal(r.regime, 'DOWNTREND')
+})
+
+check('★ 표본이 60봉 미만이면 판정을 거부한다 (추측으로 채우지 않는다)', () => {
+  const r = decideRegime({ KOSPI: ix({ sampleCandles: 59 }), KOSDAQ: ix() })
+  assert.equal(r.ok, false)
+  assert.match(r.reason, /표본 부족/)
+  // 지수 자체가 없어도 거부
+  assert.equal(decideRegime({ KOSPI: ix() }).ok, false)
+  // 판정에 쓰이는 지표가 null/NaN이면 거부 — undefined 비교로 "이상 없음" 통과 금지
+  for (const f of ['priceVsMA20Pct', 'priceVsMA60Pct', 'aboveMA20Days']) {
+    assert.equal(decideRegime({ KOSPI: ix({ [f]: null }), KOSDAQ: ix() }).ok, false, f)
+  }
+})
+
+check('★ params는 §4.1 표 값 그대로 — 판정이 값을 조정하지 않는다', () => {
+  assert.deepEqual(paramsFor('UPTREND'), {
+    maxPositions: 5, positionSizePct: 15, stopLossPct: -4.0, takeProfit1Pct: 6.0,
+    takeProfit2Pct: 12.0, maxDailyLossPct: -5.0, allowNewEntry: true, trailingStopPct: 3.0,
+  })
+  assert.equal(paramsFor('SIDEWAYS').maxPositions, 3)
+  assert.equal(paramsFor('CORRECTION').stopLossPct, -2.5)
+  // DOWNTREND는 신규 진입 금지 — 어떤 경로로도 뒤집히지 않아야 한다
+  assert.equal(paramsFor('DOWNTREND').allowNewEntry, false)
+  assert.equal(paramsFor('DOWNTREND').maxPositions, 0)
+  // trailingStopPct는 |stopLossPct| × 0.75 (§4.1 예시·운영값과 일치)
+  assert.equal(paramsFor('DOWNTREND').trailingStopPct, 1.5)
+  // build-plan이 요구하는 키가 전부 있고 양수 조건도 만족한다
+  for (const r of ['UPTREND', 'SIDEWAYS', 'CORRECTION']) {
+    const p = paramsFor(r)
+    for (const k of ['stopLossPct', 'takeProfit1Pct', 'takeProfit2Pct', 'positionSizePct', 'trailingStopPct']) {
+      assert.ok(Number.isFinite(p[k]), `${r}.${k}`)
+    }
+    assert.ok(p.trailingStopPct > 0, r)
+  }
+})
+
+check('★ 이전 국면 신선도 — 5거래일 넘게 낡으면 히스테리시스 근거로 쓰지 않는다', () => {
+  const now = new Date('2026-08-06T09:00:00+09:00') // 목요일
+  assert.equal(isPrevFresh('2026-08-06', now), true) // 오늘 재실행
+  assert.equal(isPrevFresh('2026-08-05', now), true)
+  assert.equal(isPrevFresh('2026-07-30', now), true) // 5거래일
+  assert.equal(isPrevFresh('2026-07-29', now), false) // 6거래일
+  assert.equal(isPrevFresh(null, now), false)
+  assert.equal(isPrevFresh('2026-08-07', now), false) // 미래 날짜는 오염
+  assert.equal(isPrevFresh('20260805', now), false)
+})
+
+check('★ 같은 날 재실행이 완화 단계를 누적하지 않는다 (멱등)', () => {
+  const now = new Date('2026-08-06T09:00:00+09:00')
+  const strong = { priceVsMA20Pct: 2 * B + 0.01, priceVsMA60Pct: 4, aboveMA20Days: 12 }
+
+  // 1회차: 어제 DOWNTREND → 한 단계 완화 → CORRECTION, 기준(base)은 DOWNTREND로 기록
+  const base1 = hysteresisInput({ asOfDate: '2026-08-05', regime: 'DOWNTREND' }, now)
+  assert.equal(base1, 'DOWNTREND')
+  const r1 = decideRegime(both(strong), base1)
+  assert.equal(r1.regime, 'CORRECTION')
+
+  // 2·3회차: 오늘 파일을 다시 읽어도 기준은 여전히 DOWNTREND라 결과가 같다.
+  // 이 가드가 없으면 prev.regime(=CORRECTION)을 읽어 SIDEWAYS → UPTREND로 누적된다.
+  let file = { asOfDate: '2026-08-06', regime: r1.regime, hysteresisBase: base1 }
+  for (let i = 0; i < 3; i++) {
+    const base = hysteresisInput(file, now)
+    assert.equal(base, 'DOWNTREND', `${i + 2}회차 기준`)
+    const r = decideRegime(both(strong), base)
+    assert.equal(r.regime, 'CORRECTION', `${i + 2}회차 결과`)
+    file = { asOfDate: '2026-08-06', regime: r.regime, hysteresisBase: base }
+  }
+
+  // 히스테리시스 없이 만들어진 오늘 파일(base=null)을 다시 읽어도 완화가 시작되지 않는다
+  assert.equal(hysteresisInput({ asOfDate: '2026-08-06', regime: 'DOWNTREND', hysteresisBase: null }, now), null)
+  // 어제 파일이면 정상적으로 그 국면을 기준으로 쓴다
+  assert.equal(hysteresisInput({ asOfDate: '2026-08-05', regime: 'SIDEWAYS' }, now), 'SIDEWAYS')
+  // 오염된 값은 무시
+  assert.equal(hysteresisInput({ asOfDate: '2026-08-05', regime: 'BULL' }, now), null)
+  assert.equal(hysteresisInput(null, now), null)
+})
+
+check('★ evidence는 §4.1의 3~5개를 항상 만족한다 (두 지수가 같아도)', () => {
+  const mixed = decideRegime({ KOSPI: ix(UP), KOSDAQ: ix(DOWN) }, 'SIDEWAYS')
+  assert.ok(mixed.evidence.length >= 3 && mixed.evidence.length <= 5, `${mixed.evidence.length}개`)
+  assert.match(mixed.evidence[0], /KOSPI 20일선 대비 \+3%/)
+  assert.ok(mixed.evidence.some((e) => /불일치/.test(e)))
+  assert.ok(mixed.confidence >= 0 && mixed.confidence <= 1)
+
+  // 두 지수가 같은 국면 + 히스테리시스 미적용이면 지수 2줄뿐이라 3개에 미달했다(실측 결함).
+  for (const [ind, prev] of [[both(DOWN), null], [both(UP), null], [both({}), 'SIDEWAYS'], [both(DOWN), 'DOWNTREND']]) {
+    const r = decideRegime(ind, prev)
+    assert.ok(r.evidence.length >= 3 && r.evidence.length <= 5, `${r.evidence.length}개`)
+    // 판정 요약에는 재현에 필요한 밴드·이전 국면이 들어 있다
+    assert.match(r.evidence[r.evidence.length - 1], /밴드 ±/)
+  }
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
