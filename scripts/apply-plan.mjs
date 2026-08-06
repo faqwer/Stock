@@ -13,7 +13,8 @@
  *   - asOfDate = 오늘(KST)
  *   - DOWNTREND면 candidates.length === 0
  *   - 각 candidate: splits 합=100%, stopLoss<price, tp 오름차순
- *   - --no-price-check가 아니면 KIS 시세로 sanity(가격이 현재가와 ±30% 이내)
+ *   - --no-price-check가 아니면 KIS 시세로 sanity(가격이 현재가와 ±30% 이내) + 상태·재무
+ *     게이트(§7.5). 재무 게이트는 정상 경로에서 build-plan 캐시가 히트해 KIS 0건.
  *   - --no-cash-check가 아니면 KIS 주문가능현금과 예산 합계 대조(부족률 10% 이내면 비례 축소)
  */
 
@@ -24,6 +25,10 @@ import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
 import { statePath, writeJSON } from '../engine/state.mjs'
+// 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
+// 잠근 정의와 갈라진다.
+import { financialVerdict, screenStatus } from './build-plan.mjs'
+import { getFundamentals } from './financial-snapshot.mjs'
 
 const args = process.argv.slice(2)
 const skipPriceCheck = args.includes('--no-price-check')
@@ -31,7 +36,8 @@ const skipCashCheck = args.includes('--no-cash-check')
 const draftPath = args.find((a) => !a.startsWith('--'))
 if (!draftPath) {
   process.stderr.write(
-    '사용: node --env-file=.env scripts/apply-plan.mjs <draft.json> [--no-price-check] [--no-cash-check]\n',
+    '사용: node --env-file=.env scripts/apply-plan.mjs <draft.json> [--no-price-check] [--no-cash-check]\n' +
+      '  --no-price-check: 시세 sanity + 상태·재무 게이트 스킵(가격 검사가 꺼진 상태에서 재무만 도는 것은 일관성 없음)\n',
   )
   process.exit(2)
 }
@@ -153,7 +159,7 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
 // ---------- 가격 sanity (KIS 시세 대조) ----------
 
 if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
-  process.stderr.write(`가격 sanity 검사 (${plan.candidates.length}종목)...\n`)
+  process.stderr.write(`가격 sanity + 상태·재무 게이트 (${plan.candidates.length}종목)...\n`)
   for (let i = 0; i < plan.candidates.length; i++) {
     const c = plan.candidates[i]
     try {
@@ -174,6 +180,23 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
       const drift = Math.abs(c.entry?.splits?.[0]?.price - q.price) / q.price
       if (drift > 0.30) {
         push(`candidates[${i}].entry.splits[0].price`, `현재가와 ${(drift * 100).toFixed(1)}% 편차`)
+      }
+      // 상태 게이트 — 위에서 이미 부른 q.status를 그대로 넘긴다(KIS 추가 호출 0건).
+      // 수동 draft에서 관리·정지·정리매매·유의·과열·시장경고·시가총액 미달을 잡는다.
+      // 사유가 나오면 즉시 다음 후보로 넘긴다 — 재무 게이트까지 돌리면 rate limiter가 밀리고
+      // (본느 226340 실측: 6건 몰림), 어차피 draft 전체가 거부되므로 판정 반복은 무의미하다.
+      const badStatus = screenStatus(q.status)
+      if (badStatus) {
+        push(`candidates[${i}]`, `상태 게이트 — ${badStatus}`)
+        continue
+      }
+      // 재무 게이트 — 정상 경로는 build-plan이 방금 채운 캐시가 히트(KIS 0건).
+      // 수동 경로 캐시 미스면 종목당 6건, 08:30~08:50 장전 구간이므로 §5.3 한도 안이다.
+      try {
+        const badFin = financialVerdict(await getFundamentals(c.ticker))
+        if (badFin) push(`candidates[${i}]`, `재무 게이트 — ${badFin}`)
+      } catch (e) {
+        push(`candidates[${i}]`, `재무 수집 실패: ${e.message}`)
       }
     } catch (e) {
       push(`candidates[${i}]`, `시세 조회 실패: ${e.message}`)

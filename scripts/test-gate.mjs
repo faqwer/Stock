@@ -2,16 +2,23 @@
 /**
  * 리스크 판정 순수 함수 회귀 테스트. 네트워크·계좌 불필요.
  *
- *   node scripts/test-gate.mjs
+ *   node scripts/test-gate.mjs                    # 순수 함수 케이스만 (기본)
+ *   node --env-file=.env scripts/test-gate.mjs --integration
+ *                                                 # apply-plan spawn 통합 케이스 포함 (KIS 필요)
  *
  * 지키는 불변식:
  *   - 미체결 주문이 있는 종목에 일일손실 청산 주문을 겹쳐 내지 않는다
  *     (겹치면 attachPending이 기존 orderId를 덮어써 체결 추적이 끊긴다)
  *   - 임계 판정과 시그널 생성이 분리되어, 트립 후 평가손이 회복돼도 청산이 중단되지 않는다
  *   - qty NaN이 진입 시그널을 통과하지 못한다
+ *   - apply-plan.mjs가 상태·재무 게이트를 실제로 호출한다 (--integration에서만 검증)
  */
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
 import {
@@ -1150,5 +1157,140 @@ check('★ 등급은 판정하지 않는다 — 매매 가부만 가른다', () 
   assert.equal(r, null)
   assert.equal(planCandidate(planArgs()).candidate.financialGrade, null)
 })
+
+// ---------------------------------------------------------------------------
+// apply-plan 게이트 이중 배치 (세션 3.5 · WORK-2026-08-06 §7.5)
+// ---------------------------------------------------------------------------
+// build-plan에만 있던 게이트를 apply-plan도 호출하도록 잠근다. 순수 함수 조합 케이스는
+// 963~1017행이 이미 잠갔으므로 여기서 재확인해봤자 회귀를 못 잡는다 — apply-plan의
+// 게이트 호출부를 통째로 지워도 통과하기 때문이다. 세션 3.5 code-reviewer 권고 2에 따라
+// **apply-plan.mjs를 실제 spawn하는 통합 케이스**로 대체한다.
+//
+// 통합 케이스는 KIS가 필요하므로 `--integration` 플래그로 옵트인. 기본 실행(CI·개발 로컬
+// KIS 없이)에서는 상단의 순수 함수 케이스만 돈다.
+if (process.argv.includes('--integration')) {
+  console.log('\napply-plan 게이트 이중 배치 — 통합 (세션 3.5 · --integration)')
+
+  const projectRoot = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+  const applyPlan = join(projectRoot, 'scripts', 'apply-plan.mjs')
+  const stateDir = join(projectRoot, 'state')
+  const kstDate = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)
+  const outPath = join(stateDir, `plan-${kstDate}.json`)
+
+  // 정상 draft를 만들기 전에 005930 실측가를 얻어 splits/손절/익절을 그 근처에 배치한다.
+  // 시세 sanity는 ±30% 편차, 손절 < 현재가, 익절 > 현재가를 모두 만족해야 한다.
+  const { getPrice } = await import('../engine/kis/quote.mjs')
+  const ref = await getPrice('005930')
+  const refPrice = ref.price
+  process.stdout.write(`     005930 실측가 ${refPrice.toLocaleString('ko-KR')}원 기준으로 draft 구성\n`)
+
+  // ---- 프로세스 간 limiter 부재 대응 ----
+  // engine/kis/limiter는 in-process 상태만 관리한다. 최상단 getPrice와 spawn된 apply-plan의
+  // 첫 getPrice가 KIS 서버 쪽 초당 카운터에 겹쳐 걸리는 사례(3회 중 1회)가 재현돼, spawn 전에
+  // 여유 대기를 둔다. `sleep`은 아래에서 재사용한다.
+  const sleepMs = async (ms) => new Promise((r) => setTimeout(r, ms))
+  await sleepMs(2000)
+
+  // 정상 draft 스켈레톤. 캐시 히트가 확인된 005930을 쓴다 — 재무 조회 KIS 0건, getPrice만 1건.
+  const draft = (overrides = {}) => ({
+    asOfDate: kstDate,
+    regime: 'SIDEWAYS',
+    cashKRW: 100_000_000,
+    candidates: [
+      {
+        ticker: '005930',
+        name: '삼성전자',
+        market: 'KOSPI',
+        budgetKRW: 10_000_000,
+        conviction: 'MEDIUM',
+        riskReward: 2.0,
+        entry: {
+          mode: 'LIMIT_ON_DIP',
+          // minPrice는 손절가보다 위, 1차 분할가 이하여야 한다.
+          minPrice: Math.floor(refPrice * 0.92 / 100) * 100,
+          splits: [{ price: Math.floor(refPrice * 0.98 / 100) * 100, pctOfBudget: 100 }],
+        },
+        stopLoss: {
+          price: Math.floor(refPrice * 0.90 / 100) * 100, // 현재가·minPrice보다 아래
+          pct: -8,
+        },
+        takeProfit: [{
+          price: Math.ceil(refPrice * 1.15 / 100) * 100, // 현재가보다 위 → 즉시 익절 안 됨
+          pct: 15,
+          sellPctOfPosition: 100,
+        }],
+      },
+    ],
+    ...overrides,
+  })
+
+  // 각 spawn은 독립 프로세스라 engine/kis/limiter의 in-process 카운터를 공유하지 않는다.
+  // 짧은 간격으로 연달아 spawn하면 KIS 서버 쪽 초당 한도(§5.3)에 걸린다. 케이스 사이에
+  // 2초 대기로 안전 여유를 둔다.
+  const run = (draftObj) => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'test-gate-'))
+    const draftPath = join(tmpDir, 'draft.json')
+    writeFileSync(draftPath, JSON.stringify(draftObj))
+    // 저장된 실계획을 보호한다 — spawn 전 백업, 후 복원.
+    // apply-plan은 성공 시 state/plan-YYYY-MM-DD.json에 원자적으로 쓰기 때문에 기존 파일을
+    // 덮어쓴다. 개발자 로컬에 오늘 계획이 이미 있으면 파괴하지 않도록 감싼다.
+    const hadExisting = existsSync(outPath)
+    const backup = hadExisting ? readFileSync(outPath) : null
+    try {
+      const t0 = Date.now()
+      // --no-cash-check로 KIS 계좌 조회를 뺀다(게이트 회귀 검증에는 무관). --no-price-check는
+      // 붙이지 않는다 — 그러면 게이트 자체가 스킵되어 이 테스트의 의미가 사라진다.
+      const proc = spawnSync(
+        process.execPath,
+        ['--env-file=.env', applyPlan, draftPath, '--no-cash-check'],
+        { cwd: projectRoot, encoding: 'utf8', timeout: 30_000 },
+      )
+      return {
+        exitCode: proc.status,
+        stdout: proc.stdout ?? '',
+        stderr: proc.stderr ?? '',
+        elapsedMs: Date.now() - t0,
+        saved: existsSync(outPath) && (!hadExisting || readFileSync(outPath).length !== (backup?.length ?? -1)),
+      }
+    } finally {
+      // 새로 저장된 파일은 지우고, 기존 파일은 원상복구한다.
+      if (hadExisting) writeFileSync(outPath, backup)
+      else if (existsSync(outPath)) unlinkSync(outPath)
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  }
+
+  const case1 = run(draft())
+  check('★ 통합 — 정상 draft(005930)는 exit 0 · 파일 저장', () => {
+    assert.equal(case1.exitCode, 0, `stderr:\n${case1.stderr}`)
+    assert.equal(case1.saved, true, '파일이 저장되지 않았다')
+    // 실행 시간 기록 — 캐시 히트 상황에서 KIS 호출은 getPrice 1건뿐이어야 한다.
+    console.log(`     (elapsed ${case1.elapsedMs}ms)`)
+  })
+
+  await sleepMs(2000)
+  // 상태 게이트 사유가 나오는 실측 종목으로 게이트 호출부의 존재를 잠근다. 관리종목/시장경고
+  // 실측 종목은 시간이 지나면 상태가 바뀌므로 **시가총액 미달 KOSDAQ 종목**을 쓴다 —
+  // 대형주로 편입될 여지가 거의 없어 상태 게이트가 항상 사유를 뱉는다. 226340(본느)은 세션
+  // 3.5 실측에서 시가총액 401억으로 확인된 종목. 상태가 바뀌어 통과하기 시작하면 실측
+  // 시나리오가 사라졌다는 뜻이므로 종목을 갱신한다.
+  //
+  // 권고 1(상태 사유 즉시 continue) 반영으로 이 케이스에서 재무 게이트까지 안 돈다 — rate
+  // limit 초과가 사라졌는지 stderr로 실측 확인한다.
+  const case2 = run(draft({
+    candidates: [{ ...draft().candidates[0], ticker: '226340', name: '본느', market: 'KOSDAQ' }],
+  }))
+  check('★ 통합 — 상태 게이트 사유는 stderr에 "상태 게이트" 문자열이 실려야 한다 (게이트 호출부 존재 회귀)', () => {
+    assert.notEqual(case2.exitCode, 0, `exit 코드가 0이다 (stderr: ${case2.stderr})`)
+    // 게이트 호출부가 지워지면 이 문자열이 나오지 않는다 — 회귀 잠금 핵심.
+    assert.match(case2.stderr, /상태 게이트/, `stderr에 "상태 게이트"가 없다:\n${case2.stderr}`)
+    assert.equal(case2.saved, false, '파일이 저장됐다')
+    // 권고 1 검증: 재무 게이트가 돌지 않아야 한다 → rate limit 초과 사유가 없어야 한다.
+    assert.doesNotMatch(case2.stderr, /초당 거래건수 초과/, `재무 게이트가 돌아 rate limit이 발생했다 — 권고 1(즉시 continue) 미반영:\n${case2.stderr}`)
+    console.log(`     (elapsed ${case2.elapsedMs}ms · rate limit 초과 없음 확인)`)
+  })
+} else {
+  console.log('\napply-plan 통합 케이스는 스킵됨 — 활성화: node --env-file=.env scripts/test-gate.mjs --integration')
+}
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
