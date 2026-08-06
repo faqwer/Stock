@@ -22,7 +22,13 @@ import { getToken, kisConfig, commonHeaders } from '../engine/kis/auth.mjs'
 import { acquire } from '../engine/kis/limiter.mjs'
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const CACHE_DIR = join(ROOT, 'cache', 'fundamentals')
+/**
+ * ⚠️ `cache/fundamentals/`가 **아니다.** 그 경로는 `fundamental-analyst`(LLM)가 자기 **판정**을
+ * (`cachedAt`·`grade`·`tradeAllowed`) 쓰는 곳이고 `trade-strategist`가 그걸 게이트로 읽는다.
+ * 이 스크립트의 **원시 스냅샷**을 같은 경로에 쓰면 `build-plan`이 매일 덮어써
+ * 에이전트의 `tradeAllowed: false`가 소리 없이 사라진다. 산출물이 다르므로 경로를 가른다.
+ */
+const CACHE_DIR = join(ROOT, 'cache', 'fundamentals-raw')
 const TTL_MS = 30 * 86400_000
 
 /**
@@ -30,8 +36,10 @@ const TTL_MS = 30 * 86400_000
  * 2: 손익계산서·대차대조표 추가(영업이익 절대값·자본총계). D 게이트가 이 둘을 요구하는데
  *    v1 캐시에는 없어서, 버전 없이 두면 게이트가 "자본총계 없음"으로 전 종목을 fail-closed
  *    배제한다 — 시스템이 조용히 멈춘다.
+ * 3: `fiscalYearEndMonth` 추가. 손익계산서가 **누적(YTD)** 값이라 분기 영업이익을 복원해야
+ *    하는데, 회계연도 경계를 결산월 없이는 가를 수 없다.
  */
-const SCHEMA = 2
+const SCHEMA = 3
 
 const cachePathOf = (ticker) => join(CACHE_DIR, `${ticker}.json`)
 
@@ -97,6 +105,10 @@ async function fetchQuoteValuation(ticker, kis, token) {
     pbr: num(o.pbr),
     marketCap: num(o.hts_avls) != null ? num(o.hts_avls) * 100_000_000 : null, // 시가총액(억) → 원
     currentPrice: num(o.stck_prpr),
+    // 결산월. 손익계산서의 누적(YTD) 값을 분기로 되돌릴 때 회계연도 경계를 가른다.
+    // 2026-08-06 실측: 확인한 6종목 전부 '12'(역년)였으나, 결산월이 다른 회사가 있으므로
+    // 값을 읽어 쓴다 — 역년이라고 가정하면 3월 결산 회사의 분기 복원이 조용히 틀어진다.
+    fiscalYearEndMonth: /^(0?[1-9]|1[0-2])$/.test(o.stac_month ?? '') ? Number(o.stac_month) : null,
   }
 }
 
@@ -131,6 +143,7 @@ async function collect(ticker) {
     schema: SCHEMA,
     fetchedAt: Date.now(),
     period: r.stac_yymm ?? inc.stac_yymm ?? null,
+    fiscalYearEndMonth: val.fiscalYearEndMonth ?? null,
     valuation: {
       per: val.per,
       pbr: val.pbr,
@@ -164,9 +177,6 @@ async function collect(ticker) {
       operatingIncome: income.map((q) => num(q.bsop_prti)),
       revenue: income.map((q) => num(q.sale_account)),
       netIncome: income.map((q) => num(q.thtr_ntin)),
-      revenueLatest: num(inc.sale_account),
-      opIncomeLatest: num(inc.bsop_prti),
-      netIncomeLatest: num(inc.thtr_ntin),
     },
     // 원시 최신 스냅샷도 유지 (LLM 프롬프트에서는 미사용, 디버그·재해석용)
     _raw: { ratio: r, stability: s, profit: pf, income: inc, balance: bs },
@@ -174,8 +184,31 @@ async function collect(ticker) {
 }
 
 /**
+ * D 게이트가 반드시 필요로 하는 지표. 하나라도 없으면 **캐시하지 않는다.**
+ *
+ * 일시 장애나 업종별 필드 차이로 빈 응답이 오면 `rt_cd=0 · output=[]`가 되어 전 필드가
+ * `null`인 스냅샷이 만들어진다. 그걸 캐시에 굳히면 **30일짜리 무조건 배제**가 고착돼,
+ * `schema` 버전이 막으려던 "조용한 정지"를 그대로 재현한다 — 게이트 실패보다 나쁜 것이
+ * 캐시된 게이트 실패다. 캐시하지 않으면 다음 실행에서 다시 시도한다.
+ *
+ * 분기 2개를 복원하려면 누적 기간이 **3개** 필요하다(최근 2개 각각에 직전 기간이 있어야 한다).
+ */
+function gateCriticalMissing(d) {
+  if (!Number.isFinite(d.stability?.debtRatioPct)) return 'stability.debtRatioPct'
+  if (!Number.isFinite(d.stability?.totalEquity)) return 'stability.totalEquity'
+  if (!Number.isInteger(d.fiscalYearEndMonth)) return 'fiscalYearEndMonth'
+  const p = d.history?.period
+  const o = d.history?.operatingIncome
+  if (!Array.isArray(p) || !Array.isArray(o) || p.length < 3 || o.length < 3) return 'history.operatingIncome'
+  return null
+}
+
+/**
  * 종목 1건의 재무 스냅샷. 캐시 히트면 KIS 호출 0건, 미스면 6건.
- * 실패는 예외로 던진다 — 호출자가 fail-closed(해당 종목 제외)로 다룬다.
+ *
+ * 수집은 됐지만 게이트 필수 지표가 빠진 경우 `incomplete`를 달아 **캐시하지 않고** 반환한다.
+ * 호출자(`build-plan`)의 게이트가 fail-closed라 그날 그 종목만 제외되고, 다음 실행에서
+ * 다시 시도한다. 네트워크·인증 실패는 예외로 던진다.
  */
 export async function getFundamentals(ticker, { refresh = false } = {}) {
   if (!/^\d{6}$/.test(String(ticker))) throw new Error(`국내 ticker는 6자리 숫자여야 합니다: ${ticker}`)
@@ -184,6 +217,11 @@ export async function getFundamentals(ticker, { refresh = false } = {}) {
     if (cached) return cached
   }
   const data = await collect(ticker)
+  const missing = gateCriticalMissing(data)
+  if (missing) {
+    data.incomplete = missing
+    return data
+  }
   writeCache(ticker, data)
   return data
 }
@@ -195,11 +233,8 @@ async function main() {
     process.stderr.write('사용: node --env-file=.env scripts/financial-snapshot.mjs <ticker6자리> [--refresh]\n')
     process.exit(2)
   }
-  const refresh = args.includes('--refresh')
-  if (!refresh && readCache(ticker)) {
-    process.stderr.write(`[cache hit] ${ticker}\n`)
-  }
-  const data = await getFundamentals(ticker, { refresh })
+  const data = await getFundamentals(ticker, { refresh: args.includes('--refresh') })
+  if (data.incomplete) process.stderr.write(`[미캐시] 필수 지표 누락: ${data.incomplete}\n`)
   process.stdout.write(JSON.stringify(data, null, 2) + '\n')
 }
 

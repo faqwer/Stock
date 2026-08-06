@@ -77,6 +77,67 @@ export function screenStatus(status) {
 }
 
 /**
+ * 호가단위 판정에 쓸 시장. **후보 파일의 `market` 라벨을 믿지 않는다** — 전환기에는
+ * `stock-screener`(LLM)가 만든 계획도 같은 필드를 채우고, 오라벨은 호가 비적합가 →
+ * **KIS 주문 거부**를 만든다(세션 1이 고친 것과 같은 경로).
+ *
+ * 2026-08-06 실측한 `rprs_mrkt_kor_name`: KOSPI 종목 `'KOSPI200'`·`'KOSPI'`,
+ * KOSDAQ 종목 `'KOSDAQ'`·`'KSQ150'`.
+ *
+ * **모르는 값은 KOSPI로 접는다** — KOSPI 호가(500·1,000)는 100의 배수라 KOSDAQ에서도
+ * 유효한 가격이 나오지만, 역방향(KOSDAQ 100원 호가를 고가 KOSPI 종목에)은 거부된다.
+ */
+export function resolveMarket(marketName) {
+  return /^(KOSDAQ|KSQ)/i.test(String(marketName ?? '')) ? 'KOSDAQ' : 'KOSPI'
+}
+
+/** `stac_yymm`(YYYYMM)이 속한 회계연도. 결산월이 12면 역년과 같다. */
+function fiscalYearOf(period, fyEndMonth) {
+  const s = String(period ?? '')
+  if (!/^\d{6}$/.test(s)) return null
+  const y = Number(s.slice(0, 4))
+  const m = Number(s.slice(4, 6))
+  if (!(m >= 1 && m <= 12)) return null
+  return m <= fyEndMonth ? y : y + 1
+}
+
+/**
+ * KIS 손익계산서의 **누적(YTD)** 영업이익을 분기값으로 되돌린다. 최신이 앞.
+ *
+ * ⚠️ 이 복원 없이 누적값을 그대로 "2기 연속 적자"로 재면 **양방향으로 틀린다.**
+ *  - 통과 오류(돈이 걸린다): 067290 실측 — `202409=128 → 202412=100`이라 **Q4가 −28 적자**인데
+ *    누적은 둘 다 양수다. 게이트가 잡아야 할 회사를 놓친다.
+ *  - 배제 오류: 한 분기 손실이 그 회계연도 남은 모든 누적값을 음수로 오염시켜, 직전 분기가
+ *    흑자인 회사를 최대 4기 동안 배제한다.
+ *
+ * 회계연도가 바뀌는 자리에서는 누적 = 그 분기다. 판단할 근거(다음 기간·결산월)가 없으면
+ * **추측하지 않고 `null`을 낸다** — 호출자가 fail-closed로 배제한다.
+ */
+export function quarterlyOperatingIncome(periods, cumulative, fyEndMonth, count = 2) {
+  if (!Array.isArray(periods) || !Array.isArray(cumulative)) return null
+  if (!Number.isInteger(fyEndMonth) || fyEndMonth < 1 || fyEndMonth > 12) return null
+
+  const out = []
+  for (let i = 0; i < count; i++) {
+    const v = cumulative[i]
+    const fy = fiscalYearOf(periods[i], fyEndMonth)
+    if (!Number.isFinite(v) || fy === null) return null
+    // 다음 기간이 없으면 이것이 회계연도 첫 기간인지 알 수 없다
+    if (i + 1 >= periods.length) return null
+    const fyPrev = fiscalYearOf(periods[i + 1], fyEndMonth)
+    if (fyPrev === null) return null
+    if (fyPrev !== fy) {
+      out.push(v) // 회계연도 첫 기간 — 누적이 곧 분기
+      continue
+    }
+    const prev = cumulative[i + 1]
+    if (!Number.isFinite(prev)) return null
+    out.push(v - prev)
+  }
+  return out
+}
+
+/**
  * 재무 D 게이트. 통과면 `null`, 아니면 제외 사유.
  *
  * **A/B/C 등급은 판정하지 않는다**(업종 보정 없는 등급은 오판을 만든다 — §2.3-D).
@@ -89,6 +150,7 @@ export function screenStatus(status) {
  */
 export function financialVerdict(f) {
   if (!f || typeof f !== 'object') return '재무 수집 실패'
+  if (f.incomplete) return `재무 필수 지표 누락 (${f.incomplete})`
 
   const debt = f.stability?.debtRatioPct
   if (!Number.isFinite(debt)) return '부채비율 없음'
@@ -98,12 +160,10 @@ export function financialVerdict(f) {
   if (!Number.isFinite(equity)) return '자본총계 없음'
   if (equity <= 0) return `자본잠식 (자본총계 ${equity})`
 
-  // KIS 손익계산서는 누적(YTD) 값이고 최신이 앞이다. 2개 기간 모두 적자면 배제.
-  const ops = f.history?.operatingIncome
-  if (!Array.isArray(ops) || ops.length < 2) return '영업이익 이력 부족'
-  const [q0, q1] = ops
-  if (!Number.isFinite(q0) || !Number.isFinite(q1)) return '영업이익 값 없음'
-  if (q0 < 0 && q1 < 0) return `영업이익 2기 연속 적자 (${q0}, ${q1})`
+  // 누적(YTD)을 분기로 되돌린 뒤 본다 — 누적값을 그대로 재면 양방향으로 틀린다.
+  const q = quarterlyOperatingIncome(f.history?.period, f.history?.operatingIncome, f.fiscalYearEndMonth)
+  if (!q) return '영업이익 분기 복원 불가'
+  if (q[0] < 0 && q[1] < 0) return `영업이익 2분기 연속 적자 (${q[0]}, ${q[1]})`
 
   return null
 }
@@ -396,7 +456,8 @@ async function main() {
     const r = planCandidate({
       ticker,
       name: c.name,
-      market: c.market,
+      // 후보 파일의 라벨이 아니라 KIS 응답에서 시장을 정한다(호가단위가 여기서 갈린다)
+      market: resolveMarket(q.status?.marketName),
       ref: q.price,
       metrics: { priceVsMA20Pct: c.priceVsMA20Pct, change5DPct: c.change5DPct },
       params,

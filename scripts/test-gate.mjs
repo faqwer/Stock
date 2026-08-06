@@ -20,6 +20,8 @@ import {
   floorToTick,
   MIN_MARKET_CAP_KRW,
   planCandidate,
+  quarterlyOperatingIncome,
+  resolveMarket,
   screenStatus,
   tickSize,
 } from './build-plan.mjs'
@@ -1022,27 +1024,92 @@ check('★ 시가총액 1,000억 미만은 배제하고, 조회 불가도 배제
 // ---------------------------------------------------------------------------
 console.log('\n재무 D 게이트 (financialVerdict)')
 
-/** 2026-08-06 005930 실응답 기준(단위 억원, 손익은 누적·최신 앞). */
+/** 2026-08-06 005930 실응답 기준(단위 억원, 손익은 **누적 YTD**·최신 앞). */
 const okFin = (over = {}) => ({
+  fiscalYearEndMonth: 12,
   stability: { debtRatioPct: 30.15, totalEquity: 4_866_360, ...(over.stability ?? {}) },
-  history: { operatingIncome: [572_328, 436_011, 235_274], ...(over.history ?? {}) },
+  history: {
+    period: ['202603', '202512', '202509', '202506', '202503', '202412'],
+    operatingIncome: [572_328, 436_011, 235_274, 113_613, 66_853, 327_260],
+    ...(over.history ?? {}),
+  },
+  ...(over.top ?? {}),
 })
 
 check('정상 재무는 통과한다 (005930 실응답 기준)', () => {
   assert.equal(financialVerdict(okFin()), null)
 })
 
-check('★ D 조건 셋 — 부채비율 300%·자본잠식·영업적자 2기 연속', () => {
+check('★ D 조건 셋 — 부채비율 300%·자본잠식·영업적자 2분기 연속', () => {
   assert.match(financialVerdict(okFin({ stability: { debtRatioPct: 300, totalEquity: 100 } })), /부채비율/)
   assert.equal(financialVerdict(okFin({ stability: { debtRatioPct: 299.99, totalEquity: 100 } })), null) // 경계
   assert.match(financialVerdict(okFin({ stability: { debtRatioPct: 30, totalEquity: 0 } })), /자본잠식/)
   assert.match(financialVerdict(okFin({ stability: { debtRatioPct: 30, totalEquity: -5 } })), /자본잠식/)
-  assert.match(financialVerdict(okFin({ history: { operatingIncome: [-10, -20, 5] } })), /2기 연속 적자/)
+  // 누적 [-10, 30, 100] → 분기 [-10(Q1 2026), 30−100=−70(Q4 2025)] 둘 다 적자
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [-10, 30, 100] } })), /2분기 연속 적자/)
 })
 
-check('★ 적자가 연속이 아니면 통과한다 (한 기만 적자는 배제 사유가 아니다)', () => {
-  assert.equal(financialVerdict(okFin({ history: { operatingIncome: [-10, 20, 30] } })), null)
-  assert.equal(financialVerdict(okFin({ history: { operatingIncome: [10, -20, -30] } })), null)
+check('★ 누적(YTD)을 분기로 되돌린 뒤 판정한다 — 그대로 재면 적자를 놓친다', () => {
+  // 067290 실측값 형태. 누적은 둘 다 **양수**(100, 128)지만 Q4 = 100−128 = −28 적자다.
+  // 직전 분기도 128−150 = −22 적자 → 2분기 연속. 누적으로 재던 구버전은 이걸 통과시켰다.
+  const hidden = {
+    top: { fiscalYearEndMonth: 12 },
+    history: { period: ['202412', '202409', '202406'], operatingIncome: [100, 128, 150] },
+  }
+  assert.deepEqual(quarterlyOperatingIncome(hidden.history.period, hidden.history.operatingIncome, 12), [-28, -22])
+  assert.match(financialVerdict(okFin(hidden)), /2분기 연속 적자/)
+})
+
+check('★ 반대 방향도 고친다 — 누적이 둘 다 적자여도 직전 분기가 흑자면 통과', () => {
+  // 한 분기 손실이 그 회계연도 남은 누적을 전부 음수로 오염시킨다. 누적으로 재면
+  // 직전 분기가 흑자로 돌아선 회사를 최대 4기 동안 배제했다.
+  const recovering = {
+    history: { period: ['202506', '202503', '202412'], operatingIncome: [-50, -60, 300] },
+  }
+  // Q2 = −50 −(−60) = +10 (흑자 전환), Q1 = −60 (회계연도 첫 기간이라 누적 = 분기)
+  assert.deepEqual(quarterlyOperatingIncome(recovering.history.period, recovering.history.operatingIncome, 12), [10, -60])
+  assert.equal(financialVerdict(okFin(recovering)), null)
+})
+
+check('★ 적자가 연속이 아니면 통과한다 (한 분기만 적자는 배제 사유가 아니다)', () => {
+  // 최근 분기만 적자: 분기 [-10, 100−30=70]
+  assert.equal(financialVerdict(okFin({ history: { operatingIncome: [-10, 100, 30] } })), null)
+  // 직전 분기만 적자: 분기 [10, 30−100=−70]
+  assert.equal(financialVerdict(okFin({ history: { operatingIncome: [10, 30, 100] } })), null)
+})
+
+check('★ 결산월이 12가 아니면 회계연도 경계가 달라진다 (역년 가정 금지)', () => {
+  const period = ['202603', '202512', '202509']
+  const cum = [400, 300, 100]
+  // 12월 결산: 202603은 새 회계연도 첫 기간 → 누적이 곧 분기
+  assert.deepEqual(quarterlyOperatingIncome(period, cum, 12), [400, 300 - 100])
+  // 3월 결산: 202512·202603 모두 FY2026 → 202603은 차분해야 한다
+  assert.deepEqual(quarterlyOperatingIncome(period, cum, 3), [400 - 300, 300 - 100])
+})
+
+check('★ 분기 복원 근거가 없으면 추측하지 않고 배제한다 (fail-closed)', () => {
+  const p = ['202603', '202512', '202509']
+  const v = [100, 80, 50]
+  assert.equal(quarterlyOperatingIncome(p, v, 12).length, 2)
+  // 결산월이 없거나 범위 밖
+  for (const fy of [null, undefined, NaN, 0, 13, '12', 12.5]) {
+    assert.equal(quarterlyOperatingIncome(p, v, fy), null, `fy=${fy}`)
+  }
+  // 기간 배열이 짧으면 직전 기간을 알 수 없다 (분기 2개엔 누적 3개가 필요하다)
+  assert.equal(quarterlyOperatingIncome(['202603', '202512'], [100, 80], 12), null)
+  // 기간 형식이 깨졌거나 값이 비었으면 복원하지 않는다
+  assert.equal(quarterlyOperatingIncome(['2026Q1', '202512', '202509'], v, 12), null)
+  assert.equal(quarterlyOperatingIncome(p, [100, null, 50], 12), null)
+  assert.equal(quarterlyOperatingIncome(p, [null, 80, 50], 12), null)
+  assert.equal(quarterlyOperatingIncome(null, v, 12), null)
+  // 게이트로도 이어진다
+  assert.match(financialVerdict(okFin({ top: { fiscalYearEndMonth: null } })), /분기 복원 불가/)
+})
+
+check('★ 불완전 스냅샷은 게이트를 통과하지 못한다 (캐시에 굳지도 않는다)', () => {
+  // getFundamentals가 필수 지표 누락 시 `incomplete`를 달아 **캐시하지 않고** 반환한다.
+  // 캐시에 굳으면 30일짜리 무조건 배제가 되어 시스템이 조용히 멈춘다.
+  assert.match(financialVerdict({ ...okFin(), incomplete: 'stability.totalEquity' }), /필수 지표 누락/)
 })
 
 check('★ 재무를 모르는 종목은 거래하지 않는다 (fail-closed)', () => {
@@ -1052,13 +1119,29 @@ check('★ 재무를 모르는 종목은 거래하지 않는다 (fail-closed)', 
     assert.ok(financialVerdict(okFin({ stability: { debtRatioPct: bad, totalEquity: 100 } })), `debt=${bad}`)
     assert.ok(financialVerdict(okFin({ stability: { debtRatioPct: 30, totalEquity: bad } })), `equity=${bad}`)
   }
-  // 손익 이력이 2기 미만이거나 값이 비면 판정할 수 없다 → 배제
-  assert.match(financialVerdict(okFin({ history: { operatingIncome: [100] } })), /이력 부족/)
-  assert.match(financialVerdict(okFin({ history: { operatingIncome: [] } })), /이력 부족/)
+  // 손익 이력이 모자라거나 값이 비면 판정할 수 없다 → 배제
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [100] } })), /분기 복원 불가/)
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [] } })), /분기 복원 불가/)
   // history 키 자체가 없는 스냅샷 (구버전 캐시 형태)
-  assert.match(financialVerdict({ stability: { debtRatioPct: 30, totalEquity: 100 } }), /이력 부족/)
-  assert.match(financialVerdict(okFin({ history: { operatingIncome: [null, null] } })), /값 없음/)
-  assert.match(financialVerdict(okFin({ history: { operatingIncome: [100, null] } })), /값 없음/)
+  assert.match(financialVerdict({ stability: { debtRatioPct: 30, totalEquity: 100 } }), /분기 복원 불가/)
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [null, null, null] } })), /분기 복원 불가/)
+  assert.match(financialVerdict(okFin({ history: { operatingIncome: [100, null, 50] } })), /분기 복원 불가/)
+})
+
+check('★ 호가단위 시장은 후보 라벨이 아니라 KIS 응답에서 정한다', () => {
+  // 2026-08-06 실측값
+  assert.equal(resolveMarket('KOSDAQ'), 'KOSDAQ')
+  assert.equal(resolveMarket('KSQ150'), 'KOSDAQ')
+  assert.equal(resolveMarket('KOSPI'), 'KOSPI')
+  assert.equal(resolveMarket('KOSPI200'), 'KOSPI')
+  // 모르는 값·누락은 KOSPI로 접는다 — 500·1,000은 100의 배수라 KOSDAQ에서도 유효하지만
+  // 역방향(KOSDAQ 100원 호가를 고가 KOSPI 종목에)은 KIS가 거부한다.
+  for (const v of [null, undefined, '', '코스닥', 'NXT', 123]) {
+    assert.equal(resolveMarket(v), 'KOSPI', `${v}`)
+  }
+  // 잘못된 라벨이 실제로 주문 거부가를 만든다는 것을 값으로 잠근다
+  assert.equal(tickSize(300_000, resolveMarket('KOSPI200')), 500)
+  assert.equal(tickSize(300_000, resolveMarket('KOSDAQ')), 100)
 })
 
 check('★ 등급은 판정하지 않는다 — 매매 가부만 가른다', () => {
