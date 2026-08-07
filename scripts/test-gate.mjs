@@ -17,9 +17,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { isTradingDay, kstParts } from '../engine/calendar.mjs'
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
 import {
   ceilToTick,
@@ -1157,6 +1159,61 @@ check('★ 등급은 판정하지 않는다 — 매매 가부만 가른다', () 
   assert.equal(r, null)
   assert.equal(planCandidate(planArgs()).candidate.financialGrade, null)
 })
+
+// ---------------------------------------------------------------------------
+// GUI 자동 트리거 (세션 4 · WORK-2026-08-06 §3.2)
+// ---------------------------------------------------------------------------
+// `dueTrigger`는 웹 푸시(08:50·15:45)와 장전 브리핑(08:30)이 **함께 쓰는** 함수다. 복제하면
+// 휴장일 판정·중복 발화 규칙이 두 벌이 되어 갈라지므로, 시각 목록만 인자로 받게 확장했다.
+//
+// TS 원본은 electron을 import해 Node에서 직접 읽을 수 없다. tsc가 낸 CJS 산출물을 require한다
+// (require('electron')은 실행 파일 경로 문자열을 돌려줄 뿐이라 로드에 지장이 없다).
+// 산출물이 없으면 **조용히 건너뛰지 않고 실패시킨다** — skip은 회귀를 잠그지 못한다.
+console.log('\nGUI 자동 트리거 (dueTrigger)')
+
+const guiWebPushJs = join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 'gui', 'dist', 'main', 'webPush.js')
+check('gui 컴파일 산출물 존재 (없으면 npx tsc -p gui)', () => {
+  assert.ok(existsSync(guiWebPushJs), `${guiWebPushJs} 없음 — "npx tsc -p gui"로 먼저 빌드하라`)
+})
+
+if (existsSync(guiWebPushJs)) {
+  const { dueTrigger, TRIGGER_TIMES } = createRequire(import.meta.url)(guiWebPushJs)
+  const cal = { isTradingDay, kstParts }
+  const PREMARKET_TIMES = ['08:30'] // gui/main/premarket.ts의 AUTO_TRIGGER_TIMES와 같은 값
+  const at = (iso) => new Date(iso)
+
+  check('08:30 거래일 → 발화', () => {
+    // 2026-08-07은 금요일(거래일)
+    assert.equal(dueTrigger(cal, at('2026-08-07T08:30:00+09:00'), null, PREMARKET_TIMES), '2026-08-07 08:30')
+  })
+
+  check('08:31 → 미발화 (분 단위 정확 일치 · 소급 실행 없음)', () => {
+    assert.equal(dueTrigger(cal, at('2026-08-07T08:31:00+09:00'), null, PREMARKET_TIMES), null)
+  })
+
+  check('휴장일 08:30 → 미발화', () => {
+    // 2026-08-08은 토요일, 2026-08-15는 광복절
+    assert.equal(dueTrigger(cal, at('2026-08-08T08:30:00+09:00'), null, PREMARKET_TIMES), null)
+    assert.equal(dueTrigger(cal, at('2026-08-15T08:30:00+09:00'), null, PREMARKET_TIMES), null)
+  })
+
+  check('같은 분 2회 → 1회만 발화', () => {
+    const now = at('2026-08-07T08:30:00+09:00')
+    const first = dueTrigger(cal, now, null, PREMARKET_TIMES)
+    assert.equal(first, '2026-08-07 08:30')
+    // 20초 폴링이라 같은 분에 세 번까지 걸린다. lastFired가 있으면 두 번째부터 null이다.
+    assert.equal(dueTrigger(cal, now, first, PREMARKET_TIMES), null)
+    assert.equal(dueTrigger(cal, at('2026-08-07T08:30:40+09:00'), first, PREMARKET_TIMES), null)
+  })
+
+  check('회귀 — 웹 푸시 08:50·15:45가 여전히 발화한다', () => {
+    assert.deepEqual([...TRIGGER_TIMES], ['08:50', '15:45'])
+    assert.equal(dueTrigger(cal, at('2026-08-07T08:50:00+09:00'), null, TRIGGER_TIMES), '2026-08-07 08:50')
+    assert.equal(dueTrigger(cal, at('2026-08-07T15:45:00+09:00'), null, TRIGGER_TIMES), '2026-08-07 15:45')
+    // 장전 브리핑 시각이 웹 푸시 타이머를 오염시키지 않는다(시각 목록이 인자이기 때문).
+    assert.equal(dueTrigger(cal, at('2026-08-07T08:30:00+09:00'), null, TRIGGER_TIMES), null)
+  })
+}
 
 // ---------------------------------------------------------------------------
 // apply-plan 게이트 이중 배치 (세션 3.5 · WORK-2026-08-06 §7.5)

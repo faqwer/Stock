@@ -33,7 +33,8 @@ const CHANNELS: Pick<typeof import('./preload').CHANNELS, 'webPush' | 'webPushSt
  */
 const SNAPSHOT_REL = 'frontend/public/state/snapshot.json'
 
-const TRIGGER_TIMES: readonly string[] = ['08:50', '15:45']
+/** 웹 푸시 자동 트리거 시각. export는 test-gate가 이 값과 발화를 함께 잠그기 위한 것이다. */
+export const TRIGGER_TIMES: readonly string[] = ['08:50', '15:45']
 const TRIGGER_POLL_MS = 20_000 // 분 단위로 판정하므로 1분에 3회는 확인해야 놓치지 않는다
 const SETTLE_TIMEOUT_MS = 120_000
 const GIT_TIMEOUT_MS = 120_000
@@ -69,7 +70,7 @@ export interface PushStatus {
   staleToday: boolean
 }
 
-interface CalendarApi {
+export interface CalendarApi {
   isTradingDay(d: Date): boolean
   kstParts(d: Date): { hh: number; mm: number; isoDate: string }
 }
@@ -93,8 +94,11 @@ let lastFired: string | null = null
 /**
  * 응답에 실리는 텍스트에서 자격증명·계좌번호를 지운다.
  * 실패 사유를 보여주자고 원격 URL의 토큰이나 계좌번호를 화면·로그에 남길 수 없다.
+ *
+ * `premarket.ts`가 이 함수와 아래 `tail`·`run`·`loadCalendar`를 그대로 쓴다 — 마스킹 규칙이
+ * 두 벌이 되면 한쪽만 갱신되어 조용히 새는 경로가 생긴다(파일 예산상 별도 공용 모듈은 두지 않는다).
  */
-function scrub(text: string): string {
+export function scrub(text: string): string {
   let out = text
     .replace(/\/\/[^/\s@]+@/g, '//[자격증명 마스킹됨]@') // https://user:token@host/...
     .replace(/\d{8,}/g, '[숫자 마스킹됨]') // 계좌번호·주문번호류
@@ -107,7 +111,7 @@ function scrub(text: string): string {
   return out
 }
 
-function tail(text: string): string[] {
+export function tail(text: string): string[] {
   return scrub(text)
     .split(/\r?\n/)
     .filter((l) => l.trim() !== '')
@@ -123,7 +127,7 @@ function tail(text: string): string[] {
  * `GIT_TERMINAL_PROMPT=0`: 자격증명 프롬프트가 뜨면 GUI에서는 아무도 답할 수 없어
  * running=true인 채로 영구히 멈춘다. timeout도 같은 이유의 2차 방어다.
  */
-function run(
+export function run(
   cmd: string,
   args: string[],
   cwd: string,
@@ -313,12 +317,20 @@ function gitFailed(
  * 순수 함수다 — 시각을 주입해 검증한다(실시간 대기 불필요).
  * 분 단위 정확 일치라 **소급 실행이 없다**: 앱이 그 시각에 꺼져 있었으면 그 회차는 건너뛴다
  * (뒤늦은 재시도는 예측 불가능한 시점의 커밋을 만든다). 대신 staleToday로 알린다.
+ *
+ * `times`는 인자다(기본값 없음) — 장전 브리핑 트리거(`premarket.ts`, 08:30)가 이 함수를
+ * 그대로 쓴다. 복제하면 휴장일 판정·중복 발화 규칙이 두 벌이 되어 갈라진다(§3.2).
  */
-export function dueTrigger(cal: CalendarApi, now: Date, fired: string | null): string | null {
+export function dueTrigger(
+  cal: CalendarApi,
+  now: Date,
+  fired: string | null,
+  times: readonly string[],
+): string | null {
   if (!cal.isTradingDay(now)) return null // 휴장일 미실행
   const { hh, mm, isoDate } = cal.kstParts(now)
   const hhmm = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
-  if (!TRIGGER_TIMES.includes(hhmm)) return null
+  if (!times.includes(hhmm)) return null
   const key = `${isoDate} ${hhmm}`
   return key === fired ? null : key // 같은 분에 여러 번 걸려도 한 번만
 }
@@ -328,7 +340,7 @@ export function dueTrigger(cal: CalendarApi, now: Date, fired: string | null): s
 // ---------------------------------------------------------------------------
 
 /** `engine/calendar.mjs`(ESM)를 repoRoot 기준으로 불러온다 — 휴장일 판정을 복제하지 않는다. */
-async function loadCalendar(repoRoot: string): Promise<CalendarApi> {
+export async function loadCalendar(repoRoot: string): Promise<CalendarApi> {
   const url = pathToFileURL(resolve(repoRoot, 'engine', 'calendar.mjs')).href
   const mod = (await import(url)) as Partial<CalendarApi>
   if (typeof mod.isTradingDay !== 'function' || typeof mod.kstParts !== 'function') {
@@ -368,7 +380,7 @@ export async function registerWebPush(repoRoot: string): Promise<void> {
   )
 
   setInterval(() => {
-    const key = dueTrigger(cal, new Date(), lastFired)
+    const key = dueTrigger(cal, new Date(), lastFired, TRIGGER_TIMES)
     if (!key) return
     // 발화 기록을 **먼저** 남긴다. 푸시가 오래 걸려도 다음 틱이 같은 슬롯을 다시 쏘지 않는다.
     lastFired = key

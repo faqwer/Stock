@@ -275,6 +275,25 @@ function buildStatus(repoRoot: string, summarizePositions: SummarizeFn) {
   }
 }
 
+/** `state/daemon.pid`가 가리키는 **살아 있는** 외부 데몬의 pid. 없거나 stale이면 null. */
+function livePidFromFile(repoRoot: string): number | null {
+  const raw = readFileSync_safe(resolve(repoRoot, 'state', 'daemon.pid'))
+  const filePid = raw ? Number(raw.trim()) : NaN
+  return pidAlive(filePid) ? filePid : null
+}
+
+/**
+ * **모드 무관** 데몬 가동 여부. 장전 브리핑 트리거(`premarket.ts`)가 이 판정으로 차단한다.
+ *
+ * 데몬은 틱마다 `plan-YYYY-MM-DD.json`·`regime.json`을 다시 읽는다 — 가동 중에 이 파일들이
+ * 갈아치워지면 진입 판정과 손절폭이 장중에 바뀐다(§3.2 `race:`). 드라이런이든 실거래든
+ * 같은 위험이라 모드를 가리지 않는다.
+ */
+export function daemonRunning(repoRoot: string): boolean {
+  if (child && child.exitCode === null) return true
+  return livePidFromFile(repoRoot) !== null
+}
+
 /**
  * W-2용: 지금 가동 중인 데몬이 **드라이런인가.**
  *
@@ -284,9 +303,8 @@ function buildStatus(repoRoot: string, summarizePositions: SummarizeFn) {
  */
 export function dryRunDaemonRunning(repoRoot: string): boolean {
   if (child && child.exitCode === null) return childDryRun === true
-  const raw = readFileSync_safe(resolve(repoRoot, 'state', 'daemon.pid'))
-  const filePid = raw ? Number(raw.trim()) : NaN
-  if (!pidAlive(filePid)) return false
+  const filePid = livePidFromFile(repoRoot)
+  if (filePid === null) return false
   const hb = readJsonFile(resolve(repoRoot, 'state', 'daemon-status.json'))
   return hb?.pid === filePid && !!hb.dryRun
 }

@@ -20,6 +20,8 @@ export const CHANNELS = {
   webPush: 'web:push',
   webPushStatus: 'web:pushStatus',
   snapshot: 'state:snapshot',
+  premarketRun: 'premarket:run',
+  premarketStatus: 'premarket:status',
 } as const
 
 export interface DaemonApi {
@@ -50,6 +52,21 @@ export interface SnapshotApi {
   read(): Promise<unknown>
 }
 
+/**
+ * 장전 브리핑(국면 판정 → 종목 선발 → 계획 생성 → 검증). **두 함수 모두 인자를 받지 않는다** —
+ * 날짜·경로·모드를 렌더러가 지정할 수 있으면 검증 게이트를 우회할 수 있다(W-1의 정신).
+ *
+ * `run()`의 `result`: `done` | `failed` | `busy` | `blocked`. 데몬 가동 중에는 `blocked`다 —
+ * 장중에 계획·국면 파일이 갈아치워지면 진입 판정과 손절폭이 바뀐다.
+ *
+ * **이 표면으로는 주문이 나가지 않는다.** 데몬 기동은 `daemon.start()`뿐이고, 그것은 사용자가
+ * 직접 눌러야 한다(인간 관문).
+ */
+export interface PremarketApi {
+  run(): Promise<unknown>
+  status(): Promise<unknown>
+}
+
 const daemon: DaemonApi = {
   status: () => ipcRenderer.invoke(CHANNELS.status),
   // dryRun 검증은 main 핸들러가 한다(§IPC 계약: boolean이 아니면 거부, 기본값으로 메우지 않음).
@@ -67,6 +84,12 @@ const snapshot: SnapshotApi = {
   read: () => ipcRenderer.invoke(CHANNELS.snapshot),
 }
 
+const premarket: PremarketApi = {
+  run: () => ipcRenderer.invoke(CHANNELS.premarketRun),
+  status: () => ipcRenderer.invoke(CHANNELS.premarketStatus),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('web', web)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
+contextBridge.exposeInMainWorld('premarket', premarket)
