@@ -1,0 +1,172 @@
+/**
+ * `.env` 편집 계층 테스트 (SystemDesign §7.1.1·§7.1.2·§7.1.3 — 단계 0.5).
+ *
+ * 대상은 `gui/main/envFile.ts`의 **컴파일 산출물**이다. TS라 소스를 직접 import할 수 없고,
+ * `settings.ts`는 electron을 import해서 순수 node로 부를 수 없다 — 그래서 순수 계층만 본다.
+ *
+ * 실행:
+ *   npm --prefix gui run build:main   # dist/는 커밋되지 않으므로 먼저 빌드한다
+ *   node scripts/test-env-config.mjs
+ *
+ * **여기서 검증하는 것은 돈이 걸린 불변식이다:**
+ *   - 부분 갱신이 주석·타 설정을 잃지 않는다(사용자의 `.env`를 망가뜨리지 않는다)
+ *   - `TRADING_MODE`와 `KIS_BASE_URL`이 어긋난 상태를 잡아낸다 — 모의투자인 줄 알고 실전
+ *     서버에 주문이 나가는 조합이 §7.1.3이 막으려는 사고다
+ *   - 저장이 `live`를 자동으로 무장하지 않는다
+ */
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const modPath = resolve(repoRoot, 'gui', 'dist', 'main', 'envFile.js')
+
+let e
+try {
+  e = await import(pathToFileURL(modPath).href)
+} catch {
+  console.error(
+    `envFile 빌드 산출물이 없습니다: ${modPath}\n먼저 실행하세요: npm --prefix gui run build:main`,
+  )
+  process.exit(1)
+}
+
+let fail = 0
+const ok = (cond, name, extra = '') => {
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : ` — ${extra}`}`)
+  if (!cond) fail++
+}
+const tmpRoot = () => mkdtempSync(join(tmpdir(), 'env-config-test-'))
+
+// ---------------------------------------------------------------------------
+// 1. 부분 갱신 — 주석·타 설정 보존, 중복 제거, export 접두어 보존
+// ---------------------------------------------------------------------------
+const root = tmpRoot()
+const envAt = (r) => join(r, '.env')
+writeFileSync(
+  envAt(root),
+  [
+    '# 주석 유지되어야 함',
+    'KIS_APP_KEY=old-key-value',
+    'export KIS_CANO=12345678',
+    'KIS_APP_KEY=dup-second   # 중복 — 제거 대상',
+    '',
+    'KAKAO_REST_API_KEY=keepme12345',
+    '',
+  ].join('\n'),
+)
+e.writeEnvKeys(root, { KIS_APP_KEY: 'new-key-1234', KIS_CANO: '87654321' })
+const after = readFileSync(envAt(root), 'utf8')
+ok(after.includes('# 주석 유지되어야 함'), '주석 보존')
+ok(after.includes('KIS_APP_KEY=new-key-1234'), '값 교체')
+ok(!after.includes('dup-second'), '중복 선언 제거')
+ok(after.split('KIS_APP_KEY=').length === 2, '키가 정확히 1회', after)
+ok(after.includes('export KIS_CANO=87654321'), 'export 접두어 보존')
+ok(after.includes('KAKAO_REST_API_KEY=keepme12345'), '타 설정 보존')
+
+e.writeEnvKeys(root, { POLL_WATCH_SEC: '90', KAKAO_REST_API_KEY: null })
+const after2 = readFileSync(envAt(root), 'utf8')
+ok(after2.includes('POLL_WATCH_SEC=90'), '신규 키 추가')
+ok(!after2.includes('KAKAO_REST_API_KEY'), 'null → 줄 삭제')
+ok(!/\n\n+$/.test(after2), '파일 끝 빈 줄 누적 없음')
+
+// 교체만 하는 저장을 반복해도 파일 끝 개행이 늘어나지 않아야 한다(join이 매번 하나를 더 붙인다).
+const grow = tmpRoot()
+e.writeEnvKeys(grow, { POLL_WATCH_SEC: '60' })
+const len1 = readFileSync(envAt(grow), 'utf8').length
+for (let i = 0; i < 5; i++) e.writeEnvKeys(grow, { POLL_WATCH_SEC: '60' })
+ok(
+  readFileSync(envAt(grow), 'utf8').length === len1,
+  '반복 저장에도 파일 길이 불변 (끝 개행 단조 증가 없음)',
+  `${len1} → ${readFileSync(envAt(grow), 'utf8').length}`,
+)
+
+// 표현할 수 없는 값은 파일에 손대기 전에 거부한다(부분 반영 금지).
+const before = readFileSync(envAt(root), 'utf8')
+let threw = false
+try {
+  e.writeEnvKeys(root, { KIS_CANO: '1234\n5678' })
+} catch {
+  threw = true
+}
+ok(threw, '줄바꿈 값 거부')
+ok(readFileSync(envAt(root), 'utf8') === before, '거부 시 파일 무변경')
+
+// ---------------------------------------------------------------------------
+// 2. live 탐지 — fail-closed (§A-4 1층 방어)
+// ---------------------------------------------------------------------------
+const tricky = 'TRADING_MODE="live" # 실전\nKIS_BASE_URL=https://openapi.koreainvestment.com:9443\n'
+ok(e.declaresLive(tricky) === true, '따옴표+줄끝주석 live 탐지')
+ok(e.modeOf(tricky) === 'live', 'modeOf=live')
+ok(e.declaresLive('TRADING_MODE=paper\nexport TRADING_MODE=live\n') === true, '중복 중 하나만 live여도 탐지')
+
+const bomRoot = tmpRoot()
+writeFileSync(envAt(bomRoot), '﻿TRADING_MODE=live\n', 'utf8')
+ok(e.declaresLive(e.readEnvText(bomRoot)) === true, 'BOM이 붙은 첫 줄의 live 탐지')
+
+// ---------------------------------------------------------------------------
+// 3. 모드 ↔ 주소 정합 (§7.1.3) — 어긋나면 기동을 막는 근거
+// ---------------------------------------------------------------------------
+const paperOk = `TRADING_MODE=paper\nKIS_BASE_URL=${e.BASE_URL_BY_MODE.paper}\n`
+ok(e.baseUrlMismatch(paperOk) === null, 'paper + 모의주소 = 정합')
+ok(e.baseUrlMismatch(tricky) === null, 'live + 실전주소 = 정합')
+ok(
+  e.baseUrlMismatch(`TRADING_MODE=paper\nKIS_BASE_URL=${e.BASE_URL_BY_MODE.live}\n`) !== null,
+  'paper인데 실전 주소 → 차단 (모의인 줄 알고 실주문 나가는 조합)',
+)
+ok(e.baseUrlMismatch('TRADING_MODE=paper\n') !== null, 'KIS_BASE_URL 없음 → 차단')
+ok(
+  e.baseUrlMismatch(`TRADING_MODE=paper\nKIS_BASE_URL=${e.BASE_URL_BY_MODE.paper}/\n`) === null,
+  '끝 슬래시는 정합으로 본다 (engine/kis/auth.mjs와 같은 정규화)',
+)
+ok(
+  e.baseUrlMismatch(
+    `KIS_BASE_URL=${e.BASE_URL_BY_MODE.paper}\nKIS_BASE_URL=${e.BASE_URL_BY_MODE.live}\n`,
+  ) !== null,
+  '중복 선언 중 하나만 맞으면 정합이 아니다',
+)
+
+// ---------------------------------------------------------------------------
+// 4. 필수 4종
+// ---------------------------------------------------------------------------
+ok(e.missingRequired('KIS_APP_KEY=abc\n').length === 3, '필수 3개 누락 보고')
+ok(e.missingRequired('KIS_APP_KEY=\n').includes('KIS_APP_KEY'), '빈 값은 미설정으로 본다')
+ok(e.missingRequired(`${paperOk}${['KIS_APP_KEY=a','KIS_APP_SECRET=b','KIS_CANO=1','KIS_ACNT_PRDT_CD=01'].join('\n')}\n`).length === 0, '4종 충족')
+
+// ---------------------------------------------------------------------------
+// 5. paper 정합 갱신분 — 신규 설치가 막다른 길이 되지 않아야 한다
+// ---------------------------------------------------------------------------
+const U = e.paperCoherenceUpdates
+ok(U(null).TRADING_MODE === 'paper', '신규 .env → TRADING_MODE=paper 명시 (§7.1.2)')
+ok(U(null).KIS_BASE_URL === e.BASE_URL_BY_MODE.paper, '신규 .env → 모의 주소 동봉')
+ok(Object.keys(U('KIS_APP_KEY=abc\n')).length === 2, '모드·주소 없는 기존 파일도 채운다')
+ok(Object.keys(U(paperOk)).length === 0, '이미 정합이면 건드리지 않는다')
+ok(
+  Object.keys(U(`TRADING_MODE=paper\nKIS_BASE_URL=${e.BASE_URL_BY_MODE.live}\n`)).length === 2,
+  'paper + 실전주소 → 정리 대상',
+)
+ok(Object.keys(U(tricky)).length === 0, 'live 선언은 손대지 않는다 — 자동 무장 금지')
+ok(
+  Object.keys(U(`KIS_BASE_URL=${e.BASE_URL_BY_MODE.paper}\n`)).length === 2,
+  'TRADING_MODE 누락은 주소가 맞아도 명시한다',
+)
+
+// ---------------------------------------------------------------------------
+// 6. 온보딩 종단 시나리오 — 저장 직후 곧바로 기동 가능해야 한다
+// ---------------------------------------------------------------------------
+const onboard = tmpRoot()
+e.writeEnvKeys(onboard, {
+  KIS_APP_KEY: 'appkey-12345678',
+  KIS_APP_SECRET: 'appsecret-12345678',
+  KIS_CANO: '12345678',
+  KIS_ACNT_PRDT_CD: '01',
+  ...e.paperCoherenceUpdates(e.readEnvText(onboard)),
+})
+const fresh = e.readEnvText(onboard)
+ok(e.missingRequired(fresh).length === 0, '온보딩 후 필수 충족')
+ok(e.baseUrlMismatch(fresh) === null, '온보딩 후 모드/주소 정합 — 기동 차단 없음')
+ok(e.modeOf(fresh) === 'paper', '온보딩 후 paper')
+
+console.log(fail === 0 ? '\n전부 통과' : `\n${fail}건 실패`)
+process.exit(fail === 0 ? 0 : 1)

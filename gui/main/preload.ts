@@ -22,6 +22,11 @@ export const CHANNELS = {
   snapshot: 'state:snapshot',
   premarketRun: 'premarket:run',
   premarketStatus: 'premarket:status',
+  envRead: 'env:read',
+  envSave: 'env:save',
+  envMode: 'env:mode',
+  settingsOpenData: 'settings:openDataFolder',
+  settingsChooseData: 'settings:chooseDataFolder',
 } as const
 
 export interface DaemonApi {
@@ -67,6 +72,33 @@ export interface PremarketApi {
   status(): Promise<unknown>
 }
 
+/**
+ * 로컬 설정 표면 (§7.1). **읽기는 좁고 쓰기는 단방향이다.**
+ *
+ * `read()`가 돌려주는 값에 **시크릿은 없다** — `set: true/false`뿐이다(main의 `settings.ts`가
+ * 그렇게 만든다). 값이 렌더러로 넘어오는 순간 devtools·크래시 리포트로 샐 경로가 생긴다.
+ *
+ * `save()`는 사용자가 실제로 입력한 키만 담아 보낸다. 빈 칸은 "지워라"가 아니라 "그대로 둬라"이며,
+ * 삭제는 `null`을 명시해야 한다. 허용 키는 main이 화이트리스트로 못 박는다.
+ *
+ * `setMode()`는 `paper`만 받는다 — GUI는 live로 전환하지 않는다(§7.1.2 단계 0.5 경계).
+ * `KIS_BASE_URL`은 여기에도, 화면에도 없다. main이 모드에서 파생시킨다(§7.1.3).
+ */
+export interface EnvApi {
+  read(): Promise<unknown>
+  save(updates: Record<string, string | null>): Promise<unknown>
+  setMode(mode: 'paper'): Promise<unknown>
+}
+
+/**
+ * 데이터 폴더 열기·변경. **대상 경로는 main이 고정한다** — 렌더러가 지정할 수 있으면
+ * `shell.openPath`가 임의 경로 실행 표면이 된다. 경로 **표시**는 `env.read()`가 함께 싣는다.
+ */
+export interface SettingsApi {
+  openDataFolder(): Promise<unknown>
+  chooseDataFolder(): Promise<unknown>
+}
+
 const daemon: DaemonApi = {
   status: () => ipcRenderer.invoke(CHANNELS.status),
   // dryRun 검증은 main 핸들러가 한다(§IPC 계약: boolean이 아니면 거부, 기본값으로 메우지 않음).
@@ -89,7 +121,21 @@ const premarket: PremarketApi = {
   status: () => ipcRenderer.invoke(CHANNELS.premarketStatus),
 }
 
+const env: EnvApi = {
+  read: () => ipcRenderer.invoke(CHANNELS.envRead),
+  // 검증은 main이 한다(화이트리스트 + 키별 형식). 여기서 보정하면 잘못된 값이 정상 요청으로 둔갑한다.
+  save: (updates) => ipcRenderer.invoke(CHANNELS.envSave, { updates }),
+  setMode: (mode) => ipcRenderer.invoke(CHANNELS.envMode, { mode }),
+}
+
+const settings: SettingsApi = {
+  openDataFolder: () => ipcRenderer.invoke(CHANNELS.settingsOpenData),
+  chooseDataFolder: () => ipcRenderer.invoke(CHANNELS.settingsChooseData),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('web', web)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
+contextBridge.exposeInMainWorld('env', env)
+contextBridge.exposeInMainWorld('settings', settings)

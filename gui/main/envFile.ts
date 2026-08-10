@@ -1,0 +1,265 @@
+import { chmodSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+/**
+ * `.env` 파일의 **순수** 판독·기록 계층 (SystemDesign §7.1.1·§7.1.3).
+ *
+ * electron을 import하지 않는다 — `daemonControl.ts`(기동 사전검사)와 `settings.ts`(편집 IPC)가
+ * 같은 파서를 쓰기 위해서다. 파서가 두 벌이 되면 한쪽만 고쳐져 **기동 차단이 조용히 뚫린다**
+ * (`TRADING_MODE="live" # 실전` 같은 형태를 한쪽만 놓치는 식).
+ *
+ * **값은 이 모듈 밖으로 필요한 만큼만 나간다.** 시크릿 값을 렌더러로 돌려보내지 않는 책임은
+ * 호출부(`settings.ts`)에 있고, 여기서는 "무엇이 들어 있는가"를 정확히 답하는 것까지만 한다.
+ */
+
+/** `TRADING_MODE` → `KIS_BASE_URL`. 사용자가 URL을 직접 입력하지 않는 이유는 §7.1.3. */
+export const BASE_URL_BY_MODE = {
+  paper: 'https://openapivts.koreainvestment.com:29443',
+  live: 'https://openapi.koreainvestment.com:9443',
+} as const
+
+export type TradingMode = keyof typeof BASE_URL_BY_MODE
+
+/** `.env` 한 줄의 해석 결과. 주석·빈 줄·형식 불명은 null. */
+interface EnvLine {
+  /** `export ` 접두어 — 있으면 보존한다(셸에서 source 하는 사용자가 있다). */
+  prefix: string
+  key: string
+  value: string
+}
+
+const LINE_RE = /^(?:(export\s+))?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/
+
+/**
+ * 값에서 따옴표와 줄 끝 주석을 벗긴다.
+ *
+ * `envDeclaresLive`(구 daemonControl)·`loadMaskTargets`(webPush)가 각자 갖고 있던 규칙과
+ * **같아야 한다.** 닫히지 않은 따옴표는 나머지 전부를 값으로 본다 — 판독을 포기하지 않는 쪽이
+ * live 차단·마스킹 양쪽에서 안전하다.
+ */
+function unquote(raw: string): string {
+  const v = raw.trim()
+  const q = v[0]
+  if (q === '"' || q === "'") {
+    const end = v.indexOf(q, 1)
+    return (end > 0 ? v.slice(1, end) : v.slice(1)).trim()
+  }
+  return v.split('#')[0].trim()
+}
+
+function parseLine(raw: string): EnvLine | null {
+  const line = raw.trim()
+  if (!line || line.startsWith('#')) return null
+  const m = LINE_RE.exec(line)
+  if (!m) return null
+  return { prefix: m[1] ?? '', key: m[2], value: unquote(m[3]) }
+}
+
+/**
+ * `.env` 원문. 파일이 없으면 null.
+ *
+ * **읽기 실패(EACCES·EBUSY·EISDIR 등)는 던진다.** 이걸 null로 접으면 두 곳이 위험해진다 —
+ * 기동 사전검사는 live 선언을 못 보고 통과시키고, 부분 갱신은 기존 파일을 빈 문자열로 보고
+ * **통째로 덮어쓴다.**
+ */
+export function readEnvText(dataRoot: string): string | null {
+  try {
+    // BOM을 벗긴다. 메모장이 UTF-8로 저장하면 붙는데, 남겨 두면 **첫 줄만** 파싱에서 빠진다 —
+    // 첫 줄이 `TRADING_MODE=live`인 .env가 live 차단을 통과한다.
+    return readFileSync(envPath(dataRoot), 'utf8').replace(/^\uFEFF/, '')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw e
+  }
+}
+
+export function envPath(dataRoot: string): string {
+  return resolve(dataRoot, '.env')
+}
+
+/** 같은 키가 여러 번 선언된 경우 **모든** 값. 중복 시 어느 쪽이 유효한지는 파서마다 다르다. */
+export function valuesOf(text: string, key: string): string[] {
+  const out: string[] = []
+  for (const raw of text.split(/\r?\n/)) {
+    const line = parseLine(raw)
+    if (line?.key === key) out.push(line.value)
+  }
+  return out
+}
+
+/**
+ * 이게 없으면 아무것도 못 한다 (§7.1.1 표의 "필수" 4종).
+ *
+ * **설정 UI와 기동 게이트가 같은 목록을 봐야 한다.** 그래서 화면 쪽(`settings.ts`)이 아니라
+ * 이 순수 모듈에 둔다 — 데몬 기동 사전검사(`daemonControl.ts`)도 여기서 가져간다.
+ */
+export const REQUIRED_KEYS = [
+  'KIS_APP_KEY',
+  'KIS_APP_SECRET',
+  'KIS_CANO',
+  'KIS_ACNT_PRDT_CD',
+] as const
+
+/** 비어 있는 필수 키. 전부 있으면 빈 배열. */
+export function missingRequired(text: string): string[] {
+  return REQUIRED_KEYS.filter((k) => valueOf(text, k) === null)
+}
+
+/** 표시용 유효값. 중복이면 마지막 선언을 쓴다. 미선언·빈 값은 null. */
+export function valueOf(text: string, key: string): string | null {
+  const all = valuesOf(text, key).filter((v) => v !== '')
+  return all.length > 0 ? all[all.length - 1] : null
+}
+
+/**
+ * `TRADING_MODE=live` 선언이 **하나라도** 있으면 true.
+ *
+ * 중복 정의 시 "마지막이 이긴다/처음이 이긴다"는 파서마다 다르므로 차단 판정에서는
+ * 모호함을 안전한 쪽으로 접는다.
+ */
+export function declaresLive(text: string): boolean {
+  return valuesOf(text, 'TRADING_MODE').some((v) => v.toLowerCase() === 'live')
+}
+
+/** 표시용 모드. 값이 없거나 인식 불가면 `paper`다(§7.1.2 — 파싱 실패가 실거래로 흐르지 않는다). */
+export function modeOf(text: string): TradingMode {
+  return declaresLive(text) ? 'live' : 'paper'
+}
+
+/** 비교용 정규화 — `engine/kis/auth.mjs:16`과 같은 규칙(공백 제거 + 끝 슬래시 제거). */
+function normalizeUrl(v: string): string {
+  return v.trim().replace(/\/$/, '')
+}
+
+/**
+ * `TRADING_MODE`와 `KIS_BASE_URL`이 어긋났는가 (§7.1.3).
+ *
+ * **모드는 paper인데 URL이 실전 서버를 가리키면 모의투자인 줄 알고 실제 주문이 나간다.**
+ * GUI가 두 값을 함께 쓰므로 정상 경로에서는 어긋날 수 없지만, `.env`를 손으로 고친 경우가
+ * 남는다 — 그래서 기동 시점에 다시 본다.
+ *
+ * @returns 어긋난 사유, 정합하면 null
+ */
+export function baseUrlMismatch(text: string): string | null {
+  const mode = modeOf(text)
+  const expected = BASE_URL_BY_MODE[mode]
+  const declared = valuesOf(text, 'KIS_BASE_URL').filter((v) => v !== '')
+  if (declared.length === 0) {
+    return `KIS_BASE_URL이 없습니다. 설정 화면에서 거래 모드를 저장하면 ${mode}용 주소가 자동으로 채워집니다.`
+  }
+  // 하나라도 어긋나면 막는다. 중복 선언 중 하나만 맞는 상태는 "정합"이 아니다.
+  const bad = declared.find((v) => normalizeUrl(v) !== expected)
+  if (bad !== undefined) {
+    return `TRADING_MODE=${mode} 인데 KIS_BASE_URL이 ${bad} 입니다 (기대값 ${expected}). 모드와 주소가 어긋난 상태로는 기동하지 않습니다.`
+  }
+  return null
+}
+
+/**
+ * `TRADING_MODE`·`KIS_BASE_URL`을 정합 상태로 만드는 갱신분. 이미 맞으면 빈 객체.
+ *
+ * **어떤 저장이든 이걸 함께 쓴다.** 그러지 않으면 신규 설치가 막다른 길이 된다 — GUI가 만든
+ * `.env`에는 편집 화이트리스트 키만 들어가고, `KIS_BASE_URL`이 없으면 기동 게이트가 영구히
+ * 막는데(`engine/kis/auth.mjs`도 이 값이 없으면 던진다) 사용자가 GUI로 채울 방법이 없다.
+ *
+ * **`live` 선언이 있으면 손대지 않는다.** 실전 주소를 자동으로 채워 넣는 것은 사용자가 요청한
+ * 적 없는 무장이다. 그 경우의 출구는 화면의 "모의(paper)로 되돌리기" 하나뿐이다.
+ */
+export function paperCoherenceUpdates(text: string | null): Record<string, string> {
+  if (text !== null && declaresLive(text)) return {}
+  if (text !== null && valueOf(text, 'TRADING_MODE') !== null && baseUrlMismatch(text) === null) {
+    return {}
+  }
+  // §7.1.2 — 최초 생성 시 TRADING_MODE=paper를 명시적으로 써넣는다. 엔진 기본값에 기대지 않는다.
+  return { TRADING_MODE: 'paper', KIS_BASE_URL: BASE_URL_BY_MODE.paper }
+}
+
+// ---------------------------------------------------------------------------
+// 쓰기
+// ---------------------------------------------------------------------------
+
+/** 따옴표 없이 그대로 써도 되는 값(대부분의 키·URL·숫자가 여기 들어온다). */
+const BARE_SAFE_RE = /^[A-Za-z0-9_\-.:/@+]+$/
+
+/**
+ * 값을 `.env` 표기로 바꾼다. 표현할 수 없는 값은 **던진다** — 조용히 잘라 쓰면
+ * 화면에는 저장됐다고 뜨는데 엔진은 다른 값을 읽는다.
+ */
+function formatValue(key: string, value: string): string {
+  if (/[\r\n\0]/.test(value)) throw new Error(`${key}: 줄바꿈·제어문자는 넣을 수 없습니다.`)
+  if (BARE_SAFE_RE.test(value)) return value
+  if (value.includes('"') || value.includes('\\')) {
+    throw new Error(`${key}: 큰따옴표·역슬래시가 포함된 값은 저장할 수 없습니다.`)
+  }
+  return `"${value}"`
+}
+
+/**
+ * 지정한 키만 갈아끼운다 (§7.1.1 — 전체를 덮어쓰면 주석과 다른 설정이 날아간다).
+ *
+ * - `null` 값은 **줄 삭제**다.
+ * - 같은 키가 여러 줄에 있으면 첫 줄을 교체하고 **나머지 중복은 지운다.** 남겨 두면 파서에
+ *   따라 저장한 값이 무시될 수 있다 — 저장 성공 표시와 실제 동작이 어긋나는 최악의 경우다.
+ * - `tmp → rename`. 쓰다가 죽어도 반쪽 `.env`가 남지 않는다(`config.ts:110`과 같은 패턴).
+ * - 값은 **호출부가 검증한 것만** 온다. 여기서는 표기 가능성만 본다.
+ */
+export function writeEnvKeys(dataRoot: string, updates: Record<string, string | null>): void {
+  const keys = Object.keys(updates)
+  if (keys.length === 0) return
+
+  const original = readEnvText(dataRoot)
+  const eol = original?.includes('\r\n') ? '\r\n' : '\n'
+  const lines = original === null ? [] : original.split(/\r?\n/)
+
+  // 표기 불가 값은 파일에 손대기 전에 전부 걸러낸다(부분 반영 금지).
+  const rendered = new Map<string, string | null>()
+  for (const key of keys) {
+    const v = updates[key]
+    rendered.set(key, v === null ? null : formatValue(key, v))
+  }
+
+  const pending = new Set(keys)
+  const out: string[] = []
+  for (const raw of lines) {
+    const parsed = parseLine(raw)
+    if (!parsed || !rendered.has(parsed.key)) {
+      out.push(raw)
+      continue
+    }
+    const value = rendered.get(parsed.key)
+    if (pending.has(parsed.key)) {
+      pending.delete(parsed.key)
+      if (value !== null) out.push(`${parsed.prefix}${parsed.key}=${value}`)
+    }
+    // 중복 선언은 버린다(위 주석).
+  }
+
+  // 파일 끝 빈 줄을 먼저 정리한다. **추가 키가 없을 때도 해야 한다** — 아래 join이 항상
+  // 개행 하나를 더 붙이므로, 교체만 하는 저장을 반복하면 파일 끝 개행이 매번 하나씩 늘어난다.
+  while (out.length > 0 && out[out.length - 1].trim() === '') out.pop()
+  for (const key of pending) {
+    const value = rendered.get(key)
+    if (value !== null) out.push(`${key}=${value}`)
+  }
+
+  const path = envPath(dataRoot)
+  const tmp = `${path}.tmp`
+  try {
+    // 0600 — 같은 PC의 다른 계정이 앱키를 읽지 못하게. Windows에서는 사실상 무동작이지만
+    // 해가 없고, WSL·네트워크 드라이브 등에서는 실제로 걸린다.
+    writeFileSync(tmp, `${out.join(eol)}${eol}`, { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmp, path)
+    try {
+      chmodSync(path, 0o600)
+    } catch {
+      /* 파일시스템이 지원하지 않으면 넘어간다 */
+    }
+  } catch (e) {
+    try {
+      unlinkSync(tmp)
+    } catch {
+      /* 이미 없으면 그만 */
+    }
+    throw e
+  }
+}

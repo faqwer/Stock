@@ -6,6 +6,14 @@ import { pathToFileURL } from 'node:url'
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
+import {
+  BASE_URL_BY_MODE,
+  baseUrlMismatch,
+  declaresLive,
+  envPath,
+  missingRequired,
+  readEnvText,
+} from './envFile'
 
 /**
  * 데몬 제어·관측 (IPC `daemon:status` / `daemon:start` / `daemon:stop`).
@@ -64,6 +72,11 @@ let starting = false
 let premarketBusy: () => boolean = () => false
 export function setPremarketProbe(probe: () => boolean): void {
   premarketBusy = probe
+}
+
+/** 같은 훅을 설정 저장(`settings.ts`)도 본다 — 브리핑이 도는 중에는 `.env`를 고치지 않는다. */
+export function premarketRunning(): boolean {
+  return premarketBusy()
 }
 
 const HEARTBEAT_STALE_MS = 120_000 // 틱은 limiter 대기로 수십 초 걸린다. 오경보는 진짜 경보를 죽인다
@@ -147,67 +160,56 @@ function readLogTail(path: string | null): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// live 차단 사전 검사 (§A-4)
+// 기동 사전 검사 — live 차단(§A-4) · 모드/주소 정합(§7.1.3) · 필수 설정(§7.1.1)
 // ---------------------------------------------------------------------------
 
 /**
- * `.env`에 `TRADING_MODE=live` 선언이 **하나라도** 있으면 true.
+ * 기동 사전검사. 하나라도 걸리면 START 버튼이 사유와 함께 잠긴다.
  *
- * vite `loadEnv` 대체다. 새 의존성(dotenv)을 들이지 않는다 — 키 하나만 보면 된다.
- * 주석·따옴표·공백·`export ` 접두어·CRLF를 무시한다.
- *
- * 중복 정의 시 "마지막이 이긴다/처음이 이긴다"는 파서마다 다르다. 여기서는 **하나라도
- * live면 막는다** — 차단 판정에서 모호함은 안전한 쪽으로 접는다.
- *
- * 반환은 boolean뿐이다. `.env` 원문·값은 이 함수 밖으로 나가지 않는다(secret 유출 차단).
+ * 판독은 `envFile.ts`가 한다 — 같은 파서를 설정 화면과 공유해야 한 쪽만 고쳐지는 일이
+ * 없다(`TRADING_MODE="live" # 실전` 같은 형태를 놓치면 1층 방어가 통째로 뚫린다).
+ * `.env` 원문·값은 여기서도 밖으로 나가지 않는다 — 사유 문자열에 담기는 것은 키 이름과
+ * `KIS_BASE_URL`(시크릿 아님)뿐이다.
  */
-function envDeclaresLive(envPath: string): boolean | null {
-  const text = readFileSync_safe(envPath)
-  // 판독 실패(EACCES·EBUSY·EISDIR 등)를 false로 접으면 1층 방어가 통째로 사라진다.
-  // null로 알리고 호출부가 차단 쪽으로 접는다(fail-closed).
-  if (text === null) return null
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim()
-    if (!line || line.startsWith('#')) continue
-    const m = /^(?:export\s+)?TRADING_MODE\s*=\s*(.*)$/.exec(line)
-    if (!m) continue
-    let v = m[1].trim()
-    const q = v[0]
-    if (q === '"' || q === "'") {
-      // 닫는 따옴표까지만 값이다. 그 뒤(줄 끝 주석 등)는 버린다 —
-      // `TRADING_MODE="live" # 실전`을 놓치면 live 차단 1차 방어가 통째로 뚫린다.
-      const end = v.indexOf(q, 1)
-      v = end > 0 ? v.slice(1, end) : v.slice(1) // 닫히지 않았으면 나머지 전부(차단 쪽으로 접는다)
-    } else {
-      v = v.split('#')[0] // 인용 없는 값의 줄 끝 주석 제거
-    }
-    if (v.trim().toLowerCase() === 'live') return true
-  }
-  return false
-}
-
 function checkStartBlocked(dataRoot: string): { reason: string; detail: string } | null {
-  const envPath = resolve(dataRoot, '.env')
-  if (!existsSync(envPath)) {
-    return {
-      reason: '.env 없음',
-      detail: `데이터 폴더에 .env가 없어 데몬이 KIS 인증을 할 수 없습니다: ${envPath}`,
-    }
-  }
-  const declaresLive = envDeclaresLive(envPath)
-  if (declaresLive === null) {
+  let text: string | null
+  try {
+    text = readEnvText(dataRoot)
+  } catch {
+    // 판독 실패(EACCES·EBUSY·EISDIR 등)를 "없음"이나 "정상"으로 접으면 1층 방어가 사라진다.
     return {
       reason: '.env 판독 실패',
-      detail: '.env를 읽을 수 없어 TRADING_MODE를 확인하지 못했습니다. live 여부가 불명이므로 기동하지 않습니다.',
+      detail:
+        '.env를 읽을 수 없어 TRADING_MODE를 확인하지 못했습니다. live 여부가 불명이므로 기동하지 않습니다.',
+    }
+  }
+  if (text === null) {
+    return {
+      reason: '.env 없음',
+      detail: `데이터 폴더에 .env가 없어 데몬이 KIS 인증을 할 수 없습니다: ${envPath(dataRoot)}`,
     }
   }
   // .env와 셸 환경변수 **양쪽**을 본다. Node --env-file의 우선순위가 어느 쪽이든
   // 여기서 막히므로 설계가 그 답에 의존하지 않는다.
   const shellMode = process.env.TRADING_MODE
-  if (declaresLive || shellMode?.trim().toLowerCase() === 'live') {
+  if (declaresLive(text) || shellMode?.trim().toLowerCase() === 'live') {
     return {
       reason: 'TRADING_MODE=live',
       detail: 'GUI에서는 실전 모드 데몬을 기동하지 않습니다. live는 CLI로만 실행하십시오.',
+    }
+  }
+  // §7.1.3 — 모드는 paper인데 주소가 실전 서버면 모의투자인 줄 알고 실주문이 나간다.
+  // GUI가 두 값을 함께 쓰므로 정상 경로에서는 어긋날 수 없다. 손으로 고친 .env를 잡는 검사다.
+  const mismatch = baseUrlMismatch(text)
+  if (mismatch) return { reason: '모드·주소 불일치', detail: mismatch }
+
+  // 필수 키가 비면 데몬은 KIS 인증·주문을 못 한다. "기동 실패 후 로그를 뒤지게" 하지 않고
+  // 어느 항목이 빠졌는지 이름으로 알린다(§7.1.1).
+  const missing = missingRequired(text)
+  if (missing.length > 0) {
+    return {
+      reason: '필수 설정 누락',
+      detail: `설정 화면에서 다음 항목을 입력해야 기동할 수 있습니다: ${missing.join(' · ')}`,
     }
   }
   return null
@@ -383,6 +385,10 @@ function startDaemon(roots: Roots, dryRun: boolean) {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
         TRADING_MODE: 'paper', // live로 갈 경로를 명시적으로 닫는다
+        // 주소도 함께 못 박는다. `--env-file`과 셸 환경변수 중 어느 쪽이 이기는지에
+        // **의존하지 않으려는 것**이다(위 TRADING_MODE와 같은 이유) — 셸에
+        // `KIS_BASE_URL=실전주소`가 export돼 있어도 자식은 모의 서버만 본다(§7.1.3).
+        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
         // 데몬의 state/·logs/·cache/가 여기로 간다(§3.5). GUI가 보는 경로와 **반드시**
         // 같아야 한다 — 어긋나면 화면은 빈 포지션을, 데몬은 다른 폴더의 손절선을 본다.
         STOCK_ROOT: roots.data,
@@ -486,8 +492,11 @@ async function loadSummarize(repoRoot: string): Promise<SummarizeFn> {
   return mod.summarizePositions as SummarizeFn
 }
 
-/** 핸들러가 던지면 렌더러의 invoke가 reject된다. 응답 계약을 유지하려고 여기서 접는다. */
-function guard<T>(fn: () => T): T | { error: string; code: number } {
+/**
+ * 핸들러가 던지면 렌더러의 invoke가 reject된다. 응답 계약을 유지하려고 여기서 접는다.
+ * `settings.ts`도 같은 것을 쓴다 — 두 벌이면 응답 형태가 갈라진다.
+ */
+export function guard<T>(fn: () => T): T | { error: string; code: 500 } {
   try {
     return fn()
   } catch (e) {

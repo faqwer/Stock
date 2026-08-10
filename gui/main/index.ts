@@ -5,6 +5,7 @@ import { app, BrowserWindow } from 'electron'
 import { resolveDataRoot, resolveRepoRoot, type Roots } from './config'
 import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
+import { registerSettings } from './settings'
 import { loadMaskTargets, registerWebPush } from './webPush'
 
 // 렌더러 빌드 산출물. 개발 실행(gui/)과 패키징(asar) 모두 이 상대 위치가 유지된다.
@@ -83,6 +84,8 @@ app.whenReady().then(async () => {
   // 장전 브리핑 핸들러(수동 버튼). 08:30 자동 트리거는 코드에 있으나 **기본 비활성**이다
   // (premarket.ts의 AUTO_TRIGGER_ENABLED). 데몬 기동은 여기서도 자동화하지 않는다.
   await registerPremarket(roots)
+  // 로컬 설정 UI(§7.1) — `.env` 편집·거래 모드·데이터 폴더. 시크릿 값은 렌더러로 나가지 않는다.
+  registerSettings(roots)
   createWindow()
 }).catch((e: unknown) => {
   // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.

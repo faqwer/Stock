@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import type { UseDaemon } from '../hooks/useDaemon'
+import type { UsePremarket } from '../hooks/usePremarket'
 import type { PushResponse, UsePush } from '../hooks/usePush'
 import styles from './DaemonControl.module.css'
 
@@ -30,6 +31,7 @@ import styles from './DaemonControl.module.css'
 interface Props {
   daemon: UseDaemon
   push: UsePush
+  premarket: UsePremarket
 }
 
 const RESULT_META: Record<
@@ -60,7 +62,7 @@ function fmtElapsed(startedAt: string | null, now: string): string {
   return h > 0 ? `${h}시간 ${min % 60}분` : `${min}분`
 }
 
-export default function DaemonControl({ daemon, push }: Props) {
+export default function DaemonControl({ daemon, push, premarket }: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
   const [logOpen, setLogOpen] = useState(false)
 
@@ -117,6 +119,33 @@ export default function DaemonControl({ daemon, push }: Props) {
         : push.status.running
           ? '다른 웹 갱신이 진행 중입니다.'
           : null
+  // ── 장전 브리핑 ──
+  // 데몬 가동 중에는 막는다. 데몬은 틱마다 plan·regime을 다시 읽으므로 지금 갈아치우면
+  // 장중에 진입 판정과 손절폭이 바뀐다(main도 같은 조건을 blocked로 한 번 더 막는다).
+  const pmRunning = premarket.busy || premarket.status?.running === true
+  const pmDisabled = !premarket.status || pmRunning || status.running
+  const pmBlockReason = !premarket.status
+    ? '상태 조회 중…'
+    : pmRunning
+      ? '이미 실행 중입니다.'
+      : status.running
+        ? '데몬 가동 중에는 계획을 다시 만들지 않습니다 — 정지 후 실행하세요.'
+        : null
+  const pmResult = premarket.status?.lastResult ?? null
+  const pmStale = premarket.status?.staleToday === true
+  const runPremarket = async () => {
+    // 이미 오늘 계획이 있으면 덮어쓴다. 진입가·손절선이 통째로 바뀌는 일이라 한 번 묻는다.
+    if (
+      premarket.status?.todayPlanExists &&
+      !window.confirm(
+        '오늘 매매계획이 이미 있습니다.\n\n다시 실행하면 진입가·손절선·수량이 새로 계산되어 덮어써집니다.\n계속할까요?',
+      )
+    ) {
+      return
+    }
+    await premarket.run()
+  }
+
   const lastResult: PushResponse | null = push.status?.lastResult ?? null
   // main이 busy·blocked를 lastResult에 절대 남기지 않으므로(§usePush 주석) 다섯 가지만 온다.
   // 그럼에도 타입은 전체를 허용하므로 방어적으로 optional 접근한다.
@@ -195,6 +224,85 @@ export default function DaemonControl({ daemon, push }: Props) {
           {fmtClock(status.lastExit.at)}
         </p>
       )}
+
+      {/* ── 장전 브리핑 (단계 0.5에서 버튼이 붙었다 — 그 전까지 premarket IPC는 호출부가 없었다) ──
+          국면 판정 → 종목 선발 → 재무 검증 → 계획 생성 → apply-plan 검증까지 한 번에 돈다.
+          **주문은 나가지 않는다.** 데몬 기동은 위 버튼이고, 그 경계가 인간 관문이다. */}
+      <div className={styles.pushSection}>
+        <span className={styles.postRunLabel}>장전 브리핑 (계획 생성)</span>
+
+        {pmStale && (
+          <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
+            <span aria-hidden="true">▲</span> 오늘 매매계획이 없습니다 — 실행하지 않으면 데몬이 살
+            종목을 모릅니다
+          </span>
+        )}
+
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => void runPremarket()}
+            disabled={pmDisabled}
+            title={
+              pmDisabled
+                ? (pmBlockReason ?? '')
+                : '국면 판정부터 계획 검증까지 실행합니다. 주문은 나가지 않습니다.'
+            }
+          >
+            장전 브리핑 실행
+          </button>
+          {pmRunning && (
+            <span className={styles.hint}>
+              실행 중… KIS 초당 1건 제한 탓에 수 분 걸립니다. 창을 닫지 마세요.
+            </span>
+          )}
+          {!pmRunning && premarket.status?.todayPlanExists && (
+            <span className={styles.hint}>오늘 계획 있음</span>
+          )}
+        </div>
+
+        {premarket.actionError && <p className={styles.alert}>{premarket.actionError}</p>}
+
+        {pmResult && (
+          <div
+            className={`${styles.pushResult} ${pmResult.ok ? styles.pushOk : styles.pushFail}`}
+          >
+            <span aria-hidden="true">{pmResult.ok ? '●' : '✕'}</span>
+            <span>
+              {pmResult.ok
+                ? `계획 생성 완료${pmResult.regime ? ` · ${pmResult.regime}` : ''} · 후보 ${
+                    pmResult.candidateCount ?? '?'
+                  }종목${pmResult.skippedCount ? ` (게이트 제외 ${pmResult.skippedCount})` : ''}`
+                : `실패${pmResult.stage ? ` · ${pmResult.stage} 단계` : ''}`}
+            </span>
+            <span className={styles.pushResultTime}>
+              마지막 실행 {fmtClock(premarket.status?.lastRunAt ?? null)}
+            </span>
+          </div>
+        )}
+
+        {/* 후보 0건이 "정상(게이트가 다 잘랐다)"인지 "이상"인지는 사용자가 알아야 한다. */}
+        {pmResult?.ok && pmResult.candidateCount === 0 && (
+          <p className={styles.note}>
+            통과한 종목이 없습니다 — 오늘은 신규 진입 대상이 없습니다
+            {pmResult.reason ? ` (${pmResult.reason})` : ''}. 데몬을 띄워도 새로 사지 않습니다.
+          </p>
+        )}
+
+        {pmResult && !pmResult.ok && (
+          <details className={styles.logBlock}>
+            <summary className={styles.logToggle}>
+              실패 원인 · {pmResult.stage ?? '?'} 단계 (exit {pmResult.exitCode ?? '—'})
+            </summary>
+            <pre className={styles.log}>
+              {pmResult.stderrTail && pmResult.stderrTail.length > 0
+                ? pmResult.stderrTail.join('\n')
+                : (pmResult.reason ?? '(출력 없음)')}
+            </pre>
+          </details>
+        )}
+      </div>
 
       {/* 장후 명령 — 실행하지 않고 안내만 한다 */}
       <div className={styles.postRun}>

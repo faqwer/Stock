@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -7,6 +6,7 @@ import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
 import { dryRunDaemonRunning } from './daemonControl'
+import { BASE_URL_BY_MODE, readEnvText, valuesOf } from './envFile'
 
 /**
  * 웹 스냅샷 푸시 (IPC `web:push` / `web:pushStatus`) + 자동 트리거 타이머.
@@ -110,31 +110,30 @@ let lastFired: string | null = null
  */
 const maskTargets: string[] = []
 
-/** 창을 만들기 전에 한 번 부른다. `.env`가 없으면 조용히 지나간다(START는 어차피 막힌다). */
+/**
+ * 창을 만들기 전에 한 번, 그리고 **앱키가 바뀔 때마다**(`settings.ts`의 저장) 부른다.
+ * `.env`가 없으면 조용히 지나간다(START는 어차피 막힌다).
+ *
+ * 파싱은 `envFile.ts`가 한다 — 따옴표·줄끝 주석·`export ` 규칙을 여기서 따로 들고 있으면
+ * 한쪽만 고쳐져 마스킹이 조용히 새기 시작한다.
+ *
+ * **기존 대상을 지우지 않고 더한다.** 교체 저장 직후에도 그 전 키가 실린 자식 출력이 남아
+ * 있을 수 있다(장전 브리핑이 도는 중의 인증 실패 로그 등). 옛 키를 목록에서 빼는 순간 그게
+ * 화면에 그대로 뜬다. 앱 수명 동안 몇 개 쌓이는 것은 비용이 아니다.
+ */
 export function loadMaskTargets(dataRoot: string): void {
-  maskTargets.length = 0
-  let text: string
+  let text: string | null
   try {
-    text = readFileSync(resolve(dataRoot, '.env'), 'utf8')
+    text = readEnvText(dataRoot)
   } catch {
     return
   }
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim()
-    if (!line || line.startsWith('#')) continue
-    const m = /^(?:export\s+)?(?:KIS_APP_KEY|KIS_APP_SECRET)\s*=\s*(.*)$/.exec(line)
-    if (!m) continue
-    let v = m[1].trim()
-    const q = v[0]
-    if (q === '"' || q === "'") {
-      const end = v.indexOf(q, 1)
-      v = end > 0 ? v.slice(1, end) : v.slice(1)
-    } else {
-      v = v.split('#')[0] // 인용 없는 값의 줄 끝 주석 제거
+  if (text === null) return
+  for (const key of ['KIS_APP_KEY', 'KIS_APP_SECRET']) {
+    for (const v of valuesOf(text, key)) {
+      // 짧은 값은 마스킹 대상에서 뺀다 — 플레이스홀더가 본문 곳곳을 오염시킨다.
+      if (v.length >= 8 && !maskTargets.includes(v)) maskTargets.push(v)
     }
-    v = v.trim()
-    // 짧은 값은 마스킹 대상에서 뺀다 — 플레이스홀더가 본문 곳곳을 오염시킨다.
-    if (v.length >= 8) maskTargets.push(v)
   }
 }
 
@@ -285,7 +284,15 @@ async function runPush(roots: Roots, cal: CalendarApi): Promise<PushResponse> {
     repoRoot,
     SETTLE_TIMEOUT_MS,
     // STOCK_ROOT를 빠뜨리면 settle-day가 다른 폴더의 state/를 정산한다(§3.5).
-    { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data },
+    // 모드·주소는 데몬 spawn과 같은 값으로 못 박는다 — settle-day는 주문을 내지 않지만
+    // **잔고·체결을 읽어 공개 리포 스냅샷으로 push한다.** 셸에 실전 값이 export돼 있으면
+    // 실계좌 데이터가 웹으로 나간다.
+    {
+      ELECTRON_RUN_AS_NODE: '1',
+      STOCK_ROOT: roots.data,
+      TRADING_MODE: 'paper',
+      KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+    },
   )
   // W-3: 실패하면 여기서 끝. 옛 스냅샷을 새 커밋으로 다시 밀어 "갱신됨"처럼 보이게 하지 않는다.
   if (settle.code !== 0) {

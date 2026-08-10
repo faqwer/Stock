@@ -5,6 +5,7 @@ import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
 import { daemonRunning, setPremarketProbe } from './daemonControl'
+import { BASE_URL_BY_MODE } from './envFile'
 import { dueTrigger, loadCalendar, run, scrub, tail, type CalendarApi } from './webPush'
 
 /**
@@ -155,7 +156,14 @@ export async function runPremarket(roots: Roots): Promise<PremarketResponse> {
       PREMARKET_TIMEOUT_MS,
       // process.execPath는 electron.exe다. ELECTRON_RUN_AS_NODE가 없으면 자식이 두 번째
       // 앱으로 뜬다. STOCK_ROOT를 빠뜨리면 계획이 다른 폴더의 state/에 쓰여 데몬이 못 읽는다.
-      { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data },
+      // 모드·주소는 데몬 spawn과 같은 값으로 못 박는다 — 이 파이프라인은 KIS 시세를 부르고
+      // 그 값으로 진입가·손절선을 정한다. 셸에 실전 값이 export돼 있으면 실계좌 세션이 열린다.
+      {
+        ELECTRON_RUN_AS_NODE: '1',
+        STOCK_ROOT: roots.data,
+        TRADING_MODE: 'paper',
+        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+      },
     )
     const summary = parseResult(r.stdout)
     const at = new Date().toISOString()

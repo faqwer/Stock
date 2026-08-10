@@ -188,7 +188,8 @@ export async function resolveRepoRoot(): Promise<string | null> {
  * **명시된 경로가 틀리면 기본값으로 접지 않고 실패한다.** 조용한 폴백은 데몬을 빈 state/로
  * 띄우고, 그 데몬은 보유 종목을 모른 채 매매를 시작한다.
  *
- * 경로 **변경 UI는 단계 0.5**에서 붙는다. 여기서는 읽기만 한다.
+ * 경로 **변경**은 설정 화면이 `saveDataRoot`로 한다(§7.1) — 저장만 하고, 적용은 다음 실행부터다.
+ * 이 함수는 기동 시점에 읽기만 한다.
  *
  * @returns 검증을 통과한 절대 경로, 실패면 null(→ 호출부가 앱을 종료한다).
  */
@@ -225,4 +226,22 @@ export async function resolveDataRoot(repoRoot: string): Promise<string | null> 
     return null
   }
   return fallback
+}
+
+/**
+ * 데이터 폴더 후보 검증 — 설정 화면(§7.1)이 선택한 폴더를 저장하기 전에 부른다.
+ * 기동 경로와 **같은 규칙**을 쓴다(위 `invalidDataReason`). 통과면 null.
+ */
+export function validateDataRoot(root: string): string | null {
+  return invalidDataReason(root)
+}
+
+/**
+ * 데이터 폴더를 설정 파일에 기록한다. **적용은 다음 실행부터다** — 이미 뜬 데몬·핸들러가
+ * 잡고 있는 경로를 도중에 바꾸면 GUI와 데몬이 서로 다른 `state/`를 보게 된다.
+ *
+ * 검증(`validateDataRoot`)을 통과한 값만 넘길 것.
+ */
+export function saveDataRoot(root: string): void {
+  saveRoot('dataRoot', resolve(root))
 }

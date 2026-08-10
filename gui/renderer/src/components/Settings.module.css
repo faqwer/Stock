@@ -1,0 +1,300 @@
+/*
+ * 로컬 설정 화면 + 메인 가용성 배지 (SystemDesign §7.1).
+ *
+ * **색을 하드코딩하지 않는다.** 3테마(라이트·다크·엑셀)가 전부 성립해야 하므로
+ * `frontend/src/index.css`의 의미 토큰을 쓴다. §7.1.5의 3단계 위계는 기존 톤에 그대로 대응한다:
+ *   1. 차단 → --tone-danger-*   (필수 미충족 · 모드/주소 불일치 — 데몬이 뜨지 않는다)
+ *   2. 경고 → --tone-caution-*  (카카오톡 알림 꺼짐 — 돌아가지만 무슨 일이 나는지 모른다)
+ *   3. 중립 → --tone-neutral-*  (안 켰을 뿐, 문제가 아니다)
+ * 새 토큰 이름을 만들지 않는 이유: 3테마 × 3단계 값을 또 한 벌 유지하면 한쪽만 갱신된다.
+ *
+ * **색만으로 구분하지 않는다.** 모든 배지에 기호(✕ ▲ ○)와 텍스트 라벨이 함께 붙는다.
+ */
+
+.panel {
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  margin: 0;
+}
+
+.lead {
+  margin: 0.35rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+/* ── 섹션 ── */
+.section {
+  border-top: 1px solid var(--color-border);
+  padding-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.sectionTitle {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  margin: 0;
+}
+
+.sectionNote {
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+  line-height: 1.5;
+  margin: 0;
+}
+
+/* ── 입력 ── */
+.field {
+  display: grid;
+  grid-template-columns: 12rem 1fr;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+}
+
+.label {
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.req {
+  color: var(--color-danger);
+  font-weight: 700;
+}
+
+.inputRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.input {
+  flex: 1 1 16rem;
+  min-width: 0;
+  padding: 0.4rem 0.55rem;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.input:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -1px;
+}
+
+/* 필수인데 비어 있음 — 색만이 아니라 라벨의 `*`와 아래 안내문이 함께 알린다. */
+.inputMissing {
+  border-color: var(--tone-danger-border);
+  background: var(--tone-danger-bg);
+}
+
+.hint {
+  grid-column: 2;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  margin: 0;
+  line-height: 1.45;
+}
+
+.fieldState {
+  font-size: 0.75rem;
+  font-family: var(--font-mono);
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--tone-neutral-border);
+  background: var(--tone-neutral-bg);
+  color: var(--tone-neutral-fg);
+  white-space: nowrap;
+}
+
+.fieldStateSet {
+  border-color: var(--color-border-strong);
+}
+
+/* ── 버튼 ── */
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.btn {
+  padding: 0.4rem 0.85rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btnPrimary {
+  color: #fff;
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.btnPrimary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--color-accent);
+}
+
+.btnGhost {
+  padding: 0.2rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+/* ── 알림 ── */
+.alert,
+.warn,
+.ok {
+  margin: 0;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  border: 1px solid;
+}
+
+.alert {
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
+  border-color: var(--tone-danger-border);
+}
+
+.warn {
+  background: var(--tone-caution-bg);
+  color: var(--tone-caution-fg);
+  border-color: var(--tone-caution-border);
+}
+
+.ok {
+  background: var(--tone-neutral-bg);
+  color: var(--tone-neutral-fg);
+  border-color: var(--tone-neutral-border);
+}
+
+.path {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+  word-break: break-all;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem 0.5rem;
+}
+
+.checklist {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+}
+
+.checklist li + li {
+  margin-top: 0.3rem;
+}
+
+.foldToggle {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* ── 메인 화면 가용성 배지 (§7.1.5) ── */
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.badge:disabled {
+  cursor: default;
+}
+
+.badgeBlocked {
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
+  border-color: var(--tone-danger-border);
+}
+
+.badgeWarn {
+  background: var(--tone-caution-bg);
+  color: var(--tone-caution-fg);
+  border-color: var(--tone-caution-border);
+}
+
+/* 켜진 기능은 강조하지 않는다 — 초록 배지를 줄줄이 달면 꺼진 것이 묻힌다. */
+.badgeNeutral {
+  background: transparent;
+  color: var(--color-text-muted);
+  border-color: var(--color-border);
+  font-weight: 500;
+}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import Disclaimer from '@shared/components/Disclaimer'
 import FillLog from '@shared/components/FillLog'
@@ -14,7 +14,14 @@ import { useTheme } from '@shared/hooks/useTheme'
 import sharedStyles from '@shared/App.module.css'
 
 import DaemonControl from './components/DaemonControl'
+// 헤더의 설정 버튼은 설정 화면과 같은 버튼 스타일을 쓴다 — 웹과 공유하는 App.module.css에
+// Electron 전용 클래스를 새로 만들지 않는다.
+import settingsStyles from './components/Settings.module.css'
+import SettingsView, { type SettingsSection } from './components/SettingsView'
+import StatusBadges from './components/StatusBadges'
 import { useDaemon } from './hooks/useDaemon'
+import { usePremarket } from './hooks/usePremarket'
+import { useSettings } from './hooks/useSettings'
 // @shared/hooks/useSnapshot이 아니라 Electron 전용 사본을 쓴다 — 원본은 fetch(정적 파일)
 // 기반이라 loadFile()로 연 빌드 산출물에서는 404가 난다(§useSnapshot 주석). 웹은 원본을 그대로 쓴다.
 import { useSnapshot } from './hooks/useSnapshot'
@@ -59,9 +66,32 @@ export default function App() {
   const snapshot = useSnapshot()
   const daemon = useDaemon()
   const push = usePush()
+  const premarket = usePremarket()
+  const settings = useSettings()
   const [selected, setSelected] = useState<Selected>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
 
   const live = daemon.status
+
+  // 설정 화면의 "가동 중이라 잠김" 판정은 main이 env:read 시점에 넣어 준다. 이 훅은
+  // 폴링하지 않으므로, 잠금을 만드는 **두 가지**(데몬·장전 브리핑)가 바뀔 때 다시 읽는다.
+  // 빠뜨리면 저장은 main이 409로 막는데 화면만 열려 있는 것처럼 보인다.
+  const daemonUp = daemon.status?.running ?? null
+  const premarketUp = premarket.status?.running ?? null
+  const reloadEnv = settings.reload
+  useEffect(() => {
+    if (daemonUp === null && premarketUp === null) return
+    void reloadEnv()
+  }, [daemonUp, premarketUp, reloadEnv])
+
+  // 필수 4종이 하나라도 없으면 온보딩이다(§7.1.5) — 선택 항목이 비었다고 보내지 않는다.
+  const onboarding = settings.env !== null && settings.env.missingRequired.length > 0
+  const showSettings = onboarding || settingsOpen
+  const openSettings = (section: SettingsSection | null) => {
+    setFocusSection(section)
+    setSettingsOpen(true)
+  }
 
   // 장중 라이브 오버레이: 데몬이 틱마다 갱신하는 positions.json을 스냅샷 위에 덮는다.
   // 포지션 배열은 **통째로 교체**한다 — 오늘 새로 진입한 종목이 장후 스냅샷에 없던
@@ -124,99 +154,129 @@ export default function App() {
               )}
             </div>
           )}
+          {/* 설정 재진입 경로는 상시 열려 있어야 한다(§7.1.5). 온보딩 중에는 이미 설정 화면이다. */}
+          {!onboarding && (
+            <button
+              type="button"
+              className={settingsStyles.btn}
+              onClick={() => (settingsOpen ? setSettingsOpen(false) : openSettings(null))}
+              aria-pressed={settingsOpen}
+            >
+              {settingsOpen ? '← 돌아가기' : '⚙ 설정'}
+            </button>
+          )}
           <ThemeToggle theme={theme} onChange={setTheme} />
         </div>
       </header>
 
-      <DaemonControl daemon={daemon} push={push} />
+      {settings.loadError && <div className={sharedStyles.stateError}>{settings.loadError}</div>}
 
-      {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
-          실보유로 오독한다. 불변식 — 경고 없이 렌더되면 안 된다. */}
-      {live?.positionsSource === 'dryrun' && live.positions && live.positions.length > 0 && (
-        <div className={sharedStyles.dryRunBanner}>
-          ⚠️ 아래 <strong>보유 포지션</strong>은 <strong>드라이런</strong> 기록입니다 — 실보유가
-          아닙니다. 체결·주문·실현손익은 장후 실거래 스냅샷 기준입니다.
-        </div>
-      )}
-
-      {snapshot.status === 'loading' && (
-        <div className={sharedStyles.state}>스냅샷 불러오는 중...</div>
-      )}
-
-      {snapshot.status === 'error' && (
-        <div className={sharedStyles.stateError}>
-          <div>스냅샷 로드 실패: {snapshot.message}</div>
-          <div className={sharedStyles.hint}>
-            <code>node --env-file=.env scripts/settle-day.mjs</code> 를 먼저 실행해 스냅샷을 생성하세요.
-          </div>
-        </div>
-      )}
-
-      {data && (
-        <main className={sharedStyles.main}>
-          <section className={sharedStyles.overview}>
-            <RegimeBadge regime={data.regime} />
-            <PortfolioSummary data={data.portfolio} />
-          </section>
-
-          <section className={sharedStyles.section}>
-            <h2 className={sharedStyles.sectionTitle}>
-              보유 포지션
-              {/* 기준 시각은 positions 파일의 updatedAt이다. 브라우저 fetch 시각을 쓰면
-                  낡음이 숨는다. */}
-              {live && (
-                <span className={sharedStyles.sectionMeta}>
-                  {live.running
-                    ? `장중 실시간 · ${clock(live.positionsUpdatedAt)} 기준`
-                    : `마지막 기록 ${clock(live.positionsUpdatedAt)}`}
-                  {live.positionsSource === 'dryrun' && (
-                    <span className={sharedStyles.dryRunBadge}>DRY RUN</span>
-                  )}
-                </span>
-              )}
-            </h2>
-            <PositionList
-              positions={data.positions}
-              onSelect={(ticker) => setSelected({ kind: 'position', ticker })}
-            />
-          </section>
-
-          <section className={sharedStyles.section}>
-            <h2 className={sharedStyles.sectionTitle}>
-              오늘 체결
-              {live && <span className={sharedStyles.sectionMeta}>장후 기준</span>}
-            </h2>
-            <FillLog fills={data.todayFills ?? []} />
-          </section>
-
-          <section className={sharedStyles.grid2}>
-            <div>
-              <h2 className={sharedStyles.sectionTitle}>
-                오늘 주문
-                {live && <span className={sharedStyles.sectionMeta}>장후 기준</span>}
-              </h2>
-              <TradeLog trades={data.todayTrades} />
-            </div>
-            <div>
-              <h2 className={sharedStyles.sectionTitle}>관심 종목</h2>
-              <WatchlistPanel
-                items={data.watchlist}
-                onSelect={(ticker) => setSelected({ kind: 'watch', ticker })}
-              />
-            </div>
-          </section>
-
-          <Disclaimer text={data.disclaimer} />
-        </main>
-      )}
-
-      {target && data && (
-        <StockDetail
-          target={target}
-          theme={theme}
-          disclaimer={data.disclaimer}
-          onClose={() => setSelected(null)}
+      {showSettings ? (
+        <SettingsView
+          settings={settings}
+          onboarding={onboarding}
+          onClose={() => {
+            setSettingsOpen(false)
+            setFocusSection(null)
+          }}
+          focusSection={focusSection}
         />
+      ) : (
+        <>
+          {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5). */}
+          <StatusBadges env={settings.env} onOpen={openSettings} />
+
+          <DaemonControl daemon={daemon} push={push} premarket={premarket} />
+
+          {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
+              실보유로 오독한다. 불변식 — 경고 없이 렌더되면 안 된다. */}
+          {live?.positionsSource === 'dryrun' && live.positions && live.positions.length > 0 && (
+            <div className={sharedStyles.dryRunBanner}>
+              ⚠️ 아래 <strong>보유 포지션</strong>은 <strong>드라이런</strong> 기록입니다 — 실보유가
+              아닙니다. 체결·주문·실현손익은 장후 실거래 스냅샷 기준입니다.
+            </div>
+          )}
+
+          {snapshot.status === 'loading' && (
+            <div className={sharedStyles.state}>스냅샷 불러오는 중...</div>
+          )}
+
+          {snapshot.status === 'error' && (
+            <div className={sharedStyles.stateError}>
+              <div>스냅샷 로드 실패: {snapshot.message}</div>
+              <div className={sharedStyles.hint}>
+                <code>node --env-file=.env scripts/settle-day.mjs</code> 를 먼저 실행해 스냅샷을 생성하세요.
+              </div>
+            </div>
+          )}
+
+          {data && (
+            <main className={sharedStyles.main}>
+              <section className={sharedStyles.overview}>
+                <RegimeBadge regime={data.regime} />
+                <PortfolioSummary data={data.portfolio} />
+              </section>
+
+              <section className={sharedStyles.section}>
+                <h2 className={sharedStyles.sectionTitle}>
+                  보유 포지션
+                  {/* 기준 시각은 positions 파일의 updatedAt이다. 브라우저 fetch 시각을 쓰면
+                      낡음이 숨는다. */}
+                  {live && (
+                    <span className={sharedStyles.sectionMeta}>
+                      {live.running
+                        ? `장중 실시간 · ${clock(live.positionsUpdatedAt)} 기준`
+                        : `마지막 기록 ${clock(live.positionsUpdatedAt)}`}
+                      {live.positionsSource === 'dryrun' && (
+                        <span className={sharedStyles.dryRunBadge}>DRY RUN</span>
+                      )}
+                    </span>
+                  )}
+                </h2>
+                <PositionList
+                  positions={data.positions}
+                  onSelect={(ticker) => setSelected({ kind: 'position', ticker })}
+                />
+              </section>
+
+              <section className={sharedStyles.section}>
+                <h2 className={sharedStyles.sectionTitle}>
+                  오늘 체결
+                  {live && <span className={sharedStyles.sectionMeta}>장후 기준</span>}
+                </h2>
+                <FillLog fills={data.todayFills ?? []} />
+              </section>
+
+              <section className={sharedStyles.grid2}>
+                <div>
+                  <h2 className={sharedStyles.sectionTitle}>
+                    오늘 주문
+                    {live && <span className={sharedStyles.sectionMeta}>장후 기준</span>}
+                  </h2>
+                  <TradeLog trades={data.todayTrades} />
+                </div>
+                <div>
+                  <h2 className={sharedStyles.sectionTitle}>관심 종목</h2>
+                  <WatchlistPanel
+                    items={data.watchlist}
+                    onSelect={(ticker) => setSelected({ kind: 'watch', ticker })}
+                  />
+                </div>
+              </section>
+
+              <Disclaimer text={data.disclaimer} />
+            </main>
+          )}
+
+          {target && data && (
+            <StockDetail
+              target={target}
+              theme={theme}
+              disclaimer={data.disclaimer}
+              onClose={() => setSelected(null)}
+            />
+          )}
+        </>
       )}
     </div>
   )

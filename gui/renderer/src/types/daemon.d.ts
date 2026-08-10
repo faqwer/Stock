@@ -1,19 +1,21 @@
 import type { DaemonStatus, IpcError } from '../hooks/useDaemon'
+import type { PremarketResponse, PremarketStatus } from '../hooks/usePremarket'
 import type { PushResponse, PushStatus } from '../hooks/usePush'
+import type { EnvState, SaveResult } from '../hooks/useSettings'
 
 import type { Snapshot } from '@shared/types/snapshot'
 
 /**
  * `gui/main/preload.ts`가 `contextBridge.exposeInMainWorld(...)`로 노출하는
- * 전역 표면(`window.daemon`·`window.web`·`window.snapshot`)의 렌더러측 타입. 채널명·시그니처의
- * 단일 출처는 preload.ts이고, 이 파일은 그 계약을 렌더러 쪽에서 타입으로만 반영한다
- * (값은 없다 — 런타임 코드 생성 없음).
+ * 전역 표면(`window.daemon`·`window.web`·`window.snapshot`·`window.premarket`·`window.env`·
+ * `window.settings`)의 렌더러측 타입. 채널명·시그니처의 단일 출처는 preload.ts이고, 이 파일은
+ * 그 계약을 렌더러 쪽에서 타입으로만 반영한다(값은 없다 — 런타임 코드 생성 없음).
  *
- * preload.ts 쪽 인터페이스(`DaemonApi`·`WebApi`·`SnapshotApi`)는 `Promise<unknown>`으로
- * 느슨하게 선언돼 있다 — main과 렌더러가 같은 tsc 그래프에 있지 않기 때문이다
- * (gui/tsconfig.json은 main만, gui/renderer/tsconfig.json은 renderer만 컴파일한다). 여기서
- * 실제 응답 스키마로 좁혀 렌더러 쪽 타입 안전성을 확보한다 — 필드가 어긋나면 이 파일을
- * 고치기 전까지 컴파일이 깨진다.
+ * preload.ts 쪽 인터페이스(`DaemonApi`·`WebApi`·`SnapshotApi`·`PremarketApi`·`EnvApi`·
+ * `SettingsApi`)는 `Promise<unknown>`으로 느슨하게 선언돼 있다 — main과 렌더러가 같은 tsc
+ * 그래프에 있지 않기 때문이다(gui/tsconfig.json은 main만, gui/renderer/tsconfig.json은
+ * renderer만 컴파일한다). 여기서 실제 응답 스키마로 좁혀 렌더러 쪽 타입 안전성을 확보한다 —
+ * 필드가 어긋나면 이 파일을 고치기 전까지 컴파일이 깨진다.
  */
 export {}
 
@@ -32,6 +34,25 @@ declare global {
     /** `frontend/public/state/snapshot.json`을 매 호출 리포에서 다시 읽는다. null=파일 부재. */
     snapshot: {
       read(): Promise<Snapshot | null | IpcError>
+    }
+    /** 장전 브리핑(국면→선발→계획→검증). 인자 없음 — 날짜·모드를 렌더러가 지정할 수 없다. */
+    premarket: {
+      run(): Promise<PremarketResponse | IpcError>
+      status(): Promise<PremarketStatus | IpcError>
+    }
+    /**
+     * 로컬 설정(§7.1). **시크릿 값은 이 표면으로 내려오지 않는다** — `set: true/false`뿐이다.
+     * `setMode`는 `paper`만 받는다(GUI는 live로 전환하지 않는다).
+     */
+    env: {
+      read(): Promise<EnvState | IpcError>
+      save(updates: Record<string, string | null>): Promise<SaveResult | IpcError>
+      setMode(mode: 'paper'): Promise<{ ok: true; mode: 'paper' } | IpcError>
+    }
+    settings: {
+      openDataFolder(): Promise<{ ok: true } | IpcError>
+      /** `path: null` = 사용자가 취소함(실패가 아니다). */
+      chooseDataFolder(): Promise<{ ok: true; path: string | null } | IpcError>
     }
   }
 }

@@ -1,0 +1,432 @@
+import { useEffect, useRef, useState } from 'react'
+
+import type { UseSettings } from '../hooks/useSettings'
+import styles from './Settings.module.css'
+
+/**
+ * 로컬 설정 화면 (SystemDesign §7.1.1·§7.1.2·§7.1.4·§7.1.5).
+ *
+ * **현재 값을 보여주지 않는 칸이 있다.** 시크릿(앱키·시크릿·카카오 토큰)은 main이 값을
+ * 내려보내지 않으므로 "등록됨 / 미등록"만 뜬다 — 수정은 곧 새로 입력이다. 실용적 손해는 없다:
+ * API 키는 보고 고치는 값이 아니라 재발급받아 갈아끼우는 값이다.
+ *
+ * **비어 있는 칸은 "그대로 둬라"다.** 저장은 사용자가 실제로 입력한 항목만 보낸다. 지우려면
+ * `지우기`를 눌러야 한다(필수 항목에는 없다 — 지우면 데몬이 뜨지 않는다).
+ *
+ * **`KIS_BASE_URL` 입력칸은 없다**(§7.1.3). 모드에서 파생되어 같은 쓰기에 함께 들어간다.
+ * 두 값을 따로 받으면 "모드는 paper인데 주소는 실전"이 만들어지고, 그러면 모의투자인 줄 알고
+ * 실주문이 나간다.
+ */
+
+interface FieldMeta {
+  key: string
+  label: string
+  secret: boolean
+  required: boolean
+  /** 입력칸 아래 한 줄 안내. 기본값이 있는 항목은 그 값을 여기 적는다. */
+  hint?: string
+  placeholder?: string
+}
+
+const KIS_FIELDS: FieldMeta[] = [
+  {
+    key: 'KIS_APP_KEY',
+    label: '앱키',
+    secret: true,
+    required: true,
+    hint: 'KIS 개발자센터에서 발급. 모의투자용과 실전용이 다릅니다.',
+  },
+  { key: 'KIS_APP_SECRET', label: '앱시크릿', secret: true, required: true },
+  {
+    key: 'KIS_CANO',
+    label: '계좌번호(앞 8자리)',
+    secret: false,
+    required: true,
+    placeholder: '00000000',
+    hint: '모의투자 참가 신청 후 발급된 계좌번호. 앱키와 연결돼 있어야 주문이 나갑니다.',
+  },
+  {
+    key: 'KIS_ACNT_PRDT_CD',
+    label: '상품코드',
+    secret: false,
+    required: true,
+    placeholder: '01',
+    hint: '계좌번호 뒤 2자리. 주식 위탁계좌는 보통 01입니다.',
+  },
+]
+
+const KAKAO_FIELDS: FieldMeta[] = [
+  { key: 'KAKAO_REST_API_KEY', label: 'REST API 키', secret: true, required: false },
+  { key: 'KAKAO_REFRESH_TOKEN', label: 'refresh token', secret: true, required: false },
+]
+
+const ADVANCED_FIELDS: FieldMeta[] = [
+  {
+    key: 'POLL_HOLDING_SEC',
+    label: '보유 폴링(초)',
+    secret: false,
+    required: false,
+    hint: '기본 10. 보유 종목은 손절 리스크가 있어 짧게 봅니다.',
+  },
+  {
+    key: 'POLL_WATCH_SEC',
+    label: '관심 폴링(초)',
+    secret: false,
+    required: false,
+    hint: '기본 60.',
+  },
+  {
+    key: 'KIS_RATE_LIMIT_PER_SEC',
+    label: 'KIS 호출 한도(초당)',
+    secret: false,
+    required: false,
+    hint: '기본 0.8. ⚠️ 모의계좌 실측 한도는 초당 1건입니다 — 올리면 시세 조회가 실패해 손절 감시에 구멍이 생깁니다.',
+  },
+  {
+    key: 'MAX_DAILY_LOSS_PCT',
+    label: '일일 손실 한도(%)',
+    secret: false,
+    required: false,
+    hint: '기본 -5. -20 ~ -0.5 사이의 음수. 넘으면 전량 청산 + 당일 신규 진입 중단.',
+  },
+]
+
+export type SettingsSection = 'kis' | 'kakao' | 'mode' | 'data'
+
+interface Props {
+  settings: UseSettings
+  /** 온보딩(필수 미충족)이면 닫기 버튼을 숨긴다 — 돌아갈 메인이 아직 없다. */
+  onboarding: boolean
+  onClose: () => void
+  /** 메인의 배지를 눌러 들어온 경우 해당 섹션으로 스크롤한다(§7.1.5 딥링크). */
+  focusSection?: SettingsSection | null
+}
+
+export default function SettingsView({ settings, onboarding, onClose, focusSection }: Props) {
+  const { env, loadError, busy, actionError, lastSave, save, setPaperMode } = settings
+  const [draft, setDraft] = useState<Record<string, string>>({})
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  // 섹션 엘리먼트를 한 ref 객체에 모은다. 섹션마다 useRef를 두면 매 렌더 새 객체가 만들어져
+  // 아래 useEffect가 계속 다시 돌고 스크롤이 튄다.
+  const sections = useRef<Partial<Record<SettingsSection, HTMLElement | null>>>({})
+  const bind = (name: SettingsSection) => (el: HTMLElement | null) => {
+    sections.current[name] = el
+  }
+
+  useEffect(() => {
+    if (!focusSection) return
+    sections.current[focusSection]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [focusSection])
+
+  if (loadError) {
+    return (
+      <section className={styles.panel}>
+        <p className={styles.alert}>{loadError}</p>
+      </section>
+    )
+  }
+  if (!env) {
+    return (
+      <section className={styles.panel}>
+        <p className={styles.sectionNote}>설정을 읽는 중…</p>
+      </section>
+    )
+  }
+
+  const locked = env.locked
+  const missing = new Set(env.missingRequired)
+  const dirtyKeys = Object.keys(draft).filter((k) => {
+    const v = draft[k].trim()
+    if (v === '') return false
+    // 값이 보이는 항목은 실제로 달라졌을 때만 보낸다. 같은 값을 다시 쓰는 것은 무해하지만,
+    // "저장됨" 목록에 안 바꾼 항목이 뜨면 사용자가 자기가 뭘 했는지 헷갈린다.
+    return env.fields[k]?.value !== v
+  })
+
+  const submit = async () => {
+    const updates: Record<string, string> = {}
+    for (const k of dirtyKeys) updates[k] = draft[k].trim()
+    const ok = await save(updates)
+    if (ok) setDraft({})
+  }
+
+  const clearKey = async (key: string, label: string) => {
+    if (!window.confirm(`${label} 값을 .env에서 삭제합니다. 계속할까요?`)) return
+    await save({ [key]: null })
+  }
+
+  const renderField = (f: FieldMeta) => {
+    const state = env.fields[f.key]
+    const isMissing = missing.has(f.key)
+    const value = draft[f.key] ?? (f.secret ? '' : (state?.value ?? ''))
+    return (
+      <div className={styles.field} key={f.key}>
+        <label className={styles.label} htmlFor={`env-${f.key}`}>
+          {f.required && (
+            <span className={styles.req} aria-label="필수">
+              *
+            </span>
+          )}
+          {f.label}
+        </label>
+        <div className={styles.inputRow}>
+          <input
+            id={`env-${f.key}`}
+            className={`${styles.input} ${isMissing && !draft[f.key] ? styles.inputMissing : ''}`}
+            type={f.secret ? 'password' : 'text'}
+            // 브라우저 자동완성이 시크릿 칸에 엉뚱한 값을 채우지 않게 한다.
+            autoComplete="off"
+            spellCheck={false}
+            disabled={locked}
+            placeholder={
+              f.secret ? (state?.set ? '등록됨 — 새 값을 넣으면 교체됩니다' : '미등록') : f.placeholder
+            }
+            value={value}
+            onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+          />
+          {f.secret && (
+            <span
+              className={`${styles.fieldState} ${state?.set ? styles.fieldStateSet : ''}`}
+              // 값이 아니라 등록 여부만 말한다.
+              title="키 값은 화면으로 내려오지 않습니다."
+            >
+              {state?.set ? '등록됨' : '미등록'}
+            </span>
+          )}
+          {!f.required && state?.set && (
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnGhost}`}
+              disabled={locked || busy}
+              onClick={() => void clearKey(f.key, f.label)}
+            >
+              지우기
+            </button>
+          )}
+        </div>
+        {f.hint && <p className={styles.hint}>{f.hint}</p>}
+      </div>
+    )
+  }
+
+  const kakaoOff = !env.fields.KAKAO_REST_API_KEY?.set || !env.fields.KAKAO_REFRESH_TOKEN?.set
+
+  return (
+    <section className={styles.panel}>
+      <div className={styles.head}>
+        <div>
+          <h2 className={styles.title}>설정</h2>
+          <p className={styles.lead}>
+            {onboarding
+              ? '데몬을 기동하려면 아래 필수 항목(*)을 먼저 채워야 합니다. 값은 이 PC의 .env 파일에만 저장되며 어디로도 전송되지 않습니다.'
+              : '값은 이 PC의 .env 파일에만 저장됩니다. 앱키·토큰은 저장 후 화면으로 다시 내려오지 않습니다.'}
+          </p>
+        </div>
+        {!onboarding && (
+          <button type="button" className={styles.btn} onClick={onClose}>
+            닫기
+          </button>
+        )}
+      </div>
+
+      {locked && <p className={styles.warn}>▲ {env.lockReason}</p>}
+      {env.readError && <p className={styles.alert}>{env.readError}</p>}
+      {env.baseUrlMismatch && (
+        <p className={styles.alert}>
+          ✕ 거래 모드와 KIS 주소가 어긋났습니다 — {env.baseUrlMismatch} 아래{' '}
+          <strong>거래 모드</strong> 항목의 버튼을 누르면 두 값이 함께 정리됩니다. (필수 항목을
+          저장할 때도 자동으로 함께 맞춰집니다.)
+        </p>
+      )}
+
+      {/* ── 필수: KIS ── */}
+      <section className={styles.section} ref={bind('kis')}>
+        <div className={styles.sectionHead}>
+          <h3 className={styles.sectionTitle}>한국투자증권(KIS) 연동</h3>
+          <span className={styles.req}>* 필수</span>
+        </div>
+        {missing.size > 0 && (
+          <p className={styles.alert}>
+            ✕ 필수 항목 {missing.size}개가 비어 있습니다 — 데몬을 기동할 수 없습니다:{' '}
+            {[...missing].join(' · ')}
+          </p>
+        )}
+        {KIS_FIELDS.map(renderField)}
+      </section>
+
+      {/* ── 권장: 카카오 ── */}
+      <section className={styles.section} ref={bind('kakao')}>
+        <div className={styles.sectionHead}>
+          <h3 className={styles.sectionTitle}>카카오톡 알림</h3>
+          <span className={styles.sectionNote}>선택 — 그러나 강력 권장</span>
+        </div>
+        {kakaoOff && (
+          <p className={styles.warn}>
+            ▲ 알림이 꺼져 있습니다 — 체결·손절이 나가도 알려주지 않습니다. 매매는 정상 동작하지만,
+            무슨 일이 일어나는지 모른 채 돈이 움직입니다.
+          </p>
+        )}
+        {KAKAO_FIELDS.map(renderField)}
+      </section>
+
+      {/* ── 거래 모드 (§7.1.2) ── */}
+      <section className={styles.section} ref={bind('mode')}>
+        <h3 className={styles.sectionTitle}>거래 모드</h3>
+        {env.mode === 'live' ? (
+          <p className={styles.alert}>
+            ✕ 현재 <strong>실전(live)</strong> 설정입니다. GUI는 실전 데몬을 기동하지 않으므로 이
+            상태에서는 아무것도 실행할 수 없습니다.
+          </p>
+        ) : (
+          <p className={styles.sectionNote}>
+            현재 <strong>모의(paper)</strong> — KIS 모의투자 서버로 주문이 나갑니다. KIS 주소는 모드에서
+            자동으로 정해지므로 따로 입력하지 않습니다.
+          </p>
+        )}
+        {/* live일 때뿐 아니라 **주소가 어긋났을 때도** 출구가 있어야 한다. 손으로 고친
+            paper+실전주소 .env가 바로 그 경우다(§7.1.3) — 버튼이 없으면 기동 차단만 남는다. */}
+        {(env.mode === 'live' || env.baseUrlMismatch) && (
+          <>
+            <div className={styles.actions}>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnPrimary}`}
+                disabled={locked || busy}
+                onClick={() => void setPaperMode()}
+              >
+                {env.mode === 'live' ? '모의(paper)로 되돌리기' : 'KIS 주소를 모의(paper)로 정리'}
+              </button>
+            </div>
+            {env.mode === 'live' && (
+              <p className={styles.sectionNote}>
+                모드만 되돌아갑니다 — <strong>앱키·계좌번호는 실전용 그대로 남습니다.</strong> 모의
+                계좌로 돌아가려면 위 KIS 연동 항목도 모의투자용 값으로 다시 입력하세요.
+              </p>
+            )}
+          </>
+        )}
+        <p className={styles.sectionNote}>
+          실전(live) 전환은 이 화면에서 제공하지 않습니다. 앱키·계좌번호를 실전용으로 함께 바꿔야
+          하고, 사용자의 명시적 승인과 별도 절차가 필요합니다.
+        </p>
+
+        {/* §7.1.4 — paper에서는 강제하지 않되 언제든 열람할 수 있게 둔다. */}
+        <details>
+          <summary className={styles.foldToggle}>증권사 사전 설정 체크리스트 (실전 전 필수)</summary>
+          <ul className={styles.checklist}>
+            <li>
+              <strong>① 증거금률 100% 설정</strong> — 미수거래를 원천 차단하는 가장 확실한 방법입니다.
+              매수 금액 전체가 위탁증거금으로 잡혀 미수가 발생할 수 없습니다. 위탁계좌별 설정이라 이
+              시스템에 연결한 계좌에 걸어야 합니다.
+            </li>
+            <li>
+              <strong>② 신용거래(융자·대주) 미약정</strong> — 약정돼 있으면 해지합니다.
+            </li>
+            <li>
+              <strong>③ 파생상품 계좌를 연결하지 않기</strong> — 위 계좌번호가 주식 위탁계좌인지
+              확인합니다.
+            </li>
+            <li>
+              <strong>④ 이 계좌로 수동 매매를 병행하지 않기</strong>(권장) — 시스템이 모르는 주문이
+              섞이면 잔고가 어긋나고 매수 여력이 계획과 달라집니다.
+            </li>
+          </ul>
+          <p className={styles.warn}>
+            미수가 발생하면 D+2까지 대금을 채우지 못할 경우 증권사가 <strong>반대매매로 강제 청산</strong>
+            합니다. 이 시스템의 손절선 관리와 <strong>무관하게</strong> 포지션이 정리됩니다. 또한 다음
+            날부터 30일간 위탁증거금을 현금으로 100% 징수하는 미수동결제도가 적용됩니다.
+          </p>
+          <p className={styles.sectionNote}>
+            체크 여부를 시스템이 검증할 수는 없습니다. 위 항목은 증권사 계좌 설정이라 사용자가 직접
+            확인해야 합니다. 모의투자 계좌에는 ①②가 적용되지 않습니다.
+          </p>
+        </details>
+      </section>
+
+      {/* ── 고급 ── */}
+      <section className={styles.section}>
+        <button
+          type="button"
+          className={`${styles.btn} ${styles.btnGhost}`}
+          onClick={() => setAdvancedOpen((v) => !v)}
+          aria-expanded={advancedOpen}
+        >
+          {advancedOpen ? '▾' : '▸'} 고급 설정 (기본값으로 두어도 됩니다)
+        </button>
+        {advancedOpen && ADVANCED_FIELDS.map(renderField)}
+      </section>
+
+      {/* ── 데이터 폴더 (§3.5) ── */}
+      <section className={styles.section} ref={bind('data')}>
+        <h3 className={styles.sectionTitle}>데이터 폴더</h3>
+        <p className={styles.sectionNote}>
+          .env · state · logs · cache 가 저장되는 곳입니다. 설치 폴더 <strong>밖</strong>에 두어야
+          재설치 때 보유 포지션의 손절선이 사라지지 않습니다.
+        </p>
+        <div className={styles.path}>{env.paths.data}</div>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.btn}
+            disabled={busy}
+            onClick={() => void settings.openDataFolder()}
+          >
+            탐색기로 열기
+          </button>
+          <button
+            type="button"
+            className={styles.btn}
+            disabled={locked || busy}
+            onClick={() => void settings.chooseDataFolder()}
+          >
+            위치 변경…
+          </button>
+        </div>
+        <p className={styles.sectionNote}>
+          위치를 바꿔도 파일은 옮기지 않습니다. 적용은 앱을 다시 시작한 뒤부터입니다.
+        </p>
+      </section>
+
+      {/* ── 저장 ── */}
+      <div className={styles.actions}>
+        <button
+          type="button"
+          className={`${styles.btn} ${styles.btnPrimary}`}
+          disabled={locked || busy || dirtyKeys.length === 0}
+          onClick={() => void submit()}
+          title={
+            locked
+              ? '데몬 정지 후 저장할 수 있습니다.'
+              : dirtyKeys.length === 0
+                ? '변경한 항목이 없습니다.'
+                : ''
+          }
+        >
+          저장{dirtyKeys.length > 0 ? ` (${dirtyKeys.length}항목)` : ''}
+        </button>
+        {dirtyKeys.length > 0 && (
+          <button type="button" className={styles.btn} disabled={busy} onClick={() => setDraft({})}>
+            입력 취소
+          </button>
+        )}
+        {busy && <span className={styles.sectionNote}>처리 중…</span>}
+      </div>
+
+      {actionError && <p className={styles.alert}>{actionError}</p>}
+      {lastSave && (
+        <>
+          <p className={styles.ok}>
+            ● 저장했습니다
+            {lastSave.saved.length > 0 && ` — ${lastSave.saved.join(' · ')}`}
+            {lastSave.cleared.length > 0 && ` (삭제: ${lastSave.cleared.join(' · ')})`}
+          </p>
+          {lastSave.warnings.map((w) => (
+            <p className={styles.warn} key={w}>
+              ▲ {w}
+            </p>
+          ))}
+        </>
+      )}
+    </section>
+  )
+}
