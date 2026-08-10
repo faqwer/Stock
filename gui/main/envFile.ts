@@ -112,6 +112,34 @@ export function valueOf(text: string, key: string): string | null {
 }
 
 /**
+ * Supabase 키의 역할을 **값을 밖으로 내보내지 않고** 판별한다.
+ *
+ * 오설정이 두 방향으로 난다:
+ *   1) service_role 칸에 anon → 미러가 조용히 안 올라간다(RLS 거부, 증상은 하나뿐이라 원인 추적이 어려움)
+ *   2) anon 칸에 service_role → **브라우저 localStorage에 DB 전권 키가 들어간다** — 대참사
+ *
+ * 이 함수는 판별만 한다. 어느 방향을 경고/거부로 처리할지는 호출부(`settings.ts`)의 정책이다.
+ * 순수 모듈에 두는 이유는 `settings.ts`가 electron을 import해서 유닛테스트가 불가하기 때문 —
+ * `scripts/test-env-config.mjs`가 여기서 이 함수를 검증한다.
+ *
+ * @returns 'service_role' | 'anon' | null(판별 불가 — 형식이 바뀌었을 수 있다)
+ */
+export function supabaseKeyRole(value: string): 'service_role' | 'anon' | null {
+  // 신형 키 접두어
+  if (value.startsWith('sb_secret_')) return 'service_role'
+  if (value.startsWith('sb_publishable_')) return 'anon'
+  // 구형 JWT — payload의 role 클레임. 서명은 검증하지 않는다(오설정 감지가 목적이다).
+  const parts = value.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const role = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))?.role
+    return role === 'service_role' || role === 'anon' ? role : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * `TRADING_MODE=live` 선언이 **하나라도** 있으면 true.
  *
  * 중복 정의 시 "마지막이 이긴다/처음이 이긴다"는 파서마다 다르므로 차단 판정에서는

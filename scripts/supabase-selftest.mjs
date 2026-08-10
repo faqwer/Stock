@@ -102,8 +102,22 @@ try {
 }
 
 // ---------------------------------------------------------------------------
+// Realtime publication (단계 2 · WORK-2026-08-11-mobile-web-viewer.md §10)
+//
+// 0002 마이그레이션이 등록 직후 자기 검증한다 — 스키마 v2 적용 = 5종 등록 완료.
+// pg_publication_tables 는 pg_catalog 뷰라 PostgREST 로 여기서 직접 조회할 수 없다.
+say('\n[4] Realtime publication')
+if (r.version >= 2) {
+  ok('5종 등록 (daemon_heartbeat · positions · watchlist · orders · fills)')
+  note('마이그레이션 0002 가 등록 후 pg_publication_tables 자기 검증을 통과했습니다.')
+} else {
+  bad(`스키마가 v${r.version} 입니다 — v2 (모바일 웹) 미적용`)
+  note('데몬 재기동으로 자동 적용되지 않으면 supabase/migrations/0002_web_viewer.sql 을 손으로 확인하세요.')
+}
+
+// ---------------------------------------------------------------------------
 // RLS 실측. anon 키가 있을 때만 — 없으면 건너뛴다(단계 2에서 발급한다).
-say('\n[4] RLS')
+say('\n[5] RLS')
 const anon = (process.env.SUPABASE_ANON_KEY ?? '').trim()
 if (!anon) {
   note('SUPABASE_ANON_KEY 미설정 — 실측 생략. 단계 2(모바일 웹) 전에 반드시 확인하세요.')

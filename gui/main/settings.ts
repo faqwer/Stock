@@ -14,6 +14,7 @@ import {
   paperCoherenceUpdates,
   readEnvText,
   REQUIRED_KEYS,
+  supabaseKeyRole,
   valueOf,
   writeEnvKeys,
 } from './envFile'
@@ -52,8 +53,14 @@ const CHANNELS: Pick<
 // ---------------------------------------------------------------------------
 
 interface FieldSpec {
-  /** 값을 렌더러로 돌려보내지 않는 키. */
+  /** 값을 렌더러로 돌려보내지 않는 키(진짜 시크릿). */
   secret: boolean
+  /**
+   * 시크릿은 아니지만 화면 값 노출을 원치 않는 키(등록됨/미등록만 표시).
+   * anon 키가 대표 사례 — 공개돼도 되는 값이지만(§4.1), 오타 확인은 QR/온보딩 흐름의 몫이라
+   * 화면에서 다시 보여줄 이유가 없다. 표기 없이 필드마다 판단이 갈리는 걸 방지하는 표식.
+   */
+  hidden?: boolean
   /** 통과면 null, 실패면 사용자에게 보일 사유. **값을 사유에 넣지 않는다.** */
   validate: (v: string) => string | null
 }
@@ -113,6 +120,26 @@ const FIELDS: Record<string, FieldSpec> = {
   },
   // ★ RLS를 우회하는 DB 전권 키다. secret: true — 저장 후 화면으로 내려오지 않는다.
   SUPABASE_SERVICE_ROLE_KEY: { secret: true, validate: secretLike('Supabase service_role 키') },
+  // 단계 2 — 모바일 웹 QR 발급에 필수. 공개돼도 되는 값(RLS 위의 전제)이라 secret: false.
+  // 다만 화면에는 등록됨/미등록만 표시한다(오타·오설정 시 시각 확인 부담을 줄이는 것보다,
+  // 값을 렌더러로 내보내지 않는 규약을 일관되게 지키는 편이 안전하다).
+  //
+  // ★ anon 칸에 service_role 키가 들어오면 **저장 자체를 거부한다**(§4.4, §11.1).
+  //   저장 후 QR로 나가면 브라우저 localStorage에 DB 전권 키가 박히는데, 그 시점에
+  //   되돌릴 방법이 없다 — 세션 종료가 아니라 Supabase Dashboard의 키 회전이 필요하다.
+  //   반대 방향(service_role 칸에 anon)은 미러가 조용히 안 올라가는 것뿐이라 경고면 족하다.
+  SUPABASE_ANON_KEY: {
+    secret: false,
+    hidden: true,
+    validate: (v) => {
+      const base = secretLike('Supabase anon 키')(v)
+      if (base !== null) return base
+      if (supabaseKeyRole(v) === 'service_role') {
+        return 'Supabase anon 키: service_role(DB 전권) 키가 들어왔습니다. anon 키가 필요합니다 — Project Settings → API 에서 anon/public 항목을 복사하세요. service_role 키가 웹으로 나가면 데이터베이스 전체가 열립니다.'
+      }
+      return null
+    },
+  },
   POLL_HOLDING_SEC: { secret: false, validate: posInt('보유 폴링 주기') },
   POLL_WATCH_SEC: { secret: false, validate: posInt('관심 폴링 주기') },
   KIS_RATE_LIMIT_PER_SEC: {
@@ -136,29 +163,6 @@ const FIELDS: Record<string, FieldSpec> = {
         : '일일 손실 한도: -20 ~ -0.5 사이의 **음수**여야 합니다 (예: -5).'
     },
   },
-}
-
-/**
- * Supabase 키의 역할을 **값을 밖으로 내보내지 않고** 판별한다.
- *
- * anon 키를 service_role 칸에 붙여넣는 것이 이 통합에서 가장 흔한 오설정이다. RLS가
- * 쓰기를 전부 거부하므로 증상은 "미러가 안 올라간다" 하나뿐이고, 원인을 찾기가 어렵다.
- *
- * @returns 'service_role' | 'anon' | null(판별 불가 — 형식이 바뀌었을 수 있다)
- */
-function supabaseKeyRole(value: string): string | null {
-  // 신형 키 접두어
-  if (value.startsWith('sb_secret_')) return 'service_role'
-  if (value.startsWith('sb_publishable_')) return 'anon'
-  // 구형 JWT — payload의 role 클레임. 서명은 검증하지 않는다(오설정 감지가 목적이다).
-  const parts = value.split('.')
-  if (parts.length !== 3) return null
-  try {
-    const role = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))?.role
-    return role === 'service_role' || role === 'anon' ? role : null
-  } catch {
-    return null
-  }
 }
 
 /**
@@ -268,7 +272,7 @@ function buildState(roots: Roots): EnvState {
   const fields: Record<string, EnvFieldState> = {}
   for (const [key, spec] of Object.entries(FIELDS)) {
     const raw = text === null ? null : valueOf(text, key)
-    fields[key] = { set: raw !== null, value: spec.secret ? null : raw }
+    fields[key] = { set: raw !== null, value: spec.secret || spec.hidden ? null : raw }
   }
   return {
     ...base,

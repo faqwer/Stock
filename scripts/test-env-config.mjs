@@ -168,5 +168,38 @@ ok(e.missingRequired(fresh).length === 0, '온보딩 후 필수 충족')
 ok(e.baseUrlMismatch(fresh) === null, '온보딩 후 모드/주소 정합 — 기동 차단 없음')
 ok(e.modeOf(fresh) === 'paper', '온보딩 후 paper')
 
+// ---------------------------------------------------------------------------
+// 7. Supabase 키 역할 판별 (§11.1 · 단계 2)
+//
+// **anon 칸에 service_role 이 들어가면 저장이 거부돼야 한다** — 이 순수 판별기가
+// settings.ts 의 validate 에서 재사용된다. 여기서 판별이 틀리면 브라우저
+// localStorage 에 DB 전권 키가 박힐 수 있다.
+// ---------------------------------------------------------------------------
+const R = e.supabaseKeyRole
+
+// 신형 접두어
+ok(R('sb_secret_abcdef1234567890') === 'service_role', 'sb_secret_ 접두어 → service_role')
+ok(R('sb_publishable_abcdef1234') === 'anon', 'sb_publishable_ 접두어 → anon')
+
+// 구형 JWT — 서명은 검증하지 않는다(오설정 감지가 목적). base64url 로 payload 만 조립.
+const jwt = (payload) => {
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url')
+  return `${enc({ alg: 'HS256', typ: 'JWT' })}.${enc(payload)}.sig`
+}
+ok(R(jwt({ role: 'service_role' })) === 'service_role', 'JWT role=service_role')
+ok(R(jwt({ role: 'anon' })) === 'anon', 'JWT role=anon')
+ok(R(jwt({ role: 'authenticated' })) === null, 'JWT role=authenticated → null (판별 밖)')
+ok(R(jwt({ iss: 'x' })) === null, 'role 없는 JWT → null')
+
+// 형식 파괴
+ok(R('not.a.jwt.at.all') === null, '.가 4개 이상이면 판별 실패')
+ok(R('only-two.parts') === null, '.가 1개면 판별 실패')
+ok(R('single') === null, '.가 없으면 판별 실패')
+ok(R(`part1.${Buffer.from('not json').toString('base64url')}.sig`) === null, 'payload가 JSON이 아니면 판별 실패')
+
+// **저장 정책 회귀** — 여기서는 판별만 검증한다. 저장 거부는 settings.ts 의 validate 소관이라
+// electron 을 import 하지 않고 부를 수 없다(파일 상단 주석 참조). 대신 판별기가 흔들리지 않는지
+// 를 확실히 두는 것으로 그 아래의 validate 로직에 밑칠을 한다.
+
 console.log(fail === 0 ? '\n전부 통과' : `\n${fail}건 실패`)
 process.exit(fail === 0 ? 0 : 1)

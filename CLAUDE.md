@@ -7,7 +7,13 @@
 > - 웹 위치: `web/` 신설 안 함. `frontend/`를 개편하되 **`src/`는 전면 재작성** — 이관 대상은 값 2건(면책 문구 · 3테마 CSS 변수 값)뿐
 > - `frontend/api/quote.ts`(KIS 서버리스 프록시) 폐기 — 재설계 원칙("KIS 앱키 로컬 국한") 위배
 > - `webPush.ts` 폐기를 이번 단계 **S9로 앞당김** (안 (b) 확정) — 소비자 없는 stale 스냅샷 자동 커밋 리스크 제거
-> - 총 10세션(S1~S10). S1·S2·S9는 병렬 착수 가능, S3~S7은 순차. 첫 착수는 S1(DDL + `SUPABASE_ANON_KEY` 필드) — 선행 조건 없음
+> - 총 10세션(S1~S10). S1·S2·S9는 병렬 착수 가능, S3~S7은 순차. **순차(i) 진행 결정.**
+>
+> **⚠️ S1 구현 완료 — `code-reviewer` 리뷰 미실시 상태로 커밋됨. 다음 세션 첫 액션은 리뷰 게이트다.**
+> - 산출물: `supabase/migrations/0002_web_viewer.sql`(5개 테이블 Realtime publication 등록, 자기검증 롤백 구조) · `gui/main/settings.ts`(`SUPABASE_ANON_KEY` 필드 + `hidden: true` 신규 정책) · `gui/main/envFile.ts`(`supabaseKeyRole` 이관·export) · `.env.example` · `scripts/supabase-selftest.mjs`(publication 확인) · `scripts/test-env-config.mjs`(45건 통과)
+> - 오프라인 검증: 통과 (`test-env-config.mjs` 45건, gui `build:main`, `0002_web_viewer.sql` 구문). **실계정 실측 미실시.**
+> - **리뷰 시 특별히 볼 것:** 마이그레이션 자기검증·롤백이 실제로 안전한가 · `hidden: true` 신규 개념이 정당한 추상화인가(yagni 여부) · `supabaseKeyRole` 이관이 기존 사용처 파괴 없는가 · 매매 코드 무변경 확인 · anon 키가 로그·UI에 새지 않는가
+> - 리뷰 통과 시 S2 착수. 차단 항목이 나오면 이 커밋 위에 fix 커밋으로 닫고 다시 리뷰.
 >
 > **단계 1(Supabase 미러) — 구현·리뷰·병합 완료 (2026-08-10, `1ac3158`).** 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md). `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST — SDK를 쓰지 않는다). 회귀 테스트 `scripts/test-supabase-mirror.mjs` 81건(오프라인, 계정 불필요).
 > - **미러는 매매를 인질로 잡지 않는다.** `mark*()`는 동기 매핑만 하고 즉시 반환하며, 실제 push는 별도 코얼레싱 드레인 루프가 한다. 모든 요청에 타임아웃. **어떤 실패도 tick으로 던지지 않는다.**
