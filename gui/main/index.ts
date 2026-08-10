@@ -5,7 +5,7 @@ import { app, BrowserWindow } from 'electron'
 import { resolveDataRoot, resolveRepoRoot, type Roots } from './config'
 import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
-import { registerWebPush } from './webPush'
+import { loadMaskTargets, registerWebPush } from './webPush'
 
 // 렌더러 빌드 산출물. 개발 실행(gui/)과 패키징(asar) 모두 이 상대 위치가 유지된다.
 const RENDERER_HTML = join(__dirname, '..', '..', 'renderer', 'dist', 'index.html')
@@ -72,6 +72,9 @@ app.whenReady().then(async () => {
   // 어느 리포·어느 데이터 폴더를 붙잡았는지 남긴다. 화면 표시는 §7.1(단계 0.5)에서 붙는다.
   console.log(`[gui] repoRoot = ${repoRoot}`)
   console.log(`[gui] dataRoot = ${dataRoot}`)
+  // **어떤 자식도 spawn하기 전에** 마스킹 대상을 채운다. premarket·webPush 양쪽의 출력이
+  // 같은 scrub을 지나므로, 등록 순서에 기대지 않고 여기서 한 번 명시적으로 부른다.
+  loadMaskTargets(dataRoot)
   // 창보다 먼저 등록한다. 렌더러의 첫 폴링이 없는 채널을 때리면 invoke가 reject된다.
   // 두 루트는 여기서 한 번 결정해 넘긴다 — 아래 모듈들이 경로를 다시 계산하지 않는다.
   await registerDaemonControl(roots)

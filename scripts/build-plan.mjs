@@ -492,6 +492,11 @@ async function main() {
     regime,
     generatedAt: kstNowIso(),
     cashKRW: orderableCash,
+    // **후보 0건의 두 원인을 구분하기 위한 계수다.** "국면상 진입 금지라 애초에 후보가 없었다"와
+    // "후보는 있었는데 전부 걸러졌다"는 전혀 다른 상황인데, 제외 사유는 stderr로만 나가서
+    // 산출물만 보면 똑같이 `candidates: []`다. 08:30 동시호가에 `stck_prpr`이 0을 반환하면
+    // 전 종목이 시세 이상으로 걸러지는데(§8-6 미실측), 그것이 "오늘은 후보가 없네"로 읽힌다.
+    screening: { inputs: inputs.length, accepted: accepted.length, skipped: skipped.length },
     candidates: accepted,
   })
 

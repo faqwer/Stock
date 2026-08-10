@@ -19,7 +19,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { kstParts } from '../engine/calendar.mjs'
@@ -38,6 +38,29 @@ const RESULT_MARKER = 'PREMARKET_RESULT'
  */
 const STAGE_GAP_MS = 1500
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * 가동 중인 데몬의 pid. 없으면 0.
+ *
+ * **이 가드가 GUI가 아니라 여기 있는 이유:** 데몬은 틱마다 `plan-*.json`·`regime.json`을 다시
+ * 읽는다. 가동 중에 갈아치우면 **장중에 진입 판정과 손절폭이 바뀐다.** GUI(`premarket.ts`)에도
+ * 같은 검사가 있지만, 그것만으로는 `node scripts/premarket.mjs` 한 줄이 규칙을 통째로
+ * 우회한다 — 파일을 쓰는 쪽이 스스로를 지켜야 한다.
+ *
+ * `EPERM`은 "다른 사용자 소유로 **존재함**"이므로 살아 있는 것이다. `ESRCH`만 stale로 본다.
+ */
+function runningDaemonPid() {
+  const pidFile = statePath('daemon.pid')
+  if (!existsSync(pidFile)) return 0
+  const pid = Number(String(readFileSync(pidFile, 'utf8')).trim())
+  if (!Number.isInteger(pid) || pid <= 0) return 0
+  try {
+    process.kill(pid, 0) // 존재 확인만 (신호 X)
+    return pid
+  } catch (e) {
+    return e?.code === 'EPERM' ? pid : 0
+  }
+}
 
 /** 실패 지점을 카톡·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다. */
 function fail(stage, detail) {
@@ -106,6 +129,13 @@ async function main() {
   const tmp = mkdtempSync(join(tmpdir(), 'premarket-'))
   let regime = null
   try {
+    // 0) 어떤 파일도 건드리기 전에 데몬부터 확인한다. 뒤에 두면 앞 단계가 이미
+    //    regime.json을 갈아치운 뒤가 된다.
+    const livePid = runningDaemonPid()
+    if (livePid) {
+      fail('사전 점검', `데몬이 가동 중이다 (pid ${livePid}). 정지한 뒤 다시 실행하십시오.`)
+    }
+
     // 1) 지표 → 국면. 지표가 부족하거나 오늘 것이 아니면 decide-regime이 exit 1이고
     //    기존 regime.json을 건드리지 않는다(§4 첫 행).
     const indicators = runStage('시장 지표', 'market-indicators.mjs', [], { capture: true })
@@ -136,6 +166,21 @@ async function main() {
     // 3) 초안. 후보 0건·신규진입 금지 국면에도 빈 계획을 만든다(§2.1 규칙 2 — 데몬이
     //    baseEquity 산출에 쓴다).
     runStage('계획 초안', 'build-plan.mjs', ['--candidates', candPath])
+
+    // 후보가 있었는데 **하나도 남지 않았다면** 정상이 아니다. 게이트가 제 일을 한 것일 수도,
+    // 08:30 동시호가 시세가 전부 이상치로 잡힌 것일 수도 있는데(§8-6) 산출물은 똑같이 빈
+    // 계획이다. 성공으로 접으면 카톡에 "완료 · 후보 0종목"만 뜨고 원인은 stderr에 묻힌다.
+    // inputs === 0(DOWNTREND 등 애초에 후보 없음)은 정상이므로 통과시킨다 — 이때의 빈 계획은
+    // 데몬이 baseEquity 산출에 쓴다(§2.1 규칙 2).
+    const draft = readJSON(statePath(`plan-draft-${today}.json`))
+    const screening = draft?.screening ?? null
+    if (screening && screening.inputs > 0 && screening.accepted === 0) {
+      fail(
+        '계획 초안',
+        `후보 ${screening.inputs}종목이 전부 제외됐다 (제외 ${screening.skipped}건). ` +
+          `제외 사유는 위 stderr의 "제외:" 줄을 확인하십시오.`,
+      )
+    }
     await sleep(STAGE_GAP_MS)
 
     // 4) 검증 게이트. 초안이 state/plan-*.json이 되는 유일한 경로다.
@@ -152,7 +197,7 @@ async function main() {
       `📋 장전 브리핑 완료 — ${today}`,
       ``,
       `국면: ${regime}${regimeData.params?.allowNewEntry === true ? '' : ' (신규 진입 금지)'}`,
-      `후보: ${plan.candidates.length}종목`,
+      `후보: ${plan.candidates.length}종목${screening?.skipped ? ` (제외 ${screening.skipped}건)` : ''}`,
       `총 예산: ${totalBudgetKRW.toLocaleString('ko-KR')}원`,
       ``,
       `데몬은 자동으로 뜨지 않습니다 — 계획을 확인하고 직접 기동하십시오.`,
@@ -165,6 +210,8 @@ async function main() {
       stage: '완료',
       regime,
       candidateCount: plan.candidates.length,
+      // 채택 0건이 정상인 날(DOWNTREND)과 아닌 날을 화면에서도 가를 수 있게 함께 싣는다.
+      skippedCount: screening?.skipped ?? 0,
       totalBudgetKRW,
     })
     console.log(

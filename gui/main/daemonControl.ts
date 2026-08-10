@@ -52,6 +52,20 @@ let lastExit: { code: number | null; signal: string | null; at: string } | null 
 /** spawn 진행 중 플래그. 연타로 자식이 둘 생기는 것을 막는다(409는 최종 방어선이다). */
 let starting = false
 
+/**
+ * 장전 브리핑이 도는 중인지 묻는 훅. `premarket.ts`가 등록한다.
+ *
+ * **역방향 가드다.** `premarket.ts`는 시작 시점에 데몬 가동 여부를 보지만, 그 뒤로 파이프라인이
+ * 2~10분 돈다. 그 사이에 기동 버튼이 눌리면 `apply-plan`이 **가동 중인 데몬이 읽고 있는**
+ * `plan-*.json`을 갈아치운다. 단방향 검사만으로는 이 창이 닫히지 않는다.
+ *
+ * 값 import 대신 훅을 쓰는 이유는 순환 참조다 — `premarket.ts`가 이미 이 모듈을 import한다.
+ */
+let premarketBusy: () => boolean = () => false
+export function setPremarketProbe(probe: () => boolean): void {
+  premarketBusy = probe
+}
+
 const HEARTBEAT_STALE_MS = 120_000 // 틱은 limiter 대기로 수십 초 걸린다. 오경보는 진짜 경보를 죽인다
 const LOG_TAIL_BYTES = 8192
 const LOG_TAIL_LINES = 60
@@ -322,6 +336,14 @@ export function dryRunDaemonRunning(dataRoot: string): boolean {
 function startDaemon(roots: Roots, dryRun: boolean) {
   const blocked = checkStartBlocked(roots.data)
   if (blocked) return { error: `${blocked.reason} — ${blocked.detail}`, code: 409 }
+
+  if (premarketBusy()) {
+    return {
+      error:
+        '장전 브리핑이 실행 중입니다 — 계획 파일이 아직 쓰이는 중이라 지금 기동하면 데몬이 반쪽 계획을 읽습니다. 완료 후 기동하십시오.',
+      code: 409,
+    }
+  }
 
   if (starting) return { error: '기동 요청이 이미 진행 중입니다.', code: 409 }
   if (child && child.exitCode === null) {

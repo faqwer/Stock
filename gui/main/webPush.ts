@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -99,12 +100,51 @@ let lastFired: string | null = null
  * `premarket.ts`가 이 함수와 아래 `tail`·`run`·`loadCalendar`를 그대로 쓴다 — 마스킹 규칙이
  * 두 벌이 되면 한쪽만 갱신되어 조용히 새는 경로가 생긴다(파일 예산상 별도 공용 모듈은 두지 않는다).
  */
+/**
+ * 마스킹 대상 KIS 키 — `.env`에서 **값만** 읽어 둔다. 이 배열은 모듈 밖으로 나가지 않는다.
+ *
+ * **왜 `process.env`로는 안 되는가.** Electron main은 `--env-file` 없이 뜨므로 KIS 키가
+ * 자기 `process.env`에 없다(키를 아는 것은 spawn된 자식뿐이다). 그대로 두면 아래 마스킹이
+ * **항상 무동작**이고, 자식의 스택트레이스에 앱키가 실리는 순간 그대로 화면과 로그로 나간다.
+ * 세션 4가 바로 그 "스크립트가 KIS를 만지는" 시점이다 — 하위 4개 스크립트가 전부 KIS를 부른다.
+ */
+const maskTargets: string[] = []
+
+/** 창을 만들기 전에 한 번 부른다. `.env`가 없으면 조용히 지나간다(START는 어차피 막힌다). */
+export function loadMaskTargets(dataRoot: string): void {
+  maskTargets.length = 0
+  let text: string
+  try {
+    text = readFileSync(resolve(dataRoot, '.env'), 'utf8')
+  } catch {
+    return
+  }
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const m = /^(?:export\s+)?(?:KIS_APP_KEY|KIS_APP_SECRET)\s*=\s*(.*)$/.exec(line)
+    if (!m) continue
+    let v = m[1].trim()
+    const q = v[0]
+    if (q === '"' || q === "'") {
+      const end = v.indexOf(q, 1)
+      v = end > 0 ? v.slice(1, end) : v.slice(1)
+    } else {
+      v = v.split('#')[0] // 인용 없는 값의 줄 끝 주석 제거
+    }
+    v = v.trim()
+    // 짧은 값은 마스킹 대상에서 뺀다 — 플레이스홀더가 본문 곳곳을 오염시킨다.
+    if (v.length >= 8) maskTargets.push(v)
+  }
+}
+
 export function scrub(text: string): string {
   let out = text
     .replace(/\/\/[^/\s@]+@/g, '//[자격증명 마스킹됨]@') // https://user:token@host/...
     .replace(/\d{8,}/g, '[숫자 마스킹됨]') // 계좌번호·주문번호류
-  // KIS 앱키는 영숫자라 위 두 규칙에 걸리지 않는다. 지금은 settle-day가 KIS를 부르지 않아
-  // 노출 경로가 없지만, 스크립트가 나중에 KIS를 만지면 그 순간 스택트레이스로 새어나간다.
+  // KIS 앱키는 영숫자라 위 두 규칙에 걸리지 않는다.
+  for (const v of maskTargets) out = out.split(v).join('[KIS 키 마스킹됨]')
+  // 셸에서 KIS_*를 내보낸 채 GUI를 띄운 경우도 함께 가린다.
   for (const key of ['KIS_APP_KEY', 'KIS_APP_SECRET']) {
     const v = process.env[key]
     if (v && v.length >= 8) out = out.split(v).join(`[${key} 마스킹됨]`)

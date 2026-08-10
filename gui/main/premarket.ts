@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
-import { daemonRunning } from './daemonControl'
+import { daemonRunning, setPremarketProbe } from './daemonControl'
 import { dueTrigger, loadCalendar, run, scrub, tail, type CalendarApi } from './webPush'
 
 /**
@@ -56,6 +56,8 @@ export interface PremarketResponse {
   stage?: string
   regime?: string
   candidateCount?: number
+  /** 게이트에 걸려 빠진 종목 수. 후보 0건이 정상인지 아닌지를 화면에서 가르는 근거다. */
+  skippedCount?: number
   totalBudgetKRW?: number
   exitCode?: number | null
   stderrTail?: string[]
@@ -89,6 +91,18 @@ function todayPlanPath(dataRoot: string, cal: CalendarApi): string {
   return resolve(dataRoot, 'state', `plan-${cal.kstParts(new Date()).isoDate}.json`)
 }
 
+/**
+ * 오늘의 첫 자동 트리거 시각이 지났는가.
+ *
+ * 이게 없으면 거래일 00:00부터 "오늘 계획 없음" 경고가 뜬다 — **08:30 전에 계획이 없는 것은
+ * 정상이다.** 매일 아침 켤 때마다 거짓 경고를 보면 진짜 경고를 무시하게 된다.
+ */
+function triggerTimePassed(cal: CalendarApi, now: Date): boolean {
+  const [h, m] = (AUTO_TRIGGER_TIMES[0] ?? '08:30').split(':').map(Number)
+  const { hh, mm } = cal.kstParts(now)
+  return hh * 60 + mm >= h * 60 + m
+}
+
 /** 스크립트가 준 결과 줄을 읽는다. 자기 프로세스의 출력이라도 형식을 검증하고 마스킹한다. */
 function parseResult(stdout: string): Partial<PremarketResponse> {
   const line = stdout
@@ -111,6 +125,7 @@ function parseResult(stdout: string): Partial<PremarketResponse> {
     stage: str(r.stage),
     regime: str(r.regime),
     candidateCount: num(r.candidateCount),
+    skippedCount: num(r.skippedCount),
     totalBudgetKRW: num(r.totalBudgetKRW),
     reason: str(r.reason),
   }
@@ -155,7 +170,10 @@ export async function runPremarket(roots: Roots): Promise<PremarketResponse> {
             regime: summary.regime,
             reason: summary.reason,
             exitCode: r.code,
-            stderrTail: tail(`${r.stderr}\n${r.stdout}`),
+            // **stdout이 아니라 stderr가 뒤에 온다.** tail은 마지막 N줄만 남기는데, 하위
+            // 스크립트의 성공 로그와 PREMARKET_RESULT 줄이 stdout을 채우고 있어 순서가
+            // 반대면 정작 실패 사유(검증 오류 목록 등)가 화면에서 밀려난다.
+            stderrTail: tail(`${r.stdout}\n${r.stderr}`),
           }
     // 실패도 반드시 기록한다 — 조용한 실패가 "오늘은 후보가 없었나 보다"로 읽히면 안 된다.
     lastRunAt = at
@@ -173,6 +191,9 @@ export async function registerPremarket(roots: Roots): Promise<void> {
   // 휴장일 판정은 engine/calendar.mjs 하나뿐이다(webPush와 같은 모듈 인스턴스를 쓴다).
   const cal = await loadCalendar(roots.repo)
 
+  // 브리핑이 도는 동안 데몬 기동을 막는다(역방향 가드). 이쪽 `running`이 유일한 출처다.
+  setPremarketProbe(() => running)
+
   ipcMain.handle(CHANNELS.premarketRun, () => runPremarket(roots))
 
   ipcMain.handle(CHANNELS.premarketStatus, (): PremarketStatus => {
@@ -182,7 +203,8 @@ export async function registerPremarket(roots: Roots): Promise<void> {
       lastRunAt,
       lastResult,
       todayPlanExists: planExists,
-      staleToday: cal.isTradingDay(new Date()) && !planExists,
+      staleToday:
+        cal.isTradingDay(new Date()) && triggerTimePassed(cal, new Date()) && !planExists,
     }
   })
 

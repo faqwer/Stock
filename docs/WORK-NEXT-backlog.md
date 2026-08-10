@@ -71,6 +71,17 @@ Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완�
 
 ---
 
+## 후보 O — 세션 4 리뷰가 남긴 미반영 권고 (크기 XS~S · 2026-08-10)
+
+[`WORK-2026-08-06-rule-based-premarket.md`](WORK-2026-08-06-rule-based-premarket.md) "세션 4 진행 결과" 참조. **차단 4건은 전부 닫혔고, 아래는 지금 발현하지 않는 권고들이다.**
+
+- **O-1 — `run()`의 출력 캡처가 앞부분만 남긴다 (크기 XS).** `CAPTURE_MAX` 초과 시 **앞** 16KB를 남기는데, `PREMARKET_RESULT` 마커는 stdout **맨 끝**에 있다. 하위 스크립트가 수다스러워지면 마커가 잘려 **성공이 `failed`로 뒤집힌다.** 현재 출력량(~15줄)에서는 안전. 뒤에서 자르는 순환 버퍼가 맞다.
+- **O-2 — `STAGE_GAP_MS = 1500`이 limiter 기본값을 하드코딩 가정 (크기 XS).** `KIS_RATE_LIMIT_PER_SEC`를 0.66 아래로 내리면 간격이 부족해져 EGW00201이 난다. limiter에서 간격을 export해 파생하는 편이 맞다.
+- **O-3 — spawn 타임아웃 시 손자 프로세스가 살아남을 수 있다 (크기 S · 판단 필요).** 10분 타임아웃이 걸리면 `premarket.mjs`만 죽고 `spawnSync`로 띄운 손자(`apply-plan` 등)는 Windows에서 계속 돌 수 있다 — GUI는 `failed`로 보고했는데 **계획 파일이 뒤늦게 생긴다.** 실측 소요가 약 2분이라 확률은 낮다. 프로세스 그룹 종료가 필요한지 판단 대상.
+- **O-4 — `premarket.ts`와 `webPush.ts`의 구조 중복 (크기 S).** "모듈 상태(`running`/`lastRunAt`/`lastResult`) + `setInterval(dueTrigger)` 루프"가 두 벌이다. `dueTrigger`·`run`·`scrub`·`tail`은 이미 공유하므로, 두 번째 인스턴스가 생긴 지금이 추출 시점이라는 지적. **§7.1에서 GUI를 개편할 때 함께 보는 편이 낫다.**
+
+---
+
 ## 후보 N — `rollover-lines`의 익절가가 호가단위를 무시한다 (크기 XS) · **돈이 걸린 결함**
 
 2026-08-06 세션 1 리뷰가 범위 밖에서 발견. **사전 존재 결함이며 세션 1이 만든 것이 아니다.**
