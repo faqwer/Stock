@@ -1,5 +1,22 @@
 # CLAUDE.md
 
+> ## ⚠️ 작업 브랜치가 `main`이 아니다 — 세션 시작 시 먼저 확인한다
+>
+> **단계 1(Supabase 미러)은 `feat/supabase-mirror` 브랜치에 있고 `main`에 병합하지 않았다.**
+> `code-reviewer` 리뷰가 아직 안 끝났고, 그 게이트를 살려 두려고 일부러 main 밖에 세웠다(워크플로우 D-3).
+>
+> ```bash
+> git checkout feat/supabase-mirror        # ← 다음 세션은 여기서 이어서 한다
+> ```
+>
+> **`main`에서 작업을 시작하면 단계 1 코드가 통째로 안 보인다** — `engine/mirror/`도 `supabase/`도 없는 상태라, 없는 걸 다시 만들게 된다.
+>
+> - **리뷰를 통과하면:** `git checkout main && git merge --ff-only feat/supabase-mirror` (fast-forward로 붙는다)
+> - **리뷰 차단 항목이 나오면:** 이 브랜치에서 고치고, 그 뒤에 병합한다
+> - 이후 단계 2 작업도 병합 전까지는 이 브랜치 위에서 쌓는다
+>
+> ---
+>
 > **다음 작업:** [`docs/SystemDesign.md`](docs/SystemDesign.md) **단계 2 — 모바일 웹 조회**(§7·§12). **단계 0·0.5·1은 완료했다.** 2026-08-10 사용자 결정으로 **전체 구조를 재설계했고, 이쪽으로 갈아탄다.**
 >
 > **단계 1(Supabase 미러) — 구현·오프라인 검증 완료 (2026-08-10).** 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md). `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST — SDK를 쓰지 않는다). 회귀 테스트 `scripts/test-supabase-mirror.mjs` 81건(오프라인, 계정 불필요).
