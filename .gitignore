@@ -25,6 +25,9 @@ lerna-debug.log*
 .env.*
 !.env.example
 
+# Claude Code 로컬 세션 세팅 (permission 캐시 등 — 사용자별)
+.claude/settings.local.json
+
 # 런타임 상태 — 계좌 잔고·포지션·카카오 토큰이 들어 있어 절대 커밋 금지
 state/
 cache/
