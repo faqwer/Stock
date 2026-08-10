@@ -1,11 +1,17 @@
 # CLAUDE.md
 
-> **다음 작업:** [`docs/SystemDesign.md`](docs/SystemDesign.md) **단계 1 — Supabase 미러**(§5·§12). **단계 0(데이터 루트 통일)과 0.5(`.env` 편집 UI)는 완료했다** — `engine/paths.mjs`가 `STOCK_ROOT`를 정하고, GUI가 로컬 설정 UI로 `.env`를 쓰며(`gui/main/envFile.ts`·`settings.ts`) `KIS_BASE_URL`을 모드에서 파생한다. 2026-08-10 사용자 결정으로 **전체 구조를 재설계했고, 이쪽으로 갈아탄다.**
+> **다음 작업:** [`docs/SystemDesign.md`](docs/SystemDesign.md) **단계 2 — 모바일 웹 조회**(§7·§12). **단계 0·0.5·1은 완료했다.** 2026-08-10 사용자 결정으로 **전체 구조를 재설계했고, 이쪽으로 갈아탄다.**
+>
+> **단계 1(Supabase 미러) — 구현·오프라인 검증 완료 (2026-08-10).** 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md). `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST — SDK를 쓰지 않는다). 회귀 테스트 `scripts/test-supabase-mirror.mjs` 81건(오프라인, 계정 불필요).
+> - **미러는 매매를 인질로 잡지 않는다.** `mark*()`는 동기 매핑만 하고 즉시 반환하며, 실제 push는 별도 코얼레싱 드레인 루프가 한다. 모든 요청에 타임아웃. **어떤 실패도 tick으로 던지지 않는다.**
+> - **`SUPABASE_*` 미설정이 기본 상태다.** 그러면 미러가 조용히 꺼지고 매매는 그대로 돈다.
+> - **부트스트랩만 수동이다** — PostgREST에 DDL이 없어 `supabase/0000_bootstrap.sql`을 SQL Editor에 1회 붙여넣어야 한다. 이후 마이그레이션은 데몬이 자동 적용(§8.1).
+> - **남은 것: 실계정 실측 1건.** 사용자가 Supabase 프로젝트 생성 → 부트스트랩 → `node --env-file=.env scripts/supabase-selftest.mjs`. **커밋 전 `code-reviewer` 리뷰가 남아 있다.**
 >
 > **재설계 요지:** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 사용자마다 자기 PC 데몬 + 자기 Supabase + 자기 KIS 계좌를 갖고, **데이터는 완전히 격리된다.** 데몬이 상태를 Supabase로 **단방향 push**하고, Vercel의 웹 껍데기 한 벌을 모바일에서 열어 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁은 없다.
 >
 > **이행 단계 (SystemDesign §12):**
-> ~~`0` 데이터 루트 통일(`STOCK_ROOT`)~~ **완료** → ~~`0.5` `.env` 편집 UI~~ **완료** → `1` Supabase 미러 → `2` 모바일 웹 조회 → `2.5` git 스냅샷 경로 폐기 + 설치본 전환 → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어.
+> ~~`0` 데이터 루트 통일(`STOCK_ROOT`)~~ **완료** → ~~`0.5` `.env` 편집 UI~~ **완료** → ~~`1` Supabase 미러~~ **완료** → `2` 모바일 웹 조회 → `2.5` git 스냅샷 경로 폐기 + 설치본 전환(**`extraResources`에 `supabase/`도 넣는다**) → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다** — 특히 2.5는 단계 2 이후여야 웹 데이터가 끊기지 않는다.
 >
 > **확정된 설계 결정(재추론 금지):** START는 로컬 GUI만·STOP은 웹도 허용(RLS로 DB 강제) · 데이터 루트는 설치 폴더 **밖**(NSIS가 `$INSTDIR`을 지운다) · `TRADING_MODE` 기본 `paper`이고 `KIS_BASE_URL`은 여기서 파생(§7.1.3) · 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3).
@@ -184,6 +190,12 @@ node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만
 
 # 연동 점검
 node --env-file=.env scripts/kakao-test.mjs
+node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·RLS)
+
+# 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
+node scripts/test-gate.mjs                # 113건
+node scripts/test-supabase-mirror.mjs     # 81건
+node scripts/test-env-config.mjs          # 선행: npm --prefix gui run build:main
 ```
 
 ---

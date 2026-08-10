@@ -1,0 +1,382 @@
+/**
+ * Supabase 미러 — 공개 API (docs/SystemDesign.md §6 · WORK-2026-08-10-supabase-mirror.md)
+ *
+ * **미러는 매매를 인질로 잡지 않는다.** 이 파일의 설계 전부가 그 한 문장에서 나온다.
+ *
+ *   - `mark*()`는 **동기 함수**다. 매핑만 하고 즉시 반환한다. tick은 네트워크를 기다리지 않는다.
+ *   - 실제 push는 별도 드레인 루프가 `MIRROR_FLUSH_SEC`(기본 2초)마다 한다.
+ *   - 슬롯은 **코얼레싱**된다. 30분 오프라인 뒤 복귀해도 밀린 요청 900건이 아니라 최신 1건이다.
+ *   - 모든 요청에 타임아웃이 걸린다. 무응답 서버가 루프를 영구 점유하지 못한다.
+ *   - 어떤 실패도 호출부로 던지지 않는다. 로그만 남기고 다음 주기에 재시도한다.
+ *
+ * `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`가 비어 있으면 **전부 무동작**이다. 그게 기본이다.
+ */
+
+import { kstParts } from '../calendar.mjs'
+import { readJSON, readJSONL, statePath, writeJSON } from '../state.mjs'
+import { DAEMON_VERSION } from '../version.mjs'
+import {
+  dailyRiskRow,
+  heartbeatRow,
+  positionRows,
+  regimeRow,
+  staleTickerFilter,
+  tradeRows,
+  watchlistRows,
+} from './map.mjs'
+import { insertIgnoreDuplicates, readConfig, remove, upsert } from './rest.mjs'
+import { ensureSchema } from './schema.mjs'
+
+const CURSOR_FILE = () => statePath('mirror-cursor.json')
+const TRADES_FILE = () => statePath('trades.jsonl')
+
+const LOG_QUEUE_MAX = 200
+
+const state = {
+  cfg: null,
+  enabled: false,
+  dryRun: false,
+  schemaVersion: 0,
+  log: () => {},
+  timer: null,
+  draining: false,
+  stopped: false,
+  flushMs: 2000,
+  heartbeatMs: 30_000,
+  lastHeartbeatAt: 0,
+  failStreak: 0,
+  lastError: null,
+  // 코얼레싱 슬롯 — null이 아니면 "보낼 게 있다".
+  slots: {
+    positions: null, // { rows, tickers }
+    watchlist: null,
+    regime: null,
+    dailyRisk: null,
+    heartbeat: null, // 최신 payload(시각은 전송 시점에 찍는다)
+  },
+  tradesDirty: false,
+  logQueue: [],
+}
+
+/** 미러 자신의 로그. **daemon_logs로 보내지 않는다** — 오프라인일 때 무한 루프가 된다. */
+function mlog(msg) {
+  state.log(`[mirror] ${msg}`)
+}
+
+// ---------------------------------------------------------------------------
+// 초기화 / 종료
+// ---------------------------------------------------------------------------
+
+/**
+ * @returns {{ enabled: boolean, reason?: string, version?: number }}
+ *          **던지지 않는다.** 클라우드 문제로 데몬 기동이 막히면 안 된다(§3.1).
+ */
+export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
+  state.log = log
+  state.dryRun = !!dryRun
+  state.stopped = false
+
+  let cfg
+  try {
+    cfg = readConfig()
+  } catch (e) {
+    mlog(`설정 오류 — 미러 비활성: ${e.message}`)
+    return { enabled: false, reason: e.message }
+  }
+  if (!cfg) {
+    mlog('SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY 미설정 — 미러 비활성 (매매에는 영향 없음)')
+    return { enabled: false, reason: '미설정' }
+  }
+
+  const flush = Number(process.env.MIRROR_FLUSH_SEC ?? 2)
+  const hb = Number(process.env.MIRROR_HEARTBEAT_SEC ?? 30)
+  state.flushMs = (Number.isFinite(flush) && flush >= 1 ? flush : 2) * 1000
+  state.heartbeatMs = (Number.isFinite(hb) && hb >= 5 ? hb : 30) * 1000
+  state.cfg = cfg
+
+  const r = await ensureSchema(cfg, { log: mlog })
+  if (!r.ok) {
+    mlog(`스키마 준비 실패 — 미러 비활성: ${r.reason}`)
+    if (r.hint) for (const line of r.hint.split('\n')) mlog(line)
+    state.cfg = null
+    return { enabled: false, reason: r.reason }
+  }
+  state.schemaVersion = r.version
+  state.enabled = true
+
+  // 커서가 없으면 **오늘 것부터** 시작한다. 전체 이력 백필은 이 단계의 요구가 아니고,
+  // 첫 기동에서 수천 행을 밀어 올리면 무료 티어 대역폭만 태운다.
+  initCursorIfMissing()
+
+  mlog(`활성화 — 스키마 v${r.version} · 드레인 ${state.flushMs / 1000}초 · 하트비트 ${state.heartbeatMs / 1000}초`)
+  markHeartbeat({ mode, running: true, startedAt: new Date().toISOString(), pid: process.pid })
+  schedule()
+  return { enabled: true, version: r.version }
+}
+
+/** 정상 종료 경로 전용. 마지막으로 남은 것을 밀어 올리고 `running=false`를 찍는다. */
+export async function stopMirror({ mode, running = false } = {}) {
+  if (!state.enabled) return
+  state.stopped = true
+  if (state.timer) clearTimeout(state.timer)
+  state.timer = null
+  markHeartbeat({ mode, running })
+  state.lastHeartbeatAt = 0 // 주기와 무관하게 마지막 한 번은 반드시 보낸다
+  try {
+    await drainOnce()
+  } catch (e) {
+    mlog(`종료 플러시 실패(무시): ${e.message}`)
+  }
+}
+
+export function mirrorStatus() {
+  return {
+    enabled: state.enabled,
+    schemaVersion: state.schemaVersion,
+    failStreak: state.failStreak,
+    lastError: state.lastError,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// mark*() — 전부 동기. 매핑은 **지금** 한다.
+//
+// 호출부가 넘기는 객체(positionsData 등)는 이후 tick에서 계속 변형된다. 참조만 들고
+// 있다가 2초 뒤에 읽으면 반쯤 갱신된 상태를 밀어 올리게 된다.
+// ---------------------------------------------------------------------------
+
+const guard = (fn) => {
+  if (!state.enabled) return
+  try {
+    fn()
+  } catch (e) {
+    mlog(`mark 실패(무시): ${e.message}`)
+  }
+}
+
+export function markPositions(positionsData) {
+  guard(() => {
+    const rows = positionRows(positionsData, state.dryRun)
+    state.slots.positions = { rows, tickers: rows.map((r) => r.ticker) }
+  })
+}
+
+export function markWatchlist(plan) {
+  guard(() => {
+    const rows = watchlistRows(plan, state.dryRun)
+    state.slots.watchlist = { rows, tickers: rows.map((r) => r.ticker) }
+  })
+}
+
+export function markRegime(regime) {
+  guard(() => {
+    const row = regimeRow(regime)
+    if (row) state.slots.regime = row
+  })
+}
+
+export function markDailyRisk(snapshot) {
+  guard(() => {
+    const row = dailyRiskRow(snapshot, state.dryRun)
+    if (row) state.slots.dailyRisk = row
+  })
+}
+
+/** trades.jsonl에 새 줄이 붙었다. 실제 읽기는 드레인이 커서 기준으로 한다. */
+export function markTrades() {
+  guard(() => {
+    state.tradesDirty = true
+  })
+}
+
+export function markHeartbeat(patch) {
+  guard(() => {
+    state.slots.heartbeat = { ...(state.slots.heartbeat ?? {}), ...patch }
+  })
+}
+
+/**
+ * 원격 지원용 로그 1건 (§8.3). **큐는 유한하다** — 오프라인이 길어져도 메모리를 먹지 않는다.
+ * 미러 자신의 오류는 여기 들어오지 않는다(mlog 참조).
+ */
+export function markLog(level, scope, message, detail = null) {
+  guard(() => {
+    if (state.logQueue.length >= LOG_QUEUE_MAX) state.logQueue.shift()
+    state.logQueue.push({
+      at: new Date().toISOString(),
+      level: String(level),
+      scope: scope ? String(scope) : null,
+      message: String(message).slice(0, 4000),
+      detail,
+    })
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 드레인
+// ---------------------------------------------------------------------------
+
+function schedule() {
+  if (state.stopped || !state.enabled) return
+  state.timer = setTimeout(run, state.flushMs)
+  state.timer.unref?.() // 미러 타이머가 데몬 종료를 붙잡지 않게
+}
+
+async function run() {
+  if (state.draining) return schedule()
+  state.draining = true
+  try {
+    await drainOnce()
+    if (state.failStreak > 0) {
+      mlog(`복구 — ${state.failStreak}회 연속 실패 후 정상`)
+      state.failStreak = 0
+      state.lastError = null
+    }
+  } catch (e) {
+    state.failStreak += 1
+    state.lastError = e.message
+    // 오프라인이 30분이면 900줄이 쌓인다. 처음과 이후 10회마다만 남긴다.
+    if (state.failStreak === 1 || state.failStreak % 10 === 0) {
+      mlog(`push 실패 ${state.failStreak}회 (매매 영향 없음): ${e.message}`)
+    }
+  } finally {
+    state.draining = false
+    schedule()
+  }
+}
+
+/**
+ * 밀린 것을 한 번에 밀어 올린다. **성공한 슬롯만 비운다** — 중간에 던져도 남은 것은
+ * 다음 주기에 다시 시도된다.
+ */
+async function drainOnce() {
+  const cfg = state.cfg
+  if (!cfg) return
+
+  // 하트비트가 먼저다. 다른 push가 실패해도 "데몬은 살아 있다"는 사실은 전해져야 한다.
+  const now = Date.now()
+  if (state.slots.heartbeat && now - state.lastHeartbeatAt >= state.heartbeatMs) {
+    const row = heartbeatRow({
+      daemonVersion: DAEMON_VERSION,
+      schemaVersion: state.schemaVersion,
+      dryRun: state.dryRun,
+      mode: state.slots.heartbeat.mode ?? 'paper',
+      running: state.slots.heartbeat.running ?? true,
+      startedAt: state.slots.heartbeat.startedAt ?? null,
+      pid: state.slots.heartbeat.pid ?? null,
+    })
+    await upsert(cfg, 'daemon_heartbeat', [row], 'id')
+    state.lastHeartbeatAt = now
+  }
+
+  if (state.slots.positions) {
+    const { rows, tickers } = state.slots.positions
+    // upsert가 먼저다. 지우기부터 하면 upsert 실패 시 미러가 빈 채로 남는다.
+    await upsert(cfg, 'positions', rows, 'ticker,dry_run')
+    await remove(cfg, 'positions', staleTickerFilter(tickers, state.dryRun))
+    state.slots.positions = null
+  }
+
+  if (state.slots.watchlist) {
+    const { rows, tickers } = state.slots.watchlist
+    await upsert(cfg, 'watchlist', rows, 'ticker,dry_run')
+    await remove(cfg, 'watchlist', staleTickerFilter(tickers, state.dryRun))
+    state.slots.watchlist = null
+  }
+
+  if (state.slots.regime) {
+    await upsert(cfg, 'regime', [state.slots.regime], 'trade_date')
+    state.slots.regime = null
+  }
+
+  if (state.slots.dailyRisk) {
+    await upsert(cfg, 'daily_risk', [state.slots.dailyRisk], 'trade_date,dry_run')
+    state.slots.dailyRisk = null
+  }
+
+  if (state.tradesDirty) await pushTrades(cfg)
+
+  if (state.logQueue.length > 0) {
+    const batch = state.logQueue.slice(0, 50)
+    await insertIgnoreDuplicates(cfg, 'daemon_logs', batch)
+    state.logQueue.splice(0, batch.length)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 주문·체결 커서 (§1.4)
+// ---------------------------------------------------------------------------
+
+function readCursor() {
+  const c = readJSON(CURSOR_FILE())
+  const n = Number(c?.tradesLine)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+function writeCursor(n) {
+  writeJSON(CURSOR_FILE(), { tradesLine: n, updatedAt: new Date().toISOString() })
+}
+
+function readTrades() {
+  try {
+    return readJSONL(TRADES_FILE())
+  } catch (e) {
+    // 손상된 줄 하나가 미러를 영구히 막지 않게 한다. 매매는 이 파일을 읽지 않는다.
+    mlog(`trades.jsonl 판독 실패(무시): ${e.message}`)
+    return null
+  }
+}
+
+/** 커서가 없으면 **오늘(KST) 첫 레코드**에 맞춘다. 과거 이력은 백필하지 않는다. */
+function initCursorIfMissing() {
+  if (readCursor() !== null) return
+  const records = readTrades()
+  if (records === null) return
+  const today = kstParts().isoDate
+  let idx = records.length
+  for (let i = 0; i < records.length; i++) {
+    const ts = records[i]?.ts
+    if (!ts) continue
+    let d
+    try {
+      d = kstParts(new Date(ts)).isoDate
+    } catch {
+      continue
+    }
+    if (d === today) {
+      idx = i
+      break
+    }
+  }
+  writeCursor(idx)
+  mlog(`커서 초기화 — trades.jsonl ${idx}행부터 (오늘 ${today} 이전 이력은 밀어 올리지 않는다)`)
+}
+
+/**
+ * 커서 이후의 레코드를 orders·fills로 밀어 올린다.
+ *
+ * **성공해야 커서가 전진한다.** 실패하면 같은 줄을 다음 주기에 다시 보내고,
+ * `client_key` UNIQUE + `ignore-duplicates`가 중복을 흡수한다.
+ */
+async function pushTrades(cfg) {
+  const records = readTrades()
+  if (records === null) {
+    state.tradesDirty = false // 파일이 깨졌다 — 재시도해도 같다
+    return
+  }
+  const cursor = readCursor() ?? 0
+  if (cursor >= records.length) {
+    state.tradesDirty = false
+    return
+  }
+
+  const slice = records.slice(cursor)
+  const { orders, fills, skipped } = tradeRows(slice)
+  // orders가 먼저다. fills.ord_no가 가리킬 주문이 먼저 있어야 화면 조인이 비지 않는다.
+  await insertIgnoreDuplicates(cfg, 'orders', orders)
+  await insertIgnoreDuplicates(cfg, 'fills', fills)
+
+  writeCursor(records.length)
+  state.tradesDirty = false
+  if (skipped > 0) mlog(`trades ${skipped}건은 키 결손·미지 이벤트라 미러에서 제외했다`)
+}

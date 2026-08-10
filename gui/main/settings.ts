@@ -91,8 +91,8 @@ const posInt =
  *
  * `TRADING_MODE`·`KIS_BASE_URL`은 일부러 빠져 있다 — 사용자가 직접 넣는 값이 아니라
  * `envFile.paperCoherenceUpdates()`가 파생시키는 값이다.
- * `SUPABASE_*`·LLM 키도 아직 없다: 읽는 코드가 생기는 단계 1·2에서 함께 붙인다. 지금 넣으면
- * 저장은 되는데 아무도 읽지 않는 칸이 생긴다.
+ * LLM 키는 아직 없다(§11-6 미결). `SUPABASE_*` 두 개는 단계 1에서 붙었다 —
+ * `engine/mirror/`가 실제로 읽는다.
  */
 const FIELDS: Record<string, FieldSpec> = {
   KIS_APP_KEY: { secret: true, validate: secretLike('앱키') },
@@ -101,6 +101,18 @@ const FIELDS: Record<string, FieldSpec> = {
   KIS_ACNT_PRDT_CD: { secret: false, validate: digits('상품코드') },
   KAKAO_REST_API_KEY: { secret: true, validate: nonBlank('카카오 REST API 키') },
   KAKAO_REFRESH_TOKEN: { secret: true, validate: secretLike('카카오 refresh token') },
+  // 단계 1 — Supabase 미러. engine/mirror/rest.mjs 가 읽는다.
+  SUPABASE_URL: {
+    secret: false,
+    // http를 허용하면 service_role 키가 평문으로 흐른다. rest.mjs도 기동 시 같은 검사를
+    // 하지만, 거기서 걸리면 사용자는 "미러가 안 켜진다"만 보게 된다 — 저장 시점에 막는다.
+    validate: (v) =>
+      /^https:\/\/[^\s/]+$/.test(v.replace(/\/+$/, ''))
+        ? null
+        : 'Supabase URL: https://<프로젝트ref>.supabase.co 형식이어야 합니다.',
+  },
+  // ★ RLS를 우회하는 DB 전권 키다. secret: true — 저장 후 화면으로 내려오지 않는다.
+  SUPABASE_SERVICE_ROLE_KEY: { secret: true, validate: secretLike('Supabase service_role 키') },
   POLL_HOLDING_SEC: { secret: false, validate: posInt('보유 폴링 주기') },
   POLL_WATCH_SEC: { secret: false, validate: posInt('관심 폴링 주기') },
   KIS_RATE_LIMIT_PER_SEC: {
@@ -127,6 +139,29 @@ const FIELDS: Record<string, FieldSpec> = {
 }
 
 /**
+ * Supabase 키의 역할을 **값을 밖으로 내보내지 않고** 판별한다.
+ *
+ * anon 키를 service_role 칸에 붙여넣는 것이 이 통합에서 가장 흔한 오설정이다. RLS가
+ * 쓰기를 전부 거부하므로 증상은 "미러가 안 올라간다" 하나뿐이고, 원인을 찾기가 어렵다.
+ *
+ * @returns 'service_role' | 'anon' | null(판별 불가 — 형식이 바뀌었을 수 있다)
+ */
+function supabaseKeyRole(value: string): string | null {
+  // 신형 키 접두어
+  if (value.startsWith('sb_secret_')) return 'service_role'
+  if (value.startsWith('sb_publishable_')) return 'anon'
+  // 구형 JWT — payload의 role 클레임. 서명은 검증하지 않는다(오설정 감지가 목적이다).
+  const parts = value.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const role = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))?.role
+    return role === 'service_role' || role === 'anon' ? role : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * 값 자체는 유효하지만 알려야 하는 것.
  *
  * **막지 않고 알린다.** 계좌번호 자릿수처럼 "거의 항상 8자리지만 단정할 근거가 우리에게 없는"
@@ -144,6 +179,19 @@ function warningsFor(key: string, value: string): string[] {
   }
   if (key === 'KIS_ACNT_PRDT_CD' && value.length !== 2) {
     return [`상품코드가 ${value.length}자리입니다. 보통 2자리(예: 01)입니다 — 오타가 아닌지 확인하세요.`]
+  }
+  if (key === 'SUPABASE_SERVICE_ROLE_KEY') {
+    const role = supabaseKeyRole(value)
+    if (role === 'anon') {
+      return [
+        'anon(공개) 키로 보입니다. 데몬은 RLS를 우회해 써야 하므로 service_role 키가 필요합니다 — anon 키로는 쓰기가 전부 거부되고, 화면에는 "미러가 안 올라간다"로만 보입니다. Project Settings → API 에서 service_role 을 복사하세요.',
+      ]
+    }
+    if (role === null) {
+      return [
+        '키 형식을 알아보지 못했습니다. service_role 키가 맞는지 확인하세요 — 잘못된 키는 기동 시점에야 드러납니다.',
+      ]
+    }
   }
   if (key === 'POLL_HOLDING_SEC' && Number(value) > 60) {
     return [

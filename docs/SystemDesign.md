@@ -707,7 +707,11 @@ GUI 시작
 
 테이블 구조를 바꾸면 **N개의 Supabase를 전부 올려야 한다.**
 
-→ **데몬이 기동 시 `schema_version`을 확인하고 순차 마이그레이션을 자동 적용한다.** 데몬은 `service_role` 키를 갖고 있으므로 DDL을 실행할 수 있다. 이게 없으면 사용자 PC마다 SQL을 손으로 돌려야 한다.
+→ **데몬이 기동 시 `schema_version`을 확인하고 순차 마이그레이션을 자동 적용한다.** 이게 없으면 사용자 PC마다 SQL을 손으로 돌려야 한다.
+
+> **구현 시 드러난 제약 (단계 1, 2026-08-10).** `service_role` 키로 닿는 것은 PostgREST(REST API)뿐이고 **거기엔 DDL이 없다.** DDL 통로가 되는 함수(`exec_sql`)를 만들어 RPC로 부르는 방식이 유일한데, **그 첫 함수를 만들 API가 없다.**
+> → **최초 1회만 사용자가 `supabase/0000_bootstrap.sql`을 SQL Editor에 붙여넣는다.** 그 파일이 `schema_version` 대장과 `exec_sql`을 만들고, **이후의 모든 마이그레이션은 데몬이 자동 적용한다.** 부트스트랩이 안 된 프로젝트를 만나면 데몬은 미러만 끄고 붙여넣을 파일 경로를 로그에 찍는다 — 기동은 막지 않는다.
+> `exec_sql`은 **`public`·`anon`·`authenticated`에서 EXECUTE를 회수하고 `service_role`에만 부여한다.** Postgres가 함수 생성 시 PUBLIC에 기본 부여하므로, 이 회수를 빠뜨리면 브라우저에 노출되는 anon 키로 DB 전권이 열린다.
 
 ### 8.2 웹 ↔ 데몬 버전 스큐 ★
 
@@ -790,9 +794,9 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 |---|---|---|
 | **0** | ✅ **완료 (2026-08-10)** — **데이터 루트 통일 (§3.5).** `engine/paths.mjs` 신설(`STOCK_ROOT` → 없으면 코드 루트), `state.mjs`·`kakao.mjs`·`financial-snapshot.mjs`의 하드코딩 제거. GUI는 코드 루트(`roots.repo`)와 데이터 루트(`roots.data`)를 분리해 잡고 spawn하는 모든 자식(데몬·premarket·settle-day)에 `STOCK_ROOT`를 주입한다. 개발 모드 동작 무변경 확인 | **중간** — 경로가 어긋나면 데몬이 빈 상태로 뜨거나 상태가 두 폴더로 갈린다. 클라우드보다 먼저 해야 한다 |
 | **0.5** | ✅ **완료 (2026-08-10)** — **`.env` 편집 UI (§7.1.1·§7.1.2·§7.1.4·§7.1.5).** `gui/main/envFile.ts`(순수 파서·원자적 부분 갱신) + `settings.ts`(쓰기 단방향 IPC·화이트리스트·데몬 가동 중 잠금) + 렌더러 설정 화면·온보딩 분기·가용성 배지. `KIS_BASE_URL`은 입력받지 않고 모드에서 파생하며, **기동 시 정합성 재검사**로 어긋난 `.env`를 막는다(§7.1.3). 필수 4종 누락도 기동 게이트에 들어갔다. `live` 전환은 미제공 — §7.1.2 "단계 0.5의 경계". 죽어 있던 `premarket:run` IPC에 버튼이 붙었다. 회귀 테스트 `scripts/test-env-config.mjs` 35건(선행: `npm --prefix gui run build:main`) | **중간** — 시크릿을 다루고 실거래 스위치에 닿는다 → 리뷰 필수 |
-| **1** | **Supabase 미러 (읽기 전용)** — 데몬이 포지션·체결·하트비트를 push. 로컬 파일은 그대로 SSOT. 매매 로직 변경 0 | 없음 (push 실패해도 매매 무영향) |
+| **1** | ✅ **구현 완료 (2026-08-10)** — **Supabase 미러 (읽기 전용).** 데몬이 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 push. 로컬 파일은 그대로 SSOT, 매매 로직 변경 0. 의존성 0(내장 `fetch` + PostgREST). 상세: [`WORK-2026-08-10-supabase-mirror.md`](WORK-2026-08-10-supabase-mirror.md). **실계정 실측은 미완** — 사용자가 프로젝트 생성 후 `scripts/supabase-selftest.mjs` | 없음 (push 실패해도 매매 무영향) |
 | **2** | **모바일 웹 조회 + 매직링크 + RLS** — 껍데기 배포, QR 온보딩, 하트비트 경고. 제어 없음 | 낮음 |
-| **2.5** | **git 경로 폐기 + 설치본 전환 (아래)** — `webPush.ts` 제거, `resolveRepoRoot`의 `.git` 검증 제거, `electron-builder.yml`의 `files:`에 `engine/`·`scripts/` 추가(`extraResources`) | 낮음 — **단, 단계 2가 끝난 뒤에만.** 먼저 지우면 웹에 데이터가 끊긴다 |
+| **2.5** | **git 경로 폐기 + 설치본 전환 (아래)** — `webPush.ts` 제거, `resolveRepoRoot`의 `.git` 검증 제거, `electron-builder.yml`의 `files:`에 `engine/`·`scripts/`·**`supabase/`** 추가(`extraResources`) | 낮음 — **단, 단계 2가 끝난 뒤에만.** 먼저 지우면 웹에 데이터가 끊긴다 |
 | **3** | **명령 큐 + STOP** — `daemon_commands`, 멱등성, START/STOP 비대칭 RLS | 중간 (주문 경로에 닿음 → 리뷰 필수) |
 | **4** | **전략 테이블화 + 종목발굴** — §11-1·2·3 결정 후 | 높음 (리스크 파라미터를 건드림 → 기획자 선행) |
 | **5** | **2단계 장애 방어** — 능동 경보·백스톱 주문 (§9.1) | 실호출 확인 선행 |
@@ -833,6 +837,7 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 두 항목 모두 **코드 루트와 데이터 루트가 실제로 갈라지는 설치본에서만** 발생한다. 개발 모드는 두 루트가 같아 무영향이므로 단계 0에서 닫지 않았다.
 
 - **`rollover-lines.mjs`에 GUI spawn 경로가 없다.** 워크플로우 C-2(익일 손절·익절선 재배치)는 사용자가 CLI로 돌리는데, 설치본에서는 `STOCK_ROOT`를 직접 걸어야 한다. **빠뜨리면 코드 루트의 빈 `state/`에 재배치가 돌고 실보유 포지션의 손절선은 갱신되지 않는다.** GUI 버튼으로 흡수하거나(§7.1), 최소한 스크립트가 데이터 루트를 화면에 찍고 포지션 0건이면 경고해야 한다.
+- **`supabase/`가 `extraResources`에 들어가야 한다 (단계 1에서 나옴).** `engine/mirror/schema.mjs`는 마이그레이션을 **코드 루트**(`REPO_ROOT/supabase/migrations`)에서 읽는다. 설치본에서 `engine/`이 `resources/engine/`으로 가면 `supabase/`도 같은 `resources/` 아래에 있어야 한다. 빠뜨리면 미러가 새 스키마를 영영 적용하지 못한다(부트스트랩만 된 상태로 멈춘다).
 - **데몬 PID lock이 데이터 루트별로 갈렸다.** `state/daemon.pid`가 데이터 루트 안에 있으므로, 루트가 다른 두 데몬(리포에서 CLI 실행 + 설치본 GUI 실행)은 서로를 보지 못하고 **같은 KIS 계좌에 동시 기동할 수 있다.** 통합 전에는 pid 파일이 같아 두 번째가 거부됐다. 계좌 단위 잠금이 필요한지 함께 판단한다.
 
 ---

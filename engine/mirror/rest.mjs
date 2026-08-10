@@ -1,0 +1,157 @@
+/**
+ * Supabase PostgREST HTTP 계층 (docs/WORK-2026-08-10-supabase-mirror.md §1.1)
+ *
+ * `@supabase/supabase-js`를 쓰지 않는다. 필요한 것은 select·upsert·insert·delete·rpc
+ * 다섯 가지 HTTP 요청뿐이고, 리포 루트에는 package.json이 없다(엔진은 의존성 0).
+ * SDK를 넣으면 Electron 패키징에 node_modules 트리가 딸려 온다.
+ *
+ * **이 모듈의 함수는 실패하면 던진다.** 삼키는 책임은 호출부(index.mjs 드레인 루프)에 있다
+ * — 여기서 조용히 성공을 반환하면 커서가 전진해 데이터가 영구히 유실된다.
+ */
+
+const DEFAULT_TIMEOUT_MS = 8000
+
+/** `http://127.0.0.1:54321` 같은 로컬 인스턴스인가. 다른 어떤 호스트도 http를 못 쓴다. */
+function isLoopbackHttp(url) {
+  try {
+    const u = new URL(url)
+    return u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(u.hostname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `.env`에서 설정을 읽는다. **매번 다시 읽지 않는다** — 프로세스 수명 동안 고정이다.
+ * 둘 중 하나라도 비면 미러 전체가 꺼진다(그게 기본 상태다).
+ */
+export function readConfig(env = process.env) {
+  const url = (env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '')
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim()
+  if (!url || !key) return null
+
+  // http는 service_role 키를 평문으로 흘린다. 호스티드 Supabase는 항상 https다 — 오타를 막는다.
+  // **루프백만 예외다**: Supabase CLI 로컬 인스턴스가 http://127.0.0.1:54321 로 뜨고,
+  // 그 트래픽은 네트워크로 나가지 않으므로 키가 노출될 곳이 없다.
+  if (!/^https:\/\//i.test(url) && !isLoopbackHttp(url)) {
+    throw new Error(`SUPABASE_URL은 https여야 한다 (받은 값: ${url.slice(0, 40)})`)
+  }
+  const timeoutMs = Number(env.MIRROR_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS)
+  return {
+    url,
+    key,
+    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs >= 1000 ? timeoutMs : DEFAULT_TIMEOUT_MS,
+  }
+}
+
+/** 로그·에러 메시지에 service_role 키가 새지 않게 한다. */
+export function scrubKey(text, key) {
+  if (!key || key.length < 8 || typeof text !== 'string') return text
+  return text.split(key).join('***')
+}
+
+function headers(cfg, extra) {
+  return {
+    apikey: cfg.key,
+    authorization: `Bearer ${cfg.key}`,
+    'content-type': 'application/json',
+    ...extra,
+  }
+}
+
+/**
+ * 요청 1건. 실패는 던진다.
+ *
+ * `AbortSignal.timeout`이 핵심이다 — 응답하지 않는 서버가 드레인 루프를 영구 점유하면
+ * 미러가 밀리는 데서 끝나지 않고, 이후 모든 push가 줄줄이 막힌다.
+ */
+async function request(cfg, path, { method = 'GET', body, prefer, accept } = {}) {
+  const extra = {}
+  if (prefer) extra.prefer = prefer
+  if (accept) extra.accept = accept
+
+  let res
+  try {
+    res = await fetch(`${cfg.url}${path}`, {
+      method,
+      headers: headers(cfg, extra),
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(cfg.timeoutMs),
+    })
+  } catch (e) {
+    // TimeoutError/AbortError/네트워크 오류를 같은 모양으로 정규화한다.
+    const msg = e?.name === 'TimeoutError' ? `타임아웃 ${cfg.timeoutMs}ms` : (e?.message ?? String(e))
+    throw new MirrorError(`요청 실패 (${method} ${path}): ${scrubKey(msg, cfg.key)}`, { cause: e })
+  }
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new MirrorError(
+      `HTTP ${res.status} (${method} ${path}): ${scrubKey(text.slice(0, 400), cfg.key)}`,
+      { status: res.status, body: text },
+    )
+  }
+  if (res.status === 204) return null
+  const text = await res.text()
+  return text ? JSON.parse(text) : null
+}
+
+export class MirrorError extends Error {
+  constructor(message, { status = null, body = '', cause } = {}) {
+    super(message, cause ? { cause } : undefined)
+    this.name = 'MirrorError'
+    this.status = status
+    this.body = body
+  }
+
+  /**
+   * "테이블·함수가 아직 없다" — 부트스트랩·마이그레이션 미적용 신호.
+   * PostgREST는 미지의 relation에 404 + PGRST205(함수는 PGRST202)를 준다.
+   */
+  get isMissingSchema() {
+    return this.status === 404 && /PGRST(205|202)|does not exist|Could not find/i.test(this.body)
+  }
+}
+
+/** `GET /rest/v1/<table>?<query>` */
+export function select(cfg, table, query = '') {
+  return request(cfg, `/rest/v1/${table}${query ? `?${query}` : ''}`)
+}
+
+/**
+ * upsert. `onConflict`에 충돌 키(PK 컬럼들)를 준다.
+ * `return=minimal`로 응답 본문을 받지 않는다 — 미러는 쓰기만 한다.
+ */
+export function upsert(cfg, table, rows, onConflict) {
+  if (!rows?.length) return Promise.resolve(null)
+  const q = onConflict ? `?on_conflict=${encodeURIComponent(onConflict)}` : ''
+  return request(cfg, `/rest/v1/${table}${q}`, {
+    method: 'POST',
+    body: rows,
+    prefer: 'resolution=merge-duplicates,return=minimal',
+  })
+}
+
+/**
+ * append 전용 insert. **중복은 조용히 버린다** — 재전송·재기동에도 이력이 불어나지 않게
+ * 하는 멱등성 장치이며, UNIQUE(client_key)와 짝을 이룬다.
+ */
+export function insertIgnoreDuplicates(cfg, table, rows) {
+  if (!rows?.length) return Promise.resolve(null)
+  return request(cfg, `/rest/v1/${table}`, {
+    method: 'POST',
+    body: rows,
+    prefer: 'resolution=ignore-duplicates,return=minimal',
+  })
+}
+
+/** `DELETE /rest/v1/<table>?<filter>`. **filter 없는 호출은 막는다**(전체 삭제 사고 방지). */
+export function remove(cfg, table, filter) {
+  if (!filter) throw new Error(`remove(${table}): 필터 없는 삭제는 허용하지 않는다`)
+  return request(cfg, `/rest/v1/${table}?${filter}`, { method: 'DELETE', prefer: 'return=minimal' })
+}
+
+/** `POST /rest/v1/rpc/<fn>` */
+export function rpc(cfg, fn, args) {
+  return request(cfg, `/rest/v1/rpc/${fn}`, { method: 'POST', body: args })
+}

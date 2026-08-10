@@ -1,0 +1,400 @@
+#!/usr/bin/env node
+/**
+ * Supabase 미러 회귀 테스트 — **오프라인**. Supabase 계정 없이 돈다.
+ *
+ *   node scripts/test-supabase-mirror.mjs
+ *
+ * 검증 대상:
+ *   1) map.mjs 순수 매핑 — 특히 "없는 값을 지어내지 않는다"(stop_loss null 보존)
+ *   2) dry_run 파티션 격리 — 드라이런이 실거래 미러를 지우지 못한다
+ *   3) rest.mjs — 타임아웃·에러 정규화·시크릿 마스킹, 로컬 스텁 HTTP 서버 상대
+ *   4) 드레인 루프 — 코얼레싱 · 실패 시 슬롯 유지 · 커서는 성공해야 전진
+ *   5) 실패 격리 — 미러가 죽어도 mark*()는 던지지 않는다
+ *
+ * 실연결 점검은 scripts/supabase-selftest.mjs 가 따로 한다.
+ */
+
+import { createServer } from 'node:http'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+let pass = 0
+let fail = 0
+
+function ok(name, cond, detail = '') {
+  if (cond) {
+    pass += 1
+    console.log(`  ✓ ${name}`)
+  } else {
+    fail += 1
+    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ''}`)
+  }
+}
+
+function eq(name, actual, expected) {
+  const a = JSON.stringify(actual)
+  const e = JSON.stringify(expected)
+  ok(name, a === e, `기대 ${e} / 실제 ${a}`)
+}
+
+// ---------------------------------------------------------------------------
+// 데이터 루트를 임시 폴더로 격리한다. **실제 state/를 건드리면 안 된다.**
+// paths.mjs는 프로세스 수명 동안 1회만 루트를 계산하므로 import보다 먼저 세팅한다.
+// ---------------------------------------------------------------------------
+const ROOT = mkdtempSync(join(tmpdir(), 'mirror-test-'))
+mkdirSync(join(ROOT, 'state'), { recursive: true })
+process.env.STOCK_ROOT = ROOT
+
+const map = await import('../engine/mirror/map.mjs')
+const rest = await import('../engine/mirror/rest.mjs')
+
+// ===========================================================================
+console.log('\n[1] map.mjs — 매핑')
+// ===========================================================================
+
+const POS = {
+  updatedAt: '2026-08-10T01:00:00.000Z',
+  positions: [
+    {
+      ticker: '005930',
+      name: '삼성전자',
+      qty: 10,
+      avgPrice: 208500,
+      lastPrice: 210000,
+      entryDate: '2026-08-07',
+      holdingDays: 1,
+      strategyTag: 'UPTREND · 20일선 +2.1%',
+      rationale: '국면 UPTREND',
+      stopLoss: { price: 190000 },
+      takeProfit: [{ seq: 1, price: 220000 }, { seq: 2, price: 230000 }],
+      trailingStop: { activateAtPct: 4, trailPct: 1.5 },
+      pendingOrder: { orderId: 'A1' },
+    },
+    // 손절선 무효 — risk.mjs의 손절 분기가 조용히 건너뛰는 상태. 이 null은 정보다.
+    { ticker: '000660', qty: 5, avgPrice: 100000, stopLoss: null, takeProfit: [] },
+  ],
+}
+
+const rows = map.positionRows(POS, false)
+eq('행 수', rows.length, 2)
+eq('stop_loss 추출', rows[0].stop_loss, 190000)
+eq('take_profit_1/2', [rows[0].take_profit_1, rows[0].take_profit_2], [220000, 230000])
+eq('trailing_stop jsonb 원형 보존', rows[0].trailing_stop, { activateAtPct: 4, trailPct: 1.5 })
+ok('pending = 미체결 주문 부착 여부', rows[0].pending === true && rows[1].pending === false)
+eq('updated_at은 파일의 값', rows[0].updated_at, '2026-08-10T01:00:00.000Z')
+eq('market은 없으면 null (지어내지 않는다)', rows[0].market, null)
+eq('★ 손절선 무효는 null로 보존 — 0·평단으로 메우지 않는다', rows[1].stop_loss, null)
+eq('take_profit 빈 배열 → null', rows[1].take_profit_1, null)
+eq('dry_run 반영', map.positionRows(POS, true)[0].dry_run, true)
+ok('ticker 없는 행은 버린다', map.positionRows({ positions: [{ qty: 1 }] }, false).length === 0)
+
+const PLAN = {
+  asOfDate: '2026-08-10',
+  generatedAt: '2026-08-10T08:40:00+09:00',
+  candidates: [
+    {
+      ticker: '035720',
+      name: '카카오',
+      market: 'KOSPI',
+      strategyTag: 'UPTREND',
+      rationale: '국면 UPTREND · 손절 -3%',
+      entry: { minPrice: 49000, maxPrice: 51000 },
+      stopLoss: { price: 48500, pct: -3 },
+      takeProfit: [{ price: 53000 }, { price: 56000 }],
+      riskReward: 1.62,
+      budgetKRW: 3_000_000,
+    },
+  ],
+}
+const wl = map.watchlistRows(PLAN, false)
+eq('watchlist 진입 범위', [wl[0].entry_min_price, wl[0].entry_max_price], [49000, 51000])
+eq('watchlist R:R', wl[0].risk_reward, 1.62)
+eq('★ gate_status는 채우지 않는다 (§7.3은 단계 4)', wl[0].gate_status, undefined)
+eq('후보 0건 → 빈 배열', map.watchlistRows({ candidates: [] }, false), [])
+
+// ---------------------------------------------------------------------------
+console.log('\n[2] map.mjs — trades.jsonl 파생')
+// ---------------------------------------------------------------------------
+
+const TRADES = [
+  { ts: '2026-08-10T00:10:00.000Z', ticker: '005930', side: 'buy', qty: 10, price: 208500, market: false, reason: 'ENTRY', strategyTag: 'UP', orderId: 'O1', orgNo: '91', dryRun: false },
+  { ts: '2026-08-10T00:20:00.000Z', ticker: '005930', orderId: 'O1', event: 'FILL_CONFIRMED', side: 'buy', filledQty: 10, remainingQty: 10, avgFillPrice: 208400, avgPrice: 208400, realizedPnl: 0, dryRun: false },
+  { ts: '2026-08-10T01:00:00.000Z', ticker: '005930', orderId: 'O2', event: 'FILL_CONFIRMED', side: 'sell', filledQty: 10, remainingQty: 0, avgFillPrice: null, avgPrice: 208400, realizedPnl: null, dryRun: false },
+  { ts: '2026-08-10T02:00:00.000Z', ticker: 'X', side: 'buy', qty: 1, dryRun: false }, // orderId 없음 → 버린다
+  { ts: '2026-08-10T03:00:00.000Z', ticker: 'Y', orderId: 'O9', event: 'SOMETHING_NEW', dryRun: false }, // 미지 이벤트
+]
+const t = map.tradeRows(TRADES)
+eq('orders 1건', t.orders.length, 1)
+eq('fills 2건', t.fills.length, 2)
+eq('키 결손·미지 이벤트 2건 제외', t.skipped, 2)
+eq('client_key = orderId|ts', t.orders[0].client_key, 'O1|2026-08-10T00:10:00.000Z')
+eq('★ 체결가 불명은 null (0으로 접으면 무손실 청산으로 오독된다)', t.fills[1].pnl, null)
+eq('체결가 불명 시 price도 null', t.fills[1].price, null)
+ok('같은 입력은 같은 키를 낸다(멱등)', map.tradeRows(TRADES).orders[0].client_key === t.orders[0].client_key)
+
+// ---------------------------------------------------------------------------
+console.log('\n[3] map.mjs — dry_run 파티션 격리')
+// ---------------------------------------------------------------------------
+
+eq('실거래 + 보유 2종목', map.staleTickerFilter(['005930', '000660'], false),
+  'dry_run=eq.false&ticker=not.in.(%22005930%22,%22000660%22)')
+eq('★ 보유 0건이어도 파티션 필터는 남는다', map.staleTickerFilter([], true), 'dry_run=eq.true')
+ok('★ 어떤 경우에도 필터가 비지 않는다 — 빈 필터는 미러 전체 삭제다',
+  map.staleTickerFilter([], false).includes('dry_run=eq.false') &&
+    map.staleTickerFilter(null, false).length > 0)
+ok('드라이런 필터는 실거래 행을 대상에 넣지 않는다',
+  map.staleTickerFilter(['005930'], true).startsWith('dry_run=eq.true'))
+
+eq('regimeRow', map.regimeRow({ asOfDate: '2026-08-10', regime: 'UPTREND', confidence: 0.7, params: { a: 1 } }),
+  { trade_date: '2026-08-10', regime: 'UPTREND', confidence: 0.7, params: { a: 1 }, evidence: null,
+    updated_at: map.regimeRow({ asOfDate: '2026-08-10', regime: 'UPTREND', confidence: 0.7, params: { a: 1 } }).updated_at })
+eq('국면 결손이면 행을 만들지 않는다', map.regimeRow({ regime: 'UPTREND' }), null)
+eq('daily_risk 날짜 없으면 null', map.dailyRiskRow({}, false), null)
+
+// ===========================================================================
+console.log('\n[4] rest.mjs — 설정·마스킹')
+// ===========================================================================
+
+eq('미설정이면 null (미러 비활성이 기본)', rest.readConfig({}), null)
+eq('키만 있고 URL 없으면 null', rest.readConfig({ SUPABASE_SERVICE_ROLE_KEY: 'k' }), null)
+ok('★ http는 거부한다 — service_role 키가 평문으로 흐른다', (() => {
+  try {
+    rest.readConfig({ SUPABASE_URL: 'http://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'k' })
+    return false
+  } catch {
+    return true
+  }
+})())
+ok('루프백 http는 허용한다 (Supabase CLI 로컬 인스턴스)',
+  rest.readConfig({ SUPABASE_URL: 'http://127.0.0.1:54321', SUPABASE_SERVICE_ROLE_KEY: 'k' })?.url ===
+    'http://127.0.0.1:54321')
+eq('끝 슬래시 제거',
+  rest.readConfig({ SUPABASE_URL: 'https://x.supabase.co/', SUPABASE_SERVICE_ROLE_KEY: 'k' }).url,
+  'https://x.supabase.co')
+eq('★ 시크릿 마스킹', rest.scrubKey('bearer SECRETKEY123 실패', 'SECRETKEY123'), 'bearer *** 실패')
+
+// ===========================================================================
+console.log('\n[5] rest.mjs — 스텁 서버 상대 왕복')
+// ===========================================================================
+
+const seen = []
+let mode = 'ok'
+const server = createServer((req, res) => {
+  let body = ''
+  req.on('data', (c) => (body += c))
+  req.on('end', () => {
+    seen.push({ method: req.method, url: req.url, prefer: req.headers.prefer, auth: req.headers.authorization, body })
+    if (mode === 'fail') {
+      res.writeHead(500, { 'content-type': 'application/json' })
+      return res.end('{"message":"boom"}')
+    }
+    if (mode === 'missing') {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      return res.end('{"code":"PGRST205","message":"Could not find the table"}')
+    }
+    if (mode === 'hang') return // 응답하지 않는다 → 타임아웃 검증
+    if (req.url.startsWith('/rest/v1/schema_version')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end('[{"version":1}]')
+    }
+    res.writeHead(204)
+    res.end()
+  })
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const port = server.address().port
+const cfg = { url: `http://127.0.0.1:${port}`, key: 'SERVICEKEY', timeoutMs: 1200 }
+
+await rest.upsert(cfg, 'positions', [{ ticker: '005930', dry_run: false }], 'ticker,dry_run')
+ok('upsert는 on_conflict를 붙인다', seen.at(-1).url.includes('on_conflict=ticker%2Cdry_run'))
+ok('upsert는 merge-duplicates', seen.at(-1).prefer.includes('resolution=merge-duplicates'))
+ok('service_role 키를 Bearer로 보낸다', seen.at(-1).auth === 'Bearer SERVICEKEY')
+
+await rest.insertIgnoreDuplicates(cfg, 'orders', [{ client_key: 'a' }])
+ok('★ append는 ignore-duplicates — 재전송이 이력을 부풀리지 않는다',
+  seen.at(-1).prefer.includes('resolution=ignore-duplicates'))
+
+eq('빈 배열은 요청조차 하지 않는다', await rest.upsert(cfg, 'positions', [], 'ticker'), null)
+
+ok('★ 필터 없는 삭제는 막는다', (() => {
+  try {
+    rest.remove(cfg, 'positions', '')
+    return false
+  } catch {
+    return true
+  }
+})())
+
+mode = 'fail'
+ok('5xx는 MirrorError로 던진다', await rest
+  .select(cfg, 'positions')
+  .then(() => false)
+  .catch((e) => e instanceof rest.MirrorError && e.status === 500))
+
+mode = 'missing'
+const missErr = await rest.select(cfg, 'positions').catch((e) => e)
+ok('★ 스키마 부재를 식별한다 (부트스트랩 유도)', missErr.isMissingSchema === true)
+
+mode = 'ok'
+const keyErr = await rest
+  .rpc({ ...cfg, url: 'https://127.0.0.1:1' }, 'exec_sql', { sql: 'x' })
+  .catch((e) => e)
+ok('연결 실패 메시지에 키가 없다', !String(keyErr.message).includes('SERVICEKEY'))
+
+mode = 'hang'
+const started = Date.now()
+const hangErr = await rest.select(cfg, 'positions').catch((e) => e)
+const elapsed = Date.now() - started
+ok('★ 타임아웃이 실제로 걸린다 — 무응답 서버가 드레인을 점유하지 못한다',
+  /타임아웃/.test(hangErr.message) && elapsed < 4000, `${elapsed}ms / ${hangErr.message}`)
+mode = 'ok'
+
+// ===========================================================================
+console.log('\n[6] index.mjs — 드레인·코얼레싱·커서·실패 격리')
+// ===========================================================================
+
+writeFileSync(
+  join(ROOT, 'state', 'trades.jsonl'),
+  TRADES.map((r) => JSON.stringify(r)).join('\n') + '\n',
+  'utf8',
+)
+
+process.env.SUPABASE_URL = `http://127.0.0.1:${port}` // 루프백 — 위 [4]에서 허용을 확인했다
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'SERVICEKEY'
+process.env.MIRROR_FLUSH_SEC = '1'
+process.env.MIRROR_HEARTBEAT_SEC = '5'
+
+const mirror = await import('../engine/mirror/index.mjs')
+
+// 미설정 상태에서의 mark*()는 전부 무동작이며 **던지지 않는다**.
+ok('★ 초기화 전 mark*()는 던지지 않는다 (미러가 매매를 죽이지 않는다)', (() => {
+  try {
+    mirror.markPositions(POS)
+    mirror.markTrades()
+    mirror.markRegime({ asOfDate: '2026-08-10', regime: 'UPTREND' })
+    mirror.markLog('error', 'daemon', '테스트')
+    mirror.markHeartbeat({ mode: 'paper', running: true })
+    return true
+  } catch {
+    return false
+  }
+})())
+eq('초기화 전에는 비활성', mirror.mirrorStatus().enabled, false)
+
+const base = seen.length
+const logLines = []
+const init = await mirror.initMirror({ dryRun: true, mode: 'paper', log: (m) => logLines.push(m) })
+eq('스텁 상대로 활성화', init.enabled, true)
+eq('원격 스키마 버전을 읽는다', init.version, 1)
+
+const since = () => seen.slice(base)
+const reqs = (method, table) =>
+  since().filter((s) => s.method === method && s.url.startsWith(`/rest/v1/${table}`))
+async function waitFor(pred, ms = 6000) {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    if (pred()) return true
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  return false
+}
+
+// ── 코얼레싱: 같은 슬롯을 두 번 찍어도 전송은 최신 1건이다.
+mirror.markPositions(POS)
+mirror.markPositions({ updatedAt: '2026-08-10T02:00:00.000Z', positions: [POS.positions[0]] })
+ok('드레인이 돈다', await waitFor(() => reqs('POST', 'positions').length > 0))
+eq('★ 코얼레싱 — 두 번 찍어도 upsert는 1건', reqs('POST', 'positions').length, 1)
+eq('★ 마지막 값만 전송된다', JSON.parse(reqs('POST', 'positions')[0].body).length, 1)
+ok('★ 삭제는 dry_run 파티션 안에서만 — 실거래 미러를 건드리지 않는다',
+  reqs('DELETE', 'positions')[0]?.url.includes('dry_run=eq.true'))
+ok('upsert가 delete보다 먼저다 (실패해도 미러가 비지 않는다)',
+  since().findIndex((s) => s.method === 'POST' && s.url.startsWith('/rest/v1/positions')) <
+    since().findIndex((s) => s.method === 'DELETE'))
+ok('하트비트가 포지션보다 먼저 나간다 — 다른 push가 실패해도 생존신호는 전해진다',
+  since().findIndex((s) => s.url.startsWith('/rest/v1/daemon_heartbeat')) <
+    since().findIndex((s) => s.url.startsWith('/rest/v1/positions')))
+
+// ── 커서: 성공해야 전진한다.
+mirror.markTrades()
+ok('orders·fills가 올라간다', await waitFor(() => reqs('POST', 'fills').length > 0))
+eq('orders 1건 · fills 2건', [
+  JSON.parse(reqs('POST', 'orders')[0].body).length,
+  JSON.parse(reqs('POST', 'fills')[0].body).length,
+], [1, 2])
+ok('★ orders가 fills보다 먼저 (조인 대상이 먼저 있어야 한다)',
+  since().findIndex((s) => s.url.startsWith('/rest/v1/orders')) <
+    since().findIndex((s) => s.url.startsWith('/rest/v1/fills')))
+const { readFileSync: rf } = await import('node:fs')
+eq('커서가 전 레코드 수만큼 전진', JSON.parse(rf(join(ROOT, 'state', 'mirror-cursor.json'), 'utf8')).tradesLine, TRADES.length)
+
+mirror.markTrades()
+const ordersBefore = reqs('POST', 'orders').length
+await new Promise((r) => setTimeout(r, 1600))
+eq('★ 새 줄이 없으면 재전송하지 않는다', reqs('POST', 'orders').length, ordersBefore)
+
+// ── 실패 격리: 슬롯을 비우지 않고 다음 주기에 재시도한다.
+mode = 'fail'
+mirror.markRegime({ asOfDate: '2026-08-10', regime: 'UPTREND', confidence: 0.7 })
+ok('실패해도 재시도한다', await waitFor(() => reqs('POST', 'regime').length >= 2))
+ok('★ 실패가 누적돼도 던지지 않는다 (프로세스가 살아 있다)', mirror.mirrorStatus().failStreak > 0)
+mode = 'ok'
+await new Promise((r) => setTimeout(r, 1400)) // 성공 1회 → 슬롯이 비워진다
+const afterRecover = reqs('POST', 'regime').length
+await new Promise((r) => setTimeout(r, 1600))
+eq('★ 복구 후 재전송이 멈춘다 (슬롯이 비워졌다)', reqs('POST', 'regime').length, afterRecover)
+eq('실패 스트릭이 리셋된다', mirror.mirrorStatus().failStreak, 0)
+
+// ── 로그 큐 (§8.3)
+mirror.markLog('error', 'daemon', '🚨 손절 감시 없음')
+ok('daemon_logs로 올라간다', await waitFor(() => reqs('POST', 'daemon_logs').length > 0))
+
+await mirror.stopMirror({ mode: 'paper', running: false })
+const lastHb = reqs('POST', 'daemon_heartbeat').at(-1)
+eq('★ 정상 종료는 running=false를 남긴다', JSON.parse(lastHb.body)[0].running, false)
+eq('데몬 버전이 실린다 (§8.2 버전 스큐)', typeof JSON.parse(lastHb.body)[0].daemon_version, 'string')
+
+// 설정 자체가 없을 때
+delete process.env.SUPABASE_URL
+delete process.env.SUPABASE_SERVICE_ROLE_KEY
+const off = await mirror.initMirror({ dryRun: false, mode: 'paper', log: () => {} })
+eq('★ 미설정이 기본 상태 — 조용히 꺼진다', off, { enabled: false, reason: '미설정' })
+
+// ---------------------------------------------------------------------------
+console.log('\n[7] schema.mjs — 마이그레이션 목록')
+// ---------------------------------------------------------------------------
+
+const schema = await import('../engine/mirror/schema.mjs')
+const migrations = schema.loadMigrations()
+ok('마이그레이션 파일을 찾는다', migrations.length >= 1, `${migrations.length}건`)
+eq('첫 마이그레이션은 v1', migrations[0]?.version, 1)
+ok('버전 오름차순', migrations.every((m, i) => i === 0 || m.version > migrations[i - 1].version))
+ok('★ 각 마이그레이션은 자기 버전을 기록한다 (DDL과 함께 커밋/롤백)',
+  migrations.every((m) => new RegExp(`schema_version[\\s\\S]*values \\(${m.version}\\)`).test(m.sql)))
+ok('★ 각 마이그레이션은 PostgREST 캐시를 갱신한다',
+  migrations.every((m) => /notify pgrst/i.test(m.sql)))
+
+const { readFileSync } = await import('node:fs')
+const bootstrap = readFileSync(new URL('../supabase/0000_bootstrap.sql', import.meta.url), 'utf8')
+ok('★★ 부트스트랩이 exec_sql의 PUBLIC 권한을 회수한다 — 빠지면 anon 키로 DB 전권이 열린다',
+  /revoke all on function public\.exec_sql\(text\) from public/i.test(bootstrap))
+ok('★★ anon·authenticated에서도 회수한다',
+  /from anon/i.test(bootstrap) && /from authenticated/i.test(bootstrap))
+ok('service_role에만 부여한다', /grant execute on function public\.exec_sql\(text\) to service_role/i.test(bootstrap))
+
+const init0001 = migrations[0].sql
+ok('★ 전 테이블 RLS를 켠다', /enable row level security/i.test(init0001))
+ok('★ anon 정책은 만들지 않는다', !/to anon/i.test(init0001))
+ok('positions PK에 dry_run이 들어간다 — 드라이런이 실거래 미러를 덮어쓰지 못한다',
+  /primary key \(ticker, dry_run\)/i.test(init0001))
+ok('orders·fills에 client_key UNIQUE가 있다',
+  (init0001.match(/client_key\s+text not null unique/gi) ?? []).length === 2)
+ok('★ 단계 3·4 테이블은 만들지 않는다 (§11-1 미결 — 값을 추측하지 않는다)',
+  !/create table if not exists public\.(strategies|settings|daemon_commands)/i.test(init0001))
+
+// ---------------------------------------------------------------------------
+server.close()
+rmSync(ROOT, { recursive: true, force: true })
+
+console.log(`\n${fail === 0 ? '✅' : '❌'} ${pass}건 통과 / ${fail}건 실패`)
+process.exit(fail === 0 ? 0 : 1)

@@ -1,0 +1,229 @@
+/**
+ * 로컬 상태 JSON → Supabase row 매핑 (docs/WORK-2026-08-10-supabase-mirror.md §1.6)
+ *
+ * **전부 순수 함수다.** IO도 네트워크도 없다 — 회귀 테스트가 실제로 검증할 수 있는 곳을
+ * 여기 한 덩어리로 모아 둔다.
+ *
+ * 원칙: **없는 값을 지어내지 않는다**(운영규칙 1). 로컬에 없는 필드는 null로 간다.
+ * 특히 `stop_loss`가 null이면 그 포지션은 손절이 발동하지 않는 상태이며(risk.mjs의
+ * 손절 분기가 조용히 건너뛴다), 화면이 그 사실을 크게 보여줘야 한다. 0이나 평단으로
+ * 메우면 무감시가 숨는다.
+ */
+
+/**
+ * 수치 변환. **null·undefined·빈 문자열은 null로 남는다.**
+ *
+ * `Number(null)`도 `Number('')`도 0이다. 그대로 쓰면 "체결가 불명"(null)이 0원으로,
+ * "집계 제외"(realizedPnl null)가 손익 0으로 바뀐다 — 화면이 손실 난 청산을 **무손실**로
+ * 보여주는 실제 사고 경로다(WORK-2026-07-29-kakao-unpriced-sell). null은 결측이 아니라 정보다.
+ */
+const num = (v) => {
+  if (v === null || v === undefined || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+const str = (v) => (v === undefined || v === null || v === '' ? null : String(v))
+
+// ---------------------------------------------------------------------------
+// positions
+// ---------------------------------------------------------------------------
+
+export function positionRow(p, dryRun, updatedAt) {
+  return {
+    ticker: String(p.ticker),
+    dry_run: dryRun,
+    name: str(p.name),
+    // 로컬 포지션 객체에 market이 없다(계획 후보에만 있다). 지어내지 않는다.
+    market: str(p.market),
+    qty: Number(p.qty) || 0,
+    avg_price: num(p.avgPrice) ?? 0,
+    last_price: num(p.lastPrice),
+    entry_date: str(p.entryDate),
+    holding_days: num(p.holdingDays),
+    // null이면 "손절 감시 없음"이다. 이 null은 정보이지 결측이 아니다.
+    stop_loss: num(p.stopLoss?.price),
+    take_profit_1: num(p.takeProfit?.[0]?.price),
+    take_profit_2: num(p.takeProfit?.[1]?.price),
+    trailing_stop: p.trailingStop ?? null,
+    // 미체결 주문이 붙어 있으면 손절·익절 판정이 통째로 스킵된다. 화면이 알아야 한다.
+    pending: !!p.pendingOrder,
+    strategy_key: str(p.strategyTag),
+    rationale: str(p.rationale),
+    updated_at: updatedAt ?? new Date().toISOString(),
+  }
+}
+
+export function positionRows(positionsData, dryRun) {
+  const at = positionsData?.updatedAt ?? new Date().toISOString()
+  return (positionsData?.positions ?? [])
+    .filter((p) => p?.ticker)
+    .map((p) => positionRow(p, dryRun, at))
+}
+
+// ---------------------------------------------------------------------------
+// watchlist — 오늘 계획의 후보
+// ---------------------------------------------------------------------------
+
+export function watchlistRows(plan, dryRun) {
+  return (plan?.candidates ?? [])
+    .filter((c) => c?.ticker)
+    .map((c) => ({
+      ticker: String(c.ticker),
+      dry_run: dryRun,
+      name: str(c.name),
+      market: str(c.market),
+      source: 'screener',
+      rationale: str(c.rationale),
+      strategy_tag: str(c.strategyTag),
+      entry_min_price: num(c.entry?.minPrice),
+      entry_max_price: num(c.entry?.maxPrice),
+      stop_loss: num(c.stopLoss?.price),
+      take_profit_1: num(c.takeProfit?.[0]?.price),
+      take_profit_2: num(c.takeProfit?.[1]?.price),
+      risk_reward: num(c.riskReward),
+      budget_krw: num(c.budgetKRW),
+      // gate_* 는 채우지 않는다 — §7.3 판정은 단계 4 몫이다. 추측으로 'pass'를 넣으면
+      // 화면이 "게이트 통과"라고 거짓말한다.
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// orders / fills — trades.jsonl 파생
+// ---------------------------------------------------------------------------
+
+/**
+ * 재전송 멱등 키. `orderId`만으로는 부족하다 — 같은 주문의 전송 레코드와 체결 레코드가
+ * 각각 다른 테이블로 가고, KIS 주문번호는 일자별로 재사용될 수 있다.
+ */
+export function clientKey(rec) {
+  const id = str(rec?.orderId)
+  const ts = str(rec?.ts)
+  return id && ts ? `${id}|${ts}` : null
+}
+
+/**
+ * trades.jsonl 레코드 배열 → { orders, fills, skipped }
+ *
+ * 키를 만들 수 없는 레코드(orderId·ts 결손)는 **버린다.** 키 없이 넣으면 재시도마다
+ * 중복 행이 쌓여 체결 이력과 손익 집계가 조용히 부풀어 오른다.
+ */
+export function tradeRows(records) {
+  const orders = []
+  const fills = []
+  let skipped = 0
+
+  for (const r of records ?? []) {
+    const key = clientKey(r)
+    if (!key || !r.ticker) {
+      skipped += 1
+      continue
+    }
+    if (r.event === 'FILL_CONFIRMED') {
+      fills.push({
+        client_key: key,
+        ord_no: str(r.orderId),
+        ticker: String(r.ticker),
+        side: String(r.side ?? ''),
+        qty: Number(r.filledQty) || 0,
+        price: num(r.avgFillPrice),
+        avg_buy_price: num(r.avgPrice),
+        remaining_qty: num(r.remainingQty),
+        // null은 "체결가 불명 → 집계 제외"다. 0으로 접으면 무손실 청산으로 오독된다.
+        pnl: num(r.realizedPnl),
+        dry_run: !!r.dryRun,
+        filled_at: String(r.ts),
+      })
+      continue
+    }
+    if (r.event) {
+      skipped += 1 // 미지의 이벤트 종류는 조용히 흘린다(스키마를 추측하지 않는다)
+      continue
+    }
+    orders.push({
+      client_key: key,
+      ticker: String(r.ticker),
+      side: String(r.side ?? ''),
+      qty: Number(r.qty) || 0,
+      price: num(r.price),
+      market_order: !!r.market,
+      ord_no: str(r.orderId),
+      org_no: str(r.orgNo),
+      reason: str(r.reason),
+      strategy_tag: str(r.strategyTag),
+      dry_run: !!r.dryRun,
+      placed_at: String(r.ts),
+    })
+  }
+  return { orders, fills, skipped }
+}
+
+// ---------------------------------------------------------------------------
+// daily_risk / regime
+// ---------------------------------------------------------------------------
+
+export function dailyRiskRow(snapshot, dryRun) {
+  if (!snapshot?.tradeDate) return null
+  return {
+    trade_date: String(snapshot.tradeDate),
+    dry_run: dryRun,
+    base_equity_krw: num(snapshot.baseEquityKRW),
+    cash_krw: num(snapshot.cashKRW),
+    cash_source: str(snapshot.cashSource),
+    realized_pnl: num(snapshot.realizedPnlKRW),
+    max_daily_loss_pct: num(snapshot.maxDailyLossPct),
+    loss_limit_hit: !!snapshot.lossLimitHit,
+    entries_count: num(snapshot.entriesCount),
+    updated_at: new Date().toISOString(),
+  }
+}
+
+export function regimeRow(regime) {
+  if (!regime?.asOfDate || !regime?.regime) return null
+  return {
+    trade_date: String(regime.asOfDate),
+    regime: String(regime.regime),
+    confidence: num(regime.confidence),
+    params: regime.params ?? null,
+    evidence: regime.evidence ?? null,
+    updated_at: new Date().toISOString(),
+  }
+}
+
+export function heartbeatRow({
+  daemonVersion,
+  schemaVersion,
+  mode,
+  dryRun,
+  running,
+  startedAt,
+  pid,
+}) {
+  return {
+    id: 1,
+    last_seen_at: new Date().toISOString(),
+    daemon_version: String(daemonVersion),
+    schema_version: Number(schemaVersion) || 0,
+    mode: String(mode),
+    dry_run: !!dryRun,
+    running: !!running,
+    active_strategy_key: null, // 단계 4에서 채운다
+    started_at: startedAt ?? null,
+    pid: Number.isFinite(pid) ? pid : null,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 삭제 필터 — 로컬에서 사라진 행을 미러에서도 지운다
+// ---------------------------------------------------------------------------
+
+/**
+ * `dry_run` 파티션 안에서 `keep`에 없는 티커를 지우는 PostgREST 필터.
+ *
+ * **비었을 때 필터를 통째로 비우지 않는다.** 그러면 파티션 구분 없이 전체가 지워진다 —
+ * 드라이런 데몬이 실거래 미러를 날리는 경로가 바로 그것이다.
+ */
+export function staleTickerFilter(keep, dryRun) {
+  const base = `dry_run=eq.${dryRun ? 'true' : 'false'}`
+  const list = (keep ?? []).filter(Boolean).map((t) => encodeURIComponent(`"${String(t)}"`))
+  return list.length === 0 ? base : `${base}&ticker=not.in.(${list.join(',')})`
+}

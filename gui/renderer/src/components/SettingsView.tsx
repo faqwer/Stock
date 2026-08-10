@@ -60,6 +60,25 @@ const KAKAO_FIELDS: FieldMeta[] = [
   { key: 'KAKAO_REFRESH_TOKEN', label: 'refresh token', secret: true, required: false },
 ]
 
+/** 단계 1 — Supabase 미러 (SystemDesign §5·§6). 없어도 매매는 그대로 동작한다. */
+const SUPABASE_FIELDS: FieldMeta[] = [
+  {
+    key: 'SUPABASE_URL',
+    label: '프로젝트 URL',
+    secret: false,
+    required: false,
+    placeholder: 'https://xxxxxxxx.supabase.co',
+    hint: 'Supabase 대시보드 → Project Settings → API 의 Project URL.',
+  },
+  {
+    key: 'SUPABASE_SERVICE_ROLE_KEY',
+    label: 'service_role 키',
+    secret: true,
+    required: false,
+    hint: '같은 화면의 service_role 키(anon 키가 아닙니다). 이 PC를 벗어나지 않습니다.',
+  },
+]
+
 const ADVANCED_FIELDS: FieldMeta[] = [
   {
     key: 'POLL_HOLDING_SEC',
@@ -267,6 +286,30 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           </p>
         )}
         {KAKAO_FIELDS.map(renderField)}
+      </section>
+
+      {/* ── 선택: Supabase 미러 (단계 1) ── */}
+      <section className={styles.section}>
+        <div className={styles.sectionHead}>
+          <h3 className={styles.sectionTitle}>모바일 조회 (Supabase)</h3>
+          <span className={styles.sectionNote}>선택</span>
+        </div>
+        <p className={styles.sectionNote}>
+          데몬이 포지션·체결·생존신호를 <strong>본인 소유의</strong> Supabase 프로젝트로 올려, 밖에서
+          휴대폰으로 확인할 수 있게 합니다. 올라가는 것은 매매 <strong>결과</strong>뿐이며 KIS
+          앱키·카카오 토큰은 이 PC를 벗어나지 않습니다. 비워 두면 기능이 꺼질 뿐 매매는 그대로
+          동작합니다.
+        </p>
+        {SUPABASE_FIELDS.map(renderField)}
+        <p className={styles.warn}>
+          ▲ 처음 한 번은 Supabase 대시보드의 <strong>SQL Editor</strong>에서 리포의{' '}
+          <code>supabase/0000_bootstrap.sql</code> 을 실행해야 합니다. 이후 스키마 변경은 데몬이
+          자동으로 적용합니다.
+        </p>
+        <p className={styles.sectionNote}>
+          service_role 키는 그 데이터베이스의 <strong>전권 키</strong>입니다. 웹사이트나 다른 사람에게
+          주지 마세요 — 모바일 웹이 쓰는 것은 별도의 anon 키입니다.
+        </p>
       </section>
 
       {/* ── 거래 모드 (§7.1.2) ── */}

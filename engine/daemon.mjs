@@ -43,6 +43,16 @@ import { cancel } from './kis/order.mjs'
 import { getBalance, getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as kakaoConfigured, sendText } from './notify/kakao.mjs'
 import { buyMessage, reconcileMessage, sellMessage } from './notify/templates.mjs'
+import {
+  initMirror,
+  markDailyRisk,
+  markLog,
+  markPositions,
+  markRegime,
+  markTrades,
+  markWatchlist,
+  stopMirror,
+} from './mirror/index.mjs'
 import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from './state.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -73,8 +83,32 @@ const DAILY_RISK_FILE = statePath(DRY_RUN ? 'daily-risk.dryrun.json' : 'daily-ri
 const DAEMON_STATUS_FILE = statePath('daemon-status.json')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const log = (msg) => process.stdout.write(`${new Date().toISOString()} ${msg}\n`)
+
+/**
+ * 표준출력 + 경보 줄만 클라우드 로그로 (SystemDesign §8.3 원격 지원).
+ *
+ * 패키징된 앱의 stdout은 어디에도 남지 않는다. 사용자가 문제를 보고해도 개발자는 그들의
+ * PC를 볼 수 없으므로, **사람이 봐야 할 줄(🚨·⚠️)만** 골라 `daemon_logs`로 보낸다.
+ * 미러 자신의 로그(`[mirror]`)는 제외한다 — 오프라인일 때 자기 실패를 자기가 밀어 올리려는
+ * 무한 루프가 된다.
+ */
+const log = (msg) => {
+  process.stdout.write(`${new Date().toISOString()} ${msg}\n`)
+  if (msg.startsWith('[mirror]')) return
+  if (msg.startsWith('🚨')) markLog('error', 'daemon', msg)
+  else if (msg.startsWith('⚠️')) markLog('warn', 'daemon', msg)
+}
 const notifySafe = (msg) => sendText(msg).catch(() => ({ ok: false }))
+
+/**
+ * 포지션 저장. **`positions.json` 쓰기는 반드시 여기를 지난다** — 미러 갱신을 호출부마다
+ * 따로 붙이면 언젠가 한 곳을 빠뜨리고, 그때 웹 화면이 실제와 다른 보유를 보여준다.
+ * `markPositions`는 동기이며 매핑만 한다(네트워크는 드레인 루프가 담당).
+ */
+function savePositions(positionsData) {
+  writeJSON(POSITIONS_FILE, positionsData)
+  markPositions(positionsData)
+}
 
 // ---------- 하트비트 (GUI 관측 전용) ----------
 // 쓰기 실패가 틱을 중단시키면 **관측이 감시를 죽인다.** 반드시 삼키고 로그만 남긴다.
@@ -206,6 +240,8 @@ async function tick() {
   const positionsData = readJSON(POSITIONS_FILE) ?? { updatedAt: null, positions: [] }
   const regime = readJSON(REGIME_FILE) ?? { params: {} }
   const plan = loadTodayPlan()
+  // 장중에 장전 브리핑을 뒤늦게 돌리는 경우가 있다 — 기동 시 1회만 밀면 그 계획이 웹에 안 뜬다.
+  markPlanAndRegime(regime, plan)
 
   // 1) 미체결 주문 체결 확인 (30s)
   if (now - lastResolveTick >= RESOLVE_PENDING_SEC && positionsData.positions.some(hasPendingOrder)) {
@@ -219,7 +255,9 @@ async function tick() {
       for (const t of r.unpricedSells) log(`[${t}] 체결가 불명 — 실현손익 집계 제외`)
       if (r.resolved.length || r.removed.length) {
         positionsData.updatedAt = new Date().toISOString()
-        writeJSON(POSITIONS_FILE, positionsData)
+        savePositions(positionsData)
+        markTrades() // resolvePendingOrders가 FILL_CONFIRMED를 append했다
+        markDailyRiskIfChanged(positionsData)
         log(
           `체결 반영 → 해제: ${r.resolved.join(', ') || '-'}` +
             (r.removed.length ? ` / 청산완료 제거: ${r.removed.join(', ')}` : '') +
@@ -294,7 +332,8 @@ async function tick() {
         }
         positionsData.positions.push(newPos)
         positionsData.updatedAt = new Date().toISOString()
-        writeJSON(POSITIONS_FILE, positionsData)
+        savePositions(positionsData)
+        markTrades()
         log(`[${c.ticker}] 진입 주문 전송 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price})`)
         notifySafe(
           buyMessage({
@@ -426,9 +465,12 @@ async function maybeHoldingPass(positionsData, phase) {
     }
   }
 
+  // 트립 래치·진입 건수는 체결 경로 밖에서도 바뀐다. 키가 같으면 무동작이라 매 패스 불러도 싸다.
+  markDailyRiskIfChanged(positionsData)
+
   if (changed) {
     positionsData.updatedAt = new Date().toISOString()
-    writeJSON(POSITIONS_FILE, positionsData)
+    savePositions(positionsData)
   }
 }
 
@@ -555,6 +597,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
     }
     sellFailStreak.delete(sig.ticker)
     positionsData.positions = attachPending(positionsData.positions, sig.ticker, pending)
+    markTrades() // executeSignal이 trades.jsonl에 주문 레코드를 append했다
     log(
       `[${sig.ticker}] 매도 주문 전송 (${sig.qty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}`,
     )
@@ -644,7 +687,7 @@ async function cancelStalePendings(positionsData) {
   }
   if (changed) {
     positionsData.updatedAt = new Date().toISOString()
-    writeJSON(POSITIONS_FILE, positionsData)
+    savePositions(positionsData)
   }
 }
 
@@ -779,6 +822,51 @@ async function reconcileWithBroker(filePositions) {
         `→ 데몬 로그의 "잔고 대조 불일치" 줄을 확인하세요.`,
     )
   }
+}
+
+// ---------- 미러 갱신 (SystemDesign §6) ----------
+//
+// **변경 시에만 push한다.** 슬롯이 코얼레싱되므로 매 tick 호출해도 전송량이 폭증하지는
+// 않지만, 그때마다 JSON 매핑과 파일 재판독이 tick 안에서 돈다. 값이 그대로면 아무것도 하지
+// 않는 편이 싸고, "무엇이 언제 바뀌었나"가 로그에서도 읽힌다.
+
+let lastRegimeKey = null
+let lastPlanKey = null
+let lastDailyRiskKey = null
+
+function markPlanAndRegime(regime, plan) {
+  const rKey = regime?.asOfDate && regime?.regime ? `${regime.asOfDate}|${regime.regime}` : null
+  if (rKey && rKey !== lastRegimeKey) {
+    lastRegimeKey = rKey
+    markRegime(regime)
+  }
+  const pKey = plan ? `${plan.asOfDate}|${plan.generatedAt}|${plan.candidates?.length ?? 0}` : 'none'
+  if (pKey !== lastPlanKey) {
+    lastPlanKey = pKey
+    markWatchlist(plan)
+  }
+}
+
+function markDailyRiskIfChanged(positionsData) {
+  const today = kstDate()
+  const entriesCount = (positionsData?.positions ?? []).filter((p) => p.entryDate === today).length
+  const key = `${realizedPnlToday}|${dailyLossTripped}|${entriesCount}|${baseEquityKRW}`
+  if (key === lastDailyRiskKey) return
+  lastDailyRiskKey = key
+  // 현금·출처는 establishBaseEquity가 확정한 값을 그대로 옮긴다. 여기서 다시 계산하면
+  // 화면의 분모와 판정의 분모가 갈린다.
+  const saved = readJSON(DAILY_RISK_FILE)
+  const sameDay = saved?.date === today
+  markDailyRisk({
+    tradeDate: today,
+    baseEquityKRW,
+    cashKRW: sameDay ? saved.cashKRW : null,
+    cashSource: sameDay ? saved.cashSource : null,
+    realizedPnlKRW: realizedPnlToday,
+    maxDailyLossPct,
+    lossLimitHit: dailyLossTripped,
+    entriesCount,
+  })
 }
 
 // ---------- helpers ----------
@@ -933,6 +1021,18 @@ async function main() {
   // 볼 수 없으므로 증권사에 직접 묻는다. 파일 재읽기 없이 같은 스냅샷을 쓴다.
   await reconcileWithBroker(startupPositions.positions ?? [])
 
+  // ── Supabase 미러 (SystemDesign §12 단계 1). **매매의 전제가 아니다.**
+  // 미설정·부트스트랩 미적용·네트워크 장애 어느 경우에도 던지지 않고 조용히 비활성으로 간다.
+  // 여기가 감시 준비(잔고 대조·손절선 점검)보다 **뒤**인 이유: 클라우드 왕복이 개장 전 시간을
+  // 먹더라도 손절 감시 준비가 먼저 끝나 있어야 한다.
+  await initMirror({ dryRun: DRY_RUN, mode: MODE, log })
+  markPositions(startupPositions)
+  markPlanAndRegime(regimeRaw, loadTodayPlan())
+  markDailyRiskIfChanged(startupPositions)
+  // 장중 재기동이면 커서 뒤에 오늘치 체결이 남아 있다. 여기서 한 번 밀지 않으면 다음 매매
+  // 이벤트가 날 때까지 웹에 안 뜬다 — 조용한 오후에는 그게 장 마감까지다.
+  markTrades()
+
   if (baseEquityKRW > 0) {
     log(
       `당일 기준 자산 ${baseEquityKRW.toLocaleString('ko-KR')}원` +
@@ -971,6 +1071,9 @@ async function main() {
     // 그만큼 늦어지므로 소요 시간을 뺀 만큼만 쉰다.
     await sleep(Math.max(0, TICK_SEC * 1000 - (Date.now() - tickStart)))
   }
+  // 정상 종료 경로에서만 `running=false`를 남긴다. SIGINT·크래시·정전은 남길 수 없으므로
+  // 웹의 생사 판정은 `last_seen_at` 신선도가 담당한다(§9.1).
+  await stopMirror({ mode: MODE, running: false })
   process.exit(0)
 }
 
