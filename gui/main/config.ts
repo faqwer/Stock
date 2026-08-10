@@ -1,5 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import { app, dialog } from 'electron'
 
@@ -8,11 +17,25 @@ import { app, dialog } from 'electron'
  *   1순위 process.env.STOCK_REPO_ROOT → 2순위 userData/config.json → 3순위 디렉터리 선택 다이얼로그
  *
  * 세 경로 모두 같은 검증을 통과해야 한다. env가 틀렸다고 조용히 진행하지 않는다.
+ *
+ * dataRoot(런타임 데이터 루트) 결정은 아래 resolveDataRoot — SystemDesign §3.5.
  */
 
 interface Candidate {
   source: string
   path: string
+}
+
+/**
+ * 두 루트는 다를 수 있다. 설치본에서 코드는 NSIS가 지우는 설치 폴더 안에 있고, 데이터는
+ * 그 **밖**에 있다 — 재설치 한 번에 `state/positions.json`이 사라지면 보유 포지션의
+ * 손절선이 통째로 없어진다(SystemDesign §3.5).
+ */
+export interface Roots {
+  /** 코드가 사는 곳 — `engine/` · `scripts/` · `frontend/` */
+  repo: string
+  /** 런타임 파일이 사는 곳 — `.env` · `state/` · `logs/` · `cache/` */
+  data: string
 }
 
 /** 검증 통과면 null, 실패면 사유 문자열(문제된 값 포함). */
@@ -30,29 +53,67 @@ function invalidReason(root: string): string | null {
   return null
 }
 
+/**
+ * 데이터 루트 검증. 존재하지 않거나 쓸 수 없으면 **기동을 거부한다**(§3.5).
+ *
+ * 리포 루트와 달리 내용물을 요구하지 않는다 — 최초 실행에는 state/도 .env도 없는 것이 정상이다.
+ */
+function invalidDataReason(root: string): string | null {
+  if (!root.trim()) return '경로가 비어 있습니다'
+  // **engine/paths.mjs와 같은 규칙이어야 한다.** 여기서 통과시킨 값을 데몬이 거부하면
+  // GUI는 정상으로 보이는데 기동만 실패한다. 상대경로는 두 프로세스의 cwd가 달라
+  // 서로 다른 폴더로 풀린다 — 양쪽 모두 거부한다.
+  if (!isAbsolute(root)) return `절대경로가 아닙니다: ${root}`
+  let st
+  try {
+    st = statSync(root)
+  } catch {
+    return `디렉터리가 존재하지 않습니다: ${root}`
+  }
+  if (!st.isDirectory()) return `디렉터리가 아닙니다: ${root}`
+  try {
+    accessSync(root, constants.W_OK)
+  } catch {
+    return `쓰기 권한이 없습니다: ${root}`
+  }
+  return null
+}
+
 function configFile(): string {
   return join(app.getPath('userData'), 'config.json')
 }
 
-/** 저장된 경로 읽기. 파일이 없거나 깨졌으면 null — 다음 순위로 넘어간다. */
-function readSavedRoot(): string | null {
+interface StoredConfig {
+  repoRoot?: unknown
+  dataRoot?: unknown
+}
+
+/** 저장된 설정. 파일이 없거나 깨졌으면 빈 객체 — 다음 순위로 넘어간다. */
+function readConfig(): StoredConfig {
   try {
-    const raw = readFileSync(configFile(), 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    const value = (parsed as { repoRoot?: unknown } | null)?.repoRoot
-    return typeof value === 'string' && value.trim() ? value : null
+    const parsed: unknown = JSON.parse(readFileSync(configFile(), 'utf8'))
+    return parsed && typeof parsed === 'object' ? (parsed as StoredConfig) : {}
   } catch {
-    return null
+    return {}
   }
 }
 
-/** 검증을 통과한 경로만 저장한다. tmp→rename — 저장 중 종료돼도 반쪽 JSON이 남지 않게. */
-function saveRoot(root: string): void {
+function savedRoot(key: keyof StoredConfig): string | null {
+  const value = readConfig()[key]
+  return typeof value === 'string' && value.trim() ? value : null
+}
+
+/**
+ * 검증을 통과한 경로만 저장한다. tmp→rename — 저장 중 종료돼도 반쪽 JSON이 남지 않게.
+ * **다른 키는 보존한다** — repoRoot 저장이 dataRoot를 지우면 다음 기동이 데이터를 잃는다.
+ */
+function saveRoot(key: keyof StoredConfig, root: string): void {
   const file = configFile()
   try {
     mkdirSync(dirname(file), { recursive: true })
+    const next = { ...readConfig(), [key]: root }
     const tmp = `${file}.tmp`
-    writeFileSync(tmp, `${JSON.stringify({ repoRoot: root }, null, 2)}\n`, 'utf8')
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     renameSync(tmp, file)
   } catch (e) {
     // 설정 저장 실패는 치명적이지 않다 — 다음 실행에서 다시 물어보면 된다.
@@ -60,13 +121,23 @@ function saveRoot(root: string): void {
   }
 }
 
-async function warn(source: string, reason: string): Promise<void> {
-  console.error(`[gui] repoRoot 거부 — ${source}: ${reason}`)
+async function warn(what: 'repo' | 'data', source: string, reason: string): Promise<void> {
+  const spec =
+    what === 'repo'
+      ? {
+          title: '리포 경로가 올바르지 않습니다',
+          hint: 'engine/daemon.mjs 와 .git 이 모두 있는 디렉터리를 선택해 주세요.',
+        }
+      : {
+          title: '데이터 폴더 경로가 올바르지 않습니다',
+          hint: '데이터가 없는 폴더로 기동하면 데몬이 보유 종목을 인식하지 못한 채 매매를 시작합니다.\n경로를 확인한 뒤 다시 실행해 주세요.',
+        }
+  console.error(`[gui] ${what}Root 거부 — ${source}: ${reason}`)
   await dialog.showMessageBox({
     type: 'warning',
-    title: '리포 경로가 올바르지 않습니다',
+    title: spec.title,
     message: `${source}의 경로를 쓸 수 없습니다.`,
-    detail: `${reason}\n\nengine/daemon.mjs 와 .git 이 모두 있는 디렉터리를 선택해 주세요.`,
+    detail: `${reason}\n\n${spec.hint}`,
     buttons: ['확인'],
   })
 }
@@ -78,14 +149,14 @@ export async function resolveRepoRoot(): Promise<string | null> {
   const candidates: Candidate[] = []
   const fromEnv = process.env.STOCK_REPO_ROOT
   if (fromEnv) candidates.push({ source: 'STOCK_REPO_ROOT 환경변수', path: fromEnv })
-  const fromConfig = readSavedRoot()
+  const fromConfig = savedRoot('repoRoot')
   if (fromConfig) candidates.push({ source: `설정 파일(${configFile()})`, path: fromConfig })
 
   for (const candidate of candidates) {
     const root = resolve(candidate.path)
     const reason = invalidReason(root)
     if (!reason) return root
-    await warn(candidate.source, reason)
+    await warn('repo', candidate.source, reason)
   }
 
   // 3순위: 유효한 경로를 고르거나 취소할 때까지 반복한다.
@@ -99,10 +170,59 @@ export async function resolveRepoRoot(): Promise<string | null> {
     const root = resolve(picked.filePaths[0])
     const reason = invalidReason(root)
     if (reason) {
-      await warn('선택한 폴더', reason)
+      await warn('repo', '선택한 폴더', reason)
       continue
     }
-    saveRoot(root)
+    saveRoot('repoRoot', root)
     return root
   }
+}
+
+/**
+ * dataRoot 결정 (SystemDesign §3.5) — `.env`·`state/`·`logs/`·`cache/`가 사는 곳.
+ *   1순위 process.env.STOCK_ROOT → 2순위 userData/config.json → 3순위 기본값
+ *
+ * 기본값은 **설치 폴더 밖**이다: 패키징 실행은 `%LOCALAPPDATA%\StockDaemon`, 개발 실행은
+ * 리포 루트(현행 동작 그대로이며 `engine/paths.mjs`의 폴백과 같은 값이다).
+ *
+ * **명시된 경로가 틀리면 기본값으로 접지 않고 실패한다.** 조용한 폴백은 데몬을 빈 state/로
+ * 띄우고, 그 데몬은 보유 종목을 모른 채 매매를 시작한다.
+ *
+ * 경로 **변경 UI는 단계 0.5**에서 붙는다. 여기서는 읽기만 한다.
+ *
+ * @returns 검증을 통과한 절대 경로, 실패면 null(→ 호출부가 앱을 종료한다).
+ */
+export async function resolveDataRoot(repoRoot: string): Promise<string | null> {
+  const candidates: Candidate[] = []
+  const fromEnv = process.env.STOCK_ROOT
+  if (fromEnv) candidates.push({ source: 'STOCK_ROOT 환경변수', path: fromEnv })
+  const fromConfig = savedRoot('dataRoot')
+  if (fromConfig) candidates.push({ source: `설정 파일(${configFile()})`, path: fromConfig })
+
+  for (const candidate of candidates) {
+    // resolve()로 먼저 절대화하지 않는다 — 상대경로를 GUI의 cwd 기준으로 풀어 버리면
+    // 위 검사가 무의미해지고, 데몬은 자기 cwd 기준으로 다른 폴더를 본다.
+    const root = candidate.path.trim()
+    const reason = invalidDataReason(root)
+    if (!reason) return resolve(root)
+    await warn('data', candidate.source, reason)
+  }
+
+  // **명시된 경로가 하나라도 있었는데 전부 거부됐다면 기본값으로 접지 않는다.** 조용한 폴백은
+  // 데몬을 빈 state/로 띄우고, 그 데몬은 보유 종목을 모른 채 매매를 시작한다.
+  if (candidates.length > 0) return null
+
+  if (!app.isPackaged) return repoRoot
+
+  // Electron의 getPath에는 localAppData가 없다. 없을 때만 Roaming으로 접는다.
+  const base = process.env.LOCALAPPDATA ?? app.getPath('appData')
+  const fallback = join(base, 'StockDaemon')
+  try {
+    // 기본값은 첫 실행에 존재하지 않는 것이 정상이다 — 여기서만 만든다.
+    mkdirSync(fallback, { recursive: true })
+  } catch (e) {
+    await warn('data', '기본 데이터 폴더', `만들 수 없습니다: ${fallback} (${e instanceof Error ? e.message : e})`)
+    return null
+  }
+  return fallback
 }

@@ -9,13 +9,11 @@
  */
 
 import { appendFileSync, mkdirSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
+import { logsPath } from '../paths.mjs'
 import { readJSON, statePath, writeJSON } from '../state.mjs'
 
-const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
-const LOG_DIR = join(ROOT, 'logs')
+const LOG_FILE = logsPath('kakao.log')
 const TOKEN_FILE = statePath('kakao-token.json')
 
 // 카카오 토큰·앱키는 URL-safe base64 계열이다. .env.example의 한글 플레이스홀더가
@@ -145,8 +143,8 @@ function warnUnconfiguredOnce() {
 
 function logKakao(msg) {
   try {
-    mkdirSync(LOG_DIR, { recursive: true })
-    appendFileSync(join(LOG_DIR, 'kakao.log'), `${new Date().toISOString()} ${msg}\n`)
+    mkdirSync(logsPath(), { recursive: true })
+    appendFileSync(LOG_FILE, `${new Date().toISOString()} ${msg}\n`)
   } catch {
     /* 로깅 실패도 무시 — 매매가 우선 */
   }

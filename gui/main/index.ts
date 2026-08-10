@@ -2,7 +2,7 @@ import { join } from 'node:path'
 
 import { app, BrowserWindow } from 'electron'
 
-import { resolveRepoRoot } from './config'
+import { resolveDataRoot, resolveRepoRoot, type Roots } from './config'
 import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
 import { registerWebPush } from './webPush'
@@ -60,16 +60,26 @@ app.whenReady().then(async () => {
     app.quit()
     return
   }
-  // 어느 리포를 붙잡았는지 남긴다. 화면 표시는 세션 2(제어 패널)에서 붙는다.
+  // 데이터 루트는 설치 폴더 밖이다(§3.5). 개발 실행에서는 리포 루트와 같은 값이 나온다.
+  const dataRoot = await resolveDataRoot(repoRoot)
+  if (!dataRoot) {
+    // 데이터 폴더 없이 뜨지 않는다 — 빈 state/로 기동한 데몬은 보유 종목을 인식하지 못한다.
+    console.error('[gui] 데이터 폴더가 결정되지 않아 종료합니다.')
+    app.quit()
+    return
+  }
+  const roots: Roots = { repo: repoRoot, data: dataRoot }
+  // 어느 리포·어느 데이터 폴더를 붙잡았는지 남긴다. 화면 표시는 §7.1(단계 0.5)에서 붙는다.
   console.log(`[gui] repoRoot = ${repoRoot}`)
+  console.log(`[gui] dataRoot = ${dataRoot}`)
   // 창보다 먼저 등록한다. 렌더러의 첫 폴링이 없는 채널을 때리면 invoke가 reject된다.
-  // repoRoot는 여기서 한 번 결정해 넘긴다 — daemonControl이 경로를 다시 계산하지 않는다.
-  await registerDaemonControl(repoRoot)
+  // 두 루트는 여기서 한 번 결정해 넘긴다 — 아래 모듈들이 경로를 다시 계산하지 않는다.
+  await registerDaemonControl(roots)
   // 웹 푸시 핸들러 + 자동 트리거 타이머(08:50·15:45 KST, 거래일만). 앱이 떠 있는 동안만 돈다.
-  await registerWebPush(repoRoot)
+  await registerWebPush(roots)
   // 장전 브리핑 핸들러(수동 버튼). 08:30 자동 트리거는 코드에 있으나 **기본 비활성**이다
   // (premarket.ts의 AUTO_TRIGGER_ENABLED). 데몬 기동은 여기서도 자동화하지 않는다.
-  await registerPremarket(repoRoot)
+  await registerPremarket(roots)
   createWindow()
 }).catch((e: unknown) => {
   // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.

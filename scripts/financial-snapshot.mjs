@@ -16,19 +16,19 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 
 import { getToken, kisConfig, commonHeaders } from '../engine/kis/auth.mjs'
 import { acquire } from '../engine/kis/limiter.mjs'
+import { cachePath } from '../engine/paths.mjs'
 
-const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 /**
  * ⚠️ `cache/fundamentals/`가 **아니다.** 그 경로는 `fundamental-analyst`(LLM)가 자기 **판정**을
  * (`cachedAt`·`grade`·`tradeAllowed`) 쓰는 곳이고 `trade-strategist`가 그걸 게이트로 읽는다.
  * 이 스크립트의 **원시 스냅샷**을 같은 경로에 쓰면 `build-plan`이 매일 덮어써
  * 에이전트의 `tradeAllowed: false`가 소리 없이 사라진다. 산출물이 다르므로 경로를 가른다.
  */
-const CACHE_DIR = join(ROOT, 'cache', 'fundamentals-raw')
+const CACHE_DIR = cachePath('fundamentals-raw')
 const TTL_MS = 30 * 86400_000
 
 /**

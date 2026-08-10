@@ -8,15 +8,13 @@
  */
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync, existsSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname } from 'node:path'
 
-const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const STATE_DIR = join(ROOT, 'state')
+import { statePath } from './paths.mjs'
 
-export function statePath(name) {
-  return join(STATE_DIR, name)
-}
+// 데이터 루트 계산은 paths.mjs 한 곳이다(docs/SystemDesign.md §3.5). 여기서 다시 계산하면
+// 설치본에서 state/가 두 폴더로 갈린다. 기존 호출부를 위해 그대로 다시 내보낸다.
+export { statePath }
 
 /**
  * 보유 포지션 파일 경로. **드라이런과 실거래는 절대 같은 파일을 쓰지 않는다.**

@@ -1230,9 +1230,12 @@ if (process.argv.includes('--integration')) {
 
   const projectRoot = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
   const applyPlan = join(projectRoot, 'scripts', 'apply-plan.mjs')
-  const stateDir = join(projectRoot, 'state')
+  // **state/는 코드 루트가 아니라 데이터 루트에 있다**(SystemDesign §3.5). spawn된 apply-plan은
+  // STOCK_ROOT를 상속하므로 여기서 코드 루트를 쓰면, 백업·복원은 빈 파일을 지키고 **실제 당일
+  // 계획은 더미 draft로 덮인 채 남는다** — 데몬은 틱마다 그 파일을 읽는다.
+  const { statePath } = await import('../engine/paths.mjs')
   const kstDate = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)
-  const outPath = join(stateDir, `plan-${kstDate}.json`)
+  const outPath = statePath(`plan-${kstDate}.json`)
 
   // 정상 draft를 만들기 전에 005930 실측가를 얻어 splits/손절/익절을 그 근처에 배치한다.
   // 시세 sanity는 ±30% 편차, 손절 < 현재가, 익절 > 현재가를 모두 만족해야 한다.

@@ -21,14 +21,11 @@
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
+import { join } from 'node:path'
 import { kstParts } from '../engine/calendar.mjs'
 import { sendText } from '../engine/notify/kakao.mjs'
+import { REPO_ROOT } from '../engine/paths.mjs'
 import { readJSON, statePath } from '../engine/state.mjs'
-
-const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
 /** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 마지막 줄을 결과로 읽는다. */
 const RESULT_MARKER = 'PREMARKET_RESULT'
@@ -60,8 +57,8 @@ function fail(stage, detail) {
  */
 function runStage(stage, script, args, { capture = false } = {}) {
   process.stderr.write(`\n▶ ${stage} — ${script} ${args.join(' ')}\n`)
-  const r = spawnSync(process.execPath, [join(ROOT, 'scripts', script), ...args], {
-    cwd: ROOT,
+  const r = spawnSync(process.execPath, [join(REPO_ROOT, 'scripts', script), ...args], {
+    cwd: REPO_ROOT,
     stdio: ['ignore', capture ? 'pipe' : 'inherit', 'inherit'],
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,

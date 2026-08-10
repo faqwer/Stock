@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 
 import { ipcMain } from 'electron'
 
+import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
 import { dueTrigger, loadCalendar, run, scrub, tail, type CalendarApi } from './webPush'
 
@@ -84,8 +85,8 @@ let lastFired: string | null = null
 // 실행
 // ---------------------------------------------------------------------------
 
-function todayPlanPath(repoRoot: string, cal: CalendarApi): string {
-  return resolve(repoRoot, 'state', `plan-${cal.kstParts(new Date()).isoDate}.json`)
+function todayPlanPath(dataRoot: string, cal: CalendarApi): string {
+  return resolve(dataRoot, 'state', `plan-${cal.kstParts(new Date()).isoDate}.json`)
 }
 
 /** 스크립트가 준 결과 줄을 읽는다. 자기 프로세스의 출력이라도 형식을 검증하고 마스킹한다. */
@@ -115,12 +116,12 @@ function parseResult(stdout: string): Partial<PremarketResponse> {
   }
 }
 
-export async function runPremarket(repoRoot: string): Promise<PremarketResponse> {
+export async function runPremarket(roots: Roots): Promise<PremarketResponse> {
   // 두 가드 모두 첫 await 이전에 동기적으로 돈다 — 사이에 다른 요청이 끼어들 틈이 없다.
   if (running) return { ok: false, result: 'busy' }
   // 데몬은 틱마다 계획·국면 파일을 다시 읽는다. 가동 중에 갈아치우면 장중에 진입 판정과
   // 손절폭이 바뀐다(§3.2). 모드를 가리지 않고 막는다.
-  if (daemonRunning(repoRoot)) {
+  if (daemonRunning(roots.data)) {
     return {
       ok: false,
       result: 'blocked',
@@ -131,11 +132,15 @@ export async function runPremarket(repoRoot: string): Promise<PremarketResponse>
   try {
     const r = await run(
       process.execPath,
-      [`--env-file=${resolve(repoRoot, '.env')}`, resolve(repoRoot, 'scripts', 'premarket.mjs')],
-      repoRoot,
+      [
+        `--env-file=${resolve(roots.data, '.env')}`,
+        resolve(roots.repo, 'scripts', 'premarket.mjs'),
+      ],
+      roots.repo,
       PREMARKET_TIMEOUT_MS,
-      // process.execPath는 electron.exe다. 이게 없으면 자식이 두 번째 앱으로 뜬다.
-      { ELECTRON_RUN_AS_NODE: '1' },
+      // process.execPath는 electron.exe다. ELECTRON_RUN_AS_NODE가 없으면 자식이 두 번째
+      // 앱으로 뜬다. STOCK_ROOT를 빠뜨리면 계획이 다른 폴더의 state/에 쓰여 데몬이 못 읽는다.
+      { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data },
     )
     const summary = parseResult(r.stdout)
     const at = new Date().toISOString()
@@ -164,14 +169,14 @@ export async function runPremarket(repoRoot: string): Promise<PremarketResponse>
 // ---------------------------------------------------------------------------
 // 등록
 // ---------------------------------------------------------------------------
-export async function registerPremarket(repoRoot: string): Promise<void> {
+export async function registerPremarket(roots: Roots): Promise<void> {
   // 휴장일 판정은 engine/calendar.mjs 하나뿐이다(webPush와 같은 모듈 인스턴스를 쓴다).
-  const cal = await loadCalendar(repoRoot)
+  const cal = await loadCalendar(roots.repo)
 
-  ipcMain.handle(CHANNELS.premarketRun, () => runPremarket(repoRoot))
+  ipcMain.handle(CHANNELS.premarketRun, () => runPremarket(roots))
 
   ipcMain.handle(CHANNELS.premarketStatus, (): PremarketStatus => {
-    const planExists = existsSync(todayPlanPath(repoRoot, cal))
+    const planExists = existsSync(todayPlanPath(roots.data, cal))
     return {
       running,
       lastRunAt,
@@ -193,11 +198,11 @@ export async function registerPremarket(repoRoot: string): Promise<void> {
     lastFired = key
     // 자동 실행만 오늘자 계획이 있으면 건너뛴다. 수동 버튼은 사용자가 명시적으로 누른 것이라
     // 재실행을 허용한다(§3.2).
-    if (existsSync(todayPlanPath(repoRoot, cal))) {
+    if (existsSync(todayPlanPath(roots.data, cal))) {
       console.log(`[gui] 장전 브리핑 ${key} 건너뜀 — 오늘 계획이 이미 있습니다.`)
       return
     }
-    void runPremarket(repoRoot).then((r) => {
+    void runPremarket(roots).then((r) => {
       console.log(
         `[gui] 장전 브리핑 ${key} → ${r.result}` +
           `${r.regime ? ` (${r.regime}, 후보 ${r.candidateCount ?? '?'}종목)` : ''}` +

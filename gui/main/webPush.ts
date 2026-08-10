@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 import { ipcMain } from 'electron'
 
+import type { Roots } from './config'
 import { dryRunDaemonRunning } from './daemonControl'
 
 /**
@@ -160,13 +161,13 @@ const git = (repoRoot: string, args: string[]) => run('git', args, repoRoot, GIT
 // ---------------------------------------------------------------------------
 // 푸시 본체
 // ---------------------------------------------------------------------------
-export async function pushSnapshot(repoRoot: string, cal: CalendarApi): Promise<PushResponse> {
+export async function pushSnapshot(roots: Roots, cal: CalendarApi): Promise<PushResponse> {
   // W-6: 첫 await 이전에 동기적으로 잠근다 — 사이에 다른 요청이 끼어들 틈이 없다.
   if (running) return { ok: false, result: 'busy' }
   // W-2: 산출물은 항상 실거래 경로라 동작상 안전하지만, "드라이런 결과가 웹에 올라간다"는
   // 오해를 없앤다. 모드 불명(외부 데몬 + 하트비트 불일치)은 막지 않는다 — stale pid 하나로
   // 푸시가 영구 차단되는 쪽이 더 나쁘다.
-  if (dryRunDaemonRunning(repoRoot)) {
+  if (dryRunDaemonRunning(roots.data)) {
     return {
       ok: false,
       result: 'blocked',
@@ -175,7 +176,7 @@ export async function pushSnapshot(repoRoot: string, cal: CalendarApi): Promise<
   }
   running = true
   try {
-    const res = await runPush(repoRoot, cal)
+    const res = await runPush(roots, cal)
     // busy·blocked만 기록에서 뺀다(시도가 아니다). 실패도 반드시 남긴다 — 조용한 실패가
     // "웹이 최신"이라는 오독을 만든다(W-4).
     lastPushAt = res.at ?? new Date().toISOString()
@@ -227,8 +228,10 @@ async function checkPushScope(repoRoot: string): Promise<{ blocked?: string; ahe
   return { ahead: Number.isFinite(ahead) ? ahead : 0 }
 }
 
-async function runPush(repoRoot: string, cal: CalendarApi): Promise<PushResponse> {
+async function runPush(roots: Roots, cal: CalendarApi): Promise<PushResponse> {
   const at = () => new Date().toISOString()
+  // git과 스냅샷 파일은 전부 코드 루트 기준이다(스냅샷은 `frontend/public/` 안에 있다).
+  const repoRoot = roots.repo
 
   // 0) 범위 검사가 가장 먼저다 — 중단할 거면 파일도 건드리지 않는다.
   const scope = await checkPushScope(repoRoot)
@@ -238,10 +241,11 @@ async function runPush(repoRoot: string, cal: CalendarApi): Promise<PushResponse
   //    ELECTRON_RUN_AS_NODE: process.execPath가 electron.exe라 이게 없으면 두 번째 앱이 뜬다.
   const settle = await run(
     process.execPath,
-    [`--env-file=${resolve(repoRoot, '.env')}`, resolve(repoRoot, 'scripts', 'settle-day.mjs')],
+    [`--env-file=${resolve(roots.data, '.env')}`, resolve(repoRoot, 'scripts', 'settle-day.mjs')],
     repoRoot,
     SETTLE_TIMEOUT_MS,
-    { ELECTRON_RUN_AS_NODE: '1' },
+    // STOCK_ROOT를 빠뜨리면 settle-day가 다른 폴더의 state/를 정산한다(§3.5).
+    { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data },
   )
   // W-3: 실패하면 여기서 끝. 옛 스냅샷을 새 커밋으로 다시 밀어 "갱신됨"처럼 보이게 하지 않는다.
   if (settle.code !== 0) {
@@ -349,7 +353,8 @@ export async function loadCalendar(repoRoot: string): Promise<CalendarApi> {
   return { isTradingDay: mod.isTradingDay, kstParts: mod.kstParts }
 }
 
-export async function registerWebPush(repoRoot: string): Promise<void> {
+export async function registerWebPush(roots: Roots): Promise<void> {
+  const repoRoot = roots.repo
   const cal = await loadCalendar(repoRoot)
 
   // 앱을 껐다 켜면 메모리 기록이 사라져 이미 올린 날도 staleToday=true가 된다 —
@@ -366,7 +371,7 @@ export async function registerWebPush(repoRoot: string): Promise<void> {
     if (Number.isFinite(d.getTime())) lastSuccessDate = cal.kstParts(d).isoDate
   }
 
-  ipcMain.handle(CHANNELS.webPush, () => pushSnapshot(repoRoot, cal))
+  ipcMain.handle(CHANNELS.webPush, () => pushSnapshot(roots, cal))
 
   ipcMain.handle(
     CHANNELS.webPushStatus,
@@ -384,7 +389,7 @@ export async function registerWebPush(repoRoot: string): Promise<void> {
     if (!key) return
     // 발화 기록을 **먼저** 남긴다. 푸시가 오래 걸려도 다음 틱이 같은 슬롯을 다시 쏘지 않는다.
     lastFired = key
-    void pushSnapshot(repoRoot, cal).then((r) => {
+    void pushSnapshot(roots, cal).then((r) => {
       // 자동 트리거는 사용자가 보고 있지 않다. 결과를 로그에 남긴다(화면은 pushStatus로 본다).
       console.log(`[gui] 자동 푸시 ${key} → ${r.result}${r.reason ? ` (${r.reason})` : ''}`)
     })

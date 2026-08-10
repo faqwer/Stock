@@ -5,8 +5,15 @@ import { pathToFileURL } from 'node:url'
 
 import { ipcMain } from 'electron'
 
+import type { Roots } from './config'
+
 /**
  * 데몬 제어·관측 (IPC `daemon:status` / `daemon:start` / `daemon:stop`).
+ *
+ * **경로는 두 갈래다**(SystemDesign §3.5). `engine/`·`frontend/`는 코드 루트(`roots.repo`),
+ * `.env`·`state/`·`logs/`는 데이터 루트(`roots.data`)에서 찾는다. 설치본에서 둘은 다른
+ * 폴더이고, 개발 실행에서는 같다. 데몬에는 `STOCK_ROOT`로 데이터 루트를 주입한다 —
+ * 주입을 빠뜨리면 데몬이 자기 코드 옆의 빈 `state/`를 보고 보유 종목 없이 매매를 시작한다.
  *
  * `frontend/devServer/localControl.ts`의 이관본이다. **spawn 계약·하트비트 판독·실행 상태
  * 판정 3분기·live 차단·로그 꼬리 읽기는 무변경.** 바뀐 것은 껍데기뿐이다:
@@ -165,12 +172,12 @@ function envDeclaresLive(envPath: string): boolean | null {
   return false
 }
 
-function checkStartBlocked(repoRoot: string): { reason: string; detail: string } | null {
-  const envPath = resolve(repoRoot, '.env')
+function checkStartBlocked(dataRoot: string): { reason: string; detail: string } | null {
+  const envPath = resolve(dataRoot, '.env')
   if (!existsSync(envPath)) {
     return {
       reason: '.env 없음',
-      detail: '리포 루트에 .env가 없어 데몬이 KIS 인증을 할 수 없습니다.',
+      detail: `데이터 폴더에 .env가 없어 데몬이 KIS 인증을 할 수 없습니다: ${envPath}`,
     }
   }
   const declaresLive = envDeclaresLive(envPath)
@@ -195,8 +202,8 @@ function checkStartBlocked(repoRoot: string): { reason: string; detail: string }
 // ---------------------------------------------------------------------------
 // 상태 조립 (§B-3, §B-4)
 // ---------------------------------------------------------------------------
-function buildStatus(repoRoot: string, summarizePositions: SummarizeFn) {
-  const statePathOf = (name: string) => resolve(repoRoot, 'state', name)
+function buildStatus(roots: Roots, summarizePositions: SummarizeFn) {
+  const statePathOf = (name: string) => resolve(roots.data, 'state', name)
   const heartbeat = readJsonFile(statePathOf('daemon-status.json'))
 
   // --- 실행 상태 3분기 ---
@@ -257,7 +264,7 @@ function buildStatus(repoRoot: string, summarizePositions: SummarizeFn) {
     lastTickAt,
     heartbeatStale,
     pendingCount,
-    startBlocked: checkStartBlocked(repoRoot),
+    startBlocked: checkStartBlocked(roots.data),
     lastExit,
     // positions === null은 "포지션 파일이 없다"는 명시 신호다(스펙 §C-3).
     // 클라이언트는 이때 오버레이 병합을 건너뛰고 스냅샷을 그대로 유지한다.
@@ -276,8 +283,8 @@ function buildStatus(repoRoot: string, summarizePositions: SummarizeFn) {
 }
 
 /** `state/daemon.pid`가 가리키는 **살아 있는** 외부 데몬의 pid. 없거나 stale이면 null. */
-function livePidFromFile(repoRoot: string): number | null {
-  const raw = readFileSync_safe(resolve(repoRoot, 'state', 'daemon.pid'))
+function livePidFromFile(dataRoot: string): number | null {
+  const raw = readFileSync_safe(resolve(dataRoot, 'state', 'daemon.pid'))
   const filePid = raw ? Number(raw.trim()) : NaN
   return pidAlive(filePid) ? filePid : null
 }
@@ -289,9 +296,9 @@ function livePidFromFile(repoRoot: string): number | null {
  * 갈아치워지면 진입 판정과 손절폭이 장중에 바뀐다(§3.2 `race:`). 드라이런이든 실거래든
  * 같은 위험이라 모드를 가리지 않는다.
  */
-export function daemonRunning(repoRoot: string): boolean {
+export function daemonRunning(dataRoot: string): boolean {
   if (child && child.exitCode === null) return true
-  return livePidFromFile(repoRoot) !== null
+  return livePidFromFile(dataRoot) !== null
 }
 
 /**
@@ -301,26 +308,26 @@ export function daemonRunning(repoRoot: string): boolean {
  * 모드 불명(외부 데몬 + 하트비트 pid 불일치)은 false로 둔다 — 푸시 산출물은 어차피 실거래
  * 경로라 데이터상 위험이 없고, stale pid 하나로 웹 갱신이 영구 차단되는 쪽이 더 나쁘다.
  */
-export function dryRunDaemonRunning(repoRoot: string): boolean {
+export function dryRunDaemonRunning(dataRoot: string): boolean {
   if (child && child.exitCode === null) return childDryRun === true
-  const filePid = livePidFromFile(repoRoot)
+  const filePid = livePidFromFile(dataRoot)
   if (filePid === null) return false
-  const hb = readJsonFile(resolve(repoRoot, 'state', 'daemon-status.json'))
+  const hb = readJsonFile(resolve(dataRoot, 'state', 'daemon-status.json'))
   return hb?.pid === filePid && !!hb.dryRun
 }
 
 // ---------------------------------------------------------------------------
 // 기동 / 정지
 // ---------------------------------------------------------------------------
-function startDaemon(repoRoot: string, dryRun: boolean) {
-  const blocked = checkStartBlocked(repoRoot)
+function startDaemon(roots: Roots, dryRun: boolean) {
+  const blocked = checkStartBlocked(roots.data)
   if (blocked) return { error: `${blocked.reason} — ${blocked.detail}`, code: 409 }
 
   if (starting) return { error: '기동 요청이 이미 진행 중입니다.', code: 409 }
   if (child && child.exitCode === null) {
     return { error: '데몬이 이미 가동 중입니다.', code: 409 }
   }
-  const filePid = Number(readFileSync_safe(resolve(repoRoot, 'state', 'daemon.pid'))?.trim())
+  const filePid = Number(readFileSync_safe(resolve(roots.data, 'state', 'daemon.pid'))?.trim())
   if (pidAlive(filePid)) {
     return { error: `외부에서 기동된 데몬이 가동 중입니다 (pid ${filePid}).`, code: 409 }
   }
@@ -329,7 +336,7 @@ function startDaemon(repoRoot: string, dryRun: boolean) {
   try {
     // 로그는 파일 fd로 받는다. 파이프를 쓰면 앱이 죽는 순간 자식의 stdout이
     // EPIPE로 터져 **손절 감시 데몬이 뷰어와 함께 죽는다**(§A-6).
-    const logDir = resolve(repoRoot, 'logs')
+    const logDir = resolve(roots.data, 'logs')
     // 이 모듈의 **유일한 쓰기**다. state/에는 한 바이트도 쓰지 않는다(§A-5).
     mkdirSync(logDir, { recursive: true })
     const path = resolve(logDir, `daemon-${kstDate()}.log`)
@@ -337,8 +344,8 @@ function startDaemon(repoRoot: string, dryRun: boolean) {
     logFilePath = path
 
     const args = [
-      `--env-file=${resolve(repoRoot, '.env')}`,
-      resolve(repoRoot, 'engine', 'daemon.mjs'),
+      `--env-file=${resolve(roots.data, '.env')}`,
+      resolve(roots.repo, 'engine', 'daemon.mjs'),
       ...(dryRun ? ['--dry-run'] : []),
     ]
 
@@ -349,11 +356,14 @@ function startDaemon(repoRoot: string, dryRun: boolean) {
     // process.execPath는 Electron 실행 파일이다. ELECTRON_RUN_AS_NODE=1이 있어야
     // 순수 Node로 동작한다(없으면 자식이 두 번째 Electron 앱으로 뜬다).
     const c = spawn(process.execPath, args, {
-      cwd: repoRoot,
+      cwd: roots.repo,
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
         TRADING_MODE: 'paper', // live로 갈 경로를 명시적으로 닫는다
+        // 데몬의 state/·logs/·cache/가 여기로 간다(§3.5). GUI가 보는 경로와 **반드시**
+        // 같아야 한다 — 어긋나면 화면은 빈 포지션을, 데몬은 다른 폴더의 손절선을 본다.
+        STOCK_ROOT: roots.data,
       },
       stdio: ['ignore', logFd, logFd],
       detached: true, // 뷰어를 닫아도 데몬은 돈다 — 멈춤은 안전이 아니라 손절 상실이다
@@ -463,11 +473,11 @@ function guard<T>(fn: () => T): T | { error: string; code: number } {
   }
 }
 
-export async function registerDaemonControl(repoRoot: string): Promise<void> {
+export async function registerDaemonControl(roots: Roots): Promise<void> {
   // 창을 만들기 전에 실패해야 한다. 요약 함수 없이 뜬 창은 포지션이 영구히 비어 보인다.
-  const summarizePositions = await loadSummarize(repoRoot)
+  const summarizePositions = await loadSummarize(roots.repo)
 
-  ipcMain.handle(CHANNELS.status, () => guard(() => buildStatus(repoRoot, summarizePositions)))
+  ipcMain.handle(CHANNELS.status, () => guard(() => buildStatus(roots, summarizePositions)))
 
   ipcMain.handle(CHANNELS.start, (_event, payload: unknown) =>
     guard(() => {
@@ -476,7 +486,7 @@ export async function registerDaemonControl(repoRoot: string): Promise<void> {
       if (typeof dryRun !== 'boolean') {
         return { error: 'dryRun(boolean)이 필요합니다.', code: 400 }
       }
-      return startDaemon(repoRoot, dryRun)
+      return startDaemon(roots, dryRun)
     }),
   )
 
@@ -486,6 +496,6 @@ export async function registerDaemonControl(repoRoot: string): Promise<void> {
   // 파일이 갱신돼도 화면은 빌드 시점에 멈춘다(국면·관심종목·체결이 전부 정지 화면).
   // 부재는 null — 렌더러의 기존 "스냅샷 없음" 표시가 그대로 산다.
   ipcMain.handle(CHANNELS.snapshot, () =>
-    guard(() => readJsonFile(resolve(repoRoot, 'frontend', 'public', 'state', 'snapshot.json'))),
+    guard(() => readJsonFile(resolve(roots.repo, 'frontend', 'public', 'state', 'snapshot.json'))),
   )
 }
