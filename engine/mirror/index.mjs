@@ -35,6 +35,9 @@ const LOG_QUEUE_MAX = 200
 const state = {
   cfg: null,
   enabled: false,
+  // 미러를 이번 세션에 쓰지 않기로 확정됐는가. markLog가 초기화 **전**에도 버퍼링하므로,
+  // "아직 안 켜짐"과 "안 켜기로 끝남"을 구분해야 큐가 영원히 자라지 않는다.
+  disabled: false,
   dryRun: false,
   schemaVersion: 0,
   log: () => {},
@@ -75,17 +78,25 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
   state.log = log
   state.dryRun = !!dryRun
   state.stopped = false
+  state.disabled = false
+
+  /** 이번 세션은 미러를 쓰지 않는다. 버퍼링해 둔 로그는 갈 곳이 없으므로 버린다. */
+  const giveUp = (reason) => {
+    state.disabled = true
+    state.logQueue.length = 0
+    return { enabled: false, reason }
+  }
 
   let cfg
   try {
     cfg = readConfig()
   } catch (e) {
     mlog(`설정 오류 — 미러 비활성: ${e.message}`)
-    return { enabled: false, reason: e.message }
+    return giveUp(e.message)
   }
   if (!cfg) {
     mlog('SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY 미설정 — 미러 비활성 (매매에는 영향 없음)')
-    return { enabled: false, reason: '미설정' }
+    return giveUp('미설정')
   }
 
   const flush = Number(process.env.MIRROR_FLUSH_SEC ?? 2)
@@ -99,7 +110,7 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
     mlog(`스키마 준비 실패 — 미러 비활성: ${r.reason}`)
     if (r.hint) for (const line of r.hint.split('\n')) mlog(line)
     state.cfg = null
-    return { enabled: false, reason: r.reason }
+    return giveUp(r.reason)
   }
   state.schemaVersion = r.version
   state.enabled = true
@@ -198,9 +209,16 @@ export function markHeartbeat(patch) {
 /**
  * 원격 지원용 로그 1건 (§8.3). **큐는 유한하다** — 오프라인이 길어져도 메모리를 먹지 않는다.
  * 미러 자신의 오류는 여기 들어오지 않는다(mlog 참조).
+ *
+ * **다른 mark*()와 달리 `enabled`를 기다리지 않는다.** `initMirror`는 잔고 대조·손절선 점검
+ * **뒤**에 오는데(클라우드 왕복이 손절 감시 준비를 지연시키면 안 되므로), 정작 원격 지원에
+ * 가장 필요한 경보 — "손절 감시 없음", "잔고 대조 불일치" — 가 전부 그 앞에서 난다.
+ * 활성화를 기다리면 그 줄들이 통째로 유실된다. 그래서 미리 버퍼에 담고 활성화 후 밀어 올린다.
+ * 미러가 결국 안 켜지면 `initMirror`가 큐를 비운다.
  */
 export function markLog(level, scope, message, detail = null) {
-  guard(() => {
+  if (state.disabled) return
+  try {
     if (state.logQueue.length >= LOG_QUEUE_MAX) state.logQueue.shift()
     state.logQueue.push({
       at: new Date().toISOString(),
@@ -209,7 +227,9 @@ export function markLog(level, scope, message, detail = null) {
       message: String(message).slice(0, 4000),
       detail,
     })
-  })
+  } catch {
+    /* 로그 적재 실패가 매매를 멈추지 않는다 */
+  }
 }
 
 // ---------------------------------------------------------------------------

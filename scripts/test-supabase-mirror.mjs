@@ -282,6 +282,11 @@ ok('★ 초기화 전 mark*()는 던지지 않는다 (미러가 매매를 죽이
 })())
 eq('초기화 전에는 비활성', mirror.mirrorStatus().enabled, false)
 
+// ★ 기동 경보는 initMirror **전에** 난다 — 잔고 대조·손절선 점검이 미러 초기화보다 앞이기
+// 때문이다(클라우드 왕복이 손절 감시 준비를 지연시키면 안 된다). 그 줄들이 유실되면
+// §8.3 원격 지원에서 가장 필요한 정보가 통째로 사라진다.
+mirror.markLog('error', 'daemon', '🚨 초기화 전 경보 — 손절 감시 없음')
+
 const base = seen.length
 const logLines = []
 const init = await mirror.initMirror({ dryRun: true, mode: 'paper', log: (m) => logLines.push(m) })
@@ -348,6 +353,9 @@ eq('실패 스트릭이 리셋된다', mirror.mirrorStatus().failStreak, 0)
 // ── 로그 큐 (§8.3)
 mirror.markLog('error', 'daemon', '🚨 손절 감시 없음')
 ok('daemon_logs로 올라간다', await waitFor(() => reqs('POST', 'daemon_logs').length > 0))
+const loggedAll = reqs('POST', 'daemon_logs').flatMap((s) => JSON.parse(s.body).map((r) => r.message))
+ok('★ 초기화 전에 난 경보도 버퍼링됐다가 올라간다 (기동 경보가 유실되지 않는다)',
+  loggedAll.some((m) => m.includes('초기화 전 경보')), JSON.stringify(loggedAll))
 
 await mirror.stopMirror({ mode: 'paper', running: false })
 const lastHb = reqs('POST', 'daemon_heartbeat').at(-1)
@@ -357,8 +365,14 @@ eq('데몬 버전이 실린다 (§8.2 버전 스큐)', typeof JSON.parse(lastHb.
 // 설정 자체가 없을 때
 delete process.env.SUPABASE_URL
 delete process.env.SUPABASE_SERVICE_ROLE_KEY
+mirror.markLog('error', 'daemon', '🚨 갈 곳 없는 경보')
 const off = await mirror.initMirror({ dryRun: false, mode: 'paper', log: () => {} })
 eq('★ 미설정이 기본 상태 — 조용히 꺼진다', off, { enabled: false, reason: '미설정' })
+// 버퍼는 유한하지만, 미러를 안 쓰기로 확정된 뒤에도 계속 담으면 하루 종일 쓰레기를 안고 간다.
+const beforeDisabled = seen.length
+mirror.markLog('error', 'daemon', '🚨 비활성 확정 후 경보')
+await new Promise((r) => setTimeout(r, 300))
+eq('★ 비활성 확정 후에는 로그를 쌓지 않는다', seen.length, beforeDisabled)
 
 // ---------------------------------------------------------------------------
 console.log('\n[7] schema.mjs — 마이그레이션 목록')

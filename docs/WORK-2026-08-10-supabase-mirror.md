@@ -123,9 +123,19 @@ GUI 설정 화면에 `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY` 두 칸이 붙�
 
 ## 4. 검증
 
-- `node scripts/test-supabase-mirror.mjs` — 오프라인. 매핑 순수 함수 + 스텁 HTTP 서버로 REST 계층·커서·코얼레싱·실패 격리를 검증한다. **Supabase 계정이 없어도 돈다.**
-- `node --env-file=.env scripts/supabase-selftest.mjs` — 실연결. 부트스트랩 여부 → 마이그레이션 적용 → 하트비트 왕복까지 확인하고 결과를 사람이 읽을 수 있게 찍는다.
+- `node scripts/test-supabase-mirror.mjs` — 오프라인 **83건**. 매핑 순수 함수 + 스텁 HTTP 서버로 REST 계층·커서·코얼레싱·실패 격리를 검증한다. **Supabase 계정이 없어도 돈다.**
+- `node --env-file=.env scripts/supabase-selftest.mjs` — 실연결. 부트스트랩 여부 → 마이그레이션 적용 → 하트비트 왕복 → RLS까지 확인하고 결과를 사람이 읽을 수 있게 찍는다.
 - `node --env-file=.env engine/daemon.mjs --dry-run --once` — 데몬 경로 실측. `dry_run=true` 행만 생겨야 한다.
+
+### 실측 결과 (2026-08-10)
+
+전부 통과했다 — 부트스트랩 1회 → 마이그레이션 v1 자동 적용 → 하트비트 왕복 → **anon 키로는 안 읽힘(RLS)** → 데몬 `--dry-run --once` 왕복(하트비트 `running=false`·포지션·일일리스크·국면·경보로그가 `dry_run=true` 파티션에).
+
+**실측이 잡은 결함 (수정 완료)**
+
+`daemon_logs`가 비어 있었다. `initMirror`는 잔고 대조·손절선 점검 **뒤**에 오는데(§1.3의 이유와 같다 — 클라우드 왕복이 손절 감시 준비를 지연시키면 안 된다), 정작 원격 지원에 가장 필요한 경보 — `warnIfStopLossUnarmed`("손절 감시 없음")와 잔고 대조 불일치 — 가 **전부 그 앞에서 난다.** 활성화를 기다리는 `markLog`는 그 줄들을 통째로 버리고 있었다.
+
+→ **`markLog`만 다른 `mark*()`와 달리 초기화 전에도 버퍼링한다.** 활성화되면 밀어 올리고, 미러를 안 쓰기로 확정되면 `initMirror`가 큐를 비운다(버퍼가 하루 종일 남지 않게).
 
 ---
 
