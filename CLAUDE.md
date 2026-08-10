@@ -1,31 +1,14 @@
 # CLAUDE.md
 
-> ## ⚠️ 작업 브랜치가 `main`이 아니다 — 세션 시작 시 먼저 확인한다
->
-> **단계 1(Supabase 미러)은 `feat/supabase-mirror` 브랜치에 있고 `main`에 병합하지 않았다.**
-> `code-reviewer` 리뷰가 아직 안 끝났고, 그 게이트를 살려 두려고 일부러 main 밖에 세웠다(워크플로우 D-3).
->
-> ```bash
-> git checkout feat/supabase-mirror        # ← 다음 세션은 여기서 이어서 한다
-> ```
->
-> **`main`에서 작업을 시작하면 단계 1 코드가 통째로 안 보인다** — `engine/mirror/`도 `supabase/`도 없는 상태라, 없는 걸 다시 만들게 된다.
->
-> - **리뷰를 통과하면:** `git checkout main && git merge --ff-only feat/supabase-mirror` (fast-forward로 붙는다)
-> - **리뷰 차단 항목이 나오면:** 이 브랜치에서 고치고, 그 뒤에 병합한다
-> - 이후 단계 2 작업도 병합 전까지는 이 브랜치 위에서 쌓는다
->
-> ---
->
 > **다음 작업:** [`docs/SystemDesign.md`](docs/SystemDesign.md) **단계 2 — 모바일 웹 조회**(§7·§12). **단계 0·0.5·1은 완료했다.** 2026-08-10 사용자 결정으로 **전체 구조를 재설계했고, 이쪽으로 갈아탄다.**
 >
-> **단계 1(Supabase 미러) — 구현·오프라인 검증 완료 (2026-08-10).** 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md). `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST — SDK를 쓰지 않는다). 회귀 테스트 `scripts/test-supabase-mirror.mjs` 81건(오프라인, 계정 불필요).
+> **단계 1(Supabase 미러) — 구현·리뷰·병합 완료 (2026-08-10, `1ac3158`).** 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md). `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST — SDK를 쓰지 않는다). 회귀 테스트 `scripts/test-supabase-mirror.mjs` 81건(오프라인, 계정 불필요).
 > - **미러는 매매를 인질로 잡지 않는다.** `mark*()`는 동기 매핑만 하고 즉시 반환하며, 실제 push는 별도 코얼레싱 드레인 루프가 한다. 모든 요청에 타임아웃. **어떤 실패도 tick으로 던지지 않는다.**
 > - **`SUPABASE_*` 미설정이 기본 상태다.** 그러면 미러가 조용히 꺼지고 매매는 그대로 돈다.
 > - **부트스트랩만 수동이다** — PostgREST에 DDL이 없어 `supabase/0000_bootstrap.sql`을 SQL Editor에 1회 붙여넣어야 한다. 이후 마이그레이션은 데몬이 자동 적용(§8.1).
 > - **실계정 실측 완료 (2026-08-10).** 사용자 Supabase 프로젝트에서 부트스트랩 → 마이그레이션 자동 적용(v1) → 하트비트 왕복 → **RLS 실측(anon 키로 안 읽힘)** 까지 통과. 데몬 `--dry-run --once` 왕복도 확인 — 하트비트·포지션·일일리스크·국면·경보로그가 `dry_run=true` 파티션에 올라간다.
 > - **실측이 잡은 결함 1건:** 기동 경보가 `daemon_logs`에 안 올라갔다. `initMirror`가 잔고 대조·손절선 점검 **뒤**에 오는데(클라우드 왕복이 손절 감시 준비를 지연시키면 안 된다), 원격 지원에 가장 필요한 경보가 전부 그 앞에서 난다. `markLog`가 초기화 전에도 버퍼링하도록 고쳤다.
-> - **남은 것: `code-reviewer` 리뷰.** 브랜치 `feat/supabase-mirror`에 있고 main에는 안 올렸다 — 리뷰 게이트가 살아 있다.
+> - **리뷰 통과 후 main에 fast-forward 병합.** 후속 권고 4건은 별도 커밋 대상 — `gui/main/webPush.ts:132` `SUPABASE_SERVICE_ROLE_KEY` 마스킹 대칭 · `engine/mirror/index.mjs:319` `daemon_logs` UNIQUE 부재로 재전송 중복 여지 · `engine/mirror/index.mjs:239` 드레인 실패 시 백오프 부재 · `engine/mirror/index.mjs:129` `stopMirror` 종료 시 drain 경합. 넷 다 매매·손절과 무관하고 실운영 영향 미미.
 >
 > **재설계 요지:** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 사용자마다 자기 PC 데몬 + 자기 Supabase + 자기 KIS 계좌를 갖고, **데이터는 완전히 격리된다.** 데몬이 상태를 Supabase로 **단방향 push**하고, Vercel의 웹 껍데기 한 벌을 모바일에서 열어 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁은 없다.
 >
@@ -52,7 +35,7 @@
 >
 > **`live`(실거래) 전환은 아직 승인 없음.** 승인 시 별도 스펙 필요 — 그 안에 F·H-2·UNTRACKED 소액 실측을 묶는다. 지금 모드는 `paper` 유지.
 >
-> **직전 종결:** 장전 룰화 세션 3.5 (2026-08-06). 그 앞은 H-1(`/api/quote` 남용 방지) — `4cb5723`·`b1172bf`, D-3(Electron 이관) — `7a5c5f8`·`55ec5d7`·`7745fe9`·`3c64302`·`d294ceb`.
+> **직전 종결:** 단계 1 Supabase 미러 병합 (2026-08-10) — `f0fce28`·`63aab77`·`1ac3158`. 그 앞은 장전 룰화 세션 3.5 (2026-08-06), H-1(`/api/quote` 남용 방지) — `4cb5723`·`b1172bf`, D-3(Electron 이관) — `7a5c5f8`·`55ec5d7`·`7745fe9`·`3c64302`·`d294ceb`.
 
 ## 프로젝트
 
