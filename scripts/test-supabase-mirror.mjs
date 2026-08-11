@@ -340,7 +340,9 @@ mirror.markLog('error', 'daemon', '🚨 초기화 전 경보 — 손절 감시 �
 const base = seen.length
 const logLines = []
 const init = await mirror.initMirror({ dryRun: true, mode: 'paper', log: (m) => logLines.push(m) })
-const LATEST = (await import('../engine/mirror/schema.mjs')).loadMigrations().at(-1).version
+// 아래 [7]절에서도 쓴다. 동적 import 인 것은 스텁 환경을 세운 뒤 로드하기 위해서다.
+const schema = await import('../engine/mirror/schema.mjs')
+const LATEST = schema.loadMigrations().at(-1).version
 eq('스텁 상대로 활성화', init.enabled, true)
 // 스텁은 v1을 보고하므로 밀린 마이그레이션이 전부 적용된다(원격 버전 읽기 + 순차 적용).
 eq('원격 스키마 버전을 읽고 밀린 마이그레이션을 적용한다', init.version, LATEST)
@@ -363,8 +365,12 @@ mirror.markPositions({ updatedAt: '2026-08-10T02:00:00.000Z', positions: [POS.po
 ok('드레인이 돈다', await waitFor(() => reqs('POST', 'positions').length > 0))
 eq('★ 코얼레싱 — 두 번 찍어도 upsert는 1건', reqs('POST', 'positions').length, 1)
 eq('★ 마지막 값만 전송된다', JSON.parse(reqs('POST', 'positions')[0].body).length, 1)
+// DELETE 는 upsert **응답을 받은 뒤** 나가므로, 위의 POST 관측만으로는 아직 안 와 있을 수
+// 있다(3회 중 1회꼴로 재현). 요청 관측으로 다음 단계를 단언하면 간헐 실패한다 — 직전에
+// 잡은 커서 경합과 같은 유형이다. 아래 두 단언도 이 대기에 함께 기댄다.
 ok('★ 삭제는 dry_run 파티션 안에서만 — 실거래 미러를 건드리지 않는다',
-  reqs('DELETE', 'positions')[0]?.url.includes('dry_run=eq.true'))
+  (await waitFor(() => reqs('DELETE', 'positions').length > 0)) &&
+    reqs('DELETE', 'positions')[0].url.includes('dry_run=eq.true'))
 ok('upsert가 delete보다 먼저다 (실패해도 미러가 비지 않는다)',
   since().findIndex((s) => s.method === 'POST' && s.url.startsWith('/rest/v1/positions')) <
     since().findIndex((s) => s.method === 'DELETE'))
@@ -459,7 +465,6 @@ eq('★ 비활성 확정 후에는 로그를 쌓지 않는다', seen.length, bef
 console.log('\n[7] schema.mjs — 마이그레이션 목록')
 // ---------------------------------------------------------------------------
 
-const schema = await import('../engine/mirror/schema.mjs')
 const migrations = schema.loadMigrations()
 ok('마이그레이션 파일을 찾는다', migrations.length >= 1, `${migrations.length}건`)
 eq('첫 마이그레이션은 v1', migrations[0]?.version, 1)

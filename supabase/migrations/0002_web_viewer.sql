@@ -55,10 +55,14 @@ end $$;
 -- `pg_publication_tables` 조회로 존재 여부를 먼저 본다 — exception 삼키기보다
 -- 명시적이고, 이 파일이 어떤 상태에서든 예측 가능하게 끝난다.
 
+-- 등록 결과를 여기서 다시 확인하지 않는다. `alter publication` 이 실패하면 그 자리에서
+-- 던지고(트랜잭션째 롤백 → 스키마는 v1 로 남고 다음 기동이 재시도), 성공하면 같은
+-- 트랜잭션이라 카탈로그가 즉시 갱신돼 검증이 항상 통과한다 — 발화할 수 없는 검사였다.
+-- **실제 등록 상태는 0004 의 조회 RPC 로 scripts/supabase-selftest.mjs 가 매 실행 확인한다.**
+
 do $$
 declare
   t text;
-  missing text[];
 begin
   foreach t in array array['daemon_heartbeat', 'orders', 'fills']
   loop
@@ -71,25 +75,6 @@ begin
       execute format('alter publication supabase_realtime add table public.%I', t);
     end if;
   end loop;
-
-  -- 등록 직후 자기 검증. exec_sql 은 결과를 반환하지 않으므로(returns void), selftest 가
-  -- 원격에서 이 상태를 조회하려면 pg_catalog 노출 여부에 의존해야 한다. 그 대신 여기서
-  -- 확인하고 실패 시 트랜잭션째로 롤백한다 — 스키마 v2 적용 성공 자체가 등록 완료의 증거가 된다.
-  --
-  -- 이 exception 은 더 이상 미러를 죽이지 않는다: schema.mjs 가 version > 0 부분 실패를
-  -- 접어 미러를 살리고 경보로만 알린다(리뷰 차단 1). 여기서 롤백되면 스키마는 v1 로 남고,
-  -- 다음 기동이 다시 시도한다.
-  select array_agg(t2) into missing
-  from unnest(array['daemon_heartbeat', 'orders', 'fills']) as t2
-  where not exists (
-    select 1 from pg_publication_tables
-    where pubname = 'supabase_realtime'
-      and schemaname = 'public'
-      and tablename = t2
-  );
-  if array_length(missing, 1) > 0 then
-    raise exception 'supabase_realtime publication 등록 실패: %', array_to_string(missing, ', ');
-  end if;
 end $$;
 
 -- ---------------------------------------------------------------------------

@@ -26,6 +26,10 @@ interface FieldMeta {
   /**
    * 시크릿은 아니지만 값을 화면에 되돌리지 않는 칸(main의 `FieldSpec.hidden`과 짝).
    * 등록됨/미등록만 표시한다 — main이 값을 null로 내려보내므로 여기서 채울 값 자체가 없다.
+   *
+   * ★ **`secret` 으로 합치지 마라.** 아래에서 둘의 역할이 갈린다 —
+   *   `masked`(= secret || hidden)는 **값 표시**를, `f.secret` 은 **입력 타입**을 정한다.
+   *   합치면 anon 키 입력칸이 password 가 되어 붙여넣은 값을 눈으로 검산할 수 없다.
    */
   hidden?: boolean
   /** 입력칸 아래 한 줄 안내. 기본값이 있는 항목은 그 값을 여기 적는다. */
