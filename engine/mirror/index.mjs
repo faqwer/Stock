@@ -115,6 +115,17 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
   state.schemaVersion = r.version
   state.enabled = true
 
+  // 부분 실패 — 미러는 살았지만 최신 스키마가 아니다(§8.1). 삼키면 사용자는 Realtime 이
+  // 안 걸린 줄도 모른 채 "화면이 늦게 갱신된다"만 겪는다. 로그와 경보 양쪽에 남긴다.
+  if (r.reason) {
+    mlog(`⚠️ 스키마 v${r.version}에서 멈췄다 (미러는 동작): ${r.reason}`)
+    if (r.hint) for (const line of r.hint.split('\n')) mlog(line)
+    markLog('warn', 'mirror', `스키마 마이그레이션 미완료 — v${r.version}: ${r.reason}`, {
+      schemaVersion: r.version,
+      applied: r.applied,
+    })
+  }
+
   // 커서가 없으면 **오늘 것부터** 시작한다. 전체 이력 백필은 이 단계의 요구가 아니고,
   // 첫 기동에서 수천 행을 밀어 올리면 무료 티어 대역폭만 태운다.
   initCursorIfMissing()

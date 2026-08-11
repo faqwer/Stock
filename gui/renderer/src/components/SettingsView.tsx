@@ -23,6 +23,11 @@ interface FieldMeta {
   label: string
   secret: boolean
   required: boolean
+  /**
+   * 시크릿은 아니지만 값을 화면에 되돌리지 않는 칸(main의 `FieldSpec.hidden`과 짝).
+   * 등록됨/미등록만 표시한다 — main이 값을 null로 내려보내므로 여기서 채울 값 자체가 없다.
+   */
+  hidden?: boolean
   /** 입력칸 아래 한 줄 안내. 기본값이 있는 항목은 그 값을 여기 적는다. */
   hint?: string
   placeholder?: string
@@ -76,6 +81,16 @@ const SUPABASE_FIELDS: FieldMeta[] = [
     secret: true,
     required: false,
     hint: '같은 화면의 service_role 키(anon 키가 아닙니다). 이 PC를 벗어나지 않습니다.',
+  },
+  // 단계 2 — 휴대폰 조회에 필수(§11.1). 시크릿은 아니지만(RLS가 지킨다) 값은 화면에 되돌리지
+  // 않는다: main의 FieldSpec이 hidden으로 잠가 두었고, 여기 hidden은 그 짝이다.
+  {
+    key: 'SUPABASE_ANON_KEY',
+    label: 'anon 키',
+    secret: false,
+    hidden: true,
+    required: false,
+    hint: '같은 화면의 anon/public 키. 휴대폰으로 보내는 QR에 이 값이 들어갑니다 — service_role 키를 넣으면 저장이 거부됩니다.',
   },
 ]
 
@@ -177,7 +192,9 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
   const renderField = (f: FieldMeta) => {
     const state = env.fields[f.key]
     const isMissing = missing.has(f.key)
-    const value = draft[f.key] ?? (f.secret ? '' : (state?.value ?? ''))
+    // 값이 화면으로 안 내려오는 칸(시크릿 + hidden)은 표시 방식이 같다 — 빈 칸 + 등록 여부 배지.
+    const masked = f.secret || !!f.hidden
+    const value = draft[f.key] ?? (masked ? '' : (state?.value ?? ''))
     return (
       <div className={styles.field} key={f.key}>
         <label className={styles.label} htmlFor={`env-${f.key}`}>
@@ -198,12 +215,12 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
             spellCheck={false}
             disabled={locked}
             placeholder={
-              f.secret ? (state?.set ? '등록됨 — 새 값을 넣으면 교체됩니다' : '미등록') : f.placeholder
+              masked ? (state?.set ? '등록됨 — 새 값을 넣으면 교체됩니다' : '미등록') : f.placeholder
             }
             value={value}
             onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
           />
-          {f.secret && (
+          {masked && (
             <span
               className={`${styles.fieldState} ${state?.set ? styles.fieldStateSet : ''}`}
               // 값이 아니라 등록 여부만 말한다.

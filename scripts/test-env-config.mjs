@@ -197,9 +197,59 @@ ok(R('only-two.parts') === null, '.가 1개면 판별 실패')
 ok(R('single') === null, '.가 없으면 판별 실패')
 ok(R(`part1.${Buffer.from('not json').toString('base64url')}.sig`) === null, 'payload가 JSON이 아니면 판별 실패')
 
-// **저장 정책 회귀** — 여기서는 판별만 검증한다. 저장 거부는 settings.ts 의 validate 소관이라
-// electron 을 import 하지 않고 부를 수 없다(파일 상단 주석 참조). 대신 판별기가 흔들리지 않는지
-// 를 확실히 두는 것으로 그 아래의 validate 로직에 밑칠을 한다.
+// **저장 거부**(validate)는 settings.ts 소관이라 electron 없이 부를 수 없다(파일 상단 주석).
+// 그 아래의 경고 계층은 envFile 로 내려와 있어 여기서 직접 본다.
+
+// ---------------------------------------------------------------------------
+// 8. 경고 계층 — anon 칸은 fail-closed 여야 한다 (S1 리뷰 차단 3)
+//
+// validate 가 막는 것은 'service_role' 로 **확정된** 키뿐이다. 키 형식이 바뀌어 판별이
+// null 로 떨어지면 미검출 service_role 키가 조용히 저장되고, QR 을 타고 휴대폰 브라우저의
+// localStorage 로 나간다 — 회수 수단은 키 회전뿐이다. 경고가 없는 쪽이 대참사 방향이다.
+// ---------------------------------------------------------------------------
+const W = e.warningsFor
+
+ok(W('SUPABASE_ANON_KEY', jwt({ role: 'anon' })).length === 0, 'anon 키는 조용히 통과')
+ok(W('SUPABASE_ANON_KEY', 'sb_publishable_abcdef1234').length === 0, 'sb_publishable_ 도 통과')
+ok(
+  W('SUPABASE_ANON_KEY', jwt({ role: 'service_role' })).length > 0,
+  '★ anon 칸의 service_role 키에 경고',
+)
+ok(
+  W('SUPABASE_ANON_KEY', 'sb_secret_abcdef1234567890').length > 0,
+  '★ anon 칸의 sb_secret_ 에 경고',
+)
+ok(
+  W('SUPABASE_ANON_KEY', 'unrecognizable-key-format').length > 0,
+  '★★ 판별 불가(null)도 경고 — fail-open 이면 미검출 service_role 키가 브라우저로 나간다',
+)
+ok(
+  W('SUPABASE_ANON_KEY', jwt({ role: 'authenticated' })).length > 0,
+  '★ anon 이 아닌 role 도 경고',
+)
+
+// 경고 문구가 키를 도로 뱉으면 로그·스크린샷으로 샌다.
+const leakProbe = 'sb_secret_LEAKME0987654321'
+ok(
+  W('SUPABASE_ANON_KEY', leakProbe).every((m) => !m.includes(leakProbe)),
+  '★★ 경고 문구에 키 값이 실리지 않는다',
+)
+ok(
+  W('SUPABASE_SERVICE_ROLE_KEY', leakProbe).length === 0,
+  'service_role 칸의 service_role 키는 경고 없음(정상 조합)',
+)
+ok(
+  W('SUPABASE_SERVICE_ROLE_KEY', jwt({ role: 'anon' })).length > 0,
+  '기존 경고 유지 — service_role 칸의 anon 키',
+)
+ok(
+  W('SUPABASE_SERVICE_ROLE_KEY', 'unrecognizable').length > 0,
+  '기존 경고 유지 — service_role 칸의 판별 불가 키',
+)
+ok(W('KIS_CANO', '1234567').length > 0 && W('KIS_CANO', '12345678').length === 0, '기존 경고 유지 — 계좌번호 자릿수')
+ok(W('KIS_RATE_LIMIT_PER_SEC', '2').length > 0 && W('KIS_RATE_LIMIT_PER_SEC', '0.8').length === 0, '기존 경고 유지 — KIS 호출 한도')
+ok(W('POLL_HOLDING_SEC', '90').length > 0 && W('POLL_HOLDING_SEC', '10').length === 0, '기존 경고 유지 — 보유 폴링 주기')
+ok(W('KIS_ACNT_PRDT_CD', '1').length > 0 && W('KIS_ACNT_PRDT_CD', '01').length === 0, '기존 경고 유지 — 상품코드')
 
 console.log(fail === 0 ? '\n전부 통과' : `\n${fail}건 실패`)
 process.exit(fail === 0 ? 0 : 1)

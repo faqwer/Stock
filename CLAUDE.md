@@ -9,13 +9,16 @@
 > - `webPush.ts` 폐기를 이번 단계 **S9로 앞당김** (안 (b) 확정) — 소비자 없는 stale 스냅샷 자동 커밋 리스크 제거
 > - 총 10세션(S1~S10). S1·S2·S9는 병렬 착수 가능, S3~S7은 순차. **순차(i) 진행 결정.**
 >
-> **⚠️ S1 구현 완료 — `code-reviewer` 리뷰 미실시 상태로 커밋됨. 다음 세션 첫 액션은 리뷰 게이트다.**
-> - 산출물: `supabase/migrations/0002_web_viewer.sql`(5개 테이블 Realtime publication 등록, 자기검증 롤백 구조) · `gui/main/settings.ts`(`SUPABASE_ANON_KEY` 필드 + `hidden: true` 신규 정책) · `gui/main/envFile.ts`(`supabaseKeyRole` 이관·export) · `.env.example` · `scripts/supabase-selftest.mjs`(publication 확인) · `scripts/test-env-config.mjs`(45건 통과)
-> - 오프라인 검증: 통과 (`test-env-config.mjs` 45건, gui `build:main`, `0002_web_viewer.sql` 구문). **실계정 실측 미실시.**
-> - **리뷰 시 특별히 볼 것:** 마이그레이션 자기검증·롤백이 실제로 안전한가 · `hidden: true` 신규 개념이 정당한 추상화인가(yagni 여부) · `supabaseKeyRole` 이관이 기존 사용처 파괴 없는가 · 매매 코드 무변경 확인 · anon 키가 로그·UI에 새지 않는가
-> - 리뷰 통과 시 S2 착수. 차단 항목이 나오면 이 커밋 위에 fix 커밋으로 닫고 다시 리뷰.
+> **S1 — 구현·리뷰·실측 완료 (2026-08-11). 다음은 S2다.**
+> - **리뷰 3회전.** 차단 6건을 전부 닫았다: ① 0002 실패가 미러 전체를 끄던 구조(Realtime이 단계 1을 인질로 잡음) ② **Realtime DELETE 이벤트가 RLS를 안 타 anon으로 청산 시점이 새던 결함** ③ anon 키 칸 검증 fail-open ④⑤ selftest의 성공 위장 2건 ⑥ 회귀 테스트 간헐 실패(9회 중 2회).
+> - **DELETE 유출 대응(재추론 금지):** `positions`·`watchlist`는 **publication에서 뺐다** — 이 둘은 데몬이 행을 실제로 지우는데 Realtime DELETE는 RLS를 우회한다. **웹은 이 둘을 60초 폴링으로만 읽는다(`postgres_changes` 금지, 스펙 §3.4).** 구독 3종은 `daemon_heartbeat`·`orders`·`fills`(upsert·append 전용이라 DELETE가 안 난다).
+> - **`replica identity full`을 걸면 유출이 되살아난다** — DELETE 페이로드에 행 전체가 실린다. `supabase-selftest.mjs`가 매 실행 감지한다.
+> - 마이그레이션 `0002`(publication 3종) · `0003`(positions·watchlist 회수 — 초판 0002를 적용한 프로젝트용) · `0004`(publication 실조회 RPC, service_role 전용). **`schema.mjs`는 `version >` 파일만 적용하므로 기존 프로젝트에 닿으려면 새 파일이 필요하다.**
+> - **`VITE_APP_MIN_SCHEMA_VERSION`은 `3`이다(4 아님).** v4는 selftest 전용이라 웹이 안 쓴다 — 보안상 의미 있는 하한이 정확히 v3다.
+> - **실계정 실측 완료 (2026-08-11) — 재검증 불필요, 스펙 §19.0에 기록.** v1→v4 적용 성공(`must be owner of publication` **미발생**) · `security invoker`로 카탈로그 읽힘(`definer` 전환 불필요) · **anon RPC 호출 401/42501** · `positions`·`watchlist` 미등록 · replica identity 전부 `default` · RLS 정상.
+> - **남긴 권고(다음 정리 세션):** `hidden`/`secret` 통합 · `schema.mjs` 중복 import · `0002` 자기검증 블록 삭제 · 불변식 테스트 파서 일반화. 전부 간결성 항목이고 돈·데이터와 무관하다.
 >
-> **단계 1(Supabase 미러) — 구현·리뷰·병합 완료 (2026-08-10, `1ac3158`).** 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md). `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST — SDK를 쓰지 않는다). 회귀 테스트 `scripts/test-supabase-mirror.mjs` 81건(오프라인, 계정 불필요).
+> **단계 1(Supabase 미러) — 구현·리뷰·병합 완료 (2026-08-10, `1ac3158`).** 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md). `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST — SDK를 쓰지 않는다). 회귀 테스트 `scripts/test-supabase-mirror.mjs` 117건(오프라인, 계정 불필요 — 단계 2 S1에서 늘었다).
 > - **미러는 매매를 인질로 잡지 않는다.** `mark*()`는 동기 매핑만 하고 즉시 반환하며, 실제 push는 별도 코얼레싱 드레인 루프가 한다. 모든 요청에 타임아웃. **어떤 실패도 tick으로 던지지 않는다.**
 > - **`SUPABASE_*` 미설정이 기본 상태다.** 그러면 미러가 조용히 꺼지고 매매는 그대로 돈다.
 > - **부트스트랩만 수동이다** — PostgREST에 DDL이 없어 `supabase/0000_bootstrap.sql`을 SQL Editor에 1회 붙여넣어야 한다. 이후 마이그레이션은 데몬이 자동 적용(§8.1).
@@ -205,12 +208,12 @@ node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만
 
 # 연동 점검
 node --env-file=.env scripts/kakao-test.mjs
-node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·RLS)
+node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS)
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
 node scripts/test-gate.mjs                # 113건
-node scripts/test-supabase-mirror.mjs     # 81건
-node scripts/test-env-config.mjs          # 선행: npm --prefix gui run build:main
+node scripts/test-supabase-mirror.mjs     # 117건 (약 17초 — selftest 자식 프로세스 3회 포함)
+node scripts/test-env-config.mjs          # 59건. 선행: npm --prefix gui run build:main
 ```
 
 ---

@@ -59,12 +59,24 @@ async function currentVersion(cfg) {
 }
 
 /**
- * PostgREST는 스키마를 캐시한다. 마이그레이션 끝의 `notify pgrst`가 비동기라, 적용 직후의
- * 첫 쓰기가 404로 튕길 수 있다. 캐시가 새 테이블을 볼 때까지 짧게 기다린다.
+ * PostgREST 스키마 캐시가 새 객체(테이블·함수)를 볼 때까지의 재시도 정책.
+ * `notify pgrst`가 비동기라 적용 직후의 첫 접근이 404로 튕긴다.
+ *
+ * **한 곳에서만 정한다** — `scripts/supabase-selftest.mjs`도 같은 목적으로 RPC를 기다리므로
+ * 여기서 가져다 쓴다. 두 벌로 갈라지면 "왜 한쪽만 못 기다리나"가 재현 안 되는 버그가 된다.
+ */
+export const SCHEMA_CACHE_RETRY = { tries: 8, delayMs: 750 }
+
+/**
+ * 캐시가 새 테이블을 볼 때까지 짧게 기다린다.
  *
  * **못 기다려도 실패로 보지 않는다** — 다음 드레인 주기가 다시 시도한다.
  */
-async function waitForSchemaCache(cfg, table, { tries = 8, delayMs = 750 } = {}) {
+async function waitForSchemaCache(
+  cfg,
+  table,
+  { tries = SCHEMA_CACHE_RETRY.tries, delayMs = SCHEMA_CACHE_RETRY.delayMs } = {},
+) {
   for (let i = 0; i < tries; i++) {
     try {
       await select(cfg, table, 'select=1&limit=1')
@@ -83,6 +95,12 @@ async function waitForSchemaCache(cfg, table, { tries = 8, delayMs = 750 } = {})
  * @returns {{ ok: boolean, version: number, applied: string[], reason?: string, hint?: string }}
  *          ok=false 면 미러를 이번 세션 동안 끈다. **던지지 않는다** — 클라우드 문제로
  *          데몬 기동이 막히면 안 된다(§3.1).
+ *
+ *          **부분 실패(version > 0)는 ok=true 다.** 부트스트랩된 스키마가 이미 있으면 미러는
+ *          성립한다 — 포지션·하트비트·경보로그 push 가 원격 감시의 본체다. 나중 마이그레이션
+ *          하나(예: Realtime publication)가 권한 문제로 실패했다고 본체를 끄면, 편의 기능이
+ *          본체를 인질로 잡는다. 실패는 `reason` 으로 올려 보내 호출부가 알리게 한다.
+ *          반대로 version 0 은 부트스트랩 자체가 안 된 상태라 미러가 성립하지 않는다 → ok=false.
  */
 export async function ensureSchema(cfg, { log = () => {} } = {}) {
   let version
@@ -97,6 +115,7 @@ export async function ensureSchema(cfg, { log = () => {} } = {}) {
 
   const pending = loadMigrations().filter((m) => m.version > version)
   const applied = []
+  let failure = null
   for (const m of pending) {
     try {
       // 마이그레이션 파일 자체가 schema_version insert 로 끝난다 — exec_sql 이 단일
@@ -106,20 +125,17 @@ export async function ensureSchema(cfg, { log = () => {} } = {}) {
       version = m.version
       log(`미러 스키마 적용: ${m.name} → v${m.version}`)
     } catch (e) {
-      if (e instanceof MirrorError && e.isMissingSchema) {
-        return {
-          ok: false,
-          version,
-          applied,
-          reason: 'exec_sql 함수 없음 — 부트스트랩 미적용',
-          hint: BOOTSTRAP_HINT,
-        }
-      }
+      failure =
+        e instanceof MirrorError && e.isMissingSchema
+          ? { reason: 'exec_sql 함수 없음 — 부트스트랩 미적용', hint: BOOTSTRAP_HINT }
+          : { reason: `마이그레이션 ${m.name} 실패: ${e.message}` }
       // 밀린 마이그레이션은 순서가 의미를 가지므로 첫 실패에서 멈춘다.
-      return { ok: false, version, applied, reason: `마이그레이션 ${m.name} 실패: ${e.message}` }
+      break
     }
   }
 
   if (applied.length > 0) await waitForSchemaCache(cfg, 'daemon_heartbeat')
+  // version 은 **마지막으로 성공한** 값이다(실패한 마이그레이션은 통째로 롤백된다).
+  if (failure) return { ok: version > 0, version, applied, ...failure }
   return { ok: true, version, applied }
 }

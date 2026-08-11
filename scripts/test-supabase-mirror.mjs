@@ -117,18 +117,22 @@ eq('후보 0건 → 빈 배열', map.watchlistRows({ candidates: [] }, false), [
 console.log('\n[2] map.mjs — trades.jsonl 파생')
 // ---------------------------------------------------------------------------
 
+// 날짜는 **오늘(KST)** 로 만든다. [6]의 커서 초기화가 "오늘 것부터"라 고정 날짜를 박으면
+// 그 날 하루만 통과하는 테스트가 된다(실제로 2026-08-11에 깨졌다).
+// UTC 00~03시 = KST 09~12시 → 어느 시각에 돌려도 같은 KST 날짜에 떨어진다.
+const D = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)
 const TRADES = [
-  { ts: '2026-08-10T00:10:00.000Z', ticker: '005930', side: 'buy', qty: 10, price: 208500, market: false, reason: 'ENTRY', strategyTag: 'UP', orderId: 'O1', orgNo: '91', dryRun: false },
-  { ts: '2026-08-10T00:20:00.000Z', ticker: '005930', orderId: 'O1', event: 'FILL_CONFIRMED', side: 'buy', filledQty: 10, remainingQty: 10, avgFillPrice: 208400, avgPrice: 208400, realizedPnl: 0, dryRun: false },
-  { ts: '2026-08-10T01:00:00.000Z', ticker: '005930', orderId: 'O2', event: 'FILL_CONFIRMED', side: 'sell', filledQty: 10, remainingQty: 0, avgFillPrice: null, avgPrice: 208400, realizedPnl: null, dryRun: false },
-  { ts: '2026-08-10T02:00:00.000Z', ticker: 'X', side: 'buy', qty: 1, dryRun: false }, // orderId 없음 → 버린다
-  { ts: '2026-08-10T03:00:00.000Z', ticker: 'Y', orderId: 'O9', event: 'SOMETHING_NEW', dryRun: false }, // 미지 이벤트
+  { ts: `${D}T00:10:00.000Z`, ticker: '005930', side: 'buy', qty: 10, price: 208500, market: false, reason: 'ENTRY', strategyTag: 'UP', orderId: 'O1', orgNo: '91', dryRun: false },
+  { ts: `${D}T00:20:00.000Z`, ticker: '005930', orderId: 'O1', event: 'FILL_CONFIRMED', side: 'buy', filledQty: 10, remainingQty: 10, avgFillPrice: 208400, avgPrice: 208400, realizedPnl: 0, dryRun: false },
+  { ts: `${D}T01:00:00.000Z`, ticker: '005930', orderId: 'O2', event: 'FILL_CONFIRMED', side: 'sell', filledQty: 10, remainingQty: 0, avgFillPrice: null, avgPrice: 208400, realizedPnl: null, dryRun: false },
+  { ts: `${D}T02:00:00.000Z`, ticker: 'X', side: 'buy', qty: 1, dryRun: false }, // orderId 없음 → 버린다
+  { ts: `${D}T03:00:00.000Z`, ticker: 'Y', orderId: 'O9', event: 'SOMETHING_NEW', dryRun: false }, // 미지 이벤트
 ]
 const t = map.tradeRows(TRADES)
 eq('orders 1건', t.orders.length, 1)
 eq('fills 2건', t.fills.length, 2)
 eq('키 결손·미지 이벤트 2건 제외', t.skipped, 2)
-eq('client_key = orderId|ts', t.orders[0].client_key, 'O1|2026-08-10T00:10:00.000Z')
+eq('client_key = orderId|ts', t.orders[0].client_key, `O1|${D}T00:10:00.000Z`)
 eq('★ 체결가 불명은 null (0으로 접으면 무손실 청산으로 오독된다)', t.fills[1].pnl, null)
 eq('체결가 불명 시 price도 null', t.fills[1].price, null)
 ok('같은 입력은 같은 키를 낸다(멱등)', map.tradeRows(TRADES).orders[0].client_key === t.orders[0].client_key)
@@ -180,6 +184,24 @@ console.log('\n[5] rest.mjs — 스텁 서버 상대 왕복')
 
 const seen = []
 let mode = 'ok'
+let selftestVersion = 0
+/** publication 정상 — 데몬이 지우지 않는 3종만, replica identity 기본값 */
+const SAFE_ROWS = [
+  { table_name: 'daemon_heartbeat', replica_identity: 'default' },
+  { table_name: 'fills', replica_identity: 'default' },
+  { table_name: 'orders', replica_identity: 'default' },
+]
+/**
+ * 유출 상태 — positions 가 다시 등록됐고(대시보드 토글), fills 는 replica identity full,
+ * daily_risk 는 코드가 아는 목록 어디에도 없는 테이블(하드코딩 목록의 사각지대).
+ */
+const LEAK_ROWS = [
+  { table_name: 'daemon_heartbeat', replica_identity: 'default' },
+  { table_name: 'daily_risk', replica_identity: 'default' },
+  { table_name: 'fills', replica_identity: 'full' },
+  { table_name: 'orders', replica_identity: 'default' },
+  { table_name: 'positions', replica_identity: 'default' },
+]
 const server = createServer((req, res) => {
   let body = ''
   req.on('data', (c) => (body += c))
@@ -194,9 +216,37 @@ const server = createServer((req, res) => {
       return res.end('{"code":"PGRST205","message":"Could not find the table"}')
     }
     if (mode === 'hang') return // 응답하지 않는다 → 타임아웃 검증
+    // 마이그레이션만 실패시킨다 — hosted 프로젝트에서 publication 소유자가 exec_sql 소유자와
+    // 다르면 `alter publication ... add table`이 이렇게 던진다.
+    if (mode.startsWith('sqlfail') && req.url.startsWith('/rest/v1/rpc/exec_sql')) {
+      res.writeHead(400, { 'content-type': 'application/json' })
+      return res.end('{"message":"must be owner of publication supabase_realtime"}')
+    }
+    // supabase-selftest.mjs 를 자식 프로세스로 돌릴 때 쓰는 가짜 프로젝트 ([9] 참조).
+    if (mode.startsWith('selftest')) {
+      const json = (obj) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(obj))
+      }
+      // 로컬 최신과 같은 버전 → 밀린 마이그레이션 없음(exec_sql 을 부르지 않는다)
+      if (req.url.startsWith('/rest/v1/schema_version')) return json([{ version: selftestVersion }])
+      if (req.url.startsWith('/rest/v1/rpc/realtime_publication_status')) {
+        if (mode === 'selftest-norpc') {
+          res.writeHead(404, { 'content-type': 'application/json' })
+          return res.end('{"code":"PGRST202","message":"Could not find the function"}')
+        }
+        return json(mode === 'selftest-leak' ? LEAK_ROWS : SAFE_ROWS)
+      }
+      if (req.method === 'GET' && req.url.startsWith('/rest/v1/daemon_heartbeat')) {
+        return json([{ id: 1, daemon_version: 'test', schema_version: selftestVersion }])
+      }
+      res.writeHead(204)
+      return res.end()
+    }
     if (req.url.startsWith('/rest/v1/schema_version')) {
       res.writeHead(200, { 'content-type': 'application/json' })
-      return res.end('[{"version":1}]')
+      // sqlfail-v0 = 부트스트랩 대장은 있으나 아무 마이그레이션도 안 붙은 상태
+      return res.end(mode === 'sqlfail-v0' ? '[]' : '[{"version":1}]')
     }
     res.writeHead(204)
     res.end()
@@ -290,8 +340,10 @@ mirror.markLog('error', 'daemon', '🚨 초기화 전 경보 — 손절 감시 �
 const base = seen.length
 const logLines = []
 const init = await mirror.initMirror({ dryRun: true, mode: 'paper', log: (m) => logLines.push(m) })
+const LATEST = (await import('../engine/mirror/schema.mjs')).loadMigrations().at(-1).version
 eq('스텁 상대로 활성화', init.enabled, true)
-eq('원격 스키마 버전을 읽는다', init.version, 1)
+// 스텁은 v1을 보고하므로 밀린 마이그레이션이 전부 적용된다(원격 버전 읽기 + 순차 적용).
+eq('원격 스키마 버전을 읽고 밀린 마이그레이션을 적용한다', init.version, LATEST)
 
 const since = () => seen.slice(base)
 const reqs = (method, table) =>
@@ -331,7 +383,17 @@ ok('★ orders가 fills보다 먼저 (조인 대상이 먼저 있어야 한다)'
   since().findIndex((s) => s.url.startsWith('/rest/v1/orders')) <
     since().findIndex((s) => s.url.startsWith('/rest/v1/fills')))
 const { readFileSync: rf } = await import('node:fs')
-eq('커서가 전 레코드 수만큼 전진', JSON.parse(rf(join(ROOT, 'state', 'mirror-cursor.json'), 'utf8')).tradesLine, TRADES.length)
+const cursorLine = () => {
+  try {
+    return JSON.parse(rf(join(ROOT, 'state', 'mirror-cursor.json'), 'utf8')).tradesLine
+  } catch {
+    return null
+  }
+}
+// ★ 경합 주의: `seen`은 스텁이 요청을 **수신한** 시점이고, writeCursor는 클라이언트가
+//   **응답을 받은 뒤**에 돈다. "fills 요청이 보였다"로 "커서가 전진했다"를 단언하면
+//   간헐 실패한다(리뷰어 9회 중 2회 재현). 클라이언트 상태는 클라이언트 상태로 기다린다.
+ok('커서가 전 레코드 수만큼 전진', await waitFor(() => cursorLine() === TRADES.length), `실제 ${cursorLine()}`)
 
 mirror.markTrades()
 const ordersBefore = reqs('POST', 'orders').length
@@ -362,6 +424,25 @@ const lastHb = reqs('POST', 'daemon_heartbeat').at(-1)
 eq('★ 정상 종료는 running=false를 남긴다', JSON.parse(lastHb.body)[0].running, false)
 eq('데몬 버전이 실린다 (§8.2 버전 스큐)', typeof JSON.parse(lastHb.body)[0].daemon_version, 'string')
 
+// ── ★ 나중 마이그레이션이 실패해도 미러는 살아야 한다 (S1 리뷰 차단 1).
+// Realtime publication 등록은 UX 편의고, 미러는 원격 감시의 본체다. 편의가 본체를
+// 인질로 잡으면 포지션·하트비트·경보로그 push가 통째로 멈춘다 — 그것도 매 기동마다.
+mode = 'sqlfail'
+const degradedLogs = []
+const degraded = await mirror.initMirror({
+  dryRun: true,
+  mode: 'paper',
+  log: (m) => degradedLogs.push(m),
+})
+mode = 'ok'
+eq('★★ 마이그레이션이 실패해도 미러는 산다', degraded.enabled, true)
+eq('스키마 버전은 마지막으로 성공한 값을 유지한다', degraded.version, 1)
+ok('실패 사실을 로그로 남긴다 (조용히 접지 않는다)',
+  degradedLogs.some((m) => /마이그레이션.*실패/.test(m)), degradedLogs.join(' | '))
+ok('★ 실패를 경보로도 올린다 — 사용자가 Realtime 미적용을 알 수 있다',
+  await waitFor(() => reqs('POST', 'daemon_logs').some((s) => s.body.includes('스키마 마이그레이션 미완료'))))
+await mirror.stopMirror({ mode: 'paper', running: false })
+
 // 설정 자체가 없을 때
 delete process.env.SUPABASE_URL
 delete process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -382,6 +463,17 @@ const schema = await import('../engine/mirror/schema.mjs')
 const migrations = schema.loadMigrations()
 ok('마이그레이션 파일을 찾는다', migrations.length >= 1, `${migrations.length}건`)
 eq('첫 마이그레이션은 v1', migrations[0]?.version, 1)
+
+// ── ensureSchema 부분 실패 정책 (S1 리뷰 차단 1)
+mode = 'sqlfail-v0'
+const bare = await schema.ensureSchema(cfg, { log: () => {} })
+eq('★ v0(부트스트랩만)에서의 실패는 미러를 끈다 — 미러가 성립하지 않는 상태다', bare.ok, false)
+mode = 'sqlfail'
+const partial = await schema.ensureSchema(cfg, { log: () => {} })
+eq('★★ v1 이후의 부분 실패는 ok=true — 편의 기능이 본체를 죽이지 않는다', partial.ok, true)
+eq('버전은 마지막으로 성공한 값', partial.version, 1)
+ok('실패 사유를 반환한다(호출부가 알린다)', /실패/.test(partial.reason ?? ''), partial.reason)
+mode = 'ok'
 ok('버전 오름차순', migrations.every((m, i) => i === 0 || m.version > migrations[i - 1].version))
 ok('★ 각 마이그레이션은 자기 버전을 기록한다 (DDL과 함께 커밋/롤백)',
   migrations.every((m) => new RegExp(`schema_version[\\s\\S]*values \\(${m.version}\\)`).test(m.sql)))
@@ -405,6 +497,137 @@ ok('orders·fills에 client_key UNIQUE가 있다',
   (init0001.match(/client_key\s+text not null unique/gi) ?? []).length === 2)
 ok('★ 단계 3·4 테이블은 만들지 않는다 (§11-1 미결 — 값을 추측하지 않는다)',
   !/create table if not exists public\.(strategies|settings|daemon_commands)/i.test(init0001))
+
+// ---------------------------------------------------------------------------
+console.log('\n[8] Realtime publication — DELETE 이벤트 유출 방지 (§10 · S1 리뷰 차단 2)')
+//
+// Supabase Realtime(postgres_changes)은 **DELETE 이벤트에 RLS를 적용하지 않는다.**
+// 데몬이 행을 지우는 테이블을 publication에 넣으면, anon 키 + 프로젝트 URL만 가진 제3자가
+// 로그인 없이 "언제 어느 종목이 포지션에서 빠졌는가"를 실시간으로 받는다.
+// ---------------------------------------------------------------------------
+
+/** SQL 안의 `array['a', 'b']` 리터럴에서 테이블 이름을 뽑는다. 주석은 걸리지 않는다. */
+const tablesInArrays = (sql) =>
+  [...sql.matchAll(/array\[([^\]]*)\]/g)].flatMap((m) =>
+    [...m[1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]),
+  )
+
+const m0002 = migrations.find((m) => m.version === 2)?.sql ?? ''
+const m0003 = migrations.find((m) => m.version === 3)?.sql ?? ''
+const published = tablesInArrays(m0002)
+ok('0002는 3종만 등록한다', published.length > 0 && published.every((t) => ['daemon_heartbeat', 'orders', 'fills'].includes(t)),
+  published.join(','))
+ok('★★ positions·watchlist를 등록하지 않는다 — 청산 시점이 anon으로 샌다',
+  !published.includes('positions') && !published.includes('watchlist'))
+ok('★ 0003이 이미 등록된 프로젝트에서 둘을 되돌린다 (마이그레이션은 앞으로만 간다)',
+  /drop table/i.test(m0003) &&
+    ['positions', 'watchlist'].every((t) => tablesInArrays(m0003).includes(t)))
+ok('0003도 조건부 — 신규 설치(등록된 적 없음)에서도 던지지 않는다',
+  /if exists \(\s*select 1 from pg_publication_tables/i.test(m0003))
+
+// 이 불변식이 진짜 방어선이다: 구독 대상은 데몬이 지우지 않는 테이블이어야 한다.
+//
+// ★ **이 정적 검사를 "런타임 RPC 조회가 대신하니 중복"이라고 지우지 마라.** 둘은 다른
+//   방향을 막는다. selftest 의 실조회는 "publication 에 지우는 테이블이 새로 들어왔나"를
+//   본다. 반대로 **이미 구독 중인 orders·fills 에 새 삭제 경로가 생기는** 방향은 조회로
+//   못 잡는다 — 그때도 publication 목록은 그대로라 런타임은 정상으로 본다. 그 방향의
+//   유일한 방어선이 아래 소스 대조다.
+const idxSrc = readFileSync(new URL('../engine/mirror/index.mjs', import.meta.url), 'utf8')
+const deletedTables = [...idxSrc.matchAll(/remove\(cfg,\s*'([a-z_]+)'/g)].map((m) => m[1])
+ok('데몬이 행을 지우는 테이블을 찾았다(회귀 감지의 전제)', deletedTables.length > 0, deletedTables.join(','))
+ok('★★ 구독 대상 테이블은 데몬이 행을 지우지 않는다',
+  published.every((t) => !deletedTables.includes(t)),
+  `구독=${published.join(',')} / 삭제=${deletedTables.join(',')}`)
+
+// 0004 — 상태 조회 RPC. **anon에 열리면 "anon으로는 아무것도 못 읽는다"가 깨진다.**
+const m0004 = migrations.find((m) => m.version === 4)?.sql ?? ''
+const FN = 'public\\.realtime_publication_status\\(\\)'
+ok('★★ 조회 RPC의 PUBLIC 실행 권한을 회수한다', new RegExp(`revoke all on function ${FN} from public`, 'i').test(m0004))
+ok('★★ anon·authenticated에서도 회수한다',
+  new RegExp(`revoke all on function ${FN} from anon`, 'i').test(m0004) &&
+    new RegExp(`revoke all on function ${FN} from authenticated`, 'i').test(m0004))
+ok('service_role에만 부여한다', new RegExp(`grant execute on function ${FN} to service_role`, 'i').test(m0004))
+// 주석은 판정에서 뺀다 — 이 파일의 주석은 'DELETE 이벤트'·'security definer' 같은 낱말을
+// 설명 목적으로 쓰고 있어서, 원문 그대로 보면 코드가 아니라 설명에 걸린다.
+const code0004 = m0004.replace(/--[^\n]*/g, '').replace(/insert into public\.schema_version[^;]*;/i, '')
+ok('★ 읽기 전용 — 버전 기록 외에 DML·DDL이 없다',
+  !/\b(insert|update|delete|alter|drop|truncate|create\s+table)\b/i.test(code0004), code0004.match(/\b(insert|update|delete|alter|drop|truncate)\b/i)?.[0])
+ok('security definer를 쓰지 않는다 (카탈로그는 일반 롤도 읽는다 — 권한 상승 경로를 만들지 않는다)',
+  !/security definer/i.test(code0004) && /security invoker/i.test(code0004))
+ok('search_path를 고정한다', /set search_path\s*=/i.test(code0004))
+ok('★ replica identity도 함께 읽는다 (full이면 DELETE 페이로드에 행 전체가 실린다)',
+  /relreplident/i.test(m0004))
+
+// ---------------------------------------------------------------------------
+console.log('\n[9] supabase-selftest.mjs — 성공 위장 금지 (재리뷰 차단 1·2)')
+//
+// 이 스크립트의 유일한 실패 방식은 "확인 못 한 것을 정상으로 적는 것"이다. 실제 프로세스를
+// 스텁 프로젝트 상대로 돌려 종료 코드와 출력을 잠근다. (spawnSync는 부모의 이벤트 루프를
+// 막아 스텁 서버가 응답하지 못하므로 반드시 비동기 spawn이다.)
+// ---------------------------------------------------------------------------
+
+const { spawn } = await import('node:child_process')
+const { fileURLToPath } = await import('node:url')
+const SELFTEST = fileURLToPath(new URL('./supabase-selftest.mjs', import.meta.url))
+selftestVersion = LATEST // 밀린 마이그레이션 없음 → exec_sql을 부르지 않는다
+
+const runSelftest = (stubMode) =>
+  new Promise((resolve) => {
+    mode = stubMode
+    const child = spawn(process.execPath, [SELFTEST], {
+      env: {
+        ...process.env,
+        SUPABASE_URL: `http://127.0.0.1:${port}`,
+        SUPABASE_SERVICE_ROLE_KEY: 'SERVICEKEY',
+        SUPABASE_ANON_KEY: '', // RLS 절은 건너뛴다 — 여기서 보려는 것은 [4]다
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = ''
+    child.stdout.on('data', (c) => (out += c))
+    child.stderr.on('data', (c) => (out += c))
+
+    // spawn 자체가 실패하면 Node는 'close'를 내지 않는다 → promise가 영원히 pending 이고
+    // 테스트는 실패가 아니라 **행**으로 끝난다(요약도 종료 코드도 없이). 반드시 닫는다.
+    let settled = false
+    const finish = (code, extra = '') => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      mode = 'ok'
+      resolve({ code, out: out + extra })
+    }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish(null, '\n[테스트] 30초 안에 끝나지 않아 자식을 종료했다')
+    }, 30_000)
+    child.on('error', (e) => finish(null, `\n[테스트] spawn 실패: ${e.message}`))
+    child.on('close', (code) => finish(code))
+  })
+
+const safeRun = await runSelftest('selftest-ok')
+eq('정상 프로젝트는 exit 0', safeRun.code, 0)
+ok('정상 프로젝트는 ✅로 끝난다', safeRun.out.includes('✅'), safeRun.out)
+ok('구독 3종 등록을 확인해 보고한다', /구독 3종 등록 확인/.test(safeRun.out))
+ok('positions·watchlist 미등록을 확인해 보고한다', /positions·watchlist 미등록 확인/.test(safeRun.out))
+
+const leakRun = await runSelftest('selftest-leak')
+eq('★★ 유출 상태는 exit 1', leakRun.code, 1)
+// 문구를 유출 판정에만 걸리게 좁힌다 — 넓게 잡으면 정상 출력의
+// "positions·watchlist 미등록 확인"에도 매칭돼 반대 상태를 통과시킨다.
+ok('★★ positions 등록을 유출로 지목한다',
+  /positions[^\n]*publication 에 등록돼 있습니다/.test(leakRun.out), leakRun.out)
+ok('★ replica identity full을 지목한다', /replica identity 가 full/.test(leakRun.out))
+ok('★ 목록에 없는 테이블이 구독 중이면 보고한다 (하드코딩 목록의 사각지대)',
+  /예상 밖[^\n]*daily_risk/.test(leakRun.out))
+ok('유출 상태에서 ✅로 끝나지 않는다', !leakRun.out.includes('✅') && leakRun.out.includes('❌'))
+
+const noRpcRun = await runSelftest('selftest-norpc')
+eq('★ RPC 부재는 exit 1 — 확인 못 한 것을 통과로 접지 않는다', noRpcRun.code, 1)
+ok('★★ "확인 불가"로 말한다 (성공 위장 금지)', /확인하지 못했습니다/.test(noRpcRun.out), noRpcRun.out)
+ok('★★ RPC가 없는데 등록됐다고 단언하지 않는다', !/구독 3종 등록 확인/.test(noRpcRun.out))
+ok('스크립트가 예외로 죽지 않는다 (구버전 프로젝트에서도 끝까지 돈다)',
+  /\[4\] Realtime publication/.test(noRpcRun.out) && !/Error:/.test(noRpcRun.out))
 
 // ---------------------------------------------------------------------------
 server.close()

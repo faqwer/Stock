@@ -16,6 +16,7 @@ import {
   REQUIRED_KEYS,
   supabaseKeyRole,
   valueOf,
+  warningsFor,
   writeEnvKeys,
 } from './envFile'
 import { loadMaskTargets } from './webPush'
@@ -163,46 +164,6 @@ const FIELDS: Record<string, FieldSpec> = {
         : '일일 손실 한도: -20 ~ -0.5 사이의 **음수**여야 합니다 (예: -5).'
     },
   },
-}
-
-/**
- * 값 자체는 유효하지만 알려야 하는 것.
- *
- * **막지 않고 알린다.** 계좌번호 자릿수처럼 "거의 항상 8자리지만 단정할 근거가 우리에게 없는"
- * 값은 거부하면 정상 사용자를 못 쓰게 만들 수 있다. 반대로 조용히 넘기면 오타가 주문 시점에야
- * 드러난다 — 그 사이를 경고가 메운다.
- */
-function warningsFor(key: string, value: string): string[] {
-  if (key === 'KIS_RATE_LIMIT_PER_SEC' && Number(value) > 1) {
-    return [
-      '모의계좌 실측 한도는 초당 1건입니다. 1을 넘기면 시세 조회가 EGW00201로 실패해 손절 감시에 구멍이 생깁니다(2026-07-29 실측). 실전 계좌로 옮길 때만 올리세요.',
-    ]
-  }
-  if (key === 'KIS_CANO' && value.length !== 8) {
-    return [`계좌번호가 ${value.length}자리입니다. KIS 종합계좌번호는 보통 앞 8자리입니다 — 오타가 아닌지 확인하세요.`]
-  }
-  if (key === 'KIS_ACNT_PRDT_CD' && value.length !== 2) {
-    return [`상품코드가 ${value.length}자리입니다. 보통 2자리(예: 01)입니다 — 오타가 아닌지 확인하세요.`]
-  }
-  if (key === 'SUPABASE_SERVICE_ROLE_KEY') {
-    const role = supabaseKeyRole(value)
-    if (role === 'anon') {
-      return [
-        'anon(공개) 키로 보입니다. 데몬은 RLS를 우회해 써야 하므로 service_role 키가 필요합니다 — anon 키로는 쓰기가 전부 거부되고, 화면에는 "미러가 안 올라간다"로만 보입니다. Project Settings → API 에서 service_role 을 복사하세요.',
-      ]
-    }
-    if (role === null) {
-      return [
-        '키 형식을 알아보지 못했습니다. service_role 키가 맞는지 확인하세요 — 잘못된 키는 기동 시점에야 드러납니다.',
-      ]
-    }
-  }
-  if (key === 'POLL_HOLDING_SEC' && Number(value) > 60) {
-    return [
-      `보유 종목 폴링이 ${value}초입니다. 손절 판정이 그만큼 늦어집니다 — 급락 시 손절선을 크게 지나친 가격에 체결될 수 있습니다.`,
-    ]
-  }
-  return []
 }
 
 // ---------------------------------------------------------------------------

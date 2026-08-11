@@ -11,6 +11,8 @@
 
 | 날짜 | 뒤집힌 항목 | 이전 결정 | 새 결정 | 근거 |
 |---|---|---|---|---|
+| 2026-08-11 | S1 실계정 실측 | "publication 소유자 문제로 실패할 수 있다"는 **가설** | **v1~v4 전부 적용 성공 · `security invoker`로 카탈로그 읽힘 · RPC anon 호출 401(42501) · publication 3종/replica identity default/RLS 정상** — §19.0에 못박음 | 사용자 실계정 관측 2026-08-11. **다음 세션은 이 4건을 다시 검증하지 않는다** |
+| 2026-08-11 | Realtime publication 대상 (§3.4·§10) | 5종 — `daemon_heartbeat`·`positions`·`watchlist`·`orders`·`fills` | **3종 — `daemon_heartbeat`·`orders`·`fills`.** `positions`·`watchlist`는 **폴링 전용**으로 내린다 | S1 리뷰 차단 2 — Realtime의 `postgres_changes`는 **DELETE 이벤트에 RLS를 적용하지 않는다**. 데몬은 청산·후보 탈락 시 이 두 테이블의 행을 실제로 지우므로(`engine/mirror/index.mjs`), 등록하면 anon 키만 가진 제3자가 **로그인 없이** 청산 시점을 실시간 수신한다 → §4.2의 QR 안전 근거가 깨진다. fail-closed로 뺀다 |
 | 2026-08-11 | §9 하트비트 판정 옵션 | A/B/C 세 안 제시 후 사용자 결정 대기 | **안 A** — 단일 임계값 60초, 배지 + 배너 (§9) | 사용자 결정 |
 | 2026-08-11 | 웹 프로젝트 위치 | `web/` 신설, `frontend/`는 손대지 않고 단계 2.5에서 도메인 이관 | **`frontend/`를 개편**해 Supabase 뷰어로 전환 (§2·§6) | 사용자 결정 |
 | 2026-08-11 | `frontend/api/quote.ts`(KIS 서버리스 프록시) | 유지(스냅샷 뷰어와 함께) | **폐기** — 재설계 원칙 "KIS 앱키는 로컬 `.env`를 벗어나지 않는다" 위배. 웹은 Supabase만 읽는다 (§2·§6.3) | 웹 위치 결정의 파생 함의 |
@@ -170,7 +172,7 @@ create policy <t>_read on public.<t>
 | 데이터 | 갱신 방식 | 이유 |
 |---|---|---|
 | `daemon_heartbeat` | **30초 폴링 + Realtime 구독 시도** | 살아있는지 자주 확인해야 한다. Realtime 실패 시 폴링으로 자동 폴백 |
-| `positions`·`watchlist` | Realtime 구독 + 60초 백업 폴링 | 데몬이 변경 시에만 push하므로 조용할 때가 많다. Realtime이 즉시성을 준다 |
+| `positions`·`watchlist` | **60초 폴링만 (Realtime 구독 금지)** | **DELETE 이벤트가 RLS를 우회한다** — 이 두 테이블은 데몬이 행을 지우므로 구독을 열면 anon만으로 청산 시점이 샌다(갱신 이력 2026-08-11). **S5는 이 둘에 `postgres_changes`를 붙이지 않는다.** 잃는 것은 즉시성뿐이고, 백업 폴링이 원래 폴백이었다 |
 | `daily_risk`·`regime` | 60초 폴링 | 하루 몇 번만 바뀐다 — 구독 대신 폴링이 단순 |
 | `orders`·`fills` | Realtime 구독 + 진입 시 재조회 | 체결 알림은 데몬이 카톡으로 보내지만, 웹도 즉시 반영돼야 사용자가 상황을 이해한다 |
 | `daemon_logs` | 로그 화면 진입 시 최근 200건 조회 | 상시 스트리밍은 무료 티어 대역폭 낭비 |
@@ -270,14 +272,16 @@ create policy <t>_read on public.<t>
 
 각 화면이 어떤 테이블을 읽는지, `dry_run` 파티션 처리를 표로 못박는다.
 
+> **`orders`·`fills`가 Realtime을 유지하는 근거.** 데몬은 이 둘에 append만 한다(`insertIgnoreDuplicates`). `daemon_heartbeat`는 upsert만 한다. **DELETE가 나지 않는 테이블만 publication에 남긴다** — 이 불변식은 `scripts/test-supabase-mirror.mjs` [8]절이 `index.mjs` 소스와 대조해 지킨다.
+
 | 화면 | 읽는 테이블 | `dry_run` 처리 | 갱신 |
 |---|---|---|---|
 | **온보딩** | (없음 — auth API만) | — | — |
 | **메인 헤더** | `daemon_heartbeat` | 무관(테이블에 축 없음) | 30초 폴링 + Realtime |
 | **국면 배지** | `regime` (오늘 KST) | 무관 | 60초 폴링 |
 | **일일리스크** | `daily_risk` (오늘 KST) | 토글 반영 | 60초 폴링 |
-| **보유 포지션 리스트** | `positions` | 토글 반영 | Realtime + 60초 백업 |
-| **관심종목 리스트** | `watchlist` | 토글 반영 | Realtime + 60초 백업 |
+| **보유 포지션 리스트** | `positions` | 토글 반영 | **60초 폴링만** (§3.4) |
+| **관심종목 리스트** | `watchlist` | 토글 반영 | **60초 폴링만** (§3.4) |
 | **최근 체결** | `fills` (최근 24h) | 토글 반영 | Realtime |
 | **종목 상세 오버레이** | `positions` 1건 + `orders`·`fills` 필터 | 토글 반영 | 진입 시 재조회 |
 | **로그 화면** | `daemon_logs` (level in warn/error, 최근 200건) | 무관 | 진입 시 조회 + "새로고침" 버튼 |
@@ -412,7 +416,7 @@ create policy <t>_read on public.<t>
 | 키 | 값 | 성격 |
 |---|---|---|
 | `VITE_APP_MIN_DAEMON_VERSION` | `1` (예시) | 공개 상수 — 번들에 박힘 |
-| `VITE_APP_MIN_SCHEMA_VERSION` | `2` (예시) | 공개 상수 — 번들에 박힘 |
+| `VITE_APP_MIN_SCHEMA_VERSION` | `3` | 공개 상수 — 번들에 박힘. v3 = Realtime publication에서 `positions`·`watchlist`가 빠진 상태(§10). **v4는 selftest 전용 RPC라 웹의 최소 요구가 아니다** |
 
 **등록하지 않는 것 (금지):**
 
@@ -486,26 +490,30 @@ create policy <t>_read on public.<t>
 | `watchlist` 인덱스도 필요 없음 | 같은 이유 | — |
 | `fills` 조회는 `filled_at desc` + `dry_run` 필터 | `filled_at desc` 인덱스는 이미 있음. 추가 인덱스 무의미(데이터량 소량) | — |
 | `daily_risk` (`trade_date desc, dry_run`) 인덱스 | 오늘 1건 조회지만 다른 날 조회 유즈케이스 대비 | **선택 — 안 넣는다** (YAGNI) |
-| Supabase Realtime publication에 테이블 추가 | Realtime 구독은 기본 `supabase_realtime` publication에 있어야 한다 | **필수 — `positions`·`watchlist`·`fills`·`orders`·`daemon_heartbeat`** |
+| Supabase Realtime publication에 테이블 추가 | Realtime 구독은 기본 `supabase_realtime` publication에 있어야 한다 | **필수 — `daemon_heartbeat`·`orders`·`fills` 3종만.** `positions`·`watchlist`는 **제외**(아래) |
 
-**결론: `0002_web_viewer.sql`은 Realtime publication 추가만 담는다.**
+**결론: `0002_web_viewer.sql`은 Realtime publication 추가만 담는다.** (구현 확정본은 `supabase/migrations/0002_web_viewer.sql` — 조건부 `add table` + 자기 검증.)
 
-```sql
--- 예시 (구현 세션에서 실측 후 확정)
-alter publication supabase_realtime add table
-  public.daemon_heartbeat,
-  public.positions,
-  public.watchlist,
-  public.orders,
-  public.fills;
+**`positions`·`watchlist`를 뺀 이유 (S1 리뷰 차단 2, 2026-08-11).** Supabase Realtime의 `postgres_changes`는 **DELETE 이벤트에 RLS를 적용하지 않는다**(문서화된 제약 — old record를 정책으로 거를 수 없다). 데몬은 청산·후보 탈락 시 이 두 테이블의 행을 실제로 지운다(`engine/mirror/index.mjs`의 `remove()`). 등록하면 anon 키 + 프로젝트 URL만 가진 제3자가 로그인 없이 "언제 어느 종목이 빠졌는가"를 실시간으로 받는다 — §4.2가 QR 배포의 안전 근거로 삼은 "로그인 없이는 아무것도 못 읽는다"가 깨진다. **fail-closed로 뺀다.** 백업 폴링이 이미 §3.4에 있으므로 조회 기능 자체는 그대로 성립하고, 잃는 것은 이 두 테이블의 실시간성뿐이다.
+> 소프트 삭제(`deleted_at` UPDATE)로 바꾸면 실시간성을 되찾을 수 있으나 매매 인접 코드와 스키마를 함께 건드려야 한다 — 이 단계의 범위가 아니다.
 
-insert into public.schema_version (version) values (2) on conflict do nothing;
-notify pgrst, 'reload schema';
-```
+**`0003_realtime_no_delete_leak.sql`이 따라붙는 이유.** `engine/mirror/schema.mjs`는 `version > 현재값`인 파일만 적용한다. 초판 0002(5종 등록)를 이미 적용한 프로젝트는 v2라 0002를 다시 읽지 않으므로, 파일만 고치면 그 프로젝트에는 두 테이블이 영원히 남는다. 마이그레이션은 앞으로만 간다 — 그래서 **0002는 신규 설치가 애초에 등록하지 않도록 고치고, 이미 등록된 프로젝트는 0003이 조건부 `drop table`로 되돌린다.** 두 경로가 같은 상태로 수렴한다. **`VITE_APP_MIN_SCHEMA_VERSION`은 `3`이다**(§8.2 예시의 `2`를 갱신).
 
-**멱등성 확인 필요:** `alter publication ... add table`이 이미 있는 테이블에 대해 실패할 수 있다. 구현 세션에서 확인해 안전한 형태로 감싼다(예: `do $$ ... exception when ... $$`).
+**멱등성:** `alter publication ... add table`은 이미 등록된 테이블에 SQLSTATE 42710으로 던지고, `drop table`은 등록돼 있지 않으면 던진다. 두 파일 모두 `pg_publication_tables`를 먼저 조회하는 조건부 형태로 감쌌다.
 
-> **웹 코드가 Realtime 실패 시 폴링으로 폴백하므로 이 마이그레이션이 실패해도 화면은 돈다.** 단, 사용자 경험이 저하되므로 로그로 알린다.
+**`0004_realtime_status_rpc.sql` — 상태 조회 RPC (S1 재리뷰).** `pg_publication_tables`는 pg_catalog 뷰라 PostgREST로 직접 못 읽는다. 그래서 `supabase-selftest.mjs`가 "스키마 v2가 적용됐으니 3종이 등록됐을 것"이라고 **추정**했고, 그 추정이 틀린 상태에서 "3종 등록"이라고 단언했다(성공 위장). **추정을 조회로 바꾼다.** 또한 0003은 1회성이라 재발을 못 잡는다 — 사용자가 대시보드의 테이블별 Realtime 토글로 `positions`를 다시 켜면 v3는 이미 기록돼 있어 0003이 다시 돌지 않는다. 조회만이 그 상태를 본다.
+
+| 항목 | 결정 |
+|---|---|
+| 함수 | `public.realtime_publication_status()` → `(table_name text, replica_identity text)` |
+| 권한 | `revoke all from public/anon/authenticated` + `grant execute to service_role`. **anon에 열리면 "anon으로는 아무것도 못 읽는다"가 깨진다** — 0000의 `exec_sql`과 같은 형태 |
+| `security` | **invoker(기본값).** `pg_publication_tables`·`pg_class`는 일반 롤도 읽는 카탈로그라 definer가 필요 없다 — definer는 권한 상승 경로를 새로 만드는 셈이다. `search_path`는 고정 |
+| 부수효과 | 없음(`stable`, select만) |
+| `replica_identity`를 함께 읽는 이유 | 남은 3종이 안전한 근거의 절반이 "DELETE 페이로드에 PK밖에 안 실린다"는 점이다. 대시보드에서 `old_record` 수신을 켜면 `replica identity full`이 걸리고 같은 유출이 되살아난다. 한 번의 왕복으로 함께 본다 |
+
+> **`VITE_APP_MIN_SCHEMA_VERSION`은 `3`으로 둔다(v4로 올리지 않는다).** 이 값은 "웹 코드가 기대하는 최소 스키마"이고, v4는 selftest 전용 RPC라 웹이 쓰지 않는다. 4로 올리면 웹이 근거 없이 "데몬 업데이트 필요" 배너를 띄운다(§7).
+
+> **웹 코드가 Realtime 실패 시 폴링으로 폴백하므로 이 마이그레이션이 실패해도 화면은 돈다.** **미러도 산다** — `ensureSchema`는 부트스트랩된 스키마가 있는 상태(version > 0)의 마이그레이션 실패를 `ok:true`로 접고 사유를 로그·`daemon_logs` 경보로 남긴다(S1 리뷰 차단 1). hosted 프로젝트에서 `supabase_realtime` publication 소유자가 `exec_sql` 소유자와 다르면 실제로 "must be owner of publication"이 난다 — 그때 편의 기능이 원격 감시의 본체(포지션·하트비트·경보로그 push)를 인질로 잡으면 안 된다.
 
 ---
 
@@ -549,7 +557,7 @@ notify pgrst, 'reload schema';
 
 | # | 세션 | 담당 | 산출물 | 검증 |
 |---|---|---|---|---|
-| **S1** | Supabase Realtime publication + `SUPABASE_ANON_KEY` 필드 | trading-engineer | `supabase/migrations/0002_web_viewer.sql` · `gui/main/settings.ts`에 필드 추가 · `.env.example` 갱신 | `scripts/supabase-selftest.mjs`에 publication 확인 추가. anon 키를 service_role 칸에 넣으면 거부 (`test-env-config.mjs`에 케이스 추가) |
+| **S1** | Supabase Realtime publication + `SUPABASE_ANON_KEY` 필드 | trading-engineer | `supabase/migrations/0002_web_viewer.sql`(+리뷰 후 `0003_realtime_no_delete_leak.sql`) · `gui/main/settings.ts`에 필드 추가 · **`gui/renderer/.../SettingsView.tsx`에 입력칸 추가**(§11.1의 "등록됨/미등록만 표시"는 화면 규약이다 — 입력칸이 없으면 사용자가 값을 넣을 방법 자체가 없다) · `.env.example` 갱신 | `scripts/supabase-selftest.mjs`에 publication 확인 추가. anon 키를 service_role 칸에 넣으면 거부 (`test-env-config.mjs`에 케이스 추가) |
 | **S2** | `frontend/` 전면 폐기 + 값 백업 (§6.3) | trading-engineer | (1) `docs/legacy-frontend-assets/` 신설: `3themes.css.txt`(라이트·다크·엑셀 세 블록 원문 + `color-scheme`·body·scrollbar 부수 규칙 포함) · `disclaimer-text.txt`(문구 한 줄) · `README.txt`(삭제 조건). (2) `frontend/src/` 전체 삭제 · `frontend/api/` 삭제 · `frontend/public/state/snapshot.json` 삭제 · `vercel.json`의 `functions` 블록 삭제 · `package.json`에서 `lightweight-charts`·`@vercel/node` 제거 · `index.html`에서 폐기 대상 참조 정리(FOUC 스크립트는 S3까지 임시 유지) | 백업 파일이 존재하고 원문과 diff 0. `frontend/src/` 비어 있음. `frontend/`에 KIS 관련 grep 결과 0. **빌드는 이 시점에 실패하는 것이 정상** — S3가 채운다 |
 | **S3** | `src/` 뼈대 + 이관 값 반영 + Supabase 클라이언트 + 온보딩 | dashboard-designer + trading-engineer | `frontend/package.json`에 `@supabase/supabase-js` 추가. **designer:** `src/main.tsx`·`App.tsx` 골격 · 신규 `src/index.css`(백업 `3themes.css.txt`의 3테마 팔레트 값을 그대로 이관, 전역 리셋·body·스크롤바 등 새로 작성) · `hooks/useTheme.ts` · `index.html`의 FOUC 인라인 스크립트를 새 localStorage 키에 맞춰 갱신 · `lib/constants.ts`(`DISCLAIMER_TEXT`는 백업 `disclaimer-text.txt` 원문 그대로) · `components/Disclaimer.tsx`·`ThemeToggle.tsx`. **engineer:** `lib/{supabase,config,freshness,types}.ts` · `hooks/useSession.ts` · `routes/Onboarding.tsx` + `/callback` 처리 · `App.tsx`의 세션 게이트 배선. **완료 시 백업 삭제 가능** (README 절차 따라) | `npx tsc --noEmit` 통과. 로컬 `npm --prefix frontend run dev` — 3테마 전환 시 라이트/다크/엑셀 색이 원본과 시각적으로 동일한지 확인(스크린샷 대조). Supabase URL·anon 입력 → 매직링크 발송 → 세션 확립 수동 확인 |
 | **S4** | 메인 화면 뼈대: 헤더(모드·하트비트 안 A) + 국면 + 일일리스크 | dashboard-designer | `routes/Main.tsx` · `hooks/useHeartbeat`·`useRegime`·`useDailyRisk` · `lib/freshness.ts` (§9 안 A 규칙 반영) · `dry_run` 토글 + 배너 · `Disclaimer` 배치 | 로컬 웹에서 자기 Supabase에 붙어 데이터가 표시되는지 확인. 하트비트 60초 임계 경계 수동 테스트 (데몬 정지 → 배너 확인) |
@@ -730,7 +738,18 @@ notify pgrst, 'reload schema';
 
 ## 19. 확인 필요 (구현 세션에서 실측)
 
-- `alter publication supabase_realtime add table ...`의 멱등 형태 (재실행 시 실패 가능성)
+### 19.0 S1 실측 완료 (2026-08-11, 사용자 실계정) — **재검증 불필요**
+
+| 관측 | 결과 |
+|---|---|
+| 마이그레이션 자동 적용 | **v1 → v2 → v3 → v4 전부 성공.** `must be owner of publication`은 **발생하지 않았다** — 가설이었고, 실계정에서는 재현되지 않는다 |
+| `0004` RPC의 `security invoker` | **카탈로그가 읽힌다.** `[4]`가 `daemon_heartbeat(default) · fills(default) · orders(default)` 반환 → **`security definer` 전환 불필요** |
+| RPC 권한 회수 | **확인.** anon 호출 시 `401 {"code":"42501","message":"permission denied for function realtime_publication_status"}` |
+| publication 상태 | `positions`·`watchlist` **미등록 확인** · replica identity 전부 `default` · RLS 정상 |
+
+> **이 4건을 다시 검증하지 않는다.** 부분 실패 경로(`ensureSchema`가 `ok:true`로 접는 길)는 여전히 코드로 살아 있지만, 그 트리거였던 소유자 가설은 이 프로젝트에서 관측되지 않았다.
+
+- ~~`alter publication supabase_realtime add table ...`의 멱등 형태~~ **해결(S1) + 실측 완료** — `pg_publication_tables` 조건부 add/drop
 - Supabase Auth 매직링크의 무료 티어 발송 한도 (예상: 하루 수십~수백 건)
 - Vercel Preview 배포 URL 패턴(와일드카드 vs 명시적 등록 필요) — Supabase Redirect URL 화이트리스트에 정확히 어떻게 넣는지
 - Supabase JS 클라이언트가 `localStorage` 세션을 저장하는 정확한 키 이름 (온보딩 화면에서 세션 리셋 시 사용)
