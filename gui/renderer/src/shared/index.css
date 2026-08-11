@@ -1,0 +1,285 @@
+/* ── 전역 리셋 및 기반 스타일 ──────────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* =========================================================================
+   테마 토큰 — data-theme 속성으로 전환 (라이트=기본 / 다크 / 엑셀)
+   컴포넌트 CSS는 색·radius·숫자폰트를 모두 아래 토큰으로 참조한다.
+
+   출처: 구 `frontend/src/index.css` (단계 2 S2a에서 이 트리로 이관).
+   원문 전문은 `docs/legacy-frontend-assets/3themes.css.txt`에 남아 있다.
+
+   **엑셀 팔레트는 사용자 자산이다** — 실제 엑셀 조건부서식 색을 차용했다.
+   재구성 비용이 크므로 값을 임의로 바꾸지 않는다.
+
+   지금 소비자가 없는 토큰이 18종쯤 남아 있다(--fstop-* · --rationale-idx-* ·
+   --conflict-idx-* · --color-delete* · --tone-buy-* 등). **일부러 남긴다** —
+   팔레트는 세 테마가 짝을 이룰 때만 의미가 있고, 화면이 늘면 곧 다시 쓰인다.
+   반면 --chart-* 는 소비자(CandleChart)가 폐기와 함께 사라져 같이 지웠다.
+   ========================================================================= */
+:root {
+  color-scheme: light;
+
+  --font-sans: 'Pretendard Variable', 'Pretendard', -apple-system, BlinkMacSystemFont,
+    'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif;
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Consolas', 'D2Coding', 'Menlo', monospace;
+  /* 숫자 표시용 폰트 — 엑셀 모드에서만 모노스페이스로 전환 */
+  --font-numeric: var(--font-sans);
+
+  /* 구조: 표면/보더/텍스트 */
+  --color-bg: #ffffff;
+  --color-surface: #f9fafb;
+  --color-surface-raised: #ffffff;
+  --color-surface-hover: #f3f4f6;
+  --color-border: #e5e7eb;
+  --color-border-strong: #e5e7eb;
+  --color-text-primary: #111827;
+  --color-text-secondary: #374151;
+  --color-text-muted: #6b7280;
+  --color-text-faint: #9ca3af;
+  --color-accent: #2563eb;
+  --color-accent-soft-bg: #eff6ff;
+
+  --scrollbar-track: #f3f4f6;
+  --scrollbar-thumb: #d1d5db;
+  --scrollbar-thumb-hover: #9ca3af;
+
+  /* 등락(한국 관례: 상승=빨강, 하락=파랑) */
+  --color-up: #dc2626;
+  --color-down: #2563eb;
+  --color-flat: #374151;
+
+  /* 의미 텍스트(리스트 라벨·불릿) */
+  --color-success: #059669;
+  --color-danger: #dc2626;
+  --color-highlight: #2563eb;
+  --color-risk: #f97316;
+  --color-note: #7c3aed;
+
+  /* 톤 배지(판정/등급/감성 5단계) — bg/fg/border */
+  --tone-strong-bg: #dcfce7; --tone-strong-fg: #14532d; --tone-strong-border: #16a34a;
+  --tone-buy-bg: #d1fae5;    --tone-buy-fg: #065f46;    --tone-buy-border: #059669;
+  --tone-neutral-bg: #f3f4f6;--tone-neutral-fg: #374151;--tone-neutral-border: #9ca3af;
+  --tone-caution-bg: #fff7ed;--tone-caution-fg: #7c2d12;--tone-caution-border: #f97316;
+  --tone-danger-bg: #fee2e2; --tone-danger-fg: #7f1d1d; --tone-danger-border: #dc2626;
+
+  /* 보조: 지연배지/경고 */
+  --color-warn-fg: #b45309;
+  --color-warn-bg: #fef3c7;
+  --color-warn-border: #fde68a;
+
+  /* rationale/conflict 인덱스 칩 */
+  --rationale-idx-bg: #dbeafe; --rationale-idx-fg: #1d4ed8;
+  --conflict-idx-bg: #fed7aa;  --conflict-idx-fg: #c2410c;
+
+  /* 펀더멘털 손절 박스 */
+  --fstop-bg: #fff7ed;
+  --fstop-border: #fed7aa;
+  --fstop-accent: #ea580c;
+  --fstop-label: #9a3412;
+  --fstop-text: #7c2d12;
+
+  /* 삭제 버튼 */
+  --color-delete: #d1d5db;
+  --color-delete-active: #ef4444;
+  --color-delete-bg: #fee2e2;
+
+  /* 엑셀 헤더(엑셀 모드에서만 시각적으로 사용) */
+  --excel-header-bg: transparent;
+  --excel-header-fg: var(--color-text-secondary);
+
+  /* radius — 엑셀 모드에서 0(격자)로 */
+  --radius-card: 0.75rem;
+  --radius-box: 0.5rem;
+  --radius-pill: 9999px;
+  --radius-sm: 0.375rem;
+}
+
+/* ── 다크 ─────────────────────────────────────────────── */
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --color-bg: #0f172a;
+  --color-surface: #1e293b;
+  --color-surface-raised: #1e293b;
+  --color-surface-hover: #334155;
+  --color-border: #334155;
+  --color-border-strong: #475569;
+  --color-text-primary: #f1f5f9;
+  --color-text-secondary: #cbd5e1;
+  --color-text-muted: #94a3b8;
+  --color-text-faint: #64748b;
+  --color-accent: #60a5fa;
+  --color-accent-soft-bg: #1e3a8a;
+
+  --scrollbar-track: #1e293b;
+  --scrollbar-thumb: #475569;
+  --scrollbar-thumb-hover: #64748b;
+
+  --color-up: #f87171;
+  --color-down: #60a5fa;
+  --color-flat: #cbd5e1;
+
+  --color-success: #34d399;
+  --color-danger: #f87171;
+  --color-highlight: #60a5fa;
+  --color-risk: #fb923c;
+  --color-note: #a78bfa;
+
+  --tone-strong-bg: #065f46; --tone-strong-fg: #a7f3d0; --tone-strong-border: #34d399;
+  --tone-buy-bg: #064e3b;     --tone-buy-fg: #6ee7b7;    --tone-buy-border: #10b981;
+  --tone-neutral-bg: #334155; --tone-neutral-fg: #cbd5e1;--tone-neutral-border: #64748b;
+  --tone-caution-bg: #4a2c0f; --tone-caution-fg: #fdba74;--tone-caution-border: #f97316;
+  --tone-danger-bg: #4c1d1d;  --tone-danger-fg: #fca5a5; --tone-danger-border: #ef4444;
+
+  --color-warn-fg: #fcd34d;
+  --color-warn-bg: #422006;
+  --color-warn-border: #854d0e;
+
+  --rationale-idx-bg: #1e3a8a; --rationale-idx-fg: #bfdbfe;
+  --conflict-idx-bg: #5c2e0e;  --conflict-idx-fg: #fed7aa;
+
+  --fstop-bg: #422006;
+  --fstop-border: #854d0e;
+  --fstop-accent: #fb923c;
+  --fstop-label: #fdba74;
+  --fstop-text: #fed7aa;
+
+  --color-delete: #64748b;
+  --color-delete-active: #f87171;
+  --color-delete-bg: #4c1d1d;
+
+  --excel-header-bg: transparent;
+  --excel-header-fg: var(--color-text-secondary);
+}
+
+/* ── 엑셀(스프레드시트 그리드 룩) ────────────────────────
+   실제 엑셀 조건부서식 색을 차용: 좋음=#C6EFCE/#006100, 보통=#FFEB9C/#9C6500,
+   나쁨=#FFC7CE/#9C0006. 격자=#C6C6C6, 헤더=엑셀 녹색 #217346. */
+[data-theme='excel'] {
+  color-scheme: light;
+  --font-numeric: var(--font-mono);
+
+  --color-bg: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-hover: #e8f0e3;
+  --color-border: #c6c6c6;
+  --color-border-strong: #217346;
+  --color-text-primary: #1a1a1a;
+  --color-text-secondary: #333333;
+  --color-text-muted: #595959;
+  --color-text-faint: #808080;
+  --color-accent: #217346;
+  --color-accent-soft-bg: #d8e8d3;
+
+  --scrollbar-track: #f0f0f0;
+  --scrollbar-thumb: #c6c6c6;
+  --scrollbar-thumb-hover: #999999;
+
+  --color-up: #d32f2f;
+  --color-down: #1565c0;
+  --color-flat: #333333;
+
+  --color-success: #006100;
+  --color-danger: #9c0006;
+  --color-highlight: #1565c0;
+  --color-risk: #9c6500;
+  --color-note: #5b3f8c;
+
+  --tone-strong-bg: #c6efce; --tone-strong-fg: #006100; --tone-strong-border: #217346;
+  --tone-buy-bg: #c6efce;     --tone-buy-fg: #006100;    --tone-buy-border: #2e7d32;
+  --tone-neutral-bg: #f2f2f2; --tone-neutral-fg: #3f3f3f;--tone-neutral-border: #c6c6c6;
+  --tone-caution-bg: #ffeb9c; --tone-caution-fg: #9c6500;--tone-caution-border: #d6a300;
+  --tone-danger-bg: #ffc7ce;  --tone-danger-fg: #9c0006; --tone-danger-border: #d32f2f;
+
+  --color-warn-fg: #9c6500;
+  --color-warn-bg: #ffeb9c;
+  --color-warn-border: #d6a300;
+
+  --rationale-idx-bg: #ddebf7; --rationale-idx-fg: #1565c0;
+  --conflict-idx-bg: #ffeb9c;  --conflict-idx-fg: #9c6500;
+
+  --fstop-bg: #fff2cc;
+  --fstop-border: #ffe599;
+  --fstop-accent: #bf9000;
+  --fstop-label: #7f6000;
+  --fstop-text: #7f6000;
+
+  --color-delete: #999999;
+  --color-delete-active: #d32f2f;
+  --color-delete-bg: #ffc7ce;
+
+  --excel-header-bg: #217346;
+  --excel-header-fg: #ffffff;
+
+  --radius-card: 0;
+  --radius-box: 0;
+  --radius-pill: 2px;
+  --radius-sm: 0;
+}
+
+html {
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background-color: var(--color-bg);
+  color: var(--color-text-primary);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  margin: 0;
+  line-height: 1.3;
+}
+
+p {
+  margin: 0;
+}
+
+ul, ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+button {
+  font-family: inherit;
+}
+
+/* 접근성: 포커스 링 */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* 스크롤바 얇게 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+/* 엑셀 모드: 모노스페이스 숫자에 tabular 정렬 */
+[data-theme='excel'] {
+  font-feature-settings: 'tnum' 1;
+}

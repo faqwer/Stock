@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 
-import Disclaimer from '@shared/components/Disclaimer'
-import FillLog from '@shared/components/FillLog'
-import PortfolioSummary from '@shared/components/PortfolioSummary'
-import PositionList from '@shared/components/PositionList'
-import RegimeBadge from '@shared/components/RegimeBadge'
-import StockDetail, { type DetailTarget } from '@shared/components/StockDetail'
-import ThemeToggle from '@shared/components/ThemeToggle'
-import TradeLog from '@shared/components/TradeLog'
-import WatchlistPanel from '@shared/components/WatchlistPanel'
-import { useTheme } from '@shared/hooks/useTheme'
+import Disclaimer from './shared/components/Disclaimer'
+import FillLog from './shared/components/FillLog'
+import PortfolioSummary from './shared/components/PortfolioSummary'
+import PositionList from './shared/components/PositionList'
+import RegimeBadge from './shared/components/RegimeBadge'
+import StockDetail, { type DetailTarget } from './shared/components/StockDetail'
+import ThemeToggle from './shared/components/ThemeToggle'
+import TradeLog from './shared/components/TradeLog'
+import WatchlistPanel from './shared/components/WatchlistPanel'
+import { useTheme } from './shared/hooks/useTheme'
 // 레이아웃 CSS도 웹과 공유한다 — 카드·그리드·배지 마크업을 두 벌 유지하지 않는다.
-import sharedStyles from '@shared/App.module.css'
+import sharedStyles from './shared/App.module.css'
 
 import DaemonControl from './components/DaemonControl'
 // 헤더의 설정 버튼은 설정 화면과 같은 버튼 스타일을 쓴다 — 웹과 공유하는 App.module.css에
@@ -22,27 +22,25 @@ import StatusBadges from './components/StatusBadges'
 import { useDaemon } from './hooks/useDaemon'
 import { usePremarket } from './hooks/usePremarket'
 import { useSettings } from './hooks/useSettings'
-// @shared/hooks/useSnapshot이 아니라 Electron 전용 사본을 쓴다 — 원본은 fetch(정적 파일)
-// 기반이라 loadFile()로 연 빌드 산출물에서는 404가 난다(§useSnapshot 주석). 웹은 원본을 그대로 쓴다.
+// 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
 import { usePush } from './hooks/usePush'
 
 /**
  * Electron 렌더러 진입 화면.
  *
- * `frontend/src`의 스냅샷 뷰 컴포넌트를 `@shared` alias로 그대로 재사용한다
- * (§아키텍처 결정 2 — 복제하면 표시 로직이 조용히 갈라진다). `DaemonControl`·`useDaemon`·
- * `usePush`·`useSnapshot`(이 파일 내 사본)만 Electron 전용(gui/renderer/src)이다.
+ * 스냅샷 뷰 컴포넌트는 `./shared/`에 있다. **단계 2 S2a 이전에는 `frontend/src`를
+ * `@shared` alias로 참조했으나**, 웹이 Supabase 뷰어로 전면 재작성되면서(단계 2) 두 트리가
+ * 더 이상 같은 화면을 그리지 않게 됐다 — 공유를 끊고 이 트리 안으로 들여왔다.
+ * 같은 세션에서 죽어 있던 시세·차트 경로(`useQuote`·`CandleChart`)도 함께 걷어냈다:
+ * 렌더러는 `file://`로 뜨므로 `/api/quote` 상대경로 fetch가 성립하지 않았다.
  *
- * 장중 라이브 오버레이 병합(아래 useMemo)은 원본 웹 App.tsx의 로직을 그대로 옮겼다 —
- * **이게 Electron 화면의 핵심 가치다**(웹은 세션 4에서 이 병합을 제거하고 푸시된
- * 스냅샷만 보여준다).
+ * 장중 라이브 오버레이 병합(아래 useMemo)이 **이 화면의 핵심 가치다** — 스냅샷의
+ * 장후 가격 위에 `window.daemon.status()`의 실시간 포지션을 덮어쓴다.
  *
- * ── 스냅샷 로딩 경로의 차이(웹 대비) ──
- * 웹의 `useSnapshot`(@shared)은 `fetch('${BASE_URL}state/snapshot.json')`으로 정적 파일을
- * 받는다. Electron은 `vite build` 산출물을 `loadFile()`로 여는 구조라(§아키텍처 결정 1)
- * 같은 방식을 쓰면 렌더러 빌드 시점에 스냅샷이 고정된다 — 그래서 `gui/renderer/vite.config.ts`가
- * 번들의 `state/` 사본을 제거했고(세션 3), 이 파일이 아니라 `./hooks/useSnapshot`
+ * ── 스냅샷 로딩 경로 ──
+ * Electron은 `vite build` 산출물을 `loadFile()`로 여는 구조라(§아키텍처 결정 1) 정적 파일
+ * fetch를 쓰면 렌더러 빌드 시점에 스냅샷이 고정된다. 그래서 `./hooks/useSnapshot`
  * (`window.snapshot.read()` = IPC `state:snapshot`)을 쓴다. main이 매 호출마다 리포의
  * `frontend/public/state/snapshot.json`을 다시 읽으므로 장후 정산·"웹 갱신" 푸시 결과가
  * **재빌드 없이** 이 화면에 반영된다(§검증 4).
@@ -271,7 +269,15 @@ export default function App() {
           {target && data && (
             <StockDetail
               target={target}
-              theme={theme}
+              // 목록 헤더(위 "보유 포지션" 섹션)와 **같은 문구**를 넘긴다. 상세 패널이
+              // 출처를 따로 추측하면 같은 화면에서 두 문구가 어긋난다.
+              priceSource={
+                live?.positions
+                  ? live.running
+                    ? `장중 실시간 · ${clock(live.positionsUpdatedAt)} 기준`
+                    : `마지막 기록 ${clock(live.positionsUpdatedAt)}`
+                  : '장후 기준'
+              }
               disclaimer={data.disclaimer}
               onClose={() => setSelected(null)}
             />

@@ -13,8 +13,7 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "skipLibCheck": true,
-    "paths": { "@shared/*": ["../../frontend/src/*"] }
+    "skipLibCheck": true
   },
   // vite build는 esbuild transpile-only라 타입을 보지 않는다. build:renderer가 이 설정으로
   // tsc를 먼저 돌려야 preload 시그니처와 렌더러 호출부의 불일치가 빌드에서 잡힌다.

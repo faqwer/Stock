@@ -3,7 +3,7 @@ import type { PremarketResponse, PremarketStatus } from '../hooks/usePremarket'
 import type { PushResponse, PushStatus } from '../hooks/usePush'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
 
-import type { Snapshot } from '@shared/types/snapshot'
+import type { Snapshot } from '../shared/types/snapshot'
 
 /**
  * `gui/main/preload.ts`가 `contextBridge.exposeInMainWorld(...)`로 노출하는

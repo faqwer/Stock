@@ -558,7 +558,8 @@ create policy <t>_read on public.<t>
 | # | 세션 | 담당 | 산출물 | 검증 |
 |---|---|---|---|---|
 | **S1** | Supabase Realtime publication + `SUPABASE_ANON_KEY` 필드 | trading-engineer | `supabase/migrations/0002_web_viewer.sql`(+리뷰 후 `0003_realtime_no_delete_leak.sql`) · `gui/main/settings.ts`에 필드 추가 · **`gui/renderer/.../SettingsView.tsx`에 입력칸 추가**(§11.1의 "등록됨/미등록만 표시"는 화면 규약이다 — 입력칸이 없으면 사용자가 값을 넣을 방법 자체가 없다) · `.env.example` 갱신 | `scripts/supabase-selftest.mjs`에 publication 확인 추가. anon 키를 service_role 칸에 넣으면 거부 (`test-env-config.mjs`에 케이스 추가) |
-| **S2** | `frontend/` 전면 폐기 + 값 백업 (§6.3) | trading-engineer | (1) `docs/legacy-frontend-assets/` 신설: `3themes.css.txt`(라이트·다크·엑셀 세 블록 원문 + `color-scheme`·body·scrollbar 부수 규칙 포함) · `disclaimer-text.txt`(문구 한 줄) · `README.txt`(삭제 조건). (2) `frontend/src/` 전체 삭제 · `frontend/api/` 삭제 · `frontend/public/state/snapshot.json` 삭제 · `vercel.json`의 `functions` 블록 삭제 · `package.json`에서 `lightweight-charts`·`@vercel/node` 제거 · `index.html`에서 폐기 대상 참조 정리(FOUC 스크립트는 S3까지 임시 유지) | 백업 파일이 존재하고 원문과 diff 0. `frontend/src/` 비어 있음. `frontend/`에 KIS 관련 grep 결과 0. **빌드는 이 시점에 실패하는 것이 정상** — S3가 채운다 |
+| **S2a** | **GUI 자립화** — `gui/renderer`의 `frontend/src` 결합 제거 (2026-08-11 추가, 아래 "S2 분할" 참조) | trading-engineer | `gui/renderer/src/shared/`로 뷰 컴포넌트 10종·`useTheme`·`types/snapshot.ts`·`index.css`·`App.module.css` 이관 · `@shared` alias와 `publicDir`(→`frontend/public`) 제거 · 죽어 있던 `useQuote`·`CandleChart` 경로 제거(후보 P로 등록) | `npm --prefix gui run build:renderer`·`build:main` 통과. **`frontend/` diff 0** (이 세션은 `gui/`만 건드린다). 회귀 3종 통과 |
+| **S2b** | `frontend/` 전면 폐기 + 값 백업 (§6.3) | trading-engineer | (1) `docs/legacy-frontend-assets/` 신설: `3themes.css.txt`(라이트·다크·엑셀 세 블록 원문 + `color-scheme`·body·scrollbar 부수 규칙 포함) · `disclaimer-text.txt`(문구 한 줄) · `README.txt`(삭제 조건). (2) `frontend/src/` 전체 삭제 · `frontend/api/` 삭제 · `frontend/public/state/snapshot.json` 삭제 · `vercel.json`의 `functions` 블록 삭제 · `package.json`에서 `lightweight-charts`·`@vercel/node` 제거 · `index.html`에서 폐기 대상 참조 정리(FOUC 스크립트는 S3까지 임시 유지) | 백업 파일이 존재하고 원문과 diff 0. `frontend/src/` 비어 있음. `frontend/`에 KIS 관련 grep 결과 0. **빌드는 이 시점에 실패하는 것이 정상** — S3가 채운다 |
 | **S3** | `src/` 뼈대 + 이관 값 반영 + Supabase 클라이언트 + 온보딩 | dashboard-designer + trading-engineer | `frontend/package.json`에 `@supabase/supabase-js` 추가. **designer:** `src/main.tsx`·`App.tsx` 골격 · 신규 `src/index.css`(백업 `3themes.css.txt`의 3테마 팔레트 값을 그대로 이관, 전역 리셋·body·스크롤바 등 새로 작성) · `hooks/useTheme.ts` · `index.html`의 FOUC 인라인 스크립트를 새 localStorage 키에 맞춰 갱신 · `lib/constants.ts`(`DISCLAIMER_TEXT`는 백업 `disclaimer-text.txt` 원문 그대로) · `components/Disclaimer.tsx`·`ThemeToggle.tsx`. **engineer:** `lib/{supabase,config,freshness,types}.ts` · `hooks/useSession.ts` · `routes/Onboarding.tsx` + `/callback` 처리 · `App.tsx`의 세션 게이트 배선. **완료 시 백업 삭제 가능** (README 절차 따라) | `npx tsc --noEmit` 통과. 로컬 `npm --prefix frontend run dev` — 3테마 전환 시 라이트/다크/엑셀 색이 원본과 시각적으로 동일한지 확인(스크린샷 대조). Supabase URL·anon 입력 → 매직링크 발송 → 세션 확립 수동 확인 |
 | **S4** | 메인 화면 뼈대: 헤더(모드·하트비트 안 A) + 국면 + 일일리스크 | dashboard-designer | `routes/Main.tsx` · `hooks/useHeartbeat`·`useRegime`·`useDailyRisk` · `lib/freshness.ts` (§9 안 A 규칙 반영) · `dry_run` 토글 + 배너 · `Disclaimer` 배치 | 로컬 웹에서 자기 Supabase에 붙어 데이터가 표시되는지 확인. 하트비트 60초 임계 경계 수동 테스트 (데몬 정지 → 배너 확인) |
 | **S5** | 포지션·관심종목 리스트 + Realtime 폴백 | dashboard-designer | `hooks/usePositions`·`useWatchlist` · `components/PositionCard`·`PositionList`·`WatchlistPanel` | 데몬을 `--dry-run --once` 돌리고 웹에서 반영 확인. Realtime OFF 강제 테스트로 폴링 폴백 검증 |
@@ -569,10 +570,23 @@ create policy <t>_read on public.<t>
 | **S10** | Vercel 재배포 + Supabase Redirect URL 문서화 | git-release-manager | `frontend/`의 신규 빌드가 기존 Vercel 프로젝트에 배포됨을 확인 · `VITE_APP_MIN_*` 환경변수 등록 · 온보딩 화면의 Redirect URL 안내 문구 확정 · 사용자가 자기 Supabase에 등록할 Redirect URL 목록 문서화 | 모바일에서 실제 배포 URL로 온보딩 처음부터 끝까지 수동 확인. 이전 배포로의 롤백 절차 문서 |
 | **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
 
-**총 10세션 + 리뷰. S9는 안 (b) 확정으로 스펙에 포함.**
+**총 10세션(S2 분할로 실질 11) + 리뷰. S9는 안 (b) 확정으로 스펙에 포함.**
+
+### S2 분할 — S2a·S2b (2026-08-11, 사용자 결정)
+
+**이 스펙의 §12·§13.1이 사실관계를 하나 놓쳤다.** S2 구현 중 리뷰가 잡았다.
+
+- **놓친 것:** `gui/renderer/`가 `frontend/src/`에 **빌드 타임으로 하드 결합**돼 있었다 — `gui/renderer/vite.config.ts`의 `@shared` alias(→`frontend/src`)와 `publicDir`(→`frontend/public`), `gui/renderer/tsconfig.json`의 `paths`. `App.tsx`가 뷰 컴포넌트 9종 + `useTheme`을, `main.tsx`가 `index.css`(3테마 토큰 전체)를, 훅·타입 3곳이 `types/snapshot`을 가져다 썼다.
+- **왜 차단이었나:** S2가 `frontend/src/`를 지우면 `build:renderer`가 `TS2307` 12건으로 실패한다. GUI는 CLAUDE.md "인간 관문"상 **데몬을 기동하는 유일한 경로**이고, S1이 추가한 `SUPABASE_ANON_KEY` 입력칸도 렌더러를 빌드하지 못하면 사용자에게 도달하지 않는다. 로컬에 남은 구버전 `gui/renderer/dist/`(gitignore 대상)가 이 결함을 가리고 있었다 — 신규 클론에서는 빌드 자체가 불가능했다.
+- **왜 §13.1이 이걸 못 봤나:** "매매 무영향"을 `engine/` diff로만 정의했다. `gui/`는 매매 코드가 아니지만 **매매를 시작하는 경로**다.
+- **결정(사용자):** **건설적 세션을 먼저.** S2a(GUI 자립화, `frontend/` diff 0) → S2b(`frontend/` 폐기). §12 배치 원칙 "파괴적 세션과 건설적 세션을 분리한다 · 되돌리기 지점을 만든다"와 일치하며, **어느 커밋에서도 GUI 빌드가 깨지지 않는다.**
+- **파생 결정(사용자):** GUI의 시세·차트(`useQuote`·`CandleChart`)는 **S2a에서 제거**한다. `file://`로 뜨는 렌더러가 `/api/quote` 상대경로를 부르던 구조라 **이미 항상 실패하고 있었다** — 기능 손실 0. 메인 프로세스 IPC로 되살리는 정공법은 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) **후보 P**로 등록했다.
+
+**S2b가 남긴 인계 사항 (S9 또는 단계 2.5가 처리):** `frontend/public/state/snapshot.json`의 **producer는 S9로 사라지지 않는다.** §6.3 표는 "producer(S9)·소비자(S2) 모두 폐기"라 적었으나, S9가 지우는 것은 git push 트리거(`webPush.ts`)일 뿐이고 **`scripts/settle-day.mjs`의 쓰기와 `gui/main/daemonControl.ts:530`의 읽기는 살아 있다.** 게다가 루트 `.gitignore:38`의 `!frontend/public/state/` negation이 그대로라 **다음 실거래 `settle-day` 실행이 파일을 되살리고 `git add -A`가 다시 커밋한다.** 단계 2.5에서 셋(쓰기·읽기·gitignore negation)을 함께 정리한다.
 
 **세션 크기 재확인 (planner 자체 검토, 재작성 결정 반영):**
-- **S2**는 백업 + 삭제만 하는 파괴적 세션이라 잘게 유지된다. 빌드 실패 상태 허용(임시 stub 없음) — S3가 곧바로 채운다.
+- **S2a**는 `gui/` 안에서만 도는 건설적 세션이다. 끝난 시점에 GUI가 `frontend/` 없이 빌드된다 — 그래야 S2b가 안전하다.
+- **S2b**는 백업 + 삭제만 하는 파괴적 세션이라 잘게 유지된다. **`frontend/` 빌드 실패 상태 허용**(임시 stub 없음) — S3가 곧바로 채운다. 단 **GUI 빌드는 깨지지 않는다**(S2a 덕분).
 - **S3**은 재작성 방식에서 가장 큰 세션이다: 신규 `index.css`(3테마 값 이관·부수 규칙 새로) + `useTheme` + `Disclaimer`/`ThemeToggle` + Supabase 클라이언트 + 온보딩 라우트. **designer + engineer 병렬 작업**으로 자른다:
   - designer: `index.css` 이관 · `useTheme` · `App.tsx` 골격 · `Disclaimer`·`ThemeToggle`·`main.tsx`
   - engineer: `lib/*.ts` · `useSession` · Onboarding/callback · 세션 게이트 배선
@@ -582,7 +596,7 @@ create policy <t>_read on public.<t>
 
 **병렬화 여지:**
 - S1은 S2~S7과 독립 (S1은 DB·GUI, 나머지는 웹)
-- S2 → S3 → (S4·S5·S6·S7 순차)
+- **S2a → S2b → S3 → (S4·S5·S6·S7 순차).** S2a와 S2b의 순서는 뒤집을 수 없다 — 반대로 하면 GUI 빌드가 깨진 커밋이 남는다
 - S8은 S3이 웹 온보딩 URL·payload 형식을 확정한 뒤에만 실측 가능
 - S9는 S4~S7 어디에도 걸리지 않음(GUI 격리)
 - **S10은 마지막에.** 로컬에서 전부 검증한 뒤에만 재배포. **S2·S3·S9 모두 완료 후에만 실행** — GUI가 스냅샷을 계속 커밋하는 상태로 웹만 새로 배포되면 리포에 orphan 파일이 쌓인다
@@ -596,6 +610,9 @@ create policy <t>_read on public.<t>
 - **`engine/` 코드에 한 줄도 붙지 않는다** (S1의 `SUPABASE_ANON_KEY` 검증은 `settings.ts`뿐, S9는 GUI IPC만 건드림)
 - **데몬은 변경 없음** — 단계 1이 만든 미러가 이미 데이터를 push하고 있다
 - **드라이런 회귀:** 기존 `scripts/test-supabase-mirror.mjs` 통과 확인. 단계 2가 이 테스트를 깨뜨릴 이유가 구조적으로 없음
+- **모든 세션에서 `npm --prefix gui run build:renderer`·`build:main`이 통과해야 한다.**
+  **2026-08-11 추가 — 이 기준이 없어서 S2가 GUI를 깨뜨릴 뻔했다.** 위 세 항목은 "매매 무영향"을 `engine/` diff로만 정의했는데, `gui/`는 매매 코드가 아니지만 **데몬을 기동하는 유일한 경로**다(CLAUDE.md 인간 관문). GUI가 빌드되지 않으면 매매를 시작할 수 없으므로 이것도 매매 영향이다.
+  **주의: `gui/renderer/dist/`는 gitignore 대상이라 로컬에 구버전이 남는다** — `electron .`이 뜬다고 빌드가 되는 것이 아니다. 반드시 빌드 명령으로 확인한다.
 
 ### 13.2 실패 모드
 

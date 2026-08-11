@@ -61,6 +61,22 @@ Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완�
 
 ---
 
+## 후보 P — GUI 종목 상세의 시세·차트를 IPC로 되살린다 (크기 S) · **사용자 결정 2026-08-11**
+
+단계 2 S2a에서 `gui/renderer`의 `useQuote`·`CandleChart`를 제거했다. **기능 손실은 없다 — 애초에 동작하지 않았다.**
+
+- **왜 죽어 있었나.** `gui/main/index.ts:40`이 `loadFile()`만 쓰므로(`loadURL` 호출 없음) 렌더러는 항상 `file://`로 뜬다. 그런데 `useQuote`는 `fetch('/api/quote?...')` 상대경로였다 → `file:///api/quote`로 풀려 무조건 실패. GUI 렌더러에는 `frontend/`쪽 dev 미들웨어(`apply:'serve'`)도 없다. 상세 패널은 늘 "시세 없음"으로 degrade된 상태였다.
+- **왜 살릴 수 있나.** GUI가 도는 PC에는 `.env`와 KIS 앱키가 있다. **메인 프로세스가 KIS를 호출하고 IPC로 렌더러에 넘기면** 앱키가 로컬을 벗어나지 않는다 — 폐기한 서버리스 프록시와 달리 재설계 원칙(SystemDesign §4)에 어긋나지 않는다.
+- **검토할 것 (구현 아님).**
+  - **KIS 호출 한도(§9.3)** — 상세 패널을 열 때마다 현재가+일봉 2콜. 데몬의 폴링 예산과 **같은 rate limiter를 공유**해야 한다. 별도 limiter를 세우면 합산 한도를 넘긴다. **제0원칙 확인 대상.**
+  - 자동 폴링을 붙이지 않는다(A-1 원칙 유지) — 수동 새로고침만.
+  - `lightweight-charts`를 `gui/package.json`에 추가할지, 더 가벼운 표현(가격선 목록·스파크라인)으로 갈지.
+  - `gui/renderer/index.html`의 CSP `connect-src 'self'`도 `file://` origin에서 외부 호출을 막는다 — IPC로 가면 이 제약을 건드리지 않는다(메인 프로세스가 호출자이므로).
+  - 복원 재료: 삭제된 `CandleChart.tsx`·`useQuote.ts`·`api/quote.ts`는 커밋 `d728102`에 있다.
+- **지금 화면은 어떤 상태인가.** 상세 패널은 스냅샷 기준 현재가·미실현% + 손절·평단·익절 **가격선 목록**을 보여준다. 근거·보유일·필드는 그대로다.
+
+---
+
 ## 후보 J·K·L — 장전 룰화 스펙이 남긴 것 (2026-08-06)
 
 [`WORK-2026-08-06-rule-based-premarket.md`](WORK-2026-08-06-rule-based-premarket.md) §11이 등록을 제안한 3건. 어느 것도 감시 구멍이 아니다.

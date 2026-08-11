@@ -1,4 +1,4 @@
-/* 데몬 제어 패널 — Electron 전용. 색은 @shared/index.css의 토큰만 쓴다(하드코딩 금지). */
+/* 데몬 제어 패널 — Electron 전용. 색은 shared/index.css의 토큰만 쓴다(하드코딩 금지). */
 
 .panel {
   display: flex;

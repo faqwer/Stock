@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import type { Snapshot } from '@shared/types/snapshot'
+import type { Snapshot } from '../shared/types/snapshot'
 
 /**
  * `frontend/src/hooks/useSnapshot.ts`(웹 전용)의 Electron 대체 훅.

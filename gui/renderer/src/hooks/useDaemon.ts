@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { PositionInfo } from '@shared/types/snapshot'
+import type { PositionInfo } from '../shared/types/snapshot'
 
 /**
  * Electron 데몬 제어·관측 훅.
