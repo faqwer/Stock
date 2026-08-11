@@ -6,14 +6,14 @@ import { resolveDataRoot, resolveRepoRoot, type Roots } from './config'
 import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
 import { registerSettings } from './settings'
-import { loadMaskTargets, registerWebPush } from './webPush'
+import { loadMaskTargets } from './childProc'
 
 // 렌더러 빌드 산출물. 개발 실행(gui/)과 패키징(asar) 모두 이 상대 위치가 유지된다.
 const RENDERER_HTML = join(__dirname, '..', '..', 'renderer', 'dist', 'index.html')
 
 // 앱 인스턴스는 하나만 허용한다. 두 인스턴스가 각자 데몬을 spawn하면 in-memory 가드도
 // 엔진의 PID lock(check-then-write)도 경합을 막지 못해 **데몬 2개**가 뜨고,
-// 같은 손절 신호로 중복 매도가 나간다. 세션 3의 푸시 가드(W-6)도 같은 이유로 프로세스 단위 잠금이 전제다.
+// 같은 손절 신호로 중복 매도가 나간다.
 if (!app.requestSingleInstanceLock()) app.quit()
 
 function createWindow(): void {
@@ -73,14 +73,12 @@ app.whenReady().then(async () => {
   // 어느 리포·어느 데이터 폴더를 붙잡았는지 남긴다. 화면 표시는 §7.1(단계 0.5)에서 붙는다.
   console.log(`[gui] repoRoot = ${repoRoot}`)
   console.log(`[gui] dataRoot = ${dataRoot}`)
-  // **어떤 자식도 spawn하기 전에** 마스킹 대상을 채운다. premarket·webPush 양쪽의 출력이
-  // 같은 scrub을 지나므로, 등록 순서에 기대지 않고 여기서 한 번 명시적으로 부른다.
+  // **어떤 자식도 spawn하기 전에** 마스킹 대상을 채운다. 자식 출력은 전부 같은 scrub을
+  // 지나므로, 등록 순서에 기대지 않고 여기서 한 번 명시적으로 부른다.
   loadMaskTargets(dataRoot)
   // 창보다 먼저 등록한다. 렌더러의 첫 폴링이 없는 채널을 때리면 invoke가 reject된다.
   // 두 루트는 여기서 한 번 결정해 넘긴다 — 아래 모듈들이 경로를 다시 계산하지 않는다.
   await registerDaemonControl(roots)
-  // 웹 푸시 핸들러 + 자동 트리거 타이머(08:50·15:45 KST, 거래일만). 앱이 떠 있는 동안만 돈다.
-  await registerWebPush(roots)
   // 장전 브리핑 핸들러(수동 버튼). 08:30 자동 트리거는 코드에 있으나 **기본 비활성**이다
   // (premarket.ts의 AUTO_TRIGGER_ENABLED). 데몬 기동은 여기서도 자동화하지 않는다.
   await registerPremarket(roots)

@@ -33,7 +33,7 @@ const LINE_RE = /^(?:(export\s+))?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/
 /**
  * 값에서 따옴표와 줄 끝 주석을 벗긴다.
  *
- * `envDeclaresLive`(구 daemonControl)·`loadMaskTargets`(webPush)가 각자 갖고 있던 규칙과
+ * `envDeclaresLive`(구 daemonControl)·`loadMaskTargets`(구 webPush → childProc)가 갖고 있던 규칙과
  * **같아야 한다.** 닫히지 않은 따옴표는 나머지 전부를 값으로 본다 — 판독을 포기하지 않는 쪽이
  * live 차단·마스킹 양쪽에서 안전하다.
  */

@@ -1163,21 +1163,22 @@ check('★ 등급은 판정하지 않는다 — 매매 가부만 가른다', () 
 // ---------------------------------------------------------------------------
 // GUI 자동 트리거 (세션 4 · WORK-2026-08-06 §3.2)
 // ---------------------------------------------------------------------------
-// `dueTrigger`는 웹 푸시(08:50·15:45)와 장전 브리핑(08:30)이 **함께 쓰는** 함수다. 복제하면
-// 휴장일 판정·중복 발화 규칙이 두 벌이 되어 갈라지므로, 시각 목록만 인자로 받게 확장했다.
+// `dueTrigger`는 시각 목록을 인자로 받는 순수 함수다. 지금 소비자는 장전 브리핑(08:30)
+// 하나뿐이다 — 웹 푸시(08:50·15:45)는 단계 2 S9에서 폐기됐다. 소유 모듈도 webPush.ts에서
+// schedule.ts로 옮겼다.
 //
 // TS 원본은 electron을 import해 Node에서 직접 읽을 수 없다. tsc가 낸 CJS 산출물을 require한다
 // (require('electron')은 실행 파일 경로 문자열을 돌려줄 뿐이라 로드에 지장이 없다).
 // 산출물이 없으면 **조용히 건너뛰지 않고 실패시킨다** — skip은 회귀를 잠그지 못한다.
 console.log('\nGUI 자동 트리거 (dueTrigger)')
 
-const guiWebPushJs = join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 'gui', 'dist', 'main', 'webPush.js')
+const guiScheduleJs = join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 'gui', 'dist', 'main', 'schedule.js')
 check('gui 컴파일 산출물 존재 (없으면 npx tsc -p gui)', () => {
-  assert.ok(existsSync(guiWebPushJs), `${guiWebPushJs} 없음 — "npx tsc -p gui"로 먼저 빌드하라`)
+  assert.ok(existsSync(guiScheduleJs), `${guiScheduleJs} 없음 — "npx tsc -p gui"로 먼저 빌드하라`)
 })
 
-if (existsSync(guiWebPushJs)) {
-  const { dueTrigger, TRIGGER_TIMES } = createRequire(import.meta.url)(guiWebPushJs)
+if (existsSync(guiScheduleJs)) {
+  const { dueTrigger } = createRequire(import.meta.url)(guiScheduleJs)
   const cal = { isTradingDay, kstParts }
   const PREMARKET_TIMES = ['08:30'] // gui/main/premarket.ts의 AUTO_TRIGGER_TIMES와 같은 값
   const at = (iso) => new Date(iso)
@@ -1206,12 +1207,22 @@ if (existsSync(guiWebPushJs)) {
     assert.equal(dueTrigger(cal, at('2026-08-07T08:30:40+09:00'), first, PREMARKET_TIMES), null)
   })
 
-  check('회귀 — 웹 푸시 08:50·15:45가 여전히 발화한다', () => {
-    assert.deepEqual([...TRIGGER_TIMES], ['08:50', '15:45'])
-    assert.equal(dueTrigger(cal, at('2026-08-07T08:50:00+09:00'), null, TRIGGER_TIMES), '2026-08-07 08:50')
-    assert.equal(dueTrigger(cal, at('2026-08-07T15:45:00+09:00'), null, TRIGGER_TIMES), '2026-08-07 15:45')
-    // 장전 브리핑 시각이 웹 푸시 타이머를 오염시키지 않는다(시각 목록이 인자이기 때문).
-    assert.equal(dueTrigger(cal, at('2026-08-07T08:30:00+09:00'), null, TRIGGER_TIMES), null)
+}
+
+// S9 회귀 — 웹 스냅샷 자동 푸시가 되살아나면, 데이터를 읽는 사람이 없는데도 거래일
+// 08:50·15:45에 GUI가 스냅샷을 커밋해 origin으로 밀어 올린다(사용자가 관여하지 않는 커밋).
+// **소스를 본다** — dist를 보면 tsc가 산출물을 청소하지 않으므로 소스를 되살리고 재빌드하지
+// 않은 상태에서 통과해 버리고, 반대로 낡은 dist가 남은 머신에서는 거짓 실패한다.
+console.log('\nS9 — 웹 푸시 폐기 회귀')
+{
+  const guiMain = join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 'gui', 'main')
+  check('gui/main/webPush.ts가 되살아나지 않았다', () => {
+    assert.equal(existsSync(join(guiMain, 'webPush.ts')), false,
+      'gui/main/webPush.ts가 있다 — 웹 스냅샷 자동 커밋·푸시가 부활했다(단계 2 S9에서 폐기)')
+  })
+  check('공용 유틸은 childProc·schedule이 소유한다', () => {
+    assert.ok(existsSync(join(guiMain, 'childProc.ts')), 'gui/main/childProc.ts 없음 — KIS 앱키 마스킹의 소유 모듈')
+    assert.ok(existsSync(join(guiMain, 'schedule.ts')), 'gui/main/schedule.ts 없음 — dueTrigger의 소유 모듈')
   })
 }
 

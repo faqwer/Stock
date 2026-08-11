@@ -317,21 +317,6 @@ export function daemonRunning(dataRoot: string): boolean {
   return livePidFromFile(dataRoot) !== null
 }
 
-/**
- * W-2용: 지금 가동 중인 데몬이 **드라이런인가.**
- *
- * 실행 상태 판정은 buildStatus와 같은 근거를 쓴다(GUI 자식 우선, 없으면 pid 파일 + 하트비트).
- * 모드 불명(외부 데몬 + 하트비트 pid 불일치)은 false로 둔다 — 푸시 산출물은 어차피 실거래
- * 경로라 데이터상 위험이 없고, stale pid 하나로 웹 갱신이 영구 차단되는 쪽이 더 나쁘다.
- */
-export function dryRunDaemonRunning(dataRoot: string): boolean {
-  if (child && child.exitCode === null) return childDryRun === true
-  const filePid = livePidFromFile(dataRoot)
-  if (filePid === null) return false
-  const hb = readJsonFile(resolve(dataRoot, 'state', 'daemon-status.json'))
-  return hb?.pid === filePid && !!hb.dryRun
-}
-
 // ---------------------------------------------------------------------------
 // 기동 / 정지
 // ---------------------------------------------------------------------------

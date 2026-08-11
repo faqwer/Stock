@@ -6,7 +6,8 @@ import { ipcMain } from 'electron'
 import type { Roots } from './config'
 import { daemonRunning, setPremarketProbe } from './daemonControl'
 import { BASE_URL_BY_MODE } from './envFile'
-import { dueTrigger, loadCalendar, run, scrub, tail, type CalendarApi } from './webPush'
+import { run, scrub, tail } from './childProc'
+import { dueTrigger, loadCalendar, type CalendarApi } from './schedule'
 
 /**
  * 장전 브리핑 트리거 (IPC `premarket:run` / `premarket:status`).
@@ -28,7 +29,7 @@ const CHANNELS: Pick<typeof import('./preload').CHANNELS, 'premarketRun' | 'prem
   premarketStatus: 'premarket:status',
 }
 
-/** KIS 초당 1건 제한 탓에 100건 안팎을 순차 조회한다(실측 약 2분). webPush의 2분으로는 부족하다. */
+/** KIS 초당 1건 제한 탓에 100건 안팎을 순차 조회한다(실측 약 2분). 기본 2분으로는 부족하다. */
 const PREMARKET_TIMEOUT_MS = 600_000
 const TRIGGER_POLL_MS = 20_000
 
@@ -196,7 +197,7 @@ export async function runPremarket(roots: Roots): Promise<PremarketResponse> {
 // 등록
 // ---------------------------------------------------------------------------
 export async function registerPremarket(roots: Roots): Promise<void> {
-  // 휴장일 판정은 engine/calendar.mjs 하나뿐이다(webPush와 같은 모듈 인스턴스를 쓴다).
+  // 휴장일 판정은 engine/calendar.mjs 하나뿐이다(schedule.ts의 loadCalendar가 그것만 읽는다).
   const cal = await loadCalendar(roots.repo)
 
   // 브리핑이 도는 동안 데몬 기동을 막는다(역방향 가드). 이쪽 `running`이 유일한 출처다.

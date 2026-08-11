@@ -19,7 +19,7 @@ import {
   warningsFor,
   writeEnvKeys,
 } from './envFile'
-import { loadMaskTargets } from './webPush'
+import { loadMaskTargets } from './childProc'
 
 /**
  * 로컬 설정 UI의 main 쪽 (IPC `env:read` / `env:save` / `env:mode` / `settings:*`).
@@ -334,7 +334,7 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
   }
   if (derived.TRADING_MODE) logModeChange(roots.data, 'TRADING_MODE=paper (설정 저장 시 자동 기록)')
   // 앱키가 바뀌면 마스킹 대상도 바뀐다. 갱신하지 않으면 새 키가 자식 프로세스의 출력에
-  // 그대로 실려 화면·로그로 나간다(webPush.ts의 전제).
+  // 그대로 실려 화면·로그로 나간다(childProc.ts의 scrub 전제).
   loadMaskTargets(roots.data)
 
   return {

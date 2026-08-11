@@ -566,7 +566,7 @@ create policy <t>_read on public.<t>
 | **S6** | 종목 상세 오버레이 + 손절선 시각화 | dashboard-designer | `routes/PositionDetail.tsx` (오버레이 vs 라우트 선택은 designer). 손절선·익절선·평단·현재가 표시 | 상세 진입 → 손절·익절·평단·현재가 표시 확인 |
 | **S7** | 로그 화면 + 3테마 회귀 | dashboard-designer | `routes/Logs.tsx` · `hooks/useDaemonLogs` · 3테마 전환 시 새 컴포넌트가 전부 정상 작동하는지 회귀 | `daemon_logs`에 테스트 레코드 넣고 표시 확인. 3테마 전환 확인 |
 | **S8** | QR 발급 UI (데스크톱 GUI 쪽) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts` · `gui/renderer/src/components/MobileQrDialog.tsx` · 메인 화면 "QR 표시" 버튼 · `settings.ts` 게이팅 | GUI에서 QR 표시 → 모바일 카메라로 스캔 → 웹 앱에 값이 채워지는지 수동 확인. `settings.ts`에 QR payload 생성 함수 회귀 테스트 |
-| **S9** | `webPush.ts` 폐기 (안 (b) 확정) | trading-engineer | `gui/main/webPush.ts` 삭제 · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
+| **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
 | **S10** | Vercel 재배포 + Supabase Redirect URL 문서화 | git-release-manager | `frontend/`의 신규 빌드가 기존 Vercel 프로젝트에 배포됨을 확인 · `VITE_APP_MIN_*` 환경변수 등록 · 온보딩 화면의 Redirect URL 안내 문구 확정 · 사용자가 자기 Supabase에 등록할 Redirect URL 목록 문서화 | 모바일에서 실제 배포 URL로 온보딩 처음부터 끝까지 수동 확인. 이전 배포로의 롤백 절차 문서 |
 | **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
 
@@ -582,7 +582,34 @@ create policy <t>_read on public.<t>
 - **결정(사용자):** **건설적 세션을 먼저.** S2a(GUI 자립화, `frontend/` diff 0) → S2b(`frontend/` 폐기). §12 배치 원칙 "파괴적 세션과 건설적 세션을 분리한다 · 되돌리기 지점을 만든다"와 일치하며, **어느 커밋에서도 GUI 빌드가 깨지지 않는다.**
 - **파생 결정(사용자):** GUI의 시세·차트(`useQuote`·`CandleChart`)는 **S2a에서 제거**한다. `file://`로 뜨는 렌더러가 `/api/quote` 상대경로를 부르던 구조라 **이미 항상 실패하고 있었다** — 기능 손실 0. 메인 프로세스 IPC로 되살리는 정공법은 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) **후보 P**로 등록했다.
 
-**S2b가 남긴 인계 사항 (S9 또는 단계 2.5가 처리):** `frontend/public/state/snapshot.json`의 **producer는 S9로 사라지지 않는다.** §6.3 표는 "producer(S9)·소비자(S2) 모두 폐기"라 적었으나, S9가 지우는 것은 git push 트리거(`webPush.ts`)일 뿐이고 **`scripts/settle-day.mjs`의 쓰기와 `gui/main/daemonControl.ts:530`의 읽기는 살아 있다.** 게다가 루트 `.gitignore:38`의 `!frontend/public/state/` negation이 그대로라 **다음 실거래 `settle-day` 실행이 파일을 되살리고 `git add -A`가 다시 커밋한다.** 단계 2.5에서 셋(쓰기·읽기·gitignore negation)을 함께 정리한다.
+### S9 앞당김 — S2b 직후 실행 (2026-08-11, 사용자 결정)
+
+**S2b 커밋 직후 사용자가 `settle-day.mjs`를 돌리자 `snapshot.json`이 되살아났고, 그때 실제 위험이 드러났다.**
+
+- **발견:** `gui/main/webPush.ts`의 자동 트리거가 **조건 없이 무장돼 있었다** — `index.ts`가 `registerWebPush`를 항상 호출하고, enable 플래그가 없다. Electron GUI가 떠 있으면 거래일 **08:50·15:45 KST**에 `settle-day` 실행 → `git add snapshot.json` → commit → **`origin`으로 push**. 발견 시각이 15:29 KST로 **16분 전**이었다.
+- **왜 위험인가:** 방금 S2b가 지운 파일을 자동으로 되살려 커밋·푸시한다 — 사용자가 관여하지 않은 채 커밋이 부분 되돌려진다. 게다가 **읽는 사람이 없는 데이터다**(웹이 스냅샷을 안 읽는다).
+- **결정(사용자):** S9를 지금 당긴다. 스펙 §12가 이미 "S9는 `gui/` 격리 · S4~S7 어디에도 안 걸림"으로 명시했고 S10이 S9 완료를 전제하므로 순서상 문제가 없다.
+
+**스펙 §12의 S9 서술이 놓친 것 — `webPush.ts`는 통째로 지울 수 없었다.** 이 파일이 공용 유틸을 export하고 있었다:
+
+| export | 소비자 |
+|---|---|
+| `loadMaskTargets` | `index.ts` · `settings.ts` |
+| `scrub` · `tail` · `run` | `premarket.ts` |
+| `dueTrigger` · `loadCalendar` · `CalendarApi` | `premarket.ts` · `test-gate.mjs` |
+
+그대로 지웠으면 장전 브리핑과 **KIS 앱키 마스킹**이 함께 죽는다. 두 모듈로 추출했다 — `gui/main/childProc.ts`(마스킹·자식 실행), `gui/main/schedule.ts`(트리거 판정·달력). **백로그 후보 O-4가 지적한 중복이 소유자 폐기와 함께 자연히 해소됐다.**
+
+`.gitignore`의 `!frontend/public/state/` 예외도 함께 제거했다 — 그 예외의 유일한 목적이 webPush의 커밋이었다. `settle-day.mjs`는 파일을 계속 쓰고 GUI가 계속 읽지만, 이제 git에 들어가지 않는다.
+
+**S2b가 남긴 인계 사항 (단계 2.5가 처리) — S9로 절반 닫혔다.** §6.3 표는 `snapshot.json`의 "producer(S9)·소비자(S2) 모두 폐기"라 적었으나 부정확했다. S9가 지운 것은 **git push 트리거**(`webPush.ts`)와 **gitignore 예외**뿐이다. 남은 것:
+
+| 남은 것 | 위치 | 지금 상태 |
+|---|---|---|
+| 스냅샷 **쓰기** | `scripts/settle-day.mjs` | 살아 있다 — 로컬 GUI가 이 데이터를 본다 |
+| 스냅샷 **읽기** | `gui/main/daemonControl.ts:530` | 살아 있다 — GUI 스냅샷 뷰의 유일한 소스 |
+
+**둘 다 정상 동작 중이고 git에는 들어가지 않는다.** 단계 2.5에서 데이터 루트로 옮길지(`state/` 아래) 판단한다 — 지금 위치(`frontend/public/`)는 웹이 이 파일을 정적 자산으로 서빙하던 시절의 잔재다.
 
 **세션 크기 재확인 (planner 자체 검토, 재작성 결정 반영):**
 - **S2a**는 `gui/` 안에서만 도는 건설적 세션이다. 끝난 시점에 GUI가 `frontend/` 없이 빌드된다 — 그래야 S2b가 안전하다.

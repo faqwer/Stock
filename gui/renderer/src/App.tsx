@@ -24,7 +24,6 @@ import { usePremarket } from './hooks/usePremarket'
 import { useSettings } from './hooks/useSettings'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
-import { usePush } from './hooks/usePush'
 
 /**
  * Electron 렌더러 진입 화면.
@@ -42,8 +41,9 @@ import { usePush } from './hooks/usePush'
  * Electron은 `vite build` 산출물을 `loadFile()`로 여는 구조라(§아키텍처 결정 1) 정적 파일
  * fetch를 쓰면 렌더러 빌드 시점에 스냅샷이 고정된다. 그래서 `./hooks/useSnapshot`
  * (`window.snapshot.read()` = IPC `state:snapshot`)을 쓴다. main이 매 호출마다 리포의
- * `frontend/public/state/snapshot.json`을 다시 읽으므로 장후 정산·"웹 갱신" 푸시 결과가
- * **재빌드 없이** 이 화면에 반영된다(§검증 4).
+ * `frontend/public/state/snapshot.json`을 다시 읽으므로 장후 정산 결과가 **재빌드 없이**
+ * 이 화면에 반영된다(§검증 4). 그 파일을 git으로 밀어 올리던 "웹 갱신"은 S9에서 폐기했다 —
+ * 웹이 스냅샷을 읽지 않게 되어(S2b) 읽는 사람 없는 데이터를 커밋하고 있었다.
  * 장중 포지션은 추가로 `window.daemon.status()`의 라이브 오버레이로 갱신되므로(위 useMemo)
  * "보유 포지션" 카드는 스냅샷 폴링 주기보다도 더 자주 최신화된다.
  *
@@ -63,7 +63,6 @@ export default function App() {
   const [theme, setTheme] = useTheme()
   const snapshot = useSnapshot()
   const daemon = useDaemon()
-  const push = usePush()
   const premarket = usePremarket()
   const settings = useSettings()
   const [selected, setSelected] = useState<Selected>(null)
@@ -184,7 +183,7 @@ export default function App() {
           {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5). */}
           <StatusBadges env={settings.env} onOpen={openSettings} />
 
-          <DaemonControl daemon={daemon} push={push} premarket={premarket} />
+          <DaemonControl daemon={daemon} premarket={premarket} />
 
           {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
               실보유로 오독한다. 불변식 — 경고 없이 렌더되면 안 된다. */}
