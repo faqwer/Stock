@@ -7,7 +7,8 @@
     <title>투자 분석 리포트</title>
     <script>
       // 첫 페인트 전에 테마를 적용해 FOUC(잘못된 색 깜빡임)를 방지.
-      // useTheme.ts의 초기 결정 로직과 동일하게 유지할 것.
+      // S2에서 소비자(구 useTheme.ts)가 폐기됐다 — S3에서 새 useTheme의
+      // localStorage 키·초기 결정 로직에 맞춰 이 스크립트를 갱신할 것(§6.2).
       (function () {
         try {
           var t = localStorage.getItem('investment-report:theme')
