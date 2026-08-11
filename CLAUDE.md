@@ -1,10 +1,16 @@
 # CLAUDE.md
 
-> **다음 작업:** 단계 2 **S2** — [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md) (총 10세션 S1~S10, **순차 진행**). **S1은 구현·리뷰 3회전·실계정 실측까지 완료**(2026-08-11, `1a55f57`).
+> **다음 작업:** 단계 2 **S3** — [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md). **`frontend/src/`는 지금 비어 있다** — S3가 `main.tsx`부터 새로 채운다(designer + engineer 병렬, §12). 이관 값 2건은 [`docs/legacy-frontend-assets/`](docs/legacy-frontend-assets/)에 있고 **S3 완료 후 삭제 가능**하다.
+>
+> **완료:** S1(`1a55f57`) · S2a(`7f2d426`) · S2b(`ddd3cef`) · S9(`5da2780`). **남은 것: S3 → S4 → S5 → S6 → S7 → S8 → S10.**
+> - **S2는 S2a/S2b로 쪼개졌다** — `gui/renderer`가 `frontend/src`에 빌드 타임으로 하드 결합돼 있어 그냥 지우면 GUI 빌드가 죽었다. 건설적 세션(GUI 자립화)을 파괴적 세션 앞에 뒀다.
+> - **S9를 앞당겼다** — `webPush.ts`의 자동 트리거가 enable 플래그 없이 무장돼 있어, GUI만 떠 있으면 08:50·15:45에 스냅샷을 커밋·푸시했다. 읽는 사람이 사라진 뒤였다.
+> - **모든 세션에서 `npm --prefix gui run build:renderer`·`build:main`이 통과해야 한다**(§13.1). GUI는 매매 코드가 아니지만 **데몬을 기동하는 유일한 경로**다. `gui/renderer/dist/`는 gitignore라 구버전이 남는다 — `electron .`이 뜬다고 빌드가 되는 게 아니다.
 >
 > **이행 단계 (SystemDesign §12):**
-> ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → **`2` 모바일 웹 조회(진행 중)** → `2.5` git 스냅샷 폐기 + 설치본 전환(`extraResources`에 `supabase/`도) → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어.
+> ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → **`2` 모바일 웹 조회(진행 중)** → `2.5` 설치본 전환(`extraResources`에 `supabase/`도) + `snapshot.json` 위치 정리 → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다** — 2.5는 단계 2 이후여야 웹 데이터가 안 끊긴다.
+> **git 스냅샷 폐기는 2.5를 기다리지 않고 끝났다**(S2b·S9). `frontend/public/state/snapshot.json`은 이제 gitignore이고, `settle-day.mjs`가 쓰고 로컬 GUI만 읽는다. **`.gitignore`의 예외를 되살리지 마라** — 되살리면 `git add -A` 한 번에 다시 커밋된다.
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >
@@ -29,9 +35,9 @@
 > - **§8-8 (2026-08-10, 사용자): 게이트를 그대로 둔다.** R:R 1.5가 SIDEWAYS·CORRECTION을 통과율 0%로 막지만 fail-closed라 손실 위험은 없다. **며칠 운용해 관측한 뒤 재판단** — 데이터가 쌓이기 전에는 임계값을 건드리지 않는다.
 >
 > **보류 항목:** **후보 N(`rollover-lines` 익절가가 호가단위를 무시해 KIS가 주문을 거부한다 — 사전 존재, 돈이 걸린 결함)** · E-1/E-2(rollover 동시 쓰기·pid 모드 공유) · J/K/L(`entry.maxPrice` 미배선 · 공시 기반 배제 · 선발 백테스트) · M ≡ SystemDesign §11-6(LLM 선택적 증강 — **빼기 전용**) · H-2·F(`live` 스펙과 함께).
-> **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4와 후보 I는 **현행 `frontend/` 스냅샷 뷰어 전제**다. 단계 2에서 웹이 Supabase를 읽으면 전제가 바뀐다 — SystemDesign §11-9와 함께 판단한다.
+> **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4는 **구 `frontend/` 스냅샷 뷰어 전제**였다 — 그 뷰어가 사라졌으므로 SystemDesign §11-9와 함께 다시 판단한다. **후보 I는 소멸**(`/api/quote` 폐기), **후보 P 신설**(GUI 차트를 메인 프로세스 IPC로 되살리기 — 그 경로는 원래부터 `file://`에서 동작하지 않았다).
 >
-> **직전 종결:** 단계 2 S1 (2026-08-11, `1a55f57`) — Realtime DELETE 유출 차단 포함 차단 6건. 그 앞은 단계 1 미러 병합(`f0fce28`·`63aab77`·`1ac3158`), 장전 룰화 세션 3.5, H-1(`4cb5723`·`b1172bf`), D-3 Electron 이관(`7a5c5f8`·`3c64302`·`d294ceb`).
+> **직전 종결:** 단계 2 S2a·S2b·S9 (2026-08-11, `7f2d426`·`ddd3cef`·`5da2780`) — `frontend/src/` 폐기 + GUI 자립화 + 웹 스냅샷 자동 푸시 제거. 그 앞은 단계 2 S1(`1a55f57`, Realtime DELETE 유출 차단), 단계 1 미러 병합(`f0fce28`·`63aab77`·`1ac3158`), 장전 룰화 세션 3.5, H-1(`4cb5723`·`b1172bf`), D-3 Electron 이관(`7a5c5f8`·`3c64302`·`d294ceb`).
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락). 실제 종결 여부는 위 "직전 종결" 체인과 git 히스토리가 말한다.
 
@@ -202,7 +208,8 @@ node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트�
 node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
-node scripts/test-gate.mjs                # 113건
+node scripts/test-gate.mjs                # 114건. 선행: npm --prefix gui run build:main
+                                          #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
 node scripts/test-supabase-mirror.mjs     # 117건 (약 17초 — selftest 자식 프로세스 3회 포함)
 node scripts/test-env-config.mjs          # 59건. 선행: npm --prefix gui run build:main
 ```
@@ -214,10 +221,10 @@ node scripts/test-env-config.mjs          # 59건. 선행: npm --prefix gui run 
 **엔진·GUI·미러는 전부 구현돼 돌아간다.** 모드는 `paper`(KIS 모의)이고 `live`는 미승인이다.
 
 - `engine/` — 데몬·리스크 판정·KIS 연동·카톡 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
-- `gui/` — Electron 데스크톱 앱. 데몬 제어 + 로컬 설정(`.env` 편집) UI
+- `gui/` — Electron 데스크톱 앱. 데몬 제어 + 로컬 설정(`.env` 편집) UI + 스냅샷 뷰. **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(S2a 이전엔 `frontend/src`를 alias로 빌려 썼다 — 다시 그러지 마라, 두 트리는 이제 목적이 다르다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 3종
 - `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v4 (데몬이 자동 적용)
-- `frontend/` — **현행은 git 스냅샷 뷰어다. 단계 2에서 `src/`를 전면 재작성해 Supabase를 읽게 한다**(스냅샷 경로는 단계 2.5에서 폐기)
+- `frontend/` — **`src/`가 비어 있다.** 구 스냅샷 뷰어는 S2b에서 폐기했고 S3부터 Supabase 뷰어로 새로 채운다. **지금 `frontend/` 빌드는 깨진 상태가 정상이다**
 
 ### 문서 지도
 
