@@ -2,7 +2,7 @@
 
 **상태:** **H-1 완료·배포(2026-08-06, `4cb5723`·`b1172bf`)** / H-3·H-0은 재개 조건 대기 · **확정:** 2026-08-05 · **기획:** trading-planner
 **대상 백로그:** [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 후보 H-0/H-1/H-2/H-3/H-4
-**전제 문서:** [`WORK-2026-08-04-position-detail.md`](WORK-2026-08-04-position-detail.md) (상세 뷰 본 스펙)
+**전제 문서:** [`WORK-2026-08-04-position-detail.md`](archive/WORK-2026-08-04-position-detail.md) (상세 뷰 본 스펙)
 
 ---
 

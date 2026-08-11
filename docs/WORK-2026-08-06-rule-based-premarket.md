@@ -2,7 +2,7 @@
 
 **상태:** 기획 · **사용자 결정 7건 대기** · **작성:** 2026-08-06 · **기획:** trading-planner
 **대상:** 워크플로우 A(장전 브리핑) 4단계 전부 + Electron GUI 실행 트리거
-**전제 문서:** [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.2(예산) §4.1(국면) §4.2(계획) §6(리스크) · [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md)(GUI 계약 W-1~W-7·A-5)
+**전제 문서:** [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.2(예산) §4.1(국면) §4.2(계획) §6(리스크) · [`WORK-2026-08-05-electron-gui.md`](archive/WORK-2026-08-05-electron-gui.md)(GUI 계약 W-1~W-7·A-5)
 
 ---
 

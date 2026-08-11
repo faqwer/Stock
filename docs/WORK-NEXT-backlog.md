@@ -28,9 +28,9 @@ Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완�
 
 사용자가 위 후보와 별개의 요청을 던질 경우. `trading-planner`부터 시작.
 
-> 2026-08-04의 후보 D(종목 상세 뷰)는 착수·구현 완료. [`WORK-2026-08-04-position-detail.md`](WORK-2026-08-04-position-detail.md) 참조. 아래 후보 H가 그 잔여 항목이다.
+> 2026-08-04의 후보 D(종목 상세 뷰)는 착수·구현 완료. [`WORK-2026-08-04-position-detail.md`](archive/WORK-2026-08-04-position-detail.md) 참조. 아래 후보 H가 그 잔여 항목이다.
 >
-> **후보 D-2·D-3 완료.** D-2(데몬 GUI, vite dev 플러그인 방식)는 D-3 세션 2에서 Electron으로 이관 후 세션 4에서 폐기. D-3(Electron 이관 + 웹 스냅샷 온디맨드 푸시, [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md))은 세션 1~4 커밋 완료 + 미완 2건 실기 검증 완료. 상세는 완료 이력 §2026-08-05 참조.
+> **후보 D-2·D-3 완료.** D-2(데몬 GUI, vite dev 플러그인 방식)는 D-3 세션 2에서 Electron으로 이관 후 세션 4에서 폐기. D-3(Electron 이관 + 웹 스냅샷 온디맨드 푸시, [`WORK-2026-08-05-electron-gui.md`](archive/WORK-2026-08-05-electron-gui.md))은 세션 1~4 커밋 완료 + 미완 2건 실기 검증 완료. 상세는 완료 이력 §2026-08-05 참조.
 
 ---
 
@@ -38,7 +38,7 @@ Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완�
 
 2026-08-04 상세 뷰 구현에서 의도적으로 미루거나, 구현 중 실측으로 드러난 것들. **어느 것도 감시 구멍이 아니다.**
 
-0. **브라우저 육안 검증이 아직 안 끝났다(크기 XS).** 구현·리뷰·커밋·푸시(`b88d869`)는 완료했지만, 배포 스냅샷의 포지션·관심종목이 **둘 다 0건**이라 클릭할 카드가 없어 미뤘다. **재개 조건: 워크플로우 A가 돌아 `plan-YYYY-MM-DD.json`이 스냅샷에 실린 날.** 그날 `npm run dev`로 [`WORK-2026-08-04-position-detail.md`](WORK-2026-08-04-position-detail.md)의 "검증 5" 절 6개 항목(3테마·가로 스크롤·A-6 폴백·A-3 연타 포함)을 확인한다.
+0. **브라우저 육안 검증이 아직 안 끝났다(크기 XS).** 구현·리뷰·커밋·푸시(`b88d869`)는 완료했지만, 배포 스냅샷의 포지션·관심종목이 **둘 다 0건**이라 클릭할 카드가 없어 미뤘다. **재개 조건: 워크플로우 A가 돌아 `plan-YYYY-MM-DD.json`이 스냅샷에 실린 날.** 그날 `npm run dev`로 [`WORK-2026-08-04-position-detail.md`](archive/WORK-2026-08-04-position-detail.md)의 "검증 5" 절 6개 항목(3테마·가로 스크롤·A-6 폴백·A-3 연타 포함)을 확인한다.
 
 0b. ~~**데몬 GUI 육안 검증**~~ → **소멸 (2026-08-05, D-3 세션 4 `3c64302`).** D-2 원본이 물리적으로 제거되며 이 검증도 함께 폐기. Electron 앱의 등가 관측은 D-3 미완 ①(NSIS 설치본 실기 기동)으로 대체·통과.
 
@@ -138,7 +138,7 @@ S-2 리뷰가 제안한 제3의 선택지. 현재 손절선을 확정하지 못�
 
 ### 2026-08-05
 
-- **후보 D-3 완료 (Electron 이관 + 웹 스냅샷 온디맨드 푸시)** — 스펙 [`WORK-2026-08-05-electron-gui.md`](WORK-2026-08-05-electron-gui.md), 세션 4개
+- **후보 D-3 완료 (Electron 이관 + 웹 스냅샷 온디맨드 푸시)** — 스펙 [`WORK-2026-08-05-electron-gui.md`](archive/WORK-2026-08-05-electron-gui.md), 세션 4개
   - **세션 1(`7a5c5f8`) — Electron 스캐폴딩.** `gui/main/index.ts`·`preload.ts`·`config.ts` + `renderer/` 진입. 보안 3옵션 켬(`contextIsolation:true`·`nodeIntegration:false`·`sandbox:true`) + preload 3함수(`window.daemon.status/start/stop`)만 노출. repoRoot 결정 3단 폴백(env → `userData/config.json` → 다이얼로그), 검증에 `engine/daemon.mjs` + `.git` 동시 존재 요구
   - **세션 2(`55ec5d7`) — 제어 로직 이관.** 구 `frontend/devServer/localControl.ts`(HTTP)를 `gui/main/daemonControl.ts`(IPC)로 이관. spawn 계약·하트비트·상태 판정 3분기·live 사전 검사 무변경. HTTP 4중 방어(loopback·Host·Origin·CSRF) 3개 폐기 + preload whitelist 1개 신규
   - **세션 3(`7745fe9`) — 웹 스냅샷 온디맨드 푸시.** `gui/main/webPush.ts` + `state:snapshot` IPC. 트리거 3종(수동 버튼·08:50·15:45), 항상 `--dry-run` 없이 spawn → `frontend/public/state/snapshot.json` 갱신 → 단일 경로 add/commit/push. W-1~W-6 안전조항(드라이런 시 push 차단, 단일 파일 add, in-flight 게이트 등). **후보 C를 인프라 추가 없이 해소**

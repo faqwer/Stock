@@ -1,63 +1,45 @@
 # CLAUDE.md
 
-> **다음 작업:** [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md) **단계 2 — 모바일 웹 조회 (스펙 확정, 구현 착수 가능).** **단계 0·0.5·1은 완료했다.** 2026-08-10 사용자 결정으로 **전체 구조를 재설계했고, 이쪽으로 갈아탄다.**
->
-> **단계 2 스펙 확정 (2026-08-11):**
-> - 하트비트 판정 **안 A** — 60초 단일 임계, 배지 + 배너 (§9)
-> - 웹 위치: `web/` 신설 안 함. `frontend/`를 개편하되 **`src/`는 전면 재작성** — 이관 대상은 값 2건(면책 문구 · 3테마 CSS 변수 값)뿐
-> - `frontend/api/quote.ts`(KIS 서버리스 프록시) 폐기 — 재설계 원칙("KIS 앱키 로컬 국한") 위배
-> - `webPush.ts` 폐기를 이번 단계 **S9로 앞당김** (안 (b) 확정) — 소비자 없는 stale 스냅샷 자동 커밋 리스크 제거
-> - 총 10세션(S1~S10). S1·S2·S9는 병렬 착수 가능, S3~S7은 순차. **순차(i) 진행 결정.**
->
-> **S1 — 구현·리뷰·실측 완료 (2026-08-11). 다음은 S2다.**
-> - **리뷰 3회전.** 차단 6건을 전부 닫았다: ① 0002 실패가 미러 전체를 끄던 구조(Realtime이 단계 1을 인질로 잡음) ② **Realtime DELETE 이벤트가 RLS를 안 타 anon으로 청산 시점이 새던 결함** ③ anon 키 칸 검증 fail-open ④⑤ selftest의 성공 위장 2건 ⑥ 회귀 테스트 간헐 실패(9회 중 2회).
-> - **DELETE 유출 대응(재추론 금지):** `positions`·`watchlist`는 **publication에서 뺐다** — 이 둘은 데몬이 행을 실제로 지우는데 Realtime DELETE는 RLS를 우회한다. **웹은 이 둘을 60초 폴링으로만 읽는다(`postgres_changes` 금지, 스펙 §3.4).** 구독 3종은 `daemon_heartbeat`·`orders`·`fills`(upsert·append 전용이라 DELETE가 안 난다).
-> - **`replica identity full`을 걸면 유출이 되살아난다** — DELETE 페이로드에 행 전체가 실린다. `supabase-selftest.mjs`가 매 실행 감지한다.
-> - 마이그레이션 `0002`(publication 3종) · `0003`(positions·watchlist 회수 — 초판 0002를 적용한 프로젝트용) · `0004`(publication 실조회 RPC, service_role 전용). **`schema.mjs`는 `version >` 파일만 적용하므로 기존 프로젝트에 닿으려면 새 파일이 필요하다.**
-> - **`VITE_APP_MIN_SCHEMA_VERSION`은 `3`이다(4 아님).** v4는 selftest 전용이라 웹이 안 쓴다 — 보안상 의미 있는 하한이 정확히 v3다.
-> - **실계정 실측 완료 (2026-08-11) — 재검증 불필요, 스펙 §19.0에 기록.** v1→v4 적용 성공(`must be owner of publication` **미발생**) · `security invoker`로 카탈로그 읽힘(`definer` 전환 불필요) · **anon RPC 호출 401/42501** · `positions`·`watchlist` 미등록 · replica identity 전부 `default` · RLS 정상.
-> - **남긴 권고(다음 정리 세션):** `hidden`/`secret` 통합 · `schema.mjs` 중복 import · `0002` 자기검증 블록 삭제 · 불변식 테스트 파서 일반화. 전부 간결성 항목이고 돈·데이터와 무관하다.
->
-> **단계 1(Supabase 미러) — 구현·리뷰·병합 완료 (2026-08-10, `1ac3158`).** 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md). `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST — SDK를 쓰지 않는다). 회귀 테스트 `scripts/test-supabase-mirror.mjs` 117건(오프라인, 계정 불필요 — 단계 2 S1에서 늘었다).
-> - **미러는 매매를 인질로 잡지 않는다.** `mark*()`는 동기 매핑만 하고 즉시 반환하며, 실제 push는 별도 코얼레싱 드레인 루프가 한다. 모든 요청에 타임아웃. **어떤 실패도 tick으로 던지지 않는다.**
-> - **`SUPABASE_*` 미설정이 기본 상태다.** 그러면 미러가 조용히 꺼지고 매매는 그대로 돈다.
-> - **부트스트랩만 수동이다** — PostgREST에 DDL이 없어 `supabase/0000_bootstrap.sql`을 SQL Editor에 1회 붙여넣어야 한다. 이후 마이그레이션은 데몬이 자동 적용(§8.1).
-> - **실계정 실측 완료 (2026-08-10).** 사용자 Supabase 프로젝트에서 부트스트랩 → 마이그레이션 자동 적용(v1) → 하트비트 왕복 → **RLS 실측(anon 키로 안 읽힘)** 까지 통과. 데몬 `--dry-run --once` 왕복도 확인 — 하트비트·포지션·일일리스크·국면·경보로그가 `dry_run=true` 파티션에 올라간다.
-> - **실측이 잡은 결함 1건:** 기동 경보가 `daemon_logs`에 안 올라갔다. `initMirror`가 잔고 대조·손절선 점검 **뒤**에 오는데(클라우드 왕복이 손절 감시 준비를 지연시키면 안 된다), 원격 지원에 가장 필요한 경보가 전부 그 앞에서 난다. `markLog`가 초기화 전에도 버퍼링하도록 고쳤다.
-> - **리뷰 통과 후 main에 fast-forward 병합.** 후속 권고 4건은 별도 커밋 대상 — `gui/main/webPush.ts:132` `SUPABASE_SERVICE_ROLE_KEY` 마스킹 대칭 · `engine/mirror/index.mjs:319` `daemon_logs` UNIQUE 부재로 재전송 중복 여지 · `engine/mirror/index.mjs:239` 드레인 실패 시 백오프 부재 · `engine/mirror/index.mjs:129` `stopMirror` 종료 시 drain 경합. 넷 다 매매·손절과 무관하고 실운영 영향 미미.
->
-> **재설계 요지:** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 사용자마다 자기 PC 데몬 + 자기 Supabase + 자기 KIS 계좌를 갖고, **데이터는 완전히 격리된다.** 데몬이 상태를 Supabase로 **단방향 push**하고, Vercel의 웹 껍데기 한 벌을 모바일에서 열어 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁은 없다.
+> **다음 작업:** 단계 2 **S2** — [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md) (총 10세션 S1~S10, **순차 진행**). **S1은 구현·리뷰 3회전·실계정 실측까지 완료**(2026-08-11, `1a55f57`).
 >
 > **이행 단계 (SystemDesign §12):**
-> ~~`0` 데이터 루트 통일(`STOCK_ROOT`)~~ **완료** → ~~`0.5` `.env` 편집 UI~~ **완료** → ~~`1` Supabase 미러~~ **완료** → **`2` 모바일 웹 조회 (스펙 확정, `WORK-2026-08-11`)** → `2.5` `.git` 검증 제거 + 설치본 전환(`webPush.ts` 관련은 단계 2 S9에서 이미 정리됨. `extraResources`에 `supabase/`도 넣는다) → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어.
-> **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다** — 특히 2.5는 단계 2 이후여야 웹 데이터가 끊기지 않는다.
+> ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → **`2` 모바일 웹 조회(진행 중)** → `2.5` git 스냅샷 폐기 + 설치본 전환(`extraResources`에 `supabase/`도) → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어.
+> **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다** — 2.5는 단계 2 이후여야 웹 데이터가 안 끊긴다.
 >
-> **확정된 설계 결정(재추론 금지):** START는 로컬 GUI만·STOP은 웹도 허용(RLS로 DB 강제) · 데이터 루트는 설치 폴더 **밖**(NSIS가 `$INSTDIR`을 지운다) · `TRADING_MODE` 기본 `paper`이고 `KIS_BASE_URL`은 여기서 파생(§7.1.3) · 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3).
+> **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >
-> ---
+> **단계 1(완료):** `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST). **미러는 매매를 인질로 잡지 않는다** — 실패를 tick으로 던지지 않고, `SUPABASE_*` 미설정이 기본이라 그러면 조용히 꺼진다. **부트스트랩만 수동**(`supabase/0000_bootstrap.sql` 1회). 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md).
 >
-> **[`WORK-2026-08-06-rule-based-premarket.md`](docs/WORK-2026-08-06-rule-based-premarket.md) — 장전 룰화:** 세션 1~3.5 **완료**(`test-gate` 109건). 산출된 엔진 룰은 **재설계에서도 그대로 쓴다** — SystemDesign §11-1(`strategies.params`)이 이 파라미터를 담을 그릇이다.
-> - **세션 4**(`premarket.mjs` + GUI IPC + 08:30 트리거) — **구현·리뷰 완료 (2026-08-10).** 구현은 `5880053`으로 먼저 들어왔으나 리뷰를 건너뛴 상태였고, 뒤늦게 받은 리뷰의 **차단 4건을 모두 닫았다**(데몬 가드 양방향 · 전 종목 제외의 성공 위장 · KIS 앱키 마스킹 무동작). 상세는 스펙 "세션 4 진행 결과".
->   - **08:30 자동 트리거는 계속 꺼둔다**(`AUTO_TRIGGER_ENABLED = false`). **남은 실측 1건이 선결 조건이다** — 08:30~09:00 동시호가에서 `stck_prpr`이 0이면 전 종목이 제외되고, 전일 종가면 `priceIsSane`이 무조건 통과해 **어제 종가로 오늘 손절선이 잡힌다**(스펙 §8-6). 켤 때 `new_mkop_cls_code`로 동시호가 구간을 거부하는 편이 안전하다.
->   - **GUI 버튼이 붙었다(단계 0.5).** `DaemonControl`의 "장전 브리핑 실행" — 오늘 계획이 이미 있으면 덮어쓰기 확인을 받고, 데몬 가동 중에는 막는다. CLI 경로도 그대로 산다.
-> - **세션 5**(GUI 버튼·상태 패널) — **SystemDesign §7.1 로컬 설정 UI 개편에 흡수됐고 단계 0.5로 완료.**
-> - **세션 6**(문서 갱신) — 마지막에 SystemDesign 반영과 함께.
-> - **§8-8 결정 (2026-08-10, 사용자): 안 A — 게이트를 그대로 둔다.** R:R 1.5는 SIDEWAYS·CORRECTION을 통과율 0%로 막고 UPTREND도 절반을 자르지만, 방향이 fail-closed라 손실 위험은 없다. **근거 없는 숫자를 새로 만들지 않고, 며칠 운용해 "UPTREND가 얼마나 자주 오는가"를 관측한 뒤 재판단한다.** 관측 데이터가 쌓이기 전에는 임계값을 건드리지 않는다.
+> **확정된 설계 결정 — 재추론 금지:**
+> - START는 로컬 GUI만 · STOP은 웹도 허용(RLS로 DB 강제)
+> - 데이터 루트는 설치 폴더 **밖**(NSIS가 `$INSTDIR`을 지운다)
+> - `TRADING_MODE` 기본 `paper`, `KIS_BASE_URL`은 여기서 파생(§7.1.3)
+> - 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3)
+> - **`positions`·`watchlist`는 웹에서 60초 폴링으로만 읽는다 — `postgres_changes` 구독 금지(S3~S7 주의).** Realtime의 DELETE 이벤트가 RLS를 우회하는데 데몬은 이 두 테이블의 행을 실제로 지운다 → 청산·탈락 시점이 anon으로 샌다. 구독 3종은 `daemon_heartbeat`·`orders`·`fills`(upsert·append 전용). **`replica identity full`을 걸면 유출이 되살아난다** — `supabase-selftest.mjs`가 매 실행 감지한다.
+> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`3`**(4 아님 — v4는 selftest 전용 RPC라 웹이 안 쓴다)
 >
 > **인간 관문:** 계획 생성까지만 자동화한다. **데몬 기동은 사용자 버튼으로만** — 자동 기동은 만들지 않는다. 원격(웹)에서도 START는 불가하다.
 >
-> **보류 항목:** **후보 N(`rollover-lines` 익절가가 호가단위를 무시해 KIS가 주문을 거부한다 — 사전 존재, 돈이 걸린 결함)** · 후보 E-1/E-2(rollover 동시 쓰기·pid 모드 공유) · 후보 J/K/L(`entry.maxPrice` 미배선 · 공시 기반 배제 · 선발 백테스트) · 후보 M ≡ SystemDesign §11-6(LLM 선택적 증강 — **빼기 전용**) · H-2·후보 F(`live` 전환 스펙과 함께).
-> **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4와 후보 I는 **현행 `frontend/` 스냅샷 뷰어 기반**이다. 단계 2에서 웹이 Supabase를 읽게 되면 전제가 바뀐다 — SystemDesign §11-9와 함께 판단한다.
+> **`live`(실거래) 전환은 아직 승인 없음.** 승인 시 별도 스펙 필요 — F·H-2·UNTRACKED 소액 실측을 묶는다. 지금은 `paper` 유지.
 >
-> **`live`(실거래) 전환은 아직 승인 없음.** 승인 시 별도 스펙 필요 — 그 안에 F·H-2·UNTRACKED 소액 실측을 묶는다. 지금 모드는 `paper` 유지.
+> ---
 >
-> **직전 종결:** 단계 1 Supabase 미러 병합 (2026-08-10) — `f0fce28`·`63aab77`·`1ac3158`. 그 앞은 장전 룰화 세션 3.5 (2026-08-06), H-1(`/api/quote` 남용 방지) — `4cb5723`·`b1172bf`, D-3(Electron 이관) — `7a5c5f8`·`55ec5d7`·`7745fe9`·`3c64302`·`d294ceb`.
+> **장전 룰화** — [`WORK-2026-08-06-rule-based-premarket.md`](docs/WORK-2026-08-06-rule-based-premarket.md). 세션 1~4 완료, **세션 6(문서 갱신)만 남았다.** 산출된 엔진 룰은 재설계에서도 그대로 쓴다(SystemDesign §11-1이 그릇).
+> - **08:30 자동 트리거는 꺼둔 상태다**(`AUTO_TRIGGER_ENABLED = false`). **선결 실측 1건** — 08:30~09:00 동시호가에서 `stck_prpr`이 0이면 전 종목이 제외되고, 전일 종가면 `priceIsSane`이 무조건 통과해 **어제 종가로 오늘 손절선이 잡힌다**(§8-6). 켤 때 `new_mkop_cls_code`로 동시호가 구간을 거부하는 편이 안전하다.
+> - **§8-8 (2026-08-10, 사용자): 게이트를 그대로 둔다.** R:R 1.5가 SIDEWAYS·CORRECTION을 통과율 0%로 막지만 fail-closed라 손실 위험은 없다. **며칠 운용해 관측한 뒤 재판단** — 데이터가 쌓이기 전에는 임계값을 건드리지 않는다.
+>
+> **보류 항목:** **후보 N(`rollover-lines` 익절가가 호가단위를 무시해 KIS가 주문을 거부한다 — 사전 존재, 돈이 걸린 결함)** · E-1/E-2(rollover 동시 쓰기·pid 모드 공유) · J/K/L(`entry.maxPrice` 미배선 · 공시 기반 배제 · 선발 백테스트) · M ≡ SystemDesign §11-6(LLM 선택적 증강 — **빼기 전용**) · H-2·F(`live` 스펙과 함께).
+> **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4와 후보 I는 **현행 `frontend/` 스냅샷 뷰어 전제**다. 단계 2에서 웹이 Supabase를 읽으면 전제가 바뀐다 — SystemDesign §11-9와 함께 판단한다.
+>
+> **직전 종결:** 단계 2 S1 (2026-08-11, `1a55f57`) — Realtime DELETE 유출 차단 포함 차단 6건. 그 앞은 단계 1 미러 병합(`f0fce28`·`63aab77`·`1ac3158`), 장전 룰화 세션 3.5, H-1(`4cb5723`·`b1172bf`), D-3 Electron 이관(`7a5c5f8`·`3c64302`·`d294ceb`).
+>
+> **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락). 실제 종결 여부는 위 "직전 종결" 체인과 git 히스토리가 말한다.
 
 ## 프로젝트
 
 국내(KOSPI/KOSDAQ) 주식 **자동매매(모의) 시스템**. 시장 국면을 판정하고 종목을 선발해 KIS 모의투자 계좌로 실주문을 내며, 손절·익절선을 관리하고 매매마다 카카오톡으로 전략 근거를 알린다.
 
-**상세 설계는 `docs/ARCHITECTURE.md`가 SSOT다.** 이 파일은 오케스트레이션 규칙만 담는다 — 매 세션 로드되므로 얇게 유지한다. 스펙이 필요하면 ARCHITECTURE.md의 해당 §절만 읽는다(전체를 읽지 않는다).
+**상세 설계는 두 문서로 갈린다** — 배포·데이터·화면은 [`docs/SystemDesign.md`](docs/SystemDesign.md), 엔진 내부(상태 스키마·KIS·리스크·카톡)는 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). **겹치면 SystemDesign이 이긴다**(재설계 이후 문서). 이 파일은 오케스트레이션 규칙만 담는다 — 매 세션 로드되므로 얇게 유지한다. 스펙이 필요하면 **해당 §절만** 읽는다(전체를 읽지 않는다).
 
 ---
 
@@ -161,7 +143,15 @@ node --env-file=.env engine/daemon.mjs
 3. `code-reviewer` — 리뷰. **차단 항목이 있으면 2번으로 돌아간다**
 4. 사용자 요청 시 `git-release-manager` — 커밋·배포
 
+5. **작업이 끝나면 스펙을 [`docs/archive/`](docs/archive/)로 옮긴다.**
+
 **스펙 없이 구현에 들어가지 않는다.** 리스크 로직 변경은 특히 기획자를 먼저 거친다.
+
+**종결된 스펙을 `docs/`에 두지 않는다.** 상태 헤더만 `완료`로 고치고 남겨두면 다음 세션이 진행 중인 작업으로 읽는다 — 실제로 그렇게 17건이 쌓여 2026-08-11에 한꺼번에 치웠다(대부분 헤더가 `진행`인 채였다). 옮길 때 함께 하는 것:
+
+- 살아 있는 문서가 그 스펙을 참조하면 링크에 `archive/` 경로를 붙인다
+- `CLAUDE.md` 최상단 **"직전 종결"** 체인에 커밋 해시와 함께 한 줄 남긴다
+- `docs/`에는 **살아 있는 스펙만** 둔다 — 진행 중이거나, 재판단 대기이거나, 백로그인 것
 
 **리뷰 없이 커밋하지 않는다.** `engine/`의 주문·리스크 코드는 예외 없이 3번을 거친다. 리뷰어의 차단 항목(`idem:` `ratelimit:` `atomic:` `money:` `order:` `stoploss:` `guess:` `secret:` `race:` `live:` `bug:`)은 권고가 아니라 커밋 게이트다.
 
@@ -209,6 +199,7 @@ node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만
 # 연동 점검
 node --env-file=.env scripts/kakao-test.mjs
 node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS)
+node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
 node scripts/test-gate.mjs                # 113건
@@ -220,4 +211,22 @@ node scripts/test-env-config.mjs          # 59건. 선행: npm --prefix gui run 
 
 ## 현재 상태
 
-`docs/ARCHITECTURE.md`는 완성. `engine/`과 신규 `scripts/`는 **아직 미구현** — `trading-engineer`가 구현할 대상이다. 기존 자산: `scripts/get-price.mjs`(KIS 인증·토큰 파일 캐시의 검증된 참조 구현), `frontend/`(리포트 뷰어 — 대시보드로 전환 필요).
+**엔진·GUI·미러는 전부 구현돼 돌아간다.** 모드는 `paper`(KIS 모의)이고 `live`는 미승인이다.
+
+- `engine/` — 데몬·리스크 판정·KIS 연동·카톡 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
+- `gui/` — Electron 데스크톱 앱. 데몬 제어 + 로컬 설정(`.env` 편집) UI
+- `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 3종
+- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v4 (데몬이 자동 적용)
+- `frontend/` — **현행은 git 스냅샷 뷰어다. 단계 2에서 `src/`를 전면 재작성해 Supabase를 읽게 한다**(스냅샷 경로는 단계 2.5에서 폐기)
+
+### 문서 지도
+
+| 문서 | 담당 범위 |
+|------|-----------|
+| `CLAUDE.md` (이 파일) | 오케스트레이션 규칙. **매 세션 로드되므로 얇게 유지한다** |
+| [`docs/SystemDesign.md`](docs/SystemDesign.md) | **재설계 이후 SSOT** — 배포·데이터 모델·신뢰 경계·화면·이행 경로 |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 엔진 내부 — 상태 스키마·KIS API·리스크 로직·카톡·안전장치 |
+| `docs/WORK-*.md` | 살아 있는 스펙 (단계 2 · 장전 룰화 · 후보 H · 백로그) |
+| [`docs/archive/`](docs/archive/) | 종결 스펙 17건. **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다** |
+
+**두 설계 문서가 겹치면 `SystemDesign.md`가 이긴다.** 2026-08-10 재설계 이후 문서이기 때문이다. `ARCHITECTURE.md`의 배포·디렉토리 서술에는 재설계 이전 상태가 남아 있을 수 있다.

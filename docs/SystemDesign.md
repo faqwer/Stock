@@ -750,7 +750,7 @@ GUI 시작
 
 ### 9.2 재기동 시 상태 재조정
 
-데몬이 죽었다 살아나면 **계좌 실잔고와 로컬 상태가 어긋날 수 있다.** 기존 [`WORK-2026-08-04-balance-reconcile.md`](WORK-2026-08-04-balance-reconcile.md)의 절차를 재기동 경로에 반드시 태운다.
+데몬이 죽었다 살아나면 **계좌 실잔고와 로컬 상태가 어긋날 수 있다.** 기존 [`WORK-2026-08-04-balance-reconcile.md`](archive/WORK-2026-08-04-balance-reconcile.md)의 절차를 재기동 경로에 반드시 태운다.
 
 ### 9.3 STOP은 언제 반영되나
 

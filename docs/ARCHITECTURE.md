@@ -1,7 +1,10 @@
 # 아키텍처 — 자동매매(모의) 시스템
 
-> 이 문서는 **단일 진실 원천(SSOT)** 이다. 에이전트 정의는 이 문서를 참조만 하고 내용을 복사하지 않는다.
-> 에이전트가 필요한 절만 읽도록 설계돼 있다(§번호로 지정해 전달).
+> **이 문서는 엔진 내부의 SSOT다** — 상태 스키마(§4) · KIS 연동(§5) · 리스크 판정(§6) · 카톡(§7) · 환경변수(§8) · 안전장치(§9).
+> **배포·데이터 모델·화면·신뢰 경계는 [`SystemDesign.md`](SystemDesign.md)가 SSOT다**(2026-08-10 재설계). **두 문서가 겹치면 SystemDesign이 이긴다.**
+> 재설계로 갈아탄 영역(§3 디렉토리 일부 · §11 배포)에는 그 사실을 절 안에 표시했다.
+>
+> 에이전트 정의는 이 문서를 참조만 하고 내용을 복사하지 않는다. 필요한 절만 §번호로 지정해 읽는다.
 
 ---
 
@@ -21,19 +24,24 @@
 ### 실행 구조
 
 ```
-[로컬 PC — 트레이딩 엔진]                    [Vercel Hobby — 대시보드]
-08:30  장전 브리핑 (LLM 호출 유일 구간)
+[로컬 PC — 트레이딩 엔진]                      [Supabase]        [Vercel — 모바일 웹]
+08:30  장전 브리핑 (룰. LLM은 예산 내에서만)
          → state/plan-YYYY-MM-DD.json
 08:50  데몬 기동
-         → 보유 10초 / 관심 60초 폴링              읽기 전용 뷰어
-         → 손절·익절 판정 (룰, LLM 0토큰)          state/*.json 스냅샷을
-         → KIS 모의주문 전송                  ←──  public/state/ 로 커밋해 표시
-         → 카카오톡 알림
+         → 보유 10초 / 관심 60초 폴링
+         → 손절·익절 판정 (룰, LLM 0토큰)
+         → KIS 모의주문 전송              단방향   사용자별      anon 키 + RLS
+         → 카카오톡 알림                  ──push─→  프로젝트  ←──읽기 전용 조회
+         → 미러가 상태를 push (실패해도 매매는 계속)
 15:30  장 종료
-15:40  장후 정산 + 익일 라인 재배치 + git push
+15:40  장후 정산 + 익일 라인 재배치
 ```
 
-**Vercel Cron은 사용하지 않는다.** Hobby 플랜은 크론 최소 간격이 **1일 1회**이고 실행 시각 정밀도가 **±59분**이어서(`*/5 * * * *` 같은 표현은 배포 자체가 거부됨) 장중 감시에 쓸 수 없다. Vercel은 순수 뷰어 역할만 한다.
+**KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 웹은 Supabase만 읽고 KIS에 직접 닿지 않는다 — 그래서 `frontend/api/quote.ts` 프록시가 폐기된다(§11).
+
+**Vercel Cron은 사용하지 않는다.** Hobby 플랜은 크론 최소 간격이 **1일 1회**이고 실행 시각 정밀도가 **±59분**이어서(`*/5 * * * *` 같은 표현은 배포 자체가 거부됨) 장중 감시에 쓸 수 없다. Vercel은 껍데기일 뿐이고, 감시는 전부 로컬 데몬이 한다.
+
+> 위 그림은 **단계 2 완료 시점**의 구조다. 현행 코드에는 `frontend/public/state/` git 스냅샷 경로가 아직 살아 있다(단계 2.5에서 폐기). 이행 순서는 [`SystemDesign.md`](SystemDesign.md) §12.
 
 ---
 
@@ -85,74 +93,80 @@ LLM은 **판단이 필요한 곳에만** 쓴다. 반복·계산·감시는 전�
 ```
 Stock/
 ├── CLAUDE.md                     # 오케스트레이션 규칙 (얇게 유지)
-├── docs/ARCHITECTURE.md          # 이 문서 — SSOT
+├── docs/
+│   ├── SystemDesign.md           # 배포·데이터·화면 SSOT (재설계 이후)
+│   ├── ARCHITECTURE.md           # 이 문서 — 엔진 내부
+│   └── archive/                  # 종결 스펙 (재설계 이전 전제 포함)
 ├── .env                          # 시크릿 (git 무시)
 │
 ├── engine/                       # 장중 트레이딩 엔진 — LLM 0토큰
 │   ├── daemon.mjs                # 메인 루프. 08:50 기동 → 15:40 종료
 │   ├── calendar.mjs              # 휴장일·장 시간·동시호가 구간 판정
+│   ├── paths.mjs                 # STOCK_ROOT 결정 — 데이터 루트 단일 진입점 (단계 0)
+│   ├── version.mjs               # DAEMON_VERSION (하트비트·버전 스큐 판정용)
 │   ├── kis/
 │   │   ├── auth.mjs              # 토큰 발급 + 파일 캐시 (§5.1)
 │   │   ├── quote.mjs             # 현재가·캔들 조회
 │   │   ├── order.mjs             # 매수·매도·정정취소 (§5.2)
 │   │   ├── balance.mjs           # 잔고·체결 조회
 │   │   └── limiter.mjs           # 전역 rate limiter (§5.3) — 필수
-│   ├── risk.mjs                  # 손절·익절·트레일링 판정 (§6)
+│   ├── mirror/                   # Supabase 단방향 push (단계 1) — 의존성 0, PostgREST 직접
+│   │   ├── index.mjs             #   mark*() 동기 매핑 + 코얼레싱 드레인. 실패를 tick에 던지지 않는다
+│   │   ├── rest.mjs              #   fetch 래퍼 (타임아웃·MirrorError)
+│   │   ├── map.mjs               #   상태 → 행 매핑
+│   │   └── schema.mjs            #   마이그레이션 자동 적용 (version > 현재값만)
+│   ├── risk.mjs                  # 손절·익절·트레일링 판정 + 잔고 대조 (§6)
 │   ├── executor.mjs              # 시그널 → 주문 실행 + 멱등성 보장
-│   ├── notify/
-│   │   ├── kakao.mjs             # 나에게 보내기 + 토큰 갱신 (§7)
-│   │   └── templates.mjs         # 메시지 템플릿 (§7.3)
-│   └── state.mjs                 # 원자적 상태 read/write (§4.5)
+│   ├── summary.mjs               # 정산 집계
+│   ├── notify/                   # kakao.mjs(토큰 갱신) · templates.mjs (§7)
+│   └── state.mjs                 # 원자적 상태 read/write (§4.6)
 │
 ├── scripts/                      # 에이전트가 호출하는 CLI — 토큰 절감 도구
-│   ├── get-price.mjs             # (기존) 단건 현재가
+│   ├── get-price.mjs             # 단건 현재가 (KIS 인증의 참조 구현)
 │   ├── market-indicators.mjs     # 지수·이평·등락비율 → 국면 지표 JSON
+│   ├── decide-regime.mjs         # 국면 판정 (룰 — LLM 0토큰)
 │   ├── screen-candidates.mjs     # 정량 스크리닝 → 상위 N 후보
+│   ├── build-plan.mjs            # 계획 생성 (룰)
+│   ├── premarket.mjs             # 장전 브리핑 일괄 실행 (워크플로우 A 룰화)
 │   ├── financial-snapshot.mjs    # KIS 재무비율 → 재무 원시지표
-│   ├── apply-plan.mjs            # 계획 JSON 스키마 검증 후 state/ 저장
+│   ├── apply-plan.mjs            # 계획 JSON 스키마 검증 후 저장
 │   ├── rollover-lines.mjs        # 익일 손절·익절선 룰 기반 재배치 (§6.4)
-│   ├── settle-day.mjs            # 장후 정산 → 프론트용 스냅샷
-│   └── kakao-test.mjs            # 카톡 연동 점검
+│   ├── settle-day.mjs            # 장후 정산 → 스냅샷
+│   ├── kakao-test.mjs            # 카톡 연동 점검
+│   ├── supabase-selftest.mjs     # 미러 실연결 점검 (--read-only 지원)
+│   └── test-*.mjs                # 오프라인 회귀 — gate·supabase-mirror·env-config 외
 │
-├── state/                        # 런타임 상태 (git 무시)
-│   ├── plan-YYYY-MM-DD.json      # 당일 매매계획
-│   ├── positions.json            # 보유 포지션 + 유효 손절·익절선
-│   ├── positions.dryrun.json     #   └ 드라이런 전용 (실거래와 절대 공유 금지)
-│   ├── trades.jsonl              # 매매 로그 (주문+체결, append-only)
-│   ├── regime.json               # 현재 시장 국면
-│   ├── daily-risk.json           # 당일 기준 자산 (일일 손실 한도의 분모)
-│   ├── daily-risk.dryrun.json    #   └ 드라이런 전용
-│   ├── snapshot.dryrun.json      # 드라이런 정산 스냅샷 (커밋·배포 안 함)
-│   ├── daemon-status.json        # 데몬 하트비트 (GUI 관측 전용 — 어떤 판정에도 입력 안 됨)
-│   ├── llm-budget.json           # 일일 LLM 호출 카운트
-│   └── escalation.json           # 사람 판단 필요 사유
+├── supabase/                     # 사용자별 프로젝트 스키마 (단계 1~2)
+│   ├── 0000_bootstrap.sql        #   수동 1회 (PostgREST에 DDL이 없다)
+│   └── migrations/000{1..4}_*.sql#   데몬이 자동 적용 (SystemDesign §8.1)
 │
-├── logs/                         # 데몬 stdout (GUI 기동 세션만, git 무시)
-│   └── daemon-YYYY-MM-DD.log
+├── <STOCK_ROOT>/                 # ★ 런타임 데이터 — 설치 폴더 밖 (engine/paths.mjs가 결정)
+│   ├── state/                    #   plan·positions·trades·regime·daily-risk·daemon-status
+│   │                             #   *.dryrun.json은 실거래와 절대 공유하지 않는다 (§4.3)
+│   ├── logs/daemon-YYYY-MM-DD.log
+│   └── cache/fundamentals/<code>.json   # 재무 분석 캐시 (TTL 30일)
 │
-├── cache/fundamentals/<code>.json  # 재무 분석 캐시 (TTL 30일)
+├── frontend/                     # Vercel 웹
+│   └── public/state/             #   ⚠ 현행 git 스냅샷 경로 — 단계 2에서 Supabase 조회로 대체,
+│                                 #     단계 2.5에서 이 경로 자체를 폐기한다 (§11)
 │
-├── frontend/                       # Vercel 대시보드 (읽기 전용 뷰어)
-│   └── public/state/               # 장후 커밋되는 상태 스냅샷 (실거래 기준만)
-│                                   #   Electron이 밀어올린다(수동 + 08:50·15:45 자동 2회)
-│
-└── gui/                            # Electron 데스크톱 앱 — 데몬 제어·관측 + 웹 스냅샷 푸시
+└── gui/                          # Electron 데스크톱 앱 — 데몬 제어·관측·로컬 설정
     ├── main/
-    │   ├── index.ts                # Electron 앱 진입 + 자동 트리거 타이머
-    │   ├── daemonControl.ts        # spawn·하트비트·상태 판정 (구 devServer/localControl.ts 이관)
-    │   ├── webPush.ts              # settle-day spawn + git add/commit/push (W-1~W-7)
-    │   ├── config.ts               # repoRoot 결정 (env → userData → 다이얼로그, .git 검증)
-    │   └── preload.ts              # contextBridge로 window.daemon/web/snapshot 노출
-    ├── renderer/                   # React UI (@shared alias로 frontend/src 뷰 재사용)
-    │   ├── src/
-    │   │   ├── App.tsx
-    │   │   ├── components/DaemonControl.tsx
-    │   │   └── hooks/useDaemon.ts
-    │   └── vite.config.ts          # alias '@shared' → ../../frontend/src
-    └── electron-builder.yml        # NSIS installer, win x64 (코드사이닝·자동 업데이트 없음)
+    │   ├── index.ts              # 앱 진입 + 자동 트리거 타이머
+    │   ├── daemonControl.ts      # spawn·하트비트·상태 판정
+    │   ├── settings.ts           # 로컬 설정 UI 필드 정의·검증 (단계 0.5)
+    │   ├── envFile.ts            # .env 원자적 read/write + 키 역할 검증
+    │   ├── premarket.ts          # 장전 브리핑 트리거 IPC
+    │   ├── webPush.ts            # ⚠ git push 스냅샷 — 단계 2 S9에서 폐기 예정
+    │   ├── config.ts             # repoRoot 결정
+    │   └── preload.ts            # contextBridge
+    ├── renderer/                 # React UI
+    └── electron-builder.yml      # NSIS installer, win x64
 ```
 
 **엔진과 에이전트의 경계**: `engine/`은 사람도 LLM도 개입 없이 돌아야 한다. `scripts/`는 LLM이 부르는 도구다. 이 경계를 흐리면 토큰 예산이 무너진다.
+
+**데이터 루트는 설치 폴더 밖이다** (단계 0). NSIS 언인스톨러가 `$INSTDIR`을 지우므로 `state/`가 그 안에 있으면 업데이트 때 매매 이력이 사라진다. 경로 결정은 `engine/paths.mjs` 한 곳에만 있다 — 직접 `path.join(process.cwd(), 'state')` 같은 걸 새로 쓰지 않는다.
 
 ---
 
@@ -559,16 +573,23 @@ R:R  1.5
 
 | 변수 | 용도 |
 |------|------|
-| `KIS_BASE_URL` | 모의 `https://openapivts.koreainvestment.com:29443` / 실전 `https://openapi.koreainvestment.com:9443` |
+| `KIS_BASE_URL` | 모의 `https://openapivts.koreainvestment.com:29443` / 실전 `https://openapi.koreainvestment.com:9443`. **GUI 설정 UI는 이 값을 직접 받지 않고 `TRADING_MODE`에서 파생한다** — 모드와 주소가 어긋나면 모의 계좌로 실전 주소를 때린다(SystemDesign §7.1.3) |
 | `KIS_APP_KEY` / `KIS_APP_SECRET` | KIS 앱키 |
 | `KIS_CANO` / `KIS_ACNT_PRDT_CD` | 모의계좌 번호 앞 8자리 / 뒤 2자리 |
 | `KIS_RATE_LIMIT_PER_SEC` | 전역 limiter 한도 (기본 `0.8` — 모의계좌 실측 한도 기준, §5.3) |
+| `KIS_QUOTE_*` | (선택) 시세용 앱키를 주문용과 분리할 때만. 비면 위 `KIS_*`를 공용으로 쓴다 |
 | `KAKAO_REST_API_KEY` | 카카오 앱 REST API 키 |
 | `KAKAO_REFRESH_TOKEN` | 최초 부트스트랩용 refresh token |
 | `TRADING_MODE` | `paper`(KIS 모의) / `live`(실전 — 기본 비활성) |
 | `POLL_HOLDING_SEC` / `POLL_WATCH_SEC` | 폴링 주기 (기본 `10` / `60`) |
 | `MAX_DAILY_LOSS_PCT` | 일일 손실 한도의 **하드 상한** (기본 `-5`). 국면값이 더 엄격하면 그쪽이 채택된다(§6.1-5) |
 | `LLM_DAILY_CALL_LIMIT` | 일일 LLM 호출 상한 (기본 `10`) |
+| `STOCK_ROOT` | 런타임 데이터 루트. 미설정이면 `engine/paths.mjs`의 기본값(설치 폴더 **밖**)을 쓴다 |
+| `SUPABASE_URL` | (선택) 미러 대상 프로젝트. **비어 있는 것이 기본 상태이고, 그러면 미러가 조용히 꺼진다** |
+| `SUPABASE_SERVICE_ROLE_KEY` | (선택) **RLS를 우회하는 DB 전권 키.** 이 PC의 `.env`를 벗어나면 안 된다 — 프론트 번들·Vercel 환경변수 금지 |
+| `SUPABASE_ANON_KEY` | (선택) 웹이 쓰는 공개 키. RLS가 지킨다. **여기에 service_role 키를 넣으면 DB 전권이 브라우저로 나간다** — GUI는 거부하지만 손편집엔 방어가 없다 |
+| `MIRROR_FLUSH_SEC` / `MIRROR_HEARTBEAT_SEC` / `MIRROR_TIMEOUT_MS` | (선택) 미러 드레인·하트비트 주기, 요청 타임아웃 (기본 `2`/`30`/`8000`) |
+| `ALLOWED_ORIGINS` | (선택) `/api/quote` 남용 **관측용** origin 목록 — 차단하지 않는다. **단계 2에서 이 프록시 자체가 폐기된다** |
 
 ---
 
@@ -596,13 +617,21 @@ R:R  1.5
 
 ---
 
-## §11. 배포 (Vercel 뷰어)
+## §11. 배포 (Vercel)
+
+> ⚠ **이 절은 재설계(2026-08-10) 이전 구조를 기술한다.** 현행 설계는 [`SystemDesign.md`](SystemDesign.md) §3.3·§12가 SSOT다. 아래 스냅샷 커밋 경로는 **단계 2에서 Supabase 조회로 대체되고, 단계 2.5에서 경로 자체가 폐기된다.** 새 코드를 이 절에 맞춰 쓰지 마라.
 
 - `origin` = `https://github.com/faqwer/Stock.git`, `main` push → Vercel 자동 배포
 - Vercel Root Directory: **`frontend`** (모노레포이므로 필수 설정). Framework: Vite
 - **소스만 커밋.** `dist/`·`node_modules/`·`.env`·`state/`·`cache/`는 `.gitignore`로 제외. 로컬 빌드는 하지 않는다(Vercel이 빌드)
-- 예외: 대시보드가 읽을 `frontend/public/state/` 스냅샷은 커밋한다(민감정보 없는 요약만 — 계좌번호·잔고 절대액 제외)
-- 이 스냅샷은 **실거래 정산 결과만** 담는다. `settle-day.mjs --dry-run`은 `state/snapshot.dryrun.json`에 쓰므로 커밋·배포되지 않는다(S-3)
+
+**폐기 예정 (단계 2 → 2.5):**
+
+- `frontend/public/state/` 스냅샷 커밋 — Electron `webPush.ts`가 `git add/commit/push`로 밀어올리던 경로. **단계 2 S9에서 `webPush.ts`를 먼저 없앤다**(소비자가 사라진 뒤에도 stale 스냅샷을 자동 커밋하는 것이 위험하므로)
+- `frontend/api/quote.ts`(KIS 서버리스 프록시) — 재설계 원칙 "KIS 앱키는 로컬 `.env`를 벗어나지 않는다"에 정면으로 어긋나 폐기 확정
+- 스냅샷이 **실거래 정산 결과만** 담던 규칙(`--dry-run`은 `snapshot.dryrun.json`으로 갈림, S-3)은 Supabase에서 `dry_run` 컬럼 파티션으로 이어진다
+
+**새 구조:** 데몬이 자기 Supabase로 push → 웹은 anon 키 + RLS로 **자기 데이터만** 읽는다. 웹 껍데기 한 벌을 모든 사용자가 공유하고, 각자의 프로젝트 URL은 QR 온보딩으로 브라우저에 저장된다.
 
 ---
 
