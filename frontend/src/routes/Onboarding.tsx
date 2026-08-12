@@ -156,12 +156,7 @@ function MagicLinkStep({ conn, onReset }: { conn: Connection; onReset: () => voi
         },
       })
       if (err) {
-        // Supabase 응답을 그대로 보여주되(§4.4), 위 플래그가 만드는 정상적 거절만 번역한다.
-        setError(
-          /signup|sign up|not allowed|not found/i.test(err.message)
-            ? `${err.message} — 이 주소는 아직 등록된 사용자가 아닙니다. 자기 Supabase 프로젝트의 Authentication → Users 에서 계정을 먼저 추가하세요(아래 안내 참고).`
-            : `${err.message} — 이메일 오타나 Redirect URL 미등록 여부를 확인하세요.`,
-        )
+        setError(explainOtpError(err.message))
         return
       }
       setSentTo(addr)
@@ -240,6 +235,25 @@ function MagicLinkStep({ conn, onReset }: { conn: Connection; onReset: () => voi
       </button>
     </section>
   )
+}
+
+/**
+ * GoTrue 응답을 사용자가 다음에 뭘 할지 아는 문장으로 바꾼다(§4.4).
+ *
+ * **원문(`message`)을 앞에 그대로 남긴다** — 우리가 분류를 틀려도 사용자가 원인을 볼 수 있어야 한다.
+ * 분기 순서가 의미를 갖는다: 발송 한도 문구가 다른 갈래에 먼저 걸리지 않도록 맨 앞에 둔다.
+ */
+function explainOtpError(message: string): string {
+  // 실측(2026-08-12): 내장 SMTP에서 "Email rate limit exceeded"가 뜬다. 초 단위 재시도 제한은
+  // "For security purposes, you can only request this after N seconds" 형태로 온다.
+  if (/rate limit|too many requests|only request this after/i.test(message)) {
+    return `${message} — 메일 발송 한도에 걸렸습니다. 이메일 주소나 Redirect URL 문제가 아닙니다. Supabase 무료 프로젝트의 내장 SMTP는 시간당 발송 수가 매우 적습니다(기본 2건) — 잠시 후 다시 시도하거나, Authentication → Emails 에서 커스텀 SMTP를 설정하세요.`
+  }
+  // `shouldCreateUser: false`가 만드는 정상적 거절.
+  if (/signup|sign up|not allowed|not found/i.test(message)) {
+    return `${message} — 이 주소는 아직 등록된 사용자가 아닙니다. 자기 Supabase 프로젝트의 Authentication → Users 에서 계정을 먼저 추가하세요(아래 안내 참고).`
+  }
+  return `${message} — 이메일 오타나 Redirect URL 미등록 여부를 확인하세요.`
 }
 
 /** URL 전체 대신 호스트만 보인다 — 화면 캡처로 프로젝트 ref가 통째로 새는 것을 조금이라도 줄인다. */
