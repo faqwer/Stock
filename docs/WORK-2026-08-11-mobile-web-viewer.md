@@ -605,7 +605,7 @@ QR만으로는 로그인이 되지 않는다. 사용자가 **자기 Supabase 대
 | **S5** | 포지션·관심종목 리스트 + Realtime 폴백 | dashboard-designer | `hooks/usePositions`·`useWatchlist` · `components/PositionCard`·`PositionList`·`WatchlistPanel` | 데몬을 `--dry-run --once` 돌리고 웹에서 반영 확인. Realtime OFF 강제 테스트로 폴링 폴백 검증 |
 | **S6** | 종목 상세 오버레이 + 손절선 시각화 | dashboard-designer | `routes/PositionDetail.tsx` (오버레이 vs 라우트 선택은 designer). 손절선·익절선·평단·현재가 표시 | 상세 진입 → 손절·익절·평단·현재가 표시 확인 |
 | **S7** | 로그 화면 + 3테마 회귀 | dashboard-designer | `routes/Logs.tsx` · `hooks/useDaemonLogs` · 3테마 전환 시 새 컴포넌트가 전부 정상 작동하는지 회귀 | `daemon_logs`에 테스트 레코드 넣고 표시 확인. 3테마 전환 확인 |
-| **S8** | QR 발급 UI (데스크톱 GUI 쪽) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts` · `gui/renderer/src/components/MobileQrDialog.tsx` · 메인 화면 "QR 표시" 버튼 · `settings.ts` 게이팅 · **모달 안에 Supabase 설정 체크리스트 3건 + Redirect URL 복사 버튼**(§4.1 — 2026-08-12 사용자 요청) | GUI에서 QR 표시 → 모바일 카메라로 스캔 → 웹 앱에 값이 채워지는지 수동 확인. `settings.ts`에 QR payload 생성 함수 회귀 테스트 |
+| **S8** | QR 발급 UI (데스크톱 GUI 쪽) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts` · `gui/renderer/src/components/MobileQrDialog.tsx` · 메인 화면 "QR 표시" 버튼 · `settings.ts` 게이팅 · **모달 안에 Supabase 설정 체크리스트 3건 + Redirect URL 복사 버튼**(§4.1 — 2026-08-12 사용자 요청) · **용어 가이드**(백로그 후보 Q — 2026-08-12 사용자 결정으로 이 세션에 병합) | GUI에서 QR 표시 → 모바일 카메라로 스캔 → 웹 앱에 값이 채워지는지 수동 확인. `settings.ts`에 QR payload 생성 함수 회귀 테스트 |
 | **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
 | **S10** | Vercel 재배포 + Supabase Redirect URL 문서화 | git-release-manager | `frontend/`의 신규 빌드가 기존 Vercel 프로젝트에 배포됨을 확인 · `VITE_APP_MIN_*` 환경변수 등록 · 온보딩 화면의 Redirect URL 안내 문구 확정 · 사용자가 자기 Supabase에 등록할 **Redirect URL 목록(앱 루트 — `/callback` 아님)** 과 **Auth 설정(Users 등록 + Sign Ups 비활성화 — §4.2 필수 방어)** 문서화 | 모바일에서 실제 배포 URL로 온보딩 처음부터 끝까지 수동 확인. 이전 배포로의 롤백 절차 문서 |
 | **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
@@ -660,6 +660,8 @@ QR만으로는 로그인이 되지 않는다. 사용자가 **자기 Supabase 대
   - 두 사람이 동일 파일을 건드리는 지점은 `App.tsx`뿐 — designer가 뼈대를 먼저 두면 engineer가 게이트를 삽입
 - **S4~S7**은 각 세션이 화면 한 조각 + 훅 몇 개로 예산 안.
 - **S8·S9는 `gui/` 안에서 격리** — `frontend/`와 독립적으로 진행 가능.
+- **S8은 2026-08-12에 두 건이 붙어 커졌다** — Supabase 설정 체크리스트(§4.1)와 용어 가이드(백로그 후보 Q). 세 산출물이 전부 "GUI가 사용자에게 설명하는 화면"이라 함께 설계하는 값이 있지만, 예산을 넘기면 **S8a(QR + 체크리스트) / S8b(용어 가이드)** 로 쪼갠다. 순서는 뒤집을 수 없다 — QR payload 실측이 S8a에서 끝나야 한다.
+  - **선행 판정 1건 (planner):** 용어 사전을 어디에 두어 GUI와 웹이 함께 쓰는가. S2a에서 두 트리가 갈렸으므로 복사하면 곧 어긋난다. 웹에도 같은 필요가 있다(모바일에서 보는 사람이 오히려 맥락이 적다) — 사전 데이터는 S8에서 만들고 **웹 표시는 후속 세션**으로 둔다.
 
 **병렬화 여지:**
 - S1은 S2~S7과 독립 (S1은 DB·GUI, 나머지는 웹)
