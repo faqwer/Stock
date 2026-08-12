@@ -1,8 +1,9 @@
 # CLAUDE.md
 
-> **다음 작업:** 단계 2 **S3** — [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md). **`frontend/src/`는 지금 비어 있다** — S3가 `main.tsx`부터 새로 채운다(designer + engineer 병렬, §12). 이관 값 2건은 [`docs/legacy-frontend-assets/`](docs/legacy-frontend-assets/)에 있고 **S3 완료 후 삭제 가능**하다.
+> **다음 작업:** 단계 2 **S4** — [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md) §12. 메인 화면 뼈대: 헤더(모드·하트비트 §9 안 A) + 국면 + 일일리스크 + `dry_run` 토글·배너. **`lib/freshness.ts`·`lib/types.ts`는 S3가 만들어 뒀고 아직 소비자가 없다** — S4가 첫 소비자다. `App.tsx`의 로그인 후 화면은 자리표시자이니 `routes/Main.tsx`로 갈아끼운다.
 >
-> **완료:** S1(`1a55f57`) · S2a(`7f2d426`) · S2b(`ddd3cef`) · S9(`5da2780`). **남은 것: S3 → S4 → S5 → S6 → S7 → S8 → S10.**
+> **완료:** S1(`1a55f57`) · S2a(`7f2d426`) · S2b(`ddd3cef`) · S9(`5da2780`) · S3(`7cc4016`). **남은 것: S4 → S5 → S6 → S7 → S8 → S10.**
+> - **`docs/legacy-frontend-assets/`는 아직 지우지 않았다.** 값 이관은 기계 대조로 확인했으나(값 변경 0·누락 0) **브라우저 3테마 시각 확인이 사용자 몫으로 남았다.** 확인 후 `git rm -r`.
 > - **S2는 S2a/S2b로 쪼개졌다** — `gui/renderer`가 `frontend/src`에 빌드 타임으로 하드 결합돼 있어 그냥 지우면 GUI 빌드가 죽었다. 건설적 세션(GUI 자립화)을 파괴적 세션 앞에 뒀다.
 > - **S9를 앞당겼다** — `webPush.ts`의 자동 트리거가 enable 플래그 없이 무장돼 있어, GUI만 떠 있으면 08:50·15:45에 스냅샷을 커밋·푸시했다. 읽는 사람이 사라진 뒤였다.
 > - **모든 세션에서 `npm --prefix gui run build:renderer`·`build:main`이 통과해야 한다**(§13.1). GUI는 매매 코드가 아니지만 **데몬을 기동하는 유일한 경로**다. `gui/renderer/dist/`는 gitignore라 구버전이 남는다 — `electron .`이 뜬다고 빌드가 되는 게 아니다.
@@ -23,6 +24,8 @@
 > - 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3)
 > - **`positions`·`watchlist`는 웹에서 60초 폴링으로만 읽는다 — `postgres_changes` 구독 금지(S3~S7 주의).** Realtime의 DELETE 이벤트가 RLS를 우회하는데 데몬은 이 두 테이블의 행을 실제로 지운다 → 청산·탈락 시점이 anon으로 샌다. 구독 3종은 `daemon_heartbeat`·`orders`·`fills`(upsert·append 전용). **`replica identity full`을 걸면 유출이 되살아난다** — `supabase-selftest.mjs`가 매 실행 감지한다.
 > - `VITE_APP_MIN_SCHEMA_VERSION`은 **`3`**(4 아님 — v4는 selftest 전용 RPC라 웹이 안 쓴다)
+> - **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라**(S3 결정). 정적 SPA + `base:'./'`에서 `/callback`은 rewrite 없이 404이고, implicit flow의 토큰은 경로가 아니라 fragment에 실린다. 사용자가 Supabase에 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)다
+> - **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라**(S3 리뷰 차단). 기본값 `true`면 **QR을 본 제3자가 자기 이메일로 가입해** authenticated 세션을 얻고, RLS의 `to authenticated using (true)`가 포지션·주문·손절선을 전부 연다. 클라이언트 플래그는 우리 화면만 막으므로 **프로젝트 설정 차단이 본체**다
 >
 > **인간 관문:** 계획 생성까지만 자동화한다. **데몬 기동은 사용자 버튼으로만** — 자동 기동은 만들지 않는다. 원격(웹)에서도 START는 불가하다.
 >
@@ -37,7 +40,7 @@
 > **보류 항목:** **후보 N(`rollover-lines` 익절가가 호가단위를 무시해 KIS가 주문을 거부한다 — 사전 존재, 돈이 걸린 결함)** · E-1/E-2(rollover 동시 쓰기·pid 모드 공유) · J/K/L(`entry.maxPrice` 미배선 · 공시 기반 배제 · 선발 백테스트) · M ≡ SystemDesign §11-6(LLM 선택적 증강 — **빼기 전용**) · H-2·F(`live` 스펙과 함께).
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4는 **구 `frontend/` 스냅샷 뷰어 전제**였다 — 그 뷰어가 사라졌으므로 SystemDesign §11-9와 함께 다시 판단한다. **후보 I는 소멸**(`/api/quote` 폐기), **후보 P 신설**(GUI 차트를 메인 프로세스 IPC로 되살리기 — 그 경로는 원래부터 `file://`에서 동작하지 않았다).
 >
-> **직전 종결:** 단계 2 S2a·S2b·S9 (2026-08-11, `7f2d426`·`ddd3cef`·`5da2780`) — `frontend/src/` 폐기 + GUI 자립화 + 웹 스냅샷 자동 푸시 제거. 그 앞은 단계 2 S1(`1a55f57`, Realtime DELETE 유출 차단), 단계 1 미러 병합(`f0fce28`·`63aab77`·`1ac3158`), 장전 룰화 세션 3.5, H-1(`4cb5723`·`b1172bf`), D-3 Electron 이관(`7a5c5f8`·`3c64302`·`d294ceb`).
+> **직전 종결:** 단계 2 S3 (2026-08-12, `7cc4016`) — 웹 뷰어 골격(Supabase 클라이언트 + 매직링크 온보딩 + 3테마 이관). 그 앞은 단계 2 S2a·S2b·S9 (2026-08-11, `7f2d426`·`ddd3cef`·`5da2780`) — `frontend/src/` 폐기 + GUI 자립화 + 웹 스냅샷 자동 푸시 제거. 그 앞은 단계 2 S1(`1a55f57`, Realtime DELETE 유출 차단), 단계 1 미러 병합(`f0fce28`·`63aab77`·`1ac3158`), 장전 룰화 세션 3.5, H-1(`4cb5723`·`b1172bf`), D-3 Electron 이관(`7a5c5f8`·`3c64302`·`d294ceb`).
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락). 실제 종결 여부는 위 "직전 종결" 체인과 git 히스토리가 말한다.
 
@@ -224,7 +227,7 @@ node scripts/test-env-config.mjs          # 59건. 선행: npm --prefix gui run 
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 로컬 설정(`.env` 편집) UI + 스냅샷 뷰. **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(S2a 이전엔 `frontend/src`를 alias로 빌려 썼다 — 다시 그러지 마라, 두 트리는 이제 목적이 다르다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 3종
 - `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v4 (데몬이 자동 적용)
-- `frontend/` — **`src/`가 비어 있다.** 구 스냅샷 뷰어는 S2b에서 폐기했고 S3부터 Supabase 뷰어로 새로 채운다. **지금 `frontend/` 빌드는 깨진 상태가 정상이다**
+- `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). S3에서 골격이 섰다: `lib/`(연결정보·타입·하트비트 판정) · `hooks/`(테마·세션) · 매직링크 온보딩. **로그인 후 화면은 아직 자리표시자다**(S4~S7이 채운다). 빌드는 Vercel이 한다 — 타입 확인은 `npx tsc --noEmit`
 
 ### 문서 지도
 
