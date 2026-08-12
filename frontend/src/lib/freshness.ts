@@ -41,10 +41,12 @@ export function freshnessOf(lastSeenAt: string | null | undefined, now: number =
   //   21초 남았다"는 **카운트다운**으로 읽힌다. 실제 동작은 반대다 — 마지막 수신 이후 흐른
   //   시간이라 0에서 올라가다 갱신 때 0으로 떨어지고, **데몬이 죽으면 리셋이 없어 계속 커진다.**
   //   그 증가 자체가 감시 신호이므로 문구가 경과임을 분명히 해야 한다.
+  //   **미래형("N초 후 갱신")은 쓸 수 없다** — 데몬이 죽으면 "다음 갱신"이 존재하지 않고,
+  //   카운트다운은 0에서 멈춰 아무것도 알려주지 못한다. 경보가 되는 것은 늘어나는 쪽뿐이다.
   return {
     state: stale ? 'stale' : 'ok',
     ageSec,
-    label: stale ? `응답 없음 · 갱신 후 ${ageSec}초` : `정상 · 갱신 후 ${ageSec}초`,
+    label: stale ? `응답 없음 · ${ageSec}초 경과` : `정상 · ${ageSec}초 경과`,
   }
 }
 
