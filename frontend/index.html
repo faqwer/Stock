@@ -2,17 +2,21 @@
 <html lang="ko">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>투자 분석 리포트</title>
+    <!-- vite.config.ts의 base:'./'와 맞춘 상대경로 — 하위 경로 배포에서도 찾도록. -->
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>자동매매 모니터</title>
     <script>
-      // 첫 페인트 전에 테마를 적용해 FOUC(잘못된 색 깜빡임)를 방지.
-      // S2에서 소비자(구 useTheme.ts)가 폐기됐다 — S3에서 새 useTheme의
-      // localStorage 키·초기 결정 로직에 맞춰 이 스크립트를 갱신할 것(§6.2).
-      (function () {
+      // 첫 페인트 전에 테마를 적용해 FOUC(잘못된 색 깜빡임)를 방지한다.
+      // ★ 번들 로드 전에 실행되므로 import를 쓸 수 없다 — 키와 기본값 규칙을
+      //   src/hooks/useTheme.ts 및 src/lib/constants.ts(STORAGE_KEYS.THEME)와 **손으로 맞춘다**.
+      ;(function () {
         try {
-          var t = localStorage.getItem('investment-report:theme')
-          if (!t) t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+          var t = localStorage.getItem('stock-viewer:theme')
+          if (t !== 'light' && t !== 'dark' && t !== 'excel') {
+            t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+          }
           document.documentElement.setAttribute('data-theme', t)
         } catch (e) {
           document.documentElement.setAttribute('data-theme', 'light')

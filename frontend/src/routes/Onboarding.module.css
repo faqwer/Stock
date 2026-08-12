@@ -1,0 +1,210 @@
+.page {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-4) var(--space-8);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0 var(--space-6);
+}
+
+.title {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  padding: var(--space-3);
+  font-size: 0.875rem;
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+  border: 1px solid var(--tone-danger-border);
+  border-radius: var(--radius-box);
+}
+
+.noticeClose {
+  margin-left: auto;
+  padding: 0 var(--space-1);
+  font-size: 1.125rem;
+  line-height: 1;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.card {
+  padding: var(--space-6) var(--space-4);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.cardTitle {
+  margin-bottom: var(--space-2);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.lead {
+  margin-bottom: var(--space-6);
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.warn {
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--color-warn-fg);
+}
+
+.error {
+  padding: var(--space-2) var(--space-3);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+  border-radius: var(--radius-sm);
+}
+
+.primary {
+  padding: 0.7rem 1rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--color-accent);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-box);
+  cursor: pointer;
+}
+
+.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.secondary {
+  align-self: flex-start;
+  margin-top: var(--space-3);
+  padding: 0.4rem 0.8rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.sent {
+  padding: var(--space-4);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--tone-buy-fg);
+  background: var(--tone-buy-bg);
+  border: 1px solid var(--tone-buy-border);
+  border-radius: var(--radius-box);
+}
+
+.sentHint {
+  margin-top: var(--space-3);
+  font-size: 0.8125rem;
+  opacity: 0.85;
+}
+
+.footnote {
+  margin-top: var(--space-6);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--color-text-faint);
+}
+
+.details {
+  margin-top: var(--space-6);
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.details summary {
+  cursor: pointer;
+  color: var(--color-text-secondary);
+}
+
+.details p {
+  margin: var(--space-3) 0;
+  line-height: 1.6;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
+  padding-left: 1.1rem;
+  list-style: decimal;
+  line-height: 1.65;
+}
+
+.steps li::marker {
+  color: var(--color-text-faint);
+}
+
+.steps .code {
+  margin-top: var(--space-2);
+  display: block;
+}
+
+.code {
+  display: inline-block;
+  padding: 0.15rem 0.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  word-break: break-all;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.reset {
+  display: block;
+  margin: var(--space-6) 0 0 auto;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  background: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.reset:hover {
+  color: var(--color-delete-active);
+  border-color: var(--color-delete-active);
+}

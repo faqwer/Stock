@@ -18,6 +18,8 @@
 | 2026-08-11 | `frontend/api/quote.ts`(KIS 서버리스 프록시) | 유지(스냅샷 뷰어와 함께) | **폐기** — 재설계 원칙 "KIS 앱키는 로컬 `.env`를 벗어나지 않는다" 위배. 웹은 Supabase만 읽는다 (§2·§6.3) | 웹 위치 결정의 파생 함의 |
 | 2026-08-11 | `frontend/public/state/snapshot.json` 소비자 | 유지(단계 2.5에서 폐기) | **이번 단계에서 폐기** — 소비자(`useSnapshot`·`App.tsx`)를 Supabase 훅으로 교체 | 위 결정의 필연 결과 |
 | 2026-08-11 | `webPush.ts` 처리 시점 | 단계 2.5에서 폐기 | **안 (b) 확정** — 이번 단계 S9에서 호출을 끊고 파일 삭제까지 앞당김 | 사용자 결정 2026-08-11 — 소비자가 사라지는데 producer가 매일 stale 스냅샷을 커밋·push하는 상태를 방치할 이유 없음 |
+| 2026-08-12 | **매직링크 콜백 경로** (§3.2·§4.3·§8.2) | `<배포 URL>/callback` 라우트에서 세션 확립 | **앱 루트로 돌아온다.** `/callback` 라우트를 만들지 않고, Supabase Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)를 등록한다 | S3 구현·리뷰. 정적 SPA + `base:'./'`에서 `/callback`은 rewrite 없이 404다. implicit flow의 토큰은 **경로가 아니라 fragment**에 실리므로 어느 경로로 돌아와도 `detectSessionInUrl`이 세운다 — rewrite를 넣는 쪽이 코드와 전제를 늘린다. 화면이 등록할 문자열을 그대로 표시한다 |
+| 2026-08-12 | **매직링크 신규 가입** (§4.2·§13.3) | 명시 없음 — "이메일 소유 여부가 최종 방어선"이라고만 적었다 | **`shouldCreateUser: false` + 사용자 Supabase 프로젝트의 신규 가입(Sign Ups) 비활성화가 필수 절차다** | S3 리뷰 차단. `signInWithOtp`의 기본값이 `shouldCreateUser: true`라, **QR을 본 제3자가 자기 이메일을 넣으면 자기 받은편지함으로 링크를 받아 authenticated 세션을 얻는다.** `0001_init.sql`의 `for select to authenticated using (true)`가 포지션·주문·체결·손절선을 전부 연다 — §13.3 시나리오 A의 전제가 그대로 무너져 있었다. 클라이언트 플래그는 우리 화면만 막으므로 **서버측(프로젝트 설정) 차단이 본체**다 |
 | 2026-08-11 | `frontend/` 재사용/재작성 경계 | Disclaimer·ThemeToggle·useTheme·index.css 3테마 토큰 **재사용 강제**, 나머지는 designer 판단 | **`frontend/src/` 전면 재작성. 이관 대상은 "값 2건"뿐** — (1) 면책 문구 텍스트, (2) 3테마 CSS 변수 값. 코드·컴포넌트·훅·CSS 구조는 100% 신설 (§6·§11-9) | 사용자 결정 2026-08-11 — 규칙 준수 재검증 부담은 값으로 옮기고, 디자인 자유도는 designer에게 |
 
 ---
@@ -152,9 +154,11 @@ create policy <t>_read on public.<t>
 ### 3.2 매직링크 흐름
 
 1. 사용자가 온보딩 화면에서 이메일 입력
-2. `supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: <배포 URL>/callback } })`
+2. `supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: <배포 URL>/, shouldCreateUser: false } })`
+   - **`shouldCreateUser: false`는 선택 사항이 아니다** — 기본값 `true`면 처음 보는 주소로도 계정을 만들어 링크를 보낸다(§4.2)
 3. Supabase가 사용자 이메일로 매직링크 발송(무료 티어 기본 SMTP)
-4. 링크 클릭 → `/callback`에서 세션 확립 → 세션을 브라우저 저장(Supabase JS가 `localStorage`에 자동)
+4. 링크 클릭 → **앱 루트**로 돌아오고 `detectSessionInUrl`이 fragment의 토큰으로 세션 확립 → 세션을 브라우저 저장(Supabase JS가 `localStorage`에 자동)
+   - 별도 `/callback` 라우트를 만들지 않는다. implicit flow의 토큰은 경로가 아니라 fragment에 실린다(2026-08-12 갱신)
 5. 이후 모든 조회는 authenticated 세션으로 나감 → RLS 통과
 
 **Supabase 프로젝트 설정에 배포 URL을 Redirect URL로 등록해야 한다.** 사용자가 자기 프로젝트에서 하는 일 → 온보딩 화면에 안내를 넣는다(§4.3). Vercel 배포 URL·프리뷰 URL 전부 화이트리스트에 등록해야 매직링크가 살아난다(§8.4).
@@ -241,6 +245,7 @@ create policy <t>_read on public.<t>
 | **모바일에서 저장 후 즉시 fragment 제거** | 브라우저 히스토리·공유 시 노출 차단 |
 | **스크린샷 경고 문구** | 사용자 위생에 대한 안내 (기술적 강제 아님 — 이 사실 자체를 문구에 명시) |
 | **RLS 실측 완료 + 매직링크 요구** | 최악의 유출 시나리오에서도 로그인 없이는 조회 불가 |
+| **신규 가입 차단** — 웹은 `shouldCreateUser: false`로 요청하고, **사용자 Supabase 프로젝트의 Sign Ups를 끈다** | ★ **이 방어가 없으면 위 줄이 성립하지 않는다.** anon 키를 쥔 쪽은 자기 이메일로 계정을 만들어 정당한 authenticated 세션을 얻을 수 있고, RLS 정책은 `authenticated`면 전부 허용한다. 클라이언트 플래그는 우리 화면만 막는다(anon 키로 auth API를 직접 부를 수 있다) — **프로젝트 설정의 Sign Ups 비활성화가 실제 방어선**이고, 온보딩 화면이 이 절차를 안내한다 |
 
 **anon 키가 아니라 service_role 키가 새어나가면 게임 오버다.** 이 스펙은 `SUPABASE_SERVICE_ROLE_KEY`를 어떤 경로로도 브라우저·QR·네트워크로 내보내지 않는다. `settings.ts:114`가 이미 `secret: true`로 잠갔고, 이 스펙은 그 규약을 지킨다. 추가로 **anon 키를 프론트 번들(`import.meta.env.VITE_*`)에 박지 않는다** — 사용자마다 다른 Supabase 프로젝트를 쓰기 때문에 온보딩 시 주입만 허용한다(§8.5).
 
@@ -250,11 +255,14 @@ create policy <t>_read on public.<t>
    - 두 가지 경로 제시:
      - **A. QR 스캔** — "PC 앱에서 '모바일 QR' 버튼을 누르세요" 안내. 모바일 카메라 앱으로 스캔 → 값이 담긴 URL로 열림 → 저장
      - **B. 수동 입력** — Supabase URL·anon 키 두 칸. `settings.ts`의 `SUPABASE_URL` 검증과 동일 정규식으로 형식 확인
-2. **매직링크 발송** — 이메일 입력 → `signInWithOtp`
-3. **콜백 처리** — `/callback` 라우트가 세션 확립 후 메인으로 이동
+2. **매직링크 발송** — 이메일 입력 → `signInWithOtp`(`shouldCreateUser: false`)
+3. **콜백 처리** — 링크가 **앱 루트**로 돌아오고 세션 확립 후 메인으로 이동(별도 라우트 없음)
 4. **재진입** — 세션이 살아있으면 메인, 없으면 이메일 재입력만
 
-**Supabase Redirect URL 안내:** 온보딩 아래에 접힘 섹션으로 "Supabase Dashboard → Authentication → URL Configuration → Redirect URLs에 `<웹앱주소>/callback`을 등록하세요." 없으면 매직링크 클릭 시 실패 페이지가 뜬다.
+**Supabase 프로젝트 설정 안내 (온보딩 아래 접힘 섹션, 2건 모두 필수):**
+
+1. **Redirect URLs** — "Supabase Dashboard → Authentication → URL Configuration → Redirect URLs에 `<웹앱주소>/`를 **끝 슬래시까지 그대로** 등록하세요." 없으면 매직링크 클릭 시 실패 페이지가 뜬다. **화면이 실제 등록할 문자열을 그대로 표시한다** — 사용자가 조합하게 두지 않는다.
+2. **사용자 등록 + 신규 가입 차단** — "Authentication → Users 에 본인 이메일을 추가하고, Authentication 설정에서 신규 가입(Sign Ups)을 끄세요." 이 앱은 계정을 만들지 않으므로 등록이 선행돼야 로그인이 된다. 끄지 않으면 QR을 본 사람이 자기 이메일로 가입해 데이터를 연다(§4.2).
 
 ### 4.4 오류 모드와 표시
 
@@ -262,6 +270,7 @@ create policy <t>_read on public.<t>
 |---|---|
 | Supabase URL 형식 오류 | "URL 형식이 올바르지 않습니다" (저장 안 함) |
 | anon 키가 service_role 키 | `settings.ts:184`와 동일 판별(`sb_secret_` 접두사 · JWT role 클레임) → **저장 거부 + 경고** — service_role 키가 브라우저 `localStorage`에 들어가면 그 자체로 대참사 |
+| **미등록 사용자로 로그인 시도** | 웹은 계정을 만들지 않는다(`shouldCreateUser: false`, §4.2) → GoTrue가 `Signups not allowed for otp`로 거절한다. 원문 + "Authentication → Users 에서 계정을 먼저 추가하세요"로 번역해 표시. ★ **이메일 열거 방지(Email enumeration protection)가 켜진 프로젝트에서는 오류 없이 200이 오고 메일만 안 갈 수 있다** — 그러면 화면은 "발송됨"을 띄우므로, 발송 안내에 "안 오면 Users 등록을 확인" 문장을 함께 둔다(S10 실측 대상) |
 | 매직링크 발송 실패 | Supabase 응답 그대로 표시 + "이메일 오타·Redirect URL 미등록 여부를 확인하세요" |
 | 콜백 세션 확립 실패 | 온보딩으로 되돌리고 원인 표시 |
 | 세션 만료 | 자동으로 온보딩 화면(이메일 단계로) |
@@ -428,9 +437,16 @@ create policy <t>_read on public.<t>
 
 **Supabase Redirect URL 화이트리스트 (사용자 Supabase 프로젝트에서 등록):**
 
-- `https://<프로젝트>.vercel.app/callback` (Production)
-- `https://<프로젝트>-*.vercel.app/callback` (Preview — 와일드카드 지원)
-- `http://localhost:5173/callback` (로컬 dev)
+**앱 루트다 — `/callback`이 아니다(2026-08-12 갱신).** 끝 슬래시까지 그대로 등록한다(Supabase의 매칭은 glob이다).
+
+- `https://<프로젝트>.vercel.app/` (Production)
+- `https://<프로젝트>-*.vercel.app/` (Preview — 와일드카드 지원)
+- `http://localhost:5173/` (로컬 dev)
+
+**Supabase Auth 설정 (같은 프로젝트에서, 필수):**
+
+- **Authentication → Users** 에 본인 이메일 등록 (웹이 계정을 만들지 않는다)
+- **신규 가입(Sign Ups) 비활성화** — §4.2. 켜둔 채로 QR을 쓰면 anon 키를 본 사람이 자기 이메일로 세션을 얻는다
 
 **빌드 명령:** 기존 `frontend/package.json`의 `build`가 `tsc && vite build`다. 그대로. **`@supabase/supabase-js` 신규 의존성 추가만 필요.**
 
@@ -567,7 +583,7 @@ create policy <t>_read on public.<t>
 | **S7** | 로그 화면 + 3테마 회귀 | dashboard-designer | `routes/Logs.tsx` · `hooks/useDaemonLogs` · 3테마 전환 시 새 컴포넌트가 전부 정상 작동하는지 회귀 | `daemon_logs`에 테스트 레코드 넣고 표시 확인. 3테마 전환 확인 |
 | **S8** | QR 발급 UI (데스크톱 GUI 쪽) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts` · `gui/renderer/src/components/MobileQrDialog.tsx` · 메인 화면 "QR 표시" 버튼 · `settings.ts` 게이팅 | GUI에서 QR 표시 → 모바일 카메라로 스캔 → 웹 앱에 값이 채워지는지 수동 확인. `settings.ts`에 QR payload 생성 함수 회귀 테스트 |
 | **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
-| **S10** | Vercel 재배포 + Supabase Redirect URL 문서화 | git-release-manager | `frontend/`의 신규 빌드가 기존 Vercel 프로젝트에 배포됨을 확인 · `VITE_APP_MIN_*` 환경변수 등록 · 온보딩 화면의 Redirect URL 안내 문구 확정 · 사용자가 자기 Supabase에 등록할 Redirect URL 목록 문서화 | 모바일에서 실제 배포 URL로 온보딩 처음부터 끝까지 수동 확인. 이전 배포로의 롤백 절차 문서 |
+| **S10** | Vercel 재배포 + Supabase Redirect URL 문서화 | git-release-manager | `frontend/`의 신규 빌드가 기존 Vercel 프로젝트에 배포됨을 확인 · `VITE_APP_MIN_*` 환경변수 등록 · 온보딩 화면의 Redirect URL 안내 문구 확정 · 사용자가 자기 Supabase에 등록할 **Redirect URL 목록(앱 루트 — `/callback` 아님)** 과 **Auth 설정(Users 등록 + Sign Ups 비활성화 — §4.2 필수 방어)** 문서화 | 모바일에서 실제 배포 URL로 온보딩 처음부터 끝까지 수동 확인. 이전 배포로의 롤백 절차 문서 |
 | **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
 
 **총 10세션(S2 분할로 실질 11) + 리뷰. S9는 안 (b) 확정으로 스펙에 포함.**
@@ -662,6 +678,7 @@ create policy <t>_read on public.<t>
 **시나리오 A: 어깨너머로 QR을 봄.**
 - 결과: 공격자가 Supabase URL + anon 키 확보 → 웹 앱 열어 온보딩 통과 가능
 - 방어: **매직링크 이메일 필요** → 공격자가 사용자 이메일 계정을 갖지 않는 한 세션 확립 불가
+- ★ **이 방어는 신규 가입이 꺼져 있을 때만 성립한다**(2026-08-12, S3 리뷰 차단). 켜져 있으면 공격자는 사용자 이메일을 뚫을 필요가 없다 — **자기 이메일로 가입해** 정당한 authenticated 세션을 받고, RLS 정책이 `authenticated`면 전부 허용하므로 그대로 열린다. 웹의 `shouldCreateUser: false`와 프로젝트 설정의 Sign Ups 비활성화가 이 구멍을 닫는다(§4.2)
 - 잔여 위험: 사용자와 같은 이메일 계정을 이미 뚫은 공격자에게는 방어 없음 → **그 경우 KIS 앱키·카톡도 이미 위험** (이 시스템의 상위 가정 벗어남)
 
 **시나리오 B: QR을 스크린샷으로 촬영해 유출.**
@@ -704,6 +721,7 @@ create policy <t>_read on public.<t>
 
 **End-to-end 시나리오:**
 
+0. **사용자 Supabase 프로젝트에서 Auth 준비** — Redirect URLs에 앱 루트 등록 · Users에 본인 이메일 추가 · **Sign Ups 비활성화**(§4.2)
 1. 데스크톱 GUI에서 `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`·`SUPABASE_ANON_KEY` 등록
 2. 데몬 기동 → 미러 활성화 확인 (`daemon_heartbeat` 갱신)
 3. GUI 메인 화면에서 "QR 표시" 클릭 → 모달에 QR

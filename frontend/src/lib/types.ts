@@ -1,0 +1,142 @@
+/**
+ * Supabase 테이블 row 타입 — 단계 1 스키마(`supabase/migrations/0001_init.sql`)를 그대로 반영한다.
+ *
+ * **웹은 읽기만 한다.** 어떤 타입에도 쓰기용 partial을 두지 않는다(§0 불변식 1).
+ * 컬럼이 nullable이면 여기서도 nullable이다 — 데몬이 "모르는 값을 지어내지 않기" 때문에
+ * (예: `positions.market`) 화면이 null을 반드시 다뤄야 한다.
+ */
+
+export type TradingMode = 'paper' | 'live'
+export type RegimeKind = 'UPTREND' | 'SIDEWAYS' | 'CORRECTION' | 'DOWNTREND'
+export type LogLevel = 'error' | 'warn' | 'info'
+export type OrderSide = 'buy' | 'sell'
+
+export interface DaemonHeartbeat {
+  id: number
+  last_seen_at: string
+  daemon_version: string
+  schema_version: number
+  /** 스키마상 text다 — 알 수 없는 값이 오면 화면은 `live`가 아닌 쪽으로 접지 말고 그대로 보인다. */
+  mode: TradingMode | string
+  dry_run: boolean
+  running: boolean
+  active_strategy_key: string | null
+  started_at: string | null
+  pid: number | null
+}
+
+export interface DaemonLog {
+  id: number
+  at: string
+  level: LogLevel | string
+  scope: string | null
+  message: string
+  detail: unknown
+}
+
+export interface TrailingStop {
+  activateAtPct?: number
+  trailPct?: number
+  active?: boolean
+  peakPrice?: number
+}
+
+export interface Position {
+  ticker: string
+  dry_run: boolean
+  name: string | null
+  market: string | null
+  qty: number
+  avg_price: number
+  last_price: number | null
+  entry_date: string | null
+  holding_days: number | null
+  /** null = 손절 감시 없음. **화면이 크게 알려야 한다**(0001_init.sql:56). */
+  stop_loss: number | null
+  take_profit_1: number | null
+  take_profit_2: number | null
+  trailing_stop: TrailingStop | null
+  /** 미체결 주문 부착 = 손절·익절 판정 스킵 상태. */
+  pending: boolean
+  strategy_key: string | null
+  rationale: string | null
+  updated_at: string
+}
+
+export interface WatchlistItem {
+  ticker: string
+  dry_run: boolean
+  name: string | null
+  market: string | null
+  added_at: string
+  source: string | null
+  rationale: string | null
+  strategy_tag: string | null
+  entry_min_price: number | null
+  entry_max_price: number | null
+  stop_loss: number | null
+  take_profit_1: number | null
+  take_profit_2: number | null
+  risk_reward: number | null
+  budget_krw: number | null
+  /** 게이트 판정(§7.3)은 단계 4에서 채운다 — 지금은 대부분 null이다. */
+  gate_status: string | null
+  gate_reason: string | null
+  gate_checked_at: string | null
+}
+
+export interface Order {
+  id: number
+  client_key: string
+  ticker: string
+  side: OrderSide | string
+  qty: number
+  /** 시장가면 null. */
+  price: number | null
+  market_order: boolean
+  ord_no: string | null
+  org_no: string | null
+  reason: string | null
+  strategy_tag: string | null
+  dry_run: boolean
+  placed_at: string
+}
+
+export interface Fill {
+  id: number
+  client_key: string
+  ord_no: string | null
+  ticker: string
+  side: OrderSide | string
+  qty: number
+  price: number | null
+  avg_buy_price: number | null
+  remaining_qty: number | null
+  /** null = 체결가 불명이라 집계 제외. 0과 구분해야 한다. */
+  pnl: number | null
+  dry_run: boolean
+  filled_at: string
+}
+
+export interface DailyRisk {
+  trade_date: string
+  dry_run: boolean
+  base_equity_krw: number | null
+  cash_krw: number | null
+  cash_source: string | null
+  realized_pnl: number | null
+  max_daily_loss_pct: number | null
+  loss_limit_hit: boolean | null
+  entries_count: number | null
+  updated_at: string
+}
+
+export interface Regime {
+  /** 국면은 시장 사실이라 `dry_run` 축이 없다. */
+  trade_date: string
+  regime: RegimeKind | string
+  confidence: number | null
+  params: unknown
+  evidence: unknown
+  updated_at: string
+}

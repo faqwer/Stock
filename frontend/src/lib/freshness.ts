@@ -1,0 +1,55 @@
+/**
+ * 하트비트 신선도 판정 — **§9 안 A 확정**(사용자 결정 2026-08-11).
+ *
+ * 단일 임계값 60초, 배지 + 배너. 판정은 **브라우저**에서 한다(§9.1) — 서버 뷰/함수를
+ * 만들면 마이그레이션이 늘어난다. 브라우저 시계가 틀어지면 오탐이 나지만 그건 사용자
+ * 환경 문제이고, 능동 경보(단계 5, 카톡)와는 별개 경로다.
+ */
+
+/**
+ * 데몬 하트비트 주기는 30초(`MIRROR_HEARTBEAT_SEC` 기본값)다.
+ * 60초 = 2주기 놓침 = 확실히 문제.
+ */
+export const HEARTBEAT_STALE_SEC = 60
+
+export type HeartbeatState = 'ok' | 'stale' | 'unknown'
+
+export interface Freshness {
+  state: HeartbeatState
+  /** 초. `unknown`이면 null. */
+  ageSec: number | null
+  /** 헤더 배지 문구(§9.2). */
+  label: string
+}
+
+/**
+ * @param lastSeenAt `daemon_heartbeat.last_seen_at` (ISO 8601). 행이 없으면 null.
+ * @param now 테스트용 주입. 기본은 브라우저 시각.
+ */
+export function freshnessOf(lastSeenAt: string | null | undefined, now: number = Date.now()): Freshness {
+  if (!lastSeenAt) return { state: 'unknown', ageSec: null, label: '하트비트 없음' }
+
+  const t = Date.parse(lastSeenAt)
+  if (Number.isNaN(t)) return { state: 'unknown', ageSec: null, label: '하트비트 없음' }
+
+  // 브라우저 시계가 뒤처져 age가 음수로 나오는 경우가 있다 — 0으로 접는다.
+  // 음수를 그대로 두면 "정상"으로 보이므로 방향은 안전하다.
+  const ageSec = Math.max(0, Math.floor((now - t) / 1000))
+  const stale = ageSec > HEARTBEAT_STALE_SEC
+  return {
+    state: stale ? 'stale' : 'ok',
+    ageSec,
+    label: stale ? `응답 없음 · ${ageSec}초 전` : `정상 · ${ageSec}초 전`,
+  }
+}
+
+/**
+ * 최상단 배너 문구 — **§9.4 확정 문구다. 임의로 바꾸지 마라.**
+ *
+ * @param positionCount 보유 종목 수. 0이면 후행 문장을 뺀다(§9.4).
+ */
+export function heartbeatBannerText(ageSec: number, positionCount: number): string {
+  const head = `데몬 응답 없음 · 마지막 갱신 ${ageSec}초 전`
+  if (positionCount <= 0) return head
+  return `${head}\n보유 ${positionCount}종목의 손절 감시가 멈춰 있을 수 있습니다. PC 상태를 확인하세요.`
+}
