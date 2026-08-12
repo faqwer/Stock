@@ -51,12 +51,31 @@ export function freshnessOf(lastSeenAt: string | null | undefined, now: number =
   return {
     state: stale ? 'stale' : 'ok',
     ageSec,
-    label: stale ? `응답 없음 · ${ageSec}초` : '정상',
+    label: stale ? `응답 없음 · ${ageLabel(ageSec)}` : '정상',
   }
 }
 
 /**
- * 최상단 배너 문구 — **§9.4 확정 문구다. 임의로 바꾸지 마라.**
+ * 경과 시간을 읽히는 단위로 접는다.
+ *
+ * 데몬이 오래 죽어 있으면 초가 네 자리까지 간다 — `756초`는 사람이 다시 계산해야 하는 값이고,
+ * 배너의 목적은 "얼마나 위험한가"를 즉시 알리는 것이다. 1분 미만만 초로 둔다.
+ */
+function ageLabel(sec: number): string {
+  if (sec < 60) return `${sec}초`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min}분`
+  const hour = Math.floor(min / 60)
+  const rest = min % 60
+  return rest === 0 ? `${hour}시간` : `${hour}시간 ${rest}분`
+}
+
+/**
+ * 최상단 배너 문구.
+ *
+ * **첫 줄은 배지와 같은 형식으로 맞춘다**(2026-08-12 사용자 결정) — 같은 값을 두 곳에서 다른
+ * 말("마지막 갱신 756초 전" vs "756초")로 쓰면 읽는 사람이 두 번 해석한다.
+ * **둘째 줄은 §9.4 확정 문구다. 임의로 바꾸지 마라.**
  *
  * @param positionCount 보유 종목 수. 0이면 후행 문장을 뺀다(§9.4).
  *   **`null`은 "조회 실패"이지 0이 아니다** — 데몬이 죽은 시점에는 `positions` 조회도 함께
@@ -64,7 +83,7 @@ export function freshnessOf(lastSeenAt: string | null | undefined, now: number =
  *   문장을 따로 둔다(§9.4의 두 확정 케이스는 그대로 유지하고 세 번째만 추가).
  */
 export function heartbeatBannerText(ageSec: number, positionCount: number | null): string {
-  const head = `데몬 응답 없음 · 마지막 갱신 ${ageSec}초 전`
+  const head = `데몬 응답 없음 · ${ageLabel(ageSec)}`
   if (positionCount == null) {
     return `${head}\n보유 종목 수를 확인하지 못했습니다. 손절 감시가 멈춰 있을 수 있습니다 — PC 상태를 확인하세요.`
   }
