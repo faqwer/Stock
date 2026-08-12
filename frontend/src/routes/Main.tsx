@@ -4,13 +4,16 @@ import { DailyRiskCard } from '../components/DailyRiskCard'
 import { Disclaimer } from '../components/Disclaimer'
 import { DryRunToggle } from '../components/DryRunToggle'
 import { HeartbeatBanner } from '../components/HeartbeatBanner'
+import { PositionList } from '../components/PositionList'
 import { RegimeBadge } from '../components/RegimeBadge'
 import { ThemeToggle } from '../components/ThemeToggle'
+import { WatchlistPanel } from '../components/WatchlistPanel'
 import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
 import { useNow } from '../hooks/useNow'
-import { usePositionCount } from '../hooks/usePositionCount'
+import { usePositions } from '../hooks/usePositions'
 import { useRegime } from '../hooks/useRegime'
+import { useWatchlist } from '../hooks/useWatchlist'
 import type { Theme } from '../hooks/useTheme'
 import { APP_NAME, MIN_DAEMON_VERSION, MIN_SCHEMA_VERSION } from '../lib/constants'
 import { freshnessOf } from '../lib/freshness'
@@ -43,11 +46,15 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   const heartbeat = useHeartbeat(client)
   const regime = useRegime(client)
   const risk = useDailyRisk(client, dryRun)
-  const positionCount = usePositionCount(client, dryRun)
+  const positions = usePositions(client, dryRun)
+  const watchlist = useWatchlist(client, dryRun)
 
   const hb = heartbeat.data
   const freshness = freshnessOf(hb?.last_seen_at, now)
   const skew = versionSkewOf(hb)
+  // §9.4 배너가 위험의 크기를 말할 수 있도록 보유 종목 수를 넘긴다. **미상과 0을 나눈다** —
+  // 조회가 아직 못 돌아왔거나 실패하면 `null`이고, 그때 배너는 손절 경고 문장을 접지 않는다.
+  const positionCount = positions.data == null ? null : positions.data.length
 
   // 데몬이 드라이런으로 도는데 실거래 뷰를 보고 있으면, 화면의 값은 갱신되지 않는 옛 값이다.
   // ★ 하트비트가 낡았으면 이 주장을 하지 않는다 — 데몬이 멈춘 뒤에는 "돌고 있습니다"가
@@ -80,7 +87,7 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
 
       <div className={styles.banners}>
         {/* data가 null이면 "미상"이다 — 배너가 0종목으로 접지 않고 그렇게 말한다(§9.4). */}
-        <HeartbeatBanner freshness={freshness} positionCount={positionCount.data} />
+        <HeartbeatBanner freshness={freshness} positionCount={positionCount} />
 
         {dryRun && (
           <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
@@ -113,6 +120,8 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
       <div className={styles.sections}>
         <RegimeCard state={regime} />
         <DailyRiskCard state={risk} />
+        <PositionList state={positions} />
+        <WatchlistPanel state={watchlist} />
       </div>
 
       <Disclaimer />
