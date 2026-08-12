@@ -221,6 +221,18 @@ create policy <t>_read on public.<t>
 └──────────────────────────────────────────┘
 ```
 
+**모달에 함께 넣을 Supabase 설정 체크리스트 (2026-08-12, 사용자 요청 — S8에서 구현):**
+
+QR만으로는 로그인이 되지 않는다. 사용자가 **자기 Supabase 대시보드에서** 해야 하는 일이 3건 있고, 하나라도 빠지면 증상이 제각각이라 원인 추적이 어렵다(§4.4). **QR을 띄우는 시점이 정확히 그 설정이 필요한 시점이므로 같은 모달에 체크리스트로 둔다** — 별도 화면을 만들지 않는다.
+
+| # | 위치 | 내용 | 빠뜨리면 |
+|---|---|---|---|
+| 1 | Authentication → URL Configuration → Redirect URLs | **배포 URL을 끝 슬래시까지 그대로** 등록. GUI가 아는 값을 **복사 버튼으로 제공**한다 — 사용자가 손으로 조합하게 두지 않는다 | 매직링크 클릭 시 Supabase 에러 페이지 |
+| 2 | Authentication → Users | 본인 이메일 추가(Auto Confirm 포함) | "Signups not allowed for otp" — 로그인 자체가 불가 |
+| 3 | Authentication → Sign In / Providers → Email | **신규 가입(Sign Ups) 비활성화** | ★ QR을 본 제3자가 자기 이메일로 가입해 데이터를 연다(§4.2) |
+
+3번은 편의 안내가 아니라 **§4.2 방어의 서버측 본체**다. 체크리스트에서 시각적으로 구분한다.
+
 **QR payload 형식:**
 
 ```
@@ -582,7 +594,7 @@ create policy <t>_read on public.<t>
 | **S5** | 포지션·관심종목 리스트 + Realtime 폴백 | dashboard-designer | `hooks/usePositions`·`useWatchlist` · `components/PositionCard`·`PositionList`·`WatchlistPanel` | 데몬을 `--dry-run --once` 돌리고 웹에서 반영 확인. Realtime OFF 강제 테스트로 폴링 폴백 검증 |
 | **S6** | 종목 상세 오버레이 + 손절선 시각화 | dashboard-designer | `routes/PositionDetail.tsx` (오버레이 vs 라우트 선택은 designer). 손절선·익절선·평단·현재가 표시 | 상세 진입 → 손절·익절·평단·현재가 표시 확인 |
 | **S7** | 로그 화면 + 3테마 회귀 | dashboard-designer | `routes/Logs.tsx` · `hooks/useDaemonLogs` · 3테마 전환 시 새 컴포넌트가 전부 정상 작동하는지 회귀 | `daemon_logs`에 테스트 레코드 넣고 표시 확인. 3테마 전환 확인 |
-| **S8** | QR 발급 UI (데스크톱 GUI 쪽) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts` · `gui/renderer/src/components/MobileQrDialog.tsx` · 메인 화면 "QR 표시" 버튼 · `settings.ts` 게이팅 | GUI에서 QR 표시 → 모바일 카메라로 스캔 → 웹 앱에 값이 채워지는지 수동 확인. `settings.ts`에 QR payload 생성 함수 회귀 테스트 |
+| **S8** | QR 발급 UI (데스크톱 GUI 쪽) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts` · `gui/renderer/src/components/MobileQrDialog.tsx` · 메인 화면 "QR 표시" 버튼 · `settings.ts` 게이팅 · **모달 안에 Supabase 설정 체크리스트 3건 + Redirect URL 복사 버튼**(§4.1 — 2026-08-12 사용자 요청) | GUI에서 QR 표시 → 모바일 카메라로 스캔 → 웹 앱에 값이 채워지는지 수동 확인. `settings.ts`에 QR payload 생성 함수 회귀 테스트 |
 | **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
 | **S10** | Vercel 재배포 + Supabase Redirect URL 문서화 | git-release-manager | `frontend/`의 신규 빌드가 기존 Vercel 프로젝트에 배포됨을 확인 · `VITE_APP_MIN_*` 환경변수 등록 · 온보딩 화면의 Redirect URL 안내 문구 확정 · 사용자가 자기 Supabase에 등록할 **Redirect URL 목록(앱 루트 — `/callback` 아님)** 과 **Auth 설정(Users 등록 + Sign Ups 비활성화 — §4.2 필수 방어)** 문서화 | 모바일에서 실제 배포 URL로 온보딩 처음부터 끝까지 수동 확인. 이전 배포로의 롤백 절차 문서 |
 | **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
