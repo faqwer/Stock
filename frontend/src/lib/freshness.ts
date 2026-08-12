@@ -36,10 +36,15 @@ export function freshnessOf(lastSeenAt: string | null | undefined, now: number =
   // 음수를 그대로 두면 "정상"으로 보이므로 방향은 안전하다.
   const ageSec = Math.max(0, Math.floor((now - t) / 1000))
   const stale = ageSec > HEARTBEAT_STALE_SEC
+  // ★ "N초 전"을 쓰지 않는다(2026-08-12 실측 — 사용자가 두 번 오해했다).
+  //   `정상 · 21초 전`은 "21초 전에 정상이었다"로 읽히고, `갱신 21초 전`도 "다음 갱신까지
+  //   21초 남았다"는 **카운트다운**으로 읽힌다. 실제 동작은 반대다 — 마지막 수신 이후 흐른
+  //   시간이라 0에서 올라가다 갱신 때 0으로 떨어지고, **데몬이 죽으면 리셋이 없어 계속 커진다.**
+  //   그 증가 자체가 감시 신호이므로 문구가 경과임을 분명히 해야 한다.
   return {
     state: stale ? 'stale' : 'ok',
     ageSec,
-    label: stale ? `응답 없음 · ${ageSec}초 전` : `정상 · ${ageSec}초 전`,
+    label: stale ? `응답 없음 · 갱신 후 ${ageSec}초` : `정상 · 갱신 후 ${ageSec}초`,
   }
 }
 
