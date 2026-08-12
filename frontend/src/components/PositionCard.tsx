@@ -12,7 +12,7 @@ import styles from './panels.module.css'
  * `pending`도 배지로 올린다 — 미체결 주문이 붙어 있으면 데몬이 손절·익절 판정을 **스킵한다**
  * (같은 초에 두 주문이 나가는 것을 막는 안전장치). 사용자가 이 상태를 이해해야 한다.
  */
-export function PositionCard({ p }: { p: Position }) {
+export function PositionCard({ p, onClick }: { p: Position; onClick?: () => void }) {
   const unrealizedPnl =
     p.last_price != null ? (p.last_price - p.avg_price) * p.qty : null
   const unrealizedPct =
@@ -24,7 +24,15 @@ export function PositionCard({ p }: { p: Position }) {
   const trailLabel = trailingLabel(trail)
 
   return (
-    <article className={styles.item}>
+    // onClick이 있으면 카드 전체를 클릭 가능하게 만든다 — 상세 오버레이를 열기 위해 S6가 붙인다.
+    <article
+      className={`${styles.item} ${onClick ? styles.itemClickable : ''}`}
+      onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') onClick() } : undefined}
+      aria-label={onClick ? `${p.name ?? p.ticker} 상세 보기` : undefined}
+    >
       <header className={styles.itemHead}>
         <div className={styles.itemTitleRow}>
           <span className={styles.itemTicker}>{p.ticker}</span>
@@ -64,6 +72,7 @@ export function PositionCard({ p }: { p: Position }) {
         {p.holding_days != null ? ` · 보유 ${p.holding_days}일` : ''}
         {p.strategy_key ? ` · ${p.strategy_key}` : ''}
         {` · 갱신 ${timeLabel(p.updated_at)}`}
+        {onClick && <span className={styles.itemDetailHint}> · 탭하여 상세 보기</span>}
       </div>
     </article>
   )
