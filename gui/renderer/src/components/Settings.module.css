@@ -259,6 +259,8 @@
   flex-wrap: wrap;
   gap: 0.5rem;
   align-items: center;
+  /* 헤더·데몬 제어 패널이 쓰는 24px 세로 리듬에 맞춘다 — 없으면 바로 아래 패널에 붙는다. */
+  margin-bottom: 24px;
 }
 
 .badge {
