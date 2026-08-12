@@ -1,67 +1,8 @@
-.page {
-  max-width: var(--content-max);
-  margin: 0 auto;
-  padding: var(--space-4) var(--space-4) var(--space-8);
-}
-
+/* App은 게이트만 담당한다 — 화면 레이아웃은 Onboarding·Main이 각자 소유한다.
+   여기 남는 것은 세션 교환을 기다리는 짧은 상태 하나뿐이다. */
 .loading {
   padding: var(--space-8);
   font-size: 0.875rem;
   color: var(--color-text-muted);
   text-align: center;
-}
-
-.header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-2) 0 var(--space-6);
-}
-
-.title {
-  font-size: 1.0625rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-.headerActions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.signOut {
-  padding: 0.3rem 0.7rem;
-  font-size: 0.8125rem;
-  color: var(--color-text-muted);
-  background: none;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-  cursor: pointer;
-}
-
-.signOut:hover {
-  color: var(--color-text-secondary);
-  border-color: var(--color-border-strong);
-}
-
-.placeholder {
-  padding: var(--space-6) var(--space-4);
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-card);
-}
-
-.placeholderTitle {
-  margin-bottom: var(--space-2);
-  font-size: 0.9375rem;
-  font-weight: 600;
-  color: var(--color-success);
-}
-
-.placeholderBody {
-  font-size: 0.875rem;
-  line-height: 1.6;
-  color: var(--color-text-muted);
 }

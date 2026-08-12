@@ -1,0 +1,195 @@
+import { useState } from 'react'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { DailyRiskCard } from '../components/DailyRiskCard'
+import { Disclaimer } from '../components/Disclaimer'
+import { DryRunToggle } from '../components/DryRunToggle'
+import { HeartbeatBanner } from '../components/HeartbeatBanner'
+import { RegimeBadge } from '../components/RegimeBadge'
+import { ThemeToggle } from '../components/ThemeToggle'
+import { useDailyRisk } from '../hooks/useDailyRisk'
+import { useHeartbeat } from '../hooks/useHeartbeat'
+import { useNow } from '../hooks/useNow'
+import { usePositionCount } from '../hooks/usePositionCount'
+import { useRegime } from '../hooks/useRegime'
+import type { Theme } from '../hooks/useTheme'
+import { APP_NAME, MIN_DAEMON_VERSION, MIN_SCHEMA_VERSION } from '../lib/constants'
+import { freshnessOf } from '../lib/freshness'
+import { kstToday, pct, timeLabel, tradeDate } from '../lib/format'
+import { versionSkewOf } from '../lib/version'
+import panels from '../components/panels.module.css'
+import styles from './Main.module.css'
+
+interface Props {
+  client: SupabaseClient
+  email: string | null
+  onSignOut: () => void
+  theme: Theme
+  onCycleTheme: () => void
+}
+
+/**
+ * 메인 조회 화면 — 단계 2 S4(헤더 + 국면 + 일일리스크).
+ *
+ * 포지션·관심종목·체결·상세는 S5~S7이 `.sections` 아래에 붙인다.
+ *
+ * **이 화면의 목적은 "지금 뭐가 돌고 있고, 데몬이 살아있는가"다**(§1). 그래서 배너가 카드보다
+ * 위에 있고, 값이 없을 때 빈칸 대신 이유를 쓴다.
+ */
+export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
+  // 기본은 실거래 뷰다(§3.3). 저장하지 않으므로 새로고침하면 여기로 돌아온다.
+  const [dryRun, setDryRun] = useState(false)
+
+  const now = useNow()
+  const heartbeat = useHeartbeat(client)
+  const regime = useRegime(client)
+  const risk = useDailyRisk(client, dryRun)
+  const positionCount = usePositionCount(client, dryRun)
+
+  const hb = heartbeat.data
+  const freshness = freshnessOf(hb?.last_seen_at, now)
+  const skew = versionSkewOf(hb)
+
+  // 데몬이 드라이런으로 도는데 실거래 뷰를 보고 있으면, 화면의 값은 갱신되지 않는 옛 값이다.
+  const daemonDryRunMismatch = hb != null && hb.dry_run === true && dryRun === false
+
+  return (
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <div className={styles.headerTop}>
+          <h1 className={styles.title}>{APP_NAME}</h1>
+          <div className={styles.headerActions}>
+            <ThemeToggle theme={theme} onCycle={onCycleTheme} />
+            <button type="button" className={styles.signOut} onClick={onSignOut}>
+              로그아웃
+            </button>
+          </div>
+        </div>
+
+        <div className={styles.statusRow}>
+          <ModeBadge mode={hb?.mode ?? null} />
+          <RunningBadge running={hb?.running ?? null} />
+          <HeartbeatBadge state={freshness.state} label={freshness.label} />
+          <DryRunToggle value={dryRun} onChange={setDryRun} />
+        </div>
+
+        {email && <p className={styles.email}>{email}</p>}
+      </header>
+
+      <div className={styles.banners}>
+        {/* data가 null이면 "미상"이다 — 배너가 0종목으로 접지 않고 그렇게 말한다(§9.4). */}
+        <HeartbeatBanner freshness={freshness} positionCount={positionCount.data} />
+
+        {dryRun && (
+          <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
+            <span className={panels.bannerTitle}>드라이런 뷰</span> — 실거래 데이터가 아닙니다.
+          </div>
+        )}
+
+        {daemonDryRunMismatch && (
+          <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
+            <span className={panels.bannerTitle}>데몬이 드라이런으로 돌고 있습니다</span> — 지금 보는 실거래
+            값은 갱신되지 않습니다.
+          </div>
+        )}
+
+        {skew.any && (
+          <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
+            <span className={panels.bannerTitle}>데몬 업데이트 필요</span> — 데몬 {hb?.daemon_version ?? '?'} ·
+            스키마 v{hb?.schema_version ?? '?'} 입니다. 이 화면은 데몬 {MIN_DAEMON_VERSION} · 스키마 v
+            {MIN_SCHEMA_VERSION} 이상을 기대합니다. 일부 값이 비어 보일 수 있습니다.
+          </div>
+        )}
+
+        {heartbeat.error && (
+          <div className={`${panels.banner} ${panels.bannerDanger}`} role="alert">
+            <span className={panels.bannerTitle}>하트비트를 읽지 못했습니다</span> — {heartbeat.error}
+          </div>
+        )}
+      </div>
+
+      <div className={styles.sections}>
+        <RegimeCard state={regime} />
+        <DailyRiskCard state={risk} />
+      </div>
+
+      <Disclaimer />
+    </div>
+  )
+}
+
+/* ── 헤더 배지들 ─────────────────────────────────────────── */
+
+/**
+ * ★ **`live` 배지는 어느 화면에서도 사라지지 않아야 한다**(§7). 모드를 모르는 상태(하트비트
+ *   없음)를 `paper`로 접지 않는 이유도 같다 — 모르면 모른다고 쓴다.
+ */
+function ModeBadge({ mode }: { mode: string | null }) {
+  if (mode == null) return <span className={`${panels.badge} ${panels.toneNeutral}`}>모드 불명</span>
+  if (mode === 'live') return <span className={`${panels.badge} ${panels.toneDanger}`}>실거래 LIVE</span>
+  if (mode === 'paper') return <span className={`${panels.badge} ${panels.toneNeutral}`}>모의 paper</span>
+  return <span className={`${panels.badge} ${panels.toneCaution}`}>{mode}</span>
+}
+
+function RunningBadge({ running }: { running: boolean | null }) {
+  if (running == null) return null
+  return running ? (
+    <span className={`${panels.badge} ${panels.toneStrong}`}>매매 루프 가동</span>
+  ) : (
+    <span className={`${panels.badge} ${panels.toneCaution}`}>매매 루프 정지</span>
+  )
+}
+
+function HeartbeatBadge({ state, label }: { state: 'ok' | 'stale' | 'unknown'; label: string }) {
+  const tone =
+    state === 'ok' ? panels.toneStrong : state === 'stale' ? panels.toneDanger : panels.toneNeutral
+  return (
+    <span className={`${panels.badge} ${tone}`}>
+      <span className={panels.dot} aria-hidden="true" />
+      {label}
+    </span>
+  )
+}
+
+/* ── 국면 카드 ───────────────────────────────────────────── */
+
+function RegimeCard({ state }: { state: ReturnType<typeof useRegime> }) {
+  const { data, error, loading } = state
+  // ★ "가장 최근 1건"이라 오늘 판정이 아닐 수 있다. **엔진은 오늘 것이 아닌 국면의 파라미터를
+  //   아예 쓰지 않는다**(`engine/daemon.mjs:993` — 어제 DOWNTREND의 -2%가 오늘 한도가 되면
+  //   1억 계좌가 200만 원에서 전량 청산된다). 화면이 그 사실을 숨기면 엔진과 다른 이야기를 한다.
+  const isToday = data != null && data.trade_date === kstToday()
+
+  return (
+    <section className={panels.card}>
+      <div className={panels.cardHead}>
+        <h2 className={panels.cardTitle}>시장 국면</h2>
+        <span className={panels.cardMeta}>{data ? tradeDate(data.trade_date) : ''}</span>
+      </div>
+
+      {error && <p className={panels.error}>불러오지 못했습니다 — {error}</p>}
+      {!error && loading && <p className={panels.empty}>불러오는 중…</p>}
+      {!error && !loading && !data && (
+        <p className={panels.empty}>판정 기록이 없습니다. 장전 브리핑이 아직 돌지 않았습니다.</p>
+      )}
+
+      {data && (
+        <>
+          <div className={styles.regimeLine}>
+            <RegimeBadge regime={data.regime} />
+            {!isToday && <span className={`${panels.badge} ${panels.toneCaution}`}>오늘 판정 아님</span>}
+            {data.confidence != null && (
+              <span className={styles.regimeMeta}>신뢰도 {pct(data.confidence * 100, 0)}</span>
+            )}
+            <span className={styles.regimeMeta}>갱신 {timeLabel(data.updated_at)}</span>
+          </div>
+          {!isToday && (
+            <p className={panels.empty} style={{ marginTop: 'var(--space-3)' }}>
+              데몬은 오늘 것이 아닌 국면의 손실 한도를 쓰지 않고 환경변수 값으로 돌아갑니다. 장전 브리핑이
+              돌았는지 확인하세요.
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  )
+}

@@ -1,11 +1,9 @@
 import { useCallback, useState } from 'react'
-import { Disclaimer } from './components/Disclaimer'
-import { ThemeToggle } from './components/ThemeToggle'
 import { useSession } from './hooks/useSession'
 import { useTheme } from './hooks/useTheme'
 import { clearConnection, loadConnection, saveConnection, type Connection } from './lib/config'
-import { APP_NAME } from './lib/constants'
 import { getSupabase, resetSupabase } from './lib/supabase'
+import { Main } from './routes/Main'
 import { Onboarding } from './routes/Onboarding'
 import styles from './App.module.css'
 
@@ -70,26 +68,12 @@ export default function App({ initialNotice }: { initialNotice: string | null })
   }
 
   return (
-    <div className={styles.page}>
-      <header className={styles.header}>
-        <h1 className={styles.title}>{APP_NAME}</h1>
-        <div className={styles.headerActions}>
-          <ThemeToggle theme={theme} onCycle={cycle} />
-          <button type="button" className={styles.signOut} onClick={() => void signOut()}>
-            로그아웃
-          </button>
-        </div>
-      </header>
-
-      {/* S4가 이 자리에 헤더(모드·하트비트)·국면·일일리스크를, S5~S7이 나머지 화면을 채운다. */}
-      <section className={styles.placeholder}>
-        <p className={styles.placeholderTitle}>연결됨</p>
-        <p className={styles.placeholderBody}>
-          {email ?? '로그인'} 세션으로 Supabase에 접속했습니다. 포지션·관심종목 화면은 준비 중입니다.
-        </p>
-      </section>
-
-      <Disclaimer />
-    </div>
+    <Main
+      client={getSupabase(conn)}
+      email={email}
+      onSignOut={() => void signOut()}
+      theme={theme}
+      onCycleTheme={cycle}
+    />
   )
 }
