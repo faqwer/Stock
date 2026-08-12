@@ -7,7 +7,8 @@
 /**
  * 운영규칙 9(모든 산출물에 면책 문구).
  *
- * ★ 원문 그대로다 — `docs/legacy-frontend-assets/disclaimer-text.txt`에서 이관했다(§6.1.1).
+ * ★ 원문 그대로다 — `scripts/settle-day.mjs`의 스냅샷 `disclaimer` 값을 백업본을 거쳐
+ *   이관했다(§6.1.1). 백업(`docs/legacy-frontend-assets/`)은 이관 확인 후 삭제했다.
  *   **임의로 바꾸지 마라.** 스냅샷 뷰어가 폐기되며 문구의 원 소스(`settle-day.mjs`)와
  *   소비자가 갈렸고, 웹은 이 상수를 자기 사본으로 보유한다.
  */

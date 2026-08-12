@@ -3,7 +3,8 @@
    단계 2 S3 (WORK-2026-08-11-mobile-web-viewer.md §6)
 
    ★ 아래 세 팔레트(:root · [data-theme='dark'] · [data-theme='excel'])의 **값과 이름**은
-     `docs/legacy-frontend-assets/3themes.css.txt`에서 그대로 이관한 것이다(§6.1.2).
+     구 `frontend/src/index.css`에서 그대로 이관한 것이다(§6.1.2 — 백업본
+     `docs/legacy-frontend-assets/`를 거쳤고, 이관 확인 후 그 백업은 삭제했다).
      엑셀 팔레트는 실제 엑셀 조건부서식 색을 차용한 **사용자 자산**이다 — 임의로 바꾸지 마라.
      제외한 것은 `--chart-*` 8종뿐이다(CandleChart 폐기로 소비자가 없다).
 

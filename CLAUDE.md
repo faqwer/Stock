@@ -3,7 +3,7 @@
 > **다음 작업:** 단계 2 **S4** — [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md) §12. 메인 화면 뼈대: 헤더(모드·하트비트 §9 안 A) + 국면 + 일일리스크 + `dry_run` 토글·배너. **`lib/freshness.ts`·`lib/types.ts`는 S3가 만들어 뒀고 아직 소비자가 없다** — S4가 첫 소비자다. `App.tsx`의 로그인 후 화면은 자리표시자이니 `routes/Main.tsx`로 갈아끼운다.
 >
 > **완료:** S1(`1a55f57`) · S2a(`7f2d426`) · S2b(`ddd3cef`) · S9(`5da2780`) · S3(`7cc4016`). **남은 것: S4 → S5 → S6 → S7 → S8 → S10.**
-> - **`docs/legacy-frontend-assets/`는 아직 지우지 않았다.** 값 이관은 기계 대조로 확인했으나(값 변경 0·누락 0) **브라우저 3테마 시각 확인이 사용자 몫으로 남았다.** 확인 후 `git rm -r`.
+> - **3테마 팔레트 원문은 이제 두 `index.css`가 소유한다** — `frontend/src/`(웹)와 `gui/renderer/src/shared/`(GUI). 백업본 `docs/legacy-frontend-assets/`는 이관 검증 후 삭제했다(`7cc4016` 이전 커밋에서 복구 가능). **다시 만들지 마라.**
 > - **S2는 S2a/S2b로 쪼개졌다** — `gui/renderer`가 `frontend/src`에 빌드 타임으로 하드 결합돼 있어 그냥 지우면 GUI 빌드가 죽었다. 건설적 세션(GUI 자립화)을 파괴적 세션 앞에 뒀다.
 > - **S9를 앞당겼다** — `webPush.ts`의 자동 트리거가 enable 플래그 없이 무장돼 있어, GUI만 떠 있으면 08:50·15:45에 스냅샷을 커밋·푸시했다. 읽는 사람이 사라진 뒤였다.
 > - **모든 세션에서 `npm --prefix gui run build:renderer`·`build:main`이 통과해야 한다**(§13.1). GUI는 매매 코드가 아니지만 **데몬을 기동하는 유일한 경로**다. `gui/renderer/dist/`는 gitignore라 구버전이 남는다 — `electron .`이 뜬다고 빌드가 되는 게 아니다.

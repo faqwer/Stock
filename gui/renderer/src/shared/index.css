@@ -10,7 +10,8 @@
    컴포넌트 CSS는 색·radius·숫자폰트를 모두 아래 토큰으로 참조한다.
 
    출처: 구 `frontend/src/index.css` (단계 2 S2a에서 이 트리로 이관).
-   원문 전문은 `docs/legacy-frontend-assets/3themes.css.txt`에 남아 있다.
+   백업본(`docs/legacy-frontend-assets/`)은 이관 확인 후 삭제했다 — 필요하면
+   `7cc4016` 이전 커밋에서 복구한다.
 
    **엑셀 팔레트는 사용자 자산이다** — 실제 엑셀 조건부서식 색을 차용했다.
    재구성 비용이 크므로 값을 임의로 바꾸지 않는다.

@@ -41,7 +41,7 @@ React 18 + TypeScript + Vite + `@supabase/supabase-js`. **대시보드는 읽기
 `useTheme` + `<html data-theme>` + `index.css` CSS 변수 토큰. 라이트(기본)·다크·엑셀(스프레드시트 그리드 룩: 좋음 `#C6EFCE`/`#006100`, 보통 `#FFEB9C`, 나쁨 `#FFC7CE`, 헤더 `#217346`).
 
 - **컴포넌트에 색을 하드코딩하지 않는다.** 전부 토큰 참조.
-- 팔레트 원문은 [`docs/legacy-frontend-assets/3themes.css.txt`](../../docs/legacy-frontend-assets/3themes.css.txt)에 있다(S3에서 값 그대로 이관 후 삭제 가능).
+- 팔레트 원문은 **살아 있는 두 `index.css`가 소유한다** — `frontend/src/index.css`(웹, S3에서 이관)와 `gui/renderer/src/shared/index.css`(GUI, S2a에서 이관). 백업본 `docs/legacy-frontend-assets/`는 이관 확인 후 삭제했다(`7cc4016` 이전 커밋에서 복구 가능).
 
 ## 시세
 

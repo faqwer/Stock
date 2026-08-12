@@ -370,6 +370,7 @@ create policy <t>_read on public.<t>
   - `README.txt` — "이 백업은 S3에서 이관이 완료된 후 삭제 가능. S3 완료 전에는 삭제 금지."
 - **S2 본 작업:** 백업 완료 후 `frontend/src/` 전체 삭제 + `frontend/api/`·`frontend/public/state/snapshot.json` 삭제 + `package.json`·`vercel.json`·`index.html`에서 폐기 대상 참조 제거. **이 시점에 빌드는 임시로 깨진 상태다.** stub도 만들지 않는다 — S3가 바로 빈 `src/`부터 새로 채우기 시작한다.
 - **S3 시작 시:** 백업 파일에서 값을 읽어 `constants.ts`·`index.css`로 옮김. 옮긴 뒤 S3 종료 시점에 백업 삭제 가능 (README에 절차 명시).
+- **✅ 완료 (2026-08-12).** 이관 정합성을 기계 대조로 확인했고(3테마 CSS 변수 **값 변경 0·누락 0** — 소비자가 사라진 `--chart-*` 8종만 의도적 제외, 면책 문구 일치), 사용자가 브라우저에서 3테마 전환과 매직링크 로그인을 실측한 뒤 `docs/legacy-frontend-assets/`를 삭제했다. **팔레트 원문은 이제 `frontend/src/index.css`와 `gui/renderer/src/shared/index.css`가 소유한다** — 백업 디렉터리를 다시 만들지 않는다.
 
 **폐기 확정 항목:**
 
