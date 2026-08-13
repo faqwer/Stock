@@ -262,6 +262,14 @@ QR만으로는 로그인이 되지 않는다. 사용자가 **자기 Supabase 대
 | **RLS 실측 완료 + 매직링크 요구** | 최악의 유출 시나리오에서도 로그인 없이는 조회 불가 |
 | **신규 가입 차단** — 웹은 `shouldCreateUser: false`로 요청하고, **사용자 Supabase 프로젝트의 Sign Ups를 끈다** | ★ **이 방어가 없으면 위 줄이 성립하지 않는다.** anon 키를 쥔 쪽은 자기 이메일로 계정을 만들어 정당한 authenticated 세션을 얻을 수 있고, RLS 정책은 `authenticated`면 전부 허용한다. 클라이언트 플래그는 우리 화면만 막는다(anon 키로 auth API를 직접 부를 수 있다) — **프로젝트 설정의 Sign Ups 비활성화가 실제 방어선**이고, 온보딩 화면이 이 절차를 안내한다 |
 
+#### 4.2.1 공용 배포가 만드는 신뢰점 (2026-08-13 사용자 결정 · S8a)
+
+**전원이 같은 웹 배포(`https://stock-faqwer.vercel.app/`)를 쓰기로 했다.** `WEB_APP_URL`을 비워 두면 GUI가 이 주소를 쓴다(`qrOnboarding.DEFAULT_WEB_APP_URL`); 자기 Vercel에 배포한 사람만 `.env`로 덮어쓴다.
+
+**데이터 격리는 훼손되지 않는다.** 웹은 서버 상태가 없는 정적 SPA이고, 연결 정보는 브라우저별 `localStorage`이며, 판정은 각자 프로젝트의 RLS + 매직링크 + Sign Ups 차단이 한다. 인증 토큰 키도 `sb-<프로젝트ref>-auth-token`이라 한 오리진에 여러 프로젝트가 섞여도 세션이 충돌하지 않는다. 주소를 공유한다고 데이터가 섞이는 경로는 없다.
+
+**대신 축이 하나 늘어난다 — 신뢰 대상 1명.** 지금까지는 각자 자기 Vercel이라 공통 신뢰점이 없었는데, 이제 그 Vercel 계정을 쥔 쪽이 전원의 브라우저에 JS를 서빙한다. 계정이 탈취되면 각자의 anon 키와 확립된 세션 토큰을 한 번에 회수할 수 있다 — **RLS가 막지 못하는 방향이다.** 사용자가 소수의 신뢰 집단이라면 수용 가능한 거래이지만, 범위가 넓어지면 각자 배포로 되돌리는 것이 정공법이다(`WEB_APP_URL`만 바꾸면 된다).
+
 **anon 키가 아니라 service_role 키가 새어나가면 게임 오버다.** 이 스펙은 `SUPABASE_SERVICE_ROLE_KEY`를 어떤 경로로도 브라우저·QR·네트워크로 내보내지 않는다. `settings.ts:114`가 이미 `secret: true`로 잠갔고, 이 스펙은 그 규약을 지킨다. 추가로 **anon 키를 프론트 번들(`import.meta.env.VITE_*`)에 박지 않는다** — 사용자마다 다른 Supabase 프로젝트를 쓰기 때문에 온보딩 시 주입만 허용한다(§8.5).
 
 ### 4.3 온보딩 화면 (모바일)
@@ -631,8 +639,8 @@ QR만으로는 로그인이 되지 않는다. 사용자가 **자기 Supabase 대
 | **S5** | 포지션·관심종목 리스트 + Realtime 폴백 | dashboard-designer | `hooks/usePositions`·`useWatchlist` · `components/PositionCard`·`PositionList`·`WatchlistPanel` | 데몬을 `--dry-run --once` 돌리고 웹에서 반영 확인. Realtime OFF 강제 테스트로 폴링 폴백 검증 |
 | **S6** | 종목 상세 오버레이 + 손절선 시각화 | dashboard-designer | `routes/PositionDetail.tsx` (오버레이 vs 라우트 선택은 designer). 손절선·익절선·평단·현재가 표시 | 상세 진입 → 손절·익절·평단·현재가 표시 확인 |
 | **S7** | 로그 화면 + 3테마 회귀 | dashboard-designer | `routes/Logs.tsx` · `hooks/useDaemonLogs` · 3테마 전환 시 새 컴포넌트가 전부 정상 작동하는지 회귀 | `daemon_logs`에 테스트 레코드 넣고 표시 확인. 3테마 전환 확인 |
-| **S8** | QR 발급 UI (데스크톱 GUI 쪽) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts` · `gui/renderer/src/components/MobileQrDialog.tsx` · 메인 화면 "QR 표시" 버튼 · `settings.ts` 게이팅 · **모달 안에 Supabase 설정 체크리스트 3건 + Redirect URL 복사 버튼**(§4.1 — 2026-08-12 사용자 요청) · **용어 가이드**(백로그 후보 Q — 2026-08-12 사용자 결정으로 이 세션에 병합) | GUI에서 QR 표시 → 모바일 카메라로 스캔 → 웹 앱에 값이 채워지는지 수동 확인. `settings.ts`에 QR payload 생성 함수 회귀 테스트 |
-| **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
+| **S8a** | QR 발급 UI + Supabase 설정 체크리스트 — **완료**(`a27d6ae`) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts`(**순수 모듈** — electron 미import라 회귀 테스트가 직접 부른다) · `gui/renderer/src/components/MobileQrDialog.tsx` · 상태 배지 줄의 "모바일 QR" 버튼 · `settings.ts`에 `WEB_APP_URL` 필드와 `qr:payload` 핸들러 · 모달 안 체크리스트 3건 + Redirect URL 복사 버튼 · `DEFAULT_WEB_APP_URL`(§4.2.1) | `test-env-config.mjs`에 QR 케이스 20건 추가(59 → 79건). GUI에서 3테마 모달·복사·Esc·창 크기 연동 육안 확인 완료. **모바일 카메라 스캔 실측은 S10 재배포 후** — 지금 배포된 웹은 S7 이전 코드다 |
+| **S8b** | 용어 가이드 (백로그 후보 Q — 드라이런·`paper`·손절선·국면 등) | dashboard-designer | 사전 데이터 + GUI 표시. **선행 판정 1건(planner): 사전을 어디에 두어 GUI와 웹이 함께 쓰는가** — S2a에서 두 트리가 갈렸으므로 복사하면 곧 어긋난다. 웹 표시는 후속 세션 | 용어를 모르는 사람이 화면만 보고 뜻을 찾을 수 있는지 || **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
 | **S10** | Vercel 재배포 + Supabase Redirect URL 문서화 | git-release-manager | `frontend/`의 신규 빌드가 기존 Vercel 프로젝트에 배포됨을 확인 · `VITE_APP_MIN_*` 환경변수 등록 · 온보딩 화면의 Redirect URL 안내 문구 확정 · 사용자가 자기 Supabase에 등록할 **Redirect URL 목록(앱 루트 — `/callback` 아님)** 과 **Auth 설정(Users 등록 + Sign Ups 비활성화 — §4.2 필수 방어)** 문서화 | 모바일에서 실제 배포 URL로 온보딩 처음부터 끝까지 수동 확인. 이전 배포로의 롤백 절차 문서 |
 | **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
 
