@@ -1,11 +1,12 @@
 # CLAUDE.md
 
-> **다음 작업:** **이행 단계 2.5 S3** — [`WORK-2026-08-13-stage-2_5-installer.md`](docs/WORK-2026-08-13-stage-2_5-installer.md) §3.1·§4. `gui/main/config.ts`의 `.git` 검증을 제거하고 패키징 모드 코드 루트를 `process.resourcesPath`로 가른다. engineer.
-> - **S1(`1c64d4b`)·S2 완료.** 세션 순서 **S1(스냅샷 경로) · S2(계좌 lock) · S3(`.git` 제거) → S4(패키징 + 설치본 실기 기동) → S5(rollover GUI)**.
-> - **`.git` 검증의 유일한 근거였던 `webPush.ts`는 S9에서 사라졌다** — 지금은 설치본 기동만 막는 잔재다. `engine/daemon.mjs` 존재 검증은 **남긴다**(패키징이 잘못돼 `extraResources`가 빠지면 조용히 도는 대신 기동 시점에 잡혀야 한다). `warn()`·다이얼로그의 `.git` 안내 문구도 함께 지운다 — 안 지우면 사용자가 없는 조건을 맞추려 한다.
-> - **계좌 잠금이 생겼다**(S2, `engine/accountLock.mjs`). 데이터 루트가 달라도 **같은 KIS 계좌면 데몬이 하나만 뜬다.** 기존 `state/daemon.pid`를 대체하지 않고 더한 것이다 — 그쪽은 같은 루트를, 이쪽은 계좌 축을 본다. 잠금 파일은 `os.tmpdir()`에 있고 **계좌번호는 해시**한다(`/tmp`는 공유 디렉터리다).
-> - **Node.js 별도 설치는 필요 없다** — GUI가 `process.execPath` + `ELECTRON_RUN_AS_NODE=1`로 데몬을 띄운다(실측). 설치본의 최대 걸림돌로 보이던 것이 이미 풀려 있다.
-> - **계좌 단위 데몬 잠금을 2.5에 포함한다**(2026-08-13 사용자 결정). 2.5가 그 위험을 새로 만든다 — 설치본 GUI와 리포 CLI가 서로 다른 데이터 루트를 쓰게 되어 **같은 KIS 계좌에 데몬이 둘 뜰 수 있다.**
+> **다음 작업:** **이행 단계 2.5 S5** — [`WORK-2026-08-13-stage-2_5-installer.md`](docs/WORK-2026-08-13-stage-2_5-installer.md) §3.4. `rollover-lines` GUI 배선(버튼 + IPC + **드라이런 짝 기본값** + 스크립트의 데이터 루트 출력). engineer + designer. **2.5의 마지막 조각이다.**
+> - **S1(`1c64d4b`)·S2(`42bdf93`)·S3(`f73ff18`)·S4 완료.** 설치본이 **리포 없이 혼자 돈다**는 것까지 실측으로 확인했다(§4.3).
+> - **설치본은 실물로 존재한다** — `gui/release/`에 NSIS 인스톨러 78MB(동봉 코드 494KB). 데이터 루트는 `%LOCALAPPDATA%\StockDaemon`이고 사용자가 거기 `.env`를 넣어 뒀다. **리포와 설치본이 같은 KIS 계좌를 쓰므로 S2 잠금 때문에 둘 중 하나만 뜬다** — 개발 중 데몬이 안 뜨면 이걸 먼저 의심하라.
+> - **★ S4가 찾은 결함:** `acquireLock`이 pid 파일을 raw `writeFileSync`로 써서 **`state/`가 없는 빈 데이터 루트에서 데몬이 기동조차 못 했다.** `writeJSON`은 스스로 mkdir하는데 pid 쓰기만 아니었고 그게 첫 쓰기다. **개발 모드에서는 영영 안 보인다**(리포에 `state/`가 이미 있다). 빈 루트 재현: `STOCK_ROOT=<빈 폴더> node --env-file=.env engine/daemon.mjs --dry-run`.
+> - **테스트가 결함을 덮을 수 있다** — S2의 교차 루트 실측이 임시 루트를 만들면서 `mkdir -p state`를 함께 해버려 이 버그를 가렸다. **빈 루트는 진짜로 비운다.**
+> - **미러는 `supabase/`가 없어도 조용히 돈다** — `loadMigrations`가 `[]`를 돌려주고 DB가 최신이면 로그가 정상과 똑같다. `ensureSchema`가 이제 `⚠️`로 알리지만, **`extraResources`에서 `supabase/`를 빼지 마라.**
+> - **Node.js 별도 설치는 필요 없다** — GUI가 `process.execPath` + `ELECTRON_RUN_AS_NODE=1`로 데몬을 띄운다. 설치본의 최대 걸림돌로 보이던 것이 이미 풀려 있었다.
 > - **단계 2는 끝났다** — S8b까지 전부 닫혔고 스펙은 [`archive/`](docs/archive/)로 내려갔다. **`code-reviewer`는 돌리지 않았다**(사용자가 바로 커밋을 지시했다 · S8b는 `engine/` 무변경).
 > - **후보 P에 라이브러리 판정이 끝났다**(2026-08-13, 사용자가 TradingView를 지목). **TradingView Advanced Charts·Trading Platform은 쓸 수 없다** — 배포처가 개인 용도 제공을 명시적으로 배제한다(우리는 1인용 self-hosted다). 남는 것은 `lightweight-charts`(Apache 2.0) 하나이고 **그건 S2b에서 우리가 지운 바로 그 라이브러리다.** 후보 P의 진짜 병목은 라이브러리가 아니라 **시세 IPC 경로**다. 백로그 "차트 라이브러리 조사" 참조 — **재조사하지 마라.**
 > - **후속 세션 후보 1건:** 웹 용어 가이드(§17.1a). 사전은 이미 `shared/glossary.json`에 있고 GUI만 붙였다. **착수 전 Vercel 설정 확인 1건** — Root Directory가 `frontend`라 "Include source files outside of the Root Directory"가 꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다(켜면 끝, 비용 0, 꺼져 있으면 빌드가 크게 실패하므로 조용히 잘못되지는 않는다).

@@ -11,6 +11,27 @@ files:
   - renderer/dist/**/*
   - package.json
 
+# 데몬 코드를 앱에 동봉한다 (SystemDesign §8.4 · 단계 2.5 S4).
+# Electron이 Node 런타임을 내장하고 GUI가 `process.execPath` + ELECTRON_RUN_AS_NODE=1로
+# 데몬을 띄우므로, 사용자는 Node.js를 따로 깔지 않아도 된다.
+#
+# ★ `to:`가 `resources/` 기준이라 셋 다 `resources/` **바로 아래**에 놓인다. 이 배치가
+#   중요하다 — `config.ts`가 패키징 모드에서 코드 루트를 `process.resourcesPath`로 잡고,
+#   `engine/mirror/schema.mjs`는 마이그레이션을 `<코드 루트>/supabase/migrations`에서 읽는다.
+#   `supabase/`를 빠뜨리면 **미러가 새 스키마를 영영 적용하지 못하고** 부트스트랩 상태로
+#   멈춘다(단계 0 리뷰가 남긴 항목).
+#
+# ★★ 런타임 데이터(`.env`·`state/`·`logs/`·`cache/`)는 여기 없다. 그것들은 리포 루트 바로
+#    아래에 있고 데이터 루트(설치 폴더 **밖**)에서 따로 잡는다 — 설치본에 딸려 보내면
+#    NSIS가 지우는 영역에 손절선이 들어간다(§3.5).
+extraResources:
+  - from: ../engine
+    to: engine
+  - from: ../scripts
+    to: scripts
+  - from: ../supabase
+    to: supabase
+
 win:
   target:
     - target: nsis

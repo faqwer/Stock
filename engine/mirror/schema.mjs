@@ -113,7 +113,17 @@ export async function ensureSchema(cfg, { log = () => {} } = {}) {
     return { ok: false, version: 0, applied: [], reason: '부트스트랩 미적용', hint: BOOTSTRAP_HINT }
   }
 
-  const pending = loadMigrations().filter((m) => m.version > version)
+  // ★ **마이그레이션 디렉터리가 통째로 없으면 알린다** (단계 2.5 S4). `loadMigrations`는
+  //   없는 디렉터리에 `[]`를 돌려주는데, DB가 이미 최신이면 그 상태가 **정상과 구분되지
+  //   않는다** — 미러는 평소처럼 활성화되고 로그도 똑같다. 설치본에서 `extraResources`의
+  //   `supabase/`를 빠뜨리면 바로 이 모습이 되고, 다음 스키마 변경 때까지 아무도 모른다
+  //   (그때는 웹이 없는 컬럼을 읽는다). 적용할 것이 없다는 사실과 **적용할 목록을 못 찾았다는
+  //   사실**은 다른 이야기다.
+  const all = loadMigrations()
+  if (all.length === 0) {
+    log(`⚠️  마이그레이션 파일을 찾지 못했습니다 — 스키마 자동 적용이 꺼진 상태입니다: ${MIGRATIONS_DIR}`)
+  }
+  const pending = all.filter((m) => m.version > version)
   const applied = []
   let failure = null
   for (const m of pending) {

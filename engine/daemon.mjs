@@ -15,7 +15,8 @@
  *   - 가격 sanity check로 이상 시세 스킵 (§9.4)
  */
 
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { acquireAccountLock } from './accountLock.mjs'
@@ -137,6 +138,11 @@ function writeHeartbeat() {
 // ---------- PID lock (§9.5) ----------
 
 function acquireLock() {
+  // ★ **데이터 루트가 비어 있을 수 있다** — 설치본의 첫 실행이 그렇다(단계 2.5 S4 실측).
+  //   `writeJSON`은 스스로 mkdir하지만 아래 pid 쓰기는 raw `writeFileSync`이고, 그것이
+  //   **데몬의 첫 쓰기**라 여기서 ENOENT가 나면 기동 자체가 불가능하다. 개발 모드에서는
+  //   리포에 `state/`가 이미 있어 영영 드러나지 않는 결함이었다.
+  mkdirSync(dirname(PID_FILE), { recursive: true })
   if (existsSync(PID_FILE)) {
     const existing = Number(readFileSync(PID_FILE, 'utf8'))
     if (Number.isFinite(existing) && existing !== process.pid) {

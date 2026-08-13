@@ -111,7 +111,7 @@ app.isPackaged  →  process.resourcesPath   (resources/engine, resources/script
 | **S1** | `snapshot.json` 데이터 루트 이동 (§3.2) — **완료**(`1c64d4b`) | trading-engineer | `settle-day.mjs`·`daemonControl.ts` 경로 · `frontend/public/state/` 제거 · **옛 경로 문구 5곳** 갱신(그중 `useSnapshot.ts`의 것은 주석이 아니라 사용자에게 보이는 오류 메시지였다) · `.gitignore` 주석 | 드라이런·실거래 양쪽 `settle-day` 실행 → 각각 `state/` 아래 저장 확인. GUI 재기동 후 스냅샷 뷰 육안 확인(사용자). 코드에 옛 경로 참조 0건 |
 | **S2** | 계좌 단위 데몬 잠금 (§3.3) ★ — **완료** | trading-engineer | `engine/accountLock.mjs`(순수 모듈 · `dir` 주입 가능) + `daemon.mjs` 배선(`acquireLock()` **다음**) · `scripts/test-account-lock.mjs` 36건 | **실측 통과** — 서로 다른 `STOCK_ROOT`로 드라이런 데몬 2회 기동 → 두 번째가 거부됐다(아래 §4.1). stale 재사용·정상 해제까지 확인 |
 | **S3** | `.git` 검증 제거 + 코드 루트 결정 (§3.1) — **완료** | trading-engineer | `config.ts`의 `invalidReason`·`warn`·다이얼로그 문구 · `app.isPackaged` → `process.resourcesPath` 분기 · `daemonControl.ts` 헤더 주석(코드 루트 목록에서 `frontend/` 제거 + **쓰지 않는다** 명시) | `build:main`·`build:renderer` 통과. **개발 모드 기동 그대로**(`repoRoot = S:\wd\Stock`). `.git` 검증 grep 0건(설명 주석만 남았다). `roots.repo` 사용처가 전부 읽기임을 확인 — 설치본의 `resources/`는 쓰기 대상이 아니다 |
-| **S4** | `extraResources` 패키징 + **설치본 실기 기동** | trading-engineer | `electron-builder.yml`에 `engine/`·`scripts/`·`supabase/` | **이 단계의 본 검증이다.** NSIS 빌드 → 설치 → 기동 → 데몬 START → 드라이런 1틱 → 장후 정산 → 미러가 Supabase에 붙는지(마이그레이션 경로 확인). 데이터가 `%LOCALAPPDATA%\StockDaemon`에 생기는지 |
+| **S4** | `extraResources` 패키징 + **설치본 실기 기동** — **완료** | trading-engineer | `electron-builder.yml`에 `engine/`·`scripts/`·`supabase/` · **`daemon.mjs`의 `state/` mkdir**(아래 실측이 찾은 결함) · `schema.mjs`의 마이그레이션 부재 경고 | **실측 통과** — 아래 §4.3. 인스톨러 78MB(동봉 코드 494KB) |
 | **S5** | `rollover-lines` GUI 배선 (§3.4) | trading-engineer + dashboard-designer | 버튼 + IPC + 드라이런 짝 기본값 · 스크립트의 루트 출력 | 드라이런 재배치를 GUI로 실행 → `positions.dryrun.json`만 바뀐다. 실거래 파일 무변경 확인 |
 | **REV** | 각 세션 종료 시 리뷰 | code-reviewer | 차단 항목이 있으면 해당 세션으로 | — |
 
@@ -138,6 +138,45 @@ app.isPackaged  →  process.resourcesPath   (resources/engine, resources/script
 - **정상 종료(SIGTERM)는 잠금을 지운다.** 재기동 후 종료 시 남은 잠금 0건.
 - **계좌번호가 마스킹된다**(`****5678`). GUI가 데몬 stdout을 로그 파일로 캡처하므로 원문이 남으면 안 된다.
 - **거부 메시지가 홀더의 데이터 폴더를 알려준다**(`데이터 폴더 S:\wd\Stock`). 이 잠금이 존재하는 이유가 "루트가 다른 두 데몬"이라, pid만 주면 사용자가 어느 쪽을 끌지 모른 채 작업관리자를 뒤진다.
+
+### 4.3 S4 실측 결과 (2026-08-13) — **결함 1건을 찾았고, 그것이 이 세션의 값이다**
+
+#### ★ 설치본이 기동조차 못 했다 — `state/`가 없으면 pid 락이 ENOENT
+
+```
+fatal: ENOENT: no such file or directory,
+  open 'C:\Users\...\StockDaemon\state\daemon.pid'
+  at acquireLock (...resources/engine/daemon.mjs:152)
+```
+
+`acquireLock`이 pid 파일을 **raw `writeFileSync`** 로 쓴다. `writeJSON`·`appendJSONL`은 스스로 `mkdirSync`를 하지만 이 경로만 아니었고, **그것이 데몬의 첫 쓰기**라 빈 데이터 루트에서는 여기서 죽는다.
+
+- **개발 모드에서는 영영 드러나지 않는다** — 리포에 `state/`가 이미 있다. 빈 데이터 루트를 처음 쓰는 설치본에서만 난다.
+- **S2의 교차 루트 실측도 이걸 가리고 있었다.** 임시 루트를 만들 때 `mkdir -p "$TMPROOT/state"`를 함께 해버려서, 그때 드러났을 결함을 테스트가 덮었다. **빈 루트는 진짜로 비워야 한다.**
+- 조치: `acquireLock`이 `mkdirSync(dirname(PID_FILE), { recursive: true })`를 먼저 한다.
+- 재현·회귀 확인(오프라인, 설치본 불필요):
+  ```bash
+  rm -rf /tmp/fresh && mkdir -p /tmp/fresh      # state/를 만들지 않는다
+  STOCK_ROOT=/tmp/fresh node --env-file=.env engine/daemon.mjs --dry-run
+  ```
+
+#### ★ 마이그레이션 부재가 정상과 구분되지 않았다
+
+`loadMigrations`는 디렉터리가 없으면 `[]`를 돌려준다. DB가 이미 최신이면 **미러는 평소처럼 활성화되고 로그도 똑같다** — `extraResources`에서 `supabase/`를 빠뜨려도 다음 스키마 변경 때까지 아무도 모른다(그때는 웹이 없는 컬럼을 읽는다). `ensureSchema`가 목록이 비면 `⚠️`로 알리게 했다. **"적용할 것이 없다"와 "적용할 목록을 못 찾았다"는 다른 이야기다.**
+
+#### 통과 항목
+
+| 확인 | 결과 |
+|---|---|
+| 패키징 모드 코드 루트(S3) | `REPO_ROOT = ...\win-unpacked\resources` — `.git` 검증이 남아 있었다면 여기서 거부됐다 |
+| **마이그레이션 경로** | `loadMigrations()` 기본 경로에서 **4개 전부** 로드. 로그만으로는 증명이 안 돼(위 참조) 패키징된 `paths.mjs`·`schema.mjs`를 직접 import해 확인했다 |
+| 두 루트 분리 | 코드 `resources\`, 데이터 `%LOCALAPPDATA%\StockDaemon`. **설치 폴더 안의 런타임 데이터 0건** |
+| 데몬 기동(드라이런) | 정상. `state/`에 `daemon.pid`·`daemon-status.json`·`daily-risk.dryrun.json`·`mirror-cursor.json` 생성 |
+| 계좌 잠금(S2) | 이전 CLI 실행이 남긴 stale을 `계좌 잠금 stale 감지 (pid …), 재사용`으로 통과 |
+| 스냅샷 경로(S1) | 패키징된 `settle-day.mjs` + 설치 데이터 루트로 드라이런·실거래 양쪽 저장 확인 |
+| 시크릿 유출 | 인스톨러에 `.env`·`state/`·`logs/`·`cache/`·`*.pid` **0건**. 실키 패턴은 `test-env-config.mjs`의 합성 픽스처뿐 |
+
+**GUI 중지는 Windows에서 exit 핸들러를 돌리지 않는다** — `daemon.pid`와 계좌 잠금이 둘 다 남는다. 기존 동작이고(`daemonControl.ts:454` 주석이 이미 인정한다) 양쪽 다 stale 재사용으로 흡수된다. 두 잠금이 **같은 방식으로** 동작하는 것을 실물로 확인했다.
 
 ### 4.2 S2 리뷰 반영 (`code-reviewer`, 차단 0건)
 
