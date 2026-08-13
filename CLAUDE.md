@@ -1,7 +1,12 @@
 # CLAUDE.md
 
-> **다음 작업:** **이행 단계 2.5** — 설치본 전환(`extraResources`에 `supabase/`도) + `snapshot.json` 위치 정리. SystemDesign §12 · [`WORK-2026-08-11-mobile-web-viewer.md`](docs/archive/WORK-2026-08-11-mobile-web-viewer.md) §17.2. **스펙부터 만든다(planner).**
+> **다음 작업:** **이행 단계 2.5 S1** — [`WORK-2026-08-13-stage-2_5-installer.md`](docs/WORK-2026-08-13-stage-2_5-installer.md) §4. `snapshot.json`을 코드 루트에서 데이터 루트(`state/snapshot.json`)로 옮긴다. engineer.
+> - **★ S1이 왜 먼저인가:** 지금 `settle-day.mjs:57`이 실거래 스냅샷을 `frontend/public/state/`에 쓴다 — **설치본에는 `frontend/`가 없어 장후 정산이 죽는다.** `.git` 검증만 풀고 패키징하면 설치본이 기동은 하고 **하루가 끝난 뒤에** 실패한다.
+> - 세션 순서 **S1(스냅샷 경로) · S2(계좌 lock) · S3(`.git` 제거) → S4(패키징 + 설치본 실기 기동) → S5(rollover GUI)**. 앞의 셋은 서로 독립이고 개발 모드에서 완결된다.
+> - **Node.js 별도 설치는 필요 없다** — GUI가 `process.execPath` + `ELECTRON_RUN_AS_NODE=1`로 데몬을 띄운다(실측). 설치본의 최대 걸림돌로 보이던 것이 이미 풀려 있다.
+> - **계좌 단위 데몬 잠금을 2.5에 포함한다**(2026-08-13 사용자 결정). 2.5가 그 위험을 새로 만든다 — 설치본 GUI와 리포 CLI가 서로 다른 데이터 루트를 쓰게 되어 **같은 KIS 계좌에 데몬이 둘 뜰 수 있다.**
 > - **단계 2는 끝났다** — S8b까지 전부 닫혔고 스펙은 [`archive/`](docs/archive/)로 내려갔다. **`code-reviewer`는 돌리지 않았다**(사용자가 바로 커밋을 지시했다 · S8b는 `engine/` 무변경).
+> - **후보 P에 라이브러리 판정이 끝났다**(2026-08-13, 사용자가 TradingView를 지목). **TradingView Advanced Charts·Trading Platform은 쓸 수 없다** — 배포처가 개인 용도 제공을 명시적으로 배제한다(우리는 1인용 self-hosted다). 남는 것은 `lightweight-charts`(Apache 2.0) 하나이고 **그건 S2b에서 우리가 지운 바로 그 라이브러리다.** 후보 P의 진짜 병목은 라이브러리가 아니라 **시세 IPC 경로**다. 백로그 "차트 라이브러리 조사" 참조 — **재조사하지 마라.**
 > - **후속 세션 후보 1건:** 웹 용어 가이드(§17.1a). 사전은 이미 `shared/glossary.json`에 있고 GUI만 붙였다. **착수 전 Vercel 설정 확인 1건** — Root Directory가 `frontend`라 "Include source files outside of the Root Directory"가 꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다(켜면 끝, 비용 0, 꺼져 있으면 빌드가 크게 실패하므로 조용히 잘못되지는 않는다).
 > - **`SUPABASE_SERVICE_ROLE_KEY`는 활성 상태다**(2026-08-13 사용자가 주석 해제). 미러가 켜져 있으므로 데몬을 돌리면 웹에 반영된다 — 이 키가 비면 미러가 조용히 꺼지고 웹은 옛 값에서 멈춘다.
 > - **용어 사전은 리포 루트 `shared/glossary.json` 한 벌뿐이다 — 트리 안으로 복사하지 마라.** GUI와 웹이 함께 읽는 원본이고, 사본을 두는 순간 손절·국면 설명이 두 화면에서 갈린다. 항목마다 `source`(정의의 출처 문서)가 있고 **`aka`는 모든 항목에 있어야 한다**(선택 필드로 만들면 TS의 JSON 추론이 유니온으로 갈라져 소비자가 컴파일되지 않는다). `scripts/test-glossary.mjs`가 둘 다 검사한다.
@@ -44,10 +49,13 @@
 >
 > ---
 >
-> **장전 룰화** — [`WORK-2026-08-06-rule-based-premarket.md`](docs/WORK-2026-08-06-rule-based-premarket.md). 세션 1~4 완료, **세션 6(문서 갱신)만 남았다.** 산출된 엔진 룰은 재설계에서도 그대로 쓴다(SystemDesign §11-1이 그릇).
-> - **실행은 개발이 끝난 뒤에 한다**(2026-08-13 사용자 결정). 국면 파일이 2026-08-07에 멈춰 있고 웹 화면·로그가 그 사실을 계속 경고하지만, **이것은 결함이 아니라 의도된 상태다** — 브리핑을 돌려 고치려 하지 마라. 단계 2가 끝나고 실운용 테스트에 들어갈 때 함께 돌린다.
-> - **08:30 자동 트리거는 꺼둔 상태다**(`AUTO_TRIGGER_ENABLED = false`). **선결 실측 1건** — 08:30~09:00 동시호가에서 `stck_prpr`이 0이면 전 종목이 제외되고, 전일 종가면 `priceIsSane`이 무조건 통과해 **어제 종가로 오늘 손절선이 잡힌다**(§8-6). 켤 때 `new_mkop_cls_code`로 동시호가 구간을 거부하는 편이 안전하다.
-> - **§8-8 (2026-08-10, 사용자): 게이트를 그대로 둔다.** R:R 1.5가 SIDEWAYS·CORRECTION을 통과율 0%로 막지만 fail-closed라 손실 위험은 없다. **며칠 운용해 관측한 뒤 재판단** — 데이터가 쌓이기 전에는 임계값을 건드리지 않는다.
+> **장전 브리핑 트랙 전체가 보류다 — 방향을 나중에 다시 정한다 (2026-08-13 사용자 결정).** 아래 세 갈래가 한 묶음으로 멈춰 있다. **이 트랙의 작업을 자발적으로 재개하지 마라 — 사용자가 다시 열 때 방향부터 정한다.**
+> - **장전 룰화** [`WORK-2026-08-06-rule-based-premarket.md`](docs/WORK-2026-08-06-rule-based-premarket.md) — 세션 1~4 완료, 세션 6(문서 갱신)이 남았다. **산출된 엔진 룰은 이미 돌아가고 있고 재설계에서도 그대로 쓴다**(SystemDesign §11-1이 그릇) — 보류는 "남은 세션"에 대한 것이지 이미 든 룰을 되돌린다는 뜻이 아니다. 세션 6이 남긴 실질 부채 1건: `ARCHITECTURE.md` §4.1 표에 `trailingStopPct`·`maxDailyLossPct` 열이 없어 **코드가 사실상 SSOT**다.
+> - **2단계 트리거**(08:30 판단 / 09:03 가격) [`WORK-2026-08-12-premarket-two-stage-trigger.md`](docs/WORK-2026-08-12-premarket-two-stage-trigger.md) — 기획만 끝났고 미착수. **T0 실측(거래일 08:35·09:03 KIS 원시 응답 덤프)이 착수 선행조건**이라 개발로 앞당길 수 없다.
+> - **08:30 자동 트리거는 꺼둔 상태다**(`AUTO_TRIGGER_ENABLED = false`). 켜기 전 선결 실측 1건 — 동시호가에서 `stck_prpr`이 0이면 전 종목이 제외되고, 전일 종가면 `priceIsSane`이 무조건 통과해 **어제 종가로 오늘 손절선이 잡힌다**(§8-6).
+>
+> **국면 파일이 2026-08-07에 멈춰 있는 것은 결함이 아니라 의도된 상태다.** 웹 화면·로그가 그 사실을 계속 경고하지만 **브리핑을 돌려 고치려 하지 마라.** 실운용 테스트에 들어갈 때 함께 판단한다.
+> **§8-8 (2026-08-10, 사용자): R:R 게이트를 그대로 둔다.** 1.5가 SIDEWAYS·CORRECTION을 통과율 0%로 막지만 fail-closed라 손실 위험은 없다. 데이터가 쌓이기 전에는 임계값을 건드리지 않는다.
 >
 > **보류 항목:** **후보 N(`rollover-lines` 익절가가 호가단위를 무시해 KIS가 주문을 거부한다 — 사전 존재, 돈이 걸린 결함)** · E-1/E-2(rollover 동시 쓰기·pid 모드 공유) · J/K/L(`entry.maxPrice` 미배선 · 공시 기반 배제 · 선발 백테스트) · M ≡ SystemDesign §11-6(LLM 선택적 증강 — **빼기 전용**) · H-2·F(`live` 스펙과 함께).
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4는 **구 `frontend/` 스냅샷 뷰어 전제**였다 — 그 뷰어가 사라졌으므로 SystemDesign §11-9와 함께 다시 판단한다. **후보 I는 소멸**(`/api/quote` 폐기), **후보 P 신설**(GUI 차트를 메인 프로세스 IPC로 되살리기 — 그 경로는 원래부터 `file://`에서 동작하지 않았다).
@@ -253,7 +261,7 @@ node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glos
 | `CLAUDE.md` (이 파일) | 오케스트레이션 규칙. **매 세션 로드되므로 얇게 유지한다** |
 | [`docs/SystemDesign.md`](docs/SystemDesign.md) | **재설계 이후 SSOT** — 배포·데이터 모델·신뢰 경계·화면·이행 경로 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 엔진 내부 — 상태 스키마·KIS API·리스크 로직·카톡·안전장치 |
-| `docs/WORK-*.md` | 살아 있는 스펙 4건 — 장전 룰화(세션 6 남음) · 장전 2단계 트리거(미착수) · 후보 H(재판단) · 백로그 |
+| `docs/WORK-*.md` | 살아 있는 스펙 5건 — **단계 2.5 설치본 전환(진행)** · 장전 룰화·2단계 트리거(**보류**) · 후보 H(재판단) · 백로그 |
 | [`docs/archive/`](docs/archive/) | 종결 스펙 19건. **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다**(단계 1·2 스펙은 예외로 현행과 어긋나지 않는다) |
 
 **두 설계 문서가 겹치면 `SystemDesign.md`가 이긴다.** 2026-08-10 재설계 이후 문서이기 때문이다. `ARCHITECTURE.md`의 배포·디렉토리 서술에는 재설계 이전 상태가 남아 있을 수 있다.
