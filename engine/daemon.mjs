@@ -18,7 +18,11 @@
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+import { acquireAccountLock } from './accountLock.mjs'
 import { canOpenNewPosition, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
+// 계좌 잠금 거부 메시지에 홀더의 데이터 루트를 싣는다 — 이 잠금이 존재하는 이유가
+// "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
+import { DATA_ROOT } from './paths.mjs'
 import { getPrice } from './kis/quote.mjs'
 import {
   DEFAULT_DAILY_LOSS_PCT,
@@ -165,6 +169,30 @@ function acquireLock() {
     release()
     process.exit(0)
   })
+}
+
+/**
+ * 계좌 단위 잠금 (단계 2.5 S2 · `accountLock.mjs`).
+ *
+ * **위 `acquireLock()` 다음에 부른다.** 같은 데이터 루트의 중복 기동은 그쪽이 더 구체적인
+ * 메시지(`state/daemon.pid`)를 주므로 먼저 걸리게 두고, 이 잠금은 그것이 못 보는 축
+ * — **루트가 다른데 계좌가 같은 경우** — 만 덮는다.
+ *
+ * 여기서 던지면 프로세스가 죽지만, `acquireLock`이 이미 `process.on('exit')`으로 pid 락
+ * 해제를 걸어 둔 뒤라 파일이 남지 않는다.
+ */
+function acquireAccountLockOrExit() {
+  const { release } = acquireAccountLock({
+    cano: process.env.KIS_CANO,
+    mode: MODE,
+    root: DATA_ROOT,
+    log,
+  })
+  // 잠그지 않은 경우(KIS_CANO 없음·생성 불가)에도 `release`는 no-op으로 온다 — 분기하지 않는다.
+  // `exit`만으로 충분하다: `acquireLock`의 SIGINT·SIGTERM 핸들러가 `process.exit(0)`을
+  // 부르고, 그것이 `exit`를 발생시킨다. 같은 신호에 핸들러를 두 벌 달면 어느 쪽이 먼저
+  // 종료시키느냐에 해제가 걸리게 된다.
+  process.on('exit', release)
 }
 
 // ---------- 플랜 로드 ----------
@@ -976,6 +1004,7 @@ async function main() {
       : '⚠️  카카오 알림: 미설정 — 매매 알림이 발송되지 않습니다 (.env의 KAKAO_* 확인)',
   )
   acquireLock()
+  acquireAccountLockOrExit()
   daemonStartedAt = new Date().toISOString()
   writeHeartbeat()
 

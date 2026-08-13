@@ -85,10 +85,12 @@ app.isPackaged  →  process.resourcesPath   (resources/engine, resources/script
 | 서로 다른 루트의 두 데몬 | 못 본다 | **두 번째가 거부된다** |
 
 - lock 키는 **`KIS_CANO`**(+`TRADING_MODE`). 모의와 실전은 다른 계좌이므로 함께 잠글 이유가 없다.
-- 위치는 **데이터 루트 밖의 고정 경로** — `os.tmpdir()` 아래. 데이터 루트에 두면 지금과 같은 문제가 반복된다. 재부팅으로 사라져도 되는 값이라 tmpdir이 맞다(토큰 캐시와 같은 판단, §3.5).
+- 위치는 **데이터 루트 밖의 고정 경로** — `os.tmpdir()` 아래. 데이터 루트에 두면 지금과 같은 문제가 반복된다.
+  ★ **단, "재부팅하면 사라진다"에 기대지 않는다**(초판의 전제였고 리뷰가 틀렸음을 잡았다 — §4.2). Windows의 `%LOCALAPPDATA%\Temp`는 부팅 시 비워지지 않는다.
 - **기존 `daemon.pid`를 대체하지 않고 더한다.** 같은 루트의 중복 기동은 지금 방식이 이미 막고 있고, 계좌 lock은 그것이 못 보는 축을 덮는다.
-- stale 판정은 기존 `acquireLock`과 **같은 규칙**(`process.kill(pid, 0)` → `ESRCH`면 재사용). 규칙이 둘로 갈리면 한쪽만 stale로 보는 상태가 생긴다.
-- **`KIS_CANO`가 비어 있으면 계좌 lock을 건너뛴다.** 필수값이라 그 전에 기동이 막히지만, 잠금이 기동을 막는 새 이유가 되면 안 된다 — **fail-open이 맞는 유일한 자리다**(기존 pid lock이 여전히 살아 있다).
+- stale 판정은 기존 `acquireLock`의 규칙(`process.kill(pid, 0)`)을 쓰되 **부팅 시각을 하나 더 본다.** 홀더의 `startedAt`이 부팅보다 이르면 그 프로세스는 이미 없다 — 위 항목 때문에 필요하다. 이것이 없으면 재부팅을 넘긴 잠금 + pid 재사용이 **장중에 데몬 기동을 영구히 막는다.**
+- **`KIS_CANO`가 비어 있으면 계좌 lock을 건너뛴다.** 필수값이라 그 전에 기동이 막히지만, 잠금이 기동을 막는 새 이유가 되면 안 된다(기존 pid lock이 여전히 살아 있다).
+  같은 원칙을 **잠금 파일을 만들지 못한 경우**(EACCES·ENOSPC 등)에도 적용한다 — 통과시키되 `⚠️`로 시끄럽게 알린다. 초판은 이 갈래를 던지게 두어 자기 원칙과 어긋나 있었다(§4.2).
 
 ### 3.4 `rollover-lines` GUI 배선
 
@@ -106,8 +108,8 @@ app.isPackaged  →  process.resourcesPath   (resources/engine, resources/script
 
 | # | 세션 | 담당 | 산출물 | 검증 |
 |---|---|---|---|---|
-| **S1** | `snapshot.json` 데이터 루트 이동 (§3.2) | trading-engineer | `settle-day.mjs` 경로 · `daemonControl.ts:515` 읽기 · `frontend/public/state/` 제거 · 주석 갱신(`App.tsx` 스냅샷 로딩 설명이 옛 경로를 적고 있다) | 개발 모드에서 `settle-day --dry-run`·실거래 양쪽 실행 → GUI 스냅샷 뷰가 그대로 뜬다. `frontend/`에 `snapshot` grep 0건 |
-| **S2** | 계좌 단위 데몬 잠금 (§3.3) ★ | trading-engineer | `engine/` 잠금 모듈 + `daemon.mjs` 배선 · 거부 메시지에 **상대 pid와 계좌**를 찍는다 | **회귀 테스트 신설** — 같은 계좌 두 번째 기동 거부 · 다른 계좌는 통과 · stale lock 재사용 · `KIS_CANO` 없으면 skip. 드라이런 데몬을 서로 다른 `STOCK_ROOT`로 두 번 띄워 실측 |
+| **S1** | `snapshot.json` 데이터 루트 이동 (§3.2) — **완료**(`1c64d4b`) | trading-engineer | `settle-day.mjs`·`daemonControl.ts` 경로 · `frontend/public/state/` 제거 · **옛 경로 문구 5곳** 갱신(그중 `useSnapshot.ts`의 것은 주석이 아니라 사용자에게 보이는 오류 메시지였다) · `.gitignore` 주석 | 드라이런·실거래 양쪽 `settle-day` 실행 → 각각 `state/` 아래 저장 확인. GUI 재기동 후 스냅샷 뷰 육안 확인(사용자). 코드에 옛 경로 참조 0건 |
+| **S2** | 계좌 단위 데몬 잠금 (§3.3) ★ — **완료** | trading-engineer | `engine/accountLock.mjs`(순수 모듈 · `dir` 주입 가능) + `daemon.mjs` 배선(`acquireLock()` **다음**) · `scripts/test-account-lock.mjs` 36건 | **실측 통과** — 서로 다른 `STOCK_ROOT`로 드라이런 데몬 2회 기동 → 두 번째가 거부됐다(아래 §4.1). stale 재사용·정상 해제까지 확인 |
 | **S3** | `.git` 검증 제거 + 코드 루트 결정 (§3.1) | trading-engineer | `config.ts`의 `invalidReason`·`warn`·다이얼로그 문구 · `app.isPackaged` 분기 | `build:main` 통과. 개발 모드 기동이 그대로. `gui/`에 `.git` 검증 grep 0건 |
 | **S4** | `extraResources` 패키징 + **설치본 실기 기동** | trading-engineer | `electron-builder.yml`에 `engine/`·`scripts/`·`supabase/` | **이 단계의 본 검증이다.** NSIS 빌드 → 설치 → 기동 → 데몬 START → 드라이런 1틱 → 장후 정산 → 미러가 Supabase에 붙는지(마이그레이션 경로 확인). 데이터가 `%LOCALAPPDATA%\StockDaemon`에 생기는지 |
 | **S5** | `rollover-lines` GUI 배선 (§3.4) | trading-engineer + dashboard-designer | 버튼 + IPC + 드라이런 짝 기본값 · 스크립트의 루트 출력 | 드라이런 재배치를 GUI로 실행 → `positions.dryrun.json`만 바뀐다. 실거래 파일 무변경 확인 |
@@ -117,6 +119,42 @@ app.isPackaged  →  process.resourcesPath   (resources/engine, resources/script
 
 **병렬화:** S1·S2·S3은 서로 독립이다. S4는 셋 다 끝난 뒤. S5는 S4와 독립이지만 설치본에서 의미가 커진다.
 
+### 4.1 S2 실측 결과 (2026-08-13) — **통과**
+
+기본 데이터 루트에 드라이런 데몬을 띄운 뒤, **다른 `STOCK_ROOT`로** 같은 `.env`를 써서 한 번 더 띄웠다:
+
+```
+2026-08-13T05:49:21.398Z fatal: Error: 같은 계좌에 데몬이 이미 실행 중입니다
+  (pid 37900, mode=paper, 계좌 ****5678). 데이터 폴더가 달라도 계좌가 같으면 함께 잠깁니다
+  — 먼저 뜬 데몬을 끄고 다시 시도하세요.
+```
+
+**이 조합은 2.5 이전에는 통과했다.** `state/daemon.pid`가 각 루트 안에 있어 서로를 보지 못했다.
+
+함께 확인한 것:
+
+- **두 번째 데몬이 남긴 `daemon.pid`가 없다.** 계좌 잠금이 던지는 시점에 pid 락은 이미 잡혀 있는데, `acquireLock`이 등록해 둔 `process.on('exit')`이 돌아 정리된다 — 순서가 뒤바뀌면 두 번째 루트에 유령 pid 파일이 남는다.
+- **강제 종료 후 재기동이 막히지 않는다.** `Stop-Process -Force`는 exit 핸들러를 돌리지 않아 잠금 파일이 남지만, 다음 기동이 `계좌 잠금 stale 감지 (pid …), 재사용`으로 통과했다. 기존 `daemon.pid`와 **같은 줄에서 같은 판정**이 나온다.
+- **정상 종료(SIGTERM)는 잠금을 지운다.** 재기동 후 종료 시 남은 잠금 0건.
+- **계좌번호가 마스킹된다**(`****5678`). GUI가 데몬 stdout을 로그 파일로 캡처하므로 원문이 남으면 안 된다.
+- **거부 메시지가 홀더의 데이터 폴더를 알려준다**(`데이터 폴더 S:\wd\Stock`). 이 잠금이 존재하는 이유가 "루트가 다른 두 데몬"이라, pid만 주면 사용자가 어느 쪽을 끌지 모른 채 작업관리자를 뒤진다.
+
+### 4.2 S2 리뷰 반영 (`code-reviewer`, 차단 0건)
+
+차단은 없었지만 **전제가 틀린 것 하나**를 포함해 다섯 건을 고쳤다.
+
+| 지적 | 조치 |
+|---|---|
+| ★ **`os.tmpdir()`이 재부팅으로 비워진다는 전제가 Windows에서 틀리다.** `%LOCALAPPDATA%\Temp`는 부팅 시 안 지워진다 → 강제 종료로 남은 잠금이 재부팅을 넘고, 그 pid를 무관한 프로세스가 재사용하면 **장중에 데몬이 영영 기동을 거부한다** | `isStale()`이 **부팅 시각**을 함께 본다 — 홀더의 `startedAt`이 부팅보다 이르면 그 프로세스는 이미 없다. `startedAt`이 없는 구버전 파일은 `isAlive` 하나로 판정(안전 방향) |
+| stale 정리의 TOCTOU — 둘이 같은 stale을 보면 A의 `wx` 성공 뒤 B의 `unlink`가 그것을 지우고 B도 성공할 수 있다 | `wx` 성공 **직후 홀더를 재확인**한다. 우리 pid가 아니면 루프를 한 번 더 돈다 |
+| `EEXIST` 외 쓰기 오류(EACCES·ENOSPC)로 기동이 막힌다 — 이 모듈 자신의 fail-open 원칙과 비대칭 | `{ degraded: true }`로 통과하되 **⚠️로 시끄럽게 알린다**(`daemon_logs`까지 올라간다). 같은 루트의 중복은 `daemon.pid`가 여전히 막는다 |
+| **배선 회귀가 없다** — `daemon.mjs`의 호출 한 줄을 지워도 전건 통과한다 | 소스에서 호출 존재와 **순서**(pid 락 다음)를 검사한다. 호출을 실제로 지워 2건이 깨지는 것까지 확인했다 |
+| 해시가 기밀 경계로 오해될 수 있다(8자리 계좌는 무염 sha256으로 초 단위 역산) | 주석에 한계를 명시 — `ls` 우회일 뿐이다 |
+
+권고 중 **`skipped` 분기 제거**(no-op `release`가 있으므로 호출부가 분기할 이유가 없다)와 payload 클로저 인라인도 반영했다. 테스트의 `undefined` 케이스는 남겼다 — `''`와 같은 분기지만 `String(cano ?? '')`의 `?? ''`가 빠지면 `"undefined"`라는 문자열 계좌가 되어 잠금이 조용히 갈린다.
+
+회귀는 27건 → **36건**이 됐다.
+
 ---
 
 ## 5. 리스크·검증
@@ -125,7 +163,7 @@ app.isPackaged  →  process.resourcesPath   (resources/engine, resources/script
 
 - `engine/`에 붙는 것은 **S2의 잠금 하나**다. 손절·익절·주문 판정 함수는 건드리지 않는다.
 - 잠금은 **기동 시점에만** 동작한다 — 틱 루프 안에 들어가지 않는다. 장중에 잠금 실패로 데몬이 멈추는 경로를 만들지 않는다.
-- 회귀 4종(`test-gate` 114 · `test-supabase-mirror` 117 · `test-env-config` 79 · `test-glossary` 14) 전건 통과가 매 세션 조건이다.
+- 회귀 5종(`test-gate` 114 · `test-supabase-mirror` 117 · `test-env-config` 79 · `test-account-lock` 36 · `test-glossary` 14) 전건 통과가 매 세션 조건이다.
 
 ### 5.2 실패 모드
 

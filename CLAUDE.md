@@ -1,8 +1,9 @@
 # CLAUDE.md
 
-> **다음 작업:** **이행 단계 2.5 S1** — [`WORK-2026-08-13-stage-2_5-installer.md`](docs/WORK-2026-08-13-stage-2_5-installer.md) §4. `snapshot.json`을 코드 루트에서 데이터 루트(`state/snapshot.json`)로 옮긴다. engineer.
-> - **★ S1이 왜 먼저인가:** 지금 `settle-day.mjs:57`이 실거래 스냅샷을 `frontend/public/state/`에 쓴다 — **설치본에는 `frontend/`가 없어 장후 정산이 죽는다.** `.git` 검증만 풀고 패키징하면 설치본이 기동은 하고 **하루가 끝난 뒤에** 실패한다.
-> - 세션 순서 **S1(스냅샷 경로) · S2(계좌 lock) · S3(`.git` 제거) → S4(패키징 + 설치본 실기 기동) → S5(rollover GUI)**. 앞의 셋은 서로 독립이고 개발 모드에서 완결된다.
+> **다음 작업:** **이행 단계 2.5 S3** — [`WORK-2026-08-13-stage-2_5-installer.md`](docs/WORK-2026-08-13-stage-2_5-installer.md) §3.1·§4. `gui/main/config.ts`의 `.git` 검증을 제거하고 패키징 모드 코드 루트를 `process.resourcesPath`로 가른다. engineer.
+> - **S1(`1c64d4b`)·S2 완료.** 세션 순서 **S1(스냅샷 경로) · S2(계좌 lock) · S3(`.git` 제거) → S4(패키징 + 설치본 실기 기동) → S5(rollover GUI)**.
+> - **`.git` 검증의 유일한 근거였던 `webPush.ts`는 S9에서 사라졌다** — 지금은 설치본 기동만 막는 잔재다. `engine/daemon.mjs` 존재 검증은 **남긴다**(패키징이 잘못돼 `extraResources`가 빠지면 조용히 도는 대신 기동 시점에 잡혀야 한다). `warn()`·다이얼로그의 `.git` 안내 문구도 함께 지운다 — 안 지우면 사용자가 없는 조건을 맞추려 한다.
+> - **계좌 잠금이 생겼다**(S2, `engine/accountLock.mjs`). 데이터 루트가 달라도 **같은 KIS 계좌면 데몬이 하나만 뜬다.** 기존 `state/daemon.pid`를 대체하지 않고 더한 것이다 — 그쪽은 같은 루트를, 이쪽은 계좌 축을 본다. 잠금 파일은 `os.tmpdir()`에 있고 **계좌번호는 해시**한다(`/tmp`는 공유 디렉터리다).
 > - **Node.js 별도 설치는 필요 없다** — GUI가 `process.execPath` + `ELECTRON_RUN_AS_NODE=1`로 데몬을 띄운다(실측). 설치본의 최대 걸림돌로 보이던 것이 이미 풀려 있다.
 > - **계좌 단위 데몬 잠금을 2.5에 포함한다**(2026-08-13 사용자 결정). 2.5가 그 위험을 새로 만든다 — 설치본 GUI와 리포 CLI가 서로 다른 데이터 루트를 쓰게 되어 **같은 KIS 계좌에 데몬이 둘 뜰 수 있다.**
 > - **단계 2는 끝났다** — S8b까지 전부 닫혔고 스펙은 [`archive/`](docs/archive/)로 내려갔다. **`code-reviewer`는 돌리지 않았다**(사용자가 바로 커밋을 지시했다 · S8b는 `engine/` 무변경).
@@ -239,6 +240,7 @@ node scripts/test-supabase-mirror.mjs     # 117건 (약 17초 — selftest 자�
 node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main
                                           #   (QR payload 케이스가 gui/dist/main/qrOnboarding.js를 읽는다)
 node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glossary.json을 직접 읽는다
+node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
 ```
 
 ---
@@ -250,7 +252,7 @@ node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glos
 - `engine/` — 데몬·리스크 판정·KIS 연동·카톡 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 로컬 설정(`.env` 편집) UI + 스냅샷 뷰 + **모바일 온보딩 QR**(S8a) + **용어 가이드**(S8b). **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(S2a 이전엔 `frontend/src`를 alias로 빌려 썼다 — 다시 그러지 마라, 두 트리는 이제 목적이 다르다). 런타임 의존성 0 · 번들 의존성은 `qrcode-generator` 하나
 - `shared/` — **두 프런트가 함께 읽는 데이터.** 지금은 `glossary.json`(용어 사전) 하나뿐이다. 리포 루트에 두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/`와 `frontend/`의 빌드 설정이 얽힌다)
-- `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 4종
+- `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 5종
 - `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v4 (데몬이 자동 적용)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). **S3~S7로 화면이 다 찼다**: 온보딩 · 메인(헤더·국면·일일리스크·포지션·관심종목·상세 오버레이) · 로그. **URL 라우팅을 쓰지 않는다**(fragment를 QR payload와 매직링크 토큰이 이미 쓴다) — 화면 전환은 상태로 가른다. **새 화면에는 `StatusBar`·`SafetyBanners`를 반드시 단다**(§7). **`https://stock-faqwer.vercel.app/`에 배포돼 실기기 실측까지 끝났다**(S10). 빌드는 Vercel이 한다(푸시가 곧 배포다) — 타입 확인은 `npx tsc --noEmit`
 

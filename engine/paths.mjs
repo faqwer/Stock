@@ -59,8 +59,14 @@ function resolveDataRoot() {
   return root
 }
 
-/** 런타임 파일이 사는 곳. 개발 모드에서는 `REPO_ROOT`와 같다. */
-const DATA_ROOT = resolveDataRoot()
+/**
+ * 런타임 파일이 사는 곳. 개발 모드에서는 `REPO_ROOT`와 같다.
+ *
+ * 경로를 조립할 때는 아래 `statePath`·`logsPath`·`cachePath`를 쓴다. 이 값을 직접 export하는
+ * 것은 **루트 자체를 사람에게 보여줘야 할 때**를 위한 것이다(계좌 잠금의 거부 메시지 등) —
+ * 루트가 갈리는 것이 문제의 원인일 때 그 값이 화면에 없으면 원인을 찾을 수 없다.
+ */
+export const DATA_ROOT = resolveDataRoot()
 
 export const statePath = (...parts) => join(DATA_ROOT, 'state', ...parts)
 export const logsPath = (...parts) => join(DATA_ROOT, 'logs', ...parts)
