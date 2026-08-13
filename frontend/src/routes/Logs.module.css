@@ -1,0 +1,170 @@
+/* 로그 화면 고유 스타일.
+   페이지 틀·헤더·뒤로 버튼은 Main.module.css를 그대로 쓴다 — 같은 앱의 같은 층위 화면이라
+   폭·여백이 어긋나면 화면을 오갈 때 흔들려 보인다. 색은 전부 index.css 토큰 참조다. */
+
+.lead {
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+/* 마지막 성공 조회 시각 — 캡처를 받아 보는 쪽이 "언제 화면인가"를 먼저 본다. */
+.fetchedAt {
+  margin-left: 0.4rem;
+  font-family: var(--font-numeric);
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ── 도구 줄: 구분 칩 + 새로고침 ────────────────────────── */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* 세로 여백은 탭 타깃 크기다 — 모바일에서 칩이 서로 붙어 오탭이 나지 않게 0.35rem 이상. */
+.chip {
+  padding: 0.35rem 0.7rem;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+
+.chip:hover {
+  color: var(--color-text-secondary);
+}
+
+.chipOn {
+  font-weight: 600;
+  color: var(--tone-neutral-fg);
+  background: var(--tone-neutral-bg);
+  border-color: var(--tone-neutral-border);
+}
+
+.refresh {
+  padding: 0.3rem 0.8rem;
+  font-size: 0.8125rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+
+.refresh:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  background: var(--color-surface-hover);
+}
+
+.refresh:disabled {
+  color: var(--color-text-faint);
+  cursor: default;
+}
+
+/* 빈 필터 안내 안의 "전체 보기" */
+.linkButton {
+  padding: 0;
+  font: inherit;
+  color: var(--color-accent);
+  background: none;
+  border: none;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* ── 로그 목록 ──────────────────────────────────────────── */
+/* 한 건씩 카드로 감싸면 200건이 카드 200개가 된다 — 구분선 하나로 충분하다
+   (panels.module.css의 .list/.item과 같은 판단). */
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.row:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.rowHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.time {
+  font-family: var(--font-numeric);
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.scope {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+}
+
+/* 메시지 원문 — 데몬이 쓴 그대로 보인다(이모지 접두어 포함). 줄바꿈을 보존해야 여러 줄
+   경보가 한 줄로 뭉치지 않는다. */
+.message {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--color-text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── detail (jsonb) ─────────────────────────────────────── */
+.detail {
+  font-size: 0.75rem;
+}
+
+.detailSummary {
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+/* JSON은 접힌 폭에 맞출 수 없다. **페이지가 아니라 이 상자가 가로로 스크롤한다** —
+   본문이 좌우로 밀리면 모바일에서 화면 전체가 흔들린다. */
+.detailBody {
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+}
+
+.note {
+  margin-top: var(--space-4);
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+}

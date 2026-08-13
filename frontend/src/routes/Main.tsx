@@ -3,9 +3,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { DailyRiskCard } from '../components/DailyRiskCard'
 import { Disclaimer } from '../components/Disclaimer'
 import { DryRunToggle } from '../components/DryRunToggle'
-import { HeartbeatBanner } from '../components/HeartbeatBanner'
+import { SafetyBanners } from '../components/SafetyBanners'
 import { PositionList } from '../components/PositionList'
 import { RegimeBadge } from '../components/RegimeBadge'
+import { StatusBar } from '../components/StatusBar'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { WatchlistPanel } from '../components/WatchlistPanel'
 import { useDailyRisk } from '../hooks/useDailyRisk'
@@ -19,6 +20,7 @@ import { APP_NAME, MIN_DAEMON_VERSION, MIN_SCHEMA_VERSION } from '../lib/constan
 import { freshnessOf } from '../lib/freshness'
 import { kstToday, pct, timeLabel, tradeDate } from '../lib/format'
 import { versionSkewOf } from '../lib/version'
+import { Logs } from './Logs'
 import panels from '../components/panels.module.css'
 import styles from './Main.module.css'
 
@@ -41,6 +43,9 @@ interface Props {
 export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   // 기본은 실거래 뷰다(§3.3). 저장하지 않으므로 새로고침하면 여기로 돌아온다.
   const [dryRun, setDryRun] = useState(false)
+  // 로그 화면 전환. App.tsx가 아니라 여기서 가르는 이유는 **드라이런 토글을 잃지 않기 위해서**다
+  // — 로그를 보고 돌아왔더니 실거래 뷰로 되돌아가 있으면, 같은 화면이 다른 값을 보인다.
+  const [showLogs, setShowLogs] = useState(false)
 
   const now = useNow()
   const heartbeat = useHeartbeat(client)
@@ -56,11 +61,26 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   // 조회가 아직 못 돌아왔거나 실패하면 `null`이고, 그때 배너는 손절 경고 문장을 접지 않는다.
   const positionCount = positions.data == null ? null : positions.data.length
 
-  // 데몬이 드라이런으로 도는데 실거래 뷰를 보고 있으면, 화면의 값은 갱신되지 않는 옛 값이다.
-  // ★ 하트비트가 낡았으면 이 주장을 하지 않는다 — 데몬이 멈춘 뒤에는 "돌고 있습니다"가
-  //   사실이 아니고, 그 상황은 하트비트 배너가 더 중요한 말로 이미 덮는다.
-  const daemonDryRunMismatch =
-    hb != null && hb.dry_run === true && dryRun === false && freshness.state === 'ok'
+  // ★ 훅을 전부 부른 뒤에 가른다(훅 순서 규칙). 이 화면의 폴러들은 로그를 보는 동안에도 계속
+  //   돌아 — 60초짜리 네 개다 — 돌아왔을 때 값이 이미 최신이다.
+  if (showLogs) {
+    return (
+      <Logs
+        client={client}
+        onBack={() => setShowLogs(false)}
+        theme={theme}
+        onCycleTheme={onCycleTheme}
+        // ★ 로그 화면도 헤더에 모드·하트비트를 달고 안전 배너를 띄운다(§7). 이 값들을 넘기지
+        //   않으면 로그를 읽는 동안 `live` 배지와 단절 경고가 화면에서 사라진다.
+        //   `dryRun`까지 넘기는 이유는 `positionCount`가 그 파티션의 값이기 때문이다 —
+        //   드라이런 뷰의 0종목을 실보유 0종목으로 읽으면 손절 경고가 조용해진다.
+        hb={hb}
+        freshness={freshness}
+        positionCount={positionCount}
+        dryRun={dryRun}
+      />
+    )
+  }
 
   return (
     <div className={styles.page}>
@@ -69,39 +89,31 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
           <h1 className={styles.title}>{APP_NAME}</h1>
           <div className={styles.headerActions}>
             <ThemeToggle theme={theme} onCycle={onCycleTheme} />
+            <button type="button" className={styles.signOut} onClick={() => setShowLogs(true)}>
+              로그
+            </button>
             <button type="button" className={styles.signOut} onClick={onSignOut}>
               로그아웃
             </button>
           </div>
         </div>
 
-        <div className={styles.statusRow}>
-          <ModeBadge mode={hb?.mode ?? null} />
-          <RunningBadge running={hb?.running ?? null} stale={freshness.state === 'stale'} />
-          <HeartbeatBadge state={freshness.state} label={freshness.label} />
+        <StatusBar hb={hb} freshness={freshness}>
           <DryRunToggle value={dryRun} onChange={setDryRun} />
-        </div>
+        </StatusBar>
 
         {email && <p className={styles.email}>{email}</p>}
       </header>
 
       <div className={styles.banners}>
-        {/* data가 null이면 "미상"이다 — 배너가 0종목으로 접지 않고 그렇게 말한다(§9.4). */}
-        <HeartbeatBanner freshness={freshness} positionCount={positionCount} />
+        <SafetyBanners
+          freshness={freshness}
+          positionCount={positionCount}
+          dryRun={dryRun}
+          daemonDryRun={hb?.dry_run ?? null}
+        />
 
-        {dryRun && (
-          <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
-            <span className={panels.bannerTitle}>드라이런 뷰</span> — 실거래 데이터가 아닙니다.
-          </div>
-        )}
-
-        {daemonDryRunMismatch && (
-          <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
-            <span className={panels.bannerTitle}>데몬이 드라이런으로 돌고 있습니다</span> — 지금 보는 실거래
-            값은 갱신되지 않습니다.
-          </div>
-        )}
-
+        {/* 아래 둘은 이 화면이 읽는 데이터에 대한 말이라 공유하지 않는다. */}
         {skew.any && (
           <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
             <span className={panels.bannerTitle}>데몬 업데이트 필요</span> — 데몬 {hb?.daemon_version ?? '?'} ·
@@ -126,54 +138,6 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
 
       <Disclaimer />
     </div>
-  )
-}
-
-/* ── 헤더 배지들 ─────────────────────────────────────────── */
-
-/**
- * ★ **`live` 배지는 어느 화면에서도 사라지지 않아야 한다**(§7). 모드를 모르는 상태(하트비트
- *   없음)를 `paper`로 접지 않는 이유도 같다 — 모르면 모른다고 쓴다.
- *
- * **`running`과 달리 stale이어도 그대로 보인다.** 모드는 재기동해도 거의 바뀌지 않는 값이고,
- * 낡았다는 이유로 `live` 배지를 감추는 쪽이 훨씬 위험하다 — 두 값의 위험 방향이 반대다.
- */
-function ModeBadge({ mode }: { mode: string | null }) {
-  if (mode == null) return <span className={`${panels.badge} ${panels.toneNeutral}`}>모드 불명</span>
-  if (mode === 'live') return <span className={`${panels.badge} ${panels.toneDanger}`}>실거래 LIVE</span>
-  if (mode === 'paper') return <span className={`${panels.badge} ${panels.toneNeutral}`}>모의 paper</span>
-  return <span className={`${panels.badge} ${panels.toneCaution}`}>{mode}</span>
-}
-
-/**
- * ★ **하트비트가 낡으면 이 값도 낡았다.**
- *
- * 데몬은 멈출 때 `running: false`를 남기지 못한다 — 마지막으로 쓴 행이 `가동 중`인 채로
- * 얼어붙는다. 그대로 초록 배지를 보이면 "응답 없음" 배너 바로 옆에서 "아직 돌고 있다"고
- * 말하는 셈이고, 사용자는 더 안심되는 쪽을 믿기 쉽다.
- *
- * **틀리는 방향이 한쪽뿐이다** — 살아 있지 않으면 `false`를 쓸 수도 없으므로, stale일 때의
- * `true`는 거짓 안심이고 `false`는 사실이다. 어느 쪽이든 지금 상태의 근거가 아니므로 불명으로
- * 접는다(fail-closed).
- */
-function RunningBadge({ running, stale }: { running: boolean | null; stale: boolean }) {
-  if (running == null) return null
-  if (stale) return <span className={`${panels.badge} ${panels.toneNeutral}`}>가동 여부 불명</span>
-  return running ? (
-    <span className={`${panels.badge} ${panels.toneStrong}`}>매매 루프 가동</span>
-  ) : (
-    <span className={`${panels.badge} ${panels.toneCaution}`}>매매 루프 정지</span>
-  )
-}
-
-function HeartbeatBadge({ state, label }: { state: 'ok' | 'stale' | 'unknown'; label: string }) {
-  const tone =
-    state === 'ok' ? panels.toneStrong : state === 'stale' ? panels.toneDanger : panels.toneNeutral
-  return (
-    <span className={`${panels.badge} ${tone}`}>
-      <span className={panels.dot} aria-hidden="true" />
-      {label}
-    </span>
   )
 }
 

@@ -31,13 +31,7 @@
   gap: var(--space-2);
 }
 
-/* 상태 배지 줄 — 넘치면 감싼다 */
-.statusRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
+/* 상태 배지 줄(.statusRow)은 panels.module.css가 소유한다 — StatusBar가 모든 화면에서 쓴다. */
 
 .signOut {
   padding: 0.3rem 0.7rem;

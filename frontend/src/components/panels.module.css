@@ -80,6 +80,14 @@
 .toneCaution { background: var(--tone-caution-bg); color: var(--tone-caution-fg); border-color: var(--tone-caution-border); }
 .toneDanger  { background: var(--tone-danger-bg);  color: var(--tone-danger-fg);  border-color: var(--tone-danger-border); }
 
+/* 헤더 상태줄 — 모든 화면이 단다(§7). 넘치면 감싼다. */
+.statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 /* 하트비트 점 */
 .dot {
   width: 0.45rem;
