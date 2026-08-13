@@ -275,6 +275,14 @@
   text-align: left;
   cursor: pointer;
   font-family: inherit;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+/* 배지는 전부 누를 수 있다(설정의 해당 항목으로 간다) — 그런데 그렇게 보이지 않았다.
+   **테두리를 그 배지의 글자색으로 바꾼다**: 레벨마다 진해지는 방향이 자기 색이라
+   빨강·주황·회색의 위계가 hover에서도 유지된다. 굵기는 그대로라 줄이 흔들리지 않는다. */
+.badge:not(:disabled):hover {
+  border-color: currentColor;
 }
 
 .badge:disabled {
@@ -299,4 +307,26 @@
   color: var(--color-text-muted);
   border-color: var(--color-border);
   font-weight: 500;
+}
+
+/* 중립 배지는 배경이 투명하고 글자도 흐려서 테두리 변화만으로는 약하다 — 바탕을 함께 준다. */
+.badgeNeutral:not(:disabled):hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+/* 상태 배지 줄에 함께 서는 **동작** 버튼(모바일 QR).
+   `.badge`의 크기·정렬을 그대로 물려받아야 옆 배지와 높이가 어긋나지 않는다 —
+   .btn(설정 버튼)은 padding·radius가 달라 같은 줄에 두면 혼자 튀어나온다. */
+.badgeAction {
+  background: var(--color-accent-soft-bg);
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+/* 동작 버튼은 상태 배지와 달리 "눌러서 무언가를 연다" — 색을 뒤집어 그 차이를 보인다. */
+.badgeAction:not(:disabled):hover {
+  background: var(--color-accent);
+  color: var(--color-surface-raised);
+  border-color: var(--color-accent);
 }

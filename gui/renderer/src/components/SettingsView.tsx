@@ -96,6 +96,16 @@ const SUPABASE_FIELDS: FieldMeta[] = [
     required: false,
     hint: '같은 화면의 anon/public 키. 휴대폰으로 보내는 QR에 이 값이 들어갑니다 — service_role 키를 넣으면 저장이 거부됩니다.',
   },
+  // 단계 2 S8 — QR payload의 앞부분이자 Supabase Redirect URL의 원본.
+  // **비워 두는 것이 기본**이고(공용 배포를 쓴다), 자기 Vercel에 따로 배포했을 때만 채운다.
+  {
+    key: 'WEB_APP_URL',
+    label: '웹 앱 주소',
+    secret: false,
+    required: false,
+    placeholder: 'https://stock-faqwer.vercel.app (기본값)',
+    hint: '비워 두면 공용 배포 주소를 씁니다 — 자기 Vercel에 따로 배포했을 때만 채우세요. QR과 Supabase Redirect URL이 이 값에서 만들어집니다.',
+  },
 ]
 
 const ADVANCED_FIELDS: FieldMeta[] = [
@@ -129,7 +139,7 @@ const ADVANCED_FIELDS: FieldMeta[] = [
   },
 ]
 
-export type SettingsSection = 'kis' | 'kakao' | 'mode' | 'data'
+export type SettingsSection = 'kis' | 'kakao' | 'supabase' | 'mode' | 'data'
 
 interface Props {
   settings: UseSettings
@@ -310,7 +320,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
       </section>
 
       {/* ── 선택: Supabase 미러 (단계 1) ── */}
-      <section className={styles.section}>
+      <section className={styles.section} ref={bind('supabase')}>
         <div className={styles.sectionHead}>
           <h3 className={styles.sectionTitle}>모바일 조회 (Supabase)</h3>
           <span className={styles.sectionNote}>선택</span>

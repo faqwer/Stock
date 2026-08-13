@@ -25,6 +25,7 @@ export const CHANNELS = {
   envMode: 'env:mode',
   settingsOpenData: 'settings:openDataFolder',
   settingsChooseData: 'settings:chooseDataFolder',
+  qrPayload: 'qr:payload',
 } as const
 
 export interface DaemonApi {
@@ -84,6 +85,17 @@ export interface SettingsApi {
   chooseDataFolder(): Promise<unknown>
 }
 
+/**
+ * 모바일 온보딩 QR (§4.1). **인자가 없다** — 렌더러가 URL·키를 지정할 수 있으면 QR이 임의
+ * 값을 실어 나르는 표면이 된다. main이 `.env`에서 읽어 조립한 문자열만 내려온다.
+ *
+ * **여기로 나오는 값은 anon 키까지다.** service_role 키는 이 경로에 없다 —
+ * `qrOnboarding.ts`가 그 키를 읽지조차 않고, anon 칸에 들어와 있으면 발급을 거부한다.
+ */
+export interface QrApi {
+  payload(): Promise<unknown>
+}
+
 const daemon: DaemonApi = {
   status: () => ipcRenderer.invoke(CHANNELS.status),
   // dryRun 검증은 main 핸들러가 한다(§IPC 계약: boolean이 아니면 거부, 기본값으로 메우지 않음).
@@ -113,8 +125,13 @@ const settings: SettingsApi = {
   chooseDataFolder: () => ipcRenderer.invoke(CHANNELS.settingsChooseData),
 }
 
+const qr: QrApi = {
+  payload: () => ipcRenderer.invoke(CHANNELS.qrPayload),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
 contextBridge.exposeInMainWorld('env', env)
 contextBridge.exposeInMainWorld('settings', settings)
+contextBridge.exposeInMainWorld('qr', qr)

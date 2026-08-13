@@ -1,0 +1,260 @@
+/* 모바일 연결 QR 모달 (§4.1).
+   색은 전부 shared/index.css 토큰 참조다 — 3테마(라이트·다크·엑셀)를 그대로 따른다.
+   ★ 예외는 QR 상자 하나뿐이다. 스캐너 인식을 위해 항상 흰 바탕·검은 셀을 유지한다.
+
+   ★★ 간격은 rem 직접 값이다. **이 트리에는 `--space-*` 토큰이 없다**(shared/index.css에는
+      `--radius-*`와 색만 있다). 웹(frontend/src)에서 쓰던 습관으로 `var(--space-3)`를 쓰면
+      전부 무효가 되어 padding·gap이 0으로 접힌다 — 실제로 첫 구현이 그래서 빽빽했다. */
+
+/* 오버레이 자체는 스크롤하지 않는다 — 스크롤은 모달 **안**에서 일어난다(아래 .body).
+   페이지가 통째로 밀리면 제목과 닫기 버튼이 화면 밖으로 나가, 긴 체크리스트를 읽는 동안
+   닫을 방법이 안 보인다. */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+/* 높이는 **창 크기를 따라간다.** `max-height: 100%`는 오버레이(= 뷰포트 - padding)를 기준으로
+   하므로, GUI 창을 키우면 모달도 함께 커지고 줄이면 함께 줄어든다.
+   내용이 짧으면 그만큼만 차지한다(align-items: center + 고정 높이 없음). */
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 32rem;
+  max-height: 100%;
+  min-height: 0;
+  padding: 1.75rem;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+/* 제목 줄은 늘 보인다 — 스크롤과 함께 사라지지 않는다. */
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 1.25rem;
+}
+
+/* 세로 흐름을 gap 하나로 통일한다 — 요소마다 margin을 붙이면 어디는 붙고 어디는 벌어진다. */
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  overflow-y: auto;
+  /* 스크롤바가 내용에 닿지 않게 한 칸 띄운다. */
+  padding-right: 0.4rem;
+}
+
+.title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.close {
+  padding: 0.25rem 0.55rem;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+  background: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.close:hover {
+  color: var(--color-text-primary);
+  background: var(--color-surface-hover);
+}
+
+/* ── QR ─────────────────────────────────────────────────── */
+/* 흰 바탕 고정. 다크 테마에서 반전시키면 인식하지 못하는 스캐너가 있다.
+   **상자는 QR 크기에만 맞춘다** — 모달 폭 전체를 흰색으로 칠하면 다크 테마에서 화면이 번쩍인다.
+   QR 이미지가 이미 2셀 여백(quiet zone)을 품고 있어 상자를 줄여도 인식률은 그대로다. */
+.qrBox {
+  align-self: center;
+  padding: 0.75rem;
+  background: #ffffff;
+  border-radius: var(--radius-box);
+}
+
+.qr {
+  display: block;
+  width: 200px;
+  height: 200px;
+  /* data URL은 GIF다 — 확대 시 셀 경계가 뭉개지지 않게 보간을 끈다. */
+  image-rendering: pixelated;
+}
+
+.contents {
+  margin: -0.5rem 0 0 1.25rem;
+  font-size: 0.82rem;
+  line-height: 1.9;
+  color: var(--color-text-secondary);
+  list-style: disc;
+}
+
+/* ── 상태 문구 ──────────────────────────────────────────── */
+.muted {
+  font-size: 0.82rem;
+  line-height: 1.7;
+  color: var(--color-text-muted);
+}
+
+.error {
+  font-size: 0.82rem;
+  line-height: 1.6;
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
+.blocked {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 1rem;
+  font-size: 0.82rem;
+  line-height: 1.7;
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+  border: 1px solid var(--tone-danger-border);
+  border-radius: var(--radius-box);
+}
+
+.missing {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.warn {
+  padding: 1rem 1.1rem;
+  font-size: 0.82rem;
+  line-height: 1.8;
+  color: var(--color-warn-fg);
+  background: var(--color-warn-bg);
+  border: 1px solid var(--color-warn-border);
+  border-radius: var(--radius-box);
+}
+
+/* ── 체크리스트 ─────────────────────────────────────────── */
+.checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.checklistTitle {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+/* 항목 사이를 넉넉히 벌린다 — 세 항목이 붙어 있으면 어디까지가 1번인지 읽어야 알 수 있다. */
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  margin: 0.5rem 0 0 1.35rem;
+  font-size: 0.82rem;
+  line-height: 1.8;
+  color: var(--color-text-secondary);
+  list-style: decimal;
+}
+
+.steps li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-left: 0.35rem;
+}
+
+.stepWhere {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  line-height: 1.5;
+  color: var(--color-text-faint);
+}
+
+/* 빠뜨렸을 때의 증상 — 원인 추적이 어려운 항목이라 증상을 함께 적는다(§4.4). */
+.stepMiss {
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+/* 3번은 §4.2 방어의 본체다. 나머지 둘과 시각적으로 구분한다. */
+.stepDanger {
+  padding: 0.9rem 1rem;
+  margin-left: -0.5rem;
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+  border: 1px solid var(--tone-danger-border);
+  border-radius: var(--radius-box);
+}
+
+.stepDanger .stepWhere,
+.stepDanger .stepMiss {
+  color: inherit;
+  opacity: 0.85;
+}
+
+/* ── 복사 줄 ────────────────────────────────────────────── */
+.copyRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.code {
+  padding: 0.35rem 0.6rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  /* 사용자가 직접 드래그해 복사할 수 있어야 한다 — 복사 버튼이 실패하는 환경이 있다. */
+  user-select: all;
+}
+
+.copyBtn {
+  padding: 0.35rem 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.copyBtn:hover {
+  color: var(--color-text-primary);
+  background: var(--color-surface-hover);
+}
+
+.copyFail {
+  font-size: 0.75rem;
+  color: var(--color-danger);
+}
+
+/* 바닥의 [닫기] 버튼은 두지 않는다 — 헤더의 ✕가 스크롤 밖에 고정돼 늘 보이므로,
+   같은 동작을 하는 버튼이 둘이면 화면만 길어진다(Esc·바깥 클릭까지 치면 셋이다). */

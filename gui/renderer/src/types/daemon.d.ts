@@ -48,5 +48,23 @@ declare global {
       /** `path: null` = 사용자가 취소함(실패가 아니다). */
       chooseDataFolder(): Promise<{ ok: true; path: string | null } | IpcError>
     }
+    /**
+     * 모바일 온보딩 QR(§4.1). **인자 없음** — main이 `.env`에서 조립한 문자열만 내려온다.
+     * `ok: false`는 선행 설정 부족이거나 anon 칸에 service_role 키가 들어 있는 경우다.
+     */
+    qr: {
+      payload(): Promise<QrPayloadResult | IpcError>
+    }
   }
 }
+
+/**
+ * `gui/main/qrOnboarding.ts`의 `QrPayloadResult`를 그대로 옮긴 것.
+ *
+ * ★ **판별 유니온이어야 한다.** `ok: boolean` + 전 필드 optional로 두면 `ok: true`인데
+ *   `redirectUrl`이 없는 상태가 타입상 합법이 되고, 화면이 `?? ''`로 접어 **빈 복사줄**을
+ *   조용히 렌더한다 — 체크리스트 1번(Redirect URL 등록)이 통째로 무의미해진다.
+ */
+export type QrPayloadResult =
+  | { ok: true; payload: string; redirectUrl: string }
+  | { ok: false; reason: string; missing: string[] }

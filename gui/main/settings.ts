@@ -20,6 +20,7 @@ import {
   writeEnvKeys,
 } from './envFile'
 import { loadMaskTargets } from './childProc'
+import { buildQrPayload } from './qrOnboarding'
 
 /**
  * 로컬 설정 UI의 main 쪽 (IPC `env:read` / `env:save` / `env:mode` / `settings:*`).
@@ -40,13 +41,14 @@ import { loadMaskTargets } from './childProc'
 
 const CHANNELS: Pick<
   typeof import('./preload').CHANNELS,
-  'envRead' | 'envSave' | 'envMode' | 'settingsOpenData' | 'settingsChooseData'
+  'envRead' | 'envSave' | 'envMode' | 'settingsOpenData' | 'settingsChooseData' | 'qrPayload'
 > = {
   envRead: 'env:read',
   envSave: 'env:save',
   envMode: 'env:mode',
   settingsOpenData: 'settings:openDataFolder',
   settingsChooseData: 'settings:chooseDataFolder',
+  qrPayload: 'qr:payload',
 }
 
 // ---------------------------------------------------------------------------
@@ -146,6 +148,22 @@ const FIELDS: Record<string, FieldSpec> = {
       }
       return null
     },
+  },
+  // 단계 2 — 모바일 웹 뷰어의 배포 주소. QR payload의 앞부분이자 Supabase Redirect URL의
+  // 원본이다.
+  //
+  // **비워 두는 것이 기본이다**(2026-08-13 사용자 결정 — 전원이 같은 배포를 쓴다).
+  // 빈 값이면 `qrOnboarding.DEFAULT_WEB_APP_URL`을 쓴다. 이 칸은 자기 Vercel에 따로 배포한
+  // 사람을 위한 덮어쓰기다.
+  //
+  // 끝 슬래시 정규화와 `#`·`?` 거부는 `qrOnboarding.ts`가 한 곳에서 한다 — 다만 저장 시점에도
+  // 같은 모양을 요구해야 사용자가 "저장은 됐는데 QR만 안 나온다"를 겪지 않는다.
+  WEB_APP_URL: {
+    secret: false,
+    validate: (v) =>
+      /^https:\/\/[^\s/#?]+(\/[^\s#?]*)?$/.test(v.trim())
+        ? null
+        : '웹 앱 주소: https://<프로젝트>.vercel.app 형식이어야 합니다 (? 나 # 은 넣지 마세요).',
   },
   POLL_HOLDING_SEC: { secret: false, validate: posInt('보유 폴링 주기') },
   POLL_WATCH_SEC: { secret: false, validate: posInt('관심 폴링 주기') },
@@ -444,4 +462,9 @@ export function registerSettings(roots: Roots): void {
   })
 
   ipcMain.handle(CHANNELS.settingsChooseData, () => chooseDataFolder(roots))
+
+  // 모바일 온보딩 QR (§4.1). **payload는 요청할 때마다 `.env`에서 다시 만든다** — 캐시해 두면
+  // 사용자가 설정을 고친 뒤에도 옛 anon 키가 QR로 나간다. 선행 조건·service_role 판별은
+  // 순수 모듈이 하고, 여기서는 파일 읽기만 얹는다.
+  ipcMain.handle(CHANNELS.qrPayload, () => guard(() => buildQrPayload(readEnvText(roots.data))))
 }

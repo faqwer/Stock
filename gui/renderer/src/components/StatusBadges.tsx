@@ -16,13 +16,24 @@ import styles from './Settings.module.css'
  *
  * **켜진 기능은 강조하지 않는다.** 초록 배지를 줄줄이 달면 꺼진 것이 묻힌다.
  *
- * 모바일 조회(Supabase)·AI 증강은 아직 읽는 코드가 없어 배지도 두지 않는다 — 켤 방법이 없는
- * "꺼짐" 표시는 정보가 아니라 잡음이다. 단계 1·2에서 기능과 함께 붙인다.
+ * AI 증강은 아직 읽는 코드가 없어 배지도 두지 않는다 — 켤 방법이 없는 "꺼짐" 표시는 정보가
+ * 아니라 잡음이다.
+ *
+ * **모바일 조회는 단계 2 S8에서 붙었다.** 다만 `SUPABASE_URL`이 비어 있으면 아무것도 보이지
+ * 않는다 — 미러 자체를 안 쓰는 사용자에게 "모바일 조회 꺼짐"은 위 잡음 규칙에 걸린다.
+ * 미러를 쓰기 시작한 뒤에야 "웹까지 가려면 무엇이 더 필요한가"가 정보가 된다.
  */
 
 interface Props {
   env: EnvState | null
   onOpen: (section: SettingsSection) => void
+  /**
+   * 모바일 QR 모달 열기. **선행 설정이 갖춰졌을 때만 넘어온다**(App이 판정) — 눌러도
+   * "설정이 비었습니다"만 나오는 버튼은 기능이 아니라 잡음이고, 그 안내는 아래 배지가 한다.
+   *
+   * 이 줄에 함께 두는 이유: 상태 배지와 같은 flex 컨테이너에 있어야 높이·정렬이 맞는다.
+   */
+  onOpenQr?: () => void
 }
 
 interface Item {
@@ -33,7 +44,7 @@ interface Item {
   section: SettingsSection
 }
 
-export default function StatusBadges({ env, onOpen }: Props) {
+export default function StatusBadges({ env, onOpen, onOpenQr }: Props) {
   if (!env) return null
 
   const items: Item[] = []
@@ -95,6 +106,23 @@ export default function StatusBadges({ env, onOpen }: Props) {
     })
   }
 
+  // 모바일 조회(§4.1) — 미러를 쓰기 시작한 사용자에게만 보인다. 미러를 안 쓰면 "꺼짐" 표시가
+  // 잡음이다. `WEB_APP_URL`은 기본값이 있어 조건에서 빠진다(App의 `qrReady`와 같은 판정).
+  if (env.fields.SUPABASE_URL?.set) {
+    const need = ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_ANON_KEY'].filter(
+      (k) => !env.fields[k]?.set,
+    )
+    if (need.length > 0) {
+      items.push({
+        key: 'mobile',
+        level: 'neutral',
+        mark: '○',
+        text: `모바일 조회 미완료 (${need.join(' · ')})`,
+        section: 'supabase',
+      })
+    }
+  }
+
   const cls = { blocked: styles.badgeBlocked, warn: styles.badgeWarn, neutral: styles.badgeNeutral }
 
   return (
@@ -112,6 +140,18 @@ export default function StatusBadges({ env, onOpen }: Props) {
           {it.text}
         </button>
       ))}
+
+      {onOpenQr && (
+        <button
+          type="button"
+          className={`${styles.badge} ${styles.badgeAction}`}
+          onClick={onOpenQr}
+          title="휴대폰으로 스캔해 모바일 조회 화면을 엽니다."
+        >
+          <span aria-hidden="true">📱</span>
+          모바일 QR
+        </button>
+      )}
     </div>
   )
 }

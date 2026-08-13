@@ -14,6 +14,7 @@ import { useTheme } from './shared/hooks/useTheme'
 import sharedStyles from './shared/App.module.css'
 
 import DaemonControl from './components/DaemonControl'
+import MobileQrDialog from './components/MobileQrDialog'
 // 헤더의 설정 버튼은 설정 화면과 같은 버튼 스타일을 쓴다 — 웹과 공유하는 App.module.css에
 // Electron 전용 클래스를 새로 만들지 않는다.
 import settingsStyles from './components/Settings.module.css'
@@ -68,6 +69,7 @@ export default function App() {
   const [selected, setSelected] = useState<Selected>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
+  const [qrOpen, setQrOpen] = useState(false)
 
   const live = daemon.status
 
@@ -84,6 +86,19 @@ export default function App() {
 
   // 필수 4종이 하나라도 없으면 온보딩이다(§7.1.5) — 선택 항목이 비었다고 보내지 않는다.
   const onboarding = settings.env !== null && settings.env.missingRequired.length > 0
+
+  // QR 선행 조건(§4.1). 값이 아니라 등록 여부만 본다 — anon 키 값은 렌더러로 오지 않는다.
+  //
+  // ★ **`SUPABASE_SERVICE_ROLE_KEY`도 본다.** payload에는 안 들어가지만, 이 키가 없으면
+  //   데몬의 미러가 통째로 꺼져(`engine/mirror/index.mjs`) Supabase에 아무것도 올라가지
+  //   않는다 — QR을 찍은 사용자는 로그인에 성공한 뒤 영구히 빈 화면을 본다.
+  //
+  // `WEB_APP_URL`은 여기 없다: 비어 있으면 main이 공용 배포 주소(`DEFAULT_WEB_APP_URL`)를 쓴다.
+  const qrReady =
+    settings.env !== null &&
+    ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_ANON_KEY'].every(
+      (k) => settings.env?.fields[k]?.set,
+    )
   const showSettings = onboarding || settingsOpen
   const openSettings = (section: SettingsSection | null) => {
     setFocusSection(section)
@@ -180,8 +195,14 @@ export default function App() {
         />
       ) : (
         <>
-          {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5). */}
-          <StatusBadges env={settings.env} onOpen={openSettings} />
+          {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5).
+              모바일 QR 버튼도 이 줄에 함께 선다 — 실제 payload 생성 가능 여부는 main이 다시
+              판정하므로, 여기 조건은 버튼을 보일지 말지를 정하는 편의 판정이다. */}
+          <StatusBadges
+            env={settings.env}
+            onOpen={openSettings}
+            onOpenQr={qrReady ? () => setQrOpen(true) : undefined}
+          />
 
           <DaemonControl daemon={daemon} premarket={premarket} />
 
@@ -281,6 +302,9 @@ export default function App() {
               onClose={() => setSelected(null)}
             />
           )}
+
+          {/* QR은 열려 있는 동안만 존재한다 — 닫으면 언마운트되어 payload가 메모리에 남지 않는다. */}
+          {qrOpen && <MobileQrDialog onClose={() => setQrOpen(false)} />}
         </>
       )}
     </div>

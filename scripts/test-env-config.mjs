@@ -251,5 +251,144 @@ ok(W('KIS_RATE_LIMIT_PER_SEC', '2').length > 0 && W('KIS_RATE_LIMIT_PER_SEC', '0
 ok(W('POLL_HOLDING_SEC', '90').length > 0 && W('POLL_HOLDING_SEC', '10').length === 0, '기존 경고 유지 — 보유 폴링 주기')
 ok(W('KIS_ACNT_PRDT_CD', '1').length > 0 && W('KIS_ACNT_PRDT_CD', '01').length === 0, '기존 경고 유지 — 상품코드')
 
+// ---------------------------------------------------------------------------
+// 8. 모바일 QR payload (단계 2 S8 — §4.1)
+// ---------------------------------------------------------------------------
+// 대상은 `gui/main/qrOnboarding.ts`의 컴파일 산출물이다. electron을 import하지 않는 순수
+// 모듈로 만든 이유가 이 테스트다 — QR은 anon 키를 화면 밖으로 내보내는 유일한 경로라
+// 선행 조건·거부 규칙이 회귀 없이 유지돼야 한다.
+
+const qrPath = resolve(repoRoot, 'gui', 'dist', 'main', 'qrOnboarding.js')
+let q
+try {
+  q = await import(pathToFileURL(qrPath).href)
+} catch {
+  console.error(`qrOnboarding 빌드 산출물이 없습니다: ${qrPath}`)
+  process.exit(1)
+}
+
+const ANON = jwt({ role: 'anon' })
+const envWith = (over = {}) => {
+  const base = {
+    WEB_APP_URL: 'https://stock-example.vercel.app',
+    SUPABASE_URL: 'https://abcdefgh.supabase.co',
+    SUPABASE_ANON_KEY: ANON,
+  }
+  return Object.entries({ ...base, ...over })
+    .filter(([, v]) => v !== null)
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n')
+}
+
+/**
+ * ★ **웹의 디코더를 그대로 재현한다**(`frontend/src/lib/config.ts:decodeBase64Url`).
+ * Node의 `Buffer.toString('base64url')`로 기대값을 만들면 구현과 같은 인코더라 키 이름·구분자만
+ * 검증된다 — 브라우저의 `atob` 경로(패딩 보충)는 통과 여부를 알 수 없다. 왕복으로 고정한다.
+ */
+const webDecodeBase64Url = (v) => {
+  const padded = v.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (v.length % 4)) % 4)
+  return Buffer.from(padded, 'base64').toString('utf8')
+}
+const fragmentOf = (payload) => new URLSearchParams(payload.split('#')[1] ?? '')
+
+const okCase = q.buildQrPayload(envWith())
+ok(okCase.ok === true, '3건이 갖춰지면 payload 생성')
+
+const frag = fragmentOf(okCase.payload)
+ok(
+  okCase.payload.startsWith('https://stock-example.vercel.app/#') &&
+    frag.get('url') !== null &&
+    frag.get('anon') !== null,
+  '★ payload 형식이 웹의 fragment 파서와 일치 (#url=…&anon=…)',
+  okCase.payload,
+)
+ok(
+  webDecodeBase64Url(frag.get('url')) === 'https://abcdefgh.supabase.co' &&
+    webDecodeBase64Url(frag.get('anon')) === ANON,
+  '★★ 웹의 base64url 디코더로 원래 값이 그대로 복원된다 (왕복)',
+)
+ok(okCase.redirectUrl === 'https://stock-example.vercel.app/', '★ Redirect URL은 끝 슬래시 포함')
+
+// 끝 슬래시가 있든 없든 같은 결과여야 한다 — Supabase의 매칭은 glob이라 여기서 갈리면
+// 사용자가 등록한 값과 매직링크가 돌아오는 주소가 어긋난다.
+ok(
+  q.buildQrPayload(envWith({ WEB_APP_URL: 'https://stock-example.vercel.app/' })).payload === okCase.payload,
+  '입력 URL의 끝 슬래시가 정규화된다',
+)
+
+for (const key of ['SUPABASE_URL', 'SUPABASE_ANON_KEY']) {
+  const r = q.buildQrPayload(envWith({ [key]: null }))
+  ok(r.ok === false && r.missing.includes(key), `${key}가 없으면 발급 거부 + 누락 항목 보고`)
+}
+
+// ★ WEB_APP_URL만 기본값이 있다(2026-08-13 사용자 결정 — 전원이 같은 배포를 쓴다).
+//   비어 있다고 QR을 막으면 모두가 같은 값을 손으로 입력하게 되고, 오타의 증상은
+//   "매직링크가 실패한다"로만 나타나 원인을 찾기 어렵다.
+const dflt = q.buildQrPayload(envWith({ WEB_APP_URL: null }))
+ok(dflt.ok === true, 'WEB_APP_URL이 없어도 기본 배포 주소로 발급된다')
+ok(
+  dflt.payload.startsWith(`${q.DEFAULT_WEB_APP_URL}/#`) &&
+    dflt.redirectUrl === `${q.DEFAULT_WEB_APP_URL}/`,
+  '기본값이 payload와 Redirect URL 양쪽에 같게 반영된다',
+  dflt.redirectUrl,
+)
+ok(
+  /^https:\/\//.test(q.DEFAULT_WEB_APP_URL) && !q.DEFAULT_WEB_APP_URL.endsWith('/'),
+  '기본 주소 자체가 https이고 끝 슬래시가 없다(정규화 전제)',
+)
+ok(
+  q.buildQrPayload(envWith()).payload !== dflt.payload,
+  '.env의 WEB_APP_URL이 기본값을 이긴다',
+)
+
+// ★★ anon 칸의 service_role 키. 저장 시점(settings.ts)에도 막지만, 손으로 편집한 .env가
+//    남아 있을 수 있다. QR로 나간 뒤에는 키 회전 말고 되돌릴 방법이 없다.
+const svc = q.buildQrPayload(envWith({ SUPABASE_ANON_KEY: jwt({ role: 'service_role' }) }))
+ok(svc.ok === false, '★★ anon 칸에 service_role 키가 있으면 QR을 만들지 않는다')
+ok(
+  svc.ok === false && !svc.reason.includes('eyJ'),
+  '★★ 거부 사유에 키 값이 실리지 않는다',
+)
+ok(
+  q.buildQrPayload(envWith({ SUPABASE_ANON_KEY: 'sb_secret_ABCDEFGH12345678' })).ok === false,
+  '★★ 새 형식(sb_secret_) service_role 키도 거부',
+)
+
+ok(
+  q.buildQrPayload(envWith({ WEB_APP_URL: 'http://stock-example.vercel.app' })).ok === false,
+  'http 웹 앱 주소는 거부 (anon 키가 평문으로 흐른다)',
+)
+
+// ★ 주소에 쿼리·fragment가 붙어 있으면 payload가 `…/?a=1/#url=…`처럼 되고, 웹의
+//   URLSearchParams가 첫 키를 엉뚱하게 읽어 QR이 조용히 죽는다("스캔해도 아무 일이 없다").
+ok(
+  q.buildQrPayload(envWith({ WEB_APP_URL: 'https://x.vercel.app/?a=1' })).ok === false,
+  '쿼리(?)가 있는 주소는 거부',
+)
+
+// `#`는 여기까지 오지 않는다 — `.env` 파서가 그 뒤를 주석으로 잘라낸다. **잘린 결과가
+// 정상 주소라는 것**이 실제 불변식이므로 그쪽을 고정한다(GUI 입력 경로는 settings.ts의
+// validate가 따로 막지만, electron을 import해 여기서는 부를 수 없다).
+ok(
+  e.valueOf('WEB_APP_URL=https://x.vercel.app/#foo', 'WEB_APP_URL') === 'https://x.vercel.app/',
+  '.env의 # 뒤는 주석으로 잘린다 — fragment가 payload에 섞이지 않는다',
+)
+ok(
+  q.buildQrPayload('WEB_APP_URL=https://x.vercel.app/#foo\n' + envWith({ WEB_APP_URL: null })).ok === true,
+  '주석이 잘린 뒤의 주소로는 정상 발급된다',
+)
+
+ok(q.buildQrPayload(null).ok === false, '.env가 없어도 예외 없이 거부로 답한다')
+
+// ★★ 이 모듈이 순수 함수로 존재하는 이유. service_role 키가 `.env`에 있어도 payload에 닿지
+//    않아야 한다 — 지금은 "그 키를 읽지조차 않는" 구현이지만, 미래의 편집이 이 성질을 깨도
+//    회귀로 잡히지 않으면 브라우저에 DB 전권이 실린다.
+const svcKey = jwt({ role: 'service_role' })
+const withSvc = q.buildQrPayload(envWith({ SUPABASE_SERVICE_ROLE_KEY: svcKey }))
+ok(
+  withSvc.ok === true && withSvc.payload === okCase.payload && !withSvc.payload.includes(svcKey),
+  '★★ .env의 service_role 키는 payload에 실리지 않는다',
+)
+
 console.log(fail === 0 ? '\n전부 통과' : `\n${fail}건 실패`)
 process.exit(fail === 0 ? 0 : 1)

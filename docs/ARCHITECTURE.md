@@ -577,19 +577,17 @@ R:R  1.5
 | `KIS_APP_KEY` / `KIS_APP_SECRET` | KIS 앱키 |
 | `KIS_CANO` / `KIS_ACNT_PRDT_CD` | 모의계좌 번호 앞 8자리 / 뒤 2자리 |
 | `KIS_RATE_LIMIT_PER_SEC` | 전역 limiter 한도 (기본 `0.8` — 모의계좌 실측 한도 기준, §5.3) |
-| `KIS_QUOTE_*` | (선택) 시세용 앱키를 주문용과 분리할 때만. 비면 위 `KIS_*`를 공용으로 쓴다 |
 | `KAKAO_REST_API_KEY` | 카카오 앱 REST API 키 |
 | `KAKAO_REFRESH_TOKEN` | 최초 부트스트랩용 refresh token |
 | `TRADING_MODE` | `paper`(KIS 모의) / `live`(실전 — 기본 비활성) |
 | `POLL_HOLDING_SEC` / `POLL_WATCH_SEC` | 폴링 주기 (기본 `10` / `60`) |
 | `MAX_DAILY_LOSS_PCT` | 일일 손실 한도의 **하드 상한** (기본 `-5`). 국면값이 더 엄격하면 그쪽이 채택된다(§6.1-5) |
-| `LLM_DAILY_CALL_LIMIT` | 일일 LLM 호출 상한 (기본 `10`) |
 | `STOCK_ROOT` | 런타임 데이터 루트. 미설정이면 `engine/paths.mjs`의 기본값(설치 폴더 **밖**)을 쓴다 |
 | `SUPABASE_URL` | (선택) 미러 대상 프로젝트. **비어 있는 것이 기본 상태이고, 그러면 미러가 조용히 꺼진다** |
 | `SUPABASE_SERVICE_ROLE_KEY` | (선택) **RLS를 우회하는 DB 전권 키.** 이 PC의 `.env`를 벗어나면 안 된다 — 프론트 번들·Vercel 환경변수 금지 |
+| `WEB_APP_URL` | (선택) 모바일 웹 뷰어 주소. **비면 GUI가 공용 배포 주소를 쓴다**(`gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL`) — 자기 Vercel에 따로 배포했을 때만 채운다 |
 | `SUPABASE_ANON_KEY` | (선택) 웹이 쓰는 공개 키. RLS가 지킨다. **여기에 service_role 키를 넣으면 DB 전권이 브라우저로 나간다** — GUI는 거부하지만 손편집엔 방어가 없다 |
 | `MIRROR_FLUSH_SEC` / `MIRROR_HEARTBEAT_SEC` / `MIRROR_TIMEOUT_MS` | (선택) 미러 드레인·하트비트 주기, 요청 타임아웃 (기본 `2`/`30`/`8000`) |
-| `ALLOWED_ORIGINS` | (선택) `/api/quote` 남용 **관측용** origin 목록 — 차단하지 않는다. **단계 2에서 이 프록시 자체가 폐기된다** |
 
 ---
 
