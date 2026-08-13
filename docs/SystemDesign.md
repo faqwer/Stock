@@ -725,7 +725,7 @@ GUI 시작
 
 ### 8.4 데몬 배포·업데이트
 
-**설치 형태는 확정됐다 — Electron NSIS 인스톨러에 `engine/`·`scripts/`를 동봉한다(§3.4).** Electron이 Node 런타임을 내장하므로 사용자가 Node.js를 따로 깔지 않아도 된다.
+**✅ 구현 완료 (2026-08-13, 단계 2.5).** Electron NSIS 인스톨러에 `engine/`·`scripts/`·**`supabase/`** 를 `extraResources`로 동봉한다. Electron이 Node 런타임을 내장하고 GUI가 `process.execPath` + `ELECTRON_RUN_AS_NODE=1`로 데몬을 띄우므로 **사용자가 Node.js를 따로 깔지 않아도 된다**(실측 확인). 인스톨러 약 78MB, 동봉 코드 약 494KB.
 
 **남은 미결 (§11-8): 업데이트 전달 방식.** 새 인스톨러를 수동으로 배포할지, `electron-updater`로 자동 갱신할지. 자동 갱신은 배포 채널(GitHub Releases 등)이 필요하다.
 
@@ -796,7 +796,7 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 | **0.5** | ✅ **완료 (2026-08-10)** — **`.env` 편집 UI (§7.1.1·§7.1.2·§7.1.4·§7.1.5).** `gui/main/envFile.ts`(순수 파서·원자적 부분 갱신) + `settings.ts`(쓰기 단방향 IPC·화이트리스트·데몬 가동 중 잠금) + 렌더러 설정 화면·온보딩 분기·가용성 배지. `KIS_BASE_URL`은 입력받지 않고 모드에서 파생하며, **기동 시 정합성 재검사**로 어긋난 `.env`를 막는다(§7.1.3). 필수 4종 누락도 기동 게이트에 들어갔다. `live` 전환은 미제공 — §7.1.2 "단계 0.5의 경계". 죽어 있던 `premarket:run` IPC에 버튼이 붙었다. 회귀 테스트 `scripts/test-env-config.mjs` 35건(선행: `npm --prefix gui run build:main`) | **중간** — 시크릿을 다루고 실거래 스위치에 닿는다 → 리뷰 필수 |
 | **1** | ✅ **구현 완료 (2026-08-10)** — **Supabase 미러 (읽기 전용).** 데몬이 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 push. 로컬 파일은 그대로 SSOT, 매매 로직 변경 0. 의존성 0(내장 `fetch` + PostgREST). 상세: [`WORK-2026-08-10-supabase-mirror.md`](archive/WORK-2026-08-10-supabase-mirror.md). **실계정 실측 통과** — 부트스트랩·마이그레이션 자동 적용·하트비트 왕복·RLS(anon 차단)·데몬 왕복 | 없음 (push 실패해도 매매 무영향) |
 | **2** | ✅ **완료 (2026-08-13)** — **모바일 웹 조회 + 매직링크 + RLS.** S1~S10 전 세션 종결. QR 온보딩·하트비트 경고·포지션/관심종목·상세 오버레이·로그 화면. 제어 없음(조회 전용). `https://stock-faqwer.vercel.app/`에 배포돼 **실기기 실측 통과.** 상세: [`WORK-2026-08-11-mobile-web-viewer.md`](archive/WORK-2026-08-11-mobile-web-viewer.md) | 낮음 |
-| **2.5** | **git 경로 폐기 + 설치본 전환 (아래)** — `webPush.ts` 제거, `resolveRepoRoot`의 `.git` 검증 제거, `electron-builder.yml`의 `files:`에 `engine/`·`scripts/`·**`supabase/`** 추가(`extraResources`) | 낮음 — **단, 단계 2가 끝난 뒤에만.** 먼저 지우면 웹에 데이터가 끊긴다 |
+| **2.5** | ✅ **완료 (2026-08-13)** — **git 경로 폐기 + 설치본 전환.** `webPush.ts` 제거(단계 2 S9로 앞당김) · `.git` 검증 제거 + 패키징 모드 코드 루트(`process.resourcesPath`) · `extraResources`에 `engine/`·`scripts/`·`supabase/` · 스냅샷을 데이터 루트로 · **계좌 단위 데몬 잠금** · `rollover-lines` GUI 배선. **NSIS 인스톨러가 리포 없이 혼자 돈다**(실기 기동 확인). 상세: [`WORK-2026-08-13-stage-2_5-installer.md`](archive/WORK-2026-08-13-stage-2_5-installer.md) | 낮음 — 실측이 결함 6건을 잡았다(스펙 §4.3·§4.4) |
 | **3** | **명령 큐 + STOP** — `daemon_commands`, 멱등성, START/STOP 비대칭 RLS | 중간 (주문 경로에 닿음 → 리뷰 필수) |
 | **4** | **전략 테이블화 + 종목발굴** — §11-1·2·3 결정 후 | 높음 (리스크 파라미터를 건드림 → 기획자 선행) |
 | **5** | **2단계 장애 방어** — 능동 경보·백스톱 주문 (§9.1) | 실호출 확인 선행 |
@@ -805,40 +805,34 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 
 각 단계는 `CLAUDE.md` 워크플로우 D(기획 → 구현 → 리뷰)를 따른다. **`engine/`의 주문·리스크 코드 변경은 예외 없이 `code-reviewer`를 거친다.**
 
-### 2.5단계 — git 경로 폐기가 설치본 전환의 전제다
+### 2.5단계 — ✅ 완료 (2026-08-13) · git 경로 폐기가 설치본 전환의 전제였다
 
-**`gui/main/config.ts:22-29`의 `resolveRepoRoot`가 `.git`을 요구하는 이유는 `gui/main/webPush.ts` 하나다.**
+**결론부터: 끝났다.** 아래는 왜 이 순서여야 했는지의 기록이다. 실제 구현·실측은
+[`WORK-2026-08-13-stage-2_5-installer.md`](archive/WORK-2026-08-13-stage-2_5-installer.md).
 
-현재 GUI는 장후에 `settle-day.mjs`로 `frontend/public/state/snapshot.json`을 만들고, 그것을 `git add` → `commit` → `push`해 Vercel에 배포한다. **이것이 지금 시스템이 웹으로 데이터를 보내는 유일한 경로다.** `.git`이 없으면 git이 부모 디렉터리로 올라가 **다른 리포**를 커밋·푸시하게 된다 — 그래서 검증이 있다. 같은 이유로 `webPush.ts:34`는 `git add` 대상을 리터럴 하나로 못박아 `.env`·`state/`·`logs/` 유출을 막는다(운영규칙 7).
+`resolveRepoRoot`가 `.git`을 요구한 유일한 이유는 `gui/main/webPush.ts`였다. GUI가 장후에 스냅샷을 만들어 `git add` → `commit` → `push`로 Vercel에 배포했고, `.git`이 없으면 git이 부모 디렉터리로 올라가 **다른 리포**를 건드리기 때문이다. 그 파일은 단계 2 S9에서 폐기됐다(웹이 Supabase를 읽게 되어 읽는 사람 없는 데이터를 커밋하고 있었다).
 
-**새 구조에서는 이 메커니즘 전체가 대체된다.**
-
-| | 지금 | 단계 1~2 이후 |
+| | 예전 | 지금 |
 |---|---|---|
 | 웹 데이터 전달 | 스냅샷 **git push** → Vercel 재배포 | 데몬 → **Supabase** → 웹이 읽음 |
 | 갱신 시점 | 장후 1회(+08:50) | 변경 시 |
+| GUI의 git 사용 | `webPush.ts` | **없음** |
+| 코드 루트 | 리포 클론 필수(`.git` 검증) | 설치본은 `process.resourcesPath` |
 
-`webPush.ts`가 사라지면 **GUI에서 git을 쓰는 곳이 하나도 남지 않는다**(`scripts/`에도 git 실행은 없다 — 실측 확인). 따라서 `.git` 검증은 **모드별로 분기할 항목이 아니라 함께 삭제할 항목이다.**
+**순서가 의미를 가졌다.** 단계 2 전에 `webPush`를 지우면 웹에 데이터가 끊기고, `.git` 검증이 남아 있는 한 설치본은 기동조차 못 한다 — 그래서 둘이 같은 단계에 묶였다.
 
-**순서를 지킨다.**
+#### 함께 닫은 항목 (단계 0·1 리뷰에서 나온 것들)
 
-```
-단계 1   Supabase 미러      (데몬 → 클라우드)
-단계 2   모바일 웹이 읽음    ← 여기서 웹 데이터 경로가 이관 완료
-단계 2.5 webPush.ts 제거 → .git 검증 제거 → 설치본 모드 활성화
-```
+- ✅ **`rollover-lines` GUI 배선.** 설치본에서는 사용자가 `STOCK_ROOT`를 직접 걸어야 했고, 빠뜨리면 **코드 루트의 빈 `state/`를 재배치하고도 성공으로 끝났다.** GUI가 spawn을 소유하고 데몬과 양방향 배타로 묶었다.
+- ✅ **`supabase/`가 `extraResources`에 들어갔다.** `engine/mirror/schema.mjs`가 마이그레이션을 코드 루트에서 읽으므로 `engine/`과 같은 `resources/` 아래여야 한다. **빠뜨려도 미러는 조용히 돌기 때문에**(`loadMigrations`가 `[]`를 반환) 부재를 경고하도록 함께 고쳤다.
+- ✅ **데몬 PID lock의 계좌 축.** `state/daemon.pid`는 데이터 루트 안에 있어 루트가 다른 두 데몬이 서로를 못 봤다. 2.5가 그 상황을 실제로 만들므로(설치본 GUI ↔ 리포 CLI) `engine/accountLock.mjs`가 계좌 단위 잠금을 추가했다 — 기존 락을 **대체하지 않고 더한 것**이다.
+- ✅ **스냅샷 위치.** `frontend/public/state/` → 데이터 루트 `state/snapshot.json`. 설치본에는 `frontend/`가 없어 그 경로로는 장후 정산이 죽었다.
 
-**단계 2 전에 `webPush`를 지우면 웹에 데이터가 끊긴다.** 그리고 설치본에는 `.git`이 없으므로, 검증이 남아 있는 한 설치본은 기동조차 하지 못한다 — 이 둘이 같은 단계에 묶이는 이유다.
+#### 남은 것
 
-> `frontend/public/state/snapshot.json`과 그 소비자(`frontend/`)의 최종 처리는 §11-9와 함께 결정한다.
-
-#### 2.5단계에서 함께 닫을 항목 (단계 0 리뷰에서 나옴)
-
-두 항목 모두 **코드 루트와 데이터 루트가 실제로 갈라지는 설치본에서만** 발생한다. 개발 모드는 두 루트가 같아 무영향이므로 단계 0에서 닫지 않았다.
-
-- **`rollover-lines.mjs`에 GUI spawn 경로가 없다.** 워크플로우 C-2(익일 손절·익절선 재배치)는 사용자가 CLI로 돌리는데, 설치본에서는 `STOCK_ROOT`를 직접 걸어야 한다. **빠뜨리면 코드 루트의 빈 `state/`에 재배치가 돌고 실보유 포지션의 손절선은 갱신되지 않는다.** GUI 버튼으로 흡수하거나(§7.1), 최소한 스크립트가 데이터 루트를 화면에 찍고 포지션 0건이면 경고해야 한다.
-- **`supabase/`가 `extraResources`에 들어가야 한다 (단계 1에서 나옴).** `engine/mirror/schema.mjs`는 마이그레이션을 **코드 루트**(`REPO_ROOT/supabase/migrations`)에서 읽는다. 설치본에서 `engine/`이 `resources/engine/`으로 가면 `supabase/`도 같은 `resources/` 아래에 있어야 한다. 빠뜨리면 미러가 새 스키마를 영영 적용하지 못한다(부트스트랩만 된 상태로 멈춘다).
-- **데몬 PID lock이 데이터 루트별로 갈렸다.** `state/daemon.pid`가 데이터 루트 안에 있으므로, 루트가 다른 두 데몬(리포에서 CLI 실행 + 설치본 GUI 실행)은 서로를 보지 못하고 **같은 KIS 계좌에 동시 기동할 수 있다.** 통합 전에는 pid 파일이 같아 두 번째가 거부됐다. 계좌 단위 잠금이 필요한지 함께 판단한다.
+- **자동 업데이트**(`electron-updater`)는 §11-8 미결로 남는다 — 배포 채널 결정이 선행이다.
+- **코드사이닝 없음**(비용 반려) — 첫 실행 시 SmartScreen 경고는 감수한다.
+- **`settle-day`는 아직 GUI 버튼이 없다.** 설치본에는 `node`도 리포도 없어 안내된 CLI를 실행할 방법이 없다 — 다음 단계에서 판단한다.
 
 ---
 
