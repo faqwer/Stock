@@ -474,6 +474,25 @@ QR만으로는 로그인이 되지 않는다. 사용자가 **자기 Supabase 대
 
 **빌드 명령:** 기존 `frontend/package.json`의 `build`가 `tsc && vite build`다. 그대로. **`@supabase/supabase-js` 신규 의존성 추가만 필요.**
 
+### 8.2.1 S10 실측 결과 (2026-08-13) — **완료**
+
+`a68fe43..0dafd0b` 푸시로 Vercel이 자동 빌드했다. 배포 확인은 **번들에서 문구를 찾는 방식**으로 했다 — SPA라 정적 페치로는 화면을 볼 수 없다:
+
+```bash
+curl -s https://stock-faqwer.vercel.app/ | grep -oE 'src="[^"]*\.js"'
+curl -s https://stock-faqwer.vercel.app/assets/<번들>.js | grep -c "경고·오류 최근"   # S7 고유 문구
+```
+
+**환경변수는 등록하지 않았다.** 코드에 안전한 기본값이 있어 스펙이 요구하는 값과 같기 때문이다(`MIN_DAEMON_VERSION='1.0.0'` · `MIN_SCHEMA_VERSION=3`). ★ **오히려 빈 값으로 등록하는 쪽이 위험하다** — `Number('')`이 0이 되어 버전 배너가 영원히 침묵한다(`constants.ts`가 `??` 대신 유한수 검사를 쓰는 이유). 값을 바꿀 필요가 생겼을 때만 등록한다.
+
+**모바일 실측(실기기, Android Chrome):** QR 스캔 → 연결 정보 자동 주입 → 매직링크 로그인 → 메인·드라이런 토글·로그 화면까지 전부 통과. 헤더 상태줄이 세 화면 모두에 유지되는 것(§7)과 `가동 여부 불명` fail-closed 판정이 실기기에서 확인됐다.
+
+**롤백 절차:** Vercel 대시보드 → 해당 프로젝트 → **Deployments** → 되돌릴 배포의 `⋯` → **Promote to Production**(= Instant Rollback). 빌드를 다시 돌지 않고 기존 산출물을 승격하므로 즉시 반영된다. git revert는 필요 없다 — 되돌린 뒤 원인을 고쳐 다시 푸시하면 그때 새 배포가 프로덕션이 된다.
+
+★ **배포 주소를 바꾸면 `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL`도 함께 고쳐야 한다.** 그 상수가 QR payload와 Redirect URL 안내의 원본이다.
+
+**미해결 1건 — 매직링크 실패 안내(§4.4).** 실측 중 "Email link is invalid or has expired"가 한 번 나왔고, 재요청으로 해결됐다(원인은 옛 링크 클릭으로 추정 — 새 OTP가 이전 것을 무효화한다). **화면에는 이 가능성을 안내하는 문구가 없다.** 사용자가 만료·네트워크 문제로 오해하기 쉬우므로, 발송 안내에 "링크가 무효라고 나오면 **가장 마지막 메일**의 링크인지, Users에 이메일이 등록됐는지 확인" 문장을 넣는 것이 남았다.
+
 ---
 
 ## 9. **§9.1 하트비트 단절 판정 — 확정 (안 A)**
@@ -641,8 +660,7 @@ QR만으로는 로그인이 되지 않는다. 사용자가 **자기 Supabase 대
 | **S7** | 로그 화면 + 3테마 회귀 | dashboard-designer | `routes/Logs.tsx` · `hooks/useDaemonLogs` · 3테마 전환 시 새 컴포넌트가 전부 정상 작동하는지 회귀 | `daemon_logs`에 테스트 레코드 넣고 표시 확인. 3테마 전환 확인 |
 | **S8a** | QR 발급 UI + Supabase 설정 체크리스트 — **완료**(`a27d6ae`) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts`(**순수 모듈** — electron 미import라 회귀 테스트가 직접 부른다) · `gui/renderer/src/components/MobileQrDialog.tsx` · 상태 배지 줄의 "모바일 QR" 버튼 · `settings.ts`에 `WEB_APP_URL` 필드와 `qr:payload` 핸들러 · 모달 안 체크리스트 3건 + Redirect URL 복사 버튼 · `DEFAULT_WEB_APP_URL`(§4.2.1) | `test-env-config.mjs`에 QR 케이스 20건 추가(59 → 79건). GUI에서 3테마 모달·복사·Esc·창 크기 연동 육안 확인 완료. **모바일 카메라 스캔 실측은 S10 재배포 후** — 지금 배포된 웹은 S7 이전 코드다 |
 | **S8b** | 용어 가이드 (백로그 후보 Q — 드라이런·`paper`·손절선·국면 등) | dashboard-designer | 사전 데이터 + GUI 표시. **선행 판정 1건(planner): 사전을 어디에 두어 GUI와 웹이 함께 쓰는가** — S2a에서 두 트리가 갈렸으므로 복사하면 곧 어긋난다. 웹 표시는 후속 세션 | 용어를 모르는 사람이 화면만 보고 뜻을 찾을 수 있는지 || **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
-| **S10** | Vercel 재배포 + Supabase Redirect URL 문서화 | git-release-manager | `frontend/`의 신규 빌드가 기존 Vercel 프로젝트에 배포됨을 확인 · `VITE_APP_MIN_*` 환경변수 등록 · 온보딩 화면의 Redirect URL 안내 문구 확정 · 사용자가 자기 Supabase에 등록할 **Redirect URL 목록(앱 루트 — `/callback` 아님)** 과 **Auth 설정(Users 등록 + Sign Ups 비활성화 — §4.2 필수 방어)** 문서화 | 모바일에서 실제 배포 URL로 온보딩 처음부터 끝까지 수동 확인. 이전 배포로의 롤백 절차 문서 |
-| **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
+| **S10** | Vercel 재배포 + Redirect URL 문서화 — **완료**(`0dafd0b` 푸시로 자동 배포) | git-release-manager | 배포 확인(번들 문구 대조) · 환경변수는 **등록하지 않음**(기본값이 스펙 값과 같다 — §8.2.1) · 롤백 절차(Promote to Production) 문서화 | **모바일 실기기 실측 통과** — QR 스캔 → 연결 정보 주입 → 매직링크 로그인 → 메인·드라이런 토글·로그 화면. 상세는 §8.2.1 || **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
 
 **총 10세션(S2 분할로 실질 11) + 리뷰. S9는 안 (b) 확정으로 스펙에 포함.**
 
