@@ -38,17 +38,24 @@ export interface Roots {
   data: string
 }
 
-/** 검증 통과면 null, 실패면 사유 문자열(문제된 값 포함). */
+/**
+ * 검증 통과면 null, 실패면 사유 문자열(문제된 값 포함).
+ *
+ * **`.git`은 더 이상 요구하지 않는다 (단계 2.5 S3).** 그 검증의 유일한 근거는
+ * `gui/main/webPush.ts`가 스냅샷을 `git add`·`commit`·`push`하던 것이었다 — `.git`이 없으면
+ * git이 부모 디렉터리로 올라가 **다른 리포**를 건드리기 때문이었다. 그 파일은 단계 2 S9에서
+ * 폐기됐고(웹이 Supabase를 읽게 되어 읽는 사람 없는 데이터를 커밋하고 있었다) 지금
+ * `gui/`·`scripts/` 어디에도 git 실행이 없다. 남겨 두면 **설치본 기동만 막는다** — 설치
+ * 폴더에는 `.git`이 없다.
+ *
+ * **`engine/daemon.mjs` 존재 확인은 남긴다.** 패키징이 잘못돼 `extraResources`가 빠졌을 때
+ * 조용히 도는 대신 기동 시점에 잡혀야 한다.
+ */
 function invalidReason(root: string): string | null {
   if (!root.trim()) return '경로가 비어 있습니다'
   if (!existsSync(root)) return `디렉터리가 존재하지 않습니다: ${root}`
   if (!existsSync(join(root, 'engine', 'daemon.mjs'))) {
-    return `engine/daemon.mjs 가 없습니다 (자동매매 리포가 아닙니다): ${root}`
-  }
-  // .git이 없으면 git이 부모 디렉터리로 올라가 **다른 리포**를 건드린다(스펙 §3 · W-1의 전제).
-  // 워크트리·서브모듈은 .git이 파일이므로 디렉터리 여부는 따지지 않고 존재만 확인한다.
-  if (!existsSync(join(root, '.git'))) {
-    return `.git 이 없습니다 (리포 루트가 아닙니다): ${root}`
+    return `engine/daemon.mjs 가 없습니다 (자동매매 코드가 아닙니다): ${root}`
   }
   return null
 }
@@ -125,8 +132,8 @@ async function warn(what: 'repo' | 'data', source: string, reason: string): Prom
   const spec =
     what === 'repo'
       ? {
-          title: '리포 경로가 올바르지 않습니다',
-          hint: 'engine/daemon.mjs 와 .git 이 모두 있는 디렉터리를 선택해 주세요.',
+          title: '코드 경로가 올바르지 않습니다',
+          hint: 'engine/daemon.mjs 가 있는 디렉터리를 선택해 주세요.',
         }
       : {
           title: '데이터 폴더 경로가 올바르지 않습니다',
@@ -143,9 +150,33 @@ async function warn(what: 'repo' | 'data', source: string, reason: string): Prom
 }
 
 /**
+ * 코드 루트(`engine/`·`scripts/`·`supabase/`가 사는 곳)를 정한다.
+ *
+ * **패키징 여부로 갈린다 (단계 2.5 S3).**
+ *
+ *   설치본  →  `process.resourcesPath` 하나. **묻지 않는다.**
+ *   개발     →  기존 3단 폴백 (STOCK_REPO_ROOT → config.json → 디렉터리 선택)
+ *
+ * 설치본에서 다이얼로그를 띄우지 않는 이유: 코드가 어디 있는지 **앱이 이미 안다.** 물으면
+ * 사용자가 엉뚱한 폴더를 고를 여지만 생기고, 그 폴더의 `engine/`이 설치본과 다른 버전이면
+ * "어느 코드가 돌고 있는지 모르는" 상태가 된다. 같은 이유로 설치본은 `config.json`도 읽지
+ * 않는다 — 같은 PC의 개발 실행이 저장해 둔 리포 경로가 설치본으로 새면 안 된다.
+ *
+ * 검증에 실패하면 폴백하지 않고 종료한다. 설치본에서 이 검증이 깨지는 것은 사용자가 고칠 수
+ * 있는 문제가 아니라 **패키징 결함**(`extraResources` 누락)이므로, 조용히 다른 경로로
+ * 도는 것보다 기동을 막고 사유를 보여주는 편이 낫다.
+ *
  * @returns 검증을 통과한 절대 경로. 사용자가 다이얼로그를 취소하면 null(→ 호출부가 앱을 종료한다).
  */
 export async function resolveRepoRoot(): Promise<string | null> {
+  if (app.isPackaged) {
+    const root = resolve(process.resourcesPath)
+    const reason = invalidReason(root)
+    if (!reason) return root
+    await warn('repo', '앱에 동봉된 코드(resources)', reason)
+    return null
+  }
+
   const candidates: Candidate[] = []
   const fromEnv = process.env.STOCK_REPO_ROOT
   if (fromEnv) candidates.push({ source: 'STOCK_REPO_ROOT 환경변수', path: fromEnv })
@@ -162,7 +193,7 @@ export async function resolveRepoRoot(): Promise<string | null> {
   // 3순위: 유효한 경로를 고르거나 취소할 때까지 반복한다.
   for (;;) {
     const picked = await dialog.showOpenDialog({
-      title: '자동매매 리포 루트를 선택하세요 (engine/daemon.mjs 와 .git 이 있는 폴더)',
+      title: '자동매매 코드 루트를 선택하세요 (engine/daemon.mjs 가 있는 폴더)',
       properties: ['openDirectory'],
     })
     if (picked.canceled || !picked.filePaths[0]) return null

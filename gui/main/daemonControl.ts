@@ -18,10 +18,14 @@ import {
 /**
  * 데몬 제어·관측 (IPC `daemon:status` / `daemon:start` / `daemon:stop`).
  *
- * **경로는 두 갈래다**(SystemDesign §3.5). `engine/`·`frontend/`는 코드 루트(`roots.repo`),
+ * **경로는 두 갈래다**(SystemDesign §3.5). `engine/`·`scripts/`는 코드 루트(`roots.repo`),
  * `.env`·`state/`·`logs/`는 데이터 루트(`roots.data`)에서 찾는다. 설치본에서 둘은 다른
- * 폴더이고, 개발 실행에서는 같다. 데몬에는 `STOCK_ROOT`로 데이터 루트를 주입한다 —
- * 주입을 빠뜨리면 데몬이 자기 코드 옆의 빈 `state/`를 보고 보유 종목 없이 매매를 시작한다.
+ * 폴더이고(코드는 `resources/`, 데이터는 `%LOCALAPPDATA%\StockDaemon`), 개발 실행에서는
+ * 같다. 데몬에는 `STOCK_ROOT`로 데이터 루트를 주입한다 — 주입을 빠뜨리면 데몬이 자기 코드
+ * 옆의 빈 `state/`를 보고 보유 종목 없이 매매를 시작한다.
+ *
+ * **코드 루트에는 쓰지 않는다.** 설치본에서 그곳은 NSIS가 관리하는 읽기 전용에 가까운
+ * 영역이다 — 이 파일의 `roots.repo` 사용처는 전부 읽기다(데몬 경로·cwd·ESM import).
  *
  * `frontend/devServer/localControl.ts`의 이관본이다. **spawn 계약·하트비트 판독·실행 상태
  * 판정 3분기·live 차단·로그 꼬리 읽기는 무변경.** 바뀐 것은 껍데기뿐이다:
