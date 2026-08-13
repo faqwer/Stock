@@ -216,7 +216,12 @@ writeJSON(POSITIONS_FILE, {
   rolledOverAt: now,
   positions: cleaned,
 })
-console.log(`\n✅ ${cleaned.length}개 포지션 재배치 완료 → ${DRY_RUN ? '드라이런' : '실거래'}`)
+// **어느 파일에 썼는지 밝힌다** (단계 2.5 S5). 포지션 0건일 때만 경로를 찍고 있었는데,
+// 설치본에서는 코드 루트와 데이터 루트가 갈라져 `STOCK_ROOT`를 빠뜨리면 **엉뚱한 루트의
+// state/를 재배치하고도 성공으로 끝난다.** 정상 실행에서도 보여야 사용자가 알아챈다.
+console.log(
+  `\n✅ ${cleaned.length}개 포지션 재배치 완료 → ${DRY_RUN ? '드라이런' : '실거래'}\n   ${POSITIONS_FILE}`,
+)
 
 if (unarmed.length) {
   process.stderr.write(

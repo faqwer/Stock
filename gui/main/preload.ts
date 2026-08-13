@@ -20,6 +20,7 @@ export const CHANNELS = {
   snapshot: 'state:snapshot',
   premarketRun: 'premarket:run',
   premarketStatus: 'premarket:status',
+  rolloverRun: 'rollover:run',
   envRead: 'env:read',
   envSave: 'env:save',
   envMode: 'env:mode',
@@ -56,6 +57,16 @@ export interface SnapshotApi {
 export interface PremarketApi {
   run(): Promise<unknown>
   status(): Promise<unknown>
+}
+
+/**
+ * 익일 라인 재배치 (§6.4 · 단계 2.5 S5).
+ *
+ * **`dryRun`은 필수 인자다 — 기본값이 없다.** `daemon.start`와 같은 방침이다: 추측하면
+ * 드라이런 테스트가 실보유 포지션의 손절선을 재배치한다.
+ */
+export interface RolloverApi {
+  run(opts: { dryRun: boolean; preview: boolean }): Promise<unknown>
 }
 
 /**
@@ -113,6 +124,11 @@ const premarket: PremarketApi = {
   status: () => ipcRenderer.invoke(CHANNELS.premarketStatus),
 }
 
+const rollover: RolloverApi = {
+  // dryRun·preview 검증도 main이 한다(위 daemon.start와 같은 이유).
+  run: (opts) => ipcRenderer.invoke(CHANNELS.rolloverRun, opts),
+}
+
 const env: EnvApi = {
   read: () => ipcRenderer.invoke(CHANNELS.envRead),
   // 검증은 main이 한다(화이트리스트 + 키별 형식). 여기서 보정하면 잘못된 값이 정상 요청으로 둔갑한다.
@@ -132,6 +148,7 @@ const qr: QrApi = {
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
+contextBridge.exposeInMainWorld('rollover', rollover)
 contextBridge.exposeInMainWorld('env', env)
 contextBridge.exposeInMainWorld('settings', settings)
 contextBridge.exposeInMainWorld('qr', qr)

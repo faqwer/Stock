@@ -5,6 +5,7 @@ import { app, BrowserWindow } from 'electron'
 import { resolveDataRoot, resolveRepoRoot, type Roots } from './config'
 import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
+import { registerRollover } from './rollover'
 import { registerSettings } from './settings'
 import { loadMaskTargets } from './childProc'
 
@@ -82,6 +83,10 @@ app.whenReady().then(async () => {
   // 장전 브리핑 핸들러(수동 버튼). 08:30 자동 트리거는 코드에 있으나 **기본 비활성**이다
   // (premarket.ts의 AUTO_TRIGGER_ENABLED). 데몬 기동은 여기서도 자동화하지 않는다.
   await registerPremarket(roots)
+  // 익일 라인 재배치(§6.4 · 단계 2.5 S5). 설치본에서 사용자가 `STOCK_ROOT`를 직접 걸다
+  // 빠뜨리면 코드 루트의 빈 state/를 재배치하고 실보유 손절선은 그대로 남는다 — GUI가 spawn을
+  // 소유해 그 실수를 없앤다. 데몬 가동 중에는 거부한다(같은 파일 동시 쓰기).
+  registerRollover(roots)
   // 로컬 설정 UI(§7.1) — `.env` 편집·거래 모드·데이터 폴더. 시크릿 값은 렌더러로 나가지 않는다.
   registerSettings(roots)
   createWindow()

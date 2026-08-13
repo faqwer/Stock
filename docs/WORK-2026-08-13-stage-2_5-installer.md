@@ -3,7 +3,7 @@
 > **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §3.4(로컬 설정 UI) · §3.5(데이터 루트) · §8.4(데몬 배포) · §12 단계 2.5
 > **선행 단계:** 단계 2 완료 — [`archive/WORK-2026-08-11-mobile-web-viewer.md`](archive/WORK-2026-08-11-mobile-web-viewer.md). **웹 데이터 경로가 Supabase로 이관을 마쳤다.** 이 단계가 지우는 git 경로에 남은 소비자가 없다.
 > **작성:** 2026-08-13 · **기획:** trading-planner
-> **상태:** **확정 — 착수 가능**
+> **상태:** **S1~S5 전부 완료 (2026-08-13).** 남은 것은 2.5 전체 리뷰뿐이다.
 
 ---
 
@@ -96,7 +96,13 @@ app.isPackaged  →  process.resourcesPath   (resources/engine, resources/script
 
 설치본에서 사용자가 `STOCK_ROOT`를 직접 걸고 CLI를 치게 두면, **코드 루트의 빈 `state/`에 재배치가 돌고 실보유 손절선은 갱신되지 않는다.**
 
+**★ 초판이 뒤집은 판단 하나.** `DaemonControl`의 기존 주석은 "데몬 가동 중 실행하면 재배치가 유실되므로(후보 E-1) **버튼을 만들지 않는다**"였다. 그런데 **버튼을 안 만든다고 위험이 사라지지 않았다** — CLI에는 가드가 아예 없고, 화면은 그 명령을 복사해 가라고 안내하고 있었다. 설치본은 `STOCK_ROOT`까지 사용자 몫이라 위험이 하나 더 늘었다. 그래서 반대로 갔다: **버튼이 가드를 소유한다.**
+
 - GUI 버튼으로 흡수한다 — 데몬·장전 브리핑과 같은 spawn 계약(`STOCK_ROOT` 주입).
+- **명령 목록에서 `rollover-lines`를 뺀다.** 같은 일을 하는 두 경로를 나란히 두면 사용자가 **가드 없는 쪽**을 고를 수 있다. `settle-day`는 아직 버튼이 없어 목록에 남는다.
+- **`dryRun`은 IPC 필수 인자다**(`daemon:start`와 같은 방침). 추측하면 드라이런 테스트가 실보유 손절선을 재배치한다. 오늘 기동 이력이 없으면 짝을 알 수 없으므로 **버튼 자체를 비활성**으로 둔다.
+- **어느 파티션을 건드리는지 누르기 전에 보인다** — `대상: 드라이런 포지션 / 실거래 포지션` 배지. 실거래는 경고색이다.
+- 스크립트의 stderr(손절선 없이 남은 포지션 경보)도 화면 출력에 **붙여서** 보여준다. exit code는 0이라 stdout만 보면 그 경보가 사라진다.
 - **드라이런 짝을 화면이 정한다.** 워크플로우 C의 "드라이런으로 돌린 날은 1~3 전부 드라이런"을 사람이 기억하게 두지 않는다. `daemon-status.json`의 마지막 모드를 읽어 기본값을 맞춘다.
 - 스크립트 쪽에도 **데이터 루트를 출력**한다. `rollover-lines.mjs:51`이 포지션 0건일 때만 파일 경로를 찍는데, **정상 실행에서도 어느 루트에 썼는지 보여야** 사용자가 잘못된 루트를 알아챈다.
 
@@ -112,7 +118,7 @@ app.isPackaged  →  process.resourcesPath   (resources/engine, resources/script
 | **S2** | 계좌 단위 데몬 잠금 (§3.3) ★ — **완료** | trading-engineer | `engine/accountLock.mjs`(순수 모듈 · `dir` 주입 가능) + `daemon.mjs` 배선(`acquireLock()` **다음**) · `scripts/test-account-lock.mjs` 36건 | **실측 통과** — 서로 다른 `STOCK_ROOT`로 드라이런 데몬 2회 기동 → 두 번째가 거부됐다(아래 §4.1). stale 재사용·정상 해제까지 확인 |
 | **S3** | `.git` 검증 제거 + 코드 루트 결정 (§3.1) — **완료** | trading-engineer | `config.ts`의 `invalidReason`·`warn`·다이얼로그 문구 · `app.isPackaged` → `process.resourcesPath` 분기 · `daemonControl.ts` 헤더 주석(코드 루트 목록에서 `frontend/` 제거 + **쓰지 않는다** 명시) | `build:main`·`build:renderer` 통과. **개발 모드 기동 그대로**(`repoRoot = S:\wd\Stock`). `.git` 검증 grep 0건(설명 주석만 남았다). `roots.repo` 사용처가 전부 읽기임을 확인 — 설치본의 `resources/`는 쓰기 대상이 아니다 |
 | **S4** | `extraResources` 패키징 + **설치본 실기 기동** — **완료** | trading-engineer | `electron-builder.yml`에 `engine/`·`scripts/`·`supabase/` · **`daemon.mjs`의 `state/` mkdir**(아래 실측이 찾은 결함) · `schema.mjs`의 마이그레이션 부재 경고 | **실측 통과** — 아래 §4.3. 인스톨러 78MB(동봉 코드 494KB) |
-| **S5** | `rollover-lines` GUI 배선 (§3.4) | trading-engineer + dashboard-designer | 버튼 + IPC + 드라이런 짝 기본값 · 스크립트의 루트 출력 | 드라이런 재배치를 GUI로 실행 → `positions.dryrun.json`만 바뀐다. 실거래 파일 무변경 확인 |
+| **S5** | `rollover-lines` GUI 배선 (§3.4) — **완료** | trading-engineer + dashboard-designer | `gui/main/rollover.ts`(IPC `rollover:run` · 데몬 가동 중 거부) · `hooks/useRollover.ts`(폴링 없음) · `DaemonControl`의 "익일 라인 재배치" 섹션(미리보기/실행 + 대상 파티션 배지) · `rollover-lines.mjs`가 정상 완료에도 쓴 파일 경로 출력 | 격리 루트에 합성 포지션을 넣어 완료 경로 실행 — 손절 67200 → 72520 **상향만**, 출력에 대상 파일 경로. 빌드 2종·회귀 5종 통과. GUI 육안 확인(사용자) |
 | **REV** | 각 세션 종료 시 리뷰 | code-reviewer | 차단 항목이 있으면 해당 세션으로 | — |
 
 **S2는 `engine/`의 기동 경로를 건드리므로 `code-reviewer`가 예외 없이 붙는다**(CLAUDE.md 워크플로우 D).

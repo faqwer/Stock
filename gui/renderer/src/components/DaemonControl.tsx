@@ -2,6 +2,7 @@ import { useState } from 'react'
 
 import type { UseDaemon } from '../hooks/useDaemon'
 import type { UsePremarket } from '../hooks/usePremarket'
+import type { UseRollover } from '../hooks/useRollover'
 import styles from './DaemonControl.module.css'
 
 /**
@@ -12,8 +13,12 @@ import styles from './DaemonControl.module.css'
  * "제어 서버 없음"이 아니라 "첫 조회가 아직 끝나지 않음"뿐이다 — 패널을 숨기지 않고
  * 로딩 표시로 대체한다.
  *
- * 장후 스크립트를 **실행하지 않는다.** 데몬 가동 중 실행하면 재배치가 유실되므로
- * (후보 E-1) 버튼을 만들지 않고, 하트비트의 모드에서 파생한 명령 문자열만 보여준다.
+ * **익일 라인 재배치는 버튼이 소유한다** (단계 2.5 S5). 예전에는 "데몬 가동 중 실행하면
+ * 재배치가 유실된다(후보 E-1)"는 이유로 버튼을 만들지 않고 명령 문자열만 보여줬는데, 그
+ * 위험은 **버튼을 안 만든다고 사라지지 않았다** — CLI에는 가드가 아예 없다. 설치본에서는
+ * `STOCK_ROOT`를 사용자가 직접 걸어야 해서 위험이 하나 더 늘었다(엉뚱한 루트를 재배치하고도
+ * 성공으로 끝난다). 그래서 반대로 갔다: 버튼이 데몬 가동 중이면 거부하고, 드라이런 짝을
+ * 하트비트에서 자동으로 맞춘다. **정산(`settle-day`)은 아직 명령 문자열 그대로다.**
  *
  * ── 웹 갱신은 없다 (단계 2 S9에서 폐기) ──
  * 스냅샷을 git으로 커밋·푸시해 Vercel에 올리던 섹션이 있었다. 웹이 스냅샷을 읽지 않게 되어
@@ -23,6 +28,7 @@ import styles from './DaemonControl.module.css'
 interface Props {
   daemon: UseDaemon
   premarket: UsePremarket
+  rollover: UseRollover
 }
 
 function fmtClock(iso: string | null): string {
@@ -40,7 +46,7 @@ function fmtElapsed(startedAt: string | null, now: string): string {
   return h > 0 ? `${h}시간 ${min % 60}분` : `${min}분`
 }
 
-export default function DaemonControl({ daemon, premarket }: Props) {
+export default function DaemonControl({ daemon, premarket, rollover }: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
   const [logOpen, setLogOpen] = useState(false)
 
@@ -75,12 +81,23 @@ export default function DaemonControl({ daemon, premarket }: Props) {
   })()
 
   // 오늘 기동 이력이 없으면 명령을 띄우지 않는다 — 근거 없는 명령이 새 실수의 원천이 된다.
+  // 재배치(2번)는 아래 버튼이 소유하므로 목록에서 뺐다(단계 2.5 S5) — 같은 일을 하는 두
+  // 경로를 나란히 두면 사용자가 **가드가 없는 쪽**(CLI)을 고를 수 있다.
   const postCmds = status.todayHeartbeat
-    ? (status.todayHeartbeat.dryRun
-        ? ['scripts/settle-day.mjs --dry-run', 'scripts/rollover-lines.mjs --dry-run']
-        : ['scripts/settle-day.mjs', 'scripts/rollover-lines.mjs']
-      ).map((s) => `node --env-file=.env ${s}`)
+    ? [`node --env-file=.env scripts/settle-day.mjs${status.todayHeartbeat.dryRun ? ' --dry-run' : ''}`]
     : null
+
+  // ── 익일 라인 재배치 ──
+  // ★ **드라이런 짝을 화면이 정한다.** 워크플로우 C의 "드라이런으로 돌린 날은 1~3 전부
+  //   드라이런"을 사람이 기억하게 두지 않는다 — 빠뜨리면 테스트가 실보유 종목의 손절선을
+  //   바꾼다. 오늘 기동 이력이 없으면 짝을 알 수 없으므로 **아예 실행하지 않는다**(추측 금지).
+  const roDryRun = status.todayHeartbeat?.dryRun ?? null
+  const roDisabled = rollover.busy || status.running || roDryRun === null
+  const roBlockReason = status.running
+    ? '데몬 가동 중에는 재배치하지 않습니다 — 데몬이 같은 파일을 덮어써 손절선 상향이 유실됩니다.'
+    : roDryRun === null
+      ? '오늘 데몬 기동 이력이 없어 드라이런 여부를 알 수 없습니다.'
+      : null
 
   // ── 장전 브리핑 ──
   // 데몬 가동 중에는 막는다. 데몬은 틱마다 plan·regime을 다시 읽으므로 지금 갈아치우면
@@ -260,7 +277,66 @@ export default function DaemonControl({ daemon, premarket }: Props) {
         )}
       </div>
 
-      {/* 장후 명령 — 실행하지 않고 안내만 한다 */}
+      {/* ── 익일 라인 재배치 (§6.4 · 단계 2.5 S5) ──
+          설치본에서는 코드 루트와 데이터 루트가 갈라져, CLI로 돌리려면 사용자가 STOCK_ROOT를
+          직접 걸어야 한다. 빠뜨리면 **엉뚱한 루트의 빈 state/를 재배치하고도 성공으로 끝난다.**
+          그래서 GUI가 spawn을 소유한다. */}
+      <div className={styles.pushSection}>
+        <span className={styles.postRunLabel}>익일 라인 재배치 (장후)</span>
+
+        <p className={styles.note}>
+          당일 팔리지 않은 포지션의 손절·익절선을 룰로 다시 놓습니다.{' '}
+          <strong>손절선은 올라가기만 하고 내려가지 않습니다.</strong> 정산을 먼저 돌린 뒤
+          실행하세요.
+        </p>
+
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => void rollover.run({ dryRun: roDryRun === true, preview: true })}
+            disabled={roDisabled}
+            title={roBlockReason ?? '계산 결과만 보여주고 저장하지 않습니다.'}
+          >
+            미리보기
+          </button>
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => void rollover.run({ dryRun: roDryRun === true, preview: false })}
+            disabled={roDisabled}
+            title={roBlockReason ?? '재배치 결과를 저장합니다.'}
+          >
+            재배치 실행
+          </button>
+          {/* 어느 파티션을 건드리는지 **누르기 전에** 보인다. 배지 없이 실행 버튼만 두면
+              드라이런과 실거래를 구분할 방법이 화면에 없다. */}
+          {roDryRun !== null && (
+            <span className={roDryRun ? styles.hint : styles.warn}>
+              대상: {roDryRun ? '드라이런 포지션' : '실거래 포지션'} (오늘 데몬 기동 기준)
+            </span>
+          )}
+          {rollover.busy && <span className={styles.hint}>실행 중…</span>}
+        </div>
+
+        {roBlockReason && !rollover.busy && <p className={styles.note}>{roBlockReason}</p>}
+        {rollover.actionError && <p className={styles.alert}>{rollover.actionError}</p>}
+
+        {rollover.last?.output && rollover.last.output.length > 0 && (
+          <details className={styles.logBlock} open>
+            <summary className={styles.logToggle}>
+              {rollover.last.ok
+                ? `재배치 ${rollover.last.preview ? '미리보기' : '완료'} · ${
+                    rollover.last.dryRun ? '드라이런' : '실거래'
+                  }`
+                : `실패 (exit ${rollover.last.exitCode ?? '—'})`}
+            </summary>
+            <pre className={styles.log}>{rollover.last.output.join('\n')}</pre>
+          </details>
+        )}
+      </div>
+
+      {/* 장후 정산 — 아직 버튼이 없다. 실행하지 않고 안내만 한다 */}
       <div className={styles.postRun}>
         <span className={styles.postRunLabel}>장후 정산 명령</span>
         {postCmds ? (

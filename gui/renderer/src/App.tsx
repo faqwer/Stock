@@ -23,6 +23,7 @@ import SettingsView, { type SettingsSection } from './components/SettingsView'
 import StatusBadges from './components/StatusBadges'
 import { useDaemon } from './hooks/useDaemon'
 import { usePremarket } from './hooks/usePremarket'
+import { useRollover } from './hooks/useRollover'
 import { useSettings } from './hooks/useSettings'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
@@ -68,6 +69,7 @@ export default function App() {
   const snapshot = useSnapshot()
   const daemon = useDaemon()
   const premarket = usePremarket()
+  const rollover = useRollover()
   const settings = useSettings()
   const [selected, setSelected] = useState<Selected>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -209,7 +211,7 @@ export default function App() {
             onOpenGlossary={() => setGlossaryOpen(true)}
           />
 
-          <DaemonControl daemon={daemon} premarket={premarket} />
+          <DaemonControl daemon={daemon} premarket={premarket} rollover={rollover} />
 
           {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
               실보유로 오독한다. 불변식 — 경고 없이 렌더되면 안 된다. */}
