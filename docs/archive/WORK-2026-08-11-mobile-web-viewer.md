@@ -1,9 +1,9 @@
 # WORK — 단계 2: 모바일 웹 조회 (읽기 전용 + 매직링크 + QR 온보딩)
 
-> **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §3.3(웹) · §4(신뢰 경계) · §5(데이터 모델) · §7.2(모바일 웹) · §8.2(버전 스큐) · §9.1(하트비트 경보) · §11-4·5·9 · §12 단계 2·2.5
+> **상위 설계:** [`SystemDesign.md`](../SystemDesign.md) §3.3(웹) · §4(신뢰 경계) · §5(데이터 모델) · §7.2(모바일 웹) · §8.2(버전 스큐) · §9.1(하트비트 경보) · §11-4·5·9 · §12 단계 2·2.5
 > **선행 단계:** 단계 1(Supabase 미러) 완료 — [`WORK-2026-08-10-supabase-mirror.md`](WORK-2026-08-10-supabase-mirror.md). 데몬이 이미 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다.
-> **작성:** 2026-08-11 · **갱신:** 2026-08-11 (§17.1 안 (b) 확정 · `frontend/` 전체 재작성 확정) · **기획자:** trading-planner
-> **상태:** **확정**
+> **작성:** 2026-08-11 · **갱신:** 2026-08-13 (S8b 종결 — §12 "S8b 배치 판정" 신설 · §8.2.1 미해결 1건 해소 · §17.1a 신설) · **기획자:** trading-planner
+> **상태:** **종결 (2026-08-13) — S1~S10 전 세션 완료.** 남은 것은 §17의 후속 단계 인계뿐이다: **§17.1a 웹 용어 가이드** · §17.2 단계 2.5 · §17.3 단계 3 · §17.4 단계 5 · §17.5 §11-5.
 
 ---
 
@@ -491,7 +491,10 @@ curl -s https://stock-faqwer.vercel.app/assets/<번들>.js | grep -c "경고·�
 
 ★ **배포 주소를 바꾸면 `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL`도 함께 고쳐야 한다.** 그 상수가 QR payload와 Redirect URL 안내의 원본이다.
 
-**미해결 1건 — 매직링크 실패 안내(§4.4).** 실측 중 "Email link is invalid or has expired"가 한 번 나왔고, 재요청으로 해결됐다(원인은 옛 링크 클릭으로 추정 — 새 OTP가 이전 것을 무효화한다). **화면에는 이 가능성을 안내하는 문구가 없다.** 사용자가 만료·네트워크 문제로 오해하기 쉬우므로, 발송 안내에 "링크가 무효라고 나오면 **가장 마지막 메일**의 링크인지, Users에 이메일이 등록됐는지 확인" 문장을 넣는 것이 남았다.
+**~~미해결 1건~~ — 매직링크 실패 안내(§4.4). → 2026-08-13 S8b에서 닫았다.** 실측 중 "Email link is invalid or has expired"가 한 번 나왔고, 재요청으로 해결됐다(원인은 옛 링크 클릭으로 추정 — 새 OTP가 이전 것을 무효화한다). 화면에 그 가능성을 알리는 문구가 없어 사용자가 만료·네트워크 문제로 오해하기 쉬웠다. **두 자리에 넣었다:**
+
+1. **발송 안내**(`Onboarding.tsx`의 `sentTo` 블록) — 예방. "링크가 무효/만료라고 나오면 가장 마지막에 온 메일의 링크인지 확인하세요 — 새 링크가 이전 링크를 무효로 만듭니다. 마지막 메일인데도 같다면 Users 등록을 확인하세요."
+2. **콜백 오류 배너**(`config.ts`의 `consumeAuthError`) — 사용자가 **실제로 그 문구를 보는 자리**다. `explainOtpError`와 같은 방침으로 **원문을 앞에 그대로 남기고** 뒤에 조치를 덧붙인다(우리가 분류를 틀려도 원인은 보여야 한다).
 
 ---
 
@@ -659,10 +662,10 @@ curl -s https://stock-faqwer.vercel.app/assets/<번들>.js | grep -c "경고·�
 | **S6** | 종목 상세 오버레이 + 손절선 시각화 | dashboard-designer | `routes/PositionDetail.tsx` (오버레이 vs 라우트 선택은 designer). 손절선·익절선·평단·현재가 표시 | 상세 진입 → 손절·익절·평단·현재가 표시 확인 |
 | **S7** | 로그 화면 + 3테마 회귀 | dashboard-designer | `routes/Logs.tsx` · `hooks/useDaemonLogs` · 3테마 전환 시 새 컴포넌트가 전부 정상 작동하는지 회귀 | `daemon_logs`에 테스트 레코드 넣고 표시 확인. 3테마 전환 확인 |
 | **S8a** | QR 발급 UI + Supabase 설정 체크리스트 — **완료**(`a27d6ae`) | dashboard-designer + trading-engineer | `gui/main/qrOnboarding.ts`(**순수 모듈** — electron 미import라 회귀 테스트가 직접 부른다) · `gui/renderer/src/components/MobileQrDialog.tsx` · 상태 배지 줄의 "모바일 QR" 버튼 · `settings.ts`에 `WEB_APP_URL` 필드와 `qr:payload` 핸들러 · 모달 안 체크리스트 3건 + Redirect URL 복사 버튼 · `DEFAULT_WEB_APP_URL`(§4.2.1) | `test-env-config.mjs`에 QR 케이스 20건 추가(59 → 79건). GUI에서 3테마 모달·복사·Esc·창 크기 연동 육안 확인 완료. **모바일 카메라 스캔 실측은 S10 재배포 후** — 지금 배포된 웹은 S7 이전 코드다 |
-| **S8b** | 용어 가이드 (백로그 후보 Q — 드라이런·`paper`·손절선·국면 등) | dashboard-designer | 사전 데이터 + GUI 표시. **선행 판정 1건(planner): 사전을 어디에 두어 GUI와 웹이 함께 쓰는가** — S2a에서 두 트리가 갈렸으므로 복사하면 곧 어긋난다. 웹 표시는 후속 세션 | 용어를 모르는 사람이 화면만 보고 뜻을 찾을 수 있는지 || **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
+| **S8b** | 용어 가이드 (백로그 후보 Q) — **완료** | dashboard-designer | `shared/glossary.json`(리포 루트 · 19항목 · 5그룹) · `gui/renderer/src/components/GlossaryDialog.tsx`(+`.module.css`) · 상태 배지 줄의 "📖 용어" 버튼 · `scripts/test-glossary.mjs`(14건) · **§8.2.1 미해결 1건(매직링크 실패 안내)도 함께 닫음** | 회귀 14건 + `build:renderer`·`build:main`·`tsc --noEmit` 통과. 기존 회귀 3종 무영향(114·79·117). **육안 확인은 사용자** || **S9** | `webPush.ts` 폐기 (안 (b) 확정) — **2026-08-11 S2b 직후로 당겨 실행**(아래 "S9 앞당김" 참조) | trading-engineer | `gui/main/webPush.ts` 삭제 · **공용 유틸을 `childProc.ts`·`schedule.ts`로 추출**(스펙 누락분 — 아래 참조) · `preload.ts`에서 `web:push`·`web:pushStatus` 채널 제거 · `DaemonControl.tsx`의 "웹 갱신" 버튼·상태 표시 제거 · `index.ts`의 `registerWebPush` 호출 제거 · `test-gate` 관련 항목 정리 · **루트 `.gitignore`의 `!frontend/public/state/` 예외 제거** | `npx tsc --noEmit` 통과. `gui/`에 `webPush`·`snapshot.json` grep 결과가 0. GUI 기동 확인 |
 | **S10** | Vercel 재배포 + Redirect URL 문서화 — **완료**(`0dafd0b` 푸시로 자동 배포) | git-release-manager | 배포 확인(번들 문구 대조) · 환경변수는 **등록하지 않음**(기본값이 스펙 값과 같다 — §8.2.1) · 롤백 절차(Promote to Production) 문서화 | **모바일 실기기 실측 통과** — QR 스캔 → 연결 정보 주입 → 매직링크 로그인 → 메인·드라이런 토글·로그 화면. 상세는 §8.2.1 || **REV** | 각 세션 종료 시 code-reviewer 리뷰 | code-reviewer | 리뷰 코멘트. **차단 항목이 있으면 해당 세션으로 돌아간다** | — |
 
-**총 10세션(S2 분할로 실질 11) + 리뷰. S9는 안 (b) 확정으로 스펙에 포함.**
+**총 10세션(S2·S8 분할로 실질 12) + 리뷰. S9는 안 (b) 확정으로 스펙에 포함. → 2026-08-13 전부 완료.**
 
 ### S2 분할 — S2a·S2b (2026-08-11, 사용자 결정)
 
@@ -672,7 +675,7 @@ curl -s https://stock-faqwer.vercel.app/assets/<번들>.js | grep -c "경고·�
 - **왜 차단이었나:** S2가 `frontend/src/`를 지우면 `build:renderer`가 `TS2307` 12건으로 실패한다. GUI는 CLAUDE.md "인간 관문"상 **데몬을 기동하는 유일한 경로**이고, S1이 추가한 `SUPABASE_ANON_KEY` 입력칸도 렌더러를 빌드하지 못하면 사용자에게 도달하지 않는다. 로컬에 남은 구버전 `gui/renderer/dist/`(gitignore 대상)가 이 결함을 가리고 있었다 — 신규 클론에서는 빌드 자체가 불가능했다.
 - **왜 §13.1이 이걸 못 봤나:** "매매 무영향"을 `engine/` diff로만 정의했다. `gui/`는 매매 코드가 아니지만 **매매를 시작하는 경로**다.
 - **결정(사용자):** **건설적 세션을 먼저.** S2a(GUI 자립화, `frontend/` diff 0) → S2b(`frontend/` 폐기). §12 배치 원칙 "파괴적 세션과 건설적 세션을 분리한다 · 되돌리기 지점을 만든다"와 일치하며, **어느 커밋에서도 GUI 빌드가 깨지지 않는다.**
-- **파생 결정(사용자):** GUI의 시세·차트(`useQuote`·`CandleChart`)는 **S2a에서 제거**한다. `file://`로 뜨는 렌더러가 `/api/quote` 상대경로를 부르던 구조라 **이미 항상 실패하고 있었다** — 기능 손실 0. 메인 프로세스 IPC로 되살리는 정공법은 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) **후보 P**로 등록했다.
+- **파생 결정(사용자):** GUI의 시세·차트(`useQuote`·`CandleChart`)는 **S2a에서 제거**한다. `file://`로 뜨는 렌더러가 `/api/quote` 상대경로를 부르던 구조라 **이미 항상 실패하고 있었다** — 기능 손실 0. 메인 프로세스 IPC로 되살리는 정공법은 [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) **후보 P**로 등록했다.
 
 ### S9 앞당김 — S2b 직후 실행 (2026-08-11, 사용자 결정)
 
@@ -713,7 +716,32 @@ curl -s https://stock-faqwer.vercel.app/assets/<번들>.js | grep -c "경고·�
 - **S4~S7**은 각 세션이 화면 한 조각 + 훅 몇 개로 예산 안.
 - **S8·S9는 `gui/` 안에서 격리** — `frontend/`와 독립적으로 진행 가능.
 - **S8은 2026-08-12에 두 건이 붙어 커졌다** — Supabase 설정 체크리스트(§4.1)와 용어 가이드(백로그 후보 Q). 세 산출물이 전부 "GUI가 사용자에게 설명하는 화면"이라 함께 설계하는 값이 있지만, 예산을 넘기면 **S8a(QR + 체크리스트) / S8b(용어 가이드)** 로 쪼갠다. 순서는 뒤집을 수 없다 — QR payload 실측이 S8a에서 끝나야 한다.
-  - **선행 판정 1건 (planner):** 용어 사전을 어디에 두어 GUI와 웹이 함께 쓰는가. S2a에서 두 트리가 갈렸으므로 복사하면 곧 어긋난다. 웹에도 같은 필요가 있다(모바일에서 보는 사람이 오히려 맥락이 적다) — 사전 데이터는 S8에서 만들고 **웹 표시는 후속 세션**으로 둔다.
+  - **선행 판정 1건 (planner):** 용어 사전을 어디에 두어 GUI와 웹이 함께 쓰는가. S2a에서 두 트리가 갈렸으므로 복사하면 곧 어긋난다. 웹에도 같은 필요가 있다(모바일에서 보는 사람이 오히려 맥락이 적다) — 사전 데이터는 S8에서 만들고 **웹 표시는 후속 세션**으로 둔다. → **아래에서 확정.**
+
+### S8b 배치 판정 — 리포 루트 `shared/glossary.json` (2026-08-13 확정)
+
+**후보는 넷이었고, 셋이 먼저 탈락했다.**
+
+| 후보 | 왜 탈락했나 |
+|---|---|
+| 두 트리에 각각 사본 | 후보 Q가 지목한 바로 그 실패다. 손절·국면 설명이 두 화면에서 조용히 갈린다 |
+| `frontend/src`에 두고 GUI가 참조 | **S2a를 되돌린다.** `gui/renderer`가 `frontend/src`를 빌드 타임으로 다시 물면 그 트리를 지우거나 옮길 때 GUI 빌드가 또 깨진다 |
+| `gui/renderer`에 두고 웹이 참조 | 방향만 반대일 뿐 같은 결합이고, **Vercel이 `frontend/`를 프로젝트 루트로 잡아** `gui/`가 빌드 컨테이너에 없을 수 있다 |
+| **리포 루트 `shared/glossary.json`** | **채택.** 어느 트리도 상대를 소유하지 않는다 |
+
+**채택 근거:**
+
+- **순수 JSON이라 빌드 결합이 없다.** 각 vite가 자기 번들에 인라인할 뿐 alias·`paths`·`publicDir` 어느 것도 건드리지 않는다. 두 `tsconfig.json`이 이미 `resolveJsonModule: true`라 추가 설정도 없다.
+- **사본이 없으므로 드리프트가 구조적으로 불가능하다.** 생성기·동기화 스크립트·검사기를 만들 필요가 사라진다(그 셋이 있어야 하는 설계는 이미 진 설계다).
+- **회귀 테스트가 빌드 없이 돈다.** `scripts/test-glossary.mjs`가 Node로 파일을 직접 읽는다 — `test-env-config`처럼 `gui/dist/`를 선행 빌드할 필요가 없다.
+- **`gui/renderer`에는 dev 서버가 없다**(`build:renderer`가 `vite build`뿐이라 `server.fs.allow` 문제가 성립하지 않는다). 번들에 인라인되므로 electron-builder의 `extraResources`에도 걸리지 않는다.
+
+**★ 웹 표시 세션이 먼저 확인할 것 1건.** Vercel의 Root Directory가 `frontend`이므로, 빌드 컨테이너에 상위 디렉터리가 포함돼야 `../../shared/glossary.json`이 해석된다 — 프로젝트 설정의 **"Include source files outside of the Root Directory in the Build Step"** 를 켜는 것으로 끝난다(무료·비용 영향 없음). 꺼져 있으면 **빌드가 크게 실패하므로 조용히 잘못될 여지는 없다.** 이 확인 전에는 웹 코드에 사전 import를 넣지 않는다.
+
+**데이터 규약 두 가지 (스펙이므로 지킨다):**
+
+- **`aka`는 모든 항목에 있다**(비어 있어도 빈 배열). 선택 필드로 두면 TS의 JSON 모듈 추론이 유니온으로 갈라져 `t.aka` 접근이 컴파일되지 않고, 그러면 소비자마다 인터페이스를 손으로 선언하게 된다 — 그 순간 타입이 사본이 된다.
+- **항목마다 `source`가 있고 화면에도 보인다.** 사전이 `SystemDesign`·`ARCHITECTURE`에 이은 세 번째 진실이 되지 않게 한다. 정의를 고칠 일이 생기면 출처 문서를 먼저 고친다.
 
 **병렬화 여지:**
 - S1은 S2~S7과 독립 (S1은 DB·GUI, 나머지는 웹)
@@ -833,6 +861,14 @@ curl -s https://stock-faqwer.vercel.app/assets/<번들>.js | grep -c "경고·�
 - `test-gate`에서 `TRIGGER_TIMES`·`dueTrigger`·`pushSnapshot` 관련 항목 정리
 
 단계 2.5에서는 **`.git` 검증 제거 + 설치본 전환**만 남는다. `webPush.ts` 관련 정리는 이번 단계에서 완결.
+
+### 17.1a 웹 용어 가이드 (S8b가 남긴 것)
+
+사전은 두 트리가 함께 읽도록 **리포 루트 `shared/glossary.json`** 에 있고, S8b는 GUI 쪽만 붙였다. 웹에도 같은 필요가 있다 — 모바일에서 보는 사람이 오히려 맥락이 적다.
+
+- **먼저 확인:** Vercel 프로젝트의 "Include source files outside of the Root Directory in the Build Step". Root Directory가 `frontend`라 이게 꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다(§12 "S8b 배치 판정"). 켜는 것으로 끝나고 비용은 없다. **꺼져 있으면 빌드가 실패하므로 조용히 잘못되지는 않는다.**
+- 화면은 GUI와 같은 데이터를 쓰되 배치는 웹 규약을 따른다 — **URL 라우팅을 쓰지 않으므로**(§6) 상태로 가르고, 새 화면이면 `StatusBar`·`SafetyBanners`를 반드시 단다(§7).
+- 항목마다 `short`(한 줄 정의)가 이미 있으므로, 용어 옆 물음표 → 팝오버(백로그 후보 Q의 선택지 b)를 붙일 때 데이터를 다시 만들지 않는다.
 
 ### 17.2 단계 2.5
 

@@ -1,6 +1,6 @@
 # WORK — 단계 1: Supabase 미러 (읽기 전용)
 
-> **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §5(데이터 모델) · §6(데몬↔Supabase 프로토콜) · §8.1(스키마 마이그레이션) · §12 단계 1
+> **상위 설계:** [`SystemDesign.md`](../SystemDesign.md) §5(데이터 모델) · §6(데몬↔Supabase 프로토콜) · §8.1(스키마 마이그레이션) · §12 단계 1
 > **작성:** 2026-08-10 · **범위:** 데몬이 자기 상태를 자기 Supabase로 **단방향 push**한다. 매매 로직 변경 0.
 
 ---

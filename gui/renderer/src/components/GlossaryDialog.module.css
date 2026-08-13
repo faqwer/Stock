@@ -1,0 +1,199 @@
+/* 용어 가이드 모달 (단계 2 S8b).
+   색은 전부 shared/index.css 토큰 참조다 — 3테마(라이트·다크·엑셀)를 그대로 따른다.
+
+   ★ 간격은 rem 직접 값이다. **이 트리에는 `--space-*` 토큰이 없다**(shared/index.css에는
+     `--radius-*`와 색만 있다). 웹(frontend/src) 습관으로 `var(--space-3)`을 쓰면 전부 무효가
+     되어 padding·gap이 0으로 접힌다.
+
+   레이아웃 규약은 MobileQrDialog.module.css와 같다 — 오버레이는 스크롤하지 않고, 제목·검색은
+   고정되며, 스크롤은 .body 안에서만 일어난다. 같은 결의 모달을 두 벌 설계하지 않는다. */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+/* QR 모달보다 넓다(32rem → 44rem). 설명이 두세 문장이라 좁은 폭에서는 한 항목이 화면
+   절반을 먹어 목록을 훑을 수 없다. 높이는 창 크기를 따라간다. */
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 44rem;
+  max-height: 100%;
+  min-height: 0;
+  padding: 1.75rem;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 1rem;
+}
+
+.title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.close {
+  padding: 0.25rem 0.55rem;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+  background: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.close:hover {
+  color: var(--color-text-primary);
+  background: var(--color-surface-hover);
+}
+
+/* 검색줄도 스크롤 밖에 고정된다 — 목록을 내리다 다시 좁히려고 위로 올라갈 일이 없게. */
+.searchRow {
+  flex: none;
+  padding-bottom: 1.25rem;
+}
+
+.search {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--color-text-primary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.search::placeholder {
+  color: var(--color-text-faint);
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  overflow-y: auto;
+  padding-right: 0.4rem;
+}
+
+/* ── 그룹 ───────────────────────────────────────────────── */
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.groupTitle {
+  padding-bottom: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.terms {
+  display: flex;
+  flex-direction: column;
+  gap: 1.35rem;
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+/* ── 표제어 ─────────────────────────────────────────────── */
+.term {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.akaRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+/* 화면·설정·로그에서 실제로 보이는 식별자다. 표제어(한국어)만으로는 사용자가
+   자기가 본 것과 연결하지 못한다. */
+.aka {
+  padding: 0.1rem 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 400;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+/* ── 정의 ───────────────────────────────────────────────── */
+.def {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+}
+
+/* 한 줄 정의는 강조한다 — 급할 때 이 줄만 읽고 닫을 수 있어야 한다. */
+.short {
+  font-size: 0.84rem;
+  line-height: 1.7;
+  color: var(--color-text-primary);
+}
+
+.long {
+  font-size: 0.82rem;
+  line-height: 1.85;
+  color: var(--color-text-secondary);
+}
+
+.source {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1.5;
+  color: var(--color-text-faint);
+}
+
+/* ── 상태 문구 ──────────────────────────────────────────── */
+.empty {
+  font-size: 0.82rem;
+  line-height: 1.7;
+  color: var(--color-text-muted);
+}
+
+/* 면책은 목록 끝에 한 번만 둔다(운영규칙 9). 항목마다 붙이면 읽히지 않는다. */
+.footnote {
+  padding-top: 1.25rem;
+  font-size: 0.72rem;
+  line-height: 1.7;
+  color: var(--color-text-faint);
+  border-top: 1px solid var(--color-border);
+}

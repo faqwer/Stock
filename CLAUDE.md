@@ -1,12 +1,12 @@
 # CLAUDE.md
 
-> **다음 작업:** 단계 2 **S8b** — [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md) §12. 용어 가이드(백로그 후보 Q — 드라이런·`paper`·손절선·국면·트레일링 등). designer. **단계 2의 마지막 조각이다.**
-> - **선행 판정 1건:** 사전을 어디에 두어 GUI와 웹이 함께 쓰는가. S2a에서 두 트리가 갈렸으므로 **복사하면 곧 어긋난다.** 사전 데이터는 S8b에서 만들고 **웹 표시는 후속 세션**으로 둔다.
-> - **함께 닫을 것 1건(S10 실측이 남긴 것, §8.2.1):** 매직링크 실패 안내. 실측 중 "Email link is invalid or has expired"가 났고 재요청으로 풀렸는데(옛 링크 클릭 추정 — 새 OTP가 이전 것을 무효화한다), **화면에 그 가능성을 알리는 문구가 없다.** 발송 안내에 "가장 마지막 메일인지 · Users에 등록됐는지 확인"을 넣는다.
-> - 그 뒤는 **이행 단계 2.5**(설치본 전환 + `snapshot.json` 위치 정리)다.
+> **다음 작업:** **이행 단계 2.5** — 설치본 전환(`extraResources`에 `supabase/`도) + `snapshot.json` 위치 정리. SystemDesign §12 · [`WORK-2026-08-11-mobile-web-viewer.md`](docs/archive/WORK-2026-08-11-mobile-web-viewer.md) §17.2. **스펙부터 만든다(planner).**
+> - **단계 2는 끝났다** — S8b까지 전부 닫혔고 스펙은 [`archive/`](docs/archive/)로 내려갔다. **`code-reviewer`는 돌리지 않았다**(사용자가 바로 커밋을 지시했다 · S8b는 `engine/` 무변경).
+> - **후속 세션 후보 1건:** 웹 용어 가이드(§17.1a). 사전은 이미 `shared/glossary.json`에 있고 GUI만 붙였다. **착수 전 Vercel 설정 확인 1건** — Root Directory가 `frontend`라 "Include source files outside of the Root Directory"가 꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다(켜면 끝, 비용 0, 꺼져 있으면 빌드가 크게 실패하므로 조용히 잘못되지는 않는다).
 > - **`SUPABASE_SERVICE_ROLE_KEY`는 활성 상태다**(2026-08-13 사용자가 주석 해제). 미러가 켜져 있으므로 데몬을 돌리면 웹에 반영된다 — 이 키가 비면 미러가 조용히 꺼지고 웹은 옛 값에서 멈춘다.
+> - **용어 사전은 리포 루트 `shared/glossary.json` 한 벌뿐이다 — 트리 안으로 복사하지 마라.** GUI와 웹이 함께 읽는 원본이고, 사본을 두는 순간 손절·국면 설명이 두 화면에서 갈린다. 항목마다 `source`(정의의 출처 문서)가 있고 **`aka`는 모든 항목에 있어야 한다**(선택 필드로 만들면 TS의 JSON 추론이 유니온으로 갈라져 소비자가 컴파일되지 않는다). `scripts/test-glossary.mjs`가 둘 다 검사한다.
 >
-> **완료: 단계 2가 사실상 끝났다 — S8b만 남았다.** S1(`1a55f57`) · S2a(`7f2d426`) · S2b(`ddd3cef`) · S9(`5da2780`) · S3(`7cc4016`·`cd237a0`·`edba0d7`) · S4(`bb4c675`·`b0c9429`·`a8801ad`·`6a34ca0`·`ca3bc84`) · S5(`c62e7af`) · S6(`b46aa8f`) · S7(`a6420d3`) · S8a(`a27d6ae`) · S10(`0dafd0b` 푸시로 배포·실측 완료).
+> **완료: 단계 2 전부.** S1(`1a55f57`) · S2a(`7f2d426`) · S2b(`ddd3cef`) · S9(`5da2780`) · S3(`7cc4016`·`cd237a0`·`edba0d7`) · S4(`bb4c675`·`b0c9429`·`a8801ad`·`6a34ca0`·`ca3bc84`) · S5(`c62e7af`) · S6(`b46aa8f`) · S7(`a6420d3`) · S8a(`a27d6ae`) · S10(`0dafd0b` 푸시로 배포·실측 완료) · S8b(미커밋).
 > - **웹은 프로덕션에서 실기기 실측까지 끝났다**(2026-08-13, §8.2.1) — QR 스캔 → 매직링크 → 메인·드라이런·로그 화면. **재검증 대상이 아니다.**
 > - **Vercel 환경변수는 등록하지 않았다.** 코드 기본값이 스펙 값과 같다(`MIN_SCHEMA_VERSION=3`). ★ **빈 값으로 등록하면 오히려 배너가 침묵한다** — `Number('')`이 0이다. 등록하려면 값을 반드시 채운다.
 > - **배포 주소를 바꾸면 `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL`도 함께 고친다.** 그 상수가 QR payload와 Redirect URL 안내의 원본이다.
@@ -20,13 +20,13 @@
 > - **모든 세션에서 `npm --prefix gui run build:renderer`·`build:main`이 통과해야 한다**(§13.1). GUI는 매매 코드가 아니지만 **데몬을 기동하는 유일한 경로**다. `gui/renderer/dist/`는 gitignore라 구버전이 남는다 — `electron .`이 뜬다고 빌드가 되는 게 아니다.
 >
 > **이행 단계 (SystemDesign §12):**
-> ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → **`2` 모바일 웹 조회(진행 중)** → `2.5` 설치본 전환(`extraResources`에 `supabase/`도) + `snapshot.json` 위치 정리 → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어.
+> ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → **`2.5` 설치본 전환(다음)**(`extraResources`에 `supabase/`도) + `snapshot.json` 위치 정리 → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다** — 2.5는 단계 2 이후여야 웹 데이터가 안 끊긴다.
 > **git 스냅샷 폐기는 2.5를 기다리지 않고 끝났다**(S2b·S9). `frontend/public/state/snapshot.json`은 이제 gitignore이고, `settle-day.mjs`가 쓰고 로컬 GUI만 읽는다. **`.gitignore`의 예외를 되살리지 마라** — 되살리면 `git add -A` 한 번에 다시 커밋된다.
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >
-> **단계 1(완료):** `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST). **미러는 매매를 인질로 잡지 않는다** — 실패를 tick으로 던지지 않고, `SUPABASE_*` 미설정이 기본이라 그러면 조용히 꺼진다. **부트스트랩만 수동**(`supabase/0000_bootstrap.sql` 1회). 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/WORK-2026-08-10-supabase-mirror.md).
+> **단계 1(완료):** `engine/mirror/`가 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 자기 Supabase로 push한다. **의존성 0**(내장 `fetch` + PostgREST). **미러는 매매를 인질로 잡지 않는다** — 실패를 tick으로 던지지 않고, `SUPABASE_*` 미설정이 기본이라 그러면 조용히 꺼진다. **부트스트랩만 수동**(`supabase/0000_bootstrap.sql` 1회). 스펙 [`WORK-2026-08-10-supabase-mirror.md`](docs/archive/WORK-2026-08-10-supabase-mirror.md).
 >
 > **확정된 설계 결정 — 재추론 금지:**
 > - START는 로컬 GUI만 · STOP은 웹도 허용(RLS로 DB 강제)
@@ -52,7 +52,7 @@
 > **보류 항목:** **후보 N(`rollover-lines` 익절가가 호가단위를 무시해 KIS가 주문을 거부한다 — 사전 존재, 돈이 걸린 결함)** · E-1/E-2(rollover 동시 쓰기·pid 모드 공유) · J/K/L(`entry.maxPrice` 미배선 · 공시 기반 배제 · 선발 백테스트) · M ≡ SystemDesign §11-6(LLM 선택적 증강 — **빼기 전용**) · H-2·F(`live` 스펙과 함께).
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4는 **구 `frontend/` 스냅샷 뷰어 전제**였다 — 그 뷰어가 사라졌으므로 SystemDesign §11-9와 함께 다시 판단한다. **후보 I는 소멸**(`/api/quote` 폐기), **후보 P 신설**(GUI 차트를 메인 프로세스 IPC로 되살리기 — 그 경로는 원래부터 `file://`에서 동작하지 않았다).
 >
-> **직전 종결:** 단계 2 S10 (2026-08-13, `0dafd0b` 푸시) — Vercel 재배포 + **모바일 실기기 실측**. QR 스캔 → 연결 정보 자동 주입 → 매직링크 로그인 → 메인·드라이런 토글·로그 화면까지 프로덕션에서 통과했다(§8.2.1). 배포 확인은 **번들에서 S7 고유 문구를 찾는 방식**(SPA라 정적 페치로는 화면을 볼 수 없다). 환경변수는 등록하지 않았다 — 코드 기본값이 스펙 값과 같고, 빈 값 등록이 오히려 배너를 침묵시킨다. 롤백은 Vercel Deployments → Promote to Production. 그 앞은 단계 2 S8a (2026-08-13, `a27d6ae`) — 모바일 온보딩 QR 발급 + Supabase 설정 체크리스트 3건. `gui/main/qrOnboarding.ts`는 **electron을 import하지 않는 순수 모듈**이라 회귀 테스트가 직접 부른다(anon 키가 화면 밖으로 나가는 유일한 경로라 거부 규칙이 회귀 없이 유지돼야 한다). `qr:payload` IPC는 **인자를 받지 않고** 캐시도 하지 않는다. anon 칸의 service_role 키를 발급 직전에 한 번 더 막는다. `DEFAULT_WEB_APP_URL` 도입(§4.2.1) · `.env.example`에서 폐기 변수 3종(`KIS_QUOTE_*`·`ALLOWED_ORIGINS`·`LLM_DAILY_CALL_LIMIT`) 삭제 + 선택 항목 주석 처리. 의존성 `qrcode-generator` 1건 추가(MIT·하위 의존성 0·devDependency). **S8은 S8a/S8b로 쪼개졌다** — 용어 가이드가 S8b로 남았다. 그 앞은 단계 2 S7 (2026-08-13, `a6420d3`) — 데몬 로그 화면 + 상태줄·안전 배너 공유 + 3테마 회귀. `daemon_logs`의 warn/error 200건을 **진입 시 1회 + 수동 새로고침**으로만 읽는다(`usePolled` 미사용 — 그 훅의 visibilitychange 자동 재조회가 §8.1의 "자동 스트리밍 안 함"과 충돌). scope 칩은 조회된 200건 안에서 거르고, 마지막 **성공** 조회 시각을 표시한다. 리뷰가 §7 위반을 차단으로 잡아 배지·배너를 `components/StatusBar.tsx`·`SafetyBanners.tsx`로 추출했다(판정 로직 무변경). 3테마 회귀는 정적(하드코딩 색 0건 + 세 팔레트 토큰 완전 재정의) + 실 Supabase 시각 확인 둘 다 끝났다. 그 앞은 단계 2 S6 (2026-08-12, `b46aa8f`) — 종목 상세 오버레이 + 정적 손절선 게이지. CSS position만으로 손절·평단·현재가·익절1/2·트레일 위치를 한 축에 배치(`lightweight-charts` 재도입 없음). 카드 클릭 → 오버레이 상태 라우팅(URL 미사용 유지). `stop_loss == null` 3중 경보 유지. 손절선 근접 UX 힌트(≤2%)는 화면 소유(엔진 판정과 무관). 데스크톱 힌트 문구는 `@media (hover: hover)`로 숨김. 그 앞은 단계 2 S5 (2026-08-12, `c62e7af`) — 포지션·관심종목 리스트 + 빈 상태 문구. `usePositionCount`가 자기 주석대로 삭제되고 `positions.data`에서 파생. 그 앞은 단계 2 S4 (2026-08-12, `bb4c675`·`b0c9429`·`a8801ad`·`6a34ca0`·`ca3bc84`) — 메인 화면 뼈대(헤더·하트비트·국면·일일리스크) + 하트비트 배지·배너 실측 후속 수정. 그 앞은 단계 2 S3 (2026-08-12, `7cc4016`·`cd237a0`·`edba0d7`) — 웹 뷰어 골격(Supabase 클라이언트 + 매직링크 온보딩 + 3테마 이관) + 이관 값 백업 폐기. 그 앞은 단계 2 S2a·S2b·S9 (2026-08-11, `7f2d426`·`ddd3cef`·`5da2780`) — `frontend/src/` 폐기 + GUI 자립화 + 웹 스냅샷 자동 푸시 제거. 그 앞은 단계 2 S1(`1a55f57`, Realtime DELETE 유출 차단), 단계 1 미러 병합(`f0fce28`·`63aab77`·`1ac3158`), 장전 룰화 세션 3.5, H-1(`4cb5723`·`b1172bf`), D-3 Electron 이관(`7a5c5f8`·`3c64302`·`d294ceb`).
+> **직전 종결:** 단계 2 **S8b** (2026-08-13) — 용어 가이드(백로그 후보 Q 종결) + §8.2.1 매직링크 안내. 사전은 **리포 루트 `shared/glossary.json`**(19항목·5그룹): 두 트리 어느 쪽도 상대를 소유하지 않는 중립 위치이고 순수 JSON이라 빌드 결합이 없다 — **사본이 없으므로 드리프트가 구조적으로 불가능하다**(생성기·동기화 스크립트를 만들지 않은 이유). GUI는 상태 배지 줄의 "📖 용어" 버튼 → `GlossaryDialog`(모달 규약은 `MobileQrDialog`와 동일 · 별칭·출처 표시 · 별칭까지 걸리는 검색). 매직링크 안내는 **두 자리**에 넣었다 — 발송 안내(예방)와 콜백 오류 배너(`consumeAuthError`, 실제로 그 문구를 보는 자리). 원문을 앞에 남기는 `explainOtpError` 방침을 따른다. 회귀 `scripts/test-glossary.mjs` 14건 신설(빌드 불필요). **웹 표시는 후속 세션**(§17.1a). 그 앞은 단계 2 S10 (2026-08-13, `0dafd0b` 푸시) — Vercel 재배포 + **모바일 실기기 실측**. QR 스캔 → 연결 정보 자동 주입 → 매직링크 로그인 → 메인·드라이런 토글·로그 화면까지 프로덕션에서 통과했다(§8.2.1). 배포 확인은 **번들에서 S7 고유 문구를 찾는 방식**(SPA라 정적 페치로는 화면을 볼 수 없다). 환경변수는 등록하지 않았다 — 코드 기본값이 스펙 값과 같고, 빈 값 등록이 오히려 배너를 침묵시킨다. 롤백은 Vercel Deployments → Promote to Production. 그 앞은 단계 2 S8a (2026-08-13, `a27d6ae`) — 모바일 온보딩 QR 발급 + Supabase 설정 체크리스트 3건. `gui/main/qrOnboarding.ts`는 **electron을 import하지 않는 순수 모듈**이라 회귀 테스트가 직접 부른다(anon 키가 화면 밖으로 나가는 유일한 경로라 거부 규칙이 회귀 없이 유지돼야 한다). `qr:payload` IPC는 **인자를 받지 않고** 캐시도 하지 않는다. anon 칸의 service_role 키를 발급 직전에 한 번 더 막는다. `DEFAULT_WEB_APP_URL` 도입(§4.2.1) · `.env.example`에서 폐기 변수 3종(`KIS_QUOTE_*`·`ALLOWED_ORIGINS`·`LLM_DAILY_CALL_LIMIT`) 삭제 + 선택 항목 주석 처리. 의존성 `qrcode-generator` 1건 추가(MIT·하위 의존성 0·devDependency). **S8은 S8a/S8b로 쪼개졌다** — 용어 가이드가 S8b로 남았다. 그 앞은 단계 2 S7 (2026-08-13, `a6420d3`) — 데몬 로그 화면 + 상태줄·안전 배너 공유 + 3테마 회귀. `daemon_logs`의 warn/error 200건을 **진입 시 1회 + 수동 새로고침**으로만 읽는다(`usePolled` 미사용 — 그 훅의 visibilitychange 자동 재조회가 §8.1의 "자동 스트리밍 안 함"과 충돌). scope 칩은 조회된 200건 안에서 거르고, 마지막 **성공** 조회 시각을 표시한다. 리뷰가 §7 위반을 차단으로 잡아 배지·배너를 `components/StatusBar.tsx`·`SafetyBanners.tsx`로 추출했다(판정 로직 무변경). 3테마 회귀는 정적(하드코딩 색 0건 + 세 팔레트 토큰 완전 재정의) + 실 Supabase 시각 확인 둘 다 끝났다. 그 앞은 단계 2 S6 (2026-08-12, `b46aa8f`) — 종목 상세 오버레이 + 정적 손절선 게이지. CSS position만으로 손절·평단·현재가·익절1/2·트레일 위치를 한 축에 배치(`lightweight-charts` 재도입 없음). 카드 클릭 → 오버레이 상태 라우팅(URL 미사용 유지). `stop_loss == null` 3중 경보 유지. 손절선 근접 UX 힌트(≤2%)는 화면 소유(엔진 판정과 무관). 데스크톱 힌트 문구는 `@media (hover: hover)`로 숨김. 그 앞은 단계 2 S5 (2026-08-12, `c62e7af`) — 포지션·관심종목 리스트 + 빈 상태 문구. `usePositionCount`가 자기 주석대로 삭제되고 `positions.data`에서 파생. 그 앞은 단계 2 S4 (2026-08-12, `bb4c675`·`b0c9429`·`a8801ad`·`6a34ca0`·`ca3bc84`) — 메인 화면 뼈대(헤더·하트비트·국면·일일리스크) + 하트비트 배지·배너 실측 후속 수정. 그 앞은 단계 2 S3 (2026-08-12, `7cc4016`·`cd237a0`·`edba0d7`) — 웹 뷰어 골격(Supabase 클라이언트 + 매직링크 온보딩 + 3테마 이관) + 이관 값 백업 폐기. 그 앞은 단계 2 S2a·S2b·S9 (2026-08-11, `7f2d426`·`ddd3cef`·`5da2780`) — `frontend/src/` 폐기 + GUI 자립화 + 웹 스냅샷 자동 푸시 제거. 그 앞은 단계 2 S1(`1a55f57`, Realtime DELETE 유출 차단), 단계 1 미러 병합(`f0fce28`·`63aab77`·`1ac3158`), 장전 룰화 세션 3.5, H-1(`4cb5723`·`b1172bf`), D-3 Electron 이관(`7a5c5f8`·`3c64302`·`d294ceb`).
 >
 > **부수 종결(트랙 밖):** 장전 브리핑 2단계 자동화 스펙 (2026-08-12, `2f360f2`) — 08:30 국면·선발 / 09:03 가격 확정 분리. **T0 실측이 착수 선행조건**(거래일 08:35/09:03 KIS 원시 응답 덤프). 세션은 T0~T5로 분리돼 있고 S6~S10과 독립 트랙이다.
 >
@@ -230,6 +230,7 @@ node scripts/test-gate.mjs                # 114건. 선행: npm --prefix gui run
 node scripts/test-supabase-mirror.mjs     # 117건 (약 17초 — selftest 자식 프로세스 3회 포함)
 node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main
                                           #   (QR payload 케이스가 gui/dist/main/qrOnboarding.js를 읽는다)
+node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glossary.json을 직접 읽는다
 ```
 
 ---
@@ -239,8 +240,9 @@ node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run 
 **엔진·GUI·미러는 전부 구현돼 돌아간다.** 모드는 `paper`(KIS 모의)이고 `live`는 미승인이다.
 
 - `engine/` — 데몬·리스크 판정·KIS 연동·카톡 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
-- `gui/` — Electron 데스크톱 앱. 데몬 제어 + 로컬 설정(`.env` 편집) UI + 스냅샷 뷰 + **모바일 온보딩 QR**(S8a). **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(S2a 이전엔 `frontend/src`를 alias로 빌려 썼다 — 다시 그러지 마라, 두 트리는 이제 목적이 다르다). 런타임 의존성 0 · 번들 의존성은 `qrcode-generator` 하나
-- `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 3종
+- `gui/` — Electron 데스크톱 앱. 데몬 제어 + 로컬 설정(`.env` 편집) UI + 스냅샷 뷰 + **모바일 온보딩 QR**(S8a) + **용어 가이드**(S8b). **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(S2a 이전엔 `frontend/src`를 alias로 빌려 썼다 — 다시 그러지 마라, 두 트리는 이제 목적이 다르다). 런타임 의존성 0 · 번들 의존성은 `qrcode-generator` 하나
+- `shared/` — **두 프런트가 함께 읽는 데이터.** 지금은 `glossary.json`(용어 사전) 하나뿐이다. 리포 루트에 두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/`와 `frontend/`의 빌드 설정이 얽힌다)
+- `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 4종
 - `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v4 (데몬이 자동 적용)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). **S3~S7로 화면이 다 찼다**: 온보딩 · 메인(헤더·국면·일일리스크·포지션·관심종목·상세 오버레이) · 로그. **URL 라우팅을 쓰지 않는다**(fragment를 QR payload와 매직링크 토큰이 이미 쓴다) — 화면 전환은 상태로 가른다. **새 화면에는 `StatusBar`·`SafetyBanners`를 반드시 단다**(§7). **`https://stock-faqwer.vercel.app/`에 배포돼 실기기 실측까지 끝났다**(S10). 빌드는 Vercel이 한다(푸시가 곧 배포다) — 타입 확인은 `npx tsc --noEmit`
 
@@ -251,7 +253,7 @@ node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run 
 | `CLAUDE.md` (이 파일) | 오케스트레이션 규칙. **매 세션 로드되므로 얇게 유지한다** |
 | [`docs/SystemDesign.md`](docs/SystemDesign.md) | **재설계 이후 SSOT** — 배포·데이터 모델·신뢰 경계·화면·이행 경로 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 엔진 내부 — 상태 스키마·KIS API·리스크 로직·카톡·안전장치 |
-| `docs/WORK-*.md` | 살아 있는 스펙 (단계 2 · 장전 룰화 · 후보 H · 백로그) |
-| [`docs/archive/`](docs/archive/) | 종결 스펙 17건. **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다** |
+| `docs/WORK-*.md` | 살아 있는 스펙 4건 — 장전 룰화(세션 6 남음) · 장전 2단계 트리거(미착수) · 후보 H(재판단) · 백로그 |
+| [`docs/archive/`](docs/archive/) | 종결 스펙 19건. **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다**(단계 1·2 스펙은 예외로 현행과 어긋나지 않는다) |
 
 **두 설계 문서가 겹치면 `SystemDesign.md`가 이긴다.** 2026-08-10 재설계 이후 문서이기 때문이다. `ARCHITECTURE.md`의 배포·디렉토리 서술에는 재설계 이전 상태가 남아 있을 수 있다.

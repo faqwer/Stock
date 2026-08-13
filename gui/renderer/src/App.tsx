@@ -14,6 +14,7 @@ import { useTheme } from './shared/hooks/useTheme'
 import sharedStyles from './shared/App.module.css'
 
 import DaemonControl from './components/DaemonControl'
+import GlossaryDialog from './components/GlossaryDialog'
 import MobileQrDialog from './components/MobileQrDialog'
 // 헤더의 설정 버튼은 설정 화면과 같은 버튼 스타일을 쓴다 — 웹과 공유하는 App.module.css에
 // Electron 전용 클래스를 새로 만들지 않는다.
@@ -70,6 +71,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
   const [qrOpen, setQrOpen] = useState(false)
+  const [glossaryOpen, setGlossaryOpen] = useState(false)
 
   const live = daemon.status
 
@@ -202,6 +204,7 @@ export default function App() {
             env={settings.env}
             onOpen={openSettings}
             onOpenQr={qrReady ? () => setQrOpen(true) : undefined}
+            onOpenGlossary={() => setGlossaryOpen(true)}
           />
 
           <DaemonControl daemon={daemon} premarket={premarket} />
@@ -305,6 +308,9 @@ export default function App() {
 
           {/* QR은 열려 있는 동안만 존재한다 — 닫으면 언마운트되어 payload가 메모리에 남지 않는다. */}
           {qrOpen && <MobileQrDialog onClose={() => setQrOpen(false)} />}
+
+          {/* 용어 가이드(S8b). 사전은 번들에 인라인돼 있어 IPC도 네트워크도 타지 않는다. */}
+          {glossaryOpen && <GlossaryDialog onClose={() => setGlossaryOpen(false)} />}
         </>
       )}
     </div>

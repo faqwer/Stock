@@ -187,6 +187,15 @@ function MagicLinkStep({ conn, onReset }: { conn: Connection; onReset: () => voi
             몇 분이 지나도 오지 않으면 아래 <strong>로그인이 안 되나요?</strong> 의 2번(Users 등록)을
             확인하세요.
           </p>
+          {/* S10 실측(2026-08-13)이 남긴 것 — "Email link is invalid or has expired"가 한 번 났고
+              재요청으로 풀렸다. **새 링크를 받으면 이전 링크가 그 즉시 무효가 되는데**, 화면에
+              그 사실을 알리는 문구가 없어 만료·네트워크 문제로 오해하기 쉬웠다. 링크를 두 번
+              이상 요청하는 것은 흔한 일이라 안내를 앞에 둔다. */}
+          <p className={styles.sentHint}>
+            링크를 눌렀는데 <strong>무효하거나 만료됐다</strong>고 나오면, 여러 번 요청했을 때
+            <strong> 가장 마지막에 온 메일</strong>의 링크인지 확인하세요 — 새로 받은 링크가 이전
+            링크를 무효로 만듭니다. 마지막 메일인데도 같다면 2번(Users 등록)을 확인하세요.
+          </p>
           <button type="button" className={styles.secondary} onClick={() => setSentTo(null)}>
             다른 주소로 다시 보내기
           </button>

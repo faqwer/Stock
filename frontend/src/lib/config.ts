@@ -150,7 +150,26 @@ export function consumeAuthError(): string | null {
   if (!code) return null
   stripFragment()
   const desc = params.get('error_description')
-  return desc ? `${desc} (${code})` : code
+  const raw = desc ? `${desc} (${code})` : code
+  return `${raw}${explainCallbackError(raw)}`
+}
+
+/**
+ * 콜백 오류 원문에 **다음에 뭘 할지**를 덧붙인다(§8.2.1 미해결 1건).
+ *
+ * **원문은 그대로 앞에 남긴다** — `explainOtpError`(발송 실패 쪽)와 같은 방침이다. 우리가
+ * 분류를 틀려도 사용자가 원인을 볼 수 있어야 한다.
+ *
+ * S10 실측(2026-08-13)에서 "Email link is invalid or has expired"가 났고 재요청으로 풀렸다.
+ * 원인은 옛 메일의 링크를 누른 것으로 추정된다 — **새 OTP를 발급하면 이전 것이 즉시 무효가
+ * 된다.** 문구만 보면 시간 만료로 읽히므로 사용자가 링크를 다시 받는 대신 원인을 엉뚱한 데서
+ * 찾는다. 흔한 경로라 여기서 닫는다.
+ */
+function explainCallbackError(raw: string): string {
+  if (/expired|invalid|otp/i.test(raw)) {
+    return ' — 링크를 여러 번 요청했다면 가장 마지막 메일의 링크만 유효합니다(새 링크가 이전 링크를 무효로 만듭니다). 마지막 메일인데도 같은 오류가 나면 Authentication → Users 에 이메일이 등록돼 있는지 확인하세요.'
+  }
+  return ''
 }
 
 /** fragment만 지운다 — 경로·쿼리와 히스토리 스택은 건드리지 않는다. */

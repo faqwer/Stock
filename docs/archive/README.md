@@ -12,11 +12,12 @@
 |------|------|
 | `SystemDesign.md` | 재설계(2026-08-10) 이후의 배포·데이터·UI **SSOT** |
 | `ARCHITECTURE.md` | 엔진 내부 — 상태 스키마·KIS 연동·리스크 로직·카톡 |
-| `WORK-2026-08-11-mobile-web-viewer.md` | 단계 2 (진행 중) |
-| `WORK-2026-08-10-supabase-mirror.md` | 단계 1 (완료 — 참조용) |
 | `WORK-2026-08-06-rule-based-premarket.md` | 장전 룰화 (세션 6 남음) |
-| `WORK-2026-08-05-h-candidates.md` | 후보 H — 단계 2에서 재판단 대상 |
+| `WORK-2026-08-05-h-candidates.md` | 후보 H — 재판단 대상 |
+| `WORK-2026-08-12-premarket-two-stage-trigger.md` | 장전 브리핑 2단계 자동화 (T0 실측 대기 — 미착수) |
 | `WORK-NEXT-backlog.md` | 살아 있는 백로그 |
+
+**단계 1·2 스펙은 2026-08-13에 여기로 내려왔다** — `WORK-2026-08-10-supabase-mirror.md`(단계 1 미러)와 `WORK-2026-08-11-mobile-web-viewer.md`(단계 2 모바일 웹, S1~S10 전 세션 완료). 둘 다 **현행 설계와 어긋나지 않는다** — 아래 "재설계 이전 전제" 주의는 그보다 오래된 문서들에 대한 것이다. 단계 2 스펙의 §17은 후속 단계로 넘어간 항목을 담고 있어 여전히 읽을 값이 있다.
 
 ## 주의 — 여기 문서는 재설계 이전 전제를 담는다
 

@@ -34,6 +34,15 @@ interface Props {
    * 이 줄에 함께 두는 이유: 상태 배지와 같은 flex 컨테이너에 있어야 높이·정렬이 맞는다.
    */
   onOpenQr?: () => void
+  /**
+   * 용어 가이드 모달 열기 (단계 2 S8b). **선행 조건이 없다** — `.env`와 무관한 설명이라
+   * 항상 눌린다.
+   *
+   * 이 줄에 두는 이유: 바로 왼쪽에 서는 배지들이 곧 설명 대상이다(`모의(paper)` ·
+   * `알림 꺼짐` · `모바일 조회 미완료`). 뜻을 모르는 낱말과 그 뜻을 찾는 버튼 사이의
+   * 거리를 0으로 만든다.
+   */
+  onOpenGlossary: () => void
 }
 
 interface Item {
@@ -44,7 +53,7 @@ interface Item {
   section: SettingsSection
 }
 
-export default function StatusBadges({ env, onOpen, onOpenQr }: Props) {
+export default function StatusBadges({ env, onOpen, onOpenQr, onOpenGlossary }: Props) {
   if (!env) return null
 
   const items: Item[] = []
@@ -152,6 +161,16 @@ export default function StatusBadges({ env, onOpen, onOpenQr }: Props) {
           모바일 QR
         </button>
       )}
+
+      <button
+        type="button"
+        className={`${styles.badge} ${styles.badgeAction}`}
+        onClick={onOpenGlossary}
+        title="화면에 나오는 용어의 뜻을 봅니다."
+      >
+        <span aria-hidden="true">📖</span>
+        용어
+      </button>
     </div>
   )
 }
