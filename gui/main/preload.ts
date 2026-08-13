@@ -21,6 +21,7 @@ export const CHANNELS = {
   premarketRun: 'premarket:run',
   premarketStatus: 'premarket:status',
   rolloverRun: 'rollover:run',
+  rolloverStatus: 'rollover:status',
   envRead: 'env:read',
   envSave: 'env:save',
   envMode: 'env:mode',
@@ -66,7 +67,8 @@ export interface PremarketApi {
  * 드라이런 테스트가 실보유 포지션의 손절선을 재배치한다.
  */
 export interface RolloverApi {
-  run(opts: { dryRun: boolean; preview: boolean }): Promise<unknown>
+  run(opts: { dryRun: boolean; preview: boolean; force?: boolean }): Promise<unknown>
+  status(): Promise<unknown>
 }
 
 /**
@@ -127,6 +129,7 @@ const premarket: PremarketApi = {
 const rollover: RolloverApi = {
   // dryRun·preview 검증도 main이 한다(위 daemon.start와 같은 이유).
   run: (opts) => ipcRenderer.invoke(CHANNELS.rolloverRun, opts),
+  status: () => ipcRenderer.invoke(CHANNELS.rolloverStatus),
 }
 
 const env: EnvApi = {

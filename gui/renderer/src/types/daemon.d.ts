@@ -1,6 +1,6 @@
 import type { DaemonStatus, IpcError } from '../hooks/useDaemon'
 import type { PremarketResponse, PremarketStatus } from '../hooks/usePremarket'
-import type { RolloverResponse } from '../hooks/useRollover'
+import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
 
 import type { Snapshot } from '../shared/types/snapshot'
@@ -40,7 +40,12 @@ declare global {
      * 테스트가 실보유 포지션의 손절선을 재배치한다. `preview`는 계산만 하고 저장하지 않는다.
      */
     rollover: {
-      run(opts: { dryRun: boolean; preview: boolean }): Promise<RolloverResponse | IpcError>
+      run(opts: {
+        dryRun: boolean
+        preview: boolean
+        force?: boolean
+      }): Promise<RolloverResponse | IpcError>
+      status(): Promise<RolloverStatus | IpcError>
     }
     /**
      * 로컬 설정(§7.1). **시크릿 값은 이 표면으로 내려오지 않는다** — `set: true/false`뿐이다.

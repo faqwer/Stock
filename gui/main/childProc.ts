@@ -69,11 +69,12 @@ export function scrub(text: string): string {
   return out
 }
 
-export function tail(text: string): string[] {
+/** @param lines 기본 상한을 넘겨야 하는 호출부용(재배치 요약은 종목별 내역이 본문이다). */
+export function tail(text: string, lines: number = TAIL_LINES): string[] {
   return scrub(text)
     .split(/\r?\n/)
     .filter((l) => l.trim() !== '')
-    .slice(-TAIL_LINES)
+    .slice(-lines)
     .map((l) => (l.length > TAIL_LINE_MAX ? `${l.slice(0, TAIL_LINE_MAX)}…` : l))
 }
 

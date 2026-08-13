@@ -91,13 +91,33 @@ export default function DaemonControl({ daemon, premarket, rollover }: Props) {
   // ★ **드라이런 짝을 화면이 정한다.** 워크플로우 C의 "드라이런으로 돌린 날은 1~3 전부
   //   드라이런"을 사람이 기억하게 두지 않는다 — 빠뜨리면 테스트가 실보유 종목의 손절선을
   //   바꾼다. 오늘 기동 이력이 없으면 짝을 알 수 없으므로 **아예 실행하지 않는다**(추측 금지).
-  const roDryRun = status.todayHeartbeat?.dryRun ?? null
-  const roDisabled = rollover.busy || status.running || roDryRun === null
+  //
+  // ★★ **다만 하트비트 하나로 끝내지 않는다**(리뷰 차단 지적). 그것은 오늘 **마지막** 기동의
+  //    모드라, 오전 실거래 → 오후 드라이런 테스트를 한 날에는 대상이 드라이런으로 잡히고
+  //    **실보유 포지션은 손대지 않은 채 "완료"로 끝난다.** 그래서 반대편 파티션에 남은
+  //    포지션 수를 함께 보여주고, 남아 있으면 그쪽도 돌릴 수 있게 한다.
+  const ro = rollover.status
+  const roDryRun = ro?.todayDryRun ?? null
+  const roDisabled = rollover.busy || status.running || ro === null
   const roBlockReason = status.running
     ? '데몬 가동 중에는 재배치하지 않습니다 — 데몬이 같은 파일을 덮어써 손절선 상향이 유실됩니다.'
-    : roDryRun === null
-      ? '오늘 데몬 기동 이력이 없어 드라이런 여부를 알 수 없습니다.'
+    : ro === null
+      ? '상태 조회 중…'
+      : roDryRun === null
+        ? '오늘 데몬 기동 이력이 없어 드라이런 여부를 확정할 수 없습니다 — 미리보기만 가능합니다.'
+        : null
+  // 반대편(대상이 아닌) 파티션. 거기 포지션이 남아 있으면 그날 §6.4가 반쪽만 도는 것이다.
+  const roOther =
+    ro && roDryRun !== null
+      ? {
+          dryRun: !roDryRun,
+          label: roDryRun ? '실거래' : '드라이런',
+          count: roDryRun ? ro.counts.real : ro.counts.dryrun,
+          rolled: roDryRun ? ro.rolledToday.real : ro.rolledToday.dryrun,
+        }
       : null
+  const roTargetRolled =
+    ro && roDryRun !== null ? (roDryRun ? ro.rolledToday.dryrun : ro.rolledToday.real) : false
 
   // ── 장전 브리핑 ──
   // 데몬 가동 중에는 막는다. 데몬은 틱마다 plan·regime을 다시 읽으므로 지금 갈아치우면
@@ -295,7 +315,7 @@ export default function DaemonControl({ daemon, premarket, rollover }: Props) {
             type="button"
             className={styles.btn}
             onClick={() => void rollover.run({ dryRun: roDryRun === true, preview: true })}
-            disabled={roDisabled}
+            disabled={rollover.busy || status.running || ro === null}
             title={roBlockReason ?? '계산 결과만 보여주고 저장하지 않습니다.'}
           >
             미리보기
@@ -303,33 +323,63 @@ export default function DaemonControl({ daemon, premarket, rollover }: Props) {
           <button
             type="button"
             className={styles.btn}
-            onClick={() => void rollover.run({ dryRun: roDryRun === true, preview: false })}
-            disabled={roDisabled}
+            onClick={() =>
+              void rollover.run({
+                dryRun: roDryRun === true,
+                preview: false,
+                // 오늘 이미 돌았으면 스크립트가 거부한다. 그걸 뚫는 것은 **명시적 재실행**이다
+                // — 버튼 문구가 바뀌므로 사용자가 무엇을 하는지 알고 누른다.
+                force: roTargetRolled,
+              })
+            }
+            disabled={roDisabled || roDryRun === null}
             title={roBlockReason ?? '재배치 결과를 저장합니다.'}
           >
-            재배치 실행
+            {roTargetRolled ? '다시 재배치 (오늘 이미 실행됨)' : '재배치 실행'}
           </button>
           {/* 어느 파티션을 건드리는지 **누르기 전에** 보인다. 배지 없이 실행 버튼만 두면
               드라이런과 실거래를 구분할 방법이 화면에 없다. */}
-          {roDryRun !== null && (
+          {roDryRun !== null && ro && (
             <span className={roDryRun ? styles.hint : styles.warn}>
-              대상: {roDryRun ? '드라이런 포지션' : '실거래 포지션'} (오늘 데몬 기동 기준)
+              대상: {roDryRun ? '드라이런' : '실거래'} 포지션{' '}
+              {roDryRun ? ro.counts.dryrun : ro.counts.real}건 (오늘 데몬 기동 기준)
             </span>
           )}
           {rollover.busy && <span className={styles.hint}>실행 중…</span>}
         </div>
 
         {roBlockReason && !rollover.busy && <p className={styles.note}>{roBlockReason}</p>}
+
+        {/* ★ 반대편 파티션에 포지션이 남아 있으면 그날 §6.4가 반쪽만 돈 것이다.
+            조용히 넘어가면 그쪽 손절선이 어제 값에 머무는데 화면은 "완료"라고 말한다. */}
+        {roOther && roOther.count > 0 && !roOther.rolled && (
+          <p className={styles.alert}>
+            ▲ <strong>{roOther.label}</strong> 파티션에도 포지션 {roOther.count}건이 남아 있습니다
+            — 오늘 재배치되지 않았습니다.{' '}
+            <button
+              type="button"
+              className={styles.copyBtn}
+              onClick={() =>
+                void rollover.run({ dryRun: roOther.dryRun, preview: false, force: false })
+              }
+              disabled={roDisabled}
+            >
+              {roOther.label}도 재배치
+            </button>
+          </p>
+        )}
+
         {rollover.actionError && <p className={styles.alert}>{rollover.actionError}</p>}
 
         {rollover.last?.output && rollover.last.output.length > 0 && (
           <details className={styles.logBlock} open>
             <summary className={styles.logToggle}>
               {rollover.last.ok
-                ? `재배치 ${rollover.last.preview ? '미리보기' : '완료'} · ${
+                ? `${rollover.last.preview ? '미리보기' : '재배치 완료'} · ${
                     rollover.last.dryRun ? '드라이런' : '실거래'
-                  }`
+                  }${rollover.last.result === 'alert' ? ' · ⚠️ 손절선 없는 포지션 있음' : ''}`
                 : `실패 (exit ${rollover.last.exitCode ?? '—'})`}
+              {rollover.last.at ? ` · ${fmtClock(rollover.last.at)}` : ''}
             </summary>
             <pre className={styles.log}>{rollover.last.output.join('\n')}</pre>
           </details>

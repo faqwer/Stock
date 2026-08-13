@@ -32,7 +32,13 @@ interface Candidate {
  * 손절선이 통째로 없어진다(SystemDesign §3.5).
  */
 export interface Roots {
-  /** 코드가 사는 곳 — `engine/` · `scripts/` · `frontend/` */
+  /**
+   * 코드가 사는 곳 — `engine/` · `scripts/` · `supabase/`. 설치본에서는 `resources/`다.
+   *
+   * **런타임 파일을 여기 쓰지 않는다.** 설치본에서 이곳은 NSIS가 관리하는 영역이라
+   * 재설치 한 번에 사라진다(§3.5). `frontend/`는 더 이상 목록에 없다 — 웹은 Supabase를
+   * 읽고, 마지막 남아 있던 스냅샷 경로도 단계 2.5 S1에서 데이터 루트로 옮겼다.
+   */
   repo: string
   /** 런타임 파일이 사는 곳 — `.env` · `state/` · `logs/` · `cache/` */
   data: string

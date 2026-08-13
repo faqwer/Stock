@@ -29,6 +29,10 @@ extraResources:
     to: engine
   - from: ../scripts
     to: scripts
+    # 회귀 테스트는 개발자 도구다 — 설치본에서 부를 경로가 없다.
+    filter:
+      - '**/*'
+      - '!test-*.mjs'
   - from: ../supabase
     to: supabase
 

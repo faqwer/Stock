@@ -78,6 +78,19 @@ export function setPremarketProbe(probe: () => boolean): void {
   premarketBusy = probe
 }
 
+/**
+ * 익일 라인 재배치가 도는 중인지 묻는 훅. `rollover.ts`가 등록한다 (단계 2.5 S5).
+ *
+ * **위와 같은 역방향 가드다.** `rollover.ts`도 시작 시점에 데몬 가동 여부를 보지만, 그 사이에
+ * 기동 버튼이 눌리면 데몬이 틱마다 `positions.json`을 read-modify-write하면서 **재배치 결과를
+ * 통째로 덮어쓴다**(백로그 후보 E-1). 손절선 상향이 조용히 사라지는 형태라 다음 날 아침까지
+ * 아무도 모른다. 재배치는 몇 초로 짧지만, 창이 좁다고 한쪽만 막으면 그 좁은 창이 곧 사고다.
+ */
+let rolloverBusy: () => boolean = () => false
+export function setRolloverProbe(probe: () => boolean): void {
+  rolloverBusy = probe
+}
+
 /** 같은 훅을 설정 저장(`settings.ts`)도 본다 — 브리핑이 도는 중에는 `.env`를 고치지 않는다. */
 export function premarketRunning(): boolean {
   return premarketBusy()
@@ -332,6 +345,14 @@ function startDaemon(roots: Roots, dryRun: boolean) {
     return {
       error:
         '장전 브리핑이 실행 중입니다 — 계획 파일이 아직 쓰이는 중이라 지금 기동하면 데몬이 반쪽 계획을 읽습니다. 완료 후 기동하십시오.',
+      code: 409,
+    }
+  }
+
+  if (rolloverBusy()) {
+    return {
+      error:
+        '익일 라인 재배치가 실행 중입니다 — 지금 기동하면 데몬이 포지션 파일을 덮어써 손절선 상향이 유실됩니다. 완료 후 기동하십시오.',
       code: 409,
     }
   }

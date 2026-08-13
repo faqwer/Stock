@@ -22,27 +22,36 @@
  *   --dry-run  드라이런 포지션(positions.dryrun.json)을 대상으로 한다. daemon·settle-day의
  *              같은 플래그와 의미가 같다. 붙이지 않으면 실거래 포지션을 재배치한다.
  *   --preview  계산 결과만 출력하고 저장하지 않는다. (구 --dry-run의 동작)
+ *   --force    같은 날 재실행 금지를 푼다. 기본은 거부다 — 이 스크립트는 멱등이 아니라
+ *              실행할 때마다 holdingDays가 +1이고, 그것이 익일 시초가 청산을 앞당긴다.
+ *
+ * 종료 코드: 0=정상 · 1=실패(저장 안 됨) · **2=저장됨 + 손절선 없는 포지션 경보**.
+ * 2를 1과 뭉치면 호출부가 "실패"로 접고 사용자가 다시 눌러 holdingDays를 또 올린다.
  *
  * ⚠️ --dry-run은 2026-08-03에 의미가 바뀌었다. 이전에는 "저장 안 함"이었으나, 같은 플래그가
  * 스크립트마다 다르게 해석되면 드라이런 테스트 후 이 스크립트를 플래그 없이 돌려 실거래
  * 포지션의 손절선을 재배치하는 사고가 난다. 저장 억제는 --preview로 분리했다.
  */
 
+import { kstParts } from '../engine/calendar.mjs'
 import { isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
 
 const args = process.argv.slice(2)
 // 오타(`--dryrun`, `--dry-run=1`)를 조용히 무시하면 실거래 포지션이 재배치된다 —
 // holdingDays 증가와 eodExit 예약은 익일 시초가 매도로 이어진다. 모르는 인자는 즉시 거부.
-const KNOWN_ARGS = new Set(['--dry-run', '--preview'])
+const KNOWN_ARGS = new Set(['--dry-run', '--preview', '--force'])
 const unknown = args.filter((a) => !KNOWN_ARGS.has(a))
 if (unknown.length) {
-  process.stderr.write(`알 수 없는 인자: ${unknown.join(' ')}\n사용 가능: --dry-run, --preview\n`)
+  process.stderr.write(
+    `알 수 없는 인자: ${unknown.join(' ')}\n사용 가능: --dry-run, --preview, --force\n`,
+  )
   process.exit(1)
 }
 
 const DRY_RUN = args.includes('--dry-run')
 const PREVIEW = args.includes('--preview')
+const FORCE = args.includes('--force')
 const POSITIONS_FILE = positionsPath(DRY_RUN)
 
 const positionsData = readJSON(POSITIONS_FILE)
@@ -50,6 +59,32 @@ if (!positionsData?.positions?.length) {
   // 어느 파일을 봤는지 밝힌다 — 플래그를 잘못 줘서 빈 파일을 읽은 것과 진짜 무포지션이 구분된다.
   console.log(`보유 포지션 없음 — rollover 스킵 (${DRY_RUN ? '드라이런' : '실거래'}: ${POSITIONS_FILE})`)
   process.exit(0)
+}
+
+// ---------- 멱등성 가드 (하루 1회) ----------
+//
+// ★★ **이 스크립트는 멱등이 아니다.** 실행할 때마다 `holdingDays`가 +1이고, 그 값이
+//    `holdingDays > 5 && pnlPct < 2` 조건으로 **익일 시초가 전량 청산(eodExit)** 을 예약한다.
+//    두 번 돌면 보유 4일 포지션이 6일이 되어 팔리지 않아야 할 종목이 팔린다.
+//
+//    CLI 시절에는 명령을 두 번 타이핑해야 했지만, 단계 2.5 S5가 이 경로를 **원클릭**으로
+//    만들었다 — 게다가 손절선 없는 포지션 경보가 exit≠0으로 나가면 화면이 "실패"로 보여
+//    사용자가 다시 누르기 쉽다. 저장된 `rolledOverAt`을 읽어 같은 날 재실행을 막는다.
+//    (그 필드는 지금까지 쓰기만 하고 읽는 곳이 없었다.)
+//
+//    `--force`는 의도적 재실행용이다. 날짜가 바뀌면 자동으로 풀린다.
+const rolledOverAt = positionsData.rolledOverAt
+if (!PREVIEW && !FORCE && rolledOverAt) {
+  const p = kstParts(new Date(rolledOverAt))
+  const t = kstParts()
+  if (p.y === t.y && p.m === t.m && p.d === t.d) {
+    process.stderr.write(
+      `오늘 이미 재배치했다 (${rolledOverAt}). 다시 돌리면 holdingDays가 또 +1 되어\n` +
+        `보유일 조건(>5일)이 앞당겨지고 익일 시초가 청산이 잘못 예약된다.\n` +
+        `→ 계산만 보려면 --preview, 의도적 재실행이면 --force.\n`,
+    )
+    process.exit(1)
+  }
 }
 
 const regime = readJSON(statePath('regime.json'))
@@ -230,5 +265,9 @@ if (unarmed.length) {
       `→ state/regime.json 파라미터를 확인하고 손절선을 직접 설정하거나 trade-strategist를 호출한다.\n` +
       `  (재배치 자체는 저장됐다. 데몬도 기동 시 같은 종목을 경보한다.)\n`,
   )
-  process.exit(1)
+  // ★ **exit 1이 아니라 2다.** 1로 나가면 호출부(단계 2.5 S5의 GUI)가 "재배치 실패"로 접고,
+  //   사용자는 저장이 안 된 줄 알고 **다시 누른다** — 그러면 위 멱등성 가드가 막아 주긴 하지만
+  //   그 전에는 holdingDays가 또 올라갔다. "저장은 됐고 경보가 있다"는 세 번째 상태이므로
+  //   코드도 세 번째 값이어야 한다. 0=정상 · 1=실패(저장 안 됨) · 2=저장됨+경보.
+  process.exit(2)
 }
