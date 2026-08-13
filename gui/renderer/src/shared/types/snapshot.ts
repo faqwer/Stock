@@ -1,7 +1,7 @@
 /**
  * 대시보드가 소비하는 스냅샷 스키마.
  * 생성자: scripts/settle-day.mjs (docs/ARCHITECTURE.md §11)
- * 위치: frontend/public/state/snapshot.json
+ * 위치: 데이터 루트(`STOCK_ROOT`)의 state/snapshot.json — 드라이런은 state/snapshot.dryrun.json
  */
 
 export type Regime = 'UPTREND' | 'SIDEWAYS' | 'CORRECTION' | 'DOWNTREND'

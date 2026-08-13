@@ -508,10 +508,16 @@ export async function registerDaemonControl(roots: Roots): Promise<void> {
 
   ipcMain.handle(CHANNELS.stop, () => guard(() => stopDaemon()))
 
-  // 매 호출마다 파일을 다시 읽는다. 렌더러 번들에 복사된 사본을 쓰면 장후 정산·웹 푸시로
-  // 파일이 갱신돼도 화면은 빌드 시점에 멈춘다(국면·관심종목·체결이 전부 정지 화면).
+  // 매 호출마다 파일을 다시 읽는다. 렌더러 번들에 복사된 사본을 쓰면 장후 정산으로 파일이
+  // 갱신돼도 화면은 빌드 시점에 멈춘다(국면·관심종목·체결이 전부 정지 화면).
   // 부재는 null — 렌더러의 기존 "스냅샷 없음" 표시가 그대로 산다.
+  //
+  // ★ **`roots.data`다 — `roots.repo`가 아니다**(단계 2.5 S1). 옛 경로는 코드 루트의
+  //   `frontend/public/state/`였는데, 웹이 스냅샷을 git으로 읽던 시절의 잔재였다. 설치본에는
+  //   `frontend/`가 없고 코드 루트는 NSIS가 지우는 영역이라 런타임 산출물이 살 곳이 아니다.
+  //   `settle-day.mjs`의 쓰기 경로(`statePath`)와 **같은 루트를 봐야 한다** — 어긋나면 정산은
+  //   성공하는데 화면만 옛 값에서 멈춘다.
   ipcMain.handle(CHANNELS.snapshot, () =>
-    guard(() => readJsonFile(resolve(roots.repo, 'frontend', 'public', 'state', 'snapshot.json'))),
+    guard(() => readJsonFile(resolve(roots.data, 'state', 'snapshot.json'))),
   )
 }

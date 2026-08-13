@@ -35,9 +35,9 @@ export interface DaemonApi {
 }
 
 /**
- * 리포의 `frontend/public/state/snapshot.json`을 매 호출마다 다시 읽는다.
+ * 데이터 루트의 `state/snapshot.json`을 매 호출마다 다시 읽는다.
  * 렌더러 번들에 복사된 사본을 쓰면 빌드 시점에 화면이 고정된다(장후 정산이 반영 안 됨).
- * 경로는 main이 repoRoot 기준으로 고정한다 — 여기도 인자가 없다.
+ * 경로는 main이 dataRoot 기준으로 고정한다 — 여기도 인자가 없다.
  */
 export interface SnapshotApi {
   read(): Promise<unknown>

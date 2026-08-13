@@ -25,7 +25,7 @@ declare global {
       start(dryRun: boolean): Promise<{ pid: number | undefined; dryRun: boolean } | IpcError>
       stop(): Promise<{ stopped: true } | IpcError>
     }
-    /** `frontend/public/state/snapshot.json`을 매 호출 리포에서 다시 읽는다. null=파일 부재. */
+    /** 데이터 루트의 `state/snapshot.json`을 매 호출 다시 읽는다. null=파일 부재. */
     snapshot: {
       read(): Promise<Snapshot | null | IpcError>
     }

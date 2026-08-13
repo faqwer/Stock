@@ -8,7 +8,8 @@ import type { Snapshot } from '../shared/types/snapshot'
  * 웹은 `fetch('state/snapshot.json')`으로 정적 파일을 받지만, Electron 렌더러는
  * `loadFile()`로 연 빌드 산출물이라 그 방식이 통하지 않는다(§WORK-2026-08-05-electron-gui
  * 아키텍처 결정 4 — `state:snapshot` IPC). `window.snapshot.read()`가 매 호출마다
- * main에서 리포의 `frontend/public/state/snapshot.json`을 다시 읽어 돌려준다.
+ * main에서 **데이터 루트**의 `state/snapshot.json`을 다시 읽어 돌려준다(단계 2.5 S1에서
+ * 코드 루트의 `frontend/public/state/`에서 옮겼다 — 설치본에는 `frontend/`가 없다).
  *
  * **폴링 주기: 5초.** 원본(웹)의 30초는 `fetch` 네트워크 왕복 비용을 감안한 값이었다.
  * IPC는 로컬 파일 읽기라 그 비용이 없고, 이미 `useDaemon`이 5초 틱으로 돌고 있어
@@ -45,7 +46,7 @@ export function useSnapshot(): SnapshotState {
         if (res === null) {
           setState({
             status: 'error',
-            message: '스냅샷 파일이 없습니다 (frontend/public/state/snapshot.json)',
+            message: '스냅샷 파일이 없습니다 (데이터 폴더의 state/snapshot.json)',
           })
           return
         }

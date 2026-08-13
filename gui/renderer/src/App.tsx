@@ -42,10 +42,12 @@ import { useSnapshot } from './hooks/useSnapshot'
  * ── 스냅샷 로딩 경로 ──
  * Electron은 `vite build` 산출물을 `loadFile()`로 여는 구조라(§아키텍처 결정 1) 정적 파일
  * fetch를 쓰면 렌더러 빌드 시점에 스냅샷이 고정된다. 그래서 `./hooks/useSnapshot`
- * (`window.snapshot.read()` = IPC `state:snapshot`)을 쓴다. main이 매 호출마다 리포의
- * `frontend/public/state/snapshot.json`을 다시 읽으므로 장후 정산 결과가 **재빌드 없이**
- * 이 화면에 반영된다(§검증 4). 그 파일을 git으로 밀어 올리던 "웹 갱신"은 S9에서 폐기했다 —
- * 웹이 스냅샷을 읽지 않게 되어(S2b) 읽는 사람 없는 데이터를 커밋하고 있었다.
+ * (`window.snapshot.read()` = IPC `state:snapshot`)을 쓴다. main이 매 호출마다 **데이터 루트**의
+ * `state/snapshot.json`을 다시 읽으므로 장후 정산 결과가 **재빌드 없이** 이 화면에
+ * 반영된다(§검증 4). 그 파일을 git으로 밀어 올리던 "웹 갱신"은 S9에서 폐기했고(웹이 스냅샷을
+ * 읽지 않게 되어 읽는 사람 없는 데이터를 커밋하고 있었다), 코드 루트의
+ * `frontend/public/state/`에 남아 있던 위치도 단계 2.5 S1에서 데이터 루트로 옮겼다 —
+ * 설치본에는 `frontend/`가 없다.
  * 장중 포지션은 추가로 `window.daemon.status()`의 라이브 오버레이로 갱신되므로(위 useMemo)
  * "보유 포지션" 카드는 스냅샷 폴링 주기보다도 더 자주 최신화된다.
  *

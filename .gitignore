@@ -33,13 +33,15 @@ state/
 cache/
 kis-token-cache.json
 
-# 스냅샷도 커밋하지 않는다 (단계 2 S2b·S9).
-# 예전에는 `!frontend/public/state/` 예외로 커밋했다 — 웹이 이 파일을 git에서 읽었고
-# webPush.ts가 자동으로 add·commit·push했기 때문이다. 웹은 이제 Supabase를 읽고(S2b)
-# webPush.ts는 폐기됐다(S9). 남은 소비자는 로컬 GUI뿐이라 커밋할 이유가 사라졌다.
+# 스냅샷도 커밋하지 않는다. 이제 위 `state/`가 그 일을 한다 — 단계 2.5 S1에서 실거래
+# 스냅샷을 `frontend/public/state/`에서 데이터 루트 `state/snapshot.json`으로 옮겼다
+# (설치본에는 `frontend/`가 없어 그 경로로는 장후 정산이 죽는다).
 #
-# **예외를 되살리지 마라.** settle-day.mjs는 이 파일을 계속 쓰므로, 예외가 있으면
-# `git add -A` 한 번에 다시 딸려 들어간다.
+# 아래 줄은 **빈 디렉터리에 대한 잔존 방어**다. 예전에는 `!frontend/public/state/` 예외로
+# 스냅샷을 커밋했다 — 웹이 이 파일을 git에서 읽었고 webPush.ts가 자동으로 add·commit·push
+# 했기 때문이다(웹은 S2b에서 Supabase로 갈아탔고 webPush.ts는 S9에서 폐기했다).
+#
+# **예외를 되살리지 마라. 그 경로에 스냅샷을 다시 쓰지도 마라.**
 frontend/public/state/
 
 # Editor / OS
