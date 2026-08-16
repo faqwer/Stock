@@ -1,0 +1,215 @@
+/**
+ * 명령 큐 소비 루프 (docs/SystemDesign.md §5.3 · docs/WORK-2026-08-16-stage-3-command-queue.md ②·③·④ S2)
+ *
+ * **왜 미러(engine/mirror/)와 별도인가.**
+ *   미러는 push 채널이고 여기는 pull 채널이다. 관심사·실패 처리·데이터 흐름 방향이 다르다.
+ *   또 미러는 "실패해도 매매를 안 막는" 데서 끝나지만, 이 모듈은 **원격 STOP 이 안전에 직결**
+ *   되므로 로그·경보 정책이 별도다(스펙 §③-9). 그러나 rest.mjs 의 HTTP 계층·시크릿 마스킹·
+ *   MirrorError 는 그대로 재사용한다.
+ *
+ * **원자성 지점(경쟁 조건).**
+ *   두 데몬이 동시에 같은 행을 집을 수 있다(다른 데이터 루트 · 다른 계좌라 accountLock 이
+ *   못 잡는 경우). claim UPDATE 에 `claimed_at=is.null` 필터를 걸어 PostgREST 가
+ *   `return=representation` 으로 반환하는 **행 수** 로 승자를 가른다. 0행이면 이미 다른
+ *   데몬이 가져간 상태 — 조용히 다음 명령으로 넘어간다.
+ *
+ * **매매 인질 금지(스펙 불변식 4).**
+ *   폴링 실패는 다음 주기 재시도. 어떤 예외도 데몬 tick 을 막지 않는다.
+ *
+ * **`start` 방어적 no-op.**
+ *   웹 경로는 RLS 로 START INSERT 가 막혀 있지만, service_role 이 INSERT 한 START 는
+ *   여기 도달할 수 있다. §4.2 비대칭이 무너지지 않게 무조건 no-op + done 처리한다.
+ */
+
+import { readConfig, patch, select, MirrorError, scrubKey } from './mirror/rest.mjs'
+
+const POLL_SEC = 10
+const CLAIM_LIMIT = 5 // 한 폴에 최대 몇 건까지 집는지 — backlog 폭주 시 tick 도 굶지 않게 상한
+
+const state = {
+  cfg: null,
+  enabled: false,
+  timer: null,
+  polling: false, // 재귀 setTimeout 이라 겹침은 원리적으로 없지만, 방어적으로 guard
+  stopped: false,
+  onStop: null,
+  log: () => {},
+  notify: () => Promise.resolve({ ok: false }),
+}
+
+/** 미러와 같은 접두어로 로그를 낸다 — daemon.mjs 의 markLog 게이트가 이 접두어를 걸러낸다. */
+function plog(msg) {
+  state.log(`[commands] ${msg}`)
+}
+
+/**
+ * 폴러 기동. **미러가 활성일 때만 부른다** — 미설정이면 원격 STOP 자체가 없어 정합.
+ *
+ * @param {{ onStop: () => void, log?: (m: string) => void, notify?: (m: string) => Promise<any> }} opts
+ * @returns {{ enabled: boolean, reason?: string }}
+ */
+export function startCommandPoller({ onStop, log = () => {}, notify } = {}) {
+  if (typeof onStop !== 'function') throw new Error('startCommandPoller: onStop 콜백이 필요합니다')
+  state.log = log
+  state.onStop = onStop
+  state.notify = typeof notify === 'function' ? notify : () => Promise.resolve({ ok: false })
+  state.stopped = false
+
+  let cfg
+  try {
+    cfg = readConfig()
+  } catch (e) {
+    plog(`설정 오류 — 폴러 비활성: ${e.message}`)
+    return { enabled: false, reason: e.message }
+  }
+  if (!cfg) {
+    plog('SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY 미설정 — 폴러 비활성 (원격 STOP 없음)')
+    return { enabled: false, reason: '미설정' }
+  }
+  state.cfg = cfg
+  state.enabled = true
+  plog(`활성화 — ${POLL_SEC}초 폴링`)
+  schedule()
+  return { enabled: true }
+}
+
+/** 정상 종료 경로에서 호출. 재귀 타이머를 끊는다. */
+export function stopCommandPoller() {
+  state.stopped = true
+  if (state.timer) clearTimeout(state.timer)
+  state.timer = null
+}
+
+function schedule() {
+  if (state.stopped || !state.enabled) return
+  // 재귀 setTimeout — setInterval 로 하면 이전 폴링이 안 끝난 채 다음이 시작될 수 있다.
+  state.timer = setTimeout(run, POLL_SEC * 1000)
+  // unref: 폴러 타이머가 데몬 종료를 붙잡지 않게. 정상 종료 경로에서는 stopCommandPoller 가
+  // 명시적으로 clear 하지만, 크래시 경로에서도 이벤트 루프가 대기하지 않게 보장한다.
+  state.timer.unref?.()
+}
+
+async function run() {
+  if (state.polling || state.stopped) return schedule()
+  state.polling = true
+  try {
+    await pollOnce()
+  } catch (e) {
+    // 폴링 실패는 로그만 남기고 다음 주기 재시도(미러 정책 확장). tick 은 이 예외를 못 본다.
+    plog(`폴링 실패(무시): ${scrubKey(String(e?.message ?? e), state.cfg?.key)}`)
+  } finally {
+    state.polling = false
+    schedule()
+  }
+}
+
+/**
+ * 미소비 명령 1건 이상을 집어 실행한다.
+ *
+ * 순서:
+ *   1) SELECT 로 pending 목록 조회 (claimed_at is null, 오래된 순, limit)
+ *   2) 각 행에 대해 claim UPDATE (원자성 필터 = `claimed_at=is.null`)
+ *   3) 성공적으로 claim 한 행만 실행 — 실패(0행)는 다른 데몬이 이미 가져간 것
+ *   4) 실행 결과를 UPDATE (status = 'done' | 'failed', done_at, result)
+ */
+async function pollOnce() {
+  const cfg = state.cfg
+  if (!cfg) return
+
+  let pending
+  try {
+    pending = await select(
+      cfg,
+      'daemon_commands',
+      `select=id,command,idempotency_key,requested_from&claimed_at=is.null&status=eq.pending&order=requested_at.asc&limit=${CLAIM_LIMIT}`,
+    )
+  } catch (e) {
+    if (e instanceof MirrorError && e.isMissingSchema) {
+      // v5 미적용 — 데몬이 스키마를 뒤에서 올리고 있거나(schema.mjs), 사용자가 아직 selftest
+      // 를 안 돌린 상태. 재시도해도 곧 사라질 오류라 시끄럽게 만들지 않는다.
+      plog('daemon_commands 테이블 없음 — 스키마 v5 대기 중. 다음 폴링 때 재시도.')
+      return
+    }
+    throw e
+  }
+  if (!Array.isArray(pending) || pending.length === 0) return
+
+  for (const row of pending) {
+    await claimAndExecute(cfg, row)
+  }
+}
+
+/**
+ * 1건 claim → 실행 → 결과 기록.
+ *
+ * **claim UPDATE 는 원자적이다.** `claimed_at=is.null` 필터가 통과하는 행이 0행이면 이미
+ * 다른 데몬(또는 같은 데몬의 이전 폴에 대한 뒷북)이 집어간 상태다. 성공한 쪽만 실행한다.
+ *
+ * `return=representation` 은 rest.js:patch 의 기본값을 그대로 쓴다 — 반환 배열 길이가
+ * 승자 판별의 유일한 지점이다.
+ */
+async function claimAndExecute(cfg, row) {
+  const nowIso = new Date().toISOString()
+  let claimed
+  try {
+    claimed = await patch(
+      cfg,
+      'daemon_commands',
+      `id=eq.${row.id}&claimed_at=is.null`,
+      { claimed_at: nowIso, status: 'claimed' },
+    )
+  } catch (e) {
+    plog(`claim 실패 (id=${row.id}): ${scrubKey(String(e?.message ?? e), cfg.key)}`)
+    return
+  }
+  if (!Array.isArray(claimed) || claimed.length === 0) {
+    // 다른 데몬이 이미 집어감. 정상 흐름.
+    return
+  }
+
+  await execute(cfg, row)
+}
+
+/**
+ * 실행 본체. STOP 은 `onStop()` 콜백만 부르고 결과 UPDATE 로 마감한다.
+ * shutdown 자체는 daemon.mjs 의 while 루프가 tick 경계에서 결정한다(스펙 §③-4).
+ */
+async function execute(cfg, row) {
+  const cmd = String(row.command ?? '').toUpperCase()
+  let status = 'done'
+  let result
+
+  try {
+    if (cmd === 'STOP') {
+      state.onStop()
+      result = '수신 · 종료 예약'
+    } else if (cmd === 'START') {
+      // §4.2 비대칭 방어 — 여기 도달했다는 것은 service_role 이 넣었다는 뜻이다.
+      // 명세상 자동 START 폴백은 없다(스펙 §③-3). 무조건 no-op + done 마킹으로 큐에서 뺀다.
+      result = 'START는 로컬 GUI에서만 처리됩니다 — 이 명령은 폐기됩니다'
+      plog(`START 명령 무시 (id=${row.id}, from=${row.requested_from ?? '?'})`)
+    } else {
+      status = 'failed'
+      result = `알 수 없는 명령: ${cmd}`
+      plog(`알 수 없는 명령 (id=${row.id}, command=${cmd})`)
+    }
+  } catch (e) {
+    status = 'failed'
+    result = `실행 예외: ${e?.message ?? e}`.slice(0, 500)
+    plog(`실행 예외 (id=${row.id}): ${result}`)
+  }
+
+  // 결과 UPDATE. 실패해도 tick 을 막지 않고 다음 폴링에서 이 행은 status='claimed' 라
+  // 다시 잡히지 않는다(SELECT 필터가 status=eq.pending). result 기록만 유실될 뿐이다.
+  try {
+    await patch(
+      cfg,
+      'daemon_commands',
+      `id=eq.${row.id}`,
+      { status, done_at: new Date().toISOString(), result },
+      'return=minimal',
+    )
+  } catch (e) {
+    plog(`결과 기록 실패 (id=${row.id}, status=${status}): ${scrubKey(String(e?.message ?? e), cfg.key)}`)
+  }
+}

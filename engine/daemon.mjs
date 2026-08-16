@@ -58,6 +58,7 @@ import {
   markWatchlist,
   stopMirror,
 } from './mirror/index.mjs'
+import { startCommandPoller, stopCommandPoller } from './commands.mjs'
 import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from './state.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -249,6 +250,13 @@ let dailyLossSettledLogged = false // "청산 완료" 로그 1회
 const dailyLossGivenUpAlerted = new Set() // 포기 경보는 티커당 1회
 let dailyLossOverdueAlerted = false // 데드라인 경보 1회
 
+// 원격 STOP flag (WORK-2026-08-16 §③-4). 명령 큐 폴러가 세우고, tick 은 신규 진입만 스킵한다.
+// 종료 자체는 main() while 루프가 tick 완료 후 결정한다 — in-flight 매도·pending 해제가
+// 반쪽에서 잘리지 않게. SIGTERM 자기전송이 아닌 이유가 이것이다.
+let shutdownRequested = false
+// tick 이 60초 넘게 안 끝나는 병리적 상황용 fail-safe(스펙 §③-4 후단).
+const SHUTDOWN_DEADLINE_SEC = 60
+
 // 당일 손익 지표 (§6.1-5)
 let baseEquityKRW = 0 // 당일 시작 자산. 기동 시 확정 후 불변 — 분모가 수축하면 과잉 트립한다
 let realizedPnlToday = 0 // 당일 실현손익 누계(원)
@@ -308,11 +316,13 @@ async function tick() {
   // 2) 보유 종목 리스크 판정 (10s)
   await maybeHoldingPass(positionsData, phase)
 
-  // 3) 신규 진입 (60s, 15:15 이전)
+  // 3) 신규 진입 (60s, 15:15 이전). shutdownRequested 는 매도·pending 해제는 건드리지 않고
+  // 여기만 막는다(스펙 §③-4 — "매도·pending 해제는 계속. 신규 진입만 스킵").
   if (
     canOpenNewPosition() &&
     !dailyLossTripped &&
     !entryFrozen &&
+    !shutdownRequested &&
     now - lastWatchTick >= POLL_WATCH_SEC &&
     plan?.candidates?.length
   ) {
@@ -325,7 +335,7 @@ async function tick() {
       // 앞에만 두면 같은 반복이 그대로 내려가 강제 청산 중에 매수 1건을 낸다(§6.1 우선순위).
       // canOpenNewPosition()도 다시 본다 — 인터리브로 루프가 수십 초 늘어나 15:15 컷오프를
       // 넘길 수 있는데, 틱 시작의 판정을 그대로 쓰면 마감 후 진입이 나간다(§6.3).
-      if (entryFrozen || dailyLossTripped || !canOpenNewPosition()) break
+      if (entryFrozen || dailyLossTripped || shutdownRequested || !canOpenNewPosition()) break
 
       const q = await fetchPriceSafe(c.ticker)
       if (!q) continue
@@ -416,7 +426,7 @@ async function maybeHoldingPass(positionsData, phase) {
   // 일일 손실 한도 — 임계 판정은 1회만 (§6.1-5)
   const pnlPct = dailyPnlPct(positionsData.positions)
   if (!dailyLossTripped && isDailyLossBreached(pnlPct, maxDailyLossPct)) {
-    dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 3곳이 이 플래그를 본다
+    dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 2곳이 이 플래그를 본다
     dailyLossTrippedAt = nowSec
     log(`⚠️ 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%) — 전 포지션 시장가 청산`)
     notifySafe(
@@ -1060,13 +1070,47 @@ async function main() {
   // 미설정·부트스트랩 미적용·네트워크 장애 어느 경우에도 던지지 않고 조용히 비활성으로 간다.
   // 여기가 감시 준비(잔고 대조·손절선 점검)보다 **뒤**인 이유: 클라우드 왕복이 개장 전 시간을
   // 먹더라도 손절 감시 준비가 먼저 끝나 있어야 한다.
-  await initMirror({ dryRun: DRY_RUN, mode: MODE, log })
+  const mirrorResult = await initMirror({ dryRun: DRY_RUN, mode: MODE, log })
   markPositions(startupPositions)
   markPlanAndRegime(regimeRaw, loadTodayPlan())
   markDailyRiskIfChanged(startupPositions)
   // 장중 재기동이면 커서 뒤에 오늘치 체결이 남아 있다. 여기서 한 번 밀지 않으면 다음 매매
   // 이벤트가 날 때까지 웹에 안 뜬다 — 조용한 오후에는 그게 장 마감까지다.
   markTrades()
+
+  // ── 명령 큐 폴러 (WORK-2026-08-16 §④ S2). 미러가 활성일 때만 켠다 — Supabase 미설정이면
+  // 원격 STOP INSERT 자체가 있을 수 없어 폴러도 없는 게 정합이다. 폴러가 세우는 shutdown
+  // flag 는 tick 이 아니라 while 루프가 tick 완료 후 감지해 정상 종료 경로를 탄다(§③-4).
+  if (mirrorResult?.enabled) {
+    startCommandPoller({
+      log,
+      notify: notifySafe,
+      onStop: () => {
+        // 두 번째 호출은 no-op(멱등). 같은 폴에 STOP 2건이 들어와도 카톡·로그가 한 번만 나간다.
+        if (shutdownRequested) return
+        shutdownRequested = true
+        log('🛑 원격 STOP 수신 · 현재 tick 마감 후 종료')
+        notifySafe('🛑 원격 STOP 수신 — 현재 tick 마감 후 종료합니다.')
+
+        // Fail-safe: flag 세워지고 SHUTDOWN_DEADLINE_SEC 안에 정상 종료가 안 되면 강제 종료.
+        // 병리적 상황(외부 API 무응답 · limiter 데드락으로 tick 자체가 await 미해결) 대비다.
+        // while 루프 안에 두면 tick 이 hang 인 경우 이 검사에 도달조차 못 한다 — 이벤트 루프에
+        // 별도 타이머로 걸어야 반드시 발동한다. process.exit(1) 이 pid 파일 정리는 안 하지만
+        // acquireLock 의 process.on('exit') 이 대신 처리한다.
+        setTimeout(() => {
+          log(`🚨 원격 STOP 후 ${SHUTDOWN_DEADLINE_SEC}초 초과 — 강제 종료`)
+          // 카톡 전송을 기다리지 않는다 — hang 자체가 원인일 수 있다. best-effort.
+          notifySafe(
+            `🚨 원격 STOP 후 ${SHUTDOWN_DEADLINE_SEC}초 안에 tick 이 끝나지 않아 강제 종료합니다.`,
+          )
+          stopCommandPoller()
+          process.exit(1)
+        }, SHUTDOWN_DEADLINE_SEC * 1000).unref?.()
+        // unref: 정상 종료 경로에서 while 이 먼저 break 하면 process.exit(0) 이 이벤트 루프를
+        // 즉시 닫아야 한다. 이 타이머가 참조를 유지하면 데몬이 60초 매달린다.
+      },
+    })
+  }
 
   if (baseEquityKRW > 0) {
     log(
@@ -1090,6 +1134,15 @@ async function main() {
 
     if (ONCE) {
       log('--once — 1틱 후 종료')
+      break
+    }
+
+    // 원격 STOP flag 감지 — tick 이 정상 마감된 뒤 여기서 break 한다(§③-4). SIGTERM 자기전송이
+    // 아닌 이유가 이것 — in-flight 매도·pending 해제가 반쪽에서 잘리지 않게 한다.
+    // Fail-safe 상한은 여기가 아니라 폴러 onStop 안에서 setTimeout 으로 걸어 둔다 — tick 이
+    // 무한 hang(await 미해결)이면 이 while 도 못 돌기 때문이다.
+    if (shutdownRequested) {
+      log('원격 STOP flag 감지 — 정상 종료 경로')
       break
     }
 

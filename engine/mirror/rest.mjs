@@ -155,3 +155,16 @@ export function remove(cfg, table, filter) {
 export function rpc(cfg, fn, args) {
   return request(cfg, `/rest/v1/rpc/${fn}`, { method: 'POST', body: args })
 }
+
+/**
+ * `PATCH /rest/v1/<table>?<filter>`. filter는 여러 조건을 `&`로 이은 PostgREST 쿼리(예:
+ * `id=eq.123&claimed_at=is.null`)다. **filter 없는 호출은 막는다**(remove와 같은 이유 —
+ * 전체 UPDATE 사고 방지).
+ *
+ * `prefer=return=representation`을 기본으로 준다 — 명령 큐의 claim UPDATE가
+ * "필터 실패 시 0행 반환"을 원자성 판단에 쓴다. 응답 본문이 필요 없으면 호출부가 override.
+ */
+export function patch(cfg, table, filter, body, prefer = 'return=representation') {
+  if (!filter) throw new Error(`patch(${table}): 필터 없는 UPDATE는 허용하지 않는다`)
+  return request(cfg, `/rest/v1/${table}?${filter}`, { method: 'PATCH', body, prefer })
+}
