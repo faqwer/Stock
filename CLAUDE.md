@@ -1,8 +1,8 @@
 # CLAUDE.md
 
-> **다음 작업:** **이행 단계 3 — S2** — [`WORK-2026-08-16-stage-3-command-queue.md`](docs/WORK-2026-08-16-stage-3-command-queue.md). `engine/commands.mjs` 신설(폴링 10초 · claim-then-execute) + `engine/daemon.mjs`에 shutdown flag/tick 경계 종료(`SHUTDOWN_DEADLINE_SEC = 60`) + 신규 진입 게이트 3곳에 flag 반영. 크기 S · 스펙 완료 · engineer 착수 대기. 그 뒤가 S3(웹 STOP UI + e2e). **S1 종결** — 스키마 v5 실계정 적용 완료, anon INSERT 차단 실증. 이번 세션이 끊겨도 웹에 STOP 버튼이 아직 없어 실운용 무영향.
+> **다음 작업:** **이행 단계 3 — S3** — [`WORK-2026-08-16-stage-3-command-queue.md`](docs/WORK-2026-08-16-stage-3-command-queue.md). `frontend/`에 웹 STOP UI 신설(`DaemonStopControl` · `useDaemonCommand`) + 3단계 진행 표시(요청됨 → 데몬 수신 → 중지 완료) + `VITE_APP_MIN_SCHEMA_VERSION=5` 갱신 + `test-command-queue.mjs` 20~30건 회귀. 크기 M · 스펙 완료 · designer/engineer 착수 대기. 완료 시 단계 3 전체 종결. **S1·S2 종결** — v5 스키마·데몬 소비 루프·shutdown flag까지 실계정에서 실측 통과(원격 STOP 8.3초 claim → tick 4.6초 정상 종료). 이번 세션이 끊겨도 웹 UI가 없어 실운용 무영향(수동 SQL로만 STOP 가능).
 >
-> **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → **`3` 명령 큐·STOP(진행 · S1 종결)** → `4` 전략 테이블화 → `5` 장애 방어.
+> **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → **`3` 명령 큐·STOP(진행 · S1·S2 종결)** → `4` 전략 테이블화 → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
