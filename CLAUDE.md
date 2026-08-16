@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 N** — [`WORK-2026-08-16-rollover-ceilToTick.md`](docs/WORK-2026-08-16-rollover-ceilToTick.md). `ceilToTick`을 `engine/pricing.mjs` 신규 파일로 올리고 `rollover-lines`가 익절선을 호가에 맞게 계산하게 한다(손절선도 대칭으로 승격). 크기 XS · 스펙 완료 · engineer 착수 대기. 그 뒤가 **이행 단계 3**(명령 큐·웹 STOP).
+> **다음 작업:** **이행 단계 3** — 명령 큐·웹 STOP. SystemDesign §12 참조. 스펙 착수 대기.
 >
 > **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → **`3` 명령 큐·STOP(다음)** → `4` 전략 테이블화 → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**
@@ -49,7 +49,7 @@
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9와 함께 다시 판단한다. **후보 I는 소멸**(`/api/quote` 폐기). **후보 P의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(TradingView Advanced Charts·Trading Platform은 개인 용도 배제라 자격 미달, 남는 건 우리가 지웠던 `lightweight-charts`뿐이고 진짜 병목은 시세 IPC 경로다).
 > **웹 용어 가이드**(후속 세션 후보): 사전은 이미 있고 GUI만 붙었다. **착수 전 Vercel의 "Include source files outside of the Root Directory" 확인이 선행**이다(꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다 · 켜면 끝 · 비용 0).
 >
-> **직전 종결:** **이행 단계 2.5** (2026-08-13, `1c64d4b`~`642acc3`) — 설치본 전환. NSIS 인스톨러가 리포 없이 혼자 돈다. 스펙 [`archive/…-stage-2_5-installer.md`](docs/archive/WORK-2026-08-13-stage-2_5-installer.md) §4.3·§4.4에 **실측이 잡은 결함 6건**이 있다 — 그중 넷은 S5가 CLI를 원클릭으로 바꾸며 새로 만든 위험이었다(재배치 비멱등 등). 그 앞은 **단계 2 모바일 웹 조회** (2026-08-13, `1a55f57`~`bd97b28`) — S1~S10 + S8b(용어 가이드). 스펙 [`archive/…-mobile-web-viewer.md`](docs/archive/WORK-2026-08-11-mobile-web-viewer.md).
+> **직전 종결:** **후보 N — rollover 익절가 호가단위 적용** (2026-08-16, `ae025da`) — `ceilToTick`을 `engine/pricing.mjs`로 승격, `rollover-lines`가 익절선·손절선 모두 호가 단위 규정 준수. 스펙 [`archive/WORK-2026-08-16-rollover-ceilToTick.md`](docs/archive/WORK-2026-08-16-rollover-ceilToTick.md). 그 앞은 **이행 단계 2.5** (2026-08-13, `1c64d4b`~`642acc3`) — 설치본 전환. NSIS 인스톨러가 리포 없이 혼자 돈다. 스펙 [`archive/…-stage-2_5-installer.md`](docs/archive/WORK-2026-08-13-stage-2_5-installer.md) §4.3·§4.4에 **실측이 잡은 결함 6건**이 있다.
 > **더 앞의 이력은 여기 쌓지 않는다** — [`docs/archive/`](docs/archive/)의 스펙과 git 히스토리가 갖는다. 이 줄은 **직전 2건까지만** 유지한다.
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락).
