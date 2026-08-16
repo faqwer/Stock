@@ -1,6 +1,6 @@
 -- ===========================================================================
 -- 0005 — 명령 큐 `daemon_commands` (원격 STOP)
---        docs/SystemDesign.md §4.2 · §5.3 · docs/WORK-2026-08-16-stage-3-command-queue.md
+--        docs/SystemDesign.md §4.2 · §5.3 · docs/archive/WORK-2026-08-16-stage-3-command-queue.md
 --
 -- **왜 이 테이블이 필요한가.**
 --   웹은 지금 조회만 한다. 사용자가 밖에서 이상을 감지해도 PC로 돌아가야 데몬을 멈춘다.

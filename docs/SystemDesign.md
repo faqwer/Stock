@@ -797,7 +797,7 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 | **1** | ✅ **구현 완료 (2026-08-10)** — **Supabase 미러 (읽기 전용).** 데몬이 포지션·관심종목·주문·체결·일일리스크·국면·하트비트·경보로그를 push. 로컬 파일은 그대로 SSOT, 매매 로직 변경 0. 의존성 0(내장 `fetch` + PostgREST). 상세: [`WORK-2026-08-10-supabase-mirror.md`](archive/WORK-2026-08-10-supabase-mirror.md). **실계정 실측 통과** — 부트스트랩·마이그레이션 자동 적용·하트비트 왕복·RLS(anon 차단)·데몬 왕복 | 없음 (push 실패해도 매매 무영향) |
 | **2** | ✅ **완료 (2026-08-13)** — **모바일 웹 조회 + 매직링크 + RLS.** S1~S10 전 세션 종결. QR 온보딩·하트비트 경고·포지션/관심종목·상세 오버레이·로그 화면. 제어 없음(조회 전용). `https://stock-faqwer.vercel.app/`에 배포돼 **실기기 실측 통과.** 상세: [`WORK-2026-08-11-mobile-web-viewer.md`](archive/WORK-2026-08-11-mobile-web-viewer.md) | 낮음 |
 | **2.5** | ✅ **완료 (2026-08-13)** — **git 경로 폐기 + 설치본 전환.** `webPush.ts` 제거(단계 2 S9로 앞당김) · `.git` 검증 제거 + 패키징 모드 코드 루트(`process.resourcesPath`) · `extraResources`에 `engine/`·`scripts/`·`supabase/` · 스냅샷을 데이터 루트로 · **계좌 단위 데몬 잠금** · `rollover-lines` GUI 배선. **NSIS 인스톨러가 리포 없이 혼자 돈다**(실기 기동 확인). 상세: [`WORK-2026-08-13-stage-2_5-installer.md`](archive/WORK-2026-08-13-stage-2_5-installer.md) | 낮음 — 실측이 결함 6건을 잡았다(스펙 §4.3·§4.4) |
-| **3** | **명령 큐 + STOP** — `daemon_commands`, 멱등성, START/STOP 비대칭 RLS | 중간 (주문 경로에 닿음 → 리뷰 필수) |
+| **3** | ✅ **완료 (2026-08-17)** — **명령 큐 + 원격 STOP.** S1(마이그레이션 v5 · `daemon_commands` + RLS 비대칭 · selftest 절 [6]) · S2(engine/commands.mjs 10초 폴링 + claim-then-execute · daemon.mjs shutdown flag + tick 경계 종료 + SHUTDOWN_DEADLINE_SEC=60) · S3(웹 `DaemonStopControl` + 3단계 진행 표시 + `test-command-queue.mjs` 48건). 실기기 실측 통과. 상세: [`WORK-2026-08-16-stage-3-command-queue.md`](archive/WORK-2026-08-16-stage-3-command-queue.md) | 중간 |
 | **4** | **전략 테이블화 + 종목발굴** — §11-1·2·3 결정 후 | 높음 (리스크 파라미터를 건드림 → 기획자 선행) |
 | **5** | **2단계 장애 방어** — 능동 경보·백스톱 주문 (§9.1) | 실호출 확인 선행 |
 

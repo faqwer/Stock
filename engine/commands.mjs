@@ -1,5 +1,5 @@
 /**
- * 명령 큐 소비 루프 (docs/SystemDesign.md §5.3 · docs/WORK-2026-08-16-stage-3-command-queue.md ②·③·④ S2)
+ * 명령 큐 소비 루프 (docs/SystemDesign.md §5.3 · docs/archive/WORK-2026-08-16-stage-3-command-queue.md ②·③·④ S2)
  *
  * **왜 미러(engine/mirror/)와 별도인가.**
  *   미러는 push 채널이고 여기는 pull 채널이다. 관심사·실패 처리·데이터 흐름 방향이 다르다.

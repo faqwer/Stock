@@ -1,8 +1,8 @@
 # CLAUDE.md
 
-> **다음 작업:** **이행 단계 3 — S3** — [`WORK-2026-08-16-stage-3-command-queue.md`](docs/WORK-2026-08-16-stage-3-command-queue.md). `frontend/`에 웹 STOP UI 신설(`DaemonStopControl` · `useDaemonCommand`) + 3단계 진행 표시(요청됨 → 데몬 수신 → 중지 완료) + `VITE_APP_MIN_SCHEMA_VERSION=5` 갱신 + `test-command-queue.mjs` 20~30건 회귀. 크기 M · 스펙 완료 · designer/engineer 착수 대기. 완료 시 단계 3 전체 종결. **S1·S2 종결** — v5 스키마·데몬 소비 루프·shutdown flag까지 실계정에서 실측 통과(원격 STOP 8.3초 claim → tick 4.6초 정상 종료). 이번 세션이 끊겨도 웹 UI가 없어 실운용 무영향(수동 SQL로만 STOP 가능).
+> **다음 작업:** **사용자 선택 대기.** 이행 단계 3까지 종결됐다. 다음 큰 축은 단계 4(전략 테이블화 + 종목발굴 · SystemDesign §11-1·2·3 결정 후) 또는 백로그의 후보들. **추천 후보:** [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)의 **후보 R** — `engine/daemon.mjs`의 `newPos`에 `market` 필드 배선(크기 XS · 후보 N에서 분리, KOSDAQ 종목의 tickSize 폴백 결함). 후보 P(GUI 종목 상세 시세·차트 IPC), 후보 H 재판단, 후보 F(무감시 지속 시간 · live 스펙과 함께)도 열려 있다. **사용자가 골라 지시하면 새 `WORK-YYYY-MM-DD-<slug>.md`를 만들고 이 링크를 그것으로 교체.**
 >
-> **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → **`3` 명령 큐·STOP(진행 · S1·S2 종결)** → `4` 전략 테이블화 → `5` 장애 방어.
+> **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → **`4` 전략 테이블화(다음 큰 축)** → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
@@ -15,7 +15,7 @@
 > - `TRADING_MODE` 기본 `paper`, `KIS_BASE_URL`은 여기서 파생(§7.1.3)
 > - 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3)
 > - **`positions`·`watchlist`는 웹에서 60초 폴링으로만 읽는다 — `postgres_changes` 구독 금지.** Realtime의 DELETE가 RLS를 우회하는데 데몬은 이 두 테이블의 행을 실제로 지운다 → 청산·탈락 시점이 anon으로 샌다. 구독 3종은 `daemon_heartbeat`·`orders`·`fills`. **`replica identity full`을 걸면 유출이 되살아난다**(`supabase-selftest.mjs`가 매 실행 감지).
-> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`3`**(4 아님 — v4는 selftest 전용 RPC)
+> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`5`**(v4는 selftest 전용 RPC · v5는 웹 STOP INSERT의 `daemon_commands`. 미달이면 배너 + STOP 버튼 잠금)
 > - **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라.** 토큰이 경로가 아니라 fragment에 실린다. 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)
 > - **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라.** 기본값이면 QR을 본 제3자가 자기 이메일로 가입해 포지션·주문·손절선을 전부 연다. **프로젝트 설정 차단이 본체**이고 클라이언트 플래그는 우리 화면만 막는다
 > - **재배치(`rollover-lines`)는 하루 1회다.** 멱등이 아니라 실행할 때마다 `holdingDays`가 +1이고 그것이 익일 청산을 앞당긴다(ARCHITECTURE §6.4)
@@ -49,7 +49,7 @@
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9와 함께 다시 판단한다. **후보 I는 소멸**(`/api/quote` 폐기). **후보 P의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(TradingView Advanced Charts·Trading Platform은 개인 용도 배제라 자격 미달, 남는 건 우리가 지웠던 `lightweight-charts`뿐이고 진짜 병목은 시세 IPC 경로다).
 > **웹 용어 가이드**(후속 세션 후보): 사전은 이미 있고 GUI만 붙었다. **착수 전 Vercel의 "Include source files outside of the Root Directory" 확인이 선행**이다(꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다 · 켜면 끝 · 비용 0).
 >
-> **직전 종결:** **후보 N — rollover 익절가 호가단위 적용** (2026-08-16, `ae025da`) — `ceilToTick`을 `engine/pricing.mjs`로 승격, `rollover-lines`가 익절선·손절선 모두 호가 단위 규정 준수. 스펙 [`archive/WORK-2026-08-16-rollover-ceilToTick.md`](docs/archive/WORK-2026-08-16-rollover-ceilToTick.md). 그 앞은 **이행 단계 2.5** (2026-08-13, `1c64d4b`~`642acc3`) — 설치본 전환. NSIS 인스톨러가 리포 없이 혼자 돈다. 스펙 [`archive/…-stage-2_5-installer.md`](docs/archive/WORK-2026-08-13-stage-2_5-installer.md) §4.3·§4.4에 **실측이 잡은 결함 6건**이 있다.
+> **직전 종결:** **이행 단계 3 — 명령 큐 + 원격 STOP** (2026-08-17, `b1902e0`·`9541477`·`f827d87`) — S1(마이그레이션 v5 + selftest 절 [6]) · S2(engine/commands.mjs 폴러 + daemon.mjs shutdown flag) · S3(웹 DaemonStopControl + 3단계 진행 표시 + 회귀 48건). 실기기 실측 통과 — 원격 STOP 폴러가 명령을 잡아 tick 경계에서 정상 종료(exit 0)까지 확인. 스펙 [`archive/WORK-2026-08-16-stage-3-command-queue.md`](docs/archive/WORK-2026-08-16-stage-3-command-queue.md). 그 앞은 **후보 N — rollover 익절가 호가단위 적용** (2026-08-16, `ae025da`) — `ceilToTick`을 `engine/pricing.mjs`로 승격, `rollover-lines`가 익절선·손절선 모두 호가 단위 규정 준수. 스펙 [`archive/WORK-2026-08-16-rollover-ceilToTick.md`](docs/archive/WORK-2026-08-16-rollover-ceilToTick.md).
 > **더 앞의 이력은 여기 쌓지 않는다** — [`docs/archive/`](docs/archive/)의 스펙과 git 히스토리가 갖는다. 이 줄은 **직전 2건까지만** 유지한다.
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락).

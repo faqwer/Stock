@@ -4,7 +4,7 @@
  *
  *   node scripts/test-command-queue.mjs
  *
- * 검증 대상 (WORK-2026-08-16-stage-3-command-queue.md §③-8 · §⑤-2):
+ * 검증 대상 (docs/archive/WORK-2026-08-16-stage-3-command-queue.md §③-8 · §⑤-2):
  *   1) rest.mjs patch — 필터 강제·prefer 기본값·에러 정규화·시크릿 마스킹
  *   2) commands.mjs claim-then-execute 원자성 — 두 데몬 동시 폴 시 하나만 승자
  *   3) STOP/START 실행 흐름 — onStop 콜백·결과 UPDATE·미지 명령
