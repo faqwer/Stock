@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **이행 단계 3** — 명령 큐·웹 STOP. SystemDesign §12 참조. 스펙 착수 대기.
+> **다음 작업:** **이행 단계 3 — S1** — [`WORK-2026-08-16-stage-3-command-queue.md`](docs/WORK-2026-08-16-stage-3-command-queue.md). `daemon_commands` 마이그레이션 v5 + RLS(웹은 STOP만, START는 service_role 전용) + `supabase-selftest` 절 [6] 실증. 크기 XS · 스펙 완료 · engineer 착수 대기. 그 뒤가 S2(데몬 소비 루프·shutdown flag) · S3(웹 STOP UI + e2e). 3세션 각각 정합(중간에 끊겨도 시스템 무영향).
 >
 > **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → **`3` 명령 큐·STOP(다음)** → `4` 전략 테이블화 → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**
