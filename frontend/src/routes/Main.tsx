@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { DailyRiskCard } from '../components/DailyRiskCard'
+import { DaemonStopControl } from '../components/DaemonStopControl'
 import { Disclaimer } from '../components/Disclaimer'
 import { DryRunToggle } from '../components/DryRunToggle'
 import { SafetyBanners } from '../components/SafetyBanners'
@@ -118,7 +119,8 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
           <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
             <span className={panels.bannerTitle}>데몬 업데이트 필요</span> — 데몬 {hb?.daemon_version ?? '?'} ·
             스키마 v{hb?.schema_version ?? '?'} 입니다. 이 화면은 데몬 {MIN_DAEMON_VERSION} · 스키마 v
-            {MIN_SCHEMA_VERSION} 이상을 기대합니다. 일부 값이 비어 보일 수 있습니다.
+            {MIN_SCHEMA_VERSION} 이상을 기대합니다. 일부 값이 비어 보일 수 있고{' '}
+            <strong>원격 중지 기능도 사용 불가</strong>입니다.
           </div>
         )}
 
@@ -128,6 +130,9 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
           </div>
         )}
       </div>
+
+      {/* 원격 STOP 컨트롤 — SafetyBanners 아래, sections 위(§③-5). */}
+      <DaemonStopControl client={client} hb={hb} schemaSkew={skew.schema} />
 
       <div className={styles.sections}>
         <RegimeCard state={regime} />

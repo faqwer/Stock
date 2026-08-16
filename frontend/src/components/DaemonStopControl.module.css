@@ -1,0 +1,45 @@
+/* DaemonStopControl 전용 스타일 — 색은 전부 토큰 참조, 하드코딩 금지. */
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.stopButton {
+  padding: var(--space-2) var(--space-4);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+  border: 1px solid var(--tone-danger-border);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: opacity 0.12s;
+}
+
+.stopButton:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.stopButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.retryButton {
+  padding: var(--space-2) var(--space-3);
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  background: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+
+.retryButton:hover {
+  color: var(--color-text-secondary);
+  border-color: var(--color-border-strong);
+}

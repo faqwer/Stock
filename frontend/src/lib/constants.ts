@@ -33,8 +33,8 @@ export const STORAGE_KEYS = {
  * 버전 스큐 배너의 기준(§7·§8.2). 공개 상수라 번들에 박혀도 무해하다.
  *
  * - 데몬: `engine/version.mjs`의 `DAEMON_VERSION`(semver 문자열)과 비교한다.
- * - 스키마: **3**이다. v4는 selftest 전용 RPC라 웹이 쓰지 않는다 — 4로 올리면
- *   웹이 근거 없이 "데몬 업데이트 필요"를 띄운다(§10).
+ * - 스키마: **5**이다. v4는 selftest 전용 RPC라 웹이 쓰지 않는다. v5(daemon_commands)는
+ *   웹이 STOP INSERT에 직접 쓰므로 v5 미달에서 배너 + 원격 STOP 비활성이 필요하다(단계 3 S3, §③-7).
  */
 export const MIN_DAEMON_VERSION = import.meta.env.VITE_APP_MIN_DAEMON_VERSION || '1.0.0'
 
@@ -44,7 +44,7 @@ export const MIN_DAEMON_VERSION = import.meta.env.VITE_APP_MIN_DAEMON_VERSION ||
  */
 export const MIN_SCHEMA_VERSION = (() => {
   const n = Number(import.meta.env.VITE_APP_MIN_SCHEMA_VERSION)
-  return Number.isFinite(n) && n > 0 ? n : 3
+  return Number.isFinite(n) && n > 0 ? n : 5
 })()
 
 /** 사용자가 자기 Supabase 프로젝트에 등록해야 하는 Redirect URL 안내(§4.3). */
