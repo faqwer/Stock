@@ -2,7 +2,7 @@
 
 > **다음 작업:** **이행 단계 4 — S1** — [`WORK-2026-08-17-stage-4-strategies.md`](docs/WORK-2026-08-17-stage-4-strategies.md). 마이그레이션 v6(`strategies` + `settings`) + `state/strategies.json` 시딩(기본 전략 3종 — `default-uptrend`/`default-sideways`/`default-correction`) + `supabase-selftest` 절 [7](v6 실증) + `test-supabase-mirror.mjs` 케이스 추가. 크기 XS · 스펙 완료 · engineer 착수 대기. 그 뒤가 S2(데몬 통합 · `regime.params` 소스를 `paramsFor()` → 전략 조회로 교체) · S3(GUI 전략 관리 UI + ARCHITECTURE §4.1 표 부채 해소). 3세션 각각 정합. **§11-1 결정 확정:** A-1(값 그대로) · B-1(파생식 제거) · C-3(DOWNTREND 전용 전략 없음) · D-2(국면별 자동 매핑) · E-3(스키마 CHECK + 코드 게이트 이중화) · F-1(`allow_new_entry` 유지) · G-2(GUI 편집만, 웹은 조회) · H-1(종목발굴은 별도 스펙). 병행 백로그: 후보 R(`newPos`에 `market` 필드 · 크기 XS) — 단계 4와 무관하게 지금 처리 가능. 백로그 전체는 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
 >
-> **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → **`4` 전략 테이블화(다음 · §11-1 결정 선행)** → `5` 장애 방어.
+> **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → **`4` 전략 테이블화(스펙 확정 · S1 착수 대기)** → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
