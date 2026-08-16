@@ -138,8 +138,11 @@ say('\n[4] Realtime publication')
 
 /** 구독해도 되는 테이블 — 데몬이 행을 **지우지 않는다**(upsert·append 전용). */
 const SUBSCRIBED = ['daemon_heartbeat', 'orders', 'fills']
-/** 구독하면 안 되는 테이블 — 데몬이 행을 지우고, DELETE 이벤트는 RLS 를 타지 않는다. */
-const FORBIDDEN = ['positions', 'watchlist']
+/**
+ * 구독하면 안 되는 테이블 — 데몬이 행을 지우거나(positions·watchlist), 향후 GC 로 DELETE 를
+ * 붙일 여지가 있어(daemon_commands · WORK-2026-08-16 §③-2) DELETE 이벤트의 RLS 우회 위험선상에 있다.
+ */
+const FORBIDDEN = ['positions', 'watchlist', 'daemon_commands']
 
 /**
  * @returns {{ rows?: object[], error?: string }} — 던지지 않는다. RPC 가 없는 구버전
@@ -251,6 +254,107 @@ if (!anon) {
       ok('anon 키로는 읽히지 않습니다 (RLS 정상)')
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// 명령 큐 (v5 · docs/WORK-2026-08-16-stage-3-command-queue.md §⑤-1)
+//
+// 이 절이 실증하는 것:
+//   1) v5 스키마가 적용됐다 (테이블 존재)
+//   2) anon 은 STOP 도 START 도 INSERT 하지 못한다 (RLS + check 조합)
+//   3) `daemon_commands` 가 Realtime publication 에 등록돼 있지 않다
+//      — 절 [4] 의 FORBIDDEN 목록 확장으로 이미 검사됐다. 여기서는 근거만 못박는다.
+//
+// Realtime 검사를 이 절에 다시 넣지 않는 이유: 검사 규칙이 두 벌로 갈라지면 회귀가 한쪽만
+// 잡히는 사고가 난다(schema.mjs·selftest 의 SCHEMA_CACHE_RETRY 를 한 곳에 둔 것과 같은 원칙).
+say('\n[6] 명령 큐 (v5)')
+
+// v5 스키마 존재 확인 — service_role 로 select. RLS 를 우회하므로 정책과 무관하게 답한다.
+//
+// **첫 실행 위양성 방어.** ensureSchema 는 v5 를 적용한 뒤 기존 테이블(daemon_heartbeat)
+// 하나로만 캐시를 기다리는데, **새로 만든 daemon_commands 는 아직 PostgREST 스키마 캐시에
+// 없다** (`notify pgrst` 가 비동기). 재시도 없이 한 번만 조회하면 첫 실행이 항상 404 로
+// 실패하고, 두 번째 실행부터 통과한다 — 정확히 "실패 위장"이라 selftest 존재 이유와 반대다.
+// 절 [4] publicationStatus 와 같은 SCHEMA_CACHE_RETRY 재시도 루프로 접는다.
+let v5Ready = false
+{
+  const { tries, delayMs } = SCHEMA_CACHE_RETRY
+  let lastError = null
+  for (let i = 0; i < tries; i++) {
+    try {
+      await select(cfg, 'daemon_commands', 'select=id&limit=1')
+      ok('daemon_commands 테이블 존재 (v5 적용됨)')
+      v5Ready = true
+      break
+    } catch (e) {
+      lastError = e
+      if (e instanceof MirrorError && e.isMissingSchema && i < tries - 1) {
+        await new Promise((res) => setTimeout(res, delayMs))
+        continue
+      }
+      break
+    }
+  }
+  if (!v5Ready) {
+    if (lastError instanceof MirrorError && lastError.isMissingSchema) {
+      bad('daemon_commands 테이블이 없습니다 — 마이그레이션 v5 가 아직 적용되지 않았습니다.')
+      note('데몬을 한 번 띄우거나 이 스크립트를 --read-only 없이 다시 돌리면 자동 적용됩니다.')
+    } else {
+      bad(`daemon_commands 조회 실패: ${lastError?.message ?? '알 수 없는 오류'}`)
+    }
+  }
+}
+
+// anon 이 STOP·START 를 넣지 못하는지 실증. anon 키가 없으면 절 [5] 와 같이 "실측 생략" 처리.
+if (!v5Ready) {
+  note('테이블이 없어 anon INSERT 실증도 건너뜁니다.')
+} else if (!anon) {
+  note('SUPABASE_ANON_KEY 미설정 — anon INSERT 실증 생략. 단계 3 완료 전에 반드시 확인하세요.')
+} else {
+  // POST /rest/v1/daemon_commands. return=minimal 로 응답 본문을 요구하지 않는다.
+  // AbortSignal.timeout 로 네트워크 지연이 스크립트를 멈추지 않게 한다.
+  const stamp = Date.now()
+  const tryAnonInsert = async (label, payload) => {
+    let res, body
+    try {
+      res = await fetch(`${cfg.url}/rest/v1/daemon_commands`, {
+        method: 'POST',
+        headers: {
+          apikey: anon,
+          authorization: `Bearer ${anon}`,
+          'content-type': 'application/json',
+          prefer: 'return=minimal',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(cfg.timeoutMs),
+      })
+      body = await res.text().catch(() => '')
+    } catch (e) {
+      // 네트워크·타임아웃은 "확인 불가" — 절 [5] 와 같은 규칙. 정상으로 접지 않는다.
+      bad(`anon ${label} 시도를 못 했습니다 — RLS 확인 불가: ${e?.name === 'TimeoutError' ? `타임아웃 ${cfg.timeoutMs}ms` : (e?.message ?? String(e))}`)
+      note('네트워크·URL 문제일 수 있습니다. RLS 가 정상이라는 뜻은 아닙니다.')
+      return
+    }
+    // 성공(2xx)이면 정책이 뚫린 것. 실패 코드(401/403/409 등)면 정상 차단.
+    if (res.ok) {
+      bad(`★★ anon 이 ${label} INSERT 에 성공했습니다 — RLS 정책이 뚫렸습니다.`)
+      note(`응답 본문(앞 200자): ${body.slice(0, 200)}`)
+      note('supabase/migrations/0005_daemon_commands.sql 의 web_stop_only 정책이 적용됐는지 확인하세요.')
+    } else {
+      ok(`anon ${label} INSERT 차단 확인 (HTTP ${res.status})`)
+    }
+  }
+  await tryAnonInsert('STOP', {
+    command: 'STOP',
+    idempotency_key: `selftest-anon-stop-${stamp}`,
+    requested_from: 'web',
+  })
+  await tryAnonInsert('START', {
+    command: 'START',
+    idempotency_key: `selftest-anon-start-${stamp}`,
+    requested_from: 'web',
+  })
+  note('※ Realtime publication 미등록은 [4] 절이 함께 검사합니다 (FORBIDDEN 목록에 포함).')
 }
 
 if (failures > 0) {
