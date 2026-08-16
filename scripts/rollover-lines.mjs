@@ -34,6 +34,7 @@
  */
 
 import { kstParts } from '../engine/calendar.mjs'
+import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
 
@@ -119,10 +120,6 @@ if (badParams.length) {
   process.exit(1)
 }
 
-function round(v) {
-  return Math.round(v)
-}
-
 // 층 2의 판정은 risk.mjs가 소유한다 — 손절·익절 계약을 한 곳에 두어야 판정(엔진)과
 // 쓰기(재배치)가 어긋나지 않고, 순수 함수라 test-gate가 회귀로 잠글 수 있다.
 const isValidStop = isValidStopPrice
@@ -159,8 +156,8 @@ function rollover(pos) {
     if (!isValidStop(newStop, closingPrice)) {
       changes.push(`⚠️ 손절 본전 상향 실패(avgPrice=${newStop}, 종가=${closingPrice}) — 기존 값 유지`)
     } else if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
-      patch.stopLoss = { price: round(newStop), pct: 0, rolledOver: true }
-      changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${round(newStop)} (본전 상향)`)
+      patch.stopLoss = { price: floorToTick(newStop, pos.market), pct: 0, rolledOver: true }
+      changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${floorToTick(newStop, pos.market)} (본전 상향)`)
     }
     // 트레일링 활성화
     if (pos.trailingStop && !pos.trailingStop.active) {
@@ -176,8 +173,8 @@ function rollover(pos) {
     if (!isValidStop(newStop, closingPrice)) {
       changes.push(`⚠️ 손절 재계산 실패(${newStop}, 종가=${closingPrice}) — 기존 값 유지`)
     } else if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
-      patch.stopLoss = { price: round(newStop), pct: params.stopLossPct, rolledOver: true }
-      changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${round(newStop)} (국면 재계산)`)
+      patch.stopLoss = { price: floorToTick(newStop, pos.market), pct: params.stopLossPct, rolledOver: true }
+      changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${floorToTick(newStop, pos.market)} (국면 재계산)`)
     }
   } else if (pnlPct >= -2) {
     // 익절만 국면값으로 재계산 (아직 미체결 익절 단계만)
@@ -188,9 +185,9 @@ function rollover(pos) {
         changes.push(`⚠️ 익절1 재계산 실패(${newTp1}, 평단=${pos.avgPrice}) — 기존 값 유지`)
       } else {
         patch.takeProfit = pos.takeProfit.map((t, i) =>
-          i === 0 ? { ...t, price: round(newTp1), pct: params.takeProfit1Pct, rolledOver: true } : t,
+          i === 0 ? { ...t, price: ceilToTick(newTp1, pos.market), pct: params.takeProfit1Pct, rolledOver: true } : t,
         )
-        changes.push(`익절1 → ${round(newTp1)} (국면값 재계산)`)
+        changes.push(`익절1 → ${ceilToTick(newTp1, pos.market)} (국면값 재계산)`)
       }
     }
   } else {
@@ -202,9 +199,9 @@ function rollover(pos) {
         changes.push(`⚠️ 익절1 탈출가 계산 실패(${escapeTp}, 평단=${pos.avgPrice}) — 기존 값 유지`)
       } else if (escapeTp < pos.takeProfit[0].price) {
         patch.takeProfit = pos.takeProfit.map((t, i) =>
-          i === 0 ? { ...t, price: round(escapeTp), pct: 2, rolledOver: true, escape: true } : t,
+          i === 0 ? { ...t, price: ceilToTick(escapeTp, pos.market), pct: 2, rolledOver: true, escape: true } : t,
         )
-        changes.push(`익절1 → ${round(escapeTp)} (탈출 우선, +2%)`)
+        changes.push(`익절1 → ${ceilToTick(escapeTp, pos.market)} (탈출 우선, +2%)`)
       }
     }
   }

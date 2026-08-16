@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 N** — `rollover-lines`의 익절가가 호가단위를 무시해 KIS가 주문을 거부한다([`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md)). 크기 XS인데 **돈이 걸렸고, 2.5 S5가 재배치를 원클릭으로 만들어 노출이 커졌다** — 실운용 테스트 전에 닫는다. `ceilToTick`을 `engine/`으로 올리는 구조 변경이라 스펙이 먼저다(planner). 그 뒤가 **이행 단계 3**(명령 큐·웹 STOP).
+> **다음 작업:** **후보 N** — [`WORK-2026-08-16-rollover-ceilToTick.md`](docs/WORK-2026-08-16-rollover-ceilToTick.md). `ceilToTick`을 `engine/pricing.mjs` 신규 파일로 올리고 `rollover-lines`가 익절선을 호가에 맞게 계산하게 한다(손절선도 대칭으로 승격). 크기 XS · 스펙 완료 · engineer 착수 대기. 그 뒤가 **이행 단계 3**(명령 큐·웹 STOP).
 >
 > **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → **`3` 명령 큐·STOP(다음)** → `4` 전략 테이블화 → `5` 장애 방어.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**

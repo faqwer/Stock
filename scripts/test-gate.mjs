@@ -23,16 +23,14 @@ import { join } from 'node:path'
 
 import { isTradingDay, kstParts } from '../engine/calendar.mjs'
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
+import { ceilToTick, floorToTick, tickSize } from '../engine/pricing.mjs'
 import {
-  ceilToTick,
   financialVerdict,
-  floorToTick,
   MIN_MARKET_CAP_KRW,
   planCandidate,
   quarterlyOperatingIncome,
   resolveMarket,
   screenStatus,
-  tickSize,
 } from './build-plan.mjs'
 import { BAND_PCT, decideRegime, hysteresisInput, isPrevFresh, paramsFor } from './decide-regime.mjs'
 import {
@@ -568,6 +566,32 @@ check('★ 부동소수 오차가 익절선을 한 틱 밀어올리지 않는다
   // 5000 × 1.06 = 5300.000000000001 (IEEE754). 5310이 되면 안 된다.
   assert.equal(ceilToTick(5000 * 1.06), 5300)
   assert.equal(floorToTick(10000 * 0.96), 9600)
+})
+
+check('★ 실례 — 74,000 KOSPI +6% 익절가가 100원 호가에 올림된다 (후보 N 원류)', () => {
+  // 74,000 × 1.06 = 78,440 → 5~20만원 구간 100원 호가 → 78,500
+  assert.equal(ceilToTick(74000 * 1.06, 'KOSPI'), 78500)
+})
+
+check('★ KOSPI 20만원대 익절가가 500원 호가에 올림된다', () => {
+  // 208,500 × 0.98 = 204,330 → 20~50만원 구간 500원 호가 → 올림 204,500
+  assert.equal(ceilToTick(208500 * 0.98, 'KOSPI'), 204500)
+})
+
+check('★ KOSPI 20만원대 손절선이 500원 호가에 내림된다 (익절 케이스와 대칭)', () => {
+  // 같은 입력(208,500 × 0.98 = 204,330)에 floorToTick → 내림 204,000.
+  // 익절·손절 두 방향을 대칭으로 검증하고 호가가 100이 아니라 500 단위임을 함께 잠근다.
+  assert.equal(floorToTick(208500 * 0.98, 'KOSPI'), 204000)
+})
+
+check('★ KOSDAQ 10만원대 익절가는 100원 호가 (KOSPI 규칙 아님)', () => {
+  assert.equal(ceilToTick(100000 * 1.06, 'KOSDAQ'), 106000)
+})
+
+check('★ market undefined 폴백은 KOSPI 규칙 — 500원 올림으로 안전 방향', () => {
+  // KOSDAQ 21만원 종목 익절 +6% = 222,600 → 실제 KOSDAQ 100원 호가면 222,600 그대로 유효.
+  // 폴백은 KOSPI 500원 규칙 → 223,000으로 더 보수적(위로 밀어 KIS 거부 없음).
+  assert.equal(ceilToTick(210000 * 1.06), 223000)
 })
 
 const upParams = {
