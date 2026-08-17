@@ -521,6 +521,55 @@ if (v6Ready) {
       note(`canary 삭제 실패: ${e.message} — 손으로 strategies 를 확인하세요 (strategy_key=${canaryKey}).`)
     }
   }
+
+  // ── §④ S2 FK 신규 강제 실증. v6 는 FK 를 NOT VALID 로 부여했고 S2 에서 validate 를 시도한다.
+  // 상태와 무관하게 **신규 INSERT/UPDATE 는 항상 강제**되어야 한다(NOT VALID 의 정의). 존재하지
+  // 않는 strategy_key 를 가진 positions 행을 INSERT 시도 → 23503 + positions_strategy_key_fk 응답.
+  //
+  // 방어선이 뚫려 있으면(=행이 통과) 즉시 삭제하고 실패 보고한다. 뚫린 상태에서도 뒷정리는
+  // 한다(재실행 시 다른 이유로 실패하지 않게 · CHECK 절 규약과 동일).
+  {
+    const canaryTicker = `SELF${Date.now().toString().slice(-6)}`
+    const nonexistentKey = `nonexistent-strategy-canary-${Date.now()}`
+    let positionLeft = false
+    try {
+      await upsert(
+        cfg,
+        'positions',
+        [{
+          ticker: canaryTicker,
+          dry_run: true, // 실거래 파티션을 건드리지 않는다 — 매매 안전 파일 헤더 규약
+          qty: 0,
+          avg_price: 0,
+          pending: false,
+          strategy_key: nonexistentKey,
+        }],
+        'ticker,dry_run',
+      )
+      positionLeft = true
+      bad('★★ positions.strategy_key FK 가 없습니다 — 존재하지 않는 키가 통과됐습니다.')
+      note('supabase/migrations/0006 의 positions_strategy_key_fk 부여와 데몬 부팅 시 validate 로그를 확인하세요.')
+    } catch (e) {
+      const body = e instanceof MirrorError ? (e.body ?? e.message ?? '') : String(e.message ?? '')
+      if (e instanceof MirrorError && /positions_strategy_key_fk|foreign key/i.test(body)) {
+        ok('positions FK 신규 강제 확인 — 존재하지 않는 strategy_key 는 거부 (23503)')
+      } else {
+        bad(`FK 신규 강제 시험이 예상과 다른 에러: ${e.message}`)
+      }
+    }
+    if (positionLeft) {
+      try {
+        await remove(
+          cfg,
+          'positions',
+          `ticker=eq.${encodeURIComponent(canaryTicker)}&dry_run=eq.true`,
+        )
+        note('canary positions 행을 원복 삭제했습니다.')
+      } catch (e) {
+        note(`canary positions 삭제 실패: ${e.message} — 손으로 positions 를 확인하세요 (ticker=${canaryTicker}, dry_run=true).`)
+      }
+    }
+  }
 }
 
 if (failures > 0) {

@@ -20,7 +20,9 @@ import {
   heartbeatRow,
   positionRows,
   regimeRow,
+  settingsRow,
   staleTickerFilter,
+  strategyRows,
   tradeRows,
   watchlistRows,
 } from './map.mjs'
@@ -56,6 +58,8 @@ const state = {
     regime: null,
     dailyRisk: null,
     heartbeat: null, // 최신 payload(시각은 전송 시점에 찍는다)
+    strategies: null, // { rows } — 부팅 시 1회 + S3 편집 시(현재 미구현)
+    settings: null, // 단일 행
   },
   tradesDirty: false,
   logQueue: [],
@@ -218,6 +222,25 @@ export function markHeartbeat(patch) {
 }
 
 /**
+ * 전략 테이블 push (§④ S2). 부팅 시 1회 호출 — GUI 편집 UI 가 붙는 S3 부터 편집마다 호출된다.
+ * upsert 는 strategy_key PK 로 병합되므로 재실행 안전.
+ */
+export function markStrategies(strategies) {
+  guard(() => {
+    const rows = strategyRows(strategies)
+    if (rows.length > 0) state.slots.strategies = { rows }
+  })
+}
+
+/** settings 단일 행 push (§④ S2). 부팅 시 1회 + S3 편집 시. */
+export function markSettings(settings) {
+  guard(() => {
+    const row = settingsRow(settings)
+    if (row) state.slots.settings = row
+  })
+}
+
+/**
  * 원격 지원용 로그 1건 (§8.3). **큐는 유한하다** — 오프라인이 길어져도 메모리를 먹지 않는다.
  * 미러 자신의 오류는 여기 들어오지 않는다(mlog 참조).
  *
@@ -295,9 +318,23 @@ async function drainOnce() {
       running: state.slots.heartbeat.running ?? true,
       startedAt: state.slots.heartbeat.startedAt ?? null,
       pid: state.slots.heartbeat.pid ?? null,
+      // §④ S2 — 데몬이 markHeartbeat({activeStrategyKey}) 로 최신 값을 심는다. 부팅 초·DOWNTREND
+      // 국면·매핑 실패에서는 null 이 정상값이다(웹이 "전략 없음" 을 표시하게 한다).
+      activeStrategyKey: state.slots.heartbeat.activeStrategyKey ?? null,
     })
     await upsert(cfg, 'daemon_heartbeat', [row], 'id')
     state.lastHeartbeatAt = now
+  }
+
+  // strategies·settings 가 positions 보다 먼저다 — positions.strategy_key FK 가 이 두 테이블을
+  // 참조한다. 신규 프로젝트에서 positions 를 먼저 밀면 FK 위반으로 통째로 실패한다.
+  if (state.slots.strategies) {
+    await upsert(cfg, 'strategies', state.slots.strategies.rows, 'strategy_key')
+    state.slots.strategies = null
+  }
+  if (state.slots.settings) {
+    await upsert(cfg, 'settings', [state.slots.settings], 'id')
+    state.slots.settings = null
   }
 
   if (state.slots.positions) {

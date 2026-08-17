@@ -47,7 +47,13 @@ export function positionRow(p, dryRun, updatedAt) {
     trailing_stop: p.trailingStop ?? null,
     // 미체결 주문이 붙어 있으면 손절·익절 판정이 통째로 스킵된다. 화면이 알아야 한다.
     pending: !!p.pendingOrder,
-    strategy_key: str(p.strategyTag),
+    // §④ S2 — 소스를 `p.strategyTag` (사람이 읽는 문자열) → `p.strategy_key` (시딩 키) 로 교체.
+    // v6 마이그레이션이 `positions_strategy_key_fk` 를 부여했으므로 신규 INSERT/UPDATE 는 반드시
+    // 시딩 키(`default-uptrend` 등)여야 FK 를 통과한다. 사람이 읽는 tag(예: "UPTREND · 20일선 +2.1%")
+    // 는 positions 스키마에 별도 컬럼이 없어 미러 대상에서 뺀다 — 웹은 S3 에서 strategy_key 로
+    // strategies.display_name 을 조회해 사람이 읽는 이름을 표시한다.
+    // 옛 포지션(strategy_key 미기록) 은 null 로 간다 — FK 는 nullable 이라 허용된다.
+    strategy_key: str(p.strategy_key),
     rationale: str(p.rationale),
     updated_at: updatedAt ?? new Date().toISOString(),
   }
@@ -189,6 +195,48 @@ export function regimeRow(regime) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// strategies · settings (§④ S2)
+//
+// 로컬 SSOT (`state/strategies.json`·`state/settings.json`) 를 Supabase 미러 컬럼 shape 로
+// 옮긴다. **로컬은 snake_case, 스키마도 snake_case** 라 필드명 변환은 없다 — 값만 정규화한다.
+// S3 에서 GUI 편집이 붙으면 이 함수 소비처가 늘어난다.
+// ---------------------------------------------------------------------------
+
+export function strategyRows(strategies) {
+  if (!strategies || typeof strategies !== 'object') return []
+  return Object.values(strategies)
+    .filter((s) => s?.strategy_key)
+    .map((s) => ({
+      strategy_key: String(s.strategy_key),
+      display_name: str(s.display_name),
+      max_positions: Number(s.max_positions) || 0,
+      position_size_pct: num(s.position_size_pct) ?? 0,
+      stop_loss_pct: num(s.stop_loss_pct) ?? 0,
+      take_profit_1_pct: num(s.take_profit_1_pct) ?? 0,
+      // take_profit_2 는 nullable — 없는 전략이 있을 수 있다 (§③-1)
+      take_profit_2_pct: num(s.take_profit_2_pct),
+      trailing_stop_pct: num(s.trailing_stop_pct) ?? 0,
+      max_daily_loss_pct: num(s.max_daily_loss_pct) ?? 0,
+      allow_new_entry: !!s.allow_new_entry,
+      allowed_regimes: Array.isArray(s.allowed_regimes) ? s.allowed_regimes.map(String) : [],
+      active: s.active !== false, // 기본 true
+      updated_at: new Date().toISOString(),
+    }))
+}
+
+export function settingsRow(settings) {
+  if (!settings || typeof settings !== 'object') return null
+  if (settings.id !== 1) return null // 단일 행 (§③-4)
+  return {
+    id: 1,
+    uptrend_strategy_key: str(settings.uptrend_strategy_key),
+    sideways_strategy_key: str(settings.sideways_strategy_key),
+    correction_strategy_key: str(settings.correction_strategy_key),
+    updated_at: new Date().toISOString(),
+  }
+}
+
 export function heartbeatRow({
   daemonVersion,
   schemaVersion,
@@ -197,6 +245,7 @@ export function heartbeatRow({
   running,
   startedAt,
   pid,
+  activeStrategyKey,
 }) {
   return {
     id: 1,
@@ -206,7 +255,9 @@ export function heartbeatRow({
     mode: String(mode),
     dry_run: !!dryRun,
     running: !!running,
-    active_strategy_key: null, // 단계 4에서 채운다
+    // §④ S2 — 국면 전환 시 매 하트비트에 함께 push. FK 는 걸지 않는다(하트비트는 로그성이라
+    // 전략이 나중에 비활성화돼도 옛 하트비트가 참조 무결성으로 막히면 안 된다 — 0006 §5 참조).
+    active_strategy_key: str(activeStrategyKey),
     started_at: startedAt ?? null,
     pid: Number.isFinite(pid) ? pid : null,
   }

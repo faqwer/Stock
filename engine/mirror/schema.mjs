@@ -145,6 +145,33 @@ export async function ensureSchema(cfg, { log = () => {} } = {}) {
   }
 
   if (applied.length > 0) await waitForSchemaCache(cfg, 'daemon_heartbeat')
+
+  // ── FK NOT VALID → VALID 승격 시도 (§④ S2 FK 검증 마무리).
+  //
+  // v6 는 `positions_strategy_key_fk` 를 `NOT VALID` 로 부여했다. 이유는 0006 헤더 참조:
+  // 미러 도입 이후 사람이 읽는 `strategyTag` 가 `strategy_key` 컬럼에 push 돼 있어
+  // 즉시 검증하면 롤백된다. S2 에서 map.mjs 가 push 하는 값을 시딩 키로 정규화했으므로
+  // **신규 push 는 안전**하고, 이제 기존 행까지 검증해 FK 를 완전 강제 상태로 승격한다.
+  //
+  // **실패는 경고만 남기고 계속** — 기존 무효 행이 있으면 사용자가 정리해야 하는 상황이라
+  // 미러를 끄지 않는다(스펙 §④ S2 마지막 항목). 부팅 때마다 재시도해도 안전(멱등):
+  // 이미 VALID 이면 no-op, 실패 후 재부팅이면 다시 시도.
+  //
+  // schema_version 을 건드리지 않는 이유: 승격은 마이그레이션이 아니라 데이터 정합 후처리라
+  // 버전 번호로 관리하기 어렵다(같은 v6 상태에서 무효/유효가 갈린다). 부팅 시 시도가 자연스럽다.
+  if (version >= 6) {
+    try {
+      await rpc(cfg, 'exec_sql', {
+        sql: `alter table public.positions validate constraint positions_strategy_key_fk;`,
+      })
+      log('positions_strategy_key_fk validate 성공 — FK 가 기존 행까지 완전 강제 상태')
+    } catch (e) {
+      // 두 가지 경로: (1) 기존 무효 행이 남아 있음 (23503) — 사용자 정리 필요.
+      // (2) 함수 없음/네트워크 오류 — 다음 부팅에서 재시도. 둘 다 미러 본체는 살린다.
+      log(`⚠️ positions_strategy_key_fk validate 실패 (계속) — 무효 행이 남아 있거나 재시도 필요: ${e.message}`)
+    }
+  }
+
   // version 은 **마지막으로 성공한** 값이다(실패한 마이그레이션은 통째로 롤백된다).
   if (failure) return { ok: version > 0, version, applied, ...failure }
   return { ok: true, version, applied }

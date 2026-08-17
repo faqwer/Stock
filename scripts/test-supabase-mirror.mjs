@@ -65,6 +65,8 @@ const POS = {
       entryDate: '2026-08-07',
       holdingDays: 1,
       strategyTag: 'UPTREND · 20일선 +2.1%',
+      // §④ S2 — 진입 시점 활성 전략의 시딩 키. 이 값이 FK 참조 대상이다.
+      strategy_key: 'default-uptrend',
       rationale: '국면 UPTREND',
       stopLoss: { price: 190000 },
       takeProfit: [{ seq: 1, price: 220000 }, { seq: 2, price: 230000 }],
@@ -72,6 +74,7 @@ const POS = {
       pendingOrder: { orderId: 'A1' },
     },
     // 손절선 무효 — risk.mjs의 손절 분기가 조용히 건너뛰는 상태. 이 null은 정보다.
+    // strategy_key 미기록: S1 이전 열린 포지션. FK 는 nullable 이라 허용된다.
     { ticker: '000660', qty: 5, avgPrice: 100000, stopLoss: null, takeProfit: [] },
   ],
 }
@@ -88,6 +91,46 @@ eq('★ 손절선 무효는 null로 보존 — 0·평단으로 메우지 않는�
 eq('take_profit 빈 배열 → null', rows[1].take_profit_1, null)
 eq('dry_run 반영', map.positionRows(POS, true)[0].dry_run, true)
 ok('ticker 없는 행은 버린다', map.positionRows({ positions: [{ qty: 1 }] }, false).length === 0)
+// §④ S2 리뷰 차단 — strategy_key 소스 교체가 회귀되지 않게 잠근다.
+eq('★★ strategy_key 는 시딩 키 (사람이 읽는 strategyTag 를 push 하지 않는다 — FK 위반)',
+  rows[0].strategy_key, 'default-uptrend')
+eq('★ strategy_key 미기록 포지션은 null (FK 는 nullable — 옛 포지션 호환)',
+  rows[1].strategy_key, null)
+
+// §④ S2 — strategyRows·settingsRow 매핑 (부팅 시 부팅 1회 push)
+const STRATS = {
+  'default-uptrend': {
+    strategy_key: 'default-uptrend',
+    display_name: '기본 상승장 전략',
+    max_positions: 5, position_size_pct: 15,
+    stop_loss_pct: -4, take_profit_1_pct: 6, take_profit_2_pct: 12,
+    trailing_stop_pct: 3, max_daily_loss_pct: -5,
+    allow_new_entry: true, allowed_regimes: ['UPTREND'], active: true,
+  },
+  'default-sideways': {
+    strategy_key: 'default-sideways',
+    display_name: '기본 횡보장 전략',
+    max_positions: 3, position_size_pct: 10,
+    stop_loss_pct: -3, take_profit_1_pct: 4, take_profit_2_pct: 8,
+    trailing_stop_pct: 2.25, max_daily_loss_pct: -5,
+    allow_new_entry: true, allowed_regimes: ['SIDEWAYS'], active: true,
+  },
+}
+const sRows = map.strategyRows(STRATS)
+eq('strategyRows 는 값 배열을 낸다', sRows.length, 2)
+eq('★ take_profit_2_pct nullable 보존', sRows[0].take_profit_2_pct, 12)
+eq('★ allowed_regimes 는 배열 그대로', sRows[0].allowed_regimes, ['UPTREND'])
+eq('null/빈 입력이면 빈 배열', map.strategyRows(null), [])
+
+const setRow = map.settingsRow({
+  id: 1,
+  uptrend_strategy_key: 'default-uptrend',
+  sideways_strategy_key: 'default-sideways',
+  correction_strategy_key: 'default-correction',
+})
+eq('settingsRow shape', setRow.uptrend_strategy_key, 'default-uptrend')
+eq('★ id != 1 은 무시한다 (단일 행 강제 — C-3 정합)', map.settingsRow({ id: 2 }), null)
+eq('null 입력 → null', map.settingsRow(null), null)
 
 const PLAN = {
   asOfDate: '2026-08-10',
@@ -112,6 +155,47 @@ eq('watchlist 진입 범위', [wl[0].entry_min_price, wl[0].entry_max_price], [4
 eq('watchlist R:R', wl[0].risk_reward, 1.62)
 eq('★ gate_status는 채우지 않는다 (§7.3은 단계 4)', wl[0].gate_status, undefined)
 eq('후보 0건 → 빈 배열', map.watchlistRows({ candidates: [] }, false), [])
+
+// ---------------------------------------------------------------------------
+console.log('\n[1b] state.mjs — resolveActiveStrategy 순수 함수 (§④ S2)')
+// ---------------------------------------------------------------------------
+// 활성 전략 결정의 모든 분기를 오프라인으로 실증한다. 이 함수가 국면별 파라미터·손실 한도·
+// 하트비트 active_strategy_key 세 경로의 원천이라, 한 분기라도 갈리면 매매 게이트가 흔들린다.
+const stateM = await import('../engine/state.mjs')
+const S_SETTINGS = {
+  id: 1,
+  uptrend_strategy_key: 'default-uptrend',
+  sideways_strategy_key: 'default-sideways',
+  correction_strategy_key: 'default-correction',
+}
+const S_STRATS = {
+  'default-uptrend': { strategy_key: 'default-uptrend', max_positions: 5, allow_new_entry: true },
+  'default-sideways': { strategy_key: 'default-sideways', max_positions: 3, allow_new_entry: true },
+  'default-correction': { strategy_key: 'default-correction', max_positions: 2, allow_new_entry: true },
+}
+eq('UPTREND → default-uptrend',
+  stateM.resolveActiveStrategy({ regime: 'UPTREND' }, S_SETTINGS, S_STRATS).key, 'default-uptrend')
+eq('SIDEWAYS → default-sideways',
+  stateM.resolveActiveStrategy({ regime: 'SIDEWAYS' }, S_SETTINGS, S_STRATS).key, 'default-sideways')
+eq('CORRECTION → default-correction',
+  stateM.resolveActiveStrategy({ regime: 'CORRECTION' }, S_SETTINGS, S_STRATS).key, 'default-correction')
+eq('★ DOWNTREND → null (C-3: 매핑 자체가 없다)',
+  stateM.resolveActiveStrategy({ regime: 'DOWNTREND' }, S_SETTINGS, S_STRATS).key, null)
+eq('★ DOWNTREND 는 경고도 없다 (신규 진입 스킵의 자연 경로)',
+  stateM.resolveActiveStrategy({ regime: 'DOWNTREND' }, S_SETTINGS, S_STRATS).warning, null)
+// 매핑된 키가 strategies 에 없음 → null + warning (fail-closed 원천)
+const missing = stateM.resolveActiveStrategy(
+  { regime: 'UPTREND' }, S_SETTINGS,
+  { 'default-sideways': S_STRATS['default-sideways'] }, // uptrend 없음
+)
+eq('★★ 매핑된 키가 strategies 에 없으면 null', missing.strategy, null)
+ok('★ 그리고 warning 이 담긴다 (조용히 접지 않는다)',
+  /default-uptrend/.test(missing.warning ?? ''), missing.warning)
+// 파일 없음 = fail-closed 원천
+eq('settings 없음 → null + warning',
+  stateM.resolveActiveStrategy({ regime: 'UPTREND' }, null, S_STRATS).strategy, null)
+eq('regime 없음 → 무경고 null (부팅 초 정상 상태)',
+  stateM.resolveActiveStrategy(null, S_SETTINGS, S_STRATS).warning, null)
 
 // ---------------------------------------------------------------------------
 console.log('\n[2] map.mjs — trades.jsonl 파생')
@@ -272,6 +356,17 @@ const server = createServer((req, res) => {
       }
       if (req.method === 'DELETE' && req.url.startsWith('/rest/v1/strategies')) {
         // canary 삭제 (위반이 조용히 통과된 경우의 뒷정리 — 정상 시나리오에선 안 옴)
+        res.writeHead(204)
+        return res.end()
+      }
+      // §④ S2 FK 신규 강제 실증 케이스. positions 에 존재하지 않는 strategy_key 로 INSERT 시도.
+      // FK 위반을 흉내 — selftest 는 body 에서 `positions_strategy_key_fk` 또는 `foreign key` 를 찾는다.
+      if (req.method === 'POST' && req.url.startsWith('/rest/v1/positions')) {
+        res.writeHead(409, { 'content-type': 'application/json' })
+        return res.end('{"code":"23503","message":"insert or update on table \\"positions\\" violates foreign key constraint \\"positions_strategy_key_fk\\""}')
+      }
+      if (req.method === 'DELETE' && req.url.startsWith('/rest/v1/positions')) {
+        // canary 삭제 (뚫린 경우의 뒷정리)
         res.writeHead(204)
         return res.end()
       }
@@ -574,6 +669,11 @@ ok('★ authenticated 는 SELECT 만 · INSERT/UPDATE/DELETE 정책 없음 (G-2)
   /policy strategies_read[\s\S]*for select to authenticated/i.test(m0006) &&
     /policy settings_read[\s\S]*for select to authenticated/i.test(m0006) &&
     !/for (insert|update|delete) to authenticated/i.test(m0006))
+// §④ S2 리뷰 차단 — FK 는 NOT VALID 로 부여돼야 한다. 즉시 검증하면 기존 무효 행(사람이 읽는
+// strategyTag 가 push 돼 있는 프로젝트) 에서 v6 가 통째로 롤백된다. 코드 분리와 함께 SQL 문구도
+// 회귀 감지 대상이다 — 누가 나중에 `not valid` 를 지우면 시스템이 조용히 무한 재기동한다.
+ok('★★ positions_strategy_key_fk 는 NOT VALID 로 부여 (기존 행 검증 스킵 · 신규는 강제)',
+  /add constraint positions_strategy_key_fk[\s\S]*not valid/i.test(m0006))
 
 // ---------------------------------------------------------------------------
 console.log('\n[8] Realtime publication — DELETE 이벤트 유출 방지 (§10 · S1 리뷰 차단 2)')
@@ -687,6 +787,10 @@ eq('정상 프로젝트는 exit 0', safeRun.code, 0)
 ok('정상 프로젝트는 ✅로 끝난다', safeRun.out.includes('✅'), safeRun.out)
 ok('구독 3종 등록을 확인해 보고한다', /구독 3종 등록 확인/.test(safeRun.out))
 ok('positions·watchlist 미등록을 확인해 보고한다', /positions·watchlist 미등록 확인/.test(safeRun.out))
+// §④ S2 — 절 [7] 이 v6 스키마·CHECK·FK(settings 두 방향 + positions 신규 강제)를 모두 태우는지 확인.
+ok('★ 절 [7] 이 실행돼 v6 실증을 마쳤다', /\[7\] 전략 테이블/.test(safeRun.out))
+ok('★ positions FK 신규 강제 케이스가 통과했다',
+  /positions FK 신규 강제 확인/.test(safeRun.out), safeRun.out.slice(-500))
 
 const leakRun = await runSelftest('selftest-leak')
 eq('★★ 유출 상태는 exit 1', leakRun.code, 1)

@@ -236,12 +236,13 @@
   - `main()` 부팅 시 전략·설정 로드 (없으면 경고 + fallback: `paramsFor()` 사용 — S3 이전 호환 경로)
   - **활성 전략 결정 함수 신설:** `resolveActiveStrategy(regime, settings, strategies)` — 국면별 매핑 컬럼에서 `strategy_key`를 뽑아 `strategies[key]` 반환. DOWNTREND면 `null` 반환
   - `regime.params` 채우기 경로 교체: 기존 `paramsFor(regime)` 호출을 `resolveActiveStrategy(...) ?? { allowNewEntry: false, maxPositions: 0, ... }`로 대체
-  - **`positions.strategy_key` 진입 시 기록:** `handleEntry` 경로에서 신규 포지션 열 때 활성 전략의 `strategy_key`를 필드로 저장
-  - 매도 판정 경로: 개별 포지션의 `strategy_key`로 파라미터를 조회해 손절·익절선 검사 (`strategies[position.strategy_key]`)
+  - **`positions.strategy_key` 진입 시 기록:** `handleEntry` 경로에서 신규 포지션 열 때 활성 전략의 `strategy_key`를 필드로 저장. **감사·표시·정산 조인 앵커일 뿐 매도 판정 파라미터 원천은 아니다** (아래 참조)
+  - **매도 판정 경로는 변경 없음.** `evaluateHolding`이 진입 시점에 embedded된 `stopLoss.price`·`takeProfit`·`trailingStop`을 그대로 쓴다 — 이것이 §0 불변식 "전략 전환 시 진입 당시 전략 유지"의 실제 실현 메커니즘이다. `strategy_key`는 매 tick 조회에 쓰이지 않는다. **다음 세션이 오해해서 매 tick `strategies[position.strategy_key]` 조회 로직을 추가하지 마라** — 성능 저하이자 embedded 값과의 이중 진실이 생긴다
 - `engine/mirror/map.mjs`
   - 하트비트에 `active_strategy_key` 필드 추가 (매핑 컬럼 국면별 조회)
-  - `positions` 매핑에 `strategy_key` 필드 추가
+  - `positions` 매핑에 `strategy_key` 필드 추가 — **소스는 `p.strategy_key`(시딩 키). 기존의 사람이 읽는 `p.strategyTag`는 다른 필드로 남기거나 미러 대상에서 뺀다.** S1이 FK를 `NOT VALID`로 부여했으므로 신규 push부터는 반드시 시딩 키(`default-uptrend` 등)여야 한다
   - `strategies`·`settings` 테이블 push 경로 추가 (부팅 시 1회 + 편집 시)
+- **FK 검증 마무리 (S2 종료 직전 1회):** `engine/mirror/schema.mjs`가 부팅 시 자동으로 `alter table public.positions validate constraint positions_strategy_key_fk`를 시도한다. 실패(=기존 무효 행 존재)하면 경고만 남기고 계속한다(사용자가 수동 정리해야 함). 성공하면 FK가 완전 강제 상태로 승격된다. **S1의 `NOT VALID` 상태를 부분 강제로 방치하지 않는 것이 이 세션의 필수 마무리다** — 리뷰어가 잊으면 위험한 지점으로 지적. 조건부: 이미 검증됐으면 no-op, 부팅 때마다 재시도해도 안전
 - `engine/risk.mjs`
   - **핵심 원천 교체:** `resolveDailyLossLimit`이 `regimePct` 인자로 받는 값의 원천이 `regime.params.maxDailyLossPct` → `activeStrategy.max_daily_loss_pct`로 바뀐다. **함수 시그니처와 우선순위 규칙(env vs 전략값)은 그대로 유지** — 전략값이 새 원천일 뿐 env를 대체하지 않는다(더 엄격한 쪽 채택 규칙 그대로).
 
@@ -304,7 +305,7 @@
   - UPTREND · SIDEWAYS · CORRECTION 각각 매핑된 전략 반환
   - DOWNTREND → `null` 반환
   - 매핑된 `strategy_key`가 `strategies`에 없음 → `null` + 경고
-- **개별 포지션 파라미터 회귀:** 여러 전략의 포지션이 섞여 있을 때 각자의 `strategy_key`로 손절·익절 판정하는지 오프라인 테스트
+- **개별 포지션 파라미터 회귀:** 여러 전략의 포지션이 섞여 있을 때 각자의 embedded 값(`stopLoss.price`·`takeProfit`·`trailingStop`)으로 손절·익절 판정하는지 오프라인 테스트. `strategy_key`는 판정 파라미터 소스가 아니라 감사 앵커임을 회귀도 반영
 
 ### ⑤-3 GUI 편집 회귀 (S3)
 
@@ -352,14 +353,14 @@
 
 **차단 리뷰 대상 (code-reviewer 게이트):**
 
-- `stoploss:` — 개별 포지션이 자기 `strategy_key`로 손절선을 판정하는지 · 파라미터 조회 실패 시 fail-closed(청산 스킵이 아니라 청산 유지 또는 안전한 기본값)
+- `stoploss:` — **매도 판정은 embedded 값(`stopLoss.price`·`takeProfit`·`trailingStop`)이 원천이지 `strategy_key` 조회가 아니다.** 진입 시점에 활성 전략으로 계산된 값이 포지션에 박히고, 그 뒤 매 tick은 embedded만 본다. 진입 게이트의 `resolveActiveStrategy` 조회 실패 시 fail-closed(신규 진입 스킵 · 기존 포지션의 매도 판정은 embedded로 정상 진행)
 - `atomic:` — `state/strategies.json`·`state/settings.json` 쓰기가 임시파일→rename 원자성 규약 준수 (기존 §4.6 관례)
 - `race:` — 데몬이 파일을 읽는 중 GUI가 편집 → 부분 파일 읽기 방지 (가동 중 편집 잠금이 1차 방어 · 원자적 rename이 2차)
 - `guess:` — 파라미터 값을 코드에서 발명하지 않는지 (파일에 없으면 `paramsFor()` fallback · 그것도 없으면 fail-closed)
 - `money:` — `resolveDailyLossLimit`의 env vs 전략값 우선순위가 그대로 유지되는지 (전략값이 새 원천이지 env를 대체하지 않음)
 - `secret:` — 웹 코드에 service_role 키가 새지 않는지 · 웹은 조회만 (G-2)
 - `live:` — 이 스펙이 `live` 모드 가정을 추가하지 않는지
-- `bug:` — DOWNTREND 국면에서 `resolveActiveStrategy`가 `null` 반환 → 데몬이 안전하게 신규 진입 스킵 · 매도 판정은 개별 포지션 전략으로 계속
+- `bug:` — DOWNTREND 국면에서 `resolveActiveStrategy`가 `null` 반환 → 데몬이 안전하게 신규 진입 스킵 · 매도 판정은 개별 포지션 embedded 값으로 계속(진입 시점에 박힌 값이라 국면 전환과 무관)
 - `idem:` — 시딩 SQL의 `on conflict do nothing` · 재실행 안전 · 마이그레이션 중복 적용 방지
 
 **리뷰 없이 커밋 금지 (CLAUDE.md 워크플로우 D-3):**

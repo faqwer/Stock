@@ -62,3 +62,96 @@ export function readJSONL(path) {
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line))
 }
+
+// ---------- 전략·설정 로더 (WORK-2026-08-17-stage-4-strategies §④ S2) ----------
+//
+// 로컬 SSOT 는 `state/strategies.json` · `state/settings.json` 이다(SystemDesign §11-1 C안).
+// 두 로더 모두 **드라이런/실거래 파일을 가르지 않는다** — 전략 정의는 매매 모드와 독립이고,
+// 국면 파라미터를 dryRun 파일로 분리하면 사용자가 GUI에서 편집한 값이 두 벌로 갈라져 어느 쪽이
+// 매매에 쓰이는지 모호해진다(daily-risk 는 반대로 분리하는 게 맞다 — 그건 당일 앵커라 dry 오염이
+// 실거래 트립 기준을 흔든다).
+//
+// **fail-open 하지 않는다.** 파일이 없거나 파싱 실패면 `null` 반환 — 호출자(daemon.mjs)가
+// fail-closed(paramsFor fallback + 경고)를 결정한다. 이 함수가 기본값을 반환하면 사용자가
+// 편집한 전략 파일이 사라진 사실이 조용히 묻힌다.
+
+/**
+ * `state/strategies.json` 로드.
+ * @returns {object|null} `strategy_key → strategy` 매핑 객체 (예: `{'default-uptrend': {...}}`).
+ *                        파일 없거나 파싱 실패면 null. 스키마가 어긋나면 null(호출자가 경고).
+ */
+export function loadStrategies() {
+  try {
+    const data = readJSON(statePath('strategies.json'))
+    if (!data || typeof data !== 'object') return null
+    const strategies = data.strategies
+    if (!strategies || typeof strategies !== 'object') return null
+    return strategies
+  } catch {
+    // 손상된 JSON 하나가 데몬을 죽이지 않는다. 호출자가 null 을 받아 fallback 을 태운다.
+    return null
+  }
+}
+
+/**
+ * `state/settings.json` 로드.
+ * @returns {object|null} 매핑 객체 (예: `{id: 1, uptrend_strategy_key: 'default-uptrend', ...}`).
+ *                        파일 없거나 파싱 실패면 null.
+ */
+export function loadSettings() {
+  try {
+    const data = readJSON(statePath('settings.json'))
+    if (!data || typeof data !== 'object') return null
+    const settings = data.settings
+    if (!settings || typeof settings !== 'object') return null
+    return settings
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 국면 → 전략 매핑 컬럼 이름 (settings 테이블 shape 와 정합, §③-4).
+ * **DOWNTREND 는 없다** (C-3) — 매핑을 하지 않는 것으로 신규 진입을 자연 스킵한다.
+ */
+const REGIME_TO_STRATEGY_COLUMN = {
+  UPTREND: 'uptrend_strategy_key',
+  SIDEWAYS: 'sideways_strategy_key',
+  CORRECTION: 'correction_strategy_key',
+}
+
+/**
+ * 활성 전략 결정 — **순수 함수**.
+ *
+ * 국면 → settings 매핑 → strategies 조회. DOWNTREND 는 매핑이 없어 자연 null.
+ * 매핑된 key 가 strategies 에 없으면(사용자가 GUI 에서 실수로 지웠거나 파일이 갈라졌음)
+ * null + warning 을 반환한다 — 호출자(daemon)가 로그·경보를 결정한다.
+ *
+ * @param {{regime?: string}|null} regime state/regime.json (regime 필드만 본다)
+ * @param {object|null} settings loadSettings() 반환값
+ * @param {object|null} strategies loadStrategies() 반환값 (strategy_key → strategy)
+ * @returns {{ strategy: object|null, key: string|null, warning: string|null }}
+ */
+export function resolveActiveStrategy(regime, settings, strategies) {
+  const regimeName = regime?.regime
+  if (!regimeName) return { strategy: null, key: null, warning: null }
+  // DOWNTREND: 매핑 자체가 없다 (C-3) — 신규 진입 스킵의 자연 경로. 경고 대상 아니다.
+  const column = REGIME_TO_STRATEGY_COLUMN[regimeName]
+  if (!column) return { strategy: null, key: null, warning: null }
+
+  if (!settings || typeof settings !== 'object') {
+    return { strategy: null, key: null, warning: `settings 없음 — ${regimeName} 활성 전략 결정 불가` }
+  }
+  const key = settings[column]
+  if (typeof key !== 'string' || key.length === 0) {
+    return { strategy: null, key: null, warning: `settings.${column} 비어 있음 — ${regimeName} 활성 전략 없음` }
+  }
+  if (!strategies || typeof strategies !== 'object') {
+    return { strategy: null, key, warning: `strategies 없음 — key=${key} 조회 불가` }
+  }
+  const strategy = strategies[key]
+  if (!strategy) {
+    return { strategy: null, key, warning: `strategy_key=${key} 가 strategies 에 없음 (${regimeName})` }
+  }
+  return { strategy, key, warning: null }
+}

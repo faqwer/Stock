@@ -51,15 +51,29 @@ import { buyMessage, reconcileMessage, sellMessage } from './notify/templates.mj
 import {
   initMirror,
   markDailyRisk,
+  markHeartbeat,
   markLog,
   markPositions,
   markRegime,
+  markSettings,
+  markStrategies,
   markTrades,
   markWatchlist,
   stopMirror,
 } from './mirror/index.mjs'
 import { startCommandPoller, stopCommandPoller } from './commands.mjs'
-import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from './state.mjs'
+import {
+  loadSettings,
+  loadStrategies,
+  positionsPath,
+  readJSON,
+  readJSONL,
+  resolveActiveStrategy,
+  statePath,
+  writeJSON,
+} from './state.mjs'
+import { paramsFor } from '../scripts/decide-regime.mjs'
+import { ensureLocalSeed } from '../scripts/seed-strategies.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
 const ONCE = process.argv.includes('--once') // 1틱 후 종료. 검증 자동화 전용.
@@ -235,6 +249,65 @@ let entryFrozen = false // 신규 진입만 동결. 손절·익절 감시는 계
 const insufficientCashNotified = new Set() // 현금 부족 카톡은 종목당 하루 1회
 const invalidAmountNotified = new Set() // 주문금액 산출 실패 카톡도 종목당 하루 1회
 
+// ---------- 전략 테이블 (WORK-2026-08-17-stage-4-strategies §④ S2) ----------
+//
+// **기동 시 1회 로드하고 장중에 갱신하지 않는다.** 활성 매핑을 장중에 바꾸면 진입 게이트가
+// 틱 사이에 흔들리는데, 그 자체가 사용자에게 예측 불가능한 매매 동작이다. GUI 편집은 데몬
+// 재기동을 유도한다(스펙 §④ S3 · "데몬 가동 중 편집 잠금"). 이 상수는 재기동 게이트가
+// 없어도 값이 흔들리지 않게 한다.
+//
+// **호환 fallback.** 파일이 없거나 매핑에서 활성 전략을 못 찾으면 `paramsFor()`(구 경로)로
+// 자연스럽게 폴백한다 — S1 이전에 열린 포지션이나 GUI UI 도입 전 사용자에게 매매가 끊기지
+// 않게 한다. fallback 은 로그로 사실을 남긴다(조용히 접지 않는다).
+let strategies = null // strategy_key → strategy (snake_case)
+let settings = null // { uptrend_strategy_key, sideways_strategy_key, correction_strategy_key, ... }
+let activeStrategyKey = null // 현재 국면의 활성 전략 key (하트비트가 이 값을 옮긴다)
+
+/**
+ * 전략 객체(snake_case)를 `regime.params` shape(camelCase)로 변환한다.
+ * `evaluateEntry`·`resolveDailyLossLimit` 이 이 shape 을 기대하므로 여기서 한 번만 변환한다 —
+ * 매핑 두 벌을 만들면 한쪽만 고쳤을 때 조용히 갈라진다.
+ */
+function strategyToParams(strategy) {
+  if (!strategy) return null
+  return {
+    maxPositions: strategy.max_positions,
+    positionSizePct: strategy.position_size_pct,
+    stopLossPct: strategy.stop_loss_pct,
+    takeProfit1Pct: strategy.take_profit_1_pct,
+    takeProfit2Pct: strategy.take_profit_2_pct,
+    trailingStopPct: strategy.trailing_stop_pct,
+    maxDailyLossPct: strategy.max_daily_loss_pct,
+    allowNewEntry: strategy.allow_new_entry,
+  }
+}
+
+/**
+ * 현재 국면의 진입 게이트 파라미터. 판정 시점의 `regime.regime` 을 그대로 인자로 받는다 —
+ * 저장된 activeStrategyKey 는 하트비트용이지 판정 원천이 아니다(장중 국면 전환이 있으면
+ * 새 국면의 매핑을 즉시 반영해야 한다).
+ *
+ * **DOWNTREND fail-closed shape 는 `paramsFor('DOWNTREND')` 와 정확히 정합해야 한다** —
+ * `evaluateEntry` 의 `!allowNewEntry` 게이트가 첫 검사라 대부분 여기서 접히지만, `maxPositions`
+ * 는 그 뒤 게이트라 값이 어긋나면 예상 밖 동작이 난다. paramsFor 를 그대로 부른다.
+ */
+function currentRegimeParams(regime) {
+  const { strategy, key, warning } = resolveActiveStrategy(regime, settings, strategies)
+  if (strategy) {
+    activeStrategyKey = key
+    return strategyToParams(strategy)
+  }
+  activeStrategyKey = null
+  if (warning) log(`⚠️ 활성 전략 결정 실패 — ${warning} · paramsFor() 로 fallback`)
+  const regimeName = regime?.regime
+  if (!regimeName) return paramsFor('DOWNTREND') // fail-closed: allowNewEntry=false, maxPositions=0
+  try {
+    return paramsFor(regimeName)
+  } catch {
+    return paramsFor('DOWNTREND')
+  }
+}
+
 // 일일 손실 청산 (§6.1-5, §9.2)
 const DAILY_LOSS_EXIT_DEADLINE_SEC = 300 // 트립 후 5분
 
@@ -282,6 +355,13 @@ async function tick() {
   const positionsData = readJSON(POSITIONS_FILE) ?? { updatedAt: null, positions: [] }
   const regime = readJSON(REGIME_FILE) ?? { params: {} }
   const plan = loadTodayPlan()
+  // 진입 게이트 파라미터의 원천을 여기서 확정한다 (§④ S2). 활성 전략 → strategyToParams
+  // 로 변환한 값이 `regime.params` 위치를 대체한다. **regime 객체 자체를 mutate 하지 않는다** —
+  // markPlanAndRegime 이 미러로 밀어 올리는 원본이라 소급 오염이 걱정된다.
+  const regimeParams = currentRegimeParams(regime)
+  // 활성 전략 키를 하트비트 슬롯에 심는다 — coalescing 이라 매 tick 심어도 push 는 하트비트
+  // 주기(기본 30초)에 한 번이다. 웹이 이 값을 읽어 "지금 어떤 전략" 을 표시한다(S3 스코프).
+  markHeartbeat({ activeStrategyKey })
   // 장중에 장전 브리핑을 뒤늦게 돌리는 경우가 있다 — 기동 시 1회만 밀면 그 계획이 웹에 안 뜬다.
   markPlanAndRegime(regime, plan)
 
@@ -345,7 +425,7 @@ async function tick() {
         positionsCount: positionsData.positions.length,
         holdings: positionsData.positions,
       }
-      const sig = evaluateEntry(c, q.price, portfolio, regime.params)
+      const sig = evaluateEntry(c, q.price, portfolio, regimeParams)
       if (!sig) continue
 
       try {
@@ -365,6 +445,11 @@ async function tick() {
           entryDate: kstDate(),
           holdingDays: 0,
           strategyTag: c.strategyTag,
+          // 진입 당시 활성 전략 key — 감사·표시·정산 조인 앵커. 매도 판정 파라미터 원천은
+          // 아래 stopLoss/takeProfit/trailingStop 의 embedded 값이고 매 tick 그것만 본다.
+          // 그것이 §0 "전략 전환 시 진입 당시 전략 유지"의 실제 실현 메커니즘이다 — 매 tick
+          // strategies[position.strategy_key] 로 조회하지 마라(성능 저하 · 이중 진실).
+          strategy_key: activeStrategyKey,
           // 진입 근거(LLM 자연어). 카톡(:280)에만 나가던 값을 포지션에도 남겨
           // settle-day → 스냅샷 → 대시보드 상세 뷰까지 흐르게 한다. 소급 적용은 없다.
           rationale: c.rationale ?? null,
@@ -1024,6 +1109,29 @@ async function main() {
   daemonStartedAt = new Date().toISOString()
   writeHeartbeat()
 
+  // 로컬 SSOT 시딩 (§④ S2). 사용자가 seed-strategies.mjs 를 수동으로 안 돌려도 매매가
+  // 끊기지 않게 부팅 시 1회 확인한다. 이미 파일이 있으면 no-op(사용자 편집값 보존).
+  // 데이터 루트 쓰기 실패는 여기서 던지고 main().catch 가 exit(1) — 상태 파일을 못 만드는
+  // 환경은 정상 매매가 불가능하다.
+  const seedResult = ensureLocalSeed(log)
+  if (seedResult.wrote > 0) log(`전략·설정 SSOT 시딩 완료 — 신규 ${seedResult.wrote}건 · 보존 ${seedResult.kept}건`)
+
+  // 전략·설정 로드 (§④ S2). null 이면 fallback(paramsFor) 을 태우고 매매는 계속된다.
+  strategies = loadStrategies()
+  settings = loadSettings()
+  if (!strategies) log('⚠️  strategies 로드 실패 — 국면별 활성 전략 결정 시 paramsFor() 로 fallback')
+  if (!settings) log('⚠️  settings 로드 실패 — 국면별 활성 전략 결정 시 paramsFor() 로 fallback')
+  if (strategies && settings) {
+    // 부팅 시점 국면별 활성 매핑 요약. 사용자가 로그 첫 화면에서 "지금 어떤 전략으로 도나"를 본다.
+    const mapping = ['UPTREND', 'SIDEWAYS', 'CORRECTION']
+      .map((r) => {
+        const { key } = resolveActiveStrategy({ regime: r }, settings, strategies)
+        return `${r}=${key ?? '(없음)'}`
+      })
+      .join(' · ')
+    log(`활성 전략 매핑 — ${mapping}`)
+  }
+
   // 당일 손익 지표 초기화 (§6.1-5). 기준 자산은 재시작해도 흔들리면 안 되고,
   // 실현손익은 재시작 시 유실되면 한도가 리셋된다 — 둘 다 기동 시 1회 복원한다.
   // 국면별 손실 한도를 반영한다(§6.1-5). 환경변수는 운영자의 하드 상한, 국면값은 그 안에서
@@ -1042,13 +1150,35 @@ async function main() {
         ` — 국면 손실 한도를 무시하고 환경변수를 쓴다. 장전 브리핑(워크플로우 A)을 확인하라.`,
     )
   }
-  const regimePct = regimeStale ? undefined : regimeRaw?.params?.maxDailyLossPct
-  const limit = resolveDailyLossLimit(ENV_MAX_DAILY_LOSS_PCT, regimePct)
+  // §④ S2: `resolveDailyLossLimit` 의 `regimePct` 인자 소스를 활성 전략(`max_daily_loss_pct`) 으로
+  // 교체한다. 우선순위 규칙은 그대로 — env 와 전략값 중 **더 엄격한 쪽**을 채택한다(§6.1-5).
+  // 활성 전략을 못 정한 경우(파일 없음·매핑 실패·DOWNTREND) 는 fallback 으로 paramsFor 를 쓴다 —
+  // 옛 regime.params.maxDailyLossPct 경로와 정합이며, stale 국면은 여기서도 무시한다.
+  let strategyLossPct
+  let regimeSource
+  if (!regimeStale && regimeRaw?.regime) {
+    const { strategy, key } = resolveActiveStrategy(regimeRaw, settings, strategies)
+    if (strategy) {
+      strategyLossPct = strategy.max_daily_loss_pct
+      regimeSource = `strategy=${key}`
+    } else {
+      // fallback: 전략 파일이 없거나 매핑에서 못 찾음. paramsFor 가 국면 기본을 준다.
+      try {
+        strategyLossPct = paramsFor(regimeRaw.regime).maxDailyLossPct
+        regimeSource = `paramsFor(${regimeRaw.regime})`
+      } catch {
+        strategyLossPct = undefined
+        regimeSource = '알 수 없는 국면'
+      }
+    }
+  }
+  const limit = resolveDailyLossLimit(ENV_MAX_DAILY_LOSS_PCT, strategyLossPct)
   maxDailyLossPct = limit.pct // **대입은 여기 한 곳뿐** — 장중에 바꾸지 않는다
   for (const w of limit.warnings) log(`⚠️  ${w}`)
   log(
     `일일 손실 한도 ${maxDailyLossPct}% ` +
-      `(env ${ENV_MAX_DAILY_LOSS_PCT}% / 국면 ${regimePct ?? (regimeStale ? 'stale' : '없음')} → ${limit.source} 채택)`,
+      `(env ${ENV_MAX_DAILY_LOSS_PCT}% / 국면원천 ${strategyLossPct ?? (regimeStale ? 'stale' : '없음')}` +
+      `${regimeSource ? ` [${regimeSource}]` : ''} → ${limit.source} 채택)`,
   )
 
   const startupPositions = readJSON(POSITIONS_FILE) ?? { positions: [] }
@@ -1071,6 +1201,11 @@ async function main() {
   // 여기가 감시 준비(잔고 대조·손절선 점검)보다 **뒤**인 이유: 클라우드 왕복이 개장 전 시간을
   // 먹더라도 손절 감시 준비가 먼저 끝나 있어야 한다.
   const mirrorResult = await initMirror({ dryRun: DRY_RUN, mode: MODE, log })
+  // 부팅 시 1회 전략·설정 push (§④ S2). GUI 편집 UI 가 붙는 S3 부터 편집마다 갱신된다.
+  // upsert 라 재기동 시 재실행 안전. 로드 실패면 null 이라 markStrategies/markSettings 가
+  // 조용히 스킵한다(guard).
+  if (strategies) markStrategies(strategies)
+  if (settings) markSettings(settings)
   markPositions(startupPositions)
   markPlanAndRegime(regimeRaw, loadTodayPlan())
   markDailyRiskIfChanged(startupPositions)
