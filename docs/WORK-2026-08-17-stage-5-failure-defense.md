@@ -65,7 +65,7 @@
 | 세션 | 요지 | 정합 조건 (중간에 끊겨도 시스템이 돌아가는가) | 규모 |
 |---|---|---|---|
 | **S1** | **실호출 확인 · 결정 확정.** §⑧ 항목 전체를 사용자가 실행하고 답을 스펙 §③에 반영. `pg_cron`·`pg_net` 무료 티어 실사·Vault 접근·KIS 모의 스톱 주문 실호출 결과 수집. **코드 변경 0.** 문서만. | ✅ 아무 변경도 없다. 스펙만 갱신 | XS |
-| **S2** | **능동 경보 구현.** 마이그레이션 v7 (`daemon_heartbeat`에 `stale_alert_sent_at`·`stale_alerted_at` 컬럼 추가) + Vault에 카톡 자격 저장(사용자가 SQL Editor에서 1회) + `pg_cron` 5분 스케줄로 `check_daemon_alive()` 함수 실행 + 상태 기계 검증. 데몬 코드는 **복구 시 컬럼 리셋만** 추가. | ✅ 데몬이 새 컬럼을 안 쓰면 감시자만 조용히 도는 상태 (경보가 반복 안 되게 상태 기계가 지킨다). 매매 무영향. | S |
+| **S2** | **능동 경보 구현.** 마이그레이션 v7 (`daemon_heartbeat`에 `stale_alerted_at`·`last_alive_check_at` 컬럼 추가) + Vault 자격 저장(사용자가 SQL Editor에서 1회) + `pg_cron` 1분 스케줄로 `check_daemon_alive()` 함수 실행(임계 5분) + **Edge Function `notify-daemon-stale` 배포**(pg_net → Edge Function → form-encoded → Kakao · §③-4 확정) + 상태 기계 검증. 데몬 코드는 **감시자 컬럼 upsert 제외 1줄 방어** 만. | ✅ 데몬이 새 컬럼을 안 쓰면 감시자만 조용히 도는 상태 (경보가 반복 안 되게 상태 기계가 지킨다). 매매 무영향. | M |
 | **S3** | **백스톱 주문 실장.** S1 결과가 "KIS 모의 스톱 주문 지원됨"인 경우에만 진입. 지원 미확인이면 **단계 6으로 승격하고 이 세션은 생략** — SystemDesign §12에 단계 6을 추가. | ✅ S3가 없어도 능동 경보는 완결. 백스톱은 부가 방어층 | 조건부 |
 
 **중요:** S3는 **S1의 리서치 결과에 따라 존재 여부가 결정된다.** "지원 미확인" 또는 "확인은 되지만 리스크가 큰 예약주문 API만 있음"이면 이 단계에서는 S1·S2만 종결하고 S3 자체를 다음 단계로 미룬다.
@@ -181,8 +181,15 @@ pg_cron (매 1분)
       if extract(epoch from (now() - hb.last_seen_at)) > stale_threshold_sec then
         -- 이미 경보 상태면 재발송 안 함 (상태 기계)
         if hb.stale_alerted_at is not null then return; end if;
-        -- 카톡 발송 (pg_net async)
-        perform ... /* §⑧-3 실호출 결과에 따라 확정 */;
+        -- 카톡 발송: pg_net → Edge Function (§③-4 확정 · pg_net 단독으로는 form-encoded 불가)
+        perform net.http_post(
+          url := 'https://<PROJECT>.functions.supabase.co/notify-daemon-stale',
+          body := jsonb_build_object(
+            'text', format('데몬 응답 없음 · 마지막 신호 %s분 전', extract(epoch from now()-hb.last_seen_at)::int / 60)
+          ),
+          headers := jsonb_build_object('Content-Type', 'application/json',
+                                        'Authorization', 'Bearer ' || vault.get_secret('EDGE_FUNCTION_INVOKE_KEY'))
+        );
         update public.daemon_heartbeat set stale_alerted_at = now() where id = 1;
       else
         -- 복구 — 경보 상태 해제 (다음 사고에 다시 발송 가능하게)
@@ -196,13 +203,26 @@ pg_cron (매 1분)
   select cron.schedule('daemon-alive-check', '* * * * *', 'select public.check_daemon_alive()');
   ```
 
-- `scripts/supabase-selftest.mjs` — 절 [8] 신설: `check_daemon_alive` 함수 존재 · `pg_cron` job 등록 확인 · Vault secret 이름만 확인(값 조회 금지)
+- `scripts/supabase-selftest.mjs` — 절 [8] 신설: `check_daemon_alive` 함수 존재 · `pg_cron` job 등록 확인 · Vault secret 이름만 확인(값 조회 금지) · Edge Function 배포 확인(URL health-check)
 
 - `scripts/test-supabase-mirror.mjs` — 마이그레이션 v7 적용 회귀 케이스 추가
+
+**Edge Function 신설 (§③-4 확정):**
+
+- `supabase/functions/notify-daemon-stale/index.ts` — Deno runtime · ~50줄
+  - POST body: `{ text: string }` (감시 함수가 보낸 경보 문구)
+  - 인증: `Authorization: Bearer <EDGE_FUNCTION_INVOKE_KEY>` (Vault에 저장 · 감시자와 Edge Function 만 공유)
+  - Vault(또는 `Deno.env`)에서 `KAKAO_ACCESS_TOKEN` 조회 → **form-encoded** `template_object=<url-encoded JSON>` body 로 `https://kapi.kakao.com/v2/api/talk/memo/default/send` POST
+  - access_token 만료(-401) 시: 실패 응답만 반환 (갱신은 데몬 담당 · U-7 참조)
+  - 실패 시 500 반환 → 감시 함수가 `stale_alerted_at` 재세팅 안 하고 다음 크론 주기 재시도
+- `supabase/functions/notify-daemon-stale/deno.json` — import map (필요 시)
+- 배포: `supabase functions deploy notify-daemon-stale` (사용자 CLI · 무료 티어)
+- `EDGE_FUNCTION_INVOKE_KEY` 를 Vault 에 저장(사용자가 SQL Editor 에서 무작위 문자열 생성 후 create_secret) · Edge Function 은 `Deno.env.get('EXPECTED_INVOKE_KEY')` 또는 `SUPABASE_ANON_KEY` 비교로 인증(어느 것을 쓸지는 S2 구현 시 결정)
 
 **데몬 측 변경(최소):**
 
 - `engine/mirror/map.mjs`의 `heartbeatRow` — 신규 컬럼 관리 안 함. 데몬은 새 컬럼을 읽지도 쓰지도 않는다 (감시자 전용). **`markHeartbeat({...})`가 매 upsert에서 이 컬럼을 덮어쓰지 않도록 UPSERT 컬럼 목록에서 명시적으로 제외한다** — 안 그러면 데몬이 감시자의 `stale_alerted_at`을 매 30초 지운다.
+- `engine/notify/kakao.mjs` — access_token 갱신 후 Vault 에 저장하는 경로 추가(U-7 답에 따라). 데몬이 살아 있는 동안 6시간마다 자동 갱신 · Vault 의 `KAKAO_ACCESS_TOKEN` 도 함께 update. 데몬이 죽어 있으면 access_token 도 만료 → 감시자 경보 실패(수용 리스크 · S2 종결 시 명시).
 
 ### S3 (조건부) — 백스톱 주문
 
@@ -219,8 +239,15 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
   - `check_daemon_alive` 함수 존재
   - `pg_cron.job` 뷰에 `daemon-alive-check` 등록 확인
   - **데몬 heartbeat upsert가 감시자 컬럼을 덮어쓰지 않음** — 데몬 upsert 후 `stale_alerted_at`이 유지되는지
-- `scripts/supabase-selftest.mjs` 절 [8] — 위 항목의 실계정 실증
+- `scripts/supabase-selftest.mjs` 절 [8] — 위 항목의 실계정 실증 + Edge Function health-check(`GET <function-url>/health` 200 반환)
 - `scripts/test-supabase-mirror.mjs` — heartbeatRow가 `stale_alerted_at`·`last_alive_check_at` 컬럼을 payload에 넣지 않는지(회귀 축)
+
+**Edge Function 자체 검증(수동, S2 마무리 전):**
+
+- `supabase functions deploy notify-daemon-stale` 성공
+- 로컬 `supabase functions invoke notify-daemon-stale --body '{"text":"테스트"}'` — Kakao 수신 확인
+- 잘못된 Authorization 헤더로 호출 → 401 반환 확인
+- Vault 미저장 시 500 반환 · 응답에 secret 노출 없음 확인
 
 **시뮬레이션 검증 (실행은 사용자):**
 
@@ -228,6 +255,7 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 - 데몬 START → `stale_alerted_at`이 null로 리셋되는지 확인
 - 데몬 STOP → 5분 대기 → 카톡 수신 → 추가 대기 5분 → **재발송 안 됨** 확인 (상태 기계)
 - 데몬 START/STOP 반복 → 각 사이클마다 경보 1회씩만 발송 확인
+- **6시간 이상 데몬 STOP** → access_token 만료로 경보 발송 실패 확인(U-7 리스크 실증)
 
 ---
 
@@ -255,11 +283,12 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 
 **리뷰 축(code-reviewer 필수):**
 
-- `secret:` — Vault에 저장된 카톡 자격이 로그·응답에 유출되지 않는지 (감시 함수 오류 메시지가 secret을 담아 반환하는 경로 차단)
+- `secret:` — Vault에 저장된 카톡 자격이 로그·응답에 유출되지 않는지 (감시 함수·Edge Function 오류 메시지가 secret을 담아 반환하는 경로 차단). Edge Function 은 catch 블록에서 응답 본문에 stack trace 를 실지 않고 status·code 만 반환.
 - `atomic:` — 상태 기계의 UPDATE가 원자적인가 (감시 함수 재진입 시 이중 경보 방지)
 - `idem:` — 감시 함수 자체가 멱등한가 (동시 실행 시 이중 경보 방지 — `pg_cron`이 동시 실행을 만들 순 없지만 사용자가 수동 호출할 수 있다)
 - `ratelimit:` — 경보 재발송 방지 상태 기계가 있는지 (이걸 놓치면 매 분 카톡 1건씩 나간다 — 카카오 API 일 한도까지 소진)
 - `bug:` — **감시자 컬럼을 데몬 upsert가 덮어쓰지 않는지.** heartbeatRow가 이 컬럼을 include하면 매 30초 리셋되어 상태 기계가 무력화된다 (§④ S2에 못박음)
+- `auth:` — Edge Function 이 임의 호출자로부터 자기를 지키는가. `Authorization: Bearer <EDGE_FUNCTION_INVOKE_KEY>` 검증 없으면 공개 URL 을 아무나 두들겨 사용자에게 스팸 카톡 발송 가능. Vault + 감시 함수만 이 키를 안다는 규약을 코드에 못박는다.
 
 **마이그레이션 롤백 불가 축:**
 
@@ -394,10 +423,10 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 | 세션 | 규모 | 정합 조건 |
 |---|---|---|
 | S1 | XS | 문서·리서치만. 코드·스키마 무변경. 언제든 중단 가능. |
-| S2 | S | v7 마이그레이션·감시 함수·크론·selftest. 감시자만 꺼도 정상(§⑦ 롤백 2줄). 매매 무영향. |
+| S2 | **M** (Edge Function 추가로 S→M · §③-4) | v7 마이그레이션·감시 함수·크론·selftest·**Edge Function 배포**. 감시자·Edge Function 만 꺼도 정상(§⑦ 롤백: `cron.unschedule` + `drop function` + `supabase functions delete`). 매매 무영향. |
 | S3 | 조건부 (S~M) | S1 결과가 "지원됨"인 경우에만. 아니면 단계 6으로 이관. |
 
-**전체 규모:** M 이내 (S1+S2). S3는 조건부라 계산에서 뺀다.
+**전체 규모:** M (S1+S2). S3는 조건부라 계산에서 뺀다. Edge Function 이 S2 를 S→M 으로 올렸지만 여전히 세션 하나 안에 들어가는 크기 (Deno 소스 ~50줄 · 배포 CLI 1회).
 
 ---
 
