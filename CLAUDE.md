@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **이행 단계 5 — 2단계 장애 방어** (SystemDesign §12 · §9.1). 능동 경보·백스톱 주문 등 — **실호출 확인 선행**. 스펙 착수 시 `trading-planner` 로부터. 백로그 전체는 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
+> **다음 작업:** **이행 단계 5 — S1 실호출 확인** — [`WORK-2026-08-17-stage-5-failure-defense.md`](docs/WORK-2026-08-17-stage-5-failure-defense.md) §⑧ 5건. §0 승인 완료(α 범위 · U-5 KIS 실측 승인). 사용자가 5건 실측 → 결과를 §③에 잠금 → S2(감시자 배포). §11-4 잔여 미결 5건(§⑪) 은 S1 결과 후 답. 백로그 전체는 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
 >
 > **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → **`5` 장애 방어**.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**
