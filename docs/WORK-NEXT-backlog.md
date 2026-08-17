@@ -135,14 +135,9 @@ Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완�
 
 ---
 
-## 후보 R — `positions.json`에 `market` 필드 배선 (크기 XS · 2026-08-16 후보 N 리뷰에서 분리)
+## ~~후보 R — `positions.json`에 `market` 필드 배선~~ → **완료 (2026-08-17, `32e0d63`)**
 
-후보 N 스펙 §② 결정 4가 "포지션에 `market` 필드가 이미 저장돼 있다"고 전제했으나 사실이 아니었다. `engine/daemon.mjs:350-366`의 `newPos` 생성부에 `market`이 누락돼 있고, `engine/mirror/map.mjs:36`이 "로컬 포지션 객체에 market이 없다(계획 후보에만 있다). 지어내지 않는다"고 이미 증언하고 있다.
-
-- **증상.** `pos.market`은 항상 `undefined` → `tickSize` 기본값 `'KOSPI'` 폴백. KOSDAQ 종목의 익절가는 최대 한 틱 위로(→ 조금 늦게 나감), 손절가는 최대 한 틱 아래로 밀린다(→ 발동 약 0.1% 지연).
-- **방향은 안전.** 주문 거부·조기 청산 없음. 후보 N 리뷰가 차단으로 등급을 매기지 않고 후보 분리를 권고한 이유.
-- **조치.** `engine/daemon.mjs:350-366`의 `newPos` 생성에 `market: c.market` 한 줄 추가. `mirror/map.mjs:36`의 주석 정리. 필요하면 마이그레이션(옛 포지션에 필드 채우기)은 익일 rollover가 자연 흡수한다.
-- **왜 후보 N에 편입 안 했나.** 스펙 XS 범위(헬퍼 승격)를 벗어난다. 데몬 진입 경로를 건드리는 순간 다른 필드도 재확인해야 하는 유혹이 붙는다. 사용자 명시 승인 사안.
+`engine/daemon.mjs` newPos 에 `market: c.market` embed · `mirror/map.mjs:36` 주석 정정. 실제 수혜자는 **`rollover-lines.mjs`(익일 재배치) + Supabase 미러 → 웹 표시** — tick 판정 경로는 원래 `q.status.marketName` 을 쓰므로 무관. 그동안 rollover 가 KOSDAQ 종목의 손절·익절선을 KOSPI 100원 틱으로 재배치해 최대 한 틱씩 밀렸던 부채가 해소됐다(리뷰어가 원본 서술 정정). 옛 포지션은 `market: null` 로 남고 익일 rollover 가 자연 흡수.
 
 ---
 
