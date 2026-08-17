@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **이행 단계 5 — S1 실호출 확인** — [`WORK-2026-08-17-stage-5-failure-defense.md`](docs/WORK-2026-08-17-stage-5-failure-defense.md) §⑧ 5건. §0 승인 완료(α 범위 · U-5 KIS 실측 승인). 사용자가 5건 실측 → 결과를 §③에 잠금 → S2(감시자 배포). §11-4 잔여 미결 5건(§⑪) 은 S1 결과 후 답. 백로그 전체는 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
+> **다음 작업:** **이행 단계 5 — S2 능동 경보 구현** — [`WORK-2026-08-17-stage-5-failure-defense.md`](docs/WORK-2026-08-17-stage-5-failure-defense.md) §④ S2. §0 전건 승인 · §⑪ 미결 없음 · S1 4/5 통과(pg_cron·pg_net·Vault OK · pg_net→Kakao 직결 불가 → Edge Function 경유 확정). 남은 것: 마이그레이션 v7(`daemon_heartbeat` 컬럼 2개) · Vault 자격 저장 · `check_daemon_alive` SQL 함수 + `pg_cron` 1분 스케줄 · **Edge Function `notify-daemon-stale` 배포**(pg_net → Edge Function → form-encoded → Kakao) · `engine/mirror/map.mjs` heartbeatRow에 감시자 컬럼 제외 1줄 · `access_token` 갱신 Vault 저장 경로 · selftest 절 [8]. 크기 M · trading-engineer 착수 대기. 백로그: ⑧-5 KIS 스톱주문 리서치(S3 채택 시점 필요) · 나머지는 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
 >
 > **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → **`5` 장애 방어**.
 > **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**
