@@ -240,6 +240,41 @@ const server = createServer((req, res) => {
       if (req.method === 'GET' && req.url.startsWith('/rest/v1/daemon_heartbeat')) {
         return json([{ id: 1, daemon_version: 'test', schema_version: selftestVersion }])
       }
+      // v6 절 [7] — selftest 가 실계정에서 하는 시험을 스텁으로 흉내낸다.
+      // 목적은 "selftest 스크립트가 정상 프로젝트 흐름을 끝까지 걸어가는가" 이지, 실제
+      // FK/CHECK 검증이 아니다. 그래서 시딩 조회는 3건 반환하고, 위반 upsert 는 4xx 로
+      // 접어 selftest 의 catch 분기(정상 차단)를 태운다.
+      if (req.method === 'GET' && req.url.startsWith('/rest/v1/strategies')) {
+        // like.default-* 조회 — 시딩된 3종을 돌려준다
+        return json([
+          { strategy_key: 'default-uptrend' },
+          { strategy_key: 'default-sideways' },
+          { strategy_key: 'default-correction' },
+        ])
+      }
+      if (req.method === 'GET' && req.url.startsWith('/rest/v1/settings')) {
+        return json([{
+          id: 1,
+          uptrend_strategy_key: 'default-uptrend',
+          sideways_strategy_key: 'default-sideways',
+          correction_strategy_key: 'default-correction',
+        }])
+      }
+      if (req.method === 'POST' && req.url.startsWith('/rest/v1/settings')) {
+        // FK 위반 흉내 — selftest 는 `foreign key` 문자열을 찾는다
+        res.writeHead(409, { 'content-type': 'application/json' })
+        return res.end('{"code":"23503","message":"insert or update on table \\"settings\\" violates foreign key constraint"}')
+      }
+      if (req.method === 'POST' && req.url.startsWith('/rest/v1/strategies')) {
+        // CHECK 위반 흉내 — selftest 는 `check constraint` 문자열을 찾는다
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"23514","message":"new row for relation \\"strategies\\" violates check constraint \\"no_downtrend_strategy\\""}')
+      }
+      if (req.method === 'DELETE' && req.url.startsWith('/rest/v1/strategies')) {
+        // canary 삭제 (위반이 조용히 통과된 경우의 뒷정리 — 정상 시나리오에선 안 옴)
+        res.writeHead(204)
+        return res.end()
+      }
       res.writeHead(204)
       return res.end()
     }
@@ -502,6 +537,43 @@ ok('orders·fills에 client_key UNIQUE가 있다',
   (init0001.match(/client_key\s+text not null unique/gi) ?? []).length === 2)
 ok('★ 단계 3·4 테이블은 만들지 않는다 (§11-1 미결 — 값을 추측하지 않는다)',
   !/create table if not exists public\.(strategies|settings|daemon_commands)/i.test(init0001))
+
+// ── v6: strategies · settings (docs/WORK-2026-08-17-stage-4-strategies.md §④ S1)
+//
+// selftest 자식 프로세스(절 [9])가 실계정 상대의 스키마·시딩·FK·CHECK 를 실증한다. 여기서는
+// **파일에 무엇이 들어 있는지**를 오프라인 SQL 파싱으로 잡는다 — 값이 §③-1 표에서 벗어나면
+// 로컬 SSOT 와 미러가 갈라진다.
+const m0006 = migrations.find((m) => m.version === 6)?.sql ?? ''
+ok('v6 마이그레이션이 로더에 인식된다', m0006.length > 0, `${m0006.length}자`)
+ok('★★ strategies 에 CHECK 제약 2개가 있다 (E-3: DOWNTREND 차단 + 최소 1국면)',
+  /constraint no_downtrend_strategy[\s\S]*'DOWNTREND'\s*<>\s*all\(allowed_regimes\)/i.test(m0006) &&
+    /constraint at_least_one_regime[\s\S]*array_length\(allowed_regimes,\s*1\)\s*>=\s*1/i.test(m0006))
+ok('★ settings.id 는 단일 행 (id = 1) 강제',
+  /id\s+int\s+primary key\s+check\s*\(id\s*=\s*1\)/i.test(m0006))
+ok('★ settings 매핑 컬럼 3개 (UPTREND · SIDEWAYS · CORRECTION · DOWNTREND 없음 — C-3)',
+  /uptrend_strategy_key\s+text[\s\S]*sideways_strategy_key\s+text[\s\S]*correction_strategy_key\s+text/i.test(m0006) &&
+    !/downtrend_strategy_key/i.test(m0006))
+ok('★ positions.strategy_key 컬럼 추가 (S2 에서 활용)',
+  /alter table public\.positions[\s\S]*add column if not exists strategy_key text/i.test(m0006))
+ok('★ daemon_heartbeat.active_strategy_key 컬럼 추가',
+  /alter table public\.daemon_heartbeat[\s\S]*add column if not exists active_strategy_key text/i.test(m0006))
+// 시딩 값이 §③-1 표와 일치하는지. 3종 각각을 `strategy_key` 리터럴 근처의 숫자와 함께 잡는다.
+// 값의 `.` 은 regex 메타문자라 escape 한다. 값 사이 구분자는 콤마·공백 조합(SQL 정렬 자유).
+const escRe = (s) => s.replace(/[.\-]/g, '\\$&')
+const seedRe = (key, values) =>
+  new RegExp(`'${key}'[^)]*${values.map(escRe).join('[\\s,]+')}`, 'i')
+ok('★★ default-uptrend 시딩값 (5, 15, -4.0, 6.0, 12.0, 3.0, -5.0) — A-1·B-1',
+  seedRe('default-uptrend', ['5', '15', '-4.0', '6.0', '12.0', '3.0', '-5.0']).test(m0006))
+ok('★★ default-sideways 시딩값 (3, 10, -3.0, 4.0, 8.0, 2.25, -5.0)',
+  seedRe('default-sideways', ['3', '10', '-3.0', '4.0', '8.0', '2.25', '-5.0']).test(m0006))
+ok('★★ default-correction 시딩값 (2, 8, -2.5, 3.0, 6.0, 1.875, -5.0)',
+  seedRe('default-correction', ['2', '8', '-2.5', '3.0', '6.0', '1.875', '-5.0']).test(m0006))
+ok('★ 시딩은 on conflict do nothing (재실행 안전)',
+  (m0006.match(/on conflict[^;]*do nothing/gi) ?? []).length >= 2)
+ok('★ authenticated 는 SELECT 만 · INSERT/UPDATE/DELETE 정책 없음 (G-2)',
+  /policy strategies_read[\s\S]*for select to authenticated/i.test(m0006) &&
+    /policy settings_read[\s\S]*for select to authenticated/i.test(m0006) &&
+    !/for (insert|update|delete) to authenticated/i.test(m0006))
 
 // ---------------------------------------------------------------------------
 console.log('\n[8] Realtime publication — DELETE 이벤트 유출 방지 (§10 · S1 리뷰 차단 2)')

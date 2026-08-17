@@ -19,7 +19,7 @@
  */
 
 import { DAEMON_VERSION } from '../engine/version.mjs'
-import { MirrorError, readConfig, rpc, select, upsert } from '../engine/mirror/rest.mjs'
+import { MirrorError, readConfig, remove, rpc, select, upsert } from '../engine/mirror/rest.mjs'
 import {
   BOOTSTRAP_HINT,
   ensureSchema,
@@ -355,6 +355,172 @@ if (!v5Ready) {
     requested_from: 'web',
   })
   note('※ Realtime publication 미등록은 [4] 절이 함께 검사합니다 (FORBIDDEN 목록에 포함).')
+}
+
+// ---------------------------------------------------------------------------
+// 전략 테이블 (v6 · docs/WORK-2026-08-17-stage-4-strategies.md §⑤-1)
+//
+// 이 절이 실증하는 것:
+//   1) v6 스키마가 적용됐다 (`strategies`·`settings` 테이블 존재)
+//   2) 시딩 3건이 존재한다 (default-uptrend·default-sideways·default-correction)
+//   3) FK 위반: `settings.uptrend_strategy_key = 'nonexistent'` INSERT → 에러
+//   4) CHECK 위반: `strategies.allowed_regimes = array['DOWNTREND']` INSERT → 에러
+//   5) 재실행 안전 — 위 위반 케이스가 쓰기 부산물을 남기지 않는다
+//      (위반은 원자적으로 롤백되지만, 성공한 위반이 있다면 뒷정리한다)
+//
+// **뒷정리 규약.** 위반 케이스가 예상과 달리 성공하면 (= 방어선이 뚫린 것) selftest 은 그
+// 사실을 실패로 보고하고 **행을 즉시 삭제**한다. 실패 보고와 뒷정리를 함께 하지 않으면
+// 재실행 시 이 절이 "이미 존재하는 잘못된 행" 때문에 다른 이유로 다시 실패한다.
+// ---------------------------------------------------------------------------
+say('\n[7] 전략 테이블 (v6)')
+
+let v6Ready = false
+{
+  const { tries, delayMs } = SCHEMA_CACHE_RETRY
+  let lastError = null
+  for (let i = 0; i < tries; i++) {
+    try {
+      await select(cfg, 'strategies', 'select=strategy_key&limit=1')
+      await select(cfg, 'settings', 'select=id&limit=1')
+      ok('strategies·settings 테이블 존재 (v6 적용됨)')
+      v6Ready = true
+      break
+    } catch (e) {
+      lastError = e
+      if (e instanceof MirrorError && e.isMissingSchema && i < tries - 1) {
+        await new Promise((res) => setTimeout(res, delayMs))
+        continue
+      }
+      break
+    }
+  }
+  if (!v6Ready) {
+    if (lastError instanceof MirrorError && lastError.isMissingSchema) {
+      bad('strategies/settings 테이블이 없습니다 — 마이그레이션 v6 가 아직 적용되지 않았습니다.')
+      note('데몬을 한 번 띄우거나 이 스크립트를 --read-only 없이 다시 돌리면 자동 적용됩니다.')
+    } else {
+      bad(`strategies 조회 실패: ${lastError?.message ?? '알 수 없는 오류'}`)
+    }
+  }
+}
+
+if (v6Ready) {
+  // 시딩 3건 존재 확인. `on conflict do nothing` 이 재실행 안전하다면 이 값은 항상 3 이다.
+  try {
+    const seeded = await select(
+      cfg,
+      'strategies',
+      'select=strategy_key&strategy_key=like.default-*',
+    )
+    const keys = (seeded ?? []).map((r) => r.strategy_key).sort()
+    const expected = ['default-correction', 'default-sideways', 'default-uptrend']
+    const same = keys.length === 3 && expected.every((k, i) => k === keys[i])
+    if (same) {
+      ok(`기본 전략 3종 시딩 확인 (${keys.join(', ')})`)
+    } else {
+      bad(`기본 전략 시딩이 어긋납니다 — 기대 ${expected.join(', ')} / 실제 ${keys.join(', ') || '(없음)'}`)
+      note('시딩 SQL 의 `on conflict do nothing` 이 예전 잘못된 행을 못 덮은 것일 수 있습니다.')
+    }
+  } catch (e) {
+    bad(`시딩 조회 실패: ${e.message}`)
+  }
+
+  // FK 위반 실증. `settings.uptrend_strategy_key = 'nonexistent'` INSERT 시도.
+  // settings 는 단일 행 (id=1) 이라 update-by-insert 도 안 되므로 임시 id 로 넣어 본다 —
+  // 하지만 `check (id = 1)` 이 먼저 걸린다. 그래서 FK 위반을 실증하는 자연스러운 경로는
+  // strategies 에 존재하지 않는 키를 참조하는 **다른 방식**이 아니라, id=1 을 그대로 두고
+  // `on conflict do update` 로 값을 바꿔 보는 것이다. 하지만 이 selftest 는 매매 상태를
+  // 건드리지 않아야 하므로(파일 헤더 규약), **service_role 로 FK 위반이 실제로 던져지는지**
+  // 만 확인하고 성공 케이스는 만들지 않는다.
+  //
+  // 대안: strategies 에 존재하지 않는 키로 settings 신규 INSERT (id=2 는 CHECK 위반이라
+  // 순서상 CHECK 가 먼저 터지고 FK 는 시험되지 않는다). 이 절은 그래서 **CHECK 와 FK 를
+  // 분리하지 않고** id=1 upsert 로 FK 를 시험한다. upsert 는 update 로 접히므로 원본 값이
+  // 유지된다 — 위반이 던지면 트랜잭션 롤백, 던지지 않으면 우리가 원복.
+  try {
+    // 원본 값 백업 (원복용)
+    const original = await select(cfg, 'settings', 'select=*&id=eq.1')
+    if (!original?.[0]) {
+      bad('settings 행이 없습니다 — 시딩이 안 된 상태')
+    } else {
+      const backup = original[0]
+      let violated = false
+      try {
+        await upsert(
+          cfg,
+          'settings',
+          [{ ...backup, uptrend_strategy_key: 'nonexistent-strategy' }],
+          'id',
+        )
+      } catch (e) {
+        if (e instanceof MirrorError && /violates foreign key|foreign key/i.test(e.body ?? e.message ?? '')) {
+          ok('FK 제약 확인 — 존재하지 않는 strategy_key 는 거부')
+          violated = true
+        } else {
+          bad(`FK 시험이 예상과 다른 에러: ${e.message}`)
+          violated = true
+        }
+      }
+      if (!violated) {
+        // upsert 가 성공했다 = FK 가 안 걸렸다. 즉시 원복하고 실패 보고.
+        bad('★★ FK 제약이 없습니다 — `settings.uptrend_strategy_key` 가 존재하지 않는 값을 받았습니다.')
+        try {
+          await upsert(cfg, 'settings', [backup], 'id')
+          note('원본 값으로 원복했습니다.')
+        } catch (e) {
+          note(`원복 실패: ${e.message} — 손으로 settings 를 확인하세요.`)
+        }
+      }
+    }
+  } catch (e) {
+    bad(`FK 시험 준비 실패: ${e.message}`)
+  }
+
+  // CHECK 위반 실증. `strategies.allowed_regimes = array['DOWNTREND']` INSERT 시도.
+  // 임시 키로 넣어 본다 — 성공하면(=CHECK 가 없음) 즉시 삭제.
+  const stamp = Date.now()
+  const canaryKey = `selftest-canary-${stamp}`
+  let canaryLeft = false
+  try {
+    await upsert(
+      cfg,
+      'strategies',
+      [{
+        strategy_key: canaryKey,
+        display_name: 'selftest canary (immediate delete)',
+        max_positions: 0,
+        position_size_pct: 0,
+        stop_loss_pct: -1,
+        take_profit_1_pct: 1,
+        take_profit_2_pct: null,
+        trailing_stop_pct: 1,
+        max_daily_loss_pct: -1,
+        allow_new_entry: false,
+        allowed_regimes: ['DOWNTREND'],
+        active: false,
+      }],
+      'strategy_key',
+    )
+    // 여기 도달했다 = CHECK 가 없다. 방어선이 뚫린 것.
+    canaryLeft = true
+    bad('★★ DOWNTREND CHECK 제약이 없습니다 — allowed_regimes 에 DOWNTREND 가 들어갑니다.')
+    note('supabase/migrations/0006_strategies_and_settings.sql 의 `no_downtrend_strategy` 제약이 적용됐는지 확인하세요.')
+  } catch (e) {
+    if (e instanceof MirrorError && /violates check constraint|check constraint/i.test(e.body ?? e.message ?? '')) {
+      ok('CHECK 제약 확인 — allowed_regimes 에 DOWNTREND 는 거부')
+    } else {
+      bad(`CHECK 시험이 예상과 다른 에러: ${e.message}`)
+    }
+  }
+  if (canaryLeft) {
+    // 방어선이 뚫린 상태에서도 뒷정리는 한다 — 재실행 시 다른 이유로 실패하지 않게.
+    try {
+      await remove(cfg, 'strategies', `strategy_key=eq.${encodeURIComponent(canaryKey)}`)
+      note('canary 행을 원복 삭제했습니다.')
+    } catch (e) {
+      note(`canary 삭제 실패: ${e.message} — 손으로 strategies 를 확인하세요 (strategy_key=${canaryKey}).`)
+    }
+  }
 }
 
 if (failures > 0) {
