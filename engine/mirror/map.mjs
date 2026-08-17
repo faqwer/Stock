@@ -33,7 +33,8 @@ export function positionRow(p, dryRun, updatedAt) {
     ticker: String(p.ticker),
     dry_run: dryRun,
     name: str(p.name),
-    // 로컬 포지션 객체에 market이 없다(계획 후보에만 있다). 지어내지 않는다.
+    // 시장(KOSPI/KOSDAQ). 데몬이 진입 시점에 계획 후보의 market 을 그대로 embed 한다
+    // (engine/daemon.mjs newPos). 옛 포지션(단계 4 이전)은 null 로 남고 익일 rollover 가 자연 흡수한다.
     market: str(p.market),
     qty: Number(p.qty) || 0,
     avg_price: num(p.avgPrice) ?? 0,
