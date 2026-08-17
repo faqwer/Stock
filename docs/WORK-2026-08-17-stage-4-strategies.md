@@ -3,7 +3,7 @@
 > **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §11-1(전략 파라미터 저장 위치) · §12 단계 4 · [`ARCHITECTURE.md`](ARCHITECTURE.md) §4.1(국면별 기본값 표)
 > **선행 단계:** 단계 3(명령 큐 + 원격 STOP) — 종결. 이 단계는 데몬 하트비트에 `active_strategy_key`를 얹지만 STOP 채널과는 독립이다.
 > **작성:** 2026-08-17 · **기획자:** trading-planner
-> **상태:** 진행 중 · **규모:** M (S1: XS + S2: S + S3: S)
+> **상태:** S1 완료(`3379c20`) · S2 완료(`7fcbb6a`) · **S3 착수 대기** · **규모:** M (S1: XS + S2: S + S3: S)
 
 ---
 
