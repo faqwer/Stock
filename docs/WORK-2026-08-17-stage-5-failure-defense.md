@@ -3,7 +3,7 @@
 > **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §9.1 (PC가 꺼지면 손절이 안 걸린다 · 이 시스템 최대의 위험) · §11-4 (하트비트 단절 판정 기준 N · 2단계 경보 채택 여부) · §12 단계 5 · [`ARCHITECTURE.md`](ARCHITECTURE.md) §7 (카톡 알림 · 기존 인프라)
 > **선행 단계:** 단계 4 (전략 테이블화) 종결. 이 단계는 **하트비트 미러**(단계 1)와 **카톡 인프라**(`engine/notify/kakao.mjs`)에 얹는다 — 매매 로직과는 독립이다.
 > **작성:** 2026-08-17 · **기획자:** trading-planner
-> **상태:** §0 승인 완료(α · U-5) · **S1 진행 중** · **규모:** M (S1: XS 리서치 + S2: S 배포 + S3: 미결)
+> **상태:** §0 승인(α · U-5) · **S1 4/5 완료** (⑧-5 KIS 리서치만 남음) · **규모:** M (S1: XS 리서치 + S2: S 배포 + S3: 미결)
 
 ---
 
@@ -113,6 +113,30 @@
 - **백스톱 주문(§③-2 미결, 채택 시)**: "이미 열린 포지션의 자동 청산" 이다. **신규 진입 게이트가 아니다.** 이미 사용자가 GUI로 데몬을 켰고, 그 결과로 열린 포지션에 대해 KIS 서버가 대신 손절을 낸다. 관문은 진입에 있고 청산은 자동이 원칙이므로(§6.1) 정합한다.
 
 **단, 백스톱은 §③에 이 정합 논리를 정식으로 잠그기 전까지 채택하지 않는다.** S1 결과가 "지원됨"으로 나오면 단계 6 스펙에서 §0으로 옮긴다.
+
+### ③-4 감시자 데이터 경로 — **`pg_cron` → `pg_net` → Edge Function → Kakao** (S1 ⑧-4 확정)
+
+**pg_net 단독 직결 불가**가 S1 ⑧-4에서 확정됐다. 사유:
+
+- `net.http_post(url text, body jsonb, ...)` 시그니처는 body 를 jsonb 로만 받고, 기본 `Content-Type: application/json` 을 강제한다. Content-Type 을 다른 값으로 넘기면 `P0001: Content-Type header must be "application/json"` 로 즉시 거부.
+- Kakao `/v2/api/talk/memo/default/send` 는 `application/x-www-form-urlencoded` + body `template_object=<url-encoded-JSON>` 요구. JSON body를 받지 않는다.
+- **두 요구가 정합하지 않아 중간 변환 계층이 필수**다.
+
+**채택 경로:** Supabase Edge Function (Deno runtime · 무료 티어) 이 form-encoded 변환을 담당.
+
+```
+pg_cron (매 1분)
+  → check_daemon_alive() SQL 함수
+    → daemon_heartbeat.last_seen_at 검사 · stale 이면 (§③-1의 N=5분)
+      → pg_net POST → Edge Function `/notify-daemon-stale`
+        → Vault(또는 Deno.env) 에서 access_token 조회
+        → form-encoded fetch → Kakao Send API
+        → 결과 pg_net 응답으로 반환 · 실패 시 SQL 함수가 stale_alerted_at 재세팅
+```
+
+**부담:** Edge Function 1개(`supabase/functions/notify-daemon-stale/`) 추가. Deno 소스 ~50줄. 배포는 `supabase functions deploy` (사용자 CLI). 무료 티어 대역폭 안. `SUPABASE_SERVICE_ROLE_KEY` 는 데몬만 소유(변경 없음) — Edge Function 은 자체 인증 컨텍스트.
+
+**S2 파일 목록 변경**: §④-2 에 Edge Function 소스·배포 스크립트 추가(아래).
 
 ---
 
@@ -273,6 +297,8 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 
 **참고:** 검색 결과가 상충된다. "모든 플랜에서 활성 가능"이라는 자료와 "Pro 이상 필요"라는 자료가 공존한다. **사용자의 실제 프로젝트에서 확인만이 유일한 답이다.**
 
+**S1 실측 결과 (2026-08-17):** ✅ 무료 티어 지원 확정. Enable 후 `select * from cron.job` 성공(빈 결과 · 뷰 존재). 최소 주기 1분 유효. U-6 자연 해소.
+
 ### ⑧-2 Supabase `pg_net` 무료 티어 실사
 
 **확인 방법:**
@@ -294,6 +320,8 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 **실패 시 대안:**
 - 미지원이면 `pg_cron` 대신 Edge Function이 pg_net 없이 fetch를 쓴다 (Edge Function은 Deno runtime이라 fetch 내장)
 
+**S1 실측 결과 (2026-08-17):** ✅ 확장 활성 · Seoul 리전(15.165.4.219)에서 httpbin 왕복 성공(200) · User-Agent `pg_net/0.20.4`. 하지만 §⑧-4 에서 **JSON body 강제** 발견 — 아래 참조.
+
 ### ⑧-3 Supabase Vault에 카톡 자격 저장
 
 **확인 방법:**
@@ -314,6 +342,8 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 
 **대안:** Vault를 안 쓰고 감시 함수 안에 자격을 하드코딩. **강력히 비추천** — 마이그레이션 파일이 리포에 커밋되면 시크릿이 새고, 사용자마다 다른 값이라 마이그레이션 파일이 사용자마다 달라진다(단계 4까지의 원칙 위반).
 
+**S1 실측 결과 (2026-08-17):** ✅ `vault.create_secret` 저장 성공 · `vault.decrypted_secrets` 조회 성공(postgres 롤) · **`set role anon` 후 `ERROR: 42501: permission denied for schema vault`** — 스키마 단위 격리로 anon 접근 원천 봉쇄 확인. `KIS 앱키는 로컬 .env 를 벗어나지 마라` 원칙과의 관계(U-4)는 아직 사용자 판단 대기 — 카톡 키는 KIS 키와 다르지만 원칙 정합성 명시 필요.
+
 ### ⑧-4 카톡 REST API를 pg_net으로 직접 호출
 
 **확인 방법:**
@@ -332,6 +362,8 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 - 실제 카톡 메시지 수신
 
 **미결:** access_token 갱신(6시간 만료) 경로는 로컬 데몬 vs 감시자 중 어디서? **데몬 발급 → Vault 저장이 답**이지만 데몬이 죽어 있으면 갱신도 안 된다. 6시간 이내 감지·복구는 가능, 6시간 초과 정전은 access_token 만료로 경보 발송 실패. 이 리스크는 S2 종료 시 명시.
+
+**S1 실측 결과 (2026-08-17):** ❌ **pg_net 단독 직결 불가**. `net.http_post` 는 body 를 jsonb 로만 받고 Content-Type 을 `application/json` 으로 강제한다 — `application/x-www-form-urlencoded` 로 넘기면 `P0001: Content-Type header must be "application/json"` 즉시 거부. `pg_get_function_arguments` 로 pg_net 함수 전체 조회 시 텍스트/폼 body 변형 시그니처 없음(v0.20.4). Kakao send API 는 form-encoded 필수라 정합 불가. **S2 아키텍처 확정: pg_cron → pg_net → Edge Function → Kakao** (§③-4 참조). Edge Function 이 form-encoded 변환·자격 조회를 담당. 실측 값진 산출물이라 실제 카톡 수신은 S2 에서 확인.
 
 ### ⑧-5 KIS 모의투자의 스톱/예약 주문 지원 여부
 
@@ -391,14 +423,17 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 
 **이 절은 §0으로 옮기기 전 격리 공간이다.** 사용자 답변이 오는 즉시 §③으로 이동시키고 §0에 잠근다.
 
-**해소됨 (2026-08-17):** U-3(범위 α) · U-5(KIS 실측 승인) → §0 불변식 7·8로 잠금.
+**해소됨 (2026-08-17):**
+- U-3(범위 α) · U-5(KIS 실측 승인) → §0 불변식 7·8 잠금.
+- U-6(pg_cron 미지원 대안) → S1 ⑧-1 실측으로 무료 티어 지원 확정 → 대안 불필요.
+
+**추가 결정 (S1 산출):** 감시자 데이터 경로가 pg_net 단독 → Edge Function 경유로 확정(§③-4).
 
 | # | 항목 | 현재 스펙의 제안 | 사용자 결정 필요 시점 |
 |---|---|---|---|
 | **U-1** | **하트비트 단절 판정 기준 N** | 5분 (§③-1) | S2 착수 전 |
 | **U-2** | **2단계 경보 채택 여부** | 채택 (§③-2) | S2 착수 전 |
 | **U-4** | **Vault에 카톡 자격 저장 원칙 정합** | 저장 (§⑧-3) — 로컬 `.env` 원칙과의 관계 확정 필요 | S2 착수 전 |
-| **U-6** | **`pg_cron` 무료 티어 미지원 시 대안 채택 여부** | Edge Function + 외부 cron (§⑧-1) — 검색 결과 상충으로 실사 필요 | S1 결과 확인 후 |
 | **U-7** | **access_token 6시간 만료 리스크 수용 여부** | 데몬 발급 → Vault 저장 (§⑧-4) — 6시간 초과 정전 시 경보 실패 감수 vs 감시자 자체 발급 로직 채택 | S2 착수 전 |
 
 ---
