@@ -21,10 +21,12 @@ import MobileQrDialog from './components/MobileQrDialog'
 import settingsStyles from './components/Settings.module.css'
 import SettingsView, { type SettingsSection } from './components/SettingsView'
 import StatusBadges from './components/StatusBadges'
+import StrategiesView from './components/StrategiesView'
 import { useDaemon } from './hooks/useDaemon'
 import { usePremarket } from './hooks/usePremarket'
 import { useRollover } from './hooks/useRollover'
 import { useSettings } from './hooks/useSettings'
+import { useStrategies } from './hooks/useStrategies'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
 
@@ -71,11 +73,13 @@ export default function App() {
   const premarket = usePremarket()
   const rollover = useRollover()
   const settings = useSettings()
+  const strategiesHook = useStrategies()
   const [selected, setSelected] = useState<Selected>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
   const [qrOpen, setQrOpen] = useState(false)
   const [glossaryOpen, setGlossaryOpen] = useState(false)
+  const [strategiesOpen, setStrategiesOpen] = useState(false)
 
   const live = daemon.status
 
@@ -85,10 +89,14 @@ export default function App() {
   const daemonUp = daemon.status?.running ?? null
   const premarketUp = premarket.status?.running ?? null
   const reloadEnv = settings.reload
+  const reloadStrategies = strategiesHook.reload
   useEffect(() => {
     if (daemonUp === null && premarketUp === null) return
     void reloadEnv()
-  }, [daemonUp, premarketUp, reloadEnv])
+    // 전략 관리 화면의 잠금 배지 원천도 데몬·브리핑 상태다. `.env` 저장 화면과 같은 축으로
+    // 새로 읽는다 — 빠뜨리면 사용자가 데몬을 정지했는데도 저장 버튼이 잠긴 채로 남는다.
+    void reloadStrategies()
+  }, [daemonUp, premarketUp, reloadEnv, reloadStrategies])
 
   // 필수 4종이 하나라도 없으면 온보딩이다(§7.1.5) — 선택 항목이 비었다고 보내지 않는다.
   const onboarding = settings.env !== null && settings.env.missingRequired.length > 0
@@ -106,9 +114,15 @@ export default function App() {
       (k) => settings.env?.fields[k]?.set,
     )
   const showSettings = onboarding || settingsOpen
+  const showStrategies = !onboarding && strategiesOpen
   const openSettings = (section: SettingsSection | null) => {
     setFocusSection(section)
     setSettingsOpen(true)
+    setStrategiesOpen(false)
+  }
+  const openStrategies = () => {
+    setStrategiesOpen(true)
+    setSettingsOpen(false)
   }
 
   // 장중 라이브 오버레이: 데몬이 틱마다 갱신하는 positions.json을 스냅샷 위에 덮는다.
@@ -174,14 +188,24 @@ export default function App() {
           )}
           {/* 설정 재진입 경로는 상시 열려 있어야 한다(§7.1.5). 온보딩 중에는 이미 설정 화면이다. */}
           {!onboarding && (
-            <button
-              type="button"
-              className={settingsStyles.btn}
-              onClick={() => (settingsOpen ? setSettingsOpen(false) : openSettings(null))}
-              aria-pressed={settingsOpen}
-            >
-              {settingsOpen ? '← 돌아가기' : '⚙ 설정'}
-            </button>
+            <>
+              <button
+                type="button"
+                className={settingsStyles.btn}
+                onClick={() => (strategiesOpen ? setStrategiesOpen(false) : openStrategies())}
+                aria-pressed={strategiesOpen}
+              >
+                {strategiesOpen ? '← 돌아가기' : '전략 관리'}
+              </button>
+              <button
+                type="button"
+                className={settingsStyles.btn}
+                onClick={() => (settingsOpen ? setSettingsOpen(false) : openSettings(null))}
+                aria-pressed={settingsOpen}
+              >
+                {settingsOpen ? '← 돌아가기' : '⚙ 설정'}
+              </button>
+            </>
           )}
           <ThemeToggle theme={theme} onChange={setTheme} />
         </div>
@@ -199,6 +223,8 @@ export default function App() {
           }}
           focusSection={focusSection}
         />
+      ) : showStrategies ? (
+        <StrategiesView strategies={strategiesHook} onClose={() => setStrategiesOpen(false)} />
       ) : (
         <>
           {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5).

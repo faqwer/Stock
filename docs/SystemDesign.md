@@ -774,7 +774,7 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 
 | # | 항목 | 왜 미결인가 |
 |---|---|---|
-| 1 | ~~전략의 실체 — `strategies.params` 스키마~~ | **해소 (2026-08-17)** — 8건 결정 확정(A-1 값 그대로 · B-1 파생식 제거 · C-3 DOWNTREND 전용 전략 없음 · D-2 국면별 자동 매핑 · E-3 스키마 CHECK + 코드 게이트 이중화 · F-1 `allow_new_entry` 유지 · G-2 GUI 편집만 · H-1 종목발굴은 별도). 스펙: [`WORK-2026-08-17-stage-4-strategies.md`](WORK-2026-08-17-stage-4-strategies.md) |
+| 1 | ~~전략의 실체 — `strategies.params` 스키마~~ | **해소 (2026-08-17)** — 8건 결정 확정(A-1 값 그대로 · B-1 파생식 제거 · C-3 DOWNTREND 전용 전략 없음 · D-2 국면별 자동 매핑 · E-3 스키마 CHECK + 코드 게이트 이중화 · F-1 `allow_new_entry` 유지 · G-2 GUI 편집만 · H-1 종목발굴은 별도). 단계 4 세 세션 전부 종결. 스펙: [`WORK-2026-08-17-stage-4-strategies.md`](archive/WORK-2026-08-17-stage-4-strategies.md) |
 | 2 | ~~전략 전환 시 보유 포지션 처리~~ | **해소 (2026-08-10)** — 진입 당시 전략을 유지한다. §5.2.1 |
 | 3 | ~~종목발굴 수동 추가의 게이트 우회 여부~~ | **해소 (2026-08-10)** — 게이트를 우회 없이 그대로 적용한다. §7.3 |
 | 4 | **하트비트 단절 판정 기준 N**, 2단계 경보 채택 여부 | §9.1 |
@@ -798,7 +798,7 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 | **2** | ✅ **완료 (2026-08-13)** — **모바일 웹 조회 + 매직링크 + RLS.** S1~S10 전 세션 종결. QR 온보딩·하트비트 경고·포지션/관심종목·상세 오버레이·로그 화면. 제어 없음(조회 전용). `https://stock-faqwer.vercel.app/`에 배포돼 **실기기 실측 통과.** 상세: [`WORK-2026-08-11-mobile-web-viewer.md`](archive/WORK-2026-08-11-mobile-web-viewer.md) | 낮음 |
 | **2.5** | ✅ **완료 (2026-08-13)** — **git 경로 폐기 + 설치본 전환.** `webPush.ts` 제거(단계 2 S9로 앞당김) · `.git` 검증 제거 + 패키징 모드 코드 루트(`process.resourcesPath`) · `extraResources`에 `engine/`·`scripts/`·`supabase/` · 스냅샷을 데이터 루트로 · **계좌 단위 데몬 잠금** · `rollover-lines` GUI 배선. **NSIS 인스톨러가 리포 없이 혼자 돈다**(실기 기동 확인). 상세: [`WORK-2026-08-13-stage-2_5-installer.md`](archive/WORK-2026-08-13-stage-2_5-installer.md) | 낮음 — 실측이 결함 6건을 잡았다(스펙 §4.3·§4.4) |
 | **3** | ✅ **완료 (2026-08-17)** — **명령 큐 + 원격 STOP.** S1(마이그레이션 v5 · `daemon_commands` + RLS 비대칭 · selftest 절 [6]) · S2(engine/commands.mjs 10초 폴링 + claim-then-execute · daemon.mjs shutdown flag + tick 경계 종료 + SHUTDOWN_DEADLINE_SEC=60) · S3(웹 `DaemonStopControl` + 3단계 진행 표시 + `test-command-queue.mjs` 48건). 실기기 실측 통과. 상세: [`WORK-2026-08-16-stage-3-command-queue.md`](archive/WORK-2026-08-16-stage-3-command-queue.md) | 중간 |
-| **4** | **전략 테이블화 + 종목발굴** — §11-1·2·3 결정 후 | 높음 (리스크 파라미터를 건드림 → 기획자 선행) |
+| **4** | ✅ **완료 (2026-08-17)** — **전략 테이블화.** S1(마이그레이션 v6 · `strategies` + `settings` + CHECK 2건 + RLS 읽기 + `positions.strategy_key` FK NOT VALID · 로컬 시딩 · selftest 절 [7]) · S2(engine/state.mjs 로더 · resolveActiveStrategy · daemon 통합 · `positions.strategy_key` embedded · 미러 소스 교체 · FK validate 자동 승격) · S3(GUI 전략 관리 화면 · 편집 다이얼로그 · 활성 매핑 편집 · 데몬 가동 중 잠금 · 웹 StatusBar 활성 전략 이름 · `VITE_APP_MIN_SCHEMA_VERSION=6`). 종목발굴은 별도 스코프로 분리(§③-8 → `WORK-NEXT-backlog.md`). 상세: [`WORK-2026-08-17-stage-4-strategies.md`](archive/WORK-2026-08-17-stage-4-strategies.md) | 높음 (리스크 파라미터를 건드림 → 기획자·리뷰어 게이트) |
 | **5** | **2단계 장애 방어** — 능동 경보·백스톱 주문 (§9.1) | 실호출 확인 선행 |
 
 **단계와 무관하게 우선 처리:** **§4.3 3층 주문 가드**(주문가능현금 초과 매수 차단 · 미수 상태 신규 매수 중단 · 초과 매도 차단)는 현재 뚫려 있는 곳이다. `live` 전환 전까지 반드시 닫는다. `paper`에서도 넣어두는 편이 `live` 전환 시 검증 부담이 줄어든다.

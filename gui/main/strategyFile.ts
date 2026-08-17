@@ -1,0 +1,326 @@
+import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+/**
+ * `state/strategies.json` · `state/settings.json` 의 순수 판독·기록 계층
+ * (WORK-2026-08-17-stage-4-strategies §④ S3).
+ *
+ * electron 을 import 하지 않는다 — `strategies.ts`(IPC)와 오프라인 테스트가 같은 파서를
+ * 쓰기 위해서다. 두 벌이 되면 한쪽만 고쳐져 GUI 저장 값과 데몬 판독 값이 갈라지고,
+ * 손절폭이 화면과 실제 매매에서 어긋난다.
+ *
+ * **로컬 SSOT 는 이 두 파일이다**(SystemDesign §11-1 C안). Supabase 는 미러다 —
+ * 저장은 파일이 먼저이고, 데몬이 부팅·편집 후 재기동 시 파일에서 읽는다.
+ *
+ * **원자적 부분 갱신** (§4.6): 임시파일 → rename. 반쪽 파일이 남지 않는다.
+ * `engine/state.mjs:writeJSON` 과 같은 패턴이되, electron main 에서는 CJS 로 컴파일되므로
+ * ESM 모듈을 import 하지 않고 여기 안에서 반복한다.
+ */
+
+// ---------------------------------------------------------------------------
+// 스키마 — 마이그레이션 v6 (§③-1) 와 정합
+// ---------------------------------------------------------------------------
+
+/** 전략 1행. 마이그레이션 v6 `strategies` 컬럼과 동일. */
+export interface Strategy {
+  strategy_key: string
+  display_name: string
+  max_positions: number
+  position_size_pct: number
+  stop_loss_pct: number
+  take_profit_1_pct: number
+  /** null 허용 (일부 전략은 2차 익절 없음). */
+  take_profit_2_pct: number | null
+  trailing_stop_pct: number
+  max_daily_loss_pct: number
+  allow_new_entry: boolean
+  /** DOWNTREND 는 §③-3 에 의해 절대 들어가지 않는다. */
+  allowed_regimes: string[]
+  active: boolean
+}
+
+/** 국면 → 전략 매핑. 마이그레이션 v6 `settings` 컬럼과 동일. DOWNTREND 컬럼은 없다(C-3). */
+export interface Mapping {
+  id: 1
+  uptrend_strategy_key: string
+  sideways_strategy_key: string
+  correction_strategy_key: string
+}
+
+export interface StrategiesFile {
+  updatedAt: string
+  strategies: Record<string, Strategy>
+}
+
+export interface SettingsFile {
+  updatedAt: string
+  settings: Mapping
+}
+
+// ---------------------------------------------------------------------------
+// 경로
+// ---------------------------------------------------------------------------
+
+export function strategiesPath(dataRoot: string): string {
+  return resolve(dataRoot, 'state', 'strategies.json')
+}
+
+export function settingsPath(dataRoot: string): string {
+  return resolve(dataRoot, 'state', 'settings.json')
+}
+
+// ---------------------------------------------------------------------------
+// 읽기
+// ---------------------------------------------------------------------------
+
+function readJsonFile<T>(path: string): T | null {
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8').replace(/^﻿/, '')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw e
+  }
+  if (!raw.trim()) return null
+  return JSON.parse(raw) as T
+}
+
+/**
+ * `state/strategies.json` 로드. 파일 없거나 파싱 실패면 null 을 던지는 대신 null 반환 —
+ * 스키마가 어긋나면 null. 호출자(strategies.ts)가 fail-closed 결정.
+ *
+ * **데몬(engine/state.mjs:loadStrategies)이 하는 것과 같은 규약이다** — 두 판독기가
+ * 시딩 자동 트리거(부팅 시 `ensureLocalSeed`)를 같은 조건에서 촉발해야 한다.
+ */
+export function readStrategies(dataRoot: string): StrategiesFile | null {
+  try {
+    const data = readJsonFile<StrategiesFile>(strategiesPath(dataRoot))
+    if (!data || typeof data !== 'object') return null
+    if (!data.strategies || typeof data.strategies !== 'object') return null
+    return data
+  } catch {
+    return null
+  }
+}
+
+export function readSettings(dataRoot: string): SettingsFile | null {
+  try {
+    const data = readJsonFile<SettingsFile>(settingsPath(dataRoot))
+    if (!data || typeof data !== 'object') return null
+    if (!data.settings || typeof data.settings !== 'object') return null
+    return data
+  } catch {
+    return null
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 검증 (E-3 · §③-1 CHECK 제약과 정합)
+// ---------------------------------------------------------------------------
+
+const KEY_RE = /^[a-z0-9][a-z0-9-]*$/
+
+/** 문자열 필드 화이트리스트(§③-1). 저장 시 이 목록의 키만 받는다. */
+const STRATEGY_STRING_FIELDS = ['strategy_key', 'display_name'] as const
+const STRATEGY_NUMBER_FIELDS = [
+  'max_positions',
+  'position_size_pct',
+  'stop_loss_pct',
+  'take_profit_1_pct',
+  'trailing_stop_pct',
+  'max_daily_loss_pct',
+] as const
+
+/**
+ * 전략 1행을 검증·정규화한다. 실패면 사유. 성공이면 정규화된 객체.
+ *
+ * ⚠️ **DOWNTREND 를 `allowed_regimes` 에 절대 넣지 않는다**(E-3 · §③-3). 스키마 CHECK 와 이중.
+ * `take_profit_2_pct` 만 nullable — 그 외 숫자는 유한한 실수여야 한다.
+ */
+export function validateStrategy(input: unknown): { ok: true; value: Strategy } | { ok: false; error: string } {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, error: '전략 객체가 필요합니다.' }
+  }
+  const obj = input as Record<string, unknown>
+
+  for (const k of STRATEGY_STRING_FIELDS) {
+    if (typeof obj[k] !== 'string' || (obj[k] as string).trim() === '') {
+      return { ok: false, error: `${k}: 비어 있지 않은 문자열이어야 합니다.` }
+    }
+  }
+  const strategy_key = (obj.strategy_key as string).trim()
+  if (!KEY_RE.test(strategy_key)) {
+    return { ok: false, error: `strategy_key: 소문자·숫자·하이픈만 허용됩니다 (예: default-uptrend).` }
+  }
+  const display_name = (obj.display_name as string).trim()
+
+  const numbers: Record<string, number> = {}
+  for (const k of STRATEGY_NUMBER_FIELDS) {
+    const n = obj[k]
+    if (typeof n !== 'number' || !Number.isFinite(n)) {
+      return { ok: false, error: `${k}: 유한한 숫자여야 합니다.` }
+    }
+    numbers[k] = n
+  }
+
+  // CHECK 제약과 정합 (마이그레이션 v6 · §③-1)
+  if (numbers.max_positions < 0 || !Number.isInteger(numbers.max_positions)) {
+    return { ok: false, error: 'max_positions: 0 이상의 정수여야 합니다.' }
+  }
+  if (numbers.position_size_pct < 0) {
+    return { ok: false, error: 'position_size_pct: 0 이상이어야 합니다.' }
+  }
+  if (numbers.stop_loss_pct >= 0) {
+    return { ok: false, error: 'stop_loss_pct: 음수여야 합니다 (예: -4).' }
+  }
+  if (numbers.take_profit_1_pct <= 0) {
+    return { ok: false, error: 'take_profit_1_pct: 양수여야 합니다 (예: 6).' }
+  }
+  if (numbers.trailing_stop_pct <= 0) {
+    return { ok: false, error: 'trailing_stop_pct: 양수여야 합니다.' }
+  }
+  if (numbers.max_daily_loss_pct >= 0) {
+    return { ok: false, error: 'max_daily_loss_pct: 음수여야 합니다 (예: -5).' }
+  }
+
+  const tp2Raw = obj.take_profit_2_pct
+  let take_profit_2_pct: number | null
+  if (tp2Raw === null || tp2Raw === undefined) {
+    take_profit_2_pct = null
+  } else if (typeof tp2Raw === 'number' && Number.isFinite(tp2Raw) && tp2Raw > 0) {
+    take_profit_2_pct = tp2Raw
+  } else {
+    return { ok: false, error: 'take_profit_2_pct: 양수이거나 null 이어야 합니다.' }
+  }
+
+  if (typeof obj.allow_new_entry !== 'boolean') {
+    return { ok: false, error: 'allow_new_entry: true/false 여야 합니다.' }
+  }
+  if (typeof obj.active !== 'boolean') {
+    return { ok: false, error: 'active: true/false 여야 합니다.' }
+  }
+  if (!Array.isArray(obj.allowed_regimes) || obj.allowed_regimes.length === 0) {
+    return { ok: false, error: 'allowed_regimes: 최소 하나의 국면이 필요합니다.' }
+  }
+  const regimes: string[] = []
+  for (const r of obj.allowed_regimes) {
+    if (typeof r !== 'string' || r.trim() === '') {
+      return { ok: false, error: 'allowed_regimes: 문자열 배열이어야 합니다.' }
+    }
+    const trimmed = r.trim()
+    // ★ E-3: DOWNTREND 는 저장 자체를 거부한다(§③-3). 스키마 CHECK 와 이중 방어.
+    if (trimmed === 'DOWNTREND') {
+      return {
+        ok: false,
+        error: 'allowed_regimes: DOWNTREND 는 넣을 수 없습니다 — 하락장에서는 신규 진입이 금지됩니다(§③-3).',
+      }
+    }
+    regimes.push(trimmed)
+  }
+
+  return {
+    ok: true,
+    value: {
+      strategy_key,
+      display_name,
+      max_positions: numbers.max_positions,
+      position_size_pct: numbers.position_size_pct,
+      stop_loss_pct: numbers.stop_loss_pct,
+      take_profit_1_pct: numbers.take_profit_1_pct,
+      take_profit_2_pct,
+      trailing_stop_pct: numbers.trailing_stop_pct,
+      max_daily_loss_pct: numbers.max_daily_loss_pct,
+      allow_new_entry: obj.allow_new_entry,
+      allowed_regimes: regimes,
+      active: obj.active,
+    },
+  }
+}
+
+/**
+ * 활성 매핑을 검증한다. 매핑된 3개 키가 모두 `strategies` 에 존재해야 한다 —
+ * 존재하지 않는 키를 저장하면 데몬이 부팅 시 국면 매핑에 실패해 신규 진입 게이트가 잠긴다.
+ */
+export function validateMapping(
+  input: unknown,
+  strategies: Record<string, Strategy>,
+): { ok: true; value: Mapping } | { ok: false; error: string } {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, error: '매핑 객체가 필요합니다.' }
+  }
+  const obj = input as Record<string, unknown>
+  const keys: (keyof Omit<Mapping, 'id'>)[] = [
+    'uptrend_strategy_key',
+    'sideways_strategy_key',
+    'correction_strategy_key',
+  ]
+  const out: Record<string, string> = {}
+  for (const k of keys) {
+    const v = obj[k]
+    if (typeof v !== 'string' || v.trim() === '') {
+      return { ok: false, error: `${k}: 전략 키가 필요합니다.` }
+    }
+    const trimmed = v.trim()
+    if (!strategies[trimmed]) {
+      return { ok: false, error: `${k}: '${trimmed}' 전략이 존재하지 않습니다.` }
+    }
+    out[k] = trimmed
+  }
+  return {
+    ok: true,
+    value: {
+      id: 1,
+      uptrend_strategy_key: out.uptrend_strategy_key,
+      sideways_strategy_key: out.sideways_strategy_key,
+      correction_strategy_key: out.correction_strategy_key,
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 쓰기 — 임시파일 → rename (§4.6)
+// ---------------------------------------------------------------------------
+
+function writeJsonAtomic(path: string, data: unknown): void {
+  mkdirSync(resolve(path, '..'), { recursive: true })
+  const tmp = `${path}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmp, path)
+    try {
+      chmodSync(path, 0o600)
+    } catch {
+      /* 파일시스템이 지원하지 않으면 넘어간다 */
+    }
+  } catch (e) {
+    try {
+      unlinkSync(tmp)
+    } catch {
+      /* 이미 없으면 그만 */
+    }
+    throw e
+  }
+}
+
+/**
+ * 전략 1행을 저장한다. 기존 파일의 다른 전략은 보존한다(부분 갱신 — §4.6).
+ *
+ * **파일이 없으면 실패한다** — 시딩(`scripts/seed-strategies.mjs`)이 선행이어야 한다.
+ * 데몬 부팅 시 `ensureLocalSeed()` 가 자동으로 시딩하므로 정상 경로에서는 이 실패가 나지 않는다.
+ */
+export function writeStrategy(dataRoot: string, strategy: Strategy): void {
+  const current = readStrategies(dataRoot)
+  if (!current) {
+    throw new Error('state/strategies.json 이 없습니다. 데몬을 한 번이라도 기동해 시딩을 촉발하세요.')
+  }
+  const next: StrategiesFile = {
+    updatedAt: new Date().toISOString(),
+    strategies: { ...current.strategies, [strategy.strategy_key]: strategy },
+  }
+  writeJsonAtomic(strategiesPath(dataRoot), next)
+}
+
+export function writeMapping(dataRoot: string, mapping: Mapping): void {
+  const next: SettingsFile = { updatedAt: new Date().toISOString(), settings: mapping }
+  writeJsonAtomic(settingsPath(dataRoot), next)
+}

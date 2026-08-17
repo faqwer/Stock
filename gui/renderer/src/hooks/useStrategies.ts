@@ -1,0 +1,148 @@
+import { useCallback, useEffect, useState } from 'react'
+
+import type { IpcError } from './useDaemon'
+
+/**
+ * 전략·활성 매핑 편집 훅 (§④ S3).
+ *
+ * `useSettings` 와 같은 규약:
+ *
+ *   - 폴링하지 않는다. 파일은 이 화면에서만 바뀌므로 저장 직후 한 번 다시 읽으면 충분하다.
+ *   - 데몬·장전 브리핑 가동 여부는 `useDaemon`·`usePremarket` 이 이미 5초로 폴링한다 —
+ *     그 두 훅의 상태가 바뀔 때 App.tsx 에서 `reload()` 를 부른다(잠금 배지 갱신).
+ *   - main 이 시크릿을 담지 않으므로(전략 파라미터에는 시크릿이 없다) 훅도 그대로 노출한다.
+ */
+
+// strategyFile.ts 의 shape 를 렌더러 쪽에서 다시 선언한다 — main 은 CJS·렌더러는 ESM 이라
+// 값 import 대신 타입만 옮긴다. **필드가 어긋나면 화이트리스트 검증(main) 에서 400 이 난다.**
+export interface Strategy {
+  strategy_key: string
+  display_name: string
+  max_positions: number
+  position_size_pct: number
+  stop_loss_pct: number
+  take_profit_1_pct: number
+  take_profit_2_pct: number | null
+  trailing_stop_pct: number
+  max_daily_loss_pct: number
+  allow_new_entry: boolean
+  allowed_regimes: string[]
+  active: boolean
+}
+
+export interface Mapping {
+  id: 1
+  uptrend_strategy_key: string
+  sideways_strategy_key: string
+  correction_strategy_key: string
+}
+
+export interface StrategiesState {
+  locked: boolean
+  lockReason: string | null
+  /** null = 파일 부재(시딩 전). 화면은 안내를 보인다. */
+  strategies: Record<string, Strategy> | null
+  strategiesUpdatedAt: string | null
+  mapping: Mapping | null
+  mappingUpdatedAt: string | null
+}
+
+interface SaveResult {
+  ok: true
+  saved: string
+}
+
+function isIpcError(res: unknown): res is IpcError {
+  return typeof res === 'object' && res !== null && 'error' in res
+}
+
+export interface UseStrategies {
+  state: StrategiesState | null
+  loadError: string | null
+  busy: boolean
+  actionError: string | null
+  lastSave: SaveResult | null
+  reload: () => Promise<void>
+  save: (strategy: Strategy) => Promise<boolean>
+  saveMapping: (mapping: Omit<Mapping, 'id'>) => Promise<boolean>
+}
+
+export function useStrategies(): UseStrategies {
+  const [state, setState] = useState<StrategiesState | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [lastSave, setLastSave] = useState<SaveResult | null>(null)
+
+  const reload = useCallback(async () => {
+    try {
+      const res = (await window.strategies.read()) as StrategiesState | IpcError
+      if (isIpcError(res)) {
+        setLoadError(res.error)
+        return
+      }
+      setLoadError(null)
+      setState(res)
+    } catch (e) {
+      setLoadError(`전략을 읽지 못했습니다: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }, [])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
+
+  const run = useCallback(
+    async (fn: () => Promise<unknown>): Promise<boolean> => {
+      setBusy(true)
+      setActionError(null)
+      try {
+        const res = await fn()
+        if (isIpcError(res)) {
+          setActionError(res.error)
+          return false
+        }
+        return true
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : String(e))
+        return false
+      } finally {
+        setBusy(false)
+        await reload()
+      }
+    },
+    [reload],
+  )
+
+  const save = useCallback(
+    async (strategy: Strategy) => {
+      setLastSave(null)
+      let result: SaveResult | null = null
+      const ok = await run(async () => {
+        const res = await window.strategies.save(strategy)
+        if (!isIpcError(res)) result = res as SaveResult
+        return res
+      })
+      if (ok) setLastSave(result)
+      return ok
+    },
+    [run],
+  )
+
+  const saveMapping = useCallback(
+    async (mapping: Omit<Mapping, 'id'>) => {
+      setLastSave(null)
+      let result: SaveResult | null = null
+      const ok = await run(async () => {
+        const res = await window.strategies.saveMapping({ id: 1, ...mapping })
+        if (!isIpcError(res)) result = res as SaveResult
+        return res
+      })
+      if (ok) setLastSave(result)
+      return ok
+    },
+    [run],
+  )
+
+  return { state, loadError, busy, actionError, lastSave, reload, save, saveMapping }
+}

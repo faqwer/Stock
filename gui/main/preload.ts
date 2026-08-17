@@ -28,6 +28,9 @@ export const CHANNELS = {
   settingsOpenData: 'settings:openDataFolder',
   settingsChooseData: 'settings:chooseDataFolder',
   qrPayload: 'qr:payload',
+  strategiesRead: 'strategies:read',
+  strategiesSave: 'strategies:save',
+  strategiesMapping: 'strategies:mapping',
 } as const
 
 export interface DaemonApi {
@@ -109,6 +112,22 @@ export interface QrApi {
   payload(): Promise<unknown>
 }
 
+/**
+ * 전략·활성 매핑 편집 표면 (§④ S3).
+ *
+ * `read()` 는 시크릿을 담지 않는다(전략 파라미터는 시크릿이 아니다). `save()`·`saveMapping()`
+ * 은 main 이 화이트리스트·검증한다 — 렌더러가 보낸 값에 신뢰를 두지 않는다. 데몬·장전 브리핑이
+ * 도는 중이면 두 write 모두 409 로 거부되고, 화면은 배지로 잠금 사유를 보인다.
+ *
+ * **DOWNTREND 이중 방어**(§③-3): `allowed_regimes` 에 `DOWNTREND` 를 넣는 저장은 400 이다.
+ * 마이그레이션 v6 의 CHECK 제약이 짝이다 — 스키마와 코드가 서로 다른 실수를 잡는다.
+ */
+export interface StrategiesApi {
+  read(): Promise<unknown>
+  save(strategy: unknown): Promise<unknown>
+  saveMapping(mapping: unknown): Promise<unknown>
+}
+
 const daemon: DaemonApi = {
   status: () => ipcRenderer.invoke(CHANNELS.status),
   // dryRun 검증은 main 핸들러가 한다(§IPC 계약: boolean이 아니면 거부, 기본값으로 메우지 않음).
@@ -148,6 +167,14 @@ const qr: QrApi = {
   payload: () => ipcRenderer.invoke(CHANNELS.qrPayload),
 }
 
+const strategies: StrategiesApi = {
+  read: () => ipcRenderer.invoke(CHANNELS.strategiesRead),
+  // 검증은 main 이 한다(§④ S3 화이트리스트·CHECK 제약). 여기서 정규화하면
+  // 잘못된 값이 정상 요청으로 둔갑한다.
+  save: (strategy) => ipcRenderer.invoke(CHANNELS.strategiesSave, { strategy }),
+  saveMapping: (mapping) => ipcRenderer.invoke(CHANNELS.strategiesMapping, { mapping }),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
@@ -155,3 +182,4 @@ contextBridge.exposeInMainWorld('rollover', rollover)
 contextBridge.exposeInMainWorld('env', env)
 contextBridge.exposeInMainWorld('settings', settings)
 contextBridge.exposeInMainWorld('qr', qr)
+contextBridge.exposeInMainWorld('strategies', strategies)

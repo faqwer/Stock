@@ -2,6 +2,7 @@ import type { DaemonStatus, IpcError } from '../hooks/useDaemon'
 import type { PremarketResponse, PremarketStatus } from '../hooks/usePremarket'
 import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
+import type { Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
 
 import type { Snapshot } from '../shared/types/snapshot'
 
@@ -67,6 +68,17 @@ declare global {
      */
     qr: {
       payload(): Promise<QrPayloadResult | IpcError>
+    }
+    /**
+     * 전략·활성 매핑 편집(§④ S3). 값은 시크릿이 아니므로 그대로 오간다.
+     * 데몬·장전 브리핑 가동 중에는 두 write 가 409 로 잠긴다 — 화면이 배지로 사유를 보인다.
+     * `save()` 는 기존 전략의 편집만 허용(신규 추가는 지원 안 함) · `saveMapping()` 은
+     * 세 매핑 키가 모두 `strategies` 에 존재해야 통과한다.
+     */
+    strategies: {
+      read(): Promise<StrategiesState | IpcError>
+      save(strategy: Strategy): Promise<{ ok: true; saved: string } | IpcError>
+      saveMapping(mapping: Mapping): Promise<{ ok: true; saved: string } | IpcError>
     }
   }
 }

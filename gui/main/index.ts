@@ -7,6 +7,7 @@ import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
 import { registerRollover } from './rollover'
 import { registerSettings } from './settings'
+import { registerStrategies } from './strategies'
 import { loadMaskTargets } from './childProc'
 
 // 렌더러 빌드 산출물. 개발 실행(gui/)과 패키징(asar) 모두 이 상대 위치가 유지된다.
@@ -89,6 +90,9 @@ app.whenReady().then(async () => {
   registerRollover(roots)
   // 로컬 설정 UI(§7.1) — `.env` 편집·거래 모드·데이터 폴더. 시크릿 값은 렌더러로 나가지 않는다.
   registerSettings(roots)
+  // 전략·활성 매핑 편집 UI(§④ S3). 데몬 가동 중에는 write 가 409 로 잠긴다 —
+  // 데몬이 부팅 시점의 파일을 캐시하므로 지금 저장해도 화면과 실동작이 갈라진다.
+  registerStrategies(roots)
   createWindow()
 }).catch((e: unknown) => {
   // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.
