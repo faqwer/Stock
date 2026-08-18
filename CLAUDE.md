@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 U — 감시자 "미기동 경보"** ([`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) §후보 U). 단계 5 감시자가 `running=false` 를 조용히 넘기므로 "오늘 데몬을 아예 안 켰다"를 잡지 못한다 — S1 자동 START 가 **GUI 가 떠 있어야만** 도는 짝이다. 마이그레이션 v8 에 *장 시작 후 N분 · `running=false` · **포지션이 있음*** 조건을 더한다(포지션 조건이 핵심 — 없으면 잃을 것도 없다). **첫 결정: 휴일 판정을 SQL 이 어떻게 아는가**(하트비트에 실어보내기 vs 요일만 · 공휴일 놓침 감수). 크기 XS. 이후: F(`live` 스펙과 함께) → T(참고 앱 화면 4종).
+> **다음 작업:** **후보 T — 참고 앱에서 가져올 화면 4종** ([`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) §후보 T). 출처는 `https://stock-app-t1wc.onrender.com/` — 사용자가 참고 대상으로 제시(2026-08-18). 우리는 **자동 집행**이고 저 앱은 **참고 정보 제공**이라 같은 화면이라도 판정 기준이 다르다("보기 좋은가"가 아니라 "집행에 영향을 주는가"). **가져오지 않는 것: 웹 자동매매 START·전략 선택**(RLS 로 DB 강제 · 후보 T 재확인) · **옵션·선물**(SystemDesign §4.4 파생 전면 금지). 크기 미정. F(`live` 스펙)는 사용자 승인 대기.
 >
 > **이행 단계 (SystemDesign §12):** ~~`0`~~ → ~~`0.5`~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → ~~`5` 장애 방어~~. **이행 경로는 전부 닫혔다** — 남은 것은 `live` 승인 스펙과 백로그다.
 > **각 단계 끝에서 시스템이 정합적이었다.** 이 원칙은 앞으로의 작업에도 그대로 적용한다.
@@ -15,10 +15,10 @@
 > - `TRADING_MODE` 기본 `paper`, `KIS_BASE_URL`은 여기서 파생(§7.1.3)
 > - 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3)
 > - **`positions`·`watchlist`는 웹에서 60초 폴링으로만 읽는다 — `postgres_changes` 구독 금지.** Realtime의 DELETE가 RLS를 우회하는데 데몬은 이 두 테이블의 행을 실제로 지운다 → 청산·탈락 시점이 anon으로 샌다. 구독 3종은 `daemon_heartbeat`·`orders`·`fills`. **`replica identity full`을 걸면 유출이 되살아난다**(`supabase-selftest.mjs`가 매 실행 감지).
-> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`**(v4=selftest 전용 RPC · v5=웹 STOP 의 `daemon_commands` · v6=전략 테이블. 미달이면 배너 + STOP 버튼 잠금). **v7(감시자)은 웹이 읽는 게 없어 올리지 않는다** — 올리면 배포 안 한 사용자에게 헛배너가 뜬다
+> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`**(v4=selftest 전용 RPC · v5=웹 STOP 의 `daemon_commands` · v6=전략 테이블. 미달이면 배너 + STOP 버튼 잠금). **v7(감시자)·v8(미기동)은 웹이 읽는 게 없어 올리지 않는다** — 올리면 배포 안 한 사용자에게 헛배너가 뜬다
 > - **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라.** 토큰이 경로가 아니라 fragment에 실린다. 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)
 > - **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라.** 기본값이면 QR을 본 제3자가 자기 이메일로 가입해 포지션·주문·손절선을 전부 연다. **프로젝트 설정 차단이 본체**이고 클라이언트 플래그는 우리 화면만 막는다
-> - **클라우드 감시자(v7)는 알림만 보낸다.** 하트비트 5분 단절 + `running=true` + **드라이런 아님**일 때만 카톡 1회 — **정상 종료(`running=false`)는 경보하지 않는다**(안 그러면 매일 장 마감 5분 뒤 카톡이 온다). `pg_net` 이 비동기라 **발송 실패 재시도는 없다**(폭주 방지 우선). `.env` 의 `WATCHDOG_INVOKE_KEY` 가 비면 전부 no-op
+> - **클라우드 감시자는 알림만 보낸다 — 두 축.** **(v7 응답 없음)** 하트비트 5분 단절 + `running=true` + 드라이런 아님. **(v8 미기동)** `running=false` + 평일(SQL `dow between 1 and 5`) + 09:15 이후 + 하트비트 `is_trading_day is true` + `dry_run=false` + 포지션 있음(`dry_run=false`). **v7 이 먼저 평가되고 v7 이 안 잡은 경로만 v8 이 본다** — 두 축이 같은 `stale_alerted_at` 을 공유해 사이클당 1건만 발송. `pg_net` 비동기라 **발송 실패 재시도 없음**(폭주 방지). `.env` 의 `WATCHDOG_INVOKE_KEY` 가 비면 전부 no-op. 임시공휴일에는 v8 가 카톡 1회 오경보(수용 · 자금 손실 없음)
 > - **재배치(`rollover-lines`)는 하루 1회다.** 멱등이 아니라 실행할 때마다 `holdingDays`가 +1이고 그것이 익일 청산을 앞당긴다(ARCHITECTURE §6.4)
 >
 > **인간 관문:** **부분 개봉** — **데몬 자동 START 는 S1 로 열렸다**(GUI 가 떠 있으면 08:50 · `dueTrigger` 재사용 · `checkStartBlocked` 게이트 통과 필수 · 성공/실패 카톡 · paper/live 문구 갈림 · 09:20 이후 GUI 켠 경우 `staleToday` 배지). 브리핑 자동화(S2)는 §8-6 실측 대기. **웹 START 는 그대로 불가**(RLS 유지 · §4.2 의 세션 탈취 근거는 자동 기동과 무관) · `live` 도 자동 대상이나 **모드 전환 자체는 수동**(§7.1.2).
@@ -50,7 +50,7 @@
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-4 는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9 와 함께 다시 판단한다. **소멸: I·H-2**(`/api/quote` 폐기) · **O-4**(`webPush.ts` 폐기). **H-3(빠른 종목 전환 시 호출 겹침)은 소멸했으나 후보 P 가 부활시킨다** — 상세는 백로그. **후보 P 의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(쓸 수 있는 건 `lightweight-charts` 뿐이고 진짜 병목은 시세 IPC 경로다).
 > **웹 용어 가이드**(후속 세션 후보): 사전은 이미 있고 GUI만 붙었다. **착수 전 Vercel의 "Include source files outside of the Root Directory" 확인이 선행**이다(꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다 · 켜면 끝 · 비용 0).
 >
-> **직전 종결:** **자동 실행 S1 — 데몬 자동 START** (2026-08-18, `bcd50ef`) — GUI 가 떠 있으면 08:50 에 `dueTrigger` 재사용해 자동 spawn · `checkStartBlocked` 통과 필수 · 성공/실패 카톡(paper/live 문구 갈림) · `staleToday` 배지(09:20 이후 GUI 켠 경우) · 회귀 6건 추가(총 125건 · `dueTrigger` 함수 재사용·게이트 우회 없음·소급 없음·중복 방지 커버). **리뷰 차단 0**. 드라이런 실측 전건 통과(임시 트리거 시각으로 발화·게이트 통과·spawn·카톡·GUI 표시). U-1=ⓐ(항상 실거래, 플래그 없음) · U-2=ⓑ(놓침 배지)로 결정. 그 앞은 **이행 단계 5 — 2단계 장애 방어** (2026-08-18, `9076d29`) — 클라우드 감시자(`pg_cron` → `check_daemon_alive()` → `pg_net` → Edge Function → 카톡) · 마이그레이션 v7 · 실측 전건 통과.
+> **직전 종결:** **후보 U — 감시자 미기동 경보(v8)** (2026-08-18, 코드 `b9e204f`, 실측 대기) — v7 `check_daemon_alive()` 를 `create or replace` 로 확장해 정상 종료 후 미기동을 잡는다. 6조건 AND(평일 SQL dow + 하트비트 `is_trading_day is true` + `dry_run=false` + 09:15 이후 + 포지션 있음 + `stale_alerted_at is null`) · v7 stale 경로가 먼저, v8 은 v7 이 안 잡은 경로만. 하이브리드 요일 판정(SQL 이 주말 직접 · 하트비트가 공휴일)으로 **alert fatigue 근본 차단** — 결정적 판정. 리뷰 1차 차단 2건(원인 SQL 한 줄 · `v_running is not true` 누락) → 재리뷰 통과 차단 0. 회귀 173 → **215건**(v8 42건 추가 · 헬퍼가 SQL if 사슬을 1:1 미러 · 역회귀 케이스로 결함 재발 잠금). 실측 4항목은 익일 09:15 사용자 실기기. 그 앞은 **자동 실행 S1 — 데몬 자동 START** (2026-08-18, `bcd50ef`) — GUI 08:50 자동 spawn · `checkStartBlocked` 필수 · staleToday 배지.
 > **더 앞의 이력은 여기 쌓지 않는다** — [`docs/archive/`](docs/archive/)의 스펙과 git 히스토리가 갖는다. 이 줄은 **직전 2건까지만** 유지한다.
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락).
