@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **자동 실행 S1 구현** — [`WORK-2026-08-18-auto-start.md`](docs/WORK-2026-08-18-auto-start.md) §④. GUI 가 떠 있으면 08:50 에 데몬을 스스로 START 한다(`dueTrigger` 재사용 — 휴장일 미실행·중복 방지·소급 없음이 이미 있다). **기동 게이트(`checkStartBlocked`)를 우회하지 않는 것**과 **성공·실패 카톡**이 핵심이다 — 사람이 버튼을 누를 때 화면에서 보던 실패를 아무도 안 보게 되는 것이 이 변경의 가장 큰 위험이다(§0-4). 크기 S~M · 리스크 스펙이라 **리뷰 게이트 필수**. **S2(브리핑 자동)는 §8-6 실측이 선행**이다 — 동시호가에서 전일 종가가 오면 어제 종가로 오늘 손절선이 잡힌다. 미결 2건(자동 기동의 드라이런 여부 · 트리거를 놓친 날 표시)은 §⑪. 그 뒤 후보 U(미기동 경보 · 자동 기동이 **아예 시도되지 않은** 경우를 덮는다) → 후보 F → 후보 T.
+> **다음 작업:** **자동 실행 S1** — [`WORK-2026-08-18-auto-start.md`](docs/WORK-2026-08-18-auto-start.md). GUI 가 떠 있으면 08:50 에 데몬을 스스로 START(`dueTrigger` 재사용). **기동 게이트를 우회하지 않을 것 · 성공·실패 카톡**이 핵심 — 사람이 화면에서 보던 실패를 아무도 안 보게 되는 것이 이 변경의 최대 위험이다. 크기 S~M · **리뷰 게이트 필수** · 미결 2건은 스펙 §⑪. 이후: 후보 U(미기동 경보) → F → T.
 >
 > **이행 단계 (SystemDesign §12):** ~~`0`~~ → ~~`0.5`~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → ~~`5` 장애 방어~~. **이행 경로는 전부 닫혔다** — 남은 것은 `live` 승인 스펙과 백로그다.
 > **각 단계 끝에서 시스템이 정합적이었다.** 이 원칙은 앞으로의 작업에도 그대로 적용한다.
@@ -18,10 +18,10 @@
 > - `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`**(v4=selftest 전용 RPC · v5=웹 STOP 의 `daemon_commands` · v6=전략 테이블. 미달이면 배너 + STOP 버튼 잠금). **v7(감시자)은 웹이 읽는 게 없어 올리지 않는다** — 올리면 배포 안 한 사용자에게 헛배너가 뜬다
 > - **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라.** 토큰이 경로가 아니라 fragment에 실린다. 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)
 > - **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라.** 기본값이면 QR을 본 제3자가 자기 이메일로 가입해 포지션·주문·손절선을 전부 연다. **프로젝트 설정 차단이 본체**이고 클라이언트 플래그는 우리 화면만 막는다
-> - **클라우드 감시자(v7)는 알림만 보낸다.** 하트비트 5분 단절 + `running=true` 일 때만 카톡 1회 — **정상 종료(`running=false`)는 경보하지 않는다**(안 그러면 매일 장 마감 5분 뒤 카톡이 온다). `pg_net` 이 비동기라 **발송 실패 재시도는 없다**(사이클당 1회 · 폭주 방지가 우선). `.env` 의 `WATCHDOG_INVOKE_KEY` 가 비면 전부 no-op
+> - **클라우드 감시자(v7)는 알림만 보낸다.** 하트비트 5분 단절 + `running=true` + **드라이런 아님**일 때만 카톡 1회 — **정상 종료(`running=false`)는 경보하지 않는다**(안 그러면 매일 장 마감 5분 뒤 카톡이 온다). `pg_net` 이 비동기라 **발송 실패 재시도는 없다**(폭주 방지 우선). `.env` 의 `WATCHDOG_INVOKE_KEY` 가 비면 전부 no-op
 > - **재배치(`rollover-lines`)는 하루 1회다.** 멱등이 아니라 실행할 때마다 `holdingDays`가 +1이고 그것이 익일 청산을 앞당긴다(ARCHITECTURE §6.4)
 >
-> **인간 관문:** ⚠️ **변경 진행 중 (2026-08-18 사용자 결정)** — 데몬·브리핑을 **자동 실행**한다([`WORK-2026-08-18-auto-start.md`](docs/WORK-2026-08-18-auto-start.md), 스펙 초안·미구현). **바뀌는 것은 로컬 자동 기동뿐이다** — `live` 도 자동 대상이나 **모드 전환 자체는 여전히 수동**(§7.1.2)이고, **원격(웹) START 는 그대로 불가**(RLS 유지 · §4.2 의 세션 탈취 근거는 자동 기동과 무관하다). 구현 전까지는 기존대로 사용자 버튼으로만 뜬다.
+> **인간 관문:** ⚠️ **변경 중** — 데몬·브리핑 자동 실행([스펙](docs/WORK-2026-08-18-auto-start.md), 미구현). 여는 것은 **로컬 자동 기동뿐**이다 — **웹 START 는 그대로 불가**(RLS 유지 · §4.2 의 세션 탈취 근거는 자동 기동과 무관) · `live` 도 자동 대상이나 **모드 전환 자체는 수동**(§7.1.2).
 > **`live`(실거래) 전환은 아직 승인 없음.** 승인 시 별도 스펙 필요 — F·H-2·UNTRACKED 소액 실측을 묶는다.
 >
 > **밟기 쉬운 함정 (전부 실제로 밟았던 것들):**
@@ -33,7 +33,7 @@
 > - **`gui/renderer`에는 `--space-*` 토큰이 없다** — 웹 습관으로 쓰면 padding·gap이 0으로 접힌다. GUI CSS는 rem 직접 값이 컨벤션
 > - **웹의 안전 표시는 `StatusBar`·`SafetyBanners`가 소유한다 — 새 화면에는 둘 다 단다.** `live` 배지와 단절 경고는 어느 화면에서도 사라지면 안 된다
 > - **용어 사전은 리포 루트 `shared/glossary.json` 한 벌뿐이다 — 트리 안으로 복사하지 마라.** 항목마다 `source`가 있고 **`aka`는 모든 항목에 필수**다(선택 필드면 TS 추론이 갈라져 소비자가 컴파일되지 않는다). `test-glossary.mjs`가 둘 다 검사한다
-> - **Vercel 환경변수를 빈 값으로 등록하면 배너가 침묵한다**(`Number('')`이 0). 등록하려면 값을 반드시 채운다. 배포 주소를 바꾸면 **사본 세 곳을 함께 고친다** — `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL` · `.env`의 `WEB_APP_URL` · **Edge Function 시크릿 `WEB_APP_URL`**(감시자 경보 링크 · `supabase secrets set`)
+> - **Vercel 환경변수를 빈 값으로 등록하면 배너가 침묵한다**(`Number('')`이 0) — 등록하려면 값을 채운다. 배포 주소를 바꾸면 **사본 세 곳을 함께 고친다**: `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL` · `.env`의 `WEB_APP_URL` · Edge Function 시크릿 `WEB_APP_URL`(감시자 경보 링크)
 > - **`.gitignore`의 `frontend/public/state/` 예외를 되살리지 마라** · **`docs/legacy-frontend-assets/` 백업을 다시 만들지 마라**(3테마 원문은 두 `index.css`가 소유한다)
 > - **`SUPABASE_SERVICE_ROLE_KEY`는 활성 상태다** — 미러가 켜져 있어 데몬을 돌리면 웹에 반영된다. 이 키가 비면 미러가 조용히 꺼지고 웹은 옛 값에서 멈춘다
 >
@@ -42,15 +42,15 @@
 > **장전 브리핑 트랙 전체가 보류다 (2026-08-13 사용자 결정) — 자발적으로 재개하지 마라.** 사용자가 다시 열 때 방향부터 정한다.
 > - **장전 룰화** [`WORK-2026-08-06-rule-based-premarket.md`](docs/WORK-2026-08-06-rule-based-premarket.md) — 세션 1~4 완료, 세션 6(문서 갱신)이 남았다. **산출된 엔진 룰은 이미 돌아간다** — 보류는 남은 세션에 대한 것이다. 실질 부채 1건: `ARCHITECTURE.md` §4.1 표에 `trailingStopPct`·`maxDailyLossPct` 열이 없어 **코드가 사실상 SSOT**다
 > - **2단계 트리거** [`WORK-2026-08-12-premarket-two-stage-trigger.md`](docs/WORK-2026-08-12-premarket-two-stage-trigger.md) — 기획만 끝났다. **T0 실측(거래일 08:35·09:03 KIS 원시 응답)이 착수 선행조건**이라 개발로 앞당길 수 없다
-> - **08:30 자동 트리거는 꺼져 있다**(`AUTO_TRIGGER_ENABLED = false`). 켜기 전 선결 실측 1건 — 동시호가에서 전일 종가가 오면 `priceIsSane`이 통과해 **어제 종가로 오늘 손절선이 잡힌다**(§8-6)
+> - **08:30 자동 트리거는 꺼져 있다**(`AUTO_TRIGGER_ENABLED = false`). 켜는 것은 위 자동 실행 스펙 S2 이고 **선결 실측 1건이 남았다** — 동시호가에서 전일 종가가 오면 `priceIsSane`이 통과해 **어제 종가로 오늘 손절선이 잡힌다**(§8-6)
 > - **국면 파일이 2026-08-07에 멈춘 것은 결함이 아니라 의도된 상태다.** 화면·로그가 계속 경고하지만 **브리핑을 돌려 고치려 하지 마라**
 > - **§8-8: R:R 게이트를 그대로 둔다.** 1.5가 SIDEWAYS·CORRECTION을 통과율 0%로 막지만 fail-closed다. 데이터가 쌓이기 전에는 임계값을 건드리지 않는다
 >
-> **보류 항목:** **S(예약주문 백스톱 — 모의 미지원으로 동결, `live` 와 함께)** · E-1 잔여(rollover 동시 쓰기 — **GUI 경로는 닫혔고 CLI만 무방비**) · J/K/L · M ≡ SystemDesign §11-6(LLM 선택적 증강 — **빼기 전용**) · F(`live` 스펙과 함께). **E-2는 해소**(2.5 S2 계좌 잠금).
-> **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-4는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9와 함께 다시 판단한다. **H-3(빠른 종목 전환 시 호출 겹침)은 현재 형태로는 소멸했으나 후보 P 가 그대로 부활시킨다** — P 착수 시 rate limiter 공유와 함께 본다. **후보 I·H-2 는 소멸**(`/api/quote` 폐기) · **O-4 도 소멸**(`webPush.ts` 폐기로 중복 대상 부재). **후보 P의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(TradingView Advanced Charts·Trading Platform은 개인 용도 배제라 자격 미달, 남는 건 우리가 지웠던 `lightweight-charts`뿐이고 진짜 병목은 시세 IPC 경로다).
+> **보류 항목:** **S(예약주문 백스톱 — 모의 미지원 `EGW02006` 실측으로 동결 · `live` 와 함께 깨운다)** · E-1 잔여(rollover 동시 쓰기 — CLI 만 무방비) · J/K/L · M ≡ SystemDesign §11-6(LLM 증강 — **빼기 전용**) · F(`live` 스펙과 함께). **E-2 는 해소**(2.5 S2 계좌 잠금).
+> **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-4 는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9 와 함께 다시 판단한다. **소멸: I·H-2**(`/api/quote` 폐기) · **O-4**(`webPush.ts` 폐기). **H-3(빠른 종목 전환 시 호출 겹침)은 소멸했으나 후보 P 가 부활시킨다** — 상세는 백로그. **후보 P 의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(쓸 수 있는 건 `lightweight-charts` 뿐이고 진짜 병목은 시세 IPC 경로다).
 > **웹 용어 가이드**(후속 세션 후보): 사전은 이미 있고 GUI만 붙었다. **착수 전 Vercel의 "Include source files outside of the Root Directory" 확인이 선행**이다(꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다 · 켜면 끝 · 비용 0).
 >
-> **직전 종결:** **이행 단계 5 — 2단계 장애 방어** (2026-08-18, `9076d29` + docs `09f3879`) — 클라우드 감시자(`pg_cron` 1분 → `check_daemon_alive()` → `pg_net` → Edge Function `notify-daemon-stale` → 카톡). 마이그레이션 v7 · `engine/mirror/watchdog.mjs` · selftest 절 [8] · 회귀 178건. **실계정 실측 전건 통과** — 크래시 5분 뒤 카톡 수신 · 재발송 없음 · 복구 리셋 · 정상 종료 451초에도 무경보. 리뷰 차단 3건 반영 중 **GUI STOP 을 명령 큐 경로로 전환**한 것이 컸다(SIGTERM 이라 오경보가 상시화될 뻔했고, in-flight 매도 절단 위험도 함께 닫혔다) — **실기 확인 완료**(버튼 → `requested_from='gui'` 큐 → 9초 만에 집어감 → `running=false` → 444초 경과에도 무경보). **S3(백스톱)는 취소** — KIS 에 가격 조건 주문이 없다(예약주문은 시각 기반). 스펙 [`archive/…-stage-5-failure-defense.md`](docs/archive/WORK-2026-08-17-stage-5-failure-defense.md) §⑧-5. 그 앞은 **후보 R — `positions.market` embed 배선** (2026-08-17, `32e0d63`) — rollover 가 KOSDAQ 손절·익절선을 KOSPI 100원 틱으로 재배치하던 부채 해소.
+> **직전 종결:** **이행 단계 5 — 2단계 장애 방어** (2026-08-18, `9076d29` + docs `09f3879`·`5b80c94`) — 클라우드 감시자(`pg_cron` 1분 → `check_daemon_alive()` → `pg_net` → Edge Function → 카톡) · 마이그레이션 v7 · `engine/mirror/watchdog.mjs` · selftest 절 [8] · 회귀 178건. **실측 전건 통과**(크래시 5분 뒤 수신 · 재발송 없음 · 복구 리셋 · 정상 종료 451초 무경보 · GUI STOP 실기). 리뷰 차단 3건 중 **GUI STOP 을 명령 큐로 전환**한 것이 컸다 — SIGTERM 이라 오경보가 상시화될 뻔했고 in-flight 매도 절단도 함께 닫혔다. **S3(백스톱) 취소** — KIS 에 가격 조건 주문이 없다(예약주문은 시각 기반). 그 앞은 **후보 R — `positions.market` embed** (2026-08-17, `32e0d63`) — rollover 가 KOSDAQ 손절선을 KOSPI 틱으로 재배치하던 부채 해소.
 > **더 앞의 이력은 여기 쌓지 않는다** — [`docs/archive/`](docs/archive/)의 스펙과 git 히스토리가 갖는다. 이 줄은 **직전 2건까지만** 유지한다.
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락).
