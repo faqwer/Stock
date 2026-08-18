@@ -3,7 +3,7 @@
 > **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §9.1 (PC가 꺼지면 손절이 안 걸린다 · 이 시스템 최대의 위험) · §11-4 (하트비트 단절 판정 기준 N · 2단계 경보 채택 여부) · §12 단계 5 · [`ARCHITECTURE.md`](ARCHITECTURE.md) §7 (카톡 알림 · 기존 인프라)
 > **선행 단계:** 단계 4 (전략 테이블화) 종결. 이 단계는 **하트비트 미러**(단계 1)와 **카톡 인프라**(`engine/notify/kakao.mjs`)에 얹는다 — 매매 로직과는 독립이다.
 > **작성:** 2026-08-17 · **기획자:** trading-planner
-> **상태:** §0 전건 승인 · **§⑪ 미결 없음** · **S2 착수 준비 완료** · ⑧-5(KIS 리서치)는 병행 백로그(S3 결정 시점 필요) · **규모:** M (S1: XS 리서치 + S2: M 배포 + S3: 조건부)
+> **상태:** §0 전건 승인 · **§⑪ 미결 없음** · **S1·S2 완료 (2026-08-18) — 실측 전건 통과**(§⑥ 표) · ⑧-5(KIS 리서치)는 병행 백로그(S3 결정 시점 필요) · **규모:** M (S1: XS 리서치 + S2: M 배포 + S3: 조건부)
 
 ---
 
@@ -132,11 +132,13 @@
 pg_cron (매 1분)
   → check_daemon_alive() SQL 함수
     → daemon_heartbeat.last_seen_at 검사 · stale 이면 (§③-1의 N=5분)
+      → stale_alerted_at claim (조건부 UPDATE · 사이클당 1회)
       → pg_net POST → Edge Function `/notify-daemon-stale`
-        → Vault(또는 Deno.env) 에서 access_token 조회
+        → Bearer 호출 키 검증 → RPC 로 Vault 의 access_token 조회
         → form-encoded fetch → Kakao Send API
-        → 결과 pg_net 응답으로 반환 · 실패 시 SQL 함수가 stale_alerted_at 재세팅
 ```
+
+**★ S2 구현에서 정정된 것:** pg_net 은 요청을 큐에 넣고 즉시 반환하므로 감시 함수가 발송 성공·실패를 그 자리에서 알 수 없다 — 초안의 "실패 시 stale_alerted_at 재세팅"은 성립하지 않는다. **재시도를 하지 않는 쪽으로 확정**했다(§④ S2 정정 2).
 
 **부담:** Edge Function 1개(`supabase/functions/notify-daemon-stale/`) 추가. Deno 소스 ~50줄. 배포는 `supabase functions deploy` (사용자 CLI). 무료 티어 대역폭 안. `SUPABASE_SERVICE_ROLE_KEY` 는 데몬만 소유(변경 없음) — Edge Function 은 자체 인증 컨텍스트.
 
@@ -153,80 +155,75 @@ pg_cron (매 1분)
 - `docs/WORK-2026-08-17-stage-5-failure-defense.md` — §③ 사용자 답변 반영·§0으로 결정 이관·§⑧ 결과 기록
 - `docs/SystemDesign.md` §11-4 — 결과에 따라 "해소" 로 갱신 (S2 종료 시)
 
-### S2 — 능동 경보 구현
+### S2 — 능동 경보 구현 ✅ **구현 완료 (2026-08-18)** · 실측은 사용자 대기
 
-**마이그레이션 v7:**
+**실제로 들어간 것:**
 
-- `supabase/migrations/0007_heartbeat_alert_state.sql` — `daemon_heartbeat`에 컬럼 2개 추가
-  ```sql
-  alter table public.daemon_heartbeat
-    add column if not exists stale_alerted_at    timestamptz,  -- 마지막으로 경보를 보낸 시각
-    add column if not exists last_alive_check_at timestamptz;   -- 감시 함수가 마지막으로 살펴본 시각
-  ```
-  **왜 두 컬럼인가:** `stale_alerted_at`이 상태 기계의 핵심(경보 반복 방지). `last_alive_check_at`은 관측용 — 감시자가 실제로 돌고 있는지 확인.
+| 파일 | 내용 |
+|---|---|
+| `supabase/migrations/0007_daemon_watchdog.sql` | 감시자 컬럼 2개 · 임계값 함수 · Vault 통로 3종 · `check_daemon_alive()` · `watchdog_status()` · pg_cron 등록 |
+| `supabase/functions/notify-daemon-stale/index.ts` | Deno · form-encoded 변환 + 호출 키 검증 + health |
+| `engine/mirror/watchdog.mjs` | URL 파생 · 부팅 시 Vault 주입 · 카톡 토큰 push (전부 no-op 안전) |
+| `engine/mirror/index.mjs` | `initMirror` 끝에 `configureWatchdog` 1회 |
+| `engine/notify/kakao.mjs` | 토큰 갱신 성공 시 `pushKakaoAccessToken` |
+| `engine/mirror/map.mjs` | `heartbeatRow` 위에 "감시자 컬럼 금지" 주석 (화이트리스트가 실제 방어선) |
+| `scripts/supabase-selftest.mjs` | 절 [8] 신설 |
+| `scripts/test-supabase-mirror.mjs` | +18건 (총 173건) |
+| `.env.example` | `WATCHDOG_INVOKE_KEY` 절 + 켜는 순서 5단계 |
 
-- `supabase/migrations/0007_heartbeat_alert_state.sql` (같은 파일) — 감시 함수 + 크론 등록
-  ```sql
-  create or replace function public.check_daemon_alive() returns void
-    language plpgsql security definer as $$
-    declare
-      hb record;
-      stale_threshold_sec int := 300;  -- ③-1 결정값
-      kakao_key text := vault.get_secret('KAKAO_REST_API_KEY');
-      refresh_token text := vault.get_secret('KAKAO_REFRESH_TOKEN');
-    begin
-      -- 1) 하트비트 조회 · last_alive_check_at 기록
-      select * into hb from public.daemon_heartbeat where id = 1;
-      update public.daemon_heartbeat set last_alive_check_at = now() where id = 1;
+**스펙 초안에서 바뀐 것 — 전부 구현 중 드러난 이유가 있다:**
 
-      if hb is null or hb.last_seen_at is null then return; end if;
+1. **`running = false` 는 경보하지 않는다 (초안에 없던 가드).** 데몬은 15:40 에 스스로 멈추고
+   `running=false` 하트비트를 마지막으로 찍는다. 그것을 안 보면 **매일 장 마감 5분 뒤 카톡이
+   온다** — 오경보 하나로 채널 전체가 무시된다. 크래시·정전은 `running=true` 인 채 멈추므로
+   이 가드가 진짜 사고를 가리지 않는다. 주말·휴일 미가동도 같은 이유로 조용하다.
 
-      -- 2) 판정
-      if extract(epoch from (now() - hb.last_seen_at)) > stale_threshold_sec then
-        -- 이미 경보 상태면 재발송 안 함 (상태 기계)
-        if hb.stale_alerted_at is not null then return; end if;
-        -- 카톡 발송: pg_net → Edge Function (§③-4 확정 · pg_net 단독으로는 form-encoded 불가)
-        perform net.http_post(
-          url := 'https://<PROJECT>.functions.supabase.co/notify-daemon-stale',
-          body := jsonb_build_object(
-            'text', format('데몬 응답 없음 · 마지막 신호 %s분 전', extract(epoch from now()-hb.last_seen_at)::int / 60)
-          ),
-          headers := jsonb_build_object('Content-Type', 'application/json',
-                                        'Authorization', 'Bearer ' || vault.get_secret('EDGE_FUNCTION_INVOKE_KEY'))
-        );
-        update public.daemon_heartbeat set stale_alerted_at = now() where id = 1;
-      else
-        -- 복구 — 경보 상태 해제 (다음 사고에 다시 발송 가능하게)
-        if hb.stale_alerted_at is not null then
-          update public.daemon_heartbeat set stale_alerted_at = null where id = 1;
-        end if;
-      end if;
-    end $$;
+2. **발송 실패 재시도 없음 (초안 §③-4 의 "500 → 다음 주기 재시도" 폐기).** `net.http_post` 는
+   요청을 큐에 넣고 즉시 반환하므로 감시 함수는 성공·실패를 그 자리에서 알 수 없다. 추적하려면
+   request_id 를 보관하고 다음 주기에 `net._http_response` 를 뒤져야 하는데, 그 경로는 카톡 API
+   가 계속 실패할 때 **매 분 재발송**으로 이어진다(§0 불변식 4 위반). stale 사이클당 1회로
+   고정했다. 실패 흔적은 `net._http_response` 에 남는다.
 
-  -- pg_cron 스케줄
-  select cron.schedule('daemon-alive-check', '* * * * *', 'select public.check_daemon_alive()');
-  ```
+3. **Vault 에 카톡 REST 키·refresh_token 을 넣지 않는다 (초안 §0-5 축소).** 불변식 12 로 감시자가
+   토큰을 **갱신하지 않기로** 했으므로 감시자에게 필요한 것은 `KAKAO_ACCESS_TOKEN` 하나다.
+   나머지 둘을 올리면 쓰지도 않는 시크릿의 노출 표면만 커진다. Vault 항목은 3종 —
+   `KAKAO_ACCESS_TOKEN` · `WATCHDOG_FUNCTION_URL` · `WATCHDOG_INVOKE_KEY`.
 
-- `scripts/supabase-selftest.mjs` — 절 [8] 신설: `check_daemon_alive` 함수 존재 · `pg_cron` job 등록 확인 · Vault secret 이름만 확인(값 조회 금지) · Edge Function 배포 확인(URL health-check)
+4. **사용자의 SQL Editor 작업이 0 이다 (초안 ⑧-3 의 수동 `vault.create_secret` 폐기).** 값은
+   데몬이 `.env` 에서 읽어 `watchdog_set_secret()` 으로 채운다. Edge Function 주소는
+   `SUPABASE_URL` 에서 파생한다(`${SUPABASE_URL}/functions/v1/notify-daemon-stale`) — 프로젝트마다
+   다른 값을 모두가 공유하는 마이그레이션 파일에 넣을 수 없고, 사용자에게 또 하나의 `.env`
+   항목을 요구할 이유도 없다. **`.env` 가 SSOT 로 남는다**(불변식 5). 사용자가 손으로 넣는 값은
+   `WATCHDOG_INVOKE_KEY` 하나뿐이다.
 
-- `scripts/test-supabase-mirror.mjs` — 마이그레이션 v7 적용 회귀 케이스 추가
+5. **Edge Function 은 `--no-verify-jwt` 로 배포한다 (초안이 열어 둔 선택 확정).** 플랫폼 JWT 검증을
+   켜면 감시자가 보내는 `Bearer <INVOKE_KEY>` 가 JWT 가 아니라 401 로 막힌다. anon 키는 공개값이라
+   관문이 못 되고, service_role 키를 Vault 에 올리면 DB 전권 키가 `.env` 를 벗어난다. 전용 키
+   하나를 함수가 상수시간 비교로 검증한다.
 
-**Edge Function 신설 (§③-4 확정):**
+6. **확장이 없어도 v7 은 통과한다.** 마이그레이션은 모든 사용자에게 적용된다 — pg_cron 미활성
+   프로젝트에서 크론 등록이 던지면 v7 전체가 롤백되고 데몬이 매 부팅마다 같은 실패를 반복한다.
+   `do` 블록 + exception 으로 감싸 감시자만 조용히 꺼지게 했다. 같은 이유로 selftest 절 [8]은
+   `WATCHDOG_INVOKE_KEY` 가 없으면 안내만 남긴다(✗ 아님) — **감시자는 선택 기능이다.**
 
-- `supabase/functions/notify-daemon-stale/index.ts` — Deno runtime · ~50줄
-  - POST body: `{ text: string }` (감시 함수가 보낸 경보 문구)
-  - 인증: `Authorization: Bearer <EDGE_FUNCTION_INVOKE_KEY>` (Vault에 저장 · 감시자와 Edge Function 만 공유)
-  - Vault(또는 `Deno.env`)에서 `KAKAO_ACCESS_TOKEN` 조회 → **form-encoded** `template_object=<url-encoded JSON>` body 로 `https://kapi.kakao.com/v2/api/talk/memo/default/send` POST
-  - access_token 만료(-401) 시: 실패 응답만 반환 (갱신은 데몬 담당 · U-7 참조)
-  - 실패 시 500 반환 → 감시 함수가 `stale_alerted_at` 재세팅 안 하고 다음 크론 주기 재시도
-- `supabase/functions/notify-daemon-stale/deno.json` — import map (필요 시)
-- 배포: `supabase functions deploy notify-daemon-stale` (사용자 CLI · 무료 티어)
-- `EDGE_FUNCTION_INVOKE_KEY` 를 Vault 에 저장(사용자가 SQL Editor 에서 무작위 문자열 생성 후 create_secret) · Edge Function 은 `Deno.env.get('EXPECTED_INVOKE_KEY')` 또는 `SUPABASE_ANON_KEY` 비교로 인증(어느 것을 쓸지는 S2 구현 시 결정)
+**권한 배치 (§⑦ `secret:`·`auth:`):**
 
-**데몬 측 변경(최소):**
+- `check_daemon_alive()` · `watchdog_secret()` — **어느 롤에도 EXECUTE 없음.** 전자는 열리면
+  "카톡을 쏘는 RPC"가 되고, 후자는 "아무 시크릿이나 꺼내는 통로"가 된다. pg_cron 은 잡 소유자
+  권한으로 돌고 security definer 안에서는 소유자 권한으로 해석되므로 grant 가 필요 없다.
+- `watchdog_set_secret()`(데몬) · `watchdog_kakao_token()`(Edge Function) · `watchdog_status()`(selftest)
+  — service_role 전용. 이름 인자는 허용 목록 3개로 좁혔다.
+- `watchdog_status()` 는 시크릿 **이름만** 반환한다. `vault.secrets` 를 읽어 복호화조차 하지 않는다.
 
-- `engine/mirror/map.mjs`의 `heartbeatRow` — 신규 컬럼 관리 안 함. 데몬은 새 컬럼을 읽지도 쓰지도 않는다 (감시자 전용). **`markHeartbeat({...})`가 매 upsert에서 이 컬럼을 덮어쓰지 않도록 UPSERT 컬럼 목록에서 명시적으로 제외한다** — 안 그러면 데몬이 감시자의 `stale_alerted_at`을 매 30초 지운다.
-- `engine/notify/kakao.mjs` — access_token 갱신 후 Vault 에 저장하는 경로 추가(U-7 답에 따라). 데몬이 살아 있는 동안 6시간마다 자동 갱신 · Vault 의 `KAKAO_ACCESS_TOKEN` 도 함께 update. 데몬이 죽어 있으면 access_token 도 만료 → 감시자 경보 실패(수용 리스크 · S2 종결 시 명시).
+**롤백 (감시자만 끄기):**
+
+```sql
+select cron.unschedule('daemon-alive-check');
+drop function if exists public.check_daemon_alive();
+```
+
+컬럼·나머지 함수는 남겨도 무해하다 — 데몬이 읽지도 쓰지도 않는다.
+
 
 ### S3 (조건부) — 백스톱 주문
 
@@ -270,12 +267,40 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 - `pg_cron`·`pg_net` 무료 티어 지원 여부 확정
 - KIS 모의 스톱 주문 지원 여부 확정 → S3 스코프 확정 or 단계 6 이관 결정
 
-**S2:**
-- 마이그레이션 v7이 실계정에서 적용 성공 (selftest 절 [8] 통과)
-- 데몬 STOP 5분 뒤 실기 카톡 수신 확인 (사용자 실측)
-- 상태 기계 3케이스 통과 (재발송 안 됨 · 복구 시 리셋 · 데몬 upsert가 감시자 컬럼을 안 덮어씀)
-- `SystemDesign.md` §11-4가 "해소 (2026-08-XX)"로 갱신
-- `scripts/test-supabase-mirror.mjs` +N건 · `scripts/supabase-selftest.mjs` 절 [8]
+**S2:** ✅ **완료 (2026-08-18) — 코드·실측 전건 통과**
+
+**실측 (실계정·실기 · 2026-08-18 09:43~10:19 KST):**
+
+| 케이스 | 결과 |
+|---|---|
+| v7 실계정 적용 | ✅ `0007_daemon_watchdog.sql` → schema v7 |
+| pg_cron 실가동 | ✅ `last_alive_check_at` 이 1분 주기로 갱신 |
+| Vault 주입 (데몬·selftest 두 경로) | ✅ 시크릿 3종 · 데몬 로그 `감시자 설정 완료` |
+| Edge Function 배포·health | ✅ 200 `{"ok":true,"fn":"notify-daemon-stale"}` |
+| 인증 (`auth:` 축) | ✅ 잘못된 Bearer → 401 `unauthorized` |
+| Edge → 카카오 직접 발송 | ✅ 200 `{"ok":true}` · 폰 수신 |
+| **크래시 → 5분 → 경보** | ✅ 마지막 신호 `00:58:03` · `01:03` 크론 조용(4분57초) · **`01:04` 발송**(5분57초) · 폰 수신 |
+| **재발송 없음** | ✅ `01:05`~`01:10` 6주기 동안 `stale_alerted_at` 불변 · 카톡 1건 |
+| **복구 리셋** | ✅ 재기동 후 `01:11` 크론에서 null 해제 |
+| **정상 종료 무경보** | ✅ 경과 451초(임계 300초 초과)인데 `running=false` 라 조용 |
+| selftest 절 [8] | ✅ 전항목 ✓ · exit 0 |
+| 회귀 | ✅ `test-supabase-mirror.mjs` 173건 · 나머지 4종 통과 |
+
+**곁가지로 함께 검증된 것:** 강제 종료 후 `stale lock 감지, 재사용`(단계 2.5 계좌 잠금) · 원격 STOP → tick 마감 후 종료(단계 3 명령 큐).
+
+**실측이 잡은 결함 1건 (수정 완료):** `pushKakaoAccessToken` 이 토큰 **갱신** 시에만 돌아, 캐시된 토큰이 유효한 동안에는 Vault 가 비어 경보가 못 나갔다 — 감시자를 처음 켠 직후가 정확히 그 상태다. `configureWatchdog` 가 부팅 시 현재 토큰을 함께 push 하도록 고쳤고(둘이 서로 보완한다), selftest 도 같은 주입을 하도록 해 실측이 "데몬 띄웠다 다시 selftest" 왕복이 되지 않게 했다.
+
+**리뷰 반영 (code-reviewer · 2026-08-18):** 차단 3건 + 권고 5건. 상태 기계·권한·시크릿 취급·마이그레이션 롤백 내성은 통과했고, 걸린 것은 전부 **"정상 종료"의 정의가 좁아서 생긴 오경보 경로**였다.
+
+1. **`bug:` GUI STOP 이 오경보를 낸다** — `gui/main/daemonControl.ts` 가 `child.kill('SIGTERM')` 인데 Windows 에는 실제 시그널이 없어 핸들러조차 돌지 않는다. `running=true` 인 채 하트비트가 멈춰 5분 뒤 경보가 나간다. STOP 은 정규 종료 수단이라 **오경보가 상시화**된다(실측은 원격 STOP 큐 경로만 덮었다). → **GUI STOP 을 명령 큐 경로로 바꿨다**(사용자 결정). 데몬 코드 변경 0 · 미러가 꺼진 설치는 곧바로 시그널 폴백(그런 설치엔 감시자도 없어 오경보도 없다). **덤으로 in-flight 매도 절단 위험도 닫혔다** — tick 마감 보장이 붙는다.
+2. **`bug:` 드라이런을 걸러내지 않았다** — 주문을 내지 않는 데몬이 죽어도 "손절·익절 감시가 멈췄다"가 나간다. 개발 중 빈번해 1번과 곱해진다. → `v_dry_run is true` 제외.
+3. **`bug:` 짧은 키가 "미설정"으로 접혔다** — 호출부들이 미설정을 정상으로 흘려 **감시자가 조용히 꺼진다**. 켰다고 믿는 사람이 사고 때 아무 알림도 못 받는 것이 이 기능 최악의 실패 방식이다. → `invokeKeyState()` 로 `ok`/`unset`/`too-short` 를 갈라 경고·✗ 를 낸다.
+
+권고 반영: pg_cron·pg_net **둘 다** 확인 후 크론 등록(하나만 켜지면 매 분 예외→롤백) · `watchdog_set_secret` 의 select→create 경합을 `unique_violation` 으로 접음 · 실패 사유에서 토큰·호출 키 scrub(`daemon_logs` → 웹 로그 화면까지 가는 문자열이다) · 죽은 `lastSeenAt` payload 제거 · `WEB_APP_URL` 세 번째 사본을 `.env.example`·CLAUDE.md 함정에 등록.
+
+**미채택 1건:** `last_alive_check_at` 매분 UPDATE 가 웹 구독자의 `refresh()` 를 매분 유발한다는 지적. 관측 컬럼을 stale 진입 시에만 찍으면 "크론이 살아 있는가"를 볼 수 없게 되는데, 그 관측이 selftest 절 [8]의 핵심 진단(실제로 이번 실측에서 크론 가동을 확인한 유일한 신호)이다. 판정은 `last_seen_at` 기준이라 생사 판정에는 영향이 없고, 분당 1회 갱신은 무료 티어에서 무시할 수 있다.
+
+**배포 함정 (다음 사용자를 위해):** 대시보드 "Deploy a new function" 은 **임의의 기본 이름**(`super-service` 등)을 미리 채워 둔다. 그대로 배포하면 slug 가 어긋나 감시 함수가 파생하는 URL 과 맞지 않고, **Supabase 는 slug 변경을 지원하지 않아 재생성 외에는 방법이 없다.** 파일도 `index.ts` 하나여야 한다(별도 파일을 추가하면 진입점이 아니라서 기본 Hello World 가 응답한다).
 
 **S3 (조건부):**
 - 지원 확정 시 별도 스펙(단계 6)으로 승격

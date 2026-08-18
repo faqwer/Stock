@@ -546,6 +546,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 - `refresh_token` 유효 약 2개월. `POST https://kauth.kakao.com/oauth/token` + `grant_type=refresh_token`
 - 갱신된 refresh_token이 응답에 오면 **덮어써 보관**한다(1개월 미만 남으면 재발급됨).
 - 보관 위치: `state/kakao-token.json` (0600, git 무시). `.env`의 값은 최초 부트스트랩용.
+- **갱신 성공 시 새 access_token 을 Supabase Vault 로도 밀어 올린다**(단계 5 — `engine/mirror/watchdog.mjs`). 데몬이 죽었을 때 클라우드 감시자가 카톡을 보내려면 이 토큰이 있어야 한다. **감시자를 안 쓰면(`WATCHDOG_INVOKE_KEY` 미설정) no-op 이고, 실패해도 알림 발송을 막지 않는다.** 갱신 주체가 데몬이므로 **감시자의 유효 창구는 마지막 갱신 후 6시간**이다.
 - **카톡 전송 실패가 매매를 막아서는 안 된다.** 알림은 best-effort — 실패 시 `logs/`에 기록하고 매매는 계속한다. 반대로 매매 실패는 반드시 알린다.
 
 ### 7.3 메시지 템플릿 (사용자 요구: 어떤 전략으로 거래했는지)
