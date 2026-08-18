@@ -752,9 +752,11 @@ GUI 시작
 - **정상 종료(`running=false`)는 경보하지 않는다** — 안 그러면 매일 장 마감 5분 뒤 카톡이 온다.
 - **알림만 보낸다.** 명령·주문을 만들지 않는다(원격 STOP 은 단계 3의 `daemon_commands` 경로).
 - **선택 기능이다.** `.env` 의 `WATCHDOG_INVOKE_KEY` 가 비면 전부 no-op 이고, `pg_cron` 미활성 프로젝트에서도 마이그레이션 v7 은 통과한다.
-- **한계(수용):** 카톡 access_token 은 데몬이 살아 있을 때만 갱신된다 → **6시간 넘게 꺼져 있으면 경보도 못 간다.** 스펙 [`WORK-2026-08-17-stage-5-failure-defense.md`](WORK-2026-08-17-stage-5-failure-defense.md) §0 불변식 12.
+- **한계(수용):** 카톡 access_token 은 데몬이 살아 있을 때만 갱신된다 → **6시간 넘게 꺼져 있으면 경보도 못 간다.** 스펙 [`WORK-2026-08-17-stage-5-failure-defense.md`](archive/WORK-2026-08-17-stage-5-failure-defense.md) §0 불변식 12.
 
-**백스톱 주문 — 미착수.** 진입 직후 KIS 예약/스톱 주문을 걸어 데몬 없이도 손절이 작동하게 할지. **KIS 모의투자의 지원 범위 실호출 확인이 선행**이며(스펙 §⑧-5), 결과에 따라 S3 또는 단계 6.
+**3단계 방어(백스톱 주문) — ❌ KIS 경로로는 불가능 (2026-08-18 확정).** 진입 직후 KIS 에 스톱 주문을 걸어 데몬 없이도 손절이 작동하게 하려 했으나, **KIS Open API 에 가격 조건 주문이 없다.** 주문 유형은 지정가·시장가 계열뿐이고, 예약주문(`CTSC0008U`)은 *"15:40~익일 07:30 접수 · 매 영업일 실행"* 의 **시각 기반**이지 "특정 가격 도달 시 청산"이 아니다. 근거는 스펙 §⑧-5.
+
+**따라서 2단계(능동 경보)가 이 시스템이 가질 수 있는 마지막 방어층이다.** 그 위를 원한다면 KIS 밖의 수단을 발명해야 하고, 그것은 별도의 사용자 결정 사항이다. 우회안(기간예약 지정가 매도)은 **이중 매도 위험** 때문에 설계가 선행이며 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 에 있다.
 
 ### 9.2 재기동 시 상태 재조정
 
@@ -785,7 +787,7 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 | 1 | ~~전략의 실체 — `strategies.params` 스키마~~ | **해소 (2026-08-17)** — 8건 결정 확정(A-1 값 그대로 · B-1 파생식 제거 · C-3 DOWNTREND 전용 전략 없음 · D-2 국면별 자동 매핑 · E-3 스키마 CHECK + 코드 게이트 이중화 · F-1 `allow_new_entry` 유지 · G-2 GUI 편집만 · H-1 종목발굴은 별도). 단계 4 세 세션 전부 종결. 스펙: [`WORK-2026-08-17-stage-4-strategies.md`](archive/WORK-2026-08-17-stage-4-strategies.md) |
 | 2 | ~~전략 전환 시 보유 포지션 처리~~ | **해소 (2026-08-10)** — 진입 당시 전략을 유지한다. §5.2.1 |
 | 3 | ~~종목발굴 수동 추가의 게이트 우회 여부~~ | **해소 (2026-08-10)** — 게이트를 우회 없이 그대로 적용한다. §7.3 |
-| 4 | ~~하트비트 단절 판정 기준 N, 2단계 경보 채택 여부~~ | **해소 (2026-08-18)** — N = **5분**(웹 배너 60초 위의 백업 층) · 2단계 카톡 경보 **채택**하고 단계 5 S2 로 구현. 경로는 `pg_cron` → `pg_net` → Edge Function → Kakao(pg_net 단독은 form-encoded 불가). §9.1 · 스펙 [`WORK-2026-08-17-stage-5-failure-defense.md`](WORK-2026-08-17-stage-5-failure-defense.md) |
+| 4 | ~~하트비트 단절 판정 기준 N, 2단계 경보 채택 여부~~ | **해소 (2026-08-18)** — N = **5분**(웹 배너 60초 위의 백업 층) · 2단계 카톡 경보 **채택**하고 단계 5 S2 로 구현. 경로는 `pg_cron` → `pg_net` → Edge Function → Kakao(pg_net 단독은 form-encoded 불가). §9.1 · 스펙 [`WORK-2026-08-17-stage-5-failure-defense.md`](archive/WORK-2026-08-17-stage-5-failure-defense.md) |
 | 5 | **지수 데이터 소스** | 코스피·코스닥은 KIS로 가능. **나스닥은 KIS 해외지수 별도 신청 대상** — 확보 방법과 push 주기(차트 해상도 ↔ 비용) 미정 |
 | 6 | **개인 AI(LLM) 연동 범위** | 어느 모델, 키는 어디에(로컬 데몬 전제), 무엇을 증강하나. `WORK-NEXT-backlog.md`의 후보 M(**빼기 전용** 원칙)과 연결 |
 | 7 | ~~로컬 설정 UI의 구현 형태~~ | **해소 (2026-08-10)** — 기존 `gui/`(Electron) 유지 확정. §3.4 |
@@ -807,7 +809,7 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 | **2.5** | ✅ **완료 (2026-08-13)** — **git 경로 폐기 + 설치본 전환.** `webPush.ts` 제거(단계 2 S9로 앞당김) · `.git` 검증 제거 + 패키징 모드 코드 루트(`process.resourcesPath`) · `extraResources`에 `engine/`·`scripts/`·`supabase/` · 스냅샷을 데이터 루트로 · **계좌 단위 데몬 잠금** · `rollover-lines` GUI 배선. **NSIS 인스톨러가 리포 없이 혼자 돈다**(실기 기동 확인). 상세: [`WORK-2026-08-13-stage-2_5-installer.md`](archive/WORK-2026-08-13-stage-2_5-installer.md) | 낮음 — 실측이 결함 6건을 잡았다(스펙 §4.3·§4.4) |
 | **3** | ✅ **완료 (2026-08-17)** — **명령 큐 + 원격 STOP.** S1(마이그레이션 v5 · `daemon_commands` + RLS 비대칭 · selftest 절 [6]) · S2(engine/commands.mjs 10초 폴링 + claim-then-execute · daemon.mjs shutdown flag + tick 경계 종료 + SHUTDOWN_DEADLINE_SEC=60) · S3(웹 `DaemonStopControl` + 3단계 진행 표시 + `test-command-queue.mjs` 48건). 실기기 실측 통과. 상세: [`WORK-2026-08-16-stage-3-command-queue.md`](archive/WORK-2026-08-16-stage-3-command-queue.md) | 중간 |
 | **4** | ✅ **완료 (2026-08-17)** — **전략 테이블화.** S1(마이그레이션 v6 · `strategies` + `settings` + CHECK 2건 + RLS 읽기 + `positions.strategy_key` FK NOT VALID · 로컬 시딩 · selftest 절 [7]) · S2(engine/state.mjs 로더 · resolveActiveStrategy · daemon 통합 · `positions.strategy_key` embedded · 미러 소스 교체 · FK validate 자동 승격) · S3(GUI 전략 관리 화면 · 편집 다이얼로그 · 활성 매핑 편집 · 데몬 가동 중 잠금 · 웹 StatusBar 활성 전략 이름 · `VITE_APP_MIN_SCHEMA_VERSION=6`). 종목발굴은 별도 스코프로 분리(§③-8 → `WORK-NEXT-backlog.md`). 상세: [`WORK-2026-08-17-stage-4-strategies.md`](archive/WORK-2026-08-17-stage-4-strategies.md) | 높음 (리스크 파라미터를 건드림 → 기획자·리뷰어 게이트) |
-| **5** | ✅ **S1·S2 완료 (2026-08-18)** — **능동 경보.** 마이그레이션 v7(감시자 컬럼·`check_daemon_alive()`·pg_cron 1분) + Edge Function `notify-daemon-stale` + `engine/mirror/watchdog.mjs` + selftest 절 [8]. **실계정 실측 전건 통과** — 크래시 5분 뒤 카톡 수신 · 재발송 없음 · 복구 리셋 · 정상 종료 무경보(451초 경과에도 조용). 매매 코드 무변경. S3(백스톱)은 §⑧-5 KIS 스톱주문 실호출 결과 조건부 → 미확인이면 단계 6. 상세: [`WORK-2026-08-17-stage-5-failure-defense.md`](WORK-2026-08-17-stage-5-failure-defense.md) | 낮음 — 감시자만 꺼도 시스템은 정합적이다 |
+| **5** | ✅ **완료 (2026-08-18)** — **능동 경보.** 마이그레이션 v7(감시자 컬럼·`check_daemon_alive()`·pg_cron 1분) + Edge Function `notify-daemon-stale` + `engine/mirror/watchdog.mjs` + selftest 절 [8]. **실계정 실측 전건 통과** — 크래시 5분 뒤 카톡 수신 · 재발송 없음 · 복구 리셋 · 정상 종료 무경보(451초 경과에도 조용). 매매 코드 무변경. **S3(백스톱)은 취소** — ⑧-5 리서치 결과 KIS 에 가격 조건 주문이 없어 전제가 성립하지 않는다(단계 6 승격도 불필요). 상세: [`WORK-2026-08-17-stage-5-failure-defense.md`](archive/WORK-2026-08-17-stage-5-failure-defense.md) | 낮음 — 감시자만 꺼도 시스템은 정합적이다 |
 
 **단계와 무관하게 우선 처리:** **§4.3 3층 주문 가드**(주문가능현금 초과 매수 차단 · 미수 상태 신규 매수 중단 · 초과 매도 차단)는 현재 뚫려 있는 곳이다. `live` 전환 전까지 반드시 닫는다. `paper`에서도 넣어두는 편이 `live` 전환 시 검증 부담이 줄어든다.
 

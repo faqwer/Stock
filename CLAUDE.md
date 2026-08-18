@@ -1,9 +1,9 @@
 # CLAUDE.md
 
-> **다음 작업:** **단계 5 커밋 → 그 뒤 S3 판단.** 단계 5 **S1·S2 는 실측까지 끝났다**(2026-08-18) — 감시자가 지금 사용자 Supabase 에서 1분마다 돌고 있고 카톡 경보가 실제로 왔다. 남은 갈림길은 **S3(백스톱 주문)** 하나: 선행이 **⑧-5 KIS 모의 스톱/예약 주문 실호출 리서치**(불변식 8 로 승인은 받아 뒀고 절차·수량은 착수 직전 재확인)이며, **미지원으로 나오면 S3 를 단계 6 으로 이관하고 단계 5 를 종결한다.** 스펙: [`WORK-2026-08-17-stage-5-failure-defense.md`](docs/WORK-2026-08-17-stage-5-failure-defense.md) §⑧-5·§⑥. 나머지 백로그: [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
+> **다음 작업:** **사용자 선택 대기.** 이행 단계 0~5 가 전부 끝났다 — 다음 항목은 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) 에서 고른다. **남은 것 중 무게가 있는 셋:** ① **후보 S**(기간예약 지정가 매도를 손절 백스톱으로 — 단계 5 가 남긴 유일한 3단계 방어 후보인데 **이중 매도·판정 스킵**을 못 풀면 방어층이 아니라 사고 경로다 · planner 선행) · ② **후보 F**(무감시 포지션 지속 시간 제한 · 리스크 스펙) · ③ **E-1 잔여**(`rollover-lines` CLI 동시 쓰기 — GUI 는 닫혔고 CLI 만 무방비). **`live` 전환은 별도 승인 사항**이고, 착수 전 백로그의 "실운영 전 선결 과제"가 비어 있어야 한다(지금은 비어 있다). **GUI STOP 의 명령 큐 경로는 코드 리뷰만 거쳤고 실기 확인이 남았다** — 다음에 GUI 를 띄울 때 STOP 을 눌러보고 5분 뒤 카톡이 오지 않으면 정상이다.
 >
-> **이행 단계 (SystemDesign §12):** ~~`0` 데이터 루트~~ → ~~`0.5` `.env` 편집 UI~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → **`5` 장애 방어**.
-> **각 단계 끝에서 시스템이 정합적이다. 순서를 지킨다.**
+> **이행 단계 (SystemDesign §12):** ~~`0`~~ → ~~`0.5`~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → ~~`5` 장애 방어~~. **이행 경로는 전부 닫혔다** — 남은 것은 `live` 승인 스펙과 백로그다.
+> **각 단계 끝에서 시스템이 정합적이었다.** 이 원칙은 앞으로의 작업에도 그대로 적용한다.
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >
@@ -50,7 +50,7 @@
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-3·H-4는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9와 함께 다시 판단한다. **후보 I는 소멸**(`/api/quote` 폐기). **후보 P의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(TradingView Advanced Charts·Trading Platform은 개인 용도 배제라 자격 미달, 남는 건 우리가 지웠던 `lightweight-charts`뿐이고 진짜 병목은 시세 IPC 경로다).
 > **웹 용어 가이드**(후속 세션 후보): 사전은 이미 있고 GUI만 붙었다. **착수 전 Vercel의 "Include source files outside of the Root Directory" 확인이 선행**이다(꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다 · 켜면 끝 · 비용 0).
 >
-> **직전 종결:** **후보 R — `positions.market` embed 배선** (2026-08-17, `32e0d63` + docs `6af7b66`) — `engine/daemon.mjs` newPos 에 `market: c.market` 한 줄 · `mirror/map.mjs` 주석 정정. 실 수혜자는 tick 판정이 아니라 **`rollover-lines.mjs`(익일 재배치) + Supabase 미러 → 웹 표시** — 그동안 rollover 가 KOSDAQ 종목 손절·익절선을 KOSPI 100원 틱으로 재배치해 최대 한 틱 밀렸던 부채 해소(리뷰어 info-2 정정). 옛 포지션은 `null` 로 남고 익일 rollover 가 자연 흡수. 그 앞은 **이행 단계 4 S3 — GUI 전략 관리 + 웹 활성 전략 표시 + 단계 4 종결** (2026-08-17, `935617f`) — `gui/main/strategyFile.ts`(순수 파서·`validateStrategy`/`validateMapping` 화이트리스트·원자적 rename) + `gui/main/strategies.ts`(IPC 3개 · 데몬·브리핑 가동 중 409 잠금 · 기존 전략 편집만 허용) · `preload.ts` 채널 3개·`window.strategies` 표면 + `types/daemon.d.ts` 타입 좁힘 · `useStrategies` 훅 + `StrategiesView.tsx`(전략 카드·편집 다이얼로그·활성 매핑 3-드롭다운·매핑됨/활성/진입잠금 배지 · rem 직접 값 · DOWNTREND 체크박스 제외) · `App.tsx` "전략 관리" 버튼 배타 라우팅 + 데몬 상태 변화 시 잠금 자동 리로드 · `frontend/StatusBar.tsx` `StrategyBadge`(하트비트 `active_strategy_key` 직접 표시 · stale 회색 · null=배지 없음) · `VITE_APP_MIN_SCHEMA_VERSION=6`(fallback 포함) · `ARCHITECTURE.md` §4.1 표에 `트레일링`·`일일 손실 한도` 열 추가(코드 SSOT 부채 해소) · SystemDesign.md §12 표 단계 4 완료. **실기기 실측**: 오프라인 왕복(-4→-3.5 embedded 값 로더 재로드) · GUI 편집·잠금·저장 통과 · 웹 v6 배너 부재 확인 · 활성 전략 배지는 오늘이 광복절 대체 휴일(HOLIDAY tick 조기 반환)로 조건 불충족 → 다음 영업일 자연 확인.
+> **직전 종결:** **이행 단계 5 — 2단계 장애 방어** (2026-08-18, `9076d29` + docs `09f3879`) — 클라우드 감시자(`pg_cron` 1분 → `check_daemon_alive()` → `pg_net` → Edge Function `notify-daemon-stale` → 카톡). 마이그레이션 v7 · `engine/mirror/watchdog.mjs` · selftest 절 [8] · 회귀 178건. **실계정 실측 전건 통과** — 크래시 5분 뒤 카톡 수신 · 재발송 없음 · 복구 리셋 · 정상 종료 451초에도 무경보. 리뷰 차단 3건 반영 중 **GUI STOP 을 명령 큐 경로로 전환**한 것이 컸다(SIGTERM 이라 오경보가 상시화될 뻔했고, in-flight 매도 절단 위험도 함께 닫혔다). **S3(백스톱)는 취소** — KIS 에 가격 조건 주문이 없다(예약주문은 시각 기반). 스펙 [`archive/…-stage-5-failure-defense.md`](docs/archive/WORK-2026-08-17-stage-5-failure-defense.md) §⑧-5. 그 앞은 **후보 R — `positions.market` embed 배선** (2026-08-17, `32e0d63`) — rollover 가 KOSDAQ 손절·익절선을 KOSPI 100원 틱으로 재배치하던 부채 해소.
 > **더 앞의 이력은 여기 쌓지 않는다** — [`docs/archive/`](docs/archive/)의 스펙과 git 히스토리가 갖는다. 이 줄은 **직전 2건까지만** 유지한다.
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락).
@@ -252,6 +252,6 @@ node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디�
 | [`docs/SystemDesign.md`](docs/SystemDesign.md) | **재설계 이후 SSOT** — 배포·데이터 모델·신뢰 경계·화면·이행 경로 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 엔진 내부 — 상태 스키마·KIS API·리스크 로직·카톡·안전장치 |
 | `docs/WORK-*.md` | 살아 있는 스펙 4건 — 장전 룰화·2단계 트리거(**보류**) · 후보 H(재판단) · 백로그 |
-| [`docs/archive/`](docs/archive/) | 종결 스펙 20건(+README). **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다**(단계 1·2·2.5 스펙은 예외로 현행과 어긋나지 않는다) |
+| [`docs/archive/`](docs/archive/) | 종결 스펙 24건(+README). **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다**(단계 1·2·2.5 스펙은 예외로 현행과 어긋나지 않는다) |
 
 **두 설계 문서가 겹치면 `SystemDesign.md`가 이긴다.** 2026-08-10 재설계 이후 문서이기 때문이다. `ARCHITECTURE.md`의 배포·디렉토리 서술에는 재설계 이전 상태가 남아 있을 수 있다.
