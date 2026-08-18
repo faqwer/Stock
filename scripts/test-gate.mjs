@@ -1233,6 +1233,168 @@ if (existsSync(guiScheduleJs)) {
 
 }
 
+// ---------------------------------------------------------------------------
+// 데몬 자동 START (WORK-2026-08-18 auto-start S1)
+// ---------------------------------------------------------------------------
+// 브리핑과 **같은 트리거 골격**을 재사용하는지, 기동 게이트를 우회하지 않는지, 실패 시
+// 카톡 경로가 호출되는지, GUI 재시작 후 fired 가 초기화돼도 같은 슬롯에서 두 번 뛰지
+// 않는지 — 스펙 §⑤ 회귀 항목 4건.
+console.log('\n데몬 자동 START (WORK-2026-08-18 · dueTrigger 재사용 / 게이트 통과 / 알림 / idem)')
+
+const guiDaemonControlJs = join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 'gui', 'dist', 'main', 'daemonControl.js')
+check('gui/dist/main/daemonControl.js 존재 (없으면 npm --prefix gui run build:main)', () => {
+  assert.ok(existsSync(guiDaemonControlJs), `${guiDaemonControlJs} 없음`)
+})
+
+if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
+  const req = createRequire(import.meta.url)
+  const scheduleMod = req(guiScheduleJs)
+  const daemonControl = req(guiDaemonControlJs)
+  const cal = { isTradingDay, kstParts }
+
+  // 1) 함수 아이덴티티 — 데몬 자동 트리거가 브리핑(schedule.ts)과 **같은** dueTrigger 를 쓴다.
+  //    복제하면 휴장일 판정이 갈라져 데몬만 켜지는 사고가 난다(스펙 §⑤ 회귀 항목 1).
+  check('★ 자동 트리거는 브리핑과 같은 dueTrigger 함수를 쓴다 (복제 금지)', () => {
+    // daemonControl 은 값 import 하지 않으므로 export 로 확인할 수 없다 — 대신 소스에서
+    // schedule 을 import 하는지 본다. 함수 자체의 동일성은 schedule.js 케이스가 잠근다.
+    const projectRoot = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+    const src = readFileSync(join(projectRoot, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+    assert.match(src, /from ['"]\.\/schedule['"]/,
+      'daemonControl.ts 가 ./schedule 을 import 하지 않는다 — dueTrigger 를 복제했을 가능성')
+    assert.match(src, /dueTrigger\s*\(/,
+      'daemonControl.ts 가 dueTrigger 를 호출하지 않는다 — 자체 판정으로 대체됐을 가능성')
+    // 컴파일 산출물에도 실제로 dueTrigger 를 부르는 코드가 있는지 다시 확인한다.
+    const js = readFileSync(guiDaemonControlJs, 'utf8')
+    assert.match(js, /dueTrigger/, 'dist 에 dueTrigger 호출이 없다 — 빌드가 반영되지 않았다')
+  })
+
+  // 2) 게이트 통과 필수 — checkStartBlocked 가 실패하면 spawn 하지 않고 알림만 낸다.
+  //    우회로가 생기면 여기서 blocked 가 아니라 started 가 나온다(스펙 §⑦).
+  check('★ 게이트 차단 시 spawn 하지 않고 카톡 경로가 호출된다 (알림 mock)', async () => {
+    // 시간대: 거래일 08:50 KST — 트리거 발화 시각.
+    const now = new Date('2026-08-07T08:50:00+09:00')
+    // 임시 데이터 루트 — .env 없이 두면 checkStartBlocked 가 ".env 없음" 으로 차단한다.
+    const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-blocked-'))
+    const roots = { repo: process.cwd(), data: dataRoot }
+    let calls = []
+    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      // 시간 주입을 위해 Date 를 잠시 고정한다. dueTrigger 는 now 를 인자로 받으므로
+      // 여기서는 tickAutoStart 가 내부에서 만드는 new Date() 만 고정하면 된다.
+      const origDate = Date
+      globalThis.Date = class extends origDate {
+        constructor(...args) { if (args.length === 0) super(now.getTime()); else super(...args) }
+        static now() { return now.getTime() }
+      }
+      globalThis.Date.parse = origDate.parse
+      globalThis.Date.UTC = origDate.UTC
+      try {
+        const result = await daemonControl.tickAutoStart(roots, cal)
+        assert.equal(result, 'blocked', `게이트 차단 시 blocked 를 반환해야 한다 (실제: ${result})`)
+        assert.equal(calls.length, 1, `카톡 알림이 정확히 1건 발송돼야 한다 (실제: ${calls.length})`)
+        assert.match(calls[0], /차단/, `알림 문구에 "차단" 이 없다: ${calls[0]}`)
+        assert.match(calls[0], /\.env 없음/, `알림에 게이트 사유가 실려야 한다: ${calls[0]}`)
+      } finally {
+        globalThis.Date = origDate
+      }
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  // 3) 성공/실패 문구 구분 — spawn 실패 경보가 게이트 차단 경보와 다른 문구를 쓴다.
+  //    (spawn 자체를 mock 하기가 무거우므로 성공 경로가 아니라 blocked 문구의 차별성을
+  //    다시 확인해, 두 실패 유형이 하나로 접히지 않는지 잠근다.)
+  check('★ blocked 알림에 "차단", spawn 실패 알림에 "spawn 실패" 가 각각 실린다 (문구 구분)', () => {
+    const src = readFileSync(guiDaemonControlJs, 'utf8')
+    assert.match(src, /차단/, 'blocked 알림에 "차단" 이 없다 — 실패 유형 구분 상실')
+    assert.match(src, /spawn 실패/, 'spawn 실패 알림에 "spawn 실패" 가 없다 — 실패 유형 구분 상실')
+    // U-1: 자동 기동은 항상 실거래(--dry-run 없음). 문구에서도 dryRun 이 false 로 나가는지.
+    assert.match(src, /startDaemon\(roots,\s*false\)/,
+      '자동 START 는 startDaemon(roots, false) — 항상 실거래여야 한다(U-1)')
+    // live 자동 기동 시 문구 구분(스펙 §⑦ live: 관문).
+    assert.match(src, /실전\(LIVE\)/, '알림 문구에 "실전(LIVE)" 이 없다 — live 자동 기동을 인지시켜야 한다')
+  })
+
+  // 4) idem — 같은 슬롯에 두 번 발화되지 않는다. GUI 재시작으로 모듈이 리로드되어도
+  //    dueTrigger 의 fired 계약이 다음 폴링을 막는 것이 아니라, **폴링 간격보다 짧은
+  //    시간 안에 재시작한 경우** 가 위험이다(§⑦ bug 항목). 여기서는 같은 프로세스 안에서
+  //    같은 슬롯을 두 번 tick 해도 두 번째가 skipped 인지 검증한다 — 이것이 fired 초기화
+  //    후에도 같은 슬롯이 두 번 spawn 되지 않는 최소 보장이다(모듈 재로드는 시나리오가
+  //    아니라 원인일 뿐이라, 같은 슬롯 중복 발화 방지는 dueTrigger 계약 자체로 잠긴다).
+  check('★ 같은 슬롯 (08:50) 두 번 tick — 두 번째는 skipped (idem)', async () => {
+    const now = new Date('2026-08-07T08:50:00+09:00')
+    // .env 는 없지만 게이트 차단 여부는 상관없다 — 두 번째 호출이 dueTrigger 단계에서
+    // 걸러지는 것을 검증한다(첫 호출의 결과와 무관).
+    const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-idem-'))
+    const roots = { repo: process.cwd(), data: dataRoot }
+    let calls = []
+    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      const origDate = Date
+      globalThis.Date = class extends origDate {
+        constructor(...args) { if (args.length === 0) super(now.getTime()); else super(...args) }
+        static now() { return now.getTime() }
+      }
+      globalThis.Date.parse = origDate.parse
+      globalThis.Date.UTC = origDate.UTC
+      try {
+        const first = await daemonControl.tickAutoStart(roots, cal)
+        const second = await daemonControl.tickAutoStart(roots, cal)
+        // 첫 호출은 게이트에 걸리든 성공하든 dueTrigger 를 통과했으니 발화 기록이 남는다.
+        assert.notEqual(first, 'skipped', `첫 tick 이 skipped 다 — dueTrigger 시각 판정이 안 맞는다: ${first}`)
+        assert.equal(second, 'skipped', `같은 슬롯 두 번째 tick 은 skipped 여야 한다 (실제: ${second})`)
+        // 알림도 두 번 나가지 않는다.
+        assert.equal(calls.length, 1, `같은 슬롯에 카톡이 2회 이상 나갔다: ${calls.length}건`)
+      } finally {
+        globalThis.Date = origDate
+      }
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  // 5) GUI 재시작 시나리오 — 08:50 직전(예: 08:49:59)에 재시작하면 fired 가 초기화돼도
+  //    바로 다음 폴링에서 dueTrigger 가 정확히 08:50 슬롯 1회만 잡는다. **08:50 지난 뒤**
+  //    재시작하면 소급 실행이 없어 다시 뛰지 않는다(불변식 6).
+  check('★ GUI 재시작 후 08:50 지나면 소급 실행 없음 (불변식 6 · fired 초기화 무해)', async () => {
+    const now = new Date('2026-08-07T08:51:00+09:00') // 08:50 이 이미 지났다
+    const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-recover-'))
+    const roots = { repo: process.cwd(), data: dataRoot }
+    let calls = []
+    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    // "재시작" = fired 가 null 로 초기화된 상태(모듈 로드 직후와 동일). 소급 없음 규칙은
+    // dueTrigger 의 "분 단위 정확 일치" 계약이 잠근다 — 08:50 이 지난 뒤에는 fired 가 null
+    // 이어도 08:50 슬롯이 다시 뛰지 않는다.
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      const origDate = Date
+      globalThis.Date = class extends origDate {
+        constructor(...args) { if (args.length === 0) super(now.getTime()); else super(...args) }
+        static now() { return now.getTime() }
+      }
+      globalThis.Date.parse = origDate.parse
+      globalThis.Date.UTC = origDate.UTC
+      try {
+        const result = await daemonControl.tickAutoStart(roots, cal)
+        assert.equal(result, 'skipped',
+          `08:51 재시작 후 tick 이 skipped 가 아니다 — 소급 실행 금지 규칙이 깨졌다: ${result}`)
+        assert.equal(calls.length, 0,
+          `소급 실행이 없으면 카톡도 안 가야 한다 (실제: ${calls.length}건)`)
+      } finally {
+        globalThis.Date = origDate
+      }
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+}
+
 // S9 회귀 — 웹 스냅샷 자동 푸시가 되살아나면, 데이터를 읽는 사람이 없는데도 거래일
 // 08:50·15:45에 GUI가 스냅샷을 커밋해 origin으로 밀어 올린다(사용자가 관여하지 않는 커밋).
 // **소스를 본다** — dist를 보면 tsc가 산출물을 청소하지 않으므로 소스를 되살리고 재빌드하지

@@ -44,6 +44,18 @@ export interface DaemonStatus {
   positionsSource: 'dryrun' | 'real'
   /** 오늘(KST) 기동 이력이 있을 때만 값이 있다. 없으면 장후 명령을 띄우지 않는다. */
   todayHeartbeat: { dryRun: boolean } | null
+  /**
+   * 자동 START(WORK-2026-08-18) 상태.
+   * `staleToday` 는 브리핑의 같은 이름 필드와 같은 의미다 — 거래일에 트리거 시각
+   * (08:50)이 지났는데 아직 자동 발화도 수동 기동도 없을 때 참. 소급 실행이 없어
+   * 사용자가 수동 START 를 눌러야 한다는 신호다.
+   */
+  autoStart: {
+    triggerTime: string
+    triggerTimePassed: boolean
+    firedToday: boolean
+    staleToday: boolean
+  }
   serverTime: string
   /** running:false일 때도 채워진다 — 자식이 즉시 죽었을 때 원인을 보여줘야 한다. */
   logTail: string[]

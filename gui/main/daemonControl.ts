@@ -6,15 +6,18 @@ import { pathToFileURL } from 'node:url'
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
+import { run as runChild } from './childProc'
 import {
   BASE_URL_BY_MODE,
   baseUrlMismatch,
   declaresLive,
   envPath,
   missingRequired,
+  modeOf,
   readEnvText,
   valueOf,
 } from './envFile'
+import { dueTrigger, loadCalendar, type CalendarApi } from './schedule'
 
 /**
  * 데몬 제어·관측 (IPC `daemon:status` / `daemon:start` / `daemon:stop`).
@@ -64,6 +67,12 @@ let logFilePath: string | null = null
 let lastExit: { code: number | null; signal: string | null; at: string } | null = null
 /** spawn 진행 중 플래그. 연타로 자식이 둘 생기는 것을 막는다(409는 최종 방어선이다). */
 let starting = false
+/**
+ * 마지막으로 이 GUI 가 데몬을 성공 spawn 한 KST 날짜(YYYY-MM-DD). 자동 트리거의
+ * `staleToday` 배지가 "오늘 이미 수동 START 했나"를 가르는 근거다. `child` 가 이후
+ * 종료돼도 지운다면 배지가 되살아나 잘못된 안내가 뜬다.
+ */
+let lastGuiStartedDate: string | null = null
 
 /**
  * 장전 브리핑이 도는 중인지 묻는 훅. `premarket.ts`가 등록한다.
@@ -78,6 +87,28 @@ let premarketBusy: () => boolean = () => false
 export function setPremarketProbe(probe: () => boolean): void {
   premarketBusy = probe
 }
+
+// ---------------------------------------------------------------------------
+// 자동 트리거 상태 (WORK-2026-08-18 auto-start S1)
+// ---------------------------------------------------------------------------
+/**
+ * 데몬 자동 START 시각. `gui/main/premarket.ts`의 브리핑 08:30 과 같은 트리거 골격
+ * (`dueTrigger`·`loadCalendar`·`TRIGGER_POLL_MS`)을 재사용한다 — 복제하면 휴장일
+ * 판정이 갈라져 데몬만 켜지는 사고가 난다(스펙 §⑤).
+ *
+ * ⚠️ **소급 실행이 없다** (`dueTrigger` 계약). 08:50 이 지난 뒤에 GUI 를 켜면 그날은
+ * 자동 기동되지 않는다. 놓친 사실은 화면 배지로 알린다(U-2).
+ *
+ * ⚠️ **모드는 여기서 강제하지 않는다** — `startDaemon()`이 이미 `TRADING_MODE=paper`
+ * 를 spawn env 에 못 박고, `.env` 에 `live` 가 선언돼 있으면 `checkStartBlocked()`가
+ * 차단한다(자동 실패 → 카톡). live 자동 기동 승인이 나기 전까지 이 조합이 방어선이다.
+ */
+const AUTO_START_TIMES: readonly string[] = ['08:50']
+const AUTO_START_POLL_MS = 20_000
+/** 오늘 슬롯이 이미 발화됐는가(`YYYY-MM-DD HH:MM`). */
+let autoStartFired: string | null = null
+/** 카톡 발송 스크립트 경로(주입) — 등록 시 결정된다. */
+let notifyKakaoScript: ((message: string) => Promise<void>) | null = null
 
 /**
  * 익일 라인 재배치가 도는 중인지 묻는 훅. `rollover.ts`가 등록한다 (단계 2.5 S5).
@@ -236,7 +267,36 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
 // ---------------------------------------------------------------------------
 // 상태 조립 (§B-3, §B-4)
 // ---------------------------------------------------------------------------
-function buildStatus(roots: Roots, summarizePositions: SummarizeFn) {
+
+/**
+ * 오늘 자동 트리거가 지났는가(브리핑의 `triggerTimePassed` 와 같은 판정).
+ * KST 기준, 거래일에만 의미가 있다.
+ */
+function autoStartTimePassed(cal: CalendarApi, now: Date): boolean {
+  const [h, m] = (AUTO_START_TIMES[0] ?? '08:50').split(':').map(Number)
+  const { hh, mm } = cal.kstParts(now)
+  return hh * 60 + mm >= h * 60 + m
+}
+
+/**
+ * 자동 START 상태 요약 — U-2(놓친 트리거 표시)의 근거. 렌더러가 배지를 낸다.
+ *
+ * `staleToday` 는 브리핑과 같은 패턴이다: 거래일 · 트리거 시각 통과 · 아직 미발화 ·
+ * GUI 가 기동한 데몬이 오늘 없다. 소급 기동은 하지 않는다 — 사용자가 수동 START 를
+ * 누르라는 신호일 뿐이다.
+ */
+function buildAutoStart(cal: CalendarApi, now: Date, guiStartedToday: boolean) {
+  const trading = cal.isTradingDay(now)
+  const passed = trading && autoStartTimePassed(cal, now)
+  return {
+    triggerTime: AUTO_START_TIMES[0] ?? '08:50',
+    triggerTimePassed: passed,
+    firedToday: autoStartFired?.startsWith(cal.kstParts(now).isoDate) === true,
+    staleToday: trading && passed && autoStartFired === null && !guiStartedToday,
+  }
+}
+
+function buildStatus(roots: Roots, summarizePositions: SummarizeFn, cal: CalendarApi) {
   const statePathOf = (name: string) => resolve(roots.data, 'state', name)
   const heartbeat = readJsonFile(statePathOf('daemon-status.json'))
 
@@ -308,6 +368,8 @@ function buildStatus(roots: Roots, summarizePositions: SummarizeFn) {
     positionsUpdatedAt: posData?.updatedAt ?? null,
     positionsSource: posDryRun ? 'dryrun' : 'real',
     todayHeartbeat,
+    // 자동 START 상태(S1 · U-2). 렌더러가 "오늘 트리거를 놓쳤다" 배지를 이 필드로 판단한다.
+    autoStart: buildAutoStart(cal, new Date(), lastGuiStartedDate === kstDate()),
     serverTime: new Date().toISOString(),
     // 가동 중일 때로 한정하지 않는다 — **자식이 즉시 죽었을 때가 바로 원인을 봐야 할
     // 때다.** logFilePath는 이 앱이 spawn했을 때만 설정되므로, CLI로 띄운 데몬의
@@ -412,6 +474,7 @@ function startDaemon(roots: Roots, dryRun: boolean) {
     child = c
     childDryRun = dryRun
     lastExit = null
+    lastGuiStartedDate = kstDate()
 
     c.on('exit', (code, signal) => {
       lastExit = { code, signal, at: new Date().toISOString() }
@@ -578,6 +641,146 @@ async function loadSummarize(repoRoot: string): Promise<SummarizeFn> {
   return mod.summarizePositions as SummarizeFn
 }
 
+// ---------------------------------------------------------------------------
+// 자동 START (WORK-2026-08-18 auto-start S1)
+// ---------------------------------------------------------------------------
+
+/**
+ * 카톡 알림 발송. `scripts/kakao-test.mjs` 를 spawn 해서 기존 kakao 스택을 그대로 쓴다 —
+ * GUI main 은 `--env-file` 없이 뜨므로 KAKAO_* 값이 자기 process.env 에 없고,
+ * `engine/notify/kakao.mjs` 는 `statePath()`(STOCK_ROOT 필요) 로 토큰 캐시를 읽는다.
+ * spawn 이 두 문제를 함께 접는다.
+ *
+ * **best-effort 다.** 발송 실패가 자동 START 자체를 막지 않는다(카톡 실패가 매매를
+ * 막지 않는다는 원칙과 같은 방향). 다만 로그는 남긴다 — 조용한 실패가 이 스펙의
+ * 최대 위험이다(스펙 §0 불변식 4).
+ *
+ * 테스트에서 mock 하기 위해 export 한다(스펙 §⑤).
+ */
+export async function sendAutoStartNotification(roots: Roots, message: string): Promise<void> {
+  if (notifyKakaoScript) {
+    // 테스트가 주입한 mock 이 있으면 그것을 쓴다.
+    await notifyKakaoScript(message)
+    return
+  }
+  try {
+    const r = await runChild(
+      process.execPath,
+      [
+        `--env-file=${resolve(roots.data, '.env')}`,
+        resolve(roots.repo, 'scripts', 'kakao-test.mjs'),
+        message,
+      ],
+      roots.repo,
+      15_000,
+      // childProc 의 run 은 kakao 스택이 요구하는 STOCK_ROOT·ELECTRON_RUN_AS_NODE 을 필요로 한다.
+      { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data },
+    )
+    if (r.code !== 0) {
+      console.error(`[gui] 자동 START 카톡 발송 실패 (exit ${r.code}): ${r.stderr.slice(0, 300)}`)
+    }
+  } catch (e) {
+    console.error(`[gui] 자동 START 카톡 발송 예외:`, e instanceof Error ? e.message : e)
+  }
+}
+
+/** 테스트가 카톡 발송을 가로챈다. 프로덕션 경로는 undefined 로 남긴다. */
+export function _setKakaoNotifierForTest(fn: ((message: string) => Promise<void>) | null): void {
+  notifyKakaoScript = fn
+}
+
+/**
+ * 테스트가 자동 START 발화 기록을 초기화한다.
+ *
+ * **프로덕션에서는 절대 부르지 마라** — dueTrigger 의 idem 계약(같은 슬롯 1회)이 깨지고,
+ * 20 초 뒤 폴링이 같은 슬롯을 다시 쏴서 자동 START 가 반복된다. `require` 모듈 캐시 리셋
+ * 대신 이 함수를 쓰는 이유는 캐시 리셋 시 electron import 로 인해 mock 이 사라지기 때문이다.
+ */
+export function _resetAutoStartFiredForTest(): void {
+  autoStartFired = null
+}
+
+/**
+ * 자동 START 트리거 1회 판정 + 실행. `setInterval(20s)` 이 호출한다.
+ *
+ * 순서:
+ *   1) `dueTrigger` 로 발화 여부 판정 (휴장일·중복·소급 없음)
+ *   2) 이미 데몬이 가동 중이면 조용히 스킵(카톡도 안 낸다 — 사용자가 수동으로 켠 상태)
+ *   3) `checkStartBlocked` — 우회로 없음. 차단 사유를 카톡으로 알린다
+ *   4) `startDaemon(roots, dryRun=false)` — U-1 결정: 항상 실거래
+ *   5) 성공/실패 카톡 (모드·드라이런 여부·계획 유무·`live` 여부 문구 구분)
+ *
+ * **발화 기록을 성공/실패와 무관하게 남긴다** — 실패도 오늘의 시도로 친다. 안 그러면
+ * 다음 폴링(20초 뒤)이 같은 슬롯을 다시 쏘고 spawn 실패면 카톡이 3회 이상 반복된다.
+ * 실패 복구는 사용자의 수동 START 다(§⑦ idem:).
+ */
+export async function tickAutoStart(
+  roots: Roots,
+  cal: CalendarApi,
+): Promise<'skipped' | 'blocked' | 'busy' | 'started' | 'failed'> {
+  const key = dueTrigger(cal, new Date(), autoStartFired, AUTO_START_TIMES)
+  if (!key) return 'skipped'
+
+  // 발화 기록은 **먼저** 남긴다 (브리핑과 같은 패턴 · idem).
+  autoStartFired = key
+
+  // 이미 가동 중이면 사용자가 수동으로 켠 상태다. 카톡을 내지 않는다 — 그러면
+  // 08:35 에 START 를 누른 사용자에게 15분 뒤 "자동 기동 스킵" 이 오는 게 이상하다.
+  if (daemonRunning(roots.data)) {
+    console.log(`[gui] 데몬 자동 START ${key} 스킵 — 이미 가동 중`)
+    return 'busy'
+  }
+
+  // 게이트 우회 금지(§⑦). live 는 여기서 걸린다.
+  const blocked = checkStartBlocked(roots.data)
+  if (blocked) {
+    console.log(`[gui] 데몬 자동 START ${key} 게이트 차단 — ${blocked.reason}`)
+    await sendAutoStartNotification(
+      roots,
+      `[자동매매] 데몬 자동 START 차단 (${key})\n` +
+        `사유: ${blocked.reason}\n` +
+        `상세: ${blocked.detail}\n\n` +
+        `사람 개입이 필요합니다 — GUI 를 확인하십시오.`,
+    )
+    return 'blocked'
+  }
+
+  // U-1: 항상 실거래(--dry-run 없음). 스펙 결정 · state 파일 분기 방지.
+  const result = startDaemon(roots, false)
+  if ('error' in result) {
+    console.log(`[gui] 데몬 자동 START ${key} spawn 실패 — ${result.error}`)
+    await sendAutoStartNotification(
+      roots,
+      `[자동매매] 데몬 자동 START spawn 실패 (${key})\n` +
+        `사유: ${result.error}\n\n` +
+        `사람 개입이 필요합니다 — GUI 를 확인하십시오.`,
+    )
+    return 'failed'
+  }
+
+  // 성공. 모드·계획 유무를 카톡에 담는다(스펙 §③-2). .env 를 다시 읽어 실제 모드를 확인한다
+  // — `checkStartBlocked` 를 통과한 시점에서는 paper 뿐이지만, 미래 live 가 열리면 문구가
+  // 자동으로 바뀌어야 한다(스펙 §⑦ live: 관문).
+  let mode: 'paper' | 'live' = 'paper'
+  try {
+    const text = readEnvText(roots.data)
+    if (text !== null) mode = modeOf(text)
+  } catch {
+    /* 판독 실패는 카톡 문구에서만 무시 — checkStartBlocked 를 이미 통과했다 */
+  }
+  const planFile = resolve(roots.data, 'state', `plan-${cal.kstParts(new Date()).isoDate}.json`)
+  const planExists = existsSync(planFile)
+  const modeLine = mode === 'live' ? '⚠️ 실전(LIVE)' : '모의(paper)'
+  await sendAutoStartNotification(
+    roots,
+    `[자동매매] 데몬 자동 START 성공 (${key})\n` +
+      `모드: ${modeLine} · 드라이런: 아니오\n` +
+      `pid: ${result.pid}\n` +
+      `오늘 계획: ${planExists ? '있음' : '없음 (보유 감시만 · 신규 진입 없음)'}`,
+  )
+  return 'started'
+}
+
 /**
  * 핸들러가 던지면 렌더러의 invoke가 reject된다. 응답 계약을 유지하려고 여기서 접는다.
  * `settings.ts`도 같은 것을 쓴다 — 두 벌이면 응답 형태가 갈라진다.
@@ -593,8 +796,11 @@ export function guard<T>(fn: () => T): T | { error: string; code: 500 } {
 export async function registerDaemonControl(roots: Roots): Promise<void> {
   // 창을 만들기 전에 실패해야 한다. 요약 함수 없이 뜬 창은 포지션이 영구히 비어 보인다.
   const summarizePositions = await loadSummarize(roots.repo)
+  // 휴장일 판정·트리거 함수는 `engine/calendar.mjs` + `schedule.ts` 하나뿐이다
+  // (스펙 §② 재사용). 여기서 자체 구현하면 브리핑과 데몬의 휴일 판정이 갈라진다.
+  const cal = await loadCalendar(roots.repo)
 
-  ipcMain.handle(CHANNELS.status, () => guard(() => buildStatus(roots, summarizePositions)))
+  ipcMain.handle(CHANNELS.status, () => guard(() => buildStatus(roots, summarizePositions, cal)))
 
   ipcMain.handle(CHANNELS.start, (_event, payload: unknown) =>
     guard(() => {
@@ -608,6 +814,15 @@ export async function registerDaemonControl(roots: Roots): Promise<void> {
   )
 
   ipcMain.handle(CHANNELS.stop, () => guard(() => stopDaemon(roots)))
+
+  // ── 자동 START (S1) ────────────────────────────────────────────────────────
+  // 브리핑과 **같은 `dueTrigger`** 를 쓴다(스펙 §⑤ 회귀 항목) — 휴장일 판정을 복제하면
+  // 갈라진다. 20초 폴링도 브리핑과 같은 값이다.
+  //
+  // `checkStartBlocked` 는 반드시 통과해야 한다(스펙 §⑦ · 우회로 금지). live 는 이 게이트가
+  // 차단하므로 자동 기동은 사실상 paper 만 나간다 — 스펙 불변식 3 의 "이미 live 로 설정된
+  // 사용자" 시나리오는 GUI 가 live 를 허용하게 된 뒤에야 열린다.
+  setInterval(() => void tickAutoStart(roots, cal), AUTO_START_POLL_MS)
 
   // 매 호출마다 파일을 다시 읽는다. 렌더러 번들에 복사된 사본을 쓰면 장후 정산으로 파일이
   // 갱신돼도 화면은 빌드 시점에 멈춘다(국면·관심종목·체결이 전부 정지 화면).

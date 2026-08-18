@@ -211,6 +211,16 @@ export default function DaemonControl({ daemon, premarket, rollover }: Props) {
       {status.startBlocked && <p className={styles.alert}>{status.startBlocked.detail}</p>}
       {actionError && <p className={styles.alert}>{actionError}</p>}
 
+      {/* ── 자동 START 놓침 배지 (WORK-2026-08-18 U-2) ──
+          08:50 트리거는 소급 실행되지 않는다. 늦게 켠 사용자가 "자동으로 켜졌겠지" 라고
+          오해하지 않게 배지로 알린다 — 브리핑 staleToday 와 같은 패턴이다. */}
+      {status.autoStart.staleToday && !status.running && (
+        <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
+          <span aria-hidden="true">▲</span> 오늘 데몬 자동 START({status.autoStart.triggerTime})를
+          놓쳤습니다 — 소급 실행되지 않습니다. 수동으로 기동하세요.
+        </span>
+      )}
+
       {status.lastExit && !status.running && (
         <p className={styles.note}>
           마지막 종료: code {status.lastExit.code ?? '—'} · signal {status.lastExit.signal ?? '—'} ·{' '}
