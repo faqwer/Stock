@@ -361,7 +361,9 @@ async function tick() {
   const regimeParams = currentRegimeParams(regime)
   // 활성 전략 키를 하트비트 슬롯에 심는다 — coalescing 이라 매 tick 심어도 push 는 하트비트
   // 주기(기본 30초)에 한 번이다. 웹이 이 값을 읽어 "지금 어떤 전략" 을 표시한다(S3 스코프).
-  markHeartbeat({ activeStrategyKey })
+  // 0008 v8 — isTradingDay 도 함께 심는다. 감시자 SQL 이 공휴일 판정에 이 값을 쓴다
+  // (§③-1 · 매 tick 갱신이라 자정 넘겨도 다음 tick 에 새 값이 반영된다).
+  markHeartbeat({ activeStrategyKey, isTradingDay: isTradingDay() })
   // 장중에 장전 브리핑을 뒤늦게 돌리는 경우가 있다 — 기동 시 1회만 밀면 그 계획이 웹에 안 뜬다.
   markPlanAndRegime(regime, plan)
 
@@ -1206,6 +1208,11 @@ async function main() {
   // 여기가 감시 준비(잔고 대조·손절선 점검)보다 **뒤**인 이유: 클라우드 왕복이 개장 전 시간을
   // 먹더라도 손절 감시 준비가 먼저 끝나 있어야 한다.
   const mirrorResult = await initMirror({ dryRun: DRY_RUN, mode: MODE, log })
+  // 0008 v8 — 첫 하트비트에도 거래일 판정을 실어 보낸다. tick 이 markHeartbeat 로 채우지만
+  // 첫 드레인(flushMs=2초)이 첫 tick 보다 먼저 도착할 수 있고, `phase===HOLIDAY|PRE_MARKET`
+  // 에서는 tick 이 line 364 markHeartbeat 에 도달조차 못 한다 — 부팅 스탬프가 없으면 v8
+  // 마이그레이션 직후 하루 종일 is_trading_day=null 로 남아 감시자가 판정 불가 상태가 된다.
+  markHeartbeat({ isTradingDay: isTradingDay() })
   // 부팅 시 1회 전략·설정 push (§④ S2). GUI 편집 UI 가 붙는 S3 부터 편집마다 갱신된다.
   // upsert 라 재기동 시 재실행 안전. 로드 실패면 null 이라 markStrategies/markSettings 가
   // 조용히 스킵한다(guard).

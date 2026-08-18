@@ -779,6 +779,220 @@ eq('★★ 짧은 키는 미설정이 아니라 too-short 로 구분된다',
 eq('미설정은 unset', watchdog.invokeKeyState({}), 'unset')
 eq('정상 키는 ok', watchdog.invokeKeyState({ WATCHDOG_INVOKE_KEY: 'k'.repeat(16) }), 'ok')
 
+// ===========================================================================
+// v8: 감시자 "미기동 경보" (docs/WORK-2026-08-18-watchdog-not-started.md §⑤)
+//
+// v8 은 SQL 함수 안에서 조건을 평가하므로 실계정에서만 진짜로 돈다. 여기서 잡는 것은
+// **파일이 무엇을 약속하는가** + **JS 층이 필요한 값을 실어 주는가** — 하이브리드 요일 판정,
+// 상태 기계 공유, 하트비트 payload 화이트리스트 확장이다. 회귀 축은 spec §⑤ 표.
+// ===========================================================================
+
+// ── 축 1: heartbeatRow 화이트리스트 확장 (is_trading_day IN · 감시자 컬럼 여전히 OUT)
+const hbRowV8True = map.heartbeatRow({
+  daemonVersion: 'test', schemaVersion: 8, mode: 'paper', dryRun: false,
+  running: true, startedAt: null, pid: 1, activeStrategyKey: 'default-uptrend',
+  isTradingDay: true,
+})
+eq('★ v8 — heartbeatRow 에 is_trading_day 가 실린다 (감시자가 공휴일 판정에 쓴다)',
+  hbRowV8True.is_trading_day, true)
+ok('★★ v8 확장 후에도 감시자 컬럼은 여전히 payload 에서 빠진다 (v7 회귀)',
+  !('stale_alerted_at' in hbRowV8True) && !('last_alive_check_at' in hbRowV8True),
+  Object.keys(hbRowV8True).join(','))
+
+// ── 축 2: isTradingDay 값 전달 (boolean → boolean · undefined/null → null 안전)
+eq('isTradingDay:false 도 그대로 실린다 (주말·공휴일 하트비트)',
+  map.heartbeatRow({
+    daemonVersion: 't', schemaVersion: 8, mode: 'paper', dryRun: false,
+    running: true, startedAt: null, pid: 1, activeStrategyKey: null,
+    isTradingDay: false,
+  }).is_trading_day, false)
+// ★ null 처리 (§⑥). undefined 는 boolean 이 아니므로 null 로 접힌다 → SQL `is is true` 가 false.
+// 이 방향이 안전한 방향(오경보 방지 우선)이다.
+eq('★ isTradingDay 미제공(undefined) → null (감시자는 무경보 방향으로 접는다)',
+  map.heartbeatRow({
+    daemonVersion: 't', schemaVersion: 8, mode: 'paper', dryRun: false,
+    running: true, startedAt: null, pid: 1, activeStrategyKey: null,
+  }).is_trading_day, null)
+// 실제 데몬 계산값이 그대로 실린다는 것을 붙여 확인 — calendar.mjs 를 함께 검증한다.
+const calendar = await import('../engine/calendar.mjs')
+// 임의의 평일 정오 (2026-08-18 화요일)
+const weekday = new Date('2026-08-18T12:00:00+09:00')
+// 임의의 토요일 (2026-08-15 광복절 + 토요일)
+const weekend = new Date('2026-08-15T12:00:00+09:00')
+eq('★ 데몬 부팅 경로 — 평일이면 true 가 실린다',
+  map.heartbeatRow({
+    daemonVersion: 't', schemaVersion: 8, mode: 'paper', dryRun: false,
+    running: true, startedAt: null, pid: 1, activeStrategyKey: null,
+    isTradingDay: calendar.isTradingDay(weekday),
+  }).is_trading_day, true)
+eq('★ 데몬 부팅 경로 — 토요일이면 false 가 실린다 (주말은 하트비트로도 접힌다 · 이중 방어)',
+  map.heartbeatRow({
+    daemonVersion: 't', schemaVersion: 8, mode: 'paper', dryRun: false,
+    running: true, startedAt: null, pid: 1, activeStrategyKey: null,
+    isTradingDay: calendar.isTradingDay(weekend),
+  }).is_trading_day, false)
+
+// ── 축 3: 마이그레이션 v8 SQL 문법
+const m0008 = migrations.find((m) => m.version === 8)?.sql ?? ''
+ok('★ v8 마이그레이션이 로더에 인식된다', m0008.length > 0, `${m0008.length}자`)
+ok('★★ v8 은 schema_version 에 8 을 기록한다',
+  /insert into public\.schema_version[\s\S]*values \(8\)/i.test(m0008))
+ok('★★ v8 은 check_daemon_alive 를 create or replace 로 갈아엎는다 (v7 은 그대로 두면 안 됨)',
+  /create or replace function public\.check_daemon_alive\(\)/i.test(m0008))
+ok('★ v8 은 is_trading_day 컬럼을 daemon_heartbeat 에 추가한다 (nullable · §⑥)',
+  /alter table public\.daemon_heartbeat[\s\S]*add column if not exists is_trading_day boolean/i.test(m0008))
+// §⑦ atomic: — 재실행 안전 (create or replace + if not exists 만 쓴다)
+ok('★★ v8 은 create/alter 를 멱등 형태로만 쓴다 (재적용 안전)',
+  /create or replace function/i.test(m0008) && /add column if not exists/i.test(m0008) &&
+    !/create function\s+public/i.test(m0008.replace(/create or replace function/gi, '')))
+// §③-1-a — 주말은 SQL 이 직접. 하트비트에 맡기면 alert fatigue 로 진짜 경보가 무시된다.
+ok('★★ v8 은 주말을 SQL 이 직접 판정한다 (dow 1~5 · §③-1-a 하이브리드)',
+  /extract\(dow from[\s\S]*between 1 and 5/i.test(m0008))
+// §⑥ — is_trading_day 판정은 `is is true` 로 null 안전
+ok('★ 공휴일 판정은 is_trading_day is true (null 안전 · 무경보 방향으로 접힌다)',
+  /v_is_trading_day is true/i.test(m0008))
+// §③-2 — 09:15 트리거 (S1 08:50 + 초기화 10분 + 마진 5분)
+ok('★ 09:15 트리거 (§③-2 사용자 확정값)',
+  />= 915/.test(m0008) && /extract\(hour from/i.test(m0008))
+// §③-3 — 실거래 포지션이 있을 때만
+ok('★★ 실거래 포지션 존재를 요구한다 (dry_run=false · 잃을 것이 없으면 알리지 않는다)',
+  /from public\.positions where dry_run = false/i.test(m0008))
+// §⑦ race — v7 이 먼저 · v8 은 v7 관례 게이트를 통과한 경로에서만
+ok('★★ v7 stale 경로가 v8 보다 먼저 (§⑦ race · 응답 없음이 더 급한 사고)',
+  m0008.indexOf('데몬 응답 없음') < m0008.indexOf('데몬 미기동'),
+  `v7=${m0008.indexOf('데몬 응답 없음')} · v8=${m0008.indexOf('데몬 미기동')}`)
+
+// ── 축 4: check_daemon_alive() 전체 시뮬레이션
+//
+// **재리뷰 차단 3 (`bug:`) 반영.** 이전 헬퍼는 "v7 게이트를 통과한 뒤"를 가정으로 두고
+// v8 조건만 판정했다. 스펙 텍스트만 검증하고 SQL 실제 동작은 안 봤다 — 정상 가동(v7 fresh
+// return 경로) 에서 v8 이 매일 울리는 버그가 회귀를 통과했다.
+//
+// 새 헬퍼는 **SQL 의 if/return 순서를 그대로 이행**한다. 인자를 SQL 지역변수와 1:1 매핑해
+// 넘긴다: v_running · v_dry_run · v_last_seen · now · is_trading_day · dow · hhmm.
+// 반환값은 SQL 이 실제로 무엇을 하는지 그대로: 'v7-alert' · 'v8-alert' · 'reset' · 'noop'.
+//
+// 값을 지어내지 않는다 — SQL 이 못 하는 판정(포지션 존재·이미 alerted)만 인자로 받는다.
+function simulateCheckDaemonAlive({
+  vRunning, vDryRun, vLastSeen, now, vAlerted, vIsTradingDay,
+  dow, hhmm, staleThresholdSec = 300, hasPositions,
+}) {
+  // 0007 L180: last_seen 이 null 이면 return
+  if (vLastSeen == null) return 'noop'
+
+  // 0007 L188-196: v7 발송 조건 (running=true · not dry_run · stale)
+  //   원본: if v_running is true and v_dry_run is not true and now-last_seen > threshold
+  const isStale = (now - vLastSeen) / 1000 > staleThresholdSec
+  if (vRunning === true && vDryRun !== true && isStale) {
+    // claim: alerted 가 이미 있으면 return (한 사이클 1회)
+    if (vAlerted != null) return 'noop'
+    return 'v7-alert'
+  }
+
+  // 0008 L141-174: v8 발송 조건 — **v_running is not true** 가 결함 1 수정으로 추가됨
+  //   원본: if v_running is not true and dow between 1 and 5 and is_trading_day is true
+  //         and not dry_run and hhmm >= 915 and pos_count > 0
+  if (vRunning !== true
+      && dow >= 1 && dow <= 5
+      && vIsTradingDay === true
+      && vDryRun !== true
+      && hhmm >= 915) {
+    if (hasPositions) {
+      if (vAlerted != null) return 'noop'
+      return 'v8-alert'
+    }
+    // 포지션 0 → fall through to reset check (SQL L173: if 블록 밖으로 나옴)
+  }
+
+  // 0008 L179-181: 리셋 경로 — 어느 발송 조건도 못 잡았고 alerted 가 채워져 있으면 리셋
+  if (vAlerted != null) return 'reset'
+  return 'noop'
+}
+
+// 편의: 지금 시각을 stale 여부와 함께 계산
+const NOW = new Date('2026-08-18T10:00:00+09:00').getTime()
+const FRESH = new Date('2026-08-18T09:59:30+09:00').getTime()   // 30초 전
+const STALE = new Date('2026-08-18T09:53:00+09:00').getTime()   // 7분 전
+const s = (o) => simulateCheckDaemonAlive({ now: NOW, ...o })
+
+// -- 결함 1 회귀 (running=true fresh 상태에서 v8 이 울리면 안 된다) -----------
+// 이 케이스가 회귀에 없어서 결함 1 이 리뷰까지 살아 남았다.
+ok('★★★ 결함 1 회귀: 정상 가동(running=true·fresh·평일·거래일·09:15 후·포지션) → v8 발화 금지',
+  s({ vRunning: true, vDryRun: false, vLastSeen: FRESH, vAlerted: null,
+      vIsTradingDay: true, dow: 2, hhmm: 1000, hasPositions: true }) === 'noop')
+ok('★★ 정상 가동 + 이미 alerted 상태(예: 어제 v8 이 잡음) → 리셋 경로로 자연 회복',
+  s({ vRunning: true, vDryRun: false, vLastSeen: FRESH, vAlerted: new Date(NOW - 3600e3),
+      vIsTradingDay: true, dow: 2, hhmm: 1000, hasPositions: true }) === 'reset')
+ok('★★ 정상 가동이지만 dry_run=true 여도 v8 발화 금지 (v7 발송 안 함 + v8 안 함)',
+  s({ vRunning: true, vDryRun: true, vLastSeen: FRESH, vAlerted: null,
+      vIsTradingDay: true, dow: 2, hhmm: 1000, hasPositions: true }) === 'noop')
+
+// -- v7 경로 (기존 회귀 유지) --------------------------------------------------
+ok('★ v7 경로: running=true + stale → v7 발송 (v8 판정 전에 잡힌다)',
+  s({ vRunning: true, vDryRun: false, vLastSeen: STALE, vAlerted: null,
+      vIsTradingDay: true, dow: 2, hhmm: 1000, hasPositions: true }) === 'v7-alert')
+ok('v7 재발송 금지 (이미 alerted)',
+  s({ vRunning: true, vDryRun: false, vLastSeen: STALE, vAlerted: new Date(NOW - 60e3),
+      vIsTradingDay: true, dow: 2, hhmm: 1000, hasPositions: true }) === 'noop')
+ok('v7: dry_run=true 데몬은 stale 이어도 무경보 (§③-4)',
+  s({ vRunning: true, vDryRun: true, vLastSeen: STALE, vAlerted: null,
+      vIsTradingDay: true, dow: 2, hhmm: 1000, hasPositions: true }) === 'noop')
+
+// -- v8 경로 (running=false 통상 미기동 케이스) --------------------------------
+const v8Base = (extra) => s({ vRunning: false, vDryRun: false, vLastSeen: STALE, vAlerted: null,
+    vIsTradingDay: true, dow: 2, hhmm: 1000, hasPositions: true, ...extra })
+ok('★★ v8: 데몬 정상 종료(running=false)·거래일·09:15 후·포지션 → v8 발송',
+  v8Base() === 'v8-alert')
+ok('★ 토요일(dow=6) 은 무경보 (§③-1-a SQL 이 직접)',
+  v8Base({ dow: 6 }) === 'noop')
+ok('★ 일요일(dow=0) 도 무경보',
+  v8Base({ dow: 0 }) === 'noop')
+ok('★ 공휴일(is_trading_day=false) 은 무경보',
+  v8Base({ vIsTradingDay: false }) === 'noop')
+ok('★ is_trading_day=null (구 데몬 하트비트) 는 무경보 (§⑥ 무경보 방향)',
+  v8Base({ vIsTradingDay: null }) === 'noop')
+ok('드라이런 하트비트 → 무경보 (§③-4)',
+  v8Base({ vDryRun: true }) === 'noop')
+ok('09:14 는 무경보 (경계값 · 09:15 미도달)',
+  v8Base({ hhmm: 914 }) === 'noop')
+ok('포지션 0 은 무경보 (§③-3)',
+  v8Base({ hasPositions: false }) === 'noop')
+ok('★ v8 재발송 금지 (이미 alerted · 한 사이클 1회)',
+  v8Base({ vAlerted: new Date(NOW - 60e3) }) === 'noop')
+
+// -- 리셋 경로 도달성 (결함 2 재확인 · 결함 1 수정 후 자연 해소) ---------------
+// 시나리오: 어제 v8 이 claim → 오늘 사용자가 데몬 켜 running=true·fresh 로 하트비트가 옴
+// → v7 발송 조건 miss(fresh) → v8 발송 조건 miss(running=true) → 리셋 경로 도달
+ok('★★ 결함 2 검산: v8 claim 후 데몬 재기동 → 리셋 경로 도달 (다음 사고에 다시 울린다)',
+  s({ vRunning: true, vDryRun: false, vLastSeen: FRESH,
+      vAlerted: new Date(NOW - 3600e3), vIsTradingDay: true,
+      dow: 2, hhmm: 1000, hasPositions: true }) === 'reset')
+// 어제 v8 이 claim + 오늘도 사용자가 안 켬 → 같은 사이클 1회 규약 유지 (재발송 없음)
+ok('★★ v8 claim 후 다음 사이클도 미기동 → 재발송 없음 (claim 조건 not found)',
+  s({ vRunning: false, vDryRun: false, vLastSeen: STALE,
+      vAlerted: new Date(NOW - 60e3), vIsTradingDay: true,
+      dow: 2, hhmm: 1000, hasPositions: true }) === 'noop')
+
+// -- last_seen null (데몬을 한 번도 안 띄운 프로젝트) --------------------------
+ok('last_seen=null (v7 회귀) → 무경보',
+  s({ vRunning: null, vDryRun: null, vLastSeen: null, vAlerted: null,
+      vIsTradingDay: null, dow: 2, hhmm: 1000, hasPositions: false }) === 'noop')
+
+// ── 축 5: v7·v8 상태 기계 공유 (단일 stale_alerted_at · 한 사이클 1회)
+//
+// SQL 로 두 사이클을 시뮬레이션할 수는 없으므로 **SQL 조각의 정합성** 을 본다:
+//   1) v8 도 v7 과 같은 claim UPDATE 를 쓴다 (조건부 = 이중 발송 방지)
+//   2) v8 은 v7 과 같은 stale_alerted_at 컬럼을 잡는다 (컬럼 분리 없음)
+//   3) 리셋 경로가 하나다 (양쪽 모두 안 울릴 때 되돌린다)
+ok('★★ v8 도 조건부 claim (stale_alerted_at is null) — 이중 발송·매분 발송 방지',
+  (m0008.match(/set stale_alerted_at = now\(\)\s*where id = 1 and stale_alerted_at is null/gi) ?? []).length >= 2,
+  `${(m0008.match(/where id = 1 and stale_alerted_at is null/gi) ?? []).length}회`)
+ok('★ 두 경로가 같은 컬럼(stale_alerted_at)을 잡는다 — 별도 컬럼으로 갈라지지 않는다',
+  !/v8_alerted_at|not_started_alerted/i.test(m0008))
+// v7 경보·v8 경보 모두 fail-safe 로 시크릿이 없으면 claim 을 되돌린다 (다음 주기에 다시 울린다)
+ok('★ 시크릿 미설정 시 claim 을 되돌리는 fail-safe 가 두 경로에 다 있다',
+  (m0008.match(/update public\.daemon_heartbeat set stale_alerted_at = null where id = 1/gi) ?? []).length >= 2)
+
 // ---------------------------------------------------------------------------
 console.log('\n[8] Realtime publication — DELETE 이벤트 유출 방지 (§10 · S1 리뷰 차단 2)')
 //

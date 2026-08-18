@@ -331,6 +331,9 @@ async function drainOnce() {
       // §④ S2 — 데몬이 markHeartbeat({activeStrategyKey}) 로 최신 값을 심는다. 부팅 초·DOWNTREND
       // 국면·매핑 실패에서는 null 이 정상값이다(웹이 "전략 없음" 을 표시하게 한다).
       activeStrategyKey: state.slots.heartbeat.activeStrategyKey ?? null,
+      // 0008 v8 — 데몬이 markHeartbeat({isTradingDay}) 로 심는다. 아직 못 심은 부팅 초에는
+      // undefined 라 map 이 null 로 저장 → 감시자 SQL 에서 무경보 방향.
+      isTradingDay: state.slots.heartbeat.isTradingDay,
     })
     await upsert(cfg, 'daemon_heartbeat', [row], 'id')
     state.lastHeartbeatAt = now

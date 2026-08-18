@@ -245,6 +245,11 @@ export function settingsRow(settings) {
  * upsert 가 매 30초 `stale_alerted_at` 을 덮어써 "한 사이클 1회" 규약이 무너지고, 데몬이
  * 죽은 동안 **매 분 카톡이 나간다.** 이 함수가 화이트리스트인 것이 그 방어선이고,
  * `scripts/test-supabase-mirror.mjs` 가 회귀로 잡는다. 데몬은 두 컬럼을 읽지도 않는다.
+ *
+ * ★ **v8 (`is_trading_day`) 는 여기 들어간다 — 감시자 컬럼이 아니다** (0008 §1).
+ *   감시자가 공휴일 판정을 하려면 데몬이 실어 줘야 한다(§③-1). null 은 unknown 으로 접혀
+ *   무경보 방향으로 안전하게 접힌다(§⑥). 매 하트비트마다 최신 값을 실어 보내야 하루가 넘어가는
+ *   상황에서도 정합이 유지된다.
  */
 export function heartbeatRow({
   daemonVersion,
@@ -255,6 +260,7 @@ export function heartbeatRow({
   startedAt,
   pid,
   activeStrategyKey,
+  isTradingDay,
 }) {
   return {
     id: 1,
@@ -267,6 +273,9 @@ export function heartbeatRow({
     // §④ S2 — 국면 전환 시 매 하트비트에 함께 push. FK 는 걸지 않는다(하트비트는 로그성이라
     // 전략이 나중에 비활성화돼도 옛 하트비트가 참조 무결성으로 막히면 안 된다 — 0006 §5 참조).
     active_strategy_key: str(activeStrategyKey),
+    // 0008 v8 — 공휴일 판정. 데몬의 isTradingDay(new Date()) 결과가 여기로 실린다.
+    // undefined/null 은 null 로 저장 → SQL 의 `is is true` 판정에서 unknown → 무경보 방향.
+    is_trading_day: typeof isTradingDay === 'boolean' ? isTradingDay : null,
     started_at: startedAt ?? null,
     pid: Number.isFinite(pid) ? pid : null,
   }
