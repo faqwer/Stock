@@ -28,6 +28,7 @@ import {
 } from './map.mjs'
 import { insertIgnoreDuplicates, readConfig, remove, upsert } from './rest.mjs'
 import { ensureSchema } from './schema.mjs'
+import { configureWatchdog } from './watchdog.mjs'
 
 const CURSOR_FILE = () => statePath('mirror-cursor.json')
 const TRADES_FILE = () => statePath('trades.jsonl')
@@ -133,6 +134,15 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
   // 커서가 없으면 **오늘 것부터** 시작한다. 전체 이력 백필은 이 단계의 요구가 아니고,
   // 첫 기동에서 수천 행을 밀어 올리면 무료 티어 대역폭만 태운다.
   initCursorIfMissing()
+
+  // 클라우드 감시자(v7)에 자기 주소·호출 키를 남긴다 (단계 5 S2). 감시자를 안 쓰면 no-op 이고,
+  // 실패해도 미러·매매에는 영향이 없다 — 경보 채널만 조용히 꺼진다.
+  // 경고를 삼키는 조건은 **"안 쓴다"(미설정) 하나뿐이다.** 잘못 설정한 경우(키가 짧음 등)는
+  // 사용자가 켰다고 믿는 상태라 반드시 알려야 한다 — 조용히 접으면 안전 기능이 침묵한다.
+  const w = await configureWatchdog(cfg, { log: mlog })
+  if (!w.configured && w.reason && !/미설정/.test(w.reason)) {
+    markLog('warn', 'mirror', `감시자 설정 실패 — 하트비트 단절 경보가 나가지 않습니다: ${w.reason}`)
+  }
 
   mlog(`활성화 — 스키마 v${r.version} · 드레인 ${state.flushMs / 1000}초 · 하트비트 ${state.heartbeatMs / 1000}초`)
   markHeartbeat({ mode, running: true, startedAt: new Date().toISOString(), pid: process.pid })

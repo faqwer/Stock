@@ -12,6 +12,9 @@
  *   [3] 하트비트 왕복 (쓰기 → 읽기)
  *   [4] ★ Realtime publication **실조회** — positions·watchlist 가 등록돼 있으면 유출이다
  *   [5] ★ RLS 실측 — anon 키로 읽히면 안 된다
+ *   [6] 명령 큐(v5) — anon 이 STOP·START 를 못 넣는다
+ *   [7] 전략 테이블(v6) — 시딩·FK·CHECK
+ *   [8] 클라우드 감시자(v7) — 크론·확장·Vault 시크릿 이름·Edge Function 배포
  *
  * **매매 상태를 건드리지 않는다.** 쓰는 것은 `daemon_heartbeat` 한 행뿐이다.
  * **✗ 가 하나라도 있으면 exit 1 이다.** 확인하지 못한 것은 "확인 불가"로 말하고 정상으로
@@ -26,6 +29,7 @@ import {
   loadMigrations,
   SCHEMA_CACHE_RETRY,
 } from '../engine/mirror/schema.mjs'
+import { configureWatchdog, functionUrl, invokeKeyState } from '../engine/mirror/watchdog.mjs'
 
 const READ_ONLY = process.argv.includes('--read-only')
 
@@ -568,6 +572,152 @@ if (v6Ready) {
       } catch (e) {
         note(`canary positions 삭제 실패: ${e.message} — 손으로 positions 를 확인하세요 (ticker=${canaryTicker}, dry_run=true).`)
       }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 클라우드 감시자 (v7 · docs/WORK-2026-08-17-stage-5-failure-defense.md §④ S2)
+//
+// 이 절이 실증하는 것:
+//   1) v7 스키마가 적용됐다 (감시자 컬럼 2개 + `watchdog_status()` 함수)
+//   2) `pg_cron`·`pg_net` 확장이 켜져 있고 1분 크론이 등록돼 활성이다
+//   3) Vault 에 감시자 시크릿 3종이 있다 — **이름만 본다. 값은 조회하지 않는다**
+//   4) Edge Function 이 배포돼 있다 (health-check 200)
+//
+// **엄격도는 `.env` 가 정한다.** `WATCHDOG_INVOKE_KEY` 가 있으면 "감시자를 쓰겠다"는
+// 선언이므로 위 항목이 하나라도 어긋나면 ✗ 다. 없으면 감시자를 안 쓰는 설치이므로 안내만
+// 남긴다 — 절 [5]·[6]의 anon 키 규약과 같은 패턴이다. 반대로 **v7 스키마 자체는 선택이
+// 아니다**(마이그레이션은 모두에게 적용된다).
+// ---------------------------------------------------------------------------
+say('\n[8] 클라우드 감시자 (v7)')
+
+// ★ **"안 쓴다"와 "잘못 넣었다"를 가른다.** 짧은 키를 관대 모드로 접으면 감시자를 켰다고
+// 믿는 사용자에게 "쓰지 않는 설치로 봅니다"가 뜨고, 사고 때 아무 알림도 안 온다.
+const keyState = invokeKeyState()
+if (keyState === 'too-short') {
+  bad('WATCHDOG_INVOKE_KEY 가 너무 짧습니다(16자 이상 필요) — 감시자가 꺼져 있습니다.')
+  note('.env.example 의 생성 명령으로 다시 만들고 Edge Function 시크릿과 같은 값으로 맞추세요.')
+}
+const strict = keyState === 'ok'
+const flag = strict ? bad : note
+
+let status = null
+{
+  const { tries, delayMs } = SCHEMA_CACHE_RETRY
+  let lastError = null
+  for (let i = 0; i < tries; i++) {
+    try {
+      status = await rpc(cfg, 'watchdog_status', {})
+      break
+    } catch (e) {
+      lastError = e
+      if (e instanceof MirrorError && e.isMissingSchema && i < tries - 1) {
+        await new Promise((res) => setTimeout(res, delayMs))
+        continue
+      }
+      break
+    }
+  }
+  if (status === null) {
+    if (lastError instanceof MirrorError && lastError.isMissingSchema) {
+      bad('watchdog_status 함수가 없습니다 — 마이그레이션 v7 이 아직 적용되지 않았습니다.')
+      note('데몬을 한 번 띄우거나 이 스크립트를 --read-only 없이 다시 돌리면 자동 적용됩니다.')
+    } else {
+      bad(`watchdog_status 조회 실패: ${lastError?.message ?? '알 수 없는 오류'}`)
+    }
+  } else {
+    ok('watchdog_status 함수 존재 (v7 적용됨)')
+  }
+}
+
+// 감시자 컬럼 2개. PostgREST 는 없는 컬럼을 지목하면 400 을 준다 — 조회 성공이 곧 존재 증명이다.
+try {
+  await select(cfg, 'daemon_heartbeat', 'select=stale_alerted_at,last_alive_check_at&limit=1')
+  ok('daemon_heartbeat 감시자 컬럼 2개 존재 (stale_alerted_at · last_alive_check_at)')
+} catch (e) {
+  bad(`감시자 컬럼 조회 실패 — v7 이 덜 적용됐을 수 있습니다: ${e.message}`)
+}
+
+// 감시자 설정 주입. **데몬만 이걸 하면 실측이 "데몬을 띄웠다가 다시 selftest" 왕복이 된다** —
+// 이 스크립트는 "미러 사용 준비"를 완결시키는 도구이므로 같은 주입을 여기서도 한다(데몬 부팅
+// 경로와 같은 함수라 두 벌로 갈라지지 않는다). `--read-only` 에서는 하지 않는다.
+if (strict && !READ_ONLY && status) {
+  const w = await configureWatchdog(cfg, { log: (m) => note(m) })
+  if (!w.configured) bad(`감시자 설정 주입 실패: ${w.reason}`)
+  else {
+    ok('감시자 설정 주입 완료 (함수 주소·호출 키)')
+    if (!w.tokenPushed) {
+      note('카톡 access_token 이 아직 없습니다 — node --env-file=.env scripts/kakao-test.mjs 를 한 번 돌린 뒤 이 스크립트를 다시 실행하세요.')
+    }
+    // 주입 직후의 상태로 아래 판정을 하도록 다시 읽는다.
+    status = await rpc(cfg, 'watchdog_status', {}).catch(() => status)
+  }
+}
+
+if (status) {
+  const names = Array.isArray(status.secret_names) ? status.secret_names : []
+  const need = ['KAKAO_ACCESS_TOKEN', 'WATCHDOG_FUNCTION_URL', 'WATCHDOG_INVOKE_KEY']
+  const missing = need.filter((n) => !names.includes(n))
+
+  if (!strict) {
+    note('WATCHDOG_INVOKE_KEY 미설정 — 감시자를 쓰지 않는 설치로 봅니다(경보 없음).')
+    note('켜려면: .env 에 WATCHDOG_INVOKE_KEY 를 넣고 → supabase functions deploy notify-daemon-stale --no-verify-jwt')
+    note(`현재 상태: pg_cron=${status.pg_cron} · pg_net=${status.pg_net} · 크론=${status.job_scheduled} · 시크릿 ${names.length}/3`)
+  } else {
+    if (status.pg_cron === true) ok('pg_cron 확장 활성')
+    else flag('pg_cron 확장이 꺼져 있습니다 — 감시자가 돌지 않습니다 (대시보드 → Database → Extensions).')
+
+    if (status.pg_net === true) ok('pg_net 확장 활성')
+    else flag('pg_net 확장이 꺼져 있습니다 — 경보를 보낼 통로가 없습니다.')
+
+    if (status.job_scheduled === true && status.job_active !== false) {
+      ok(`크론 daemon-alive-check 등록·활성 (${status.job_schedule ?? '?'})`)
+    } else if (status.job_scheduled === true) {
+      flag('크론이 등록됐지만 비활성 상태입니다 (cron.job.active = false).')
+    } else {
+      flag('크론 daemon-alive-check 이 등록되지 않았습니다 — 확장을 켠 뒤 데몬을 다시 띄우세요.')
+    }
+
+    if (missing.length === 0) ok('Vault 감시자 시크릿 3종 등록 확인 (이름만 조회)')
+    else {
+      flag(`Vault 시크릿 누락: ${missing.join(', ')}`)
+      if (missing.includes('KAKAO_ACCESS_TOKEN')) {
+        note('KAKAO_ACCESS_TOKEN 은 데몬이 카톡을 한 번 보낼 때(토큰 갱신 시) 채워집니다 — scripts/kakao-test.mjs 를 한 번 돌리세요.')
+      }
+      if (missing.includes('WATCHDOG_FUNCTION_URL') || missing.includes('WATCHDOG_INVOKE_KEY')) {
+        note('나머지 둘은 데몬 기동 시 자동으로 채워집니다(engine/mirror/watchdog.mjs).')
+      }
+    }
+
+    note(`임계 ${status.stale_threshold_sec ?? '?'}초 · 마지막 감시 ${status.last_alive_check_at ?? '(아직 없음)'} · 경보 상태 ${status.stale_alerted_at ?? 'null(정상)'}`)
+    if (status.job_scheduled === true && !status.last_alive_check_at) {
+      note('※ 크론은 등록됐지만 아직 한 번도 돌지 않았습니다 — 1분 뒤 다시 확인하세요.')
+    }
+  }
+}
+
+// Edge Function health-check. URL 은 SUPABASE_URL 에서 파생한다(감시 함수가 쓰는 값과 같은
+// 규칙 — engine/mirror/watchdog.mjs 가 한 곳에서 만든다).
+{
+  const url = functionUrl(cfg.url)
+  if (!strict) {
+    note(`Edge Function 확인 생략 — 감시자 비활성. (배포되면 ${url})`)
+  } else {
+    try {
+      const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(cfg.timeoutMs) })
+      if (res.ok) ok('Edge Function notify-daemon-stale 배포 확인 (health 200)')
+      else if (res.status === 401) {
+        bad(`Edge Function 이 401 을 냈습니다 — JWT 검증이 켜져 있습니다 (HTTP ${res.status}).`)
+        note('supabase functions deploy notify-daemon-stale --no-verify-jwt 로 다시 배포하세요. 인증은 함수 자체가 WATCHDOG_INVOKE_KEY 로 합니다.')
+      } else {
+        bad(`Edge Function health-check 실패 (HTTP ${res.status}) — 배포되지 않았을 수 있습니다.`)
+        note(`URL: ${url}`)
+      }
+    } catch (e) {
+      // 네트워크·타임아웃은 "확인 불가"다. 정상으로 접지 않는다(절 [5] 규약).
+      bad(`Edge Function 을 확인하지 못했습니다: ${e?.name === 'TimeoutError' ? `타임아웃 ${cfg.timeoutMs}ms` : (e?.message ?? String(e))}`)
+      note(`URL: ${url}`)
     }
   }
 }

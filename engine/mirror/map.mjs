@@ -238,6 +238,14 @@ export function settingsRow(settings) {
   }
 }
 
+/**
+ * ★ **감시자 컬럼(`stale_alerted_at`·`last_alive_check_at`)을 여기 넣지 마라** (단계 5 S2).
+ *
+ * 둘은 v7 감시자(`check_daemon_alive()`)가 소유하는 상태 기계다. 이 payload 에 섞이면
+ * upsert 가 매 30초 `stale_alerted_at` 을 덮어써 "한 사이클 1회" 규약이 무너지고, 데몬이
+ * 죽은 동안 **매 분 카톡이 나간다.** 이 함수가 화이트리스트인 것이 그 방어선이고,
+ * `scripts/test-supabase-mirror.mjs` 가 회귀로 잡는다. 데몬은 두 컬럼을 읽지도 않는다.
+ */
 export function heartbeatRow({
   daemonVersion,
   schemaVersion,

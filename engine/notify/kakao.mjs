@@ -10,6 +10,7 @@
 
 import { appendFileSync, mkdirSync } from 'node:fs'
 
+import { pushKakaoAccessToken } from '../mirror/watchdog.mjs'
 import { logsPath } from '../paths.mjs'
 import { readJSON, statePath, writeJSON } from '../state.mjs'
 
@@ -80,6 +81,15 @@ async function refresh(refreshToken, prevState) {
       : (prevState?.refreshTokenExpiresAt ?? null),
   }
   writeJSON(TOKEN_FILE, newState)
+
+  // 클라우드 감시자(단계 5)가 데몬 없이 카톡을 보내려면 이 토큰이 Vault 에 있어야 한다.
+  // **데몬이 살아 있을 때만 갱신된다** — 6시간 넘게 죽어 있으면 경보 발송이 만료로 실패한다
+  // (§0 불변식 12, 수용된 리스크). 감시자를 안 쓰면 no-op 이고, 실패해도 알림을 막지 않는다.
+  const pushed = await pushKakaoAccessToken(newState.accessToken)
+  if (pushed.pushed === false && pushed.reason && !/비활성|미설정/.test(pushed.reason)) {
+    logKakao(`watchdog token push 실패(무시): ${pushed.reason}`)
+  }
+
   return newState.accessToken
 }
 

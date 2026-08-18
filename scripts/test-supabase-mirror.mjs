@@ -324,6 +324,25 @@ const server = createServer((req, res) => {
       if (req.method === 'GET' && req.url.startsWith('/rest/v1/daemon_heartbeat')) {
         return json([{ id: 1, daemon_version: 'test', schema_version: selftestVersion }])
       }
+      // v7 절 [8] — 감시자. 스텁은 "확장·크론이 아직 안 켜진 프로젝트"를 흉내낸다.
+      // 자식 프로세스에 WATCHDOG_INVOKE_KEY 를 주지 않으므로(runSelftest) selftest 는 관대
+      // 모드로 걸어야 하고, 이 응답으로 ✗ 가 나면 안 된다 — 감시자 미사용 설치에서 selftest 가
+      // 실패하지 않는다는 것 자체가 회귀 대상이다.
+      if (req.url.startsWith('/rest/v1/rpc/watchdog_status')) {
+        return json({
+          pg_cron: false,
+          pg_net: false,
+          job_scheduled: false,
+          job_schedule: null,
+          job_active: null,
+          stale_threshold_sec: 300,
+          secret_names: [],
+          last_alive_check_at: null,
+          stale_alerted_at: null,
+          last_seen_at: null,
+          running: false,
+        })
+      }
       // v6 절 [7] — selftest 가 실계정에서 하는 시험을 스텁으로 흉내낸다.
       // 목적은 "selftest 스크립트가 정상 프로젝트 흐름을 끝까지 걸어가는가" 이지, 실제
       // FK/CHECK 검증이 아니다. 그래서 시딩 조회는 3건 반환하고, 위반 upsert 는 4xx 로
@@ -675,6 +694,91 @@ ok('★ authenticated 는 SELECT 만 · INSERT/UPDATE/DELETE 정책 없음 (G-2)
 ok('★★ positions_strategy_key_fk 는 NOT VALID 로 부여 (기존 행 검증 스킵 · 신규는 강제)',
   /add constraint positions_strategy_key_fk[\s\S]*not valid/i.test(m0006))
 
+// ── v7: 클라우드 감시자 (docs/WORK-2026-08-17-stage-5-failure-defense.md §④ S2)
+//
+// 감시자는 실계정에서만 진짜로 돈다(pg_cron·pg_net·Vault). 여기서 잡는 것은 **파일이 무엇을
+// 약속하는가** — 임계값·상태 기계·권한·확장 부재 내성이다. 돈이 아니라 "손절이 멈춘 걸 아무도
+// 모르는 상태"가 걸려 있어서, 조용히 무력화되는 변경을 오프라인에서 먼저 막는다.
+const m0007 = migrations.find((m) => m.version === 7)?.sql ?? ''
+ok('v7 마이그레이션이 로더에 인식된다', m0007.length > 0, `${m0007.length}자`)
+ok('★ 감시자 컬럼 2개를 daemon_heartbeat 에 추가한다',
+  /add column if not exists stale_alerted_at/i.test(m0007) &&
+    /add column if not exists last_alive_check_at/i.test(m0007))
+ok('★★ 임계값 SSOT 는 함수 하나 (N = 300초 · §0 불변식 9)',
+  /function public\.watchdog_stale_threshold_sec\(\)[\s\S]*select 300/i.test(m0007))
+// 상태 기계의 심장. claim 이 `stale_alerted_at is null` 조건부 UPDATE 가 아니면 동시 실행·
+// 재진입에서 이중 경보가 난다(§⑦ atomic:·idem:).
+ok('★★ 경보 claim 은 조건부 UPDATE 다 — 이중 발송·매분 발송을 막는 유일한 지점',
+  /set stale_alerted_at = now\(\)\s*where id = 1 and stale_alerted_at is null/i.test(m0007))
+ok('★★ 복구 시 stale_alerted_at 을 null 로 되돌린다 (다음 사고에 다시 울린다)',
+  /set stale_alerted_at = null/i.test(m0007))
+// 이 가드가 빠지면 매일 장 마감 5분 뒤 카톡이 온다 — 오경보 하나로 채널 전체가 무시된다.
+ok('★★ 정상 종료(running=false)는 경보하지 않는다',
+  /if v_running is not true/i.test(m0007))
+// ★ 리뷰 차단 — 드라이런 데몬은 주문을 내지 않으므로 죽어도 멈출 손절이 없다. 개발 중
+// 드라이런 기동·중단이 잦아, 안 걸러내면 "손절 감시가 멈췄다" 오경보가 상시화된다.
+ok('★★ 드라이런 데몬은 경보하지 않는다 (실거래와 하트비트 행을 공유한다)',
+  /or v_dry_run is true/i.test(m0007) && /returning last_seen_at, running, dry_run/i.test(m0007))
+// pg_net 만 꺼진 조합에서 크론을 걸면 매 분 예외→롤백이라 last_alive_check_at 도 안 전진한다.
+ok('★ 크론 등록 가드가 pg_cron·pg_net 둘 다 본다',
+  /extname = 'pg_cron'\)[\s\S]{0,200}extname = 'pg_net'\) then/i.test(m0007))
+ok('★ 확장이 없어도 마이그레이션은 통과한다 (크론 등록은 do 블록 + exception)',
+  /do \$mig\$[\s\S]*pg_extension where extname = 'pg_cron'[\s\S]*exception when others[\s\S]*\$mig\$/i.test(m0007))
+ok('★ 크론은 1분 주기로 등록된다',
+  /cron\.schedule\('daemon-alive-check', '\* \* \* \* \*'/i.test(m0007))
+// 감시 함수는 카톡을 발송시킨다 — RPC 로 열리면 아무나 사용자에게 알림을 쏠 수 있다.
+ok('★★ check_daemon_alive 는 어느 롤에도 EXECUTE 를 주지 않는다',
+  /revoke all on function public\.check_daemon_alive\(\) from service_role/i.test(m0007) &&
+    !/grant execute on function public\.check_daemon_alive/i.test(m0007))
+ok('★★ Vault 통로는 허용 목록으로 좁혀져 있다 (임의 시크릿 덤프 차단)',
+  /p_name not in \('WATCHDOG_FUNCTION_URL', 'WATCHDOG_INVOKE_KEY', 'KAKAO_ACCESS_TOKEN'\)/i.test(m0007))
+ok('★★ watchdog_secret 은 service_role 에도 노출하지 않는다 (내부 호출 전용)',
+  /revoke all on function public\.watchdog_secret\(text\) from service_role/i.test(m0007) &&
+    !/grant execute on function public\.watchdog_secret\(text\)/i.test(m0007))
+// selftest 출력은 사람이 읽고 스크린샷도 찍는다. 상태 조회가 복호화 뷰를 건드리면 값이
+// 실려 나갈 경로가 생긴다 — 이름만 읽는지 **함수 본문 범위로 잘라서** 확인한다.
+const statusBody = m0007.slice(m0007.indexOf('function public.watchdog_status'))
+ok('★ 상태 조회는 시크릿 **이름만** 준다 — 복호화 뷰를 읽지 않는다',
+  /'secret_names'[\s\S]*from vault\.secrets/i.test(statusBody) &&
+    !/decrypted_secret/i.test(statusBody), statusBody.slice(0, 80))
+ok('★ 상태 조회·설정 통로는 service_role 전용',
+  /grant execute on function public\.watchdog_status\(\) to service_role/i.test(m0007) &&
+    /revoke all on function public\.watchdog_status\(\) from anon/i.test(m0007) &&
+    /grant execute on function public\.watchdog_set_secret\(text, text\) to service_role/i.test(m0007))
+
+// ── heartbeatRow 가 감시자 컬럼을 건드리지 않는지 (§⑦ bug: 축 · 0007 §1 주석)
+//
+// **이 회귀가 없으면 무력화가 조용히 일어난다.** payload 에 컬럼이 섞이면 데몬 upsert 가 매
+// 30초 stale_alerted_at 을 지우고, 그때부터 데몬이 죽은 동안 카톡이 매 분 나간다. 스키마도
+// 화면도 정상으로 보이므로 사람이 알아챌 지점이 여기밖에 없다.
+const hbRow = map.heartbeatRow({
+  daemonVersion: 'test', schemaVersion: 7, mode: 'paper', dryRun: false,
+  running: true, startedAt: null, pid: 1, activeStrategyKey: 'default-uptrend',
+})
+ok('★★ heartbeatRow payload 에 감시자 컬럼이 없다 — 있으면 상태 기계가 매 30초 리셋된다',
+  !('stale_alerted_at' in hbRow) && !('last_alive_check_at' in hbRow),
+  Object.keys(hbRow).join(','))
+eq('heartbeatRow 는 여전히 running 을 싣는다 (감시자의 정상 종료 판정 근거)', hbRow.running, true)
+
+// ── watchdog.mjs — URL 파생·활성 판정 (순수 함수)
+const watchdog = await import('../engine/mirror/watchdog.mjs')
+eq('★ Edge Function URL 은 SUPABASE_URL 에서 파생한다',
+  watchdog.functionUrl('https://abc.supabase.co/'),
+  'https://abc.supabase.co/functions/v1/notify-daemon-stale')
+eq('URL 이 없으면 null (지어내지 않는다)', watchdog.functionUrl(''), null)
+eq('★ 짧은 키는 감시자 활성으로 보지 않는다', watchdog.invokeKey({ WATCHDOG_INVOKE_KEY: 'short' }), null)
+eq('16자 이상이면 활성', watchdog.invokeKey({ WATCHDOG_INVOKE_KEY: 'k'.repeat(16) }), 'k'.repeat(16))
+eq('미설정이면 null — 감시자 미사용이 기본이다', watchdog.invokeKey({}), null)
+// 감시자를 안 쓰면 카톡 토큰이 클라우드로 올라갈 이유가 없다. 네트워크 호출 없이 즉시 반환.
+eq('★ 감시자 비활성이면 토큰 push 는 no-op',
+  (await watchdog.pushKakaoAccessToken('tok', {})).pushed, false)
+// ★ 리뷰 차단 — "안 쓴다"와 "잘못 넣었다"가 같은 값으로 접히면, 짧은 키를 넣은 사용자에게
+// 경고가 한 줄도 안 뜨고 사고 때 알림이 안 온다(호출부들이 '미설정'을 정상으로 흘린다).
+eq('★★ 짧은 키는 미설정이 아니라 too-short 로 구분된다',
+  watchdog.invokeKeyState({ WATCHDOG_INVOKE_KEY: 'short' }), 'too-short')
+eq('미설정은 unset', watchdog.invokeKeyState({}), 'unset')
+eq('정상 키는 ok', watchdog.invokeKeyState({ WATCHDOG_INVOKE_KEY: 'k'.repeat(16) }), 'ok')
+
 // ---------------------------------------------------------------------------
 console.log('\n[8] Realtime publication — DELETE 이벤트 유출 방지 (§10 · S1 리뷰 차단 2)')
 //
@@ -757,6 +861,9 @@ const runSelftest = (stubMode) =>
         SUPABASE_URL: `http://127.0.0.1:${port}`,
         SUPABASE_SERVICE_ROLE_KEY: 'SERVICEKEY',
         SUPABASE_ANON_KEY: '', // RLS 절은 건너뛴다 — 여기서 보려는 것은 [4]다
+        // 절 [8] 을 관대 모드로 고정한다. 부모 환경에 이 키가 있든 없든 결과가 같아야 한다
+        // — 감시자 미사용 설치에서 selftest 가 통과한다는 것이 이 절의 회귀 축이다.
+        WATCHDOG_INVOKE_KEY: '',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -791,6 +898,12 @@ ok('positions·watchlist 미등록을 확인해 보고한다', /positions·watch
 ok('★ 절 [7] 이 실행돼 v6 실증을 마쳤다', /\[7\] 전략 테이블/.test(safeRun.out))
 ok('★ positions FK 신규 강제 케이스가 통과했다',
   /positions FK 신규 강제 확인/.test(safeRun.out), safeRun.out.slice(-500))
+// 단계 5 S2 — 절 [8] 이 실행되고, **감시자를 안 쓰는 설치에서 실패로 접지 않는다.**
+// 여기가 깨지면 감시자를 안 켠 사용자 전원의 selftest 가 exit 1 이 된다.
+ok('★ 절 [8] 이 실행돼 v7 실증을 마쳤다', /\[8\] 클라우드 감시자/.test(safeRun.out))
+ok('★★ 감시자 미사용 설치는 안내만 남기고 통과한다',
+  /감시자를 쓰지 않는 설치로 봅니다/.test(safeRun.out) && safeRun.code === 0, safeRun.out.slice(-600))
+ok('★ 감시자 컬럼 2개를 실조회로 확인한다', /감시자 컬럼 2개 존재/.test(safeRun.out))
 
 const leakRun = await runSelftest('selftest-leak')
 eq('★★ 유출 상태는 exit 1', leakRun.code, 1)

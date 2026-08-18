@@ -13,6 +13,7 @@ import {
   envPath,
   missingRequired,
   readEnvText,
+  valueOf,
 } from './envFile'
 
 /**
@@ -469,16 +470,91 @@ function startDaemon(roots: Roots, dryRun: boolean) {
   }
 }
 
-function stopDaemon() {
+/**
+ * 정상 종료를 기다리는 상한. 데몬은 명령 큐를 10초 주기로 폴링하고, 집어간 뒤 현재 tick 을
+ * 마치고 내려간다(`SHUTDOWN_DEADLINE_SEC = 60`이 데몬 쪽 fail-safe). 실측 왕복은 4초였다.
+ */
+const GRACEFUL_STOP_TIMEOUT_MS = 30_000
+
+/**
+ * 명령 큐(`daemon_commands`)에 STOP 을 넣는다 — **웹 원격 STOP 과 같은 경로**(단계 3).
+ *
+ * @returns 넣었으면 true. 미러 미설정·네트워크 오류면 false (호출부가 시그널로 폴백한다).
+ */
+async function requestStopViaQueue(roots: Roots): Promise<boolean> {
+  try {
+    const text = readEnvText(roots.data)
+    if (!text) return false
+    const url = valueOf(text, 'SUPABASE_URL')?.replace(/\/+$/, '')
+    const key = valueOf(text, 'SUPABASE_SERVICE_ROLE_KEY')
+    if (!url || !key) return false
+    const res = await fetch(`${url}/rest/v1/daemon_commands`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        authorization: `Bearer ${key}`,
+        'content-type': 'application/json',
+        prefer: 'return=minimal,resolution=ignore-duplicates',
+      },
+      body: JSON.stringify([
+        { command: 'STOP', idempotency_key: `gui-${Date.now()}`, requested_from: 'gui' },
+      ]),
+      signal: AbortSignal.timeout(8000),
+    })
+    return res.ok
+  } catch {
+    // 미러가 꺼져 있거나 클라우드가 안 되는 상황이다. 정지 자체를 막지 않는다.
+    return false
+  }
+}
+
+function waitForExit(c: ChildProcess, ms: number): Promise<boolean> {
+  if (c.exitCode !== null) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const onExit = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    const timer = setTimeout(() => {
+      c.off('exit', onExit)
+      resolve(false)
+    }, ms)
+    c.once('exit', onExit)
+  })
+}
+
+/**
+ * 데몬 정지.
+ *
+ * **먼저 명령 큐로 정상 종료를 요청하고, 안 되면 시그널로 자른다.**
+ *
+ * 시그널 단독이던 예전 방식은 두 가지를 깨뜨렸다:
+ *   1) **오경보** — Windows 에는 실제 시그널이 없어 데몬의 SIGTERM 핸들러조차 돌지 않는다.
+ *      `running=true` 인 채 하트비트가 멈추므로 클라우드 감시자(단계 5)가 5분 뒤 "데몬 응답
+ *      없음" 카톡을 보낸다. STOP 은 정규 종료 수단이라 오경보가 상시화되고, 오경보 하나면
+ *      경보 채널 전체가 무시된다.
+ *   2) **in-flight 매도 절단** — tick 한가운데서 프로세스가 사라진다. 명령 큐 경로는 데몬이
+ *      tick 을 마치고 내려가는 것을 보장한다(단계 3 §③-4).
+ *
+ * 미러를 안 쓰는 설치에서는 큐가 없어 곧바로 시그널로 간다 — 그런 설치에는 감시자도 없으므로
+ * 오경보도 없다. 두 기능이 같은 전제(Supabase) 위에 있어 정합한다.
+ */
+async function stopDaemon(roots: Roots) {
   // **자기 자식만 정지한다.** 외부 기동 데몬은 건드리지 않는다 — pid가 재활용되면
   // 무관한 프로세스를 죽일 수 있다.
   if (!child || child.exitCode !== null) {
     return { error: 'GUI에서 기동한 데몬이 없습니다.', code: 409 }
   }
-  // Windows에는 실제 시그널이 없어 즉시 강제 종료된다 — 데몬의 SIGTERM 핸들러가 돌지
-  // 않아 daemon.pid가 남을 수 있다. acquireLock()이 stale 락을 재사용하므로 정상이다.
-  child.kill('SIGTERM')
-  return { stopped: true }
+  const c = child
+
+  if (await requestStopViaQueue(roots)) {
+    if (await waitForExit(c, GRACEFUL_STOP_TIMEOUT_MS)) {
+      return { stopped: true, graceful: true }
+    }
+    // 큐에 넣었는데 안 내려왔다 — 데몬이 멈춰 있거나 폴러가 죽었다. 자르는 편이 낫다.
+  }
+  c.kill('SIGTERM')
+  return { stopped: true, graceful: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -531,7 +607,7 @@ export async function registerDaemonControl(roots: Roots): Promise<void> {
     }),
   )
 
-  ipcMain.handle(CHANNELS.stop, () => guard(() => stopDaemon()))
+  ipcMain.handle(CHANNELS.stop, () => guard(() => stopDaemon(roots)))
 
   // 매 호출마다 파일을 다시 읽는다. 렌더러 번들에 복사된 사본을 쓰면 장후 정산으로 파일이
   // 갱신돼도 화면은 빌드 시점에 멈춘다(국면·관심종목·체결이 전부 정지 화면).

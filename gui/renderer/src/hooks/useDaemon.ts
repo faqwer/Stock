@@ -153,7 +153,7 @@ export function useDaemon(): UseDaemon {
   const stop = useCallback(async () => {
     const pending = status?.pendingCount ?? 0
     const ok = window.confirm(
-      '데몬을 정지합니다. 즉시 종료됩니다.' +
+      '데몬을 정지합니다. 진행 중인 tick 을 마치고 내려갑니다(최대 30초).' +
         (pending > 0
           ? `\n\n⚠️ 미체결 주문 ${pending}건 — 정지하면 취소 요청이 나가지 않습니다.`
           : ''),
