@@ -118,6 +118,15 @@ export interface Fill {
   filled_at: string
 }
 
+/**
+ * Fill + 조인된 Orders 필드. Supabase `fills` left join `orders` on `ord_no`.
+ * `orders`측 컬럼이 없으면 null — 어제 낸 주문이 오늘 체결되면 조인 실패할 수 있다.
+ */
+export interface FillWithOrder extends Fill {
+  reason: string | null
+  strategy_tag: string | null
+}
+
 export interface DailyRisk {
   trade_date: string
   dry_run: boolean

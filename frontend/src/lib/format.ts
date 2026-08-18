@@ -48,6 +48,26 @@ export function tradeDate(v: string | null | undefined): string {
   return v == null || v === '' ? DASH : v
 }
 
+/**
+ * 원+% 병기 헬퍼 — §1.10 규약.
+ *
+ * 두 줄로 나눠 반환한다(§1.6 정보밀도 계약: 모바일 360px에서 한 줄이 잘린다).
+ * - `line1`: 원화 부호 포함(krwSigned 규약) — `+1,234,000원`
+ * - `line2`: 퍼센트 부호 포함 — `+3.45%`
+ *
+ * null 입력 → `{ line1: DASH, line2: DASH }` (0원·0%와 구분).
+ * pct는 소수 2자리 고정(일관성).
+ */
+export function formatPnlPair(
+  krwVal: number | null,
+  pctVal: number | null,
+): { line1: string; line2: string } {
+  if (krwVal == null && pctVal == null) return { line1: DASH, line2: DASH }
+  const line1 = krwSigned(krwVal)
+  const line2 = pctVal == null ? DASH : `${pctVal >= 0 ? (pctVal > 0 ? '+' : '') : '−'}${Math.abs(pctVal).toFixed(2)}%`
+  return { line1, line2 }
+}
+
 /** timestamptz → 로컬 시각 `08-12 15:40:12`. */
 export function timeLabel(iso: string | null | undefined): string {
   if (!iso) return DASH
