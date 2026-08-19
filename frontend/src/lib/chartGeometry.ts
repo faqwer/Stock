@@ -19,8 +19,22 @@ export interface CurvePoint {
   y: number
 }
 
+/** 축 눈금 하나. `pos` 는 viewBox 좌표. */
+export interface AxisTick {
+  pos: number
+  value: number
+  label: string
+}
+
 export interface CurveGeometry {
   points: CurvePoint[]
+  /**
+   * y축 눈금 — **최대·0·최소 셋뿐**(§1.5). 더 넣으면 모바일 140px 높이에서 라벨이 겹친다.
+   * 최대·최소가 0 과 같으면 그 항목은 빠진다(같은 자리에 두 라벨이 겹치지 않게).
+   */
+  yTicks: AxisTick[]
+  /** x축 눈금 — 첫·마지막 체결일(KST). 가운데는 넣지 않는다(시간 비례라 특별한 날이 아니다). */
+  xTicks: AxisTick[]
   /** 본전선(누적 0)의 y. 항상 그린다 — 없으면 이익 구간인지 손실 구간인지 못 읽는다. */
   zeroY: number
   /** MDD 고점. `peakIndex < 0` 이면 원점이라 곡선 위가 아니라 본전선 위에 놓는다. */
@@ -41,7 +55,7 @@ export interface CurveGeometry {
  */
 export function curveGeometry(curve: CumulativePoint[], mddRange: MddRange | null): CurveGeometry {
   if (curve.length === 0) {
-    return { points: [], zeroY: VB_H / 2, peak: null, trough: null, single: false }
+    return { points: [], yTicks: [], xTicks: [], zeroY: VB_H / 2, peak: null, trough: null, single: false }
   }
 
   const times = curve.map((p) => new Date(p.filledAt).getTime())
@@ -72,7 +86,60 @@ export function curveGeometry(curve: CumulativePoint[], mddRange: MddRange | nul
         : points[mddRange.peakIndex]
   const trough = mddRange == null ? null : points[mddRange.troughIndex]
 
-  return { points, zeroY, peak, trough, single }
+  // 최대·최소가 0 과 겹치면 라벨이 한자리에 포개진다 — 그때는 0 만 남긴다.
+  const yTicks: AxisTick[] = []
+  if (maxY > 0) yTicks.push({ pos: py(maxY), value: maxY, label: krwShort(maxY) })
+  yTicks.push({ pos: zeroY, value: 0, label: '0' })
+  if (minY < 0) yTicks.push({ pos: py(minY), value: minY, label: krwShort(minY) })
+
+  const xTicks: AxisTick[] = single
+    ? [{ pos: points[0].x, value: times[0], label: mmdd(curve[0].filledAt) }]
+    : [
+        { pos: points[0].x, value: minX, label: mmdd(curve[0].filledAt) },
+        {
+          pos: points[points.length - 1].x,
+          value: maxX,
+          label: mmdd(curve[curve.length - 1].filledAt),
+        },
+      ]
+
+  return { points, yTicks, xTicks, zeroY, peak, trough, single }
+}
+
+/**
+ * 커서의 viewBox x → **가장 가까운 데이터 점의 인덱스**(§2 불변식 7).
+ *
+ * 선분 위 임의 지점의 보간값을 쓰지 않는다 — 곡선은 체결 시점에만 값이 있고 그 사이는
+ * 선분일 뿐이라, 보간하면 **없는 거래를 있는 것처럼** 보여준다.
+ * 양 끝을 넘어가면 첫/마지막 점으로 붙는다.
+ */
+export function nearestIndex(points: CurvePoint[], x: number): number | null {
+  if (points.length === 0) return null
+  let best = 0
+  let bestDist = Infinity
+  for (let i = 0; i < points.length; i++) {
+    const d = Math.abs(points[i].x - x)
+    if (d < bestDist) {
+      bestDist = d
+      best = i
+    }
+  }
+  return best
+}
+
+/** 축 라벨용 축약 — `+1.2M`·`-340K`. 전체 자릿수를 쓰면 140px 높이에서 라벨이 곡선을 덮는다. */
+function krwShort(v: number): string {
+  const sign = v > 0 ? '+' : v < 0 ? '−' : ''
+  const a = Math.abs(v)
+  if (a >= 1_000_000) return `${sign}${(a / 1_000_000).toFixed(a >= 10_000_000 ? 0 : 1)}M`
+  if (a >= 1_000) return `${sign}${Math.round(a / 1_000)}K`
+  return `${sign}${a}`
+}
+
+/** KST `MM-DD`. */
+function mmdd(iso: string): string {
+  const d = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date(iso))
+  return d.slice(5)
 }
 
 /** `<polyline points>` 속성 문자열. */

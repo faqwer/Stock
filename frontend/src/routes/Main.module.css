@@ -63,7 +63,9 @@
 .sections {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  /* 카드 사이를 한 단계 벌린다 — 전략 성과처럼 세로로 긴 카드가 붙으면
+     어디서 끝나고 어디서 시작하는지 경계가 흐려진다. */
+  gap: var(--space-6);
 }
 
 /* 국면 카드의 값 줄 */

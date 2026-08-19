@@ -123,6 +123,13 @@ export interface CumulativePoint {
   filledAt: string
   /** 이 시점까지의 누적 pnl (원). */
   cumPnl: number
+  /**
+   * **이 체결 자체의 손익** (원). 누적과 다르다.
+   *
+   * 툴팁이 이걸 쓴다 — 누적만 보이면 "여기서 무슨 일이 있었길래 꺾였나" 를 읽을 수 없다.
+   */
+  pnl: number
+  ticker: string
 }
 
 /**
@@ -285,7 +292,12 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
 
   for (let i = 0; i < sorted.length; i++) {
     cumPnl += Number(sorted[i].pnl)
-    curve.push({ filledAt: sorted[i].filled_at, cumPnl: Math.round(cumPnl) })
+    curve.push({
+      filledAt: sorted[i].filled_at,
+      cumPnl: Math.round(cumPnl),
+      pnl: Math.round(Number(sorted[i].pnl)),
+      ticker: sorted[i].ticker,
+    })
     if (cumPnl > peak) {
       peak = cumPnl
       peakIdx = i

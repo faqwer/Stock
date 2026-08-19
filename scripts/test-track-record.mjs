@@ -53,7 +53,7 @@ const {
 } = await loadTs('frontend/src/lib/trackRecord.ts')
 const { formatPnlPair } = await loadTs('frontend/src/lib/format.ts')
 const { fetchFills, FILL_LIMIT, ORD_CHUNK } = await loadTs('frontend/src/lib/fillsQuery.ts')
-const { curveGeometry, toPolylinePoints, VB_W, VB_H, PAD } =
+const { curveGeometry, toPolylinePoints, nearestIndex, VB_W, VB_H, PAD } =
   await loadTs('frontend/src/lib/chartGeometry.ts')
 
 // ---------------------------------------------------------------------------
@@ -792,6 +792,86 @@ t('J-35 빈 곡선은 점을 내지 않는다', () => {
   assert.deepEqual(g.points, [])
   assert.equal(g.peak, null)
   assert.equal(toPolylinePoints(g.points), '')
+})
+
+t('L-44 y축 눈금은 최대·0·최소 셋이고 곡선 범위 안에 있다', () => {
+  const { curve, mddRange } = computeMetrics([at(10, 10000), at(11, -25000), at(12, 5000)])
+  const { yTicks, zeroY } = curveGeometry(curve, mddRange)
+  assert.deepEqual(yTicks.map((t) => t.value).sort((a, b) => a - b), [-15000, 0, 10000])
+  for (const t of yTicks) {
+    assert.ok(t.pos >= PAD - 0.001 && t.pos <= VB_H - PAD + 0.001, `눈금 이탈: ${t.pos}`)
+  }
+  // 0 눈금은 본전선과 같은 자리다
+  assert.equal(yTicks.find((t) => t.value === 0).pos, zeroY)
+  // 큰 값은 축약된다 — 전체 자릿수는 140px 높이에서 곡선을 덮는다
+  assert.equal(yTicks.find((t) => t.value === 10000).label, '+10K')
+})
+
+t('L-44b 전 구간 이익이면 음수 눈금이 없다 (0 과 겹치는 라벨을 만들지 않는다)', () => {
+  const { curve, mddRange } = computeMetrics([at(10, 1000), at(11, 2000)])
+  const { yTicks } = curveGeometry(curve, mddRange)
+  assert.deepEqual(yTicks.map((t) => t.value), [3000, 0])
+})
+
+t('L-45 x축 눈금은 첫·마지막 체결일 (KST MM-DD)', () => {
+  const { curve, mddRange } = computeMetrics([at(10, 1000), at(14, 2000), at(12, 3000)])
+  const { xTicks } = curveGeometry(curve, mddRange)
+  assert.deepEqual(xTicks.map((t) => t.label), ['08-10', '08-14'])
+})
+
+t('L-45b UTC 자정 근처는 KST 로 찍힌다', () => {
+  // 2026-08-31T23:00Z = KST 09-01
+  const { curve, mddRange } = computeMetrics([
+    fill({ filled_at: '2026-08-31T23:00:00Z', pnl: 1000, ord_no: 'X1' }),
+    fill({ filled_at: '2026-09-02T01:00:00Z', pnl: 1000, ord_no: 'X2' }),
+  ])
+  const { xTicks } = curveGeometry(curve, mddRange)
+  assert.deepEqual(xTicks.map((t) => t.label), ['09-01', '09-02'])
+})
+
+t('L-46 커서는 가까운 데이터 점으로 스냅한다 (보간하지 않는다)', () => {
+  const { curve, mddRange } = computeMetrics([at(10, 1000), at(20, 1000), at(30, 1000)])
+  const { points } = curveGeometry(curve, mddRange)
+  // 첫 점과 둘째 점 사이 — 40% 지점이면 첫 점이 가깝다
+  const mid = points[0].x + (points[1].x - points[0].x) * 0.4
+  assert.equal(nearestIndex(points, mid), 0)
+  const mid2 = points[0].x + (points[1].x - points[0].x) * 0.6
+  assert.equal(nearestIndex(points, mid2), 1)
+})
+
+t('L-47 양 끝을 넘어가면 첫 점·마지막 점에 붙는다', () => {
+  const { curve, mddRange } = computeMetrics([at(10, 1000), at(20, 1000)])
+  const { points } = curveGeometry(curve, mddRange)
+  assert.equal(nearestIndex(points, -9999), 0)
+  assert.equal(nearestIndex(points, 99999), points.length - 1)
+})
+
+t('L-48 점이 하나면 어디를 가리켜도 그 점', () => {
+  const { curve, mddRange } = computeMetrics([at(10, 1000)])
+  const { points } = curveGeometry(curve, mddRange)
+  assert.equal(nearestIndex(points, 0), 0)
+  assert.equal(nearestIndex(points, VB_W), 0)
+})
+
+t('L-49 빈 곡선은 스냅할 점이 없다', () => {
+  assert.equal(nearestIndex([], 100), null)
+  const g = curveGeometry([], null)
+  assert.deepEqual(g.yTicks, [])
+  assert.deepEqual(g.xTicks, [])
+})
+
+t('L-50 곡선 점이 그 거래의 손익·종목을 들고 있다 (툴팁이 읽는다)', () => {
+  const { curve } = computeMetrics([
+    fill({ filled_at: '2026-08-10T01:00:00Z', pnl: 1000, ticker: '005930', ord_no: 'A' }),
+    fill({ filled_at: '2026-08-11T01:00:00Z', pnl: -400, ticker: '000660', ord_no: 'B' }),
+  ])
+  assert.deepEqual(
+    curve.map((p) => [p.ticker, p.pnl, p.cumPnl]),
+    [
+      ['005930', 1000, 1000],
+      ['000660', -400, 600],
+    ],
+  )
 })
 
 t('J-36 polyline 속성은 좌표쌍 문자열이다', () => {
