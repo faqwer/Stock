@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { CumulativePoint, MddRange } from '../lib/trackRecord'
 import { curveGeometry, nearestIndex, toPolylinePoints, VB_H, VB_W } from '../lib/chartGeometry'
 import { krwSigned } from '../lib/format'
@@ -36,6 +36,10 @@ export function TrackRecordChart({
   const { points, yTicks, xTicks, zeroY, peak, trough, single } = curveGeometry(curve, mddRange)
   const [hover, setHover] = useState<number | null>(null)
 
+  // 데이터가 바뀌면(전략 전환·폴링) 이전 선택을 버린다 — 포인터를 안 움직이면
+  // 다른 체결의 값이 그대로 남는다.
+  useEffect(() => setHover(null), [curve])
+
   if (points.length === 0) return null
 
   const last = curve[curve.length - 1].cumPnl
@@ -61,15 +65,15 @@ export function TrackRecordChart({
 
   return (
     <div className={styles.chartFrame}>
-      <div className={styles.chartYAxis} aria-hidden="true">
-        {yTicks.map((t) => (
-          <span key={t.value} className={styles.axisY} style={{ top: pct(t.pos, VB_H) }}>
-            {t.label}
-          </span>
-        ))}
-      </div>
+      <div className={styles.chartRow}>
+        <div className={styles.chartYAxis} aria-hidden="true">
+          {yTicks.map((t) => (
+            <span key={t.value} className={styles.axisY} style={{ top: pct(t.pos, VB_H) }}>
+              {t.label}
+            </span>
+          ))}
+        </div>
 
-      <div className={styles.chartMain}>
         <div
           className={styles.chartPlot}
           // 마우스와 터치가 같은 경로를 탄다. **터치에서 preventDefault 하지 않는다** —
@@ -144,7 +148,7 @@ export function TrackRecordChart({
             <div
               className={`${styles.tooltip} ${flip ? styles.tooltipFlip : ''}`}
               style={{ left: pct(ap.x, VB_W) }}
-              role="status"
+              aria-hidden="true"
             >
               <span className={styles.tooltipDate}>{kstDate(ac.filledAt) ?? ''}</span>
               <span className={styles.tooltipRow}>
@@ -159,11 +163,16 @@ export function TrackRecordChart({
           )}
         </div>
 
-        <div className={styles.chartXAxis} aria-hidden="true">
-          {xTicks.map((t) => (
-            <span key={t.value}>{t.label}</span>
-          ))}
-        </div>
+      </div>
+
+      {/* 점이 가운데 하나뿐이면 라벨도 가운데다 — 왼쪽 끝에 붙으면 점과 어긋난다. */}
+      <div
+        className={`${styles.chartXAxis} ${single ? styles.chartXAxisCenter : ''}`}
+        aria-hidden="true"
+      >
+        {xTicks.map((t) => (
+          <span key={t.value}>{t.label}</span>
+        ))}
       </div>
     </div>
   )

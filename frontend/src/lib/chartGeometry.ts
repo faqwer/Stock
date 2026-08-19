@@ -119,7 +119,9 @@ export function nearestIndex(points: CurvePoint[], x: number): number | null {
   let bestDist = Infinity
   for (let i = 0; i < points.length; i++) {
     const d = Math.abs(points[i].x - x)
-    if (d < bestDist) {
+    // **동률이면 뒤쪽을 고른다.** 같은 시각 체결이 여러 건이면 x 가 같은데, 화면은
+    // 그 자리에 마지막 점을 그린다(누적의 최종값). 앞쪽을 고르면 원과 툴팁이 어긋난다.
+    if (d <= bestDist) {
       bestDist = d
       best = i
     }
@@ -132,7 +134,10 @@ function krwShort(v: number): string {
   const sign = v > 0 ? '+' : v < 0 ? '−' : ''
   const a = Math.abs(v)
   if (a >= 1_000_000) return `${sign}${(a / 1_000_000).toFixed(a >= 10_000_000 ? 0 : 1)}M`
-  if (a >= 1_000) return `${sign}${Math.round(a / 1_000)}K`
+  if (a >= 1_000) {
+    const k = a / 1_000
+    return `${sign}${k >= 10 ? Math.round(k) : k.toFixed(1)}K`
+  }
   return `${sign}${a}`
 }
 
