@@ -262,7 +262,7 @@ node scripts/test-track-record.mjs        # 37건. 선행: npm --prefix frontend
 | `CLAUDE.md` (이 파일) | 오케스트레이션 규칙. **매 세션 로드되므로 얇게 유지한다** |
 | [`docs/SystemDesign.md`](docs/SystemDesign.md) | **재설계 이후 SSOT** — 배포·데이터 모델·신뢰 경계·화면·이행 경로 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 엔진 내부 — 상태 스키마·KIS API·리스크 로직·카톡·안전장치 |
-| `docs/WORK-*.md` | 살아 있는 스펙 6건 — 장전 룰화·2단계 트리거(**보류**) · **후보 S(동결 — `live` 와 함께)** · **자동 실행(S2 실측 대기)** · **후보 U(v8 잔여 실측 대기)** · 후보 H(재판단) · 백로그 |
+| `docs/WORK-*.md` | 살아 있는 스펙 8건 — **T-1c(보드 · 세션 2 미착수)** · **T-1d(캔들 차트 · 미착수)** · 장전 룰화·2단계 트리거(**보류**) · **후보 S(동결 — `live` 와 함께)** · **자동 실행(S2 실측 대기)** · **후보 U(v8 잔여 실측 대기)** · 후보 H(재판단) · 백로그 |
 | [`docs/archive/`](docs/archive/) | 종결 스펙 26건(+README). **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다**(단계 1·2·2.5 스펙은 예외로 현행과 어긋나지 않는다) |
 
 **두 설계 문서가 겹치면 `SystemDesign.md`가 이긴다.** 2026-08-10 재설계 이후 문서이기 때문이다. `ARCHITECTURE.md`의 배포·디렉토리 서술에는 재설계 이전 상태가 남아 있을 수 있다.
