@@ -341,6 +341,92 @@ export function recentSells(fills: FillWithOrder[], limit = 20): FillWithOrder[]
 }
 
 // ---------------------------------------------------------------------------
+// 전략별 성과 (후보 T-1b §1.2~1.4)
+// ---------------------------------------------------------------------------
+
+/**
+ * 지금 어느 전략을 보고 있는가.
+ *
+ * **배열 인덱스로 두지 마라**(§2 불변식 3) — 새 전략이 첫 거래를 내는 순간 목록이 바뀌어
+ * 엉뚱한 카드가 선택된다. 태그 문자열이 정체성이다.
+ */
+export type StrategySelection =
+  | { kind: 'all' }
+  | { kind: 'tag'; tag: string }
+  | { kind: 'untagged' }
+
+/** 전략 카드 한 장. */
+export interface StrategySummary {
+  selection: StrategySelection
+  /** 카드에 찍는 이름. */
+  label: string
+  totalPnlKrw: number | null
+  totalPnlPct: number | null
+  /** **거래 수를 반드시 함께 낸다**(§1.2) — 수익률만 보면 1건짜리 전략이 과대평가된다. */
+  tradeCount: number | null
+}
+
+/** 두 선택이 같은가. React key·비교에 쓴다. */
+export function sameSelection(a: StrategySelection, b: StrategySelection): boolean {
+  if (a.kind !== b.kind) return false
+  return a.kind !== 'tag' || b.kind !== 'tag' || a.tag === b.tag
+}
+
+/** 선택을 안정적인 문자열 키로. (`tag` 는 사용자 데이터라 접두사로 네임스페이스를 가른다.) */
+export function selectionKey(sel: StrategySelection): string {
+  return sel.kind === 'tag' ? `tag:${sel.tag}` : sel.kind
+}
+
+/**
+ * 선택에 해당하는 fill 만 남긴다.
+ *
+ * `all` 이면 입력을 그대로 돌려준다(복사본을 만들지 않는다 — 집계가 어차피 읽기만 한다).
+ */
+export function filterByStrategy(
+  fills: FillWithOrder[],
+  sel: StrategySelection,
+): FillWithOrder[] {
+  if (sel.kind === 'all') return fills
+  if (sel.kind === 'untagged') return fills.filter((f) => f.strategy_tag == null)
+  return fills.filter((f) => f.strategy_tag === sel.tag)
+}
+
+/**
+ * 전략 카드 목록 — **전체 → 태그 오름차순 → 미분류** 고정 순서(§1.3 · §2 불변식 2).
+ *
+ * **성과순으로 정렬하지 않는다.** 5분 폴링마다 순위가 바뀌면 카드가 자리를 옮겨,
+ * 방금 누른 카드를 다시 찾아야 한다. 비교는 카드에 적힌 숫자로 한다.
+ *
+ * 미분류 카드는 해당 거래가 **1건이라도 있을 때만** 낸다(`orders` 조인 실패·구버전 데이터).
+ * 여기서 "거래" 는 지표에 쓰이는 유효 매도이므로, 매수만 있는 태그는 카드가 생기지 않는다.
+ */
+export function summarizeStrategies(fills: FillWithOrder[]): StrategySummary[] {
+  const of = (sel: StrategySelection, label: string): StrategySummary => {
+    const { metrics } = computeMetrics(filterByStrategy(fills, sel))
+    return {
+      selection: sel,
+      label,
+      totalPnlKrw: metrics.totalPnlKrw,
+      totalPnlPct: metrics.totalPnlPct,
+      tradeCount: metrics.tradeCount,
+    }
+  }
+
+  const tags = new Set<string>()
+  let hasUntagged = false
+  for (const f of fills) {
+    if (!isValidSell(f) || !hasUsablePnl(f)) continue
+    if (f.strategy_tag == null) hasUntagged = true
+    else tags.add(f.strategy_tag)
+  }
+
+  const rows = [of({ kind: 'all' }, '전체')]
+  for (const tag of [...tags].sort()) rows.push(of({ kind: 'tag', tag }, tag))
+  if (hasUntagged) rows.push(of({ kind: 'untagged' }, '미분류'))
+  return rows
+}
+
+// ---------------------------------------------------------------------------
 // 30일 필터
 // ---------------------------------------------------------------------------
 

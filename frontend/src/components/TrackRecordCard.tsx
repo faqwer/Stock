@@ -1,15 +1,20 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type { PolledState } from '../hooks/usePolled'
 import { FILL_LIMIT, type FillsSnapshot } from '../lib/fillsQuery'
 import {
   computeMetrics,
   computeMonthly,
+  filterByStrategy,
   filterLast30Days,
   kstDate,
   recentSells,
+  sameSelection,
+  summarizeStrategies,
+  type StrategySelection,
   type TrackMetrics,
 } from '../lib/trackRecord'
 import { TrackRecordChart } from './TrackRecordChart'
+import { TrackRecordStrategies } from './TrackRecordStrategies'
 import { TrackRecordMonthly } from './TrackRecordMonthly'
 import { TrackRecordTable } from './TrackRecordTable'
 import { DASH, formatPnlPair, krwSigned, num } from '../lib/format'
@@ -32,7 +37,19 @@ import styles from './TrackRecordCard.module.css'
  */
 export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }) {
   const { data, error, loading } = state
-  const fills = data?.fills
+  const allFills = data?.fills
+
+  // 전략 선택(T-1b §1.4). 저장하지 않는다 — 새로고침하면 전체로 돌아온다.
+  // 드라이런 파티션 전환 시 초기화는 `Main` 이 key 로 재마운트해 처리한다(§2 불변식 4).
+  const [selected, setSelected] = useState<StrategySelection>({ kind: 'all' })
+  const strategies = useMemo(() => summarizeStrategies(allFills ?? []), [allFills])
+
+  // 고른 전략이 목록에서 사라질 수 있다(폴링 사이에 데이터가 바뀌면). 그때 빈 화면을
+  // 보여주는 대신 전체로 되돌린다 — 사용자가 아무것도 안 했는데 화면이 비면 고장으로 읽힌다.
+  const known = strategies.some((r) => sameSelection(r.selection, selected))
+  const active: StrategySelection = known ? selected : { kind: 'all' }
+
+  const fills = useMemo(() => filterByStrategy(allFills ?? [], active), [allFills, active])
 
   // 전체(기록 시작 이후) · 최근 30일 — 같은 조인 결과를 두 번 접는다(RPC 없음 · §1.1).
   const all = useMemo(() => computeMetrics(fills ?? []), [fills])
@@ -80,6 +97,8 @@ export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }
               매매 사유·전략을 불러오지 못했습니다 — 손익 지표는 정상입니다.
             </p>
           )}
+
+          <TrackRecordStrategies rows={strategies} selected={active} onSelect={setSelected} />
 
           {!hasTrades && (
             <p className={`${panels.empty} ${styles.notice}`}>

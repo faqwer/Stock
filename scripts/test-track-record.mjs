@@ -39,8 +39,18 @@ async function loadTs(rel) {
   return import(`data:text/javascript;base64,${b64}`)
 }
 
-const { computeMetrics, computeMonthly, filterLast30Days, kstDate, recentSells, tradePctOf } =
-  await loadTs('frontend/src/lib/trackRecord.ts')
+const {
+  computeMetrics,
+  computeMonthly,
+  filterByStrategy,
+  filterLast30Days,
+  kstDate,
+  recentSells,
+  sameSelection,
+  selectionKey,
+  summarizeStrategies,
+  tradePctOf,
+} = await loadTs('frontend/src/lib/trackRecord.ts')
 const { formatPnlPair } = await loadTs('frontend/src/lib/format.ts')
 const { fetchFills, FILL_LIMIT, ORD_CHUNK } = await loadTs('frontend/src/lib/fillsQuery.ts')
 const { curveGeometry, toPolylinePoints, VB_W, VB_H, PAD } =
@@ -602,6 +612,103 @@ t('I-27 입력 배열을 뒤집지 않는다 (같은 배열을 집계도 쓴다)
   const before = input.map((f) => f.filled_at)
   recentSells(input)
   assert.deepEqual(input.map((f) => f.filled_at), before)
+})
+
+// ---------------------------------------------------------------------------
+// K. 전략별 성과 (T-1b §1.2~1.4)
+// ---------------------------------------------------------------------------
+
+const tagged = (tag, pnl, extra = {}) =>
+  fill({ strategy_tag: tag, pnl, ord_no: `O${Math.random()}`, ...extra })
+
+t('K-37 카드는 전체 → 태그 오름차순 고정 (성과순 아님)', () => {
+  const rows = summarizeStrategies([
+    tagged('zeta', 5000),
+    tagged('alpha', 1000),
+    tagged('mid', 90000), // 성과가 제일 좋아도 순서는 이름순이다
+  ])
+  assert.deepEqual(
+    rows.map((r) => r.label),
+    ['전체', 'alpha', 'mid', 'zeta'],
+  )
+  assert.equal(rows[0].selection.kind, 'all')
+})
+
+t('K-38 각 카드의 값이 그 전략만의 집계와 같다', () => {
+  const fills = [
+    tagged('a', 10000, { avg_buy_price: 10000, qty: 10 }), // +10%
+    tagged('a', -5000, { avg_buy_price: 10000, qty: 10 }), // -5%
+    tagged('b', 20000, { avg_buy_price: 10000, qty: 10 }),
+  ]
+  const rows = summarizeStrategies(fills)
+  const by = Object.fromEntries(rows.map((r) => [r.label, r]))
+  assert.equal(by['전체'].totalPnlKrw, 25000)
+  assert.equal(by['전체'].tradeCount, 3)
+  assert.equal(by['a'].totalPnlKrw, 5000)
+  assert.equal(by['a'].tradeCount, 2)
+  near(by['a'].totalPnlPct, (5000 / 200000) * 100)
+  assert.equal(by['b'].totalPnlKrw, 20000)
+  assert.equal(by['b'].tradeCount, 1)
+})
+
+t('K-39 미분류는 있을 때만, 그리고 마지막에', () => {
+  const withNull = summarizeStrategies([tagged('a', 1000), tagged(null, 2000)])
+  assert.deepEqual(
+    withNull.map((r) => r.label),
+    ['전체', 'a', '미분류'],
+  )
+  assert.equal(withNull[2].totalPnlKrw, 2000)
+
+  const without = summarizeStrategies([tagged('a', 1000)])
+  assert.deepEqual(
+    without.map((r) => r.label),
+    ['전체', 'a'],
+  )
+})
+
+t('K-40 지표에 안 들어가는 체결은 카드도 만들지 않는다', () => {
+  // 매수만 있는 태그 · qty=0 · pnl 불명 — 전부 유효 거래가 아니다
+  const rows = summarizeStrategies([
+    tagged('buyonly', 0, { side: 'buy' }),
+    tagged('cancelled', 5000, { qty: 0 }),
+    tagged('unpriced', null),
+    tagged('real', 1000),
+  ])
+  assert.deepEqual(
+    rows.map((r) => r.label),
+    ['전체', 'real'],
+  )
+})
+
+t('K-41 filterByStrategy 가 올바른 부분집합을 낸다', () => {
+  const fills = [tagged('a', 1000), tagged('b', 2000), tagged(null, 3000)]
+  assert.equal(filterByStrategy(fills, { kind: 'all' }).length, 3)
+  assert.equal(filterByStrategy(fills, { kind: 'tag', tag: 'a' }).length, 1)
+  assert.equal(filterByStrategy(fills, { kind: 'tag', tag: '없는태그' }).length, 0)
+  const un = filterByStrategy(fills, { kind: 'untagged' })
+  assert.equal(un.length, 1)
+  assert.equal(un[0].pnl, 3000)
+})
+
+t('K-42 빈 입력 → 전체 카드 하나, 값은 전부 null', () => {
+  const rows = summarizeStrategies([])
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].label, '전체')
+  assert.equal(rows[0].totalPnlKrw, null)
+  assert.equal(rows[0].tradeCount, null)
+})
+
+t('K-43 선택 비교·키가 태그를 구분한다', () => {
+  assert.ok(sameSelection({ kind: 'all' }, { kind: 'all' }))
+  assert.ok(sameSelection({ kind: 'tag', tag: 'a' }, { kind: 'tag', tag: 'a' }))
+  assert.ok(!sameSelection({ kind: 'tag', tag: 'a' }, { kind: 'tag', tag: 'b' }))
+  assert.ok(!sameSelection({ kind: 'all' }, { kind: 'untagged' }))
+  // 키는 서로 겹치지 않는다 — 태그가 'all' 이나 'untagged' 라도
+  assert.notEqual(selectionKey({ kind: 'tag', tag: 'all' }), selectionKey({ kind: 'all' }))
+  assert.notEqual(
+    selectionKey({ kind: 'tag', tag: 'untagged' }),
+    selectionKey({ kind: 'untagged' }),
+  )
 })
 
 // ---------------------------------------------------------------------------

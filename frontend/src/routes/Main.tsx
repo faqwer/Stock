@@ -143,7 +143,7 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
         <DailyRiskCard state={risk} />
         <PositionList state={positions} />
         <WatchlistPanel state={watchlist} />
-        <TrackRecordCard state={fills} />
+        <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />
       </div>
 
       <Disclaimer />
