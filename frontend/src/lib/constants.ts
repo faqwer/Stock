@@ -46,6 +46,9 @@ export const MIN_DAEMON_VERSION = import.meta.env.VITE_APP_MIN_DAEMON_VERSION ||
  */
 export const MIN_SCHEMA_VERSION = (() => {
   const n = Number(import.meta.env.VITE_APP_MIN_SCHEMA_VERSION)
+  // **v9(포착가·현재가)를 이유로 올리지 않는다.** 이 값은 배너뿐 아니라 원격 STOP 버튼도
+  // 잠그는데(Main.tsx → DaemonStopControl), 표시 전용 기능 때문에 안전장치를 끄는 것은
+  // 맞바꿈이 성립하지 않는다. 컬럼이 없으면 화면이 `—` 로 열화하면 그만이다.
   return Number.isFinite(n) && n > 0 ? n : 6
 })()
 

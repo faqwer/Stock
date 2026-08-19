@@ -58,6 +58,7 @@ import {
   markSettings,
   markStrategies,
   markTrades,
+  markWatchPrice,
   markWatchlist,
   stopMirror,
 } from './mirror/index.mjs'
@@ -422,6 +423,9 @@ async function tick() {
       const q = await fetchPriceSafe(c.ticker)
       if (!q) continue
       if (!priceIsSane(q.price, q.previousClose)) continue
+      // 이미 받은 값을 미러로 넘긴다 — KIS 호출은 늘지 않는다(후보 T-1c §2 불변식 3).
+      // priceIsSane 뒤에 둔다: 동시호가의 전일 종가가 포착가로 굳으면 성과가 거짓이 된다.
+      markWatchPrice(c.ticker, q.price)
       // 매도 체결 처리로 positions 배열이 교체될 수 있어 매번 최신 상태로 판정한다.
       const portfolio = {
         positionsCount: positionsData.positions.length,

@@ -15,7 +15,7 @@
  */
 
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync as readSrc, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -629,6 +629,56 @@ eq('버전은 마지막으로 성공한 값', partial.version, 1)
 ok('실패 사유를 반환한다(호출부가 알린다)', /실패/.test(partial.reason ?? ''), partial.reason)
 mode = 'ok'
 ok('버전 오름차순', migrations.every((m, i) => i === 0 || m.version > migrations[i - 1].version))
+
+// ── 포착가·현재가 (v9 · 후보 T-1c) ────────────────────────────────────────
+// 소스 텍스트를 검사한다. flush 는 실 HTTP 라 단위 테스트가 안 되지만, **이 안전장치를
+// 지우면 테스트가 울어야 한다** — 포착가가 덮어써지면 "포착 후 성과" 가 통째로 거짓이 된다.
+{
+  const mirrorSrc = readSrc(new URL('../engine/mirror/index.mjs', import.meta.url), 'utf8')
+  const daemonSrc = readSrc(new URL('../engine/daemon.mjs', import.meta.url), 'utf8')
+  const v9 = schema.loadMigrations().find((m) => m.version === 9)
+
+  ok('v9 마이그레이션이 있다', v9 != null)
+  ok(
+    'v9 가 watchlist 에 포착가·현재가 3컬럼을 추가한다',
+    v9 != null &&
+      ['captured_price', 'last_price', 'last_price_at'].every((c) =>
+        v9.sql.includes('add column if not exists ' + c),
+      ),
+  )
+  ok(
+    '★ 포착가는 비어 있을 때만 채운다 (captured_price=is.null 필터)',
+    mirrorSrc.includes('captured_price=is.null'),
+    '이 필터가 사라지면 매 폴링이 포착가를 덮어써 성과가 거짓이 된다',
+  )
+  ok('★ 등락률은 저장하지 않는다 (두 가격에서 파생)', !/change_pct|pnl_pct/.test(v9?.sql ?? ''))
+
+  // 순서가 규약이다 — markWatchPrice 가 앞으로 가면 동시호가의 전일 종가가 포착가로 굳는다.
+  const iSane = daemonSrc.indexOf('priceIsSane(q.price')
+  const iMark = daemonSrc.indexOf('markWatchPrice(c.ticker')
+  ok('★ 데몬은 priceIsSane 을 통과한 가격만 넘긴다', iSane > 0 && iMark > iSane, `sane=${iSane} mark=${iMark}`)
+
+  // ★ 불변식 1 의 진짜 근거. upsert(merge-duplicates)는 payload 에 있는 컬럼만 SET 하므로,
+  //   세 필드가 payload 에 **없어야** 계획 push 마다 포착가가 null 로 덮이지 않는다.
+  //   여기에 매핑을 추가하는 순간 "포착 후 성과" 가 통째로 거짓이 된다.
+  const wlRow = map.watchlistRows(PLAN, false)[0]
+  ok(
+    '★ watchlistRows 는 가격 3필드를 매핑하지 않는다 (계획 push 가 포착가를 덮으면 안 된다)',
+    !('captured_price' in wlRow) && !('last_price' in wlRow) && !('last_price_at' in wlRow),
+    Object.keys(wlRow).filter((k) => k.includes('price')).join(','),
+  )
+
+  // 표시용 PATCH 가 자금 데이터를 볼모로 잡지 않게 — 드레인 맨 뒤 + 스키마 가드
+  ok(
+    '★ 가격 PATCH 에 스키마 가드가 있다 (v9 미적용 DB 에서 드레인을 막지 않는다)',
+    mirrorSrc.includes('state.schemaVersion >= 9 && state.slots.watchPrices'),
+  )
+  ok(
+    '★ 포착가 시도 표시는 PATCH 성공 뒤에 한다 (실패 시 재시도가 살아 있어야 한다)',
+    mirrorSrc.indexOf('state.capturedTried.add(ticker)') >
+      mirrorSrc.indexOf("`${key}&captured_price=is.null`"),
+  )
+}
 ok('★ 각 마이그레이션은 자기 버전을 기록한다 (DDL과 함께 커밋/롤백)',
   migrations.every((m) => new RegExp(`schema_version[\\s\\S]*values \\(${m.version}\\)`).test(m.sql)))
 ok('★ 각 마이그레이션은 PostgREST 캐시를 갱신한다',

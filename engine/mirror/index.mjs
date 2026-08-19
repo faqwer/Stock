@@ -26,7 +26,7 @@ import {
   tradeRows,
   watchlistRows,
 } from './map.mjs'
-import { insertIgnoreDuplicates, readConfig, remove, upsert } from './rest.mjs'
+import { insertIgnoreDuplicates, patch, readConfig, remove, upsert } from './rest.mjs'
 import { ensureSchema } from './schema.mjs'
 import { configureWatchdog } from './watchdog.mjs'
 
@@ -43,6 +43,8 @@ const state = {
   disabled: false,
   dryRun: false,
   schemaVersion: 0,
+  // 이번 계획에서 포착가 PATCH 를 이미 시도한 티커. markWatchlist 가 리셋한다.
+  capturedTried: null,
   log: () => {},
   timer: null,
   draining: false,
@@ -56,6 +58,8 @@ const state = {
   slots: {
     positions: null, // { rows, tickers }
     watchlist: null,
+    // 포착 종목의 최근가. { ticker -> { price, at } }. 계획 갱신 때 비운다.
+    watchPrices: null,
     regime: null,
     dailyRisk: null,
     heartbeat: null, // 최신 payload(시각은 전송 시점에 찍는다)
@@ -201,6 +205,26 @@ export function markWatchlist(plan) {
   guard(() => {
     const rows = watchlistRows(plan, state.dryRun)
     state.slots.watchlist = { rows, tickers: rows.map((r) => r.ticker) }
+    // 계획이 새로 오면 포착가를 다시 시도한다 — 빠졌다 들어온 종목은 새 포착이다.
+    state.capturedTried = new Set()
+  })
+}
+
+/**
+ * 포착 종목의 최근 조회가를 기록한다(후보 T-1c).
+ *
+ * **KIS 를 새로 부르지 않는다.** 데몬이 관심종목 루프에서 이미 가져온 값을 넘겨받을 뿐이다.
+ * 같은 틱에 여러 번 들어와도 마지막 값만 남는다(Map).
+ *
+ * 호출자는 `priceIsSane` 을 통과한 가격만 넘긴다(§2 불변식 4) — 동시호가에 전일 종가가
+ * 오는 경로를 여기서 다시 막지는 않는다.
+ */
+export function markWatchPrice(ticker, price) {
+  guard(() => {
+    const p = Number(price)
+    if (!ticker || !Number.isFinite(p) || p <= 0) return
+    if (!state.slots.watchPrices) state.slots.watchPrices = new Map()
+    state.slots.watchPrices.set(String(ticker), { price: p, at: new Date().toISOString() })
   })
 }
 
@@ -381,6 +405,39 @@ async function drainOnce() {
     const batch = state.logQueue.slice(0, 50)
     await insertIgnoreDuplicates(cfg, 'daemon_logs', batch)
     state.logQueue.splice(0, batch.length)
+  }
+
+  // ★ **맨 마지막이다.** v9 미적용 DB 에서 이 PATCH 는 400(PGRST204)으로 던지는데,
+  //   앞에 두면 그 예외가 orders·fills·daily_risk·daemon_logs 를 **세션 내내 막는다**.
+  //   하트비트는 이미 나간 뒤라 감시자도 안 울고, 웹은 "데몬 정상"을 띄운 채 체결이 멈춘다.
+  //   가드까지 이중으로 건다 — 표시용 기능이 자금 데이터를 볼모로 잡으면 안 된다.
+  if (state.schemaVersion >= 9 && state.slots.watchPrices?.size) {
+    const pending = state.slots.watchPrices
+    if (!state.capturedTried) state.capturedTried = new Set()
+
+    for (const [ticker, { price, at }] of [...pending]) {
+      const key = `ticker=eq.${encodeURIComponent(ticker)}&dry_run=is.${state.dryRun}`
+      await patch(cfg, 'watchlist', key, { last_price: price, last_price_at: at }, 'return=minimal')
+      // 성공한 것만 지운다 — 중간에 던지면 남은 티커는 다음 드레인이 다시 시도한다.
+      pending.delete(ticker)
+
+      // 포착가는 비어 있을 때만 채운다. 조건을 DB 가 지키므로 재기동·중복에도 안전하다
+      // (§2 불변식 1 — 포착가가 움직이면 "포착 후 성과" 가 무의미해진다).
+      if (!state.capturedTried.has(ticker)) {
+        await patch(
+          cfg,
+          'watchlist',
+          `${key}&captured_price=is.null`,
+          { captured_price: price },
+          'return=minimal',
+        )
+        // ★ **성공한 뒤에** 표시한다. 앞에 두면 타임아웃 한 번에 그 티커의 포착가가
+        //   세션 내내 null 로 남는다.
+        state.capturedTried.add(ticker)
+      }
+    }
+
+    if (pending.size === 0) state.slots.watchPrices = null
   }
 }
 

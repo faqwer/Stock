@@ -79,6 +79,15 @@ export interface WatchlistItem {
   take_profit_2: number | null
   risk_reward: number | null
   budget_krw: number | null
+  /**
+   * 포착 당시 가격(v9). 데몬이 그 종목을 **처음 조회한 시점**에 확정하고 이후 덮어쓰지 않는다.
+   * null = 아직 한 번도 조회 전(장전 계획만 올라온 상태).
+   */
+  captured_price: number | null
+  /** 최근 조회가(v9 · 60초 폴링). */
+  last_price: number | null
+  /** `last_price` 를 본 시각. 오래됐으면 화면이 그 사실을 함께 표기한다. */
+  last_price_at: string | null
   /** 게이트 판정(§7.3)은 단계 4에서 채운다 — 지금은 대부분 null이다. */
   gate_status: string | null
   gate_reason: string | null
