@@ -36,7 +36,13 @@
 > - **웹의 안전 표시는 `StatusBar`·`SafetyBanners`가 소유한다 — 새 화면에는 둘 다 단다.** `live` 배지와 단절 경고는 어느 화면에서도 사라지면 안 된다
 > - **용어 사전은 리포 루트 `shared/glossary.json` 한 벌뿐이다 — 트리 안으로 복사하지 마라.** 항목마다 `source`가 있고 **`aka`는 모든 항목에 필수**다(선택 필드면 TS 추론이 갈라져 소비자가 컴파일되지 않는다). `test-glossary.mjs`가 둘 다 검사한다
 > - **Vercel 환경변수를 빈 값으로 등록하면 배너가 침묵한다**(`Number('')`이 0) — 등록하려면 값을 채운다. 배포 주소를 바꾸면 **사본 세 곳을 함께 고친다**: `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL` · `.env`의 `WEB_APP_URL` · Edge Function 시크릿 `WEB_APP_URL`(감시자 경보 링크)
-> - **Supabase 에 화면 확인용 더미 체결 17건이 남아 있다 — `client_key` 가 `DUMMY-` 로 시작한다**(2026-08-19 T-1b 실측용). **드라이런 파티션(`dry_run=true`)에만** 넣었으므로 실거래 지표는 영향이 없지만, **다음에 진짜 드라이런 테스트를 하면 성과가 섞인다.** 그 전에 지운다 — Supabase SQL 에디터에서 `delete from public.fills where client_key like 'DUMMY-%'; delete from public.orders where client_key like 'DUMMY-%';`
+> - **Supabase 드라이런 파티션에 화면 확인용 더미가 남아 있다 — 실거래(`dry_run=false`)는 깨끗하다.** `fills`·`orders` 체결 17건(`client_key` 가 `DUMMY-` 로 시작) + `watchlist` 6종목 + `positions` 3종목(2026-08-19 T-1·T-1b·T-1c 실측용). **다음에 진짜 드라이런 테스트를 하기 전에 지운다** — 안 지우면 성과·포착·보유가 전부 섞인다. Supabase SQL 에디터에서:
+>   ```sql
+>   delete from public.fills     where client_key like 'DUMMY-%';
+>   delete from public.orders    where client_key like 'DUMMY-%';
+>   delete from public.watchlist where dry_run and ticker in ('079550','322000','039030','067310','007660','064350');
+>   delete from public.positions where dry_run and ticker in ('005930','000660','035420');
+>   ```
 > - **`.gitignore`의 `frontend/public/state/` 예외를 되살리지 마라** · **`docs/legacy-frontend-assets/` 백업을 다시 만들지 마라**(3테마 원문은 두 `index.css`가 소유한다)
 > - **`SUPABASE_SERVICE_ROLE_KEY`는 활성 상태다** — 미러가 켜져 있어 데몬을 돌리면 웹에 반영된다. 이 키가 비면 미러가 조용히 꺼지고 웹은 옛 값에서 멈춘다
 >
