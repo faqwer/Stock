@@ -14,7 +14,7 @@ export const CONVICTION_LABEL: Record<string, string> = {
 
 export default function WatchlistPanel({ items, onSelect }: Props) {
   if (items.length === 0) {
-    return <div className={styles.empty}>관심 종목 없음 (당일 계획 미수립 또는 DOWNTREND)</div>
+    return <div className={styles.empty}>포착 종목 없음 (당일 계획 미수립 또는 DOWNTREND)</div>
   }
   return (
     <ul className={styles.list}>

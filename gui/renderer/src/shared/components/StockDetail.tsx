@@ -6,11 +6,11 @@ import { CONVICTION_LABEL } from './WatchlistPanel'
 import styles from './StockDetail.module.css'
 
 /**
- * 종목 상세 패널 — 보유 포지션과 관심종목이 공용한다.
+ * 종목 상세 패널 — 보유 포지션과 전략 포착 종목이 공용한다.
  *
  * 두 축은 질문이 다르다.
  *  - 포지션: 왜 샀나 / 지금 손절·익절선 어디에 있나
- *  - 관심종목: 왜 보고 있나 / 어떤 조건이면 사나 / 사면 어디서 자르나
+ *  - 포착 종목: 왜 보고 있나 / 어떤 조건이면 사나 / 사면 어디서 자르나
  *
  * **이 패널은 시세를 스스로 조회하지 않는다.** 가격은 호출자가 넘긴 `target`에 실린
  * 값을 그대로 쓰고, 그 값이 언제 기준인지도 호출자가 `priceSource`로 알려준다 —
@@ -150,7 +150,7 @@ export default function StockDetail({ target, priceSource, disclaimer, onClose }
             <h2 className={styles.name}>{name ?? ticker}</h2>
             <span className={styles.ticker}>{ticker}</span>
             <span className={styles.kindBadge}>
-              {target.kind === 'position' ? '보유' : '관심종목'}
+              {target.kind === 'position' ? '보유' : '포착'}
             </span>
           </div>
           <button type="button" className={styles.close} onClick={onClose} aria-label="닫기">

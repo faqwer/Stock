@@ -4,9 +4,12 @@ import { krw, num, timeLabel } from '../lib/format'
 import styles from './panels.module.css'
 
 /**
- * 관심종목 리스트 카드.
+ * 전략 포착 종목 리스트 카드.
  *
- * **관심종목은 계획(plan-*.json)에서 온다.** 장전 브리핑이 안 돌았거나 국면이 `DOWNTREND`
+ * **이 목록은 "사용자가 골라 담은 것" 이 아니다** — 장전에 국면 판정 → 스크리닝 → 재무
+ * 검증 → 전략가를 거쳐 **전략이 포착한 결과**다. 그래서 이름이 관심종목이 아니라 포착이다.
+ *
+ * **계획(plan-*.json)에서 온다.** 장전 브리핑이 안 돌았거나 국면이 `DOWNTREND`
  * 여서 후보 0건인 날은 빈 리스트가 정상이다 — 빈 화면 문구가 이 사실을 말한다.
  *
  * `gate_status`는 단계 4에서 채워지는 값이라 지금은 대부분 `null`이다(§0001_init.sql:83).
@@ -19,7 +22,7 @@ export function WatchlistPanel({ state }: { state: PolledState<WatchlistItem[]> 
   return (
     <section className={styles.card}>
       <div className={styles.cardHead}>
-        <h2 className={styles.cardTitle}>관심종목</h2>
+        <h2 className={styles.cardTitle}>전략 포착 종목</h2>
         <span className={styles.cardMeta}>{data ? `${list.length}종목` : ''}</span>
       </div>
 
@@ -27,7 +30,7 @@ export function WatchlistPanel({ state }: { state: PolledState<WatchlistItem[]> 
       {!error && loading && <p className={styles.empty}>불러오는 중…</p>}
       {!error && !loading && list.length === 0 && (
         <p className={styles.empty}>
-          관심종목이 없습니다. 장전 브리핑이 아직 돌지 않았거나 오늘 후보가 0건입니다.
+          포착된 종목이 없습니다. 장전 브리핑이 아직 돌지 않았거나 오늘 후보가 0건입니다.
         </p>
       )}
 

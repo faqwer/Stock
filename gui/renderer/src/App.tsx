@@ -307,7 +307,7 @@ export default function App() {
                   <TradeLog trades={data.todayTrades} />
                 </div>
                 <div>
-                  <h2 className={sharedStyles.sectionTitle}>관심 종목</h2>
+                  <h2 className={sharedStyles.sectionTitle}>전략 포착 종목</h2>
                   <WatchlistPanel
                     items={data.watchlist}
                     onSelect={(ticker) => setSelected({ kind: 'watch', ticker })}
