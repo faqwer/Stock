@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 T-1 세션 2 — 카드 UI** ([`WORK-2026-08-18-candidate-t1-track-record.md`](docs/WORK-2026-08-18-candidate-t1-track-record.md), 크기 M·**세션 4개** · **세션 1 완료·리뷰 통과 2026-08-19**). 데이터 층은 끝났다 — `fillsQuery.ts`(조회·조인·`dry_run`·청크) · `useFills.ts`(5분 폴링) · `trackRecord.ts`(집계) · `format.ts:formatPnlPair` · 회귀 **37건**(esbuild 로 실물 `.ts` 실행 · 뮤테이션 3건으로 검출력 실증). 세션 2 는 `TrackRecordCard` + 요약 그리드 + 30일 배너 + **빈 상태 UI** + `Main.tsx` 배치 + 3테마·모바일 실측 + `shared/glossary.json` 용어 추가.
+> **다음 작업:** **후보 T-1 세션 3 리뷰 + 세션 4 착수** ([`WORK-2026-08-18-candidate-t1-track-record.md`](docs/WORK-2026-08-18-candidate-t1-track-record.md), 크기 M·**세션 4개** · **세션 1·2 완료·리뷰 통과 · 세션 3 코드 완료·리뷰 미시행 2026-08-19**). 세션 3 산출: `lib/chartGeometry.ts`(좌표 순수 함수) · `TrackRecordChart.tsx`(SVG polyline·MDD 마커) · `TrackRecordTable.tsx`(최근 20건) · 회귀 **57건**. **커밋 전 리뷰가 남았다.** 데이터 층은 끝났다 — `fillsQuery.ts`(조회·조인·`dry_run`·청크) · `useFills.ts`(5분 폴링) · `trackRecord.ts`(집계) · `format.ts:formatPnlPair` · 회귀 **37건**(esbuild 로 실물 `.ts` 실행 · 뮤테이션 3건으로 검출력 실증). 세션 4 는 월별 성과 표(§1.9 · 4컬럼 · 데스크톱 표/모바일 카드 스택 · `min-width: 640px`)이고, 그것으로 T-1 이 끝난다 — 스펙을 `docs/archive/` 로 옮긴다.
 >
 > **세션 2 가 밟기 쉬운 것 — 전부 세션 1 리뷰가 잠근 지점이다:** **상한 배지는 `limitReached` 로 그린다**(`fills.length === 1000` 으로 판정하면 필터된 배열에서 영원히 안 뜬다 · §2 불변식 10) · **손익 자리에는 `formatPnlPair` 만 쓴다**(`pct()` 는 ASCII 하이픈이라 한 카드에서 마이너스 글리프가 갈린다) · **`ordersJoinFailed` 에 소비자를 만든다**(안 만들면 죽은 필드) · **누적 라벨은 "기록 시작 이후 누적"**(미러가 과거를 백필하지 않아 `trades.jsonl` 과 다를 수 있다) · **값 자리는 `—`**(0원·0% 를 큰 숫자로 쓰면 "손익 0" 으로 오독된다 · `fills` 0건이 1급 시나리오다).
 >

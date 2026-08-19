@@ -111,10 +111,23 @@ export interface CumulativePoint {
   cumPnl: number
 }
 
+/**
+ * MDD 가 발생한 구간 — 곡선의 peak·trough 마커 위치(§1.6 ③).
+ *
+ * **`peakIndex` 가 `-1` 이면 원점(누적 0)이 고점이다.** 첫 거래부터 손실이면 곡선 위에
+ * 대응하는 점이 없다 — 화면은 이 경우 마커를 y=0 선에 놓거나 생략한다.
+ */
+export interface MddRange {
+  peakIndex: number
+  troughIndex: number
+}
+
 export interface TrackResult {
   metrics: TrackMetrics
   /** 곡선용 시계열 — `filled_at` 오름차순. */
   curve: CumulativePoint[]
+  /** 최대 낙폭 구간. 낙폭이 없으면(단조 증가) null. */
+  mddRange: MddRange | null
 }
 
 // ---------------------------------------------------------------------------
@@ -172,6 +185,7 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
         nullPnlCount,
       },
       curve: [],
+      mddRange: null,
     }
   }
 
@@ -248,13 +262,24 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
   let cumPnl = 0
   let peak = 0
   let maxDd = 0
+  // -1 = 원점(누적 0). 첫 거래가 손실이면 고점이 곡선 위가 아니라 원점이다.
+  let peakIdx = -1
+  let mddPeakIdx = -1
+  let mddTroughIdx = -1
 
-  for (const f of sorted) {
-    cumPnl += Number(f.pnl)
-    curve.push({ filledAt: f.filled_at, cumPnl: Math.round(cumPnl) })
-    if (cumPnl > peak) peak = cumPnl
+  for (let i = 0; i < sorted.length; i++) {
+    cumPnl += Number(sorted[i].pnl)
+    curve.push({ filledAt: sorted[i].filled_at, cumPnl: Math.round(cumPnl) })
+    if (cumPnl > peak) {
+      peak = cumPnl
+      peakIdx = i
+    }
     const dd = peak - cumPnl
-    if (dd > maxDd) maxDd = dd
+    if (dd > maxDd) {
+      maxDd = dd
+      mddPeakIdx = peakIdx
+      mddTroughIdx = i
+    }
   }
 
   // MDD: 음수 원 값(손실이 얼마나 컸나). 손실이 없으면 0.
@@ -277,7 +302,25 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
       nullPnlCount,
     },
     curve,
+    mddRange: maxDd > 0 ? { peakIndex: mddPeakIdx, troughIndex: mddTroughIdx } : null,
   }
+}
+
+/**
+ * 체결 이력 표에 낼 최근 매도 N건 (`filled_at` 내림차순 · §1.6 ③ · §1.10).
+ *
+ * **매수는 넣지 않는다.** 표의 컬럼이 손익 중심(원·%·사유)이라 매수 행은 그 칸이 전부 비고,
+ * 20칸 중 절반이 빈 행이 되면 성과를 읽는 목적이 흐려진다.
+ *
+ * **`pnl` 이 없는 매도는 넣는다.** 지표에서는 빠지지만(§2 불변식 2) "체결은 있었다" 는
+ * 사실 자체가 이력이고, 손익 칸만 `—` 로 두면 배지의 건수와 표가 서로를 설명한다.
+ * `filled_at` 파싱 실패·`qty=0` 은 제외한다 — 시간축이 없거나 체결이 아니다.
+ */
+export function recentSells(fills: FillWithOrder[], limit = 20): FillWithOrder[] {
+  return fills
+    .filter((f) => isValidSell(f))
+    .sort((a, b) => new Date(b.filled_at).getTime() - new Date(a.filled_at).getTime())
+    .slice(0, limit)
 }
 
 // ---------------------------------------------------------------------------

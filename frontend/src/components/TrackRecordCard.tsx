@@ -1,7 +1,15 @@
 import { useMemo } from 'react'
 import type { PolledState } from '../hooks/usePolled'
 import { FILL_LIMIT, type FillsSnapshot } from '../lib/fillsQuery'
-import { computeMetrics, filterLast30Days, kstDate, type TrackMetrics } from '../lib/trackRecord'
+import {
+  computeMetrics,
+  filterLast30Days,
+  kstDate,
+  recentSells,
+  type TrackMetrics,
+} from '../lib/trackRecord'
+import { TrackRecordChart } from './TrackRecordChart'
+import { TrackRecordTable } from './TrackRecordTable'
 import { DASH, formatPnlPair, krwSigned, num } from '../lib/format'
 import panels from './panels.module.css'
 import styles from './TrackRecordCard.module.css'
@@ -35,6 +43,8 @@ export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }
   // UTC 라 00:00~09:00 KST 체결이 하루 앞으로 밀린다. 여기는 집계와 같은 `kstDate` 를 쓴다.
   const since = all.curve[0]?.filledAt ?? null
   const sinceDate = since ? kstDate(since) : null
+  // 표는 지표와 다른 모수를 쓴다 — pnl 불명 매도도 "체결은 있었다" 는 이력이라 남긴다(§1.6 ③).
+  const rows = useMemo(() => recentSells(fills ?? []), [fills])
 
   return (
     <section className={panels.card}>
@@ -129,13 +139,24 @@ export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }
           <div className={styles.section}>
             <h3 className={styles.sectionTitle}>누적 손익 곡선</h3>
             <div className={styles.chartSlot}>
-              <p className={panels.empty}>체결이 쌓이면 곡선이 그려집니다.</p>
+              {all.curve.length > 0 ? (
+                <TrackRecordChart curve={all.curve} mddRange={all.mddRange} mddKrw={m.mddKrw} />
+              ) : (
+                <p className={panels.empty}>체결이 쌓이면 곡선이 그려집니다.</p>
+              )}
             </div>
           </div>
 
           <div className={styles.section}>
-            <h3 className={styles.sectionTitle}>체결 이력</h3>
-            <p className={panels.empty}>체결 이력이 없습니다.</p>
+            <div className={styles.sectionHead}>
+              <h3 className={styles.sectionTitle}>체결 이력</h3>
+              {rows.length > 0 && <span className={panels.cardMeta}>최근 {rows.length}건</span>}
+            </div>
+            {rows.length > 0 ? (
+              <TrackRecordTable rows={rows} />
+            ) : (
+              <p className={panels.empty}>체결 이력이 없습니다.</p>
+            )}
           </div>
 
           <div className={styles.section}>

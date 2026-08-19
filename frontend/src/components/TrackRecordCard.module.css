@@ -148,3 +148,135 @@
     height: 200px;
   }
 }
+
+/* ── 누적 손익 곡선 (세션 3) ────────────────────────────── */
+/* SVG 는 자리표시 문구와 같은 슬롯을 쓴다. 부모가 flex center 라 곡선일 때만
+   stretch 로 덮어 높이를 채운다 — 빈 상태 문구는 가운데 정렬을 유지해야 한다. */
+.chart {
+  flex: 1 1 auto;
+  align-self: stretch;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+}
+
+.curve {
+  fill: none;
+  stroke-width: 2;
+}
+
+.curveUp {
+  stroke: var(--color-up);
+}
+
+.curveDown {
+  stroke: var(--color-down);
+}
+
+/* 본전선 — 이 선이 없으면 곡선이 이익 구간인지 손실 구간인지 읽을 수 없다. */
+.zeroLine {
+  stroke: var(--color-border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+/* 고점 → 저점을 잇는 보조선. 최대 낙폭이 "얼마나 밀렸나" 를 눈으로 잇는다. */
+.mddLine {
+  stroke: var(--color-down);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.65;
+}
+
+.markerPeak {
+  fill: var(--color-text-muted);
+}
+
+.markerTrough {
+  fill: var(--color-down);
+}
+
+/* 체결이 한 건뿐이면 선이 그려지지 않는다 — 점 하나로 둔다. */
+.pointOnly {
+  fill: var(--color-accent);
+}
+
+/* ── 체결 이력 표 (세션 3) ──────────────────────────────── */
+/* 가로 스크롤은 표 안에서만 일어난다 — 페이지 본문이 밀리면 모바일에서 다른 카드까지 흔들린다. */
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.table th {
+  padding: var(--space-2);
+  text-align: left;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.table td {
+  padding: var(--space-2);
+  color: var(--color-text-primary);
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* 숫자는 오른쪽 정렬 — 자릿수가 세로로 맞아야 크기 비교가 눈으로 된다.
+   `.table th` 가 요소+클래스라 특이성이 높으므로 헤더는 따로 잡는다. */
+.numCol,
+.table th.numCol {
+  text-align: right;
+}
+
+.numCol {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeCell {
+  font-family: var(--font-numeric);
+  color: var(--color-text-muted);
+}
+
+.tickerCell {
+  font-family: var(--font-numeric);
+  font-weight: 600;
+}
+
+.strategyCell {
+  color: var(--color-text-muted);
+}
+
+/* 손익 칸의 % — 표에서도 원+% 는 세로 2줄이다(§2 불변식 8). */
+.cellSub {
+  display: block;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+/* 섹션 제목 옆에 건수 같은 보조 정보가 붙는 줄. */
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.sectionHead .sectionTitle {
+  margin-bottom: 0;
+}
