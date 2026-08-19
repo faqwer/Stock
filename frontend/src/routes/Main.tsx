@@ -5,12 +5,11 @@ import { DaemonStopControl } from '../components/DaemonStopControl'
 import { Disclaimer } from '../components/Disclaimer'
 import { DryRunToggle } from '../components/DryRunToggle'
 import { SafetyBanners } from '../components/SafetyBanners'
-import { PositionList } from '../components/PositionList'
+import { PortfolioBoard } from '../components/PortfolioBoard'
 import { RegimeBadge } from '../components/RegimeBadge'
 import { StatusBar } from '../components/StatusBar'
 import { TrackRecordCard } from '../components/TrackRecordCard'
 import { ThemeToggle } from '../components/ThemeToggle'
-import { WatchlistPanel } from '../components/WatchlistPanel'
 import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
 import { useNow } from '../hooks/useNow'
@@ -141,8 +140,7 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
       <div className={styles.sections}>
         <RegimeCard state={regime} />
         <DailyRiskCard state={risk} />
-        <PositionList state={positions} />
-        <WatchlistPanel state={watchlist} />
+        <PortfolioBoard positions={positions} watchlist={watchlist} now={now} />
         <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />
       </div>
 

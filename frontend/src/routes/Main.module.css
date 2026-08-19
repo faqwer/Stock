@@ -4,6 +4,14 @@
   padding: var(--space-4) var(--space-4) var(--space-8);
 }
 
+/* 보유·포착 2단 보드가 좌우 분할 레이아웃을 쓰는 시점에
+   40rem 제약을 풀어 준다 — 헤더·배너·카드는 여전히 중앙 정렬된다. */
+@media (min-width: 1024px) {
+  .page {
+    max-width: 72rem;
+  }
+}
+
 /* ── 헤더: 좁은 화면에서 두 줄로 접힌다 ─────────────────── */
 .header {
   display: flex;
