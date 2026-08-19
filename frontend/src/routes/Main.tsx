@@ -8,12 +8,14 @@ import { SafetyBanners } from '../components/SafetyBanners'
 import { PositionList } from '../components/PositionList'
 import { RegimeBadge } from '../components/RegimeBadge'
 import { StatusBar } from '../components/StatusBar'
+import { TrackRecordCard } from '../components/TrackRecordCard'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { WatchlistPanel } from '../components/WatchlistPanel'
 import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
 import { useNow } from '../hooks/useNow'
 import { usePositions } from '../hooks/usePositions'
+import { useFills } from '../hooks/useFills'
 import { useRegime } from '../hooks/useRegime'
 import { useWatchlist } from '../hooks/useWatchlist'
 import type { Theme } from '../hooks/useTheme'
@@ -54,6 +56,8 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   const risk = useDailyRisk(client, dryRun)
   const positions = usePositions(client, dryRun)
   const watchlist = useWatchlist(client, dryRun)
+  // 5분 폴링 — 실현손익은 "지금 이 순간" 값이 결정적이지 않다(§1.7).
+  const fills = useFills(client, dryRun)
 
   const hb = heartbeat.data
   const freshness = freshnessOf(hb?.last_seen_at, now)
@@ -139,6 +143,7 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
         <DailyRiskCard state={risk} />
         <PositionList state={positions} />
         <WatchlistPanel state={watchlist} />
+        <TrackRecordCard state={fills} />
       </div>
 
       <Disclaimer />
