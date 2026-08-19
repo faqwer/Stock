@@ -12,8 +12,8 @@ import styles from './TrackRecordCard.module.css'
  *
  * **좌표계**: 고정 viewBox + `preserveAspectRatio="none"` 으로 컨테이너를 채운다. 선 두께는
  * `vector-effect="non-scaling-stroke"` 가 지켜 주고, 마커 원은 가로세로 스케일 차만큼
- * 타원이 되지만(최대 1.3배) 육안으로 드러나지 않는 수준이다 — 반응형 폭을 재려고
- * ResizeObserver 를 들이는 것보다 싸다.
+ * 타원이 되는데 슬롯 높이가 고정(140/200px)이라 **폭이 넓을수록 커진다**(900px 폭이면 1.5배).
+ * ResizeObserver 를 들이기 전에 실기기에서 눈에 띄는지 먼저 본다.
  *
  * 좌표 계산은 `lib/chartGeometry.ts` 가 소유한다(테스트 대상 · SVG 의 y 반전을 틀리면
  * 번 것이 잃은 것처럼 그려진다).
@@ -69,7 +69,14 @@ export function TrackRecordChart({
       )}
 
       {single ? (
-        <circle className={styles.pointOnly} cx={points[0].x} cy={points[0].y} r={4} />
+        /* 점 1개이거나 모든 체결이 같은 시각이라 선을 그릴 수 없다. **마지막 점**을 찍는다 —
+           첫 점을 찍으면 같은 시각 체결이 여러 건일 때 최종 누적이 화면에서 사라진다. */
+        <circle
+          className={styles.pointOnly}
+          cx={points[points.length - 1].x}
+          cy={points[points.length - 1].y}
+          r={4}
+        />
       ) : (
         <polyline
           className={`${styles.curve} ${strokeClass}`}

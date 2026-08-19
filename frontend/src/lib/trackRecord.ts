@@ -62,6 +62,20 @@ function hasUsablePnl(f: FillWithOrder): boolean {
  * **pnl 은 보지 않는다** — `pnl IS NULL` 인 매도는 "체결가 불명" 배지로 따로 세야 하므로
  * 여기서 걸러 버리면 그 건수가 사라진다.
  */
+/**
+ * 거래 하나의 손익률 % — `pnl / (avg_buy_price × qty) × 100` (§1.2.1).
+ *
+ * **집계와 표가 이 함수 하나를 쓴다.** 수식을 두 곳에 두면 한쪽만 고쳐도 조용히 갈린다 —
+ * 실제로 세션 3 리뷰에서 표 쪽만 비유한값 가드가 빠져 있는 것이 발견됐다.
+ * 취득원가가 없거나 0 이면 % 를 만들 수 없다(0 으로 채우지 않는다).
+ */
+export function tradePctOf(f: FillWithOrder): number | null {
+  if (!hasUsablePnl(f)) return null
+  const base = Number(f.avg_buy_price ?? 0) * Number(f.qty)
+  if (!Number.isFinite(base) || base <= 0) return null
+  return (Number(f.pnl) / base) * 100
+}
+
 function isValidSell(f: FillWithOrder): boolean {
   return f.side === 'sell' && f.qty > 0 && kstDate(f.filled_at) !== null
 }
@@ -159,7 +173,9 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
   // pnl IS NULL인 sell fill 먼저 세기
   let nullPnlCount = 0
   for (const f of fills) {
-    if (isValidSell(f) && f.pnl == null) {
+    // null 뿐 아니라 비유한값(numeric 'NaN')도 센다 — 둘 다 지표에서 빠지는데
+    // 한쪽만 세면 화면에 흔적 없이 사라지는 체결이 생긴다.
+    if (isValidSell(f) && !hasUsablePnl(f)) {
       nullPnlCount += 1
     }
   }
@@ -207,7 +223,7 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
   for (const f of sells) {
     const pnl = Number(f.pnl) // not null: 위에서 필터됨
     const base = Number(f.avg_buy_price ?? 0) * Number(f.qty)
-    const tradePct = base > 0 ? (pnl / base) * 100 : null
+    const tradePct = tradePctOf(f)
 
     totalPnl += pnl
     if (Number.isFinite(base) && base > 0) totalBase += base
@@ -313,7 +329,8 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
  * 20칸 중 절반이 빈 행이 되면 성과를 읽는 목적이 흐려진다.
  *
  * **`pnl` 이 없는 매도는 넣는다.** 지표에서는 빠지지만(§2 불변식 2) "체결은 있었다" 는
- * 사실 자체가 이력이고, 손익 칸만 `—` 로 두면 배지의 건수와 표가 서로를 설명한다.
+ * 사실 자체가 이력이고, 손익 칸은 `—` 로 남는다. (상한 20건 밖으로 밀린 불명 건은 표에
+ * 안 보인다 — 배지 건수와 표의 행 수가 항상 맞지는 않는다.)
  * `filled_at` 파싱 실패·`qty=0` 은 제외한다 — 시간축이 없거나 체결이 아니다.
  */
 export function recentSells(fills: FillWithOrder[], limit = 20): FillWithOrder[] {

@@ -212,6 +212,10 @@
   border-collapse: collapse;
   font-size: 0.8125rem;
   white-space: nowrap;
+  /* ★ 색을 `td` 에 걸지 마라. `.table td` 는 특이성 (0,1,1) 이라 셀에 붙는 단일 클래스
+     (`panels.up`·`.timeCell`·`.strategyCell`)를 전부 이겨 **손익 부호 색이 죽는다.**
+     표에 걸어 두면 상속이라, 셀 클래스의 직접 적용이 항상 우선한다. */
+  color: var(--color-text-primary);
 }
 
 .table th {
@@ -225,7 +229,6 @@
 
 .table td {
   padding: var(--space-2);
-  color: var(--color-text-primary);
   border-bottom: 1px solid var(--color-border);
   vertical-align: top;
 }

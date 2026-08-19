@@ -1,4 +1,5 @@
 import type { FillWithOrder } from '../lib/types'
+import { tradePctOf } from '../lib/trackRecord'
 import { DASH, formatPnlPair, krw, num, timeLabel } from '../lib/format'
 import panels from './panels.module.css'
 import styles from './TrackRecordCard.module.css'
@@ -36,11 +37,12 @@ export function TrackRecordTable({ rows }: { rows: FillWithOrder[] }) {
         </thead>
         <tbody>
           {rows.map((r) => {
-            const pnl = r.pnl == null ? null : Number(r.pnl)
-            const base = Number(r.avg_buy_price ?? 0) * Number(r.qty)
-            // % 는 취득원가가 있을 때만 만든다 — 없는 값을 0% 로 채우면 지표와 표가 어긋난다.
-            const pct = pnl != null && base > 0 ? (pnl / base) * 100 : null
-            const pair = formatPnlPair(pnl, pct)
+            // 비유한값(numeric 'NaN')은 null 과 같이 다룬다 — 가드가 없으면 "NaN원" 이
+            // 그것도 손실 색으로 렌더된다(NaN > 0 이 false 라 down 으로 떨어진다).
+            const raw = r.pnl == null ? null : Number(r.pnl)
+            const pnl = raw != null && Number.isFinite(raw) ? raw : null
+            // % 는 집계와 같은 함수를 쓴다 — 수식을 여기 다시 쓰면 한쪽만 고쳐질 때 갈린다.
+            const pair = formatPnlPair(pnl, tradePctOf(r))
             const tone = pnl == null || pnl === 0 ? '' : pnl > 0 ? panels.up : panels.down
 
             return (

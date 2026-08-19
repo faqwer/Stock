@@ -39,7 +39,7 @@ async function loadTs(rel) {
   return import(`data:text/javascript;base64,${b64}`)
 }
 
-const { computeMetrics, computeMonthly, filterLast30Days, kstDate, recentSells } =
+const { computeMetrics, computeMonthly, filterLast30Days, kstDate, recentSells, tradePctOf } =
   await loadTs('frontend/src/lib/trackRecord.ts')
 const { formatPnlPair } = await loadTs('frontend/src/lib/format.ts')
 const { fetchFills, FILL_LIMIT, ORD_CHUNK } = await loadTs('frontend/src/lib/fillsQuery.ts')
@@ -203,6 +203,18 @@ t('B-7d pnl 이 비유한값이면 지표를 오염시키지 않는다 (엔진 s
   assert.equal(metrics.tradeCount, 3)
   assert.equal(metrics.totalPnlKrw, 10000)
   assert.ok(Number.isFinite(metrics.totalPnlPct))
+  // 지표에서 빠진 건 배지에 남아야 한다 — null 만 세면 흔적 없이 사라지는 체결이 생긴다
+  assert.equal(metrics.nullPnlCount, 2)
+})
+
+t('B-7f tradePctOf 가 집계와 표의 유일한 % 정의다', () => {
+  assert.equal(tradePctOf(fill({ pnl: 2000, avg_buy_price: 10000, qty: 10 })), 2)
+  assert.equal(tradePctOf(fill({ pnl: 1000, avg_buy_price: null })), null)
+  assert.equal(tradePctOf(fill({ pnl: 1000, avg_buy_price: 0 })), null)
+  assert.equal(tradePctOf(fill({ pnl: null })), null)
+  assert.equal(tradePctOf(fill({ pnl: NaN })), null)
+  // 문자열 numeric 도 같은 값을 낸다
+  assert.equal(tradePctOf(fill({ pnl: '2000', avg_buy_price: '10000', qty: 10 })), 2)
 })
 
 t('B-7e numeric 이 문자열로 와도 숫자로 다룬다', () => {
@@ -597,10 +609,8 @@ t('I-27 입력 배열을 뒤집지 않는다 (같은 배열을 집계도 쓴다)
 //    fills 0건 동안에는 화면으로 확인할 수 없다 — y 반전을 틀리면 번 것이 잃은 것처럼 그려진다.
 // ---------------------------------------------------------------------------
 
-const curveOf = (fills) => computeMetrics(fills)
-
 t('J-28 값이 클수록 y 가 작다 (SVG 는 아래로 증가한다)', () => {
-  const { curve, mddRange } = curveOf([at(10, 1000), at(11, 5000), at(12, -3000)])
+  const { curve, mddRange } = computeMetrics([at(10, 1000), at(11, 5000), at(12, -3000)])
   const { points } = curveGeometry(curve, mddRange)
   // 누적 1000 → 6000 → 3000. 최고점(6000)이 화면에서 가장 위여야 한다.
   assert.ok(points[1].y < points[0].y, '더 번 지점이 아래로 갔다 — y 반전 오류')
@@ -609,17 +619,17 @@ t('J-28 값이 클수록 y 가 작다 (SVG 는 아래로 증가한다)', () => {
 })
 
 t('J-29 모든 점이 viewBox 안에 있다', () => {
-  const { curve, mddRange } = curveOf([at(10, -50000), at(11, 120000), at(12, -3000)])
+  const { curve, mddRange } = computeMetrics([at(10, -50000), at(11, 120000), at(12, -3000)])
   const { points, zeroY } = curveGeometry(curve, mddRange)
   for (const p of points) {
-    assert.ok(p.x >= 0 && p.x <= VB_W, `x 이탈: ${p.x}`)
+    assert.ok(p.x >= PAD - 0.001 && p.x <= VB_W - PAD + 0.001, `x 이탈: ${p.x}`)
     assert.ok(p.y >= PAD - 0.001 && p.y <= VB_H - PAD + 0.001, `y 이탈: ${p.y}`)
   }
   assert.ok(zeroY >= 0 && zeroY <= VB_H)
 })
 
 t('J-30 본전선은 이익/손실 구간 사이에 놓인다', () => {
-  const { curve, mddRange } = curveOf([at(10, -5000), at(11, 10000)])
+  const { curve, mddRange } = computeMetrics([at(10, -5000), at(11, 10000)])
   const { points, zeroY } = curveGeometry(curve, mddRange)
   // 누적 -5000(손실) → +5000(이익)
   assert.ok(points[0].y > zeroY, '손실 지점이 본전선 위에 있다')
@@ -627,7 +637,7 @@ t('J-30 본전선은 이익/손실 구간 사이에 놓인다', () => {
 })
 
 t('J-31 전 구간이 이익이어도 본전선이 보인다', () => {
-  const { curve, mddRange } = curveOf([at(10, 1000), at(11, 2000)])
+  const { curve, mddRange } = computeMetrics([at(10, 1000), at(11, 2000)])
   const { points, zeroY } = curveGeometry(curve, mddRange)
   assert.ok(zeroY <= VB_H && zeroY >= 0)
   assert.ok(points.every((p) => p.y < zeroY), '이익인데 본전선 아래로 안 갔다')
@@ -635,7 +645,7 @@ t('J-31 전 구간이 이익이어도 본전선이 보인다', () => {
 
 t('J-32 x 는 시간 비례다 — 쉰 기간이 넓게 벌어진다', () => {
   // 8/10, 8/11, 8/31: 앞 두 건은 하루, 뒤는 20일 간격
-  const { curve, mddRange } = curveOf([at(10, 1000), at(11, 1000), at(31, 1000)])
+  const { curve, mddRange } = computeMetrics([at(10, 1000), at(11, 1000), at(31, 1000)])
   const { points } = curveGeometry(curve, mddRange)
   const gap1 = points[1].x - points[0].x
   const gap2 = points[2].x - points[1].x
@@ -643,7 +653,7 @@ t('J-32 x 는 시간 비례다 — 쉰 기간이 넓게 벌어진다', () => {
 })
 
 t('J-33 체결이 한 건이면 가운데 점 하나', () => {
-  const { curve, mddRange } = curveOf([at(10, 1000)])
+  const { curve, mddRange } = computeMetrics([at(10, 1000)])
   const g = curveGeometry(curve, mddRange)
   assert.equal(g.single, true)
   assert.equal(g.points[0].x, VB_W / 2)
@@ -651,21 +661,21 @@ t('J-33 체결이 한 건이면 가운데 점 하나', () => {
 
 t('J-33b 같은 시각 체결만 있으면 선을 그리지 않는다 (0 나눗셈)', () => {
   const same = [fill({ pnl: 1000, ord_no: 'A' }), fill({ pnl: 2000, ord_no: 'B' })]
-  const { curve, mddRange } = curveOf(same)
+  const { curve, mddRange } = computeMetrics(same)
   const g = curveGeometry(curve, mddRange)
   assert.equal(g.single, true)
   assert.ok(g.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)))
 })
 
 t('J-34 MDD 마커가 고점·저점에 놓인다', () => {
-  const { curve, mddRange } = curveOf([at(10, 10000), at(11, -6000), at(12, 5000)])
+  const { curve, mddRange } = computeMetrics([at(10, 10000), at(11, -6000), at(12, 5000)])
   const g = curveGeometry(curve, mddRange)
   assert.deepEqual(g.peak, g.points[0]) // 누적 10000 이 고점
   assert.deepEqual(g.trough, g.points[1]) // 누적 4000 이 저점
 })
 
 t('J-34b 첫 거래가 손실이면 고점 마커가 본전선 위에 온다', () => {
-  const { curve, mddRange } = curveOf([at(10, -8000), at(11, 3000)])
+  const { curve, mddRange } = computeMetrics([at(10, -8000), at(11, 3000)])
   const g = curveGeometry(curve, mddRange)
   assert.equal(g.peak.y, g.zeroY, '원점 고점인데 본전선에 안 놓였다')
 })
@@ -678,7 +688,7 @@ t('J-35 빈 곡선은 점을 내지 않는다', () => {
 })
 
 t('J-36 polyline 속성은 좌표쌍 문자열이다', () => {
-  const { curve, mddRange } = curveOf([at(10, 1000), at(11, 2000)])
+  const { curve, mddRange } = computeMetrics([at(10, 1000), at(11, 2000)])
   const str = toPolylinePoints(curveGeometry(curve, mddRange).points)
   assert.ok(/^[0-9.]+,[0-9.]+ [0-9.]+,[0-9.]+$/.test(str), str)
 })
