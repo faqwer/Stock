@@ -201,6 +201,53 @@
   fill: var(--color-accent);
 }
 
+/* 곡선 범례 — 마커·점선이 무엇인지 화면에 적어 둔다.
+   "이 파란 점선이 뭐냐" 는 질문이 실제로 나왔다. */
+.chartLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-2);
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+
+.legendDot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.legendPeak {
+  background: var(--color-text-muted);
+}
+
+.legendTrough {
+  background: var(--color-down);
+}
+
+.legendLine {
+  width: 1.1rem;
+  height: 0;
+  flex: 0 0 auto;
+  border-top: 1px dashed var(--color-down);
+}
+
+.legendZero {
+  width: 1.1rem;
+  height: 0;
+  flex: 0 0 auto;
+  border-top: 1px dashed var(--color-border-strong);
+}
+
 /* ── 체결 이력 표 (세션 3) ──────────────────────────────── */
 /* 가로 스크롤은 표 안에서만 일어난다 — 페이지 본문이 밀리면 모바일에서 다른 카드까지 흔들린다. */
 .tableWrap {
@@ -405,11 +452,24 @@
   display: flex;
   gap: var(--space-2);
   margin-bottom: var(--space-4);
-  padding-bottom: var(--space-2);
   overflow-x: auto;
   scroll-snap-type: x proximity;
-  /* 스크롤바가 카드에 붙어 값 위로 올라오지 않게 자리를 준다. */
-  scrollbar-width: thin;
+  /* 스크롤바를 감춘다 — 카드 4~5장이면 막대가 값보다 눈에 띈다.
+     대신 마우스로 카드를 끌어 밀 수 있게 했다(터치는 원래 스와이프된다). */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  cursor: grab;
+}
+
+.strategyRow::-webkit-scrollbar {
+  display: none;
+}
+
+.strategyRowDragging {
+  cursor: grabbing;
+  /* 끄는 동안 카드 안 텍스트가 선택되면 드래그가 텍스트 드래그로 새어 나간다. */
+  user-select: none;
+  scroll-snap-type: none;
 }
 
 .strategyCard {

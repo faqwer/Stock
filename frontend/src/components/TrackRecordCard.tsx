@@ -167,6 +167,29 @@ export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }
                 <p className={panels.empty}>체결이 쌓이면 곡선이 그려집니다.</p>
               )}
             </div>
+
+            {/* 마커·점선의 뜻을 화면에 적어 둔다. 안 적으면 "이 파란 점선이 뭐냐" 를
+                사용자가 물어야 알 수 있다 — 실제로 그 질문이 나왔다. */}
+            {all.mddRange != null && (
+              <p className={styles.chartLegend}>
+                <span className={styles.legendItem}>
+                  <span className={`${styles.legendDot} ${styles.legendPeak}`} />
+                  고점
+                </span>
+                <span className={styles.legendItem}>
+                  <span className={`${styles.legendDot} ${styles.legendTrough}`} />
+                  저점
+                </span>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendLine} />
+                  최대 낙폭 구간 {krwSigned(m.mddKrw)}
+                </span>
+                <span className={styles.legendItem}>
+                  <span className={styles.legendZero} />
+                  본전선
+                </span>
+              </p>
+            )}
           </div>
 
           <div className={styles.section}>
