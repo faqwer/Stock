@@ -1,6 +1,6 @@
 # 후보 T-1 — 전략 성과 (Track Record) 화면
 
-**상태:** 세션 1 코드 완료 · **리뷰 미시행**(다음 작업에 이어서) · **크기:** M(세션 4개) · **담당:** `dashboard-designer` (주) · **작성:** 2026-08-18 · **개정:** 2026-08-18 (C-1·C-2·C-3 확정, 월별 표 신설) · **출처 백로그:** [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) §후보 T-1
+**상태:** **세션 1 완료** (리뷰 통과 · 차단 5건 해소 · 2026-08-19) · **크기:** M(세션 4개) · **담당:** `dashboard-designer` (주) · **작성:** 2026-08-18 · **개정:** 2026-08-18 (C-1·C-2·C-3 확정, 월별 표 신설) · **출처 백로그:** [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) §후보 T-1
 
 ---
 
@@ -86,7 +86,12 @@
 - **최근 30일**: `filled_at >= now() - 30d` 로 잘라 같은 지표 8개 를 요약 카드 하나로. 차트 없음.
 - **월별 표**: §1.9 신규 절.
 
-**KST 기준 날짜 자름.** `filled_at` 은 UTC ISO 라 `settle-day.mjs:77` 의 `kstDateOf` 규약과 동일하게 KST 로 변환해서 자른다 — 그러지 않으면 09:00 KST(00:00 UTC) 이전 체결이 전일로 잡혀 "오늘 매매가 없던 날" 이 실제와 다르다.
+**두 축을 섞지 마라 — 30일 자름과 월 경계는 다른 규약이다.**
+
+- **최근 30일 = 롤링 720시간.** `filled_at >= now() - 30d` 그대로이고 **타임존과 무관**하다. 달력일 경계로 자르지 않으므로 `kstDateOf` 와 대조할 대상이 아니다.
+- **월 그룹핑(§1.9)·일자 판정 = KST.** `filled_at` 은 UTC ISO 라 `settle-day.mjs:77` 의 `kstDateOf` 규약과 동일하게 KST 로 변환해서 자른다 — 그러지 않으면 09:00 KST(00:00 UTC) 이전 체결이 전일·전월로 잡혀 실제와 다르다.
+
+(원 스펙은 이 문단이 두 축 모두에 걸리는 것처럼 읽혔다. 세션 1 리뷰에서 코드는 롤링 창이고 주석만 틀렸음이 확인돼, **코드를 두고 문구를 정정**했다.)
 
 ### 1.4 드라이런 격리 — 완전 별개 뷰
 
@@ -162,7 +167,9 @@ TrackRecordCard  ← 신규 (여기 안에 요약·30일·곡선·표·월별표
 
 - 트리거 값: 800 (여유 200 · 페이지네이션 구현·리뷰·배포까지 걸리는 시간에도 상한 미도달)
 - 감시 방법: 스펙 착수 시점 매매 페이스가 확정되면 대략의 도달 예상 월을 계산(예: 하루 3매도 × 20일 = 월 60건 → 800에 약 13개월). 이 시점에 도달하기 전에 재판단 스펙을 연다.
-- **1000 초과의 잠재 결함:** `limit(1000)` 이 조용히 자르면 오래된 fill 이 지표에서 통째로 빠져 누적 손익·MDD 가 실제와 다르다. 대비: `if (fills.length === 1000)` 조건에서 "데이터가 상한에 근접했습니다 — 재판단 필요" 배지를 카드에 붙인다 (§1.11 빈 상태와 별개 배지).
+- **1000 초과의 잠재 결함:** `limit(1000)` 이 조용히 자르면 오래된 fill 이 지표에서 통째로 빠져 누적 손익·MDD 가 실제와 다르다. 대비: `fetchFills` 가 돌려주는 **`limitReached` 플래그**로 "데이터가 상한에 근접했습니다 — 재판단 필요" 배지를 카드에 붙인다 (§1.11 빈 상태와 별개 배지).
+
+**`fills.length === 1000` 으로 판정하지 마라.** 세션 2 가 30일 필터·유효 거래 필터를 거친 배열을 보는 순간 그 조건은 영원히 거짓이 되고, 지표가 실제와 어긋난다는 신호가 화면에서 사라진다(§2 불변식 10 침식). 조회 계층이 이미 판정해 실어 보낸다.
   - 배지 문구: `"체결 기록이 상한 근처입니다(1000/1000). 지표가 실제와 다를 수 있어 재판단이 필요합니다."`
   - 이 배지는 세션 2 UI 에 포함(§6).
 
@@ -287,7 +294,8 @@ TrackRecordCard  ← 신규 (여기 안에 요약·30일·곡선·표·월별표
 ### 신규
 - `frontend/src/components/TrackRecordCard.tsx` — 카드 컴포넌트(요약 그리드 + 30일 배너 + 곡선 + 표 + **월별 표**)
 - `frontend/src/components/TrackRecordCard.module.css` — 그리드·SVG·표·월별 스타일
-- `frontend/src/hooks/useFills.ts` — Supabase `fills` + `orders` 조인 폴링(5분)
+- `frontend/src/lib/fillsQuery.ts` — Supabase `fills` + `orders` 조회·조인 (`dry_run` 필터·청크·상한 판정). **React 를 import 하지 않는다** — 회귀 테스트가 스텁 클라이언트로 `dry_run` 필터를 검증할 수 있어야 하기 때문이다(§4.2 C)
+- `frontend/src/hooks/useFills.ts` — 위를 `usePolled` 로 감싸는 폴링 훅(5분)
 - `frontend/src/lib/trackRecord.ts` — 순수 집계 함수(테스트 대상 · **월별 그룹핑 포함**)
 
 ### 수정
@@ -330,7 +338,7 @@ TrackRecordCard  ← 신규 (여기 안에 요약·30일·곡선·표·월별표
 11. 첫 fill 이 손실이면 MDD = 첫 fill 의 손실
 
 **E. 30일 자름 (1건)**
-12. `filled_at` 이 KST 기준 어제·30일 전 경계에 걸린 fill 처리 (kstDateOf 규약과 동일하게 KST 로 자른다)
+12. 30일 전 경계 앞뒤에 걸린 fill 처리 (**롤링 720시간** · §1.3 — 달력일 경계가 아니다)
 
 **F. 월별 그룹핑 (신규 · 4건)**
 13. UTC 로 자정 근처(예: `2026-08-31T23:00:00Z` = KST 08-01 08:00) fill → **KST 로 자른 `YYYY-MM` 이 `2026-08` 이 아니라 `2026-09`** 로 잡히는지 확인 (월 경계 KST 계약)
@@ -347,7 +355,9 @@ TrackRecordCard  ← 신규 (여기 안에 요약·30일·곡선·표·월별표
 20. `fills` 배열이 빈 리스트 → `computeMetrics(...)` 가 모든 필드 `null` 반환 (0 이 아니라) · 승률·손익비도 `null`
 21. `computeMonthly([])` → 빈 배열 반환 (안내 문구는 컴포넌트가 표시 · 함수는 데이터만)
 
-**총 케이스 수: 21건.** 원래 12건 → 21건.
+**총 케이스 수: 37건.** 원래 12건 → 21건(스펙) → **37건**(세션 1 리뷰가 요구한 회귀 케이스 16건 추가 — 차단 회귀 · 스냅샷 신호 · 스텁 조회 검증).
+
+**테스트는 실물 `.ts` 를 실행한다.** esbuild(vite 전이 의존 · 새 의존성 0)로 타입만 벗겨 data URL 로 import 한다. 로직을 테스트 파일에 복사하면 **집계 코드를 고쳐도 전건 통과라 회귀 가치가 0** 이 된다 — 세션 1 초판이 실제로 그랬고 리뷰가 차단했다.
 
 ### 4.3 기존 테스트 영향
 - `scripts/test-supabase-mirror.mjs` — 영향 없음(스키마 변경 없음).
@@ -355,7 +365,7 @@ TrackRecordCard  ← 신규 (여기 안에 요약·30일·곡선·표·월별표
 - 다른 회귀 테스트 — 영향 없음.
 
 ### 4.4 통과 기준
-- `node scripts/test-track-record.mjs` 통과(21건).
+- `node scripts/test-track-record.mjs` 통과(37건). 선행: `npm --prefix frontend install`.
 - `npx tsc --noEmit` 통과(운영규칙 7 — 로컬 `npm run build` 금지).
 - 사용자 실기기 뷰 확인: (a) 빈 상태 UI 가 3테마·모바일에서 잘리지 않음 (b) 실거래·드라이런 파티션 전환 시 값이 바뀐다 (c) 3테마에서 시각적 붕괴 없음.
 
@@ -387,7 +397,7 @@ TrackRecordCard  ← 신규 (여기 안에 요약·30일·곡선·표·월별표
 
 **세션 분해** (CLAUDE.md 워크플로우 D · 세션당 스펙 1건 원칙 · 각 세션 끝 = 커밋 가능 상태):
 
-### 세션 1 — 데이터 훅 + 집계 함수 + 테스트 (S) — **코드 완료 · 리뷰 미시행 (2026-08-18)**
+### 세션 1 — 데이터 훅 + 집계 함수 + 테스트 (S) — **완료 · 리뷰 통과 (2026-08-19)**
 **완료 정의:**
 - `useFills.ts` 신설 — Supabase `fills` + `orders` 조인 폴링(5분 · dry_run 파티션 · limit 1000)
 - `trackRecord.ts` 순수 집계 함수 — §1.2 지표 8개 + MDD 곡선 + **월별 그룹핑 (§1.9)** + 빈 상태 null 반환 (§1.11)
@@ -398,22 +408,51 @@ TrackRecordCard  ← 신규 (여기 안에 요약·30일·곡선·표·월별표
 - 검증: `node scripts/test-track-record.mjs` + `npx tsc --noEmit`
 - **커밋 지점:** 세션 1 완료 시. UI 는 아직 없으니 사용자 화면은 안 바뀐다(데이터 층만).
 
-**실측 결과 (2026-08-18):**
-- 신설 3개 파일: `frontend/src/hooks/useFills.ts` (82줄) · `frontend/src/lib/trackRecord.ts` (333줄) · `scripts/test-track-record.mjs` (592줄)
-- 수정 2개 파일: `frontend/src/lib/format.ts` (+19줄) · `frontend/src/lib/types.ts` (+8줄)
-- 테스트 44 assertion 전건 통과 · `npx tsc --noEmit` 오류 0
-- 엔진 정합 근거: `scripts/settle-day.mjs:109 estimateRealized` 함수와 동일 정의 (거래 단위 · % 분모 · null 처리 · qty=0 배제 전부 일치)
-- **리뷰 요청 지점 3건** (다음 작업 시 `code-reviewer` + `trading-engineer` 관점 리뷰 대상):
-  1. `useFills.ts` 의 fills · orders 순차 조회 + 클라이언트 조인 방식 (FK 부재로 embedded relationship 불가) — `orders` 조회 실패 시 `reason`·`strategy_tag` 만 null 로 두는 정책이 스펙 §1.1 의 "조인 실패면 null" 규약(`settle-day.mjs:144`) 과 정합
-  2. MDD 계산의 `peak` 초기값 `0` — 첫 fill 이 손실인 경우 원점 대비 손실을 MDD 로 잡음. 스펙 D-11 케이스 (pnl=-8000 → MDD=-8000) 를 기준으로 통과
-  3. `formatPnlPair` 의 음수 부호 `'−'` (유니코드 마이너스 U+2212 · `krwSigned` 규약과 통일) — 세션 2 UI 착수 시 3테마 실제 렌더에서 `font-variant-numeric` 정상 처리 확인 필요
+**실측 결과 (2026-08-18 코드 · 2026-08-19 리뷰):**
+
+- 신설: `frontend/src/lib/fillsQuery.ts` · `frontend/src/hooks/useFills.ts` · `frontend/src/lib/trackRecord.ts` · `scripts/test-track-record.mjs`
+- 수정: `frontend/src/lib/format.ts`(`formatPnlPair`) · `frontend/src/lib/types.ts`(`FillWithOrder`)
+- 회귀 **37건 통과** · `npx tsc --noEmit` 오류 0
+- **뮤테이션 3건으로 테스트의 회귀 가치를 실증**: 승 평균 % 분모를 옛 코드로 되돌림 → 2건 실패 · `orders` 의 `dry_run` 필터 제거 → 2건 실패 · 청크 슬라이스 off-by-one → 1건 실패
+
+**엔진 정합 (`trading-engineer` 리뷰 · 차단 0건).** 합성 `trades.jsonl` 을 미러 매핑에 통과시켜 `settle-day.mjs:109 estimateRealized` 원문과 나란히 실행한 결과가 일치했다(`-20,000원 / -0.49% / 4건 / 불명 1건`). 항목별:
+
+| 항목 | 근거 |
+|------|------|
+| 거래 정의 | `map.mjs:130,135` ↔ `settle-day.mjs:118-120` — 취소(`filledQty=0`)·부분체결이 양쪽에서 같은 방식으로 빠진다 |
+| `pnl` 의미 | `executor.mjs:158` — `(체결가 − 평단) × 수량`. **수수료·거래세 미포함**(엔진 전체가 그렇다). 정의를 바꾸면 카톡과 웹이 갈라진다 |
+| % 분모 | `executor.mjs:261` → `map.mjs:136` ↔ `settle-day.mjs:126` — `avg_buy_price` 는 매도 직전 평단이라 취득원가가 맞다 |
+| KST 월 경계 | `calendar.mjs:37`(en-GB 조립) ↔ `trackRecord.ts`(en-CA) — 결과 문자열 동일 |
+| numeric 문자열 | 전 지점 `Number()` — supabase-js 가 문자열로 줘도 연결 사고 없음 |
+| `dry_run` 파티션 | `map.mjs:140`(레코드별 플래그) ↔ `fillsQuery.ts`(서버측 `eq`) |
+
+**리뷰 차단 5건 — 전부 해소.**
+
+1. `money:` `avgWinPct` 분모가 `winCount` 였다 → `winPctCount`. `avg_buy_price` 가 null/0 인 승 거래가 있으면 평균 승 % 가 실제보다 작게 나왔다
+2. `money:` `avgLossPct` 동일 → `lossPctCount`
+3. `bug:` 테스트가 로직 복붙 사본을 검증했다(44건 통과가 아무것도 보증하지 않았다) → esbuild 로 실물 `.ts` 실행
+4. `bug:` 드라이런 격리가 검증되지 않았다(§1.4 가 "회귀 테스트가 반드시 잡는다"고 약속한 지점) → 조회 로직을 `fillsQuery.ts` 로 분리하고 스텁 클라이언트로 `eq('dry_run', ...)` 를 직접 assert
+5. `bug:` `avg_buy_price = null` 케이스가 없었다(1·2 를 숨긴 바로 그 경로) → B-7b·B-7c
+
+**함께 반영한 것.** `orders` 쿼리에도 `dry_run` 필터 · `ord_no` 200개 청크 분할(URL 길이 상한 414 방지) · 반환을 `{ fills, limitReached, ordersJoinFailed }` 로 · `hasUsablePnl` 가드(엔진 `settle-day.mjs:125` 동형) · MDD 와 평균 패의 `-0` 제거 · `profitFactor` → **`payoffRatio`** 개명(계산은 손익비인데 이름이 통상의 profit factor 였다).
+
+**리뷰 요청 3건 판정.** ① 순차 조회 + 클라이언트 조인 — 정책 안전(`fills` 실패만 전체 실패로 승격 · `settle-day.mjs:144` 규약과 동일). `ord_no|ticker` 복합 키는 엔진보다 정확하다(엔진은 불일치 시 버리고 웹은 맞는 쪽을 찾는다) ② MDD `peak` 초기값 0 — 원점 기준 equity curve 관행, D-11 이 잠근다 ③ `formatPnlPair` 의 U+2212 — `krwSigned` 와 통일 확인. **`pct()` 는 ASCII 하이픈을 내므로 손익 자리에는 `formatPnlPair` 만 쓴다**(세션 2 계약).
+
+**세션 2 로 넘기는 스펙 판단 2건** (자금 경로 아님 · 코드는 현행 유지):
+
+- **`pnl` 이 비유한값(numeric `'NaN'`)인 매도**는 지표에서도 "체결가 불명" 배지에서도 빠진다. 배지 정의(§1.2)가 `IS NULL` 뿐이라 스펙 위반은 아니지만 배제 건수를 과소 계상한다. 데몬 경로로는 도달 불가(미러가 write 시점에 null 로 접는다) — 수기 INSERT 만 트리거
+- **누적 % 는 분자가 전 건, 분모가 `base > 0` 건이다.** `avg_buy_price` 가 비어 있는 거래가 섞이면 % 가 부풀 수 있다. **엔진 `settle-day.mjs:127-131` 이 같은 식**이라 정합은 지켜진 상태이고, 고친다면 엔진과 함께여야 한다
+
+**"전체 누적" 이라는 말의 한계 (세션 2 라벨 결정).** 미러는 최초 기동일부터 push 하고 과거를 백필하지 않는다(`mirror/index.mjs`). `state/mirror-cursor.json` 이 유실되면 그 구간이 영구 구멍으로 남는다. 지금까지 웹은 "오늘" 만 보여줘 이 성질이 드러나지 않았는데 **이 카드가 처음으로 누적 숫자를 주장한다.** 라벨을 `"기록 시작 이후 누적"` 으로 두고 첫 체결일을 함께 표기한다.
 
 ### 세션 2 — 카드 UI: 요약 그리드 + 30일 배너 + 빈 상태 (M)
 **완료 정의:**
 - `TrackRecordCard.tsx` 초기본
 - `TrackRecordCard.module.css` — 그리드(데스크톱 4열/태블릿 3열/모바일 2열) · 원+% 병기 카드 2줄 구조 · 정보밀도 계약 (§1.6)
 - **빈 상태 UI (§1.11)**: 값 자리 `—` · 안내 문구 · 곡선/표 자리만 잡음
-- **재판단 배지 (§1.7)**: `fills.length === 1000` 조건 렌더
+- **재판단 배지 (§1.7)**: `limitReached` 렌더 (**배열 길이로 판정하지 마라** — §1.7)
+- **조인 실패 배지**: `ordersJoinFailed` 가 true 면 "매매 사유·전략을 불러오지 못했습니다 — 지표는 정상입니다". 이 신호에 소비자가 없으면 죽은 필드가 된다
+- **누적 라벨**: `"기록 시작 이후 누적"` + 첫 체결일 병기 (§6 세션 1 "전체 누적의 한계")
 - **체결가 불명 배지** 인라인
 - `Main.tsx` 배치 (`.sections` 아래 · `PositionList`·`WatchlistPanel` 뒤)
 - 3테마 실측 · 모바일 실측 (fills 0건 상태)

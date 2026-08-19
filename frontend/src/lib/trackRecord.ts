@@ -9,7 +9,7 @@
  *   - MDD: 누적 원 기준 peak-to-trough (% MDD 없음 — §1.2 · §2 불변식 6)
  *
  * **불변식(§2):**
- *   1. dry_run 필터는 useFills가 책임진다 — 이 함수는 전달받은 배열만 본다.
+ *   1. dry_run 필터는 fillsQuery.ts가 책임진다 — 이 함수는 전달받은 배열만 본다.
  *   2. pnl IS NULL fill은 지표 어디에도 들어가지 않는다.
  *   3. 거래 정의(`side='sell'` AND `qty > 0`)를 바꾸지 않는다.
  *   4. % 분모는 `avg_buy_price × qty` 합.
@@ -27,10 +27,12 @@ import type { FillWithOrder } from './types'
  * settle-day.mjs의 `kstDateOf` 와 동일 규약 (en-CA = YYYY-MM-DD).
  * 파싱 실패(NaN)면 null 반환 — 호출자가 해당 fill을 배제한다(§1.10).
  */
+const KST_DATE_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' })
+
 export function kstDate(isoStr: string): string | null {
   const t = new Date(isoStr)
   if (Number.isNaN(t.getTime())) return null
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(t)
+  return KST_DATE_FMT.format(t)
 }
 
 /** KST `YYYY-MM` (월). kstDate 성공 전제. */
@@ -44,9 +46,21 @@ function kstMonth(isoStr: string): string | null {
 // ---------------------------------------------------------------------------
 
 /**
- * 유효 거래 판정: side='sell' AND qty > 0 AND pnl IS NOT NULL AND filled_at 파싱 가능.
+ * 지표에 쓸 수 있는 pnl 인가. 엔진 `settle-day.mjs:125`의
+ * `if (!Number.isFinite(t.realizedPnl)) continue` 와 동형이다.
  *
- * - pnl IS NULL인 경우는 여기서 걸러지지 않는다 — computeMetrics에서 별도로 센다.
+ * DB 는 웹에게 신뢰 경계라(수기 INSERT·다른 클라이언트) numeric 'NaN' 이 들어올 수 있다.
+ * 가드가 없으면 그 1건이 전 지표를 NaN 으로 오염시킨다.
+ */
+function hasUsablePnl(f: FillWithOrder): boolean {
+  return f.pnl != null && Number.isFinite(Number(f.pnl))
+}
+
+/**
+ * 거래 하나로 세는가: `side='sell'` AND `qty > 0` AND `filled_at` 파싱 가능 (§2 불변식 3).
+ *
+ * **pnl 은 보지 않는다** — `pnl IS NULL` 인 매도는 "체결가 불명" 배지로 따로 세야 하므로
+ * 여기서 걸러 버리면 그 건수가 사라진다.
  */
 function isValidSell(f: FillWithOrder): boolean {
   return f.side === 'sell' && f.qty > 0 && kstDate(f.filled_at) !== null
@@ -77,8 +91,12 @@ export interface TrackMetrics {
   avgLossKrw: number | null
   /** 패 거래 % 산술평균. null = 패 거래 없음. */
   avgLossPct: number | null
-  /** abs(avgWinKrw / avgLossKrw). null = 평균 승 또는 패가 없음. */
-  profitFactor: number | null
+  /**
+   * 손익비 = abs(평균 승 원 / 평균 패 원) (§1.2). null = 평균 승 또는 패가 없음.
+   *
+   * 통상의 profit factor(Σ이익/Σ손실)가 **아니다** — 스펙이 정의한 것은 payoff ratio 다.
+   */
+  payoffRatio: number | null
   /** 누적 pnl 곡선의 peak→trough 최대 낙폭 (원, 음수 또는 0). null = 데이터 없음. */
   mddKrw: number | null
   /** pnl IS NULL AND side='sell' AND qty > 0 건수 — 지표에서 배제된 수. */
@@ -122,19 +140,19 @@ export interface MonthlyRow {
  * **빈 배열 입력 시 모든 metrics 필드가 null**(§1.11 · §2 불변식 9).
  * `nullPnlCount`는 항상 정수(0 포함).
  *
- * @param fills useFills가 반환한 FillWithOrder 배열 (dry_run 이미 필터됨)
+ * @param fills fetchFills가 반환한 FillWithOrder 배열 (dry_run 이미 필터됨)
  */
 export function computeMetrics(fills: FillWithOrder[]): TrackResult {
   // pnl IS NULL인 sell fill 먼저 세기
   let nullPnlCount = 0
   for (const f of fills) {
-    if (f.side === 'sell' && f.qty > 0 && f.pnl == null) {
+    if (isValidSell(f) && f.pnl == null) {
       nullPnlCount += 1
     }
   }
 
   // 유효 거래 — pnl NOT NULL, qty > 0, side='sell', filled_at 파싱 가능
-  const sells = fills.filter((f) => isValidSell(f) && f.pnl != null)
+  const sells = fills.filter((f) => isValidSell(f) && hasUsablePnl(f))
 
   if (sells.length === 0) {
     return {
@@ -149,7 +167,7 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
         avgWinPct: null,
         avgLossKrw: null,
         avgLossPct: null,
-        profitFactor: null,
+        payoffRatio: null,
         mddKrw: null,
         nullPnlCount,
       },
@@ -166,6 +184,10 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
   let sumWinPct = 0
   let sumLossKrw = 0
   let sumLossPct = 0
+  // ★ % 의 분모는 원의 분모(winCount·lossCount)와 다르다 — avg_buy_price 가 null/0 이면
+  //   그 거래는 % 를 만들 수 없어 합계에 안 들어간다. 같은 분모로 나누면 평균 % 가 작아진다.
+  let winPctCount = 0
+  let lossPctCount = 0
   const perTradePcts: number[] = []
 
   for (const f of sells) {
@@ -180,11 +202,17 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
     if (pnl > 0) {
       winCount += 1
       sumWinKrw += pnl
-      if (tradePct != null) sumWinPct += tradePct
+      if (tradePct != null) {
+        sumWinPct += tradePct
+        winPctCount += 1
+      }
     } else if (pnl < 0) {
       lossCount += 1
       sumLossKrw += pnl
-      if (tradePct != null) sumLossPct += tradePct
+      if (tradePct != null) {
+        sumLossPct += tradePct
+        lossPctCount += 1
+      }
     }
     // pnl == 0: 분모에는 남되 승·패 어디도 아님 (§1.2 table)
   }
@@ -200,10 +228,11 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
     : null
 
   const avgWinKrw = winCount > 0 ? Math.round(sumWinKrw / winCount) : null
-  const avgWinPct = winCount > 0 ? sumWinPct / winCount : null
-  const avgLossKrw = lossCount > 0 ? Math.round(sumLossKrw / lossCount) : null
-  const avgLossPct = lossCount > 0 ? sumLossPct / lossCount : null
-  const profitFactor =
+  const avgWinPct = winPctCount > 0 ? sumWinPct / winPctCount : null
+  // `|| 0` 은 -0 을 0 으로 접는다 — -0 이면 payoffRatio 가 null 이 되고 색 분기도 뒤집힌다
+  const avgLossKrw = lossCount > 0 ? Math.round(sumLossKrw / lossCount) || 0 : null
+  const avgLossPct = lossPctCount > 0 ? sumLossPct / lossPctCount : null
+  const payoffRatio =
     avgWinKrw != null && avgLossKrw != null && avgLossKrw !== 0
       ? Math.abs(avgWinKrw / avgLossKrw)
       : null
@@ -229,7 +258,7 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
   }
 
   // MDD: 음수 원 값(손실이 얼마나 컸나). 손실이 없으면 0.
-  const mddKrw = -Math.round(maxDd)
+  const mddKrw = maxDd > 0 ? -Math.round(maxDd) : 0
 
   return {
     metrics: {
@@ -243,7 +272,7 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
       avgWinPct,
       avgLossKrw,
       avgLossPct,
-      profitFactor,
+      payoffRatio,
       mddKrw,
       nullPnlCount,
     },
@@ -256,10 +285,11 @@ export function computeMetrics(fills: FillWithOrder[]): TrackResult {
 // ---------------------------------------------------------------------------
 
 /**
- * KST 기준 30일 이내 fill만 필터한다.
+ * 최근 30일 fill 만 필터한다 — 스펙 §1.3 `filled_at >= now() - 30d` 그대로.
  *
- * settle-day.mjs의 `kstDateOf` 규약과 동일: UTC ISO → KST 날짜 비교.
- * `filled_at` 파싱 실패 fill은 배제된다(§1.10).
+ * **롤링 720시간 창이지 KST 달력일 경계가 아니다.** 타임존과 무관하므로
+ * `kstDateOf` 규약(월 그룹핑·§1.9)과는 다른 축이다 — 혼동하지 마라.
+ * `filled_at` 파싱 실패 fill 은 배제된다(§1.10).
  *
  * @param fills 전체 fill 배열
  * @param nowMs 기준 시각 ms (테스트 주입용, 기본값 Date.now())
@@ -285,15 +315,13 @@ export function filterLast30Days(fills: FillWithOrder[], nowMs = Date.now()): Fi
  * - pnl IS NULL인 sell은 이 함수에서도 지표 배제(§2 불변식 2).
  */
 export function computeMonthly(fills: FillWithOrder[]): MonthlyRow[] {
-  if (fills.length === 0) return []
-
-  // 유효 거래만 추출 (pnl NOT NULL)
-  const sells = fills.filter((f) => isValidSell(f) && f.pnl != null)
+  // 유효 거래만 추출 (pnl NOT NULL · 유한값)
+  const sells = fills.filter((f) => isValidSell(f) && hasUsablePnl(f))
 
   // 월별 그룹핑
   const groups = new Map<
     string,
-    { pnlSum: number; baseSum: number; count: number; winCount: number; perTradePcts: number[] }
+    { pnlSum: number; baseSum: number; count: number; winCount: number }
   >()
 
   for (const f of sells) {
@@ -302,17 +330,13 @@ export function computeMonthly(fills: FillWithOrder[]): MonthlyRow[] {
 
     const pnl = Number(f.pnl)
     const base = Number(f.avg_buy_price ?? 0) * Number(f.qty)
-    const tradePct = base > 0 ? (pnl / base) * 100 : null
 
-    if (!groups.has(month)) {
-      groups.set(month, { pnlSum: 0, baseSum: 0, count: 0, winCount: 0, perTradePcts: [] })
-    }
-    const g = groups.get(month)!
+    let g = groups.get(month)
+    if (!g) groups.set(month, (g = { pnlSum: 0, baseSum: 0, count: 0, winCount: 0 }))
     g.pnlSum += pnl
     if (Number.isFinite(base) && base > 0) g.baseSum += base
     g.count += 1
     if (pnl > 0) g.winCount += 1
-    if (tradePct != null) g.perTradePcts.push(tradePct)
   }
 
   const rows: MonthlyRow[] = []

@@ -1,6 +1,10 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 T-1 세션 1 리뷰 + 세션 2 착수** ([`WORK-2026-08-18-candidate-t1-track-record.md`](docs/WORK-2026-08-18-candidate-t1-track-record.md), 크기 M·**세션 4개** · **세션 1 코드 완료 · 리뷰 미시행**). 세션 1 산출: `frontend/src/hooks/useFills.ts` · `frontend/src/lib/trackRecord.ts` · `scripts/test-track-record.mjs`(44 assertion 전건 통과) · `format.ts`·`types.ts` +27줄. 엔진 정합 근거는 `settle-day.mjs:109 estimateRealized` 와 동일 정의. **리뷰는 `code-reviewer` + `trading-engineer` 관점 필수**(스펙 §7 · 리뷰 요청 지점 3건은 스펙 세션 1 표에 잠겨 있다). 리뷰 통과 후 세션 2(카드 UI + 30일 배너 + 빈 상태 UI + `Main.tsx` 배치 + 3테마·모바일 실측)로 이어간다. **SSOT = Supabase `fills` + `orders` 조인 클라이언트 집계**(RPC·마이그레이션 없음 · 스키마 v6 유지). **드라이런 완전 격리**(기존 `DryRunToggle` 재사용). `Main.tsx` 새 카드 · URL 라우팅 없음 · SVG polyline 곡선(라이브러리 0). **`fills` 0건에서 시작 → 빈 상태 UI 가 1급 시나리오**(§1.11). **원+% 병기**(2줄 카드 · MDD 만 원) · **월별 성과 표 초기 포함**(§1.9 · 4컬럼 · KST 월 경계). 다음 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) §후보 T. **가져오지 않는 것: 웹 자동매매 START·전략 선택**(RLS 로 DB 강제) · **옵션·선물**(SystemDesign §4.4). F(`live` 스펙)는 사용자 승인 대기.
+> **다음 작업:** **후보 T-1 세션 2 — 카드 UI** ([`WORK-2026-08-18-candidate-t1-track-record.md`](docs/WORK-2026-08-18-candidate-t1-track-record.md), 크기 M·**세션 4개** · **세션 1 완료·리뷰 통과 2026-08-19**). 데이터 층은 끝났다 — `fillsQuery.ts`(조회·조인·`dry_run`·청크) · `useFills.ts`(5분 폴링) · `trackRecord.ts`(집계) · `format.ts:formatPnlPair` · 회귀 **37건**(esbuild 로 실물 `.ts` 실행 · 뮤테이션 3건으로 검출력 실증). 세션 2 는 `TrackRecordCard` + 요약 그리드 + 30일 배너 + **빈 상태 UI** + `Main.tsx` 배치 + 3테마·모바일 실측 + `shared/glossary.json` 용어 추가.
+>
+> **세션 2 가 밟기 쉬운 것 — 전부 세션 1 리뷰가 잠근 지점이다:** **상한 배지는 `limitReached` 로 그린다**(`fills.length === 1000` 으로 판정하면 필터된 배열에서 영원히 안 뜬다 · §2 불변식 10) · **손익 자리에는 `formatPnlPair` 만 쓴다**(`pct()` 는 ASCII 하이픈이라 한 카드에서 마이너스 글리프가 갈린다) · **`ordersJoinFailed` 에 소비자를 만든다**(안 만들면 죽은 필드) · **누적 라벨은 "기록 시작 이후 누적"**(미러가 과거를 백필하지 않아 `trades.jsonl` 과 다를 수 있다) · **값 자리는 `—`**(0원·0% 를 큰 숫자로 쓰면 "손익 0" 으로 오독된다 · `fills` 0건이 1급 시나리오다).
+>
+> **SSOT = Supabase `fills` + `orders` 조인 클라이언트 집계**(RPC·마이그레이션 없음 · 스키마 v6 유지). **드라이런 완전 격리**(기존 `DryRunToggle` 재사용). `Main.tsx` 새 카드 · URL 라우팅 없음 · SVG polyline 곡선(라이브러리 0). **원+% 병기**(2줄 카드 · MDD 만 원) · **월별 성과 표 초기 포함**(§1.9 · 4컬럼 · KST 월 경계 · 30일 자름은 롤링 720시간으로 **다른 축**이다). 다음 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) §후보 T. **가져오지 않는 것: 웹 자동매매 START·전략 선택**(RLS 로 DB 강제) · **옵션·선물**(SystemDesign §4.4). F(`live` 스펙)는 사용자 승인 대기.
 >
 > **이행 단계 (SystemDesign §12):** ~~`0`~~ → ~~`0.5`~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → ~~`5` 장애 방어~~. **이행 경로는 전부 닫혔다** — 남은 것은 `live` 승인 스펙과 백로그다.
 > **각 단계 끝에서 시스템이 정합적이었다.** 이 원칙은 앞으로의 작업에도 그대로 적용한다.
@@ -229,6 +233,8 @@ node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run 
                                           #   (QR payload 케이스가 gui/dist/main/qrOnboarding.js를 읽는다)
 node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glossary.json을 직접 읽는다
 node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
+node scripts/test-track-record.mjs        # 37건. 선행: npm --prefix frontend install
+                                          #   (esbuild로 .ts를 메모리에서 import — 빌드 산출물이 안 남는다)
 ```
 
 ---
@@ -240,7 +246,7 @@ node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디�
 - `engine/` — 데몬·리스크 판정·KIS 연동·카톡 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 장전 브리핑·**익일 라인 재배치** 실행 + 로컬 설정(`.env` 편집) + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(`frontend/src`를 alias로 빌려 쓰지 마라 — 두 트리는 목적이 다르다). 런타임 의존성 0 · 번들 의존성은 `qrcode-generator` 하나. **`npm run electron:build`로 NSIS 설치본을 만든다**(`engine/`·`scripts/`·`supabase/`가 `extraResources`로 동봉된다)
 - `shared/` — **두 프런트가 함께 읽는 데이터.** 지금은 `glossary.json`(용어 사전) 하나뿐이다. 리포 루트에 두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/`와 `frontend/`의 빌드 설정이 얽힌다)
-- `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 5종
+- `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 6종
 - `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v7 (데몬이 자동 적용) + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function — **배포는 사용자 CLI**, `--no-verify-jwt`)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). **S3~S7로 화면이 다 찼다**: 온보딩 · 메인(헤더·국면·일일리스크·포지션·관심종목·상세 오버레이) · 로그. **URL 라우팅을 쓰지 않는다**(fragment를 QR payload와 매직링크 토큰이 이미 쓴다) — 화면 전환은 상태로 가른다. **새 화면에는 `StatusBar`·`SafetyBanners`를 반드시 단다**(§7). **`https://stock-faqwer.vercel.app/`에 배포돼 실기기 실측까지 끝났다**(S10). 빌드는 Vercel이 한다(푸시가 곧 배포다) — 타입 확인은 `npx tsc --noEmit`
 

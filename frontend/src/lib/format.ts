@@ -64,8 +64,11 @@ export function formatPnlPair(
 ): { line1: string; line2: string } {
   if (krwVal == null && pctVal == null) return { line1: DASH, line2: DASH }
   const line1 = krwSigned(krwVal)
-  const line2 = pctVal == null ? DASH : `${pctVal >= 0 ? (pctVal > 0 ? '+' : '') : '−'}${Math.abs(pctVal).toFixed(2)}%`
-  return { line1, line2 }
+  if (pctVal == null) return { line1, line2: DASH }
+  // 음수는 U+2212(−). `krwSigned` 와 같은 글리프다 — `pct()` 는 toFixed 라 ASCII '-' 를 내므로
+  // **손익이 나오는 자리에는 이 함수만 쓴다**(한 카드에 섞으면 마이너스 모양이 갈린다).
+  const sign = pctVal > 0 ? '+' : pctVal < 0 ? '−' : ''
+  return { line1, line2: `${sign}${Math.abs(pctVal).toFixed(2)}%` }
 }
 
 /** timestamptz → 로컬 시각 `08-12 15:40:12`. */
