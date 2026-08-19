@@ -1,10 +1,8 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 T-1 세션 3 리뷰 + 세션 4 착수** ([`WORK-2026-08-18-candidate-t1-track-record.md`](docs/WORK-2026-08-18-candidate-t1-track-record.md), 크기 M·**세션 4개** · **세션 1·2 완료·리뷰 통과 · 세션 3 코드 완료·리뷰 미시행 2026-08-19**). 세션 3 산출: `lib/chartGeometry.ts`(좌표 순수 함수) · `TrackRecordChart.tsx`(SVG polyline·MDD 마커) · `TrackRecordTable.tsx`(최근 20건) · 회귀 **57건**. **커밋 전 리뷰가 남았다.** 데이터 층은 끝났다 — `fillsQuery.ts`(조회·조인·`dry_run`·청크) · `useFills.ts`(5분 폴링) · `trackRecord.ts`(집계) · `format.ts:formatPnlPair` · 회귀 **37건**(esbuild 로 실물 `.ts` 실행 · 뮤테이션 3건으로 검출력 실증). 세션 4 는 월별 성과 표(§1.9 · 4컬럼 · 데스크톱 표/모바일 카드 스택 · `min-width: 640px`)이고, 그것으로 T-1 이 끝난다 — 스펙을 `docs/archive/` 로 옮긴다.
+> **다음 작업:** **사용자 지시 대기.** 후보 T-1(전략 성과 화면)이 2026-08-19 에 끝났고 진행 중인 스펙이 없다. 백로그([`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md))에서 다음 후보를 고른다 — **T-2(운용 원칙)·T-3(신호 레이더)·T-4** 가 T 트랙에 남았고, 그 밖에 웹 용어 가이드·후보 P(차트) 등이 있다. **장전 브리핑 트랙은 보류다**(아래 참조 · 자발적 재개 금지).
 >
-> **세션 2 가 밟기 쉬운 것 — 전부 세션 1 리뷰가 잠근 지점이다:** **상한 배지는 `limitReached` 로 그린다**(`fills.length === 1000` 으로 판정하면 필터된 배열에서 영원히 안 뜬다 · §2 불변식 10) · **손익 자리에는 `formatPnlPair` 만 쓴다**(`pct()` 는 ASCII 하이픈이라 한 카드에서 마이너스 글리프가 갈린다) · **`ordersJoinFailed` 에 소비자를 만든다**(안 만들면 죽은 필드) · **누적 라벨은 "기록 시작 이후 누적"**(미러가 과거를 백필하지 않아 `trades.jsonl` 과 다를 수 있다) · **값 자리는 `—`**(0원·0% 를 큰 숫자로 쓰면 "손익 0" 으로 오독된다 · `fills` 0건이 1급 시나리오다).
->
-> **SSOT = Supabase `fills` + `orders` 조인 클라이언트 집계**(RPC·마이그레이션 없음 · 스키마 v6 유지). **드라이런 완전 격리**(기존 `DryRunToggle` 재사용). `Main.tsx` 새 카드 · URL 라우팅 없음 · SVG polyline 곡선(라이브러리 0). **원+% 병기**(2줄 카드 · MDD 만 원) · **월별 성과 표 초기 포함**(§1.9 · 4컬럼 · KST 월 경계 · 30일 자름은 롤링 720시간으로 **다른 축**이다). 다음 [`WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) §후보 T. **가져오지 않는 것: 웹 자동매매 START·전략 선택**(RLS 로 DB 강제) · **옵션·선물**(SystemDesign §4.4). F(`live` 스펙)는 사용자 승인 대기.
+> **T-1 이 남긴 것 — 다음 화면 작업이 그대로 밟는다:** 웹 지표는 **Supabase 조인 + 클라이언트 집계**로 끝낸다(RPC·마이그레이션 0 · 스키마 v6 유지) · **`.module.css` 에서 `td`/`th` 에 `color` 를 걸지 마라**(특이성 (0,1,1) 이라 셀의 `panels.up`/`down` 을 이겨 손익 부호 색이 죽는다 — T-1 에서 두 번 밟았다) · **원+% 는 어느 폭에서도 세로 2줄** · **손익 자리에는 `formatPnlPair` 만**(`pct()` 는 ASCII 하이픈이라 글리프가 갈린다) · **빈 값은 `—`, 0 으로 채우지 마라** · **회귀 테스트는 실물 `.ts` 를 esbuild 로 실행한다**(`scripts/test-track-record.mjs` 58건 — 로직을 테스트 파일에 복사하면 회귀 가치가 0 이 된다).
 >
 > **이행 단계 (SystemDesign §12):** ~~`0`~~ → ~~`0.5`~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → ~~`5` 장애 방어~~. **이행 경로는 전부 닫혔다** — 남은 것은 `live` 승인 스펙과 백로그다.
 > **각 단계 끝에서 시스템이 정합적이었다.** 이 원칙은 앞으로의 작업에도 그대로 적용한다.
@@ -54,7 +52,7 @@
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-4 는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9 와 함께 다시 판단한다. **소멸: I·H-2**(`/api/quote` 폐기) · **O-4**(`webPush.ts` 폐기). **H-3(빠른 종목 전환 시 호출 겹침)은 소멸했으나 후보 P 가 부활시킨다** — 상세는 백로그. **후보 P 의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(쓸 수 있는 건 `lightweight-charts` 뿐이고 진짜 병목은 시세 IPC 경로다).
 > **웹 용어 가이드**(후속 세션 후보): 사전은 이미 있고 GUI만 붙었다. **착수 전 Vercel의 "Include source files outside of the Root Directory" 확인이 선행**이다(꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다 · 켜면 끝 · 비용 0).
 >
-> **직전 종결:** **후보 U — 감시자 미기동 경보(v8)** (2026-08-18, 코드 `b9e204f` · 부분 실측 통과) — v7 `check_daemon_alive()` 를 `create or replace` 로 확장. 6조건 AND(평일 SQL dow + 하트비트 `is_trading_day is true` + `dry_run=false` + 09:15 이후 + 포지션 있음 + `stale_alerted_at is null`) · v7 stale 경로가 먼저, v8 은 v7 이 안 잡은 경로만. 하이브리드 요일 판정(SQL 이 주말 직접 · 하트비트가 공휴일)으로 **alert fatigue 근본 차단**. 리뷰 1차 차단 2건(원인 SQL 한 줄 · `v_running is not true` 누락) → 재리뷰 통과 차단 0. 회귀 173 → **215건**(헬퍼가 SQL if 사슬을 1:1 미러). **오늘 실측 통과: 마이그레이션 실 DB 적용 · 컬럼 생성 · 감시자 발송 경로 활성 · 무경보 로직 실증(포지션 0종 하 크론 다중 사이클 `stale_alerted_at` null 유지).** 나머지 4/6 항목은 실 데몬 부팅·포지션 자연 매매·정상 종료 뒤 익일 09:15(스펙 §⑤-2). 그 앞은 **자동 실행 S1 — 데몬 자동 START** (2026-08-18, `bcd50ef`) — GUI 08:50 자동 spawn · `checkStartBlocked` 필수 · staleToday 배지.
+> **직전 종결:** **후보 T-1 — 전략 성과(Track Record) 화면** (2026-08-19, `f2aa019` + 세션 4) — 메인 화면에 `TrackRecordCard`. 요약 지표 8개 + 30일 밴드 + 누적 손익 곡선(SVG polyline · 라이브러리 0) + 체결 이력 20건 + 월별 표. 세션 4개 전부 리뷰 통과했고 **차단이 9건 나왔다**: 승/패 평균 % 분모가 전 건이라 평단 없는 거래가 평균을 끌어내렸고(`money:` 2건), 테스트가 로직 복붙 사본을 검증해 **44건 통과가 아무것도 보증하지 않았고**, 드라이런 격리가 한 번도 검증되지 않았고, `.table td { color }` 가 손익 부호 색을 죽였고(같은 함정을 세션 4 에서 반복), 표에만 NaN 가드가 없어 "NaN원" 이 손실 색으로 나왔다. **뮤테이션 4건으로 테스트 검출력을 실증**(분모·`dry_run` 필터·청크 off-by-one·SVG y 반전). 회귀 **58건**. **`fills` 0건 상태로 배포** — 곡선·표의 실제 렌더는 정규장 첫 매도 뒤에 확인된다. 그 앞은 **후보 U — 감시자 미기동 경보(v8)** (2026-08-18, `b9e204f`) — v7 을 `create or replace` 로 확장, 6조건 AND, 하이브리드 요일 판정으로 alert fatigue 차단. 부분 실측 통과(무경보 로직 실증).
 > **더 앞의 이력은 여기 쌓지 않는다** — [`docs/archive/`](docs/archive/)의 스펙과 git 히스토리가 갖는다. 이 줄은 **직전 2건까지만** 유지한다.
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락).
@@ -247,8 +245,8 @@ node scripts/test-track-record.mjs        # 37건. 선행: npm --prefix frontend
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 장전 브리핑·**익일 라인 재배치** 실행 + 로컬 설정(`.env` 편집) + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(`frontend/src`를 alias로 빌려 쓰지 마라 — 두 트리는 목적이 다르다). 런타임 의존성 0 · 번들 의존성은 `qrcode-generator` 하나. **`npm run electron:build`로 NSIS 설치본을 만든다**(`engine/`·`scripts/`·`supabase/`가 `extraResources`로 동봉된다)
 - `shared/` — **두 프런트가 함께 읽는 데이터.** 지금은 `glossary.json`(용어 사전) 하나뿐이다. 리포 루트에 두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/`와 `frontend/`의 빌드 설정이 얽힌다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 6종
-- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v7 (데몬이 자동 적용) + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function — **배포는 사용자 CLI**, `--no-verify-jwt`)
-- `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). **S3~S7로 화면이 다 찼다**: 온보딩 · 메인(헤더·국면·일일리스크·포지션·관심종목·상세 오버레이) · 로그. **URL 라우팅을 쓰지 않는다**(fragment를 QR payload와 매직링크 토큰이 이미 쓴다) — 화면 전환은 상태로 가른다. **새 화면에는 `StatusBar`·`SafetyBanners`를 반드시 단다**(§7). **`https://stock-faqwer.vercel.app/`에 배포돼 실기기 실측까지 끝났다**(S10). 빌드는 Vercel이 한다(푸시가 곧 배포다) — 타입 확인은 `npx tsc --noEmit`
+- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v8 (데몬이 자동 적용) + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function — **배포는 사용자 CLI**, `--no-verify-jwt`)
+- `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). 온보딩 · 메인(헤더·국면·일일리스크·포지션·관심종목·상세 오버레이·**전략 성과**) · 로그. **URL 라우팅을 쓰지 않는다**(fragment를 QR payload와 매직링크 토큰이 이미 쓴다) — 화면 전환은 상태로 가른다. **새 화면에는 `StatusBar`·`SafetyBanners`를 반드시 단다**(§7). **`https://stock-faqwer.vercel.app/`에 배포돼 실기기 실측까지 끝났다**(S10). 빌드는 Vercel이 한다(푸시가 곧 배포다) — 타입 확인은 `npx tsc --noEmit`
 
 ### 문서 지도
 
@@ -257,7 +255,7 @@ node scripts/test-track-record.mjs        # 37건. 선행: npm --prefix frontend
 | `CLAUDE.md` (이 파일) | 오케스트레이션 규칙. **매 세션 로드되므로 얇게 유지한다** |
 | [`docs/SystemDesign.md`](docs/SystemDesign.md) | **재설계 이후 SSOT** — 배포·데이터 모델·신뢰 경계·화면·이행 경로 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 엔진 내부 — 상태 스키마·KIS API·리스크 로직·카톡·안전장치 |
-| `docs/WORK-*.md` | 살아 있는 스펙 6건 — 장전 룰화·2단계 트리거(**보류**) · **후보 S(동결 — `live` 와 함께)** · **자동 실행(진행)** · 후보 H(재판단) · 백로그 |
-| [`docs/archive/`](docs/archive/) | 종결 스펙 24건(+README). **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다**(단계 1·2·2.5 스펙은 예외로 현행과 어긋나지 않는다) |
+| `docs/WORK-*.md` | 살아 있는 스펙 5건 — 장전 룰화·2단계 트리거(**보류**) · **후보 S(동결 — `live` 와 함께)** · **자동 실행(S2 실측 대기)** · 후보 H(재판단) · 백로그 |
+| [`docs/archive/`](docs/archive/) | 종결 스펙 25건(+README). **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다**(단계 1·2·2.5 스펙은 예외로 현행과 어긋나지 않는다) |
 
 **두 설계 문서가 겹치면 `SystemDesign.md`가 이긴다.** 2026-08-10 재설계 이후 문서이기 때문이다. `ARCHITECTURE.md`의 배포·디렉토리 서술에는 재설계 이전 상태가 남아 있을 수 있다.

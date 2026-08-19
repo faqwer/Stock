@@ -3,12 +3,14 @@ import type { PolledState } from '../hooks/usePolled'
 import { FILL_LIMIT, type FillsSnapshot } from '../lib/fillsQuery'
 import {
   computeMetrics,
+  computeMonthly,
   filterLast30Days,
   kstDate,
   recentSells,
   type TrackMetrics,
 } from '../lib/trackRecord'
 import { TrackRecordChart } from './TrackRecordChart'
+import { TrackRecordMonthly } from './TrackRecordMonthly'
 import { TrackRecordTable } from './TrackRecordTable'
 import { DASH, formatPnlPair, krwSigned, num } from '../lib/format'
 import panels from './panels.module.css'
@@ -45,6 +47,7 @@ export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }
   const sinceDate = since ? kstDate(since) : null
   // 표는 지표와 다른 모수를 쓴다 — pnl 불명 매도도 "체결은 있었다" 는 이력이라 남긴다(§1.6 ③).
   const rows = useMemo(() => recentSells(fills ?? []), [fills])
+  const monthly = useMemo(() => computeMonthly(fills ?? []), [fills])
 
   return (
     <section className={panels.card}>
@@ -160,8 +163,17 @@ export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }
           </div>
 
           <div className={styles.section}>
-            <h3 className={styles.sectionTitle}>월별 성과</h3>
-            <p className={panels.empty}>월별 성과가 없습니다.</p>
+            <div className={styles.sectionHead}>
+              <h3 className={styles.sectionTitle}>월별 성과</h3>
+              {monthly.length > 0 && (
+                <span className={panels.cardMeta}>{monthly.length}개월</span>
+              )}
+            </div>
+            {monthly.length > 0 ? (
+              <TrackRecordMonthly rows={monthly} />
+            ) : (
+              <p className={panels.empty}>월별 성과가 없습니다.</p>
+            )}
           </div>
         </>
       )}

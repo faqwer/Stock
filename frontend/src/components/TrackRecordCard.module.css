@@ -283,3 +283,117 @@
 .sectionHead .sectionTitle {
   margin-bottom: 0;
 }
+
+/* ── 월별 성과 표 (세션 4 · §1.9) ───────────────────────── */
+/* **모바일 우선**: 기본이 카드 스택이고 640px 부터 표가 된다. 4컬럼짜리를 가로 스크롤로
+   두면 다음 달이 시야 밖으로 밀려 사용자가 놓친다. */
+.monthly {
+  display: block;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  /* ★ 색은 여기(표)에 건다 — `.monthly td` 는 (0,1,1) 이라 셀의 `panels.up`/`panels.down`
+     을 이겨 손익 부호 색을 죽인다. `.table` 과 같은 이유·같은 처리다. */
+  color: var(--color-text-primary);
+}
+
+.monthly thead {
+  display: none;
+}
+
+.monthly tbody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.monthly tbody tr {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: var(--space-3);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+}
+
+.monthly td {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 0;
+}
+
+/* 카드 스택에서만 보이는 항목 이름. 데스크톱에서는 thead 가 대신하므로 감춘다. */
+.cellLabel {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+/* 손익 칸의 원+% 는 **어느 폭에서도 세로 2줄**이다(§2 불변식 8).
+   한 줄로 붙이면 360px 에서 잘리는데, 그 잘림을 막는 것이 이 불변식의 목적이다. */
+.pnlCell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+}
+
+.monthCell {
+  font-family: var(--font-numeric);
+  font-weight: 600;
+}
+
+@media (min-width: 640px) {
+  .monthly {
+    display: table;
+  }
+
+  .monthly thead {
+    display: table-header-group;
+  }
+
+  .monthly tbody {
+    display: table-row-group;
+  }
+
+  .monthly tbody tr {
+    display: table-row;
+    gap: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 0;
+  }
+
+  .monthly tbody tr td {
+    display: table-cell;
+    padding: var(--space-2);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .monthly tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .monthly th {
+    padding: var(--space-2);
+    text-align: left;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-text-muted);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .monthly th.numCol {
+    text-align: right;
+  }
+
+  /* 데스크톱에서는 헤더가 이름을 갖는다 — 셀 안 라벨은 중복이다. */
+  .cellLabel {
+    display: none;
+  }
+
+}
