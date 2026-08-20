@@ -17,7 +17,7 @@
  *   - 손익은 절대액 아니라 %로만
  *
  * 사용:
- *   node --env-file=.env scripts/settle-day.mjs [--date YYYY-MM-DD] [--dry-run]
+ *   node --env-file=.env scripts/settle-day.mjs [--date YYYY-MM-DD] [--dry-run] [--no-candles]
  *
  * --dry-run은 데몬의 같은 플래그와 짝이다. 드라이런으로 돌린 엔진의 결과를 정산하려면
  * 붙인다. 기본은 실거래 집계이며, 두 모드의 레코드는 절대 섞이지 않는다(§4.4).
@@ -286,3 +286,37 @@ console.log(
     (snapshot.portfolio.unpricedSellCount ? `, 체결가불명 ${snapshot.portfolio.unpricedSellCount}건 제외` : '') +
     `)`,
 )
+
+// ---------- 캔들 수집 (후보 T-1d 세션 1) ----------
+//
+// **스냅샷 저장이 끝난 뒤에 온다.** 여기는 유일하게 네트워크를 타는 구간이라 KIS 가
+// 죽어 있거나 앱키가 비어 있으면 실패할 수 있는데, 정산 결과가 그 뒤에 저장되면
+// 표시용 데이터 수집 하나가 하루치 집계를 통째로 날린다.
+//
+// 상세 창의 차트가 읽을 일/주/월봉을 보유 + 포착 종목에 대해 하루 1회 모은다
+// (docs/WORK-2026-08-19-detail-chart.md §1.2 — 장중 호출과 경합하지 않는다).
+// 종목 15개 기준 KIS 75회 · 약 2분이다. 급할 때는 `--no-candles` 로 건너뛴다.
+//
+// import 를 동적으로 하는 이유: `--no-candles` 로 돌 때 KIS 모듈(limiter 포함)을
+// 아예 안 읽는다. 정산은 원래 오프라인으로 도는 스크립트다.
+if (args.includes('--no-candles')) {
+  console.log('\n📈 캔들 수집 생략 (--no-candles)')
+} else {
+  console.log('\n📈 캔들 수집 — 보유 + 포착 종목의 일/주/월봉 (KIS · 수 분 소요)')
+  try {
+    const { fetchCandles } = await import('./fetch-candles.mjs')
+    const c = await fetchCandles({ dryRun: DRY_RUN, date: targetDate })
+    console.log(
+      `   대상 ${c.targets}종목 · 성공 ${c.ok} · 실패 ${c.failed.length}` +
+        (c.failed.length ? ` (${c.failed.join(', ')})` : '') +
+        ` · 봉 ${c.bars}개`,
+    )
+    if (c.skipped) console.log(`   미러 push 생략: ${c.skipped}`)
+    else if (c.error) console.log(`   ⚠️ 미러 push 실패(${c.pushed}행까지 저장됨): ${c.error}`)
+    else console.log(`   미러 push: ${c.pushed}행`)
+  } catch (e) {
+    // 정산은 이미 저장됐다. 캔들 수집 실패는 차트가 하루 밀리는 것으로 끝난다 —
+    // 다음 거래일 정산이 같은 구간을 다시 받는다(upsert 라 멱등).
+    console.log(`   ⚠️ 캔들 수집 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
+  }
+}

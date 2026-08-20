@@ -296,3 +296,56 @@ export function staleTickerFilter(keep, dryRun) {
   const list = (keep ?? []).filter(Boolean).map((t) => encodeURIComponent(`"${String(t)}"`))
   return list.length === 0 ? base : `${base}&ticker=not.in.(${list.join(',')})`
 }
+
+// ---------------------------------------------------------------------------
+// candles — 일/주/월봉 (후보 T-1d 세션 1 · 0010)
+//
+// **`dry_run` 컬럼이 없다.** 캔들은 시장 사실이라 파티션 축을 두지 않는다(스펙 §1.3).
+// 넣으면 같은 봉이 두 벌로 갈리고, 드라이런으로 한 번 돌린 날의 차트가 실거래 차트와
+// 다른 데이터를 보게 된다.
+// ---------------------------------------------------------------------------
+
+/** 스키마에 `candles` 가 들어온 버전. 이 값 미만이면 push 를 시도하지 않는다. */
+export const CANDLES_MIN_SCHEMA_VERSION = 10
+
+const PERIODS = new Set(['D', 'W', 'M'])
+
+/**
+ * 캔들 배열 → Supabase row 배열. **순수 함수.**
+ *
+ * 버리는 것:
+ *   · `date` 가 8자리 숫자가 아닌 행 — DB CHECK 가 어차피 거부한다. 한 행 때문에
+ *     그 종목의 upsert 배치가 통째로 400 나는 것을 여기서 막는다.
+ *   · `close` 가 없는 행 — 종가 없는 봉은 그릴 수 없다. 0으로 메우면 차트에
+ *     바닥까지 떨어지는 가짜 봉이 생긴다(운영규칙 1 — 없는 값을 지어내지 않는다).
+ *   · 같은 date 의 중복 — 마지막 값이 남는다. PostgREST 는 한 배치 안에 같은 PK 가
+ *     두 번 오면 "ON CONFLICT DO UPDATE command cannot affect row a second time" 로
+ *     던진다. 수집기가 여러 창을 이어 붙이므로 경계에서 실제로 겹친다.
+ *
+ * 거래량(`volume`)은 null 을 허용한다 — 없어도 가격 차트는 성립하고, 0으로 메우면
+ * "거래가 없던 날" 과 "값을 못 받은 날" 이 화면에서 구분되지 않는다.
+ */
+export function candleRows(ticker, period, candles) {
+  const t = str(ticker)
+  const p = str(period)
+  if (!t || !p || !PERIODS.has(p)) return []
+
+  const byDate = new Map()
+  for (const c of candles ?? []) {
+    const date = str(c?.date)
+    if (!date || !/^\d{8}$/.test(date)) continue
+    const close = num(c.close)
+    if (close === null) continue
+    byDate.set(date, {
+      ticker: t,
+      period: p,
+      date,
+      open: num(c.open),
+      high: num(c.high),
+      low: num(c.low),
+      close,
+      volume: num(c.volume),
+    })
+  }
+  return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+}

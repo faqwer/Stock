@@ -268,6 +268,8 @@ console.log('\n[5] rest.mjs — 스텁 서버 상대 왕복')
 
 const seen = []
 let mode = 'ok'
+// 방금 만든 테이블이 PostgREST 캐시에 아직 없는 상태를 N회 재현한다 ([10] 캔들 push 재시도).
+let candleCacheMiss = 0
 let selftestVersion = 0
 /** publication 정상 — 데몬이 지우지 않는 3종만, replica identity 기본값 */
 const SAFE_ROWS = [
@@ -300,6 +302,17 @@ const server = createServer((req, res) => {
       return res.end('{"code":"PGRST205","message":"Could not find the table"}')
     }
     if (mode === 'hang') return // 응답하지 않는다 → 타임아웃 검증
+    // v10 을 방금 적용한 직후 — notify pgrst 가 비동기라 candles 가 아직 캐시에 없다.
+    if (candleCacheMiss > 0 && req.url.startsWith('/rest/v1/candles')) {
+      candleCacheMiss -= 1
+      res.writeHead(404, { 'content-type': 'application/json' })
+      return res.end('{"code":"PGRST205","message":"Could not find the table"}')
+    }
+    // 스키마는 정상인데 업로드만 실패하는 경로 ([10] — pushCandles 가 던지지 않는지)
+    if (mode === 'candlefail' && req.url.startsWith('/rest/v1/candles')) {
+      res.writeHead(500, { 'content-type': 'application/json' })
+      return res.end('{"message":"boom"}')
+    }
     // 마이그레이션만 실패시킨다 — hosted 프로젝트에서 publication 소유자가 exec_sql 소유자와
     // 다르면 `alter publication ... add table`이 이렇게 던진다.
     if (mode.startsWith('sqlfail') && req.url.startsWith('/rest/v1/rpc/exec_sql')) {
@@ -395,7 +408,9 @@ const server = createServer((req, res) => {
     if (req.url.startsWith('/rest/v1/schema_version')) {
       res.writeHead(200, { 'content-type': 'application/json' })
       // sqlfail-v0 = 부트스트랩 대장은 있으나 아무 마이그레이션도 안 붙은 상태
-      return res.end(mode === 'sqlfail-v0' ? '[]' : '[{"version":1}]')
+      // v10/candlefail = 캔들 마이그레이션까지 적용된 프로젝트 ([10] 캔들 push 검증용)
+      const v10 = mode === 'v10' || mode === 'candlefail'
+      return res.end(mode === 'sqlfail-v0' ? '[]' : v10 ? '[{"version":10}]' : '[{"version":1}]')
     }
     res.writeHead(204)
     res.end()
@@ -1187,6 +1202,270 @@ ok('★★ RPC가 없는데 등록됐다고 단언하지 않는다', !/구독 3�
 ok('스크립트가 예외로 죽지 않는다 (구버전 프로젝트에서도 끝까지 돈다)',
   /\[4\] Realtime publication/.test(noRpcRun.out) && !/Error:/.test(noRpcRun.out))
 
+
+// ===========================================================================
+console.log('\n[10] 캔들 — 수집·매핑·push (후보 T-1d 세션 1)')
+// ===========================================================================
+//
+// 이 절이 지키는 것은 셋이다:
+//   1) 캔들에 `dry_run` 축이 없다 (스펙 §2 불변식 6 — 시장 사실이다)
+//   2) 이평선을 저장하지 않는다 (불변식 1 — 캔들에서 파생한다)
+//   3) 수집이 창을 과거로 밀며 250봉을 실제로 채운다 (불변식 3 이 성립할 전제)
+
+const fc = await import('./fetch-candles.mjs')
+const { pushCandles } = await import('../engine/mirror/candles.mjs')
+
+// ---------------------------------------------------------------------------
+// 10-1. candleRows — 매핑
+// ---------------------------------------------------------------------------
+
+const RAW = [
+  { date: '20260819', open: '70000', high: '71000', low: '69500', close: '70500', volume: '1234' },
+  { date: '20260818', open: '69000', high: '70000', low: '68800', close: '69800', volume: '0' },
+]
+const cr = map.candleRows('005930', 'D', RAW)
+eq('candleRows 2건', cr.length, 2)
+eq('★ 오래된 것부터 정렬한다 (차트는 왼쪽이 과거다)', cr.map((r) => r.date), ['20260818', '20260819'])
+eq('숫자 문자열을 수치로 바꾼다', cr[1].close, 70500)
+ok('★★ dry_run 컬럼이 없다 — 캔들은 시장 사실이라 파티션 축을 두지 않는다',
+  !('dry_run' in cr[0]), JSON.stringify(cr[0]))
+ok('★★ 이평선을 저장하지 않는다 (불변식 1 — 캔들에서 파생한다)',
+  !Object.keys(cr[0]).some((k) => /^(ma|sma|avg)/i.test(k)), JSON.stringify(Object.keys(cr[0])))
+eq('컬럼은 8개 고정', Object.keys(cr[0]).sort(),
+  ['close', 'date', 'high', 'low', 'open', 'period', 'ticker', 'volume'])
+eq('거래량 0은 0으로 남는다 (거래 없던 날)', cr[0].volume, 0)
+
+const cr2 = map.candleRows('005930', 'D', [
+  { date: '20260819', close: '1' },
+  { date: '20260819', close: '9' },            // 같은 날짜 재수신 → 마지막이 이긴다
+  { date: '2026081', close: '3' },             // 8자리 아님 → 버린다
+  { date: '20260817', close: null },           // 종가 없음 → 버린다
+  { date: '20260816', close: '', volume: '5' } // 빈 문자열도 종가 없음이다
+])
+eq('★ 같은 날짜 중복은 하나로 접힌다 (PostgREST 는 한 배치의 PK 중복에 던진다)', cr2.length, 1)
+eq('중복은 마지막 값이 남는다', cr2[0].close, 9)
+eq('★ 종가 없는 봉은 버린다 — 0으로 메우면 바닥까지 떨어지는 가짜 봉이 생긴다',
+  cr2.map((r) => r.date), ['20260819'])
+eq('거래량 결손은 null 로 남는다', map.candleRows('X', 'D', [{ date: '20260819', close: '1' }])[0].volume, null)
+eq('★ 알 수 없는 주기는 빈 배열 (스키마 CHECK 가 거부할 값을 앞에서 막는다)',
+  map.candleRows('005930', 'Y', RAW).length, 0)
+eq('티커 없으면 빈 배열', map.candleRows('', 'D', RAW).length, 0)
+eq('봉 0개면 빈 배열 (죽지 않는다)', map.candleRows('005930', 'D', []).length, 0)
+eq('봉이 null 이어도 죽지 않는다', map.candleRows('005930', 'D', null).length, 0)
+eq('스키마 하한은 10', map.CANDLES_MIN_SCHEMA_VERSION, 10)
+
+// ---------------------------------------------------------------------------
+// 10-2. candleTargets — 보유 ∪ 포착
+// ---------------------------------------------------------------------------
+
+const TGT = fc.candleTargets(
+  { positions: [{ ticker: '005930', name: '삼성전자' }, { ticker: '000660', name: 'SK하이닉스' }] },
+  { candidates: [{ ticker: '079550', name: 'LIG넥스원' }, { ticker: '005930', name: '중복' }, { ticker: 'BAD' }] },
+)
+eq('★ 보유 ∪ 포착 — 중복 제거', TGT.map((t) => t.ticker), ['000660', '005930', '079550'])
+eq('★ 중복은 보유 쪽 이름이 이긴다', TGT.find((t) => t.ticker === '005930').name, '삼성전자')
+eq('6자리가 아닌 티커는 버린다 (KIS 호출 5회를 태우기 전에)',
+  TGT.some((t) => t.ticker === 'BAD'), false)
+eq('보유만 있어도 된다', fc.candleTargets({ positions: [{ ticker: '005930' }] }, null).length, 1)
+eq('둘 다 비면 빈 배열', fc.candleTargets(null, null).length, 0)
+eq('컬럼은 ticker·name 둘뿐 (안 쓰는 필드를 만들지 않는다)',
+  Object.keys(TGT[0]).sort(), ['name', 'ticker'])
+
+// `--ticker` 경로 — 형식 검사와 중복 제거를 같은 자리에서 한다
+eq('★★ CLI 중복 티커를 접는다 — 안 접으면 한 배치에 같은 PK 가 두 번 실려 push 전체가 거부된다',
+  fc.cliTargets(['005930', '005930', '000660']).map((t) => t.ticker), ['005930', '000660'])
+eq('공백을 다듬는다', fc.cliTargets([' 005930 ']).map((t) => t.ticker), ['005930'])
+ok('★ 6자리가 아니면 던진다 (이 값이 파일 경로가 된다 — 경로 조작 차단)', (() => {
+  try {
+    fc.cliTargets(['../evil'])
+    return false
+  } catch {
+    return true
+  }
+})())
+eq('빈 목록은 빈 배열', fc.cliTargets([]).length, 0)
+
+// ---------------------------------------------------------------------------
+// 10-3. fetchSeries — 창을 과거로 밀며 이어 붙인다
+// ---------------------------------------------------------------------------
+//
+// KIS 는 한 창에 100건까지만 준다. 250 일봉을 받으려면 3번 불러야 하고, 창 경계의
+// 봉은 양쪽에 걸쳐 중복으로 온다. 여기서 250 을 못 채우면 §2 불변식 3(표시 구간 밖
+// 봉으로 이평선을 계산한다)이 **데이터 부족으로 성립하지 못한다**.
+
+/** 2020-01-01 부터 매일 1봉이 있는 가짜 시장. KIS 처럼 최신이 앞이고 100건까지만 준다. */
+function fakeKis(counter) {
+  return async (ticker, { period, from, to, adjusted }) => {
+    counter.calls.push({ ticker, period, from, to, adjusted })
+    const out = []
+    let d = new Date(Date.UTC(Number(to.slice(0, 4)), Number(to.slice(4, 6)) - 1, Number(to.slice(6, 8))))
+    const start = new Date(Date.UTC(Number(from.slice(0, 4)), Number(from.slice(4, 6)) - 1, Number(from.slice(6, 8))))
+    while (d >= start && out.length < 100) {
+      const s = fc.ymd(d)
+      if (s >= '20200101') out.push({ date: s, open: 1, high: 2, low: 0.5, close: 1.5, volume: 10 })
+      d = new Date(d.getTime() - 86_400_000)
+    }
+    return out
+  }
+}
+
+const TODAY = new Date(Date.UTC(2026, 7, 19))
+const cD = { calls: [] }
+const seriesD = await fc.fetchSeries('005930', 'D', fakeKis(cD), { today: TODAY })
+eq('★★ 일봉은 창을 3번 나눠 250봉을 채운다', seriesD.length, 250)
+eq('호출 3회 (§1.2 표 — 종목당 일 3 + 주 1 + 월 1 = 5회)', cD.calls.length, 3)
+eq('★ 오래된 것부터 정렬해 반환한다', seriesD[0].date < seriesD[seriesD.length - 1].date, true)
+eq('마지막 봉이 오늘이다', seriesD[seriesD.length - 1].date, '20260819')
+ok('★ 창이 실제로 과거로 민다 (같은 구간을 다시 부르지 않는다)',
+  cD.calls[1].to < cD.calls[0].to && cD.calls[2].to < cD.calls[1].to,
+  cD.calls.map((c) => `${c.from}~${c.to}`).join(' / '))
+ok('★★ 수정주가로 요청한다 (불변식 4 — 액면분할이 섞이면 이평선이 튄다)',
+  cD.calls.every((c) => c.adjusted === true))
+ok('날짜가 겹쳐도 중복이 남지 않는다', new Set(seriesD.map((c) => c.date)).size === seriesD.length)
+
+const cW = { calls: [] }
+const seriesW = await fc.fetchSeries('005930', 'W', fakeKis(cW), { today: TODAY })
+eq('주봉은 한 번에 받는다', cW.calls.length, 1)
+eq('주봉 100봉', seriesW.length, 100)
+eq('주봉 창은 760일', cW.calls[0].from, '20240720')
+
+const cM = { calls: [] }
+eq('월봉도 한 번', (await fc.fetchSeries('005930', 'M', fakeKis(cM), { today: TODAY })).length > 0, true)
+eq('월봉 호출 1회', cM.calls.length, 1)
+
+// 빈 응답 — 신규 상장이라 그 구간에 봉이 없다. 더 과거로 가도 나올 게 없다.
+const cEmpty = { calls: [] }
+const emptySeries = await fc.fetchSeries('005930', 'D', async (t, o) => {
+  cEmpty.calls.push(o)
+  return []
+}, { today: TODAY })
+eq('★ 봉 0개여도 죽지 않는다', emptySeries.length, 0)
+eq('★ 빈 응답이면 창을 더 밀지 않는다 (헛호출 2회 절약)', cEmpty.calls.length, 1)
+
+const oneSeries = await fc.fetchSeries('005930', 'D', async () => [{ date: '20260819', close: 1 }], { today: TODAY })
+eq('★ 봉 1개여도 죽지 않는다', oneSeries.length, 1)
+
+const junkSeries = await fc.fetchSeries('005930', 'D',
+  async () => [{ date: null, close: 1 }, { date: '20260819', close: 1 }], { today: TODAY })
+eq('날짜 결손 봉은 버린다', junkSeries.map((c) => c.date), ['20260819'])
+
+let threw = false
+try {
+  await fc.fetchSeries('005930', 'Q', async () => [], { today: TODAY })
+} catch {
+  threw = true
+}
+ok('알 수 없는 주기는 던진다 (조용히 빈 배열을 내지 않는다)', threw)
+
+// ---------------------------------------------------------------------------
+// 10-4. mergeSeries — 실패가 옛 캔들을 지우지 않는다
+// ---------------------------------------------------------------------------
+
+const OLD = [{ date: '20260817', close: 1 }, { date: '20260818', close: 2 }]
+const NEW = [{ date: '20260818', close: 22 }, { date: '20260819', close: 3 }]
+eq('병합은 날짜 오름차순', fc.mergeSeries(OLD, NEW, 10).map((c) => c.date),
+  ['20260817', '20260818', '20260819'])
+eq('★ 같은 날짜는 새 값이 이긴다 (수정주가 반영)', fc.mergeSeries(OLD, NEW, 10)[1].close, 22)
+eq('★ want 로 자르되 최신을 남긴다', fc.mergeSeries(OLD, NEW, 2).map((c) => c.date),
+  ['20260818', '20260819'])
+eq('★★ 새 값이 없으면 옛 캔들이 그대로 남는다 — 한 주기 실패가 차트를 비우지 않는다',
+  fc.mergeSeries(OLD, [], 10).length, 2)
+eq('둘 다 비면 빈 배열', fc.mergeSeries(null, null, 10).length, 0)
+
+// ---------------------------------------------------------------------------
+// 10-5. pushCandles — 일회성 push 경로
+// ---------------------------------------------------------------------------
+
+eq('빈 배열이면 아무 일도 안 한다', (await pushCandles([])).pushed, 0)
+
+// 미설정 — 미러를 안 쓰는 설치. 실패가 아니라 정상 상태다.
+delete process.env.SUPABASE_URL
+delete process.env.SUPABASE_SERVICE_ROLE_KEY
+const unset = await pushCandles([{ ticker: '005930', period: 'D', date: '20260819', close: 1 }])
+eq('★ 미설정은 error 가 아니라 skipped 다', unset.error, undefined)
+ok('미설정 사유를 남긴다', /미설정/.test(unset.skipped ?? ''), unset.skipped)
+
+process.env.SUPABASE_URL = `http://127.0.0.1:${port}`
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'SERVICEKEY'
+
+// 구스키마(v1) — candles 테이블이 없다. 400 을 맞고 오는 대신 앞에서 접는다.
+// exec_sql 이 막힌 프로젝트(hosted 권한 문제)라 ensureSchema 가 v1 에 멈춘다.
+mode = 'sqlfail'
+const oldSchema = await pushCandles([{ ticker: '005930', period: 'D', date: '20260819', close: 1 }])
+eq('★★ 스키마가 v10 미만이면 push 를 시도조차 하지 않는다', oldSchema.pushed, 0)
+ok('구스키마 사유를 남긴다', /v10/.test(oldSchema.skipped ?? ''), oldSchema.skipped)
+
+// v10 — 정상 push
+mode = 'v10'
+const cBase = seen.length
+const rows10 = Array.from({ length: 1200 }, (_, i) => ({
+  ticker: '005930', period: 'D', date: String(20200101 + i), open: 1, high: 2, low: 1, close: 1, volume: 1,
+}))
+const pushed = await pushCandles(rows10)
+eq('★ 1,200행 전부 올라간다', pushed.pushed, 1200)
+eq('push 성공은 error 가 없다', pushed.error, undefined)
+const candlePosts = seen.slice(cBase).filter((s) => s.method === 'POST' && s.url.startsWith('/rest/v1/candles'))
+eq('★ 500행씩 3번으로 쪼갠다 (한 번에 보내면 700KB POST 가 된다)', candlePosts.length, 3)
+ok('★★ on_conflict 는 (ticker,period,date) — 같은 봉을 다시 받아도 덮어쓰면 그만이다',
+  candlePosts.every((p) => p.url.includes('on_conflict=ticker%2Cperiod%2Cdate')), candlePosts[0]?.url)
+ok('★ merge-duplicates 로 올린다 (재실행 안전)',
+  candlePosts.every((p) => /merge-duplicates/.test(p.prefer ?? '')), candlePosts[0]?.prefer)
+ok('★★ push 본문에 dry_run 이 없다', !candlePosts.some((p) => /dry_run/.test(p.body)))
+
+// v10 을 **방금 적용한 그 실행** — PostgREST 캐시가 아직 candles 를 모른다.
+// 재시도가 없으면 v10 을 받은 바로 그날 저녁 정산만 캔들이 안 올라간다 (S1 리뷰 차단 1).
+mode = 'v10'
+candleCacheMiss = 2
+const afterMigrate = await pushCandles([{ ticker: '005930', period: 'D', date: '20260819', close: 1 }])
+eq('★★ 스키마 캐시 지연(404 PGRST205)은 재시도로 넘긴다', afterMigrate.pushed, 1)
+eq('그 경우 error 를 남기지 않는다', afterMigrate.error, undefined)
+eq('재시도를 다 썼다', candleCacheMiss, 0)
+
+// 실패 — 던지지 않고 error 로 돌려준다. 정산은 이미 끝나 있다.
+mode = 'candlefail'
+const failed = await pushCandles([{ ticker: '005930', period: 'D', date: '20260819', close: 1 }])
+eq('★★ push 실패는 던지지 않는다 — 표시용 데이터가 정산을 볼모로 잡지 않는다', failed.pushed, 0)
+ok('실패 사유를 남긴다', /HTTP 500|요청 실패/.test(failed.error ?? ''), failed.error)
+mode = 'ok'
+delete process.env.SUPABASE_URL
+delete process.env.SUPABASE_SERVICE_ROLE_KEY
+
+// ---------------------------------------------------------------------------
+// 10-6. 소스 불변식 — 코드가 스펙에서 이탈하면 여기서 잡는다
+// ---------------------------------------------------------------------------
+
+const candlesSrc = readSrc(new URL('../engine/mirror/candles.mjs', import.meta.url), 'utf8')
+ok('★★ 캔들 push 는 하트비트를 건드리지 않는다 (정산이 "데몬 살아 있음" 을 거짓말하면 단절이 묻힌다)',
+  !candlesSrc.includes("from './index.mjs'") && !/markHeartbeat\(|initMirror\(/.test(candlesSrc))
+const fcSrc = readSrc(new URL('./fetch-candles.mjs', import.meta.url), 'utf8')
+ok('★★ 캔들 파일 경로에 dryrun 접미사가 없다 (파티션 축이 없다)',
+  !/dryrun/i.test(fcSrc.replace(/dryRun/g, '')), 'fetch-candles.mjs')
+ok('★ KIS 는 동적 import 다 — 회귀 테스트가 이 모듈을 읽는 것만으로 KIS 환경변수를 요구하면 안 된다',
+  !/^import .*kis\//m.test(fcSrc))
+const settleSrc = readSrc(new URL('./settle-day.mjs', import.meta.url), 'utf8')
+ok('★★ 정산은 스냅샷을 저장한 뒤에 캔들을 수집한다 (수집 실패가 하루치 집계를 날리면 안 된다)',
+  settleSrc.indexOf('writeJSON(SNAPSHOT_FILE') < settleSrc.indexOf('fetch-candles.mjs'))
+ok('★ --no-candles 로 건너뛸 수 있다', /--no-candles/.test(settleSrc))
+ok('★★ 데몬이 살아 있으면 수집을 건너뛴다 — KIS 리미터는 프로세스 단위라 겹치면 손절 감시 시세가 밀린다',
+  /runningDaemonPid/.test(fcSrc) && /건너뛴다/.test(fcSrc))
+ok('★ 손상된 캔들 파일 하나가 나머지 종목을 막지 않는다 (readJSON 은 파싱 실패에 던진다)',
+  /function readCandleFile/.test(fcSrc) && /catch/.test(fcSrc.slice(fcSrc.indexOf('function readCandleFile'))))
+const quoteSrc = readSrc(new URL('../engine/kis/quote.mjs', import.meta.url), 'utf8')
+ok('★★ getCandles 에 타임아웃이 걸려 있다 — 무응답 하나가 정산을 매달면 rollover-lines 가 안 돈다',
+  /AbortSignal\.timeout\(CANDLE_TIMEOUT_MS\)/.test(quoteSrc))
+ok('★ 캔들 push 는 스키마 캐시 지연에만 재시도한다 (다른 실패를 삼키지 않는다)',
+  /isMissingSchema/.test(candlesSrc) && /SCHEMA_CACHE_RETRY/.test(candlesSrc))
+const migrationRaw = readSrc(new URL('../supabase/migrations/0010_candles.sql', import.meta.url), 'utf8')
+// SQL 주석을 걷어낸다. 헤더가 "dry_run 축이 없다" 를 설명하므로 원문으로 보면 반대로 잡힌다.
+const migration = migrationRaw.split(/\r?\n/).filter((l) => !l.trim().startsWith('--')).join('\n')
+ok('★★ 0010 은 candles 를 Realtime publication 에 등록하지 않는다 (구독 3종 불변)',
+  !/alter publication/i.test(migration))
+// 컬럼 정의만 본다. `comment on table` 문구가 "dry_run 축이 없다" 를 설명하므로 전체로 보면 반대로 잡힌다.
+const createBlock = migration.slice(migration.indexOf('create table'), migration.indexOf(');'))
+ok('★★ candles 에 dry_run 컬럼이 없다', !/dry_run/.test(createBlock), createBlock)
+ok('★ authenticated 는 SELECT 만 받는다 (웹은 조회 전용)',
+  /for select to authenticated/.test(migration) && !/for (insert|update|delete)/i.test(migration))
+ok('schema_version 10 을 기록한다', /values \(10\)/.test(migration))
 // ---------------------------------------------------------------------------
 server.close()
 rmSync(ROOT, { recursive: true, force: true })

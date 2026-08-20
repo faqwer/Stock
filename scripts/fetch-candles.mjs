@@ -1,0 +1,391 @@
+#!/usr/bin/env node
+/**
+ * 캔들 수집 — 보유 + 포착 종목의 일/주/월봉 (후보 T-1d 세션 1)
+ *   docs/WORK-2026-08-19-detail-chart.md §1.1~1.3
+ *
+ * 흐름:
+ *   KIS getCandles → state/candles/<ticker>.json → Supabase candles
+ *                          ↓                            ↓
+ *                      GUI 가 읽음                   웹이 읽음
+ *
+ * 사용:
+ *   node --env-file=.env scripts/fetch-candles.mjs [--date YYYY-MM-DD] [--dry-run]
+ *                                                 [--ticker 005930]... [--no-push]
+ *
+ * **장후 정산(15:40) 1회만 돈다**(§1.2 — 장중 호출과 경합하지 않는다).
+ * `scripts/settle-day.mjs` 가 정산을 마친 **뒤에** 부른다. 여기서 무슨 일이 나도
+ * 정산 결과는 이미 저장돼 있다.
+ *
+ * **호출량**: 종목당 5회(일 3 + 주 1 + 월 1). 15종목 기준 75회 — 0.8건/초 리미터에서
+ * 약 2분이다(§6 · 2026-08-19 사용자 승인). 건수 과금은 없다.
+ *
+ * **드라이런은 따로 수집하지 않는다**(§1.2). 캔들은 시장 사실이라 파티션 축이 없고,
+ * 드라이런 화면도 같은 캔들을 본다. `--dry-run` 이 가르는 것은 **대상 종목을 어느
+ * positions 파일에서 읽느냐** 하나뿐이다.
+ *
+ * `--ticker`·`--no-push` 는 사람이 쓰는 손잡이다. 세션 2~3(차트 렌더)이 특정 종목의
+ * 캔들만 로컬에 채워 보려면 정산 한 판을 통째로 돌릴 수는 없다.
+ */
+
+import { existsSync, readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+
+import { kstParts } from '../engine/calendar.mjs'
+import { candleRows } from '../engine/mirror/map.mjs'
+import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+
+// ---------------------------------------------------------------------------
+// 주기별 수집 계획 (§1.2 표 · §1.4 이평선 요구에서 역산)
+//
+// KIS 는 한 번에 100건까지 준다. 일봉 250 을 받으려면 창을 3번 나눠야 하고,
+// 주봉·월봉 100 은 한 번에 들어온다.
+//
+// `want` 를 줄이지 마라 — 120일선의 첫 점이 나오려면 화면 밖 119봉이 필요하다
+// (§2 불변식 3). 250 은 "표시 구간 + 계산 전용 구간" 을 함께 담는 값이다.
+// ---------------------------------------------------------------------------
+export const PERIOD_PLAN = {
+  // 100 영업일 ≈ 달력 150일. 한 창이 100건을 넘지 않게 잡는다.
+  D: { want: 250, windowDays: 150, maxCalls: 3 },
+  // 100주 = 700일. 휴장 주가 있어도 100건을 채우도록 여유를 둔다.
+  W: { want: 100, windowDays: 760, maxCalls: 1 },
+  // 100개월 ≈ 3,044일.
+  M: { want: 100, windowDays: 3100, maxCalls: 1 },
+}
+
+export const PERIODS = Object.keys(PERIOD_PLAN)
+
+// ---------------------------------------------------------------------------
+// 날짜 — KST 기준으로 계산한다
+//
+// `new Date()` 의 로컬 시각을 그대로 쓰면 실행 머신의 TZ 에 따라 창이 하루 밀린다.
+// 장 마감 직후(15:40 KST)에 도는 스크립트라 그 하루가 **오늘 봉의 유무**를 가른다.
+// 산술은 UTC 자정 기준 Date 로 해서 DST·로컬 TZ 가 끼어들 여지를 없앤다.
+// ---------------------------------------------------------------------------
+
+export function todayKstDate(now = new Date()) {
+  const p = kstParts(now)
+  return new Date(Date.UTC(p.y, p.m - 1, p.d))
+}
+
+export function ymd(d) {
+  return (
+    `${d.getUTCFullYear()}` +
+    `${String(d.getUTCMonth() + 1).padStart(2, '0')}` +
+    `${String(d.getUTCDate()).padStart(2, '0')}`
+  )
+}
+
+function parseYmd(s) {
+  return new Date(Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8))))
+}
+
+const minusDays = (d, n) => new Date(d.getTime() - n * 86_400_000)
+
+// ---------------------------------------------------------------------------
+// 대상 종목 — 보유 ∪ 포착 (§1.2)
+// ---------------------------------------------------------------------------
+
+const TICKER_RE = /^\d{6}$/
+
+/**
+ * **순수 함수.** 상세 창이 열리는 대상이 보유와 포착 둘뿐이라 그 합집합이 수집 대상이다.
+ *
+ * 중복은 보유 쪽이 이긴다(이름이 더 정확하다 — 진입 시점에 확정된 값이다).
+ * 티커 형식(6자리)을 여기서 거른다. 계획 파일에 손으로 넣은 오타가 KIS 호출 5회를
+ * 태우고 실패하는 것을 앞에서 막는다.
+ */
+export function candleTargets(positionsData, plan) {
+  const out = new Map()
+  const add = (ticker, name) => {
+    const t = String(ticker ?? '').trim()
+    if (!TICKER_RE.test(t) || out.has(t)) return
+    out.set(t, { ticker: t, name: name ? String(name) : null })
+  }
+  for (const p of positionsData?.positions ?? []) add(p?.ticker, p?.name)
+  for (const c of plan?.candidates ?? []) add(c?.ticker, c?.name)
+  return [...out.values()].sort((a, b) => (a.ticker < b.ticker ? -1 : 1))
+}
+
+/**
+ * `--ticker` 로 받은 목록 → 대상. **순수 함수.**
+ *
+ * 형식 검사와 중복 제거를 **여기서** 한다:
+ *   · 형식 — 이 값이 파일 경로(`state/candles/<ticker>.json`)가 된다. KIS 의 assertTicker 에만
+ *     맡기면 호출 순서가 바뀌는 날 경로 조작이 열린다.
+ *   · 중복 — 같은 티커를 두 번 주면 같은 (ticker,period,date) 가 한 배치에 두 번 실려
+ *     PostgREST 가 "ON CONFLICT ... cannot affect row a second time" 로 **push 전체**를
+ *     거부한다. `candleRows` 는 자기 배열 안만 접으므로 여기서 접어야 한다.
+ */
+export function cliTargets(tickers) {
+  const bad = (tickers ?? []).filter((t) => !TICKER_RE.test(String(t).trim()))
+  if (bad.length > 0) throw new Error(`ticker 는 6자리 숫자여야 합니다: ${bad.join(', ')}`)
+  const out = new Map()
+  for (const t of tickers ?? []) {
+    const k = String(t).trim()
+    if (!out.has(k)) out.set(k, { ticker: k, name: null })
+  }
+  return [...out.values()]
+}
+
+// ---------------------------------------------------------------------------
+// 데몬 가드 — 손절 감시와 KIS 예산을 나눠 쓰지 않는다
+// ---------------------------------------------------------------------------
+
+/**
+ * 살아 있는 데몬의 pid (없으면 0). `scripts/premarket.mjs` 의 같은 검사와 동형이다.
+ * `EPERM` 은 "다른 사용자 소유로 **존재함**" 이므로 살아 있는 것이다 — `ESRCH` 만 stale.
+ */
+function runningDaemonPid() {
+  const pidFile = statePath('daemon.pid')
+  if (!existsSync(pidFile)) return 0
+  const pid = Number(String(readFileSync(pidFile, 'utf8')).trim())
+  if (!Number.isInteger(pid) || pid <= 0) return 0
+  try {
+    process.kill(pid, 0) // 존재 확인만 (신호 X)
+    return pid
+  } catch (e) {
+    return e?.code === 'EPERM' ? pid : 0
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 수집
+// ---------------------------------------------------------------------------
+
+/**
+ * 한 종목·한 주기의 봉을 `want` 개까지 모은다. **오래된 것부터** 정렬해 반환한다.
+ *
+ * KIS 는 한 창에 100건까지만 주므로 창을 과거로 밀며 이어 붙인다. 창 경계의 봉이
+ * 양쪽에 걸쳐 중복으로 오는데, Map 이 흡수한다.
+ *
+ * @param fetchFn `engine/kis/quote.mjs` 의 `getCandles` 시그니처. 테스트가 주입한다.
+ */
+export async function fetchSeries(ticker, period, fetchFn, { today = todayKstDate() } = {}) {
+  const plan = PERIOD_PLAN[period]
+  if (!plan) throw new Error(`알 수 없는 주기: ${period}`)
+
+  const byDate = new Map()
+  let to = today
+  for (let call = 0; call < plan.maxCalls; call++) {
+    const rows = await fetchFn(ticker, {
+      period,
+      from: ymd(minusDays(to, plan.windowDays)),
+      to: ymd(to),
+      // §2 불변식 4 — 수정주가. 액면분할이 섞이면 이평선이 튄다.
+      adjusted: true,
+    })
+
+    let oldest = null
+    for (const r of rows ?? []) {
+      const d = String(r?.date ?? '')
+      if (!/^\d{8}$/.test(d)) continue
+      byDate.set(d, r)
+      if (oldest === null || d < oldest) oldest = d
+    }
+
+    // 빈 응답 = 이 구간에 봉이 없다. 더 과거로 가도 나올 게 없다(신규 상장 종목).
+    if (oldest === null) break
+    if (byDate.size >= plan.want) break
+
+    const next = minusDays(parseYmd(oldest), 1)
+    // 창이 전진하지 않으면 같은 구간을 영원히 다시 부른다. maxCalls 로도 막히지만,
+    // 루프 조건은 자기 자신이 지키게 둔다.
+    if (next >= to) break
+    to = next
+  }
+
+  return [...byDate.keys()]
+    .sort()
+    .slice(-plan.want)
+    .map((d) => byDate.get(d))
+}
+
+/**
+ * 로컬 파일과 병합한다. **새로 못 받은 주기는 옛 값을 지우지 않는다.**
+ *
+ * KIS 가 한 주기만 실패해도 전체를 덮어쓰면 차트가 그날 통째로 빈다. 병합해 두면
+ * 실패는 "갱신이 하루 밀림" 으로 끝난다. 같은 날짜는 새 값이 이긴다(수정주가 반영).
+ */
+export function mergeSeries(existing, incoming, want) {
+  const byDate = new Map()
+  for (const c of existing ?? []) if (c?.date) byDate.set(String(c.date), c)
+  for (const c of incoming ?? []) if (c?.date) byDate.set(String(c.date), c)
+  return [...byDate.keys()]
+    .sort()
+    .slice(-want)
+    .map((d) => byDate.get(d))
+}
+
+export const candleFilePath = (ticker) => statePath('candles', `${ticker}.json`)
+
+/**
+ * 손상된 캔들 파일 하나가 나머지 종목을 막지 않게 한다.
+ *
+ * `readJSON` 은 파싱 실패에 던진다(그게 상태 파일에는 옳다 — 데몬이 반쪽 포지션으로
+ * 매매하면 안 되니까). 하지만 캔들은 표시용이고, 여기서 던지면 **그 뒤 종목이 통째로**
+ * 수집되지 않는다. 못 읽은 파일은 이번에 새로 받아 덮어쓰면 그만이다.
+ */
+function readCandleFile(ticker) {
+  try {
+    return readJSON(candleFilePath(ticker))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 수집 본체.
+ *
+ * `date` 는 **어느 계획 파일에서 포착 종목을 읽을지**만 가른다 — 캔들 창은 항상 오늘
+ * 기준이다. 과거 날짜로 재정산해도 "그날까지의 캔들" 이 아니라 오늘까지가 들어온다.
+ * 캔들은 시장 사실이라 과거를 재현할 이유가 없고, 최신이 항상 옳다.
+ *
+ * @returns {{targets:number, ok:number, failed:string[], bars:number,
+ *            pushed:number, skipped?:string, error?:string}}
+ */
+export async function fetchCandles({ dryRun = false, date = null, tickers = null, push = true } = {}) {
+  const log = (m) => console.log(m)
+  const targetDate = date ?? kstParts().isoDate
+
+  // ★ 데몬이 살아 있으면 수집하지 않는다.
+  //
+  //   KIS rate limiter 는 **프로세스 단위**다(engine/kis/limiter.mjs). 데몬이 도는 중에
+  //   여기서 75회를 더 태우면 합산 호출이 모의계좌 실측 한도(초당 1건)를 넘고, 넘친 쪽이
+  //   데몬의 시세 조회면 EGW00201 로 실패해 **손절 감시에 구멍이 난다**(§5.3 이 경고한 상황).
+  //   캔들은 표시용이라 하루 미뤄도 잃는 게 없다 — 다음 정산이 같은 구간을 다시 받는다.
+  //   워크플로우 C 대로 데몬 종료 뒤에 정산하면 이 분기는 타지 않는다.
+  const pid = runningDaemonPid()
+  if (pid) {
+    log(`⚠️ 데몬(pid ${pid}) 실행 중 — 캔들 수집을 건너뛴다. KIS 호출이 겹치면 손절 감시 시세가 밀린다.`)
+    return { targets: 0, ok: 0, failed: [], bars: 0, pushed: 0, skipped: `데몬 실행 중 (pid ${pid})` }
+  }
+
+  let targets
+  if (tickers?.length) {
+    targets = cliTargets(tickers)
+  } else {
+    const positionsData = readJSON(positionsPath(dryRun)) ?? { positions: [] }
+    const plan = readJSON(statePath(`plan-${targetDate}.json`))
+    targets = candleTargets(positionsData, plan)
+  }
+
+  if (targets.length === 0) {
+    log('수집 대상 없음 — 보유·포착 종목이 비어 있다.')
+    return { targets: 0, ok: 0, failed: [], bars: 0, pushed: 0 }
+  }
+
+  // KIS 는 **여기서** 불러온다. 위에서 static import 하면 회귀 테스트가 이 모듈을
+  // 읽는 것만으로 limiter 의 기동 로그와 KIS 환경변수 요구를 떠안는다.
+  const { getCandles } = await import('../engine/kis/quote.mjs')
+
+  const rows = []
+  const failed = []
+  let ok = 0
+  let bars = 0
+
+  for (const t of targets) {
+    const label = t.name ? `${t.ticker} ${t.name}` : t.ticker
+    const prev = readCandleFile(t.ticker)
+    const periods = { ...(prev?.periods ?? {}) }
+    const errors = []
+
+    for (const period of PERIODS) {
+      try {
+        const got = await fetchSeries(t.ticker, period, getCandles)
+        if (got.length === 0) {
+          errors.push(`${period}: 빈 응답`)
+          continue
+        }
+        periods[period] = mergeSeries(periods[period], got, PERIOD_PLAN[period].want)
+      } catch (e) {
+        // 한 종목·한 주기의 실패가 나머지를 막지 않는다. 다음 거래일 정산이 다시 받는다.
+        errors.push(`${period}: ${e.message}`)
+      }
+    }
+
+    if (errors.length === PERIODS.length) {
+      failed.push(t.ticker)
+      log(`  ✗ ${label} — ${errors.join(' · ')}`)
+      continue
+    }
+
+    writeJSON(candleFilePath(t.ticker), {
+      ticker: t.ticker,
+      name: t.name ?? prev?.name ?? null,
+      updatedAt: new Date().toISOString(),
+      // **오래된 것부터**다. KIS 는 최신이 앞이지만, 차트는 왼쪽이 과거라 저장 시점에
+      // 한 번 뒤집어 두면 소비처(GUI·웹·이평선 계산)가 매번 정렬하지 않는다.
+      periods,
+    })
+    ok += 1
+    for (const p of PERIODS) {
+      const list = periods[p] ?? []
+      bars += list.length
+      rows.push(...candleRows(t.ticker, p, list))
+    }
+    const counts = PERIODS.map((p) => `${p}${periods[p]?.length ?? 0}`).join('/')
+    log(`  ✓ ${label} — ${counts}${errors.length ? ` (일부 실패: ${errors.join(' · ')})` : ''}`)
+  }
+
+  if (!push) return { targets: targets.length, ok, failed, bars, pushed: 0 }
+
+  const { pushCandles } = await import('../engine/mirror/candles.mjs')
+  const res = await pushCandles(rows, { log: (m) => log(`  [mirror] ${m}`) })
+  return { targets: targets.length, ok, failed, bars, ...res }
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+export function parseArgs(argv) {
+  const dateIdx = argv.indexOf('--date')
+  let date = null
+  if (dateIdx >= 0) {
+    const v = argv[dateIdx + 1]
+    // settle-day 와 같은 검증. `--date --dry-run` 순서면 v 가 플래그다 — 조용한 오답보다
+    // 즉시 실패가 낫다.
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) {
+      throw new Error(`--date 값이 YYYY-MM-DD 형식이 아닙니다: ${v ?? '(없음)'}`)
+    }
+    date = v
+  }
+  const tickers = []
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--ticker') tickers.push(String(argv[i + 1] ?? '').trim())
+  }
+  return {
+    date,
+    dryRun: argv.includes('--dry-run'),
+    push: !argv.includes('--no-push'),
+    tickers: tickers.filter(Boolean),
+  }
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  console.log(
+    `캔들 수집 — ${opts.date ?? kstParts().isoDate} · ${opts.dryRun ? '드라이런' : '실거래'} 보유 기준` +
+      `${opts.push ? '' : ' · push 안 함'}`,
+  )
+  const r = await fetchCandles(opts)
+  console.log(
+    `\n대상 ${r.targets}종목 · 성공 ${r.ok} · 실패 ${r.failed.length}` +
+      (r.failed.length ? ` (${r.failed.join(', ')})` : '') +
+      ` · 봉 ${r.bars}개`,
+  )
+  if (r.skipped) console.log(`   미러 push 생략: ${r.skipped}`)
+  else if (r.error) console.log(`   ⚠️ 미러 push 실패(${r.pushed}행까지 저장됨): ${r.error}`)
+  else if (opts.push) console.log(`   미러 push: ${r.pushed}행`)
+  console.log(`   로컬: ${statePath('candles')}`)
+  // 전 종목이 실패해도 exit 0 이다. 이 스크립트는 워크플로우 C 의 정산 뒤에 붙는데,
+  // 표시용 데이터 수집 실패가 파이프라인을 멈추면 rollover-lines 가 안 돈다.
+  // 실패는 위 줄로 말한다.
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    console.error(`[fetch-candles] ${e instanceof Error ? e.message : String(e)}`)
+    process.exit(1)
+  })
+}

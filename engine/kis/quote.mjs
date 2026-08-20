@@ -91,6 +91,9 @@ function yyyymmdd(d) {
   return `${y}${m}${day}`
 }
 
+/** 캔들 1회 조회 타임아웃. 100건 응답이라 넉넉히 잡되, 무한 대기는 만들지 않는다. */
+const CANDLE_TIMEOUT_MS = 15_000
+
 /**
  * 일/주/월봉 조회. period: 'D' | 'W' | 'M' | 'Y'
  * from/to 미지정 시 오늘 기준 최근 100 영업일 정도(달력 150일)로 자동 설정.
@@ -116,7 +119,21 @@ export async function getCandles(
   url.searchParams.set('FID_PERIOD_DIV_CODE', period)
   url.searchParams.set('FID_ORG_ADJ_PRC', adjusted ? '0' : '1')
 
-  const res = await fetch(url, { headers: commonHeaders(config, token, 'FHKST03010100') })
+  // ★ 응답하지 않는 서버가 호출부를 **영구히** 붙잡지 못하게 한다 (T-1d S1 리뷰).
+  //   이 함수는 장후 정산(scripts/fetch-candles.mjs)에서 종목당 5회 · 하루 75회 불린다.
+  //   무응답 하나가 정산 프로세스를 매달면 그 뒤의 rollover-lines 가 안 돌고, 그것은
+  //   **익일 손절선이 재배치되지 않는다**는 뜻이다. 표시용 조회가 그 값을 볼모로 잡으면 안 된다.
+  //   (getPrice 에는 아직 없다 — 데몬 손절 감시의 hot path 라 별도 판단이 필요하다.)
+  let res
+  try {
+    res = await fetch(url, {
+      headers: commonHeaders(config, token, 'FHKST03010100'),
+      signal: AbortSignal.timeout(CANDLE_TIMEOUT_MS),
+    })
+  } catch (e) {
+    const msg = e?.name === 'TimeoutError' ? `타임아웃 ${CANDLE_TIMEOUT_MS}ms` : (e?.message ?? String(e))
+    throw new Error(`KIS 캔들 조회 실패: ${msg}`)
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`KIS 캔들 조회 실패 (${res.status}): ${text.slice(0, 200)}`)

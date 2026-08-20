@@ -1,6 +1,7 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 T-1d — 캔들 차트** ([`WORK-2026-08-19-detail-chart.md`](docs/WORK-2026-08-19-detail-chart.md) · 3세션 · KIS 75회/일 승인 완료). T-1c(세션 1+2) 완료·배포됨.
+> **다음 작업:** **후보 T-1d 세션 2 — 차트 코어** (`dashboard-designer` · [`WORK-2026-08-19-detail-chart.md`](docs/WORK-2026-08-19-detail-chart.md) §5). **착수 전에 세션 1 재리뷰를 먼저 돌린다**(S1 리뷰 지적을 전부 반영했고 그 반영분이 아직 리뷰를 안 거쳤다 — 2026-08-20 사용자 결정). **세션 1(수집·저장)은 완료** — 마이그레이션 v10 · `scripts/fetch-candles.mjs` · 정산 배선. 삼성전자 실측으로 D250/W100/M100 · 수정주가를 확인했다(2018-05 월봉 종가 50,700 = 액면분할 반영).
+> **캔들 수집은 데몬이 살아 있으면 스스로 건너뛴다** — KIS rate limiter 가 프로세스 단위라 겹치면 손절 감시 시세가 EGW00201 로 밀린다. 워크플로우 C 대로 데몬 종료 뒤 정산하면 걸리지 않는다.
 >
 >
 > **이행 단계 (SystemDesign §12):** ~~`0`~~ → ~~`0.5`~~ → ~~`1` Supabase 미러~~ → ~~`2` 모바일 웹 조회~~ → ~~`2.5` 설치본 전환~~ → ~~`3` 명령 큐·STOP~~ → ~~`4` 전략 테이블화~~ → ~~`5` 장애 방어~~. **이행 경로는 전부 닫혔다** — 남은 것은 `live` 승인 스펙과 백로그다.
@@ -16,7 +17,7 @@
 > - `TRADING_MODE` 기본 `paper`, `KIS_BASE_URL`은 여기서 파생(§7.1.3)
 > - 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3)
 > - **`positions`·`watchlist`는 웹에서 60초 폴링으로만 읽는다 — `postgres_changes` 구독 금지.** Realtime의 DELETE가 RLS를 우회하는데 데몬은 이 두 테이블의 행을 실제로 지운다 → 청산·탈락 시점이 anon으로 샌다. 구독 3종은 `daemon_heartbeat`·`orders`·`fills`. **`replica identity full`을 걸면 유출이 되살아난다**(`supabase-selftest.mjs`가 매 실행 감지).
-> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`**(v4=selftest 전용 RPC · v5=웹 STOP 의 `daemon_commands` · v6=전략 테이블. 미달이면 배너 + STOP 버튼 잠금). **v7(감시자)·v8(미기동)은 웹이 읽는 게 없어 올리지 않는다** — 올리면 배포 안 한 사용자에게 헛배너가 뜬다
+> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`**(v4=selftest 전용 RPC · v5=웹 STOP 의 `daemon_commands` · v6=전략 테이블. 미달이면 배너 + STOP 버튼 잠금). **v7(감시자)·v8(미기동)·v9(포착가)·v10(캔들)은 올리지 않았다** — 올리면 배포 안 한 사용자에게 헛배너가 뜨고 STOP 버튼이 잠긴다. 캔들은 표시용이라 없으면 차트만 비면 된다(T-1d 세션 3에서 다시 판단한다)
 > - **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라.** 토큰이 경로가 아니라 fragment에 실린다. 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)
 > - **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라.** 기본값이면 QR을 본 제3자가 자기 이메일로 가입해 포지션·주문·손절선을 전부 연다. **프로젝트 설정 차단이 본체**이고 클라이언트 플래그는 우리 화면만 막는다
 > - **클라우드 감시자는 알림만 보낸다 — 두 축.** **(v7 응답 없음)** 하트비트 5분 단절 + `running=true` + 드라이런 아님. **(v8 미기동)** `running=false` + 평일(SQL `dow between 1 and 5`) + 09:15 이후 + 하트비트 `is_trading_day is true` + `dry_run=false` + 포지션 있음(`dry_run=false`). **v7 이 먼저 평가되고 v7 이 안 잡은 경로만 v8 이 본다** — 두 축이 같은 `stale_alerted_at` 을 공유해 사이클당 1건만 발송. `pg_net` 비동기라 **발송 실패 재시도 없음**(폭주 방지). `.env` 의 `WATCHDOG_INVOKE_KEY` 가 비면 전부 no-op. 임시공휴일에는 v8 가 카톡 1회 오경보(수용 · 자금 손실 없음)
@@ -157,7 +158,7 @@ node --env-file=.env engine/daemon.mjs
 
 ### C. 장후 정산 (15:40)
 
-1. `node --env-file=.env scripts/settle-day.mjs` — 정산 + 프론트 스냅샷
+1. `node --env-file=.env scripts/settle-day.mjs` — 정산 + 프론트 스냅샷 + **캔들 수집**(보유+포착의 일/주/월봉 · KIS 약 2분 · 급하면 `--no-candles`)
 2. `node --env-file=.env scripts/rollover-lines.mjs` — 익일 손절·익절선 룰 재배치 (§6.4)
 3. **국면 변경 또는 룰 처리 불가 포지션이 있을 때만** `trade-strategist` 호출
 4. 사용자가 요청하면 `git-release-manager`로 스냅샷 커밋·배포
@@ -224,20 +225,24 @@ node --env-file=.env scripts/settle-day.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만, 저장 안 함
 
+# 캔들 수집 (일/주/월봉 — 보유+포착. 정산이 자동으로 부르므로 평소엔 직접 안 친다)
+node --env-file=.env scripts/fetch-candles.mjs                    # KIS 5회/종목 · 약 2분
+node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종목만, 로컬에만
+
 # 연동 점검
 node --env-file=.env scripts/kakao-test.mjs
 node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS·명령큐·전략·감시자)
 node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
-node scripts/test-gate.mjs                # 119건. 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 125건. 선행: npm --prefix gui run build:main
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
-node scripts/test-supabase-mirror.mjs     # 173건 (약 17초 — selftest 자식 프로세스 3회 포함)
+node scripts/test-supabase-mirror.mjs     # 300건 (약 17초 — selftest 자식 프로세스 3회 포함)
 node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main
                                           #   (QR payload 케이스가 gui/dist/main/qrOnboarding.js를 읽는다)
 node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glossary.json을 직접 읽는다
 node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
-node scripts/test-track-record.mjs        # 37건. 선행: npm --prefix frontend install
+node scripts/test-track-record.mjs        # 74건. 선행: npm --prefix frontend install
                                           #   (esbuild로 .ts를 메모리에서 import — 빌드 산출물이 안 남는다)
 ```
 
@@ -251,7 +256,7 @@ node scripts/test-track-record.mjs        # 37건. 선행: npm --prefix frontend
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 장전 브리핑·**익일 라인 재배치** 실행 + 로컬 설정(`.env` 편집) + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(`frontend/src`를 alias로 빌려 쓰지 마라 — 두 트리는 목적이 다르다). 런타임 의존성 0 · 번들 의존성은 `qrcode-generator` 하나. **`npm run electron:build`로 NSIS 설치본을 만든다**(`engine/`·`scripts/`·`supabase/`가 `extraResources`로 동봉된다)
 - `shared/` — **두 프런트가 함께 읽는 데이터.** 지금은 `glossary.json`(용어 사전) 하나뿐이다. 리포 루트에 두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/`와 `frontend/`의 빌드 설정이 얽힌다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 6종
-- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v8 (데몬이 자동 적용) + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function — **배포는 사용자 CLI**, `--no-verify-jwt`)
+- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v10 (데몬이 자동 적용 · 정산의 캔들 push 도 적용한다) + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function — **배포는 사용자 CLI**, `--no-verify-jwt`)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). 온보딩 · 메인(헤더·국면·일일리스크·포지션·관심종목·상세 오버레이·**전략 성과**) · 로그. **URL 라우팅을 쓰지 않는다**(fragment를 QR payload와 매직링크 토큰이 이미 쓴다) — 화면 전환은 상태로 가른다. **새 화면에는 `StatusBar`·`SafetyBanners`를 반드시 단다**(§7). **`https://stock-faqwer.vercel.app/`에 배포돼 실기기 실측까지 끝났다**(S10). 빌드는 Vercel이 한다(푸시가 곧 배포다) — 타입 확인은 `npx tsc --noEmit`
 
 ### 문서 지도
@@ -261,7 +266,7 @@ node scripts/test-track-record.mjs        # 37건. 선행: npm --prefix frontend
 | `CLAUDE.md` (이 파일) | 오케스트레이션 규칙. **매 세션 로드되므로 얇게 유지한다** |
 | [`docs/SystemDesign.md`](docs/SystemDesign.md) | **재설계 이후 SSOT** — 배포·데이터 모델·신뢰 경계·화면·이행 경로 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 엔진 내부 — 상태 스키마·KIS API·리스크 로직·카톡·안전장치 |
-| `docs/WORK-*.md` | 살아 있는 스펙 6건 — **T-1d(캔들 차트 · 미착수)** · 장전 룰화·2단계 트리거(**보류**) · **후보 S(동결 — `live` 와 함께)** · **자동 실행(S2 실측 대기)** · **후보 U(v8 잔여 실측 대기)** · 후보 H(재판단) · 백로그 |
+| `docs/WORK-*.md` | 살아 있는 스펙 6건 — **T-1d(캔들 차트 · 세션 1 완료 · 세션 2 대기)** · 장전 룰화·2단계 트리거(**보류**) · **후보 S(동결 — `live` 와 함께)** · **자동 실행(S2 실측 대기)** · **후보 U(v8 잔여 실측 대기)** · 후보 H(재판단) · 백로그 |
 | [`docs/archive/`](docs/archive/) | 종결 스펙 27건(+README). **재설계 이전 전제가 섞여 있다 — README를 먼저 읽는다**(단계 1·2·2.5 스펙은 예외로 현행과 어긋나지 않는다) |
 
 **두 설계 문서가 겹치면 `SystemDesign.md`가 이긴다.** 2026-08-10 재설계 이후 문서이기 때문이다. `ARCHITECTURE.md`의 배포·디렉토리 서술에는 재설계 이전 상태가 남아 있을 수 있다.
