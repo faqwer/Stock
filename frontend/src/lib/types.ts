@@ -158,3 +158,20 @@ export interface Regime {
   evidence: unknown
   updated_at: string
 }
+
+/**
+ * candles 테이블 row — 마이그레이션 v10(0010_candles.sql).
+ *
+ * **`dry_run` 컬럼이 없다.** 캔들은 시장 사실이라 파티션 축이 없다(스펙 §1.2 · §2 불변식 6).
+ * `date` 는 KIS 원문 'YYYYMMDD' 문자열이다.
+ */
+export interface Candle {
+  ticker: string
+  period: 'D' | 'W' | 'M'
+  date: string   // 'YYYYMMDD'
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}

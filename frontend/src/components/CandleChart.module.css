@@ -1,0 +1,129 @@
+/* CandleChart — 컴포넌트 스타일. **색을 하드코딩하지 않는다** — 전부 CSS 변수 참조. */
+
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+}
+
+/* ── 범례 ───────────────────────────────────────────────── */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+  padding: 0 var(--space-1);
+}
+
+.legendItem {
+  display: flex;
+  align-items: center;
+  gap: 0.25em;
+}
+
+.legendDot {
+  display: inline-block;
+  width: 1.5em;
+  height: 2px;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+/* ── 줌 배율 배지 (zoom > 1 일 때 범례 끝에 표시) ── */
+.zoomBadge {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  color: var(--color-text-faint);
+  margin-left: auto;
+}
+
+/* ── 차트 래퍼 (SVG + HTML overlay를 position:relative로 쌓는다) ── */
+.chartWrap {
+  position: relative;
+  width: 100%;
+  /* aspect-ratio 로 컨테이너 비율을 고정한다(개정 3 · viewBox 600×200 = 3:1).
+     preserveAspectRatio="none" + height:auto 조합에서는 SVG 내부 요소의
+     위치가 컨테이너 비율에 맞춰 늘어나는 문제가 있었다. aspect-ratio 를 걸면
+     폭이 정해지는 순간 높이가 자동으로 확정돼 내부 요소 위치가 유지된다.
+     모바일에서는 4:3 으로 넓혀 봉이 더 크게 보인다. */
+  aspect-ratio: 3 / 1;
+}
+
+@media (max-width: 640px) {
+  .chartWrap {
+    aspect-ratio: 4 / 3;
+  }
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── 캔들 색 — 한국 관례(상승=빨강, 하락=파랑)
+   캔들을 흐리게 해 손절/익절선이 먼저 눈에 들어오게 한다(개정 2) ── */
+.bodyUp   { fill: var(--color-up);   opacity: 0.55; }
+.bodyDown { fill: var(--color-down); opacity: 0.55; }
+.wickUp   { stroke: var(--color-up);   stroke-width: 1; opacity: 0.55; }
+.wickDown { stroke: var(--color-down); stroke-width: 1; opacity: 0.55; }
+
+/* ── 거래량 막대 — 더 흐리게(개정 2) ── */
+.volUp   { fill: var(--color-up);   opacity: 0.4; }
+.volDown { fill: var(--color-down); opacity: 0.4; }
+
+/* ── 가격/거래량 경계선 ── */
+.divider {
+  stroke: var(--color-border);
+  stroke-width: 1;
+}
+
+/* ── 수평선 (손절/익절) — 원상 복구: 1.5px stroke · "4 3" dash(개정 2) ── */
+.hStop { stroke: var(--color-down); stroke-width: 1.5; opacity: 1; }
+.hTp   { stroke: var(--color-up);   stroke-width: 1.5; opacity: 1; }
+
+/* ── 수평선 라벨 (HTML overlay) — pill 배경으로 캔들에 묻히지 않게(개정 1) ── */
+.hLabel {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  font-size: 0.65rem;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  padding: 0.1em 0.4em;
+  line-height: 1.5;
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+}
+
+.hLabelStop {
+  color: #fff;
+  background: var(--color-down);
+}
+
+.hLabelTp {
+  color: #fff;
+  background: var(--color-up);
+}
+
+/* ── 거래량 라벨 ── */
+.volLabel {
+  font-size: 0.65rem;
+  color: var(--color-text-faint);
+  text-align: right;
+  padding-right: var(--space-1);
+}
+
+/* ── 데이터 없음 ── */
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 6rem;
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-box);
+}

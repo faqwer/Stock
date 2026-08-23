@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import type { Candle } from '../types/candles'
 import type { PositionInfo, WatchlistItem } from '../types/snapshot'
+import { useCandles } from '../../hooks/useCandles'
+import { CandleChart } from './CandleChart'
 import Disclaimer from './Disclaimer'
 import { CONVICTION_LABEL } from './WatchlistPanel'
 import styles from './StockDetail.module.css'
@@ -17,9 +20,8 @@ import styles from './StockDetail.module.css'
  * GUI는 데몬 IPC 라이브 오버레이가 덮인 배열을 넘기므로 장중에는 실시간 값이다.
  * 패널이 출처를 추측하면 같은 화면의 목록 헤더와 문구가 어긋난다.
  *
- * 단계 2 S2a에서 죽어 있던 `/api/quote` 의존(`useQuote`·`CandleChart`)을 걷어냈다 —
- * 렌더러는 `file://`로 뜨므로 상대경로 fetch가 성립하지 않았다. 실시간 차트를 IPC로
- * 되살리는 건 백로그 후보 P.
+ * 단계 2 S2a에서 죽어 있던 CandleChart 를 T-1d 세션 3에서 IPC 로 되살렸다.
+ * `window.candles.read()` → `dataRoot/state/candles/<ticker>.json` → CandleChart.
  */
 
 export type DetailTarget =
@@ -54,6 +56,12 @@ export default function StockDetail({ target, priceSource, disclaimer, onClose }
   const ticker = target.kind === 'position' ? target.position.ticker : target.item.ticker
   const name = target.kind === 'position' ? target.position.name : target.item.name
   const [expanded, setExpanded] = useState(false)
+
+  // 일/주/월 전환 — 기본 일봉(§1.7). 종목 바뀌면 일봉으로 초기화.
+  const [period, setPeriod] = useState<'D' | 'W' | 'M'>('D')
+  useEffect(() => { setPeriod('D') }, [ticker])
+
+  const candles = useCandles(ticker, period)
 
   // 종목이 바뀌면 "더보기" 상태를 되돌린다 — 다른 종목의 펼침 상태를 물려받지 않게.
   useEffect(() => setExpanded(false), [ticker])
@@ -231,9 +239,93 @@ export default function StockDetail({ target, priceSource, disclaimer, onClose }
           )}
         </section>
 
+        {/* 캔들 차트 — T-1d 세션 3 · IPC 경로 */}
+        <section className={styles.block}>
+          <div className={styles.chartHeader}>
+            <h3 className={styles.blockTitle}>차트</h3>
+            {(period === 'W' || period === 'M') && candles.data != null && (
+              <MaAccumulatingBadge candles={candles.data} styles={styles} />
+            )}
+            <PeriodSegment period={period} onChange={setPeriod} styles={styles} />
+          </div>
+          {candles.loading && <p className={styles.muted}>불러오는 중…</p>}
+          {candles.error && <p className={styles.muted}>캔들 조회 실패</p>}
+          {!candles.loading && !candles.error && (
+            <CandleChart
+              candles={candles.data ?? []}
+              period={period}
+              stopLoss={stopLossValue}
+              takeProfit1={kind === 'position' ? pTp1 : wTp1}
+              takeProfit2={kind === 'position' ? pTp2 : wTp2}
+            />
+          )}
+        </section>
+
         <Disclaimer text={disclaimer} />
       </div>
     </div>
+  )
+}
+
+/* ── 일/주/월 세그먼트 컨트롤 ───────────────────────────── */
+
+function PeriodSegment({
+  period,
+  onChange,
+  styles,
+}: {
+  period: 'D' | 'W' | 'M'
+  onChange: (p: 'D' | 'W' | 'M') => void
+  styles: Record<string, string>
+}) {
+  const options: Array<{ value: 'D' | 'W' | 'M'; label: string }> = [
+    { value: 'D', label: '일' },
+    { value: 'W', label: '주' },
+    { value: 'M', label: '월' },
+  ]
+  return (
+    <div className={styles.periodSegment} role="group" aria-label="봉 주기 선택">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          className={`${styles.periodBtn} ${period === o.value ? styles.periodBtnActive : ''}`}
+          onClick={() => onChange(o.value)}
+          aria-pressed={period === o.value}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/* ── W/M 60이평선 데이터 축적 배지 ─────────────────────── */
+
+function MaAccumulatingBadge({
+  candles,
+  styles,
+}: {
+  candles: Candle[]
+  styles: Record<string, string>
+}) {
+  const DISPLAY = 60
+  const MA_60 = 60
+  const show = candles.slice(Math.max(0, candles.length - DISPLAY))
+  const showStart = candles.length - show.length
+
+  let ma60Count = 0
+  for (let j = 0; j < show.length; j++) {
+    const ci = showStart + j
+    if (ci >= MA_60 - 1) ma60Count++
+  }
+
+  if (ma60Count >= 41) return null
+
+  return (
+    <span className={styles.maAccumBadge} title="60이평선 계산에 필요한 데이터가 축적 중입니다">
+      60이평 축적 중
+    </span>
   )
 }
 

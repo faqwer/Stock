@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow } from 'electron'
 
 import { resolveDataRoot, resolveRepoRoot, type Roots } from './config'
+import { registerCandles } from './candles'
 import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
 import { registerRollover } from './rollover'
@@ -93,6 +94,8 @@ app.whenReady().then(async () => {
   // 전략·활성 매핑 편집 UI(§④ S3). 데몬 가동 중에는 write 가 409 로 잠긴다 —
   // 데몬이 부팅 시점의 파일을 캐시하므로 지금 저장해도 화면과 실동작이 갈라진다.
   registerStrategies(roots)
+  // 캔들 조회(T-1d 세션 3) — 읽기 전용. 파일 없으면 null(차트만 빔).
+  registerCandles(roots)
   createWindow()
 }).catch((e: unknown) => {
   // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.

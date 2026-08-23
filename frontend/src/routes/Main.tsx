@@ -140,7 +140,7 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
       <div className={styles.sections}>
         <RegimeCard state={regime} />
         <DailyRiskCard state={risk} />
-        <PortfolioBoard positions={positions} watchlist={watchlist} now={now} />
+        <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
         <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />
       </div>
 

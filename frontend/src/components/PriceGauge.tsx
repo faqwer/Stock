@@ -26,6 +26,19 @@ export interface PriceGaugeProps {
   takeProfit2: number | null
   /** 트레일링 스톱이 활성일 때만 계산된 값(보유 전용). 없으면 그리지 않는다. */
   trailPrice?: number | null
+  /**
+   * 차트 y축과 동기화할 때 넘기는 가격 범위. 있으면 이 값으로 축 min/max를 고정한다.
+   * 없으면 내부 12% 여유 계산을 쓴다(기존 동작 유지 — 하위 호환).
+   */
+  axisMin?: number | null
+  axisMax?: number | null
+  /**
+   * true 이면 손절·tp1·tp2 라인과 라벨을 렌더하지 않는다.
+   * BoardDetail 의 ChartWithGauge wrapper 가 이 라인들을 직접 소유할 때 쓴다.
+   * anchorPrice(평단/포착)·currentPrice·trailPrice 는 게이지 고유 정보이므로 유지.
+   * 기본 false — 기존 동작 유지.
+   */
+  hideStopTakeLines?: boolean
 }
 
 interface Line {
@@ -44,6 +57,9 @@ export function PriceGauge({
   takeProfit1,
   takeProfit2,
   trailPrice = null,
+  axisMin: axisMinProp = null,
+  axisMax: axisMaxProp = null,
+  hideStopTakeLines = false,
 }: PriceGaugeProps) {
   const candidates = useMemo(() => {
     const vals: number[] = []
@@ -58,27 +74,37 @@ export function PriceGauge({
 
   if (candidates.length < 2) return null
 
-  const rawMin = Math.min(...candidates)
-  const rawMax = Math.max(...candidates)
-  const range = rawMax - rawMin || 1
-
-  const pad = range * 0.12
-  const axisMin = rawMin - pad
-  const axisMax = rawMax + pad
-  const axisRange = axisMax - axisMin
+  // axisMin/axisMax 가 주어지면 그대로 쓴다(차트 y축 동기화).
+  // 없으면 12% 여유를 두는 기존 계산(하위 호환).
+  let axisMin: number
+  let axisMax: number
+  if (axisMinProp != null && axisMaxProp != null) {
+    axisMin = axisMinProp
+    axisMax = axisMaxProp
+  } else {
+    const rawMin = Math.min(...candidates)
+    const rawMax = Math.max(...candidates)
+    const range = rawMax - rawMin || 1
+    const pad = range * 0.12
+    axisMin = rawMin - pad
+    axisMax = rawMax + pad
+  }
+  const axisRange = axisMax - axisMin || 1  // 0으로 나누기 방지
 
   const toPos = (v: number) => ((v - axisMin) / axisRange) * 100
 
   const lines: Line[] = []
-  if (stopLoss != null)
+  // hideStopTakeLines=true 이면 손절·tp 라인은 wrapper 가 소유 — 여기서는 생략.
+  // anchorPrice(평단/포착)·currentPrice·trailPrice 는 게이지 고유 정보라 항상 표시.
+  if (!hideStopTakeLines && stopLoss != null)
     lines.push({ price: stopLoss, label: '손절', cssVar: '--tone-danger-border', style: 'solid' })
   if (anchorPrice != null)
     lines.push({ price: anchorPrice, label: anchorLabel, cssVar: '--color-text-faint', style: 'dashed' })
   if (trailPrice != null)
     lines.push({ price: trailPrice, label: '트레일', cssVar: '--tone-caution-border', style: 'dashed' })
-  if (takeProfit1 != null)
+  if (!hideStopTakeLines && takeProfit1 != null)
     lines.push({ price: takeProfit1, label: '익절1', cssVar: '--tone-strong-border', style: 'solid' })
-  if (takeProfit2 != null)
+  if (!hideStopTakeLines && takeProfit2 != null)
     lines.push({ price: takeProfit2, label: '익절2', cssVar: '--tone-strong-border', style: 'dashed' })
   if (currentPrice != null)
     lines.push({ price: currentPrice, label: '현재', cssVar: '--color-accent', style: 'solid', isCurrent: true })

@@ -4,6 +4,7 @@ import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
 import type { Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
 
+import type { Candle } from '../shared/types/candles'
 import type { Snapshot } from '../shared/types/snapshot'
 
 /**
@@ -79,6 +80,13 @@ declare global {
       read(): Promise<StrategiesState | IpcError>
       save(strategy: Strategy): Promise<{ ok: true; saved: string } | IpcError>
       saveMapping(mapping: Mapping): Promise<{ ok: true; saved: string } | IpcError>
+    }
+    /**
+     * 캔들 조회(T-1d 세션 3). **읽기 전용** — 파일 없으면 null(차트만 빔).
+     * preload.ts 의 CandlesApi 와 같은 계약이다. `any` 캐스팅 없이 접근하기 위해 여기 선언한다.
+     */
+    candles: {
+      read(ticker: string, period: 'D' | 'W' | 'M', limit: number): Promise<Candle[] | null>
     }
   }
 }

@@ -119,6 +119,7 @@ export function TrackRecordChart({
                 cx={points[points.length - 1].x}
                 cy={points[points.length - 1].y}
                 r={4}
+                vectorEffect="non-scaling-stroke"
               />
             ) : (
               <polyline
@@ -128,8 +129,8 @@ export function TrackRecordChart({
               />
             )}
 
-            {peak && <circle className={styles.markerPeak} cx={peak.x} cy={peak.y} r={4} />}
-            {trough && <circle className={styles.markerTrough} cx={trough.x} cy={trough.y} r={4} />}
+            {peak && <circle className={styles.markerPeak} cx={peak.x} cy={peak.y} r={4} vectorEffect="non-scaling-stroke" />}
+            {trough && <circle className={styles.markerTrough} cx={trough.x} cy={trough.y} r={4} vectorEffect="non-scaling-stroke" />}
           </svg>
 
           {/* 십자선도 HTML 이다 — SVG 안에 두면 선 두께가 가로 스케일에 눌린다. */}

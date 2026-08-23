@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 T-1d 세션 2 — 차트 코어** (`dashboard-designer` · [`WORK-2026-08-19-detail-chart.md`](docs/WORK-2026-08-19-detail-chart.md) §5). **착수 전에 세션 1 재리뷰를 먼저 돌린다**(S1 리뷰 지적을 전부 반영했고 그 반영분이 아직 리뷰를 안 거쳤다 — 2026-08-20 사용자 결정). **세션 1(수집·저장)은 완료** — 마이그레이션 v10 · `scripts/fetch-candles.mjs` · 정산 배선. 삼성전자 실측으로 D250/W100/M100 · 수정주가를 확인했다(2018-05 월봉 종가 50,700 = 액면분할 반영).
+> **다음 작업:** **후보 T-1d 완료** — 세션 3(배선·GUI) 종결. 웹·GUI 상세 창에 캔들 차트 삽입, 일/주/월 전환, 60이평 축적 배지, GUI IPC 배선. 모바일·3테마 시각 실측은 사용자 브라우저/GUI 확인이 필요하다(스펙 §10.5).
 > **캔들 수집은 데몬이 살아 있으면 스스로 건너뛴다** — KIS rate limiter 가 프로세스 단위라 겹치면 손절 감시 시세가 EGW00201 로 밀린다. 워크플로우 C 대로 데몬 종료 뒤 정산하면 걸리지 않는다.
 >
 >
@@ -59,8 +59,8 @@
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-4 는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9 와 함께 다시 판단한다. **소멸: I·H-2**(`/api/quote` 폐기) · **O-4**(`webPush.ts` 폐기). **H-3(빠른 종목 전환 시 호출 겹침)은 소멸했으나 후보 P 가 부활시킨다** — 상세는 백로그. **후보 P 의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(쓸 수 있는 건 `lightweight-charts` 뿐이고 진짜 병목은 시세 IPC 경로다).
 > **웹 용어 가이드**(후속 세션 후보): 사전은 이미 있고 GUI만 붙었다. **착수 전 Vercel의 "Include source files outside of the Root Directory" 확인이 선행**이다(꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다 · 켜면 끝 · 비용 0).
 >
-> **직전 종결:** **후보 T-1c — 보유·포착 통합 보드** (2026-08-19, `c2f381a`) — Main 의 두 카드(PositionList·WatchlistPanel)를 PortfolioBoard 하나로 대체. 좌 상하(보유·포착 리스트) + 우 상세(가격 게이지 포함). ≥1024px 에서 좌:우 = 1:2, 보드 높이 고정. 드래그 스크롤, 스크롤바 숨김. 포착 상세에도 게이지(포착가 anchor). 사용자 반복 실측 4회로 오버레이 제거·항상 전체 노출·비율/높이 조정 확정.
-> 그 앞은 **후보 T-1b — 전략별 성과 필터 + 차트 축·십자선 툴팁** (2026-08-19, `edcaf06`) — 전략 카드(가로 슬라이드·최상단)를 고르면 카드 전체가 그 전략 기준이 된다. 곡선에 y축(최대·0·최소)·x축(첫·마지막)·십자선 툴팁(날짜·누적·그 거래 손익). 차단 3건은 **전부 좌표가 어긋나 화면이 조용히 거짓말을 하는 종류**였다: SVG 가 `height:auto` 로 viewBox 고유비를 먹어 테두리를 뚫고 넘쳤고, y축과 플롯의 기준 높이가 달라 라벨이 밀렸고, 스냅이 동률에서 앞쪽을 골라 십자선 점과 원이 어긋났다. 회귀 **74건**.
+> **직전 종결:** **후보 T-1d — 상세 창 캔들 차트 세션 3(배선·GUI)** (2026-08-23, 커밋 미정) — 웹 `BoardDetail` 과 GUI `StockDetail` 에 캔들 차트 삽입. 일/주/월 세그먼트 컨트롤(기본 일봉 · 종목 바뀌면 초기화). W/M "60이평 축적 중" 배지. GUI IPC 경로(`candles:read` · `registerCandles` · `useCandles` IPC 훅). `candleGeometry`·`CandleChart` GUI 사본. 이평선 CSS 변수 3테마. 회귀 46건(23케이스 × 2사본).
+> 그 앞은 **후보 T-1c — 보유·포착 통합 보드** (2026-08-19, `c2f381a`) — Main 의 두 카드(PositionList·WatchlistPanel)를 PortfolioBoard 하나로 대체. 좌 상하(보유·포착 리스트) + 우 상세(가격 게이지 포함). ≥1024px 에서 좌:우 = 1:2, 보드 높이 고정. 드래그 스크롤, 스크롤바 숨김. 포착 상세에도 게이지(포착가 anchor). 사용자 반복 실측 4회로 오버레이 제거·항상 전체 노출·비율/높이 조정 확정.
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락).
 
@@ -244,6 +244,10 @@ node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glos
 node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
 node scripts/test-track-record.mjs        # 74건. 선행: npm --prefix frontend install
                                           #   (esbuild로 .ts를 메모리에서 import — 빌드 산출물이 안 남는다)
+node scripts/test-candle-geometry.mjs     # 46건(23케이스 × 2사본). 선행: npm --prefix frontend install
+                                          #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
+node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run build:main
+                                          #   (gui/dist/main/candles.js 에서 readCandles 를 꺼내 path traversal 검증)
 ```
 
 ---

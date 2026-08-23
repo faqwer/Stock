@@ -31,6 +31,7 @@ export const CHANNELS = {
   strategiesRead: 'strategies:read',
   strategiesSave: 'strategies:save',
   strategiesMapping: 'strategies:mapping',
+  candlesRead: 'candles:read',
 } as const
 
 export interface DaemonApi {
@@ -113,6 +114,29 @@ export interface QrApi {
 }
 
 /**
+ * 캔들 조회 표면 (T-1d 세션 3).
+ *
+ * **읽기 전용** — 쓰기 없음. 파일이 없으면 null을 반환해 차트만 빈다.
+ * 캔들은 표시용이라 조회 실패가 안전 기능을 막아선 안 된다.
+ *
+ * `period`: 'D' | 'W' | 'M'. `limit`: 최신 N봉(D=250, W/M=100).
+ * 반환값은 오래된 것부터 정렬된 배열(fetch-candles.mjs 저장 순서와 동일).
+ */
+export interface CandlesApi {
+  read(ticker: string, period: 'D' | 'W' | 'M', limit: number): Promise<CandleRow[] | null>
+}
+
+/** 캔들 단일 행 — 웹 `types.ts`의 Candle과 동일 shape(dry_run 없음 · §2 불변식 6). */
+export interface CandleRow {
+  date: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}
+
+/**
  * 전략·활성 매핑 편집 표면 (§④ S3).
  *
  * `read()` 는 시크릿을 담지 않는다(전략 파라미터는 시크릿이 아니다). `save()`·`saveMapping()`
@@ -175,6 +199,10 @@ const strategies: StrategiesApi = {
   saveMapping: (mapping) => ipcRenderer.invoke(CHANNELS.strategiesMapping, { mapping }),
 }
 
+const candles: CandlesApi = {
+  read: (ticker, period, limit) => ipcRenderer.invoke(CHANNELS.candlesRead, { ticker, period, limit }),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
@@ -183,3 +211,4 @@ contextBridge.exposeInMainWorld('env', env)
 contextBridge.exposeInMainWorld('settings', settings)
 contextBridge.exposeInMainWorld('qr', qr)
 contextBridge.exposeInMainWorld('strategies', strategies)
+contextBridge.exposeInMainWorld('candles', candles)

@@ -237,6 +237,63 @@
   color: var(--color-text-muted);
 }
 
+/* ── 캔들 차트 헤더 (타이틀 + 배지 + 세그먼트) — T-1d 세션 3 ── */
+.chartHeader {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+/* ── 일/주/월 세그먼트 컨트롤 ───────────────────────────── */
+.periodSegment {
+  display: flex;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.periodBtn {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  border: none;
+  border-right: 1px solid var(--color-border);
+  cursor: pointer;
+  line-height: 1.6;
+  transition: background 0.1s, color 0.1s;
+}
+.periodBtn:last-child {
+  border-right: none;
+}
+.periodBtn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+.periodBtnActive {
+  background: var(--color-accent);
+  color: #fff;
+}
+.periodBtnActive:hover {
+  background: var(--color-accent);
+  color: #fff;
+}
+
+/* ── 60이평선 축적 중 배지 ──────────────────────────────── */
+.maAccumBadge {
+  font-size: 0.6rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-fg);
+  border: 1px solid var(--color-warn-border);
+  white-space: nowrap;
+}
+
 /* ── 좁은 화면: 패널이 전체를 덮는다 ──────────────────── */
 @media (max-width: 640px) {
   .overlay {

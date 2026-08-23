@@ -2,8 +2,8 @@
  * BoardDetail — 우측 상세 패널.
  *
  * `type: 'position' | 'watchlist'` 로 분기해 종류별로 다른 내용을 그린다.
- * - 보유: 헤더·경고·평가손익·가격·수량·라인·기타·**가격 게이지·트레일링·진입 근거** — 처음부터 전부.
- * - 포착: 포착 후 등락률·포착가·현재가·예산·진입범위·라인·R:R·포착시각·포착 근거 — 처음부터 전부.
+ * - 보유: 헤더·경고·평가손익·가격·수량·라인·기타·**가격 게이지·트레일링·진입 근거·캔들 차트** — 처음부터 전부.
+ * - 포착: 포착 후 등락률·포착가·현재가·예산·진입범위·라인·R:R·포착시각·포착 근거·캔들 차트 — 처음부터 전부.
  * 우측 패널은 스크롤하지 않는다 — 내용은 처음부터 그대로 노출된다(사용자 개정 2026-08-19).
  *
  * **`captured_price != null` 체크는 `!= null` 로 한다**(스펙 §3 함정절).
@@ -11,11 +11,15 @@
  * `=== null` 로 가르면 `undefined` 가 산술로 흘러 NaN% 가 된다.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { useDragScroll } from '../hooks/useDragScroll'
-import type { Position, TrailingStop, WatchlistItem } from '../lib/types'
+import { useCandles } from '../hooks/useCandles'
+import type { Candle, Position, TrailingStop, WatchlistItem } from '../lib/types'
 import { krw, krwSigned, num, timeLabel } from '../lib/format'
+import { candleGeometry } from '../lib/candleGeometry'
 import { PriceGauge } from './PriceGauge'
+import { CandleChart } from './CandleChart'
 import panels from './panels.module.css'
 import styles from './BoardDetail.module.css'
 
@@ -26,28 +30,36 @@ interface PositionProps {
   type: 'position'
   item: Position
   now: number
+  client: SupabaseClient
 }
 
 interface WatchlistProps {
   type: 'watchlist'
   item: WatchlistItem
   now: number
+  client: SupabaseClient
 }
 
 type Props = PositionProps | WatchlistProps
 
 export function BoardDetail(props: Props) {
   if (props.type === 'position') {
-    return <PositionDetailPanel p={props.item} now={props.now} />
+    return <PositionDetailPanel p={props.item} now={props.now} client={props.client} />
   }
-  return <WatchlistDetailPanel w={props.item} now={props.now} />
+  return <WatchlistDetailPanel w={props.item} now={props.now} client={props.client} />
 }
 
 /* ── 보유 종목 상세 ───────────────────────────────────── */
 
-function PositionDetailPanel({ p, now }: { p: Position; now: number }) {
+function PositionDetailPanel({ p, now, client }: { p: Position; now: number; client: SupabaseClient }) {
   // 우측 상세도 넘칠 때만 조용히 스크롤한다(≥1024px 에서 board 고정 높이) — 마우스로 잡아 당길 수 있게.
   const detailRef = useDragScroll<HTMLDivElement>()
+
+  // 일/주/월 전환 — 기본 일봉(§1.7). 종목 바뀌면 일봉으로 초기화(§1.7 "새 종목을 열면 다시 일봉으로").
+  const [period, setPeriod] = useState<'D' | 'W' | 'M'>('D')
+  useEffect(() => { setPeriod('D') }, [p.ticker])
+
+  const candles = useCandles(client, p.ticker, period)
 
   const unrealizedPnl =
     p.last_price != null ? (p.last_price - p.avg_price) * p.qty : null
@@ -193,19 +205,21 @@ function PositionDetailPanel({ p, now }: { p: Position; now: number }) {
           </dl>
         </section>
 
-        {/* 항상 노출 — 우측 패널은 스크롤하지 않는다(사용자 개정 2026-08-19) */}
-        <section className={styles.block}>
-          <h3 className={styles.blockTitle}>가격 위치</h3>
-          <PriceGauge
-            currentPrice={p.last_price}
-            anchorPrice={p.avg_price}
-            anchorLabel="평단"
-            stopLoss={p.stop_loss}
-            takeProfit1={p.take_profit_1}
-            takeProfit2={p.take_profit_2}
-            trailPrice={trailPriceOf(p.trailing_stop)}
-          />
-        </section>
+        {/* 차트 + 가격 게이지 — flex row로 y축 공유(개정 2) */}
+        <ChartWithGauge
+          candles={candles.data}
+          candlesLoading={candles.loading}
+          candlesError={!!candles.error}
+          period={period}
+          onPeriodChange={setPeriod}
+          stopLoss={p.stop_loss}
+          takeProfit1={p.take_profit_1}
+          takeProfit2={p.take_profit_2}
+          currentPrice={p.last_price}
+          anchorPrice={p.avg_price}
+          anchorLabel="평단"
+          trailPrice={trailPriceOf(p.trailing_stop)}
+        />
 
         {p.trailing_stop != null && (
           <section className={styles.block}>
@@ -276,8 +290,14 @@ function RationaleBlock({ text }: { text: string | null }) {
 
 /* ── 포착 종목 상세 ───────────────────────────────────── */
 
-function WatchlistDetailPanel({ w, now }: { w: WatchlistItem; now: number }) {
+function WatchlistDetailPanel({ w, now, client }: { w: WatchlistItem; now: number; client: SupabaseClient }) {
   const detailRef = useDragScroll<HTMLDivElement>()
+
+  // 일/주/월 전환 — 기본 일봉(§1.7). 종목 바뀌면 일봉으로 초기화.
+  const [period, setPeriod] = useState<'D' | 'W' | 'M'>('D')
+  useEffect(() => { setPeriod('D') }, [w.ticker])
+
+  const candles = useCandles(client, w.ticker, period)
 
   // 포착 후 등락률
   // **`!= null` 으로 가른다** — undefined 는 `=== null` 을 통과해 NaN% 로 흐른다
@@ -371,18 +391,20 @@ function WatchlistDetailPanel({ w, now }: { w: WatchlistItem; now: number }) {
         </dl>
       </section>
 
-      {/* 가격 위치 — 포착가를 기준가로 (평단 대체 · 사용자 개정 2026-08-19) */}
-      <section className={styles.block}>
-        <h3 className={styles.blockTitle}>가격 위치</h3>
-        <PriceGauge
-          currentPrice={w.last_price}
-          anchorPrice={w.captured_price}
-          anchorLabel="포착가"
-          stopLoss={w.stop_loss}
-          takeProfit1={w.take_profit_1}
-          takeProfit2={w.take_profit_2}
-        />
-      </section>
+      {/* 차트 + 가격 게이지 — flex row로 y축 공유(개정 2) */}
+      <ChartWithGauge
+        candles={candles.data}
+        candlesLoading={candles.loading}
+        candlesError={!!candles.error}
+        period={period}
+        onPeriodChange={setPeriod}
+        stopLoss={w.stop_loss}
+        takeProfit1={w.take_profit_1}
+        takeProfit2={w.take_profit_2}
+        currentPrice={w.last_price}
+        anchorPrice={w.captured_price}
+        anchorLabel="포착가"
+      />
 
       {/* 포착 근거 */}
       {w.rationale && (
@@ -457,4 +479,219 @@ function sourceLabel(source: string): string {
   if (source === 'screener') return '자동 선발'
   if (source === 'manual') return '수동 추가'
   return source
+}
+
+/* ── 일/주/월 세그먼트 컨트롤 ───────────────────────────── */
+
+function PeriodSegment({
+  period,
+  onChange,
+}: {
+  period: 'D' | 'W' | 'M'
+  onChange: (p: 'D' | 'W' | 'M') => void
+}) {
+  const options: Array<{ value: 'D' | 'W' | 'M'; label: string }> = [
+    { value: 'D', label: '일' },
+    { value: 'W', label: '주' },
+    { value: 'M', label: '월' },
+  ]
+  return (
+    <div className={styles.periodSegment} role="group" aria-label="봉 주기 선택">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          className={`${styles.periodBtn} ${period === o.value ? styles.periodBtnActive : ''}`}
+          onClick={() => onChange(o.value)}
+          aria-pressed={period === o.value}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/* ── W/M 60이평선 데이터 축적 배지 ─────────────────────── */
+
+/**
+ * 표시 60봉 중 60이평선 점 수 < 41이면 배지 표시(스펙 §세션 3).
+ * 저장 100봉·표시 60봉이면 항상 41점이 나오지만, 초기 데이터 부족 구간에서는
+ * 앞 표시봉들이 이평선 없이 비어 보인다 — 사용자가 알아야 한다.
+ * W/M 에서만 표시한다(호출처가 이미 period == 'W' | 'M' 조건을 가림).
+ */
+function MaAccumulatingBadge({ candles }: { candles: Candle[] | null }) {
+  if (!candles || candles.length === 0) return null
+
+  // 표시 60봉 중 60이평선이 몇 점 찍히는지 계산
+  const DISPLAY = 60
+  const MA_60 = 60
+  const show = candles.slice(Math.max(0, candles.length - DISPLAY))
+  const showStart = candles.length - show.length
+
+  let ma60Count = 0
+  for (let j = 0; j < show.length; j++) {
+    const ci = showStart + j
+    if (ci >= MA_60 - 1) ma60Count++
+  }
+
+  if (ma60Count >= 41) return null
+
+  return (
+    <span className={styles.maAccumBadge} title="60이평선 계산에 필요한 데이터가 축적 중입니다">
+      60이평 축적 중
+    </span>
+  )
+}
+
+/* ── 차트 + 가격 게이지 통합 뷰 (§15 wrapper 소유 개정) ──────
+ *
+ * 차트와 게이지를 flex row로 나란히 배치한다.
+ * candleGeometry 의 axisMinPrice/axisMaxPrice 를 두 뷰에 공유해
+ * y축 스케일을 맞춘다.
+ *
+ * **손절/익절선은 이 wrapper 가 소유한다.**
+ * CandleChart 는 hideHorizontalLines=true, PriceGauge 는 hideStopTakeLines=true 로
+ * 각자 안에서는 렌더하지 않는다. wrapper 의 position:relative 컨테이너에
+ * CSS `<div>` 3개를 절대 배치해 차트+게이지 전체 폭을 관통하는 라인을 그린다.
+ *
+ * y 위치: top% = (axisMax - price) / (axisMax - axisMin) * 75
+ * (가격 영역 = wrapper 높이의 상단 75%, 하단 25%는 거래량)
+ * 확대(zoom)는 x축만 바뀌므로 y선은 항상 그 자리 — 어긋남 원천 소멸.
+ */
+interface ChartWithGaugeProps {
+  candles: Candle[] | null
+  candlesLoading: boolean
+  candlesError: boolean
+  period: 'D' | 'W' | 'M'
+  onPeriodChange: (p: 'D' | 'W' | 'M') => void
+  stopLoss: number | null
+  takeProfit1: number | null
+  takeProfit2?: number | null
+  currentPrice: number | null
+  anchorPrice: number | null
+  anchorLabel: string
+  trailPrice?: number | null
+}
+
+function ChartWithGauge({
+  candles,
+  candlesLoading,
+  candlesError,
+  period,
+  onPeriodChange,
+  stopLoss,
+  takeProfit1,
+  takeProfit2 = null,
+  currentPrice,
+  anchorPrice,
+  anchorLabel,
+  trailPrice = null,
+}: ChartWithGaugeProps) {
+  // candleGeometry 로 axisMin/axisMax 를 계산한다 — 라인 y 위치·PriceGauge y축의 공통 기준.
+  // candles 가 없거나 비어 있으면 null 로 두고 게이지는 자체 계산을 쓴다(하위 호환).
+  // 확대(zoom) 상태에서도 이 값은 그대로 — candleGeometry 는 zoom 무관.
+  const axisRange = useMemo(() => {
+    if (!candles || candles.length === 0) return null
+    const geo = candleGeometry(candles, candles.length, period, stopLoss, takeProfit1, takeProfit2)
+    if (geo.empty) return null
+    return { min: geo.axisMinPrice, max: geo.axisMaxPrice }
+  }, [candles, period, stopLoss, takeProfit1, takeProfit2])
+
+  // wrapper 가 소유하는 손절/익절선 목록.
+  // y위치: top% = (axisMax - price) / (axisMax - axisMin) * 75
+  // — 가격 영역은 wrapper 높이의 상단 75% (viewBox 600×200 = 가격 150 + 거래량 50).
+  // axisRange 가 없으면(데이터 없음) 빈 배열 → 라인 렌더 없음.
+  const wrapperLines = useMemo(() => {
+    type WrapperLine = { key: string; pct: number; kind: 'stop' | 'tp'; label: string; labelOffset: number }
+
+    if (!axisRange) return []
+    const span = axisRange.max - axisRange.min
+    if (span <= 0) return []
+
+    const toTopPct = (price: number) => ((axisRange.max - price) / span) * 75
+
+    const raw: WrapperLine[] = []
+    if (stopLoss != null && stopLoss > 0)
+      raw.push({ key: 'stop', pct: toTopPct(stopLoss), kind: 'stop', label: '손절', labelOffset: 0 })
+    if (takeProfit1 != null && takeProfit1 > 0)
+      raw.push({ key: 'tp1', pct: toTopPct(takeProfit1), kind: 'tp', label: '익절1', labelOffset: 0 })
+    if (takeProfit2 != null && takeProfit2 > 0)
+      raw.push({ key: 'tp2', pct: toTopPct(takeProfit2), kind: 'tp', label: '익절2', labelOffset: 0 })
+
+    // 라벨 겹침 방지: top%가 3% 미만 차이이면 뒤쪽 라벨을 +1.1rem 내린다.
+    // CSS transform 으로 처리하므로 DOM(라인) 위치는 top% 그대로.
+    for (let i = 1; i < raw.length; i++) {
+      for (let j = 0; j < i; j++) {
+        if (Math.abs(raw[i].pct - raw[j].pct) < 3) {
+          raw[i].labelOffset = raw[j].labelOffset + 1.1
+        }
+      }
+    }
+
+    return raw
+  }, [axisRange, stopLoss, takeProfit1, takeProfit2])
+
+  return (
+    <section className={styles.block}>
+      {/* 헤더: 차트 타이틀 + 배지 + 세그먼트 컨트롤 */}
+      <div className={styles.chartHeader}>
+        <h3 className={styles.blockTitle}>차트 / 가격 위치</h3>
+        {(period === 'W' || period === 'M') && (
+          <MaAccumulatingBadge candles={candles} />
+        )}
+        <PeriodSegment period={period} onChange={onPeriodChange} />
+      </div>
+
+      {/* 차트 + 게이지 행 — position:relative 로 손절/익절 라인을 절대 배치한다 */}
+      <div className={styles.chartGaugeRow}>
+        <div className={styles.chartGaugeChart}>
+          {candlesLoading && <p className={styles.chartLoading}>불러오는 중…</p>}
+          {candlesError && <p className={styles.chartError}>캔들 조회 실패</p>}
+          {!candlesLoading && !candlesError && (
+            <CandleChart
+              candles={candles ?? []}
+              period={period}
+              stopLoss={stopLoss}
+              takeProfit1={takeProfit1}
+              takeProfit2={takeProfit2}
+              hideHLabels={true}
+              hideHorizontalLines={true}
+            />
+          )}
+        </div>
+        <div className={styles.chartGaugeGauge}>
+          <PriceGauge
+            currentPrice={currentPrice}
+            anchorPrice={anchorPrice}
+            anchorLabel={anchorLabel}
+            stopLoss={stopLoss}
+            takeProfit1={takeProfit1}
+            takeProfit2={takeProfit2}
+            trailPrice={trailPrice}
+            axisMin={axisRange?.min ?? null}
+            axisMax={axisRange?.max ?? null}
+            hideStopTakeLines={true}
+          />
+        </div>
+
+        {/* wrapper 소유 손절/익절선 — 차트+게이지 전체 폭 관통 */}
+        {wrapperLines.map((l) => (
+          <div
+            key={l.key}
+            className={`${styles.wrapperLine} ${l.kind === 'stop' ? styles.wrapperLineStop : styles.wrapperLineTp}`}
+            style={{ top: `${l.pct}%` }}
+            aria-hidden="true"
+          >
+            <span
+              className={`${styles.wrapperLinePill} ${l.kind === 'stop' ? styles.wrapperLinePillStop : styles.wrapperLinePillTp}`}
+              style={{ transform: l.labelOffset !== 0 ? `translateY(calc(-50% + ${l.labelOffset}rem))` : 'translateY(-50%)' }}
+            >
+              {l.label}
+            </span>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
 }

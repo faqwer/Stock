@@ -130,23 +130,19 @@
 }
 
 /* 곡선 자리 — 데이터가 없어도 높이를 잡는다(§1.11).
-   첫 매매 후 카드가 갑자기 200px 늘어나면 아래 카드로 스크롤하던 위치가 튄다. */
+   aspect-ratio 로 비율을 고정한다(개정 3 · viewBox 600×200 = 3:1).
+   데이터 없음 문구는 flex center 로 가운데 정렬을 유지한다. */
 .chartSlot {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 140px;
+  aspect-ratio: 3 / 1;
+  min-height: 100px;
   padding: var(--space-3);
   text-align: center;
   background: var(--color-surface);
   border: 1px dashed var(--color-border);
   border-radius: var(--radius-box);
-}
-
-@media (min-width: 640px) {
-  .chartSlot {
-    height: 200px;
-  }
 }
 
 /* ── 누적 손익 곡선 (세션 3) ────────────────────────────── */

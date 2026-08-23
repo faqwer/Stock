@@ -25,6 +25,7 @@
  */
 
 import { useEffect, useState } from 'react'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import type { PolledState } from '../hooks/usePolled'
 import { useDragScroll } from '../hooks/useDragScroll'
 import type { Position, WatchlistItem } from '../lib/types'
@@ -99,9 +100,10 @@ interface Props {
   positions: PolledState<Position[]>
   watchlist: PolledState<WatchlistItem[]>
   now: number
+  client: SupabaseClient
 }
 
-export function PortfolioBoard({ positions, watchlist, now }: Props) {
+export function PortfolioBoard({ positions, watchlist, now, client }: Props) {
   const posList = positions.data == null ? [] : sortPositions(positions.data)
   const watchList = watchlist.data == null ? [] : sortWatchlist(watchlist.data)
 
@@ -253,10 +255,10 @@ export function PortfolioBoard({ positions, watchlist, now }: Props) {
             </div>
           )}
           {selected != null && selectedPosition != null && (
-            <BoardDetail type="position" item={selectedPosition} now={now} />
+            <BoardDetail type="position" item={selectedPosition} now={now} client={client} />
           )}
           {selected != null && selectedWatchlist != null && (
-            <BoardDetail type="watchlist" item={selectedWatchlist} now={now} />
+            <BoardDetail type="watchlist" item={selectedWatchlist} now={now} client={client} />
           )}
         </div>
       </div>

@@ -2,9 +2,17 @@
    색·크기는 전부 index.css 토큰 참조 — 하드코딩 금지. */
 
 .gauge {
-  position: relative;
-  /* 6개 라인이 겹치지 않을 최소 높이. 실제 배치는 % 기반이라 좁으면 겹친다 — 충분히 키운다. */
-  height: 14rem;
+  /* BoardDetail ChartWithGauge 안에서는:
+     - 컨테이너(.chartGaugeGauge) = aspect-ratio 3:1 + position:relative
+     - 게이지를 컨테이너 전체에 절대 배치하되 하단 25% 는 거래량 영역이므로 비운다
+       → top:0; bottom:25% 로 가격 영역(75%)에 정확히 맞춘다(개정 1 §14).
+     독립 사용(컨테이너 없을 때)을 위해 min-height 보조. */
+  position: absolute;
+  top: 0;
+  bottom: 25%;
+  left: 0;
+  right: 0;
+  min-height: 6rem;
   margin-left: 0.5rem;
 }
 

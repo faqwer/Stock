@@ -97,6 +97,12 @@
   --radius-box: 0.5rem;
   --radius-pill: 9999px;
   --radius-sm: 0.375rem;
+
+  /* 캔들 차트 이평선 4색 — T-1d 세션 3. 웹 frontend/src/index.css 와 값 일치. */
+  --ma-5:   #f59e0b;   /* amber-400 — 가장 밝게(단기) */
+  --ma-20:  #8b5cf6;   /* violet-500 */
+  --ma-60:  #10b981;   /* emerald-500 */
+  --ma-120: #94a3b8;   /* slate-400 — 가장 흐리게(장기) */
 }
 
 /* ── 다크 ─────────────────────────────────────────────── */
@@ -155,6 +161,12 @@
 
   --excel-header-bg: transparent;
   --excel-header-fg: var(--color-text-secondary);
+
+  /* 다크 테마 이평선 색 — 웹 frontend/src/index.css 와 값 일치 */
+  --ma-5:   #fcd34d;   /* amber-300 */
+  --ma-20:  #c4b5fd;   /* violet-300 */
+  --ma-60:  #6ee7b7;   /* emerald-300 */
+  --ma-120: #64748b;   /* slate-500 */
 }
 
 /* ── 엑셀(스프레드시트 그리드 룩) ────────────────────────
@@ -221,6 +233,12 @@
   --radius-box: 0;
   --radius-pill: 2px;
   --radius-sm: 0;
+
+  /* 엑셀 테마 이평선 색 — 웹 frontend/src/index.css 와 값 일치 */
+  --ma-5:   #b45309;   /* amber-700 */
+  --ma-20:  #6d28d9;   /* violet-700 */
+  --ma-60:  #065f46;   /* emerald-800 */
+  --ma-120: #6b7280;   /* gray-500 */
 }
 
 html {
