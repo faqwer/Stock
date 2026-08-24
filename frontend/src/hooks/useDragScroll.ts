@@ -14,6 +14,12 @@
  * 직접 대입하므로 브라우저가 관여하지 않는다 — 넘길 거리를 여기서 손수 계산한다.
  * 그래서 `overscroll-behavior: contain` 을 걸어 둔 컨테이너가 있으면 휠만 갇힌다.
  *
+ * **`[data-no-drag-scroll]` 안에서 시작한 제스처는 건드리지 않는다(개정 9).**
+ * 캔들 차트처럼 스스로 드래그를 쓰는 자식이 있다. 이 훅은 **네이티브** 리스너라
+ * 자식의 React `stopPropagation()` 으로는 막히지 않는다 — React 합성 이벤트는 root 에
+ * 위임돼 있어서 중간 조상의 네이티브 리스너가 **먼저** 실행되기 때문이다. 자식이
+ * 아무리 막아도 이 훅은 이미 캡처를 잡은 뒤였다. 그래서 소유권을 여기서 가른다.
+ *
  * 반환된 ref 를 스크롤 컨테이너에 붙인다. **컨테이너는 `overflow-y: auto` 여야** 스크롤이
  * 실제로 일어난다.
  */
@@ -56,6 +62,8 @@ export function useDragScroll<T extends HTMLElement>() {
     const onDown = (e: PointerEvent) => {
       // 마우스는 좌클릭만. 터치·펜은 그대로.
       if (e.pointerType === 'mouse' && e.button !== 0) return
+      // 스스로 드래그를 쓰는 자식(캔들 차트) 안에서 시작했으면 손대지 않는다.
+      if (e.target instanceof Element && e.target.closest('[data-no-drag-scroll]')) return
       pointerId = e.pointerId
       startY = e.clientY
       startScroll = el.scrollTop

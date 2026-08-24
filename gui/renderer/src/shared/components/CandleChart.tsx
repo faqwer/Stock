@@ -33,6 +33,12 @@
  * 3. 기준선(평단/트리거가)을 실선으로 그린다 — 가격 게이지를 없앤 자리를 대신한다.
  * 4. 크로스헤어 + 툴팁(고가·저가·종가).
  * 5. 오른쪽 가격축 눈금.  6. 아래쪽 날짜축.
+ *
+ * **개정 9 — 드래그 소유권.** 팬이 가능한 동안 wrapper 에 `data-no-drag-scroll` 을 단다.
+ * 부모 상세 패널의 `useDragScroll` 이 이 표식을 보고 물러선다. React 의
+ * `stopPropagation()` 으로는 못 막는다 — 그 훅은 **네이티브** 리스너라 root 에 위임된
+ * React 합성 이벤트보다 **먼저** 실행되고, 5px 만 움직여도 `setPointerCapture` 를
+ * 채가서 차트가 pointermove 를 잃는다.
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -279,11 +285,10 @@ export function CandleChart({
   }
 
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    // **이 제스처를 부모에게 뺏기지 않는다(개정 9).**
-    // 상세 패널(`useDragScroll`)이 pointerdown 을 버블로 받아 5px 이상 움직이면
-    // `setPointerCapture` 를 잡는다 — 캡처가 넘어가는 순간 차트는 pointermove 를
-    // 잃고 팬이 도중에 끊긴다(사용자 지적). pointerdown 에서 끊으면 부모는 제스처를
-    // 시작조차 하지 않으므로 캡처를 채갈 일도 없다.
+    // 조상의 **React** 핸들러(카드 선택 등)에게 이 제스처가 흘러가지 않게 한다.
+    // 부모의 드래그 스크롤(`useDragScroll`)은 이걸로 못 막는다 — 네이티브 리스너라
+    // React root 위임보다 먼저 실행되기 때문이다. 그쪽은 `data-no-drag-scroll` 표식이
+    // 맡는다(위 JSX 주석 · 개정 9).
     //
     // **팬할 여지가 있을 때만 막는다.** 전체가 다 보이면 차트는 가로로 움직일 데가
     // 없으니 부모가 세로로 스크롤하는 게 맞다. 세로 스크롤 수단도 남는다 —
@@ -410,6 +415,7 @@ export function CandleChart({
       <div
         ref={chartWrapRef}
         className={`${styles.chartWrap} ${canPan ? styles.pannable : ''}`}
+        data-no-drag-scroll={canPan ? '' : undefined}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

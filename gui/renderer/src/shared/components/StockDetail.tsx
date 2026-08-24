@@ -144,11 +144,13 @@ export default function StockDetail({ target, priceSource, disclaimer, onClose }
     setClamped(!!el && el.scrollHeight > el.clientHeight + 1)
   }, [rationale, expanded])
 
+  // **배경 클릭으로 닫지 않는다(개정 9).** 차트를 드래그하다 포인터가 패널 밖으로
+  // 나가면 배경에서 click 이 떨어져 창이 통째로 닫혔다(사용자 지적).
+  // 닫는 길은 닫기 버튼과 Escape 두 가지다.
   return (
-    <div className={styles.overlay} onClick={onClose} role="presentation">
+    <div className={styles.overlay} role="presentation">
       <div
         className={styles.panel}
-        onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-label={`${name ?? ticker} 상세`}
