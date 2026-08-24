@@ -21,6 +21,8 @@ import {
   positionRows,
   regimeRow,
   settingsRow,
+  signalMeta,
+  signalRow,
   staleTickerFilter,
   strategyRows,
   tradeRows,
@@ -45,6 +47,9 @@ const state = {
   schemaVersion: 0,
   // 이번 계획에서 포착가 PATCH 를 이미 시도한 티커. markWatchlist 가 리셋한다.
   capturedTried: null,
+  // 신호 이력(T-3) 생성에 필요한 계획 메타 — { captureDate, regime, byTicker }.
+  // 포착가는 장중에 확정되는데 그때는 계획 객체가 손에 없다(map.mjs signalMeta 참조).
+  signalMeta: null,
   log: () => {},
   timer: null,
   draining: false,
@@ -207,6 +212,7 @@ export function markWatchlist(plan) {
     state.slots.watchlist = { rows, tickers: rows.map((r) => r.ticker) }
     // 계획이 새로 오면 포착가를 다시 시도한다 — 빠졌다 들어온 종목은 새 포착이다.
     state.capturedTried = new Set()
+    state.signalMeta = signalMeta(plan)
   })
 }
 
@@ -424,16 +430,38 @@ async function drainOnce() {
       // 포착가는 비어 있을 때만 채운다. 조건을 DB 가 지키므로 재기동·중복에도 안전하다
       // (§2 불변식 1 — 포착가가 움직이면 "포착 후 성과" 가 무의미해진다).
       if (!state.capturedTried.has(ticker)) {
-        await patch(
+        const claimed = await patch(
           cfg,
           'watchlist',
           `${key}&captured_price=is.null`,
           { captured_price: price },
-          'return=minimal',
+          // representation 으로 받는 이유: **갱신된 행 수가 "이번에 포착가를 확정했다" 는
+          // 신호**다. 0행이면 이미 채워져 있었다는 뜻이고, 그때 이 가격으로 신호를 만들면
+          // 진짜 포착가가 아닌 값이 이력에 박힌다(T-3 §2-1).
+          'return=representation',
         )
         // ★ **성공한 뒤에** 표시한다. 앞에 두면 타임아웃 한 번에 그 티커의 포착가가
         //   세션 내내 null 로 남는다.
         state.capturedTried.add(ticker)
+
+        // ── 신호 이력 (T-3 세션 1) ────────────────────────────────────
+        // 포착가를 **방금 확정한** 종목만 신호가 된다. watchlist 는 계획에서 빠지면
+        // 행이 지워지므로(staleTickerFilter), 채점 기록은 여기 남겨야 산다.
+        //
+        // ★ 스키마 게이트 + 가드. v12 미적용 프로젝트에서 404 가 나면 이 드레인 전체가
+        //   멈춰 orders·fills·daily_risk 까지 막힌다 — **표시용 기능이 자금 데이터를
+        //   볼모로 잡으면 안 된다**(바로 위 포착가 블록과 같은 규약).
+        if (state.schemaVersion >= 12 && Array.isArray(claimed) && claimed.length > 0) {
+          const candidate = state.signalMeta?.byTicker?.get(ticker)
+          const row = candidate ? signalRow(candidate, state.signalMeta, price, state.dryRun) : null
+          if (row) {
+            try {
+              await insertIgnoreDuplicates(cfg, 'signals', [row])
+            } catch (e) {
+              mlog(`signals insert 실패(무시): ${ticker} — ${e.message}`)
+            }
+          }
+        }
       }
     }
 

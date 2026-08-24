@@ -1489,6 +1489,50 @@ console.log('[v11] watchlist.trigger_price — 상세 차트 기준선 (차트 �
 }
 
 // ---------------------------------------------------------------------------
+console.log('')
+console.log('[v12] signals — 포착 이력 (후보 T-3 세션 1)')
+// watchlist 는 계획에서 빠지면 행이 지워진다(staleTickerFilter). 채점 기록이 거기 있으면
+// "사지 않은 후보가 그 뒤 어떻게 됐나" 를 영원히 알 수 없다 — 그래서 별도 테이블이다.
+{
+  const v12 = schema.loadMigrations().find((m) => m.version === 12)
+  ok('v12 마이그레이션이 있다', v12 != null)
+  const sql = v12?.sql ?? ''
+  ok('v12 가 signals 테이블을 만든다', sql.includes('create table if not exists public.signals'))
+  ok('PK 에 dry_run 이 들어간다 (파티션 격리)',
+    sql.includes('primary key (ticker, capture_date, dry_run)'))
+  // 포착가 없는 신호는 채점 기준이 없다 — DB 가 먼저 막는다.
+  ok('★ captured_price 는 not null + 양수 CHECK',
+    sql.includes('captured_price  numeric not null check (captured_price > 0)'))
+  ok('authenticated 는 SELECT 만 (쓰기 정책 없음)',
+    sql.includes('for select to authenticated') && !/for (insert|update|delete) to authenticated/.test(sql))
+  ok('schema_version 12 를 기록한다', sql.includes('values (12)'))
+
+  const META = map.signalMeta({ ...PLAN, regime: 'UPTREND' })
+  const cand = META.byTicker.get('035720')
+  ok('signalMeta 가 티커별 후보를 접어 둔다', cand?.ticker === '035720')
+  eq('signalMeta 가 계획 날짜를 쓴다', META.captureDate, '2026-08-10')
+
+  const row = map.signalRow(cand, META, 50100, false)
+  eq('capture_date 는 실행일이 아니라 계획의 asOfDate', row.capture_date, '2026-08-10')
+  eq('포착가가 그대로 박힌다', row.captured_price, 50100)
+  eq('계획의 라인이 함께 남는다',
+    [row.trigger_price, row.stop_loss, row.take_profit_1], [50000, 48500, 53000])
+  eq('포착 당시 국면을 남긴다', row.regime, 'UPTREND')
+  // ★ 포착 시점에 모르는 값을 지어내지 않는다. false 로 채우면 "진입 안 함" 이라고 단정한다.
+  ok('★ entered·채점 컬럼은 포착 시점에 넣지 않는다',
+    row.entered === undefined && row.horizon_close === undefined && row.hit_stop === undefined)
+  ok('tracking_status 도 넣지 않는다 (DB default 가 소유)', row.tracking_status === undefined)
+
+  // ★ 포착가가 없으면 행 자체를 만들지 않는다 — 0 이나 현재가로 메우면 채점이 통째로 거짓이 된다.
+  ok('★ 포착가 null → 행을 만들지 않는다', map.signalRow(cand, META, null, false) === null)
+  ok('★ 포착가 0 → 행을 만들지 않는다', map.signalRow(cand, META, 0, false) === null)
+  ok('★ 계획 날짜가 없으면 행을 만들지 않는다',
+    map.signalRow(cand, { captureDate: null, regime: 'UPTREND' }, 50100, false) === null)
+
+  eq('드라이런 파티션이 갈린다', map.signalRow(cand, META, 50100, true).dry_run, true)
+}
+
+// ---------------------------------------------------------------------------
 server.close()
 rmSync(ROOT, { recursive: true, force: true })
 

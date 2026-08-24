@@ -97,6 +97,60 @@ export function watchlistRows(plan, dryRun) {
 }
 
 // ---------------------------------------------------------------------------
+// signals — 포착 이력 (후보 T-3 세션 1)
+// ---------------------------------------------------------------------------
+
+/**
+ * 계획 후보 1건 + 확정된 포착가 → `signals` 행.
+ *
+ * ★ **포착가 없이는 행을 만들지 않는다**(null 반환). 채점의 기준가가 없는 기록은 만들
+ *   이유가 없고, 나중에 0 이나 현재가로 메우면 "포착 후 성과" 가 통째로 거짓이 된다
+ *   (스펙 §2-1). 호출부는 **미러가 방금 포착가를 확정한 그 순간에만** 이 함수를 부른다.
+ *
+ * ★ **`capture_date` 는 계획의 `asOfDate` 다** — 실행 시각의 날짜가 아니다. 장 시작 전에
+ *   만든 계획을 09:05 에 처음 조회해도 그 신호는 그날 계획의 것이고, 자정을 넘겨 도는
+ *   경우에도 계획 날짜가 기준이어야 같은 계획이 두 날짜로 갈리지 않는다.
+ *
+ * ★ **`entered`·채점 컬럼은 넣지 않는다.** 포착 시점에 알 수 없는 값이고, 여기서 false 로
+ *   채우면 "진입 안 함" 이라고 단정하는 셈이다(§3 — 지어내지 않는다).
+ */
+export function signalRow(candidate, meta, capturedPrice, dryRun) {
+  const price = num(capturedPrice)
+  const captureDate = str(meta?.captureDate)
+  if (!candidate?.ticker || !captureDate || price == null || price <= 0) return null
+  return {
+    ticker: String(candidate.ticker),
+    capture_date: captureDate,
+    dry_run: dryRun,
+    name: str(candidate.name),
+    market: str(candidate.market),
+    source: 'screener',
+    strategy_tag: str(candidate.strategyTag),
+    rationale: str(candidate.rationale),
+    regime: str(meta?.regime),
+    captured_price: price,
+    trigger_price: num(candidate.entry?.triggerPrice),
+    stop_loss: num(candidate.stopLoss?.price),
+    take_profit_1: num(candidate.takeProfit?.[0]?.price),
+    captured_at: new Date().toISOString(),
+  }
+}
+
+/**
+ * 계획 → 신호 생성에 필요한 메타 + 티커별 후보 원본.
+ *
+ * 미러는 포착가를 **장중에** 확정하는데(관심종목 루프의 첫 조회), 그때는 계획 객체가
+ * 손에 없다. `markWatchlist` 가 계획을 받는 그 순간에 필요한 것만 접어 둔다.
+ */
+export function signalMeta(plan) {
+  const byTicker = new Map()
+  for (const c of plan?.candidates ?? []) {
+    if (c?.ticker) byTicker.set(String(c.ticker), c)
+  }
+  return { captureDate: str(plan?.asOfDate), regime: str(plan?.regime), byTicker }
+}
+
+// ---------------------------------------------------------------------------
 // orders / fills — trades.jsonl 파생
 // ---------------------------------------------------------------------------
 
