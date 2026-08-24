@@ -405,3 +405,98 @@ export function candleRows(ticker, period, candles) {
   }
   return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
 }
+
+// ---------------------------------------------------------------------------
+// market_pulse — Market Pulse 3지수(KOSPI·KOSDAQ·QQQ) 종가 20일 + 카드 메타
+// (후보 X · docs/WORK-2026-08-24-t-x-market-pulse.md §3.3)
+//
+// **`dry_run` 축이 없다.** 지수·ETF 는 시장 사실이라 캔들과 같은 규약이다(스펙 §4-6).
+// 드라이런 축이 붙으면 같은 봉이 두 벌로 갈리고 화면이 어긋난다.
+//
+// 두 테이블로 나누는 이유(§3.3): market_pulse 는 스파크라인 원본(3소스 × 20일 = 60행/일),
+// market_pulse_meta 는 카드 헤더용(항상 3행). 축이 달라 한 테이블에 접으면 매 upsert 마다
+// meta 값이 20 번 복사된다.
+// ---------------------------------------------------------------------------
+
+/** 스키마에 `market_pulse`·`market_pulse_meta` 가 들어온 버전. */
+export const MARKET_PULSE_MIN_SCHEMA_VERSION = 13
+
+const MARKET_PULSE_SOURCES = new Set(['KOSPI', 'KOSDAQ', 'QQQ'])
+
+/**
+ * 한 소스의 종가 배열 → market_pulse row 배열. **순수 함수.**
+ *
+ * `closes` shape: `[[YYYYMMDD, close], ...]` (스펙 §3.2)
+ *
+ * 버리는 것:
+ *   · `date` 가 8자리 숫자가 아닌 행 — DB CHECK 가 거부한다
+ *   · `close` 가 없는 행 — 스파크라인 좌표가 없다(운영규칙 1 — 지어내지 않는다)
+ *   · 같은 date 의 중복 — PostgREST 는 한 배치의 PK 중복에 던진다. 마지막 값이 남는다
+ */
+export function marketPulseRows(source, closes) {
+  const s = str(source)
+  if (!s || !MARKET_PULSE_SOURCES.has(s)) return []
+
+  const byDate = new Map()
+  for (const row of closes ?? []) {
+    // `[date, close]` 튜플. 방어적으로 배열 여부·길이 검사.
+    if (!Array.isArray(row) || row.length < 2) continue
+    const date = str(row[0])
+    if (!date || !/^\d{8}$/.test(date)) continue
+    const close = num(row[1])
+    if (close === null) continue
+    byDate.set(date, { source: s, date, close })
+  }
+  return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+}
+
+/**
+ * 소스 메타 객체 → market_pulse_meta row 하나. **순수 함수.**
+ *
+ * 스펙 §3.2 shape:
+ *   { name, market, currency, prevClose, lastClose, lastCloseAt, changePct }
+ *
+ * `lastCloseAt` 형식(YYYY-MM-DD) 은 DB CHECK 가 거부하므로 여기서 미리 거른다 — 통째로 400이
+ * 나는 것을 앞에서 막는다.
+ */
+export function marketPulseMetaRow(source, meta) {
+  const s = str(source)
+  if (!s || !MARKET_PULSE_SOURCES.has(s)) return null
+  if (!meta || typeof meta !== 'object') return null
+  const lastCloseAt = str(meta.lastCloseAt)
+  if (!lastCloseAt || !/^\d{4}-\d{2}-\d{2}$/.test(lastCloseAt)) return null
+  const name = str(meta.name)
+  const market = str(meta.market)
+  const currency = str(meta.currency)
+  if (!name || !market || !currency) return null
+  return {
+    source: s,
+    name,
+    market,
+    currency,
+    prev_close: num(meta.prevClose),
+    last_close: num(meta.lastClose),
+    last_close_at: lastCloseAt,
+    change_pct: num(meta.changePct),
+    updated_at: new Date().toISOString(),
+  }
+}
+
+/**
+ * `state/market-pulse.json` 전체 → { pulseRows, metaRows }
+ * 실패해 sources 에 없는 키는 미러에도 나가지 않는다(§3.5 — 해당 소스 통째로 생략).
+ */
+export function marketPulseFromFile(file) {
+  const sources = file?.sources
+  if (!sources || typeof sources !== 'object') return { pulseRows: [], metaRows: [] }
+  const pulseRows = []
+  const metaRows = []
+  for (const key of Object.keys(sources)) {
+    const src = sources[key]
+    if (!src || typeof src !== 'object') continue
+    pulseRows.push(...marketPulseRows(key, src.closes))
+    const meta = marketPulseMetaRow(key, src)
+    if (meta) metaRows.push(meta)
+  }
+  return { pulseRows, metaRows }
+}

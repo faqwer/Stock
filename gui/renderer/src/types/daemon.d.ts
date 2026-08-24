@@ -88,7 +88,33 @@ declare global {
     candles: {
       read(ticker: string, period: 'D' | 'W' | 'M', limit: number): Promise<Candle[] | null>
     }
+    /**
+     * Market Pulse 조회 (후보 X). **읽기 전용 · 인자 없음.**
+     * `state/market-pulse.json` 을 통째로 반환한다. 파일 없으면 null — 카드만 빈다.
+     * 실패한 소스는 `sources` 에서 통째로 빠져 있다(스펙 §3.5).
+     */
+    marketPulse: {
+      read(): Promise<MarketPulseFile | null>
+    }
   }
+}
+
+/** `state/market-pulse.json` shape — fetch-market-pulse.mjs 저장 형태. */
+export interface MarketPulseSourceData {
+  name: string
+  market: string
+  currency: string
+  closes: Array<[string, number]>
+  changePct: number | null
+  prevClose: number | null
+  lastClose: number | null
+  lastCloseAt: string | null
+}
+
+export interface MarketPulseFile {
+  updatedAt: string
+  asOfDateKst: string
+  sources: Record<string, MarketPulseSourceData>
 }
 
 /**

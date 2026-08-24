@@ -4,6 +4,7 @@ import { DailyRiskCard } from '../components/DailyRiskCard'
 import { DaemonStopControl } from '../components/DaemonStopControl'
 import { Disclaimer } from '../components/Disclaimer'
 import { DryRunToggle } from '../components/DryRunToggle'
+import { MarketPulseCard } from '../components/MarketPulseCard'
 import { OperatingRulesCard } from '../components/OperatingRulesCard'
 import { SafetyBanners } from '../components/SafetyBanners'
 import { SignalRadarCard } from '../components/SignalRadarCard'
@@ -147,6 +148,8 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
 
       <div className={styles.sections}>
         <RegimeCard state={regime} />
+        {/* 국면 판정의 재료가 된 바깥 상황 — RegimeCard 바로 아래(스펙 §3.6 배치 근거). */}
+        <MarketPulseCard client={client} />
         <DailyRiskCard state={risk} />
         <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
         <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />

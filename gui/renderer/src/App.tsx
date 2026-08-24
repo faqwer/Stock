@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 
 import Disclaimer from './shared/components/Disclaimer'
 import FillLog from './shared/components/FillLog'
+import MarketPulseCard from './shared/components/MarketPulseCard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
 import PositionList from './shared/components/PositionList'
 import RegimeBadge from './shared/components/RegimeBadge'
@@ -267,6 +268,9 @@ export default function App() {
                 <RegimeBadge regime={data.regime} />
                 <PortfolioSummary data={data.portfolio} />
               </section>
+
+              {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 바로 아래(스펙 §3.7). */}
+              <MarketPulseCard />
 
               <section className={sharedStyles.section}>
                 <h2 className={sharedStyles.sectionTitle}>

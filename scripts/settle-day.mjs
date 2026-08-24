@@ -287,6 +287,25 @@ console.log(
     `)`,
 )
 
+// ---------- Market Pulse 수집 (후보 X) ----------
+//
+// **캔들 수집 앞에** 온다(스펙 §3.1 · §7.1). KIS 3회짜리 짧은 수집이고, `--no-candles` 로
+// 캔들을 건너뛰는 상황에서도 이 지표는 함께 갱신한다 — 스펙 §3.4 가 별도 `--no-market-pulse`
+// 플래그를 두지 않기로 정한 결정이다(3회면 스킵 이득이 없다).
+//
+// 실패해도 정산은 계속된다 — 캔들과 같은 규약이다. 표시용 참고 지표라 데몬 감시·손절과
+// 무관하다.
+try {
+  console.log('\n📊 Market Pulse 수집 — KOSPI · KOSDAQ · QQQ 20일 종가 (KIS 3회 · 수 초)')
+  const { fetchMarketPulse } = await import('./fetch-market-pulse.mjs')
+  const m = await fetchMarketPulse({ dryRun: DRY_RUN, log: (s) => console.log(s) })
+  if (m.skipped) console.log(`   미러 push 생략: ${m.skipped}`)
+  else if (m.error) console.log(`   ⚠️ 미러 push 실패(${m.pushed}행까지 저장됨): ${m.error}`)
+} catch (e) {
+  // 정산 결과는 이미 저장돼 있다. Market Pulse 실패는 카드가 하루 밀리는 것으로 끝난다.
+  console.log(`   ⚠️ Market Pulse 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
+}
+
 // ---------- 캔들 수집 (후보 T-1d 세션 1) ----------
 //
 // **스냅샷 저장이 끝난 뒤에 온다.** 여기는 유일하게 네트워크를 타는 구간이라 KIS 가

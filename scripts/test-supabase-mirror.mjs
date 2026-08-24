@@ -1622,6 +1622,199 @@ console.log('[T-3 S2] 신호 채점 — track-signals.mjs 순수 함수')
 }
 
 // ---------------------------------------------------------------------------
+console.log('')
+console.log('[v13] market_pulse — Market Pulse 3지수 (후보 X)')
+// 지수는 시장 사실이라 파티션 축이 없다(스펙 §3.3). 두 테이블(pulse·meta)로 나뉜다 —
+// 스파크라인 원본과 카드 헤더가 축이 다르기 때문이다.
+{
+  const v13 = schema.loadMigrations().find((m) => m.version === 13)
+  ok('v13 마이그레이션이 있다', v13 != null)
+  const sql = v13?.sql ?? ''
+  ok('v13 이 market_pulse 테이블을 만든다', sql.includes('create table if not exists public.market_pulse'))
+  ok('v13 이 market_pulse_meta 테이블을 만든다', sql.includes('create table if not exists public.market_pulse_meta'))
+  ok('★ source CHECK 3소스 (KOSPI·KOSDAQ·QQQ) — 오타로 다른 값이 조용히 쌓이지 않는다',
+    sql.includes("check (source in ('KOSPI', 'KOSDAQ', 'QQQ'))") ||
+    sql.includes("check (source in ('KOSPI','KOSDAQ','QQQ'))"))
+  ok('★★ market_pulse 에 dry_run 컬럼이 없다 — 지수는 시장 사실이다',
+    !/dry_run/.test(sql.slice(sql.indexOf('create table if not exists public.market_pulse '),
+      sql.indexOf(');', sql.indexOf('create table if not exists public.market_pulse ')))))
+  ok('★ authenticated 는 SELECT 만 (웹은 조회 전용)',
+    /for select to authenticated/.test(sql) && !/for (insert|update|delete) to authenticated/i.test(sql))
+  ok('★★ Realtime publication 에 등록하지 않는다 (구독 3종 불변)',
+    !/alter publication/i.test(sql))
+  ok('schema_version 13 을 기록한다', /values \(13\)/.test(sql))
+  // v13 은 표시용이라 프론트 게이트를 올리지 않는다(CLAUDE.md 확정 결정 · 스펙 §3.3).
+  // 프론트 상수는 프론트 저장소가 소유하므로 여기서는 v13 이 DDL 로 그 값을 건드리지 않는지만 본다.
+  const sqlNoComments = sql.split(/\r?\n/).filter((l) => !l.trim().startsWith('--')).join('\n')
+  ok('★ v13 DDL 이 VITE_APP_MIN_SCHEMA_VERSION 을 건드리지 않는다 (표시용이라 없으면 카드만 빔)',
+    !/VITE_APP_MIN_SCHEMA_VERSION/.test(sqlNoComments))
+
+  // marketPulseRows — 튜플 [date, close] 검증
+  const mp = map.marketPulseRows('KOSPI', [
+    ['20260819', 3020.5],
+    ['20260819', 3025.1],       // 같은 날짜 중복 — 마지막이 이긴다(PostgREST 방어)
+    ['20260817', null],         // 종가 없음 → 버린다
+    ['2026081', 3000],          // 8자리 아님 → 버린다
+    ['20260820', '3050.75'],    // 문자열 종가도 수치로
+    ['20260818', ''],           // 빈 문자열도 종가 없음
+    'nottuple',                 // 튜플 아님 → 조용히 흘린다
+    ['20260821', 3010],
+  ])
+  eq('★ 오래된 것부터 정렬 (스파크라인은 왼쪽이 과거다)',
+    mp.map((r) => r.date), ['20260819', '20260820', '20260821'])
+  eq('★ 중복은 마지막이 이긴다 (PostgREST 는 한 배치의 PK 중복에 던진다)', mp[0].close, 3025.1)
+  eq('숫자 문자열을 수치로 바꾼다', mp[1].close, 3050.75)
+  ok('★★ dry_run 컬럼이 없다 — 지수는 시장 사실이라 파티션 축을 두지 않는다',
+    !('dry_run' in mp[0]), JSON.stringify(mp[0]))
+  eq('컬럼은 3개 고정 (source·date·close)', Object.keys(mp[0]).sort(),
+    ['close', 'date', 'source'])
+  eq('★ 알 수 없는 source 는 빈 배열 (CHECK 가 거부할 값을 앞에서 막는다)',
+    map.marketPulseRows('NASDAQ', mp).length, 0)
+  eq('빈 배열은 빈 배열', map.marketPulseRows('KOSPI', []).length, 0)
+  eq('null 도 죽지 않는다', map.marketPulseRows('KOSPI', null).length, 0)
+
+  // marketPulseMetaRow — 카드 헤더용 한 행
+  const meta = map.marketPulseMetaRow('QQQ', {
+    name: 'QQQ · NASDAQ-100 ETF',
+    market: 'NASDAQ',
+    currency: 'USD',
+    prevClose: 460.12,
+    lastClose: 461.23,
+    lastCloseAt: '2026-08-23',
+    changePct: 0.24,
+  })
+  eq('meta 는 카드 헤더 필드를 그대로 옮긴다', meta.name, 'QQQ · NASDAQ-100 ETF')
+  eq('changePct 그대로', meta.change_pct, 0.24)
+  eq('★ last_close_at 형식이 YYYY-MM-DD (CHECK 가 거부할 값을 앞에서 막는다)',
+    meta.last_close_at, '2026-08-23')
+  ok('updated_at 이 붙는다', typeof meta.updated_at === 'string' && meta.updated_at.length > 0)
+  ok('★ lastCloseAt 형식이 어긋나면 null (통째로 400 나는 것을 앞에서 막는다)',
+    map.marketPulseMetaRow('KOSPI', {
+      name: 'KOSPI', market: 'KOSPI', currency: 'KRW', lastCloseAt: '2026-8-1',
+    }) === null)
+  ok('★ 알 수 없는 source 는 null', map.marketPulseMetaRow('BTC', {
+    name: 'Bitcoin', market: 'CRYPTO', currency: 'USD', lastCloseAt: '2026-08-23',
+  }) === null)
+  ok('필수 필드가 비면 null', map.marketPulseMetaRow('KOSPI', {
+    name: '', market: 'KOSPI', currency: 'KRW', lastCloseAt: '2026-08-23',
+  }) === null)
+
+  // marketPulseFromFile — 스펙 §3.2 shape 를 그대로 분해
+  const { pulseRows, metaRows } = map.marketPulseFromFile({
+    updatedAt: '2026-08-24T15:45:00.000Z',
+    asOfDateKst: '2026-08-24',
+    sources: {
+      KOSPI: {
+        name: 'KOSPI', market: 'KOSPI', currency: 'KRW',
+        closes: [['20260819', 3020], ['20260820', 3050]],
+        prevClose: 3020, lastClose: 3050, lastCloseAt: '2026-08-20', changePct: 0.99,
+      },
+      QQQ: {
+        name: 'QQQ · NASDAQ-100 ETF', market: 'NASDAQ', currency: 'USD',
+        closes: [['20260819', 460]],
+        prevClose: 458, lastClose: 460, lastCloseAt: '2026-08-19', changePct: 0.44,
+      },
+      // KOSDAQ 실패 → sources 에 없다 (§3.5 부분 실패)
+    },
+  })
+  eq('★ 실패한 소스는 미러에도 안 나간다', pulseRows.length, 3) // KOSPI 2 + QQQ 1
+  eq('meta 도 성공한 2소스만', metaRows.length, 2)
+  ok('★ 소스별로 source 컬럼이 붙는다',
+    pulseRows.filter((r) => r.source === 'KOSPI').length === 2 &&
+    pulseRows.filter((r) => r.source === 'QQQ').length === 1)
+  eq('스키마 하한은 13', map.MARKET_PULSE_MIN_SCHEMA_VERSION, 13)
+
+  // 실패 처리 — 소스가 없는 파일은 빈 결과
+  const empty = map.marketPulseFromFile(null)
+  eq('null 파일은 빈 결과', empty.pulseRows.length + empty.metaRows.length, 0)
+  const noSources = map.marketPulseFromFile({ updatedAt: 'x' })
+  eq('sources 없는 파일도 빈 결과', noSources.pulseRows.length + noSources.metaRows.length, 0)
+}
+
+// ---------------------------------------------------------------------------
+console.log('')
+console.log('[X-src] Market Pulse — 수집 스크립트 · 미러 push · settle-day 훅')
+// KIS 는 타지 않는다 — 순수 함수와 소스 불변식만 잠근다(fetch-candles 절과 같은 패턴).
+{
+  const fmp = await import('./fetch-market-pulse.mjs')
+
+  // normalizeCloses — 유효한 것만 골라 오래된 것부터 정렬
+  const closes = fmp.normalizeCloses([
+    ['20260820', 3050],
+    ['20260819', 3020],
+    ['20260819', 3025],       // 중복 — 마지막이 이긴다
+    ['2026081', 100],         // 8자리 아님 → 버린다
+    ['20260821', null],       // 종가 없음 → 버린다
+    ['20260818', 3010],
+  ])
+  eq('★ 오래된 것부터 정렬', closes.map((c) => c[0]),
+    ['20260818', '20260819', '20260820'])
+  eq('중복은 마지막이 이긴다', closes.find((c) => c[0] === '20260819')[1], 3025)
+
+  // summarizeSource — 20일 자르고 changePct 계산
+  const many = Array.from({ length: 25 }, (_, i) => [
+    `2026080${(i % 9) + 1}`.slice(0, 8), // 대충 8자리 만들기 — 정렬 순서만 중요
+    100 + i,
+  ])
+  const summary = fmp.summarizeSource(
+    { name: 'X', market: 'Y', currency: 'Z' },
+    fmp.normalizeCloses(many),
+  )
+  ok('★ 20일까지만 남긴다', summary.closes.length <= 20)
+  ok('lastClose 는 마지막 값', summary.lastClose === summary.closes[summary.closes.length - 1][1])
+  ok('lastCloseAt 은 YYYY-MM-DD', /^\d{4}-\d{2}-\d{2}$/.test(summary.lastCloseAt))
+  ok('★ changePct 는 마지막 두 종가로 계산 (KIS 를 다시 부르지 않는다)',
+    typeof summary.changePct === 'number')
+
+  // 종가 1개짜리 — prev 가 없으면 changePct 는 null
+  const oneClose = fmp.summarizeSource(
+    { name: 'X', market: 'Y', currency: 'Z' },
+    [['20260820', 3050]],
+  )
+  eq('★ 종가 1개면 changePct 는 null (지어내지 않는다)', oneClose.changePct, null)
+  eq('prevClose 도 null', oneClose.prevClose, null)
+
+  // marketPulsePath — 파티션 격리
+  process.env.STOCK_ROOT = ROOT
+  ok('★★ 실보유·드라이런 경로가 갈린다 (스펙 §6.1)',
+    fmp.marketPulsePath(true) !== fmp.marketPulsePath(false))
+  ok('★ dryRun 이 boolean 이 아니면 던진다 (실보유 파일 오염 방어)', (() => {
+    try {
+      fmp.marketPulsePath(undefined)
+      return false
+    } catch {
+      return true
+    }
+  })())
+
+  // 소스 불변식 — 코드가 스펙에서 이탈하면 여기서 잡는다
+  const mpSrc = readSrc(new URL('./fetch-market-pulse.mjs', import.meta.url), 'utf8')
+  ok('★ KIS 는 동적 import 다 — 회귀 테스트가 이 모듈을 읽는 것만으로 KIS 환경변수를 요구하면 안 된다',
+    !/^import .*engine\/kis\//m.test(mpSrc))
+  ok('★ pushMarketPulse 도 동적 import (미설정 사이트에서도 파일 저장은 되어야 한다)',
+    !/^import .*mirror\/market-pulse/m.test(mpSrc))
+  ok('★★ 드라이런은 미러 push 를 건너뛴다 (Supabase 오염 금지)',
+    /dryRun.*미러 push 건너/.test(mpSrc.replace(/\s+/g, ' ')))
+  ok('★★ QQQ 트id HHDFS76240000 — 국내와 다른 응답 필드(xymd·clos) 를 파싱한다',
+    /HHDFS76240000/.test(mpSrc) && /xymd/.test(mpSrc) && /clos/.test(mpSrc))
+  ok('★ 국내 지수는 FHPUP02120000 (market-indicators.mjs 와 같은 트id)',
+    /FHPUP02120000/.test(mpSrc))
+  ok('★ 20일까지만 남긴다 (스펙 §3.1 사용자 확정 3)', /KEEP_DAYS\s*=\s*20/.test(mpSrc))
+
+  const mpMirror = readSrc(new URL('../engine/mirror/market-pulse.mjs', import.meta.url), 'utf8')
+  ok('★★ 미러 push 는 하트비트를 건드리지 않는다 (candles 와 같은 규약)',
+    !mpMirror.includes("from './index.mjs'") && !/markHeartbeat\(|initMirror\(/.test(mpMirror))
+  ok('★ 스키마 캐시 지연에만 재시도한다',
+    /isMissingSchema/.test(mpMirror) && /SCHEMA_CACHE_RETRY/.test(mpMirror))
+
+  const settleSrcAgain = readSrc(new URL('./settle-day.mjs', import.meta.url), 'utf8')
+  ok('★★ settle-day 는 Market Pulse 를 캔들 앞에 부른다 (스펙 §3.1)',
+    settleSrcAgain.indexOf('fetch-market-pulse.mjs') < settleSrcAgain.indexOf('fetch-candles.mjs'))
+  ok('★ Market Pulse 실패가 정산을 죽이지 않는다 (try/catch 로 접힌다)',
+    /fetch-market-pulse[\s\S]*?catch/.test(settleSrcAgain))
+}
+
+// ---------------------------------------------------------------------------
 server.close()
 rmSync(ROOT, { recursive: true, force: true })
 

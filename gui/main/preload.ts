@@ -32,6 +32,7 @@ export const CHANNELS = {
   strategiesSave: 'strategies:save',
   strategiesMapping: 'strategies:mapping',
   candlesRead: 'candles:read',
+  marketPulseRead: 'market-pulse:read',
 } as const
 
 export interface DaemonApi {
@@ -137,6 +138,19 @@ export interface CandleRow {
 }
 
 /**
+ * Market Pulse 조회 표면 (후보 X).
+ *
+ * **읽기 전용 · 인자 없음.** 파일 하나(`state/market-pulse.json`) 를 통째로 반환한다.
+ * 파일이 없거나 파싱 실패면 `null` — 카드만 빈다. 안전 기능이 아니라 참고 지표다.
+ *
+ * 반환 shape 는 fetch-market-pulse.mjs 가 저장하는 형태 그대로다(스펙 §3.2). 실패한
+ * 소스는 `sources` 에서 통째로 빠져 있다 — 렌더러는 3소스가 모두 있다고 가정하지 않는다.
+ */
+export interface MarketPulseApi {
+  read(): Promise<unknown>
+}
+
+/**
  * 전략·활성 매핑 편집 표면 (§④ S3).
  *
  * `read()` 는 시크릿을 담지 않는다(전략 파라미터는 시크릿이 아니다). `save()`·`saveMapping()`
@@ -203,6 +217,10 @@ const candles: CandlesApi = {
   read: (ticker, period, limit) => ipcRenderer.invoke(CHANNELS.candlesRead, { ticker, period, limit }),
 }
 
+const marketPulse: MarketPulseApi = {
+  read: () => ipcRenderer.invoke(CHANNELS.marketPulseRead),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
@@ -212,3 +230,4 @@ contextBridge.exposeInMainWorld('settings', settings)
 contextBridge.exposeInMainWorld('qr', qr)
 contextBridge.exposeInMainWorld('strategies', strategies)
 contextBridge.exposeInMainWorld('candles', candles)
+contextBridge.exposeInMainWorld('marketPulse', marketPulse)
