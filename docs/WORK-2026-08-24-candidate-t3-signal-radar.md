@@ -1,6 +1,6 @@
 # T-3 — 신호 레이더 (포착 종목 사후 추적)
 
-**상태:** 진행 · **S1·S2 완료(2026-08-24)** · S3(웹 화면) 남음
+**상태:** **S1·S2·S3 구현 완료(2026-08-24)** · 사용자 실측 대기(3테마·모바일)
 **크기:** M · 세션 3개
 **비용:** KIS **+5~8회/일** (A안 · 2026-08-24 사용자 승인). 그 외 신규 인프라·의존성 0
 
@@ -99,7 +99,13 @@
 |------|------|--------|
 | **S1** ✅ | 마이그레이션 v12 + 미러 push + 회귀 | `0012_signals.sql` · `engine/mirror/map.mjs`(`signalRow`·`signalMeta`)·`index.mjs` · `test-supabase-mirror.mjs` `[v12]` 21건 |
 | **S2** ✅ | 채점 스크립트 + 정산 배선 + 회귀 | `scripts/track-signals.mjs` · `settle-day.mjs` 배선 · `fetch-candles.mjs` `runningDaemonPid` export · `[T-3 S2]` 27건 |
-| **S3** | 웹 화면 | `SignalRadarCard` + 훅 + 회귀 |
+| **S3** ✅ | 웹 화면 | `signalRadar.ts`(집계) · `useSignals.ts`(5분 폴링) · `SignalRadarCard` + CSS · `Main.tsx` 배선 · `scripts/test-signal-radar.mjs` 14건 |
+
+**S3 결과 — 핵심 숫자는 "미진입 평균" 이다.** 전체 평균에는 산 종목이 섞여 스크리너만의
+성적이 아니다. `entered === false` 인 신호만 그 평균에 들어가고, **판정 불가(null)는 빠진다** —
+false 로 접으면 산 종목이 "사지 않은 후보" 집계에 섞인다. `hit_stop`·`hit_target` 비율도 같은
+규약으로 **판정된 것만 분모**에 넣는다. 수익률은 저장값이 아니라 `captured_price`·
+`horizon_close` 로 화면이 계산한다(§2-3).
 
 **S2 결과 — 회귀가 실제 결함을 잡았다.** `Number(null)` 이 **0** 이라 익절선이 없는 신호에서
 `maxHigh >= 0` 이 참이 되어 **"익절선 도달" 로 기록**됐다(고가·저가·종가도 같은 함정 — null 이
@@ -135,6 +141,6 @@
 1. `node scripts/test-supabase-mirror.mjs` — **회귀는 기존 파일에 섹션으로 붙인다**
    (새 파일을 만들면 COMMANDS 의 회귀 목록만 늘고 검증 대상은 같다). `[v12]` 21건(S1) +
    `[T-3 S2]` 27건 → **S2 기준 350건 전건 통과**
-2. `npx tsc --noEmit` (S3)
+2. `npx tsc --noEmit` (S3) — 오류 0 · `node scripts/test-signal-radar.mjs` 14건 전건 통과
 3. 드라이런 실측 — **드라이런 파티션에 신호가 들어가는지, 실거래 파티션이 안 더러워지는지**
 4. **KIS 호출 실측** — 채점 1회당 종목당 정확히 1회인지 로그로 확인(승인 범위 준수)

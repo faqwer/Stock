@@ -24,6 +24,10 @@ node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만
 node --env-file=.env scripts/fetch-candles.mjs                    # KIS 5회/종목 · 약 2분
 node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종목만, 로컬에만
 
+# 신호 채점 (포착 20거래일 뒤 성과 — 정산이 자동으로 부른다. KIS 신호당 1회)
+node --env-file=.env scripts/track-signals.mjs            # 대상이 없으면 KIS 0회로 끝난다
+node --env-file=.env scripts/track-signals.mjs --dry-run  # 드라이런 파티션
+
 # 연동 점검
 node --env-file=.env scripts/kakao-test.mjs
 node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS·명령큐·전략·감시자)
@@ -32,7 +36,8 @@ node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
 node scripts/test-gate.mjs                # 125건. 선행: npm --prefix gui run build:main
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
-node scripts/test-supabase-mirror.mjs     # 305건 (약 17초 — selftest 자식 프로세스 3회 포함)
+node scripts/test-supabase-mirror.mjs     # 350건 (약 17초 — selftest 자식 프로세스 3회 포함)
+                                          #   [v12] signals 매핑 + [T-3 S2] 채점 순수 함수를 포함한다
 node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main
                                           #   (QR payload 케이스가 gui/dist/main/qrOnboarding.js를 읽는다)
 node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glossary.json을 직접 읽는다
@@ -43,6 +48,8 @@ node scripts/test-candle-geometry.mjs     # 64건(32케이스 × 2사본). 선�
                                           #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
 node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run build:main
                                           #   (gui/dist/main/candles.js 에서 readCandles 를 꺼내 path traversal 검증)
+node scripts/test-signal-radar.mjs        # 14건. 선행: npm --prefix frontend install
+                                          #   (신호 레이더 집계 — 모르는 값을 0으로 접지 않는지)
 ```
 
 ---

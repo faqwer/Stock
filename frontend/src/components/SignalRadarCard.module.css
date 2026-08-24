@@ -1,0 +1,96 @@
+/* 신호 레이더 카드 (T-3 S3). 색·간격은 index.css 토큰 참조다(하드코딩 금지).
+   카드·배지·톤 클래스는 panels.module.css 가 소유한다 — 여기는 목록 배치만 담는다. */
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.rowHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.date {
+  font-family: var(--font-numeric);
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.ticker {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.name {
+  font-size: 0.8125rem;
+  color: var(--color-text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.rowBody {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.priceLine {
+  font-family: var(--font-numeric);
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ret {
+  font-family: var(--font-numeric);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 20봉을 못 채운 채 닫힌 신호 — 수익률 옆에 사실을 붙인다. */
+.bars {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--color-text-faint);
+}
+
+.failed {
+  font-size: 0.8125rem;
+  color: var(--color-warn-fg);
+}
+
+.note {
+  margin-top: var(--space-3);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--color-text-faint);
+}

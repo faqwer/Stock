@@ -225,3 +225,42 @@ export interface Settings {
   correction_strategy_key: string
   updated_at: string
 }
+
+/**
+ * signals 테이블 row — 마이그레이션 v12(0012_signals.sql · 후보 T-3).
+ *
+ * **`watchlist` 와 다르다.** 저쪽은 "지금 감시 중" 이라 계획에서 빠지면 행이 지워진다.
+ * 여기는 지워지지 않는 포착 이력이고, 20거래일 뒤 채점 결과가 붙는다.
+ *
+ * **채점 컬럼은 전부 nullable 이다** — 추적 중이면 아직 없고, 기준선이 없으면
+ * `hit_stop`·`hit_target` 은 판정 자체를 하지 않는다(false 는 "닿지 않았다" 는 주장이다).
+ */
+export interface Signal {
+  ticker: string
+  /** 계획의 `asOfDate`. 같은 종목이 며칠 뒤 다시 포착되면 별개 신호다. */
+  capture_date: string
+  dry_run: boolean
+  name: string | null
+  market: string | null
+  source: string | null
+  strategy_tag: string | null
+  rationale: string | null
+  regime: string | null
+  /** 포착 당시 가격. 불변이고 항상 있다(스키마가 not null + 양수를 강제한다). */
+  captured_price: number
+  trigger_price: number | null
+  stop_loss: number | null
+  take_profit_1: number | null
+  captured_at: string
+  tracking_status: 'tracking' | 'done' | 'failed' | string
+  /** 채점에 실제로 쓴 봉 수(최대 20). 20 미만이면 그만큼밖에 없었다는 뜻이다. */
+  bars_observed: number | null
+  horizon_close: number | null
+  max_high: number | null
+  min_low: number | null
+  hit_stop: boolean | null
+  hit_target: boolean | null
+  /** null = 판정 불가(주문 조회 실패). false 로 접으면 산 종목이 집계에 섞인다. */
+  entered: boolean | null
+  outcome_at: string | null
+}

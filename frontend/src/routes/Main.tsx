@@ -6,6 +6,7 @@ import { Disclaimer } from '../components/Disclaimer'
 import { DryRunToggle } from '../components/DryRunToggle'
 import { OperatingRulesCard } from '../components/OperatingRulesCard'
 import { SafetyBanners } from '../components/SafetyBanners'
+import { SignalRadarCard } from '../components/SignalRadarCard'
 import { PortfolioBoard } from '../components/PortfolioBoard'
 import { RegimeBadge } from '../components/RegimeBadge'
 import { StatusBar } from '../components/StatusBar'
@@ -18,6 +19,7 @@ import { useNow } from '../hooks/useNow'
 import { usePositions } from '../hooks/usePositions'
 import { useFills } from '../hooks/useFills'
 import { useRegime } from '../hooks/useRegime'
+import { useSignals } from '../hooks/useSignals'
 import { useWatchlist } from '../hooks/useWatchlist'
 import type { Theme } from '../hooks/useTheme'
 import { APP_NAME, MIN_DAEMON_VERSION, MIN_SCHEMA_VERSION } from '../lib/constants'
@@ -61,6 +63,8 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   const fills = useFills(client, dryRun)
   // 전략·매핑은 데몬 부팅 때만 바뀐다 — 5분 폴링(T-2 §5). `dry_run` 축이 없다.
   const rules = useOperatingRules(client)
+  // 포착 신호 이력 — 5분 폴링(T-3 S3). dry_run 파티션을 가른다.
+  const signals = useSignals(client, dryRun)
 
   const hb = heartbeat.data
   const freshness = freshnessOf(hb?.last_seen_at, now)
@@ -146,6 +150,9 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
         <DailyRiskCard state={risk} />
         <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
         <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />
+        {/* 전략 성과(산 종목) 바로 아래에 그 반대편(사지 않은 후보)을 둔다 — 둘을 나란히
+            봐야 "게이트가 좋은 종목을 걸러낸 건 아닌가" 를 판단할 수 있다. */}
+        <SignalRadarCard state={signals} />
         {/* 매일 바뀌지 않는 값이라 맨 아래다(T-2 §3) — 위쪽 자리는 오늘의 상태가 쓴다. */}
         <OperatingRulesCard
           state={rules}
