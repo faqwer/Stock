@@ -319,4 +319,26 @@ if (args.includes('--no-candles')) {
     // 다음 거래일 정산이 같은 구간을 다시 받는다(upsert 라 멱등).
     console.log(`   ⚠️ 캔들 수집 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
   }
+
+  // ---------- 신호 채점 (후보 T-3 세션 2) ----------
+  //
+  // 20거래일이 지난 포착 신호를 닫는다 — "사지 않은 후보가 그 뒤 어떻게 됐나".
+  // **신호 1건당 KIS 1회**이고 대상은 그날 추적이 끝나는 건수(하루 신규 포착 수와 같은
+  // 규모, 5~8건)뿐이다(2026-08-24 승인 A안).
+  //
+  // 캔들 수집과 같은 자리에 두는 이유: 둘 다 표시용 KIS 수집이고, 데몬이 내려간 뒤에만
+  // 도는 구간이다. `--no-candles` 로 급히 건너뛸 때 채점만 남겨 KIS 를 태울 이유도 없다.
+  try {
+    const { trackSignals } = await import('./track-signals.mjs')
+    const t = await trackSignals({ dryRun: DRY_RUN, date: targetDate })
+    if (t.skipped) console.log(`   신호 채점 생략: ${t.skipped}`)
+    else if (t.error) console.log(`   ⚠️ 신호 채점 실패: ${t.error}`)
+    else if (t.due > 0)
+      console.log(
+        `   신호 채점 — 대상 ${t.due}건 · 완료 ${t.done} · 불가 ${t.failed} · KIS ${t.calls}회`,
+      )
+  } catch (e) {
+    // 캔들과 같은 규약 — 표시용 수집 실패가 정산·rollover 를 막지 않는다.
+    console.log(`   ⚠️ 신호 채점 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
+  }
 }

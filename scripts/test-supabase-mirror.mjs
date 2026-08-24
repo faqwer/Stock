@@ -1533,6 +1533,95 @@ console.log('[v12] signals — 포착 이력 (후보 T-3 세션 1)')
 }
 
 // ---------------------------------------------------------------------------
+console.log('')
+console.log('[T-3 S2] 신호 채점 — track-signals.mjs 순수 함수')
+// 채점 결과가 "사지 않은 후보의 성과" 를 주장하므로, 여기서 틀리면 선발 규칙을 잘못된
+// 근거로 고치게 된다. KIS·Supabase 는 타지 않는다 — 순수 함수만 잠근다.
+{
+  const ts = await import('./track-signals.mjs')
+
+  // ── 날짜 산술 ──────────────────────────────────────────────────
+  eq('plusDays 가 달을 넘는다', ts.plusDays('2026-08-24', 35), '20260928')
+  eq('plusDays 가 해를 넘는다', ts.plusDays('2026-12-20', 35), '20270124')
+  eq('plusDays 가 윤년 2월을 센다', ts.plusDays('2024-02-20', 10), '20240301')
+  eq('compact 가 하이픈을 지운다', ts.compact('2026-08-24'), '20260824')
+
+  // ── 채점 대상 선정 ─────────────────────────────────────────────
+  const sig = (over = {}) => ({
+    ticker: '035720', capture_date: '2026-07-01', dry_run: false,
+    tracking_status: 'tracking', captured_price: 50000,
+    stop_loss: 48500, take_profit_1: 53000, ...over,
+  })
+  eq('35일이 지나면 대상이다', ts.dueSignals([sig()], '2026-08-24').length, 1)
+  // ★ 조기 채점은 되돌릴 수 없다 — 짧은 구간으로 닫힌 신호는 다시 열리지 않는다.
+  eq('★ 34일째는 아직 대상이 아니다', ts.dueSignals([sig({ capture_date: '2026-07-22' })], '2026-08-24').length, 0)
+  eq('이미 닫힌 신호는 다시 채점하지 않는다',
+    ts.dueSignals([sig({ tracking_status: 'done' })], '2026-08-24').length, 0)
+  eq('capture_date 가 없으면 제외', ts.dueSignals([sig({ capture_date: null })], '2026-08-24').length, 0)
+
+  // ── 구간 집계 ──────────────────────────────────────────────────
+  // 포착일 당일(0701) 봉 + 이후 3봉. 포착가 50000 · 손절 48500 · 익절 53000.
+  const bars = [
+    { date: '20260701', high: 51000, low: 49000, close: 50000 },
+    { date: '20260702', high: 52000, low: 49500, close: 51500 },
+    { date: '20260703', high: 54000, low: 51000, close: 53500 },
+    { date: '20260706', high: 53000, low: 48000, close: 48200 },
+  ]
+  const r = ts.scoreSignal(sig(), bars)
+  eq('채점이 done 으로 닫힌다', r.tracking_status, 'done')
+  // ★ 포착 당일 봉을 세면 포착가(장중 첫 조회가)와 같은 날의 등락이 성과에 섞인다.
+  eq('★ 포착일 당일 봉은 세지 않는다', r.bars_observed, 3)
+  eq('horizon_close 는 마지막 봉의 종가', r.horizon_close, 48200)
+  eq('구간 고가·저가', [r.max_high, r.min_low], [54000, 48000])
+  eq('저가가 손절선을 뚫었다', r.hit_stop, true)
+  eq('고가가 익절선에 닿았다', r.hit_target, true)
+  // ★ 파생값은 저장하지 않는다 — captured_price 와 horizon_close 로 화면이 계산한다.
+  ok('★ 수익률을 저장하지 않는다',
+    r.return_pct === undefined && r.pnl_pct === undefined)
+
+  const noHit = ts.scoreSignal(sig(), [
+    { date: '20260702', high: 51000, low: 49000, close: 50500 },
+  ])
+  eq('닿지 않으면 false 다', [noHit.hit_stop, noHit.hit_target], [false, false])
+
+  // ★ 기준선이 없으면 판정하지 않는다. false 는 "닿지 않았다" 는 주장이라 거짓이 된다.
+  const noLine = ts.scoreSignal(sig({ stop_loss: null, take_profit_1: null }), bars)
+  eq('★ 손절선이 없으면 hit_stop 은 null', noLine.hit_stop, null)
+  eq('★ 익절선이 없으면 hit_target 은 null', noLine.hit_target, null)
+
+  // 20봉 상한.
+  const many = Array.from({ length: 40 }, (_, i) => ({
+    date: `202607${String(i + 2).padStart(2, '0')}`, high: 100 + i, low: 100 - i, close: 100 + i,
+  }))
+  eq('20봉을 넘겨 세지 않는다', ts.scoreSignal(sig(), many).bars_observed, 20)
+
+  // ★ 봉이 없으면 0 으로 채우지 않는다 — "20일 뒤 -100%" 로 보인다.
+  const dead = ts.scoreSignal(sig(), [])
+  eq('★ 봉이 없으면 failed 로 닫는다', dead.tracking_status, 'failed')
+  eq('★ 봉이 없으면 horizon_close 를 만들지 않는다', dead.horizon_close, undefined)
+  // 상장폐지·거래정지로 20봉이 안 되는 것은 사실대로 남긴다.
+  eq('20봉 미만도 done 이고 실제 봉 수를 남긴다',
+    [ts.scoreSignal(sig(), bars.slice(0, 2)).tracking_status,
+     ts.scoreSignal(sig(), bars.slice(0, 2)).bars_observed], ['done', 1])
+
+  // ── 진입 여부 ──────────────────────────────────────────────────
+  const orders = [
+    { ticker: '035720', side: 'buy', placed_at: '2026-07-02T09:10:00+09:00' },
+    { ticker: '000660', side: 'buy', placed_at: '2026-07-02T09:10:00+09:00' },
+    { ticker: '035720', side: 'sell', placed_at: '2026-07-05T13:00:00+09:00' },
+  ]
+  eq('포착 이후 매수가 있으면 entered', ts.enteredFrom(orders, sig()), true)
+  // ★ 포착 전부터 들고 있던 것은 이 신호의 결과가 아니다.
+  eq('★ 포착 이전 매수는 세지 않는다',
+    ts.enteredFrom(orders, sig({ capture_date: '2026-07-03' })), false)
+  eq('다른 종목의 매수는 세지 않는다', ts.enteredFrom(orders, sig({ ticker: '005930' })), false)
+  eq('매도만 있으면 entered 가 아니다',
+    ts.enteredFrom([orders[2]], sig()), false)
+  // ★ 조회 실패를 false 로 접으면 산 종목이 "사지 않은 후보" 집계에 섞인다.
+  eq('★ 주문을 못 읽었으면 null (false 로 접지 않는다)', ts.enteredFrom(null, sig()), null)
+}
+
+// ---------------------------------------------------------------------------
 server.close()
 rmSync(ROOT, { recursive: true, force: true })
 
