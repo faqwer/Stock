@@ -74,6 +74,13 @@ export interface WatchlistItem {
   strategy_tag: string | null
   entry_min_price: number | null
   entry_max_price: number | null
+  /**
+   * 진입 트리거가(v11 · 계획의 `entry.triggerPrice`). 상세 차트의 기준선이다.
+   * **`entry_min_price` 와 다른 값이다** — minPrice 는 갭하락 진입을 막는 하한선이고
+   * triggerPrice 는 "여기서 산다" 고 정한 기준가다.
+   * v11 미적용 DB 에서는 키 자체가 없으므로 `!= null` 로 가른다.
+   */
+  trigger_price?: number | null
   stop_loss: number | null
   take_profit_1: number | null
   take_profit_2: number | null

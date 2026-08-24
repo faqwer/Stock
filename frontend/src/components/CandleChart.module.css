@@ -49,6 +49,9 @@
      폭이 정해지는 순간 높이가 자동으로 확정돼 내부 요소 위치가 유지된다.
      모바일에서는 4:3 으로 넓혀 봉이 더 크게 보인다. */
   aspect-ratio: 3 / 1;
+  /* 팬 드래그가 포인터 캡처 없이 돌아간다(개정 6 요구 1) — 캡처가 없으면
+     드래그가 텍스트 선택으로 새기 때문에 여기서 막는다. */
+  user-select: none;
 }
 
 @media (max-width: 640px) {
@@ -80,14 +83,23 @@
   stroke-width: 1;
 }
 
-/* ── 수평선 (손절/익절) — 원상 복구: 1.5px stroke · "4 3" dash(개정 2) ── */
-.hStop { stroke: var(--color-down); stroke-width: 1.5; opacity: 1; }
-.hTp   { stroke: var(--color-up);   stroke-width: 1.5; opacity: 1; }
+/* ── 가격축 그리드 (개정 6 요구 5) — 눈금 라벨과 같은 높이의 옅은 선 ── */
+.grid {
+  stroke: var(--color-border);
+  stroke-width: 1;
+  opacity: 0.35;
+}
 
-/* ── 수평선 라벨 (HTML overlay) — pill 배경으로 캔들에 묻히지 않게(개정 1) ── */
+/* ── 수평선 (손절/익절/기준) ──
+   손절·익절은 파선, 기준선(평단·포착가)은 실선이다(개정 6 요구 3). */
+.hStop   { stroke: var(--color-down); stroke-width: 1.5; opacity: 1; }
+.hTp     { stroke: var(--color-up);   stroke-width: 1.5; opacity: 1; }
+.hAnchor { stroke: var(--color-accent); stroke-width: 1.5; opacity: 0.9; }
+
+/* ── 수평선 라벨 (HTML overlay) — 오른쪽은 가격축 자리라 왼쪽에 붙인다(개정 6) ── */
 .hLabel {
   position: absolute;
-  right: 0;
+  left: 0;
   transform: translateY(-50%);
   font-size: 0.65rem;
   font-family: var(--font-mono);
@@ -106,6 +118,105 @@
 .hLabelTp {
   color: #fff;
   background: var(--color-up);
+}
+
+.hLabelAnchor {
+  color: #fff;
+  background: var(--color-accent);
+}
+
+/* ── 오른쪽 가격축 (개정 6 요구 5) ──
+   viewBox 의 PAD_RIGHT(60/600 = 10%) 자리에 얹는다. 확대하면 봉이 이 아래로
+   들어올 수 있어 라벨에 배경을 깐다. */
+.priceAxis {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 10%;
+  min-width: 3rem;
+  height: 75%; /* 가격 영역만 — 아래 25% 는 거래량 */
+  pointer-events: none;
+}
+
+.priceTick {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  font-size: 0.6rem;
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  padding: 0 0.25em;
+  border-radius: 2px;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+/* ── 크로스헤어 (개정 6 요구 4) ── */
+.crosshair line {
+  stroke: var(--color-text-muted);
+  stroke-width: 1;
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+/* ── 크로스헤어 툴팁 (개정 6 요구 4) ──
+   차트 왼쪽 위에 고정하지 않고 커서 쪽에 붙인다. 커서가 오른쪽 절반에 있으면
+   왼쪽으로 뒤집어 차트 밖으로 나가지 않게 한다(컴포넌트가 인라인 style 로 가른다). */
+.tooltip {
+  position: absolute;
+  top: 0.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  padding: 0.3rem 0.45rem;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+  font-size: 0.65rem;
+  font-family: var(--font-mono);
+  line-height: 1.4;
+  pointer-events: none;
+  z-index: 2;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.12);
+}
+
+.tooltipDate {
+  color: var(--color-text-muted);
+  font-size: 0.6rem;
+  margin-bottom: 0.1rem;
+}
+
+.tooltipRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.tooltipKey {
+  color: var(--color-text-muted);
+}
+
+.tooltipVal {
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 날짜축 (개정 6 요구 6) ── */
+.dateAxis {
+  position: relative;
+  height: 0.95rem;
+  width: 100%;
+}
+
+.dateTick {
+  position: absolute;
+  top: 0;
+  font-size: 0.6rem;
+  font-family: var(--font-mono);
+  color: var(--color-text-faint);
+  white-space: nowrap;
+  line-height: 1;
 }
 
 /* ── 거래량 라벨 ── */

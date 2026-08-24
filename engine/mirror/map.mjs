@@ -84,6 +84,8 @@ export function watchlistRows(plan, dryRun) {
       strategy_tag: str(c.strategyTag),
       entry_min_price: num(c.entry?.minPrice),
       entry_max_price: num(c.entry?.maxPrice),
+      // 상세 차트의 기준선(v11). minPrice(갭하락 하한선)와 다른 값이다 — 겸용 금지.
+      trigger_price: num(c.entry?.triggerPrice),
       stop_loss: num(c.stopLoss?.price),
       take_profit_1: num(c.takeProfit?.[0]?.price),
       take_profit_2: num(c.takeProfit?.[1]?.price),

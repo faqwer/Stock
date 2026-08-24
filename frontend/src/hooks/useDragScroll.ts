@@ -8,6 +8,12 @@
  * 뒤이어 오는 click 을 capture 단계에서 삼킨다 — 리스트 행 선택 같은 클릭 동작이
  * 실수로 발동되지 않게.
  *
+ * **스크롤 체이닝(개정 2026-08-24 · 사용자 요구 2):** 컨테이너가 위/아래 끝에 닿은
+ * 뒤에도 계속 당기면 남은 거리가 **부모 스크롤 컨테이너로 넘어간다.** 휠은 CSS
+ * `overscroll-behavior` 의 기본값(auto)이 알아서 넘겨주지만, 이 훅은 `scrollTop` 을
+ * 직접 대입하므로 브라우저가 관여하지 않는다 — 넘길 거리를 여기서 손수 계산한다.
+ * 그래서 `overscroll-behavior: contain` 을 걸어 둔 컨테이너가 있으면 휠만 갇힌다.
+ *
  * 반환된 ref 를 스크롤 컨테이너에 붙인다. **컨테이너는 `overflow-y: auto` 여야** 스크롤이
  * 실제로 일어난다.
  */
@@ -15,6 +21,23 @@
 import { useEffect, useRef } from 'react'
 
 const DRAG_THRESHOLD_PX = 5
+
+/**
+ * 실제로 세로 스크롤이 가능한 가장 가까운 조상을 찾는다.
+ * 없으면 문서 스크롤러(`document.scrollingElement`)로 넘긴다 — 페이지 자체가 부모다.
+ */
+function findScrollParent(el: HTMLElement): Element | null {
+  let node = el.parentElement
+  while (node) {
+    const style = getComputedStyle(node)
+    const canScrollY = /(auto|scroll|overlay)/.test(style.overflowY)
+    if (canScrollY && node.scrollHeight > node.clientHeight + 1) return node
+    node = node.parentElement
+  }
+  const doc = document.scrollingElement
+  if (doc && doc.scrollHeight > doc.clientHeight + 1) return doc
+  return null
+}
 
 export function useDragScroll<T extends HTMLElement>() {
   const ref = useRef<T | null>(null)
@@ -26,6 +49,9 @@ export function useDragScroll<T extends HTMLElement>() {
     let startScroll = 0
     let pointerId: number | null = null
     let didDrag = false
+    // 스크롤 체이닝용 — pointerdown 시점의 부모와 그 스크롤 위치를 잡아 둔다.
+    let parentEl: Element | null = null
+    let parentStart = 0
 
     const onDown = (e: PointerEvent) => {
       // 마우스는 좌클릭만. 터치·펜은 그대로.
@@ -34,6 +60,8 @@ export function useDragScroll<T extends HTMLElement>() {
       startY = e.clientY
       startScroll = el.scrollTop
       didDrag = false
+      parentEl = findScrollParent(el)
+      parentStart = parentEl ? parentEl.scrollTop : 0
     }
     const onMove = (e: PointerEvent) => {
       if (pointerId !== e.pointerId) return
@@ -46,13 +74,24 @@ export function useDragScroll<T extends HTMLElement>() {
         el.style.userSelect = 'none'
       }
       if (didDrag) {
-        el.scrollTop = startScroll - dy
+        const desired = startScroll - dy
+        const max = el.scrollHeight - el.clientHeight
+        const clamped = Math.min(Math.max(desired, 0), max)
+        el.scrollTop = clamped
+
+        // 끝을 넘어선 만큼(위로는 음수, 아래로는 양수)을 부모에게 넘긴다.
+        // parentStart 기준의 절대 대입이라 드래그를 되돌리면 부모도 되돌아온다.
+        const overflowPx = desired - clamped
+        if (parentEl && overflowPx !== 0) {
+          parentEl.scrollTop = parentStart + overflowPx
+        }
         e.preventDefault()
       }
     }
     const finish = (e: PointerEvent) => {
       if (pointerId !== e.pointerId) return
       pointerId = null
+      parentEl = null
       if (didDrag) {
         el.style.cursor = ''
         el.style.userSelect = ''

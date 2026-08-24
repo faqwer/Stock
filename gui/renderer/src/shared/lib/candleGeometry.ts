@@ -12,6 +12,12 @@
  * **이평선은 표시 구간 밖의 봉으로 계산한다**(§2 불변식 3). 화면에 120봉을 보여줘도
  * 이평선 첫 점은 그 앞 119봉을 써야 정확하다 — 훅이 넘긴 candles 전체로 계산하고
  * displayCount 만큼만 그린다.
+ *
+ * **개정(2026-08-24 · 사용자 요구 3·5·6):**
+ * - 기준선(`anchor`) — 보유는 평단가, 포착은 포착가. 실선으로 그리고 y축 범위에 포함한다.
+ *   가격 게이지를 없애면서 그 정보가 차트로 들어왔다.
+ * - `priceTicks` — 오른쪽 가격축 눈금. "nice" 단위(1·2·5×10ⁿ)로 고른다.
+ * - `shown`·`slotW` — 크로스헤어가 x → 봉 인덱스를 되짚는 데 쓴다.
  */
 
 import type { Candle } from '../types/candles'
@@ -35,7 +41,7 @@ export const CVB_H = PRICE_H + VOL_H
 
 /** 위아래 여백 — 라인이 테두리에 닿으면 잘려 보인다 */
 export const PAD = 6
-/** 오른쪽 여백 — 손절/익절 라벨이 y축 밖에 붙는다 */
+/** 오른쪽 여백 — 가격축 눈금이 여기 붙는다(개정 전에는 손절/익절 라벨 자리였다) */
 export const PAD_RIGHT = 60
 
 /** 단일 캔들의 SVG 좌표 */
@@ -72,12 +78,25 @@ export interface MaLine {
   points: Array<{ x: number; y: number }>
 }
 
-/** 손절·익절 수평선 */
+/** 손절·익절·기준가 수평선 */
 export interface HLine {
   label: string
   y: number
   value: number
-  kind: 'stop' | 'tp'
+  kind: 'stop' | 'tp' | 'anchor'
+}
+
+/** 오른쪽 가격축 눈금 */
+export interface PriceTick {
+  price: number
+  y: number
+  label: string
+}
+
+/** 기준선 입력 — 보유는 평단, 포착은 포착가 */
+export interface AnchorInput {
+  price: number | null | undefined
+  label: string
 }
 
 export interface CandleGeometry {
@@ -85,18 +104,45 @@ export interface CandleGeometry {
   volumes: VolumeBar[]
   maLines: MaLine[]
   hLines: HLine[]
+  /** 오른쪽 가격축 눈금 (가격 영역 안에 들어오는 것만) */
+  priceTicks: PriceTick[]
+  /** 실제로 그린 봉들 — 크로스헤어 툴팁이 인덱스로 되짚는다 */
+  shown: Candle[]
+  /**
+   * 봉 하나가 차지하는 x 폭(viewBox 단위). x → 인덱스 역산에 쓴다.
+   * **반올림하지 않는다** — 120봉이면 반올림 오차가 누적돼 오른쪽 끝에서
+   * 크로스헤어가 이웃 봉을 가리킨다.
+   */
+  slotW: number
   /** 표시 구간(displayCount)에서 고가의 y */
   priceTop: number
   /** 표시 구간(displayCount)에서 저가의 y */
   priceBottom: number
   /**
-   * y축 실제 가격 범위. 손절/익절을 포함해 확장된 뒤의 값.
-   * PriceGauge 에 axisMin/axisMax 로 넘겨 두 뷰가 같은 y축을 쓰게 한다.
+   * y축 실제 가격 범위. 손절/익절/기준가를 포함해 확장된 뒤의 값.
    */
   axisMinPrice: number
   axisMaxPrice: number
   /** 봉이 0개거나 표시할 수 없는 상태 */
   empty: boolean
+}
+
+/** 빈 결과 — 조기 반환 두 곳이 같은 shape 을 돌려주게 한다 */
+function emptyGeometry(): CandleGeometry {
+  return {
+    candles: [],
+    volumes: [],
+    maLines: [],
+    hLines: [],
+    priceTicks: [],
+    shown: [],
+    slotW: 0,
+    priceTop: 0,
+    priceBottom: PRICE_H,
+    axisMinPrice: 0,
+    axisMaxPrice: 0,
+    empty: true,
+  }
 }
 
 /**
@@ -108,6 +154,7 @@ export interface CandleGeometry {
  * @param stopLoss  손절선 가격(null이면 선 없음)
  * @param takeProfit1  익절선 1 가격
  * @param takeProfit2  익절선 2 가격
+ * @param anchor  기준선(보유=평단 · 포착=포착가). null 이면 선 없음
  */
 export function candleGeometry(
   candles: Candle[],
@@ -116,19 +163,19 @@ export function candleGeometry(
   stopLoss?: number | null,
   takeProfit1?: number | null,
   takeProfit2?: number | null,
+  anchor?: AnchorInput | null,
 ): CandleGeometry {
-  if (candles.length === 0) {
-    return { candles: [], volumes: [], maLines: [], hLines: [], priceTop: 0, priceBottom: PRICE_H, axisMinPrice: 0, axisMaxPrice: 0, empty: true }
-  }
+  if (candles.length === 0) return emptyGeometry()
 
   // 표시 구간 — candles 뒤쪽 displayCount개
   const show = candles.slice(Math.max(0, candles.length - displayCount))
   const n = show.length
-  if (n === 0) {
-    return { candles: [], volumes: [], maLines: [], hLines: [], priceTop: 0, priceBottom: PRICE_H, axisMinPrice: 0, axisMaxPrice: 0, empty: true }
-  }
+  if (n === 0) return emptyGeometry()
 
-  // ── y 범위: 표시 구간 + 손절/익절선 포함(§2 불변식 5) ──────────────
+  const anchorPrice =
+    anchor != null && anchor.price != null && anchor.price > 0 ? anchor.price : null
+
+  // ── y 범위: 표시 구간 + 손절/익절/기준선 포함(§2 불변식 5) ──────────
   let minPrice = Math.min(...show.map((c) => c.low))
   let maxPrice = Math.max(...show.map((c) => c.high))
 
@@ -144,6 +191,10 @@ export function candleGeometry(
     minPrice = Math.min(minPrice, takeProfit2)
     maxPrice = Math.max(maxPrice, takeProfit2)
   }
+  if (anchorPrice != null) {
+    minPrice = Math.min(minPrice, anchorPrice)
+    maxPrice = Math.max(maxPrice, anchorPrice)
+  }
 
   const priceSpan = maxPrice - minPrice || 1  // 0으로 나누기 방지
 
@@ -154,7 +205,7 @@ export function candleGeometry(
   const py = (price: number): number =>
     PAD + ((maxPrice - price) / priceSpan) * (PRICE_H - PAD * 2)
 
-  // 봉 폭: 오른쪽 PAD_RIGHT는 라벨 공간. 봉 사이 갭 20%
+  // 봉 폭: 오른쪽 PAD_RIGHT는 가격축 공간. 봉 사이 갭 20%
   const slotW = (CVB_W - PAD_RIGHT) / n
   const bodyW = Math.max(1, slotW * 0.7)
   const cx = (i: number): number => i * slotW + slotW / 2  // 봉 중심 x
@@ -241,12 +292,30 @@ export function candleGeometry(
   if (takeProfit2 != null && takeProfit2 > 0) {
     hLines.push({ label: `익절2 ${fmtPrice(takeProfit2)}`, y: round(py(takeProfit2)), value: takeProfit2, kind: 'tp' })
   }
+  if (anchorPrice != null) {
+    hLines.push({
+      label: `${anchor!.label} ${fmtPrice(anchorPrice)}`,
+      y: round(py(anchorPrice)),
+      value: anchorPrice,
+      kind: 'anchor',
+    })
+  }
+
+  // ── 오른쪽 가격축 눈금 ─────────────────────────────────────────────────
+  const priceTicks: PriceTick[] = niceTicks(minPrice, maxPrice, 4).map((p) => ({
+    price: p,
+    y: round(py(p)),
+    label: fmtPrice(p),
+  }))
 
   return {
     candles: candleRects,
     volumes: volumeBars,
     maLines,
     hLines,
+    priceTicks,
+    shown: show,
+    slotW,
     priceTop: round(py(maxPrice)),
     priceBottom: round(py(minPrice)),
     axisMinPrice: minPrice,
@@ -268,6 +337,62 @@ export function sma(closes: number[], endIdx: number, window: number): number | 
   let sum = 0
   for (let i = endIdx - window + 1; i <= endIdx; i++) sum += closes[i]
   return sum / window
+}
+
+/**
+ * 축 눈금 값을 "보기 좋은" 간격으로 고른다 — 1·2·5 × 10ⁿ.
+ *
+ * `count` 는 목표 개수이지 보장치가 아니다. 간격을 반올림하므로 실제 개수는
+ * count±1 로 흔들린다 — 축 라벨은 그래야 12,340 같은 값이 안 나온다.
+ * [min, max] 안에 드는 눈금만 돌려준다(축 밖 라벨은 잘려 보인다).
+ */
+export function niceTicks(min: number, max: number, count = 4): number[] {
+  const span = max - min
+  if (!Number.isFinite(span) || span <= 0) return [min]
+
+  const rawStep = span / Math.max(1, count)
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)))
+  const norm = rawStep / mag
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag
+
+  const out: number[] = []
+  const first = Math.ceil(min / step) * step
+  // 부동소수 오차로 마지막 눈금이 빠지지 않게 step 의 1e-6 만큼 여유
+  for (let v = first; v <= max + step * 1e-6; v += step) {
+    out.push(round(v))
+  }
+  return out
+}
+
+/**
+ * [from, to] 구간에서 눈금으로 쓸 인덱스를 균등하게 고른다 (날짜축용).
+ *
+ * 구간이 count 보다 짧으면 전부 돌려준다. 양 끝은 항상 포함한다 —
+ * 차트 왼쪽 끝과 오른쪽 끝의 날짜가 안 보이면 축이 쓸모가 없다.
+ */
+export function pickTickIndices(from: number, to: number, count: number): number[] {
+  if (to < from || count <= 0) return []
+  const n = to - from + 1
+  if (n <= count) return Array.from({ length: n }, (_, i) => from + i)
+  if (count === 1) return [from]
+
+  const out: number[] = []
+  for (let i = 0; i < count; i++) {
+    out.push(from + Math.round((i * (n - 1)) / (count - 1)))
+  }
+  return Array.from(new Set(out))
+}
+
+/**
+ * 캔들 날짜('YYYYMMDD') → 축 라벨.
+ * 일·주봉은 `MM/DD`, 월봉은 `YY/MM`. 축 폭이 좁아 연도를 통째로 쓸 수 없다.
+ */
+export function formatCandleDate(date: string, period: 'D' | 'W' | 'M'): string {
+  if (typeof date !== 'string' || date.length < 8) return date ?? ''
+  const yy = date.slice(2, 4)
+  const mm = date.slice(4, 6)
+  const dd = date.slice(6, 8)
+  return period === 'M' ? `${yy}/${mm}` : `${mm}/${dd}`
 }
 
 /** 소수점 2자리 반올림 — DOM 속성 크기 절약 */

@@ -56,6 +56,7 @@ const {
   PRICE_H,
   VOL_H,
   PAD,
+  PAD_RIGHT,
 } = web
 
 /** 현재 사본의 candleGeometry 를 호출하는 래퍼 — 케이스가 current를 통해 쓴다 */
@@ -587,10 +588,103 @@ function runCases() {
 runCases()
 
 // ---------------------------------------------------------------------------
+// 개정 6 (2026-08-24 · 사용자 요구 3·5·6) — 기준선 / 가격축 / 날짜축
+//
+// 위 23케이스는 사본별로 손수 복제돼 있지만, 여기서는 같은 케이스를 루프로 두 번 돌린다.
+// 케이스가 늘 때마다 본문을 두 벌 유지하는 비용을 더 지지 않기 위해서다.
+// ---------------------------------------------------------------------------
+
+const EXTRA_CASES = 8
+
+for (const [tag, mod] of [['', web], ['GUI: ', gui]]) {
+  current = mod
+
+  t(`${tag}기준선: anchor 를 주면 hLines 에 kind='anchor' 가 들어간다`, () => {
+    const cs = makeCandles(10)
+    const geo = candleGeometry(cs, 10, 'D', null, null, null, { price: 10400, label: '평단' })
+    const anchor = geo.hLines.find((h) => h.kind === 'anchor')
+    assert.ok(anchor, 'anchor 라인이 없다')
+    assert.equal(anchor.value, 10400)
+    assert.ok(anchor.label.startsWith('평단'), `라벨이 기준가 이름으로 시작해야 한다: ${anchor.label}`)
+  })
+
+  t(`${tag}기준선: 축 밖 기준가는 y축을 넓힌다(잘리면 안 된다)`, () => {
+    const cs = makeCandles(10)
+    const geo = candleGeometry(cs, 10, 'D', null, null, null, { price: 5000, label: '평단' })
+    assert.ok(geo.axisMinPrice <= 5000, `axisMin=${geo.axisMinPrice} 가 기준가를 못 담았다`)
+    const anchor = geo.hLines.find((h) => h.kind === 'anchor')
+    assert.ok(anchor.y <= PRICE_H - PAD + 0.01, `기준선이 가격 영역 밖: y=${anchor.y}`)
+    assert.ok(anchor.y >= PAD - 0.01, `기준선이 가격 영역 밖: y=${anchor.y}`)
+  })
+
+  t(`${tag}기준선: null·0·미지정이면 anchor 라인이 없다`, () => {
+    const cs = makeCandles(5)
+    for (const a of [null, undefined, { price: null, label: '평단' }, { price: 0, label: '평단' }]) {
+      const geo = candleGeometry(cs, 5, 'D', null, null, null, a)
+      assert.equal(geo.hLines.filter((h) => h.kind === 'anchor').length, 0)
+    }
+  })
+
+  t(`${tag}가격축: priceTicks 는 축 범위 안이고 y 가 가격 영역 안이다`, () => {
+    const cs = makeCandles(30)
+    const geo = candleGeometry(cs, 30, 'D', 9000, 13000)
+    assert.ok(geo.priceTicks.length >= 2, `눈금이 너무 적다: ${geo.priceTicks.length}`)
+    for (const tick of geo.priceTicks) {
+      assert.ok(tick.price >= geo.axisMinPrice - 1e-6 && tick.price <= geo.axisMaxPrice + 1e-6,
+        `눈금 ${tick.price} 가 축 [${geo.axisMinPrice}, ${geo.axisMaxPrice}] 밖`)
+      assert.ok(tick.y >= PAD - 0.01 && tick.y <= PRICE_H - PAD + 0.01,
+        `눈금 y=${tick.y} 가 가격 영역 밖`)
+      assert.ok(tick.label.length > 0)
+    }
+    const sorted = [...geo.priceTicks].sort((a, b) => a.price - b.price)
+    for (let i = 1; i < sorted.length; i++) {
+      assert.ok(sorted[i].y < sorted[i - 1].y, '가격이 큰 눈금의 y 가 더 작아야 한다')
+    }
+  })
+
+  t(`${tag}niceTicks: 간격이 1·2·5 × 10ⁿ 이다`, () => {
+    const ticks = mod.niceTicks(9820, 11310, 4)
+    assert.ok(ticks.length >= 2)
+    const step = ticks[1] - ticks[0]
+    const mag = Math.pow(10, Math.floor(Math.log10(step)))
+    const norm = Math.round((step / mag) * 1000) / 1000
+    assert.ok([1, 2, 5, 10].includes(norm), `간격 ${step} 이 nice 하지 않다(norm=${norm})`)
+    assert.deepEqual(mod.niceTicks(100, 100, 4), [100])
+  })
+
+  t(`${tag}pickTickIndices: 양 끝을 포함하고 개수를 넘지 않는다`, () => {
+    const idx = mod.pickTickIndices(0, 119, 5)
+    assert.equal(idx[0], 0)
+    assert.equal(idx[idx.length - 1], 119)
+    assert.ok(idx.length <= 5)
+    assert.deepEqual(mod.pickTickIndices(3, 5, 5), [3, 4, 5])
+    assert.deepEqual(mod.pickTickIndices(5, 4, 5), [])
+  })
+
+  t(`${tag}formatCandleDate: 일·주는 MM/DD, 월은 YY/MM`, () => {
+    assert.equal(mod.formatCandleDate('20260824', 'D'), '08/24')
+    assert.equal(mod.formatCandleDate('20260824', 'W'), '08/24')
+    assert.equal(mod.formatCandleDate('20260824', 'M'), '26/08')
+  })
+
+  t(`${tag}shown·slotW: 표시 구간과 봉 폭이 크로스헤어 역산에 맞는다`, () => {
+    const cs = makeCandles(50)
+    const geo = candleGeometry(cs, 20, 'D')
+    assert.equal(geo.shown.length, 20)
+    assert.equal(geo.shown[0].date, cs[30].date, 'shown 은 뒤쪽 displayCount 개여야 한다')
+    near(geo.slotW * 20, CVB_W - PAD_RIGHT, 0.5)
+    const lastCx = 19 * geo.slotW + geo.slotW / 2
+    assert.ok(lastCx < CVB_W - PAD_RIGHT, '마지막 봉 중심이 가격축 영역을 침범했다')
+  })
+}
+
+
+// ---------------------------------------------------------------------------
 // 결과
 // ---------------------------------------------------------------------------
 
 const total = pass + fail
+const perCopy = 23 + EXTRA_CASES
 const copies = 2
-console.log(`\n캔들 지오메트리 회귀: ${pass}/${total} 통과 (23케이스 × ${copies}사본 = 46 예상)${fail > 0 ? ` — ${fail}건 실패` : ''}`)
+console.log(`\n캔들 지오메트리 회귀: ${pass}/${total} 통과 (${perCopy}케이스 × ${copies}사본 = ${perCopy * copies} 예상)${fail > 0 ? ` — ${fail}건 실패` : ''}`)
 if (fail > 0) process.exit(1)

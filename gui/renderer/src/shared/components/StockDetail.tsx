@@ -239,7 +239,9 @@ export default function StockDetail({ target, priceSource, disclaimer, onClose }
           )}
         </section>
 
-        {/* 캔들 차트 — T-1d 세션 3 · IPC 경로 */}
+        {/* 캔들 차트 — T-1d 세션 3 · IPC 경로.
+            기준선(anchor)은 보유=평단가 · 포착=진입 트리거가다 —
+            GUI 스냅샷에는 웹의 captured_price 에 해당하는 값이 없다(개정 6). */}
         <section className={styles.block}>
           <div className={styles.chartHeader}>
             <h3 className={styles.blockTitle}>차트</h3>
@@ -257,6 +259,8 @@ export default function StockDetail({ target, priceSource, disclaimer, onClose }
               stopLoss={stopLossValue}
               takeProfit1={kind === 'position' ? pTp1 : wTp1}
               takeProfit2={kind === 'position' ? pTp2 : wTp2}
+              anchorPrice={kind === 'position' ? pAvg : wTrigger}
+              anchorLabel={kind === 'position' ? '평단' : '트리거'}
             />
           )}
         </section>

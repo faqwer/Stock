@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** **후보 T-1d 완료** — 세션 3(배선·GUI) 종결. 웹·GUI 상세 창에 캔들 차트 삽입, 일/주/월 전환, 60이평 축적 배지, GUI IPC 배선. 모바일·3테마 시각 실측은 사용자 브라우저/GUI 확인이 필요하다(스펙 §10.5).
+> **다음 작업:** **차트 개정 6 완료** — 크로스헤어·툴팁·가격축·날짜축·기준선(평단/포착가) 추가, **가격 게이지 폐기**, 팬 이탈 종료, 스크롤 체이닝. 빌드·회귀는 통과했고 **시각 실측(3테마·모바일·터치)은 사용자 확인이 남았다.**
 > **캔들 수집은 데몬이 살아 있으면 스스로 건너뛴다** — KIS rate limiter 가 프로세스 단위라 겹치면 손절 감시 시세가 EGW00201 로 밀린다. 워크플로우 C 대로 데몬 종료 뒤 정산하면 걸리지 않는다.
 >
 >
@@ -17,7 +17,7 @@
 > - `TRADING_MODE` 기본 `paper`, `KIS_BASE_URL`은 여기서 파생(§7.1.3)
 > - 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3)
 > - **`positions`·`watchlist`는 웹에서 60초 폴링으로만 읽는다 — `postgres_changes` 구독 금지.** Realtime의 DELETE가 RLS를 우회하는데 데몬은 이 두 테이블의 행을 실제로 지운다 → 청산·탈락 시점이 anon으로 샌다. 구독 3종은 `daemon_heartbeat`·`orders`·`fills`. **`replica identity full`을 걸면 유출이 되살아난다**(`supabase-selftest.mjs`가 매 실행 감지).
-> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`**(v4=selftest 전용 RPC · v5=웹 STOP 의 `daemon_commands` · v6=전략 테이블. 미달이면 배너 + STOP 버튼 잠금). **v7(감시자)·v8(미기동)·v9(포착가)·v10(캔들)은 올리지 않았다** — 올리면 배포 안 한 사용자에게 헛배너가 뜨고 STOP 버튼이 잠긴다. 캔들은 표시용이라 없으면 차트만 비면 된다(T-1d 세션 3에서 다시 판단한다)
+> - `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`**(v4=selftest 전용 RPC · v5=웹 STOP 의 `daemon_commands` · v6=전략 테이블. 미달이면 배너 + STOP 버튼 잠금). **v7(감시자)·v8(미기동)·v9(포착가)·v10(캔들)·v11(트리거가)은 올리지 않았다** — 올리면 배포 안 한 사용자에게 헛배너가 뜨고 STOP 버튼이 잠긴다. 캔들·트리거가는 표시용이라 없으면 차트만 비거나 기준선이 포착가로 접힌다
 > - **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라.** 토큰이 경로가 아니라 fragment에 실린다. 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)
 > - **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라.** 기본값이면 QR을 본 제3자가 자기 이메일로 가입해 포지션·주문·손절선을 전부 연다. **프로젝트 설정 차단이 본체**이고 클라이언트 플래그는 우리 화면만 막는다
 > - **클라우드 감시자는 알림만 보낸다 — 두 축.** **(v7 응답 없음)** 하트비트 5분 단절 + `running=true` + 드라이런 아님. **(v8 미기동)** `running=false` + 평일(SQL `dow between 1 and 5`) + 09:15 이후 + 하트비트 `is_trading_day is true` + `dry_run=false` + 포지션 있음(`dry_run=false`). **v7 이 먼저 평가되고 v7 이 안 잡은 경로만 v8 이 본다** — 두 축이 같은 `stale_alerted_at` 을 공유해 사이클당 1건만 발송. `pg_net` 비동기라 **발송 실패 재시도 없음**(폭주 방지). `.env` 의 `WATCHDOG_INVOKE_KEY` 가 비면 전부 no-op. 임시공휴일에는 v8 가 카톡 1회 오경보(수용 · 자금 손실 없음)
@@ -59,8 +59,8 @@
 > **재판단 대상:** [`WORK-2026-08-05-h-candidates.md`](docs/WORK-2026-08-05-h-candidates.md)의 H-0·H-4 는 **구 스냅샷 뷰어 전제**였다 — SystemDesign §11-9 와 함께 다시 판단한다. **소멸: I·H-2**(`/api/quote` 폐기) · **O-4**(`webPush.ts` 폐기). **H-3(빠른 종목 전환 시 호출 겹침)은 소멸했으나 후보 P 가 부활시킨다** — 상세는 백로그. **후보 P 의 차트 라이브러리 판정은 끝났다 — 재조사 금지**(쓸 수 있는 건 `lightweight-charts` 뿐이고 진짜 병목은 시세 IPC 경로다).
 > **웹 용어 가이드**(후속 세션 후보): 사전은 이미 있고 GUI만 붙었다. **착수 전 Vercel의 "Include source files outside of the Root Directory" 확인이 선행**이다(꺼져 있으면 `../shared/`가 빌드 컨테이너에 없다 · 켜면 끝 · 비용 0).
 >
-> **직전 종결:** **후보 T-1d — 상세 창 캔들 차트 세션 3(배선·GUI)** (2026-08-23, 커밋 미정) — 웹 `BoardDetail` 과 GUI `StockDetail` 에 캔들 차트 삽입. 일/주/월 세그먼트 컨트롤(기본 일봉 · 종목 바뀌면 초기화). W/M "60이평 축적 중" 배지. GUI IPC 경로(`candles:read` · `registerCandles` · `useCandles` IPC 훅). `candleGeometry`·`CandleChart` GUI 사본. 이평선 CSS 변수 3테마. 회귀 46건(23케이스 × 2사본).
-> 그 앞은 **후보 T-1c — 보유·포착 통합 보드** (2026-08-19, `c2f381a`) — Main 의 두 카드(PositionList·WatchlistPanel)를 PortfolioBoard 하나로 대체. 좌 상하(보유·포착 리스트) + 우 상세(가격 게이지 포함). ≥1024px 에서 좌:우 = 1:2, 보드 높이 고정. 드래그 스크롤, 스크롤바 숨김. 포착 상세에도 게이지(포착가 anchor). 사용자 반복 실측 4회로 오버레이 제거·항상 전체 노출·비율/높이 조정 확정.
+> **직전 종결:** **차트 개정 6 — 크로스헤어·축·기준선 / 가격 게이지 폐기** (2026-08-24, 커밋 미정) — 사용자 요구 6건. (1) 팬은 포인터가 차트를 벗어나면 끝난다(`setPointerCapture` 제거 · 터치는 좌표로 판정). (2) 리스트·상세 스크롤이 끝에 닿으면 부모로 넘어간다(`overscroll-behavior: contain` 제거 + `useDragScroll` 이 넘길 거리를 직접 계산). (3) **`PriceGauge` 삭제** — 대신 차트에 기준선(보유=평단 · 포착=트리거가) 실선. 게이지가 갖고 있던 트레일링 실효가는 트레일링 상세의 필드로 옮겼다. (4) 크로스헤어 + 툴팁(고·저·종). (5) 오른쪽 가격축(`niceTicks`). (6) 아래쪽 날짜축(확대하면 보이는 구간에서 다시 고른다). **웹 포착 기준선도 GUI 와 같은 진입 트리거가로 맞췄다 — 마이그레이션 v11 `watchlist.trigger_price` + 미러 push**(v11 미적용 DB 는 포착가로 접힌다 · `entry_min_price` 와 겸용 금지). 회귀 62건(캔들) + 305건(미러).
+> 그 앞은 **후보 T-1d — 상세 창 캔들 차트 세션 3(배선·GUI)** (2026-08-23) — 웹 `BoardDetail` 과 GUI `StockDetail` 에 캔들 차트 삽입. 일/주/월 세그먼트 컨트롤(기본 일봉 · 종목 바뀌면 초기화). W/M "60이평 축적 중" 배지. GUI IPC 경로(`candles:read` · `registerCandles` · `useCandles` IPC 훅). `candleGeometry`·`CandleChart` GUI 사본. 이평선 CSS 변수 3테마.
 >
 > **종결 스펙은 [`docs/archive/`](docs/archive/)에 있다** — 문서 안 "상태:" 헤더가 `진행`으로 남아 있어도 전부 끝난 것이다(갱신 누락).
 
@@ -237,14 +237,14 @@ node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
 node scripts/test-gate.mjs                # 125건. 선행: npm --prefix gui run build:main
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
-node scripts/test-supabase-mirror.mjs     # 300건 (약 17초 — selftest 자식 프로세스 3회 포함)
+node scripts/test-supabase-mirror.mjs     # 305건 (약 17초 — selftest 자식 프로세스 3회 포함)
 node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main
                                           #   (QR payload 케이스가 gui/dist/main/qrOnboarding.js를 읽는다)
 node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glossary.json을 직접 읽는다
 node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
 node scripts/test-track-record.mjs        # 74건. 선행: npm --prefix frontend install
                                           #   (esbuild로 .ts를 메모리에서 import — 빌드 산출물이 안 남는다)
-node scripts/test-candle-geometry.mjs     # 46건(23케이스 × 2사본). 선행: npm --prefix frontend install
+node scripts/test-candle-geometry.mjs     # 62건(31케이스 × 2사본). 선행: npm --prefix frontend install
                                           #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
 node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run build:main
                                           #   (gui/dist/main/candles.js 에서 readCandles 를 꺼내 path traversal 검증)
@@ -260,7 +260,7 @@ node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run 
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 장전 브리핑·**익일 라인 재배치** 실행 + 로컬 설정(`.env` 편집) + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **`renderer/src/shared/`가 뷰 컴포넌트를 소유한다**(`frontend/src`를 alias로 빌려 쓰지 마라 — 두 트리는 목적이 다르다). 런타임 의존성 0 · 번들 의존성은 `qrcode-generator` 하나. **`npm run electron:build`로 NSIS 설치본을 만든다**(`engine/`·`scripts/`·`supabase/`가 `extraResources`로 동봉된다)
 - `shared/` — **두 프런트가 함께 읽는 데이터.** 지금은 `glossary.json`(용어 사전) 하나뿐이다. 리포 루트에 두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/`와 `frontend/`의 빌드 설정이 얽힌다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 6종
-- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v10 (데몬이 자동 적용 · 정산의 캔들 push 도 적용한다) + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function — **배포는 사용자 CLI**, `--no-verify-jwt`)
+- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v11 (데몬이 자동 적용 · 정산의 캔들 push 도 적용한다) + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function — **배포는 사용자 CLI**, `--no-verify-jwt`)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). 온보딩 · 메인(헤더·국면·일일리스크·포지션·관심종목·상세 오버레이·**전략 성과**) · 로그. **URL 라우팅을 쓰지 않는다**(fragment를 QR payload와 매직링크 토큰이 이미 쓴다) — 화면 전환은 상태로 가른다. **새 화면에는 `StatusBar`·`SafetyBanners`를 반드시 단다**(§7). **`https://stock-faqwer.vercel.app/`에 배포돼 실기기 실측까지 끝났다**(S10). 빌드는 Vercel이 한다(푸시가 곧 배포다) — 타입 확인은 `npx tsc --noEmit`
 
 ### 문서 지도

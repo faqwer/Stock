@@ -142,7 +142,7 @@ const PLAN = {
       market: 'KOSPI',
       strategyTag: 'UPTREND',
       rationale: '국면 UPTREND · 손절 -3%',
-      entry: { minPrice: 49000, maxPrice: 51000 },
+      entry: { minPrice: 49000, maxPrice: 51000, triggerPrice: 50000 },
       stopLoss: { price: 48500, pct: -3 },
       takeProfit: [{ price: 53000 }, { price: 56000 }],
       riskReward: 1.62,
@@ -1466,6 +1466,28 @@ ok('★★ candles 에 dry_run 컬럼이 없다', !/dry_run/.test(createBlock), 
 ok('★ authenticated 는 SELECT 만 받는다 (웹은 조회 전용)',
   /for select to authenticated/.test(migration) && !/for (insert|update|delete)/i.test(migration))
 ok('schema_version 10 을 기록한다', /values \(10\)/.test(migration))
+
+// ---------------------------------------------------------------------------
+console.log('')
+console.log('[v11] watchlist.trigger_price — 상세 차트 기준선 (차트 개정 6)')
+// 웹과 GUI 가 같은 값을 "기준선" 이라 불러야 한다. GUI 는 스냅샷에서 entry.triggerPrice 를
+// 이미 받고 있었고, 웹 미러만 진입 범위(min/max)밖에 올리지 않았다.
+{
+  const v11 = schema.loadMigrations().find((m) => m.version === 11)
+  ok('v11 마이그레이션이 있다', v11 != null)
+  ok('v11 이 watchlist 에 trigger_price 를 추가한다',
+    v11 != null && v11.sql.includes('add column if not exists trigger_price'))
+  ok('schema_version 11 을 기록한다', (v11?.sql ?? '').includes('values (11)'))
+
+  const wlRow = map.watchlistRows(PLAN, false)[0]
+  eq('watchlistRows 가 entry.triggerPrice 를 실어 보낸다', wlRow.trigger_price, 50000)
+  // ★ 겸용 금지 — minPrice 는 갭하락 진입을 막는 하한선이고 triggerPrice 는 기준가다.
+  //   둘을 같은 컬럼에 넣으면 차트 기준선이 "사지 않기로 한 가격" 을 가리킨다.
+  ok('★ trigger_price 와 entry_min_price 는 서로 다른 값을 쓴다',
+    wlRow.trigger_price !== wlRow.entry_min_price,
+    `trigger=${wlRow.trigger_price} min=${wlRow.entry_min_price}`)
+}
+
 // ---------------------------------------------------------------------------
 server.close()
 rmSync(ROOT, { recursive: true, force: true })
