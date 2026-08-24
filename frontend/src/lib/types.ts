@@ -182,3 +182,46 @@ export interface Candle {
   close: number
   volume: number
 }
+
+/**
+ * strategies 테이블 row — 마이그레이션 v6(0006_strategies_and_settings.sql).
+ *
+ * **로컬 `state/strategies.json` 이 SSOT 이고 이 테이블은 미러다**(SystemDesign §11-1 C안).
+ * 데몬이 **부팅할 때** push 하므로, 여기 값은 *지금 데몬이 매매에 쓰는 값*이다 —
+ * GUI 에서 방금 고쳐 저장한 값이 아니다(재기동 전까지 둘이 다르다).
+ *
+ * **`dry_run` 축이 없다.** 전략은 실행 파티션과 무관한 설정이다.
+ */
+export interface Strategy {
+  strategy_key: string
+  display_name: string
+  max_positions: number
+  position_size_pct: number
+  /** 음수다(-4.0 = 매수가 대비 4% 하락). CHECK 제약이 강제한다. */
+  stop_loss_pct: number
+  take_profit_1_pct: number
+  /** null 허용 — 2차 익절이 없는 전략이 있다. 0과 구분해야 한다. */
+  take_profit_2_pct: number | null
+  trailing_stop_pct: number
+  /** 음수다(-5.0). */
+  max_daily_loss_pct: number
+  allow_new_entry: boolean
+  /** CHECK 제약상 'DOWNTREND' 는 절대 들어오지 않는다(v6 §E-3). */
+  allowed_regimes: string[]
+  active: boolean
+  updated_at: string
+}
+
+/**
+ * settings 테이블 row — 단일 행(`id = 1`).
+ *
+ * **DOWNTREND 컬럼이 없다**(v6 C-3). 하락장은 매핑 조회 자체를 하지 않고 신규 진입이
+ * 코드 게이트에서 막힌다 — 화면도 그 국면을 "전략 없음"이 아니라 "신규 진입 금지"로 쓴다.
+ */
+export interface Settings {
+  id: number
+  uptrend_strategy_key: string
+  sideways_strategy_key: string
+  correction_strategy_key: string
+  updated_at: string
+}

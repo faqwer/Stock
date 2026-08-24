@@ -53,40 +53,30 @@ delete from public.positions where dry_run and ticker in ('005930','000660','035
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### T-2 운용 원칙 화면 (2026-08-24)
+
+스펙 [`archive/WORK-2026-08-24-candidate-t2-operating-rules.md`](archive/WORK-2026-08-24-candidate-t2-operating-rules.md) ·
+사용자 실측 확인 완료(개정 라운드 없음).
+
+메인 화면 맨 아래 `OperatingRulesCard` — 국면 4행에 그 국면의 전략과 파라미터 8개(최대 보유·비중·
+손절·익절 1·2·트레일링·일일 손실 한도·신규 진입)를 편다. `strategies`+`settings`(v6) **5분 폴링**이라
+**마이그레이션·KIS 호출·새 의존성이 전부 0**이다.
+
+- **활성 전략을 유도하지 않는다** — 하트비트의 `active_strategy_key` 하나로만 강조한다. 국면 × 매핑으로
+  계산하면 `engine/state.mjs:resolveActiveStrategy` 사본이 웹에 생긴다. **stale 하트비트면 강조를 접는다**
+  (`RunningBadge` 규약).
+- **리스크 값을 반올림하지 않는다** — `toFixed(1)` 이면 트레일링 `1.875%` 가 `1.9%` 로 보이고 GUI 입력칸과
+  대조가 안 된다.
+- 화면 값은 **데몬이 마지막 기동 때 읽은 전략**이다(미러 push 가 부팅 시점). GUI 에서 방금 저장한 값과
+  다를 수 있고, 그때 *지금 매매에 쓰이는 값*은 웹 쪽이다 — 카드 각주가 그 사실을 쓴다.
+- 회귀 `scripts/test-operating-rules.mjs` 14건(실물 `.ts` 를 esbuild 로 실행).
+
 ### CLAUDE.md 감량 — B안 (2026-08-24)
 
 스펙 [`archive/WORK-2026-08-20-claude-md-slimming.md`](archive/WORK-2026-08-20-claude-md-slimming.md) §5 에서
 사용자가 **B 채택**(하위 `CLAUDE.md` 없이 `docs/` 분리). **19,291자 → 10,955자(43% 감량)** ·
 이 문서와 [`COMMANDS.md`](COMMANDS.md) 가 그때 생겼다. 트리별 함정은 **전부 루트에 남기고 문구만 압축**했다 —
 분리 문서는 "읽어야 한다는 걸 아는 세션만" 읽는데 함정은 정의상 모르고 밟는 것이라서다.
-
-### 차트 개정 6~9 — 상세 차트 전면 손질 (2026-08-24)
-
-`a8492f9` · `13811f2` · `4d06ce2` · `33ce8d2` — 사용자 실측 개정 4라운드.
-
-- **(6)** 팬은 포인터가 차트를 벗어나면 끝난다(`setPointerCapture` 제거 · 터치는 좌표로 판정) ·
-  스크롤이 끝에 닿으면 부모로 넘어간다(`overscroll-behavior: contain` 제거 + `useDragScroll` 이 넘길
-  거리를 직접 계산) · **`PriceGauge` 삭제**(차트에 기준선 실선이 들어와 같은 정보를 두 번 보여줬다 ·
-  트레일링 실효가는 트레일링 상세의 필드로 옮겼다) · 크로스헤어+툴팁 · 오른쪽 가격축(`niceTicks`) ·
-  아래쪽 날짜축. **웹 포착 기준선도 GUI 와 같은 진입 트리거가로 맞췄다 — 마이그레이션 v11
-  `watchlist.trigger_price`**(v11 미적용 DB 는 포착가로 접힌다 · **`entry_min_price` 와 겸용 금지** —
-  minPrice 는 갭하락 하한선이고 triggerPrice 는 기준가다).
-- **(7)** 줌이 `viewBox` 를 좁히면 x·y 가 **함께** 커져 캔들이 세로로 늘어나고 가격/거래량 높이 비율까지
-  달라졌다. 이제 `viewBox` 는 `0 0 600 200` **고정**이고 확대는 **보이는 봉 수를 줄이는 것**이다 —
-  가로로만 넓어지고 y축은 보이는 구간의 고가·저가로 매번 다시 잡힌다. 상태 `{count, offset}` 의
-  **`offset` 은 오른쪽 끝에서 떨어진 봉 수**라 폴링으로 봉이 늘어도 최신에 붙어 있는다. `PAD` 6→10.
-- **(8)** 크로스헤어 가로선이 포인터 y 를 따라다녀 아무 가격이나 가리켰다 → **그 봉의 종가**에 스냅
-  (`CandleRect.closeY` — 몸통 좌표에서 역산하면 도지봉의 최소 1px 보정 때문에 어긋난다).
-- **(9)** **차트 드래그를 부모가 채갔다** — 상세 패널의 `useDragScroll` 이 pointerdown 을 받아
-  `setPointerCapture` 를 잡는 순간 차트가 pointermove 를 잃었다. **React 의 `stopPropagation()` 으로는
-  못 막는다** — `useDragScroll` 은 네이티브 리스너라 root 에 위임된 React 합성 이벤트보다 **먼저**
-  실행된다(한 번 헛짚었다). 소유권은 `data-no-drag-scroll` 표식으로 가른다. **GUI 상세 팝업은 배경
-  클릭으로 닫지 않는다**(차트를 끌다 포인터가 패널 밖에서 떨어지면 창이 통째로 닫혔다 · 닫기 버튼과 Escape 만).
-
-회귀 64건(캔들 · 32케이스 × 2사본) + 305건(미러).
-**3테마·모바일·터치 실측까지 사용자 확인 완료 — 재검증 대상이 아니다.**
-
----
 
 ## 면책
 

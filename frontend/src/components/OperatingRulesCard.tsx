@@ -1,0 +1,190 @@
+import { buildRuleRows, type RuleRow } from '../lib/operatingRules'
+import { timeLabel } from '../lib/format'
+import type { OperatingRules } from '../hooks/useOperatingRules'
+import type { PolledState } from '../hooks/usePolled'
+import { RegimeBadge } from './RegimeBadge'
+import panels from './panels.module.css'
+import styles from './OperatingRulesCard.module.css'
+
+/**
+ * 운용 원칙 — **국면별로 어떤 규칙으로 매매하는가**(T-2 스펙).
+ *
+ * 헤더의 `StrategyBadge` 는 활성 전략의 *이름*만 말한다. 손절을 몇 %에서 잡는지, 몇
+ * 종목까지 사는지, 국면이 바뀌면 어디로 갈아타는지는 지금까지 PC 의 GUI 에서만 볼 수 있었다.
+ *
+ * ★ **읽기 전용이다.** `strategies`·`settings` 는 authenticated 에 SELECT 만 열려 있고
+ *   (v6 G-2), 편집은 GUI 전용이다(2026-08-18 재확인). 입력칸을 만들면 요청이 조용히
+ *   거부될 뿐이다.
+ *
+ * ★ **이 값은 "데몬이 마지막 기동 때 읽은 전략"이다.** 미러 push 가 부팅 시점에 일어나므로
+ *   (`daemon.mjs:1223`), GUI 에서 방금 저장한 값과 다를 수 있다 — 그때 **지금 매매에
+ *   쓰이는 값은 이쪽**이다. 카드 각주가 그 사실을 쓴다.
+ */
+export function OperatingRulesCard({
+  state,
+  activeStrategyKey,
+  stale,
+}: {
+  state: PolledState<OperatingRules>
+  /** 데몬 하트비트의 `active_strategy_key`. 웹이 국면에서 유도하지 않는다(스펙 §2). */
+  activeStrategyKey: string | null
+  /** 하트비트가 낡았다. 참이면 "지금 사용 중" 강조를 전부 접는다. */
+  stale: boolean
+}) {
+  const { data, error, loading } = state
+  const rows = buildRuleRows(data?.settings ?? null, data?.strategies ?? null, activeStrategyKey, stale)
+  // 갱신 시각 = 미러가 마지막으로 밀어 올린 시각. settings 와 strategies 중 나중 것.
+  const updatedAt = latestUpdate(data)
+  const empty = data != null && data.settings == null && data.strategies.length === 0
+
+  return (
+    <section className={panels.card}>
+      <div className={panels.cardHead}>
+        <h2 className={panels.cardTitle}>운용 원칙</h2>
+        <span className={panels.cardMeta}>{updatedAt ? `갱신 ${timeLabel(updatedAt)}` : ''}</span>
+      </div>
+
+      {error && <p className={panels.error}>불러오지 못했습니다 — {error}</p>}
+      {!error && loading && <p className={panels.empty}>불러오는 중…</p>}
+      {!error && !loading && empty && (
+        <p className={panels.empty}>
+          전략 설정이 없습니다. 데몬이 아직 이 계정으로 전략을 올리지 않았습니다.
+        </p>
+      )}
+
+      {!error && !loading && !empty && data && (
+        <>
+          <ul className={styles.rows}>
+            {rows.map((row) => (
+              <RuleRowItem key={row.regime} row={row} />
+            ))}
+          </ul>
+          <p className={styles.note}>
+            데몬이 <strong>마지막으로 기동할 때 읽은</strong> 값입니다. PC 의 GUI 에서 전략을 고쳤다면
+            데몬을 재기동해야 여기에 반영되고, 그 전까지는 위 값이 지금 매매에 쓰이는 값입니다.
+            전략 편집은 GUI 에서만 할 수 있습니다.
+          </p>
+        </>
+      )}
+    </section>
+  )
+}
+
+function RuleRowItem({ row }: { row: RuleRow }) {
+  return (
+    <li className={`${styles.row} ${row.isActive ? styles.rowActive : ''}`}>
+      <div className={styles.rowHead}>
+        <RegimeBadge regime={row.regime} />
+        <span className={styles.regimeKey}>{row.regime}</span>
+        <span className={styles.rowName}>
+          {row.body.kind === 'strategy' ? row.body.strategy.display_name : ''}
+        </span>
+        <span className={styles.rowBadges}>
+          {row.isActive && (
+            <span className={`${panels.badge} ${panels.toneStrong}`} title="데몬이 현재 매매에 쓰는 전략">
+              지금 사용 중
+            </span>
+          )}
+          {row.isDisabled && (
+            <span className={`${panels.badge} ${panels.toneCaution}`} title="전략이 비활성(active=false) 상태입니다">
+              비활성
+            </span>
+          )}
+        </span>
+      </div>
+
+      <RuleBodyView row={row} />
+    </li>
+  )
+}
+
+function RuleBodyView({ row }: { row: RuleRow }) {
+  const { body } = row
+
+  // 하락장은 매핑 자체가 없다(v6 C-3). "전략 없음"으로 접지 않고 **무슨 일이 일어나는지**를 쓴다.
+  if (body.kind === 'no-entry') {
+    return (
+      <p className={styles.plain}>
+        신규 진입을 하지 않습니다. 보유 중인 종목의 손절·익절 감시만 계속됩니다.
+      </p>
+    )
+  }
+  if (body.kind === 'unmapped') {
+    return <p className={styles.warn}>이 국면에 배정된 전략이 없습니다. GUI 에서 매핑을 확인하세요.</p>
+  }
+  if (body.kind === 'missing') {
+    return (
+      <p className={styles.warn}>
+        배정된 전략 <code className={styles.code}>{body.key}</code> 을(를) 찾을 수 없습니다. 데몬은 이
+        상태에서 국면 기본 파라미터로 돌아갑니다.
+      </p>
+    )
+  }
+
+  const s = body.strategy
+  return (
+    <div className={styles.params}>
+      <Param label="최대 보유" value={`${s.max_positions}종목`} />
+      <Param label="종목당 비중" value={`${s.position_size_pct}%`} />
+      <Param label="손절" value={signed(s.stop_loss_pct)} tone="down" />
+      <Param label="1차 익절" value={signed(s.take_profit_1_pct)} tone="up" />
+      <Param
+        label="2차 익절"
+        value={s.take_profit_2_pct == null ? '없음' : signed(s.take_profit_2_pct)}
+        tone={s.take_profit_2_pct == null ? undefined : 'up'}
+      />
+      <Param label="트레일링 스탑" value={`${s.trailing_stop_pct}%`} />
+      <Param label="일일 손실 한도" value={signed(s.max_daily_loss_pct)} tone="down" />
+      <Param
+        label="신규 진입"
+        value={s.allow_new_entry ? '허용' : '중단'}
+        tone={s.allow_new_entry ? undefined : 'down'}
+      />
+    </div>
+  )
+}
+
+function Param({ label, value, tone }: { label: string; value: string; tone?: 'up' | 'down' }) {
+  const toneClass = tone === 'up' ? panels.up : tone === 'down' ? panels.down : ''
+  return (
+    <div className={styles.param}>
+      <span className={styles.paramLabel}>{label}</span>
+      <span className={`${styles.paramValue} ${toneClass}`}>{value}</span>
+    </div>
+  )
+}
+
+/**
+ * 설정값의 부호 표기 — 양수에 `+` 를 붙인다(익절 `+6%`).
+ *
+ * ★ **반올림하지 않는다.** `toFixed(1)` 로 접으면 트레일링 `1.875%` 가 `1.9%` 로, 손절
+ *   `-2.75%` 가 `-2.8%` 로 보인다 — 리스크 파라미터를 화면이 실제와 다르게 말하는 것이고,
+ *   GUI 입력칸(`String(값)`)과 대조도 되지 않는다. 있는 그대로 쓴다.
+ *
+ * **`formatPnlPair` 의 U+2212 규약 대상이 아니다.** 저건 손익 금액·수익률이 나오는 자리의
+ * 규약이고 여기 값은 설정 파라미터다. 음수는 `pct()` 와 같은 ASCII 하이픈으로 둔다.
+ */
+function signed(v: number): string {
+  return v > 0 ? `+${v}%` : `${v}%`
+}
+
+function latestUpdate(data: OperatingRules | null): string | null {
+  if (!data) return null
+  const times = [
+    ...(data.settings ? [data.settings.updated_at] : []),
+    ...data.strategies.map((s) => s.updated_at),
+  ].filter((t): t is string => !!t)
+  if (times.length === 0) return null
+  // 문자열 비교가 아니라 시각으로 고른다 — Supabase 가 `+00` 과 `Z` 를 섞어 내면 사전순이
+  // 어긋난다. 파싱 실패한 값은 후보에서 빠지고, 전부 실패하면 null 로 접는다(시각 자리를
+  // 지어내지 않는다).
+  let best: string | null = null
+  let bestMs = -Infinity
+  for (const t of times) {
+    const ms = Date.parse(t)
+    if (Number.isNaN(ms) || ms <= bestMs) continue
+    best = t
+    bestMs = ms
+  }
+  return best
+}

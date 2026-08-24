@@ -1,0 +1,105 @@
+/* 운용 원칙 카드 (T-2). 색·간격은 전부 index.css 토큰 참조다(하드코딩 금지).
+   카드·배지·톤 클래스는 panels.module.css 가 소유한다 — 여기는 이 카드의 배치만 담는다. */
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.row {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+  background: var(--color-surface);
+}
+
+/* 지금 데몬이 쓰는 전략. 색을 바꾸지 않고 왼쪽 띠로만 표시한다 —
+   국면 배지가 이미 색을 쓰고 있어 배경까지 물들이면 무엇이 위험 신호인지 흐려진다. */
+.rowActive {
+  border-left: 3px solid var(--tone-strong-border);
+}
+
+.rowHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+/* 국면 원문 키 — 로그·하트비트에 찍히는 값과 대조할 수 있게 한글 배지 옆에 함께 둔다. */
+.regimeKey {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--color-text-faint);
+}
+
+.rowName {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rowBadges {
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+/* 파라미터 그리드 — 360px 에서 2열, 넓어지면 자동으로 늘어난다. */
+.params {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+
+.param {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.paramLabel {
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+}
+
+.paramValue {
+  font-family: var(--font-numeric);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 파라미터 표를 펴지 않는 행(하락장·경고)의 본문. */
+.plain {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+.warn {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--color-warn-fg);
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  padding: 0.05rem 0.3rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+}
+
+.note {
+  margin-top: var(--space-3);
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: var(--color-text-faint);
+}

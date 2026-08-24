@@ -4,6 +4,7 @@ import { DailyRiskCard } from '../components/DailyRiskCard'
 import { DaemonStopControl } from '../components/DaemonStopControl'
 import { Disclaimer } from '../components/Disclaimer'
 import { DryRunToggle } from '../components/DryRunToggle'
+import { OperatingRulesCard } from '../components/OperatingRulesCard'
 import { SafetyBanners } from '../components/SafetyBanners'
 import { PortfolioBoard } from '../components/PortfolioBoard'
 import { RegimeBadge } from '../components/RegimeBadge'
@@ -12,6 +13,7 @@ import { TrackRecordCard } from '../components/TrackRecordCard'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
+import { useOperatingRules } from '../hooks/useOperatingRules'
 import { useNow } from '../hooks/useNow'
 import { usePositions } from '../hooks/usePositions'
 import { useFills } from '../hooks/useFills'
@@ -57,6 +59,8 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   const watchlist = useWatchlist(client, dryRun)
   // 5분 폴링 — 실현손익은 "지금 이 순간" 값이 결정적이지 않다(§1.7).
   const fills = useFills(client, dryRun)
+  // 전략·매핑은 데몬 부팅 때만 바뀐다 — 5분 폴링(T-2 §5). `dry_run` 축이 없다.
+  const rules = useOperatingRules(client)
 
   const hb = heartbeat.data
   const freshness = freshnessOf(hb?.last_seen_at, now)
@@ -142,6 +146,12 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
         <DailyRiskCard state={risk} />
         <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
         <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />
+        {/* 매일 바뀌지 않는 값이라 맨 아래다(T-2 §3) — 위쪽 자리는 오늘의 상태가 쓴다. */}
+        <OperatingRulesCard
+          state={rules}
+          activeStrategyKey={hb?.active_strategy_key ?? null}
+          stale={freshness.state === 'stale'}
+        />
       </div>
 
       <Disclaimer />
