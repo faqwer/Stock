@@ -68,14 +68,6 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v))
 }
 
-/** 커서가 가리키는 봉 — 크로스헤어 상태 */
-interface Cursor {
-  /** geo.shown 인덱스 */
-  idx: number
-  /** 가로선 y (viewBox 좌표) */
-  y: number
-}
-
 /**
  * 보이는 구간. `offset` 은 **오른쪽 끝(최신 봉)에서 떨어진 봉 수**다 —
  * 절대 인덱스로 두면 폴링으로 봉이 하나 늘 때마다 화면이 과거로 밀린다.
@@ -116,7 +108,11 @@ export function CandleChart({
   const [rawView, setRawView] = useState<View>({ count: baseCount, offset: 0 })
 
   // ── 크로스헤어 상태 (개정 6 요구 4) ───────────────────────
-  const [cursor, setCursor] = useState<Cursor | null>(null)
+  //
+  // **봉 인덱스만 갖는다(개정 8).** 가로선은 포인터 y 가 아니라 그 봉의 **종가**에 붙는다 —
+  // 십자의 교점이 실제 캔들에 걸려야 "이 날 이 가격" 을 읽는 도구가 된다.
+  // 포인터를 따라다니면 아무 가격이나 가리키는 선이 된다(사용자 지적).
+  const [cursor, setCursor] = useState<number | null>(null)
 
   // period 전환 시 초기화 — 스펙: "useEffect([ticker, period])".
   // ticker 는 상위(BoardDetail·StockDetail)가 period 를 'D' 로 되돌려 간접 처리한다.
@@ -224,8 +220,10 @@ export function CandleChart({
   }))
 
   // ── 크로스헤어가 가리키는 봉 ──────────────────────────────
-  const hover = cursor != null && cursor.idx >= 0 && cursor.idx < n ? geo.shown[cursor.idx] : null
-  const hoverXPct = hover != null ? xPct(cx(cursor!.idx)) : 0
+  const hoverIdx = cursor != null && cursor >= 0 && cursor < n ? cursor : null
+  const hover = hoverIdx != null ? geo.shown[hoverIdx] : null
+  const hoverBar = hoverIdx != null ? geo.candles[hoverIdx] : null
+  const hoverXPct = hoverIdx != null ? xPct(cx(hoverIdx)) : 0
 
   // ── 보이는 구간 갱신 헬퍼 ─────────────────────────────────
 
@@ -249,7 +247,7 @@ export function CandleChart({
 
   // ── 이벤트 핸들러 ─────────────────────────────────────────
 
-  /** 화면 좌표 → 봉 인덱스. 차트 밖이면 null. */
+  /** 화면 x → 봉 인덱스. 폭을 못 재면 null. */
   function idxAt(clientX: number, el: HTMLElement): number | null {
     const rect = el.getBoundingClientRect()
     if (rect.width === 0) return null
@@ -257,16 +255,14 @@ export function CandleChart({
     return clamp(Math.floor(vx / slotW), 0, n - 1)
   }
 
-  /** 화면 좌표 → 크로스헤어 상태. 차트 밖이면 null. */
-  function cursorAt(clientX: number, clientY: number, el: HTMLElement): Cursor | null {
+  /** 화면 좌표 → 크로스헤어가 가리킬 봉. 차트 밖이면 null. */
+  function cursorAt(clientX: number, clientY: number, el: HTMLElement): number | null {
     const rect = el.getBoundingClientRect()
     if (rect.width === 0 || rect.height === 0) return null
     const inside =
       clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
     if (!inside) return null
-    const vx = ((clientX - rect.left) / rect.width) * CVB_W
-    const vy = ((clientY - rect.top) / rect.height) * CVB_H
-    return { idx: clamp(Math.floor(vx / slotW), 0, n - 1), y: clamp(vy, 0, PRICE_H) }
+    return idxAt(clientX, el)
   }
 
   function handleWheel(e: React.WheelEvent<HTMLDivElement>) {
@@ -508,19 +504,29 @@ export function CandleChart({
           ))}
 
           {/* ── 크로스헤어 (맨 앞 · 개정 6 요구 4) ── */}
-          {hover != null && (
+          {hoverBar != null && (
             <g className={styles.crosshair} aria-hidden="true">
+              {/* 세로선: 봉 중심에 스냅 — 봉 사이 빈틈을 가리키지 않는다 */}
               <line
-                x1={cx(cursor!.idx)} y1={0}
-                x2={cx(cursor!.idx)} y2={CVB_H}
+                x1={hoverBar.highX} y1={0}
+                x2={hoverBar.highX} y2={CVB_H}
                 vectorEffect="non-scaling-stroke"
                 strokeDasharray="3 3"
               />
+              {/* 가로선: 그 봉의 종가 — 포인터 y 가 아니다(개정 8) */}
               <line
-                x1={0} y1={cursor!.y}
-                x2={CVB_W} y2={cursor!.y}
+                x1={0} y1={hoverBar.closeY}
+                x2={CVB_W} y2={hoverBar.closeY}
                 vectorEffect="non-scaling-stroke"
                 strokeDasharray="3 3"
+              />
+              {/* 교점 — 십자가 어느 캔들에 걸렸는지 못 박는다 */}
+              <circle
+                className={styles.crosshairDot}
+                cx={hoverBar.highX}
+                cy={hoverBar.closeY}
+                r={2}
+                vectorEffect="non-scaling-stroke"
               />
             </g>
           )}
@@ -551,6 +557,12 @@ export function CandleChart({
               {t.label}
             </span>
           ))}
+          {/* 크로스헤어가 가리키는 종가 — 눈금 위에 덮어 그린다(개정 8) */}
+          {hover != null && hoverBar != null && (
+            <span className={styles.priceTickActive} style={{ top: yPct(hoverBar.closeY) }}>
+              {fmtNum(hover.close)}
+            </span>
+          )}
         </div>
 
         {/* HTML overlay: 크로스헤어 툴팁 (개정 6 요구 4) */}

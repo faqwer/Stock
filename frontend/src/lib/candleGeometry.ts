@@ -58,6 +58,11 @@ export interface CandleRect {
   highX: number
   highY: number
   lowY: number
+  /**
+   * 종가의 y. 크로스헤어 가로선이 여기 붙는다(개정 8).
+   * 몸통 좌표에서 역산하면 도지봉의 최소 1px 보정 때문에 어긋나므로 따로 낸다.
+   */
+  closeY: number
   /** 양봉이면 true */
   bullish: boolean
 }
@@ -228,6 +233,7 @@ export function candleGeometry(
       highX: round(cx(i)),
       highY: round(py(c.high)),
       lowY: round(py(c.low)),
+      closeY: round(py(c.close)),
       bullish,
     }
   })

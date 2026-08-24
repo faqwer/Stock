@@ -167,6 +167,31 @@
   pointer-events: none;
 }
 
+/* 크로스헤어 교점 — 십자가 어느 캔들에 걸렸는지 못 박는다(개정 8) */
+.crosshairDot {
+  fill: var(--color-text-primary);
+  stroke: var(--color-surface);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+/* 크로스헤어가 가리키는 종가 — 오른쪽 축 눈금 위에 덮어 그린다(개정 8).
+   눈금과 색을 뒤집어 "지금 읽고 있는 값" 임을 분명히 한다. */
+.priceTickActive {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  font-size: 0.6rem;
+  font-family: var(--font-mono);
+  color: var(--color-surface);
+  background: var(--color-text-primary);
+  padding: 0 0.25em;
+  border-radius: 2px;
+  white-space: nowrap;
+  line-height: 1.4;
+  z-index: 1;
+}
+
 /* ── 크로스헤어 툴팁 (개정 6 요구 4) ──
    차트 왼쪽 위에 고정하지 않고 커서 쪽에 붙인다. 커서가 오른쪽 절반에 있으면
    왼쪽으로 뒤집어 차트 밖으로 나가지 않게 한다(컴포넌트가 인라인 style 로 가른다). */

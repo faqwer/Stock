@@ -594,7 +594,7 @@ runCases()
 // 케이스가 늘 때마다 본문을 두 벌 유지하는 비용을 더 지지 않기 위해서다.
 // ---------------------------------------------------------------------------
 
-const EXTRA_CASES = 8
+const EXTRA_CASES = 9
 
 for (const [tag, mod] of [['', web], ['GUI: ', gui]]) {
   current = mod
@@ -665,6 +665,25 @@ for (const [tag, mod] of [['', web], ['GUI: ', gui]]) {
     assert.equal(mod.formatCandleDate('20260824', 'D'), '08/24')
     assert.equal(mod.formatCandleDate('20260824', 'W'), '08/24')
     assert.equal(mod.formatCandleDate('20260824', 'M'), '26/08')
+  })
+
+  t(`${tag}closeY: 종가 y 가 py(close) 와 일치한다 (크로스헤어 가로선이 붙는 자리)`, () => {
+    const cs = [
+      candle({ open: 10000, close: 10500, high: 11000, low: 9500 }),  // 양봉
+      candle({ open: 10500, close: 10000, high: 11000, low: 9500 }),  // 음봉
+      candle({ open: 10200, close: 10200, high: 11000, low: 9500 }),  // 도지
+    ]
+    const geo = candleGeometry(cs, 3, 'D')
+    const minP = 9500
+    const maxP = 11000
+    const pyOf = (price) => PAD + ((maxP - price) / (maxP - minP)) * (PRICE_H - PAD * 2)
+    cs.forEach((c, i) => {
+      near(geo.candles[i].closeY, Math.round(pyOf(c.close) * 100) / 100, 0.02)
+    })
+    // 양봉은 몸통 위쪽이 곧 종가다 — 몸통 좌표와 어긋나면 십자가 캔들에서 뜬다
+    near(geo.candles[0].closeY, geo.candles[0].bodyY, 0.02)
+    // **도지도 어긋나지 않아야 한다** — 몸통에는 최소 1px 보정이 걸리지만 closeY 는 원값이다
+    near(geo.candles[2].closeY, Math.round(pyOf(10200) * 100) / 100, 0.02)
   })
 
   t(`${tag}shown·slotW: 표시 구간과 봉 폭이 크로스헤어 역산에 맞는다`, () => {
