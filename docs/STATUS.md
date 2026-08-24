@@ -55,7 +55,7 @@ delete from public.positions where dry_run and ticker in ('005930','000660','035
 
 ### T-2 운용 원칙 화면 (2026-08-24)
 
-스펙 [`archive/WORK-2026-08-24-candidate-t2-operating-rules.md`](archive/WORK-2026-08-24-candidate-t2-operating-rules.md) ·
+`1c08b2e` — 스펙 [`archive/WORK-2026-08-24-candidate-t2-operating-rules.md`](archive/WORK-2026-08-24-candidate-t2-operating-rules.md) ·
 사용자 실측 확인 완료(개정 라운드 없음).
 
 메인 화면 맨 아래 `OperatingRulesCard` — 국면 4행에 그 국면의 전략과 파라미터 8개(최대 보유·비중·
