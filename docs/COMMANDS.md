@@ -48,7 +48,7 @@ node scripts/test-candle-geometry.mjs     # 64건(32케이스 × 2사본). 선�
                                           #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
 node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run build:main
                                           #   (gui/dist/main/candles.js 에서 readCandles 를 꺼내 path traversal 검증)
-node scripts/test-signal-radar.mjs        # 14건. 선행: npm --prefix frontend install
+node scripts/test-signal-radar.mjs        # 22건. 선행: npm --prefix frontend install
                                           #   (신호 레이더 집계 — 모르는 값을 0으로 접지 않는지)
 ```
 

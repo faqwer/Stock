@@ -39,7 +39,18 @@ async function loadTs(rel) {
   return import(`data:text/javascript;base64,${b64}`)
 }
 
-const { isScored, returnPct, sortSignals, summarize } = await loadTs('frontend/src/lib/signalRadar.ts')
+const {
+  isScored,
+  returnPct,
+  sortSignals,
+  summarize,
+  strategyTabs,
+  filterBySelection,
+  listedSignals,
+  sameSelection,
+  selectionKey,
+  ALL_SIGNALS,
+} = await loadTs('frontend/src/lib/signalRadar.ts')
 
 // ---------------------------------------------------------------------------
 // 픽스처 — v12 signals 행 모양 그대로.
@@ -206,6 +217,75 @@ check('G2 원본 배열을 건드리지 않는다', () => {
   const before = input.map((r) => r.ticker).join(',')
   sortSignals(input)
   assert.equal(input.map((r) => r.ticker).join(','), before)
+})
+
+// ── 전략별 갈래 (2026-08-24 사용자 요청) ──────────────────────
+check('H 갈래는 전체 → 태그 오름차순 → 미분류 순서로 고정', () => {
+  const tabs = strategyTabs([
+    sig({ ticker: 'A', strategy_tag: 'SIDEWAYS' }),
+    sig({ ticker: 'B', strategy_tag: 'UPTREND' }),
+    sig({ ticker: 'C', strategy_tag: null }),
+  ])
+  assert.deepEqual(tabs.map((t) => t.label), ['전체', 'SIDEWAYS', 'UPTREND', '미분류'])
+})
+
+check('H2 미분류 갈래는 태그 없는 신호가 있을 때만 생긴다', () => {
+  const tabs = strategyTabs([sig({ strategy_tag: 'UPTREND' })])
+  assert.deepEqual(tabs.map((t) => t.label), ['전체', 'UPTREND'])
+})
+
+check('H3 갈래마다 승률이 따로 나온다', () => {
+  const tabs = strategyTabs([
+    sig({ ticker: 'A', strategy_tag: 'UPTREND', horizon_close: 55000 }), // +10
+    sig({ ticker: 'B', strategy_tag: 'UPTREND', horizon_close: 60000 }), // +20
+    sig({ ticker: 'C', strategy_tag: 'CORRECTION', horizon_close: 45000 }), // -10
+  ])
+  const by = Object.fromEntries(tabs.map((t) => [t.label, t]))
+  near(by['UPTREND'].winRate, 100)
+  near(by['CORRECTION'].winRate, 0)
+  near(by['전체'].winRate, 100 * (2 / 3))
+})
+
+check('H4 채점 전 갈래의 승률은 null 이다 (0%가 아니다)', () => {
+  const tabs = strategyTabs([
+    sig({ strategy_tag: 'UPTREND', tracking_status: 'tracking', horizon_close: null }),
+  ])
+  assert.equal(tabs[1].winRate, null)
+  // 표본을 함께 보여야 한다 — 채점 0 / 전체 1.
+  assert.deepEqual([tabs[1].scored, tabs[1].count], [0, 1])
+})
+
+check('H5 선택으로 거른다 (미분류는 태그 없는 것만)', () => {
+  const rows = [
+    sig({ ticker: 'A', strategy_tag: 'UPTREND' }),
+    sig({ ticker: 'B', strategy_tag: null }),
+  ]
+  assert.equal(filterBySelection(rows, ALL_SIGNALS).length, 2)
+  assert.equal(filterBySelection(rows, { kind: 'tag', tag: 'UPTREND' })[0].ticker, 'A')
+  assert.equal(filterBySelection(rows, { kind: 'untagged' })[0].ticker, 'B')
+})
+
+check('H6 선택 키는 실제 태그와 충돌하지 않는다', () => {
+  assert.notEqual(selectionKey({ kind: 'tag', tag: 'all' }), selectionKey(ALL_SIGNALS))
+  assert.ok(sameSelection({ kind: 'tag', tag: 'UPTREND' }, { kind: 'tag', tag: 'UPTREND' }))
+  assert.ok(!sameSelection(ALL_SIGNALS, { kind: 'untagged' }))
+})
+
+// ★ 추적 중은 전략 포착 종목 패널이 이미 보여준다 — 같은 줄을 두 카드가 그리지 않는다.
+check('I ★ 목록에서 추적 중을 뺀다 (요약에는 남는다)', () => {
+  const rows = [
+    sig({ ticker: 'A' }),
+    sig({ ticker: 'B', tracking_status: 'tracking', horizon_close: null }),
+    sig({ ticker: 'C', tracking_status: 'failed', horizon_close: null, bars_observed: 0 }),
+  ]
+  assert.deepEqual(listedSignals(rows).map((r) => r.ticker), ['A', 'C'])
+  // 요약은 전체를 센다 — 추적 중 건수가 화면에서 사라지면 안 된다.
+  assert.equal(summarize(rows).tracking, 1)
+})
+
+check('I2 채점 불가는 목록에 남는다 (표본에서 빠진 이유를 보여야 한다)', () => {
+  const rows = [sig({ ticker: 'C', tracking_status: 'failed', horizon_close: null })]
+  assert.equal(listedSignals(rows).length, 1)
 })
 
 console.log(`\n전건 통과 — ${n}건`)

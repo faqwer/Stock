@@ -1,6 +1,61 @@
 /* 신호 레이더 카드 (T-3 S3). 색·간격은 index.css 토큰 참조다(하드코딩 금지).
    카드·배지·톤 클래스는 panels.module.css 가 소유한다 — 여기는 목록 배치만 담는다. */
 
+/* ── 전략 선택 줄 ───────────────────────────────────────────
+   국면 기반 태그라 개수가 적다 — 줄바꿈으로 둔다(가로 스크롤을 쓰면 useDragScroll
+   함정을 이 카드까지 끌고 온다). */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.tab {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.tab:hover,
+.tab:focus-visible {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-hover);
+}
+
+/* 고른 갈래 — 배경이 아니라 테두리와 글자 굵기로 표시한다. 카드 안에 색이 이미
+   여럿(국면 배지·손익 부호)이라 배경까지 물들이면 무엇이 신호인지 흐려진다. */
+.tabOn {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft-bg);
+  color: var(--color-text-primary);
+}
+
+.tabName {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.tabRate {
+  font-family: var(--font-numeric);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabCount {
+  font-size: 0.6875rem;
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
 .rows {
   display: flex;
   flex-direction: column;

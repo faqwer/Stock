@@ -81,6 +81,90 @@ export function summarize(signals: Signal[]): RadarSummary {
   }
 }
 
+/* ── 전략별 갈래 ───────────────────────────────────────────────
+ *
+ * **승률·평균은 전략마다 다르다** — 뭉쳐 놓으면 "어느 선발 규칙이 맞았나" 에 답할 수 없다
+ * (T-1b 가 전략 성과에서 같은 이유로 전략 선택 줄을 붙였다).
+ *
+ * `strategy_tag` 는 계획이 붙인 사람이 읽는 태그이고(`positions.strategy_key` 와 다른
+ * 네임스페이스다), 없을 수도 있다 — 그때는 **미분류로 따로 센다**. 전체에 섞어 버리면
+ * 태그가 빠진 신호가 조용히 사라진다.
+ */
+
+export type SignalSelection = { kind: 'all' } | { kind: 'tag'; tag: string } | { kind: 'untagged' }
+
+export const ALL_SIGNALS: SignalSelection = { kind: 'all' }
+
+/** 선택을 비교·식별하는 문자열 키. 실제 태그와 충돌하지 않게 접두사를 붙인다. */
+export function selectionKey(sel: SignalSelection): string {
+  return sel.kind === 'tag' ? `tag:${sel.tag}` : sel.kind
+}
+
+export function sameSelection(a: SignalSelection, b: SignalSelection): boolean {
+  return selectionKey(a) === selectionKey(b)
+}
+
+export function matchesSelection(s: Signal, sel: SignalSelection): boolean {
+  if (sel.kind === 'all') return true
+  if (sel.kind === 'untagged') return !s.strategy_tag
+  return s.strategy_tag === sel.tag
+}
+
+export function filterBySelection(signals: Signal[], sel: SignalSelection): Signal[] {
+  return (signals ?? []).filter((s) => matchesSelection(s, sel))
+}
+
+export interface StrategyTab {
+  selection: SignalSelection
+  label: string
+  /** 그 전략의 신호 수(추적 중 포함). 표본이 몇 건인지 함께 보여야 승률을 읽을 수 있다. */
+  count: number
+  /** 채점된 신호 수. 승률·평균의 실제 분모다. */
+  scored: number
+  winRate: number | null
+  avgReturnNotEntered: number | null
+}
+
+/**
+ * 전략 선택 줄에 놓을 갈래들.
+ *
+ * **순서는 고정이다** — 전체 → 태그 오름차순 → 미분류(T-1b §2 불변식 2와 같은 규약).
+ * 성과순으로 정렬하면 5분 폴링마다 칩이 자리를 옮겨 방금 누른 것을 다시 찾아야 한다.
+ */
+export function strategyTabs(signals: Signal[]): StrategyTab[] {
+  const list = signals ?? []
+  const tabOf = (selection: SignalSelection, label: string): StrategyTab => {
+    const rows = filterBySelection(list, selection)
+    const s = summarize(rows)
+    return {
+      selection,
+      label,
+      count: rows.length,
+      scored: s.scored,
+      winRate: s.winRate,
+      avgReturnNotEntered: s.avgReturnNotEntered,
+    }
+  }
+
+  const tags = [...new Set(list.map((s) => s.strategy_tag).filter((t): t is string => !!t))].sort()
+  const tabs = [tabOf(ALL_SIGNALS, '전체'), ...tags.map((t) => tabOf({ kind: 'tag', tag: t }, t))]
+  if (list.some((s) => !s.strategy_tag)) tabs.push(tabOf({ kind: 'untagged' }, '미분류'))
+  return tabs
+}
+
+/**
+ * 목록에 싣는 신호 — **추적 중은 뺀다**(2026-08-24 사용자 결정).
+ *
+ * 추적 중인 종목은 대개 오늘 계획에도 들어 있어 **전략 포착 종목 패널이 이미 보여준다**
+ * (포착가·현재가까지). 같은 줄이 두 카드에 뜨면 화면이 같은 말을 두 번 하는 셈이라,
+ * 여기서는 요약 지표의 "추적 중 N건" 으로만 남긴다.
+ *
+ * **채점 불가(`failed`)는 남긴다** — 왜 그 신호가 표본에서 빠졌는지 화면이 말해야 한다.
+ */
+export function listedSignals(signals: Signal[]): Signal[] {
+  return sortSignals((signals ?? []).filter((s) => s.tracking_status !== 'tracking'))
+}
+
 /**
  * 표시 순서 — **포착일 최신순**, 같은 날이면 티커순.
  *

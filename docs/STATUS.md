@@ -40,14 +40,20 @@
 
 **Supabase 드라이런 파티션에 화면 확인용 더미가 남아 있다 — 실거래(`dry_run=false`)는 깨끗하다.**
 `fills`·`orders` 체결 17건(`client_key` 가 `DUMMY-` 로 시작) + `watchlist` 6종목 + `positions` 3종목
-(2026-08-19 T-1·T-1b·T-1c 실측용). **안 지우면 성과·포착·보유가 전부 섞인다.** Supabase SQL 에디터에서:
+(2026-08-19 T-1·T-1b·T-1c 실측용) + **`signals` 10건**(`source='DUMMY'` · 2026-08-24 T-3 실측용).
+**안 지우면 성과·포착·보유·신호 채점이 전부 섞인다.** Supabase SQL 에디터에서:
 
 ```sql
 delete from public.fills     where client_key like 'DUMMY-%';
 delete from public.orders    where client_key like 'DUMMY-%';
 delete from public.watchlist where dry_run and ticker in ('079550','322000','039030','067310','007660','064350');
 delete from public.positions where dry_run and ticker in ('005930','000660','035420');
+delete from public.signals   where dry_run and source = 'DUMMY';
 ```
+
+**신호 더미는 특히 위험하다** — 신호 레이더가 답하는 질문이 "사지 않은 후보가 어땠나" 인데,
+가짜 채점이 섞이면 그 통계가 그대로 거짓이 된다. 드라이런 채점 테스트(`track-signals.mjs
+--dry-run`) 전에 반드시 지운다.
 
 ## 최근 작업 이력
 

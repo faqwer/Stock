@@ -1,4 +1,16 @@
-import { returnPct, sortSignals, summarize } from '../lib/signalRadar'
+import { useState } from 'react'
+import {
+  ALL_SIGNALS,
+  filterBySelection,
+  listedSignals,
+  returnPct,
+  sameSelection,
+  selectionKey,
+  strategyTabs,
+  summarize,
+  type SignalSelection,
+  type StrategyTab,
+} from '../lib/signalRadar'
 import { krw, pct, tradeDate } from '../lib/format'
 import type { Signal } from '../lib/types'
 import type { PolledState } from '../hooks/usePolled'
@@ -15,6 +27,14 @@ import styles from './SignalRadarCard.module.css'
  * ★ **핵심 숫자는 "미진입 평균" 이다.** 전체 평균에는 산 종목이 섞여 있어 스크리너만의
  *   성적이 아니다.
  *
+ * ★ **추적 중인 신호는 목록에 싣지 않는다**(2026-08-24 사용자 결정). 그 종목들은 대개
+ *   오늘 계획에도 있어 **전략 포착 종목 패널이 이미 보여준다**(포착가·현재가까지) —
+ *   같은 줄을 두 카드가 각각 그리면 화면이 같은 말을 두 번 한다. 여기서는 요약의
+ *   "추적 중 N건" 으로만 남는다.
+ *
+ * ★ **전략별로 갈라 본다.** 승률·평균은 선발 규칙마다 다르고, 뭉쳐 놓으면 "어느 규칙이
+ *   맞았나" 에 답할 수 없다(T-1b 가 전략 성과에서 내린 것과 같은 판단).
+ *
  * ★ **읽기 전용이다.** `signals` 는 authenticated 에 SELECT 만 열려 있다(v12).
  *
  * **지금은 대체로 빈 화면이다** — 장전 브리핑 트랙이 보류라 신규 포착이 없다(스펙 §0).
@@ -22,9 +42,17 @@ import styles from './SignalRadarCard.module.css'
  */
 export function SignalRadarCard({ state }: { state: PolledState<Signal[]> }) {
   const { data, error, loading } = state
-  const signals = data ?? []
+  const [selection, setSelection] = useState<SignalSelection>(ALL_SIGNALS)
+
+  const all = data ?? []
+  const tabs = strategyTabs(all)
+  // 고른 전략이 사라지면(그 전략의 신호가 전부 밀려나면) 전체로 돌아온다 — 빈 카드를
+  // 보여주고 왜 비었는지 말하지 않는 것보다 낫다.
+  const active = tabs.some((t) => sameSelection(t.selection, selection)) ? selection : ALL_SIGNALS
+
+  const signals = filterBySelection(all, active)
   const s = summarize(signals)
-  const rows = sortSignals(signals)
+  const rows = listedSignals(signals)
 
   return (
     <section className={panels.card}>
@@ -44,6 +72,8 @@ export function SignalRadarCard({ state }: { state: PolledState<Signal[]> }) {
 
       {!error && !loading && s.total > 0 && (
         <>
+          <StrategyTabs tabs={tabs} selected={active} onSelect={setSelection} />
+
           <div className={panels.metrics}>
             <Metric label="추적 중" value={`${s.tracking}건`} />
             <Metric label="채점 완료" value={`${s.scored}건`} />
@@ -60,20 +90,78 @@ export function SignalRadarCard({ state }: { state: PolledState<Signal[]> }) {
             {s.failed > 0 && <Metric label="채점 불가" value={`${s.failed}건`} />}
           </div>
 
-          <ul className={styles.rows}>
-            {rows.map((sig) => (
-              <SignalRow key={`${sig.ticker}-${sig.capture_date}`} signal={sig} />
-            ))}
-          </ul>
+          {rows.length === 0 ? (
+            <p className={panels.empty}>
+              아직 채점된 신호가 없습니다. 추적 중 {s.tracking}건은 포착 후 20거래일이 지나면 여기
+              나타납니다 — 그때까지는 전략 포착 종목에서 볼 수 있습니다.
+            </p>
+          ) : (
+            <ul className={styles.rows}>
+              {rows.map((sig) => (
+                <SignalRow key={`${sig.ticker}-${sig.capture_date}`} signal={sig} />
+              ))}
+            </ul>
+          )}
 
           <p className={styles.note}>
             포착가 대비 <strong>20거래일 종가</strong> 기준입니다. 손절선 터치·익절선 도달은 그 구간의
-            저가·고가로 판정하며, 실제로 체결됐다는 뜻이 아닙니다. 진입한 종목의 실현손익은 전략
-            성과 카드가 보여줍니다.
+            저가·고가로 판정하며, 실제로 체결됐다는 뜻이 아닙니다. <strong>추적 중인 신호는 목록에
+            나오지 않습니다</strong> — 아직 감시 중이라 전략 포착 종목에 있습니다. 진입한 종목의
+            실현손익은 전략 성과 카드가 보여줍니다.
           </p>
         </>
       )}
     </section>
+  )
+}
+
+/**
+ * 전략 선택 줄 — 카드 최상단.
+ *
+ * **무엇을 보고 있는지가 숫자보다 먼저 읽혀야 한다**(T-1b 와 같은 규약). 아래에 두면
+ * 지표를 다 읽은 뒤에야 그것이 어느 전략의 것인지 알게 된다.
+ *
+ * 국면 기반 태그라 개수가 적어 **줄바꿈으로 둔다** — 가로 스크롤을 쓰면 `useDragScroll`
+ * 함정(네이티브 리스너라 자식의 `stopPropagation()` 으로 못 막는다)을 이 카드까지 끌고 온다.
+ *
+ * 갈래가 하나뿐이면 고를 것이 없으니 줄 자체를 내지 않는다.
+ */
+function StrategyTabs({
+  tabs,
+  selected,
+  onSelect,
+}: {
+  tabs: StrategyTab[]
+  selected: SignalSelection
+  onSelect: (next: SignalSelection) => void
+}) {
+  if (tabs.length <= 1) return null
+
+  return (
+    <div className={styles.tabs} role="group" aria-label="전략 선택">
+      {tabs.map((t) => {
+        const on = sameSelection(t.selection, selected)
+        return (
+          <button
+            key={selectionKey(t.selection)}
+            type="button"
+            className={`${styles.tab} ${on ? styles.tabOn : ''}`}
+            aria-pressed={on}
+            onClick={() => onSelect(t.selection)}
+          >
+            <span className={styles.tabName}>{t.label}</span>
+            {/* 승률의 분모는 **채점된 건수**다 — 표본을 함께 보여야 3건짜리 100%를
+                20건짜리 60%와 같은 무게로 읽지 않는다. */}
+            <span className={styles.tabRate}>
+              {t.winRate == null ? '채점 전' : `승률 ${t.winRate.toFixed(0)}%`}
+            </span>
+            <span className={styles.tabCount}>
+              {t.scored > 0 ? `채점 ${t.scored}/${t.count}건` : `${t.count}건`}
+            </span>
+          </button>
+        )
+      })}
+    </div>
   )
 }
 
