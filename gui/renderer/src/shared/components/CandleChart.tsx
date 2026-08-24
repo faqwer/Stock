@@ -279,6 +279,18 @@ export function CandleChart({
   }
 
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    // **이 제스처를 부모에게 뺏기지 않는다(개정 9).**
+    // 상세 패널(`useDragScroll`)이 pointerdown 을 버블로 받아 5px 이상 움직이면
+    // `setPointerCapture` 를 잡는다 — 캡처가 넘어가는 순간 차트는 pointermove 를
+    // 잃고 팬이 도중에 끊긴다(사용자 지적). pointerdown 에서 끊으면 부모는 제스처를
+    // 시작조차 하지 않으므로 캡처를 채갈 일도 없다.
+    //
+    // **팬할 여지가 있을 때만 막는다.** 전체가 다 보이면 차트는 가로로 움직일 데가
+    // 없으니 부모가 세로로 스크롤하는 게 맞다. 세로 스크롤 수단도 남는다 —
+    // 휠은 Ctrl 없이 그대로 통과하고(개정 6 요구 2), 터치 세로 스와이프는
+    // `touch-action: pan-y` 로 브라우저가 처리한다.
+    if (canPan) e.stopPropagation()
+
     if (e.pointerType === 'touch') return // 터치는 handleTouch* 가 담당
     if (!canPan) return
     // **포인터 캡처를 잡지 않는다**(개정 6 요구 1) — 차트를 벗어나면 pointerleave 로 끝나야 한다.
