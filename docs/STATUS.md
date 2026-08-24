@@ -59,6 +59,31 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### T-3 신호 레이더 (2026-08-24)
+
+`d34cbd0` · `712e36d` · `a374093` · `e53825a` — 스펙
+[`archive/WORK-2026-08-24-candidate-t3-signal-radar.md`](archive/WORK-2026-08-24-candidate-t3-signal-radar.md) ·
+세션 3개 + 사용자 실측 개정 1라운드.
+
+**"스크리너가 고른 후보가 좋았는가" 에 답하는 자리다.** 전략 성과(T-1)는 *산 종목*만 보여주므로,
+게이트에 걸려 사지 않은 후보의 사후 성과가 선발 규칙을 고칠 유일한 근거다.
+
+- **마이그레이션 v12 `signals`** — `watchlist` 는 계획에서 빠지면 행이 지워지므로(그게 맞는
+  동작이다) 채점 기록은 별도 테이블이라야 산다. 포착가를 **방금 확정한** 종목만 신호가 된다
+  (PATCH 의 갱신 행 수로 판정 — 0행이면 이미 채워져 있었다는 뜻이고 그때 현재가로 이력을
+  만들면 진짜 포착가가 아닌 값이 박힌다).
+- **채점은 신호당 KIS 정확히 1회**(2026-08-24 승인 A안). `fetchSeries` 를 재사용하면 3회가 되어
+  승인 범위를 조용히 3배로 넘긴다 — `track-signals.mjs` 헤더가 그 이유를 못박고 있다.
+- **알맹이는 `hit_stop`·`hit_target`** — 수익률만으로는 20일 뒤 +3% 인 종목이 도중에 -8% 를
+  찍었는지 알 수 없다.
+- **화면은 미진입 평균을 따로 낸다.** 전체 평균에는 산 종목이 섞여 스크리너만의 성적이 아니다.
+  추적 중 신호는 목록에서 빼고 요약 숫자로만 남긴다 — 그 종목들은 전략 포착 종목 패널이 이미
+  보여준다(사용자 지적으로 개정).
+- 회귀: `test-supabase-mirror.mjs` 350건 · `test-signal-radar.mjs` 22건.
+
+**남은 것: KIS 호출 실측** — 첫 채점이 실제로 도는 날 `KIS N회` 로그로 확인한다. 브리핑 보류로
+포착이 0건이라 아직 그날이 오지 않았다.
+
 ### T-2 운용 원칙 화면 (2026-08-24)
 
 `1c08b2e` — 스펙 [`archive/WORK-2026-08-24-candidate-t2-operating-rules.md`](archive/WORK-2026-08-24-candidate-t2-operating-rules.md) ·
@@ -76,13 +101,6 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 - 화면 값은 **데몬이 마지막 기동 때 읽은 전략**이다(미러 push 가 부팅 시점). GUI 에서 방금 저장한 값과
   다를 수 있고, 그때 *지금 매매에 쓰이는 값*은 웹 쪽이다 — 카드 각주가 그 사실을 쓴다.
 - 회귀 `scripts/test-operating-rules.mjs` 14건(실물 `.ts` 를 esbuild 로 실행).
-
-### CLAUDE.md 감량 — B안 (2026-08-24)
-
-스펙 [`archive/WORK-2026-08-20-claude-md-slimming.md`](archive/WORK-2026-08-20-claude-md-slimming.md) §5 에서
-사용자가 **B 채택**(하위 `CLAUDE.md` 없이 `docs/` 분리). **19,291자 → 10,955자(43% 감량)** ·
-이 문서와 [`COMMANDS.md`](COMMANDS.md) 가 그때 생겼다. 트리별 함정은 **전부 루트에 남기고 문구만 압축**했다 —
-분리 문서는 "읽어야 한다는 걸 아는 세션만" 읽는데 함정은 정의상 모르고 밟는 것이라서다.
 
 ## 면책
 
