@@ -1,6 +1,6 @@
 # 후보 X — Market Pulse 패널 스펙 (2026-08-24)
 
-**상태:** 진행 · **크기:** M · **의존:** 없음(장전 브리핑 보류 트랙과 무관)
+**상태:** 진행 · **미완 2건 (다음 세션)** — §9 참조 · **크기:** M · **의존:** 없음(장전 브리핑 보류 트랙과 무관)
 
 **담당 배정 (순서 있음):**
 
@@ -306,3 +306,46 @@ MARKET PULSE
 ## 8. 확인 필요 (착수 첫 단계)
 
 **QQQ 일봉 KIS 엔드포인트·트id.** `get-price.mjs`가 쓰는 `HHDFS00000300`은 현재가 1건이라 20일 시계열은 별도 트id다. 후보는 `HHDFS76240000`(해외주식 일봉조회). **개발자가 KIS 개발자센터에서 실 응답으로 확정한 뒤 스크립트에 넣는다** — 우리 계약에서 열려 있는지 실 호출 1건으로 검증. 열려 있지 않으면 사용자에게 알리고 나스닥 카드만 제외한 축소 버전으로 진행(사용자 확정 3개 中 KOSPI·KOSDAQ 2개는 확실히 된다).
+
+**해소 (2026-08-24 착수 첫 단계):** `HHDFS76240000` 열림 확인 · 실호출 성공 · 20일치 정상 수신 · QQQ 종가 필드 `output2[].xymd`·`output2[].clos` 로 파서 반영. 3개 지수 그대로 진행됨.
+
+---
+
+## 9. 미완 잔여 (다음 세션 이어서)
+
+**커밋:** `8b294ef` (2026-08-25 00:16 KST 푸시) — 엔진·미러·마이그레이션·GUI IPC·웹·GUI 카드 · 리뷰 지적 6건 반영 완료 · 타입·GUI 빌드 통과.
+
+### 9.1 스파크라인 끝점 제거 (2026-08-25 사용자 요청)
+
+**요구:** "실선만 보이고 끝에 점은 빼면 좋을 것 같다."
+
+- **대상:** `frontend/src/components/MarketPulseCard.tsx` (웹) · `gui/renderer/src/shared/components/MarketPulseCard.tsx` (GUI) 양쪽
+- **위치:** SVG 폴리라인 마지막에 그려지는 endpoint 원(circle/dot) 요소
+- **판단:** 실선 폴리라인은 유지 · 끝점 마커만 제거. `vectorEffect="non-scaling-stroke"` 는 유지
+- **담당:** `dashboard-designer`
+- **검증:** 3테마·웹·GUI 육안 확인 · `npx tsc --noEmit` · `npm --prefix gui run build:renderer`
+- **크기:** XS (한 요소 제거)
+
+### 9.2 실화면 검증
+
+**Vercel 배포 완료 후 브라우저에서 확인 (사용자 몫):**
+
+- 상단 Market Pulse 카드 3개 렌더 (KOSPI · KOSDAQ · QQQ)
+- 3테마(라이트·다크·엑셀) 대비·색 규약 (`--color-up`·`--color-down`)
+- 신선도 배지 3분기 (`장 마감` · `밤새 값` · `낡음`)
+- QQQ 카드에 "QQQ · NASDAQ-100 ETF" 표기 확인
+- 각주 "참고 지표 · 매매 판정에는 쓰지 않습니다."
+- 소스 부재(예: QQQ 실패) 시 fallback
+
+**GUI 실화면 (`npm --prefix gui start`):**
+
+- overview 섹션 아래 카드 3개 렌더
+- rem 직접 값 스타일 정상(patding·gap 0 안 됨)
+- IPC (`window.marketPulse.read()`) 60초 폴링
+
+### 9.3 종결 절차 (미완 2건 해소 후)
+
+1. 스펙 파일을 `docs/archive/` 로 이동
+2. `docs/STATUS.md` "최근 작업 이력" 에 커밋 해시(`8b294ef` + 후속) 와 함께 한 줄 추가
+3. `docs/WORK-NEXT-backlog.md` §319 후보 X 절 · 상단 후보 표에서 후보 X 제거 (스펙 완료)
+4. `CLAUDE.md` 최상단 "다음 작업" 을 "미정 — 사용자가 고른다" 로 되돌림
