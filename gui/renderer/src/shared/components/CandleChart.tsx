@@ -15,18 +15,24 @@
  * `period` 를 prop 으로 받는다(세션 3 계약 — 내부 상태로 두지 않는다).
  * `candles` 는 이미 오래된 것부터 정렬된 상태다(훅이 보장).
  *
- * **줌·팬 (개정 4):** viewBox 를 동적으로 조정해 확대·이동한다.
- * `candleGeometry` 좌표 계산은 그대로이고, viewBox 의 x 시작·폭만 바뀐다.
- * `vector-effect="non-scaling-stroke"` 가 이미 있어 확대해도 stroke 두께 왜곡 없음.
+ * **줌·팬 (개정 7 · 2026-08-24 사용자 요구) — viewBox 를 건드리지 않는다.**
+ * 개정 4~6 은 viewBox 를 좁혀 확대했다. 그러면 x 와 y 가 **함께** 커져서 캔들이
+ * 세로로도 늘어나고, 가격 영역과 거래량 영역의 높이 비율까지 화면에서 달라졌다.
  *
- * **개정 6 (2026-08-24 · 사용자 요구 1·3·4·5·6):**
+ * 이제 확대는 **보이는 봉의 개수를 줄이는 것**이다:
+ *   · viewBox 는 `0 0 600 200` 고정 — 가격 75% / 거래량 25% 높이가 절대 변하지 않는다.
+ *   · 봉이 적어질수록 `slotW` 가 커져 **가로로만** 넓어진다.
+ *   · y축은 `candleGeometry` 가 **보이는 구간의 고가·저가로 매번 다시 잡는다** —
+ *     확대하면 그 구간이 위아래로 꽉 찬다(`PAD` 만큼의 여백을 두고).
+ * 상태는 `{ count, offset }` 뿐이다. `offset` 은 **오른쪽 끝에서 몇 봉 떨어졌는가**라
+ * 폴링으로 봉이 하나 늘어도 `offset=0` 이면 최신 봉에 계속 붙어 있는다.
+ *
+ * **개정 6 (사용자 요구 1·3·4·5·6):**
  * 1. **팬은 포인터가 차트를 벗어나면 끝난다** — `setPointerCapture` 를 걸지 않는다.
  *    캡처를 잡으면 창 밖까지 드래그가 따라다녀서, 손을 뗀 위치를 모른 채 차트가 계속 밀렸다.
- *    캡처가 없으면 `pointerleave` 로 자연히 끝나고 터치도 좌표가 영역 밖이면 즉시 종료한다.
- * 3. 기준선(평단/포착가)을 실선으로 그린다 — 가격 게이지를 없앤 자리를 대신한다.
+ * 3. 기준선(평단/트리거가)을 실선으로 그린다 — 가격 게이지를 없앤 자리를 대신한다.
  * 4. 크로스헤어 + 툴팁(고가·저가·종가).
- * 5. 오른쪽 가격축 눈금.
- * 6. 아래쪽 날짜축.
+ * 5. 오른쪽 가격축 눈금.  6. 아래쪽 날짜축.
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -42,7 +48,7 @@ import {
 } from '../lib/candleGeometry'
 import styles from './CandleChart.module.css'
 
-/** 화면에 보일 봉 수 — 데이터가 이보다 적으면 있는 만큼만. */
+/** 기본으로 보여줄 봉 수 — 데이터가 이보다 적으면 있는 만큼만. */
 const DEFAULT_DISPLAY: Record<'D' | 'W' | 'M', number> = { D: 120, W: 60, M: 60 }
 
 /** 이평선 CSS 변수 이름 */
@@ -53,17 +59,14 @@ const MA_VAR: Record<number, string> = {
   120: 'var(--ma-120)',
 }
 
-/** 줌 범위 — 스펙: [1, 5] */
-const ZOOM_MIN = 1
-const ZOOM_MAX = 5
+/**
+ * 최대 확대 = 봉 10개. 더 줄이면 이평선이 점 몇 개로 끊기고 y축이 한 봉의
+ * 변동폭에 붙어 요동친다.
+ */
+const MIN_BARS = 10
 
 /** 날짜축에 찍을 눈금 최대 개수 — 더 많으면 라벨이 겹친다 */
 const DATE_TICKS = 5
-
-/** viewBox 좌표 → % (SVG 밖 overlay 위치 계산용) */
-function pct(v: number, span: number): string {
-  return `${(v / span) * 100}%`
-}
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v))
@@ -77,18 +80,27 @@ interface Cursor {
   y: number
 }
 
+/**
+ * 보이는 구간. `offset` 은 **오른쪽 끝(최신 봉)에서 떨어진 봉 수**다 —
+ * 절대 인덱스로 두면 폴링으로 봉이 하나 늘 때마다 화면이 과거로 밀린다.
+ */
+interface View {
+  count: number
+  offset: number
+}
+
 export interface CandleChartProps {
-  /** 오래된 것부터 정렬된 봉 배열. 이평선 계산은 전체로, 화면은 displayCount만. */
+  /** 오래된 것부터 정렬된 봉 배열. 이평선 계산은 전체로, 화면은 보이는 구간만. */
   candles: Candle[]
-  /** 화면에 보일 봉 수. 기본값은 period 별 DEFAULT_DISPLAY. */
+  /** 처음 보여줄 봉 수. 기본값은 period 별 DEFAULT_DISPLAY. */
   displayCount?: number
   period: 'D' | 'W' | 'M'
   stopLoss?: number | null
   takeProfit1?: number | null
   takeProfit2?: number | null
-  /** 기준가 — 보유는 평단가, 포착은 포착가. 실선으로 그린다. */
+  /** 기준가 — 보유는 평단가, 포착은 트리거가. 실선으로 그린다. */
   anchorPrice?: number | null
-  /** 기준선 라벨. 예: `평단`, `포착가`. */
+  /** 기준선 라벨. 예: `평단`, `트리거`. */
   anchorLabel?: string
 }
 
@@ -102,37 +114,36 @@ export function CandleChart({
   anchorPrice = null,
   anchorLabel = '평단',
 }: CandleChartProps) {
-  const dc = displayCount ?? DEFAULT_DISPLAY[period]
+  const baseCount = displayCount ?? DEFAULT_DISPLAY[period]
 
   // ── 줌·팬 상태 ────────────────────────────────────────────
-  const [zoom, setZoom] = useState(1)
-  const [offsetX, setOffsetX] = useState(0)
+  const [rawView, setRawView] = useState<View>({ count: baseCount, offset: 0 })
 
-  // ── 크로스헤어 상태 (요구 4) ──────────────────────────────
+  // ── 크로스헤어 상태 (개정 6 요구 4) ───────────────────────
   const [cursor, setCursor] = useState<Cursor | null>(null)
 
-  // period/ticker 전환 시 초기화 — 스펙: "useEffect([ticker, period])".
-  // ticker는 candles 배열의 내용이 바뀌는 것으로 간접 감지한다.
-  // candles 참조 자체를 의존에 걸면 폴링마다 리셋되므로 period 만 건다.
+  // period 전환 시 초기화 — 스펙: "useEffect([ticker, period])".
+  // ticker 는 상위(BoardDetail·StockDetail)가 period 를 'D' 로 되돌려 간접 처리한다.
+  // candles 참조를 의존에 걸면 폴링마다 리셋되므로 period 만 건다 — 배열 길이가
+  // 달라져도 아래 정규화가 범위를 알아서 맞춘다.
   useEffect(() => {
-    setZoom(1)
-    setOffsetX(0)
+    setRawView({ count: displayCount ?? DEFAULT_DISPLAY[period], offset: 0 })
     setCursor(null)
-  }, [period])
+  }, [period, displayCount])
 
   // ── 드래그 팬 ─────────────────────────────────────────────
-  const dragRef = useRef<{ startX: number; startOffsetX: number } | null>(null)
+  const dragRef = useRef<{ startX: number; startOffset: number } | null>(null)
 
   // ── 터치 핀치 ─────────────────────────────────────────────
-  const touchRef = useRef<{ dist: number; zoom: number; midX: number } | null>(null)
+  const touchRef = useRef<{ dist: number; count: number } | null>(null)
 
   // ── native wheel listener (passive:false) — 개정 3 §14 / 개정 5 §16 ───
   // React onWheel 은 passive 로 등록돼 preventDefault() 가 무시된다.
   // native 로 다시 등록해 Ctrl+휠을 항상 차단한다.
   //
-  // 결함 2(§16): zoom 이 ZOOM_MIN 이라 clamp 후 변화 없어도 브라우저 축소가 실행됐다.
-  // 수정: Ctrl+휠이면 zoom 계산·상태 변경과 **무관하게 항상 먼저** preventDefault() 호출.
-  // Ctrl 없으면 페이지 스크롤을 통과시킨다 — 요구 2(스크롤 체이닝)의 전제다.
+  // 결함 2(§16): 더 확대할 수 없는 상태에서도 브라우저 축소가 실행됐다.
+  // 수정: Ctrl+휠이면 확대 계산·상태 변경과 **무관하게 항상 먼저** preventDefault().
+  // Ctrl 없으면 페이지 스크롤을 통과시킨다 — 개정 6 요구 2(스크롤 체이닝)의 전제다.
   const chartWrapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -140,18 +151,11 @@ export function CandleChart({
     if (!el) return
     function onNativeWheel(e: WheelEvent) {
       if (!e.ctrlKey) return
-      // Ctrl+휠: zoom 계산 전에 무조건 preventDefault (결함 2 수정)
       e.preventDefault()
     }
     el.addEventListener('wheel', onNativeWheel, { passive: false })
     return () => el.removeEventListener('wheel', onNativeWheel)
   }, [])
-
-  // ── offsetX clamp 헬퍼 ────────────────────────────────────
-  function clampOffset(off: number, z: number): number {
-    if (z <= 1) return 0
-    return Math.max(0, Math.min(off, CVB_W - CVB_W / z))
-  }
 
   if (candles.length === 0) {
     return (
@@ -161,10 +165,25 @@ export function CandleChart({
     )
   }
 
-  const geo = candleGeometry(candles, dc, period, stopLoss, takeProfit1, takeProfit2, {
-    price: anchorPrice,
-    label: anchorLabel,
-  })
+  const total = candles.length
+
+  // ── 보이는 구간 정규화 ────────────────────────────────────
+  // **렌더마다 다시 맞춘다.** 폴링으로 봉이 늘거나 종목이 바뀌어 배열이 짧아져도
+  // 상태를 손대지 않고 범위가 따라온다(useEffect 로 맞추면 한 프레임 어긋난다).
+  const count = clamp(rawView.count, Math.min(MIN_BARS, total), total)
+  const offset = clamp(rawView.offset, 0, Math.max(0, total - count))
+  const end = total - 1 - offset // 보이는 마지막 봉(candles 인덱스)
+
+  // 보이는 구간까지 잘라 넘긴다 — 이평선은 그 앞 봉 전체로 계산되므로 정확하다.
+  const geo = candleGeometry(
+    candles.slice(0, end + 1),
+    count,
+    period,
+    stopLoss,
+    takeProfit1,
+    takeProfit2,
+    { price: anchorPrice, label: anchorLabel },
+  )
 
   if (geo.empty) {
     return (
@@ -174,6 +193,20 @@ export function CandleChart({
     )
   }
 
+  const n = geo.shown.length
+  const slotW = geo.slotW || 1
+  /** 봉 중심 x (viewBox 좌표) — 캔들이 실제로 그려진 좌표를 그대로 쓴다 */
+  const cx = (i: number): number => geo.candles[i]?.highX ?? i * slotW + slotW / 2
+  /** viewBox 좌표 → 컨테이너 기준 % (viewBox 가 고정이라 단순 비율이다) */
+  const xPct = (vx: number): number => (vx / CVB_W) * 100
+  const yPct = (vy: number): string => `${(vy / CVB_H) * 100}%`
+
+  /** 전체를 다 보고 있으면 팬할 곳이 없다 */
+  const canPan = n < total
+  /** 기본 상태보다 확대됐는가 — 모바일에서 페이지 스크롤을 넘길지 가른다 */
+  const zoomed = count < Math.min(baseCount, total)
+  const zoomFactor = Math.min(baseCount, total) / count
+
   // 유효한 이평선(선을 그릴 수 있는 점 2개 이상)만 범례에 낸다(§2 불변식 2)
   const activeMaWindows = MA_WINDOWS[period].filter((w) => {
     const line = geo.maLines.find((m) => m.window === w)
@@ -182,91 +215,100 @@ export function CandleChart({
 
   const ariaLabel =
     `${period === 'D' ? '일봉' : period === 'W' ? '주봉' : '월봉'} 캔들 차트. ` +
-    `${candles.length}개 봉.` +
+    `${n}개 봉 표시(전체 ${total}개).` +
     (stopLoss != null ? ` 손절선 ${stopLoss}.` : '') +
     (takeProfit1 != null ? ` 익절선1 ${takeProfit1}.` : '')
 
-  // 동적 viewBox — zoom·offsetX 로 표시 구간을 이동한다.
-  // 좌표 계산(candleGeometry)은 그대로이고 viewBox 만 바뀐다.
-  const visibleW = CVB_W / zoom
-  const dynamicViewBox = `${offsetX} 0 ${visibleW} ${CVB_H}`
-
-  const n = geo.shown.length
-  const slotW = geo.slotW || 1
-  /** 봉 중심 x (viewBox 좌표) — 캔들이 실제로 그려진 좌표를 그대로 쓴다 */
-  const cx = (i: number): number => geo.candles[i]?.highX ?? i * slotW + slotW / 2
-  /** viewBox x → 컨테이너 폭 기준 % */
-  const xPct = (vx: number): number => ((vx - offsetX) / visibleW) * 100
-
-  // HTML overlay 위치: y 좌표는 viewBox 높이 기준 % 로 계산한다.
-  function overlayPct(viewBoxY: number): string {
-    return pct(viewBoxY, CVB_H)
-  }
-
-  // ── 날짜축 눈금 (요구 6) ─────────────────────────────────
-  // 확대 중에는 "보이는 구간"에서만 고른다 — 화면 밖 날짜를 그려봐야 잘린다.
-  const firstVisible = clamp(Math.floor(offsetX / slotW), 0, n - 1)
-  const lastVisible = clamp(Math.ceil((offsetX + visibleW) / slotW) - 1, 0, n - 1)
-  const dateTicks = pickTickIndices(firstVisible, lastVisible, DATE_TICKS)
-    .map((i) => ({ i, x: xPct(cx(i)), label: formatCandleDate(geo.shown[i].date, period) }))
-    .filter((t) => t.x >= 0 && t.x <= 100)
+  // ── 날짜축 눈금 (개정 6 요구 6) ──────────────────────────
+  // 보이는 봉이 곧 전부라 그 안에서 균등하게 고르면 된다.
+  const dateTicks = pickTickIndices(0, n - 1, DATE_TICKS).map((i) => ({
+    i,
+    x: xPct(cx(i)),
+    label: formatCandleDate(geo.shown[i].date, period),
+  }))
 
   // ── 크로스헤어가 가리키는 봉 ──────────────────────────────
   const hover = cursor != null && cursor.idx >= 0 && cursor.idx < n ? geo.shown[cursor.idx] : null
-  const hoverX = hover != null ? cx(cursor!.idx) : 0
-  const hoverXPct = hover != null ? xPct(hoverX) : 0
+  const hoverXPct = hover != null ? xPct(cx(cursor!.idx)) : 0
+
+  // ── 보이는 구간 갱신 헬퍼 ─────────────────────────────────
+
+  /**
+   * 봉 개수를 바꾸되 `pivotIdx`(현재 화면의 봉 인덱스) 아래의 봉이 제자리에 있게 한다.
+   * 마우스 밑 / 두 손가락 사이의 봉이 튀지 않아야 확대가 자연스럽다.
+   */
+  function zoomAround(pivotIdx: number, nextCountRaw: number) {
+    const nextCount = clamp(Math.round(nextCountRaw), Math.min(MIN_BARS, total), total)
+    if (nextCount === count) return
+    const viewStart = end - n + 1 // 보이는 첫 봉(candles 인덱스)
+    const pivotGlobal = viewStart + clamp(pivotIdx, 0, n - 1)
+    const ratio = n <= 1 ? 0 : clamp(pivotIdx, 0, n - 1) / n
+    const nextStart = Math.round(pivotGlobal - ratio * nextCount)
+    const nextEnd = nextStart + nextCount - 1
+    setRawView({
+      count: nextCount,
+      offset: clamp(total - 1 - nextEnd, 0, Math.max(0, total - nextCount)),
+    })
+  }
 
   // ── 이벤트 핸들러 ─────────────────────────────────────────
+
+  /** 화면 좌표 → 봉 인덱스. 차트 밖이면 null. */
+  function idxAt(clientX: number, el: HTMLElement): number | null {
+    const rect = el.getBoundingClientRect()
+    if (rect.width === 0) return null
+    const vx = ((clientX - rect.left) / rect.width) * CVB_W
+    return clamp(Math.floor(vx / slotW), 0, n - 1)
+  }
 
   /** 화면 좌표 → 크로스헤어 상태. 차트 밖이면 null. */
   function cursorAt(clientX: number, clientY: number, el: HTMLElement): Cursor | null {
     const rect = el.getBoundingClientRect()
     if (rect.width === 0 || rect.height === 0) return null
-    const insideX = clientX >= rect.left && clientX <= rect.right
-    const insideY = clientY >= rect.top && clientY <= rect.bottom
-    if (!insideX || !insideY) return null
-    const vx = offsetX + ((clientX - rect.left) / rect.width) * visibleW
+    const inside =
+      clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+    if (!inside) return null
+    const vx = ((clientX - rect.left) / rect.width) * CVB_W
     const vy = ((clientY - rect.top) / rect.height) * CVB_H
-    const idx = clamp(Math.floor(vx / slotW), 0, n - 1)
-    return { idx, y: clamp(vy, 0, PRICE_H) }
+    return { idx: clamp(Math.floor(vx / slotW), 0, n - 1), y: clamp(vy, 0, PRICE_H) }
   }
 
   function handleWheel(e: React.WheelEvent<HTMLDivElement>) {
-    if (!e.ctrlKey) return // Ctrl 없으면 페이지 스크롤에 넘긴다(요구 2)
+    if (!e.ctrlKey) return // Ctrl 없으면 페이지 스크롤에 넘긴다(개정 6 요구 2)
     e.preventDefault()
-    const rect = e.currentTarget.getBoundingClientRect()
-    // 마우스 위치를 viewBox 좌표로 변환해 피벗으로 쓴다
-    const pivotX = offsetX + ((e.clientX - rect.left) / rect.width) * visibleW
-    const factor = e.deltaY > 0 ? 0.85 : 1.18 // 축소/확대
-    const nextZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom * factor))
-    const ratio = (pivotX - offsetX) / visibleW
-    const newOffset = pivotX - ratio * (CVB_W / nextZoom)
-    setZoom(nextZoom)
-    setOffsetX(clampOffset(newOffset, nextZoom))
+    const pivot = idxAt(e.clientX, e.currentTarget)
+    if (pivot == null) return
+    // 아래로 굴리면 축소(봉을 더 본다), 위로 굴리면 확대(봉을 줄인다)
+    zoomAround(pivot, e.deltaY > 0 ? count * 1.18 : count * 0.85)
   }
 
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (e.pointerType === 'touch') return // 터치는 handleTouch* 가 담당
-    if (zoom <= 1) return // zoom=1 이면 팬 의미 없음
-    // **포인터 캡처를 잡지 않는다**(요구 1) — 차트를 벗어나면 pointerleave 로 끝나야 한다.
-    dragRef.current = { startX: e.clientX, startOffsetX: offsetX }
+    if (!canPan) return
+    // **포인터 캡처를 잡지 않는다**(개정 6 요구 1) — 차트를 벗어나면 pointerleave 로 끝나야 한다.
+    dragRef.current = { startX: e.clientX, startOffset: offset }
   }
 
   function handlePointerMove(e: React.PointerEvent<HTMLDivElement>) {
     if (e.pointerType === 'touch') return
     if (dragRef.current) {
-      const dx = e.clientX - dragRef.current.startX
-      const rect = e.currentTarget.getBoundingClientRect()
-      // 픽셀 이동 → viewBox 단위 이동
-      const dxVB = -(dx / rect.width) * visibleW
-      setOffsetX(clampOffset(dragRef.current.startOffsetX + dxVB, zoom))
+      panTo(dragRef.current, e.clientX, e.currentTarget)
       setCursor(null) // 팬 중에는 크로스헤어를 감춘다 — 값을 읽는 동작이 아니다
       return
     }
     setCursor(cursorAt(e.clientX, e.clientY, e.currentTarget))
   }
 
-  /** 팬·크로스헤어를 함께 끝낸다 — 이탈·버튼 해제·취소가 모두 같은 종료다(요구 1). */
+  /** 드래그 시작점 기준 절대 이동 — 되돌리면 원위치로 돌아온다 */
+  function panTo(drag: { startX: number; startOffset: number }, clientX: number, el: HTMLElement) {
+    const rect = el.getBoundingClientRect()
+    if (rect.width === 0) return
+    // 오른쪽으로 끌면 과거를 본다 → offset 증가
+    const dBars = Math.round(((clientX - drag.startX) / rect.width) * count)
+    setRawView({ count, offset: clamp(drag.startOffset + dBars, 0, Math.max(0, total - count)) })
+  }
+
+  /** 팬·크로스헤어를 함께 끝낸다 — 이탈·버튼 해제·취소가 모두 같은 종료다(개정 6 요구 1). */
   function endInteraction() {
     dragRef.current = null
     touchRef.current = null
@@ -277,7 +319,7 @@ export function CandleChart({
     dragRef.current = null
   }
 
-  function handleTouchDistance(t: React.TouchList): number {
+  function touchDist(t: React.TouchList): number {
     if (t.length < 2) return 0
     const dx = t[0].clientX - t[1].clientX
     const dy = t[0].clientY - t[1].clientY
@@ -286,33 +328,26 @@ export function CandleChart({
 
   function handleTouchStart(e: React.TouchEvent<HTMLDivElement>) {
     if (e.touches.length === 2) {
-      // 핀치 시작
-      const dist = handleTouchDistance(e.touches)
-      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2
-      touchRef.current = { dist, zoom, midX }
+      touchRef.current = { dist: touchDist(e.touches), count }
       setCursor(null)
       return
     }
-    if (e.touches.length === 1 && zoom <= 1) {
-      // 확대 전이면 단일 터치는 값 읽기(크로스헤어)다
+    if (e.touches.length === 1) {
+      // 단일 터치는 값 읽기(크로스헤어)로 시작한다. 팬은 움직이기 시작하면 넘겨받는다.
       setCursor(cursorAt(e.touches[0].clientX, e.touches[0].clientY, e.currentTarget))
     }
   }
 
   function handleTouchMove(e: React.TouchEvent<HTMLDivElement>) {
     if (e.touches.length === 2 && touchRef.current) {
-      // 핀치 줌
-      const newDist = handleTouchDistance(e.touches)
+      // 핀치: 손가락을 벌리면 확대(봉 수 감소)
+      const newDist = touchDist(e.touches)
       if (touchRef.current.dist === 0) return
       const ratio = newDist / touchRef.current.dist
-      const nextZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, touchRef.current.zoom * ratio))
-      const rect = e.currentTarget.getBoundingClientRect()
-      const midXScreen = (e.touches[0].clientX + e.touches[1].clientX) / 2
-      const pivotX = offsetX + ((midXScreen - rect.left) / rect.width) * visibleW
-      const pivotRatio = (pivotX - offsetX) / visibleW
-      const newOffset = pivotX - pivotRatio * (CVB_W / nextZoom)
-      setZoom(nextZoom)
-      setOffsetX(clampOffset(newOffset, nextZoom))
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2
+      const pivot = idxAt(midX, e.currentTarget)
+      if (pivot == null) return
+      zoomAround(pivot, touchRef.current.count / ratio)
       return
     }
 
@@ -322,26 +357,24 @@ export function CandleChart({
     const outside =
       t.clientX < rect.left || t.clientX > rect.right || t.clientY < rect.top || t.clientY > rect.bottom
 
-    // **터치가 차트를 벗어나면 그 자리에서 끝낸다**(요구 1).
+    // **터치가 차트를 벗어나면 그 자리에서 끝낸다**(개정 6 요구 1).
     // touchmove 는 시작 요소로 계속 배달되므로 좌표로 직접 판정해야 한다.
     if (outside) {
       endInteraction()
       return
     }
 
-    if (zoom > 1) {
-      // 단일 터치 팬 (zoom > 1 일 때만)
+    if (canPan) {
       if (!dragRef.current) {
-        dragRef.current = { startX: t.clientX, startOffsetX: offsetX }
+        dragRef.current = { startX: t.clientX, startOffset: offset }
+        setCursor(null)
         return
       }
-      const dx = t.clientX - dragRef.current.startX
-      const dxVB = -(dx / rect.width) * visibleW
-      setOffsetX(clampOffset(dragRef.current.startOffsetX + dxVB, zoom))
+      panTo(dragRef.current, t.clientX, e.currentTarget)
       return
     }
 
-    // 확대 전 단일 터치는 크로스헤어 이동
+    // 팬할 곳이 없으면 크로스헤어를 끌고 다닌다
     setCursor(cursorAt(t.clientX, t.clientY, e.currentTarget))
   }
 
@@ -359,18 +392,16 @@ export function CandleChart({
               {w}일
             </span>
           ))}
-          {zoom > 1 && (
-            <span className={styles.zoomBadge} aria-hidden="true">
-              {zoom.toFixed(1)}×
-            </span>
-          )}
+          <span className={styles.zoomBadge} aria-hidden="true">
+            {n}봉{zoomed ? ` · ${zoomFactor.toFixed(1)}×` : ''}
+          </span>
         </div>
       )}
 
       {/* 차트 영역: SVG + HTML overlay (수평선 라벨·가격축·툴팁) */}
       <div
         ref={chartWrapRef}
-        className={styles.chartWrap}
+        className={`${styles.chartWrap} ${canPan ? styles.pannable : ''}`}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -381,11 +412,12 @@ export function CandleChart({
         onTouchMove={handleTouchMove}
         onTouchEnd={endInteraction}
         onTouchCancel={endInteraction}
-        style={{ cursor: zoom > 1 ? 'grab' : 'crosshair', touchAction: zoom > 1 ? 'none' : 'pan-y' }}
+        style={{ touchAction: zoomed ? 'none' : 'pan-y' }}
       >
+        {/* **viewBox 고정** — 확대해도 가격/거래량 영역 높이가 변하지 않는다(개정 7) */}
         <svg
           className={styles.svg}
-          viewBox={dynamicViewBox}
+          viewBox={`0 0 ${CVB_W} ${CVB_H}`}
           preserveAspectRatio="none"
           role="img"
           aria-label={ariaLabel}
@@ -395,8 +427,8 @@ export function CandleChart({
             <line
               key={`grid-${t.price}`}
               className={styles.grid}
-              x1={offsetX} y1={t.y}
-              x2={offsetX + visibleW} y2={t.y}
+              x1={0} y1={t.y}
+              x2={CVB_W} y2={t.y}
               vectorEffect="non-scaling-stroke"
             />
           ))}
@@ -404,8 +436,8 @@ export function CandleChart({
           {/* ── 가격 영역 배경 구분선 ── */}
           <line
             className={styles.divider}
-            x1={offsetX} y1={PRICE_H}
-            x2={offsetX + visibleW} y2={PRICE_H}
+            x1={0} y1={PRICE_H}
+            x2={CVB_W} y2={PRICE_H}
             vectorEffect="non-scaling-stroke"
           />
 
@@ -463,8 +495,8 @@ export function CandleChart({
             )
           })}
 
-          {/* ── 손절/익절/기준 수평선 — viewBox 전체 폭에 그린다 ──
-              기준선(anchor)만 실선이다(요구 3) — 손절·익절은 "앞으로의 선"이고
+          {/* ── 손절/익절/기준 수평선 ──
+              기준선(anchor)만 실선이다(개정 6 요구 3) — 손절·익절은 "앞으로의 선"이고
               기준선은 "이미 일어난 사실"이라 시각적으로 갈라야 한다. */}
           {geo.hLines.map((h) => (
             <line
@@ -472,25 +504,25 @@ export function CandleChart({
               className={
                 h.kind === 'stop' ? styles.hStop : h.kind === 'tp' ? styles.hTp : styles.hAnchor
               }
-              x1={offsetX} y1={h.y}
-              x2={offsetX + visibleW} y2={h.y}
+              x1={0} y1={h.y}
+              x2={CVB_W} y2={h.y}
               strokeDasharray={h.kind === 'anchor' ? undefined : '4 3'}
               vectorEffect="non-scaling-stroke"
             />
           ))}
 
-          {/* ── 크로스헤어 (맨 앞 · 요구 4) ── */}
+          {/* ── 크로스헤어 (맨 앞 · 개정 6 요구 4) ── */}
           {hover != null && (
             <g className={styles.crosshair} aria-hidden="true">
               <line
-                x1={hoverX} y1={0}
-                x2={hoverX} y2={CVB_H}
+                x1={cx(cursor!.idx)} y1={0}
+                x2={cx(cursor!.idx)} y2={CVB_H}
                 vectorEffect="non-scaling-stroke"
                 strokeDasharray="3 3"
               />
               <line
-                x1={offsetX} y1={cursor!.y}
-                x2={offsetX + visibleW} y2={cursor!.y}
+                x1={0} y1={cursor!.y}
+                x2={CVB_W} y2={cursor!.y}
                 vectorEffect="non-scaling-stroke"
                 strokeDasharray="3 3"
               />
@@ -509,23 +541,23 @@ export function CandleChart({
                   ? styles.hLabelTp
                   : styles.hLabelAnchor
             }`}
-            style={{ top: overlayPct(h.y) }}
+            style={{ top: yPct(h.y) }}
             aria-hidden="true"
           >
             {h.label}
           </span>
         ))}
 
-        {/* HTML overlay: 오른쪽 가격축 (요구 5) */}
+        {/* HTML overlay: 오른쪽 가격축 (개정 6 요구 5) */}
         <div className={styles.priceAxis} aria-hidden="true">
           {geo.priceTicks.map((t) => (
-            <span key={t.price} className={styles.priceTick} style={{ top: overlayPct(t.y) }}>
+            <span key={t.price} className={styles.priceTick} style={{ top: yPct(t.y) }}>
               {t.label}
             </span>
           ))}
         </div>
 
-        {/* HTML overlay: 크로스헤어 툴팁 (요구 4) */}
+        {/* HTML overlay: 크로스헤어 툴팁 (개정 6 요구 4) */}
         {hover != null && (
           <div
             className={styles.tooltip}
@@ -553,7 +585,7 @@ export function CandleChart({
         )}
       </div>
 
-      {/* 날짜축 (요구 6) — 확대·이동하면 보이는 구간의 날짜만 다시 고른다 */}
+      {/* 날짜축 (개정 6 요구 6) */}
       <div className={styles.dateAxis} aria-hidden="true">
         {dateTicks.map((t) => (
           <span
@@ -569,8 +601,10 @@ export function CandleChart({
         ))}
       </div>
 
-      {/* 거래량 라벨 */}
-      <div className={styles.volLabel} aria-hidden="true">거래량 {zoom > 1 ? '· Ctrl+휠로 줌, 드래그로 이동' : '· Ctrl+휠로 줌'}</div>
+      {/* 조작 안내 */}
+      <div className={styles.volLabel} aria-hidden="true">
+        거래량 · Ctrl+휠로 줌{canPan ? ', 드래그로 이동' : ''}
+      </div>
     </div>
   )
 }

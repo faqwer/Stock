@@ -35,8 +35,13 @@ export const PRICE_H = 150
 export const VOL_H = 50
 export const CVB_H = PRICE_H + VOL_H
 
-/** 위아래 여백 — 라인이 테두리에 닿으면 잘려 보인다 */
-export const PAD = 6
+/**
+ * 위아래 여백 — 라인이 테두리에 닿으면 잘려 보인다.
+ *
+ * 개정 7 에서 6 → 10 으로 넓혔다. 줌이 "보이는 구간의 고가·저가로 y축을 다시 잡는"
+ * 방식이 되면서 봉이 항상 위아래 끝에 닿게 됐다 — 숨 쉴 틈이 필요하다(사용자 요구).
+ */
+export const PAD = 10
 /** 오른쪽 여백 — 가격축 눈금이 여기 붙는다(개정 전에는 손절/익절 라벨 자리였다) */
 export const PAD_RIGHT = 60
 
