@@ -1,0 +1,52 @@
+# 자주 쓰는 명령
+
+> `CLAUDE.md` 에서 분리했다(2026-08-24 · 감량 스펙 B안). **명령을 실행하기 직전에 이 문서를 연다.**
+> 회귀 테스트는 **선행 빌드가 있는 것들이 있다** — 빼먹으면 옛 산출물을 검사하고 통과한다.
+
+```bash
+# 시세 단건
+node --env-file=.env scripts/get-price.mjs 005930 KOSPI
+
+# 장전 지표 / 스크리닝
+node --env-file=.env scripts/market-indicators.mjs
+node --env-file=.env scripts/screen-candidates.mjs --regime UPTREND
+
+# 엔진 (드라이런 — 주문 전송 없음. positions·daily-risk는 *.dryrun.json으로 갈린다.
+#        trades.jsonl은 공유하되 레코드의 dryRun 표식으로 구분한다)
+node --env-file=.env engine/daemon.mjs --dry-run
+
+# 드라이런 장후 처리 (--dry-run 없으면 실거래 상태를 건드린다)
+node --env-file=.env scripts/settle-day.mjs --dry-run
+node --env-file=.env scripts/rollover-lines.mjs --dry-run
+node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만, 저장 안 함
+
+# 캔들 수집 (일/주/월봉 — 보유+포착. 정산이 자동으로 부르므로 평소엔 직접 안 친다)
+node --env-file=.env scripts/fetch-candles.mjs                    # KIS 5회/종목 · 약 2분
+node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종목만, 로컬에만
+
+# 연동 점검
+node --env-file=.env scripts/kakao-test.mjs
+node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS·명령큐·전략·감시자)
+node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
+
+# 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
+node scripts/test-gate.mjs                # 125건. 선행: npm --prefix gui run build:main
+                                          #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
+node scripts/test-supabase-mirror.mjs     # 305건 (약 17초 — selftest 자식 프로세스 3회 포함)
+node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main
+                                          #   (QR payload 케이스가 gui/dist/main/qrOnboarding.js를 읽는다)
+node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glossary.json을 직접 읽는다
+node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
+node scripts/test-track-record.mjs        # 74건. 선행: npm --prefix frontend install
+                                          #   (esbuild로 .ts를 메모리에서 import — 빌드 산출물이 안 남는다)
+node scripts/test-candle-geometry.mjs     # 64건(32케이스 × 2사본). 선행: npm --prefix frontend install
+                                          #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
+node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run build:main
+                                          #   (gui/dist/main/candles.js 에서 readCandles 를 꺼내 path traversal 검증)
+```
+
+---
+
+## 면책
+
+본 문서는 개발·운영 명령 모음이며 투자 자문이 아니다. 모의투자 성과는 실거래를 보장하지 않는다.
