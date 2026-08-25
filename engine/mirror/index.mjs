@@ -364,6 +364,10 @@ async function drainOnce() {
       // 0008 v8 — 데몬이 markHeartbeat({isTradingDay}) 로 심는다. 아직 못 심은 부팅 초에는
       // undefined 라 map 이 null 로 저장 → 감시자 SQL 에서 무경보 방향.
       isTradingDay: state.slots.heartbeat.isTradingDay,
+      // ★ tick 이 마지막으로 **정상 완료**한 시각. 이 값이 `last_seen_at` 이 된다 —
+      //   드레인 시각을 쓰면 tick 이 hang 이어도 하트비트가 계속 살아 있는 것처럼 보인다
+      //   (2026-08-25). 데몬이 안 심으면 map 이 현재 시각으로 폴백한다(호환).
+      tickAt: state.slots.heartbeat.tickAt,
     })
     await upsert(cfg, 'daemon_heartbeat', [row], 'id')
     state.lastHeartbeatAt = now

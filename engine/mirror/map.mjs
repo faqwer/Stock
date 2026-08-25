@@ -317,10 +317,25 @@ export function heartbeatRow({
   pid,
   activeStrategyKey,
   isTradingDay,
+  tickAt,
 }) {
   return {
     id: 1,
-    last_seen_at: new Date().toISOString(),
+    // ★ **`last_seen_at` 은 tick 의 생존을 말한다** (2026-08-25).
+    //
+    //   예전에는 여기서 `new Date()` 를 찍었다. 그런데 이 함수를 부르는 드레인은 **독립
+    //   `setTimeout` 루프**이고 `state.slots.heartbeat` 는 push 후에도 지워지지 않는다 —
+    //   그래서 데몬의 `tick()` 이 `await` 에 매달려 손절 감시가 멎어도, 드레인은 30초마다
+    //   돌며 **새 타임스탬프를 계속 올렸다.** 웹과 감시자(v7)는 그동안 "살아 있음" 으로
+    //   봤고, 경보는 영원히 나가지 않았다.
+    //
+    //   이제 데몬이 tick 을 **정상 완료**할 때 심어 주는 시각을 쓴다. 미러가 죽으면 값
+    //   자체가 안 올라가므로, 이 컬럼은 **tick 생존 ∧ 미러 생존** 이 된다 — 그것이
+    //   "데몬이 제 일을 하고 있다" 의 정확한 정의다.
+    //
+    //   폴백(`new Date()`)은 호환용이다: 부팅 직후 아직 tickAt 이 없는 짧은 구간과,
+    //   이 필드를 심지 않는 옛 호출부를 위한 것이다.
+    last_seen_at: typeof tickAt === 'string' && tickAt ? tickAt : new Date().toISOString(),
     daemon_version: String(daemonVersion),
     schema_version: Number(schemaVersion) || 0,
     mode: String(mode),

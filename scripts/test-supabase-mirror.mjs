@@ -864,6 +864,37 @@ ok('★★ v8 확장 후에도 감시자 컬럼은 여전히 payload 에서 빠�
   !('stale_alerted_at' in hbRowV8True) && !('last_alive_check_at' in hbRowV8True),
   Object.keys(hbRowV8True).join(','))
 
+// ── tickAt → last_seen_at (2026-08-25 · 하트비트가 tick 생존을 말한다)
+//
+// ★ 예전에는 heartbeatRow 가 `new Date()` 를 찍었다. 드레인은 독립 setTimeout 이고
+//   slots.heartbeat 은 push 후에도 안 지워지므로, tick 이 hang 이어도 30초마다 새
+//   타임스탬프가 올라가 **웹과 감시자(v7)가 "살아 있음" 으로 봤다.** 이 두 케이스가
+//   그 회귀를 잡는다.
+{
+  const base = {
+    daemonVersion: 't', schemaVersion: 8, mode: 'paper', dryRun: false,
+    running: true, startedAt: null, pid: 1, activeStrategyKey: null, isTradingDay: true,
+  }
+  const stamped = '2026-08-25T01:23:45.000Z'
+  eq('★★ tickAt 이 있으면 그 값이 last_seen_at 이 된다 (드레인 시각이 아니다)',
+    map.heartbeatRow({ ...base, tickAt: stamped }).last_seen_at, stamped)
+
+  // 부팅 직후·구버전 호출부 호환. 값이 없으면 종전대로 현재 시각.
+  const before = Date.now()
+  const fellBack = map.heartbeatRow(base).last_seen_at
+  const after = Date.now()
+  const ms = Date.parse(fellBack)
+  ok('tickAt 이 없으면 현재 시각으로 폴백한다 (호환)',
+    Number.isFinite(ms) && ms >= before - 1000 && ms <= after + 1000, fellBack)
+
+  // 빈 문자열·비문자열은 스탬프로 인정하지 않는다 — 잘못된 값이 하트비트를 얼리면
+  // 데몬이 살아 있는데 감시자가 오경보를 낸다.
+  ok('빈 tickAt 은 폴백한다 (잘못된 값이 하트비트를 얼리지 않는다)',
+    Number.isFinite(Date.parse(map.heartbeatRow({ ...base, tickAt: '' }).last_seen_at)))
+  ok('숫자 tickAt 도 폴백한다',
+    Number.isFinite(Date.parse(map.heartbeatRow({ ...base, tickAt: 12345 }).last_seen_at)))
+}
+
 // ── 축 2: isTradingDay 값 전달 (boolean → boolean · undefined/null → null 안전)
 eq('isTradingDay:false 도 그대로 실린다 (주말·공휴일 하트비트)',
   map.heartbeatRow({

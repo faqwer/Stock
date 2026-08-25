@@ -1305,7 +1305,10 @@ async function main() {
   // 첫 드레인(flushMs=2초)이 첫 tick 보다 먼저 도착할 수 있고, `phase===HOLIDAY|PRE_MARKET`
   // 에서는 tick 이 line 364 markHeartbeat 에 도달조차 못 한다 — 부팅 스탬프가 없으면 v8
   // 마이그레이션 직후 하루 종일 is_trading_day=null 로 남아 감시자가 판정 불가 상태가 된다.
-  markHeartbeat({ isTradingDay: isTradingDay() })
+  // ★ `tickAt` 초기값도 여기서 심는다 (2026-08-25). 없으면 map 이 드레인 시각으로 폴백하는데,
+  //   그러면 **첫 tick 이 hang 인 경우 하트비트가 영원히 싱싱해 보인다** — 부팅 스탬프를
+  //   박아 두면 그 구간부터 시각이 멈춘다. 첫 tick 이 정상 완료하면 곧바로 덮인다.
+  markHeartbeat({ isTradingDay: isTradingDay(), tickAt: new Date().toISOString() })
   // 부팅 시 1회 전략·설정 push (§④ S2). GUI 편집 UI 가 붙는 S3 부터 편집마다 갱신된다.
   // upsert 라 재기동 시 재실행 안전. 로드 실패면 null 이라 markStrategies/markSettings 가
   // 조용히 스킵한다(guard).
@@ -1368,6 +1371,14 @@ async function main() {
     writeHeartbeat()
     try {
       await tick()
+      // ★ **tick 이 정상 완료했을 때만 심는다** — 이 값이 클라우드의 `last_seen_at` 이 된다
+      //   (2026-08-25). 예전에는 미러 드레인이 자기 시각을 찍어서, tick 이 hang 이어도
+      //   웹과 감시자(v7)가 "살아 있음" 으로 봤다.
+      //
+      //   **예외로 끝난 바퀴는 심지 않는다(fail-closed).** 하트비트는 "손절 감시가 돌고
+      //   있다" 를 말하는 값이고, tick 이 던졌으면 그 바퀴는 감시를 못 했다 — 반복되면
+      //   경보가 나는 쪽이 맞다.
+      markHeartbeat({ tickAt: new Date().toISOString() })
     } catch (e) {
       log(`tick 예외: ${e instanceof Error ? e.stack : String(e)}`)
     }
