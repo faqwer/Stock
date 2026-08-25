@@ -37,6 +37,9 @@ export const CHANNELS = {
   dailyRiskRead: 'daily-risk:read',
   signalsRead: 'signals:read',
   fillsRead: 'fills:read',
+  positionsRead: 'positions:read',
+  watchlistRead: 'watchlist:read',
+  ordersRead: 'orders:read',
 } as const
 
 export interface DaemonApi {
@@ -186,6 +189,16 @@ export interface FillsApi {
 }
 
 /**
+ * 통합 보드 조회 (§5) — 보유·포착·오늘 주문. **읽기 전용.**
+ *
+ * `positions`·`watchlist` 는 스냅샷(장후 기준)이 아니라 미러를 읽는다 — 포착 종목의
+ * 현재가는 로컬 파일에 아예 없다(데몬이 미러에만 밀어 올린다).
+ */
+export interface BoardApi {
+  read(dryRun: boolean): Promise<unknown>
+}
+
+/**
  * 전략·활성 매핑 편집 표면 (§④ S3).
  *
  * `read()` 는 시크릿을 담지 않는다(전략 파라미터는 시크릿이 아니다). `save()`·`saveMapping()`
@@ -272,6 +285,18 @@ const fills: FillsApi = {
   read: (dryRun) => ipcRenderer.invoke(CHANNELS.fillsRead, { dryRun }),
 }
 
+const positions: BoardApi = {
+  read: (dryRun) => ipcRenderer.invoke(CHANNELS.positionsRead, { dryRun }),
+}
+
+const watchlist: BoardApi = {
+  read: (dryRun) => ipcRenderer.invoke(CHANNELS.watchlistRead, { dryRun }),
+}
+
+const orders: BoardApi = {
+  read: (dryRun) => ipcRenderer.invoke(CHANNELS.ordersRead, { dryRun }),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
@@ -286,3 +311,6 @@ contextBridge.exposeInMainWorld('operatingRules', operatingRules)
 contextBridge.exposeInMainWorld('dailyRisk', dailyRisk)
 contextBridge.exposeInMainWorld('signals', signals)
 contextBridge.exposeInMainWorld('fills', fills)
+contextBridge.exposeInMainWorld('positionsBoard', positions)
+contextBridge.exposeInMainWorld('watchlistBoard', watchlist)
+contextBridge.exposeInMainWorld('ordersBoard', orders)

@@ -1,19 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import Disclaimer from './shared/components/Disclaimer'
-import FillLog from './shared/components/FillLog'
 import MarketPulseCard from './shared/components/MarketPulseCard'
 import OperatingRulesCard from './shared/components/OperatingRulesCard'
 import DailyRiskCard from './shared/components/DailyRiskCard'
 import SignalRadarCard from './shared/components/SignalRadarCard'
 import { TrackRecordCard } from './shared/components/TrackRecordCard'
+import { PortfolioBoard } from './shared/components/PortfolioBoard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
-import PositionList from './shared/components/PositionList'
 import RegimeBadge from './shared/components/RegimeBadge'
-import StockDetail, { type DetailTarget } from './shared/components/StockDetail'
 import ThemeToggle from './shared/components/ThemeToggle'
-import TradeLog from './shared/components/TradeLog'
-import WatchlistPanel from './shared/components/WatchlistPanel'
 import { useTheme } from './shared/hooks/useTheme'
 // 레이아웃 CSS도 웹과 공유한다 — 카드·그리드·배지 마크업을 두 벌 유지하지 않는다.
 import sharedStyles from './shared/App.module.css'
@@ -36,6 +32,8 @@ import { useOperatingRules } from './hooks/useOperatingRules'
 import { useDailyRisk } from './hooks/useDailyRisk'
 import { useSignals } from './hooks/useSignals'
 import { useFills } from './hooks/useFills'
+import { useBoard } from './hooks/useBoard'
+import { useNow } from './hooks/useNow'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
 
@@ -60,21 +58,12 @@ import { useSnapshot } from './hooks/useSnapshot'
  * 읽지 않게 되어 읽는 사람 없는 데이터를 커밋하고 있었다), 코드 루트의
  * `frontend/public/state/`에 남아 있던 위치도 단계 2.5 S1에서 데이터 루트로 옮겼다 —
  * 설치본에는 `frontend/`가 없다.
- * 장중 포지션은 추가로 `window.daemon.status()`의 라이브 오버레이로 갱신되므로(위 useMemo)
- * "보유 포지션" 카드는 스냅샷 폴링 주기보다도 더 자주 최신화된다.
+ * **보유·포착은 통합 보드가 Supabase 에서 직접 읽는다**(§5 · 2026-08-25) — 스냅샷 오버레이가
+ * 아니다. 스냅샷은 국면·포트폴리오 요약과 드라이런 배너 판정에만 남아 있다.
  *
  * 드라이런 배지·배너는 원본 그대로 유지한다 — 배지 없이 드라이런 포지션을 표시하지
  * 않는 것은 불변식이다.
  */
-type Selected = { kind: 'position' | 'watch'; ticker: string } | null
-
-/** unix ISO → 'HH:MM:SS'. 낡음을 숨기지 않으려면 브라우저 fetch 시각이 아니라 원천 시각을 쓴다. */
-function clock(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  return Number.isFinite(d.getTime()) ? d.toLocaleTimeString('ko-KR', { hour12: false }) : '—'
-}
-
 export default function App() {
   const [theme, setTheme] = useTheme()
   const snapshot = useSnapshot()
@@ -94,7 +83,9 @@ export default function App() {
   const dailyRisk = useDailyRisk(riskDryRun)
   const signals = useSignals(riskDryRun)
   const fillsState = useFills(riskDryRun)
-  const [selected, setSelected] = useState<Selected>(null)
+  const board = useBoard(riskDryRun)
+  // 보드가 포착 시세의 신선도("N분 전")를 표시하는 데 쓴다. 네트워크 호출이 아니다.
+  const nowMs = useNow()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
   const [qrOpen, setQrOpen] = useState(false)
@@ -165,18 +156,6 @@ export default function App() {
     }
   }, [snapshot, live])
 
-  // 티커만 들고 있다가 렌더 시점의 데이터에서 찾는다 — 병합된 배열을 쓰므로 상세 뷰의
-  // 손절선·트레일링선도 장중 갱신값을 반영한다.
-  // 종목이 사라지면(정산으로 청산) target이 null이 되어 패널이 닫힌다.
-  const target = useMemo<DetailTarget | null>(() => {
-    if (!selected || !data) return null
-    if (selected.kind === 'position') {
-      const p = data.positions.find((x) => x.ticker === selected.ticker)
-      return p ? { kind: 'position', position: p } : null
-    }
-    const w = data.watchlist.find((x) => x.ticker === selected.ticker)
-    return w ? { kind: 'watch', item: w } : null
-  }, [selected, data])
 
   return (
     <div className={sharedStyles.shell}>
@@ -291,51 +270,24 @@ export default function App() {
               {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 바로 아래(스펙 §3.7). */}
               <MarketPulseCard />
 
+              {/* 보유·포착 통합 보드 — 기존 4개 섹션(보유 포지션·오늘 체결·오늘 주문·
+                  전략 포착 종목)을 대체한다(§5). 셋이 스냅샷(장후 기준)이라 장중에는 오늘을
+                  말하지 못했고, 포착 종목의 현재가는 로컬 파일에 아예 없었다.
+                  ★ 오버레이가 아니라 **리스트 옆 인라인 패널**이다(2026-08-25 사용자 지시). */}
               <section className={sharedStyles.section}>
                 <h2 className={sharedStyles.sectionTitle}>
-                  보유 포지션
-                  {/* 기준 시각은 positions 파일의 updatedAt이다. 브라우저 fetch 시각을 쓰면
-                      낡음이 숨는다. */}
-                  {live && (
-                    <span className={sharedStyles.sectionMeta}>
-                      {live.running
-                        ? `장중 실시간 · ${clock(live.positionsUpdatedAt)} 기준`
-                        : `마지막 기록 ${clock(live.positionsUpdatedAt)}`}
-                      {live.positionsSource === 'dryrun' && (
-                        <span className={sharedStyles.dryRunBadge}>DRY RUN</span>
-                      )}
-                    </span>
-                  )}
+                  보유 · 포착
+                  <span className={sharedStyles.sectionMeta}>
+                    60초 폴링
+                    {riskDryRun && <span className={sharedStyles.dryRunBadge}>DRY RUN</span>}
+                  </span>
                 </h2>
-                <PositionList
-                  positions={data.positions}
-                  onSelect={(ticker) => setSelected({ kind: 'position', ticker })}
+                <PortfolioBoard
+                  positions={board.positions}
+                  watchlist={board.watchlist}
+                  now={nowMs}
+                  activity={{ fills: fillsState.fills, orders: board.todayOrders.rows }}
                 />
-              </section>
-
-              <section className={sharedStyles.section}>
-                <h2 className={sharedStyles.sectionTitle}>
-                  오늘 체결
-                  {live && <span className={sharedStyles.sectionMeta}>장후 기준</span>}
-                </h2>
-                <FillLog fills={data.todayFills ?? []} />
-              </section>
-
-              <section className={sharedStyles.grid2}>
-                <div>
-                  <h2 className={sharedStyles.sectionTitle}>
-                    오늘 주문
-                    {live && <span className={sharedStyles.sectionMeta}>장후 기준</span>}
-                  </h2>
-                  <TradeLog trades={data.todayTrades} />
-                </div>
-                <div>
-                  <h2 className={sharedStyles.sectionTitle}>전략 포착 종목</h2>
-                  <WatchlistPanel
-                    items={data.watchlist}
-                    onSelect={(ticker) => setSelected({ kind: 'watch', ticker })}
-                  />
-                </div>
               </section>
 
               {/* 오늘의 리스크 소진 현황 — 한도에 닿으면 신규 진입이 막히므로 위쪽이다. */}
@@ -372,23 +324,6 @@ export default function App() {
 
               <Disclaimer text={data.disclaimer} />
             </main>
-          )}
-
-          {target && data && (
-            <StockDetail
-              target={target}
-              // 목록 헤더(위 "보유 포지션" 섹션)와 **같은 문구**를 넘긴다. 상세 패널이
-              // 출처를 따로 추측하면 같은 화면에서 두 문구가 어긋난다.
-              priceSource={
-                live?.positions
-                  ? live.running
-                    ? `장중 실시간 · ${clock(live.positionsUpdatedAt)} 기준`
-                    : `마지막 기록 ${clock(live.positionsUpdatedAt)}`
-                  : '장후 기준'
-              }
-              disclaimer={data.disclaimer}
-              onClose={() => setSelected(null)}
-            />
           )}
 
           {/* QR은 열려 있는 동안만 존재한다 — 닫으면 언마운트되어 payload가 메모리에 남지 않는다. */}

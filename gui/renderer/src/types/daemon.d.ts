@@ -119,7 +119,106 @@ declare global {
     fills: {
       read(dryRun: boolean): Promise<FillsResult>
     }
+    /**
+     * 통합 보드 조회 (§5) — 보유·포착·오늘 주문.
+     *
+     * **스냅샷(장후 기준)이 아니라 미러를 읽는다.** 포착 종목의 현재가는 로컬 파일에
+     * 아예 없다 — 데몬이 markWatchPrice() 로 미러에만 밀어 올린다.
+     */
+    positionsBoard: {
+      read(dryRun: boolean): Promise<RowsResult<PositionRow>>
+    }
+    watchlistBoard: {
+      read(dryRun: boolean): Promise<RowsResult<WatchlistRow>>
+    }
+    ordersBoard: {
+      read(dryRun: boolean): Promise<RowsResult<OrderRow>>
+    }
   }
+}
+
+/** 보드 IPC 공통 반환 — gui/main/board.ts 와 정합. */
+export interface RowsResult<T> {
+  rows: T[] | null
+  error: string | null
+}
+
+export interface TrailingStopRow {
+  activateAtPct?: number
+  trailPct?: number
+  active?: boolean
+  peakPrice?: number
+}
+// ↑ **jsonb 안은 camelCase 다.** 컬럼명은 snake_case 지만 값은 엔진이 쓴 객체가
+//   그대로 들어간다(engine/risk.mjs). 웹 `lib/types.ts` 의 TrailingStop 과 같은 형태여야 한다.
+
+/** Supabase `positions` 행. */
+export interface PositionRow {
+  ticker: string
+  dry_run: boolean
+  name: string | null
+  market: string | null
+  qty: number
+  avg_price: number
+  last_price: number | null
+  entry_date: string | null
+  holding_days: number | null
+  /** null = 손절 감시 없음. **화면이 크게 알려야 한다.** */
+  stop_loss: number | null
+  take_profit_1: number | null
+  take_profit_2: number | null
+  trailing_stop: TrailingStopRow | null
+  /** 미체결 주문 부착 = 손절·익절 판정 스킵 상태. */
+  pending: boolean
+  strategy_key: string | null
+  rationale: string | null
+  updated_at: string
+}
+
+/** Supabase `watchlist` 행. */
+export interface WatchlistRow {
+  ticker: string
+  dry_run: boolean
+  name: string | null
+  market: string | null
+  added_at: string
+  source: string | null
+  rationale: string | null
+  strategy_tag: string | null
+  entry_min_price: number | null
+  entry_max_price: number | null
+  /** 진입 트리거가(v11). `entry_min_price` 와 다른 값이다 — v11 미적용 DB 는 키가 없다. */
+  trigger_price?: number | null
+  stop_loss: number | null
+  take_profit_1: number | null
+  take_profit_2: number | null
+  risk_reward: number | null
+  budget_krw: number | null
+  /** 포착 당시 가격. 데몬이 처음 조회한 시점에 확정하고 이후 덮지 않는다. */
+  captured_price: number | null
+  /** 최근 조회가(60초 폴링). */
+  last_price: number | null
+  last_price_at: string | null
+  gate_status: string | null
+  gate_reason: string | null
+  gate_checked_at: string | null
+}
+
+/** Supabase `orders` 행. */
+export interface OrderRow {
+  id: number
+  client_key: string
+  ticker: string
+  side: string
+  qty: number
+  /** 시장가면 null. */
+  price: number | null
+  market_order: boolean
+  ord_no: string | null
+  reason: string | null
+  strategy_tag: string | null
+  dry_run: boolean
+  placed_at: string
 }
 
 /** `fills:read` 반환 행 — gui/main/fills.ts 와 정합. */

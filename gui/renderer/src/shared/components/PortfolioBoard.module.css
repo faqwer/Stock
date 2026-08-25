@@ -1,0 +1,237 @@
+/* PortfolioBoard — 2단 보드
+   ≥1024px: 좌(상하분할) + 우(상세) 나란히
+   <1024px: 세로 스택(보유 → 포착 → 상세)
+   색·크기는 전부 index.css 토큰 참조 — 하드코딩 금지 */
+
+/* ── 전체 레이아웃 ─────────────────────────────────────── */
+.board {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+@media (min-width: 1024px) {
+  .board {
+    flex-direction: row;
+    align-items: stretch;
+    /* 좌:우 = 1:2. 보드 높이를 못박아 선택을 바꿔도 화면이 튀지 않게 한다.
+       뷰포트에 맞추되(vh) 대형 모니터에서 지나치게 커지지 않게 상한(54rem)을 둔다.
+       min-height 는 짧은 화면에서 콘텐츠가 짓눌리지 않게 하한을 유지한다.
+       **좁은 화면·모바일은 이 media 밖의 자연 스택 흐름을 따른다** — 고정하지 않는다. */
+    gap: 1rem;
+    height: min(82vh, 54rem);
+    min-height: 34rem;
+  }
+}
+
+/* ── 좌측: 상하 분할 ───────────────────────────────────── */
+.left {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+@media (min-width: 1024px) {
+  .left {
+    flex: 1 1 0;
+    min-width: 0;
+    /* 두 섹션이 보드 높이를 정확히 반반 나눠 갖는다 — 아래 .section 이 flex:1 1 0 */
+  }
+}
+
+/* ── 섹션(보유 / 포착) ─────────────────────────────────── */
+.section {
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  /* 내부 스크롤: 리스트가 길어져도 다른 섹션·상세를 밀지 않는다 */
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 1024px) {
+  .section {
+    /* 정확히 반반 — max-height 대신 flex 로 나눈다 */
+    flex: 1 1 0;
+    min-height: 0;
+  }
+}
+
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem 0.5rem;
+  flex-shrink: 0;
+}
+
+.sectionTitle {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.sectionMeta {
+  font-size: 0.6875rem;
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.sectionBody {
+  overflow-y: auto;
+  flex: 1;
+  padding: 0 0.5rem 0.5rem;
+  /* 스크롤바는 숨기고 드래그(useDragScroll)·휠·터치 스와이프로 움직인다.
+     스크롤바 폭이 리스트를 흔들어 보이는 것을 막는다. */
+  scrollbar-width: none; /* Firefox */
+  /* 끝까지 스크롤한 뒤에는 부모(페이지)로 스크롤을 넘긴다 — 리스트 안에 갇히지 않게
+     (사용자 요구 2 · 2026-08-24). 기본값 auto 가 곧 체이닝이라 선언을 두지 않는다.
+     드래그 스크롤(useDragScroll)은 scrollTop 직접 대입이라 훅이 따로 체이닝한다. */
+  /* 마우스로 잡아서 당길 수 있음을 시각으로 알린다 */
+  cursor: grab;
+  /* 터치 세로 팬 허용 · 드래그 스크롤 훅이 좌우 팬을 안 다뤄서 pan-y 로 고정 */
+  touch-action: pan-y;
+}
+
+.sectionBody::-webkit-scrollbar {
+  display: none; /* WebKit */
+}
+
+.sectionEmpty {
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+  padding: 0.75rem 0.5rem;
+}
+
+.sectionError {
+  font-size: 0.75rem;
+  color: var(--color-danger);
+  padding: 0.75rem 0.5rem;
+}
+
+/* ── 리스트 행 ─────────────────────────────────────────── */
+/* 종목명 + 등락률 한 줄. 클릭 시 배경 변화. 선택 시 강조. */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.5rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.1s;
+  min-height: 2.25rem;
+  border: 1.5px solid transparent;
+}
+
+.row:hover {
+  background: var(--color-surface-hover);
+}
+
+.rowSelected {
+  background: var(--color-accent-soft-bg);
+  border-color: var(--color-accent);
+}
+
+.rowSelected:hover {
+  background: var(--color-accent-soft-bg);
+}
+
+.rowName {
+  font-size: 0.8125rem;
+  color: var(--color-text-primary);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowSub {
+  font-size: 0.6875rem;
+  color: var(--color-text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rowPct {
+  font-family: var(--font-numeric);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--color-text-faint);
+}
+
+.rowPctUp {
+  color: var(--color-up);
+}
+
+.rowPctDown {
+  color: var(--color-down);
+}
+
+.rowLeft {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+  flex: 1;
+}
+
+/* ── 우측 상세 패널 ────────────────────────────────────── */
+.right {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .right {
+    /* 좌:우 = 1:2. 우측이 상세 내용을 스크롤 없이 전부 담는다.
+       보드 높이는 우측의 자연 높이로 결정되고, 좌측은 그 높이를 받아 절반씩 나눈다. */
+    flex: 2 1 0;
+    min-width: 0;
+  }
+}
+
+.detail {
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  height: 100%;
+  min-height: 20rem;
+}
+
+@media (min-width: 1024px) {
+  .detail {
+    /* 보드 높이가 고정이라 우측 콘텐츠가 어쩌다 넘칠 수 있다(경고 배너 · 트레일링 · 긴 근거 조합).
+       그때만 조용히 스크롤한다 — 스크롤바는 리스트와 같은 방식으로 숨긴다.
+       평소에는 넘치지 않아 스크롤이 시각적으로 드러나지 않는다. */
+    overflow-y: auto;
+    min-height: 0;
+    scrollbar-width: none; /* Firefox */
+    /* 리스트와 마찬가지로 마우스 드래그로 잡아 스크롤 가능 (useDragScroll) */
+    cursor: grab;
+    touch-action: pan-y;
+  }
+  .detail::-webkit-scrollbar { display: none; } /* WebKit */
+}
+
+/* 빈 상태 */
+.detailEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 12rem;
+  color: var(--color-text-faint);
+  font-size: 0.875rem;
+}
