@@ -69,6 +69,42 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 데몬 hang 방어 3종 (2026-08-25)
+
+`3f58636` (E-5 타임아웃) · `58d938d` (하트비트) · `4e74e25` (GUI 감시) — 스펙
+[`archive/WORK-2026-08-25-getprice-timeout.md`](archive/WORK-2026-08-25-getprice-timeout.md) ·
+[`archive/WORK-2026-08-25-heartbeat-truth.md`](archive/WORK-2026-08-25-heartbeat-truth.md).
+
+**`await fetch` 하나가 데몬을 통째로 멈출 수 있었고, 아무도 몰랐다.** 메인 루프가
+`while (true) { writeHeartbeat(); await tick() }` 직렬이라 응답 없는 호출 하나가 ① 손절·익절
+감시 정지 ② 로컬 하트비트 미갱신 ③ 원격 STOP 불통을 한꺼번에 만든다. **예외가 아니라
+대기라 로그도 안 남는다.**
+
+- **타임아웃 7곳** — `getPrice`(5초) · `getToken`(8초) · 잔고 3종(8초) · 카톡 2종(8초).
+  공통 유틸 `engine/httpTimeout.mjs` 가 값을 파싱한다. **하한 1초 · 상한 60초** —
+  상한이 없으면 `KIS_QUOTE_TIMEOUT_MS=600000` 한 줄로 방어가 무력화된다
+- **잔고는 GET 이라 멱등성 논거가 적용되지 않는다** — 초안이 주문과 잘못 묶었다.
+  `order.mjs`(POST)만 남겨 두고 나머지는 닫았다
+- **하트비트가 엉뚱한 것의 생존을 보고하고 있었다** — `last_seen_at` 이 **미러 드레인
+  시각**이라, tick 이 hang 이어도 독립 타이머가 30초마다 새 타임스탬프를 올렸다
+  (`state.slots.heartbeat` 이 push 후에도 안 지워진다). **웹과 감시자 v7 은 그동안
+  "살아 있음" 으로 봤다.** 이제 tick 정상 완료 시각을 쓴다 — 예외로 끝난 바퀴는 심지
+  않는다(fail-closed)
+- **GUI 가 로컬 카톡으로 알린다**(3분 · 래치 · 드라이런 제외 · **알림만**). 클라우드
+  감시자는 Vault 토큰이 없어 발송하지 못하므로 **지금 유일하게 작동하는 알림 경로**다.
+  대체가 아니라 보완 — GUI 가 떠 있어야 하고, **데몬을 아예 안 띄운 경우는 못 잡는다**(v8 몫)
+- **`price=null` 도 실패로 센다** — KIS 는 `rt_cd=0` 으로도 현재가가 빈 응답을 준다.
+  성공으로 세면 "값을 못 받는데 조용함" 의 절반이 경보 밖으로 빠진다
+- **테스트가 async 를 검증하지 않고 있었다** — `test-gate.mjs` 의 `check()` 가 `fn()`
+  반환값을 버려 **async 테스트가 실행 전에 ✅ 로 찍혔다.** 자동 START 3건이 그 상태였고,
+  늦게 도는 본문이 **실제 카톡 spawn 을 시도한 것까지 관측됐다.** Promise-aware 로 고쳤다
+
+**검증:** 응답하지 않는 로컬 서버로 25건(KIS·카톡 실호출 0) · test-gate 131 ·
+mirror 404 · env-config 79 · account-lock 36 · candles-ipc 42건.
+
+**남은 위험:** tick **전체**는 여전히 무계다(호출 1건만 유계). 워치독은 in-flight 매도
+설계가 선행이라 백로그.
+
 ### 후보 V — 웹·GUI 반응형 탭 재배치 (2026-08-25)
 
 `db937ab` — 스펙
@@ -97,34 +133,6 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 - 면책 문구는 탭마다 반복하지 않고 `운용 원칙` 탭에 한 번만
 
 **KIS 호출 증분 0 · LLM 0 · 새 의존성 0.**
-
-### GUI ↔ 웹 화면 동등화 (2026-08-25)
-
-`949cd0e` · `f9beb59` · `f5a8716` · `9780801` · `c00ed93` — 스펙
-[`archive/WORK-2026-08-25-gui-web-parity.md`](archive/WORK-2026-08-25-gui-web-parity.md) ·
-사용자 결정 3건(원칙 · Supabase 통일 · 오버레이 제거).
-
-**GUI 는 웹 화면의 상위집합이다.** 웹은 밖에서 읽는 자리, GUI 는 데몬 조작 + 웹에 있는 화면
-전부. **웹에 새 화면을 만들면 같은 세션에서 GUI 에도 만든다** — 안 그러면 이 작업이 반복된다.
-
-- **S1~S3 은 없던 화면을 더했다** — 운용 원칙 · 일일 리스크 · 신호 레이더 · 전략 성과(+하위 4개)
-- **S4 는 있던 화면을 바꿨다** — 스냅샷 기반 4개 섹션(보유·오늘 체결·오늘 주문·포착)이
-  통합 보드 하나로. 셋이 "장후 기준" 이라 장중에는 오늘을 말하지 못했고, **포착 종목의
-  현재가는 로컬 파일에 아예 없었다**(데몬이 미러에만 밀어 올린다)
-- **GUI 도 Supabase 를 읽는다**(`gui/main/supabaseRead.ts`) — 로컬 파일은 "다음 기동부터
-  적용될 값", 미러는 "지금 매매에 쓰이는 값" 이라 **의미가 다르다.** 의존성 0(`fetch`) ·
-  main 전용 · 읽기 전용 · 서비스 롤 키는 그 파일을 벗어나지 않는다(번들 JWT 0건 확인)
-- **`daily-risk.json` 으로는 안 된다** — 파일에는 기준자산·현금뿐이고 실현손익·진입횟수·
-  한도도달은 데몬 메모리에서 미러로 바로 나간다. 로컬 경로로 갔으면 S2 에서 막혔다
-- **복제 함정 두 개**: 웹 CSS 의 `--space-*` 는 GUI 에 없어 padding·gap 이 0 으로 접힌다 ·
-  `panels.module.css` 공용 시트도 없어 카드마다 필요한 클래스를 자기 CSS 로 합쳐야 한다
-- **`trailing_stop` jsonb 는 camelCase** — 컬럼명은 snake_case 지만 값은 엔진이 쓴 객체 그대로
-- **`in.(...)` 은 URL 길이 상한(~8KB)에 걸린다** — `ORD_CHUNK=200`. 안 자르면 414 로 죽고
-  그 실패가 삼켜져 전 건의 사유·전략이 빈다
-- 죽은 컴포넌트 6종 제거(`PositionList`·`PositionCard`·`FillLog`·`TradeLog`·`WatchlistPanel`·
-  `StockDetail`) · `useDragScroll` 은 옮기지 않았다(모바일 터치용 · GUI 는 데스크톱)
-
-**KIS 호출 증분 0 · LLM 0 · 새 의존성 0.** 전부 이미 있는 데이터를 읽는다.
 
 ## 면책
 
