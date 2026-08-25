@@ -33,6 +33,8 @@
 - **빈 데이터 루트는 진짜로 비운다.** 테스트가 `mkdir -p state`를 곁들이면 "첫 실행에만 나는" 결함을 덮는다
 - **`extraResources`에서 `supabase/`를 빼지 마라.** 빠져도 미러는 조용히 돌아서(`loadMigrations`가 `[]`) 다음 스키마 변경 때까지 아무도 모른다
 - **`gui/renderer`에는 `--space-*` 토큰이 없다** — 웹 습관으로 쓰면 padding·gap이 0으로 접힌다. GUI CSS는 rem 직접 값이 컨벤션
+- **웹 화면의 가장자리에 고정 요소를 두면 `env(safe-area-inset-*)`를 함께 넣는다.** `frontend/index.html`이 `viewport-fit=cover`라 콘텐츠가 아이폰 홈 인디케이터·노치 **아래까지 간다.** 후보 V 이전에는 고정 요소가 없어 무해했던 부채이고, 하단 탭 레일이 처음으로 밟았다. 폴백값을 반드시 준다(`env(..., 0px)`) — 미지원 브라우저에서 `calc()`가 통째로 무효가 된다
+- **모바일 브라우저 문법은 폴백을 앞에 깐다** — `dvh`는 iOS Safari 15.4+이고, **모르는 브라우저는 선언을 통째로 무시한다**(`height: 100vh; height: 100dvh;` 순서로 쓴다). `justify-content: safe center`처럼 Safari 지원이 늦은 키워드는 아예 피한다 — 가운데 정렬은 양 끝 자식의 `margin-inline: auto`가 전 브라우저에서 같게 동작한다
 - **안전 표시(`StatusBar`·`SafetyBanners`)는 `TabShell`의 고정 헤더가 소유한다 — 새 탭에는 달지 않는다.** 셸 **밖에** 화면을 만들 때만 직접 단다. `live` 배지와 단절 경고는 어느 화면에서도 사라지면 안 된다
 - **용어 사전은 리포 루트 `shared/glossary.json` 한 벌뿐이다 — 트리 안으로 복사하지 마라.** `aka`는 모든 항목에 필수다(선택 필드면 TS 추론이 갈라져 소비자가 컴파일되지 않는다)
 - **Vercel 환경변수를 빈 값으로 등록하면 배너가 침묵한다**(`Number('')`이 0). 배포 주소를 바꾸면 **사본 세 곳을 함께 고친다**: `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL` · `.env`의 `WEB_APP_URL` · Edge Function 시크릿 `WEB_APP_URL`
