@@ -129,6 +129,19 @@ export function premarketRunning(): boolean {
 }
 
 const HEARTBEAT_STALE_MS = 120_000 // 틱은 limiter 대기로 수십 초 걸린다. 오경보는 진짜 경보를 죽인다
+
+/**
+ * 데몬 무응답 **카톡** 임계 (2026-08-25 사용자 결정).
+ *
+ * 화면 배지(`HEARTBEAT_STALE_MS` = 2분)보다 **보수적이다.** 배지는 눈에 보일 때만 비용이
+ * 들지만 카톡은 폰을 울린다 — 오경보가 반복되면 진짜 경보가 무시된다.
+ *
+ * ★ **왜 GUI 가 이 일을 하나.** 데몬이 hang 이면 데몬 스스로는 알릴 수 없고, 클라우드
+ *   감시자(v7)는 Vault 에 카톡 토큰이 없어 발송하지 못한다. GUI 는 **로컬 카톡 토큰**을
+ *   쓰므로 그 제약이 없다. 대신 **GUI 가 떠 있어야만** 동작한다 — PC 전원·절전·GUI 종료는
+ *   못 잡는다. 클라우드 감시자를 대체하지 않고 보완한다(커버 범위가 다르다).
+ */
+const HEARTBEAT_ALERT_MS = 180_000
 const LOG_TAIL_BYTES = 8192
 const LOG_TAIL_LINES = 60
 const LOG_LINE_MAX = 500
@@ -700,6 +713,89 @@ export function _resetAutoStartFiredForTest(): void {
   autoStartFired = null
 }
 
+// ---------------------------------------------------------------------------
+// 데몬 무응답 감시 (2026-08-25)
+// ---------------------------------------------------------------------------
+
+/**
+ * 이번 무응답 구간의 경보를 이미 보냈는가.
+ *
+ * ★ **래치가 곧 중복 방지다.** 폴링이 20초마다 도는데 래치가 없으면 무응답이 이어지는 동안
+ *   카톡이 20초마다 나간다. 감시자 v7 의 `stale_alerted_at` 과 같은 상태 기계다 —
+ *   **데몬이 살아나거나 멈추면 해제**되어 다음 구간에서 다시 울린다.
+ */
+let hangAlerted = false
+
+/** 테스트가 래치를 초기화한다. */
+export function _resetHangAlertedForTest(): void {
+  hangAlerted = false
+}
+
+/**
+ * 데몬 무응답 1회 판정 + 카톡. `setInterval(20s)` 이 자동 START 와 함께 호출한다.
+ *
+ * **왜 GUI 인가 —** 데몬이 hang 이면 스스로 알릴 수 없고, 클라우드 감시자(v7)는 Vault 에
+ * 카톡 토큰이 없어 발송하지 못한다. GUI 는 로컬 토큰을 쓰므로 그 제약이 없다.
+ * 대신 **GUI 가 떠 있어야만** 동작한다(PC 전원·절전·GUI 종료는 못 잡는다) — 클라우드
+ * 감시자를 대체하지 않고 보완한다.
+ *
+ * **알리기만 한다.** 자동 정지는 하지 않는다(2026-08-25 사용자 결정) — 원격 STOP 의 60초
+ * fail-safe 와 GUI 의 STOP 버튼이 이미 정지 경로를 갖고 있고, 자동 개입은 in-flight
+ * 매도를 반쪽에서 자를 위험을 다시 불러온다. 알면 사용자가 누른다.
+ *
+ * 경보하지 **않는** 세 경우:
+ *   1) 데몬이 안 돌고 있다 — 멈춘 것은 무응답이 아니다
+ *   2) **드라이런** — 주문을 내지 않으므로 멈춰도 손절할 포지션이 없다(감시자 v7 과 같은
+ *      규약). 개발 중 드라이런을 껐다 켤 때마다 카톡이 오면 안 된다
+ *   3) 이미 이번 구간에 알렸다(래치)
+ */
+export async function tickHangWatch(
+  roots: Roots,
+  summarizePositions: SummarizeFn,
+  cal: CalendarApi,
+): Promise<'ok' | 'skipped' | 'alerted' | 'suppressed'> {
+  let st: ReturnType<typeof buildStatus>
+  try {
+    st = buildStatus(roots, summarizePositions, cal)
+  } catch (e) {
+    // 상태를 못 읽는 것과 데몬이 죽은 것은 다르다. 근거 없이 카톡을 내지 않는다.
+    console.error('[gui] 무응답 감시 상태 조회 실패:', e instanceof Error ? e.message : e)
+    return 'skipped'
+  }
+
+  // 데몬이 멈췄거나(정상 종료 포함) 드라이런이면 래치를 풀고 끝낸다 — 다음 무응답
+  // 구간에서 다시 울려야 한다.
+  if (!st.running || st.dryRun === true) {
+    hangAlerted = false
+    return 'ok'
+  }
+
+  const lastTickAt = st.lastTickAt ? Date.parse(st.lastTickAt) : NaN
+  if (!Number.isFinite(lastTickAt)) return 'skipped'
+
+  const ageMs = Date.now() - lastTickAt
+  if (ageMs <= HEARTBEAT_ALERT_MS) {
+    // 살아났다 — 래치 해제.
+    hangAlerted = false
+    return 'ok'
+  }
+
+  if (hangAlerted) return 'suppressed'
+  hangAlerted = true
+
+  const minutes = Math.floor(ageMs / 60_000)
+  console.log(`[gui] 데몬 무응답 ${minutes}분 — 카톡 발송`)
+  await sendAutoStartNotification(
+    roots,
+    `[자동매매] ⚠️ 데몬이 ${minutes}분째 응답하지 않습니다\n` +
+      `마지막 틱: ${st.lastTickAt}\n` +
+      `모드: ${st.mode ?? '불명'} · pid ${st.pid ?? '?'}\n\n` +
+      `손절·익절 감시가 멈춰 있을 수 있습니다. GUI 또는 웹에서 상태를 확인하고,\n` +
+      `필요하면 STOP 후 다시 START 하십시오.`,
+  )
+  return 'alerted'
+}
+
 /**
  * 자동 START 트리거 1회 판정 + 실행. `setInterval(20s)` 이 호출한다.
  *
@@ -823,6 +919,18 @@ export async function registerDaemonControl(roots: Roots): Promise<void> {
   // 차단하므로 자동 기동은 사실상 paper 만 나간다 — 스펙 불변식 3 의 "이미 live 로 설정된
   // 사용자" 시나리오는 GUI 가 live 를 허용하게 된 뒤에야 열린다.
   setInterval(() => void tickAutoStart(roots, cal), AUTO_START_POLL_MS)
+
+  // ── 데몬 무응답 감시 (2026-08-25) ──────────────────────────────────────────
+  // 같은 20초 폴링을 쓴다 — 타이머를 하나 더 세울 이유가 없다.
+  //
+  // ★ **데몬이 hang 이면 스스로는 알릴 수 없고, 클라우드 감시자(v7)는 Vault 에 카톡 토큰이
+  //   없어 발송하지 못한다.** GUI 는 로컬 토큰을 쓰므로 지금 유일하게 작동하는 알림
+  //   경로다. 대신 GUI 가 떠 있어야만 동작한다 — 둘은 커버 범위가 다르고 서로를 대체하지
+  //   않는다.
+  setInterval(
+    () => void tickHangWatch(roots, summarizePositions, cal),
+    AUTO_START_POLL_MS,
+  )
 
   // 매 호출마다 파일을 다시 읽는다. 렌더러 번들에 복사된 사본을 쓰면 장후 정산으로 파일이
   // 갱신돼도 화면은 빌드 시점에 멈춘다(국면·관심종목·체결이 전부 정지 화면).

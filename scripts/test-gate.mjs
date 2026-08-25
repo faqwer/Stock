@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -47,15 +47,37 @@ import {
 } from '../engine/risk.mjs'
 
 let passed = 0
+const pass = (name) => {
+  passed += 1
+  console.log(`  ✅ ${name}`)
+}
+const fail = (name, e) => {
+  console.error(`  ❌ ${name}\n     ${e.message}`)
+  process.exitCode = 1
+}
+
+/**
+ * ★ **async 테스트는 호출부에서 `await check(...)` 해야 한다.**
+ *
+ * 예전에는 `fn()` 의 반환값을 버렸다 — async 테스트가 **실행되기도 전에 ✅ 로 찍히고**
+ * 본문은 나중에 돌았다. 즉 **검증이 아니었다.** 더 나쁜 것은, 늦게 도는 본문이 이미
+ * 해제된 mock·지워진 임시 디렉토리를 만나 **실제 카톡 spawn 을 시도하는 것까지
+ * 관측됐다**(2026-08-25). 자동 START 3건이 그동안 이 상태였다.
+ */
 const check = (name, fn) => {
   try {
-    fn()
-    passed += 1
-    console.log(`  ✅ ${name}`)
+    const r = fn()
+    if (r && typeof r.then === 'function') {
+      return r.then(
+        () => pass(name),
+        (e) => fail(name, e),
+      )
+    }
+    pass(name)
   } catch (e) {
-    console.error(`  ❌ ${name}\n     ${e.message}`)
-    process.exitCode = 1
+    fail(name, e)
   }
+  return undefined
 }
 
 const pos = (ticker, extra = {}) => ({
@@ -1270,7 +1292,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
   // 2) 게이트 통과 필수 — checkStartBlocked 가 실패하면 spawn 하지 않고 알림만 낸다.
   //    우회로가 생기면 여기서 blocked 가 아니라 started 가 나온다(스펙 §⑦).
-  check('★ 게이트 차단 시 spawn 하지 않고 카톡 경로가 호출된다 (알림 mock)', async () => {
+  await check('★ 게이트 차단 시 spawn 하지 않고 카톡 경로가 호출된다 (알림 mock)', async () => {
     // 시간대: 거래일 08:50 KST — 트리거 발화 시각.
     const now = new Date('2026-08-07T08:50:00+09:00')
     // 임시 데이터 루트 — .env 없이 두면 checkStartBlocked 가 ".env 없음" 으로 차단한다.
@@ -1324,7 +1346,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   //    같은 슬롯을 두 번 tick 해도 두 번째가 skipped 인지 검증한다 — 이것이 fired 초기화
   //    후에도 같은 슬롯이 두 번 spawn 되지 않는 최소 보장이다(모듈 재로드는 시나리오가
   //    아니라 원인일 뿐이라, 같은 슬롯 중복 발화 방지는 dueTrigger 계약 자체로 잠긴다).
-  check('★ 같은 슬롯 (08:50) 두 번 tick — 두 번째는 skipped (idem)', async () => {
+  await check('★ 같은 슬롯 (08:50) 두 번 tick — 두 번째는 skipped (idem)', async () => {
     const now = new Date('2026-08-07T08:50:00+09:00')
     // .env 는 없지만 게이트 차단 여부는 상관없다 — 두 번째 호출이 dueTrigger 단계에서
     // 걸러지는 것을 검증한다(첫 호출의 결과와 무관).
@@ -1361,7 +1383,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   // 5) GUI 재시작 시나리오 — 08:50 직전(예: 08:49:59)에 재시작하면 fired 가 초기화돼도
   //    바로 다음 폴링에서 dueTrigger 가 정확히 08:50 슬롯 1회만 잡는다. **08:50 지난 뒤**
   //    재시작하면 소급 실행이 없어 다시 뛰지 않는다(불변식 6).
-  check('★ GUI 재시작 후 08:50 지나면 소급 실행 없음 (불변식 6 · fired 초기화 무해)', async () => {
+  await check('★ GUI 재시작 후 08:50 지나면 소급 실행 없음 (불변식 6 · fired 초기화 무해)', async () => {
     const now = new Date('2026-08-07T08:51:00+09:00') // 08:50 이 이미 지났다
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-recover-'))
     const roots = { repo: process.cwd(), data: dataRoot }
@@ -1388,6 +1410,103 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       } finally {
         globalThis.Date = origDate
       }
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 데몬 무응답 감시 (2026-08-25)
+//
+// 데몬이 hang 이면 스스로 알릴 수 없고, 클라우드 감시자는 Vault 토큰이 없어 발송하지
+// 못한다. GUI 가 로컬 카톡 토큰으로 알리는 경로가 이 케이스들이 잠그는 대상이다.
+// ---------------------------------------------------------------------------
+console.log('\n데몬 무응답 감시 (3분 임계 / 중복 방지 / 드라이런 제외)')
+{
+  const req = createRequire(import.meta.url)
+  const daemonControl = req(guiDaemonControlJs)
+  const cal = { isTradingDay, kstParts }
+
+  // 살아 있는 pid + 하트비트 파일을 심어 "가동 중" 상태를 만든다.
+  // process.pid 를 쓰는 이유: pidAlive() 가 실제 프로세스 생존을 본다.
+  const makeRoot = ({ ageMs, dryRun }) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'hang-watch-'))
+    const stateDir = join(dataRoot, 'state')
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(join(stateDir, 'daemon.pid'), String(process.pid))
+    writeFileSync(
+      join(stateDir, 'daemon-status.json'),
+      JSON.stringify({
+        pid: process.pid,
+        dryRun,
+        mode: 'paper',
+        startedAt: new Date(Date.now() - 3_600_000).toISOString(),
+        lastTickAt: new Date(Date.now() - ageMs).toISOString(),
+      }),
+    )
+    return { roots: { repo: process.cwd(), data: dataRoot }, dataRoot }
+  }
+  const summarize = (positions) => ({ positions, count: positions.length, totalUnrealizedPct: 0 })
+
+  const runWatch = async ({ ageMs, dryRun = false }) => {
+    const { roots, dataRoot } = makeRoot({ ageMs, dryRun })
+    const calls = []
+    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._resetHangAlertedForTest()
+    try {
+      const first = await daemonControl.tickHangWatch(roots, summarize, cal)
+      const second = await daemonControl.tickHangWatch(roots, summarize, cal)
+      return { first, second, calls }
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  await check('정상 주기(30초 전 틱)에는 경보하지 않는다', async () => {
+    const { first, calls } = await runWatch({ ageMs: 30_000 })
+    assert.equal(first, 'ok', `정상이면 ok 여야 한다 (실제: ${first})`)
+    assert.equal(calls.length, 0, `카톡이 나가면 안 된다 (실제: ${calls.length}건)`)
+  })
+
+  await check('임계 직전(2분 50초)에는 아직 경보하지 않는다 — 화면 배지보다 보수적', async () => {
+    const { first, calls } = await runWatch({ ageMs: 170_000 })
+    assert.equal(first, 'ok', `3분 미만이면 ok 여야 한다 (실제: ${first})`)
+    assert.equal(calls.length, 0, `카톡이 나가면 안 된다 (실제: ${calls.length}건)`)
+  })
+
+  await check('★ 3분 초과면 카톡 1건 — 손절 감시가 멈췄을 수 있다는 사실을 알린다', async () => {
+    const { first, calls } = await runWatch({ ageMs: 200_000 })
+    assert.equal(first, 'alerted', `3분 초과면 alerted 여야 한다 (실제: ${first})`)
+    assert.equal(calls.length, 1, `카톡이 정확히 1건이어야 한다 (실제: ${calls.length}건)`)
+    assert.match(calls[0], /응답하지 않습니다/, `문구가 무응답을 말해야 한다: ${calls[0]}`)
+    assert.match(calls[0], /손절/, `손절 감시 위험을 말해야 한다: ${calls[0]}`)
+  })
+
+  await check('★★ 중복 방지 — 같은 무응답 구간에서 두 번째 폴링은 카톡을 내지 않는다', async () => {
+    const { second, calls } = await runWatch({ ageMs: 200_000 })
+    assert.equal(second, 'suppressed', `두 번째는 suppressed 여야 한다 (실제: ${second})`)
+    assert.equal(calls.length, 1, `20초마다 카톡이 나가면 재앙이다 (실제: ${calls.length}건)`)
+  })
+
+  await check('★ 드라이런은 경보하지 않는다 — 주문을 안 내므로 손절할 포지션이 없다', async () => {
+    const { first, calls } = await runWatch({ ageMs: 600_000, dryRun: true })
+    assert.equal(first, 'ok', `드라이런은 ok 로 접혀야 한다 (실제: ${first})`)
+    assert.equal(calls.length, 0, `개발 중 드라이런마다 카톡이 오면 안 된다 (실제: ${calls.length}건)`)
+  })
+
+  await check('데몬이 안 돌면 경보하지 않는다 — 멈춘 것은 무응답이 아니다', async () => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'hang-watch-off-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const calls = []
+    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._resetHangAlertedForTest()
+    try {
+      const r = await daemonControl.tickHangWatch({ repo: process.cwd(), data: dataRoot }, summarize, cal)
+      assert.equal(r, 'ok', `pid 파일이 없으면 ok 여야 한다 (실제: ${r})`)
+      assert.equal(calls.length, 0, `카톡이 나가면 안 된다 (실제: ${calls.length}건)`)
     } finally {
       daemonControl._setKakaoNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
