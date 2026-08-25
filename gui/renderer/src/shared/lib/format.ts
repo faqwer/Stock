@@ -1,0 +1,59 @@
+/**
+ * 표시 포맷 (GUI 판 · 웹 `frontend/src/lib/format.ts` 에서 필요한 것만 옮겼다).
+ *
+ * **없는 값과 0을 구분한다.** `null` 은 `—` 로, 0 은 `0` 으로 보인다 — 손익 0원과 미조회는
+ * 완전히 다른 상태이고, 이걸 뭉개면 화면이 거짓말을 한다.
+ *
+ * GUI 트리는 컴포넌트마다 로컬 포맷 함수를 두는 관행이었지만, 여기 함수들은 카드 둘 이상이
+ * 함께 쓰고 **규약(부호 글리프·null 표기)이 어긋나면 한 화면에서 마이너스 모양이 갈린다**.
+ */
+
+const KRW = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 })
+const NUM = new Intl.NumberFormat('ko-KR')
+
+export const DASH = '—'
+
+/** 원화. 소수점은 버린다(주가·평가액 모두 원 단위로 본다). */
+export function krw(v: number | null | undefined): string {
+  return v == null ? DASH : `${KRW.format(v)}원`
+}
+
+/** 부호를 붙인 원화 — 손익용. 0 은 부호 없이. 음수는 U+2212(−). */
+export function krwSigned(v: number | null | undefined): string {
+  if (v == null) return DASH
+  const sign = v > 0 ? '+' : v < 0 ? '−' : ''
+  return `${sign}${KRW.format(Math.abs(v))}원`
+}
+
+export function num(v: number | null | undefined): string {
+  return v == null ? DASH : NUM.format(v)
+}
+
+export function pct(v: number | null | undefined, digits = 1): string {
+  return v == null ? DASH : `${v.toFixed(digits)}%`
+}
+
+/**
+ * 수익률 표기 — **손익 자리의 규약**. 음수는 U+2212(−)이고 `pct()` 의 ASCII 하이픈과
+ * 섞지 않는다. 값이 없으면 0% 가 아니라 `—` 다.
+ */
+export function signedReturnPct(v: number | null | undefined): string {
+  if (v == null) return DASH
+  const sign = v > 0 ? '+' : v < 0 ? '−' : ''
+  return `${sign}${Math.abs(v).toFixed(2)}%`
+}
+
+/**
+ * KST 기준 오늘 (`YYYY-MM-DD`).
+ *
+ * **`trade_date` 가 오늘인지 판정하는 데 쓴다.** 일일 리스크는 "가장 최근 1건" 을 읽으므로,
+ * 오늘 것인지 확인하지 않으면 어제 값을 오늘 상태로 주장하게 된다.
+ */
+export function kstToday(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
+}
+
+/** `2026-08-12` 같은 date 컬럼은 그대로 쓴다 — 타임존 변환을 끼우면 하루가 밀린다. */
+export function tradeDate(v: string | null | undefined): string {
+  return v == null || v === '' ? DASH : v
+}

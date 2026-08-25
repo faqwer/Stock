@@ -34,6 +34,8 @@ export const CHANNELS = {
   candlesRead: 'candles:read',
   marketPulseRead: 'market-pulse:read',
   operatingRulesRead: 'operating-rules:read',
+  dailyRiskRead: 'daily-risk:read',
+  signalsRead: 'signals:read',
 } as const
 
 export interface DaemonApi {
@@ -163,6 +165,21 @@ export interface OperatingRulesApi {
 }
 
 /**
+ * 일일 리스크 조회 (§4.1). **읽기 전용.**
+ *
+ * `dryRun` 은 **지금 도는 데몬의 모드**다 — `dry_run` 이 PK 의 일부라 빠뜨리면 드라이런 행과
+ * 실거래 행이 섞인다. 웹의 `DryRunToggle` 에 해당하는 것이 GUI 에는 없다.
+ */
+export interface DailyRiskApi {
+  read(dryRun: boolean): Promise<unknown>
+}
+
+/** 신호 레이더 조회 (§4.2). **읽기 전용.** `dryRun` 규약은 DailyRiskApi 와 같다. */
+export interface SignalsApi {
+  read(dryRun: boolean): Promise<unknown>
+}
+
+/**
  * 전략·활성 매핑 편집 표면 (§④ S3).
  *
  * `read()` 는 시크릿을 담지 않는다(전략 파라미터는 시크릿이 아니다). `save()`·`saveMapping()`
@@ -237,6 +254,14 @@ const operatingRules: OperatingRulesApi = {
   read: () => ipcRenderer.invoke(CHANNELS.operatingRulesRead),
 }
 
+const dailyRisk: DailyRiskApi = {
+  read: (dryRun) => ipcRenderer.invoke(CHANNELS.dailyRiskRead, { dryRun }),
+}
+
+const signals: SignalsApi = {
+  read: (dryRun) => ipcRenderer.invoke(CHANNELS.signalsRead, { dryRun }),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
@@ -248,3 +273,5 @@ contextBridge.exposeInMainWorld('strategies', strategies)
 contextBridge.exposeInMainWorld('candles', candles)
 contextBridge.exposeInMainWorld('marketPulse', marketPulse)
 contextBridge.exposeInMainWorld('operatingRules', operatingRules)
+contextBridge.exposeInMainWorld('dailyRisk', dailyRisk)
+contextBridge.exposeInMainWorld('signals', signals)

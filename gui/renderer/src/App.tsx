@@ -4,6 +4,8 @@ import Disclaimer from './shared/components/Disclaimer'
 import FillLog from './shared/components/FillLog'
 import MarketPulseCard from './shared/components/MarketPulseCard'
 import OperatingRulesCard from './shared/components/OperatingRulesCard'
+import DailyRiskCard from './shared/components/DailyRiskCard'
+import SignalRadarCard from './shared/components/SignalRadarCard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
 import PositionList from './shared/components/PositionList'
 import RegimeBadge from './shared/components/RegimeBadge'
@@ -30,6 +32,8 @@ import { useRollover } from './hooks/useRollover'
 import { useSettings } from './hooks/useSettings'
 import { useStrategies } from './hooks/useStrategies'
 import { useOperatingRules } from './hooks/useOperatingRules'
+import { useDailyRisk } from './hooks/useDailyRisk'
+import { useSignals } from './hooks/useSignals'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
 
@@ -80,6 +84,13 @@ export default function App() {
   // 운용 원칙 카드는 **Supabase** 를 읽는다 — 위 useStrategies(로컬 파일 · 편집용)와
   // 원천이 다르다. 로컬은 "다음 기동부터 적용될 값", 이쪽은 "지금 매매에 쓰이는 값".
   const rules = useOperatingRules()
+  // ★ `dry_run` 은 daily_risk·signals 의 PK 일부다 — 빠뜨리면 두 파티션이 섞인다.
+  //   웹의 DryRunToggle 에 해당하는 것이 GUI 에는 없다: **지금 도는 데몬의 모드가 곧 답**이고,
+  //   데몬이 멈춰 있으면 오늘 마지막 기동 모드를 쓴다. 둘 다 모르면 실거래로 본다
+  //   (드라이런 파티션에는 화면 확인용 더미가 남아 있어, 모를 때 그쪽을 보이면 거짓이 커진다).
+  const riskDryRun = daemon.status?.dryRun ?? daemon.status?.todayHeartbeat?.dryRun ?? false
+  const dailyRisk = useDailyRisk(riskDryRun)
+  const signals = useSignals(riskDryRun)
   const [selected, setSelected] = useState<Selected>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
@@ -323,6 +334,22 @@ export default function App() {
                   />
                 </div>
               </section>
+
+              {/* 오늘의 리스크 소진 현황 — 한도에 닿으면 신규 진입이 막히므로 위쪽이다. */}
+              <DailyRiskCard
+                row={dailyRisk.row}
+                loading={dailyRisk.loading}
+                error={dailyRisk.error}
+                dryRun={riskDryRun}
+              />
+
+              {/* 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다(웹과 같은 자리). */}
+              <SignalRadarCard
+                rows={signals.rows}
+                loading={signals.loading}
+                error={signals.error}
+                dryRun={riskDryRun}
+              />
 
               {/* 매일 바뀌지 않는 값이라 맨 아래다(웹 배치와 같다) — 위쪽 자리는 오늘의 상태가 쓴다. */}
               <OperatingRulesCard

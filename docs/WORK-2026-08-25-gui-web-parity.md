@@ -1,6 +1,6 @@
 # GUI ↔ 웹 화면 동등화 스펙 (2026-08-25)
 
-**상태:** 진행 — **S1 완료** · S2·S3 남음 · **크기:** L · **의존:** 없음
+**상태:** 진행 — **S1·S2 완료** · S3 남음 · **크기:** L · **의존:** 없음
 
 **계기 (2026-08-25 사용자 결정):**
 
@@ -30,8 +30,8 @@
 | 웹 컴포넌트 | 내용 | 데이터 소스(웹·GUI 공통) | 단계 |
 |---|---|---|---|
 | `OperatingRulesCard` | 국면별 전략·파라미터 8개 | `strategies`+`settings`+`daemon_heartbeat` | **S1 ✅** |
-| `DailyRiskCard` | 일일 손실 한도 소진 현황 | `daily_risk` | S2 |
-| `SignalRadarCard` | 스크리너 후보 사후 채점 | `signals` | S2 |
+| `DailyRiskCard` | 일일 손실 한도 소진 현황 | `daily_risk` | **S2 ✅** |
+| `SignalRadarCard` | 스크리너 후보 사후 채점 | `signals` | **S2 ✅** |
 | `TrackRecordCard`(+4) | 전략 성과(차트·월별·전략별·표) | `fills`+`orders` | S3 |
 
 ### GUI 도 Supabase 를 읽는다 (2026-08-25 사용자 결정)
@@ -104,7 +104,12 @@ S3 = 2회 조회 + 조인 + 하위 컴포넌트 4개.
 
 `selectRows()` 는 이미 있다 — 각 단계는 IPC·훅·컴포넌트만 더한다.
 
-### 4.1 S2-a — `DailyRiskCard`
+**공유 유틸(S2 에서 신설):** `shared/lib/format.ts` — `krw`·`krwSigned`·`pct`·`num`·
+`signedReturnPct`·`kstToday`·`tradeDate`. GUI 는 컴포넌트마다 로컬 포맷 함수를 두는
+관행이었지만, 카드 둘 이상이 함께 쓰는 값은 **규약(부호 글리프·null 표기)이 어긋나면 한
+화면에서 마이너스 모양이 갈린다**. S3 도 이것을 쓴다.
+
+### 4.1 S2-a — `DailyRiskCard` ✅ 완료
 
 - 새 IPC `daily-risk:read` → `daily_risk` 조회(`dry_run` 필터 + `trade_date` 내림차순 1건)
 - **`dry_run` 필터를 빠뜨리지 않는다** — PK 의 일부라 빠뜨리면 드라이런 행과 실거래 행이 섞여
@@ -118,12 +123,25 @@ S3 = 2회 조회 + 조인 + 하위 컴포넌트 4개.
 - **리스크 값을 반올림하지 않는다** — `toFixed(1)` 이면 트레일링 `1.875%` 가 `1.9%` 로 보이고
   GUI 입력칸과 대조가 안 된다(STATUS 기존 지적)
 
-### 4.2 S2-b — `SignalRadarCard`
+**GUI 의 `dryRun` 결정:** `daemon.status.dryRun` → 없으면 `todayHeartbeat.dryRun` → 둘 다
+모르면 **실거래(false)**. 드라이런 파티션에는 화면 확인용 더미가 남아 있어, 모를 때 그쪽을
+보이면 거짓이 더 커진다. 카드 머리에 `드라이런 ·` 을 붙여 어느 파티션인지 밝힌다.
+
+**검증(2026-08-25):** IPC 실호출 — 드라이런 `2026-08-25` 행 · 실거래 `2026-08-19` 행 정상.
+
+### 4.2 S2-b — `SignalRadarCard` ✅ 완료
 
 - 새 IPC `signals:read` → `signals` 조회 후 웹의 `signalRadar.ts` 와 **같은 집계**를 적용
 - 집계 로직은 웹 `frontend/src/lib/signalRadar.ts` 를 GUI 트리에 복제한다(§1 — 공유 금지)
 - **미진입 평균을 따로 낸다** · **추적 중 신호는 목록에서 빼고 요약 숫자로만** — 웹의 개정
   결과를 그대로 따른다(T-3 사용자 지적 반영본)
+- 집계는 **렌더러의 순수 함수**가 한다 — main 은 행만 넘긴다
+- `SIGNAL_LIMIT` 은 웹과 같은 **100** 이어야 한다. 두 화면이 다른 표본을 보면 숫자가 어긋난다
+- 국면 라벨도 `RegimeBadge` 대신 행 안에 두는 작은 배지다(§3.1 과 같은 이유)
+
+**검증(2026-08-25):** 집계 lib 을 esbuild 로 실행해 실데이터 10건에 적용 —
+추적중 3 · 채점 6 · 실패 1, **미진입 평균 1.40%(4건) vs 전체 평균 2.31%**,
+전략 탭 5개(전체·CORRECTION·SIDEWAYS·UPTREND·미분류), 목록 7건(= 10 − 추적중 3).
 
 ### 4.3 S3 — `TrackRecordCard` (+ Chart·Monthly·Strategies·Table)
 
@@ -166,7 +184,7 @@ S2·S3 추가:
 ## 7. 완료 조건
 
 - [x] **S1 — `OperatingRulesCard` GUI 표시 + Supabase 읽기 경로 신설 (2026-08-25)**
-- [ ] S2 — `DailyRiskCard`·`SignalRadarCard` GUI 표시
+- [x] **S2 — `DailyRiskCard`·`SignalRadarCard` GUI 표시 (2026-08-25)**
 - [ ] S3 — `TrackRecordCard` + 하위 4개 GUI 표시
 - [ ] STATUS.md 트리별 역할의 "현재 4개 미이식" 문구 제거
 - [ ] 스펙을 `docs/archive/` 로 이동 · STATUS 이력 추가

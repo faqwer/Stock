@@ -104,7 +104,71 @@ declare global {
     operatingRules: {
       read(): Promise<OperatingRulesResult>
     }
+    /**
+     * 일일 리스크 조회 (§4.1). `dryRun` 은 지금 도는 데몬의 모드 — `dry_run` 이 PK 의
+     * 일부라 빠뜨리면 드라이런 행과 실거래 행이 섞인다.
+     */
+    dailyRisk: {
+      read(dryRun: boolean): Promise<DailyRiskResult>
+    }
+    /** 신호 레이더 조회 (§4.2). 최근 100건. `dryRun` 규약은 dailyRisk 와 같다. */
+    signals: {
+      read(dryRun: boolean): Promise<SignalsResult>
+    }
   }
+}
+
+/** `daily-risk:read` 반환 — gui/main/dailyRisk.ts 와 정합. */
+export interface DailyRiskRow {
+  trade_date: string
+  dry_run: boolean
+  base_equity_krw: number | null
+  cash_krw: number | null
+  cash_source: string | null
+  realized_pnl: number | null
+  max_daily_loss_pct: number | null
+  loss_limit_hit: boolean | null
+  entries_count: number | null
+  updated_at: string | null
+}
+
+export interface DailyRiskResult {
+  row: DailyRiskRow | null
+  error: string | null
+}
+
+/** `signals:read` 반환 행 — gui/main/signals.ts 와 정합. */
+export interface SignalRow {
+  ticker: string
+  capture_date: string
+  dry_run: boolean
+  name: string | null
+  market: string | null
+  source: string | null
+  strategy_tag: string | null
+  rationale: string | null
+  regime: string | null
+  /** 포착 당시 가격. 불변이고 항상 있다(스키마가 not null + 양수를 강제한다). */
+  captured_price: number
+  trigger_price: number | null
+  stop_loss: number | null
+  take_profit_1: number | null
+  captured_at: string
+  tracking_status: 'tracking' | 'done' | 'failed' | string
+  /** 채점에 실제로 쓴 봉 수(최대 20). 20 미만이면 그만큼밖에 없었다는 뜻이다. */
+  bars_observed: number | null
+  horizon_close: number | null
+  max_high: number | null
+  min_low: number | null
+  hit_stop: boolean | null
+  hit_target: boolean | null
+  /** null = 판정 불가(주문 조회 실패). false 로 접으면 산 종목이 집계에 섞인다. */
+  entered: boolean | null
+}
+
+export interface SignalsResult {
+  rows: SignalRow[] | null
+  error: string | null
 }
 
 /** `operating-rules:read` 반환 — gui/main/operatingRules.ts 와 정합. */
