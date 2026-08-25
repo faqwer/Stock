@@ -20,8 +20,8 @@
 
 - `engine/` — 데몬·리스크 판정·KIS 연동·카톡 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 장전 브리핑·**익일 라인 재배치** 실행 + 로컬 설정(`.env` 편집)
-  + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **웹 화면의 상위집합이어야 한다**(2026-08-25 사용자 결정 —
-  웹에 있는 화면은 GUI 에도 있어야 한다. **S1~S4 구현 완료 · 실화면 확인 대기** · [`WORK-2026-08-25-gui-web-parity.md`](WORK-2026-08-25-gui-web-parity.md)). **`renderer/src/shared/` 가 뷰 컴포넌트를 소유한다**
+  + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **웹 화면의 상위집합이다**(2026-08-25 —
+  웹에 있는 화면은 GUI 에도 있다. 새 화면을 웹에 만들면 **같은 세션에서 GUI 에도 만든다**). **`renderer/src/shared/` 가 뷰 컴포넌트를 소유한다**
   (`frontend/src` 를 alias 로 빌려 쓰지 마라 — 두 트리는 목적이 다르다). 런타임 의존성 0 · 번들 의존성은
   `qrcode-generator` 하나. **`npm run electron:build` 로 NSIS 설치본을 만든다**
   (`engine/`·`scripts/`·`supabase/` 가 `extraResources` 로 동봉된다)
@@ -69,6 +69,34 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### GUI ↔ 웹 화면 동등화 (2026-08-25)
+
+`949cd0e` · `f9beb59` · `f5a8716` · `9780801` · `c00ed93` — 스펙
+[`archive/WORK-2026-08-25-gui-web-parity.md`](archive/WORK-2026-08-25-gui-web-parity.md) ·
+사용자 결정 3건(원칙 · Supabase 통일 · 오버레이 제거).
+
+**GUI 는 웹 화면의 상위집합이다.** 웹은 밖에서 읽는 자리, GUI 는 데몬 조작 + 웹에 있는 화면
+전부. **웹에 새 화면을 만들면 같은 세션에서 GUI 에도 만든다** — 안 그러면 이 작업이 반복된다.
+
+- **S1~S3 은 없던 화면을 더했다** — 운용 원칙 · 일일 리스크 · 신호 레이더 · 전략 성과(+하위 4개)
+- **S4 는 있던 화면을 바꿨다** — 스냅샷 기반 4개 섹션(보유·오늘 체결·오늘 주문·포착)이
+  통합 보드 하나로. 셋이 "장후 기준" 이라 장중에는 오늘을 말하지 못했고, **포착 종목의
+  현재가는 로컬 파일에 아예 없었다**(데몬이 미러에만 밀어 올린다)
+- **GUI 도 Supabase 를 읽는다**(`gui/main/supabaseRead.ts`) — 로컬 파일은 "다음 기동부터
+  적용될 값", 미러는 "지금 매매에 쓰이는 값" 이라 **의미가 다르다.** 의존성 0(`fetch`) ·
+  main 전용 · 읽기 전용 · 서비스 롤 키는 그 파일을 벗어나지 않는다(번들 JWT 0건 확인)
+- **`daily-risk.json` 으로는 안 된다** — 파일에는 기준자산·현금뿐이고 실현손익·진입횟수·
+  한도도달은 데몬 메모리에서 미러로 바로 나간다. 로컬 경로로 갔으면 S2 에서 막혔다
+- **복제 함정 두 개**: 웹 CSS 의 `--space-*` 는 GUI 에 없어 padding·gap 이 0 으로 접힌다 ·
+  `panels.module.css` 공용 시트도 없어 카드마다 필요한 클래스를 자기 CSS 로 합쳐야 한다
+- **`trailing_stop` jsonb 는 camelCase** — 컬럼명은 snake_case 지만 값은 엔진이 쓴 객체 그대로
+- **`in.(...)` 은 URL 길이 상한(~8KB)에 걸린다** — `ORD_CHUNK=200`. 안 자르면 414 로 죽고
+  그 실패가 삼켜져 전 건의 사유·전략이 빈다
+- 죽은 컴포넌트 6종 제거(`PositionList`·`PositionCard`·`FillLog`·`TradeLog`·`WatchlistPanel`·
+  `StockDetail`) · `useDragScroll` 은 옮기지 않았다(모바일 터치용 · GUI 는 데스크톱)
+
+**KIS 호출 증분 0 · LLM 0 · 새 의존성 0.** 전부 이미 있는 데이터를 읽는다.
+
 ### 후보 X — Market Pulse 패널 (2026-08-25)
 
 `8b294ef` · `82eaddc` · `ed61f29` · `a8a99a0` — 스펙
@@ -94,31 +122,6 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 - 회귀: `test-supabase-mirror.mjs` 400건 · `supabase-selftest.mjs` 전 항목
 
 **KIS 증분: +3회/일(EOD) + 2회/시간(장중).** limiter 48건/분 대비 손절 감시 잠식 없음.
-
-### T-3 신호 레이더 (2026-08-24)
-
-`d34cbd0` · `712e36d` · `a374093` · `e53825a` — 스펙
-[`archive/WORK-2026-08-24-candidate-t3-signal-radar.md`](archive/WORK-2026-08-24-candidate-t3-signal-radar.md) ·
-세션 3개 + 사용자 실측 개정 1라운드.
-
-**"스크리너가 고른 후보가 좋았는가" 에 답하는 자리다.** 전략 성과(T-1)는 *산 종목*만 보여주므로,
-게이트에 걸려 사지 않은 후보의 사후 성과가 선발 규칙을 고칠 유일한 근거다.
-
-- **마이그레이션 v12 `signals`** — `watchlist` 는 계획에서 빠지면 행이 지워지므로(그게 맞는
-  동작이다) 채점 기록은 별도 테이블이라야 산다. 포착가를 **방금 확정한** 종목만 신호가 된다
-  (PATCH 의 갱신 행 수로 판정 — 0행이면 이미 채워져 있었다는 뜻이고 그때 현재가로 이력을
-  만들면 진짜 포착가가 아닌 값이 박힌다).
-- **채점은 신호당 KIS 정확히 1회**(2026-08-24 승인 A안). `fetchSeries` 를 재사용하면 3회가 되어
-  승인 범위를 조용히 3배로 넘긴다 — `track-signals.mjs` 헤더가 그 이유를 못박고 있다.
-- **알맹이는 `hit_stop`·`hit_target`** — 수익률만으로는 20일 뒤 +3% 인 종목이 도중에 -8% 를
-  찍었는지 알 수 없다.
-- **화면은 미진입 평균을 따로 낸다.** 전체 평균에는 산 종목이 섞여 스크리너만의 성적이 아니다.
-  추적 중 신호는 목록에서 빼고 요약 숫자로만 남긴다 — 그 종목들은 전략 포착 종목 패널이 이미
-  보여준다(사용자 지적으로 개정).
-- 회귀: `test-supabase-mirror.mjs` 350건 · `test-signal-radar.mjs` 22건.
-
-**남은 것: KIS 호출 실측** — 첫 채점이 실제로 도는 날 `KIS N회` 로그로 확인한다. 브리핑 보류로
-포착이 0건이라 아직 그날이 오지 않았다.
 
 ## 면책
 
