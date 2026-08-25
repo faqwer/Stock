@@ -102,8 +102,15 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 **검증:** 응답하지 않는 로컬 서버로 25건(KIS·카톡 실호출 0) · test-gate 131 ·
 mirror 404 · env-config 79 · account-lock 36 · candles-ipc 42건.
 
-**남은 위험:** tick **전체**는 여전히 무계다(호출 1건만 유계). 워치독은 in-flight 매도
-설계가 선행이라 백로그.
+**알림 체인이 양쪽 다 산다 (2026-08-25):** 같은 날 **Vault 카톡 토큰도 채웠다** —
+`kakao-test.mjs` 1회로 `refreshAccessToken()` 이 돌며 `pushKakaoAccessToken()` 이 Vault 로
+올렸고, selftest 가 **시크릿 3종 등록**으로 바뀌었다(이전 2/3). **카톡 수신까지 확인.**
+이제 GUI(로컬 토큰)와 클라우드 v7/v8(Vault 토큰)이 서로 다른 범위를 덮는다.
+
+**남은 위험 둘:**
+
+- tick **전체**는 여전히 무계다(호출 1건만 유계). 워치독은 in-flight 매도 설계가 선행이라 백로그
+- **감시자가 실제로 경보를 쏘는지는 미검증** — 하트비트를 5분 끊어야 확인된다(오경보 카톡 1건)
 
 ### 후보 V — 웹·GUI 반응형 탭 재배치 (2026-08-25)
 
