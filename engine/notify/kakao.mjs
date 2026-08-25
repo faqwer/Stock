@@ -10,9 +10,23 @@
 
 import { appendFileSync, mkdirSync } from 'node:fs'
 
+import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
 import { pushKakaoAccessToken } from '../mirror/watchdog.mjs'
 import { logsPath } from '../paths.mjs'
 import { readJSON, statePath, writeJSON } from '../state.mjs'
+
+/**
+ * 카카오 API 1회 타임아웃 (E-5 · 2026-08-25).
+ *
+ * ★ **알림 경로인데도 데몬을 멈출 수 있다.** 기동 시 잔고 대조가 `await notify(...)` 하므로,
+ *   카카오가 응답하지 않으면 **데몬이 감시를 시작하기도 전에 멈춘다.** 장중 알림은 대부분
+ *   `notifySafe`(무-await)라 무해하지만, 그 경로 하나가 hang 을 만든다.
+ *   자세한 사정은 `engine/httpTimeout.mjs` 주석.
+ *
+ * **8초인 이유:** 외부 서비스라 KIS 보다 느릴 수 있고, 실패해도 매매에 영향이 없다
+ * (best-effort). 그래도 무한 대기는 만들지 않는다.
+ */
+const DEFAULT_KAKAO_TIMEOUT_MS = 8_000
 
 const LOG_FILE = logsPath('kakao.log')
 const TOKEN_FILE = statePath('kakao-token.json')
@@ -54,11 +68,19 @@ async function refresh(refreshToken, prevState) {
     client_id: key,
     refresh_token: refreshToken,
   })
-  const res = await fetch('https://kauth.kakao.com/oauth/token', {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body,
-  })
+  const timeoutMs = httpTimeoutMs('KAKAO_TIMEOUT_MS', DEFAULT_KAKAO_TIMEOUT_MS)
+  let res
+  try {
+    res = await fetch('https://kauth.kakao.com/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (e) {
+    // body 에 client_id·refresh_token 이 들어간다 — 원본 예외를 그대로 흘리지 않는다.
+    throw new Error(`카카오 토큰 갱신 실패: ${timeoutMessage(e, timeoutMs)}`)
+  }
   const text = await res.text()
   let j = {}
   try {
@@ -119,6 +141,8 @@ export async function sendText(text, { link } = {}) {
         'content-type': 'application/x-www-form-urlencoded;charset=utf-8',
       },
       body,
+      // 실패는 아래 catch 가 로그로 접는다(best-effort) — 여기서는 **매달리지 않는 것**만 본다.
+      signal: AbortSignal.timeout(httpTimeoutMs('KAKAO_TIMEOUT_MS', DEFAULT_KAKAO_TIMEOUT_MS)),
     })
     const j = await res.json().catch(() => ({}))
     if (!res.ok || j.result_code !== 0) {

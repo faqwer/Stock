@@ -235,13 +235,63 @@ function loadTodayPlan() {
 
 // ---------- 시세 안전 조회 ----------
 
+/**
+ * 시세 조회 연속 실패 경보 임계 (E-5 · 2026-08-25).
+ *
+ * **5회인 이유:** 보유 3종목이면 두 바퀴 남짓(약 20초)이다. 3회는 한 바퀴 안에서도 닿아
+ * 네트워크 흔들림에 울고, 10회는 1분을 넘겨 손절 감시 공백이 길어진다.
+ */
+const QUOTE_FAIL_ALERT_STREAK = 5
+
+// 종목별이 아니라 **조회 경로 단위** 스트릭이다 — 종목당 1회 실패는 흔하지만(EGW00201),
+// 연속으로 이어지면 개별 종목 문제가 아니라 경로 문제다. 성공 1건이면 리셋된다.
+let quoteFailStreak = 0
+let quoteFailNotified = false
+
+/**
+ * 시세 조회 + 실패 흡수.
+ *
+ * ★ **실패를 조용히 넘기지 않는다**(E-5). 예전에는 로그만 남기고 `null` 을 돌려줬는데,
+ *   시세가 계속 오지 않으면 **손절 감시가 사실상 죽은 것인데도 사용자가 모른다.**
+ *   `cashCheckFailStreak`(현금 조회) 와 같은 모양이되 **동결은 하지 않는다** — 감시를
+ *   끄는 것이 목적이 아니다. 경보만 보내고 판정은 계속 돈다.
+ */
 async function fetchPriceSafe(ticker) {
+  let q = null
+  let reason = null
   try {
-    return await getPrice(ticker)
+    q = await getPrice(ticker)
+    // ★ **200 응답이라고 값을 받은 것이 아니다.** KIS 는 `rt_cd=0` 으로도 `stck_prpr` 가 빈
+    //   응답을 준다. 그때 `q.price` 는 null 이고 호출부는 `priceIsSane(null, ·)` 에서 스킵하는데,
+    //   이것을 성공으로 세면 **"값을 못 받는데 조용함" 의 절반이 경보 밖으로 빠진다.**
+    //   실패와 같은 축으로 센다(2026-08-25 리뷰).
+    if (q?.price == null) {
+      reason = '응답에 현재가 없음(price=null)'
+      q = null
+    }
   } catch (e) {
-    log(`[${ticker}] 시세 조회 실패: ${e.message}`)
-    return null
+    reason = e.message
   }
+
+  if (reason == null) {
+    // 성공하면 경보도 재무장한다 — 다음 연속 실패 구간에서 다시 알린다.
+    quoteFailStreak = 0
+    quoteFailNotified = false
+    return q
+  }
+
+  quoteFailStreak += 1
+  log(`[${ticker}] 시세 조회 실패(${quoteFailStreak}회 연속): ${reason}`)
+  if (quoteFailStreak >= QUOTE_FAIL_ALERT_STREAK && !quoteFailNotified) {
+    quoteFailNotified = true
+    log(`⚠️ 시세 조회 ${quoteFailStreak}회 연속 실패 — 손절·익절 감시가 값을 받지 못하고 있습니다`)
+    notifySafe(
+      `⚠️ 시세 조회 ${quoteFailStreak}회 연속 실패\n` +
+        `손절·익절 감시가 값을 받지 못하고 있습니다. 보유 포지션이 있다면 확인이 필요합니다.\n` +
+        `(마지막 오류: ${reason})`,
+    )
+  }
+  return null
 }
 
 // ---------- 상태 ----------

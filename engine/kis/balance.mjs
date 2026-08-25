@@ -9,6 +9,22 @@
 import { getToken, kisConfig, commonHeaders } from './auth.mjs'
 import { acquire } from './limiter.mjs'
 import { tradingConfig } from './order.mjs'
+import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
+
+/**
+ * 잔고·체결 조회 1회 타임아웃 (E-5 · 2026-08-25).
+ *
+ * ★ **셋 다 GET 이라 멱등성 논거가 적용되지 않는다** — 주문(`order.mjs`)의 타임아웃은
+ *   "보냈는데 응답을 못 받은" 상태를 만들어 중복 주문과 얽히지만, 여기는 조회다.
+ *
+ * ★ **둘이 tick 안이다.** `getExecutions` 는 `resolvePendingOrders` 가 pending 이 있을 때마다,
+ *   `getOrderableCash` 는 진입 경로에서 불린다. 여기가 매달리면 `getPrice` 에 타임아웃을
+ *   넣어 둔 것이 무의미해진다 — 데몬 메인 루프가 그대로 정지하고 손절 감시·로컬 하트비트·
+ *   원격 STOP 이 함께 멎는다. 자세한 사정은 `engine/httpTimeout.mjs` 주석.
+ *
+ * **8초인 이유:** 목록 응답이라 현재가(5초)보다 크고, 매 틱 부르는 값이 아니다.
+ */
+const DEFAULT_BALANCE_TIMEOUT_MS = 8_000
 
 function num(v) {
   if (v === null || v === undefined || v === '') return 0
@@ -86,7 +102,16 @@ export async function getBalance(kis = kisConfig(), trading = tradingConfig()) {
     }
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
 
-    const res = await fetch(url, { headers: { ...commonHeaders(kis, token, trId), tr_cont: trCont } })
+    const timeoutMs = httpTimeoutMs('KIS_BALANCE_TIMEOUT_MS', DEFAULT_BALANCE_TIMEOUT_MS)
+    let res
+    try {
+      res = await fetch(url, {
+        headers: { ...commonHeaders(kis, token, trId), tr_cont: trCont },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+    } catch (e) {
+      throw new Error(`KIS 잔고 조회 실패: ${timeoutMessage(e, timeoutMs)}`)
+    }
     const text = await res.text()
     let j = {}
     try {
@@ -171,7 +196,16 @@ export async function getOrderableCash(
   }
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
 
-  const res = await fetch(url, { headers: commonHeaders(kis, token, trId) })
+  const timeoutMs = httpTimeoutMs('KIS_BALANCE_TIMEOUT_MS', DEFAULT_BALANCE_TIMEOUT_MS)
+  let res
+  try {
+    res = await fetch(url, {
+      headers: commonHeaders(kis, token, trId),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (e) {
+    throw new Error(`KIS 주문가능현금 조회 실패: ${timeoutMessage(e, timeoutMs)}`)
+  }
   const text = await res.text()
   let j = {}
   try {
@@ -232,7 +266,16 @@ export async function getExecutions(filter = {}, kis = kisConfig(), trading = tr
   }
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
 
-  const res = await fetch(url, { headers: commonHeaders(kis, token, trId) })
+  const timeoutMs = httpTimeoutMs('KIS_BALANCE_TIMEOUT_MS', DEFAULT_BALANCE_TIMEOUT_MS)
+  let res
+  try {
+    res = await fetch(url, {
+      headers: commonHeaders(kis, token, trId),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (e) {
+    throw new Error(`KIS 체결 조회 실패: ${timeoutMessage(e, timeoutMs)}`)
+  }
   const text = await res.text()
   let j = {}
   try {

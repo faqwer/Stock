@@ -9,6 +9,7 @@
 
 import { getToken, kisConfig, commonHeaders } from './auth.mjs'
 import { acquire } from './limiter.mjs'
+import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
 
 function num(v) {
   if (v === null || v === undefined || v === '') return null
@@ -53,6 +54,25 @@ function statusOf(o) {
   }
 }
 
+/**
+ * 현재가 조회 1회 타임아웃 (E-5 · 2026-08-25).
+ *
+ * ★ **없으면 데몬이 통째로 멈춘다.** 응답하지 않는 서버는 예외를 던지지 않고 그냥 기다리게
+ *   하는데, `daemon.mjs` 의 메인 루프는 `while (true) { writeHeartbeat(); await tick() }` 라
+ *   `tick()` 이 안 끝나면 ① 그 뒤 모든 종목의 **손절·익절 감시가 정지**하고 ② **하트비트도
+ *   갱신되지 않으며** ③ **원격 STOP 도 듣지 않는다**(`daemon.mjs` 의 폴러 주석이 같은 사실을
+ *   인정한다). 예외가 아니라 대기라 **로그 한 줄 남지 않는다.**
+ *
+ * **5초인 이유:** 정상 응답이 수백 ms 라 10배 이상 여유가 있고, **보유 폴링 주기(10초)의
+ * 절반**이라 한 종목이 한 주기를 통째로 먹지 않는다. 미러(8초)보다 짧게 잡는다 — 미러는
+ * 실패해도 표시가 늦을 뿐이지만 시세는 **손절 판정의 입력**이라, 오래 매달리는 것보다 빨리
+ * 포기하고 다음 틱에 다시 묻는 편이 낫다.
+ *
+ * **재시도하지 않는다.** 다음 폴링이 자연 재시도다 — 즉시 재시도는 limiter 예산을 두 배로
+ * 태우고, 무응답 상황에서는 그 재시도도 매달릴 가능성이 높다.
+ */
+const DEFAULT_QUOTE_TIMEOUT_MS = 5_000
+
 /** 현재가 조회. { price, previousClose, open, high, low, volume, changePct, status } */
 export async function getPrice(ticker, config = kisConfig()) {
   assertTicker(ticker)
@@ -61,7 +81,18 @@ export async function getPrice(ticker, config = kisConfig()) {
   const url = new URL(`${config.baseUrl}/uapi/domestic-stock/v1/quotations/inquire-price`)
   url.searchParams.set('fid_cond_mrkt_div_code', 'J')
   url.searchParams.set('fid_input_iscd', ticker)
-  const res = await fetch(url, { headers: commonHeaders(config, token, 'FHKST01010100') })
+  const timeoutMs = httpTimeoutMs('KIS_QUOTE_TIMEOUT_MS', DEFAULT_QUOTE_TIMEOUT_MS)
+  let res
+  try {
+    res = await fetch(url, {
+      headers: commonHeaders(config, token, 'FHKST01010100'),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (e) {
+    // 타임아웃을 **던진다** — 호출부(`daemon.mjs` 의 fetchPriceSafe)가 잡아 null 로 바꾸고
+    // 그 종목을 스킵한다. 여기서 조용히 null 을 돌려주면 "시세 없음" 과 구분되지 않는다.
+    throw new Error(`KIS 현재가 조회 실패: ${timeoutMessage(e, timeoutMs)}`)
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`KIS 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
@@ -123,7 +154,7 @@ export async function getCandles(
   //   이 함수는 장후 정산(scripts/fetch-candles.mjs)에서 종목당 5회 · 하루 75회 불린다.
   //   무응답 하나가 정산 프로세스를 매달면 그 뒤의 rollover-lines 가 안 돌고, 그것은
   //   **익일 손절선이 재배치되지 않는다**는 뜻이다. 표시용 조회가 그 값을 볼모로 잡으면 안 된다.
-  //   (getPrice 에는 아직 없다 — 데몬 손절 감시의 hot path 라 별도 판단이 필요하다.)
+  //   (getPrice 에도 2026-08-25 에 들어갔다 — E-5. 값이 더 짧은 이유는 그 함수 주석 참조.)
   let res
   try {
     res = await fetch(url, {
