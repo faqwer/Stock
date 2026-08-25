@@ -24,7 +24,11 @@ import styles from './StrategiesView.module.css'
 
 interface Props {
   strategies: UseStrategies
-  onClose: () => void
+  /**
+   * 닫기 버튼의 동작. **없으면 버튼 자체를 그리지 않는다** — 후보 V 에서 이 화면이
+   * `운용 원칙 · 전략 관리` 탭 안으로 들어가면서, 돌아갈 자리가 없는 자리가 생겼다.
+   */
+  onClose?: () => void
 }
 
 const ALLOWED_REGIME_OPTIONS = ['UPTREND', 'SIDEWAYS', 'CORRECTION'] as const
@@ -150,9 +154,11 @@ export default function StrategiesView({ strategies, onClose }: Props) {
       <section className={styles.panel}>
         <div className={styles.head}>
           <h2 className={styles.title}>전략 관리</h2>
-          <button type="button" className={styles.btn} onClick={onClose}>
-            닫기
-          </button>
+          {onClose && (
+            <button type="button" className={styles.btn} onClick={onClose}>
+              닫기
+            </button>
+          )}
         </div>
         <p className={styles.alert}>{loadError}</p>
       </section>
@@ -228,9 +234,11 @@ export default function StrategiesView({ strategies, onClose }: Props) {
             재기동 시 반영됩니다.
           </p>
         </div>
-        <button type="button" className={styles.btn} onClick={onClose}>
-          닫기
-        </button>
+        {onClose && (
+          <button type="button" className={styles.btn} onClick={onClose}>
+            닫기
+          </button>
+        )}
       </div>
 
       {locked && <p className={styles.warn}>▲ {state.lockReason}</p>}

@@ -5,6 +5,7 @@ import MarketPulseCard from './shared/components/MarketPulseCard'
 import OperatingRulesCard from './shared/components/OperatingRulesCard'
 import DailyRiskCard from './shared/components/DailyRiskCard'
 import SignalRadarCard from './shared/components/SignalRadarCard'
+import { TabShell, type TabDef } from './shared/components/TabShell'
 import { TrackRecordCard } from './shared/components/TrackRecordCard'
 import { PortfolioBoard } from './shared/components/PortfolioBoard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
@@ -13,6 +14,7 @@ import ThemeToggle from './shared/components/ThemeToggle'
 import { useTheme } from './shared/hooks/useTheme'
 // 레이아웃 CSS도 웹과 공유한다 — 카드·그리드·배지 마크업을 두 벌 유지하지 않는다.
 import sharedStyles from './shared/App.module.css'
+import shell from './shared/components/TabShell.module.css'
 
 import DaemonControl from './components/DaemonControl'
 import GlossaryDialog from './components/GlossaryDialog'
@@ -37,27 +39,34 @@ import { useNow } from './hooks/useNow'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
 
+/** 스냅샷이 없을 때도 면책 문구는 사라지지 않는다(운영규칙 9). 원문은 `settle-day.mjs`와 같다. */
+const DISCLAIMER_FALLBACK = '본 정보는 자동매매 시스템의 스냅샷으로 투자 자문이 아닙니다.'
+
 /**
- * Electron 렌더러 진입 화면.
+ * Electron 렌더러 진입 화면 — **고정 헤더 + 탭 레일 + 스크롤 패널**(후보 V · 2026-08-25).
  *
  * 스냅샷 뷰 컴포넌트는 `./shared/`에 있다. **단계 2 S2a 이전에는 `frontend/src`를
  * `@shared` alias로 참조했으나**, 웹이 Supabase 뷰어로 전면 재작성되면서(단계 2) 두 트리가
  * 더 이상 같은 화면을 그리지 않게 됐다 — 공유를 끊고 이 트리 안으로 들여왔다.
- * 같은 세션에서 죽어 있던 시세·차트 경로(`useQuote`·`CandleChart`)도 함께 걷어냈다:
- * 렌더러는 `file://`로 뜨므로 `/api/quote` 상대경로 fetch가 성립하지 않았다.
  *
  * 장중 라이브 오버레이 병합(아래 useMemo)이 **이 화면의 핵심 가치다** — 스냅샷의
  * 장후 가격 위에 `window.daemon.status()`의 실시간 포지션을 덮어쓴다.
+ *
+ * ── 탭 구성 ──
+ * `제어`는 GUI 전용이고(웹은 START/STOP 을 갖지 않는다) 나머지 5개는 웹과 같다 — GUI 가 웹의
+ * 상위집합이라는 확정 결정을 탭 단위에서도 유지한다. **전략 관리·설정은 탭이 아니라 헤더
+ * 버튼**이다(2026-08-25 사용자 선택): 온보딩 강제 진입 분기를 탭 로직에 섞지 않기 위해서다.
+ *
+ * ★ **스냅샷에 매이는 탭은 `현황` 하나뿐이다.** 예전에는 `{data && <main>…}` 로 화면 전체를
+ *   묶어 두어, 정산 전이라 스냅샷이 없으면 Supabase 기반 카드(보드·성과·레이더·원칙)까지
+ *   함께 사라졌다. 탭으로 갈리면서 그 종속이 끊겼다.
  *
  * ── 스냅샷 로딩 경로 ──
  * Electron은 `vite build` 산출물을 `loadFile()`로 여는 구조라(§아키텍처 결정 1) 정적 파일
  * fetch를 쓰면 렌더러 빌드 시점에 스냅샷이 고정된다. 그래서 `./hooks/useSnapshot`
  * (`window.snapshot.read()` = IPC `state:snapshot`)을 쓴다. main이 매 호출마다 **데이터 루트**의
  * `state/snapshot.json`을 다시 읽으므로 장후 정산 결과가 **재빌드 없이** 이 화면에
- * 반영된다(§검증 4). 그 파일을 git으로 밀어 올리던 "웹 갱신"은 S9에서 폐기했고(웹이 스냅샷을
- * 읽지 않게 되어 읽는 사람 없는 데이터를 커밋하고 있었다), 코드 루트의
- * `frontend/public/state/`에 남아 있던 위치도 단계 2.5 S1에서 데이터 루트로 옮겼다 —
- * 설치본에는 `frontend/`가 없다.
+ * 반영된다(§검증 4).
  * **보유·포착은 통합 보드가 Supabase 에서 직접 읽는다**(§5 · 2026-08-25) — 스냅샷 오버레이가
  * 아니다. 스냅샷은 국면·포트폴리오 요약과 드라이런 배너 판정에만 남아 있다.
  *
@@ -90,7 +99,8 @@ export default function App() {
   const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
   const [qrOpen, setQrOpen] = useState(false)
   const [glossaryOpen, setGlossaryOpen] = useState(false)
-  const [strategiesOpen, setStrategiesOpen] = useState(false)
+  // 데몬 제어가 첫 탭이다 — GUI 를 여는 이유가 대개 START/STOP 이다.
+  const [tab, setTab] = useState('control')
 
   const live = daemon.status
 
@@ -125,15 +135,9 @@ export default function App() {
       (k) => settings.env?.fields[k]?.set,
     )
   const showSettings = onboarding || settingsOpen
-  const showStrategies = !onboarding && strategiesOpen
   const openSettings = (section: SettingsSection | null) => {
     setFocusSection(section)
     setSettingsOpen(true)
-    setStrategiesOpen(false)
-  }
-  const openStrategies = () => {
-    setStrategiesOpen(true)
-    setSettingsOpen(false)
   }
 
   // 장중 라이브 오버레이: 데몬이 틱마다 갱신하는 positions.json을 스냅샷 위에 덮는다.
@@ -156,183 +160,237 @@ export default function App() {
     }
   }, [snapshot, live])
 
+  const tabs: TabDef[] = useMemo(
+    () => [
+      {
+        key: 'control',
+        label: '제어',
+        render: () => (
+          <>
+            {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5).
+                모바일 QR 버튼도 이 줄에 함께 선다 — 실제 payload 생성 가능 여부는 main이 다시
+                판정하므로, 여기 조건은 버튼을 보일지 말지를 정하는 편의 판정이다. */}
+            <StatusBadges
+              env={settings.env}
+              onOpen={openSettings}
+              onOpenQr={qrReady ? () => setQrOpen(true) : undefined}
+              onOpenGlossary={() => setGlossaryOpen(true)}
+            />
+            <DaemonControl daemon={daemon} premarket={premarket} rollover={rollover} />
+          </>
+        ),
+      },
+      {
+        key: 'overview',
+        label: '현황',
+        render: () => (
+          <>
+            {snapshot.status === 'loading' && (
+              <div className={sharedStyles.state}>스냅샷 불러오는 중...</div>
+            )}
 
-  return (
-    <div className={sharedStyles.shell}>
-      <header className={sharedStyles.header}>
-        <div>
-          <h1 className={sharedStyles.title}>자동매매 데몬 제어 GUI</h1>
-          <p className={sharedStyles.subtitle}>
-            KIS 모의투자 · 데몬 제어(로컬) + 스냅샷 관측
-          </p>
-        </div>
-        <div className={sharedStyles.headerActions}>
-          {snapshot.status === 'ready' && (
-            <div className={sharedStyles.freshness}>
-              {/* loadedAt(fetch 시각)을 쓰면 불변인 번들 사본을 30초마다 다시 읽을 때마다
-                  시계만 앞으로 가 실시간으로 갱신되는 것처럼 보인다. 생성 시각을 쓴다. */}
-              스냅샷 {snapshot.data.date} · 생성{' '}
-              {new Date(snapshot.data.generatedAt).toLocaleTimeString('ko-KR')}
-              {snapshot.data.mode === 'live' && <span className={sharedStyles.liveBadge}>LIVE</span>}
-              {/* 드라이런은 실적이 아니다. mode와 별개 축이라 LIVE와 함께 뜰 수 있다. */}
-              {snapshot.data.dryRun && (
-                <span
-                  className={sharedStyles.dryRunBadge}
-                  title="이 스냅샷은 드라이런 실행 기준입니다. 실거래 실적이 아닙니다."
-                >
-                  DRY RUN
-                </span>
-              )}
-            </div>
-          )}
-          {/* 설정 재진입 경로는 상시 열려 있어야 한다(§7.1.5). 온보딩 중에는 이미 설정 화면이다. */}
-          {!onboarding && (
-            <>
-              <button
-                type="button"
-                className={settingsStyles.btn}
-                onClick={() => (strategiesOpen ? setStrategiesOpen(false) : openStrategies())}
-                aria-pressed={strategiesOpen}
-              >
-                {strategiesOpen ? '← 돌아가기' : '전략 관리'}
-              </button>
-              <button
-                type="button"
-                className={settingsStyles.btn}
-                onClick={() => (settingsOpen ? setSettingsOpen(false) : openSettings(null))}
-                aria-pressed={settingsOpen}
-              >
-                {settingsOpen ? '← 돌아가기' : '⚙ 설정'}
-              </button>
-            </>
-          )}
-          <ThemeToggle theme={theme} onChange={setTheme} />
-        </div>
-      </header>
-
-      {settings.loadError && <div className={sharedStyles.stateError}>{settings.loadError}</div>}
-
-      {showSettings ? (
-        <SettingsView
-          settings={settings}
-          onboarding={onboarding}
-          onClose={() => {
-            setSettingsOpen(false)
-            setFocusSection(null)
-          }}
-          focusSection={focusSection}
-        />
-      ) : showStrategies ? (
-        <StrategiesView strategies={strategiesHook} onClose={() => setStrategiesOpen(false)} />
-      ) : (
-        <>
-          {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5).
-              모바일 QR 버튼도 이 줄에 함께 선다 — 실제 payload 생성 가능 여부는 main이 다시
-              판정하므로, 여기 조건은 버튼을 보일지 말지를 정하는 편의 판정이다. */}
-          <StatusBadges
-            env={settings.env}
-            onOpen={openSettings}
-            onOpenQr={qrReady ? () => setQrOpen(true) : undefined}
-            onOpenGlossary={() => setGlossaryOpen(true)}
-          />
-
-          <DaemonControl daemon={daemon} premarket={premarket} rollover={rollover} />
-
-          {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
-              실보유로 오독한다. 불변식 — 경고 없이 렌더되면 안 된다. */}
-          {live?.positionsSource === 'dryrun' && live.positions && live.positions.length > 0 && (
-            <div className={sharedStyles.dryRunBanner}>
-              ⚠️ 아래 <strong>보유 포지션</strong>은 <strong>드라이런</strong> 기록입니다 — 실보유가
-              아닙니다. 체결·주문·실현손익은 장후 실거래 스냅샷 기준입니다.
-            </div>
-          )}
-
-          {snapshot.status === 'loading' && (
-            <div className={sharedStyles.state}>스냅샷 불러오는 중...</div>
-          )}
-
-          {snapshot.status === 'error' && (
-            <div className={sharedStyles.stateError}>
-              <div>스냅샷 로드 실패: {snapshot.message}</div>
-              <div className={sharedStyles.hint}>
-                <code>node --env-file=.env scripts/settle-day.mjs</code> 를 먼저 실행해 스냅샷을 생성하세요.
+            {snapshot.status === 'error' && (
+              <div className={sharedStyles.stateError}>
+                <div>스냅샷 로드 실패: {snapshot.message}</div>
+                <div className={sharedStyles.hint}>
+                  <code>node --env-file=.env scripts/settle-day.mjs</code> 를 먼저 실행해 스냅샷을
+                  생성하세요.
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {data && (
-            <main className={sharedStyles.main}>
+            {data && (
               <section className={sharedStyles.overview}>
                 <RegimeBadge regime={data.regime} />
                 <PortfolioSummary data={data.portfolio} />
               </section>
+            )}
 
-              {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 바로 아래(스펙 §3.7). */}
+            {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.7).
+                오늘의 리스크 소진 현황도 같은 줄이다: 한도에 닿으면 신규 진입이 막힌다. */}
+            <div className={shell.grid}>
               <MarketPulseCard />
-
-              {/* 보유·포착 통합 보드 — 기존 4개 섹션(보유 포지션·오늘 체결·오늘 주문·
-                  전략 포착 종목)을 대체한다(§5). 셋이 스냅샷(장후 기준)이라 장중에는 오늘을
-                  말하지 못했고, 포착 종목의 현재가는 로컬 파일에 아예 없었다.
-                  ★ 오버레이가 아니라 **리스트 옆 인라인 패널**이다(2026-08-25 사용자 지시). */}
-              <section className={sharedStyles.section}>
-                <h2 className={sharedStyles.sectionTitle}>
-                  보유 · 포착
-                  <span className={sharedStyles.sectionMeta}>
-                    60초 폴링
-                    {riskDryRun && <span className={sharedStyles.dryRunBadge}>DRY RUN</span>}
-                  </span>
-                </h2>
-                <PortfolioBoard
-                  positions={board.positions}
-                  watchlist={board.watchlist}
-                  now={nowMs}
-                  activity={{ fills: fillsState.fills, orders: board.todayOrders.rows }}
-                />
-              </section>
-
-              {/* 오늘의 리스크 소진 현황 — 한도에 닿으면 신규 진입이 막히므로 위쪽이다. */}
               <DailyRiskCard
                 row={dailyRisk.row}
                 loading={dailyRisk.loading}
                 error={dailyRisk.error}
                 dryRun={riskDryRun}
               />
+            </div>
+          </>
+        ),
+      },
+      {
+        // 보유·포착 통합 보드 — 기존 4개 섹션(보유 포지션·오늘 체결·오늘 주문·전략 포착
+        // 종목)을 대체한다(§5). 셋이 스냅샷(장후 기준)이라 장중에는 오늘을 말하지 못했고,
+        // 포착 종목의 현재가는 로컬 파일에 아예 없었다.
+        key: 'board',
+        label: '보유 · 포착',
+        // 보드는 안쪽 리스트가 스크롤한다 — 패널 높이를 끝까지 준다.
+        // ★ 섹션 제목("보유 · 포착 / 60초 폴링 / DRY RUN")을 걷어냈다(2026-08-25 사용자 지시):
+        //   탭 이름이 이미 같은 말을 하고, 드라이런은 고정 헤더의 배지·배너가 말한다.
+        fill: true,
+        render: () => (
+          <PortfolioBoard
+            positions={board.positions}
+            watchlist={board.watchlist}
+            now={nowMs}
+            activity={{ fills: fillsState.fills, orders: board.todayOrders.rows }}
+          />
+        ),
+      },
+      {
+        // "이 시스템이 돈을 벌고 있는가" — 산 종목의 성과.
+        // ★ 파티션이 바뀌면 key 로 재마운트해 전략 선택을 초기화한다(웹과 같은 규약) —
+        //   드라이런에서 고른 전략이 실거래 화면에 남으면 없는 전략을 고른 상태가 된다.
+        key: 'record',
+        label: '전략 성과',
+        render: () => <TrackRecordCard key={riskDryRun ? 'dry' : 'live'} state={fillsState} />,
+      },
+      {
+        // 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다(웹과 같은 자리).
+        key: 'radar',
+        label: '신호 레이더',
+        render: () => (
+          <SignalRadarCard
+            rows={signals.rows}
+            loading={signals.loading}
+            error={signals.error}
+            dryRun={riskDryRun}
+          />
+        ),
+      },
+      {
+        key: 'rules',
+        // 전략 관리가 이 탭 안으로 들어왔다(2026-08-25 사용자 지시 6) — 헤더 버튼이 아니라
+        // 탭이다. "지금 쓰는 값"(운용 원칙 · Supabase)과 "다음 기동부터 쓸 값"(전략 관리 ·
+        // 로컬 파일)이 한 화면에 있는 편이 읽기 쉽다. **웹에는 없다** — 전략 편집은 GUI 전용.
+        label: '운용 원칙 · 전략 관리',
+        render: () => (
+          <>
+            <OperatingRulesCard
+              strategies={rules.data?.strategies ?? null}
+              settings={rules.data?.settings ?? null}
+              activeStrategyKey={rules.data?.activeStrategyKey ?? null}
+              // 데몬이 안 돌거나 하트비트가 낡았으면 "지금 사용 중" 을 말하지 않는다.
+              daemonStopped={!daemon.status?.running || daemon.status?.heartbeatStale === true}
+              loading={rules.loading}
+              loadError={rules.error}
+            />
+            <StrategiesView strategies={strategiesHook} />
+            {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시). */}
+            <Disclaimer text={data?.disclaimer ?? DISCLAIMER_FALLBACK} />
+          </>
+        ),
+      },
+    ],
+    [
+      settings.env,
+      qrReady,
+      daemon,
+      premarket,
+      rollover,
+      snapshot,
+      data,
+      dailyRisk,
+      riskDryRun,
+      board,
+      fillsState,
+      nowMs,
+      signals,
+      rules,
+      strategiesHook,
+      data,
+    ],
+  )
 
-              {/* "이 시스템이 돈을 벌고 있는가" — 산 종목의 성과.
-                  ★ 파티션이 바뀌면 key 로 재마운트해 전략 선택을 초기화한다(웹과 같은 규약) —
-                  드라이런에서 고른 전략이 실거래 화면에 남으면 없는 전략을 고른 상태가 된다. */}
-              <TrackRecordCard key={riskDryRun ? 'dry' : 'live'} state={fillsState} />
+  return (
+    <>
+      <TabShell
+        tabs={tabs}
+        active={tab}
+        onChange={setTab}
+        override={
+          showSettings ? (
+            <SettingsView
+              settings={settings}
+              onboarding={onboarding}
+              onClose={() => {
+                setSettingsOpen(false)
+                setFocusSection(null)
+              }}
+              focusSection={focusSection}
+            />
+          ) : undefined
+        }
+        header={
+          <div className={sharedStyles.header}>
+            <div>
+              <h1 className={sharedStyles.title}>자동매매 데몬 제어 GUI</h1>
+              <p className={sharedStyles.subtitle}>KIS 모의투자 · 데몬 제어(로컬) + 스냅샷 관측</p>
+            </div>
+            <div className={sharedStyles.headerActions}>
+              {snapshot.status === 'ready' && (
+                <div className={sharedStyles.freshness}>
+                  {/* loadedAt(fetch 시각)을 쓰면 불변인 번들 사본을 30초마다 다시 읽을 때마다
+                      시계만 앞으로 가 실시간으로 갱신되는 것처럼 보인다. 생성 시각을 쓴다. */}
+                  스냅샷 {snapshot.data.date} · 생성{' '}
+                  {new Date(snapshot.data.generatedAt).toLocaleTimeString('ko-KR')}
+                  {snapshot.data.mode === 'live' && (
+                    <span className={sharedStyles.liveBadge}>LIVE</span>
+                  )}
+                  {/* 드라이런은 실적이 아니다. mode와 별개 축이라 LIVE와 함께 뜰 수 있다. */}
+                  {snapshot.data.dryRun && (
+                    <span
+                      className={sharedStyles.dryRunBadge}
+                      title="이 스냅샷은 드라이런 실행 기준입니다. 실거래 실적이 아닙니다."
+                    >
+                      DRY RUN
+                    </span>
+                  )}
+                </div>
+              )}
+              {/* 설정 재진입 경로는 상시 열려 있어야 한다(§7.1.5). 온보딩 중에는 이미 설정 화면이다. */}
+              {/* 전략 관리 버튼은 없앴다(사용자 지시 6) — `운용 원칙 · 전략 관리` 탭이 그 자리다.
+                  설정만 헤더에 남는다: 온보딩이 강제로 여는 화면이라 탭 밖이어야 한다(§7.1.5). */}
+              {!onboarding && (
+                <button
+                  type="button"
+                  className={settingsStyles.btn}
+                  onClick={() => (settingsOpen ? setSettingsOpen(false) : openSettings(null))}
+                  aria-pressed={settingsOpen}
+                >
+                  {settingsOpen ? '← 돌아가기' : '⚙ 설정'}
+                </button>
+              )}
+              <ThemeToggle theme={theme} onChange={setTheme} />
+            </div>
+          </div>
+        }
+        banners={
+          <>
+            {settings.loadError && (
+              <div className={sharedStyles.stateError}>{settings.loadError}</div>
+            )}
 
-              {/* 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다(웹과 같은 자리). */}
-              <SignalRadarCard
-                rows={signals.rows}
-                loading={signals.loading}
-                error={signals.error}
-                dryRun={riskDryRun}
-              />
+            {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
+                실보유로 오독한다. 불변식 — 경고 없이 렌더되면 안 된다.
+                ★ 고정 헤더에 있으므로 어느 탭을 보고 있어도 사라지지 않는다. */}
+            {live?.positionsSource === 'dryrun' && live.positions && live.positions.length > 0 && (
+              <div className={sharedStyles.dryRunBanner}>
+                ⚠️ <strong>보유 포지션</strong>은 <strong>드라이런</strong> 기록입니다 — 실보유가
+                아닙니다. 체결·주문·실현손익은 장후 실거래 스냅샷 기준입니다.
+              </div>
+            )}
+          </>
+        }
+      />
 
-              {/* 매일 바뀌지 않는 값이라 맨 아래다(웹 배치와 같다) — 위쪽 자리는 오늘의 상태가 쓴다. */}
-              <OperatingRulesCard
-                strategies={rules.data?.strategies ?? null}
-                settings={rules.data?.settings ?? null}
-                activeStrategyKey={rules.data?.activeStrategyKey ?? null}
-                // 데몬이 안 돌거나 하트비트가 낡았으면 "지금 사용 중" 을 말하지 않는다.
-                daemonStopped={!daemon.status?.running || daemon.status?.heartbeatStale === true}
-                loading={rules.loading}
-                loadError={rules.error}
-              />
+      {/* QR은 열려 있는 동안만 존재한다 — 닫으면 언마운트되어 payload가 메모리에 남지 않는다. */}
+      {qrOpen && <MobileQrDialog onClose={() => setQrOpen(false)} />}
 
-              <Disclaimer text={data.disclaimer} />
-            </main>
-          )}
-
-          {/* QR은 열려 있는 동안만 존재한다 — 닫으면 언마운트되어 payload가 메모리에 남지 않는다. */}
-          {qrOpen && <MobileQrDialog onClose={() => setQrOpen(false)} />}
-
-          {/* 용어 가이드(S8b). 사전은 번들에 인라인돼 있어 IPC도 네트워크도 타지 않는다. */}
-          {glossaryOpen && <GlossaryDialog onClose={() => setGlossaryOpen(false)} />}
-        </>
-      )}
-    </div>
+      {/* 용어 가이드(S8b). 사전은 번들에 인라인돼 있어 IPC도 네트워크도 타지 않는다. */}
+      {glossaryOpen && <GlossaryDialog onClose={() => setGlossaryOpen(false)} />}
+    </>
   )
 }

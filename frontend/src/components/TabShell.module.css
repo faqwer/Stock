@@ -1,0 +1,179 @@
+/* 후보 V — 고정 헤더 + 탭 레일 + 스크롤 패널.
+   GUI(`gui/renderer/src/shared/components/TabShell.module.css`)에 같은 레이아웃이 있다.
+   ★ 그쪽에는 `--space-*` 토큰이 없어 rem 직접 값으로 쓴다 — 두 파일을 복붙하지 마라. */
+
+.shell {
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  overflow: hidden;
+}
+
+/* ── 고정 헤더 ──────────────────────────────────────────── */
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  min-width: 0;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* 배너가 길어져도 헤더가 화면을 삼키지 않는다 — 넘치면 배너 영역 안에서 스크롤한다. */
+.banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+
+.banners:empty {
+  display: none;
+}
+
+/* ── 본문 ───────────────────────────────────────────────── */
+/* 기본은 좁은 화면이다(모바일 우선) — 레일이 아래 행에 선다. */
+.body {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* DOM 순서는 레일이 먼저다(탭 목록 → 패널). 좁은 화면의 하단 배치는 grid-row로만 뒤집는다. */
+.rail {
+  grid-row: 2;
+  display: flex;
+  flex-direction: row;
+  /* 넘치지 않을 때는 가운데, 넘칠 때는 왼쪽부터 — `safe` 가 없으면 넘치는 순간
+     시작 부분이 잘려 나가 첫 탭에 닿을 수 없다. */
+  justify-content: safe center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  min-width: 0;
+  min-height: 0;
+  /* 버튼이 넘치면 슬라이드한다. 막대는 `index.css` 가 전역으로 감추므로
+     `useRailDrag` 가 잡아 끄는 조작을 대신 준다(사용자 지시 3). */
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+}
+
+.panel {
+  grid-row: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+/* ★ 폭 상한을 두지 않는다 — 카드가 **화면을 패딩만 남기고 꽉 채운다**(2026-08-25 사용자
+   지시). 패딩만 폭에 따라 커진다. */
+.panelInner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-3);
+}
+
+/* 내부에 자체 스크롤을 가진 화면(보유·포착 보드) — 패널 높이를 끝까지 쓴다. */
+.panelFill {
+  height: 100%;
+}
+
+.panelFill > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* ── 탭 버튼 ────────────────────────────────────────────── */
+.tab {
+  flex: 0 0 auto;
+  padding: 0.4rem 0.85rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--color-text-secondary);
+  background: var(--color-surface-hover);
+}
+
+.tabActive {
+  color: var(--color-text-primary);
+  font-weight: 600;
+  background: var(--color-surface-raised);
+  border-color: var(--color-border-strong);
+}
+
+/* ── 넓은 화면: 레일이 왼쪽 세로줄이 된다 ──────────────── */
+@media (min-width: 1024px) {
+  .body {
+    grid-template-rows: none;
+    grid-template-columns: auto 1fr;
+  }
+
+  /* ★ 레일 자체는 투명하다 — 버튼만 떠 있는 모양(사용자 지시 5).
+     경계선도 두지 않는다: 패널과의 구분은 버튼의 형태가 한다. */
+  .rail {
+    grid-row: auto;
+    grid-column: 1;
+    flex-direction: column;
+    /* 세로에서는 위에서부터 쌓는다 — 가운데 정렬은 가로 레일에서만 의미가 있다. */
+    justify-content: flex-start;
+    width: 11rem;
+    padding: var(--space-3) var(--space-2);
+    overflow-x: hidden;
+    overflow-y: auto;
+    background: none;
+    border-top: none;
+    border-right: none;
+  }
+
+  /* 라운드 사각 버튼 — 각자 윤곽을 갖는다. */
+  .tab {
+    text-align: left;
+    border-radius: 0.625rem;
+    border-color: var(--color-border);
+    background: var(--color-surface);
+    font-size: 0.875rem;
+    padding: 0.55rem 0.8rem;
+  }
+
+  .tabActive {
+    border-color: var(--color-accent);
+    background: var(--color-surface-raised);
+  }
+
+  .panel {
+    grid-row: auto;
+    grid-column: 2;
+  }
+
+  .panelInner {
+    padding: var(--space-4);
+  }
+}
+
+/* 넓은 모니터에서만 여백을 조금 더 준다 — 폭 상한이 아니라 패딩으로만 숨을 틔운다. */
+@media (min-width: 1600px) {
+  .panelInner {
+    padding: var(--space-6);
+  }
+}
+
+/* ── 현황 탭처럼 카드가 여러 개인 탭의 다열 배치 ────────── */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}

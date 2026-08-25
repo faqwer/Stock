@@ -1,0 +1,193 @@
+import { useEffect, useRef, type ReactNode } from 'react'
+import styles from './TabShell.module.css'
+
+export interface TabDef {
+  key: string
+  label: string
+  /** 함수로 받는다 — 선택되지 않은 탭의 트리를 만들지 않기 위해서다(훅은 화면이 소유한다). */
+  render: () => ReactNode
+  /**
+   * 패널 높이를 끝까지 채운다. **내부에 자체 스크롤을 가진 화면에만 준다**(보유·포착 보드) —
+   * 바깥이 스크롤하는 대신 안쪽 리스트가 남은 높이를 전부 쓴다. 콘텐츠 높이대로 흐르는
+   * 화면에 주면 짧은 카드가 억지로 늘어난다.
+   */
+  fill?: boolean
+}
+
+interface Props {
+  /** 고정 헤더의 윗줄 — 타이틀·액션·`StatusBar`. */
+  header: ReactNode
+  /** 고정 헤더의 배너 영역 — `SafetyBanners` 등. 비면 자리까지 접힌다. */
+  banners?: ReactNode
+  tabs: TabDef[]
+  active: string
+  onChange: (key: string) => void
+  /**
+   * 탭 대신 패널 전체를 차지하는 화면(GUI 의 설정·전략 관리).
+   * 있으면 탭 레일을 감추고 이것만 그린다 — 온보딩 강제 진입을 탭 로직에 섞지 않는다.
+   */
+  override?: ReactNode
+}
+
+/**
+ * 웹·GUI 공통 셸 — **고정 헤더 + 탭 레일 + 스크롤되는 패널** (후보 V).
+ *
+ * ★ **안전 표시를 구조로 보장한다.** `StatusBar`·`SafetyBanners` 는 이 셸의 고정 헤더가
+ *   렌더하므로, 탭이 몇 개로 늘어나든 개별 화면이 다시 달 필요가 없고 빠뜨릴 방법도 없다.
+ *   화면마다 손으로 달던 시절의 실수(S7 로그 화면이 상태줄 없이 전체를 덮었던 리뷰 차단)가
+ *   구조적으로 불가능해진다.
+ *
+ * ★ **문서 스크롤이 사라진다.** `.shell` 이 `100dvh` 를 차지하고 `.panel` 만 스크롤한다 —
+ *   `window.scrollTo` 로 위치를 만지던 코드는 더 이상 동작하지 않는다.
+ */
+export function TabShell({ header, banners, tabs, active, onChange, override }: Props) {
+  const panelRef = useRef<HTMLDivElement>(null)
+  const railRef = useRailDrag<HTMLElement>()
+
+  // 탭을 바꾸면 새 화면은 맨 위에서 시작한다. 문서가 아니라 패널을 되감는다.
+  useEffect(() => {
+    panelRef.current?.scrollTo(0, 0)
+  }, [active])
+
+  const current = tabs.find((t) => t.key === active) ?? tabs[0]
+
+  return (
+    <div className={styles.shell}>
+      <header className={styles.header}>
+        {header}
+        <div className={styles.banners}>{banners}</div>
+      </header>
+
+      <div className={styles.body}>
+        {override == null && (
+          <nav className={styles.rail} role="tablist" ref={railRef}>
+            {tabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                id={`tab-${t.key}`}
+                aria-selected={t.key === current?.key}
+                aria-controls="tab-panel"
+                className={`${styles.tab} ${t.key === current?.key ? styles.tabActive : ''}`}
+                onClick={() => onChange(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </nav>
+        )}
+
+        <div
+          className={styles.panel}
+          ref={panelRef}
+          id="tab-panel"
+          role={override == null ? 'tabpanel' : undefined}
+          aria-labelledby={override == null && current ? `tab-${current.key}` : undefined}
+        >
+          <div
+            className={`${styles.panelInner} ${override == null && current?.fill ? styles.panelFill : ''}`}
+          >
+            {override ?? current?.render()}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const DRAG_THRESHOLD_PX = 5
+
+/**
+ * 탭 레일을 **잡아 끌어 슬라이드**한다 — 마우스·터치·펜 (2026-08-25 사용자 지시 3).
+ *
+ * 레일은 스크롤바를 감췄으므로(지시 2) 넘치는 탭에 닿을 방법이 이것뿐이다. 좁은 화면의
+ * 터치 스와이프는 브라우저가 이미 해 주지만, **데스크톱 마우스**에는 대체 수단이 없다.
+ *
+ * ★ `hooks/useDragScroll` 을 쓰지 않는다 — 그쪽은 세로 전용이고, 스크롤 체이닝·
+ *   `[data-no-drag-scroll]` 같은 리스트 전용 규약을 얹고 있다. 레일이 필요한 것은
+ *   **넘치는 축 하나를 끄는 것**뿐이라 여기서 짧게 끝낸다.
+ *
+ * 축은 pointerdown 시점에 정한다: 가로로 넘치면 가로, 아니면 세로(넓은 화면의 세로 레일).
+ * 5px 를 넘겨야 드래그로 판정하고, 그 뒤에 오는 click 을 capture 단계에서 삼킨다 —
+ * 탭을 끌었을 뿐인데 손을 뗀 자리의 탭이 선택되면 안 된다.
+ */
+function useRailDrag<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null)
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+
+    let pointerId: number | null = null
+    let horizontal = true
+    let start = 0
+    let startScroll = 0
+    let didDrag = false
+
+    const onDown = (e: PointerEvent) => {
+      // 마우스는 좌클릭만. 터치·펜은 그대로.
+      if (e.pointerType === 'mouse' && e.button !== 0) return
+      horizontal = el.scrollWidth - el.clientWidth > 1
+      // 넘치지 않으면 끌 것이 없다 — 클릭 흐름을 건드리지 않고 빠진다.
+      if (!horizontal && el.scrollHeight - el.clientHeight <= 1) return
+      pointerId = e.pointerId
+      start = horizontal ? e.clientX : e.clientY
+      startScroll = horizontal ? el.scrollLeft : el.scrollTop
+      didDrag = false
+    }
+
+    const onMove = (e: PointerEvent) => {
+      if (pointerId !== e.pointerId) return
+      const delta = (horizontal ? e.clientX : e.clientY) - start
+      if (!didDrag && Math.abs(delta) > DRAG_THRESHOLD_PX) {
+        didDrag = true
+        // 드래그가 확정된 뒤에만 캡처 — 그 전엔 정상 클릭 흐름을 방해하지 않는다.
+        el.setPointerCapture(e.pointerId)
+        el.style.cursor = 'grabbing'
+        el.style.userSelect = 'none'
+      }
+      if (!didDrag) return
+      if (horizontal) el.scrollLeft = startScroll - delta
+      else el.scrollTop = startScroll - delta
+      e.preventDefault()
+    }
+
+    const finish = (e: PointerEvent) => {
+      if (pointerId !== e.pointerId) return
+      pointerId = null
+      if (didDrag) {
+        el.style.cursor = ''
+        el.style.userSelect = ''
+        try {
+          el.releasePointerCapture(e.pointerId)
+        } catch {
+          /* already released */
+        }
+      }
+    }
+
+    // 끌고 난 뒤의 click 을 삼킨다 — 놓은 자리의 탭이 선택되지 않게.
+    const onClickCapture = (e: MouseEvent) => {
+      if (!didDrag) return
+      e.stopPropagation()
+      e.preventDefault()
+      didDrag = false
+    }
+
+    el.addEventListener('pointerdown', onDown)
+    el.addEventListener('pointermove', onMove)
+    el.addEventListener('pointerup', finish)
+    el.addEventListener('pointercancel', finish)
+    el.addEventListener('click', onClickCapture, true)
+    return () => {
+      el.removeEventListener('pointerdown', onDown)
+      el.removeEventListener('pointermove', onMove)
+      el.removeEventListener('pointerup', finish)
+      el.removeEventListener('pointercancel', finish)
+      el.removeEventListener('click', onClickCapture, true)
+    }
+  }, [])
+
+  return ref
+}

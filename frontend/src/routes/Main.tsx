@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { DailyRiskCard } from '../components/DailyRiskCard'
 import { DaemonStopControl } from '../components/DaemonStopControl'
@@ -11,6 +11,7 @@ import { SignalRadarCard } from '../components/SignalRadarCard'
 import { PortfolioBoard } from '../components/PortfolioBoard'
 import { RegimeBadge } from '../components/RegimeBadge'
 import { StatusBar } from '../components/StatusBar'
+import { TabShell, type TabDef } from '../components/TabShell'
 import { TrackRecordCard } from '../components/TrackRecordCard'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { useDailyRisk } from '../hooks/useDailyRisk'
@@ -29,6 +30,7 @@ import { kstToday, pct, timeLabel, tradeDate } from '../lib/format'
 import { versionSkewOf } from '../lib/version'
 import { Logs } from './Logs'
 import panels from '../components/panels.module.css'
+import shell from '../components/TabShell.module.css'
 import styles from './Main.module.css'
 
 interface Props {
@@ -40,19 +42,19 @@ interface Props {
 }
 
 /**
- * 메인 조회 화면 — 단계 2 S4(헤더 + 국면 + 일일리스크).
+ * 메인 조회 화면 — **고정 헤더 + 6탭**(후보 V · 2026-08-25).
  *
- * 포지션·관심종목·체결·상세는 S5~S7이 `.sections` 아래에 붙인다.
+ * **이 화면의 목적은 "지금 뭐가 돌고 있고, 데몬이 살아있는가"다**(§1). 그래서 상태줄과
+ * 배너가 `TabShell` 의 **고정 헤더**에 있고 — 어느 탭을 보고 있어도 사라지지 않는다 —
+ * 값이 없을 때 빈칸 대신 이유를 쓴다.
  *
- * **이 화면의 목적은 "지금 뭐가 돌고 있고, 데몬이 살아있는가"다**(§1). 그래서 배너가 카드보다
- * 위에 있고, 값이 없을 때 빈칸 대신 이유를 쓴다.
+ * 탭이 카드를 나눠 가지므로 세로 스택이 사라졌다. 로그도 전체 화면 전환이 아니라 탭 하나다.
  */
 export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   // 기본은 실거래 뷰다(§3.3). 저장하지 않으므로 새로고침하면 여기로 돌아온다.
   const [dryRun, setDryRun] = useState(false)
-  // 로그 화면 전환. App.tsx가 아니라 여기서 가르는 이유는 **드라이런 토글을 잃지 않기 위해서**다
-  // — 로그를 보고 돌아왔더니 실거래 뷰로 되돌아가 있으면, 같은 화면이 다른 값을 보인다.
-  const [showLogs, setShowLogs] = useState(false)
+  // 탭도 저장하지 않는다 — 드라이런 토글과 같은 규약. 탭을 옮겨도 토글은 유지된다(같은 화면).
+  const [tab, setTab] = useState('overview')
 
   const now = useNow()
   const heartbeat = useHeartbeat(client)
@@ -74,98 +76,134 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   // 조회가 아직 못 돌아왔거나 실패하면 `null`이고, 그때 배너는 손절 경고 문장을 접지 않는다.
   const positionCount = positions.data == null ? null : positions.data.length
 
-  // ★ 훅을 전부 부른 뒤에 가른다(훅 순서 규칙). 이 화면의 폴러들은 로그를 보는 동안에도 계속
-  //   돌아 — 60초짜리 네 개다 — 돌아왔을 때 값이 이미 최신이다.
-  if (showLogs) {
-    return (
-      <Logs
-        client={client}
-        onBack={() => setShowLogs(false)}
-        theme={theme}
-        onCycleTheme={onCycleTheme}
-        // ★ 로그 화면도 헤더에 모드·하트비트를 달고 안전 배너를 띄운다(§7). 이 값들을 넘기지
-        //   않으면 로그를 읽는 동안 `live` 배지와 단절 경고가 화면에서 사라진다.
-        //   `dryRun`까지 넘기는 이유는 `positionCount`가 그 파티션의 값이기 때문이다 —
-        //   드라이런 뷰의 0종목을 실보유 0종목으로 읽으면 손절 경고가 조용해진다.
-        hb={hb}
-        freshness={freshness}
-        positionCount={positionCount}
-        dryRun={dryRun}
-      />
-    )
-  }
+  // ★ 폴러는 탭과 무관하게 전부 돈다 — 다른 탭을 보다 돌아왔을 때 값이 이미 최신이다.
+  //   훅을 탭 컴포넌트 안으로 옮기면 탭을 열 때마다 처음부터 불러오게 된다.
+  const tabs: TabDef[] = useMemo(
+    () => [
+      {
+        key: 'overview',
+        label: '현황',
+        render: () => (
+          <>
+            {/* 원격 STOP — 넓은 화면에서도 전체 폭을 준다(§③-5). */}
+            <DaemonStopControl client={client} hb={hb} schemaSkew={skew.schema} />
+            <div className={shell.grid}>
+              <RegimeCard state={regime} />
+              {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.6 배치 근거). */}
+              <MarketPulseCard client={client} />
+              <DailyRiskCard state={risk} />
+            </div>
+          </>
+        ),
+      },
+      {
+        key: 'board',
+        label: '보유 · 포착',
+        // 보드는 안쪽 리스트가 스크롤한다 — 패널 높이를 끝까지 준다.
+        fill: true,
+        render: () => (
+          <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
+        ),
+      },
+      {
+        key: 'record',
+        label: '전략 성과',
+        render: () => <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />,
+      },
+      {
+        // 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다 — 둘을 나란히 봐야
+        // "게이트가 좋은 종목을 걸러낸 건 아닌가" 를 판단할 수 있다(탭이 이웃한 이유).
+        key: 'radar',
+        label: '신호 레이더',
+        render: () => <SignalRadarCard state={signals} />,
+      },
+      {
+        key: 'rules',
+        label: '운용 원칙',
+        render: () => (
+          <>
+            <OperatingRulesCard
+              state={rules}
+              activeStrategyKey={hb?.active_strategy_key ?? null}
+              stale={freshness.state === 'stale'}
+            />
+            {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시).
+                이 화면이 무엇을 근거로 무엇을 하는지 설명하는 탭이라 문구의 자리로도 맞다. */}
+            <Disclaimer />
+          </>
+        ),
+      },
+      { key: 'logs', label: '데몬 로그', render: () => <Logs client={client} /> },
+    ],
+    [
+      client,
+      hb,
+      skew.schema,
+      regime,
+      risk,
+      positions,
+      watchlist,
+      now,
+      dryRun,
+      fills,
+      signals,
+      rules,
+      freshness.state,
+    ],
+  )
 
   return (
-    <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerTop}>
-          <h1 className={styles.title}>{APP_NAME}</h1>
-          <div className={styles.headerActions}>
-            <ThemeToggle theme={theme} onCycle={onCycleTheme} />
-            <button type="button" className={styles.signOut} onClick={() => setShowLogs(true)}>
-              로그
-            </button>
-            <button type="button" className={styles.signOut} onClick={onSignOut}>
-              로그아웃
-            </button>
+    <TabShell
+      tabs={tabs}
+      active={tab}
+      onChange={setTab}
+      header={
+        <>
+          <div className={styles.headerTop}>
+            <h1 className={styles.title}>{APP_NAME}</h1>
+            <div className={styles.headerActions}>
+              {email && <span className={styles.email}>{email}</span>}
+              <ThemeToggle theme={theme} onCycle={onCycleTheme} />
+              <button type="button" className={styles.signOut} onClick={onSignOut}>
+                로그아웃
+              </button>
+            </div>
           </div>
-        </div>
 
-        <StatusBar hb={hb} freshness={freshness}>
-          <DryRunToggle value={dryRun} onChange={setDryRun} />
-        </StatusBar>
+          {/* ★ 모드·하트비트는 고정 헤더에 있다(§7) — 어느 탭에서도 사라지지 않는다. */}
+          <StatusBar hb={hb} freshness={freshness}>
+            <DryRunToggle value={dryRun} onChange={setDryRun} />
+          </StatusBar>
+        </>
+      }
+      banners={
+        <>
+          <SafetyBanners
+            freshness={freshness}
+            positionCount={positionCount}
+            dryRun={dryRun}
+            daemonDryRun={hb?.dry_run ?? null}
+          />
 
-        {email && <p className={styles.email}>{email}</p>}
-      </header>
+          {/* 아래 둘은 화면이 읽는 데이터에 대한 말이라 SafetyBanners가 갖지 않는다. */}
+          {skew.any && (
+            <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
+              <span className={panels.bannerTitle}>데몬 업데이트 필요</span> — 데몬{' '}
+              {hb?.daemon_version ?? '?'} · 스키마 v{hb?.schema_version ?? '?'} 입니다. 이 화면은 데몬{' '}
+              {MIN_DAEMON_VERSION} · 스키마 v{MIN_SCHEMA_VERSION} 이상을 기대합니다. 일부 값이 비어
+              보일 수 있고 <strong>원격 중지 기능도 사용 불가</strong>입니다.
+            </div>
+          )}
 
-      <div className={styles.banners}>
-        <SafetyBanners
-          freshness={freshness}
-          positionCount={positionCount}
-          dryRun={dryRun}
-          daemonDryRun={hb?.dry_run ?? null}
-        />
-
-        {/* 아래 둘은 이 화면이 읽는 데이터에 대한 말이라 공유하지 않는다. */}
-        {skew.any && (
-          <div className={`${panels.banner} ${panels.bannerWarn}`} role="status">
-            <span className={panels.bannerTitle}>데몬 업데이트 필요</span> — 데몬 {hb?.daemon_version ?? '?'} ·
-            스키마 v{hb?.schema_version ?? '?'} 입니다. 이 화면은 데몬 {MIN_DAEMON_VERSION} · 스키마 v
-            {MIN_SCHEMA_VERSION} 이상을 기대합니다. 일부 값이 비어 보일 수 있고{' '}
-            <strong>원격 중지 기능도 사용 불가</strong>입니다.
-          </div>
-        )}
-
-        {heartbeat.error && (
-          <div className={`${panels.banner} ${panels.bannerDanger}`} role="alert">
-            <span className={panels.bannerTitle}>하트비트를 읽지 못했습니다</span> — {heartbeat.error}
-          </div>
-        )}
-      </div>
-
-      {/* 원격 STOP 컨트롤 — SafetyBanners 아래, sections 위(§③-5). */}
-      <DaemonStopControl client={client} hb={hb} schemaSkew={skew.schema} />
-
-      <div className={styles.sections}>
-        <RegimeCard state={regime} />
-        {/* 국면 판정의 재료가 된 바깥 상황 — RegimeCard 바로 아래(스펙 §3.6 배치 근거). */}
-        <MarketPulseCard client={client} />
-        <DailyRiskCard state={risk} />
-        <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
-        <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />
-        {/* 전략 성과(산 종목) 바로 아래에 그 반대편(사지 않은 후보)을 둔다 — 둘을 나란히
-            봐야 "게이트가 좋은 종목을 걸러낸 건 아닌가" 를 판단할 수 있다. */}
-        <SignalRadarCard state={signals} />
-        {/* 매일 바뀌지 않는 값이라 맨 아래다(T-2 §3) — 위쪽 자리는 오늘의 상태가 쓴다. */}
-        <OperatingRulesCard
-          state={rules}
-          activeStrategyKey={hb?.active_strategy_key ?? null}
-          stale={freshness.state === 'stale'}
-        />
-      </div>
-
-      <Disclaimer />
-    </div>
+          {heartbeat.error && (
+            <div className={`${panels.banner} ${panels.bannerDanger}`} role="alert">
+              <span className={panels.bannerTitle}>하트비트를 읽지 못했습니다</span> —{' '}
+              {heartbeat.error}
+            </div>
+          )}
+        </>
+      }
+    />
   )
 }
 

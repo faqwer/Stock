@@ -1,33 +1,18 @@
-.page {
-  max-width: var(--content-max);
-  margin: 0 auto;
-  padding: var(--space-4) var(--space-4) var(--space-8);
-}
+/* 셸(고정 헤더 · 탭 레일 · 스크롤 패널)은 `components/TabShell.module.css` 가 소유한다.
+   여기 남는 것은 **헤더 안쪽 줄**과 국면 카드의 값 줄뿐이다 — 후보 V 에서 `.page`·`.sections`·
+   `.banners` 는 셸로 넘어갔다. */
 
-/* 보유·포착 2단 보드가 좌우 분할 레이아웃을 쓰는 시점에
-   40rem 제약을 풀어 준다 — 헤더·배너·카드는 여전히 중앙 정렬된다. */
-@media (min-width: 1024px) {
-  .page {
-    max-width: 72rem;
-  }
-}
-
-/* ── 헤더: 좁은 화면에서 두 줄로 접힌다 ─────────────────── */
-.header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-2) 0 var(--space-4);
-}
-
+/* ── 헤더 윗줄: 좁은 화면에서 접힌다 ────────────────────── */
 .headerTop {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-3);
 }
 
 .title {
+  margin: 0;
   font-size: 1.0625rem;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -37,6 +22,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 /* 상태 배지 줄(.statusRow)은 panels.module.css가 소유한다 — StatusBar가 모든 화면에서 쓴다. */
@@ -49,6 +35,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .signOut:hover {
@@ -56,28 +43,17 @@
   border-color: var(--color-border-strong);
 }
 
-/* ── 본문 ───────────────────────────────────────────────── */
-.banners {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
+/* 헤더가 한 줄이므로 긴 주소는 줄이지 않고 자른다 — 접히면 배지 줄이 밀린다. */
+.email {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
 }
 
-.banners:empty {
-  display: none;
-}
-
-.sections {
-  display: flex;
-  flex-direction: column;
-  /* 위의 원격 제어 카드와 붙어 있어 경계가 흐려진다 — 카드 사이(gap)가 아니라
-     블록 사이를 벌린다. gap 은 원래 값 그대로 둔다. */
-  margin-top: var(--space-4);
-  gap: var(--space-4);
-}
-
-/* 국면 카드의 값 줄 */
+/* ── 국면 카드의 값 줄 ──────────────────────────────────── */
 .regimeLine {
   display: flex;
   flex-wrap: wrap;
@@ -90,10 +66,4 @@
   font-size: 0.8125rem;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.email {
-  font-size: 0.75rem;
-  color: var(--color-text-faint);
-  overflow-wrap: anywhere;
 }

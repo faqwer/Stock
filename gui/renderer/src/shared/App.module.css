@@ -1,8 +1,5 @@
-.shell {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 24px 20px 40px;
-}
+/* 셸(고정 헤더 · 탭 레일 · 스크롤 패널)은 `components/TabShell.module.css` 가 소유한다.
+   후보 V 이전의 `.shell`(max-width 1200px)·`.main`(세로 스택)은 그쪽으로 넘어가며 사라졌다. */
 
 .header {
   display: flex;
@@ -10,7 +7,6 @@
   justify-content: space-between;
   align-items: flex-start;
   gap: 16px;
-  margin-bottom: 24px;
 }
 .title {
   margin: 0 0 4px;
@@ -74,11 +70,6 @@
   border: 1px solid var(--color-border);
 }
 
-.main {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
 .overview {
   display: grid;
   grid-template-columns: minmax(300px, 1fr) minmax(300px, 2fr);
@@ -86,18 +77,6 @@
 }
 @media (max-width: 720px) {
   .overview { grid-template-columns: 1fr; }
-}
-
-.section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.sectionTitle {
-  margin: 0;
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
 }
 
 .grid2 {
