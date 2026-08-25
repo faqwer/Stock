@@ -10,6 +10,21 @@
 
 import { getToken, kisConfig, commonHeaders } from './auth.mjs'
 import { acquire } from './limiter.mjs'
+import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
+
+/**
+ * 주문 POST 타임아웃 (WORK-2026-08-25-order-timeout §②-1).
+ *
+ * ★ **조회(5초)보다 크다.** 주문 확정은 KIS 라우팅·거래소 접수까지 가야 응답이 오므로 조회보다 느리다.
+ *   실측 없이 여유를 3~4배 잡아 오탐이 잦지 않게 한다. **오탐이 재시도를 유발하는 설계가 아니라**
+ *   더 짧게 잡을 이유가 없다 — 타임아웃 시 `pendingOrder.status='unconfirmed'` 로 남기고 다음
+ *   `resolvePendingOrders` 사이클이 KIS 체결 조회로 매칭한다(§②-2).
+ *
+ * ★ **`err.name = 'OrderTimeout'`** 이 executor·daemon 이 타임아웃 vs 일반 실패를 구분하는
+ *   **유일한 분기 신호**다. 문구 매칭·`instanceof` 는 쓰지 않는다.
+ */
+const DEFAULT_ORDER_TIMEOUT_MS = 10_000
+const DEFAULT_CANCEL_TIMEOUT_MS = 10_000
 
 export function tradingConfig() {
   const cano = (process.env.KIS_CANO ?? '').trim()
@@ -55,11 +70,25 @@ async function placeOrder(side, { ticker, qty, price, market = false }, kis, tra
     ORD_QTY: String(qty),
     ORD_UNPR: market ? '0' : String(price),
   }
-  const res = await fetch(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/order-cash`, {
-    method: 'POST',
-    headers: commonHeaders(kis, token, trId),
-    body: JSON.stringify(body),
-  })
+  const timeoutMs = httpTimeoutMs('KIS_ORDER_TIMEOUT_MS', DEFAULT_ORDER_TIMEOUT_MS)
+  let res
+  try {
+    res = await fetch(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/order-cash`, {
+      method: 'POST',
+      headers: commonHeaders(kis, token, trId),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (e) {
+    // "보냈는데 응답을 못 받은" 상태로 흘려보낸다. 여기서 재시도하지 않는다 — 접수 여부가
+    // 불명이라 같은 tick 재발주는 중복 주문 위험이다(§6.2). daemon 이 `OrderTimeout` 을 잡아
+    // `pendingOrder.status='unconfirmed'` 로 남기고 다음 resolve 가 KIS 체결 조회로 매칭한다.
+    const err = new Error(`KIS ${side} 주문 타임아웃 or 통신 오류: ${timeoutMessage(e, timeoutMs)}`)
+    err.name = 'OrderTimeout'
+    err.timeoutMs = timeoutMs
+    err.side = side
+    throw err
+  }
   const text = await res.text()
   let j = {}
   try {
@@ -116,11 +145,25 @@ export async function cancel(
     ORD_UNPR: '0',
     QTY_ALL_ORD_YN: qty ? 'N' : 'Y',
   }
-  const res = await fetch(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/order-rvsecncl`, {
-    method: 'POST',
-    headers: commonHeaders(kis, token, trId),
-    body: JSON.stringify(body),
-  })
+  const timeoutMs = httpTimeoutMs('KIS_CANCEL_TIMEOUT_MS', DEFAULT_CANCEL_TIMEOUT_MS)
+  let res
+  try {
+    res = await fetch(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/order-rvsecncl`, {
+      method: 'POST',
+      headers: commonHeaders(kis, token, trId),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (e) {
+    // 취소 재시도는 `cancelStalePendings` 가 이미 갖고 있다(`PENDING_CANCEL_RETRY_SEC` /
+    // `PENDING_CANCEL_MAX`). 여기서 예외로 던지면 그 catch 로 떨어져 다음 사이클에 재시도된다.
+    // 이미 취소된 주문의 재취소 응답 규약은 미결(§⑨-1) — paper 실측 후 스펙에 기록한다.
+    const err = new Error(`KIS 주문 취소 타임아웃 or 통신 오류: ${timeoutMessage(e, timeoutMs)}`)
+    err.name = 'OrderTimeout'
+    err.timeoutMs = timeoutMs
+    err.side = 'cancel'
+    throw err
+  }
   const text = await res.text()
   let j = {}
   try {

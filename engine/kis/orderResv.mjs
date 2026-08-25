@@ -21,6 +21,20 @@
 import { getToken, kisConfig, commonHeaders } from './auth.mjs'
 import { acquire } from './limiter.mjs'
 import { tradingConfig } from './order.mjs'
+import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
+
+/**
+ * 예약주문 POST 타임아웃 (WORK-2026-08-25-order-timeout §②-4).
+ *
+ * ★ **일반 주문과 같은 env(`KIS_ORDER_TIMEOUT_MS`) 를 공유한다** — 예약 전용 env 를 미리 만들지
+ *   않는다. 후보 S 는 모의 미지원(`EGW02006`) 으로 동결 상태고, 재개 시 필요하면 그때 분리한다.
+ *
+ * ★ **미확정 상태(`status='unconfirmed'`) 는 여기서 만들지 않는다.** 후보 S 는 자체 상태 파일
+ *   (`state/backstop.json`) 을 쓰고 데몬 tick 밖에서 도는데, 미확정 로직을 지금 미리 넣으면
+ *   검증 못 하는 코드가 손절 백스톱 경로에 생긴다. 타임아웃 시 예외를 그대로 던져 호출부
+ *   (장후 스크립트, 사람이 보는 자리) 가 로그로 알아채게 한다.
+ */
+const DEFAULT_RESV_TIMEOUT_MS = 10_000
 
 const TR_ID = {
   place: 'CTSC0008U',
@@ -44,11 +58,21 @@ function assertYmd(v, label) {
 async function call(path, trId, body, kis) {
   await acquire()
   const token = await getToken(kis)
-  const res = await fetch(`${kis.baseUrl}${path}`, {
-    method: 'POST',
-    headers: commonHeaders(kis, token, trId),
-    body: JSON.stringify(body),
-  })
+  const timeoutMs = httpTimeoutMs('KIS_ORDER_TIMEOUT_MS', DEFAULT_RESV_TIMEOUT_MS)
+  let res
+  try {
+    res = await fetch(`${kis.baseUrl}${path}`, {
+      method: 'POST',
+      headers: commonHeaders(kis, token, trId),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (e) {
+    const err = new Error(`KIS 예약주문 타임아웃 or 통신 오류 (${trId}): ${timeoutMessage(e, timeoutMs)}`)
+    err.name = 'OrderTimeout'
+    err.timeoutMs = timeoutMs
+    throw err
+  }
   const text = await res.text()
   let j = {}
   try {

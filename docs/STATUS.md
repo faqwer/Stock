@@ -69,6 +69,35 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 주문 API 타임아웃 (2026-08-25)
+
+스펙 [`archive/WORK-2026-08-25-order-timeout.md`](archive/WORK-2026-08-25-order-timeout.md).
+
+`order.mjs`·`orderResv.mjs` POST 5건에 `AbortSignal.timeout(10초)`. 조회(GET)는 E-5 에서
+이미 닫혔지만, **주문은 POST 라 타임아웃이 "보냈는데 응답 못 받음" 상태를 만들어 재시도
+시 중복 주문 위험**과 얽혔다. 그래서 타임아웃만 걸어서는 안 됐다.
+
+- **재시도 금지 + 미확정 pending 도입** — `pendingOrder.status='unconfirmed'` 새 상태.
+  매수는 낙관적 포지션까지 만든다(`avgPrice`·`strategy_key`·`rationale` 유지). 다음 30초
+  resolve 사이클에서 KIS `getExecutions` 와 (ticker·side·qty·price·submittedAt±60초)
+  매칭해 `orderId` 회수 · 정상 확정 경로로 합류
+- **상한 승격은 매수/매도가 다르다** — 180초 초과 시 매수는 포지션 제거·"접수 여부 불명"
+  카톡, **매도는 `pendingOrder` 만 제거하고 포지션·손절 감시는 유지**(감시가 완전히 꺼지는
+  것이 최악의 실패). `ORDER_UNCONFIRMED_MAX_SEC` 로 60~900 범위 조정 가능
+- **`err.name='OrderTimeout'` 이 유일한 분기 신호** — 문구 매칭·`instanceof` 금지
+- **예약주문 재시도는 후보 S 재개 스펙으로 미룸** — `orderResv.mjs` 는 타임아웃만 걸었다
+- **자체 발견 결함**: `ord_dt` YYYYMMDD → ISO 파싱에 하이픈 안 넣으면 `Date.parse` 가 NaN
+  반환해 **모든 매칭이 실패**. `YYYY-MM-DDTHH:MM:SS+09:00` 형태로 수정
+- **`cancelStalePendings` 는 `orgNo=null` 인 미확정 pending 을 스킵하고 종목당 1회 카톡
+  승격** — 취소 대상이 아닌데 400 을 받으면 안 된다
+
+**검증:** mock fetch 실측 6개 시나리오(매수·매도 미확정 매칭 · 상한 승격 각각) +
+test-gate 126건. paper 데몬 실 부팅은 못 함(dryRun 이면 타임아웃이 발생하지 않아 회귀만
+가능). 리뷰어 §⑦ 6개 태그 전부 통과 · 차단 0.
+
+**실측 대기 2건**: 재취소 응답 규약(§⑨-1) · `ORDER_UNCONFIRMED_MAX_SEC` 튜닝(§⑨-4).
+백로그의 "실테스트 때 함께 볼 것" §6 에 등록.
+
 ### 데몬 hang 방어 3종 (2026-08-25)
 
 `3f58636` (E-5 타임아웃) · `58d938d` (하트비트) · `4e74e25` (GUI 감시) — 스펙
@@ -114,35 +143,6 @@ mirror 404 · env-config 79 · account-lock 36 · candles-ipc 42건.
   → claim → `pg_net` → Edge Function → 카카오 → **폰 수신 확인.** 데몬을 kill 하지 않고
   하트비트 행만 조작해 검증했다(방법은 백로그 미결 절) — 강제 kill 은 v8 익일 관찰·자동
   START S2 실측을 함께 망친다
-
-### 후보 V — 웹·GUI 반응형 탭 재배치 (2026-08-25)
-
-`db937ab` — 스펙
-[`archive/WORK-2026-08-25-responsive-tabs.md`](archive/WORK-2026-08-25-responsive-tabs.md) ·
-사용자 지시 3라운드(탭 구성 → 폭·면책 → 레일 조작·디자인).
-
-**세로 스택이 끝났다.** 고정 헤더 + 탭 레일 + 스크롤 패널 — 넓은 화면(≥1024px)은 좌측 세로
-레일, 좁은 화면은 하단 가로 레일. 탭 6개(웹) / 7개(GUI · `제어` 추가).
-
-- **안전 표시가 구조로 보장된다** — `StatusBar`·`SafetyBanners` 를 `TabShell` 의 고정
-  헤더가 소유한다. 탭이 늘어도 빠뜨릴 방법이 없다. `Logs` 는 자체 헤더를 잃고 탭 패널이
-  됐다(props 4개 소멸). **셸 밖에 새 화면을 만들 때만 직접 달면 된다**
-- **스냅샷 종속이 끊겼다**(GUI) — 예전 `{data && <main>…}` 은 정산 전이면 Supabase 기반
-  카드까지 통째로 감췄다. 이제 매이는 탭은 `현황` 하나다
-- **전략 관리가 탭이 됐다**(GUI) — 헤더 버튼 제거. `StrategiesView.onClose` 는 선택 prop
-  (탭 안에는 돌아갈 자리가 없다). 설정만 헤더에 남는다 — 온보딩이 강제로 여는 화면이라
-  탭 밖이어야 한다
-- **폭 상한 제거 · 패딩만 반응**(0.75 → 1 → 1.5rem). 보드는 `fill` 로 패널 높이를 끝까지
-  쓴다: `min(82vh,54rem)` → `height:100%`(옛 값은 헤더 높이를 모르는 채 뷰포트를 쟀다).
-  리스트 폭은 `clamp(16rem,22%,22rem)` 고정 — 남는 폭은 전부 상세가 가져간다
-- **스크롤바를 전역에서 감췄다** — 기능은 그대로(휠·터치·키보드). 막대가 유일한 단서였던
-  레일에는 `useRailDrag`(축 자동 판정 · 5px 임계 · 드래그 후 click 삼킴)를 붙였다.
-  `--scrollbar-*` 토큰 3종은 3테마 원문이라 남겨 뒀다
-- 좁은 화면 레일은 `justify-content: safe center` — **`safe` 가 없으면 넘치는 순간 시작
-  부분이 잘려 첫 탭에 닿을 수 없다**
-- 면책 문구는 탭마다 반복하지 않고 `운용 원칙` 탭에 한 번만
-
-**KIS 호출 증분 0 · LLM 0 · 새 의존성 0.**
 
 ## 면책
 

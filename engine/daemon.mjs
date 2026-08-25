@@ -48,7 +48,7 @@ import {
 import { cancel } from './kis/order.mjs'
 import { getBalance, getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as kakaoConfigured, sendText } from './notify/kakao.mjs'
-import { buyMessage, reconcileMessage, sellMessage } from './notify/templates.mjs'
+import { buyMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
 import {
   initMirror,
   markDailyRisk,
@@ -432,10 +432,47 @@ async function tick() {
       positionsData.positions = r.positions
       realizedPnlToday += r.realizedPnlKRW
       for (const t of r.unpricedSells) log(`[${t}] 체결가 불명 — 실현손익 집계 제외`)
-      if (r.resolved.length || r.removed.length) {
+      // 미확정 pending → orderId 회수 로그 (§③-3-c).
+      for (const m of r.matchLog ?? []) log(`[${m.ticker}] 미확정 주문 매칭 성공 (orderId=${m.orderId})`)
+      // 미확정 → 정상 확정된 매도의 카톡. 원래 executeSellSignal 시점에 나갔어야 하는데
+      // 미확정 경로에서는 그때 보내지 않았으므로 여기서 대신 낸다(§③-3-d). 예외가 다음 종목
+      // 알림을 막지 않게 개별로 감싼다.
+      for (const s of r.sellFillsToNotify ?? []) {
+        try {
+          notifySafe(
+            sellMessage({
+              ticker: s.ticker,
+              name: s.name,
+              price: s.price,
+              qty: s.qty,
+              reason: s.reason,
+              strategyTag: s.strategyTag,
+              realizedPnl: s.realizedPnl,
+              realizedPnlPct: s.realizedPnlPct,
+              avgBuyPrice: s.avgBuyPrice,
+              mode: MODE,
+              ts: new Date(),
+            }),
+          )
+        } catch (e) {
+          log(`[${s.ticker}] 미확정→확정 매도 카톡 생성 실패: ${e.message}`)
+        }
+      }
+      // 미확정 상한 도달 (§③-4). 매수는 포지션 제거 · 매도는 pendingOrder 만 제거.
+      for (const u of r.unconfirmedExpired ?? []) {
+        try {
+          notifySafe(unconfirmedTimeoutMessage({ ...u, mode: MODE, ts: new Date() }))
+        } catch (e) {
+          log(`[${u.ticker}] 미확정 상한 카톡 생성 실패: ${e.message}`)
+        }
+        log(
+          `⚠️ [${u.ticker}] 주문 미확정 ${u.unconfirmedSec}초 — ${u.side === 'buy' ? '포지션 제거' : 'pendingOrder 해제 · 손절 감시 부활'}`,
+        )
+      }
+      if (r.resolved.length || r.removed.length || (r.unconfirmedExpired?.length ?? 0) > 0 || (r.matchLog?.length ?? 0) > 0) {
         positionsData.updatedAt = new Date().toISOString()
         savePositions(positionsData)
-        markTrades() // resolvePendingOrders가 FILL_CONFIRMED를 append했다
+        markTrades() // resolvePendingOrders가 FILL_CONFIRMED/ORDER_UNCONFIRMED_TIMEOUT 를 append했다
         markDailyRiskIfChanged(positionsData)
         log(
           `체결 반영 → 해제: ${r.resolved.join(', ') || '-'}` +
@@ -496,7 +533,11 @@ async function tick() {
           continue
         }
         cashCheckFailStreak = 0
-        const { pending } = result
+        const { pending, timedOut } = result
+        // ★ **미확정 매수도 낙관적으로 포지션을 만든다** (WORK-2026-08-25-order-timeout §③-3-a).
+        //   접수됐으면 다음 resolve 사이클에 매칭돼 avgPrice·strategy_key·rationale 근거가 그대로
+        //   실현손익 산정에 쓰인다. 매칭 못 하고 180초를 넘으면 resolvePendingOrders 가 포지션을
+        //   제거하고 unconfirmedExpired 로 승격시켜 daemon 이 카톡을 낸다.
         const newPos = {
           ticker: c.ticker,
           name: c.name,
@@ -528,6 +569,16 @@ async function tick() {
         positionsData.updatedAt = new Date().toISOString()
         savePositions(positionsData)
         markTrades()
+        if (timedOut) {
+          // ★ 미확정 진입 — 접수 여부 불명. "매수 체결" 카톡은 오독을 부르므로 여기서 보내지
+          //   않는다. 매칭 성공 시에도 여기서는 알리지 않는다 — 미확정 매수의 확정 카톡은
+          //   §③-3-d 의 매도 반환 규약과 대칭이지만 매수는 스펙 대상이 아니라 조용히 넘긴다
+          //   (§②-2: "카톡은 이 지점에서 보내지 않는다"). 사용자는 대시보드로 확인한다.
+          log(
+            `[${c.ticker}] 진입 주문 타임아웃 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록`,
+          )
+          continue
+        }
         log(`[${c.ticker}] 진입 주문 전송 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price})`)
         notifySafe(
           buyMessage({
@@ -816,7 +867,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
   }
   try {
     const result = await executeSignal(sig, { dryRun: DRY_RUN })
-    const { pending } = result
+    const { pending, timedOut } = result
     // 매도는 현금 게이트를 거치지 않으므로 도달하지 않는 경로지만, attachPending(null)이
     // 기존 pendingOrder를 지워 멱등성 가드를 무력화하므로 막아 둔다.
     if (result.skipped || !pending) {
@@ -824,9 +875,22 @@ async function executeSellSignal(sig, positionsData, ctx) {
       noteSellFailure(sig.ticker)
       return false
     }
+    // ★ **미확정 매도 pending 은 성공으로 처리한다** (WORK-2026-08-25-order-timeout §③-3-b).
+    //   noteSellFailure 를 부르지 않는다 — 실패 상한은 미확정 상한(§③-4) 이 담당한다.
+    //   `hasPendingOrder` 가드가 다음 손절 판정을 스킵하므로 매도가 실제로 접수되지 않았다면
+    //   180초 뒤 resolvePendingOrders 가 pendingOrder 를 제거해 손절 감시가 부활한다.
     sellFailStreak.delete(sig.ticker)
     positionsData.positions = attachPending(positionsData.positions, sig.ticker, pending)
     markTrades() // executeSignal이 trades.jsonl에 주문 레코드를 append했다
+    if (timedOut) {
+      // 매도 미확정 — 접수 여부 불명. 매도 체결 카톡은 §③-3-d 규약에 따라 미확정에서 매칭돼
+      // 정상 확정된 시점(=resolvePendingOrders 반환의 sellFillsToNotify) 에 daemon 이 낸다.
+      // 여기서 "매도 체결" 카톡을 보내면 미체결 상태에 카톡이 나가 오독된다.
+      log(
+        `[${sig.ticker}] 매도 주문 타임아웃 (${sig.qty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})`,
+      )
+      return true // pending 등록 성공. 다음 tick 이 hasPendingOrder 로 스킵.
+    }
     log(
       `[${sig.ticker}] 매도 주문 전송 (${sig.qty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}`,
     )
@@ -895,6 +959,23 @@ async function cancelStalePendings(positionsData) {
     }
     const since = po.cancelRequestedAt ? (nowMs - Date.parse(po.cancelRequestedAt)) / 1000 : Infinity
     if (since < PENDING_CANCEL_RETRY_SEC) continue
+
+    // ★ **`orgNo` 없이 취소를 부를 수 없다** (WORK-2026-08-25-order-timeout §③-3-c 한계 · §⑨-2).
+    //   미확정 pending 이 매칭으로 회수될 때 `orderId` 는 KIS 체결 조회에서 얻지만 `orgNo` 는
+    //   응답 필드에 없어 null 로 남는다. 취소를 시도해도 order.mjs 가 assert 로 던진다.
+    //   시도 자체를 스킵하고 카톡으로 승격시켜 사용자가 HTS 로 수동 취소하게 한다.
+    if (!po.orgNo) {
+      if (!pendingCancelAlerted.has(p.ticker)) {
+        pendingCancelAlerted.add(p.ticker)
+        log(`⚠️ [${p.ticker}] 미체결 주문 취소 불가 — orgNo 없음(미확정에서 회수된 주문). 수동 확인 필요`)
+        notifySafe(
+          `⚠️ ${p.name ?? p.ticker} 미체결 주문 취소 불가\n` +
+            `주문접수번호(orgNo) 가 없어 API 취소가 불가합니다 — HTS 에서 수동 취소하세요.\n` +
+            `잔량 ${p.qty}주가 손절 감시 밖에 있습니다.`,
+        )
+      }
+      continue
+    }
 
     if (DRY_RUN) {
       log(`[${p.ticker}] (드라이런) 미체결 지정가 ${Math.round(pendingAgeMs(po, nowMs) / 1000)}초 — 취소 대상`)

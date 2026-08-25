@@ -169,6 +169,58 @@ function section(title, rows, fmt) {
 }
 
 /**
+ * 미확정 상한 도달 알림 (WORK-2026-08-25-order-timeout §③-4-b).
+ *
+ * 매수: 포지션 등록 취소 + HTS 확인 안내.
+ * 매도: pendingOrder 해제 · 손절 감시 부활 + HTS 확인 안내.
+ *
+ * `sendText`가 1000자에서 조용히 자르므로 요점(경보·조치)을 앞에 둔다.
+ * @param u { ticker, name, side, qty, price, market, reason, unconfirmedSec, ts, mode }
+ */
+export function unconfirmedTimeoutMessage(u) {
+  const mode = u.mode
+  const ts = u.ts ?? new Date()
+  const sec = Math.max(0, Number(u.unconfirmedSec) || 0)
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  const elapsed = m > 0 ? `${m}분 ${s}초` : `${s}초`
+  const priceLabel = u.market ? '시장가' : `${n(u.price)}원`
+  const amount = !u.market && u.price != null && u.qty != null ? u.price * u.qty : null
+
+  if (u.side === 'buy') {
+    const lines = [
+      `⚠️ 진입 주문 미확정 — ${u.name ?? ''}(${u.ticker})`,
+      ``,
+      `주문  ${priceLabel} × ${n(u.qty)}주` + (amount != null ? ` = ${n(amount)}원 (매수)` : ' (매수)'),
+      `경과  ${elapsed} 미확정`,
+      ``,
+      `KIS 응답 유실 가능 — HTS 로 확인 필요.`,
+      `- 접수됐다면 수동 청산 후 데몬 재기동.`,
+      `- 접수 안 됐으면 조치 없음.`,
+      ``,
+      `포지션 등록 취소함(중복 매수 방지).`,
+      `${hhmmss(ts)} · ${modeTag(mode)}`,
+    ]
+    return trim(lines.join('\n'))
+  }
+  // sell
+  const reasonKo = REASON_KO[u.reason] ?? u.reason ?? '매도'
+  const lines = [
+    `⚠️ 매도 주문 미확정 — ${u.name ?? ''}(${u.ticker})`,
+    ``,
+    `주문  ${reasonKo} · ${priceLabel} × ${n(u.qty)}주`,
+    `경과  ${elapsed} 미확정`,
+    ``,
+    `접수 여부 불명. 손절 감시를 재개합니다`,
+    `(조건이 여전히 참이면 새 주문이 나갑니다).`,
+    ``,
+    `HTS 에서 미체결 주문 유무를 확인하세요.`,
+    `${hhmmss(ts)} · ${modeTag(mode)}`,
+  ]
+  return trim(lines.join('\n'))
+}
+
+/**
  * 장후 요약.
  * @param p {
  *   date, realizedPnl, realizedPnlPct, positions:[{ticker,name,qty,unrealizedPct,newStopLoss,newTp1}],

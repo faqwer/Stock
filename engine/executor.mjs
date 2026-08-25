@@ -19,6 +19,26 @@ import { getExecutions, getOrderableCash } from './kis/balance.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO } from './risk.mjs'
 import { appendJSONL, statePath } from './state.mjs'
 
+/**
+ * 미확정 pending 상한 (WORK-2026-08-25-order-timeout §③-4).
+ *
+ * 초 단위. env `ORDER_UNCONFIRMED_MAX_SEC` 로 60~900 범위에서 조정.
+ * 기본 180초는 KIS 체결 조회 반영 지연 실측 없이 추정한 값 — 조회 30초 주기에서 6회 시도.
+ *
+ * 상한 도달 시:
+ *  - **매수**: 포지션 제거 + 카톡. "접수됐을 가능성" 을 사용자에게 알린다.
+ *  - **매도**: `pendingOrder` 만 제거하고 포지션은 남긴다. 손절 감시가 부활한다.
+ *    (매도 pending 이 방치돼 손절이 완전히 꺼지는 것이 최악의 실패 — 미확정 방치보다 안전.)
+ */
+const DEFAULT_UNCONFIRMED_MAX_SEC = 180
+
+function unconfirmedMaxSec() {
+  const raw = process.env.ORDER_UNCONFIRMED_MAX_SEC
+  if (raw === undefined || raw === null || String(raw).trim() === '') return DEFAULT_UNCONFIRMED_MAX_SEC
+  const v = Number(raw)
+  return Number.isFinite(v) && v >= 60 && v <= 900 ? v : DEFAULT_UNCONFIRMED_MAX_SEC
+}
+
 export function hasPendingOrder(position) {
   return !!position?.pendingOrder
 }
@@ -87,12 +107,52 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
       trId: 'DRYRUN',
       submittedAt: new Date().toISOString(),
     }
-  } else if (signal.side === 'buy') {
-    orderResult = await buy(args)
-  } else if (signal.side === 'sell') {
-    orderResult = await sell(args)
   } else {
-    throw new Error(`알 수 없는 side: ${signal.side}`)
+    try {
+      if (signal.side === 'buy') orderResult = await buy(args)
+      else if (signal.side === 'sell') orderResult = await sell(args)
+      else throw new Error(`알 수 없는 side: ${signal.side}`)
+    } catch (e) {
+      // POST 타임아웃 — "보냈는데 응답을 못 받음". 재시도하면 중복 주문 위험(§6.2).
+      // 미확정 pending 을 만들어 반환하고, 다음 resolve 사이클이 KIS 체결 조회로 매칭한다.
+      // 매칭 성공하면 정상 확정, 상한(180초) 안에 매칭 못 하면 매수는 포지션 제거·매도는
+      // pendingOrder 제거로 승격한다(§③-4).
+      if (e?.name === 'OrderTimeout') {
+        const nowIso = new Date().toISOString()
+        const pending = {
+          orderId: null,
+          orgNo: null,
+          side: signal.side,
+          qty: signal.qty,
+          price: signal.market ? null : signal.price,
+          market: !!signal.market,
+          reason: signal.reason,
+          submittedAt: nowIso,
+          attempts: 1,
+          status: 'unconfirmed',
+          unconfirmedSince: nowIso,
+          unconfirmedReason: 'timeout',
+        }
+        // 감사 로그. orderId 없이도 "이 시각에 타임아웃이 있었다" 는 사실을 남긴다.
+        appendJSONL(statePath('trades.jsonl'), {
+          ts: nowIso,
+          ticker: signal.ticker,
+          side: signal.side,
+          qty: signal.qty,
+          price: signal.market ? null : signal.price,
+          market: !!signal.market,
+          reason: signal.reason,
+          strategyTag: signal.strategyTag ?? null,
+          orderId: null,
+          orgNo: null,
+          dryRun,
+          notified: false,
+          event: 'ORDER_TIMEOUT',
+        })
+        return { pending, trade: null, orderResult: null, timedOut: true }
+      }
+      throw e
+    }
   }
 
   const trade = {
@@ -187,13 +247,38 @@ export function applyPendingFill(position, fill) {
  * 그 경로는 applyPendingFill 단위 테스트(scripts/test-gate.mjs)로만 커버된다.
  *
  * 미체결 주문의 취소는 daemon의 만기 점검이 담당한다(§6.2).
- * @returns { positions, resolved, removed, stillPending, realizedPnlKRW, unpricedSells }
+ *
+ * ★ **미확정(`status='unconfirmed'`) pending 도 여기서 다룬다** — POST 타임아웃 후 orderId 가
+ *   null 이라 일반 경로가 매칭 못 한다. `(ticker · side · qty · price · submittedAt ± 60초)` 로
+ *   `getExecutions` 결과에서 회수하고, 상한(§③-4) 도달 시 매수는 포지션 제거, 매도는
+ *   `pendingOrder` 만 제거해 손절 감시를 되살린다.
+ *
+ * @returns {
+ *   positions, resolved, removed, stillPending, realizedPnlKRW, unpricedSells,
+ *   sellFillsToNotify, unconfirmedExpired
+ * }
+ *   `sellFillsToNotify` — 미확정에서 매칭된 뒤 정상 확정된 매도 (daemon 이 카톡 발송)
+ *   `unconfirmedExpired` — 상한 도달로 승격된 항목 (daemon 이 카톡 발송)
  */
-export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
+export async function resolvePendingOrders(positions, { dryRun = false, now = Date.now() } = {}) {
   if (!positions.some((p) => p.pendingOrder)) {
-    return { positions, resolved: [], removed: [], stillPending: [], realizedPnlKRW: 0, unpricedSells: [] }
+    return {
+      positions,
+      resolved: [],
+      removed: [],
+      stillPending: [],
+      realizedPnlKRW: 0,
+      unpricedSells: [],
+      sellFillsToNotify: [],
+      unconfirmedExpired: [],
+    }
   }
 
+  // 미확정 pending 이 있으면 executions 를 한 번 부르고 아래 fillOf 와 재사용한다 —
+  // 같은 tick 안에서 API 두 번 부르지 않는다(§5.3 rate 예산).
+  const anyUnconfirmed = positions.some((p) => p.pendingOrder?.status === 'unconfirmed')
+
+  let executions = null
   let fillOf
   if (dryRun) {
     // 시장가는 pendingOrder.price가 null이다. 평단으로 대신하면 실현손익이 항상 0이 되어
@@ -204,9 +289,10 @@ export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
       canceled: false,
     })
   } else {
+    executions = await getExecutions({ filled: 'all' })
     const byOrderId = new Map()
     const canceledByOrigin = new Set()
-    for (const e of await getExecutions({ filled: 'all' })) {
+    for (const e of executions) {
       // 취소 레코드를 버리면 그 주문이 영원히 pending으로 남는다. canceled도 종료 사유다.
       // 같은 orderId가 여럿이면 filledQty는 누적값이므로 최댓값이 최신이고, canceled는 OR로 합친다.
       // **filledQty와 avgFillPrice는 짝으로 갱신한다** — 실현손익이 이 평단을 쓰므로,
@@ -229,17 +315,111 @@ export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
     }
   }
 
+  // ── 1단계: 미확정 pending 을 실체결 조회에서 매칭해 orderId 회수 (§③-3-c).
+  //
+  // dryRun 은 타임아웃이 발생하지 않으므로 미확정 로직 자체가 도지 않는다.
+  // 매칭 규약: 당일 · 같은 ticker · 같은 side · 같은 qty · (지정가면 price 일치) · submittedAt ± 60초.
+  // 매칭 실패는 "접수 안 됨" 이 아니라 "아직 모름" — 다음 사이클에 다시 시도한다.
+  const matchLog = [] // { ticker, orderId } — daemon 이 로그로 남긴다
+  if (!dryRun && anyUnconfirmed && executions) {
+    for (const p of positions) {
+      const po = p.pendingOrder
+      if (po?.status !== 'unconfirmed') continue
+      const submitMs = Date.parse(po.submittedAt)
+      const match = executions.find((e) => {
+        if (e.ticker !== p.ticker) return false
+        if (e.side !== po.side) return false
+        if (e.orderQty !== po.qty) return false
+        if (!po.market && e.orderPrice !== po.price) return false
+        // KIS ord_tmd 는 HHMMSS. 없으면 000000 으로 폴백해 시각 비교 자체를 통과시키지 않는다.
+        // ord_dt 는 YYYYMMDD — ISO 문자열로 만들 때 하이픈이 필요하다. 하이픈 없이 붙이면
+        // `Date.parse` 가 브라우저·Node 어디서도 NaN 을 준다(=매칭이 늘 실패한다).
+        const t = e.orderTime && /^\d{6}$/.test(e.orderTime) ? e.orderTime : '000000'
+        const d = e.orderDate
+        if (!d || !/^\d{8}$/.test(d)) return false
+        const iso = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}T${t.slice(0, 2)}:${t.slice(2, 4)}:${t.slice(4, 6)}+09:00`
+        const execMs = Date.parse(iso)
+        if (!Number.isFinite(execMs)) return false
+        return Math.abs(execMs - submitMs) < 60_000
+      })
+      if (match) {
+        // orderId 회수. **orgNo 는 체결 조회 응답에 없으므로 null 로 남는다** (§③-3-c 한계).
+        // 취소가 필요한 경우 `cancelStalePendings` 가 orgNo 없음을 감지하고 카톡으로 승격한다.
+        matchLog.push({ ticker: p.ticker, orderId: match.orderId })
+        p.pendingOrder = {
+          ...po,
+          orderId: match.orderId,
+          orgNo: null,
+          status: 'sent',
+          // unconfirmedSince / unconfirmedReason 은 감사 목적으로 남겨 둔다 — 필요 없으면 지워도 되나
+          // 삭제해도 이득이 없고 남겨 두면 "이 주문은 타임아웃을 거쳤다" 를 로그로 재구성 가능하다.
+        }
+      }
+    }
+  }
+
+  const maxUnconfirmedSec = unconfirmedMaxSec()
   const next = []
   const resolved = []
   const removed = []
   const stillPending = []
   const unpricedSells = []
+  const sellFillsToNotify = []
+  const unconfirmedExpired = []
   let realizedPnlKRW = 0
   for (const p of positions) {
     if (!p.pendingOrder) {
       next.push(p)
       continue
     }
+
+    // ── 2단계: 매칭 못 한 미확정은 상한 판정만 한다 — orderId 가 없어 applyPendingFill 로 못 간다.
+    if (p.pendingOrder.status === 'unconfirmed') {
+      const po = p.pendingOrder
+      const ageSec = Math.max(0, (now - Date.parse(po.unconfirmedSince)) / 1000)
+      if (ageSec > maxUnconfirmedSec) {
+        // 상한 도달 — 승격.
+        const detail = {
+          ticker: p.ticker,
+          name: p.name,
+          side: po.side,
+          qty: po.qty,
+          price: po.price,
+          market: po.market,
+          reason: po.reason,
+          unconfirmedSec: Math.round(ageSec),
+        }
+        appendJSONL(statePath('trades.jsonl'), {
+          ts: new Date().toISOString(),
+          ticker: p.ticker,
+          event: 'ORDER_UNCONFIRMED_TIMEOUT',
+          side: po.side,
+          qty: po.qty,
+          price: po.price,
+          market: po.market,
+          reason: po.reason,
+          unconfirmedSec: Math.round(ageSec),
+          dryRun,
+        })
+        unconfirmedExpired.push(detail)
+        if (po.side === 'buy') {
+          // 매수: 포지션 제거. 카톡에서 "접수됐을 가능성 있음 — HTS 확인 필요" 를 알린다.
+          removed.push(p.ticker)
+        } else {
+          // 매도: pendingOrder 만 제거. **포지션은 남긴다** — 손절 감시 부활.
+          // 재판정에서 매도 조건이 여전히 참이면 새 주문이 나간다(중복 방지 가드가 해제됐으므로).
+          const { pendingOrder, ...rest } = p
+          next.push(rest)
+        }
+        continue
+      }
+      // 상한 미도달 — 계속 미확정. 다음 사이클에 다시 매칭 시도.
+      stillPending.push(p.ticker)
+      next.push(p)
+      continue
+    }
+
+    // ── 3단계: 일반 경로 (orderId 있음). 미확정에서 매칭된 것도 여기서 확정된다.
     const fill = fillOf(p)
     const { position, closed, appliedQty, realizedPnl } = applyPendingFill(p, fill)
     if (!closed) {
@@ -263,10 +443,37 @@ export async function resolvePendingOrders(positions, { dryRun = false } = {}) {
       dryRun, // 드라이런 체결이 실거래 집계에 섞이지 않게 하는 표식
     })
     resolved.push(p.ticker)
+    // 매도 체결 카톡 — 미확정에서 매칭된 매도는 executeSellSignal 시점에 카톡을 못 보냈다(§③-3-d).
+    // 여기서 daemon 에 반환해 대신 발송한다. 정상 경로(orderId 를 처음부터 갖고 있던 매도)는
+    // `executeSellSignal` 이 이미 보냈으므로 unconfirmedReason 이 있는 것만 대상이다.
+    if (p.pendingOrder.side === 'sell' && p.pendingOrder.unconfirmedReason) {
+      sellFillsToNotify.push({
+        ticker: p.ticker,
+        name: p.name,
+        qty: appliedQty,
+        price: fill.avgFillPrice ?? p.pendingOrder.price ?? null,
+        reason: p.pendingOrder.reason,
+        strategyTag: p.strategyTag ?? null,
+        avgBuyPrice: p.avgPrice,
+        realizedPnl,
+        realizedPnlPct:
+          realizedPnl != null && p.avgPrice > 0 ? (realizedPnl / (p.avgPrice * appliedQty)) * 100 : null,
+      })
+    }
     if (position) next.push(position)
     else removed.push(p.ticker)
   }
-  return { positions: next, resolved, removed, stillPending, realizedPnlKRW, unpricedSells }
+  return {
+    positions: next,
+    resolved,
+    removed,
+    stillPending,
+    realizedPnlKRW,
+    unpricedSells,
+    sellFillsToNotify,
+    unconfirmedExpired,
+    matchLog, // 미확정 매칭 성공 항목 — daemon 이 로그로 남긴다
+  }
 }
 
 /** pending 주문이 얼마나 오래됐는지(ms). daemon이 30초 초과 판단에 사용. */

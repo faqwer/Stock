@@ -321,6 +321,46 @@ check('pending이 없으면 배열을 그대로 돌려준다 (IO 없음)', () =>
   assert.equal(noPendingResult.removed.length, 0)
 })
 
+// ---------- 미확정 pending 상한 승격 (WORK-2026-08-25-order-timeout §③-4) ----------
+//
+// POST 타임아웃 시 만들어지는 `pendingOrder.status='unconfirmed'` 는 orderId 없이 상한 판정을
+// 받아야 한다(매수=포지션 제거 / 매도=pendingOrder 해제로 손절 감시 부활). 상한 초과 검증은
+// **파일 IO 를 태우므로**(line 266 규약 — trades.jsonl 오염 방지) test-gate 밖으로 뺀다.
+// mock fetch 를 태우는 경로는 스펙 §⑧-3 에서 다룬다.
+//
+// 여기서는 상한 미달 상태만 확인한다 — trades.jsonl 을 건드리지 않고 반환값만 본다.
+const unconfirmedSellHolding = {
+  ...pos('005930'),
+  qty: 10,
+  avgPrice: 100000,
+  stopLoss: { price: 90000 },
+  pendingOrder: {
+    orderId: null,
+    orgNo: null,
+    side: 'sell',
+    qty: 10,
+    price: 90000,
+    market: false,
+    reason: 'STOP_LOSS',
+    submittedAt: '2026-08-25T00:00:00.000Z',
+    attempts: 1,
+    status: 'unconfirmed',
+    unconfirmedSince: '2026-08-25T00:00:00.000Z',
+    unconfirmedReason: 'timeout',
+  },
+}
+const barelyNow = Date.parse('2026-08-25T00:00:10.000Z') // 상한(180초) 미달 — trades.jsonl 미접근
+const barelyResult = await resolvePendingOrders([unconfirmedSellHolding], { dryRun: true, now: barelyNow })
+check('★ 미확정 pending + 상한 미도달 → 유지 (fillOf 미접근 · trades.jsonl 미기록)', () => {
+  assert.equal(barelyResult.positions.length, 1)
+  assert.equal(barelyResult.positions[0].pendingOrder?.status, 'unconfirmed')
+  assert.equal(barelyResult.stillPending.length, 1)
+  assert.equal(barelyResult.unconfirmedExpired.length, 0)
+  // 반환 스키마에 새 필드가 있는지 (daemon 이 순회하는 배열들)
+  assert.ok(Array.isArray(barelyResult.sellFillsToNotify))
+  assert.ok(Array.isArray(barelyResult.matchLog))
+})
+
 // ---------- 손절 감시 유효성 (S-2) ----------
 // evaluateHolding의 손절 분기는 stopLoss.price가 falsy면 조용히 건너뛴다. rollover가
 // 불완전한 국면 파라미터로 NaN을 계산하면 JSON에 null로 저장돼 그 포지션이 무한정
