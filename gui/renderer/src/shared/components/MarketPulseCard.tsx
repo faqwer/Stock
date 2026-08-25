@@ -96,9 +96,11 @@ function PulseSourceCard({ srcKey, src, intra, updatedAt }: CardProps) {
   // 일중 곡선이 살아 있으면 EOD 신선도는 의미가 없다 — 오늘 값을 보고 있다.
   const isStale = !live && eodStale
 
+  // 배지는 2분기다 — 지금 보고 있는 곡선이 오늘 장중인가 아닌가. 그 밖의 사정(오늘 종가인지
+  // 직전 거래일 종가인지, 얼마나 낡았는지)은 배지가 아니라 값·캡션·카드 흐림이 말한다.
   const badge = live
-    ? { label: '장중', cls: styles.badgeLive }
-    : freshnessBadge(srcKey, src.lastCloseAt, isStale)
+    ? { label: 'live', cls: styles.badgeLive }
+    : { label: 'closed', cls: styles.badgeClosed }
 
   const changePct = live ? intra.changePct : src.changePct
   const changeSign = changePct == null ? '' : changePct > 0 ? '▲' : changePct < 0 ? '▼' : ''
@@ -138,22 +140,6 @@ function PulseSourceCard({ srcKey, src, intra, updatedAt }: CardProps) {
       />
     </div>
   )
-}
-
-/* ── 신선도 배지 ─────────────────────────────────────────── */
-
-function freshnessBadge(
-  source: string,
-  lastCloseAt: string | null | undefined,
-  isStale: boolean,
-): { label: string; cls: string } {
-  if (isStale) return { label: '낡음', cls: styles.badgeStale }
-  if (source === 'QQQ') return { label: '밤새 값', cls: styles.badgeOvernight }
-  const todayKst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
-  if (lastCloseAt && lastCloseAt >= todayKst) {
-    return { label: '장 마감', cls: styles.badgeClosed }
-  }
-  return { label: '밤새 값', cls: styles.badgeOvernight }
 }
 
 /* ── 가격 포맷 ───────────────────────────────────────────── */

@@ -98,22 +98,10 @@
   border-color: var(--tone-neutral-border);
 }
 
-.badgeOvernight {
-  background: var(--color-accent-soft-bg);
-  color: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
 .badgeLive {
   background: var(--tone-strong-bg);
   color: var(--tone-strong-fg);
   border-color: var(--tone-strong-border);
-}
-
-.badgeStale {
-  background: var(--tone-caution-bg);
-  color: var(--tone-caution-fg);
-  border-color: var(--tone-caution-border);
 }
 
 /* ── 값 영역 ── */
