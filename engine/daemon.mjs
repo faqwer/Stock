@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 import { acquireAccountLock } from './accountLock.mjs'
 import { canOpenNewPosition, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
+import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // 계좌 잠금 거부 메시지에 홀더의 데이터 루트를 싣는다 — 이 잠금이 존재하는 이유가
 // "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
 import { DATA_ROOT } from './paths.mjs'
@@ -81,6 +82,9 @@ const ONCE = process.argv.includes('--once') // 1틱 후 종료. 검증 자동�
 const MODE = (process.env.TRADING_MODE ?? 'paper').toLowerCase()
 const POLL_HOLDING_SEC = Number(process.env.POLL_HOLDING_SEC ?? 10)
 const POLL_WATCH_SEC = Number(process.env.POLL_WATCH_SEC ?? 60)
+// Market Pulse 일중 곡선 갱신 주기(초). 기본 1시간 — KIS 2회/회라 예산에 사실상 무영향이다
+// (limiter 0.8건/초 = 48건/분). 0 이하면 끈다.
+const MARKET_PULSE_INTRADAY_SEC = Number(process.env.MARKET_PULSE_INTRADAY_SEC ?? 3600)
 // 기본값은 risk.mjs가 소유한다 — 두 곳에 두면 한쪽만 고쳤을 때 조용히 갈라진다.
 const ENV_MAX_DAILY_LOSS_PCT = Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT)
 // 국면값과 합쳐 기동 시 확정한다(main). 분모(baseEquityKRW)가 당일 고정이듯 한도도
@@ -499,6 +503,41 @@ async function tick() {
         log(`[${c.ticker}] 진입 주문 실패: ${e.message}`)
       }
     }
+  }
+
+  // 4) Market Pulse 일중 곡선 (시간당 1회 · 후보 X 확장)
+  await maybeMarketPulseIntraday(phase)
+}
+
+// ---------- Market Pulse 일중 곡선 ----------
+//
+// **tick 의 맨 끝에 온다.** 손절·진입을 전부 처리한 뒤라야 limiter 큐에서 감시 호출 뒤로
+// 밀린다 — 그것이 "손절 우선"(§6.1)의 실제 실현이다.
+//
+// **데몬 안에서 부르는 이유**: KIS rate limiter 는 프로세스 단위다. 별도 프로세스로 빼면
+// 손절 감시 시세와 겹쳐 EGW00201 이 난다(EOD 수집기가 runningDaemonPid 로 데몬을 피하는
+// 것과 같은 사실의 뒷면).
+//
+// 실패해도 tick 을 죽이지 않는다 — 표시용 참고 지표다.
+
+let lastMarketPulseIntradayTick = 0
+
+async function maybeMarketPulseIntraday(phase) {
+  if (MARKET_PULSE_INTRADAY_SEC <= 0) return
+  // 정규장·종가 단일가까지만. 그 밖 시간대는 새 봉이 생기지 않는다.
+  if (phase !== 'REGULAR' && phase !== 'POST_AUCTION') return
+
+  const now = Math.floor(Date.now() / 1000)
+  if (now - lastMarketPulseIntradayTick < MARKET_PULSE_INTRADAY_SEC) return
+  // 실패해도 시각을 갱신한다 — 매 tick 재시도하면 KIS 예산을 태우고 손절 감시를 밀어낸다.
+  lastMarketPulseIntradayTick = now
+
+  try {
+    const r = await collectMarketPulseIntraday({ log: (m) => log(`[pulse] ${m}`) })
+    if (r.error) log(`[pulse] 미러 push 실패: ${r.error}`)
+    else if (r.skipped) log(`[pulse] 미러 push 건너뜀: ${r.skipped}`)
+  } catch (e) {
+    log(`[pulse] 일중 곡선 수집 실패: ${e.message}`)
   }
 }
 

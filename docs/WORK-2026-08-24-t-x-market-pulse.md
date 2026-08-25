@@ -1,6 +1,8 @@
 # 후보 X — Market Pulse 패널 스펙 (2026-08-24)
 
-**상태:** 진행 · **미완 2건 (다음 세션)** — §9 참조 · **크기:** M · **의존:** 없음(장전 브리핑 보류 트랙과 무관)
+**상태:** 진행 · **미완 1건** — §9.2 실화면 검증(사용자 몫) · **크기:** M · **의존:** 없음(장전 브리핑 보류 트랙과 무관)
+
+**2026-08-25 확장:** 장중 일중 곡선(§10) 추가 — 사용자 요청으로 "EOD 하루 1회" 결정을 **장중 시간당 1회 갱신**으로 넓혔다. §2-4 는 EOD 축에만 유효하다.
 
 **담당 배정 (순서 있음):**
 
@@ -315,9 +317,24 @@ MARKET PULSE
 
 **커밋:** `8b294ef` (2026-08-25 00:16 KST 푸시) — 엔진·미러·마이그레이션·GUI IPC·웹·GUI 카드 · 리뷰 지적 6건 반영 완료 · 타입·GUI 빌드 통과.
 
-### 9.1 스파크라인 끝점 제거 (2026-08-25 사용자 요청)
+### 9.1 스파크라인 끝점 제거 — **완료 (2026-08-25)**
 
-**요구:** "실선만 보이고 끝에 점은 빼면 좋을 것 같다."
+**요구:** "실선만 보이고 끝에 점은 빼면 좋을 것 같다." + "점이 찌그러져 보였다 · 스파크라인도 찌그러지지 않게."
+
+**원인:** `preserveAspectRatio="none"` 이었다. viewBox 가 120×32 인데 카드 실폭이 250~350px 이라
+좌표계가 x 축으로만 2~3배 늘어났고, 그래서 `<circle r=2>` 가 가로로 눌린 타원이 됐다.
+`vectorEffect="non-scaling-stroke"` 는 **선 두께만** 지키지 도형 모양은 지키지 못한다.
+
+**조치 (웹·GUI 양쪽):**
+
+- 끝점 `<circle>` 제거 — 실선 폴리라인만 남김
+- `ResizeObserver` 로 래퍼 실폭을 재서 `viewBox` 를 1:1 로 맞춤 → 늘림 왜곡 자체가 사라짐
+  (`preserveAspectRatio` 는 필요 없어져 제거. `vectorEffect` 는 리사이즈 중간 프레임 대비로 유지)
+- 데이터 2점 미만의 빈 SVG 분기를 같은 컴포넌트로 합침 — 훅 규칙상 early return 을 훅 뒤로 옮겼다
+
+**검증:** `npx tsc --noEmit` · `npm --prefix gui run build:renderer`·`build:main` 통과.
+
+<details><summary>원 요구 (기록)</summary>
 
 - **대상:** `frontend/src/components/MarketPulseCard.tsx` (웹) · `gui/renderer/src/shared/components/MarketPulseCard.tsx` (GUI) 양쪽
 - **위치:** SVG 폴리라인 마지막에 그려지는 endpoint 원(circle/dot) 요소
@@ -325,6 +342,8 @@ MARKET PULSE
 - **담당:** `dashboard-designer`
 - **검증:** 3테마·웹·GUI 육안 확인 · `npx tsc --noEmit` · `npm --prefix gui run build:renderer`
 - **크기:** XS (한 요소 제거)
+
+</details>
 
 ### 9.2 실화면 검증
 
@@ -336,16 +355,139 @@ MARKET PULSE
 - QQQ 카드에 "QQQ · NASDAQ-100 ETF" 표기 확인
 - 각주 "참고 지표 · 매매 판정에는 쓰지 않습니다."
 - 소스 부재(예: QQQ 실패) 시 fallback
+- **장중(§10)**: KOSPI·KOSDAQ 카드에 `장중` 배지 + 오늘 5분봉 곡선 + 캡션 `오늘 · 5분 (HH:MM 기준)`,
+  QQQ 는 `밤새 값` + `최근 20영업일` 유지
 
 **GUI 실화면 (`npm --prefix gui start`):**
 
 - overview 섹션 아래 카드 3개 렌더
 - rem 직접 값 스타일 정상(patding·gap 0 안 됨)
 - IPC (`window.marketPulse.read()`) 60초 폴링
+- **장중(§10)**: 데몬이 떠 있는 상태에서 시간당 곡선이 늘어나는지 (`[pulse]` 로그 확인)
 
-### 9.3 종결 절차 (미완 2건 해소 후)
+### 9.3 종결 절차 (미완 해소 후)
 
 1. 스펙 파일을 `docs/archive/` 로 이동
 2. `docs/STATUS.md` "최근 작업 이력" 에 커밋 해시(`8b294ef` + 후속) 와 함께 한 줄 추가
 3. `docs/WORK-NEXT-backlog.md` §319 후보 X 절 · 상단 후보 표에서 후보 X 제거 (스펙 완료)
 4. `CLAUDE.md` 최상단 "다음 작업" 을 "미정 — 사용자가 고른다" 로 되돌림
+
+
+---
+
+## 10. 확장 — 장중 일중 곡선 (2026-08-25 사용자 요청)
+
+**요구:** "갱신이 EOD 하루 1회이잖아? 시간당 갱신할 수 있을까? 하루 흐름을 계속 보고 싶은데."
+
+§2-4 의 "EOD 하루 1회" 결정을 **장중 시간당 1회**로 넓힌다. EOD 경로(§3.1~3.5)는 그대로 두고
+축을 하나 더 얹는다 — 파일도 테이블도 분리돼 서로를 덮지 않는다.
+
+### 10.1 사용자 확정 사항
+
+1. **데이터**: 오늘 5분봉 곡선 (선택지 3개 중 "오늘 일중 곡선" 채택)
+2. **주기**: 시간당 1회
+3. **QQQ 는 EOD 유지** — 우리 장중에 미국장이 닫혀 있어 일중 곡선이 존재하지 않는다
+
+### 10.2 KIS 엔드포인트 (2026-08-25 실호출 확인)
+
+`inquire-time-indexchartprice` · 트id `FHKUP03500200` (국내업종 시간별지수).
+
+| 파라미터 | 값 | 비고 |
+|---|---|---|
+| `FID_COND_MRKT_DIV_CODE` | `U` | 업종 |
+| `FID_INPUT_ISCD` | `0001`·`1001` | KOSPI·KOSDAQ |
+| `FID_INPUT_HOUR_1` | `300` | **조회 시각이 아니라 봉 간격(초)** — 300 이면 5분봉 |
+| `FID_PW_DATA_INCU_YN` | `N` | |
+| `FID_ETC_CLS_CODE` | `0` | **빠뜨리면 `ERROR INPUT FIELD NOT FOUND` 로 rt_cd=2** |
+
+응답: `output2[].stck_bsop_date`(YYYYMMDD) · `stck_cntg_hour`(HHMMSS) · `bstp_nmix_prpr`(봉 종가).
+**최신 봉이 앞**이다. `output1.bstp_nmix_prpr`(현재값) · `bstp_nmix_prdy_ctrt`(전일대비율)를 카드
+헤더에 그대로 쓴다 — 계산으로 지어내지 않는다(운영규칙 1).
+
+5분봉이면 하루 전체가 78봉이라 **한 응답에 오늘 곡선 전체**가 들어온다. 누적 없이 시간당 1회로 충분하다.
+
+### 10.3 수집 — 데몬 tick 안에서
+
+**새 파일** `engine/marketPulseIntraday.mjs`. `scripts/` 가 아니라 `engine/` 인 이유:
+
+**KIS rate limiter 는 프로세스 단위다.** EOD 수집기가 `runningDaemonPid()` 로 데몬을 피하는 것과
+정반대 이유로, 장중 수집은 **데몬 프로세스 안에서** 돈다 — 같은 큐에 서야 손절 감시 시세와
+겹치지 않는다. 별도 프로세스로 빼면 `EGW00201` 이 난다.
+
+- `engine/daemon.mjs` tick **맨 끝**에서 `maybeMarketPulseIntraday(phase)` 호출.
+  손절·진입을 전부 처리한 뒤라야 limiter 큐에서 뒤로 밀린다 — "손절 우선"(§6.1)의 실제 실현
+- `phase` 가 `REGULAR`·`POST_AUCTION` 일 때만. 그 밖 시간대엔 새 봉이 없다
+- 주기: `MARKET_PULSE_INTRADAY_SEC` (기본 `3600`, 0 이하면 끔)
+- **실패해도 시각을 갱신한다** — 매 tick 재시도하면 KIS 예산을 태우고 손절 감시를 밀어낸다
+- **던지지 않는다** — 표시용 참고 지표가 tick 을 인질로 잡으면 안 된다
+
+### 10.4 로컬 저장
+
+`state/market-pulse-intraday.json` (원자적 write · `writeJSON` 재사용):
+
+```json
+{
+  "updatedAt": "2026-08-25T00:29:14.684Z",
+  "asOfDateKst": "2026-08-25",
+  "sources": {
+    "KOSPI":  { "date": "20260825", "points": [["0900", 6526.34], ["0905", 6504.27], ...],
+                "lastValue": 6523.32, "changePct": -2.59, "asOf": "0925" },
+    "KOSDAQ": { ...동일... }
+  }
+}
+```
+
+**이전 파일과 병합한다** — 같은 영업일이면 HHMM 키로 upsert, 날이 바뀌면 버린다.
+KIS 응답 건수에 상한이 있어 장 후반에 앞부분 봉이 잘려 올 수 있는데, 통째로 덮으면 오전
+곡선이 사라진다.
+
+### 10.5 Supabase — 0014
+
+**새 테이블 2개.** 0013 을 재사용하지 않는 이유: `market_pulse` 의 PK 가 `(source, date)` 라
+오늘 종가 행이 5분마다 덮인다. 축이 다르다.
+
+- `market_pulse_intraday` — PK `(source, date, hhmm)` · 하루 156행(2소스 × 78봉)
+- `market_pulse_intraday_meta` — PK `(source)` · 항상 2행 · 장중 현재값·등락률
+- RLS: `authenticated` SELECT 만 (0013·candles 와 동형) · **Realtime 구독 없음**
+- 오래된 날짜 행은 지우지 않는다 — 하루 156행이면 10년에 57만행이라 free tier 에서 무시할 수준이고,
+  정리 로직을 두는 쪽이 더 비싸다
+
+미러 push 는 `engine/mirror/market-pulse.mjs` 의 `pushMarketPulseIntraday`. EOD push 와 절차를
+공유하고(`pushPulsePair`) 테이블·최소 버전만 갈아 끼운다 — 절차가 두 벌로 갈라지면 스키마
+재시도·부분 실패 규약이 어긋난다.
+
+**`VITE_APP_MIN_SCHEMA_VERSION` 은 올리지 않는다** (CLAUDE.md 확정). 그래서 **웹의 일중 조회는
+실패를 삼킨다** — 0014 미적용 프로젝트에서 던지면 EOD 카드 3장까지 함께 사라진다.
+
+### 10.6 화면
+
+**오늘 일중 곡선이 있으면 그것이 카드의 원천이 된다** — 값·등락률·스파크라인이 **함께** 옮겨간다.
+절반만 옮기면 "20일 곡선 위에 장중 등락률" 같은 어긋난 카드가 된다.
+
+| | 조건 | 값·등락률 | 스파크라인 | 배지 |
+|---|---|---|---|---|
+| 장중 | `intraday.date === 오늘KST` && 봉 2개 이상 | `lastValue` · `changePct` | 오늘 5분봉 | `장중`(`--tone-strong-*`) |
+| 그 밖 | | `lastClose` · EOD `changePct` | 최근 20영업일 | 기존 3분기 |
+
+- 스파크라인 아래 **캡션**이 어느 축인지 밝힌다: `오늘 · 5분 (09:25 기준)` / `최근 20영업일`
+- 일중 곡선이 살아 있으면 `낡음`(24h) 판정을 하지 않는다 — 오늘 값을 보고 있다
+- 웹은 `market_pulse_intraday(_meta)` 를 **오늘 날짜로 필터**해 60초 폴링에 얹는다
+- GUI 는 IPC 채널을 늘리지 않고 `market-pulse:read` 응답에 `intraday` 를 얹는다 — 두 파일을
+  같은 카드가 같은 주기로 소비하므로, 채널을 나누면 렌더러가 두 응답의 시점 차를 스스로 맞춰야 한다
+
+### 10.7 예산 영향
+
+- **LLM: 0회** (룰 기반)
+- **KIS: +2회/시간 · 하루 최대 +14회.** limiter 예산(0.8건/초 = 48건/분) 대비 무시할 수준 —
+  손절 감시 잠식 없음
+- **Supabase: +156행/일.** free tier 안
+- **제0원칙 걸림 없음** — 유료 인프라 0 · 새 의존성 0 · 사용자가 직접 요청한 호출량 증가
+
+### 10.8 검증 (2026-08-25 실행)
+
+- [x] 트id·파라미터 실호출 확인 (`FID_ETC_CLS_CODE` 누락 → rt_cd=2 재현 포함)
+- [x] `collectMarketPulseIntraday()` 실호출 — KOSPI·KOSDAQ 2/2 소스 · 5분봉 수신
+- [x] 0014 자동 적용 (`ensureSchema`) → `market_pulse_intraday` 12행 · `_meta` 2행 push 확인
+- [x] `supabase-selftest.mjs` 전 항목 통과 (RLS·Realtime FORBIDDEN 회귀 없음)
+- [x] `npx tsc --noEmit` · `build:renderer` · `build:main`
+- [ ] **실화면** — 장중 웹·GUI 에서 `장중` 배지 + 오늘 곡선 + 캡션 (사용자 몫 · §9.2 와 함께)

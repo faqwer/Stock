@@ -33,18 +33,41 @@ interface MarketPulseFile {
   updatedAt: string
   asOfDateKst: string
   sources: Record<string, unknown>
+  /** 오늘 5분봉 곡선(후보 X 확장). 장중 데몬이 시간당 갱신한다. 없으면 null. */
+  intraday: MarketPulseIntradayFile | null
 }
 
-export function readMarketPulse(roots: Roots): MarketPulseFile | null {
-  const filePath = join(roots.data, 'state', 'market-pulse.json')
+/** `state/market-pulse-intraday.json` — 데몬이 tick 안에서 쓴다. */
+interface MarketPulseIntradayFile {
+  updatedAt: string
+  asOfDateKst: string
+  sources: Record<string, unknown>
+}
+
+function readJsonFile<T>(roots: Roots, name: string): T | null {
   try {
-    const raw = readFileSync(filePath, 'utf8')
+    const raw = readFileSync(join(roots.data, 'state', name), 'utf8')
     if (!raw.trim()) return null
-    return JSON.parse(raw) as MarketPulseFile
+    return JSON.parse(raw) as T
   } catch {
     // 파일 없음 또는 파싱 실패 → null. 카드만 빈다.
     return null
   }
+}
+
+/**
+ * EOD 파일에 일중 곡선을 얹어 한 번에 돌려준다.
+ *
+ * **IPC 를 하나 더 만들지 않는다.** 두 파일 모두 같은 카드 한 벌이 소비하고 폴링 주기도
+ * 같다 — 채널을 나누면 렌더러가 두 응답의 시점 차이를 스스로 맞춰야 한다.
+ *
+ * EOD 가 없으면 null 이다. 일중 곡선만 있는 상태는 첫 도입일 장중에만 잠깐 존재하고,
+ * 그때 카드에는 어차피 전일 종가·통화 같은 헤더 값이 없다.
+ */
+export function readMarketPulse(roots: Roots): MarketPulseFile | null {
+  const eod = readJsonFile<MarketPulseFile>(roots, 'market-pulse.json')
+  if (!eod) return null
+  return { ...eod, intraday: readJsonFile<MarketPulseIntradayFile>(roots, 'market-pulse-intraday.json') }
 }
 
 /**

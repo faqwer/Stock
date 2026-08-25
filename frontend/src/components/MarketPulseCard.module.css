@@ -104,6 +104,12 @@
   border-color: var(--color-accent);
 }
 
+.badgeLive {
+  background: var(--tone-strong-bg);
+  color: var(--tone-strong-fg);
+  border-color: var(--tone-strong-border);
+}
+
 .badgeStale {
   background: var(--tone-caution-bg);
   color: var(--tone-caution-fg);
@@ -153,7 +159,7 @@
 /* ── 스파크라인 ── */
 .sparkWrap {
   width: 100%;
-  height: 32px;
+  /* 높이 고정은 svg 가 가진다 — 래퍼가 32px 로 잠기면 캡션이 잘린다 */
   overflow: hidden;
 }
 
@@ -161,6 +167,14 @@
   width: 100%;
   height: 32px;
   display: block;
+}
+
+/* 스파크라인 아래 축 라벨 — 20일 곡선인지 오늘 곡선인지 화면이 밝힌다 */
+.sparkCaption {
+  display: block;
+  font-size: 0.625rem;
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── 각주 ── */

@@ -12,10 +12,13 @@
  *     확인하지 않는다(권한 축이 두 겹이면 어느 쪽이 게이트인지 모호해진다).
  *
  * **호출량이 60행 규모라 CHUNK 를 두지 않는다.** 캔들처럼 6,750행이 아니라 하루 3소스 × 20일
- * = 60행이 상한이다. 청킹이 필요 없고, 한 번의 upsert 로 끝난다.
+ * = 60행이 상한이다. 일중 곡선(§확장)도 2소스 × 78봉 = 156행이라 같은 판단이 선다.
+ *
+ * **EOD 와 일중은 테이블이 다르다** (0013 vs 0014). 여기서는 push 절차를 공유하고 테이블·최소
+ * 버전만 갈아 끼운다 — 절차가 두 벌로 갈라지면 스키마 재시도·부분 실패 규약이 어긋난다.
  */
 
-import { MARKET_PULSE_MIN_SCHEMA_VERSION } from './map.mjs'
+import { MARKET_PULSE_INTRADAY_MIN_SCHEMA_VERSION, MARKET_PULSE_MIN_SCHEMA_VERSION } from './map.mjs'
 import { MirrorError, readConfig, upsert } from './rest.mjs'
 import { ensureSchema, SCHEMA_CACHE_RETRY } from './schema.mjs'
 
@@ -40,12 +43,12 @@ async function upsertWithSchemaRetry(cfg, table, rows, conflict) {
 }
 
 /**
- * @param {{ pulseRows: object[], metaRows: object[] }} rows `marketPulseFromFile()` 산출
- * @returns {{ pushed: number, skipped?: string, error?: string }}
- *          `pushed` 는 두 테이블 합계. `skipped` 는 "올릴 수 없는 상태"(미설정·구스키마),
- *          `error` 는 "올리다 실패" — candles 와 같은 규약.
+ * pulse/meta 두 테이블 UPSERT 공통 절차. EOD·일중이 이것을 공유한다.
+ *
+ * @param {{ pulseRows: object[], metaRows: object[] }} rows
+ * @param {{ pulseTable: string, metaTable: string, minVersion: number, label: string }} spec
  */
-export async function pushMarketPulse({ pulseRows = [], metaRows = [] } = {}, { log = () => {} } = {}) {
+async function pushPulsePair({ pulseRows = [], metaRows = [] } = {}, spec, { log = () => {} } = {}) {
   if (!pulseRows.length && !metaRows.length) return { pushed: 0 }
 
   let cfg
@@ -57,14 +60,11 @@ export async function pushMarketPulse({ pulseRows = [], metaRows = [] } = {}, { 
   if (!cfg) return { pushed: 0, skipped: 'SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY 미설정' }
 
   // 캔들과 같은 이유로 정산 프로세스에서도 스키마를 맞춘다 — 데몬만 마이그레이션을 적용하면
-  // v13 을 받은 날 저녁 정산이 데몬 재기동 전까지 404 로 튕긴다.
+  // 새 버전을 받은 날 저녁 정산이 데몬 재기동 전까지 404 로 튕긴다.
   const r = await ensureSchema(cfg, { log })
   if (!r.ok) return { pushed: 0, skipped: r.reason }
-  if (r.version < MARKET_PULSE_MIN_SCHEMA_VERSION) {
-    return {
-      pushed: 0,
-      skipped: `스키마 v${r.version} — market_pulse 는 v${MARKET_PULSE_MIN_SCHEMA_VERSION} 부터`,
-    }
+  if (r.version < spec.minVersion) {
+    return { pushed: 0, skipped: `스키마 v${r.version} — ${spec.label} 은 v${spec.minVersion} 부터` }
   }
 
   let pushed = 0
@@ -73,11 +73,11 @@ export async function pushMarketPulse({ pulseRows = [], metaRows = [] } = {}, { 
     // (§3.5 부분 실패의 화면 우선순위). 순서를 바꿔도 정합에는 영향 없다 — 두 테이블은 FK 로
     // 이어져 있지 않다.
     if (pulseRows.length) {
-      await upsertWithSchemaRetry(cfg, 'market_pulse', pulseRows, 'source,date')
+      await upsertWithSchemaRetry(cfg, spec.pulseTable, pulseRows, spec.pulseConflict)
       pushed += pulseRows.length
     }
     if (metaRows.length) {
-      await upsertWithSchemaRetry(cfg, 'market_pulse_meta', metaRows, 'source')
+      await upsertWithSchemaRetry(cfg, spec.metaTable, metaRows, spec.metaConflict)
       pushed += metaRows.length
     }
   } catch (e) {
@@ -85,4 +85,43 @@ export async function pushMarketPulse({ pulseRows = [], metaRows = [] } = {}, { 
     return { pushed, error: e.message }
   }
   return { pushed }
+}
+
+/**
+ * EOD — 최근 20영업일 종가 (0013).
+ *
+ * @param {{ pulseRows: object[], metaRows: object[] }} rows `marketPulseFromFile()` 산출
+ * @returns {{ pushed: number, skipped?: string, error?: string }}
+ *          `pushed` 는 두 테이블 합계. `skipped` 는 "올릴 수 없는 상태"(미설정·구스키마),
+ *          `error` 는 "올리다 실패" — candles 와 같은 규약.
+ */
+export async function pushMarketPulse(rows, opts) {
+  return pushPulsePair(rows, {
+    pulseTable: 'market_pulse',
+    pulseConflict: 'source,date',
+    metaTable: 'market_pulse_meta',
+    metaConflict: 'source',
+    minVersion: MARKET_PULSE_MIN_SCHEMA_VERSION,
+    label: 'market_pulse',
+  }, opts)
+}
+
+/**
+ * 장중 — 오늘 5분봉 곡선 (0014).
+ *
+ * **데몬 프로세스가 부른다** (EOD 는 정산 스크립트). 그래도 `initMirror` 는 여기서도 부르지
+ * 않는다 — 데몬 본체가 이미 하트비트를 소유하고 있고, 이 경로가 끼어들면 push 주기가
+ * 코얼레싱 규약 밖에서 흔들린다.
+ *
+ * @param {{ pulseRows: object[], metaRows: object[] }} rows `marketPulseIntradayFromFile()` 산출
+ */
+export async function pushMarketPulseIntraday(rows, opts) {
+  return pushPulsePair(rows, {
+    pulseTable: 'market_pulse_intraday',
+    pulseConflict: 'source,date,hhmm',
+    metaTable: 'market_pulse_intraday_meta',
+    metaConflict: 'source',
+    minVersion: MARKET_PULSE_INTRADAY_MIN_SCHEMA_VERSION,
+    label: 'market_pulse_intraday',
+  }, opts)
 }

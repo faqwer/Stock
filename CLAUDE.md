@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** 후보 X — Market Pulse 패널 ([`docs/WORK-2026-08-24-t-x-market-pulse.md`](docs/WORK-2026-08-24-t-x-market-pulse.md)) · **미완 2건 (§9)** — 스파크라인 끝점 제거 (2026-08-25 사용자 요청) + 실화면 검증. 커밋 `8b294ef` 까지 완료.
+> **다음 작업:** 후보 X — Market Pulse 패널 ([`docs/WORK-2026-08-24-t-x-market-pulse.md`](docs/WORK-2026-08-24-t-x-market-pulse.md)) · **미완 1건 (§9.2)** — 장중 실화면 검증(사용자 몫). 끝점·찌그러짐 수정(§9.1)과 **장중 일중 곡선(§10)** 완료 · **미커밋**(`8b294ef` 이후 작업분).
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >

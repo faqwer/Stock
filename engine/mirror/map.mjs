@@ -500,3 +500,79 @@ export function marketPulseFromFile(file) {
   }
   return { pulseRows, metaRows }
 }
+
+// ---------------------------------------------------------------------------
+// Market Pulse 일중 곡선 (후보 X 확장 · 0014)
+//
+// EOD 매핑(위)과 나란히 두되 소스 집합이 다르다 — QQQ 는 우리 장중에 미국장이 닫혀 있어
+// 일중 곡선이 없다. 여기서 걸러두면 잘못된 소스가 DB CHECK 에 400 으로 튕기는 대신 조용히
+// 빠진다(§3.5 부분 실패 규약).
+// ---------------------------------------------------------------------------
+
+/** 스키마에 `market_pulse_intraday`·`_meta` 가 들어온 버전. */
+export const MARKET_PULSE_INTRADAY_MIN_SCHEMA_VERSION = 14
+
+const MARKET_PULSE_INTRADAY_SOURCES = new Set(['KOSPI', 'KOSDAQ'])
+
+/**
+ * 한 소스의 일중 봉 배열 → market_pulse_intraday row 배열. **순수 함수.**
+ *
+ * `points` shape: `[[HHMM, close], ...]` (오래된 것부터)
+ * `date` 는 그 봉들의 영업일 YYYYMMDD.
+ */
+export function marketPulseIntradayRows(source, date, points) {
+  const s = str(source)
+  if (!s || !MARKET_PULSE_INTRADAY_SOURCES.has(s)) return []
+  const d = str(date)
+  if (!d || !/^\d{8}$/.test(d)) return []
+
+  const byHhmm = new Map()
+  for (const row of points ?? []) {
+    if (!Array.isArray(row) || row.length < 2) continue
+    const hhmm = str(row[0])
+    if (!hhmm || !/^\d{4}$/.test(hhmm)) continue
+    const close = num(row[1])
+    if (close === null) continue
+    byHhmm.set(hhmm, { source: s, date: d, hhmm, close })
+  }
+  return [...byHhmm.values()].sort((a, b) => (a.hhmm < b.hhmm ? -1 : a.hhmm > b.hhmm ? 1 : 0))
+}
+
+/**
+ * 소스 메타 → market_pulse_intraday_meta row 하나. **순수 함수.**
+ *
+ * shape: `{ date, lastValue, changePct, asOf }` — `asOf` 는 마지막 봉의 HHMM.
+ */
+export function marketPulseIntradayMetaRow(source, meta) {
+  const s = str(source)
+  if (!s || !MARKET_PULSE_INTRADAY_SOURCES.has(s)) return null
+  if (!meta || typeof meta !== 'object') return null
+  const date = str(meta.date)
+  if (!date || !/^\d{8}$/.test(date)) return null
+  const asOf = str(meta.asOf)
+  if (!asOf || !/^\d{4}$/.test(asOf)) return null
+  return {
+    source: s,
+    date,
+    last_value: num(meta.lastValue),
+    change_pct: num(meta.changePct),
+    as_of: asOf,
+    updated_at: new Date().toISOString(),
+  }
+}
+
+/** `state/market-pulse-intraday.json` 전체 → { pulseRows, metaRows } */
+export function marketPulseIntradayFromFile(file) {
+  const sources = file?.sources
+  if (!sources || typeof sources !== 'object') return { pulseRows: [], metaRows: [] }
+  const pulseRows = []
+  const metaRows = []
+  for (const key of Object.keys(sources)) {
+    const src = sources[key]
+    if (!src || typeof src !== 'object') continue
+    pulseRows.push(...marketPulseIntradayRows(key, src.date, src.points))
+    const meta = marketPulseIntradayMetaRow(key, src)
+    if (meta) metaRows.push(meta)
+  }
+  return { pulseRows, metaRows }
+}

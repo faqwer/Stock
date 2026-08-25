@@ -115,6 +115,26 @@ export interface MarketPulseFile {
   updatedAt: string
   asOfDateKst: string
   sources: Record<string, MarketPulseSourceData>
+  /** 오늘 5분봉 곡선(후보 X 확장). 장중 데몬이 시간당 갱신한다. 없으면 null. */
+  intraday: MarketPulseIntradayFile | null
+}
+
+/** `state/market-pulse-intraday.json` shape — engine/marketPulseIntraday.mjs 저장 형태. */
+export interface MarketPulseIntradaySourceData {
+  /** 봉들의 영업일 YYYYMMDD. 오늘이 아니면 화면이 쓰지 않는다. */
+  date: string
+  /** [HHMM, 지수값] — 오래된 것부터. */
+  points: Array<[string, number]>
+  lastValue: number | null
+  changePct: number | null
+  asOf: string
+}
+
+export interface MarketPulseIntradayFile {
+  updatedAt: string
+  asOfDateKst: string
+  /** KOSPI·KOSDAQ 만. QQQ 는 우리 장중에 미국장이 닫혀 있어 일중 곡선이 없다. */
+  sources: Record<string, MarketPulseIntradaySourceData>
 }
 
 /**
