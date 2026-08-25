@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업:** GUI ↔ 웹 화면 동등화 ([`docs/WORK-2026-08-25-gui-web-parity.md`](docs/WORK-2026-08-25-gui-web-parity.md)) — 웹에만 있는 화면 4개를 GUI 에 이식한다. **S1**(OperatingRules) ✅ → **S2**(DailyRisk·SignalRadar) ✅ → **S3**(TrackRecord) 남음.
+> **다음 작업:** GUI ↔ 웹 화면 동등화 ([`docs/WORK-2026-08-25-gui-web-parity.md`](docs/WORK-2026-08-25-gui-web-parity.md)) — 웹에만 있는 화면 4개를 GUI 에 이식한다. **S1·S2·S3 구현 완료** — 실화면 확인 후 종결.
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >

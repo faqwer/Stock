@@ -8,6 +8,7 @@ import { registerMarketPulse } from './marketPulse'
 import { registerOperatingRules } from './operatingRules'
 import { registerDailyRisk } from './dailyRisk'
 import { registerSignals } from './signals'
+import { registerFills } from './fills'
 import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
 import { registerRollover } from './rollover'
@@ -105,6 +106,7 @@ app.whenReady().then(async () => {
   registerOperatingRules(roots)
   registerDailyRisk(roots)
   registerSignals(roots)
+  registerFills(roots)
   createWindow()
 }).catch((e: unknown) => {
   // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.

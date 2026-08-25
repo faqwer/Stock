@@ -115,7 +115,40 @@ declare global {
     signals: {
       read(dryRun: boolean): Promise<SignalsResult>
     }
+    /** 체결 이력 조회 (§4.3) — fills + orders 조인. `dryRun` 규약은 dailyRisk 와 같다. */
+    fills: {
+      read(dryRun: boolean): Promise<FillsResult>
+    }
   }
+}
+
+/** `fills:read` 반환 행 — gui/main/fills.ts 와 정합. */
+export interface FillRow {
+  id: number
+  client_key: string
+  ord_no: string | null
+  ticker: string
+  side: string
+  qty: number
+  price: number | null
+  avg_buy_price: number | null
+  remaining_qty: number | null
+  /** null = 체결가 불명이라 집계 제외. 0 과 구분해야 한다. */
+  pnl: number | null
+  dry_run: boolean
+  filled_at: string
+  /** 조인 결과. `orders` 를 못 읽었으면 null 이다. */
+  reason: string | null
+  strategy_tag: string | null
+}
+
+export interface FillsResult {
+  fills: FillRow[] | null
+  /** 조회가 상한(1000건)에 닿았는가. **배열 길이로 판정하면 안 된다.** */
+  limitReached: boolean
+  /** orders 조인 실패 — 지표는 멀쩡하지만 사유·전략 컬럼이 빈다. */
+  ordersJoinFailed: boolean
+  error: string | null
 }
 
 /** `daily-risk:read` 반환 — gui/main/dailyRisk.ts 와 정합. */

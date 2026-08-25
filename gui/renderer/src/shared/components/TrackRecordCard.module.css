@@ -1,0 +1,768 @@
+/* 전략 성과 카드 전용 스타일.
+   카드·배지·빈 상태·에러는 panels.module.css 가 소유한다 — 여기는 그리드·밴드·자리표시만.
+   색은 전부 index.css 토큰 참조다(하드코딩 금지 · panels.module.css 상단 규약). */
+
+/* ── 요약 지표 그리드 ───────────────────────────────────── */
+/* 스펙은 auto-fit 을 예시로 들지만 계약은 "데스크톱 4 · 태블릿 3 · 모바일 2" 다.
+   auto-fit 은 카드 안쪽 폭에 따라 5열까지 벌어져 데스크톱 계약이 깨지므로 열 수를 명시한다. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1rem;
+}
+
+@media (min-width: 480px) {
+  .grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 720px) {
+  .grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* 원+% 병기의 둘째 줄(§1.6 정보밀도 계약).
+   **색을 입히지 않는다** — 첫 줄이 부호 색을 갖고 둘째 줄은 부드러운 색으로 눌러야
+   숫자 두 개가 서로 경쟁하지 않는다. */
+.sub {
+  font-family: var(--font-numeric);
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 라벨 옆 보조 설명("기록 시작 이후" 등). 라벨보다 더 눌러 둔다. */
+.hint {
+  color: var(--color-text-faint);
+  font-weight: 400;
+}
+
+.notice {
+  margin-bottom: 0.75rem;
+}
+
+/* 조인 실패처럼 "읽어야 하는" 안내. `.empty`(faint)보다 한 단계 진하게 —
+   나중에 나타나는 알림이라 배경 대비가 모자라면 그냥 안 읽힌다. */
+.note {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.badgeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+/* ── 최근 30일 밴드 ─────────────────────────────────────── */
+/* 전체 지표(그리드)와 시각적으로 갈라야 한다 — 같은 숫자가 두 축으로 나오므로,
+   배경이 다르지 않으면 사용자가 어느 기간을 보는지 놓친다. */
+.band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+}
+
+.bandLabel {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.bandItem {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.bandItemLabel {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.bandItemValue {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  font-family: var(--font-numeric);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.bandItemSub {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+/* ── 하위 섹션 (곡선 · 이력 · 월별) ─────────────────────── */
+.section {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--color-border);
+}
+
+.sectionTitle {
+  margin-bottom: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+/* 곡선 자리 — 데이터가 없어도 높이를 잡는다(§1.11).
+   aspect-ratio 로 비율을 고정한다(개정 3 · viewBox 600×200 = 3:1).
+   데이터 없음 문구는 flex center 로 가운데 정렬을 유지한다. */
+.chartSlot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 3 / 1;
+  min-height: 100px;
+  padding: 0.75rem;
+  text-align: center;
+  background: var(--color-surface);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-box);
+}
+
+/* ── 누적 손익 곡선 (세션 3) ────────────────────────────── */
+/* SVG 는 자리표시 문구와 같은 슬롯을 쓴다. 부모가 flex center 라 곡선일 때만
+   stretch 로 덮어 높이를 채운다 — 빈 상태 문구는 가운데 정렬을 유지해야 한다. */
+.chart {
+  /* **height:auto 를 두면 viewBox 고유비(3:1)가 적용돼 부모를 넘친다.**
+     부모가 flex 컨테이너가 아니므로 flex 속성으로는 늘릴 수 없다. */
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.curve {
+  fill: none;
+  stroke-width: 2;
+}
+
+.curveUp {
+  stroke: var(--color-up);
+}
+
+.curveDown {
+  stroke: var(--color-down);
+}
+
+/* 본전선 — 이 선이 없으면 곡선이 이익 구간인지 손실 구간인지 읽을 수 없다. */
+.zeroLine {
+  stroke: var(--color-border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+/* 고점 → 저점을 잇는 보조선. 최대 낙폭이 "얼마나 밀렸나" 를 눈으로 잇는다. */
+.mddLine {
+  stroke: var(--color-down);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.65;
+}
+
+.markerPeak {
+  fill: var(--color-text-muted);
+}
+
+.markerTrough {
+  fill: var(--color-down);
+}
+
+/* 체결이 한 건뿐이면 선이 그려지지 않는다 — 점 하나로 둔다. */
+.pointOnly {
+  fill: var(--color-accent);
+}
+
+/* 곡선 범례 — 마커·점선이 무엇인지 화면에 적어 둔다.
+   "이 파란 점선이 뭐냐" 는 질문이 실제로 나왔다. */
+.chartLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+
+.legendDot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.legendPeak {
+  background: var(--color-text-muted);
+}
+
+.legendTrough {
+  background: var(--color-down);
+}
+
+.legendLine {
+  width: 1.1rem;
+  height: 0;
+  flex: 0 0 auto;
+  border-top: 1px dashed var(--color-down);
+}
+
+.legendZero {
+  width: 1.1rem;
+  height: 0;
+  flex: 0 0 auto;
+  border-top: 1px dashed var(--color-border-strong);
+}
+
+/* ── 체결 이력 표 (세션 3) ──────────────────────────────── */
+/* 가로 스크롤은 표 안에서만 일어난다 — 페이지 본문이 밀리면 모바일에서 다른 카드까지 흔들린다. */
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  /* ★ 색을 `td` 에 걸지 마라. `.table td` 는 특이성 (0,1,1) 이라 셀에 붙는 단일 클래스
+     (`panels.up`·`.timeCell`·`.strategyCell`)를 전부 이겨 **손익 부호 색이 죽는다.**
+     표에 걸어 두면 상속이라, 셀 클래스의 직접 적용이 항상 우선한다. */
+  color: var(--color-text-primary);
+}
+
+.table th {
+  padding: 0.5rem;
+  text-align: left;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.table td {
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* 숫자는 오른쪽 정렬 — 자릿수가 세로로 맞아야 크기 비교가 눈으로 된다.
+   `.table th` 가 요소+클래스라 특이성이 높으므로 헤더는 따로 잡는다. */
+.numCol,
+.table th.numCol {
+  text-align: right;
+}
+
+.numCol {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeCell {
+  font-family: var(--font-numeric);
+  color: var(--color-text-muted);
+}
+
+.tickerCell {
+  font-family: var(--font-numeric);
+  font-weight: 600;
+}
+
+.strategyCell {
+  color: var(--color-text-muted);
+}
+
+/* 손익 칸의 % — 표에서도 원+% 는 세로 2줄이다(§2 불변식 8). */
+.cellSub {
+  display: block;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+/* 섹션 제목 옆에 건수 같은 보조 정보가 붙는 줄. */
+.sectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.sectionHead .sectionTitle {
+  margin-bottom: 0;
+}
+
+/* ── 월별 성과 표 (세션 4 · §1.9) ───────────────────────── */
+/* **모바일 우선**: 기본이 카드 스택이고 640px 부터 표가 된다. 4컬럼짜리를 가로 스크롤로
+   두면 다음 달이 시야 밖으로 밀려 사용자가 놓친다. */
+.monthly {
+  display: block;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  /* ★ 색은 여기(표)에 건다 — `.monthly td` 는 (0,1,1) 이라 셀의 `panels.up`/`panels.down`
+     을 이겨 손익 부호 색을 죽인다. `.table` 과 같은 이유·같은 처리다. */
+  color: var(--color-text-primary);
+}
+
+.monthly thead {
+  display: none;
+}
+
+.monthly tbody {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.monthly tbody tr {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+}
+
+.monthly td {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0;
+}
+
+/* 카드 스택에서만 보이는 항목 이름. 데스크톱에서는 thead 가 대신하므로 감춘다. */
+.cellLabel {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+/* 손익 칸의 원+% 는 **어느 폭에서도 세로 2줄**이다(§2 불변식 8).
+   한 줄로 붙이면 360px 에서 잘리는데, 그 잘림을 막는 것이 이 불변식의 목적이다. */
+.pnlCell {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+}
+
+.monthCell {
+  font-family: var(--font-numeric);
+  font-weight: 600;
+}
+
+@media (min-width: 640px) {
+  .monthly {
+    display: table;
+  }
+
+  .monthly thead {
+    display: table-header-group;
+  }
+
+  .monthly tbody {
+    display: table-row-group;
+  }
+
+  .monthly tbody tr {
+    display: table-row;
+    gap: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 0;
+  }
+
+  .monthly tbody tr td {
+    display: table-cell;
+    padding: 0.5rem;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .monthly tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .monthly th {
+    padding: 0.5rem;
+    text-align: left;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-text-muted);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .monthly th.numCol {
+    text-align: right;
+  }
+
+  /* 데스크톱에서는 헤더가 이름을 갖는다 — 셀 안 라벨은 중복이다. */
+  .cellLabel {
+    display: none;
+  }
+
+}
+
+/* ── 전략 선택 카드 행 (T-1b §1.3) ──────────────────────── */
+/* **한 줄 가로 슬라이드.** 전략은 계속 늘어난다 — wrap 으로 쌓으면 카드 높이가 자라
+   요약 지표가 화면 밖으로 밀린다. 가로 스크롤은 이 줄 안에서만 일어난다. */
+.strategyRow {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  /* 스크롤바를 감춘다 — 카드 4~5장이면 막대가 값보다 눈에 띈다.
+     대신 마우스로 카드를 끌어 밀 수 있게 했다(터치는 원래 스와이프된다). */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  cursor: grab;
+}
+
+.strategyRow::-webkit-scrollbar {
+  display: none;
+}
+
+.strategyRowDragging {
+  cursor: grabbing;
+  /* 끄는 동안 카드 안 텍스트가 선택되면 드래그가 텍스트 드래그로 새어 나간다. */
+  user-select: none;
+  scroll-snap-type: none;
+}
+
+.strategyCard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  flex: 0 0 auto; /* 줄어들지 않는다 — 줄어들면 값이 잘린다 */
+  min-width: 6.5rem;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+  cursor: pointer;
+  scroll-snap-align: start;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .strategyCard:hover {
+    border-color: var(--color-border-strong);
+  }
+}
+
+/* 선택된 카드 — **테두리만으로 가르지 않는다.** 배경까지 바꿔야 가로 스크롤 중에도
+   어느 것이 켜져 있는지 한눈에 들어온다. */
+.strategyCardOn {
+  background: var(--color-accent-soft-bg);
+  border-color: var(--color-accent);
+}
+
+.strategyName {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+/* % 가 카드의 주인공이다 — 전략 비교의 기준값. */
+.strategyPct {
+  font-family: var(--font-numeric);
+  font-size: 1.0625rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.strategyKrw {
+  font-family: var(--font-numeric);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.strategyCount {
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+/* ── 차트 축 · 십자선 · 툴팁 (T-1b §1.5~1.6) ────────────── */
+/* 축 라벨은 SVG 밖 HTML 이다 — 안에 넣으면 preserveAspectRatio="none" 이
+   글자를 가로로 찌그러뜨린다(불변식 6). */
+.chartFrame {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+}
+
+/* y축과 플롯은 **같은 높이 상자**여야 한다 — 다르면 같은 % 가 다른 지점을 가리킨다. */
+.chartRow {
+  display: flex;
+  gap: 0.4rem;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* y축 — 눈금이 셋뿐이라 절대 배치가 flex 정렬보다 정확하다(값 위치에 정확히 붙인다). */
+.chartYAxis {
+  position: relative;
+  flex: 0 0 auto;
+  width: 2.6rem;
+}
+
+.axisY {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  font-family: var(--font-numeric);
+  font-size: 0.625rem;
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 곡선과 오버레이(십자선·툴팁)가 같은 좌표계를 공유하는 상자. */
+.chartPlot {
+  position: relative;
+  /* 툴팁이 넘쳐도 페이지에 가로 스크롤바를 만들지 않는다 — flip 임계값은 툴팁 실제
+     폭을 모르므로 좁은 화면에서 삐져나갈 수 있다. */
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* 세로 스크롤 제스처는 페이지에 넘긴다 — 가로만 우리가 읽는다.
+     이걸 막으면 모바일에서 이 카드를 지나갈 수 없다. */
+  touch-action: pan-y;
+}
+
+.chartXAxis {
+  display: flex;
+  justify-content: space-between;
+  /* y축 폭 + gap 만큼 밀어 플롯과 좌표를 맞춘다. */
+  margin: 0.2rem 0 0 3rem;
+  font-family: var(--font-numeric);
+  font-size: 0.625rem;
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.crosshairV,
+.crosshairH,
+.crosshairDot {
+  position: absolute;
+  pointer-events: none;
+}
+
+.crosshairV {
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed var(--color-text-muted);
+}
+
+.crosshairH {
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px dashed var(--color-text-muted);
+}
+
+.crosshairDot {
+  width: 0.45rem;
+  height: 0.45rem;
+  margin: -0.225rem 0 0 -0.225rem;
+  background: var(--color-accent);
+  border-radius: 50%;
+}
+
+/* 툴팁 — 곡선 위에 떠서 그 지점의 날짜·누적·그 거래 손익을 말한다.
+   누적만 보이면 "여기서 무슨 일이 있었길래 꺾였나" 를 읽을 수 없다. */
+.tooltip {
+  position: absolute;
+  max-width: 60%;
+  top: 0.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  margin-left: 0.5rem;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.6875rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+}
+
+/* 오른쪽 끝에서는 왼쪽으로 편다 — 안 그러면 카드 밖으로 잘린다. */
+.tooltipFlip {
+  margin-left: 0;
+  transform: translateX(-100%) translateX(-0.5rem);
+}
+
+.tooltipDate {
+  font-family: var(--font-numeric);
+  color: var(--color-text-muted);
+}
+
+.tooltipRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-family: var(--font-numeric);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 점이 가운데 하나뿐이면 라벨도 가운데다. */
+.chartXAxisCenter {
+  justify-content: center;
+}
+
+/* ── 카드 공통 클래스 (웹 `panels.module.css` 에서 이 카드가 쓰는 것만 옮겼다) ──
+   GUI 트리에는 panels 공용 시트가 없다 — 카드마다 자기 CSS 가 필요한 것을 갖는다.
+   `--space-*` 는 GUI 에 없으므로 rem 직접 값이다(CLAUDE.md 함정). */
+
+.card {
+  padding: 1rem;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.cardHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.cardTitle {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.cardMeta {
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+}
+
+.banner {
+  padding: 0.75rem 1rem;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  white-space: pre-line;
+  border: 1px solid;
+  border-radius: var(--radius-box);
+}
+
+.bannerTitle {
+  font-weight: 700;
+}
+
+.bannerWarn {
+  color: var(--color-warn-fg);
+  background: var(--color-warn-bg);
+  border-color: var(--color-warn-border);
+}
+
+.toneCaution {
+  background: var(--tone-caution-bg);
+  color: var(--tone-caution-fg);
+  border-color: var(--tone-caution-border);
+}
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.metricLabel {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.metricValue {
+  font-family: var(--font-numeric);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.up { color: var(--color-up); }
+.down { color: var(--color-down); }
+
+.empty {
+  font-size: 0.8125rem;
+  color: var(--color-text-faint);
+}
+
+.error {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}

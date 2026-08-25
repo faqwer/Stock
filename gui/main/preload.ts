@@ -36,6 +36,7 @@ export const CHANNELS = {
   operatingRulesRead: 'operating-rules:read',
   dailyRiskRead: 'daily-risk:read',
   signalsRead: 'signals:read',
+  fillsRead: 'fills:read',
 } as const
 
 export interface DaemonApi {
@@ -179,6 +180,11 @@ export interface SignalsApi {
   read(dryRun: boolean): Promise<unknown>
 }
 
+/** 체결 이력 조회 (§4.3) — `fills` + `orders` 조인. **읽기 전용.** */
+export interface FillsApi {
+  read(dryRun: boolean): Promise<unknown>
+}
+
 /**
  * 전략·활성 매핑 편집 표면 (§④ S3).
  *
@@ -262,6 +268,10 @@ const signals: SignalsApi = {
   read: (dryRun) => ipcRenderer.invoke(CHANNELS.signalsRead, { dryRun }),
 }
 
+const fills: FillsApi = {
+  read: (dryRun) => ipcRenderer.invoke(CHANNELS.fillsRead, { dryRun }),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
@@ -275,3 +285,4 @@ contextBridge.exposeInMainWorld('marketPulse', marketPulse)
 contextBridge.exposeInMainWorld('operatingRules', operatingRules)
 contextBridge.exposeInMainWorld('dailyRisk', dailyRisk)
 contextBridge.exposeInMainWorld('signals', signals)
+contextBridge.exposeInMainWorld('fills', fills)

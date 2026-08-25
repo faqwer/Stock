@@ -1,6 +1,6 @@
 # GUI ↔ 웹 화면 동등화 스펙 (2026-08-25)
 
-**상태:** 진행 — **S1·S2 완료** · S3 남음 · **크기:** L · **의존:** 없음
+**상태:** **구현 완료 (S1·S2·S3)** — 실화면 확인 후 종결 · **크기:** L · **의존:** 없음
 
 **계기 (2026-08-25 사용자 결정):**
 
@@ -32,7 +32,7 @@
 | `OperatingRulesCard` | 국면별 전략·파라미터 8개 | `strategies`+`settings`+`daemon_heartbeat` | **S1 ✅** |
 | `DailyRiskCard` | 일일 손실 한도 소진 현황 | `daily_risk` | **S2 ✅** |
 | `SignalRadarCard` | 스크리너 후보 사후 채점 | `signals` | **S2 ✅** |
-| `TrackRecordCard`(+4) | 전략 성과(차트·월별·전략별·표) | `fills`+`orders` | S3 |
+| `TrackRecordCard`(+4) | 전략 성과(차트·월별·전략별·표) | `fills`+`orders` | **S3 ✅** |
 
 ### GUI 도 Supabase 를 읽는다 (2026-08-25 사용자 결정)
 
@@ -143,13 +143,26 @@ S3 = 2회 조회 + 조인 + 하위 컴포넌트 4개.
 추적중 3 · 채점 6 · 실패 1, **미진입 평균 1.40%(4건) vs 전체 평균 2.31%**,
 전략 탭 5개(전체·CORRECTION·SIDEWAYS·UPTREND·미분류), 목록 7건(= 10 − 추적중 3).
 
-### 4.3 S3 — `TrackRecordCard` (+ Chart·Monthly·Strategies·Table)
+### 4.3 S3 — `TrackRecordCard` (+ Chart·Monthly·Strategies·Table) ✅ 완료
 
 - 가장 크다. 웹은 `fillsQuery.ts` 가 `fills` 와 `orders` 를 **두 번 조회해 조인**한다
   (PostgREST embedded relationship 을 못 쓰는 이유가 그 파일 주석에 있다)
 - 새 IPC `fills:read` — 같은 2회 조회 + 조인을 main 에서 하고 결과만 넘긴다
 - 하위 4개 컴포넌트를 순서대로 옮긴다. **드라이런 토글은 GUI 에 없다** — `DryRunToggle` 은
   웹 전용이고, GUI 는 데몬이 실제로 도는 모드를 그대로 본다
+- **파티션이 바뀌면 `key` 로 재마운트한다** — 드라이런에서 고른 전략이 실거래 화면에 남으면
+  없는 전략을 고른 상태가 된다(웹 `Main.tsx` 와 같은 규약)
+- **`in.(...)` 은 URL 길이 상한에 걸린다** — `ORD_CHUNK=200` 으로 자른다. 1000건을 한 번에
+  보내면 414 로 죽고 그 실패가 조용히 삼켜져 **전 건의 사유·전략이 빈다**
+- **`FILL_LIMIT` 은 main·렌더러 양쪽에 있다** — 배지 문구의 분모가 실제 상한과 어긋나지
+  않게 같은 값(1000)을 유지한다
+- **CSS 는 `panels.module.css` 의존을 걷어내고 한 벌로 합쳤다.** GUI 에는 공용 시트가 없다.
+  복제한 CSS 의 `--space-*` 26곳을 rem 으로 바꿨다 — 안 바꾸면 padding·gap 이 전부 0 이 된다
+
+**검증(2026-08-25):** IPC 실호출 — 드라이런 17건 · **조인 성공 17/17**(reason·strategy_tag) ·
+`ordersJoinFailed` false. 집계: 16거래 · 승률 62.5% · 실현손익 +853,000원(+2.45%) ·
+손익비 1.56 · MDD −377,000 · **pnl 불명 1건이 지표 모수(16)에서 빠지고 표 모수(17)에는 남는
+규약 확인** · 곡선 16점(2026-06-03 → 08-18) · 전략 4갈래 · 월별 3개월.
 
 ---
 
@@ -185,7 +198,7 @@ S2·S3 추가:
 
 - [x] **S1 — `OperatingRulesCard` GUI 표시 + Supabase 읽기 경로 신설 (2026-08-25)**
 - [x] **S2 — `DailyRiskCard`·`SignalRadarCard` GUI 표시 (2026-08-25)**
-- [ ] S3 — `TrackRecordCard` + 하위 4개 GUI 표시
+- [x] **S3 — `TrackRecordCard` + 하위 4개 GUI 표시 (2026-08-25)**
 - [ ] STATUS.md 트리별 역할의 "현재 4개 미이식" 문구 제거
 - [ ] 스펙을 `docs/archive/` 로 이동 · STATUS 이력 추가
 

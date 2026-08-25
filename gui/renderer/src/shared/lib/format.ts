@@ -44,6 +44,36 @@ export function signedReturnPct(v: number | null | undefined): string {
 }
 
 /**
+ * 원+% 병기 헬퍼 — 두 줄로 나눠 반환한다(좁은 창에서 한 줄이 잘린다).
+ * - `line1`: 원화 부호 포함 — `+1,234,000원`
+ * - `line2`: 퍼센트 부호 포함 — `+3.45%`
+ *
+ * null 입력 → `{ line1: DASH, line2: DASH }` (0원·0% 와 구분).
+ *
+ * **음수는 U+2212(−)** — `krwSigned` 와 같은 글리프다. `pct()` 는 `toFixed` 라 ASCII '-' 를
+ * 내므로 **손익이 나오는 자리에는 이 함수만 쓴다**(한 카드에 섞으면 마이너스 모양이 갈린다).
+ */
+export function formatPnlPair(
+  krwVal: number | null,
+  pctVal: number | null,
+): { line1: string; line2: string } {
+  if (krwVal == null && pctVal == null) return { line1: DASH, line2: DASH }
+  const line1 = krwSigned(krwVal)
+  if (pctVal == null) return { line1, line2: DASH }
+  const sign = pctVal > 0 ? '+' : pctVal < 0 ? '−' : ''
+  return { line1, line2: `${sign}${Math.abs(pctVal).toFixed(2)}%` }
+}
+
+/** timestamptz → 로컬 시각 `08-12 15:40:12`. */
+export function timeLabel(iso: string | null | undefined): string {
+  if (!iso) return DASH
+  const t = new Date(iso)
+  if (Number.isNaN(t.getTime())) return DASH
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}`
+}
+
+/**
  * KST 기준 오늘 (`YYYY-MM-DD`).
  *
  * **`trade_date` 가 오늘인지 판정하는 데 쓴다.** 일일 리스크는 "가장 최근 1건" 을 읽으므로,

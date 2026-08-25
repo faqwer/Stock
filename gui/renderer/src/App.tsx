@@ -6,6 +6,7 @@ import MarketPulseCard from './shared/components/MarketPulseCard'
 import OperatingRulesCard from './shared/components/OperatingRulesCard'
 import DailyRiskCard from './shared/components/DailyRiskCard'
 import SignalRadarCard from './shared/components/SignalRadarCard'
+import { TrackRecordCard } from './shared/components/TrackRecordCard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
 import PositionList from './shared/components/PositionList'
 import RegimeBadge from './shared/components/RegimeBadge'
@@ -34,6 +35,7 @@ import { useStrategies } from './hooks/useStrategies'
 import { useOperatingRules } from './hooks/useOperatingRules'
 import { useDailyRisk } from './hooks/useDailyRisk'
 import { useSignals } from './hooks/useSignals'
+import { useFills } from './hooks/useFills'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
 
@@ -91,6 +93,7 @@ export default function App() {
   const riskDryRun = daemon.status?.dryRun ?? daemon.status?.todayHeartbeat?.dryRun ?? false
   const dailyRisk = useDailyRisk(riskDryRun)
   const signals = useSignals(riskDryRun)
+  const fillsState = useFills(riskDryRun)
   const [selected, setSelected] = useState<Selected>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
@@ -342,6 +345,11 @@ export default function App() {
                 error={dailyRisk.error}
                 dryRun={riskDryRun}
               />
+
+              {/* "이 시스템이 돈을 벌고 있는가" — 산 종목의 성과.
+                  ★ 파티션이 바뀌면 key 로 재마운트해 전략 선택을 초기화한다(웹과 같은 규약) —
+                  드라이런에서 고른 전략이 실거래 화면에 남으면 없는 전략을 고른 상태가 된다. */}
+              <TrackRecordCard key={riskDryRun ? 'dry' : 'live'} state={fillsState} />
 
               {/* 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다(웹과 같은 자리). */}
               <SignalRadarCard
