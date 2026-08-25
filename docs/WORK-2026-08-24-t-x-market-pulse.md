@@ -203,6 +203,16 @@ MARKET PULSE
   - 인자 없음 (`candles:read`처럼 ticker path traversal 방어가 필요 없다 — 파일 하나 고정)
 - `preload.ts`에 `marketPulseRead: 'market-pulse:read'` 등록
 
+**⚠️ EOD 파일이 없으면 GUI 패널이 통째로 안 뜬다.** `market-pulse:read` 는 `market-pulse.json`
+이 없으면 `null` 을 돌려주고, 카드는 소스 0이면 스스로 숨는다(§3.5). EOD 는 장후 정산에서만
+만들어지므로 **설치 후 첫 정산 전까지는 GUI 에 이 패널이 보이지 않는다** — 일중 곡선(§10)만
+있어도 마찬가지다. 웹은 Supabase 에 이전 날짜 EOD 가 남아 있어 영향을 받지 않는다.
+
+의도된 동작이다. 일중 곡선만으로는 이름·통화·20일 종가가 없어 카드가 반쪽이 되고, 그 반쪽을
+위해 별도 렌더 경로를 두는 것이 첫날 하루보다 비싸다. 급하면 `node --env-file=.env
+scripts/fetch-market-pulse.mjs --no-push` 로 로컬 파일만 한 번 만들면 된다(2026-08-25 실제로
+이 경로를 밟았다 — 리포 `state/` 에 EOD 가 없어 GUI 에 패널이 안 떴다).
+
 **Supabase에서 안 읽는가?** GUI는 자기 PC의 데몬이 방금 만든 파일을 읽으면 되므로 굳이 원격을 왕복할 이유가 없다. 웹은 자기 PC에 파일이 없어 Supabase가 유일한 원천이다 — 트리별 규약(SystemDesign §2)이 그대로 적용된다.
 
 **배치**: GUI 메인 대시보드의 국면 요약 아래 (`gui/renderer/src/routes/` 해당 위치는 디자이너가 판단).
