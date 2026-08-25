@@ -69,6 +69,35 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 V — 웹·GUI 반응형 탭 재배치 (2026-08-25)
+
+`db937ab` — 스펙
+[`archive/WORK-2026-08-25-responsive-tabs.md`](archive/WORK-2026-08-25-responsive-tabs.md) ·
+사용자 지시 3라운드(탭 구성 → 폭·면책 → 레일 조작·디자인).
+
+**세로 스택이 끝났다.** 고정 헤더 + 탭 레일 + 스크롤 패널 — 넓은 화면(≥1024px)은 좌측 세로
+레일, 좁은 화면은 하단 가로 레일. 탭 6개(웹) / 7개(GUI · `제어` 추가).
+
+- **안전 표시가 구조로 보장된다** — `StatusBar`·`SafetyBanners` 를 `TabShell` 의 고정
+  헤더가 소유한다. 탭이 늘어도 빠뜨릴 방법이 없다. `Logs` 는 자체 헤더를 잃고 탭 패널이
+  됐다(props 4개 소멸). **셸 밖에 새 화면을 만들 때만 직접 달면 된다**
+- **스냅샷 종속이 끊겼다**(GUI) — 예전 `{data && <main>…}` 은 정산 전이면 Supabase 기반
+  카드까지 통째로 감췄다. 이제 매이는 탭은 `현황` 하나다
+- **전략 관리가 탭이 됐다**(GUI) — 헤더 버튼 제거. `StrategiesView.onClose` 는 선택 prop
+  (탭 안에는 돌아갈 자리가 없다). 설정만 헤더에 남는다 — 온보딩이 강제로 여는 화면이라
+  탭 밖이어야 한다
+- **폭 상한 제거 · 패딩만 반응**(0.75 → 1 → 1.5rem). 보드는 `fill` 로 패널 높이를 끝까지
+  쓴다: `min(82vh,54rem)` → `height:100%`(옛 값은 헤더 높이를 모르는 채 뷰포트를 쟀다).
+  리스트 폭은 `clamp(16rem,22%,22rem)` 고정 — 남는 폭은 전부 상세가 가져간다
+- **스크롤바를 전역에서 감췄다** — 기능은 그대로(휠·터치·키보드). 막대가 유일한 단서였던
+  레일에는 `useRailDrag`(축 자동 판정 · 5px 임계 · 드래그 후 click 삼킴)를 붙였다.
+  `--scrollbar-*` 토큰 3종은 3테마 원문이라 남겨 뒀다
+- 좁은 화면 레일은 `justify-content: safe center` — **`safe` 가 없으면 넘치는 순간 시작
+  부분이 잘려 첫 탭에 닿을 수 없다**
+- 면책 문구는 탭마다 반복하지 않고 `운용 원칙` 탭에 한 번만
+
+**KIS 호출 증분 0 · LLM 0 · 새 의존성 0.**
+
 ### GUI ↔ 웹 화면 동등화 (2026-08-25)
 
 `949cd0e` · `f9beb59` · `f5a8716` · `9780801` · `c00ed93` — 스펙
@@ -96,32 +125,6 @@ delete from public.signals   where dry_run and source = 'DUMMY';
   `StockDetail`) · `useDragScroll` 은 옮기지 않았다(모바일 터치용 · GUI 는 데스크톱)
 
 **KIS 호출 증분 0 · LLM 0 · 새 의존성 0.** 전부 이미 있는 데이터를 읽는다.
-
-### 후보 X — Market Pulse 패널 (2026-08-25)
-
-`8b294ef` · `82eaddc` · `ed61f29` · `a8a99a0` — 스펙
-[`archive/WORK-2026-08-24-t-x-market-pulse.md`](archive/WORK-2026-08-24-t-x-market-pulse.md) ·
-세션 2개 + 사용자 개정 3라운드(끝점·배지·장중 갱신).
-
-**"우리 엔진의 판정" 옆에 "판정의 재료가 된 바깥 상황" 을 놓는 자리다.** KOSPI·KOSDAQ·QQQ 3카드.
-매매 판정에는 쓰지 않는다.
-
-- **두 축이 한 카드에 얹힌다** — EOD 20영업일 종가(정산이 하루 1회)와 **장중 5분봉 곡선**(데몬이
-  시간당 1회). 오늘 곡선이 있으면 값·등락률·스파크라인이 **함께** 그쪽으로 옮겨간다
-- **장중 수집은 데몬 프로세스 안에서 돈다** — KIS rate limiter 가 프로세스 단위라 밖에서 부르면
-  손절 감시 시세가 `EGW00201` 로 밀린다. tick 맨 끝인 것은 손절 우선(§6.1) 때문이다
-- **트id `FHKUP03500200` 의 `FID_INPUT_HOUR_1` 은 조회 시각이 아니라 봉 간격(초)** 이다.
-  `FID_ETC_CLS_CODE` 를 빠뜨리면 rt_cd=2. 5분봉이면 하루 78봉이라 한 응답에 오늘 곡선 전체가 온다
-- **마이그레이션 v13·v14** — EOD 와 일중은 축이 달라(하루 1행 vs 78행) 테이블을 나눴다.
-  `VITE_APP_MIN_SCHEMA_VERSION` 은 올리지 않았고, 그래서 **웹의 일중 조회는 실패를 삼킨다**
-  (던지면 v14 미적용 사용자의 EOD 카드까지 사라진다)
-- **스파크라인은 `preserveAspectRatio="none"` 을 쓰지 않는다** — viewBox 를 카드 실폭으로 늘리면
-  끝점 원이 타원이 되고 선 기울기가 왜곡된다. `ResizeObserver` 로 실폭을 재서 1:1 로 맞춘다
-- **GUI 는 EOD 로컬 파일이 없으면 패널을 통째로 숨긴다.** EOD 는 장후 정산에서만 만들어지므로
-  설치 후 첫 정산 전까지는 안 보인다(의도된 동작 · 우회는 `fetch-market-pulse.mjs --no-push`)
-- 회귀: `test-supabase-mirror.mjs` 400건 · `supabase-selftest.mjs` 전 항목
-
-**KIS 증분: +3회/일(EOD) + 2회/시간(장중).** limiter 48건/분 대비 손절 감시 잠식 없음.
 
 ## 면책
 

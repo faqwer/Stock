@@ -13,6 +13,7 @@
 
 - START는 로컬 GUI만 · STOP은 웹도 허용(RLS로 DB 강제) · **전략 선택·편집도 GUI 전용**(2026-08-18 재확인)
 - **GUI 는 웹 화면의 상위집합이다 (2026-08-25 사용자 결정)** — 웹은 **밖에서 읽는 자리**, GUI 는 **데몬 조작 + 웹에 있는 화면 전부**. 웹에 새 화면을 만들면 GUI 에도 같은 화면이 있어야 한다. T-2 의 "GUI 변경 없음" 비범위 결정을 뒤집는다. 이행 완료(2026-08-25): [`docs/archive/WORK-2026-08-25-gui-web-parity.md`](docs/archive/WORK-2026-08-25-gui-web-parity.md)
+- **두 화면 다 고정 헤더 + 탭이다 (2026-08-25 · 후보 V)** — **새 화면은 카드가 아니라 탭으로 더한다**(`TabShell`의 `tabs` 배열). 스펙: [`docs/archive/WORK-2026-08-25-responsive-tabs.md`](docs/archive/WORK-2026-08-25-responsive-tabs.md)
 - 데이터 루트는 설치 폴더 **밖**(NSIS가 `$INSTDIR`을 지운다) · 코드 루트는 설치본에서 `resources/`이고 **쓰기 대상이 아니다**
 - `TRADING_MODE` 기본 `paper`, `KIS_BASE_URL`은 여기서 파생(§7.1.3)
 - 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3)
@@ -32,7 +33,7 @@
 - **빈 데이터 루트는 진짜로 비운다.** 테스트가 `mkdir -p state`를 곁들이면 "첫 실행에만 나는" 결함을 덮는다
 - **`extraResources`에서 `supabase/`를 빼지 마라.** 빠져도 미러는 조용히 돌아서(`loadMigrations`가 `[]`) 다음 스키마 변경 때까지 아무도 모른다
 - **`gui/renderer`에는 `--space-*` 토큰이 없다** — 웹 습관으로 쓰면 padding·gap이 0으로 접힌다. GUI CSS는 rem 직접 값이 컨벤션
-- **웹의 안전 표시는 `StatusBar`·`SafetyBanners`가 소유한다 — 새 화면에는 둘 다 단다.** `live` 배지와 단절 경고는 어느 화면에서도 사라지면 안 된다
+- **안전 표시(`StatusBar`·`SafetyBanners`)는 `TabShell`의 고정 헤더가 소유한다 — 새 탭에는 달지 않는다.** 셸 **밖에** 화면을 만들 때만 직접 단다. `live` 배지와 단절 경고는 어느 화면에서도 사라지면 안 된다
 - **용어 사전은 리포 루트 `shared/glossary.json` 한 벌뿐이다 — 트리 안으로 복사하지 마라.** `aka`는 모든 항목에 필수다(선택 필드면 TS 추론이 갈라져 소비자가 컴파일되지 않는다)
 - **Vercel 환경변수를 빈 값으로 등록하면 배너가 침묵한다**(`Number('')`이 0). 배포 주소를 바꾸면 **사본 세 곳을 함께 고친다**: `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL` · `.env`의 `WEB_APP_URL` · Edge Function 시크릿 `WEB_APP_URL`
 - **`SUPABASE_SERVICE_ROLE_KEY`는 활성 상태다** — 미러가 켜져 있어 데몬을 돌리면 웹에 반영된다. 이 키가 비면 미러가 조용히 꺼지고 웹은 옛 값에서 멈춘다
