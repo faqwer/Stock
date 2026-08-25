@@ -96,7 +96,46 @@ declare global {
     marketPulse: {
       read(): Promise<MarketPulseFile | null>
     }
+    /**
+     * 운용 원칙 조회 (GUI↔웹 동등화 §3). **읽기 전용 · 인자 없음.**
+     * 로컬 파일이 아니라 Supabase 를 읽는다 — "지금 매매에 쓰이는 값" 이라야 웹 카드와
+     * 같은 화면이 된다. 로컬 파일(다음 기동부터 적용될 값)은 `strategies` 가 소유한다.
+     */
+    operatingRules: {
+      read(): Promise<OperatingRulesResult>
+    }
   }
+}
+
+/** `operating-rules:read` 반환 — gui/main/operatingRules.ts 와 정합. */
+export interface OperatingRulesStrategy {
+  strategy_key: string
+  display_name: string
+  max_positions: number
+  position_size_pct: number
+  stop_loss_pct: number
+  take_profit_1_pct: number
+  take_profit_2_pct: number | null
+  trailing_stop_pct: number
+  max_daily_loss_pct: number
+  allow_new_entry: boolean
+  active: boolean
+  updated_at: string | null
+}
+
+export interface OperatingRulesSettings {
+  id: number
+  uptrend_strategy_key: string | null
+  sideways_strategy_key: string | null
+  correction_strategy_key: string | null
+  updated_at: string | null
+}
+
+export interface OperatingRulesResult {
+  strategies: OperatingRulesStrategy[] | null
+  settings: OperatingRulesSettings | null
+  activeStrategyKey: string | null
+  error: string | null
 }
 
 /** `state/market-pulse.json` shape — fetch-market-pulse.mjs 저장 형태. */

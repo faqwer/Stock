@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Disclaimer from './shared/components/Disclaimer'
 import FillLog from './shared/components/FillLog'
 import MarketPulseCard from './shared/components/MarketPulseCard'
+import OperatingRulesCard from './shared/components/OperatingRulesCard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
 import PositionList from './shared/components/PositionList'
 import RegimeBadge from './shared/components/RegimeBadge'
@@ -28,6 +29,7 @@ import { usePremarket } from './hooks/usePremarket'
 import { useRollover } from './hooks/useRollover'
 import { useSettings } from './hooks/useSettings'
 import { useStrategies } from './hooks/useStrategies'
+import { useOperatingRules } from './hooks/useOperatingRules'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
 
@@ -75,6 +77,9 @@ export default function App() {
   const rollover = useRollover()
   const settings = useSettings()
   const strategiesHook = useStrategies()
+  // 운용 원칙 카드는 **Supabase** 를 읽는다 — 위 useStrategies(로컬 파일 · 편집용)와
+  // 원천이 다르다. 로컬은 "다음 기동부터 적용될 값", 이쪽은 "지금 매매에 쓰이는 값".
+  const rules = useOperatingRules()
   const [selected, setSelected] = useState<Selected>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [focusSection, setFocusSection] = useState<SettingsSection | null>(null)
@@ -318,6 +323,17 @@ export default function App() {
                   />
                 </div>
               </section>
+
+              {/* 매일 바뀌지 않는 값이라 맨 아래다(웹 배치와 같다) — 위쪽 자리는 오늘의 상태가 쓴다. */}
+              <OperatingRulesCard
+                strategies={rules.data?.strategies ?? null}
+                settings={rules.data?.settings ?? null}
+                activeStrategyKey={rules.data?.activeStrategyKey ?? null}
+                // 데몬이 안 돌거나 하트비트가 낡았으면 "지금 사용 중" 을 말하지 않는다.
+                daemonStopped={!daemon.status?.running || daemon.status?.heartbeatStale === true}
+                loading={rules.loading}
+                loadError={rules.error}
+              />
 
               <Disclaimer text={data.disclaimer} />
             </main>

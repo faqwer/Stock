@@ -33,6 +33,7 @@ export const CHANNELS = {
   strategiesMapping: 'strategies:mapping',
   candlesRead: 'candles:read',
   marketPulseRead: 'market-pulse:read',
+  operatingRulesRead: 'operating-rules:read',
 } as const
 
 export interface DaemonApi {
@@ -151,6 +152,17 @@ export interface MarketPulseApi {
 }
 
 /**
+ * 운용 원칙 조회 (WORK-2026-08-25 §3). **읽기 전용 · 인자 없음.**
+ *
+ * 로컬 파일이 아니라 **Supabase** 를 읽는다 — 이 카드가 말해야 하는 것은 "지금 매매에 쓰이는
+ * 값" 이고 그것은 데몬이 마지막 기동 때 올린 값이다. 로컬 파일(= 다음 기동부터 적용될 값)은
+ * `strategies` API 가 소유한다.
+ */
+export interface OperatingRulesApi {
+  read(): Promise<unknown>
+}
+
+/**
  * 전략·활성 매핑 편집 표면 (§④ S3).
  *
  * `read()` 는 시크릿을 담지 않는다(전략 파라미터는 시크릿이 아니다). `save()`·`saveMapping()`
@@ -221,6 +233,10 @@ const marketPulse: MarketPulseApi = {
   read: () => ipcRenderer.invoke(CHANNELS.marketPulseRead),
 }
 
+const operatingRules: OperatingRulesApi = {
+  read: () => ipcRenderer.invoke(CHANNELS.operatingRulesRead),
+}
+
 contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
@@ -231,3 +247,4 @@ contextBridge.exposeInMainWorld('qr', qr)
 contextBridge.exposeInMainWorld('strategies', strategies)
 contextBridge.exposeInMainWorld('candles', candles)
 contextBridge.exposeInMainWorld('marketPulse', marketPulse)
+contextBridge.exposeInMainWorld('operatingRules', operatingRules)

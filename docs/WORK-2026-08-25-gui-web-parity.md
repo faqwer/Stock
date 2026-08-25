@@ -1,0 +1,178 @@
+# GUI ↔ 웹 화면 동등화 스펙 (2026-08-25)
+
+**상태:** 진행 — **S1 완료** · S2·S3 남음 · **크기:** L · **의존:** 없음
+
+**계기 (2026-08-25 사용자 결정):**
+
+> "웹은 밖에서 읽는 자리이고, gui는 데몬조작과 웹에서 보이는 화면이 다 있어야해"
+
+**T-2 스펙의 "GUI 변경 — `StrategiesView` 는 그대로 둔다" 비범위 결정을 뒤집는다.**
+그 결정의 근거는 "GUI 에는 편집 화면이 있으니 읽기 화면은 웹에만 두면 된다" 였는데,
+사용자 기준은 **화면의 있고 없음**이지 정보의 도달 가능성이 아니다.
+
+---
+
+## 1. 원칙
+
+| | GUI (Electron) | 웹 (Vercel) |
+|---|---|---|
+| 역할 | 데몬 **조작** + 웹 화면 **전부** | 밖에서 **읽는** 자리 (읽기 전용) |
+| 관계 | **상위집합** | 부분집합 |
+
+- 웹에 새 화면을 만들면 **같은 세션에서 GUI 에도 만든다.** 나중으로 미루면 이 문서가 다시 필요해진다
+- 반대 방향은 성립하지 않는다 — GUI 에만 있는 것(START·전략 편집·`.env` 편집·QR)은 **웹에서 원천적으로 불가능**하다(RLS 로 DB 가 막고, 앱키는 로컬을 벗어나지 않는다)
+- **컴포넌트를 공유하지 않는다.** `gui/renderer/src/shared/` 가 GUI 뷰를 소유하고 `frontend/src` 를 alias 로 빌려 쓰지 않는다(STATUS 트리별 역할 · 두 트리의 빌드 설정이 얽힌다). 로직은 복제하되 **데이터 경로는 각자**다
+
+---
+
+## 2. 미이식 목록 (2026-08-25 기준 4건)
+
+| 웹 컴포넌트 | 내용 | 데이터 소스(웹·GUI 공통) | 단계 |
+|---|---|---|---|
+| `OperatingRulesCard` | 국면별 전략·파라미터 8개 | `strategies`+`settings`+`daemon_heartbeat` | **S1 ✅** |
+| `DailyRiskCard` | 일일 손실 한도 소진 현황 | `daily_risk` | S2 |
+| `SignalRadarCard` | 스크리너 후보 사후 채점 | `signals` | S2 |
+| `TrackRecordCard`(+4) | 전략 성과(차트·월별·전략별·표) | `fills`+`orders` | S3 |
+
+### GUI 도 Supabase 를 읽는다 (2026-08-25 사용자 결정)
+
+> "웹에서 supabase을 읽어와서 보여주니까 gui에서도 supabase를 읽어와서 보여주면 어떨까?"
+
+**로컬 파일로 대신하지 않는다.** 세 가지 이유다:
+
+1. **의미가 다른 값이 뜬다.** 로컬 `strategies.json` 은 *다음 기동부터 적용될 값*,
+   Supabase 는 *지금 매매에 쓰이는 값*이다(미러 push 가 부팅 시점). 사용자가 원한 것은
+   "웹에 있는 그 화면" 이므로 후자라야 한다
+2. **경로가 갈라지지 않는다.** `signals`·`fills` 는 누적 이력이라 로컬에 없다 — 일부만
+   로컬로 가면 GUI 안에 두 갈래가 생긴다
+3. **엔진을 안 건드린다.** 활성 전략 키는 `daemon_heartbeat` 에 이미 있다. 로컬로 가려면
+   데몬이 `daemon-status.json` 에 그 값을 더 써야 했다(실제로 넣었다가 이 결정으로 되돌렸다)
+
+**덤:** GUI 에서는 `StrategiesView`(편집 = 다음 값)와 이 카드(= 지금 값)가 한 앱에 나란히
+놓여 그 차이가 웹보다 잘 드러난다.
+
+**⚠️ `daily-risk.json` 은 `DailyRiskCard` 의 원천이 아니다 (2026-08-25 확인).** 파일에 든 것은
+`baseEquityKRW`·`cashKRW`·`cashSource` 뿐이고, 카드가 보여주는 **실현손익·진입횟수·손실한도·
+한도도달**은 데몬 메모리에서 `dailyRiskRow()` 를 거쳐 미러로 바로 나간다(`map.mjs:227` —
+인자로 받는 `snapshot` 은 `state/snapshot.json` 이 아니라 데몬이 만든 객체다). 로컬 경로를
+검토했다면 여기서 막혔을 것이다.
+
+**단계 기준은 조회 복잡도다:** S1 = 읽기 경로 신설 + 첫 카드, S2 = 단순 조회 둘,
+S3 = 2회 조회 + 조인 + 하위 컴포넌트 4개.
+
+---
+
+## 3. Supabase 읽기 경로 (S1 에서 신설 · 완료)
+
+`gui/main/supabaseRead.ts` — PostgREST GET 하나.
+
+- **`@supabase/supabase-js` 를 넣지 않는다.** GUI 런타임 의존성은 0이고(STATUS 트리별 역할)
+  필요한 건 GET 뿐이라 `fetch` 로 끝난다
+- **`engine/mirror/rest.mjs` 를 import 하지 않는다.** GUI main 은 CJS emit(`module: Node16`),
+  engine 은 ESM 이라 dynamic import 가 필요한데 얻는 것이 이 파일 하나 분량이다
+- **main 프로세스 전용.** 서비스 롤 키는 이 파일을 벗어나지 않고 렌더러에는 결과만 간다.
+  에러 문구도 `scrubKey` 로 씻는다 — PostgREST 는 실패 본문에 요청을 되비추는 경우가 있다
+- **읽기 전용(GET).** 쓰기는 데몬의 미러가 소유한다 — 두 프로세스가 같은 테이블에 쓰면
+  어느 쪽이 최신인지 알 수 없게 된다
+- **던지지 않는다.** `{ rows, error }` 를 돌려주고 카드가 문구를 보인다. **미설정과 "데이터
+  없음" 을 구분한다** — 빈 배열로 접으면 화면에서 둘이 같아 보인다
+- `.env` 는 데몬과 **같은 파일**을 읽는다(`readEnvText`) — 설정이 두 벌로 갈라지지 않는다
+
+### 3.1 S1 — `OperatingRulesCard` ✅ 완료
+
+- **새 IPC** `operating-rules:read` (`gui/main/operatingRules.ts`) — `strategies`(전체)
+  · `settings`(id=1) · `daemon_heartbeat.active_strategy_key` 조회
+  - **`strategies`·`settings` 는 하나라도 실패하면 부분 데이터를 내놓지 않는다** — 매핑만 온
+    상태는 모든 행이 "전략 없음" 으로 보여 사용자가 설정이 날아갔다고 오해한다(웹과 같은 판단)
+  - **하트비트 실패는 카드를 막지 않는다** — 활성 전략 강조만 빠진다
+- **새 훅** `useOperatingRules` — 5분 폴링(웹과 같은 주기). 실패해도 마지막 성공 값을 유지한다
+- **새 컴포넌트** `shared/components/OperatingRulesCard.tsx` + `.module.css`(rem 직접 값)
+  + `shared/lib/operatingRules.ts`(행 조립 순수 함수 · 웹 lib 의 GUI 판)
+- 배치: `App.tsx` 맨 아래, `Disclaimer` 위 — 웹과 같은 자리
+- **`RegimeBadge` 를 재사용하지 않는다** — GUI 쪽은 신뢰도까지 담는 큰 카드라 행 머리에
+  안 들어간다. 라벨 하나짜리 배지를 카드 CSS 에 따로 뒀다
+- **"지금 사용 중" 은 데몬이 돌고 하트비트가 신선할 때만** — `daemon.status` 의
+  `running`·`heartbeatStale` 로 가른다(웹의 freshness 판정에 대응)
+- **반올림하지 않는다** — 실측 확인: 트레일링이 실제로 `1.875%` 다. `toFixed(1)` 이면
+  `1.9%` 로 보이고 전략 편집칸과 대조가 안 된다
+
+**검증(2026-08-25):** IPC 실호출 — 전략 3종·매핑 3건 정상 · `build:main`·`build:renderer` 통과.
+
+---
+
+## 4. 남은 단계
+
+`selectRows()` 는 이미 있다 — 각 단계는 IPC·훅·컴포넌트만 더한다.
+
+### 4.1 S2-a — `DailyRiskCard`
+
+- 새 IPC `daily-risk:read` → `daily_risk` 조회(`dry_run` 필터 + `trade_date` 내림차순 1건)
+- **`dry_run` 필터를 빠뜨리지 않는다** — PK 의 일부라 빠뜨리면 드라이런 행과 실거래 행이 섞여
+  어느 쪽 숫자인지 알 수 없게 된다(웹 훅 주석의 경고 그대로). GUI 는 `daemon:status` 의
+  `dryRun` 을 그 필터에 쓴다 — 웹의 `DryRunToggle` 에 해당하는 것이 GUI 에는 없고,
+  **지금 도는 데몬의 모드가 곧 답**이다
+- **`loss_limit_hit` 이 이 카드에서 가장 중요한 값이다** — 참이면 그날 신규 진입이 막힌
+  상태이고, 사용자가 "왜 아무것도 안 사지" 를 묻기 전에 화면이 먼저 말해야 한다
+- **오늘 행이 아닐 수 있다** — 한도는 일 단위로 리셋되므로 어제의 `loss_limit_hit` 을 오늘
+  상태로 주장하면 화면이 거짓말을 한다. 웹처럼 `trade_date` 를 함께 보이고 과거면 경고한다
+- **리스크 값을 반올림하지 않는다** — `toFixed(1)` 이면 트레일링 `1.875%` 가 `1.9%` 로 보이고
+  GUI 입력칸과 대조가 안 된다(STATUS 기존 지적)
+
+### 4.2 S2-b — `SignalRadarCard`
+
+- 새 IPC `signals:read` → `signals` 조회 후 웹의 `signalRadar.ts` 와 **같은 집계**를 적용
+- 집계 로직은 웹 `frontend/src/lib/signalRadar.ts` 를 GUI 트리에 복제한다(§1 — 공유 금지)
+- **미진입 평균을 따로 낸다** · **추적 중 신호는 목록에서 빼고 요약 숫자로만** — 웹의 개정
+  결과를 그대로 따른다(T-3 사용자 지적 반영본)
+
+### 4.3 S3 — `TrackRecordCard` (+ Chart·Monthly·Strategies·Table)
+
+- 가장 크다. 웹은 `fillsQuery.ts` 가 `fills` 와 `orders` 를 **두 번 조회해 조인**한다
+  (PostgREST embedded relationship 을 못 쓰는 이유가 그 파일 주석에 있다)
+- 새 IPC `fills:read` — 같은 2회 조회 + 조인을 main 에서 하고 결과만 넘긴다
+- 하위 4개 컴포넌트를 순서대로 옮긴다. **드라이런 토글은 GUI 에 없다** — `DryRunToggle` 은
+  웹 전용이고, GUI 는 데몬이 실제로 도는 모드를 그대로 본다
+
+---
+
+## 5. 불변식
+
+1. **`frontend/src` 를 GUI 가 alias 로 빌려 쓰지 않는다** (STATUS 트리별 역할)
+2. **GUI 런타임 의존성 0 을 유지한다** — Supabase 조회는 `fetch` 로
+3. **서비스 롤 키는 main 프로세스를 벗어나지 않는다**
+4. **읽기 전용** — 이 4개 화면 어디에도 주문·편집 버튼이 없다
+5. **`--space-*` 토큰을 쓰지 않는다** — GUI CSS 는 rem 직접 값(CLAUDE.md 함정)
+6. **KIS 호출 0 · LLM 0** — 전부 이미 있는 데이터를 읽는다
+7. **제0원칙** — 유료 인프라 0 · 새 의존성 0. Supabase 조회 증가는 free tier 안
+
+---
+
+## 6. 검증
+
+각 단계 공통:
+
+- `npm --prefix gui run build:renderer` · `build:main`
+- GUI 실행 후 해당 카드가 뜨는지 · 웹과 값이 같은지 대조
+- 3테마(라이트·다크·엑셀) — GUI 테마 토글로 확인
+- 데이터 부재 시(파일 없음 / Supabase 미설정) 카드가 **조용히 사라지지 않고** 상태를 말하는지
+
+S2·S3 추가:
+
+- `.env` 에서 `SUPABASE_SERVICE_ROLE_KEY` 를 비우고 "미설정" 표시 확인
+- 서비스 롤 키가 렌더러 번들·DevTools 에 노출되지 않는지 (`grep` 으로 확인)
+
+---
+
+## 7. 완료 조건
+
+- [x] **S1 — `OperatingRulesCard` GUI 표시 + Supabase 읽기 경로 신설 (2026-08-25)**
+- [ ] S2 — `DailyRiskCard`·`SignalRadarCard` GUI 표시
+- [ ] S3 — `TrackRecordCard` + 하위 4개 GUI 표시
+- [ ] STATUS.md 트리별 역할의 "현재 4개 미이식" 문구 제거
+- [ ] 스펙을 `docs/archive/` 로 이동 · STATUS 이력 추가
+
+---
+
+## 8. 면책
+
+본 문서는 시스템 설계 기록이며 투자 자문이 아니다.

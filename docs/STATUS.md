@@ -20,7 +20,8 @@
 
 - `engine/` — 데몬·리스크 판정·KIS 연동·카톡 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 장전 브리핑·**익일 라인 재배치** 실행 + 로컬 설정(`.env` 편집)
-  + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **`renderer/src/shared/` 가 뷰 컴포넌트를 소유한다**
+  + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **웹 화면의 상위집합이어야 한다**(2026-08-25 사용자 결정 —
+  웹에 있는 화면은 GUI 에도 있어야 한다. 현재 4개 미이식 · [`WORK-2026-08-25-gui-web-parity.md`](WORK-2026-08-25-gui-web-parity.md)). **`renderer/src/shared/` 가 뷰 컴포넌트를 소유한다**
   (`frontend/src` 를 alias 로 빌려 쓰지 마라 — 두 트리는 목적이 다르다). 런타임 의존성 0 · 번들 의존성은
   `qrcode-generator` 하나. **`npm run electron:build` 로 NSIS 설치본을 만든다**
   (`engine/`·`scripts/`·`supabase/` 가 `extraResources` 로 동봉된다)
