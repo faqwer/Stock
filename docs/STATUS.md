@@ -28,7 +28,7 @@
   두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/` 와 `frontend/` 의
   빌드 설정이 얽힌다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 8종([`COMMANDS.md`](COMMANDS.md))
-- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v12(데몬이 자동 적용 · 정산의 캔들 push 도 적용한다)
+- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v14(데몬이 자동 적용 · 정산의 캔들·Market Pulse push 도 적용한다)
   + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function —
   **배포는 사용자 CLI**, `--no-verify-jwt`)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). 온보딩 · 메인(헤더·국면·일일리스크·보유/포착
@@ -59,6 +59,32 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 X — Market Pulse 패널 (2026-08-25)
+
+`8b294ef` · `82eaddc` · `ed61f29` · `a8a99a0` — 스펙
+[`archive/WORK-2026-08-24-t-x-market-pulse.md`](archive/WORK-2026-08-24-t-x-market-pulse.md) ·
+세션 2개 + 사용자 개정 3라운드(끝점·배지·장중 갱신).
+
+**"우리 엔진의 판정" 옆에 "판정의 재료가 된 바깥 상황" 을 놓는 자리다.** KOSPI·KOSDAQ·QQQ 3카드.
+매매 판정에는 쓰지 않는다.
+
+- **두 축이 한 카드에 얹힌다** — EOD 20영업일 종가(정산이 하루 1회)와 **장중 5분봉 곡선**(데몬이
+  시간당 1회). 오늘 곡선이 있으면 값·등락률·스파크라인이 **함께** 그쪽으로 옮겨간다
+- **장중 수집은 데몬 프로세스 안에서 돈다** — KIS rate limiter 가 프로세스 단위라 밖에서 부르면
+  손절 감시 시세가 `EGW00201` 로 밀린다. tick 맨 끝인 것은 손절 우선(§6.1) 때문이다
+- **트id `FHKUP03500200` 의 `FID_INPUT_HOUR_1` 은 조회 시각이 아니라 봉 간격(초)** 이다.
+  `FID_ETC_CLS_CODE` 를 빠뜨리면 rt_cd=2. 5분봉이면 하루 78봉이라 한 응답에 오늘 곡선 전체가 온다
+- **마이그레이션 v13·v14** — EOD 와 일중은 축이 달라(하루 1행 vs 78행) 테이블을 나눴다.
+  `VITE_APP_MIN_SCHEMA_VERSION` 은 올리지 않았고, 그래서 **웹의 일중 조회는 실패를 삼킨다**
+  (던지면 v14 미적용 사용자의 EOD 카드까지 사라진다)
+- **스파크라인은 `preserveAspectRatio="none"` 을 쓰지 않는다** — viewBox 를 카드 실폭으로 늘리면
+  끝점 원이 타원이 되고 선 기울기가 왜곡된다. `ResizeObserver` 로 실폭을 재서 1:1 로 맞춘다
+- **GUI 는 EOD 로컬 파일이 없으면 패널을 통째로 숨긴다.** EOD 는 장후 정산에서만 만들어지므로
+  설치 후 첫 정산 전까지는 안 보인다(의도된 동작 · 우회는 `fetch-market-pulse.mjs --no-push`)
+- 회귀: `test-supabase-mirror.mjs` 400건 · `supabase-selftest.mjs` 전 항목
+
+**KIS 증분: +3회/일(EOD) + 2회/시간(장중).** limiter 48건/분 대비 손절 감시 잠식 없음.
+
 ### T-3 신호 레이더 (2026-08-24)
 
 `d34cbd0` · `712e36d` · `a374093` · `e53825a` — 스펙
@@ -83,24 +109,6 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **남은 것: KIS 호출 실측** — 첫 채점이 실제로 도는 날 `KIS N회` 로그로 확인한다. 브리핑 보류로
 포착이 0건이라 아직 그날이 오지 않았다.
-
-### T-2 운용 원칙 화면 (2026-08-24)
-
-`1c08b2e` — 스펙 [`archive/WORK-2026-08-24-candidate-t2-operating-rules.md`](archive/WORK-2026-08-24-candidate-t2-operating-rules.md) ·
-사용자 실측 확인 완료(개정 라운드 없음).
-
-메인 화면 맨 아래 `OperatingRulesCard` — 국면 4행에 그 국면의 전략과 파라미터 8개(최대 보유·비중·
-손절·익절 1·2·트레일링·일일 손실 한도·신규 진입)를 편다. `strategies`+`settings`(v6) **5분 폴링**이라
-**마이그레이션·KIS 호출·새 의존성이 전부 0**이다.
-
-- **활성 전략을 유도하지 않는다** — 하트비트의 `active_strategy_key` 하나로만 강조한다. 국면 × 매핑으로
-  계산하면 `engine/state.mjs:resolveActiveStrategy` 사본이 웹에 생긴다. **stale 하트비트면 강조를 접는다**
-  (`RunningBadge` 규약).
-- **리스크 값을 반올림하지 않는다** — `toFixed(1)` 이면 트레일링 `1.875%` 가 `1.9%` 로 보이고 GUI 입력칸과
-  대조가 안 된다.
-- 화면 값은 **데몬이 마지막 기동 때 읽은 전략**이다(미러 push 가 부팅 시점). GUI 에서 방금 저장한 값과
-  다를 수 있고, 그때 *지금 매매에 쓰이는 값*은 웹 쪽이다 — 카드 각주가 그 사실을 쓴다.
-- 회귀 `scripts/test-operating-rules.mjs` 14건(실물 `.ts` 를 esbuild 로 실행).
 
 ## 면책
 
