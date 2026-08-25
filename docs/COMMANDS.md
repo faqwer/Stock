@@ -32,6 +32,7 @@ node --env-file=.env scripts/track-signals.mjs --dry-run  # 드라이런 파티�
 node --env-file=.env scripts/kakao-test.mjs
 node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS·명령큐·전략·감시자)
 node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
+node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확인용 더미(드라이런만) — 정리 SQL은 STATUS.md
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
 node scripts/test-gate.mjs                # 125건. 선행: npm --prefix gui run build:main
