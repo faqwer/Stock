@@ -42,7 +42,7 @@ interface Props {
  */
 export function TabShell({ header, banners, tabs, active, onChange, override }: Props) {
   const panelRef = useRef<HTMLDivElement>(null)
-  const railRef = useRailDrag<HTMLElement>()
+  const railRef = useRailDrag<HTMLElement>(override == null)
 
   // 탭을 바꾸면 새 화면은 맨 위에서 시작한다. 문서가 아니라 패널을 되감는다.
   useEffect(() => {
@@ -84,6 +84,9 @@ export function TabShell({ header, banners, tabs, active, onChange, override }: 
           id="tab-panel"
           role={override == null ? 'tabpanel' : undefined}
           aria-labelledby={override == null && current ? `tab-${current.key}` : undefined}
+          // 스크롤바를 감춘 뒤로 **키보드만으로는 패널을 스크롤할 방법이 없다** — 포커스
+          // 가능한 자식이 없는 탭에서 특히. 패널 자신이 포커스를 받으면 방향키가 듣는다.
+          tabIndex={0}
         >
           <div
             className={`${styles.panelInner} ${override == null && current?.fill ? styles.panelFill : ''}`}
@@ -112,12 +115,15 @@ const DRAG_THRESHOLD_PX = 5
  * 5px 를 넘겨야 드래그로 판정하고, 그 뒤에 오는 click 을 capture 단계에서 삼킨다 —
  * 탭을 끌었을 뿐인데 손을 뗀 자리의 탭이 선택되면 안 된다.
  */
-function useRailDrag<T extends HTMLElement>() {
+function useRailDrag<T extends HTMLElement>(enabled: boolean) {
   const ref = useRef<T | null>(null)
 
+  // ★ `enabled` 가 deps 에 있어야 한다. 레일은 `override` 가 걸리면 언마운트되는데
+  //   (GUI 온보딩·설정), deps 가 `[]` 면 돌아온 새 노드에 리스너가 다시 붙지 않아
+  //   **레일 드래그가 조용히 죽는다**(리뷰 차단).
   useEffect(() => {
     const el = ref.current
-    if (!el) return
+    if (!el || !enabled) return
 
     let pointerId: number | null = null
     let horizontal = true
@@ -126,6 +132,13 @@ function useRailDrag<T extends HTMLElement>() {
     let didDrag = false
 
     const onDown = (e: PointerEvent) => {
+      // ★ **리셋이 먼저다.** 앞선 제스처가 레일 밖에서 끝나면 `pointerup` 이 이 요소로
+      //   오지 않아 `pointerId` 가 살아남는다. 그 상태로 아래 early return 을 타면 옛
+      //   `start` 가 남아, 다음 `pointermove` 가 엉뚱한 delta 로 드래그를 확정하고
+      //   그 다음 탭 클릭을 삼킨다.
+      pointerId = null
+      didDrag = false
+
       // 마우스는 좌클릭만. 터치·펜은 그대로.
       if (e.pointerType === 'mouse' && e.button !== 0) return
       horizontal = el.scrollWidth - el.clientWidth > 1
@@ -134,7 +147,6 @@ function useRailDrag<T extends HTMLElement>() {
       pointerId = e.pointerId
       start = horizontal ? e.clientX : e.clientY
       startScroll = horizontal ? el.scrollLeft : el.scrollTop
-      didDrag = false
     }
 
     const onMove = (e: PointerEvent) => {
@@ -156,15 +168,20 @@ function useRailDrag<T extends HTMLElement>() {
     const finish = (e: PointerEvent) => {
       if (pointerId !== e.pointerId) return
       pointerId = null
-      if (didDrag) {
-        el.style.cursor = ''
-        el.style.userSelect = ''
-        try {
-          el.releasePointerCapture(e.pointerId)
-        } catch {
-          /* already released */
-        }
+      if (!didDrag) return
+      el.style.cursor = ''
+      el.style.userSelect = ''
+      try {
+        el.releasePointerCapture(e.pointerId)
+      } catch {
+        /* already released */
       }
+      // ★ 드래그 뒤의 click 은 **같은 태스크 직후**에 온다. 그 뒤에도 플래그가 남아 있으면
+      //   (창 밖에서 손을 떼 click 이 아예 오지 않는 경우) 다음 클릭 하나를 잘못 삼킨다.
+      //   click 을 삼킬 기회를 한 번 준 다음 무조건 지운다.
+      window.setTimeout(() => {
+        didDrag = false
+      }, 0)
     }
 
     // 끌고 난 뒤의 click 을 삼킨다 — 놓은 자리의 탭이 선택되지 않게.
@@ -187,7 +204,7 @@ function useRailDrag<T extends HTMLElement>() {
       el.removeEventListener('pointercancel', finish)
       el.removeEventListener('click', onClickCapture, true)
     }
-  }, [])
+  }, [enabled])
 
   return ref
 }

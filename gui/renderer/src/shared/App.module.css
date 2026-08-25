@@ -79,16 +79,30 @@
   .overview { grid-template-columns: 1fr; }
 }
 
-.grid2 {
-  display: grid;
-  grid-template-columns: 1.5fr 1fr;
-  gap: 24px;
+/* ── 드라이런 표시 ───────────────────────────────────────
+   ★ **두 클래스가 정의 없이 쓰이고 있었다**(2026-08-25 리뷰 차단). App.tsx 가 세 곳에서
+     참조하는데 이 시트에 없어 `className={undefined}` 로 렌더됐다 — "드라이런 포지션은
+     경고 없이 렌더되면 안 된다" 는 불변식의 경고가 스타일 없는 평문으로 나오고 있었다.
+     후보 V 에서 배너가 고정 헤더로 올라가 상시 노출되므로 여기서 닫는다. */
+.dryRunBadge {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-weight: 700;
+  font-size: 0.7rem;
+  letter-spacing: 0.02em;
+  background: var(--tone-caution-bg);
+  color: var(--color-warn-fg);
+  border: 1px solid var(--color-warn-border);
+  white-space: nowrap;
 }
-.grid2 > div {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-@media (max-width: 900px) {
-  .grid2 { grid-template-columns: 1fr; }
+
+.dryRunBanner {
+  padding: 12px 16px;
+  border-radius: var(--radius-box);
+  background: var(--tone-caution-bg);
+  color: var(--color-warn-fg);
+  border: 1px solid var(--color-warn-border);
+  font-size: 0.875rem;
+  line-height: 1.5;
 }

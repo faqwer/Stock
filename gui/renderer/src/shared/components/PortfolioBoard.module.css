@@ -22,7 +22,9 @@
     /* ★ 셸이 뷰포트를 소유한 뒤로(후보 V) 보드는 **탭 패널 높이를 그대로 쓴다** — 예전의
        `min(82vh, 54rem)` 은 헤더 높이를 모르는 값이라 패널 안에서 넘치거나 남았다.
        상한(54rem)도 없앤다: 큰 모니터에서 리스트를 더 보여주는 쪽이 목적이다. */
-    height: 100%;
+    /* 높이는 셸의 `.panelFill > :last-child`(flex:1) 가 준다 — 여기서 `height:100%` 를
+       함께 선언하면 flex-basis 와 겹쳐 계산이 갈린다. 하한만 지킨다: 창이 짧으면
+       리스트가 눌리는 대신 패널이 스크롤한다. */
     min-height: 34rem;
   }
 }
@@ -90,9 +92,8 @@
   overflow-y: auto;
   flex: 1;
   padding: 0 0.5rem 0.5rem;
-  /* 스크롤바는 숨기고 드래그(useDragScroll)·휠·터치 스와이프로 움직인다.
-     스크롤바 폭이 리스트를 흔들어 보이는 것을 막는다. */
-  scrollbar-width: none; /* Firefox */
+  /* 스크롤바는 `index.css` 가 전역으로 감춘다(2026-08-25) — 여기서 다시 선언하지 않는다.
+     드래그(useDragScroll)·휠·터치 스와이프로 움직인다. */
   /* 끝까지 스크롤한 뒤에는 부모(페이지)로 스크롤을 넘긴다 — 리스트 안에 갇히지 않게
      (사용자 요구 2 · 2026-08-24). 기본값 auto 가 곧 체이닝이라 선언을 두지 않는다.
      드래그 스크롤(useDragScroll)은 scrollTop 직접 대입이라 훅이 따로 체이닝한다. */
@@ -102,9 +103,6 @@
   touch-action: pan-y;
 }
 
-.sectionBody::-webkit-scrollbar {
-  display: none; /* WebKit */
-}
 
 .sectionEmpty {
   font-size: 0.75rem;
@@ -223,12 +221,10 @@
        평소에는 넘치지 않아 스크롤이 시각적으로 드러나지 않는다. */
     overflow-y: auto;
     min-height: 0;
-    scrollbar-width: none; /* Firefox */
     /* 리스트와 마찬가지로 마우스 드래그로 잡아 스크롤 가능 (useDragScroll) */
     cursor: grab;
     touch-action: pan-y;
   }
-  .detail::-webkit-scrollbar { display: none; } /* WebKit */
 }
 
 /* 빈 상태 */

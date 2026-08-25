@@ -291,7 +291,6 @@ button {
      쓸 값이고, 지우면 3테마 원문(사용자 자산)에 구멍이 난다. */
 * {
   scrollbar-width: none;
-  -ms-overflow-style: none;
 }
 
 *::-webkit-scrollbar {

@@ -17,6 +17,7 @@ import sharedStyles from './shared/App.module.css'
 import shell from './shared/components/TabShell.module.css'
 
 import DaemonControl from './components/DaemonControl'
+import DaemonStatusBar from './components/DaemonStatusBar'
 import GlossaryDialog from './components/GlossaryDialog'
 import MobileQrDialog from './components/MobileQrDialog'
 // 헤더의 설정 버튼은 설정 화면과 같은 버튼 스타일을 쓴다 — 웹과 공유하는 App.module.css에
@@ -160,149 +161,144 @@ export default function App() {
     }
   }, [snapshot, live])
 
-  const tabs: TabDef[] = useMemo(
-    () => [
-      {
-        key: 'control',
-        label: '제어',
-        render: () => (
-          <>
-            {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5).
-                모바일 QR 버튼도 이 줄에 함께 선다 — 실제 payload 생성 가능 여부는 main이 다시
-                판정하므로, 여기 조건은 버튼을 보일지 말지를 정하는 편의 판정이다. */}
-            <StatusBadges
-              env={settings.env}
-              onOpen={openSettings}
-              onOpenQr={qrReady ? () => setQrOpen(true) : undefined}
-              onOpenGlossary={() => setGlossaryOpen(true)}
-            />
-            <DaemonControl daemon={daemon} premarket={premarket} rollover={rollover} />
-          </>
-        ),
-      },
-      {
-        key: 'overview',
-        label: '현황',
-        render: () => (
-          <>
-            {snapshot.status === 'loading' && (
-              <div className={sharedStyles.state}>스냅샷 불러오는 중...</div>
-            )}
+  // 메모하지 않는다: deps 의 `board`·`daemon`·`signals` 등이 매 렌더 새 객체라 캐시가 한 번도
+  // 적중하지 않고, `render` 는 인라인 호출이라 메모해서 얻는 것도 없다.
+  const tabs: TabDef[] = [
+    {
+      key: 'control',
+      label: '제어',
+      render: () => (
+        <>
+          {/* 무엇이 되고 무엇이 안 되는지 — 누르면 설정의 해당 항목으로 간다(§7.1.5).
+              모바일 QR 버튼도 이 줄에 함께 선다 — 실제 payload 생성 가능 여부는 main이 다시
+              판정하므로, 여기 조건은 버튼을 보일지 말지를 정하는 편의 판정이다. */}
+          <StatusBadges
+            env={settings.env}
+            onOpen={openSettings}
+            onOpenQr={qrReady ? () => setQrOpen(true) : undefined}
+            onOpenGlossary={() => setGlossaryOpen(true)}
+          />
+          <DaemonControl daemon={daemon} premarket={premarket} rollover={rollover} />
+        </>
+      ),
+    },
+    {
+      key: 'overview',
+      label: '현황',
+      render: () => (
+        <>
+          {snapshot.status === 'loading' && (
+            <div className={sharedStyles.state}>스냅샷 불러오는 중...</div>
+          )}
 
-            {snapshot.status === 'error' && (
-              <div className={sharedStyles.stateError}>
-                <div>스냅샷 로드 실패: {snapshot.message}</div>
-                <div className={sharedStyles.hint}>
-                  <code>node --env-file=.env scripts/settle-day.mjs</code> 를 먼저 실행해 스냅샷을
-                  생성하세요.
-                </div>
+          {snapshot.status === 'error' && (
+            <div className={sharedStyles.stateError}>
+              <div>스냅샷 로드 실패: {snapshot.message}</div>
+              <div className={sharedStyles.hint}>
+                <code>node --env-file=.env scripts/settle-day.mjs</code> 를 먼저 실행해 스냅샷을
+                생성하세요.
               </div>
-            )}
-
-            {data && (
-              <section className={sharedStyles.overview}>
-                <RegimeBadge regime={data.regime} />
-                <PortfolioSummary data={data.portfolio} />
-              </section>
-            )}
-
-            {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.7).
-                오늘의 리스크 소진 현황도 같은 줄이다: 한도에 닿으면 신규 진입이 막힌다. */}
-            <div className={shell.grid}>
-              <MarketPulseCard />
-              <DailyRiskCard
-                row={dailyRisk.row}
-                loading={dailyRisk.loading}
-                error={dailyRisk.error}
-                dryRun={riskDryRun}
-              />
             </div>
-          </>
-        ),
-      },
-      {
-        // 보유·포착 통합 보드 — 기존 4개 섹션(보유 포지션·오늘 체결·오늘 주문·전략 포착
-        // 종목)을 대체한다(§5). 셋이 스냅샷(장후 기준)이라 장중에는 오늘을 말하지 못했고,
-        // 포착 종목의 현재가는 로컬 파일에 아예 없었다.
-        key: 'board',
-        label: '보유 · 포착',
-        // 보드는 안쪽 리스트가 스크롤한다 — 패널 높이를 끝까지 준다.
-        // ★ 섹션 제목("보유 · 포착 / 60초 폴링 / DRY RUN")을 걷어냈다(2026-08-25 사용자 지시):
-        //   탭 이름이 이미 같은 말을 하고, 드라이런은 고정 헤더의 배지·배너가 말한다.
-        fill: true,
-        render: () => (
+          )}
+
+          {data && (
+            <section className={sharedStyles.overview}>
+              <RegimeBadge regime={data.regime} />
+              <PortfolioSummary data={data.portfolio} />
+            </section>
+          )}
+
+          {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.7).
+              오늘의 리스크 소진 현황도 같은 줄이다: 한도에 닿으면 신규 진입이 막힌다. */}
+          <div className={shell.grid}>
+            <MarketPulseCard />
+            <DailyRiskCard
+              row={dailyRisk.row}
+              loading={dailyRisk.loading}
+              error={dailyRisk.error}
+              dryRun={riskDryRun}
+            />
+          </div>
+        </>
+      ),
+    },
+    {
+      // 보유·포착 통합 보드 — 기존 4개 섹션(보유 포지션·오늘 체결·오늘 주문·전략 포착
+      // 종목)을 대체한다(§5). 셋이 스냅샷(장후 기준)이라 장중에는 오늘을 말하지 못했고,
+      // 포착 종목의 현재가는 로컬 파일에 아예 없었다.
+      key: 'board',
+      label: '보유 · 포착',
+      // 보드는 안쪽 리스트가 스크롤한다 — 패널 높이를 끝까지 준다.
+      // ★ 섹션 제목("보유 · 포착 / 60초 폴링 / DRY RUN")을 걷어냈다(2026-08-25 사용자 지시):
+      //   탭 이름이 이미 같은 말을 한다.
+      fill: true,
+      render: () => (
+        <>
+          {/* ★ 이 보드가 어느 파티션을 보고 있는지는 **`riskDryRun`** 이 정한다 —
+              헤더의 DRY RUN 배지는 `snapshot.dryRun`(장후 스냅샷)이라 **다른 변수다.**
+              스냅샷이 없거나 스냅샷은 실거래인데 데몬이 드라이런이면, 이 표시가 없으면
+              드라이런 더미 보유가 아무 경고 없이 실보유로 보인다(리뷰 차단). */}
+          {riskDryRun && (
+            <div className={sharedStyles.dryRunBanner}>
+              ⚠️ 아래 <strong>보유 · 포착</strong>은 <strong>드라이런</strong> 파티션입니다 —
+              실보유가 아닙니다.
+            </div>
+          )}
           <PortfolioBoard
             positions={board.positions}
             watchlist={board.watchlist}
             now={nowMs}
             activity={{ fills: fillsState.fills, orders: board.todayOrders.rows }}
           />
-        ),
-      },
-      {
-        // "이 시스템이 돈을 벌고 있는가" — 산 종목의 성과.
-        // ★ 파티션이 바뀌면 key 로 재마운트해 전략 선택을 초기화한다(웹과 같은 규약) —
-        //   드라이런에서 고른 전략이 실거래 화면에 남으면 없는 전략을 고른 상태가 된다.
-        key: 'record',
-        label: '전략 성과',
-        render: () => <TrackRecordCard key={riskDryRun ? 'dry' : 'live'} state={fillsState} />,
-      },
-      {
-        // 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다(웹과 같은 자리).
-        key: 'radar',
-        label: '신호 레이더',
-        render: () => (
-          <SignalRadarCard
-            rows={signals.rows}
-            loading={signals.loading}
-            error={signals.error}
-            dryRun={riskDryRun}
+        </>
+      ),
+    },
+    {
+      // "이 시스템이 돈을 벌고 있는가" — 산 종목의 성과.
+      // ★ 파티션이 바뀌면 key 로 재마운트해 전략 선택을 초기화한다(웹과 같은 규약) —
+      //   드라이런에서 고른 전략이 실거래 화면에 남으면 없는 전략을 고른 상태가 된다.
+      key: 'record',
+      label: '전략 성과',
+      render: () => <TrackRecordCard key={riskDryRun ? 'dry' : 'live'} state={fillsState} />,
+    },
+    {
+      // 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다(웹과 같은 자리).
+      key: 'radar',
+      label: '신호 레이더',
+      render: () => (
+        <SignalRadarCard
+          rows={signals.rows}
+          loading={signals.loading}
+          error={signals.error}
+          dryRun={riskDryRun}
+        />
+      ),
+    },
+    {
+      key: 'rules',
+      // 전략 관리가 이 탭 안으로 들어왔다(2026-08-25 사용자 지시 6) — 헤더 버튼이 아니라
+      // 탭이다. "지금 쓰는 값"(운용 원칙 · Supabase)과 "다음 기동부터 쓸 값"(전략 관리 ·
+      // 로컬 파일)이 한 화면에 있는 편이 읽기 쉽다. **웹에는 없다** — 전략 편집은 GUI 전용.
+      label: '운용 원칙 · 전략 관리',
+      render: () => (
+        <>
+          <OperatingRulesCard
+            strategies={rules.data?.strategies ?? null}
+            settings={rules.data?.settings ?? null}
+            activeStrategyKey={rules.data?.activeStrategyKey ?? null}
+            // 데몬이 안 돌거나 하트비트가 낡았으면 "지금 사용 중" 을 말하지 않는다.
+            daemonStopped={!daemon.status?.running || daemon.status?.heartbeatStale === true}
+            loading={rules.loading}
+            loadError={rules.error}
           />
-        ),
-      },
-      {
-        key: 'rules',
-        // 전략 관리가 이 탭 안으로 들어왔다(2026-08-25 사용자 지시 6) — 헤더 버튼이 아니라
-        // 탭이다. "지금 쓰는 값"(운용 원칙 · Supabase)과 "다음 기동부터 쓸 값"(전략 관리 ·
-        // 로컬 파일)이 한 화면에 있는 편이 읽기 쉽다. **웹에는 없다** — 전략 편집은 GUI 전용.
-        label: '운용 원칙 · 전략 관리',
-        render: () => (
-          <>
-            <OperatingRulesCard
-              strategies={rules.data?.strategies ?? null}
-              settings={rules.data?.settings ?? null}
-              activeStrategyKey={rules.data?.activeStrategyKey ?? null}
-              // 데몬이 안 돌거나 하트비트가 낡았으면 "지금 사용 중" 을 말하지 않는다.
-              daemonStopped={!daemon.status?.running || daemon.status?.heartbeatStale === true}
-              loading={rules.loading}
-              loadError={rules.error}
-            />
-            <StrategiesView strategies={strategiesHook} />
-            {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시). */}
-            <Disclaimer text={data?.disclaimer ?? DISCLAIMER_FALLBACK} />
-          </>
-        ),
-      },
-    ],
-    [
-      settings.env,
-      qrReady,
-      daemon,
-      premarket,
-      rollover,
-      snapshot,
-      data,
-      dailyRisk,
-      riskDryRun,
-      board,
-      fillsState,
-      nowMs,
-      signals,
-      rules,
-      strategiesHook,
-      data,
-    ],
-  )
+          <StrategiesView strategies={strategiesHook} />
+          {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시). */}
+          <Disclaimer text={data?.disclaimer ?? DISCLAIMER_FALLBACK} />
+        </>
+      ),
+    },
+  ]
+
 
   return (
     <>
@@ -324,6 +320,7 @@ export default function App() {
           ) : undefined
         }
         header={
+          <>
           <div className={sharedStyles.header}>
             <div>
               <h1 className={sharedStyles.title}>자동매매 데몬 제어 GUI</h1>
@@ -366,6 +363,12 @@ export default function App() {
               <ThemeToggle theme={theme} onChange={setTheme} />
             </div>
           </div>
+
+          {/* ★ 모드·가동·하트비트는 **어느 탭에서도 사라지지 않는다**(§7 · 리뷰 차단).
+              이 표시가 `DaemonControl` 안에만 있던 동안에는 `제어` 탭을 벗어나는 순간
+              데몬이 죽어도 화면이 말하지 않았다. */}
+          <DaemonStatusBar status={daemon.status} />
+          </>
         }
         banners={
           <>

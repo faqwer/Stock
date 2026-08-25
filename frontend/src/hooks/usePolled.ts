@@ -64,6 +64,25 @@ export function usePolled<T>(
     const run = async () => {
       const mine = ++seq
       try {
+        // ★ **RLS 거부는 에러가 아니라 200 `[]` 로 온다.** 정책이 `for select to authenticated`
+        //   뿐인데, supabase-js 는 세션이 없으면 액세스 토큰 자리에 anon 키를 넣어 요청을
+        //   보낸다 — 조회는 성공하고 행만 0건이다. 그대로 두면 화면이 "보유 종목이 없습니다"
+        //   를 그리고, 더 나쁘게는 `positionCount = 0` 이 §9.4 의 손절 경고를 접는다.
+        //   **없는 것과 못 읽는 것을 여기서 가른다** — 세션이 없으면 조회를 보내지 않는다.
+        //   (`getSession()` 은 만료된 토큰이면 refresh 를 시도하고, 그것마저 실패할 때만
+        //   `null` 을 준다. 로컬 저장소 읽기라 정상 경로에서는 네트워크를 타지 않는다.)
+        const { data: auth } = await client.auth.getSession()
+        if (!alive || mine !== seq) return
+        if (!auth.session) {
+          setSnap((prev) => ({
+            data: prev.key === key ? prev.data : null,
+            error: '로그인 세션이 없습니다 — 다시 로그인해 주세요.',
+            loading: false,
+            key,
+          }))
+          return
+        }
+
         const { data, error } = await queryRef.current(client)
         if (!alive || mine !== seq) return
         setSnap((prev) => ({

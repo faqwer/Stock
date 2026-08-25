@@ -12,7 +12,7 @@
  * 사용자는 청산된 것으로 읽는다.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OrderRow, PositionRow, WatchlistRow } from '../types/daemon'
 
 const INTERVAL_MS = 60_000
@@ -41,19 +41,23 @@ async function readInto<T>(
   api: { read(dryRun: boolean): Promise<{ rows: T[] | null; error: string | null }> } | undefined,
   dryRun: boolean,
   set: React.Dispatch<React.SetStateAction<BoardState<T>>>,
+  /** 이 요청이 아직 최신인가. 늦게 온 옛 응답을 버리는 유일한 근거다. */
+  isCurrent: () => boolean,
 ): Promise<void> {
   if (!api) {
-    set({ rows: null, loading: false, error: null })
+    if (isCurrent()) set({ rows: null, loading: false, error: null })
     return
   }
   try {
     const res = await api.read(dryRun)
+    if (!isCurrent()) return
     if (res.error) {
       set((prev) => ({ ...prev, loading: false, error: res.error }))
       return
     }
     set({ rows: res.rows ?? [], loading: false, error: null })
   } catch (e) {
+    if (!isCurrent()) return
     const msg = e instanceof Error ? e.message : String(e)
     set((prev) => ({ ...prev, loading: false, error: msg }))
   }
@@ -64,16 +68,31 @@ export function useBoard(dryRun: boolean): BoardData {
   const [watchlist, setWatchlist] = useState<BoardState<WatchlistRow>>(initial)
   const [todayOrders, setTodayOrders] = useState<BoardState<OrderRow>>(initial)
 
+  // ★ **실행 순번.** `dryRun` 은 마운트 직후 `false`(데몬 상태 미도착)로 시작해 데몬의
+  //   실제 모드로 뒤집히므로, **두 파티션 요청이 실제로 겹친다.** 순번이 없으면 늦게 온
+  //   옛 파티션 응답이 새 값을 덮고 다음 폴링(60초)까지 남는다 — 드라이런 더미가 실거래
+  //   화면에 앉아 있는 그 상황이다. 웹 `usePolled` 는 파티션 키로 같은 것을 막는다.
+  const seq = useRef(0)
+
   const read = useCallback(async () => {
+    const mine = ++seq.current
+    const isCurrent = () => mine === seq.current
     // 셋을 나란히 부른다 — 순차로 돌리면 세 번의 왕복이 직렬로 쌓인다.
     await Promise.all([
-      readInto(window.positionsBoard, dryRun, setPositions),
-      readInto(window.watchlistBoard, dryRun, setWatchlist),
-      readInto(window.ordersBoard, dryRun, setTodayOrders),
+      readInto(window.positionsBoard, dryRun, setPositions, isCurrent),
+      readInto(window.watchlistBoard, dryRun, setWatchlist, isCurrent),
+      readInto(window.ordersBoard, dryRun, setTodayOrders, isCurrent),
     ])
   }, [dryRun])
 
   useEffect(() => {
+    // 파티션이 바뀌면 **이전 값을 즉시 버린다.** 드라이런 배너 아래에 실거래 보유가
+    // 남아 있는 순간이 있으면 안 된다(웹 §3.3 과 같은 규약).
+    seq.current += 1
+    setPositions(initial)
+    setWatchlist(initial)
+    setTodayOrders(initial)
+
     void read()
     const id = window.setInterval(() => void read(), INTERVAL_MS)
     return () => window.clearInterval(id)

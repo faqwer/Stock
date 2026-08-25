@@ -24,12 +24,10 @@ import styles from './StrategiesView.module.css'
 
 interface Props {
   strategies: UseStrategies
-  /**
-   * 닫기 버튼의 동작. **없으면 버튼 자체를 그리지 않는다** — 후보 V 에서 이 화면이
-   * `운용 원칙 · 전략 관리` 탭 안으로 들어가면서, 돌아갈 자리가 없는 자리가 생겼다.
-   */
-  onClose?: () => void
 }
+
+/* 후보 V 에서 `onClose` 가 사라졌다 — 이 화면은 `운용 원칙 · 전략 관리` 탭 안에 있고,
+   탭에는 돌아갈 자리가 없다(전체화면 전환이 아니다). */
 
 const ALLOWED_REGIME_OPTIONS = ['UPTREND', 'SIDEWAYS', 'CORRECTION'] as const
 
@@ -126,7 +124,7 @@ function parseDraft(base: Strategy, draft: EditDraft): { ok: true; value: Strate
   }
 }
 
-export default function StrategiesView({ strategies, onClose }: Props) {
+export default function StrategiesView({ strategies }: Props) {
   const { state, loadError, busy, actionError, lastSave, save, saveMapping } = strategies
   const [editKey, setEditKey] = useState<string | null>(null)
   const [draft, setDraft] = useState<EditDraft | null>(null)
@@ -154,11 +152,6 @@ export default function StrategiesView({ strategies, onClose }: Props) {
       <section className={styles.panel}>
         <div className={styles.head}>
           <h2 className={styles.title}>전략 관리</h2>
-          {onClose && (
-            <button type="button" className={styles.btn} onClick={onClose}>
-              닫기
-            </button>
-          )}
         </div>
         <p className={styles.alert}>{loadError}</p>
       </section>
@@ -234,11 +227,6 @@ export default function StrategiesView({ strategies, onClose }: Props) {
             재기동 시 반영됩니다.
           </p>
         </div>
-        {onClose && (
-          <button type="button" className={styles.btn} onClick={onClose}>
-            닫기
-          </button>
-        )}
       </div>
 
       {locked && <p className={styles.warn}>▲ {state.lockReason}</p>}

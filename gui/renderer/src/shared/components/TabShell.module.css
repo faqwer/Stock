@@ -18,15 +18,20 @@
   min-width: 0;
   background: var(--color-bg);
   border-bottom: 1px solid var(--color-border);
+  /* 배너가 화면을 통째로 먹어 패널이 0 이 되는 것만 막는다 — 넘치면 헤더 안에서 스크롤한다
+     (휠·터치로 닿는다). 평소에는 발동하지 않는 안전판이다. */
+  max-height: 70dvh;
+  overflow-y: auto;
 }
 
-/* 배너가 길어져도 헤더가 화면을 삼키지 않는다 — 넘치면 배너 영역 안에서 스크롤한다. */
+/* ★ 배너에 높이 상한을 두지 않는다. 예전에는 `max-height: 40dvh` + `overflow-y:auto` 였는데,
+   스크롤바를 전역에서 감춘 뒤로 **잘렸다는 단서가 사라졌다** — 잘리는 대상이 손절 경고라
+   감수할 수 없다(2026-08-25 리뷰). 배너가 여러 개 쌓이는 상황은 이미 비정상이고, 그때는
+   화면 대부분이 경고인 편이 옳다. 대신 아래 `.header` 가 극단적인 경우의 상한을 갖는다. */
 .banners {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  max-height: 40dvh;
-  overflow-y: auto;
 }
 
 .banners:empty {
@@ -51,7 +56,10 @@
      시작 부분이 잘려 나가 첫 탭에 닿을 수 없다. */
   justify-content: safe center;
   gap: 0.5rem;
+  /* ★ `index.html` 이 `viewport-fit=cover` 라 하단이 홈 인디케이터 아래까지 간다.
+     후보 V 이전에는 화면 하단에 고정된 것이 없어 무해했지만, 이제 **탭 레일이 물린다.** */
   padding: 0.5rem 0.75rem;
+  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
   min-width: 0;
   min-height: 0;
   /* 버튼이 넘치면 슬라이드한다. 막대는 `index.css` 가 전역으로 감추므로
@@ -70,7 +78,8 @@
 }
 
 /* ★ 폭 상한을 두지 않는다 — 카드가 **화면을 패딩만 남기고 꽉 채운다**(2026-08-25 사용자
-   지시). 패딩만 폭에 따라 커진다. */
+   지시). **패딩은 폭에 따라 커지지 않는다** — 카드 자신이 이미 안쪽 여백을 갖고 있어서,
+   넓은 화면에서 셸이 여백을 더 주면 이중이 된다(2026-08-25 원복). */
 .panelInner {
   display: flex;
   flex-direction: column;
@@ -78,14 +87,28 @@
   padding: 0.75rem;
 }
 
-/* 내부에 자체 스크롤을 가진 화면(보유·포착 보드) — 패널 높이를 끝까지 쓴다. */
-.panelFill {
-  height: 100%;
-}
+/* 내부에 자체 스크롤을 가진 화면(보유·포착 보드) — 패널 높이를 끝까지 쓴다.
+   ★ **≥1024px 에서만 적용한다.** 보드가 내부 스크롤 구조를 갖는 것이 그 폭부터이고
+     (`.section { flex:1 1 0 }` 이 같은 media 안에 있다), 그 아래에서는 자연 스택이다.
+     media 없이 걸면 좁은 화면에서 보드가 패널 높이로 강제 축소되는데 `.detail` 의
+     `min-height:20rem` 은 안 줄어들어 **리스트만 0 에 가깝게 눌린다**(리뷰 차단).
+   ★ **마지막 자식만 늘린다.** 탭이 경고 배너 + 보드처럼 여러 노드를 그릴 수 있어서,
+     전부에 `flex:1` 을 주면 배너까지 함께 늘어난다.
+   ★ `min-height:0` 을 주지 않는다 — 보드의 `min-height:34rem` 하한이 살아 있어야
+     창이 짧을 때 리스트가 눌리는 대신 **패널이 스크롤한다.** 예전에는 두 선언의 특이도가
+     같아 번들 소스 순서가 승패를 갈랐다(리뷰 차단). */
+@media (min-width: 1024px) {
+  .panelFill {
+    height: 100%;
+  }
 
-.panelFill > * {
-  flex: 1 1 auto;
-  min-height: 0;
+  .panelFill > * {
+    flex: 0 0 auto;
+  }
+
+  .panelFill > :last-child {
+    flex: 1 1 auto;
+  }
 }
 
 /* ── 탭 버튼 ────────────────────────────────────────────── */
@@ -156,17 +179,6 @@
   .panel {
     grid-row: auto;
     grid-column: 2;
-  }
-
-  .panelInner {
-    padding: 1rem;
-  }
-}
-
-/* 넓은 모니터에서만 여백을 조금 더 준다 — 폭 상한이 아니라 패딩으로만 숨을 틔운다. */
-@media (min-width: 1600px) {
-  .panelInner {
-    padding: 1.5rem;
   }
 }
 

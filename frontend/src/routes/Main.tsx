@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { DailyRiskCard } from '../components/DailyRiskCard'
 import { DaemonStopControl } from '../components/DaemonStopControl'
@@ -74,83 +74,75 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   const skew = versionSkewOf(hb)
   // §9.4 배너가 위험의 크기를 말할 수 있도록 보유 종목 수를 넘긴다. **미상과 0을 나눈다** —
   // 조회가 아직 못 돌아왔거나 실패하면 `null`이고, 그때 배너는 손절 경고 문장을 접지 않는다.
-  const positionCount = positions.data == null ? null : positions.data.length
+  //
+  // ★ **`error` 도 미상이다.** 조회가 실패한 뒤 `data` 에는 직전 파티션의 마지막 값이 남을 수
+  //   있고(usePolled 의 "같은 파티션이면 유지"), 그 값의 길이를 지금 보유 수로 쓰면 배너가
+  //   낡은 근거로 경고를 접는다. 못 읽었으면 모르는 것이다.
+  const positionCount =
+    positions.error != null || positions.data == null ? null : positions.data.length
 
   // ★ 폴러는 탭과 무관하게 전부 돈다 — 다른 탭을 보다 돌아왔을 때 값이 이미 최신이다.
   //   훅을 탭 컴포넌트 안으로 옮기면 탭을 열 때마다 처음부터 불러오게 된다.
-  const tabs: TabDef[] = useMemo(
-    () => [
-      {
-        key: 'overview',
-        label: '현황',
-        render: () => (
-          <>
-            {/* 원격 STOP — 넓은 화면에서도 전체 폭을 준다(§③-5). */}
-            <DaemonStopControl client={client} hb={hb} schemaSkew={skew.schema} />
-            <div className={shell.grid}>
-              <RegimeCard state={regime} />
-              {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.6 배치 근거). */}
-              <MarketPulseCard client={client} />
-              <DailyRiskCard state={risk} />
-            </div>
-          </>
-        ),
-      },
-      {
-        key: 'board',
-        label: '보유 · 포착',
-        // 보드는 안쪽 리스트가 스크롤한다 — 패널 높이를 끝까지 준다.
-        fill: true,
-        render: () => (
-          <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
-        ),
-      },
-      {
-        key: 'record',
-        label: '전략 성과',
-        render: () => <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />,
-      },
-      {
-        // 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다 — 둘을 나란히 봐야
-        // "게이트가 좋은 종목을 걸러낸 건 아닌가" 를 판단할 수 있다(탭이 이웃한 이유).
-        key: 'radar',
-        label: '신호 레이더',
-        render: () => <SignalRadarCard state={signals} />,
-      },
-      {
-        key: 'rules',
-        label: '운용 원칙',
-        render: () => (
-          <>
-            <OperatingRulesCard
-              state={rules}
-              activeStrategyKey={hb?.active_strategy_key ?? null}
-              stale={freshness.state === 'stale'}
-            />
-            {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시).
-                이 화면이 무엇을 근거로 무엇을 하는지 설명하는 탭이라 문구의 자리로도 맞다. */}
-            <Disclaimer />
-          </>
-        ),
-      },
-      { key: 'logs', label: '데몬 로그', render: () => <Logs client={client} /> },
-    ],
-    [
-      client,
-      hb,
-      skew.schema,
-      regime,
-      risk,
-      positions,
-      watchlist,
-      now,
-      dryRun,
-      fills,
-      signals,
-      rules,
-      freshness.state,
-    ],
-  )
+  //
+  // 메모하지 않는다: deps 의 `positions`·`watchlist` 등이 매 렌더 새 객체라(usePolled 가
+  // 객체 리터럴을 반환한다) 캐시가 한 번도 적중하지 않고, `render` 는 인라인 호출이라
+  // 메모해서 얻는 것도 없다.
+  const tabs: TabDef[] = [
+    {
+      key: 'overview',
+      label: '현황',
+      render: () => (
+        <>
+          {/* 원격 STOP — 넓은 화면에서도 전체 폭을 준다(§③-5). */}
+          <DaemonStopControl client={client} hb={hb} schemaSkew={skew.schema} />
+          <div className={shell.grid}>
+            <RegimeCard state={regime} />
+            {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.6 배치 근거). */}
+            <MarketPulseCard client={client} />
+            <DailyRiskCard state={risk} />
+          </div>
+        </>
+      ),
+    },
+    {
+      key: 'board',
+      label: '보유 · 포착',
+      // 보드는 안쪽 리스트가 스크롤한다 — 패널 높이를 끝까지 준다.
+      fill: true,
+      render: () => (
+        <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
+      ),
+    },
+    {
+      key: 'record',
+      label: '전략 성과',
+      render: () => <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />,
+    },
+    {
+      // 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다 — 둘을 나란히 봐야
+      // "게이트가 좋은 종목을 걸러낸 건 아닌가" 를 판단할 수 있다(탭이 이웃한 이유).
+      key: 'radar',
+      label: '신호 레이더',
+      render: () => <SignalRadarCard state={signals} />,
+    },
+    {
+      key: 'rules',
+      label: '운용 원칙',
+      render: () => (
+        <>
+          <OperatingRulesCard
+            state={rules}
+            activeStrategyKey={hb?.active_strategy_key ?? null}
+            stale={freshness.state === 'stale'}
+          />
+          {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시).
+              이 화면이 무엇을 근거로 무엇을 하는지 설명하는 탭이라 문구의 자리로도 맞다. */}
+          <Disclaimer />
+        </>
+      ),
+    },
+    { key: 'logs', label: '데몬 로그', render: () => <Logs client={client} /> },
+  ]
 
   return (
     <TabShell
