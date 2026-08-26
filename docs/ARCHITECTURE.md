@@ -227,7 +227,8 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
       "entry": {
         "mode": "LIMIT_ON_DIP",
         "triggerPrice": 78500,
-        "maxPrice": 79500,
+        "minPrice": 76900,
+        "maxPrice": 79300,
         "splits": [
           { "seq": 1, "pctOfBudget": 60, "price": 78500 },
           { "seq": 2, "pctOfBudget": 40, "price": 77000 }
@@ -257,6 +258,8 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 ```
 
 `entry.mode`: `MARKET_OPEN`(시초가) · `LIMIT_ON_DIP`(지정가 눌림목) · `BREAKOUT`(돌파 시 추격)
+
+`entry.minPrice`·`entry.maxPrice`: **둘 다 필수다** — `apply-plan.mjs`가 누락을 거부한다. 진입 가격의 창을 정한다: 하한 아래는 갭하락이라 손절선이 이미 진입가 위이고(진입 즉시 손절), 상한 위는 갭상승이라 익절폭이 깎인 자리에서 시작한다. 룰은 `minPrice = 기준가 × (1 + stopLossPct/200)`(내림) · `maxPrice = 기준가 × 1.01`(올림)로 잡는다. `risk.evaluateEntry`가 두 값을 모두 읽고, **없으면 그 검사만 건너뛴다** — 그래서 "채우지 않으면 조용히 상한 없이 도는" 상태가 생기지 않도록 계획 단계에서 필수로 막는다. `BREAKOUT`이면 `triggerPrice ≤ maxPrice`여야 한다(둘이 어긋나면 진입 조건과 상한이 동시에 성립하지 않아 **영원히 진입하지 않는다**).
 
 `cashCheck`(선택): `apply-plan.mjs`가 KIS 주문가능현금과 예산 합계(`sum(budgetKRW)`)를 대조한 기록. 구속 조건은 `cashKRW`가 아니라 예산 합계다 — 실제로 나갈 돈이기 때문. 부족률 10% 이내면 각 후보 `budgetKRW`를 `scaleFactor`로 비례 축소하고, 초과하면 계획을 거부한다(exit 1). 통과 후 `cashKRW`는 항상 KIS 실측값이거나 `cashCheck.skipped === true`다. 조회 실패는 fail-closed(추측값으로 메우지 않는다). `--no-cash-check`는 탈출구.
 

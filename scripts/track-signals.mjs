@@ -24,10 +24,10 @@
 
 import { pathToFileURL } from 'node:url'
 
+import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { candleRows } from '../engine/mirror/map.mjs'
 import { patch, readConfig, select } from '../engine/mirror/rest.mjs'
-import { runningDaemonPid } from './fetch-candles.mjs'
 
 /** 채점 구간 — 포착 다음 봉부터 20개. 바꾸려면 스펙을 다시 연다(§6). */
 export const HORIZON_BARS = 20

@@ -30,10 +30,10 @@
 
 import { pathToFileURL } from 'node:url'
 
+import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { marketPulseFromFile } from '../engine/mirror/map.mjs'
 import { statePath, writeJSON } from '../engine/state.mjs'
-import { runningDaemonPid } from './fetch-candles.mjs'
 
 // ---------------------------------------------------------------------------
 // 소스 정의

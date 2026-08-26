@@ -247,8 +247,11 @@ Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완�
 
 - ~~**O-1 — `run()`의 출력 캡처가 앞부분만 남긴다 (크기 XS).**~~ → **완료 (2026-08-26)** — 앞을 버리는 방식으로 바꿨다. `PREMARKET_RESULT` 마커가 stdout 맨 끝에 있어 잘리면 **성공이 `failed`로 뒤집혔다.**
 - ~~**O-2 — `STAGE_GAP_MS = 1500`이 limiter 기본값을 하드코딩 가정 (크기 XS).**~~ → **완료 (2026-08-26)** — `limiter.mjs`가 `CALL_GAP_MS`를 export 하고 `premarket.mjs`가 `max(1500, ceil(CALL_GAP_MS × 1.2))`로 파생한다. **값의 소유자는 limiter 하나다.**
-- **O-5 — XS 4건 묶음 리뷰가 남긴 권고 4건 (크기 XS~S · 2026-08-26).** 전부 차단이 아니었고
-  지금 발현하지 않는다. 스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md) 리뷰 절 참조.
+- ~~**O-5 — XS 4건 묶음 리뷰가 남긴 권고 4건**~~ → **완료 (2026-08-26)** · 스펙
+  [`archive/WORK-2026-08-26-o5-review-followups.md`](archive/WORK-2026-08-26-o5-review-followups.md).
+  넷 다 반영했다. **착수 조사에서 직전 리뷰가 놓친 것이 나왔다** — `maxPrice` 필수 승격은
+  `trade-strategist` 프롬프트를 함께 고치지 않으면 **브리핑 재개일에 LLM 계획이 통째로
+  거부된다**(그 프롬프트는 `minPrice` 만 알고 있었다). 아래 4건이 그때 등록한 원문이다.
   - **`entry.maxPrice` 를 필수 필드로 승격 (기획 판단).** "구버전 계획 호환" 은 실효가 없다 —
     `apply-plan` 이 `asOfDate` 를 오늘로 강제하므로 검증 대상은 항상 `build-plan` 산출물이고
     그것은 `maxPrice` 를 100% 채운다. `minPrice` 처럼 필수로 올려도 깨지는 계획이 없다

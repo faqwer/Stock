@@ -22,12 +22,12 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { CALL_GAP_MS } from '../engine/kis/limiter.mjs'
 import { sendText } from '../engine/notify/kakao.mjs'
 import { REPO_ROOT } from '../engine/paths.mjs'
 import { readJSON, statePath } from '../engine/state.mjs'
-import { runningDaemonPid } from './fetch-candles.mjs'
 
 /** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 마지막 줄을 결과로 읽는다. */
 const RESULT_MARKER = 'PREMARKET_RESULT'

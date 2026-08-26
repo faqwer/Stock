@@ -274,6 +274,19 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
       detail: `설정 화면에서 다음 항목을 입력해야 기동할 수 있습니다: ${missing.join(' · ')}`,
     }
   }
+
+  // 명령줄 재배치(`node scripts/rollover-lines.mjs`)가 도는 중이면 기동하지 않는다
+  // (백로그 O-5 · `race:`). 아래 `rolloverBusy` 훅은 GUI main 의 in-process 플래그라
+  // 이 경로를 보지 못한다. **여기 두는 이유는 배너다** — 이 함수의 결과가 `buildStatus` 의
+  // `startBlocked` 로 렌더러에 실리므로, 사용자가 버튼을 누르기 **전에** 사유를 본다.
+  // 데몬 자신도 같은 락을 확인하므로(engine/daemon.mjs) 이 검사는 두 번째 방어다.
+  const cliRolloverPid = liveRolloverPidFromFile(dataRoot)
+  if (cliRolloverPid) {
+    return {
+      reason: '재배치 실행 중',
+      detail: `익일 라인 재배치가 명령줄에서 실행 중입니다 (pid ${cliRolloverPid}). 지금 기동하면 데몬이 포지션 파일을 덮어써 손절선 상향이 유실됩니다.`,
+    }
+  }
   return null
 }
 
@@ -399,6 +412,20 @@ function livePidFromFile(dataRoot: string): number | null {
 }
 
 /**
+ * `state/rollover.pid`가 가리키는 **살아 있는** 재배치 프로세스의 pid. 없거나 stale이면 null.
+ *
+ * **`rolloverBusy` 훅이 못 보는 축을 덮는다** — 그 훅은 GUI main 의 in-process 플래그라
+ * `node scripts/rollover-lines.mjs` 를 직접 친 경우를 보지 못한다(백로그 O-5 · `race:`).
+ * 본체는 데몬 쪽 거부이고(어느 경로로 띄우든 막힌다) 여기는 사용자에게 사유를 보여주는
+ * 자리다. stale 은 살아 있지 않은 것으로 본다 — 크래시가 남긴 파일이 아침 기동을 막으면 안 된다.
+ */
+function liveRolloverPidFromFile(dataRoot: string): number | null {
+  const raw = readFileSync_safe(resolve(dataRoot, 'state', 'rollover.pid'))
+  const filePid = raw ? Number(raw.trim()) : NaN
+  return pidAlive(filePid) ? filePid : null
+}
+
+/**
  * **모드 무관** 데몬 가동 여부. 장전 브리핑 트리거(`premarket.ts`)가 이 판정으로 차단한다.
  *
  * 데몬은 틱마다 `plan-YYYY-MM-DD.json`·`regime.json`을 다시 읽는다 — 가동 중에 이 파일들이
@@ -425,6 +452,8 @@ function startDaemon(roots: Roots, dryRun: boolean) {
     }
   }
 
+  // CLI 재배치는 위 `checkStartBlocked` 가 이미 막았다(배너에도 뜬다). 여기는 GUI 가
+  // 스스로 띄운 재배치 — 파일 락보다 이 훅이 먼저 참이 된다.
   if (rolloverBusy()) {
     return {
       error:

@@ -33,11 +33,11 @@
  * 포지션의 손절선을 재배치하는 사고가 난다. 저장 억제는 --preview로 분리했다.
  */
 
+import { acquireRolloverLock, runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
-import { runningDaemonPid } from './fetch-candles.mjs'
 
 const args = process.argv.slice(2)
 // 오타(`--dryrun`, `--dry-run=1`)를 조용히 무시하면 실거래 포지션이 재배치된다 —
@@ -61,8 +61,23 @@ const POSITIONS_FILE = positionsPath(DRY_RUN)
 // `node scripts/rollover-lines.mjs` 한 줄은 아무도 막지 않았다 — 파일을 쓰는 쪽이 스스로를 지킨다.
 // --force로 뚫리지 않는다: 그 플래그는 "같은 날 재실행"을 푸는 것이지 동시 쓰기 허용이 아니다.
 // 모드로 가르지 않는다 — daemon.pid는 원래 모드를 공유하고, 드라이런 데몬도 같은 방식으로 쓴다.
+//
+// **자기 락을 먼저 쓰고 상대를 확인한다(write-then-check).** 반대로 하면 두 쪽이 "상대가
+// 없다" 고 동시에 판단하는 창이 남는다 — 데몬도 같은 순서다(`daemon.mjs` 의 `acquireLock()`
+// 다음에 `runningRolloverPid()`). `--preview` 는 저장하지 않으므로 락을 쓰지 않는다.
+let releaseLock = null
+if (!PREVIEW) {
+  try {
+    releaseLock = acquireRolloverLock()
+  } catch (e) {
+    // 다른 재배치가 이미 돌고 있다. 둘이 같은 파일을 쓰면 나중 것이 앞 것을 덮는다.
+    process.stderr.write(`${e.message}${String.fromCharCode(10)}`)
+    process.exit(1)
+  }
+}
 const daemonPid = runningDaemonPid()
 if (daemonPid) {
+  releaseLock?.() // 우리가 물러난다 — 데몬이 이 락을 보고 기동을 포기하면 안 된다
   if (PREVIEW) {
     // 저장하지 않으므로 경합은 없다. 다만 데몬이 곧 값을 바꾸므로 미리보기가 실제와 어긋날 수 있다.
     process.stderr.write(`⚠️ 데몬(pid ${daemonPid}) 가동 중 — 미리보기 값이 실제 재배치와 달라질 수 있습니다.\n`)

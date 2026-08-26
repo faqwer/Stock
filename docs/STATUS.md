@@ -69,6 +69,37 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### O-5 — 리뷰 후속 4건 (2026-08-26)
+
+스펙 [`archive/WORK-2026-08-26-o5-review-followups.md`](archive/WORK-2026-08-26-o5-review-followups.md).
+직전 커밋(`c7e4097`)의 리뷰가 백로그로 넘긴 권고를 처리했다.
+
+- **`entry.maxPrice` 필수 승격 — 코드·프롬프트·문서 3곳 동시.** 착수 조사에서 **직전 리뷰가
+  놓친 것**이 나왔다: `trade-strategist` 프롬프트는 `minPrice` 만 알고 `maxPrice` 를 모른다.
+  검증만 올렸으면 **장전 브리핑 재개일에 LLM 계획이 통째로 거부**됐다(브리핑 보류 중이라
+  발현이 몇 주 뒤로 미뤄진 채 원인은 그 커밋에 남는 형태). `ARCHITECTURE.md` 스키마 예시도
+  `minPrice` 가 빠져 있어 **실제와 반대로 읽혔다**
+- **`BREAKOUT` 의 기준가는 `triggerPrice` 다 (리뷰 차단 2)** — 프롬프트가 `maxPrice` 만
+  트리거 기준으로, 손절·익절·R:R 은 현재가 기준으로 두고 있었다. `maxPrice < tp1` 검증 때문에
+  **트리거가 현재가 대비 +4.95%(UPTREND)·+2.97%(SIDEWAYS)·+1.98%(CORRECTION) 를 넘으면 계획
+  전체가 거부된다** — 돌파 트리거는 통상 그보다 위다. "실제로 살 가격이 기준" 으로 못 박았다
+- **`maxPrice ↔ takeProfit[0]` 대칭 검증** — 상한이 1차 익절선 위면 진입 즉시 익절이 나간다.
+  룰 경로는 R:R 하한이 그 조합을 앞서 자르지만, **LLM 이 `maxPrice` 를 직접 고르므로 도달 가능**
+- **`state/rollover.pid` 락 (`race:`)** — E-1 의 역방향. GUI 의 `rolloverBusy` 는 in-process
+  플래그라 `node scripts/rollover-lines.mjs` 를 못 본다. **write-then-check**(각자 자기 락을
+  먼저 쓰고 상대를 확인 — 최소 한쪽은 반드시 상대를 본다) · **stale 은 자동 무시**(pid 생존 +
+  **나이 10분 상한**) — 이 축에서 fail-closed 는 오답이다(막는 대상이 수초, 대가가 하루치
+  손절 감시). Windows 는 SIGTERM·작업 관리자 종료에서 exit 훅을 태우지 않는다(리뷰어 실측)
+- **`engine/daemonPid.mjs` 신규** — pid 락 판독의 소유자를 하나로. `fetch-candles.mjs` 의
+  export 는 제거하고 소비자 4곳을 옮겼다. **두 번째 락이 생기므로 겸사가 아니라 선행이었다**
+
+**리뷰 차단 2건**(살아 있는 남의 락을 덮어씀 · `BREAKOUT` 기준 혼재) **전부 수정 후 재검증.**
+GUI 파일 락 검사는 `checkStartBlocked` 로 옮겨 **버튼을 누르기 전에 배너로 보인다.**
+
+**검증:** test-gate **159건 통과**(신규 12건 · 데몬 거부 행위 테스트 포함) ·
+test-supabase-mirror 404건 · GUI `build:main`·`build:renderer` 통과.
+
+
 ### XS 4건 묶음 — E-1 · J · O-1 · O-2 (2026-08-26)
 
 `c7e4097` — 스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md).
@@ -100,35 +131,6 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 `apply-plan` 검증 회귀 테스트(최우선) · 죽은 폴백 분기 제거 · `premarket.mjs` 의
 `runningDaemonPid` 마지막 사본 제거 · test-gate `repoRoot` 7사본 통합. 나머지 4건은 백로그 O-5.
 
-
-### 주문 API 타임아웃 (2026-08-25)
-
-스펙 [`archive/WORK-2026-08-25-order-timeout.md`](archive/WORK-2026-08-25-order-timeout.md).
-
-`order.mjs`·`orderResv.mjs` POST 5건에 `AbortSignal.timeout(10초)`. 조회(GET)는 E-5 에서
-이미 닫혔지만, **주문은 POST 라 타임아웃이 "보냈는데 응답 못 받음" 상태를 만들어 재시도
-시 중복 주문 위험**과 얽혔다. 그래서 타임아웃만 걸어서는 안 됐다.
-
-- **재시도 금지 + 미확정 pending 도입** — `pendingOrder.status='unconfirmed'` 새 상태.
-  매수는 낙관적 포지션까지 만든다(`avgPrice`·`strategy_key`·`rationale` 유지). 다음 30초
-  resolve 사이클에서 KIS `getExecutions` 와 (ticker·side·qty·price·submittedAt±60초)
-  매칭해 `orderId` 회수 · 정상 확정 경로로 합류
-- **상한 승격은 매수/매도가 다르다** — 180초 초과 시 매수는 포지션 제거·"접수 여부 불명"
-  카톡, **매도는 `pendingOrder` 만 제거하고 포지션·손절 감시는 유지**(감시가 완전히 꺼지는
-  것이 최악의 실패). `ORDER_UNCONFIRMED_MAX_SEC` 로 60~900 범위 조정 가능
-- **`err.name='OrderTimeout'` 이 유일한 분기 신호** — 문구 매칭·`instanceof` 금지
-- **예약주문 재시도는 후보 S 재개 스펙으로 미룸** — `orderResv.mjs` 는 타임아웃만 걸었다
-- **자체 발견 결함**: `ord_dt` YYYYMMDD → ISO 파싱에 하이픈 안 넣으면 `Date.parse` 가 NaN
-  반환해 **모든 매칭이 실패**. `YYYY-MM-DDTHH:MM:SS+09:00` 형태로 수정
-- **`cancelStalePendings` 는 `orgNo=null` 인 미확정 pending 을 스킵하고 종목당 1회 카톡
-  승격** — 취소 대상이 아닌데 400 을 받으면 안 된다
-
-**검증:** mock fetch 실측 6개 시나리오(매수·매도 미확정 매칭 · 상한 승격 각각) +
-test-gate 126건. paper 데몬 실 부팅은 못 함(dryRun 이면 타임아웃이 발생하지 않아 회귀만
-가능). 리뷰어 §⑦ 6개 태그 전부 통과 · 차단 0.
-
-**실측 대기 2건**: 재취소 응답 규약(§⑨-1) · `ORDER_UNCONFIRMED_MAX_SEC` 튜닝(§⑨-4).
-백로그의 "실테스트 때 함께 볼 것" §6 에 등록.
 
 ## 면책
 

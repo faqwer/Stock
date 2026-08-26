@@ -20,6 +20,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { isTradingDay, kstParts } from '../engine/calendar.mjs'
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
@@ -1674,6 +1675,156 @@ console.log('\nrollover-lines CLI 데몬 가드')
 }
 
 // ---------------------------------------------------------------------------
+// 재배치 ↔ 데몬 기동 상호 배제 (2026-08-26 O-5 · race:)
+//
+// E-1 이 "데몬 가동 중 재배치" 를 닫았고 여기는 그 역방향이다. GUI 의 rolloverBusy 는
+// in-process 플래그라 `node scripts/rollover-lines.mjs` 를 보지 못한다.
+// ---------------------------------------------------------------------------
+console.log('\n재배치 ↔ 데몬 기동 상호 배제 (rollover.pid)')
+{
+  const pidModUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemonPid.mjs')).href
+
+  // 임시 STOCK_ROOT 에서 돌린다 — 리포 루트로 두면 실제 state/rollover.pid 를 만든다.
+  const runPidScenario = (body) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'rollover-lock-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const script = `import(${JSON.stringify(pidModUrl)}).then((m) => { ${body} })`
+    try {
+      const r = spawnSync(process.execPath, ['-e', script], {
+        env: { ...process.env, STOCK_ROOT: dataRoot },
+        encoding: 'utf8',
+      })
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  check('★ 재배치 락을 잡으면 runningRolloverPid 가 그 pid 를 본다 · release 하면 사라진다', () => {
+    const r = runPidScenario(
+      'const before = m.runningRolloverPid();' +
+        'const release = m.acquireRolloverLock();' +
+        'const during = m.runningRolloverPid();' +
+        'release();' +
+        'const after = m.runningRolloverPid();' +
+        'console.log(JSON.stringify({ before, during, after, pid: process.pid }))',
+    )
+    assert.equal(r.code, 0, `시나리오가 실패했다: ${r.out}`)
+    const v = JSON.parse(r.out)
+    assert.equal(v.before, 0, '락이 없는데 pid 가 나왔다')
+    assert.equal(v.during, v.pid, `락을 잡았는데 안 보인다 (${v.during})`)
+    assert.equal(v.after, 0, 'release 후에도 락이 남았다')
+  })
+
+  check('★★ stale 락(죽은 pid)은 무시한다 — 크래시가 남긴 파일이 아침 기동을 막으면 안 된다', () => {
+    // 이 축에서 fail-closed 는 오답이다: 막는 대상이 몇 초짜리 작업인데 대가가 하루치 손절 감시다.
+    const r = runPidScenario(
+      "const fs = require('node:fs'), path = require('node:path');" +
+        "fs.writeFileSync(path.join(process.env.STOCK_ROOT, 'state', 'rollover.pid'), '999999');" +
+        'console.log(JSON.stringify({ pid: m.runningRolloverPid() }))',
+    )
+    assert.equal(r.code, 0, `시나리오가 실패했다: ${r.out}`)
+    assert.equal(JSON.parse(r.out).pid, 0, 'stale 락을 살아 있는 것으로 봤다')
+  })
+
+  check('★★ 데몬은 자기 락을 쓴 뒤에 재배치를 확인한다 (write-then-check 순서)', () => {
+    // 순서가 뒤집히면 두 쪽이 "상대가 없다" 고 동시에 판단하는 창이 남는다.
+    const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+    const call = src.indexOf('  acquireLock()' + String.fromCharCode(10))
+    const check2 = src.indexOf('  refuseIfRolloverRunning()')
+    assert.ok(call > 0, 'acquireLock() 호출이 없다')
+    assert.ok(check2 > 0, '데몬이 재배치 락을 확인하지 않는다')
+    assert.ok(call < check2, 'acquireLock 보다 먼저 확인한다 — 순서가 뒤집혔다')
+  })
+
+  check('★ 재배치도 자기 락을 먼저 쓴다 · --preview 는 락을 만들지 않는다', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs'), 'utf8')
+    const acquire = src.indexOf('acquireRolloverLock()')
+    const probe = src.indexOf('runningDaemonPid()')
+    assert.ok(acquire > 0 && probe > 0, '락/프로브 호출이 없다')
+    assert.ok(acquire < probe, '데몬을 먼저 보고 락을 쓴다 — 순서가 뒤집혔다')
+    assert.match(src, /if \(!PREVIEW\)/, '--preview 가 락을 쓴다 — 저장하지 않는 실행은 경합이 없다')
+  })
+
+  check('★ GUI 기동 게이트도 파일 락을 본다 (rolloverBusy 훅이 못 보는 CLI 경로)', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+    assert.match(src, /liveRolloverPidFromFile/, 'GUI 가 rollover.pid 를 보지 않는다')
+    assert.match(src, /reason: '재배치 실행 중'/, 'checkStartBlocked 가 사유를 내지 않는다 — 배너에 안 뜬다')
+  })
+
+  check('★★ 살아 있는 남의 락은 덮지 않는다 — 덮으면 먼저 끝난 쪽이 남의 락을 지운다', () => {
+    // 이 케이스가 막는 것: GUI 버튼과 CLI 재배치가 겹칠 때 먼저 끝난 쪽의 release 가
+    // 소유자 검사를 통과해 unlink → 아직 도는 재배치가 무방비가 되고 그 창에 데몬이 뜬다.
+    const r = runPidScenario(
+      "const fs = require('node:fs'), path = require('node:path');" +
+        // 부모(test-gate)의 pid 는 확실히 살아 있다
+        `fs.writeFileSync(path.join(process.env.STOCK_ROOT, 'state', 'rollover.pid'), '${process.pid}');` +
+        'let threw = false;' +
+        'try { m.acquireRolloverLock() } catch { threw = true }' +
+        "const kept = fs.readFileSync(path.join(process.env.STOCK_ROOT, 'state', 'rollover.pid'), 'utf8');" +
+        'console.log(JSON.stringify({ threw, kept }))',
+    )
+    assert.equal(r.code, 0, `시나리오가 실패했다: ${r.out}`)
+    const v = JSON.parse(r.out)
+    assert.ok(v.threw, '살아 있는 락을 덮어썼다')
+    assert.equal(v.kept, String(process.pid), '남의 락이 지워졌다')
+  })
+
+  check('★ 나이 상한을 넘은 락은 무시한다 (Windows 강제 종료는 exit 훅을 안 태운다)', () => {
+    // pid 가 살아 있어도(재사용 포함) 10분 넘은 재배치 락은 없는 것으로 본다 — 재배치는 수초다.
+    const r = runPidScenario(
+      "const fs = require('node:fs'), path = require('node:path');" +
+        "const f = path.join(process.env.STOCK_ROOT, 'state', 'rollover.pid');" +
+        `fs.writeFileSync(f, '${process.pid}');` +
+        'const old = Date.now() / 1000 - 11 * 60;' +
+        'fs.utimesSync(f, old, old);' +
+        'console.log(JSON.stringify({ pid: m.runningRolloverPid() }))',
+    )
+    assert.equal(r.code, 0, `시나리오가 실패했다: ${r.out}`)
+    assert.equal(JSON.parse(r.out).pid, 0, '11분 된 락을 살아 있는 것으로 봤다')
+  })
+
+  check('★★ 데몬은 재배치 락을 보면 실제로 기동을 거부한다 (행위 · 순서 검사와 별개)', () => {
+    const daemonUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href
+    const dataRoot = mkdtempSync(join(tmpdir(), 'daemon-refuse-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeFileSync(join(dataRoot, 'state', 'rollover.pid'), String(process.pid))
+    try {
+      const script =
+        `import(${JSON.stringify(daemonUrl)}).then((m) => {` +
+        'let msg = null;' +
+        'try { m.refuseIfRolloverRunning() } catch (e) { msg = e.message }' +
+        'console.log("REFUSE_RESULT " + JSON.stringify({ msg }));' +
+        'process.exit(0)' +
+        '})'
+      const r = spawnSync(process.execPath, ['-e', script], {
+        env: { ...process.env, STOCK_ROOT: dataRoot },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      const line = `${r.stdout ?? ''}`.split(/\r?\n/).find((l) => l.startsWith('REFUSE_RESULT '))
+      assert.ok(line, `결과 줄이 없다 (stdout: ${r.stdout} / stderr: ${r.stderr})`)
+      const { msg } = JSON.parse(line.slice('REFUSE_RESULT '.length))
+      assert.ok(msg, '재배치 락이 있는데 기동을 허용했다')
+      assert.match(msg, /재배치가 실행 중/, `사유가 다르다: ${msg}`)
+      assert.match(msg, /rollover\.pid/, '무엇을 확인해야 하는지 알려주지 않는다')
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  check('pid 락 판독의 소유자는 engine/daemonPid.mjs 하나다 (사본 금지 · O-5 ④)', () => {
+    const fc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'fetch-candles.mjs'), 'utf8')
+    assert.doesNotMatch(fc, /export function runningDaemonPid/, 'fetch-candles 가 아직 소유한다')
+    assert.match(fc, /from '\.\.\/engine\/daemonPid\.mjs'/, 'fetch-candles 가 새 모듈을 쓰지 않는다')
+    for (const f of ['premarket.mjs', 'rollover-lines.mjs', 'track-signals.mjs', 'fetch-market-pulse.mjs']) {
+      const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', f), 'utf8')
+      assert.match(src, /from '\.\.\/engine\/daemonPid\.mjs'/, `${f} 가 옛 경로를 쓴다`)
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
 // 자식 출력 캡처는 뒤를 남긴다 (2026-08-26 후보 O-1)
 //
 // premarket.mjs의 PREMARKET_RESULT 마커는 stdout **맨 끝**에 있다. 상한 초과 시 앞을
@@ -1787,16 +1938,32 @@ console.log('\napply-plan entry.maxPrice 정합성 검증 (spawn)')
     assert.match(r.out, /minPrice/, `사유가 없다: ${r.out}`)
   })
 
-  check('maxPrice가 비수치면 거부한다 (없애려면 필드를 빼야 한다)', () => {
+  check('maxPrice가 비수치면 거부한다', () => {
     const r = runApply({ maxPrice: 'abc' })
     assert.notEqual(r.code, 0, `거부해야 한다 (${r.out})`)
     assert.match(r.out, /숫자여야 함/, `사유가 없다: ${r.out}`)
   })
 
-  check('maxPrice가 없는 계획은 종전대로 통과한다 (선택 필드 · 회귀 방지)', () => {
+  check('★ maxPrice 누락은 거부한다 (2026-08-26 O-5 — 필수 승격 · minPrice와 같은 취급)', () => {
     const r = runApply({})
-    assert.equal(r.code, 0, `exit 0이어야 한다 (실제: ${r.code} · ${r.out})`)
-    assert.ok(r.saved, '계획이 저장되지 않았다')
+    assert.notEqual(r.code, 0, `거부해야 한다 (${r.out})`)
+    assert.match(r.out, /entry\.maxPrice/, `사유가 없다: ${r.out}`)
+    assert.equal(r.saved, false, '거부했는데 저장됐다')
+  })
+
+  check('★ maxPrice가 1차 익절가 이상이면 거부한다 (진입 즉시 익절 · minPrice↔stopLoss와 대칭)', () => {
+    // tp1 = 80,500. 상한이 그 위면 그 가격에 산 순간 익절 조건이 이미 성립한다.
+    const r = runApply({ maxPrice: 81_000 })
+    assert.notEqual(r.code, 0, `거부해야 한다 (${r.out})`)
+    assert.match(r.out, /1차 익절가/, `사유가 없다: ${r.out}`)
+  })
+
+  check('★ trade-strategist 프롬프트가 maxPrice 규칙을 갖는다 (프롬프트는 코드보다 조용히 낡는다)', () => {
+    // 필수 승격의 진짜 비용은 여기다 — LLM 경로가 이 필드를 안 채우면 브리핑 재개 날
+    // 계획이 통째로 거부된다. 룰 경로만 보고 승격하면 몇 주 뒤에 발현한다.
+    const md = readFileSync(join(REPO_ROOT_PATH, '.claude', 'agents', 'trade-strategist.md'), 'utf8')
+    assert.match(md, /entry\.maxPrice/, '프롬프트에 maxPrice 규칙이 없다')
+    assert.match(md, /BREAKOUT/, 'BREAKOUT 예외(triggerPrice 기준)가 없다')
   })
 }
 

@@ -27,11 +27,11 @@
  * 캔들만 로컬에 채워 보려면 정산 한 판을 통째로 돌릴 수는 없다.
  */
 
-import { existsSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 import { kstParts } from '../engine/calendar.mjs'
 import { candleRows } from '../engine/mirror/map.mjs'
+import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
 
 // ---------------------------------------------------------------------------
@@ -125,31 +125,6 @@ export function cliTargets(tickers) {
     if (!out.has(k)) out.set(k, { ticker: k, name: null })
   }
   return [...out.values()]
-}
-
-// ---------------------------------------------------------------------------
-// 데몬 가드 — 손절 감시와 KIS 예산을 나눠 쓰지 않는다
-// ---------------------------------------------------------------------------
-
-/**
- * 살아 있는 데몬의 pid (없으면 0). `scripts/premarket.mjs` 의 같은 검사와 동형이다.
- * `EPERM` 은 "다른 사용자 소유로 **존재함**" 이므로 살아 있는 것이다 — `ESRCH` 만 stale.
- */
-/**
- * 살아 있는 데몬의 pid (없으면 0). `scripts/track-signals.mjs` 도 이 가드를 쓴다 —
- * KIS rate limiter 가 프로세스 단위라 장후 스크립트는 전부 같은 판정을 해야 한다.
- */
-export function runningDaemonPid() {
-  const pidFile = statePath('daemon.pid')
-  if (!existsSync(pidFile)) return 0
-  const pid = Number(String(readFileSync(pidFile, 'utf8')).trim())
-  if (!Number.isInteger(pid) || pid <= 0) return 0
-  try {
-    process.kill(pid, 0) // 존재 확인만 (신호 X)
-    return pid
-  } catch (e) {
-    return e?.code === 'EPERM' ? pid : 0
-  }
 }
 
 // ---------------------------------------------------------------------------

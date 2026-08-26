@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 import { acquireAccountLock } from './accountLock.mjs'
 import { canOpenNewPosition, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
+import { runningRolloverPid } from './daemonPid.mjs'
 import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // 계좌 잠금 거부 메시지에 홀더의 데이터 루트를 싣는다 — 이 잠금이 존재하는 이유가
 // "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
@@ -195,6 +196,26 @@ function acquireLock() {
     release()
     process.exit(0)
   })
+}
+
+/**
+ * 익일 라인 재배치가 도는 중이면 기동하지 않는다 (백로그 O-5 · `race:`).
+ *
+ * **`acquireLock()` 다음에 부른다 — 순서가 규칙이다.** 우리 `daemon.pid` 를 먼저 쓰고 상대를
+ * 확인해야, 두 쪽이 "상대가 없다" 고 동시에 판단하는 창이 사라진다(재배치도 같은 순서로
+ * `rollover.pid` 를 먼저 쓴다). 재배치가 `positions.json` 을 읽고 쓰는 사이에 데몬이 뜨면
+ * 틱마다의 read-modify-write 가 **손절선 상향을 통째로 덮는다** — 조용히 사라지는 형태다.
+ *
+ * GUI 에도 같은 검사가 있지만(`checkStartBlocked`), 그것만으로는 `node engine/daemon.mjs`
+ * 한 줄이 규칙을 우회한다. 여기서 던지면 `acquireLock` 이 걸어 둔 exit 훅이 pid 락을 지운다.
+ */
+export function refuseIfRolloverRunning() {
+  const pid = runningRolloverPid()
+  if (pid) {
+    throw new Error(
+      `익일 라인 재배치가 실행 중이다 (pid ${pid}). 지금 기동하면 포지션 파일을 덮어써 손절선 상향이 유실된다 — 완료 후 다시 시도하십시오. state/rollover.pid 확인.`,
+    )
+  }
 }
 
 /**
@@ -1286,6 +1307,7 @@ async function main() {
       : '⚠️  카카오 알림: 미설정 — 매매 알림이 발송되지 않습니다 (.env의 KAKAO_* 확인)',
   )
   acquireLock()
+  refuseIfRolloverRunning()
   acquireAccountLockOrExit()
   daemonStartedAt = new Date().toISOString()
   writeHeartbeat()
