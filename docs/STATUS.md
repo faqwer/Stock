@@ -71,7 +71,7 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 ### O-5 — 리뷰 후속 4건 (2026-08-26)
 
-스펙 [`archive/WORK-2026-08-26-o5-review-followups.md`](archive/WORK-2026-08-26-o5-review-followups.md).
+`1477a65` — 스펙 [`archive/WORK-2026-08-26-o5-review-followups.md`](archive/WORK-2026-08-26-o5-review-followups.md).
 직전 커밋(`c7e4097`)의 리뷰가 백로그로 넘긴 권고를 처리했다.
 
 - **`entry.maxPrice` 필수 승격 — 코드·프롬프트·문서 3곳 동시.** 착수 조사에서 **직전 리뷰가
