@@ -71,7 +71,7 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 ### O-3 — 실측으로 전제가 반박돼 닫혔다 (2026-08-26 · **코드 변경 없음**)
 
-스펙 [`archive/WORK-2026-08-26-o3-process-tree-kill.md`](archive/WORK-2026-08-26-o3-process-tree-kill.md).
+`23183a2` — 스펙 [`archive/WORK-2026-08-26-o3-process-tree-kill.md`](archive/WORK-2026-08-26-o3-process-tree-kill.md).
 
 백로그는 *"타임아웃이 걸리면 `premarket.mjs` 만 죽고 `spawnSync` 손자는 Windows 에서 계속
 돈다"* 고 적었다. **착수 전 실측에서 세 조건 모두 재현되지 않았다** — 부모 `node` · 부모
