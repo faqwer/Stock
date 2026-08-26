@@ -71,7 +71,7 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 ### 후보 P — 전제 셋이 전부 무너져 닫혔다 (2026-08-26 · **코드 변경 없음**)
 
-스펙 [`archive/WORK-2026-08-26-p-gui-quote-ipc.md`](archive/WORK-2026-08-26-p-gui-quote-ipc.md).
+`b97a543` — 스펙 [`archive/WORK-2026-08-26-p-gui-quote-ipc.md`](archive/WORK-2026-08-26-p-gui-quote-ipc.md).
 사용자 결정: *"코드 없이 닫는다"*.
 
 백로그는 *"GUI 상세의 현재가는 스냅샷 기준값이라 KIS 를 IPC 로 불러야 한다"* 고 적었다.
