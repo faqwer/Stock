@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업: 미정 — 사용자가 고른다.** 후보는 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) 에 있다.
+> **다음 작업: 전략 엔진 트랙 (2026-08-26 사용자 선택).** 검수 문서 → [`docs/WORK-2026-08-26-strategy-catalog-review.md`](docs/WORK-2026-08-26-strategy-catalog-review.md). **아직 스펙이 아니다** — 확정된 것은 **변동성돌파 2전략 분리(LW+ORB) · 다전략 병행 · 월간 우선 착수 · `paper` 검증**이고, 나머지는 그 문서 §4 에 있다. 다른 후보는 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) 에 있다.
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >

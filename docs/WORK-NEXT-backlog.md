@@ -7,7 +7,13 @@
 
 ## 📌 지금 상태 — 다음 세션이 먼저 읽을 것 (2026-08-26)
 
-**진행 중인 작업 없음.** 2026-08-26 에 네 건이 종결됐다(**후보 P·O-3 은 코드 변경 없이** 닫혔다) —
+**진행 중: 전략 엔진 트랙 — 검수 단계** (2026-08-26 사용자 선택). `TradingStrategy.md` 를
+정식 요구사항으로 승격하기 위한 검수를 마쳤다 →
+[`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md).
+**아직 스펙이 아니다.** 원문 수정 제안 10건을 사용자가 확정해야 `trading-planner` 가 착수한다.
+**후보 W 와 배선이 겹친다**(둘 다 `plan.candidates` 에 지표 탑재를 요구) — 함께 설계한다.
+
+그 앞의 종결 이력: 2026-08-26 에 네 건이 종결됐다(**후보 P·O-3 은 코드 변경 없이** 닫혔다) —
 **후보 P**(GUI 상세 현재가 IPC · 아래 후보 P 절 · 전제 셋이 전부 무너졌다) · **O-3**(아래 후보 O 절) ·
 **XS 4건 묶음**(`c7e4097` ·
 E-1 CLI 데몬 가드 · J `entry.maxPrice` 배선 · O-1 출력 캡처 · O-2 `STAGE_GAP_MS` 파생) 과
@@ -445,7 +451,7 @@ GUI 전략 관리가 `운용 원칙 · 전략 관리` 탭으로.
 | 항목 | 위치 | 값 |
 |------|------|-----|
 | 저가주·초고가주 제외 | `scripts/screen-candidates.mjs:32-33` | 3,000원 ~ 1,000,000원 |
-| 유동성(일 거래대금) | `scripts/screen-candidates.mjs:34` | 50억 이상 |
+| 유동성(일 거래대금) | `scripts/screen-candidates.mjs:34` | ⚠️ **선언만 있고 필터로 쓰이지 않는다** (2026-08-26 실측) — `filterByRegime` 은 이평 이격만 보고, `tradeValueRaw` 는 `scoreForRegime` 의 `log10` 정렬 가중치에만 들어간다. 그런데 출력 JSON 의 `filters.minDailyTradeValueKRW` 에는 50억이 실려 나가 **적용된 것처럼 보인다.** 설정으로 노출하기 전에 수선해야 한다(XS). 근거: [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) 부록 |
 | 국면 판정 임계값 | `scripts/decide-regime.mjs:48` `REGIME_TABLE` | 이평 이격·상회일수 조합 |
 | 재무 등급 컷 | `fundamental-analyst` 프롬프트 | D등급 제외 |
 | 거래량 지표(RVOL 등) | 계산은 하되 **저장하지 않는다** | — |
