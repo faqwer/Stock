@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업: 전략 엔진 트랙 (2026-08-26 사용자 선택).** 검수 문서 → [`docs/WORK-2026-08-26-strategy-catalog-review.md`](docs/WORK-2026-08-26-strategy-catalog-review.md). **아직 스펙이 아니다** — 확정된 것은 **변동성돌파 2전략 분리(LW+ORB) · 다전략 병행 · 월간 우선 착수 · `paper` 검증**이고, 나머지는 그 문서 §4 에 있다. 다른 후보는 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md) 에 있다.
+> **다음 작업: 스펙 ② 리뷰 2회차부터 (2026-08-26).** 파일 → [`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md) (상태 `대기(리뷰 2회차)`). 1회차 차단 10건 반영·§11-B 안-2 시가 기준 확정 완료. **`code-reviewer` 를 좁은 범위로 부른다 — §11-B-1(`currentPrice` 조회 규약 3단: positions.json → KIS → 원금 fallback) · §11-B-2(요동 완화가 ③ 월경계 트리거 인터페이스 조건).** 통과하면 ② 스펙 마감 후 **스펙 ③ 월간 트랙** 착수. 5단계 분해와 다른 후보는 검수 문서 §6 · [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >
