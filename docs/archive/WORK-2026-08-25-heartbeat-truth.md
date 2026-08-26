@@ -1,7 +1,7 @@
 # 하트비트를 진실하게 — `last_seen_at` 이 tick 생존을 말하게 한다 (크기 XS~S)
 
 **상태:** 진행 · **착수:** 2026-08-25
-**발견:** [E-5 리뷰](archive/WORK-2026-08-25-getprice-timeout.md) §1 정정
+**발견:** [E-5 리뷰](../archive/WORK-2026-08-25-getprice-timeout.md) §1 정정
 
 ---
 

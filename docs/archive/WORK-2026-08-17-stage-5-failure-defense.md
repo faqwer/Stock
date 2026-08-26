@@ -1,6 +1,6 @@
 # WORK — 단계 5: 2단계 장애 방어
 
-> **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §9.1 (PC가 꺼지면 손절이 안 걸린다 · 이 시스템 최대의 위험) · §11-4 (하트비트 단절 판정 기준 N · 2단계 경보 채택 여부) · §12 단계 5 · [`ARCHITECTURE.md`](ARCHITECTURE.md) §7 (카톡 알림 · 기존 인프라)
+> **상위 설계:** [`SystemDesign.md`](../SystemDesign.md) §9.1 (PC가 꺼지면 손절이 안 걸린다 · 이 시스템 최대의 위험) · §11-4 (하트비트 단절 판정 기준 N · 2단계 경보 채택 여부) · §12 단계 5 · [`ARCHITECTURE.md`](../ARCHITECTURE.md) §7 (카톡 알림 · 기존 인프라)
 > **선행 단계:** 단계 4 (전략 테이블화) 종결. 이 단계는 **하트비트 미러**(단계 1)와 **카톡 인프라**(`engine/notify/kakao.mjs`)에 얹는다 — 매매 로직과는 독립이다.
 > **작성:** 2026-08-17 · **기획자:** trading-planner
 > **상태:** ✅ **종결 (2026-08-18)** — S1·S2 완료·실측 전건 통과(§⑥) · **S3 는 ⑧-5 리서치 결과로 취소**(가격 조건 주문이 KIS 에 없다 · 아래 §⑧-5) · **규모:** M (S1 XS + S2 M · S3 미실행)
@@ -26,7 +26,7 @@
 
 **CLAUDE.md 확정 결정 재확인 (재추론 금지):**
 
-- **`replica identity full`을 걸지 마라** (CLAUDE.md 함정). 이 단계는 Realtime을 건드리지 않지만, 감시자용 인덱스나 트리거를 추가할 때 이 원칙을 위반하는 마이그레이션이 나오지 않도록 selftest 절 [4](FORBIDDEN 목록)에 새 테이블·publication이 없는지 재확인한다.
+- **`replica identity full`을 걸지 마라** (CLAUDE.md 함정). 이 단계는 Realtime을 건드리지 않지만, 감시자용 인덱스나 트리거를 추가할 때 이 원칙을 위반하는 마이그레이션이 나오지 않도록 selftest 절 [4] FORBIDDEN 목록에 새 테이블·publication이 없는지 재확인한다.
 - **하트비트 필드는 단계 4에서 `active_strategy_key`까지 확정됐다.** 감시자는 이 컬럼을 알 필요가 없다 — `last_seen_at`만 본다.
 
 ---
@@ -488,7 +488,7 @@ S1 결과에 따라 스코프 확정. 지원 미확인 시 이 세션 자체를 
 **S1 착수 시점:**
 
 ```
-> **다음 작업:** **이행 단계 5 — S1(리서치)** — [`WORK-2026-08-17-stage-5-failure-defense.md`](docs/WORK-2026-08-17-stage-5-failure-defense.md).
+> **다음 작업:** **이행 단계 5 — S1(리서치)** — [`WORK-2026-08-17-stage-5-failure-defense.md`](WORK-2026-08-17-stage-5-failure-defense.md).
 > §⑧ 실호출 확인 5항목(pg_cron·pg_net 무료 티어 · Vault · 카톡 REST · KIS 모의 스톱)을 사용자가 실행하고
 > §③에 답 반영. 코드 변경 0 · 문서만. 크기 XS · trading-planner 담당(사용자 실측 대기).
 > S1 종료 후 S2(v7 마이그레이션 + 능동 경보)로 진행. S3(백스톱)는 §⑧-5 결과 조건부.

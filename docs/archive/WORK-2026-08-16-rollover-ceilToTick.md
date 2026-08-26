@@ -1,6 +1,6 @@
 # 후보 N — `rollover-lines` 익절가 호가단위 적용
 
-**상태:** 진행 중 · **갱신:** 2026-08-16 · **규모:** XS · **원류:** [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) §후보 N
+**상태:** 진행 중 · **갱신:** 2026-08-16 · **규모:** XS · **원류:** [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) §후보 N
 
 ---
 

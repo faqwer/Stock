@@ -1,7 +1,7 @@
 # O-5 — XS 4건 묶음 리뷰가 남긴 권고 4건
 
-**상태:** 완료 (2026-08-26) · **착수:** 2026-08-26 · **출처:** [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 후보 O-5
-· **선행 작업:** [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md) (`c7e4097`)
+**상태:** 완료 (2026-08-26) · **착수:** 2026-08-26 · **출처:** [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) 후보 O-5
+· **선행 작업:** [`archive/WORK-2026-08-26-xs-quartet.md`](../archive/WORK-2026-08-26-xs-quartet.md) (`c7e4097`)
 
 리뷰어가 차단이 아니라고 판단해 넘긴 4건. **넷 중 셋은 XS 지만 ③은 새 잠금이라 S 다.**
 

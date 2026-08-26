@@ -941,7 +941,7 @@ curl -s https://stock-faqwer.vercel.app/assets/<번들>.js | grep -c "경고·�
 **"다음 작업" 첫 줄 다음에 삽입할 블록:**
 
 ```
-> **후속 스펙 확정 (2026-08-11): [`WORK-2026-08-11-mobile-web-viewer.md`](docs/WORK-2026-08-11-mobile-web-viewer.md) — 단계 2.**
+> **후속 스펙 확정 (2026-08-11): [`WORK-2026-08-11-mobile-web-viewer.md`](WORK-2026-08-11-mobile-web-viewer.md) — 단계 2.**
 > - 하트비트 판정 안 A (60초 단일 임계, 배지 + 배너)
 > - 웹 위치: `web/` 신설 안 함. `frontend/`를 개편하되 **`src/`는 전면 재작성** — 이관 대상은 값 2건(면책 문구 · 3테마 CSS 변수 값)뿐
 > - `frontend/api/quote.ts`(KIS 서버리스 프록시) 폐기 — 재설계 원칙("KIS 앱키 로컬 국한") 위배

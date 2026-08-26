@@ -1,6 +1,6 @@
 # 후보 T-1c — 보유·포착 통합 보드 (2단 · 좌 리스트 / 우 상세)
 
-**상태:** 완료 · **크기:** M(세션 2개) · **담당:** `trading-engineer`(세션 1) · `dashboard-designer`(세션 2) · **작성:** 2026-08-19 · **선행:** [T-1b](archive/WORK-2026-08-19-track-record-strategy-and-chart.md) 완료
+**상태:** 완료 · **크기:** M(세션 2개) · **담당:** `trading-engineer`(세션 1) · `dashboard-designer`(세션 2) · **작성:** 2026-08-19 · **선행:** [T-1b](../archive/WORK-2026-08-19-track-record-strategy-and-chart.md) 완료
 
 ---
 

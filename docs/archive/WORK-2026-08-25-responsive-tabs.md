@@ -1,7 +1,7 @@
 # 후보 V — 웹·GUI 반응형 탭 재배치
 
 **상태:** 진행 · **착수:** 2026-08-25 · **크기:** M~L
-**원 백로그:** [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 후보 V (2026-08-19 사용자 요청)
+**원 백로그:** [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) 후보 V (2026-08-19 사용자 요청)
 
 ---
 

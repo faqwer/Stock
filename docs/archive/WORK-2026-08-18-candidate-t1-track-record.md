@@ -1,6 +1,6 @@
 # 후보 T-1 — 전략 성과 (Track Record) 화면
 
-**상태:** **완료** (세션 1~4 · 전부 `code-reviewer` 통과 · 2026-08-19) · **크기:** M(세션 4개) · **담당:** `dashboard-designer` (주) · **작성:** 2026-08-18 · **개정:** 2026-08-18 (C-1·C-2·C-3 확정, 월별 표 신설) · **출처 백로그:** [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) §후보 T-1
+**상태:** **완료** (세션 1~4 · 전부 `code-reviewer` 통과 · 2026-08-19) · **크기:** M(세션 4개) · **담당:** `dashboard-designer` (주) · **작성:** 2026-08-18 · **개정:** 2026-08-18 (C-1·C-2·C-3 확정, 월별 표 신설) · **출처 백로그:** [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) §후보 T-1
 
 ---
 
@@ -559,9 +559,9 @@ TrackRecordCard  ← 신규 (여기 안에 요약·30일·곡선·표·월별표
 
 ## 11. 참조
 
-- [`docs/WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) §후보 T-1 (백로그 요약)
-- [`docs/SystemDesign.md`](SystemDesign.md) §4.2(신뢰 경계), §7.2(모바일 웹), §11(민감정보 · 스냅샷 규약)
-- [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) §6(리스크·실현손익)
+- [`docs/WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) §후보 T-1 (백로그 요약)
+- [`docs/SystemDesign.md`](../SystemDesign.md) §4.2(신뢰 경계), §7.2(모바일 웹), §11(민감정보 · 스냅샷 규약)
+- [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) §6(리스크·실현손익)
 - `engine/executor.mjs:143` — `applyPendingFill` (실현손익 계산 원천)
 - `scripts/settle-day.mjs:109` — `estimateRealized` (정산 집계 규약 · 취득원가 가중평균 % 정의)
 - `engine/daemon.mjs:1029` — `establishBaseEquity` (일일 리스크 축의 분모 · §1.2.1 표 반려 근거)

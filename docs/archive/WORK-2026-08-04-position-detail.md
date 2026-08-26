@@ -248,7 +248,7 @@ createSeriesMarkers(series, [{ time, position: 'belowBar', shape: 'arrowUp', col
 
 dev 서버 모듈 변환(전부 200)과 dev `/api/quote` 정상 응답까지는 이미 확인했다.
 
-**리뷰(`code-reviewer`): 차단 0건.** `live:`(risk·executor diff 0) · `ratelimit:`(신규 `setInterval` 0, TTL A-4대로) · `stoploss:`(null이면 선 생략 + 경고) · `guess:`(v5 API 정확) · `secret:`(env 주입이 클라이언트 번들에 미포함, 금액 신규 노출 0) 전부 확인. 권고 중 `bug:` 2건(관심종목에 부적절한 손절 경고 문구, 항상 렌더되던 "더보기")과 정리 3건(타입 중복, 라벨 중복, 직렬화 의존키)을 반영했다. 잔여 권고는 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 후보 H.
+**리뷰(`code-reviewer`): 차단 0건.** `live:`(risk·executor diff 0) · `ratelimit:`(신규 `setInterval` 0, TTL A-4대로) · `stoploss:`(null이면 선 생략 + 경고) · `guess:`(v5 API 정확) · `secret:`(env 주입이 클라이언트 번들에 미포함, 금액 신규 노출 0) 전부 확인. 권고 중 `bug:` 2건(관심종목에 부적절한 손절 경고 문구, 항상 렌더되던 "더보기")과 정리 3건(타입 중복, 라벨 중복, 직렬화 의존키)을 반영했다. 잔여 권고는 [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) 후보 H.
 
 ## 검증 절차 (구현자가 순서대로 실행)
 

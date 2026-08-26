@@ -1,6 +1,6 @@
 # 후보 T-1b — 전략별 성과 필터 + 차트 축·십자선 툴팁
 
-**상태:** **완료** (세션 1~2 · 전부 `code-reviewer` 통과 · 실기기 실측 완료 · 2026-08-19) · **크기:** M(세션 2개) · **담당:** `dashboard-designer` · **작성:** 2026-08-19 · **선행:** [후보 T-1](archive/WORK-2026-08-18-candidate-t1-track-record.md) 완료
+**상태:** **완료** (세션 1~2 · 전부 `code-reviewer` 통과 · 실기기 실측 완료 · 2026-08-19) · **크기:** M(세션 2개) · **담당:** `dashboard-designer` · **작성:** 2026-08-19 · **선행:** [후보 T-1](../archive/WORK-2026-08-18-candidate-t1-track-record.md) 완료
 
 ---
 

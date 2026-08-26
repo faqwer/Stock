@@ -1,6 +1,6 @@
 # WORK — 주문 API 타임아웃
 
-> **상위 설계:** [`ARCHITECTURE.md`](ARCHITECTURE.md) §5.2 (주문 엔드포인트) · §6.1 (판정 우선순위 — 손절 우선) · §6.2 (멱등성) · [`SystemDesign.md`](SystemDesign.md) §4.4 (현금 현물만)
+> **상위 설계:** [`ARCHITECTURE.md`](../ARCHITECTURE.md) §5.2 (주문 엔드포인트) · §6.1 (판정 우선순위 — 손절 우선) · §6.2 (멱등성) · [`SystemDesign.md`](../SystemDesign.md) §4.4 (현금 현물만)
 > **성격:** POST 3건(`buy`·`sell`·`cancel`)에 타임아웃을 붙인다. 리스크 로직·주문 스키마·`live` 스위치는 건드리지 않는다. 조회 경로(`getExecutions`·`getOrderableCash`·`getBalance` 등)의 타임아웃은 E-5 에서 이미 닫혔다.
 > **작성:** 2026-08-25 · **기획자:** trading-planner · **크기:** S (세션 1개)
 > **상태:** **스펙 확정 — 구현 대기** (2026-08-25) · **담당:** `trading-engineer` (구현) → `code-reviewer` (리뷰) → `git-release-manager` (사용자 요청 시 커밋)
@@ -535,7 +535,7 @@ node engine/daemon.mjs --dry-run
 
 **paper 계좌에서 실제 타임아웃을 재현하기 어렵다** — 인위적으로 하려면 방화벽 차단 등 위험이 크다. **회귀·mock 로 충분하다** 는 판단이며 실계정 검증은 회귀 통과 후 사용자와 상의해 결정한다.
 
-`live` 로 전환하기 전 이 스펙의 검증 상태를 [`docs/WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) "실운영 전 선결 과제"에 반영할지 사용자 판단.
+`live` 로 전환하기 전 이 스펙의 검증 상태를 [`docs/WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) "실운영 전 선결 과제"에 반영할지 사용자 판단.
 
 ---
 
@@ -566,12 +566,12 @@ node engine/daemon.mjs --dry-run
 
 **스펙 확정 후:**
 
-- [`docs/WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 후보 "주문 API 타임아웃" 줄에 이 파일 링크 추가, 상태를 "스펙 확정" 으로.
+- [`docs/WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) 후보 "주문 API 타임아웃" 줄에 이 파일 링크 추가, 상태를 "스펙 확정" 으로.
 - `CLAUDE.md` 최상단 "다음 작업" 링크를 이 파일로 교체 (**사용자 승인 후 수행**).
 
 **스펙 완료 후:**
 
 - ARCHITECTURE.md §5.2·§6.2·§4.3 갱신 (§⑤).
 - `.env.example` env 3개 추가 (§⑥).
-- [`docs/STATUS.md`](STATUS.md) "최근 작업 이력" 에 커밋 해시와 함께 등록 (직전 2건만 유지 규약).
-- 이 파일을 [`docs/archive/`](archive/) 로 이동.
+- [`docs/STATUS.md`](../STATUS.md) "최근 작업 이력" 에 커밋 해시와 함께 등록 (직전 2건만 유지 규약).
+- 이 파일을 [`docs/archive/`]() 로 이동.

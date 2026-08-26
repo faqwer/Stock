@@ -1,6 +1,6 @@
 # WORK — 감시자 "미기동 경보" (v8)
 
-> **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §9.1 (PC 가 꺼지면 손절이 안 걸린다) · [`archive/WORK-2026-08-16-stage-5-watchdog.md`](archive/WORK-2026-08-16-stage-5-watchdog.md) (v7 원본) · 짝: [`WORK-2026-08-18-auto-start.md`](WORK-2026-08-18-auto-start.md) §③-5
+> **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §9.1 (PC 가 꺼지면 손절이 안 걸린다) · [`archive/WORK-2026-08-17-stage-5-failure-defense.md`](archive/WORK-2026-08-17-stage-5-failure-defense.md) (v7 원본) · 짝: [`WORK-2026-08-18-auto-start.md`](WORK-2026-08-18-auto-start.md) §③-5
 > **성격:** v7 감시자 확장. 마이그레이션 1개 + 데몬 하트비트 필드 1개 + Edge Function 문구 분기. **엔진 리스크 로직 변경 없음** — 알림 경로만 넓힌다.
 > **작성:** 2026-08-18 · **기획자:** trading-planner · **크기:** XS (세션 1개)
 > **상태:** **완료(코드) · 부분 실측 통과 · 나머지 실측 대기** (2026-08-18) — 리뷰 재통과 차단 0, 회귀 215건(v7 173 + v8 42). **오늘 통과: 마이그레이션 실 DB 적용 · 컬럼 생성 · 감시자 발송 경로 활성(Edge Function·Vault·크론) · 무경보 로직 실증(dry_run·null·포지션 0종 3중 방어 하에 크론 다중 사이클 `stale_alerted_at` null 유지).** 나머지 4/6 항목(§⑤-1)은 실 데몬 부팅·포지션 자연 매매·정상 종료 뒤 익일 09:15 관찰 — 선행 조건은 §⑤-2

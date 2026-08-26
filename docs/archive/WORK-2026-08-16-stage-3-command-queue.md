@@ -1,6 +1,6 @@
 # WORK — 단계 3: 명령 큐 + 원격 STOP
 
-> **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §4.2(START/STOP 비대칭) · §5.3(명령 큐) · §6(데몬 프로토콜) · §9.3(STOP 반영 지연) · §12 단계 3
+> **상위 설계:** [`SystemDesign.md`](../SystemDesign.md) §4.2(START/STOP 비대칭) · §5.3(명령 큐) · §6(데몬 프로토콜) · §9.3(STOP 반영 지연) · §12 단계 3
 > **선행 단계:** 단계 2(모바일 웹 조회) · 단계 2.5(설치본 전환) — 둘 다 종결. 웹은 이미 authenticated 세션으로 Supabase를 읽고, 데몬은 이미 `service_role`로 push한다.
 > **작성:** 2026-08-16 · **기획자:** trading-planner
 > **상태:** 진행 중 · **규모:** M

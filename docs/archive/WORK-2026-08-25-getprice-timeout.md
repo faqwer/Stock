@@ -1,7 +1,7 @@
 # E-5 — `getPrice` 타임아웃 (크기 XS~S)
 
 **상태:** 진행 · **착수:** 2026-08-25
-**원 백로그:** [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 후보 E-5 (2026-08-20 T-1d S1 리뷰에서 발견)
+**원 백로그:** [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) 후보 E-5 (2026-08-20 T-1d S1 리뷰에서 발견)
 
 ---
 

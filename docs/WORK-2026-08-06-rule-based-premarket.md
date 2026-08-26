@@ -726,7 +726,7 @@ LLM 시절에는 `trade-strategist`가 §4.1 **범위 안에서** `params`를 �
 **planner는 `CLAUDE.md`를 직접 편집하지 않는다.** §8 결정 후 사용자가 최상단 요약 블록을 아래로 교체한다.
 
 ```markdown
-> **다음 작업:** [`docs/WORK-2026-08-06-rule-based-premarket.md`](docs/WORK-2026-08-06-rule-based-premarket.md) — 장전 브리핑 룰화(워크플로우 A → LLM 0회) + GUI 트리거. 6세션 분할, 세션 순서대로 진행하며 각 세션 후 중단 가능.
+> **다음 작업:** [`docs/WORK-2026-08-06-rule-based-premarket.md`](../docs/WORK-2026-08-06-rule-based-premarket.md) — 장전 브리핑 룰화(워크플로우 A → LLM 0회) + GUI 트리거. 6세션 분할, 세션 순서대로 진행하며 각 세션 후 중단 가능.
 >
 > **세션 1 (`trading-engineer`)** — ④ `build-plan.mjs` 신설 + 갭하락 진입 차단(`entry.minPrice`). 열 파일 4개.
 > **세션 2** — ① `decide-regime.mjs` + 경계 완충대. 과거 100일 재현으로 밴드 폭 확정. 열 파일 3개.
