@@ -17,6 +17,11 @@
 | `WORK-2026-08-06-rule-based-premarket.md` | 장전 룰화 (세션 6 남음) |
 | `WORK-2026-08-05-h-candidates.md` | 후보 H — 재판단 대상 |
 | `WORK-2026-08-12-premarket-two-stage-trigger.md` | 장전 브리핑 2단계 자동화 (T0 실측 대기 — 미착수) |
+| `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S2 선행 실측 대기) |
+| `WORK-2026-08-18-watchdog-not-started.md` | 감시자 v8 미기동 경보 (실측 4/6 대기) |
+| `WORK-2026-08-18-candidate-s-backstop.md` | 후보 S 예약주문 백스톱 — 🧊 **동결**(`live` 전환과 함께 깨운다) |
+| `T-4-market-thermometer-research.md` | 후보 T-4 조사 결과 — **진행하지 않기로 함**(재개 시 먼저 읽는다) |
+| `TradingStrategy.md` | 전략 규칙 원문 |
 | `WORK-NEXT-backlog.md` | 살아 있는 백로그 |
 
 **단계 1·2·2.5·3·4 스펙은 재설계 이후의 이행 경로다** — `WORK-2026-08-10-supabase-mirror.md`(단계 1 미러) · `WORK-2026-08-11-mobile-web-viewer.md`(단계 2 모바일 웹, S1~S10) · `WORK-2026-08-13-stage-2_5-installer.md`(단계 2.5 설치본 전환, S1~S5) · `WORK-2026-08-16-stage-3-command-queue.md`(단계 3 명령 큐 + 원격 STOP, S1~S3) · `WORK-2026-08-17-stage-4-strategies.md`(단계 4 전략 테이블화, S1~S3) · `WORK-2026-08-17-stage-5-failure-defense.md`(단계 5 장애 방어, S1~S2 · **S3 취소**). 여섯 다 **현행 설계와 어긋나지 않는다** — 아래 "재설계 이전 전제" 주의는 그보다 오래된 문서들에 대한 것이다.
