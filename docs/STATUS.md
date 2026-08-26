@@ -68,7 +68,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 ### tick 시간 예산 — 관심 루프에 상한을 준다 (2026-08-26)
 
-스펙 [`archive/WORK-2026-08-26-tick-budget.md`](archive/WORK-2026-08-26-tick-budget.md).
+`76dd031` — 스펙 [`archive/WORK-2026-08-26-tick-budget.md`](archive/WORK-2026-08-26-tick-budget.md).
 백로그의 "tick 워치독" 을 착수해 **설계를 바꿔** 닫았다.
 
 **착수 전 실측이 전제의 절반을 반박했다.** 백로그는 *"tick 전체는 여전히 무계다"* 라고
