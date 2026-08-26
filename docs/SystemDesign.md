@@ -200,14 +200,36 @@
 
 → **주식 위탁계좌 코드 화이트리스트**로 바꾼다. 목록 밖이면 기동을 거부한다. **KIS 계좌상품코드 체계는 실호출·문서 확인 필요** — 값을 추측해 넣지 않는다.
 
-**3층 — 주문 직전 하드 가드** ← 실제로 뚫려 있는 곳
+**3층 — 주문 직전 하드 가드** — **4항목 중 2건 완료 · 2건 남음 (2026-08-26 실측 정정)**
 
-현재 `order.mjs`는 `order-cash` 엔드포인트와 현금 매수/매도/취소 TR만 쓴다(구조상 안전). 그러나 **금액 검증이 없다.**
+> **⚠️ 이 절의 이전 서술("실제로 뚫려 있는 곳" · "주문 단계에서 다시 확인하지 않는다")은
+> 낡았다.** `engine/executor.mjs`의 `cashGate`가 그 확인을 이미 한다. 그대로 두면 다음 세션이
+> **이미 있는 것을 또 만들거나, 없는 구멍이 있다고 오판**한다.
 
-- **매수: `qty × price ≤ ord_psbl_cash`를 주문 직전에 강제한다.** 초과하면 주문을 보내지 않는다. **미수 발생의 실제 경로가 여기다** — 지금은 `build-plan`이 예산 분모로만 쓰고, 주문 단계에서 다시 확인하지 않는다.
-- **`ord_psbl_cash < 0`(이미 미수 상태)이면 신규 매수를 전면 중단**하고 카톡으로 알린다. 조회 로직은 이미 음수를 0으로 클램프하지 않는다(`scripts/test-cashfield.mjs:70`).
-- **매도: 수량 ≤ 보유 수량.** 초과 매도가 공매도로 흐르는 경로를 막는다.
-- **엔드포인트·`tr_id`·`ORD_DVSN` 화이트리스트를 상수로 고정한다.** 신용 주문 TR이나 파생 엔드포인트는 코드에 존재하지 않아야 한다 — 리뷰 게이트에만 의존하지 않는다.
+- ✅ **매수: `qty × price ≤ ord_psbl_cash`를 주문 직전에 강제한다.** — **구현됨**
+  (`engine/executor.mjs:55-73` `cashGate`). 매수 시그널마다 `getOrderableCash()`를 부르고,
+  `needed = ceil(qty × unit × 1.005)`(`CASH_RESERVE_RATIO` 0.5%)와 비교해 모자라면
+  `INSUFFICIENT_CASH`로 **주문을 보내지 않고 `trades.jsonl`에도 남기지 않는다.**
+  시장가는 `MARKET_SLIPPAGE_RATIO`(3%)를 얹어 계산한다(시장가는 `price`가 `null`이라
+  `evaluateEntry`가 `refPrice`를 넘겨준다). 조회 실패는 `CASH_CHECK_FAILED`로 **분리**한다 —
+  계획 결함(`INVALID_ORDER_AMOUNT`)과 섞으면 멀쩡한 API에서도 실패 스트릭이 차올라 신규
+  진입이 동결된다. **드라이런에서도 검사한다**(게이트 자체가 검증 대상).
+  인자 없이 호출한다 — `ord_psbl_cash`는 **계좌 단위 값**이라 종목·지정가를 넘기면
+  값은 같은데 조회만 실패할 수 있다(2026-07-29 실측).
+- ✅ **엔드포인트·`tr_id`·`ORD_DVSN` 화이트리스트를 상수로 고정한다.** — **구현됨**
+  (`engine/kis/order.mjs:45-49`). `TR_ID`는 현금 매수·매도·취소 **3종뿐**이고
+  `ORD_DVSN`은 `'00'`(지정가)·`'01'`(시장가)만, 엔드포인트는 `order-cash`·`order-rvsecncl`
+  고정이다. **신용 주문 TR이나 파생 엔드포인트가 코드에 존재하지 않는다.**
+- ❌ **`ord_psbl_cash < 0`(이미 미수 상태)이면 신규 매수를 전면 중단**하고 카톡으로 알린다.
+  — **미구현.** 현재는 음수여도 `orderableCash < needed`에 걸려 **해당 시그널만 skip**될 뿐,
+  그날 신규 매수를 동결하지도 사용자에게 알리지도 않는다. 조회 로직이 음수를 0으로
+  클램프하지 않는 것은 이미 보장된다(`scripts/test-cashfield.mjs:70`).
+- △ **매도: 수량 ≤ 보유 수량.** — **주문 직전 가드는 없다.** 다만 두 겹으로 구조적 방어가 있다:
+  매도 시그널이 전부 `position.qty`에서 파생되고(`engine/risk.mjs` — 전량 또는
+  `floor(qty × pct/100)`), 기동 시 `reconcilePositions`가 KIS 잔고와 대조한다(E-3).
+  **`positions.json`이 실제 잔고와 어긋난 상태에서 매도가 나가는 경로**가 남은 구멍이다.
+
+> **남은 2건은 백로그 후보 E-6에 등록했다.** `live` 전환 스펙과 함께 닫는다.
 
 **4층 — 종목 선발 필터**
 
@@ -811,7 +833,7 @@ Vercel은 무상 개인 사용이므로 Hobby 플랜으로 충분하다. **과�
 | **4** | ✅ **완료 (2026-08-17)** — **전략 테이블화.** S1(마이그레이션 v6 · `strategies` + `settings` + CHECK 2건 + RLS 읽기 + `positions.strategy_key` FK NOT VALID · 로컬 시딩 · selftest 절 [7]) · S2(engine/state.mjs 로더 · resolveActiveStrategy · daemon 통합 · `positions.strategy_key` embedded · 미러 소스 교체 · FK validate 자동 승격) · S3(GUI 전략 관리 화면 · 편집 다이얼로그 · 활성 매핑 편집 · 데몬 가동 중 잠금 · 웹 StatusBar 활성 전략 이름 · `VITE_APP_MIN_SCHEMA_VERSION=6`). 종목발굴은 별도 스코프로 분리(§③-8 → `WORK-NEXT-backlog.md`). 상세: [`WORK-2026-08-17-stage-4-strategies.md`](archive/WORK-2026-08-17-stage-4-strategies.md) | 높음 (리스크 파라미터를 건드림 → 기획자·리뷰어 게이트) |
 | **5** | ✅ **완료 (2026-08-18)** — **능동 경보.** 마이그레이션 v7(감시자 컬럼·`check_daemon_alive()`·pg_cron 1분) + Edge Function `notify-daemon-stale` + `engine/mirror/watchdog.mjs` + selftest 절 [8]. **실계정 실측 전건 통과** — 크래시 5분 뒤 카톡 수신 · 재발송 없음 · 복구 리셋 · 정상 종료 무경보(451초 경과에도 조용). 매매 코드 무변경. **S3(백스톱)은 취소** — ⑧-5 리서치 결과 KIS 에 가격 조건 주문이 없어 전제가 성립하지 않는다(단계 6 승격도 불필요). 상세: [`WORK-2026-08-17-stage-5-failure-defense.md`](archive/WORK-2026-08-17-stage-5-failure-defense.md) | 낮음 — 감시자만 꺼도 시스템은 정합적이다 |
 
-**단계와 무관하게 우선 처리:** **§4.3 3층 주문 가드**(주문가능현금 초과 매수 차단 · 미수 상태 신규 매수 중단 · 초과 매도 차단)는 현재 뚫려 있는 곳이다. `live` 전환 전까지 반드시 닫는다. `paper`에서도 넣어두는 편이 `live` 전환 시 검증 부담이 줄어든다.
+**단계와 무관하게 우선 처리:** **3층 주문 가드** — **2026-08-26 실측으로 절반이 이미 닫혀 있음이 확인됐다**(§4.4 참조). **주문가능현금 초과 매수 차단**(`executor.mjs` `cashGate`)과 **TR·`ORD_DVSN` 화이트리스트**(`order.mjs` `TR_ID`)는 **구현돼 있다.** 남은 것은 **미수 상태 신규 매수 전면 중단 + 카톡**과 **매도 수량 주문 직전 가드** 2건이고, 백로그 후보 **E-6**으로 등록했다. `live` 전환 전까지 닫는다.
 
 각 단계는 `CLAUDE.md` 워크플로우 D(기획 → 구현 → 리뷰)를 따른다. **`engine/`의 주문·리스크 코드 변경은 예외 없이 `code-reviewer`를 거친다.**
 
