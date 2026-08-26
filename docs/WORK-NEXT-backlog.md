@@ -1,13 +1,19 @@
 # 다음 작업 후보 (선택 대기)
 
-**갱신:** 2026-08-25 (후보 X · GUI 동등화 · 후보 V · 주문 API 타임아웃 종결) · **원칙:** 사용자가 후보 하나를 골라 착수할 때 새
+**갱신:** 2026-08-26 (XS 4건 묶음 E-1·J·O-1·O-2 종결) · **원칙:** 사용자가 후보 하나를 골라 착수할 때 새
 `WORK-YYYY-MM-DD-*.md`를 만들고 `CLAUDE.md` 최상단 링크를 그 파일로 교체.
 
 ---
 
-## 📌 지금 상태 — 다음 세션이 먼저 읽을 것 (2026-08-25)
+## 📌 지금 상태 — 다음 세션이 먼저 읽을 것 (2026-08-26)
 
-**진행 중인 작업 없음.** 2026-08-25 에 다섯 건이 종결됐다 — 후보 X(Market Pulse) ·
+**진행 중인 작업 없음.** 2026-08-26 에 **XS 4건 묶음**(E-1 CLI 데몬 가드 · J `entry.maxPrice`
+배선 · O-1 출력 캡처 · O-2 `STAGE_GAP_MS` 파생)이 종결됐다 — 스펙
+[`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md),
+요약은 [`STATUS.md`](STATUS.md). **`entry.maxPrice` 가 이제 진입 게이트로 실제 작동한다**
+(룰 경로 `LIMIT_ON_DIP` 에는 영향 0 · `MARKET_OPEN` 갭상승만 막는다).
+
+**진행 중인 작업 없음(이전 세션).** 2026-08-25 에 다섯 건이 종결됐다 — 후보 X(Market Pulse) ·
 **GUI ↔ 웹 화면 동등화** · **후보 V(반응형 탭 재배치, `db937ab`)** · **데몬 hang 방어 3종**
 (`3f58636`·`58d938d`·`4e74e25`) · **주문 API 타임아웃**(POST 5건 · 미확정 pending 도입).
 스펙은 [`archive/`](archive/), 요약은 [`STATUS.md`](STATUS.md) 최근 작업 이력.
@@ -225,7 +231,11 @@ Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완�
 
 [`WORK-2026-08-06-rule-based-premarket.md`](WORK-2026-08-06-rule-based-premarket.md) §11이 등록을 제안한 3건. 어느 것도 감시 구멍이 아니다.
 
-- **J — `entry.maxPrice`가 장식 필드다 (크기 XS).** `risk.evaluateEntry`가 이 필드를 아예 읽지 않는다. 위 스펙 세션 1이 `entry.minPrice`(갭하락 차단)만 배선하므로 `maxPrice`는 여전히 미사용으로 남는다. **쓰지 않을 거면 스키마에서 빼고, 쓸 거면 배선한다** — 지금은 "있는데 안 쓰는 필드"라 계획 JSON을 읽는 사람에게 오독을 만든다.
+- ~~**J — `entry.maxPrice`가 장식 필드다 (크기 XS).**~~ → **완료 (2026-08-26 · 배선을 택했다)** ·
+  스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md) §②.
+  제거는 DB 컬럼·스냅샷·GUI 타입까지 따라가야 해 XS 가 아니었고, 그 끝에 남는 것이 "상한 없는
+  계획" 이라 배선이 안전 방향이었다. `evaluateEntry` 가 `minPrice` 와 대칭으로 상한을 읽고,
+  `apply-plan` 이 `BREAKOUT` 데드락(트리거 > 상한)을 계획 단계에서 거부한다.
 - **K — 공시 기반 배제 부재 (크기 S) · 제0원칙 대상.** 유상증자·감사의견 거절·횡령배임은 KIS 종목 플래그로는 안 잡히고 DART 공시가 필요하다. 위 스펙 §8-7에서 **이번엔 도입하지 않기로 확정**했다. 열려면 DART OpenAPI 키 발급·한도·과금 조건 확인이 선행이다.
 - **L — 선발 규칙 백테스트 (크기 M).** 선발 숫자를 바꾸고 싶어지는 시점에 연다. **선행 제약: `volume-rank` API가 과거 순위를 주지 않아 과거 유니버스 복원이 불가능하다**(위 스펙 §0). 이 제약을 먼저 풀지 않으면 백테스트 자체가 성립하지 않는다.
 
@@ -235,8 +245,22 @@ Electron 앱의 온디맨드 푸시로 종결. 재발동 없음. 상세는 완�
 
 [`WORK-2026-08-06-rule-based-premarket.md`](WORK-2026-08-06-rule-based-premarket.md) "세션 4 진행 결과" 참조. **차단 4건은 전부 닫혔고, 아래는 지금 발현하지 않는 권고들이다.**
 
-- **O-1 — `run()`의 출력 캡처가 앞부분만 남긴다 (크기 XS).** `CAPTURE_MAX` 초과 시 **앞** 16KB를 남기는데, `PREMARKET_RESULT` 마커는 stdout **맨 끝**에 있다. 하위 스크립트가 수다스러워지면 마커가 잘려 **성공이 `failed`로 뒤집힌다.** 현재 출력량(~15줄)에서는 안전. 뒤에서 자르는 순환 버퍼가 맞다.
-- **O-2 — `STAGE_GAP_MS = 1500`이 limiter 기본값을 하드코딩 가정 (크기 XS).** `KIS_RATE_LIMIT_PER_SEC`를 0.66 아래로 내리면 간격이 부족해져 EGW00201이 난다. limiter에서 간격을 export해 파생하는 편이 맞다.
+- ~~**O-1 — `run()`의 출력 캡처가 앞부분만 남긴다 (크기 XS).**~~ → **완료 (2026-08-26)** — 앞을 버리는 방식으로 바꿨다. `PREMARKET_RESULT` 마커가 stdout 맨 끝에 있어 잘리면 **성공이 `failed`로 뒤집혔다.**
+- ~~**O-2 — `STAGE_GAP_MS = 1500`이 limiter 기본값을 하드코딩 가정 (크기 XS).**~~ → **완료 (2026-08-26)** — `limiter.mjs`가 `CALL_GAP_MS`를 export 하고 `premarket.mjs`가 `max(1500, ceil(CALL_GAP_MS × 1.2))`로 파생한다. **값의 소유자는 limiter 하나다.**
+- **O-5 — XS 4건 묶음 리뷰가 남긴 권고 4건 (크기 XS~S · 2026-08-26).** 전부 차단이 아니었고
+  지금 발현하지 않는다. 스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md) 리뷰 절 참조.
+  - **`entry.maxPrice` 를 필수 필드로 승격 (기획 판단).** "구버전 계획 호환" 은 실효가 없다 —
+    `apply-plan` 이 `asOfDate` 를 오늘로 강제하므로 검증 대상은 항상 `build-plan` 산출물이고
+    그것은 `maxPrice` 를 100% 채운다. `minPrice` 처럼 필수로 올려도 깨지는 계획이 없다
+  - **`runningDaemonPid` 의 집이 `fetch-candles.mjs` 다.** 소비자가 4곳인데 집이 "캔들 수집
+    스크립트" 라 `rollover → fetch-candles` 의존 방향이 어색하다. `statePath` 를 소유한
+    `engine/` 쪽이 맞는 자리다
+  - **`maxPrice ↔ takeProfit[0]` 대칭 검사 부재.** `minPrice ↔ stopLoss` 검사는 있다.
+    `maxPrice >= tp1` 이면 진입 즉시 익절이 나가지만, **R:R ≥ 1.5 + `maxPrice = ref×1.01`
+    조합에서 `tp1Pct <= 1%` 가 필요해 현 파라미터로는 도달 불가**
+  - **`race:` CLI 재배치 중 데몬 START 는 여전히 열려 있다.** 역방향 가드 `rolloverBusy` 는
+    GUI main 의 in-process 플래그라 `node scripts/rollover-lines.mjs` 를 보지 못한다.
+    계산이 1초 미만이고 시각대가 다르다(15:40 vs 08:50)
 - **O-3 — spawn 타임아웃 시 손자 프로세스가 살아남을 수 있다 (크기 S · 판단 필요).** 10분 타임아웃이 걸리면 `premarket.mjs`만 죽고 `spawnSync`로 띄운 손자(`apply-plan` 등)는 Windows에서 계속 돌 수 있다 — GUI는 `failed`로 보고했는데 **계획 파일이 뒤늦게 생긴다.** 실측 소요가 약 2분이라 확률은 낮다. 프로세스 그룹 종료가 필요한지 판단 대상.
 - ~~**O-4 — `premarket.ts`와 `webPush.ts`의 구조 중복 (크기 S).**~~ → **소멸 (2026-08-18 확인).** `webPush.ts` 가 단계 2 S9 에서 폐기돼 **중복의 한쪽이 사라졌다.** 추출할 공통 구조가 없다 — `premarket.ts` 한 벌만 남았고, 그 자체는 잘 도는 코드다.
 
@@ -301,8 +325,11 @@ S-2 리뷰가 제안한 제3의 선택지. 현재 손절선을 확정하지 못�
 
 선결 과제만큼 급하지 않지만 기록해 둔다.
 
-1. **E-1 — `rollover-lines`를 데몬 가동 중 실행하면 같은 파일 동시 쓰기.** 데몬이 틱마다 read-modify-write 하므로 재배치가 통째로 유실될 수 있다.
-   → **GUI 경로는 2026-08-13(단계 2.5 S5)에 닫혔다.** 버튼이 데몬 가동 중이면 거부하고, 반대로 재배치 중에는 데몬 START를 거부한다(양방향 프로브). **CLI 경로는 여전히 무방비다** — `rollover-lines.mjs`를 직접 치면 아무도 막지 않는다. 남은 몫은 그것이고, 스크립트가 `daemon.pid` 생존을 보고 거부하면 닫힌다.
+1. ~~**E-1 — `rollover-lines`를 데몬 가동 중 실행하면 같은 파일 동시 쓰기.**~~ → **완료 (2026-08-26)** ·
+   스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md) §①.
+   GUI 경로는 2026-08-13(단계 2.5 S5)에 닫혔고, 남아 있던 CLI 경로를 스크립트 자신이 닫았다 —
+   `fetch-candles.mjs` 의 `runningDaemonPid()` 재사용 · **`--force` 로도 안 뚫린다** ·
+   `--preview` 만 경고 후 통과.
 2. ~~**E-2 — `daemon.pid`가 모드 공유**~~ → **해소 (2026-08-13, 단계 2.5 S2).** 원래 지적은 "드라이런 데몬이 떠 있으면 실거래 데몬이 기동 실패한다 · 상호배제 자체는 옳지만 문서에 못 박을 값이 있다"였다. `engine/accountLock.mjs`가 **계좌(`KIS_CANO`+`TRADING_MODE`) 단위 잠금**을 추가하면서 그 의도가 코드로 명시됐다 — 모드를 가르지 않는 것이 실수가 아니라 규칙임이 두 잠금 모두에서 드러난다. 데이터 루트가 달라도 같은 계좌면 하나만 뜬다.
 3. ~~데몬 기동 시 positions를 KIS 잔고와 대조하지 않는다~~ → **2026-08-04 완료 (E-3)**. 아래 완료 이력 참조
 4. ~~배포 디렉터리 `.tmp` 잔재가 gitignore에 안 걸림~~ → **2026-08-04 처리 완료** (S-3 커밋에 포함)

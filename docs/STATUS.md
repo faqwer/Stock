@@ -69,6 +69,38 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### XS 4건 묶음 — E-1 · J · O-1 · O-2 (2026-08-26)
+
+스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md).
+**넷 다 "발현하면 조용한" 부채**였다 — 로그도 예외도 남지 않는 실패들.
+
+- **E-1 · `rollover-lines.mjs` CLI 데몬 가드** — GUI 버튼 경로는 단계 2.5 S5 에서 닫혔지만
+  `node scripts/rollover-lines.mjs` 한 줄은 무방비였다(데몬이 틱마다 positions 를
+  read-modify-write → 재배치 통째 유실). `fetch-candles.mjs` 의 `runningDaemonPid()` 재사용,
+  **`--force` 로도 안 뚫린다**(그 플래그는 "같은 날 재실행" 용이지 동시 쓰기 허용이 아니다).
+  `--preview` 만 경고 후 통과 — 저장하지 않으므로 경합이 없다
+- **J · `entry.maxPrice` 배선** — `build-plan` 이 매일 채우고 미러·스냅샷·GUI 타입까지 흐르는데
+  `evaluateEntry` 가 **읽지 않았다**. `minPrice` 와 대칭으로 상한을 걸었다. 실제로 작동하는
+  것은 `MARKET_OPEN`(갭상승 차단)이고, **룰 브리핑 경로(`LIMIT_ON_DIP`)는 영향 0**
+  (진입 조건 `price <= splits[0].price` 가 이미 상한 아래). `BREAKOUT` 에서
+  `triggerPrice > maxPrice` 면 **조용한 데드락**이라 `apply-plan` 이 계획 단계에서 거부한다
+- **O-1 · 자식 출력 캡처를 뒤에서 남긴다** — `childProc.ts` 가 16KB 초과 시 **앞**을 남겨,
+  stdout 맨 끝의 `PREMARKET_RESULT` 마커가 잘리면 **성공한 브리핑이 `failed` 로 뒤집힌다**
+- **O-2 · `STAGE_GAP_MS` 를 limiter 에서 파생** — `KIS_RATE_LIMIT_PER_SEC` 를 0.66 아래로
+  내리면 1500ms 가정이 깨져 단계 경계에서 EGW00201. `limiter.mjs` 가 `CALL_GAP_MS` 를
+  export 하고 `premarket.mjs` 가 `max(1500, ceil(CALL_GAP_MS × 1.2))` 로 파생한다
+  (기본 한도에서 값 변화 없음 · 0.5건/초면 2400ms)
+
+**검증:** test-gate **148건 통과**(신규 16건 — maxPrice 4 · rollover 가드 4 · 캡처 2 ·
+`apply-plan` 검증 spawn 6) · GUI `build:main`·`build:renderer` 통과.
+
+**리뷰 차단 0건.** 리뷰어가 ②의 무영향 주장을 확인했다 — `evaluateEntry` 호출부는
+`daemon.mjs:525` 하나뿐이고, 그 입력인 `plan-<오늘>.json` 의 writer 는 `apply-plan` 뿐이며
+`asOfDate` 를 오늘로 강제한다(**구버전 계획은 데몬에 도달할 수 없다**). 권고 4건 반영:
+`apply-plan` 검증 회귀 테스트(최우선) · 죽은 폴백 분기 제거 · `premarket.mjs` 의
+`runningDaemonPid` 마지막 사본 제거 · test-gate `repoRoot` 7사본 통합. 나머지 4건은 백로그 O-5.
+
+
 ### 주문 API 타임아웃 (2026-08-25)
 
 스펙 [`archive/WORK-2026-08-25-order-timeout.md`](archive/WORK-2026-08-25-order-timeout.md).
@@ -97,52 +129,6 @@ test-gate 126건. paper 데몬 실 부팅은 못 함(dryRun 이면 타임아웃�
 
 **실측 대기 2건**: 재취소 응답 규약(§⑨-1) · `ORDER_UNCONFIRMED_MAX_SEC` 튜닝(§⑨-4).
 백로그의 "실테스트 때 함께 볼 것" §6 에 등록.
-
-### 데몬 hang 방어 3종 (2026-08-25)
-
-`3f58636` (E-5 타임아웃) · `58d938d` (하트비트) · `4e74e25` (GUI 감시) — 스펙
-[`archive/WORK-2026-08-25-getprice-timeout.md`](archive/WORK-2026-08-25-getprice-timeout.md) ·
-[`archive/WORK-2026-08-25-heartbeat-truth.md`](archive/WORK-2026-08-25-heartbeat-truth.md).
-
-**`await fetch` 하나가 데몬을 통째로 멈출 수 있었고, 아무도 몰랐다.** 메인 루프가
-`while (true) { writeHeartbeat(); await tick() }` 직렬이라 응답 없는 호출 하나가 ① 손절·익절
-감시 정지 ② 로컬 하트비트 미갱신 ③ 원격 STOP 불통을 한꺼번에 만든다. **예외가 아니라
-대기라 로그도 안 남는다.**
-
-- **타임아웃 7곳** — `getPrice`(5초) · `getToken`(8초) · 잔고 3종(8초) · 카톡 2종(8초).
-  공통 유틸 `engine/httpTimeout.mjs` 가 값을 파싱한다. **하한 1초 · 상한 60초** —
-  상한이 없으면 `KIS_QUOTE_TIMEOUT_MS=600000` 한 줄로 방어가 무력화된다
-- **잔고는 GET 이라 멱등성 논거가 적용되지 않는다** — 초안이 주문과 잘못 묶었다.
-  `order.mjs`(POST)만 남겨 두고 나머지는 닫았다
-- **하트비트가 엉뚱한 것의 생존을 보고하고 있었다** — `last_seen_at` 이 **미러 드레인
-  시각**이라, tick 이 hang 이어도 독립 타이머가 30초마다 새 타임스탬프를 올렸다
-  (`state.slots.heartbeat` 이 push 후에도 안 지워진다). **웹과 감시자 v7 은 그동안
-  "살아 있음" 으로 봤다.** 이제 tick 정상 완료 시각을 쓴다 — 예외로 끝난 바퀴는 심지
-  않는다(fail-closed)
-- **GUI 가 로컬 카톡으로 알린다**(3분 · 래치 · 드라이런 제외 · **알림만**). 클라우드
-  감시자는 Vault 토큰이 없어 발송하지 못하므로 **지금 유일하게 작동하는 알림 경로**다.
-  대체가 아니라 보완 — GUI 가 떠 있어야 하고, **데몬을 아예 안 띄운 경우는 못 잡는다**(v8 몫)
-- **`price=null` 도 실패로 센다** — KIS 는 `rt_cd=0` 으로도 현재가가 빈 응답을 준다.
-  성공으로 세면 "값을 못 받는데 조용함" 의 절반이 경보 밖으로 빠진다
-- **테스트가 async 를 검증하지 않고 있었다** — `test-gate.mjs` 의 `check()` 가 `fn()`
-  반환값을 버려 **async 테스트가 실행 전에 ✅ 로 찍혔다.** 자동 START 3건이 그 상태였고,
-  늦게 도는 본문이 **실제 카톡 spawn 을 시도한 것까지 관측됐다.** Promise-aware 로 고쳤다
-
-**검증:** 응답하지 않는 로컬 서버로 25건(KIS·카톡 실호출 0) · test-gate 131 ·
-mirror 404 · env-config 79 · account-lock 36 · candles-ipc 42건.
-
-**알림 체인이 양쪽 다 산다 (2026-08-25):** 같은 날 **Vault 카톡 토큰도 채웠다** —
-`kakao-test.mjs` 1회로 `refreshAccessToken()` 이 돌며 `pushKakaoAccessToken()` 이 Vault 로
-올렸고, selftest 가 **시크릿 3종 등록**으로 바뀌었다(이전 2/3). **카톡 수신까지 확인.**
-이제 GUI(로컬 토큰)와 클라우드 v7/v8(Vault 토큰)이 서로 다른 범위를 덮는다.
-
-**남은 위험 둘:**
-
-- tick **전체**는 여전히 무계다(호출 1건만 유계). 워치독은 in-flight 매도 설계가 선행이라 백로그
-- ~~감시자가 실제로 경보를 쏘는지 미검증~~ → **실측 완료 (2026-08-25)** — `check_daemon_alive()`
-  → claim → `pg_net` → Edge Function → 카카오 → **폰 수신 확인.** 데몬을 kill 하지 않고
-  하트비트 행만 조작해 검증했다(방법은 백로그 미결 절) — 강제 kill 은 v8 익일 관찰·자동
-  START S2 실측을 함께 망친다
 
 ## 면책
 

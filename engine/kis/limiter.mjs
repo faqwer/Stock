@@ -24,6 +24,13 @@ const perSec = Math.max(0.1, Number(process.env.KIS_RATE_LIMIT_PER_SEC ?? 0.8))
 // 최소 1/perSec초로 균등해진다.
 const BURST = 1
 
+/**
+ * 실효 호출 간격(ms). **이 값의 소유자는 이 파일 하나다** — 호출 간격을 가정하는 쪽
+ * (`scripts/premarket.mjs`의 단계 간 간격 등)은 상수를 따로 두지 말고 여기서 파생한다.
+ * `KIS_RATE_LIMIT_PER_SEC`를 내렸는데 그쪽 상수가 그대로면 경계에서 EGW00201이 난다.
+ */
+export const CALL_GAP_MS = Math.ceil(1000 / perSec)
+
 // .env에 종전 값(2)이 남아 있으면 코드 기본값이 무력화되므로 실효값을 기동 시 1줄 알린다.
 process.stderr.write(`[limiter] KIS 호출 한도 ${perSec}건/초 (간격 ${Math.round(1000 / perSec)}ms)\n`)
 if (perSec > 1 && (process.env.TRADING_MODE ?? 'paper').trim().toLowerCase() !== 'live') {

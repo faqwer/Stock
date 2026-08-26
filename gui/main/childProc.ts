@@ -79,6 +79,17 @@ export function tail(text: string, lines: number = TAIL_LINES): string[] {
 }
 
 /**
+ * 상한을 넘으면 **앞을 버린다.** 앞을 남기면 `premarket.mjs`의 `PREMARKET_RESULT` 마커가
+ * stdout 맨 끝에 있어서 하위 스크립트가 수다스러워지는 날 마커째 잘리고 — **성공한 브리핑이
+ * `failed`로 뒤집힌다.** 같은 이유로 `tail()`이 보여줄 마지막 줄들도 사라진다.
+ * (chunk 경계에서 UTF-8 멀티바이트가 쪼개지는 문제는 종전과 같다. `slice`는 문자열 단위다.)
+ */
+function capTail(buf: string, chunk: Buffer): string {
+  const next = buf + chunk.toString('utf8')
+  return next.length > CAPTURE_MAX ? next.slice(next.length - CAPTURE_MAX) : next
+}
+
+/**
  * 자식 프로세스 1회 실행 후 출력 수집.
  *
  * 데몬 spawn과 달리 파이프를 쓴다(A-6 예외) — 단발성·수초 종료라 실패 사유를 UI에 실어야
@@ -103,10 +114,10 @@ export function run(
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (d: Buffer) => {
-      if (stdout.length < CAPTURE_MAX) stdout += d.toString('utf8')
+      stdout = capTail(stdout, d)
     })
     child.stderr.on('data', (d: Buffer) => {
-      if (stderr.length < CAPTURE_MAX) stderr += d.toString('utf8')
+      stderr = capTail(stderr, d)
     })
     // 'error'와 'close'가 모두 올 수 있으나 Promise는 첫 resolve만 유효하다.
     child.on('error', (e) => done({ code: null, stdout, stderr: `${stderr}\n${e.message}` }))

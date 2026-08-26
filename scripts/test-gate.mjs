@@ -46,6 +46,9 @@ import {
   resolveDailyLossLimit,
 } from '../engine/risk.mjs'
 
+/** 리포 루트. Windows 의 `/S:/...` 형태를 드라이브 문자로 되돌린다. */
+const REPO_ROOT_PATH = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+
 let passed = 0
 const pass = (name) => {
   passed += 1
@@ -831,6 +834,55 @@ check('minPrice는 mode와 무관하게 적용된다 (MARKET_OPEN 갭하락도 �
 })
 
 // ---------------------------------------------------------------------------
+// 갭상승 진입 차단 (entry.maxPrice → evaluateEntry) · 2026-08-26 후보 J
+//
+// build-plan은 maxPrice(= 기준가 × 1.01)를 매일 채워 왔지만 evaluateEntry가 읽지 않았다 —
+// 계획 JSON에는 상한이 있는데 실제로는 안 걸리는 상태였다. minPrice와 대칭으로 배선한다.
+// ---------------------------------------------------------------------------
+console.log('\n갭상승 진입 차단 (entry.maxPrice)')
+
+const mktCand = (over = {}) => ({
+  ticker: '005930',
+  budgetKRW: 15_000_000,
+  entry: {
+    mode: 'MARKET_OPEN',
+    minPrice: 68600,
+    maxPrice: 70700, // ceilToTick(70000 × 1.01)
+    splits: [{ seq: 1, pctOfBudget: 100, price: 70000 }],
+    ...(over.entry ?? {}),
+  },
+})
+
+check('★ 개장 갭상승이 maxPrice 위면 진입하지 않는다 (MARKET_OPEN)', () => {
+  // 기준가 70000 계획인데 71000에 개장했다. 그대로 사면 1차 익절까지의 폭이 이미 깎여 있다.
+  assert.equal(evaluateEntry(mktCand(), 71000, emptyPortfolio, upRegime), null)
+})
+
+check('★ maxPrice 경계: 같으면 진입, 한 틱 위면 거부', () => {
+  const at = evaluateEntry(mktCand(), 70700, emptyPortfolio, upRegime)
+  assert.ok(at, 'maxPrice와 같으면 진입해야 한다')
+  assert.equal(at.side, 'buy')
+  assert.equal(evaluateEntry(mktCand(), 70800, emptyPortfolio, upRegime), null)
+})
+
+check('maxPrice가 없는 구버전 계획은 이 검사를 건너뛴다 (회귀 방지)', () => {
+  const legacy = mktCand({
+    entry: { mode: 'MARKET_OPEN', minPrice: 68600, maxPrice: undefined, splits: [{ seq: 1, pctOfBudget: 100, price: 70000 }] },
+  })
+  assert.ok(evaluateEntry(legacy, 90000, emptyPortfolio, upRegime))
+})
+
+check('LIMIT_ON_DIP(룰 브리핑 경로)은 maxPrice의 영향을 받지 않는다', () => {
+  // 룰이 내는 계획은 항상 이 모드이고 진입 조건(price <= 70000)이 상한(70700)보다 아래다.
+  // 배선이 기존 진입을 하나라도 막았다면 여기서 깨진다.
+  const dip = entryCand({
+    entry: { mode: 'LIMIT_ON_DIP', minPrice: 68600, maxPrice: 70700, splits: [{ seq: 1, pctOfBudget: 100, price: 70000 }] },
+  })
+  assert.ok(evaluateEntry(dip, 69000, emptyPortfolio, upRegime))
+  assert.ok(evaluateEntry(dip, 70000, emptyPortfolio, upRegime))
+})
+
+// ---------------------------------------------------------------------------
 // 국면 판정 (decide-regime.mjs)
 // ---------------------------------------------------------------------------
 console.log('\n국면 판정 (decide-regime)')
@@ -1258,7 +1310,7 @@ check('★ 등급은 판정하지 않는다 — 매매 가부만 가른다', () 
 // 산출물이 없으면 **조용히 건너뛰지 않고 실패시킨다** — skip은 회귀를 잠그지 못한다.
 console.log('\nGUI 자동 트리거 (dueTrigger)')
 
-const guiScheduleJs = join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 'gui', 'dist', 'main', 'schedule.js')
+const guiScheduleJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'schedule.js')
 check('gui 컴파일 산출물 존재 (없으면 npx tsc -p gui)', () => {
   assert.ok(existsSync(guiScheduleJs), `${guiScheduleJs} 없음 — "npx tsc -p gui"로 먼저 빌드하라`)
 })
@@ -1303,7 +1355,7 @@ if (existsSync(guiScheduleJs)) {
 // 않는지 — 스펙 §⑤ 회귀 항목 4건.
 console.log('\n데몬 자동 START (WORK-2026-08-18 · dueTrigger 재사용 / 게이트 통과 / 알림 / idem)')
 
-const guiDaemonControlJs = join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 'gui', 'dist', 'main', 'daemonControl.js')
+const guiDaemonControlJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'daemonControl.js')
 check('gui/dist/main/daemonControl.js 존재 (없으면 npm --prefix gui run build:main)', () => {
   assert.ok(existsSync(guiDaemonControlJs), `${guiDaemonControlJs} 없음`)
 })
@@ -1319,8 +1371,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   check('★ 자동 트리거는 브리핑과 같은 dueTrigger 함수를 쓴다 (복제 금지)', () => {
     // daemonControl 은 값 import 하지 않으므로 export 로 확인할 수 없다 — 대신 소스에서
     // schedule 을 import 하는지 본다. 함수 자체의 동일성은 schedule.js 케이스가 잠근다.
-    const projectRoot = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
-    const src = readFileSync(join(projectRoot, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
     assert.match(src, /from ['"]\.\/schedule['"]/,
       'daemonControl.ts 가 ./schedule 을 import 하지 않는다 — dueTrigger 를 복제했을 가능성')
     assert.match(src, /dueTrigger\s*\(/,
@@ -1560,7 +1611,7 @@ console.log('\n데몬 무응답 감시 (3분 임계 / 중복 방지 / 드라이�
 // 않은 상태에서 통과해 버리고, 반대로 낡은 dist가 남은 머신에서는 거짓 실패한다.
 console.log('\nS9 — 웹 푸시 폐기 회귀')
 {
-  const guiMain = join(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), 'gui', 'main')
+  const guiMain = join(REPO_ROOT_PATH, 'gui', 'main')
   check('gui/main/webPush.ts가 되살아나지 않았다', () => {
     assert.equal(existsSync(join(guiMain, 'webPush.ts')), false,
       'gui/main/webPush.ts가 있다 — 웹 스냅샷 자동 커밋·푸시가 부활했다(단계 2 S9에서 폐기)')
@@ -1572,6 +1623,183 @@ console.log('\nS9 — 웹 푸시 폐기 회귀')
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// rollover-lines CLI 데몬 가드 (2026-08-26 후보 E-1)
+//
+// 데몬은 틱마다 positions를 read-modify-write 한다. 가동 중 재배치는 결과가 통째로
+// 유실되거나 데몬 갱신을 덮는다. GUI 경로는 단계 2.5 S5에서 닫혔고, 여기서 잠그는 것은
+// `node scripts/rollover-lines.mjs` 를 직접 치는 경로다.
+// ---------------------------------------------------------------------------
+console.log('\nrollover-lines CLI 데몬 가드')
+{
+  const rollover = join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs')
+  const runRollover = (args) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'rollover-guard-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    // process.pid 를 심는다 — 가드가 process.kill(pid, 0) 로 실제 생존을 본다.
+    writeFileSync(join(dataRoot, 'state', 'daemon.pid'), String(process.pid))
+    try {
+      const r = spawnSync(process.execPath, [rollover, ...args], {
+        env: { ...process.env, STOCK_ROOT: dataRoot },
+        encoding: 'utf8',
+      })
+      return { code: r.status, stderr: r.stderr ?? '', stdout: r.stdout ?? '' }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  check('★ 데몬 가동 중이면 재배치를 거부한다 (exit 1)', () => {
+    const r = runRollover([])
+    assert.equal(r.code, 1, `exit 1이어야 한다 (실제: ${r.code} · stderr: ${r.stderr})`)
+    assert.match(r.stderr, /데몬이 가동 중/, `거부 사유가 stderr에 없다:\n${r.stderr}`)
+  })
+
+  check('★ --force로도 뚫리지 않는다 (그 플래그는 동시 쓰기 허용이 아니다)', () => {
+    const r = runRollover(['--force'])
+    assert.equal(r.code, 1, `exit 1이어야 한다 (실제: ${r.code} · stderr: ${r.stderr})`)
+  })
+
+  check('--dry-run도 같이 막힌다 (daemon.pid는 모드를 가르지 않는다)', () => {
+    const r = runRollover(['--dry-run'])
+    assert.equal(r.code, 1, `exit 1이어야 한다 (실제: ${r.code} · stderr: ${r.stderr})`)
+  })
+
+  check('--preview는 통과한다 — 저장하지 않으므로 경합이 없다 (경고만)', () => {
+    const r = runRollover(['--preview'])
+    assert.notEqual(r.code, 1, `preview가 막혔다 (stderr: ${r.stderr})`)
+    assert.match(r.stderr, /가동 중/, `경고가 없다:\n${r.stderr}`)
+    assert.doesNotMatch(r.stderr, /데몬이 가동 중입니다/, '거부 메시지가 나왔다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 자식 출력 캡처는 뒤를 남긴다 (2026-08-26 후보 O-1)
+//
+// premarket.mjs의 PREMARKET_RESULT 마커는 stdout **맨 끝**에 있다. 상한 초과 시 앞을
+// 남기면 마커가 잘려 **성공한 브리핑이 failed로 뒤집힌다.**
+// ---------------------------------------------------------------------------
+console.log('\n자식 출력 캡처 (CAPTURE_MAX 초과 시 뒤를 남긴다)')
+{
+  const childProcJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'childProc.js')
+  check('gui/dist/main/childProc.js 존재 (없으면 npm --prefix gui run build:main)', () => {
+    assert.ok(existsSync(childProcJs), `${childProcJs} 없음`)
+  })
+  if (existsSync(childProcJs)) {
+    const req2 = createRequire(import.meta.url)
+    const childProc = req2(childProcJs)
+    await check('★ 16KB를 넘겨도 마지막 줄(결과 마커)이 살아남는다', async () => {
+      // 20,000줄 × 약 20바이트 = 400KB 를 쏟고 마지막에 마커를 찍는다.
+      const script =
+        "for (let i = 0; i < 20000; i++) console.log('noise line ' + i);" +
+        "console.log('PREMARKET_RESULT {\"ok\":true}')"
+      const r = await childProc.run(process.execPath, ['-e', script], REPO_ROOT_PATH, 60_000)
+      assert.equal(r.code, 0, `자식이 실패했다 (stderr: ${r.stderr})`)
+      assert.match(r.stdout, /PREMARKET_RESULT/, '마커가 잘렸다 — 앞을 남기는 캡처로 되돌아갔다')
+      assert.ok(r.stdout.length <= 16_000, `상한을 넘겼다: ${r.stdout.length}`)
+    })
+  }
+}
+
+// ---------------------------------------------------------------------------
+// apply-plan 의 entry.maxPrice 정합성 검증 (2026-08-26 후보 J)
+//
+// **이 검증이 BREAKOUT 조용한 데드락의 유일한 방어다** — triggerPrice > maxPrice 인 계획은
+// evaluateEntry 가 영원히 진입하지 않고 로그도 예외도 남기지 않는다. 검증이 조용히 회귀하면
+// 안전망이 통째로 사라지므로 spawn 으로 잠근다(KIS 불필요 — 스키마 검증이 게이트보다 먼저다).
+//
+// STOCK_ROOT 를 임시 디렉터리로 돌린다. 리포 루트로 두면 정상 케이스가 **실제 state/ 에
+// plan-<오늘>.json 을 저장한다**(구현 중 실제로 밟았다).
+// ---------------------------------------------------------------------------
+console.log('\napply-plan entry.maxPrice 정합성 검증 (spawn)')
+{
+  const applyPlanJs = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs')
+  const kstToday = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)
+
+  // ref 70,000 기준. 손절 63,000 < minPrice 64,400 <= 1차 분할가 68,600 < tp1 80,500.
+  const draftWith = (entryOver) => ({
+    asOfDate: kstToday,
+    regime: 'SIDEWAYS',
+    cashKRW: 100_000_000,
+    candidates: [
+      {
+        ticker: '005930',
+        name: '삼성전자',
+        market: 'KOSPI',
+        budgetKRW: 10_000_000,
+        conviction: 'MEDIUM',
+        riskReward: 2.0,
+        entry: {
+          mode: 'LIMIT_ON_DIP',
+          minPrice: 64_400,
+          splits: [{ price: 68_600, pctOfBudget: 100 }],
+          ...entryOver,
+        },
+        stopLoss: { price: 63_000, pct: -8 },
+        takeProfit: [{ price: 80_500, pct: 15, sellPctOfPosition: 100 }],
+      },
+    ],
+  })
+
+  const runApply = (entryOver) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'apply-maxprice-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const draftPath = join(dataRoot, 'draft.json')
+    writeFileSync(draftPath, JSON.stringify(draftWith(entryOver)))
+    try {
+      const r = spawnSync(
+        process.execPath,
+        [applyPlanJs, draftPath, '--no-price-check', '--no-cash-check'],
+        { env: { ...process.env, STOCK_ROOT: dataRoot }, encoding: 'utf8', timeout: 30_000 },
+      )
+      return {
+        code: r.status,
+        out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
+        saved: existsSync(join(dataRoot, 'state', `plan-${kstToday}.json`)),
+      }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  check('정상 maxPrice(1차 분할가 위)는 통과해 저장된다 — 검증이 과하게 막지 않는다', () => {
+    const r = runApply({ maxPrice: 70_700 })
+    assert.equal(r.code, 0, `exit 0이어야 한다 (실제: ${r.code} · ${r.out})`)
+    assert.ok(r.saved, '계획이 저장되지 않았다')
+  })
+
+  check('★ BREAKOUT 트리거가 maxPrice 위면 거부한다 (조용한 진입 데드락 차단)', () => {
+    const r = runApply({ mode: 'BREAKOUT', triggerPrice: 71_000, maxPrice: 70_700 })
+    assert.notEqual(r.code, 0, `거부해야 한다 (${r.out})`)
+    assert.match(r.out, /BREAKOUT 트리거/, `사유가 없다: ${r.out}`)
+    assert.equal(r.saved, false, '거부했는데 저장됐다')
+  })
+
+  check('★ maxPrice가 1차 분할가 아래면 거부한다 (상한에 먼저 막혀 진입이 없다)', () => {
+    const r = runApply({ maxPrice: 68_000 })
+    assert.notEqual(r.code, 0, `거부해야 한다 (${r.out})`)
+    assert.match(r.out, /1차 분할가/, `사유가 없다: ${r.out}`)
+  })
+
+  check('maxPrice가 minPrice 이하면 거부한다 (창이 뒤집힌 계획)', () => {
+    const r = runApply({ maxPrice: 60_000 })
+    assert.notEqual(r.code, 0, `거부해야 한다 (${r.out})`)
+    assert.match(r.out, /minPrice/, `사유가 없다: ${r.out}`)
+  })
+
+  check('maxPrice가 비수치면 거부한다 (없애려면 필드를 빼야 한다)', () => {
+    const r = runApply({ maxPrice: 'abc' })
+    assert.notEqual(r.code, 0, `거부해야 한다 (${r.out})`)
+    assert.match(r.out, /숫자여야 함/, `사유가 없다: ${r.out}`)
+  })
+
+  check('maxPrice가 없는 계획은 종전대로 통과한다 (선택 필드 · 회귀 방지)', () => {
+    const r = runApply({})
+    assert.equal(r.code, 0, `exit 0이어야 한다 (실제: ${r.code} · ${r.out})`)
+    assert.ok(r.saved, '계획이 저장되지 않았다')
+  })
+}
+
 // apply-plan 게이트 이중 배치 (세션 3.5 · WORK-2026-08-06 §7.5)
 // ---------------------------------------------------------------------------
 // build-plan에만 있던 게이트를 apply-plan도 호출하도록 잠근다. 순수 함수 조합 케이스는
@@ -1584,8 +1812,7 @@ console.log('\nS9 — 웹 푸시 폐기 회귀')
 if (process.argv.includes('--integration')) {
   console.log('\napply-plan 게이트 이중 배치 — 통합 (세션 3.5 · --integration)')
 
-  const projectRoot = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
-  const applyPlan = join(projectRoot, 'scripts', 'apply-plan.mjs')
+  const applyPlan = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs')
   // **state/는 코드 루트가 아니라 데이터 루트에 있다**(SystemDesign §3.5). spawn된 apply-plan은
   // STOCK_ROOT를 상속하므로 여기서 코드 루트를 쓰면, 백업·복원은 빈 파일을 지키고 **실제 당일
   // 계획은 더미 draft로 덮인 채 남는다** — 데몬은 틱마다 그 파일을 읽는다.
@@ -1659,7 +1886,7 @@ if (process.argv.includes('--integration')) {
       const proc = spawnSync(
         process.execPath,
         ['--env-file=.env', applyPlan, draftPath, '--no-cash-check'],
-        { cwd: projectRoot, encoding: 'utf8', timeout: 30_000 },
+        { cwd: REPO_ROOT_PATH, encoding: 'utf8', timeout: 30_000 },
       )
       return {
         exitCode: proc.status,

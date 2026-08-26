@@ -105,6 +105,30 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
     }
   }
 
+  // entry.maxPrice — 갭상승 진입 차단. **선택 필드로 둔다**(구버전 계획 호환). 있으면 검증한다.
+  // risk.evaluateEntry가 이 값을 상한으로 읽으므로, 창이 뒤집힌 계획은 종목이 조용히 진입되지
+  // 않는 결과로 끝난다 — 로그도 예외도 남지 않는다. 그래서 계획 단계에서 잡는다.
+  if (e?.maxPrice != null) {
+    if (typeof e.maxPrice !== 'number' || !Number.isFinite(e.maxPrice)) {
+      push(at('entry.maxPrice'), '숫자여야 함 (없애려면 필드를 빼라)')
+    } else {
+      if (typeof e.minPrice === 'number' && !(e.maxPrice > e.minPrice)) {
+        push(at('entry.maxPrice'), `minPrice(${e.minPrice})보다 커야 함: ${e.maxPrice}`)
+      }
+      const s0p = e?.splits?.[0]?.price
+      if (typeof s0p === 'number' && e.maxPrice < s0p) {
+        push(at('entry.maxPrice'), `1차 분할가(${s0p}) 이상이어야 함: ${e.maxPrice} — 상한에 먼저 막혀 진입이 없다`)
+      }
+      // BREAKOUT은 price >= triggerPrice에서 진입한다. 상한이 그 아래면 영원히 진입하지 않는다.
+      // triggerPrice가 없으면 evaluateEntry가 splits[0].price를 쓰는데, 그 경우는 바로 위
+      // 검사가 이미 같은 사유로 잡는다 — 여기서 폴백을 두면 죽은 분기가 된다.
+      const trig = e.mode === 'BREAKOUT' ? e.triggerPrice : null
+      if (typeof trig === 'number' && e.maxPrice < trig) {
+        push(at('entry.maxPrice'), `BREAKOUT 트리거(${trig}) 이상이어야 함: ${e.maxPrice} — 진입 조건과 상한이 동시에 성립하지 않는다`)
+      }
+    }
+  }
+
   if (!Array.isArray(e?.splits) || e.splits.length === 0) {
     push(at('entry.splits'), '최소 1개 필요')
   } else {

@@ -19,13 +19,15 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { kstParts } from '../engine/calendar.mjs'
+import { CALL_GAP_MS } from '../engine/kis/limiter.mjs'
 import { sendText } from '../engine/notify/kakao.mjs'
 import { REPO_ROOT } from '../engine/paths.mjs'
 import { readJSON, statePath } from '../engine/state.mjs'
+import { runningDaemonPid } from './fetch-candles.mjs'
 
 /** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 마지막 줄을 결과로 읽는다. */
 const RESULT_MARKER = 'PREMARKET_RESULT'
@@ -34,33 +36,14 @@ const RESULT_MARKER = 'PREMARKET_RESULT'
  * 단계 사이 간격. rate limiter(`engine/kis/limiter.mjs`)는 **프로세스 스코프**라 프로세스
  * 경계에는 간격이 없다 — 앞 단계의 마지막 호출과 다음 단계의 첫 호출이 같은 1초에 겹치면
  * EGW00201(초당 거래건수 초과)이 나고, 그 종목 하나가 계획에서 통째로 빠진다.
- * 기본 한도 0.8건/초(=1,250ms)에 여유를 둔 값이다.
+ *
+ * **limiter의 실효 간격에서 파생한다.** 1500을 그대로 박아 두면 `KIS_RATE_LIMIT_PER_SEC`를
+ * 0.66 아래로 내렸을 때 필요 간격이 이 값을 넘어서고, 경계에서 조용히 EGW00201이 난다.
+ * 1500ms는 **하한**으로 남긴다 — 한도를 올려도 단계 경계를 좁힐 이유가 없다(자식 프로세스
+ * 종료·기동 지터가 얹힌다).
  */
-const STAGE_GAP_MS = 1500
+const STAGE_GAP_MS = Math.max(1500, Math.ceil(CALL_GAP_MS * 1.2))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
-/**
- * 가동 중인 데몬의 pid. 없으면 0.
- *
- * **이 가드가 GUI가 아니라 여기 있는 이유:** 데몬은 틱마다 `plan-*.json`·`regime.json`을 다시
- * 읽는다. 가동 중에 갈아치우면 **장중에 진입 판정과 손절폭이 바뀐다.** GUI(`premarket.ts`)에도
- * 같은 검사가 있지만, 그것만으로는 `node scripts/premarket.mjs` 한 줄이 규칙을 통째로
- * 우회한다 — 파일을 쓰는 쪽이 스스로를 지켜야 한다.
- *
- * `EPERM`은 "다른 사용자 소유로 **존재함**"이므로 살아 있는 것이다. `ESRCH`만 stale로 본다.
- */
-function runningDaemonPid() {
-  const pidFile = statePath('daemon.pid')
-  if (!existsSync(pidFile)) return 0
-  const pid = Number(String(readFileSync(pidFile, 'utf8')).trim())
-  if (!Number.isInteger(pid) || pid <= 0) return 0
-  try {
-    process.kill(pid, 0) // 존재 확인만 (신호 X)
-    return pid
-  } catch (e) {
-    return e?.code === 'EPERM' ? pid : 0
-  }
-}
 
 /** 실패 지점을 카톡·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다. */
 function fail(stage, detail) {
@@ -131,6 +114,11 @@ async function main() {
   try {
     // 0) 어떤 파일도 건드리기 전에 데몬부터 확인한다. 뒤에 두면 앞 단계가 이미
     //    regime.json을 갈아치운 뒤가 된다.
+    //
+    // **이 가드가 GUI가 아니라 여기 있는 이유:** 데몬은 틱마다 `plan-*.json`·`regime.json`을
+    // 다시 읽는다. 가동 중에 갈아치우면 **장중에 진입 판정과 손절폭이 바뀐다.**
+    // GUI(`premarket.ts`)에도 같은 검사가 있지만, 그것만으로는 `node scripts/premarket.mjs`
+    // 한 줄이 규칙을 통째로 우회한다 — 파일을 쓰는 쪽이 스스로를 지켜야 한다.
     const livePid = runningDaemonPid()
     if (livePid) {
       fail('사전 점검', `데몬이 가동 중이다 (pid ${livePid}). 정지한 뒤 다시 실행하십시오.`)

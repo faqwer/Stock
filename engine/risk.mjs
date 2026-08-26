@@ -330,6 +330,13 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
   // 진입 즉시 손절이 나간다. minPrice가 없는 계획(구버전)은 이 검사를 건너뛴다.
   if (Number.isFinite(entry.minPrice) && price < entry.minPrice) return null
 
+  // 갭상승 상한. MARKET_OPEN이 개장가로 그냥 사는데 **상한이 없어서**, 기준가보다 크게 뛴
+  // 개장가에 진입하면 익절폭이 이미 반쯤 사라진 자리에서 시작한다. minPrice와 대칭이고,
+  // maxPrice가 없는 계획(구버전)은 이 검사를 건너뛴다.
+  // LIMIT_ON_DIP은 진입 조건(price <= splits[0].price)이 이미 상한 아래라 영향이 없고,
+  // BREAKOUT에서 triggerPrice > maxPrice인 계획은 apply-plan이 미리 거부한다.
+  if (Number.isFinite(entry.maxPrice) && price > entry.maxPrice) return null
+
   let triggered = false
   if (entry.mode === 'MARKET_OPEN') triggered = true
   else if (entry.mode === 'LIMIT_ON_DIP') triggered = price <= split1.price

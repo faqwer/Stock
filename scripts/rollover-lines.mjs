@@ -37,6 +37,7 @@ import { kstParts } from '../engine/calendar.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { runningDaemonPid } from './fetch-candles.mjs'
 
 const args = process.argv.slice(2)
 // 오타(`--dryrun`, `--dry-run=1`)를 조용히 무시하면 실거래 포지션이 재배치된다 —
@@ -54,6 +55,25 @@ const DRY_RUN = args.includes('--dry-run')
 const PREVIEW = args.includes('--preview')
 const FORCE = args.includes('--force')
 const POSITIONS_FILE = positionsPath(DRY_RUN)
+
+// 데몬 가동 중 재배치 금지. 데몬은 틱마다 positions를 read-modify-write 하므로 여기서 저장하면
+// 재배치가 통째로 유실되거나 데몬의 갱신을 덮는다. GUI 버튼 경로는 단계 2.5 S5에서 닫혔지만
+// `node scripts/rollover-lines.mjs` 한 줄은 아무도 막지 않았다 — 파일을 쓰는 쪽이 스스로를 지킨다.
+// --force로 뚫리지 않는다: 그 플래그는 "같은 날 재실행"을 푸는 것이지 동시 쓰기 허용이 아니다.
+// 모드로 가르지 않는다 — daemon.pid는 원래 모드를 공유하고, 드라이런 데몬도 같은 방식으로 쓴다.
+const daemonPid = runningDaemonPid()
+if (daemonPid) {
+  if (PREVIEW) {
+    // 저장하지 않으므로 경합은 없다. 다만 데몬이 곧 값을 바꾸므로 미리보기가 실제와 어긋날 수 있다.
+    process.stderr.write(`⚠️ 데몬(pid ${daemonPid}) 가동 중 — 미리보기 값이 실제 재배치와 달라질 수 있습니다.\n`)
+  } else {
+    process.stderr.write(
+      `데몬이 가동 중입니다 (pid ${daemonPid}). 재배치는 데몬 종료 후 실행하세요.\n` +
+        `계산만 보려면 --preview 를 붙이세요.\n`,
+    )
+    process.exit(1)
+  }
+}
 
 const positionsData = readJSON(POSITIONS_FILE)
 if (!positionsData?.positions?.length) {
