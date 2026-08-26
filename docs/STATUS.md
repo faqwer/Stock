@@ -86,9 +86,22 @@ KIS → 원금 fallback)과 §11-B-2(요동 완화가 ③ 월경계 트리거 �
 새틀라이트). ③(월간 트랙)이 인터페이스 두 값(`capitalPlan.coreExposureCapKRW` +
 `positions.capital_bucket='core'`) 을 소비한다.
 
-**다음 세션은 리뷰부터.** 상태 헤더 `대기(리뷰 2회차)` · CLAUDE.md 최상단 포인터도 이 방향
-으로 옮겼다. `code-reviewer` 를 좁은 범위(§11-B-1·§11-B-2)로 부르고 통과 시 **스펙 ③
-월간 트랙** 착수 — ③ 는 task 의존성에서 리뷰 2회차 완료를 기다린다.
+**리뷰 2회차 판정 = 승인 불가 · 차단 6건 · 권고 2건 (2026-08-26 후속).** 오케스트레이터가
+§11-B 결정을 직접 편집한 게 문제 셋을 냈다 — **필드명 `currentPrice` 를 지어냈다**(실제
+`positions.json` 스키마는 `lastPrice`), *"fail-closed"* 라 표기한 원금 fallback 이 실제로는
+fail-open (평가익 코어에서 원금이 시가보다 낮게 나와 `coreReservedByHoldings` 과소평가 →
+D-10 안전 방향과 정면 충돌), **`warnings[]` 필드가 §4.3 계획 스키마에 없다**. 나머지 3건은
+설계 결함: 종목별 stale 판정이 파일 mtime 으로는 안 되고(개별 종목 실패 시 다른 종목 갱신이
+mtime 을 새로 찍는다), *"③에 넘긴 인터페이스"* 라 했지만 §11-D 는 `holdingDays>5` 만
+다루고 월경계 트리거 조항을 실제로 잠그지 않았으며, 사용자 강제 리밸런싱 경로가 미정.
+권고 2건도 안전 축(**빌드플랜과 데몬이 다른 프로세스 → limiter 경합 → 데몬 tick 손절 감시
+유실 · pid lock 판독 필요** · `scripts/get-price.mjs` CLI spawn 대신 `engine/kis/quote.mjs::getPrice`
+직접 호출로 타임아웃·limiter 규약 자동 통과).
+
+**다음 세션 진입점은 개정 3회차.** CLAUDE.md 최상단 포인터도 이 방향으로 옮겼다.
+**`trading-planner` 에게 맡긴다** — 직접 편집이 리뷰 2회차 차단 6건 중 셋을 낸 걸 반복하지
+않는다. 개정 후 3회차 리뷰 → 통과 시 **스펙 ③ 월간 트랙** 착수. ③ 는 task 의존성에서
+개정 3회차 완료를 기다린다.
 
 
 ### tick 시간 예산 — 관심 루프에 상한을 준다 (2026-08-26)

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-> **다음 작업: 스펙 ② 리뷰 2회차부터 (2026-08-26).** 파일 → [`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md) (상태 `대기(리뷰 2회차)`). 1회차 차단 10건 반영·§11-B 안-2 시가 기준 확정 완료. **`code-reviewer` 를 좁은 범위로 부른다 — §11-B-1(`currentPrice` 조회 규약 3단: positions.json → KIS → 원금 fallback) · §11-B-2(요동 완화가 ③ 월경계 트리거 인터페이스 조건).** 통과하면 ② 스펙 마감 후 **스펙 ③ 월간 트랙** 착수. 5단계 분해와 다른 후보는 검수 문서 §6 · [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
+> **다음 작업: 스펙 ② 개정 3회차부터 (2026-08-26).** 파일 → [`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md) (상태 `대기(리뷰 2회차)` 그대로 · 실제로는 리뷰 2회차 완료 · 승인 불가 · **차단 6건 + 권고 2건**). **`trading-planner` 에게 개정을 맡긴다** — 직전 세션에 오케스트레이터가 §11-B 를 직접 편집한 게 문제 셋을 냈다(필드명 `currentPrice` 는 실제 없음 · 실제는 `lastPrice`, fail-closed 표기가 실제로는 fail-open, `warnings[]` 스키마 미정). **차단 핵심 3건: (1) `positions.json` 필드명 정정 + 종목별 stale 판정 (2) fail-closed 방향 재설계 — 진짜 fail-closed = "코어 편성 사이클에 시세 실패 종목 있으면 신규 편성 통째 건너뛰기" (3) §11-B-2 인터페이스 조건을 §11-D 조항으로 실제 잠그기.** 권고 2건도 안전 축이라 함께 반영(pid lock 확인 · `engine/kis/quote.mjs::getPrice` 직접 호출). 개정 통과 후 3회차 리뷰 → 통과 시 **스펙 ③ 월간 트랙** 착수. 5단계 분해는 검수 문서 §6 · 다른 후보는 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
 >
 > **재설계 요지 (2026-08-10 사용자 결정):** 1인용 self-hosted 도구를 여러 명이 각자 복제해 쓴다. 각자 PC 데몬 + 자기 Supabase + 자기 KIS 계좌, **데이터 완전 격리.** 데몬이 상태를 Supabase로 **단방향 push**하고 Vercel 웹 껍데기로 조회한다. **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 회원·권한·키 위탁 없음.
 >
