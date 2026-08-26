@@ -27,6 +27,7 @@
 - **재배치와 데몬은 동시에 뜨지 않는다 — 양방향 pid 락 (2026-08-26).** 각자 **자기 락을 먼저 쓰고 상대를 확인한다**(write-then-check). **stale 은 자동 무시**(pid 생존 + 재배치 락은 나이 10분 상한) — 이 축에서 fail-closed 는 오답이다. 막는 대상이 수초짜리 작업인데 대가가 하루치 손절 감시다. **pid 락 판독의 소유자는 `engine/daemonPid.mjs` 하나다 — 사본을 만들지 마라**(전에 세 벌이었다)
 - **재배치(`rollover-lines`)는 하루 1회다.** 멱등이 아니라 실행할 때마다 `holdingDays`가 +1이고 그것이 익일 청산을 앞당긴다(ARCHITECTURE §6.4)
 - **캔들 수집은 데몬이 살아 있으면 스스로 건너뛴다** — KIS rate limiter 가 프로세스 단위라 겹치면 손절 감시 시세가 `EGW00201` 로 밀린다. 워크플로우 C 대로 데몬 종료 뒤 정산하면 걸리지 않는다
+- **tick 은 유계다 — 무한 hang 이 아니라 `합계 예산`이 문제였다 (2026-08-26).** 아웃바운드 fetch 13곳 전부 타임아웃이 있다. 대신 `maybeHoldingPass` 가 관심 루프 안에서 후보마다 발동하는 **곱 효과**로 전면 지연 시 tick 이 ~370초까지 갔다(감시 임계 180·300초 초과 → 오경보). **관심 루프에만 예산을 건다**(`TICK_BUDGET_MS` 기본 120초 · 30~600초 clamp) — **보유 감시·체결 조회·일일손실 청산은 예산 대상이 아니다**(자르면 손절을 잃는다). 잘린 지점은 라운드로빈 커서가 기억하고, `lastWatchTick` 은 **완주했을 때만** 찍는다. **`process.exit` 형 워치독을 만들지 마라** — 데몬이 죽으면 감시가 0 이고 재기동 경로가 없다. 근거: [`docs/archive/WORK-2026-08-26-tick-budget.md`](docs/archive/WORK-2026-08-26-tick-budget.md)
 - **`gui/main` 은 KIS 에 직접 닿지 않는다 — `test-gate` 가 지킨다 (2026-08-26 · 후보 P 종결).** limiter 가 모듈 in-memory 라 데몬과 **공유가 불가능**하고, 별도 limiter 는 예산(0.8건/초)을 넘겨 `EGW00201` → `daemon.mjs` 의 `if (!q) continue` 로 **그 tick 의 손절 판정을 조용히 유실시킨다.** **GUI 상세의 현재가는 이미 장중 실시간이다** — 데몬 → 미러 → Supabase 경로이고 지연은 보유 ~72초·관심 ~122초(화면 STALE 임계 5분 안쪽). **`snapshot.json` 기준값이라고 다시 적지 마라**(2026-08-25 S4 가 바꿨다). 근거: [`docs/archive/WORK-2026-08-26-p-gui-quote-ipc.md`](docs/archive/WORK-2026-08-26-p-gui-quote-ipc.md)
 
 ## 밟기 쉬운 함정 — 전부 실제로 밟았던 것들

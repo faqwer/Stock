@@ -24,6 +24,12 @@ import { pathToFileURL } from 'node:url'
 
 import { isTradingDay, kstParts } from '../engine/calendar.mjs'
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
+import {
+  parseTickBudgetMs,
+  TICK_BUDGET_DEFAULT_MS,
+  TICK_BUDGET_MAX_MS,
+  TICK_BUDGET_MIN_MS,
+} from '../engine/daemon.mjs'
 import { ceilToTick, floorToTick, tickSize } from '../engine/pricing.mjs'
 import {
   financialVerdict,
@@ -1947,6 +1953,87 @@ console.log('\n후보 P 불변식 — GUI main 의 아웃바운드 (정적 검�
       return /\bfrom\s+['"][^'"]*\bkis\b[^'"]*['"]/i.test(src) || /\brequire\(\s*['"][^'"]*\bkis\b[^'"]*['"]/i.test(src)
     })
     assert.deepEqual(offenders, [], `KIS 모듈을 끌어들였다: ${offenders.join(', ')}`)
+  })
+}
+
+// ---------------------------------------------------------------------------
+// tick 시간 예산 (WORK-2026-08-26-tick-budget)
+//
+// 개별 호출은 전부 유계지만(fetch 13곳 타임아웃) **합계 예산이 없다.** 전면 지연 시 tick
+// 1회가 약 370초까지 가서 GUI 카톡(180초)·클라우드 v7(300초) 임계를 **정상 동작 중에**
+// 넘긴다 — 오경보가 반복되면 진짜 경보가 무시된다. 관심종목 진입 탐색 루프에만 예산을
+// 걸어 그 아래로 유지한다. **보유 감시는 예산 대상이 아니다** — 손절을 자르는 일이다.
+//
+// 아래 정적 검사들은 **순서와 위치를 지킨다.** 로직이 맞아도 순서가 뒤집히면 방어가
+// 사라지는 종류라 단위 테스트로는 잡히지 않는다.
+// ---------------------------------------------------------------------------
+console.log('\ntick 시간 예산 (clamp + 흐름 정적 검사)')
+{
+  check('★ TICK_BUDGET_MS clamp — 범위 밖·비수치는 조용히 기본값으로', () => {
+    assert.equal(parseTickBudgetMs(undefined), TICK_BUDGET_DEFAULT_MS, '미설정')
+    assert.equal(parseTickBudgetMs(''), TICK_BUDGET_DEFAULT_MS, '빈 문자열')
+    assert.equal(parseTickBudgetMs('   '), TICK_BUDGET_DEFAULT_MS, '공백')
+    assert.equal(parseTickBudgetMs('abc'), TICK_BUDGET_DEFAULT_MS, '비수치')
+    assert.equal(parseTickBudgetMs('NaN'), TICK_BUDGET_DEFAULT_MS, 'NaN 문자열')
+    // 상한이 없으면 한 줄로 이 방어가 통째로 무력화된다.
+    assert.equal(parseTickBudgetMs(String(TICK_BUDGET_MAX_MS + 1)), TICK_BUDGET_DEFAULT_MS, '상한 초과')
+    // 하한이 없으면 관심 루프가 통째로 죽는다(매 tick 0건 검사).
+    assert.equal(parseTickBudgetMs(String(TICK_BUDGET_MIN_MS - 1)), TICK_BUDGET_DEFAULT_MS, '하한 미만')
+    // 경계는 통과한다.
+    assert.equal(parseTickBudgetMs(String(TICK_BUDGET_MIN_MS)), TICK_BUDGET_MIN_MS, '하한 경계')
+    assert.equal(parseTickBudgetMs(String(TICK_BUDGET_MAX_MS)), TICK_BUDGET_MAX_MS, '상한 경계')
+    assert.equal(parseTickBudgetMs('45000'), 45_000, '정상값')
+  })
+
+  check('★ 기본 예산은 GUI 카톡 임계(180초) 아래에서 끝난다', () => {
+    // 예산 검사가 후보 처리 **앞**이라 통과 직후 최대 (보유 패스 31초 + quote 6.25초)
+    // 약 37초가 더 간다. 기본값을 올리면 이 여유가 사라져 오경보가 돌아온다.
+    const WORST_TAIL_MS = 37_000
+    const GUI_ALERT_MS = 180_000 // gui/main/daemonControl.ts 의 HEARTBEAT_ALERT_MS
+    assert.ok(
+      TICK_BUDGET_DEFAULT_MS + WORST_TAIL_MS < GUI_ALERT_MS,
+      `기본 예산 ${TICK_BUDGET_DEFAULT_MS}ms + 꼬리 ${WORST_TAIL_MS}ms 가 GUI 카톡 임계 ${GUI_ALERT_MS}ms 를 넘는다`,
+    )
+  })
+
+  const daemonSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+
+  check('★★ 예산 검사가 후보 처리보다 앞에 온다 (뒤면 마지막 1건이 넘겨도 늦다)', () => {
+    const budget = daemonSrc.indexOf('Date.now() - tickStartMs > TICK_BUDGET_MS')
+    const pick = daemonSrc.indexOf('const c = cands[watchCursor]')
+    assert.ok(budget > 0, '예산 검사가 없다')
+    assert.ok(pick > 0, '라운드로빈 후보 선택이 없다')
+    assert.ok(budget < pick, '예산 검사가 후보 처리 뒤로 밀렸다')
+  })
+
+  check('★★ 커서·검사수 증가가 루프 본문보다 앞에 온다 (continue 가 건너뛰면 갇힌다)', () => {
+    const cursor = daemonSrc.indexOf('watchCursor = (watchCursor + 1) % cands.length')
+    const scanned = daemonSrc.indexOf('scanned += 1')
+    const pick = daemonSrc.indexOf('const c = cands[watchCursor]')
+    const body = daemonSrc.indexOf('const q = await fetchPriceSafe(c.ticker)')
+    assert.ok(cursor > 0 && scanned > 0, '커서·검사수 증가가 없다')
+    assert.ok(body > 0, '관심 루프 본문을 찾지 못했다')
+    assert.ok(cursor > pick && cursor < body, '커서 증가가 본문 뒤로 밀렸다')
+    assert.ok(scanned > pick && scanned < body, '검사수 증가가 본문 뒤로 밀렸다')
+  })
+
+  check('★★ lastWatchTick 은 완주했을 때만 찍는다 (미완주면 다음 tick 이 이어간다)', () => {
+    // 진입 시 찍는 옛 형태가 되살아나면 예산으로 잘린 뒤 60초를 더 기다린다.
+    assert.ok(
+      !/\)\s*\{\s*\n\s*lastWatchTick = now\b/.test(daemonSrc),
+      '관심 루프 진입 시 lastWatchTick 을 찍는 옛 형태가 돌아왔다',
+    )
+    assert.ok(
+      daemonSrc.includes('if (!budgetExceeded) lastWatchTick = Math.floor(Date.now() / 1000)'),
+      '완주 조건부 갱신이 없다',
+    )
+  })
+
+  check('★★ 보유 감시 패스에는 예산을 걸지 않는다 (손절을 자르는 일이다)', () => {
+    const at = daemonSrc.indexOf('async function maybeHoldingPass')
+    assert.ok(at > 0, 'maybeHoldingPass 를 찾지 못했다')
+    const body = daemonSrc.slice(at, daemonSrc.indexOf('\n}\n', at))
+    assert.ok(!body.includes('TICK_BUDGET_MS'), 'maybeHoldingPass 가 예산을 본다 — 손절 감시가 잘린다')
   })
 }
 

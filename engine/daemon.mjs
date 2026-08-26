@@ -83,6 +83,54 @@ const ONCE = process.argv.includes('--once') // 1틱 후 종료. 검증 자동�
 const MODE = (process.env.TRADING_MODE ?? 'paper').toLowerCase()
 const POLL_HOLDING_SEC = Number(process.env.POLL_HOLDING_SEC ?? 10)
 const POLL_WATCH_SEC = Number(process.env.POLL_WATCH_SEC ?? 60)
+
+/**
+ * tick 시간 예산 — **관심종목 진입 탐색 루프에만** 건다 (WORK-2026-08-26-tick-budget).
+ *
+ * ★ **왜 필요한가.** 개별 호출은 전부 유계지만(fetch 13곳 타임아웃) **합계 예산이 없다.**
+ *   `maybeHoldingPass` 가 관심 루프 안에서 후보마다 호출되고 시각을 매번 다시 읽으므로,
+ *   보유 패스가 길어지면 다음 후보 앞에서 또 만기가 지나 **매 후보마다 보유 패스가 발동한다.**
+ *   전면 지연(quote 5초 타임아웃) 시 tick 1회가 약 370초 — GUI 카톡(180초)·클라우드
+ *   v7(300초) 임계를 **정상 동작 중에 넘긴다.** 오경보가 반복되면 진짜 경보가 무시된다.
+ *
+ * ★ **자르는 대상이 진입 탐색인 이유.** 보유 감시·체결 조회·일일손실 청산은 반쪽에서 자르면
+ *   손절을 잃거나 상태가 깨진다. 진입은 60초 주기라 원래 즉시성이 낮고, 잘려도 다음 바퀴가
+ *   **끊긴 지점부터** 이어본다. `process.exit` 형 워치독을 쓰지 않는 이유는 스펙 §2 —
+ *   데몬이 죽으면 손절 감시가 0 이 되고 재기동 경로가 없다(GUI 자동 START 는 08:50 1회뿐).
+ *
+ * ★ **기본 120초의 근거.** 예산 검사가 후보 처리 **전**이라 통과 직후 최대 (보유 패스 31초 +
+ *   quote 6.25초) ≈ 37초가 더 간다. 120 + 37 ≈ 157초 < 180초(GUI 카톡 임계).
+ *
+ * ★ **clamp 한다.** 상한이 없으면 한 줄로 이 방어가 무력화되고, 하한이 없으면 관심 루프가
+ *   통째로 죽는다. `httpTimeoutMs` 와 같은 규약(범위 밖·비수치는 조용히 기본값)이지만
+ *   범위가 달라 재사용하지 않는다.
+ */
+export const TICK_BUDGET_DEFAULT_MS = 120_000
+export const TICK_BUDGET_MIN_MS = 30_000
+export const TICK_BUDGET_MAX_MS = 600_000
+
+/**
+ * `TICK_BUDGET_MS` 파싱. **export 하는 이유는 clamp 가 안전장치이기 때문이다** — 검증되지
+ * 않는 안전장치는 조용히 회귀한다. 범위 밖·비수치는 던지지 않고 기본값으로 되돌린다
+ * (`httpTimeoutMs`·`mirror/rest.mjs` 와 같은 규약 — 데몬을 기동 실패시키는 것보다
+ * 안전한 기본값으로 도는 편이 낫다).
+ */
+export function parseTickBudgetMs(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return TICK_BUDGET_DEFAULT_MS
+  const v = Number(raw)
+  return Number.isFinite(v) && v >= TICK_BUDGET_MIN_MS && v <= TICK_BUDGET_MAX_MS
+    ? v
+    : TICK_BUDGET_DEFAULT_MS
+}
+
+const TICK_BUDGET_MS = parseTickBudgetMs(process.env.TICK_BUDGET_MS)
+
+/**
+ * 관심종목 라운드로빈 커서. **항상 0번부터 돌면 앞쪽 후보만 보고 뒤쪽은 영원히 못 본다** —
+ * 예산으로 잘린 지점을 기억해 다음 tick 이 거기서 이어간다. 계획 길이는 장중에 바뀔 수
+ * 있으므로(장중 브리핑) 범위를 넘으면 0 으로 되돌린다.
+ */
+let watchCursor = 0
 // Market Pulse 일중 곡선 갱신 주기(초). 기본 1시간 — KIS 2회/회라 예산에 사실상 무영향이다
 // (limiter 0.8건/초 = 48건/분). 0 이하면 끈다.
 const MARKET_PULSE_INTRADAY_SEC = Number(process.env.MARKET_PULSE_INTRADAY_SEC ?? 3600)
@@ -423,6 +471,9 @@ const SELL_FAIL_COOLDOWN_SEC = 60
 
 async function tick() {
   const now = Math.floor(Date.now() / 1000)
+  // 관심 루프 예산의 기준점. **tick 시작**이지 루프 시작이 아니다 — 예산이 지키려는 것은
+  // 루프 길이가 아니라 tick 전체 소요(=하트비트 간격)다.
+  const tickStartMs = Date.now()
   const phase = marketPhase()
 
   if (phase === 'HOLIDAY') return
@@ -521,8 +572,33 @@ async function tick() {
     now - lastWatchTick >= POLL_WATCH_SEC &&
     plan?.candidates?.length
   ) {
-    lastWatchTick = now
-    for (const c of plan.candidates) {
+    // ★ **`lastWatchTick` 을 여기서 찍지 않는다** (WORK-2026-08-26-tick-budget §3.3).
+    //   예산으로 잘린 뒤 60초를 더 기다리면 후보 한 바퀴에 여러 분이 걸린다. **완주했을
+    //   때만** 아래에서 찍어, 미완주면 다음 tick 이 곧바로 이어가게 한다. 루프 안에서 예외가
+    //   나도 미갱신이라 다음 tick 이 재시도하는데, 그것도 의도한 동작이다.
+    const cands = plan.candidates
+    // 계획이 짧아졌으면(장중 브리핑) 커서가 범위 밖일 수 있다.
+    if (watchCursor >= cands.length) watchCursor = 0
+    let scanned = 0
+    let budgetExceeded = false
+
+    while (scanned < cands.length) {
+      // ★ **예산 검사는 후보 처리 앞에 온다** — 뒤에 두면 마지막 1건이 넘겨도 이미 늦다.
+      //   보유 패스는 예산 대상이 아니다(§3.1) — 손절 감시를 자르는 일이다.
+      if (Date.now() - tickStartMs > TICK_BUDGET_MS) {
+        budgetExceeded = true
+        log(
+          `관심 루프 예산 초과 (${TICK_BUDGET_MS}ms) — ${scanned}/${cands.length} 검사 후 다음 tick 으로 이월`,
+        )
+        break
+      }
+
+      const c = cands[watchCursor]
+      // 커서·검사수는 **본문 앞에서** 올린다 — 아래 `continue` 경로들이 건너뛰면 라운드로빈이
+      // 같은 후보에 갇힌다.
+      watchCursor = (watchCursor + 1) % cands.length
+      scanned += 1
+
       // 관심종목 한 바퀴가 limiter 때문에 수십 초 걸린다. 후보 1건마다 보유 감시 만기를
       // 확인해 손절 판정이 뒤로 밀리지 않게 한다 (§5.3 보유 감시 우선).
       await maybeHoldingPass(positionsData, phase)
@@ -625,6 +701,11 @@ async function tick() {
         log(`[${c.ticker}] 진입 주문 실패: ${e.message}`)
       }
     }
+
+    // ★ **예산 초과만 미완주다.** 진입 게이트로 인한 break(`canOpenNewPosition()` false 등)는
+    //   완주로 취급한다 — 다음 tick 에서도 진입 조건 자체에 걸리므로 즉시 재진입에 의미가 없고,
+    //   재진입하면 60초 주기가 사실상 사라져 limiter 예산을 태운다.
+    if (!budgetExceeded) lastWatchTick = Math.floor(Date.now() / 1000)
   }
 
   // 4) Market Pulse 일중 곡선 (시간당 1회 · 후보 X 확장)
