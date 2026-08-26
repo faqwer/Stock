@@ -71,7 +71,7 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 ### XS 4건 묶음 — E-1 · J · O-1 · O-2 (2026-08-26)
 
-스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md).
+`c7e4097` — 스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md).
 **넷 다 "발현하면 조용한" 부채**였다 — 로그도 예외도 남지 않는 실패들.
 
 - **E-1 · `rollover-lines.mjs` CLI 데몬 가드** — GUI 버튼 경로는 단계 2.5 S5 에서 닫혔지만
