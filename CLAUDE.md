@@ -47,7 +47,7 @@
 - **Vercel 환경변수를 빈 값으로 등록하면 배너가 침묵한다**(`Number('')`이 0). 배포 주소를 바꾸면 **사본 세 곳을 함께 고친다**: `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL` · `.env`의 `WEB_APP_URL` · Edge Function 시크릿 `WEB_APP_URL`
 - **`SUPABASE_SERVICE_ROLE_KEY`는 활성 상태다** — 미러가 켜져 있어 데몬을 돌리면 웹에 반영된다. 이 키가 비면 미러가 조용히 꺼지고 웹은 옛 값에서 멈춘다
 - **웹에서 자식이 드래그를 쓰면 `data-no-drag-scroll` 을 단다.** `useDragScroll` 은 네이티브 리스너라 React 의 `stopPropagation()` 으로 못 막는다 — 합성 이벤트는 root 에 위임돼 조상의 네이티브 리스너가 **먼저** 실행된다
-- **Supabase 드라이런 파티션에 화면 확인용 더미가 남아 있다** — **드라이런 테스트 전에 지운다.** 정리 SQL은 [`docs/STATUS.md`](docs/STATUS.md)
+- **화면 확인용 더미를 Supabase 에 넣었으면 드라이런 테스트 전에 지운다.** 현재 드라이런 파티션은 **비어 있다**(2026-08-26 정리 완료 · 44건). 정리 SQL 과 티커로 지우면 안 되는 이유는 [`docs/STATUS.md`](docs/STATUS.md)
 - **`.gitignore`의 `frontend/public/state/` 예외를 되살리지 마라** · **`docs/legacy-frontend-assets/` 백업을 다시 만들지 마라**(3테마 원문은 두 `index.css`가 소유한다)
 
 ---

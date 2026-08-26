@@ -37,33 +37,30 @@
   토큰이 이미 쓴다) — 화면 전환은 상태로 가른다. 빌드는 Vercel 이 한다(푸시가 곧 배포다) — 타입 확인은
   `npx tsc --noEmit`
 
-## ⚠ 드라이런 테스트 전에 지울 것 — Supabase 더미 데이터
+## 드라이런 파티션 — **비어 있다 (2026-08-26 정리 완료)**
 
-**Supabase 드라이런 파티션에 화면 확인용 더미가 남아 있다 — 실거래(`dry_run=false`)는 깨끗하다.**
-`fills`·`orders` 체결 17건(`client_key` 가 `DUMMY-` 로 시작) + **`signals` 10건**
-(`source='DUMMY'` · 2026-08-24 T-3 실측용) + **`positions` 3종목 · `watchlist` 3종목**
-(2026-08-25 통합 보드 레이아웃 확인용 · `rationale` 이 `[화면 확인용 더미]` 로 시작한다).
-**안 지우면 성과·포착·보유·신호 채점이 전부 섞인다.** Supabase SQL 에디터에서:
+**더미를 전부 지웠다.** `fills` 17 · `orders` 17 · `signals` 10 = **44건 삭제**(사용자 요청).
+삭제 직후 `positions`·`watchlist`·`signals`·`fills`·`orders` **다섯 테이블 모두 드라이런 0건 ·
+실거래 0건**이다. `positions`·`watchlist` 더미는 이 시점에 이미 없었다 — 종전 기재
+("positions 3종목 · watchlist 3종목")가 낡아 있었다.
+
+**드라이런 테스트 전 정리 단계는 지금 필요 없다.** 다시 화면 확인용 더미를 넣는 날 아래를 쓴다:
 
 ```sql
-delete from public.fills     where client_key like 'DUMMY-%';
-delete from public.orders    where client_key like 'DUMMY-%';
--- 2026-08-19 T-1 실측 잔재(이미 비어 있을 수 있다)
-delete from public.watchlist where dry_run and ticker in ('079550','322000','039030','067310','007660','064350');
-delete from public.positions where dry_run and ticker in ('035420');
--- 2026-08-25 통합 보드 레이아웃 확인용 — rationale 로 식별한다(실보유와 티커가 겹친다)
-delete from public.positions where dry_run and rationale like '[화면 확인용 더미]%';
-delete from public.watchlist where dry_run and source = 'DUMMY';
+-- ★ fills·orders 에도 dry_run 조건을 넣는다. 종전 SQL 은 client_key 만 봐서 실거래
+--   파티션을 구조적으로 배제하지 못했다(실측상 걸리는 행은 없었지만 조건을 좁히는 비용이 0이다).
+delete from public.fills     where dry_run and client_key like 'DUMMY-%';
+delete from public.orders    where dry_run and client_key like 'DUMMY-%';
 delete from public.signals   where dry_run and source = 'DUMMY';
+delete from public.watchlist where dry_run and source = 'DUMMY';
+-- 보유·포착 더미는 **티커가 실보유와 겹칠 수 있다**(실제 체결가를 재활용해 만들기 때문).
+-- 그래서 티커가 아니라 rationale 접두사로 지운다 — 티커로 지우면 진짜 보유까지 날아간다.
+delete from public.positions where dry_run and rationale like '[화면 확인용 더미]%';
 ```
 
-**보유·포착 더미는 티커가 실보유와 겹친다**(005930·000660·207940 등 — 실제 체결가를 재활용해
-현실적인 화면을 만들었기 때문이다). 그래서 티커가 아니라 **`rationale` 접두사와 `source='DUMMY'`
-로 지운다.** 티커로 지우면 나중에 진짜 보유가 생겼을 때 그것까지 날아간다.
-
 **신호 더미는 특히 위험하다** — 신호 레이더가 답하는 질문이 "사지 않은 후보가 어땠나" 인데,
-가짜 채점이 섞이면 그 통계가 그대로 거짓이 된다. 드라이런 채점 테스트(`track-signals.mjs
---dry-run`) 전에 반드시 지운다.
+가짜 채점이 섞이면 그 통계가 그대로 거짓이 된다.
+
 
 ## 최근 작업 이력
 
