@@ -69,6 +69,29 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### O-3 — 실측으로 전제가 반박돼 닫혔다 (2026-08-26 · **코드 변경 없음**)
+
+스펙 [`archive/WORK-2026-08-26-o3-process-tree-kill.md`](archive/WORK-2026-08-26-o3-process-tree-kill.md).
+
+백로그는 *"타임아웃이 걸리면 `premarket.mjs` 만 죽고 `spawnSync` 손자는 Windows 에서 계속
+돈다"* 고 적었다. **착수 전 실측에서 세 조건 모두 재현되지 않았다** — 부모 `node` · 부모
+`node` + `detached`(콘솔 그룹 가설 배제) · **부모 `electron.exe` + `ELECTRON_RUN_AS_NODE`
+(실제 경로와 같은 조합)**. 손자가 **뜨자마자** 표식을 쓰고 **3초 뒤** 두 번째 파일을 쓰게 해
+확인했다: 첫 표식은 있고 두 번째는 없다 — **손자는 떴고 부모와 함께 죽었다.**
+
+`killTree`(win32 `taskkill /T /F`)를 실제로 구현해 테스트까지 통과시킨 뒤 **되돌렸다.**
+`spawn` 의 `timeout` 옵션을 자체 타이머로 **대체**하는 일이라 순수 추가가 아니다 — 타이머
+해제 책임 · `taskkill` 실패 대비 하드 폴백(없으면 **GUI 버튼이 영원히 도는 중으로 남는다**) ·
+`/F` 가 `rollover.pid` 해제 훅을 건너뛰어 **O-5 의 나이 상한에 기대는 새 의존**이 생긴다.
+막을 것이 없는 상태에서 검증 책임만 늘어난다.
+
+**대신 불변식을 `test-gate` 에 잠갔다** — "타임아웃 뒤에는 아무것도 남지 않는다".
+현행(=종전) 구현에서 통과하며, **사유 문구는 검사하지 않는다**(구현이 고르는 것이다).
+관측이 바뀌는 날 빨간불이 켜지고, 그때 스펙 §2 의 설계를 그대로 꺼내 쓴다.
+
+**검증:** test-gate **161건 통과**(신규 2건) · GUI `build:main` 통과.
+
+
 ### O-5 — 리뷰 후속 4건 (2026-08-26)
 
 `1477a65` — 스펙 [`archive/WORK-2026-08-26-o5-review-followups.md`](archive/WORK-2026-08-26-o5-review-followups.md).
@@ -98,38 +121,6 @@ GUI 파일 락 검사는 `checkStartBlocked` 로 옮겨 **버튼을 누르기 �
 
 **검증:** test-gate **159건 통과**(신규 12건 · 데몬 거부 행위 테스트 포함) ·
 test-supabase-mirror 404건 · GUI `build:main`·`build:renderer` 통과.
-
-
-### XS 4건 묶음 — E-1 · J · O-1 · O-2 (2026-08-26)
-
-`c7e4097` — 스펙 [`archive/WORK-2026-08-26-xs-quartet.md`](archive/WORK-2026-08-26-xs-quartet.md).
-**넷 다 "발현하면 조용한" 부채**였다 — 로그도 예외도 남지 않는 실패들.
-
-- **E-1 · `rollover-lines.mjs` CLI 데몬 가드** — GUI 버튼 경로는 단계 2.5 S5 에서 닫혔지만
-  `node scripts/rollover-lines.mjs` 한 줄은 무방비였다(데몬이 틱마다 positions 를
-  read-modify-write → 재배치 통째 유실). `fetch-candles.mjs` 의 `runningDaemonPid()` 재사용,
-  **`--force` 로도 안 뚫린다**(그 플래그는 "같은 날 재실행" 용이지 동시 쓰기 허용이 아니다).
-  `--preview` 만 경고 후 통과 — 저장하지 않으므로 경합이 없다
-- **J · `entry.maxPrice` 배선** — `build-plan` 이 매일 채우고 미러·스냅샷·GUI 타입까지 흐르는데
-  `evaluateEntry` 가 **읽지 않았다**. `minPrice` 와 대칭으로 상한을 걸었다. 실제로 작동하는
-  것은 `MARKET_OPEN`(갭상승 차단)이고, **룰 브리핑 경로(`LIMIT_ON_DIP`)는 영향 0**
-  (진입 조건 `price <= splits[0].price` 가 이미 상한 아래). `BREAKOUT` 에서
-  `triggerPrice > maxPrice` 면 **조용한 데드락**이라 `apply-plan` 이 계획 단계에서 거부한다
-- **O-1 · 자식 출력 캡처를 뒤에서 남긴다** — `childProc.ts` 가 16KB 초과 시 **앞**을 남겨,
-  stdout 맨 끝의 `PREMARKET_RESULT` 마커가 잘리면 **성공한 브리핑이 `failed` 로 뒤집힌다**
-- **O-2 · `STAGE_GAP_MS` 를 limiter 에서 파생** — `KIS_RATE_LIMIT_PER_SEC` 를 0.66 아래로
-  내리면 1500ms 가정이 깨져 단계 경계에서 EGW00201. `limiter.mjs` 가 `CALL_GAP_MS` 를
-  export 하고 `premarket.mjs` 가 `max(1500, ceil(CALL_GAP_MS × 1.2))` 로 파생한다
-  (기본 한도에서 값 변화 없음 · 0.5건/초면 2400ms)
-
-**검증:** test-gate **148건 통과**(신규 16건 — maxPrice 4 · rollover 가드 4 · 캡처 2 ·
-`apply-plan` 검증 spawn 6) · GUI `build:main`·`build:renderer` 통과.
-
-**리뷰 차단 0건.** 리뷰어가 ②의 무영향 주장을 확인했다 — `evaluateEntry` 호출부는
-`daemon.mjs:525` 하나뿐이고, 그 입력인 `plan-<오늘>.json` 의 writer 는 `apply-plan` 뿐이며
-`asOfDate` 를 오늘로 강제한다(**구버전 계획은 데몬에 도달할 수 없다**). 권고 4건 반영:
-`apply-plan` 검증 회귀 테스트(최우선) · 죽은 폴백 분기 제거 · `premarket.mjs` 의
-`runningDaemonPid` 마지막 사본 제거 · test-gate `repoRoot` 7사본 통합. 나머지 4건은 백로그 O-5.
 
 
 ## 면책

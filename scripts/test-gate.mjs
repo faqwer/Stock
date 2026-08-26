@@ -1839,6 +1839,46 @@ console.log('\n자식 출력 캡처 (CAPTURE_MAX 초과 시 뒤를 남긴다)')
   if (existsSync(childProcJs)) {
     const req2 = createRequire(import.meta.url)
     const childProc = req2(childProcJs)
+    await check('★★ 타임아웃 뒤에는 손자도 남지 않는다 (O-3 불변식 · 회귀 테스트가 아니다)', async () => {
+      // 자식이 spawnSync 로 손자를 띄우고 손자가 3초 뒤 파일을 쓴다. 1초에 타임아웃을 걸고
+      // 그 파일이 **생기지 않아야** 통과한다.
+      //
+      // ★ 이 케이스는 **종전 구현(spawn 의 timeout 옵션)에서도 통과한다** — 착수 전 실측에서
+      //   부모를 SIGTERM 으로 죽이면 spawnSync 손자도 함께 죽었다(node·electron·detached
+      //   세 조건 모두). 백로그 O-3 의 전제가 이 환경에서는 재현되지 않았다.
+      //   그래서 이것은 회귀 테스트가 아니라 **불변식 잠금**이다: 우리가 기대는 것이 문서화된
+      //   계약이 아니라 관측이므로, 그 관측이 바뀌는 날(Node·Electron 업그레이드) 여기서 잡는다.
+      //   발현하면 조용하다 — GUI 는 failed 로 보고했는데 계획 파일이 뒤늦게 생기고,
+      //   데몬은 todayPlanPath() 를 조건 없이 읽는다.
+      const dir = mkdtempSync(join(tmpdir(), 'killtree-'))
+      const marker = join(dir, 'grandchild.txt')
+      try {
+        const grand =
+          `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'alive'), 3000)`
+        const kid =
+          "require('node:child_process').spawnSync(process.execPath, ['-e', " +
+          JSON.stringify(grand) +
+          "], { stdio: 'ignore' })"
+        const r = await childProc.run(process.execPath, ['-e', kid], REPO_ROOT_PATH, 1_000)
+        // 타임아웃이 실제로 발화했는지만 본다. **사유 문구는 검사하지 않는다** — 그것은
+        // 구현이 고르는 것이고, 이 케이스가 지키는 것은 구현이 아니라 아래 불변식이다.
+        assert.notEqual(r.code, 0, `타임아웃인데 정상 종료로 보고했다 (code ${r.code})`)
+        // 손자가 파일을 쓸 시각(3초)을 지나 확인한다.
+        await new Promise((res) => setTimeout(res, 4_000))
+        assert.equal(existsSync(marker), false, '손자가 살아남아 파일을 썼다 — 트리 종료 실패')
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    await check('정상 종료는 타임아웃 타이머에 걸리지 않는다 (타이머 해제 회귀)', async () => {
+      const started = Date.now()
+      const r = await childProc.run(process.execPath, ['-e', "console.log('ok')"], REPO_ROOT_PATH, 600_000)
+      assert.equal(r.code, 0, `정상 종료가 아니다 (${r.stderr})`)
+      assert.match(r.stdout, /ok/, '출력이 없다')
+      assert.ok(Date.now() - started < 30_000, '즉시 반환하지 않았다')
+    })
+
     await check('★ 16KB를 넘겨도 마지막 줄(결과 마커)이 살아남는다', async () => {
       // 20,000줄 × 약 20바이트 = 400KB 를 쏟고 마지막에 마커를 찍는다.
       const script =
