@@ -69,6 +69,39 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 P — 전제 셋이 전부 무너져 닫혔다 (2026-08-26 · **코드 변경 없음**)
+
+스펙 [`archive/WORK-2026-08-26-p-gui-quote-ipc.md`](archive/WORK-2026-08-26-p-gui-quote-ipc.md).
+사용자 결정: *"코드 없이 닫는다"*.
+
+백로그는 *"GUI 상세의 현재가는 스냅샷 기준값이라 KIS 를 IPC 로 불러야 한다"* 고 적었다.
+**착수 전 실측에서 세 전제가 전부 무너졌다.**
+
+- **① "스냅샷 기준값이다" → 거짓.** 후보 P 의 범위 축소는 2026-08-24 에 쓰였고 **그 다음 날**
+  S4(GUI↔웹 동등화)가 GUI 보드를 `snapshot.json` → Supabase 로 갈아치웠다. `gui/main/board.ts`
+  머리주석이 그 교체를 직접 말한다. 지금 값은 **데몬이 KIS 에서 받아 미러로 올린 장중
+  실시간**이고 지연은 **보유 ~72초 · 관심 ~122초**(10초/60초 폴링 + 미러 2초 + GUI 60초).
+  화면 STALE 임계가 **5분**이라 애초에 "신선" 구간이고, 넘으면 보유·관심 양쪽 다 마지막
+  갱신 시각을 함께 띄운다
+- **② 차트 축 → 이미 T-1d 로 닫힘** (백로그도 인정하던 부분)
+- **③ "데몬과 같은 rate limiter 공유" → 구조적으로 불가능.** `engine/kis/limiter.mjs` 의
+  토큰버킷은 **모듈 in-memory 상태**라 프로세스 경계를 못 넘고 GUI main 과 데몬은 별개
+  프로세스다. 별도 limiter 는 예산 0.8건/초(2026-07-29 실측값)를 넘겨 `EGW00201` 을 내고,
+  `daemon.mjs:745` 의 `if (!q) continue` 가 **그 tick 의 손절 판정을 통째로 건너뛴다** —
+  로그도 예외도 없다. **얻는 것 ≤72초, 대가는 손절 감시 유실**이라 사다리 첫 칸에서 걸린다
+
+**대신 불변식 2건을 `test-gate` 에 잠갔다** — "`gui/main` 의 `fetch` 는 Supabase REST 뿐이다" ·
+"`gui/main` 은 `kis` 를 import 하지 않는다". **회귀 테스트가 아니라 감시다.**
+위반 파일을 실제로 넣어 **빨간불을 확인한 뒤 지웠다** — 통과만 보고 끝내면 정적 검사는
+조용히 아무것도 안 잡을 수 있다.
+
+**실측 중 확인한 별건은 등록하지 않았다.** 관심종목 `last_price` 갱신(`markWatchPrice`)이
+신규 진입 루프 안에 있어 15:15 이후·트립·동결·계획 없음 상태에서 멈추지만, 같은 STALE
+표시가 `last_price_at` 기준으로 덮고 있고 그 구간은 정의상 진입하지 않는다.
+
+**검증:** test-gate **163건 통과**(신규 2건).
+
+
 ### O-3 — 실측으로 전제가 반박돼 닫혔다 (2026-08-26 · **코드 변경 없음**)
 
 `23183a2` — 스펙 [`archive/WORK-2026-08-26-o3-process-tree-kill.md`](archive/WORK-2026-08-26-o3-process-tree-kill.md).
@@ -90,37 +123,6 @@ delete from public.signals   where dry_run and source = 'DUMMY';
 관측이 바뀌는 날 빨간불이 켜지고, 그때 스펙 §2 의 설계를 그대로 꺼내 쓴다.
 
 **검증:** test-gate **161건 통과**(신규 2건) · GUI `build:main` 통과.
-
-
-### O-5 — 리뷰 후속 4건 (2026-08-26)
-
-`1477a65` — 스펙 [`archive/WORK-2026-08-26-o5-review-followups.md`](archive/WORK-2026-08-26-o5-review-followups.md).
-직전 커밋(`c7e4097`)의 리뷰가 백로그로 넘긴 권고를 처리했다.
-
-- **`entry.maxPrice` 필수 승격 — 코드·프롬프트·문서 3곳 동시.** 착수 조사에서 **직전 리뷰가
-  놓친 것**이 나왔다: `trade-strategist` 프롬프트는 `minPrice` 만 알고 `maxPrice` 를 모른다.
-  검증만 올렸으면 **장전 브리핑 재개일에 LLM 계획이 통째로 거부**됐다(브리핑 보류 중이라
-  발현이 몇 주 뒤로 미뤄진 채 원인은 그 커밋에 남는 형태). `ARCHITECTURE.md` 스키마 예시도
-  `minPrice` 가 빠져 있어 **실제와 반대로 읽혔다**
-- **`BREAKOUT` 의 기준가는 `triggerPrice` 다 (리뷰 차단 2)** — 프롬프트가 `maxPrice` 만
-  트리거 기준으로, 손절·익절·R:R 은 현재가 기준으로 두고 있었다. `maxPrice < tp1` 검증 때문에
-  **트리거가 현재가 대비 +4.95%(UPTREND)·+2.97%(SIDEWAYS)·+1.98%(CORRECTION) 를 넘으면 계획
-  전체가 거부된다** — 돌파 트리거는 통상 그보다 위다. "실제로 살 가격이 기준" 으로 못 박았다
-- **`maxPrice ↔ takeProfit[0]` 대칭 검증** — 상한이 1차 익절선 위면 진입 즉시 익절이 나간다.
-  룰 경로는 R:R 하한이 그 조합을 앞서 자르지만, **LLM 이 `maxPrice` 를 직접 고르므로 도달 가능**
-- **`state/rollover.pid` 락 (`race:`)** — E-1 의 역방향. GUI 의 `rolloverBusy` 는 in-process
-  플래그라 `node scripts/rollover-lines.mjs` 를 못 본다. **write-then-check**(각자 자기 락을
-  먼저 쓰고 상대를 확인 — 최소 한쪽은 반드시 상대를 본다) · **stale 은 자동 무시**(pid 생존 +
-  **나이 10분 상한**) — 이 축에서 fail-closed 는 오답이다(막는 대상이 수초, 대가가 하루치
-  손절 감시). Windows 는 SIGTERM·작업 관리자 종료에서 exit 훅을 태우지 않는다(리뷰어 실측)
-- **`engine/daemonPid.mjs` 신규** — pid 락 판독의 소유자를 하나로. `fetch-candles.mjs` 의
-  export 는 제거하고 소비자 4곳을 옮겼다. **두 번째 락이 생기므로 겸사가 아니라 선행이었다**
-
-**리뷰 차단 2건**(살아 있는 남의 락을 덮어씀 · `BREAKOUT` 기준 혼재) **전부 수정 후 재검증.**
-GUI 파일 락 검사는 `checkStartBlocked` 로 옮겨 **버튼을 누르기 전에 배너로 보인다.**
-
-**검증:** test-gate **159건 통과**(신규 12건 · 데몬 거부 행위 테스트 포함) ·
-test-supabase-mirror 404건 · GUI `build:main`·`build:renderer` 통과.
 
 
 ## 면책

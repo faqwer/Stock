@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1890,6 +1890,64 @@ console.log('\n자식 출력 캡처 (CAPTURE_MAX 초과 시 뒤를 남긴다)')
       assert.ok(r.stdout.length <= 16_000, `상한을 넘겼다: ${r.stdout.length}`)
     })
   }
+}
+
+// ---------------------------------------------------------------------------
+// 후보 P 불변식 — GUI 메인 프로세스는 KIS 에 직접 닿지 않는다 (2026-08-26)
+//
+// **회귀 테스트가 아니라 감시다.** 현행 구현에서 통과한다 — `gui/main` 의 아웃바운드는
+// Supabase REST 두 곳뿐이고 KIS 호출은 0건이다. 잠그는 이유는 백로그 후보 P("상세 현재가를
+// IPC 로 되살린다")가 **정확히 이 선을 넘자고 제안**했기 때문이고, 그 제안이 기댄
+// "데몬과 같은 rate limiter 를 공유한다"는 현 구조에서 **불가능**하기 때문이다.
+//
+// 넘으면 어떻게 되는가: `engine/kis/limiter.mjs` 의 토큰버킷은 모듈 in-memory 상태
+// (`tokens`·`lastRefill`·`queue`)라 **프로세스 경계를 못 넘는다.** 예산은 0.8건/초인데
+// GUI 가 별도 limiter 로 1콜만 얹어도 데몬의 시세 조회와 같은 초에 착지하면 EGW00201 이
+// 나고, `daemon.mjs` 의 `if (!q) continue` 가 **그 tick 의 손절 판정을 통째로 건너뛴다.**
+// 발현하면 조용하다 — 로그도 예외도 남지 않는다.
+//
+// 정적 검사인 이유: 막으려는 것은 "호출이 일어나는 것"이 아니라 **"호출 경로가 생기는 것"**
+// 이다. 실제 호출 관측에는 KIS 자격이 필요한데 그것은 이 불변식이 지키려는 대상이 아니다.
+//
+// **화면은 이미 실시간이다** — 상세 현재가는 데몬이 KIS 에서 받아 미러로 올린 값을
+// `gui/main/board.ts` 가 Supabase 에서 읽어 온다. 이 검사가 빨간불이면 먼저 물어라:
+// 그 값으로 부족한 이유가 무엇인가.
+// ---------------------------------------------------------------------------
+console.log('\n후보 P 불변식 — GUI main 의 아웃바운드 (정적 검사)')
+{
+  const mainDir = join(REPO_ROOT_PATH, 'gui', 'main')
+  // **재귀로 훑는다.** 플랫으로 두면 `gui/main/quote/kisQuote.ts` 한 폴더로 검사가 통째로
+  // 우회되고, 그것이 정확히 후보 P 를 되살리는 사람이 만들 법한 구조다.
+  const mainFiles = readdirSync(mainDir, { recursive: true }).filter((f) => String(f).endsWith('.ts'))
+
+  check('★★ gui/main 의 fetch 는 Supabase REST 뿐이다 — KIS 직접 호출 금지 (후보 P)', () => {
+    // 파일이 0건이면 검사가 조용히 무력화된다. 경로가 바뀌는 날 여기서 잡는다.
+    assert.ok(mainFiles.length > 0, 'gui/main 에 .ts 가 없다 — 검사가 무력화됐다')
+    const offenders = []
+    for (const f of mainFiles) {
+      const src = readFileSync(join(mainDir, f), 'utf8')
+      // 호출 인자가 여러 줄에 걸칠 수 있어 `fetch(` 이후 200자를 본다.
+      for (const m of src.matchAll(/\bfetch\(/g)) {
+        const arg = src.slice(m.index, m.index + 200)
+        if (!arg.includes('/rest/v1/')) offenders.push(`${f}: ${arg.split('\n')[0].trim()}`)
+      }
+    }
+    assert.deepEqual(
+      offenders,
+      [],
+      `Supabase REST 가 아닌 fetch 가 생겼다 — limiter 를 공유할 수 없다:\n     ${offenders.join('\n     ')}`,
+    )
+  })
+
+  check('★★ gui/main 은 engine/kis 를 import 하지 않는다 (후보 P)', () => {
+    // import 경로에 `kis` 세그먼트가 들어간 모듈을 전부 본다 — `engine/kis/quote.mjs` 든
+    // 사본이든 이름이 무엇이든, KIS 를 부르는 모듈은 이 이름을 지나간다.
+    const offenders = mainFiles.filter((f) => {
+      const src = readFileSync(join(mainDir, f), 'utf8')
+      return /\bfrom\s+['"][^'"]*\bkis\b[^'"]*['"]/i.test(src) || /\brequire\(\s*['"][^'"]*\bkis\b[^'"]*['"]/i.test(src)
+    })
+    assert.deepEqual(offenders, [], `KIS 모듈을 끌어들였다: ${offenders.join(', ')}`)
+  })
 }
 
 // ---------------------------------------------------------------------------
