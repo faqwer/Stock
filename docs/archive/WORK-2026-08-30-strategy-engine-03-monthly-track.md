@@ -1,6 +1,6 @@
 # 스펙 ③ — 월간 트랙 (팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · 아카이빙)
 
-**상태:** 대기(리뷰 3회차) · **코드 변경 없음** — 결정론적 스펙만
+**상태:** 승인 완료 (3회차 · 2026-08-30) · **코드 변경 없음** — 결정론적 스펙만
 **작성:** 2026-08-30 (1회차 초안) · **개정:** 2026-08-30 (리뷰 1회차 차단 5 + 권고 3 반영 · 2회차) · **재개정:** 2026-08-30 (리뷰 2회차 차단 7 + 권고 3 반영 · 3회차 · `trading-planner` 담당)
 
 **개정 요약 (리뷰 2회차 대비 · 3회차 개정 — `trading-planner`):**
@@ -22,11 +22,11 @@
 | B-1 | 조합 시나리오 (마스터 파일 실패 + 코어 lastPrice stale 동시 발생) 시 어느 축이 이기는지 명시 안 됨 | 검토 | **§5.5 에 조합 시나리오 명시 · 잠금**: ② §11-B-1-fc (`coreCycleSkipped=true`) 축이 먼저 이긴다 — `coreReservedByHoldings = null` 이 되면 §5.5 (a) 의 "재무 스냅샷 확보 절차 6 은 그대로" 가 무의미해지고 신규 편성은 어차피 못 한다. warnings 는 `CORE_CYCLE_SKIPPED` (② 소유 · block) + `CORE_MASTER_STALE` (③ 소유 · warn) 이 공존. `coreCycleSkipped` 는 `true`. ② §7-A 검증은 그대로 통과. |
 **계열:** 전략 엔진 트랙 5단계 스펙 중 **③** (①=지표 계층 · ②=자금 구조 · ③=월간 트랙 · ④=다전략 구조 · ⑤=일간 전략)
 **입력 문서:**
-- [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) §2.6 (월간 트랙 우선 착수) · §6 (5단계 분해 · 실측 미제 목록) · §B-5 (백테스트 제약 · 아카이빙)
-- [`TradingStrategy.md`](TradingStrategy.md) §0 (제약표) · §1 (월간 전략) · §4-2 (전략 스위칭) · §4-3 (백테스트 · 아카이빙) · §4-4 (파라미터 원칙)
-- [`archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md) — **승인 완료 · 2026-08-30 아카이브** · §11-D-1 (월경계 트리거 게이트) · §11-D-2 (강제 리밸런싱 경로) · §11-B-1 (`pricePerTicker` 조회 규약) · §11-B-1-fc (사이클 fail-closed) · §12 (이관 항목 4건)
-- [`SystemDesign.md`](SystemDesign.md) §4.3 (거래 범위 제한) · §5.2 (전략 스키마 · 진입 당시 전략 유지)
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) §4.1 (국면 파라미터) · §6 (리스크)
+- [`../WORK-2026-08-26-strategy-catalog-review.md`](../WORK-2026-08-26-strategy-catalog-review.md) §2.6 (월간 트랙 우선 착수) · §6 (5단계 분해 · 실측 미제 목록) · §B-5 (백테스트 제약 · 아카이빙)
+- [`../TradingStrategy.md`](../TradingStrategy.md) §0 (제약표) · §1 (월간 전략) · §4-2 (전략 스위칭) · §4-3 (백테스트 · 아카이빙) · §4-4 (파라미터 원칙)
+- [`WORK-2026-08-26-strategy-engine-02-capital-structure.md`](WORK-2026-08-26-strategy-engine-02-capital-structure.md) — **승인 완료 · 2026-08-30 아카이브** · §11-D-1 (월경계 트리거 게이트) · §11-D-2 (강제 리밸런싱 경로) · §11-B-1 (`pricePerTicker` 조회 규약) · §11-B-1-fc (사이클 fail-closed) · §12 (이관 항목 4건)
+- [`../SystemDesign.md`](../SystemDesign.md) §4.3 (거래 범위 제한) · §5.2 (전략 스키마 · 진입 당시 전략 유지)
+- [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §4.1 (국면 파라미터) · §6 (리스크)
 - `CLAUDE.md` 확정 결정 (계획의 `entry.minPrice`·`maxPrice` 필수 · `DOWNTREND` 3중 게이트 · 재배치·데몬 양방향 pid 락 · `daemonPid.mjs` 유일 소유자 · 캔들 수집은 데몬 살아 있으면 스스로 skip · 새 아웃바운드 fetch 에 반드시 타임아웃 · 어떤 산술 추정을 확정치로 굳히지 마라)
 
 **리뷰어:** `code-reviewer` (**리스크 로직 커밋 게이트 — 필수**).
@@ -960,7 +960,7 @@ if (
 | 월중 배율 축소 로직 (§9) | `trading-engineer` | `selectShrinkTargets` · 팩터 하위 순 · 계측 로그 append |
 | 아카이빙 (§10) | `trading-engineer` | 부수 효과 · 실패해도 계획 편성 계속 |
 | 강제 리밸런싱 (§7.4) | `trading-engineer` | `state/rebalance-request.json` 소비 · GUI 신설은 별도 |
-| `test-gate.mjs` — G-M1~G-M18 (§11.1) | `trading-engineer` | 전부 `await check(...)` |
+| `test-gate.mjs` — G-M1~G-M23 (§11.1) | `trading-engineer` | 전부 `await check(...)` |
 | GUI *"코어 즉시 재편성"* 버튼 | `dashboard-designer` | ④ 스펙과 함께 · ③ 마감 시점에는 SQL 로 대체 (개발자 임시 경로) |
 | 구현 리뷰 | `code-reviewer` | **§4.5 (코어 손절폭) · §6 (결정론·정규화) · §7.3 (트리거 게이트) · §8 (holdingDays 코어 예외 — ⚠️ 리스크) · §9.3 (축소 종목 선정) · §11-D-0~D-4 계약 준수** |
 | 커밋·배포 | `git-release-manager` | 사용자 요청 시 |
@@ -977,7 +977,7 @@ if (
 
 ## 13. 검증 방법 (스펙 종결 요건)
 
-1. `test-gate.mjs` 가 G-M1~G-M18 전부 ✅
+1. `test-gate.mjs` 가 G-M1~G-M23 전부 ✅
 2. 드라이런 회귀 6단계 (§11.2) 통과
 3. `apply-plan.mjs` 가 §7.3 검증을 통과·거부 케이스 모두 확인
 4. `supabase-selftest.mjs` — `postgres_changes` 3종 유지
