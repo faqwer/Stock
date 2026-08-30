@@ -66,19 +66,14 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 스펙 ④ 다전략 구조 — 진행 중 (2026-08-31 · 4회차 리뷰 대기 · **코드 변경 없음**)
+
+스펙 [`WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md) (약 1450줄). 전략 엔진 5단계 중 **④ 다전략 구조** — `settings` 복수화 · 후보당 전략 배정 (`plan.candidates[].strategyKey`) · 진입 당시 전략 유지 실현 (SystemDesign §5.2.1) · GUI 새틀라이트 배열 편집. **네 라운드 · 아직 승인 전** — 1회차(차단 6·권고 5) → 2회차 개정(차단 7·권고 2 · 1회차 4건 해결·3건 새 결함) → 3회차 개정(차단 6·권고 4 · 파생 결함 유입) → **4회차 개정 완료 · 리뷰 대기**. 4회차 규율: **"인용 함수·라인번호·상수값은 grep 매치 후 심는다"** — 3회차가 `sendKakao` (실제 `sendText`) · `take_profit_1_pct=0` (0006 CHECK `>0`) 재발한 축을 헤더에 잠갔다. 반영 지점: D1 §3.3 시딩값 `0.01` · D2 §12 불변식 5 필드명 `plan.capitalPlan.baseEquityKRW` 통일 · D3 §6.1 wrapper 대상 `sendText` · D4 §7.2 배정 절차 (종목 순회 · 첫 통과 전략의 파라미터로 embedded 계산) · D5 §5.2 절차 6 `core-monthly-factor` 필터 (이중 방어) · D6 §8.3 ② §647·§684 부등식 실구현 (④ 가 `baseEquityKRW` 이행 · ② 재개정 아님). ③④ 계약 정합: `settings.<regime>_strategy_keys` 는 **새틀라이트 우선순위 목록** · 코어 후보 `strategyKey` 는 ③ 소유 상수 `'core-monthly-factor'` 로 고정 · ④ 마이그레이션 `0015` 에 상수 시딩 (0006 이 안 시딩). **다음 세션 진입점은 `code-reviewer` 4회차 리뷰**. commit pending.
+
+
 ### 스펙 ③ 월간 트랙 — 승인 완료 · 아카이브 (2026-08-30 · **코드 변경 없음**)
 
-스펙 [`archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) (1053줄). 전략 엔진 트랙 5단계 스펙 중 **③(월간 트랙)** — 팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · `holdingDays>5` 코어 예외 · 아카이빙. **한 세션에 5 라운드** — 초안 → 1회차 리뷰(차단 5·권고 3) → 2회차 개정(오케스트레이터 직접 · 4건 실수 실현) → 2회차 리뷰(차단 7·권고 3·승인 불가) → **3회차 개정 `trading-planner` 담당** (890→1053줄 · 220 삽입) → 3회차 리뷰 **승인** (차단 0 · 권고 3 참조번호 정정). 판단 4자리 근거는 스펙 안에 잠겼다 — **C1 pid lock 안 A** (`engine/daemonPid.mjs` 유일 소유자 신설 · 30분 상한 · 재배치 비대칭 안전성) · **C5** `capitalPlan.forcedRebalance` 는 ③ 안에서 정의 (② §7-A L629~666 unknown 필드 거부 조항 없음 실측) · **C6 block 격상 apply-plan 안 (b)** (계획 통과 + 카톡 알림 · 거부하면 새틀라이트까지 잃는 안전 축 초과 반응 방지) · **B-1 조합 시나리오** (마스터 실패 + 코어 lastPrice stale 동시 시 ② §11-B-1-fc 축 우선 · 두 warnings 공존). test-gate 6 케이스 신설 (G-M10b·G-M19~G-M23) · `engine/daemonPid.mjs` 배정 신설. **다음 세션 진입점은 스펙 ④ 다전략 구조 초안** — `trading-planner` 담당 · 5단계 분해는 [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) §6. commit pending.
-
-
-### 스펙 ② 자금 구조 — 승인 완료 · 아카이브 (2026-08-30 · **코드 변경 없음**)
-
-스펙 [`archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md). **3회차 리뷰 승인 + 3.5차 문서 정합 개정 완료.**
-
-②는 2026-08-26 에 세 라운드가 돌았다 — 1회차(차단 10·권고 3) → 2회차(차단 6·권고 2 · 오케스트레이터 §11-B 직접 편집의 3중 실수). 2026-08-30 세션에서 `trading-planner` 가 3회차 개정을 완료 · `code-reviewer` 가 **승인** 판정. 3회차 판정의 8건 (R2-1 필드명 `currentPrice`→`lastPrice` · R2-2 종목별 stale 두 조건 AND · R2-3 진짜 fail-closed 재설계 · R2-4 `warnings[]` 스키마 · R2-5 §11-D 월경계 트리거 잠금 · R2-6 강제 리밸런싱 안 미정 · R2-P1 pid lock · R2-P2 `getPrice` 직접 호출) 전부 잡힘. 3회차 리뷰에서 새로 발견한 문서 정합 권고 5건은 3.5차 개정으로 반영 (표기 통일 · 17시간+ 갭 시나리오 · 5초 하드 표기 완화 · 배정표 게이트 범위·리뷰어 필수 확인 목록).
-
-**③ 이 소비하는 인터페이스 계약 6조항** (스펙 ③ 이 실제로 잠글 대상):
-- §11-D-1 월경계 트리거 게이트 · §11-D-2 강제 리밸런싱 경로 · §11-D-3 `pricePerTicker` 규약 · §11-D-4 `warnings[]` code 확장 · §11-D-0 `holdingDays>5` 코어 예외 · §12 `lastPriceAt` 이관.
+스펙 [`archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) (1053줄). 전략 엔진 트랙 5단계 스펙 중 **③(월간 트랙)** — 팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · `holdingDays>5` 코어 예외 · 아카이빙. **한 세션에 5 라운드** — 초안 → 1회차 리뷰(차단 5·권고 3) → 2회차 개정(오케스트레이터 직접 · 4건 실수 실현) → 2회차 리뷰(차단 7·권고 3·승인 불가) → **3회차 개정 `trading-planner` 담당** (890→1053줄 · 220 삽입) → 3회차 리뷰 **승인** (차단 0 · 권고 3 참조번호 정정). 판단 4자리 근거는 스펙 안에 잠겼다 — **C1 pid lock 안 A** (`engine/daemonPid.mjs` 유일 소유자 신설 · 30분 상한 · 재배치 비대칭 안전성) · **C5** `capitalPlan.forcedRebalance` 는 ③ 안에서 정의 (② §7-A L629~666 unknown 필드 거부 조항 없음 실측) · **C6 block 격상 apply-plan 안 (b)** (계획 통과 + 카톡 알림 · 거부하면 새틀라이트까지 잃는 안전 축 초과 반응 방지) · **B-1 조합 시나리오** (마스터 실패 + 코어 lastPrice stale 동시 시 ② §11-B-1-fc 축 우선 · 두 warnings 공존). test-gate 6 케이스 신설 (G-M10b·G-M19~G-M23) · `engine/daemonPid.mjs` 배정 신설.
 
 
 
