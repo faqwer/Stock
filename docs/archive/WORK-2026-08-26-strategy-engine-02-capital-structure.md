@@ -1,23 +1,51 @@
 # 스펙 ② — 자금 구조 (코어/새틀라이트 분리 + 국면 단위 노출 상한)
 
-**상태:** 대기(리뷰 2회차) · **코드 변경 없음** — 결정론적 스펙만
-**작성:** 2026-08-26 (1회차) · **개정:** 2026-08-26 (리뷰어 차단 10건 + 권고 3건 반영) · **결정 반영:** 2026-08-26 (사용자 §11-B 안-2 시가 기준 확정)
+**상태:** 승인 (리뷰 3회차 통과 · 3.5차 개정으로 문서 정합 권고 5건 반영 · 새 규정 없음) · **코드 변경 없음** — 결정론적 스펙만
+**작성:** 2026-08-26 (1회차) · **개정:** 2026-08-26 (리뷰 1회차 차단 10 + 권고 3 반영 · 사용자 §11-B 안-2 시가 기준 확정) · **개정:** 2026-08-30 (리뷰 2회차 차단 6 + 권고 2 반영 · 3회차) · **개정:** 2026-08-30 (리뷰 3회차 승인 · 권고 5건 문서 정합 반영 · 3.5회차)
 **계열:** 전략 엔진 트랙 5단계 스펙 중 **②** (①=지표 계층 · ②=자금 구조 · ③=월간 트랙 · ④=다전략 구조 · ⑤=일간 전략)
 **입력 문서:**
 - [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) §2.6-4 · §6-② · B-3
 - [`TradingStrategy.md`](TradingStrategy.md) §1 · §4-2
 - [`SystemDesign.md`](SystemDesign.md) §4.3 (거래 범위 제한) · §5.2 (전략 스키마)
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) §4.1 (국면 파라미터) · §6 (리스크)
-- `CLAUDE.md` 확정 결정 (`positions`·`watchlist` postgres_changes 금지, 계획의 `entry.minPrice`·`maxPrice` 필수, `BREAKOUT` 기준가는 `triggerPrice`, 진입 당시 전략 유지)
+- `CLAUDE.md` 확정 결정 (`positions`·`watchlist` postgres_changes 금지, 계획의 `entry.minPrice`·`maxPrice` 필수, `BREAKOUT` 기준가는 `triggerPrice`, 진입 당시 전략 유지, 재배치·데몬 양방향 pid 락, `daemonPid.mjs` 가 pid 판독의 유일 소유자, KIS limiter 는 프로세스 단위)
 
 **리뷰어:** `code-reviewer` (**리스크 로직 커밋 게이트 — 필수**).
-**리뷰 시 특별히 봐 달라고 표시한 지점:** §0(경계 결정), §5-A(국면 상한 산식), §5-C(초과 배분 처리 순서), §7-A·B(예약·정합), §8(불변식 3·4·5).
+**리뷰 시 특별히 봐 달라고 표시한 지점:** §0(경계 결정), §5-A(국면 상한 산식), §5-C(초과 배분 처리 순서), §7-A·B(예약·정합), §8(불변식 3·4·5), **§11-B(종목별 stale · 사이클 fail-closed · pid lock · getPrice 직접 호출) · §11-D(월경계 트리거·강제 리밸런싱 게이트).**
 
 **개정 요약 (리뷰 1회차 대비):**
 - **최상위 순환 지적 해소** — §0에 옵션 A 명시 (스키마·필드만 잠그고 다전략 로직은 ④와 함께 활성). §3.4·§6.3·§6.4·§7 재작성
 - **차단 10건 전부 반영** — §11-B 노출 산식은 **안-2 시가 기준 확정 (2026-08-26 사용자)**, 나머지 9건은 스펙 안에서 판정
 - **권고 3건 반영** — §9-A 노출 컬럼과 §3.3 `regime_max_positions` 컬럼 신설을 ④로 이관. §10-A G-12 코드 지점 명시
 - **불변식 4 완전화** — 부등식 체인의 마지막 고리(`≤ baseEquityKRW`) 추가
+
+**개정 요약 (리뷰 2회차 대비 · 3회차 개정 · 2026-08-30):**
+
+리뷰 2회차 판정: **승인 불가 · 차단 6건 · 권고 2건.** 원인은 이전 세션 오케스트레이터가 §11-B 를 직접 편집한 것이었다 (필드명 지어냄 · fail-open 을 fail-closed 라 표기 · `warnings[]` 스키마 미정). 이번 개정은 **§11 트랙 전체를 재정합**하고 §4.3·§5.1·§10-A 를 함께 손댔다.
+
+| # | 판정 | 유형 | 반영 지점 |
+|---|---|---|---|
+| R2-1 | 필드명 `currentPrice` 지어냄 (실제 `lastPrice`) | 차단 (필드 실체) | §4.3 · §4.4 · §11-B · §11-B-1 전부 정정 · G-17 |
+| R2-2 | 종목별 stale 판정이 파일 mtime 으로는 불가 | 차단 (설계 결함) | §11-B-1 재작성 (두 조건 AND: `lastPrice` 존재 · `updatedAt` 나이 — 세 번째 조건 "대상 종목의 사이클 갱신 확증" 은 현행 스키마로 불가하므로 남는 미지로 인정하고 절차 2 로 대비) |
+| R2-3 | 원금 fallback 이 실제로는 fail-open (노출 과소평가) | 차단 (안전 방향 위반) | §11-B-1 · §11-B-1-fc 신설 (사이클 통째로 스킵) · G-18 |
+| R2-4 | `warnings[]` 필드가 §4.3 계획 스키마에 없음 | 차단 (스키마 결함) | §4.3 · 4-D 스키마 · G-19 |
+| R2-5 | §11-D 가 월경계 트리거 조항을 실제로 잠그지 않음 | 차단 (인터페이스 미봉인) | §11-D 재작성 · §11-D-1 (월경계 게이트) |
+| R2-6 | 사용자 강제 리밸런싱 경로 미정 | 차단 (누락) | §11-D-2 신설 |
+| R2-P1 | pid lock 미확인 → limiter 경합 위험 | 권고 (안전) | §5.1 절차 0 · G-20 |
+| R2-P2 | `scripts/get-price.mjs` CLI spawn 은 위험 | 권고 (안전) | §11-B-1 절차 2 정정 (`engine/kis/quote.mjs::getPrice` 직접 호출) |
+
+**개정 요약 (리뷰 3회차 대비 · 3.5차 개정 · 2026-08-30):**
+
+리뷰 3회차 판정: **승인 · 권고 5건.** 리뷰 게이트는 열지 않는다 — 이번 개정은 **문서 정합·명명 
+일관성·완화 근거 명시화**만 반영한다. **새 규정은 없다.**
+
+| # | 유형 | 반영 지점 |
+|---|---|---|
+| P3-1 | 명명 일관성 (`세 조건`→`두 조건 AND`) | 상단 R2-2 요약 표 · §11-B-1 절차 1 · §15 필수 확인 · 3회차 개정 요약 소절 · shrink/yagni 절 |
+| P3-2 | 남는 미지 완화 근거 명시화 (17시간+ 갭 시나리오) | §11-B-1 "남는 미지" 절 (최악 시나리오 실측 + 절차 2 최종 대비책 명시) |
+| P3-3 | 하드 상수 완화 (`AbortSignal.timeout(5초)`→`KIS_QUOTE_TIMEOUT_MS` override 가능) | §11-B-1 절차 2 |
+| P3-4 | 배정 범위 정합 (§13 test-gate 라인 `G-1~G-16`→`G-1~G-22`) | §13 배정표 |
+| P3-5 | 배정 리뷰 목록 갱신 (§15 신설 6개 조항이 배정표에도 반영) | §13 배정표 `code-reviewer` 라인 |
 
 > **면책:** 이 문서는 투자 자문이 아니다. 어떤 구성도 수익을 보장하지 않으며,
 > 모의투자 성과는 실거래를 보장하지 않는다.
@@ -62,7 +90,7 @@
 - 코어(월간) vs 새틀라이트(일간)의 자금 몫을 정하는 **계산 규칙**과 **저장 스키마**
 - ③(월간 트랙)이 자금을 예약·해제하는 **인터페이스**
 - 계획 편성(`build-plan`) · 계획 검증(`apply-plan`)의 **정합 검증 블록**
-- 노출 산식은 **시가 기준으로 확정 (2026-08-26 사용자 결정, §11-B)** — `Σ (qty × currentPrice)`
+- 노출 산식은 **시가(mark-to-market) 기준으로 확정 (2026-08-26 사용자 결정, §11-B)** — `Σ (qty × pricePerTicker)` · 종목별 시세는 `positions.lastPrice` 를 1차 소스로, stale/누락 시 `engine/kis/quote.mjs::getPrice` in-process 호출로 확정한다(§11-B-1)
 
 **이 스펙이 다루지 않는 것 (다른 스펙으로 이관):**
 - **다전략 활성화 로직** (`resolveActiveStrategy` 복수화 · 후보별 전략 배정) → **④**
@@ -103,7 +131,7 @@
 | D-7 | 계획 생성 시 **코어 예산 → 새틀라이트 예산 → 후보별 배분** 순서로 결정한다 | D-2와 정합 · 코어가 부족해도 새틀라이트는 남는 만큼 편성한다 |
 | D-8 | **월간 코어 후보는 새틀라이트 예산에서 배제된다** — 후보별 배분은 배타적이다 | 같은 종목이 두 몫에서 예산을 받으면 노출이 이중 계상된다 |
 | D-9 | **② 마감 시점 계획의 `capitalBucket` 기본값은 `'satellite'`** (개정 신설) | ④가 `strategyKey` 를 채우기 전까지 룰·LLM 경로 모두 이 기본값으로 채운다. `null` 을 남기면 §7-B 검증이 튕긴다 |
-| D-10 | **노출 산식은 시가 기준** — `coreReservedByHoldings = Σ (qty × currentPrice)` (2026-08-26 사용자 결정) | 국면 배율의 취지(*"현재 노출 통제"*)에 정합 · 원금 기준은 평가익 큰 코어가 상한 초과인데도 새 코어 편성. `currentPrice` 조회 규약은 §11-B |
+| D-10 | **노출 산식은 시가(MTM) 기준** — `coreReservedByHoldings = Σ (qty × pricePerTicker)` (2026-08-26 사용자 결정 · 3회차에서 필드명 `lastPrice` 로 정정) | 국면 배율의 취지(*"현재 노출 통제"*)에 정합 · 원금 기준은 평가익 큰 코어가 상한 초과인데도 새 코어 편성. `pricePerTicker` 조회 규약은 §11-B-1 (positions.lastPrice → getPrice in-process → 사이클 fail-closed) |
 
 **결정하지 않은 것 (다음 스펙의 몫):**
 - 국면 배율값 (§2.6이 "스펙에서 확정"으로 남겼다 — ③에서 확정)
@@ -332,8 +360,14 @@ notify pgrst, 'reload schema';
     "coreExposureCapKRW":  40000000,
     "regimeSatelliteCapKRW": 60000000,
     "regimeMaxPositions":  5,
-    "unsetFallback":       false        // ← 신설 (차단 2번 해소) · true면 §6.1 미설정 모드
+    "unsetFallback":       false,       // ← 신설 (차단 2번 해소) · true면 §6.1 미설정 모드
+    "coreReservedByHoldings": 12500000, // ← 신설 (R2-1 · R2-2) · 시가 기준 · §11-B
+    "coreNewEntryCapKRW":     27500000, // ← 신설 · = max(0, coreExposureCapKRW − coreReservedByHoldings)
+    "coreCycleSkipped":       false     // ← 신설 (R2-3) · true면 이 사이클에서 신규 코어 편성 전체 건너뜀
   },
+  "warnings": [                          // ← 신설 (R2-4) · 스키마는 §4.3-D
+    // 예: { "code": "CORE_CYCLE_SKIPPED", "severity": "block", "message": "코어 편성 사이클 시세 실패", "tickers": ["005930"] }
+  ],
   "candidates": [
     {
       "ticker": "005930",
@@ -366,6 +400,50 @@ notify pgrst, 'reload schema';
   **② 마감 시점 build-plan은 `activeStrategyKey` 를 그대로 채운다** — 현행 단수 전략이라
   모든 후보가 같은 값이다. ④가 다전략을 켜면 후보별로 배정된 전략 키가 들어간다.
   trade-strategist(LLM 경로)도 이 필드를 채워야 한다 → **프롬프트에 명시**한다.
+- **신설 (R2-1·R2-2·R2-3):** `capitalPlan.coreReservedByHoldings` · `coreNewEntryCapKRW` ·
+  `coreCycleSkipped` 세 필드. §11-B 의 산식 결과를 계획 파일에 **박제한다** — ③(월간 트랙)이
+  월경계 트리거에서 이 값을 인용해 신규 편성을 결정한다. 매일 build-plan 이 재계산하되
+  값은 파일에 저장돼 감사 대상이 된다. 
+  - `coreReservedByHoldings` (원 단위 정수 · ≥0): §11-B 산식으로 계산된 시가 기준 코어 예약. 
+  - `coreNewEntryCapKRW` (원 단위 정수 · ≥0): `max(0, coreExposureCapKRW − coreReservedByHoldings)`.
+  - `coreCycleSkipped` (boolean): **`true` 이면 신규 코어 후보 편성을 통째로 건너뛰었다는 표시**
+    (§11-B-1-fc). 이 값이 `true` 이면 계획의 `candidates[]` 중 `capitalBucket === 'core'` 이 
+    **하나도 없어야 한다** — §7-A 검증이 강제한다. 새틀라이트 후보는 정상 편성한다 
+    (fail-closed 는 코어 편성 축에만 걸린다).
+
+#### 4.3-D. `warnings[]` 스키마 (R2-4 신설)
+
+계획 파일 최상위에 `warnings[]` 배열을 둔다. 편성 중 관측된 이상·fail-closed 발동을 
+사용자·감시자·리뷰어가 읽을 자리다. 미러가 이 필드를 웹에 push 한다 (§4.2 · 60초 폴링).
+
+```jsonc
+{
+  "code":     "CORE_CYCLE_SKIPPED",         // 필수 · 대문자 스네이크 · 아래 표
+  "severity": "block",                       // 필수 · 'block' | 'warn' | 'info'
+  "message":  "코어 편성 사이클 시세 실패로 신규 편성 건너뜀 (2건)",  // 필수 · 사용자 표시용 한글
+  "tickers":  ["005930", "000660"],          // 선택 · 관련 티커 (있으면 배열 · 없으면 생략)
+  "at":       "2026-07-28T08:35:12.123Z"     // 필수 · ISO 8601 UTC
+}
+```
+
+**정의된 code (② 시점):**
+
+| code | severity | 발생 조건 |
+|---|---|---|
+| `CORE_CYCLE_SKIPPED` | `block` | §11-B-1-fc 발동 · 코어 편성 사이클에 시세 실패 종목 하나라도 존재 |
+| `CORE_QUOTE_STALE` | `warn` | 코어 편성 중 특정 종목의 `positions.lastPrice` 가 stale 이라 KIS 로 실시간 조회한 사례 · 사이클은 skip 하지 않았지만 관측 사실을 남김 |
+| `CORE_NEW_ENTRY_BLOCKED` | `warn` | `coreNewEntryCapKRW === 0` (코어 예약이 상한을 채움) — 편성 여유 없음. ③ 월경계 트리거가 실행돼도 새 코어 없음 |
+| `SETTINGS_UNSET` | `info` | `unsetFallback === true` · 사용자에게 GUI 채움 유도 표시용 |
+
+**apply-plan 검증 (§7-A 확장):**
+- `warnings` 는 배열이어야 한다 (없으면 `[]`).
+- 각 원소는 위 4 필드 필수. `code` 는 화이트리스트 검증 (스펙에 정의된 값만 허용).
+- `code === 'CORE_CYCLE_SKIPPED'` 이면 `capitalPlan.coreCycleSkipped === true` 이어야 한다 
+  (양방향 정합). `tickers` 필드 필수.
+- `code === 'CORE_QUOTE_STALE'` 이면 `tickers` 필드 필수.
+
+**미래 확장:** ③·④·⑤ 가 필요한 `code` 를 추가할 수 있다. 화이트리스트는 스펙 개정 대상 
+(스키마 항목이므로).
 
 ### 4.4 `state/positions.json` 확장
 
@@ -411,6 +489,44 @@ notify pgrst, 'reload schema';
   `apply-plan.mjs`는 **검증만** 한다 (§7-A).
 - `daemon.mjs`에 넣으면 장중에 상한이 바뀔 여지가 생긴다 — 상한은 계획과 함께 굳어야
   안전하다.
+
+#### 5.1-0. 진입점 pid lock 확인 (R2-P1 · 권고 반영 · 신규)
+
+`build-plan.mjs` 는 시세 조회를 KIS 로 하므로 **데몬과 같은 프로세스가 아니면 limiter 를 
+공유하지 못한다** (CLAUDE.md 함정: *"limiter 가 프로세스 단위"*). 데몬이 살아 있는 시각에 
+`build-plan.mjs` 가 KIS 를 두드리면 각자의 limiter 예산이 합쳐져 KIS 실호출은 예산 초과 → 
+`EGW00201` → **데몬의 그 tick 손절 감시가 조용히 유실**된다.
+
+**규칙:** `build-plan.mjs` 의 진입점(argv 파싱 직후 · 실제 편성 이전) 에서 다음을 검사한다.
+
+```
+import { runningDaemonPid, runningRolloverPid } from 'engine/daemonPid.mjs'
+
+const daemonPid = runningDaemonPid()
+if (daemonPid) {
+  // 데몬 tick 손절 감시를 다치게 하지 않는다 — 즉시 exit 1, 사용자에게 안내
+  console.error(`데몬(pid=${daemonPid})이 실행 중이다. build-plan 은 데몬 종료 후 실행하라.`)
+  process.exit(1)
+}
+
+const rolloverPid = runningRolloverPid()
+if (rolloverPid) {
+  console.error(`재배치(pid=${rolloverPid})가 실행 중이다. 완료 후 다시 실행하라.`)
+  process.exit(1)
+}
+```
+
+**주의:**
+
+- **`engine/daemonPid.mjs` 가 pid 판독의 유일 소유자다** — CLAUDE.md 확정 결정. 사본을 
+  `scripts/` 에 두지 않는다.
+- **stale 은 자동 무시** — `daemonPid.mjs` 가 이미 처리한다(pid 생존 확인 + 재배치는 나이 10분 상한).
+- **이 축의 fail-closed 는 오답이다** — CLAUDE.md 확정 결정: *"막는 대상이 수초짜리 작업인데 
+  대가가 하루치 손절 감시다."* 그래서 pid 존재 시 exit 1 은 정당한 실패다(추측이 아니라 
+  실제 pid 생존 확인 후에만 걸린다).
+- **재배치 자체가 build-plan 을 부를 수도 있다** — 그 경로는 `--from-rollover` 등의 별도 
+  플래그로 진입해 lock 검사를 건너뛰는 것이 필요할 수 있다. **③ 스펙 착수 시 확정**(② 는 
+  현행 build-plan 이 rollover 안에서 불리지 않으므로 대비만 명시).
 
 #### 5-A. `regimeMaxExposurePct` × `positionSizePct` 초과 처리 (**리뷰 필수**)
 
@@ -530,6 +646,24 @@ notify pgrst, 'reload schema';
 - candidates.length ≤ regimeMaxPositions      (차단 6번 해소)
 - coreBudgetKRW + satelliteBudgetKRW ≤ baseEquityKRW  ± 1  (차단 5번 · 불변식 4 마지막 고리)
 - DOWNTREND 이면 candidates 는 여전히 0건 (현행 규약)
+
+# 3회차 신설 (R2-1·R2-2·R2-3·R2-4):
+- capitalPlan.coreCycleSkipped 필드 존재 (boolean)
+- capitalPlan.coreCycleSkipped === true 이면:
+    · coreReservedByHoldings === null
+    · coreNewEntryCapKRW === 0
+    · warnings[] 중 code === 'CORE_CYCLE_SKIPPED' 인 원소가 정확히 1건 존재 · severity === 'block' · tickers.length ≥ 1
+    · candidates 중 capitalBucket === 'core' 인 원소는 0건
+- capitalPlan.coreCycleSkipped === false 이면:
+    · coreReservedByHoldings 는 정수(≥0)
+    · coreNewEntryCapKRW == max(0, coreExposureCapKRW − coreReservedByHoldings)
+    · warnings[] 에 code === 'CORE_CYCLE_SKIPPED' 원소 없음
+
+- warnings 필드 존재 (배열 · 없으면 [])
+- 각 원소는 { code, severity, message, at } 필수 · tickers 는 조건부(§4.3-D)
+- code 는 §4.3-D 화이트리스트에 속해야 함 (미등록 code 거부)
+- severity ∈ {'block', 'warn', 'info'}
+- at 은 ISO 8601 UTC 형식
 ```
 
 **정합성 검증의 존재 이유:** LLM(`trade-strategist`) 경로가 계획을 만들 때 이 값을 임의로
@@ -656,6 +790,12 @@ notify pgrst, 'reload schema';
 | G-14 | `apply-plan`이 `coreBudgetKRW + satelliteBudgetKRW > baseEquityKRW` 계획을 거부 (차단 5번) | `apply-plan.mjs::validateCapitalPlan` | exit 1 |
 | G-15 | `apply-plan`이 `unsetFallback=true` 계획에서 대체값 정합 검증 통과 (`satelliteBudgetKRW===baseEquityKRW`) | `apply-plan.mjs::validateCapitalPlan` | 통과 |
 | G-16 | `apply-plan`이 candidate `strategyKey` 누락을 거부 (차단 3번) | `apply-plan.mjs::validateCapitalBucket` | exit 1 |
+| G-17 | 코어 편성 시 `positions.lastPrice` (실 필드명 · R2-1) 을 1차 소스로 씀 | `build-plan.mjs::computeCoreReservedByHoldings` (순수 함수) | `positions.lastPrice` 유효 시 KIS 호출 0 · 결과 정합 |
+| G-18 | 코어 종목 하나라도 시세 실패 시 사이클 통째로 skip (R2-3 · §11-B-1-fc) | `build-plan.mjs::computeCoreReservedByHoldings` · `apply-plan.mjs::validateCapitalPlan` | `coreCycleSkipped=true` · `coreNewEntryCapKRW=0` · 코어 후보 0건 · `warnings[]` 에 `CORE_CYCLE_SKIPPED` 1건 · apply-plan 통과(정상 계획으로 인정) |
+| G-19 | `apply-plan`이 `warnings[]` 화이트리스트 위반 code 를 거부 (R2-4 · §4.3-D) | `apply-plan.mjs::validateWarnings` | exit 1 |
+| G-20 | `build-plan` 이 데몬·재배치 pid lock 감지 시 exit 1 (R2-P1 · §5.1-0) | `build-plan.mjs` 진입점 · `engine/daemonPid.mjs::runningDaemonPid`·`runningRolloverPid` | 데몬 pid mock 시 exit 1 · 없으면 정상 진행 |
+| G-21 | `positions.lastPrice` stale 시 `getPrice` in-process 호출 (R2-P2 · §11-B-1 절차 2) | `build-plan.mjs::computeCoreReservedByHoldings` | `scripts/get-price.mjs` CLI spawn 미사용 확인 · `engine/kis/quote.mjs::getPrice` 직접 호출 · `warnings[]` 에 `CORE_QUOTE_STALE` 실림 |
+| G-22 | `capitalPlan.coreCycleSkipped=true` 계획에 코어 후보가 담기면 `apply-plan` 거부 (양방향 정합) | `apply-plan.mjs::validateCapitalPlan` | exit 1 |
 
 ### 10-B. 드라이런 회귀
 
@@ -684,6 +824,19 @@ notify pgrst, 'reload schema';
 6. 옛 포지션 시나리오
    → state/positions.json에 capitalBucket 없는 포지션을 넣고 rollover-lines 드라이런
    → holdingDays > 5 룰이 그대로 적용됨 (§6.2 · G-12)
+
+7. pid lock 시나리오 (R2-P1 · §5.1-0)
+   → 데몬 pid 파일을 살아 있는 pid 로 심고 build-plan 실행 → exit 1
+   → 재배치 pid 파일도 같은 방식으로 검증
+   → stale pid (죽은 pid) 심으면 build-plan 이 정상 진행 (fail-open 정합)
+
+8. 종목별 stale · 사이클 fail-closed 시나리오 (R2-1·R2-2·R2-3 · §11-B-1·§11-B-1-fc)
+   → positions.json 에 코어 포지션 3건 삽입 (2건은 lastPrice 유효, 1건은 lastPrice=null)
+   → 데몬은 죽여 두고 (§5.1-0 통과) build-plan 실행
+   → 유효 2건은 lastPrice 사용 · 무효 1건은 getPrice in-process 호출 시도 (모의 mock 성공/실패 2케이스)
+     · 성공 케이스: warnings[] 에 CORE_QUOTE_STALE 실리고 사이클 정상 진행 · coreCycleSkipped=false
+     · 실패 케이스: coreCycleSkipped=true · coreNewEntryCapKRW=0 · CORE_CYCLE_SKIPPED · 코어 후보 0건
+   → 새틀라이트 후보는 두 케이스 모두 정상 편성 (fail-closed 는 코어 축만)
 ```
 
 ### 10-C. `supabase-selftest.mjs`
@@ -707,18 +860,20 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 ③은 이 두 값을 받아 팩터 상위 N종목의 `budgetKRW`를 편성한다. 어떻게 나눌지 (균등?
 팩터 점수 비례? 섹터 분산?) 는 ③의 몫이다.
 
-### 11-B. 예약·해제 (D-6 정합) — **✅ 안-2 시가 기준 확정** (2026-08-26 사용자 결정 · 차단 1번 해소)
+### 11-B. 예약·해제 (D-6 정합) — **✅ 안-2 시가 기준 확정 · 3회차 개정 (2026-08-30)**
 
 **별도의 예약 상태 파일을 만들지 않는다.** 편성 시점에 `positions.json` 을 훑어
-`coreReservedByHoldings` 를 **시가 기준으로** 계산한다:
+`coreReservedByHoldings` 를 **시가(mark-to-market) 기준으로** 계산한다:
 
 ```
-편성 (매일 build-plan):
-  1. coreReservedByHoldings = Σ (qty × currentPrice)
+편성 (매일 build-plan · pid lock 통과 후):
+  1. coreReservedByHoldings = Σ (qty × pricePerTicker)
        — positions.json 에서 capitalBucket='core' 인 보유 대상
-       — currentPrice 조회 규약은 §11-B-1
-  2. 오늘 편성 가능한 코어 예산 = max(0, coreExposureCapKRW − coreReservedByHoldings)
+       — pricePerTicker 조회 규약은 §11-B-1
+       — 사이클 fail-closed 는 §11-B-1-fc
+  2. coreNewEntryCapKRW = max(0, coreExposureCapKRW − coreReservedByHoldings)
   3. ③이 이 값을 상한으로 신규 코어 후보를 편성
+       ※ coreCycleSkipped === true 이면 이 단계 자체를 건너뛴다 (§11-B-1-fc)
 
 해제:
   코어 포지션이 청산되면 positions.json 에서 사라진다 → 다음 날 build-plan 이 자동으로
@@ -732,25 +887,118 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 줄었는데도 편성 억제. 국면 배율은 *"현재 노출 통제"* 를 겨냥하므로 산식도 시가여야
 정합이다. 안전 방향(노출 과대 방지)과도 일치한다.
 
-#### 11-B-1. `currentPrice` 조회 규약 (안-2 채택으로 신설)
+#### 11-B-1. `pricePerTicker` 조회 규약 (R2-1·R2-2·R2-P2 · 3회차 개정)
 
-**우선순위:**
+**실 스키마 실측 (2026-08-30):**
+- `state/positions.json` = `{ updatedAt: ISO8601, positions: [ { ticker, qty, avgPrice, lastPrice, ... } ] }`
+- **각 포지션은 `lastPrice` 필드만 갖는다** — 종목별 asOf 필드는 없다.
+- 파일 전체의 `updatedAt` 하나가 존재하지만, **한 tick 에 여러 종목이 저장되므로 한 종목의 
+  갱신 시각을 알려주지 않는다** (다른 종목이 갱신되면 mtime 이 새로 찍힌다).
+- 데몬 `daemon.mjs:834~838`: `positionsData.positions[i] = { ...p, lastPrice: q.price }` — 
+  시세 조회 성공 시에만 갱신, 실패 시 이전 값 유지.
 
-1. **`positions.json` 의 `currentPrice` 필드** — 데몬이 tick 마다 갱신한다(보유 폴링 10초 주기).
-   `state/positions.json` 의 mtime 이 오늘 08:30 이후이고 각 포지션에 `currentPrice` 가
-   실려 있으면 이 값을 쓴다.
-2. **KIS 시세 조회** — 위 조건이 깨지면(전날 마감 후 데몬이 꺼져 있어 `currentPrice`가
-   stale, 또는 새 포지션이라 값이 없음) build-plan 이 코어 종목에 한해 `get-price.mjs` 를
-   호출한다. **rate limiter 예산 소비는 코어 종목 수 만큼만** (통상 3~10건).
-3. **조회 실패 시 fail-closed** — 종목이 하나라도 실패하면 그 종목의 원금 값
-   (`qty × avgPrice`)을 fallback 으로 쓰고, `warnings[]` 에 `CORE_QUOTE_FALLBACK` 을
-   실어 계획 파일에 저장한다. **fallback 은 노출을 과소평가하는 방향이므로 신규 코어를
-   더 열 수 있다** — 이 위험을 감시자·리뷰어가 인지할 수 있어야 한다.
+**따라서 종목별 stale 판정은 파일 단위가 아니라 다음 두 조건의 AND 로 한다 (구현 게이트):**
+
+1. **`p.lastPrice` 가 존재하고 유효한 양수인가?** (`null`/`undefined`/`≤0` 이면 stale · 
+   `Number.isFinite(p.lastPrice) && p.lastPrice > 0`)
+2. **`positionsData.updatedAt` 이 오늘 08:30 KST 이후인가?** 
+   (`positionsData.updatedAt` 이 `null`/누락/과거이면 파일 전체가 stale)
+
+**남는 미지 (구현 못 하는 조건):** *"대상 종목이 데몬의 최근 사이클에서 실제로 갱신됐는가?"* — 
+현행 스키마로는 종목별로 확증할 수 없다 (다른 종목만 갱신돼도 `updatedAt` 이 새로 찍힌다). 
+**그래서 이 조건은 게이트에서 뺀다.** 대신:
+
+- 두 조건이 모두 참인 종목의 `lastPrice` 는 "최근 tick 중 어느 시점의 시세" 다. 
+  15분 전일 수도 있고 5초 전일 수도 있다.
+- **최악 시나리오 — 17시간+ 갭 (실측 가능):** 어제 정산(15:40) 이후 A 종목의 `lastPrice` 가 
+  갱신된 뒤, 오늘 첫 build-plan 이 데몬의 첫 A 갱신 tick **이전**에 도는 경우가 있다. 예를 들어 
+  **오늘 08:50 데몬이 첫 tick 을 돌지만 그 tick 이 다른 종목만 갱신**하고, 08:55 build-plan 이 
+  돌 때 A 는 여전히 어제 15:40 값을 들고 있다. 이때 `positionsData.updatedAt` 은 오늘 08:50~08:55 
+  구간의 값이라 **조건 2 (오늘 08:30 이후) 는 참**이지만 A 의 `lastPrice` 자체는 **최대 17시간+ 
+  오래된 시세**다. 조건 2 는 파일 전체의 mtime 만 확인하므로 A 를 stale 로 걸러내지 못한다.
+- 이 오차가 코어 편성에 미치는 영향은 제한적이다 — 코어 편성 후 자산이 즉시 매매되는 게 
+  아니라 **다음 tick 부터 데몬이 손절선을 걸고 감시**한다. 다만 ③ 월경계 트리거일이 하필 
+  이 갭이 열린 그 날이면 (§11-B-2 mitigation 이 무너지는 유일한 축) 17시간+ 오래된 시세로 
+  코어 배분이 확정된다.
+- 완전한 판정에는 종목별 `lastPriceAt` 필드가 필요하지만, 이는 **데몬 코드 변경 대상**이고 
+  ② 비범위다. **③ 스펙 착수 시 필요하면 그 스펙에서 신설한다** — 그때는 데몬 daemon.mjs:834~838 
+  세 줄을 함께 개정하는 스펙이 된다. 이관 항목은 §12 에 잠겨 있다.
+- **이 미지 때문에 절차 2 (KIS 강제 실시간 조회) 가 최종 대비책이다.** 절차 2 는 조건 만족 
+  여부와 무관하게 원격 KIS 값을 확정 소스로 삼는 옵션이며, 위 17시간+ 갭 시나리오도 여기서 
+  덮인다. 3회차 스펙은 절차 1 이 통과해도 KIS 를 재호출하도록 강제하지 않는다 (rate 예산 
+  절감) — 이는 종목별 `lastPriceAt` 이관 후 다시 판단한다.
+
+**절차 (코어 종목 전부에 대해):**
+
+1. **`positions.lastPrice` 를 1차 소스로 시도** — 위 두 조건 AND 를 만족하면 이 값을 쓴다.
+2. **stale 이거나 없으면 `engine/kis/quote.mjs::getPrice(ticker)` 를 in-process 로 부른다.** 
+   - **`scripts/get-price.mjs` CLI spawn 을 쓰지 마라 (R2-P2)** — CLI spawn 은 별 프로세스라 
+     `engine/kis/limiter.mjs` in-memory limiter 를 공유하지 못한다. CLAUDE.md 함정: 
+     *"limiter 가 모듈 in-memory 라 데몬과 공유가 불가능하고, 별도 limiter 는 예산(0.8건/초)을 
+     넘겨 `EGW00201` → 손절 판정을 조용히 유실."* build-plan 은 §5.1-0 에서 데몬 부재를 
+     확인하므로 이 경합은 build-plan 실행 시점에는 없지만, **spawn 이 별 프로세스인 이상 
+     rate 예산 이력이 갈라져 다음 실행에 영향을 준다.** 
+   - `getPrice` 는 `httpTimeoutMs('KIS_QUOTE_TIMEOUT_MS', 5_000)` 이 이미 걸려 있어 무한 hang 
+     위험 없음. **기본 5초 · `KIS_QUOTE_TIMEOUT_MS` 로 조정 가능** (하한 1초 · 상한 60초, 
+     범위 밖은 기본값으로 되돌린다 — `engine/httpTimeout.mjs`).
+   - 코어 종목 수(통상 3~10건) × 기본 5초 상한 = build-plan 소요 +최대 ~50초. KIS rate 
+     예산(0.8건/초) 안쪽. env 상향 시 소요도 비례 증가.
+3. **`getPrice` 성공 시 반환값의 `price` 를 `pricePerTicker` 로 사용.** `warnings[]` 에 
+   `CORE_QUOTE_STALE` 을 실어 관측 사실을 남긴다 (사이클 자체는 정상 진행 · 4.3-D 표).
+4. **`getPrice` 실패 시**(에러 던짐) 그 종목을 시세 실패로 표시하고 §11-B-1-fc 를 적용한다.
 
 **운영 부작용 (예상 · 실측으로 검증):**
+- 데몬이 살아 있으면 build-plan 이 §5.1-0 에서 exit 하므로 이 경로 자체가 실행되지 않는다.
+- 데몬 부재 상태(장전 브리핑·수동 실행)에서만 절차 2 가 발동. rate limiter 프로세스 단위 
+  경합 대상 없음.
 
-- build-plan 소요 +수 초 (코어 5종목 × 조회 시간). KIS rate limit 예산(초당 0.8건) 안쪽.
-- 데몬이 살아 있으면 (통상) 우선순위 1 로 흡수돼 KIS 호출 0.
+#### 11-B-1-fc. **사이클 fail-closed** (R2-3 · 3회차 신설 — 방향 재설계)
+
+**정의:** 코어 편성 사이클 중 **한 종목이라도 `pricePerTicker` 확정에 실패**(절차 1·2 둘 다 
+실패)하면 **그 사이클의 신규 코어 편성을 통째로 건너뛴다.**
+
+```
+if (coreQuoteFailures.length > 0) {
+  capitalPlan.coreCycleSkipped = true
+  capitalPlan.coreReservedByHoldings = null   // 값 확정 불가라 명시
+  capitalPlan.coreNewEntryCapKRW    = 0       // 신규 편성 억제
+  warnings.push({
+    code: 'CORE_CYCLE_SKIPPED',
+    severity: 'block',
+    message: `코어 편성 사이클 시세 실패로 신규 편성 건너뜀 (${coreQuoteFailures.length}건)`,
+    tickers: coreQuoteFailures,
+    at: new Date().toISOString(),
+  })
+  // 코어 후보(candidates 중 capitalBucket === 'core')를 계획에서 제외
+  // 새틀라이트 후보는 정상 편성 (fail-closed 는 코어 축에만 걸린다)
+}
+```
+
+**왜 방향이 이것인가 (리뷰 2회차 R2-3 판정 반영):**
+
+1. **fail-open 이 진짜 문제였다.** 리뷰 2회차 이전 안(원금 fallback)은 실패 종목을 
+   `qty × avgPrice` 로 계상했다. 평가익이 큰 코어에서 원금이 시가보다 **낮게** 나오면 
+   `coreReservedByHoldings` 가 실제보다 작게 잡히고 → `coreNewEntryCapKRW` 가 실제보다 크게 
+   나오고 → **새 코어를 상한 초과로 편성**한다. D-10 안-2 시가 취지(**"현재 노출 통제"**)와 
+   정면 충돌.
+2. **부분 편성은 계획 스키마를 오염시킨다.** 실패 종목만 skip 하고 나머지로 편성하면 
+   `coreReservedByHoldings` 는 "일부 종목만 시가 반영된 혼합 값" 이 된다. ③이 월경계 
+   트리거에서 이 값을 인용하면 근거 없는 상태에서 신규 편성이 나간다. 계획 파일은 감사 
+   대상이라 되돌리기 어렵다.
+3. **새틀라이트는 왜 skip 하지 않나?** 새틀라이트는 국면 파라미터(`positionSizePct` 등)로 
+   개별 종목 단위 예산이 결정되고 코어와 예산 축이 분리돼 있다(D-8). 새틀라이트 편성은 
+   `satelliteBudgetKRW` 를 상한으로 이미 조여 있어 시세 실패가 한 종목에만 있으면 그 
+   종목을 제외해도 총 노출이 튀지 않는다.
+4. **차단 vs 편성 지연 트레이드오프.** 코어는 월 1회 편성이므로 하루 skip 해도 손실 없음 
+   (다음 날 자동 재시도). ③ 월경계 트리거가 이 날 발동 대상이었다면 **트리거를 다음 build-plan 
+   실행일로 미룬다** (§11-D-1).
+
+**apply-plan 검증 (§7-A 확장):**
+- `capitalPlan.coreCycleSkipped === true` ⇔ (`warnings[]` 에 `CORE_CYCLE_SKIPPED` 존재 
+  AND `candidates[]` 중 `capitalBucket === 'core'` 인 원소 0건).
+- `coreCycleSkipped === true` 이면 `coreReservedByHoldings === null` · `coreNewEntryCapKRW === 0`.
+- `coreCycleSkipped === false` 이면 `coreReservedByHoldings` 는 유한 정수(≥0) · 
+  `coreNewEntryCapKRW === max(0, coreExposureCapKRW − coreReservedByHoldings)`.
 
 #### 11-B-2. 시가 변동에 따른 편성 요동 — ③의 월경계 트리거가 흡수한다
 
@@ -760,8 +1008,9 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 그 값을 소비하지 않는다.** 따라서 매일 값 갱신은 관측(계획 파일 기록)에 그치고 회전을
 유발하지 않는다.
 
-**③에 넘기는 인터페이스 조건:** ③은 월경계 트리거 로직을 반드시 갖는다 — daily 편성이
-매일 새 코어를 여는 형태로 짜면 이 mitigation 이 무너진다. 이 조건은 §11-D 에도 반영.
+**③에 넘기는 인터페이스 조건 (§11-D 에서 게이트 조항으로 잠근다 — R2-5):** ③은 
+월경계 트리거 로직을 반드시 갖는다 — daily 편성이 매일 새 코어를 여는 형태로 짜면 
+이 mitigation 이 무너진다.
 
 **리밸런싱 (월 1회):**
 - ③이 코어 종목을 교체할 때 매도·매수를 같은 날에 낸다.
@@ -781,9 +1030,13 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 **② 마감 시점 (③·⑤ 이전):**
 - build-plan · trade-strategist 모두 **기본값 `'satellite'`** 로 채운다 (D-9)
 
-### 11-D. `holdingDays > 5` 룰 (검수 §2.6 § "월간 보유를 막는 구체적 장치") — 차단 8번 정합
+### 11-D. ③(월간 트랙)에 넘기는 **인터페이스 게이트 조항** (3회차 재작성 · R2-5·R2-6)
 
-**②는 이 룰을 건드리지 않는다.** ③이 스펙 안에서 다음을 정한다:
+**②는 로직을 만들지 않는다** — ③이 지켜야 할 계약만 여기에 잠근다. ③ 스펙 착수 시 
+`trading-planner` 는 이 절을 인터페이스 계약으로 인용해야 한다. ③ 스펙이 어느 항목이라도 
+어기면 `code-reviewer` 가 차단한다.
+
+#### 11-D-0. `holdingDays > 5` 룰 (검수 §2.6 · 차단 8번 정합 — 기존 조항)
 
 - `rollover-lines.mjs:178`의 `if ((pos.holdingDays ?? 0) > 5 && pnlPct < 2)` 분기 앞에
   `pos.capitalBucket === 'core'` 이면 스킵하도록 조건 추가
@@ -793,6 +1046,77 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 
 **옛 포지션(`capital_bucket=null`)은 새틀라이트로 취급 (§6.2)** — `holdingDays > 5` 룰이
 그대로 적용된다. 사용자 안내는 §4.4에 명시.
+
+#### 11-D-1. **월경계 트리거 게이트** (R2-5 신설 · 3회차 · 이전에 서술만 있고 잠금이 없었다)
+
+**계약:** ③이 신규 코어 편성을 여는 것은 **월경계 트리거에서만** 이뤄져야 한다.
+
+**정의:**
+- ③은 `state/plan-YYYY-MM-DD.json` 을 매일 만든다 (build-plan 이 매일 실행되므로).
+- 그러나 계획에 담긴 **`candidates` 중 `capitalBucket === 'core'` 인 신규 항목**은 
+  **월경계 트리거일에만** 채워진다.
+- 월경계 트리거일이 아닌 날의 계획은 `capitalBucket === 'core'` 신규 후보를 **0건** 담는다 
+  (이미 보유 중인 코어는 `positions.json` 에 있고 계획의 후보 대상이 아니다).
+
+**월경계 트리거의 정의는 ③이 확정한다** — ②는 다음 중 하나여야 한다는 것만 잠근다:
+- (A) 매월 첫 영업일
+- (B) 매월 첫 영업일 + 사용자 GUI 강제 트리거 (§11-D-2)
+- (C) 팩터 스코어 재계산 주기 기반 (③이 확정)
+
+**게이트 (② 마감 시 apply-plan 이 검증 · R2-5):**
+- 계획의 `capitalPlan.coreCycleSkipped === true` 이면 코어 후보 0건 (이미 §7-A 에서 강제).
+- 계획의 `asOfDate` 가 월경계 트리거일이 **아닌** 날인데 신규 코어 후보가 담기면 거부.
+  → **② 는 이 검증을 apply-plan 에 넣지 않는다** (③ 이 월경계 트리거 판정 로직을 
+  구현하기 전에는 판별 불가). **③ 스펙이 이 검증을 함께 만든다.**
+- ② 마감 시점에는 코어 후보 자체가 편성되지 않으므로(현행 룰이 코어 개념 없음) 이 게이트는 
+  ③ 가 활성될 때 처음 발동한다.
+
+**정합 자기검증 (③ 착수 시):**
+- ③ 스펙에 §11-D-1 게이트 검증이 apply-plan 에 반영됐는가?
+- daily build-plan 이 매일 새 코어를 열지 않는가 (§11-B-2 mitigation 근거)?
+- 이 조항이 없이 ③ 를 착수하면 **§11-B-2 요동 완화 근거 자체가 무너진다** — ② 스펙 
+  전체가 사후로 거짓이 된다.
+
+#### 11-D-2. **사용자 강제 리밸런싱 경로** (R2-6 신설 · 3회차)
+
+**계약:** 사용자가 월경계 아닌 시점에 코어를 재편성하고 싶은 경우의 경로는 다음 중 하나여야 
+한다. ③ 스펙이 이 중 어느 안을 채택할지 확정한다.
+
+**후보 안:**
+
+- **(A) 없음 (강제 리밸런싱 미허용).** 사용자는 다음 월경계까지 기다린다. 
+  - 장점: 인터페이스 최소 · 오작동 여지 없음
+  - 단점: 국면 급변 시 사용자 조치 불가 · GUI 에서 요청이 들어올 여지 큼
+- **(B) GUI 에서 "이번 build-plan 을 월경계로 취급" 플래그 (일회성).** 
+  - `state/rebalance-request.json` = `{ triggerNextBuildPlan: true, requestedAt: ISO8601 }` 
+    같은 파일로 자기검증 · 다음 build-plan 이 이 파일을 읽고 소비 후 삭제
+  - 장점: 명시적 · 오남용 여지 낮음
+  - 단점: 파일 하나 신설 · GUI 변경 필요 (④ 와 겹칠 수 있음)
+- **(C) build-plan `--force-core-rebalance` CLI 플래그.**
+  - 장점: 파일 신설 없음
+  - 단점: GUI 에서 부르는 경로가 없다 (개발자만 씀 · 사용자 무관)
+
+**②는 안을 채택하지 않는다** — ③ 스펙 착수 시 `trading-planner` 가 확정한다. ②는 
+다음만 잠근다:
+
+- 강제 리밸런싱 경로는 **§11-B-1-fc 사이클 fail-closed 를 우회하지 못한다** — 강제 
+  플래그가 있어도 시세 실패 종목이 있으면 사이클은 skip 된다. 강제 리밸런싱과 
+  안전 방향은 별개 축이다.
+- 강제 리밸런싱 발동 시 `warnings[]` 에 `code === 'CORE_FORCED_REBALANCE'` 를 남긴다 
+  (사후 감사 대상). **② 시점에는 이 code 를 화이트리스트에 추가하지 않는다** — ③ 스펙에서 
+  안 확정 후 `warnings[]` 화이트리스트에 함께 추가한다(§4.3-D 미래 확장).
+
+#### 11-D-3. `pricePerTicker` 조회 규약 준수
+
+- ③은 `coreReservedByHoldings` 를 자체 계산하지 않는다 — build-plan 이 §11-B-1 을 따라 
+  계산한 값을 `capitalPlan.coreReservedByHoldings` 에서 읽는다.
+- ③이 별도 시세 조회 경로를 만들면 KIS limiter 예산이 갈라진다. 
+- `pricePerTicker` 조회 규약(§11-B-1)의 어느 경로도 우회하지 않는다.
+
+#### 11-D-4. `warnings[]` code 확장은 스펙 개정 대상
+
+- ③이 새 `code` 를 도입할 때 `warnings[]` 화이트리스트(§4.3-D)에 명시 추가한다.
+- 임의로 새 code 를 추가하면 apply-plan 이 거부 (§7-A 확장).
 
 ---
 
@@ -809,6 +1133,11 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 - **팩터 스코어링·유니버스 조달** — ③
 - **`positions.strategy_key` 소비 확장** — ④
 - **일간 진입·청산 룰(터틀·LW·ORB…)** — ⑤
+- **종목별 `positions.lastPriceAt` 필드 신설** — ③ (3회차 개정 · §11-B-1 "남는 미지" 참조)
+- **강제 리밸런싱 경로 안 확정 (A·B·C 중)** — ③ (3회차 개정 · §11-D-2)
+- **월경계 트리거 판정 로직** (매월 첫 영업일? 팩터 재계산 주기?) — ③ (3회차 개정 · §11-D-1)
+- **강제 리밸런싱 발동 시 `CORE_FORCED_REBALANCE` code 화이트리스트 추가** — ③ (3회차 
+  개정 · §11-D-2·§11-D-4)
 
 ---
 
@@ -818,12 +1147,13 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 |---|---|---|
 | 마이그레이션 SQL (`0015_capital_structure.sql`) | `trading-engineer` | `core_pct`·`satellite_pct`·`positions.capital_bucket` 3개 필드만 · 조건부 `add constraint` 패턴 · 0006 참조 |
 | `build-plan.mjs` — capitalPlan 계산 · 후보별 배분 · `strategyKey`·`capitalBucket` 채움 (§3.5·§4.3) | `trading-engineer` | 순수 함수화 (`computeCapitalPlan`) · `test-gate`가 잠글 수 있게 |
-| `apply-plan.mjs` — capitalPlan·capitalBucket 정합 검증 (§7) | `trading-engineer` | 새 검증 블록 · exit 1 · `unsetFallback` 분기 · `candidates.length ≤ regimeMaxPositions` 명시 · `≤ baseEquityKRW` 마지막 고리 명시 |
+| `apply-plan.mjs` — capitalPlan·capitalBucket·warnings 정합 검증 (§7 · §4.3-D) | `trading-engineer` | 새 검증 블록 · exit 1 · `unsetFallback` 분기 · `candidates.length ≤ regimeMaxPositions` 명시 · `≤ baseEquityKRW` 마지막 고리 명시 · **3회차:** `coreCycleSkipped` 양방향 정합 · `warnings[]` 화이트리스트 |
+| `build-plan.mjs` — pid lock 확인 (§5.1-0) · `pricePerTicker` 조회 (§11-B-1) · 사이클 fail-closed (§11-B-1-fc) | `trading-engineer` | **3회차 신설.** `runningDaemonPid`·`runningRolloverPid` 확인 후 exit 1 분기 · `engine/kis/quote.mjs::getPrice` 직접 호출 (CLI spawn 금지) · 실패 종목 하나라도 있으면 `coreCycleSkipped=true` · `warnings[]` 채움 |
 | `engine/state.mjs` — `settings` 신규 컬럼 로드 (`core_pct`·`satellite_pct`) | `trading-engineer` | 로드 실패 fail-closed (미설정 모드로 대체) |
 | `engine/mirror/map.mjs` — `positions.capital_bucket`·`settings.core_pct`·`satellite_pct` push | `trading-engineer` | `postgres_changes` 3종 유지 확인 |
 | `trade-strategist` 프롬프트 — capitalPlan · capitalBucket · strategyKey 채움 규약 (§4.3) | `trading-planner` (프롬프트만) | ② 마감 시점 기본값 명시: capitalBucket='satellite' · strategyKey=activeStrategyKey |
-| `test-gate.mjs` — G-1~G-16 (§10-A) | `trading-engineer` | 전부 `await check(...)` · 코드 지점 §10-A 표에 명시 |
-| 구현 리뷰 | `code-reviewer` | **§0.1 옵션 A 경계 · §5-A 초과 처리 · §7-A·B 정합 · §8 불변식 3·4·7 필수 확인** |
+| `test-gate.mjs` — G-1~G-22 (§10-A) | `trading-engineer` | 전부 `await check(...)` · 코드 지점 §10-A 표에 명시 · **3회차:** G-17~G-22 신설 (R2-1·R2-3·R2-4·R2-P1·R2-P2 검증) |
+| 구현 리뷰 | `code-reviewer` | **§0.1 옵션 A 경계 · §5-A 초과 처리 · §7-A·B 정합 · §8 불변식 3·4·7 필수 확인 · 3회차 신설 6개: §5.1-0 (pid lock) · §11-B-1 (pricePerTicker 조회) · §11-B-1-fc (사이클 fail-closed) · §11-D-1 (월경계 트리거 게이트) · §11-D-2 (강제 리밸런싱 경로) · §4.3-D (`warnings[]` 스키마 화이트리스트)** |
 | 커밋·배포 | `git-release-manager` | 사용자 요청 시 |
 
 ### 이번 스펙이 손대지 않는 것 (배정 없음)
@@ -838,14 +1168,18 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 
 ## 14. 검증 방법 (스펙 종결 요건)
 
-1. `test-gate.mjs`가 G-1~G-16 전부 ✅
-2. `node scripts/build-plan.mjs --dry-run --candidates <임시>` 로 §10-B 시나리오 6단계 통과
-3. `apply-plan.mjs`가 §7 정합 검증을 통과·거부 케이스 모두 확인
+1. `test-gate.mjs`가 G-1~G-22 전부 ✅ (**3회차:** G-17~G-22 신설)
+2. `node scripts/build-plan.mjs --dry-run --candidates <임시>` 로 §10-B 시나리오 **8단계** 통과 (**3회차:** 7·8단계 신설 · pid lock + 종목별 stale/사이클 skip)
+3. `apply-plan.mjs`가 §7 정합 검증을 통과·거부 케이스 모두 확인 (**3회차:** `coreCycleSkipped` 양방향 정합 · `warnings[]` 화이트리스트 포함)
 4. `supabase-selftest.mjs` — `postgres_changes` 3종 · `replica identity full` 미부여 · 신규
    컬럼 접근 정상
 5. 데몬 24시간 드라이런 (사용자 파티션) — 계획 편성이 하루 넘어가도 상한이 안정적
 6. 옛 포지션 시나리오 — `capitalBucket=null` 인 포지션이 `rollover-lines`의 `holdingDays > 5`
    룰로 정상 청산됨 (G-12 · §4.4 사용자 안내 확인)
+7. **3회차 신설 — pid lock 정합**: 데몬 살아 있는 상태에서 `build-plan` 실행 시 exit 1 · 
+   `daemonPid.mjs` 판독이 유일 경로임을 코드 그렙으로 확인 (§5.1-0)
+8. **3회차 신설 — 사이클 fail-closed**: 코어 시세 실패 시 사이클 skip · `coreCycleSkipped=true` 
+   · `warnings[]` 에 `CORE_CYCLE_SKIPPED` · 코어 후보 0건 · 새틀라이트 후보는 정상 (§11-B-1-fc · G-18)
 
 ---
 
@@ -862,15 +1196,29 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
   검증이 ② 마감 시점의 build-plan · trade-strategist 산출물을 통과하는가?
 - **§8 불변식 3·4·7** — 진입 당시 태그 유지 · 부등식 4단계 완결 · 미설정 예외의 산식 우회가
   어느 지점에서든 뚫리지 않나?
-- **§11-B-1 `currentPrice` 조회 규약** — 우선순위 3단(positions.json → KIS → 원금 fallback)이
-  안전한가? fail-closed fallback 이 노출을 과소평가하는 방향인데 `warnings[]` 만으로 감시가
-  충분한가? 데몬이 꺼진 상태에서 build-plan 을 수동 실행하면 우선순위 2 가 발동하는데
-  코어 종목 수만큼 KIS 호출을 앞당기는 것이 rate limiter 예산과 정합인가?
-- **§11-B-2 요동 완화** — ③의 월경계 트리거가 실제로 daily 편성을 흡수하는가?
-  ③ 스펙 착수 시 이 조건을 다시 확인해야 한다
+- **§11-B-1 `pricePerTicker` 조회 규약 (3회차 재작성 · R2-1·R2-2·R2-P2)** — 필드명 `lastPrice` 
+  정정 · 종목별 stale 판정의 두 조건 AND (`lastPrice` 존재 · `updatedAt` 나이) 와 남는 미지 
+  (사이클 갱신 확증 불가) 대비 경로가 안전한가? `getPrice` in-process 호출이 CLI spawn 대비 
+  안전한가? build-plan 이 §5.1-0 에서 데몬 부재를 확인하므로 이 경로가 rate limiter 프로세스 
+  단위 함정에 걸리지 않는가?
+- **§11-B-1-fc 사이클 fail-closed (3회차 신설 · R2-3)** — 부분 편성이 아니라 사이클 통째로 
+  skip 이 안전 방향인가? 새틀라이트 편성은 계속하는 결정이 정합인가? 원금 fallback 안이 
+  fail-open 이었다는 판정이 맞나?
+- **§11-D-1 월경계 트리거 게이트 (3회차 신설 · R2-5)** — ② 는 apply-plan 검증을 이 조항에 
+  넣지 않았다 (③ 없이 판별 불가). ③ 착수 시 이 게이트가 apply-plan 에 반드시 반영돼야 하는데 
+  ② 스펙만으로 강제할 수 있는가? 아니면 ③ 스펙에 `code-reviewer` 가 재확인해야 하는가?
+- **§11-D-2 강제 리밸런싱 경로 (3회차 신설 · R2-6)** — ② 가 안을 채택하지 않고 인터페이스만 
+  잠근 것이 정합인가? ③ 착수 시 세 안 중 하나를 반드시 확정해야 하는가?
+- **§4.3-D `warnings[]` 스키마 (3회차 신설 · R2-4)** — 화이트리스트 4종(`CORE_CYCLE_SKIPPED`·
+  `CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`) 이 ② 시점에 충분한가? 
+  ③·④·⑤ 가 새 code 를 추가할 때 스펙 개정 대상으로 잠그는 것(§11-D-4)이 정합인가?
+- **§5.1-0 pid lock 진입점 (3회차 신설 · R2-P1)** — `daemonPid.mjs` 를 유일 소유자로 두는 
+  것이 정합인가? build-plan 이 rollover 안에서 불릴 미래 확장이 있으면 이 게이트가 
+  방해가 되지 않는가?
 
 ### 개정에서 삭제·이관한 조항 목록 (참고)
 
+**2회차 개정 (2026-08-26):**
 - §3.3 `settings.<regime>_max_positions` 3벌 컬럼 신설 → **④로 이관** (권고 반영)
 - §3.4 `settings.<regime>_exposure_pct` 3벌 컬럼 신설 · 100% 초기값 → **④로 이관**
   (권고 · 차단 9번 반영)
@@ -879,6 +1227,24 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 - 계획 편성 절차 3의 `position_size_pct` 다전략 조회 규약 명시 → **§3.5 절차 3에 흡수**
   (차단 3번 부분 반영, 나머지는 ④)
 - G-12 코드 지점 명시 → **§10-A 표 추가** (권고 반영)
+
+**3회차 개정 (2026-08-30):**
+- **§11-B-1 `pricePerTicker` 조회 규약 재작성** — 필드명 `currentPrice`→`lastPrice` · 
+  종목별 stale 판정의 두 조건 AND (`lastPrice` 존재 · `updatedAt` 나이 · 세 번째는 남는 
+  미지로 인정) · `getPrice` in-process 호출(CLI spawn 금지)
+- **§11-B-1-fc 사이클 fail-closed 신설** — 실패 시 원금 fallback 이 아니라 **사이클 통째로 skip**
+- **§4.3 계획 스키마 확장** — `coreReservedByHoldings`·`coreNewEntryCapKRW`·`coreCycleSkipped`·`warnings[]` 신설
+- **§4.3-D `warnings[]` 스키마 신설** — 화이트리스트 4종 · code·severity·message·tickers·at
+- **§5.1-0 pid lock 진입점 신설** — `runningDaemonPid`·`runningRolloverPid` 확인 후 exit 1
+- **§7-A `apply-plan` 검증 확장** — `coreCycleSkipped` 양방향 정합 · `warnings[]` 화이트리스트
+- **§11-D 재작성** — 인터페이스 게이트 조항으로 재정합
+- **§11-D-1 월경계 트리거 게이트 신설** — ③이 준수해야 할 계약
+- **§11-D-2 강제 리밸런싱 경로 신설** — 안 채택은 ③, ②는 인터페이스만 잠금
+- **§11-D-3·§11-D-4 신설** — `pricePerTicker` 규약 준수 · `warnings[]` code 확장 게이트
+- **§10-A 테스트 케이스 G-17~G-22 신설** — R2-1·R2-3·R2-4·R2-P1·R2-P2 검증
+- **§10-B 드라이런 시나리오 7·8단계 신설** — pid lock · 종목별 stale/사이클 skip
+- **§13 배정 표에 `build-plan.mjs` 별도 배정 추가** — pid lock · pricePerTicker · fail-closed 
+  로직 별도 담당 명시
 
 ### 과잉 설계로 지적할 자리
 
@@ -889,6 +1255,9 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
   소비하므로 ②에서 미리 만들어 둔다.
 - ⚠️ **`unsetFallback` 필드** — "미설정을 값으로 판정하면 되지 않나?" 에 답: §7-A 검증에서
   미설정과 정상 모드의 정합식이 다르다. 필드로 분기해야 검증이 명확하고 감사가 쉽다.
+- ⚠️ **`coreCycleSkipped` 필드 (3회차 신설)** — "실패 종목만 빼고 나머지로 편성하면 되지 
+  않나?" 에 답: §11-B-1-fc 에 있다. 부분 편성은 `coreReservedByHoldings` 를 "일부 시가 
+  반영된 혼합값" 으로 오염시켜 D-10(시가 취지) 자체를 배반한다. 사이클 skip 이 안전 방향이다.
 
 ### shrink/yagni로 잘못 지적하면 안 되는 자리
 
@@ -896,6 +1265,15 @@ capitalPlan.coreExposureCapKRW  — 코어 몫 × 국면 배율 (실제로 편�
 - §5-A의 후보 제외 규칙 (R:R 파괴 방지)
 - §8 불변식 4의 마지막 고리(`≤ baseEquityKRW`) — DB check가 계획 파일을 안 잡는다 (차단 5번)
 - `unsetFallback` 필드 — 미설정 예외의 산식 우회 지점을 명확화 (차단 2번 · 불변식 7)
+- **§5.1-0 pid lock 진입점 (3회차 · R2-P1)** — CLAUDE.md 확정 결정("재배치와 데몬은 동시에 
+  뜨지 않는다") 의 build-plan 축 확장. limiter 프로세스 단위 함정을 원천에서 자른다.
+- **§11-B-1 종목별 stale 판정 두 조건 AND (3회차 · R2-2)** — 파일 mtime 하나로 대체하면 다른 
+  종목 갱신이 mtime 을 새로 찍는 함정으로 되돌아간다. 세 번째 조건("사이클 갱신 확증") 은 
+  현행 스키마로 불가라 남는 미지로 인정하고 절차 2 (KIS 실시간 조회) 로 대비한다.
+- **§11-B-1-fc 사이클 fail-closed (3회차 · R2-3)** — 원금 fallback 안이 fail-open 이었다는 
+  판정이 리뷰 2회차 R2-3 판정이다. 부분 편성 안으로 되돌리면 D-10 시가 취지가 무너진다.
+- **§4.3-D `warnings[]` 스키마 (3회차 · R2-4)** — 스키마가 없으면 미러가 웹에 이상 신호를 
+  실을 자리가 없다. 화이트리스트가 없으면 임의 code 가 통과해 감사가 무의미해진다.
 
 ---
 
