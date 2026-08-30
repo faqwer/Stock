@@ -1,20 +1,25 @@
 # 스펙 ③ — 월간 트랙 (팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · 아카이빙)
 
-**상태:** 대기(리뷰 2회차) · **코드 변경 없음** — 결정론적 스펙만
-**작성:** 2026-08-30 (1회차 초안) · **개정:** 2026-08-30 (리뷰 1회차 차단 5 + 권고 3 반영 · 2회차)
+**상태:** 대기(리뷰 3회차) · **코드 변경 없음** — 결정론적 스펙만
+**작성:** 2026-08-30 (1회차 초안) · **개정:** 2026-08-30 (리뷰 1회차 차단 5 + 권고 3 반영 · 2회차) · **재개정:** 2026-08-30 (리뷰 2회차 차단 7 + 권고 3 반영 · 3회차 · `trading-planner` 담당)
 
-**개정 요약 (리뷰 1회차 대비 · 2회차 개정):**
+**개정 요약 (리뷰 2회차 대비 · 3회차 개정 — `trading-planner`):**
+
+리뷰 2회차 판정은 **차단 7 · 권고 3 · 승인 불가**. 리뷰어 결론 인용: *"3회차 개정을 오케스트레이터가 직접 수행하지 마라 — `trading-planner` 에게 넘긴다."* CLAUDE.md 함정 *"직전 세션에 오케스트레이터가 §11-B 를 직접 편집한 게 문제 셋을 냈다"* 가 스펙 ③ 2회차에서 재실현된 결과다 (필드명·참조번호 4건 어긋남 + 논리 결함 3건). 3회차는 `trading-planner` 가 실측 대조를 엄격히 하고 §절 간 정합 (필드명·참조번호·화이트리스트) 을 신중히 잠근다.
 
 | # | 판정 | 유형 | 반영 지점 |
 |---|---|---|---|
-| B-1 | 마스터 파일 실패의 warnings 화이트리스트 양방향 정합 위반 | 차단 (atomic) | §5.3 재작성 · §5.5 재작성 · 안 (b) 채택 (`coreCycleSkipped=false` 유지 + 코어 후보 0건 + `CORE_MASTER_STALE` warn) · ② `CORE_CYCLE_SKIPPED` 와 실패 축이 다름을 명시 |
-| B-2 | 존재하지 않는 캔들 경로 `cache/candles/` 지어냄 | 차단 (guess) | §6.1 · §6.5 → 실 경로 `state/candles/` 로 정정 (`scripts/fetch-candles.mjs:198` 실측) |
-| B-3 | `MARKET_OPEN` 을 "executor 가 신설해야 할 수도" 로 오기 | 차단 (guess) | §4.2 정정 — 이미 `risk.mjs::evaluateEntry` L341·346·355·356 · `apply-plan.mjs::VALID_ENTRY_MODES` L47 에 구현·검증됨 · 슬리피지 여유는 `apply-plan.mjs:252` 가 처리 |
-| B-4 | U-3 실측 미제 표기가 이미 해소된 결과와 모순 | 차단 (guess) | §1 실측 미제 표에서 U-3 삭제 · 결정된 것 표에 **D-15** 신설 (재무 API 6건 확정 · `financial-snapshot.mjs:120~131` 실측) |
-| B-5 | §7.2 "최대 40분" 근거 없는 새 숫자 도입 | 차단 (guess) | 안 (a) 채택 — §7.2 에서 "최대 40분" 삭제 · §5.4 의 12.5분 이론값으로 통일 · U-4 는 "이론값 대비 실측 편차" 로 미제 유지 |
-| P-1 | 재무 수집 6번째 호출이 KIS limiter 예산 소비 | 권고 (ratelimit) | §5.4 에 명시 · 데몬 부재 시간대 강제 · 장중 강제 리밸런싱 시 경합 위험 |
-| P-2 | 강제 리밸런싱 파일 소비 순서가 pid lock 이후인지 명시 안 됨 | 권고 (race) | §7.2 절차 재구성 · §7.4 절차 명시 — pid lock 획득 이후 · 파일 삭제도 pid lock 보호 안 |
-| P-3 | D-8 UPTREND·SIDEWAYS=1.0 근거 부재 | 권고 (guess 약함) | §1 D-8 근거 열 · §9.1 표 근거 열 각각 한 줄 추가 (코어 취지상 축소 사유 없어 1.0 유지 · 리뷰 감수) |
+| C1 | `build-plan pid lock 획득/해제 API 부재` — §7.2 절차 1·12·§7.4 가 존재하지 않는 락 획득/해제를 지시. ② §5.1-0 은 단방향 검사 (`runningDaemonPid`·`runningRolloverPid`) 이지 획득/해제 API 가 없다 | 차단 (guess) | **§7.2 절차 1·12 재작성 · §7.4 정합 · §0.3 표 추가 행** · **안 A 채택** (`engine/daemonPid.mjs` 에 `runningBuildPlanPid`·`acquireBuildPlanLock` 신설 · CLAUDE.md 확정 "pid 판독 유일 소유자 규약" 대로 **사본 없이 이 파일에 신설**) · 실측: `engine/daemonPid.mjs` L44~113 의 `acquireRolloverLock` 구조 · L57 `runningDaemonPid` 시그니처 |
+| C2 | §10.1 "§7.2 절차 8 로 저장" 이 실제로는 절차 10 | 차단 (guess) | §10.1 "§7.2 절차 10 으로 저장" 으로 정정 (§7.2 12절차 재대조 — 절차 8 은 "상위 N 선정" · 절차 10 이 아카이빙) |
+| C3 | §7.2 L523 "절차 3~5 는 시간이 든다" 가 실제로는 절차 6 | 차단 (guess) | §7.2 본문 정정 — 절차 6 (재무 스냅샷 확보 · KIS 600회 · 이론 12.5분) 이 시간 축임을 명시 · 절차 3·4·5 는 µs 또는 다운로드 30초임을 재명시 |
+| C4 | §14 실측 미제 확인 목록에 U-3 잔존 (§1 표는 삭제 완료) | 차단 (guess) | §14 U-3 항목 삭제 · 대신 D-15 로 확정됐음을 §14 안내에 한 줄 명시 |
+| C5 | `capitalPlan.forcedRebalance` 신설 필드가 §4.1 스키마 예시에 부재 | 차단 (atomic) | §4.1 스키마 예시에 `forcedRebalance` (boolean · optional) 명시 · **② 후속 개정 불필요** (실측: ② §7-A 검증은 capitalPlan 의 unknown 필드를 거부하지 않고 정의된 필드의 존재·값만 검증 · `docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:629~666` L629~L666) · ② §4.3-D 말단이 이미 "③·④·⑤ 가 필요한 code 를 추가할 수 있다" 로 화이트리스트 확장을 허용 (L445) |
+| C6 | §4.3 화이트리스트 `CORE_MASTER_STALE` severity 가 `warn` 만 명시 · §5.5 는 15일 초과 시 `block` 격상하지만 apply-plan 동작 미명시 | 차단 (atomic) | §4.3 표 severity 열을 `warn (기본) / block (15일 초과 · §5.5 격상)` 로 병기 · **§5.5·§7.3 에 block 격상 시 apply-plan 은 통과 (경고 · 사용자 카톡 알림) · 계획 자체는 거부하지 않음** 명시 (안 (b) 채택 근거: 마스터 파일 stale 은 유니버스 조달 축이고, 신규 편성은 이미 없으며(`§5.5`), 새틀라이트는 정상 진행돼야 한다 — 계획 거부는 안전 축을 초과 반응) |
+| C7 | 강제 리밸런싱 파일 소비 후 절차 4~6 실패 시 warnings 관측 불가 (파일 이미 삭제 · 절차 11 미도달) | 차단 (race) | §7.2 절차 2 를 재작성 — 파일 소비 그 자리에서 `capitalPlan.forcedRebalance = true` · `CORE_FORCED_REBALANCE` warning 을 **함께 표기** (실패 여부와 무관하게 소비 사실 기록). 절차 11 은 삭제 · 후속 실패 시 별도 warning (`CORE_MASTER_STALE`) 이 함께 실려 사용자가 "요청 발동 · 실패" 를 관측 가능. §7.4 정합 재작성. |
+| R1 | §5.5 "이전 스냅샷 소비" 경로 서술 정합 — §5.5 는 마스터 실패 시 "신규 편성 없이 리턴" 만 명시하고 이전 스냅샷 소비를 안 짚음 | 권고 | §5.5 에 두 경로 분리 명시: (a) **다운로드/자기검증 실패 시** `cache/master/*.mst.zip` 이전 파일이 있고 나이 15일 이내면 그것으로 계속 편성 (재무 스냅샷 확보 절차 6 은 그대로 · `factors/latest.json` 도 그대로 유효) (b) 이전 파일이 없거나 15일 초과이면 신규 편성 없이 리턴 · `factors/latest.json` 은 그대로 유효해 §7.2 절차 3 의 트리거 아닌 날 리턴 경로와 동일하게 소비됨. 마스터 실패와 `factors/latest.json` 소비는 서로 다른 축임을 명시. |
+| R2 | 12.5분 초과 시 대응책 미명시 (U-4 실측이 초과할 경우) | 권고 | §7.2 리뷰어 안내에 명시: 실측 편차가 08:50 게이트를 위협하면 **§5.4 유니버스 축소 (KOSPI50 로 임시 강등) 로 스펙 재개정 · 다른 대응책은 없음** (limiter 는 KIS 프로세스 단위라 낮출 여지 없음 · 병렬화는 KIS 예산 초과) |
+| R3 | §8 `!== 'core'` 검사의 `null` 처리 명시 안 됨 | 권고 | §8 예시 코드 위에 한 줄 명시 — `null !== 'core'` → true → 룰 적용 (② §6.2 정합 · 옛 포지션은 새틀라이트로 취급). |
+| B-1 | 조합 시나리오 (마스터 파일 실패 + 코어 lastPrice stale 동시 발생) 시 어느 축이 이기는지 명시 안 됨 | 검토 | **§5.5 에 조합 시나리오 명시 · 잠금**: ② §11-B-1-fc (`coreCycleSkipped=true`) 축이 먼저 이긴다 — `coreReservedByHoldings = null` 이 되면 §5.5 (a) 의 "재무 스냅샷 확보 절차 6 은 그대로" 가 무의미해지고 신규 편성은 어차피 못 한다. warnings 는 `CORE_CYCLE_SKIPPED` (② 소유 · block) + `CORE_MASTER_STALE` (③ 소유 · warn) 이 공존. `coreCycleSkipped` 는 `true`. ② §7-A 검증은 그대로 통과. |
 **계열:** 전략 엔진 트랙 5단계 스펙 중 **③** (①=지표 계층 · ②=자금 구조 · ③=월간 트랙 · ④=다전략 구조 · ⑤=일간 전략)
 **입력 문서:**
 - [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) §2.6 (월간 트랙 우선 착수) · §6 (5단계 분해 · 실측 미제 목록) · §B-5 (백테스트 제약 · 아카이빙)
@@ -75,9 +80,54 @@
 | ② §11-D-1 월경계 트리거 게이트 | **§7.1** (트리거 판정 로직) · **§7.2** (`apply-plan.mjs` 검증 확장 — 트리거일 아닌 날 코어 후보 편성 거부) |
 | ② §11-D-2 강제 리밸런싱 안 확정 | **§7.4** (안 채택 · 로직) |
 | ② §11-D-3 `pricePerTicker` 규약 준수 | **§6.5** (③ 은 별도 시세 경로를 만들지 않음 · `capitalPlan.coreReservedByHoldings` 를 그대로 읽음) |
-| ② §11-D-4 `warnings[]` code 확장 | **§4.3** (`CORE_FORCED_REBALANCE` 화이트리스트 추가) |
+| ② §11-D-4 `warnings[]` code 확장 | **§4.3** (`CORE_FORCED_REBALANCE` · `CORE_MASTER_STALE` · `CORE_FACTOR_STALE` 화이트리스트 추가) |
 | ② §11-D-0 `holdingDays > 5` 룰 코어 예외 | **§8** (`rollover-lines.mjs:178` 개정 · **⚠️ 리스크 로직**) |
 | ② §12 `lastPriceAt` 이관 | **§4.2** (`positions.json` · `daemon.mjs:834~838` 세 줄 개정과 함께) |
+| ② §5.1-0 pid lock 확장 (3회차 신설 · C1) | **§0.4 신설** (`engine/daemonPid.mjs` 에 `runningBuildPlanPid`·`acquireBuildPlanLock` 추가 · 재배치·데몬은 상대 검사 계약을 그대로 유지 — 비대칭 잔존 · §0.4 근거) |
+
+### 0.4 pid lock 확장 (C1 · 안 A 채택)
+
+**실측:** `engine/daemonPid.mjs` 는 세 함수를 소유한다 (L57 `runningDaemonPid` · L66~80 `runningRolloverPid` · L92~113 `acquireRolloverLock`). 재배치가 자기 pid 를 `state/rollover.pid` 에 쓰고, 데몬이 `runningRolloverPid()` 로 상대를 확인하는 **write-then-check** 규약이다 (파일 L86~87 주석 인용: *"쓰고 나서 상대를 확인하는 순서가 규칙이다"*).
+
+**② §5.1-0 은 단방향 검사만 있다** — build-plan 이 `runningDaemonPid()`·`runningRolloverPid()` 를 확인해 존재하면 exit 1. **획득/해제할 락이 없다.** 2회차 개정은 이 사실을 놓치고 §7.2 절차 1·12·§7.4 에서 "pid lock 획득/해제" 를 지시했다.
+
+**안 A 채택 근거:**
+- CLAUDE.md 확정 결정: *"pid 락 판독의 소유자는 `engine/daemonPid.mjs` 하나다 — 사본을 만들지 마라"* (전에 세 벌이었던 함정 회피). 사본 없이 이 파일에 신설한다.
+- 안 B (재배치·데몬이 build-plan pid 도 확인하는 대칭 관계) 는 스펙 ② 후속 개정을 요구한다. ② 는 이미 archive 로 이관돼 승인 완료 상태 (`docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md`) 라 후속 개정 부담이 크다.
+- **비대칭이 남는 위험:** 재배치가 build-plan 을 인지하지 못한다. 그러나 재배치는 장후 (통상 15:40 이후) 실행되고 build-plan 은 장전 (08:30~08:50) 실행이라 **시간대가 겹치지 않는다.** 데몬은 build-plan 이 확인하지만, 그 반대 방향 (데몬이 build-plan 을 인지) 은 필요 없다 — build-plan 이 데몬 부재를 확증한 뒤 자기 락을 쓰기 때문. 데몬 자동 START 는 08:50 게이트 (CLAUDE.md) 라 08:50 이전 build-plan 은 데몬을 보지 못한다.
+- **강제 리밸런싱 (§7.4) 이 장중 발동될 수 있는 경우가 위험 축이다** — 데몬이 이미 돌고 있으니 build-plan pid lock 획득 이전에 `runningDaemonPid()` 확인에서 exit 1 로 튕겨나간다 (C1 안 A 가 잡는다).
+
+**신설 함수 (구현 지점 명시 — 개발자 위탁):**
+
+```js
+// engine/daemonPid.mjs 신설
+const BUILD_PLAN_PID_FILE = 'build-plan.pid'
+const BUILD_PLAN_LOCK_MAX_AGE_MS = 30 * 60 * 1000  // 30분 상한 (재무 수집 12.5분 · 여유 포함)
+
+export function runningBuildPlanPid() {
+  const pid = livePid(BUILD_PLAN_PID_FILE)
+  if (!pid) return 0
+  try {
+    const ageMs = Date.now() - statSync(statePath(BUILD_PLAN_PID_FILE)).mtimeMs
+    if (ageMs > BUILD_PLAN_LOCK_MAX_AGE_MS) return 0
+  } catch { return 0 }
+  return pid
+}
+
+export function acquireBuildPlanLock() {
+  // acquireRolloverLock 과 같은 write-then-check 규약
+  // 자기 락을 먼저 쓰고 · runningDaemonPid()·runningRolloverPid() 확인
+  // 상대가 있으면 자기 락 해제 후 throw
+}
+```
+
+**규약 잠금 (§7.2 절차 1·12·§7.4 정합):**
+- **build-plan pid 락 상한 30분**: 재무 수집 이론 12.5분 · 실측 편차 여유 · 아카이빙 · 그 외 절차 합산. `rollover.pid` 의 10분 상한 (파일 L48) 과 다름을 명시.
+- **write-then-check 순서**: build-plan 이 자기 pid 파일을 먼저 쓴 뒤 데몬·재배치를 확인. 두 축이 "상대가 없다" 로 동시 판단하는 창을 없앤다 (L86~87 주석 인용 규약).
+- **stale 자동 무시**: pid 생존 + 나이 30분 상한. CLAUDE.md 확정: *"이 축에서 fail-closed 는 오답이다."* 크래시로 남은 락이 다음 실행을 막지 않는다.
+- **release 는 `process.on('exit')` 훅**: `acquireRolloverLock` 규약 (파일 L104~111) 을 그대로 따른다.
+
+**개발자 위임 사항:** 실제 구현 (write-then-check 세부·에러 메시지·release 훅) 은 `trading-engineer` 가 `engine/daemonPid.mjs` L44~113 의 `acquireRolloverLock` 패턴을 그대로 참조해 작성한다.
 
 ---
 
@@ -219,7 +269,12 @@ notify pgrst, 'reload schema';
 {
   "asOfDate": "2026-08-03",
   "regime": "UPTREND",
-  "capitalPlan": { /* ② 스키마 그대로 · coreReservedByHoldings 등 포함 */ },
+  "capitalPlan": {
+    /* ② 스키마 필드 그대로 · coreReservedByHoldings · coreNewEntryCapKRW · coreCycleSkipped · unsetFallback · regimeMaxPositions 등 */
+    "forcedRebalance": false                // ← 신설 (③ · C5) · optional · true 이면 강제 리밸런싱 소비됨 (§7.2 절차 2 · §7.4)
+    /* ② §7-A 화이트리스트 실측 (docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:629~666):
+       capitalPlan 의 unknown 필드 거부 조항 없음 — 정의된 필드의 존재·값만 검증 · ② 후속 개정 불필요 */
+  },
   "coreScoring": {                          // ← 신설 (③)
     "asOfDate": "2026-08-03",              // 팩터 스코어 확정 날짜 (월초)
     "universe": "KOSPI100",                 // D-2 초기값
@@ -268,11 +323,17 @@ notify pgrst, 'reload schema';
 
 | code | severity | 발생 조건 | 신설 |
 |---|---|---|---|
-| `CORE_MASTER_STALE` | `warn` | 마스터 파일이 15일 이상 갱신 안 됨 (U-1 실측 후 임계 확정) | ③ |
+| `CORE_MASTER_STALE` | `warn` (기본) · `block` (§5.5 격상 조건: 다운로드/자기검증 실패 **또는** 이전 파일 나이 15일 초과) | 마스터 파일 다운로드/자기검증 실패 · 이전 파일이 있어도 나이 15일 초과 시 (U-1 실측 후 임계 확정) | ③ |
 | `CORE_FACTOR_STALE` | `warn` | `cache/factors/latest.json` 이 이번 달 것이 아님 (월초 트리거 미실행) | ③ |
-| `CORE_FORCED_REBALANCE` | `info` | 사용자 강제 리밸런싱 발동 (§7.4) | ③ (② §11-D-2 이관) |
+| `CORE_FORCED_REBALANCE` | `info` | 사용자 강제 리밸런싱 소비 (§7.2 절차 2 · §7.4 · **파일 소비 그 자리에서 표기 · 후속 실패 여부 무관**) | ③ (② §11-D-2 이관) |
 
-**apply-plan 검증 확장:** ② §7-A 의 화이트리스트 검사에 3종을 추가한다. 코드 지점: `apply-plan.mjs::validateWarnings`.
+**severity `block` 격상 시 apply-plan 동작 (C6):** `CORE_MASTER_STALE` 이 `block` 이라도 **apply-plan 은 통과**한다. 계획 자체는 거부하지 않는다. 이유:
+- 마스터 파일 stale 은 **유니버스 조달 축**이고, `coreCycleSkipped` (② §11-B-1-fc · 종목 시세 축) 와 실패 축이 다르다 (§5.3 표).
+- §5.5 가 이미 "신규 편성 없이 리턴" 을 잠갔으므로 계획의 `candidates[]` 중 코어 후보는 어차피 0건이다 — apply-plan 이 거부하면 새틀라이트 편성까지 잃는다 (안전 축 초과 반응).
+- `block` 은 **사용자 카톡 알림 축**이다 — 감시자·`daemon.mjs` 알림 경로가 `severity: 'block'` 인 warning 을 감지하면 사용자에게 카톡을 보낸다 (알림 트리거 실측은 개발자 위탁 · `dashboard-designer` 도 GUI/웹에서 시각 배너 표시).
+- 안전 축은 §5.5 의 fail-closed (신규 편성 없음) 가 담당한다. `block` severity 는 관측 가시성을 위한 것이지 apply-plan 게이트가 아니다.
+
+**apply-plan 검증 확장:** ② §7-A 의 `warnings[].code` 화이트리스트 검사에 3종을 추가한다 (실측: `docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:445` — *"③·④·⑤ 가 필요한 code 를 추가할 수 있다. 화이트리스트는 스펙 개정 대상"*). 코드 지점: `apply-plan.mjs::validateWarnings`.
 
 ### 4.4 시가 진입 가격 창 (`entry.minPrice`·`maxPrice`) 확정 규약
 
@@ -390,13 +451,35 @@ if (kospi100Count !== 100 || kospi50Count !== 50) {
 
 **미래 확장:** 사용자가 KOSPI200 으로 늘리려면 GUI 편집 필요. ④ 에서 다룬다. ③ 마감 시점에는 상수로 고정.
 
-### 5.5 마스터 파일 fail-closed 동작 (D-11)
+### 5.5 마스터 파일 fail-closed 동작 (D-11 · R1 두 경로 분리 · B-1 조합 시나리오)
 
-- 다운로드 실패 (네트워크 · 5xx · 타임아웃): `warnings[]` 에 `CORE_MASTER_STALE` (`severity: 'warn'`) · 이전 `cache/master/*.mst.zip` 이 있으면 그것을 사용 · 없으면 **신규 코어 편성 없이 리턴** (`coreCycleSkipped=false` 유지 · 이유는 §5.3 표).
-- 자기검증 실패 (§5.3): 같음.
-- **이전 파일 나이가 15일 초과이면** `CORE_MASTER_STALE` 을 `severity: 'block'` 으로 격상하고 **신규 코어 편성 없이 리턴** (`coreCycleSkipped=false` 유지). **임계 15일은 초기값이며 U-1 실측 후 확정.**
+두 축을 분리한다 — **"마스터 파일 조달"** 과 **"팩터 스냅샷 소비"**.
 
-> **② `coreCycleSkipped=true` 축과 구분한다 (2회차 B-1 반영).** ② §11-B-1-fc 는 **종목 시세 실패** (`getPrice` 던짐) 로 `Σ (qty × pricePerTicker)` 를 계산 못 할 때 사이클 통째 skip 을 뜻한다. ③ 의 마스터 파일 실패는 **유니버스 조달 실패**여서 기존 코어 보유의 `coreReservedByHoldings` 계산은 그대로 가능하다 (positions.lastPrice 를 사용). 두 실패 모드는 서로 다른 축이라 `coreCycleSkipped=true` 로 묶지 않는다. warnings 화이트리스트도 `CORE_CYCLE_SKIPPED` (② 소유 · block · tickers 필수) 와 `CORE_MASTER_STALE` (③ 소유 · warn/block · tickers 없음) 로 분리돼 있다.
+**축 A: 마스터 파일 다운로드/자기검증 실패 (§5.1·§5.3):**
+
+- **경로 (a) 이전 파일 유효**: `cache/master/*.mst.zip` 이 있고 나이 15일 이내이면 **그 파일을 사용해 편성 계속**한다 (재무 스냅샷 확보 절차 6 은 그대로 · 팩터 스코어링 절차 7 은 그대로). `warnings[]` 에 `CORE_MASTER_STALE` (`severity: 'warn'`) 을 남긴다 · `coreCycleSkipped=false` 유지.
+- **경로 (b) 이전 파일 없음 · 또는 이전 파일 나이 15일 초과**: **신규 코어 편성 없이 리턴** (`coreCycleSkipped=false` 유지 · 이유는 §5.3 표). `warnings[]` 에 `CORE_MASTER_STALE` (`severity: 'block'`) 을 남긴다. **apply-plan 은 통과** (§4.3 C6 잠금). 사용자에게 카톡 알림 (`block` severity 트리거).
+- **임계 15일은 초기값이며 U-1 실측 후 확정.**
+
+**축 B: 팩터 스냅샷 (`cache/factors/latest.json`) 소비:**
+
+- **§7.2 절차 3 (트리거일 아닌 날 리턴)** — 이 파일이 있고 `monthKey === 이번 달` 이면 그대로 소비 (재편성 없음).
+- **축 A 경로 (a) 실패 후 재편성 시** — 이 파일도 그대로 유효. 축 A 는 원본 마스터의 조달 축이고, factors/latest 는 이미 계산된 상위 N 스냅샷이라 서로 독립적이다.
+- **축 A 경로 (b) 신규 편성 skip 시** — factors/latest 는 그대로 있으나 사용되지 않는다 (이번 사이클은 편성 없음). 다음 트리거일 재시도 (§7.5).
+
+**② `CORE_CYCLE_SKIPPED` 축과 구분한다 (2회차 B-1 반영):**
+
+② §11-B-1-fc 는 **종목 시세 실패** (`getPrice` 던짐) 로 `Σ (qty × pricePerTicker)` 를 계산 못 할 때 사이클 통째 skip 을 뜻한다. ③ 의 마스터 파일 실패는 **유니버스 조달 실패**여서 기존 코어 보유의 `coreReservedByHoldings` 계산은 그대로 가능하다 (positions.lastPrice 를 사용). 두 실패 모드는 서로 다른 축이라 `coreCycleSkipped=true` 로 묶지 않는다. warnings 화이트리스트도 `CORE_CYCLE_SKIPPED` (② 소유 · block · tickers 필수) 와 `CORE_MASTER_STALE` (③ 소유 · warn/block · tickers 없음) 로 분리돼 있다.
+
+**조합 시나리오 잠금 (B-1 · 3회차 신설):**
+
+두 실패 축이 동시에 발생할 수 있다 — 마스터 파일 다운로드 실패 (축 A) + 코어 종목 하나 이상의 `lastPrice` stale 로 사이클 fail-closed (② §11-B-1-fc). 두 축의 우선순위:
+
+- **② §11-B-1-fc 축이 먼저 이긴다** (`coreCycleSkipped = true`). `computeCoreReservedByHoldings` 가 종목 시세 실패로 던지면 `coreReservedByHoldings = null` 이 되고, 이 시점에 축 A 경로 (a) 의 "재무 스냅샷 확보 절차 6 은 그대로" 는 무의미해진다 — 신규 편성 자체가 사이클 skip 되기 때문.
+- **warnings 는 두 code 가 공존한다**: `CORE_CYCLE_SKIPPED` (② 소유 · block · tickers 필수) + `CORE_MASTER_STALE` (③ 소유 · warn 또는 block · tickers 없음).
+- **② §7-A 검증은 그대로 통과한다**: `coreCycleSkipped === true` 검증 (② §7-A 3회차 신설 규약 · `docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:651~666`) 은 `warnings[]` 에 `CORE_CYCLE_SKIPPED` 정확히 1건 · severity `block` · tickers ≥ 1 을 요구한다. `CORE_MASTER_STALE` 공존은 추가 위반 없음 (② §4.3-D 화이트리스트에 든 code 라서).
+- **candidates 는 코어 후보 0건**: § §11-B-1-fc 규약. 새틀라이트는 정상 편성.
+- **G-M19 test-gate 케이스 신설** (§11.1) — 조합 시나리오 정합 검증.
 
 ---
 
@@ -496,33 +579,57 @@ function isMonthlyTriggerDay(date = new Date()) {
 **진입점: `scripts/build-plan.mjs` 안의 새 헬퍼 `maybeMonthlyCoreRefresh()`.**
 
 ```
-1. pid lock 확인 (② §5.1-0 재사용 — 데몬·재배치 부재 확증)
-   ↳ 이후 모든 절차는 pid lock 보호 안에서 실행 (P-2 반영).
-2. state/rebalance-request.json 확인 (§7.4 강제 리밸런싱 플래그 소비)
-   - 파일 존재 && triggerNextBuildPlan===true 이면 forcedRebalance = true
-   - 파일이 있으면 이 단계에서 삭제 (성공 여부와 무관 · 재소비 방지)
+1. pid lock 획득 (§0.4 신설 acquireBuildPlanLock)
+   - write-then-check: 자기 pid 를 state/build-plan.pid 에 먼저 쓰고,
+     runningDaemonPid()·runningRolloverPid() 확인
+   - 데몬 또는 재배치가 있으면 자기 락 해제 후 throw (build-plan 자체가 exit 1)
+   - process.on('exit') 훅으로 release 등록 (acquireRolloverLock 규약과 같음)
+   - 이후 모든 절차는 이 락 보호 안에서 실행 (C1·P-2 반영).
+2. state/rebalance-request.json 확인 (§7.4 강제 리밸런싱 플래그 소비 · C7 반영)
+   - 파일 존재 && triggerNextBuildPlan===true 이면:
+     · forcedRebalance = true (지역 변수)
+     · **즉시 그 자리에서** capitalPlan.forcedRebalance = true 로 표기 (§4.1 신설 필드)
+     · **즉시 그 자리에서** warnings[] 에 CORE_FORCED_REBALANCE (severity: 'info') 추가
+     · 파일 삭제 (재소비 방지 · pid lock 보호 안에서 원자적)
+   - 이렇게 하면 아래 절차 4/6 이 실패해 리턴해도 사용자는 warnings 로
+     "요청이 소비됐고 실패했다" 를 관측 가능. 실패한 warning (CORE_MASTER_STALE 등)
+     이 CORE_FORCED_REBALANCE 와 함께 실린다.
    - forcedRebalance 는 아래 절차 3 의 트리거 판정을 무시하게 만든다.
-3. isMonthlyTriggerDay(오늘) 또는 forcedRebalance 인가?
-   No → 이전 스냅샷 (cache/factors/latest.json) 을 그대로 쓴다. 리턴.
-4. 마스터 파일 다운로드 + 파싱 + 자기검증 (§5.1~5.3)
-   실패 → CORE_MASTER_STALE + 신규 편성 없이 리턴 (§5.3·§5.5 · coreCycleSkipped 는 false 유지)
-5. 유니버스 선정 (KOSPI100 · §5.4)
-6. 각 종목의 재무 스냅샷 확보 (getFundamentals · 캐시 미스만 KIS 호출 · § 5.4 시간 산정)
+3. isMonthlyTriggerDay(오늘) 또는 forcedRebalance 인가?  [즉시 · µs]
+   No → 이전 스냅샷 (cache/factors/latest.json) 을 그대로 쓴다. pid lock 해제 후 리턴.
+4. 마스터 파일 다운로드 + 파싱 + 자기검증 (§5.1~5.3)  [최대 30초 · MASTER_DOWNLOAD_TIMEOUT_MS]
+   실패 → CORE_MASTER_STALE + §5.5 축 A 경로 (a)/(b) 분기 실행 · pid lock 해제 후 리턴
+   (coreCycleSkipped 는 false 유지 · 절차 2 에서 표기한 CORE_FORCED_REBALANCE 는 그대로)
+5. 유니버스 선정 (KOSPI100 · §5.4)  [즉시 · µs]
+6. 각 종목의 재무 스냅샷 확보 (getFundamentals · 캐시 미스만 KIS 호출)
+   [이론 12.5분 · limiter 0.8건/초 × 600회 · U-4 실측 미제]
    개별 실패 → 해당 종목만 유니버스에서 제외 (팩터 결측 처리 · §6.1)
-7. 팩터 스코어 계산 (§6)
+7. 팩터 스코어 계산 (§6)  [즉시 · µs · 결정론]
 8. 상위 N 선정 (§6.4)
-9. cache/factors/latest.json 저장 · monthKey = 이번 달
-10. 아카이빙 (§10)
-11. forcedRebalance 였다면 warnings[] 에 CORE_FORCED_REBALANCE (severity: 'info') 추가
-    · capitalPlan.forcedRebalance = true 로 표기 (§4.1)
-12. pid lock 해제 (재배치 락과 같은 규약).
+9. cache/factors/latest.json 저장 · monthKey = 이번 달  [원자적 · .tmp → rename]
+10. 아카이빙 (§10)  [부수 효과 · 실패해도 편성 계속]
+11. (자리 없음 — 절차 2 에서 이미 표기 · C7 반영)
+12. pid lock 해제 (process.on('exit') 자동 · 또는 명시적 release()).
 ```
 
-> **강제 리밸런싱 파일 소비 순서 (2회차 P-2 반영).** 절차 2 (파일 확인·삭제) 는 절차 1 (pid lock) 이후 · 절차 3 (트리거 판정) 이전. 파일 삭제도 pid lock 보호 안에서 이뤄져 이중 소비 방지. 다운로드·팩터 계산이 실패해도 파일은 이미 소비된 상태 — 사용자가 재요청하려면 GUI 에서 다시 저장한다 (설계 의도).
+> **강제 리밸런싱 파일 소비 규약 (C7 · 2회차 P-2 · 3회차 재작성).**
+> 파일 소비 (절차 2) 는 pid lock 획득 (절차 1) 이후 · 트리거 판정 (절차 3) 이전에 실행된다.
+> **파일 삭제와 warning 표기는 동시에 이뤄진다** — 파일을 삭제하면서 그 자리에서
+> `capitalPlan.forcedRebalance = true` 와 `CORE_FORCED_REBALANCE` warning 을 확정.
+> 이렇게 하면 절차 4 (다운로드) · 절차 6 (재무 수집) 실패로 리턴해도 사용자는
+> warnings 배열에서 "요청 발동 · 후속 실패" 를 관측할 수 있다. 실패 warning
+> (예: `CORE_MASTER_STALE` severity `block`) 이 `CORE_FORCED_REBALANCE` (severity `info`)
+> 와 함께 실려 원인 추적이 가능하다.
+> 사용자가 재요청하려면 GUI 에서 다시 저장 (설계 의도 · §7.4).
 
-**절차 3~5 는 시간이 든다** (§5.4: **이론 12.5분** · limiter 0.8건/초 × 600회). build-plan 이 통상 `08:30~08:50` 사이에 실행되는데 트리거일에는 이 12.5분이 그대로 얹힌다 — 데몬 자동 START (08:50 게이트) 이전에 끝나야 한다.
+**절차 6 이 시간이 든다** (§5.4: **이론 12.5분** · limiter 0.8건/초 × 600회 · C3 반영). 절차 3·5·7·8 은 µs · 절차 4 는 최대 30초 (마스터 파일 다운로드 타임아웃) · 절차 9·10 은 원자적 파일 쓰기. build-plan 이 통상 `08:30~08:50` 사이에 실행되는데 트리거일에는 이 12.5분이 그대로 얹힌다 — 데몬 자동 START (08:50 게이트) 이전에 끝나야 한다.
 
 **리뷰어 필수 확인:** 이론 12.5분이 08:50 이전에 끝나는가? U-4 실측 편차가 이론값을 초과하면 데몬 START 게이트가 방해받는가? 개발자가 실측으로 확증. (근거 없는 "최대 40분" 표기를 2회차 B-5 로 삭제 · 이론값 하나만 인용한다.)
+
+**12.5분 초과 시 대응책 (R2 · 3회차 신설):** U-4 실측이 이론값을 크게 초과해 08:50 게이트를 위협하면 대응 경로는 **하나뿐**이다 — **§5.4 유니버스 축소** (KOSPI100 → KOSPI50 로 임시 강등 · 재무 수집 300회 · 이론 6.25분). 다른 대응책은 물리적으로 없다:
+- KIS limiter 는 프로세스 단위 예산 (0.8건/초) 이라 낮출 여지 없음 · 병렬화는 KIS 예산 초과로 `EGW00201`.
+- build-plan 시작 시각을 앞당기는 것은 `regime.json`·`positions.json` 최신성 요건 위반.
+- 그래서 실측이 이론값을 초과하면 **스펙 재개정 (§5.4 유니버스 KOSPI50 로 강등)** 이 유일한 안전 경로다. 다전략 스펙 ④ 로 유니버스 편집 GUI 를 만들기 전에는 상수 변경으로 처리한다.
 
 ### 7.3 `apply-plan.mjs` 검증 확장 (② §11-D-1 계약 잠금)
 
@@ -538,11 +645,28 @@ function isMonthlyTriggerDay(date = new Date()) {
   - 코어 후보가 1건이라도 있으면 coreScoring 필수 · monthKey 검증 · universeSize > 0
   - 코어 후보가 0건이면 coreScoring 은 선택 (있어도 되고 없어도 됨)
 - coreScoring.monthKey 가 오늘 날짜의 YYYY-MM 과 일치해야 함 (트리거일에만 갱신 · § 7.1)
+
+# CORE_MASTER_STALE block 격상 시 (C6 · §4.3 · §5.5):
+- warnings[] 에 code === 'CORE_MASTER_STALE' · severity === 'block' 이 있어도 계획 통과
+  (severity 'block' 은 알림 트리거 축이지 apply-plan 게이트가 아님 · §4.3 잠금)
+- 이 경우 candidates 는 이미 코어 후보 0건 (§5.5 (b) 신규 편성 없음)
+- 새틀라이트 후보는 정상 편성
+
+# CORE_FORCED_REBALANCE + 실패 warning 공존 (C7):
+- warnings[] 에 code === 'CORE_FORCED_REBALANCE' 와 code === 'CORE_MASTER_STALE'
+  (또는 CORE_CYCLE_SKIPPED) 이 동시에 있어도 통과
+- capitalPlan.forcedRebalance === true 는 트리거일 검증만 우회 · 다른 게이트는 그대로
+
+# capitalPlan.forcedRebalance 필드 정합:
+- boolean (optional · 기본 false)
+- true 이면 warnings[] 에 CORE_FORCED_REBALANCE 정확히 1건 필요 (양방향)
+- false 또는 미존재 시 warnings[] 에 CORE_FORCED_REBALANCE 없어야 함
 ```
 
 **정합 자기검증 (③ 자체):**
 - ③ 이 §11-D-1 게이트 검증을 apply-plan 에 넣었는가?
 - daily build-plan 이 매일 새 코어를 열지 않는가 (② §11-B-2 완화 근거)?
+- `capitalPlan.forcedRebalance` ↔ `CORE_FORCED_REBALANCE` warning 양방향 정합이 잠기는가?
 
 ### 7.4 강제 리밸런싱 경로 (② §11-D-2 안 확정 — D-12)
 
@@ -556,7 +680,7 @@ function isMonthlyTriggerDay(date = new Date()) {
 | **(B) GUI 파일 플래그** | **✅** | 명시적 · 오남용 여지 낮음 · GUI 에서 부르는 경로 있음 |
 | (C) CLI `--force-core-rebalance` | ❌ | GUI 에서 부르는 경로 없음 (개발자만 씀) |
 
-**구현 (§7.2 절차와 정합):**
+**구현 (§7.2 절차와 정합 · C1·C7 반영):**
 
 1. GUI 가 `state/rebalance-request.json` 을 저장:
    ```jsonc
@@ -566,13 +690,23 @@ function isMonthlyTriggerDay(date = new Date()) {
      "requestedBy": "user"
    }
    ```
-2. build-plan 이 `maybeMonthlyCoreRefresh()` 를 시작하면 **§7.2 절차 1 (pid lock 획득) 이후 · 절차 3 (트리거 판정) 이전**의 절차 2 자리에서 이 파일을 소비한다.
-3. 파일 소비 규약 (2회차 P-2 반영):
-   - **파일 삭제는 pid lock 보호 안에서** — 다른 인스턴스가 동시에 파일을 읽고 삭제하는 경쟁을 pid lock 이 차단.
-   - **파일 삭제 시점은 확인 즉시** — 다운로드·팩터 계산 실패 여부와 무관하게 소비된다. 실패 시 사용자가 GUI 로 재요청.
-   - 성공 시 `warnings[]` 에 `CORE_FORCED_REBALANCE` (severity: 'info') 추가.
-   - 성공 시 `capitalPlan.forcedRebalance = true` 로 표기 (신설 필드 — § 4.1 정합).
-4. 강제 리밸런싱도 **§5.5 fail-closed 를 우회하지 못한다** — 마스터 파일 실패 시 신규 편성 없이 리턴하는 규약은 강제 리밸런싱에도 그대로 적용된다 (② §11-D-2 계약).
+2. build-plan 이 `maybeMonthlyCoreRefresh()` 를 시작하면 **§7.2 절차 1 (`acquireBuildPlanLock` · §0.4) 이후 · 절차 3 (트리거 판정) 이전**의 절차 2 자리에서 이 파일을 소비한다.
+3. 파일 소비 규약 (C7 · 3회차 재작성):
+   - **파일 삭제는 build-plan pid lock 보호 안에서** (§0.4 신설 · write-then-check) — 데몬·재배치가 이 락 획득 전에 exit 1 로 튕겨 나가므로 파일 이중 소비 경쟁이 없다.
+   - **파일 삭제 시점은 확인 즉시** — 다운로드·팩터 계산 실패 여부와 무관하게 소비된다.
+   - **파일 삭제와 동시에 warning·플래그 표기** (C7 반영 · 3회차 신설):
+     · `capitalPlan.forcedRebalance = true` (§4.1 신설 필드)
+     · `warnings[]` 에 `CORE_FORCED_REBALANCE` (severity: 'info') 추가
+   - **후속 실패 시** (절차 4 다운로드 실패 · 절차 6 재무 수집 실패) 별도 warning (`CORE_MASTER_STALE` 등) 이 함께 실린다. 사용자는 warnings 배열에서 "요청 발동 · 후속 실패" 를 관측 가능.
+   - 사용자가 재요청하려면 GUI 에서 다시 저장.
+4. 강제 리밸런싱도 **§5.5 fail-closed 를 우회하지 못한다** — 마스터 파일 실패 시 신규 편성 없이 리턴하는 규약은 강제 리밸런싱에도 그대로 적용된다 (② §11-D-2 계약). 이 경우 warnings 는 `CORE_FORCED_REBALANCE` (요청 소비) + `CORE_MASTER_STALE` (실패 원인) 이 함께 실린다.
+
+**장중 강제 리밸런싱 경합 방지 (P-1 · C1 정합):**
+
+- 사용자가 장중 (09:00~15:30) 에 GUI 로 강제 리밸런싱을 요청하고 build-plan 을 수동 실행하면 데몬이 이미 돌고 있다.
+- **§0.4 신설 `acquireBuildPlanLock` 이 `runningDaemonPid()` 를 확인** → 데몬 pid 발견 → build-plan 자체가 exit 1 (자기 락 해제 후).
+- **사용자에게 카톡 알림 축은 GUI 가 담당** — 실패 이유 (데몬 실행 중) 를 GUI 로 안내. 데몬을 STOP 하고 재시도.
+- 이 규약으로 장중 재무 수집 100회 시세 API 소비 → 손절 감시 `EGW00201` 위험이 원천 차단된다.
 
 **GUI 화면 신설:** *"코어 즉시 재편성"* 버튼 · 확인 다이얼로그. **④ 스펙과 함께** 만든다 (같은 `settings` 편집 화면 계열).
 
@@ -596,9 +730,13 @@ if ((pos.holdingDays ?? 0) > 5 && pnlPct < 2) {
 ```
 
 **개정:**
+
+**`null` 처리 규약 (R3 · 3회차 신설):** `pos.capitalBucket === null` (② 이전 옛 포지션) 은 `null !== 'core'` 이 `true` 이므로 **이 룰이 그대로 적용된다** (② §6.2 정합 · 옛 포지션은 새틀라이트로 취급). 아래 코드는 이 배타 논리에 의존한다.
+
 ```js
 if (
   pos.capitalBucket !== 'core' &&        // ← ③ 신설 · 코어는 이 룰에서 제외
+                                          //   null !== 'core' → true → 룰 적용 (R3)
   (pos.holdingDays ?? 0) > 5 &&
   pnlPct < 2
 ) {
@@ -608,7 +746,7 @@ if (
 
 **정합 검증:**
 - `pos.capitalBucket === 'core'` 인 포지션은 이 분기에 걸리지 않는다.
-- `null` 포지션 (② 이전 진입 · 새틀라이트로 취급) 은 그대로 이 룰에 걸린다 (② §6.2).
+- `null` 포지션 (② 이전 진입 · 새틀라이트로 취급) 은 그대로 이 룰에 걸린다 (② §6.2 · R3 명시).
 - 새틀라이트 (`'satellite'`) 는 그대로 이 룰에 걸린다.
 
 **test-gate 케이스 (§11 G-M4):**
@@ -679,7 +817,7 @@ if (
 
 ### 10.1 저장 규칙
 
-**매월 첫 영업일 (월경계 트리거일 · § 7.1) 에 §7.2 절차 8 로 저장:**
+**매월 첫 영업일 (월경계 트리거일 · § 7.1) 에 §7.2 절차 10 으로 저장 (C2 정정 · 절차 8 은 "상위 N 선정" · 절차 10 이 아카이빙):**
 
 | 대상 | 경로 | 규칙 |
 |---|---|---|
@@ -725,6 +863,7 @@ if (
 | G-M8 | 임시공휴일 흡수 (§7.1) | 같음 · `HOLIDAYS` set mock | 임시공휴일 등록 시 그 다음 거래일이 첫 영업일로 판정 |
 | G-M9 | `apply-plan` 이 트리거일 아닌 날 코어 후보 거부 (§7.3) | `apply-plan.mjs::validateMonthlyTrigger` | exit 1 |
 | G-M10 | 강제 리밸런싱 플래그 시 트리거일 아니어도 통과 (§7.4) | 같음 + build-plan 강제 트리거 | `capitalPlan.forcedRebalance===true` · `CORE_FORCED_REBALANCE` warning · `state/rebalance-request.json` 삭제 확인 |
+| G-M10b | 강제 리밸런싱 소비 직후 마스터 다운로드 실패 (C7 · 3회차 신설) | build-plan (fs mock: 마스터 URL 실패) | warnings 배열에 `CORE_FORCED_REBALANCE` (info) 와 `CORE_MASTER_STALE` (block 또는 warn) 이 공존 · `rebalance-request.json` 은 이미 삭제됨 (재소비 방지 확증) · `capitalPlan.forcedRebalance===true` |
 | G-M11 | `warnings[]` 에 `CORE_FORCED_REBALANCE` 화이트리스트 통과 (§4.3) | `apply-plan.mjs::validateWarnings` | 통과 · 알 수 없는 code 는 거부 |
 | G-M12 | 아카이빙 저장 · 원자적 쓰기 (§10) | `archiveMonthly` 헬퍼 | `archive/master/YYYY-MM.mst.zip` 존재 · `.tmp` 남지 않음 |
 | G-M13 | 아카이빙 저장 실패 시 계획 편성은 계속 (§10.2) | 같음 · fs mock 으로 실패 유도 | 계획 파일은 저장됨 · warning 만 기록 |
@@ -733,6 +872,11 @@ if (
 | G-M16 | `DOWNTREND` 3중 게이트 우회 없음 확증 (CLAUDE.md 운영규칙 3) | `build-plan.mjs` 매일 실행 흐름 | 월경계 트리거일이라도 `regime === 'DOWNTREND'` 이면 코어 후보 0건 |
 | G-M17 | `lastPriceAt` 이 오늘 08:30 이전이면 stale 로 판정 (§2.2) | ② §11-B-1 세 조건 AND · `computeCoreReservedByHoldings` | KIS 재조회 발동 · `CORE_QUOTE_STALE` warning |
 | G-M18 | 마스터 파일 다운로드 타임아웃 (§5.1) | 팩터 스코어링 스크립트 진입점 | `httpTimeoutMs('MASTER_DOWNLOAD_TIMEOUT_MS', 30_000)` 발동 · 이전 파일 있으면 사용 · 없으면 사이클 skip |
+| G-M19 | 조합 시나리오: 마스터 실패 + 코어 lastPrice stale (§5.5 B-1 · 3회차 신설) | build-plan (두 축 mock 동시 유발) | `coreCycleSkipped===true` (② 축 우선) · warnings 에 `CORE_CYCLE_SKIPPED` + `CORE_MASTER_STALE` 공존 · candidates 코어 후보 0건 · 새틀라이트 정상 · apply-plan 통과 |
+| G-M20 | pid lock: build-plan 이 데몬 존재 시 exit 1 (§0.4 · C1 · 3회차 신설) | `acquireBuildPlanLock` · 데몬 pid 파일 mock | build-plan 자체가 exit 1 · 자기 락 파일 정리 확인 (release 후 남지 않음) |
+| G-M21 | pid lock: build-plan 이 재배치 존재 시 exit 1 (§0.4 · C1 · 3회차 신설) | 같음 · 재배치 pid 파일 mock | build-plan 자체가 exit 1 · 자기 락 파일 정리 확인 |
+| G-M22 | pid lock stale 무시 (§0.4 · CLAUDE.md 규약 · 3회차 신설) | `runningBuildPlanPid` · 30분 초과 mtime 파일 | 반환 0 · 다음 build-plan 실행이 막히지 않음 |
+| G-M23 | `CORE_MASTER_STALE` block 격상 시 apply-plan 통과 (C6 · 3회차 신설) | `apply-plan.mjs::validateWarnings` | warnings 에 severity 'block' 실려도 exit 0 (`CORE_CYCLE_SKIPPED` 축과 다름 · candidates 코어 0건이면 통과) |
 
 ### 11.2 드라이런 회귀
 
@@ -761,11 +905,26 @@ if (
    → rollover-lines.mjs --dry-run 실행 → eodExit 예약 없음 확증
    → capitalBucket='satellite' 로 바꾸고 재실행 → eodExit 예약 있음
 
-5. 강제 리밸런싱
+5. 강제 리밸런싱 (성공 경로)
    → state/rebalance-request.json 생성 (triggerNextBuildPlan=true)
    → 월 중간일에 build-plan 실행 → 강제 트리거 발동
-   → CORE_FORCED_REBALANCE warning · rebalance-request.json 삭제 확인
+   → CORE_FORCED_REBALANCE warning · capitalPlan.forcedRebalance=true · rebalance-request.json 삭제 확인
    → apply-plan 통과 (§7.3 예외)
+
+5b. 강제 리밸런싱 (실패 경로 · C7 · 3회차 신설)
+   → state/rebalance-request.json 생성 (triggerNextBuildPlan=true)
+   → 마스터 파일 다운로드 mock 실패 유도
+   → build-plan 실행 → §7.2 절차 2 에서 파일 소비 (warning·플래그 표기)
+   → 절차 4 에서 CORE_MASTER_STALE 추가 · 리턴
+   → warnings 배열에 CORE_FORCED_REBALANCE (info) + CORE_MASTER_STALE (block 또는 warn) 공존
+   → rebalance-request.json 은 이미 삭제됨 (재소비 방지)
+   → apply-plan 통과 (§7.3 두 warning 공존 허용)
+
+5c. pid lock 경합 (§0.4 · C1 · 3회차 신설)
+   → 데몬 pid 파일을 mock 으로 심음 (state/daemon.pid)
+   → build-plan 실행 → acquireBuildPlanLock 이 exit 1
+   → state/build-plan.pid 는 남지 않음 (release 확증)
+   → 사용자에게 안내 메시지 (개발자 위탁 · GUI 경로에서 카톡)
 
 6. 월중 배율 (DOWNTREND 전환 시뮬레이션)
    → 국면을 UPTREND → DOWNTREND 로 강제 (regime.json 편집)
@@ -793,8 +952,9 @@ if (
 | 마이그레이션 SQL (`0016_monthly_track.sql`) | `trading-engineer` | schema_version → 16 만. 컬럼 신설 없음 (§3.1) |
 | 마스터 파일 조달·파싱·자기검증 (§5) | `trading-engineer` | 새 아웃바운드 fetch — 타임아웃 필수 · cp949 디코드 · KIS limiter 무관 |
 | 팩터 스코어링 (§6) | `trading-engineer` | 순수 함수화 (`computeFactorScores`) · 결정론 필수 · test-gate G-M3 |
-| `build-plan.mjs` — 월경계 트리거 통합 (§7) | `trading-engineer` | `maybeMonthlyCoreRefresh` 헬퍼 · § 7.2 절차 · pid lock 재사용 |
-| `apply-plan.mjs` — 월경계 트리거 게이트 검증 (§7.3) | `trading-engineer` | `validateMonthlyTrigger` 신규 · `warnings[]` code 화이트리스트 확장 (§4.3) |
+| `engine/daemonPid.mjs` — `runningBuildPlanPid`·`acquireBuildPlanLock` 신설 (§0.4 · C1) | `trading-engineer` | **3회차 신설** · CLAUDE.md 규약 "pid 판독 유일 소유자" 대로 사본 없이 이 파일에 추가 · `acquireRolloverLock` 패턴 참조 (L92~113) · 30분 상한 · write-then-check |
+| `build-plan.mjs` — 월경계 트리거 통합 (§7) | `trading-engineer` | `maybeMonthlyCoreRefresh` 헬퍼 · § 7.2 절차 12단계 · `acquireBuildPlanLock` 획득 · 강제 리밸런싱 파일 소비 시점에 warning·플래그 표기 (C7) |
+| `apply-plan.mjs` — 월경계 트리거 게이트 검증 (§7.3) | `trading-engineer` | `validateMonthlyTrigger` 신규 · `warnings[]` code 화이트리스트 확장 (§4.3) · `forcedRebalance` 양방향 정합 · `CORE_MASTER_STALE` block 격상 통과 (C6) |
 | `rollover-lines.mjs:178` — 코어 예외 분기 (§8) | `trading-engineer` | **⚠️ 리스크 로직** · code-reviewer 필수 |
 | `engine/daemon.mjs:834~838` — `lastPriceAt` 저장 (§2.2) | `trading-engineer` | 세 줄 개정 · ② §11-B-1 세 조건 AND 로 강화 |
 | 월중 배율 축소 로직 (§9) | `trading-engineer` | `selectShrinkTargets` · 팩터 하위 순 · 계측 로그 append |
@@ -832,7 +992,9 @@ if (
 
 ### 필수 확인
 
-- **§0.3 인터페이스 계약 매핑** — ② §11-D-1·D-2·D-3·D-4·D-0·§12 6 조항이 ③ 안에서 실제로 잠기는가? 하나라도 서술만 있으면 ② 3회차와 같은 함정을 반복한다.
+- **§0.3 인터페이스 계약 매핑** — ② §11-D-1·D-2·D-3·D-4·D-0·§12 6 조항 + 3회차 신설 §0.4 pid lock 확장이 ③ 안에서 실제로 잠기는가? 하나라도 서술만 있으면 ② 3회차와 같은 함정을 반복한다.
+- **§0.4 pid lock 확장 (3회차 신설 · C1)** — `runningBuildPlanPid`·`acquireBuildPlanLock` 이 `engine/daemonPid.mjs` 안의 `acquireRolloverLock` 패턴을 그대로 따르는가? 30분 상한이 재무 수집 12.5분 + 실측 편차 여유를 흡수하는가? 재배치→build-plan 비대칭 (재배치가 build-plan 을 인지 안 함) 이 시간대 겹침 없는 근거로 안전한가?
+- **C7 강제 리밸런싱 파일 소비 시점 (3회차 신설)** — 절차 2 에서 파일 소비와 warning·플래그 표기가 동시에 이뤄져 절차 4/6 실패 시에도 사용자가 실패를 관측 가능한가?
 - **§2.2 `lastPriceAt` 신설** — ② §11-B-1 "남는 미지" 를 실제로 잡는 방식이 정합인가? `daemon.mjs:834~838` 세 줄 개정이 다른 경로 (예: `rollover-lines`) 를 깨지 않는가?
 - **§4.5 코어 손절폭 (-8%)** — 안전 방향에서 정합인가? 카탈로그 §1.1 은 값을 미정으로 남겼다.
 - **§6.2 정규화 · 가중합** — percentile rank 채택이 결정론적이고 이상치 저항적인가? 가중치 초기값 (가치 0.20 · 수익성 0.25 · 성장 0.20 · 안정성 0.15 · 모멘텀 0.20) 이 근거 있는가?
@@ -850,9 +1012,10 @@ if (
 
 - U-1 마스터 파일 갱신 주기 → 스펙 §5.5 임계 (15일) 확정 근거
 - U-2 KOSPI200 섹터 코드 붙은 종목 201개 이유 → 팩터 스코어링에 영향 있는지
-- U-3 재무 API 호출 수 6건 (초안 실측 확정) → 검수 §2.6 · 카탈로그 §1.1 5건 표기 정정
-- U-4 KOSPI100 재무 수집 실측 시간 → §5.4 확정
+- U-4 KOSPI100 재무 수집 실측 시간 → §5.4 확정 · **초과 시 유일 대응책은 §5.4 유니버스 강등** (§7.2 R2)
 - U-5 마스터 파일 다운로드 실패 확률 → §5.5 fail-closed 발동 빈도 예측
+
+> **U-3 은 D-15 로 확정됨 (C4 · 3회차 삭제).** 2회차 개정 시 §1 결정된 것 표에 D-15 (재무 API 6건 · `financial-snapshot.mjs:120~131` 실측) 로 옮겼으나 리뷰어 안내 목록에는 잔존해 있었다.
 
 ### 과잉 설계로 지적할 자리
 

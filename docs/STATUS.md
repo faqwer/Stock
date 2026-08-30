@@ -66,18 +66,15 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ③ 월간 트랙 — 초안·리뷰·개정 두 라운드 (2026-08-30 · **코드 변경 없음**)
+### 스펙 ③ 월간 트랙 — 초안·리뷰 2회·개정 3회 (2026-08-30 · **코드 변경 없음**)
 
-스펙 [`WORK-2026-08-30-strategy-engine-03-monthly-track.md`](WORK-2026-08-30-strategy-engine-03-monthly-track.md).
-전략 엔진 트랙 5단계 스펙 중 **③(월간 트랙)** — 팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · `holdingDays>5` 코어 예외 · 아카이빙.
+스펙 [`WORK-2026-08-30-strategy-engine-03-monthly-track.md`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) · **상태 `대기(리뷰 3회차)`**. 전략 엔진 트랙 5단계 스펙 중 **③(월간 트랙)** — 팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · `holdingDays>5` 코어 예외 · 아카이빙.
 
-**한 세션에 두 라운드가 돌았다.** 1회차 초안 (`trading-planner`) → `code-reviewer` 가 **차단 5건 · 권고 3건 · 승인 불가** 판정. 지어낸 캔들 경로 (`cache/candles/`, 실제 `state/candles/`), `MARKET_OPEN` 을 "신설해야 할 수도" 로 오기 (이미 `risk.mjs::evaluateEntry` L341·346·355·356 에 구현), U-3 표기 모순 (실측 미제이면서 6건 확정), 근거 없는 §7.2 "최대 40분", 마스터 파일 실패의 warnings 화이트리스트 양방향 정합 위반. 2회차 개정은 **오케스트레이터 직접**(trading-planner rate limit) — CLAUDE.md 경고가 **정확히 4건의 실수로 실현**됐다(§10.1·§7.2 절차 번호 오기 · §14 U-3 잔존 · `capitalPlan.forcedRebalance` §4.1 스키마 예시 부재 · build-plan pid lock 획득/해제 API 자체 부재로 P-2 실질 미잠금).
+**한 세션에 5 라운드가 돌았다.** 초안 (`trading-planner`) → 1회차 리뷰 **차단 5 · 권고 3** (지어낸 캔들 경로 `cache/candles/`, `MARKET_OPEN` "신설 필요" 오기 (이미 `risk.mjs::evaluateEntry` L341~356 에 구현), U-3 표기 모순, 근거 없는 "최대 40분", 마스터 파일 실패의 warnings 양방향 정합 위반). 2회차 개정은 **오케스트레이터 직접**(trading-planner rate limit) — CLAUDE.md 경고가 **정확히 4건의 실수로 실현**됐다 (§10.1·§7.2 절차 번호 오기 · §14 U-3 잔존 · `capitalPlan.forcedRebalance` §4.1 스키마 예시 부재 · build-plan pid lock 획득/해제 API 자체 부재로 P-2 실질 미잠금). 2회차 리뷰 판정 **차단 7 · 권고 3 · 승인 불가.** 리뷰어 결론: *"3회차 개정을 오케스트레이터가 직접 수행하지 마라 — `trading-planner` 에게 넘긴다."*
 
-**리뷰 2회차 판정 = 승인 불가 · 차단 7건 · 권고 3건.** 1회차 판정 8건 중 5 잡힘 · 2 부분 잡힘 (B-1·B-4 다른 §절 정합 위반 잔존) · 1 잡히지 않음 (P-2 pid lock). 신규 차단 7건은 오케스트레이터 편집 재발 4 + 논리 결함 3. 리뷰어 결론: *"3회차 개정을 오케스트레이터가 직접 수행하지 마라 — `trading-planner` 에게 넘긴다."*
+**3회차 개정은 `trading-planner` 담당** — 890 → 1053줄 (220 삽입). 판단 4자리 근거와 함께 잠금: **C1 pid lock 안 A** (`daemonPid.mjs` 유일 소유자 신설 · 30분 상한 · 재배치 비대칭 안전성) · **C5** `capitalPlan.forcedRebalance` 는 ③ 안에서 정의 (② §7-A L629~666 unknown 필드 거부 조항 없음 실측 근거) · **C6 block 격상 apply-plan 안 (b)** (계획 통과 + 카톡 알림 · 거부하면 새틀라이트까지 잃는 안전 축 초과 반응 방지) · **B-1 조합 시나리오** (마스터 실패 + 코어 lastPrice stale 동시 시 ② §11-B-1-fc 축 우선 · 두 warnings 공존). test-gate 6 케이스 신설 (G-M10b·G-M19~G-M23) · `engine/daemonPid.mjs` 배정 신설.
 
-**다음 세션 진입점은 개정 3회차.** CLAUDE.md 최상단 포인터도 이 방향으로 옮겼다. **`trading-planner` 에게 맡긴다** — 직접 편집이 같은 세션에서 두 번 연속 4·4 건의 실수를 냈다.
-
-**③ 이 잠글 대상**: 스펙 ② 인터페이스 계약 6조항 (§11-D-1·§11-D-2·§11-D-3·§11-D-4·§11-D-0·§12). 5단계 분해는 `WORK-2026-08-26-strategy-catalog-review.md` §6.
+**다음 세션 진입점은 리뷰 3회차.** `code-reviewer` 로 시작. 통과 시 **스펙 ④ 다전략 구조** 착수. ③ 이 잠글 인터페이스 6조항은 archive 로 이관된 스펙 ② (§11-D-1·§11-D-2·§11-D-3·§11-D-4·§11-D-0·§12).
 
 
 ### 스펙 ② 자금 구조 — 승인 완료 · 아카이브 (2026-08-30 · **코드 변경 없음**)
