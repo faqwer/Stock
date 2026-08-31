@@ -1,7 +1,23 @@
 # 스펙 ③ — 월간 트랙 (팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · 아카이빙)
 
-**상태:** `구현 대기` — 스펙 승인 완료 (3회차 · 2026-08-30) · **구현 0줄.** 2026-08-31 실측: `grep -rn "core-monthly-factor|isMonthlyTriggerDay|maybeMonthlyCoreRefresh" engine/ scripts/ gui/` → **0건.** 스펙 ④ 4회차 리뷰에서 드러나 `docs/archive/` 에서 되돌렸다 — 담당 `trading-engineer`, **② 구현 완료 후 착수한다.**
-**작성:** 2026-08-30 (1회차 초안) · **개정:** 2026-08-30 (리뷰 1회차 차단 5 + 권고 3 반영 · 2회차) · **재개정:** 2026-08-30 (리뷰 2회차 차단 7 + 권고 3 반영 · 3회차 · `trading-planner` 담당)
+**상태:** `구현 완료 · 리뷰 반환` — 스펙 4회차 승인 (2026-08-31) · **구현 1,221줄 (2026-08-31)** · `code-reviewer` 1회차 리뷰 **차단 7건 · 권고 7건 · 반환** (§16). **차단 7건 수정이 다음 세션의 진입점이다** — 담당 `trading-engineer` (차단 5건) + `trading-planner` (차단 2건 · §16.3). 구현 코드는 커밋됐으나 **리뷰 미통과 상태**다 (2026-08-31 사용자 결정 — 브리핑 트랙 보류로 실행 경로가 없어 실질 위험 없음).
+**작성:** 2026-08-30 (1회차 초안) · **개정:** 2026-08-30 (리뷰 1회차 차단 5 + 권고 3 반영 · 2회차) · **재개정:** 2026-08-30 (리뷰 2회차 차단 7 + 권고 3 반영 · 3회차 · `trading-planner` 담당) · **4회차 표적 개정:** 2026-08-31 (② 구현 리뷰가 남긴 §16.3 5건 봉합 · `trading-planner` 담당)
+
+---
+
+**개정 요약 (4회차 · 2026-08-31 — `trading-planner` · ② §16.3 표적 봉합):**
+
+3회차 승인 이후 **② 가 실제로 구현·리뷰·커밋되면서** (`2b95af9`) 리뷰 권고 4건 + 사후 승인 1건이 나왔다 (`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md` §16.3). 전부 **③ 이 코어 후보를 담는 순간 열리는 구멍**이라 ③ 착수 전에 스펙으로 닫는다. **표적 개정이다 — 3회차에서 승인된 §5·§6·§7.1·§7.2·§7.4·§8·§10·§11.2 는 손대지 않았다.**
+
+| # | 지점 | 성격 | 4회차 결정 · 반영 지점 |
+|---|---|---|---|
+| **③-1** | `apply-plan.mjs:429`·`:435` ↔ `build-plan.mjs:513` | **차단 (money)** | **검증기와 배정기가 서로 다른 상한을 본다.** 검증기는 `coreExposureCapKRW`, 배정기는 더 좁은 `coreNewEntryCapKRW`. ③ 이 코어 후보를 담으면 LLM 경로가 **`기보유 코어 + 신규 코어 > 상한`** 계획을 통과시킨다(이중 계상). → **§7.3.1 신설** — 검증을 `coreNewEntryCapKRW` 로 좁히고, `caps` 유한성 배열에 그 필드를 **추가**한다(빠뜨리면 `coreSum > NaN` 이 항상 false 라 조용히 fail-open). 경계 3종(`coreCycleSkipped`·`unsetFallback`·`CORE_NEW_ENTRY_BLOCKED`) 이 모순 없이 맞물림을 §7.3.1 에 명시. test-gate **G-M24·G-M25** 신설 |
+| **③-2** | `.claude/agents/trade-strategist.md:42~44` | **차단 (guess)** | 미설정 fallback 의 `coreReservedByHoldings: 0` 은 **코어 보유 0 일 때만 참**이다 — ③ 이후엔 노출 과소 계상 = fail-open. ②§16.3 권고("초안 없으면 계획 금지")는 **채택하지 않았다** — 그 프롬프트가 초안 부재 시의 유일한 안전망이라 무조건 거부는 브리핑 재개일에 계획을 통째로 막는다. 대신 **fallback 이 참인 전제 두 개를 명시 조건으로 승격**했다 (코어 보유 0건 **AND** `settings` 미설정 · 하나라도 거짓이면 계획 금지). 함께 발견한 **warnings 재구성 결함**(초안의 `CORE_CYCLE_SKIPPED` 등을 LLM 이 버리면 ② §7-A 양방향 정합에 걸려 계획이 거부된다)도 같은 문단에서 닫는다. → **§4.6 신설 · 개정 문구를 원문 그대로 확정** |
+| **③-3** | `build-plan.mjs:578` pid lock 비대칭 | 확인만 | **3회차 §0.4 (안 A) 가 이미 닫았다 — 다시 열지 않는다.** 4회차 재확인: 안 A 는 build-plan 만 자기 락을 쓰고 **데몬·재배치는 build-plan 을 확인하지 않으므로 데몬 기동이 막히는 경로가 없다** → ②§16.3 의 *"데몬 기동을 fail-closed 로 막는 것은 오답"* 우려를 만족한다. → **§0.4 말미에 한 줄 추가** |
+| **③-4** | ② §4.3-D · ② §9-B | 문서 정합 | **② 문서를 직접 고쳤다** (이 개정에서 처리 완료). (a) `CORE_NEW_ENTRY_BLOCKED` 조건을 코드(`build-plan.mjs:671~674`)에 맞춰 3항으로 — 코드가 옳다. (b) `regimeMultiplier` 잠정표 → **확정표.** 실측 `build-plan.mjs:327` 값이 ③ §9.1 표와 **일치해 코드 변경이 없다** · 미지 국면 fold(0.5)를 문서화 → **§9.1 에 실측 대조 블록 추가** |
+| **③-5** | `.claude/agents/trade-strategist.md` | **사후 승인** | ② 구현 때 `trading-engineer` 가 고친 프롬프트(§13 상 `trading-planner` 배정)를 기획자가 검토했다. **판정: 사후 승인 (조건부).** ② §4.3·§7-A·§7-B 계약과 정합하고 되돌리면 LLM 경로가 깨진다. 다만 **결함 2건**(③-2 의 fail-open 전제 · warnings 재구성)이 남아 ③-2 개정으로 함께 닫는 것을 승인 조건으로 단다. → **§4.6.1 에 판정 원문** |
+
+---
 
 **개정 요약 (리뷰 2회차 대비 · 3회차 개정 — `trading-planner`):**
 
@@ -84,6 +100,8 @@
 | ② §11-D-0 `holdingDays > 5` 룰 코어 예외 | **§8** (`rollover-lines.mjs:178` 개정 · **⚠️ 리스크 로직**) |
 | ② §12 `lastPriceAt` 이관 | **§4.2** (`positions.json` · `daemon.mjs:834~838` 세 줄 개정과 함께) |
 | ② §5.1-0 pid lock 확장 (3회차 신설 · C1) | **§0.4 신설** (`engine/daemonPid.mjs` 에 `runningBuildPlanPid`·`acquireBuildPlanLock` 추가 · 재배치·데몬은 상대 검사 계약을 그대로 유지 — 비대칭 잔존 · §0.4 근거) |
+| ② §7-B 코어 예산 상한 (§16.3 ③-1 · 4회차 신설) | **§7.3.1** (`apply-plan.mjs:422·429·435` 를 `coreNewEntryCapKRW` 로 좁힘 — ⚠️ money) |
+| ② §16.3 ③-2·③-5 LLM 경로 fallback (4회차 신설) | **§4.6** (프롬프트 개정 문구 원문 확정 · §4.6.1 사후 승인 판정) |
 
 ### 0.4 pid lock 확장 (C1 · 안 A 채택)
 
@@ -128,6 +146,8 @@ export function acquireBuildPlanLock() {
 - **release 는 `process.on('exit')` 훅**: `acquireRolloverLock` 규약 (파일 L104~111) 을 그대로 따른다.
 
 **개발자 위임 사항:** 실제 구현 (write-then-check 세부·에러 메시지·release 훅) 은 `trading-engineer` 가 `engine/daemonPid.mjs` L44~113 의 `acquireRolloverLock` 패턴을 그대로 참조해 작성한다.
+
+> **4회차 재확인 (③-3 · ②§16.3).** 안 A 는 **build-plan 만 자기 락을 쓰고 데몬·재배치는 그 락을 확인하지 않는다** — 그래서 `state/build-plan.pid` 가 어떤 상태여도 **데몬 기동이 막히는 경로가 없다.** ②§16.3 이 못 박은 *"데몬 기동을 fail-closed 로 막는 것은 오답"* 을 만족한다. 잔존 창(build-plan 이 08:50 을 넘겨 돌면 데몬 자동 START 와 겹친다)의 대응은 §7.2 R2 (유니버스 강등) 가 이미 소유하며 4회차는 이 축을 다시 열지 않는다.
 
 ---
 
@@ -355,6 +375,70 @@ CLAUDE.md 함정 *"BREAKOUT 의 기준가는 triggerPrice — MARKET_OPEN 은 �
 - 예외: **일일손실 청산 · 개별 손절선은 국면 무관하게 작동** (카탈로그 §1.1).
 
 **리뷰어 필수 확인:** 이 폭 (-8%) 이 안전 방향에서 정합인가? 더 좁으면 회전율 상승 · 더 넓으면 최대 손실 확대.
+
+### 4.6 LLM 경로 (`trade-strategist`) 프롬프트 개정 (③-2 · 4회차 신설)
+
+**대상 파일:** `.claude/agents/trade-strategist.md` — "9. 자금 구조 (스펙 ②)" 절 (현행 L39~L44).
+
+#### 4.6.1 사후 승인 판정 (③-5 · `trading-planner` 검토 결과)
+
+② 구현 세션에서 `trading-engineer` 가 이 파일을 고쳤다. §13 상 이 행은 `trading-planner` 배정이므로 **절차상 월권**이나, 사용자 결정 (2026-08-31) 대로 되돌리지 않고 기획자가 사후 검토했다.
+
+**대조 결과 (② 계약 ↔ 현행 프롬프트):**
+
+| 검사 | 결과 |
+|---|---|
+| 후보 필수 2필드 (`capitalBucket`·`strategyKey`) 명시 | ✅ ② §7-B 와 일치 (`apply-plan.mjs:399·403`) |
+| 최상위 필수 2블록 (`capitalPlan`·`warnings`) 명시 | ✅ ② §7-A 와 일치 |
+| 미설정 fallback 13개 필드 | ✅ `validateCapitalPlan` 전 항목 통과 — `unsetFallback:true` 분기가 요구하는 `corePct+satellitePct===0` · `coreBudgetKRW===0` · `satelliteBudgetKRW===base` · `coreExposureCapKRW===0` · `regimeSatelliteCapKRW===base` (`apply-plan.mjs:310~322`) 를 모두 만족하고, `coreNewEntryCapKRW: 0` 은 `max(0, 0−0)` 산식(`:379~381`)과 일치 |
+| `warnings[].code` 화이트리스트 4종 | ✅ ② §4.3-D 표와 문자 단위 일치 |
+| 자기 검산 항목 (`budgetKRW` 합계 ≤ `baseEquityKRW` · 새틀라이트 합계 ≤ `regimeSatelliteCapKRW` · 후보 수 ≤ `regimeMaxPositions`) | ✅ ② 불변식 4 · §7-A 와 일치 |
+
+**판정: 사후 승인 (조건부).** 내용이 ② 계약과 정합하고, 이 개정이 없었다면 `capitalPlan`·`warnings` 필수 승격이 브리핑 재개일에 LLM 계획을 통째로 거부시켰을 자리다. **승인 조건은 아래 두 결함을 ③ 이 함께 닫는 것**이다:
+
+- **(결함 1 · ③-2)** `coreReservedByHoldings: 0` — 코어 보유가 0 일 때만 참인 값이 무조건 상수로 박혀 있다. ③ 이후 코어 보유가 생기면 **노출 과소 계상 = fail-open** (상한이 실제보다 넓어진다).
+- **(결함 2 · 4회차 발견)** `warnings` 를 **LLM 이 재구성**하게 돼 있다 (미설정이면 `SETTINGS_UNSET` 1건, 아니면 `[]`). 초안이 실은 `CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED` 를 이미 담고 있을 수 있고, 그걸 버리면 ② §7-A 양방향 정합(`coreCycleSkipped===true` ↔ `CORE_CYCLE_SKIPPED` 정확히 1건 · `apply-plan.mjs:366~373`)에 걸려 **계획이 통째로 거부**된다. 방향은 fail-closed 라 돈은 잃지 않지만, 그날 매매가 통째로 멈춘다.
+
+**절차 기록:** 이 승인은 ② 의 그 편집 1건에 한정한다. 앞으로도 이 파일은 `trading-planner` 소유다 (§13).
+
+#### 4.6.2 채택 안 — 무조건 거부가 아니라 "전제의 명시화"
+
+②§16.3 의 권고안은 *"초안이 없으면 계획을 만들지 않는다"* 였다. **채택하지 않는다.** 저울질:
+
+| 축 | 무조건 거부 | **채택: 전제 명시화** |
+|---|---|---|
+| fail-open 봉합 | ✅ | ✅ (같은 수준 — 틀린 전제에서만 거부) |
+| 초안 부재 시 안전망 | ❌ 브리핑 재개일에 `build-plan` 이 실패하거나 미실행이면 **계획 자체가 안 나온다** | ✅ 코어 보유 0 · 미설정이면 종전대로 동작 |
+| 판단의 결정론성 | ✅ | ✅ (두 조건 모두 파일 읽기로 확정 — LLM 추정 없음) |
+
+**핵심:** fallback 의 13개 값은 **두 전제가 참일 때만** 참이다 — (a) 코어 보유가 0건 (b) `settings` 의 코어/새틀라이트 비율이 미설정. 지금까지는 두 전제가 자동으로 참이었을 뿐이다. 전제를 조건으로 승격하면 fail-open 이 사라지고 안전망은 남는다.
+
+**LLM 에게 코어 노출액을 계산시키지 않는 이유:** `Σ (qty × 시세)` 를 LLM 이 채우면 CLAUDE.md 운영규칙 1 (가격 추측 금지) 과 ② §11-B-1 의 세 조건 stale 판정 (③ §2.2) 을 동시에 우회한다. **계산은 `build-plan.mjs` 만 한다.**
+
+#### 4.6.3 개정 문구 (원문 확정 — 그대로 붙여넣는다)
+
+`.claude/agents/trade-strategist.md` 의 **L40·L42·L43·L44 를 아래 6개 불릿으로 교체**한다. L39 (머리 문단) 와 L41 (`strategyKey`) 은 그대로 둔다.
+
+```markdown
+   - `candidates[i].capitalBucket` — **네가 직접 만든 후보는 전부 `"satellite"` 다.** 월간 코어(`"core"`)는 `scripts/build-plan.mjs` 만 편성한다 — 초안에 코어 후보가 있으면 **그 원소를 값 그대로 복사**하고(숫자 하나도 고치지 않는다), 최상위 `coreScoring` 블록도 함께 옮긴다. **코어 후보를 네가 새로 만들지 않는다** — 팩터 점수와 월경계 트리거를 네가 계산할 수 없고, `apply-plan.mjs`가 트리거일이 아닌 날의 코어 후보를 거부한다.
+   - `capitalPlan` — **직접 계산하지 말고 `scripts/build-plan.mjs`가 만든 초안의 블록을 통째로 옮긴다.** 필드를 지우거나 더하지 않는다(`forcedRebalance`가 있으면 그것도 그대로). 산식이 어긋나면 거부된다.
+   - `warnings` — **초안이 있으면 초안의 배열을 원소 그대로 옮긴다.** 지우거나 새로 만들지 않는다 — `capitalPlan`의 값과 **양방향으로 맞물려 있어서**(예: `coreCycleSkipped: true` ↔ `CORE_CYCLE_SKIPPED` 정확히 1건) 하나만 빠져도 `apply-plan.mjs`가 계획 **전체를 거부**한다.
+   - **초안(`build-plan.mjs` 출력)이 없을 때** — 아래 두 조건을 **직접 확인**한다. 추측하지 않는다.
+     1. `state/positions.json`(드라이런은 `positions.dryrun.json`)에 `capitalBucket === "core"`인 포지션이 **한 건이라도 있는가?**
+     2. `state/settings.json`의 `core_pct`·`satellite_pct` 중 **0이 아닌 값이 하나라도 있는가?**
+   - **둘 중 하나라도 "예"이면 계획을 만들지 않는다.** 사용자에게 이렇게 알린다: *"코어 자금 구조가 활성 상태라 `capitalPlan`을 추정으로 채울 수 없다. `node --env-file=.env scripts/build-plan.mjs --candidates <후보.json>`를 먼저 실행해 초안을 만들어 달라."* **코어 노출액(`coreReservedByHoldings`)을 네가 계산하지 마라** — 보유 시세로 상한을 정하는 계산은 `build-plan.mjs`의 몫이고, 여기서 0을 넣으면 상한이 실제보다 넓어져 **이미 보유한 코어 위에 코어를 더 산다.**
+   - **둘 다 "아니오"일 때만** 다음 값으로 채운다(미설정 모드):
+     `{ baseEquityKRW: 총자산, corePct: 0, satellitePct: 0, coreBudgetKRW: 0, satelliteBudgetKRW: 총자산, regimeMultiplier: 1.0, coreExposureCapKRW: 0, regimeSatelliteCapKRW: 총자산, regimeMaxPositions: 국면 maxPositions, unsetFallback: true, coreReservedByHoldings: 0, coreNewEntryCapKRW: 0, coreCycleSkipped: false }`
+     이때 `warnings`는 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`)만 허용된다** — 새 코드를 지어내면 거부된다. 뒤 3종은 `build-plan.mjs`가 채우는 값이라 **네가 직접 만들 일은 없다.**
+```
+
+**적용 규약:**
+- **한 글자도 바꾸지 않는다.** 문구 변경이 필요하면 `trading-engineer` 가 판단하지 말고 `trading-planner` 에게 되돌린다 (§13 소유권 · ③-5 재발 방지).
+- 화이트리스트 7종은 §4.3 표와 **문자 단위로 같아야 한다** — 여기와 `apply-plan.mjs::validateWarnings` 와 §4.3 표, **세 곳이 함께** 갖는 규칙이다.
+- 이 개정은 **③ 구현과 같은 커밋**에 들어간다. 먼저 넣으면 `CORE_MASTER_STALE` 3종이 아직 `apply-plan` 화이트리스트에 없어 계획이 거부될 수 있다.
+- 조건 2 는 `engine/state.mjs::capitalPcts` (L173~191) 의 판정과 **일부러 다르다.** `capitalPcts` 는 이상값(예: 합계 140)을 미설정 모드로 접지만, 프롬프트 조건 2 는 **0 이 아닌 값이 보이면 무조건 거부**한다. LLM 이 "이 값이 유효한가" 를 판정하게 만들지 않으려는 것이고, 어긋나는 방향은 **거부(fail-closed)** 다. 실제 판정은 `build-plan.mjs` 가 `capitalPcts` 로 한다.
+
+**남는 것 (의도적):** 초안이 없고 코어 보유가 있는 날에는 LLM 경로로 계획을 못 만든다 — 그날은 신규 진입이 없고 데몬의 손절 감시는 그대로 돈다. **안전 방향이므로 대체 경로를 만들지 않는다** (YAGNI).
 
 ---
 
@@ -663,8 +747,45 @@ function isMonthlyTriggerDay(date = new Date()) {
 - false 또는 미존재 시 warnings[] 에 CORE_FORCED_REBALANCE 없어야 함
 ```
 
+### 7.3.1 코어 예산 상한 검증을 `coreNewEntryCapKRW` 로 좁힌다 (③-1 · 4회차 신설 · ⚠️ money)
+
+**실측 (2026-08-31 · ② 구현 커밋 `2b95af9`):**
+
+| 지점 | 현행 |
+|---|---|
+| `scripts/apply-plan.mjs:429` | `if (coreSum > cp.coreExposureCapKRW + KRW_TOL)` — **검증기가 넓은 상한을 본다** |
+| `scripts/apply-plan.mjs:435` | `if (coreSum + satSum > cp.coreExposureCapKRW + cp.regimeSatelliteCapKRW + KRW_TOL)` |
+| `scripts/apply-plan.mjs:422` | `const caps = [cp?.coreExposureCapKRW, cp?.regimeSatelliteCapKRW, cp?.baseEquityKRW]` — 유한성 가드 |
+| `scripts/build-plan.mjs:513` (`allocateCandidates`) | `coreLeft = coreNewEntryCapKRW` — **배정기는 좁은 상한을 본다** |
+
+**왜 지금 닫는가:** ② 시점엔 코어 보유가 0 이라 `coreNewEntryCapKRW === coreExposureCapKRW` 였고 두 값의 차이가 관측되지 않았다. **③ 이 코어 후보를 담는 순간** 기보유 코어가 생기고, 그때부터 룰 경로(build-plan)는 좁은 상한으로 자르지만 **LLM 경로는 `기보유 코어 + 신규 코어 > coreExposureCapKRW` 계획을 통과시킨다** (② D-10 이중 계상). 코어 노출 상한이 실질적으로 무력화된다.
+
+**규칙 (개발자가 그대로 옮긴다):**
+
+1. `apply-plan.mjs:429` 의 비교 기준을 **`cp.coreNewEntryCapKRW`** 로 바꾼다. 메시지도 함께 고친다 (`코어 예산 합계(...)가 신규 코어 상한(...)을 넘음`).
+2. `apply-plan.mjs:435` 의 첫 항을 **`cp.coreNewEntryCapKRW`** 로 바꾼다 (같은 기준으로 통일 — 두 기준이 섞이면 어느 쪽이 참인지 다음 사람이 다시 헤맨다).
+3. `apply-plan.mjs:422` 의 `caps` 배열에 **`cp?.coreNewEntryCapKRW` 를 추가한다.** (`coreExposureCapKRW` 는 **빼지 않는다** — §7-A 산식 검증 `apply-plan.mjs:334` 가 계속 쓴다.)
+4. `apply-plan.mjs:439` (총예산 ≤ `baseEquityKRW`) 는 **그대로 둔다.**
+
+**3번을 빠뜨리면 안 되는 이유 (⚠️):** `coreNewEntryCapKRW` 가 없거나 `NaN` 이면 `coreSum > NaN` 이 **항상 false** 라 검증이 조용히 통과한다. 현행 L424~427 주석 (*"상한을 모르면 예산 합계를 검증할 수 없고, 검증할 수 없으면 통과시키지 않는다"*) 이 지키는 축을 새 기준값으로 그대로 확장하는 것이다. `validateCapitalPlan` 이 같은 필드를 따로 검사하지만 **두 함수의 실행 순서에 안전을 의존시키지 않는다.**
+
+**경계 3종 — 모순 없이 맞물리는가 (확인 완료):**
+
+| 상황 | `coreNewEntryCapKRW` | 코어 후보 | 새 검증식 결과 |
+|---|---|---|---|
+| `coreCycleSkipped === true` (② §11-B-1-fc) | `0` (`apply-plan.mjs:363` 이 이미 강제) | **0건** (`:371` 이 이미 강제) | `0 > 0 + 1` → false → 통과. **이중 게이트**이고 서로 모순되지 않는다 |
+| `unsetFallback === true` (미설정 모드) | `max(0, 0 − 0) = 0` | 0건 — build-plan 의 `allocateCandidates` 가 `coreLeft = 0` 으로 전부 제외 · LLM 경로는 §4.6 이 코어 후보 생성을 금지 | 코어 후보가 1건이라도 담기면 **거부**. ③ 이 미설정 모드에서 코어를 편성하지 않는 규약과 정합 |
+| `CORE_NEW_ENTRY_BLOCKED` (`coreExposureCapKRW > 0` 인데 여유 0) | `0` | 0건이어야 통과 | build-plan 도 같은 값으로 전부 제외하므로 **두 경로가 같은 결론**에 도달한다 |
+
+즉 **"코어 후보 0건" 과 "상한 0" 은 같은 조건에서 함께 성립**하며, 검증식은 `0 ≤ 0` 으로 통과한다. 어느 경계에서도 정상 계획을 거부하지 않는다.
+
+**새틀라이트 축은 건드리지 않는다.** ② 는 새틀라이트 보유분을 예약하지 않기로 결정했다 (국면 파라미터 `maxPositions`·`positionSizePct` 가 이미 조인다). ③ 은 이 비대칭을 **열지 않는다** — 여는 순간 ② 의 산식 체인(`regimeSatelliteCapKRW ≤ satelliteBudgetKRW`)을 다시 설계해야 한다.
+
+**test-gate:** G-M24 · G-M25 (§11.1).
+
 **정합 자기검증 (③ 자체):**
 - ③ 이 §11-D-1 게이트 검증을 apply-plan 에 넣었는가?
+- **코어 예산 검증 기준이 `coreNewEntryCapKRW` 하나로 통일됐는가 (③-1)?**
 - daily build-plan 이 매일 새 코어를 열지 않는가 (② §11-B-2 완화 근거)?
 - `capitalPlan.forcedRebalance` ↔ `CORE_FORCED_REBALANCE` warning 양방향 정합이 잠기는가?
 
@@ -768,6 +889,15 @@ if (
 | SIDEWAYS | 1.0 | 같음 |
 | CORRECTION | 1.0 | 카탈로그 §1.1 미명시 · 초기값 1.0 (**리뷰 확인**) — 60일선 지지 확인된 눌림목이고 코어 손절 -8% 가 이미 안전 여백 |
 | DOWNTREND | 0.5 | 카탈로그 §1.1 명시값 |
+| **그 밖 (미지 국면)** | **0.5** | `regimeMultiplierFor` 가 모르는 국면을 **가장 좁은 쪽으로 접는다** — 상한을 넓히는 방향으로 추측하지 않는다 (`build-plan.mjs:330~333`) |
+
+**실측 대조 (③-4-(b) · 4회차 신설 — 코드 변경 없음):**
+
+`scripts/build-plan.mjs:327` 실측 —
+`export const REGIME_MULTIPLIER = { UPTREND: 1.0, SIDEWAYS: 1.0, CORRECTION: 1.0, DOWNTREND: 0.5 }`.
+**위 표와 값이 전부 일치한다.** ② 가 형태만 잠그고 값은 잠정으로 박아 둔 것이 결과적으로 ③ 의 확정값과 같았다. 따라서 **③ 구현에서 이 상수를 고칠 일이 없다** — 4회차가 한 일은 ② §9-B 의 "잠정" 딱지를 떼고 미지 국면 fold 를 문서화한 것뿐이다.
+
+**세 곳 정합 규약 (앞으로 값을 바꿀 때):** `build-plan.mjs:327` · ② §9-B 표 · **③ §9.1 표 (값의 소유자)** 를 **함께** 고친다. 한 곳만 고치면 `apply-plan.mjs:334` 의 `coreExposureCapKRW == floor(coreBudgetKRW × regimeMultiplier)` 검증이 계획을 거부하거나(코드만 고친 경우), 문서가 거짓이 된다(문서만 고친 경우).
 
 **리뷰어 특별 확인:** `CORRECTION` 이 1.0 인 것이 정합인가? 검수 §2.6 은 *"CORRECTION 에서도 배율을 낮출 것인가"* 를 스펙 판단으로 남겼다. 초안은 낮추지 않는다 — 근거: `CORRECTION` 은 60일선 지지가 확인된 눌림목이고 코어 손절 -8% (§4.5) 가 이미 안전 여백을 가진다.
 
@@ -877,6 +1007,10 @@ if (
 | G-M21 | pid lock: build-plan 이 재배치 존재 시 exit 1 (§0.4 · C1 · 3회차 신설) | 같음 · 재배치 pid 파일 mock | build-plan 자체가 exit 1 · 자기 락 파일 정리 확인 |
 | G-M22 | pid lock stale 무시 (§0.4 · CLAUDE.md 규약 · 3회차 신설) | `runningBuildPlanPid` · 30분 초과 mtime 파일 | 반환 0 · 다음 build-plan 실행이 막히지 않음 |
 | G-M23 | `CORE_MASTER_STALE` block 격상 시 apply-plan 통과 (C6 · 3회차 신설) | `apply-plan.mjs::validateWarnings` | warnings 에 severity 'block' 실려도 exit 0 (`CORE_CYCLE_SKIPPED` 축과 다름 · candidates 코어 0건이면 통과) |
+| **G-M24** | **코어 예산 합계가 `coreNewEntryCapKRW` 를 넘으면 거부 (③-1 · §7.3.1 · ⚠️ money · 4회차 신설)** | `apply-plan.mjs::validateCapitalBucket` (`:429`) | `coreExposureCapKRW=4,000,000` · `coreReservedByHoldings=3,000,000` · `coreNewEntryCapKRW=1,000,000` 인 계획에 코어 후보 예산 합계 2,000,000 → **exit 1.** 같은 계획이 **현행 코드에서는 통과**한다는 것을 함께 확인 (변이 테스트 — 동어반복 방지) |
+| **G-M25** | **`coreNewEntryCapKRW` 부재/NaN 이면 거부 (③-1 규칙 3 · fail-open 방지 · 4회차 신설)** | 같음 (`:422` `caps` 배열) | 필드를 지운 계획 → `예산 상한 필드가 없어 ... 계획을 거부한다` 로 exit 1 (**통과되면 안 된다** — `coreSum > NaN` 은 항상 false) |
+| **G-M26** | **경계 3종에서 정상 계획이 거부되지 않는다 (③-1 · §7.3.1 표 · 4회차 신설)** | 같음 | (a) `coreCycleSkipped=true` · 코어 0건 (b) `unsetFallback=true` · 코어 0건 (c) `CORE_NEW_ENTRY_BLOCKED` · 코어 0건 → **셋 다 exit 0** |
+| **G-M27** | **화이트리스트 7종이 세 곳에서 같다 (③-2 · §4.6.3 · 4회차 신설)** | `apply-plan.mjs::validateWarnings` ↔ §4.3 표 ↔ `.claude/agents/trade-strategist.md` | `VALID_WARNING_CODES` 가 정확히 7종 (`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`) · 8번째 code 는 거부 |
 
 ### 11.2 드라이런 회귀
 
@@ -955,14 +1089,16 @@ if (
 | `engine/daemonPid.mjs` — `runningBuildPlanPid`·`acquireBuildPlanLock` 신설 (§0.4 · C1) | `trading-engineer` | **3회차 신설** · CLAUDE.md 규약 "pid 판독 유일 소유자" 대로 사본 없이 이 파일에 추가 · `acquireRolloverLock` 패턴 참조 (L92~113) · 30분 상한 · write-then-check |
 | `build-plan.mjs` — 월경계 트리거 통합 (§7) | `trading-engineer` | `maybeMonthlyCoreRefresh` 헬퍼 · § 7.2 절차 12단계 · `acquireBuildPlanLock` 획득 · 강제 리밸런싱 파일 소비 시점에 warning·플래그 표기 (C7) |
 | `apply-plan.mjs` — 월경계 트리거 게이트 검증 (§7.3) | `trading-engineer` | `validateMonthlyTrigger` 신규 · `warnings[]` code 화이트리스트 확장 (§4.3) · `forcedRebalance` 양방향 정합 · `CORE_MASTER_STALE` block 격상 통과 (C6) |
+| **`apply-plan.mjs:422·429·435` — 코어 예산 상한을 `coreNewEntryCapKRW` 로 좁힘 (§7.3.1 · ③-1)** | `trading-engineer` | **4회차 신설 · ⚠️ money** · 규칙 4개를 그대로 적용 · **`caps` 배열 추가(규칙 3)를 빠뜨리면 fail-open** · test-gate G-M24·G-M25·G-M26 |
+| **`.claude/agents/trade-strategist.md` L40·L42·L43·L44 교체 (§4.6.3 · ③-2)** | **`trading-planner`** (문구 소유) | **4회차 신설.** 문구는 §4.6.3 에 **원문 확정** — 적용은 `trading-engineer` 가 **그대로 붙여넣는다 (한 글자도 바꾸지 않는다).** 바꿔야 할 이유가 보이면 기획자에게 되돌린다 (③-5 재발 방지) · **③ 구현과 같은 커밋** |
 | `rollover-lines.mjs:178` — 코어 예외 분기 (§8) | `trading-engineer` | **⚠️ 리스크 로직** · code-reviewer 필수 |
 | `engine/daemon.mjs:834~838` — `lastPriceAt` 저장 (§2.2) | `trading-engineer` | 세 줄 개정 · ② §11-B-1 세 조건 AND 로 강화 |
 | 월중 배율 축소 로직 (§9) | `trading-engineer` | `selectShrinkTargets` · 팩터 하위 순 · 계측 로그 append |
 | 아카이빙 (§10) | `trading-engineer` | 부수 효과 · 실패해도 계획 편성 계속 |
 | 강제 리밸런싱 (§7.4) | `trading-engineer` | `state/rebalance-request.json` 소비 · GUI 신설은 별도 |
-| `test-gate.mjs` — G-M1~G-M23 (§11.1) | `trading-engineer` | 전부 `await check(...)` |
+| `test-gate.mjs` — G-M1~G-M27 (§11.1) | `trading-engineer` | 전부 `await check(...)` · G-M24~G-M27 은 4회차 신설 |
 | GUI *"코어 즉시 재편성"* 버튼 | `dashboard-designer` | ④ 스펙과 함께 · ③ 마감 시점에는 SQL 로 대체 (개발자 임시 경로) |
-| 구현 리뷰 | `code-reviewer` | **§4.5 (코어 손절폭) · §6 (결정론·정규화) · §7.3 (트리거 게이트) · §8 (holdingDays 코어 예외 — ⚠️ 리스크) · §9.3 (축소 종목 선정) · §11-D-0~D-4 계약 준수** |
+| 구현 리뷰 | `code-reviewer` | **§4.5 (코어 손절폭) · §6 (결정론·정규화) · §7.3 (트리거 게이트) · §7.3.1 (코어 상한 — ⚠️ money) · §4.6.3 (프롬프트 원문 대조) · §8 (holdingDays 코어 예외 — ⚠️ 리스크) · §9.3 (축소 종목 선정) · §11-D-0~D-4 계약 준수** |
 | 커밋·배포 | `git-release-manager` | 사용자 요청 시 |
 
 ### 이번 스펙이 손대지 않는 것 (배정 없음)
@@ -977,7 +1113,7 @@ if (
 
 ## 13. 검증 방법 (스펙 종결 요건)
 
-1. `test-gate.mjs` 가 G-M1~G-M23 전부 ✅
+1. `test-gate.mjs` 가 G-M1~G-M27 전부 ✅ (G-M24 는 **현행 코드에서 실패하는지** 먼저 확인한다 — 통과하면 그 테스트는 동어반복이다)
 2. 드라이런 회귀 6단계 (§11.2) 통과
 3. `apply-plan.mjs` 가 §7.3 검증을 통과·거부 케이스 모두 확인
 4. `supabase-selftest.mjs` — `postgres_changes` 3종 유지
@@ -989,6 +1125,14 @@ if (
 ---
 
 ## 14. 리뷰어에게
+
+### 4회차 개정분 필수 확인 (② §16.3 봉합 — 여기부터 본다)
+
+- **§7.3.1 코어 상한 좁히기 (③-1 · ⚠️ money)** — 규칙 4개가 그대로 코드가 되는가? **규칙 3 (`caps` 배열에 `coreNewEntryCapKRW` 추가)** 이 빠지면 `coreSum > NaN` 이 항상 false 라 검증이 조용히 fail-open 된다 — 구현에 들어갔는지 눈으로 확인하라. 경계 3종 표 (`coreCycleSkipped`·`unsetFallback`·`CORE_NEW_ENTRY_BLOCKED`) 가 실제 코드에서도 정상 계획을 거부하지 않는가?
+- **§4.6.3 프롬프트 개정 (③-2)** — 붙여넣은 문구가 §4.6.3 원문과 **문자 단위로 같은가?** 화이트리스트 7종이 `apply-plan.mjs::validateWarnings` · §4.3 표 · 프롬프트 **세 곳에서 일치**하는가? "초안 없음 + 코어 보유 있음 → 계획 금지" 가 fail-closed 방향인가?
+- **§4.6.1 사후 승인 (③-5)** — 기획자의 대조표가 실제 코드(`apply-plan.mjs:310~322`·`:379~381`·`:366~373`)와 맞는가? 승인 조건 2건이 실제로 닫혔는가?
+- **§9.1 실측 대조 (③-4-b)** — `build-plan.mjs:327` 이 표와 여전히 일치하는가? (구현 중 누군가 값을 건드렸다면 세 곳 정합이 깨진다)
+- **§0.4 말미 재확인 (③-3)** — 안 A 가 데몬 기동을 막지 않는다는 서술이 구현과 일치하는가? (데몬·재배치 코드에 `runningBuildPlanPid()` 호출이 **없어야** 한다)
 
 ### 필수 확인
 
@@ -1051,3 +1195,96 @@ if (
 
 이 문서는 투자 자문이 아니다. 여기 실린 팩터·유니버스·배율·손절폭의 어떤 값도 수익을 보장하지 않으며,
 모의투자 성과는 실거래를 보장하지 않는다.
+
+---
+## 16. 구현 · 리뷰 1회차 (2026-08-31) — **반환 (차단 7 · 권고 7)**
+
+### 16.1 구현 산출물
+
+`trading-engineer` · **신설 2 · 수정 11 · +1,221줄.**
+
+| 파일 | 한 일 |
+|---|---|
+| `scripts/core-monthly.mjs` (신설) | 마스터 다운로드·cp949 파싱·자기검증(§5) · 팩터 5축 percentile 스코어링(§6) · 월경계 편성 12절차 `maybeMonthlyCoreRefresh`(§7.2) · 강제 리밸런싱 소비(§7.4) · 아카이빙(§10) · `selectShrinkTargets`(§9.3) · `planCoreCandidate`(§4.4·§4.5) |
+| `supabase/migrations/0016_monthly_track.sql` (신설) | `schema_version → 16` 만. 컬럼 신설 0건 · 구독 3종 유지 · `replica identity full` 미부여 |
+| `engine/calendar.mjs` | `isMonthlyTriggerDay()`(§7.1) — 거래일 판정 소유자에 붙임 (사본 없음) |
+| `engine/daemonPid.mjs` | `runningBuildPlanPid`·`acquireBuildPlanLock`(§0.4) — write-then-check · 상한 30분 |
+| `engine/paths.mjs` | `archivePath()` |
+| `engine/daemon.mjs` | `lastPriceAt`(§2.2 · 3곳) · 진입 시 `factorRank` embed |
+| `scripts/build-plan.mjs` | pid lock read-only → `acquireBuildPlanLock` · 코어 예약 stale 세 조건 AND · `maybeMonthlyCoreRefresh` 통합 · 코어 후보 편성 루프 |
+| `scripts/apply-plan.mjs` | **§7.3.1 규칙 4개** · `validateMonthlyTrigger`(§7.3) · warnings 화이트리스트 +3종 · 코어만 `takeProfit: []`·`riskReward` 면제(§4.5) |
+| `scripts/rollover-lines.mjs` | `holdingDays > 5` 룰에 `capitalBucket !== 'core'` 선행 조건(§8) |
+| `.claude/agents/trade-strategist.md` | §4.6.3 **원문 그대로** 교체 — 리뷰어 difflib 대조 통과 (월권 없음) |
+| `scripts/test-gate.mjs` | G-M1~G-M27 + 파생 38건 |
+| `.gitignore` | `archive/` 추가 (**차단 7 — 선행 슬래시 누락**) |
+
+**검증 (오케스트레이터 독립 재실행):** `test-gate` **244건** (기준선 206 · +38) · `test-supabase-mirror` **419건 / 0 실패** · GUI 빌드 2종 통과 · `supabase-selftest` 원격 v16 정합.
+
+**G-M24 변이 관측 성공 (§13 검증 1번 · 동어반복 방지).** 구현 **전** 실행 원문:
+
+```
+G-M24 코어 예산 합계가 coreNewEntryCapKRW 를 넘으면 거부한다 (money · §7.3.1)  [FAIL]
+   이중 계상을 통과시켰다 — 코어 노출 상한이 무력화된다: 계획 저장: state\plan-2026-08-31.json
+```
+
+`coreExposureCapKRW=4,000,000 · coreReservedByHoldings=3,000,000 · coreNewEntryCapKRW=1,000,000` 인 계획에 코어 예산 2,000,000 이 담겼는데 **현행 코드가 exit 0 으로 저장까지 했다.** ③-1 이 가상의 구멍이 아니었음이 실증됐다.
+
+### 16.2 실측 미제 해소 (U-1·U-2·U-4·U-5)
+
+| # | 실측값 (2026-08-31) |
+|---|---|
+| U-1 | `Last-Modified: Mon, 31 Aug 2026 01:55:02 GMT` → **일 단위 갱신.** §5.5 의 15일 임계는 넉넉하다 |
+| U-2 | 섹터코드 부여 **201건** (rowCount 2,566 · K100=100 · K50=50 — §5.2 표와 일치) |
+| U-4 | **종목당 21.0초 · 99종목 34.6분.** 이론 12.5분의 **2.8배** — §7.2 의 08:50 게이트를 깬다 (차단 B4·B5 의 뿌리) |
+| U-5 | HTTP 200 · 119,244 bytes · 128ms. 관측 구간 실패 0건 |
+
+**추가 실측 발견:** KOSPI100 에 **영숫자 단축코드**가 실재한다 (`0126Z0` 삼성에피스홀딩스). `getFundamentals`·`getPrice`·`apply-plan` 이 공통으로 거는 `/^\d{6}$/` 계약에 걸리는 **매매 불가 종목**이라 유니버스에서 제외 → `universeSize` 는 100 이 아니라 **99**. 안 뺐으면 매달 재무 수집이 던지고 계획이 통째로 거부됐다.
+
+### 16.3 리뷰 차단 7건 — **다음 세션의 진입점**
+
+| # | 등급 | 지점 | 내용 · 손실 경로 | 담당 |
+|---|---|---|---|---|
+| **B1** | `guess:` | `core-monthly.mjs:495` | **모멘텀 원천이 비어 있다.** §6.1 은 `state/candles/<ticker>.json` 을 읽는데 `fetch-candles.mjs::candleTargets` 는 **보유 ∪ 당일 계획 후보**만 수집한다. 실측 `ls state/candles/` → **3건** (000660·005930·035420, 전부 KOSPI100). `factorAxes` 가 나머지 96종목을 null 로 걸러 `entries.length≈3` → `computeFactorScores(n=3)` 이 percentile 0/0.5/1 을 만들고 상위 N 이 그 3건 전부. **개발자 보고("코어 후보 0건")는 틀렸다 — 0건이 아니라 3건이고 실제로 매수된다.** 팩터 근거 없는 종목에 `coreBudgetKRW/10` 씩 실주문. n=1 이면 그 1종목이 `factorScore=1.0` | `trading-engineer` |
+| **B2** | `guess:` | `core-monthly.mjs:522` | **증거 위조.** `universeSize: universe.length`(=99) 를 기록하지만 실제 스코어링은 3건. 계획 파일·아카이브·apply-plan 검증이 전부 "99종목에서 뽑았다" 고 말한다. **조치:** `scoredCount` 신설 · `scoredCount/universeSize` 가 임계 미만이면 §5.3 과 같은 형태로 **fail-closed**(코어 0건 + `CORE_MASTER_STALE`). 유니버스 캔들 수집(약 495 KIS 호출/회)은 **제0원칙상 사용자 승인 사항**이므로 승인 전까지 fail-closed 가 유일한 안전 경로 | `trading-engineer` |
+| **B3** | **`stoploss:`** | `rollover-lines.mjs:209` | **코어 손절폭 -8% 가 하루 만에 -4% 로 좁아진다.** 검산: ref 78,500 진입 → 손절 72,200(-8.0%). 익일 종가 78,600(pnl +0.13% ≥ 0) → `newStop = 78,600×0.96 = 75,456` → floorTick 75,400 > 72,200 → 상향 성립 → **평단 대비 -3.95%.** `stopLoss.pct` 도 -4 로 덮여 복원 근거 소멸. §4.5 의 "-8% 초기값 · 월 단위 보유" 근거가 하루 만에 사라지고 정상 월간 변동에서 코어가 시장가 청산된다. **"④ 범위" 라는 개발자 판단은 오답 — ③ 이 처음 생성한 코어 포지션의 불변식이 깨지는 축이라 ③ 이 만든 새 결함이다.** §8 이 5일 룰만 막고 L209 를 안 막은 것이 스펙 누락. **조치:** `pos.capitalBucket !== 'core'` 를 L209 분기에도 (L185 와 같은 형태 · 1줄) | `trading-engineer` |
+| **B4** | `ratelimit:` | `gui/main/daemonControl.ts:236` | **데몬 자동 START(08:50)가 build-plan 락을 보지 않는다.** U-4 34.6분이면 08:30 시작 → 09:05 종료라 **08:50~09:05 에 build-plan 의 KIS 조회와 데몬 손절 감시가 별 프로세스로 겹친다.** 예산 0.8건/초 초과 → `EGW00201` → `daemon.mjs` 의 `if (!q) continue` 로 **개장 직후 5분의 손절 판정이 조용히 유실된다.** CLAUDE.md ③-3 이 지목한 그 구멍이고 ③ 이 닫지 못했다. 리뷰어 판정: `runningBuildPlanPid()` 가 pid 생존 + 나이 상한을 이미 가지므로 §0.4 안 A 의 "fail-closed 가 오답" 근거는 여기 성립하지 않는다. **두 안: (a) `checkStartBlocked` 에 build-plan pid 검사 추가 (b) §7.2 R2 대로 KOSPI50 강등** | **`trading-planner`** |
+| **B5** | `race:` | `daemonPid.mjs:124` | **`BUILD_PLAN_LOCK_MAX_AGE_MS = 30분 < 실측 34.6분`.** mtime 을 갱신하지 않으므로 **정상 실행이 30분 지점에서 스스로를 stale 로 만들고 두 번째 build-plan 이 락을 얻는다.** 두 프로세스가 KIS limiter 를 갈라 쓰고 `plan-draft`·`factors/latest.json` 을 두고 경쟁. **조치:** 진행 중 mtime touch (우선) 또는 상한을 실측 위로 (근거 주석 필수) | `trading-engineer` |
+| **B6** | `bug:` | `core-monthly.mjs:417` | **§7.5 "다음 거래일 자동 재시도" 가 미구현인데 `build-plan.mjs:737` 주석은 있다고 적었다.** 코드는 `monthKey` 불일치에 `CORE_FACTOR_STALE`(warn) 만 남기고 `top: []` 로 끝낸다. 첫 거래일이 DOWNTREND 이거나 마스터 조달이 실패하면 **그 달 전체가 코어 0건**이고 신호는 warn 1건뿐. 2027년에는 `HOLIDAYS` 가 비어 1/1 이 트리거일로 판정되고 1/4 는 false → **1월 통째 스킵.** **다만 §7.5 를 그대로 구현하면 §7.3(`!isMonthlyTriggerDay() && !forced` → 거부)과 충돌한다 — 스펙 내부 모순** | **`trading-planner`** |
+| **B7** | `bug:` | `.gitignore:36` | `archive/` 에 선행 슬래시가 없어 **모든 깊이의 `archive` 디렉터리**를 먹는다. 실측: `git check-ignore -v docs/archive/NEWSPEC.md` → `.gitignore:36:archive/`. **워크플로우 D 5번(종결 스펙을 `docs/archive/` 로 이동)이 앞으로 조용히 커밋되지 않는다.** 조치: `/archive/` | `trading-engineer` |
+
+### 16.4 리뷰 권고 7건
+
+| # | 지점 | 내용 |
+|---|---|---|
+| P1 | `daemon.mjs:661` | 코어의 `strategyKey: 'core-monthly-factor'` 가 진입 시 `activeStrategyKey` 로 덮인다. **지금 고치지 마라** — `strategies` 에 해당 행이 없어 `positions_strategy_key_fk` 로 미러 push 가 통째로 실패한다. ④ 가 시딩과 함께 연다. 코드 주석만 남길 것 |
+| P2 | `apply-plan.mjs:170` | LLM 이 임의 후보에 `capitalBucket: 'core'` 만 붙이면 `takeProfit` 필수와 `riskReward > 0` 을 동시에 면제받는다. 트리거일에는 `coreScoring` 도 지어낼 수 있다 (형식 검사만 있고 `cache/factors/latest.json` 대조 없음). **③-1 이 닫으려던 것과 같은 형태의 LLM 경로 fail-open** |
+| P3 | `build-plan.mjs:775` | 코어 후보가 `slots` 를 먼저 전부 먹어 트리거일에 새틀라이트 편성 0건 · `regimeSatelliteCapKRW`(자산 60%)가 그날 통째로 논다. TOP_N=10 ≥ 통상 `maxPositions` 라 **상시 발생.** 의도면 스펙 명시, 아니면 슬롯 분할 규칙 필요 — 기획자 |
+| P4 | `core-monthly.mjs:362` | `rebalance-request.json` 의 `requestedAt` 미판독 — DOWNTREND 가 3주 이어지면 **3주 전 요청이 예고 없이 발동.** 나이 상한 필요 |
+| P5 | `core-monthly.mjs:271` | `selectShrinkTargets`·`appendMonthlyTrackLog` 의 `kind:'trade'` 분기는 호출자가 없다(§9 미배선). **삭제가 아니라 배선이 정답** — 백로그 등재 없이 남기면 "구현됐다" 로 오독된다 |
+| P6 | `calendar.mjs:17` | `HOLIDAYS` 가 2026 까지다. **③ 이 이 표에 "그 달의 자금 배분 여부" 를 새로 의존시켰다** — 2027-01-01 이 거래일로 판정되면 1월 코어가 통째 스킵 (B6 과 복합). 매년 갱신 절차 고정 필요 |
+| P7 | `core-monthly.mjs:89` | `unzipFirstEntry` 가 data descriptor(GP flag bit 3 · `csize=0`) zip 에서 중앙 디렉터리까지 `inflateRawSync` 에 넘긴다. 현재 KIS zip 은 무해하고 실패해도 §5.3 fail-closed 로 떨어지나, GP flag 확인 1줄이면 원인이 명확해진다 |
+
+### 16.5 개발자 신고 7건 — 리뷰어 판정
+
+| # | 신고 | 판정 |
+|---|---|---|
+| 1 | **§9 월중 배율 축소 매도 미배선** (`selectShrinkTargets`·계측·`factorRank` 까지만) | **수용 가능한 부채 (조건부).** §9.2 는 "데몬이 append", §9.3 은 "팩터 하위 순" 만 정하고 **판정 시점·매도 수량·멱등 기록·손절과의 순서·미상위 코어의 `factorRank` 규칙이 전부 없다.** 멱등 규약 없이 배선했으면 배율 0.5 가 켜진 **매 tick 마다 축소 매도가 반복**돼 `idem:` 차단감이 됐을 것이다. **멈춘 판단이 옳다.** 조건: 백로그 등재 + CLAUDE.md 헤더에 "③ 미완 1건" 명시. 현재 DOWNTREND 가 신규 진입을 이미 0 으로 만들어 손실 축은 열리지 않는다 |
+| 2 | §9.2 작성 주체가 데몬이 아니라 build-plan | **권고 — 기획자 반환.** build-plan 은 하루 1회 08:30 이라 **장중 국면 전환을 원리적으로 기록할 수 없고**, 로그의 목적(왕복 상한 필요성 판단)이 정확히 그 장중 왕복이다 |
+| 3 | `log/` → `logs/` | **수용.** `paths.mjs::logsPath` 가 소유. §9.2 의 `log/` 가 오타 |
+| 4 | `universeSize` 99 (영숫자 단축코드 제외) | **수용 (스펙 개정 필요).** §5.4 "100 종목" 을 99 로 정정하고 B2 의 `scoredCount` 와 함께 `coreScoring` 표기를 고칠 것 |
+| 5 | 파싱 오프셋 227 (스펙은 `row[-228:]`) | **수용 — 코드가 맞다.** 스펙 §5.2 자체가 `row[-228:] (실데이터 227자)` 로 적었다. 파이썬은 개행 포함 줄을 자르므로 페이로드는 227자이고 JS 는 개행을 뗀 뒤라 `slice(-227)` 이 정확. **스펙 본문의 `-228` 리터럴만 정정** |
+| 6 | 코어에만 `takeProfit`·`riskReward` 완화 | **수용.** `evaluateHolding`(`risk.mjs:198·205`)·rollover 익절 두 분기(`223·237`)·apply-plan 가격 sanity 전부 `[]` 에서 no-op. **`undefined` 를 코어도 거부한 판단이 특히 옳다** — LLM 누락과 "폭 없음" 을 구분한다 |
+| 7 | `maybeMonthlyCoreRefresh` 를 게이트 뒤 배치 | **수용 (개발자 서술이 오히려 보수적).** "대가" 로 적은 것은 실제로는 **이득** — DOWNTREND 날 요청이 보존돼 다음 진입 가능일에 발동한다. 진입 0건인 날 34.6분 KIS 수집을 안 돌리는 것도 옳다. 단 요청 파일 만료 없음(P4) |
+
+### 16.6 리뷰 통과 확인 (재확인 불필요)
+
+- `.claude/agents/trade-strategist.md` — §4.6.3 원문과 **difflib 문자 단위 일치.** 월권 없음 (③-5 재발 없음)
+- `test-gate.mjs` — async 콜백 22건 전부 `await check(...)`. `grep "check(.*async" | grep -v "await check"` → 0건
+- `core-monthly.mjs:168` — 새 아웃바운드 fetch 1건에 `httpTimeoutMs` + `AbortSignal.timeout` 있음
+- `daemonPid.mjs` — **pid 판독 사본 없음.** build-plan 이 직접 import 를 버리고 `acquireBuildPlanLock` 하나로 좁혔다. write-then-check + 실패 시 자기 락 선삭제도 `acquireRolloverLock` 규약과 동일
+- `mirror/map.mjs:50` — `positionRow` 화이트리스트라 `lastPriceAt`·`factorRank` 미push. `CAPITAL_SCHEMA_VERSION=15` 유지. 0016 은 버전 bump 만 · 구독 3종·`replica identity` 미변경 · `VITE_APP_MIN_SCHEMA_VERSION` **6 유지**
+- `apply-plan.mjs:438·451·459` — **§7.3.1 규칙 1~4 전부 반영** (오케스트레이터 육안 재확인)
+- `core-monthly.mjs:557` — 손절 floorTick(내림) · 상한 ceilTick(올림) 방향 정확. 검산 ref 78,500 → min 74,500 / max 82,500 / stop 72,200 전부 KOSPI 100원 호가 정합
+- `core-monthly.mjs:444` — §5.5 축 A: `if (parsed)` 안에서만 zip 캐시를 덮으므로 **자기검증 실패 시 이전 좋은 파일이 살아남고 경로 (a)가 성립한다.** 순서 맞음
+- `core-monthly.mjs:224` — percentile `i/(n-1)` 이 §6.2 `(rank-1)/(N-1)` 과 동치 · 동점 티커 오름차순 · 6자리 반올림 · 가중치 합 1.0. **결정론 성립**
+- `daemon.mjs:845` `lastPriceAt` — 새 결함 아님. `changed=false` 면 `updatedAt` 도 안 찍혀 `fileFresh` 가 false → KIS 재조회(안전 방향)

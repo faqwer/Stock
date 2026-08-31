@@ -26,7 +26,7 @@
 import { pathToFileURL } from 'node:url'
 
 import { kstParts } from '../engine/calendar.mjs'
-import { runningDaemonPid, runningRolloverPid } from '../engine/daemonPid.mjs'
+import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
@@ -41,6 +41,7 @@ import {
   statePath,
   writeJSON,
 } from '../engine/state.mjs'
+import { appendMonthlyTrackLog, maybeMonthlyCoreRefresh, planCoreCandidate, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
 // ---------------------------------------------------------------------------
@@ -352,11 +353,10 @@ export const CORE_QUOTE_FRESH_FROM_KST = '08:30'
  * 원금(`qty × avgPrice`) 기준을 쓰지 않는 이유: 국면 배율의 취지가 *"현재 노출 통제"* 인데
  * 평가익이 큰 코어는 원금이 시가보다 작아 **상한을 이미 넘었는데도 새 코어를 편성**하게 된다.
  *
- * 조회 규약(§11-B-1):
- *  1) `positions.lastPrice` — **두 조건 AND** 를 만족할 때만 믿는다.
- *     (a) 값이 유한 양수 (b) 파일의 `updatedAt` 이 오늘 08:30 KST 이후.
- *     ※ 종목별 갱신 시각은 현행 스키마에 없다 — 파일 `updatedAt` 은 다른 종목이 갱신돼도
- *       새로 찍힌다. 이 "남는 미지" 는 ③ 이 `lastPriceAt` 을 신설할 때 닫힌다.
+ * 조회 규약(§11-B-1 · ③ §2.2 로 **세 조건 AND** 강화):
+ *  1) `positions.lastPrice` — **세 조건 AND** 를 만족할 때만 믿는다.
+ *     (a) 값이 유한 양수 (b) 파일의 `updatedAt` 이 오늘 08:30 KST 이후
+ *     (c) **그 종목의 `lastPriceAt` 이 오늘 08:30 KST 이후** (③ 신설 — 종목별 stale 방지).
  *  2) stale 이면 `engine/kis/quote.mjs::getPrice` 를 **in-process 로** 부른다.
  *     ★ `scripts/get-price.mjs` CLI spawn 을 쓰지 마라 — 별 프로세스는 limiter(모듈 in-memory)를
  *       공유하지 못해 rate 예산이 갈라진다.
@@ -392,7 +392,12 @@ export async function computeCoreReservedByHoldings(
       continue
     }
     const last = Number(p?.lastPrice)
-    if (fileFresh && Number.isFinite(last) && last > 0) {
+    // 조건 3 (③ §2.2 신설) — **종목별** 갱신 시각. 파일 `updatedAt` 은 다른 종목이 갱신돼도
+    // 새로 찍히므로 조건 2 만으로는 "17시간+ 갭" 이 남는다(② §11-B-1 의 남는 미지).
+    // 옛 포지션은 `lastPriceAt` 이 없어 stale 로 떨어진다 — KIS 재조회가 안전 방향이다.
+    const lastAt = Date.parse(p?.lastPriceAt ?? '')
+    const tickerFresh = Number.isFinite(lastAt) && lastAt >= freshFrom
+    if (fileFresh && tickerFresh && Number.isFinite(last) && last > 0) {
       reserved += qty * last
       continue
     }
@@ -575,14 +580,14 @@ async function main() {
   //      막는 대상은 수십 초짜리 편성이고 대가는 하루치 손절 감시다 — 그래서 여기서 멈춘다.
   //    ★ 판독 소유자는 `engine/daemonPid.mjs` 하나다 (CLAUDE.md 확정 결정 · 사본 금지).
   //      stale 은 그 모듈이 이미 무시한다(pid 생존 확인 + 재배치 락 나이 10분 상한).
-  const daemonPid = runningDaemonPid()
-  if (daemonPid) {
-    process.stderr.write(`데몬(pid=${daemonPid})이 실행 중이다. build-plan 은 데몬 종료 후 실행하라.\n`)
-    process.exit(1)
-  }
-  const rolloverPid = runningRolloverPid()
-  if (rolloverPid) {
-    process.stderr.write(`재배치(pid=${rolloverPid})가 실행 중이다. 완료 후 다시 실행하라.\n`)
+  //    ★ ③ §0.4 — read-only 검사에서 **write-then-check 락**으로 바꿨다. 자기 pid 를 먼저 쓰고
+  //      상대를 확인해야 두 축이 "상대가 없다" 고 동시에 판단하는 창이 사라진다. 락은 30분
+  //      상한(트리거일의 재무 수집 12.5분 포함)이고, **데몬·재배치는 이 락을 보지 않는다** —
+  //      그 방향의 fail-closed 는 하루치 손절 감시를 잃는 오답이다(③ §0.4 안 A).
+  try {
+    acquireBuildPlanLock()
+  } catch (e) {
+    process.stderr.write(`${e.message}\n`)
     process.exit(1)
   }
 
@@ -681,12 +686,20 @@ async function main() {
     })
   }
 
+  // 월중 배율 계측 (③ §9.2 · D-9). 왕복 상한 없이 배율을 켰으므로 실측 로그가 상한
+  // 필요성을 판단할 **유일한 근거**다. 같은 배율이 이어지면 기록하지 않는다.
+  appendMonthlyTrackLog({ kind: 'transition', to: capitalPlan.regimeMultiplier, regime })
+
+  // ③ §4.1 — 코어 후보가 실릴 때만 채워진다(코어 0건이면 apply-plan 이 선택 필드로 본다).
+  let coreScoring = null
+
   const planShell = () => ({
     asOfDate: today,
     regime,
     generatedAt: kstNowIso(),
     cashKRW: orderableCash,
     capitalPlan,
+    ...(coreScoring ? { coreScoring } : {}),
     warnings,
   })
 
@@ -717,6 +730,19 @@ async function main() {
     return
   }
 
+  // 6.5) 월간 트랙 (③ §7.2) — 월경계 트리거일이면 유니버스·팩터를 새로 확정한다.
+  //
+  //      ★ **DOWNTREND·활성 전략·빈 슬롯 게이트 뒤에 둔다.** 진입이 애초에 없는 날에
+  //        12.5분짜리 재무 수집(KOSPI100 × 6회)을 돌릴 이유가 없다. 못 돈 트리거는 다음
+  //        거래일 실행이 `monthKey` 불일치를 보고 자동 재시도한다(③ §7.5).
+  //      ★ pid lock 은 절차 0 에서 이미 잡았다 — 이 함수는 그 보호 안에서 절차 2~10 만 한다.
+  const monthly = await maybeMonthlyCoreRefresh({ log: (m) => process.stderr.write(`  [월간] ${m}\n`) })
+  warnings.push(...monthly.warnings)
+  if (monthly.forcedRebalance) {
+    // ③ §4.1 신설 필드. apply-plan 이 이 값 ↔ CORE_FORCED_REBALANCE warning 을 양방향으로 본다.
+    capitalPlan.forcedRebalance = true
+  }
+
   const raw = readJSON(candPath)
   if (!raw) {
     process.stderr.write(`후보 파일을 읽을 수 없다: ${candPath}\n`)
@@ -741,6 +767,84 @@ async function main() {
   const held = new Set(holdings.map((p) => String(p.ticker)))
   const priced = []
   const skipped = []
+
+  // 7-C) 코어 후보 (③ §4.1~4.5) — 새틀라이트보다 **먼저** 담는다. 입력 순서가 곧 우선순위이고
+  //      (`allocateCandidates`), 코어는 월 1회 확정되는 전략 배분이라 그날의 스크리너 후보에
+  //      자리를 내주면 배분 자체가 성립하지 않는다.
+  //      **이미 보유 중인 코어는 후보 대상이 아니다** — 그 몫은 `coreReservedByHoldings` 가
+  //      이미 상한에서 빼 두었다(② §11-D-1).
+  if (monthly.top.length > 0) {
+    // §6.4 근거 — 코어 몫을 상위 N 으로 균등 분할한다. 상한(`coreNewEntryCapKRW`)은
+    // `allocateCandidates` 가 따로 자른다.
+    const perName = Math.floor(capitalPlan.coreBudgetKRW / TOP_N)
+    for (const s of monthly.top) {
+      // 빈 슬롯을 넘겨 시세를 받아도 `allocateCandidates` 가 어차피 자른다 — 그만큼이
+      // 08:50 게이트를 잡아먹는 KIS 호출이다(새틀라이트 루프와 같은 규칙).
+      if (priced.length >= slots) break
+      const ticker = String(s.ticker)
+      if (held.has(ticker)) {
+        skipped.push(`${ticker} 코어 보유 중`)
+        continue
+      }
+      let q
+      try {
+        q = await getPrice(ticker)
+      } catch (e) {
+        skipped.push(`${ticker} 코어 시세 조회 실패 (${e.message})`)
+        continue
+      }
+      // §4.4 — `MARKET_OPEN` 의 기준가는 **전일 종가**다. 08:30 동시호가의 현재가를 기준으로
+      // 창을 잡으면 그 흔들림이 그대로 상·하한이 된다(CLAUDE.md 기준가 규약).
+      const ref = Number(q.previousClose)
+      if (!Number.isFinite(ref) || ref <= 0) {
+        skipped.push(`${ticker} 전일 종가 없음 (${q.previousClose})`)
+        continue
+      }
+      if (!priceIsSane(q.price, q.previousClose)) {
+        skipped.push(`${ticker} 코어 가격 이상치 (price=${q.price}, prev=${q.previousClose})`)
+        continue
+      }
+      // 상태·규모 게이트는 코어도 우회하지 않는다 — 거래정지·관리종목을 월 단위로 들고
+      // 있으면 손절 지정가가 체결되지 않는다. 같은 getPrice 응답이라 KIS 추가 호출 0건.
+      const bad = screenStatus(q.status)
+      if (bad) {
+        skipped.push(`${ticker} ${bad}`)
+        continue
+      }
+      // 재무 D 게이트도 우회하지 않는다(운영 규칙 · 워크플로우 A 3단계). 팩터 계산에서 이미
+      // 수집했으므로 캐시 히트 — KIS 호출 0건이다.
+      let fundamentals
+      try {
+        fundamentals = await getFundamentals(ticker)
+      } catch (e) {
+        skipped.push(`${ticker} 코어 재무 수집 실패 (${e.message})`)
+        continue
+      }
+      const dq = financialVerdict(fundamentals)
+      if (dq) {
+        skipped.push(`${ticker} ${dq}`)
+        continue
+      }
+      const r = planCoreCandidate({
+        ticker,
+        name: s.name,
+        market: resolveMarket(q.status?.marketName),
+        ref,
+        budgetKRW: perName,
+        factorScore: s.factorScore,
+        factorRank: s.factorRank,
+        floorTick: floorToTick,
+        ceilTick: ceilToTick,
+      })
+      if (!r.ok) {
+        skipped.push(`${ticker} 코어 ${r.reason}`)
+        continue
+      }
+      priced.push(r.candidate)
+    }
+    if (priced.length > 0) coreScoring = monthly.coreScoring
+  }
+
   for (const c of inputs) {
     if (priced.length >= slots) break
     const ticker = String(c.ticker ?? '')

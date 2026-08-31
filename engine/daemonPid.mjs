@@ -111,3 +111,76 @@ export function acquireRolloverLock() {
   process.on('exit', release)
   return release
 }
+
+/** 계획 편성(`scripts/build-plan.mjs`)이 자기 존재를 알리는 락 파일 (스펙 ③ §0.4). */
+const BUILD_PLAN_PID_FILE = 'build-plan.pid'
+
+/**
+ * build-plan 락의 나이 상한 — **30분**. 재배치(10분)와 다르다.
+ *
+ * 월경계 트리거일의 편성은 KOSPI100 재무 수집(600회 · limiter 0.8건/초 · 이론 12.5분)을
+ * 통째로 포함한다. 10분 상한을 그대로 쓰면 정상 실행이 스스로를 stale 로 만든다.
+ */
+const BUILD_PLAN_LOCK_MAX_AGE_MS = 30 * 60 * 1000
+
+/**
+ * 편성이 돌고 있으면 그 pid (없거나 stale 이면 0).
+ *
+ * ★ **데몬도 재배치도 이 함수를 부르지 않는다 — 일부러 비대칭이다**(③ §0.4 안 A).
+ *   build-plan 은 장전(08:30~08:50)에 돌고 데몬 자동 START 는 08:50 게이트라 시간대가
+ *   겹치지 않는다. 반대로 데몬 기동을 build-plan 락으로 막으면 크래시로 남은 파일 하나가
+ *   **하루치 손절 감시를 통째로 없앤다** — 그 방향의 fail-closed 는 오답이다.
+ *   이 함수는 `acquireBuildPlanLock` 의 자기 소유 확인용이다.
+ */
+export function runningBuildPlanPid() {
+  const pid = livePid(BUILD_PLAN_PID_FILE)
+  if (!pid) return 0
+  try {
+    const ageMs = Date.now() - statSync(statePath(BUILD_PLAN_PID_FILE)).mtimeMs
+    if (ageMs > BUILD_PLAN_LOCK_MAX_AGE_MS) return 0
+  } catch {
+    return 0
+  }
+  return pid
+}
+
+/**
+ * 편성이 자기 존재를 알린다. **write-then-check** — `acquireRolloverLock` 과 같은 규약이다.
+ *
+ * 자기 락을 **먼저 쓰고** 데몬·재배치를 확인한다. 두 축이 "상대가 없다" 고 동시에 판단하는
+ * 창을 없앤다. 상대가 있으면 **자기 락을 먼저 지우고** 던진다 — 남겨 두면 30분간 자기
+ * 자신의 재시도를 막는다.
+ *
+ * 반환된 `release()` 는 `process.on('exit')` 에 걸려 있어 직접 부를 필요가 없다.
+ */
+export function acquireBuildPlanLock() {
+  const file = statePath(BUILD_PLAN_PID_FILE)
+  const existing = runningBuildPlanPid()
+  if (existing && existing !== process.pid) {
+    throw new Error(`계획 편성이 이미 실행 중이다 (pid ${existing}). ${file} 확인.`)
+  }
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, String(process.pid), { mode: 0o600 })
+  const release = () => {
+    try {
+      if (Number(readFileSync(file, 'utf8')) === process.pid) unlinkSync(file)
+    } catch {
+      /* noop — 이미 지워졌거나 남의 락이다 */
+    }
+  }
+  process.on('exit', release)
+
+  // 쓴 **뒤에** 상대를 확인한다. KIS limiter 는 프로세스 단위라 겹치면 손절 감시 시세가
+  // `EGW00201` 로 밀리고, 재배치는 `positions.json` 을 두고 경쟁한다.
+  const daemonPid = runningDaemonPid()
+  if (daemonPid) {
+    release()
+    throw new Error(`데몬(pid=${daemonPid})이 실행 중이다. build-plan 은 데몬 종료 후 실행하라.`)
+  }
+  const rolloverPid = runningRolloverPid()
+  if (rolloverPid) {
+    release()
+    throw new Error(`재배치(pid=${rolloverPid})가 실행 중이다. 완료 후 다시 실행하라.`)
+  }
+  return release
+}

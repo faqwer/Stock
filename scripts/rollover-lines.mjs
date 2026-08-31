@@ -175,7 +175,14 @@ function rollover(pos) {
   }
 
   // 보유 5일 초과 & 수익 <+2% → 청산 예약
-  if ((pos.holdingDays ?? 0) > 5 && pnlPct < 2) {
+  //
+  // ★ **코어(월간 트랙)는 이 룰에서 제외한다** (③ §8 · ② §11-D-0 · ⚠️ 리스크 로직).
+  //   코어는 월 단위 보유가 목적이라 5일 룰을 그대로 두면 **월간 전략이 성립하지 않는다** —
+  //   편성한 다음 주에 전량 청산된다. 손절선(-8%)·일일손실 청산은 그대로 살아 있으므로
+  //   감시가 사라지는 것이 아니라 "시간 기반 강제 청산" 하나만 빠진다.
+  //   `capitalBucket` 이 `null` 인 옛 포지션은 `null !== 'core'` → **룰이 그대로 적용된다**
+  //   (② §6.2 — 옛 포지션은 새틀라이트로 취급).
+  if (pos.capitalBucket !== 'core' && (pos.holdingDays ?? 0) > 5 && pnlPct < 2) {
     return {
       ...pos,
       eodExit: { reason: 'STALE_POSITION', scheduledAt: 'NEXT_OPEN' },

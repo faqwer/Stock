@@ -87,3 +87,23 @@ export function canOpenNewPosition(date = new Date()) {
   const { hh, mm } = kstParts(date)
   return hh * 100 + mm < 1515
 }
+
+/**
+ * 오늘이 **이번 달의 첫 KIS 거래일**인가 (스펙 ③ §7.1 · D-6).
+ *
+ * 달력의 1일이 아니라 **거래일** 기준이다 — 주말·공휴일·임시공휴일이 앞에 놓이면 그 다음
+ * 영업일이 첫 거래일이 된다. 임시공휴일은 위 `HOLIDAYS` 에 등록되는 순간 자동 반영된다.
+ *
+ * ⚠️ **뒤늦게 등록된 임시공휴일은 흡수하지 못한다** — 트리거가 이미 발동한 뒤에 등록되면
+ * 그 달의 코어 편성은 하루 이른 날짜로 끝난 상태다. 대비책은 강제 리밸런싱(§7.4)이다.
+ */
+export function isMonthlyTriggerDay(date = new Date()) {
+  if (!isTradingDay(date)) return false
+  const today = kstParts(date)
+  // 이번 달 1일부터 어제까지 거래일이 하나라도 있으면 오늘은 첫 거래일이 아니다.
+  // UTC 자정 = KST 09:00 이라 같은 날짜로 되돌아온다(로컬 TZ 가 끼어들지 않는다).
+  for (let d = 1; d < today.d; d++) {
+    if (isTradingDay(new Date(Date.UTC(today.y, today.m - 1, d)))) return false
+  }
+  return true
+}

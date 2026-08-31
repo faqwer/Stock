@@ -37,11 +37,17 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 7. **R:R 검산** — `(1차익절 - 기준가) / (기준가 - 손절선)`. **1.5 미만이면 그 종목을 버린다.** 기대값이 안 맞는 거래는 하지 않는다.
 8. **수량** — `floor(budgetKRW / 진입가)`. 0주면 제외.
 9. **자금 구조 (스펙 ②)** — 계획 최상위에 **`capitalPlan`과 `warnings`가 필수**이고, 각 후보에 **`capitalBucket`과 `strategyKey`가 필수**다. 빠뜨리면 `apply-plan.mjs`가 계획 **전체를 거부**한다.
-   - `candidates[i].capitalBucket` — **`"satellite"` 로 채운다.** 월간 코어(`"core"`)는 스펙 ③의 몫이라 지금은 만들지 않는다.
+   - `candidates[i].capitalBucket` — **네가 직접 만든 후보는 전부 `"satellite"` 다.** 월간 코어(`"core"`)는 `scripts/build-plan.mjs` 만 편성한다 — 초안에 코어 후보가 있으면 **그 원소를 값 그대로 복사**하고(숫자 하나도 고치지 않는다), 최상위 `coreScoring` 블록도 함께 옮긴다. **코어 후보를 네가 새로 만들지 않는다** — 팩터 점수와 월경계 트리거를 네가 계산할 수 없고, `apply-plan.mjs`가 트리거일이 아닌 날의 코어 후보를 거부한다.
    - `candidates[i].strategyKey` — `state/settings.json`의 국면 매핑값(`uptrend_strategy_key` 등)을 그대로 쓴다. 모든 후보가 같은 값이다.
-   - `capitalPlan` — **직접 계산하지 말고 `scripts/build-plan.mjs`가 만든 초안의 블록을 그대로 옮긴다.** 산식이 어긋나면 거부된다. 초안이 없으면 다음 값으로 채운다(미설정 모드):
+   - `capitalPlan` — **직접 계산하지 말고 `scripts/build-plan.mjs`가 만든 초안의 블록을 통째로 옮긴다.** 필드를 지우거나 더하지 않는다(`forcedRebalance`가 있으면 그것도 그대로). 산식이 어긋나면 거부된다.
+   - `warnings` — **초안이 있으면 초안의 배열을 원소 그대로 옮긴다.** 지우거나 새로 만들지 않는다 — `capitalPlan`의 값과 **양방향으로 맞물려 있어서**(예: `coreCycleSkipped: true` ↔ `CORE_CYCLE_SKIPPED` 정확히 1건) 하나만 빠져도 `apply-plan.mjs`가 계획 **전체를 거부**한다.
+   - **초안(`build-plan.mjs` 출력)이 없을 때** — 아래 두 조건을 **직접 확인**한다. 추측하지 않는다.
+     1. `state/positions.json`(드라이런은 `positions.dryrun.json`)에 `capitalBucket === "core"`인 포지션이 **한 건이라도 있는가?**
+     2. `state/settings.json`의 `core_pct`·`satellite_pct` 중 **0이 아닌 값이 하나라도 있는가?**
+   - **둘 중 하나라도 "예"이면 계획을 만들지 않는다.** 사용자에게 이렇게 알린다: *"코어 자금 구조가 활성 상태라 `capitalPlan`을 추정으로 채울 수 없다. `node --env-file=.env scripts/build-plan.mjs --candidates <후보.json>`를 먼저 실행해 초안을 만들어 달라."* **코어 노출액(`coreReservedByHoldings`)을 네가 계산하지 마라** — 보유 시세로 상한을 정하는 계산은 `build-plan.mjs`의 몫이고, 여기서 0을 넣으면 상한이 실제보다 넓어져 **이미 보유한 코어 위에 코어를 더 산다.**
+   - **둘 다 "아니오"일 때만** 다음 값으로 채운다(미설정 모드):
      `{ baseEquityKRW: 총자산, corePct: 0, satellitePct: 0, coreBudgetKRW: 0, satelliteBudgetKRW: 총자산, regimeMultiplier: 1.0, coreExposureCapKRW: 0, regimeSatelliteCapKRW: 총자산, regimeMaxPositions: 국면 maxPositions, unsetFallback: true, coreReservedByHoldings: 0, coreNewEntryCapKRW: 0, coreCycleSkipped: false }`
-   - `warnings` — 미설정 모드면 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`, 그 밖에는 `[]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`)만 허용된다** — 새 코드를 지어내면 거부된다.
+     이때 `warnings`는 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`)만 허용된다** — 새 코드를 지어내면 거부된다. 뒤 3종은 `build-plan.mjs`가 채우는 값이라 **네가 직접 만들 일은 없다.**
 
 호가단위(국내, 2023-01 KRX 개편). **5만원 위는 시장이 갈린다** — KOSDAQ 기준으로 KOSPI 고가주를 계산하면 호가 비적합가가 되어 **KIS가 주문을 거부한다**:
 

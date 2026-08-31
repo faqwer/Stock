@@ -647,6 +647,9 @@ async function tick() {
           // 몫 비율이 바뀌어도 기존 포지션의 태그는 그대로다. 계획 후보의 값을 그대로 embed 하고,
           // 없으면 지어내지 않고 null 로 둔다 — null 은 새틀라이트로 취급된다(§6.2).
           capitalBucket: c.capitalBucket ?? null,
+          // 팩터 순위 — 월중 배율 축소의 정렬 키(③ §9.3 `selectShrinkTargets`). 코어 후보에만
+          // 있고, 없으면 지어내지 않고 null 로 둔다(=팩터 최하위로 취급된다).
+          factorRank: Number.isInteger(c.factorRank) ? c.factorRank : null,
           qty: sig.qty,
           avgPrice: sig.market ? q.price : sig.price,
           entryDate: kstDate(),
@@ -664,6 +667,9 @@ async function tick() {
           takeProfit: c.takeProfit,
           trailingStop: c.trailingStop,
           lastPrice: q.price,
+          // 진입 시각이 곧 이 값의 시각이다 — 비워 두면 build-plan 이 그날 오후까지 이 종목만
+          // stale 로 보고 KIS 를 다시 부른다(안전하지만 예산 낭비다 · ③ §2.2).
+          lastPriceAt: new Date().toISOString(),
           pendingOrder: pending,
         }
         positionsData.positions.push(newPos)
@@ -835,11 +841,16 @@ async function maybeHoldingPass(positionsData, phase) {
     }
 
     const { signal, patch } = evaluateHolding(p, q.price)
+    // `lastPriceAt` — **그 종목의** 시세 갱신 시각(스펙 ③ §2.2). 파일 `updatedAt` 은 다른
+    // 종목이 갱신돼도 새로 찍혀서, build-plan 의 코어 예약 계산이 17시간 묵은 값을 "오늘 것"
+    // 으로 믿는 창이 있었다(② §11-B-1 의 남는 미지). 값과 시각을 **같은 자리에서** 쓴다 —
+    // 갈라놓으면 한쪽만 갱신되는 경로가 생긴다.
+    const lastPriceAt = new Date().toISOString()
     if (patch) {
-      positionsData.positions[i] = { ...p, ...patch, lastPrice: q.price }
+      positionsData.positions[i] = { ...p, ...patch, lastPrice: q.price, lastPriceAt }
       changed = true
     } else {
-      positionsData.positions[i] = { ...p, lastPrice: q.price }
+      positionsData.positions[i] = { ...p, lastPrice: q.price, lastPriceAt }
     }
     if (signal) {
       await executeSellSignal(signal, positionsData, {

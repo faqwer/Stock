@@ -20,7 +20,7 @@
 
 import { readFileSync } from 'node:fs'
 
-import { kstParts } from '../engine/calendar.mjs'
+import { isMonthlyTriggerDay, kstParts } from '../engine/calendar.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
@@ -162,10 +162,17 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   if (!sl || typeof sl.pct !== 'number' || sl.pct >= 0) push(at('stopLoss.pct'), '음수여야 함(예: -4)')
 
   // takeProfit
+  //
+  // ★ **코어(월간 트랙)만 빈 배열을 허용한다** (③ §4.5). 코어의 청산 신호는 월간 리밸런싱
+  //   탈락이지 익절선이 아니다 — 없는 익절선을 지어내면 그 값이 손절·R:R 과 함께 계획에
+  //   실려 거짓이 된다. **배열 자체의 누락은 코어도 거부한다**: `undefined` 는 "폭이 없다"
+  //   가 아니라 "채우지 않았다" 이고, 두 상태를 같게 보면 LLM 경로의 누락이 조용히 통과한다.
+  //   `evaluateHolding`·`rollover-lines` 는 `takeProfit?.[0]` 이라 빈 배열에서 손절만 남는다.
   const tp = c.takeProfit
-  if (!Array.isArray(tp) || tp.length < 1) {
-    push(at('takeProfit'), '최소 1개 필요')
-  } else {
+  const coreNoTakeProfit = c.capitalBucket === 'core' && Array.isArray(tp) && tp.length === 0
+  if (!Array.isArray(tp) || (tp.length < 1 && !coreNoTakeProfit)) {
+    push(at('takeProfit'), '최소 1개 필요 (빈 배열은 capitalBucket=core 만 허용 — ③ §4.5)')
+  } else if (tp.length > 0) {
     let sellSum = 0
     for (let j = 0; j < tp.length; j++) {
       const t = tp[j]
@@ -192,7 +199,11 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
     }
   }
 
-  if (typeof c.riskReward !== 'number' || c.riskReward <= 0) push(at('riskReward'), '양수여야 함')
+  // 익절선이 없으면 R:R 은 정의되지 않는다(분자가 없다). 코어에만 면제하고 나머지는 그대로
+  // 필수다 — 여기서 0 이나 임의값을 채우게 두면 R:R 하한 검사가 통째로 무의미해진다.
+  if (!coreNoTakeProfit && (typeof c.riskReward !== 'number' || c.riskReward <= 0)) {
+    push(at('riskReward'), '양수여야 함')
+  }
 }
 
 // ---------- 자금 구조 정합 (스펙 ② §7-A·§7-B·§4.3-D) ----------
@@ -213,6 +224,11 @@ const VALID_WARNING_CODES = new Set([
   'CORE_QUOTE_STALE',
   'CORE_NEW_ENTRY_BLOCKED',
   'SETTINGS_UNSET',
+  // ③ 월간 트랙 (§4.3). **이 7종은 세 곳이 함께 갖는다** — 여기 · ③ §4.3 표 ·
+  // `.claude/agents/trade-strategist.md` 의 프롬프트. 한 곳만 고치면 LLM 경로가 거부된다.
+  'CORE_MASTER_STALE',
+  'CORE_FACTOR_STALE',
+  'CORE_FORCED_REBALANCE',
 ])
 const VALID_SEVERITIES = new Set(['block', 'warn', 'info'])
 const VALID_BUCKETS = new Set(['core', 'satellite'])
@@ -419,20 +435,30 @@ function validateCapitalBucket(pl) {
   if (dup.length) push('candidates', `코어·새틀라이트에 같은 종목이 있다 (D-8 위반): ${dup.join(', ')}`)
 
   const cp = pl.capitalPlan
-  const caps = [cp?.coreExposureCapKRW, cp?.regimeSatelliteCapKRW, cp?.baseEquityKRW]
+  // ★ **`coreNewEntryCapKRW` 를 반드시 넣는다** (③ §7.3.1 규칙 3). 없거나 NaN 이면
+  //   `coreSum > NaN` 이 **항상 false** 라 아래 상한 검증이 조용히 통과한다 — 고치려던
+  //   구멍보다 나쁘다. `validateCapitalPlan` 이 같은 필드를 따로 보지만 **두 함수의 실행
+  //   순서에 안전을 의존시키지 않는다.**
+  //   `coreExposureCapKRW` 는 빼지 않는다 — §7-A 의 `coreBudget × 배율` 산식 검증이 계속 쓴다.
+  const caps = [cp?.coreExposureCapKRW, cp?.coreNewEntryCapKRW, cp?.regimeSatelliteCapKRW, cp?.baseEquityKRW]
   if (!caps.every(Number.isFinite)) {
     // ★ 여기서 `?? 0` 으로 접으면 `0+0 ≤ 0` 이 항상 참이 되어 **거짓 보증**이 된다.
     //   상한을 모르면 예산 합계를 검증할 수 없고, 검증할 수 없으면 통과시키지 않는다.
     push('capitalPlan', '예산 상한 필드가 없어 후보 예산 합계를 검증할 수 없다 — 계획을 거부한다')
     return
   }
-  if (coreSum > cp.coreExposureCapKRW + KRW_TOL) {
-    push('candidates', `코어 예산 합계(${coreSum})가 코어 상한(${cp.coreExposureCapKRW})을 넘음`)
+  // ★ 기준은 **신규 코어 상한**이다 (③ §7.3.1 · ③-1 · ⚠️ money). `coreExposureCapKRW` 는
+  //   기보유 코어를 포함한 **전체** 노출 상한이라, 그것으로 신규 예산만 재면 `기보유 + 신규`
+  //   가 상한을 넘는 계획이 통과한다(이중 계상). 룰 경로(`allocateCandidates`)는 이미 좁은
+  //   값으로 자르고 있었고, 벌어진 것은 **LLM 경로**뿐이었다.
+  if (coreSum > cp.coreNewEntryCapKRW + KRW_TOL) {
+    push('candidates', `코어 예산 합계(${coreSum})가 신규 코어 상한(${cp.coreNewEntryCapKRW})을 넘음`)
   }
   if (satSum > cp.regimeSatelliteCapKRW + KRW_TOL) {
     push('candidates', `새틀라이트 예산 합계(${satSum})가 새틀라이트 상한(${cp.regimeSatelliteCapKRW})을 넘음`)
   }
-  if (coreSum + satSum > cp.coreExposureCapKRW + cp.regimeSatelliteCapKRW + KRW_TOL) {
+  // 위 둘과 같은 기준으로 통일한다 — 두 기준이 섞이면 어느 쪽이 참인지 다음 사람이 헤맨다.
+  if (coreSum + satSum > cp.coreNewEntryCapKRW + cp.regimeSatelliteCapKRW + KRW_TOL) {
     push('candidates', `총 예산(${coreSum + satSum})이 두 상한의 합을 넘음`)
   }
   // 부등식 체인의 마지막 고리 (불변식 4)
@@ -441,9 +467,75 @@ function validateCapitalBucket(pl) {
   }
 }
 
+/**
+ * ③ §7.3 — 월경계 트리거 게이트 (② §11-D-1 계약을 실제로 잠근다).
+ *
+ * **이 검증이 없으면 daily build-plan 이 매일 새 코어를 연다** — 월간 트랙이 회전율만 올린
+ * 일간 전략이 되고, ② §11-B-2 의 "시가 변동 요동은 월경계 트리거가 흡수한다" 근거가 통째로
+ * 무너진다.
+ *
+ * `severity: 'block'` 인 `CORE_MASTER_STALE` 은 여기서 계획을 막지 않는다(③ §4.3 C6) —
+ * 그것은 **사용자 알림 축**이고, 안전 축은 build-plan 이 이미 코어 후보 0건으로 끝냈다.
+ * 여기서 거부하면 그날의 새틀라이트 편성까지 함께 잃는다(안전 축 초과 반응).
+ */
+function validateMonthlyTrigger(pl) {
+  const cp = pl.capitalPlan
+  const forced = cp?.forcedRebalance
+  const forcedWarns = warningsOf(pl).filter((w) => w?.code === 'CORE_FORCED_REBALANCE')
+
+  if (forced !== undefined && typeof forced !== 'boolean') {
+    push('capitalPlan.forcedRebalance', `boolean 이어야 함 (없으면 false): ${forced}`)
+  }
+  // 양방향 정합 — 플래그만 있고 근거가 없으면 사후 감사가 불가능하고, 근거만 있고 플래그가
+  // 없으면 아래 트리거 게이트가 우회된 사실이 계획에 남지 않는다.
+  if (forced === true && forcedWarns.length !== 1) {
+    push('warnings', `forcedRebalance=true 이면 CORE_FORCED_REBALANCE 가 정확히 1건이어야 함: ${forcedWarns.length}건`)
+  }
+  if (forced !== true && forcedWarns.length > 0) {
+    push('warnings', 'forcedRebalance 가 아닌데 CORE_FORCED_REBALANCE 경고가 있다 (양방향 정합 위반)')
+  }
+
+  const cores = coreCandidates(pl)
+  if (cores.length === 0) return // coreScoring 은 코어 후보가 없으면 선택 필드다
+
+  // asOfDate 는 위에서 오늘(KST)로 강제됐다 — 트리거 판정도 같은 오늘 기준이다.
+  if (!isMonthlyTriggerDay() && forced !== true) {
+    push(
+      'candidates',
+      `월경계 트리거일이 아닌데 코어 후보가 ${cores.length}건 담겼다 — 신규 코어 편성은 매월 첫 거래일에만 한다 ` +
+        '(강제 리밸런싱은 capitalPlan.forcedRebalance=true 로 표기한다)',
+    )
+  }
+
+  const cs = pl.coreScoring
+  if (!cs || typeof cs !== 'object') {
+    push('coreScoring', '코어 후보가 있으면 필수 — 어느 달의 어느 유니버스로 뽑았는지 없이 저장하지 않는다')
+    return
+  }
+  const monthKey = todayIso.slice(0, 7) // asOfDate 는 위에서 오늘로 강제됐다
+  if (cs.monthKey !== monthKey) push('coreScoring.monthKey', `이번 달(${monthKey})과 불일치: ${cs.monthKey}`)
+  if (!Number.isInteger(cs.universeSize) || cs.universeSize <= 0) {
+    push('coreScoring.universeSize', `양의 정수여야 함: ${cs.universeSize}`)
+  }
+  const topN = cs.topN
+  if (!Number.isInteger(topN) || topN <= 0) {
+    push('coreScoring.topN', `양의 정수여야 함: ${topN}`)
+  } else {
+    for (const c of cores) {
+      if (!Number.isInteger(c.factorRank) || c.factorRank < 1 || c.factorRank > topN) {
+        push(`candidates[${c.ticker}].factorRank`, `1~${topN} 정수여야 함: ${c.factorRank}`)
+      }
+      if (!Number.isFinite(c.factorScore) || c.factorScore < 0 || c.factorScore > 1) {
+        push(`candidates[${c.ticker}].factorScore`, `0~1 이어야 함: ${c.factorScore}`)
+      }
+    }
+  }
+}
+
 validateWarnings(plan)
 validateCapitalPlan(plan)
 validateCapitalBucket(plan)
+validateMonthlyTrigger(plan)
 
 // ---------- 가격 sanity (KIS 시세 대조) ----------
 

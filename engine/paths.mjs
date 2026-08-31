@@ -71,3 +71,9 @@ export const DATA_ROOT = resolveDataRoot()
 export const statePath = (...parts) => join(DATA_ROOT, 'state', ...parts)
 export const logsPath = (...parts) => join(DATA_ROOT, 'logs', ...parts)
 export const cachePath = (...parts) => join(DATA_ROOT, 'cache', ...parts)
+
+/**
+ * 백테스트가 미래에 소비할 월별 보존 자산 (스펙 ③ §10 · 검수 §B-5).
+ * **절대 삭제하지 않는다** — 지금 안 쌓으면 1년 뒤에도 백테스트가 불가능하다.
+ */
+export const archivePath = (...parts) => join(DATA_ROOT, 'archive', ...parts)
