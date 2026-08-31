@@ -74,6 +74,12 @@ export const SETTINGS = {
   uptrend_strategy_key: 'default-uptrend',
   sideways_strategy_key: 'default-sideways',
   correction_strategy_key: 'default-correction',
+  // 스펙 ② §9-A — 코어/새틀라이트 몫. **기본값 0 은 안전장치다**: 0+0 은 "미설정" 이고
+  // 계획 편성이 전 자금을 새틀라이트로 돌린다(현행 동작). 시딩이 자동으로 자금 배분을
+  // 바꾸지 않는다. GUI 편집 화면은 ④ 의 몫이라, 그전에는 이 파일을 직접 고친다.
+  // ★ Supabase 는 **단방향 미러**다 — DB 를 고쳐도 데몬은 이 파일만 읽는다.
+  core_pct: 0,
+  satellite_pct: 0,
 }
 
 /**

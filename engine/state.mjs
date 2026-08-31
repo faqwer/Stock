@@ -155,3 +155,37 @@ export function resolveActiveStrategy(regime, settings, strategies) {
   }
   return { strategy, key, warning: null }
 }
+
+/**
+ * `settings` 의 코어/새틀라이트 몫 판독 — **순수 함수** (스펙 ② §2.2 · §6.1 · G-7).
+ *
+ * **fail-closed 의 방향은 "미설정 모드" 다.** 값이 없거나 이상하면 두 몫을 0 으로 두고
+ * `unsetFallback` 을 세운다 — 계획 편성은 전 자금을 새틀라이트로 돌린다(§6.1). 이것이
+ * 안전한 이유는 코어 예산이 0 이면 ③(월간 트랙)이 신규 코어를 **한 건도 열 수 없기** 때문이다.
+ * 반대로 이상값을 그대로 믿으면(예: 합계 140) 계획이 기준자산을 넘는 예산을 편성한다.
+ *
+ * DB 는 `settings_pct_sum` CHECK 로 같은 조건을 막지만, 로컬 SSOT 는 `state/settings.json`
+ * 파일이라 사용자가 손으로 편집할 수 있다 — 그래서 코드 쪽에도 같은 가드를 둔다.
+ *
+ * @param {object|null} settings loadSettings() 반환값
+ * @returns {{corePct: number, satellitePct: number, unsetFallback: boolean, warning: string|null}}
+ */
+export function capitalPcts(settings) {
+  const unset = (warning) => ({ corePct: 0, satellitePct: 0, unsetFallback: true, warning })
+  if (!settings || typeof settings !== 'object') return unset(null)
+
+  const core = settings.core_pct
+  const sat = settings.satellite_pct
+  // 둘 다 없는 것은 이상이 아니라 마이그레이션 직후의 정상 상태다 — 경고를 내지 않는다.
+  if (core === undefined && sat === undefined) return unset(null)
+
+  const ok = (v) => Number.isInteger(v) && v >= 0 && v <= 100
+  if (!ok(core) || !ok(sat)) {
+    return unset(`settings.core_pct/satellite_pct 가 0~100 정수가 아니다 (core=${core}, satellite=${sat}) — 미설정 모드로 대체`)
+  }
+  if (core + sat > 100) {
+    return unset(`settings.core_pct + satellite_pct = ${core + sat} > 100 — 미설정 모드로 대체`)
+  }
+  if (core + sat === 0) return unset(null)
+  return { corePct: core, satellitePct: sat, unsetFallback: false, warning: null }
+}

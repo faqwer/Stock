@@ -36,6 +36,12 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 6. **익절선** — 1차·2차 모두 `기준가 × (1 + takeProfitNPct/100)`, 호가단위로 올림.
 7. **R:R 검산** — `(1차익절 - 기준가) / (기준가 - 손절선)`. **1.5 미만이면 그 종목을 버린다.** 기대값이 안 맞는 거래는 하지 않는다.
 8. **수량** — `floor(budgetKRW / 진입가)`. 0주면 제외.
+9. **자금 구조 (스펙 ②)** — 계획 최상위에 **`capitalPlan`과 `warnings`가 필수**이고, 각 후보에 **`capitalBucket`과 `strategyKey`가 필수**다. 빠뜨리면 `apply-plan.mjs`가 계획 **전체를 거부**한다.
+   - `candidates[i].capitalBucket` — **`"satellite"` 로 채운다.** 월간 코어(`"core"`)는 스펙 ③의 몫이라 지금은 만들지 않는다.
+   - `candidates[i].strategyKey` — `state/settings.json`의 국면 매핑값(`uptrend_strategy_key` 등)을 그대로 쓴다. 모든 후보가 같은 값이다.
+   - `capitalPlan` — **직접 계산하지 말고 `scripts/build-plan.mjs`가 만든 초안의 블록을 그대로 옮긴다.** 산식이 어긋나면 거부된다. 초안이 없으면 다음 값으로 채운다(미설정 모드):
+     `{ baseEquityKRW: 총자산, corePct: 0, satellitePct: 0, coreBudgetKRW: 0, satelliteBudgetKRW: 총자산, regimeMultiplier: 1.0, coreExposureCapKRW: 0, regimeSatelliteCapKRW: 총자산, regimeMaxPositions: 국면 maxPositions, unsetFallback: true, coreReservedByHoldings: 0, coreNewEntryCapKRW: 0, coreCycleSkipped: false }`
+   - `warnings` — 미설정 모드면 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`, 그 밖에는 `[]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`)만 허용된다** — 새 코드를 지어내면 거부된다.
 
 호가단위(국내, 2023-01 KRX 개편). **5만원 위는 시장이 갈린다** — KOSDAQ 기준으로 KOSPI 고가주를 계산하면 호가 비적합가가 되어 **KIS가 주문을 거부한다**:
 
@@ -59,6 +65,9 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 - `takeProfit[0].price < takeProfit[1].price`
 - `sellPctOfPosition` 합계가 100인가
 - `budgetKRW` 합계가 총자산의 국면 허용 범위를 넘지 않는가
+- **`budgetKRW` 합계 ≤ `capitalPlan.baseEquityKRW`** 이고, 새틀라이트 후보 합계 ≤ `capitalPlan.regimeSatelliteCapKRW` 인가 (스펙 ② 불변식 4)
+- **후보 수 ≤ `capitalPlan.regimeMaxPositions`** 인가
+- 모든 후보에 `capitalBucket`·`strategyKey`가 있고, 최상위에 `capitalPlan`·`warnings`가 있는가
 - `riskReward >= 1.5`
 
 **하나라도 어긋나면 출력하지 않고 다시 계산한다.**

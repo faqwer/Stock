@@ -79,6 +79,13 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   const c = plan.candidates[i]
   const at = (f) => `candidates[${i}].${f}`
 
+  // 원소가 null/스칼라면 아래 `c.ticker` 가 TypeError 로 죽어 **검증 사유 목록 대신 스택이
+  // 찍힌다.** 종료 코드는 어차피 1 이지만, 사용자가 무엇이 틀렸는지 못 읽는다.
+  if (!c || typeof c !== 'object') {
+    push(`candidates[${i}]`, `객체여야 함: ${JSON.stringify(c)}`)
+    continue
+  }
+
   if (!/^\d{6}$/.test(String(c.ticker ?? ''))) push(at('ticker'), '6자리 숫자 아님')
   if (!c.name) push(at('name'), '누락')
   if (!VALID_MARKETS.has(c.market)) push(at('market'), `KOSPI/KOSDAQ 아님: ${c.market}`)
@@ -187,6 +194,256 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
 
   if (typeof c.riskReward !== 'number' || c.riskReward <= 0) push(at('riskReward'), '양수여야 함')
 }
+
+// ---------- 자금 구조 정합 (스펙 ② §7-A·§7-B·§4.3-D) ----------
+//
+// **이 검증의 존재 이유는 LLM 경로다.** `trade-strategist` 는 `capitalPlan` 값을 임의로 채울 수
+// 있고, 산식과 어긋난 배분은 계획 총 예산이 기준자산을 넘는 계획을 만든다. 룰 경로
+// (`build-plan.mjs`)는 같은 산식으로 만들지만, 검증기가 없으면 두 경로 중 하나만 안전하다.
+//
+// **초과 시 자동 축소하지 않는다** — 축소는 계획을 만드는 자의 책임이고, 검증기가 계획을
+// 재작성하면 손절·익절과 얽힌 R:R 이 조용히 무너진다(§7-B).
+
+/** ± 1원 — 예산은 원 단위 정수이고 백분율 나눗셈에 floor 가 있어 1원 이내 오차가 자연스럽다. */
+const KRW_TOL = 1
+
+/** §4.3-D 화이트리스트. **③·④·⑤ 가 code 를 추가할 때는 스펙 개정을 거친다**(§11-D-4). */
+const VALID_WARNING_CODES = new Set([
+  'CORE_CYCLE_SKIPPED',
+  'CORE_QUOTE_STALE',
+  'CORE_NEW_ENTRY_BLOCKED',
+  'SETTINGS_UNSET',
+])
+const VALID_SEVERITIES = new Set(['block', 'warn', 'info'])
+const VALID_BUCKETS = new Set(['core', 'satellite'])
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/
+
+const warningsOf = (pl) => (Array.isArray(pl.warnings) ? pl.warnings : [])
+const coreCandidates = (pl) =>
+  (Array.isArray(pl.candidates) ? pl.candidates : []).filter((c) => c?.capitalBucket === 'core')
+
+function validateWarnings(pl) {
+  if (!Array.isArray(pl.warnings)) {
+    push('warnings', '배열이어야 함 (없으면 []) — 편성 중 관측된 이상을 담는 자리다')
+    return
+  }
+  for (let i = 0; i < pl.warnings.length; i++) {
+    const w = pl.warnings[i]
+    const at = (f) => `warnings[${i}].${f}`
+    if (!w || typeof w !== 'object') {
+      push(`warnings[${i}]`, '객체여야 함')
+      continue
+    }
+    if (!VALID_WARNING_CODES.has(w.code)) {
+      push(at('code'), `화이트리스트 밖: ${w.code} — 새 code 는 스펙 개정 대상이다(§11-D-4)`)
+    }
+    if (!VALID_SEVERITIES.has(w.severity)) push(at('severity'), `block/warn/info 아님: ${w.severity}`)
+    if (typeof w.message !== 'string' || !w.message) push(at('message'), '비어 있지 않은 문자열이어야 함')
+    if (typeof w.at !== 'string' || !ISO_UTC.test(w.at) || !Number.isFinite(Date.parse(w.at))) {
+      push(at('at'), `ISO 8601 UTC 여야 함: ${w.at}`)
+    }
+    // tickers 는 조건부 필수(§4.3-D) — 어느 종목 때문인지 모르면 사후 감사가 불가능하다.
+    const needsTickers = w.code === 'CORE_CYCLE_SKIPPED' || w.code === 'CORE_QUOTE_STALE'
+    if (w.tickers !== undefined || needsTickers) {
+      if (!Array.isArray(w.tickers) || w.tickers.length === 0) {
+        push(at('tickers'), `${w.code} 는 비어 있지 않은 배열이 필요함`)
+      }
+    }
+  }
+}
+
+function validateCapitalPlan(pl) {
+  const cp = pl.capitalPlan
+  if (!cp || typeof cp !== 'object') {
+    push('capitalPlan', '필수 — 코어/새틀라이트 예산 근거 없이 계획을 저장하지 않는다')
+    return
+  }
+  const at = (f) => `capitalPlan.${f}`
+  const base = cp.baseEquityKRW
+  if (!Number.isFinite(base) || base <= 0) {
+    // 이후 산식이 전부 기준자산을 분모로 쓴다. 여기서 멈추지 않으면 파생 오류만 쏟아진다.
+    push(at('baseEquityKRW'), `양수여야 함: ${base}`)
+    return
+  }
+
+  const intIn = (f, lo, hi) => {
+    const v = cp[f]
+    if (!Number.isInteger(v) || v < lo || v > hi) {
+      push(at(f), `${lo}~${hi} 정수여야 함: ${v}`)
+      return false
+    }
+    return true
+  }
+  const finiteGte0 = (f) => {
+    const v = cp[f]
+    if (!Number.isFinite(v) || v < 0) {
+      push(at(f), `0 이상 숫자여야 함: ${v}`)
+      return false
+    }
+    return true
+  }
+
+  const pctsOk = intIn('corePct', 0, 100) && intIn('satellitePct', 0, 100)
+  if (pctsOk && cp.corePct + cp.satellitePct > 100) {
+    push(at('corePct+satellitePct'), `100 이하여야 함: ${cp.corePct + cp.satellitePct}`)
+  }
+  if (typeof cp.unsetFallback !== 'boolean') push(at('unsetFallback'), `boolean 이어야 함: ${cp.unsetFallback}`)
+  if (typeof cp.coreCycleSkipped !== 'boolean') {
+    push(at('coreCycleSkipped'), `boolean 이어야 함: ${cp.coreCycleSkipped}`)
+  }
+  const budgetsOk =
+    finiteGte0('coreBudgetKRW') &&
+    finiteGte0('satelliteBudgetKRW') &&
+    finiteGte0('coreExposureCapKRW') &&
+    finiteGte0('regimeSatelliteCapKRW') &&
+    finiteGte0('coreNewEntryCapKRW')
+  const mult = cp.regimeMultiplier
+  const multOk = Number.isFinite(mult) && mult >= 0 && mult <= 1
+  if (!multOk) push(at('regimeMultiplier'), `0~1 이어야 함: ${mult}`)
+  const maxPosOk = Number.isInteger(cp.regimeMaxPositions) && cp.regimeMaxPositions >= 0
+  if (!maxPosOk) push(at('regimeMaxPositions'), `0 이상 정수여야 함: ${cp.regimeMaxPositions}`)
+
+  if (budgetsOk && pctsOk && typeof cp.unsetFallback === 'boolean') {
+    if (cp.unsetFallback) {
+      // 미설정 모드(§6.1)의 대체값. 정상 모드 산식(floor(base × 0 / 100) = 0)과 어긋나므로
+      // **분기 자체를 값으로 검증한다** — 우회 경로를 하나만 두는 것이 불변식 7이다.
+      if (cp.corePct + cp.satellitePct !== 0) {
+        push(at('unsetFallback'), `true 인데 corePct+satellitePct=${cp.corePct + cp.satellitePct} (0 이어야 함)`)
+      }
+      if (cp.coreBudgetKRW !== 0) push(at('coreBudgetKRW'), `미설정 모드에서는 0 이어야 함: ${cp.coreBudgetKRW}`)
+      if (cp.satelliteBudgetKRW !== base) {
+        push(at('satelliteBudgetKRW'), `미설정 모드에서는 기준자산(${base})과 같아야 함: ${cp.satelliteBudgetKRW}`)
+      }
+      if (cp.coreExposureCapKRW !== 0) {
+        push(at('coreExposureCapKRW'), `미설정 모드에서는 0 이어야 함: ${cp.coreExposureCapKRW}`)
+      }
+      if (cp.regimeSatelliteCapKRW !== base) {
+        push(at('regimeSatelliteCapKRW'), `미설정 모드에서는 기준자산(${base})과 같아야 함: ${cp.regimeSatelliteCapKRW}`)
+      }
+    } else {
+      const expCore = Math.floor((base * cp.corePct) / 100)
+      const expSat = Math.floor((base * cp.satellitePct) / 100)
+      if (Math.abs(cp.coreBudgetKRW - expCore) > KRW_TOL) {
+        push(at('coreBudgetKRW'), `기준자산×${cp.corePct}% = ${expCore} 와 어긋남: ${cp.coreBudgetKRW}`)
+      }
+      if (Math.abs(cp.satelliteBudgetKRW - expSat) > KRW_TOL) {
+        push(at('satelliteBudgetKRW'), `기준자산×${cp.satellitePct}% = ${expSat} 와 어긋남: ${cp.satelliteBudgetKRW}`)
+      }
+      if (multOk) {
+        const expCap = Math.floor(cp.coreBudgetKRW * mult)
+        if (Math.abs(cp.coreExposureCapKRW - expCap) > KRW_TOL) {
+          push(at('coreExposureCapKRW'), `코어 몫×배율 ${mult} = ${expCap} 와 어긋남: ${cp.coreExposureCapKRW}`)
+        }
+      }
+    }
+    if (cp.regimeSatelliteCapKRW > cp.satelliteBudgetKRW + KRW_TOL) {
+      push(at('regimeSatelliteCapKRW'), `새틀라이트 몫(${cp.satelliteBudgetKRW})을 넘음: ${cp.regimeSatelliteCapKRW}`)
+    }
+    // 불변식 4의 마지막 고리. DB 의 settings_pct_sum CHECK 는 settings 편집만 잡을 뿐
+    // 계획 파일 자체는 안 잡는다 — 어느 한 지점에서라도 사라지면 전 체인이 무너진다.
+    if (cp.coreBudgetKRW + cp.satelliteBudgetKRW > base + KRW_TOL) {
+      push(
+        at('coreBudgetKRW+satelliteBudgetKRW'),
+        `기준자산(${base})을 넘음: ${cp.coreBudgetKRW + cp.satelliteBudgetKRW}`,
+      )
+    }
+  }
+
+  if (maxPosOk && Array.isArray(pl.candidates) && pl.candidates.length > cp.regimeMaxPositions) {
+    // build-plan 은 절차 4 로 자르지만 LLM 경로는 그 알고리즘을 돌지 않는다.
+    push('candidates', `국면 포지션 상한 ${cp.regimeMaxPositions}건 초과: ${pl.candidates.length}건`)
+  }
+
+  // 사이클 fail-closed 양방향 정합 (§11-B-1-fc)
+  const skipWarns = warningsOf(pl).filter((w) => w?.code === 'CORE_CYCLE_SKIPPED')
+  if (cp.coreCycleSkipped === true) {
+    if (cp.coreReservedByHoldings !== null) {
+      push(at('coreReservedByHoldings'), `사이클 skip 이면 null 이어야 함 (값 확정 불가): ${cp.coreReservedByHoldings}`)
+    }
+    if (cp.coreNewEntryCapKRW !== 0) {
+      push(at('coreNewEntryCapKRW'), `사이클 skip 이면 0 이어야 함: ${cp.coreNewEntryCapKRW}`)
+    }
+    if (skipWarns.length !== 1) {
+      push('warnings', `CORE_CYCLE_SKIPPED 가 정확히 1건이어야 함: ${skipWarns.length}건`)
+    } else if (skipWarns[0].severity !== 'block') {
+      push('warnings', `CORE_CYCLE_SKIPPED 의 severity 는 block 이어야 함: ${skipWarns[0].severity}`)
+    }
+    if (coreCandidates(pl).length > 0) {
+      push('candidates', `사이클 skip 인데 코어 후보가 ${coreCandidates(pl).length}건 담겼다 — 신규 코어 편성 금지`)
+    }
+  } else if (cp.coreCycleSkipped === false) {
+    const reserved = cp.coreReservedByHoldings
+    if (!Number.isInteger(reserved) || reserved < 0) {
+      push(at('coreReservedByHoldings'), `0 이상 정수여야 함: ${reserved}`)
+    } else if (Number.isFinite(cp.coreExposureCapKRW) && Number.isFinite(cp.coreNewEntryCapKRW)) {
+      const expect = Math.max(0, cp.coreExposureCapKRW - reserved)
+      if (cp.coreNewEntryCapKRW !== expect) {
+        push(at('coreNewEntryCapKRW'), `max(0, ${cp.coreExposureCapKRW} − ${reserved}) = ${expect} 와 어긋남: ${cp.coreNewEntryCapKRW}`)
+      }
+    }
+    if (skipWarns.length > 0) {
+      push('warnings', 'coreCycleSkipped=false 인데 CORE_CYCLE_SKIPPED 경고가 있다 (양방향 정합 위반)')
+    }
+  }
+}
+
+function validateCapitalBucket(pl) {
+  const cands = Array.isArray(pl.candidates) ? pl.candidates : []
+  const coreTickers = new Set()
+  const satTickers = new Set()
+  let coreSum = 0
+  let satSum = 0
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i]
+    const at = (f) => `candidates[${i}].${f}`
+    if (!VALID_BUCKETS.has(c?.capitalBucket)) {
+      push(at('capitalBucket'), `core/satellite 여야 함: ${c?.capitalBucket} — 누락을 통과시키지 않는다`)
+      continue
+    }
+    if (typeof c.strategyKey !== 'string' || !c.strategyKey) {
+      push(at('strategyKey'), `비어 있지 않은 문자열이어야 함: ${c.strategyKey}`)
+    }
+    const budget = Number(c.budgetKRW)
+    if (!Number.isFinite(budget)) continue // budgetKRW 자체의 오류는 위 후보 루프가 이미 잡았다
+    if (c.capitalBucket === 'core') {
+      coreTickers.add(String(c.ticker))
+      coreSum += budget
+    } else {
+      satTickers.add(String(c.ticker))
+      satSum += budget
+    }
+  }
+
+  // D-8: 같은 종목이 두 몫에서 예산을 받으면 노출이 이중 계상된다.
+  const dup = [...coreTickers].filter((t) => satTickers.has(t))
+  if (dup.length) push('candidates', `코어·새틀라이트에 같은 종목이 있다 (D-8 위반): ${dup.join(', ')}`)
+
+  const cp = pl.capitalPlan
+  const caps = [cp?.coreExposureCapKRW, cp?.regimeSatelliteCapKRW, cp?.baseEquityKRW]
+  if (!caps.every(Number.isFinite)) {
+    // ★ 여기서 `?? 0` 으로 접으면 `0+0 ≤ 0` 이 항상 참이 되어 **거짓 보증**이 된다.
+    //   상한을 모르면 예산 합계를 검증할 수 없고, 검증할 수 없으면 통과시키지 않는다.
+    push('capitalPlan', '예산 상한 필드가 없어 후보 예산 합계를 검증할 수 없다 — 계획을 거부한다')
+    return
+  }
+  if (coreSum > cp.coreExposureCapKRW + KRW_TOL) {
+    push('candidates', `코어 예산 합계(${coreSum})가 코어 상한(${cp.coreExposureCapKRW})을 넘음`)
+  }
+  if (satSum > cp.regimeSatelliteCapKRW + KRW_TOL) {
+    push('candidates', `새틀라이트 예산 합계(${satSum})가 새틀라이트 상한(${cp.regimeSatelliteCapKRW})을 넘음`)
+  }
+  if (coreSum + satSum > cp.coreExposureCapKRW + cp.regimeSatelliteCapKRW + KRW_TOL) {
+    push('candidates', `총 예산(${coreSum + satSum})이 두 상한의 합을 넘음`)
+  }
+  // 부등식 체인의 마지막 고리 (불변식 4)
+  if (coreSum + satSum > cp.baseEquityKRW + KRW_TOL) {
+    push('candidates', `총 예산(${coreSum + satSum})이 기준자산(${cp.baseEquityKRW})을 넘음`)
+  }
+}
+
+validateWarnings(plan)
+validateCapitalPlan(plan)
+validateCapitalBucket(plan)
 
 // ---------- 가격 sanity (KIS 시세 대조) ----------
 

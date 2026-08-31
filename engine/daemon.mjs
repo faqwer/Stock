@@ -643,6 +643,10 @@ async function tick() {
           // build-plan 이 후보에 심어 두었다(scripts/build-plan.mjs:417). 지어내지 않는 원칙은 유지 —
           // c.market 이 없으면 undefined 를 그대로 넣는다(mirror가 str() 로 null 정규화).
           market: c.market,
+          // 자금 몫 태그 — **진입 당시 확정 · 이후 불변**(스펙 ② §4.4 · 불변식 3). 리밸런싱으로
+          // 몫 비율이 바뀌어도 기존 포지션의 태그는 그대로다. 계획 후보의 값을 그대로 embed 하고,
+          // 없으면 지어내지 않고 null 로 둔다 — null 은 새틀라이트로 취급된다(§6.2).
+          capitalBucket: c.capitalBucket ?? null,
           qty: sig.qty,
           avgPrice: sig.market ? q.price : sig.price,
           entryDate: kstDate(),

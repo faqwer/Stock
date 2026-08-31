@@ -24,11 +24,30 @@ const num = (v) => {
 }
 const str = (v) => (v === undefined || v === null || v === '' ? null : String(v))
 
+/**
+ * 자금 구조 컬럼(`settings.core_pct`·`satellite_pct`·`positions.capital_bucket`)이 생긴 스키마 버전.
+ *
+ * ★ **미적용 DB 에 이 필드를 실으면 upsert 가 PGRST204 로 던진다.** `ensureSchema` 는
+ *   마이그레이션이 실패해도 미러를 살려 둔다(`mirror/schema.mjs` 헤더의 의도된 동작) —
+ *   그 상태가 실제로 존재하고, `drainOnce` 의 settings/positions 단계에서 던지면
+ *   **슬롯이 비워지지 않아** 그 아래 orders·fills·daemon_logs 가 세션 내내 멈춘다.
+ *   하트비트는 이미 나간 뒤라 감시자(v7·v8)도 안 울고 웹은 "데몬 정상" 을 띄운다.
+ *
+ *   v9(`watchlist.last_price`)에서 이미 밟고 `mirror/index.mjs` 에
+ *   `state.schemaVersion >= 9` 가드를 넣으며 *"표시용 기능이 자금 데이터를 볼모로 잡으면
+ *   안 된다"* 고 못 박은 축이다. 이번엔 자금 데이터 쪽이 같은 함정을 밟지 않게 **같은 형태의
+ *   가드**를 건다.
+ *
+ *   기본값 0 은 "스키마 버전을 모른다" 이고 그때는 필드를 뺀다 — 호출자가 인자를 빠뜨려도
+ *   미러가 멈추는 방향으로는 틀리지 않는다.
+ */
+export const CAPITAL_SCHEMA_VERSION = 15
+
 // ---------------------------------------------------------------------------
 // positions
 // ---------------------------------------------------------------------------
 
-export function positionRow(p, dryRun, updatedAt) {
+export function positionRow(p, dryRun, updatedAt, schemaVersion = 0) {
   return {
     ticker: String(p.ticker),
     dry_run: dryRun,
@@ -36,6 +55,16 @@ export function positionRow(p, dryRun, updatedAt) {
     // 시장(KOSPI/KOSDAQ). 데몬이 진입 시점에 계획 후보의 market 을 그대로 embed 한다
     // (engine/daemon.mjs newPos). 옛 포지션(단계 4 이전)은 null 로 남고 익일 rollover 가 자연 흡수한다.
     market: str(p.market),
+    // 자금 몫 (스펙 ② §4.1 4-B). 옛 포지션은 null 로 간다 — DB CHECK 가 null 을 허용하고,
+    // 소비 규약은 "null = 새틀라이트"(§6.2)다. 여기서 'satellite' 로 채우면 진입 당시 태그가
+    // 아닌 값이 DB 에 박혀 ③ 의 코어 예외 분기가 잘못된 종목에 걸린다.
+    // **0015 미적용 DB 에서는 키 자체를 싣지 않는다** (CAPITAL_SCHEMA_VERSION 주석 참조).
+    ...(schemaVersion >= CAPITAL_SCHEMA_VERSION
+      ? {
+          capital_bucket:
+            p.capitalBucket === 'core' || p.capitalBucket === 'satellite' ? p.capitalBucket : null,
+        }
+      : {}),
     qty: Number(p.qty) || 0,
     avg_price: num(p.avgPrice) ?? 0,
     last_price: num(p.lastPrice),
@@ -60,11 +89,11 @@ export function positionRow(p, dryRun, updatedAt) {
   }
 }
 
-export function positionRows(positionsData, dryRun) {
+export function positionRows(positionsData, dryRun, schemaVersion = 0) {
   const at = positionsData?.updatedAt ?? new Date().toISOString()
   return (positionsData?.positions ?? [])
     .filter((p) => p?.ticker)
-    .map((p) => positionRow(p, dryRun, at))
+    .map((p) => positionRow(p, dryRun, at, schemaVersion))
 }
 
 // ---------------------------------------------------------------------------
@@ -282,7 +311,7 @@ export function strategyRows(strategies) {
     }))
 }
 
-export function settingsRow(settings) {
+export function settingsRow(settings, schemaVersion = 0) {
   if (!settings || typeof settings !== 'object') return null
   if (settings.id !== 1) return null // 단일 행 (§③-4)
   return {
@@ -290,6 +319,17 @@ export function settingsRow(settings) {
     uptrend_strategy_key: str(settings.uptrend_strategy_key),
     sideways_strategy_key: str(settings.sideways_strategy_key),
     correction_strategy_key: str(settings.correction_strategy_key),
+    // 코어/새틀라이트 몫 (스펙 ② §4.1 4-A). 로컬 SSOT 에 없으면 **0 으로 보낸다** — 0+0 은
+    // "미설정" 이고 DB 기본값과 같다. 지어낸 비율을 push 하면 사용자가 GUI(④)에서 보게 될
+    // 값이 실제 편성 근거와 갈라진다.
+    // **0015 미적용 DB 에서는 두 키를 싣지 않는다** (CAPITAL_SCHEMA_VERSION 주석 참조).
+    // settings 는 drain 순서상 positions·orders·fills 보다 **앞**이라 여기서 던지면 그 뒤가 전부 멈춘다.
+    ...(schemaVersion >= CAPITAL_SCHEMA_VERSION
+      ? {
+          core_pct: Number.isInteger(settings.core_pct) ? settings.core_pct : 0,
+          satellite_pct: Number.isInteger(settings.satellite_pct) ? settings.satellite_pct : 0,
+        }
+      : {}),
     updated_at: new Date().toISOString(),
   }
 }

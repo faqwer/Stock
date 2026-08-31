@@ -201,7 +201,9 @@ const guard = (fn) => {
 
 export function markPositions(positionsData) {
   guard(() => {
-    const rows = positionRows(positionsData, state.dryRun)
+    // 0015 미적용 DB 에 capital_bucket 을 실으면 이 슬롯이 안 비워져 그 뒤 drain 이 통째로
+    // 멈춘다(v9 선례와 같은 축). 버전 판정은 map 이 갖고, 여기서는 값만 넘긴다.
+    const rows = positionRows(positionsData, state.dryRun, state.schemaVersion)
     state.slots.positions = { rows, tickers: rows.map((r) => r.ticker) }
   })
 }
@@ -275,7 +277,7 @@ export function markStrategies(strategies) {
 /** settings 단일 행 push (§④ S2). 부팅 시 1회 + S3 편집 시. */
 export function markSettings(settings) {
   guard(() => {
-    const row = settingsRow(settings)
+    const row = settingsRow(settings, state.schemaVersion)
     if (row) state.slots.settings = row
   })
 }

@@ -132,6 +132,48 @@ eq('settingsRow shape', setRow.uptrend_strategy_key, 'default-uptrend')
 eq('★ id != 1 은 무시한다 (단일 행 강제 — C-3 정합)', map.settingsRow({ id: 2 }), null)
 eq('null 입력 → null', map.settingsRow(null), null)
 
+// ---------------------------------------------------------------------------
+// 스펙 ② — 자금 구조 신규 컬럼의 schemaVersion 가드 (리뷰 차단)
+//
+// **0015 미적용 DB 에 이 세 필드를 실으면 upsert 가 PGRST204 로 던진다.** ensureSchema 는
+// 마이그레이션이 실패해도 미러를 살려 두므로 그 상태가 실제로 존재하고, drainOnce 의
+// settings/positions 단계에서 던지면 슬롯이 안 비워져 **그 뒤 orders·fills·daemon_logs 가
+// 세션 내내 멈춘다.** 하트비트는 이미 나간 뒤라 감시자도 안 울고 웹은 "정상" 을 띄운다.
+// v9(watchlist.last_price)에서 이미 밟은 축이다 — 아래 케이스가 가드를 잠근다.
+// ---------------------------------------------------------------------------
+{
+  const P = { ticker: '005930', qty: 1, avgPrice: 100, capitalBucket: 'core' }
+  const oldRow = map.positionRow(P, false, '2026-08-10T01:00:00.000Z', 14)
+  const newRow = map.positionRow(P, false, '2026-08-10T01:00:00.000Z', 15)
+  ok('★★ v14 이하에는 capital_bucket 키 자체가 없다 (PGRST204 → drain 전면 정지 차단)',
+    !('capital_bucket' in oldRow))
+  ok('★ 인자를 빠뜨려도 싣지 않는다 (기본값 0 = 스키마 버전 모름 → 안전 방향)',
+    !('capital_bucket' in map.positionRow(P, false, '2026-08-10T01:00:00.000Z')))
+  ok('v15 이상에서는 실린다', 'capital_bucket' in newRow)
+  eq('v15 값은 진입 당시 태그 그대로', newRow.capital_bucket, 'core')
+  eq('옛 포지션(태그 없음)은 null — "null = 새틀라이트" 는 소비 쪽 규약이다',
+    map.positionRow({ ticker: '000660', qty: 1 }, false, 'x', 15).capital_bucket, null)
+  eq('알 수 없는 값은 null 로 접는다 (DB CHECK 위반 차단)',
+    map.positionRow({ ticker: '000660', qty: 1, capitalBucket: 'monthly' }, false, 'x', 15).capital_bucket, null)
+  ok('positionRows 도 버전을 그대로 넘긴다',
+    !('capital_bucket' in map.positionRows(POS, false, 14)[0]) &&
+      'capital_bucket' in map.positionRows(POS, false, 15)[0])
+
+  const S = { id: 1, uptrend_strategy_key: 'default-uptrend', sideways_strategy_key: 'default-sideways',
+    correction_strategy_key: 'default-correction', core_pct: 40, satellite_pct: 60 }
+  const oldSet = map.settingsRow(S, 14)
+  const newSet = map.settingsRow(S, 15)
+  ok('★★ v14 이하에는 core_pct·satellite_pct 키가 없다 (settings 는 drain 순서상 맨 앞이다)',
+    !('core_pct' in oldSet) && !('satellite_pct' in oldSet))
+  ok('★ settingsRow 도 인자 누락 시 싣지 않는다',
+    !('core_pct' in map.settingsRow(S)))
+  eq('v15 이상에서는 실린다', [newSet.core_pct, newSet.satellite_pct], [40, 60])
+  eq('★ 로컬 SSOT 에 없으면 0 (미설정) — 비율을 지어내지 않는다',
+    [map.settingsRow({ ...S, core_pct: undefined, satellite_pct: undefined }, 15).core_pct,
+     map.settingsRow({ ...S, core_pct: 'x', satellite_pct: null }, 15).satellite_pct], [0, 0])
+  eq('가드 상수는 0015 마이그레이션과 같은 번호다', map.CAPITAL_SCHEMA_VERSION, 15)
+}
+
 const PLAN = {
   asOfDate: '2026-08-10',
   generatedAt: '2026-08-10T08:40:00+09:00',
@@ -529,6 +571,11 @@ mirror.markPositions({ updatedAt: '2026-08-10T02:00:00.000Z', positions: [POS.po
 ok('드레인이 돈다', await waitFor(() => reqs('POST', 'positions').length > 0))
 eq('★ 코얼레싱 — 두 번 찍어도 upsert는 1건', reqs('POST', 'positions').length, 1)
 eq('★ 마지막 값만 전송된다', JSON.parse(reqs('POST', 'positions')[0].body).length, 1)
+// 스텁은 exec_sql 을 전부 받아들여 마이그레이션이 "성공" 하므로 ensureSchema 가 로컬 최신
+// (=15)을 돌려준다 — 여기는 **0015 적용 프로젝트**의 모습이다. 가드가 map 에만 있고 index 가
+// 버전을 안 넘기면(기본값 0) 이 필드가 조용히 사라지므로, 배선의 살아 있음을 실전송으로 잡는다.
+ok('★★ 실전송 body 에 capital_bucket 이 실린다 (v15 · schemaVersion 배선이 살아 있는지)',
+  'capital_bucket' in JSON.parse(reqs('POST', 'positions')[0].body)[0])
 // DELETE 는 upsert **응답을 받은 뒤** 나가므로, 위의 POST 관측만으로는 아직 안 와 있을 수
 // 있다(3회 중 1회꼴로 재현). 요청 관측으로 다음 단계를 단언하면 간헐 실패한다 — 직전에
 // 잡은 커서 경합과 같은 유형이다. 아래 두 단언도 이 대기에 함께 기댄다.
@@ -650,6 +697,12 @@ ok('버전 오름차순', migrations.every((m, i) => i === 0 || m.version > migr
 // 지우면 테스트가 울어야 한다** — 포착가가 덮어써지면 "포착 후 성과" 가 통째로 거짓이 된다.
 {
   const mirrorSrc = readSrc(new URL('../engine/mirror/index.mjs', import.meta.url), 'utf8')
+  // 가드가 map 에 있어도 호출자가 버전을 안 넘기면 v15 DB 에서도 세 필드가 **영원히 안 실린다**
+  // (기본값 0). 조용한 기능 소실이라 로그도 안 남는다 — 배선을 정적으로 잠근다.
+  ok('★ markPositions 가 state.schemaVersion 을 map 에 넘긴다 (스펙 ②)',
+    mirrorSrc.includes('positionRows(positionsData, state.dryRun, state.schemaVersion)'))
+  ok('★ markSettings 가 state.schemaVersion 을 map 에 넘긴다 (스펙 ②)',
+    mirrorSrc.includes('settingsRow(settings, state.schemaVersion)'))
   const daemonSrc = readSrc(new URL('../engine/daemon.mjs', import.meta.url), 'utf8')
   const v9 = schema.loadMigrations().find((m) => m.version === 9)
 
