@@ -1,6 +1,6 @@
 # 스펙 ② — 자금 구조 (코어/새틀라이트 분리 + 국면 단위 노출 상한)
 
-**상태:** 승인 (리뷰 3회차 통과 · 3.5차 개정으로 문서 정합 권고 5건 반영 · 새 규정 없음) · **코드 변경 없음** — 결정론적 스펙만
+**상태:** `구현 완료 · 리뷰 승인` (2026-08-31) — 구현 `trading-engineer` · 리뷰 `code-reviewer` (차단 1건 → 수정 → 승인) · **커밋 안 됨.** 검증: `test-gate` 206건 · `test-supabase-mirror` 419건 통과. **③ 이 이어받을 리뷰 권고 4건 + 사후 승인 1건은 §16.3 에 있다 — ③ 착수 시 먼저 읽는다.**
 **작성:** 2026-08-26 (1회차) · **개정:** 2026-08-26 (리뷰 1회차 차단 10 + 권고 3 반영 · 사용자 §11-B 안-2 시가 기준 확정) · **개정:** 2026-08-30 (리뷰 2회차 차단 6 + 권고 2 반영 · 3회차) · **개정:** 2026-08-30 (리뷰 3회차 승인 · 권고 5건 문서 정합 반영 · 3.5회차)
 **계열:** 전략 엔진 트랙 5단계 스펙 중 **②** (①=지표 계층 · ②=자금 구조 · ③=월간 트랙 · ④=다전략 구조 · ⑤=일간 전략)
 **입력 문서:**
@@ -1276,6 +1276,62 @@ if (coreQuoteFailures.length > 0) {
   실을 자리가 없다. 화이트리스트가 없으면 임의 code 가 통과해 감사가 무의미해진다.
 
 ---
+
+---
+
+## 16. 구현 완료 · 리뷰 승인 (2026-08-31)
+
+**구현:** `trading-engineer` · **리뷰:** `code-reviewer` (차단 1건 → 수정 → 승인) · **커밋 안 됨** (사용자 요청 시).
+
+### 16.1 구현 지점
+
+| 파일 | 변경 |
+|---|---|
+| `supabase/migrations/0015_capital_structure.sql` | 신설 — `settings.core_pct`·`satellite_pct` · `positions.capital_bucket` · `schema_version=15`. 조건부 `add constraint` DO 블록 (0006 §4-(b) 패턴 · 멱등). **`replica identity full` 미부여** |
+| `scripts/build-plan.mjs` | `computeCapitalPlan` · `computeCoreReservedByHoldings` · `allocateCandidates` · `positionBucket` · `regimeMultiplierFor` · pid lock 진입점 (§5.1-0) |
+| `scripts/apply-plan.mjs` | `validateCapitalPlan` · `validateCapitalBucket` · `validateWarnings` + 후보 배열 null 원소 가드 |
+| `engine/state.mjs` | `capitalPcts(settings)` — 범위 위반·누락이면 **미설정 모드로 접고 경고** |
+| `engine/mirror/map.mjs` | `capital_bucket`·`core_pct`·`satellite_pct` push + **`CAPITAL_SCHEMA_VERSION = 15` 가드** |
+| `engine/mirror/index.mjs` | `markPositions`·`markSettings` 가 `state.schemaVersion` 전달 |
+| `engine/daemon.mjs` | `newPos.capitalBucket` (진입 당시 확정 · 이후 불변) |
+| `scripts/seed-strategies.mjs` | `SETTINGS` 에 `core_pct: 0`·`satellite_pct: 0` |
+| `.claude/agents/trade-strategist.md` | LLM 경로 `capitalPlan`·`warnings` 규약 — **§13 상 `trading-planner` 배정인데 개발자가 수정했다 — ③ 착수 시 기획자가 사후 승인 (§16.3 ③-5)** (내용은 리뷰에서 정합 확인) |
+| `scripts/test-gate.mjs` · `scripts/test-supabase-mirror.mjs` | G-1~G-22 (26 케이스) + 미러 회귀 15 케이스 |
+
+**검증 (오케스트레이터 독립 실행):** `test-gate` **206건** · `test-supabase-mirror` **419건** 통과. 변이 테스트 3종으로 신규 테스트가 동어반복이 아님을 확인 (가드 제거 → 5건 실패 · 배선 제거 → 3건 실패 · 원복 → 0건 실패).
+
+### 16.2 리뷰 차단 1건 — 수정 완료
+
+**`bug:` `engine/mirror/map.mjs` 신규 컬럼 3개에 `schemaVersion` 가드 부재.** 0015 미적용 DB 에서 `drainOnce` (`index.mjs:383`) 의 settings upsert 가 PGRST204 로 던지면 **`state.slots.settings = null` (L384) 에 도달하지 못해** 슬롯이 영원히 안 비워지고, 그 아래 `positions`·`watchlist`·`orders`·`fills`·`daemon_logs` 가 세션 내내 멈춘다. **하트비트는 L373 에서 이미 나간 뒤**라 감시자 v7·v8 이 안 울고 웹은 "데몬 정상" 을 띄운다. 매매(손절 감시·주문)는 무사하고 **잃는 것은 원격 감시의 진실성**이다.
+
+v9 (`watchlist.last_price`) 에서 이미 밟고 `index.mjs:424` 에 `schemaVersion >= 9` 가드를 넣으며 *"표시용 기능이 자금 데이터를 볼모로 잡으면 안 된다"* 고 못 박은 축을, 이번엔 자금 데이터 쪽이 밟았다. **같은 형태의 가드**(`CAPITAL_SCHEMA_VERSION = 15`)로 수정했고, 기본값 `0` 이라 호출자가 인자를 빠뜨려도 필드가 빠지는 쪽(미러 생존)으로 틀린다.
+
+### 16.3 ③ 이 반드시 이어받을 것 — 리뷰 권고 4건 + 사후 승인 1건 (미착수)
+
+> **이 4건은 ② 가 끝난 것이 아니라 ③ 이 스펙으로 닫아야 하는 잠재 구멍이다.** ③ `trading-planner` 는 착수 시 이 절을 먼저 읽는다.
+
+| # | 지점 | 내용 |
+|---|---|---|
+| **③-1** | `scripts/apply-plan.mjs:429` ↔ `build-plan.mjs:814` | **검증기와 배정기가 서로 다른 상한을 본다.** apply-plan 은 `Σ(core budgetKRW) ≤ coreExposureCapKRW`, build-plan 은 더 좁은 `coreNewEntryCapKRW` 로 배정한다. **② 시점엔 코어 보유가 0 이라 두 값이 같아 무해하다.** ③ 이 코어 후보를 담기 시작하면 **LLM 경로가 `기보유 코어 + 신규 코어 > 상한` 계획을 통과시킨다** (D-10 이중 계상). 스펙 §7-B 자체가 `coreExposureCapKRW` 로 적혀 있다 — **③ 스펙에서 §7-B 를 `coreNewEntryCapKRW` 로 좁혀야 한다.** |
+| **③-2** | `.claude/agents/trade-strategist.md:41` | 미설정 fallback 의 `coreReservedByHoldings: 0` 은 **② 시점(코어 보유 0)에만 참이다.** ③ 이후 코어 보유가 생기면 이 `0` 이 노출 과소 계상 → **fail-open.** ③ 착수 시 *"초안 없으면 계획을 만들지 않는다"* 로 바꾼다. |
+| **③-3** | `scripts/build-plan.mjs:578` | **`race:` pid lock 이 read-only 다** — build-plan 은 자기 락을 쓰지 않고 `daemon.mjs::acquireLock` 도 build-plan 을 확인하지 않는다. 08:30 build-plan 실행 중 **08:50 데몬 자동 START** 가 겹치면 limiter 예산이 갈라진다 (막으려던 그 창). 스펙 §5.1-0 이 read-only 로 규정했으므로 **구현은 스펙 준수** — 다만 데몬 기동을 fail-closed 로 막는 것은 오답이라 안이 자명하지 않다. **기획자 판단 필요.** |
+| **③-5** | `.claude/agents/trade-strategist.md` | **개발자가 고친 프롬프트의 사후 승인.** §13 은 이 행을 `trading-planner` 에 배정했는데 `trading-engineer` 가 수정했다 (절차상 월권). **되돌리지 않는다** — 리뷰어가 내용을 검증해 LLM 경로를 실제로 지킨다고 확인했고 (미설정 fallback 이 apply-plan 13개 검증을 전부 통과), 안 고쳤으면 `capitalPlan`·`warnings` 필수 승격이 **브리핑 재개일에 계획을 통째로 거부**시켰을 자리다. **사용자 결정 (2026-08-31): ③ 착수 시 `trading-planner` 가 함께 검토·사후 승인한다.** ③-2 가 같은 파일의 fallback 을 고치므로 한 번에 본다. |
+| **③-4** | 이 문서 §4.3-D · §9-B | **문서 정합 개정 2건.** (a) `CORE_NEW_ENTRY_BLOCKED` 발생 조건 — 스펙은 `coreNewEntryCapKRW === 0`, 코드는 `coreExposureCapKRW > 0 && !coreCycleSkipped` 를 더한다. **코드가 옳다** (스펙대로면 미설정 모드에서 매일 무의미한 경고가 난다) → §4.3-D 표를 코드에 맞춘다. (b) `regimeMultiplier` 값이 `build-plan.mjs:327` 에 박혔다 (§9-B 잠정표 · 모르는 국면은 0.5 로 접는 안전 방향). **③ 이 값을 확정할 때 코드·스펙 두 곳을 함께 고쳐야 한다** — §12 이관 목록에 남긴다. |
+
+### 16.4 ③·④ 로 넘어간 것 (② 가 의도적으로 안 만든 것)
+
+- **§11-D-1 월경계 트리거 게이트** — 스펙이 "②는 이 검증을 apply-plan 에 넣지 않는다" 고 명시. `asOfDate` 가 트리거일인지 판별하는 로직이 없다. **③ 이 반드시 만든다.**
+- **§11-D-2 강제 리밸런싱 경로** — `CORE_FORCED_REBALANCE` code 는 **화이트리스트에 없다.** ③ 이 추가하기 전에 그 code 를 쓰면 apply-plan 이 거부한다 (의도된 게이트).
+- **§11-D-4 code 확장** — 구조만. `VALID_WARNING_CODES` 에 한 줄 추가가 ③·④ 의 몫.
+- **종목별 `lastPriceAt`** — §11-B-1 "남는 미지". 최악 17시간+ 갭이 남아 있고 절차 2 (KIS 실시간) 가 최종 대비책이다. ③ 이 신설하면 `daemon.mjs:834~838` 을 함께 고치는 스펙이 된다.
+- **④ 이관분** — `<regime>_max_positions`·`<regime>_exposure_pct` 6컬럼 · `currentRegimeParams()` 원천 · `resolveActiveStrategy` 복수화 · GUI 편집 화면 · 다전략 하트비트.
+
+### 16.5 운영 메모
+
+- **`core_pct`/`satellite_pct` 를 사용자가 손으로 넣을 필요는 없다.** `capitalPcts` (`engine/state.mjs:180`) 가 두 키 모두 없으면 **경고 없이 미설정 모드로 접어** ② 이전과 동일하게 돈다. 값 설정은 **④ GUI 의 몫**이다.
+- **Supabase 는 단방향 미러다** — SQL 로 `settings` 를 고쳐도 데몬에 닿지 않는다. 데몬이 읽는 SSOT 는 `state/settings.json` 이다 (§9-A 서술이 이 축에서 부정확하다).
+- **마이그레이션 `0015` 를 ② 가 점유했다** → **④ 는 `0016`** (④ 스펙 반영 완료). `VITE_APP_MIN_SCHEMA_VERSION` 은 **`6` 그대로**다.
+- `gui/release/win-unpacked/` 의 엔진 사본은 gitignore 된 **설치본 빌드 산출물**이라 옛 코드가 남아 있다 — 재빌드가 갱신한다. 설치본을 쓸 일이 있으면 먼저 다시 만든다.
 
 ## 면책
 

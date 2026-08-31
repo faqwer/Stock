@@ -1,6 +1,6 @@
 # 스펙 ③ — 월간 트랙 (팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · 아카이빙)
 
-**상태:** 승인 완료 (3회차 · 2026-08-30) · **코드 변경 없음** — 결정론적 스펙만
+**상태:** `구현 대기` — 스펙 승인 완료 (3회차 · 2026-08-30) · **구현 0줄.** 2026-08-31 실측: `grep -rn "core-monthly-factor|isMonthlyTriggerDay|maybeMonthlyCoreRefresh" engine/ scripts/ gui/` → **0건.** 스펙 ④ 4회차 리뷰에서 드러나 `docs/archive/` 에서 되돌렸다 — 담당 `trading-engineer`, **② 구현 완료 후 착수한다.**
 **작성:** 2026-08-30 (1회차 초안) · **개정:** 2026-08-30 (리뷰 1회차 차단 5 + 권고 3 반영 · 2회차) · **재개정:** 2026-08-30 (리뷰 2회차 차단 7 + 권고 3 반영 · 3회차 · `trading-planner` 담당)
 
 **개정 요약 (리뷰 2회차 대비 · 3회차 개정 — `trading-planner`):**
@@ -13,7 +13,7 @@
 | C2 | §10.1 "§7.2 절차 8 로 저장" 이 실제로는 절차 10 | 차단 (guess) | §10.1 "§7.2 절차 10 으로 저장" 으로 정정 (§7.2 12절차 재대조 — 절차 8 은 "상위 N 선정" · 절차 10 이 아카이빙) |
 | C3 | §7.2 L523 "절차 3~5 는 시간이 든다" 가 실제로는 절차 6 | 차단 (guess) | §7.2 본문 정정 — 절차 6 (재무 스냅샷 확보 · KIS 600회 · 이론 12.5분) 이 시간 축임을 명시 · 절차 3·4·5 는 µs 또는 다운로드 30초임을 재명시 |
 | C4 | §14 실측 미제 확인 목록에 U-3 잔존 (§1 표는 삭제 완료) | 차단 (guess) | §14 U-3 항목 삭제 · 대신 D-15 로 확정됐음을 §14 안내에 한 줄 명시 |
-| C5 | `capitalPlan.forcedRebalance` 신설 필드가 §4.1 스키마 예시에 부재 | 차단 (atomic) | §4.1 스키마 예시에 `forcedRebalance` (boolean · optional) 명시 · **② 후속 개정 불필요** (실측: ② §7-A 검증은 capitalPlan 의 unknown 필드를 거부하지 않고 정의된 필드의 존재·값만 검증 · `docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:629~666` L629~L666) · ② §4.3-D 말단이 이미 "③·④·⑤ 가 필요한 code 를 추가할 수 있다" 로 화이트리스트 확장을 허용 (L445) |
+| C5 | `capitalPlan.forcedRebalance` 신설 필드가 §4.1 스키마 예시에 부재 | 차단 (atomic) | §4.1 스키마 예시에 `forcedRebalance` (boolean · optional) 명시 · **② 후속 개정 불필요** (실측: ② §7-A 검증은 capitalPlan 의 unknown 필드를 거부하지 않고 정의된 필드의 존재·값만 검증 · `docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md:629~666` L629~L666) · ② §4.3-D 말단이 이미 "③·④·⑤ 가 필요한 code 를 추가할 수 있다" 로 화이트리스트 확장을 허용 (L445) |
 | C6 | §4.3 화이트리스트 `CORE_MASTER_STALE` severity 가 `warn` 만 명시 · §5.5 는 15일 초과 시 `block` 격상하지만 apply-plan 동작 미명시 | 차단 (atomic) | §4.3 표 severity 열을 `warn (기본) / block (15일 초과 · §5.5 격상)` 로 병기 · **§5.5·§7.3 에 block 격상 시 apply-plan 은 통과 (경고 · 사용자 카톡 알림) · 계획 자체는 거부하지 않음** 명시 (안 (b) 채택 근거: 마스터 파일 stale 은 유니버스 조달 축이고, 신규 편성은 이미 없으며(`§5.5`), 새틀라이트는 정상 진행돼야 한다 — 계획 거부는 안전 축을 초과 반응) |
 | C7 | 강제 리밸런싱 파일 소비 후 절차 4~6 실패 시 warnings 관측 불가 (파일 이미 삭제 · 절차 11 미도달) | 차단 (race) | §7.2 절차 2 를 재작성 — 파일 소비 그 자리에서 `capitalPlan.forcedRebalance = true` · `CORE_FORCED_REBALANCE` warning 을 **함께 표기** (실패 여부와 무관하게 소비 사실 기록). 절차 11 은 삭제 · 후속 실패 시 별도 warning (`CORE_MASTER_STALE`) 이 함께 실려 사용자가 "요청 발동 · 실패" 를 관측 가능. §7.4 정합 재작성. |
 | R1 | §5.5 "이전 스냅샷 소비" 경로 서술 정합 — §5.5 는 마스터 실패 시 "신규 편성 없이 리턴" 만 명시하고 이전 스냅샷 소비를 안 짚음 | 권고 | §5.5 에 두 경로 분리 명시: (a) **다운로드/자기검증 실패 시** `cache/master/*.mst.zip` 이전 파일이 있고 나이 15일 이내면 그것으로 계속 편성 (재무 스냅샷 확보 절차 6 은 그대로 · `factors/latest.json` 도 그대로 유효) (b) 이전 파일이 없거나 15일 초과이면 신규 편성 없이 리턴 · `factors/latest.json` 은 그대로 유효해 §7.2 절차 3 의 트리거 아닌 날 리턴 경로와 동일하게 소비됨. 마스터 실패와 `factors/latest.json` 소비는 서로 다른 축임을 명시. |
@@ -93,7 +93,7 @@
 
 **안 A 채택 근거:**
 - CLAUDE.md 확정 결정: *"pid 락 판독의 소유자는 `engine/daemonPid.mjs` 하나다 — 사본을 만들지 마라"* (전에 세 벌이었던 함정 회피). 사본 없이 이 파일에 신설한다.
-- 안 B (재배치·데몬이 build-plan pid 도 확인하는 대칭 관계) 는 스펙 ② 후속 개정을 요구한다. ② 는 이미 archive 로 이관돼 승인 완료 상태 (`docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md`) 라 후속 개정 부담이 크다.
+- 안 B (재배치·데몬이 build-plan pid 도 확인하는 대칭 관계) 는 스펙 ② 후속 개정을 요구한다. ② 는 승인 완료 상태 (`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md`) 라 후속 개정 부담이 크다.
 - **비대칭이 남는 위험:** 재배치가 build-plan 을 인지하지 못한다. 그러나 재배치는 장후 (통상 15:40 이후) 실행되고 build-plan 은 장전 (08:30~08:50) 실행이라 **시간대가 겹치지 않는다.** 데몬은 build-plan 이 확인하지만, 그 반대 방향 (데몬이 build-plan 을 인지) 은 필요 없다 — build-plan 이 데몬 부재를 확증한 뒤 자기 락을 쓰기 때문. 데몬 자동 START 는 08:50 게이트 (CLAUDE.md) 라 08:50 이전 build-plan 은 데몬을 보지 못한다.
 - **강제 리밸런싱 (§7.4) 이 장중 발동될 수 있는 경우가 위험 축이다** — 데몬이 이미 돌고 있으니 build-plan pid lock 획득 이전에 `runningDaemonPid()` 확인에서 exit 1 로 튕겨나간다 (C1 안 A 가 잡는다).
 
@@ -272,7 +272,7 @@ notify pgrst, 'reload schema';
   "capitalPlan": {
     /* ② 스키마 필드 그대로 · coreReservedByHoldings · coreNewEntryCapKRW · coreCycleSkipped · unsetFallback · regimeMaxPositions 등 */
     "forcedRebalance": false                // ← 신설 (③ · C5) · optional · true 이면 강제 리밸런싱 소비됨 (§7.2 절차 2 · §7.4)
-    /* ② §7-A 화이트리스트 실측 (docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:629~666):
+    /* ② §7-A 화이트리스트 실측 (docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md:629~666):
        capitalPlan 의 unknown 필드 거부 조항 없음 — 정의된 필드의 존재·값만 검증 · ② 후속 개정 불필요 */
   },
   "coreScoring": {                          // ← 신설 (③)
@@ -333,7 +333,7 @@ notify pgrst, 'reload schema';
 - `block` 은 **사용자 카톡 알림 축**이다 — 감시자·`daemon.mjs` 알림 경로가 `severity: 'block'` 인 warning 을 감지하면 사용자에게 카톡을 보낸다 (알림 트리거 실측은 개발자 위탁 · `dashboard-designer` 도 GUI/웹에서 시각 배너 표시).
 - 안전 축은 §5.5 의 fail-closed (신규 편성 없음) 가 담당한다. `block` severity 는 관측 가시성을 위한 것이지 apply-plan 게이트가 아니다.
 
-**apply-plan 검증 확장:** ② §7-A 의 `warnings[].code` 화이트리스트 검사에 3종을 추가한다 (실측: `docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:445` — *"③·④·⑤ 가 필요한 code 를 추가할 수 있다. 화이트리스트는 스펙 개정 대상"*). 코드 지점: `apply-plan.mjs::validateWarnings`.
+**apply-plan 검증 확장:** ② §7-A 의 `warnings[].code` 화이트리스트 검사에 3종을 추가한다 (실측: `docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md:445` — *"③·④·⑤ 가 필요한 code 를 추가할 수 있다. 화이트리스트는 스펙 개정 대상"*). 코드 지점: `apply-plan.mjs::validateWarnings`.
 
 ### 4.4 시가 진입 가격 창 (`entry.minPrice`·`maxPrice`) 확정 규약
 
@@ -477,7 +477,7 @@ if (kospi100Count !== 100 || kospi50Count !== 50) {
 
 - **② §11-B-1-fc 축이 먼저 이긴다** (`coreCycleSkipped = true`). `computeCoreReservedByHoldings` 가 종목 시세 실패로 던지면 `coreReservedByHoldings = null` 이 되고, 이 시점에 축 A 경로 (a) 의 "재무 스냅샷 확보 절차 6 은 그대로" 는 무의미해진다 — 신규 편성 자체가 사이클 skip 되기 때문.
 - **warnings 는 두 code 가 공존한다**: `CORE_CYCLE_SKIPPED` (② 소유 · block · tickers 필수) + `CORE_MASTER_STALE` (③ 소유 · warn 또는 block · tickers 없음).
-- **② §7-A 검증은 그대로 통과한다**: `coreCycleSkipped === true` 검증 (② §7-A 3회차 신설 규약 · `docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:651~666`) 은 `warnings[]` 에 `CORE_CYCLE_SKIPPED` 정확히 1건 · severity `block` · tickers ≥ 1 을 요구한다. `CORE_MASTER_STALE` 공존은 추가 위반 없음 (② §4.3-D 화이트리스트에 든 code 라서).
+- **② §7-A 검증은 그대로 통과한다**: `coreCycleSkipped === true` 검증 (② §7-A 3회차 신설 규약 · `docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md:651~666`) 은 `warnings[]` 에 `CORE_CYCLE_SKIPPED` 정확히 1건 · severity `block` · tickers ≥ 1 을 요구한다. `CORE_MASTER_STALE` 공존은 추가 위반 없음 (② §4.3-D 화이트리스트에 든 code 라서).
 - **candidates 는 코어 후보 0건**: § §11-B-1-fc 규약. 새틀라이트는 정상 편성.
 - **G-M19 test-gate 케이스 신설** (§11.1) — 조합 시나리오 정합 검증.
 

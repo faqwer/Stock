@@ -1,6 +1,6 @@
 # 스펙 ④ — 다전략 구조 (`settings` 복수화 · 후보당 전략 배정 · 진입 당시 전략 유지 · GUI 전략 편집)
 
-**상태:** `진행` — 4회차 개정 (2026-08-30 · `trading-planner`)
+**상태:** `보류` — 4회차 리뷰 **반환** (2026-08-31 · 차단 14건 · 권고 6건). **②·③ 구현 완료 후 5회차 개정으로 재개한다** (2026-08-31 사용자 결정). 리뷰 원문 · 개정 지시는 §18.
 **담당:** `trading-planner` (스펙) · `trading-engineer` (엔진) · `dashboard-designer` (GUI) · `code-reviewer` (리뷰)
 **성격:** 스키마 + 리스크 로직 + GUI (워크플로우 D)
 **5단계 트랙:** ①=지표 · ②=자금 · ③=월간 · **④=다전략 구조** · ⑤=일간
@@ -25,9 +25,9 @@
 - **3회차 (2026-08-30 · planner)** — `code-reviewer` 2회차 반환 (차단 7건 · 권고 2건 · 승인 불가) 반영. 이번 개정은 **② · ③ 아카이브 계약과의 정합 회복**이 핵심. 사용자와 방향 결정 완료 — **(a) ④ 가 ③ 계약을 수용** 채택:
   - **D1** — §6.1·§12 불변식 7 fallback 안전 방향 정정. `regimeMaxPositions: Infinity`·`regimeExposurePct: 100` → **`regimeMaxPositions: 0`·`regimeExposurePct: 0`** (fail-closed 정합). §5.3 · §6.1 카톡 경보 · fallback 원인 로그 명시. 2회차 C4 반영 방향 오답 정정.
   - **D2** — §6.2·§8.3 `baseEquityKRW` 세 원천 (build-plan · apply-plan · daemon) 확산 해소. 실측 (2026-08-30 · `engine/daemon.mjs:1305~1336` `establishBaseEquity`) 확인: 데몬이 이미 `orderableCash + Σ 보유가치` 를 계산해 `state/daily-risk-YYYY-MM-DD.json` 에 저장한다. **원천은 `build-plan.mjs::planCandidate` 지역변수 하나** — 계획 파일 저장 필드 이름은 D3 로 정정 · apply-plan 재계산 축은 **비교가 아니라 재산정** 으로 축소 (5% 괴리 검증 → **필드 존재·값 sanity 만**).
-  - **D3** — §6.2·§8.3·§12 불변식 5·§14 배정표 **필드 이름 정정**. ② 아카이브 §354 (`docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:354`) 가 `plan.capitalPlan.baseEquityKRW` 를 잠갔음 — 2회차 C5 가 신설한 `plan.baseEquityKRW` (탑레벨) 는 명명 충돌. **탑레벨 신설 취소 · ② 잠금 필드 `plan.capitalPlan.baseEquityKRW` 그대로 채움** (② 는 문서로만 잠갔고 실구현이 없다 · ④ 가 실구현 이행).
+  - **D3** — §6.2·§8.3·§12 불변식 5·§14 배정표 **필드 이름 정정**. ② 아카이브 §354 (`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md:354`) 가 `plan.capitalPlan.baseEquityKRW` 를 잠갔음 — 2회차 C5 가 신설한 `plan.baseEquityKRW` (탑레벨) 는 명명 충돌. **탑레벨 신설 취소 · ② 잠금 필드 `plan.capitalPlan.baseEquityKRW` 그대로 채움** (② 는 문서로만 잠갔고 실구현이 없다 · ④ 가 실구현 이행).
   - **D4** — §8.3 예시 코드 미존재 함수 인용 정정. 실측 (`scripts/apply-plan.mjs`): `sumHoldingsValue`·`orderableCashFromKIS` 함수 없음. `engine/state.mjs::loadPositions` 도 없음 (`positionsPath` 만 존재). `getOrderableCash()` 만 실존. 예시 코드를 실존 함수명으로 정정 · **미존재 함수는 신설 조항으로 명시**.
-  - **D5·D6** — **§1.5·§7.2·§7.3·§10.3·§12 불변식 17 재작성.** ③ 아카이브 §229·§232·§293·§315·§1023 이 `strategyKey === 'core-monthly-factor'` 상수 고정 계약을 잠갔음. 2회차 스펙은 GUI 에서 코어 전략을 사용자가 지정하고 ③ 이 배열 첫 원소를 심는다고 재정의 — **③ 계약 정면 위반**. (a) 안 채택: `settings.<regime>_strategy_keys` 배열을 **새틀라이트 후보 전략 우선순위 목록** 으로 재정의 · 코어 후보 `strategyKey` 는 ③ 소유 상수 `'core-monthly-factor'` 로 고정 · ④ 는 통과만. **④ 마이그레이션 `0015` 에 `core-monthly-factor` strategies 테이블 시딩 추가** (실측: 0006 이 시딩한 3전략에 이 상수 없음 · ④ 가 안 넣으면 apply-plan §8.2 FK 검증에서 코어 후보 전부 차단). GUI 는 새틀라이트 배열 편집 UI 만 제공 · 코어 지정 UI 는 만들지 않는다.
+  - **D5·D6** — **§1.5·§7.2·§7.3·§10.3·§12 불변식 17 재작성.** ③ 아카이브 §229·§232·§293·§315·§1023 이 `strategyKey === 'core-monthly-factor'` 상수 고정 계약을 잠갔음. 2회차 스펙은 GUI 에서 코어 전략을 사용자가 지정하고 ③ 이 배열 첫 원소를 심는다고 재정의 — **③ 계약 정면 위반**. (a) 안 채택: `settings.<regime>_strategy_keys` 배열을 **새틀라이트 후보 전략 우선순위 목록** 으로 재정의 · 코어 후보 `strategyKey` 는 ③ 소유 상수 `'core-monthly-factor'` 로 고정 · ④ 는 통과만. **④ 마이그레이션 `0016` (원래 `0015` · ② 가 점유해 밀림) 에 `core-monthly-factor` strategies 테이블 시딩 추가** (실측: 0006 이 시딩한 3전략에 이 상수 없음 · ④ 가 안 넣으면 apply-plan §8.2 FK 검증에서 코어 후보 전부 차단). GUI 는 새틀라이트 배열 편집 UI 만 제공 · 코어 지정 UI 는 만들지 않는다.
   - **D7** — §6.2·§8.3 국면 노출 상한 검증 순서 명시. 실측 (`apply-plan.mjs:277` `for c of plan.candidates c.budgetKRW = floor(c.budgetKRW × factor)`): 주문가능현금 부족 시 예산 비례 축소가 있다. **축소 전 검증 채택** — 원 계획이 상한 안이어야 하는 것이 사용자 의도의 계획 자체를 검증하는 자연 규약. 축소 후는 항상 더 작으므로 재검증 불필요.
   - **P1** — §6.1 fallback 주석 축소 (D1 이 0 채택으로 정정하면 Infinity 정당화 주석 20줄이 통째로 무의미해짐).
   - **P2** — §10.4 배열 요소 검증 3중 경로 유지 (2회차 답변 그대로 · GUI 저장 시점 축이 없으면 사용자 경험이 깨진다).
@@ -47,8 +47,8 @@
 ## 근거 · 선행 스펙
 
 - [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) §6 (5단계 트랙 분해) · §B-3 (다전략 병행 확정 · 국면당 사용자 복수 선택)
-- [`docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md) — ② 승인 완료 · **인터페이스 계약 6조항** (§11-D-1·§11-D-2·§11-D-3·§11-D-4·§11-D-0·§12)
-- [`docs/archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) — ③ 승인 완료 · **④가 잠글 대상**: 트리거·warnings·`holdingDays` 코어 예외의 다전략 확장 지점
+- [`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](WORK-2026-08-26-strategy-engine-02-capital-structure.md) — ② 승인 완료 · **인터페이스 계약 6조항** (§11-D-1·§11-D-2·§11-D-3·§11-D-4·§11-D-0·§12)
+- [`docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) — ③ 승인 완료 · **④가 잠글 대상**: 트리거·warnings·`holdingDays` 코어 예외의 다전략 확장 지점
 - [`docs/SystemDesign.md`](SystemDesign.md) **§5.2.1** — 진입 당시 전략 유지 (2026-08-10 사용자 결정 · 재추론 금지)
 - `CLAUDE.md` 확정 결정 — **"GUI 는 웹의 상위집합"** (2026-08-25) · **전략 선택·편집은 GUI 전용** (2026-08-18 재확인)
 
@@ -121,7 +121,7 @@
 **③ 이 상수를 심는다 · ④ 는 통과시킨다 · ④ 는 상수를 `strategies` 테이블에 시딩한다.**
 
 **③ 아카이브 잠금 계약 (실측):**
-- [`docs/archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md:229`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) *"③ 마감 시점 코어는 **단일 로직** (팩터 상위 N) 이라 전략 키가 필요 없다. 계획의 `candidates[i].strategyKey` 에는 별도 상수 `'core-monthly-factor'` 를 채워 두면 ④ 가 그 자리를 다전략으로 확장할 수 있다."*
+- [`docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md:229`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) *"③ 마감 시점 코어는 **단일 로직** (팩터 상위 N) 이라 전략 키가 필요 없다. 계획의 `candidates[i].strategyKey` 에는 별도 상수 `'core-monthly-factor'` 를 채워 두면 ④ 가 그 자리를 다전략으로 확장할 수 있다."*
 - 같은 문서 §232 *"계약: ③ 이 만드는 계획의 코어 후보는 `strategyKey === 'core-monthly-factor'` 로 고정 (§4.3)."*
 - 같은 문서 §293 예시 JSON — `"strategyKey": "core-monthly-factor"` 명시
 - 같은 문서 §315 *"`strategyKey === 'core-monthly-factor'` 고정. ④ 가 다전략을 열면 이 상수의 소비 규약이 바뀐다."*
@@ -136,7 +136,7 @@
 
 실측 (`supabase/migrations/0006_strategies_and_settings.sql:104~117`): 0006 이 시딩한 3전략은 `default-uptrend`·`default-sideways`·`default-correction` 뿐이다. `core-monthly-factor` 상수는 **어느 마이그레이션에도 시딩되지 않았다.** ④ apply-plan §8.2 가 FK 검증을 하는데 상수가 `strategies` 테이블에 없으면 코어 후보가 매번 exit 1 — ③ 이 못 잡은 회로다.
 
-**④ 마이그레이션 `0015` 에 시딩 조항 추가 (§3.2 참조):**
+**④ 마이그레이션 `0016` 에 시딩 조항 추가 (§3.2 참조):**
 
 ```sql
 -- 3-B. core-monthly-factor 전략 시딩 (③ 소유 상수 · ④ 가 FK 통과 위해 실체를 만든다)
@@ -247,9 +247,9 @@ correction_exposure_pct   numeric not null default 100
 
 ### 3.2 마이그레이션 파일
 
-**신규 파일:** `supabase/migrations/0015_multi_strategy_settings.sql`
+**신규 파일:** `supabase/migrations/0016_multi_strategy_settings.sql`
 
-- 실측 (2026-08-30): `supabase/migrations/` 최신 버전은 `0014_market_pulse_intraday.sql` — 다음 사용 가능 번호는 **`0015`**.
+- 실측 (2026-08-30): 최신은 `0014_market_pulse_intraday.sql` 이라 다음 번호가 **`0015`** 였다. **2026-08-31 정정: 스펙 ② 구현이 `0015_capital_structure.sql` 을 점유했다 — ④ 는 `0016` 이다.** 착수 시 `supabase/migrations/` 를 다시 실측하라 (③ 이 ④ 보다 먼저 구현되면 또 밀린다).
 - 스키마 버전 (`schema_version`) 은 미러 소비자·프론트 `VITE_APP_MIN_SCHEMA_VERSION` (CLAUDE.md 확정: `6` 유지) 과 독립이며, ⑤ 완료 후 사용자가 UI 개편을 승인할 때 함께 올린다. **④ 는 `schema_version` 을 올리지 않는다** — 배포 안 한 사용자에게 헛배너가 뜨고 STOP 이 잠긴다.
 
 ### 3.3 마이그레이션 순서 (기존 데이터 보전)
@@ -1267,7 +1267,7 @@ export function validateMapping(
 **독립성:**
 15. `capitalPlan.forcedRebalance` 는 ④ 가 읽지도 쓰지도 않음 (③ 소유)
 16. `warnings[]` code 화이트리스트는 ④ 가 확장하지 않음 (② 소유 · 필요 시 스펙 개정)
-17. **코어 후보의 `strategyKey` 는 ③ 이 `'core-monthly-factor'` 고정 상수로 심고 ④ 는 상수 검증만 후 통과시킨다** (§1.5 · §7.2·§7.3 · 3회차 D5·D6 · ③ §315 잠금 계약 준수). ④ 는 이 상수를 마이그레이션 `0015` 에서 `strategies` 테이블에 시딩한다. 사용자 GUI 편집 대상이 아니다.
+17. **코어 후보의 `strategyKey` 는 ③ 이 `'core-monthly-factor'` 고정 상수로 심고 ④ 는 상수 검증만 후 통과시킨다** (§1.5 · §7.2·§7.3 · 3회차 D5·D6 · ③ §315 잠금 계약 준수). ④ 는 이 상수를 마이그레이션 `0016` 에서 `strategies` 테이블에 시딩한다. 사용자 GUI 편집 대상이 아니다.
 
 ---
 
@@ -1287,7 +1287,7 @@ export function validateMapping(
 | 작업 | 담당 에이전트 | 세부 |
 |------|---------------|------|
 | 스펙 확정·개정 (리뷰 반영) | `trading-planner` | 리뷰어 차단·권고 반영 후 재작성 |
-| DB 마이그레이션 `0015_multi_strategy_settings.sql` | `trading-engineer` | §3.3 마이그레이션 스크립트 · FK 트리거 · 하위호환 컬럼 유지 · **`core-monthly-factor` 상수 시딩 (§3.3 §7 · 3회차 D5·D6)** · `schema_version` 은 올리지 않음 (C1) |
+| DB 마이그레이션 `0016_multi_strategy_settings.sql` | `trading-engineer` | §3.3 마이그레이션 스크립트 · FK 트리거 · 하위호환 컬럼 유지 · **`core-monthly-factor` 상수 시딩 (§3.3 §7 · 3회차 D5·D6)** · `schema_version` 은 올리지 않음 (C1) |
 | `engine/state.mjs::loadSettings` 확장 | `trading-engineer` | §4.2 fail-safe 승계 로직 |
 | `engine/state.mjs::resolveActiveStrategies` 신설 | `trading-engineer` | §5 · 옛 함수 wrapper 유지 |
 | `engine/daemon.mjs::currentRegimeParams` 개정 | `trading-engineer` | §6.1 · §6.3 · §6.4 · **fallback 시 `regimeMaxPositions=0`·`regimeExposurePct=0`·`allowNewEntry=false` + 카톡 경보 하루 1회 (3회차 D1)** |
@@ -1342,13 +1342,13 @@ export function validateMapping(
 | G-N11 | `positions[].strategy_key = c.strategyKey` | `engine/daemon.mjs:655` | 진입 시점 후보 배정값이 그대로 태그됨 (`c.strategyKey === 'aggressive-momentum'` → `positions[0].strategy_key === 'aggressive-momentum'`) | scenario |
 | G-N11e | `build-plan` 종목 단위 배정 embedded 계산 (4회차 D4) | `scripts/build-plan.mjs::planCandidate` | `settings.uptrend_strategy_keys = ['strat-a', 'strat-b']` · `strat-a.stop_loss_pct = -4` · `strat-b.stop_loss_pct = -2` · 후보 X 가 두 전략 조건 모두 만족 → `X.strategyKey === 'strat-a'` (우선순위 첫 통과) · `X.stopLoss.price ≈ entry × 0.96` (strat-a 파라미터로 embedded) · `X.strategyKey` 로 다른 전략 파라미터 조회 시 다른 값 확인 | scenario |
 | G-N11b | 코어 후보 통과 (§7.3 · R1 · 3회차 D5·D6) | `scripts/build-plan.mjs` | `capitalBucket === 'core'` 후보의 `strategyKey === 'core-monthly-factor'` 상수를 우선순위 배타가 재배정하지 않음 · **상수 아니면 throw** (fail-closed) | scenario |
-| G-N11c | 코어 상수 시딩 확인 (3회차 D5·D6) | `0015_multi_strategy_settings.sql` | 마이그레이션 실행 후 `select * from strategies where strategy_key = 'core-monthly-factor'` 가 1행 반환 | sql |
+| G-N11c | 코어 상수 시딩 확인 (3회차 D5·D6) | `0016_multi_strategy_settings.sql` | 마이그레이션 실행 후 `select * from strategies where strategy_key = 'core-monthly-factor'` 가 1행 반환 | sql |
 | G-N11d | 새틀라이트 배정에서 코어 상수 제외 (3회차 D5·D6) | `scripts/build-plan.mjs` | `settings.uptrend_strategy_keys` 에 `'core-monthly-factor'` 가 실수로 들어가도 새틀라이트 후보 배정에서는 이 키가 사용되지 않음 (validateMapping 에서 거부되는 것이 정상 · 우회 진입 시 로그만) | unit |
 | G-N12 | 옛 `resolveActiveStrategy` wrapper 정합 | `engine/state.mjs` | `list[0]` 이 있으면 `{ strategy, key }` · 없으면 warning | unit |
 | G-N13 | GUI `validateMapping` 배열 형식 거부 | `gui/main/strategyFile.ts` | 빈 배열 · 중복 · 잘못된 상한 값 전부 error 반환 | unit |
 | G-N13b | GUI `validateMapping` `strategies[k]` 존재 검증 (C2) | 같음 | `uptrend_strategy_keys = ['nonexistent']` + `strategies = { default: ... }` → `ok: false` · 에러 메시지에 `'nonexistent'` 포함 | unit |
 | G-N13c | GUI `validateMapping` 코어 상수 거부 (3회차 D5·D6) | 같음 | `uptrend_strategy_keys = ['core-monthly-factor', 'default-uptrend']` → `ok: false` · 에러 메시지: `'core-monthly-factor 는 코어 상수 · 새틀라이트 배열에 넣을 수 없음'` | unit |
-| G-N14 | 마이그레이션 승계 로직 | `0015_multi_strategy_settings.sql` | 실행 후 배열 컬럼에 옛 단일 값이 승계됨 (`uptrend_strategy_keys === [uptrend_strategy_key]`) | sql |
+| G-N14 | 마이그레이션 승계 로직 | `0016_multi_strategy_settings.sql` | 실행 후 배열 컬럼에 옛 단일 값이 승계됨 (`uptrend_strategy_keys === [uptrend_strategy_key]`) | sql |
 | G-N15 | FK 트리거 위반 시 저장 거부 | 같음 | `uptrend_strategy_keys = ['nonexistent']` → INSERT 실패 · `strategies` 에 실재하는 key 3개면 통과 | sql |
 
 ### 15.2 드라이런 시나리오
@@ -1382,7 +1382,7 @@ export function validateMapping(
 6. 신규 진입 0 확인 (다른 게이트도 걸리지만 이 fallback 이 첫 게이트)
 
 **시나리오 G: 코어 상수 시딩 부재 (3회차 D5·D6 회귀 방지)**
-1. `0015` 마이그레이션에서 `core-monthly-factor` 시딩 조항을 임시 제거 (수동 실험)
+1. `0016` 마이그레이션에서 `core-monthly-factor` 시딩 조항을 임시 제거 (수동 실험)
 2. ③ 이 코어 후보에 상수 심음 · `apply-plan` §8.2 FK 검증
 3. → exit 1 · 에러: `strategies 에 없음: core-monthly-factor`
 4. 이 시나리오가 통과해서는 안 됨을 확인하고 시딩 조항 복원 · 재실행 시 통과
@@ -1418,7 +1418,7 @@ export function validateMapping(
 - `engine/risk.mjs:318·319` — `function evaluateEntry(...)` L318 · `if (!regimeParams?.allowNewEntry) return null` L319 → P1 근거
 - `engine/state.mjs` — `loadPositions` export 없음 · `positionsPath` 만 존재 → 스펙 §8.3 실측 인용 유지
 - `scripts/apply-plan.mjs:267~277` — `factor` 축소 지점 · `for c of plan.candidates c.budgetKRW = floor(c.budgetKRW × factor)` → D7 근거 유지
-- `docs/archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md:647·684` — ② 부등식 원문 그대로 확인 → D6 근거
+- `docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md:647·684` — ② 부등식 원문 그대로 확인 → D6 근거
 
 **차단 6건 반영 확인 지점:**
 - **D1** (§1.5·§3.3 §7 시딩값) — `take_profit_1_pct = 0.01` · `trailing_stop_pct = 0.01` 로 CHECK 통과 · 코어 embedded 값 우선 · 실질 미소비 근거가 명확한가? `take_profit_2_pct = null` 이 0006 스키마 (`take_profit_2_pct numeric` · not null 없음) 정합인가 · 다시 확인.
@@ -1498,6 +1498,91 @@ export function validateMapping(
 6. 데몬 24시간 드라이런 (사용자 파티션) → 통과 시 사용자 승인 → ⑤ 착수
 
 **⑤ 착수 전제:** ④ 승인 · 데몬 24시간 통과 · GUI 편집 정상 실측 · 옛 포지션 시나리오 (§11) 3종 모두 통과.
+
+---
+
+## 18. 4회차 리뷰 결과 — 반환 (2026-08-31 · `code-reviewer`)
+
+**결론: 차단 14건 · 권고 6건 · 승인 불가.** `trading-engineer` 로 넘기지 않는다.
+
+### 18.0 이번 회차가 바꾼 것 — 진행 순서
+
+차단 건수 추이가 **1회차 6 → 2회차 7 → 3회차 6 → 4회차 14** 로 **수렴하지 않았다.** 원인이 이번 실측에서 확정됐다 — **② 자금 구조와 ③ 월간 트랙은 승인만 됐고 구현이 0줄이다.**
+
+```
+grep -rn "capitalPlan|capitalBucket|coreBudgetKRW|satelliteBudgetKRW|forcedRebalance" engine/ scripts/ gui/  → 0건
+grep -rn "core-monthly-factor|isMonthlyTriggerDay|maybeMonthlyCoreRefresh"            engine/ scripts/ gui/  → 0건
+grep -c  "strategy"                                                                   scripts/rollover-lines.mjs → 0
+```
+
+④ 는 존재하지 않는 토대 위에 얹혀 있었고, 매 회차 개정이 문서 정합성만 올린 채 실측 때마다 새 균열을 냈다. **사용자 결정 (2026-08-31): ② → ③ → ④ 순서로 간다.** ④ 5회차 개정은 ②·③ 구현이 코드로 존재하는 시점에 착수한다 — 그래야 인용이 grep 으로 확증 가능해진다 (4회차가 헤더에 잠근 개정 규율의 전제).
+
+**함께 결정된 것: `rollover-lines.mjs` 확장은 ④ 범위에 포함한다** (§18.3 R-3). §5.2.1 "진입 당시 전략 유지" 의 실현 메커니즘을 ④ 가 선언한 이상, 익일 재배치까지 잠그지 않으면 그 선언이 성립하지 않는다.
+
+### 18.1 4회차 반영 검증표
+
+| 항목 | 반영 | 실측 근거 |
+|---|---|---|
+| **D1** 코어 상수 `0.01` 시딩 | ✅ | `0006:47~50` CHECK 4종 전부 통과. 단 "실질 미소비" 는 §6.5 가 5번째 인자 용도를 정의하지 않아 **보증되지 않음** |
+| **D2** `plan.capitalPlan.baseEquityKRW` 통일 | ✅ | 잔여 탑레벨 `plan.baseEquityKRW` 는 개정이력·부정문 5곳뿐 · 규범 조항 0건 |
+| **D3** `sendText` 정정 | ✅ | `kakao.mjs:123` 유일 export · `daemon.mjs:175` `notifySafe` 패턴 일치 |
+| **D4** §7.2 종목 단위 배정 | ❌ | **실행 불가** — 차단 6건 (§18.2 B-1~B-6) |
+| **D5** 코어 상수 필터 | ✅ | 절차 6 첫 검사로 삽입 확인 · 이중 방어 존재. 정당화 전제만 부정확 (§18.3 R-2) |
+| **D6** ② §647·§684 실구현 | ❌ | ② 원문 인용은 정확하나 `?? 0` fail-open 으로 vacuous (§18.2 B-10) |
+| **P1** `risk.mjs:319` | ✅ | `:318` 정의 · `:319` `!allowNewEntry` · `:320` maxPositions |
+| **P2** 5% 괴리 카톡 하루 1회 | ✅ | 마커 규약이 fallback 경보와 동일 패턴 |
+| **P3** wrapper warning 승계 | ⚠️ | 반영됐으나 전제 오류 — 소비자 3곳 모두 warning 미사용 (§18.3 R-1) |
+| **P4** `_list` 삭제 | ✅ | 규범 조항 0건 · 코드 매치 0건 |
+
+### 18.2 차단 14건
+
+**D4 축 — §7.2 배정 절차가 현행 코드에서 실행 불가 (6건)**
+
+| # | 태그 | 지점 | 결함 · 개정 지시 |
+|---|---|---|---|
+| B-1 | `bug:` | §7.2 L790 | **`evaluateEntry` 로 전략 배정이 순환한다.** `risk.mjs:326~348` 이 `candidate.entry.splits[0]`·`entry.minPrice`·`entry.maxPrice`·`budgetKRW` 를 요구하는데, 이 값들은 §7.2 L791~796 이 "배정된 전략 파라미터로" 계산하는 대상이다. **배정 판정을 `evaluateEntry` 가 아닌 별도 술어로 정의하라.** |
+| B-2 | `bug:` | §7.2 L790 | **`evaluateEntry` 에 전략별 진입 조건이 없다.** `risk.mjs:318~348` 검사 전부 = `allowNewEntry` · `maxPositions` · 중복보유 · price 유한 · min/max 창 · mode 트리거 · `qty>0` — **전략 무관.** 모든 후보가 우선순위 1번 전략으로 배정되고 **다전략이 no-op** 이 된다. 원인은 §6.5 가 5번째 인자 `candidateStrategyParams` 를 **어느 검사에 쓰는지 정의하지 않은 것** — 검사 목록을 명시하라. **→ 백로그 W-2 (2026-08-31 사용자 요청) 와 같은 구멍이다** — *"전략별로 필터를 걸고 싶다 · 지금 필터가 안 맞는 전략이 있다"*. 전략별 판정 술어가 없으면 W-2 도 ④ 도 성립하지 않는다. 술어 정의는 ⑤ 소유 · GUI 편집 화면은 ④ 소유 ([`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 후보 W · W-2). |
+| B-3 | `bug:` | §7.2 L790 | **build-plan 시점에 tick 게이트를 부른다.** `risk.mjs:320` `portfolio.positionsCount >= regimeParams.maxPositions` 가 참이면 (아침에 이미 만석) 전 후보가 null → **계획이 통째로 빈다.** `risk.mjs:321` 중복보유 검사도 `build-plan.mjs:380` `held` Set 과 이중. **배정 술어에서 포트폴리오 게이트를 제외하라.** |
+| B-4 | `money:` | §7.2 L792 | **호가단위 방향이 뒤집힌다.** 스펙은 손절·익절 모두 `round()`. 실구현은 `build-plan.mjs:207` `floorToTick`(손절) · `L208·209` `ceilToTick`(익절). `round` 로 쓰면 **손절이 한 틱 위·익절이 한 틱 아래** = 즉시 체결 방향. `floorToTick`/`ceilToTick` 으로 고정하라. |
+| B-5 | `bug:` | §7.2 L794 | **`take_profit_2_pct` null 분기가 계획을 통째로 거부시킨다.** 스펙 `: null` → `apply-plan.mjs:165` (price 양수 요구) + `L171` (`sellPctOfPosition` 합계 100 요구, 현재 50). `0006:49` 가 tp2 nullable 이고 **④ 가 시딩하는 코어 상수 자체가 null** 이라 도달 가능. tp2 없는 전략의 `sellPctOfPosition` 재분배 규약을 정의하거나 **tp2 를 필수로 잠가라.** |
+| B-6 | `bug:` | §7.2 L783 | **"기존 build-plan 정렬 그대로" 라는 전제가 없다.** `build-plan.mjs:379` 주석 *"입력 순서를 우선순위로 본다 — 재정렬하지 않는다"* · `conviction` 은 `planCandidate` 가 전 후보에 `'MEDIUM'` 하드코딩 (`L243`). 정렬을 지시하면 기존 불변식과 충돌하고 §6.2 L676 "conviction 순서로 정렬" 도 근거를 잃는다. **"입력 순서 = 배정 순서" 로 다시 쓰라.** |
+
+**실측 전제 파손 — 3회차까지 아무도 확인하지 않은 것 (3건)**
+
+| # | 태그 | 지점 | 결함 · 개정 지시 |
+|---|---|---|---|
+| B-7 | `bug:` | §6.2 L642 | **`plan.capitalPlan` 객체가 코드에 없다** (② 미구현). `plan.capitalPlan.baseEquityKRW = baseEquityKRW` 는 **TypeError → build-plan 사망.** ② 구현이 선행되면 자동 해소 · 그렇지 않으면 ④ 가 객체를 생성한다고 명시하라 (`plan.capitalPlan = { ...(plan.capitalPlan ?? {}), baseEquityKRW }`). |
+| B-8 | `guess:` | §3.3 L348 | **`core-monthly-factor` 를 Supabase 마이그레이션에만 시딩해 §1.5 가 막으려던 사고가 그대로 난다.** apply-plan §8.2 FK 가 읽는 것은 **로컬 `state/strategies.json`** 이고, 그 파일은 `scripts/seed-strategies.mjs:26~66` `STRATEGIES` 상수를 `daemon.mjs:1400` `ensureLocalSeed` 가 쓴 것이다. **미러는 push 전용** — `engine/mirror/map.mjs:263` `strategyRows` 는 로컬→DB 이고 `mirror/` 에 `.select(` **0건**. §8.2 L944 *"미러가 첫 tick 에 로컬로 복제한다"* 는 **실측과 반대다.** `seed-strategies.mjs::STRATEGIES` 에도 상수를 넣고 §14 배정표에 추가하라. |
+| B-9 | `stoploss:` | §12 L1398 | **진입 당시 전략 유지가 rollover 에서 성립하지 않는다.** `scripts/rollover-lines.mjs` 에 `"strategy"` 문자열 **0건** · `L131` `const params = regime.params` · `L214` `newStop = closingPrice × (1 + params.stopLossPct/100)` · `L217` `newTp1 = avgPrice × (1 + params.takeProfit1Pct/100)`. **서로 다른 전략으로 진입한 포지션의 embedded 손절·익절이 익일 전부 국면값으로 덮인다** — ④ 가 §5.2.1 의 "실현 메커니즘" 이라 선언한 축이 **하루 만에 깨진다.** 시나리오 E 는 현행 코드에서 실패한다. **→ R-3: 사용자 결정으로 ④ 범위에 포함** (`positions[].strategy_key` 기준 재배치로 확장 · §14 배정표·§15 테스트 신설). |
+
+**fail-closed / fail-open 방향 (5건)**
+
+| # | 태그 | 지점 | 결함 · 개정 지시 |
+|---|---|---|---|
+| B-10 | `bug:` | §8.3 L1001 | **② §647 검증이 fail-open 이라 거짓 보증을 만든다.** `plan.capitalPlan?.coreBudgetKRW ?? 0` — ② 미구현이라 두 필드가 없고 `0+0 ≤ baseEquityKRW` 는 **항상 참.** G-N9e 는 필드를 수동 조작해야만 통과한다. ② 구현 후 필수 필드로 잠그거나, 부재를 push 대상으로 올려라. |
+| B-11 | `bug:` | §6.1 L586 | **fallback 이 try/catch 없이 `paramsFor` 를 부른다.** `decide-regime.mjs:57` 은 미지 국면에 **throw.** 현행 `daemon.mjs:426~431` 은 try/catch 로 DOWNTREND 폴백한다 — **스펙대로 구현하면 오염된 `regime.json` 하나가 tick 전체를 죽인다 (손절 감시 정지).** 기존 try/catch 를 스펙에 되살려라. |
+| B-12 | `bug:` | §6.1 L589 | **fallback 의 "이중 방어" 두 번째 축이 실재하지 않는다.** `risk.mjs:320` 이 읽는 필드는 **`maxPositions`** 이고, fallback 은 `...base` (paramsFor) 에서 UPTREND=5 를 그대로 물려받는다 — **`regimeMaxPositions: 0` 은 그 게이트를 막지 못한다.** 실제 방어는 `allowNewEntry: false` 하나뿐. fallback 에 **`maxPositions: 0` 도 명시**하고 L614 서술을 정정하라. |
+| B-13 | `bug:` | §8.3 L977 | **검증 실패가 exit 1 이 아니라 크래시가 된다.** `apply-plan.mjs:68` 은 잘못된 regime 을 push 만 하고 계속 진행 · `L71` 은 candidates 비배열도 통과 (`L78` 이 `plan.candidates?.length ?? 0` 로 가드하는 이유). 스펙 `L977` `plan.regime.toLowerCase()` · `L980·L1013` `plan.candidates.reduce` · `L1030` `plan.candidates.length` 는 **무가드 → TypeError.** 기존 옵셔널 가드 패턴을 따르라. |
+| B-14 | `bug:` | §3.1 L299 | **빈 배열 CHECK 가 동작하지 않는다.** `array_length('{}',1)` 은 **NULL** 이고 CHECK 는 NULL 을 FALSE 로 보지 않아 **통과시킨다** (3벌 전부). G-N15 가 "원소 1개 이상" 을 잠근다고 적었지만 실제로는 안 잠긴다. **`coalesce(array_length(x,1),0) >= 1`** 로 고쳐라. |
+
+### 18.3 권고 6건
+
+| # | 태그 | 지점 | 내용 |
+|---|---|---|---|
+| R-1 | `yagni:` | §5.1 L524 | **P3 의 전제가 실측과 다르다.** wrapper warning 승계의 소비자 3곳 전부 warning 을 읽지 않는다 — `daemon.mjs:419` 는 fallback 분기에서만 로그 · `L1412` 는 `const { key }` · `L1444` 는 `const { strategy, key }` 로 destructure. ⑤ 후 삭제 예정 wrapper 이므로 정상 경로 승계는 불필요. 되돌려도 무해. |
+| R-2 | `guess:` | §10.4 L1205 | **"DB 트리거 = 최종 축" 이 매매 경로를 지키지 않는다.** 데몬은 Supabase 를 읽지 않고 로컬 파일만 읽는다 (미러 push 전용). 트리거가 지키는 것은 **웹 표시본뿐**이고, D5 정당화 근거 "수동 SQL 유입" 도 로컬 경로에는 해당 없다. **D5 필터 자체는 유지** (안전장치) · 근거 문장만 정정. |
+| R-3 | — | §5.2.1 축 | **`rollover-lines.mjs` 전략별 재배치 확장을 ④ 범위에 편입** (2026-08-31 사용자 결정 · B-9 대응). `positions[].strategy_key` 로 전략 파라미터를 조회해 `newStop`·`newTp1` 을 계산한다. 손절선 **상향만 허용·하향 금지** (운영규칙 2) 는 그대로 유지 · 재배치 하루 1회 규약 (ARCHITECTURE §6.4) 도 불변. |
+| R-4 | `guess:` | §4.1 L439 | **"② 승인 시점" `settings.json` 예시의 `core_pct`·`satellite_pct` 는 실재하지 않는다.** 실측 `seed-strategies.mjs:72~76` `SETTINGS` 는 3키뿐. 미구현 필드를 현행 상태로 제시하면 다음 세션이 또 밟는다. |
+| R-5 | `bug?:` | §3.1 L238 / §3.3 | **default 불일치.** §3.1 은 `not null default 5`, §3.3 은 nullable 추가 후 `set not null` (default 없음). 한쪽으로 통일하라 — default 유무는 신규 INSERT 경로에서 갈린다. |
+| R-6 | `guess:` | §9.1 L1063 | **하트비트 `activeStrategyKey` 가 "우선순위 1번" 인데 웹 라벨은 "지금 사용 중" 그대로다.** 다전략에서 오독을 부른다 — 표시 문구를 스펙에 고정하라. 부수: §15.3 "총 20개" 는 실제 28건 (주 14 + 하위 14) 과 불일치. |
+
+### 18.4 정합 검증 결과 (리뷰어 실측)
+
+- **③ 잠금 계약** — `:229` `:232` `:293` `:315` `:1023` 전부 원문 일치 ✅. 단 ③ **미구현**이라 ④ §7.2 코어 분기는 `capitalBucket` 부재로 **항상 빈 배열**이며 throw 게이트가 발동하지 않는다.
+- **② 인터페이스 계약** — `:354` `:152` `:647` `:684` `:688` 확인 ✅. **다만 ② §7 체크리스트는 12조항이고 ④ 는 2개만 이행** — "② 계약 이행" 표현은 과장.
+- **마이그레이션 `0015`** — 리뷰 시점(2026-08-31 오전)에는 `0014_market_pulse_intraday.sql` 까지 존재 · `0015` 비어 있음 ✅. **같은 날 오후 스펙 ② 구현이 `0015_capital_structure.sql` 로 점유했다 — ④ 는 `0016` 으로 밀렸다** (문서 전체 반영 완료). `schema_version` 은 ④ 가 올리지 않는다는 조항이 그대로라 값 변경은 없다.
+- **`schema_version` 미상향 · `VITE_APP_MIN_SCHEMA_VERSION` 6 유지 · positions/watchlist 폴링 불변 · GUI 전용 편집 · GUI ⊇ 웹** — 전부 정합 ✅
+- **§4.4 현금 현물만 · DOWNTREND 게이트** — `apply-plan.mjs:72` 유지 ✅ · ④ 가 완화하는 지점 없음
 
 ---
 

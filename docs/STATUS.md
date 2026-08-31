@@ -66,17 +66,28 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ④ 다전략 구조 — 진행 중 (2026-08-31 · 4회차 리뷰 대기 · **코드 변경 없음**)
+### 스펙 ② 자금 구조 — **구현 완료 · 리뷰 승인** (2026-08-31 · 커밋 안 됨)
+
+스펙 [`WORK-2026-08-26-strategy-engine-02-capital-structure.md`](WORK-2026-08-26-strategy-engine-02-capital-structure.md) §16. **승인만 되고 2026-08-31 까지 구현이 0줄이던 것을 이날 코드로 내렸다.** 10파일 · 마이그레이션 `0015_capital_structure.sql` 신설 (`settings.core_pct`·`satellite_pct` · `positions.capital_bucket` · `schema_version=15` · **`replica identity full` 미부여**). 검증(오케스트레이터 독립 실행): `test-gate` **206건** · `test-supabase-mirror` **419건** 통과 · 변이 테스트 3종으로 신규 테스트 비동어반복 확인.
+
+**리뷰 차단 1건 → 수정 완료.** `engine/mirror/map.mjs` 신규 컬럼 3개에 `schemaVersion` 가드가 없어 0015 미적용 DB 에서 `drainOnce` settings upsert 가 PGRST204 로 던지면 **`state.slots.settings = null` 에 도달 못 해 슬롯이 영원히 안 비워지고** 그 아래 positions·orders·fills·daemon_logs 가 세션 내내 멈춘다. **하트비트는 이미 나간 뒤라 감시자 v7·v8 이 안 울고 웹은 "데몬 정상" 을 띄운다.** 매매는 무사하고 잃는 것은 원격 감시의 진실성 — v9(`watchlist.last_price`)에서 밟았던 축을 자금 데이터 쪽이 다시 밟은 것이라 **같은 형태의 가드**(`CAPITAL_SCHEMA_VERSION = 15` · 기본값 0 = 필드 제외)로 닫았다.
+
+**③ 이 이어받을 리뷰 권고 4건 + 사후 승인 1건은 §16.3 에 잠갔다** (③-1 상한 비대칭 이중 계상 · ③-2 fallback fail-open · ③-3 pid lock read-only · ③-4 문서 정합). 개발자 신고 스펙 이탈 8건은 전부 수용 — 단 `.claude/agents/trade-strategist.md` 수정은 §13 상 월권이라 **③ 착수 시 `trading-planner` 가 함께 사후 승인한다** (2026-08-31 사용자 결정).
+
+---
+
+### 스펙 ④ 다전략 구조 — 4회차 리뷰 **반환** · 트랙 순서 전환 (2026-08-31 · **코드 변경 없음**)
 
 스펙 [`WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md) (약 1450줄). 전략 엔진 5단계 중 **④ 다전략 구조** — `settings` 복수화 · 후보당 전략 배정 (`plan.candidates[].strategyKey`) · 진입 당시 전략 유지 실현 (SystemDesign §5.2.1) · GUI 새틀라이트 배열 편집. **네 라운드 · 아직 승인 전** — 1회차(차단 6·권고 5) → 2회차 개정(차단 7·권고 2 · 1회차 4건 해결·3건 새 결함) → 3회차 개정(차단 6·권고 4 · 파생 결함 유입) → **4회차 개정 완료 · 리뷰 대기**. 4회차 규율: **"인용 함수·라인번호·상수값은 grep 매치 후 심는다"** — 3회차가 `sendKakao` (실제 `sendText`) · `take_profit_1_pct=0` (0006 CHECK `>0`) 재발한 축을 헤더에 잠갔다. 반영 지점: D1 §3.3 시딩값 `0.01` · D2 §12 불변식 5 필드명 `plan.capitalPlan.baseEquityKRW` 통일 · D3 §6.1 wrapper 대상 `sendText` · D4 §7.2 배정 절차 (종목 순회 · 첫 통과 전략의 파라미터로 embedded 계산) · D5 §5.2 절차 6 `core-monthly-factor` 필터 (이중 방어) · D6 §8.3 ② §647·§684 부등식 실구현 (④ 가 `baseEquityKRW` 이행 · ② 재개정 아님). ③④ 계약 정합: `settings.<regime>_strategy_keys` 는 **새틀라이트 우선순위 목록** · 코어 후보 `strategyKey` 는 ③ 소유 상수 `'core-monthly-factor'` 로 고정 · ④ 마이그레이션 `0015` 에 상수 시딩 (0006 이 안 시딩). **다음 세션 진입점은 `code-reviewer` 4회차 리뷰**. commit pending.
 
 
-### 스펙 ③ 월간 트랙 — 승인 완료 · 아카이브 (2026-08-30 · **코드 변경 없음**)
+**이번 리뷰가 바꾼 것은 ④ 가 아니라 트랙 순서다.** `code-reviewer` 4회차 = **차단 14건 · 권고 6건 · 반환**. 차단 추이 **6 → 7 → 6 → 14** 로 수렴하지 않은 원인이 실측으로 확정됐다 — **② 자금 구조와 ③ 월간 트랙은 승인만 됐고 코드가 0줄이다** (`capitalPlan|capitalBucket|coreBudgetKRW|forcedRebalance` → 0건 · `core-monthly-factor|isMonthlyTriggerDay` → 0건). ④ 차단 중 최소 4건이 여기서 직접 파생한다 (`plan.capitalPlan.baseEquityKRW =` 는 객체 부재로 TypeError · ② §647 부등식은 `?? 0` 이라 항상 참 · §7.2 코어 분기는 `capitalBucket` 부재로 항상 빈 배열).
 
-스펙 [`archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) (1053줄). 전략 엔진 트랙 5단계 스펙 중 **③(월간 트랙)** — 팩터 스코어링 · 고정 유니버스 · 월경계 트리거 · `holdingDays>5` 코어 예외 · 아카이빙. **한 세션에 5 라운드** — 초안 → 1회차 리뷰(차단 5·권고 3) → 2회차 개정(오케스트레이터 직접 · 4건 실수 실현) → 2회차 리뷰(차단 7·권고 3·승인 불가) → **3회차 개정 `trading-planner` 담당** (890→1053줄 · 220 삽입) → 3회차 리뷰 **승인** (차단 0 · 권고 3 참조번호 정정). 판단 4자리 근거는 스펙 안에 잠겼다 — **C1 pid lock 안 A** (`engine/daemonPid.mjs` 유일 소유자 신설 · 30분 상한 · 재배치 비대칭 안전성) · **C5** `capitalPlan.forcedRebalance` 는 ③ 안에서 정의 (② §7-A L629~666 unknown 필드 거부 조항 없음 실측) · **C6 block 격상 apply-plan 안 (b)** (계획 통과 + 카톡 알림 · 거부하면 새틀라이트까지 잃는 안전 축 초과 반응 방지) · **B-1 조합 시나리오** (마스터 실패 + 코어 lastPrice stale 동시 시 ② §11-B-1-fc 축 우선 · 두 warnings 공존). test-gate 6 케이스 신설 (G-M10b·G-M19~G-M23) · `engine/daemonPid.mjs` 배정 신설.
+**사용자 결정 (2026-08-31): ② → ③ → ④ 순서.** ②·③ 스펙을 `docs/archive/` 에서 `docs/` 로 되돌리고 상태를 `구현 대기` 로 바꿨다. **승인된 스펙을 구현 전에 아카이브로 옮긴 것이 이 사고의 원인** — 워크플로우 D 5번의 "작업이 끝나면" 은 승인이 아니라 구현·리뷰·커밋까지를 뜻한다 (CLAUDE.md 헤더에 잠갔다).
 
+**함께 결정: `rollover-lines.mjs` 전략별 재배치 확장을 ④ 범위에 편입.** 리뷰 `stoploss:` 등급 1건 — `grep -c strategy scripts/rollover-lines.mjs` → **0** 이라 익일 재배치가 서로 다른 전략의 embedded 손절·익절을 **국면 파라미터로 전부 덮어쓴다.** ④ 가 §5.2.1 "진입 당시 전략 유지" 의 실현 메커니즘이라 선언한 축이 하루 만에 깨지는 자리다.
 
-
+리뷰 원문 14+6건은 스펙 **§18** 에 전문 보존 (D4 실행 불가 6건 · 실측 전제 파손 3건 · fail-open 방향 5건 · 4회차 반영 검증표 D1~D6·P1~P4).
 
 ## 면책
 
