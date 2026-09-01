@@ -65,6 +65,21 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 스펙 ④ 다전략 구조 — **5회차 개정 + 리뷰 반환 · 6회차 개정 대기** (2026-09-01)
+
+스펙 [`WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md) §19 (5회차 리뷰 원문) · §18 (4회차 리뷰 원문 · 그대로 보존). **차단 수렴 처음으로 감소 방향** — 1회차 6 → 2회차 6 → 3회차 7 → 4회차 14 → **5회차 3**. 남은 3건은 전부 스펙 문서만 손보면 되는 얇은 개정.
+
+**5회차 개정 (`trading-planner`).** 4회차의 D4 (§7.2 배정 절차 실행 불가 · 순환) · D6 (fail-open) · `stoploss:` 등급 rollover 축을 모두 열었다. **X1** — 배정 술어에서 `evaluateEntry` 를 뺐다. 새로 신설한 `matchesStrategy()` 순수 술어는 전략 사전 필터 (`active`·`allowed_regimes`·코어 배제) 만 본다. embedded 값 계산은 배정 확정 후 `planCandidate` 가 소유. `evaluateEntry` 4인자 시그니처 그대로 유지 (§6.5 확장 취소). **X5** — ② 구현 완료로 `capitalPlan.coreBudgetKRW`·`satelliteBudgetKRW` 를 필수 필드로 잠글 수 있게 됐다. 부재/음수/non-finite → exit 1. **X8 (§11 신설)** — `rolloverParamsFor()` 3층 fallback (전략 조회 → 국면 fallback + 경고 → 유효성 실패 시 기존 값 유지). 코어 가드는 ③ 이 `rollover-lines.mjs:213~215` 에 이미 심었으므로 새틀라이트만 다뤘다. `strategies` 로드 실패 시 exit 하지 않고 fallback + 카톡 (exit 하면 손절선 재배치 자체가 멈춰 갭 대응 불가). **실측 정정 다수** — `floorToTick/ceilToTick` 방향 (X2) · conviction 하드코딩 (X4) · `held` Set 이미 존재 · `apply-plan` 옵셔널 가드 이미 존재 · `seed-strategies` 의 `core_pct/satellite_pct=0` (예시 40/60 은 허구 · R-4) 등.
+
+**5회차 리뷰 반환 (`code-reviewer`) — 차단 3건.** 전부 스펙 문서만 손보면 되는 소규모 개정:
+- **C1 (`bug:`)** `strategyToParams` 재사용 지시 실행 불가 — `engine/daemon.mjs:395` 함수 정의 후 **미export** 라 `build-plan.mjs`·`rollover-lines.mjs` 에서 import 시 SyntaxError. §14 배정표에 `engine/state.mjs` 이관·export 조항 추가 필요.
+- **C2 (`bug:`)** conviction 정렬 상충 — §6.2 L722 "conviction 순서 정렬" 이 §7.2 X4 "conviction 은 정렬 키가 아님 (전 후보 `MEDIUM` 하드코딩)" 과 정면 상충. §6.2 절차 1 을 "입력 순서 그대로" 로 정정.
+- **C3 (`bug?:`)** §8.3 X5 "신설" 이 실측 강한 검증을 덮어씀 — `apply-plan.mjs:274~368` `validateCapitalPlan` + L342~355 산술 정합 재계산 + L362·L467 부등식이 **이미 있다.** 스펙대로 구현하면 `unsetFallback` 분기·산술 정합 검증이 유실 위험. "신설" 대신 "실측 함수의 어느 라인이 `?? 0` fail-open 대상인지 지목" 으로 재작성.
+
+**인정된 개선점 (리뷰어):** D4 순환은 `matchesStrategy` 순수 술어로 깔끔히 풀림 · D6 fail-open 은 `?? 0` 제거 방향 정확 · §11 rollover 3층 fallback + 코어 선행 가드 존중 정확. **다음 세션에서 6회차 개정 재개** (`trading-planner`).
+
+---
+
 ### 스펙 ③ 월간 트랙 — **종결 · 리뷰 3회차 차단 0 통과** (2026-09-01 · `9d8986f` + `ecf45e1`)
 
 스펙 [`archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) §16(리뷰 원문) · §17(5회차 개정). **리뷰 3회차를 거쳐 닫았다** — 1회차 차단 7 · 권고 7 반환 → 5회차 개정 → 2회차 차단 1 → **3회차 차단 0.**
@@ -82,15 +97,6 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **검증:** `test-gate` **269건 / 실패 0**(기준선 244 · +25) · `test-supabase-mirror` **419건 / 0 실패** · GUI 빌드 2종 (오케스트레이터 독립 재실행). **동어반복 방지 관측** — G-M35(현행 코드가 편성 락을 무시하고 실제로 데몬을 spawn), G-M4b(코어 손절 -8% → -3.95%), G-M42(본전 상향 + 트레일링 동시 발화), G-M44 위치 변이(가드를 앞에 두니 코어 손절이 삼켜짐).
 
 **미완·부채:** §9 월중 배율 축소 매도 미배선(**Y-2**) · `forcedRebalance` 스냅샷 미대조(**Y-6** · ⚠️ 장전 브리핑 재개 선결) · `plan.warnings[] block` 런타임 소비자 0건(**Y-7** · ③ 이 만든 결함 아님) · 장후 정산 자동화(**Y-5** · 사용자 승인 2026-09-01 · 별도 스펙).
----
-
-### 스펙 ② 자금 구조 — **구현 완료 · 리뷰 승인 · 커밋** (2026-08-31 · `2b95af9`)
-
-스펙 [`WORK-2026-08-26-strategy-engine-02-capital-structure.md`](archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md) §16. **승인만 되고 2026-08-31 까지 구현이 0줄이던 것을 이날 코드로 내렸다.** 10파일 · 마이그레이션 `0015_capital_structure.sql` 신설 (`settings.core_pct`·`satellite_pct` · `positions.capital_bucket` · `schema_version=15` · **`replica identity full` 미부여**). 검증: `test-gate` **206건** · `test-supabase-mirror` **419건** 통과 · 변이 테스트 3종으로 신규 테스트 비동어반복 확인.
-
-**리뷰 차단 1건 → 수정 완료.** `engine/mirror/map.mjs` 신규 컬럼 3개에 `schemaVersion` 가드가 없어 0015 미적용 DB 에서 `drainOnce` settings upsert 가 PGRST204 로 던지면 **`state.slots.settings = null` 에 도달 못 해 슬롯이 영원히 안 비워지고** 그 아래 positions·orders·fills·daemon_logs 가 세션 내내 멈춘다. **하트비트는 이미 나간 뒤라 감시자 v7·v8 이 안 울고 웹은 "데몬 정상" 을 띄운다.** 매매는 무사하고 잃는 것은 원격 감시의 진실성 — v9(`watchlist.last_price`)에서 밟았던 축을 자금 데이터 쪽이 다시 밟은 것이라 **같은 형태의 가드**(`CAPITAL_SCHEMA_VERSION = 15` · 기본값 0 = 필드 제외)로 닫았다.
-
-**③ 이 이어받은 리뷰 권고 4건 + 사후 승인 1건은 §16.3 에 잠갔고, ③ 4회차 개정이 전부 처리했다** (③-1 상한 비대칭 · ③-2 fallback fail-open · ③-3 pid lock read-only · ③-4 문서 정합 · ③-5 사후 승인).
 
 ## 면책
 

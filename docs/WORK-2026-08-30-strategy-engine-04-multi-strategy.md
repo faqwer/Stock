@@ -1,9 +1,9 @@
-# 스펙 ④ — 다전략 구조 (`settings` 복수화 · 후보당 전략 배정 · 진입 당시 전략 유지 · GUI 전략 편집)
+# 스펙 ④ — 다전략 구조 (`settings` 복수화 · 후보당 전략 배정 · 진입 당시 전략 유지 · GUI 전략 편집 · **rollover 전략 보존**)
 
-**상태:** `보류` — 4회차 리뷰 **반환** (2026-08-31 · 차단 14건 · 권고 6건). **②·③ 구현 완료 후 5회차 개정으로 재개한다** (2026-08-31 사용자 결정). 리뷰 원문 · 개정 지시는 §18.
-**담당:** `trading-planner` (스펙) · `trading-engineer` (엔진) · `dashboard-designer` (GUI) · `code-reviewer` (리뷰)
-**성격:** 스키마 + 리스크 로직 + GUI (워크플로우 D)
-**5단계 트랙:** ①=지표 · ②=자금 · ③=월간 · **④=다전략 구조** · ⑤=일간
+**상태:** `5회차 리뷰 반환 · 6회차 개정 대기` — 5회차 리뷰 결과 (2026-09-01 · `code-reviewer`): **차단 3건 · 권고 5건 · 승인 불가**. 차단 수렴 처음으로 감소 방향 (4회차 14 → 5회차 3). 남은 3건은 전부 스펙 문서만 손보면 되는 얇은 개정. 5회차 리뷰 원문은 §19 · 4회차 리뷰 원문은 §18 (둘 다 보존). ②·③ 은 구현·리뷰·아카이브 완료 상태에서 착수.
+**담당:** `trading-planner` (스펙) · `trading-engineer` (엔진 + rollover) · `dashboard-designer` (GUI) · `code-reviewer` (리뷰)
+**성격:** 스키마 + 리스크 로직 + GUI + **rollover 재배치 규약** (워크플로우 D)
+**5단계 트랙:** ①=지표 · ②=자금 · ③=월간 · **④=다전략 구조 + rollover 전략 보존** · ⑤=일간
 
 ## 개정 규율 (4회차 신설)
 
@@ -11,6 +11,22 @@
 
 ## 개정 이력
 
+- **5회차 (2026-09-01 · planner)** — `code-reviewer` 4회차 반환 (차단 14건 · 권고 6건 · 승인 불가) 반영. 이번 개정은 **② · ③ 구현 완료 후 실측** 상태에서 착수 (`grep -rn "capitalPlan" engine/ scripts/` 매치 존재 · `rollover-lines.mjs:207` 코어 선행 가드 실존 확인). **사용자 결정 (2026-08-31): rollover 전략 보존을 ④ 범위에 편입** (R-3).
+  - **X1** — §7.2 **전면 재작성** (D4 순환 해소). 3회차·4회차가 "종목 단위 순회 → 첫 통과 전략" 을 반복 지시했으나 `evaluateEntry` 가 요구하는 `entry.splits[0]`·`minPrice`·`maxPrice`·`budgetKRW` 자체가 "배정된 전략 파라미터로 계산" 되는 순환이라 실행 불가. 5회차는 **전략 배정을 `evaluateEntry` 에서 분리** — 배정은 순수 술어 `matchesStrategy(candidate, strategy)` (전략 사전 필터: `allowed_regimes` · 코어 상수 배제만) 로 하고, embedded 값 계산 (§7.2 절차 5) 은 배정 확정 후 `planCandidate` 가 소유한다. **`evaluateEntry` 는 tick 시점 진입 게이트 (전략 무관)** 로 그대로 두고 시그니처 확장 (§6.5) 을 취소한다. B-1·B-2·B-3 (포트폴리오 게이트 이중) 이 함께 해소.
+  - **X2** — §7.2 호가단위 방향 정정 (B-4). 스펙 `round()` → 실측 `build-plan.mjs:237~239` `floorToTick(손절) · ceilToTick(익절)` 로 통일. `round` 로 쓰면 손절이 한 틱 위·익절이 한 틱 아래에 놓여 진입 즉시 체결 방향으로 밀린다.
+  - **X3** — §7.2 `take_profit_2_pct` null 처리 (B-5). 코어 상수 `take_profit_2_pct = null` 이 apply-plan (`sellPctOfPosition` 합계 100 요구) 을 거부시키는 문제. **tp2 는 새틀라이트 전략에서 필수 · 코어 후보는 tp2 자체가 없다** (기존 `build-plan.mjs::planCoreCandidate` 흐름 유지 · 코어는 `takeProfit` 배열이 비어 있음). ④ 시딩 상수도 `take_profit_2_pct: 0.01` 로 잠근다 (실질 미소비 · 스키마 CHECK 통과용).
+  - **X4** — §7.2 정렬 규약 정정 (B-6). "conviction 순서 정렬" 이 실측 `build-plan.mjs:291` `conviction: 'MEDIUM'` 하드코딩과 어긋난다. **"입력 순서 = 배정 순서"** 로 다시 쓰고 §6.2 초과 처리 절차도 통일 (스크리너 입력 순서 · 재정렬 없음).
+  - **X5** — §8.3 D6 **fail-closed 정정** (B-10). `?? 0` fail-open 을 제거. ② 구현이 이미 있으므로 `plan.capitalPlan.coreBudgetKRW`·`satelliteBudgetKRW` 를 **필수 필드로 잠근다** — 부재 시 exit 1. 값을 조작해야만 검증이 도달하는 vacuous 상태를 해소.
+  - **X6** — §3.3 CHECK 정정 (B-14). `array_length(x, 1) >= 1` 은 빈 배열에서 NULL → CHECK 통과. **`coalesce(array_length(x, 1), 0) >= 1`** 로 잠근다 (3벌 전부).
+  - **X7** — §7 시딩 조항 (B-8). `core-monthly-factor` 를 `0016` 마이그레이션에만 시딩하면 `apply-plan.mjs §8.2` FK 가 읽는 **로컬 `state/strategies.json`** 은 비어 있다. 실측 (`engine/mirror/index.mjs` · `map.mjs`) 미러는 push 전용 · `.select(` 0건. **`scripts/seed-strategies.mjs::STRATEGIES` 상수에도 시딩** 조항 신설 (§14 배정표에 명시).
+  - **X8** — §11 (신설) **rollover 전략 보존 규약** (B-9 · R-3 · 사용자 결정으로 ④ 범위 편입). 실측 (`scripts/rollover-lines.mjs:207~215`) 코어 선행 가드는 ③ 이 이미 넣었음 · **새틀라이트 쪽만 ④ 소유**. `positions[].strategy_key` 로 `strategies[key]` 조회 → 그 전략의 `stop_loss_pct`·`take_profit_1_pct`·`trailing_stop_pct` 로 재계산. 손절선 **상향만 허용·하향 금지** (운영규칙 2) 그대로. `strategy_key` 부재 (옛 포지션) · strategies 조회 실패 시 fail-safe 승계 (기존 국면값 유지 + 경고 로그).
+  - **X9** — §12 불변식 18 신설 — **rollover 재배치는 진입 당시 `strategy_key` 를 원천으로 삼는다** (SystemDesign §5.2.1 의 rollover 축 실현 메커니즘). 이 축이 없으면 §5.2.1 이 하루 만에 깨진다 (B-9 재발 방지).
+  - **X10** — §6.5 `evaluateEntry` 시그니처 확장 **취소** (X1 부수 · 순환 원인). 4회차 §6.5 의 5번째 인자 `candidateStrategyParams` 는 §7.2 순환의 발단이었다. `evaluateEntry` 는 §7.2 배정 결과 (`c.stopLoss`·`c.takeProfit`·`c.budgetKRW` embedded 값) 만 소비하며 시그니처 4인자 그대로 유지. 이렇게 하면 §6.5 는 삭제 대신 "시그니처 변경 없음" 으로 남고, `daemon.mjs:622` (§7.4) 도 `resolveParamsForCandidate` 를 부르지 않는다. §7.4 도 함께 취소.
+  - **B-7·B-11·B-12·B-13 실측 결과** — 스펙 표현만 어긋난 조항으로 확인 (§18.2 인용 지점에 코드 실측 주석 추가):
+    - **B-7** (`plan.capitalPlan` 부재로 TypeError) → ② 구현 완료로 자동 해소 · 스펙 인용 표현 유지
+    - **B-11·B-12** (fallback try/catch·`maxPositions:0` 부재) → 실측 `engine/daemon.mjs:428~432` 이미 try/catch · `paramsFor('DOWNTREND')` = `{ maxPositions: 0, allowNewEntry: false, ...}` 정합. 스펙은 이 두 정합을 인용 정확도 축 (개정 규율 1) 으로 명시만 강화.
+    - **B-13** (apply-plan `plan.candidates.reduce` 무가드) → 실측 `apply-plan.mjs:80·588·643` 이미 `plan.candidates?.length ?? 0` 옵셔널 가드. 스펙 §8.3 예시 코드도 이 패턴을 따라 개정.
+  - **권고 6건 처리** — R-1 (P3 wrapper warning 승계 되돌림 · 소비자 0건 실측) · R-2 (§10.4 D5 정당화 근거만 정정) · R-3 (§11 신설 · X8) · R-4 (§4.1 실재하지 않는 필드 예시 삭제) · R-5 (§3.1 default 통일) · R-6 (§9.1 라벨 문구 고정 · 총계 정정)
 - **4회차 (2026-08-30 · planner)** — `code-reviewer` 3회차 반환 (차단 6건 · 권고 4건 · 승인 불가) 반영. 개정 규율 (인용 = grep 매치) 신설. 3회차가 방향은 옳게 잡았으나 실측 부재로 파생 결함이 남았다:
   - **D1** — §3.3 §7 (L322~324) 코어 상수 시딩 CHECK 위반 정정. 실측 (`0006_strategies_and_settings.sql:48·50`): `take_profit_1_pct > 0` · `trailing_stop_pct > 0` CHECK 존재 → 시딩값 `0` 은 마이그레이션 실행 즉시 exit → apply-plan §8.2 FK 검증에서 코어 후보 전부 exit 1. **(a) 안 채택** — 극소 양수 `0.01` 시딩 (스키마 안정 · 코어는 embedded 값 우선이라 실질 소비 없음 · §1.5 §3.3 주석에 실질 미소비 명시). (b) 안 (0006 CHECK 완화) 반려 사유: 규모 크고 다른 소비자 위험.
   - **D2** — §12 불변식 5 잔재 정정. 3회차 D3 가 `plan.baseEquityKRW` (탑레벨) → `plan.capitalPlan.baseEquityKRW` 로 §6.2 §8.3 §14 통일했으나 §12 불변식 5 (L1146) 한 곳만 놓침. **한 줄 정정** — 불변식 5 를 `plan.capitalPlan.baseEquityKRW` 로 통일.
@@ -189,26 +205,36 @@ on conflict (strategy_key) do nothing;
 
 ## 2. 실측 결과 (착수 전 전제 확인 · CLAUDE.md 함정 항목)
 
-**리뷰어가 "maxPrice 는 build-plan 이 100% 채운다" 를 룰 경로에서만 참으로 판정한 사건 반복 방지.** ④ 착수 전 실측한 지점:
+**5회차 착수 시점 재확인 (2026-09-01 · ②·③ 구현·아카이브 완료 상태):**
 
-| 지점 | 실측 결과 | ④ 에 미치는 영향 |
+| 지점 | 실측 결과 (5회차 재확인) | ④ 에 미치는 영향 |
 |---|---|---|
-| `engine/state.mjs:135` `resolveActiveStrategy` | 단일 `{strategy, key, warning}` 반환 · 국면당 `<regime>_strategy_key` 1개 조회 | **§3 복수화 대상** |
-| `supabase/migrations/0006_strategies_and_settings.sql:83-85` `settings` 3컬럼 | `text not null references strategies(strategy_key)` | **§4.1 마이그레이션 대상** |
-| `engine/daemon.mjs:418` `currentRegimeParams` | `resolveActiveStrategy` → `strategy` → `paramsFor(regime)` fallback | **§5 복수화 대상 · fail-closed 유지** |
-| `engine/daemon.mjs:622` `evaluateEntry(c, q.price, portfolio, regimeParams)` | `regimeParams` 하나가 모든 후보에 적용 | **§6 시그니처 확장 대상** |
-| `engine/daemon.mjs:655` `strategy_key: activeStrategyKey` | **모든 진입 포지션이 tick 시점 활성 전략 1개로 태그** | **§7 후보 배정 규약 대상 (핵심)** |
-| `scripts/build-plan.mjs:244·256` `strategyTag` | **후보에 `strategyTag`(사람 문자열) 만 있고 `strategyKey`(FK) 는 없다** | **§7 후보 스키마 확장 대상** |
-| `scripts/apply-plan.mjs` 후보 검증 | `strategyKey` 필드 검증 없음 | **§8 검증 확장 대상** |
-| `scripts/rollover-lines.mjs:178` `holdingDays > 5` | 포지션 단위 룰 (전략 무관) | ③ §8 코어 예외만 적용 · **④ 확장 없음** |
-| `gui/renderer/src/App.tsx:278` "운용 원칙 · 전략 관리" 탭 | 이미 존재 · `StrategiesView` 컴포넌트 · GUI 전용 | **§10 이 탭 안에서 확장** |
-| `gui/renderer/src/hooks/useStrategies.ts:33` `Mapping` shape | `<regime>_strategy_key: string` 3개 필드 | **§10.1 shape 확장 대상** |
-| `gui/main/strategyFile.ts:244` `validateMapping` | 단일 key 검증 | **§10.2 검증 로직 확장 대상** |
+| `engine/state.mjs::resolveActiveStrategy` | 단일 `{strategy, key, warning}` 반환 · 국면당 `<regime>_strategy_key` 1개 조회 | **§3 복수화 대상** |
+| `engine/daemon.mjs:418~433` `currentRegimeParams` | 이미 `try/catch` 로 `paramsFor` throw 를 잡음 · `paramsFor('DOWNTREND')` = `{ maxPositions: 0, allowNewEntry: false, ... }` 정합 | **B-11·B-12 는 스펙 표현 오류 · 코드는 정합** |
+| `engine/daemon.mjs:666` `strategy_key: activeStrategyKey` | **모든 진입 포지션이 tick 시점 활성 전략 1개로 태그** · 코드 주석 (L658~665) 이 "④ 가 전략 시딩과 함께 여는 지점" 임을 명시 | **§7.5 후보 배정 규약 대상 (핵심)** |
+| `engine/risk.mjs:318~348` `evaluateEntry` | 6개 게이트 (allowNewEntry · maxPositions · 중복보유 · price 유한 · min/max 창 · mode 트리거) · **전부 전략 무관** · `entry.splits[0]`·`entry.minPrice`·`entry.maxPrice`·`budgetKRW` 를 embedded 값으로 소비 | **X1: `evaluateEntry` 를 배정에 쓰지 않는다 (순환 원인)** · §6.5 시그니처 확장 취소 |
+| `scripts/build-plan.mjs::planCandidate` (L196~) | 이미 `strategyKey`·`capitalBucket` 을 인자로 받음 · `capitalBucket` default `'satellite'` · 호가 `floorToTick(손절)` / `ceilToTick(익절)` 사용 (L237~239) · `strategyKey` 필수 필드 검증 (L211~213) | **§7.1 후보 스키마 확장은 완료 · §7.2 는 배정 알고리즘 신설** |
+| `scripts/build-plan.mjs:291` `conviction: 'MEDIUM'` 하드코딩 | 전 후보에 동일값 · **"conviction 순서 정렬" 근거 없음** | **X4: §6.2·§7.2 "입력 순서 = 배정 순서"** |
+| `scripts/build-plan.mjs:769` `held = new Set(...)` | 이미 중복보유 검사가 있음 · `evaluateEntry` 의 중복보유 게이트와 이중 | **§7.2 배정 술어에서 포트폴리오 게이트 전체 제외 (build-plan 안에서 이미 잡힘)** |
+| `scripts/apply-plan.mjs:80·588·643` `plan.candidates?.length ?? 0` | 이미 옵셔널 가드 패턴 사용 중 | **B-13 은 스펙 표현 오류 · 코드는 정합. §8.3 예시도 이 패턴으로 정정** |
+| `scripts/apply-plan.mjs:277` `factor` 축소 | `for c of plan.candidates { c.budgetKRW = floor(c.budgetKRW × factor) }` | **§6.2 검증 순서 (D7) 그대로 유지** |
+| `scripts/rollover-lines.mjs:213~215` 코어 선행 가드 | `if (pos.capitalBucket === 'core') return { ...pos, rolloverChanges: ['코어 — 라인 재배치 없음'] }` · **③ §4.5.1 로 이미 코드에 존재** | **§11 (신설): 새틀라이트 쪽만 ④ 소유** |
+| `scripts/rollover-lines.mjs:131·239·252` `params = regime.params` | 새틀라이트 재배치가 **국면 파라미터** 로 손절·익절 재계산 · `strategy_key` 조회 0건 (`grep "strategy"` = 0) | **X8: §11 새틀라이트 재배치를 진입 당시 `strategy_key` 원천으로 전환** |
+| `scripts/seed-strategies.mjs::STRATEGIES` (L26~69) | 3전략 (`default-uptrend`·`default-sideways`·`default-correction`) 만 시딩 · **`core-monthly-factor` 없음** | **X7: ④ 가 이 상수에 시딩 추가 · §14 배정표 명시** |
+| `scripts/seed-strategies.mjs::SETTINGS` (L72~83) | 이미 `core_pct: 0`·`satellite_pct: 0` 포함 (② 구현 완료) · `<regime>_strategy_keys` 배열 필드는 **없음** | **§4.2 fail-safe 승계 대상** |
+| ② 자금 구조 (`capitalPlan`·`coreBudgetKRW`·`satelliteBudgetKRW`) | grep 매치 존재 (`engine/mirror/map.mjs`·`engine/daemon.mjs`·`scripts/build-plan.mjs`·`apply-plan.mjs`·`core-monthly.mjs`·`settle-day.mjs`) | **B-7 자동 해소** · §8.3 fail-closed 잠금 가능 (X5) |
+| `gui/renderer/src/App.tsx` "운용 원칙 · 전략 관리" 탭 | 이미 존재 · `StrategiesView` 컴포넌트 · GUI 전용 | **§10 이 탭 안에서 확장** |
+| `gui/renderer/src/hooks/useStrategies.ts::Mapping` | `<regime>_strategy_key: string` 3개 필드 | **§10.2 shape 확장 대상** |
+| `gui/main/strategyFile.ts::validateMapping` | 단일 key 검증 | **§10.4 검증 로직 확장 대상** |
+| `engine/notify/kakao.mjs:123` `export async function sendText(...)` | `sendKakao` export 없음 (4회차 D3 정정 유지) | §6.1 `notifyKakaoBlock` wrapper 가 감쌀 대상 |
+| `engine/daemon.mjs:175` `notifySafe` 패턴 | `const notifySafe = (msg) => sendText(msg).catch(() => ({ ok: false }))` | wrapper 도 이 패턴 준수 |
 
-**전제 확증 결과:**
-- 후보 스키마에 `strategyKey` FK 필드가 **없다** — ④ 가 신설. `strategyTag` 는 사람 표시용으로 유지.
-- 진입 시점 `strategy_key` 결정 지점은 `daemon.mjs:655` **한 곳** — 복수화의 핵심 개정 자리.
-- GUI 탭은 이미 존재 · **탭 신설 없이** `StrategiesView` 를 다전략 대응으로 개정한다.
+**전제 확증 결과 (5회차):**
+- 후보 스키마 (`strategyKey`·`capitalBucket`) 는 이미 존재 · **④ 는 배정 알고리즘 (§7.2) 신설**
+- 진입 시점 `strategy_key` 결정 지점은 `daemon.mjs:666` 한 곳 · 이미 tick 활성값을 심고 있음 · **④ 는 후보 배정값 (`c.strategyKey`) 을 심도록 정정**
+- `evaluateEntry` 는 **전략 무관 tick 게이트** · 배정에 쓰지 않는다 (X1 순환 해소의 핵심)
+- **rollover 새틀라이트 재배치가 국면값을 그대로 씀** — SystemDesign §5.2.1 이 하루 만에 깨진다 (§11 신설로 해소)
+- ② 는 이미 코드로 존재 · §8.3 을 fail-closed 로 잠글 수 있는 상태
 
 ---
 
@@ -254,6 +280,8 @@ correction_exposure_pct   numeric not null default 100
 
 ### 3.3 마이그레이션 순서 (기존 데이터 보전)
 
+**§3.1 `not null default` 표기와 이 절 순서의 관계 (5회차 R-5 정정):** §3.1 은 **마이그레이션 완료 후 최종 스키마 shape** · 이 절은 **적용 절차** 다. 절차 1 은 default 없이 add 하고 (기존 행이 이미 있으므로 default 적용 시점을 UPDATE 로 명시적 제어) · 절차 2 가 승계 UPDATE · 절차 3 이 set not null. **적용 후 최종 상태에서 default 는 §3.1 표기값 (5·3·2·100·100·100)** 이 살아 있어야 한다 — 신규 INSERT 경로에서 default 가 없으면 애플리케이션이 값을 명시해야 하는데 그것을 강제할 곳이 없다. 절차 3 이후 절차 4 CHECK 앞에 default 부여를 명시적으로 추가한다.
+
 ```sql
 -- 1. 신규 컬럼 추가 (nullable · default 없이 시작)
 alter table public.settings
@@ -281,26 +309,39 @@ set
   correction_exposure_pct  = coalesce(correction_exposure_pct,  100)
 where id = 1;
 
--- 3. NOT NULL · CHECK 제약 부여 (승계 완료 후)
+-- 3. NOT NULL · default 부여 (승계 완료 후 · 5회차 R-5)
+--    default 는 신규 INSERT 경로에서 필요 (기존 행은 절차 2 UPDATE 로 이미 채워짐).
+--    ⚠️ `strategy_keys` 배열에는 default 를 주지 않는다 — 사용자가 명시적으로 편집해야 하는 필드.
+--       배열 default 를 두면 정책 변경이 조용히 감춰진다.
 alter table public.settings
   alter column uptrend_strategy_keys    set not null,
   alter column sideways_strategy_keys   set not null,
   alter column correction_strategy_keys set not null,
   alter column uptrend_max_positions    set not null,
+  alter column uptrend_max_positions    set default 5,
   alter column sideways_max_positions   set not null,
+  alter column sideways_max_positions   set default 3,
   alter column correction_max_positions set not null,
+  alter column correction_max_positions set default 2,
   alter column uptrend_exposure_pct     set not null,
+  alter column uptrend_exposure_pct     set default 100,
   alter column sideways_exposure_pct    set not null,
-  alter column correction_exposure_pct  set not null;
+  alter column sideways_exposure_pct    set default 100,
+  alter column correction_exposure_pct  set not null,
+  alter column correction_exposure_pct  set default 100;
 
 -- 4. CHECK: 배열 원소는 최소 1개 · max_positions 는 0 이상 · exposure_pct 는 0~100
+--
+-- ⚠️ 5회차 X6 (B-14): `array_length('{}', 1)` 는 **NULL** 을 반환하고 CHECK 는 NULL 을 FALSE 로
+--    보지 않아 통과시킨다. 4회차까지의 `>= 1` 만으로는 빈 배열이 통과했다. `coalesce(..., 0)`
+--    로 NULL 을 0 으로 정규화해 진짜 잠근다. 3벌 전부 동일.
 alter table public.settings
   add constraint uptrend_strategy_keys_nonempty
-    check (array_length(uptrend_strategy_keys, 1) >= 1),
+    check (coalesce(array_length(uptrend_strategy_keys, 1), 0) >= 1),
   add constraint sideways_strategy_keys_nonempty
-    check (array_length(sideways_strategy_keys, 1) >= 1),
+    check (coalesce(array_length(sideways_strategy_keys, 1), 0) >= 1),
   add constraint correction_strategy_keys_nonempty
-    check (array_length(correction_strategy_keys, 1) >= 1),
+    check (coalesce(array_length(correction_strategy_keys, 1), 0) >= 1),
   add constraint uptrend_max_positions_nonneg    check (uptrend_max_positions    >= 0),
   add constraint sideways_max_positions_nonneg   check (sideways_max_positions   >= 0),
   add constraint correction_max_positions_nonneg check (correction_max_positions >= 0),
@@ -407,7 +448,7 @@ drop trigger settings_sync_legacy on public.settings;
 
 ### 4.1 신구 대조
 
-**② 승인 시점:**
+**② 승인 시점 (실측 `scripts/seed-strategies.mjs:72~83` 반영 · 5회차 R-4 정정):**
 ```json
 {
   "settings": {
@@ -415,12 +456,14 @@ drop trigger settings_sync_legacy on public.settings;
     "uptrend_strategy_key": "default-uptrend",
     "sideways_strategy_key": "default-sideways",
     "correction_strategy_key": "default-correction",
-    "core_pct": 40,
-    "satellite_pct": 60,
+    "core_pct": 0,
+    "satellite_pct": 0,
     "updated_at": "2026-08-30T00:00:00.000Z"
   }
 }
 ```
+
+**⚠️ `core_pct: 0`·`satellite_pct: 0` 이 초깃값 (2026-09-01 실측):** 시딩이 자동으로 자금 배분을 바꾸지 않기 위한 ② 안전장치 · 사용자가 GUI 편집 화면 (④ 소유) 에서 설정한다. 4회차까지 예시에 있던 `40/60` 은 실재하지 않는 값이었다 (R-4 정정).
 
 **④ 후:**
 ```json
@@ -436,8 +479,8 @@ drop trigger settings_sync_legacy on public.settings;
     "uptrend_exposure_pct":     100,
     "sideways_exposure_pct":    100,
     "correction_exposure_pct":  100,
-    "core_pct": 40,
-    "satellite_pct": 60,
+    "core_pct": 0,
+    "satellite_pct": 0,
     "updated_at": "2026-08-30T00:00:00.000Z",
     "_legacy": {
       "uptrend_strategy_key":    "default-uptrend",
@@ -510,9 +553,12 @@ resolveActiveStrategies(regime, settings, strategies)
 **옛 `resolveActiveStrategy` 는 유지한다** — 폐기 유예 기간 · 하트비트 표시 (§9) · `paramsFor` fallback 경로가 여전히 참조한다. 옛 함수는 신규 함수의 `list[0]` 을 감싼다.
 
 ```javascript
-// 4회차 P3 정정: list.length > 0 이어도 warnings 첫 원소를 승계.
-// 소비자 (engine/daemon.mjs L419·L1412·L1444) 가 warning 로그 축을 사용 중 —
-// wrapper 가 warnings 를 버리면 배제된 전략의 사유가 로그에 남지 않아 관측 손실.
+// 5회차 R-1 정정: 4회차 P3 (warnings 첫 원소 승계) 되돌림.
+//   실측 (2026-09-01 · engine/daemon.mjs) 소비자 3곳 (:419 fallback 분기만 로그 ·
+//   :1412 `const { key }` · :1444 `const { strategy, key }`) 이 wrapper 반환에서
+//   warning 필드를 destructure 하지 않는다 · 정상 경로 (list.length > 0) 에서
+//   승계할 필요 없음. warnings 는 신규 함수 소비자에게만 유효.
+//   ⑤ 완료 시 wrapper 자체가 삭제 대상이므로 형태를 단순하게 유지.
 export function resolveActiveStrategy(regime, settings, strategies) {
   const r = resolveActiveStrategies(regime, settings, strategies)
   if (r.list.length === 0) {
@@ -521,7 +567,7 @@ export function resolveActiveStrategy(regime, settings, strategies) {
   return {
     strategy: r.list[0].strategy,
     key: r.list[0].key,
-    warning: r.warnings[0] ?? null,  // 4회차 P3: 배제된 전략 사유 첫 건 승계
+    warning: null,  // 5회차 R-1: 정상 경로 승계 없음 (소비자 0건 실측)
   }
 }
 ```
@@ -721,22 +767,22 @@ function strictestOf(list, field) {
 
 `resolveDailyLossLimit` (`daemon.mjs:1439~1452`) 은 이 원천을 그대로 소비 · 로직 변경 없음.
 
-### 6.5 `evaluateEntry` 시그니처 확장 (`engine/risk.mjs`)
+### 6.5 `evaluateEntry` 시그니처 변경 **취소** (5회차 X10)
 
-**② 승인 시점:**
+**5회차 결정:** 4회차의 5번째 인자 (`candidateStrategyParams`) 를 취소 · **시그니처 4인자 그대로 유지**.
+
 ```javascript
-evaluateEntry(candidate, price, portfolio, regimeParams)
+evaluateEntry(candidate, price, portfolio, regimeParams)  // ② 승인 시점 그대로
 ```
 
-**④ 후:**
-```javascript
-evaluateEntry(candidate, price, portfolio, regimeParams, candidateStrategyParams)
-```
+**근거 (X10):**
+- **`evaluateEntry` 는 tick 시점 진입 게이트** — 손절·익절·수량은 이미 후보의 embedded 값 (`entry.splits[0]`·`stopLoss`·`takeProfit`·`budgetKRW`) 에 있고, `evaluateEntry` 는 그것을 **소비** 만 한다 (`risk.mjs:324~348` 실측).
+- 배정된 전략의 파라미터는 §7.2 절차 5 에서 **embedded 값으로 이미 변환** 됐다 · tick 시점에 다시 조회할 필요 없음.
+- 4회차가 `candidateStrategyParams` 를 도입한 것은 §7.2 순환의 발단이었다 (X1 참조). 시그니처를 원상복구하면 순환이 자연 해소된다.
 
-- `regimeParams` (§6.1) 는 포트폴리오 단위 (maxPositions · maxDailyLossPct · allowNewEntry)
-- `candidateStrategyParams` (신설) 는 후보에 배정된 전략의 파라미터 (stop_loss_pct · take_profit_1_pct · trailing_stop_pct · position_size_pct · allow_new_entry)
+**§7.4 (`resolveParamsForCandidate`) 도 취소:** 후보 루프에서 `strategies[c.strategyKey]` 를 재조회하지 않는다. tick 판정 원천은 embedded 값 · SystemDesign §5.2.1 (진입 당시 전략 유지) 도 그것으로 실현된다 (매 tick strategies 조회는 이중 진실).
 
-**결정 지점:** `daemon.mjs:622` 후보 루프 안에서 각 후보의 `strategyKey` 로 `strategies[c.strategyKey]` 를 조회 (§7.4).
+**⚠️ 유일한 예외 — rollover (§11):** 익일 재배치는 embedded 값이 아니라 `positions[].strategy_key` 로 `strategies[key]` 를 조회한다. tick 게이트가 아니라 EOD 배치라 성능 문제 없음.
 
 **Fail-closed:** `candidateStrategyParams === null` 이면 `evaluateEntry` 는 후보 스킵 · `null` 반환 (신규 진입 없음).
 
@@ -768,43 +814,70 @@ evaluateEntry(candidate, price, portfolio, regimeParams, candidateStrategyParams
 - `strategyKey` 는 `apply-plan` 이 검증한다 (§8.2)
 - `strategyTag` 는 검증 대상이 아니다 (사람 표시)
 
-### 7.2 배정 규약 (build-plan.mjs · trade-strategist · 3회차 D5·D6 재작성)
+### 7.2 배정 규약 (build-plan.mjs · trade-strategist · 5회차 X1·X2·X3·X4 재작성)
 
-**`settings.<regime>_strategy_keys` 배열의 재정의 (D5·D6 (a) 안 채택):**
+**`settings.<regime>_strategy_keys` 배열의 재정의:**
 
 이 배열은 **새틀라이트 후보 전략 우선순위 목록** 이다. 코어 후보는 이 배열의 영향을 받지 않는다 (§1.5 참조). 배열 순서 = 우선순위 (사용자 GUI 편집 순서).
 
 **Q: 새틀라이트 종목이 여러 전략 조건을 만족하면 어느 전략에 배정하나?**
 
-**결정론적 규칙 — 우선순위 순서 배타 · 종목 단위 순회 (4회차 D4 재작성 · `capitalBucket !== 'core'` 후보만):**
+**결정론적 규칙 — 우선순위 순서 배타 · 종목 단위 순회 (`capitalBucket !== 'core'` 후보만):**
 
-3회차 스펙은 "전략 순회 → 각 전략마다 후보 배정" 순서였는데 이는 **어느 전략 파라미터로 후보의 embedded 값 (`stopLoss`·`takeProfit`·`positionSizeKRW`) 을 계산할지 미정의**였다. 전략별 `stop_loss_pct` 가 다르면 embedded 값도 달라야 하는데 그 결정 시점이 없어서 build-plan 이 구현 불가. 4회차는 **종목 단위 순회** 로 재작성:
+**5회차 X1 순환 해소:** 3·4회차 스펙은 배정 술어로 `evaluateEntry(candidate, price, portfolio, regimeParams, strategy)` 를 지목했으나 `evaluateEntry` 는 `entry.splits[0]`·`entry.minPrice`·`entry.maxPrice`·`budgetKRW` 를 요구하고, 이 값들은 배정 확정 후 embedded 계산 (아래 절차 5) 대상이라 순환이었다. 또한 `evaluateEntry` 게이트 6종 (`allowNewEntry` · `maxPositions` · 중복보유 · price 유한 · min/max 창 · mode 트리거 · `qty>0`) 은 전부 **전략 무관** 이라 실제로는 모든 후보가 우선순위 1번 전략으로 배정되어 다전략이 no-op 이었다. 5회차는 **`evaluateEntry` 를 배정에 쓰지 않는다** — 배정은 순수 술어 `matchesStrategy(candidate, strategy)` 로 하고, 배정 확정 후 embedded 값을 계산한다.
 
-1. **후보 스코어 · `conviction` 기준 정렬** (기존 build-plan 정렬 그대로) — 배정 순서를 결정론적으로 잠근다.
+**배정 술어 (`matchesStrategy` · 신설 · 전략별 사전 필터):**
+
+```javascript
+// build-plan.mjs 내부 순수 함수 · 후보와 전략을 받아 배정 가능한지 판정
+// ⚠️ 포트폴리오 게이트 (positionsCount·중복보유·allowNewEntry) 는 검사하지 않는다.
+//    · positionsCount·중복보유 는 build-plan.mjs:769 held Set 이 이미 잡음 · 이중 X
+//    · allowNewEntry 는 tick 시점 게이트 (risk.mjs:319) 이지 배정 단계 게이트가 아님
+//      배정 시점에 false 여도 사용자가 GUI 로 켤 수 있고, 계획 파일은 데몬 재기동 후 소비됨
+function matchesStrategy(candidate, strategy, regimeName) {
+  // 1. 전략 자체가 활성이고 이 국면을 허용해야 한다 (resolveActiveStrategies §5.2 가 이미 걸러내지만
+  //    이중 방어 — 국면 전환 사이 창에서 통과할 수 있음)
+  if (strategy.active === false) return false
+  if (!Array.isArray(strategy.allowed_regimes) || !strategy.allowed_regimes.includes(regimeName)) return false
+
+  // 2. 코어 상수는 새틀라이트 배정에 쓰지 않는다 (§1.5 코어 소유권 위반 방지 · §5.2 필터와 이중)
+  if (strategy.strategy_key === 'core-monthly-factor') return false
+
+  // 3. ⑤ 이 도입할 전략별 진입 조건 (팩터·기술적 지표 등) 은 이 지점에서 확장한다.
+  //    ④ 시점은 활성·국면 허용·코어 배제 3종만 · ⑤ 가 확장 · 확장 지점 명시 (백로그 W-2 연결).
+  return true
+}
+```
+
+**절차 (종목 단위 순회):**
+
+1. **입력 순서 = 배정 순서** (X4 정정). `build-plan.mjs:768` 주석 *"입력 순서를 우선순위로 본다 — 재정렬하지 않는다"* 와 정합. `conviction` 은 실측 (`build-plan.mjs:291`) 전 후보 `'MEDIUM'` 하드코딩이라 정렬 키로 쓸 수 없다. 스크리너 (`stock-screener`) 출력 순서가 이미 우선순위.
 2. `assigned = []` · `assignedTickers = new Set()`
 3. `activeStrategies = resolveActiveStrategies(regime, settings, strategies).list` (우선순위 순서)
-4. `satelliteCandidates` 를 정렬 순서로 순회:
-   - `assignedTickers.size >= regimeMaxPositions` 이면 **순회 중단** (국면 상한)
+4. `satelliteCandidates` 를 입력 순서로 순회:
    - `activeStrategies` 를 우선순위 순서로 순회:
-     - `assignedTickers.has(candidate.ticker)` 이면 skip (이미 배정 — 도달 불가지만 방어)
-     - `evaluateEntry(candidate, currentPrice, portfolio, regimeParams, strategy)` 가 truthy 면 (조건 만족):
-       - **embedded 값 계산 (이 전략 파라미터 사용):**
-         - `candidate.stopLoss.price = round(entryPrice × (1 + strategy.stop_loss_pct/100))` (음수 곱 → 진입가 아래)
-         - `candidate.takeProfit[0].price = round(entryPrice × (1 + strategy.take_profit_1_pct/100))`
-         - `candidate.takeProfit[1].price = strategy.take_profit_2_pct ? round(entryPrice × (1 + strategy.take_profit_2_pct/100)) : null`
-         - `candidate.trailingStopPct = strategy.trailing_stop_pct` (매 tick 판정 시 소비)
-         - `candidate.positionSizePct = strategy.position_size_pct` (예산 계산)
-       - `candidate.strategyKey = strategy.strategy_key` (§7.5 진입 시 `positions[].strategy_key` 로 승계)
+     - `matchesStrategy(candidate, strategy, regime.regime)` 가 `true` 면:
+       - `candidate.strategyKey = strategy.strategy_key`
        - `assigned.push(candidate)` · `assignedTickers.add(candidate.ticker)`
        - **첫 통과 전략에서 확정 · 다음 후보로 이동** (같은 종목이 다른 전략으로 재시도되지 않음)
-   - 어떤 전략도 통과 못하면 후보 탈락 (`assigned` 에 안 들어감 · 계획에 포함되지 않음)
-5. 반환: `assigned`
+       - **break** (내부 루프)
+   - 어떤 전략도 통과 못하면 후보 탈락 (`assigned` 에 안 들어감 · 계획에 포함되지 않음 · 로그: `국면 <regime> 활성 전략 <N>개 중 통과 0 · <ticker> 배정 실패`)
+5. **embedded 값 계산 (`planCandidate` 확장 · 배정 확정 후):** 각 배정된 후보에 대해 `strategies[c.strategyKey]` 로 파라미터 조회 · 그 값으로 다음을 계산한다.
+   - `params = strategyToParams(strategies[c.strategyKey])` (기존 `daemon.mjs:395~407` 순수 매핑 재사용 · snake→camel)
+   - **호가단위 방향 (X2 정정 · 실측 `build-plan.mjs:237~239` 그대로):**
+     - `candidate.stopLoss.price = floorToTick(entryPrice × (1 + params.stopLossPct/100), market)` — 손절은 **아래** 로 반올림
+     - `candidate.takeProfit[0].price = ceilToTick(entryPrice × (1 + params.takeProfit1Pct/100), market)` — 익절은 **위** 로 반올림
+     - `candidate.takeProfit[1].price = ceilToTick(entryPrice × (1 + params.takeProfit2Pct/100), market)` (X3: tp2 는 새틀라이트 전략에서 필수 · null 불가)
+   - `candidate.trailingStop.pct = params.trailingStopPct`
+   - `candidate.budgetKRW = Math.floor(baseEquityKRW × params.positionSizePct / 100)`
+   - **부등호 검사 (기존 `planCandidate` 규약 재사용):** `stopPrice < ref < tp1 < tp2` 위반 시 후보 탈락. R:R < `MIN_RISK_REWARD` 도 동일.
 
-**어느 전략 파라미터를 쓰는가 (4회차 D4 결정):** 첫 통과 전략의 파라미터 (`strategy.stop_loss_pct` 등) 로 embedded 값을 계산한다 · 우선순위 상위 전략이 더 넓은 손절폭이면 그 값이 반영된다. `positions[].strategy_key` 는 이 전략의 `strategy_key` 로 잠기며 SystemDesign §5.2.1 (진입 당시 전략 유지) 에 따라 이후 청산까지 이 파라미터 계열이 유지된다.
+**X3 tp2 null 처리:** ④ 시딩 상수 `core-monthly-factor.take_profit_2_pct` 는 스키마 CHECK (`> 0`) 통과용으로 극소 양수 `0.01` 을 유지 · 실질 미소비 (코어는 `planCoreCandidate` 로 별도 편성 · `takeProfit` 배열이 비어 있어 `apply-plan` `sellPctOfPosition` 합계 검증 대상이 아님). **새틀라이트 전략은 tp2 필수** — `null` 이면 apply-plan §8.2 FK 통과해도 `sellPctOfPosition` 합계 100 이 안 맞아 계획 거부. 사용자 GUI 편집 시점 `validateStrategy` (§10.4) 가 새틀라이트 전략에 대해 `take_profit_2_pct > 0` 을 요구한다 (신설 조항).
 
-**구현 지점 (4회차 D4 배정 대상):** `scripts/build-plan.mjs::planCandidate` (또는 후보 편성 마지막 단계) 에서 위 절차 4~5 를 수행. 기존 코드는 후보 하나에 대해 `strategyTag` 만 채우고 embedded 값을 채웠는데, 이제 embedded 값 계산이 **전략 배정 결과에 의존** 하므로 정렬 → 배정 → embedded 계산 순으로 재구성한다.
+**X4 정렬 규약:** 스크리너 입력 순서 그대로. `conviction` 은 전 후보 `'MEDIUM'` 이라 정렬 키가 아니다. §6.2 초과 처리도 같은 순서 (누적 `budgetKRW` 가 상한 초과하는 후보부터 제외).
 
 **§7.2 절차 앞 필터 (§1.5 코어 통과 규약 실현):**
+
 ```javascript
 // build-plan.mjs 후보 편성 단계 · 코어/새틀라이트 분리
 const coreCandidates      = allCandidates.filter((c) => c.capitalBucket === 'core')
@@ -821,7 +894,7 @@ for (const c of coreCandidates) {
 
 // §7.2 우선순위 배타는 satelliteCandidates 에만 적용
 const activeStrategies = resolveActiveStrategies(regime, settings, strategies).list
-const assignedSatellites = assignByPriority(satelliteCandidates, activeStrategies)
+const assignedSatellites = assignByPriority(satelliteCandidates, activeStrategies, regime.regime)
 const finalCandidates = [...coreCandidates, ...assignedSatellites]
 ```
 
@@ -830,6 +903,8 @@ const finalCandidates = [...coreCandidates, ...assignedSatellites]
 - `positions[].stopLoss` · `takeProfit` · `trailingStop` 이 embedded 값이라 한 종목이 두 전략일 수 없음
 - 사용자가 GUI 에서 정한 순서가 우선순위 (자동 점수 시스템 미도입)
 - ③ 아카이브 §315 계약 준수 — 코어 상수는 ④ 가 재배정하지 않는다
+- **`evaluateEntry` 는 tick 시점 게이트 (전략 무관)** · 배정에는 참여하지 않음 (X1 순환 해소)
+- **포트폴리오 게이트 (positionsCount·중복보유·allowNewEntry) 는 배정 술어에 없다** — build-plan 의 `held` Set 과 tick 시점 `evaluateEntry` 가 소유 (이중 방지 · B-3 해소)
 
 ### 7.3 `capitalBucket` 과의 관계 (3회차 D5·D6 재작성)
 
@@ -847,35 +922,21 @@ const finalCandidates = [...coreCandidates, ...assignedSatellites]
 - ❌ 편집 불가: 코어 상수 `'core-monthly-factor'` (③ 소유)
 - ❌ 편집 불가: 코어 자금 배분 `core_pct`·`satellite_pct` (② 소유 · § 별도)
 
-### 7.4 데몬의 후보별 파라미터 조회 (`daemon.mjs:622` 지점)
+### 7.4 데몬의 후보 루프 (`daemon.mjs:622` 지점) **취소** (5회차 X10)
 
-**② 승인 시점:**
+**5회차 결정:** ④ 는 `daemon.mjs` 후보 루프를 개정하지 않는다. § 6.5 시그니처 변경이 취소된 이상 후보별 `strategies` 재조회도 취소.
+
+**② 승인 시점 그대로 유지:**
 ```javascript
 const regimeParams = currentRegimeParams(regime)
-// 후보 루프
 for (const c of candidates) {
   const sig = evaluateEntry(c, q.price, portfolio, regimeParams)
 }
 ```
 
-**④ 후:**
-```javascript
-const regimeParams = currentRegimeParams(regime)  // 포트폴리오 단위 (§6.1)
-// 후보 루프
-for (const c of candidates) {
-  const candidateStrategy = resolveParamsForCandidate(c)
-  if (candidateStrategy === null) {
-    log(`⚠️ 후보 ${c.ticker} 의 strategyKey=${c.strategyKey} 를 strategies 에서 못 찾음 · 스킵`)
-    continue
-  }
-  const sig = evaluateEntry(c, q.price, portfolio, regimeParams, candidateStrategy)
-}
+**근거:** 후보의 embedded 값 (`c.stopLoss`·`c.takeProfit`·`c.trailingStop`·`c.budgetKRW`) 이 §7.2 절차 5 에서 이미 배정된 전략 파라미터로 계산됐다 · tick 시점에 `strategies[c.strategyKey]` 를 다시 조회할 필요 없다. 이중 진실 회피.
 
-function resolveParamsForCandidate(c) {
-  if (typeof c.strategyKey !== 'string') return null  // fail-closed
-  return strategies?.[c.strategyKey] ?? null
-}
-```
+**⚠️ 하지만 §7.5 (`positions[].strategy_key`) 는 여전히 개정 대상** — 진입 시점 `strategy_key` 를 후보 배정값으로 심어야 SystemDesign §5.2.1 이 실현된다. embedded 값은 tick 판정 원천이고, `strategy_key` 는 rollover (§11) · 감사·표시 원천.
 
 ### 7.5 데몬 진입 시점 태그 (`daemon.mjs:655` 지점)
 
@@ -985,32 +1046,49 @@ if (settings && Number.isFinite(baseEquityKRW) && baseEquityKRW > 0) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// 4회차 D6 신설 — ② §647 · §684 부등식 실구현
+// 4회차 D6 → 5회차 X5: fail-closed 정정
 //
 // ② 아카이브가 잠근 두 부등식:
 //   §647: coreBudgetKRW + satelliteBudgetKRW ≤ baseEquityKRW ± 1
 //   §684: Σ candidates[].budgetKRW ≤ baseEquityKRW ± 1
 //
-// ② 아카이브 §620 이 "실구현 없음" 명시. ④ 가 baseEquityKRW 실구현을
-// 이행하는 이상 이 두 부등식 검증도 함께 이행해야 정합 (② 재개정 아님 ·
-// ② 잠근 계약의 ④ 실구현). ② §647·§684 원문 그대로 검증.
+// 5회차 X5: ② 구현이 완료됐다 (`engine/mirror/map.mjs` · `scripts/build-plan.mjs`
+// · `apply-plan.mjs` · `core-monthly.mjs` · `settle-day.mjs` grep 매치 존재).
+// 4회차 D6 이 `?? 0` fail-open 으로 두 필드 부재를 통과시켜 부등식이
+// vacuous (0 + 0 ≤ baseEquityKRW 항상 참) 였다. 5회차는 두 필드를 **필수** 로
+// 잠근다 — 부재 시 exit 1.
 //
 // ± 1 이유 (② §688): 예산은 원 단위 정수 · floor 로 인한 자연 오차 허용.
 // ─────────────────────────────────────────────────────────────────────────
 if (Number.isFinite(baseEquityKRW) && baseEquityKRW > 0) {
-  const coreBudgetKRW      = plan.capitalPlan?.coreBudgetKRW      ?? 0
-  const satelliteBudgetKRW = plan.capitalPlan?.satelliteBudgetKRW ?? 0
+  // 5회차 X5: 필수 필드 잠금 (fail-closed). 부재·이상값 → exit 1.
+  const coreBudgetKRW      = plan.capitalPlan?.coreBudgetKRW
+  const satelliteBudgetKRW = plan.capitalPlan?.satelliteBudgetKRW
 
-  // § 647: coreBudgetKRW + satelliteBudgetKRW ≤ baseEquityKRW ± 1
-  if (coreBudgetKRW + satelliteBudgetKRW > baseEquityKRW + 1) {
-    push(
-      'capitalPlan.baseEquityKRW',
-      `coreBudgetKRW + satelliteBudgetKRW (${coreBudgetKRW + satelliteBudgetKRW}) > baseEquityKRW (${baseEquityKRW}) + 1 · ② §647 위반`,
-    )
+  if (typeof coreBudgetKRW !== 'number' || !Number.isFinite(coreBudgetKRW) || coreBudgetKRW < 0) {
+    push('capitalPlan.coreBudgetKRW', `숫자 · 0 이상 · finite 필수 (현재: ${coreBudgetKRW}) · ② §647 계약`)
+  }
+  if (typeof satelliteBudgetKRW !== 'number' || !Number.isFinite(satelliteBudgetKRW) || satelliteBudgetKRW < 0) {
+    push('capitalPlan.satelliteBudgetKRW', `숫자 · 0 이상 · finite 필수 (현재: ${satelliteBudgetKRW}) · ② §647 계약`)
+  }
+
+  // 위 검증이 통과한 경우에만 부등식 검사 (fail-open 회피 · X5)
+  if (
+    typeof coreBudgetKRW === 'number' && Number.isFinite(coreBudgetKRW) && coreBudgetKRW >= 0 &&
+    typeof satelliteBudgetKRW === 'number' && Number.isFinite(satelliteBudgetKRW) && satelliteBudgetKRW >= 0
+  ) {
+    // § 647: coreBudgetKRW + satelliteBudgetKRW ≤ baseEquityKRW ± 1
+    if (coreBudgetKRW + satelliteBudgetKRW > baseEquityKRW + 1) {
+      push(
+        'capitalPlan.baseEquityKRW',
+        `coreBudgetKRW + satelliteBudgetKRW (${coreBudgetKRW + satelliteBudgetKRW}) > baseEquityKRW (${baseEquityKRW}) + 1 · ② §647 위반`,
+      )
+    }
   }
 
   // § 684: Σ candidates[].budgetKRW ≤ baseEquityKRW ± 1
-  const sumBudget = plan.candidates.reduce((s, c) => s + (c.budgetKRW ?? 0), 0)
+  // (실측 apply-plan.mjs:80·588·643 옵셔널 가드 패턴을 따른다 · B-13 정정)
+  const sumBudget = (plan.candidates ?? []).reduce((s, c) => s + (c.budgetKRW ?? 0), 0)
   if (sumBudget > baseEquityKRW + 1) {
     push(
       'candidates',
@@ -1059,9 +1137,9 @@ if (settings) {
 - 다전략 전체를 하트비트에 심으면 스키마가 `text[]` 로 바뀌고 mirror · 웹 · GUI 전 소비자가 개정 대상
 - 사용자가 GUI 에서 국면별 활성 전략 목록을 언제든 볼 수 있음 (§10 화면)
 
-**웹 표시 (`shared/components/OperatingRulesCard.tsx`):**
-- 지금 사용 중 (하트비트) = `activeStrategyKey` 1개 표시 (변경 없음 · **첫 번째 전략 해석**)
-- 이 국면의 전체 활성 목록 = `settings.<regime>_strategy_keys` 배열 표시 (신설 · 조회만)
+**웹 표시 (`shared/components/OperatingRulesCard.tsx` · 5회차 R-6 라벨 정정):**
+- **라벨: "우선순위 첫 번째"** (기존 "지금 사용 중" 은 단수 전략 시대 표현이라 다전략에서 오독) = `activeStrategyKey` 1개 표시
+- 이 국면의 전체 활성 목록 = `settings.<regime>_strategy_keys` 배열 표시 (신설 · 조회만) · 라벨: "활성 전략 (우선순위 순)"
 
 ### 9.2 mirror push (변경 없음)
 
@@ -1200,10 +1278,10 @@ export function validateMapping(
 }
 ```
 
-**두 축 방어 (GUI + DB):**
-- **GUI main (`validateMapping`)** — 저장 시점 축 · shape · `strategies[k]` 존재 · 중복 · 상한 범위를 모두 잡는다. 실측 시그니처 유지가 필수 — DB 트리거만 남기면 사용자가 UI 에서 저장 버튼을 눌러 성공 응답을 받고도 데몬 재기동 시 fail-closed 로 잡히는 최악 시나리오 (사용자는 "왜 신규 진입이 안 되지?" 로 원인 추적).
-- **DB 트리거 (`check_strategy_keys_exist`)** — 최종 축 · 다른 경로로 INSERT/UPDATE 되는 케이스 (수동 SQL · 미러 재적용 등) 를 잡는다.
-- 두 축은 중복이 아니라 **경로 분리** — GUI 저장 시점 축이 없으면 사용자 경험이 깨진다.
+**두 축 방어 (GUI + DB · 5회차 R-2 정당화 근거 정정):**
+- **GUI main (`validateMapping`)** — 저장 시점 축 · shape · `strategies[k]` 존재 · 중복 · 상한 범위를 모두 잡는다. **매매 경로의 유일한 방어축** — 데몬은 로컬 `state/strategies.json`·`state/settings.json` 만 읽고 Supabase 를 조회하지 않으며 (`engine/mirror/` 는 push 전용 · `.select(` 0건 실측), GUI 저장 실패가 곧 로컬 파일 저장 실패다. 사용자가 UI 에서 저장 성공 응답을 받고도 데몬 재기동 시 fail-closed 로 잡히는 최악 시나리오 방지.
+- **DB 트리거 (`check_strategy_keys_exist`)** — **웹 표시본 보호축** · 매매 경로가 아니다. 데몬은 이 트리거를 통과하지 않는다 · 하지만 웹 조회 (다른 사용자 화면·미러 push 후 재조회) 가 잘못된 배열을 보면 안 되므로 필요. 수동 SQL·미러 재적용 등 GUI 를 우회하는 경로도 이 축이 잡는다.
+- 두 축은 중복이 아니라 **경로 분리** — GUI 저장 시점 축이 없으면 매매가 깨지고, DB 트리거가 없으면 웹 표시본이 오염된다. **D5 (§5.2 코어 상수 필터) 도 마찬가지 근거** — GUI 저장을 우회한 경로 (수동 SQL · 옛 파일 이월) 로 새틀라이트 배열에 코어 상수가 들어와도 `resolveActiveStrategies` 절차 6 첫 검사가 잡는다.
 
 ### 10.5 데몬 가동 중 잠금 유지
 
@@ -1221,20 +1299,129 @@ export function validateMapping(
 
 ---
 
-## 11. 옛 포지션 시나리오 (마이그레이션 직후)
+## 11. Rollover 전략 보존 규약 (5회차 X8·R-3 · 사용자 결정으로 ④ 범위 편입)
+
+**목적:** SystemDesign §5.2.1 "진입 당시 전략 유지" 의 **rollover 축 실현 메커니즘**. `scripts/rollover-lines.mjs` 가 새틀라이트 포지션의 익일 손절·익절선을 재배치할 때, `regime.params` (국면값) 이 아니라 **진입 당시 `positions[].strategy_key`** 로 조회한 전략 파라미터를 원천으로 삼는다.
+
+**해결 대상 (B-9):** 실측 (`scripts/rollover-lines.mjs:131`) `params = regime.params` · L239 `newStop = closingPrice × (1 + params.stopLossPct/100)` · L252 `newTp1 = avgPrice × (1 + params.takeProfit1Pct/100)`. 서로 다른 전략으로 진입한 새틀라이트 포지션의 embedded 손절·익절이 익일 전부 **국면값으로 덮인다** — ④ 가 §5.2.1 의 "실현 메커니즘" 이라 선언한 축이 하루 만에 깨진다. 시나리오 E (§15.2) 는 현행 코드에서 실패.
+
+**⚠️ 코어는 ③ 이 이미 소유:** 실측 (`rollover-lines.mjs:213~215`) `if (pos.capitalBucket === 'core') return { ...pos, rolloverChanges: [...] }` 선행 가드 존재 · **④ 는 새틀라이트 쪽만 개정**.
+
+### 11.1 새 원천 규약
+
+```javascript
+// scripts/rollover-lines.mjs — rollover() 함수 안 · 코어 가드 (:213) 통과 후
+// 기존: const params = regime.params (파일 상단 :131 에서 로드)
+// ④ 후: 진입 당시 전략 파라미터로 대체
+
+function rolloverParamsFor(pos, regime, strategies, log) {
+  // 층 1: 정상 경로 — 진입 당시 strategy_key 로 조회
+  const key = pos.strategy_key
+  if (typeof key === 'string' && key.length > 0 && strategies?.[key]) {
+    const s = strategies[key]
+    // 실측 (engine/daemon.mjs:395~407) strategyToParams 순수 매핑 재사용
+    return {
+      source: `strategy:${key}`,
+      stopLossPct:     s.stop_loss_pct,
+      takeProfit1Pct:  s.take_profit_1_pct,
+      trailingStopPct: s.trailing_stop_pct,
+    }
+  }
+
+  // 층 2: fail-safe 승계 — strategy_key 없음 · strategies 조회 실패 → 국면값
+  //   옛 포지션 (② 이전 · strategy_key 문자열/null) · 미러 이월 등에서 발생.
+  //   기존 params 을 유지하는 것이 안전 방향 — 리스크 로직을 급변시키지 않고
+  //   경고만 남긴다. eodExit 로 이 포지션은 자연 청산되거나 다음 tick 손절이 잡음.
+  log(`⚠️ ${pos.ticker} rollover: strategy_key=${key} 조회 실패 · 국면값으로 fallback`)
+  return {
+    source: `regime-fallback:${regime.regime}`,
+    stopLossPct:     regime.params.stopLossPct,
+    takeProfit1Pct:  regime.params.takeProfit1Pct,
+    trailingStopPct: regime.params.trailingStopPct,
+  }
+}
+```
+
+### 11.2 손절·익절선 재배치 (기존 계산식은 그대로 · 원천만 교체)
+
+**손절선 (기존 `rollover-lines.mjs:239·246` 계산식 유지):**
+```javascript
+const params = rolloverParamsFor(pos, regime, strategies, log)  // ④ 신설
+// ... 기존 로직 그대로 ...
+const newStop = closingPrice * (1 + params.stopLossPct / 100)
+if (!isValidStop(newStop, closingPrice)) { /* 층 2 유지 */ }
+else if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
+  //  ★ 손절선 상향만 허용 · 하향 금지 (운영규칙 2 · ARCHITECTURE §6.4) — 유지
+  patch.stopLoss = { price: floorToTick(newStop, pos.market), pct: params.stopLossPct, rolledOver: true }
+}
+```
+
+**익절선 (기존 `rollover-lines.mjs:252` 계산식 유지):**
+```javascript
+// pnlPct -2~0 분기 — 익절만 재계산
+if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
+  const newTp1 = pos.avgPrice * (1 + params.takeProfit1Pct / 100)  // strategy params 원천
+  if (!isValidTp(newTp1, pos.avgPrice)) { /* 층 2 유지 */ }
+  else {
+    patch.takeProfit = pos.takeProfit.map((t, i) =>
+      i === 0 ? { ...t, price: ceilToTick(newTp1, pos.market), pct: params.takeProfit1Pct, rolledOver: true } : t,
+    )
+  }
+}
+```
+
+**트레일링 (활성 상태에서만 · 기존 로직 유지):** 활성 시 `params.trailingStopPct` 를 그대로 승계 (기존 코드 그대로).
+
+### 11.3 국면 변경 처리
+
+**Q: 국면이 UPTREND → SIDEWAYS 로 바뀌면 새틀라이트 포지션의 손절·익절은?**
+
+- **A (④ 확정):** 진입 당시 전략 (`positions[].strategy_key`) 파라미터로 계속 재배치. 국면 변경은 **신규 진입** 게이트에만 영향 (§6.1 `currentRegimeParams`) · 이미 잡힌 포지션은 SystemDesign §5.2.1 로 보호.
+- **손절선 상향 규약은 국면 무관:** 국면이 바뀌어 새 전략의 손절폭이 좁아졌더라도 (예: UPTREND -4% → SIDEWAYS -3%) 이미 진입한 포지션의 손절선은 **기존 전략 -4%** 로 재계산하고 상향만 허용. 좁힌 값이 기존 값보다 위면 (더 엄격) 상향 적용 · 아래면 (더 느슨) 유지.
+
+### 11.4 fail-safe 층별 정의
+
+| 층 | 조건 | 동작 | 로그 |
+|---|---|---|---|
+| 층 1 | `strategy_key` 유효 · `strategies[key]` 존재 | 그 전략 파라미터로 재계산 | `strategy:<key>` |
+| 층 2 | `strategy_key` 부재/null · 또는 조회 실패 | 국면 파라미터 (`regime.params`) 로 재계산 · 경고 로그 | `regime-fallback:<regime>` |
+| 층 3 | 재계산 결과가 `isValidStop`/`isValidTp` 실패 (기존 규약) | 기존 값 유지 · 경고 | `기존 값 유지` |
+
+**층 2 정당화:** 옛 포지션 (② 마이그레이션 이전 · `strategy_key = null` 또는 사람 문자열) 은 강제 청산 없이 자연 청산 (`holdingDays > 5 && pnlPct < 2`) 으로 회수된다. 국면값 fallback 은 **급변 아닌 유지 방향** — 4회차까지 이 코드가 이미 국면값을 썼기 때문에 옛 포지션 입장에서는 동작 변화 0. 신규 포지션만 층 1 이 우선한다.
+
+### 11.5 `strategies` 로드 실패 시
+
+**규약:** `rollover-lines.mjs` 는 `strategies` 로드 실패 시 **exit 하지 않고** 전 포지션이 층 2 (국면값) 로 재배치. 근거:
+- rollover 는 EOD 배치 · 실패 시 다음 날 매매가 조용히 국면값으로 돌아가면 진입 당시 전략 유지가 깨지는데, exit 하면 손절선 재배치 자체가 안 되어 더 위험 (전일 값 그대로 남으면 갭 상황 대응 불가).
+- 경고 카톡 하루 1회 (`state/notif-rollover-strategies-fail-<date>.json` 마커).
+
+### 11.6 코드 지점
+
+**개정 대상:** `scripts/rollover-lines.mjs`
+- **파일 상단 로드 확장:** 기존 `regime = readJSON(statePath('regime.json'))` 에 이어 `strategies = readJSON(statePath('strategies.json'))?.strategies ?? null` 로드 추가.
+- **`rollover()` 함수 시그니처:** `rollover(pos, regime, strategies, log)` 로 확장 (기존 `pos, regime` 만 받던 것).
+- **계산 원천:** L131 `const params = regime.params` 를 **삭제** · 함수 안에서 `rolloverParamsFor(pos, regime, strategies, log)` 호출로 대체.
+- **매개변수 검증:** 기존 `PARAM_RULES` (L140~156) 는 층 2 fallback 원천 검증용이라 그대로 유지. 층 1 은 strategies FK 로 이미 CHECK 통과 (마이그레이션 `0006` · `0016`).
+
+---
+
+## 11B. 옛 포지션 시나리오 (마이그레이션 직후)
 
 **① `positions[].strategy_key` 가 `default-uptrend` (② 승인 후 값):**
 - ④ 마이그레이션 후에도 `default-uptrend` 는 여전히 `strategies` 에 존재 (0006 시딩)
 - 매도 판정 파라미터는 embedded 값 (`positions[].stopLoss` · `takeProfit`) 이므로 영향 없음
 - `holdingDays > 5` 룰 · ③ 코어 예외 그대로 적용
+- **§11 rollover:** 층 1 (`strategy:default-uptrend`) 로 재배치 — 정상 경로
 
 **② `positions[].strategy_key` 가 사람 문자열 (예: `"UPTREND · 20일선 +2.1%"` · 미러 도입 이전 값):**
 - ② 마이그레이션에서 이미 정규화 대상 · ④ 는 추가 처리 없음
 - 정규화 미완 포지션은 옛 규약대로 `holdingDays > 5` 룰로 자연 청산 (③ §8 코어 예외 미해당)
+- **§11 rollover:** `strategies[key]` 조회 실패 → 층 2 (`regime-fallback`) · 4회차까지 동작과 동일 · 경고 로그만 추가
 
 **③ `positions[].strategy_key` 가 `null` (0001 시절 · FK 부재):**
 - FK NOT VALID 로 부여됨 (0006) · 새로 INSERT 되는 값만 강제
-- `resolveParamsForCandidate` 에서 null 은 fail-closed · 신규 진입 시 조회 대상 아니고 매도 판정은 embedded 값 사용 → 영향 없음
+- 매도 판정은 embedded 값 사용 → 영향 없음
+- **§11 rollover:** `typeof key === 'string'` 검사 실패 → 층 2 (`regime-fallback`) · 4회차까지 동작과 동일
 
 ---
 
@@ -1252,13 +1439,14 @@ export function validateMapping(
 
 **Fail-closed:**
 7. `resolveActiveStrategies(...).list` 가 비면 → 신규 진입 0 · `activeStrategyKey === null` · `currentRegimeParams` 는 `paramsFor()` + **`regimeMaxPositions=0` + `regimeExposurePct=0` + `allowNewEntry=false`** 주입 (4회차 P4: `_list` 필드 제거 · 소비자 0건) · **카톡 경보 하루 1회** (3회차 D1 정정 · 2회차 C4 방향 오답 · fail-closed 정합)
-8. `resolveParamsForCandidate(c)` 가 null 이면 → 후보 스킵 · 로그 (§7.4)
+8. ~~`resolveParamsForCandidate(c)` 가 null 이면 → 후보 스킵~~ **삭제 (5회차 X10 · §7.4 취소)** — 후보 루프에서 strategies 재조회 없음. 대신 §7.2 배정 단계에서 이미 걸러진다 (`matchesStrategy` false 인 후보는 계획에 포함되지 않음).
 9. `strategies` 로드 실패 → `apply-plan` exit 1 · 계획 파일 저장 안 함 (C3 반영 · fail-open 폐기)
 10. `plan.capitalPlan.baseEquityKRW` 필드 부재 · 이상값 · finite/양수 위반 → `apply-plan` exit 1 (3회차 D3 정정 · 2회차 C5 필드명 오답 · ② §354 잠금 필드 준수)
+10b. **5회차 X5 신설:** `plan.capitalPlan.coreBudgetKRW`·`satelliteBudgetKRW` 필드 부재 · 이상값 · finite/음수 위반 → `apply-plan` exit 1 (② §647 계약의 실구현 · fail-open `?? 0` 제거)
 
 **경로 불변식 (C6 반영):**
 11. `strictestOf(list, field)` 는 `list.length > 0` 이 보장된 지점에서만 호출된다 (§6.4)
-12. `positions[].strategy_key = c.strategyKey` 대입 지점에서 `c.strategyKey === undefined` 는 §7.4 fail-closed 게이트로 도달 불가 (§7.5)
+12. `positions[].strategy_key = c.strategyKey` 대입 지점에서 `c.strategyKey === undefined` 는 §7.2 배정 결과 (`matchesStrategy` 통과한 후보만 assigned 에 들어감) + apply-plan §8.1 필수 필드 검증으로 도달 불가 (§7.5 · 5회차 X10 후 근거 변경)
 
 **하위호환:**
 13. `settings._legacy` 는 폐기 유예 기간 유지 · ⑤ 완료 후 별도 마이그레이션에서 제거
@@ -1269,6 +1457,11 @@ export function validateMapping(
 16. `warnings[]` code 화이트리스트는 ④ 가 확장하지 않음 (② 소유 · 필요 시 스펙 개정)
 17. **코어 후보의 `strategyKey` 는 ③ 이 `'core-monthly-factor'` 고정 상수로 심고 ④ 는 상수 검증만 후 통과시킨다** (§1.5 · §7.2·§7.3 · 3회차 D5·D6 · ③ §315 잠금 계약 준수). ④ 는 이 상수를 마이그레이션 `0016` 에서 `strategies` 테이블에 시딩한다. 사용자 GUI 편집 대상이 아니다.
 
+**Rollover 축 (5회차 X9 신설):**
+18. **`rollover-lines.mjs` 새틀라이트 재배치는 `positions[].strategy_key` 를 원천으로 삼는다** (§11 · SystemDesign §5.2.1 의 rollover 축 실현). 층 1 (`strategies[key]`) → 층 2 (국면값 fallback + 경고) → 층 3 (기존 값 유지). 코어는 ③ §4.5.1 선행 가드로 재배치 없음.
+19. **손절선 상향만 허용·하향 금지 (운영규칙 2 · ARCHITECTURE §6.4) 는 rollover 원천 변경과 무관하게 유지** — 국면 변경으로 새 전략의 손절폭이 좁아졌더라도 (더 엄격) 상향 · 넓어졌더라도 (더 느슨) 유지.
+20. **`rollover-lines.mjs` 는 `strategies` 로드 실패 시 exit 하지 않는다** — 전 포지션이 층 2 (국면값) 로 재배치 · 카톡 경보 하루 1회. 근거는 §11.5.
+
 ---
 
 ## 13. 토큰 영향
@@ -1277,7 +1470,8 @@ export function validateMapping(
 
 - `resolveActiveStrategies` 순수 함수
 - `apply-plan` 검증 확장 결정론적
-- 후보 배정 규약 (§7.2) 결정론적 · 사용자 GUI 편집 순서 사용
+- 후보 배정 규약 (§7.2) 결정론적 — `matchesStrategy` 순수 술어 · 사용자 GUI 편집 순서 = 우선순위
+- **rollover 전략 보존 (§11 · 5회차 신설)** 결정론적 — `positions[].strategy_key` 로 조회 + fail-safe 층 2 국면값 fallback · LLM 호출 없음
 - `trade-strategist` 프롬프트 개정 필요 (**후보에 `strategyKey` 필드를 채우도록 지시** · 채우는 규칙: "국면 활성 전략 목록 중 우선순위 순서로 각 후보 조건 만족하는 첫 전략") · 호출 횟수 증가 없음
 
 ---
@@ -1287,18 +1481,20 @@ export function validateMapping(
 | 작업 | 담당 에이전트 | 세부 |
 |------|---------------|------|
 | 스펙 확정·개정 (리뷰 반영) | `trading-planner` | 리뷰어 차단·권고 반영 후 재작성 |
-| DB 마이그레이션 `0016_multi_strategy_settings.sql` | `trading-engineer` | §3.3 마이그레이션 스크립트 · FK 트리거 · 하위호환 컬럼 유지 · **`core-monthly-factor` 상수 시딩 (§3.3 §7 · 3회차 D5·D6)** · `schema_version` 은 올리지 않음 (C1) |
+| DB 마이그레이션 `0016_multi_strategy_settings.sql` | `trading-engineer` | §3.3 마이그레이션 스크립트 · FK 트리거 · 하위호환 컬럼 유지 · **`core-monthly-factor` 상수 시딩 (§3.3 §7 · 3회차 D5·D6)** · **`coalesce(array_length, 0) >= 1` CHECK (5회차 X6)** · **default 부여 순서 (5회차 R-5)** · `schema_version` 은 올리지 않음 (C1) |
+| **`scripts/seed-strategies.mjs::STRATEGIES` 상수에 `core-monthly-factor` 시딩 (5회차 X7 · B-8)** | `trading-engineer` | **로컬 SSOT · 미러는 push 전용이라 이 상수가 없으면 apply-plan §8.2 FK 검증에서 코어 후보 전부 exit 1** · 마이그레이션 시딩값과 정확히 같은 값 유지 · `ensureLocalSeed` 는 기존대로 파일 존재 시 유지 (사용자 편집 보호) |
 | `engine/state.mjs::loadSettings` 확장 | `trading-engineer` | §4.2 fail-safe 승계 로직 |
-| `engine/state.mjs::resolveActiveStrategies` 신설 | `trading-engineer` | §5 · 옛 함수 wrapper 유지 |
+| `engine/state.mjs::resolveActiveStrategies` 신설 | `trading-engineer` | §5 · 옛 함수 wrapper 유지 (5회차 R-1: 정상 경로 warning 승계 없음) |
 | `engine/daemon.mjs::currentRegimeParams` 개정 | `trading-engineer` | §6.1 · §6.3 · §6.4 · **fallback 시 `regimeMaxPositions=0`·`regimeExposurePct=0`·`allowNewEntry=false` + 카톡 경보 하루 1회 (3회차 D1)** |
-| `engine/daemon.mjs` 후보 루프 개정 | `trading-engineer` | §7.4 `resolveParamsForCandidate` · §7.5 `strategy_key: c.strategyKey` |
-| `engine/risk.mjs::evaluateEntry` 시그니처 확장 | `trading-engineer` | §6.5 `candidateStrategyParams` 인자 추가 |
+| ~~`engine/daemon.mjs` 후보 루프 개정~~ ~~§7.4 `resolveParamsForCandidate`~~ **취소 (5회차 X10)** | — | ~~후보별 strategies 재조회~~ · **§7.5 `strategy_key: c.strategyKey` 만 개정** (진입 시점 후보 배정값을 심는다 — SystemDesign §5.2.1 rollover 축 실현의 원천) |
+| ~~`engine/risk.mjs::evaluateEntry` 시그니처 확장~~ **취소 (5회차 X10)** | — | ~~§6.5 `candidateStrategyParams` 인자 추가~~ · **4인자 그대로 유지** · embedded 값이 tick 판정 원천 |
 | `scripts/build-plan.mjs` `plan.capitalPlan.baseEquityKRW` 필드 심기 (3회차 D3) | `trading-engineer` | §6.2 · 기존 지역변수 (`orderableCash + holdingsValue`) 를 ② §354 잠금 필드에 저장 (탑레벨 신설 없음 · 3회차 D3) |
-| `scripts/build-plan.mjs` 후보 편성 개정 | `trading-engineer` | §7.1 후보에 `strategyKey` 필드 · **§7.2 종목 단위 순회 (4회차 D4 재작성) — 첫 통과 전략의 파라미터로 embedded 값 (`stopLoss`·`takeProfit`·`positionSizePct`) 계산 · `capitalBucket !== 'core'` 만 · 코어 후보는 `'core-monthly-factor'` 상수 검증 후 통과 (3회차 D5·D6)** · §6.2·§6.3 상한 검사 (factor 축소 이전 · 3회차 D7) |
-| `scripts/apply-plan.mjs` 검증 확장 | `trading-engineer` | §8.1~§8.4 · `strategies` 로드 실패 fail-closed (§8.2 · C3) · **`plan.capitalPlan.baseEquityKRW` 필드 존재·값 sanity (재계산 축 삭제 · 3회차 D2)** · **② §647 (`coreBudgetKRW + satelliteBudgetKRW ≤ baseEquityKRW ± 1`) · ② §684 (`Σ candidates[].budgetKRW ≤ baseEquityKRW ± 1`) 부등식 실구현 (4회차 D6)** |
-| `engine/notify/kakao.mjs::notifyKakaoBlock` wrapper 신설 (3회차 D1) | `trading-engineer` | §6.1 fallback 경보 · 하루 1회 rate limit (`state/notif-strategy-fallback-<date>.json` 마커) |
-| `trade-strategist` 프롬프트 개정 | `trading-planner` (프롬프트만) | 후보에 `strategyKey` 채우는 규칙 명시 (**새틀라이트만 · 코어는 ③ 이 상수 심음 · 3회차 D5·D6**) |
-| `gui/main/strategyFile.ts::validateMapping` 확장 | `trading-engineer` | §10.4 · **코어 상수 `'core-monthly-factor'` 는 배열 원소로 거부 (§10.3 · 3회차 D5·D6)** |
+| `scripts/build-plan.mjs` 후보 편성 개정 (5회차 X1·X2·X3·X4 재작성) | `trading-engineer` | §7.1 후보에 `strategyKey` 필드는 이미 존재 (실측 · `planCandidate` 인자) · **§7.2 `matchesStrategy` 배정 술어 신설 (`evaluateEntry` 사용 안 함 · X1 순환 해소) · 첫 통과 전략의 파라미터로 embedded 값 (`stopLoss`·`takeProfit`·`positionSizePct`) 계산 · 호가는 `floorToTick(손절)`·`ceilToTick(익절)` (X2 · 실측 `:237~239` 유지) · 새틀라이트 tp2 필수 (X3) · 입력 순서 = 배정 순서 (X4)** · `capitalBucket !== 'core'` 만 · 코어 후보는 `'core-monthly-factor'` 상수 검증 후 통과 (3회차 D5·D6) · §6.2·§6.3 상한 검사 (factor 축소 이전 · 3회차 D7) |
+| `scripts/apply-plan.mjs` 검증 확장 | `trading-engineer` | §8.1~§8.4 · `strategies` 로드 실패 fail-closed (§8.2 · C3) · **`plan.capitalPlan.baseEquityKRW`·`coreBudgetKRW`·`satelliteBudgetKRW` 필드 필수 잠금 (5회차 X5 · 4회차 D6 fail-open 정정)** · ② §647·§684 부등식 실구현 · 옵셔널 가드 (`plan.candidates?.length`) 패턴 준수 (B-13 · 실측 :80·588·643) |
+| **`scripts/rollover-lines.mjs` 전략 보존 재배치 (5회차 X8 · §11)** | `trading-engineer` | **새틀라이트 재배치 원천을 `positions[].strategy_key` 로 전환 · `rolloverParamsFor` 함수 신설 · 코어 선행 가드 (`:213~215`) 는 ③ 이 이미 심었음 · 손절선 상향만 허용·하향 금지 유지 · `strategies` 로드 실패 fail-safe (층 2 국면값 fallback + 카톡 하루 1회 경보 · exit 없음)** |
+| `engine/notify/kakao.mjs::notifyKakaoBlock` wrapper 신설 (3회차 D1) | `trading-engineer` | §6.1 fallback 경보 · 하루 1회 rate limit (`state/notif-strategy-fallback-<date>.json` 마커) · **rollover strategies 로드 실패 경보도 이 wrapper 재사용 (`state/notif-rollover-strategies-fail-<date>.json`)** |
+| `trade-strategist` 프롬프트 개정 | `trading-planner` (프롬프트만) | 후보에 `strategyKey` 채우는 규칙 명시 (**새틀라이트만 · 코어는 ③ 이 상수 심음 · 3회차 D5·D6**) · tp2 필수 (X3) |
+| `gui/main/strategyFile.ts::validateMapping` 확장 | `trading-engineer` | §10.4 · **코어 상수 `'core-monthly-factor'` 는 배열 원소로 거부 (§10.3 · 3회차 D5·D6)** · **`validateStrategy` 신설 (5회차 X3): 새틀라이트 전략의 `take_profit_2_pct > 0` 요구** |
 | `gui/renderer/src/hooks/useStrategies.ts` shape | `trading-engineer` (타입만) | §10.2 `Mapping` interface |
 | `gui/renderer/src/components/StrategiesView.tsx` 다전략 UI | `dashboard-designer` | §10.3 국면별 새틀라이트 편집 카드 · 코어 별도 표시 카드 (편집 불가 · 3회차 D5·D6) |
 | `frontend/` settings 표시 확장 (배열 shape) | `dashboard-designer` | §10.6 조회 전용 |
@@ -1350,6 +1546,18 @@ export function validateMapping(
 | G-N13c | GUI `validateMapping` 코어 상수 거부 (3회차 D5·D6) | 같음 | `uptrend_strategy_keys = ['core-monthly-factor', 'default-uptrend']` → `ok: false` · 에러 메시지: `'core-monthly-factor 는 코어 상수 · 새틀라이트 배열에 넣을 수 없음'` | unit |
 | G-N14 | 마이그레이션 승계 로직 | `0016_multi_strategy_settings.sql` | 실행 후 배열 컬럼에 옛 단일 값이 승계됨 (`uptrend_strategy_keys === [uptrend_strategy_key]`) | sql |
 | G-N15 | FK 트리거 위반 시 저장 거부 | 같음 | `uptrend_strategy_keys = ['nonexistent']` → INSERT 실패 · `strategies` 에 실재하는 key 3개면 통과 | sql |
+| G-N15b | **빈 배열 CHECK (5회차 X6 · B-14)** | 같음 | `uptrend_strategy_keys = '{}'::text[]` → `coalesce(array_length,0) >= 1` FALSE → INSERT 실패 (4회차 이전 규칙은 통과했음) | sql |
+| G-N16 | **rollover 층 1 (5회차 X8 · §11)** | `scripts/rollover-lines.mjs` | 새틀라이트 `pos.strategy_key = 'default-uptrend'` · 국면 `SIDEWAYS` · 종료가격 계산 시 `strategies['default-uptrend'].stop_loss_pct = -4` 사용 (SIDEWAYS 국면값 -3 이 아님) · `rolloverChanges` 에 `strategy:default-uptrend` 명시 | scenario |
+| G-N16b | **rollover 층 2 fallback (5회차 X8 · §11.4)** | 같음 | `pos.strategy_key = null` (옛 포지션) 또는 `strategies` 에 없는 key → 국면값 재계산 · 경고 로그 `regime-fallback:<regime>` · 4회차까지 동작과 동일 | scenario |
+| G-N16c | **rollover 손절선 상향만 (5회차 X9 · 운영규칙 2)** | 같음 | 국면 UPTREND (-4) → 익일 SIDEWAYS (-3) 전환 · 진입 당시 전략 `default-uptrend` 유지 · 새 손절선 = `종가 × (1-4/100)` · 기존 손절선보다 낮으면 **기존 유지** · 위면 상향 | scenario |
+| G-N16d | **rollover strategies 로드 실패 (5회차 §11.5)** | 같음 | `state/strategies.json` 파일 없음 · rollover **exit 0** (실패 아님) · 전 포지션 층 2 fallback · 카톡 wrapper 1건 호출 (spy) · 마커 파일 존재 확인 | scenario |
+| G-N16e | **rollover 코어 선행 가드 유지 (③ §4.5.1)** | 같음 | `pos.capitalBucket = 'core'` · `pos.strategy_key = 'core-monthly-factor'` → `rolloverChanges: ['코어 — 라인 재배치 없음']` · 손절·익절 unchanged (④ 가 이 축을 건드리지 않았음 검증) | scenario |
+| G-N17 | **§7.2 X1 순환 해소 (matchesStrategy 순수 술어)** | `scripts/build-plan.mjs` | `matchesStrategy` 가 `entry.splits[0]`·`minPrice`·`budgetKRW` 를 참조하지 않음을 코드 인용 확인 (grep) · 전략 사전 필터만 (`active`·`allowed_regimes`·코어 상수 배제) | unit |
+| G-N17b | **§7.2 X2 호가 방향 (loss=floor · profit=ceil)** | 같음 | 배정된 후보의 `stopLoss.price` 가 KOSDAQ 종목에서 `floorToTick` 방향 (틱 아래) · `takeProfit[0].price` 가 `ceilToTick` (틱 위) 확인 · `round` 로 계산 시 실패해야 함 | unit |
+| G-N17c | **§7.2 X3 새틀라이트 tp2 필수** | 같음 | 새틀라이트 전략 `take_profit_2_pct = null` → `matchesStrategy` false 아니라 `planCandidate` 에서 `tp2 nullable` 로 거부 · 계획에 포함 안 됨 | unit |
+| G-N17d | **§7.2 X4 입력 순서 = 배정 순서** | 같음 | 스크리너 출력 순서 (`inputs` 배열) 를 유지 · `conviction` 기반 재정렬 없음 · `build-plan.mjs:769·855` 실측 순서 그대로 배정 확인 | unit |
+| G-N18 | **§8.3 X5 fail-closed** | `scripts/apply-plan.mjs` | `plan.capitalPlan.coreBudgetKRW` 부재 → exit 1 · `plan.capitalPlan.satelliteBudgetKRW` 부재 → exit 1 · 두 필드가 있고 합계가 `baseEquityKRW ± 1` 안이면 통과 · 4회차 이전 `?? 0` fail-open 경로는 이 케이스에서 통과했음 | scenario |
+| G-N19 | **§6.5 X10 시그니처 유지** | `engine/risk.mjs` | `evaluateEntry` 시그니처가 4인자 (`candidate, price, portfolio, regimeParams`) 그대로 유지 · 5인자 호출은 코드에 없음 (grep) | unit |
 
 ### 15.2 드라이런 시나리오
 
@@ -1392,22 +1600,74 @@ export function validateMapping(
 2. `apply-plan` → exit 1 (`strategies 에 없음: nonexistent`)
 3. 데몬 소비 시나리오: `apply-plan` 이 잡음 · 데몬은 못 받음
 
-**시나리오 E: 진입 당시 전략 유지 (SystemDesign §5.2.1)**
+**시나리오 E: 진입 당시 전략 유지 — tick + rollover (SystemDesign §5.2.1 · 5회차 X8 강화)**
 1. `default-uptrend` 로 진입 · `positions[0].strategy_key === 'default-uptrend'`
 2. `settings.uptrend_strategy_keys = ['aggressive-momentum']` 로 변경 · 데몬 재기동
-3. rollover-lines · 매 tick 손절 판정이 `positions[0].stopLoss` embedded 값 사용 (전략 조회 없음)
-4. 청산까지 `default-uptrend` 규칙으로 관리됨 확인
+3. **tick 축:** 매 tick 손절 판정이 `positions[0].stopLoss` embedded 값 사용 (전략 조회 없음)
+4. **rollover 축 (5회차 신설):** 익일 `rollover-lines.mjs` 가 `strategies['default-uptrend']` 로 재계산 (aggressive-momentum 이 아님) · `patch.stopLoss.pct === -4` (default-uptrend 값) · **`SIDEWAYS` 국면값 -3 도 아님** (진입 당시 전략의 국면 파라미터 유지)
+5. 청산까지 `default-uptrend` 규칙으로 관리됨 확인 · tick 축·rollover 축 **둘 다** 진입 당시 전략을 원천으로 삼음
+
+**시나리오 H (신설 · 5회차 X8): rollover 층 2 fallback (옛 포지션)**
+1. `positions[0].strategy_key = null` (② 이전 진입)
+2. `state/strategies.json` 정상 로드 · 그 안에 조회할 키가 없음
+3. rollover 실행 → 층 2 (`regime-fallback:UPTREND`) 진입 · 국면값 (`regime.params.stopLossPct = -4`) 로 재계산
+4. 경고 로그 `⚠️ <ticker> rollover: strategy_key=null 조회 실패 · 국면값으로 fallback` · exit 0
+5. 4회차까지 (전 포지션이 국면값 대상) 와 동작 동일 · 신규 포지션만 층 1 우선
+
+**시나리오 I (신설 · 5회차 §11.5): rollover strategies 로드 실패**
+1. `state/strategies.json` 삭제
+2. `rollover-lines.mjs` 실행 → 전 포지션 층 2 fallback · exit 0 · 카톡 1건
+3. 다시 실행 → 층 2 fallback · 카톡 0건 (rate limit · 마커 `state/notif-rollover-strategies-fail-<date>.json`)
 
 ### 15.3 실운영 통과 조건
 
 - ⑤ 착수 전 데몬 24시간 드라이런 정상 (사용자 파티션)
-- G-N1~G-N15 (하위 항목 포함 · 총 20개) 전부 ✅
+- G-N1~G-N19 (하위 항목 포함 · **5회차 확장 후 총 34개** — G-N15b·G-N16~G-N19 rollover·X 계열 신설 · R-6 총계 정정) 전부 ✅
 - `supabase-selftest.mjs` 통과 · **`schema_version` 은 올리지 않음** (개정 이력 C1 참조 · `postgres_changes` 3종 유지)
-- 옛 포지션 시나리오 (§11) 3종 전부 정상
+- 옛 포지션 시나리오 (§11B) 3종 전부 정상 · **rollover 시나리오 (G-N16~G-N16e) 전부 정상**
 
 ---
 
 ## 16. 리뷰어에게
+
+### 5회차 필수 확인 (이번 개정 초점)
+
+**개정 규율 준수 (2026-09-01 실측):**
+- `engine/risk.mjs:318~348` `evaluateEntry` = 게이트 6종 전부 전략 무관 · X1 근거
+- `scripts/build-plan.mjs:196~348` `planCandidate` = 이미 `strategyKey`·`capitalBucket` 인자 · 호가 `floorToTick(:237)`/`ceilToTick(:238~239)` · X2 근거
+- `scripts/build-plan.mjs:769` `held = new Set(...)` · `:855~861` 중복보유 검사 · B-3 (배정 술어에서 포트폴리오 게이트 제외) 근거
+- `scripts/build-plan.mjs:291` `conviction: 'MEDIUM'` 하드코딩 · X4 근거
+- `scripts/rollover-lines.mjs:213~215` 코어 선행 가드 · ④ 는 새틀라이트만 소유 · §11 범위 확정
+- `scripts/rollover-lines.mjs:131·239·252` `params = regime.params` · `newStop`·`newTp1` 국면값 원천 · X8 근거
+- `scripts/seed-strategies.mjs:26~69` `STRATEGIES` 에 `core-monthly-factor` 없음 · X7 근거
+- `scripts/seed-strategies.mjs:72~83` `SETTINGS` 에 `core_pct: 0`·`satellite_pct: 0` · R-4 근거
+- `engine/daemon.mjs:428~432` 이미 try/catch · `paramsFor('DOWNTREND')` 실측 `{ maxPositions: 0, allowNewEntry: false, ... }` · B-11·B-12 는 스펙 표현 오류로 확정 (코드 정합)
+- `scripts/apply-plan.mjs:80·588·643` 이미 옵셔널 가드 · B-13 은 스펙 표현 오류로 확정 (코드 정합)
+
+**차단 14건 반영 확인 지점:**
+- **X1** (§7.2 순환 해소) — `matchesStrategy` 순수 술어가 `evaluateEntry` 를 부르지 않는가? · `entry.splits[0]`·`minPrice`·`maxPrice`·`budgetKRW` 를 참조하지 않는가? · G-N17 이 이것을 grep 으로 잡는가?
+- **X2** (§7.2 호가 방향) — `round()` 인용이 스펙에서 완전히 사라졌는가? `floorToTick(손절)`·`ceilToTick(익절)` 만 남았는가? · G-N17b 가 KOSDAQ 종목 케이스로 잡는가?
+- **X3** (§7.2 tp2 필수) — 새틀라이트 전략의 `take_profit_2_pct = null` 은 `planCandidate` 에서 거부되는가? 코어는 `takeProfit` 배열 없이 편성돼 `sellPctOfPosition` 합계 검증 대상이 아닌 것이 확실한가?
+- **X4** (§7.2 정렬) — "conviction 순서 정렬" 인용이 완전히 사라졌는가? "입력 순서 = 배정 순서" 로 §7.2·§6.2 두 곳이 통일됐는가?
+- **X5** (§8.3 fail-closed) — `?? 0` fail-open 이 완전히 사라졌는가? `plan.capitalPlan.coreBudgetKRW`·`satelliteBudgetKRW` 두 필드가 필수 필드로 잠겼는가? G-N18 이 4회차 통과 케이스에서 실패하는가?
+- **X6** (§3.3 CHECK) — `coalesce(array_length(x, 1), 0) >= 1` 이 3벌 전부에 적용됐는가? G-N15b 가 빈 배열 INSERT 를 잡는가?
+- **X7** (seed-strategies 시딩) — §14 배정표에 `scripts/seed-strategies.mjs::STRATEGIES` 추가가 명시됐는가? 로컬 SSOT 와 마이그레이션 시딩값이 정확히 같은가?
+- **X8** (§11 rollover) — `rolloverParamsFor` 층 1·층 2 규약이 명확한가? 코어 선행 가드가 그대로 유지되는가? `strategies` 로드 실패 시 exit 하지 않는 것이 옳은가 (§11.5 근거)?
+- **X9** (§12 불변식 18·19·20) — 손절선 상향만 허용·하향 금지가 rollover 원천 변경과 무관하게 유지되는가? 국면 변경으로 좁아진 새 손절폭이 기존 값보다 위면 상향·아래면 유지 규약이 명확한가?
+- **X10** (§6.5 시그니처 유지) — 4회차의 5인자 확장이 취소됐는가? `resolveParamsForCandidate` 도 취소됐는가? tick 판정 원천이 embedded 값임이 명시됐는가?
+
+**권고 6건 처리 확인 지점:**
+- **R-1** (§5.1 wrapper) — 정상 경로 warning 승계 되돌림 (`warning: null`) · 소비자 3곳 destructure 실측 확인 반영됐는가?
+- **R-2** (§10.4 두 축 방어) — "DB 트리거 = 최종 축" 정정 → "웹 표시본 보호축" · 매매 경로에는 도달하지 않음 명시됐는가?
+- **R-3** — §11 rollover 스펙 신설 (X8 과 통합)
+- **R-4** (§4.1 예시 정정) — `core_pct: 40/60` → `0/0` 실측 반영 · 주석에 R-4 명시됐는가?
+- **R-5** (§3.3 default) — 절차 3 에 `set default` 조항 추가됐는가? 배열 컬럼에 default 없는 이유가 명시됐는가?
+- **R-6** (§9.1 라벨) — "지금 사용 중" → "우선순위 첫 번째" 정정됐는가? §15.3 총계 정정됐는가?
+
+**⚠️ ②·③ 구현이 존재하는 시점에서의 첫 리뷰:**
+- 리뷰어는 `grep` 으로 모든 인용을 확증할 수 있다 · 4회차 이전과 달리 존재하지 않는 코드를 인용하고 있는 조항이 없어야 한다
+- ② 구현 (`engine/mirror/map.mjs`·`daemon.mjs` `capitalBucket` 필드 등) 실측 후 §7.5 `positions[].strategy_key` 개정이 실제로 필요한 지점인지 확인
+- ③ 구현 (`rollover-lines.mjs:213~215` 코어 선행 가드) 실측 후 §11 이 새틀라이트만 다루는 것이 옳은지 확인
 
 ### 4회차 필수 확인 (이번 개정 초점 · 개정 규율 준수)
 
@@ -1490,14 +1750,21 @@ export function validateMapping(
 
 ## 17. 다음 단계
 
-1. `code-reviewer` 리뷰 → 차단·권고 목록 산출
-2. 차단이 있으면 `trading-planner` 가 개정 (예상: 1~2회차)
-3. 승인되면 `trading-engineer` 가 §14 배정대로 구현 (엔진 + DB 마이그레이션 + `apply-plan` + GUI main)
-4. `dashboard-designer` 가 GUI `StrategiesView` 확장 · 웹 조회 shape 확장
-5. `test-gate.mjs` G-N1~G-N15 전부 통과 · 드라이런 시나리오 5종 전부 통과
-6. 데몬 24시간 드라이런 (사용자 파티션) → 통과 시 사용자 승인 → ⑤ 착수
+1. `code-reviewer` 5회차 리뷰 → 차단·권고 목록 산출 (**②·③ 구현 완료 후 첫 리뷰** — grep 확증 가능)
+2. 차단이 있으면 `trading-planner` 가 6회차 개정
+3. 승인되면 `trading-engineer` 가 §14 배정대로 구현:
+   - DB 마이그레이션 `0016` (X6 CHECK · R-5 default 포함)
+   - `scripts/seed-strategies.mjs::STRATEGIES` 에 `core-monthly-factor` 시딩 (X7 · 로컬 SSOT 축)
+   - `engine/state.mjs::resolveActiveStrategies` 신설 (§5 · 5회차 R-1 wrapper 정정)
+   - `engine/daemon.mjs::currentRegimeParams` 개정 (§6.1 fallback 카톡)
+   - `scripts/build-plan.mjs` §7.2 `matchesStrategy` 배정 + embedded 계산 (X1~X4)
+   - `scripts/apply-plan.mjs` §8.3 fail-closed (X5)
+   - **`scripts/rollover-lines.mjs` §11 전략 보존 재배치 (X8) — 새틀라이트만**
+4. `dashboard-designer` 가 GUI `StrategiesView` 확장 · 웹 조회 shape 확장 · R-6 라벨 반영
+5. `test-gate.mjs` G-N1~G-N19 (하위 포함 34개) 전부 통과 · 드라이런 시나리오 9종 (A~I) 전부 통과
+6. 데몬 24시간 드라이런 (사용자 파티션) → **rollover 회귀 시나리오 (§15.2 E·H·I) 실측 확인** → 통과 시 사용자 승인 → ⑤ 착수
 
-**⑤ 착수 전제:** ④ 승인 · 데몬 24시간 통과 · GUI 편집 정상 실측 · 옛 포지션 시나리오 (§11) 3종 모두 통과.
+**⑤ 착수 전제:** ④ 승인 · 데몬 24시간 통과 · GUI 편집 정상 실측 · 옛 포지션 시나리오 (§11B) 3종 모두 통과 · **rollover 층 1·층 2·손절 상향 규약 전부 정상**.
 
 ---
 
@@ -1583,6 +1850,54 @@ grep -c  "strategy"                                                             
 - **마이그레이션 `0015`** — 리뷰 시점(2026-08-31 오전)에는 `0014_market_pulse_intraday.sql` 까지 존재 · `0015` 비어 있음 ✅. **같은 날 오후 스펙 ② 구현이 `0015_capital_structure.sql` 로 점유했다 — ④ 는 `0016` 으로 밀렸다** (문서 전체 반영 완료). `schema_version` 은 ④ 가 올리지 않는다는 조항이 그대로라 값 변경은 없다.
 - **`schema_version` 미상향 · `VITE_APP_MIN_SCHEMA_VERSION` 6 유지 · positions/watchlist 폴링 불변 · GUI 전용 편집 · GUI ⊇ 웹** — 전부 정합 ✅
 - **§4.4 현금 현물만 · DOWNTREND 게이트** — `apply-plan.mjs:72` 유지 ✅ · ④ 가 완화하는 지점 없음
+
+---
+
+## 19. 5회차 리뷰 결과 — 반환 (2026-09-01 · `code-reviewer`)
+
+**등급 총계:** 차단 3 · 권고 5 · 승인 불가 · 6회차 개정 대상.
+
+**차단 수렴 추이:** 1회차 6 → 2회차 6 → 3회차 7 → 4회차 14 → **5회차 3**. 처음으로 감소 방향. 5회차의 3건은 전부 스펙 문서만 손보면 되는 소규모 개정이다 (구조 변경 없음).
+
+### 19.1 인정된 개선점 (리뷰어 실측)
+
+- **D4 순환 해소** — `matchesStrategy(candidate, strategy, regimeName)` 순수 술어 도입으로 깔끔히 풀렸다. `evaluateEntry` 4인자 시그니처가 그대로 유지된 것이 옳은 방향.
+- **D6 fail-closed** — `?? 0` 제거 방향 정확. 다만 구현 위치가 이미 있음 (C3 참조).
+- **§11 rollover 3층 fallback** — 코어 선행 가드 존중 정확. `strategies` 로드 실패 시 exit 하지 않고 fallback + 하루 1회 카톡 판단도 옳다 (exit 하면 손절선 재배치 자체가 멈춰 갭 대응 불가).
+- **4회차 14건 차단 중 스펙 결함으로 남은 것은 아래 3건뿐** — 나머지는 5회차 개정으로 해소되거나 ②·③ 구현 존재로 자연 해소됨.
+
+### 19.2 차단 3건 (6회차 개정 대상)
+
+| # | 등급 | 위치 | 리뷰어 지적 · 요구 조치 |
+|---|---|---|---|
+| C1 | `bug:` | L866 · L1322 | **`strategyToParams` 재사용 지시 실행 불가.** `engine/daemon.mjs:395` 함수 정의 (grep 매치 정의 1 + 내부 사용 1) 지만 **미export**. `build-plan.mjs`·`rollover-lines.mjs` 에서 import 시 SyntaxError. §14 배정표에 `engine/state.mjs` (또는 헬퍼) 이관·export 조항 추가하고 `daemon.mjs` 소비자도 import 로 전환. |
+| C2 | `bug:` | L722 vs L877 | **conviction 정렬 상충.** §6.2 L722 절차 1 "conviction 순서 정렬" 이 §7.2 X4 "conviction 은 정렬 키가 아님 (전 후보 `MEDIUM` 하드코딩)" 과 정면 상충. §6.2 절차 1 을 "입력 순서 그대로 (§7.2 X4 참조)" 로 정정. |
+| C3 | `bug?:` | L1019~1099 | **§8.3 X5 "신설" 이 실측 강한 검증을 덮어씀.** `apply-plan.mjs:274~368` `validateCapitalPlan` + L342~355 산술 정합 재계산 + L362·L467 부등식이 이미 있다. 스펙대로 구현하면 `unsetFallback` 분기·산술 정합 검증이 **유실 위험**. "신설" 대신 "실측 함수의 어느 라인이 `?? 0` fail-open 대상인지 지목" 으로 재작성. |
+
+### 19.3 권고 5건
+
+| # | 등급 | 위치 | 지적 |
+|---|---|---|---|
+| P1 | `doc:` | L1317~1343 | `rolloverParamsFor` 예시가 `rollover()` 4분기 구조 (`pnlPct >= 6 · >= 0 · >= -2 · < -2`) 를 반영하지 않음. 본전 상향과 탈출가는 params 무관임을 §11.2 에 명시. |
+| P2 | `doc:` | L1373 | "`params.trailingStopPct` 승계" 가 실측 `rollover-lines.mjs:229~232` (기존 `pos.trailingStop` 스프레드) 와 다름. "기존 코드 그대로" 면 params 참조 문구 제거. |
+| P3 | `bug?:` | L829~849 | `matchesStrategy` 에 새틀라이트 `tp2>0` 사전 필터 없음. 후보가 배정된 뒤 `planCandidate` 부등호 검사에서 "가격 계산 유한하지 않음" 로그로 탈락 — **원인 추적 불가**. 사전 필터 추가로 로그 명확화. |
+| P4 | `naming:` | L868~870 | `entryPrice` 명명이 실측 `planCandidate` ref (`build-plan.mjs:237~239`) 와 다름. ref 로 통일. |
+| P5 | `doc:` | L1394~1396 | 층 2 fallback 이 loose 국면값을 심어 손절선 상향 규약과 상호작용할 때 옛 포지션이 갑자기 엄격해질 수 있음. §11.4 "층 2 정당화" 에 상향 규약 확인 문장 추가 (안전 방향은 지켜지지만 옛 포지션 사용자 관측에 놀랄 여지). |
+
+### 19.4 6회차 개정 시 유의사항 (리뷰어 관찰)
+
+- **C1 은 소유권 다툼 여지가 있다** — 구현 착수 시 즉시 발견되지만, 스펙이 이관 방식을 지시하지 않으면 구현자가 자체 판단해 위치를 정한다. 스펙에서 이관 위치 (`engine/state.mjs` 유력) 를 명시하라.
+- **C3 은 스펙과 실측의 이중 검증 마찰** — ② 구현이 이미 fail-closed 검증을 넣었음을 5회차가 놓쳤다. 6회차는 "무엇을 신설" 이 아니라 "실측의 어느 지점이 아직 `?? 0` fail-open 인지" 를 지목해야 한다.
+- **P3 은 로그 추적성 축** — 매매 안전에는 영향 없으나, 6회차에서 함께 처리하면 향후 진단 비용을 줄인다.
+
+### 19.5 정합 검증 결과 (리뷰어 실측 · 5회차)
+
+- **grep 확증 완료** — L588 `plan.candidates?.length` · L643 `(plan.candidates ?? [])` · L1091 스펙 예시 코드 실측 패턴 준수 ✅
+- **`risk.mjs:318~348` `evaluateEntry` 게이트 6종** — 전략 무관 실측 확인 · X1·X10 순환 해소 방향 정확
+- **`build-plan.mjs:769` `held` Set · `apply-plan.mjs:80·588·643` 옵셔널 가드** — 이미 존재 실측 확인 · 5회차 스펙의 "이미 있음" 표현 정확
+- **`rollover-lines.mjs:213~215` 코어 선행 가드** — ③ 이 이미 심음 실측 확인 · ④ 는 새틀라이트만 다루면 됨 ✅
+- **`seed-strategies.mjs::STRATEGIES` · `SETTINGS`** — `core-monthly-factor` 미시딩 · `core_pct:0`·`satellite_pct:0` 실측 확인 · X7·R-4 정정 정확
+- **③ 잠금 계약 · ② 인터페이스 계약 · 마이그레이션 `0016` · GUI ⊇ 웹** — 전부 정합 ✅ · ④ 가 완화하는 지점 없음
 
 ---
 
