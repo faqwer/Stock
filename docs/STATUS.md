@@ -65,27 +65,28 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ③ 월간 트랙 — **구현 완료 · 리뷰 반환 (차단 7 · 권고 7)** (2026-08-31)
+### 스펙 ③ 월간 트랙 — **종결 · 리뷰 3회차 차단 0 통과** (2026-09-01 · `9d8986f` + `ecf45e1`)
 
-스펙 [`WORK-2026-08-30-strategy-engine-03-monthly-track.md`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) §16 에 리뷰 원문. **한 세션에서 4회차 스펙 개정 → 구현 → 리뷰까지 돌았다.**
+스펙 [`archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) §16(리뷰 원문) · §17(5회차 개정). **리뷰 3회차를 거쳐 닫았다** — 1회차 차단 7 · 권고 7 반환 → 5회차 개정 → 2회차 차단 1 → **3회차 차단 0.**
 
-**4회차 표적 개정 (`trading-planner`)** — ② §16.3 이 넘긴 4건을 봉합했다. **③-1** 코어 상한 비대칭(§7.3.1 신설 · ⚠️ money): `apply-plan.mjs` 는 넓은 `coreExposureCapKRW`, `build-plan.mjs::allocateCandidates` 는 좁은 `coreNewEntryCapKRW` 로 배정해 **LLM 경로가 이중 계상 계획을 통과시킨다.** 규칙 4개로 확정하고 **`caps` 배열 확장(규칙 3)** 을 못박았다 — 기준값만 바꾸고 유한성 가드를 안 늘리면 `coreSum > NaN` 이 항상 false 라 더 나쁜 fail-open 이 된다. **③-2** `trade-strategist` fallback: ②의 권고("초안 없으면 계획 금지")를 **기각**하고(브리핑 재개일에 계획이 통째로 막힌다) fallback 이 참인 전제 2개를 명시 조건으로 승격 · 개정 중 **`warnings` 재구성 결함 1건을 추가 발견**해 함께 닫았다. **③-5** 사후 승인: fallback 13필드가 `unsetFallback` 분기·산식을 전부 통과함을 대조해 **승인(조건부)** · 파일 소유는 계속 `trading-planner`. **③-4** ② 문서 정합 2건 — `build-plan.mjs:327` 실측값이 ③ §9.1 표와 **전부 일치해 코드 변경 없음.**
+**5회차 개정 (`trading-planner`).** **B4 는 리뷰어의 두 안을 모두 기각하고 (c) 시간대 분리를 채택했다** — 무거운 KIS 축(마스터 조달 + 재무 34.6분 + 팩터)을 **전 거래일 장후**로 옮기고 build-plan 은 스냅샷을 **KIS 0회**로 읽기만 한다. (a) `checkStartBlocked` 단독은 `tickAutoStart` 가 차단 시 `autoStartFired` 를 먼저 찍고 **소급 실행이 없어** 그날 감시가 0 이 되고, (b) KOSPI50 강등은 여유가 2.5분뿐인데 21.0초/종목은 평균이고 편차가 미측정이다. (a)는 **지연 재시도**(20초 폴링 · 상한 KST 09:00)로 2차 방어에 남겼다. **B6 은 §7.5 가 아니라 §7.3 을 고쳤다** — 트리거 게이트를 첫 거래일 1일에서 **1~5번째 거래일(재시도 창)** 로 넓히고 apply-plan 이 팩터 스냅샷과 **3자 대조**(`monthKey`·`consumedOnDate`·티커 부분집합)한다. 새 warning code·새 계획 필드 0건이고 **권고 P2(LLM 이 `coreScoring` 을 지어내는 fail-open)가 부수적으로 함께 닫혔다.**
 
-**구현 (`trading-engineer`)** — 신설 2(`scripts/core-monthly.mjs` · `supabase/migrations/0016_monthly_track.sql`) · 수정 11 · **+1,221줄.** 검증(오케스트레이터 독립 재실행): `test-gate` **244건**(기준선 206 · +38) · `test-supabase-mirror` **419건 / 0 실패** · GUI 빌드 2종 · 원격 스키마 v16. **`VITE_APP_MIN_SCHEMA_VERSION` 은 6 유지**(CLAUDE.md 확정). **G-M24 변이 관측 성공** — 구현 전 red 를 실제로 봤다: `coreNewEntryCapKRW=1,000,000` 인데 코어 예산 2,000,000 이 담긴 계획을 **현행 코드가 exit 0 으로 저장했다.** ③-1 이 가상의 구멍이 아니었음이 실증됐다.
+**구현 (`trading-engineer`).** B1 유니버스 캔들 경량 패스(D 단일 창·100봉·**종목당 KIS 1회** · 병합 `want = max(기존 D 길이, 100)` 로 보유 종목 250봉 보존) · B2 채점 커버리지 fail-closed(`>= 0.70` **AND** `>= 30`) · B5 락 15분 + 60초 touch + 소유자 pid 검사 · B7 `.gitignore` `/archive/`. **B3 은 §4.5.1 선행 가드로 흡수됐다** — 코어는 rollover 에서 손절·익절·트레일링이 **재배치되지 않는다.** ⚠️ **가드 위치가 규칙의 일부다** — `STOP_BELOW_CLOSE` 분기 **뒤**여야 하고, 앞에 두면 -8% 손절이 통째로 죽는다(`G-M44` 가 잠근다).
 
-**실측 미제 4건 해소.** U-1 마스터 파일 **일 단위 갱신**(15일 임계 넉넉) · U-2 섹터코드 201건 · U-5 다운로드 실패 0건 · **U-4 가 스펙을 깼다** — 재무 수집 종목당 21.0초 · 99종목 **34.6분**으로 이론 12.5분의 **2.8배**라 08:30 시작 시 09:05 종료 = 개장 이후. 추가 발견: KOSPI100 에 **영숫자 단축코드**(`0126Z0`)가 실재해 `/^\d{6}$/` 계약상 매매 불가 → 유니버스 99종목.
+**리뷰 2회차 차단 1건 — B6 이 반대 방향으로 남긴 창.** `loadCoreSnapshot` 의 스냅샷 일치 경로에 재시도 창 게이트가 없어, 1~5거래일이 DOWNTREND 라 `consumedOnDate` 가 안 찍힌 달에 **6번째 거래일 이후 국면이 풀리면** build-plan 이 코어를 담고 apply-plan 이 **계획 전체를 거부**한다 — 그날 새틀라이트 편성까지 잃는다. 개발자가 리뷰어 제안에 **`&& !forcedRebalance` 를 더했고**(그대로 두면 §7.4 강제 리밸런싱이 통째로 죽는다) 리뷰어가 *"내 제안이 불완전했다"* 로 철회했다.
 
-**리뷰 반환 (`code-reviewer`) — 차단 7 · 권고 7.** 가장 위험한 셋: **B3 `stoploss:`** `rollover-lines.mjs:209` 의 `pnl ≥ 0` 분기가 코어 손절폭 **-8% 를 익일 -4% 로 좁힌다**(78,500 진입 → 다음날 75,400 = 평단 대비 -3.95% · `stopLoss.pct` 도 -4 로 덮여 복원 근거 소멸). ③ 이전엔 코어 포지션이 없어 무해했으므로 **"④ 범위" 라는 개발자 판단은 오답 — ③ 이 만든 새 결함.** **B1·B2 `guess:`** 모멘텀 원천 `state/candles/` 에 **3건뿐**(실측)이라 99종목 유니버스가 실제로는 3종목이고 percentile 이 0/0.5/1 이 되어 **그 3건이 전부 상위 N 으로 실매수된다** — 개발자 보고("코어 0건")를 리뷰어가 정정했다. **B4·B5** U-4 34.6분이 08:50 데몬 자동 START 와 겹쳐 KIS 예산을 갈라 쓰고(`EGW00201` → 개장 직후 손절 판정 유실), `BUILD_PLAN_LOCK_MAX_AGE_MS=30분` 이 34.6분보다 짧아 **정상 실행이 스스로를 stale 로 만든다.**
+**§7.3.2 — 소비 표기 소유자를 apply-plan acceptance 경계로 옮겼다.** `apply-plan` 거부 사유의 **절반이 환경류**(장전 갭·현금 부족·시세 조회 실패)이고 `errors` 를 모아 마지막에 `exit(1)` 하므로 **새틀라이트 1종목 실패가 코어 10종목을 함께 떨어뜨린다.** 결정타는 빈도가 아니라 **침묵** — 그 달 코어(자산 40%)가 통째로 빠진 사실이 어디에도 안 남았다. 조치는 호출 지점 이동뿐이고 **코드가 늘지 않고 줄었다.** 순서는 **표기 → 저장** 고정(반대 순서 실패 = 한 달에 두 번 매수 `money:` · 이 순서 실패 = 그 달 코어 상실).
 
-**사용자 결정 (2026-08-31): 차단 미해결 상태로 커밋한다.** 브리핑 트랙이 보류라 `build-plan`·`core-monthly` 의 실행 경로가 없고, 코어 포지션이 생기지 않으면 B3 도 발동하지 않는다 — **실질 위험 없음.** 차단 7건 수정이 다음 세션의 진입점이다.
+**기각 1건 — 캔들 신선도 가드(§6.6.1).** 오케스트레이터가 제안했다가 사용자 반론으로 **근거 4건이 전부 무너져 철회**했다: ① 수집이 멈추면 전 종목이 똑같이 낡아 순위는 일관 ② `build-plan.mjs:800 ref = q.previousClose` 라 **가격 축은 캔들과 무관** ③ `screenStatus` 가 정지 종목을 이미 막는다 ④ **`fetchSeries` 가 `to=today` 창 기반 재수집이라 갭이 자가 치유되고**, 워크플로우 C 가 캔들 수집과 편성을 같은 장후 실행에 붙였다. 근거 표를 §17.6.1 에 남겼다 — **재판단 대상이 아니라 기각**이다.
 
-**남은 미완 1건: §9 월중 배율 축소 매도 미배선.** §9 가 판정 시점·매도 수량·**멱등 기록**·손절과의 순서를 정하지 않아 개발자가 멈췄고 **리뷰어가 "멈춘 판단이 옳다" 로 판정했다**(멱등 규약 없이 배선하면 배율 0.5 가 켜진 매 tick 마다 축소 매도가 반복 = `idem:` 차단감). 기획자 확정 대상.
+**검증:** `test-gate` **269건 / 실패 0**(기준선 244 · +25) · `test-supabase-mirror` **419건 / 0 실패** · GUI 빌드 2종 (오케스트레이터 독립 재실행). **동어반복 방지 관측** — G-M35(현행 코드가 편성 락을 무시하고 실제로 데몬을 spawn), G-M4b(코어 손절 -8% → -3.95%), G-M42(본전 상향 + 트레일링 동시 발화), G-M44 위치 변이(가드를 앞에 두니 코어 손절이 삼켜짐).
 
+**미완·부채:** §9 월중 배율 축소 매도 미배선(**Y-2**) · `forcedRebalance` 스냅샷 미대조(**Y-6** · ⚠️ 장전 브리핑 재개 선결) · `plan.warnings[] block` 런타임 소비자 0건(**Y-7** · ③ 이 만든 결함 아님) · 장후 정산 자동화(**Y-5** · 사용자 승인 2026-09-01 · 별도 스펙).
 ---
 
 ### 스펙 ② 자금 구조 — **구현 완료 · 리뷰 승인 · 커밋** (2026-08-31 · `2b95af9`)
 
-스펙 [`WORK-2026-08-26-strategy-engine-02-capital-structure.md`](WORK-2026-08-26-strategy-engine-02-capital-structure.md) §16. **승인만 되고 2026-08-31 까지 구현이 0줄이던 것을 이날 코드로 내렸다.** 10파일 · 마이그레이션 `0015_capital_structure.sql` 신설 (`settings.core_pct`·`satellite_pct` · `positions.capital_bucket` · `schema_version=15` · **`replica identity full` 미부여**). 검증: `test-gate` **206건** · `test-supabase-mirror` **419건** 통과 · 변이 테스트 3종으로 신규 테스트 비동어반복 확인.
+스펙 [`WORK-2026-08-26-strategy-engine-02-capital-structure.md`](archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md) §16. **승인만 되고 2026-08-31 까지 구현이 0줄이던 것을 이날 코드로 내렸다.** 10파일 · 마이그레이션 `0015_capital_structure.sql` 신설 (`settings.core_pct`·`satellite_pct` · `positions.capital_bucket` · `schema_version=15` · **`replica identity full` 미부여**). 검증: `test-gate` **206건** · `test-supabase-mirror` **419건** 통과 · 변이 테스트 3종으로 신규 테스트 비동어반복 확인.
 
 **리뷰 차단 1건 → 수정 완료.** `engine/mirror/map.mjs` 신규 컬럼 3개에 `schemaVersion` 가드가 없어 0015 미적용 DB 에서 `drainOnce` settings upsert 가 PGRST204 로 던지면 **`state.slots.settings = null` 에 도달 못 해 슬롯이 영원히 안 비워지고** 그 아래 positions·orders·fills·daemon_logs 가 세션 내내 멈춘다. **하트비트는 이미 나간 뒤라 감시자 v7·v8 이 안 울고 웹은 "데몬 정상" 을 띄운다.** 매매는 무사하고 잃는 것은 원격 감시의 진실성 — v9(`watchlist.last_price`)에서 밟았던 축을 자금 데이터 쪽이 다시 밟은 것이라 **같은 형태의 가드**(`CAPITAL_SCHEMA_VERSION = 15` · 기본값 0 = 필드 제외)로 닫았다.
 

@@ -1,6 +1,6 @@
 /**
  * 월간 트랙 — 유니버스 조달 · 팩터 스코어링 · 월경계 편성 (스펙 ③)
- *   docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md §5·§6·§7·§9·§10
+ *   docs/archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md §5·§6·§7·§9·§10
  *
  * **두 단계로 갈린다 (5회차 · §7.2).**
  *   단계 A — **장후** `node --env-file=.env scripts/core-monthly.mjs` (이 파일의 CLI).

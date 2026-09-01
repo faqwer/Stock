@@ -820,7 +820,7 @@ KOSPI/KOSDAQ 단독 온도계 구성) 후 사용자 판단: **"굳이 필요없�
 ## 후보 Y — 스펙 ③ 이 남긴 것 (2026-08-31 등록) · ⚠️ **하나는 비용 승인 대상**
 
 스펙 ③ 월간 트랙이 구현·커밋됐으나 **리뷰 반환(차단 7 · 권고 7)** 상태다. 차단 7건은 백로그가 아니라
-**다음 세션의 진입점**이고 [`WORK-2026-08-30-strategy-engine-03-monthly-track.md`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) §16.3 이 소유한다.
+**다음 세션의 진입점**이고 [`WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) §16.3 이 소유한다.
 여기 남기는 것은 **그 세션에서도 닫히지 않는 세 가지**다.
 ### Y-1 — 유니버스 캔들 수집 · ✅ **사용자 승인 완료 (2026-08-31)** (크기 S)
 

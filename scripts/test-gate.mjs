@@ -3123,7 +3123,7 @@ console.log('\n스펙 ② — build-plan pid lock · 옛 포지션 취급 (spawn
 
 // ===========================================================================
 // 스펙 ③ 월간 트랙 (G-M1 ~ G-M27)
-//   docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md §11.1
+//   docs/archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md §11.1
 //
 // 잠그는 것: 마스터 파일 자기검증(fail-closed) · 팩터 스코어링 결정론 · 월경계 트리거 판정 ·
 // `holdingDays > 5` 코어 예외(⚠️ 리스크) · 코어 예산 상한(⚠️ money) · warnings 화이트리스트 ·

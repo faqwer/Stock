@@ -47,8 +47,8 @@
 ## 근거 · 선행 스펙
 
 - [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) §6 (5단계 트랙 분해) · §B-3 (다전략 병행 확정 · 국면당 사용자 복수 선택)
-- [`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](WORK-2026-08-26-strategy-engine-02-capital-structure.md) — ② 승인 완료 · **인터페이스 계약 6조항** (§11-D-1·§11-D-2·§11-D-3·§11-D-4·§11-D-0·§12)
-- [`docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) — ③ 승인 완료 · **④가 잠글 대상**: 트리거·warnings·`holdingDays` 코어 예외의 다전략 확장 지점
+- [`docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md) — ② 승인 완료 · **인터페이스 계약 6조항** (§11-D-1·§11-D-2·§11-D-3·§11-D-4·§11-D-0·§12)
+- [`docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) — ③ 승인 완료 · **④가 잠글 대상**: 트리거·warnings·`holdingDays` 코어 예외의 다전략 확장 지점
 - [`docs/SystemDesign.md`](SystemDesign.md) **§5.2.1** — 진입 당시 전략 유지 (2026-08-10 사용자 결정 · 재추론 금지)
 - `CLAUDE.md` 확정 결정 — **"GUI 는 웹의 상위집합"** (2026-08-25) · **전략 선택·편집은 GUI 전용** (2026-08-18 재확인)
 
@@ -121,7 +121,7 @@
 **③ 이 상수를 심는다 · ④ 는 통과시킨다 · ④ 는 상수를 `strategies` 테이블에 시딩한다.**
 
 **③ 아카이브 잠금 계약 (실측):**
-- [`docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md:229`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) *"③ 마감 시점 코어는 **단일 로직** (팩터 상위 N) 이라 전략 키가 필요 없다. 계획의 `candidates[i].strategyKey` 에는 별도 상수 `'core-monthly-factor'` 를 채워 두면 ④ 가 그 자리를 다전략으로 확장할 수 있다."*
+- [`docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md:229`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) *"③ 마감 시점 코어는 **단일 로직** (팩터 상위 N) 이라 전략 키가 필요 없다. 계획의 `candidates[i].strategyKey` 에는 별도 상수 `'core-monthly-factor'` 를 채워 두면 ④ 가 그 자리를 다전략으로 확장할 수 있다."*
 - 같은 문서 §232 *"계약: ③ 이 만드는 계획의 코어 후보는 `strategyKey === 'core-monthly-factor'` 로 고정 (§4.3)."*
 - 같은 문서 §293 예시 JSON — `"strategyKey": "core-monthly-factor"` 명시
 - 같은 문서 §315 *"`strategyKey === 'core-monthly-factor'` 고정. ④ 가 다전략을 열면 이 상수의 소비 규약이 바뀐다."*
