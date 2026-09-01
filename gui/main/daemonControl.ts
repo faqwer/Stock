@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -107,6 +107,22 @@ const AUTO_START_TIMES: readonly string[] = ['08:50']
 const AUTO_START_POLL_MS = 20_000
 /** 오늘 슬롯이 이미 발화됐는가(`YYYY-MM-DD HH:MM`). */
 let autoStartFired: string | null = null
+
+/**
+ * 계획 편성 락의 나이 상한 — **`engine/daemonPid.mjs`의 `BUILD_PLAN_LOCK_MAX_AGE_MS`와 같은
+ * 값(15분)이어야 한다.** 갈라지면 GUI 와 엔진이 다른 판정을 낸다 (스펙 ③ §7.6 · G-M33).
+ */
+const BUILD_PLAN_LOCK_MAX_AGE_MS = 15 * 60 * 1000
+
+/** 이 차단 사유만 "차단" 이 아니라 "지연" 으로 처리한다 (스펙 ③ §7.6). */
+const AUTO_START_DEFER_REASON = '계획 편성 실행 중'
+/** 지연 상한 — KST 개장 시각. 설정으로 노출하지 않는다(스펙 확정값). */
+const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60
+/**
+ * 지연 중인 슬롯 키. **`autoStartFired`와 별 변수다** — `dueTrigger`의 소급 금지 계약을
+ * 건드리지 않고(08:50 이 지나면 다시 발화하지 않는다) 재시도만 이 변수로 잇는다.
+ */
+let autoStartDeferredKey: string | null = null
 /** 카톡 발송 스크립트 경로(주입) — 등록 시 결정된다. */
 let notifyKakaoScript: ((message: string) => Promise<void>) | null = null
 
@@ -287,6 +303,19 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
       detail: `익일 라인 재배치가 명령줄에서 실행 중입니다 (pid ${cliRolloverPid}). 지금 기동하면 데몬이 포지션 파일을 덮어써 손절선 상향이 유실됩니다.`,
     }
   }
+
+  // 계획 편성(`build-plan.mjs`·`core-monthly.mjs`)이 도는 중이면 기동하지 않는다
+  // (스펙 ③ §7.6 · `ratelimit:`). 정상 경로에서는 무거운 KIS 축이 **장후**로 옮겨져 겹칠
+  // 일이 없고(§7.2), 이건 그 밖의 경로(수동 실행·시계 오차)를 위한 2차 방어다.
+  // ★ **이 사유는 자동 START 에서 차단이 아니라 지연으로 처리된다**(`tickAutoStart`) —
+  //   차단하면 그날 감시가 0 이 된다(소급 실행 없음).
+  const buildPlanPid = liveBuildPlanPidFromFile(dataRoot)
+  if (buildPlanPid) {
+    return {
+      reason: AUTO_START_DEFER_REASON,
+      detail: `계획 편성이 실행 중입니다 (pid ${buildPlanPid}). 지금 기동하면 KIS 호출이 겹쳐 개장 직후 손절 감시 시세가 EGW00201 로 밀립니다.`,
+    }
+  }
   return null
 }
 
@@ -423,6 +452,29 @@ function liveRolloverPidFromFile(dataRoot: string): number | null {
   const raw = readFileSync_safe(resolve(dataRoot, 'state', 'rollover.pid'))
   const filePid = raw ? Number(raw.trim()) : NaN
   return pidAlive(filePid) ? filePid : null
+}
+
+/**
+ * `state/build-plan.pid`가 가리키는 **살아 있는** 계획 편성 프로세스의 pid (스펙 ③ §7.6).
+ *
+ * **`engine/daemonPid.mjs`의 사본이다** — GUI main 은 그 ESM 모듈을 값으로 import 하지
+ * 않는다(TS 번들 · `liveRolloverPidFromFile`과 같은 이유). 대신 규칙을 **똑같이** 갖는다:
+ * pid 생존 + 나이 상한. `test-gate` G-M33 이 두 파일의 상한 리터럴을 대조한다.
+ *
+ * ⚠️ **나이 상한이 안전장치의 일부다.** 재배치 락과 달리 편성 락은 stale 이 남으면 START 를
+ * 오래 지연시킬 수 있다 — 크래시가 남긴 파일 하나가 아침 기동을 막으면 안 된다.
+ */
+function liveBuildPlanPidFromFile(dataRoot: string): number | null {
+  const file = resolve(dataRoot, 'state', 'build-plan.pid')
+  const raw = readFileSync_safe(file)
+  const filePid = raw ? Number(raw.trim()) : NaN
+  if (!pidAlive(filePid)) return null
+  try {
+    if (Date.now() - statSync(file).mtimeMs > BUILD_PLAN_LOCK_MAX_AGE_MS) return null
+  } catch {
+    return null
+  }
+  return filePid
 }
 
 /**
@@ -740,6 +792,7 @@ export function _setKakaoNotifierForTest(fn: ((message: string) => Promise<void>
  */
 export function _resetAutoStartFiredForTest(): void {
   autoStartFired = null
+  autoStartDeferredKey = null
 }
 
 // ---------------------------------------------------------------------------
@@ -842,23 +895,52 @@ export async function tickHangWatch(
 export async function tickAutoStart(
   roots: Roots,
   cal: CalendarApi,
-): Promise<'skipped' | 'blocked' | 'busy' | 'started' | 'failed'> {
-  const key = dueTrigger(cal, new Date(), autoStartFired, AUTO_START_TIMES)
+): Promise<'skipped' | 'blocked' | 'busy' | 'deferred' | 'started' | 'failed'> {
+  // 지연 중이면 `dueTrigger` 를 우회해 재시도 분기로 들어간다 (스펙 ③ §7.6).
+  // 우회가 **필수**다 — `dueTrigger` 는 분 단위 정확 일치라 08:51 폴링에서는 발화하지 않는다.
+  const key = autoStartDeferredKey ?? dueTrigger(cal, new Date(), autoStartFired, AUTO_START_TIMES)
   if (!key) return 'skipped'
 
-  // 발화 기록은 **먼저** 남긴다 (브리핑과 같은 패턴 · idem).
+  // 발화 기록은 **먼저** 남긴다 (브리핑과 같은 패턴 · idem). 지연으로 끝나는 경우에만
+  // 아래에서 되돌린다 — 그 사유는 사람 개입이 아니라 "몇 초 뒤면 풀린다" 이기 때문이다.
   autoStartFired = key
 
   // 이미 가동 중이면 사용자가 수동으로 켠 상태다. 카톡을 내지 않는다 — 그러면
   // 08:35 에 START 를 누른 사용자에게 15분 뒤 "자동 기동 스킵" 이 오는 게 이상하다.
+  // **지연 상태도 여기서 조용히 해제된다**(§7.6 구현 주의).
   if (daemonRunning(roots.data)) {
     console.log(`[gui] 데몬 자동 START ${key} 스킵 — 이미 가동 중`)
+    autoStartDeferredKey = null
     return 'busy'
   }
 
   // 게이트 우회 금지(§⑦). live 는 여기서 걸린다.
   const blocked = checkStartBlocked(roots.data)
   if (blocked) {
+    // ★ **편성 중은 차단이 아니라 지연이다** (스펙 ③ §7.6 · ⚠️ 감시 공백).
+    //   그대로 차단하면 `autoStartFired` 만 찍히고 **소급 실행이 없어 그날 감시가 0** 이 된다 —
+    //   겹침을 막은 대가로 손절 감시를 통째로 잃는다. 편성이 끝나면 다음 폴링(≤20초)이 켠다.
+    //   조용한 유실보다 시끄러운 지연이 낫다: 09:00 까지 안 끝나면 카톡 + 배너 + 감시자 v8.
+    if (blocked.reason === AUTO_START_DEFER_REASON) {
+      const { hh, mm } = cal.kstParts(new Date())
+      if (hh * 60 + mm < AUTO_START_DEFER_DEADLINE_MIN) {
+        console.log(`[gui] 데몬 자동 START ${key} 지연 — ${blocked.reason} (20초 뒤 재시도)`)
+        autoStartDeferredKey = key
+        autoStartFired = null // 슬롯을 소비하지 않는다 — 지연은 실패가 아니다
+        return 'deferred'
+      }
+      autoStartDeferredKey = null // 상한 도달 — 여기서 확정하고 아래 카톡 1건으로 끝낸다
+      console.log(`[gui] 데몬 자동 START ${key} 지연 상한(09:00) 도달 — ${blocked.reason}`)
+      await sendAutoStartNotification(
+        roots,
+        `[자동매매] 데몬 자동 START 실패 (${key})\n` +
+          `사유: 편성이 아직 돌고 있어 데몬을 자동 기동하지 못했습니다 (09:00 상한 도달)\n` +
+          `상세: ${blocked.detail}\n\n` +
+          `편성을 끝내고 수동 START 하십시오 — 지금은 손절 감시가 돌지 않습니다.`,
+      )
+      return 'blocked'
+    }
+    autoStartDeferredKey = null
     console.log(`[gui] 데몬 자동 START ${key} 게이트 차단 — ${blocked.reason}`)
     await sendAutoStartNotification(
       roots,
@@ -869,6 +951,7 @@ export async function tickAutoStart(
     )
     return 'blocked'
   }
+  autoStartDeferredKey = null
 
   // U-1: 항상 실거래(--dry-run 없음). 스펙 결정 · state 파일 분기 방지.
   const result = startDaemon(roots, false)

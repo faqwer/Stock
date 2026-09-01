@@ -10,7 +10,7 @@
  * 대가가 하루치 손절 감시이기 때문이다.
  */
 
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { statePath } from './paths.mjs'
@@ -116,21 +116,31 @@ export function acquireRolloverLock() {
 const BUILD_PLAN_PID_FILE = 'build-plan.pid'
 
 /**
- * build-plan 락의 나이 상한 — **30분**. 재배치(10분)와 다르다.
+ * build-plan 락의 나이 상한 — **15분** (③ §0.4.1 · 5회차 B5). 재배치(10분)와 다르다.
  *
- * 월경계 트리거일의 편성은 KOSPI100 재무 수집(600회 · limiter 0.8건/초 · 이론 12.5분)을
- * 통째로 포함한다. 10분 상한을 그대로 쓰면 정상 실행이 스스로를 stale 로 만든다.
+ * ★ **실측 34.6분짜리 편성을 상한으로 덮지 않고 `touch` 로 덮는다.** 30분 상한은 정상
+ *   실행이 30분 지점에서 **스스로를 stale 로 만들어** 두 번째 편성이 락을 얻게 했다
+ *   (리뷰 차단 B5). touch 가 있으면 살아 있는 실행의 락 나이는 "touch 주기(60초) + 최장
+ *   무-touch 구간(마스터 다운로드 타임아웃 30초)" ≈ 90초를 넘지 않는다.
+ * ★ 그래서 상한의 남은 목적은 **pid 재사용 방어**뿐이고, 이 값은 짧을수록 좋다 — 죽은
+ *   편성이 남긴 락이 데몬 자동 START 를 지연시키는 최악값이 그대로 이 값이다(③ §7.6).
+ * ★ **GUI 사본(`gui/main/daemonControl.ts`)이 같은 값을 갖는다.** 갈라지면 두 쪽이 다른
+ *   판정을 낸다 — `test-gate` G-M33 이 두 파일의 리터럴을 대조한다.
  */
-const BUILD_PLAN_LOCK_MAX_AGE_MS = 30 * 60 * 1000
+const BUILD_PLAN_LOCK_MAX_AGE_MS = 15 * 60 * 1000
+
+/** 락 mtime 갱신 주기(throttle). 나이 상한의 1/15 — mtime 만 만지므로 비용이 없다. */
+const BUILD_PLAN_LOCK_TOUCH_MS = 60 * 1000
 
 /**
  * 편성이 돌고 있으면 그 pid (없거나 stale 이면 0).
  *
- * ★ **데몬도 재배치도 이 함수를 부르지 않는다 — 일부러 비대칭이다**(③ §0.4 안 A).
- *   build-plan 은 장전(08:30~08:50)에 돌고 데몬 자동 START 는 08:50 게이트라 시간대가
- *   겹치지 않는다. 반대로 데몬 기동을 build-plan 락으로 막으면 크래시로 남은 파일 하나가
- *   **하루치 손절 감시를 통째로 없앤다** — 그 방향의 fail-closed 는 오답이다.
- *   이 함수는 `acquireBuildPlanLock` 의 자기 소유 확인용이다.
+ * ★ **`engine/daemon.mjs` 도 `rollover-lines.mjs` 도 이 함수를 부르지 않는다 — 일부러
+ *   비대칭이다**(③ §0.4 안 A). 데몬 기동을 이 락으로 fail-closed 하면 크래시로 남은 파일
+ *   하나가 **하루치 손절 감시를 통째로 없앤다.**
+ * ★ **예외는 GUI 자동 START 하나다**(③ §7.6 · 5회차). 그것도 차단이 아니라 **지연**이고,
+ *   GUI main 은 이 모듈을 import 하지 않으므로 같은 규칙(pid 생존 + 15분 상한)을 그쪽에
+ *   사본으로 두고 G-M33 이 상수 일치를 검사한다.
  */
 export function runningBuildPlanPid() {
   const pid = livePid(BUILD_PLAN_PID_FILE)
@@ -148,10 +158,11 @@ export function runningBuildPlanPid() {
  * 편성이 자기 존재를 알린다. **write-then-check** — `acquireRolloverLock` 과 같은 규약이다.
  *
  * 자기 락을 **먼저 쓰고** 데몬·재배치를 확인한다. 두 축이 "상대가 없다" 고 동시에 판단하는
- * 창을 없앤다. 상대가 있으면 **자기 락을 먼저 지우고** 던진다 — 남겨 두면 30분간 자기
+ * 창을 없앤다. 상대가 있으면 **자기 락을 먼저 지우고** 던진다 — 남겨 두면 15분간 자기
  * 자신의 재시도를 막는다.
  *
  * 반환된 `release()` 는 `process.on('exit')` 에 걸려 있어 직접 부를 필요가 없다.
+ * 함께 돌려주는 `touch()` 는 **긴 구간(재무 수집)에서 주기적으로 부른다**(③ §0.4.1).
  */
 export function acquireBuildPlanLock() {
   const file = statePath(BUILD_PLAN_PID_FILE)
@@ -182,5 +193,24 @@ export function acquireBuildPlanLock() {
     release()
     throw new Error(`재배치(pid=${rolloverPid})가 실행 중이다. 완료 후 다시 실행하라.`)
   }
-  return release
+
+  // 진행 중 mtime 갱신 (③ §0.4.1 · B5).
+  //  ★ **소유자 검사가 필수다** — 남의 락을 touch 하면 그 락이 영원히 늙지 않아 stale
+  //    자동 무시가 통째로 무력해진다.
+  //  ★ **실패는 삼킨다** — 락 갱신이 안 됐다고 34.6분짜리 수집을 죽이면 안 된다. 갱신이
+  //    계속 실패하면 15분 뒤 stale 이 되는데, 그 방향은 fail-open 이고 이 파일의 규약과 같다.
+  let lastTouch = Date.now()
+  const touch = (now = Date.now()) => {
+    if (now - lastTouch < BUILD_PLAN_LOCK_TOUCH_MS) return false
+    try {
+      if (Number(readFileSync(file, 'utf8')) !== process.pid) return false
+      const t = new Date(now)
+      utimesSync(file, t, t)
+      lastTouch = now
+      return true
+    } catch {
+      return false
+    }
+  }
+  return { release, touch }
 }

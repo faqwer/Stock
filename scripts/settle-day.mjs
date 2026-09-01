@@ -339,6 +339,26 @@ if (args.includes('--no-candles')) {
     console.log(`   ⚠️ 캔들 수집 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
   }
 
+  // ---------- 유니버스 캔들 (스펙 ③ §6.1.1 · B1) ----------
+  //
+  // 팩터 모멘텀의 **원천 조달**이다. 위 본체는 보유 ∪ 포착만 받으므로, 이게 없으면
+  // 월간 코어가 3종목 유니버스에서 상위 10 을 뽑는다(리뷰 차단 B1 — percentile 이
+  // 0/0.5/1 이 되어 그 3건이 전부 실매수됐다).
+  //
+  // D 1회 · 100봉 · 99종목 = KIS 99회 · 실측 1.9분 (2026-08-31 사용자 승인 · 백로그 Y-1).
+  // 위 본체와 같은 데몬 스킵 규약을 상속하고, 실패는 그 종목만 건너뛴다.
+  try {
+    console.log('\n📉 유니버스 캔들 — KOSPI100 일봉 100개 (팩터 모멘텀 원천 · KIS 약 2분)')
+    const { fetchUniverseCandles } = await import('./fetch-candles.mjs')
+    const u = await fetchUniverseCandles({ dryRun: DRY_RUN, date: targetDate })
+    if (u.skipped) console.log(`   생략: ${u.skipped}`)
+    else console.log(`   대상 ${u.targets}종목 · 성공 ${u.ok} · 실패 ${u.failed.length}`)
+  } catch (e) {
+    // 캔들과 같은 규약 — 실패하면 다음 거래일 정산이 다시 받는다. 채점 커버리지가
+    // 임계 아래로 떨어지면 §6.6 가드가 코어 편성을 fail-closed 로 막는다.
+    console.log(`   ⚠️ 유니버스 캔들 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
+  }
+
   // ---------- 신호 채점 (후보 T-3 세션 2) ----------
   //
   // 20거래일이 지난 포착 신호를 닫는다 — "사지 않은 후보가 그 뒤 어떻게 됐나".

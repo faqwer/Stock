@@ -19,6 +19,10 @@
  * **호출량**: 종목당 5회(일 3 + 주 1 + 월 1). 15종목 기준 75회 — 0.8건/초 리미터에서
  * 약 2분이다(§6 · 2026-08-19 사용자 승인). 건수 과금은 없다.
  *
+ * **유니버스 경량 패스가 하나 더 있다** — `fetchUniverseCandles()` (스펙 ③ §6.1.1 · 아래).
+ * KOSPI100 의 D봉 100개를 **종목당 1회**로 받아 팩터 모멘텀의 원천을 채운다. 화면용이 아니라
+ * 엔진 입력이고, `settle-day` 가 위 본체 **직후**에 부른다.
+ *
  * **드라이런은 따로 수집하지 않는다**(§1.2). 캔들은 시장 사실이라 파티션 축이 없고,
  * 드라이런 화면도 같은 캔들을 본다. `--dry-run` 이 가르는 것은 **대상 종목을 어느
  * positions 파일에서 읽느냐** 하나뿐이다.
@@ -32,6 +36,7 @@ import { pathToFileURL } from 'node:url'
 import { kstParts } from '../engine/calendar.mjs'
 import { candleRows } from '../engine/mirror/map.mjs'
 import { runningDaemonPid } from '../engine/daemonPid.mjs'
+import { cachePath } from '../engine/paths.mjs'
 import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
 
 // ---------------------------------------------------------------------------
@@ -53,6 +58,15 @@ export const PERIOD_PLAN = {
 }
 
 export const PERIODS = Object.keys(PERIOD_PLAN)
+
+/**
+ * 유니버스 모멘텀 전용 **경량 창** (스펙 ③ §6.1.1 · 2026-08-31 승인 · 백로그 Y-1).
+ *
+ * D 하나 · 100봉 · **종목당 KIS 1회.** 위 `PERIOD_PLAN`(D 3 + W 1 + M 1 = 5회)을 그대로
+ * 쓰면 99종목 × 5 = 495회가 되는데, 팩터 모멘텀은 `periods.D` 만 읽고 요건은 63+1 봉이다.
+ * 실측 99종목 1.9분 — 이 축은 응답(60ms)이 아니라 limiter 간격(0.8건/초)에 지배된다.
+ */
+export const UNIVERSE_D_PLAN = { want: 100, windowDays: 150, maxCalls: 1 }
 
 // ---------------------------------------------------------------------------
 // 날짜 — KST 기준으로 계산한다
@@ -139,8 +153,9 @@ export function cliTargets(tickers) {
  *
  * @param fetchFn `engine/kis/quote.mjs` 의 `getCandles` 시그니처. 테스트가 주입한다.
  */
-export async function fetchSeries(ticker, period, fetchFn, { today = todayKstDate() } = {}) {
-  const plan = PERIOD_PLAN[period]
+export async function fetchSeries(ticker, period, fetchFn, { today = todayKstDate(), plan: planOverride = null } = {}) {
+  // `plan` 주입은 §6.1.1 경량 패스 전용이다 — 같은 창 계산·중복 흡수 로직을 두 벌로 만들지 않는다.
+  const plan = planOverride ?? PERIOD_PLAN[period]
   if (!plan) throw new Error(`알 수 없는 주기: ${period}`)
 
   const byDate = new Map()
@@ -311,6 +326,105 @@ export async function fetchCandles({ dryRun = false, date = null, tickers = null
   const { pushCandles } = await import('../engine/mirror/candles.mjs')
   const res = await pushCandles(rows, { log: (m) => log(`  [mirror] ${m}`) })
   return { targets: targets.length, ok, failed, bars, ...res }
+}
+
+// ---------------------------------------------------------------------------
+// 유니버스 경량 패스 (스펙 ③ §6.1.1 · B1)
+// ---------------------------------------------------------------------------
+
+/**
+ * 유니버스 목록. **원천은 `cache/master/kospi_code.parsed.json` 하나다** — 이 파일을
+ * 만드는 소유자는 `core-monthly.mjs` 의 §7.2.A 단계 A 이고, 여기서는 **읽기만** 한다
+ * (마스터 다운로드를 여기서 새로 하지 않는다 · §6.1.1 규칙 7).
+ *
+ * 파일이 없으면 빈 배열 — 그날 유니버스 패스를 건너뛴다. 정산은 계속된다.
+ *
+ * ⚠️ `/^\d{6}$/` 필터는 §5.4 와 같은 규칙이다. KOSPI100 에는 영숫자 단축코드가 실재하고
+ * (`0126Z0`), `getCandles` 가 그 형식을 거부한다.
+ */
+function universeTickers() {
+  let parsed = null
+  try {
+    // core-monthly.mjs 를 import 하지 않는다 — 그쪽이 이 모듈을 이미 import 하고 있어
+    // 순환이 되고, financial-snapshot → KIS 모듈까지 딸려 온다(이 파일은 KIS 를 동적으로만 읽는다).
+    parsed = readJSON(cachePath('master', 'kospi_code.parsed.json'))
+  } catch {
+    parsed = null // 손상된 마스터 캐시 하나가 정산을 죽이지 않는다
+  }
+  return (parsed?.tickers ?? [])
+    .filter((t) => t?.kospi100 && TICKER_RE.test(String(t?.ticker ?? '')))
+    .map((t) => ({ ticker: String(t.ticker), name: t.name ? String(t.name) : null }))
+}
+
+/**
+ * 팩터 모멘텀 원천 조달 (스펙 ③ §6.1.1 · 리뷰 차단 B1).
+ *
+ * **왜 있는가:** 팩터 스코어링은 `state/candles/<ticker>.json` 의 D봉을 읽는데, 위 본체는
+ * **보유 ∪ 당일 계획 후보**만 수집한다. 실측 3건이었고, 그래서 99종목 유니버스가 실제로는
+ * 3종목이 되어 percentile 이 0/0.5/1 이 되고 **그 3건이 전부 상위 N 으로 실매수됐다.**
+ *
+ * 규약 (§6.1.1):
+ *  - 대상 = 유니버스 − `candleTargets` (겹치면 **기존 전체 계획 D250/W/M 이 이긴다**)
+ *  - 병합 `want = max(기존 D 길이, 100)` — ⚠️ 없으면 보유 종목의 250봉이 100봉으로 잘려
+ *    프론트 120일선(화면 밖 119봉 필요)이 깨진다
+ *  - `periods` 스프레드 유지 — D-only 패스가 W·M 을 지우지 않는다
+ *  - 개별 실패는 그 종목만 · 재시도 없음(다음 거래일 정산이 받는다) · **미러 push 없음**
+ */
+export async function fetchUniverseCandles({
+  dryRun = false,
+  date = null,
+  log = (m) => console.log(m),
+  // 테스트 주입구. 기본값은 아래에서 **동적 import** 한다 — 위에서 static import 하면 이
+  // 모듈을 읽는 것만으로 limiter 기동과 KIS 환경변수 요구를 떠안는다(본체와 같은 규약).
+  getCandlesImpl = null,
+} = {}) {
+  // 데몬 스킵 규약을 그대로 상속한다 — limiter 가 프로세스 단위라 겹치면 손절 감시 시세가
+  // `EGW00201` 로 밀린다(본체와 같은 이유).
+  const pid = runningDaemonPid()
+  if (pid) return { targets: 0, ok: 0, failed: [], skipped: `데몬 실행 중 (pid ${pid})` }
+
+  const universe = universeTickers()
+  if (universe.length === 0) {
+    return { targets: 0, ok: 0, failed: [], skipped: '마스터 파싱 캐시 없음 (cache/master/kospi_code.parsed.json)' }
+  }
+
+  const targetDate = date ?? kstParts().isoDate
+  const positionsData = readJSON(positionsPath(dryRun)) ?? { positions: [] }
+  const plan = readJSON(statePath(`plan-${targetDate}.json`))
+  // 본체가 이미 전체 계획으로 받은 종목은 건드리지 않는다 — 같은 정산에서 두 번 부르지 않는다.
+  const done = new Set(candleTargets(positionsData, plan).map((t) => t.ticker))
+  const targets = universe.filter((t) => !done.has(t.ticker))
+  if (targets.length === 0) return { targets: 0, ok: 0, failed: [] }
+
+  const getCandles = getCandlesImpl ?? (await import('../engine/kis/quote.mjs')).getCandles
+  const failed = []
+  let ok = 0
+  for (const t of targets) {
+    try {
+      const got = await fetchSeries(t.ticker, 'D', getCandles, { plan: UNIVERSE_D_PLAN })
+      if (got.length === 0) {
+        failed.push(t.ticker)
+        continue
+      }
+      const prev = readCandleFile(t.ticker)
+      const periods = { ...(prev?.periods ?? {}) }
+      // ⚠️ 이 max 가 없으면 다른 경로로 250봉이 쌓인 파일을 100봉으로 자른다.
+      const want = Math.max(periods.D?.length ?? 0, UNIVERSE_D_PLAN.want)
+      periods.D = mergeSeries(periods.D, got, want)
+      writeJSON(candleFilePath(t.ticker), {
+        ticker: t.ticker,
+        name: prev?.name ?? t.name ?? null,
+        updatedAt: new Date().toISOString(),
+        periods,
+      })
+      ok += 1
+    } catch {
+      // 다음 거래일 정산이 다시 받는다. 매일 돌리는 이유가 이것이다.
+      failed.push(t.ticker)
+    }
+  }
+  if (failed.length) log(`  ✗ 유니버스 캔들 실패 ${failed.length}종목: ${failed.join(', ')}`)
+  return { targets: targets.length, ok, failed }
 }
 
 // ---------------------------------------------------------------------------

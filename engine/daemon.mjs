@@ -655,6 +655,10 @@ async function tick() {
           entryDate: kstDate(),
           holdingDays: 0,
           strategyTag: c.strategyTag,
+          // ⚠️ **코어 후보의 `c.strategyKey`('core-monthly-factor')가 여기서 덮인다**
+          //   (③ 리뷰 권고 P1). **지금 고치지 마라** — `strategies` 테이블에 그 행이 없어
+          //   `positions_strategy_key_fk` 로 **미러 push 가 통째로 실패한다.** ④ 가 전략
+          //   시딩과 함께 연다. 매도 판정에는 영향이 없다(아래 embedded 값만 본다).
           // 진입 당시 활성 전략 key — 감사·표시·정산 조인 앵커. 매도 판정 파라미터 원천은
           // 아래 stopLoss/takeProfit/trailingStop 의 embedded 값이고 매 tick 그것만 본다.
           // 그것이 §0 "전략 전환 시 진입 당시 전략 유지"의 실제 실현 메커니즘이다 — 매 tick

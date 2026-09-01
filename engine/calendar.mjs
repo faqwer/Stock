@@ -89,21 +89,58 @@ export function canOpenNewPosition(date = new Date()) {
 }
 
 /**
- * 오늘이 **이번 달의 첫 KIS 거래일**인가 (스펙 ③ §7.1 · D-6).
+ * 이번 달의 **몇 번째 거래일**인가 (1부터). 거래일이 아니면 0. (스펙 ③ §7.1 · 5회차)
  *
  * 달력의 1일이 아니라 **거래일** 기준이다 — 주말·공휴일·임시공휴일이 앞에 놓이면 그 다음
- * 영업일이 첫 거래일이 된다. 임시공휴일은 위 `HOLIDAYS` 에 등록되는 순간 자동 반영된다.
+ * 영업일이 1번째가 된다. 임시공휴일은 위 `HOLIDAYS` 에 등록되는 순간 자동 반영된다.
+ */
+export function tradingDayOrdinalInMonth(date = new Date()) {
+  if (!isTradingDay(date)) return 0
+  const today = kstParts(date)
+  let n = 1
+  // UTC 자정 = KST 09:00 이라 같은 날짜로 되돌아온다(로컬 TZ 가 끼어들지 않는다).
+  for (let d = 1; d < today.d; d++) {
+    if (isTradingDay(new Date(Date.UTC(today.y, today.m - 1, d)))) n++
+  }
+  return n
+}
+
+/**
+ * 오늘이 **이번 달의 첫 KIS 거래일**인가 (스펙 ③ §7.1 · D-6).
+ *
+ * ★ **`tradingDayOrdinalInMonth` 위에 세운다** (5회차 · B6). 재시도 창(1~5번째 거래일)이
+ *   같은 셈을 쓰는데 두 함수를 따로 두면 판정이 갈라진다 — 한쪽만 고쳐지는 날 코어가
+ *   한 달에 두 번 편성되거나 통째로 빠진다.
+ *
+ * ℹ️ **지금 프로덕션 호출자는 0건이다** (리뷰 2회차 `delete:`). 5회차에서 apply-plan·
+ *   core-monthly 가 전부 재시도 창(ordinal ≤ 5) 판정으로 갈아탔기 때문이다. 그래도 남기는
+ *   이유: ① **스펙 ③ §7.1 이 "기존 계약 그대로" 로 명시한 이름**이라 삭제는 스펙 이탈이고
+ *   기획자 승인 사항이다 ② `tradingDayOrdinalInMonth` 의 **1줄 파생이라 갈라질 수 없다**
+ *   (test-gate G-M38 이 두 값의 동치를 잠근다) ③ 유지 비용이 이 한 줄뿐이다.
+ *   **새 코드는 이것을 쓰지 마라** — 편성 가능 여부는 재시도 창이 결정한다(§7.3 규칙 1).
  *
  * ⚠️ **뒤늦게 등록된 임시공휴일은 흡수하지 못한다** — 트리거가 이미 발동한 뒤에 등록되면
  * 그 달의 코어 편성은 하루 이른 날짜로 끝난 상태다. 대비책은 강제 리밸런싱(§7.4)이다.
  */
-export function isMonthlyTriggerDay(date = new Date()) {
-  if (!isTradingDay(date)) return false
-  const today = kstParts(date)
-  // 이번 달 1일부터 어제까지 거래일이 하나라도 있으면 오늘은 첫 거래일이 아니다.
-  // UTC 자정 = KST 09:00 이라 같은 날짜로 되돌아온다(로컬 TZ 가 끼어들지 않는다).
-  for (let d = 1; d < today.d; d++) {
-    if (isTradingDay(new Date(Date.UTC(today.y, today.m - 1, d)))) return false
+export const isMonthlyTriggerDay = (date = new Date()) => tradingDayOrdinalInMonth(date) === 1
+
+/**
+ * 그 달의 코어 편성이 허용되는 거래일 범위의 상한 (스펙 ③ §7.1 · 5회차 · B6).
+ * 1 = 첫 거래일(정상) · 2~5 = 재시도. 6번째부터는 그 달을 코어 없이 보낸다(§7.5).
+ */
+export const CORE_REFRESH_MAX_ORDINAL = 5
+
+/**
+ * `date` **다음의** 거래일 (스펙 ③ §7.1). 장후 편성이 "내일 기준" 으로 판정하는 데 쓴다.
+ *
+ * 최대 14일 앞까지만 본다 — 그보다 멀면 `HOLIDAYS` 가 오염됐다는 뜻이고, 조용히 엉뚱한
+ * 날짜를 돌려주는 것보다 던지는 편이 낫다(그 값이 곧 그 달의 자금 배분 여부를 가른다).
+ */
+export function nextTradingDay(date = new Date()) {
+  const p = kstParts(date)
+  for (let i = 1; i <= 14; i++) {
+    const d = new Date(Date.UTC(p.y, p.m - 1, p.d + i))
+    if (isTradingDay(d)) return d
   }
-  return true
+  throw new Error(`다음 거래일을 14일 안에서 찾지 못했다 (기준 ${p.isoDate}) — HOLIDAYS 표를 확인하라.`)
 }

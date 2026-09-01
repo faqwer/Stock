@@ -41,7 +41,7 @@ import {
   statePath,
   writeJSON,
 } from '../engine/state.mjs'
-import { appendMonthlyTrackLog, maybeMonthlyCoreRefresh, planCoreCandidate, TOP_N } from './core-monthly.mjs'
+import { appendMonthlyTrackLog, loadCoreSnapshot, planCoreCandidate, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
 // ---------------------------------------------------------------------------
@@ -581,8 +581,8 @@ async function main() {
   //    ★ 판독 소유자는 `engine/daemonPid.mjs` 하나다 (CLAUDE.md 확정 결정 · 사본 금지).
   //      stale 은 그 모듈이 이미 무시한다(pid 생존 확인 + 재배치 락 나이 10분 상한).
   //    ★ ③ §0.4 — read-only 검사에서 **write-then-check 락**으로 바꿨다. 자기 pid 를 먼저 쓰고
-  //      상대를 확인해야 두 축이 "상대가 없다" 고 동시에 판단하는 창이 사라진다. 락은 30분
-  //      상한(트리거일의 재무 수집 12.5분 포함)이고, **데몬·재배치는 이 락을 보지 않는다** —
+  //      상대를 확인해야 두 축이 "상대가 없다" 고 동시에 판단하는 창이 사라진다. 락은 15분
+  //      상한(진행 중 touch · ③ §0.4.1)이고, **데몬·재배치는 이 락을 보지 않는다** —
   //      그 방향의 fail-closed 는 하루치 손절 감시를 잃는 오답이다(③ §0.4 안 A).
   try {
     acquireBuildPlanLock()
@@ -730,13 +730,15 @@ async function main() {
     return
   }
 
-  // 6.5) 월간 트랙 (③ §7.2) — 월경계 트리거일이면 유니버스·팩터를 새로 확정한다.
+  // 6.5) 월간 트랙 (③ §7.2.B 단계 B) — **스냅샷을 읽기만 한다. KIS 호출 0회.**
   //
-  //      ★ **DOWNTREND·활성 전략·빈 슬롯 게이트 뒤에 둔다.** 진입이 애초에 없는 날에
-  //        12.5분짜리 재무 수집(KOSPI100 × 6회)을 돌릴 이유가 없다. 못 돈 트리거는 다음
-  //        거래일 실행이 `monthKey` 불일치를 보고 자동 재시도한다(③ §7.5).
-  //      ★ pid lock 은 절차 0 에서 이미 잡았다 — 이 함수는 그 보호 안에서 절차 2~10 만 한다.
-  const monthly = await maybeMonthlyCoreRefresh({ log: (m) => process.stderr.write(`  [월간] ${m}\n`) })
+  //      ★ 5회차에 무거운 KIS 축(마스터·재무 34.6분·팩터)이 **장후**(`core-monthly.mjs`)로
+  //        갔다. 여기 남겨 두면 08:50 데몬 자동 START 와 겹쳐 개장 직후 손절 감시 시세가
+  //        `EGW00201` 로 밀린다(리뷰 차단 B4). 팩터 스냅샷은 월 단위 산출물이라 전날 저녁
+  //        값과 당일 아침 값이 같다 — 최신성 요건이 걸리지 않는다.
+  //      ★ **DOWNTREND·활성 전략·빈 슬롯 게이트 뒤에 그대로 둔다.** 진입이 없는 날에는
+  //        `consumedOnDate` 를 찍지 않아야 국면이 풀린 날 그 달의 코어를 편성할 수 있다(§7.2.B).
+  const monthly = loadCoreSnapshot()
   warnings.push(...monthly.warnings)
   if (monthly.forcedRebalance) {
     // ③ §4.1 신설 필드. apply-plan 이 이 값 ↔ CORE_FORCED_REBALANCE warning 을 양방향으로 본다.
@@ -842,6 +844,11 @@ async function main() {
       }
       priced.push(r.candidate)
     }
+    // ★ **소비 표기(`consumedOnDate`)는 여기서 찍지 않는다** (③ §7.3.2 · 소유자는 apply-plan).
+    //   편성 시점에 찍으면 apply-plan 이 이 계획을 **코어와 무관한 사유**(장전 갭 · 시세 조회
+    //   실패 · 현금 부족)로 거부했을 때 소비가 되돌아오지 않고, 다음 날은 §7.2.B (c) 로
+    //   떨어져 코어 0건 · warning 0건이 된다 — 그 달 코어가 **조용히** 빠진다.
+    //   build-plan 은 스냅샷을 **읽기만** 한다.
     if (priced.length > 0) coreScoring = monthly.coreScoring
   }
 

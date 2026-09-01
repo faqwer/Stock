@@ -19,10 +19,19 @@ node --env-file=.env engine/daemon.mjs --dry-run
 node --env-file=.env scripts/settle-day.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만, 저장 안 함
+# core-monthly 는 드라이런 축이 없다 — 팩터 스냅샷은 시장 사실이라 파티션이 갈리지 않는다
 
 # 캔들 수집 (일/주/월봉 — 보유+포착. 정산이 자동으로 부르므로 평소엔 직접 안 친다)
 node --env-file=.env scripts/fetch-candles.mjs                    # KIS 5회/종목 · 약 2분
 node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종목만, 로컬에만
+# 유니버스 캔들(KOSPI100 D봉 100개 · 팩터 모멘텀 원천)은 settle-day 안에서만 돈다 —
+# 별도 CLI 를 만들지 않았다(원천은 cache/master/kospi_code.parsed.json · 없으면 건너뛴다).
+
+# 월간 코어 편성 (스펙 ③ §7.2.A · 장후 · rollover-lines **다음**)
+#   발동 조건을 스스로 판정한다 — 매 거래일 걸어도 되고, 아니면 즉시 no-op 으로 끝난다.
+#   발동일에는 마스터 조달 + 재무 수집(99종목 · 실측 34.6분) + 팩터 + 스냅샷 저장이 돈다.
+#   데몬·재배치가 살아 있으면 exit 1 (KIS limiter 는 프로세스 단위다).
+node --env-file=.env scripts/core-monthly.mjs
 
 # 신호 채점 (포착 20거래일 뒤 성과 — 정산이 자동으로 부른다. KIS 신호당 1회)
 node --env-file=.env scripts/track-signals.mjs            # 대상이 없으면 KIS 0회로 끝난다

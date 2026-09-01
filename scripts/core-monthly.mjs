@@ -2,8 +2,12 @@
  * 월간 트랙 — 유니버스 조달 · 팩터 스코어링 · 월경계 편성 (스펙 ③)
  *   docs/WORK-2026-08-30-strategy-engine-03-monthly-track.md §5·§6·§7·§9·§10
  *
- * `build-plan.mjs` 가 `maybeMonthlyCoreRefresh()` 하나만 부른다. 나머지는 전부 순수 함수라
- * test-gate 가 네트워크 없이 잠근다.
+ * **두 단계로 갈린다 (5회차 · §7.2).**
+ *   단계 A — **장후** `node --env-file=.env scripts/core-monthly.mjs` (이 파일의 CLI).
+ *            마스터 조달 + 재무 수집(실측 34.6분) + 팩터 + 스냅샷 저장 + 아카이빙.
+ *   단계 B — **장전** `build-plan.mjs` 가 `loadCoreSnapshot()` 으로 **읽기만** 한다 (KIS 0회).
+ * 무거운 KIS 축이 장전에 있으면 08:50 데몬 자동 START 와 겹쳐 개장 직후 손절 감시 시세가
+ * `EGW00201` 로 밀린다(리뷰 차단 B4). 나머지는 전부 순수 함수라 test-gate 가 잠근다.
  *
  * 설계 불변식:
  *  - **자기검증 없이는 편성하지 않는다** (§5.3). KIS 종목마스터는 REST 포털 밖이라 버전
@@ -16,9 +20,11 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
-import { isMonthlyTriggerDay, kstParts } from '../engine/calendar.mjs'
+import { CORE_REFRESH_MAX_ORDINAL, kstParts, nextTradingDay, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
+import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { archivePath, cachePath, logsPath } from '../engine/paths.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
@@ -65,6 +71,17 @@ export const GAP_UP_PCT = 0.05
 
 /** §4.5 — 코어 손절폭. 월 단위 보유가 목표라 일간의 -2.5~-4% 를 그대로 쓸 수 없다. */
 export const CORE_STOP_LOSS_PCT = -8
+
+/**
+ * §6.6 — 채점 커버리지 fail-closed 임계 (B2 · ⚠️ money). **AND 조건이다.**
+ *
+ * 비율 0.70: percentile rank 는 **유니버스 안 순위**를 뜻한다. 30% 넘게 빠지면 "KOSPI100
+ *   상위 10%" 라는 진술 자체가 거짓이 된다.
+ * 절대 30: 비율만 두면 유니버스가 작아질 때 무의미해진다. `TOP_N = 10` 이 채점 집합의
+ *   1/3 을 넘지 않게 하는 하한 — 그보다 작으면 "상위 N 선발" 이 아니라 "남은 것 전부" 다.
+ */
+export const COVERAGE_MIN_RATIO = 0.7
+export const COVERAGE_MIN_SCORED = 30
 
 export const masterZipPath = () => cachePath('master', 'kospi_code.mst.zip')
 export const masterParsedPath = () => cachePath('master', 'kospi_code.parsed.json')
@@ -355,11 +372,26 @@ export function archiveMonthly({ monthKey, factors, universeTickers }) {
 }
 
 // ---------------------------------------------------------------------------
-// §7.2 월경계 트리거 — 12 절차
+// §7.2 월경계 트리거 — 단계 A(장후 편성) / 단계 B(장전 소비)
+//
+// ★ **5회차에 시간대가 갈렸다 (B4).** 재무 수집 실측이 34.6분이라 장전 08:30 시작이면
+//   09:05 에 끝난다 — 08:50 데몬 자동 START 와 겹쳐 KIS 예산 0.8건/초를 갈라 쓰고, 넘친
+//   쪽이 데몬 시세면 `EGW00201` → **개장 직후 손절 판정이 조용히 유실된다.**
+//   무거운 KIS 축을 장후로 옮기면 겹치는 창이 **구조적으로 존재하지 않는다.**
+//   팩터 스냅샷은 월 단위 산출물이라 전날 저녁 값과 당일 아침 값이 같다.
 // ---------------------------------------------------------------------------
 
-/** §7.4 강제 리밸런싱 요청 소비. **확인 즉시 삭제**한다 (후속 실패와 무관 · C7). */
-function consumeRebalanceRequest() {
+/** §7.4-4 (P4) — 이 나이를 넘긴 요청은 소비하지 않는다. */
+export const REBALANCE_REQUEST_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * §7.4 강제 리밸런싱 요청 소비. **확인 즉시 삭제**한다 (후속 실패와 무관 · C7).
+ *
+ * ⚠️ **나이 상한이 있다 (P4 · 5회차).** `DOWNTREND` 가 몇 주 이어지면 요청 파일이 그대로
+ * 남아 **3주 전 요청이 예고 없이 발동**한다. `requestedAt` 이 없거나 파싱 불가여도 같은
+ * 처리다 — 나이를 모르는 요청을 발동시키지 않는다(삭제만 하고 false).
+ */
+export function consumeRebalanceRequest({ now = new Date(), log = () => {} } = {}) {
   const file = rebalanceRequestPath()
   let req
   try {
@@ -368,13 +400,20 @@ function consumeRebalanceRequest() {
     req = null // 손상된 요청 파일은 없는 것으로 본다 — 편성을 막을 이유가 아니다
   }
   if (req?.triggerNextBuildPlan !== true) return false
+
+  const requestedAt = Date.parse(req.requestedAt ?? '')
+  const ageMs = Number.isFinite(requestedAt) ? now.getTime() - requestedAt : null
+  const expired = ageMs === null || ageMs > REBALANCE_REQUEST_MAX_AGE_MS
   try {
     // build-plan pid lock 보호 안이라 이중 소비 경쟁이 없다(§7.4-3).
-    // **확인 즉시 지운다** — 뒤 절차가 실패해도 재소비되지 않는다. 감사 흔적은 파일이 아니라
-    // 계획의 `CORE_FORCED_REBALANCE` warning 이 남긴다(§7.2 절차 2 가 그 자리로 지정했다).
+    // **확인 즉시 지운다** — 뒤 절차가 실패해도 재소비되지 않는다.
     unlinkSync(file)
   } catch {
     /* 이미 사라졌다 — 소비 사실은 아래 warning 이 남긴다 */
+  }
+  if (expired) {
+    log(`강제 리밸런싱 요청을 폐기했다 (requestedAt=${req.requestedAt ?? '없음'}) — 나이 상한 7일 초과·불명`)
+    return false
   }
   return true
 }
@@ -388,51 +427,67 @@ function previousMasterAge() {
   }
 }
 
+/** 손상된 스냅샷 하나가 그날 편성 전체를 죽이지 않게 한다 — 표시·소비용 파일이다. */
+function readFactorSnapshot() {
+  try {
+    return readJSON(factorsLatestPath())
+  } catch {
+    return null
+  }
+}
+
 /**
- * §7.2 — 월경계 트리거일이면 유니버스를 새로 조달해 팩터 상위 N 을 확정한다.
+ * §7.2.A **단계 A — 장후 코어 스냅샷 편성.** 무거운 KIS 축(마스터 + 재무 34.6분 + 팩터)이
+ * 전부 여기 있다. 진입점은 이 파일의 CLI(`node scripts/core-monthly.mjs`)다.
  *
- * **pid lock 은 호출자(build-plan)가 이미 잡았다** (절차 1 · §0.4). 이 함수는 그 보호 안에서
- * 절차 2~10 만 수행한다 — 락을 두 곳에서 잡으면 소유자가 갈린다.
+ * **pid lock 은 호출자가 잡는다** (절차 1 · §0.4) — 락을 두 곳에서 잡으면 소유자가 갈린다.
+ * 긴 구간에서는 넘겨받은 `touch()` 를 부른다(§0.4.1 · 60초 throttle).
  *
- * @returns `{ coreScoring, top, warnings, forcedRebalance }` · `top` 은 상위 N (없으면 [])
+ * **`monthKey` 는 `N`(다음 거래일) 기준이다** — 7/31 장후에 만든 스냅샷의 monthKey 는
+ * `2026-08` 이고 `coreScoring.asOfDate` 는 실행일(7-31)이다. 둘이 다른 것이 정상이다.
+ *
+ * @returns `{ due, ok, monthKey, coreScoring, top, warnings, forcedRebalance }`
  */
 export async function maybeMonthlyCoreRefresh({
   now = new Date(),
   fetchImpl = fetch,
   fundamentalsOf = getFundamentals,
   candlesOf = (t) => readJSON(candleFilePath(t)),
+  touch = () => {},
   log = () => {},
 } = {}) {
   const warnings = []
-  const monthKey = monthKeyOf(now)
+  const target = nextTradingDay(now)
+  const monthKey = monthKeyOf(target)
+  const ordinal = tradingDayOrdinalInMonth(target)
 
-  // 절차 2 — 강제 리밸런싱 요청 소비. 삭제와 표기가 **같은 자리**다(C7): 아래 절차가
-  // 실패해 리턴해도 사용자는 warnings 로 "요청이 발동했고 실패했다" 를 관측할 수 있다.
-  const forcedRebalance = consumeRebalanceRequest()
+  // 절차 2 — 강제 리밸런싱 요청 소비. 삭제와 표기가 같은 자리다(C7).
+  const forcedRebalance = consumeRebalanceRequest({ now, log })
+  const failed = () => ({ due: true, ok: false, monthKey, coreScoring: null, top: [], warnings, forcedRebalance })
+
+  // 절차 3 — 발동 조건 (§7.2.A). 전부 파일·달력만 읽어 결정론적이다.
+  //  (A1) 그 달 마지막 거래일 장후에는 N 이 다음 달 ordinal 1 이고 스냅샷은 이번 달이라
+  //       자동으로 불일치가 된다 — `isLastTradingDayOfMonth` 같은 새 개념이 필요 없다.
+  //  (A2) 실패해서 스냅샷이 안 생기면 다음 장후에도 불일치라 ordinal 2~5 동안 계속 발동한다.
+  //  (멱등) 스냅샷이 한 번 만들어지면 monthKey 가 일치해 더 이상 발동하지 않는다.
+  const latest = readFactorSnapshot()
+  const due = forcedRebalance || (ordinal <= CORE_REFRESH_MAX_ORDINAL && latest?.monthKey !== monthKey)
+  if (!due) {
+    log(
+      `발동 조건 미충족 — 다음 거래일 ${kstParts(target).isoDate}(${monthKey} ${ordinal}번째) · ` +
+        `스냅샷 ${latest?.monthKey ?? '없음'}`,
+    )
+    // `coreScoring` 은 null 이다 — 단계 A 의 소비자(CLI)는 due·ok·warnings·monthKey 만 본다.
+    // 스냅샷을 읽는 것은 단계 B(`loadCoreSnapshot`)의 몫이다(5회차 분리).
+    return { due: false, ok: false, monthKey, coreScoring: null, top: [], warnings, forcedRebalance }
+  }
   if (forcedRebalance) {
     warnings.push(warn('CORE_FORCED_REBALANCE', 'info', '사용자 강제 리밸런싱 요청을 소비했다 — 월경계 트리거로 취급한다'))
   }
-
-  // 절차 3 — 트리거 판정. 아닌 날은 이전 스냅샷을 그대로 소비한다.
-  if (!forcedRebalance && !isMonthlyTriggerDay(now)) {
-    // 손상된 스냅샷 하나가 **그날의 계획 편성 전체**를 죽이지 않게 한다 — `readJSON` 은
-    // 파싱 실패에 던진다(상태 파일에는 옳지만, 이 파일은 표시·소비용이다).
-    let latest = null
-    try {
-      latest = readJSON(factorsLatestPath())
-    } catch {
-      latest = null
-    }
-    if (latest?.monthKey !== monthKey) {
-      warnings.push(
-        warn('CORE_FACTOR_STALE', 'warn', `팩터 스냅샷이 이번 달(${monthKey}) 것이 아니다 (${latest?.monthKey ?? '없음'})`),
-      )
-      return { coreScoring: null, top: [], warnings, forcedRebalance }
-    }
-    // 월중에는 재편성하지 않는다 — 스냅샷은 있으나 신규 코어 후보는 트리거일에만 담긴다
-    // (② §11-D-1 계약 · apply-plan 이 같은 규칙으로 거부한다).
-    return { coreScoring: latest.coreScoring ?? null, top: [], warnings, forcedRebalance }
-  }
+  log(
+    `편성 시작 — 대상 달 ${monthKey} (다음 거래일 ${kstParts(target).isoDate} · ${ordinal}번째)` +
+      `${forcedRebalance ? ' · 강제 리밸런싱' : ''}`,
+  )
 
   // 절차 4 — 마스터 파일 조달 (§5.1~5.3). 실패는 §5.5 축 A 의 두 경로로 갈린다.
   let parsed = null
@@ -452,6 +507,7 @@ export async function maybeMonthlyCoreRefresh({
     log(`마스터 파일 조달 실패: ${e.message}`)
     warnings.push(warn('CORE_MASTER_STALE', 'warn', `마스터 파일 조달 실패 — ${e.message}`))
   }
+  touch() // 다운로드 30초 + 파싱. 락 나이를 여기서 한 번 끊는다(§0.4.1 지점 2)
 
   if (!parsed) {
     // 경로 (a) — 이전 파일이 15일 이내면 그것으로 계속 편성한다.
@@ -470,7 +526,7 @@ export async function maybeMonthlyCoreRefresh({
       warnings.push(
         warn('CORE_MASTER_STALE', 'block', `유니버스를 조달하지 못해 이번 사이클의 신규 코어 편성을 건너뛴다 (${monthKey})`),
       )
-      return { coreScoring: null, top: [], warnings, forcedRebalance }
+      return failed()
     }
     log('마스터 파일 이전 스냅샷으로 편성을 계속한다 (15일 이내)')
   }
@@ -497,9 +553,12 @@ export async function maybeMonthlyCoreRefresh({
     try {
       f = await fundamentalsOf(t.ticker)
     } catch {
-      continue
+      f = null
     }
-    if (f?.incomplete) continue
+    // ★ **매 종목 직후 touch** (§0.4.1 지점 1 · 필수). 종목당 21.0초라 여기가 유일한
+    //   장구간이다 — 갱신이 없으면 정상 실행이 스스로를 stale 로 만든다(B5).
+    touch()
+    if (!f || f.incomplete) continue
     let candles = null
     try {
       candles = candlesOf(t.ticker)?.periods?.D ?? null
@@ -512,21 +571,44 @@ export async function maybeMonthlyCoreRefresh({
   }
 
   const scored = computeFactorScores(entries)
-  // 절차 8 — 상위 N.
+
+  // 절차 8 — 채점 커버리지 fail-closed (§6.6 · B2 · ⚠️ money).
+  //
+  // ★ **`universeSize` 와 `scoredCount` 는 다른 값이다.** 전에는 99 만 기록하면서 실제로는
+  //   3종목을 채점했고, 계획·아카이브·apply-plan 이 전부 "99종목에서 뽑았다" 고 말했다 —
+  //   증거 위조다. 원천이 대량으로 비면 percentile 이 "상위 10%" 를 뜻하지 않는다.
+  const scoredCount = scored.length
+  const universeSize = universe.length
+  const ratio = universeSize > 0 ? scoredCount / universeSize : 0
+  if (!(ratio >= COVERAGE_MIN_RATIO) || scoredCount < COVERAGE_MIN_SCORED) {
+    warnings.push(
+      warn(
+        'CORE_FACTOR_STALE',
+        'block',
+        `채점 커버리지 미달 — 유효 ${scoredCount}/${universeSize}종목 (${ratio.toFixed(3)}) · ` +
+          `임계 ${COVERAGE_MIN_RATIO} 이상 AND ${COVERAGE_MIN_SCORED}종목 이상. 이번 달 코어 편성 0건 (${monthKey})`,
+      ),
+    )
+    // 스냅샷을 쓰지 않는다(이전 달 것이 그대로 남는다) · 아카이빙도 하지 않는다 —
+    // 부실한 달의 스냅샷을 미래 백테스트가 사실로 읽으면 안 된다(§6.6-4 · §10.1).
+    log(`채점 커버리지 미달 ${scoredCount}/${universeSize} — 스냅샷·아카이브를 갱신하지 않는다`)
+    return failed()
+  }
+
+  // 절차 9 — 상위 N + 원자적 저장 (`writeJSON` 이 tmp → rename).
   const top = scored.slice(0, TOP_N)
-  log(`팩터 계산 완료 — 유효 ${scored.length}/${universe.length}종목 · 상위 ${top.length}종목`)
+  log(`팩터 계산 완료 — 유효 ${scoredCount}/${universeSize}종목 · 상위 ${top.length}종목`)
 
   const coreScoring = {
-    asOfDate: kstParts(now).isoDate,
+    asOfDate: kstParts(now).isoDate, // 스코어를 **확정한 날** (실행일 · §4.1)
     universe: UNIVERSE,
-    universeSize: universe.length,
+    universeSize,
+    scoredCount,
     factorSetVersion: FACTOR_SET_VERSION,
     topN: TOP_N,
     monthKey,
   }
-  const snapshot = { monthKey, coreScoring, weights: FACTOR_WEIGHTS, scored: top }
-
-  // 절차 9 — 원자적 저장 (`writeJSON` 이 tmp → rename).
+  const snapshot = { monthKey, coreScoring, weights: FACTOR_WEIGHTS, scored: top, forcedRebalance, consumedOnDate: null }
   writeJSON(factorsLatestPath(), snapshot)
 
   // 절차 10 — 아카이빙. 실패해도 편성은 계속한다(§10.2).
@@ -534,9 +616,113 @@ export async function maybeMonthlyCoreRefresh({
   if (archiveErr) {
     warnings.push(warn('CORE_MASTER_STALE', 'warn', `월별 아카이빙 실패 (${monthKey}) — ${archiveErr}`))
   }
+  touch() // §0.4.1 지점 3
 
-  return { coreScoring, top, warnings, forcedRebalance }
+  return { due: true, ok: true, monthKey, coreScoring, top, warnings, forcedRebalance }
 }
+
+/**
+ * §7.2.B **단계 B — 장전 스냅샷 소비.** `build-plan.mjs` 가 부른다.
+ *
+ * **KIS 호출 0회 · 파일 읽기 몇 건 (µs~ms).** 08:50 데몬 START 와 겹칠 시간 축이 없다.
+ *
+ * 분기 (§7.2.B):
+ *   (a) 없음·달 불일치 → 코어 0건 + `CORE_FACTOR_STALE`(재시도 창 안이면 warn · 밖이면 block)
+ *   (b) 일치 · 미소비 또는 오늘 소비 · **재시도 창 안(ordinal 1~5)** → 코어 편성
+ *       (같은 날 재실행은 같은 결과 — 멱등). 창 밖이면 코어 0건 + `CORE_FACTOR_STALE` block
+ *   (c) 일치 · 어제 이전 소비 → 코어 0건 · warning 없음  ← **월중 정상 경로**
+ *
+ * @returns `{ coreScoring, top, warnings, forcedRebalance }` — **읽기 전용이다.**
+ *          소비 표기(`consumedOnDate`)는 여기서 찍지 않는다 — `markSnapshotConsumed` 를
+ *          `apply-plan` 이 검증 통과 뒤에 부른다(§7.3.2).
+ */
+export function loadCoreSnapshot({ now = new Date() } = {}) {
+  const warnings = []
+  const monthKey = monthKeyOf(now)
+  const today = kstParts(now).isoDate
+  const empty = { coreScoring: null, top: [], warnings, forcedRebalance: false }
+
+  // 재시도 창 판정의 **소유자는 여기 하나다** — 아래 두 분기가 같은 값을 쓴다.
+  const ordinal = tradingDayOrdinalInMonth(now)
+  const inRetryWindow = ordinal >= 1 && ordinal <= CORE_REFRESH_MAX_ORDINAL
+
+  const snap = readFactorSnapshot()
+  if (!snap || snap.monthKey !== monthKey) {
+    // 재시도 창(1~5번째 거래일) 안이면 아직 회복 가능하다 — 창을 넘기면 그 달은 코어 없이
+    // 지나가므로 카톡·배너가 뜨는 `block` 으로 올린다(§4.3 · §7.5).
+    const severity = inRetryWindow ? 'warn' : 'block'
+    warnings.push(
+      warn(
+        'CORE_FACTOR_STALE',
+        severity,
+        `팩터 스냅샷이 이번 달(${monthKey}) 것이 아니다 (${snap?.monthKey ?? '없음'}) — 코어 편성 0건` +
+          (severity === 'block' ? ` · 재시도 창(${CORE_REFRESH_MAX_ORDINAL}거래일)을 넘겼다` : ''),
+      ),
+    )
+    return empty
+  }
+
+  const consumed = snap.consumedOnDate ?? null
+  if (consumed !== null && consumed !== today) return empty // (c) 월중 정상 — 조용하다
+
+  // 강제 리밸런싱은 **월중 어느 날이든** 허용된다 (§7.4 · apply-plan 규칙 1 과 같은 조건).
+  // 아래 재시도 창 게이트보다 먼저 읽어야 한다 — 뒤에 두면 사용자가 월중에 요청한 재편성이
+  // 그 다음 날 아침 소비되지 못해 §7.4 경로가 통째로 죽는다.
+  const forcedRebalance = snap.forcedRebalance === true
+
+  // ⚠️ **재시도 창은 일치 경로에도 적용된다** (§7.2.B 3-(b) · 리뷰 2회차 차단).
+  //
+  //   1~5거래일이 전부 DOWNTREND(또는 빈 슬롯 0 · 활성 전략 없음)면 `consumedOnDate` 가
+  //   찍히지 않는다. 그 상태로 창을 넘긴 뒤 국면이 풀리면 build-plan 이 코어 후보를 담고
+  //   **`apply-plan` 규칙 1(ordinal > 5)이 계획 전체를 거부한다** — 그날 새틀라이트 편성까지
+  //   함께 잃는다(`apply-plan.mjs` 가 "안전 축 초과 반응" 으로 금지한 바로 그 상태다).
+  //   여기서 0건으로 끝내면 새틀라이트는 정상 편성된다.
+  //
+  //   severity 는 `block` 이다 — §4.3 격상 조건 ㈏("재시도 창을 넘겨 그 달 코어 편성이
+  //   확정 실패")가 정확히 이 상태다. 조용히 0건으로 끝내면 **코어 예산(자산의 40%)이 그
+  //   달 내내 노는 것을 아무도 모른다.** 회복 경로는 강제 리밸런싱(§7.4)이고, 그것을
+  //   사용자에게 알리는 유일한 신호가 이 warning 이다.
+  if (!inRetryWindow && !forcedRebalance) {
+    warnings.push(
+      warn(
+        'CORE_FACTOR_STALE',
+        'block',
+        `이번 달(${monthKey}) 팩터 스냅샷이 아직 미소비인데 재시도 창(${CORE_REFRESH_MAX_ORDINAL}거래일)을 ` +
+          `넘겼다 (${ordinal}번째 거래일) — 그 달 코어 편성 확정 실패. 되살리려면 강제 리밸런싱(§7.4)이 필요하다`,
+      ),
+    )
+    return empty
+  }
+
+  if (forcedRebalance) {
+    warnings.push(warn('CORE_FORCED_REBALANCE', 'info', '강제 리밸런싱으로 편성된 스냅샷을 소비한다 (§7.4)'))
+  }
+  return { coreScoring: snap.coreScoring ?? null, top: snap.scored ?? [], warnings, forcedRebalance }
+}
+
+/**
+ * §7.3.2 — 스냅샷에 **소비 표기**를 찍는다. **소유자는 `apply-plan` 하나다.**
+ *
+ * ★ **build-plan 이 찍으면 안 된다** (리뷰 2회차 · 기획자 판정). 편성 시점에 찍으면
+ *   apply-plan 이 그 계획을 **코어와 무관한 사유**(장전 갭 · 시세 조회 실패 · 현금 부족 —
+ *   전부 정상 운영에서 난다)로 거부했을 때 소비가 **되돌아오지 않는다.** 다음 날은
+ *   §7.2.B (c) 로 떨어져 코어 0건 · warning 0건이라 그 달 코어(자산의 40%)가 **조용히**
+ *   빠진다. 그래서 표기는 계획이 **승인된 뒤**에만 일어난다.
+ *
+ * 원자적 쓰기(`writeJSON` 의 tmp → rename)이고, 스냅샷 전체를 다시 쓴다.
+ * @returns 실패 사유 문자열 (성공이면 null)
+ */
+export function markSnapshotConsumed(asOfDate) {
+  try {
+    const snap = readFactorSnapshot()
+    if (!snap) return '팩터 스냅샷이 없다'
+    writeJSON(factorsLatestPath(), { ...snap, consumedOnDate: asOfDate })
+    return null
+  } catch (e) {
+    return e.message
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // §4.1~4.5 코어 후보 조립
@@ -594,4 +780,60 @@ export function planCoreCandidate({ ticker, name, market, ref, budgetKRW, factor
       rationale: `월간 코어 · 팩터 종합 ${factorScore} (${factorRank}위) · 손절 ${CORE_STOP_LOSS_PCT}% · 청산은 월간 리밸런싱`,
     },
   }
+}
+
+// ---------------------------------------------------------------------------
+// CLI — §7.2.A 단계 A 진입점 (워크플로우 C 장후 정산 3번)
+//
+//   node --env-file=.env scripts/core-monthly.mjs
+//
+// **발동 조건을 스스로 판정한다** — 매 거래일 장후에 무조건 걸어도 된다. 조건이 아니면
+// 아무것도 쓰지 않고 exit 0 으로 끝난다(같은 저녁에 두 번 돌려도 두 번째는 no-op).
+// ---------------------------------------------------------------------------
+
+async function main() {
+  // 절차 1 — pid lock. 장중에 누가 손으로 돌리면 여기서 exit 1 이다(데몬 존재 확인) —
+  // 594회 KIS 소비가 손절 감시 시세를 밀어내는 경로를 원천 차단한다(§7.4 장중 경합).
+  let lock
+  try {
+    lock = acquireBuildPlanLock()
+  } catch (e) {
+    process.stderr.write(`${e.message}\n`)
+    process.exit(1)
+  }
+
+  const log = (m) => console.log(`  [코어편성] ${m}`)
+  const r = await maybeMonthlyCoreRefresh({ touch: lock.touch, log })
+
+  for (const w of r.warnings) console.log(`  [${w.severity}] ${w.code}: ${w.message}`)
+  if (!r.due) {
+    console.log('발동 조건 미충족 — 스냅샷·아카이브를 건드리지 않았다.')
+    return
+  }
+  if (r.ok) {
+    console.log(`✅ 팩터 스냅샷 저장 (${r.monthKey}) — 상위 ${r.top.length}종목 · 다음 거래일 장전에 소비된다.`)
+    return
+  }
+
+  // 실패 알림 (§7.2.A). 계획 파일이 아직 없어 warnings 를 실을 자리가 없다 —
+  // stdout + 카톡 1건이 유일한 관측 지점이다. **카톡 실패가 정산을 막지 않는다.**
+  console.log(`⚠️ 이번 사이클의 코어 편성에 실패했다 (${r.monthKey}) — 다음 거래일 장후에 재시도한다.`)
+  try {
+    const { sendText } = await import('../engine/notify/kakao.mjs')
+    await sendText(
+      `[자동매매] 월간 코어 편성 실패 (${r.monthKey})\n` +
+        r.warnings.map((w) => `· ${w.code}: ${w.message}`).join('\n') +
+        (r.forcedRebalance ? '\n\n⚠️ 강제 리밸런싱 요청을 소비했으나 편성이 실패했습니다 — 필요하면 다시 요청하십시오.' : '') +
+        '\n\n다음 거래일 장후 정산이 자동으로 재시도합니다 (그 달 5번째 거래일까지).',
+    )
+  } catch (e) {
+    console.log(`   카톡 알림 실패 (편성 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    console.error(`[core-monthly] ${e instanceof Error ? e.message : String(e)}`)
+    process.exit(1)
+  })
 }

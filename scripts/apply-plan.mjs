@@ -20,14 +20,16 @@
 
 import { readFileSync } from 'node:fs'
 
-import { isMonthlyTriggerDay, kstParts } from '../engine/calendar.mjs'
+import { CORE_REFRESH_MAX_ORDINAL, kstParts, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
+import { cachePath } from '../engine/paths.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
 import { statePath, writeJSON } from '../engine/state.mjs'
 // 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
 // 잠근 정의와 갈라진다.
 import { financialVerdict, screenStatus } from './build-plan.mjs'
+import { markSnapshotConsumed } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
 const args = process.argv.slice(2)
@@ -496,13 +498,20 @@ function validateMonthlyTrigger(pl) {
   }
 
   const cores = coreCandidates(pl)
-  if (cores.length === 0) return // coreScoring 은 코어 후보가 없으면 선택 필드다
+  if (cores.length === 0) return // 규칙 3 — coreScoring 은 코어 후보가 없으면 선택 필드다
 
-  // asOfDate 는 위에서 오늘(KST)로 강제됐다 — 트리거 판정도 같은 오늘 기준이다.
-  if (!isMonthlyTriggerDay() && forced !== true) {
+  // 규칙 1 (재시도 창 · 5회차 B6) — asOfDate 는 위에서 오늘(KST)로 강제됐다.
+  //
+  // ★ 게이트의 목적은 *"달력의 특정 하루에만 산다"* 가 아니라 **"월 1회를 넘겨 사지
+  //   않는다"** 다. 4회차의 "첫 거래일만" 은 §7.5 의 자동 재시도(조달 실패를 며칠 안에
+  //   흡수한다)와 정면으로 충돌했다 — 재시도가 성공해도 그 계획이 통과할 길이 없었다.
+  //   넓어진 창의 대가는 아래 규칙 2 의 스냅샷 대조가 되갚는다.
+  const ordinal = tradingDayOrdinalInMonth()
+  if (!(ordinal >= 1 && ordinal <= CORE_REFRESH_MAX_ORDINAL) && forced !== true) {
     push(
       'candidates',
-      `월경계 트리거일이 아닌데 코어 후보가 ${cores.length}건 담겼다 — 신규 코어 편성은 매월 첫 거래일에만 한다 ` +
+      `그 달의 ${ordinal || '거래일이 아닌'}번째 거래일인데 코어 후보가 ${cores.length}건 담겼다 — ` +
+        `신규 코어 편성은 1~${CORE_REFRESH_MAX_ORDINAL}번째 거래일(재시도 창)에만 한다 ` +
         '(강제 리밸런싱은 capitalPlan.forcedRebalance=true 로 표기한다)',
     )
   }
@@ -516,6 +525,43 @@ function validateMonthlyTrigger(pl) {
   if (cs.monthKey !== monthKey) push('coreScoring.monthKey', `이번 달(${monthKey})과 불일치: ${cs.monthKey}`)
   if (!Number.isInteger(cs.universeSize) || cs.universeSize <= 0) {
     push('coreScoring.universeSize', `양의 정수여야 함: ${cs.universeSize}`)
+  }
+  // §6.6 (B2) — `universeSize` 와 **별 필드**다. 전에는 99 만 적으면서 3종목을 채점했다.
+  if (!Number.isInteger(cs.scoredCount) || cs.scoredCount <= 0) {
+    push('coreScoring.scoredCount', `양의 정수여야 함(실제 채점된 종목 수): ${cs.scoredCount}`)
+  }
+
+  // 규칙 2 (스냅샷 대조 · 5회차 B6) — **LLM 이 만들 수 없는 파일과 맞춘다.**
+  //
+  // ★ 형식 검사만으로는 `capitalBucket: 'core'` 와 `coreScoring` 을 지어낸 계획이 그대로
+  //   통과한다(리뷰 권고 P2 · 코어는 takeProfit·riskReward 를 면제받으므로 이득이 크다).
+  //   `cache/factors/latest.json` 은 §7.2.A 장후 편성만 쓴다. **`consumedOnDate` 를 찍는
+  //   주체는 이 파일이다**(§7.3.2 · 아래 `markSnapshotConsumed` 호출) — build-plan 은 읽기만
+  //   한다. 여기서 build-plan 을 의심하지 마라: 소비를 acceptance 경계로 옮긴 것이 5회차
+  //   조치이고, 그래서 이 계획이 거부되면 소비가 남지 않는다.
+  let snap = null
+  try {
+    snap = JSON.parse(readFileSync(cachePath('factors', 'latest.json'), 'utf8'))
+  } catch (e) {
+    push('coreScoring', `팩터 스냅샷(cache/factors/latest.json)을 읽을 수 없어 코어 후보를 검증할 수 없다: ${e.message}`)
+    return
+  }
+  if (snap?.monthKey !== monthKey || snap?.monthKey !== cs.monthKey) {
+    push('coreScoring.monthKey', `스냅샷(${snap?.monthKey})·계획(${cs.monthKey})·오늘(${monthKey}) 3자 불일치`)
+  }
+  // `null`(아직 미소비)이 **정상**이다 — 소비 표기는 이 스크립트가 검증을 통과한 뒤에
+  // 찍는다(§7.3.2). 막는 것은 **어제 이전에 소비된 스냅샷의 재사용** 하나다.
+  const consumedOnDate = snap?.consumedOnDate ?? null
+  if (consumedOnDate !== null && consumedOnDate !== todayIso) {
+    push(
+      'coreScoring',
+      `스냅샷이 이미 ${consumedOnDate} 에 소비됐다 (계획일 ${todayIso}) — 그 달 코어는 이미 편성됐다`,
+    )
+  }
+  const snapTickers = new Set((Array.isArray(snap?.scored) ? snap.scored : []).map((x) => String(x?.ticker)))
+  const outside = cores.map((c) => String(c.ticker)).filter((t) => !snapTickers.has(t))
+  if (outside.length > 0) {
+    push('candidates', `팩터 스냅샷에 없는 종목이 코어로 담겼다: ${outside.join(', ')}`)
   }
   const topN = cs.topN
   if (!Number.isInteger(topN) || topN <= 0) {
@@ -661,6 +707,29 @@ if (errors.length) {
   process.stderr.write('❌ 검증 실패:\n')
   for (const e of errors) process.stderr.write(`  - ${e}\n`)
   process.exit(1)
+}
+
+// ---------- 팩터 스냅샷 소비 표기 (③ §7.3.2 · ⚠️ 순서가 규칙의 일부다) ----------
+//
+// ★ **검증을 통과한 뒤**(위 `exit(1)` 게이트 다음)에만 찍는다. build-plan 시점에 찍으면
+//   여기서 거부된 계획의 소비가 되돌아오지 않아 그 달 코어가 **조용히** 빠진다(§7.3.2).
+// ★ **저장보다 먼저다.** 두 실패 방향의 무게가 다르기 때문이다:
+//     표기 성공 → 저장 실패 = 그 달 코어를 잃는다 (기회 손실)
+//     저장 성공 → 표기 실패 = 다음 날 코어를 **다시** 편성한다 = 한 달에 두 번 매수 (money)
+//   안전한 쪽으로 순서를 고정한다.
+// ★ 코어 후보가 실제로 담겼을 때만 찍는다 — 0건인 날 찍으면 §7.5 재시도 창이 통째로 닫힌다.
+if (coreCandidates(plan).length > 0) {
+  const err = markSnapshotConsumed(todayIso)
+  // 표기 실패가 저장을 막지는 않는다(이미 검증을 통과한 계획이다). 대신 위험한 방향이므로
+  // 조용히 넘기지 않는다.
+  if (err) {
+    process.stderr.write(
+      `⚠️ 팩터 스냅샷 소비 표기 실패 — ${err}
+` +
+        `   내일 코어가 중복 편성될 수 있다. cache/factors/latest.json 의 consumedOnDate 를 확인하라.
+`,
+    )
+  }
 }
 
 const outPath = statePath(`plan-${todayIso}.json`)

@@ -16,13 +16,20 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { isMonthlyTriggerDay, isTradingDay, kstParts } from '../engine/calendar.mjs'
+import {
+  CORE_REFRESH_MAX_ORDINAL,
+  isMonthlyTriggerDay,
+  isTradingDay,
+  kstParts,
+  nextTradingDay,
+  tradingDayOrdinalInMonth,
+} from '../engine/calendar.mjs'
 import { capitalPcts } from '../engine/state.mjs'
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
 import {
@@ -55,6 +62,7 @@ import {
   selectShrinkTargets,
 } from './core-monthly.mjs'
 import { BAND_PCT, decideRegime, hysteresisInput, isPrevFresh, paramsFor } from './decide-regime.mjs'
+import { fetchSeries, UNIVERSE_D_PLAN } from './fetch-candles.mjs'
 import {
   dailyLossExitSignals,
   evaluateEntry,
@@ -1528,6 +1536,179 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     } finally {
       daemonControl._setKakaoNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  // -------------------------------------------------------------------------
+  // 스펙 ③ §7.6 — 편성 락 ↔ 자동 START (G-M33~G-M36 · B4 2차 방어 · ⚠️ ratelimit)
+  //
+  // 잠그는 것: **차단이 아니라 지연**이다. 편성 락 하나로 그날 감시가 0 이 되면
+  // (`tickAutoStart` 는 소급 실행이 없다) 겹침을 막은 대가로 손절 감시를 통째로 잃는다.
+  // -------------------------------------------------------------------------
+  /** KST 시각을 고정한다 — `tickAutoStart` 가 내부에서 만드는 `new Date()` 만 잡으면 된다. */
+  const atFixedTime = async (iso, fn) => {
+    const now = new Date(iso)
+    const origDate = Date
+    globalThis.Date = class extends origDate {
+      constructor(...args) { if (args.length === 0) super(now.getTime()); else super(...args) }
+      static now() { return now.getTime() }
+    }
+    globalThis.Date.parse = origDate.parse
+    globalThis.Date.UTC = origDate.UTC
+    try {
+      return await fn()
+    } finally {
+      globalThis.Date = origDate
+    }
+  }
+
+  /**
+   * ★ **spawn 방지 안전벨트.** 아래 케이스들은 게이트를 통과하는 `.env` 를 쓴다 — 지연이
+   *   동작하지 않으면 `startDaemon` 이 **진짜 데몬을 띄운다**(구현 전 실행에서 실제로 관측했다).
+   *   장전 브리핑 훅을 켜 두면 `checkStartBlocked` 를 통과해도 spawn 직전에 멈춘다.
+   */
+  const withNoSpawn = async (fn) => {
+    daemonControl.setPremarketProbe(() => true)
+    try {
+      return await fn()
+    } finally {
+      daemonControl.setPremarketProbe(() => false)
+    }
+  }
+
+  /**
+   * 편성 락 파일. **mtime 을 명시로 준다** — 나이 판정은 `Date.now()` 기준인데 아래
+   * 케이스들이 시각을 고정하므로, 실제 파일 시각을 그대로 두면 나이가 음수가 된다.
+   */
+  const writeBuildPlanLock = (dataRoot, mtime) => {
+    const file = join(dataRoot, 'state', 'build-plan.pid')
+    writeFileSync(file, String(process.pid))
+    utimesSync(file, mtime, mtime)
+  }
+
+  /** 게이트를 통과하는 최소 `.env`. 이게 없으면 `.env 없음` 에서 먼저 걸려 편성 락까지 못 간다. */
+  const writeGateEnv = (dataRoot) =>
+    writeFileSync(
+      join(dataRoot, '.env'),
+      'TRADING_MODE=paper\nKIS_BASE_URL=https://openapivts.koreainvestment.com:29443\n' +
+        'KIS_APP_KEY=k\nKIS_APP_SECRET=s\nKIS_CANO=12345678\nKIS_ACNT_PRDT_CD=01\n',
+    )
+
+  check('G-M33 GUI·엔진의 build-plan 락 나이 상한이 같은 값이다 (§7.6 · 5회차)', () => {
+    const minutesOf = (path, label) => {
+      const src = readFileSync(path, 'utf8')
+      const m = src.match(/BUILD_PLAN_LOCK_MAX_AGE_MS\s*=\s*(\d+)\s*\*\s*60\s*\*\s*1000/)
+      assert.ok(m, `${label} 에 BUILD_PLAN_LOCK_MAX_AGE_MS 선언이 없다`)
+      return Number(m[1])
+    }
+    const engine = minutesOf(join(REPO_ROOT_PATH, 'engine', 'daemonPid.mjs'), 'engine/daemonPid.mjs')
+    const gui = minutesOf(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'gui/main/daemonControl.ts')
+    assert.equal(engine, 15, `엔진 상한이 15분이 아니다 (${engine}분) — 실측 34.6분 편성에는 touch 가 짝이다`)
+    assert.equal(gui, engine, `GUI(${gui}분)와 엔진(${engine}분)이 갈라졌다 — 두 쪽이 다른 판정을 낸다`)
+  })
+
+  await check('G-M34 살아 있는 편성 락은 START 를 막고, stale(15분 초과) 락은 막지 않는다 (§7.6)', async () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+    assert.match(src, /AUTO_START_DEFER_REASON = '계획 편성 실행 중'/, '차단 사유 상수가 없다')
+    assert.match(src, /reason: AUTO_START_DEFER_REASON/, 'checkStartBlocked 가 사유를 내지 않는다 — 배너에 안 뜬다')
+
+    const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-stale-lock-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeGateEnv(dataRoot)
+    // 고정 시각(08:50) 기준 16분 전 — 상한 15분을 넘겨 stale 이다.
+    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:34:00+09:00')))
+    const calls = []
+    daemonControl._setKakaoNotifierForTest(async (m) => calls.push(m))
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      const r = await withNoSpawn(() => atFixedTime('2026-08-07T08:50:00+09:00', () =>
+        daemonControl.tickAutoStart({ repo: process.cwd(), data: dataRoot }, cal)))
+      assert.notEqual(r, 'deferred', 'stale 락이 START 를 지연시켰다 — 크래시가 남긴 파일이 감시를 막는다')
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-M35 편성 락이 있으면 차단이 아니라 지연이다 — 카톡 0건 · 슬롯 미소비 (⚠️ 감시 공백)', async () => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-defer-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeGateEnv(dataRoot)
+    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:49:30+09:00')))
+    const roots = { repo: process.cwd(), data: dataRoot }
+    const calls = []
+    daemonControl._setKakaoNotifierForTest(async (m) => calls.push(m))
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      const first = await withNoSpawn(() => atFixedTime('2026-08-07T08:50:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(first, 'deferred', `편성 중에는 지연이어야 한다 (실제: ${first}) — blocked 면 그날 감시가 0 이 된다`)
+      assert.equal(calls.length, 0, `지연은 조용하다 — 카톡 ${calls.length}건`)
+
+      // 08:50 슬롯을 소비하지 않았으므로 다음 폴링이 다시 시도한다 (dueTrigger 는 08:51 에
+      // 발화하지 않는다 — 지연 상태가 그 자리를 대신한다).
+      const again = await withNoSpawn(() => atFixedTime('2026-08-07T08:51:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(again, 'deferred', `락이 남아 있으면 계속 지연이어야 한다 (실제: ${again})`)
+      assert.equal(calls.length, 0, `반복 지연에도 카톡은 없다 — ${calls.length}건`)
+
+      // 편성이 끝나면(락 해제) 다음 폴링이 정상 경로로 간다. 여기서 'started' 를 요구하지
+      // 않는 이유: 성공 경로는 **진짜 데몬을 spawn** 한다 — 테스트가 KIS 프로세스를 띄우면 안 된다.
+      // 대신 재배치 락으로 갈아 끼워 "지연이 풀리고 게이트가 다시 평가된다" 를 확인한다.
+      unlinkSync(join(dataRoot, 'state', 'build-plan.pid'))
+      writeFileSync(join(dataRoot, 'state', 'rollover.pid'), String(process.pid))
+      const resumed = await withNoSpawn(() => atFixedTime('2026-08-07T08:51:20+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(resumed, 'blocked', `락 해제 후 재평가되지 않았다 (실제: ${resumed})`)
+      assert.equal(calls.length, 1, `다른 사유는 즉시 알린다 — 카톡 ${calls.length}건`)
+      assert.match(calls[0], /재배치 실행 중/, `사유가 실려야 한다: ${calls[0]}`)
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-M36 지연 상한은 KST 09:00 — 카톡 1건 + 확정, 수동 START 는 조용히 해제 (idem)', async () => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-deadline-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeGateEnv(dataRoot)
+    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:49:30+09:00')))
+    const roots = { repo: process.cwd(), data: dataRoot }
+    const calls = []
+    daemonControl._setKakaoNotifierForTest(async (m) => calls.push(m))
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T08:50:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'deferred')
+      const atNine = await withNoSpawn(() => atFixedTime('2026-08-07T09:00:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(atNine, 'blocked', `09:00 도달 시 확정돼야 한다 (실제: ${atNine})`)
+      assert.equal(calls.length, 1, `상한 도달 카톡은 정확히 1건 (실제: ${calls.length})`)
+      assert.match(calls[0], /편성/, `문구에 사유가 없다: ${calls[0]}`)
+      const after = await withNoSpawn(() => atFixedTime('2026-08-07T09:00:20+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(after, 'skipped', `확정 후에는 재시도하지 않는다 (실제: ${after})`)
+      assert.equal(calls.length, 1, `재발송이 있었다: ${calls.length}건`)
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+
+    // 지연 중 사용자가 수동 START 하면 조용히 해제된다 (카톡 0건).
+    const dataRoot2 = mkdtempSync(join(tmpdir(), 'auto-start-manual-'))
+    mkdirSync(join(dataRoot2, 'state'), { recursive: true })
+    writeGateEnv(dataRoot2)
+    writeBuildPlanLock(dataRoot2, new Date(Date.parse('2026-08-07T08:49:30+09:00')))
+    const roots2 = { repo: process.cwd(), data: dataRoot2 }
+    const calls2 = []
+    daemonControl._setKakaoNotifierForTest(async (m) => calls2.push(m))
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T08:50:00+09:00', () => daemonControl.tickAutoStart(roots2, cal))), 'deferred')
+      // 사용자가 손으로 켰다 — daemon.pid 가 살아 있다.
+      writeFileSync(join(dataRoot2, 'state', 'daemon.pid'), String(process.pid))
+      const r = await withNoSpawn(() => atFixedTime('2026-08-07T08:51:00+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
+      assert.equal(r, 'busy', `수동 START 를 인지하지 못했다 (실제: ${r})`)
+      assert.equal(calls2.length, 0, `조용히 해제해야 한다 — 카톡 ${calls2.length}건`)
+      const after = await withNoSpawn(() => atFixedTime('2026-08-07T08:51:20+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
+      assert.equal(after, 'skipped', `해제 후 슬롯이 다시 뛰었다 (실제: ${after})`)
+    } finally {
+      daemonControl._setKakaoNotifierForTest(null)
+      rmSync(dataRoot2, { recursive: true, force: true })
     }
   })
 }
@@ -3059,6 +3240,144 @@ check('G-M8 공휴일이 앞에 놓이면 그 다음 거래일이 첫 거래일�
   assert.equal(isTradingDay(new Date('2026-03-02T00:00:00Z')), false)
 })
 
+await check('③ §6.1.1 유니버스 경량 패스 — D 1회·100봉 · 기존 250봉을 자르지 않는다 (B1)', async () => {
+  // 규칙 2 — 종목당 KIS **1회**다. `PERIOD_PLAN`(D3+W1+M1)을 그대로 쓰면 99종목 495회가 된다.
+  assert.deepEqual(UNIVERSE_D_PLAN, { want: 100, windowDays: 150, maxCalls: 1 })
+  const calls = []
+  const rows = Array.from({ length: 100 }, (_, i) => ({ date: String(20260101 + i), close: 100 + i }))
+  const got = await fetchSeries('005930', 'D', async (t, o) => (calls.push(o), rows), { plan: UNIVERSE_D_PLAN })
+  assert.equal(calls.length, 1, `KIS 1회여야 한다: ${calls.length}회`)
+  assert.equal(calls[0].period, 'D')
+  assert.equal(calls[0].adjusted, true)
+  assert.equal(got.length, 100)
+
+  // 규칙 4 — ⚠️ `want = max(기존 D 길이, 100)`. 이게 없으면 보유 종목의 250봉이 100봉으로
+  //          잘려 프론트 120일선(화면 밖 119봉 필요)이 깨진다.
+  //
+  // ★ **테스트가 want 를 다시 계산하지 않는다** (리뷰 2회차 커버리지 지적). 여기서 max 를
+  //   재현하면 구현이 `UNIVERSE_D_PLAN.want` 로 퇴행해도 통과한다 — 실제 `fetchUniverseCandles`
+  //   를 **돌려서** 저장된 파일의 길이를 본다. KIS 는 `getCandlesImpl` 로 주입한다.
+  const dataRoot = mkdtempSync(join(tmpdir(), 'uni-merge-'))
+  const candleFile = (t) => join(dataRoot, 'state', 'candles', `${t}.json`)
+  try {
+    mkdirSync(join(dataRoot, 'state', 'candles'), { recursive: true })
+    mkdirSync(join(dataRoot, 'cache', 'master'), { recursive: true })
+    writeFileSync(
+      join(dataRoot, 'cache', 'master', 'kospi_code.parsed.json'),
+      JSON.stringify({
+        tickers: [
+          { ticker: '005930', name: '삼성전자', kospi100: true },
+          { ticker: '000660', name: 'SK하이닉스', kospi100: true },
+          { ticker: '0126Z0', name: '영숫자단축코드', kospi100: true },
+          { ticker: '999999', name: '비K100', kospi100: false },
+        ],
+      }),
+    )
+    // 다른 경로(차트용 전체 계획)로 250봉 + W·M 이 쌓인 파일. 보유도 후보도 아니라
+    // 유니버스 패스의 대상이 된다 — 규칙 4 가 지키려는 바로 그 파일이다.
+    const prev = Array.from({ length: 250 }, (_, i) => ({ date: String(20250101 + i), close: i }))
+    writeFileSync(
+      candleFile('005930'),
+      JSON.stringify({ ticker: '005930', name: '삼성전자', periods: { D: prev, W: [{ date: '20250101', close: 1 }], M: [{ date: '20250101', close: 2 }] } }),
+    )
+    const runner = join(dataRoot, 'run.mjs')
+    const modUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'fetch-candles.mjs')).href
+    writeFileSync(
+      runner,
+      `import { fetchUniverseCandles } from ${JSON.stringify(modUrl)}
+` +
+        `const rows = Array.from({ length: 100 }, (_, i) => ({ date: String(20260101 + i), close: 100 + i }))
+` +
+        `let calls = 0
+` +
+        `const r = await fetchUniverseCandles({ log: () => {}, getCandlesImpl: async () => (calls++, rows) })
+` +
+        `console.log('RESULT ' + JSON.stringify({ ...r, calls }))
+`,
+    )
+    const run = spawnSync(process.execPath, [runner], {
+      env: { ...process.env, STOCK_ROOT: dataRoot },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    const out = `${run.stdout ?? ''}${run.stderr ?? ''}`
+    assert.equal(run.status, 0, out)
+    const res = JSON.parse(out.match(/RESULT (.*)/)[1])
+    assert.deepEqual({ targets: res.targets, ok: res.ok, failed: res.failed }, { targets: 2, ok: 2, failed: [] }, out)
+    assert.equal(res.calls, 2, `종목당 KIS 1회여야 한다 (2종목 → ${res.calls}회)`)
+
+    const merged = JSON.parse(readFileSync(candleFile('005930'), 'utf8'))
+    assert.equal(merged.periods.D.length, 250, '기존 250봉이 100봉으로 잘렸다 — 프론트 120일선이 깨진다')
+    // 주입 시리즈의 마지막 값과 같은 식으로 계산한다(픽스처 날짜는 정렬만 되면 된다).
+    assert.equal(merged.periods.D.at(-1).date, String(20260101 + 99), '새 봉이 병합되지 않았다')
+    assert.equal(merged.periods.W.length, 1, 'D-only 패스가 W 를 지웠다')
+    assert.equal(merged.periods.M.length, 1, 'D-only 패스가 M 을 지웠다')
+    // 기존 파일이 없는 종목은 100봉으로 새로 생긴다.
+    assert.equal(JSON.parse(readFileSync(candleFile('000660'), 'utf8')).periods.D.length, 100)
+    // 매매 불가 영숫자 단축코드·비 KOSPI100 은 대상이 아니다(§5.4 와 같은 필터).
+    assert.equal(existsSync(candleFile('0126Z0')), false)
+    assert.equal(existsSync(candleFile('999999')), false)
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true })
+  }
+})
+
+check('③ §6.1.1 규칙 7 — 마스터 파싱 캐시가 없으면 유니버스 패스를 건너뛴다', () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'uni-candles-'))
+  mkdirSync(join(dataRoot, 'state'), { recursive: true })
+  const runner = join(dataRoot, 'run.mjs')
+  const modUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'fetch-candles.mjs')).href
+  writeFileSync(
+    runner,
+    `import { fetchUniverseCandles } from ${JSON.stringify(modUrl)}\n` +
+      `console.log('RESULT ' + JSON.stringify(await fetchUniverseCandles({ log: () => {} })))\n`,
+  )
+  try {
+    const r = spawnSync(process.execPath, [runner], {
+      env: { ...process.env, STOCK_ROOT: dataRoot },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+    assert.equal(r.status, 0, out)
+    // 마스터 조달의 소유자는 §7.2.A 단계 A 하나다 — 여기서 새로 받지 않는다.
+    assert.match(out, /RESULT .*"skipped":"마스터 파싱 캐시 없음/, `건너뛰지 않았다: ${out}`)
+    assert.doesNotMatch(out, /limiter/, 'KIS 모듈을 읽었다 — 대상이 0건이면 limiter 도 건드리지 않는다')
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true })
+  }
+})
+
+check('G-M38 재시도 창 경계 — ordinal 1~5 는 편성 가능, 6부터는 그 달을 보낸다 (§7.1 · 5회차)', () => {
+  const at = (iso) => tradingDayOrdinalInMonth(new Date(`${iso}T00:00:00Z`))
+  assert.equal(at('2026-08-01'), 0, '토요일은 거래일이 아니다')
+  assert.equal(at('2026-08-03'), 1, '8월 첫 거래일')
+  assert.equal(at('2026-08-07'), 5, '재시도 창의 마지막 날')
+  assert.equal(at('2026-08-10'), 6, '창 밖 — 그 달은 코어 없이 지나간다')
+  assert.equal(CORE_REFRESH_MAX_ORDINAL, 5)
+  // 두 셈이 갈라지면 한 달에 두 번 사거나 통째로 빠진다 — 같은 함수 위에 세운다(B6).
+  for (const iso of ['2026-08-03', '2026-08-04', '2026-09-01', '2026-01-02']) {
+    const d = new Date(`${iso}T00:00:00Z`)
+    assert.equal(isMonthlyTriggerDay(d), tradingDayOrdinalInMonth(d) === 1, iso)
+  }
+  // 장후 편성은 **다음 거래일** 기준으로 판정한다(§7.2.A) — 7/31 장후의 대상 달은 8월이다.
+  assert.equal(kstParts(nextTradingDay(new Date('2026-07-31T10:00:00Z'))).isoDate, '2026-08-03')
+  assert.equal(tradingDayOrdinalInMonth(nextTradingDay(new Date('2026-07-31T10:00:00Z'))), 1)
+})
+
+check('G-M32 HOLIDAYS 연간 갱신 강제 (§7.1.1 · P6)', () => {
+  // ③ 이 이 표에 **그 달의 자금 배분 여부**를 새로 의존시켰다 — 2027 항목이 비면
+  // 2027-01-01 이 거래일로 판정된다. KRX 공표(12월 초) 뒤인 12/15 부터 강제한다.
+  const p = kstParts()
+  if (!(p.m === 12 && p.d >= 15)) return // 12/15 이전에는 검사하지 않는다(런타임 비용 0)
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'calendar.mjs'), 'utf8')
+  assert.match(
+    src,
+    new RegExp(`'${p.y + 1}-`),
+    `engine/calendar.mjs 의 HOLIDAYS 에 ${p.y + 1}년 항목이 없다 — 다음 해 1월 코어 편성이 오판된다`,
+  )
+})
+
 check('G-M14 배율 축소 대상은 팩터 하위 순이다 (§9.3)', () => {
   const p = (t, rank) => ({ ticker: t, qty: 10, lastPrice: 10_000, factorRank: rank })
   // 노출 30만 · 상한 10만 → 20만어치를 정리해야 한다 = 하위 2건
@@ -3179,7 +3498,7 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
   const applyPlanJs = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs')
   const kstToday = kstParts().isoDate
   const monthKey = kstToday.slice(0, 7)
-  const triggerToday = isMonthlyTriggerDay()
+  const ordinalToday = tradingDayOrdinalInMonth()
 
   const satCandidate = (over = {}) => ({
     ticker: '000660',
@@ -3233,7 +3552,8 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
   const coreScoring = (over = {}) => ({
     asOfDate: kstToday,
     universe: 'KOSPI100',
-    universeSize: 100,
+    universeSize: 99, // 매매 가능 종목 수 (영숫자 단축코드 제외 · 5회차 신고 4)
+    scoredCount: 87, // ← §6.6 B2. universeSize 와 **별 필드**다
     factorSetVersion: 1,
     topN: 10,
     monthKey,
@@ -3250,9 +3570,55 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
     ...over,
   })
 
-  const runApply = (plan) => {
+  /**
+   * §7.3 규칙 2 가 대조하는 팩터 스냅샷. **계획과 정합인 기본값**을 만든다 —
+   * 이게 없으면 코어 후보가 담긴 계획은 전부 거부된다(그게 P2 를 닫는 방식이다).
+   */
+  const snapshotFor = (plan) => ({
+    monthKey: plan.coreScoring?.monthKey ?? monthKey,
+    // §7.3.2 — 검증 시점에는 **아직 null 이 정상**이다. 소비 표기는 apply-plan 자신이
+    // 검증을 통과한 **뒤**에 찍는다(build-plan 이 미리 찍으면 거부 시 되돌아오지 않는다).
+    consumedOnDate: null,
+    coreScoring: plan.coreScoring ?? coreScoring(),
+    weights: {},
+    scored: (plan.candidates ?? [])
+      .filter((c) => c?.capitalBucket === 'core')
+      .map((c, i) => ({ ticker: c.ticker, factorScore: c.factorScore, factorRank: c.factorRank ?? i + 1 })),
+    forcedRebalance: plan.capitalPlan?.forcedRebalance === true,
+  })
+
+  /** 검증 후 스냅샷 파일을 읽어야 하는 케이스용 — dataRoot 를 지우지 않고 돌려준다. */
+  const runApplyKeep = (plan, snapshot = snapshotFor(plan), dataRoot = null) => {
+    const root = dataRoot ?? mkdtempSync(join(tmpdir(), 'apply-consume-'))
+    mkdirSync(join(root, 'state'), { recursive: true })
+    if (snapshot) {
+      mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
+      writeFileSync(join(root, 'cache', 'factors', 'latest.json'), JSON.stringify(snapshot))
+    }
+    const draftPath = join(root, 'draft.json')
+    writeFileSync(draftPath, JSON.stringify(plan))
+    const r = spawnSync(process.execPath, [applyPlanJs, draftPath, '--no-price-check', '--no-cash-check'], {
+      env: { ...process.env, STOCK_ROOT: root },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    const snapPath = join(root, 'cache', 'factors', 'latest.json')
+    return {
+      code: r.status,
+      out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
+      root,
+      consumedOnDate: existsSync(snapPath) ? JSON.parse(readFileSync(snapPath, 'utf8')).consumedOnDate ?? null : undefined,
+      planSaved: existsSync(join(root, 'state', `plan-${kstToday}.json`)),
+    }
+  }
+
+  const runApply = (plan, snapshot = snapshotFor(plan)) => {
     const dataRoot = mkdtempSync(join(tmpdir(), 'apply-monthly-'))
     mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    if (snapshot) {
+      mkdirSync(join(dataRoot, 'cache', 'factors'), { recursive: true })
+      writeFileSync(join(dataRoot, 'cache', 'factors', 'latest.json'), JSON.stringify(snapshot))
+    }
     const draftPath = join(dataRoot, 'draft.json')
     writeFileSync(draftPath, JSON.stringify(plan))
     try {
@@ -3284,14 +3650,15 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
     assert.equal(r.code, 0, `exit 0 이어야 한다: ${r.out}`)
   })
 
-  check('G-M9 트리거일이 아닌 날의 코어 후보는 거부된다 (§7.3 · ② §11-D-1)', () => {
+  check('G-M9 재시도 창(1~5번째 거래일) 밖의 코어 후보는 거부된다 (§7.3 규칙 1 · 5회차 개정)', () => {
+    // ⚠️ apply-plan 은 `asOfDate === 오늘(KST)` 을 강제하므로 ordinal 을 주입할 수 없다 —
+    //    오늘의 실제 ordinal 로 갈라 검사한다. 경계 자체는 G-M38 이 순수 함수로 잠근다.
     const r = runApply(draft({ coreScoring: coreScoring(), candidates: [coreCandidate()] }))
-    if (triggerToday) {
-      // 오늘이 실제 첫 거래일이면 게이트가 통과시키는 것이 정답이다(월 1회).
-      assert.equal(r.code, 0, `트리거일인데 거부됐다: ${r.out}`)
+    if (ordinalToday >= 1 && ordinalToday <= 5) {
+      assert.equal(r.code, 0, `재시도 창 안(${ordinalToday}번째)인데 거부됐다: ${r.out}`)
     } else {
-      assert.notEqual(r.code, 0, `거부해야 한다: ${r.out}`)
-      assert.match(r.out, /월경계 트리거일이 아닌데 코어 후보/)
+      assert.notEqual(r.code, 0, `거부해야 한다(${ordinalToday}번째): ${r.out}`)
+      assert.match(r.out, /재시도 창/)
     }
   })
 
@@ -3450,6 +3817,95 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
     assert.notEqual(r.code, 0, `거부해야 한다: ${r.out}`)
     assert.match(r.out, /DOWNTREND/)
   })
+
+  // -------------------------------------------------------------------------
+  // G-M37 스냅샷 대조 (§7.3 규칙 2 · 5회차 B6) — **P2 를 함께 닫는 축이다.**
+  //
+  // 형식 검사만 있던 4회차 게이트는 LLM 이 `capitalBucket:'core'` 와 `coreScoring` 을
+  // 지어내면 통과시켰다(코어는 takeProfit·riskReward 를 면제받으므로 이득이 크다).
+  // 스냅샷은 장후 편성만 쓰는 파일이라 LLM 이 만들 수 없다.
+  // -------------------------------------------------------------------------
+  check('G-M37 팩터 스냅샷과 대조하지 못하는 코어 후보는 거부된다 (§7.3 규칙 2 · P2)', () => {
+    const base = forcedCorePlan()
+
+    // (0) 스냅샷 자체가 없다 — 읽기 실패는 거부다(fail-closed).
+    const none = runApply(base, null)
+    assert.notEqual(none.code, 0, `스냅샷 없이 통과했다: ${none.out}`)
+    assert.match(none.out, /팩터 스냅샷/)
+
+    // (a) 스냅샷에 없는 티커를 코어로 담았다 (LLM 이 임의 종목에 core 를 붙인 경우).
+    const alien = runApply(base, { ...snapshotFor(base), scored: [{ ticker: '000660', factorScore: 0.9, factorRank: 1 }] })
+    assert.notEqual(alien.code, 0, `스냅샷 밖 종목이 통과했다: ${alien.out}`)
+    assert.match(alien.out, /스냅샷에 없는 종목/)
+
+    // (b) consumedOnDate 가 **null 도 asOfDate 도 아니면** 거부한다 (§7.3.2 로 완화된 규칙 2).
+    //     null 은 정상이다 — 소비 표기는 apply-plan 자신이 검증 **뒤**에 찍는다.
+    const old = runApply(base, { ...snapshotFor(base), consumedOnDate: '2026-01-02' })
+    assert.notEqual(old.code, 0, `어제 이전 소비 스냅샷 재사용이 통과했다: ${old.out}`)
+    assert.match(old.out, /이미 2026-01-02 에 소비/)
+    const sameDay = runApply(base, { ...snapshotFor(base), consumedOnDate: kstToday })
+    assert.equal(sameDay.code, 0, `같은 날 재실행(멱등)이 거부됐다: ${sameDay.out}`)
+
+    // (c) monthKey 3자 불일치.
+    const wrongMonth = runApply(base, { ...snapshotFor(base), monthKey: '1999-01' })
+    assert.notEqual(wrongMonth.code, 0, `monthKey 불일치가 통과했다: ${wrongMonth.out}`)
+    assert.match(wrongMonth.out, /3자 불일치/)
+
+    // (d) 정상 대조 → 통과. (ordinal 은 forcedRebalance 로 우회한다 — apply-plan 이
+    //     asOfDate=오늘을 강제해 ordinal 을 주입할 수 없기 때문이다. 규칙 1 은 G-M38.)
+    assert.equal(runApply(base).code, 0, '정상 대조인데 거부됐다')
+  })
+
+  check('G-M45 apply-plan 이 거부하면 소비 표기가 남지 않는다 (§7.3.2 · ⚠️ 소비 되돌림 창)', () => {
+    // 코어와 **무관한 사유**로 거부시킨다 — 새틀라이트 후보의 손절가가 진입가 위(§4.2 위반).
+    // 환경류 거부(장전 갭·시세 실패·현금 부족)가 정상 운영에서 나는 것과 같은 자리다.
+    const bad = forcedCorePlan({
+      candidates: [coreCandidate(), satCandidate({ stopLoss: { price: 99_000, pct: -8 } })],
+    })
+    const rejected = runApplyKeep(bad)
+    try {
+      assert.notEqual(rejected.code, 0, `거부돼야 한다: ${rejected.out}`)
+      assert.equal(rejected.planSaved, false, '거부됐는데 계획이 저장됐다')
+      assert.equal(
+        rejected.consumedOnDate,
+        null,
+        `거부된 계획이 소비를 찍었다 — 그 달 코어가 조용히 빠진다(§7.2.B (c) 는 warning 이 없다): ${rejected.out}`,
+      )
+      // 사유를 고친 같은 계획을 같은 스냅샷으로 다시 넣으면 통과한다(정상 복구 경로).
+      const retry = runApplyKeep(forcedCorePlan(), undefined, rejected.root)
+      assert.equal(retry.code, 0, `재실행이 통과해야 한다: ${retry.out}`)
+      assert.equal(retry.consumedOnDate, kstToday, '재실행 성공인데 소비가 안 찍혔다')
+    } finally {
+      rmSync(rejected.root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-M46 성공 시에만 · 코어가 담겼을 때만 소비를 찍는다 (§7.3.2 규칙 3·4)', () => {
+    const ok = runApplyKeep(forcedCorePlan())
+    try {
+      assert.equal(ok.code, 0, ok.out)
+      assert.equal(ok.consumedOnDate, kstToday, `성공 계획이 소비를 안 찍었다: ${ok.out}`)
+      assert.equal(ok.planSaved, true)
+    } finally {
+      rmSync(ok.root, { recursive: true, force: true })
+    }
+
+    // 코어 0건 계획은 찍지 않는다 — 찍으면 §7.5 재시도 시나리오가 전부 깨진다.
+    const satOnly = runApplyKeep(draft(), snapshotFor(forcedCorePlan()))
+    try {
+      assert.equal(satOnly.code, 0, satOnly.out)
+      assert.equal(satOnly.consumedOnDate, null, '코어 0건인데 소비를 찍었다 — 그 달 코어를 못 산다')
+    } finally {
+      rmSync(satOnly.root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-M37b scoredCount 가 없으면 거부된다 (§6.6 B2 — universeSize 와 별 필드)', () => {
+    const plan = forcedCorePlan({ coreScoring: coreScoring({ scoredCount: undefined }) })
+    const r = runApply(plan)
+    assert.notEqual(r.code, 0, `scoredCount 없이 통과했다: ${r.out}`)
+    assert.match(r.out, /scoredCount/)
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -3495,6 +3951,263 @@ check('G-M12 아카이빙은 원자적으로 쓰고 .tmp 를 남기지 않는다
   }
 })
 
+// ---------------------------------------------------------------------------
+// G-M30 · G-M31 채점 커버리지 fail-closed (§6.6 · B2 · ⚠️ money)
+//
+// 잠그는 것: **증거 위조를 막는다.** 전에는 `universeSize: 99` 를 기록하면서 실제로는
+// 3종목만 채점했고, percentile 이 0/0.5/1 이 되어 그 3건이 전부 상위 N 으로 실매수됐다.
+// 커버리지가 임계 아래면 코어 0건 · 스냅샷 미갱신 · 아카이브 미생성이어야 한다.
+// ---------------------------------------------------------------------------
+{
+  /** K100=100 · K50=50 을 만족하는 마스터 텍스트. `alnum` 개는 매매 불가 영숫자 단축코드. */
+  const masterText = (alnum = 0) => {
+    const rows = []
+    for (let i = 0; i < 100; i++) {
+      const t = i < alnum ? `01${String(i).padStart(2, '0')}Z0` : String(100000 + i)
+      rows.push(mstRow(t, `NAME${i}`, { k100: 'Y', k50: i < 50 ? 'Y' : 'N' }))
+    }
+    return rows.join('\n')
+  }
+  const numericTickers = (alnum = 0) =>
+    Array.from({ length: 100 - alnum }, (_, i) => String(100000 + alnum + i))
+
+  /** 단계 A 를 별 프로세스에서 돌린다 (`paths.mjs` 가 루트를 한 번만 계산한다). */
+  const runRefresh = ({ alnum = 0, goodCount = 100, seedSnapshot = null }) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'core-coverage-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeFileSync(join(dataRoot, 'master.mst'), masterText(alnum), 'latin1')
+    if (seedSnapshot) {
+      mkdirSync(join(dataRoot, 'cache', 'factors'), { recursive: true })
+      writeFileSync(join(dataRoot, 'cache', 'factors', 'latest.json'), JSON.stringify(seedSnapshot))
+    }
+    const runner = join(dataRoot, 'run.mjs')
+    const modUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs')).href
+    writeFileSync(
+      runner,
+      `import { readFileSync } from 'node:fs'\n` +
+        `import { join } from 'node:path'\n` +
+        `import { maybeMonthlyCoreRefresh } from ${JSON.stringify(modUrl)}\n` +
+        `const mst = readFileSync(join(process.env.STOCK_ROOT, 'master.mst'))\n` +
+        `const zip = Buffer.alloc(30 + mst.length)\n` +
+        `zip.writeUInt32LE(0x04034b50, 0); zip.writeUInt16LE(0, 8); zip.writeUInt32LE(mst.length, 18)\n` +
+        `mst.copy(zip, 30)\n` +
+        `const good = new Set(JSON.parse(process.env.GOOD_TICKERS))\n` +
+        `const D = Array.from({ length: 70 }, (_, i) => ({ date: '2026' + String(10000 + i), close: 100 + i }))\n` +
+        `const r = await maybeMonthlyCoreRefresh({\n` +
+        `  now: new Date('2026-07-31T18:00:00+09:00'),\n` +
+        `  fetchImpl: async () => ({ ok: true, headers: { get: () => null },\n` +
+        `    arrayBuffer: async () => zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.length) }),\n` +
+        `  fundamentalsOf: async (t) => good.has(t)\n` +
+        `    ? { valuation: { per: 10 }, profitability: { roe: 12, revenueGrowthPct: 5 }, stability: { debtRatioPct: 40 } }\n` +
+        `    : { incomplete: true },\n` +
+        `  candlesOf: () => ({ periods: { D } }),\n` +
+        `})\n` +
+        `console.log('RESULT ' + JSON.stringify({ due: r.due, ok: r.ok, top: r.top.length, monthKey: r.monthKey,\n` +
+        `  scoredCount: r.coreScoring?.scoredCount ?? null, universeSize: r.coreScoring?.universeSize ?? null,\n` +
+        `  warnings: r.warnings.map((w) => ({ code: w.code, severity: w.severity, message: w.message })) }))\n`,
+    )
+    try {
+      const r = spawnSync(process.execPath, [runner], {
+        env: {
+          ...process.env,
+          STOCK_ROOT: dataRoot,
+          GOOD_TICKERS: JSON.stringify(numericTickers(alnum).slice(0, goodCount)),
+        },
+        encoding: 'utf8',
+        timeout: 60_000,
+      })
+      const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+      const m = out.match(/RESULT (.*)/)
+      return {
+        status: r.status,
+        out,
+        result: m ? JSON.parse(m[1]) : null,
+        snapshotExists: existsSync(join(dataRoot, 'cache', 'factors', 'latest.json')),
+        snapshot: existsSync(join(dataRoot, 'cache', 'factors', 'latest.json'))
+          ? JSON.parse(readFileSync(join(dataRoot, 'cache', 'factors', 'latest.json'), 'utf8'))
+          : null,
+        archiveExists: existsSync(join(dataRoot, 'archive', 'factors', '2026-08.json')),
+      }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  check('G-M30 채점 커버리지 미달이면 코어 0건 · 스냅샷 미갱신 · 아카이브 미생성 (⚠️ money)', () => {
+    const prev = { monthKey: '2026-07', coreScoring: { monthKey: '2026-07' }, scored: [], consumedOnDate: null }
+    const r = runRefresh({ goodCount: 3, seedSnapshot: prev })
+    assert.equal(r.status, 0, r.out)
+    assert.equal(r.result.due, true, '7/31 장후는 8월 편성 발동일이다')
+    assert.equal(r.result.ok, false, `커버리지 3/100 인데 편성됐다: ${r.out}`)
+    assert.equal(r.result.top, 0, '근거 없는 3종목이 상위 N 으로 나갔다')
+    const w = r.result.warnings.filter((x) => x.code === 'CORE_FACTOR_STALE')
+    assert.equal(w.length, 1, `CORE_FACTOR_STALE 1건이어야 한다: ${JSON.stringify(r.result.warnings)}`)
+    assert.equal(w[0].severity, 'block', '카톡·배너가 뜨지 않는다')
+    assert.match(w[0].message, /3\/100/, `메시지에 숫자가 없다: ${w[0].message}`)
+    assert.equal(r.snapshot.monthKey, '2026-07', '부실한 달의 스냅샷이 이전 것을 덮었다')
+    assert.equal(r.archiveExists, false, '부실한 달을 아카이브했다 — 백테스트가 사실로 읽는다')
+  })
+
+  check('G-M31 커버리지 경계 — 70/100 통과 · 69/100 거부 · 29/30 거부 (§6.6)', () => {
+    const pass = runRefresh({ goodCount: 70 })
+    assert.equal(pass.result.ok, true, `70/100(0.70)은 통과해야 한다: ${pass.out}`)
+    assert.equal(pass.result.scoredCount, 70)
+    assert.equal(pass.result.universeSize, 100)
+    assert.equal(pass.result.monthKey, '2026-08', '장후 편성의 monthKey 는 다음 거래일 기준이다')
+    assert.equal(pass.snapshot.consumedOnDate, null, '장후 편성은 미소비 상태로 저장한다')
+    assert.equal(pass.snapshot.coreScoring.asOfDate, '2026-07-31', 'asOfDate 는 실행일이다')
+    assert.equal(pass.archiveExists, true)
+
+    const fail = runRefresh({ goodCount: 69 })
+    assert.equal(fail.result.ok, false, `69/100(0.69)은 거부해야 한다: ${fail.out}`)
+
+    // 절대 하한 — 유니버스가 작아지면 비율만으로는 무의미하다(TOP_N=10 이 집합의 1/3 초과).
+    const small = runRefresh({ alnum: 70, goodCount: 29 })
+    assert.equal(small.result.ok, false, `29종목(유니버스 30)은 거부해야 한다: ${small.out}`)
+    assert.match(
+      small.result.warnings.find((w) => w.code === 'CORE_FACTOR_STALE').message,
+      /29\/30/,
+      '영숫자 단축코드가 유니버스에서 빠지지 않았다',
+    )
+  })
+
+  check('③ 단계 B — 스냅샷 소비 3분기 · CORE_FACTOR_STALE 격상 (§7.2.B · §4.3)', () => {
+    const runLoad = (snapshot, nowIso) => {
+      const dataRoot = mkdtempSync(join(tmpdir(), 'core-stageb-'))
+      mkdirSync(join(dataRoot, 'cache', 'factors'), { recursive: true })
+      if (snapshot) writeFileSync(join(dataRoot, 'cache', 'factors', 'latest.json'), JSON.stringify(snapshot))
+      const runner = join(dataRoot, 'run.mjs')
+      const modUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs')).href
+      writeFileSync(
+        runner,
+        `import { loadCoreSnapshot } from ${JSON.stringify(modUrl)}\n` +
+          `const r = loadCoreSnapshot({ now: new Date(${JSON.stringify(nowIso)}) })\n` +
+          `console.log('RESULT ' + JSON.stringify({ top: r.top.length, forced: r.forcedRebalance,\n` +
+          `  warnings: r.warnings.map((w) => ({ code: w.code, severity: w.severity })) }))\n`,
+      )
+      try {
+        const r = spawnSync(process.execPath, [runner], {
+          env: { ...process.env, STOCK_ROOT: dataRoot },
+          encoding: 'utf8',
+          timeout: 30_000,
+        })
+        const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+        const m = out.match(/RESULT (.*)/)
+        return {
+          out,
+          result: m ? JSON.parse(m[1]) : null,
+          saved: JSON.parse(readFileSync(join(dataRoot, 'cache', 'factors', 'latest.json'), 'utf8')),
+        }
+      } finally {
+        rmSync(dataRoot, { recursive: true, force: true })
+      }
+    }
+    const snap = (over = {}) => ({
+      monthKey: '2026-08',
+      coreScoring: { monthKey: '2026-08', universeSize: 99, scoredCount: 87, topN: 10 },
+      scored: [{ ticker: '005930', factorScore: 0.9, factorRank: 1 }],
+      forcedRebalance: false,
+      consumedOnDate: null,
+      ...over,
+    })
+
+    // (a) 달 불일치 · 재시도 창 안(8/3 = 1번째) → warn. 창 밖(8/10 = 6번째) → block.
+    const inWindow = runLoad(snap({ monthKey: '2026-07' }), '2026-08-03T08:30:00+09:00')
+    assert.equal(inWindow.result.top, 0)
+    assert.deepEqual(inWindow.result.warnings, [{ code: 'CORE_FACTOR_STALE', severity: 'warn' }])
+    const outWindow = runLoad(snap({ monthKey: '2026-07' }), '2026-08-10T08:30:00+09:00')
+    assert.deepEqual(
+      outWindow.result.warnings,
+      [{ code: 'CORE_FACTOR_STALE', severity: 'block' }],
+      '재시도 창을 넘겼는데 warn 이면 그 달을 코어 없이 보내는 사실이 카톡·배너에 안 뜬다',
+    )
+
+    // (b) 미소비 → 편성. 같은 날 재실행도 같은 결과(멱등).
+    const fresh = runLoad(snap(), '2026-08-03T08:30:00+09:00')
+    assert.equal(fresh.result.top, 1)
+    assert.deepEqual(fresh.result.warnings, [])
+    // §7.3.2 — 단계 B 는 **읽기만** 한다. 소비 표기는 apply-plan 이 승인 뒤에 찍는다
+    // (여기서 찍으면 apply-plan 이 거부했을 때 되돌아오지 않는다).
+    assert.equal(fresh.saved.consumedOnDate, null, 'build-plan 경로가 소비를 찍었다 — 거부되면 되돌아오지 않는다')
+    const same = runLoad(snap({ consumedOnDate: '2026-08-03' }), '2026-08-03T15:00:00+09:00')
+    assert.equal(same.result.top, 1, '같은 날 재실행에서 코어가 빠지면 두 번째 계획이 첫 계획과 달라진다')
+
+    // (c) 월중 정상 — 이미 소비했다. 코어 0건 · **warning 없음**(조용해야 한다).
+    const midMonth = runLoad(snap({ consumedOnDate: '2026-08-03' }), '2026-08-04T08:30:00+09:00')
+    assert.equal(midMonth.result.top, 0)
+    assert.deepEqual(midMonth.result.warnings, [], '월중 정상 경로가 매일 경고를 낸다')
+
+    // ⚠️ **재시도 창은 일치 경로에도 적용된다** (§7.2.B 3-(b) · 리뷰 2회차 차단).
+    //   1~5거래일이 DOWNTREND 면 consumedOnDate 가 안 찍힌다 — 국면이 6번째 거래일 이후
+    //   풀린 날 코어를 담으면 apply-plan 규칙 1(ordinal > 5)이 **계획 전체를 거부**해
+    //   그날 새틀라이트 편성까지 잃는다.
+    const boundary = runLoad(snap(), '2026-08-07T08:30:00+09:00') // ordinal 5 — 창 안
+    assert.equal(boundary.result.top, 1, `ordinal 5 는 아직 편성 가능하다: ${boundary.out}`)
+    const late = runLoad(snap(), '2026-08-10T08:30:00+09:00') // ordinal 6 — 창 밖
+    assert.equal(late.result.top, 0, `창 밖(ordinal 6)인데 코어를 담았다 — 계획이 통째로 거부된다: ${late.out}`)
+    assert.deepEqual(
+      late.result.warnings,
+      [{ code: 'CORE_FACTOR_STALE', severity: 'block' }],
+      '그 달 코어가 확정 실패했는데 조용하다 — 코어 예산이 한 달 내내 노는 것을 아무도 모른다(§4.3 ㈏)',
+    )
+    assert.equal(late.saved.consumedOnDate, null, '편성하지 않았는데 소비 처리했다')
+
+    // 강제 리밸런싱 스냅샷은 CORE_FORCED_REBALANCE(info) 를 계획에 싣는다(양방향 정합).
+    const forced = runLoad(snap({ forcedRebalance: true }), '2026-08-03T08:30:00+09:00')
+    assert.equal(forced.result.forced, true)
+    assert.deepEqual(forced.result.warnings, [{ code: 'CORE_FORCED_REBALANCE', severity: 'info' }])
+  })
+
+  check('G-M39 강제 리밸런싱 요청의 나이 상한 7일 (§7.4-4 · P4)', () => {
+    const runConsume = (req) => {
+      const dataRoot = mkdtempSync(join(tmpdir(), 'core-rebalance-'))
+      mkdirSync(join(dataRoot, 'state'), { recursive: true })
+      const file = join(dataRoot, 'state', 'rebalance-request.json')
+      writeFileSync(file, JSON.stringify(req))
+      const runner = join(dataRoot, 'run.mjs')
+      const modUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs')).href
+      writeFileSync(
+        runner,
+        `import { consumeRebalanceRequest } from ${JSON.stringify(modUrl)}\n` +
+          `console.log('RESULT ' + consumeRebalanceRequest())\n`,
+      )
+      try {
+        const r = spawnSync(process.execPath, [runner], {
+          env: { ...process.env, STOCK_ROOT: dataRoot },
+          encoding: 'utf8',
+          timeout: 30_000,
+        })
+        return { out: `${r.stdout ?? ''}${r.stderr ?? ''}`, fileLeft: existsSync(file) }
+      } finally {
+        rmSync(dataRoot, { recursive: true, force: true })
+      }
+    }
+    const iso = (daysAgo) => new Date(Date.now() - daysAgo * 86_400_000).toISOString()
+
+    const fresh = runConsume({ triggerNextBuildPlan: true, requestedAt: iso(1), requestedBy: 'user' })
+    assert.match(fresh.out, /RESULT true/, `1일 전 요청은 소비돼야 한다: ${fresh.out}`)
+    assert.equal(fresh.fileLeft, false, '소비 후에도 파일이 남았다 — 다음 실행이 재소비한다')
+
+    // 3주 전 요청이 예고 없이 발동하는 경로를 닫는다(DOWNTREND 가 이어지면 실제로 생긴다).
+    const old = runConsume({ triggerNextBuildPlan: true, requestedAt: iso(8), requestedBy: 'user' })
+    assert.match(old.out, /RESULT false/, `8일 전 요청이 발동했다: ${old.out}`)
+    assert.equal(old.fileLeft, false, '만료 요청은 삭제만 한다')
+
+    const noDate = runConsume({ triggerNextBuildPlan: true })
+    assert.match(noDate.out, /RESULT false/, '나이를 모르는 요청을 발동시켰다')
+    assert.equal(noDate.fileLeft, false)
+  })
+
+  check('G-M31b 스냅샷이 이미 그 달 것이면 발동하지 않는다 (멱등 — 한 달에 두 번 사지 않는다)', () => {
+    const r = runRefresh({
+      goodCount: 100,
+      seedSnapshot: { monthKey: '2026-08', coreScoring: { monthKey: '2026-08' }, scored: [], consumedOnDate: '2026-08-03' },
+    })
+    assert.equal(r.result.due, false, `같은 달에 다시 편성했다: ${r.out}`)
+    assert.equal(r.snapshot.consumedOnDate, '2026-08-03', '소비 기록이 지워졌다 — 그날 코어를 두 번 산다')
+  })
+}
+
 check('G-M13 아카이빙 실패는 사유를 반환할 뿐 던지지 않는다 (§10.2 — 편성이 우선)', () => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'archive-fail-'))
   try {
@@ -3535,7 +4248,7 @@ check('G-M13 아카이빙 실패는 사유를 반환할 뿐 던지지 않는다 
     const r = runBuildPlan({ 'daemon.pid': process.pid })
     assert.equal(r.code, 1, `exit 1 이어야 한다: ${r.out}`)
     assert.match(r.out, /데몬\(pid=/)
-    assert.equal(r.lockLeft, false, 'build-plan.pid 가 남았다 — 30분간 자기 재시도를 막는다')
+    assert.equal(r.lockLeft, false, 'build-plan.pid 가 남았다 — 15분간 자기 재시도를 막는다')
   })
 
   check('G-M21 재배치가 있으면 exit 1 이고 자기 락을 남기지 않는다 (§0.4)', () => {
@@ -3556,6 +4269,75 @@ check('G-M13 아카이빙 실패는 사유를 반환할 뿐 던지지 않는다 
     assert.equal(r.code, 1, `exit 1 이어야 한다: ${r.out}`)
     assert.match(r.out, /계획 편성이 이미 실행 중이다/)
   })
+
+  // G-M22c · G-M29 — 상한 15분 + touch (§0.4.1 · 5회차 B5 · ⚠️ race)
+  //
+  // 실측 34.6분짜리 편성이 **스스로를 stale 로 만들어** 두 번째 편성이 락을 얻는 것을
+  // 막는다. 상한을 올리는 대신 touch 를 넣고 상한은 오히려 내렸다(15분).
+  const runLockProbe = (expr) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'buildplan-touch-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const runner = join(dataRoot, 'run.mjs')
+    const modUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemonPid.mjs')).href
+    writeFileSync(
+      runner,
+      `import { utimesSync } from 'node:fs'\n` +
+        `import { join } from 'node:path'\n` +
+        `import { acquireBuildPlanLock, runningBuildPlanPid } from ${JSON.stringify(modUrl)}\n` +
+        `const lockFile = join(process.env.STOCK_ROOT, 'state', 'build-plan.pid')\n` +
+        `const ageMinutes = (m) => { const t = new Date(Date.now() - m * 60_000); utimesSync(lockFile, t, t) }\n` +
+        `${expr}\n`,
+    )
+    try {
+      const r = spawnSync(process.execPath, [runner], {
+        env: { ...process.env, STOCK_ROOT: dataRoot },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  check('G-M22c 나이 상한은 15분이다 — 16분 된 자기 락은 stale (§0.4.1)', () => {
+    const r = runLockProbe(
+      'const lock = acquireBuildPlanLock()\n' +
+        'ageMinutes(14)\nconsole.log("AT14", runningBuildPlanPid() === process.pid)\n' +
+        'ageMinutes(16)\nconsole.log("AT16", runningBuildPlanPid())\n',
+    )
+    assert.equal(r.status, 0, r.out)
+    assert.match(r.out, /AT14 true/, '14분 된 락이 stale 로 판정됐다 — 정상 실행이 스스로를 죽인다')
+    assert.match(r.out, /AT16 0/, '16분 된 락이 살아 있다고 판정됐다 — 상한이 15분이 아니다')
+  })
+
+  check('G-M29 touch 하면 34.6분 실행도 stale 이 되지 않는다 (§0.4.1 · B5)', () => {
+    const r = runLockProbe(
+      'const lock = acquireBuildPlanLock()\n' +
+        // 60초 throttle — 획득 직후의 touch 는 no-op 이어야 한다(mtime 을 매 종목마다 쓰지 않는다).
+        'console.log("THROTTLED", lock.touch())\n' +
+        'ageMinutes(16)\n' +
+        'console.log("STALE_WITHOUT_TOUCH", runningBuildPlanPid())\n' +
+        'console.log("TOUCHED", lock.touch(Date.now() + 61_000))\n' +
+        'console.log("ALIVE_AFTER_TOUCH", runningBuildPlanPid() === process.pid)\n',
+    )
+    assert.equal(r.status, 0, r.out)
+    assert.match(r.out, /THROTTLED false/, 'throttle 이 없다 — 매 종목마다 mtime 을 쓴다')
+    assert.match(r.out, /STALE_WITHOUT_TOUCH 0/)
+    assert.match(r.out, /TOUCHED true/)
+    assert.match(r.out, /ALIVE_AFTER_TOUCH true/, 'touch 가 나이를 갱신하지 못했다 — 두 번째 편성이 락을 얻는다')
+  })
+
+  check('G-M29b 남의 락은 touch 하지 않는다 (소유자 검사 — 남의 락이 영원히 안 늙는다)', () => {
+    const r = runLockProbe(
+      'import { writeFileSync } from "node:fs"\n' +
+        'const lock = acquireBuildPlanLock()\n' +
+        'writeFileSync(lockFile, String(process.pid + 1))\n' +
+        'console.log("FOREIGN", lock.touch(Date.now() + 61_000))\n',
+    )
+    assert.equal(r.status, 0, r.out)
+    assert.match(r.out, /FOREIGN false/, '남의 락을 touch 했다 — 그 락이 영원히 stale 이 되지 않는다')
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -3563,7 +4345,7 @@ check('G-M13 아카이빙 실패는 사유를 반환할 뿐 던지지 않는다 
 // ---------------------------------------------------------------------------
 console.log('\n스펙 ③ — holdingDays > 5 코어 예외 (⚠️ 리스크 로직)')
 {
-  const runRollover = (capitalBucket) => {
+  const runRollover = (capitalBucket, posOver = {}) => {
     const dataRoot = mkdtempSync(join(tmpdir(), 'rollover-core-'))
     mkdirSync(join(dataRoot, 'state'), { recursive: true })
     writeFileSync(
@@ -3582,6 +4364,7 @@ console.log('\n스펙 ③ — holdingDays > 5 코어 예외 (⚠️ 리스크 �
       takeProfit: [{ price: 80_500, pct: 15, sellPctOfPosition: 100 }],
     }
     if (capitalBucket !== undefined) pos.capitalBucket = capitalBucket
+    Object.assign(pos, posOver)
     writeFileSync(
       join(dataRoot, 'state', 'positions.dryrun.json'),
       JSON.stringify({ updatedAt: new Date().toISOString(), positions: [pos] }),
@@ -3610,6 +4393,75 @@ console.log('\n스펙 ③ — holdingDays > 5 코어 예외 (⚠️ 리스크 �
   check('G-M6 capitalBucket=null 인 옛 포지션도 룰에 그대로 걸린다 (② §6.2 · R3)', () => {
     assert.match(runRollover(null), /STALE_POSITION/)
     assert.match(runRollover(undefined), /STALE_POSITION/)
+  })
+
+  // ★ B3 — 코어 손절폭 -8% 가 익일 국면값 -4% 로 좁혀지는 축 (⚠️ stoploss · rollover-lines:209)
+  //   스펙 §16.3 의 검산을 그대로 재현한다: ref 78,500 진입 · 손절 72,200 · 익일 종가 78,600.
+  //   국면 재계산이 코어에 적용되면 78,600×0.96 = 75,400 으로 **상향**돼 평단 대비 -3.95% 가 된다.
+  const b3Pos = {
+    avgPrice: 78_500,
+    lastPrice: 78_600, // pnl +0.13% → `pnlPct >= 0` 분기
+    holdingDays: 1,
+    stopLoss: { price: 72_200, pct: -8 },
+    takeProfit: [],
+  }
+
+  check('G-M4b 코어 손절선은 익일 국면값(-4%)으로 좁혀지지 않는다 (⚠️ stoploss · B3)', () => {
+    const out = runRollover('core', b3Pos)
+    assert.doesNotMatch(out, /75,?400/, `코어 손절선이 -8% → -3.95% 로 좁혀졌다: ${out}`)
+    assert.doesNotMatch(out, /국면 재계산/, `코어에 국면 손절폭이 적용됐다: ${out}`)
+  })
+
+  check('G-M4c 새틀라이트는 같은 조건에서 국면 재계산이 그대로 돈다 (변이 대조)', () => {
+    const out = runRollover('satellite', b3Pos)
+    assert.match(out, /국면 재계산/, `새틀라이트까지 막았다 — 과잉 차단이다: ${out}`)
+  })
+
+  // -------------------------------------------------------------------------
+  // G-M42~G-M44 — **코어의 라인은 rollover 가 건드리지 않는다** (③ §4.5.1 · ⚠️ stoploss)
+  //
+  // 불변식 한 줄: *"`capitalBucket === 'core'` 포지션의 stopLoss·takeProfit·trailingStop 은
+  // rollover 전후로 값이 같다."* 본전 상향(`pnlPct >= 6`)은 §4.5 가 열거한 코어 청산 경로
+  // 셋(월간 리밸런싱 탈락 · -8% 손절선 · 일일손실 청산) 중 무엇도 아니고, 같은 분기가
+  // §4.5 가 금지한 트레일링까지 켠다.
+  // -------------------------------------------------------------------------
+  /** +7.01% — 본전 상향·트레일링 분기(`pnlPct >= 6`). */
+  const gainPos = {
+    avgPrice: 78_500,
+    lastPrice: 84_000,
+    holdingDays: 1,
+    stopLoss: { price: 72_200, pct: -8 },
+    trailingStop: { active: false, pct: 3, peakPrice: null },
+  }
+
+  check('G-M42 코어는 +7% 여도 손절선이 평단으로 오르지 않고 트레일링도 안 켜진다 (§4.5.1)', () => {
+    const out = runRollover('core', gainPos)
+    assert.match(out, /라인 재배치 없음/, `가드가 없다: ${out}`)
+    assert.doesNotMatch(out, /본전 상향/, `본전 상향 뒤에는 -0.1% 되돌림 한 번에 청산된다: ${out}`)
+    assert.doesNotMatch(out, /트레일링 활성/, `§4.5 가 금지한 트레일링이 켜졌다: ${out}`)
+    assert.match(out, /현재 손절 72200 /, `손절선이 진입 시 확정값에서 바뀌었다: ${out}`)
+
+    // 익절 두 분기도 가드 뒤에는 **도달하지 않는다**(오늘 no-op 인 것에 안전을 의존시키지
+    // 않는다 — ④ 가 코어에 takeProfit 을 줘도 국면값이 덮지 못한다).
+    const loss = runRollover('core', { avgPrice: 78_500, lastPrice: 74_575, holdingDays: 1, stopLoss: { price: 72_200, pct: -8 } })
+    assert.match(loss, /라인 재배치 없음/, loss)
+    assert.doesNotMatch(loss, /익절1 →/, `코어 익절선이 재배치됐다: ${loss}`)
+    assert.match(loss, /익절1 80500/, `익절선 값이 바뀌었다: ${loss}`)
+  })
+
+  check('G-M43 새틀라이트·옛 포지션은 같은 조건에서 본전 상향이 그대로 돈다 (변이 대조)', () => {
+    for (const bucket of ['satellite', null, undefined]) {
+      const out = runRollover(bucket, gainPos)
+      assert.match(out, /본전 상향/, `bucket=${bucket} 까지 막았다 — 과잉 차단이다: ${out}`)
+      assert.match(out, /트레일링 활성/, `bucket=${bucket} 트레일링이 안 켜졌다: ${out}`)
+    }
+  })
+
+  check('G-M44 ⚠️ 코어도 종가 ≤ 손절선이면 STOP_BELOW_CLOSE 는 그대로 예약된다 (가드 위치)', () => {
+    // 가드를 STOP_BELOW_CLOSE 분기 **앞**에 두면 -8% 손절선이 발화하지 않는다 — B3 보다 큰 사고다.
+    const out = runRollover('core', { avgPrice: 78_500, lastPrice: 72_000, holdingDays: 1, stopLoss: { price: 72_200, pct: -8 } })
+    assert.match(out, /STOP_BELOW_CLOSE/, `코어 손절이 가드에 삼켜졌다: ${out}`)
+    assert.doesNotMatch(out, /라인 재배치 없음/, `가드가 손절 예약보다 먼저 걸렸다: ${out}`)
   })
 }
 
