@@ -73,6 +73,7 @@ import {
   readJSONL,
   resolveActiveStrategy,
   statePath,
+  strategyToParams,
   writeJSON,
 } from './state.mjs'
 import { paramsFor } from '../scripts/decide-regime.mjs'
@@ -386,25 +387,6 @@ const invalidAmountNotified = new Set() // 주문금액 산출 실패 카톡도 
 let strategies = null // strategy_key → strategy (snake_case)
 let settings = null // { uptrend_strategy_key, sideways_strategy_key, correction_strategy_key, ... }
 let activeStrategyKey = null // 현재 국면의 활성 전략 key (하트비트가 이 값을 옮긴다)
-
-/**
- * 전략 객체(snake_case)를 `regime.params` shape(camelCase)로 변환한다.
- * `evaluateEntry`·`resolveDailyLossLimit` 이 이 shape 을 기대하므로 여기서 한 번만 변환한다 —
- * 매핑 두 벌을 만들면 한쪽만 고쳤을 때 조용히 갈라진다.
- */
-function strategyToParams(strategy) {
-  if (!strategy) return null
-  return {
-    maxPositions: strategy.max_positions,
-    positionSizePct: strategy.position_size_pct,
-    stopLossPct: strategy.stop_loss_pct,
-    takeProfit1Pct: strategy.take_profit_1_pct,
-    takeProfit2Pct: strategy.take_profit_2_pct,
-    trailingStopPct: strategy.trailing_stop_pct,
-    maxDailyLossPct: strategy.max_daily_loss_pct,
-    allowNewEntry: strategy.allow_new_entry,
-  }
-}
 
 /**
  * 현재 국면의 진입 게이트 파라미터. 판정 시점의 `regime.regime` 을 그대로 인자로 받는다 —

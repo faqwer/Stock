@@ -1,6 +1,6 @@
 # 프로젝트 한 장 지도 — 지금 어디까지 왔고 무엇이 돌아가는가
 
-> **왜 이 문서가 있나** — 스펙 ④ 가 11회차 개정까지 오면서 문서가 길어졌다.
+> **왜 이 문서가 있나** — 스펙 ④ 가 13회차 개정까지 오면서 문서가 길어졌다.
 > 이건 **개요 전용**이고 판단 근거는 담지 않는다. 상세는 각 문서가 소유한다:
 > 운영 상태 [`STATUS.md`](STATUS.md) · 배포·데이터 [`SystemDesign.md`](SystemDesign.md) ·
 > 엔진 내부 [`ARCHITECTURE.md`](ARCHITECTURE.md) · 다음 후보 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md).
@@ -78,7 +78,7 @@
 | ① 지표 계층 | RSI·볼린저·MACD·ATR 등 파생 | 미착수 (부작용 없어 단독 착수 가능) |
 | ② 자금 구조 | 코어/새틀라이트 분리 + 국면 노출 상한 | ✅ **종결** (`2b95af9` · 아카이브) |
 | ③ 월간 트랙 | 팩터 스코어링 · 고정 유니버스 · 월 경계 트리거 | ✅ **종결** (`9d8986f`+`ecf45e1` · 아카이브) |
-| ④ **다전략 구조** | `settings` 복수화 · 후보당 전략 배정 · GUI 복수 선택 | 🔵 **여기 — 11회차 개정 완료 · 리뷰 대기 · 구현 병행 가능** |
+| ④ **다전략 구조** | `settings` 복수화 · 후보당 전략 배정 · GUI 복수 선택 | 🔵 **여기 — 13회차 개정 완료 · 리뷰 없이 구현 착수 허가 · §14 선행 3건 완료(미커밋)** |
 | ⑤ 일간 전략 | 터틀 · ORB · 볼린저 · RSI2 · MACD 등 | 미착수 (④ 위에서만 의미가 있다) |
 
 ### 4.2 스펙 하나가 도는 사이클 (워크플로우 D)
@@ -102,11 +102,12 @@
  docs/archive/ 로 이관  ← "작업이 끝나면" = 승인이 아니라 커밋까지
 ```
 
-**④ 의 차단 추이:** 6 · 6 · 7 · **14** · 3 · 6 · 4 · 2 · 3 · 4 (10회 리뷰)
+**④ 의 차단 추이:** 6 · 6 · 7 · **14** · 3 · 6 · 4 · 2 · 3 · 4 · 2 · **2(문서 잔재)** · 13회차 정정 완료 (12회 리뷰)
 
 4회차의 14 는 ②·③ 이 **구현 0줄인 채로** ④ 가 그 위에 얹혀 있었기 때문이다.
 ②·③ 을 실제로 구현한 뒤 실측이 가능해지며 정리됐다 — **이것이 "승인된 스펙을 구현 전에
-아카이브로 옮기지 마라" 규칙이 생긴 사건**이다.
+아카이브로 옮기지 마라" 규칙이 생긴 사건**이다. 12회차 리뷰가 *"정정 후 리뷰 없이 구현
+착수 허가"* 로 판정했고, 13회차가 그 정정 조건(파일명·라인번호 mechanical 대체)을 채웠다.
 
 ### 4.3 ④ 가 실제로 바꾸는 것 (한 문단)
 
@@ -120,10 +121,13 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
 
 ### 4.4 지금 당장의 다음 액션
 
-- **리뷰:** `code-reviewer` 11회차. 착수 전 스펙 **§16 "11회차 필수 확인"** 부터 읽는다.
-- **구현(병행 가능):** `trading-engineer` 가 **§14 선행 3건** — `strategyToParams` 이관 ·
-  마이그레이션 `0016` · `seed-strategies.mjs` 코어 상수 시딩. 남은 차단 어디에도 안 걸린다.
-- 그 외(`loadSettings`·`assignByPriority`·§7.4b·§8.4)는 **리뷰 승인 후.**
+- **구현 착수 허가 완료** (12회차 리뷰 · 13회차 정정). 착수 전 스펙 **§16 "13회차 필수 확인"** 부터 읽는다.
+- **§14 선행 3건 완료 · 미커밋** (2026-09-02): `strategyToParams` 이관 (`engine/state.mjs:122`) ·
+  `supabase/migrations/0017_multi_strategy_settings.sql` · `seed-strategies.mjs` 코어 상수 시딩.
+- **남은 구현:** `trading-engineer` 가 §14 배정표 순서대로 — `loadSettings` → `resolveActiveStrategies` →
+  `currentRegimeParams` + `daemon.mjs:1445` 일일손실 복수화 + §7.4b tick 정지 게이트 → `strategyEligible` +
+  `assignByPriority` → `computeCapitalPlan` → apply-plan 4곳 → `rollover-lines.mjs` → `notifyKakaoBlock`.
+  UI 는 `dashboard-designer` 가 GUI `StrategiesView` 확장(§10.3).
 
 ---
 

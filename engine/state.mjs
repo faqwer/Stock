@@ -111,6 +111,29 @@ export function loadSettings() {
 }
 
 /**
+ * 전략 객체(snake_case)를 `regime.params` shape(camelCase)로 변환한다.
+ * `evaluateEntry`·`resolveDailyLossLimit` 이 이 shape 을 기대하므로 여기서 한 번만 변환한다 —
+ * 매핑 두 벌을 만들면 한쪽만 고쳤을 때 조용히 갈라진다.
+ *
+ * `engine/daemon.mjs` 에서 이관됨(스펙 ④ §14 · 6회차 Y1). `build-plan.mjs`·`rollover-lines.mjs`
+ * 가 같은 매핑을 필요로 하는데 이 모듈이 이미 관련 함수 4종을 소유하므로 여기로 모은다.
+ * 판독 사본을 만들지 마라(daemonPid.mjs 3벌 사례).
+ */
+export function strategyToParams(strategy) {
+  if (!strategy) return null
+  return {
+    maxPositions: strategy.max_positions,
+    positionSizePct: strategy.position_size_pct,
+    stopLossPct: strategy.stop_loss_pct,
+    takeProfit1Pct: strategy.take_profit_1_pct,
+    takeProfit2Pct: strategy.take_profit_2_pct,
+    trailingStopPct: strategy.trailing_stop_pct,
+    maxDailyLossPct: strategy.max_daily_loss_pct,
+    allowNewEntry: strategy.allow_new_entry,
+  }
+}
+
+/**
  * 국면 → 전략 매핑 컬럼 이름 (settings 테이블 shape 와 정합, §③-4).
  * **DOWNTREND 는 없다** (C-3) — 매핑을 하지 않는 것으로 신규 진입을 자연 스킵한다.
  */

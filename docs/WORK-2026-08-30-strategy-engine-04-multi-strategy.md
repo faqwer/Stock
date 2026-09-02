@@ -1,6 +1,10 @@
 # 스펙 ④ — 다전략 구조 (`settings` 복수화 · 후보당 전략 배정 · 진입 당시 전략 유지 · GUI 전략 편집 · **rollover 전략 보존**)
 
-**상태:** `11회차 개정 완료 · 리뷰 대기` — 10회차 리뷰 (2026-09-02 · `code-reviewer`) **차단 4건 · 권고 7건** 전부 반영. **리뷰어가 U2·U3 방향을 실측으로 승인했고**(폭발 반경 우려 불성립 · stderr 도달 축 실재 · `?.` fail-open 의 바깥 층이 닫혀 있어 시스템 관점 fail-closed), **구현 착수도 조건부 병행 가능으로 판정했다.** 남은 차단 4건 중 3건은 문서 상충이고, **1건(`money:`)만 실질 결함이다** — `apply-plan:321` 이 `regimeMaxPositions` 에 **상한을 검사하지 않아** `uptrend_max_positions: 150` 이 그대로 통과하고 `risk.mjs:320` 동시보유 상한이 사실상 해제된다. 10회차 리뷰 원문은 §24 (이하 전부 보존).
+**상태:** `13회차 개정 완료 · 리뷰 없이 구현 착수 허가 대기` — 12회차 리뷰 (2026-09-02 · `code-reviewer`) **차단 2건 · 승인 보류 · "정정 후 리뷰 없이 구현 착수 허가"** 판정 전부 반영. **12회차가 확정한 안 A 근거·G-N25b/G-N25c 성공조건 분리·§6.3 두 층 방어 표·§8.4 대칭 단락은 회귀 0건.** 이번 회차가 닫는 것은 **매매 로직이 아닌 문서 잔재 정정 둘뿐**이다 — C1(마이그레이션 파일명 `0016`→`0017` 잔재 6곳) · C2(옛 라인번호 잔재 6곳 + `daemon.mjs:405`·`:1423` 근거 인용 2곳). 리뷰어가 지목한 14곳 + grep 자체 발견 3곳(§6.4 코드주석 · §12 불변식 3c · §16 유지 확인 · §11.6 층 1 근거) 전부 실측 대체값으로 정정. 12회차 리뷰 원문은 §26 (이하 전부 보존).
+
+**12회차 상태 (보존):** 11회차 리뷰 (2026-09-02 · `code-reviewer`) **차단 2건 · 승인 보류** 전부 반영. **11회차가 반영한 T1(§8.4 intIn·§6.3 세탁 제거·G-N25/G-N25b)·T2·T3·T4 는 회귀시키지 않았다.** 이번 회차가 닫는 것은 **② 개정 규율 ①번의 실효** (인용 grep 매치 · 리뷰 진행 중 병행 트랙이 §14 선행 3건을 종결시켰는데 문서가 따라가지 못한 지점 넷 · C1) 과 **G-N25b 성공조건이 §6.3 안전 방향 서술과 배치되는 상태** (수치 손편집은 apply-plan intIn 이 exit 1 · 비수치는 computeCapitalPlan:499 접기가 0 → risk.mjs 상한 0 = 안전 방향 · 두 경로가 다른 게이트에서 잡히는데 성공조건이 하나로 뭉쳐 있었다 · C2) 다. **§14 선행 3건 전부 종결 상태로 재작성했다** — 구현 병행 가부는 `loadSettings`·`assignByPriority`·§7.4b·§8.4 축으로 이동했다. 11회차 리뷰 원문은 §25 (이하 전부 보존).
+
+**11회차 상태 (보존):** 10회차 리뷰 (2026-09-02 · `code-reviewer`) **차단 4건 · 권고 7건** 전부 반영. **리뷰어가 U2·U3 방향을 실측으로 승인했고**(폭발 반경 우려 불성립 · stderr 도달 축 실재 · `?.` fail-open 의 바깥 층이 닫혀 있어 시스템 관점 fail-closed), **구현 착수도 조건부 병행 가능으로 판정했다.** 남은 차단 4건 중 3건은 문서 상충이고, **1건(`money:`)만 실질 결함이다** — `apply-plan:321` 이 `regimeMaxPositions` 에 **상한을 검사하지 않아** `uptrend_max_positions: 150` 이 그대로 통과하고 `risk.mjs:320` 동시보유 상한이 사실상 해제된다. 10회차 리뷰 원문은 §24 (이하 전부 보존).
 
 **10회차 상태 (보존):** 9회차 리뷰 차단 3건 · 권고 10건 전부 반영. **두 건은 9회차가 새로 만든 것이다** — ⓐ `intOr` 의 "범위 밖 → 기본값 복귀" 가 **위험 축에서 느슨한 쪽**이었다 (`exposure_pct: 50.5` 오타 → 기본값 **100** = 국면 노출 상한 해제 · 8회차 판에서는 apply-plan 이 그날 계획을 거부해 **시끄럽게** 실패했다) · ⓑ V2 가 **배정 축만** 닫아 계획 편성 후 전략을 끄면 그날은 그대로 진입한다. 둘 다 **안전 방향으로 되돌렸다**. 9회차 리뷰 원문은 §23 · 8회차는 §22 (이하 전부 보존).
 
@@ -25,6 +29,38 @@
 
 ## 개정 이력
 
+- **13회차 (2026-09-02 · planner)** — `code-reviewer` 12회차 반환 (차단 2 · 승인 보류 · **"정정 후 리뷰 없이 구현 착수 허가"** 판정) 반영. **매매 로직 축 신설 없음** — 문서 잔재 mechanical 대체만이고 리뷰어가 정정 대상 자리를 grep 패턴까지 확정한 상태에서 착수했다.
+  - **C1 (차단 1 · `bug:` · 마이그레이션 파일명 잔재 6곳)** — `` `0016_multi_strategy_settings` `` → **`0017_multi_strategy_settings`** 로 정정 (실측: `supabase/migrations/0017_multi_strategy_settings.sql` 신설 완료 · `0016` 은 ③ `0016_monthly_track.sql` 점유). 지점: §1.5 (라인 271) · §11.1 (라인 1746 DB 배열 컬럼 승계값) · §12 불변식 17 (라인 1934) · §15.1 G-N11c (라인 2023) · §15.1 G-N14 (라인 2029) · §15.2 시나리오 G (라인 2099).
+  - **C2 (차단 2 · `bug:` · `daemon.mjs:1463` 옛 라인번호 잔재)** — 실측 대체 매핑 (2026-09-02 · `strategyToParams` 이관 후 함수 삭제로 위로 올라감): `:1463` → **`:1445`** · `:1464~1466` → **`:1447`** · `:1467~1476` → **`:1449~1458`** · `:1478` → **`:1460`**. 지점: §6.4 호출 지점 헤더 (라인 1010) · §6.4 실현 지점 표 3행 (라인 1016·1017·1018) · §6.4 단수 wrapper 서술 (라인 1021) · §6.4 ④ 개정 문단 (라인 1023) · §6.4 경로 불변식 문단 (라인 1055) · §6.4 9회차 V1 정정 인용 (라인 1057) · §6.4 `resolveDailyLossLimit` 문단 (라인 1070) · §12 불변식 11 (라인 1923) · §14 배정표 `daemon.mjs:1445` 행 (라인 1966) · §15.1 G-N22 코드 지점 (라인 2055) · §17 항목 4 (라인 2483) · §6.4 상단 주석 블록 (라인 827·829) · §16 유지 확인 §6.4 항목 (라인 2429).
+  - **C2 파생 · `daemon.mjs:405`·`:1423` 근거 인용 2곳** — 병행 트랙 `strategyToParams` 이관 여파. `daemon.mjs:405` `allowNewEntry: strategy.allow_new_entry` → **`state.mjs:132`** (실측 `engine/state.mjs:122 export function strategyToParams` · `:132 allowNewEntry: strategy.allow_new_entry`). `daemon.mjs:1423` `strategies = loadStrategies()` → **`daemon.mjs:1405`** (기동 1회 로드 자리 · 함수 삭제로 위로 올라감). 지점: §7.4b 배경 문단 (라인 1349) · §7.4b 비용 0 문단 (라인 1363) · §14 §7.4b 배정 행 근거 인용 2곳 (라인 1967) · §6.1 코드주석 블록 (라인 1155~1156) · §12 불변식 3c (라인 1907) · §11.6 층 1 안전망 근거 (라인 1876).
+  - **G-N25c 성공조건 재작성 배제** — 12회차가 확정한 안 A (수치·비수치 축 분리) 는 유지 대상. 매매 로직 신설 아님을 다시 확인.
+  - **총계 유지 (13회차 · 세는 명령 §15.3):** 12회차 57 · 신설 0 · 삭제 0 = **57**. G-N 신설 없음.
+  - **⚠️ 개정 규율 ②번 위반 재발 방지 조항 (13회차 신설):** 12회차가 스스로 규율 ②번을 어겨 C1·C2 가 났다 — *"§14·§15.1·§12·§16 네 곳 매번 본다"* 는 문단명 목록이었을 뿐 **파일명·함수명·라인번호 세 축을 별도 grep 해야 잡히는 자리**들이 있었다. 13회차 착수 시 첫 단계로 `grep -rn ":1463\|:1464~1466\|:1467~1476\|:1478\|daemon\.mjs:405\|daemon\.mjs:1423\|0016_multi_strategy_settings\|마이그레이션.*\`0016\`\|\`0016\`.*마이그레이션"` 를 걸어 전수 확인했다. **파일명·함수명·라인번호 갱신 시 다음 세 축을 반드시 별도 grep 한다:** ① 파일명 (`0016_multi_strategy_settings` 등) · ② 함수명 (`strategyToParams`·`resolveActiveStrategy` 등) · ③ 라인번호 (`:1463` 등). 문단명 목록만으로는 부족하다는 것이 12회차의 교훈이다.
+  - **⚠️ 착수 시 실측 grep 결과와 리뷰어 지목 목록의 차이:** 리뷰어 원문은 6+6+2=14 개 자리 지목 · grep 실측은 §6.4 주석 블록(라인 827·829) · §12 불변식 3c(라인 1907) · §16 유지 확인(라인 2429) · §11.6 층 1(라인 1876) · §6.1 코드주석(라인 1155~1156) 등 활성 조문 5자리 추가 발견. 전부 정정. **개정 이력의 리뷰 원문 인용은 원문 보존** (그 회차 시점의 실측을 남기는 것이 목적).
+- **12회차 (2026-09-02 · planner)** — `code-reviewer` 11회차 반환 (차단 2 · 승인 보류) 반영. **11회차 반영분(T1 세 지점·T2 G-N23·T3 §4.2 옛 주석 삭제·T4 §7.4b 교차참조 3곳·개정 규율 ②번)은 회귀 0건.** 이번 회차 반영은 문서 상충 정정과 성공조건 축 분리 둘이고, 새 매매 로직은 만들지 않는다.
+  - **병행 트랙 실측 (2026-09-02 · 착수 시 grep 재확인):**
+    - **`strategyToParams` 이관·export 완료** — 실측 `engine/state.mjs:122 export function strategyToParams` · `engine/daemon.mjs:76 import { strategyToParams }` · `engine/daemon.mjs:404` 소비자 (`currentRegimeParams` 안 · 옛 `:422` 위치가 함수 삭제로 위로 올라감). daemon.mjs 안 중복 정의 0건.
+    - **마이그레이션 `0017_multi_strategy_settings.sql` 신설 완료** — 실측 `supabase/migrations/0017_multi_strategy_settings.sql` 존재. `0016` 은 `0016_monthly_track.sql` (③) 이 점유 · ④ 는 다음 번호로 밀렸다.
+    - **`seed-strategies.mjs::STRATEGIES` 에 `core-monthly-factor` 시딩 완료** — 실측 `scripts/seed-strategies.mjs:74~75` `'core-monthly-factor': { strategy_key: 'core-monthly-factor', ... }`. 마이그레이션 7절 값과 정확 일치.
+  - **T1 (차단 1 · 개정 규율 ①번 실효 부재)** — **스펙이 아직 `strategyToParams` 를 "이관 전 상태" 로 서술한다.** 리뷰 진행 중에 구현이 완료돼 실측이 뒤집혔지만 문서가 따라가지 못했다. 어긋난 지점 넷을 함께 정정:
+    - **§14 배정표 `strategyToParams` 이관 행** — *"⚠️ 다른 모든 작업의 선행 조건이다 · 미export · 소비자 `:422` 1곳"* → **"완료 (2026-09-02 실측)"** 로 재작성. 실측 인용 넷 (`state.mjs:122` export · `daemon.mjs:76` import · `daemon.mjs:404` 소비자 · 중복 정의 0건) 을 그대로 담는다.
+    - **§14 마이그레이션 파일명 두 곳** — `0016_multi_strategy_settings.sql` → **`0017_multi_strategy_settings.sql`**. `0016` 은 ③ 이 점유했다는 §3.2 (라인 372) 실측을 기록으로 남기고 파일명을 바꾼다.
+    - **§14 `seed-strategies.mjs` 시딩 행** — 상태를 "완료 · 실측 라인" 으로 재작성 (`:74~75` 인용). ④ 의 나머지 작업이 이 시딩을 전제로 하므로 완료 표기가 다음 회차 오독을 막는다.
+    - **§16 "11회차 필수 확인"** — *"§14 선행 3건은 차단 어디에도 안 걸린다"* 판정 자체가 다음 단계로 넘어갔다. "12회차 필수 확인" 을 신설하고 11회차 문단은 보존한다.
+    - **개정 이력 6회차 Y1** — 이력 항목은 원문 유지 원칙이지만 12회차 이력에 *"실측 완료"* 한 줄을 두어 다음 세션이 오독하지 않게 한다 (이 항목).
+    - **⚠️ CLAUDE.md 헤더 3~4단락은 손대지 않는다** — planner 규정상 CLAUDE.md 를 직접 고치지 않는다. 12회차 개정 완료 시점 이후에 사용자가 CLAUDE.md 갱신을 요청할 수 있다.
+    - **개정 규율 ①번 회귀 방지:** 12회차의 모든 신규 인용 (아래 실측 매치 후 심음) — `engine/state.mjs:122` · `engine/daemon.mjs:76` · `:404` · `:648` · `:1445` · `:1460` · `scripts/build-plan.mjs:499` · `:608` · `:618~622` · `:655` · `scripts/apply-plan.mjs:287~294` · `:321` · `:338~340` · `scripts/rollover-lines.mjs:213~215` · `supabase/migrations/0016_monthly_track.sql` · `0017_multi_strategy_settings.sql`.
+  - **T2 (차단 2 · G-N25b 성공조건 상충 · `bug:`)** — **§15.1 G-N25b 가 성공조건 하나로 두 축을 뭉치고 있었다.** 리뷰가 추적한 실측 경로: `settings.json` 에 `uptrend_max_positions: "abc"` 손편집 시 → `loadSettings` 문자열 그대로 흘림 → `build-plan:655` `Number("abc") = NaN` → **`computeCapitalPlan:499` `Number.isFinite ? v : 0` 이 NaN 을 0 으로 접음** → 스냅샷 `regimeMaxPositions: 0` → **`apply-plan:321` `intIn(0,100)` 은 0 을 통과** → `risk.mjs:320` 상한 0 → 진입 없음 (안전 방향). vs. `"150"` 케이스: `Number("150") = 150` (finite) → 그대로 통과 → apply-plan **exit 1**. G-N25b 성공조건이 "apply-plan exit 1" 하나뿐이라 비수치 케이스가 조용히 exit 0 로 흐르는데 성공조건이 그것을 실패로 판정한다. **§6.3 "0 접기 = 진입 없음 = 안전 방향" 서술은 정합인데 G-N25b 가 그것을 부정하고 있었다** — 10회차 T2 (성공조건이 §4.2 U2 와 정반대) 와 같은 형태다.
+    - **결정: 안 A (성공조건 축소).** G-N25b 를 **수치 손편집 케이스에만** 국한 · 성공조건 "apply-plan exit 1" 유지. **비수치 케이스는 G-N25c 로 분리 신설** — 성공조건: `computeCapitalPlan:499` 가 0 으로 접음 · apply-plan **exit 0** (안전 방향) · `risk.mjs:320` 상한 0 으로 진입 없음. **근거 셋:**
+      - ⓐ §6.3 이 이미 안전 방향으로 설계된 상태 (실측 `build-plan.mjs:499` `Number.isFinite ? v : 0` 이 접기의 실현 지점이다).
+      - ⓑ 실제로 방어가 여러 층에 나뉘어 있는 것이 정상 — CLAUDE.md 운영규칙 1 (*"조회 실패 시 추측으로 메우지 말고 제외하거나 사용자에게 알린다"*) 과 같은 결이다. 잘못된 설정으로 매매하는 대신 그날 안 하는 게 낫다.
+      - ⓒ 안 B (fail-closed 강제) 는 `build-plan.mjs:499` 를 fail-open (비수치 → 0) 에서 fail-closed (비수치 → throw) 로 바꿔야 하는데, 그 순간 **11회차가 확정한 "T1 은 세 지점 chain 이다" 를 뒤집는다** (네 지점이 됨). `build-plan.mjs` 를 추가로 손대야 하고, 다른 필드에서도 같은 `Number.isFinite` 접기 로직이 있다면 전수 grep 정정 대상이 된다. **비용이 안 A 대비 크고 §6.3 서술도 뒤집어야 한다.**
+    - **§6.3 개정 — 두 층 방어 한 단락 명시.** 지금 §6.3 은 "비수치를 0 으로 접는다" 만 말한다. 두 층이 각각 어느 케이스를 잡는지 표로 못박아 다음 회차가 뒤집지 못하게 한다: **수치 손상 (finite · 범위 밖)** → apply-plan `intIn` exit 1 (T1) · **비수치 손상 (NaN·string·null)** → `computeCapitalPlan:499` 접기가 0 → risk.mjs 상한 0 → 진입 없음 (T2 신설).
+    - **§8.4 개정 — `intIn` 의 담당 범위 명시.** T1 이 잡는 것은 **수치이면서 범위 밖인 경우**이고, 비수치는 §6.3 이 이미 접었다는 한 줄을 §8.4 에 추가한다. 두 절이 같은 말을 하도록 대칭 유지.
+    - **G-N25b 성공조건 재작성** — `"150"` (문자열 손편집이라도 `Number("150") = 150` finite 라 세탁 없이 흘려도 finite) · `150` (숫자 손편집) · `150.5` (소수 손편집) 세 경계 케이스 모두 apply-plan **exit 1**. 비수치 케이스는 이 테스트가 판정하지 않는다.
+    - **G-N25c 신설** — `"abc"` (비수치 문자열) · `null` · `{}` (객체) · `undefined` (부재 · §4.2 가 기본값 승계로 처리) 케이스. 성공조건: `loadSettings` 그대로 흘림 (부재 제외) · `build-plan.mjs:655` `Number(...) = NaN` → `computeCapitalPlan:499` 접기 → 스냅샷 `regimeMaxPositions: 0` → **apply-plan exit 0** (0 은 intIn 범위 안) → `risk.mjs:320` 상한 0 으로 진입 0건 (안전 방향). ⚠️ 이 케이스가 "손상값을 고치는" 구현을 실패시킨다 (구현자가 §4.2 를 뒤집어 손상값을 기본값으로 되돌리면 스냅샷이 100/5 가 되어 진입이 나가고 이 테스트가 실패).
+  - **총계 재산정 (12회차 · 세는 명령 §15.3):** 11회차 후 56 + 신설 1 (G-N25c) − 삭제 0 = **57**. G-N25b 는 성공조건만 재작성 (총계 무관).
+  - **⚠️ 개정 규율 ①번 회귀 우려 (12회차 자체 관찰):** 리뷰가 지적한 대로 실측이 리뷰 진행 중에 뒤집힐 수 있다. 12회차의 §14 재작성은 **"완료 · 실측 라인"** 표기로 대응했지만, `strategyToParams` 처럼 다른 축이 착수 중일 가능성 (예: `assignByPriority` · §7.4b · §8.4) 이 있다. **13회차가 착수하면 §14 배정표 전 항목의 실측 grep 을 다시 걸어라** — 이 규율을 개정 규율 ①번 문단에 못박지 않고 이력에만 남긴다 (규율 자체는 "인용 = grep 매치" 로 충분).
 - **11회차 (2026-09-02 · planner)** — `code-reviewer` 10회차 반환 (차단 4 · 권고 7 · 승인 불가 · **구현 조건부 병행 가능**) 반영.
   - **리뷰어가 실측으로 승인한 것 (10회차 판정 유지):**
     - **U2 방향 옳다.** 폭발 반경 우려는 **성립하지 않는다** — ③ §7.3.2 형태는 *부분 실패의 전이*인데 `settings.<regime>_*` 는 **그날 전 후보에 공통으로 걸리는 전역 파라미터**라, 손상되면 애초에 옳은 계획이 존재하지 않는다. `apply-plan` 이 잃는 것은 "잘못된 상한으로 만든 계획" 하나뿐. **카톡 승격 불필요** — 데몬 stderr 는 `gui/main/daemonControl.ts:528~535`(fd → 로그파일) → `:432 readLogTail` 로, 장전 스크립트 stderr 는 `gui/main/premarket.ts:182~185 stderrTail` 로 **이미 GUI 화면에 뜬다.**
@@ -242,7 +278,7 @@
 
 실측 (`supabase/migrations/0006_strategies_and_settings.sql:104~117`): 0006 이 시딩한 3전략은 `default-uptrend`·`default-sideways`·`default-correction` 뿐이다. `core-monthly-factor` 상수는 **어느 마이그레이션에도 시딩되지 않았다.** ④ apply-plan §8.2 가 FK 검증을 하는데 상수가 `strategies` 테이블에 없으면 코어 후보가 매번 exit 1 — ③ 이 못 잡은 회로다.
 
-**④ 마이그레이션 `0016` 에 시딩 조항 추가 (§3.2 참조):**
+**④ 마이그레이션 `0017` 에 시딩 조항 추가 (§3.2 참조):**
 
 ```sql
 -- 3-B. core-monthly-factor 전략 시딩 (③ 소유 상수 · ④ 가 FK 통과 위해 실체를 만든다)
@@ -367,9 +403,9 @@ correction_exposure_pct   int not null default 100
 
 ### 3.2 마이그레이션 파일
 
-**신규 파일:** `supabase/migrations/0016_multi_strategy_settings.sql`
+**신규 파일:** `supabase/migrations/0017_multi_strategy_settings.sql` (12회차 실측 정정 · 신설 완료)
 
-- 실측 (2026-08-30): 최신은 `0014_market_pulse_intraday.sql` 이라 다음 번호가 **`0015`** 였다. **2026-08-31 정정: 스펙 ② 구현이 `0015_capital_structure.sql` 을 점유했다 — ④ 는 `0016` 이다.** 착수 시 `supabase/migrations/` 를 다시 실측하라 (③ 이 ④ 보다 먼저 구현되면 또 밀린다).
+- 실측 (2026-08-30): 최신은 `0014_market_pulse_intraday.sql` 이라 다음 번호가 **`0015`** 였다. **2026-08-31 정정: 스펙 ② 구현이 `0015_capital_structure.sql` 을 점유했다 — ④ 는 `0016` 으로 밀렸다.** **2026-09-02 (12회차) 재정정: ③ 구현이 `0016_monthly_track.sql` 을 점유했다 — ④ 는 `0017` 이다.** 12회차 시점 실측: `supabase/migrations/0017_multi_strategy_settings.sql` **신설 완료** (병행 트랙). 착수 시 `supabase/migrations/` 를 다시 실측하라 — 다른 트랙이 ④ 착수 전에 새 번호를 점유할 수 있다.
 - 스키마 버전 (`schema_version`) 은 미러 소비자·프론트 `VITE_APP_MIN_SCHEMA_VERSION` (CLAUDE.md 확정: `6` 유지) 과 독립이며, ⑤ 완료 후 사용자가 UI 개편을 승인할 때 함께 올린다. **④ 는 `schema_version` 을 올리지 않는다** — 배포 안 한 사용자에게 헛배너가 뜨고 STOP 이 잠긴다.
 
 ### 3.3 마이그레이션 순서 (기존 데이터 보전)
@@ -798,9 +834,9 @@ function currentRegimeParams(regime) {
     allowNewEntry: r.list.some((x) => x.strategy.allow_new_entry), // 하나라도 true 면 true
     // 4회차 P4: `_list` 삭제 · 7회차 Z5: `regimeMaxPositions`·`regimeExposurePct` 삭제.
     // 8회차: `maxDailyLossPct` 도 삭제 — tick 소비자 0건 (`risk.mjs` 는 `:319 allowNewEntry`·
-    //   `:320 maxPositions` 둘만 읽는다) 이고, Z2 로 일일손실 원천이 `daemon.mjs:1463` 으로
+    //   `:320 maxPositions` 둘만 읽는다) 이고, Z2 로 일일손실 원천이 `daemon.mjs:1445` 로
     //   확정된 이상 여기 두면 **두 벌**이 된다. 이 중복이 §6.4 ↔ §12-11 ↔ §14 3중 상충의
-    //   원인이었다 (7회차 리뷰 권고). `strictestOf` 의 유일한 호출 지점은 `:1463` 이다.
+    //   원인이었다 (7회차 리뷰 권고). `strictestOf` 의 유일한 호출 지점은 `:1445` 이다.
   }
 }
 ```
@@ -948,6 +984,18 @@ regimeMaxPositions: settings?.[`${regime.toLowerCase()}_max_positions`] ?? param
 `computeCapitalPlan` 은 실측 `:499` `Number.isFinite(regimeMaxPositions) ? regimeMaxPositions : 0` 으로 **비수치를 0 으로 접는다** — 0 은 "진입 없음" 이라 안전 방향이고, 유한한 손상값(150)은 그대로 스냅샷에 실려 §8.4 가 잡는다.
 집행은 이미 있는 두 곳이 한다 — `allocateCandidates:524~527` (`accepted.length >= maxN` 이면 후보 제외 · 로그 `국면 포지션 상한 <N>건 초과 (우선순위 하위)`) · `apply-plan.mjs:370~373` (`plan.candidates.length > cp.regimeMaxPositions` → 계획 거부).
 
+**⚠️ 12회차 T2 (`bug:`) — 손상 케이스가 두 축으로 갈리고, 두 층이 각각 잡는다.** 11회차 T1 이 신설한 "세 지점 chain" 은 정합인데, `computeCapitalPlan:499` 의 `Number.isFinite` 분기 때문에 **수치 손상과 비수치 손상이 다른 게이트에서 잡힌다.** 이것을 표로 못박아 다음 회차가 뒤집지 못하게 한다:
+
+| 손상 유형 | 예시 | `loadSettings` (§4.2) | `build-plan:655` (§6.3) | `computeCapitalPlan:499` | 스냅샷 값 | `apply-plan:321` (§8.4) | `risk.mjs:320` | 종결 |
+|---|---|---|---|---|---|---|---|---|
+| **수치 · 범위 밖** | `150` · `"150"` · `150.5` | 흘림 + stderr | 세탁 없이 흘림 (문자열 `"150"` 은 `Number("150") = 150` finite) | `Number.isFinite(150) → 150` | `regimeMaxPositions: 150` | **`intIn(0,100)` exit 1** | 도달 안 함 | **계획 거부** |
+| **비수치** | `"abc"` · `null` · `{}` | 흘림 + stderr | 세탁 없이 흘림 (`Number("abc") = NaN`) | `Number.isFinite(NaN) → 0` | `regimeMaxPositions: 0` | `intIn(0,100)` 0 통과 · **exit 0** | **상한 0 = 진입 없음** | **안전 방향** |
+| **부재** | `undefined` · `null` (필드 없음) | 기본값 승계 (5·3·2) | `?? params.maxPositions` fallback | `Number.isFinite(5) → 5` | 정상값 | 통과 | 정상 상한 | **정상 진입** (§4.2 목적) |
+
+**두 층 방어의 근거:** ⓐ `Number.isFinite` 접기는 이미 있는 실측 코드 (`build-plan.mjs:499`) 로 손대지 않는다. ⓑ **비수치를 fail-closed (`throw`) 로 강제하면** ⑧ 11회차가 확정한 "T1 은 세 지점 chain 이다" 를 뒤집는다 (네 지점이 됨) — `build-plan.mjs:499` 를 추가로 손대야 하고, 다른 필드의 `Number.isFinite` 접기도 전수 grep 정정 대상이 된다. ⓒ 실제로 방어가 여러 층에 나뉘는 것이 정상 — CLAUDE.md 운영규칙 1 (*"조회 실패 시 추측으로 메우지 말고 제외하거나 사용자에게 알린다"*) 과 같은 결이다. 잘못된 설정으로 매매하는 대신 그날 안 하는 게 낫다.
+
+**§15.1 G-N25b (수치 케이스) · G-N25c (비수치 케이스 · 12회차 신설) 가 이 표를 잠근다.**
+
 **전략별 `max_positions` 는 어떻게 되는가?** 개별 전략의 `max_positions` 는 **그 전략의 정원**이다 (7회차 Z1 로 "참고값" → 실효값). 산식:
 ```
 전략 j 에 배정된 후보 수 ≤ strategies[key_j].max_positions   ← §7.2 절차 4 (불변식 3b)
@@ -969,20 +1017,20 @@ regimeMaxPositions: settings?.[`${regime.toLowerCase()}_max_positions`] ?? param
 
 포트폴리오 단위 지표 · 다전략에서 하나의 값만 유효.
 
-**호출 지점은 `engine/daemon.mjs:1463` **한 곳**이다** (8회차 정정 — 7회차는 §6.1 정상 경로에도 `strictestOf` 를 남겨 §6.4·§12 불변식 11·§14 가 서로 다른 말을 했다. §6.1 쪽을 삭제해 한 곳으로 모았다).
+**호출 지점은 `engine/daemon.mjs:1445` **한 곳**이다** (8회차 정정 — 7회차는 §6.1 정상 경로에도 `strictestOf` 를 남겨 §6.4·§12 불변식 11·§14 가 서로 다른 말을 했다. §6.1 쪽을 삭제해 한 곳으로 모았다).
 
 **⚠️ 실현 지점 (7회차 Z2 · 6회차 리뷰 차단 4):** 6회차까지 `strictestOf` 는 **소비자가 0건**이었다. 실측 (2026-09-02):
 
 | 지점 | 실측 |
 |---|---|
-| `engine/daemon.mjs:1463` | `const { strategy, key } = resolveActiveStrategy(regimeRaw, settings, strategies)` — **단수 wrapper** |
-| `engine/daemon.mjs:1464~1466` | `strategyLossPct = strategy.max_daily_loss_pct` (전략 **하나**의 값) |
-| `engine/daemon.mjs:1478` | `const limit = resolveDailyLossLimit(ENV_MAX_DAILY_LOSS_PCT, strategyLossPct)` |
+| `engine/daemon.mjs:1445` | `const { strategy, key } = resolveActiveStrategy(regimeRaw, settings, strategies)` — **단수 wrapper** |
+| `engine/daemon.mjs:1447` | `strategyLossPct = strategy.max_daily_loss_pct` (전략 **하나**의 값) |
+| `engine/daemon.mjs:1460` | `const limit = resolveDailyLossLimit(ENV_MAX_DAILY_LOSS_PCT, strategyLossPct)` |
 | `grep -n "regimeParams\." engine/risk.mjs` | `:319 allowNewEntry` · `:320 maxPositions` — **`maxDailyLossPct` 소비 없음** |
 
-즉 일일손실 한도의 원천은 `currentRegimeParams` 가 아니라 **`daemon.mjs:1463` 의 단수 wrapper** 다. 다전략에서 이 값이 `list[0]` 것이 되면 "가장 엄격한 값 채택" 규약이 성립하지 않는다 — 느슨한 전략을 배열 첫 자리에 두면 **엄격한 전략의 일일손실 한도가 통째로 무시된다.**
+즉 일일손실 한도의 원천은 `currentRegimeParams` 가 아니라 **`daemon.mjs:1445` 의 단수 wrapper** 다. 다전략에서 이 값이 `list[0]` 것이 되면 "가장 엄격한 값 채택" 규약이 성립하지 않는다 — 느슨한 전략을 배열 첫 자리에 두면 **엄격한 전략의 일일손실 한도가 통째로 무시된다.**
 
-**④ 개정:** `daemon.mjs:1463` 을 `resolveActiveStrategies` (복수) 로 바꾸고 `strategyLossPct = strictestOf(r.list, 'max_daily_loss_pct')` 로 심는다. `list` 가 비면 기존 `paramsFor(regime)` fallback 경로 (`:1467~1476`) 그대로 — **fallback 을 건드리지 않는다** (§12 불변식 11: `strictestOf` 는 `list.length > 0` 이 보장된 지점에서만 호출된다). §14 배정표 신규 행.
+**④ 개정:** `daemon.mjs:1445` 를 `resolveActiveStrategies` (복수) 로 바꾸고 `strategyLossPct = strictestOf(r.list, 'max_daily_loss_pct')` 로 심는다. `list` 가 비면 기존 `paramsFor(regime)` fallback 경로 (`:1449~1458`) 그대로 — **fallback 을 건드리지 않는다** (§12 불변식 11: `strictestOf` 는 `list.length > 0` 이 보장된 지점에서만 호출된다). §14 배정표 신규 행.
 **⚠️ 8회차 W1 (`money:`) — 2회차부터 7회차까지 이 함수가 `Math.min` 이었다. 부호가 뒤집혀 있었다.**
 
 `max_daily_loss_pct` 는 **음수**다. `min(-5, -3) = -5` 는 "5% 빠질 때까지 청산하지 않는다" 는 뜻이라 **가장 느슨한 쪽**이다. 엄격한 쪽은 **0 에 가까운 `-3`** 이고 그것은 `Math.max` 다.
@@ -1014,9 +1062,9 @@ function strictestOf(list, field) {
 }
 ```
 
-**경로 불변식 (C6 · 9회차 V1 재작성):** `strictestOf` 는 **`list.length > 0` 이 보장된 지점에서만** 호출된다. **호출 지점은 `engine/daemon.mjs:1463` 한 곳뿐이다** — `if (!regimeStale && regimeRaw?.regime)` 안에서 `resolveActiveStrategies(...).list` 를 받고, `list` 가 비면 기존 `paramsFor(regimeRaw.regime)` fallback (`:1467~1476`) 으로 떨어져 `strictestOf` 는 호출되지 않는다.
+**경로 불변식 (C6 · 9회차 V1 재작성):** `strictestOf` 는 **`list.length > 0` 이 보장된 지점에서만** 호출된다. **호출 지점은 `engine/daemon.mjs:1445` 한 곳뿐이다** — `if (!regimeStale && regimeRaw?.regime)` 안에서 `resolveActiveStrategies(...).list` 를 받고, `list` 가 비면 기존 `paramsFor(regimeRaw.regime)` fallback (`:1449~1458`) 으로 떨어져 `strictestOf` 는 호출되지 않는다.
 
-> **⚠️ 9회차 V1 정정 — 8회차까지 이 문단은 취소된 §6.1 정상 경로를 호출 지점으로 지목하고 `Math.min()`·`+Infinity` 서술을 그대로 갖고 있었다.** 같은 절 위쪽 · §12 불변식 11 · §14 는 이미 `:1463` 이라 **§6.4 내부가 자기모순**이었고, 이대로 구현하면 `strictestOf` 가 `currentRegimeParams` 로 되돌아가 **W1(부호)·Z2(복수화) 가 통째로 재발한다.**
+> **⚠️ 9회차 V1 정정 — 8회차까지 이 문단은 취소된 §6.1 정상 경로를 호출 지점으로 지목하고 `Math.min()`·`+Infinity` 서술을 그대로 갖고 있었다.** 같은 절 위쪽 · §12 불변식 11 · §14 는 이미 `:1445` 이라 **§6.4 내부가 자기모순**이었고, 이대로 구현하면 `strictestOf` 가 `currentRegimeParams` 로 되돌아가 **W1(부호)·Z2(복수화) 가 통째로 재발한다.**
 
 **⚠️ 빈 배열의 실패 방향이 `Math.max` 로 바뀌면서 뒤집혔다 (9회차 신설 근거):**
 
@@ -1029,7 +1077,7 @@ function strictestOf(list, field) {
 
 **보수 축:** 향후 `strictestOf` 호출 지점을 신설할 경우 **호출 직전에 `list.length > 0` 을 확인하고**, 대상 필드가 **음수인지 먼저 확인한다** (§16 리뷰 지침 항목).
 
-`resolveDailyLossLimit` (실측 `daemon.mjs:1478` 호출 · 정의 `risk.mjs:257`) 은 이 원천을 그대로 소비 · **로직 변경 없음** (④ 는 `:1463` 의 원천만 복수화한다 · 9회차 라인 정정 — 8회차까지의 `daemon.mjs:1439~1452` 는 주석 블록이었다).
+`resolveDailyLossLimit` (실측 `daemon.mjs:1460` 호출 · 정의 `risk.mjs:257`) 은 이 원천을 그대로 소비 · **로직 변경 없음** (④ 는 `:1445` 의 원천만 복수화한다 · 9회차 라인 정정 — 8회차까지의 `daemon.mjs:1439~1452` 는 주석 블록이었다).
 
 ### 6.5 `evaluateEntry` 시그니처 변경 **취소** (5회차 X10)
 
@@ -1114,8 +1162,9 @@ function strategyEligible(strategy, regimeName) {
   //    §6.1 의 `allowNewEntry: r.list.some(...)` 은 **OR 집계**라 A(true)·B(false) 조합에서
   //    포트폴리오 값이 true 가 되고, tick 게이트 `risk.mjs:319` 는 그 값만 읽는다 →
   //    **B 로 배정된 후보가 그대로 진입한다.**
-  //    현행(단수)에서는 `daemon.mjs:405` `allowNewEntry: strategy.allow_new_entry` 가 활성
-  //    전략 값을 그대로 넘겨 정지가 동작했다 — 즉 **④ 가 안전장치를 깨는 쪽**이었다.
+  //    현행(단수)에서는 `state.mjs:132` `allowNewEntry: strategy.allow_new_entry` 가 활성
+  //    전략 값을 그대로 넘겨 정지가 동작했다 (병행 트랙 `strategyToParams` 이관 후 소유주
+  //    이동 — 옛 위치는 `daemon.mjs:405`) — 즉 **④ 가 안전장치를 깨는 쪽**이었다.
   //    바로 위 `active === false` 와 **같은 종류의 전략별 스위치**다. 하나만 존중하면
   //    일관성이 깨지고, 그것이 이 결함의 발단이었다.
   //    ⚠️ **의미론 (10회차 Q9):** ④ 시점의 술어는 후보를 보지 않으므로 "B 를 끈다" 는
@@ -1308,7 +1357,7 @@ for (const c of candidates) {
 
 ### 7.4b 전략별 진입 정지의 tick 축 (10회차 U3 신설 · `order:`)
 
-**해결 대상 (9회차 리뷰 차단 3):** §7.2 `strategyEligible` 의 `allow_new_entry` 필터는 **계획 편성(장전) 축**이다. 계획이 이미 편성된 뒤 사용자가 전략 B 를 끄면 **그날은 B 태그 후보가 그대로 진입한다** — tick 게이트가 읽는 값은 §6.1 의 OR 집계라 A(true) 가 하나라도 있으면 `true` 다 (`risk.mjs:319`). **현행 단수에서는 같은 조작 + 재기동으로 즉시 정지됐다** (`daemon.mjs:405` 가 활성 전략 값을 그대로 넘긴다) — 즉 ④ 가 만드는 안전 회귀의 **절반이 남아 있었다.**
+**해결 대상 (9회차 리뷰 차단 3):** §7.2 `strategyEligible` 의 `allow_new_entry` 필터는 **계획 편성(장전) 축**이다. 계획이 이미 편성된 뒤 사용자가 전략 B 를 끄면 **그날은 B 태그 후보가 그대로 진입한다** — tick 게이트가 읽는 값은 §6.1 의 OR 집계라 A(true) 가 하나라도 있으면 `true` 다 (`risk.mjs:319`). **현행 단수에서는 같은 조작 + 재기동으로 즉시 정지됐다** (실측 `engine/state.mjs:132` `allowNewEntry: strategy.allow_new_entry` 가 활성 전략 값을 그대로 넘긴다 · 병행 트랙에서 `strategyToParams` 이관 후 소유주 이동) — 즉 ④ 가 만드는 안전 회귀의 **절반이 남아 있었다.**
 
 **규약 — 후보 루프에서 전략별 스위치를 확인한다:**
 
@@ -1322,7 +1371,7 @@ for (const c of candidates) {
 }
 ```
 
-**비용 0** — `strategies` 는 실측 `daemon.mjs:1423` `strategies = loadStrategies()` 로 **기동 시 1회 로드된 메모리 맵**이다. O(1) 조회이고 KIS 호출·파일 I/O 가 없다.
+**비용 0** — `strategies` 는 실측 `daemon.mjs:1405` `strategies = loadStrategies()` 로 **기동 시 1회 로드된 메모리 맵**이다. O(1) 조회이고 KIS 호출·파일 I/O 가 없다.
 
 **⚠️ §7.4 취소와 충돌하지 않는다.** 5회차 X10 이 취소한 것은 후보별 **파라미터 재조회** (`resolveParamsForCandidate` — embedded 값과 이중 진실이 되는 축) 다. 이것은 **정지 스위치 확인**이고 **값을 다시 계산하지 않는다.** 안전장치는 간결성 대상이 아니다 (CLAUDE.md).
 
@@ -1499,6 +1548,8 @@ const maxPosOk = Number.isInteger(cp.regimeMaxPositions) && cp.regimeMaxPosition
 const maxPosOk = intIn('regimeMaxPositions', 0, 100)
 ```
 **⚠️ 6회차 Y3 의 "§8.4 신설 없음" 을 이 한 건만 연다.** Y3 의 취지는 *"② 가 이미 잠근 검증을 다시 쓰지 마라"* 였고, 이것은 **② 가 잠그지 않은 축**이다 (상한 없음이 실측으로 확인됐다). 상한 `100` 은 §3.1 CHECK (`0~100`) · §10.4 GUI · §4.2 `intOrKeep` 과 같은 값이다 — **네 곳이 같은 계약을 말한다.**
+
+**⚠️ 12회차 T2 — `intIn` 이 담당하는 범위는 "수치이면서 범위 밖" 이다.** 비수치 손상 (`"abc"`·`null`·`{}`) 은 이 검증에 도달하기 전에 `computeCapitalPlan:499` `Number.isFinite ? v : 0` 이 **이미 0 으로 접었다** (§6.3 표) — 스냅샷 `regimeMaxPositions: 0` 이 되어 여기서 `intIn(0,100)` 을 통과하고 (0 은 범위 안) `risk.mjs:320` 이 상한 0 으로 진입 자체를 막는다 (안전 방향). 두 층이 각각 다른 케이스를 잡는 것이 설계다 — 이 게이트가 잡는 것은 오직 **수치이면서 범위 밖** 인 경우 (`150`·`"150"`·`150.5` 등 `Number.isFinite` 를 통과하는 손상값) 다.
 
 그 외에는 ② 구현이 이미 잠갔다. **④ 는 `cp.regimeMaxPositions` 의 원천만 바꾼다** — `build-plan.mjs:655` `regimeMaxPositions: Number(params.maxPositions) || 0` → `settings.<regime>_max_positions` (§6.3 실현 지점). ② 가 이 교체를 예고한 주석이 `:495~497` 에 그대로 있다. **라이브 `settings` 를 apply-plan 에서 다시 읽지 않는다** (스냅샷 규약 · 5회차 §8.4 의 `loadSettings` 조항 삭제).
 
@@ -1703,7 +1754,7 @@ export function validateMapping(
 | 실측 지점 | 결과 |
 |---|---|
 | `engine/mirror/map.mjs:319~` settings push | **옛 단수 키만** (`uptrend_strategy_key` 등) · 배열 컬럼 push 없음 |
-| DB 배열 컬럼 | `0016` 승계값에 고정 (미러가 갱신하지 않는다) |
+| DB 배열 컬럼 | `0017` 승계값에 고정 (미러가 갱신하지 않는다) |
 | `frontend/src/lib/operatingRules.ts:22~26` `MAPPING_COLUMN` | **단수 키를 읽는다** |
 
 즉 웹에 배열을 표시하려면 **미러 push 확장 + DB 갱신 + 프런트 소비 지점** 세 곳을 함께 열어야 한다. **④ 는 그렇게 하지 않는다:**
@@ -1833,7 +1884,7 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
   - **`:131` `const params = regime.params` 는 유지한다** — 층 2 fallback 의 원천이자 `PARAM_RULES` 검증 대상이다.
   - `rollover()` **함수 안에서** `const params = rolloverParamsFor(pos, strategies)` 로 **가린다** (지역 선언이 모듈 스코프를 shadow). 아래 `:239·246·252·258` 네 지점의 표현식은 **한 글자도 바뀌지 않는다.**
 - **매개변수 검증:** 기존 `PARAM_RULES` (`:140~156`) 는 층 2 fallback 원천 검증용이라 그대로 유지.
-- **층 1 의 안전망 (7회차 정정):** 6회차까지 *"층 1 은 strategies FK 로 이미 CHECK 통과 (마이그레이션 `0006`·`0016`)"* 라고 적었으나 **근거가 틀렸다** — rollover 가 읽는 것은 로컬 `state/strategies.json` 이고 미러는 push 전용이라 **DB CHECK 가 이 파일을 구속하지 않는다** (CLAUDE.md · 5회차 X7 이 같은 축을 이미 지적했다). 층 1 의 실제 안전망은 **층 3** 이다 — 실측 `engine/risk.mjs:156~158` `isValidStopPrice` 가 `newStop < refPrice` 를 요구하고, 위반 시 기존 값을 유지한다.
+- **층 1 의 안전망 (7회차 정정):** 6회차까지 *"층 1 은 strategies FK 로 이미 CHECK 통과 (마이그레이션 `0006`·`0017`)"* 라고 적었으나 **근거가 틀렸다** — rollover 가 읽는 것은 로컬 `state/strategies.json` 이고 미러는 push 전용이라 **DB CHECK 가 이 파일을 구속하지 않는다** (CLAUDE.md · 5회차 X7 이 같은 축을 이미 지적했다). 층 1 의 실제 안전망은 **층 3** 이다 — 실측 `engine/risk.mjs:156~158` `isValidStopPrice` 가 `newStop < refPrice` 를 요구하고, 위반 시 기존 값을 유지한다.
 
 ---
 
@@ -1864,7 +1915,7 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 2. `positions[].strategy_key` 는 진입 시점 확정 · 이후 어떤 코드도 UPDATE 하지 않음 (SystemDesign §5.2.1)
 3. 종목당 1전략 (같은 종목이 두 후보로 나오지 않음 · §7.2 정원 소진 배정에서 후보당 `break`)
 3b. **전략 j 에 배정된 후보 수 ≤ `strategies[key_j].max_positions`** (7회차 Z1 · §6.3 안쪽 `min` 의 실현 · `assignByPriority` 의 `left` Map 이 보장)
-3c. **`strategies[k].allow_new_entry === false` 인 전략에는 후보가 배정되지 않고 (§7.2 `strategyEligible` · 장전 축), 이미 배정된 후보도 진입하지 않는다 (§7.4b · tick 축)** — 9회차 V2 + 10회차 U3 · `order:`. 국면 단위 OR 집계 (§6.1) 로는 어느 쪽도 성립하지 않는다. **`active === false` 와 같은 종류의 전략별 스위치**이고, **두 축이 다 있어야 현행 단수(`daemon.mjs:405`) 와 같은 정지 동작이 된다**
+3c. **`strategies[k].allow_new_entry === false` 인 전략에는 후보가 배정되지 않고 (§7.2 `strategyEligible` · 장전 축), 이미 배정된 후보도 진입하지 않는다 (§7.4b · tick 축)** — 9회차 V2 + 10회차 U3 · `order:`. 국면 단위 OR 집계 (§6.1) 로는 어느 쪽도 성립하지 않는다. **`active === false` 와 같은 종류의 전략별 스위치**이고, **두 축이 다 있어야 현행 단수(`state.mjs:132` · 병행 트랙 `strategyToParams` 이관 후 소유주 이동) 와 같은 정지 동작이 된다**
 
 **국면 상한:**
 4. `plan.candidates.length ≤ plan.capitalPlan.regimeMaxPositions` · 그 값의 원천이 `settings.<regime>_max_positions` (④ 개정 · 검증은 실측 `apply-plan.mjs:370~373` 이 이미 이행 · 6회차 Y4)
@@ -1880,7 +1931,7 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 10b. `plan.capitalPlan.coreBudgetKRW`·`satelliteBudgetKRW` 필드 부재 · 이상값 · finite/음수 위반 → `apply-plan` exit 1. **⚠️ 6회차 Y3: 이것은 ④ 의 신설분이 아니다** — ② 구현 `apply-plan.mjs:312~317` `finiteGte0` 5종이 이미 이행했고, `:445~451` 이 `?? 0` fail-open 을 **명시적으로 거부**한다. 불변식으로는 유지하되 ④ 가 다시 쓰지 않는다 (5회차 X5 의 "필수 필드로 잠근다" 조항 폐기).
 
 **경로 불변식 (C6 반영):**
-11. `strictestOf(list, field)` 는 `list.length > 0` 이 보장된 지점에서만 호출된다 (§6.4). **호출 지점은 `daemon.mjs:1463` 한 곳뿐이다** (7회차 Z2 로 원천 확정 · **8회차: §6.1 정상 경로의 중복 호출을 삭제해 3중 상충을 해소**) — `list` 가 비면 기존 `paramsFor` fallback (`:1467~1476`) 으로 떨어지고 `strictestOf` 는 호출되지 않는다
+11. `strictestOf(list, field)` 는 `list.length > 0` 이 보장된 지점에서만 호출된다 (§6.4). **호출 지점은 `daemon.mjs:1445` 한 곳뿐이다** (7회차 Z2 로 원천 확정 · **8회차: §6.1 정상 경로의 중복 호출을 삭제해 3중 상충을 해소**) — `list` 가 비면 기존 `paramsFor` fallback (`:1449~1458`) 으로 떨어지고 `strictestOf` 는 호출되지 않는다
 11b. **`strictestOf` 는 `Math.max` 다** (8회차 W1 · `money:`). `max_daily_loss_pct` 는 음수이므로 0 에 가까운 쪽이 엄격하다 — 실측 `risk.mjs:247`·`:275~279` 와 같은 규약. **`Math.min` 으로 쓰면 엄격한 전략의 한도가 무시된다**
 12. `positions[].strategy_key = c.strategyKey` 대입 지점에서 `c.strategyKey === undefined` 는 **실존 게이트 3층**으로 도달 불가 — §7.2 배정 (`assigned` 에 들어간 후보만 `strategyKey` 를 가짐) · `planCandidate:211~213` (비문자열 후보 폐기) · `apply-plan.mjs:421~423` (계획 저장 거부). **6회차 Y7: 취소된 §7.4 `resolveParamsForCandidate` 를 근거로 들지 않는다** (§7.5)
 
@@ -1891,7 +1942,7 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 **독립성:**
 15. `capitalPlan.forcedRebalance` 는 ④ 가 읽지도 쓰지도 않음 (③ 소유)
 16. `warnings[]` code 화이트리스트는 ④ 가 확장하지 않음 (② 소유 · 필요 시 스펙 개정)
-17. **코어 후보의 `strategyKey` 는 ③ 이 `'core-monthly-factor'` 고정 상수로 심고 ④ 는 상수 검증만 후 통과시킨다** (§1.5 · §7.2·§7.3 · 3회차 D5·D6 · ③ §315 잠금 계약 준수). ④ 는 이 상수를 마이그레이션 `0016` 에서 `strategies` 테이블에 시딩한다. 사용자 GUI 편집 대상이 아니다.
+17. **코어 후보의 `strategyKey` 는 ③ 이 `'core-monthly-factor'` 고정 상수로 심고 ④ 는 상수 검증만 후 통과시킨다** (§1.5 · §7.2·§7.3 · 3회차 D5·D6 · ③ §315 잠금 계약 준수). ④ 는 이 상수를 마이그레이션 `0017` 에서 `strategies` 테이블에 시딩한다. 사용자 GUI 편집 대상이 아니다.
 
 **Rollover 축 (5회차 X9 신설):**
 18. **`rollover-lines.mjs` 새틀라이트 재배치는 `positions[].strategy_key` 를 원천으로 삼는다** (§11 · SystemDesign §5.2.1 의 rollover 축 실현). 층 1 (`strategies[key]`) → 층 2 (국면값 fallback + 경고) → 층 3 (기존 값 유지). 코어는 ③ §4.5.1 선행 가드로 재배치 없음.
@@ -1917,14 +1968,14 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 | 작업 | 담당 에이전트 | 세부 |
 |------|---------------|------|
 | 스펙 확정·개정 (리뷰 반영) | `trading-planner` | 리뷰어 차단·권고 반영 후 재작성 |
-| DB 마이그레이션 `0016_multi_strategy_settings.sql` | `trading-engineer` | §3.3 마이그레이션 스크립트 · FK 트리거 · 하위호환 컬럼 유지 · **`core-monthly-factor` 상수 시딩 (§3.3 §7 · 3회차 D5·D6)** · **`coalesce(array_length, 0) >= 1` CHECK (5회차 X6)** · **default 부여 순서 (5회차 R-5)** · **⚠️ `<regime>_exposure_pct` 는 `int` 다 (7회차 Z3 · `money:`) — `numeric` 으로 만들면 GUI 의 `50.5` 가 DB CHECK 를 통과해 스냅샷에 실리고 apply-plan 의 `intIn` 이 그날 계획 전체를 거부한다. ② 선례 `0015:27~28` 과 통일** · `schema_version` 은 올리지 않음 (C1) |
-| **`scripts/seed-strategies.mjs::STRATEGIES` 상수에 `core-monthly-factor` 시딩 (5회차 X7 · B-8)** | `trading-engineer` | **로컬 SSOT · 미러는 push 전용이라 이 상수가 없으면 apply-plan §8.2 FK 검증에서 코어 후보 전부 exit 1** · 마이그레이션 시딩값과 정확히 같은 값 유지 · `ensureLocalSeed` 는 기존대로 파일 존재 시 유지 (사용자 편집 보호) |
-| **`strategyToParams` → `engine/state.mjs` 이관·export (6회차 Y1 · 5회차 C1)** | `trading-engineer` | **⚠️ 다른 모든 작업의 선행 조건이다.** 실측 `engine/daemon.mjs:395` 정의 · **미export** · 소비자 `:422` 1곳. `engine/state.mjs` 로 옮기고 `export` 를 붙인 뒤 **`daemon.mjs` 소비자를 import 로 전환**한다 (사본을 만들지 않는다). 이관처 근거: 같은 파일이 이미 `loadStrategies`(:83)·`loadSettings`(:101)·`resolveActiveStrategy`(:135)·`capitalPcts`(:173) 를 소유하고, 새 소비자 둘이 **이미 이 모듈을 import 중**이다 (`build-plan.mjs:40` · `rollover-lines.mjs:40`). 함수 본문은 그대로 (snake→camel 8필드 매핑) |
+| DB 마이그레이션 `0017_multi_strategy_settings.sql` **[완료 · 12회차 실측]** | `trading-engineer` | **⚠️ 12회차 실측 (2026-09-02): 파일 신설 완료** — `supabase/migrations/0017_multi_strategy_settings.sql` 존재 (0016 은 ③ `0016_monthly_track.sql` 이 점유). §3.3 마이그레이션 스크립트 · FK 트리거 · 하위호환 컬럼 유지 · **`core-monthly-factor` 상수 시딩 (§3.3 §7 · 3회차 D5·D6)** · **`coalesce(array_length, 0) >= 1` CHECK (5회차 X6)** · **default 부여 순서 (5회차 R-5)** · **⚠️ `<regime>_exposure_pct` 는 `int` 다 (7회차 Z3 · `money:`) — `numeric` 으로 만들면 GUI 의 `50.5` 가 DB CHECK 를 통과해 스냅샷에 실리고 apply-plan 의 `intIn` 이 그날 계획 전체를 거부한다. ② 선례 `0015:27~28` 과 통일** · `schema_version` 은 올리지 않음 (C1) |
+| **`scripts/seed-strategies.mjs::STRATEGIES` 상수에 `core-monthly-factor` 시딩 (5회차 X7 · B-8) [완료 · 12회차 실측]** | `trading-engineer` | **⚠️ 12회차 실측 (2026-09-02): 완료** — `scripts/seed-strategies.mjs:74~75` `'core-monthly-factor': { strategy_key: 'core-monthly-factor', ... }` 존재. 마이그레이션 7절 값과 정확 일치 확인. **로컬 SSOT · 미러는 push 전용이라 이 상수가 없으면 apply-plan §8.2 FK 검증에서 코어 후보 전부 exit 1** · `ensureLocalSeed` 는 기존대로 파일 존재 시 유지 (사용자 편집 보호) |
+| **`strategyToParams` → `engine/state.mjs` 이관·export (6회차 Y1 · 5회차 C1) [완료 · 12회차 실측]** | `trading-engineer` | **⚠️ 12회차 실측 (2026-09-02): 이관 완료.** 실측: `engine/state.mjs:122 export function strategyToParams` · `engine/daemon.mjs:76 import { strategyToParams }` · `engine/daemon.mjs:404` 소비자 (`currentRegimeParams` 안 · 옛 `:422` 위치가 함수 삭제로 위로 올라감). **`daemon.mjs` 안 중복 정의 0건** (grep `^function strategyToParams|^export function strategyToParams` 매치는 `state.mjs:122` 하나뿐). 새 소비자 둘이 import 로 소비할 준비 완료 (`build-plan.mjs`·`rollover-lines.mjs` 는 `engine/state.mjs` 를 이미 import 중이라 import 줄에 이름만 더하면 된다). 함수 본문 snake→camel 8필드 매핑 유지 |
 | `engine/state.mjs::loadSettings` 확장 | `trading-engineer` | §4.2 fail-safe 승계 로직 · **⚠️ 10회차 U2 (`money:`): 부재는 기본값 승계 · 손상(정수 아님/범위 밖)은 `고치지 않고` 그대로 흘려보낸다** (stderr 경고 + `apply-plan` 이 거부 = 시끄러운 실패). **기본값 복귀도 clamp 도 금지** — 기본값이 가장 느슨한 값이라 (`exposure_pct` 100 = 상한 해제) 고치는 순간 위험 축이 완화된다. **⚠️ 11회차 T1: 이 결정은 세 지점 연쇄다** — `loadSettings`(고치지 않음) → `build-plan:655`(**`Number(...) || 0` 세탁 제거**) → `apply-plan intIn`(거부). **하나라도 값을 고치면 나머지 둘이 무의미해진다** (G-N25b 가 이 연쇄를 잠근다) |
 | `engine/state.mjs::resolveActiveStrategies` 신설 | `trading-engineer` | §5 · 옛 함수 wrapper 유지 (5회차 R-1: 정상 경로 warning 승계 없음) |
 | `engine/daemon.mjs::currentRegimeParams` 개정 | `trading-engineer` | §6.1 · §6.3 · **fallback 시 `maxPositions=0`·`allowNewEntry=false` + 카톡 경보 하루 1회** (3회차 D1 · **7회차 Z5·Z6: `regimeMaxPositions`·`regimeExposurePct` 주입 삭제 · `maxPositions` 로 교체** — 앞의 둘은 tick 소비자 0건이고 `risk.mjs:320` 이 읽는 필드는 `maxPositions` 다) |
-| **`engine/daemon.mjs:1463` 일일손실 원천 복수화 (7회차 Z2 · 6회차 리뷰 차단 4)** | `trading-engineer` | §6.4 · **`strictestOf` 의 유일한 소비자다.** 실측 `:1463` `resolveActiveStrategy` (단수) → `:1464~1466` `strategy.max_daily_loss_pct` → `:1478` `resolveDailyLossLimit`. 복수 `resolveActiveStrategies` + `strictestOf(r.list, 'max_daily_loss_pct')` 로 교체. **`list` 가 비는 fallback 경로 (`:1467~1476` `paramsFor`) 는 건드리지 않는다** (§12 불변식 11). 이 행이 없으면 다전략에서 느슨한 전략을 배열 첫 자리에 두는 것만으로 **엄격한 전략의 일일손실 한도가 무시된다** |
-| ~~`engine/daemon.mjs` 후보 루프 — §7.4 `resolveParamsForCandidate`~~ **취소 (5회차 X10)** · **단, §7.4b 는 신설 (10회차 U3)** | `trading-engineer` | ~~후보별 파라미터 재조회~~(embedded 값과 이중 진실) 는 취소 그대로. **신설: 후보 루프 `evaluateEntry` 앞에 `if (strategies?.[c.strategyKey]?.allow_new_entry === false) continue`** (§7.4b · `order:`) — 계획 편성 후 전략을 껐을 때 **그날 진입을 막는 유일한 축**이다. 없으면 현행 단수(`daemon.mjs:405`)에서 동작하던 정지가 ④ 로 깨진다. 비용 0 (`:1423` 기동 1회 로드된 메모리 맵 · O(1)) · `?.` 필수 (로드 실패 시 통과 · 방어는 §6.1 fallback) · **§7.5 `strategy_key: c.strategyKey` 도 함께 개정** |
+| **`engine/daemon.mjs:1445` 일일손실 원천 복수화 (7회차 Z2 · 6회차 리뷰 차단 4)** | `trading-engineer` | §6.4 · **`strictestOf` 의 유일한 소비자다.** 실측 `:1445` `resolveActiveStrategy` (단수) → `:1447` `strategy.max_daily_loss_pct` → `:1460` `resolveDailyLossLimit`. 복수 `resolveActiveStrategies` + `strictestOf(r.list, 'max_daily_loss_pct')` 로 교체. **`list` 가 비는 fallback 경로 (`:1449~1458` `paramsFor`) 는 건드리지 않는다** (§12 불변식 11). 이 행이 없으면 다전략에서 느슨한 전략을 배열 첫 자리에 두는 것만으로 **엄격한 전략의 일일손실 한도가 무시된다** |
+| ~~`engine/daemon.mjs` 후보 루프 — §7.4 `resolveParamsForCandidate`~~ **취소 (5회차 X10)** · **단, §7.4b 는 신설 (10회차 U3)** | `trading-engineer` | ~~후보별 파라미터 재조회~~(embedded 값과 이중 진실) 는 취소 그대로. **신설: 후보 루프 `evaluateEntry` 앞에 `if (strategies?.[c.strategyKey]?.allow_new_entry === false) continue`** (§7.4b · `order:`) — 계획 편성 후 전략을 껐을 때 **그날 진입을 막는 유일한 축**이다. 없으면 현행 단수(`state.mjs:132` `allowNewEntry: strategy.allow_new_entry` · 병행 트랙 `strategyToParams` 이관 후 소유주 이동)에서 동작하던 정지가 ④ 로 깨진다. 비용 0 (`daemon.mjs:1405 strategies = loadStrategies()` 기동 1회 로드된 메모리 맵 · O(1)) · `?.` 필수 (로드 실패 시 통과 · 방어는 §6.1 fallback) · **§7.5 `strategy_key: c.strategyKey` 도 함께 개정** |
 | ~~`engine/risk.mjs::evaluateEntry` 시그니처 확장~~ **취소 (5회차 X10)** | — | ~~§6.5 `candidateStrategyParams` 인자 추가~~ · **4인자 그대로 유지** · embedded 값이 tick 판정 원천 |
 | ~~`scripts/build-plan.mjs` `plan.capitalPlan.baseEquityKRW` 필드 심기~~ **취소 (6회차 Y6)** | — | ② 구현이 이미 이행 — `build-plan.mjs:639` → `:649~658` → `:488`. ④ 는 소비만 한다 |
 | **`scripts/build-plan.mjs::computeCapitalPlan` 국면 상한 원천 교체 (6회차 Y4)** | `trading-engineer` | §6.2·§6.3 · **인자 2개 + 산식 1줄이 전부다.** `regimeExposurePct` 인자 신설 → `regimeSatelliteCapKRW = Math.min(satelliteBudgetKRW, floor(base × regimeExposurePct/100))` (실측 `:478` 주석·`:479` 코드 교체 · ② 가 비워 둔 자리) · `regimeMaxPositions` 인자 원천을 `settings.<regime>_max_positions` 로 (`:655` · ② 가 `:495~497` 주석으로 예고) · 반환 객체에 `regimeExposurePct` **스냅샷** 추가. 집행은 `allocateCandidates`(:518~549) 와 `apply-plan.mjs:459~460`·`:370~373` 이 **이미 한다 — 신설 금지** |
@@ -1980,13 +2031,13 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 | G-N11 | `positions[].strategy_key = c.strategyKey` | `engine/daemon.mjs:666` | 진입 시점 후보 배정값이 그대로 태그됨 (`c.strategyKey === 'aggressive-momentum'` → `positions[0].strategy_key === 'aggressive-momentum'`) | scenario |
 | G-N11e | 종목 단위 배정 embedded 계산 (4회차 D4 · 6회차 Y8: **호출부** 검증) | `scripts/build-plan.mjs:886~897` (`planCandidate` 본문 아님) | `settings.uptrend_strategy_keys = ['strat-a', 'strat-b']` · `strat-a.stop_loss_pct = -4` · `strat-b.stop_loss_pct = -2` · 후보 X 가 두 전략 조건 모두 만족 → `X.strategyKey === 'strat-a'` (우선순위 첫 통과) · `X.stopLoss.price ≈ entry × 0.96` (strat-a 파라미터로 embedded) · `X.strategyKey` 로 다른 전략 파라미터 조회 시 다른 값 확인 | scenario |
 | G-N11b | 코어 후보 통과 (§7.3 · R1 · 3회차 D5·D6) | `scripts/build-plan.mjs` | `capitalBucket === 'core'` 후보의 `strategyKey === 'core-monthly-factor'` 상수를 우선순위 배타가 재배정하지 않음 · **상수 아니면 throw** (fail-closed) | scenario |
-| G-N11c | 코어 상수 시딩 확인 (3회차 D5·D6) | `0016_multi_strategy_settings.sql` | 마이그레이션 실행 후 `select * from strategies where strategy_key = 'core-monthly-factor'` 가 1행 반환 | sql |
+| G-N11c | 코어 상수 시딩 확인 (3회차 D5·D6) | `0017_multi_strategy_settings.sql` | 마이그레이션 실행 후 `select * from strategies where strategy_key = 'core-monthly-factor'` 가 1행 반환 | sql |
 | G-N11d | 새틀라이트 배정에서 코어 상수 제외 (3회차 D5·D6) | `scripts/build-plan.mjs` | `settings.uptrend_strategy_keys` 에 `'core-monthly-factor'` 가 실수로 들어가도 새틀라이트 후보 배정에서는 이 키가 사용되지 않음 (validateMapping 에서 거부되는 것이 정상 · 우회 진입 시 로그만) | unit |
 | G-N12 | 옛 `resolveActiveStrategy` wrapper 정합 | `engine/state.mjs` | `list[0]` 이 있으면 `{ strategy, key }` · 없으면 warning | unit |
 | G-N13 | GUI `validateMapping` 배열 형식 거부 | `gui/main/strategyFile.ts` | 빈 배열 · 중복 · 잘못된 상한 값 전부 error 반환 | unit |
 | G-N13b | GUI `validateMapping` `strategies[k]` 존재 검증 (C2) | 같음 | `uptrend_strategy_keys = ['nonexistent']` + `strategies = { default: ... }` → `ok: false` · 에러 메시지에 `'nonexistent'` 포함 | unit |
 | G-N13c | GUI `validateMapping` 코어 상수 거부 (3회차 D5·D6) | 같음 | `uptrend_strategy_keys = ['core-monthly-factor', 'default-uptrend']` → `ok: false` · 에러 메시지: `'core-monthly-factor 는 코어 상수 · 새틀라이트 배열에 넣을 수 없음'` | unit |
-| G-N14 | 마이그레이션 승계 로직 | `0016_multi_strategy_settings.sql` | 실행 후 배열 컬럼에 옛 단일 값이 승계됨 (`uptrend_strategy_keys === [uptrend_strategy_key]`) | sql |
+| G-N14 | 마이그레이션 승계 로직 | `0017_multi_strategy_settings.sql` | 실행 후 배열 컬럼에 옛 단일 값이 승계됨 (`uptrend_strategy_keys === [uptrend_strategy_key]`) | sql |
 | G-N15 | FK 트리거 위반 시 저장 거부 | 같음 | `uptrend_strategy_keys = ['nonexistent']` → INSERT 실패 · `strategies` 에 실재하는 key 3개면 통과 | sql |
 | G-N15b | **빈 배열 CHECK (5회차 X6 · B-14)** | 같음 | `uptrend_strategy_keys = '{}'::text[]` → `coalesce(array_length,0) >= 1` FALSE → INSERT 실패 (4회차 이전 규칙은 통과했음) | sql |
 | G-N16 | **rollover 층 1 (5회차 X8 · §11)** | `scripts/rollover-lines.mjs` | 새틀라이트 `pos.strategy_key = 'default-uptrend'` · 국면 `SIDEWAYS` · 종료가격 계산 시 `strategies['default-uptrend'].stop_loss_pct = -4` 사용 (SIDEWAYS 국면값 -3 이 아님) · `rolloverChanges` 에 `strategy:default-uptrend` 명시 | scenario |
@@ -1997,7 +2048,8 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 | G-N17 | **§7.2 X1 순환 해소 (`strategyEligible` 순수 술어)** | `scripts/build-plan.mjs` | `strategyEligible` 이 `entry.splits[0]`·`minPrice`·`budgetKRW` 를 참조하지 않음 (grep) · **시그니처에 `candidate` 인자가 없음** (7회차 Z1) · 전략 적격성만 (`active`·**`allow_new_entry`**·`allowed_regimes`·코어 배제·tp2 · 9회차 V2) | unit |
 | **G-N24** | **전략별 `allow_new_entry` 정지 — 장전 축 (9회차 V2 · `order:`)** | `scripts/build-plan.mjs::strategyEligible` | `list = [A(allow_new_entry=true, **max_positions=2**), B(false, max_positions=3)]` · 후보 6종 → **A 에 2종만 배정 · B 는 0건 · 나머지 4종 탈락** (`assigned.length === 2`). ⚠️ **A 정원을 2로 고정하는 것이 이 테스트의 핵심이다** (10회차 Q4) — 정원을 안 박으면 A 가 6종을 다 가져가 **그 줄 없는 구현도 통과**한다 (동어반복) | unit |
 | **G-N25** | **`max_positions` 상한 검증 (11회차 T1 · `money:` · 10회차 차단 3)** | `scripts/apply-plan.mjs` §8.4 | `plan.capitalPlan.regimeMaxPositions = 150` → **exit 1** (`intIn('regimeMaxPositions', 0, 100)`). ⚠️ **11회차 이전 구현(`Number.isInteger && >= 0`)은 이 케이스를 통과시킨다** — 그러면 `risk.mjs:320` 동시보유 상한이 150 = 사실상 해제. 경계: `100` 통과 · `101` 거부 · `-1` 거부 · `3.5` 거부 | scenario |
-| **G-N25b** | **손상값이 끝까지 손상인 채로 흐른다 (11회차 T1 · 3지점 연쇄)** | `state.mjs`·`build-plan.mjs`·`apply-plan.mjs` | `settings.json` 에 `uptrend_max_positions: "150"`(문자열) 손편집 → `loadSettings` **고치지 않음** + stderr 1건 → `build-plan:655` **`Number(...) \|\| 0` 세탁 없음** → `computeCapitalPlan:499` 가 비수치를 0 으로 접거나 유한값 유지 → `apply-plan` **exit 1**. ⚠️ **세 지점 중 하나라도 값을 "고치면" 이 테스트가 실패한다** — 그것이 이 케이스의 존재 이유다 | scenario |
+| **G-N25b** | **수치 손상은 끝까지 수치 손상인 채로 흐른다 (11회차 T1 · 3지점 연쇄 · **12회차 T2: 수치 케이스만**)** | `state.mjs`·`build-plan.mjs`·`apply-plan.mjs` | **수치 손편집 3케이스 전부 apply-plan exit 1:** `uptrend_max_positions: "150"` (문자열이지만 `Number("150") = 150` finite) · `uptrend_max_positions: 150` (숫자) · `uptrend_max_positions: 150.5` (소수). 경로: `loadSettings` **고치지 않음** + stderr 1건 → `build-plan:655` **`Number(...) \|\| 0` 세탁 없음** → `computeCapitalPlan:499` `Number.isFinite ? v : 0` 이 유한값 유지 (150 · 150.5 는 finite) → 스냅샷 `regimeMaxPositions: 150 / 150.5` → `apply-plan:321` `intIn(0,100)` **exit 1**. ⚠️ **세 지점 중 하나라도 값을 "고치면" 이 테스트가 실패한다** — 그것이 이 케이스의 존재 이유다. **⚠️ 12회차 T2 정정: 비수치 케이스 (`"abc"`·`null`·`{}`) 는 이 테스트가 판정하지 않는다** — 그것은 G-N25c 가 잡는다 (§6.3 표 · 두 층 방어) | scenario |
+| **G-N25c** | **비수치 손상은 `computeCapitalPlan:499` 접기가 안전 방향으로 종결 (12회차 T2 신설)** | 같음 + `engine/risk.mjs:320` | 비수치 손편집 3케이스: `uptrend_max_positions: "abc"` (비수치 문자열) · `null` · `{}` (객체). 경로: `loadSettings` 그대로 흘림 + stderr → `build-plan:655` `Number("abc") = NaN` (세탁 없음) → `computeCapitalPlan:499` `Number.isFinite(NaN) → 0` **접기** → 스냅샷 `regimeMaxPositions: 0` → `apply-plan:321` `intIn(0,100)` 0 통과 · **exit 0** (계획 저장) → `risk.mjs:320` 매 tick `positionsCount >= 0` 참 → **진입 0건** (안전 방향). ⚠️ **§4.2 를 뒤집어 손상값을 기본값 5 로 되돌리는 구현은 스냅샷이 5 가 되어 진입이 나가고 이 테스트가 실패한다** — 그것이 이 케이스의 존재 이유다 (10회차 U2 · 11회차 T2 회귀 방지). ⚠️ **§6.3 `Number.isFinite` 접기를 fail-closed (throw) 로 바꾸는 구현은 apply-plan 을 태우지 못하고 build-plan 이 예외로 죽어 계획 자체가 생성되지 않는다** — 그 방향은 11회차 확정 chain 을 뒤집으므로 채택하지 않는다 (§6.3 두 층 방어 표 · 개정 이력 12회차 T2 근거 ⓑ) | scenario |
 | **G-N24c** | **전략별 `allow_new_entry` 정지 — tick 축 (10회차 U3 · `order:`)** | `engine/daemon.mjs` 후보 루프 | 계획에 `strategyKey='B'` 후보가 실려 있고 `strategies['B'].allow_new_entry === false` → **`evaluateEntry` 가 호출되지 않는다** (그 후보 스킵) · `strategies['A'].allow_new_entry === true` 후보는 정상 판정. ⚠️ **`strategies === null` (로드 실패) 이면 게이트를 통과해야 한다** — `?.` 규약 · 그 경우 방어는 §6.1 fallback 이 담당 | unit |
 | **G-N24b** | **전 전략 정지 = 국면 진입 0 (9회차 V2 · 층 2)** | 같음 + `engine/daemon.mjs` | 전 전략 `allow_new_entry=false` → `strategyEligible` 이 전부 false → **후보 0건** · 동시에 §6.1 OR 도 false → tick 게이트도 차단 (이중). 두 층이 각각 독립으로 잡는지 확인 | unit |
 | **G-N21** | **전략별 정원 소진 (7회차 Z1 · 6회차 차단 1 회귀 축)** | `scripts/build-plan.mjs::assignByPriority` | `uptrend_strategy_keys = ['strat-a','strat-b']` · `strat-a.max_positions = 2` · `strat-b.max_positions = 3` · 후보 6종 (입력 순서 T1~T6) → **T1·T2 = `strat-a`** · **T3·T4·T5 = `strat-b`** · **T6 은 배정 실패** (전 전략 정원 소진 · `skipped` 에 사유) · `assigned.length === 5`. ⚠️ **`T3·T4·T5 = strat-b` 단언이 동어반복 방지 축이다** — `left` Map 을 뺀 naive 구현은 6종 전부 `strat-a` 가 되어 이 단언에서 실패한다 (8회차: 7회차의 G-N21b 를 별도 ID 로 세지 않고 이 주석으로 강등 · 리뷰어 `yagni:`) | unit |
@@ -2011,8 +2063,8 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 | G-N18 | **필수 필드 fail-closed (6회차 Y3 — 회귀 테스트)** | `scripts/apply-plan.mjs:312~317` | `coreBudgetKRW`·`satelliteBudgetKRW` 부재 → exit 1. **④ 신설분 아님** (② `finiteGte0` 5종이 이미 이행) · `grep -n "?? 0" scripts/apply-plan.mjs` 매치 3건이 전부 fail-closed 임을 함께 확인 (`:80` 루프 가드 · `:152` 합계 100 · `:447` **주석**) | scenario |
 | G-N20 | **`strategyToParams` export 실효 (6회차 Y1 · 5회차 C1)** | `engine/state.mjs` | `import { strategyToParams } from '../engine/state.mjs'` 가 `build-plan.mjs`·`rollover-lines.mjs` 에서 **SyntaxError 없이** 해석됨 · `engine/daemon.mjs` 안에 중복 정의가 남아 있지 않음 (grep 매치 1건) · snake→camel 8필드 매핑 결과가 이관 전과 동일 | unit |
 | G-N19 | **§6.5 X10 시그니처 유지** | `engine/risk.mjs` | `evaluateEntry` 시그니처가 4인자 (`candidate, price, portfolio, regimeParams`) 그대로 유지 · 5인자 호출은 코드에 없음 (grep) | unit |
-| **G-N22** | **일일손실 한도 = 가장 엄격 (7회차 Z2 · 8회차 W1 `money:`)** | `engine/daemon.mjs:1463` | `list = [느슨(-5), 엄격(-3)]` 순서 (느슨이 배열 첫 자리) → **`-3`** (`Math.max` · §6.4 · **8회차 W1: `Math.min` 이면 `-5` 가 나와 실패해야 한다**) · 순서를 뒤집어도 `-3` · `list` 가 비면 `paramsFor` fallback 경로로 떨어지고 `strictestOf` 미호출 (§12 불변식 11). ⚠️ **이 테스트가 6회 동안 살아남은 부호 오류를 잡았다** — 회귀 축으로 반드시 남긴다 | unit |
-| **G-N23** | **`exposure_pct` 타입 계약 3곳 일치 (7회차 Z3 · `money:`)** | `0016` · `strategyFile.ts` · `apply-plan.mjs` | GUI `validateMapping` 에 `50.5` → `ok: false` (`Number.isInteger`) · **`loadSettings` 는 `50.5` 를 그대로 반환하고 stderr 1건만 남긴다** (10회차 U2 · ⚠️ **기본값 100 으로 되돌리면 실패해야 한다** — 그것이 9회차 `money:` 결함이었다 · 11회차 T2 정정) · **`build-plan` 도 세탁하지 않는다** (T1-a) · apply-plan `intIn(0,100)` 이 `50.5` → **exit 1** (계획 저장 안 됨). **⚠️ DB 는 방어축이 아니다** — Postgres `int` 컬럼은 `50.5` 를 **반올림해 조용히 저장**한다 (8회차 정정 · 7회차의 "절삭/거부" 는 틀렸다). **네 곳 중 실효 방어는 GUI·loadSettings·apply-plan 셋이다** | sql + unit |
+| **G-N22** | **일일손실 한도 = 가장 엄격 (7회차 Z2 · 8회차 W1 `money:`)** | `engine/daemon.mjs:1445` | `list = [느슨(-5), 엄격(-3)]` 순서 (느슨이 배열 첫 자리) → **`-3`** (`Math.max` · §6.4 · **8회차 W1: `Math.min` 이면 `-5` 가 나와 실패해야 한다**) · 순서를 뒤집어도 `-3` · `list` 가 비면 `paramsFor` fallback 경로로 떨어지고 `strictestOf` 미호출 (§12 불변식 11). ⚠️ **이 테스트가 6회 동안 살아남은 부호 오류를 잡았다** — 회귀 축으로 반드시 남긴다 | unit |
+| **G-N23** | **`exposure_pct` 타입 계약 3곳 일치 (7회차 Z3 · `money:`)** | `0017` · `strategyFile.ts` · `apply-plan.mjs` | GUI `validateMapping` 에 `50.5` → `ok: false` (`Number.isInteger`) · **`loadSettings` 는 `50.5` 를 그대로 반환하고 stderr 1건만 남긴다** (10회차 U2 · ⚠️ **기본값 100 으로 되돌리면 실패해야 한다** — 그것이 9회차 `money:` 결함이었다 · 11회차 T2 정정) · **`build-plan` 도 세탁하지 않는다** (T1-a) · apply-plan `intIn(0,100)` 이 `50.5` → **exit 1** (계획 저장 안 됨). **⚠️ DB 는 방어축이 아니다** — Postgres `int` 컬럼은 `50.5` 를 **반올림해 조용히 저장**한다 (8회차 정정 · 7회차의 "절삭/거부" 는 틀렸다). **네 곳 중 실효 방어는 GUI·loadSettings·apply-plan 셋이다** | sql + unit |
 
 ### 15.2 드라이런 시나리오
 
@@ -2055,7 +2107,7 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 6. 신규 진입 0 확인 (다른 게이트도 걸리지만 이 fallback 이 첫 게이트)
 
 **시나리오 G: 코어 상수 시딩 부재 (3회차 D5·D6 회귀 방지)**
-1. `0016` 마이그레이션에서 `core-monthly-factor` 시딩 조항을 임시 제거 (수동 실험)
+1. `0017` 마이그레이션에서 `core-monthly-factor` 시딩 조항을 임시 제거 (수동 실험)
 2. ③ 이 코어 후보에 상수 심음 · `apply-plan` §8.2 FK 검증
 3. → exit 1 · 에러: `strategies 에 없음: core-monthly-factor`
 4. 이 시나리오가 통과해서는 안 됨을 확인하고 시딩 조항 복원 · 재실행 시 통과
@@ -2087,8 +2139,8 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 ### 15.3 실운영 통과 조건
 
 - ⑤ 착수 전 데몬 24시간 드라이런 정상 (사용자 파티션)
-- G-N1~G-N25b (하위 항목 포함 · **실측 56개**) 전부 ✅.
-  > **⚠️ 총계는 세어서 적는다 (9회차 P3 · 10회차 Q3 · 11회차 재산정).** 7회차 "44" · 8회차 "43" · 9회차 "50/52" · 10회차 이력 "52" 는 **전부 증감만 더한 값이었고 틀렸다** (8·9·10회차 리뷰가 세 번 연속 지적했다). **§15.1 표의 데이터 행 58 − 취소 표기 2 (`~~G-N7~~` · `G-N9c`) = 56.** 종결 요건이 숫자로 검증 가능해야 하므로 **표를 고칠 때마다 다시 센다** — `awk '/^\| ID \| 검증 대상/,/^### 15.2/' <파일> | grep -cE "^\| \*?\*?~?~?G-N"` 에서 취소 2건을 뺀다. **동어반복 방지 축은 G-N21 의 `T3·T4·T5 = strat-b` 단언과 G-N22 의 `-3` 단언 둘이다** — 전자는 정원 없는 구현을, 후자는 `Math.min` 부호 오류를 실제로 실패시킨다 (③ 이 G-M35·G-M44 로 쓴 방식). **G-N9·G-N9e·G-N9f·G-N10·G-N18 은 ④ 신설분이 아니라 ② 구현의 회귀 테스트다** (6회차 Y3·Y4) — ④ 개정 후에도 통과해야 한다는 뜻이지, ④ 가 그 코드를 쓴다는 뜻이 아니다.
+- G-N1~G-N25c (하위 항목 포함 · **실측 57개** · 13회차 유지) 전부 ✅.
+  > **⚠️ 총계는 세어서 적는다 (9회차 P3 · 10회차 Q3 · 11회차 재산정 · 12회차 재산정 · **13회차 유지**).** 7회차 "44" · 8회차 "43" · 9회차 "50/52" · 10회차 이력 "52" 는 **전부 증감만 더한 값이었고 틀렸다** (8·9·10회차 리뷰가 세 번 연속 지적했다). **13회차 시점: §15.1 표의 데이터 행 59 − 취소 표기 2 (`~~G-N7~~` · `G-N9c`) = 57.** 13회차는 문서 잔재 정정만 이라 총계 무관 (신설 0 · 삭제 0 · 12회차 값 그대로). 종결 요건이 숫자로 검증 가능해야 하므로 **표를 고칠 때마다 다시 센다** — `awk '/^\| ID \| 검증 대상/,/^### 15.2/' <파일> | grep -cE "^\| \*?\*?~?~?G-N"` 에서 취소 2건을 뺀다. **동어반복 방지 축은 G-N21 의 `T3·T4·T5 = strat-b` 단언과 G-N22 의 `-3` 단언 둘이다** — 전자는 정원 없는 구현을, 후자는 `Math.min` 부호 오류를 실제로 실패시킨다 (③ 이 G-M35·G-M44 로 쓴 방식). **12회차 신설: G-N25c 는 §4.2 를 뒤집는 구현을 실제로 실패시킨다** (스냅샷 값 조사). **G-N9·G-N9e·G-N9f·G-N10·G-N18 은 ④ 신설분이 아니라 ② 구현의 회귀 테스트다** (6회차 Y3·Y4) — ④ 개정 후에도 통과해야 한다는 뜻이지, ④ 가 그 코드를 쓴다는 뜻이 아니다.
 - `supabase-selftest.mjs` 통과 · **`schema_version` 은 올리지 않음** (개정 이력 C1 참조 · `postgres_changes` 3종 유지)
 - 옛 포지션 시나리오 (§11B) 3종 전부 정상 · **rollover 시나리오 (G-N16~G-N16e) 전부 정상**
 
@@ -2096,7 +2148,54 @@ if (pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
 
 ## 16. 리뷰어에게
 
-### 11회차 필수 확인 (이번 개정 초점)
+### 13회차 필수 확인 (이번 개정 초점)
+
+**12회차 리뷰 판정 인용:** *"정정 후 리뷰 없이 구현 착수 허가"*. 이 회차가 지목한 C1·C2 는 매매 로직 축이 아니라 문서 잔재 정정 (파일명·라인번호 대체) 이라 별도 리뷰 없이 진행 가능 판정.
+
+**13회차가 반영한 것:**
+- **C1 (마이그레이션 파일명 잔재 6곳)** — `0016_multi_strategy_settings` → **`0017_multi_strategy_settings`**. 지점: §1.5·§11.1 DB 배열 컬럼·§12 불변식 17·§15.1 G-N11c·G-N14·§15.2 시나리오 G. 실측 근거: `supabase/migrations/0017_multi_strategy_settings.sql` 신설 완료 · `0016_monthly_track.sql` ③ 점유.
+- **C2 (옛 라인번호 잔재 6곳 + 근거 인용 2곳)** — `:1463`→**`:1445`** · `:1464~1466`→**`:1447`** · `:1467~1476`→**`:1449~1458`** · `:1478`→**`:1460`** (실측 근거: `strategyToParams` 이관 후 함수 삭제로 위로 올라감). `daemon.mjs:405`→**`state.mjs:132`** (allow_new_entry 소유주 이동). `daemon.mjs:1423`→**`daemon.mjs:1405`** (loadStrategies 기동 1회 로드 자리).
+- **grep 자체 발견 5자리** — §6.4 코드주석 (라인 827·829) · §6.1 코드주석 (라인 1155~1156) · §12 불변식 3c (라인 1907) · §16 유지 확인 §6.4 항목 (라인 2429) · §11.6 층 1 근거 (라인 1876) 전부 정정.
+
+**착수 시 실행한 grep (11회차 규율 ②번 실효 검증 겸):**
+```
+grep -rn ":1463\|:1464~1466\|:1467~1476\|:1478\|daemon\.mjs:405\|daemon\.mjs:1423\|0016_multi_strategy_settings\|마이그레이션.*`0016`\|`0016`.*마이그레이션" docs/WORK-2026-08-30-strategy-engine-04-multi-strategy.md
+```
+
+**개정 규율 ②번 위반 재발 방지 (13회차 신설 조항):** *"라인번호·파일명·함수명 갱신 시 다음 세 축을 반드시 별도 grep 한다: ① 파일명 · ② 함수명 · ③ 라인번호."* 문단명 목록 (§14·§15.1·§12·§16) 만으로는 부족하다는 것이 12회차의 교훈. 개정 이력 13회차 항목에 명시.
+
+**⚠️ 확인 지점:**
+- **회귀 0건.** 12회차 확정 조항 (안 A 근거 · G-N25b/G-N25c 성공조건 분리 · §6.3 두 층 방어 표 · §8.4 대칭 단락) 이 뒤집힌 곳 없음. 11회차 이전 승인 항목 (T1~T4·U1~U3) 도 유지.
+- **총계 유지 (G-N: 57).** 신설 0 · 삭제 0. 세는 명령 §15.3.
+- **매매 로직 축 신설 0건.** mechanical 대체만이라 별도 리뷰 없이 구현 착수 가능 판정 재확인. **남는 실질 결함이 없다면 구현 착수 허가 확정**을 명시해 달라.
+
+### 12회차 필수 확인 (이전 개정 · 보존)
+
+**11회차 리뷰가 실측으로 확인한 것 (재확인 불필요):**
+- **T1 세 지점 chain 실효** (§4.2 `intOrKeep` · §6.3 `Number(...) || 0` 세탁 제거 · §8.4 `intIn`) — 하나라도 값을 "고치면" 나머지 둘이 무의미. 이 chain 을 뒤집는 결함은 12회차에 만들지 않았다.
+- **T2 G-N23 성공조건 정정** (50.5 그대로 반환 + stderr + apply-plan exit 1).
+- **T3 §4.2 8회차 옛 주석 삭제** (남은 주석이 한 방향만 말한다).
+- **T4 §7.4b 교차참조 3곳** (§6.5·§7.4 본문·코드블록) — U3 게이트가 §7.4 만 읽어도 빠지지 않는다.
+- **개정 규율 ②번** (절 고치면 참조 지점 grep · 매번 볼 네 곳: §14·§15.1·§12·§16) 명시.
+
+**⚠️ 이번 회차의 무게중심은 T2 (G-N25b 성공조건 상충) 하나다.** T1 (문서·실측 어긋남) 은 규율 ①번의 실효 문제이고 매매 로직을 만들지 않는다.
+
+**병행 트랙 실측 (2026-09-02 · 착수 시 재확인 필수):**
+- `engine/state.mjs:122 export function strategyToParams` · `engine/daemon.mjs:76 import` · `:404` 소비자 · daemon.mjs 안 중복 정의 0건
+- `supabase/migrations/0017_multi_strategy_settings.sql` 신설 완료 (0016 은 ③)
+- `scripts/seed-strategies.mjs:74~75 'core-monthly-factor': { ... }` 시딩 완료
+
+**차단 2건 반영 확인 지점:**
+- **T1 (개정 규율 ①번 실효)** — §14 배정표 세 행 (`strategyToParams` 이관 · 마이그레이션 · seed 시딩) 이 **"완료 · 실측 라인"** 로 재작성됐는가? 마이그레이션 파일명이 §3.2·§14 둘 다 **`0017`** 인가? 개정 이력 12회차 항목이 실측 인용을 담고 있는가? **12회차의 신규 인용이 전부 grep 매치 후에 심어졌는가** (§14 3행·§6.3 표 6열·§8.4 한 단락·G-N25c 성공조건 6단계 경로)?
+- **T2 (G-N25b 상충 · `bug:`)** — §15.1 G-N25b 성공조건이 **수치 케이스만** 담는가 (`"150"`·`150`·`150.5` 세 경계 apply-plan exit 1)? G-N25c 신설이 **비수치 케이스** (`"abc"`·`null`·`{}`) 를 다루고, **apply-plan exit 0 + risk.mjs 상한 0 = 진입 없음** 을 성공조건으로 잡는가? §6.3 "두 층 방어" 표가 세 손상 유형 (수치 · 비수치 · 부재) 을 각각 잡는가? §8.4 에 *"비수치는 §6.3 이 이미 접었다"* 한 단락이 있는가?
+
+**⚠️ 이번 회차에 특히 봐 달라는 것:**
+- **안 A (성공조건 축소) 가 옳은 방향인가.** 대안 안 B (`build-plan.mjs:499` 를 fail-closed 로 강제) 는 11회차가 확정한 "T1 은 세 지점 chain 이다" 를 뒤집는다. **§6.3 두 층 방어 근거 3개 (ⓐ ⓑ ⓒ) 가 성립하는가**? 특히 ⓑ 의 "다른 필드의 `Number.isFinite` 접기도 전수 grep 정정 대상" 이 사실인가 (`build-plan.mjs` 다른 자리에 같은 접기 패턴이 몇 곳 있는가)?
+- **G-N25c 가 결함 되살리기를 실제로 실패시키는가.** 성공조건이 "§4.2 를 뒤집어 손상값을 기본값 5 로 되돌리는 구현" 을 잡는 축과 "§6.3 접기를 throw 로 바꾸는 구현" 을 잡는 축 둘 다를 담아야 한다.
+- **12회차가 새로 만든 결함이 없는가.** §6.3 표 · G-N25c · §8.4 대칭 한 단락 · §14 재작성 3행 · §3.2 파일명 정정은 전부 이번 회차 신설분이다.
+- **승인 가능한 상태인가.** 12회차다. 차단 추이 6·6·7·14·3·6·4·2·3·4·**?**. 남으면 목록을, 남지 않으면 **승인 + 구현 전면 착수 허가** 를 명시해 달라.
+
+### 11회차 필수 확인 (이전 개정 · 보존)
 
 **10회차 리뷰가 실측으로 승인한 것 (재확인 불필요):**
 - **U2 방향 옳다** — 폭발 반경 우려 불성립 (`settings.<regime>_*` 는 전역 파라미터라 손상되면 애초에 옳은 계획이 없다) · **카톡 승격 불필요** (stderr 가 `gui/main/daemonControl.ts:528~535` → `:432 readLogTail` · `premarket.ts:182~185` 로 **이미 GUI 화면에 뜬다**)
@@ -2359,7 +2458,7 @@ GUI 가 편집하는 전략별 `allow_new_entry` 정지 스위치가 **다전략
 
 - **§5.2 결정론적 규칙** — `list` 순서가 사용자 GUI 편집 순서와 정확히 정합하는가? 중복 제거 후에도 첫 등장 순서가 유지되는가?
 - **§6.3 합산 규칙 (✅ 7회차 Z1 이 답했다)** — ~~전략별 `max_positions` 를 **참고값**으로 두는 결정이 사용자 의도와 맞나?~~ → **참고값이 아니라 실효 정원이다.** 7회차 Z1 이 `assignByPriority` 의 `left` Map 으로 집행하게 바꿨고, 그것이 없으면 배열 2번째 이후 전략이 매매에 도달하지 않는다 (6회차 리뷰 차단 1). 남은 확인: 국면 상한과 전략 정원의 **축 분리** (§6.3 표 · 10회차 Q8) 가 명확한가 · **실효 부등식** (`Σ(list[0..n-2]) < 국면 상한`) 경고가 두 축의 상호작용을 사용자에게 보이는가?
-- **§6.4 `maxDailyLossPct` 가장 엄격 + 경로 불변식 (C6 · ✅ 8회차 W1 이 답했다)** — ~~`Math.min` 이 음수 값의 최솟값을 취하는데 (-5 vs -3 → -5), 이것이 "가장 엄격" 인가?~~ → **아니다. `Math.max` 가 맞다.** 이 질문이 **2회차부터 7회차까지 빈칸으로 남아 `money:` 결함이 6회를 관통했다** (8회차 W1 · 실측 `risk.mjs:247` 이 이미 답을 갖고 있었다). **유지 확인 항목을 빈칸으로 넘기지 않는다** — 이 줄이 그 교훈의 기록이다. 남은 확인: `list.length > 0` 보장 지점(`daemon.mjs:1463`)이 실제 호출 그래프와 정합하는가?
+- **§6.4 `maxDailyLossPct` 가장 엄격 + 경로 불변식 (C6 · ✅ 8회차 W1 이 답했다)** — ~~`Math.min` 이 음수 값의 최솟값을 취하는데 (-5 vs -3 → -5), 이것이 "가장 엄격" 인가?~~ → **아니다. `Math.max` 가 맞다.** 이 질문이 **2회차부터 7회차까지 빈칸으로 남아 `money:` 결함이 6회를 관통했다** (8회차 W1 · 실측 `risk.mjs:247` 이 이미 답을 갖고 있었다). **유지 확인 항목을 빈칸으로 넘기지 않는다** — 이 줄이 그 교훈의 기록이다. 남은 확인: `list.length > 0` 보장 지점(`daemon.mjs:1445`)이 실제 호출 그래프와 정합하는가?
 - **§7.5 `daemon.mjs:666` 개정 (C6 · 6회차 Y7 로 근거 교체)** — `c.strategyKey === undefined` 도달 불가 근거가 이제 **실존 게이트 3층** (§7.2 배정 · `planCandidate:211~213` · `apply-plan.mjs:421~423`) 이다. 셋 중 하나라도 뚫리는 시나리오가 있는가? (5회차까지는 취소된 §7.4 하나에 의존하고 있었다)
 - **§8.2 fail-closed (C3 반영)** — `strategies` 로드 실패 시 exit 1 이 부팅 초 첫 실행에서 사용자 경험을 어떻게 깨는가? `state/strategies.json` 이 미러로 채워지는 시점이 build-plan 호출 이전인지 실측.
 - **§10 GUI** — `StrategiesView` 확장이 웹 대칭 규약 (CLAUDE.md "GUI 는 웹의 상위집합") 을 위반하지 않는가? 편집 UI 는 GUI 전용이지만 조회는 웹에도 필요.
@@ -2406,19 +2505,19 @@ GUI 가 편집하는 전략별 `allow_new_entry` 정지 스위치가 **다전략
 
 1. ~~5~9회차 리뷰·개정~~ **완료** (5회차 차단 3 §19 · 6회차 6 §20 · 7회차 4 §21 · 8회차 2 §22 · **9회차 3 §23**)
 2. ~~`trading-planner` 10회차 개정~~ **완료 (2026-09-02 · 이 문서)**
-3. **`code-reviewer` 11회차 리뷰** — 다음 작업. §16 "11회차 필수 확인" 부터 본다. 초점은 **T1 (`max_positions` 상한 검증) 이 마지막 세탁 지점인가** — `settings` 값이 매매 파라미터가 되기까지의 변환을 전수로 따라간다 — 와 **개정 규율 ②번(참조 지점 전수 grep) 이 실효를 갖는가**.
+3. **13회차 정정 완료 · 리뷰 없이 구현 착수 허가 (12회차 리뷰 판정 인용).** 12회차가 지목한 C1·C2 는 매매 로직 축이 아니라 문서 잔재 정정 (파일명·라인번호 대체) 이라 별도 리뷰 없이 진행 가능 판정. §16 "13회차 필수 확인" 이 이 판정의 확정 여부를 리뷰어에게 넘긴다.
 
-   **⚠️ 구현은 병행 착수 가능하다 (10회차 리뷰 판정).** `trading-engineer` 는 **§14 선행 3건**부터 시작해도 된다 — `strategyToParams` → `engine/state.mjs` 이관·export · 마이그레이션 `0016` · `seed-strategies.mjs` 코어 상수 시딩. **이 셋은 남은 차단 어디에도 걸리지 않는다.** `loadSettings`·`assignByPriority`·§7.4b·§8.4 는 11회차 승인 후에 손댄다.
-4. 승인되면 `trading-engineer` 가 §14 배정대로 구현 — **순서:**
-   - **(선행) `strategyToParams` → `engine/state.mjs` 이관·export** (6회차 Y1)
-   - DB 마이그레이션 `0016` — `<regime>_exposure_pct` 는 **`int`** (7회차 Z3) · X6 CHECK · R-5 default + `seed-strategies.mjs::STRATEGIES` 에 `core-monthly-factor` 시딩 (X7)
+   **⚠️ 구현은 병행 착수 가능하다 (10회차 리뷰 판정 · 12·13회차 유지).** **§14 선행 3건 (`strategyToParams` 이관 · 마이그레이션 `0017` · seed 시딩) 은 12회차 시점 전부 완료 상태**다 (병행 트랙). 남은 착수 대상은 `loadSettings` 확장 · `assignByPriority` 신설 · §7.4b 게이트 신설 · §8.4 `intIn` 신설 넷이고 리뷰 없이 구현 착수 허가 확정 후 손댄다.
+4. 승인되면 `trading-engineer` 가 §14 배정대로 구현 — **순서 (13회차 시점 · 선행 3건 완료됨):**
+   - ~~**(선행) `strategyToParams` → `engine/state.mjs` 이관·export**~~ **완료** (12회차 실측)
+   - ~~DB 마이그레이션 `0017`~~ **완료** (12회차 실측) · `<regime>_exposure_pct` 는 **`int`** (7회차 Z3) · X6 CHECK · R-5 default 확인 필요 · ~~`seed-strategies.mjs::STRATEGIES` 에 `core-monthly-factor` 시딩 (X7)~~ **완료** (12회차 실측)
    - `engine/state.mjs` — `resolveActiveStrategies` 신설 (§5 · **인자명 `regimeData` 객체** · 10회차 U1) · **`loadSettings` 는 부재만 승계하고 손상값은 고치지 않는다** (10회차 U2 · `money:` · **clamp 금지 · 기본값 복귀도 금지** · stderr + apply-plan 거부)
-   - `engine/daemon.mjs` — `currentRegimeParams` 개정 (§6.1 · fallback `maxPositions: 0` · `maxDailyLossPct` 반환 삭제) · **`:1463` 일일손실 원천 복수화 + `strictestOf` 는 `Math.max`** (8회차 W1 · `money:`) · **§7.4b 후보 루프 전략별 정지 게이트 신설** (10회차 U3 · `order:` · `strategies?.[c.strategyKey]?.allow_new_entry === false` → `continue`)
+   - `engine/daemon.mjs` — `currentRegimeParams` 개정 (§6.1 · fallback `maxPositions: 0` · `maxDailyLossPct` 반환 삭제) · **`:1445` 일일손실 원천 복수화 + `strictestOf` 는 `Math.max`** (8회차 W1 · `money:`) · **§7.4b 후보 루프 전략별 정지 게이트 신설** (10회차 U3 · `order:` · `strategies?.[c.strategyKey]?.allow_new_entry === false` → `continue`)
    - `scripts/build-plan.mjs` — `strategyEligible` (**`active`·`allow_new_entry` 둘 다 거른다** · 9회차 V2 · `order:`) + `assignByPriority` 정원 소진 (Z1) · **`regimeData`(객체)/`regime`(문자열) 구분** (8회차 W2) · **실효 부등식 경고 — n전략 일반화 · stderr (`warnings[]` 아님)** (8회차 W3 · 9회차 P5) · `:617~623` 단수 호출 교체 + `strategies` 지역 바인딩 · 호출부 `:886~897` 두 인자 · `computeCapitalPlan` 인자 2개·산식 1줄 (Y4)
    - `scripts/apply-plan.mjs` — §8.1 · §8.2 FK · §8.3 `unsetFallback` 분기 (`expOk` 게이트) **세 곳. 그 외는 신설 금지 (Y3)**
    - `scripts/rollover-lines.mjs` §11 — ⚠️ **`:131` 삭제 금지** (Z4) · 새틀라이트만 · `params.` 매치 4곳만
 5. `dashboard-designer` — GUI `StrategiesView` 확장 (`exposure_pct` 0~100 정수 · **실효 부등식 경고 카드** · §10.3 항목 5 · 9회차 P2 로 조항이 실제로 신설됐다 · 저장은 막지 않는다). **`frontend/` 변경은 0줄이다** (§10.6 · 백로그 Z-1).
-6. `test-gate.mjs` G-N1~G-N25b (하위 포함 · **실측 56개** · 11회차 재산정) 전부 통과 · 드라이런 시나리오 10종 (A~I + C-2) 전부 통과
+6. `test-gate.mjs` G-N1~G-N25c (하위 포함 · **실측 57개** · 12회차 재산정) 전부 통과 · 드라이런 시나리오 10종 (A~I + C-2) 전부 통과
 7. 데몬 24시간 드라이런 → **rollover 회귀 시나리오 (§15.2 E·H·I) 실측 확인** → 통과 시 사용자 승인 → ⑤ 착수
 
 **⑤ 착수 전제:** ④ 승인 · 데몬 24시간 통과 · GUI 편집 정상 실측 · 옛 포지션 시나리오 (§11B) 3종 모두 통과 · **rollover 층 1·층 2·손절 상향 규약 전부 정상**.

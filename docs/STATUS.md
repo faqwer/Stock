@@ -65,29 +65,34 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ④ 다전략 구조 — **11회차 개정 완료 · 리뷰 대기 · 구현 병행 착수 가능** (2026-09-02)
+### 스펙 ④ 다전략 구조 — **13회차 개정 완료 · 리뷰 없이 구현 착수 허가 · §14 선행 3건 구현 완료** (2026-09-03)
 
-스펙 [`WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md). **회차별 리뷰 원문은 스펙 §18~§24 · 개정 내역은 스펙 "개정 이력" 이 소유한다** — 여기서 되풀이하지 않는다.
+스펙 [`WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md). **회차별 리뷰 원문은 스펙 §18~§26 · 개정 내역은 스펙 "개정 이력" 이 소유한다** — 여기서 되풀이하지 않는다.
 
-**차단 추이:** 1~3회차 6·6·7 → 4회차 **14** → 5회차 3 → 6회차 6 → 7회차 4 → 8회차 2 → 9회차 3 → 10회차 4. 4회차 급증의 원인은 **②·③ 이 구현 0줄이라 ④ 가 존재하지 않는 코드 위에 얹혀 있던 것**이었고, ②·③ 구현 후 실측이 가능해지며 정리됐다.
+**차단 추이:** 1~3회차 6·6·7 → 4회차 **14** → 5회차 3 → 6회차 6 → 7회차 4 → 8회차 2 → 9회차 3 → 10회차 4 → 11회차 2 → 12회차 **2(문서 잔재만)** → 13회차 정정 완료. 4회차 급증의 원인은 **②·③ 이 구현 0줄이라 ④ 가 존재하지 않는 코드 위에 얹혀 있던 것**이었고, ②·③ 구현 후 실측이 가능해지며 정리됐다.
 
-**지금 상태 (11회차 후):**
-- **리뷰 대기** — `code-reviewer` 11회차. 초점은 **T1(`max_positions` 상한 검증)이 마지막 세탁 지점인가**(설정값이 매매 파라미터가 되기까지의 변환 전수 추적)와 **개정 규율 ②번이 실효를 갖는가**. 테스트 G-N1~G-N25b (**56개**).
-- **구현 병행 가능** (10회차 리뷰 판정) — `trading-engineer` 가 **§14 선행 3건**부터: `strategyToParams` → `engine/state.mjs` 이관·export · 마이그레이션 `0016` · `seed-strategies.mjs` 코어 상수 시딩. **남은 차단 어디에도 걸리지 않는다.** `loadSettings`·`assignByPriority`·§7.4b·§8.4 는 승인 후.
+**지금 상태 (13회차 후):**
+- **리뷰 없이 구현 착수 허가** — 12회차 리뷰 판정 *"정정 후 리뷰 없이 구현 착수 허가"*. 13회차가 C1(마이그레이션 파일명 `0016`→`0017` 잔재 6곳)·C2(옛 라인번호 `:1463`→`:1445` 계열 6곳 + 병행 트랙 여파 `:405`→`state.mjs:132`·`:1423`→`:1405`) 를 실측 대체값으로 정정. **매매 로직 신설 없음** — mechanical 대체만.
+- **§14 선행 3건 구현 완료** (2026-09-02 · 병행 트랙 · 미커밋):
+  - `strategyToParams` 를 `engine/daemon.mjs:395` → `engine/state.mjs:122` 로 이관 + `export` · `daemon.mjs:76` import · 소비자 `:404` 그대로. 사본 0건.
+  - `supabase/migrations/0017_multi_strategy_settings.sql` 신설(스펙 §3.3 · `exposure_pct` int · coalesce array_length CHECK · FK 트리거 · `core-monthly-factor` 시딩 · `schema_version` 미상향). **파일명 정정: `0016_monthly_track.sql` 이 ③ 점유라 `0017` 로 밀림** (§3.2 재실측 조항 근거).
+  - `scripts/seed-strategies.mjs::STRATEGIES` 에 `core-monthly-factor` 시딩 (마이그레이션 7절 값과 정확 일치).
+- **남은 구현:** `loadSettings` 확장(§4.2) · `resolveActiveStrategies`(§5) · `currentRegimeParams` 개정 + `daemon.mjs:1445` 일일손실 원천 복수화 + §7.4b tick 정지 게이트(§6.1·§6.4·§7.4b) · `strategyEligible` + `assignByPriority` 정원 소진(§7.2) · `computeCapitalPlan` 인자 2개·산식 1줄(§6.2·§6.3) · apply-plan §8.1·§8.2 FK·§8.3 unsetFallback·§8.4 intIn · `rollover-lines.mjs` 새틀라이트 전략 보존(§11) · `notifyKakaoBlock` wrapper · GUI `StrategiesView` 확장(dashboard-designer 축).
 
-**④ 의 최종 산출물:** 스키마 복수화(`<regime>_strategy_keys` 배열 + `_max_positions` + `_exposure_pct`) · `resolveActiveStrategies` · **`strategyEligible` + 전략별 정원 소진 배정** · `computeCapitalPlan` 인자 2개 · apply-plan 4곳 · `daemon.mjs:1463` 일일손실 복수화 + **§7.4b 정지 게이트** · rollover 새틀라이트 전략 보존 · GUI 편집 화면. **`frontend/` 는 0줄**(미러가 배열을 push 하지 않아 웹은 배열을 못 본다 — 백로그 **Z-1** · 표시 축 · 매매 무관).
+**④ 의 최종 산출물:** 스키마 복수화(`<regime>_strategy_keys` 배열 + `_max_positions` + `_exposure_pct`) · `resolveActiveStrategies` · **`strategyEligible` + 전략별 정원 소진 배정** · `computeCapitalPlan` 인자 2개 · apply-plan 4곳 · `daemon.mjs:1445` 일일손실 복수화 + **§7.4b 정지 게이트** · rollover 새틀라이트 전략 보존 · GUI 편집 화면. **`frontend/` 는 0줄**(미러가 배열을 push 하지 않아 웹은 배열을 못 본다 — 백로그 **Z-1** · 표시 축 · 매매 무관).
 
-**11회차를 지나며 확정된 것 (재추론 금지):**
+**13회차를 지나며 확정된 것 (재추론 금지):**
 - **배정 축은 전략별 정원 소진이다** (2026-09-02 사용자 결정). 술어 `strategyEligible` 은 후보를 보지 않고 **전략 적격성만** 판정하며, 후보를 전략에 나누는 것은 `left` Map 의 정원이다. 후보 의존 조건은 ⑤·백로그 W-2 소유. **실효 조건은 부등식 하나** — `Σ(list[0..n-2].max_positions) < <regime>_max_positions`.
 - **전략별 정지(`allow_new_entry`)는 두 축이 다 있어야 성립한다** — §7.2 배정(장전) + §7.4b tick(편성 후에 껐을 때). 국면 단위 OR 집계로는 어느 쪽도 안 잡힌다.
 - **`strictestOf` 는 `Math.max` 다** (음수 필드 전용). 스펙이 2~7회차에 `Math.min` 으로 적어 왔고, 실측 `risk.mjs:247` 이 이미 답을 갖고 있었다.
-- **손상된 설정값은 고치지 않는다** — 부재만 승계하고, 손상은 마지막 게이트가 거부한다. 세 지점(`loadSettings`·`build-plan:655`·`apply-plan intIn`) 중 하나라도 고치면 나머지가 무의미해진다.
+- **손상된 설정값은 두 층으로 방어된다** (12회차 안 A 채택). **수치 손상**(`"150"`·`150.5`) 은 `apply-plan intIn(0,100)` 이 exit 1. **비수치 손상**(`"abc"`·`null`·`{}`) 은 `computeCapitalPlan:499` 접기가 0 으로 접어 `risk.mjs:320` 상한 0 = 진입 없음(안전 방향). **부재**는 기본값 승계. 세 지점(`loadSettings`·`build-plan:655`·`apply-plan intIn`) 중 하나라도 수치 손상을 "고치면" 세탁 chain 이 뚫린다.
 
 **이 트랙이 남긴 절차 교훈 (CLAUDE.md 함정 섹션에 반영):**
 - **테스트가 결함을 되살리는 구현을 요구할 수 있다** — G-N23 성공조건이 본문과 정반대로 남아 있었다.
-- **절을 고치면 그 절을 가리키는 곳을 함께 grep 한다** — 8·9·10회차가 **세 회차 연속** 이 패턴으로 차단을 받아 스펙 "개정 규율" 에 ②번으로 못박았다(매번 볼 네 곳: §14 배정표 · §15.1 테스트 표 · §12 불변식 · §16 유지 확인).
+- **절을 고치면 그 절을 가리키는 곳을 함께 grep 한다** — 8·9·10·**12**회차가 이 패턴으로 차단을 받아 스펙 "개정 규율" 에 ②번으로 못박았다(매번 볼 네 곳: §14 배정표 · §15.1 테스트 표 · §12 불변식 · §16 유지 확인). **13회차 확장:** 파일명·함수명·라인번호 세 축을 별도 grep(문단명 목록만으로는 부족).
 - **§16 "유지 확인" 을 빈칸으로 넘기지 않는다** — `Math.min` 질문이 2회차부터 미답으로 남아 `money:` 결함이 6회차를 관통했다.
-- **총계는 세어서 적는다** — 테스트 개수를 7·8·9·10회차가 증감만 더해 전부 틀렸다(44·43·50/52 → 실측 56).
+- **총계는 세어서 적는다** — 테스트 개수를 7·8·9·10회차가 증감만 더해 전부 틀렸다(44·43·50/52 → 실측 57 · 12회차 재산정).
+- **병행 트랙과 리뷰 타이밍이 겹치면 스펙이 실측보다 뒤에 남는다** — 11회차 리뷰 진행 중 §14 선행 3건이 완료돼 12회차가 C1(문서 실측 어긋남) 을 안았다. 병행 트랙 착수 결정 시 스펙 갱신 회차를 예비해 둔다.
 ---
 
 ### 스펙 ③ 월간 트랙 — **종결 · 리뷰 3회차 차단 0 통과** (2026-09-01 · `9d8986f` + `ecf45e1`)

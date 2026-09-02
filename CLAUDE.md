@@ -1,9 +1,9 @@
 # CLAUDE.md
 
-> **다음 작업: 스펙 ④ 다전략 구조 — 11회차 리뷰 + 구현 선행 3건 (병행).** ②·③ 은 **전부 종결됐다**(구현·리뷰 통과·커밋·아카이브). ④ 는 **11회차 개정 완료**(2026-09-02). 차단 추이 6·6·7·14·3·6·4·2·3·**4**.
-> - **리뷰:** `code-reviewer`. **착수 전 스펙 §16 "11회차 필수 확인" 을 먼저 읽는다.** 회차별 리뷰 원문은 §18~§24 에 전부 보존돼 있다.
-> - **구현: 병행 착수 가능** (10회차 리뷰 판정). `trading-engineer` 가 **§14 선행 3건** — `strategyToParams` → `engine/state.mjs` 이관·export · 마이그레이션 `0016` · `seed-strategies.mjs` 코어 상수 시딩 — 부터 시작한다. **남은 차단 어디에도 걸리지 않는다.** `loadSettings`·`assignByPriority`·§7.4b·§8.4 는 승인 후.
-> - **④ 가 손대는 범위:** 스키마 복수화 · `resolveActiveStrategies` · `strategyEligible` + 전략별 정원 소진 배정 · `computeCapitalPlan` 인자 2개 · apply-plan 4곳 · `daemon.mjs:1463` 일일손실 복수화 + §7.4b 정지 게이트 · rollover 새틀라이트 전략 보존 · GUI 편집 화면. **`frontend/` 는 0줄**(백로그 Z-1).
+> **다음 작업: 스펙 ④ 다전략 구조 — 구현 착수 (리뷰 승인 상태).** ②·③ 은 **전부 종결됐다**(구현·리뷰 통과·커밋·아카이브). ④ 는 **13회차 개정 완료**(2026-09-03) — 12회차 리뷰 (`code-reviewer`) 판정 *"정정 후 리뷰 없이 구현 착수 허가"* 를 13회차가 채웠다. 차단 추이 6·6·7·14·3·6·4·2·3·4·2·**2(문서 잔재만)**.
+> - **§14 선행 3건 구현 완료** (2026-09-02 · 병행 트랙): `strategyToParams` 이관·export (`engine/state.mjs:122`) · `supabase/migrations/0017_multi_strategy_settings.sql` 신설(0016 은 ③ `0016_monthly_track.sql` 점유) · `seed-strategies.mjs::STRATEGIES` 에 `core-monthly-factor` 시딩. 미커밋 상태.
+> - **남은 구현:** `trading-engineer` 가 §14 배정표 순서대로 — `loadSettings` 확장(§4.2 · 부재 승계 · 손상 stderr + 흘림) → `resolveActiveStrategies` 신설(§5) → `currentRegimeParams` 개정 + `daemon.mjs:1445` 일일손실 복수화 + `§7.4b` tick 정지 게이트 → `strategyEligible` + `assignByPriority` 정원 소진(§7.2) → `computeCapitalPlan` 인자 2개(§6.2·§6.3) → apply-plan `§8.1·§8.2·§8.3·§8.4`(intIn 상한 추가) → `rollover-lines.mjs` 새틀라이트 전략 보존(§11) → `notifyKakaoBlock` wrapper → `dashboard-designer` 로 GUI `StrategiesView` 확장(§10.3). **`frontend/` 는 0줄**(백로그 Z-1).
+> - **④ 개정 규율 (11회차 신설 · 13회차 확장):** ① 인용은 grep 매치 후 심는다 · ② 절을 고치면 참조 지점을 grep 한다 (**파일명·함수명·라인번호 세 축 각각 별도 grep** — 문단명 목록만으로는 부족하다는 것이 12회차 교훈). 착수 전 스펙 §16 "13회차 필수 확인" 을 먼저 읽는다. 회차별 리뷰 원문은 §18~§26 에 전부 보존.
 > - ⚠️ **③ 이 rollover 축의 일부를 이미 닫았다**(`rollover-lines.mjs:213~215` 코어 선행 가드) — ④ 는 **새틀라이트 쪽만** 다루고 원천 교체 범위는 `params.` 매치 4곳(`:239 :246 :252 :258`)뿐이다.
 > - 스펙: [`docs/WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](docs/WORK-2026-08-30-strategy-engine-04-multi-strategy.md) · 상세 경과는 [`docs/STATUS.md`](docs/STATUS.md) · 다른 후보는 [`docs/WORK-NEXT-backlog.md`](docs/WORK-NEXT-backlog.md).
 >

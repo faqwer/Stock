@@ -66,6 +66,25 @@ export const STRATEGIES = {
     allowed_regimes: ['CORRECTION'],
     active: true,
   },
+  // ③ 소유 상수 — GUI 편집 대상 아님. `apply-plan` §8.2 FK 검증이 코어 후보를 통과시키려면
+  // 이 상수의 실체가 반드시 있어야 한다(없으면 코어 편성 전부 exit 1).
+  // 값은 마이그레이션 0017 시딩과 정확히 일치해야 한다 — 갈라지면 로컬 SSOT 와 Supabase 미러가
+  // 다른 값을 갖는다. `take_profit_1_pct`·`trailing_stop_pct` 는 CHECK(>0) 통과용 극소 양수
+  // (0006:48·50 · 코어는 embedded 값 우선이라 실질 미소비).
+  'core-monthly-factor': {
+    strategy_key: 'core-monthly-factor',
+    display_name: '월간 팩터 코어 (③ 소유 · GUI 편집 대상 아님)',
+    max_positions: 0,
+    position_size_pct: 0,
+    stop_loss_pct: -8.0,
+    take_profit_1_pct: 0.01,
+    take_profit_2_pct: null,
+    trailing_stop_pct: 0.01,
+    max_daily_loss_pct: -5.0,
+    allow_new_entry: true,
+    allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'],
+    active: true,
+  },
 }
 
 // §③-4 표. DOWNTREND 컬럼 없음 (C-3).
