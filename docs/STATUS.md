@@ -65,19 +65,29 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ④ 다전략 구조 — **5회차 개정 + 리뷰 반환 · 6회차 개정 대기** (2026-09-01)
+### 스펙 ④ 다전략 구조 — **11회차 개정 완료 · 리뷰 대기 · 구현 병행 착수 가능** (2026-09-02)
 
-스펙 [`WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md) §19 (5회차 리뷰 원문) · §18 (4회차 리뷰 원문 · 그대로 보존). **차단 수렴 처음으로 감소 방향** — 1회차 6 → 2회차 6 → 3회차 7 → 4회차 14 → **5회차 3**. 남은 3건은 전부 스펙 문서만 손보면 되는 얇은 개정.
+스펙 [`WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md). **회차별 리뷰 원문은 스펙 §18~§24 · 개정 내역은 스펙 "개정 이력" 이 소유한다** — 여기서 되풀이하지 않는다.
 
-**5회차 개정 (`trading-planner`).** 4회차의 D4 (§7.2 배정 절차 실행 불가 · 순환) · D6 (fail-open) · `stoploss:` 등급 rollover 축을 모두 열었다. **X1** — 배정 술어에서 `evaluateEntry` 를 뺐다. 새로 신설한 `matchesStrategy()` 순수 술어는 전략 사전 필터 (`active`·`allowed_regimes`·코어 배제) 만 본다. embedded 값 계산은 배정 확정 후 `planCandidate` 가 소유. `evaluateEntry` 4인자 시그니처 그대로 유지 (§6.5 확장 취소). **X5** — ② 구현 완료로 `capitalPlan.coreBudgetKRW`·`satelliteBudgetKRW` 를 필수 필드로 잠글 수 있게 됐다. 부재/음수/non-finite → exit 1. **X8 (§11 신설)** — `rolloverParamsFor()` 3층 fallback (전략 조회 → 국면 fallback + 경고 → 유효성 실패 시 기존 값 유지). 코어 가드는 ③ 이 `rollover-lines.mjs:213~215` 에 이미 심었으므로 새틀라이트만 다뤘다. `strategies` 로드 실패 시 exit 하지 않고 fallback + 카톡 (exit 하면 손절선 재배치 자체가 멈춰 갭 대응 불가). **실측 정정 다수** — `floorToTick/ceilToTick` 방향 (X2) · conviction 하드코딩 (X4) · `held` Set 이미 존재 · `apply-plan` 옵셔널 가드 이미 존재 · `seed-strategies` 의 `core_pct/satellite_pct=0` (예시 40/60 은 허구 · R-4) 등.
+**차단 추이:** 1~3회차 6·6·7 → 4회차 **14** → 5회차 3 → 6회차 6 → 7회차 4 → 8회차 2 → 9회차 3 → 10회차 4. 4회차 급증의 원인은 **②·③ 이 구현 0줄이라 ④ 가 존재하지 않는 코드 위에 얹혀 있던 것**이었고, ②·③ 구현 후 실측이 가능해지며 정리됐다.
 
-**5회차 리뷰 반환 (`code-reviewer`) — 차단 3건.** 전부 스펙 문서만 손보면 되는 소규모 개정:
-- **C1 (`bug:`)** `strategyToParams` 재사용 지시 실행 불가 — `engine/daemon.mjs:395` 함수 정의 후 **미export** 라 `build-plan.mjs`·`rollover-lines.mjs` 에서 import 시 SyntaxError. §14 배정표에 `engine/state.mjs` 이관·export 조항 추가 필요.
-- **C2 (`bug:`)** conviction 정렬 상충 — §6.2 L722 "conviction 순서 정렬" 이 §7.2 X4 "conviction 은 정렬 키가 아님 (전 후보 `MEDIUM` 하드코딩)" 과 정면 상충. §6.2 절차 1 을 "입력 순서 그대로" 로 정정.
-- **C3 (`bug?:`)** §8.3 X5 "신설" 이 실측 강한 검증을 덮어씀 — `apply-plan.mjs:274~368` `validateCapitalPlan` + L342~355 산술 정합 재계산 + L362·L467 부등식이 **이미 있다.** 스펙대로 구현하면 `unsetFallback` 분기·산술 정합 검증이 유실 위험. "신설" 대신 "실측 함수의 어느 라인이 `?? 0` fail-open 대상인지 지목" 으로 재작성.
+**지금 상태 (11회차 후):**
+- **리뷰 대기** — `code-reviewer` 11회차. 초점은 **T1(`max_positions` 상한 검증)이 마지막 세탁 지점인가**(설정값이 매매 파라미터가 되기까지의 변환 전수 추적)와 **개정 규율 ②번이 실효를 갖는가**. 테스트 G-N1~G-N25b (**56개**).
+- **구현 병행 가능** (10회차 리뷰 판정) — `trading-engineer` 가 **§14 선행 3건**부터: `strategyToParams` → `engine/state.mjs` 이관·export · 마이그레이션 `0016` · `seed-strategies.mjs` 코어 상수 시딩. **남은 차단 어디에도 걸리지 않는다.** `loadSettings`·`assignByPriority`·§7.4b·§8.4 는 승인 후.
 
-**인정된 개선점 (리뷰어):** D4 순환은 `matchesStrategy` 순수 술어로 깔끔히 풀림 · D6 fail-open 은 `?? 0` 제거 방향 정확 · §11 rollover 3층 fallback + 코어 선행 가드 존중 정확. **다음 세션에서 6회차 개정 재개** (`trading-planner`).
+**④ 의 최종 산출물:** 스키마 복수화(`<regime>_strategy_keys` 배열 + `_max_positions` + `_exposure_pct`) · `resolveActiveStrategies` · **`strategyEligible` + 전략별 정원 소진 배정** · `computeCapitalPlan` 인자 2개 · apply-plan 4곳 · `daemon.mjs:1463` 일일손실 복수화 + **§7.4b 정지 게이트** · rollover 새틀라이트 전략 보존 · GUI 편집 화면. **`frontend/` 는 0줄**(미러가 배열을 push 하지 않아 웹은 배열을 못 본다 — 백로그 **Z-1** · 표시 축 · 매매 무관).
 
+**11회차를 지나며 확정된 것 (재추론 금지):**
+- **배정 축은 전략별 정원 소진이다** (2026-09-02 사용자 결정). 술어 `strategyEligible` 은 후보를 보지 않고 **전략 적격성만** 판정하며, 후보를 전략에 나누는 것은 `left` Map 의 정원이다. 후보 의존 조건은 ⑤·백로그 W-2 소유. **실효 조건은 부등식 하나** — `Σ(list[0..n-2].max_positions) < <regime>_max_positions`.
+- **전략별 정지(`allow_new_entry`)는 두 축이 다 있어야 성립한다** — §7.2 배정(장전) + §7.4b tick(편성 후에 껐을 때). 국면 단위 OR 집계로는 어느 쪽도 안 잡힌다.
+- **`strictestOf` 는 `Math.max` 다** (음수 필드 전용). 스펙이 2~7회차에 `Math.min` 으로 적어 왔고, 실측 `risk.mjs:247` 이 이미 답을 갖고 있었다.
+- **손상된 설정값은 고치지 않는다** — 부재만 승계하고, 손상은 마지막 게이트가 거부한다. 세 지점(`loadSettings`·`build-plan:655`·`apply-plan intIn`) 중 하나라도 고치면 나머지가 무의미해진다.
+
+**이 트랙이 남긴 절차 교훈 (CLAUDE.md 함정 섹션에 반영):**
+- **테스트가 결함을 되살리는 구현을 요구할 수 있다** — G-N23 성공조건이 본문과 정반대로 남아 있었다.
+- **절을 고치면 그 절을 가리키는 곳을 함께 grep 한다** — 8·9·10회차가 **세 회차 연속** 이 패턴으로 차단을 받아 스펙 "개정 규율" 에 ②번으로 못박았다(매번 볼 네 곳: §14 배정표 · §15.1 테스트 표 · §12 불변식 · §16 유지 확인).
+- **§16 "유지 확인" 을 빈칸으로 넘기지 않는다** — `Math.min` 질문이 2회차부터 미답으로 남아 `money:` 결함이 6회차를 관통했다.
+- **총계는 세어서 적는다** — 테스트 개수를 7·8·9·10회차가 증감만 더해 전부 틀렸다(44·43·50/52 → 실측 56).
 ---
 
 ### 스펙 ③ 월간 트랙 — **종결 · 리뷰 3회차 차단 0 통과** (2026-09-01 · `9d8986f` + `ecf45e1`)
