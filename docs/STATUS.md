@@ -65,34 +65,53 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ④ 다전략 구조 — **13회차 개정 완료 · 리뷰 없이 구현 착수 허가 · §14 선행 3건 구현 완료** (2026-09-03)
+### 스펙 ④ 다전략 구조 — **종결 · 재리뷰 차단 0 통과** (2026-09-04 · `b573a1c`)
 
-스펙 [`WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md). **회차별 리뷰 원문은 스펙 §18~§26 · 개정 내역은 스펙 "개정 이력" 이 소유한다** — 여기서 되풀이하지 않는다.
+스펙 [`archive/WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](archive/WORK-2026-08-30-strategy-engine-04-multi-strategy.md).
+**회차별 리뷰 원문은 스펙 §18~§26 · 개정 내역은 스펙 "개정 이력" 이 소유한다** — 여기서 되풀이하지 않는다.
 
-**차단 추이:** 1~3회차 6·6·7 → 4회차 **14** → 5회차 3 → 6회차 6 → 7회차 4 → 8회차 2 → 9회차 3 → 10회차 4 → 11회차 2 → 12회차 **2(문서 잔재만)** → 13회차 정정 완료. 4회차 급증의 원인은 **②·③ 이 구현 0줄이라 ④ 가 존재하지 않는 코드 위에 얹혀 있던 것**이었고, ②·③ 구현 후 실측이 가능해지며 정리됐다.
+**차단 추이:** 1~3회차 6·6·7 → 4회차 **14** → 5회차 3 → 6회차 6 → 7회차 4 → 8회차 2 → 9회차 3 →
+10회차 4 → 11회차 2 → 12회차 2(문서 잔재만) → **최종 리뷰 2 → 재리뷰 0.** 4회차 급증의 원인은
+**②·③ 이 구현 0줄이라 ④ 가 존재하지 않는 코드 위에 얹혀 있던 것**이었고, ②·③ 구현 후 실측이
+가능해지며 정리됐다. **18회차까지 갔다 — 이 리포에서 가장 긴 개정 트랙이다.**
 
-**지금 상태 (13회차 후):**
-- **리뷰 없이 구현 착수 허가** — 12회차 리뷰 판정 *"정정 후 리뷰 없이 구현 착수 허가"*. 13회차가 C1(마이그레이션 파일명 `0016`→`0017` 잔재 6곳)·C2(옛 라인번호 `:1463`→`:1445` 계열 6곳 + 병행 트랙 여파 `:405`→`state.mjs:132`·`:1423`→`:1405`) 를 실측 대체값으로 정정. **매매 로직 신설 없음** — mechanical 대체만.
-- **§14 선행 3건 구현 완료** (2026-09-02 · 병행 트랙 · 미커밋):
-  - `strategyToParams` 를 `engine/daemon.mjs:395` → `engine/state.mjs:122` 로 이관 + `export` · `daemon.mjs:76` import · 소비자 `:404` 그대로. 사본 0건.
-  - `supabase/migrations/0017_multi_strategy_settings.sql` 신설(스펙 §3.3 · `exposure_pct` int · coalesce array_length CHECK · FK 트리거 · `core-monthly-factor` 시딩 · `schema_version` 미상향). **파일명 정정: `0016_monthly_track.sql` 이 ③ 점유라 `0017` 로 밀림** (§3.2 재실측 조항 근거).
-  - `scripts/seed-strategies.mjs::STRATEGIES` 에 `core-monthly-factor` 시딩 (마이그레이션 7절 값과 정확 일치).
-- **남은 구현:** `loadSettings` 확장(§4.2) · `resolveActiveStrategies`(§5) · `currentRegimeParams` 개정 + `daemon.mjs:1445` 일일손실 원천 복수화 + §7.4b tick 정지 게이트(§6.1·§6.4·§7.4b) · `strategyEligible` + `assignByPriority` 정원 소진(§7.2) · `computeCapitalPlan` 인자 2개·산식 1줄(§6.2·§6.3) · apply-plan §8.1·§8.2 FK·§8.3 unsetFallback·§8.4 intIn · `rollover-lines.mjs` 새틀라이트 전략 보존(§11) · `notifyKakaoBlock` wrapper · GUI `StrategiesView` 확장(dashboard-designer 축).
+**최종 산출물:** 스키마 복수화(`<regime>_strategy_keys` 배열 + `_max_positions` + `_exposure_pct`) ·
+`resolveActiveStrategies` · **`strategyEligible` + 전략별 정원 소진 배정** · `computeCapitalPlan` 인자 2개 ·
+apply-plan 4곳 · 일일손실 원천 복수화 + **§7.4b tick 정지 게이트** · rollover 새틀라이트 전략 보존 ·
+GUI 편집 화면 · 마이그레이션 `0017` · **`ensureLocalSeed` 누락 키 병합**(최종 리뷰 차단 2건 대응).
+**`frontend/` 는 0줄**(백로그 **Z-1** · 표시 축 · 매매 무관).
 
-**④ 의 최종 산출물:** 스키마 복수화(`<regime>_strategy_keys` 배열 + `_max_positions` + `_exposure_pct`) · `resolveActiveStrategies` · **`strategyEligible` + 전략별 정원 소진 배정** · `computeCapitalPlan` 인자 2개 · apply-plan 4곳 · `daemon.mjs:1445` 일일손실 복수화 + **§7.4b 정지 게이트** · rollover 새틀라이트 전략 보존 · GUI 편집 화면. **`frontend/` 는 0줄**(미러가 배열을 push 하지 않아 웹은 배열을 못 본다 — 백로그 **Z-1** · 표시 축 · 매매 무관).
+**검증:** `test-gate` **344건 / 0 실패**(기준선 269 · +75) · `test-supabase-mirror` **421 / 0** ·
+GUI 빌드 2종 · 테스트 총계 68(세는 명령 실측). 실 `state/` 무변경.
 
-**13회차를 지나며 확정된 것 (재추론 금지):**
-- **배정 축은 전략별 정원 소진이다** (2026-09-02 사용자 결정). 술어 `strategyEligible` 은 후보를 보지 않고 **전략 적격성만** 판정하며, 후보를 전략에 나누는 것은 `left` Map 의 정원이다. 후보 의존 조건은 ⑤·백로그 W-2 소유. **실효 조건은 부등식 하나** — `Σ(list[0..n-2].max_positions) < <regime>_max_positions`.
-- **전략별 정지(`allow_new_entry`)는 두 축이 다 있어야 성립한다** — §7.2 배정(장전) + §7.4b tick(편성 후에 껐을 때). 국면 단위 OR 집계로는 어느 쪽도 안 잡힌다.
-- **`strictestOf` 는 `Math.max` 다** (음수 필드 전용). 스펙이 2~7회차에 `Math.min` 으로 적어 왔고, 실측 `risk.mjs:247` 이 이미 답을 갖고 있었다.
-- **손상된 설정값은 두 층으로 방어된다** (12회차 안 A 채택). **수치 손상**(`"150"`·`150.5`) 은 `apply-plan intIn(0,100)` 이 exit 1. **비수치 손상**(`"abc"`·`null`·`{}`) 은 `computeCapitalPlan:499` 접기가 0 으로 접어 `risk.mjs:320` 상한 0 = 진입 없음(안전 방향). **부재**는 기본값 승계. 세 지점(`loadSettings`·`build-plan:655`·`apply-plan intIn`) 중 하나라도 수치 손상을 "고치면" 세탁 chain 이 뚫린다.
+**최종 리뷰가 잡은 차단 2건 — 뿌리가 하나이고 ④ 이후 모든 스펙이 밟을 자리다.**
+④ 가 로컬 SSOT 에 새 계약을 만들었는데 **기존 설치에 그것을 심는 경로가 0건**이었다. 실측 두 사실이
+겹친다 — ⓐ `ensureLocalSeed` 가 `if (existsSync(...)) kept += 1` 로 **파일이 있으면 통째로 건너뛴다**
+(불변식이 *"사용자 편집을 뭉개지 않는다"* 라 그 자체는 옳다) · ⓑ **미러는 push 전용**이라 `0017` 이
+DB 에 심은 승계가 데몬으로 **돌아오지 않는다.** 결과 둘: ㉠ `state/strategies.json` 에
+`core-monthly-factor` 가 없어 **③ 월간 코어가 `apply-plan` §8.2 FK 에서 전부 exit 1**(③ 트랙이 통째로
+막힌다) ㉡ `state/settings.json` 에 배열이 없어 **GUI 전략 탭이 렌더 크래시 → START 경로 상실**
+(렌더러에 ErrorBoundary 0건). 조치는 **§4B 백필 규약 신설** + `ensureLocalSeed` 를 "누락 키 병합" 으로
+확장(사용자 편집값 보존 · 상수는 `engine/state.mjs` 단일 export 를 import 해 사본 0건).
 
-**이 트랙이 남긴 절차 교훈 (CLAUDE.md 함정 섹션에 반영):**
+**이 트랙이 남긴 절차 교훈 (CLAUDE.md 에 반영):**
+- **로컬 SSOT 의 *키 집합* 을 바꾸는 스펙은 `ensureLocalSeed` 백필을 같은 배정표에 함께 요구한다.**
+  마이그레이션만으로는 데몬에 도달하지 않는다(미러 단방향).
 - **테스트가 결함을 되살리는 구현을 요구할 수 있다** — G-N23 성공조건이 본문과 정반대로 남아 있었다.
-- **절을 고치면 그 절을 가리키는 곳을 함께 grep 한다** — 8·9·10·**12**회차가 이 패턴으로 차단을 받아 스펙 "개정 규율" 에 ②번으로 못박았다(매번 볼 네 곳: §14 배정표 · §15.1 테스트 표 · §12 불변식 · §16 유지 확인). **13회차 확장:** 파일명·함수명·라인번호 세 축을 별도 grep(문단명 목록만으로는 부족).
-- **§16 "유지 확인" 을 빈칸으로 넘기지 않는다** — `Math.min` 질문이 2회차부터 미답으로 남아 `money:` 결함이 6회차를 관통했다.
-- **총계는 세어서 적는다** — 테스트 개수를 7·8·9·10회차가 증감만 더해 전부 틀렸다(44·43·50/52 → 실측 57 · 12회차 재산정).
-- **병행 트랙과 리뷰 타이밍이 겹치면 스펙이 실측보다 뒤에 남는다** — 11회차 리뷰 진행 중 §14 선행 3건이 완료돼 12회차가 C1(문서 실측 어긋남) 을 안았다. 병행 트랙 착수 결정 시 스펙 갱신 회차를 예비해 둔다.
+- **절을 고치면 그 절을 가리키는 곳을 함께 grep 한다**(파일명·함수명·라인번호 **세 축 별도**).
+  8·9·10·12회차가 이 패턴으로 차단을 받아 스펙 "개정 규율" ②번이 됐다.
+- **§16 "유지 확인" 을 빈칸으로 넘기지 않는다** — `Math.min` 질문이 미답으로 남아 `money:` 결함이
+  6회차를 관통했다.
+- **총계는 세어서 적는다** — 7·8·9·10회차가 증감만 더해 전부 틀렸다.
+- **리뷰·백로그가 적어 둔 전제는 착수할 때 실측한다** — 15회차 P6 에서 개발자 전제가 거짓이었고
+  결론만 맞았다(**결론을 채택하되 근거는 교체했다**).
+
+**미완 1건 + 백로그 5건:** 리뷰 권고 7건이 **미판정**이다(전부 차단 아님 · `trading-planner` 세션
+한도로 중단). 우선순위 1은 **Z-2** — 08:30 브리핑이 데몬 START(08:50)보다 **먼저**라, ④ 배포 후 데몬이
+한 번도 안 뜬 상태의 첫 코어일 아침에 계획이 통째로 exit 1 이다(fail-closed · 데몬 1회 부팅으로 자가
+치유). 나머지는 백로그 **Z-3**(백필 잔여 4건) · **Z-4**(테스트 강도 2건) · **Z-5**(ARCHITECTURE.md
+스키마 블록) · **Z-6**(브리핑 재개 시 판정 2건 — `slots` 원천 · LLM embedded 값).
+
 ---
 
 ### 스펙 ③ 월간 트랙 — **종결 · 리뷰 3회차 차단 0 통과** (2026-09-01 · `9d8986f` + `ecf45e1`)
