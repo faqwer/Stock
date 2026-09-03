@@ -35,9 +35,17 @@
 
 import { acquireRolloverLock, runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
+import { notifyKakaoBlock } from '../engine/notify/kakao.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
-import { positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import {
+  loadStrategies,
+  positionsPath,
+  readJSON,
+  statePath,
+  strategyToParams,
+  writeJSON,
+} from '../engine/state.mjs'
 
 const args = process.argv.slice(2)
 // 오타(`--dryrun`, `--dry-run=1`)를 조용히 무시하면 실거래 포지션이 재배치된다 —
@@ -160,7 +168,55 @@ if (badParams.length) {
 const isValidStop = isValidStopPrice
 const isValidTp = isValidTakeProfitPrice
 
-function rollover(pos) {
+// ④ §11 — 새틀라이트 라인의 원천은 **진입 당시 전략**이다(SystemDesign §5.2.1 의 rollover 축).
+// ⚠️ 로드 실패는 exit 하지 않는다(§11.5). 여기서 멈추면 그날 손절선 재배치가 통째로 유실되고
+//    전일 값이 그대로 남아 갭 대응이 불가능해진다 — 국면값 fallback 이 덜 위험하다.
+const strategies = loadStrategies()
+if (!strategies) {
+  process.stderr.write(
+    `⚠️ state/strategies.json 로드 실패 — 전 포지션을 국면값(층 2)으로 재배치한다 (④ §11.5)\n`,
+  )
+  // PREVIEW 에서는 마커를 쓰지 않는다 — 계산만 보는 실행이 그날의 경보 1회를 먹으면
+  // 정작 저장하는 실행이 조용해진다.
+  if (!PREVIEW) {
+    await notifyKakaoBlock({
+      title: 'rollover 전략 조회 실패',
+      cause: 'state/strategies.json 을 읽을 수 없다 — 익일 손절·익절선을 국면 파라미터로 재배치했다',
+      guide: '전략 파일을 확인하고, 필요하면 데몬을 한 번 돌려 미러를 복제한 뒤 --force 로 재실행하라',
+      marker: 'rollover-strategies-fail',
+    })
+  }
+}
+
+/**
+ * 재배치에 쓸 손절·익절 파라미터의 원천 (④ §11.1 · §11.4 층 1·2).
+ *
+ * 층 1: `pos.strategy_key` 로 조회한 진입 당시 전략. 층 2: 국면값 fallback + 경고.
+ * 층 3(계산 결과 검증)은 호출부의 `isValidStop`/`isValidTp` 가 그대로 소유한다.
+ *
+ * `trailingStopPct` 는 반환하지 않는다 — 재배치는 `pos.trailingStop` 을 스프레드할 뿐
+ * 파라미터를 참조하지 않는다(소비자 0건).
+ */
+function rolloverParamsFor(pos, strategyMap) {
+  const key = pos.strategy_key
+  if (typeof key === 'string' && key.length > 0 && strategyMap?.[key]) {
+    const p = strategyToParams(strategyMap[key])
+    return { source: `strategy:${key}`, stopLossPct: p.stopLossPct, takeProfit1Pct: p.takeProfit1Pct }
+  }
+  // 옛 포지션(② 이전 · strategy_key 사람 문자열/null)·미러 이월에서 발생한다. 국면값은
+  // ④ 이전 동작 그대로라 급변이 아니고, 이 포지션은 eodExit 나 손절로 자연 회수된다.
+  process.stderr.write(
+    `⚠️ ${pos.ticker} rollover: strategy_key=${JSON.stringify(key)} 조회 실패 — 국면값으로 fallback\n`,
+  )
+  return {
+    // 층 2 로 상향이 발생하면 사용자는 "왜 손절선이 조여졌나" 를 추적할 수 있어야 한다(§11.4 P5).
+    source: `regime-fallback:${regime.regime} · 진입 전략 미상`,
+    stopLossPct: regime.params.stopLossPct,
+    takeProfit1Pct: regime.params.takeProfit1Pct,
+  }
+}
+
+function rollover(pos, strategyMap) {
   const closingPrice = pos.lastPrice ?? pos.avgPrice
   const pnlPct = ((closingPrice - pos.avgPrice) / pos.avgPrice) * 100
   const changes = []
@@ -214,6 +270,11 @@ function rollover(pos) {
     return { ...pos, rolloverChanges: ['코어 — 라인 재배치 없음 (③ §4.5.1)'] }
   }
 
+  // ④ §11.1 — 모듈 스코프의 국면 `params` 를 **지역 선언으로 가린다.** 아래 네 지점의 표현식은
+  // 한 글자도 바뀌지 않는다. ⚠️ 모듈 스코프 쪽을 지우면 `PARAM_RULES` 검증이 `ReferenceError`
+  // 로 죽어 그날 재배치가 통째로 유실된다(층 2 fallback 의 원천이기도 하다).
+  const params = rolloverParamsFor(pos, strategyMap)
+
   const patch = {}
 
   if (pnlPct >= 6) {
@@ -244,7 +305,7 @@ function rollover(pos) {
       changes.push(`⚠️ 손절 재계산 실패(${newStop}, 종가=${closingPrice}) — 기존 값 유지`)
     } else if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
       patch.stopLoss = { price: floorToTick(newStop, pos.market), pct: params.stopLossPct, rolledOver: true }
-      changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${floorToTick(newStop, pos.market)} (국면 재계산)`)
+      changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${floorToTick(newStop, pos.market)} (${params.source})`)
     }
   } else if (pnlPct >= -2) {
     // 익절만 국면값으로 재계산 (아직 미체결 익절 단계만)
@@ -257,7 +318,7 @@ function rollover(pos) {
         patch.takeProfit = pos.takeProfit.map((t, i) =>
           i === 0 ? { ...t, price: ceilToTick(newTp1, pos.market), pct: params.takeProfit1Pct, rolledOver: true } : t,
         )
-        changes.push(`익절1 → ${ceilToTick(newTp1, pos.market)} (국면값 재계산)`)
+        changes.push(`익절1 → ${ceilToTick(newTp1, pos.market)} (${params.source})`)
       }
     }
   } else {
@@ -281,7 +342,7 @@ function rollover(pos) {
 
 const now = new Date().toISOString()
 const rolled = positionsData.positions.map((p) => ({
-  ...rollover(p),
+  ...rollover(p, strategies),
   holdingDays: (p.holdingDays ?? 0) + 1,
 }))
 

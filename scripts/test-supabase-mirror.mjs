@@ -204,16 +204,23 @@ console.log('\n[1b] state.mjs — resolveActiveStrategy 순수 함수 (§④ S2)
 // 활성 전략 결정의 모든 분기를 오프라인으로 실증한다. 이 함수가 국면별 파라미터·손실 한도·
 // 하트비트 active_strategy_key 세 경로의 원천이라, 한 분기라도 갈리면 매매 게이트가 흔들린다.
 const stateM = await import('../engine/state.mjs')
+// ④ shape — 원천은 복수 배열(`<regime>_strategy_keys`) 이다. 단수 컬럼은 하위호환 축이라
+// 남겨두되, **단수 → 배열 승계의 소유자는 `loadSettings` 한 곳**이고(④ §4.2) 이 픽스처는
+// 그 함수를 거치지 않는다 — 그래서 배열을 직접 넣는다.
 const S_SETTINGS = {
   id: 1,
   uptrend_strategy_key: 'default-uptrend',
   sideways_strategy_key: 'default-sideways',
   correction_strategy_key: 'default-correction',
+  uptrend_strategy_keys: ['default-uptrend'],
+  sideways_strategy_keys: ['default-sideways'],
+  correction_strategy_keys: ['default-correction'],
 }
+// `allowed_regimes` 가 없으면 §5.2 국면 필터가 전 전략을 배제한다 — 픽스처에도 필수다.
 const S_STRATS = {
-  'default-uptrend': { strategy_key: 'default-uptrend', max_positions: 5, allow_new_entry: true },
-  'default-sideways': { strategy_key: 'default-sideways', max_positions: 3, allow_new_entry: true },
-  'default-correction': { strategy_key: 'default-correction', max_positions: 2, allow_new_entry: true },
+  'default-uptrend': { strategy_key: 'default-uptrend', max_positions: 5, allow_new_entry: true, allowed_regimes: ['UPTREND'] },
+  'default-sideways': { strategy_key: 'default-sideways', max_positions: 3, allow_new_entry: true, allowed_regimes: ['SIDEWAYS'] },
+  'default-correction': { strategy_key: 'default-correction', max_positions: 2, allow_new_entry: true, allowed_regimes: ['CORRECTION'] },
 }
 eq('UPTREND → default-uptrend',
   stateM.resolveActiveStrategy({ regime: 'UPTREND' }, S_SETTINGS, S_STRATS).key, 'default-uptrend')
@@ -238,6 +245,20 @@ eq('settings 없음 → null + warning',
   stateM.resolveActiveStrategy({ regime: 'UPTREND' }, null, S_STRATS).strategy, null)
 eq('regime 없음 → 무경고 null (부팅 초 정상 상태)',
   stateM.resolveActiveStrategy(null, S_SETTINGS, S_STRATS).warning, null)
+// 단수 컬럼만 있는 settings 는 승계되지 않는다 — 승계 소유자가 `loadSettings` 한 곳이라는
+// 규약(④ §4.2)을 테스트가 잠근다. 여기서 이중 승계를 넣으면 원천이 두 벌이 된다.
+ok('★ 단수 컬럼만 있으면 배열 부재로 warning (승계 소유자는 loadSettings 하나)',
+  /uptrend_strategy_keys/.test(stateM.resolveActiveStrategy(
+    { regime: 'UPTREND' },
+    { id: 1, uptrend_strategy_key: 'default-uptrend' },
+    S_STRATS,
+  ).warning ?? ''), '경고 없음')
+// 빈 배열 = 설정 오류다. 경보 게이트(daemon.mjs `warnings.length > 0`)가 이것을 정상
+// DOWNTREND 로 오인하면 매매 정지가 조용히 묻힌다 — §5.2 절차 4 · §15.2 시나리오 F.
+ok('★★ 빈 배열도 warning (fail-open 방지 · §15.2 F)',
+  /비어 있음/.test(stateM.resolveActiveStrategy(
+    { regime: 'UPTREND' }, { ...S_SETTINGS, uptrend_strategy_keys: [] }, S_STRATS,
+  ).warning ?? ''), '경고 없음')
 
 // ---------------------------------------------------------------------------
 console.log('\n[2] map.mjs — trades.jsonl 파생')

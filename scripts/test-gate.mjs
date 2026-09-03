@@ -30,7 +30,14 @@ import {
   nextTradingDay,
   tradingDayOrdinalInMonth,
 } from '../engine/calendar.mjs'
-import { capitalPcts } from '../engine/state.mjs'
+import {
+  capitalPcts,
+  EXPOSURE_PCT_DEFAULT,
+  MAX_POSITIONS_DEFAULT,
+  resolveActiveStrategies,
+  resolveActiveStrategy,
+  strategyToParams,
+} from '../engine/state.mjs'
 import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
 import {
   parseTickBudgetMs,
@@ -41,8 +48,10 @@ import {
 import { ceilToTick, floorToTick, tickSize } from '../engine/pricing.mjs'
 import {
   allocateCandidates,
+  assignByPriority,
   computeCapitalPlan,
   computeCoreReservedByHoldings,
+  effectiveQuotaWarning,
   financialVerdict,
   MIN_MARKET_CAP_KRW,
   planCandidate,
@@ -51,6 +60,7 @@ import {
   regimeMultiplierFor,
   resolveMarket,
   screenStatus,
+  strategyEligible,
 } from './build-plan.mjs'
 import {
   computeFactorScores,
@@ -62,6 +72,7 @@ import {
   selectShrinkTargets,
 } from './core-monthly.mjs'
 import { BAND_PCT, decideRegime, hysteresisInput, isPrevFresh, paramsFor } from './decide-regime.mjs'
+import { SETTINGS as SEED_SETTINGS, STRATEGIES as SEED_STRATEGIES } from './seed-strategies.mjs'
 import { fetchSeries, UNIVERSE_D_PLAN } from './fetch-candles.mjs'
 import {
   dailyLossExitSignals,
@@ -78,6 +89,23 @@ import {
 
 /** 리포 루트. Windows 의 `/S:/...` 형태를 드라이브 문자로 되돌린다. */
 const REPO_ROOT_PATH = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+
+/**
+ * 임시 STOCK_ROOT 에 `state/strategies.json` 을 심는다 (④ §8.2).
+ *
+ * **apply-plan 은 이 파일이 없으면 계획 전체를 거부한다** — fail-closed 가 규약이고
+ * G-N8b 가 그 부재 쪽을 잠근다. 그래서 "정상 계획이 통과한다" 를 단언하는 픽스처는
+ * 전부 이 파일을 먼저 깔아야 한다. 값은 시딩 상수를 그대로 쓴다 — 픽스처용 사본을
+ * 만들면 FK 계약이 두 벌이 된다.
+ */
+const seedStrategiesFile = (root, strategies = SEED_STRATEGIES) => {
+  mkdirSync(join(root, 'state'), { recursive: true })
+  writeFileSync(
+    join(root, 'state', 'strategies.json'),
+    JSON.stringify({ updatedAt: new Date().toISOString(), strategies }),
+  )
+  return root
+}
 
 let passed = 0
 const pass = (name) => {
@@ -2281,8 +2309,7 @@ console.log('\napply-plan entry.maxPrice 정합성 검증 (spawn)')
   })
 
   const runApply = (entryOver) => {
-    const dataRoot = mkdtempSync(join(tmpdir(), 'apply-maxprice-'))
-    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const dataRoot = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'apply-maxprice-')))
     const draftPath = join(dataRoot, 'draft.json')
     writeFileSync(draftPath, JSON.stringify(draftWith(entryOver)))
     try {
@@ -2512,6 +2539,9 @@ function unsetCapitalPlan(baseEquityKRW, regimeMaxPositions) {
     coreExposureCapKRW: 0,
     regimeSatelliteCapKRW: baseEquityKRW,
     regimeMaxPositions,
+    // ④ §8.3 — 국면 노출 상한 스냅샷은 필수 필드다. 100 = 상한 없음 = ④ 이전 동작이라
+    // 파생 검증(regimeSatelliteCapKRW = min(satBudget, base×pct/100))이 그대로 통과한다.
+    regimeExposurePct: 100,
     unsetFallback: true,
     coreReservedByHoldings: 0,
     coreNewEntryCapKRW: 0,
@@ -2816,6 +2846,7 @@ console.log('\n스펙 ② 자금 구조 — apply-plan 정합 검증 (spawn)')
     coreExposureCapKRW: 40_000_000,
     regimeSatelliteCapKRW: 60_000_000,
     regimeMaxPositions: 3,
+    regimeExposurePct: 100, // ④ §8.3 — 필수 스냅샷. 100 = 상한 없음
     unsetFallback: false,
     coreReservedByHoldings: 0,
     coreNewEntryCapKRW: 40_000_000,
@@ -2834,8 +2865,7 @@ console.log('\n스펙 ② 자금 구조 — apply-plan 정합 검증 (spawn)')
   })
 
   const runApply = (plan) => {
-    const dataRoot = mkdtempSync(join(tmpdir(), 'apply-capital-'))
-    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const dataRoot = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'apply-capital-')))
     const draftPath = join(dataRoot, 'draft.json')
     writeFileSync(draftPath, JSON.stringify(plan))
     try {
@@ -3542,6 +3572,7 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
     coreExposureCapKRW: 40_000_000,
     regimeSatelliteCapKRW: 60_000_000,
     regimeMaxPositions: 3,
+    regimeExposurePct: 100, // ④ §8.3 — 필수 스냅샷. 100 = 상한 없음
     unsetFallback: false,
     coreReservedByHoldings: 0,
     coreNewEntryCapKRW: 40_000_000,
@@ -3589,8 +3620,7 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
 
   /** 검증 후 스냅샷 파일을 읽어야 하는 케이스용 — dataRoot 를 지우지 않고 돌려준다. */
   const runApplyKeep = (plan, snapshot = snapshotFor(plan), dataRoot = null) => {
-    const root = dataRoot ?? mkdtempSync(join(tmpdir(), 'apply-consume-'))
-    mkdirSync(join(root, 'state'), { recursive: true })
+    const root = seedStrategiesFile(dataRoot ?? mkdtempSync(join(tmpdir(), 'apply-consume-')))
     if (snapshot) {
       mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
       writeFileSync(join(root, 'cache', 'factors', 'latest.json'), JSON.stringify(snapshot))
@@ -3613,8 +3643,7 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
   }
 
   const runApply = (plan, snapshot = snapshotFor(plan)) => {
-    const dataRoot = mkdtempSync(join(tmpdir(), 'apply-monthly-'))
-    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const dataRoot = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'apply-monthly-')))
     if (snapshot) {
       mkdirSync(join(dataRoot, 'cache', 'factors'), { recursive: true })
       writeFileSync(join(dataRoot, 'cache', 'factors', 'latest.json'), JSON.stringify(snapshot))
@@ -4409,12 +4438,14 @@ console.log('\n스펙 ③ — holdingDays > 5 코어 예외 (⚠️ 리스크 �
   check('G-M4b 코어 손절선은 익일 국면값(-4%)으로 좁혀지지 않는다 (⚠️ stoploss · B3)', () => {
     const out = runRollover('core', b3Pos)
     assert.doesNotMatch(out, /75,?400/, `코어 손절선이 -8% → -3.95% 로 좁혀졌다: ${out}`)
-    assert.doesNotMatch(out, /국면 재계산/, `코어에 국면 손절폭이 적용됐다: ${out}`)
+    // ④ §11.4 P5 — 재계산 원천이 문구에 실린다(`regime-fallback:<국면>` 또는 `strategy:<key>`).
+    assert.doesNotMatch(out, /regime-fallback|strategy:/, `코어에 국면 손절폭이 적용됐다: ${out}`)
   })
 
   check('G-M4c 새틀라이트는 같은 조건에서 국면 재계산이 그대로 돈다 (변이 대조)', () => {
     const out = runRollover('satellite', b3Pos)
-    assert.match(out, /국면 재계산/, `새틀라이트까지 막았다 — 과잉 차단이다: ${out}`)
+    // strategy_key 없는 픽스처라 층 2(국면값) 로 떨어진다 — 문구는 §11.4 P5 가 정한 원천 표기다.
+    assert.match(out, /regime-fallback:UPTREND/, `새틀라이트까지 막았다 — 과잉 차단이다: ${out}`)
   })
 
   // -------------------------------------------------------------------------
@@ -4462,6 +4493,1477 @@ console.log('\n스펙 ③ — holdingDays > 5 코어 예외 (⚠️ 리스크 �
     const out = runRollover('core', { avgPrice: 78_500, lastPrice: 72_000, holdingDays: 1, stopLoss: { price: 72_200, pct: -8 } })
     assert.match(out, /STOP_BELOW_CLOSE/, `코어 손절이 가드에 삼켜졌다: ${out}`)
     assert.doesNotMatch(out, /라인 재배치 없음/, `가드가 손절 예약보다 먼저 걸렸다: ${out}`)
+  })
+}
+
+
+// ===========================================================================
+// 스펙 ④ 다전략 구조 (G-N1 ~ G-N26)
+//   docs/WORK-2026-08-30-strategy-engine-04-multi-strategy.md §15.1
+//
+// 잠그는 것: 활성 전략 **목록** 결정(순서·배제·warning) · fallback 경보 게이트(무경보 정상 ↔
+// 시끄러운 실패) · 전략별 정원 소진 · 전략별 진입 정지 2층 · 국면 노출/포지션 상한(⚠️ money) ·
+// 손상 설정의 무세탁 3지점 연쇄 · rollover 진입 전략 보존. 어느 하나가 사라지면 배열 2번째
+// 이후 전략이 매매에 도달하지 않거나(실효 상실), 손상된 상한이 세탁돼 동시보유가 풀리거나,
+// DOWNTREND 인 날마다 카톡이 울려 진짜 실패가 묻힌다.
+// ===========================================================================
+
+console.log('\n스펙 ④ — resolveActiveStrategies 순수 함수 (G-N1~G-N6 · G-N6e · G-N10b · G-N12 · G-N20)')
+{
+  const nStrat = (key, over = {}) => ({
+    strategy_key: key,
+    display_name: key,
+    max_positions: 3,
+    position_size_pct: 10,
+    stop_loss_pct: -4,
+    take_profit_1_pct: 6,
+    take_profit_2_pct: 12,
+    trailing_stop_pct: 3,
+    max_daily_loss_pct: -5,
+    allow_new_entry: true,
+    allowed_regimes: ['UPTREND'],
+    active: true,
+    ...over,
+  })
+  /** 세 국면 배열이 전부 있어야 loadSettings 를 거치지 않는 순수 호출에서도 shape 이 같다. */
+  const nSettings = (over = {}) => ({
+    id: 1,
+    uptrend_strategy_keys: ['a', 'b'],
+    sideways_strategy_keys: ['a'],
+    correction_strategy_keys: ['a'],
+    uptrend_max_positions: 5,
+    uptrend_exposure_pct: 60,
+    ...over,
+  })
+  const nStrats = (over = {}) => ({ a: nStrat('a'), b: nStrat('b'), ...over })
+  const UP = { regime: 'UPTREND' }
+
+  check('G-N1 배열 순서가 곧 우선순위다 — 재정렬하지 않는다', () => {
+    const r = resolveActiveStrategies(UP, nSettings(), nStrats())
+    assert.equal(r.list[0].key, 'a')
+    assert.equal(r.list[1].key, 'b')
+    assert.equal(r.warnings.length, 0, `정상 경로에 경고가 있다: ${r.warnings.join(' · ')}`)
+    // 상한 두 축은 settings 원천을 그대로 옮긴다 (④ §6.2·§6.3).
+    assert.equal(r.regimeMaxPositions, 5)
+    assert.equal(r.regimeExposurePct, 60)
+  })
+
+  check('G-N2 비활성 전략은 배제되고 warning 이 남는다 (조용히 접지 않는다)', () => {
+    const r = resolveActiveStrategies(UP, nSettings(), nStrats({ a: nStrat('a', { active: false }) }))
+    assert.deepEqual(r.list.map((x) => x.key), ['b'])
+    assert.equal(r.warnings.length, 1)
+    assert.match(r.warnings[0], /비활성/)
+  })
+
+  check('G-N3 국면 미허용 전략은 배제된다', () => {
+    const r = resolveActiveStrategies(UP, nSettings(), nStrats({ a: nStrat('a', { allowed_regimes: ['SIDEWAYS'] }) }))
+    assert.deepEqual(r.list.map((x) => x.key), ['b'])
+    assert.match(r.warnings[0], /국면 미허용/)
+  })
+
+  check('G-N4 중복 key 는 첫 등장만 남긴다', () => {
+    const r = resolveActiveStrategies(UP, nSettings({ uptrend_strategy_keys: ['a', 'a', 'b'] }), nStrats())
+    assert.equal(r.list[0].key, 'a')
+    assert.equal(r.list.length, 2)
+  })
+
+  check('G-N5 ★★ DOWNTREND 는 자연 스킵이고 warning 이 0 건이다 (§6.1 경보 게이트의 전제)', () => {
+    // 여기에 warning 을 더하면 G-N6d 의 게이트가 DOWNTREND 마다 카톡을 쏜다.
+    const r = resolveActiveStrategies({ regime: 'DOWNTREND' }, nSettings(), nStrats())
+    assert.equal(r.list.length, 0)
+    assert.equal(r.warnings.length, 0, `DOWNTREND 에 경고가 붙었다: ${r.warnings.join(' · ')}`)
+    assert.equal(r.regimeMaxPositions, 0)
+    assert.equal(r.regimeExposurePct, 0)
+    // 국면 미판정도 같은 경로다.
+    const u = resolveActiveStrategies({}, nSettings(), nStrats())
+    assert.equal(u.list.length, 0)
+    assert.equal(u.warnings.length, 0)
+  })
+
+  check('G-N6 settings 로드 실패는 fail-closed + warning 1건', () => {
+    const r = resolveActiveStrategies(UP, null, nStrats())
+    assert.equal(r.list.length, 0)
+    assert.equal(r.warnings.length, 1)
+    assert.match(r.warnings[0], /settings 없음/)
+    // strategies 쪽도 같은 규약이다.
+    const s = resolveActiveStrategies(UP, nSettings(), null)
+    assert.equal(s.list.length, 0)
+    assert.match(s.warnings[0], /strategies 없음/)
+  })
+
+  check('G-N6e ★★ 빈 배열은 조용하면 안 된다 — 게이트의 fail-closed 축', () => {
+    // 이 warning 이 없으면 warnings.length === 0 이 되어 §6.1 게이트가 설정 오류를
+    // "정상 DOWNTREND" 로 분류한다(fail-open). G-N6d 와 짝이다.
+    const r = resolveActiveStrategies(UP, nSettings({ uptrend_strategy_keys: [] }), nStrats())
+    assert.equal(r.list.length, 0)
+    assert.equal(r.warnings.length, 1, `빈 배열이 조용히 넘어갔다: ${JSON.stringify(r.warnings)}`)
+    assert.match(r.warnings[0], /비어 있음/)
+    // 배열이 아닌 경우(undefined)도 warning 1건.
+    const u = resolveActiveStrategies(UP, nSettings({ uptrend_strategy_keys: undefined }), nStrats())
+    assert.equal(u.warnings.length, 1)
+    assert.match(u.warnings[0], /배열이 아님/)
+  })
+
+  check('G-N10b 코어 상수가 새틀라이트 배열에 유입되면 배제 + warning (수동 SQL 우회)', () => {
+    const r = resolveActiveStrategies(
+      UP,
+      nSettings({ uptrend_strategy_keys: ['core-monthly-factor', 'a'] }),
+      nStrats({ 'core-monthly-factor': nStrat('core-monthly-factor', { allowed_regimes: ['UPTREND'] }) }),
+    )
+    assert.deepEqual(r.list.map((x) => x.key), ['a'])
+    assert.equal(r.warnings.length, 1)
+    assert.match(r.warnings[0], /코어 상수 유입/)
+  })
+
+  check('G-N12 옛 resolveActiveStrategy wrapper 정합 (정상 경로는 warning 을 승계하지 않는다)', () => {
+    const ok = resolveActiveStrategy(UP, nSettings(), nStrats())
+    assert.equal(ok.key, 'a')
+    assert.equal(ok.strategy.strategy_key, 'a')
+    assert.equal(ok.warning, null)
+    const bad = resolveActiveStrategy(UP, null, nStrats())
+    assert.equal(bad.strategy, null)
+    assert.equal(bad.key, null)
+    assert.match(bad.warning, /settings 없음/)
+  })
+
+  check('G-N20 strategyToParams 는 engine/state.mjs 한 곳이 소유한다 (사본 금지 · snake→camel 8필드)', () => {
+    const p = strategyToParams(nStrat('a'))
+    assert.deepEqual(p, {
+      maxPositions: 3,
+      positionSizePct: 10,
+      stopLossPct: -4,
+      takeProfit1Pct: 6,
+      takeProfit2Pct: 12,
+      trailingStopPct: 3,
+      maxDailyLossPct: -5,
+      allowNewEntry: true,
+    })
+    assert.equal(strategyToParams(null), null)
+    // 정의는 한 벌뿐이고, 두 신규 소비자는 import 로 쓴다(SyntaxError 없이 해석되는지도 함께).
+    const defs = ['engine/state.mjs', 'engine/daemon.mjs', 'scripts/build-plan.mjs', 'scripts/rollover-lines.mjs']
+      .map((f) => readFileSync(join(REPO_ROOT_PATH, f), 'utf8'))
+    assert.equal(
+      defs.filter((s) => /^export function strategyToParams|^function strategyToParams/m.test(s)).length,
+      1,
+      'strategyToParams 정의가 2벌 이상이다 — daemonPid 3벌 사례를 반복한다',
+    )
+    for (const f of ['scripts/build-plan.mjs', 'scripts/rollover-lines.mjs']) {
+      assert.match(readFileSync(join(REPO_ROOT_PATH, f), 'utf8'), /strategyToParams/, `${f} 가 공용 매핑을 안 쓴다`)
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// ④ 데몬 내부 — currentRegimeParams 경보 게이트 · strictestOf (G-N6b~G-N6d · G-N22)
+//
+// 두 함수는 **미export** 다(④ §6.1 Z5 가 "build-plan 이 이 객체를 못 본다" 의 근거로 그
+// 사실을 든다). 그래서 원본을 한 글자도 고치지 않고 **같은 디렉터리에 사본 + test 전용
+// export 두 줄**을 붙여 자식 프로세스에서 실행한다. 사본이 engine/ 안이어야 상대 import
+// (`./notify/kakao.mjs` 등)가 해석된다. spawnSync 는 동기라 사본은 그 호출 동안만 산다.
+//
+// 카톡 spy 는 **마커 파일**이다 — `notifyKakaoBlock` 은 마커를 쓴 뒤에야 `sendText` 로 가고,
+// 자식은 KAKAO_* 를 비워 띄우므로 실제 발송 경로는 애초에 닫혀 있다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ④ — currentRegimeParams 경보 게이트 · strictestOf (G-N6b~G-N6d · G-N22)')
+{
+  const DAEMON_SRC = join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')
+  const DAEMON_SHIM = join(REPO_ROOT_PATH, 'engine', '__daemon-test-shim.mjs')
+  const SHIM_TAIL =
+    '\n// test-gate 전용 (④ §15.1). 원본은 미export — 사본에만 붙는다.\n' +
+    'export { currentRegimeParams, strictestOf }\n' +
+    'export function __loadForTest() { strategies = loadStrategies(); settings = loadSettings() }\n'
+
+  const nStrat = (key, over = {}) => ({
+    strategy_key: key,
+    display_name: key,
+    max_positions: 3,
+    position_size_pct: 10,
+    stop_loss_pct: -4,
+    take_profit_1_pct: 6,
+    take_profit_2_pct: 12,
+    trailing_stop_pct: 3,
+    max_daily_loss_pct: -5,
+    allow_new_entry: true,
+    allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'],
+    active: true,
+    ...over,
+  })
+  const validSettings = (over = {}) => ({
+    id: 1,
+    uptrend_strategy_keys: ['a'],
+    sideways_strategy_keys: ['a'],
+    correction_strategy_keys: ['a'],
+    uptrend_max_positions: 4,
+    uptrend_exposure_pct: 70,
+    ...over,
+  })
+  const validStrategies = (over = {}) => ({ a: nStrat('a'), ...over })
+
+  /**
+   * @param files state/ 에 심을 JSON (`settings.json` 을 빼면 loadSettings() 가 null 이다)
+   * @param body  자식에서 돌 코드. `m`(사본 모듈)·`out`(결과 배열)이 스코프에 있다.
+   */
+  const runShim = (files, body) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'daemon-shim-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    for (const [name, data] of Object.entries(files)) {
+      writeFileSync(join(dataRoot, 'state', name), JSON.stringify(data))
+    }
+    writeFileSync(DAEMON_SHIM, readFileSync(DAEMON_SRC, 'utf8') + SHIM_TAIL)
+    try {
+      const r = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const m = await import(${JSON.stringify(pathToFileURL(DAEMON_SHIM).href)})\n` +
+            'm.__loadForTest()\nconst out = []\n' +
+            body +
+            "\nconsole.log('##R##' + JSON.stringify(out))\n",
+        ],
+        {
+          env: { ...process.env, STOCK_ROOT: dataRoot, KAKAO_REST_API_KEY: '', KAKAO_REFRESH_TOKEN: '' },
+          encoding: 'utf8',
+          timeout: 30_000,
+        },
+      )
+      const text = `${r.stdout ?? ''}${r.stderr ?? ''}`
+      const line = text.split('\n').find((l) => l.startsWith('##R##'))
+      const p = kstParts()
+      const markerFile = join(
+        dataRoot,
+        'state',
+        `notif-strategy-fallback-${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}.json`,
+      )
+      return {
+        code: r.status,
+        out: text,
+        results: line ? JSON.parse(line.slice(5)) : null,
+        // 경보 로그 건수 — lastFallbackCause 의 중복 억제를 여기서 센다.
+        alertLogs: (text.match(/활성 전략 결정 실패/g) ?? []).length,
+        marker: existsSync(markerFile) ? JSON.parse(readFileSync(markerFile, 'utf8')) : null,
+      }
+    } finally {
+      rmSync(DAEMON_SHIM, { force: true })
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  // settings.json 을 안 심으면 loadSettings() === null → warnings 1건짜리 **진짜 실패**다.
+  const FAIL_FILES = { 'strategies.json': { strategies: validStrategies() } }
+  const OK_FILES = {
+    'strategies.json': { strategies: validStrategies() },
+    'settings.json': { settings: validSettings() },
+  }
+
+  check('G-N6b ★ fallback shape — maxPositions 0 · allowNewEntry false · 소비자 없는 필드 부재 · 카톡 1건', () => {
+    const r = runShim(FAIL_FILES, "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))")
+    assert.equal(r.code, 0, `시나리오가 실패했다: ${r.out}`)
+    const p = r.results[0]
+    // ★ 7회차 Z6 — `...base`(paramsFor('UPTREND'))가 maxPositions: 5 를 물려준다. 명시적으로
+    //   0 을 덮지 않으면 risk.mjs:320 의 방어가 통째로 사라진다(4회차 B-12 회귀).
+    assert.equal(p.maxPositions, 0, `fallback 이 국면 기본값을 물려받았다: ${JSON.stringify(p)}`)
+    assert.equal(p.allowNewEntry, false)
+    // `...base` 자체는 살아 있어야 한다 — UPTREND 국면 상수가 실려야 이 케이스가 의미를 갖는다.
+    assert.equal(p.stopLossPct, -4, `base 스프레드가 사라졌다: ${JSON.stringify(p)}`)
+    for (const f of ['regimeMaxPositions', 'regimeExposurePct', '_list']) {
+      assert.equal(f in p, false, `tick 소비자 0건인 필드가 남아 있다: ${f}`)
+    }
+    assert.ok(r.marker, `카톡 wrapper 가 발화하지 않았다: ${r.out}`)
+    assert.equal(r.alertLogs, 1, `경보 로그가 ${r.alertLogs}건이다`)
+  })
+
+  check('G-N6c ★ fallback 카톡은 하루 1회 — 두 번째 tick 은 마커에 막힌다', () => {
+    const r = runShim(
+      FAIL_FILES,
+      "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))\n" +
+        "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))",
+    )
+    assert.equal(r.code, 0, r.out)
+    assert.ok(r.marker, '마커 파일이 없다 — rate limit 의 원천이 사라졌다')
+    // 마커가 있으면 notifyKakaoBlock 은 sendText 앞에서 되돌아간다 = 발송 0건.
+    assert.equal(r.alertLogs, 1, `같은 원인인데 로그가 ${r.alertLogs}건 — lastFallbackCause 억제가 없다`)
+    assert.equal(r.results.length, 2)
+    assert.equal(r.results[1].allowNewEntry, false)
+  })
+
+  check('G-N6d ★★ 경보 게이트 — DOWNTREND·국면 미판정은 조용하다 (13회차 구현은 여기서 실패한다)', () => {
+    for (const regime of [{ regime: 'DOWNTREND' }, {}]) {
+      const r = runShim(
+        OK_FILES,
+        `out.push(m.currentRegimeParams(${JSON.stringify(regime)}))\n` +
+          `out.push(m.currentRegimeParams(${JSON.stringify(regime)}))`,
+      )
+      assert.equal(r.code, 0, r.out)
+      assert.equal(r.marker, null, `${JSON.stringify(regime)} 에서 카톡이 나갔다 — 매일 오경보다`)
+      assert.equal(r.alertLogs, 0, `${JSON.stringify(regime)} 에서 경보 로그 ${r.alertLogs}건`)
+      // 값 축은 그대로 fail-closed 다 — 조용한 것은 경보뿐이다.
+      assert.equal(r.results[0].maxPositions, 0)
+      assert.equal(r.results[0].allowNewEntry, false)
+    }
+    // 대조군: 진짜 실패는 시끄럽다.
+    const bad = runShim(FAIL_FILES, "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))")
+    assert.ok(bad.marker, '진짜 실패인데 카톡이 없다 — 게이트가 과잉 차단이다')
+    assert.equal(bad.alertLogs, 1)
+  })
+
+  check('G-N6e-b ★★ 빈 배열은 카톡이 발화한다 (G-N6e 의 짝 · fail-open 방지)', () => {
+    const files = {
+      'strategies.json': { strategies: validStrategies() },
+      'settings.json': { settings: validSettings({ uptrend_strategy_keys: [] }) },
+    }
+    const r = runShim(files, "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))")
+    assert.equal(r.code, 0, r.out)
+    assert.ok(r.marker, '빈 배열(설정 오류)이 정상 DOWNTREND 로 분류됐다 — 게이트가 fail-open 이다')
+    assert.match(r.marker.cause, /비어 있음/)
+    assert.equal(r.results[0].allowNewEntry, false)
+  })
+
+  check('★ 활성 전략이 있으면 상한 원천은 settings 다 (fallback 아님 · 대조군)', () => {
+    const r = runShim(OK_FILES, "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))")
+    assert.equal(r.code, 0, r.out)
+    assert.equal(r.results[0].maxPositions, 4, 'settings.uptrend_max_positions 가 원천이 아니다')
+    assert.equal(r.results[0].allowNewEntry, true)
+    assert.equal(r.marker, null, '정상 경로에서 카톡이 나갔다')
+  })
+
+  check('G-N22 ★★ 일일손실 한도는 가장 엄격한 값 — Math.min 이면 -5 가 나와 실패한다', () => {
+    const body =
+      'const loose = { strategy: { max_daily_loss_pct: -5 } }\n' +
+      'const tight = { strategy: { max_daily_loss_pct: -3 } }\n' +
+      "out.push(m.strictestOf([loose, tight], 'max_daily_loss_pct'))\n" +
+      "out.push(m.strictestOf([tight, loose], 'max_daily_loss_pct'))"
+    const r = runShim(OK_FILES, body)
+    assert.equal(r.code, 0, r.out)
+    assert.equal(r.results[0], -3, '느슨한 쪽(-5)이 채택됐다 — Math.min 부호 오류')
+    assert.equal(r.results[1], -3, '배열 순서가 결과를 바꿨다')
+    // list 가 비면 호출되지 않는다 (§12 불변식 11) — 빈 배열이면 -Infinity 라 청산이 영구 미발동.
+    const src = readFileSync(DAEMON_SRC, 'utf8')
+    const guard = src.indexOf('if (active.list.length > 0)')
+    const call = src.indexOf("strictestOf(active.list, 'max_daily_loss_pct')")
+    assert.ok(guard > 0 && call > guard, `strictestOf 가 length 가드 밖에서 불린다 (${guard}/${call})`)
+  })
+}
+
+// ---------------------------------------------------------------------------
+// ④ 데몬 tick 축 — 전략별 진입 정지 · 진입 시점 태그 (G-N24c · G-N11 · G-N19)
+//
+// 후보 루프는 tick() 안이라 spawn 없이 실행할 수 없다. 잠그는 것은 **게이트의 위치와 형태**다:
+// evaluateEntry 앞이어야 하고, `?.` 여야 한다(strategies 로드 실패 시 통과 — 막으면
+// strategies.json 손상 하나가 그날 진입을 통째로 없앤다).
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ④ — tick 축 전략별 정지 · 진입 태그 (G-N24c · G-N11 · G-N19)')
+{
+  const daemonSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+
+  check('G-N24c ★★ 후보 루프가 evaluateEntry **앞**에서 전략별 정지를 본다 (§7.4b · order)', () => {
+    const gate = daemonSrc.indexOf("if (strategies?.[c.strategyKey]?.allow_new_entry === false) continue")
+    assert.ok(gate > 0, '전략별 진입 정지 게이트가 없다 — 편성 후에 전략을 꺼도 그날 진입이 나간다')
+    const call = daemonSrc.indexOf('evaluateEntry(c, q.price, portfolio, regimeParams)')
+    assert.ok(call > 0, '후보 루프의 evaluateEntry 호출을 찾지 못했다')
+    assert.ok(gate < call, '게이트가 evaluateEntry 뒤에 있다 — 판정이 이미 끝난 뒤다')
+    // `?.` 가 없으면 strategies === null 에서 TypeError 로 tick 이 죽는다(손절 감시 상실).
+    assert.doesNotMatch(
+      daemonSrc,
+      /if \(strategies\[c\.strategyKey\]/,
+      'strategies 를 옵셔널 없이 인덱싱한다 — 로드 실패 시 tick 이 죽는다',
+    )
+  })
+
+  check('G-N11 진입 시점에 배정된 전략 키를 그대로 태그한다 (§7.5)', () => {
+    assert.match(daemonSrc, /strategy_key: c\.strategyKey/, '포지션이 후보의 배정값을 태그하지 않는다')
+    // 국면·활성 전략을 다시 조회해 태그하면 진입 당시 전략 유지(SystemDesign §5.2.1)가 깨진다.
+    assert.doesNotMatch(daemonSrc, /strategy_key: activeStrategyKey/, '하트비트 표시값을 태그에 썼다')
+  })
+
+  check('G-N19 evaluateEntry 는 4인자 그대로다 (§6.5 X10 — 5인자 호출 0건)', () => {
+    assert.equal(evaluateEntry.length, 4, `시그니처가 ${evaluateEntry.length}인자다`)
+    const riskSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'risk.mjs'), 'utf8')
+    assert.match(riskSrc, /export function evaluateEntry\(candidate, price, portfolio, regimeParams\)/)
+    for (const f of ['engine/daemon.mjs', 'scripts/build-plan.mjs']) {
+      const s = readFileSync(join(REPO_ROOT_PATH, f), 'utf8')
+      assert.doesNotMatch(s, /evaluateEntry\([^)]*,[^)]*,[^)]*,[^)]*,/, `${f} 에 5인자 호출이 있다`)
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// ④ 전략 배정 — build-plan 순수 함수 (G-N7b · G-N11b · G-N11d · G-N11e · G-N17* · G-N21* · G-N24*)
+//
+// 잠그는 것: 전략 적격성 술어가 후보를 보지 않는다(순환 해소) · 전략별 정원이 배열을
+// 실효화한다(정원이 없으면 2번째 이후 전략이 매매에 도달하지 않는다) · 전략별 정지 스위치 ·
+// 국면 총 상한과 전략 정원이 **별개 축**이라는 것.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ④ — 전략 배정 순수 함수 (G-N7b · G-N11b~e · G-N17* · G-N21* · G-N24*)')
+{
+  const bStrat = (key, over = {}) => ({
+    strategy_key: key,
+    display_name: key,
+    max_positions: 3,
+    position_size_pct: 10,
+    stop_loss_pct: -4,
+    take_profit_1_pct: 6,
+    take_profit_2_pct: 12,
+    trailing_stop_pct: 3,
+    max_daily_loss_pct: -5,
+    allow_new_entry: true,
+    allowed_regimes: ['UPTREND'],
+    active: true,
+    ...over,
+  })
+  const entry = (key, over = {}) => ({ key, strategy: bStrat(key, over) })
+  const cands = (n) => Array.from({ length: n }, (_, i) => ({ ticker: `T${i + 1}`, name: `종목${i + 1}` }))
+
+  check('G-N7b planCandidate 의 strategyKey 폐기 게이트 — 빈 문자열도 버린다', () => {
+    for (const bad of [undefined, '', null]) {
+      const r = planCandidate({ ...planArgs(), strategyKey: bad })
+      assert.equal(r.ok, false, `strategyKey=${JSON.stringify(bad)} 가 통과했다`)
+      assert.match(r.reason, /strategyKey 없음/)
+      assert.equal(r.candidate, undefined, '거부인데 후보가 나왔다')
+    }
+  })
+
+  check('G-N17 ★ strategyEligible 은 전략 적격성만 본다 (후보 인자 없음 · 순환 해소)', () => {
+    assert.equal(strategyEligible.length, 2, `시그니처가 ${strategyEligible.length}인자다 — 후보 인자가 붙었다`)
+    const body = strategyEligible.toString()
+    // `allow_new_entry` 와 겹치지 않게 후보 필드 접근 형태로 본다.
+    for (const banned of [/entry\./, /splits/, /minPrice/, /budgetKRW/, /candidate/]) {
+      assert.doesNotMatch(body, banned, `술어가 후보 필드(${banned})를 본다 — §7.2 X1 순환이 되살아났다`)
+    }
+    // 술어가 실제로 보는 축 넷.
+    assert.equal(strategyEligible(bStrat('a'), 'UPTREND'), true)
+    assert.equal(strategyEligible(bStrat('a', { active: false }), 'UPTREND'), false)
+    assert.equal(strategyEligible(bStrat('a', { allow_new_entry: false }), 'UPTREND'), false)
+    assert.equal(strategyEligible(bStrat('a'), 'SIDEWAYS'), false)
+    assert.equal(strategyEligible(null, 'UPTREND'), false)
+  })
+
+  check('G-N17c 새틀라이트 전략은 tp2 가 필수다 — 사전 필터가 원인을 남긴다 (§7.2 X3)', () => {
+    assert.equal(strategyEligible(bStrat('a', { take_profit_2_pct: null }), 'UPTREND'), false)
+    assert.equal(strategyEligible(bStrat('a', { take_profit_2_pct: 0 }), 'UPTREND'), false)
+    assert.equal(strategyEligible(bStrat('a', { take_profit_2_pct: 8 }), 'UPTREND'), true)
+  })
+
+  check('G-N11d 코어 상수는 새틀라이트 배정에 쓰이지 않는다 (③ 소유 · §1.5)', () => {
+    const core = bStrat('core-monthly-factor', { allowed_regimes: ['UPTREND'], take_profit_2_pct: 12 })
+    assert.equal(strategyEligible(core, 'UPTREND'), false, '코어 상수가 새틀라이트 술어를 통과했다')
+    // 우회로 배열에 들어와도 후보를 못 받는다 — 받으면 stop_loss_pct=-8 로 태그된다.
+    const skipped = []
+    const assigned = assignByPriority(cands(2), [{ key: 'core-monthly-factor', strategy: core }], 'UPTREND', skipped)
+    assert.equal(assigned.length, 0)
+    assert.equal(skipped.length, 2)
+  })
+
+  check('G-N17d 입력 순서 = 배정 순서 (conviction 재정렬 없음 · §7.2 X4)', () => {
+    const skipped = []
+    const input = cands(3)
+    const assigned = assignByPriority(input, [entry('a')], 'UPTREND', skipped)
+    assert.deepEqual(assigned.map((c) => c.ticker), ['T1', 'T2', 'T3'])
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+    assert.match(src, /for \(const c of inputs\)/, '후보 루프가 입력 배열을 그대로 돌지 않는다')
+    assert.doesNotMatch(src, /inputs\.sort\(|\.sort\(\(a, b\) => .*conviction/, 'conviction 재정렬이 들어왔다')
+  })
+
+  check('G-N21 ★★ 전략별 정원 소진 — T3·T4·T5 는 strat-b 여야 한다 (동어반복 방지 축)', () => {
+    // `left` Map 을 뺀 naive 구현은 6종 전부 strat-a 가 되어 이 단언에서 실패한다.
+    const skipped = []
+    const list = [entry('strat-a', { max_positions: 2 }), entry('strat-b', { max_positions: 3 })]
+    const assigned = assignByPriority(cands(6), list, 'UPTREND', skipped)
+    assert.deepEqual(
+      assigned.map((c) => `${c.ticker}:${c.strategyKey}`),
+      ['T1:strat-a', 'T2:strat-a', 'T3:strat-b', 'T4:strat-b', 'T5:strat-b'],
+    )
+    assert.equal(assigned.length, 5)
+    assert.equal(skipped.length, 1, `T6 이 배정 실패로 남지 않았다: ${JSON.stringify(skipped)}`)
+    assert.match(skipped[0], /T6/)
+  })
+
+  check('G-N21c max_positions = 0 인 전략은 후보를 받지 않는다 (0006 CHECK 가 >= 0 이라 합법)', () => {
+    const skipped = []
+    const list = [entry('strat-a', { max_positions: 0 }), entry('strat-b', { max_positions: 3 })]
+    const assigned = assignByPriority(cands(2), list, 'UPTREND', skipped)
+    assert.deepEqual(assigned.map((c) => c.strategyKey), ['strat-b', 'strat-b'])
+    assert.equal(skipped.length, 0, '에러가 아니어야 한다')
+  })
+
+  check('G-N21d 전략 정원과 국면 총 상한은 별개 축이다', () => {
+    const budget = (c) => ({ ...c, budgetKRW: 1_000_000, capitalBucket: 'satellite' })
+    const alloc = (n, regimeMaxPositions) =>
+      allocateCandidates(n.map(budget), {
+        coreNewEntryCapKRW: 0,
+        regimeSatelliteCapKRW: 100_000_000,
+        regimeMaxPositions,
+      }).accepted.length
+
+    // 정원 합 5 · 국면 상한 3 → 배정은 5종이지만 allocateCandidates 가 3종으로 자른다.
+    const many = assignByPriority(cands(6), [entry('a', { max_positions: 2 }), entry('b', { max_positions: 3 })], 'UPTREND', [])
+    assert.equal(many.length, 5)
+    assert.equal(alloc(many, 3), 3)
+    // 반대로 정원 합 2 · 국면 상한 5 → 2종이 상한이다.
+    const few = assignByPriority(cands(6), [entry('a', { max_positions: 2 })], 'UPTREND', [])
+    assert.equal(few.length, 2)
+    assert.equal(alloc(few, 5), 2)
+  })
+
+  check('G-N24 ★★ allow_new_entry=false 전략은 정원이 있어도 후보를 못 받는다 (장전 축)', () => {
+    // ⚠️ A 정원을 2 로 고정하는 것이 이 테스트의 핵심이다 — 안 박으면 A 가 6종을 다 가져가
+    //    `strategyEligible` 의 allow_new_entry 줄이 없는 구현도 통과한다(동어반복).
+    const skipped = []
+    const list = [
+      entry('A', { allow_new_entry: true, max_positions: 2 }),
+      entry('B', { allow_new_entry: false, max_positions: 3 }),
+    ]
+    const assigned = assignByPriority(cands(6), list, 'UPTREND', skipped)
+    assert.equal(assigned.length, 2, `B 가 후보를 받았다: ${JSON.stringify(assigned.map((c) => c.strategyKey))}`)
+    assert.deepEqual(assigned.map((c) => c.strategyKey), ['A', 'A'])
+    assert.equal(skipped.length, 4)
+  })
+
+  check('G-N24b 전 전략 정지 = 후보 0건 (층 1) · 국면 OR 도 false (층 2) — 두 층이 독립이다', () => {
+    const skipped = []
+    const list = [entry('A', { allow_new_entry: false }), entry('B', { allow_new_entry: false })]
+    assert.equal(assignByPriority(cands(3), list, 'UPTREND', skipped).length, 0)
+    assert.equal(skipped.length, 3)
+    // 층 2 — §6.1 의 OR 집계. list 는 비지 않으므로 fallback 이 아니라 OR 자체가 false 여야 한다.
+    const settings = {
+      id: 1,
+      uptrend_strategy_keys: ['A', 'B'],
+      sideways_strategy_keys: ['A'],
+      correction_strategy_keys: ['A'],
+      uptrend_max_positions: 5,
+      uptrend_exposure_pct: 100,
+    }
+    const strategies = { A: list[0].strategy, B: list[1].strategy }
+    const r = resolveActiveStrategies({ regime: 'UPTREND' }, settings, strategies)
+    assert.equal(r.list.length, 2, 'OR 축은 목록을 줄이지 않는다 — 두 층은 역할이 다르다')
+    assert.equal(r.list.some((x) => x.strategy.allow_new_entry), false)
+  })
+
+  check('G-N21e 실효 부등식 경고 — 2전략 (계획을 막지 않는다 · stderr 전용)', () => {
+    const list = [entry('a', { max_positions: 5 }), entry('b')]
+    const w = effectiveQuotaWarning(list, 5, 'UPTREND')
+    assert.ok(w, '앞선 정원 합 5 >= 국면 상한 5 인데 경고가 없다')
+    assert.match(w, /2번째 이후/)
+    // 부등식이 참이면 조용하다.
+    assert.equal(effectiveQuotaWarning([entry('a', { max_positions: 3 }), entry('b')], 5, 'UPTREND'), null)
+    // 단일 전략 사용자는 대상이 아니다.
+    assert.equal(effectiveQuotaWarning([entry('a', { max_positions: 9 })], 5, 'UPTREND'), null)
+  })
+
+  check('G-N21f ★★ 실효 부등식 경고 — 3전략 (list[0]-only 구현은 여기서 실패한다)', () => {
+    const list3 = (a, b, c) => [
+      entry('a', { max_positions: a }),
+      entry('b', { max_positions: b }),
+      entry('c', { max_positions: c }),
+    ]
+    // Σ(list[0..1]) = 5 >= 5 → 3번째 이후가 잘린다. list[0]-only 는 2 < 5 로 보고 침묵한다.
+    const w = effectiveQuotaWarning(list3(2, 3, 2), 5, 'UPTREND')
+    assert.ok(w, 'list[0] 만 보는 구현이다 — 3전략에서 경고가 사라진다')
+    assert.match(w, /3번째 이후/)
+    assert.equal(effectiveQuotaWarning(list3(2, 2, 2), 7, 'UPTREND'), null)
+  })
+
+  check('G-N17b 호가 방향 — 손절은 floor · 익절은 ceil (round 로 계산하면 실패한다)', () => {
+    // ref 12,350 (호가 10원). 손절 11,856 → floor 11,850 · round 11,860.
+    //                          익절1 13,091 → ceil  13,100 · round 13,090.
+    const r = planCandidate({ ...planArgs(), ticker: '035720', market: 'KOSDAQ', ref: 12_350 })
+    assert.equal(r.ok, true, r.reason)
+    assert.equal(r.candidate.stopLoss.price, floorToTick(12_350 * 0.96, 'KOSDAQ'))
+    assert.equal(r.candidate.stopLoss.price, 11_850)
+    assert.equal(r.candidate.takeProfit[0].price, ceilToTick(12_350 * 1.06, 'KOSDAQ'))
+    assert.equal(r.candidate.takeProfit[0].price, 13_100)
+    // 반올림이면 손절이 위로, 익절이 아래로 간다 — 둘 다 진입 즉시 체결 방향이다.
+    assert.notEqual(r.candidate.stopLoss.price, 11_860)
+    assert.notEqual(r.candidate.takeProfit[0].price, 13_090)
+  })
+
+  check('G-N11e ★ 종목 단위 배정 — embedded 값은 **배정된 전략**의 파라미터로 만든다 (호출부 축)', () => {
+    const strategies = {
+      'strat-a': bStrat('strat-a', { stop_loss_pct: -4 }),
+      'strat-b': bStrat('strat-b', { stop_loss_pct: -2 }),
+    }
+    const list = [
+      { key: 'strat-a', strategy: strategies['strat-a'] },
+      { key: 'strat-b', strategy: strategies['strat-b'] },
+    ]
+    const assigned = assignByPriority([{ ticker: '005930', name: '삼성전자' }], list, 'UPTREND', [])
+    assert.equal(assigned[0].strategyKey, 'strat-a', '우선순위 첫 통과가 아니다')
+
+    // 호출부(build-plan)가 하는 것과 같은 조합: 배정 키 → strategies 조회 → strategyToParams.
+    const c = assigned[0]
+    const r = planCandidate({
+      ...planArgs(),
+      params: strategyToParams(strategies[c.strategyKey]),
+      strategyKey: c.strategyKey,
+    })
+    assert.equal(r.ok, true, r.reason)
+    assert.equal(r.candidate.stopLoss.price, floorToTick(70_000 * 0.96, 'KOSPI')) // strat-a = -4%
+    // 다른 전략 파라미터로 조회하면 값이 달라야 한다 — 같으면 embedded 가 국면값이라는 뜻이다.
+    const other = planCandidate({
+      ...planArgs(),
+      params: strategyToParams(strategies['strat-b']),
+      strategyKey: 'strat-b',
+    })
+    assert.notEqual(other.candidate.stopLoss.price, r.candidate.stopLoss.price)
+    assert.equal(other.candidate.stopLoss.price, floorToTick(70_000 * 0.98, 'KOSPI'))
+
+    // 호출부가 실제로 그 조합을 쓰는지 (국면값으로 되돌아가면 §7.2 절차 5 가 무효가 된다).
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+    assert.match(src, /params: strategyToParams\(strategies\?\.\[c\.strategyKey\]\)/, '호출부가 배정 전략을 안 쓴다')
+  })
+
+  check('G-N11b 코어 후보의 strategyKey 는 상수 검증만 한다 — 재배정 없음 · 아니면 throw', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+    // 새틀라이트 배정 대상에 코어 후보가 섞이지 않는다(별도 배열).
+    assert.match(src, /assignByPriority\(satelliteInputs, activeStrategies, regime, skipped\)/,
+      '배정 입력이 새틀라이트 전용 배열이 아니다')
+    // 상수가 아니면 편성을 중단한다(fail-closed).
+    assert.match(src, /코어 후보 \$\{c\.ticker\} strategyKey 이상/, '코어 상수 검증 throw 가 없다')
+    const guard = src.indexOf("c.capitalBucket === 'core' && c.strategyKey !== CORE_STRATEGY_KEY")
+    const assign = src.indexOf('assignByPriority(satelliteInputs')
+    assert.ok(guard > 0 && guard < assign, '상수 검증이 배정 뒤에 있다 — 재배정된 값을 검사하게 된다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// ④ apply-plan 검증 (spawn) — G-N8 · G-N8b · G-N9* · G-N10 · G-N18 · G-N25*
+//
+// **STOCK_ROOT 를 임시 디렉터리로 돌린다** — 정상 케이스가 실제 state/plan-<오늘>.json 을
+// 저장한다. `state/strategies.json` 은 §8.2 FK 검증의 전제라 기본으로 심고, G-N8b 만 뺀다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ④ — apply-plan 검증 (spawn · G-N8 · G-N8b · G-N9* · G-N10 · G-N18 · G-N25*)')
+{
+  const applyPlanJs = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs')
+  const kstToday = kstParts().isoDate
+
+  const nCand = (over = {}) => ({
+    ticker: '000660',
+    name: 'SK하이닉스',
+    market: 'KOSPI',
+    capitalBucket: 'satellite',
+    strategyKey: 'default-sideways',
+    budgetKRW: 1_000_000,
+    conviction: 'MEDIUM',
+    riskReward: 2.0,
+    entry: { mode: 'LIMIT_ON_DIP', minPrice: 64_400, maxPrice: 70_700, splits: [{ price: 68_600, pctOfBudget: 100 }] },
+    stopLoss: { price: 63_000, pct: -8 },
+    takeProfit: [{ price: 80_500, pct: 15, sellPctOfPosition: 100 }],
+    ...over,
+  })
+
+  /** 정상 모드(core 40 / satellite 60) · 기준자산 1억 · 국면 노출 상한 없음(100). */
+  const nCp = (over = {}) => ({
+    baseEquityKRW: 100_000_000,
+    corePct: 40,
+    satellitePct: 60,
+    coreBudgetKRW: 40_000_000,
+    satelliteBudgetKRW: 60_000_000,
+    regimeMultiplier: 1.0,
+    coreExposureCapKRW: 40_000_000,
+    regimeSatelliteCapKRW: 60_000_000,
+    regimeMaxPositions: 3,
+    regimeExposurePct: 100,
+    unsetFallback: false,
+    coreReservedByHoldings: 0,
+    coreNewEntryCapKRW: 40_000_000,
+    coreCycleSkipped: false,
+    ...over,
+  })
+
+  /** 미설정 모드 · 국면 노출 상한 `pct` (§8.3 unsetFallback 분기). */
+  const nUnsetCp = (base, pct, over = {}) => ({
+    baseEquityKRW: base,
+    corePct: 0,
+    satellitePct: 0,
+    coreBudgetKRW: 0,
+    satelliteBudgetKRW: base,
+    regimeMultiplier: 1.0,
+    coreExposureCapKRW: 0,
+    regimeSatelliteCapKRW: Math.min(base, Math.floor((base * pct) / 100)),
+    regimeMaxPositions: 3,
+    regimeExposurePct: pct,
+    unsetFallback: true,
+    coreReservedByHoldings: 0,
+    coreNewEntryCapKRW: 0,
+    coreCycleSkipped: false,
+    ...over,
+  })
+
+  const nDraft = (over = {}) => ({
+    asOfDate: kstToday,
+    regime: 'SIDEWAYS',
+    cashKRW: 100_000_000,
+    capitalPlan: nCp(),
+    warnings: [],
+    candidates: [nCand()],
+    ...over,
+  })
+
+  /** @param opts.seed strategies.json 을 심을지 (§8.2 fail-closed 를 태울 때만 false) */
+  const runApply = (plan, { seed = true, settings = null } = {}) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'apply-n4-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    if (seed) seedStrategiesFile(dataRoot)
+    if (settings) writeFileSync(join(dataRoot, 'state', 'settings.json'), JSON.stringify({ settings }))
+    const draftPath = join(dataRoot, 'draft.json')
+    writeFileSync(draftPath, JSON.stringify(plan))
+    try {
+      const r = spawnSync(process.execPath, [applyPlanJs, draftPath, '--no-price-check', '--no-cash-check'], {
+        env: { ...process.env, STOCK_ROOT: dataRoot },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      return {
+        code: r.status,
+        out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
+        saved: existsSync(join(dataRoot, 'state', `plan-${kstToday}.json`)),
+      }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  check('④ 기준선 — strategies.json 이 있고 regimeExposurePct 가 실린 계획은 통과해 저장된다', () => {
+    const r = runApply(nDraft())
+    assert.equal(r.code, 0, `exit 0 이어야 한다: ${r.out}`)
+    assert.ok(r.saved, '계획이 저장되지 않았다')
+  })
+
+  check('G-N8 strategyKey 없는 후보는 계획 전체를 거부한다 (§8.1 · capitalBucket 검사와 별개)', () => {
+    const c = nCand()
+    delete c.strategyKey
+    const r = runApply(nDraft({ candidates: [c] }))
+    assert.notEqual(r.code, 0, `거부해야 한다: ${r.out}`)
+    assert.match(r.out, /strategyKey/)
+    assert.equal(r.saved, false, '거부했는데 저장됐다')
+    // 두 필드가 동시에 깨져도 원인이 둘 다 보인다(§8.1 주석의 중복 아님 근거).
+    const both = runApply(nDraft({ candidates: [nCand({ capitalBucket: 'weird', strategyKey: undefined })] }))
+    assert.match(both.out, /strategyKey/)
+    assert.match(both.out, /capitalBucket/)
+  })
+
+  check('G-N8 (FK) strategies 에 없는 strategyKey 는 거부된다 (시나리오 D)', () => {
+    const r = runApply(nDraft({ candidates: [nCand({ strategyKey: 'nonexistent' })] }))
+    assert.notEqual(r.code, 0, `거부해야 한다: ${r.out}`)
+    assert.match(r.out, /strategies 에 없음: nonexistent/)
+    assert.equal(r.saved, false)
+  })
+
+  check('G-N8b ★★ strategies 로드 실패는 fail-closed — 계획 검증 불가 (C3)', () => {
+    const r = runApply(nDraft(), { seed: false })
+    assert.notEqual(r.code, 0, `strategies 없이 계획이 통과했다: ${r.out}`)
+    assert.match(r.out, /strategies 로드 실패/)
+    assert.equal(r.saved, false, '거부했는데 저장됐다')
+  })
+
+  check('G-N9 새틀라이트 예산 합계가 국면 상한을 넘으면 거부한다 (② 회귀)', () => {
+    const three = ['000660', '005930', '035720'].map((t) => nCand({ ticker: t, budgetKRW: 25_000_000 }))
+    const r = runApply(nDraft({ candidates: three }))
+    assert.notEqual(r.code, 0, `75M > 60M 인데 통과했다: ${r.out}`)
+    assert.match(r.out, /새틀라이트 예산 합계/)
+  })
+
+  check('G-N9g ★ 미설정 모드 + 국면 노출 상한 — 정상 계획이 통과한다 (등호 검사면 거부된다)', () => {
+    // base 10M · exposure 60 → regimeSatelliteCapKRW 6M. ④ 개정 전(`=== base`)이면 여기서 거부된다.
+    const ok = runApply(
+      nDraft({ capitalPlan: nUnsetCp(10_000_000, 60), cashKRW: 10_000_000, candidates: [nCand({ budgetKRW: 1_000_000 })] }),
+    )
+    assert.equal(ok.code, 0, `미설정 모드 정상 계획이 거부됐다: ${ok.out}`)
+    assert.ok(ok.saved)
+    // 반대로 산식과 어긋난 상한(7M)은 거부한다 — 우회 경로는 한 곳뿐이다(불변식 7).
+    const bad = runApply(
+      nDraft({
+        capitalPlan: nUnsetCp(10_000_000, 60, { regimeSatelliteCapKRW: 7_000_000 }),
+        cashKRW: 10_000_000,
+        candidates: [nCand({ budgetKRW: 1_000_000 })],
+      }),
+    )
+    assert.notEqual(bad.code, 0, `산식 우회가 통과했다: ${bad.out}`)
+    assert.match(bad.out, /미설정 모드 상한/)
+  })
+
+  check('G-N9h ★ regimeExposurePct 범위 검증 — 라이브 settings 를 읽지 않는다 (§8.3)', () => {
+    for (const v of [-1, 101, 50.5]) {
+      const r = runApply(nDraft({ capitalPlan: nCp({ regimeExposurePct: v }) }))
+      assert.notEqual(r.code, 0, `regimeExposurePct=${v} 가 통과했다: ${r.out}`)
+      assert.match(r.out, /regimeExposurePct/)
+    }
+    const missing = nCp()
+    delete missing.regimeExposurePct
+    const r = runApply(nDraft({ capitalPlan: missing }))
+    assert.notEqual(r.code, 0, `필드 부재가 통과했다: ${r.out}`)
+    assert.match(r.out, /regimeExposurePct/)
+    // 스냅샷만 본다 — 라이브 settings 를 심어도(exposure 10) 정상 계획의 판정은 그대로다.
+    const withSettings = runApply(nDraft(), {
+      settings: {
+        id: 1,
+        uptrend_strategy_keys: ['default-uptrend'],
+        sideways_strategy_keys: ['default-sideways'],
+        correction_strategy_keys: ['default-correction'],
+        sideways_exposure_pct: 10,
+      },
+    })
+    assert.equal(withSettings.code, 0, `라이브 settings 를 읽고 있다: ${withSettings.out}`)
+  })
+
+  check('G-N9b capitalPlan.baseEquityKRW 는 폴백이 없다 (plan.cashKRW 도 탑레벨도 아님)', () => {
+    for (const patch of [{ baseEquityKRW: undefined }, { baseEquityKRW: -1 }, { baseEquityKRW: Infinity }]) {
+      const cp = nCp()
+      if (patch.baseEquityKRW === undefined) delete cp.baseEquityKRW
+      else cp.baseEquityKRW = patch.baseEquityKRW
+      const r = runApply(nDraft({ capitalPlan: cp, baseEquityKRW: 100_000_000 }))
+      assert.notEqual(r.code, 0, `baseEquityKRW=${patch.baseEquityKRW} 가 통과했다: ${r.out}`)
+      assert.match(r.out, /baseEquityKRW/)
+    }
+  })
+
+  check('G-N9e 두 몫의 합이 기준자산을 넘으면 거부한다 (± 1 은 통과 · ② 회귀)', () => {
+    const over = runApply(nDraft({ capitalPlan: nCp({ satelliteBudgetKRW: 60_000_002 }) }))
+    assert.notEqual(over.code, 0, `기준자산 + 2 가 통과했다: ${over.out}`)
+    assert.match(over.out, /기준자산/)
+    const tol = runApply(nDraft({ capitalPlan: nCp({ satelliteBudgetKRW: 60_000_001 }) }))
+    assert.equal(tol.code, 0, `1원 오차를 거부했다 — 반올림마다 계획이 죽는다: ${tol.out}`)
+  })
+
+  check('G-N9f 후보 예산 합계가 기준자산을 넘으면 거부한다 (± 1 은 통과 · ② 회귀)', () => {
+    // 상한 축과 겹치지 않게 미설정 모드(cap = base)에서 잰다.
+    const cp = nUnsetCp(10_000_000, 100)
+    const at = (n) => runApply(nDraft({ capitalPlan: cp, cashKRW: 10_000_000, candidates: [nCand({ budgetKRW: n })] }))
+    const over = at(10_000_002)
+    assert.notEqual(over.code, 0, `기준자산 + 2 가 통과했다: ${over.out}`)
+    assert.match(over.out, /기준자산/)
+    assert.equal(at(10_000_001).code, 0, '1원 오차를 거부했다')
+  })
+
+  check('G-N10 후보 수가 국면 포지션 상한을 넘으면 거부한다 (원천은 settings 로 바뀌었다)', () => {
+    const four = ['000660', '005930', '035720', '000270'].map((t) => nCand({ ticker: t }))
+    const r = runApply(nDraft({ candidates: four }))
+    assert.notEqual(r.code, 0, `4건 > 상한 3 인데 통과했다: ${r.out}`)
+    assert.match(r.out, /국면 포지션 상한/)
+    assert.equal(runApply(nDraft({ candidates: four, capitalPlan: nCp({ regimeMaxPositions: 4 }) })).code, 0)
+  })
+
+  check('G-N18 예산 필수 필드는 fail-closed 다 (`?? 0` 세탁 3건이 전부 다른 축)', () => {
+    for (const f of ['coreBudgetKRW', 'satelliteBudgetKRW']) {
+      const cp = nCp()
+      delete cp[f]
+      const r = runApply(nDraft({ capitalPlan: cp }))
+      assert.notEqual(r.code, 0, `${f} 부재가 통과했다: ${r.out}`)
+      assert.match(r.out, new RegExp(f))
+    }
+    // `?? 0` 매치 3건이 예산 상한 축이 아님을 함께 확인한다(접으면 `0+0 <= 0` 거짓 보증).
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'), 'utf8')
+    const hits = src.split('\n').filter((l) => l.includes('?? 0'))
+    assert.equal(hits.length, 3, `"?? 0" 매치가 ${hits.length}건이다 — 새 세탁이 들어왔는지 본다`)
+    assert.ok(hits.some((l) => l.includes('candidates?.length')), '루프 가드가 사라졌다')
+    assert.ok(hits.some((l) => l.includes('pctOfBudget')), '합계 100 검사가 사라졌다')
+    assert.ok(hits.some((l) => l.trim().startsWith('//')), '나머지 1건은 주석이어야 한다 — 예산 상한이 접혔다')
+  })
+
+  check('G-N25 ★★ regimeMaxPositions 상한 100 (11회차 이전 구현은 150 을 통과시킨다)', () => {
+    // 150 이 통과하면 risk.mjs 의 동시보유 상한이 사실상 해제된다.
+    for (const v of [150, 101, -1, 3.5]) {
+      const r = runApply(nDraft({ capitalPlan: nCp({ regimeMaxPositions: v }) }))
+      assert.notEqual(r.code, 0, `regimeMaxPositions=${v} 가 통과했다: ${r.out}`)
+      assert.match(r.out, /regimeMaxPositions/)
+    }
+    assert.equal(runApply(nDraft({ capitalPlan: nCp({ regimeMaxPositions: 100 }) })).code, 0, '경계 100 을 거부했다')
+  })
+
+  // -------------------------------------------------------------------------
+  // G-N25b · G-N25c — 손상 설정 3지점 연쇄
+  //
+  // `loadSettings`(고치지 않음) → `computeCapitalPlan` 호출부(세탁 없음) → `apply-plan intIn`.
+  // 첫 두 지점은 STOCK_ROOT 를 읽으므로 자식 프로세스에서 태운다(경로는 프로세스당 1회 확정).
+  // -------------------------------------------------------------------------
+  const chainSettings = (over = {}) => ({
+    id: 1,
+    uptrend_strategy_keys: ['default-uptrend'],
+    sideways_strategy_keys: ['default-sideways'],
+    correction_strategy_keys: ['default-correction'],
+    ...over,
+  })
+
+  /** settings 를 손편집한 상태에서 build-plan 과 **같은 조합**으로 capitalPlan 스냅샷을 만든다. */
+  const snapshotFrom = (settings) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'chain-n4-'))
+    seedStrategiesFile(dataRoot)
+    writeFileSync(join(dataRoot, 'state', 'settings.json'), JSON.stringify({ settings }))
+    try {
+      const r = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const st = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'state.mjs')).href)})\n` +
+            `const bp = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs')).href)})\n` +
+            "const settings = st.loadSettings()\n" +
+            "const active = st.resolveActiveStrategies({ regime: 'SIDEWAYS' }, settings, st.loadStrategies())\n" +
+            'const pcts = st.capitalPcts(settings)\n' +
+            'const cp = bp.computeCapitalPlan({\n' +
+            '  baseEquityKRW: 100000000, corePct: pcts.corePct, satellitePct: pcts.satellitePct,\n' +
+            '  unsetFallback: pcts.unsetFallback, regimeMultiplier: 1.0,\n' +
+            '  regimeMaxPositions: active.regimeMaxPositions, regimeExposurePct: active.regimeExposurePct,\n' +
+            '  coreReservedByHoldings: 0, coreCycleSkipped: false,\n' +
+            '})\n' +
+            "console.log('##R##' + JSON.stringify({ raw: settings.sideways_max_positions, cp }))\n",
+        ],
+        { env: { ...process.env, STOCK_ROOT: dataRoot }, encoding: 'utf8', timeout: 30_000 },
+      )
+      const text = `${r.stdout ?? ''}${r.stderr ?? ''}`
+      const line = text.split('\n').find((l) => l.startsWith('##R##'))
+      assert.ok(line, `스냅샷 생성이 실패했다: ${text}`)
+      return { ...JSON.parse(line.slice(5)), out: text }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  check('G-N25b ★★ 수치 손상은 끝까지 손상인 채로 흘러 apply-plan 이 거부한다', () => {
+    for (const v of [150, 150.5]) {
+      const s = snapshotFrom(chainSettings({ sideways_max_positions: v }))
+      assert.equal(s.raw, v, `loadSettings 가 값을 고쳤다 (${JSON.stringify(s.raw)}) — 연쇄가 끊긴다`)
+      assert.match(s.out, /정수가 아니다/, 'stderr 경고가 없다 — 손편집이 관측되지 않는다')
+      assert.equal(s.cp.regimeMaxPositions, v, `computeCapitalPlan 호출부가 값을 세탁했다: ${s.cp.regimeMaxPositions}`)
+      const r = runApply(nDraft({ capitalPlan: { ...nCp(), regimeMaxPositions: s.cp.regimeMaxPositions } }))
+      assert.notEqual(r.code, 0, `손상값 ${v} 가 마지막 게이트를 통과했다: ${r.out}`)
+      assert.match(r.out, /regimeMaxPositions/)
+    }
+  })
+
+  check('G-N25c ★★ 비수치 손상은 0 으로 접혀 안전 방향으로 종결된다 (억지 계획은 exit 1)', () => {
+    // ★ 16회차 Q2 — '150' 은 숫자처럼 보여도 Number.isFinite('150') === false 라 여기다(강제 변환 없음).
+    for (const v of ['abc', '150', {}]) {
+      const s = snapshotFrom(chainSettings({ sideways_max_positions: v }))
+      assert.deepEqual(s.raw, v, `loadSettings 가 값을 고쳤다: ${JSON.stringify(s.raw)}`)
+      assert.match(s.out, /정수가 아니다/, 'stderr 경고가 없다')
+      assert.equal(s.cp.regimeMaxPositions, 0, `비수치가 0 으로 접히지 않았다: ${s.cp.regimeMaxPositions}`)
+      // 후보 0건인 계획은 통과한다 — 상한 0 이라 그날 진입이 없다(안전 방향).
+      const empty = runApply(nDraft({ capitalPlan: nCp({ regimeMaxPositions: 0 }), candidates: [] }))
+      assert.equal(empty.code, 0, `후보 0건 계획이 거부됐다: ${empty.out}`)
+      // ★ 14회차 R4-(b) — 같은 스냅샷에 후보 1건을 억지로 담으면 거부다. tick 축이 의존하는
+      //   "후보 0건" 을 강제하는 지점이 여기다(risk.mjs:320 은 이 값에서 fail-open 이다).
+      const forced = runApply(nDraft({ capitalPlan: nCp({ regimeMaxPositions: 0 }), candidates: [nCand()] }))
+      assert.notEqual(forced.code, 0, `상한 0 인데 후보 1건이 통과했다: ${forced.out}`)
+      assert.match(forced.out, /국면 포지션 상한/)
+    }
+  })
+
+  check('G-N25c-b 부재(undefined)는 기본값 승계다 — 손상과 가른다 (§4.2 의 원래 목적)', () => {
+    const s = snapshotFrom(chainSettings())
+    assert.equal(s.raw, 3, `SIDEWAYS 기본값 3 이 승계되지 않았다: ${s.raw}`)
+    assert.equal(s.cp.regimeMaxPositions, 3)
+    assert.equal(s.cp.regimeExposurePct, 100, 'exposure_pct 부재 기본 100(상한 없음)이 아니다')
+    assert.doesNotMatch(s.out, /정수가 아니다/, '부재에 손상 경고가 났다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// ④ rollover 전략 보존 (spawn) — G-N16 ~ G-N16e (§11)
+//
+// 새틀라이트 라인의 원천은 **진입 당시 전략**이다(SystemDesign §5.2.1 의 rollover 축).
+// 국면이 바뀌어도 진입 당시 전략의 손절폭으로 재계산해야 한다 — 아니면 전략을 바꾸는
+// 순간 이월 포지션의 손절선이 남의 전략 값으로 조여진다.
+//
+// ⚠️ 대부분 `--preview` 다 (저장하지 않는다). 마커를 봐야 하는 G-N16d 만 저장 경로로 돈다 —
+//    임시 루트라 실 포지션과 무관하고, rollover 는 하루 1회 규약도 그 루트 안에서만 산다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ④ — rollover 진입 전략 보존 (spawn · G-N16~G-N16e)')
+{
+  const rolloverJs = join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs')
+  const sidewaysParams = {
+    maxPositions: 3,
+    positionSizePct: 10,
+    stopLossPct: -3,
+    takeProfit1Pct: 4,
+    takeProfit2Pct: 8,
+    trailingStopPct: 2.25,
+    maxDailyLossPct: -5,
+    allowNewEntry: true,
+  }
+
+  /** @param opts.seed strategies.json 을 심을지 · opts.preview 저장 억제 여부 */
+  const runRollover = (posOver = {}, { seed = true, preview = true } = {}) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'rollover-n4-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    if (seed) seedStrategiesFile(dataRoot)
+    writeFileSync(
+      join(dataRoot, 'state', 'regime.json'),
+      JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'SIDEWAYS', params: sidewaysParams }),
+    )
+    const pos = {
+      ticker: '005930',
+      name: '삼성전자',
+      market: 'KOSPI',
+      capitalBucket: 'satellite',
+      strategy_key: 'default-uptrend',
+      qty: 10,
+      avgPrice: 70_000,
+      lastPrice: 70_100, // pnl +0.14% → `pnlPct >= 0` 분기(손절 재계산)
+      holdingDays: 1,
+      stopLoss: { price: 60_000, pct: -8 },
+      takeProfit: [{ price: 80_000, pct: 14, sellPctOfPosition: 100 }],
+      ...posOver,
+    }
+    writeFileSync(
+      join(dataRoot, 'state', 'positions.dryrun.json'),
+      JSON.stringify({ updatedAt: new Date().toISOString(), positions: [pos] }),
+    )
+    try {
+      const args = preview ? ['--dry-run', '--preview'] : ['--dry-run']
+      const r = spawnSync(process.execPath, [rolloverJs, ...args], {
+        env: { ...process.env, STOCK_ROOT: dataRoot, KAKAO_REST_API_KEY: '', KAKAO_REFRESH_TOKEN: '' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      const p = kstParts()
+      const markerFile = join(
+        dataRoot,
+        'state',
+        `notif-rollover-strategies-fail-${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}.json`,
+      )
+      return {
+        code: r.status,
+        out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
+        marker: existsSync(markerFile),
+        dataRoot,
+      }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  check('G-N16 ★★ 층 1 — 진입 당시 전략(-4%)으로 재계산한다 (국면값 -3% 가 아니다)', () => {
+    const r = runRollover()
+    assert.equal(r.code, 0, r.out)
+    // 70,100 × 0.96 = 67,296 → floor 67,200 (default-uptrend). 국면값이면 67,900 이 나온다.
+    assert.match(r.out, /손절 60000 → 67200 \(strategy:default-uptrend\)/, `층 1 이 안 돌았다: ${r.out}`)
+    assert.doesNotMatch(r.out, /67900/, `국면값(-3%)으로 재계산됐다: ${r.out}`)
+  })
+
+  check('G-N16b 층 2 — strategy_key 가 없거나 조회 실패면 국면값 fallback + 경고', () => {
+    for (const key of [null, 'gone']) {
+      const r = runRollover({ strategy_key: key })
+      assert.equal(r.code, 0, r.out)
+      assert.match(r.out, /손절 60000 → 67900 \(regime-fallback:SIDEWAYS/, `층 2 값이 아니다: ${r.out}`)
+      assert.match(r.out, /조회 실패 — 국면값으로 fallback/, `경고 로그가 없다: ${r.out}`)
+    }
+  })
+
+  check('G-N16c ★ 손절선은 상향만 — 진입 당시 전략을 유지한 채로도 하향 금지다 (운영규칙 2)', () => {
+    // 기존 손절선이 새 값보다 낮으면 상향한다.
+    assert.match(runRollover({ stopLoss: { price: 60_000, pct: -8 } }).out, /→ 67200/)
+    // 기존 손절선이 새 값보다 높으면 **그대로 둔다** — 내리면 손실 폭이 넓어진다.
+    const keep = runRollover({ stopLoss: { price: 69_000, pct: -1.4 } })
+    assert.equal(keep.code, 0, keep.out)
+    assert.doesNotMatch(keep.out, /손절 69000 →/, `손절선이 하향됐다: ${keep.out}`)
+    assert.match(keep.out, /현재 손절 69000/, keep.out)
+  })
+
+  check('G-N16d ★ strategies 로드 실패는 exit 0 + 층 2 + 카톡 1건 (§11.5)', () => {
+    const r = runRollover({}, { seed: false, preview: false })
+    assert.equal(r.code, 0, `로드 실패로 재배치가 죽었다 — 그날 손절선이 전일 값에 묶인다: ${r.out}`)
+    assert.match(r.out, /strategies\.json 로드 실패/, r.out)
+    assert.match(r.out, /regime-fallback:SIDEWAYS/, `층 2 로 안 떨어졌다: ${r.out}`)
+    assert.ok(r.marker, '마커 파일이 없다 — 하루 1회 rate limit 의 원천이 사라졌다')
+    // --preview 는 마커를 먹지 않는다 (계산만 보는 실행이 그날 경보 1회를 소진하면 안 된다).
+    assert.equal(runRollover({}, { seed: false, preview: true }).marker, false, '--preview 가 마커를 썼다')
+  })
+
+  check('G-N16e 코어 선행 가드 유지 — ④ 는 이 축을 건드리지 않았다 (③ §4.5.1)', () => {
+    const r = runRollover({ capitalBucket: 'core', strategy_key: 'core-monthly-factor' })
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, /코어 — 라인 재배치 없음/, r.out)
+    assert.match(r.out, /현재 손절 60000 \/ 익절1 80000/, `코어 라인이 재배치됐다: ${r.out}`)
+    assert.doesNotMatch(r.out, /strategy:core-monthly-factor/, '코어가 층 1 재계산까지 갔다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// ④ GUI 저장 게이트 — validateMapping · writeMapping (G-N13* · G-N26)
+//
+// **여기가 매매 경로의 유일한 저장 시점 방어축이다** — 데몬은 로컬 파일만 읽고 DB 트리거는
+// 웹 표시본만 지킨다. 소스가 아니라 **컴파일 산출물**을 본다(빌드가 반영됐는지도 함께 잠근다).
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ④ — GUI 전략 저장 게이트 (G-N13 · G-N13b · G-N13c · G-N26)')
+{
+  const req = createRequire(import.meta.url)
+  const strategyFileJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategyFile.js')
+  const sf = req(strategyFileJs)
+
+  const guiStrats = {
+    'default-uptrend': SEED_STRATEGIES['default-uptrend'],
+    'default-sideways': SEED_STRATEGIES['default-sideways'],
+    'default-correction': SEED_STRATEGIES['default-correction'],
+  }
+  const mapping = (over = {}) => ({
+    uptrend_strategy_keys: ['default-uptrend'],
+    sideways_strategy_keys: ['default-sideways'],
+    correction_strategy_keys: ['default-correction'],
+    uptrend_max_positions: 5,
+    sideways_max_positions: 3,
+    correction_max_positions: 2,
+    uptrend_exposure_pct: 100,
+    sideways_exposure_pct: 100,
+    correction_exposure_pct: 100,
+    ...over,
+  })
+
+  check('G-N13 validateMapping — 빈 배열 · 중복 · 잘못된 상한을 전부 거부한다', () => {
+    assert.equal(sf.validateMapping(mapping(), guiStrats).ok, true, '정상 매핑을 거부한다')
+    const bad = [
+      { uptrend_strategy_keys: [] },
+      { uptrend_strategy_keys: ['default-uptrend', 'default-uptrend'] },
+      { uptrend_strategy_keys: [''] },
+      { uptrend_max_positions: -1 },
+      { uptrend_max_positions: 2.5 },
+      { uptrend_exposure_pct: 101 },
+      { uptrend_exposure_pct: -1 },
+    ]
+    for (const over of bad) {
+      const r = sf.validateMapping(mapping(over), guiStrats)
+      assert.equal(r.ok, false, `${JSON.stringify(over)} 가 통과했다`)
+      assert.ok(r.error, '사유가 없다')
+    }
+  })
+
+  check('G-N13b validateMapping — 존재하지 않는 전략 키를 거부한다 (C2)', () => {
+    const r = sf.validateMapping(mapping({ uptrend_strategy_keys: ['nonexistent'] }), guiStrats)
+    assert.equal(r.ok, false)
+    assert.match(r.error, /nonexistent/)
+  })
+
+  check('G-N13c validateMapping — 코어 상수는 새틀라이트 배열에 넣을 수 없다 (3회차 D5·D6)', () => {
+    const r = sf.validateMapping(
+      mapping({ uptrend_strategy_keys: ['core-monthly-factor', 'default-uptrend'] }),
+      { ...guiStrats, 'core-monthly-factor': SEED_STRATEGIES['core-monthly-factor'] },
+    )
+    assert.equal(r.ok, false, '코어 상수가 새틀라이트 배열에 저장됐다 — stop_loss_pct=-8 로 태그된다')
+    assert.match(r.error, /core-monthly-factor/)
+    assert.match(r.error, /새틀라이트/)
+  })
+
+  check('G-N23 (GUI) exposure_pct 는 Number.isInteger 계약이다 — 50.5 를 거부한다', () => {
+    // Number.isFinite 면 소수가 통과해 apply-plan 의 intIn 이 그날 계획을 통째로 거부한다.
+    assert.equal(sf.validateMapping(mapping({ uptrend_exposure_pct: 50.5 }), guiStrats).ok, false)
+    assert.equal(sf.validateMapping(mapping({ uptrend_exposure_pct: 50 }), guiStrats).ok, true)
+  })
+
+  check('G-N23 (validateStrategy) 새틀라이트는 tp2 필수 · 코어 상수만 null 허용 (5회차 X3)', () => {
+    const base = { ...SEED_STRATEGIES['default-uptrend'] }
+    assert.equal(sf.validateStrategy({ ...base, take_profit_2_pct: null }).ok, false)
+    assert.equal(sf.validateStrategy({ ...base, take_profit_2_pct: 12 }).ok, true)
+    assert.equal(sf.validateStrategy({ ...SEED_STRATEGIES['core-monthly-factor'] }).ok, true)
+    // DOWNTREND 는 저장 자체를 거부한다 (§③-3 · 이중 방어).
+    assert.equal(sf.validateStrategy({ ...base, allowed_regimes: ['DOWNTREND'] }).ok, false)
+  })
+
+  check('G-N26 ★★ writeMapping 은 자금 몫 2필드를 지우지 않는다 (money · 통째 대체는 실패한다)', () => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'write-mapping-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    try {
+      writeFileSync(
+        join(dataRoot, 'state', 'settings.json'),
+        JSON.stringify({
+          updatedAt: new Date().toISOString(),
+          settings: {
+            id: 1,
+            uptrend_strategy_key: 'default-uptrend',
+            sideways_strategy_key: 'default-sideways',
+            correction_strategy_key: 'default-correction',
+            core_pct: 30,
+            satellite_pct: 70,
+          },
+        }),
+      )
+      const v = sf.validateMapping(mapping({ uptrend_strategy_keys: ['default-sideways'] }), guiStrats)
+      assert.equal(v.ok, true, v.error)
+      sf.writeMapping(dataRoot, v.value)
+
+      const saved = JSON.parse(readFileSync(join(dataRoot, 'state', 'settings.json'), 'utf8')).settings
+      // ③ 소유 자금 배분이 살아 있어야 한다 — 사라지면 capitalPcts 가 미설정 모드로 떨어지고
+      // 코어 예산 0 = 월간 코어가 한 건도 안 열린다.
+      assert.equal(saved.core_pct, 30, '코어 몫이 사라졌다 — 통째 대체 구현이다')
+      assert.equal(saved.satellite_pct, 70, '새틀라이트 몫이 사라졌다')
+      assert.equal(capitalPcts(saved).unsetFallback, false, 'capitalPcts 가 미설정 모드로 떨어졌다')
+      assert.deepEqual(saved.uptrend_strategy_keys, ['default-sideways'], '매핑이 갱신되지 않았다')
+      assert.equal(saved.sideways_exposure_pct, 100)
+      // 폐기 유예 중인 옛 단수 키도 함께 지워지지 않는다.
+      assert.equal(saved.uptrend_strategy_key, 'default-uptrend')
+
+      // 파일이 없으면 매핑만 써도 통과한다 (fail-safe).
+      const empty = mkdtempSync(join(tmpdir(), 'write-mapping-empty-'))
+      try {
+        sf.writeMapping(empty, v.value)
+        const only = JSON.parse(readFileSync(join(empty, 'state', 'settings.json'), 'utf8')).settings
+        assert.deepEqual(only.correction_strategy_keys, ['default-correction'])
+      } finally {
+        rmSync(empty, { recursive: true, force: true })
+      }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// ④ 마이그레이션 0017 (G-N11c · G-N14 · G-N15 · G-N15b · G-N23 sql)
+//
+// 실행 가능한 Postgres 가 없으므로 **SQL 텍스트**를 본다 — `test-supabase-mirror.mjs` 가
+// 마이그레이션을 잠그는 방식과 같다. 조항이 통째로 빠지면 여기서 잡힌다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ④ — 마이그레이션 0017 (G-N11c · G-N14 · G-N15 · G-N15b · G-N23 sql)')
+{
+  const sqlPath = join(REPO_ROOT_PATH, 'supabase', 'migrations', '0017_multi_strategy_settings.sql')
+  const sql = readFileSync(sqlPath, 'utf8')
+
+  check('G-N14 옛 단일 값이 배열로 승계된다 (coalesce 라 재실행 안전)', () => {
+    for (const p of ['uptrend', 'sideways', 'correction']) {
+      assert.match(
+        sql,
+        new RegExp(`${p}_strategy_keys\\s*=\\s*coalesce\\(${p}_strategy_keys,\\s*array\\[${p}_strategy_key\\]\\)`),
+        `${p} 승계 UPDATE 가 없다 — 마이그레이션 후 배열이 비어 CHECK 에 걸린다`,
+      )
+      assert.match(sql, new RegExp(`alter column ${p}_strategy_keys\\s+set not null`), `${p}_strategy_keys NOT NULL 없음`)
+    }
+    // 배열에는 default 를 주지 않는다 — 사용자가 명시적으로 편집해야 하는 필드다.
+    assert.doesNotMatch(sql, /alter column \w+_strategy_keys\s+set default/, '배열 default 가 정책 변경을 감춘다')
+  })
+
+  check('G-N15b ★★ 빈 배열 CHECK — coalesce 없이는 `{}` 가 통과한다 (5회차 X6)', () => {
+    // array_length('{}', 1) 은 NULL 이고 CHECK 는 NULL 을 FALSE 로 보지 않는다.
+    for (const p of ['uptrend', 'sideways', 'correction']) {
+      assert.match(
+        sql,
+        new RegExp(`check \\(coalesce\\(array_length\\(${p}_strategy_keys, 1\\), 0\\) >= 1\\)`),
+        `${p} 빈 배열 CHECK 가 coalesce 없이 걸려 있다`,
+      )
+    }
+  })
+
+  check('G-N15 FK 트리거 — 배열 원소가 strategies 에 없으면 저장이 거부된다', () => {
+    assert.match(sql, /create or replace function public\.check_strategy_keys_exist\(\) returns trigger/)
+    for (const p of ['uptrend', 'sideways', 'correction']) {
+      assert.match(sql, new RegExp(`foreach k in array new\\.${p}_strategy_keys`), `${p} 배열이 검사에서 빠졌다`)
+    }
+    assert.match(sql, /before insert or update on public\.settings/, 'INSERT·UPDATE 양쪽에 안 걸렸다')
+    assert.match(sql, /execute function public\.check_strategy_keys_exist\(\)/)
+  })
+
+  check('G-N11c 코어 상수 시딩 — 없으면 코어 편성이 전부 exit 1 이다 (§8.2 FK)', () => {
+    assert.match(sql, /insert into public\.strategies[\s\S]*'core-monthly-factor'/, '코어 상수 시딩이 없다')
+    assert.match(sql, /on conflict \(strategy_key\) do nothing/, '재실행 안전하지 않다')
+    // 값은 seed-strategies.mjs 와 **정확히 일치**해야 한다 — 갈라지면 로컬 SSOT 와 미러가 다르다.
+    const core = SEED_STRATEGIES['core-monthly-factor']
+    assert.equal(core.stop_loss_pct, -8.0)
+    assert.equal(core.take_profit_2_pct, null)
+    assert.match(sql, /0, 0, -8\.0, 0\.01, null, 0\.01, -5\.0, true/, 'SQL 시딩 값이 로컬 상수와 다르다')
+  })
+
+  check('G-N23 (sql) exposure_pct 는 int 다 — numeric 이면 50.5 가 DB 를 통과한다', () => {
+    for (const p of ['uptrend', 'sideways', 'correction']) {
+      assert.match(sql, new RegExp(`${p}_exposure_pct\\s+int`), `${p}_exposure_pct 가 int 가 아니다`)
+      assert.match(sql, new RegExp(`check \\(${p}_exposure_pct\\s+between 0 and 100\\)`), `${p} 범위 CHECK 없음`)
+      assert.match(sql, new RegExp(`check \\(${p}_max_positions\\s+>= 0\\)`), `${p}_max_positions CHECK 없음`)
+    }
+    assert.doesNotMatch(sql, /_exposure_pct\s+numeric/, 'numeric 이면 소수가 조용히 반올림 저장된다')
+  })
+
+  check('0017 은 자기 버전을 기록한다 (미러가 원격 버전을 읽어 미적용분만 고른다)', () => {
+    assert.match(sql, /insert into public\.schema_version \(version\) values \(17\)/)
+    assert.match(sql, /notify pgrst, 'reload schema'/)
+  })
+}
+
+// ---------------------------------------------------------------------------
+// ④ 리뷰 반환분 (2026-09-03) — 시딩 누락 키 병합 · GUI 배열 부재 방어 (G-N27~G-N34)
+//
+// **반환 사유(뿌리 하나):** 예전 `ensureLocalSeed` 는 파일이 있으면 손도 대지 않았다
+// (`existsSync` → kept). 그래서 ④ 가 새로 요구하는 settings 9필드와 `core-monthly-factor`
+// 상수가 **기존 설치에 영원히 도달하지 않는다** — 미러는 push 전용이라 `0017` 의 DB 승계도
+// 데몬에 닿지 않는다(로컬 파일이 SSOT). 결과는 셋: GUI 렌더 크래시(배열 순회) ·
+// `resolveActiveStrategies` fail-closed 로 신규 진입 0 · `apply-plan` §8.2 FK 로 계획 exit 1.
+//
+// **임시 STOCK_ROOT 에서 자식 프로세스로 돌린다** — `paths.mjs` 의 `DATA_ROOT` 는 모듈 로드
+// 시점에 굳으므로 in-process 로 부르면 **실제 `state/` 를 건드린다**(CLAUDE.md 함정).
+//
+// 라벨이 `G-N` 이 아닌 이유: 스펙 §15.1 에 없는 케이스다(리뷰 반환분 · 편입은 기획자 판정).
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ④ 리뷰 반환 — 시딩 누락 키 병합 · GUI 배열 부재 방어 (G-N27~G-N34)')
+{
+  const seedModUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs')).href
+
+  /** 임시 루트에 파일을 깔고 자식에서 `ensureLocalSeed()` 1회 · 결과 파일을 되돌린다. */
+  const runSeed = (files) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'seed-merge-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    for (const [name, body] of Object.entries(files)) {
+      const raw = typeof body === 'string' ? body : JSON.stringify(body, null, 2)
+      writeFileSync(join(dataRoot, 'state', name), raw)
+    }
+    try {
+      const r = spawnSync(
+        process.execPath,
+        [
+          '-e',
+          `import(${JSON.stringify(seedModUrl)}).then((m) => ` +
+            'console.log(JSON.stringify(m.ensureLocalSeed().filled)))',
+        ],
+        { env: { ...process.env, STOCK_ROOT: dataRoot }, encoding: 'utf8' },
+      )
+      const readState = (name) => {
+        const f = join(dataRoot, 'state', name)
+        return existsSync(f) ? readFileSync(f, 'utf8') : null
+      }
+      return {
+        code: r.status,
+        out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim(),
+        filled: r.status === 0 ? JSON.parse(String(r.stdout).trim()) : null,
+        settingsRaw: readState('settings.json'),
+        strategiesRaw: readState('strategies.json'),
+      }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+
+  /** 기존 설치 재현 — 단수 키 3개뿐인 실측 shape (2026-09-03 `state/settings.json`). */
+  const legacySettings = (over = {}) => ({
+    updatedAt: '2026-08-18T00:57:26.424Z',
+    settings: {
+      id: 1,
+      uptrend_strategy_key: 'default-uptrend',
+      sideways_strategy_key: 'default-sideways',
+      correction_strategy_key: 'default-correction',
+      ...over,
+    },
+  })
+  const legacyStrategies = (over = {}) => ({
+    updatedAt: '2026-08-18T00:57:26.421Z',
+    strategies: {
+      'default-uptrend': { ...SEED_STRATEGIES['default-uptrend'], ...over },
+      'default-sideways': SEED_STRATEGIES['default-sideways'],
+      'default-correction': SEED_STRATEGIES['default-correction'],
+    },
+  })
+
+  check('G-N27 ★★ 기존 설치의 누락 9필드가 채워진다 (없으면 그날부터 신규 진입 0)', () => {
+    const r = runSeed({ 'settings.json': legacySettings(), 'strategies.json': legacyStrategies() })
+    assert.equal(r.code, 0, `시딩이 실패했다: ${r.out}`)
+    const s = JSON.parse(r.settingsRaw).settings
+    for (const pfx of ['uptrend', 'sideways', 'correction']) {
+      assert.ok(Array.isArray(s[`${pfx}_strategy_keys`]), `${pfx}_strategy_keys 가 안 채워졌다`)
+      assert.ok(Number.isInteger(s[`${pfx}_max_positions`]), `${pfx}_max_positions 가 안 채워졌다`)
+      assert.ok(Number.isInteger(s[`${pfx}_exposure_pct`]), `${pfx}_exposure_pct 가 안 채워졌다`)
+    }
+    assert.equal(s.uptrend_max_positions, 5)
+    assert.equal(s.sideways_max_positions, 3)
+    assert.equal(s.correction_max_positions, 2)
+    assert.equal(s.uptrend_exposure_pct, 100)
+  })
+
+  check('G-N28 ★★ 사용자 편집값은 보존된다 — 있는 키는 값이 무엇이든 안 건드린다 (money)', () => {
+    // 자금 몫을 되돌리면 사용자가 정한 배분이 사라지고, max_positions 를 기본값으로
+    // "고치면" 상한이 2 → 5 로 **완화**된다 (기본값이 대개 가장 느슨한 값이다).
+    const r = runSeed({
+      'settings.json': legacySettings({
+        core_pct: 40,
+        satellite_pct: 60,
+        uptrend_max_positions: 2,
+        sideways_exposure_pct: 30,
+      }),
+      'strategies.json': legacyStrategies(),
+    })
+    assert.equal(r.code, 0, `시딩이 실패했다: ${r.out}`)
+    const s = JSON.parse(r.settingsRaw).settings
+    assert.equal(s.core_pct, 40, '자금 몫이 덮였다')
+    assert.equal(s.satellite_pct, 60, '자금 몫이 덮였다')
+    assert.equal(s.uptrend_max_positions, 2, '사용자 상한이 기본값으로 완화됐다')
+    assert.equal(s.sideways_exposure_pct, 30, '사용자 노출 상한이 완화됐다')
+    assert.ok(!r.filled.includes('uptrend_max_positions'), '있는 키를 채웠다고 보고했다')
+    assert.ok(r.filled.includes('uptrend_strategy_keys'), '없는 키를 안 채웠다')
+  })
+
+  check('G-N29 배열은 옛 단수 키를 승계한다 (0017 절차 2 와 같은 규칙)', () => {
+    const r = runSeed({
+      'settings.json': legacySettings({ uptrend_strategy_key: 'my-custom' }),
+      'strategies.json': legacyStrategies(),
+    })
+    assert.equal(r.code, 0, `시딩이 실패했다: ${r.out}`)
+    const s = JSON.parse(r.settingsRaw).settings
+    assert.deepEqual(s.uptrend_strategy_keys, ['my-custom'], '단수 키 편집이 시딩 기본으로 덮였다')
+    assert.deepEqual(s.sideways_strategy_keys, ['default-sideways'])
+  })
+
+  check('G-N30 ★★ core-monthly-factor 가 백필된다 — 없으면 §8.2 FK 로 그날 계획이 통째로 거부된다', () => {
+    const r = runSeed({
+      'settings.json': legacySettings(),
+      'strategies.json': legacyStrategies({ max_positions: 9 }),
+    })
+    assert.equal(r.code, 0, `시딩이 실패했다: ${r.out}`)
+    const st = JSON.parse(r.strategiesRaw).strategies
+    assert.deepEqual(
+      st['core-monthly-factor'],
+      SEED_STRATEGIES['core-monthly-factor'],
+      '코어 상수가 백필되지 않았거나 값이 갈라졌다',
+    )
+    assert.equal(st['default-uptrend'].max_positions, 9, '기존 전략의 편집값이 덮였다')
+  })
+
+  check('G-N31 채울 것이 없으면 다시 쓰지 않는다 (updatedAt 보존 = 부팅마다 무해)', () => {
+    const r = runSeed({
+      'settings.json': { updatedAt: 'KEEP-ME', settings: { ...SEED_SETTINGS } },
+      'strategies.json': { updatedAt: 'KEEP-ME-2', strategies: { ...SEED_STRATEGIES } },
+    })
+    assert.equal(r.code, 0, `시딩이 실패했다: ${r.out}`)
+    assert.deepEqual(r.filled, [], '채울 것이 없는데 채웠다')
+    assert.equal(JSON.parse(r.settingsRaw).updatedAt, 'KEEP-ME', '쓸 것이 없는데 파일을 다시 썼다')
+    assert.equal(JSON.parse(r.strategiesRaw).updatedAt, 'KEEP-ME-2', '쓸 것이 없는데 파일을 다시 썼다')
+  })
+
+  check('G-N32 ★★ 손상 JSON 은 덮어쓰지 않는다 (복구 가능한 사용자 데이터 · 로더가 fail-closed)', () => {
+    const broken = '{ "settings": { "id": 1, '
+    const r = runSeed({ 'settings.json': broken, 'strategies.json': legacyStrategies() })
+    assert.equal(r.code, 0, `데몬 부팅 경로가 죽었다 — 그날 손절 감시가 0 이 된다: ${r.out}`)
+    assert.equal(r.settingsRaw, broken, '손상 파일을 덮어썼다 — 복구 경로가 사라진다')
+    // 한쪽이 손상이어도 다른 파일의 보강은 계속된다.
+    assert.ok(JSON.parse(r.strategiesRaw).strategies['core-monthly-factor'], '한쪽 손상이 다른 쪽을 막았다')
+  })
+
+  check('G-N33 시딩 기본값은 loadSettings 의 부재 승계와 같은 상수다 (승계 규칙 이중화 금지)', () => {
+    // 두 곳이 갈라지면 "파일에 적힌 값" 과 "읽을 때 승계하는 값" 이 달라진다 — ④ §4.2.
+    for (const pfx of ['uptrend', 'sideways', 'correction']) {
+      assert.equal(
+        SEED_SETTINGS[`${pfx}_max_positions`],
+        MAX_POSITIONS_DEFAULT[pfx],
+        `${pfx}_max_positions 기본값이 loadSettings 와 갈라졌다`,
+      )
+      assert.equal(
+        SEED_SETTINGS[`${pfx}_exposure_pct`],
+        EXPOSURE_PCT_DEFAULT,
+        `${pfx}_exposure_pct 기본값이 loadSettings 와 갈라졌다`,
+      )
+      assert.deepEqual(SEED_SETTINGS[`${pfx}_strategy_keys`], [SEED_SETTINGS[`${pfx}_strategy_key`]])
+    }
+    assert.equal(SEED_SETTINGS.core_pct, 0, '자금 몫 기본 0 은 안전장치다')
+    assert.equal(SEED_SETTINGS.satellite_pct, 0, '자금 몫 기본 0 은 안전장치다')
+  })
+
+  check('G-N34 ★★ GUI 는 배열 부재에서 크래시하지 않는다 (2층 · 크래시하면 START 경로가 사라진다)', () => {
+    // 렌더러 컴파일 산출물은 리포에 없어(dist 는 gitignore) 소스를 본다. 지키는 것은
+    // "세 지점이 전부 keysOf 를 거친다" — 하나라도 직접 순회로 돌아가면 여기서 잡힌다.
+    const src = readFileSync(
+      join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'StrategiesView.tsx'),
+      'utf8',
+    )
+    assert.ok(src.includes('function keysOf('), 'keysOf 방어 헬퍼가 없다')
+    assert.ok(src.includes('Array.isArray(v) ? v : []'), 'keysOf 가 배열 여부를 보지 않는다')
+    assert.ok(src.includes('for (const k of keysOf('), 'mappedKeys 가 배열을 직접 순회한다')
+    assert.ok(src.includes('[...keysOf(m, '), 'mappingDraftFrom 이 배열을 직접 스프레드한다')
+    assert.ok(src.includes('keysOf(state.mapping, regime)'), '렌더 루프가 배열을 직접 읽는다')
+    assert.ok(src.includes('brokenRegimes.length > 0'), '깨진 shape 안내 문구가 없다')
+    // 수치 필드도 같은 축 — 값이 빠지면 화면에 "undefined종" 이 뜬다.
+    assert.ok(src.includes('function numText('), '수치 부재 표시 방어가 없다')
   })
 }
 

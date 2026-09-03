@@ -30,11 +30,28 @@ export interface Strategy {
   active: boolean
 }
 
+/**
+ * 국면 → 새틀라이트 전략 매핑 (④ §10.2).
+ *
+ * **15회차 P7 2단계(종착) — 배열·상한 6필드가 required 로 승격됐다** — `StrategiesView.tsx`
+ * (④ §10.3)가 국면별 편집 카드로 옮겨가면서 단수 키 드래프트를 걷어냈다. main 의
+ * `validateMapping`(④ §10.4)이 이미 이 9필드를 required 로 검증하므로, 저장 게이트는 이 승격
+ * 전에도 느슨해진 적이 없다(fail-closed) — 이번 승격은 렌더러 타입을 그 실제 계약에 맞춘 것뿐이다.
+ */
 export interface Mapping {
   id: 1
-  uptrend_strategy_key: string
-  sideways_strategy_key: string
-  correction_strategy_key: string
+  /** 우선순위 순서 배열 — 데몬이 이 순서대로 정원을 소진한다. */
+  uptrend_strategy_keys: string[]
+  sideways_strategy_keys: string[]
+  correction_strategy_keys: string[]
+  /** 국면 동시보유 상한 (정수). */
+  uptrend_max_positions: number
+  sideways_max_positions: number
+  correction_max_positions: number
+  /** 국면 노출 상한 % — **0~100 정수** (소수는 저장 시 거부된다 · 7회차 Z3). */
+  uptrend_exposure_pct: number
+  sideways_exposure_pct: number
+  correction_exposure_pct: number
 }
 
 export interface StrategiesState {

@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import type { Mapping, Strategy, UseStrategies } from '../hooks/useStrategies'
 import styles from './StrategiesView.module.css'
 
 /**
- * 전략·활성 매핑 편집 화면 (WORK-2026-08-17-stage-4-strategies §④ S3).
+ * 전략·활성 매핑 편집 화면 (WORK-2026-08-17-stage-4-strategies §④ S3 · ④ 다전략 §10.3 확장).
  *
  * **웹은 조회만 한다**(§0 G-2) — 편집 UI 는 여기(GUI) 만 소유한다. 매직링크 세션 탈취 시
  * 파라미터 변경으로 손실이 확대될 수 있어 웹 편집은 단계 5+ 재판단 사항이다.
@@ -20,6 +20,14 @@ import styles from './StrategiesView.module.css'
  *
  * **DOWNTREND 금지**: `allowed_regimes` 편집칸에 DOWNTREND 가 들어가면 main 이 400 을 낸다
  * (§③-3 · CHECK 제약과 이중). 화면도 DOWNTREND 를 선택지에서 제외한다.
+ *
+ * **국면별 매핑 카드 (④ §10.3)** — 국면 하나당 **새틀라이트 전략의 우선순위 배열** + 국면 상한
+ * (`max_positions`) + 국면 노출 상한(`exposure_pct`)을 함께 편집한다. 코어(`core-monthly-factor`)는
+ * ③ 이 소유하는 상수라 이 화면에서는 별도 카드로 **읽기 전용** 표시만 한다 — 새틀라이트 배열에
+ * 넣으려 하면 main 이 거부한다(§10.4).
+ *
+ * **검증의 소유자는 main 이다.** 여기서 하는 숫자 파싱·정수 검사는 입력 편의용 힌트일 뿐이고,
+ * 저장 게이트(shape·존재성·중복·범위)는 `gui/main/strategyFile.ts::validateMapping` 이 다시 잠근다.
  */
 
 interface Props {
@@ -30,6 +38,16 @@ interface Props {
    탭에는 돌아갈 자리가 없다(전체화면 전환이 아니다). */
 
 const ALLOWED_REGIME_OPTIONS = ['UPTREND', 'SIDEWAYS', 'CORRECTION'] as const
+
+const CORE_STRATEGY_KEY = 'core-monthly-factor'
+
+const REGIMES = [
+  { key: 'uptrend', label: 'UPTREND' },
+  { key: 'sideways', label: 'SIDEWAYS' },
+  { key: 'correction', label: 'CORRECTION' },
+] as const
+
+type RegimeKey = (typeof REGIMES)[number]['key']
 
 type EditDraft = {
   display_name: string
@@ -124,28 +142,134 @@ function parseDraft(base: Strategy, draft: EditDraft): { ok: true; value: Strate
   }
 }
 
+// ── 국면별 매핑 드래프트 (④ §10.2·§10.3) ──
+// 숫자 필드도 문자열로 들고 있다 — 입력 중 빈 칸·중간 상태를 표현해야 하기 때문이다
+// (`EditDraft` 와 같은 패턴). 최종 변환·범위 검사는 main 의 `validateMapping` 이 다시 한다.
+type MappingDraft = {
+  uptrend_strategy_keys: string[]
+  sideways_strategy_keys: string[]
+  correction_strategy_keys: string[]
+  uptrend_max_positions: string
+  sideways_max_positions: string
+  correction_max_positions: string
+  uptrend_exposure_pct: string
+  sideways_exposure_pct: string
+  correction_exposure_pct: string
+}
+
+/**
+ * 배열 부재 방어 (④ 리뷰 반환 · 2026-09-03 · 2층).
+ *
+ * 시딩(`ensureLocalSeed`)이 누락 키를 채워 정상 경로를 닫지만, 손편집·백업 복원으로 shape 이
+ * 깨진 `state/settings.json` 은 여전히 남을 수 있다. 그대로 순회하면 `TypeError` 이고
+ * **렌더러에 ErrorBoundary 가 없어 GUI 루트가 통째로 언마운트된다** — 데몬 START 버튼이 있는
+ * 유일한 경로다. 그래서 크래시 대신 빈 목록으로 떨어지고 화면이 안내 문구를 띄운다.
+ */
+function keysOf(m: Mapping | null, regime: RegimeKey): string[] {
+  const v = m?.[`${regime}_strategy_keys`] as string[] | undefined
+  return Array.isArray(v) ? v : []
+}
+
+/** 값이 빠진 수치 필드가 화면에 `undefined` 로 새지 않게 한다 (같은 방어의 표시 축). */
+function numText(v: number, fallback: string): string {
+  return Number.isFinite(v) ? String(v) : fallback
+}
+
+function mappingDraftFrom(m: Mapping): MappingDraft {
+  return {
+    uptrend_strategy_keys: [...keysOf(m, 'uptrend')],
+    sideways_strategy_keys: [...keysOf(m, 'sideways')],
+    correction_strategy_keys: [...keysOf(m, 'correction')],
+    uptrend_max_positions: numText(m.uptrend_max_positions, ''),
+    sideways_max_positions: numText(m.sideways_max_positions, ''),
+    correction_max_positions: numText(m.correction_max_positions, ''),
+    uptrend_exposure_pct: numText(m.uptrend_exposure_pct, ''),
+    sideways_exposure_pct: numText(m.sideways_exposure_pct, ''),
+    correction_exposure_pct: numText(m.correction_exposure_pct, ''),
+  }
+}
+
+function parseMappingDraft(
+  draft: MappingDraft,
+): { ok: true; value: Omit<Mapping, 'id'> } | { ok: false; error: string } {
+  const out: Record<string, unknown> = {}
+  for (const { key, label } of REGIMES) {
+    const keysField = `${key}_strategy_keys` as const
+    const keys = draft[keysField]
+    if (keys.length === 0) {
+      return { ok: false, error: `${label}: 새틀라이트 전략을 최소 1개 등록하세요.` }
+    }
+    out[keysField] = keys
+
+    const maxField = `${key}_max_positions` as const
+    const maxRaw = draft[maxField].trim()
+    const maxNum = Number(maxRaw)
+    if (maxRaw === '' || !Number.isInteger(maxNum) || maxNum < 0) {
+      return { ok: false, error: `${label}: 국면 상한(최대 종목 수)은 0 이상 정수여야 합니다.` }
+    }
+    out[maxField] = maxNum
+
+    const expField = `${key}_exposure_pct` as const
+    const expRaw = draft[expField].trim()
+    const expNum = Number(expRaw)
+    if (expRaw === '' || !Number.isInteger(expNum) || expNum < 0 || expNum > 100) {
+      return { ok: false, error: `${label}: 노출 상한(%)은 0~100 정수여야 합니다.` }
+    }
+    out[expField] = expNum
+  }
+  return { ok: true, value: out as Omit<Mapping, 'id'> }
+}
+
+/**
+ * 실효 부등식 경고 (④ 9회차 P2). 목록 앞쪽 전략들의 정원 합이 국면 상한에 먼저 도달하면
+ * 그 뒤 전략은 후보를 배정받아도 전부 잘린다 — 저장을 막지는 않고 카드에 알리기만 한다.
+ */
+function capWarning(
+  keys: string[],
+  strategyMap: Record<string, Strategy> | null,
+  regimeCap: number,
+): { sum: number; cap: number; cutAfter: number } | null {
+  if (keys.length < 2 || !strategyMap || !Number.isFinite(regimeCap)) return null
+  let cum = 0
+  for (let i = 0; i < keys.length - 1; i++) {
+    const sp = strategyMap[keys[i]]
+    cum += sp ? sp.max_positions : 0
+    if (cum >= regimeCap) {
+      return { sum: cum, cap: regimeCap, cutAfter: i + 1 }
+    }
+  }
+  return null
+}
+
 export default function StrategiesView({ strategies }: Props) {
   const { state, loadError, busy, actionError, lastSave, save, saveMapping } = strategies
   const [editKey, setEditKey] = useState<string | null>(null)
   const [draft, setDraft] = useState<EditDraft | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
-  const [mappingDraft, setMappingDraft] = useState<Omit<Mapping, 'id'> | null>(null)
+  const [mappingDraft, setMappingDraft] = useState<MappingDraft | null>(null)
+  const [mappingError, setMappingError] = useState<string | null>(null)
+  const [addSelect, setAddSelect] = useState<Record<RegimeKey, string>>({
+    uptrend: '',
+    sideways: '',
+    correction: '',
+  })
+  const dragRef = useRef<{ regime: RegimeKey; index: number } | null>(null)
 
   const strategyList = useMemo(() => {
     if (!state?.strategies) return []
     return Object.values(state.strategies)
   }, [state])
 
-  // 매핑에 걸린 키 집합 — 카드에 "매핑됨" 배지를 붙일 때 쓴다.
+  // 매핑에 걸린 새틀라이트 키 집합 — 카드에 "매핑됨" 배지를 붙일 때 쓴다.
   const mappedKeys = useMemo(() => {
     const set = new Set<string>()
-    if (state?.mapping) {
-      set.add(state.mapping.uptrend_strategy_key)
-      set.add(state.mapping.sideways_strategy_key)
-      set.add(state.mapping.correction_strategy_key)
+    for (const { key } of REGIMES) {
+      for (const k of keysOf(state?.mapping ?? null, key)) set.add(k)
     }
     return set
   }, [state])
+
+  const coreStrategy = state?.strategies?.[CORE_STRATEGY_KEY] ?? null
 
   if (loadError) {
     return (
@@ -166,6 +290,11 @@ export default function StrategiesView({ strategies }: Props) {
   }
 
   const locked = state.locked
+
+  // 배열이 빠진 국면 — 시딩 보강이 정상 경로를 닫지만 손편집 파일은 남는다(위 keysOf 주석).
+  const brokenRegimes = REGIMES.filter(
+    ({ key }) => state.mapping && !Array.isArray(state.mapping[`${key}_strategy_keys`]),
+  ).map(({ label }) => label)
 
   const openEdit = (key: string) => {
     const s = state.strategies?.[key]
@@ -193,27 +322,60 @@ export default function StrategiesView({ strategies }: Props) {
     if (ok) closeEdit()
   }
 
-  const activeMapping = mappingDraft ?? state.mapping
-  const mappingDirty =
-    mappingDraft !== null &&
-    state.mapping !== null &&
-    (mappingDraft.uptrend_strategy_key !== state.mapping.uptrend_strategy_key ||
-      mappingDraft.sideways_strategy_key !== state.mapping.sideways_strategy_key ||
-      mappingDraft.correction_strategy_key !== state.mapping.correction_strategy_key)
-
-  const submitMapping = async () => {
-    if (!mappingDraft) return
-    const ok = await saveMapping(mappingDraft)
-    if (ok) setMappingDraft(null)
-  }
+  const editingMapping = mappingDraft !== null
 
   const startMappingEdit = () => {
     if (!state.mapping) return
-    setMappingDraft({
-      uptrend_strategy_key: state.mapping.uptrend_strategy_key,
-      sideways_strategy_key: state.mapping.sideways_strategy_key,
-      correction_strategy_key: state.mapping.correction_strategy_key,
-    })
+    setMappingDraft(mappingDraftFrom(state.mapping))
+    setMappingError(null)
+    setAddSelect({ uptrend: '', sideways: '', correction: '' })
+  }
+
+  const cancelMappingEdit = () => {
+    setMappingDraft(null)
+    setMappingError(null)
+  }
+
+  const submitMapping = async () => {
+    if (!mappingDraft) return
+    const parsed = parseMappingDraft(mappingDraft)
+    if (!parsed.ok) {
+      setMappingError(parsed.error)
+      return
+    }
+    setMappingError(null)
+    const ok = await saveMapping(parsed.value)
+    if (ok) setMappingDraft(null)
+  }
+
+  const updateRegimeDraft = (patch: Partial<MappingDraft>) => {
+    setMappingDraft((prev) => (prev ? { ...prev, ...patch } : prev))
+  }
+
+  const addSatellite = (regime: RegimeKey) => {
+    const picked = addSelect[regime]
+    if (!picked || !mappingDraft) return
+    const field = `${regime}_strategy_keys` as const
+    if (mappingDraft[field].includes(picked)) return
+    updateRegimeDraft({ [field]: [...mappingDraft[field], picked] } as Partial<MappingDraft>)
+    setAddSelect((prev) => ({ ...prev, [regime]: '' }))
+  }
+
+  const removeSatellite = (regime: RegimeKey, key: string) => {
+    if (!mappingDraft) return
+    const field = `${regime}_strategy_keys` as const
+    updateRegimeDraft({
+      [field]: mappingDraft[field].filter((k) => k !== key),
+    } as Partial<MappingDraft>)
+  }
+
+  const reorderSatellite = (regime: RegimeKey, from: number, to: number) => {
+    if (!mappingDraft || from === to) return
+    const field = `${regime}_strategy_keys` as const
+    const next = [...mappingDraft[field]]
+    const [moved] = next.splice(from, 1)
+    next.splice(to, 0, moved)
+    updateRegimeDraft({ [field]: next } as Partial<MappingDraft>)
   }
 
   return (
@@ -222,7 +384,7 @@ export default function StrategiesView({ strategies }: Props) {
         <div>
           <h2 className={styles.title}>전략 관리</h2>
           <p className={styles.lead}>
-            국면별 매매 파라미터와 활성 매핑을 편집합니다. 값은 이 PC 의{' '}
+            국면별 매매 파라미터와 새틀라이트 활성 매핑을 편집합니다. 값은 이 PC 의{' '}
             <code>state/strategies.json</code> · <code>state/settings.json</code> 에 저장되고, 데몬
             재기동 시 반영됩니다.
           </p>
@@ -231,51 +393,248 @@ export default function StrategiesView({ strategies }: Props) {
 
       {locked && <p className={styles.warn}>▲ {state.lockReason}</p>}
 
-      {/* ── 활성 매핑 ── */}
+      {/* ── 코어 전략 (읽기 전용) ── */}
       <section className={styles.section}>
         <div className={styles.head}>
-          <h3 className={styles.sectionTitle}>활성 매핑</h3>
+          <h3 className={styles.sectionTitle}>코어 전략</h3>
           <p className={styles.sectionNote}>
-            국면별로 어떤 전략을 쓸지 정합니다. DOWNTREND 는 매핑이 없어 신규 진입이 자연 스킵됩니다.
+            모든 국면(UPTREND · SIDEWAYS · CORRECTION) 공통으로 편성되는 월간 팩터 코어입니다. 이
+            화면에서 편집할 수 없습니다 — 새틀라이트 배열에 추가해도 저장 시 거부됩니다.
           </p>
         </div>
+        {!coreStrategy && (
+          <p className={styles.sectionNote}>
+            <code>{CORE_STRATEGY_KEY}</code> 가 아직 시딩되지 않았습니다. 데몬을 한 번 기동하세요.
+          </p>
+        )}
+        {coreStrategy && (
+          <div className={`${styles.card} ${styles.coreCard}`}>
+            <div className={styles.cardHead}>
+              <div>
+                <h4 className={styles.cardTitle}>
+                  {coreStrategy.display_name}
+                  <span className={styles.cardKey}>{coreStrategy.strategy_key}</span>
+                </h4>
+              </div>
+              <div className={styles.badgeRow}>
+                <span className={`${styles.badge} ${styles.badgeCore}`}>③ 월간 팩터 코어 · GUI 편집 대상 아님</span>
+              </div>
+            </div>
+            <div className={styles.summary}>
+              <span className={styles.summaryItem}>
+                <span className={styles.summaryLabel}>최대</span>
+                {coreStrategy.max_positions}종
+              </span>
+              <span className={styles.summaryItem}>
+                <span className={styles.summaryLabel}>비중</span>
+                {coreStrategy.position_size_pct}%
+              </span>
+              <span className={styles.summaryItem}>
+                <span className={styles.summaryLabel}>손절</span>
+                {coreStrategy.stop_loss_pct}%
+              </span>
+              <span className={styles.summaryItem}>
+                <span className={styles.summaryLabel}>1익절</span>
+                {coreStrategy.take_profit_1_pct}%
+              </span>
+              <span className={styles.summaryItem}>
+                <span className={styles.summaryLabel}>2익절</span>
+                {coreStrategy.take_profit_2_pct == null ? '—' : `${coreStrategy.take_profit_2_pct}%`}
+              </span>
+              <span className={styles.summaryItem}>
+                <span className={styles.summaryLabel}>트레일</span>
+                {coreStrategy.trailing_stop_pct}%
+              </span>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ── 국면별 새틀라이트 매핑 ── */}
+      <section className={styles.section}>
+        <div className={styles.head}>
+          <h3 className={styles.sectionTitle}>국면별 새틀라이트 매핑</h3>
+          <p className={styles.sectionNote}>
+            국면마다 활성 새틀라이트 전략의 우선순위 배열 · 국면 상한 · 노출 상한(%)을 정합니다.
+            DOWNTREND 는 매핑이 없어 신규 진입이 자연 스킵됩니다. 목록 순서가 후보 배정 우선순위입니다
+            — 위쪽 전략이 정원을 먼저 채웁니다.
+          </p>
+        </div>
+
         {!state.mapping && (
           <p className={styles.warn}>
             ▲ <code>state/settings.json</code> 이 없습니다. 데몬을 한 번 기동해 시딩을 촉발하세요.
           </p>
         )}
+
+        {brokenRegimes.length > 0 && (
+          <p className={styles.warn}>
+            ▲ <code>state/settings.json</code> 에 {brokenRegimes.join(' · ')} 의 전략 목록이
+            없거나 형식이 깨졌습니다 — 빈 목록으로 표시합니다. 데몬을 한 번 기동하면 누락 키가
+            채워집니다(기존 값은 보존). 그 국면은 지금 신규 진입이 나가지 않습니다.
+          </p>
+        )}
+
         {state.mapping && (
           <>
-            <div className={styles.mapping}>
-              {(
-                [
-                  ['UPTREND', 'uptrend_strategy_key'],
-                  ['SIDEWAYS', 'sideways_strategy_key'],
-                  ['CORRECTION', 'correction_strategy_key'],
-                ] as const
-              ).map(([regime, col]) => (
-                <div key={col} style={{ display: 'contents' }}>
-                  <span className={styles.mappingLabel}>{regime}</span>
-                  <select
-                    className={styles.select}
-                    disabled={locked || busy || mappingDraft === null}
-                    value={activeMapping ? activeMapping[col] : ''}
-                    onChange={(e) => {
-                      if (!mappingDraft) return
-                      setMappingDraft({ ...mappingDraft, [col]: e.target.value })
-                    }}
-                  >
-                    {strategyList.map((s) => (
-                      <option key={s.strategy_key} value={s.strategy_key} disabled={!s.active}>
-                        {s.display_name} ({s.strategy_key}){!s.active ? ' — 비활성' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ))}
+            <div className={styles.regimeGrid}>
+              {REGIMES.map(({ key: regime, label }) => {
+                const keysField = `${regime}_strategy_keys` as const
+                const maxField = `${regime}_max_positions` as const
+                const expField = `${regime}_exposure_pct` as const
+
+                const savedKeys = keysOf(state.mapping, regime)
+                const draftKeys = mappingDraft ? mappingDraft[keysField] : savedKeys
+                const capRaw = editingMapping
+                  ? Number(mappingDraft![maxField])
+                  : state.mapping![maxField]
+                const warn = capWarning(draftKeys, state.strategies, capRaw)
+
+                const eligible = strategyList.filter(
+                  (s) =>
+                    s.strategy_key !== CORE_STRATEGY_KEY &&
+                    s.allowed_regimes.includes(label) &&
+                    s.active !== false &&
+                    !draftKeys.includes(s.strategy_key),
+                )
+
+                return (
+                  <div key={regime} className={styles.regimeCard}>
+                    <div className={styles.regimeCardHead}>
+                      <span className={styles.regimeLabel}>{label}</span>
+                    </div>
+
+                    <ol className={styles.priorityList}>
+                      {draftKeys.length === 0 && (
+                        <li className={styles.priorityEmpty}>등록된 새틀라이트 전략이 없습니다.</li>
+                      )}
+                      {draftKeys.map((k, idx) => {
+                        const s = state.strategies?.[k]
+                        return (
+                          <li
+                            key={k}
+                            className={styles.priorityRow}
+                            draggable={editingMapping}
+                            onDragStart={() => {
+                              dragRef.current = { regime, index: idx }
+                            }}
+                            onDragOver={(e) => {
+                              if (editingMapping) e.preventDefault()
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault()
+                              const from = dragRef.current
+                              if (!from || from.regime !== regime) return
+                              reorderSatellite(regime, from.index, idx)
+                              dragRef.current = null
+                            }}
+                          >
+                            {editingMapping && <span className={styles.dragHandle}>⠿</span>}
+                            <span className={styles.priorityRank}>{idx + 1}</span>
+                            <span className={styles.priorityName}>
+                              {s ? s.display_name : k}
+                              <span className={styles.cardKey}>{k}</span>
+                            </span>
+                            {editingMapping && (
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnSmall}`}
+                                disabled={busy}
+                                onClick={() => removeSatellite(regime, k)}
+                              >
+                                삭제
+                              </button>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ol>
+
+                    {editingMapping && (
+                      <div className={styles.addRow}>
+                        <select
+                          className={styles.select}
+                          disabled={busy || eligible.length === 0}
+                          value={addSelect[regime]}
+                          onChange={(e) => setAddSelect((prev) => ({ ...prev, [regime]: e.target.value }))}
+                        >
+                          <option value="">
+                            {eligible.length === 0 ? '추가할 전략 없음' : '전략 선택…'}
+                          </option>
+                          {eligible.map((s) => (
+                            <option key={s.strategy_key} value={s.strategy_key}>
+                              {s.display_name} ({s.strategy_key})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnSmall}`}
+                          disabled={busy || !addSelect[regime]}
+                          onClick={() => addSatellite(regime)}
+                        >
+                          추가
+                        </button>
+                      </div>
+                    )}
+
+                    <div className={styles.field}>
+                      <label className={styles.label} htmlFor={`cap-${regime}`}>
+                        국면 상한(종목 수)
+                      </label>
+                      {editingMapping ? (
+                        <input
+                          id={`cap-${regime}`}
+                          className={styles.input}
+                          type="text"
+                          inputMode="numeric"
+                          value={mappingDraft![maxField]}
+                          onChange={(e) => updateRegimeDraft({ [maxField]: e.target.value } as Partial<MappingDraft>)}
+                        />
+                      ) : (
+                        <span className={styles.readValue}>
+                          {numText(state.mapping![maxField], '—')}종
+                        </span>
+                      )}
+                    </div>
+
+                    <div className={styles.field}>
+                      <label className={styles.label} htmlFor={`exp-${regime}`}>
+                        노출 상한(%)
+                      </label>
+                      {editingMapping ? (
+                        <input
+                          id={`exp-${regime}`}
+                          className={styles.input}
+                          type="text"
+                          inputMode="numeric"
+                          value={mappingDraft![expField]}
+                          onChange={(e) => updateRegimeDraft({ [expField]: e.target.value } as Partial<MappingDraft>)}
+                        />
+                      ) : (
+                        <span className={styles.readValue}>
+                          {numText(state.mapping![expField], '—')}%
+                        </span>
+                      )}
+                      <p className={styles.hint}>0~100 정수만 허용됩니다.</p>
+                    </div>
+
+                    {warn && (
+                      <p className={styles.warn}>
+                        ⚠️ 앞선 전략의 정원 합({warn.sum})이 국면 상한({warn.cap}) 이상입니다 —{' '}
+                        <strong>{warn.cutAfter}번째 이후 전략은 후보를 배정받아도 전부 잘립니다.</strong>{' '}
+                        각 전략의 최대 종목 수를 줄이거나 국면 상한을 늘리세요.
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
             </div>
+
+            {mappingError && <p className={styles.alert}>{mappingError}</p>}
+
             <div className={styles.actions}>
-              {mappingDraft === null ? (
+              {!editingMapping ? (
                 <button
                   type="button"
                   className={styles.btn}
@@ -289,17 +648,12 @@ export default function StrategiesView({ strategies }: Props) {
                   <button
                     type="button"
                     className={`${styles.btn} ${styles.btnPrimary}`}
-                    disabled={locked || busy || !mappingDirty}
+                    disabled={locked || busy}
                     onClick={() => void submitMapping()}
                   >
                     매핑 저장
                   </button>
-                  <button
-                    type="button"
-                    className={styles.btn}
-                    disabled={busy}
-                    onClick={() => setMappingDraft(null)}
-                  >
+                  <button type="button" className={styles.btn} disabled={busy} onClick={cancelMappingEdit}>
                     취소
                   </button>
                 </>
@@ -314,7 +668,7 @@ export default function StrategiesView({ strategies }: Props) {
         <div className={styles.head}>
           <h3 className={styles.sectionTitle}>전략 목록</h3>
           <p className={styles.sectionNote}>
-            시딩된 3종은 편집만 지원합니다 — 신규 추가·삭제는 이번 단계에 없습니다.
+            시딩된 전략은 편집만 지원합니다 — 신규 추가·삭제는 이번 단계에 없습니다.
           </p>
         </div>
         {strategyList.length === 0 && (
@@ -336,6 +690,9 @@ export default function StrategiesView({ strategies }: Props) {
                 <div className={styles.badgeRow}>
                   {mappedKeys.has(s.strategy_key) && (
                     <span className={`${styles.badge} ${styles.badgeMapped}`}>매핑됨</span>
+                  )}
+                  {s.strategy_key === CORE_STRATEGY_KEY && (
+                    <span className={`${styles.badge} ${styles.badgeCore}`}>코어</span>
                   )}
                   <span
                     className={`${styles.badge} ${s.active ? styles.badgeActive : styles.badgeInactive}`}
@@ -385,7 +742,7 @@ export default function StrategiesView({ strategies }: Props) {
                 <button
                   type="button"
                   className={`${styles.btn} ${styles.btnSmall}`}
-                  disabled={locked || busy}
+                  disabled={locked || busy || s.strategy_key === CORE_STRATEGY_KEY}
                   onClick={() => openEdit(s.strategy_key)}
                 >
                   편집

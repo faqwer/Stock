@@ -39,12 +39,26 @@ export interface Strategy {
   active: boolean
 }
 
-/** 국면 → 전략 매핑. 마이그레이션 v6 `settings` 컬럼과 동일. DOWNTREND 컬럼은 없다(C-3). */
+/**
+ * 국면 → **새틀라이트 전략 목록** 매핑 (④ §10.2). DOWNTREND 컬럼은 없다(C-3).
+ *
+ * 배열 순서가 곧 우선순위다 — 데몬(`engine/state.mjs::resolveActiveStrategies`)이 그 순서대로
+ * 정원을 소진한다. 옛 단수 컬럼(`<regime>_strategy_key`)은 폐기 유예 중이고(§3.4) 이 타입에는
+ * 없다 — 원천을 두 벌로 만들지 않는다.
+ */
 export interface Mapping {
   id: 1
-  uptrend_strategy_key: string
-  sideways_strategy_key: string
-  correction_strategy_key: string
+  uptrend_strategy_keys: string[]
+  sideways_strategy_keys: string[]
+  correction_strategy_keys: string[]
+  /** 국면 동시보유 상한 (정수). 전략별 정원과 별개 축 — 데몬 `maxPositions` 의 원천(④ §6.3). */
+  uptrend_max_positions: number
+  sideways_max_positions: number
+  correction_max_positions: number
+  /** 국면 노출 상한 %. **0~100 정수** — DB 가 int 이고 apply-plan 이 `intIn(0,100)` 이다(④ §6.2). */
+  uptrend_exposure_pct: number
+  sideways_exposure_pct: number
+  correction_exposure_pct: number
 }
 
 export interface StrategiesFile {
@@ -120,6 +134,12 @@ export function readSettings(dataRoot: string): SettingsFile | null {
 
 const KEY_RE = /^[a-z0-9][a-z0-9-]*$/
 
+/**
+ * ③(월간 팩터 트랙)이 소유하는 코어 전략 키. **GUI 편집 대상이 아니다**(④ §1.5 · §10.3).
+ * 새틀라이트 배열에 들어가면 새틀라이트 후보가 코어 파라미터(stop_loss_pct=-8)로 태그된다.
+ */
+const CORE_STRATEGY_KEY = 'core-monthly-factor'
+
 /** 문자열 필드 화이트리스트(§③-1). 저장 시 이 목록의 키만 받는다. */
 const STRATEGY_STRING_FIELDS = ['strategy_key', 'display_name'] as const
 const STRATEGY_NUMBER_FIELDS = [
@@ -135,7 +155,7 @@ const STRATEGY_NUMBER_FIELDS = [
  * 전략 1행을 검증·정규화한다. 실패면 사유. 성공이면 정규화된 객체.
  *
  * ⚠️ **DOWNTREND 를 `allowed_regimes` 에 절대 넣지 않는다**(E-3 · §③-3). 스키마 CHECK 와 이중.
- * `take_profit_2_pct` 만 nullable — 그 외 숫자는 유한한 실수여야 한다.
+ * `take_profit_2_pct` 는 코어 전략에서만 nullable — 그 외 숫자는 유한한 실수여야 한다(④ 5회차 X3).
  */
 export function validateStrategy(input: unknown): { ok: true; value: Strategy } | { ok: false; error: string } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -186,6 +206,15 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
   const tp2Raw = obj.take_profit_2_pct
   let take_profit_2_pct: number | null
   if (tp2Raw === null || tp2Raw === undefined) {
+    // ★ ④ 5회차 X3 — **새틀라이트 전략은 tp2 가 필수다.** null 이면 계획의 익절 배열이
+    //   1단만 남아 `apply-plan` 의 `sellPctOfPosition` 합계가 100 에 못 미치고 **그날 계획이
+    //   통째로 거부된다.** 코어(③ 소유)만 예외 — 별도 편성 경로라 익절 배열 자체가 비어 있다.
+    if (strategy_key !== CORE_STRATEGY_KEY) {
+      return {
+        ok: false,
+        error: 'take_profit_2_pct: 새틀라이트 전략은 2차 익절(양수)이 필요합니다 — 없으면 그날 계획이 거부됩니다.',
+      }
+    }
     take_profit_2_pct = null
   } else if (typeof tp2Raw === 'number' && Number.isFinite(tp2Raw) && tp2Raw > 0) {
     take_profit_2_pct = tp2Raw
@@ -238,8 +267,14 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
 }
 
 /**
- * 활성 매핑을 검증한다. 매핑된 3개 키가 모두 `strategies` 에 존재해야 한다 —
+ * 활성 매핑을 검증한다 (④ §10.4). 배열 원소가 모두 `strategies` 에 존재해야 한다 —
  * 존재하지 않는 키를 저장하면 데몬이 부팅 시 국면 매핑에 실패해 신규 진입 게이트가 잠긴다.
+ *
+ * **여기가 매매 경로의 유일한 저장 시점 방어축이다.** 데몬은 로컬 `state/settings.json` 만
+ * 읽고 Supabase 를 조회하지 않는다 — DB 트리거는 웹 표시본만 지킨다.
+ *
+ * `id` 는 입력에서 읽지 않고 항상 1 로 심는다 — 렌더러(`useStrategies.ts::saveMapping`)가 IPC 직전
+ * `{ id: 1, ...mapping }` 으로 다시 붙이지만, 그 값을 신뢰하지 않고 여기서 덮어쓴다.
  */
 export function validateMapping(
   input: unknown,
@@ -249,32 +284,55 @@ export function validateMapping(
     return { ok: false, error: '매핑 객체가 필요합니다.' }
   }
   const obj = input as Record<string, unknown>
-  const keys: (keyof Omit<Mapping, 'id'>)[] = [
-    'uptrend_strategy_key',
-    'sideways_strategy_key',
-    'correction_strategy_key',
-  ]
-  const out: Record<string, string> = {}
-  for (const k of keys) {
-    const v = obj[k]
-    if (typeof v !== 'string' || v.trim() === '') {
-      return { ok: false, error: `${k}: 전략 키가 필요합니다.` }
+  // 세 국면 루프가 9필드를 채운다 — 하나라도 빠지면 위 검사 중 하나가 이미 return 했다.
+  const out = { id: 1 } as Mapping
+
+  for (const regime of ['uptrend', 'sideways', 'correction'] as const) {
+    const arr = obj[`${regime}_strategy_keys`]
+    if (!Array.isArray(arr) || arr.length === 0) {
+      return { ok: false, error: `${regime}_strategy_keys: 전략 1개 이상이 필요합니다.` }
     }
-    const trimmed = v.trim()
-    if (!strategies[trimmed]) {
-      return { ok: false, error: `${k}: '${trimmed}' 전략이 존재하지 않습니다.` }
+    const trimmedArr: string[] = []
+    for (const k of arr) {
+      if (typeof k !== 'string' || k.trim() === '') {
+        return { ok: false, error: `${regime}_strategy_keys: 비어 있지 않은 전략 키가 필요합니다.` }
+      }
+      const trimmed = k.trim()
+      // ★ 코어 상수는 새틀라이트 배열에 넣을 수 없다(④ §1.5 · 3회차 D5·D6). 데몬 쪽
+      //   `resolveActiveStrategies` 가 이중으로 막지만, 저장 시점에 잡아야 사용자가 안다.
+      if (trimmed === CORE_STRATEGY_KEY) {
+        return {
+          ok: false,
+          error: `${regime}_strategy_keys: '${CORE_STRATEGY_KEY}' 는 ③ 이 소유하는 코어 전략입니다 — 새틀라이트 목록에 넣을 수 없습니다.`,
+        }
+      }
+      if (!strategies[trimmed]) {
+        return { ok: false, error: `${regime}_strategy_keys: '${trimmed}' 전략이 존재하지 않습니다.` }
+      }
+      trimmedArr.push(trimmed)
     }
-    out[k] = trimmed
+    if (new Set(trimmedArr).size !== trimmedArr.length) {
+      return { ok: false, error: `${regime}_strategy_keys: 중복된 전략 키가 있습니다.` }
+    }
+    out[`${regime}_strategy_keys`] = trimmedArr
+
+    const maxP = obj[`${regime}_max_positions`]
+    if (typeof maxP !== 'number' || !Number.isInteger(maxP) || maxP < 0) {
+      return { ok: false, error: `${regime}_max_positions: 0 이상 정수가 필요합니다.` }
+    }
+    out[`${regime}_max_positions`] = maxP
+
+    const expP = obj[`${regime}_exposure_pct`]
+    // ★ ④ 7회차 Z3 (`money:`) — `Number.isFinite` 면 50.5 가 통과한다. DB 는 int 이고
+    //   apply-plan 은 `intIn(0,100)` 이라 소수를 저장하면 **그날 계획이 통째로 거부된다.**
+    //   세 곳(DB · GUI · apply-plan)이 같은 계약을 말해야 한다.
+    if (typeof expP !== 'number' || !Number.isInteger(expP) || expP < 0 || expP > 100) {
+      return { ok: false, error: `${regime}_exposure_pct: 0~100 정수가 필요합니다.` }
+    }
+    out[`${regime}_exposure_pct`] = expP
   }
-  return {
-    ok: true,
-    value: {
-      id: 1,
-      uptrend_strategy_key: out.uptrend_strategy_key,
-      sideways_strategy_key: out.sideways_strategy_key,
-      correction_strategy_key: out.correction_strategy_key,
-    },
-  }
+
+  return { ok: true, value: out }
 }
 
 // ---------------------------------------------------------------------------
@@ -320,7 +378,16 @@ export function writeStrategy(dataRoot: string, strategy: Strategy): void {
   writeJsonAtomic(strategiesPath(dataRoot), next)
 }
 
+/**
+ * 국면 매핑을 저장한다. **기존 settings 에 병합한다** — `Mapping` 이 소유하지 않는 필드
+ * (`core_pct`·`satellite_pct` 등 ③ 소유 자금 배분)를 통째로 덮으면 데몬의 `capitalPcts` 가
+ * 미설정 모드로 떨어져 사용자가 정한 코어 예산이 조용히 사라진다.
+ */
 export function writeMapping(dataRoot: string, mapping: Mapping): void {
-  const next: SettingsFile = { updatedAt: new Date().toISOString(), settings: mapping }
+  const current = readSettings(dataRoot)
+  const next: SettingsFile = {
+    updatedAt: new Date().toISOString(),
+    settings: { ...current?.settings, ...mapping },
+  }
   writeJsonAtomic(settingsPath(dataRoot), next)
 }

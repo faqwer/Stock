@@ -60,3 +60,7 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+
+# test-gate 가 만드는 daemon.mjs 사본 (④ §15.1 · 정상 실행에서는 spawn 동안만 존재한다).
+# 중단되면 남을 수 있고, 그 상태로 커밋되면 매매 코드 사본이 리포에 들어간다.
+engine/__daemon-test-shim.mjs

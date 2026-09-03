@@ -25,7 +25,7 @@ import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
-import { statePath, writeJSON } from '../engine/state.mjs'
+import { loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
 // 잠근 정의와 갈라진다.
 import { financialVerdict, screenStatus } from './build-plan.mjs'
@@ -77,6 +77,14 @@ if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candid
 
 // ---------- candidate 별 검증 ----------
 
+// ④ §8.2 — `strategyKey` FK 검증용. **로드 실패는 fail-closed** 다: strategies 없이 계획을
+// 통과시키면 어떤 전략으로 진입하는지 아무도 모르는 채로 장이 열린다(배정 자체가 성립하지
+// 않아 진입 0건이 되는데, 사용자는 "계획 확정" 카톡을 이미 받은 뒤다).
+const strategies = loadStrategies()
+if (!strategies) {
+  push('root', 'strategies 로드 실패 · 계획 검증 불가 (state/strategies.json 확인 필요)')
+}
+
 for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   const c = plan.candidates[i]
   const at = (f) => `candidates[${i}].${f}`
@@ -94,6 +102,21 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   if (c.conviction && !VALID_CONVICTIONS.has(c.conviction)) push(at('conviction'), `열거값 밖: ${c.conviction}`)
   if (c.financialGrade && !VALID_GRADES.has(c.financialGrade)) push(at('financialGrade'), `A/B/C/D 아님`)
   if (typeof c.budgetKRW !== 'number' || c.budgetKRW <= 0) push(at('budgetKRW'), '양의 숫자여야 함')
+
+  // strategyKey (④ §8.1·§8.2) — 필수 + strategies FK.
+  // ⚠️ `validateCapitalBucket` 의 같은 검사와 **중복이 아니다.** 그쪽은 `capitalBucket` 이
+  //    이상하면 `continue` 로 건너뛰어 도달하지 않는다 — 두 필드가 동시에 깨진 계획에서
+  //    사용자가 원인을 절반만 보게 된다.
+  if (typeof c.strategyKey !== 'string' || c.strategyKey.length === 0) {
+    push(at('strategyKey'), `문자열 필수 (strategies FK): ${c.strategyKey}`)
+  } else if (strategies) {
+    const st = strategies[c.strategyKey]
+    if (!st) push(at('strategyKey'), `strategies 에 없음: ${c.strategyKey}`)
+    else if (st.active === false) push(at('strategyKey'), `비활성 전략: ${c.strategyKey}`)
+    else if (!Array.isArray(st.allowed_regimes) || !st.allowed_regimes.includes(plan.regime)) {
+      push(at('strategyKey'), `국면 ${plan.regime} 미허용: ${c.strategyKey}`)
+    }
+  }
 
   // entry
   const e = c.entry
@@ -318,10 +341,22 @@ function validateCapitalPlan(pl) {
   const mult = cp.regimeMultiplier
   const multOk = Number.isFinite(mult) && mult >= 0 && mult <= 1
   if (!multOk) push(at('regimeMultiplier'), `0~1 이어야 함: ${mult}`)
-  const maxPosOk = Number.isInteger(cp.regimeMaxPositions) && cp.regimeMaxPositions >= 0
-  if (!maxPosOk) push(at('regimeMaxPositions'), `0 이상 정수여야 함: ${cp.regimeMaxPositions}`)
+  // ④ §8.4 (`money:`) — **상한 100 을 건다.** `>= 0` 만 보면 손편집된 `150` 이 그대로 통과하고
+  // `risk.mjs` 의 동시보유 상한이 사실상 해제된다. `exposure_pct` 와 같은 계약이다.
+  // (비수치 손상은 `computeCapitalPlan` 이 이미 0 으로 접어 여기 도달하지 않는다 — 상한 0 =
+  //  진입 없음이라 안전 방향이고, 이 게이트가 잡는 것은 "수치이면서 범위 밖" 인 경우다.)
+  const maxPosOk = intIn('regimeMaxPositions', 0, 100)
+
+  // ④ §8.3 — 국면 노출 상한 스냅샷. 선행 검증이 실패하면 파생 검사를 돌리지 않는다
+  // (`Math.floor(NaN) !== NaN` 이 항상 참이라 같은 원인으로 에러가 2건 찍힌다 · `pctsOk` 패턴).
+  const expOk = intIn('regimeExposurePct', 0, 100)
 
   if (budgetsOk && pctsOk && typeof cp.unsetFallback === 'boolean') {
+    // 두 분기가 **같은 식**이다 — 미설정 모드는 `satelliteBudgetKRW === base` 라
+    // `min(base, cap)` 과 값이 같다. 한쪽만 고쳐지는 것을 막으려고 식을 하나로 둔다.
+    const expSatCap = expOk
+      ? Math.min(cp.unsetFallback ? base : cp.satelliteBudgetKRW, Math.floor((base * cp.regimeExposurePct) / 100))
+      : null
     if (cp.unsetFallback) {
       // 미설정 모드(§6.1)의 대체값. 정상 모드 산식(floor(base × 0 / 100) = 0)과 어긋나므로
       // **분기 자체를 값으로 검증한다** — 우회 경로를 하나만 두는 것이 불변식 7이다.
@@ -335,8 +370,10 @@ function validateCapitalPlan(pl) {
       if (cp.coreExposureCapKRW !== 0) {
         push(at('coreExposureCapKRW'), `미설정 모드에서는 0 이어야 함: ${cp.coreExposureCapKRW}`)
       }
-      if (cp.regimeSatelliteCapKRW !== base) {
-        push(at('regimeSatelliteCapKRW'), `미설정 모드에서는 기준자산(${base})과 같아야 함: ${cp.regimeSatelliteCapKRW}`)
+      // ④ §8.3 — 미설정 모드에서도 국면 노출 상한은 걸린다. 상한이 기준자산 **이하**가 되므로
+      // 옛 등호 검사(`=== base`)를 그대로 두면 미설정 사용자의 정상 계획이 통째로 거부된다.
+      if (expOk && cp.regimeSatelliteCapKRW !== expSatCap) {
+        push(at('regimeSatelliteCapKRW'), `미설정 모드 상한 ${expSatCap} 과 어긋남: ${cp.regimeSatelliteCapKRW}`)
       }
     } else {
       const expCore = Math.floor((base * cp.corePct) / 100)
@@ -352,6 +389,13 @@ function validateCapitalPlan(pl) {
         if (Math.abs(cp.coreExposureCapKRW - expCap) > KRW_TOL) {
           push(at('coreExposureCapKRW'), `코어 몫×배율 ${mult} = ${expCap} 와 어긋남: ${cp.coreExposureCapKRW}`)
         }
+      }
+      // ④ §8.3 — 미설정 분기와 같은 식이다(위 `expSatCap` 주석).
+      if (expOk && Math.abs(cp.regimeSatelliteCapKRW - expSatCap) > KRW_TOL) {
+        push(
+          at('regimeSatelliteCapKRW'),
+          `새틀라이트 몫과 국면 상한의 min(${expSatCap}) 과 어긋남: ${cp.regimeSatelliteCapKRW}`,
+        )
       }
     }
     if (cp.regimeSatelliteCapKRW > cp.satelliteBudgetKRW + KRW_TOL) {

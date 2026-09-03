@@ -10,6 +10,7 @@
 
 import { appendFileSync, mkdirSync } from 'node:fs'
 
+import { kstParts } from '../calendar.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
 import { pushKakaoAccessToken } from '../mirror/watchdog.mjs'
 import { logsPath } from '../paths.mjs'
@@ -152,6 +153,35 @@ export async function sendText(text, { link } = {}) {
     return { ok: true }
   } catch (e) {
     logKakao(`send exception: ${e instanceof Error ? e.message : String(e)}`)
+    return { ok: false, error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+/**
+ * 차단성 경보 1건 — **하루 1회** (스펙 ④ §6.1 fallback · §11.5 rollover 로드 실패).
+ *
+ * fail-closed 로 접힌 사실을 사용자에게 알리는 축이다. 호출부가 매 tick 돌 수 있으므로 마커
+ * 파일(`state/notif-<marker>-<KST 날짜>.json`)로 그날 첫 발화만 보낸다 — 이후는 호출자 로그만
+ * 남는다. **마커를 보내기 전에 쓴다**: 발송이 느릴 때 다음 tick 이 중복 발화하는 것을 막는 쪽이,
+ * best-effort 알림 1건을 잃는 것보다 낫다(카톡 폭주는 그 자체로 경보를 못 보게 만든다).
+ *
+ * **전송 실패가 매매를 막지 않는다** — 예외를 삼키고 `{ ok: false }` 를 준다. 호출자는 `await`
+ * 없이 불러도 된다(`notifySafe` 와 같은 패턴).
+ *
+ * @param {{title: string, cause: string, guide?: string, marker: string}} p
+ *        `marker` 는 마커 파일 이름 조각이다(경보 축마다 다른 값 · 호출자가 소유).
+ */
+export async function notifyKakaoBlock({ title, cause, guide, marker }) {
+  try {
+    const p = kstParts()
+    const date = `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`
+    const file = statePath(`notif-${marker}-${date}.json`)
+    if (readJSON(file)) return { ok: false, skipped: true, reason: 'rate-limited-daily' }
+    writeJSON(file, { marker, title, cause, at: new Date().toISOString() })
+    const body = `🚫 ${title}\n원인: ${cause}` + (guide ? `\n조치: ${guide}` : '')
+    return await sendText(body)
+  } catch (e) {
+    logKakao(`notifyKakaoBlock 실패(무시): ${e instanceof Error ? e.message : String(e)}`)
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
 }

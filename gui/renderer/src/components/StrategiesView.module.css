@@ -167,18 +167,97 @@
   flex-wrap: wrap;
 }
 
-/* ── 활성 매핑 ── */
-.mapping {
-  display: grid;
-  grid-template-columns: 8rem 1fr;
-  row-gap: 0.5rem;
-  column-gap: 0.75rem;
+/* ── 코어 전략 카드 (읽기 전용) ── */
+.coreCard {
+  background: var(--tone-neutral-bg);
+}
+
+.badgeCore {
+  background: var(--color-accent-soft-bg);
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+/* ── 국면별 새틀라이트 매핑 ── */
+.regimeGrid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.regimeCard {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 0.9rem;
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.regimeCardHead {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.regimeLabel {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.priorityList {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.priorityEmpty {
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+
+.priorityRow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  font-size: 0.82rem;
+}
+
+.dragHandle {
+  cursor: grab;
+  color: var(--color-text-faint);
+}
+
+.priorityRank {
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+  min-width: 1.2rem;
+}
+
+.priorityName {
+  flex: 1;
+  color: var(--color-text-primary);
+}
+
+.addRow {
+  display: flex;
+  gap: 0.4rem;
   align-items: center;
 }
 
-.mappingLabel {
+.readValue {
+  font-family: var(--font-mono);
   font-size: 0.82rem;
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
 }
 
 .select {

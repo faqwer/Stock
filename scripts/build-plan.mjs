@@ -37,11 +37,18 @@ import {
   loadStrategies,
   positionsPath,
   readJSON,
-  resolveActiveStrategy,
+  resolveActiveStrategies,
   statePath,
+  strategyToParams,
   writeJSON,
 } from '../engine/state.mjs'
-import { appendMonthlyTrackLog, loadCoreSnapshot, planCoreCandidate, TOP_N } from './core-monthly.mjs'
+import {
+  appendMonthlyTrackLog,
+  CORE_STRATEGY_KEY,
+  loadCoreSnapshot,
+  planCoreCandidate,
+  TOP_N,
+} from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
 // ---------------------------------------------------------------------------
@@ -460,6 +467,9 @@ export function computeCapitalPlan({
   unsetFallback,
   regimeMultiplier,
   regimeMaxPositions,
+  // ④ §6.2 — 국면 노출 상한(%). **부재는 100 이다** = 상한 없음 = ④ 이전 동작. 마이그레이션이
+  // 매매 정책을 바꾸지 않게 하는 자리이고(② §6.1 과 같은 방향), 손상값은 여기서 고치지 않는다.
+  regimeExposurePct = 100,
   coreReservedByHoldings = 0,
   coreCycleSkipped = false,
 }) {
@@ -475,8 +485,11 @@ export function computeCapitalPlan({
   const coreBudgetKRW = unsetFallback ? 0 : Math.floor((baseEquityKRW * corePct) / 100)
   const satelliteBudgetKRW = unsetFallback ? baseEquityKRW : Math.floor((baseEquityKRW * satellitePct) / 100)
   const coreExposureCapKRW = unsetFallback ? 0 : Math.floor(coreBudgetKRW * regimeMultiplier)
-  // ④ 이전: 국면 노출 상한 컬럼이 없으므로 새틀라이트 몫 그대로가 상한이다(§3.4).
-  const regimeSatelliteCapKRW = satelliteBudgetKRW
+  // ④ §6.2 — 국면 노출 상한. 전략 수에 비례해 새틀라이트 노출이 늘어나는 것을 막는다.
+  // 미설정 모드(`satelliteBudgetKRW === baseEquityKRW`)도 같은 식이 `min(base, cap)` 으로
+  // 자연히 떨어져 분기가 필요 없다 — apply-plan 의 등호 검사도 같은 산식으로 함께 고쳤다(§8.3).
+  const regimeExposureCapKRW = Math.floor((baseEquityKRW * regimeExposurePct) / 100)
+  const regimeSatelliteCapKRW = Math.min(satelliteBudgetKRW, regimeExposureCapKRW)
 
   const reserved = coreCycleSkipped ? null : coreReservedByHoldings
   if (!coreCycleSkipped && (!Number.isFinite(reserved) || reserved < 0)) {
@@ -493,10 +506,15 @@ export function computeCapitalPlan({
     regimeMultiplier,
     coreExposureCapKRW,
     regimeSatelliteCapKRW,
-    // ② 마감 시점의 원천은 현행 `regimeParams.maxPositions`(단수 전략 시대 값)다. ④ 가
-    // `settings.<regime>_max_positions` 로 원천을 바꾼다. 계획 파일에는 편성 시점의 근거를
-    // **스냅샷**해 둔다 — 데몬은 매 tick 원천을 다시 본다(§4.3 규약).
+    // 원천은 `settings.<regime>_max_positions` 다(④ §6.3 에서 국면 상수 → 사용자 편집값으로
+    // 교체됐다). 계획 파일에는 편성 시점의 근거를 **스냅샷**해 둔다 — 데몬은 매 tick 원천을
+    // 다시 본다(§4.3 규약). **비수치는 0 으로 접는다** — 0 은 "진입 없음" 이라 안전 방향이고,
+    // 유한한 손상값(150)은 그대로 실려 apply-plan 의 `intIn(0,100)` 이 계획을 거부한다.
     regimeMaxPositions: Number.isFinite(regimeMaxPositions) ? regimeMaxPositions : 0,
+    // ④ §6.2 — 편성 시점 **스냅샷**. apply-plan 은 이 값으로 산술 정합만 재계산하고 라이브
+    // `settings` 를 다시 읽지 않는다(세 원천 확산 회피). 손상값도 그대로 실어 보낸다 —
+    // 여기서 숫자로 세탁하면 `intIn(0,100)` 이 잡을 기회가 사라진다(§4.2 연쇄).
+    regimeExposurePct,
     unsetFallback: !!unsetFallback,
     coreReservedByHoldings: reserved,
     coreNewEntryCapKRW,
@@ -546,6 +564,100 @@ export function allocateCandidates(candidates, { coreNewEntryCapKRW, regimeSatel
     accepted.push(c)
   }
   return { accepted, skipped }
+}
+
+// ---------------------------------------------------------------------------
+// 전략 배정 (스펙 ④ §7.2) — 순수 함수
+// ---------------------------------------------------------------------------
+
+/**
+ * 전략 하나의 **적격성**만 판정한다 — 후보 인자가 없다(④ §7.2 · 7회차 Z1).
+ *
+ * 후보를 전략에 나누는 일은 `assignByPriority` 의 정원 소진이 한다. 여기에 후보 조건을
+ * 더하면 두 축이 한 함수에 섞여 다음 세션이 "후보별 배정이 이미 있다" 고 읽는다.
+ * **포트폴리오 게이트(보유 수·중복보유)는 여기서 보지 않는다** — `held` Set 과 tick 시점
+ * `evaluateEntry` 가 이미 소유한다.
+ */
+export function strategyEligible(strategy, regimeName) {
+  if (!strategy || typeof strategy !== 'object') return false
+  // `resolveActiveStrategies` 가 이미 거르지만 이중 방어다 — 국면 전환 사이 창에서 통과할 수 있다.
+  if (strategy.active === false) return false
+  if (!Array.isArray(strategy.allowed_regimes) || !strategy.allowed_regimes.includes(regimeName)) return false
+  // ★ **전략별 신규 진입 정지**(④ §7.2 · 9회차 V2 · `order:`). 국면 단위 `allowNewEntry` 는
+  //   활성 전략들의 **OR 집계**라 A(true)·B(false) 조합에서 참이 되고, tick 게이트는 그 값만
+  //   읽는다 — 이 줄이 없으면 GUI 의 정지 스위치가 다전략을 켜는 순간 죽는다.
+  //   `active === false` 와 같은 종류의 스위치이고, 하나만 존중하면 일관성이 깨진다.
+  if (strategy.allow_new_entry === false) return false
+  // 코어 상수는 새틀라이트 배정에 쓰지 않는다(③ 소유 · §1.5).
+  if (strategy.strategy_key === CORE_STRATEGY_KEY) return false
+  // 새틀라이트는 tp2 가 필수다(§7.2 X3). 사전 필터가 없어도 잘못된 계획이 통과하지는 않지만
+  // (`planCandidate` 가 후보를 버린다), 그 로그는 "어느 전략이 왜 배정되지 않았는가" 를 남기지
+  // 않는다 — 진단 비용 축이다.
+  if (!(Number(strategy.take_profit_2_pct) > 0)) return false
+  return true
+}
+
+/**
+ * 새틀라이트 후보를 우선순위 순서로 전략에 배정한다 (④ §7.2 절차 4 · 불변식 3b).
+ *
+ * **입력 순서가 곧 우선순위다**(재정렬하지 않는다 · `conviction` 은 전 후보 'MEDIUM' 이라
+ * 정렬 키가 아니다). 전략별 잔여 정원(`left`)이 배열을 실효화한다 — 정원이 없으면 첫 전략이
+ * 전 후보를 가져가고 `<regime>_strategy_keys` 의 2번째 이후 원소가 매매에 도달하지 않는다.
+ *
+ * ⚠️ `regimeName` 은 **문자열**이다(`regimeData.regime`). 객체를 받는 것은
+ *    `resolveActiveStrategies` 쪽이다 — 섞으면 전 전략이 국면 미허용으로 떨어져 매일 후보 0건이 된다.
+ *
+ * @param {object[]} satelliteCandidates 코어가 아닌 후보 (배정된 후보에 `strategyKey` 를 심는다)
+ * @param {Array<{strategy: object, key: string}>} activeStrategies 우선순위 순서
+ * @param {string} regimeName 국면 문자열
+ * @param {string[]} skipped 제외 사유 수집기(호출부의 배열을 그대로 쓴다)
+ */
+export function assignByPriority(satelliteCandidates, activeStrategies, regimeName, skipped) {
+  const list = Array.isArray(activeStrategies) ? activeStrategies : []
+  const left = new Map(list.map((x) => [x.key, Number(x.strategy?.max_positions) || 0]))
+  const assigned = []
+  for (const c of satelliteCandidates ?? []) {
+    let placed = null
+    for (const x of list) {
+      if ((left.get(x.key) ?? 0) <= 0) continue // 정원 소진 → 다음 전략으로
+      if (!strategyEligible(x.strategy, regimeName)) continue
+      placed = x
+      break
+    }
+    if (!placed) {
+      skipped.push(`${c?.ticker ?? ''} 활성 전략 ${list.length}개 정원 소진/미적격 — 배정 실패`)
+      continue
+    }
+    c.strategyKey = placed.key
+    left.set(placed.key, left.get(placed.key) - 1)
+    assigned.push(c)
+  }
+  return assigned
+}
+
+/**
+ * 실효 부등식 경고 (④ §7.2 · 8회차 W3 · 10회차 Q1) — **계획을 막지 않는다.**
+ *
+ * 앞선 전략들의 정원 합이 국면 상한을 채우면 뒤 전략에 배정된 후보는 `allocateCandidates` 가
+ * 전부 잘라낸다 — 정원만으로는 배열이 실효화되지 않는 구간이다. 출하 기본값(정원 5 · 상한 5)이
+ * 정확히 그 상태라 사용자가 2번째 전략을 추가하는 순간이 이 경고가 의미를 갖는 시점이다.
+ *
+ * @returns {string|null} 경고 문구 (stderr 전용 · `plan.warnings[]` 가 아니다 — code 화이트리스트는 ② 소유)
+ */
+export function effectiveQuotaWarning(activeStrategies, regimeMaxPositions, regimeName) {
+  const list = Array.isArray(activeStrategies) ? activeStrategies : []
+  if (list.length < 2 || !Number.isFinite(regimeMaxPositions)) return null
+  let sum = 0
+  for (let i = 0; i < list.length - 1; i++) {
+    sum += Number(list[i].strategy?.max_positions) || 0
+    if (sum >= regimeMaxPositions) {
+      return (
+        `⚠️ 국면 ${regimeName} · 앞선 전략 정원 합 ${sum} ≥ 국면 상한 ${regimeMaxPositions} — ` +
+        `${i + 2}번째 이후 전략에 배정된 후보는 전부 잘린다 (GUI 에서 정원 또는 국면 상한을 조정하라)`
+      )
+    }
+  }
+  return null
 }
 
 // ---------------------------------------------------------------------------
@@ -612,15 +724,15 @@ async function main() {
   const holdings = positionsData?.positions ?? []
   const draftPath = statePath(`plan-draft-${today}.json`)
 
-  // 활성 전략 키 — 모든 후보가 반드시 갖는다(§4.3 · apply-plan 이 누락을 거부한다).
-  // ② 마감 시점은 단수 전략이라 전 후보가 같은 값이고, ④ 가 후보별 배정 규약을 확정한다.
+  // 활성 전략 **목록** — 모든 후보가 반드시 `strategyKey` 를 갖는다(§4.3 · apply-plan 이
+  // 누락을 거부한다). 배열 순서가 곧 우선순위이고(④ §7.2), 후보별 배정은 정원 소진이 한다.
+  // 넘기는 것은 **객체**(`regimeData`)다 — 문자열(`regime`)을 넘기면 국면 매핑이 통째로
+  // 실패해 전 전략이 미허용으로 떨어지고 매일 후보 0건이 된다(조용한 진입 정지).
   const settings = loadSettings()
-  const { key: activeStrategyKey, warning: strategyWarning } = resolveActiveStrategy(
-    regimeData,
-    settings,
-    loadStrategies(),
-  )
-  if (strategyWarning) process.stderr.write(`⚠️ ${strategyWarning}\n`)
+  const strategies = loadStrategies()
+  const active = resolveActiveStrategies(regimeData, settings, strategies)
+  for (const w of active.warnings) process.stderr.write(`⚠️ ${w}\n`)
+  const activeStrategies = active.list
 
   // 2) 기준자산 — 예산의 분모이자 `capitalPlan` 의 분모. 조회 실패는 추측으로 메우지 않는다.
   //
@@ -652,7 +764,13 @@ async function main() {
       satellitePct: pcts.satellitePct,
       unsetFallback: pcts.unsetFallback,
       regimeMultiplier: regimeMultiplierFor(regime),
-      regimeMaxPositions: Number(params.maxPositions) || 0,
+      // ④ §6.3 — 원천은 `settings.<regime>_max_positions` 다(`resolveActiveStrategies` 가 같은
+      // 접두사 매핑으로 이미 읽어 둔 값 · 판독 사본을 만들지 않는다).
+      // ⚠️ `Number(...) || 0` 로 **세탁하지 않는다**(11회차 T1 · `money:`). 문자열 "150" 을
+      //    숫자로 만들면 `loadSettings` 가 손상값을 흘려보낸 결정이 무의미해지고
+      //    `apply-plan` 의 `intIn(0,100)` 이 잡을 기회가 사라진다. 그대로 스냅샷에 싣는다.
+      regimeMaxPositions: active.regimeMaxPositions,
+      regimeExposurePct: active.regimeExposurePct,
       coreReservedByHoldings: coreReserve.coreReservedByHoldings,
       coreCycleSkipped: coreReserve.coreCycleSkipped,
     })
@@ -718,10 +836,13 @@ async function main() {
   // 5) 활성 전략 키가 없으면 후보를 만들지 않는다 — `strategyKey` 는 필수 필드라(§7-B)
   //    채우지 못한 후보는 apply-plan 이 계획 **전체**를 거부한다. 여기서 0건으로 끝내는 편이
   //    같은 결과에 더 조용하다. (DOWNTREND 는 매핑 자체가 없어 위 게이트에서 이미 끝난다.)
-  if (!activeStrategyKey) {
+  if (activeStrategies.length === 0) {
     emptyPlan(`활성 전략 키 없음 (국면 ${regime}) — state/settings.json·strategies.json 확인`)
     return
   }
+  // 실효 부등식 경고 (④ §7.2) — 계획을 막지 않는다. 단일 전략 사용자는 대상이 아니다.
+  const quotaWarn = effectiveQuotaWarning(activeStrategies, capitalPlan.regimeMaxPositions, regime)
+  if (quotaWarn) process.stderr.write(quotaWarn + '\n')
 
   // 6) 빈 슬롯
   const slots = (params.maxPositions ?? 0) - holdings.length
@@ -852,13 +973,34 @@ async function main() {
     if (priced.length > 0) coreScoring = monthly.coreScoring
   }
 
+  // 7-D) 코어 후보의 `strategyKey` 는 ③ 이 심는다 (④ §1.5·§7.3). ④ 는 **재배정하지 않고
+  //      상수 검증만** 한다 — 다른 값이 들어오면 그 후보는 새틀라이트 전략 파라미터로 판정될
+  //      수 있고 코어 예산 축과 어긋난다. 편성을 중단하는 편이 안전하다(fail-closed).
+  for (const c of priced) {
+    if (c.capitalBucket === 'core' && c.strategyKey !== CORE_STRATEGY_KEY) {
+      throw new Error(
+        `코어 후보 ${c.ticker} strategyKey 이상 (${c.strategyKey}) · 기대 '${CORE_STRATEGY_KEY}'`,
+      )
+    }
+  }
+
+  // 7-E) 새틀라이트 전략 배정 (④ §7.2) — 입력 순서 = 배정 순서 · 전략별 정원 소진.
+  //      ★ **보유 중 종목을 먼저 뺀다.** 이미 든 종목이 전략 정원을 먹으면 그만큼 오늘 살 수
+  //        있는 후보가 줄어든다(배정은 됐지만 아래 루프가 곧바로 버리는 자리다).
+  const satelliteInputs = []
   for (const c of inputs) {
-    if (priced.length >= slots) break
-    const ticker = String(c.ticker ?? '')
-    if (held.has(ticker)) {
-      skipped.push(`${ticker} 보유 중`)
+    const t = String(c?.ticker ?? '')
+    if (held.has(t)) {
+      skipped.push(`${t} 보유 중`)
       continue
     }
+    satelliteInputs.push(c)
+  }
+  const assignedSatellites = assignByPriority(satelliteInputs, activeStrategies, regime, skipped)
+
+  for (const c of assignedSatellites) {
+    if (priced.length >= slots) break
+    const ticker = String(c.ticker ?? '')
 
     let q
     try {
@@ -890,10 +1032,12 @@ async function main() {
       market: resolveMarket(q.status?.marketName),
       ref: q.price,
       metrics: { priceVsMA20Pct: c.priceVsMA20Pct, change5DPct: c.change5DPct },
-      params,
+      // ④ §7.2 절차 5 — 국면값이 아니라 **배정된 전략**의 파라미터로 embedded 값을 만든다.
+      // 진입 당시 전략이 손절·익절·비중을 소유한다(SystemDesign §5.2.1).
+      params: strategyToParams(strategies?.[c.strategyKey]),
       baseEquityKRW,
       regime,
-      strategyKey: activeStrategyKey,
+      strategyKey: c.strategyKey,
       // ② 마감 시점의 룰 경로는 전부 새틀라이트다 (D-9). ③ 이 코어 후보를 담기 시작한다.
       capitalBucket: 'satellite',
     })

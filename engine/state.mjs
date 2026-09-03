@@ -94,9 +94,34 @@ export function loadStrategies() {
 }
 
 /**
- * `state/settings.json` 로드.
- * @returns {object|null} 매핑 객체 (예: `{id: 1, uptrend_strategy_key: 'default-uptrend', ...}`).
- *                        파일 없거나 파싱 실패면 null.
+ * `<regime>_max_positions` 부재 승계 기본값. 옛 국면 상수(`paramsFor`)와 같다 — 이월 파일이
+ * 현행과 같게 돈다 (④ §4.2).
+ *
+ * ⚠️ **`scripts/seed-strategies.mjs` 가 파일에 물리적으로 심는 값과 같은 상수여야 한다.**
+ * 두 곳이 갈라지면 "읽을 때 승계하는 값" 과 "파일에 적힌 값" 이 달라져, 사용자가 편집한 적
+ * 없는 값으로 조용히 매매가 나간다. 그래서 사본을 두지 않고 여기서 export 한다.
+ */
+export const MAX_POSITIONS_DEFAULT = { uptrend: 5, sideways: 3, correction: 2 }
+
+/** `<regime>_exposure_pct` 부재 기본 100 = 전액 허용(별도 상한 없음 · 현행 동작 · ④ §4.2). */
+export const EXPOSURE_PCT_DEFAULT = 100
+
+/**
+ * `state/settings.json` 로드 — 국면별 **전략 배열** shape (스펙 ④ §4).
+ *
+ * 두 가지를 여기서 한다.
+ *  1. **배열 승계** — `<regime>_strategy_keys` 가 없으면 옛 단일 컬럼(`<regime>_strategy_key`)
+ *     에서 승계한다(마이그레이션 미실행 파일 이월 대비). 승계할 옛 값도 없으면 `null` 이다 —
+ *     활성 전략을 모르는 채로 매매하지 않는다(fail-closed · 호출자가 fallback 을 결정한다).
+ *  2. **부재만 승계하고 손상은 고치지 않는다** (④ §4.2 · `money:`). 값이 없으면 옛 국면 기본을
+ *     넣고, 값이 **있는데** 정수가 아니거나 범위 밖이면 **그대로 흘려보낸다.** 기본값이 대개
+ *     가장 느슨한 값이라(`exposure_pct` 100 = 국면 노출 상한 해제 · `max_positions` 기본 5)
+ *     여기서 "안전하게" 되돌리면 위험 축이 완화되고, 사용자가 넣은 의도와 다른 값으로 매매가
+ *     나간다. 거부는 마지막 게이트(`apply-plan` 의 `intIn`)가 한다 = 시끄러운 실패.
+ *     **이 결정은 세 지점 연쇄다**: `loadSettings`(고치지 않음) → `build-plan`(세탁 없음) →
+ *     `apply-plan intIn`(거부). 하나라도 값을 고치면 나머지 둘이 무의미해진다.
+ *
+ * @returns {object|null} 매핑 객체. 파일 없거나 파싱 실패, 승계 불가면 null.
  */
 export function loadSettings() {
   try {
@@ -104,6 +129,32 @@ export function loadSettings() {
     if (!data || typeof data !== 'object') return null
     const settings = data.settings
     if (!settings || typeof settings !== 'object') return null
+
+    for (const p of Object.values(REGIME_PREFIX)) {
+      if (Array.isArray(settings[`${p}_strategy_keys`])) continue
+      const legacy = settings[`${p}_strategy_key`]
+      if (typeof legacy !== 'string') return null // fail-closed (④ §4.2)
+      settings[`${p}_strategy_keys`] = [legacy]
+    }
+
+    // 부재 → 기본값 승계 · 손상 → 원본 유지 + stderr. **clamp 도 기본값 복귀도 하지 않는다.**
+    const intOrKeep = (field, v, dflt, lo, hi) => {
+      if (v === undefined || v === null) return dflt
+      if (Number.isInteger(v) && v >= lo && v <= hi) return v
+      process.stderr.write(
+        `⚠️ settings.${field}=${JSON.stringify(v)} 은(는) ${lo}~${hi} 정수가 아니다 — ` +
+          `값을 고치지 않는다 (apply-plan 이 계획을 거부한다 · GUI 에서 수정하라)\n`,
+      )
+      return v
+    }
+    for (const p of Object.values(REGIME_PREFIX)) {
+      settings[`${p}_max_positions`] = intOrKeep(
+        `${p}_max_positions`, settings[`${p}_max_positions`], MAX_POSITIONS_DEFAULT[p], 0, 100,
+      )
+      settings[`${p}_exposure_pct`] = intOrKeep(
+        `${p}_exposure_pct`, settings[`${p}_exposure_pct`], EXPOSURE_PCT_DEFAULT, 0, 100,
+      )
+    }
     return settings
   } catch {
     return null
@@ -134,49 +185,109 @@ export function strategyToParams(strategy) {
 }
 
 /**
- * 국면 → 전략 매핑 컬럼 이름 (settings 테이블 shape 와 정합, §③-4).
+ * 국면 → settings 컬럼 접두사 (settings 테이블 shape 와 정합 · §③-4 · ④ §3·§4).
+ * 세 컬럼 족(`_strategy_keys`·`_max_positions`·`_exposure_pct`)이 같은 접두사를 쓴다.
  * **DOWNTREND 는 없다** (C-3) — 매핑을 하지 않는 것으로 신규 진입을 자연 스킵한다.
  */
-const REGIME_TO_STRATEGY_COLUMN = {
-  UPTREND: 'uptrend_strategy_key',
-  SIDEWAYS: 'sideways_strategy_key',
-  CORRECTION: 'correction_strategy_key',
+const REGIME_PREFIX = {
+  UPTREND: 'uptrend',
+  SIDEWAYS: 'sideways',
+  CORRECTION: 'correction',
 }
 
 /**
- * 활성 전략 결정 — **순수 함수**.
+ * ③ 소유 코어 상수. 새틀라이트 배열에 들어오면 배제한다(④ §5.2 · §1.5 · 이중 방어).
+ * GUI 저장 시점의 `validateMapping` 이 1차로 막지만, 수동 SQL·옛 파일 이월 경로가 남는다 —
+ * 유입되면 새틀라이트 후보가 코어 파라미터(`stop_loss_pct=-8.0`)로 태그돼 진입한다.
+ */
+const CORE_STRATEGY_KEY = 'core-monthly-factor'
+
+/**
+ * 활성 전략 **목록** 결정 — **순수 함수** (스펙 ④ §5.2).
  *
- * 국면 → settings 매핑 → strategies 조회. DOWNTREND 는 매핑이 없어 자연 null.
- * 매핑된 key 가 strategies 에 없으면(사용자가 GUI 에서 실수로 지웠거나 파일이 갈라졌음)
- * null + warning 을 반환한다 — 호출자(daemon)가 로그·경보를 결정한다.
+ * 국면 → `settings.<regime>_strategy_keys` 배열 → strategies 조회. 배열 순서가 곧 우선순위다
+ * (사용자 GUI 편집 순서) — 재정렬하지 않는다. 배제된 key 마다 warning 1건을 남긴다(조용히 접지
+ * 않는다). DOWNTREND·국면 미판정은 매핑이 없어 자연 빈 목록이고 **경고 대상이 아니다.**
  *
- * @param {{regime?: string}|null} regime state/regime.json (regime 필드만 본다)
+ * @param {{regime?: string}|null} regimeData state/regime.json 로드 결과 **객체**(regime 필드만 본다)
  * @param {object|null} settings loadSettings() 반환값
  * @param {object|null} strategies loadStrategies() 반환값 (strategy_key → strategy)
- * @returns {{ strategy: object|null, key: string|null, warning: string|null }}
+ * @returns {{ list: Array<{strategy: object, key: string}>, warnings: string[],
+ *            regimeMaxPositions: number, regimeExposurePct: number }}
  */
-export function resolveActiveStrategy(regime, settings, strategies) {
-  const regimeName = regime?.regime
-  if (!regimeName) return { strategy: null, key: null, warning: null }
-  // DOWNTREND: 매핑 자체가 없다 (C-3) — 신규 진입 스킵의 자연 경로. 경고 대상 아니다.
-  const column = REGIME_TO_STRATEGY_COLUMN[regimeName]
-  if (!column) return { strategy: null, key: null, warning: null }
-
+export function resolveActiveStrategies(regimeData, settings, strategies) {
+  const empty = (warnings) => ({ list: [], warnings, regimeMaxPositions: 0, regimeExposurePct: 0 })
+  const regimeName = regimeData?.regime
+  const prefix = regimeName ? REGIME_PREFIX[regimeName] : null
+  if (!prefix) return empty([]) // DOWNTREND·미판정: 신규 진입 스킵의 자연 경로
   if (!settings || typeof settings !== 'object') {
-    return { strategy: null, key: null, warning: `settings 없음 — ${regimeName} 활성 전략 결정 불가` }
-  }
-  const key = settings[column]
-  if (typeof key !== 'string' || key.length === 0) {
-    return { strategy: null, key: null, warning: `settings.${column} 비어 있음 — ${regimeName} 활성 전략 없음` }
+    return empty([`settings 없음 — ${regimeName} 활성 전략 결정 불가`])
   }
   if (!strategies || typeof strategies !== 'object') {
-    return { strategy: null, key, warning: `strategies 없음 — key=${key} 조회 불가` }
+    return empty([`strategies 없음 — ${regimeName} 활성 전략 조회 불가`])
   }
-  const strategy = strategies[key]
-  if (!strategy) {
-    return { strategy: null, key, warning: `strategy_key=${key} 가 strategies 에 없음 (${regimeName})` }
+
+  const keys = settings[`${prefix}_strategy_keys`]
+  const list = []
+  const warnings = []
+  if (!Array.isArray(keys)) {
+    warnings.push(`settings.${prefix}_strategy_keys 가 배열이 아님 (${JSON.stringify(keys)})`)
+  } else if (keys.length === 0) {
+    // 빈 배열은 Array.isArray 가 참이라 루프가 0회 돌고 **warnings 가 빈 채로** list:[] 가 된다.
+    // 그러면 daemon.mjs 의 경보 게이트(warnings.length > 0)가 이 설정 오류를 "정상 DOWNTREND"
+    // 로 오인해 조용히 넘긴다 — 매매가 멈춘 채로. DB CHECK(array_length >= 1)는 손편집한
+    // state/settings.json 경로를 막지 못한다. 이 한 줄로 `warnings.length === 0` 이
+    // 정확히 절차 1(DOWNTREND·국면 미판정) 과 동치가 된다(④ §5.2 절차 4).
+    warnings.push(`settings.${prefix}_strategy_keys 가 비어 있음 — 활성 전략 0`)
+  } else {
+    const seen = new Set()
+    for (const key of keys) {
+      if (seen.has(key)) continue // 같은 key 중복은 첫 등장만 (사용자 실수 방어)
+      seen.add(key)
+      if (key === CORE_STRATEGY_KEY) {
+        warnings.push(`새틀라이트 배열에 코어 상수 유입: ${key} 제외`)
+        continue
+      }
+      const strategy = strategies[key]
+      if (!strategy) {
+        warnings.push(`strategy_key=${key} 가 strategies 에 없음 (${regimeName})`)
+        continue
+      }
+      if (strategy.active === false) {
+        warnings.push(`strategy_key=${key} 비활성`)
+        continue
+      }
+      if (!Array.isArray(strategy.allowed_regimes) || !strategy.allowed_regimes.includes(regimeName)) {
+        warnings.push(`strategy_key=${key} 국면 미허용 (${regimeName})`)
+        continue
+      }
+      list.push({ strategy, key })
+    }
   }
-  return { strategy, key, warning: null }
+  return {
+    list,
+    warnings,
+    // ⚠️ 손상값을 여기서 고치지 않는다(§4.2 연쇄) — 그대로 넘겨 마지막 게이트가 거부하게 둔다.
+    regimeMaxPositions: settings[`${prefix}_max_positions`],
+    regimeExposurePct: settings[`${prefix}_exposure_pct`],
+  }
+}
+
+/**
+ * 활성 전략 1건 — `resolveActiveStrategies(...).list[0]` 의 wrapper (④ §5.1 · 불변식 14).
+ *
+ * 폐기 유예용이다(⑤ 완료 후 삭제) — 하트비트 표시(§9)와 부팅 요약 로그가 여전히 단수를 쓴다.
+ * **정상 경로에서 warning 을 승계하지 않는다** (5회차 R-1: 소비자 0건).
+ *
+ * @param {{regime?: string}|null} regimeData state/regime.json (regime 필드만 본다)
+ * @returns {{ strategy: object|null, key: string|null, warning: string|null }}
+ */
+export function resolveActiveStrategy(regimeData, settings, strategies) {
+  const r = resolveActiveStrategies(regimeData, settings, strategies)
+  if (r.list.length === 0) {
+    return { strategy: null, key: null, warning: r.warnings[0] ?? null }
+  }
+  return { strategy: r.list[0].strategy, key: r.list[0].key, warning: null }
 }
 
 /**

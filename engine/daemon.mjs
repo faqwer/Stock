@@ -48,7 +48,7 @@ import {
 } from './executor.mjs'
 import { cancel } from './kis/order.mjs'
 import { getBalance, getOrderableCash } from './kis/balance.mjs'
-import { isConfigured as kakaoConfigured, sendText } from './notify/kakao.mjs'
+import { isConfigured as kakaoConfigured, notifyKakaoBlock, sendText } from './notify/kakao.mjs'
 import { buyMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
 import {
   initMirror,
@@ -71,9 +71,9 @@ import {
   positionsPath,
   readJSON,
   readJSONL,
+  resolveActiveStrategies,
   resolveActiveStrategy,
   statePath,
-  strategyToParams,
   writeJSON,
 } from './state.mjs'
 import { paramsFor } from '../scripts/decide-regime.mjs'
@@ -385,32 +385,67 @@ const invalidAmountNotified = new Set() // 주문금액 산출 실패 카톡도 
 // 자연스럽게 폴백한다 — S1 이전에 열린 포지션이나 GUI UI 도입 전 사용자에게 매매가 끊기지
 // 않게 한다. fallback 은 로그로 사실을 남긴다(조용히 접지 않는다).
 let strategies = null // strategy_key → strategy (snake_case)
-let settings = null // { uptrend_strategy_key, sideways_strategy_key, correction_strategy_key, ... }
+let settings = null // { uptrend_strategy_keys: [...], <regime>_max_positions, <regime>_exposure_pct, ... }
 let activeStrategyKey = null // 현재 국면의 활성 전략 key (하트비트가 이 값을 옮긴다)
 
+let lastFallbackCause = null // 같은 원인의 fallback 로그 중복 억제 (④ §6.1 · 14회차 R2)
+
 /**
- * 현재 국면의 진입 게이트 파라미터. 판정 시점의 `regime.regime` 을 그대로 인자로 받는다 —
- * 저장된 activeStrategyKey 는 하트비트용이지 판정 원천이 아니다(장중 국면 전환이 있으면
- * 새 국면의 매핑을 즉시 반영해야 한다).
+ * 현재 국면의 **포트폴리오 단위** 진입 게이트 파라미터 (스펙 ④ §6.1 · §6.3). 판정 시점의
+ * `regime.regime` 을 그대로 인자로 받는다 — 저장된 activeStrategyKey 는 하트비트용이지 판정
+ * 원천이 아니다(장중 국면 전환이 있으면 새 국면의 매핑을 즉시 반영해야 한다).
  *
- * **DOWNTREND fail-closed shape 는 `paramsFor('DOWNTREND')` 와 정확히 정합해야 한다** —
- * `evaluateEntry` 의 `!allowNewEntry` 게이트가 첫 검사라 대부분 여기서 접히지만, `maxPositions`
- * 는 그 뒤 게이트라 값이 어긋나면 예상 밖 동작이 난다. paramsFor 를 그대로 부른다.
+ * **후보별 전략 파라미터를 반환하지 않는다** — 손절·익절·수량은 계획 편성 시점에 후보에
+ * embedded 로 확정됐고 tick 은 그 값만 소비한다(매 tick 재조회는 이중 진실 · §6.5).
+ * 여기서 정하는 것은 `evaluateEntry` 의 두 게이트뿐이다: `allowNewEntry`(risk.mjs:319) ·
+ * `maxPositions`(risk.mjs:320 · 동시보유 상한).
+ *
+ * 활성 전략이 하나도 없으면 fail-closed 로 접는다 — 두 필드를 **명시적으로** 0/false 로 덮는다.
+ * `...base` 는 `paramsFor(실제 국면)` 이라 UPTREND 면 maxPositions=5 를 물려받는데, 그걸 안
+ * 덮으면 실제 방어가 `allowNewEntry` 하나뿐이 된다(④ 7회차 Z6).
  */
 function currentRegimeParams(regime) {
-  const { strategy, key, warning } = resolveActiveStrategy(regime, settings, strategies)
-  if (strategy) {
-    activeStrategyKey = key
-    return strategyToParams(strategy)
+  const r = resolveActiveStrategies(regime, settings, strategies)
+  activeStrategyKey = r.list[0]?.key ?? null // 하트비트 표시용 첫 번째 (④ §9)
+
+  if (r.list.length === 0) {
+    // settings 로드 실패 · 매핑 실패 · 활성 전략 0 · DOWNTREND. 신규 진입 0 이 안전 방향이다.
+    // **경보는 warnings 가 있을 때만** — warnings 가 비었다는 것은 §5.2 절차 1 반환(DOWNTREND ·
+    // 국면 미판정)이고 그건 정상이고 장기 지속되는 상태다. 무조건 울리면 DOWNTREND 인 날마다
+    // 카톡 1건 + 하루 ~2,000줄 로그가 나가고 그 피로가 진짜 실패를 덮는다.
+    // ⚠️ 아래 fallback return 은 이 조건 밖이다 — 매매 동작은 warnings 유무와 무관하게 같다.
+    if (r.warnings.length > 0) {
+      const cause = r.warnings.join(' · ')
+      // 진짜 실패는 사용자가 고칠 때까지 매 tick 재현된다 — 같은 문장이 쌓이면 loadSettings 의
+      // stderr 가 GUI readLogTail 에서 자기 경보에 밀린다. 원인이 바뀔 때만 다시 찍는다.
+      if (cause !== lastFallbackCause) {
+        log(`⚠️ 활성 전략 결정 실패 — ${cause} · fail-closed (신규 진입 0)`)
+        lastFallbackCause = cause
+      }
+      notifyKakaoBlock({
+        title: '활성 전략 결정 실패',
+        cause,
+        guide: 'state/settings.json · state/strategies.json 확인 · GUI 전략 관리 탭에서 재설정',
+        marker: 'strategy-fallback',
+      })
+    }
+    let base
+    try {
+      base = paramsFor(regime?.regime ?? 'DOWNTREND')
+    } catch {
+      base = paramsFor('DOWNTREND') // 알 수 없는 국면 문자열
+    }
+    return { ...base, maxPositions: 0, allowNewEntry: false }
   }
-  activeStrategyKey = null
-  if (warning) log(`⚠️ 활성 전략 결정 실패 — ${warning} · paramsFor() 로 fallback`)
-  const regimeName = regime?.regime
-  if (!regimeName) return paramsFor('DOWNTREND') // fail-closed: allowNewEntry=false, maxPositions=0
-  try {
-    return paramsFor(regimeName)
-  } catch {
-    return paramsFor('DOWNTREND')
+
+  lastFallbackCause = null // 복구되면 리셋 — 재발 시 다시 한 번 찍힌다
+  return {
+    // 국면 동시보유 상한 — 원천은 settings.<regime>_max_positions (④ §6.3 · 전략 정원과 별개 축).
+    maxPositions: r.regimeMaxPositions,
+    // ⚠️ 이 OR 은 **국면 전체 정지** 축이다(전 전략이 false → 국면 진입 0). 전략별 정지는
+    //    계획 편성(§7.2)과 후보 루프(§7.4b)가 따로 잡는다 — A(true)·B(false) 조합에서 이 값은
+    //    true 라 B 를 못 막는다. 세 층은 역할이 다르므로 전부 남긴다.
+    allowNewEntry: r.list.some((x) => x.strategy.allow_new_entry),
   }
 }
 
@@ -464,8 +499,8 @@ async function tick() {
   const positionsData = readJSON(POSITIONS_FILE) ?? { updatedAt: null, positions: [] }
   const regime = readJSON(REGIME_FILE) ?? { params: {} }
   const plan = loadTodayPlan()
-  // 진입 게이트 파라미터의 원천을 여기서 확정한다 (§④ S2). 활성 전략 → strategyToParams
-  // 로 변환한 값이 `regime.params` 위치를 대체한다. **regime 객체 자체를 mutate 하지 않는다** —
+  // 진입 게이트 파라미터의 원천을 여기서 확정한다 (§④ S2 · 스펙 ④ §6.1). 활성 전략 목록에서
+  // 뽑은 포트폴리오 값이 `regime.params` 위치를 대체한다. **regime 객체 자체를 mutate 하지 않는다** —
   // markPlanAndRegime 이 미러로 밀어 올리는 원본이라 소급 오염이 걱정된다.
   const regimeParams = currentRegimeParams(regime)
   // 활성 전략 키를 하트비트 슬롯에 심는다 — coalescing 이라 매 tick 심어도 push 는 하트비트
@@ -601,6 +636,12 @@ async function tick() {
         positionsCount: positionsData.positions.length,
         holdings: positionsData.positions,
       }
+      // ⚠️ 전략별 진입 정지 (스펙 ④ §7.4b · `order:`). 계획은 장전에 편성됐고 그 뒤 사용자가
+      //    이 전략을 껐을 수 있다 — 위 `regimeParams.allowNewEntry` 는 국면 단위 OR 집계라
+      //    다른 전략이 켜져 있으면 true 다. `strategies` 는 기동 시 1회 로드된 메모리 맵이라
+      //    비용 0. `?.` 는 필수다: 로드 실패(null)면 통과시킨다 — 정지 정보를 모르는 상태에서
+      //    막으면 strategies.json 손상 하나가 그날 진입을 통째로 없앤다(그 방어는 §6.1 fallback).
+      if (strategies?.[c.strategyKey]?.allow_new_entry === false) continue
       const sig = evaluateEntry(c, q.price, portfolio, regimeParams)
       if (!sig) continue
 
@@ -637,15 +678,15 @@ async function tick() {
           entryDate: kstDate(),
           holdingDays: 0,
           strategyTag: c.strategyTag,
-          // ⚠️ **코어 후보의 `c.strategyKey`('core-monthly-factor')가 여기서 덮인다**
-          //   (③ 리뷰 권고 P1). **지금 고치지 마라** — `strategies` 테이블에 그 행이 없어
-          //   `positions_strategy_key_fk` 로 **미러 push 가 통째로 실패한다.** ④ 가 전략
-          //   시딩과 함께 연다. 매도 판정에는 영향이 없다(아래 embedded 값만 본다).
-          // 진입 당시 활성 전략 key — 감사·표시·정산 조인 앵커. 매도 판정 파라미터 원천은
-          // 아래 stopLoss/takeProfit/trailingStop 의 embedded 값이고 매 tick 그것만 본다.
-          // 그것이 §0 "전략 전환 시 진입 당시 전략 유지"의 실제 실현 메커니즘이다 — 매 tick
-          // strategies[position.strategy_key] 로 조회하지 마라(성능 저하 · 이중 진실).
-          strategy_key: activeStrategyKey,
+          // **후보에 배정된 전략** (스펙 ④ §7.5 · ③ 리뷰 권고 P1 해소). 코어 후보의
+          //   'core-monthly-factor' 가 ④ 마이그레이션 0017·seed 로 strategies 에 실렸으므로
+          //   `positions_strategy_key_fk` 를 더 이상 깨지 않는다. 국면 활성 전략(단수)으로
+          //   덮으면 다전략에서 종목마다 다른 전략이 한 값으로 뭉개진다.
+          // 진입 당시 전략 key — 감사·표시·정산 조인 앵커이자 rollover(§11) 재배치 원천.
+          // 이 한 줄이 SystemDesign §5.2.1 "전략 전환 시 진입 당시 전략 유지"의 실현이다.
+          // 매도 판정 파라미터 원천은 아래 stopLoss/takeProfit/trailingStop 의 embedded 값이고
+          // 매 tick 그것만 본다 — strategies[position.strategy_key] 로 조회하지 마라(이중 진실).
+          strategy_key: c.strategyKey,
           // 진입 근거(LLM 자연어). 카톡(:280)에만 나가던 값을 포지션에도 남겨
           // settle-day → 스냅샷 → 대시보드 상세 뷰까지 흐르게 한다. 소급 적용은 없다.
           rationale: c.rationale ?? null,
@@ -1377,6 +1418,21 @@ function kstDate() {
   return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`
 }
 
+/**
+ * 다전략에서 가장 **엄격한** 값 — **음수 필드 전용** (스펙 ④ §6.4 · 불변식 11b · `money:`).
+ *
+ * `max_daily_loss_pct` 는 음수다. `min(-5, -3) = -5` 는 "5% 빠질 때까지 안 판다" 는 뜻이라
+ * **느슨한 쪽**이고, 엄격한 쪽은 0 에 가까운 `-3` = `Math.max` 다(risk.mjs:247 · :275~279 와
+ * 같은 규약 — 두 곳이 갈라지면 한쪽만 고쳐진다). 양수 필드(take_profit_*·max_positions)에
+ * 그대로 쓰면 반대로 가장 느슨한 값을 고른다 — 쓰려면 그 필드용 헬퍼를 따로 만든다.
+ *
+ * **`list.length > 0` 이 보장된 곳에서만 부른다** — 빈 배열이면 `-Infinity` 라 일일손실 청산이
+ * 영구 미발동한다(조용한 실패). risk.mjs 의 `isSaneLossPct` 가 한 겹 더 막지만 도달시키지 않는다.
+ */
+function strictestOf(list, field) {
+  return Math.max(...list.map((x) => x.strategy[field]))
+}
+
 // ---------- 메인 ----------
 
 async function main() {
@@ -1395,7 +1451,8 @@ async function main() {
   writeHeartbeat()
 
   // 로컬 SSOT 시딩 (§④ S2). 사용자가 seed-strategies.mjs 를 수동으로 안 돌려도 매매가
-  // 끊기지 않게 부팅 시 1회 확인한다. 이미 파일이 있으면 no-op(사용자 편집값 보존).
+  // 끊기지 않게 부팅 시 1회 확인한다. 파일이 있으면 **누락 키만 채운다** — 기존 값은
+  // 그대로 두고, 채울 것이 없으면 쓰지도 않는다(스펙 ④ 리뷰 반환 · 채운 내용은 log 로 남는다).
   // 데이터 루트 쓰기 실패는 여기서 던지고 main().catch 가 exit(1) — 상태 파일을 못 만드는
   // 환경은 정상 매매가 불가능하다.
   const seedResult = ensureLocalSeed(log)
@@ -1442,10 +1499,12 @@ async function main() {
   let strategyLossPct
   let regimeSource
   if (!regimeStale && regimeRaw?.regime) {
-    const { strategy, key } = resolveActiveStrategy(regimeRaw, settings, strategies)
-    if (strategy) {
-      strategyLossPct = strategy.max_daily_loss_pct
-      regimeSource = `strategy=${key}`
+    const active = resolveActiveStrategies(regimeRaw, settings, strategies)
+    if (active.list.length > 0) {
+      // 다전략에서는 **가장 엄격한(0 에 가까운) 값**을 채택한다 (④ §6.4). list[0] 을 쓰면
+      // 느슨한 전략을 배열 첫 자리에 두는 것만으로 엄격한 전략의 한도가 통째로 무시된다.
+      strategyLossPct = strictestOf(active.list, 'max_daily_loss_pct')
+      regimeSource = `strategy=${active.list.map((x) => x.key).join('+')}`
     } else {
       // fallback: 전략 파일이 없거나 매핑에서 못 찾음. paramsFor 가 국면 기본을 준다.
       try {

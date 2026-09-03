@@ -4,7 +4,11 @@
 --   실측상 `0016_monthly_track.sql` 이 ③ 구현으로 이미 점유(그 위 최고 번호). §3.2 가 착수 시
 --   재실측을 명시(라인 372)했으므로 다음 번호 0017 로 신설한다.
 --
--- schema_version: 이 마이그레이션은 올리지 않는다 (개정 이력 C1 참조 · frontend 헛배너·STOP 잠금 방지).
+-- schema_version 은 기록한다 (15회차 P5 · 0016 선례). **기록과 `VITE_APP_MIN_SCHEMA_VERSION` 상향은
+-- 다른 축이다** — 미러(`engine/mirror/schema.mjs`)가 원격 `schema_version` 을 읽어 미적용분만 고르므로,
+-- 기록하지 않으면 원격이 16 에 머물러 **매 기동마다 0017 을 재적용**하고 버전 장부가 영구히 갈린다.
+-- `VITE_APP_MIN_SCHEMA_VERSION` 은 **6 그대로**다 — 올리면 배포하지 않은 사용자에게 헛배너가 뜨고
+-- STOP 버튼이 잠긴다. ④ 가 더하는 것은 데몬·GUI 가 읽는 값이라 웹 화면이 요구하지 않는다.
 
 -- 1. 신규 컬럼 추가 (nullable · default 없이 시작 — 기존 행 승계 UPDATE 를 명시적으로 제어)
 alter table public.settings
@@ -120,5 +124,7 @@ insert into public.strategies (
      0, 0, -8.0, 0.01, null, 0.01, -5.0, true,
      array['UPTREND', 'SIDEWAYS', 'CORRECTION'])
 on conflict (strategy_key) do nothing;
+
+insert into public.schema_version (version) values (17) on conflict do nothing;
 
 notify pgrst, 'reload schema';
