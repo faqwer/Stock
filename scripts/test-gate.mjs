@@ -3935,6 +3935,34 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
     assert.notEqual(r.code, 0, `scoredCount 없이 통과했다: ${r.out}`)
     assert.match(r.out, /scoredCount/)
   })
+
+  check('G-Z3 ★★ apply-plan 은 시딩하지 않는다 — 마지막 게이트가 자기 검증 대상을 만들면 안 된다', () => {
+    // Z-2 를 "apply-plan 에 ensureLocalSeed 를 넣어" 닫는 미래 수정을 차단한다. 넣으면 §8.2 FK 가
+    // 자기가 방금 만든 상수를 참조하게 되고, G-N8b 가 잠근 fail-closed 계약이 통째로 무너진다.
+    const noCore = { ...SEED_STRATEGIES }
+    delete noCore['core-monthly-factor']
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'apply-z3-')), noCore)
+    try {
+      const plan = forcedCorePlan()
+      mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
+      writeFileSync(join(root, 'cache', 'factors', 'latest.json'), JSON.stringify(snapshotFor(plan)))
+      const draftPath = join(root, 'draft.json')
+      writeFileSync(draftPath, JSON.stringify(plan))
+      const r = spawnSync(process.execPath, [applyPlanJs, draftPath, '--no-price-check', '--no-cash-check'], {
+        env: { ...process.env, STOCK_ROOT: root },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+      assert.notEqual(r.status, 0, `core-monthly-factor 가 없는데 코어 계획이 통과했다: ${out}`)
+      assert.match(out, /strategies 에 없음: core-monthly-factor/)
+      assert.equal(existsSync(join(root, 'state', `plan-${kstToday}.json`)), false, '거부했는데 저장됐다')
+      const after = JSON.parse(readFileSync(join(root, 'state', 'strategies.json'), 'utf8')).strategies
+      assert.equal(after['core-monthly-factor'], undefined, 'apply-plan 이 자기 검증 대상을 만들어 냈다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -5966,5 +5994,72 @@ console.log('\n스펙 ④ 리뷰 반환 — 시딩 누락 키 병합 · GUI 배�
     assert.ok(src.includes('function numText('), '수치 부재 표시 방어가 없다')
   })
 }
+
+// ---------------------------------------------------------------------------
+// 스펙 Z-2 — 08:30 브리핑 파이프라인의 로컬 SSOT 시딩 (G-Z1 · G-Z2)
+//
+// 닫는 창: ④ 급 스키마 추가를 배포한 뒤 데몬이 한 번도 뜨지 않은 아침이면
+// `state/strategies.json` 에 `core-monthly-factor` 가 없어 `apply-plan` §8.2 FK 가
+// 그날 계획을 통째로 exit 1 시킨다(새틀라이트까지).
+// ---------------------------------------------------------------------------
+console.log('\n스펙 Z-2 — 브리핑 경로 로컬 SSOT 시딩 (G-Z1 · G-Z2)')
+
+check('G-Z1 ★★ build-plan 은 KIS 에 닿기 전에 로컬 SSOT 를 시딩한다', () => {
+  // 빈 루트다 — `state/` 를 미리 만들지 않는다(만들면 "첫 실행에만 나는" 결함을 덮는다).
+  const root = mkdtempSync(join(tmpdir(), 'buildplan-z1-'))
+  try {
+    const r = spawnSync(
+      process.execPath,
+      [join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), '--candidates', join(root, 'nope.json')],
+      { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 },
+    )
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+    // regime.json 부재로 멈춘다 = KIS 호출·후보 파일 읽기 이전 지점이다. 여기서 안 멈추면
+    // 이 테스트 자체가 실계좌 호출을 낸다.
+    assert.equal(r.status, 1, `regime.json 단계에서 멈춰야 한다: ${out}`)
+    assert.match(out, /regime\.json/)
+    const stratPath = join(root, 'state', 'strategies.json')
+    assert.ok(existsSync(stratPath), `시딩이 돌지 않았다: ${out}`)
+    assert.deepEqual(
+      JSON.parse(readFileSync(stratPath, 'utf8')).strategies['core-monthly-factor'],
+      SEED_STRATEGIES['core-monthly-factor'],
+      '코어 상수가 시딩 상수와 다르다 — §8.2 FK 가 여전히 계획을 거부한다',
+    )
+    assert.ok(existsSync(join(root, 'state', 'settings.json')), 'settings.json 이 시딩되지 않았다')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('G-Z2 ★★ 두 진입점 모두 pid 락 안쪽에서 · 발동 조건 판정보다 먼저 시딩한다', () => {
+  // ⚠️ core-monthly 는 spawn 으로 검사하지 않는다. `due` 가 `monthKeyOf(nextTradingDay(now))`
+  //    로 갈려서 월말 실행·자정 경계에서 부모와 자식의 판정이 어긋나면 due 분기로 들어가
+  //    **KIS 594회를 실계좌로 소비한다**(스펙 Z-2 §D G-Z2 하드 제약). 소스 순서를 단언한다.
+  const cm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs'), 'utf8')
+  const cmMain = cm.slice(cm.indexOf('async function main()'))
+  const cmLock = cmMain.indexOf('acquireBuildPlanLock()')
+  const cmSeed = cmMain.indexOf('ensureLocalSeed(')
+  const cmRefresh = cmMain.indexOf('await maybeMonthlyCoreRefresh(')
+  assert.ok(cmLock >= 0 && cmSeed >= 0 && cmRefresh >= 0, 'core-monthly main() 의 세 호출 중 하나가 없다')
+  assert.ok(cmLock < cmSeed, '시딩이 pid 락 밖이다 — 데몬과 동시 쓰기가 열린다')
+  assert.ok(cmSeed < cmRefresh, '시딩이 발동 조건 판정 뒤다 — 트리거일이 아닌 날엔 시딩이 돌지 않는다')
+
+  // build-plan 은 G-Z1 이 실물로 확인하지만, "락 안쪽" 은 spawn 으로 관측되지 않는다.
+  const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+  const bpMain = bp.slice(bp.indexOf('async function main()'))
+  const bpLock = bpMain.indexOf('acquireBuildPlanLock()')
+  const bpSeed = bpMain.indexOf('ensureLocalSeed(')
+  // ★ 부재 가드가 없으면 -1 < seedIdx 가 참이라, 락이 헬퍼로 감싸지거나 이름이 바뀐 순간
+  //   순서 단언이 **조용히 무력화**된다 (cm 쪽과 같은 형태로 맞춘다).
+  assert.ok(bpLock >= 0 && bpSeed >= 0, 'build-plan main() 의 락·시딩 호출 중 하나가 없다')
+  assert.ok(bpLock < bpSeed, 'build-plan 의 시딩이 pid 락 밖이다')
+
+  // apply-plan 은 반대 방향이다 — 시딩이 **없어야** 한다(G-Z3 이 거동으로 잠근다).
+  assert.doesNotMatch(
+    readFileSync(join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'), 'utf8'),
+    /ensureLocalSeed/,
+    'apply-plan 이 시딩한다 — 마지막 게이트가 자기 검증 대상을 만든다',
+  )
+})
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

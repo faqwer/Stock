@@ -50,6 +50,7 @@ import {
   TOP_N,
 } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
+import { ensureLocalSeed } from './seed-strategies.mjs'
 
 // ---------------------------------------------------------------------------
 // 배제 게이트 (WORK-2026-08-06 §2.3) — 좋은 종목을 고르는 게 아니라 위험을 뺀다
@@ -702,6 +703,13 @@ async function main() {
     process.stderr.write(`${e.message}\n`)
     process.exit(1)
   }
+
+  // 0-1) 로컬 SSOT 시딩 (Z-2). 이 경로는 `strategies.json` 을 **읽기만** 해서, 스키마가 늘어난
+  //      배포 뒤 데몬이 한 번도 안 뜬 아침이면 `apply-plan` §8.2 FK 가 그날 계획을 통째로 거부했다.
+  //      ★ **락 안쪽**이어야 한다 — 밖이면 데몬과 동시 쓰기가 열린다.
+  //      ★ 채울 것이 0 이면 쓰지도 출력하지도 않는다. 쓰기 오류는 잡지 않는다 —
+  //        상태 파일을 못 쓰는 환경은 계획 파일도 못 쓴다(main().catch → exit 1 · fail-closed).
+  ensureLocalSeed((m) => process.stderr.write(`⚠️ [시딩] ${m}\n`))
 
   const today = todayIso()
 

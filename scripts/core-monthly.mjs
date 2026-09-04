@@ -30,6 +30,7 @@ import { archivePath, cachePath, logsPath } from '../engine/paths.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
+import { ensureLocalSeed } from './seed-strategies.mjs'
 
 // ---------------------------------------------------------------------------
 // 상수 (스펙에서 확정된 값 — 임의로 바꾸지 않는다)
@@ -801,6 +802,11 @@ async function main() {
     process.stderr.write(`${e.message}\n`)
     process.exit(1)
   }
+
+  // 절차 1-1 — 로컬 SSOT 시딩 (Z-2). **발동 조건 판정보다 앞**이어야 한다: 트리거일이 아닌
+  // 날(no-op 경로)에도 시딩이 물질화되어야 다음 아침 브리핑이 `core-monthly-factor` 를 찾는다.
+  // 락 안쪽이라 데몬과 동시 쓰기가 없고, 채울 것이 0 이면 쓰지도 출력하지도 않는다.
+  ensureLocalSeed((m) => process.stderr.write(`⚠️ [시딩] ${m}\n`))
 
   const log = (m) => console.log(`  [코어편성] ${m}`)
   const r = await maybeMonthlyCoreRefresh({ touch: lock.touch, log })
