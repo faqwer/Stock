@@ -142,7 +142,7 @@ E-1 CLI 데몬 가드 · J `entry.maxPrice` 배선 · O-1 출력 캡처 · O-2 `
 | **후보 Y-6** `forcedRebalance` 스냅샷 미대조 | XS | ⚠️ **장전 브리핑 재개 선결.** 오늘은 LLM 경로가 닫혀 있어 미노출 — 아래 후보 Y 절
 | **후보 Y-7** `warnings[] block` 소비자 0건 | S | 선행 부채 기록 (③ 이 만든 결함 아님) — 아래 후보 Y 절
 | **후보 Y-2** §9 월중 배율 축소 매도 | M | ⚠️ **리스크 로직** · `trading-planner` 선행 필수(멱등 규약 미정) — 아래 후보 Y 절 |
-| **후보 Z-2** 08:30 파이프라인 시딩 부재 | XS | ⚠️ **④ 리뷰 권고 우선순위 1 · 브리핑 재개 선결.** 데몬이 한 번도 안 뜬 상태의 첫 코어일 아침에 계획이 통째로 exit 1 — fail-closed · 데몬 1회 부팅으로 자가 치유. 아래 후보 Z 절 |
+| ~~**후보 Z-2** 08:30 파이프라인 시딩 부재~~ | XS | ✅ **종결 (2026-09-04)** — 리뷰 차단 0 · 테스트 347 · 아카이브 이관. 아래 후보 Z 절 |
 | **후보 Z-3·Z-4** ④ 백필 잔여 4건 · 테스트 강도 2건 | S | ④ 최종 재리뷰 권고 (전부 차단 아님) — 아래 후보 Z 절 |
 | 장전 브리핑 트랙 재개 | L | **보류 중 — 자발적으로 열지 마라.** 사용자가 열 때 방향부터 정한다. 열리면 T-3 이 비로소 데이터를 받기 시작한다 |
 
@@ -1053,7 +1053,28 @@ KOSPI/KOSDAQ 단독 온도계 구성) 후 사용자 판단: **"굳이 필요없�
 
 ---
 
-### Z-2 — 08:30 브리핑 파이프라인이 시딩을 태우지 않는다 (크기 XS) · ⚠️ **④ 리뷰 권고 중 우선순위 1**
+### ~~Z-2 — 08:30 브리핑 파이프라인이 시딩을 태우지 않는다~~ → ✅ **종결 (2026-09-04)**
+
+**판정 ⓑ 로 닫혔다.** 스펙 [`archive/WORK-2026-09-04-z2-premarket-seeding.md`](archive/WORK-2026-09-04-z2-premarket-seeding.md) ·
+리뷰 **차단 0건** · `test-gate` **347건**(기준선 344 + `G-Z1`·`G-Z2`·`G-Z3`).
+
+- **`build-plan.mjs`·`core-monthly.mjs` 두 진입점의 pid 락 획득 직후**에 `ensureLocalSeed` 를 태웠다(코드 +14줄).
+  `core-monthly` 는 `maybeMonthlyCoreRefresh` **앞**이라 트리거일이 아닌 저녁의 no-op 경로에서도 물질화된다.
+- ⚠️ **`apply-plan.mjs` 에는 넣지 않았다 — 다시 넣으려 하지 마라.** `test-gate.mjs` 의
+  **`G-N8b`**(strategies 로드 실패는 fail-closed)가 정반대 계약을 잠근다. 마지막 게이트가 자기 검증
+  대상을 스스로 만들어 내는 구조가 되고, 통과시키려면 ④ 가 세운 fail-closed 를 해제해야 한다.
+  **`G-Z2` 가 "apply-plan 에 `ensureLocalSeed` 가 없음" 을 명시적으로 잠가 뒀다.**
+- **W5(CLI 진입점 pid 가드)는 이 두 곳에서는 해소됐다** — 둘 다 이미 `acquireBuildPlanLock()` 안이다.
+  잔여는 `seed-strategies.mjs` 자체 CLI 뿐이고 `Z-3` 가 소유한다.
+- **리포 `state/` 도 실제로 치유했다 (2026-09-04)** — `node scripts/seed-strategies.mjs` 1회로
+  `core-monthly-factor` + 복수 shape 11필드, 합계 **12키**를 채웠다. 기존 값·단수 키는 보존됐고 재실행은 0건(멱등).
+- **기록 (조치 불필요):** LLM 브리핑 경로(`trade-strategist` → `apply-plan` · `build-plan` 미경유)에는
+  시딩이 없다. 오늘은 코어 후보를 만드는 주체가 `build-plan` 하나라 창이 안 열리지만
+  **브리핑 재개 시 재확인 대상**이다 — `Z-6` 와 같은 축.
+
+<details><summary>원래 등록 내용 (2026-09-04 · ④ 최종 재리뷰 권고 W1)</summary>
+
+#### Z-2 (원문)
 
 **등록: 2026-09-04 · 스펙 ④ 최종 재리뷰 권고 W1 (차단 아님 · 미판정).**
 
@@ -1070,6 +1091,8 @@ KOSPI/KOSDAQ 단독 온도계 구성) 후 사용자 판단: **"굳이 필요없�
   태울지 — **그것이 매매 로직의 새 축인지**와 08:30 경로가 상태 파일을 쓰는 것이
   **스냅샷 규약과 충돌하지 않는지**를 함께 본다 ⓒ 그대로 두고 백로그 유지.
 - ⚠️ **장전 브리핑 트랙 재개 전에 정리해 두는 편이 낫다** — 재개일 아침이 정확히 이 창이다.
+
+</details>
 
 ### Z-3 — §4B 백필 규약의 잔여 4건 (크기 S) · **매매 안전 축에 닿지 않는다**
 
@@ -1117,3 +1140,46 @@ KOSPI/KOSDAQ 단독 온도계 구성) 후 사용자 판단: **"굳이 필요없�
   비유한 접기 소유자 / 경고 로그 여부.
 - **LLM 경로의 embedded 값 산출 원천** — `trade-strategist` 가 국면 파라미터로 손절·익절을
   계산하는 축(15회차 P1 · ④ 는 `capitalPlan` 필드 축만 고쳤다).
+
+---
+
+## 후보 ⑤ 선결 — `default-*` 3종 삭제 (2026-09-04 **사용자 결정**) · ⚠️ **⑤ 스펙이 소유한다**
+
+**결정: ⑤ 일간 전략(터틀·ORB·볼린저·RSI2·MACD) 구현 시 `default-uptrend`·`default-sideways`·
+`default-correction` 3종을 파일·DB 에서 삭제한다.** 배열에서 빼거나 `active:false` 로 끄는
+것에 그치지 않는다.
+
+**사용자 근거:** 한 번도 테스트된 적이 없고 · 과거 이력이 없고 · ⑤ 이후 쓰지 않는다.
+
+**실측 확인 (2026-09-04):** 근거가 성립한다. 로컬 `state/positions.json`·`fills.json` 은
+**파일 자체가 없고** `snapshot.json` 은 positions 0 · watchlist 0. Supabase 다섯 테이블도
+드라이런·실거래 **0건**(2026-08-26 정리). 즉 `positions_strategy_key_fk` 를 참조하는 행이
+없어 **삭제를 막는 실제 장애물이 지금은 없다.**
+
+### ⚠️ 순서 제약 — 뒤집으면 두 제약에 동시에 걸린다
+
+`settings.<국면>_strategy_key` 는 **`not null` FK**(`0006:83~85`)이고
+`<국면>_strategy_keys` 에는 **`nonempty` CHECK**(`0017:66~70` · `coalesce(array_length,0) >= 1`)
+가 걸려 있다. 그래서 반드시 이 순서다:
+
+```
+1. ⑤ 새 전략을 strategies 에 먼저 넣는다
+2. settings 의 단수 키 + 복수 배열을 새 키로 바꾼다
+3. 그 다음에 default-* 를 지운다
+```
+
+### 함께 고칠 곳 — 하나라도 빠지면 되살아나거나 깨진다
+
+| # | 지점 | 빠뜨리면 |
+|---|---|---|
+| 1 | `scripts/seed-strategies.mjs::STRATEGIES` | **`ensureLocalSeed` 가 매 부팅에 부활시킨다** — 이게 본체다 |
+| 2 | `supabase/migrations/` 새 마이그레이션 | `0006` 시딩분 삭제 + `settings` 단수 FK 를 새 키로 (직접 `delete` 는 FK 가 막는다) |
+| 3 | `positions_strategy_key_fk` | **⑤ 착수 시점에 참조 0건인지 다시 확인한다** — 그 사이 실매매가 있었으면 참조가 생긴다 |
+| 4 | 테스트 픽스처 **99회** | `test-gate.mjs` 39 · `test-supabase-mirror.mjs` 44 · `test-operating-rules.mjs` 16. 기대값·픽스처로 박혀 있어 **삭제 비용의 대부분이 여기다** |
+| 5 | `scripts/supabase-selftest.mjs`·`seed-board-dummy.mjs`·`test-track-record.mjs` | 같은 키를 참조한다 |
+
+**`core-monthly-factor` 는 삭제 대상이 아니다** — ③ 소유 상수이고 GUI 편집 대상도 아니며,
+없으면 `apply-plan` §8.2 FK 로 코어 편성이 전부 exit 1 이다(그게 바로 `Z-2` 다).
+
+**크기:** 삭제 자체는 XS 인데 **테스트 픽스처 정리가 S~M** 이다. ⑤ 스펙이 배정표에
+`default-*` 제거를 **별도 작업 단위**로 잡는다.
