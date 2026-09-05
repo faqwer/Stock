@@ -65,55 +65,53 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ⑤ 일간 전략 — **스펙 확정 · 구현 0줄** (2026-09-04)
+### 스펙 ⑤ 일간 전략 — **`S1` 지표 계층 완료 · 리뷰 차단 0** (2026-09-05)
 
 스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
-(5회차) + 카탈로그 [`TradingStrategy.md`](TradingStrategy.md) 개정. **아카이브로 옮기지 않았다 — 구현이 0줄이다.**
+(5회차 · 확정 2026-09-04 `4902e8f`) 의 **7세션 중 1세션 종결**. 나머지 `S2`~`S7` 은 구현 0줄 —
+**아카이브로 옮기지 않았다.**
 
-**확정 내용:** 전략 **8행**(7항목 · 볼린저만 2변형) · 게이트 **63건** · 드라이런 시나리오 **7건** ·
-배정 **`S1`~`S7` 7세션**(`S1`~`S5` 는 각 세션 끝에서 매매 동작 0줄 변경 · **`S6` 에서 처음 바뀐다**) ·
-**사용자 확정 대기 0건.**
+**S1 산출물 (매매 동작 변경 0줄):**
+- `engine/indicators.mjs` 신설 (470라인 · 순수 함수 · KIS·fetch·fs import 0건 · 소비자 0).
+  export 17개 — `sma`·`ema`·`rsi`·`bollinger`·`bbWidthRank126`·`macd`·`atr`·`high20`·`low10`·
+  `high50w`·`ma200Slope`·`periodReturn`·`adLine`·`chaikinOsc`·`chaikinOscFromCandles` 등.
+- `scripts/test-gate.mjs` 게이트 14개 추가 (`G-D1`~`G-D8` + `G-D48`~`G-D50` · G-D5 는 ⓐⓑⓒⓓ 4파트).
+  통과 **346건** (기준선 332 · +14). 회귀 0건. 기존 실패 15건은 다른 세션(④·T-1 등) 사전 부채.
 
-**사용자 판정 4건 (재추론 금지):** ⛔ **ORB 적용 제외**(성공률 우려) · **LW 원전 = 익일 시가 청산**
-(`eodExit: NEXT_OPEN` 재사용 · 새 매도 경로 금지 · 카탈로그의 "장 마감 청산" 은 오기였다) ·
-➕ **마크 차이킨 A/D Line**(래리 윌리엄스 WAD 아님 · `Chaikin Oscillator` 로 판정 · 발명값 0) ·
-**전량 250봉 승인**(+120회/일 · 제0원칙).
+**계약 3건 — S2 이후 세션이 밟기 쉬운 자리다** (CLAUDE.md 함정 등록):
+- **「t-1 까지 계약」** — 함수가 마지막 봉을 자르지 않는다. 저장 캔들(`state/candles/*.json`)은
+  오름차순이라 자연 정합이지만 **`screen-candidates.mjs::enrich` 는 KIS 원시 응답(최신이 앞)을 쓴다**
+  → S2 배선 시 시점을 뒤집어 넘긴다. 함수가 알아서 자르면 `rollover-lines.mjs` 저녁 호출에서 t-2 를 본다.
+- **EMA seed = 첫 n 값의 SMA** (`ema([1..n], n) === sma([1..n], n)`) — 0 seed 사본은 AD 스케일
+  (10⁸~10¹⁰)에서 `chaikinOsc` 부호를 뒤집는다(스펙 4회차 차단 8 지점). `2 / (n + 1)` 리터럴은
+  `indicators.mjs:74` 한 자리에만. `G-D5` ⓒⓓ 가 리포 전체 grep + 참조 정합으로 잠갔다.
+- **`|| 0` · `Number(v) || 0` 세탁 금지** — `H===L` 봉은 명시 분기(`h === l ? 0 : ...`) · flatBars
+  카운터 + 판정 창 30봉 `adWindowFlat` boolean 으로 두 층을 소비자가 구분해 쓸 수 있게 반환.
+  `G-D49` 가 소스 grep 으로 잡는다.
 
-**리뷰 2바퀴 — 차단 8 → 1 → 해소.** 1회차가 실측으로 잡은 것들: 코어 가드 위치가 사실과 반대
-(그대로 구현하면 **코어가 6일·수익<2% 에 강제 청산**) · `maxHoldingDays` off-by-one(D+2 청산) ·
-tp1 을 `|stop|×1.5` 정확히 잡아 **호가 반올림만으로 44~47% 탈락**(개정 후 재검산 **0.00%**) ·
-`min()` 익절 사영이 **CORRECTION 유일 전략을 배정 0건**으로 · 파생 손절선이 `isValidStopPrice`
-미경유 · **`screen-candidates` 만 pid 락 무방비**(선발 225초 × 자동 START 09:00 마감) ·
-`ema()` seed 미고정으로 `chaikinOsc` **부호 반전** 가능.
+**리뷰 (`code-reviewer`) — 차단 0 · 권고 4건** (guess 1 · yagni 1 · shrink 1 · bug 의문 1 · 전부 커밋 게이트 아님).
+확인된 축: `ema` seed 정합 · 리터럴 소유자 유일 · flat 두 층 분기 · 소스 세탁 grep · 입력 배열 불변 ·
+저장 캔들 오름차순 실측으로 「t-1 계약」이 소비자 시점에 지켜짐.
+
+> **정합성 원칙 유지.** `S1`~`S5` 는 각 세션 끝에서 매매 동작 0줄 · `S6` 에서 처음 바뀐다.
+> `screen-candidates.mjs::sma`·`market-indicators.mjs::sma` 를 지우지 않았다 (S2 에서 교체).
+> `ensureLocalSeed`·`seed-strategies.mjs::STRATEGIES`·`settings.json` 어느 것도 손대지 않았다.
+
+### 스펙 ⑤ 확정 — **5회차 리뷰 통과** (2026-09-04 · `4902e8f`)
+
+전략 **8행**(7항목 · 볼린저만 2변형) · 게이트 **63건** · 드라이런 시나리오 **7건** · 배정
+**`S1`~`S7` 7세션** · 사용자 확정 대기 0건. **사용자 판정 4건 (재추론 금지):** ⛔ ORB 적용 제외
+· LW 원전 = 익일 시가 청산(`eodExit: NEXT_OPEN` 재사용) · ➕ 마크 차이킨 A/D Line (Chaikin Oscillator
+로 판정) · 전량 250봉 승인(+120회/일 · 제0원칙). **리뷰 2바퀴 — 차단 8 → 1 → 해소.** 1회차가 잡은 것:
+코어 가드 위치 반전(그대로면 코어가 6일·수익<2% 에 강제 청산) · `maxHoldingDays` off-by-one(D+2 청산)
+· tp1 을 `|stop|×1.5` 로 잡아 호가 반올림만으로 44~47% 탈락 · `min()` 익절 사영이 CORRECTION 유일
+전략을 배정 0건으로 · 파생 손절선이 `isValidStopPrice` 미경유 · `screen-candidates` 만 pid 락 무방비 ·
+`ema()` seed 미고정으로 `chaikinOsc` 부호 반전 가능.
 
 > **⚠️ 이 스펙이 두 번 밟은 함정 — "대조표만 채우고 본문이 빈다".** 4회차에서 판정 17건 중
-> **9건이 대조표에만 있고 본문이 비어 있었고**, 5회차에서는 반대로 **본문은 고쳤는데 배정표·
-> 드라이런 시나리오·다른 절이 옛 값을 갖고** 있었다(`08:50` 3곳 포함). 둘 다 실측 대조로 잡았다.
-> **개정 시 §11 배정표·§18 시나리오·§19 점검표를 본문과 전수 대조한다** — 배정표는 개발자가
-> 열어 놓고 작업하는 표라 본문보다 위험하다.
+> 9건이 대조표에만 있고 본문이 비어 있었고, 5회차에서는 본문은 고쳤는데 배정표·시나리오가
+> 옛 값을 갖고 있었다. **개정 시 §11 배정표·§18 시나리오·§19 점검표를 본문과 전수 대조한다.**
 
-### `Z-2` 브리핑 경로 로컬 SSOT 시딩 — **종결 · 리뷰 차단 0** (2026-09-04 · `80321e9`)
-
-스펙 [`archive/WORK-2026-09-04-z2-premarket-seeding.md`](archive/WORK-2026-09-04-z2-premarket-seeding.md).
-④ 최종 재리뷰 권고 W1 이 원천이다.
-
-**결함:** `ensureLocalSeed` 의 런타임 호출자가 `engine/daemon.mjs` 하나인데 워크플로우 A 브리핑은
-**08:30**, 데몬 자동 START 는 **08:50** 이라 순서가 뒤집혀 있었다. ④ 배포 후 데몬이 한 번도 안 뜬
-상태의 첫 코어 트리거일 아침에 `core-monthly-factor` 가 없어 `apply-plan` §8.2 FK 가 **그날 계획을
-통째로 exit 1** 시켰다(새틀라이트 편성까지).
-
-**수정 (코드 +14줄):** `build-plan.mjs`·`core-monthly.mjs` 두 진입점의 **pid 락 획득 직후**에 시딩.
-`core-monthly` 는 `maybeMonthlyCoreRefresh` **앞**이라 트리거일이 아닌 저녁의 no-op 경로에서도 돈다.
-
-- ⚠️ **`apply-plan.mjs` 는 0줄이다 — 다시 넣으려 하지 마라.** `G-N8b`(strategies 로드 실패 =
-  fail-closed)가 정반대 계약을 잠근다. `G-Z2` 가 "apply-plan 에 `ensureLocalSeed` 없음" 을 명시적으로 단언한다.
-- 테스트 3건(`G-Z1`·`G-Z2`·`G-Z3`) → `test-gate` **347건**(기준선 344). `G-Z2` 는 spawn 대신 소스 순서
-  단언이다 — 빈 임시 루트는 `due=true` 가 되어 **KIS 594회**를 실소비한다.
-- 리뷰 권고 1건(부재 가드 비대칭) 반영 후 **락 호출을 변조해 가드가 실제로 잡는 것까지 확인**했다.
-- **리포 `state/` 도 치유했다** — `node scripts/seed-strategies.mjs` 1회로 **12키**(코어 상수 1 +
-  복수 shape 11) 백필. 기존 값·단수 키 보존 · 재실행 0건(멱등).
-- **미해소로 남긴 것:** LLM 브리핑 경로(`trade-strategist` → `apply-plan`, `build-plan` 미경유)에는
-  시딩이 없다. 오늘은 코어 후보 생성 주체가 `build-plan` 하나라 창이 닫혀 있고, **브리핑 재개 시
-  재확인 대상**이다(`Z-6` 축).
+> **그 앞 (`Z-2` 종결 `80321e9` · ④ 최종 재리뷰 등) 은** [`archive/`](archive/) 와 `git log` 가 소유한다.
 
 ---

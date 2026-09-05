@@ -86,6 +86,26 @@ import {
   reconcilePositions,
   resolveDailyLossLimit,
 } from '../engine/risk.mjs'
+import * as INDICATORS from '../engine/indicators.mjs'
+import {
+  adLine,
+  atr,
+  bbWidthRank126,
+  bollinger,
+  chaikinOsc,
+  chaikinOscFromCandles,
+  ema,
+  emaSeries,
+  high20,
+  high50w,
+  low10,
+  ma200Slope,
+  macd,
+  periodReturn,
+  rsi,
+  sma,
+  smaSeries,
+} from '../engine/indicators.mjs'
 
 /** 리포 루트. Windows 의 `/S:/...` 형태를 드라이브 문자로 되돌린다. */
 const REPO_ROOT_PATH = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
@@ -6060,6 +6080,427 @@ check('G-Z2 ★★ 두 진입점 모두 pid 락 안쪽에서 · 발동 조건 �
     /ensureLocalSeed/,
     'apply-plan 이 시딩한다 — 마지막 게이트가 자기 검증 대상을 만든다',
   )
+})
+
+// ---------------------------------------------------------------------------
+// 스펙 ⑤ S1 — 지표 계층 (G-D1~G-D8 + G-D48~G-D50)
+//
+// engine/indicators.mjs 는 소비자 0 · 순수 함수 · 부작용 0. S2 부터 배선된다.
+// 여기서 잠그는 계약이 뒤 세션 여섯 개(S2~S7)의 발판이다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ⑤ S1 — 지표 계층 (G-D1~G-D8 · G-D48~G-D50)')
+
+check('G-D1 SMA·EMA 경계 · 봉 수 < 기간 → null · 봉 수 == 기간 → 값 1개', () => {
+  // 부분합·0 으로 메우면 여기서 실패한다(운영규칙 1).
+  assert.equal(sma([1, 2, 3], 4), null)
+  assert.equal(ema([1, 2, 3], 4), null)
+  // 정확히 같으면 값 1개 (= 그대로 평균)
+  assert.equal(sma([2, 4, 6], 3), 4)
+  assert.equal(ema([2, 4, 6], 3), 4)
+  // 길이 부족한 여러 얼굴
+  assert.equal(sma([], 1), null)
+  assert.equal(sma('not-array', 3), null)
+  assert.equal(sma([1, 2, 3], 0), null)
+  assert.equal(sma([1, 2, 3], -1), null)
+  assert.equal(ema([1, 2, 3], 3.5), null) // 정수 period 만
+})
+
+check('G-D2 RSI(2) 산식 · 손계산 일치 · 상승/하락 · 봉 4개 미만 → null', () => {
+  // 봉 period+2 미만 → null. period=2 에서 4개 미만.
+  assert.equal(rsi([1, 2, 3], 2), null)
+  assert.equal(rsi([1, 2], 2), null)
+  // 4봉이면 산출 (period+2)
+  const r = rsi([10, 11, 10, 12], 2)
+  assert.ok(r != null && Number.isFinite(r))
+  // 손계산: 시드 avgGain=0.5, avgLoss=0.5. 다음 봉 d=+2 → avgGain=1.25, avgLoss=0.25.
+  // rs=5, rsi = 100 − 100/6 = 83.3333...
+  assert.ok(Math.abs(r - (100 - 100 / 6)) < 1e-9, `기대 ${100 - 100 / 6}, 실측 ${r}`)
+  // 전 구간 상승 → 100 근처(정확히 100 · 손실 0 특판)
+  assert.equal(rsi([1, 2, 3, 4, 5, 6, 7, 8], 2), 100)
+  // 전 구간 하락 → 0 근처(정확히 0 · 이익 0)
+  assert.equal(rsi([8, 7, 6, 5, 4, 3, 2, 1], 2), 0)
+})
+
+check('G-D3 볼린저(20, 2σ) · 대칭 · std 0 · bandWidth 정의', () => {
+  const vals = Array.from({ length: 30 }, (_, i) => 100 + Math.sin(i) * 5)
+  const b = bollinger(vals, 20, 2)
+  assert.ok(b && Number.isFinite(b.upper) && Number.isFinite(b.lower) && Number.isFinite(b.middle))
+  // 대칭
+  assert.ok(Math.abs((b.upper - b.middle) - (b.middle - b.lower)) < 1e-9)
+  // bandWidth = (upper - lower) / middle
+  assert.ok(Math.abs(b.bandWidth - (b.upper - b.lower) / b.middle) < 1e-9)
+  // 표준편차 0 (전부 같은 값)
+  const flat = new Array(20).fill(100)
+  const bf = bollinger(flat, 20, 2)
+  assert.equal(bf.upper, bf.middle)
+  assert.equal(bf.middle, bf.lower)
+  assert.equal(bf.upper, 100)
+  // 봉 수 부족
+  assert.equal(bollinger(new Array(19).fill(100), 20, 2), null)
+})
+
+check('G-D4 bbWidthRank126 · 밴드폭 최저 위치에서 1 · 봉 146 미만 → null', () => {
+  // 145봉 → null
+  assert.equal(bbWidthRank126(new Array(145).fill(100)), null)
+  // 146봉 · 스퀴즈를 마지막에 심는다: 앞 봉은 변동성 큰 시퀀스, 마지막 20봉은 완전 평평
+  const vals = []
+  for (let i = 0; i < 126; i += 1) vals.push(100 + (i % 2 === 0 ? 20 : -20))
+  for (let i = 0; i < 20; i += 1) vals.push(100) // 마지막 20봉 → std=0 → 밴드폭 0 = 최저
+  const rank = bbWidthRank126(vals)
+  assert.equal(rank, 1, `마지막 스퀴즈에서 rank=1 이어야 한다: ${rank}`)
+})
+
+// G-D5 는 세 파트로 나눠 각각 check() — 실패 지점이 명확해진다.
+check('G-D5 ⓐ MACD(12,26,9) · macd = ema12 − ema26 · signal = macd 의 EMA9 · 봉 60 미만 → null', () => {
+  assert.equal(macd(new Array(59).fill(100)), null)
+  const vals = Array.from({ length: 80 }, (_, i) => 100 + i) // 단조 증가
+  const m = macd(vals)
+  assert.ok(m && Number.isFinite(m.macd) && Number.isFinite(m.signal) && Number.isFinite(m.histogram))
+  // 단조 증가에서 EMA12 > EMA26 (짧은 창이 더 최근값에 가깝다) → macd > 0
+  assert.ok(m.macd > 0, `단조 증가에서 macd 는 양수여야 한다: ${m.macd}`)
+  // 손계산 정합: macd 의 마지막 값 = ema(vals,12) − ema(vals,26)
+  const expectedMacd = ema(vals, 12) - ema(vals, 26)
+  assert.ok(Math.abs(m.macd - expectedMacd) < 1e-9)
+  // signal = ema(macdSeries, 9) 의 마지막 값
+  const expectedSignal = ema(m.macdSeries, 9)
+  assert.ok(Math.abs(m.signal - expectedSignal) < 1e-9)
+})
+
+check('G-D5 ⓑ EMA seed = 첫 n 값의 SMA · ema(x, n) === SMA(x, n) at length n (차단 8)', () => {
+  // 0 seed 구현은 여기서 실패한다 — AD 스케일에서 chaikinOsc 부호를 뒤집는다.
+  const x = [3, 5, 7, 9, 11]
+  assert.equal(ema(x, 5), sma(x, 5))
+  const y = Array.from({ length: 26 }, (_, i) => (i + 1) * 100)
+  assert.equal(ema(y, 26), sma(y, 26))
+  // 큰 스케일에서도 동치 (AD 계열이 10⁸~10¹⁰)
+  const big = Array.from({ length: 10 }, (_, i) => 1e9 + i * 1e7)
+  assert.equal(ema(big, 10), sma(big, 10))
+})
+
+check('G-D5 ⓒ 평활계수 리터럴 `2 / (n + 1)` 은 리포 전체에서 1건만 발생 (test-gate.mjs 제외)', () => {
+  // ⚠️ 이 게이트 자체의 정규식 문자열은 파일에 남지만 test-gate.mjs 를 스캔 대상에서 뺀다.
+  //    다른 곳(engine/·scripts/·gui/·frontend/)에 사본이 생기면 이 게이트가 잡는다.
+  const roots = ['engine', 'scripts', 'gui', 'frontend', 'supabase', 'shared']
+  const exts = new Set(['.mjs', '.js', '.ts', '.tsx', '.mts', '.cts'])
+  const skipDirs = new Set(['node_modules', 'dist', 'build', '.next', 'renderer'])
+  const pattern = /2\s*\/\s*\(\s*(?:n|period|N|len|length|k|p)\s*\+\s*1\s*\)/g
+  let count = 0
+  const hits = []
+  const walk = (dir) => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      const p = join(dir, e.name)
+      if (e.isDirectory()) {
+        if (skipDirs.has(e.name)) continue
+        walk(p)
+      } else if (e.isFile()) {
+        const dotIdx = e.name.lastIndexOf('.')
+        const ext = dotIdx >= 0 ? e.name.slice(dotIdx) : ''
+        if (!exts.has(ext)) continue
+        // test-gate.mjs 자체는 제외 (이 정규식 리터럴이 여기 있다)
+        if (p === join(REPO_ROOT_PATH, 'scripts', 'test-gate.mjs')) continue
+        const src = readFileSync(p, 'utf8')
+        const m = src.match(pattern)
+        if (m && m.length > 0) {
+          count += m.length
+          hits.push(`${p} × ${m.length}`)
+        }
+      }
+    }
+  }
+  for (const r of roots) walk(join(REPO_ROOT_PATH, r))
+  assert.equal(count, 1, `평활계수 리터럴은 engine/indicators.mjs 한 자리에만 있어야 한다. 발생: ${count}\n  ${hits.join('\n  ')}`)
+  // 그리고 그 한 건은 indicators.mjs 에 있어야 한다 (사본이 아니라 원본)
+  assert.ok(
+    hits[0] && hits[0].includes(join('engine', 'indicators.mjs')),
+    `원본이 engine/indicators.mjs 가 아니다: ${hits[0]}`,
+  )
+})
+
+check('G-D5 ⓓ MACD 와 Chaikin Oscillator 는 같은 ema 참조를 쓴다 (사본 금지)', () => {
+  // 소비자에 EMA 재구현이 있는지 grep (인라인 재구현 방어).
+  // 지표 파일 자체는 대상이 아니다. S2 이후에 배선되는 파일은 없으면 스킵.
+  const consumers = [
+    join('engine', 'strategyRules.mjs'),
+    join('scripts', 'build-plan.mjs'),
+    join('scripts', 'rollover-lines.mjs'),
+    join('scripts', 'core-monthly.mjs'),
+    join('scripts', 'screen-candidates.mjs'),
+  ]
+  const emaRe = /(?:function\s+ema\b|const\s+ema\s*=|let\s+ema\s*=)/g
+  for (const rel of consumers) {
+    const p = join(REPO_ROOT_PATH, rel)
+    if (!existsSync(p)) continue
+    const src = readFileSync(p, 'utf8')
+    const m = src.match(emaRe)
+    assert.ok(!m || m.length === 0, `${rel} 에 EMA 재구현이 있다 — indicators.mjs::ema 를 import 해서 써라: ${m && m.join(',')}`)
+  }
+  // 산출값 정합: 같은 시퀀스에 emaSeries 를 두 번 부르면 같은 배열 (순수성 재확인)
+  const seq = Array.from({ length: 40 }, (_, i) => 1000 + i)
+  assert.deepEqual(emaSeries(seq, 10), emaSeries(seq, 10))
+  // MACD 는 60봉 이상. 그리고 MACD 의 signal 이 emaSeries(macdSeries, 9) 의 마지막 값과 같다
+  const longSeq = Array.from({ length: 80 }, (_, i) => 1000 + i)
+  const m = macd(longSeq)
+  assert.ok(m != null)
+  const expected = ema(m.macdSeries, 9)
+  assert.ok(Math.abs(m.signal - expected) < 1e-9, `MACD.signal 이 ema(macdSeries,9) 와 불일치: ${m.signal} vs ${expected}`)
+  // Chaikin Oscillator 도 emaSeries 를 통해 만들어진다 — 값 정합 확인.
+  // AD 계열 하나로 두 경로가 같은 결과를 만들어야 한다.
+  const candles = Array.from({ length: 40 }, (_, i) => ({
+    high: 100 + i, low: 100 - i, close: 100 + (i % 3 - 1), volume: 1000 + i * 10,
+  }))
+  const ad = adLine(candles).series
+  const oscFromSeries = chaikinOsc(ad) // 배열 반환
+  const oscFromCandles = chaikinOscFromCandles(candles) // 스칼라+시계열 반환
+  // 두 경로가 같은 알고리즘 (ema3 − ema10) 을 쓴다면 시계열 마지막 값이 일치해야 한다
+  assert.ok(Math.abs(oscFromSeries[oscFromSeries.length - 1] - oscFromCandles.value) < 1e-9)
+})
+
+check('G-D6 ATR(20) · high20 · low10 — 이동평균 · 최근 창 · 당일 봉 제외 계약', () => {
+  // ATR: TR 의 이동평균. 봉 21 이상 필요 (첫 TR 에 prev close).
+  assert.equal(atr(new Array(20).fill({ high: 1, low: 1, close: 1 }), 20), null)
+  // 완전 평평한 봉 21개 → TR = 0 전부 → ATR = 0
+  const flatCandles = Array.from({ length: 21 }, () => ({ high: 100, low: 100, close: 100 }))
+  assert.equal(atr(flatCandles, 20), 0)
+  // 변동성 있는 21봉
+  const c = Array.from({ length: 21 }, (_, i) => ({
+    high: 100 + i,
+    low: 100 - i,
+    close: 100 + (i % 2 === 0 ? 1 : -1),
+  }))
+  const a = atr(c, 20)
+  assert.ok(a > 0 && Number.isFinite(a))
+
+  // high20: 최근 20봉 고가 최대. 소비자가 "당일 봉 제외" 를 지키려면 t-1 까지의 배열을 넘긴다.
+  const candles20 = Array.from({ length: 20 }, (_, i) => ({ high: i + 1, low: i, close: i })) // 고가 20 이 최대
+  assert.equal(high20(candles20), 20)
+  assert.equal(high20(new Array(19).fill({ high: 1, low: 1, close: 1 })), null)
+
+  // low10: 최근 10봉 저가 최소
+  const candles10 = Array.from({ length: 10 }, (_, i) => ({ high: 100, low: 100 - i, close: 100 }))
+  assert.equal(low10(candles10), 91) // 100, 99, ..., 91
+  assert.equal(low10(new Array(9).fill({ high: 1, low: 1, close: 1 })), null)
+})
+
+check('G-D7 high50w · ma200Slope · periodReturn — 봉 수 미달 시 null', () => {
+  // high50w: 250봉이면 산출, 249봉이면 null
+  const c249 = new Array(249).fill({ high: 100, low: 100, close: 100 })
+  assert.equal(high50w(c249), null)
+  const c250 = Array.from({ length: 250 }, (_, i) => ({ high: i + 1, low: 1, close: 1 }))
+  assert.equal(high50w(c250), 250)
+
+  // ma200Slope: 221봉 필요, 220 이면 null
+  assert.equal(ma200Slope(new Array(220).fill(100)), null)
+  // 단조 증가 시퀀스 → slope 양수
+  const inc = Array.from({ length: 221 }, (_, i) => 100 + i)
+  const s = ma200Slope(inc)
+  assert.ok(s > 0 && Number.isFinite(s))
+  // 완전 평평 → slope 0
+  assert.equal(ma200Slope(new Array(221).fill(100)), 0)
+
+  // periodReturn: period+1 미만 → null
+  assert.equal(periodReturn([100, 110], 3), null)
+  // 부동소수 오차로 strict equal 이 안 된다 — 근사 비교로.
+  const r3 = periodReturn([100, 110, 120, 130], 3)
+  assert.ok(Math.abs(r3 - 0.3) < 1e-9, `기대 0.3, 실측 ${r3}`)
+  assert.equal(periodReturn([100], 1), null)
+  // 63/126/250 각각
+  const growing = Array.from({ length: 300 }, (_, i) => 100 + i)
+  assert.ok(periodReturn(growing, 63) > 0)
+  assert.ok(periodReturn(growing, 126) > 0)
+  assert.ok(periodReturn(growing, 250) > 0)
+  // 봉 수 미달
+  assert.equal(periodReturn(new Array(63).fill(100), 63), null)
+  assert.equal(periodReturn(new Array(126).fill(100), 126), null)
+  assert.equal(periodReturn(new Array(250).fill(100), 250), null)
+})
+
+check('G-D8 순수성 — 입력 배열 불변 · 같은 입력 같은 출력 · import 에 kis·fetch·fs 매치 0건', () => {
+  // 입력 배열 불변 (deep-equal 유지)
+  const arr = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+  const snapshot = JSON.parse(JSON.stringify(arr))
+  sma(arr, 5)
+  ema(arr, 5)
+  rsi(arr, 2)
+  bollinger(arr, 5, 2)
+  smaSeries(arr, 5)
+  emaSeries(arr, 5)
+  assert.deepEqual(arr, snapshot, '입력 배열이 변형됐다')
+
+  const candles = Array.from({ length: 30 }, (_, i) => ({ high: 100 + i, low: 100 - i, close: 100, volume: 1000 + i }))
+  const cSnap = JSON.parse(JSON.stringify(candles))
+  atr(candles, 20)
+  high20(candles.slice(0, 20))
+  low10(candles.slice(0, 10))
+  adLine(candles)
+  chaikinOscFromCandles(candles)
+  assert.deepEqual(candles, cSnap, 'candles 입력이 변형됐다')
+
+  // 같은 입력 → 같은 출력
+  const v = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  assert.equal(ema(v, 5), ema(v, 5))
+  assert.equal(sma(v, 5), sma(v, 5))
+  const b1 = bollinger(v, 5, 2)
+  const b2 = bollinger(v, 5, 2)
+  assert.deepEqual(b1, b2)
+
+  // 소스에 kis·fetch·fs import 매치 0건
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'indicators.mjs'), 'utf8')
+  const importLines = src.split('\n').filter((l) => /^\s*import\b/.test(l))
+  for (const line of importLines) {
+    assert.doesNotMatch(line, /['"](?:.*\/)?kis(?:\/|['"])/, `KIS import 금지: ${line}`)
+    assert.doesNotMatch(line, /['"](?:node:)?fs['"]/, `fs import 금지: ${line}`)
+    assert.doesNotMatch(line, /['"](?:node:)?fetch['"]/, `fetch import 금지: ${line}`)
+  }
+  // 전역 fetch 를 파일 안에서 부르지 않는다
+  assert.doesNotMatch(src, /\bfetch\s*\(/, `전역 fetch 호출 금지`)
+  // process·globalThis 시간·환경 접근도 없어야 순수 (선택 검증)
+  assert.doesNotMatch(src, /\bDate\.now\b|\bnew Date\b|\bprocess\.env\b/, `시간·환경 접근 금지`)
+})
+
+console.log('\n스펙 ⑤ S1 — 차이킨 A/D Line (G-D48·G-D49·G-D50)')
+
+check('G-D48 CLV · A/D 누적 산식 · 시작점 0', () => {
+  // H=110, L=90, C=110 → CLV = ((110-90)-(110-110))/(110-90) = 20/20 = 1
+  const a1 = adLine([{ high: 110, low: 90, close: 110, volume: 1000 }])
+  assert.equal(a1.series[0], 1 * 1000)
+  // C=90 → CLV = ((90-90)-(110-90))/20 = -1
+  const a2 = adLine([{ high: 110, low: 90, close: 90, volume: 1000 }])
+  assert.equal(a2.series[0], -1 * 1000)
+  // C=100 → CLV = ((100-90)-(110-100))/20 = 0
+  const a3 = adLine([{ high: 110, low: 90, close: 100, volume: 1000 }])
+  assert.equal(a3.series[0], 0)
+  // ⚠️ Money Flow Multiplier 오형 `(C-L)/(H-L)` 이면 C=100 에서 0.5 · C=110 에서 1 · C=90 에서 0 이 나온다.
+  //    a3 이 0.5 * 1000 = 500 이면 그 정의를 쓴 것 — 여기서 실패한다.
+  assert.equal(a3.series[0], 0, `Money Flow Multiplier 오형 감지: ${a3.series[0]}`)
+
+  // 누적: AD(t) = AD(t-1) + CLV(t) × volume(t) · 시작점 AD = 0
+  // 두 번째 봉은 CLV=0 을 만들려면 C = (H+L)/2 이어야 한다 (H=120, L=100 → C=110)
+  const two = adLine([
+    { high: 110, low: 90, close: 110, volume: 1000 }, // CLV=1 · +1000
+    { high: 120, low: 100, close: 110, volume: 500 }, // CLV=0 · +0
+  ])
+  assert.equal(two.series[0], 1000)
+  assert.equal(two.series[1], 1000)
+  assert.equal(two.flatBars, 0)
+
+  // 세 번째 케이스: CLV<0 이 실제로 누적을 낮춘다
+  const down = adLine([
+    { high: 110, low: 90, close: 110, volume: 1000 }, // +1000
+    { high: 120, low: 100, close: 100, volume: 500 }, // CLV = ((100-100)-(120-100))/20 = -1 · -500
+  ])
+  assert.equal(down.series[1], 500)
+
+  // 시작점 AD = 0 (빈 입력 앞에서 시작한다는 뜻 — 첫 봉이 첫 값을 만든다)
+  const one = adLine([{ high: 200, low: 100, close: 150, volume: 2000 }])
+  // CLV = ((150-100)-(200-150))/100 = 0 → AD(0) = 0
+  assert.equal(one.series[0], 0)
+})
+
+check('G-D49 H === L 은 조용히 접지 않는다 · flatBars 증가 · `|| 0` 매치 0건', () => {
+  // H===L 봉 하나 → 기여 0 · flatBars = 1
+  const r = adLine([
+    { high: 100, low: 100, close: 100, volume: 5000 }, // flat
+  ])
+  assert.equal(r.series[0], 0)
+  assert.equal(r.flatBars, 1)
+
+  // 중간에 섞인 경우
+  const mix = adLine([
+    { high: 110, low: 90, close: 110, volume: 1000 }, // +1000 (CLV=1)
+    { high: 100, low: 100, close: 100, volume: 9999 }, // flat → +0, flatBars +=1
+    { high: 110, low: 90, close: 90, volume: 500 }, // -500 (CLV=-1)
+  ])
+  assert.equal(mix.series[0], 1000)
+  assert.equal(mix.series[1], 1000) // flat 이라 누적 유지
+  assert.equal(mix.series[2], 500)
+  assert.equal(mix.flatBars, 1)
+  // 계열에 NaN 없음
+  for (const v of mix.series) assert.ok(Number.isFinite(v), `NaN 오염: ${v}`)
+
+  // 소스 전체에 `|| 0` 매치 0건 (H===L 봉을 명시 분기로 처리한다)
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'indicators.mjs'), 'utf8')
+  assert.doesNotMatch(src, /\|\|\s*0\b/, `|| 0 세탁 금지 — 명시 분기 h === l ? 0 : ... 를 써라`)
+  // 그리고 h === l 명시 분기가 실제로 있다
+  assert.match(src, /h\s*===\s*l/, `h === l 명시 분기가 없다`)
+
+  // chaikinOscFromCandles 도 창 안 flat 을 잡는다 (§7.3.1 두 층)
+  // 창 안에 flat 봉을 넣고 adWindowFlat === true 확인
+  const c = Array.from({ length: 40 }, (_, i) => ({
+    high: 100 + i,
+    low: 100 - i,
+    close: 100,
+    volume: 1000,
+  }))
+  // 마지막 30봉 안에 flat 을 심는다 (마지막 5봉 앞 = 판정 창 안)
+  c[35] = { high: 100, low: 100, close: 100, volume: 1000 }
+  const osc = chaikinOscFromCandles(c)
+  assert.equal(osc.adWindowFlat, true, `창 안 flat 이 감지되지 않았다`)
+  assert.ok(osc.adFlatBars >= 1)
+})
+
+check('G-D50 volume === 0 은 정상 · null·문자열은 fail-closed · 계열에 NaN 없음', () => {
+  // volume === 0 → 기여 0 (산식이 자연스레 그렇다) · flatBars 증가 없음
+  const zero = adLine([{ high: 110, low: 90, close: 110, volume: 0 }])
+  assert.equal(zero.series[0], 0)
+  assert.equal(zero.flatBars, 0, `volume=0 은 정상이라 flatBars 를 늘리면 안 된다`)
+
+  // volume === null → 기여 0 + flatBars 증가
+  const nullVol = adLine([
+    { high: 110, low: 90, close: 110, volume: 1000 },
+    { high: 110, low: 90, close: 110, volume: null },
+  ])
+  assert.equal(nullVol.series[0], 1000)
+  assert.equal(nullVol.series[1], 1000) // null 봉은 기여 0
+  assert.equal(nullVol.flatBars, 1)
+  for (const v of nullVol.series) assert.ok(Number.isFinite(v), `NaN 오염: ${v}`)
+
+  // volume === 'abc' → 마찬가지
+  const strVol = adLine([{ high: 110, low: 90, close: 110, volume: 'abc' }])
+  assert.equal(strVol.series[0], 0)
+  assert.equal(strVol.flatBars, 1)
+  for (const v of strVol.series) assert.ok(Number.isFinite(v))
+
+  // volume === undefined
+  const undefVol = adLine([{ high: 110, low: 90, close: 110 }])
+  assert.equal(undefVol.series[0], 0)
+  assert.equal(undefVol.flatBars, 1)
+
+  // 판정 창 안에 volume 비수치 봉 → adWindowFlat = true
+  const c = Array.from({ length: 40 }, (_, i) => ({
+    high: 100 + i,
+    low: 100 - i,
+    close: 100,
+    volume: 1000,
+  }))
+  c[35] = { high: 105, low: 95, close: 100, volume: null } // 창 안 (마지막 30봉 안)
+  const oscIn = chaikinOscFromCandles(c)
+  assert.equal(oscIn.adWindowFlat, true)
+
+  // 창 밖(마지막 30봉 앞)에 volume 비수치 봉 → adWindowFlat = false, flatBars 증가는 있음
+  const c2 = Array.from({ length: 40 }, (_, i) => ({
+    high: 100 + i,
+    low: 100 - i,
+    close: 100,
+    volume: 1000,
+  }))
+  c2[5] = { high: 105, low: 95, close: 100, volume: null } // 창 밖 (40-30=10 앞)
+  const oscOut = chaikinOscFromCandles(c2)
+  assert.equal(oscOut.adWindowFlat, false)
+  assert.ok(oscOut.adFlatBars >= 1)
+
+  // 소스에 `Number(v) || 0` 세탁 금지 (이미 G-D49 가 `|| 0` 을 잡지만 명시적으로 한 번 더)
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'indicators.mjs'), 'utf8')
+  assert.doesNotMatch(src, /Number\s*\([^)]*\)\s*\|\|\s*0/, `Number(v) || 0 세탁 금지`)
+
+  // 그리고 chaikinOsc 소비자는 indicators.mjs::ema 를 통해서만 계산한다 — 참조 정합.
+  // 여기서는 `INDICATORS` 네임스페이스 import 로 원본이 하나임을 표시.
+  assert.ok(typeof INDICATORS.ema === 'function' && typeof INDICATORS.chaikinOsc === 'function')
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
