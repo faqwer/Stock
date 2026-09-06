@@ -1069,7 +1069,10 @@ async function main() {
       continue
     }
 
-    priced.push(r.candidate)
+    // ⑤ S2 — screen-candidates 가 계산한 §9.4 지표 블록을 계획에 그대로 통과시킨다.
+    //   apply-plan 은 이 블록을 검증하지 않는다(표시·감사용 · G-D12). 유일한 소비자는
+    //   S3 의 matchesCandidate 와 §8.3 장중 트리거(prevHigh·prevLow)다.
+    priced.push({ ...r.candidate, indicators: c.indicators })
   }
 
   // 8) 예산 배정 (§3.5 절차 3·4 · §5-A) — 남은 몫에 못 미치는 후보는 통째로 제외한다.

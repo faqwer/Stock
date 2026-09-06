@@ -65,11 +65,33 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ⑤ 일간 전략 — **`S1` 지표 계층 완료 · 리뷰 차단 0** (2026-09-05)
+### 스펙 ⑤ 일간 전략 — **`S2` 지표 배선 완료 · 리뷰 차단 0** (2026-09-06)
 
 스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
-(5회차 · 확정 2026-09-04 `4902e8f`) 의 **7세션 중 1세션 종결**. 나머지 `S2`~`S7` 은 구현 0줄 —
-**아카이브로 옮기지 않았다.**
+의 **7세션 중 2세션 종결** (`S1`·`S2`). 나머지 `S3`~`S7` 은 구현 0줄 — **아카이브로 옮기지 않았다.**
+
+**S2 산출물 (매매 동작 변경 0줄 · `filterByRegime`·`scoreForRegime` 본체 불변):**
+- `scripts/screen-candidates.mjs` — `enrich` 를 `engine/indicators.mjs` 기반으로 재작성.
+  창을 100봉 1회 → **250봉 3회** 로 확대 (`fetch-candles.mjs::PERIOD_PLAN.D` + `fetchSeries` 재사용 ·
+  새 상수 0). 종목당 KIS 호출 3회 (풀 60종목 → 180회). 후보에 §9.4 `indicators` 블록 탑재
+  (`bars`·`sma5/20/50/60/200`·`rsi2`·`bollinger`·`bbWidthRank126`·`macd`·`macdPrev`·`macdSignalPrev`·
+  `atr`·`high20`·`low10`·`high50w`·`ma200Slope`·기간수익률 3종·`chaikinOsc`·`chaikinOscPrev`·`adFlatBars`).
+  **부분 실패 내성** — 3회 중 일부 실패해도 종목 유지, 받은 만큼 계산, 미달 지표만 `null`.
+- `scripts/build-plan.mjs` — 후보의 `indicators` 를 `plan.candidates[].indicators` 로 통과 (2줄).
+- **데몬 상호배제** — `screen-candidates.mjs` 초입에 `acquireBuildPlanLock()` 배선 (`daemonPid` 판독
+  사본 0 · `engine/daemonPid.mjs` 하나만 import). GUI 자동 START 는 `AUTO_START_DEFER_REASON` 으로
+  09:00 까지 20초 간격 재시도. stale 은 자동 무시 (이 축 fail-closed = 오답).
+- `scripts/test-gate.mjs` — S2 게이트 5개 (`G-D9`~`G-D12` + `G-D59`). 통과 **366건** (기준선 361 · +5).
+  회귀 0.
+
+**리뷰 (`code-reviewer`) — 2바퀴:** 1차 차단 0 · 권고 5 (CONDITIONAL PASS) → 정리 2건
+(DOWNTREND 분기를 `main()` 안으로 이동 · `chaikinOscPrev` 탑재) → 2차 **PASS** (권고 0 · 차단 0).
+남은 nit 3건 (`fetchCandlesResilient` 네이밍·예산 문구 하드코딩·build-plan 주석) 은 S3 로 이월.
+
+**⚠️ 실측 미검증 — §14 M-10 소유:** 선발 225초 + `build-plan`·`apply-plan` 이 08:30 → 09:00 안에
+끝나는지 실측은 아직. `acquireBuildPlanLock` 이 겹침을 막고, M-10 이 총 여유를 본다 (다른 축).
+
+### 스펙 ⑤ 일간 전략 — **`S1` 지표 계층 완료 · 리뷰 차단 0** (2026-09-05 · `6224062`)
 
 **S1 산출물 (매매 동작 변경 0줄):**
 - `engine/indicators.mjs` 신설 (470라인 · 순수 함수 · KIS·fetch·fs import 0건 · 소비자 0).
@@ -78,40 +100,15 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 - `scripts/test-gate.mjs` 게이트 14개 추가 (`G-D1`~`G-D8` + `G-D48`~`G-D50` · G-D5 는 ⓐⓑⓒⓓ 4파트).
   통과 **346건** (기준선 332 · +14). 회귀 0건. 기존 실패 15건은 다른 세션(④·T-1 등) 사전 부채.
 
-**계약 3건 — S2 이후 세션이 밟기 쉬운 자리다** (CLAUDE.md 함정 등록):
-- **「t-1 까지 계약」** — 함수가 마지막 봉을 자르지 않는다. 저장 캔들(`state/candles/*.json`)은
-  오름차순이라 자연 정합이지만 **`screen-candidates.mjs::enrich` 는 KIS 원시 응답(최신이 앞)을 쓴다**
-  → S2 배선 시 시점을 뒤집어 넘긴다. 함수가 알아서 자르면 `rollover-lines.mjs` 저녁 호출에서 t-2 를 본다.
-- **EMA seed = 첫 n 값의 SMA** (`ema([1..n], n) === sma([1..n], n)`) — 0 seed 사본은 AD 스케일
-  (10⁸~10¹⁰)에서 `chaikinOsc` 부호를 뒤집는다(스펙 4회차 차단 8 지점). `2 / (n + 1)` 리터럴은
-  `indicators.mjs:74` 한 자리에만. `G-D5` ⓒⓓ 가 리포 전체 grep + 참조 정합으로 잠갔다.
-- **`|| 0` · `Number(v) || 0` 세탁 금지** — `H===L` 봉은 명시 분기(`h === l ? 0 : ...`) · flatBars
-  카운터 + 판정 창 30봉 `adWindowFlat` boolean 으로 두 층을 소비자가 구분해 쓸 수 있게 반환.
-  `G-D49` 가 소스 grep 으로 잡는다.
+**계약 3건 — 소비자 세션이 밟기 쉬운 자리다** (CLAUDE.md 함정 등록 · S2 는 통과):
+- **「t-1 까지 계약」** — 함수가 마지막 봉을 자르지 않는다. `state/candles/*.json` 도 오름차순이라
+  자연 정합. S2 는 `fetchSeries`(오름차순) 재사용으로 뒤집기 없이 배선했다.
+- **EMA seed = 첫 n 값의 SMA** — 0 seed 사본은 AD 스케일에서 `chaikinOsc` 부호를 뒤집는다.
+  `2 / (n + 1)` 리터럴은 `indicators.mjs:74` 한 자리. `G-D5` ⓒⓓ 가 리포 grep 으로 잠갔다.
+- **`|| 0` · `Number(v) || 0` 세탁 금지** — `H===L` 봉은 명시 분기 · `flatBars` 카운터 +
+  판정 창 30봉 `adWindowFlat` boolean 두 층 분기. `G-D49` 가 소스 grep 으로 잡는다.
 
-**리뷰 (`code-reviewer`) — 차단 0 · 권고 4건** (guess 1 · yagni 1 · shrink 1 · bug 의문 1 · 전부 커밋 게이트 아님).
-확인된 축: `ema` seed 정합 · 리터럴 소유자 유일 · flat 두 층 분기 · 소스 세탁 grep · 입력 배열 불변 ·
-저장 캔들 오름차순 실측으로 「t-1 계약」이 소비자 시점에 지켜짐.
-
-> **정합성 원칙 유지.** `S1`~`S5` 는 각 세션 끝에서 매매 동작 0줄 · `S6` 에서 처음 바뀐다.
-> `screen-candidates.mjs::sma`·`market-indicators.mjs::sma` 를 지우지 않았다 (S2 에서 교체).
-> `ensureLocalSeed`·`seed-strategies.mjs::STRATEGIES`·`settings.json` 어느 것도 손대지 않았다.
-
-### 스펙 ⑤ 확정 — **5회차 리뷰 통과** (2026-09-04 · `4902e8f`)
-
-전략 **8행**(7항목 · 볼린저만 2변형) · 게이트 **63건** · 드라이런 시나리오 **7건** · 배정
-**`S1`~`S7` 7세션** · 사용자 확정 대기 0건. **사용자 판정 4건 (재추론 금지):** ⛔ ORB 적용 제외
-· LW 원전 = 익일 시가 청산(`eodExit: NEXT_OPEN` 재사용) · ➕ 마크 차이킨 A/D Line (Chaikin Oscillator
-로 판정) · 전량 250봉 승인(+120회/일 · 제0원칙). **리뷰 2바퀴 — 차단 8 → 1 → 해소.** 1회차가 잡은 것:
-코어 가드 위치 반전(그대로면 코어가 6일·수익<2% 에 강제 청산) · `maxHoldingDays` off-by-one(D+2 청산)
-· tp1 을 `|stop|×1.5` 로 잡아 호가 반올림만으로 44~47% 탈락 · `min()` 익절 사영이 CORRECTION 유일
-전략을 배정 0건으로 · 파생 손절선이 `isValidStopPrice` 미경유 · `screen-candidates` 만 pid 락 무방비 ·
-`ema()` seed 미고정으로 `chaikinOsc` 부호 반전 가능.
-
-> **⚠️ 이 스펙이 두 번 밟은 함정 — "대조표만 채우고 본문이 빈다".** 4회차에서 판정 17건 중
-> 9건이 대조표에만 있고 본문이 비어 있었고, 5회차에서는 본문은 고쳤는데 배정표·시나리오가
-> 옛 값을 갖고 있었다. **개정 시 §11 배정표·§18 시나리오·§19 점검표를 본문과 전수 대조한다.**
-
-> **그 앞 (`Z-2` 종결 `80321e9` · ④ 최종 재리뷰 등) 은** [`archive/`](archive/) 와 `git log` 가 소유한다.
+> **그 앞 (스펙 ⑤ 확정 `4902e8f` · `Z-2` 종결 `80321e9` · ④ 최종 재리뷰 등) 은**
+> [`archive/`](archive/) 와 `git log` 가 소유한다.
 
 ---

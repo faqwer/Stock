@@ -6503,4 +6503,221 @@ check('G-D50 volume === 0 은 정상 · null·문자열은 fail-closed · 계열
   assert.ok(typeof INDICATORS.ema === 'function' && typeof INDICATORS.chaikinOsc === 'function')
 })
 
+// ---------------------------------------------------------------------------
+// 스펙 ⑤ S2 — 배선 (G-D9~G-D12 · G-D59)
+//
+// screen-candidates.mjs 가 250봉 3회로 확장되고 `indicators` 블록을 낸다.
+// G-D59 는 데몬 상호배제 (write-then-check 락 · GUI 자동 START 는 09:00 까지 지연 재시도).
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ⑤ S2 — 지표 배선 (G-D9~G-D12 · G-D59)')
+
+// enrich 를 부르지 않는 게이트에서 KIS 를 static import 하지 않도록 동적 로드.
+const SCREEN = await import('./screen-candidates.mjs')
+
+/**
+ * 250봉 픽스처 — 값 시퀀스만 주면 close 로 채우고 나머지 필드는 안전 기본값.
+ * H·L·volume 이 필요한 지표(ATR·차이킨)를 위해 close 를 중심으로 밴드를 넣는다.
+ */
+const makeCandles = (closes) =>
+  closes.map((c, i) => ({
+    date: `2026${String(1 + (i % 9)).padStart(2, '0')}${String(1 + (i % 28)).padStart(2, '0')}`,
+    open: c,
+    high: c + 1,
+    low: c - 1,
+    close: c,
+    volume: 1000 + i,
+  }))
+
+await check('G-D9 250봉 창 3회 · 풀 60종목 → getCandles 정확히 180회 · PERIOD_PLAN.D 값 사용', () => {
+  // ★ mock 카운터 — 각 종목당 3회를 요구하려면 fetchSeries 가 3창 전부 100봉을 채우게 해야 한다
+  //   (fetch-candles.mjs:181 `if (byDate.size >= plan.want) break`). 100봉씩 채우면 300 이 되어
+  //   plan.want=250 을 넘어 2회에 break — 3회를 강제하려면 창별 90봉으로 준다(3창 = 270 > 250 이지만
+  //   3번째 창의 응답을 받아야 200봉이 채워진다).
+  //   더 명료한 방법: 창별 응답 90봉 · maxCalls=3 · want=250 → 3회 소비 후 break.
+  let calls = 0
+  const perTicker = new Map()
+  const fetchFn = async (ticker, { from, to }) => {
+    calls += 1
+    perTicker.set(ticker, (perTicker.get(ticker) ?? 0) + 1)
+    // 90개 다른 날짜를 반환 (중복 흡수를 피하려고 창별로 다른 시작점을 쓴다).
+    // to 는 YYYYMMDD 문자열. 그 날짜로부터 90일 전까지 봉을 넣는다.
+    const y = Number(to.slice(0, 4))
+    const m = Number(to.slice(4, 6))
+    const d = Number(to.slice(6, 8))
+    const base = new Date(Date.UTC(y, m - 1, d))
+    const out = []
+    for (let i = 0; i < 90; i += 1) {
+      const dt = new Date(base.getTime() - i * 86400000)
+      out.push({
+        date:
+          `${dt.getUTCFullYear()}` +
+          `${String(dt.getUTCMonth() + 1).padStart(2, '0')}` +
+          `${String(dt.getUTCDate()).padStart(2, '0')}`,
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100,
+        volume: 1000,
+      })
+    }
+    return out
+  }
+
+  const pool = Array.from({ length: 60 }, (_, i) => ({
+    ticker: String(100000 + i).padStart(6, '0'),
+    price: 100,
+    tradeValueRaw: 1000,
+  }))
+
+  return (async () => {
+    for (const c of pool) await SCREEN.enrich(c, { fetchFn })
+    assert.equal(calls, 180, `종목당 3회 · 60종목 = 180회 여야 한다 (실측 ${calls})`)
+    for (const [t, n] of perTicker) assert.equal(n, 3, `${t} 는 3회여야 한다 (실측 ${n})`)
+
+    // 별도 상수 매치 0건 — PERIOD_PLAN.D 를 그대로 쓴다.
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
+    assert.doesNotMatch(
+      src,
+      /(?:const|let|var)\s+\w+\s*=\s*\{\s*want\s*:\s*250\s*,\s*windowDays/,
+      '별도 창 상수를 만들지 마라 — PERIOD_PLAN.D 를 쓴다',
+    )
+    assert.match(src, /PERIOD_PLAN\.D\b/, 'PERIOD_PLAN.D 참조가 있어야 한다')
+  })()
+})
+
+await check('G-D10 부분 실패 내성 — 3회 중 2번째 throw → 종목 유지 · 받은 봉으로 계산', () => {
+  // ★ 첫 창 성공 (90봉) · 두 번째 throw · 세 번째 도달 안 함(빈 응답으로 break).
+  //   결과: bars 90 정도 · indicators.rsi2 는 값 · sma200·high50w·bbWidthRank126 은 null.
+  let call = 0
+  const fetchFn = async (_ticker, { to }) => {
+    call += 1
+    if (call === 2) throw new Error('2번째 실패 (mock)')
+    const y = Number(to.slice(0, 4))
+    const m = Number(to.slice(4, 6))
+    const d = Number(to.slice(6, 8))
+    const base = new Date(Date.UTC(y, m - 1, d))
+    const out = []
+    for (let i = 0; i < 90; i += 1) {
+      const dt = new Date(base.getTime() - i * 86400000)
+      out.push({
+        date:
+          `${dt.getUTCFullYear()}` +
+          `${String(dt.getUTCMonth() + 1).padStart(2, '0')}` +
+          `${String(dt.getUTCDate()).padStart(2, '0')}`,
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100 + (i % 3),
+        volume: 1000,
+      })
+    }
+    return out
+  }
+
+  return (async () => {
+    const r = await SCREEN.enrich({ ticker: '005930', price: 100, tradeValueRaw: 1000 }, { fetchFn })
+    assert.ok(r, '종목을 버리면 안 된다 (부분 실패 내성)')
+    assert.ok(r.indicators, 'indicators 블록이 실려야 한다')
+    // 첫 창 = 90봉 (2번째 실패로 break)
+    assert.ok(r.indicators.bars >= 80 && r.indicators.bars <= 100, `bars 는 90 근처 (실측 ${r.indicators.bars})`)
+    // 요건 250 인 지표는 null · 요건 짧은 지표는 값
+    assert.equal(r.indicators.sma200, null, 'sma200 은 200봉 요구 · 여기서는 null')
+    assert.equal(r.indicators.high50w, null, 'high50w 는 250봉 요구 · null')
+    assert.equal(r.indicators.bbWidthRank126, null, 'bbWidthRank126 은 146봉 요구 · null')
+    assert.ok(Number.isFinite(r.indicators.rsi2), 'rsi2 는 4봉만 필요 · 값이 있어야 한다')
+  })()
+})
+
+check('G-D11 지표 미달은 null 로 실린다 · bars < 250 이라도 짧은 지표는 값', () => {
+  // 120봉 픽스처 — 봉 수를 직접 통제해 sma200·high50w·bbWidthRank126 은 null,
+  // rsi2 는 값이어야 한다(§5.3 마지막 경고 · 일괄 게이트 금지).
+  const candles = makeCandles(Array.from({ length: 120 }, (_, i) => 100 + i))
+  const ind = SCREEN.computeIndicators(candles, '20260901')
+  assert.equal(ind.bars, 120)
+  assert.equal(ind.sma200, null, 'sma200 은 null (200봉 미달)')
+  assert.equal(ind.high50w, null, 'high50w 는 null (250봉 미달)')
+  assert.equal(ind.bbWidthRank126, null, 'bbWidthRank126 은 null (146봉 미달)')
+  assert.ok(Number.isFinite(ind.rsi2), 'rsi2 는 값이 있어야 한다 (4봉만 필요)')
+  // 0 이 아니어야 한다 — 세탁 방지
+  assert.notEqual(ind.sma200, 0)
+  assert.notEqual(ind.high50w, 0)
+})
+
+check('G-D12 plan.candidates[].indicators 통과 · apply-plan 은 검증하지 않는다', () => {
+  // build-plan 은 planCandidate 산출물에 후보의 indicators 를 그대로 얹는다.
+  // 여기서는 build-plan 을 spawn 하지 않고 소스에서 두 축을 잠근다:
+  //   ⓐ apply-plan.mjs 에 `indicators` 매치 0건 (검증 대상 아님)
+  //   ⓑ build-plan.mjs 에 후보의 indicators 를 계획에 통과시키는 경로
+  const applyPlanSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'), 'utf8')
+  assert.doesNotMatch(applyPlanSrc, /\bindicators\b/, 'apply-plan 은 indicators 를 검증하지 않는다')
+  const buildPlanSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+  assert.match(
+    buildPlanSrc,
+    /indicators\s*:\s*c\.indicators/,
+    'build-plan 은 후보의 indicators 를 계획에 그대로 실어야 한다 (선택 필드 · §9.4)',
+  )
+})
+
+await check('G-D59 데몬 상호배제 5계약 (ⓐ~ⓔ)', async () => {
+  // ⓔ 판독 사본 없음 — daemonPid 관련 import 가 engine/daemonPid.mjs 하나뿐
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
+  const daemonPidImports = src.match(/from ['"][^'"]*daemonPid[^'"]*['"]/g) ?? []
+  assert.equal(daemonPidImports.length, 1, `daemonPid import 는 1건이어야 한다 (실측 ${daemonPidImports.length})`)
+  assert.match(daemonPidImports[0], /engine\/daemonPid\.mjs/, 'import 는 engine/daemonPid.mjs 만')
+  assert.match(src, /acquireBuildPlanLock/, 'acquireBuildPlanLock 을 사용해야 한다')
+  assert.doesNotMatch(src, /daemon\.pid|runningDaemonPid/, 'daemon.pid 판독 사본 금지')
+
+  // ⓐ·ⓑ·ⓓ — spawn 으로 실제 락 상태를 만들어 확인
+  const script = join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs')
+
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'gate-d59-'))
+  const stateDir = join(tmpRoot, 'state')
+  mkdirSync(stateDir, { recursive: true })
+  try {
+    // ⓐ 살아 있는 데몬 락 → screen-candidates 는 KIS 를 부르지 않고 exit ≠ 0.
+    //   KIS 확인은 exit code + stderr 로 한다 (KIS 환경 필요 없음 — .env 이슈로 fail 하면 exit ≠ 0 이지만
+    //   그건 이 게이트가 잡는 실패 원인이 아니다). 대신 stderr 에 "데몬" 이라는 토큰이 있어야 한다.
+    writeFileSync(join(stateDir, 'daemon.pid'), String(process.pid), { mode: 0o600 })
+    let r = spawnSync(process.execPath, [script, '--regime', 'UPTREND'], {
+      env: { ...process.env, STOCK_ROOT: tmpRoot },
+      encoding: 'utf8',
+      timeout: 15000,
+    })
+    assert.notEqual(r.status, 0, `살아 있는 데몬 락 → exit ≠ 0 (실측 ${r.status})`)
+    assert.match(r.stderr, /데몬/, `stderr 에 "데몬" 토큰이 있어야 한다: ${r.stderr}`)
+
+    // ⓓ stale 데몬 락 (죽은 pid) → 무시하고 정상 실행 시도
+    //   → KIS 환경이 있으면 다른 곳에서 실패할 수 있지만, "데몬" 사유로는 실패하지 않아야 한다.
+    //   .env 가 없어도 acquireBuildPlanLock 은 통과한다 — 그 뒤 KIS 조회에서 실패한다.
+    //   여기서는 "데몬" 사유가 아닌지만 확인.
+    const deadPid = 999_999
+    writeFileSync(join(stateDir, 'daemon.pid'), String(deadPid), { mode: 0o600 })
+    r = spawnSync(process.execPath, [script, '--regime', 'UPTREND'], {
+      env: { ...process.env, STOCK_ROOT: tmpRoot, KIS_APP_KEY: '', KIS_APP_SECRET: '' },
+      encoding: 'utf8',
+      timeout: 15000,
+    })
+    // stale 이면 "데몬이 실행 중" 사유로 죽지 않아야 한다. KIS 사유로 죽는 것은 상관 없다.
+    assert.doesNotMatch(r.stderr, /데몬\(pid=\d+\)이 실행 중/, `stale 데몬 락은 무시해야 한다: ${r.stderr}`)
+
+    // ⓑ 락 없음 · KIS 도 없으면 KIS 사유로 실패하지만 락 사유는 아니다.
+    //   (이미 위에서 통과)
+    unlinkSync(join(stateDir, 'daemon.pid'))
+
+    // ⓒ write-then-check — 실행 중에는 자기 build-plan 락을 먼저 쓴다.
+    //   GUI 쪽 checkStartBlocked 실측:
+    //   그 사이 GUI 의 checkStartBlocked 가 사유 `AUTO_START_DEFER_REASON` 을 낸다.
+    //   여기서는 GUI 사본에 그 상수가 있는지만 확인 — spec §11.S2.1 5회차 권고 4.
+    const guiSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+    assert.match(
+      guiSrc,
+      /AUTO_START_DEFER_REASON\s*=\s*'계획 편성 실행 중'/,
+      `GUI 의 checkStartBlocked 가 지연 사유(AUTO_START_DEFER_REASON)를 낸다 · 이 게이트는 spec §11.S2.1 5회차 권고 4 를 잠근다`,
+    )
+    assert.match(guiSrc, /liveBuildPlanPidFromFile/, `GUI 가 build-plan.pid 를 본다`)
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

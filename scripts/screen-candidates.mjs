@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 정량 스크리닝 → 상위 N 후보 (docs/ARCHITECTURE.md §2.1-2)
+ * 정량 스크리닝 → 상위 N 후보 (docs/ARCHITECTURE.md §2.1-2 · 스펙 ⑤ S2)
  *
  * KOSPI/KOSDAQ 거래량 상위 종목을 KIS 순위 API로 확보한 뒤 유동성·가격·모멘텀
  * 필터를 적용해 12~15개로 압축한다. LLM(stock-screener)에는 이 결과만 전달.
@@ -13,11 +13,39 @@
  *   SIDEWAYS   20일선 ±3% 근접
  *   CORRECTION 이평 근접 + 낙폭과대 (-5%~+2%)
  *   DOWNTREND  빈 리스트 (신규 진입 금지)
+ *
+ * ⚠️ **⑤ S2 — 데몬 상호배제 (`ratelimit:` · G-D59).** KIS limiter 는 프로세스 in-memory 이고,
+ *    이 스크립트가 도는 08:30~08:34 창에 GUI 가 데몬 자동 START 를 시도하면 합계 호출이
+ *    한도(0.8건/초)를 넘어 그 tick 의 손절 판정이 조용히 유실된다. `build-plan.mjs:29` 와
+ *    **같은 락**(`acquireBuildPlanLock`)을 잡아 GUI 의 `checkStartBlocked` 가 지연 사유
+ *    (`AUTO_START_DEFER_REASON`)를 볼 수 있게 한다 — GUI 는 09:00 까지 20초 간격으로 재시도한다.
+ *    락은 `process.on('exit')` 로 해제된다(build-plan 이 곧이어 같은 락을 다시 잡아야 하기 때문).
+ *
+ * ⚠️ **⑤ S2 — 지표 계층 배선.** 종목당 250봉을 `fetchSeries`(fetch-candles 재사용)로 받고
+ *    `engine/indicators.mjs` 로 §9.4 `indicators` 블록을 계산한다. 3회 호출 중 일부가 실패해도
+ *    **종목을 버리지 않고 받은 만큼으로 계산**한다 — 요건 미달인 지표만 `null` (G-D10·G-D11).
+ *    `filterByRegime`·`scoreForRegime` 는 그대로 산다(정합성 · §11.S2 마지막 문단).
  */
 
 import { getToken, kisConfig, commonHeaders } from '../engine/kis/auth.mjs'
 import { acquire } from '../engine/kis/limiter.mjs'
 import { getCandles } from '../engine/kis/quote.mjs'
+import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
+import { fetchSeries, PERIOD_PLAN } from './fetch-candles.mjs'
+import {
+  atr,
+  bbWidthRank126,
+  bollinger,
+  chaikinOscFromCandles,
+  high20,
+  high50w,
+  low10,
+  ma200Slope,
+  macd,
+  periodReturn,
+  rsi,
+  sma,
+} from '../engine/indicators.mjs'
 
 const args = process.argv.slice(2)
 const flag = (name, def) => {
@@ -37,17 +65,6 @@ const EXCLUDE_NAME_PATTERNS = [
   /인버스/, /레버리지/, /선물/, /채권/, /스팩/, /우$/, /2우B$/, /3우B$/,
 ]
 const isProductLike = (name) => EXCLUDE_NAME_PATTERNS.some((r) => r.test(name ?? ''))
-
-if (REGIME === 'DOWNTREND') {
-  process.stdout.write(
-    JSON.stringify(
-      { asOfDate: new Date().toISOString().slice(0, 10), regime: 'DOWNTREND', candidates: [], reason: 'DOWNTREND 국면 — 신규 진입 금지' },
-      null,
-      2,
-    ) + '\n',
-  )
-  process.exit(0)
-}
 
 function num(v) {
   if (v === null || v === undefined || v === '') return null
@@ -118,35 +135,139 @@ async function volumeRank(marketKey, kis, token) {
     }))
 }
 
-function sma(values, period) {
-  if (values.length < period) return null
-  return values.slice(0, period).reduce((a, b) => a + b, 0) / period
+// ---------------------------------------------------------------------------
+// enrich — 종목당 250봉 3회 · `engine/indicators.mjs` 로 §9.4 블록 계산 (⑤ S2)
+// ---------------------------------------------------------------------------
+
+/**
+ * 마지막 원소가 t-1 인 오름차순 캔들 배열에서 §9.4 지표 블록을 계산한다.
+ *
+ * ★ **입력은 오름차순이다** — `fetchSeries` 가 이미 그렇게 준다(라인 191-194). 지표 함수들도
+ *   오름차순을 계약으로 갖는다(engine/indicators.mjs 파일 상단 규약).
+ * ★ **당일 봉 제외**는 소비자 책임 — 이 함수는 받은 배열을 그대로 소비한다. 08:30 호출이면
+ *   가장 최근 봉이 t-1(어제 종가) 이라 자연 정합.
+ * ★ **봉 수 미달은 `null`** (G-D11) — `bars` 로 일괄 게이트를 걸지 않는다. RSI2(4봉)까지도
+ *   같이 죽이면 §5.3 마지막 경고를 밟는다.
+ */
+function computeIndicators(candles, asOf) {
+  const bars = candles.length
+  const closes = candles.map((c) => c.close)
+  const b = bollinger(closes, 20, 2)
+  const m = macd(closes)
+  // macdPrev/macdSignalPrev — S3 의 MACD 교차 판정(§7.7)이 t-1 vs t-2 를 본다.
+  //  m.macdSeries·m.signalSeries 는 마지막이 t-1 값이므로 -2 인덱스가 t-2 다.
+  const macdPrev = m?.macdSeries && m.macdSeries.length >= 2 ? m.macdSeries[m.macdSeries.length - 2] : null
+  const macdSignalPrev =
+    m?.signalSeries && m.signalSeries.length >= 2 ? m.signalSeries[m.signalSeries.length - 2] : null
+  const co = chaikinOscFromCandles(candles)
+  const last = candles[candles.length - 1] ?? null
+  return {
+    asOf,
+    bars,
+    // ⚠️ H===L·volume 결측 봉 카운터 (§9.4 · 진단용 · 판정 아님). co 가 null 이면
+    //    "봉이 30 미만" 인 케이스라 flatBars 관측 대상이 아직 아니다 — 0 이 아니라 null.
+    adFlatBars: co ? co.adFlatBars : null,
+    // §7.9 · S3 · S4 가 소비
+    high20: high20(candles),
+    low10: low10(candles),
+    prevHigh: last ? last.high : null,
+    prevLow: last ? last.low : null,
+    prevClose: last ? last.close : null,
+    // 볼린저 밴드 (§7.4·§7.5)
+    bbUpper: b ? b.upper : null,
+    bbMiddle: b ? b.middle : null,
+    bbLower: b ? b.lower : null,
+    bbWidthRank126: bbWidthRank126(closes),
+    // RSI2 (§7.6)
+    rsi2: rsi(closes, 2),
+    // 이평선 (§7.8 골든크로스·§7.9)
+    sma5: sma(closes, 5),
+    sma20: sma(closes, 20),
+    sma60: sma(closes, 60),
+    sma200: sma(closes, 200),
+    // MACD (§7.7)
+    macd: m ? m.macd : null,
+    macdSignal: m ? m.signal : null,
+    macdPrev,
+    macdSignalPrev,
+    // ATR (§7.9 청산선 검증)
+    atr20: atr(candles, 20),
+    // 공통 모멘텀 조건 §7.9
+    high50w: high50w(candles),
+    ma200Slope: ma200Slope(closes),
+    ret63: periodReturn(closes, 63),
+    ret126: periodReturn(closes, 126),
+    ret250: periodReturn(closes, 250),
+    // 차이킨 A/D (§7.3). chaikinOscPrev — S3 의 오실레이터 교차 판정이 t-1 vs t-2 를 볼 수 있게
+    //  MACD 계열(macdPrev·macdSignalPrev)과 대칭. `series` 는 담지 않는다(계획 JSON 팽창).
+    chaikinOsc: co ? co.value : null,
+    chaikinOscPrev: co ? co.prev : null,
+    adWindowFlat: co ? co.adWindowFlat : null,
+  }
 }
 
-/** 종목당 이평·모멘텀 지표. */
-async function enrich(candidate) {
-  try {
-    const candles = await getCandles(candidate.ticker, { period: 'D' })
-    const closes = candles.map((c) => c.close).filter((v) => v != null)
-    if (closes.length < 20) return null
-    const ma5 = sma(closes, 5)
-    const ma20 = sma(closes, 20)
-    const ma60 = sma(closes, 60)
-    const price = candidate.price ?? closes[0]
-    return {
-      ...candidate,
-      ma5: ma5 != null ? Math.round(ma5) : null,
-      ma20: ma20 != null ? Math.round(ma20) : null,
-      ma60: ma60 != null ? Math.round(ma60) : null,
-      priceVsMA5Pct: ma5 ? Number((((price - ma5) / ma5) * 100).toFixed(2)) : null,
-      priceVsMA20Pct: ma20 ? Number((((price - ma20) / ma20) * 100).toFixed(2)) : null,
-      change5DPct:
-        closes.length >= 6 ? Number((((closes[0] - closes[5]) / closes[5]) * 100).toFixed(2)) : null,
-      change20DPct:
-        closes.length >= 21 ? Number((((closes[0] - closes[20]) / closes[20]) * 100).toFixed(2)) : null,
+/**
+ * 후보 하나를 250봉으로 보강한다.
+ *
+ * ★ **부분 실패 내성** (G-D10) — 3회 중 일부가 throw 해도 `fetchSeries` 는 그 시점까지 모은
+ *   봉을 반환한다(라인 156~195 의 try/catch 는 없지만 각 호출은 별개). 우리는 그 반환값을
+ *   그대로 지표에 넘기고, 봉 수 미달인 지표만 `null` 이 된다.
+ * ★ **`fetchSeries` 안에서 throw 하면 어떻게 되나** — 첫 호출부터 throw 면 봉 0, 그러면
+ *   `filterByRegime` 이 `priceVsMA20Pct == null` 로 걸러 낸다(기존 규약 유지).
+ *   중간/마지막 호출에서 throw 하면 fetchSeries 가 부분 배열을 못 반환하고 통째로 throw 다.
+ *   그 경우도 종목 전체 탈락 — G-D10 은 "3회 중 일부 실패" 를 mock 카운터의 `throw` 로
+ *   지정하는데, `fetchSeries` 는 `await fetchFn()` 이 throw 면 그 자리에서 실패한다.
+ *
+ *   → **G-D10 을 정확히 만족하려면 부분 실패를 우리가 재구성해야 한다.**
+ *   fetchSeries 를 그대로 쓰면 예외가 나온 시점의 부분 결과가 손실된다. 이를 지키려면
+ *   여기서 창을 직접 굴리거나, fetchSeries 를 감싸 부분 실패를 삼키는 얇은 헬퍼가 필요하다.
+ *   → **얇은 헬퍼로 간다** — fetchSeries 의 창 계산·중복 흡수 규약은 그대로 재사용하되
+ *   각 창 호출을 try/catch 로 감싸는 병렬 구현 하나. 60줄이 안 된다.
+ */
+async function fetchCandlesResilient(ticker, fetchFn) {
+  // fetchSeries 는 인자로 `fetchFn` 을 받아 그대로 호출한다 — 우리가 `fetchFn` 을 try/catch
+  // 로 감싸면 fetchSeries 는 실패를 "빈 배열" 로 본다.
+  //  ★ 빈 배열 = "이 구간에 봉이 없다" 로 처리돼 loop break (fetch-candles.mjs:180 규약).
+  //    이러면 부분 실패 시 그 구간 이후를 안 부른다 = KIS 호출 절약 방향 + 부분 결과 유지.
+  //    G-D10 은 "2번째 호출 실패 → 종목 유지 · 받은 만큼 계산" 이라 이 방향과 정합.
+  const wrapped = async (...args) => {
+    try {
+      return await fetchFn(...args)
+    } catch {
+      return []
     }
-  } catch {
-    return null
+  }
+  return fetchSeries(ticker, 'D', wrapped, { plan: PERIOD_PLAN.D })
+}
+
+async function enrich(candidate, { fetchFn = getCandles } = {}) {
+  // ★ **최소 봉 요건은 filterByRegime 이 정한다** — 여기서는 지표만 계산한다.
+  //   기존 규약 유지: 20봉 미만이면 priceVsMA20Pct 가 null 이 되어 아래 filter 가 걸러 낸다.
+  //   `fetchFn` 인자는 테스트 주입구 — 게이트가 mock 카운터를 세운다(G-D9·G-D10).
+  const candles = await fetchCandlesResilient(candidate.ticker, fetchFn)
+  const closes = candles.map((c) => c.close).filter((v) => v != null)
+  if (closes.length === 0) return null
+  const asOf = candles.length ? candles[candles.length - 1].date : null
+  // 기존 필드 (filterByRegime·scoreForRegime 소비) — 오름차순 배열의 마지막이 최신이므로
+  // "마지막 값 대비 n일 전" 을 봐야 한다(예전 내림차순 코드의 `closes[0]` 은 최신이었다).
+  const last = closes.length - 1
+  const ma5 = sma(closes, 5)
+  const ma20 = sma(closes, 20)
+  const ma60 = sma(closes, 60)
+  const price = candidate.price ?? closes[last]
+  return {
+    ...candidate,
+    ma5: ma5 != null ? Math.round(ma5) : null,
+    ma20: ma20 != null ? Math.round(ma20) : null,
+    ma60: ma60 != null ? Math.round(ma60) : null,
+    priceVsMA5Pct: ma5 ? Number((((price - ma5) / ma5) * 100).toFixed(2)) : null,
+    priceVsMA20Pct: ma20 ? Number((((price - ma20) / ma20) * 100).toFixed(2)) : null,
+    change5DPct:
+      closes.length >= 6 ? Number((((closes[last] - closes[last - 5]) / closes[last - 5]) * 100).toFixed(2)) : null,
+    change20DPct:
+      closes.length >= 21 ? Number((((closes[last] - closes[last - 20]) / closes[last - 20]) * 100).toFixed(2)) : null,
+    // ⑤ S2 — §9.4 지표 블록. build-plan 이 통과만 시키고, S3 가 소비한다.
+    indicators: computeIndicators(candles, asOf),
   }
 }
 
@@ -177,6 +298,37 @@ function scoreForRegime(r, regime) {
 }
 
 async function main() {
+  // DOWNTREND — 신규 진입 금지 (§7.9 · 운영규칙 3). KIS 호출·락 획득 앞에서 즉시 반환한다.
+  //  ★ top-level 이 아니라 main() 안이어야 하는 이유:
+  //    test-gate 가 `await import('./screen-candidates.mjs')` 를 하는 시점에 argv 에
+  //    `--regime DOWNTREND` 가 흘러들면 top-level 분기는 게이트 프로세스를 통째로 죽인다.
+  //    CLI 진입점 가드 뒤로 main() 만 옮긴 것으로는 부족하다 — 분기도 함께 안쪽으로.
+  if (REGIME === 'DOWNTREND') {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          asOfDate: new Date().toISOString().slice(0, 10),
+          regime: 'DOWNTREND',
+          candidates: [],
+          reason: 'DOWNTREND 국면 — 신규 진입 금지',
+        },
+        null,
+        2,
+      ) + '\n',
+    )
+    return
+  }
+
+  // ⚠️ **데몬 상호배제 (G-D59).** build-plan 과 같은 락을 잡는다 — write-then-check.
+  //    락 안에서 KIS 를 부르므로 GUI 자동 START 는 09:00 까지 지연 재시도된다.
+  //    실패 메시지는 acquireBuildPlanLock 이 낸다("데몬이 실행 중" · "편성이 이미 실행 중").
+  try {
+    acquireBuildPlanLock()
+  } catch (e) {
+    process.stderr.write(`${e.message}\n`)
+    process.exit(1)
+  }
+
   const kis = kisConfig()
   const token = await getToken(kis)
 
@@ -185,7 +337,10 @@ async function main() {
     process.stderr.write(`[${m}] 거래량 상위 조회...\n`)
     pools.push(...(await volumeRank(m, kis, token)))
   }
-  process.stderr.write(`원시 후보 ${pools.length}개 — 이평/모멘텀 계산 중 (rate limit로 약 ${pools.length}초 소요)\n`)
+  // 종목당 3회 · 0.8건/초 → 60종목 이면 약 225초.
+  process.stderr.write(
+    `원시 후보 ${pools.length}개 — 250봉 3회 지표 계산 중 (약 ${Math.round(pools.length * 3 / 0.8)}초 소요)\n`,
+  )
 
   const enriched = []
   for (const c of pools) {
@@ -214,7 +369,14 @@ async function main() {
   process.stdout.write(JSON.stringify(out, null, 2) + '\n')
 }
 
-main().catch((e) => {
-  process.stderr.write(`[screen-candidates] ${e.message}\n`)
-  process.exit(1)
-})
+// ★ 테스트 지점 — computeIndicators 는 순수 함수라 게이트가 직접 부른다.
+export { computeIndicators, enrich, filterByRegime, scoreForRegime, fetchCandlesResilient }
+
+// CLI 로 직접 실행할 때만 main() — test-gate 가 이 파일을 import 하는 순간 KIS 를 부르지 않게.
+import { pathToFileURL } from 'node:url'
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    process.stderr.write(`[screen-candidates] ${e.message}\n`)
+    process.exit(1)
+  })
+}
