@@ -65,7 +65,49 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ⑤ 일간 전략 — **`S2` 지표 배선 완료 · 리뷰 차단 0** (2026-09-06)
+### 스펙 ⑤ 일간 전략 — **`S3` 전략 규칙 계층 + 배정 배선 완료 · 리뷰 차단 0** (2026-09-07)
+
+스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
+의 **7세션 중 3세션 종결** (`S1`·`S2`·`S3`). `S4`~`S7` 은 구현 0줄 — **아카이브로 옮기지 않았다.**
+**⑤ 의 본체**이지만 **매매 동작은 여전히 0줄 변경**이다 — `settings` 배열이 `default-*` 뿐이라
+`resolveActiveStrategies` 의 `list` 에 새 8행이 들어가지 않고, 따라서 `matchesCandidate` 가
+실운영에서 호출되지 않는다(리뷰어가 `seed-strategies.mjs:223·256` 실측으로 확인).
+
+**S3 산출물:**
+- **`engine/strategyRules.mjs` 신설** (219줄 · 순수 · import 0건) — §7 표 8전략을
+  `{ requiredIndicators, matchesCandidate, entryMode, triggerFrom, deriveLines, maxHoldingDays }` 로.
+  §7.9 공통 모멘텀 6조건은 **추세추종 6종에만** (평균회귀 2종은 자기 조건만 · `G-D18`).
+  fail-closed 는 `typeof number && isFinite` 하나로 통일 — `|| 0` 세탁 0건.
+  `triggerFrom`·`deriveLines`·`maxHoldingDays` 는 **정의만 · 호출부 0건**(S4·S5 소유).
+- `scripts/build-plan.mjs` — `assignByPriority` 에 `matchesCandidate(c, x.key)` **1줄**
+  (정원 → `strategyEligible` → 후보 조건 순서). 조건 불충족은 **앞 전략 정원을 소진하지 않는다.**
+  `strategyEligible` 0줄 변경 (④ 7회차 Z1 · 2인자 유지).
+- `scripts/seed-strategies.mjs` — `STRATEGIES` 에 §10.1 8행 **추가**. `default-*`·`core-monthly-factor`·
+  `SETTINGS_BASE`·`DEFAULT_STRATEGY_KEY` 는 손대지 않았다 (**삭제·전환은 S6**).
+- **`supabase/migrations/0018_daily_strategies.sql` 신설** — INSERT 1절 + `schema_version(18)` +
+  `notify pgrst`. **2·3절(settings UPDATE · `default-*` DELETE)은 없다** (S6 소유).
+- `scripts/test-gate.mjs` — 게이트 14건 (`G-D13`~`G-D22` · `G-D51`~`G-D53` · `G-D57`).
+  통과 **381건** (기준선 366 · +15). 회귀 0. 미러 421건·운영규칙 14건도 통과.
+
+**리뷰 (`code-reviewer`) — 차단 0 · 권고 6.** §7/§10.1 표 ↔ 코드/시딩/SQL 3곳 수동 대조 전건 일치.
+`G-D57` 방향을 3회차 값으로 **직접 재현**(`-4/6` 탈락 62.4% · `-4/7` 탈락 0% · 최소 R:R 1.655).
+권고 3건 반영(`x.key` 축 통일 · 배정 실패 사유 분리 · `maxHoldingDaysFor` 삭제),
+1건은 S2 소유(`chaikinOscPrev`), 2건은 S6 선결로 문서화.
+
+**⚠️ S6 선결 2건 (스펙 §11 S6 배정표 맨 앞에 못박았다):**
+1. **§9.4 지표 4필드 미공급** — `prevVolume`·`volAvg20`(§7.4) · **`sma5Prev`·`sma20Prev`(§7.8)** 가
+   `computeIndicators` 에 없다. S3 은 조건을 빼지 않고 fail-closed 로 뒀으므로
+   `bollinger-squeeze-breakout`·`golden-cross-align` 은 **현재 배정 0건**이다.
+   **`golden-cross-align` 은 §10.2 UPTREND 기본 배열 3번째**라 해소 없이 S6 을 출하하면
+   UPTREND 가 조용히 2전략으로 돈다. 해소 비용은 4필드 추가(KIS 호출 0 · 발명값 0).
+2. **`G-D13` 마지막 단언 재판정** — *"규칙 없는 전략 키 → `matchesCandidate` true"* fail-open 계약을
+   `default-uptrend` 픽스처로 잠갔다. S6 이 그 키를 지우면 **설계상 옳게 실패한다.**
+
+**⚠️ 사용자 확인 1건 (결함 아님 · 스펙 §7.1 에 남겼다):** 터틀 `prevClose >= high20` 의 `high20` 이
+t-1 봉을 포함해 사실상 `종가 == 당일 고가 == 20일 최고가` 를 요구한다(실측 충족률 **2.75%**).
+코드는 §7.1 문구 그대로다 — 좁히려는 의도가 맞는지만 확인이 필요하다.
+
+### 스펙 ⑤ 일간 전략 — **`S2` 지표 배선 완료 · 리뷰 차단 0** (2026-09-06 · `bfdccd7`)
 
 스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
 의 **7세션 중 2세션 종결** (`S1`·`S2`). 나머지 `S3`~`S7` 은 구현 0줄 — **아카이브로 옮기지 않았다.**
@@ -91,24 +133,8 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **⚠️ 실측 미검증 — §14 M-10 소유:** 선발 225초 + `build-plan`·`apply-plan` 이 08:30 → 09:00 안에
 끝나는지 실측은 아직. `acquireBuildPlanLock` 이 겹침을 막고, M-10 이 총 여유를 본다 (다른 축).
 
-### 스펙 ⑤ 일간 전략 — **`S1` 지표 계층 완료 · 리뷰 차단 0** (2026-09-05 · `6224062`)
-
-**S1 산출물 (매매 동작 변경 0줄):**
-- `engine/indicators.mjs` 신설 (470라인 · 순수 함수 · KIS·fetch·fs import 0건 · 소비자 0).
-  export 17개 — `sma`·`ema`·`rsi`·`bollinger`·`bbWidthRank126`·`macd`·`atr`·`high20`·`low10`·
-  `high50w`·`ma200Slope`·`periodReturn`·`adLine`·`chaikinOsc`·`chaikinOscFromCandles` 등.
-- `scripts/test-gate.mjs` 게이트 14개 추가 (`G-D1`~`G-D8` + `G-D48`~`G-D50` · G-D5 는 ⓐⓑⓒⓓ 4파트).
-  통과 **346건** (기준선 332 · +14). 회귀 0건. 기존 실패 15건은 다른 세션(④·T-1 등) 사전 부채.
-
-**계약 3건 — 소비자 세션이 밟기 쉬운 자리다** (CLAUDE.md 함정 등록 · S2 는 통과):
-- **「t-1 까지 계약」** — 함수가 마지막 봉을 자르지 않는다. `state/candles/*.json` 도 오름차순이라
-  자연 정합. S2 는 `fetchSeries`(오름차순) 재사용으로 뒤집기 없이 배선했다.
-- **EMA seed = 첫 n 값의 SMA** — 0 seed 사본은 AD 스케일에서 `chaikinOsc` 부호를 뒤집는다.
-  `2 / (n + 1)` 리터럴은 `indicators.mjs:74` 한 자리. `G-D5` ⓒⓓ 가 리포 grep 으로 잠갔다.
-- **`|| 0` · `Number(v) || 0` 세탁 금지** — `H===L` 봉은 명시 분기 · `flatBars` 카운터 +
-  판정 창 30봉 `adWindowFlat` boolean 두 층 분기. `G-D49` 가 소스 grep 으로 잡는다.
-
-> **그 앞 (스펙 ⑤ 확정 `4902e8f` · `Z-2` 종결 `80321e9` · ④ 최종 재리뷰 등) 은**
+> **그 앞 (`S1` 지표 계층 `6224062` · 스펙 ⑤ 확정 `4902e8f` · `Z-2` 종결 `80321e9` 등) 은**
 > [`archive/`](archive/) 와 `git log` 가 소유한다.
+
 
 ---

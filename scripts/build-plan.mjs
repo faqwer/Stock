@@ -31,6 +31,7 @@ import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { priceIsSane } from '../engine/risk.mjs'
+import { matchesCandidate } from '../engine/strategyRules.mjs'
 import {
   capitalPcts,
   loadSettings,
@@ -619,14 +620,29 @@ export function assignByPriority(satelliteCandidates, activeStrategies, regimeNa
   const assigned = []
   for (const c of satelliteCandidates ?? []) {
     let placed = null
+    let condFail = 0 // §7 후보 조건으로 떨어진 전략 수 — 배정 실패 사유를 정원·적격성과 가른다
     for (const x of list) {
       if ((left.get(x.key) ?? 0) <= 0) continue // 정원 소진 → 다음 전략으로
       if (!strategyEligible(x.strategy, regimeName)) continue
+      // ⑤ S3 — 전략별 후보 조건 (§7). **정원·적격성 검사 뒤**에 온다: 조건 불충족은 그 전략의
+      //   정원을 소진시키지 않고 다음 전략으로 넘어간다(G-D14). 규칙이 없는 전략(`default-*` 등)은
+      //   `matchesCandidate` 가 true 를 반환한다 — ⑤ 이전 동작 그대로다.
+      // ⚠️ **`x.key` 를 넘긴다 — `x.strategy.strategy_key` 가 아니다.** 정원(`left`)·
+      //   `c.strategyKey`·포지션·rollover 가 전부 `x.key` 축이라, 손편집된 `strategies.json` 에서
+      //   맵 키 ≠ 내부 `strategy_key` 면 진입 조건만 조용히 사라진다(fail-open · S3 리뷰 권고).
+      if (!matchesCandidate(c, x.key)) {
+        condFail += 1
+        continue
+      }
       placed = x
       break
     }
     if (!placed) {
-      skipped.push(`${c?.ticker ?? ''} 활성 전략 ${list.length}개 정원 소진/미적격 — 배정 실패`)
+      // 사유를 갈라 적는다 — 전략이 §7 조건으로 영구 0건이 되는 상태가 로그에서 구분돼야 한다(S3 리뷰 권고).
+      skipped.push(
+        `${c?.ticker ?? ''} 활성 전략 ${list.length}개 배정 실패 — ` +
+          `정원 소진/미적격 ${list.length - condFail}개 · 후보 조건 불충족 ${condFail}개 (§7)`
+      )
       continue
     }
     c.strategyKey = placed.key

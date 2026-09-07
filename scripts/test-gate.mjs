@@ -87,6 +87,7 @@ import {
   resolveDailyLossLimit,
 } from '../engine/risk.mjs'
 import * as INDICATORS from '../engine/indicators.mjs'
+import { strategyRules } from '../engine/strategyRules.mjs'
 import {
   adLine,
   atr,
@@ -6718,6 +6719,403 @@ await check('G-D59 데몬 상호배제 5계약 (ⓐ~ⓔ)', async () => {
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true })
   }
+})
+
+// ---------------------------------------------------------------------------
+// 스펙 ⑤ S3 — 전략 규칙 계층 + 배정 배선 (G-D13~G-D22 · G-D51~G-D53 · G-D57)
+//
+// ★ 이 세션이 끝난 시점의 정합성: `settings` 배열이 여전히 `default-*` 라
+//   `resolveActiveStrategies` 의 list 에 새 전략이 들어가지 않는다 → 실운영에서
+//   `matchesCandidate` 가 호출되지 않는다 → **매매 동작 0줄 변경**. 아래 게이트는
+//   전부 픽스처로 규칙 계층을 직접 두드린다.
+// ---------------------------------------------------------------------------
+
+/** §7.9 6조건과 8전략 조건을 **전부 통과**하는 지표 블록 (§9.4 형태). */
+const dInd = (over = {}) => ({
+  asOf: '2026-09-03',
+  bars: 250,
+  // §7.9 공통 모멘텀 6조건 (10000 > 8000 · 10000 >= 11000 × 0.85 = 9350)
+  ret63: 0.05,
+  ret126: 0.1,
+  ret250: 0.2,
+  prevClose: 10000,
+  sma200: 8000,
+  ma200Slope: 12,
+  high50w: 11000,
+  // 전략별 조건
+  high20: 9900,
+  low10: 9000,
+  prevHigh: 10100,
+  prevLow: 9400,
+  bbUpper: 10500,
+  bbMiddle: 10000,
+  bbLower: 9500,
+  bbWidthRank126: 1,
+  prevVolume: 200000,
+  volAvg20: 150000,
+  rsi2: 5,
+  sma5: 10200,
+  sma20: 10100,
+  sma60: 10000,
+  sma5Prev: 10000,
+  sma20Prev: 10050,
+  macd: 50,
+  macdSignal: 40,
+  macdPrev: 30,
+  macdSignalPrev: 45,
+  chaikinOsc: 1200,
+  chaikinOscPrev: 900,
+  adWindowFlat: false,
+  adFlatBars: 0,
+  atr20: 200,
+  ...over,
+})
+
+const dCand = (over = {}, ticker = '000001') => ({ ticker, name: '테스트', indicators: dInd(over) })
+
+/** 전략 행 픽스처. 국면은 호출부가 고른다 — `strategyEligible` 를 통과시키기 위한 최소 조정. */
+const dStrat = (key, over = {}) => ({ ...SEED_STRATEGIES[key], allowed_regimes: ['UPTREND'], ...over })
+
+const D_TREND_KEYS = [
+  'turtle-20d-breakout',
+  'volatility-breakout-lw',
+  'bollinger-squeeze-breakout',
+  'macd-cross',
+  'golden-cross-align',
+  'chaikin-ad-line',
+]
+const D_REVERSION_KEYS = ['bollinger-lower-reversion', 'rsi2-pullback']
+const D_ALL_KEYS = [...D_TREND_KEYS, ...D_REVERSION_KEYS]
+
+console.log('\n스펙 ⑤ S3 — 전략 규칙 · 배정 (G-D13~G-D22)')
+
+check('G-D13 matchesCandidate 삽입 위치 — 정원 → strategyEligible → matchesCandidate · 2인자 시그니처 유지', () => {
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+  const body = src.slice(src.indexOf('export function assignByPriority'))
+  const iLeft = body.indexOf('left.get(x.key)')
+  const iElig = body.indexOf('strategyEligible(x.strategy, regimeName)')
+  // ⚠️ 인자는 `x.key` 다 — 정원·c.strategyKey·포지션이 전부 그 축이라 식별자를 갈라 두지 않는다(S3 리뷰 권고).
+  const iMatch = body.indexOf('matchesCandidate(c, x.key)')
+  assert.ok(iLeft > 0 && iElig > 0 && iMatch > 0, '세 검사가 assignByPriority 안에 있어야 한다')
+  assert.ok(iLeft < iElig, '정원(left) 검사가 strategyEligible 보다 앞')
+  assert.ok(iElig < iMatch, 'matchesCandidate 는 strategyEligible 뒤 (④ 7회차 Z1)')
+  // ④ 7회차 Z1 — strategyEligible 은 전략 적격성만 소유한다. 후보를 인자로 받지 않는다.
+  assert.match(
+    src,
+    /export function strategyEligible\(strategy, regimeName\)/,
+    'strategyEligible 시그니처는 (strategy, regimeName) 2인자여야 한다',
+  )
+
+  // ★ S3 정합성 계약 — **매매 동작 0줄 변경.** `settings` 가 아직 `default-*` 를 가리키므로
+  //   실운영 배정은 규칙 없는 전략만 만난다. 규칙 부재는 "조건 없음" 이지 "부적격" 이 아니다
+  //   — 여기서 false 를 반환하는 구현은 그날부터 후보 0건이 된다(④ §11 층 1 fail-safe 와 같은 축).
+  const legacy = [{ key: 'default-uptrend', strategy: SEED_STRATEGIES['default-uptrend'] }]
+  const noInd = { ticker: 'T00099', name: '지표없음' }
+  const sk = []
+  assert.equal(assignByPriority([noInd], legacy, 'UPTREND', sk).length, 1, '규칙 없는 전략은 ⑤ 이전 그대로 배정된다')
+  assert.equal(noInd.strategyKey, 'default-uptrend')
+  assert.equal(sk.length, 0)
+})
+
+check('G-D14 후보 조건 불충족 → 다음 전략으로 · 앞 전략 정원은 소진되지 않는다', () => {
+  const list = [
+    { key: 'turtle-20d-breakout', strategy: dStrat('turtle-20d-breakout', { max_positions: 1 }) },
+    { key: 'rsi2-pullback', strategy: dStrat('rsi2-pullback', { max_positions: 1 }) },
+  ]
+  // T1 은 터틀 실패(전일종가 < high20) · RSI2 통과. T2 는 터틀 통과.
+  const t1 = dCand({ high20: 10500 }, 'T00001')
+  const t2 = dCand({}, 'T00002')
+  const skipped = []
+  const assigned = assignByPriority([t1, t2], list, 'UPTREND', skipped)
+  assert.equal(t1.strategyKey, 'rsi2-pullback', 'T1 은 조건을 만족하는 두 번째 전략으로 간다')
+  // 터틀 정원(1)이 T1 에게 소진됐다면 T2 는 배정 실패했을 것이다.
+  assert.equal(t2.strategyKey, 'turtle-20d-breakout', '앞 전략의 정원은 소진되지 않았다')
+  assert.equal(assigned.length, 2)
+  assert.equal(skipped.length, 0)
+})
+
+check('G-D15 전 전략 불충족 → skipped 1건 · assigned 0 · 에러 아님', () => {
+  const list = [
+    { key: 'turtle-20d-breakout', strategy: dStrat('turtle-20d-breakout') },
+    { key: 'macd-cross', strategy: dStrat('macd-cross') },
+  ]
+  // 지표 블록이 통째로 없다 → 전 전략 fail-closed
+  const c = { ticker: 'T00003', name: '지표없음' }
+  const skipped = []
+  const assigned = assignByPriority([c], list, 'UPTREND', skipped)
+  assert.equal(assigned.length, 0)
+  assert.equal(skipped.length, 1)
+  assert.match(skipped[0], /T00003/)
+  assert.equal(c.strategyKey, undefined)
+})
+
+check('G-D16 지표 null 은 fail-closed — sma200 부재 → rsi2-pullback false (0 으로 접지 않는다)', () => {
+  const rule = strategyRules['rsi2-pullback']
+  assert.equal(rule.matchesCandidate(dCand({ sma200: null })), false, 'null')
+  assert.equal(rule.matchesCandidate(dCand({ sma200: undefined })), false, 'undefined')
+  // ⚠️ 0 으로 접는 구현은 `prevClose > 0` 이 참이 되어 통과한다 — 그것이 이 케이스의 존재 이유다.
+  assert.equal(rule.matchesCandidate(dCand({ sma200: 0 })), true, '실제 0 은 수치이므로 판정이 돈다(대조군)')
+  // 문자열도 세탁하지 않는다.
+  assert.equal(rule.matchesCandidate(dCand({ sma200: '8000' })), false, '문자열은 유한 수치가 아니다')
+  assert.equal(rule.matchesCandidate(dCand()), true, '대조군 — 값이 있으면 판정이 돈다')
+})
+
+check('G-D17 터틀 진입 조건 — prevClose >= high20 · §7.9 6조건 중 하나라도 거짓이면 false', () => {
+  const rule = strategyRules['turtle-20d-breakout']
+  assert.equal(rule.matchesCandidate(dCand({ high20: 10000 })), true, '같으면 true (이상)')
+  assert.equal(rule.matchesCandidate(dCand({ high20: 10001 })), false, '미달이면 false')
+  const breaks = [
+    { ret63: -0.01 },
+    { ret126: -0.01 },
+    { ret250: -0.01 },
+    { sma200: 10000 }, // prevClose > sma200 이 깨진다 (같으면 거짓)
+    { ma200Slope: 0 }, // 양수여야 한다
+    { high50w: 20000 }, // 10000 < 20000 × 0.85 = 17000
+  ]
+  for (const b of breaks) {
+    assert.equal(rule.matchesCandidate(dCand(b)), false, `§7.9 위반: ${JSON.stringify(b)}`)
+  }
+})
+
+check('G-D18 §7.9 는 평균회귀 2종에 적용되지 않는다 (카탈로그 §2.0 경고 회귀)', () => {
+  // 기준 후보는 8전략 조건을 전부 통과한다 — 아래 차이가 모멘텀 축 하나임을 보장한다.
+  for (const k of D_ALL_KEYS) {
+    assert.equal(strategyRules[k].matchesCandidate(dCand()), true, `기준 후보는 ${k} 를 통과해야 한다`)
+  }
+  const bear = dCand({ ret63: -0.2, ret126: -0.3, ret250: -0.4 })
+  for (const k of D_TREND_KEYS) {
+    assert.equal(strategyRules[k].matchesCandidate(bear), false, `추세추종 ${k} 는 §7.9 로 탈락해야 한다`)
+  }
+  for (const k of D_REVERSION_KEYS) {
+    assert.equal(strategyRules[k].matchesCandidate(bear), true, `평균회귀 ${k} 는 §7.9 를 보지 않는다`)
+  }
+})
+
+check('G-D19 RSI2 임계·추세 필터 — 10 이하 · 전일종가 > SMA200', () => {
+  const rule = strategyRules['rsi2-pullback']
+  assert.equal(rule.matchesCandidate(dCand({ rsi2: 10 })), true, '10 은 이하라 true')
+  assert.equal(rule.matchesCandidate(dCand({ rsi2: 10.1 })), false, '10.1 은 false')
+  assert.equal(rule.matchesCandidate(dCand({ sma200: 10000 })), false, '종가와 같으면 false (초과여야 한다)')
+  assert.equal(rule.matchesCandidate(dCand({ sma200: 12000 })), false, '200일선 아래는 false')
+})
+
+check('G-D20 볼린저 하단 이탈 후 복귀', () => {
+  const rule = strategyRules['bollinger-lower-reversion']
+  assert.equal(rule.matchesCandidate(dCand({ prevLow: 9400, prevClose: 10000, bbLower: 9500 })), true)
+  assert.equal(rule.matchesCandidate(dCand({ prevLow: 9500 })), false, '이탈하지 않았다 (같으면 false)')
+  assert.equal(rule.matchesCandidate(dCand({ prevClose: 9500 })), false, '복귀하지 않았다 (같으면 false)')
+  assert.equal(rule.matchesCandidate(dCand({ prevClose: 9400 })), false, '밴드 아래 마감')
+})
+
+check('G-D21 MACD 교차 + 0선 — 세 조건 전부여야 true', () => {
+  const rule = strategyRules['macd-cross']
+  assert.equal(rule.matchesCandidate(dCand()), true, '기준 (30<=45 · 50>40 · 50>0)')
+  assert.equal(rule.matchesCandidate(dCand({ macdPrev: 46 })), false, '전전일에 이미 교차 위였다')
+  assert.equal(rule.matchesCandidate(dCand({ macdSignal: 50 })), false, '전일 교차가 없다 (같으면 false)')
+  assert.equal(rule.matchesCandidate(dCand({ macd: -1, macdSignal: -2 })), false, '0선 아래')
+  assert.equal(rule.matchesCandidate(dCand({ macd: 0, macdSignal: -2 })), false, '0 은 초과가 아니다')
+})
+
+check('G-D22 8행 시딩 정합 — seed-strategies ↔ 0018 · CHECK 제약 · R:R 하한', () => {
+  const sql = readFileSync(join(REPO_ROOT_PATH, 'supabase', 'migrations', '0018_daily_strategies.sql'), 'utf8')
+  // S3 범위 게이트 — 2·3절(settings UPDATE · default-* DELETE)은 S6 이 소유한다.
+  assert.doesNotMatch(sql, /delete\s+from/i, '0018 은 DELETE 를 담지 않는다 (S6 소유)')
+  assert.doesNotMatch(sql, /update\s+public\.settings/i, '0018 은 settings UPDATE 를 담지 않는다 (S6 소유)')
+  assert.doesNotMatch(sql, /orb-opening-range/, 'ORB 는 어디에도 만들지 않는다 (§4.3)')
+  assert.match(
+    sql,
+    /insert into public\.schema_version \(version\) values \(18\) on conflict do nothing;/,
+    'schema_version 18 을 기록해야 한다 — 없으면 미러가 매 기동 재적용한다',
+  )
+  assert.match(sql, /on conflict \(strategy_key\) do nothing/, '재적용 안전')
+
+  for (const key of D_ALL_KEYS) {
+    const s = SEED_STRATEGIES[key]
+    assert.ok(s, `seed-strategies 에 ${key} 가 있어야 한다`)
+    const re = new RegExp(
+      `\\('${key}',\\s*'([^']*)',\\s*` +
+        `(-?[\\d.]+),\\s*(-?[\\d.]+),\\s*(-?[\\d.]+),\\s*(-?[\\d.]+),\\s*(-?[\\d.]+),\\s*(-?[\\d.]+),\\s*(-?[\\d.]+),\\s*` +
+        `(true|false),\\s*array\\[([^\\]]*)\\]\\)`,
+    )
+    const m = sql.match(re)
+    assert.ok(m, `0018 에 ${key} 행이 있어야 한다`)
+    const [, displayName, maxPos, sizePct, stop, tp1, tp2, trail, dailyLoss, allowNew, regimesRaw] = m
+    assert.equal(displayName, s.display_name, `${key} display_name`)
+    assert.equal(Number(maxPos), s.max_positions, `${key} max_positions`)
+    assert.equal(Number(sizePct), s.position_size_pct, `${key} position_size_pct`)
+    assert.equal(Number(stop), s.stop_loss_pct, `${key} stop_loss_pct`)
+    assert.equal(Number(tp1), s.take_profit_1_pct, `${key} take_profit_1_pct`)
+    assert.equal(Number(tp2), s.take_profit_2_pct, `${key} take_profit_2_pct`)
+    assert.equal(Number(trail), s.trailing_stop_pct, `${key} trailing_stop_pct`)
+    assert.equal(Number(dailyLoss), s.max_daily_loss_pct, `${key} max_daily_loss_pct`)
+    assert.equal(allowNew === 'true', s.allow_new_entry, `${key} allow_new_entry`)
+    const regimes = regimesRaw.split(',').map((x) => x.trim().replace(/'/g, ''))
+    assert.deepEqual(regimes, s.allowed_regimes, `${key} allowed_regimes`)
+
+    // ④ X3 — 새틀라이트는 tp2 가 필수다 (strategyEligible 이 거른다)
+    assert.ok(s.take_profit_2_pct > 0, `${key} take_profit_2_pct > 0`)
+    // R:R 하한 (호가 반올림 전 · 실제 반올림 뒤 검증은 G-D57)
+    assert.ok(
+      s.take_profit_1_pct >= Math.abs(s.stop_loss_pct) * 1.5,
+      `${key} tp1(${s.take_profit_1_pct}) >= |stop|×1.5`,
+    )
+    // 0006 CHECK 3종
+    assert.ok(s.stop_loss_pct < 0 && s.trailing_stop_pct > 0 && s.max_daily_loss_pct < 0, `${key} CHECK 부호`)
+    assert.ok(s.allowed_regimes.length >= 1, `${key} at_least_one_regime`)
+    assert.ok(!s.allowed_regimes.includes('DOWNTREND'), `${key} no_downtrend_strategy`)
+  }
+  // ⛔ ORB 는 시딩 상수에도 없다 (실체가 있으면 사용자가 GUI 에서 켤 수 있다)
+  assert.equal(SEED_STRATEGIES['orb-opening-range'], undefined)
+  // S6 범위 — default-* 3종과 코어 상수는 이 세션에서 살아 있어야 한다
+  for (const k of ['default-uptrend', 'default-sideways', 'default-correction', 'core-monthly-factor']) {
+    assert.ok(SEED_STRATEGIES[k], `${k} 는 S3 에서 그대로 남는다 (삭제는 S6)`)
+  }
+})
+
+console.log('\n스펙 ⑤ S3 — 차이킨 A/D 전략 (G-D51~G-D53)')
+
+/** 매집(종가가 고가 근처) 또는 분산(종가가 저가 근처) 캔들 n개. 오름차순. */
+const dAdCandles = (n, { accumulate = true, flatAt = null } = {}) => {
+  const out = []
+  for (let i = 0; i < n; i += 1) {
+    const base = 1000 + i * 10
+    if (i === flatAt) {
+      out.push({ high: base, low: base, close: base, volume: 100000 })
+      continue
+    }
+    out.push({
+      high: base + 20,
+      low: base - 20,
+      close: accumulate ? base + 15 : base - 15,
+      volume: 100000,
+    })
+  }
+  return out
+}
+
+check('G-D51 ⓐ chaikinOsc === EMA3(AD) − EMA10(AD) · strategyRules 에 EMA 재구현 0건', () => {
+  const candles = dAdCandles(60)
+  const { series } = adLine(candles)
+  const e3 = emaSeries(series, 3)
+  const e10 = emaSeries(series, 10)
+  const expected = e3[e3.length - 1] - e10[e10.length - 1]
+  const co = chaikinOscFromCandles(candles)
+  assert.ok(Math.abs(co.value - expected) < 1e-6, `손계산 ${expected} vs ${co.value}`)
+  // ⓐ 후단 — 규칙 계층은 EMA 를 다시 구현하지 않는다. 부호 하나만 본다(§7.3.2).
+  //    (`indicators.mjs::ema` 가 유일한 소유자다 — G-D5 ⓒⓓ 가 그 축을 잠근다)
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'strategyRules.mjs'), 'utf8')
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  assert.doesNotMatch(code, /ema/i, 'strategyRules 안에 EMA 구현·계산이 있으면 안 된다')
+  assert.doesNotMatch(code, /2\s*\/\s*\(\s*\w+\s*\+\s*1\s*\)/, '평활계수 리터럴 사본 금지')
+})
+
+check('G-D51 ⓑⓒ 진입 조건 = chaikinOsc(t-1) > 0 + §7.9 · 교차 전환을 요구하지 않는다', () => {
+  const rule = strategyRules['chaikin-ad-line']
+  assert.equal(rule.matchesCandidate(dCand({ chaikinOsc: 1 })), true, '양수면 true')
+  assert.equal(rule.matchesCandidate(dCand({ chaikinOsc: 0 })), false, '0 은 초과가 아니다')
+  assert.equal(rule.matchesCandidate(dCand({ chaikinOsc: -1 })), false, '음수면 false')
+  // 이미 양수인 채로 유지 중 — 교차 전환을 요구하는 구현은 여기서 false 가 되어 실패한다.
+  assert.equal(rule.matchesCandidate(dCand({ chaikinOsc: 1200, chaikinOscPrev: 900 })), true)
+  // ⓒ §7.9 중 하나라도 거짓이면 false (갭 왜곡 종목 차단 · §7.3.4 완화책 1)
+  assert.equal(rule.matchesCandidate(dCand({ ret126: -0.01 })), false)
+  assert.equal(rule.matchesCandidate(dCand({ ma200Slope: -1 })), false)
+  // chaikinOscPrev 는 판정에 쓰이지 않는다 — 없어도 판정이 돈다
+  assert.equal(rule.matchesCandidate(dCand({ chaikinOscPrev: null })), true)
+})
+
+check('G-D52 A/D 는 절대값·정렬에 쓰이지 않는다 — 시작점 불변 · sort 키 0건', () => {
+  const candles = dAdCandles(60)
+  const { series } = adLine(candles)
+  const shifted = series.map((v) => v + 1e9) // 계열 전체에 상수를 더한다 (시작점 변경과 동치)
+  const a = chaikinOsc(series)
+  const b = chaikinOsc(shifted)
+  const rel = Math.abs(a[a.length - 1] - b[b.length - 1]) / Math.abs(a[a.length - 1])
+  assert.ok(rel < 1e-6, `시작점이 오실레이터를 바꾸면 안 된다 (${a[a.length - 1]} vs ${b[b.length - 1]})`)
+
+  // 배정 결과도 동일해야 한다 (오실레이터 부호만 보므로)
+  const list = [{ key: 'chaikin-ad-line', strategy: dStrat('chaikin-ad-line', { max_positions: 2 }) }]
+  const c1 = dCand({ chaikinOsc: a[a.length - 1] }, 'T00010')
+  const c2 = dCand({ chaikinOsc: b[b.length - 1] }, 'T00011')
+  const skipped = []
+  const assigned = assignByPriority([c1, c2], list, 'UPTREND', skipped)
+  assert.equal(assigned.length, 2)
+  assert.equal(c1.strategyKey, c2.strategyKey)
+
+  // 정렬 키·비교 함수에 AD 가 등장하지 않는다 (§7.3.2 — 정규화 발명값 차단)
+  for (const f of ['engine/strategyRules.mjs', 'scripts/build-plan.mjs']) {
+    const src = readFileSync(join(REPO_ROOT_PATH, ...f.split('/')), 'utf8')
+    for (const line of src.split('\n')) {
+      if (!/\.sort\(|localeCompare/.test(line)) continue
+      assert.doesNotMatch(line, /ad(Line|Series|Now)?\b|chaikin/i, `정렬에 AD 를 쓰면 안 된다: ${line.trim()}`)
+    }
+  }
+})
+
+check('G-D53 봉 수 요건 · 판정 창 30봉 (ⓐ~ⓓ)', () => {
+  const rule = strategyRules['chaikin-ad-line']
+  // ⓐ 29봉 → null · 0 으로 메우지 않는다
+  assert.equal(chaikinOscFromCandles(dAdCandles(29)), null)
+  assert.equal(rule.matchesCandidate(dCand({ chaikinOsc: null })), false)
+  // ⓑ 30봉 → 값이 있다
+  const co30 = chaikinOscFromCandles(dAdCandles(30))
+  assert.ok(co30 && Number.isFinite(co30.value), '30봉이면 계산된다')
+  assert.equal(co30.adWindowFlat, false)
+  // ⓒ 최근 30봉 안의 H===L 봉 → adWindowFlat true → matchesCandidate false
+  const inWindow = chaikinOscFromCandles(dAdCandles(60, { flatAt: 45 }))
+  assert.equal(inWindow.adWindowFlat, true)
+  assert.equal(rule.matchesCandidate(dCand({ chaikinOsc: inWindow.value, adWindowFlat: true })), false)
+  // ⓓ 창 밖(31봉 이전)의 flat 봉 → adWindowFlat false · adFlatBars >= 1 · 판정은 계속된다
+  const outWindow = chaikinOscFromCandles(dAdCandles(60, { flatAt: 5 }))
+  assert.equal(outWindow.adWindowFlat, false, '창 밖 flat 봉으로 종목을 통째로 버리지 않는다')
+  assert.ok(outWindow.adFlatBars >= 1, '관측은 남는다')
+  assert.equal(
+    rule.matchesCandidate(dCand({ chaikinOsc: outWindow.value, adWindowFlat: false, adFlatBars: outWindow.adFlatBars })),
+    true,
+  )
+  // adWindowFlat 이 null(미상)이어도 배정하지 않는다 — fail-closed
+  assert.equal(rule.matchesCandidate(dCand({ adWindowFlat: null })), false)
+})
+
+console.log('\n스펙 ⑤ S3 — 호가 반올림 뒤 R:R (G-D57)')
+
+check('G-D57 8행 전부 1,000~400,000 전 구간에서 R:R 탈락 0건 · MIN_RISK_REWARD === 1.5 불변', () => {
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+  // ⚠️ 게이트를 통과시키려고 상수를 낮추는 것은 완화다 — 값 자체를 잠근다.
+  assert.match(src, /const MIN_RISK_REWARD = 1\.5\b/, 'MIN_RISK_REWARD 는 1.5 여야 한다')
+
+  // R:R 은 (ref, market, stop%, tp1%) 만의 함수다(정원·비중·tp2 는 R:R 에 들어가지 않는다).
+  // 8행이 3개 서명으로 모이므로 **서명당 전 구간 1회**면 8행을 전부 덮는다 — 그 사실을
+  // 아래에서 명시적으로 단언한다(스캔 생략이 커버리지 누락이 아님을 보이기 위해).
+  const scanned = new Map()
+  for (const key of D_ALL_KEYS) {
+    const s = SEED_STRATEGIES[key]
+    const params = strategyToParams(s)
+    for (const market of ['KOSPI', 'KOSDAQ']) {
+      const sig = `${market}|${s.stop_loss_pct}|${s.take_profit_1_pct}`
+      if (scanned.has(sig)) {
+        scanned.get(sig).push(key)
+        continue
+      }
+      scanned.set(sig, [key])
+      for (let ref = 1000; ref <= 400000; ref += 1) {
+        const r = planCandidate({
+          ticker: '000001',
+          name: '스캔',
+          market,
+          ref,
+          params,
+          baseEquityKRW: 1_000_000_000,
+          regime: 'UPTREND',
+          strategyKey: key,
+        })
+        if (!r.ok) {
+          assert.fail(`${key} · ${market} · ref=${ref} → ${r.reason} (§10.1 표를 고쳤으면 이 게이트를 다시 돌린다)`)
+        }
+      }
+    }
+  }
+  const covered = [...scanned.values()].flat()
+  for (const key of D_ALL_KEYS) assert.ok(covered.includes(key), `${key} 가 스캔 서명에 포함돼야 한다`)
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
