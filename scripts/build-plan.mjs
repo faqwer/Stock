@@ -31,7 +31,7 @@ import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { priceIsSane } from '../engine/risk.mjs'
-import { matchesCandidate } from '../engine/strategyRules.mjs'
+import { matchesCandidate, strategyRules } from '../engine/strategyRules.mjs'
 import {
   capitalPcts,
   loadSettings,
@@ -197,6 +197,39 @@ const MIN_RISK_REWARD = 1.5
 const pct = (v) => (v > 0 ? `+${v}` : String(v))
 
 /**
+ * 진입 모드와 기준가를 정한다 (⑤ S4 §8.2). **순수 함수 — 게이트가 직접 부른다.**
+ *
+ * `BREAKOUT` 계열 6전략의 기준가는 08:30 현재가가 아니라 **전일 캔들에서 확정된 돌파 레벨**이다.
+ * 그래야 손절·익절·상한·R:R 이 전부 같은 기준으로 서고 `triggerPrice` 와 어긋나지 않는다
+ * (CLAUDE.md 확정 조항). `LIMIT_ON_DIP` 2전략과 **규칙 없는 키**(`default-*`·`core-monthly-factor`·
+ * 사용자 정의)는 `quotePrice` 그대로다 — `matchesCandidate` 의 fail-safe 와 같은 축이다.
+ *
+ * @returns {{ entryMode: string, ref: number|null, reason: string|null }} `ref === null` 이면 후보를 버린다
+ */
+export function resolveEntryRef(strategyKey, indicators, quotePrice, market) {
+  const rule = strategyRules[strategyKey]
+  const entryMode = rule?.entryMode ?? 'LIMIT_ON_DIP'
+  if (entryMode !== 'BREAKOUT') return { entryMode, ref: quotePrice, reason: null }
+
+  const trigger = rule.triggerFrom?.(indicators)
+  // 지어내지 않는다 — 돌파 레벨을 모르면 그 종목은 오늘 안 산다(§5.3 fail-closed).
+  // `assignByPriority` 가 이미 `requiredIndicators` 유한성을 봤으므로 정상 경로에서는 도달하지
+  // 않지만, 그 두 집합이 갈라지는 순간을 조용히 넘기지 않기 위해 남긴다.
+  if (!Number.isFinite(trigger) || trigger <= 0) {
+    return { entryMode, ref: null, reason: `돌파 기준가 산출 불가 (${strategyKey})` }
+  }
+
+  // ⚠️ **호가단위 정렬은 생략할 수 없다** (`money:`). `ref` 는 그대로 `entry.splits[0].price` 가
+  //    되고 그 값이 `executor` 를 거쳐 KIS 의 `ORD_UNPR` 로 나간다. 그런데 `triggerFrom` 산출값이
+  //    전부 호가에 맞는 것은 아니다 — `bbUpper` 는 `middle + k·σ` 라 정수도 아니고, LW 추정치
+  //    `prevClose + range×0.5` 는 **반틱**이 나온다. 정렬하지 않으면 트리거가 성립할 때마다 주문이
+  //    거부되고(`pricing.mjs` 헤더) 그 종목은 그날 영구 미진입이다 — 로그도 `진입 주문 실패` 뿐이다.
+  //    ⛔ **올림이다.** 내리면 돌파가 확인되지 않은 자리에 지정가가 선다.
+  //    입력이 유한 양수이고 `tickSize >= 1` 이라 반환도 항상 유한 양수다 — 재검사하지 않는다.
+  return { entryMode, ref: ceilToTick(trigger, market), reason: null }
+}
+
+/**
  * 기준가와 국면 파라미터로 계획 1건을 만든다. 네트워크·파일 접근 없음 — `test-gate`가
  * 경계값을 잠글 수 있도록 순수 함수로 둔다.
  *
@@ -213,6 +246,10 @@ export function planCandidate({
   regime,
   strategyKey,
   capitalBucket = 'satellite',
+  // ⑤ S4 §8.2 — 진입 모드. 기본값이 기존 동작이라 다른 호출부(코어·테스트)는 0줄 바뀐다.
+  // `BREAKOUT` 이면 `ref` 는 **전일 캔들에서 확정된 돌파 레벨**이고(호출부가 `triggerFrom` 으로
+  // 만든다) 손절·익절·상한·R:R 이 전부 그 기준으로 계산된다 — 본문 산식은 한 줄도 바뀌지 않는다.
+  entryMode = 'LIMIT_ON_DIP',
 }) {
   if (!Number.isFinite(ref) || ref <= 0) return { ok: false, reason: `기준가 이상 (${ref})` }
   // 두 필드는 apply-plan 이 **누락을 거부**한다(스펙 ② §7-B). 여기서 걸러 두지 않으면 후보 하나
@@ -222,6 +259,12 @@ export function planCandidate({
   }
   if (capitalBucket !== 'core' && capitalBucket !== 'satellite') {
     return { ok: false, reason: `capitalBucket 이상 (${capitalBucket})` }
+  }
+  // ⑤ 가 내는 모드는 2종뿐이다. `MARKET_OPEN` 은 apply-plan 이 허용하지만 이 함수가 낸 적이
+  // 없고(상한 없이 개장가로 사는 경로다), 오타는 `entry.mode` 에 그대로 실려 계획 **전체**가
+  // apply-plan 에서 거부된다 — 후보 단위로 버리는 편이 일관되고 덜 아프다(strategyKey 와 같은 축).
+  if (entryMode !== 'LIMIT_ON_DIP' && entryMode !== 'BREAKOUT') {
+    return { ok: false, reason: `entryMode 이상 (${entryMode})` }
   }
   if (!Number.isFinite(baseEquityKRW) || baseEquityKRW <= 0) {
     return { ok: false, reason: `기준자산 이상 (${baseEquityKRW})` }
@@ -301,9 +344,14 @@ export function planCandidate({
       strategyTag,
       financialGrade: null, // 세션 3(재무 게이트)에서 채운다
       entry: {
-        mode: 'LIMIT_ON_DIP', // §8 결정 2 — 미체결이면 그날 안 사는 것이 안전 방향
+        mode: entryMode, // §8 결정 2 — 미체결이면 그날 안 사는 것이 안전 방향
         minPrice,
         maxPrice,
+        // ⑤ S4 §8.2 — 기준가와 **같은 값**이다. `maxPrice = ceilToTick(ref×1.01)` 이므로
+        // apply-plan 의 `triggerPrice > maxPrice` 검사는 구조적으로 통과한다.
+        // ⛔ `ref` 를 현재가로 두고 `triggerPrice` 만 따로 심지 마라 — R:R 이 거짓이 된다
+        //    (CLAUDE.md 확정 조항 · G-D23). `LIMIT_ON_DIP` 에는 **키 자체를 두지 않는다**(G-D24).
+        ...(entryMode === 'BREAKOUT' ? { triggerPrice: ref } : {}),
         splits: [{ seq: 1, pctOfBudget: 100, price: ref }],
       },
       budgetKRW,
@@ -1049,12 +1097,20 @@ async function main() {
       continue
     }
 
+    // ⑤ S4 §8.2 — 진입 모드와 기준가는 **배정된 전략**이 정한다 (`resolveEntryRef` 가 소유).
+    //   호가단위가 여기서 갈리므로 시장을 먼저 확정한다 — 후보 파일의 라벨이 아니라 KIS 응답이다.
+    const market = resolveMarket(q.status?.marketName)
+    const { entryMode, ref, reason: refReason } = resolveEntryRef(c.strategyKey, c.indicators, q.price, market)
+    if (ref === null) {
+      skipped.push(`${ticker} ${refReason}`)
+      continue
+    }
+
     const r = planCandidate({
       ticker,
       name: c.name,
-      // 후보 파일의 라벨이 아니라 KIS 응답에서 시장을 정한다(호가단위가 여기서 갈린다)
-      market: resolveMarket(q.status?.marketName),
-      ref: q.price,
+      market,
+      ref,
       metrics: { priceVsMA20Pct: c.priceVsMA20Pct, change5DPct: c.change5DPct },
       // ④ §7.2 절차 5 — 국면값이 아니라 **배정된 전략**의 파라미터로 embedded 값을 만든다.
       // 진입 당시 전략이 손절·익절·비중을 소유한다(SystemDesign §5.2.1).
@@ -1064,6 +1120,7 @@ async function main() {
       strategyKey: c.strategyKey,
       // ② 마감 시점의 룰 경로는 전부 새틀라이트다 (D-9). ③ 이 코어 후보를 담기 시작한다.
       capitalBucket: 'satellite',
+      entryMode,
     })
     if (!r.ok) {
       skipped.push(`${ticker} ${r.reason}`)

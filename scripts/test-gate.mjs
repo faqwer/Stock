@@ -55,6 +55,7 @@ import {
   financialVerdict,
   MIN_MARKET_CAP_KRW,
   planCandidate,
+  resolveEntryRef,
   positionBucket,
   quarterlyOperatingIncome,
   regimeMultiplierFor,
@@ -88,6 +89,7 @@ import {
 } from '../engine/risk.mjs'
 import * as INDICATORS from '../engine/indicators.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
+import { LW_STRATEGY_KEY, resolveIntradayTrigger } from '../engine/intradayTrigger.mjs'
 import {
   adLine,
   atr,
@@ -4908,8 +4910,11 @@ console.log('\n스펙 ④ — tick 축 전략별 정지 · 진입 태그 (G-N24c
   check('G-N24c ★★ 후보 루프가 evaluateEntry **앞**에서 전략별 정지를 본다 (§7.4b · order)', () => {
     const gate = daemonSrc.indexOf("if (strategies?.[c.strategyKey]?.allow_new_entry === false) continue")
     assert.ok(gate > 0, '전략별 진입 정지 게이트가 없다 — 편성 후에 전략을 꺼도 그날 진입이 나간다')
-    const call = daemonSrc.indexOf('evaluateEntry(c, q.price, portfolio, regimeParams)')
-    assert.ok(call > 0, '후보 루프의 evaluateEntry 호출을 찾지 못했다')
+    // ⑤ S4 — 인자가 `c` 에서 `cc` 로 바뀌었다. 장중 트리거 해석기(§8.3)가 만든 **얕은 사본**이고,
+    // 그 사본은 이 정지 게이트 **뒤**에서 만들어진다 — 즉 게이트가 여전히 판정보다 앞이다.
+    // ⛔ `c` 로 되돌리지 마라: 되돌리면 LW 의 실제 목표가가 반영되지 않은 계획 트리거로 진입한다.
+    const call = daemonSrc.indexOf('evaluateEntry(cc, q.price, portfolio, regimeParams)')
+    assert.ok(call > 0, '후보 루프의 evaluateEntry 호출을 찾지 못했다 (⑤ S4 이후 인자는 트리거 해석 사본 cc 다)')
     assert.ok(gate < call, '게이트가 evaluateEntry 뒤에 있다 — 판정이 이미 끝난 뒤다')
     // `?.` 가 없으면 strategies === null 에서 TypeError 로 tick 이 죽는다(손절 감시 상실).
     assert.doesNotMatch(
@@ -7516,6 +7521,258 @@ check('G-D57 8행 전부 1,000~400,000 전 구간에서 R:R 탈락 0건 · MIN_R
   }
   const covered = [...scanned.values()].flat()
   for (const key of D_ALL_KEYS) assert.ok(covered.includes(key), `${key} 가 스캔 서명에 포함돼야 한다`)
+})
+
+// ---------------------------------------------------------------------------
+// 스펙 ⑤ S4 — 진입 모드 · 장중 트리거 (G-D23~G-D28 · G-D31b)
+//
+// ⚠️ `order:` 등급이다. 여기가 지키는 것은 둘이다:
+//   ① 계획의 **모든 선이 같은 기준가(`ref`)에서** 나온다 — 하나라도 현재가 기준으로 남으면
+//      R:R 이 거짓이 되거나 apply-plan 이 계획을 통째로 거부한다(CLAUDE.md 확정 조항).
+//   ② 장중 해석기가 **무상태**다 — ORB 축(§2 비범위 1b)이 되살아나면 여기서 막힌다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ⑤ S4 — 진입 모드 · 장중 트리거 (G-D23~G-D28 · G-D31b)')
+
+/** 8전략의 `triggerFrom` 이 요구하는 지표를 한 벌에 담은 픽스처. `bbUpper` 는 일부러 비틱이다. */
+const dEntryInd = {
+  high20: 70_000,
+  bbUpper: 61_234.71827,
+  bbMiddle: 60_000,
+  prevHigh: 68_000,
+  prevLow: 66_000,
+  prevClose: 67_000,
+}
+
+check('G-D23 BREAKOUT 의 기준가 = triggerPrice — 모든 선이 ref 에서 나온다', () => {
+  const r = planCandidate(planArgs({ ref: 100_000, entryMode: 'BREAKOUT' }))
+  assert.equal(r.ok, true, r.reason)
+  const c = r.candidate
+  assert.equal(c.entry.mode, 'BREAKOUT')
+  assert.equal(c.entry.triggerPrice, 100_000)
+  assert.equal(c.entry.splits[0].price, 100_000, '주문가 = 트리거가 (§8.2.1 ⓐ 되돌림 지정가)')
+  assert.equal(c.stopLoss.price, floorToTick(100_000 * (1 + upParams.stopLossPct / 100), 'KOSPI'))
+  assert.equal(c.takeProfit[0].price, ceilToTick(100_000 * (1 + upParams.takeProfit1Pct / 100), 'KOSPI'))
+  assert.equal(c.entry.maxPrice, ceilToTick(100_000 * 1.01, 'KOSPI'))
+  assert.equal(c.entry.minPrice, floorToTick(100_000 * (1 + upParams.stopLossPct / 200), 'KOSPI'))
+  // R:R 도 ref 기준이다 — 현재가로 재면 계획에 실린 값이 실현값과 갈라진다.
+  assert.equal(
+    c.riskReward,
+    Number(((c.takeProfit[0].price - 100_000) / (100_000 - c.stopLoss.price)).toFixed(2)),
+  )
+  // apply-plan:124~129 의 `triggerPrice > maxPrice` 는 구조적으로 통과한다(maxPrice = ref×1.01).
+  assert.ok(c.entry.triggerPrice <= c.entry.maxPrice, 'apply-plan 이 거부하지 않는 정합이어야 한다')
+
+  // ⚠️ 호출부 배선 — 소스 grep 이 아니라 **순수 함수를 직접 부른다.** grep 은 우회 가능하다
+  //    (리뷰 권고): `ref` 를 현재가로 둔 채 `triggerFrom` 을 호출만 하는 구현이 통과한다.
+  //    8전략 전부에 대해 모드와 기준가 축을 값으로 확인한다.
+  for (const [key, rule] of Object.entries(strategyRules)) {
+    const got = resolveEntryRef(key, dEntryInd, 55_555, 'KOSPI')
+    assert.equal(got.entryMode, rule.entryMode, `${key} 의 entryMode`)
+    if (rule.entryMode === 'BREAKOUT') {
+      assert.equal(got.ref, ceilToTick(rule.triggerFrom(dEntryInd), 'KOSPI'), `${key} 는 돌파 레벨을 기준가로 쓴다`)
+      assert.notEqual(got.ref, 55_555, `${key} 가 현재가를 기준가로 남겼다 — R:R 이 거짓이 된다`)
+    } else {
+      assert.equal(got.ref, 55_555, `${key} 는 현재가 그대로다 (LIMIT_ON_DIP 회귀)`)
+    }
+  }
+  // 규칙 없는 키(`default-*`·사용자 정의)는 현재가 · LIMIT_ON_DIP — S4 가 매매 동작을 0줄 바꾸는 근거.
+  assert.deepEqual(resolveEntryRef('default-uptrend', {}, 55_555, 'KOSPI'), {
+    entryMode: 'LIMIT_ON_DIP',
+    ref: 55_555,
+    reason: null,
+  })
+  // 돌파 레벨을 모르면 후보를 버린다 — 지어내지 않는다(§5.3 fail-closed).
+  const noInd = resolveEntryRef('turtle-20d-breakout', {}, 55_555, 'KOSPI')
+  assert.equal(noInd.ref, null)
+  assert.match(noInd.reason, /산출 불가/)
+
+  // ⚠️ 값 단언은 **순수 함수만** 본다 — 호출부가 그 함수를 실제로 쓰는지는 소스가 소유한다
+  //    (`G-D12` 선례). 이 두 줄이 없으면 호출부를 `ref: q.price` 로 되돌려도 게이트가 전부
+  //    초록이다 — 1바퀴 차단 1(비틱 주문가)이 그대로 되살아난다.
+  const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+  assert.match(
+    bp,
+    /resolveEntryRef\(c\.strategyKey, c\.indicators, q\.price, market\)/,
+    '새틀라이트 호출부가 resolveEntryRef 를 쓰지 않는다 — 기준가가 현재가로 되돌아갔다',
+  )
+  assert.match(bp, /^\s*entryMode,$/m, 'planCandidate 에 entryMode 를 넘기지 않으면 항상 LIMIT_ON_DIP 이다')
+})
+
+check('G-D25b 데몬 배선 — 트리거 해석 → skip → 얕은 사본 → evaluateEntry 순서', () => {
+  // ⚠️ `G-N24c` 는 `evaluateEntry(cc, …)` 만 보므로 `const cc = c` 로 축소해도 통과한다.
+  //    해석기를 부르고, skip 을 실제로 건너뛰고, 사본으로 판정한다는 **순서**를 여기서 잠근다.
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+  const resolve = src.indexOf('resolveIntradayTrigger(c, q, c.strategyKey)')
+  const skip = src.indexOf('if (trig.skip)', resolve)
+  const copy = src.indexOf('{ ...c, entry: { ...c.entry, triggerPrice: trig.triggerPrice } }', skip)
+  const call = src.indexOf('evaluateEntry(cc, q.price, portfolio, regimeParams)', copy)
+  assert.ok(resolve > 0, '관심 루프가 트리거 해석기를 부르지 않는다')
+  assert.ok(skip > resolve, 'skip 판정이 해석 뒤에 없다 — 제외 사유가 무시된다')
+  assert.ok(copy > skip, '얕은 사본이 skip 뒤에 없다')
+  assert.ok(call > copy, 'evaluateEntry 가 사본보다 앞이다 — 상향된 트리거가 반영되지 않는다')
+  // 계획 객체·계획 파일을 고치는 구현을 막는다 (§8.3 5항 — 얕은 사본만 만든다).
+  assert.doesNotMatch(src, /c\.entry\.triggerPrice\s*=/, '계획 후보의 트리거를 직접 대입한다')
+})
+
+check('G-D23b ★★ BREAKOUT 의 기준가는 호가단위에 정렬된다 (money: 비틱 주문가는 KIS 가 거부한다)', () => {
+  // ⚠️ `triggerFrom` 산출값이 전부 호가에 맞는 것은 아니다. `bbUpper` 는 `middle + k·σ` 라 정수도
+  //    아니고, LW 추정치 `prevClose + range×0.5` 는 **반틱**이 나온다. 이 값이 그대로
+  //    `entry.splits[0].price` → `ORD_UNPR` 로 나가므로, 정렬하지 않으면 트리거가 성립할 때마다
+  //    주문이 거부되고 그 종목은 그날 **영구 미진입**이다(로그는 `진입 주문 실패` 뿐이다).
+  const cases = [
+    // 6만원대 KOSPI = 100원 호가. bbUpper 는 애초에 정수가 아니다.
+    { key: 'bollinger-squeeze-breakout', market: 'KOSPI', ind: { bbUpper: 61_234.71827, bbMiddle: 60_000 } },
+    // 3만원대 KOSPI = 50원 호가. 레인지 50 → 추정치가 정확히 반틱(30,475)에 떨어진다.
+    { key: 'volatility-breakout-lw', market: 'KOSPI', ind: { prevClose: 30_450, prevHigh: 30_500, prevLow: 30_450 } },
+    // 5만원 이상 KOSDAQ = 100원 호가 (시장이 갈리는 구간).
+    { key: 'bollinger-squeeze-breakout', market: 'KOSDAQ', ind: { bbUpper: 61_234.71827, bbMiddle: 60_000 } },
+  ]
+  for (const { key, market, ind } of cases) {
+    const raw = strategyRules[key].triggerFrom(ind)
+    assert.ok(Number.isFinite(raw))
+    const got = resolveEntryRef(key, ind, 50_000, market)
+    assert.ok(Number.isFinite(got.ref), `${key}·${market} 기준가가 유한해야 한다`)
+    assert.equal(got.ref % tickSize(got.ref, market), 0, `${key}·${market} 기준가 ${got.ref} 가 호가에 맞지 않는다`)
+    // ⛔ 올림이다 — 내리면 돌파가 확인되지 않은 자리에 지정가가 선다.
+    assert.ok(got.ref >= raw, `${key}·${market} 기준가가 돌파 레벨 아래로 내려갔다`)
+    assert.ok(got.ref - raw < tickSize(got.ref, market), '한 틱 넘게 올리지 않는다')
+
+    // 계획 산출물까지 — 실제로 KIS 에 나가는 값들이 전부 호가에 맞아야 한다.
+    // 국면 기본 익절폭(6%)은 저가 구간에서 호가 반올림 탓에 R:R 1.5 를 못 넘는다 — 이 게이트가
+    // 재는 것은 **정렬**이므로 여유 있는 익절폭을 쓴다(R:R 축은 G-D57 이 전 구간을 이미 잠갔다).
+    const p = planCandidate(
+      planArgs({ ref: got.ref, market, entryMode: 'BREAKOUT', params: { ...upParams, takeProfit1Pct: 7 } }),
+    )
+    assert.equal(p.ok, true, p.reason)
+    const e = p.candidate
+    for (const [label, v] of [
+      ['splits[0].price', e.entry.splits[0].price],
+      ['triggerPrice', e.entry.triggerPrice],
+      ['minPrice', e.entry.minPrice],
+      ['maxPrice', e.entry.maxPrice],
+      ['stopLoss', e.stopLoss.price],
+      ['tp1', e.takeProfit[0].price],
+      ['tp2', e.takeProfit[1].price],
+    ]) {
+      assert.equal(v % tickSize(v, market), 0, `${key}·${market} ${label}=${v} 가 호가에 맞지 않는다`)
+    }
+    assert.ok(e.entry.triggerPrice <= e.entry.maxPrice, 'apply-plan 의 상한 검사는 정렬 후에도 통과해야 한다')
+  }
+})
+
+check('G-D24 기본값 회귀 — entryMode 미지정은 LIMIT_ON_DIP · triggerPrice 키 부재', () => {
+  const c = planCandidate(planArgs()).candidate
+  assert.equal(c.entry.mode, 'LIMIT_ON_DIP')
+  assert.equal('triggerPrice' in c.entry, false, 'LIMIT_ON_DIP 에는 키 자체를 두지 않는다')
+  // 오타·미지원 모드는 후보 단위로 버린다 — 계획 전체가 apply-plan 에서 거부되는 것보다 덜 아프다.
+  for (const bad of ['breakout', 'MARKET_OPEN', '', null, 1]) {
+    assert.equal(planCandidate(planArgs({ entryMode: bad })).ok, false, `entryMode=${String(bad)}`)
+  }
+})
+
+check('G-D25 트리거 해석기 no-op — LW 외 7전략은 quote 를 읽지 않는다', () => {
+  // quote 를 만지는 순간 실패한다. no-op 경로가 시세에 의존하면 재기동 결정론이 깨진다.
+  const tripwire = new Proxy(
+    {},
+    {
+      get(_t, prop) {
+        assert.fail(`no-op 경로가 quote.${String(prop)} 를 읽었다`)
+      },
+    },
+  )
+  assert.equal(Object.keys(strategyRules).length, 8, '8전략 전부가 검사 대상이어야 한다')
+  for (const key of Object.keys(strategyRules)) {
+    if (key === LW_STRATEGY_KEY) continue
+    const t = resolveIntradayTrigger({ entry: { triggerPrice: 12_345, maxPrice: 20_000 } }, tripwire, key)
+    assert.equal(t.triggerPrice, 12_345, `${key} 는 계획 트리거를 그대로 낸다`)
+    assert.equal(t.skip, false, key)
+  }
+  // 규칙 없는 키(`default-*`·`core-monthly-factor`·사용자 정의)도 같은 no-op 이다 —
+  // 그래서 S4 시점의 매매 동작이 0줄 바뀐다(정합성 근거).
+  assert.deepEqual(resolveIntradayTrigger({ entry: {} }, tripwire, 'default-uptrend'), {
+    triggerPrice: undefined,
+    skip: false,
+    reason: null,
+  })
+  // LW 라도 계획이 `BREAKOUT` 이 아니면 해석할 트리거가 없다 — no-op 이다(리뷰 권고).
+  // ⚠️ 이 가드가 없으면 정상적인 `LW + LIMIT_ON_DIP` 후보가 트리거 검사에서 통째로 제외된다.
+  assert.deepEqual(
+    resolveIntradayTrigger({ entry: { mode: 'LIMIT_ON_DIP', splits: [{ price: 100 }] } }, tripwire, LW_STRATEGY_KEY),
+    { triggerPrice: undefined, skip: false, reason: null },
+  )
+})
+
+/** LW 후보 하나. `entry`·`indicators` 만 덮어쓴다. */
+const lwCand = (over = {}) => ({
+  entry: { mode: 'BREAKOUT', triggerPrice: 100, maxPrice: 100_000, ...over.entry },
+  indicators: { prevHigh: 110, prevLow: 90, ...over.indicators },
+})
+
+check('G-D26 LW 실제 T = open + (prevHigh − prevLow) × 0.5 · 결측은 fail-closed', () => {
+  const t = resolveIntradayTrigger(lwCand(), { open: 100 }, LW_STRATEGY_KEY)
+  assert.equal(t.skip, false)
+  assert.equal(t.triggerPrice, 110) // 100 + (110 − 90) × 0.5
+  // 셋 중 하나라도 유한 양수가 아니면 그날 그 종목은 안 산다 — 지어내지 않는다.
+  for (const bad of [null, 0, NaN, undefined, '100']) {
+    const label = String(bad)
+    assert.equal(resolveIntradayTrigger(lwCand(), { open: bad }, LW_STRATEGY_KEY).skip, true, `open=${label}`)
+    assert.equal(
+      resolveIntradayTrigger(lwCand({ indicators: { prevHigh: bad } }), { open: 100 }, LW_STRATEGY_KEY).skip,
+      true,
+      `prevHigh=${label}`,
+    )
+    assert.equal(
+      resolveIntradayTrigger(lwCand({ indicators: { prevLow: bad } }), { open: 100 }, LW_STRATEGY_KEY).skip,
+      true,
+      `prevLow=${label}`,
+    )
+  }
+  // 계획 트리거 자체가 없으면(계획 파손) 조용히 NaN 을 내지 않고 시끄럽게 건너뛴다.
+  assert.equal(
+    resolveIntradayTrigger(lwCand({ entry: { triggerPrice: null } }), { open: 100 }, LW_STRATEGY_KEY).skip,
+    true,
+  )
+})
+
+check('G-D27 유효 트리거는 올리기만 한다 — 내리지 않는다', () => {
+  // T_real 110 > 계획 105 → 올린다
+  assert.equal(
+    resolveIntradayTrigger(lwCand({ entry: { triggerPrice: 105 } }), { open: 100 }, LW_STRATEGY_KEY).triggerPrice,
+    110,
+  )
+  // T_real 100 < 계획 105 → **그대로 105.** 내리면 돌파가 성립하지 않은 자리에서 신호가 난다.
+  assert.equal(
+    resolveIntradayTrigger(lwCand({ entry: { triggerPrice: 105 } }), { open: 90 }, LW_STRATEGY_KEY).triggerPrice,
+    105,
+  )
+})
+
+check('G-D28 유효 트리거 > maxPrice 면 그날 제외 — maxPrice 를 올려 맞추지 않는다', () => {
+  const c = lwCand({ entry: { triggerPrice: 105, maxPrice: 108 }, indicators: { prevHigh: 130, prevLow: 90 } })
+  const t = resolveIntradayTrigger(c, { open: 100 }, LW_STRATEGY_KEY) // T_real = 100 + 40×0.5 = 120
+  assert.equal(t.skip, true)
+  assert.match(t.reason, /maxPrice/, '사유에 maxPrice 토큰이 있어야 한다')
+  // maxPrice 는 익절폭을 지키는 장치다(검수 F-2) — 값이 변하면 실패다.
+  assert.equal(c.entry.maxPrice, 108)
+  assert.equal(c.entry.triggerPrice, 105, '계획 객체를 변형하지 않는다')
+})
+
+check('G-D31b 트리거 해석기는 무상태다 (ORB 축 범위 게이트)', () => {
+  assert.equal(resolveIntradayTrigger.length, 3, '시그니처는 3인자다 — 시각·상태 인자를 더하지 마라')
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'intradayTrigger.mjs'), 'utf8')
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  for (const pat of [/\blet\b/, /\bnew Map\b/, /\bnew Set\b/, /\borbState\b/, /\borbFixedAt\b/, /\bDate\b/]) {
+    assert.doesNotMatch(code, pat, `무상태·무시각 위반 — ${pat} (ORB 를 되살리려면 스펙 §2 를 먼저 고친다)`)
+  }
+  const c = lwCand()
+  assert.deepEqual(
+    resolveIntradayTrigger(c, { open: 100 }, LW_STRATEGY_KEY),
+    resolveIntradayTrigger(c, { open: 100 }, LW_STRATEGY_KEY),
+    '같은 입력 → 같은 출력',
+  )
+  // 키 오타 방어 — 이 파일이 특별 취급하는 키가 실재하는 BREAKOUT 전략인가.
+  assert.equal(strategyRules[LW_STRATEGY_KEY]?.entryMode, 'BREAKOUT')
+  assert.equal(strategyRules[LW_STRATEGY_KEY]?.maxHoldingDays, 1)
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

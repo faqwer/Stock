@@ -65,6 +65,62 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 스펙 ⑤ 일간 전략 — **`S4` 진입 모드 · 장중 트리거 완료 · 리뷰 2바퀴(차단 2 → 0)** (2026-09-07)
+
+스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
+의 **8세션 중 5세션 종결** (`S1`·`S2`·`S3`·`S3.1`·`S4`). `S5`~`S7` 은 구현 0줄.
+**매매 동작 0줄 변경** — 배정되는 전략이 아직 `default-*` 뿐이라 `entryMode` 가 항상 기본값이고
+`resolveIntradayTrigger` 는 no-op 경로만 탄다. **KIS 호출 증감 0**(해석기는 관심 루프가 이미 받은
+응답을 쓴다 · `daemon.mjs` 의 `fetchPriceSafe` 결과).
+
+**⚠️ 리뷰 1바퀴가 잡은 것 — 비틱 주문가가 그 종목을 그날 영구 미진입으로 만든다.**
+`triggerFrom` 산출값이 전부 호가에 맞는 것은 아니다: `bbUpper` 는 `middle + k·σ` 라 **정수가 아니고**
+(실측 `61,234.71827`), LW 추정치 `prevClose + range×0.5` 는 **반틱**이 나온다(`30,475` · 3만원대 50원 호가).
+이 값이 그대로 `entry.splits[0].price` → `executor` → KIS `ORD_UNPR` 로 나간다 —
+**트리거가 성립할 때마다 주문이 거부되고 로그에는 `진입 주문 실패` 만 남는다.**
+`pricing.mjs` 헤더가 이미 경고하던 함정이고, **첫 구현의 게이트(`G-D23`)는 이미 정렬된 `ref=100,000`
+만 봐서 못 잡았다.** → `ceilToTick` 으로 **올림** 정렬(⛔ 내리면 돌파가 확인되지 않은 자리에 지정가가 선다).
+
+**산출물 (파일 4개 + 신설 1개):**
+- **`engine/intradayTrigger.mjs` 신설** (§8.3 · 순수 함수 · KIS 0 · **상태·시각 인자 0**) —
+  `resolveIntradayTrigger(candidate, quote, strategyKey)`. **LW 전용**이고 나머지 7전략은 no-op
+  (`quote` 를 읽지도 않는다). `T_real = q.open + (prevHigh − prevLow) × 0.5` 를 **올리기만** 하고
+  (내리면 돌파가 성립하지 않은 자리에서 신호가 난다), `maxPrice` 초과·시가 결측은 fail-closed 로 제외한다.
+  ⛔ **ORB 축을 되살리지 마라** — 상태가 필요해 `G-D31b` 가 막는다(§2 비범위 1b).
+- `scripts/build-plan.mjs` — **`resolveEntryRef` 신설**(순수 함수 · export) + `planCandidate` 에
+  `entryMode` 인자 1개(기본 `'LIMIT_ON_DIP'`). **`planCandidate` 본문 산식은 0줄**이고,
+  `BREAKOUT` 이면 `entry.triggerPrice = ref` 를 함께 심는다(`LIMIT_ON_DIP` 은 **키 자체가 없다**).
+- `engine/daemon.mjs` — 관심 루프의 `evaluateEntry` 직전 배선. **얕은 사본 `cc` 하나만** 만들고
+  계획 객체·계획 파일은 고치지 않는다. 로그는 `logTriggerOnce(ticker|reason)` 로 **종목·사유당 1회**이고
+  **트리거 상향도 로그한다**(미러는 계획값을 밀어 화면과 데몬이 갈리기 때문).
+- `engine/strategyRules.mjs` — `LW_K` 를 `export` 로만. 계획 추정치와 장중 실제치가 **같은 상수**를 쓴다.
+- `scripts/test-gate.mjs` — S4 게이트 **9건**(`G-D23`·**`G-D23b`**·`G-D24`~`G-D28`·**`G-D25b`**·`G-D31b`).
+  통과 **393건**(기준선 384 · +9). 회귀 0.
+
+**⭐ `G-D23b`·`G-D25b` — 리뷰가 만든 두 게이트.** 첫 구현은 `G-D23` 이 소스 grep 으로 호출부를 봤는데
+리뷰어가 *"값 단언은 순수 함수만 보고, grep 은 우회 가능하다"* 를 실측으로 보였다 →
+`resolveEntryRef` 를 **직접 부르는 값 단언** + **호출부 grep** + **데몬 배선 순서 단언**으로 나눴다.
+반증 확인: 결함 2종(호출부를 `ref: q.price` 로 되돌리기 · `const cc = c` 로 축소)을 되살리면
+`G-D23`·`G-D25b` 가 **정확히 실패**한다.
+
+**드라이런(임시 `STOCK_ROOT`):** 비틱 지표로 8전략 × KOSPI/KOSDAQ →
+계획 가격 7종(`splits[0]`·`triggerPrice`·`min/maxPrice`·`stop`·`tp1`·`tp2`) **비틱 0건** · `apply-plan` 전건 통과.
+결합 드라이런 6케이스(상향·유지·`maxPrice` 초과·시가 결측·`LIMIT_ON_DIP` no-op)에서 계획 객체 불변.
+
+**⚠️ 기획자 판정 대기 2건 (코드 변경 없음 · 차단 아님):**
+1. **`BREAKOUT` 진입창이 `[ref, ref×1.01]` 로 좁다.** 터틀 배정 조건이 `prevClose >= high20 = ref` 인데,
+   전일 종가가 `high20` 대비 +1% 를 넘은 **강한 돌파는 그날 구조적으로 진입 불가**다. 게다가 컷 지점
+   (`risk.mjs` 의 `price > maxPrice → return null`)에 **로그가 없어** §14 M-11 의 체결 관측에 잡히지 않는다.
+   ⑤ 이전에는 `ref` 가 현재가라 없던 상태다.
+2. **LW 는 시가 갭이 약 +1% 를 넘으면 그날 전량 제외**된다(§8.3 규칙 4 · `T_real > maxPrice ⟺
+   open > 1.01·prevClose + 0.005·R`). **LW 가 가장 잘 작동하는 갭상승일이 곧 제외일**이다 —
+   §14 M-11 에 체결률과 함께 **skip 빈도**를 넣을지 판단이 필요하다.
+
+**⚠️ 범위 밖 수정 1건 — 직전 커밋(`29e5054`)이 회귀 실패를 안은 채 커밋됐다.**
+`test-supabase-mirror.mjs` 의 봉 수 단언이 리터럴 `250` 인데 `S3.1` 이 `PERIOD_PLAN.D.want` 를 251 로
+올렸다 → **그 시점부터 1건 실패 중**이었다. `want` 참조로 교체(421건 통과). 호출 수 `3` 은 제0원칙 축이라
+리터럴로 남겼다. **남는 교훈은 회귀 실적을 실행 로그로 확인하는 것뿐이다.**
+
 ### 스펙 ⑤ 일간 전략 — **`S3.1` 지표 공급 정정 완료 · 리뷰 2바퀴(차단 1 → 해소)** (2026-09-07)
 
 스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
@@ -107,49 +163,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 거래정지 봉은 **종가가 유지**되어 §7.9 를 통과하고 **20봉 평평은 `bbWidthRank126 === 1` 을 오히려 만든다**.
 리뷰어가 실측으로 재확인하고 기획자 판정을 수용했다.
 
-### 스펙 ⑤ 일간 전략 — **`S3` 전략 규칙 계층 + 배정 배선 완료 · 리뷰 차단 0** (2026-09-07 · `b88b101`)
-
-스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
-의 **7세션 중 3세션 종결** (`S1`·`S2`·`S3`). `S4`~`S7` 은 구현 0줄 — **아카이브로 옮기지 않았다.**
-**⑤ 의 본체**이지만 **매매 동작은 여전히 0줄 변경**이다 — `settings` 배열이 `default-*` 뿐이라
-`resolveActiveStrategies` 의 `list` 에 새 8행이 들어가지 않고, 따라서 `matchesCandidate` 가
-실운영에서 호출되지 않는다(리뷰어가 `seed-strategies.mjs:223·256` 실측으로 확인).
-
-**S3 산출물:**
-- **`engine/strategyRules.mjs` 신설** (219줄 · 순수 · import 0건) — §7 표 8전략을
-  `{ requiredIndicators, matchesCandidate, entryMode, triggerFrom, deriveLines, maxHoldingDays }` 로.
-  §7.9 공통 모멘텀 6조건은 **추세추종 6종에만** (평균회귀 2종은 자기 조건만 · `G-D18`).
-  fail-closed 는 `typeof number && isFinite` 하나로 통일 — `|| 0` 세탁 0건.
-  `triggerFrom`·`deriveLines`·`maxHoldingDays` 는 **정의만 · 호출부 0건**(S4·S5 소유).
-- `scripts/build-plan.mjs` — `assignByPriority` 에 `matchesCandidate(c, x.key)` **1줄**
-  (정원 → `strategyEligible` → 후보 조건 순서). 조건 불충족은 **앞 전략 정원을 소진하지 않는다.**
-  `strategyEligible` 0줄 변경 (④ 7회차 Z1 · 2인자 유지).
-- `scripts/seed-strategies.mjs` — `STRATEGIES` 에 §10.1 8행 **추가**. `default-*`·`core-monthly-factor`·
-  `SETTINGS_BASE`·`DEFAULT_STRATEGY_KEY` 는 손대지 않았다 (**삭제·전환은 S6**).
-- **`supabase/migrations/0018_daily_strategies.sql` 신설** — INSERT 1절 + `schema_version(18)` +
-  `notify pgrst`. **2·3절(settings UPDATE · `default-*` DELETE)은 없다** (S6 소유).
-- `scripts/test-gate.mjs` — 게이트 14건 (`G-D13`~`G-D22` · `G-D51`~`G-D53` · `G-D57`).
-  통과 **381건** (기준선 366 · +15). 회귀 0. 미러 421건·운영규칙 14건도 통과.
-
-**리뷰 (`code-reviewer`) — 차단 0 · 권고 6.** §7/§10.1 표 ↔ 코드/시딩/SQL 3곳 수동 대조 전건 일치.
-`G-D57` 방향을 3회차 값으로 **직접 재현**(`-4/6` 탈락 62.4% · `-4/7` 탈락 0% · 최소 R:R 1.655).
-권고 3건 반영(`x.key` 축 통일 · 배정 실패 사유 분리 · `maxHoldingDaysFor` 삭제),
-1건은 S2 소유(`chaikinOscPrev`), 2건은 S6 선결로 문서화.
-
-**⚠️ S6 선결 2건 (스펙 §11 S6 배정표 맨 앞에 못박았다):**
-1. **§9.4 지표 4필드 미공급** — `prevVolume`·`volAvg20`(§7.4) · **`sma5Prev`·`sma20Prev`(§7.8)** 가
-   `computeIndicators` 에 없다. S3 은 조건을 빼지 않고 fail-closed 로 뒀으므로
-   `bollinger-squeeze-breakout`·`golden-cross-align` 은 **현재 배정 0건**이다.
-   **`golden-cross-align` 은 §10.2 UPTREND 기본 배열 3번째**라 해소 없이 S6 을 출하하면
-   UPTREND 가 조용히 2전략으로 돈다. 해소 비용은 4필드 추가(KIS 호출 0 · 발명값 0).
-2. **`G-D13` 마지막 단언 재판정** — *"규칙 없는 전략 키 → `matchesCandidate` true"* fail-open 계약을
-   `default-uptrend` 픽스처로 잠갔다. S6 이 그 키를 지우면 **설계상 옳게 실패한다.**
-
-**⚠️ 사용자 확인 1건 (결함 아님 · 스펙 §7.1 에 남겼다):** 터틀 `prevClose >= high20` 의 `high20` 이
-t-1 봉을 포함해 사실상 `종가 == 당일 고가 == 20일 최고가` 를 요구한다(실측 충족률 **2.75%**).
-코드는 §7.1 문구 그대로다 — 좁히려는 의도가 맞는지만 확인이 필요하다.
-
-> **그 앞 (`S2` 지표 배선 `bfdccd7` · `S1` 지표 계층 `6224062` · 스펙 ⑤ 확정 `4902e8f` 등) 은**
+> **그 앞 (`S3` 전략 규칙 계층 `b88b101` · `S2` 지표 배선 `bfdccd7` · `S1` 지표 계층 `6224062` 등) 은**
 > [`archive/`](archive/) 와 `git log` 가 소유한다.
 
 

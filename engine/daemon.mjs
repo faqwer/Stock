@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { acquireAccountLock } from './accountLock.mjs'
 import { canOpenNewPosition, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
 import { runningRolloverPid } from './daemonPid.mjs'
+import { resolveIntradayTrigger } from './intradayTrigger.mjs'
 import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // 계좌 잠금 거부 메시지에 홀더의 데이터 루트를 싣는다 — 이 잠금이 존재하는 이유가
 // "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
@@ -479,6 +480,15 @@ let realizedPnlToday = 0 // 당일 실현손익 누계(원)
 const sellFailStreak = new Map() // ticker → { count, lastAt }
 const sellFailAlerted = new Set() // 중단 경보는 티커당 1회
 const stopLossUnarmedAlerted = new Set() // 손절 감시 없음 경보도 티커당 1회 (틱마다 쏘면 마비된다)
+// 장중 트리거 로그는 **종목·사유당 1회** (모든 틱에 발동하는 경로다). 티커만 키로 쓰면
+// 사유가 바뀌었을 때(산출 불가 → maxPrice 초과) 두 번째 사유가 조용히 묻힌다.
+// clear 지점은 없다 — 데몬은 매 거래일 재기동되므로 사실상 하루치다(위 세 Set 과 같은 관례).
+const triggerLogged = new Set()
+function logTriggerOnce(key, msg) {
+  if (triggerLogged.has(key)) return
+  triggerLogged.add(key)
+  log(msg)
+}
 const SELL_FAIL_MAX = 3
 // 상한 도달 후 이 시간이 지나면 1회 재시도를 허용한다. 영구 중단이면 30초짜리 일시 장애
 // (EGW00201·5xx·네트워크)로 그 종목의 손절이 당일 봉인된다 — 손절 상실이 예산 소모보다 비싸다.
@@ -642,7 +652,29 @@ async function tick() {
       //    비용 0. `?.` 는 필수다: 로드 실패(null)면 통과시킨다 — 정지 정보를 모르는 상태에서
       //    막으면 strategies.json 손상 하나가 그날 진입을 통째로 없앤다(그 방어는 §6.1 fallback).
       if (strategies?.[c.strategyKey]?.allow_new_entry === false) continue
-      const sig = evaluateEntry(c, q.price, portfolio, regimeParams)
+
+      // ⭐ **장중 트리거 해석** (스펙 ⑤ §8.3 · `order:`). LW 만 목표가가 **당일 시가**에
+      //   의존해 계획 단계(08:30)에 실제 값이 없다 — 나머지 7전략은 no-op 이다.
+      //   `q` 는 바로 위에서 받은 응답이라 **KIS 호출은 늘지 않는다.**
+      //   ⚠️ **계획 객체도 계획 파일도 고치지 않는다** — 얕은 사본 하나만 만들어 넘긴다.
+      const trig = resolveIntradayTrigger(c, q, c.strategyKey)
+      if (trig.skip) {
+        logTriggerOnce(`${c.ticker}|${trig.reason}`, `${c.ticker} 진입 제외 — ${trig.reason}`)
+        continue
+      }
+      const cc =
+        trig.triggerPrice === c.entry?.triggerPrice
+          ? c
+          : { ...c, entry: { ...c.entry, triggerPrice: trig.triggerPrice } }
+      // 상향은 **진입 문턱이 오른 것**이라 관측 대상이다. 미러는 계획값(`trigger_price`)을 밀므로
+      // 로그가 없으면 화면은 계획 트리거를, 데몬은 상향된 트리거를 보는 상태가 조용히 남는다.
+      if (cc !== c) {
+        logTriggerOnce(
+          `${c.ticker}|raised`,
+          `${c.ticker} 장중 트리거 상향 ${c.entry?.triggerPrice} → ${trig.triggerPrice} (화면·미러는 계획값을 보여준다)`,
+        )
+      }
+      const sig = evaluateEntry(cc, q.price, portfolio, regimeParams)
       if (!sig) continue
 
       try {

@@ -81,8 +81,12 @@ const defineRule = ({
   },
 })
 
-/** LW 의 레인지 계수 (§7.2). Larry Williams 원전 통상값. */
-const LW_K = 0.5
+/**
+ * LW 의 레인지 계수 (§7.2). Larry Williams 원전 통상값.
+ * `engine/intradayTrigger.mjs` 가 장중 실제 목표가를 잴 때 **같은 상수**를 쓴다 —
+ * ⛔ 사본을 만들지 마라(계획 추정치와 장중 실제치가 갈라진다).
+ */
+export const LW_K = 0.5
 
 /** RSI(2) 진입 임계 (§7.6). Connors 원전. **이하**이지 미만이 아니다. */
 const RSI2_ENTRY_MAX = 10

@@ -1417,7 +1417,14 @@ function fakeKis(counter) {
 const TODAY = new Date(Date.UTC(2026, 7, 19))
 const cD = { calls: [] }
 const seriesD = await fc.fetchSeries('005930', 'D', fakeKis(cD), { today: TODAY })
-eq('★★ 일봉은 창을 3번 나눠 250봉을 채운다', seriesD.length, 250)
+// ⚠️ 봉 수를 리터럴로 적지 마라 — 실운영 공급값(`PERIOD_PLAN.D.want`)을 참조한다.
+//    ⑤ S3.1 이 250 → 251 로 올렸을 때(ret250 = period + 1) 이 줄만 낡아 실패했다.
+//    호출 수 3 은 리터럴로 남긴다 — 그쪽은 제0원칙(KIS 호출 예산) 축이라 고정이 옳다.
+eq(
+  `★★ 일봉은 창을 ${fc.PERIOD_PLAN.D.maxCalls}번 나눠 ${fc.PERIOD_PLAN.D.want}봉을 채운다`,
+  seriesD.length,
+  fc.PERIOD_PLAN.D.want,
+)
 eq('호출 3회 (§1.2 표 — 종목당 일 3 + 주 1 + 월 1 = 5회)', cD.calls.length, 3)
 eq('★ 오래된 것부터 정렬해 반환한다', seriesD[0].date < seriesD[seriesD.length - 1].date, true)
 eq('마지막 봉이 오늘이다', seriesD[seriesD.length - 1].date, '20260819')
