@@ -92,6 +92,12 @@ const adWindowClean = (ind) => ind.adWindowFlat === false
 
 export const strategyRules = {
   // §7.1 터틀 — 20일 신고가 돌파 (System 1)
+  //
+  // ⚠️ **`ind.high20` 의 창은 `t-2 … t-21` 이다** (⑤ S3.1 · 6회차 판정 ①②). 원전 System 1 =
+  //    "판정일(t-1)을 제외한 직전 20일 최고가 돌파". 자르는 주체는 **소비자**
+  //    (`screen-candidates.mjs::computeIndicators` 가 `high20(candles.slice(0, -1))`)이고
+  //    `engine/indicators.mjs` 는 0줄이다. 여기 판정식·`triggerFrom` 은 **바뀌지 않았다** —
+  //    필드의 의미만 옮겨갔다. ⛔ `high20Prev` 같은 새 필드를 만들지 마라(6회차 판정 ③).
   'turtle-20d-breakout': defineRule({
     requiredIndicators: ['high20', ...MOMENTUM_INDICATORS],
     test: (ind) => ind.prevClose >= ind.high20 && momentumOk(ind),
@@ -118,15 +124,19 @@ export const strategyRules = {
 
   // §7.4 볼린저 스퀴즈 돌파
   //
-  // ⚠️ **`prevVolume`·`volAvg20` 은 현재 `screen-candidates.mjs::computeIndicators`(S2)가
-  //    싣지 않는 필드다** — §7.4 가 요구하는 거래량 동반 조건인데 §9.4 스키마에 빠져 있다.
-  //    그래서 이 전략은 **지금은 항상 fail-closed** 다(배정 0건). 조건을 빼면 검증되지 않은
-  //    진입이 열리므로 빼지 않는다 — 기획자 판정 대상으로 보고했다.
-  //    (기본 배열에 없는 전략이라 S6 출하 동작에는 영향이 없다 · §10.2)
+  // ⚠️ `prevVolume`·`volAvg20` 은 **⑤ S3.1 이 공급한다**(§9.4.1 확정 스키마). 그 전까지 이
+  //    전략은 영구 fail-closed 였다 — `G-D60`(키 집합 포함)·`G-D61` ⓕ 가 그 회귀를 잠근다.
+  //    `volAvg20` 창은 t-1 … t-20 이고 결측 `volume` 이 섞이면 `null` 이다(세탁 금지).
   'bollinger-squeeze-breakout': defineRule({
     requiredIndicators: ['bbUpper', 'bbWidthRank126', 'prevVolume', 'volAvg20', ...MOMENTUM_INDICATORS],
     // 스퀴즈 = 전일 밴드폭이 126일 **최저**(rank 1). 완화 계수를 넣으면 발명값이 된다.
-    test: (ind) => ind.bbWidthRank126 === 1 && ind.prevVolume >= ind.volAvg20 && momentumOk(ind),
+    // ⚠️ `volAvg20 > 0` 은 **공허참 차단**이다 (§7.4.1 · 7회차). 장기 거래정지 종목은 20봉 내내
+    //    `volume === 0` 이라 `0 >= 0` 이 참 — **거래량을 한 주도 확인하지 않고** 통과한다.
+    //    정지 봉은 종가가 유지되므로 §7.9 도 통과할 수 있고, 20봉이 평평하면 `bbWidthRank126 === 1`
+    //    이 오히려 잘 나온다. ⛔ `prevVolume > 0` 으로 대신하지 마라 — 원인은 **분모**(20봉 평균)다.
+    //    ⛔ `computeIndicators` 에서 `volAvg20 = 0` 을 `null` 로 접지 마라(조용한 변환 · 관측이 사라진다).
+    test: (ind) =>
+      ind.bbWidthRank126 === 1 && ind.volAvg20 > 0 && ind.prevVolume >= ind.volAvg20 && momentumOk(ind),
     entryMode: 'BREAKOUT',
     triggerFrom: (ind) => (fin(ind?.bbUpper) ? ind.bbUpper : null),
     // 반대편 밴드폭만큼 위. 돌파 방향이 위이므로 중심선은 손절 축이지 익절 축이 아니다.
@@ -164,11 +174,9 @@ export const strategyRules = {
 
   // §7.8 골든크로스 · 정배열
   //
-  // ⚠️ **`sma5Prev`·`sma20Prev`(t-2 이평)는 현재 S2 가 싣지 않는 필드다** — §7.8 이 요구하는
-  //    교차 판정(t-2 → t-1)인데 §9.4 스키마에 빠져 있다(MACD 는 `macdPrev` 로 그 축이 있다).
-  //    그래서 이 전략도 **지금은 항상 fail-closed** 다. 교차 항을 빼면 "이미 정배열인 종목"이
-  //    전부 통과해 진입 조건이 넓어지므로 빼지 않는다 — 기획자 판정 대상으로 보고했다.
-  //    ⚠️ 이 전략은 §10.2 UPTREND 기본 배열에 들어간다 → **S6 착수 전에 해소되어야 한다.**
+  // ⚠️ `sma5Prev`·`sma20Prev`(t-2 이평)는 **⑤ S3.1 이 공급한다**(§9.4.1). 그 전까지 이 전략도
+  //    영구 fail-closed 였고, 이 전략은 §10.2 UPTREND 기본 배열에 들어가므로 S6 선결이었다.
+  //    ⛔ 교차 항을 빼지 마라 — "이미 정배열인 종목" 이 전부 통과해 진입 조건이 넓어진다.
   'golden-cross-align': defineRule({
     requiredIndicators: ['sma5', 'sma20', 'sma60', 'sma5Prev', 'sma20Prev', 'prevHigh', ...MOMENTUM_INDICATORS],
     test: (ind) =>

@@ -73,7 +73,7 @@ import {
 } from './core-monthly.mjs'
 import { BAND_PCT, decideRegime, hysteresisInput, isPrevFresh, paramsFor } from './decide-regime.mjs'
 import { SETTINGS as SEED_SETTINGS, STRATEGIES as SEED_STRATEGIES } from './seed-strategies.mjs'
-import { fetchSeries, UNIVERSE_D_PLAN } from './fetch-candles.mjs'
+import { fetchSeries, PERIOD_PLAN, UNIVERSE_D_PLAN } from './fetch-candles.mjs'
 import {
   dailyLossExitSignals,
   evaluateEntry,
@@ -6286,6 +6286,19 @@ check('G-D6 ATR(20) · high20 · low10 — 이동평균 · 최근 창 · 당일 
   const candles10 = Array.from({ length: 10 }, (_, i) => ({ high: 100, low: 100 - i, close: 100 }))
   assert.equal(low10(candles10), 91) // 100, 99, ..., 91
   assert.equal(low10(new Array(9).fill({ high: 1, low: 1, close: 1 })), null)
+
+  // ⚠️ **함수는 스스로 자르지 않는다** (⑤ S3.1 · 6회차 판정 ②). 21봉을 주면 **뒤 20봉**
+  //    (= 마지막 봉을 **포함**)의 max 다 — 첫 봉이 빠질 뿐이다. 터틀의 `t-2 … t-21` 창은
+  //    소비자(`screen-candidates.mjs::computeIndicators`)가 `slice(0, -1)` 로 만든다(G-D17 ⓐ).
+  //    ⛔ 함수 본문에 slice 를 넣으면 저녁에 도는 `rollover-lines`(마지막 봉이 이미 t-1)가
+  //    t-2 를 보게 된다.
+  const candles21 = Array.from({ length: 21 }, (_, i) => ({ high: i + 1, low: -i, close: i }))
+  assert.equal(high20(candles21), 21, '마지막 봉(high=21)이 포함돼야 한다 — 함수가 자르면 20 이 나온다')
+  assert.equal(low10(candles21), -20, '마지막 봉(low=-20)이 포함돼야 한다 — 함수가 자르면 -19 가 나온다')
+  const indSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'indicators.mjs'), 'utf8')
+  const winBody = indSrc.slice(indSrc.indexOf('export function high20'), indSrc.indexOf('export function high50w'))
+  assert.ok(winBody.length > 0, 'high20~low10 본문을 찾지 못했다')
+  assert.doesNotMatch(winBody, /slice\s*\(/, 'high20·low10 본문에 slice 금지 — 자르기는 소비자 몫이다')
 })
 
 check('G-D7 high50w · ma200Slope · periodReturn — 봉 수 미달 시 null', () => {
@@ -6579,7 +6592,8 @@ await check('G-D9 250봉 창 3회 · 풀 60종목 → getCandles 정확히 180�
     const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
     assert.doesNotMatch(
       src,
-      /(?:const|let|var)\s+\w+\s*=\s*\{\s*want\s*:\s*250\s*,\s*windowDays/,
+      // ⚠️ 봉 수를 리터럴로 박지 마라 — `want` 는 개정된다(7회차 250 → 251). 잡는 것은 "별도 상수" 자체다.
+      /(?:const|let|var)\s+\w+\s*=\s*\{\s*want\s*:\s*\d+\s*,\s*windowDays/,
       '별도 창 상수를 만들지 마라 — PERIOD_PLAN.D 를 쓴다',
     )
     assert.match(src, /PERIOD_PLAN\.D\b/, 'PERIOD_PLAN.D 참조가 있어야 한다')
@@ -6860,10 +6874,52 @@ check('G-D16 지표 null 은 fail-closed — sma200 부재 → rsi2-pullback fal
   assert.equal(rule.matchesCandidate(dCand()), true, '대조군 — 값이 있으면 판정이 돈다')
 })
 
-check('G-D17 터틀 진입 조건 — prevClose >= high20 · §7.9 6조건 중 하나라도 거짓이면 false', () => {
+check('G-D17 터틀 진입 조건 + 창 경계 — high20 은 t-2 … t-21 (⑤ S3.1 · 6회차)', () => {
   const rule = strategyRules['turtle-20d-breakout']
-  assert.equal(rule.matchesCandidate(dCand({ high20: 10000 })), true, '같으면 true (이상)')
-  assert.equal(rule.matchesCandidate(dCand({ high20: 10001 })), false, '미달이면 false')
+
+  // 21봉 오름차순. 앞 20봉(t-2…t-21) 고가 최대 = **10000** · 마지막 봉(t-1) 고가 = **10100**.
+  //  ⚠️ 두 값이 다른 것이 이 게이트의 본체다 — 5회차 정의(창에 t-1 포함)는 10100 을 낸다.
+  const turtle21 = Array.from({ length: 21 }, (_, i) => {
+    const high = i < 20 ? 9810 + i * 10 : 10100 // i=19 → 10000 (앞 20봉 최대)
+    return {
+      date: `202608${String(i + 1).padStart(2, '0')}`,
+      open: high - 10,
+      high,
+      low: high - 20,
+      close: i < 20 ? high - 5 : 10050,
+      volume: 1000 + i,
+    }
+  })
+
+  // ⓐ 창 경계 — computeIndicators 를 직접 부른다
+  const ind = SCREEN.computeIndicators(turtle21, '20260907')
+  assert.equal(ind.high20, 10000, 'high20 은 t-1 봉을 포함하지 않는다 — 10100 이면 5회차 정의로 회귀한 것이다')
+  assert.equal(ind.prevHigh, 10100, '대조군 — 마지막 봉(t-1)의 고가')
+  assert.equal(ind.prevClose, 10050, '대조군 — 마지막 봉(t-1)의 종가')
+
+  // ⓑ 판정 — §7.9 6조건을 통과하는 픽스처에 위 두 값을 얹는다
+  assert.equal(
+    rule.matchesCandidate(dCand({ high20: ind.high20, prevClose: ind.prevClose })),
+    true,
+    '10050 >= 10000 → true',
+  )
+  // ⚠️ 옛 정의였다면 high20 = prevHigh = 10100 이고 10050 < 10100 이라 false 다.
+  //    ⓐ·ⓑ 가 함께 두 정의를 구분한다(§17 6회차 필수 확인 5).
+  assert.equal(
+    rule.matchesCandidate(dCand({ high20: ind.prevHigh, prevClose: ind.prevClose })),
+    false,
+    '5회차 정의(t-1 포함)라면 false — 이 단언이 옛 구현을 잡는다',
+  )
+
+  // ⓒ 미달
+  assert.equal(rule.matchesCandidate(dCand({ high20: 10000, prevClose: 9990 })), false, '9990 < 10000 → false')
+
+  // ⓓ triggerFrom 이 **같은 값**이다 — 한쪽만 옛 창으로 남으면 5회차의 이중 문턱이 되살아난다
+  assert.equal(rule.triggerFrom(ind), ind.high20, 'triggerFrom === high20')
+  assert.equal(rule.triggerFrom(ind), 10000)
+  assert.notEqual(rule.triggerFrom(ind), ind.prevHigh, 'triggerFrom 은 prevHigh(10100)가 아니다')
+
+  // ⓔ §7.9 6조건 중 하나라도 거짓이면 false
   const breaks = [
     { ret63: -0.01 },
     { ret126: -0.01 },
@@ -6875,6 +6931,15 @@ check('G-D17 터틀 진입 조건 — prevClose >= high20 · §7.9 6조건 중 �
   for (const b of breaks) {
     assert.equal(rule.matchesCandidate(dCand(b)), false, `§7.9 위반: ${JSON.stringify(b)}`)
   }
+
+  // ⓕ 봉 수 경계 — 자른 뒤 20봉이 있어야 값이 난다. **자르지 않는 구현은 20봉에서 값을 내 실패한다.**
+  assert.equal(
+    SCREEN.computeIndicators(turtle21.slice(0, 20), '20260907').high20,
+    null,
+    '20봉 → 자르면 19봉 → null (0 으로 메우지 않는다)',
+  )
+  assert.ok(Number.isFinite(ind.high20), '21봉이면 값이 있다')
+  assert.equal(rule.matchesCandidate(dCand({ high20: null })), false, 'high20 이 null 이면 fail-closed')
 })
 
 check('G-D18 §7.9 는 평균회귀 2종에 적용되지 않는다 (카탈로그 §2.0 경고 회귀)', () => {
@@ -6970,6 +7035,341 @@ check('G-D22 8행 시딩 정합 — seed-strategies ↔ 0018 · CHECK 제약 · 
   for (const k of ['default-uptrend', 'default-sideways', 'default-correction', 'core-monthly-factor']) {
     assert.ok(SEED_STRATEGIES[k], `${k} 는 S3 에서 그대로 남는다 (삭제는 S6)`)
   }
+})
+
+console.log('\n스펙 ⑤ S3.1 — 지표 공급 정정 (G-D60~G-D62 · 축 A~D)')
+
+check('G-D60 requiredIndicators ⊆ computeIndicators 키 집합 — 8전략 전부 (거짓 확신 방어)', () => {
+  // ⚠️ 키 집합 K 를 **하드코딩하지 마라.** computeIndicators 를 실제로 돌려 만든다 —
+  //    두 파일이 실제로 만나는 지점을 재는 것이 이 게이트의 전부다. 손으로 적은 목록은
+  //    다음 회차에 목록만 갱신되고 결함(배정 영구 0건)이 되살아난다.
+  // ⚠️ 길이도 리터럴로 적지 마라 — 실운영 공급값을 참조한다 (7회차 · `G-D62` ⓐ 와 같은 규약).
+  const ind = SCREEN.computeIndicators(
+    makeCandles(Array.from({ length: PERIOD_PLAN.D.want }, (_, i) => 100 + i)),
+    '20260907',
+  )
+  const K = new Set(Object.keys(ind))
+  const missing = []
+  for (const [key, rule] of Object.entries(strategyRules)) {
+    for (const k of rule.requiredIndicators) if (!K.has(k)) missing.push(`${key} → ${k}`)
+  }
+  assert.deepEqual(
+    missing,
+    [],
+    `computeIndicators 가 싣지 않는 지표가 있다 (그 전략은 배정 영구 0건): ${missing.join(' · ')}`,
+  )
+  assert.equal(Object.keys(strategyRules).length, 8, '8전략 전부가 검사 대상이어야 한다')
+  // §9.4.1 4필드가 실제로 K 에 있다 (S3.1 의 산출물)
+  for (const k of ['prevVolume', 'volAvg20', 'sma5Prev', 'sma20Prev']) {
+    assert.ok(K.has(k), `§9.4.1 4필드 누락: ${k}`)
+  }
+})
+
+check('G-D61 §9.4.1 4필드 계산 규약 (ⓐ~ⓕ)', () => {
+  // ⓐⓑ 거래량 — makeCandles 의 volume 은 1000 + i
+  const c250 = makeCandles(Array.from({ length: 250 }, (_, i) => 100 + i))
+  const ind250 = SCREEN.computeIndicators(c250, '20260907')
+  assert.equal(ind250.prevVolume, 1249, 'prevVolume = 마지막 봉(t-1)의 volume')
+  // 창은 t-1 … t-20 = volume 1230…1249 → 산술평균 (1230 + 1249) / 2
+  assert.equal(ind250.volAvg20, 1239.5, 'volAvg20 = 거래량 20봉 SMA (손계산 일치)')
+
+  // ⓑ 봉 20 미만 → null (prevVolume 은 살아 있다 — 요건이 다르다)
+  const ind19 = SCREEN.computeIndicators(makeCandles(Array.from({ length: 19 }, (_, i) => 100 + i)), '20260907')
+  assert.equal(ind19.volAvg20, null, '19봉 → volAvg20 null')
+  assert.equal(ind19.prevVolume, 1018, '19봉이라도 prevVolume 은 값')
+
+  // ⓑ 창 안에 유한 수치가 아닌 volume 이 하나라도 있으면 창째로 null (평균 오염 금지)
+  for (const bad of [null, undefined, NaN, '1500']) {
+    const dirty = c250.map((x, i) => (i === 240 ? { ...x, volume: bad } : x))
+    const r = SCREEN.computeIndicators(dirty, '20260907')
+    assert.equal(r.volAvg20, null, `창 안 volume=${String(bad)} → null (0 으로 세탁 금지)`)
+    assert.equal(r.prevVolume, 1249, '창 안 결측이므로 prevVolume 은 영향 없다')
+  }
+  // 창 **밖**(t-21 이전) 결측은 volAvg20 을 죽이지 않는다 — 대조군
+  const outside = c250.map((x, i) => (i === 100 ? { ...x, volume: null } : x))
+  assert.equal(SCREEN.computeIndicators(outside, '20260907').volAvg20, 1239.5, '창 밖 결측은 무관')
+  // 마지막 봉 volume 결측 → prevVolume null (0 이 아니다)
+  const noLastVol = c250.map((x, i) => (i === 249 ? { ...x, volume: null } : x))
+  assert.equal(
+    SCREEN.computeIndicators(noLastVol, '20260907').prevVolume,
+    null,
+    'prevVolume 은 null — 0 으로 접지 않는다',
+  )
+
+  // ⓑ 소스 grep — `|| 0` 세탁 금지 (주석 줄은 제외한다)
+  const scCode = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
+    .split('\n')
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
+    .join('\n')
+  assert.doesNotMatch(scCode, /\|\|\s*0\b/, '`|| 0` 세탁 금지 — 결측은 명시 분기로 null 을 낸다')
+  assert.doesNotMatch(scCode, /Number\s*\([^)]*\)\s*\|\|\s*0/, '`Number(v) || 0` 세탁 금지')
+
+  // ⓒ sma5Prev·sma20Prev 는 t-2 기준 — 마지막 봉 종가가 극단값이어도 영향을 받지 않는다
+  const ex = SCREEN.computeIndicators(makeCandles([...Array.from({ length: 20 }, () => 100), 300]), '20260907')
+  assert.equal(ex.sma20Prev, 100, 'sma20Prev 는 t-2 기준 — 마지막 봉 300 의 영향을 받지 않는다')
+  assert.equal(ex.sma5Prev, 100, 'sma5Prev 도 t-2 기준')
+  assert.equal(ex.sma20, 110, '대조군 — sma20 은 t-1 기준이라 300 의 영향을 받는다 (2200/20)')
+  assert.equal(ex.sma5, 140, '대조군 — sma5 도 영향을 받는다 (700/5)')
+
+  // ⓓ sma5·sma20·sma60·sma200 은 t-1 기준 그대로 (자르지 않는다 · 회귀)
+  //    close = i 인 250봉: 마지막 창의 산술평균이 손계산과 일치해야 한다.
+  const asc = SCREEN.computeIndicators(makeCandles(Array.from({ length: 250 }, (_, i) => i)), '20260907')
+  assert.equal(asc.sma5, 247, 'sma5 = mean(245..249)')
+  assert.equal(asc.sma20, 239.5, 'sma20 = mean(230..249)')
+  assert.equal(asc.sma60, 219.5, 'sma60 = mean(190..249)')
+  assert.equal(asc.sma200, 149.5, 'sma200 = mean(50..249)')
+  assert.equal(asc.sma5Prev, 246, 'sma5Prev = mean(244..248) — 한 칸 앞')
+  assert.equal(asc.sma20Prev, 238.5, 'sma20Prev = mean(229..248) — 한 칸 앞')
+
+  // ⓔ 봉 수 경계 — 원배열 6 미만 / 21 미만이면 각각 null
+  const nBars = (n) => SCREEN.computeIndicators(makeCandles(Array.from({ length: n }, (_, i) => 100 + i)), '20260907')
+  assert.ok(Number.isFinite(nBars(6).sma5Prev), '6봉 → sma5Prev 값')
+  assert.equal(nBars(5).sma5Prev, null, '5봉 → sma5Prev null')
+  assert.ok(Number.isFinite(nBars(21).sma20Prev), '21봉 → sma20Prev 값')
+  assert.equal(nBars(20).sma20Prev, null, '20봉 → sma20Prev null')
+
+  // ⓕ **7회차 삭제.** `matchesCandidate` 통과 단언은 `G-D62` 가 소유한다.
+  //    ⚠️ 여기 있던 260봉 픽스처는 **실운영에 존재할 수 없는 봉 수**였다(공급 상한은
+  //    `PERIOD_PLAN.D.want`). 주석이 *"ret250 이 251봉을 요구하므로 250봉으로는 부족하다"* 라고
+  //    사실을 관측하고도 그 봉 수로 우회해, **실운영에서는 여전히 배정 0건인데 게이트가 초록**
+  //    이었다. ⛔ 이 게이트에 통과 단언을 되살리지 마라 — 이 게이트는 4필드의 **계산 규약**만
+  //    소유한다. 값이 실제로 판정을 통과시키는가는 `G-D62`(실운영 봉 수)가 잰다.
+
+  // ⓖ `volAvg20 === 0` 은 `null` 이 아니다 — 0(관측값)과 결측을 가른다 (§7.4.1 · 7회차 신설)
+  const halted = c250.map((x) => ({ ...x, volume: 0 }))
+  const indHalted = SCREEN.computeIndicators(halted, '20260907')
+  assert.equal(indHalted.volAvg20, 0, 'volAvg20 === 0 — ⛔ null 로 접지 마라(조용한 변환 · 관측이 사라진다)')
+  assert.equal(indHalted.prevVolume, 0, 'prevVolume === 0 — 0 은 실제로 관측된 값이다')
+  assert.notEqual(indHalted.volAvg20, null)
+  // 거르는 자리는 **규칙 계층 하나**다 (§7.4.1) — 공허참 차단의 실제 단언은 `G-D62` ⓔ 가 갖는다.
+})
+
+// ---------------------------------------------------------------------------
+// G-D62 — 값 축의 끝 (⑤ 7회차 신설)
+//
+// ⚠️ **이 게이트의 존재 이유:** 6회차까지 `computeIndicators → matchesCandidate` 를 **끝까지**
+//    통과시키는 게이트가 한 건도 없었다. `dInd`(하드코딩 지표)를 얹는 게이트만 있었고, 그래서
+//    공급(250봉) < 요구(251봉 · `ret250` = `period + 1`)이라 **추세추종 6전략이 실운영에서 배정
+//    영구 0건**인 상태를 아무도 못 잡았다. 여기는 **실운영과 같은 봉 수**로 그 축을 잰다.
+// ---------------------------------------------------------------------------
+
+/** 실운영 공급 봉 수. ⛔ 리터럴로 적지 마라 — `PERIOD_PLAN.D.want` 하나가 소유한다. */
+const D_WANT = PERIOD_PLAN.D.want
+
+/** 봉 하나. 종가가 고가 쪽에 붙어 A/D 가 **매집**으로 잡힌다 (CLV = +0.5 · §7.3). */
+const gBar = (c, over = {}) => ({
+  date: '20260101',
+  open: c,
+  high: c + 1,
+  low: c - 3,
+  close: c,
+  volume: 100000,
+  ...over,
+})
+
+/**
+ * 픽스처 빌더 — ⓐ 계약을 **런타임으로** 강제한다.
+ *
+ * ⛔ `PERIOD_PLAN.D.want` 보다 긴 배열은 실운영에 존재할 수 없다(`fetchSeries` 가 `.slice(-want)`).
+ *    6회차가 정확히 그 봉 수(260)로 우회해 초록을 만들었다 — 그래서 grep 이 아니라 **던진다.**
+ *    짧은 쪽은 실재한다(수집 실패·신규 상장)이라 허용한다.
+ */
+const gFix = (closes, { tail = {}, each = () => ({}) } = {}) => {
+  if (closes.length > D_WANT) {
+    throw new Error(
+      `픽스처 ${closes.length}봉 > PERIOD_PLAN.D.want(${D_WANT}) — 실운영에 존재할 수 없는 봉 수다`,
+    )
+  }
+  return closes.map((c, i) => gBar(c, { ...each(i, closes.length, c), ...(i === closes.length - 1 ? tail : {}) }))
+}
+
+/** ⓑ 후보의 지표는 **`computeIndicators` 반환 객체 그대로**다. ⛔ `dInd` 를 얹지 않는다. */
+const gInd = (candles) => SCREEN.computeIndicators(candles, '20260907')
+const gMatch = (key, candles) =>
+  strategyRules[key].matchesCandidate({ ticker: '000002', name: 'G-D62', indicators: gInd(candles) })
+
+/** 단조 상승 종가. §7.9 6조건·MACD·A/D 가 전부 성립하는 기준 시나리오. */
+const gUp = (n) => Array.from({ length: n }, (_, i) => 100 + i)
+/** 상승 → 19봉 하락(t-2 역배열·MACD 데드크로스) → 마지막 봉 급등(t-1 교차). */
+const gCross = (n, jump) => {
+  const c = gUp(n - 20)
+  const top = c[c.length - 1]
+  for (let i = 1; i <= 19; i += 1) c.push(top - i * 2)
+  c.push(top + jump)
+  return c
+}
+/** 상승 → 마지막 4봉 연속 하락. Wilder RSI(2) 가 10 이하로 내려간다. */
+const gRsi = (n) => {
+  const c = gUp(n - 4)
+  const top = c[c.length - 1]
+  for (let i = 1; i <= 4; i += 1) c.push(top - i)
+  return c
+}
+/** 마지막 봉에 깊은 아래꼬리 — 밴드 하단 이탈 후 종가 복귀(§7.5). */
+const gDeepWick = (n) => ({ tail: { low: 100 + n - 1 - 100 } })
+
+check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 통과 (ⓐ~ⓗ)', () => {
+  // >>> G-D62 BODY START
+  // ⓐ 픽스처 봉 수 = PERIOD_PLAN.D.want. 초과 픽스처는 만들 수 없다(런타임 차단).
+  assert.throws(
+    () => gFix(gUp(D_WANT + 1)),
+    /실운영에 존재할 수 없는 봉 수/,
+    'want 보다 긴 픽스처는 만들 수 없어야 한다 — 6회차가 정확히 이 방식으로 우회했다',
+  )
+  const up = gFix(gUp(D_WANT))
+  const indUp = gInd(up)
+  assert.equal(indUp.bars, D_WANT, `픽스처는 실운영 공급 봉 수여야 한다 (want=${D_WANT})`)
+
+  // ⓒ 8전략의 requiredIndicators 가 전부 유한 수치다 (= hasAllIndicators 통과).
+  //    하나라도 유한하지 않으면 그 전략은 실운영에서 배정 영구 0건이다.
+  const notFinite = []
+  for (const [key, rule] of Object.entries(strategyRules)) {
+    for (const k of rule.requiredIndicators) {
+      const v = indUp[k]
+      if (!(typeof v === 'number' && Number.isFinite(v))) notFinite.push(`${key} → ${k} = ${String(v)}`)
+    }
+  }
+  assert.deepEqual(
+    notFinite,
+    [],
+    `bars=${indUp.bars} 에서 유한하지 않은 지표가 있다 — 그 전략은 실운영 배정 영구 0건이다: ${notFinite.join(' · ')}`,
+  )
+
+  // ⓓ 8전략 각각 true 인 픽스처가 존재한다 — 지표는 전부 computeIndicators 산출값이다.
+  const cross = gFix(gCross(D_WANT, 80))
+  const lowRev = gFix(gUp(D_WANT), gDeepWick(D_WANT))
+  const rsiPull = gFix(gRsi(D_WANT))
+  const passing = {
+    'turtle-20d-breakout': up,
+    'volatility-breakout-lw': up,
+    'bollinger-squeeze-breakout': up,
+    'chaikin-ad-line': up,
+    'macd-cross': cross,
+    'golden-cross-align': cross,
+    'bollinger-lower-reversion': lowRev,
+    'rsi2-pullback': rsiPull,
+  }
+  assert.deepEqual(
+    Object.keys(passing).sort(),
+    Object.keys(strategyRules).sort(),
+    '8전략 전부에 통과 픽스처가 있어야 한다',
+  )
+  for (const [key, c] of Object.entries(passing)) {
+    assert.equal(gMatch(key, c), true, `${key} 가 실운영 봉 수(${D_WANT})에서 통과해야 한다`)
+  }
+
+  // ⓔ 대칭 — 조건 한 항을 깨면 false. 무조건 참인 판정이 아님을 보인다.
+  const haltedVol = gFix(gUp(D_WANT), { each: (i, n) => (i >= n - 20 ? { volume: 0 } : {}) })
+  const noJump = gFix(gCross(D_WANT, -40))
+  const lastClose = 100 + D_WANT - 1
+  const failing = [
+    // 터틀 — 전일 종가를 20일 창 최고가 아래로
+    ['turtle-20d-breakout', gFix([...gUp(D_WANT - 1), lastClose - 5])],
+    // LW — 레인지 0 (전일 고가 === 전일 저가)
+    ['volatility-breakout-lw', gFix(gUp(D_WANT), { tail: { high: lastClose, low: lastClose } })],
+    // 스퀴즈 — §7.4.1 공허참: 20봉 전부 거래정지(0) 라 분모가 0 이다
+    ['bollinger-squeeze-breakout', haltedVol],
+    // 스퀴즈 — 전일 거래량이 20일 평균 미만
+    ['bollinger-squeeze-breakout', gFix(gUp(D_WANT), { tail: { volume: 1 } })],
+    // 볼린저 복귀 — 아래꼬리가 없다(밴드 하단을 이탈하지 않았다)
+    ['bollinger-lower-reversion', up],
+    // RSI2 — 상승 일변도라 RSI(2) = 100
+    ['rsi2-pullback', up],
+    // MACD·골든크로스 — 마지막 봉 급등이 없어 교차가 일어나지 않는다
+    ['macd-cross', noJump],
+    ['golden-cross-align', noJump],
+    // 차이킨 — 종가가 저가 쪽에 붙어 분산(A/D 하락)
+    ['chaikin-ad-line', gFix(gUp(D_WANT), { each: (i, n, c) => ({ high: c + 3, low: c - 1 }) })],
+  ]
+  for (const [key, c] of failing) {
+    assert.equal(gMatch(key, c), false, `${key} — 조건 한 항을 깬 픽스처는 false 여야 한다`)
+  }
+  // ⚠️ 공허참 차단 대조군 — `volAvg20 > 0` 이 없는 구현은 `0 >= 0` 이 참이라 여기서 실패한다.
+  const indHalted = gInd(haltedVol)
+  assert.equal(indHalted.volAvg20, 0, '거래정지 픽스처의 분모는 0 이다 (null 이 아니다 · G-D61 ⓖ)')
+  assert.equal(indHalted.bbWidthRank126, 1, '평평한 20봉이라 스퀴즈 조건 자체는 성립한다 — 막는 것은 분모다')
+
+  // ⓕ 공급 ≥ 요구 불변식 (§16 불변식 19). N* 는 **탐색으로 구한다** — 상수로 적으면 지표가
+  //    추가될 때 그 상수만 낡고 결함이 되살아난다(이 게이트의 존재 이유가 정확히 그것이다).
+  let nStar = null
+  for (let n = 1; n <= D_WANT && nStar === null; n += 1) {
+    const ind = gInd(gFix(gUp(n)))
+    let ok = true
+    for (const rule of Object.values(strategyRules)) {
+      for (const k of rule.requiredIndicators) {
+        const v = ind[k]
+        if (!(typeof v === 'number' && Number.isFinite(v))) {
+          ok = false
+          break
+        }
+      }
+      if (!ok) break
+    }
+    if (ok) nStar = n
+  }
+  assert.ok(
+    nStar !== null,
+    `요구 봉 수 N* 를 PERIOD_PLAN.D.want(${D_WANT}) 안에서 찾지 못했다 — 공급 < 요구다(§16 불변식 19). ` +
+      '8전략 중 일부가 실운영 배정 영구 0건이다. `PERIOD_PLAN.D.want` 를 올려라.',
+  )
+  assert.ok(D_WANT >= nStar, `공급 < 요구: PERIOD_PLAN.D.want(${D_WANT}) < N*(${nStar})`)
+
+  // ⓖ 회귀 대조 — 개정 전 공급(250)으로 되돌리면 깨진다. 여기가 초록이면 want 가 되돌아간 것이다.
+  const prevSupply = 250 // ⚠️ 7회차 **이전** 공급값. 회귀 대조 전용 리터럴이다 — 픽스처 기본값으로 쓰지 마라.
+  assert.ok(prevSupply < D_WANT, `개정 전 공급(${prevSupply})은 현재 want(${D_WANT})보다 작아야 한다`)
+  const indPrev = gInd(gFix(gUp(prevSupply)))
+  assert.equal(indPrev.ret250, null, `${prevSupply}봉에서는 12개월 수익률이 null 이다 (periodReturn 은 period + 1 봉을 요구한다)`)
+  for (const key of D_TREND_KEYS) {
+    assert.equal(
+      gMatch(key, gFix(gUp(prevSupply))),
+      false,
+      `${key} 는 ${prevSupply}봉에서 false 여야 한다 — 이것이 6회차 차단의 재현 케이스다`,
+    )
+  }
+  // 평균회귀 2종은 §7.9 를 보지 않으므로 개정 전 공급에서도 true 가 가능하다 (G-D18 축과 정합)
+  assert.equal(gMatch('bollinger-lower-reversion', gFix(gUp(prevSupply), gDeepWick(prevSupply))), true)
+  assert.equal(gMatch('rsi2-pullback', gFix(gRsi(prevSupply))), true)
+
+  // ⓗ 호출 수 불변 근거를 함께 잠근다 (§5.3). 창을 넓히면 그 논증이 깨진다.
+  assert.equal(PERIOD_PLAN.D.windowDays, 150, 'windowDays 를 늘리면 §5.3 호출 수 불변 논증이 깨진다')
+  assert.equal(PERIOD_PLAN.D.maxCalls, 3, 'maxCalls 3 불변')
+  // ⚠️ **want 는 요청값이지 도달 가능값이 아니다** (S3.1 2차 리뷰 권고 1).
+  //    ⓕ 는 N* 를 want 와만 비교하므로 want 를 실제 수확 상한 위로 올려도 초록이 된다 —
+  //    그러면 게이트는 통과하는데 실운영은 봉이 모자라 조용히 배정 0건이다(7회차 차단과 같은 종류).
+  //    KIS 는 한 창에 100건까지 준다(engine/kis/quote.mjs) → 도달 가능 상한 = maxCalls × 100.
+  const D_REACHABLE = PERIOD_PLAN.D.maxCalls * 100
+  assert.ok(
+    D_WANT <= D_REACHABLE,
+    `PERIOD_PLAN.D.want(${D_WANT}) 가 도달 가능 상한(maxCalls ${PERIOD_PLAN.D.maxCalls} × 100건 = ${D_REACHABLE})을 넘는다 ` +
+      '— 요청해도 그만큼 오지 않는다. maxCalls 를 함께 올리거나(제0원칙: KIS 호출 증가 = 사용자 승인) want 를 낮춰라.',
+  )
+  assert.deepEqual(
+    UNIVERSE_D_PLAN,
+    { want: 100, windowDays: 150, maxCalls: 1 },
+    '유니버스 경량 창은 ③ 소유 — ⑤ 가 건드리지 않는다',
+  )
+
+  // ⓑ 자기 검사 — 이 게이트 본문에 하드코딩 지표가 없다 (6회차 우회 재발 방지)
+  const selfSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'test-gate.mjs'), 'utf8')
+  const bStart = selfSrc.indexOf('// >>> G-D62 BODY START')
+  const bEnd = selfSrc.indexOf('// <<< G-D62 BODY END')
+  assert.ok(bStart > 0 && bEnd > bStart, 'G-D62 본문 경계 주석을 지우지 마라')
+  const body = selfSrc.slice(bStart, bEnd)
+  assert.doesNotMatch(body, /\bdInd\b/, 'dInd(하드코딩 지표)를 얹지 마라 — 후보 지표는 computeIndicators 산출물이어야 한다')
+  for (const k of Object.keys(indUp)) {
+    assert.doesNotMatch(body, new RegExp(`\\b${k}\\s*:`), `지표 키 리터럴 할당 금지 — ${k} 를 손으로 적지 마라`)
+  }
+  assert.ok(body.includes('PERIOD_PLAN.D.want'), '픽스처 길이는 PERIOD_PLAN.D.want 를 참조해야 한다')
+  // ⛔ 본문의 **모든 수치 리터럴이 want 이하**여야 한다 — 6회차는 want 를 넘는 봉 수를 손으로
+  //    적어 우회했다. 그 방향을 소스 수준에서도 닫는다(런타임 차단은 gFix 가 이미 한다).
+  const literals = (body.match(/[0-9]+/g) ?? []).map(Number)
+  const tooLong = literals.filter((n) => n > D_WANT)
+  assert.deepEqual(
+    tooLong,
+    [],
+    `본문 수치 리터럴이 PERIOD_PLAN.D.want(${D_WANT}) 를 넘는다 — 실운영에 존재할 수 없는 봉 수다: ${tooLong.join(', ')}`,
+  )
+  // <<< G-D62 BODY END
 })
 
 console.log('\n스펙 ⑤ S3 — 차이킨 A/D 전략 (G-D51~G-D53)')

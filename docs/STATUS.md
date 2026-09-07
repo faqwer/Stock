@@ -65,7 +65,49 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ⑤ 일간 전략 — **`S3` 전략 규칙 계층 + 배정 배선 완료 · 리뷰 차단 0** (2026-09-07)
+### 스펙 ⑤ 일간 전략 — **`S3.1` 지표 공급 정정 완료 · 리뷰 2바퀴(차단 1 → 해소)** (2026-09-07)
+
+스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
+의 **8세션 중 4세션 종결** (`S1`·`S2`·`S3`·`S3.1`). `S4`~`S7` 은 구현 0줄.
+**매매 동작 0줄 변경** · **KIS 호출 증감 0회/일**(7회차 실측 확정 · 제0원칙 대상 아님).
+
+**⚠️ 이 세션이 잡은 것 — 추세추종 6전략이 실운영에서 영구 배정 0건이었다.**
+`periodReturn(closes, 250)` 이 **251봉**을 요구하는데(`indicators.mjs:343` `period + 1`)
+공급은 **250봉 하드 상한**이었다(`fetch-candles.mjs` `want: 250` → `.slice(-250)`).
+→ `ret250` 이 **항상 `null`** → §7.9 공통 모멘텀이 fail-closed →
+`turtle`·`lw`·`squeeze`·`macd`·`golden-cross`·`chaikin` **6전략 전부 0건**.
+**§10.2 UPTREND 기본 배열 3개가 전부 추세추종**이라 그대로 S6 을 냈으면 **UPTREND 신규 진입이 0** 이었다.
+**리뷰 6바퀴가 못 잡은 직접 원인은 §5.1 필요 봉 수 표에 `ret250` 행이 아예 없었던 것**이다
+(기획자가 표기 오류 3건·누락 4행을 함께 정정했다).
+
+**산출물 (파일 4개):**
+- `scripts/screen-candidates.mjs::computeIndicators` — `high20(candles.slice(0, -1))`(창 `t-2 … t-21` ·
+  §7.1 원전 정합) + **4필드 신설** `prevVolume`·`volAvg20`·`sma5Prev`·`sma20Prev`.
+  ⚠️ **두 종류 slice** — `high20` 은 `candles`, `sma*Prev` 는 `closes` 를 자른다. `low10`·`sma5/20/60/200` 은 **자르지 않는다**.
+- `scripts/fetch-candles.mjs` — `PERIOD_PLAN.D.want` **250 → 251** (한 글자 · 축 C).
+  ⛔ `windowDays: 150`·`maxCalls: 3` 은 **호출 수 불변 논증의 전제**다.
+- `engine/strategyRules.mjs` — 스퀴즈 `test` 에 **`volAvg20 > 0`** 한 항(축 D). 나머지는 주석뿐.
+  **공허참 차단** — 20봉 전부 거래정지면 `0 >= 0` 이 참이라 **거래량 확인 없이 통과**했다.
+- `scripts/test-gate.mjs` — `G-D17` 재작성 · `G-D6` 보강 · **`G-D60`·`G-D61`·`G-D62` 신설/개정**.
+  통과 **384건**(기준선 381 · +3). 회귀 0.
+
+**⭐ `G-D62` — 이 세션의 핵심.** *"실운영 봉 수에서 `computeIndicators → matchesCandidate` 가
+끝까지 통과하는가"* 를 잰다. 이전에는 **그 축을 재는 게이트가 하나도 없어서** 하드코딩 픽스처가
+초록을 찍는 동안 실운영은 0건이었다.
+- 픽스처 봉 수 > `PERIOD_PLAN.D.want` 면 빌더가 **런타임 throw**(grep 아님) + 본문 수치 리터럴 전수 검사
+- `N*`(요구 최소 봉 수)를 **상수가 아니라 탐색**으로 구한다 → **여유 0(`N* = want = 251`)이
+  실운영 침묵이 아니라 게이트 실패로 드러난다**
+- **`want <= maxCalls × 100`**(KIS 창당 상한) — 2차 리뷰 권고 반영. 없으면 `want = 400` 에서도
+  전건 통과했다(요청값과 도달 가능값의 혼동 · 같은 종류의 조용한 0건)
+
+**리뷰 (`code-reviewer`) 2바퀴:** 1차 **차단 1**(위) → 기획자 판정(7회차) → 재작업 → 2차 **차단 0 · 권고 2**
+(1건 반영 · 1건은 의도적 회피에만 열려 기록). 뮤테이션 **13건**(개발자 8 · 리뷰어 5 재현) 전부 게이트가 잡았고,
+`want` 되돌리기·`want = 400`·260봉 픽스처 재현 3종이 포함된다.
+⚠️ **리뷰어 1차 판단이 뒤집힌 건 1건** — `volAvg20 === 0` 공허참을 *"도달 불가"* 로 봤으나,
+거래정지 봉은 **종가가 유지**되어 §7.9 를 통과하고 **20봉 평평은 `bbWidthRank126 === 1` 을 오히려 만든다**.
+리뷰어가 실측으로 재확인하고 기획자 판정을 수용했다.
+
+### 스펙 ⑤ 일간 전략 — **`S3` 전략 규칙 계층 + 배정 배선 완료 · 리뷰 차단 0** (2026-09-07 · `b88b101`)
 
 스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
 의 **7세션 중 3세션 종결** (`S1`·`S2`·`S3`). `S4`~`S7` 은 구현 0줄 — **아카이브로 옮기지 않았다.**
@@ -107,33 +149,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 t-1 봉을 포함해 사실상 `종가 == 당일 고가 == 20일 최고가` 를 요구한다(실측 충족률 **2.75%**).
 코드는 §7.1 문구 그대로다 — 좁히려는 의도가 맞는지만 확인이 필요하다.
 
-### 스펙 ⑤ 일간 전략 — **`S2` 지표 배선 완료 · 리뷰 차단 0** (2026-09-06 · `bfdccd7`)
-
-스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
-의 **7세션 중 2세션 종결** (`S1`·`S2`). 나머지 `S3`~`S7` 은 구현 0줄 — **아카이브로 옮기지 않았다.**
-
-**S2 산출물 (매매 동작 변경 0줄 · `filterByRegime`·`scoreForRegime` 본체 불변):**
-- `scripts/screen-candidates.mjs` — `enrich` 를 `engine/indicators.mjs` 기반으로 재작성.
-  창을 100봉 1회 → **250봉 3회** 로 확대 (`fetch-candles.mjs::PERIOD_PLAN.D` + `fetchSeries` 재사용 ·
-  새 상수 0). 종목당 KIS 호출 3회 (풀 60종목 → 180회). 후보에 §9.4 `indicators` 블록 탑재
-  (`bars`·`sma5/20/50/60/200`·`rsi2`·`bollinger`·`bbWidthRank126`·`macd`·`macdPrev`·`macdSignalPrev`·
-  `atr`·`high20`·`low10`·`high50w`·`ma200Slope`·기간수익률 3종·`chaikinOsc`·`chaikinOscPrev`·`adFlatBars`).
-  **부분 실패 내성** — 3회 중 일부 실패해도 종목 유지, 받은 만큼 계산, 미달 지표만 `null`.
-- `scripts/build-plan.mjs` — 후보의 `indicators` 를 `plan.candidates[].indicators` 로 통과 (2줄).
-- **데몬 상호배제** — `screen-candidates.mjs` 초입에 `acquireBuildPlanLock()` 배선 (`daemonPid` 판독
-  사본 0 · `engine/daemonPid.mjs` 하나만 import). GUI 자동 START 는 `AUTO_START_DEFER_REASON` 으로
-  09:00 까지 20초 간격 재시도. stale 은 자동 무시 (이 축 fail-closed = 오답).
-- `scripts/test-gate.mjs` — S2 게이트 5개 (`G-D9`~`G-D12` + `G-D59`). 통과 **366건** (기준선 361 · +5).
-  회귀 0.
-
-**리뷰 (`code-reviewer`) — 2바퀴:** 1차 차단 0 · 권고 5 (CONDITIONAL PASS) → 정리 2건
-(DOWNTREND 분기를 `main()` 안으로 이동 · `chaikinOscPrev` 탑재) → 2차 **PASS** (권고 0 · 차단 0).
-남은 nit 3건 (`fetchCandlesResilient` 네이밍·예산 문구 하드코딩·build-plan 주석) 은 S3 로 이월.
-
-**⚠️ 실측 미검증 — §14 M-10 소유:** 선발 225초 + `build-plan`·`apply-plan` 이 08:30 → 09:00 안에
-끝나는지 실측은 아직. `acquireBuildPlanLock` 이 겹침을 막고, M-10 이 총 여유를 본다 (다른 축).
-
-> **그 앞 (`S1` 지표 계층 `6224062` · 스펙 ⑤ 확정 `4902e8f` · `Z-2` 종결 `80321e9` 등) 은**
+> **그 앞 (`S2` 지표 배선 `bfdccd7` · `S1` 지표 계층 `6224062` · 스펙 ⑤ 확정 `4902e8f` 등) 은**
 > [`archive/`](archive/) 와 `git log` 가 소유한다.
 
 

@@ -139,6 +139,9 @@ async function volumeRank(marketKey, kis, token) {
 // enrich — 종목당 250봉 3회 · `engine/indicators.mjs` 로 §9.4 블록 계산 (⑤ S2)
 // ---------------------------------------------------------------------------
 
+/** 유한 수치인가. 문자열 `"1000"` 은 false — 조용한 변환을 만들지 않는다 (§9.4.1 · G-D61 ⓑ). */
+const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v)
+
 /**
  * 마지막 원소가 t-1 인 오름차순 캔들 배열에서 §9.4 지표 블록을 계산한다.
  *
@@ -148,6 +151,14 @@ async function volumeRank(marketKey, kis, token) {
  *   가장 최근 봉이 t-1(어제 종가) 이라 자연 정합.
  * ★ **봉 수 미달은 `null`** (G-D11) — `bars` 로 일괄 게이트를 걸지 않는다. RSI2(4봉)까지도
  *   같이 죽이면 §5.3 마지막 경고를 밟는다.
+ *
+ * ⚠️ **이 함수 안에서 `slice(0, -1)` 이 두 종류로 돈다 — 대상 배열이 다르다** (⑤ S3.1 · §9.4.1).
+ *   · `high20` → **`candles`** 를 자른다 (봉 객체 배열)
+ *   · `sma5Prev`·`sma20Prev` → **`closes`** 를 자른다 (종가 숫자 배열)
+ *   둘 다 "마지막(t-1) 원소를 뗀다" 는 같은 뜻이지만 배열이 다르므로 섞지 마라.
+ *   ⛔ **`sma5`·`sma20`·`sma60`·`sma200`·`low10` 은 자르지 않는다** — t-1 기준이 그것들의 계약이다
+ *   (§7.8 은 `sma5 > sma20`(t-1) 과 `sma5Prev <= sma20Prev`(t-2) 를 **함께** 본다).
+ *   ⛔ 배열을 `reverse()` 하지 마라 — 입력이 오름차순이라 두 번 뒤집으면 t-1 대신 가장 오래된 봉이 떨어진다.
  */
 function computeIndicators(candles, asOf) {
   const bars = candles.length
@@ -161,6 +172,11 @@ function computeIndicators(candles, asOf) {
     m?.signalSeries && m.signalSeries.length >= 2 ? m.signalSeries[m.signalSeries.length - 2] : null
   const co = chaikinOscFromCandles(candles)
   const last = candles[candles.length - 1] ?? null
+  // 거래량 20봉 SMA (§7.4 · §9.4.1). 창은 **t-1 … t-20** — 여기는 자르지 않는다.
+  // ⛔ `Number(v) || 0` 세탁 금지 — 결측 volume 하나가 평균을 거짓으로 만들면 뒤의 거래량
+  //    동반 조건이 통째로 무의미해진다. 창에 유한 수치가 아닌 값이 하나라도 있으면 창째로 null.
+  const volWindow = candles.slice(-20).map((c) => c.volume)
+  const volAvg20 = volWindow.length === 20 && volWindow.every(isFiniteNum) ? sma(volWindow, 20) : null
   return {
     asOf,
     bars,
@@ -168,11 +184,20 @@ function computeIndicators(candles, asOf) {
     //    "봉이 30 미만" 인 케이스라 flatBars 관측 대상이 아직 아니다 — 0 이 아니라 null.
     adFlatBars: co ? co.adFlatBars : null,
     // §7.9 · S3 · S4 가 소비
-    high20: high20(candles),
+    // ⚠️ **터틀 진입 창은 `t-2 … t-21`** 이다 (⑤ S3.1 · 6회차 · §7.1 원전 System 1 =
+    //    "판정일을 제외한 직전 20일 최고가 돌파"). 그래서 여기서 마지막 봉(t-1)을 떼고 넘긴다.
+    //    ⛔ `engine/indicators.mjs::high20` 이 스스로 자르게 만들지 마라 — 저녁에 도는
+    //    `rollover-lines` 는 마지막 봉이 이미 t-1 이라 함수가 자르면 t-2 를 본다.
+    high20: high20(candles.slice(0, -1)),
+    // ⚠️ **`low10` 은 자르지 않는다** (6회차 판정 ⑤). 창 규약은 "판정이 적용되는 날의 직전 N봉"
+    //    인데 low10 은 **오늘(t) 진입분의 손절 후보**라 `t-1 … t-10` 이 맞다 — 이미 원전과 정합이다.
     low10: low10(candles),
     prevHigh: last ? last.high : null,
     prevLow: last ? last.low : null,
     prevClose: last ? last.close : null,
+    // 전일 거래량 (§7.4 · §9.4.1). 유한 수치가 아니면 null — 0 으로 접지 않는다.
+    prevVolume: last && isFiniteNum(last.volume) ? last.volume : null,
+    volAvg20,
     // 볼린저 밴드 (§7.4·§7.5)
     bbUpper: b ? b.upper : null,
     bbMiddle: b ? b.middle : null,
@@ -180,11 +205,15 @@ function computeIndicators(candles, asOf) {
     bbWidthRank126: bbWidthRank126(closes),
     // RSI2 (§7.6)
     rsi2: rsi(closes, 2),
-    // 이평선 (§7.8 골든크로스·§7.9)
+    // 이평선 (§7.8 골든크로스·§7.9) — **t-1 기준. 자르지 않는다.**
     sma5: sma(closes, 5),
     sma20: sma(closes, 20),
     sma60: sma(closes, 60),
     sma200: sma(closes, 200),
+    // t-2 기준 이평 (§7.8 · §9.4.1) — 교차 판정에 5일선·20일선 **둘 다** 필요하다.
+    //  자르는 대상은 `closes` 다(위 `high20` 의 `candles` 와 섞지 마라).
+    sma5Prev: sma(closes.slice(0, -1), 5),
+    sma20Prev: sma(closes.slice(0, -1), 20),
     // MACD (§7.7)
     macd: m ? m.macd : null,
     macdSignal: m ? m.signal : null,
