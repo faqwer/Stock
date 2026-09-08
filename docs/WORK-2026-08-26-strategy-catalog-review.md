@@ -9,7 +9,7 @@
 
 > **⚠️ 이 문서보다 스펙이 이긴다 (2026-09-04).** §6 이 분해한 5단계가 전부 스펙이 됐고,
 > **②③④ 는 종결**([`archive/`](archive/)) · **⑤ 는 확정 후 구현 대기**
-> ([`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md) · `4902e8f`).
+> ([`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](archive/WORK-2026-09-04-strategy-engine-05-daily-strategies.md) · `4902e8f`).
 > 검수의 판단이 스펙과 어긋나면 **스펙이 SSOT** 다 — 실제로 ⑤ 가 이 문서를 세 곳에서 뒤집었다:
 > **①은 별도 스펙이 아니라 ⑤ 의 `S1` 로 흡수**됐고 · **ORB 는 사용자 판정으로 적용 제외**이며 ·
 > **§2.2 LW 의 "장 마감 청산" 은 오기**였다(원전은 익일 시가 · 우리 `eodExit` 이 이미 그것이다).

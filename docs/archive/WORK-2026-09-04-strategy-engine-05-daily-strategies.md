@@ -1,7 +1,9 @@
 # 스펙 ⑤ — 일간 전략 (지표 계층 흡수 · 전략 8행 · 장중 트리거 · 전략별 청산선 파생 · `default-*` 삭제)
 
-**상태:** ✅ **확정 (11회차) · `S1`~`S5` 완료 · `S6` 구현 중(리뷰 차단 1건 → 11회차가 스펙으로 해소) · 사용자 확정 대기 0건 · 기획자 판정 대기 0건**
-**착수 가능 범위:** **`S6`~`S7`** (다음 세션 = `S6` 재작업 + `default-*` 삭제 · ⚠️ **여기서 처음 매매 동작이 바뀐다**)
+**상태:** ✅ **종결 (2026-09-08 · `S1`~`S7` 8세션 전부 · 11회차 · 게이트 429)** — 구현 `ca338ca` · 이 문서는 **아카이브**다.
+**착수 가능 범위:** **없다.** 전진 관측 2건만 살아 있다 — `M-11`(터틀 `maxPrice` 컷 로그 · `G-D63` 이 심었다) ·
+`M-12`(파생 채택률 · `rolloverChanges` 로그). 둘 다 **실운영 데이터가 쌓인 뒤** §14 에서 다시 본다.
+⛔ **이 문서를 근거로 새 구현을 시작하지 마라** — 다음 작업은 [`../WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) 에서 고른다.
 ⭐ **11회차 (2026-09-08) — `S6` 리뷰 차단의 원인은 코드가 아니라 §9.2 ↔ §9.3.2 ↔ §10 의 상호 모순이었다.**
 **사용자 확정: 로컬 `state/strategies.json` 에서도 `default-*` 3키를 지운다**(*"지금은 아직 다른 사용자가 없거든"*) →
 **§9.2 표 2행 반전 · 규칙 11·12 신설(§9.2.1) · §9.3.2 재작성(이행=규칙 12 / 방어=미러 가드) · 불변식 22.**
@@ -465,7 +467,7 @@ max(§5.1 의 모든 "최소 봉 수") ≤ PERIOD_PLAN.D.want
 
 **범위 재계산:** 7항목 − ORB + 차이킨 A/D Line = **7항목** · **전략 행 8** (볼린저 2변형 포함 · 1회차와 같은 수).
 
-**함께 개정한 문서:** [`docs/TradingStrategy.md`](TradingStrategy.md) —
+**함께 개정한 문서:** [`docs/TradingStrategy.md`](../TradingStrategy.md) —
 §2.2 청산 정정 · §2.3 ORB 적용 제외 · **§2.8 차이킨 A/D Line 신설**(기존 §2.8 보류 목록은 §2.9 로 이동) ·
 §3.1 · §4-2 "당일 청산 메커니즘 없음" 전제 철회.
 
@@ -475,12 +477,12 @@ max(§5.1 의 모든 "최소 봉 수") ≤ PERIOD_PLAN.D.want
 
 | 문서 | ⑤ 가 받는 것 |
 |---|---|
-| [`docs/TradingStrategy.md`](TradingStrategy.md) | **카탈로그** §2.1~§2.7 (구현 스펙 아님) · §0 제약 6개 · §3 4국면 배정 |
-| [`docs/WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) | §2.4 구현 가능 목록 · §2.2 F-1·F-2 함정 · §3 B-1·B-2·B-4·B-5 · §6 5단계 분해 |
-| [`archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md) | ② 코어/새틀라이트 · `capitalPlan` · 국면 단위 노출 상한의 자리 |
-| [`archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) | ③ `core-monthly-factor` 상수 · `holdingDays > 5` 코어 예외 · §9 배율 |
-| [`archive/WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](archive/WORK-2026-08-30-strategy-engine-04-multi-strategy.md) | ④ **⑤ 가 올라탈 계약** — §5.2 `resolveActiveStrategies` · §7.2 `strategyEligible`/`assignByPriority` + **⑤ 확장 지점** · §4B 백필 규약 · §12 불변식 |
-| [`docs/WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) | "후보 ⑤ 선결 — `default-*` 3종 삭제" 절 (⑤ 가 소유) |
+| [`docs/TradingStrategy.md`](../TradingStrategy.md) | **카탈로그** §2.1~§2.7 (구현 스펙 아님) · §0 제약 6개 · §3 4국면 배정 |
+| [`docs/WORK-2026-08-26-strategy-catalog-review.md`](../WORK-2026-08-26-strategy-catalog-review.md) | §2.4 구현 가능 목록 · §2.2 F-1·F-2 함정 · §3 B-1·B-2·B-4·B-5 · §6 5단계 분해 |
+| [`archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](WORK-2026-08-26-strategy-engine-02-capital-structure.md) | ② 코어/새틀라이트 · `capitalPlan` · 국면 단위 노출 상한의 자리 |
+| [`archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) | ③ `core-monthly-factor` 상수 · `holdingDays > 5` 코어 예외 · §9 배율 |
+| [`archive/WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md) | ④ **⑤ 가 올라탈 계약** — §5.2 `resolveActiveStrategies` · §7.2 `strategyEligible`/`assignByPriority` + **⑤ 확장 지점** · §4B 백필 규약 · §12 불변식 |
+| [`docs/WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) | "후보 ⑤ 선결 — `default-*` 3종 삭제" 절 (⑤ 가 소유) |
 | `docs/ARCHITECTURE.md` | §4.2 계획 스키마 · §4.3 포지션 · §6.1 판정 우선순위 · §6.3 장 마감 정책 · §6.4 라인 재배치 |
 | `CLAUDE.md` | 제0원칙(비용) · 제1원칙(토큰) · 운영규칙 1·2·3·4 |
 

@@ -65,10 +65,14 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 스펙 ⑤ 일간 전략 — **`S6` 전환 + 옛 기본 전략 3종 삭제 — ⚠️ 여기서 매매 동작이 바뀐다** (2026-09-08)
+### 스펙 ⑤ 일간 전략 — **종결 (`S1`~`S7` 8세션 전부) · ⚠️ `S6` 에서 매매 동작이 바뀌었다** (2026-09-08)
 
-스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
-의 **8세션 중 7세션 종결** (`S1`~`S6`). 남은 것은 `S7`(문서 정리·아카이브)뿐이다.
+스펙은 [`archive/WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](archive/WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
+로 이관했다(11회차). **전략 엔진 5단계 트랙 ①~⑤ 가 전부 닫혔다** — ① 지표 계층은 ⑤ `S1` 이
+흡수했다. 구현은 `ca338ca`(`S6`) · 문서 정리는 `S7`.
+
+> **다음 작업은 백로그에서 고른다** — 진행 중인 스펙이 없다.
+> 전진 관측 2건(`M-11` 터틀 컷 로그 · `M-12` 파생 채택률)은 아카이브 스펙 §14 가 소유한다.
 
 **⚠️ `S1`~`S5` 는 각 세션 끝에서 매매 동작이 0줄 바뀌었다. `S6` 이 그 봉인을 연다** —
 `settings` 가 ⑤ 신규 8행을 가리키게 되고, 그때부터 `entryMode`·장중 트리거·청산선 파생·
@@ -212,7 +216,7 @@ GUI 가 `core-monthly-factor` 에만 배지를 달고 나머지 9종을 구분 �
 
 ### 스펙 ⑤ 일간 전략 — **`S5` 청산선 파생 + 보유기간 상한 완료 · 리뷰 4바퀴(차단 1→1→1→0)** (2026-09-08)
 
-스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
+스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](archive/WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
 의 **8세션 중 6세션 종결** (`S1`·`S2`·`S3`·`S3.1`·`S4`·`S5`). `S6`~`S7` 은 구현 0줄.
 **매매 동작 0줄 변경** — `default-*` 에는 `deriveLines` 도 `maxHoldingDays` 도 없다. **KIS 호출 증감 0.**
 
