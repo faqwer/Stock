@@ -130,6 +130,20 @@
   border-color: var(--tone-caution-border);
 }
 
+/* 출처 — 기본 제공(설치 시딩) vs 사용자 정의(손편집으로 더한 것).
+   ⚠️ `--space-*` 토큰은 이 트리에 없다. rem 직접 값이 컨벤션이다(CLAUDE.md). */
+.badgeBuiltin {
+  background: transparent;
+  color: var(--color-text-muted);
+  border-color: var(--color-border);
+}
+
+.badgeCustom {
+  background: var(--tone-caution-bg);
+  color: var(--tone-caution-fg);
+  border-color: var(--tone-caution-border);
+}
+
 .badgeMapped {
   background: var(--color-accent-soft-bg);
   color: var(--color-accent);

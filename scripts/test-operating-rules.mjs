@@ -60,12 +60,12 @@ const strategy = (key, over = {}) => ({
 
 const SETTINGS = {
   id: 1,
-  uptrend_strategy_key: 'default-uptrend',
-  sideways_strategy_key: 'default-sideways',
-  correction_strategy_key: 'default-correction',
+  uptrend_strategy_key: 'turtle-20d-breakout',
+  sideways_strategy_key: 'rsi2-pullback',
+  correction_strategy_key: 'bollinger-lower-reversion',
   updated_at: '2026-08-24T00:00:00Z',
 }
-const LIST = [strategy('default-uptrend'), strategy('default-sideways'), strategy('default-correction')]
+const LIST = [strategy('turtle-20d-breakout'), strategy('rsi2-pullback'), strategy('bollinger-lower-reversion')]
 
 let n = 0
 const check = (name, fn) => {
@@ -97,19 +97,19 @@ check('A2 데이터가 아예 없어도 4행 · 하락장은 여전히 no-entry'
 check('B 매핑된 전략이 파라미터와 함께 붙는다', () => {
   const rows = buildRuleRows(SETTINGS, LIST, null, false)
   assert.equal(rows[0].body.kind, 'strategy')
-  assert.equal(rows[0].body.strategy.strategy_key, 'default-uptrend')
-  assert.equal(rows[1].body.strategy.strategy_key, 'default-sideways')
-  assert.equal(rows[2].body.strategy.strategy_key, 'default-correction')
+  assert.equal(rows[0].body.strategy.strategy_key, 'turtle-20d-breakout')
+  assert.equal(rows[1].body.strategy.strategy_key, 'rsi2-pullback')
+  assert.equal(rows[2].body.strategy.strategy_key, 'bollinger-lower-reversion')
 })
 
 // C. 활성 강조는 **하트비트 키**로만 결정된다(국면에서 유도하지 않는다 · §2).
 check('C 하트비트 키와 같은 행만 isActive', () => {
-  const rows = buildRuleRows(SETTINGS, LIST, 'default-sideways', false)
+  const rows = buildRuleRows(SETTINGS, LIST, 'rsi2-pullback', false)
   assert.deepEqual(rows.map((r) => r.isActive), [false, true, false, false])
 })
 
 check('C2 stale 하트비트면 강조를 전부 접는다', () => {
-  const rows = buildRuleRows(SETTINGS, LIST, 'default-sideways', true)
+  const rows = buildRuleRows(SETTINGS, LIST, 'rsi2-pullback', true)
   assert.deepEqual(rows.map((r) => r.isActive), [false, false, false, false])
 })
 
@@ -119,8 +119,8 @@ check('C3 활성 키가 null 이면(하락장·매핑 실패) 아무 행도 강�
 })
 
 check('C4 두 국면이 같은 전략을 가리키면 두 행 모두 강조된다', () => {
-  const shared = { ...SETTINGS, sideways_strategy_key: 'default-uptrend' }
-  const rows = buildRuleRows(shared, LIST, 'default-uptrend', false)
+  const shared = { ...SETTINGS, sideways_strategy_key: 'turtle-20d-breakout' }
+  const rows = buildRuleRows(shared, LIST, 'turtle-20d-breakout', false)
   assert.deepEqual(rows.map((r) => r.isActive), [true, true, false, false])
 })
 
@@ -132,15 +132,15 @@ check('C5 하락장 행은 어떤 키가 와도 강조되지 않는다', () => {
 
 // D. 결함 상태 — 화면이 그대로 말한다.
 check('D 매핑 키가 strategies 에 없으면 missing + 키를 보존한다', () => {
-  const rows = buildRuleRows(SETTINGS, [strategy('default-uptrend')], null, false)
+  const rows = buildRuleRows(SETTINGS, [strategy('turtle-20d-breakout')], null, false)
   assert.equal(rows[1].body.kind, 'missing')
-  assert.equal(rows[1].body.key, 'default-sideways')
+  assert.equal(rows[1].body.key, 'rsi2-pullback')
 })
 
 check('D2 missing 이어도 하트비트가 그 키를 가리키면 강조는 유지된다', () => {
   // 데몬은 그 키를 쓰고 있다고 말하는데 전략 행이 없는 상태다 — 강조를 지우면
   // "지금 쓰이는 전략이 사라졌다"는 사실이 화면에서 약해진다.
-  const rows = buildRuleRows(SETTINGS, [strategy('default-uptrend')], 'default-sideways', false)
+  const rows = buildRuleRows(SETTINGS, [strategy('turtle-20d-breakout')], 'rsi2-pullback', false)
   assert.equal(rows[1].body.kind, 'missing')
   assert.equal(rows[1].isActive, true)
 })
@@ -156,7 +156,7 @@ check('D4 매핑 컬럼이 null 이어도 unmapped (missing 으로 새지 않는
 })
 
 check('E active=false 전략은 isDisabled 로 표기하되 파라미터는 그대로 편다', () => {
-  const list = [strategy('default-uptrend', { active: false }), ...LIST.slice(1)]
+  const list = [strategy('turtle-20d-breakout', { active: false }), ...LIST.slice(1)]
   const rows = buildRuleRows(SETTINGS, list, null, false)
   assert.equal(rows[0].isDisabled, true)
   assert.equal(rows[0].body.kind, 'strategy')
@@ -164,7 +164,7 @@ check('E active=false 전략은 isDisabled 로 표기하되 파라미터는 그�
 })
 
 check('F take_profit_2_pct = null 이 0 으로 접히지 않는다', () => {
-  const list = [strategy('default-uptrend', { take_profit_2_pct: null }), ...LIST.slice(1)]
+  const list = [strategy('turtle-20d-breakout', { take_profit_2_pct: null }), ...LIST.slice(1)]
   const rows = buildRuleRows(SETTINGS, list, null, false)
   assert.equal(rows[0].body.strategy.take_profit_2_pct, null)
 })

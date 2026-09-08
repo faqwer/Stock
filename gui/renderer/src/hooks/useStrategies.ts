@@ -62,6 +62,12 @@ export interface StrategiesState {
   strategiesUpdatedAt: string | null
   mapping: Mapping | null
   mappingUpdatedAt: string | null
+  /**
+   * 설치와 함께 심어지는 전략 키(`scripts/seed-strategies.mjs::STRATEGIES`) — main 이 채운다.
+   * **`null` 이면 목록을 못 읽은 것이고, 그때 화면은 배지를 아예 숨긴다** — 모르는 것을
+   * "사용자 정의" 로 단정하면 거짓 표시가 된다. ⛔ 렌더러에 키를 하드코딩하지 마라.
+   */
+  builtinKeys: string[] | null
 }
 
 interface SaveResult {

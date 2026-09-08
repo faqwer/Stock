@@ -31,48 +31,6 @@ import {
 
 // §③-1 표. 마이그레이션 0006 시딩과 동일. `trailing_stop_pct` 는 시딩 시점 계산된 명시값.
 export const STRATEGIES = {
-  'default-uptrend': {
-    strategy_key: 'default-uptrend',
-    display_name: '기본 상승장 전략',
-    max_positions: 5,
-    position_size_pct: 15,
-    stop_loss_pct: -4.0,
-    take_profit_1_pct: 6.0,
-    take_profit_2_pct: 12.0,
-    trailing_stop_pct: 3.0,
-    max_daily_loss_pct: -5.0,
-    allow_new_entry: true,
-    allowed_regimes: ['UPTREND'],
-    active: true,
-  },
-  'default-sideways': {
-    strategy_key: 'default-sideways',
-    display_name: '기본 횡보장 전략',
-    max_positions: 3,
-    position_size_pct: 10,
-    stop_loss_pct: -3.0,
-    take_profit_1_pct: 4.0,
-    take_profit_2_pct: 8.0,
-    trailing_stop_pct: 2.25,
-    max_daily_loss_pct: -5.0,
-    allow_new_entry: true,
-    allowed_regimes: ['SIDEWAYS'],
-    active: true,
-  },
-  'default-correction': {
-    strategy_key: 'default-correction',
-    display_name: '기본 조정장 전략',
-    max_positions: 2,
-    position_size_pct: 8,
-    stop_loss_pct: -2.5,
-    take_profit_1_pct: 3.0,
-    take_profit_2_pct: 6.0,
-    trailing_stop_pct: 1.875,
-    max_daily_loss_pct: -5.0,
-    allow_new_entry: true,
-    allowed_regimes: ['CORRECTION'],
-    active: true,
-  },
   // ③ 소유 상수 — GUI 편집 대상 아님. `apply-plan` §8.2 FK 검증이 코어 후보를 통과시키려면
   // 이 상수의 실체가 반드시 있어야 한다(없으면 코어 편성 전부 exit 1).
   // 값은 마이그레이션 0017 시딩과 정확히 일치해야 한다 — 갈라지면 로컬 SSOT 와 Supabase 미러가
@@ -102,8 +60,10 @@ export const STRATEGIES = {
   //  · `take_profit_2_pct = tp1 × 2` · `trailing_stop_pct = |stop| × 0.75`.
   //  · `max_daily_loss_pct` 는 포트폴리오 단위 지표라 전 전략 동일하다.
   //
-  // ⛔ `orb-opening-range` 는 만들지 않는다 (§4.3 사용자 판정) — 실체가 있으면 GUI 에서 켤 수 있다.
-  // ⛔ `default-*` 3종 삭제는 S6 이 소유한다. 여기서 지우지 마라.
+  // ⛔ ORB(오프닝 레인지) 전략 행은 만들지 않는다 (§4.3 사용자 판정) — 실체가 있으면 사용자가
+  //    GUI 에서 켤 수 있다. **키 문자열조차 남기지 않는다** (`G-D46` 이 리포 전역을 grep 한다).
+  // ⛔ 옛 기본 전략 3종은 S6 이 지웠다(마이그레이션 0018 3절). **되살리지 마라** —
+  //    `ensureLocalSeed` 가 매 부팅에 부활시켜 진입 조건 없는 전략이 다시 매매에 든다.
   // ---------------------------------------------------------------------------
   'turtle-20d-breakout': {
     strategy_key: 'turtle-20d-breakout',
@@ -219,12 +179,36 @@ export const STRATEGIES = {
   },
 }
 
+/**
+ * 국면 접두사 → **신규 설치 기본 배열** (⑤ §10.2 표 · 순서 = 우선순위).
+ *
+ * ⚠️ 마이그레이션 `0018` 2절과 **정확히 같아야 한다** (`G-D43`) — 갈라지면 로컬 SSOT(데몬이
+ *    읽는 값)와 Supabase(웹이 보는 값)가 다른 매핑을 갖는다.
+ * ④ 실효 부등식(`Σ 앞 n-1 전략 정원 < 국면 상한`)을 만족한다: UPTREND 2+2=4 < 5 ·
+ * SIDEWAYS 2 < 3 · CORRECTION 원소 1개. **⛔ 원소를 더하려면 정원·상한을 함께 본다** —
+ * 부등식이 깨지면 뒤쪽 전략이 배정돼도 `allocateCandidates` 가 전부 잘라낸다.
+ * ⛔ 국면 상한(5/3/2)을 올리는 것은 노출 증가라 사용자 승인 사항이다.
+ */
+const DEFAULT_STRATEGY_KEYS = {
+  uptrend: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'],
+  sideways: ['rsi2-pullback', 'bollinger-lower-reversion'],
+  correction: ['rsi2-pullback'],
+}
+
+/**
+ * 국면 접두사 → 옛 단수 키의 시딩 기본값. **각 배열의 첫 원소다** — 두 곳에 값을 적으면
+ * 갈라진다. 단수 키는 ④ 가 남긴 폐기 유예 필드이고 데몬은 배열만 읽는다(미러만 push 한다).
+ */
+const DEFAULT_STRATEGY_KEY = Object.fromEntries(
+  Object.entries(DEFAULT_STRATEGY_KEYS).map(([p, keys]) => [p, keys[0]]),
+)
+
 // §③-4 표. DOWNTREND 컬럼 없음 (C-3).
 const SETTINGS_BASE = {
   id: 1,
-  uptrend_strategy_key: 'default-uptrend',
-  sideways_strategy_key: 'default-sideways',
-  correction_strategy_key: 'default-correction',
+  uptrend_strategy_key: DEFAULT_STRATEGY_KEY.uptrend,
+  sideways_strategy_key: DEFAULT_STRATEGY_KEY.sideways,
+  correction_strategy_key: DEFAULT_STRATEGY_KEY.correction,
   // 스펙 ② §9-A — 코어/새틀라이트 몫. **기본값 0 은 안전장치다**: 0+0 은 "미설정" 이고
   // 계획 편성이 전 자금을 새틀라이트로 돌린다(현행 동작). 시딩이 자동으로 자금 배분을
   // 바꾸지 않는다. GUI 편집 화면은 ④ 의 몫이라, 그전에는 이 파일을 직접 고친다.
@@ -233,19 +217,15 @@ const SETTINGS_BASE = {
   satellite_pct: 0,
 }
 
-/** 국면 접두사 → 배열 승계에 쓸 옛 단수 키의 시딩 기본값. */
-const DEFAULT_STRATEGY_KEY = {
-  uptrend: 'default-uptrend',
-  sideways: 'default-sideways',
-  correction: 'default-correction',
-}
-
 /**
  * ④ §4.1 복수 shape 의 9필드 기본값 (배열 3 · `_max_positions` 3 · `_exposure_pct` 3).
  *
- *  - **배열은 그 파일의 옛 단수 키를 승계한다** — `0017` 마이그레이션 절차 2
- *    (`coalesce(..., array[<regime>_strategy_key])`) 와 같은 규칙이다. 사용자가 단수 키를
- *    바꿔 놨는데 시딩 기본으로 되돌리면 그 편집이 사라진다.
+ *  - **기존 파일(승계 경로): 그 파일의 옛 단수 키 하나로 배열을 만든다** — `0017`
+ *    마이그레이션 절차 2(`coalesce(..., array[<regime>_strategy_key])`)와 같은 규칙이다.
+ *    사용자가 단수 키를 바꿔 놨는데 시딩 기본으로 되돌리면 그 편집이 사라진다
+ *    (④ `G-N29` · ⑤ `G-D46b` 가 잠근 계약 — **⛔ 여기서 §10.2 기본 배열을 얹지 마라**).
+ *  - **신규 설치(단수 키 부재): ⑤ §10.2 기본 배열을 그대로 심는다** — 국면당 2~3전략.
+ *    승계할 편집이 없는 자리라 출하 기본값이 그대로 간다(`G-D43`).
  *  - **수치 기본값은 `loadSettings::intOrKeep` 의 부재 승계와 같은 상수를 import 해서 쓴다**
  *    (④ §4.2 · 승계 규칙 이중화 금지). 여기는 파일에 **물리적으로 심는** 자리이고
  *    `loadSettings` 는 **읽을 때** 부재를 승계하는 자리다 — 두 값이 갈라지면 안 된다.
@@ -254,19 +234,24 @@ const DEFAULT_STRATEGY_KEY = {
  */
 function multiShapeDefaults(prev) {
   const out = {}
-  for (const p of Object.keys(DEFAULT_STRATEGY_KEY)) {
+  for (const p of Object.keys(DEFAULT_STRATEGY_KEYS)) {
     const legacy = prev[`${p}_strategy_key`]
-    out[`${p}_strategy_keys`] = [
-      typeof legacy === 'string' && legacy ? legacy : DEFAULT_STRATEGY_KEY[p],
-    ]
+    out[`${p}_strategy_keys`] =
+      typeof legacy === 'string' && legacy ? [legacy] : [...DEFAULT_STRATEGY_KEYS[p]]
     out[`${p}_max_positions`] = MAX_POSITIONS_DEFAULT[p]
     out[`${p}_exposure_pct`] = EXPOSURE_PCT_DEFAULT
   }
   return out
 }
 
-/** 신규 설치가 처음부터 ④ shape 이 되게 한다 (단수 컬럼 + 자금 몫 + 복수 9필드 · §4.1). */
-export const SETTINGS = { ...SETTINGS_BASE, ...multiShapeDefaults(SETTINGS_BASE) }
+/**
+ * 신규 설치가 처음부터 ④ shape 이 되게 한다 (단수 컬럼 + 자금 몫 + 복수 9필드 · §4.1).
+ *
+ * ⚠️ `multiShapeDefaults(SETTINGS_BASE)` 가 아니라 **`{}`** 를 넘긴다 — `SETTINGS_BASE` 에는
+ *    단수 키가 있어서 승계 분기를 타고 배열이 원소 1개로 접힌다. 여기는 승계할 사용자 편집이
+ *    없는 **신규 설치 자리**이므로 §10.2 기본 배열(2~3전략)이 맞다.
+ */
+export const SETTINGS = { ...SETTINGS_BASE, ...multiShapeDefaults({}) }
 
 /**
  * `defaults` 중 `target` 에 **물리적으로 없는 키만** 채운다. 존재하는 키는 값이 무엇이든
@@ -287,6 +272,118 @@ function fillMissing(target, defaults) {
 }
 
 /**
+ * ④ §4B.1 **규칙 10 (⑤ 신설)** — `<regime>_strategy_keys` 배열에서 `STRATEGIES` 상수에 없는
+ * 키를 **제거한다**.
+ *
+ * 왜 필요한가: ⑤ 가 `default-*` 3종을 지웠는데 기존 설치의 `settings` 배열은 그 키를 계속
+ * 가리킨다. 그대로 두면 `resolveActiveStrategies` 가 매 tick warning 을 내고 fail-closed 로
+ * 접힌다(신규 진입 0). 사용자가 GUI 에서 새 전략을 고르면 정상 복귀한다.
+ *
+ *  - **제거만 한다. 추가하지도 치환하지도 않는다.** 빈 배열이 되어도 채우지 않는다 —
+ *    사용자가 고르지 않은 전략으로 매매를 시작하는 것이 더 나쁘다(그때는 §9.3.1 대로
+ *    "활성 전략 0" warning → 카톡 1건 + 신규 진입 정지).
+ *  - ⭐ **판정 기준은 `known`(규칙 11 을 태운 뒤의 *로컬 전략 맵*)에 그 키가 있는가 하나**다.
+ *    ⛔ **`STRATEGIES` 상수로 재지 마라** — 그것은 술어 필터이고 **사용자 정의 전략을
+ *    매 부팅 지운다.** 재현: 사용자가 GUI 에서 `my-custom` 을 배정(picker 는 파일 맵으로
+ *    옵션을 만들고 `validateMapping` 도 파일 맵으로 검증한다 · `strategyFile.ts:310`) →
+ *    다음 부팅에 규칙 10 이 제거 → 그 국면 배열이 `[]` → **신규 진입 0** → 다시 골라도
+ *    또 지워진다(영구 루프 · 편집이 파일에서 소실된다). 유효성의 원천은 **파일 맵 하나**여야
+ *    한다 — `resolveActiveStrategies`(`engine/state.mjs:251`)·`validateMapping`·GUI picker 가
+ *    전부 그것을 쓴다. 규칙 11 이 `default-*` 를 맵에서 이미 지웠으므로 그 3키는 그대로 잡힌다.
+ *  - 값의 좋고 나쁨을 보지 않는다 — 그래야 "손상값을 고친다" 로 번질 표면이 없다
+ *    (CLAUDE.md: 설정을 "안전하게 고치면" 위험 축에서는 완화가 된다).
+ *  - 배열 필드가 없거나 배열이 아니면 아무것도 하지 않는다 (규칙 1·2 가 소유).
+ *  - ⛔ **단수 키(`<regime>_strategy_key`)에는 적용하지 않는다** — `not null` FK 라 제거하면
+ *    또 다른 제약 위반이다. 그 축은 미러 push 스킵이 소유한다(§9.3.2 · `engine/mirror/map.mjs`).
+ *
+ * @param {object|null} known 로컬 전략 맵. **null 이면 아무것도 제거하지 않는다** —
+ *        전략 파일이 손상돼 무엇이 유효한지 모르는 상태에서 참조를 지우면 복구 불가능한
+ *        사용자 데이터가 사라진다. 그 경우 로더가 fail-closed 하므로 매매는 어차피 멈춘다.
+ * @returns {string[]} 제거한 키 (순서 보존 · `filled` 와 **별개 배열**)
+ */
+function pruneInvalidStrategyKeys(settings, known) {
+  const removed = []
+  if (!known || typeof known !== 'object') return removed
+  for (const p of Object.keys(DEFAULT_STRATEGY_KEYS)) {
+    const field = `${p}_strategy_keys`
+    const arr = settings[field]
+    if (!Array.isArray(arr)) continue
+    const kept = arr.filter((k) => Object.hasOwn(known, k))
+    if (kept.length === arr.length) continue
+    for (const k of arr) if (!Object.hasOwn(known, k)) removed.push(String(k))
+    settings[field] = kept
+  }
+  return removed
+}
+
+/**
+ * ⑤ S6 이 지운 옛 기본 전략 3종. **리터럴 목록이다 — 술어가 아니다**(§9.2.1).
+ *
+ * ⛔ *"`STRATEGIES` 에 없으면 제거"* 로 일반화하지 마라. `gui/main/strategyFile.ts:172` 의
+ *    `validateStrategy` 는 `KEY_RE` 만 통과하면 **임의 키를 허용**하므로 사용자 정의 전략이
+ *    실재할 수 있고, 술어 필터는 그것을 조용히 지운다. §9.2 의 원 근거가 바로 그것이다.
+ * ⛔ `core-monthly-factor` 를 이 목록에 넣지 마라 (③ 소유 · `G-D47`).
+ */
+export const S6_REMOVED_STRATEGY_KEYS = ['default-uptrend', 'default-sideways', 'default-correction']
+
+/**
+ * ④ §4B.1 **규칙 11 (⑤ 11회차 신설)** — `strategies` 맵에서 위 3키를 **삭제한다**.
+ *
+ * 왜 `ensureLocalSeed` 인가: 이 함수는 데몬 부팅 경로에서 **전략 로드·미러 push 보다 앞**에
+ * 돈다(`engine/daemon.mjs:1520` vs `:1523`·`:1621`). 로컬 맵을 먼저 비워야 **부활 경로에 창이
+ * 남지 않는다** — 마이그레이션 `0018` 3절이 DB 에서 지운 3행을, 로컬 맵을 그대로 옮기는
+ * `strategyRows` + `merge-duplicates` upsert 가 다음 부팅에 **INSERT 로 되살리기** 때문이다.
+ *
+ * ⛔ **`engine/mirror/map.mjs::strategyRows` 에 키 필터를 넣지 마라** — 부활 차단의 소유자는
+ *    이 규칙 하나다. 소유자를 둘로 두면 판정이 갈리고, 술어 필터는 사용자 정의 전략을 지운다.
+ * ⛔ 추가·치환 금지. 맵이 비어도 채우지 않는다(부재는 규칙 1 이 소유한다).
+ *
+ * @returns {string[]} 삭제한 키 — ⛔ **`removed`(규칙 10 산출물)와 합치지 마라**(§9.2.1)
+ */
+function dropRetiredStrategies(strategies) {
+  const dropped = []
+  for (const k of S6_REMOVED_STRATEGY_KEYS) {
+    if (!Object.hasOwn(strategies, k)) continue
+    delete strategies[k]
+    dropped.push(k)
+  }
+  return dropped
+}
+
+/**
+ * ④ §4B.1 **규칙 12 (⑤ 11회차 신설)** — 단수 키 `<regime>_strategy_key` 의 값이 위 3키 중
+ * 하나면 `SETTINGS_BASE` 의 같은 필드 값으로 **정정한다**.
+ *
+ * 왜 필요한가: 규칙 11 이 로컬 맵을 비우면 §9.3.2 미러 가드가 발동해 settings push 를
+ * 건너뛴다. 그런데 **GUI 는 배열만 저장하므로**(`strategyFile.ts:291~317`) 단수 키를 되살릴
+ * 경로가 **없다** → 가드가 영구 발동해 `core_pct`·`satellite_pct` 가 웹에서 옛 값으로 굳는다.
+ * 이행은 이 규칙이 하고, 가드는 **상시 방어선**으로 남는다(§9.3.2 층 분리).
+ *
+ * **규칙 10 의 "치환 금지" 를 깨지 않는 이유** (§9.2.1 표):
+ *  ⓐ 대상 필드가 **매매 판정 경로에서 읽히지 않는다** — `loadSettings` 는 배열이 있으면
+ *    단수 키를 보지 않고(`engine/state.mjs:134`), 규칙 10 이 배열을 항상 만들어 둔다.
+ *  ⓑ 매핑이 **리터럴 3쌍 고정**이다 — 새 상수를 만들지 않는다.
+ *  ⓒ 대상 값은 **S6 이후 존재할 수 없다** — 정정하지 않으면 그 필드는 영구히 무효다.
+ *  ⓓ **손상값은 고치지 않는다** — 3키가 아니면 손대지 않으므로 CLAUDE.md 의
+ *    *"부재는 승계하되 손상은 고치지 말고 마지막 게이트가 거부하게 둔다"* 와 어긋나지 않는다.
+ *
+ * ⛔ 배열에는 적용하지 않는다(규칙 10 소유) · ⛔ 배열 첫 원소로 동기화하지 마라
+ *    (사용자가 고르지 않은 값이 웹에 사실처럼 뜬다).
+ *
+ * @returns {string[]} 정정한 필드명 — ⛔ `filled`·`removed` 와 합치지 마라
+ */
+function fixRetiredSingularKeys(settings) {
+  const fixed = []
+  for (const p of Object.keys(DEFAULT_STRATEGY_KEYS)) {
+    const field = `${p}_strategy_key`
+    if (!S6_REMOVED_STRATEGY_KEYS.includes(settings[field])) continue
+    settings[field] = SETTINGS_BASE[field]
+    fixed.push(field)
+  }
+  return fixed
+}
+
+/**
  * 파일이 없으면 시딩하고, 있으면 **누락 키만 채운다**.
  *
  * 파싱 실패·shape 이상은 **던지지도 덮어쓰지도 않는다.** 이 함수는 데몬 부팅 경로라 여기서
@@ -299,35 +396,54 @@ function fillMissing(target, defaults) {
  * @param {'strategies'|'settings'} field 최상위 필드명
  * @param {(prev: object) => object} defaultsFor 기존 값을 받아 기본값 객체를 만든다
  * @param {(msg: string) => void} log
+ * @param {((current: object) => { removed: string[], notes: string[] })|null} migrate
+ *        이행 규칙(10·11·12). `notes` 가 비어 있지 않을 때만 파일을 다시 쓴다.
+ *        `removed` 는 **규칙 10 산출물 하나**를 뜻한다 — 규칙 11·12 의 변경을 섞지 마라(§9.2.1).
  */
-function ensureFile(path, field, defaultsFor, log) {
+function ensureFile(path, field, defaultsFor, log, migrate = null) {
   let data
   try {
     data = readJSON(path)
   } catch (e) {
     log(`⚠️  ${path} 파싱 실패 — 시딩·보강을 건너뛴다 (${e.message}) · 로더가 fail-closed 한다`)
-    return { wrote: 0, kept: 1, filled: [] }
+    // ⛔ `value: null` 이다 — 무엇이 유효한지 모르는 상태를 소비자가 구분해야 한다(규칙 10).
+    return { wrote: 0, kept: 1, filled: [], removed: [], value: null }
   }
 
   if (data === null) {
-    writeJSON(path, { updatedAt: new Date().toISOString(), [field]: defaultsFor({}) })
+    const seeded = defaultsFor({})
+    writeJSON(path, { updatedAt: new Date().toISOString(), [field]: seeded })
     log(`로컬 SSOT 시딩 — ${path}`)
-    return { wrote: 1, kept: 0, filled: [] }
+    // ⚠️ **얕은 사본으로 돌려준다.** `defaultsFor` 가 `strategies` 경로에서 모듈 상수
+    //    `STRATEGIES` **자체**를 내므로, 소비자가 이 값을 변형하면 프로세스 내 상수가 오염되고
+    //    그 뒤의 비교가 조용히 갈린다. 지금은 이 분기에서 migrate 가 돌지 않아 무해하지만,
+    //    규칙 11 을 이 경로로 넓히는 순간 결함이 된다(리뷰 3바퀴 권고).
+    return { wrote: 1, kept: 0, filled: [], removed: [], value: { ...seeded } }
   }
 
   const current = data[field]
   if (!current || typeof current !== 'object' || Array.isArray(current)) {
     log(`⚠️  ${path} 의 '${field}' 가 객체가 아니다 — 보강을 건너뛴다 · 로더가 fail-closed 한다`)
-    return { wrote: 0, kept: 1, filled: [] }
+    return { wrote: 0, kept: 1, filled: [], removed: [], value: null }
   }
 
   const filled = fillMissing(current, defaultsFor(current))
-  if (filled.length === 0) return { wrote: 0, kept: 1, filled }
+  // ★ 이행 규칙(10·11·12)은 `fillMissing` **뒤**에 돈다 (§9.3 4회차 권고 5). 앞에 두면 배열
+  //   필드가 아직 없어 규칙 10 이 아무것도 못 하고, 그 뒤 `multiShapeDefaults` 승계가 무효
+  //   단수 키를 배열 원소로 새로 심어 그대로 남는다(`G-D45f`).
+  const { removed, notes } = migrate ? migrate(current) : { removed: [], notes: [] }
+  if (filled.length === 0 && notes.length === 0) {
+    return { wrote: 0, kept: 1, filled, removed, value: current }
+  }
 
   // 원자적 쓰기(tmp → rename)는 writeJSON 이 소유한다. 최상위의 다른 키는 스프레드로 보존한다.
+  // 채움과 이행이 같이 나도 **파일 재기록은 1회**다 (§9.2.1 · `G-D45f` 가 로그 건수로 잰다).
   writeJSON(path, { ...data, updatedAt: new Date().toISOString(), [field]: current })
-  log(`로컬 SSOT 보강 — ${path} · 누락 키 ${filled.length}건 추가: ${filled.join(', ')}`)
-  return { wrote: 0, kept: 1, filled }
+  const parts = []
+  if (filled.length > 0) parts.push(`누락 키 ${filled.length}건 추가: ${filled.join(', ')}`)
+  parts.push(...notes)
+  log(`로컬 SSOT 보강 — ${path} · ${parts.join(' · ')}`)
+  return { wrote: 0, kept: 1, filled, removed, value: current }
 }
 
 /**
@@ -343,30 +459,67 @@ function ensureFile(path, field, defaultsFor, log) {
  * 데몬 부팅 경로(engine/daemon.mjs main)에서 호출된다. 채운 내용은 log 로 사실만 남긴다.
  *
  * @param {(msg: string) => void} log 로그 채널 (기본 noop — CLI 는 자체 console.log 를 씀)
- * @returns {{ wrote: number, kept: number, filled: string[], paths: string[] }} 시딩 결과
+ * @returns {{ wrote: number, kept: number, filled: string[], removed: string[], paths: string[] }} 시딩 결과
  */
 export function ensureLocalSeed(log = () => {}) {
   const stratPath = statePath('strategies.json')
   const setPath = statePath('settings.json')
 
-  const a = ensureFile(stratPath, 'strategies', () => STRATEGIES, log)
-  const b = ensureFile(setPath, 'settings', (prev) => ({ ...SETTINGS, ...multiShapeDefaults(prev) }), log)
+  // 규칙 11 — 옛 기본 전략 3종을 로컬 맵에서 지운다. **리터럴 3키만**이고 사용자가 손으로
+  // 만든 전략·`core-monthly-factor` 는 건드리지 않는다(§9.2.1). 이것이 미러 부활 경로를 닫는
+  // 유일한 지점이다 — 이 함수는 미러 push(`daemon.mjs:1621`)보다 **앞**에 돈다.
+  const a = ensureFile(stratPath, 'strategies', () => STRATEGIES, log, (cur) => {
+    const dropped = dropRetiredStrategies(cur)
+    return {
+      removed: [],
+      notes:
+        dropped.length > 0
+          ? [`옛 기본 전략 ${dropped.length}종 삭제: ${dropped.join(', ')} (⑤ S6 · 마이그레이션 0018 3절과 짝)`]
+          : [],
+    }
+  })
+  // 규칙 10(배열의 무효 참조 제거) + 규칙 12(단수 키 정정). 둘 다 settings 에만 준다.
+  const b = ensureFile(
+    setPath,
+    'settings',
+    (prev) => ({ ...SETTINGS, ...multiShapeDefaults(prev) }),
+    log,
+    (cur) => {
+      // ⭐ 규칙 10 의 판정 기준은 **규칙 11 을 태운 뒤의 로컬 전략 맵**이다 (`a.value`).
+      //    ⛔ `STRATEGIES` 상수를 넘기지 마라 — 사용자 정의 전략이 매 부팅 지워진다.
+      //    전략 파일이 손상돼 `a.value` 가 null 이면 규칙 10 은 아무것도 제거하지 않는다.
+      const removed = pruneInvalidStrategyKeys(cur, a.value)
+      const fixed = fixRetiredSingularKeys(cur)
+      const notes = []
+      if (removed.length > 0) {
+        notes.push(`무효 전략 참조 ${removed.length}건 제거: ${removed.join(', ')} (GUI 전략 탭에서 선택)`)
+      }
+      if (fixed.length > 0) {
+        notes.push(`삭제된 전략을 가리키던 단수 키 ${fixed.length}건 정정: ${fixed.join(', ')} (표시 축 · 매매 무관)`)
+      }
+      return { removed, notes }
+    },
+  )
 
   return {
     wrote: a.wrote + b.wrote,
     kept: a.kept + b.kept,
     filled: [...a.filled, ...b.filled],
+    // ⛔ `filled` 와 합치지 마라 — "채운 키" 로그가 거짓이 되고 ④ `G-N31`(*"채울 것이 없으면
+    //    다시 쓰지 않는다"*)의 판정식이 흐려진다 (§9.2 항목 6).
+    removed: [...a.removed, ...b.removed],
     paths: [stratPath, setPath],
   }
 }
 
 // CLI 진입점. 데몬이 import 만 할 때는 이 블록이 실행되지 않는다.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { wrote, kept, filled } = ensureLocalSeed((m) => console.log(`  ✓ ${m}`))
-  if (kept > 0 && wrote < 2 && filled.length === 0) {
+  const { wrote, kept, filled, removed } = ensureLocalSeed((m) => console.log(`  ✓ ${m}`))
+  if (kept > 0 && wrote < 2 && filled.length === 0 && removed.length === 0) {
     console.log(`  (건너뜀 ${kept}건 — 이미 존재하는 파일은 보존)`)
   }
   console.log(
-    `\n완료: 새로 만든 파일 ${wrote}건 · 기존 파일 보존 ${kept}건 · 채운 누락 키 ${filled.length}건`,
+    `\n완료: 새로 만든 파일 ${wrote}건 · 기존 파일 보존 ${kept}건 · 채운 누락 키 ${filled.length}건` +
+      ` · 제거한 무효 전략 참조 ${removed.length}건`,
   )
 }

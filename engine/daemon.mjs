@@ -426,7 +426,11 @@ function currentRegimeParams(regime) {
       notifyKakaoBlock({
         title: '활성 전략 결정 실패',
         cause,
-        guide: 'state/settings.json · state/strategies.json 확인 · GUI 전략 관리 탭에서 재설정',
+        // ⑤ §9.3.3 — 배열이 비는 경로(규칙 10 이 무효 참조를 제거)에서는 사용자가 **직접 고르기
+        // 전까지 신규 진입이 멈춘다.** 그 사실을 문구가 말하지 않으면 원인을 알 수 없다.
+        guide:
+          'GUI 전략 탭에서 국면별 전략을 선택하세요 · 선택 전까지 신규 진입이 멈춥니다 ' +
+          '(state/settings.json · state/strategies.json 확인)',
         marker: 'strategy-fallback',
       })
     }
@@ -488,6 +492,28 @@ function logTriggerOnce(key, msg) {
   if (triggerLogged.has(key)) return
   triggerLogged.add(key)
   log(msg)
+}
+
+/**
+ * ⭐ **터틀 `maxPrice` 컷 관측 로그** (스펙 ⑤ §14 M-11 잔여 · `G-D63`).
+ *
+ * 돌파 후보가 진입 상한 위에서 돌면 `engine/risk.mjs:338` 이 **조용히** 컷한다. 그래서 진입 0 인
+ * 날에 *배정이 애초에 없었던 것*인지 *매일 상한에 잘린 것*인지 구분이 안 된다 — 그 침묵이
+ * `S3.1` 에 리뷰 6바퀴를 태웠다. 여기서 재는 것은 체결률이 아니라 **침묵 감지**다.
+ *
+ * ⛔ **로그만 한다** — `continue`·`return` 을 넣지 마라. 컷의 소유자는 `risk.mjs` 하나이고
+ *    제어 흐름을 이중화하면 판정이 두 곳으로 갈린다.
+ * ⛔ **`BREAKOUT` 한정이다** — `LIMIT_ON_DIP`(눌림목)은 상한 위에서 도는 것이 **정상 상태**라
+ *    조건을 빼면 후보 전원이 매일 찍어 로그가 마비된다(§8.3 규칙 5 가 경계한 것).
+ */
+function noteAboveMax(c, price) {
+  const e = c?.entry
+  if (e?.mode !== 'BREAKOUT') return
+  if (!Number.isFinite(e.maxPrice) || !(price > e.maxPrice)) return
+  logTriggerOnce(
+    `${c.ticker}|above-max`,
+    `${c.ticker} 진입 상한 초과 [above-max] — 현재가 ${price} > maxPrice ${e.maxPrice} (관측용 · 컷은 risk.mjs)`,
+  )
 }
 const SELL_FAIL_MAX = 3
 // 상한 도달 후 이 시간이 지나면 1회 재시도를 허용한다. 영구 중단이면 30초짜리 일시 장애
@@ -674,6 +700,7 @@ async function tick() {
           `${c.ticker} 장중 트리거 상향 ${c.entry?.triggerPrice} → ${trig.triggerPrice} (화면·미러는 계획값을 보여준다)`,
         )
       }
+      noteAboveMax(cc, q.price)
       const sig = evaluateEntry(cc, q.price, portfolio, regimeParams)
       if (!sig) continue
 
@@ -1592,7 +1619,8 @@ async function main() {
   // upsert 라 재기동 시 재실행 안전. 로드 실패면 null 이라 markStrategies/markSettings 가
   // 조용히 스킵한다(guard).
   if (strategies) markStrategies(strategies)
-  if (settings) markSettings(settings)
+  // 전략 맵을 함께 넘긴다 — 삭제된 전략을 가리키는 단수 키면 settings push 만 건너뛴다(⑤ §9.3.2).
+  if (settings) markSettings(settings, strategies)
   markPositions(startupPositions)
   markPlanAndRegime(regimeRaw, loadTodayPlan())
   markDailyRiskIfChanged(startupPositions)

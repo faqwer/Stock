@@ -1,11 +1,15 @@
 -- ===========================================================================
--- 0018 — ⑤ 일간 전략 8행 시딩 (스펙 ⑤ §9.1 1절 · §10.1 표 · S3)
+-- 0018 — ⑤ 일간 전략 8행 시딩 + 전환 + 옛 3행 삭제 (스펙 ⑤ §9.1 · §10 · S3+S6)
 --
--- **이 마이그레이션은 1절(INSERT)과 4절(schema_version)만 담는다.**
---   · 2절 `settings` 배열 UPDATE · 3절 `default-*` 3행 DELETE 는 **S6 이 소유한다**
---     (§10 · 순서 제약: 새 전략 → settings 교체 → 삭제. FK 가 그 순서를 강제한다).
---   · 그래서 이 파일을 적용해도 **매매 동작은 0줄 바뀌지 않는다** — `settings` 가 여전히
---     `default-*` 를 가리키므로 새 8행은 실체로만 존재한다.
+-- **4절 구성이다 (S3 이 1·4절 · S6 이 2·3절을 채웠다).**
+--   1절 `strategies` 8행 INSERT · 2절 `settings` 를 새 키로 UPDATE ·
+--   3절 옛 `default-*` 3행 DELETE · 4절 `schema_version`.
+--
+-- ⚠️ **2절이 3절보다 앞이어야 한다 — 뒤집으면 FK 위반으로 통째로 실패한다** (§10.4).
+--   `settings.<regime>_strategy_key` 는 `not null references strategies`(0006:83~85)이고
+--   `<regime>_strategy_keys` 원소는 `0017:105~106` 트리거가 존재를 검증한다.
+--   1절이 맨 앞인 이유도 같다 — 2절 시점에 새 8행이 이미 있어야 트리거를 통과한다.
+--   `G-D42` 가 파일 안의 이 순서를 잰다.
 --
 -- 컬럼 변경 없음 → `0006` CHECK(take_profit_1_pct > 0 · trailing_stop_pct > 0 ·
 -- no_downtrend_strategy · at_least_one_regime)를 그대로 만족한다.
@@ -51,6 +55,46 @@ insert into public.strategies (
   ('chaikin-ad-line',            '차이킨 A/D Line 매집',
      1, 10,  -4.0, 7.0, 14.0,  3.0,   -5.0, true, array['UPTREND', 'SIDEWAYS'])
 on conflict (strategy_key) do nothing;
+
+-- ---------------------------------------------------------------------------
+-- 2절 — settings 를 새 전략 키로 교체 (§9.1 2절 · §10.2 기본 배열)
+--
+-- ⚠️ **3절 DELETE 보다 반드시 먼저 온다** — 이 UPDATE 가 안 돌면 `default-*` 를 가리키는
+--    참조가 남아 3절이 FK 위반으로 실패한다.
+-- ⚠️ 배열은 항상 nonempty 다 — `0017:66~70` CHECK 를 만족한다.
+-- ⚠️ 값은 `scripts/seed-strategies.mjs` 의 `SETTINGS_BASE`·`multiShapeDefaults` 신규 설치
+--    기본값과 **정확히 일치해야 한다** (`G-D43`). 갈라지면 로컬 SSOT 와 웹이 다른 매핑을 본다.
+--
+-- 배열 순서 = 우선순위이고 ④ 실효 부등식(Σ 앞 n-1 정원 < 국면 상한)을 만족한다:
+--   UPTREND    2+2 = 4 < 5   ·  SIDEWAYS  2 < 3  ·  CORRECTION 원소 1개(부등식 무의미)
+-- 단수 3키는 각 배열의 첫 원소다(폐기 유예 필드 · 데몬은 배열만 읽는다 · ④ §3.4).
+--
+-- 신규 설치도 이 경로를 탄다 — `0006:119~123` 이 `default-*` 를 가리키는 settings 행을 먼저
+-- 심고, 여기서 새 키로 덮인다. 행이 없으면 0행 UPDATE 로 no-op 이다.
+-- ---------------------------------------------------------------------------
+update public.settings set
+  uptrend_strategy_key     = 'turtle-20d-breakout',
+  sideways_strategy_key    = 'rsi2-pullback',
+  correction_strategy_key  = 'rsi2-pullback',
+  uptrend_strategy_keys    = array['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'],
+  sideways_strategy_keys   = array['rsi2-pullback', 'bollinger-lower-reversion'],
+  correction_strategy_keys = array['rsi2-pullback'],
+  updated_at               = now()
+where id = 1;
+
+-- ---------------------------------------------------------------------------
+-- 3절 — 옛 기본 전략 3행 삭제 (§9.1 3절 · §10 · 2026-09-04 사용자 결정)
+--
+-- 끄는 것(`active=false`)이 아니라 **지운다.** 실체가 남아 있으면 사용자가 GUI 에서 다시 켤 수
+-- 있고, 그 전략들은 진입 조건이 없어(⑤ 이전 축) `matchesCandidate` fail-open 으로 아무 종목이나
+-- 통과시킨다.
+-- ⛔ `core-monthly-factor` 는 지우지 않는다 — ③ 소유 상수이고, 없으면 `apply-plan` §8.2 FK 가
+--    코어 후보를 거부해 그 달 코어 편성이 전부 exit 1 이다(`Z-2`).
+-- ⚠️ `positions.strategy_key` FK 가 남아 있으면 여기서 실패한다(S6 착수 시 참조 0건 실측).
+--    그때는 이 마이그레이션 전체가 롤백되고 `schema_version` 도 안 남아 다음 기동에 재시도된다.
+-- ---------------------------------------------------------------------------
+delete from public.strategies
+where strategy_key in ('default-uptrend', 'default-sideways', 'default-correction');
 
 -- schema_version 기록 (§9.1 4절 · 0016·0017 선례). **미기록이면 미러가 매 기동 재적용한다.**
 -- `VITE_APP_MIN_SCHEMA_VERSION` 은 `6` 그대로다 — 올리면 배포 안 한 사용자에게 헛배너가 뜨고

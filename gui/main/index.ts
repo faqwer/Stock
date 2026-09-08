@@ -99,7 +99,9 @@ app.whenReady().then(async () => {
   registerSettings(roots)
   // 전략·활성 매핑 편집 UI(§④ S3). 데몬 가동 중에는 write 가 409 로 잠긴다 —
   // 데몬이 부팅 시점의 파일을 캐시하므로 지금 저장해도 화면과 실동작이 갈라진다.
-  registerStrategies(roots)
+  // ⚠️ await — 시딩 상수(기본 제공 전략 키)를 등록 시 1회 읽는다. 창을 만들기 전에 끝나야
+  //    첫 렌더에 "기본 제공/사용자 정의" 배지가 비지 않는다(`loadSummarize` 와 같은 규약).
+  await registerStrategies(roots)
   // 캔들 조회(T-1d 세션 3) — 읽기 전용. 파일 없으면 null(차트만 빔).
   registerCandles(roots)
   // Market Pulse 조회(후보 X) — 읽기 전용. 파일 없으면 null(카드만 빔).

@@ -260,6 +260,16 @@ export default function StrategiesView({ strategies }: Props) {
     return Object.values(state.strategies)
   }, [state])
 
+  /**
+   * 설치와 함께 심어지는 전략 키 집합. **원천은 `scripts/seed-strategies.mjs::STRATEGIES`
+   * 하나**이고 main 이 읽어 넘긴다 — ⛔ 여기에 키를 하드코딩하지 마라(전략이 늘 때마다
+   * 조용히 갈라진다). `null` 이면 목록을 못 읽은 것이고 배지를 숨긴다.
+   */
+  const builtinSet = useMemo(
+    () => (state?.builtinKeys ? new Set(state.builtinKeys) : null),
+    [state],
+  )
+
   // 매핑에 걸린 새틀라이트 키 집합 — 카드에 "매핑됨" 배지를 붙일 때 쓴다.
   const mappedKeys = useMemo(() => {
     const set = new Set<string>()
@@ -295,6 +305,15 @@ export default function StrategiesView({ strategies }: Props) {
   const brokenRegimes = REGIMES.filter(
     ({ key }) => state.mapping && !Array.isArray(state.mapping[`${key}_strategy_keys`]),
   ).map(({ label }) => label)
+
+  // 배열은 있지만 원소가 0개인 국면 (§9.3 규칙 10) — `ensureLocalSeed` 가 삭제된 전략 키
+  // (⑤ S6 이 지운 옛 기본 전략 3종 등)를 제거만 하고 채우지 않아 생긴다. brokenRegimes 와 달리
+  // **데몬을 재기동해도 채워지지 않는다** — 사용자가 직접 전략을 골라 저장해야 복귀한다.
+  // 두 집합은 판정 조건이 서로 배타적이라(형식 깨짐 vs 형식은 온전하고 빈 배열) 겹치지 않는다.
+  const emptyRegimes = REGIMES.filter(({ key }) => {
+    const v = state.mapping?.[`${key}_strategy_keys`]
+    return Array.isArray(v) && v.length === 0
+  }).map(({ label }) => label)
 
   const openEdit = (key: string) => {
     const s = state.strategies?.[key]
@@ -472,6 +491,15 @@ export default function StrategiesView({ strategies }: Props) {
             ▲ <code>state/settings.json</code> 에 {brokenRegimes.join(' · ')} 의 전략 목록이
             없거나 형식이 깨졌습니다 — 빈 목록으로 표시합니다. 데몬을 한 번 기동하면 누락 키가
             채워집니다(기존 값은 보존). 그 국면은 지금 신규 진입이 나가지 않습니다.
+          </p>
+        )}
+
+        {emptyRegimes.length > 0 && (
+          <p className={styles.warn}>
+            ▲ {emptyRegimes.join(' · ')} 의 전략 목록이 비어 있습니다 — 아래에서 전략을 선택해
+            저장하세요. 선택 전까지 그 국면의 신규 진입이 멈춥니다. <strong>데몬을 다시 기동해도
+            채워지지 않습니다</strong> — 삭제된 전략(예: 폐기된 <code>default-*</code>)이 참조에서
+            빠졌을 뿐, 자동으로 다른 전략이 채워지지 않기 때문입니다.
           </p>
         )}
 
@@ -694,6 +722,14 @@ export default function StrategiesView({ strategies }: Props) {
                   {s.strategy_key === CORE_STRATEGY_KEY && (
                     <span className={`${styles.badge} ${styles.badgeCore}`}>코어</span>
                   )}
+                  {/* 출처 배지 — `builtinKeys` 가 null 이면(목록을 못 읽음) 아예 숨긴다.
+                      모르는 것을 "사용자 정의" 로 단정하면 거짓 표시가 된다. */}
+                  {builtinSet !== null &&
+                    (builtinSet.has(s.strategy_key) ? (
+                      <span className={`${styles.badge} ${styles.badgeBuiltin}`}>기본 제공</span>
+                    ) : (
+                      <span className={`${styles.badge} ${styles.badgeCustom}`}>사용자 정의</span>
+                    ))}
                   <span
                     className={`${styles.badge} ${s.active ? styles.badgeActive : styles.badgeInactive}`}
                   >

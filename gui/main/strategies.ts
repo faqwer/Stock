@@ -1,3 +1,6 @@
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
@@ -75,9 +78,49 @@ export interface StrategiesState {
   strategiesUpdatedAt: string | null
   mapping: Mapping | null
   mappingUpdatedAt: string | null
+  /**
+   * **설치와 함께 심어지는 전략 키**(`scripts/seed-strategies.mjs::STRATEGIES`).
+   *
+   * 화면이 *"기본 제공"* 과 *"사용자 정의"* 를 가르는 유일한 근거다. 파일 맵에는 있는데 이
+   * 목록에 없으면 사용자가 `state/strategies.json` 을 손편집해 더한 것이다(현재 UI 는 신규
+   * 전략 추가를 지원하지 않는다 — `saveStrategy` 가 기존 키만 허용한다).
+   *
+   * ⛔ **렌더러에 키 목록을 하드코딩하지 마라 · 이 트리에 사본을 만들지 마라** — 소유자는
+   *    시딩 상수 하나이고, 사본을 두면 전략이 늘 때마다 조용히 갈라진다(`shared/glossary.json`
+   *    선례와 같은 규약). 읽지 못하면 **`null`** 이고, 그때 화면은 **배지를 아예 숨긴다** —
+   *    모르는 것을 "사용자 정의" 로 단정하면 거짓 표시가 된다.
+   */
+  builtinKeys: string[] | null
 }
 
-function buildState(roots: Roots): StrategiesState {
+/**
+ * 시딩 상수의 키 집합. main 은 CJS·`seed-strategies.mjs` 는 ESM 이라 동적 import 를 쓰고,
+ * Windows 절대경로는 `file://` URL 로 바꾼다(`daemonControl.ts::loadSummarize` 와 같은 규약).
+ * `repoRoot` 기준인 이유도 같다 — 패키징되면 앱 코드는 asar 안이고 스크립트는 `resources/` 다.
+ *
+ * ⚠️ **import 만 한다 — `ensureLocalSeed` 를 부르지 않는다.** 그 함수는 파일을 쓴다.
+ * 모듈 최상위에 부작용이 없다는 것은 `G-D65` 가 잠근다.
+ */
+async function loadBuiltinKeys(repoRoot: string): Promise<string[] | null> {
+  try {
+    const url = pathToFileURL(resolve(repoRoot, 'scripts', 'seed-strategies.mjs')).href
+    const mod = (await import(url)) as { STRATEGIES?: unknown }
+    const s = mod.STRATEGIES
+    if (!s || typeof s !== 'object') return null
+    return Object.keys(s as Record<string, unknown>)
+  } catch (e) {
+    // 읽지 못해도 화면은 돌아야 한다 — 배지 하나 때문에 전략 탭이 죽으면 START 경로를 잃는다.
+    // ⚠️ **조용히 삼키지는 않는다.** `extraResources` 에서 `scripts/` 가 빠지는 패키징 회귀는
+    //    다른 곳이 잡아 주지 않아, 배지가 말없이 사라지는 것이 유일한 증상이 된다.
+    console.warn(
+      `[strategies] 시딩 상수를 읽지 못했습니다 — "기본 제공/사용자 정의" 배지를 숨깁니다: ` +
+        `${e instanceof Error ? e.message : String(e)}`,
+    )
+    return null
+  }
+}
+
+function buildState(roots: Roots, builtinKeys: string[] | null): StrategiesState {
   const lock = lockReason(roots)
   const strat = readStrategies(roots.data)
   const set = readSettings(roots.data)
@@ -88,6 +131,7 @@ function buildState(roots: Roots): StrategiesState {
     strategiesUpdatedAt: strat?.updatedAt ?? null,
     mapping: set?.settings ?? null,
     mappingUpdatedAt: set?.updatedAt ?? null,
+    builtinKeys,
   }
 }
 
@@ -110,7 +154,8 @@ function saveStrategy(roots: Roots, payload: unknown): SaveResult | IpcFail {
 
   // 기존에 있던 키만 수정을 허용한다 — 신규 전략 추가는 이번 단계 UI 에서 지원하지 않는다.
   // 미래에 지원하면 이 게이트를 풀되, `strategy_key` 슬러그화 규약(부록의 URL-safe 소문자·하이픈)을
-  // 함께 넣는다. 지금은 시딩된 3종만 편집 가능.
+  // 함께 넣는다. 지금은 시딩된 전략만 편집 가능하다 — 그래서 정상 설치의 전략은 전부
+  // "기본 제공" 이고, "사용자 정의" 는 `state/strategies.json` 을 손편집해야만 생긴다.
   const current = readStrategies(roots.data)
   if (!current) {
     return {
@@ -165,8 +210,12 @@ function saveMapping(roots: Roots, payload: unknown): SaveResult | IpcFail {
 // 등록
 // ---------------------------------------------------------------------------
 
-export function registerStrategies(roots: Roots): void {
-  ipcMain.handle(CHANNELS.strategiesRead, () => guard(() => buildState(roots)))
+export async function registerStrategies(roots: Roots): Promise<void> {
+  // **등록 시 1회만 읽는다** — 시딩 상수는 코드이고 세션 중 바뀌지 않는다. `guard` 는 동기
+  // 함수라 async 핸들러의 거부를 못 잡으므로, 여기서 미리 풀어 두면 읽기 경로가 동기로 남는다
+  // (`registerDaemonControl` 의 `loadSummarize` 와 같은 규약).
+  const builtinKeys = await loadBuiltinKeys(roots.repo)
+  ipcMain.handle(CHANNELS.strategiesRead, () => guard(() => buildState(roots, builtinKeys)))
   ipcMain.handle(CHANNELS.strategiesSave, (_e, payload: unknown) =>
     guard(() => saveStrategy(roots, payload)),
   )

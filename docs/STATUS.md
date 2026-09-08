@@ -65,6 +65,151 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 스펙 ⑤ 일간 전략 — **`S6` 전환 + 옛 기본 전략 3종 삭제 — ⚠️ 여기서 매매 동작이 바뀐다** (2026-09-08)
+
+스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
+의 **8세션 중 7세션 종결** (`S1`~`S6`). 남은 것은 `S7`(문서 정리·아카이브)뿐이다.
+
+**⚠️ `S1`~`S5` 는 각 세션 끝에서 매매 동작이 0줄 바뀌었다. `S6` 이 그 봉인을 연다** —
+`settings` 가 ⑤ 신규 8행을 가리키게 되고, 그때부터 `entryMode`·장중 트리거·청산선 파생·
+`maxHoldingDays` 가 **실제로 발동한다.** 앞 5세션이 만든 코드가 전부 여기서 처음 돈다.
+
+**착수 전 실측 (§11 S6 요구):**
+- `positions_strategy_key_fk` 참조 **0건** — 로컬 `positions.json` 부재 · Supabase
+  `positions`·`watchlist`·`orders`·`signals` 0행 · `daemon_heartbeat.active_strategy_key` `null`.
+- ⚠️ **Supabase `schema_version` = 16 — `0017`·`0018` 이 미적용이었다.** `schema.mjs:128` 이
+  `pending = version > current` 로 거르므로 **`0018` 을 in-place 로 고쳐도 온전히 적용된다.**
+  스펙은 *"0018 은 `S3` 에서 적용됨"* 을 가정했지만 실제는 더 안전한 쪽이었다.
+
+**산출물:**
+- `supabase/migrations/0018_daily_strategies.sql` — **2절(settings UPDATE)·3절(옛 3행 DELETE) 추가.**
+  ⚠️ **2절이 3절보다 앞이어야 한다** — `settings.<regime>_strategy_key` 가 `not null references
+  strategies`(`0006:83~85`)이고 `<regime>_strategy_keys` 원소는 `0017:105~106` 트리거가 검증한다.
+  뒤집으면 FK 위반으로 **통째로 롤백**된다(`G-D42`).
+- `scripts/seed-strategies.mjs` — **`STRATEGIES` 에서 옛 3행 삭제**(이게 본체다 · 남기면
+  `ensureLocalSeed` 가 **매 부팅에 부활시킨다**) · `SETTINGS_BASE`·기본 배열 교체.
+  ⭐ **`multiShapeDefaults` 를 승계/신규 두 갈래로 갈랐다** — 옛 단수 키가 있으면 지금처럼
+  **`[legacy]` 단일 원소**(④ `G-N29`·⑤ `G-D46b` 가 잠근 승계 계약), 없으면 **§10.2 기본 배열**
+  (국면당 3/2/1). 한 갈래로 두면 신규 설치가 1전략으로 접히거나 사용자 편집이 사라진다.
+- ⭐ **`ensureLocalSeed` 규칙 10 신설** — `<regime>_strategy_keys` 에서 **로컬 전략 맵**에 없는 키를
+  **제거만 한다.** ⛔ 추가·치환 금지 · **빈 배열을 채우지 않는다**(사용자가 고르지 않은 전략으로
+  매매를 시작하는 것이 더 나쁘다 · 2026-09-04 사용자 판정). **`fillMissing` 뒤에 돈다** — 앞에 두면
+  배열이 아직 없어 아무것도 못 하고 승계가 심은 무효 원소가 그대로 남는다(`G-D45f` 가 역주입 확인).
+  반환에 **`removed: string[]`** 추가 — ⛔ `filled` 와 합치면 ④ `G-N31` 판정식이 흐려진다.
+- ⭐ **규칙 11·12 신설 (11회차 · 아래 차단 1건이 만들었다)** — 규칙 11 은 `strategies` 맵에서
+  **리터럴 3키**를 지우고(부활 경로 차단), 규칙 12 는 단수 3키의 삭제된 값을 정정한다(미러 push
+  영구 스킵 방지). 둘 다 **반환 shape 을 바꾸지 않는다** — 변경은 로그와 파일 내용으로만 관측한다.
+- `engine/mirror/map.mjs`·`index.mjs`·`daemon.mjs` — **단수 키가 `strategies` 에 없으면 settings
+  push 만 건너뛴다**(§9.3.2 · 표시 축 · 매매 무관). 그대로 보내면 FK 위반으로 던지고, settings 는
+  drain 순서상 맨 앞이라 **그 아래 positions·orders·fills 가 세션 내내 멈춘다.** ⛔ 배열 첫 원소로
+  치환하지 않는다 — 규칙 10 의 "치환 금지" 를 미러가 스스로 깨는 것이다.
+- `engine/daemon.mjs` — 카톡 fallback 문구에 **복귀 경로**를 넣었다(*"GUI 전략 탭에서 선택 · 선택
+  전까지 신규 진입이 멈춥니다"*). ⭐ **터틀 `maxPrice` 컷 관측 로그**(`noteAboveMax` · §14 M-11 잔여).
+  ⛔ **`BREAKOUT` 한정**(`LIMIT_ON_DIP` 은 상한 위가 정상이라 빼면 후보 전원이 매일 찍어 로그 마비) ·
+  ⛔ **로그만이다 — `continue`·`return` 없음**(컷은 `risk.mjs:338` 소유 · **`risk.mjs` 0줄**).
+  목적은 체결률이 아니라 **침묵 감지**다: 진입 0 일 때 *배정 0건*인지 *매일 컷*인지 구분한다.
+- `gui/renderer/src/components/StrategiesView.tsx` — **빈 배열 국면 배너 신설.** 기존
+  `brokenRegimes`(형식 깨짐)와 문구를 갈랐다 — 그쪽은 *"데몬을 기동하면 채워집니다"* 인데
+  규칙 10 경로에서는 **거짓**이다(제거만 한다). 신설 배너는 *"데몬을 다시 기동해도 채워지지
+  않습니다 — 직접 고르세요"*. 전략 카드 8종은 **보정 불필요**였다(`Object.values(state.strategies)` ·
+  코어는 `CORE_STRATEGY_KEY` 상수로 식별해 "③ 소유 · 편집 불가" 배지가 이미 붙는다).
+- `scripts/analysis/entry-fill-study.mjs` — §8.4 실측 스크립트 이관. **엔진 함수 import**(재구현 금지) ·
+  **`test-gate` 미등록**(`state/candles/` 는 픽스처가 아니라 환경 데이터다) · 출력 첫 줄에 한계 4가지 ·
+  ⭐ **`exitMode` 두 모델을 항상 함께 출력**한다(8회차가 한쪽만 봐서 `+0.375%p` 를 인용했다 철회했다).
+- **픽스처 정리** — `test-gate` 46 · `test-supabase-mirror` 44 · `test-operating-rules` 16 ·
+  `seed-board-dummy` 6 · `supabase-selftest` 2 · `test-track-record` 2 + 주석 3곳.
+  ④ **`G-N29` 개정**(픽스처를 실재 키로 · **승계 계약은 그대로 잠근다**).
+
+**⭐ 리뷰 1바퀴 차단 1건 — DB 삭제가 다음 부팅에 되돌려지고 있었다 (11회차 · 사용자 확정으로 해소).**
+`0018` 3절이 지운 3행이 **미러 push 로 부활**했다: `ensureLocalSeed` 가 §9.2 대로 로컬 맵의
+`default-*` 를 보존 → `strategyRows` 가 로컬 맵을 **무필터로** 옮김 → `upsert` 가
+`merge-duplicates` POST 라 **없는 행을 INSERT** → `schema_version=18` 이라 `0018` 재적용도 없어
+**영구 잔존**. 같은 커밋의 `supabase-selftest` `stale` 단언이 상시 실패하고 진단은 *"0018 미적용"*
+이라는 **틀린 원인**을 가리켰다. 뿌리는 코드가 아니라 **§9.2·§9.3.2·§10 세 절의 상호 모순**이다.
+- ⭐ **사용자 확정 (2026-09-08):** *"로컬에서도 3키를 지워도되 지금은 아직 다른 사용자가 없거든"*
+  → **규칙 11**(`strategies` 맵에서 리터럴 3키 삭제) 신설. ⛔ **술어(`STRATEGIES` 에 없으면 제거)로
+  일반화하지 마라** — `strategyFile.ts:172` 가 임의 키를 허용해 **사용자 정의 전략이 사라진다**
+  (그것이 §9.2 의 원 근거였고, 지금도 유효하다). `G-D41b`·`G-D41c` 가 `my-custom` 생존으로 잰다.
+- ⛔ **`map.mjs::strategyRows` 에 키 필터를 넣지 마라** — 부활 차단의 소유자는 **규칙 11 하나**다.
+  `ensureLocalSeed`(`daemon.mjs:1520`)가 미러 push(`:1621`)보다 앞서 돌아 창이 없다.
+- **규칙 12 신설** — 단수 3키의 삭제된 값을 정정한다. 없으면 §9.3.2 가드가 레거시 설치의 settings
+  push 를 **영구 스킵**한다(GUI 는 배열만 저장해 단수 키를 되살릴 경로가 **없다**) → `core_pct`·
+  `satellite_pct` 가 웹에서 옛 값으로 굳는다. 치환 금지를 깨지 않는 근거 4가지는 스펙 §9.2.1.
+- **§9.3.2 가드는 죽어 있었다** — 조건이 *"단수 키 ∉ 로컬 맵"* 인데 §9.2 가 보존을 못박아 항상
+  거짓이었다. 규칙 11 이 로컬 맵을 비우면서 **비로소 살아난다.** 역할도 갈랐다: **이행은 규칙 12,
+  방어는 가드.** `G-D45e` 를 **양방향**으로 재작성했다 — ⛔ 픽스처 맵을 손으로 만들지 마라
+  (키를 일부러 뺀 맵으로 재면 게이트는 초록인데 실제 경로는 never-true 다).
+- **보유 포지션 영향 0 (실측).** 장중 손절·익절·트레일링의 원천은 **포지션 안의 선**이고
+  `strategies[position.strategy_key]` 조회는 금지돼 있다(`daemon.mjs:747`). rollover 는 층 2 국면
+  fallback 으로 내려가고 손절은 **상향만** 한다. ⛔ *"전략 객체를 지우면 포지션이 깨진다"* 로
+  다시 겁먹지 마라. 위험은 **DB FK** 로 옮겨졌을 뿐이라 **참조 0건 실측은 착수 조건으로 유지**한다.
+
+**⭐ 리뷰 2바퀴 차단 1건 — 같은 술어 함정이 규칙 10 에 그대로 있었다.**
+규칙 11 에 *"⛔ 술어로 일반화하지 마라"* 를 못박으면서 **규칙 10 자신이 술어 필터**인 것을 놓쳤다
+(`Object.hasOwn(STRATEGIES, k)`). **실측 재현:** 사용자가 GUI 전략 탭에서 `my-custom` 을 배정하면
+picker 옵션도 `validateMapping` 도 **파일 맵**을 보므로 저장은 성공하는데, **다음 데몬 부팅에
+규칙 10 이 제거해 `[]`** → 그 국면 **신규 진입 0** → 다시 골라도 또 지워진다(**영구 루프** ·
+사용자 편집이 파일에서 소실). ⭐ **유효성의 원천은 파일 맵 하나여야 한다** —
+`resolveActiveStrategies`(`state.mjs:251`)·`validateMapping`·GUI picker 가 전부 그것을 쓰고
+규칙 10 만 달랐다. 판정 기준을 **규칙 11 을 태운 뒤의 로컬 맵**으로 바꿨고, 맵을 못 읽으면
+(파일 손상) **아무것도 제거하지 않는다**. **`G-D45h` 가 잠근다** — ⛔ **픽스처에서 커스텀 키를
+빼지 마라**(빼면 결함이 한 케이스도 드러나지 않는다 · `c46191f` 의 계약).
+⚠️ **`G-N29`·`G-D46b` 의 주석이 이 결함을 정확히 서술한 채 픽스처만 옮겨 놓고 있었다** —
+*"`my-custom` 은 규칙 10 이 제거하므로 유효 키로 바꿨다."* 둘 다 11회차에 정정했다.
+
+**⭐ 사용자 요청으로 들어간 축 — 기본 제공 / 사용자 정의 분류 (2026-09-08 · 리뷰 3바퀴 중).**
+사용자 질문: *"새로 추가된 전략은 my-custom으로 분류 되고있나?"* — **아니다.** `my-custom` 은
+`test-gate` 픽스처 키일 뿐 시딩되지 않는다. **그러나 분류 축 자체가 없다는 지적은 맞았다** —
+GUI 가 `core-monthly-factor` 에만 배지를 달고 나머지 9종을 구분 없이 보여줬다.
+- `gui/main/strategies.ts` 가 `seed-strategies.mjs::STRATEGIES` 를 **동적 import** 해
+  `builtinKeys` 로 넘긴다(`loadSummarize` 와 같은 규약 · CJS→ESM · `pathToFileURL` · `repoRoot`).
+  **등록 시 1회만 읽는다** — `guard` 가 동기라 async 핸들러의 거부를 못 잡는다.
+- ⛔ **렌더러에 키를 하드코딩하지 마라 · 사본을 만들지 마라** — 원천은 시딩 상수 하나다
+  (`shared/glossary.json` 선례). **`builtinKeys === null` 이면 배지를 아예 숨긴다** — 모르는 것을
+  "사용자 정의" 로 단정하면 거짓 표시가 된다.
+- ℹ️ **GUI 는 신규 전략을 만들 수 없다**(`strategies.ts:149` 가 기존 키만 허용) — 정상 설치의
+  전략은 **전부 기본 제공**이고, 사용자 정의는 `state/strategies.json` 손편집으로만 생긴다.
+
+**게이트:** S6 신설 **20건**(`G-D41`·**`G-D41b`**·**`G-D41c`**·`G-D42`~`G-D44`·`G-D45`~`G-D45f`·
+**`G-D45g`**·**`G-D45h`**·`G-D46`·`G-D46b`·`G-D47`·`G-D63`·**`G-D65`**) · `test-gate` **429건 통과**(기준선 409 · 회귀 0).
+- `G-D46` 은 **`git ls-files` 기반**이다 — `gui/release/`·`gui/dist/` 는 gitignore 산출물이라
+  포함하면 게이트가 **빌드 캐시 유무에 따라 흔들린다.** 예외는 **파일 면제가 아니라 "정확히 N건"**
+  이다 ⛔ `<=` 로 바꾸지 마라 — 추가도 삭제도 사람이 한 번 보게 하는 것이 목적이다.
+- `G-D63` ⓕ 는 **`git diff` 를 쓰지 않는다** — 커밋 직후부터 영구 초록이라 아무것도 재지 못한다.
+  `risk.mjs` 에 관측 토큰(`above-max`·`logTriggerOnce`·`noteAboveMax`)이 새지 않았는지 **소스로** 잰다.
+- `G-D65` ⓔ 는 **소스 grep 이 아니라 실측**이다 — 빈 임시 `STOCK_ROOT` 에서 import 하고
+  **생성 파일 0건**을 단언한다. grep 판은 CLI 진입점 가드만 봐서, 가드를 남긴 채 모듈 최상위나
+  전이 의존(`paths.mjs`·`state.mjs`)에 쓰기가 붙으면 **초록으로 통과했다**(리뷰 3바퀴 권고 ·
+  역주입으로 실증). GUI 읽기 경로가 상태 파일을 쓰면 데몬 가동 중 잠금 규약(409)이 무의미해진다.
+- **리터럴 3키의 소유자는 `seed-strategies.mjs::S6_REMOVED_STRATEGY_KEYS` 하나다** —
+  `test-gate`·`supabase-selftest` 가 import 한다. 사본을 두면 갈라진 채 초록일 수 있다.
+
+**검증:** 회귀 10종 실패 0(`test-gate` 429 · `test-supabase-mirror` 418 · `test-operating-rules` 14 ·
+`test-env-config` · `test-glossary` · `test-account-lock` · `test-candles-ipc` 42 · `test-track-record` 74 ·
+`test-candle-geometry` 64 · `test-signal-radar` 22) · GUI `build:main`·`build:renderer` 통과.
+⭐ **역주입 9건으로 게이트가 실제로 잡는지 확인했다** — 규칙 10 을 `fillMissing` 앞으로(`G-D45f` ❌) ·
+`noteAboveMax` 의 `BREAKOUT` 한정 제거(`G-D63` ❌) · 마이그레이션 UPDATE/DELETE 순서 뒤바꿈
+(`G-D42` ❌) · 규칙 11 을 술어로(`G-D41b`·`G-D41c` ❌) · 규칙 11 배선 제거(`G-D41b`·`G-D41c`·`G-D47` ❌) ·
+규칙 12 배선 제거(`G-D45g` ❌) · **규칙 10 을 `STRATEGIES` 상수 기준으로**(`G-D45h` ❌) ·
+렌더러에 전략 키 하드코딩(`G-D65` ❌) · **CLI 가드를 남긴 채 모듈 최상위 쓰기만 추가**(`G-D65` ❌).
+**초록인 채로 결함이 산 전례가 있어(6회차 `G-D62`) 이 확인을 규약으로 둔다.**
+⭐ **이행 드라이런 (실제 `state/` 사본 · 임시 `STOCK_ROOT`):** 전략 맵 4키 → **9키**(옛 3종 삭제 ·
+8행 추가 · 코어 생존) · 배열 3개 전부 **`[]`**(= 카톡 + 신규 진입 정지 · **의도된 동작**) · 단수 3키
+정정 · **2회차는 no-op**(멱등) · 미러 payload 에 옛 3키 **0건** · settings push **정상 진행**.
+
+**⚠️ 미러 테스트가 421 → 418 로 3건 줄었다 — 정당한 삭제다.** 사라진 것은 `0006` 이 시딩한
+옛 3종의 **값 단언**이고, 그 3행은 `0018` 3절이 지우므로 값이 소비되지 않는다. 살아 있는 시딩
+계약(⑤ 8행 값·전환 순서·기본 배열)은 `G-D22`·`G-D42`·`G-D43` 이 소유한다.
+
+**ℹ️ `entry-fill-study` 재현 관측 — §8.4 를 다시 열지 않는다.** 이관 스크립트로 3종목을 돌리자
+**skip 경계값이 스펙과 정확히 일치**했고(skip 최소 갭 `+1.111%` / 미skip 최대 `+1.250%`),
+도달일 체결 **100%** · 터틀 최종 체결 **50.0%**(스펙 50.7%)도 재현됐다. 다만 워밍업이 달라
+표본이 570일(스펙은 LW 687·터틀 440)이고, 그 표본에서 **`B − A`(exitMode=`next-open`)가
+`-0.073%p`** 로 **부호가 뒤집힌다**(스펙은 `+0.013%p`). ⛔ **이것으로 §8.2.1·§8.3 규칙 4 를 다시
+열지 마라** — 두 값 다 표본 노이즈 수준이고, 이 관측은 스펙의 결론(**성과 중립**)을 **강화**한다.
+약해지는 것은 *"방향(B > A)만 살아남는다"* 는 부수 문장 하나뿐이고, **규칙 4 의 유지 근거는
+실측이 아니라 `maxPrice` 자신**(익절폭 보호)이다.
+
 ### 스펙 ⑤ 일간 전략 — **`S5` 청산선 파생 + 보유기간 상한 완료 · 리뷰 4바퀴(차단 1→1→1→0)** (2026-09-08)
 
 스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
@@ -119,64 +264,3 @@ rollover 실측 **9경로**(파생 상향·하향 유지·stale·파일 부재·
 2. `planCandidate` 가 **`tp1 > maxPrice` 를 검사하지 않는다**(4바퀴 리뷰 발견). `take_profit_1_pct`
    가 ~1% 이하인 전략 행이면 파생과 무관하게 `apply-plan` 이 계획 전체를 거부한다 — 백로그 후보.
 
-### 스펙 ⑤ 일간 전략 — **`S4` 진입 모드 · 장중 트리거 완료 · 리뷰 2바퀴(차단 2 → 0)** (2026-09-07)
-
-스펙 [`WORK-2026-09-04-strategy-engine-05-daily-strategies.md`](WORK-2026-09-04-strategy-engine-05-daily-strategies.md)
-의 **8세션 중 5세션 종결** (`S1`·`S2`·`S3`·`S3.1`·`S4`). `S5`~`S7` 은 구현 0줄.
-**매매 동작 0줄 변경** — 배정되는 전략이 아직 `default-*` 뿐이라 `entryMode` 가 항상 기본값이고
-`resolveIntradayTrigger` 는 no-op 경로만 탄다. **KIS 호출 증감 0**(해석기는 관심 루프가 이미 받은
-응답을 쓴다 · `daemon.mjs` 의 `fetchPriceSafe` 결과).
-
-**⚠️ 리뷰 1바퀴가 잡은 것 — 비틱 주문가가 그 종목을 그날 영구 미진입으로 만든다.**
-`triggerFrom` 산출값이 전부 호가에 맞는 것은 아니다: `bbUpper` 는 `middle + k·σ` 라 **정수가 아니고**
-(실측 `61,234.71827`), LW 추정치 `prevClose + range×0.5` 는 **반틱**이 나온다(`30,475` · 3만원대 50원 호가).
-이 값이 그대로 `entry.splits[0].price` → `executor` → KIS `ORD_UNPR` 로 나간다 —
-**트리거가 성립할 때마다 주문이 거부되고 로그에는 `진입 주문 실패` 만 남는다.**
-`pricing.mjs` 헤더가 이미 경고하던 함정이고, **첫 구현의 게이트(`G-D23`)는 이미 정렬된 `ref=100,000`
-만 봐서 못 잡았다.** → `ceilToTick` 으로 **올림** 정렬(⛔ 내리면 돌파가 확인되지 않은 자리에 지정가가 선다).
-
-**산출물 (파일 4개 + 신설 1개):**
-- **`engine/intradayTrigger.mjs` 신설** (§8.3 · 순수 함수 · KIS 0 · **상태·시각 인자 0**) —
-  `resolveIntradayTrigger(candidate, quote, strategyKey)`. **LW 전용**이고 나머지 7전략은 no-op
-  (`quote` 를 읽지도 않는다). `T_real = q.open + (prevHigh − prevLow) × 0.5` 를 **올리기만** 하고
-  (내리면 돌파가 성립하지 않은 자리에서 신호가 난다), `maxPrice` 초과·시가 결측은 fail-closed 로 제외한다.
-  ⛔ **ORB 축을 되살리지 마라** — 상태가 필요해 `G-D31b` 가 막는다(§2 비범위 1b).
-- `scripts/build-plan.mjs` — **`resolveEntryRef` 신설**(순수 함수 · export) + `planCandidate` 에
-  `entryMode` 인자 1개(기본 `'LIMIT_ON_DIP'`). **`planCandidate` 본문 산식은 0줄**이고,
-  `BREAKOUT` 이면 `entry.triggerPrice = ref` 를 함께 심는다(`LIMIT_ON_DIP` 은 **키 자체가 없다**).
-- `engine/daemon.mjs` — 관심 루프의 `evaluateEntry` 직전 배선. **얕은 사본 `cc` 하나만** 만들고
-  계획 객체·계획 파일은 고치지 않는다. 로그는 `logTriggerOnce(ticker|reason)` 로 **종목·사유당 1회**이고
-  **트리거 상향도 로그한다**(미러는 계획값을 밀어 화면과 데몬이 갈리기 때문).
-- `engine/strategyRules.mjs` — `LW_K` 를 `export` 로만. 계획 추정치와 장중 실제치가 **같은 상수**를 쓴다.
-- `scripts/test-gate.mjs` — S4 게이트 **9건**(`G-D23`·**`G-D23b`**·`G-D24`~`G-D28`·**`G-D25b`**·`G-D31b`).
-  통과 **393건**(기준선 384 · +9). 회귀 0.
-
-**⭐ `G-D23b`·`G-D25b` — 리뷰가 만든 두 게이트.** 첫 구현은 `G-D23` 이 소스 grep 으로 호출부를 봤는데
-리뷰어가 *"값 단언은 순수 함수만 보고, grep 은 우회 가능하다"* 를 실측으로 보였다 →
-`resolveEntryRef` 를 **직접 부르는 값 단언** + **호출부 grep** + **데몬 배선 순서 단언**으로 나눴다.
-반증 확인: 결함 2종(호출부를 `ref: q.price` 로 되돌리기 · `const cc = c` 로 축소)을 되살리면
-`G-D23`·`G-D25b` 가 **정확히 실패**한다.
-
-**드라이런(임시 `STOCK_ROOT`):** 비틱 지표로 8전략 × KOSPI/KOSDAQ →
-계획 가격 7종(`splits[0]`·`triggerPrice`·`min/maxPrice`·`stop`·`tp1`·`tp2`) **비틱 0건** · `apply-plan` 전건 통과.
-결합 드라이런 6케이스(상향·유지·`maxPrice` 초과·시가 결측·`LIMIT_ON_DIP` no-op)에서 계획 객체 불변.
-
-**⚠️ 기획자 판정 대기 2건 (코드 변경 없음 · 차단 아님):**
-1. **`BREAKOUT` 진입창이 `[ref, ref×1.01]` 로 좁다.** 터틀 배정 조건이 `prevClose >= high20 = ref` 인데,
-   전일 종가가 `high20` 대비 +1% 를 넘은 **강한 돌파는 그날 구조적으로 진입 불가**다. 게다가 컷 지점
-   (`risk.mjs` 의 `price > maxPrice → return null`)에 **로그가 없어** §14 M-11 의 체결 관측에 잡히지 않는다.
-   ⑤ 이전에는 `ref` 가 현재가라 없던 상태다.
-2. **LW 는 시가 갭이 약 +1% 를 넘으면 그날 전량 제외**된다(§8.3 규칙 4 · `T_real > maxPrice ⟺
-   open > 1.01·prevClose + 0.005·R`). **LW 가 가장 잘 작동하는 갭상승일이 곧 제외일**이다 —
-   §14 M-11 에 체결률과 함께 **skip 빈도**를 넣을지 판단이 필요하다.
-
-**⚠️ 범위 밖 수정 1건 — 직전 커밋(`29e5054`)이 회귀 실패를 안은 채 커밋됐다.**
-`test-supabase-mirror.mjs` 의 봉 수 단언이 리터럴 `250` 인데 `S3.1` 이 `PERIOD_PLAN.D.want` 를 251 로
-올렸다 → **그 시점부터 1건 실패 중**이었다. `want` 참조로 교체(421건 통과). 호출 수 `3` 은 제0원칙 축이라
-리터럴로 남겼다. **남는 교훈은 회귀 실적을 실행 로그로 확인하는 것뿐이다.**
-
-> **그 앞 (`S3.1` 지표 공급 정정 `29e5054` · `S3` 전략 규칙 계층 `b88b101` · `S2` 지표 배선 `bfdccd7` · `S1` 지표 계층 `6224062` 등) 은**
-> [`archive/`](archive/) 와 `git log` 가 소유한다.
-
-
----

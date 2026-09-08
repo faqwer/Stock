@@ -274,7 +274,7 @@ await ta('C-8 fills·orders 두 쿼리 모두 dry_run 필터를 건다', async (
   const c = stubClient({
     fills: [fill({ ord_no: 'A1' })],
     orders: [
-      { ord_no: 'A1', ticker: '005930', reason: 'STOP_LOSS', strategy_tag: 'default-uptrend' },
+      { ord_no: 'A1', ticker: '005930', reason: 'STOP_LOSS', strategy_tag: 'turtle-20d-breakout' },
     ],
   })
   const { data } = await fetchFills(c, true)
@@ -286,7 +286,7 @@ await ta('C-8 fills·orders 두 쿼리 모두 dry_run 필터를 건다', async (
     ['fills', 'orders'],
   )
   assert.equal(data.fills[0].reason, 'STOP_LOSS')
-  assert.equal(data.fills[0].strategy_tag, 'default-uptrend')
+  assert.equal(data.fills[0].strategy_tag, 'turtle-20d-breakout')
 })
 
 await ta('C-8b 실거래 뷰는 dry_run=false 로 조회한다', async () => {

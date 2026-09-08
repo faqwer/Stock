@@ -79,7 +79,7 @@ export function positionRow(p, dryRun, updatedAt, schemaVersion = 0) {
     pending: !!p.pendingOrder,
     // §④ S2 — 소스를 `p.strategyTag` (사람이 읽는 문자열) → `p.strategy_key` (시딩 키) 로 교체.
     // v6 마이그레이션이 `positions_strategy_key_fk` 를 부여했으므로 신규 INSERT/UPDATE 는 반드시
-    // 시딩 키(`default-uptrend` 등)여야 FK 를 통과한다. 사람이 읽는 tag(예: "UPTREND · 20일선 +2.1%")
+    // 시딩 키(`turtle-20d-breakout` 등)여야 FK 를 통과한다. 사람이 읽는 tag(예: "UPTREND · 20일선 +2.1%")
     // 는 positions 스키마에 별도 컬럼이 없어 미러 대상에서 뺀다 — 웹은 S3 에서 strategy_key 로
     // strategies.display_name 을 조회해 사람이 읽는 이름을 표시한다.
     // 옛 포지션(strategy_key 미기록) 은 null 로 간다 — FK 는 nullable 이라 허용된다.
@@ -311,9 +311,41 @@ export function strategyRows(strategies) {
     }))
 }
 
-export function settingsRow(settings, schemaVersion = 0) {
+/**
+ * @param {object} settings 로컬 `state/settings.json` 의 settings 객체
+ * @param {number} schemaVersion 미러가 확인한 DB 스키마 버전
+ * @param {object|null} strategies 로컬 전략 맵. **주면 무효 참조를 검사한다**(⑤ §9.3.2)
+ * @param {((msg: string) => void)|null} log 스킵 사유 1줄
+ */
+export function settingsRow(settings, schemaVersion = 0, strategies = null, log = null) {
   if (!settings || typeof settings !== 'object') return null
   if (settings.id !== 1) return null // 단일 행 (§③-4)
+  // ⑤ §9.3.2 — 단수 키가 `strategies` 에 없으면 **이 행 push 를 건너뛴다**.
+  // `settings.<regime>_strategy_key` 는 DB 에서 `not null references strategies` 라, ⑤ 가 지운
+  // `default-*` 를 가리키는 기존 설치가 그대로 push 하면 **FK 위반으로 던진다** → settings 는
+  // drain 순서상 앞이라 슬롯이 안 비고 그 아래 positions·orders·fills 가 세션 내내 멈춘다.
+  // **표시 축이다 — 매매와 무관하고 데몬은 계속 돈다**(웹의 이 행만 옛 값에서 멈춘다).
+  // ⛔ 배열 첫 원소로 **치환하지 마라** — `ensureLocalSeed` 규칙 10 의 "치환 금지" 를 미러가
+  //    스스로 깨는 것이고, 사용자가 고르지 않은 값이 웹에 사실처럼 뜬다.
+  if (strategies && typeof strategies === 'object') {
+    const missing = ['uptrend', 'sideways', 'correction']
+      .map((p) => `${p}_strategy_key`)
+      .filter((f) => {
+        // ⚠️ `null`·`''`·부재도 막는다 — 그 값을 그대로 보내면 `not null` 컬럼에서 `23502` 로
+        //    던지고, settings 는 drain 순서상 맨 앞이라 **가드가 막으려던 것과 같은 정지**가
+        //    난다(리뷰 2바퀴 권고). 스킵은 표시 축이고 매매는 계속 돈다.
+        const k = str(settings[f])
+        return k === null || !Object.hasOwn(strategies, k)
+      })
+    if (missing.length > 0) {
+      log?.(
+        `settings push 건너뜀 — 단수 키가 strategies 에 없다: ${missing
+          .map((f) => `${f}=${settings[f]}`)
+          .join(' · ')} (표시 축 · 매매 무관 · GUI 전략 탭에서 재선택하면 해소)`,
+      )
+      return null
+    }
+  }
   return {
     id: 1,
     uptrend_strategy_key: str(settings.uptrend_strategy_key),

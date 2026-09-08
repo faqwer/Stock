@@ -77,7 +77,7 @@ export function readJSONL(path) {
 
 /**
  * `state/strategies.json` 로드.
- * @returns {object|null} `strategy_key → strategy` 매핑 객체 (예: `{'default-uptrend': {...}}`).
+ * @returns {object|null} `strategy_key → strategy` 매핑 객체 (예: `{'turtle-20d-breakout': {...}}`).
  *                        파일 없거나 파싱 실패면 null. 스키마가 어긋나면 null(호출자가 경고).
  */
 export function loadStrategies() {

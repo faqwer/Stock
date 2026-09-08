@@ -46,6 +46,7 @@ const ROOT = mkdtempSync(join(tmpdir(), 'mirror-test-'))
 mkdirSync(join(ROOT, 'state'), { recursive: true })
 process.env.STOCK_ROOT = ROOT
 
+const { STRATEGIES: SEED_STRATEGIES } = await import('./seed-strategies.mjs')
 const map = await import('../engine/mirror/map.mjs')
 const rest = await import('../engine/mirror/rest.mjs')
 
@@ -66,7 +67,7 @@ const POS = {
       holdingDays: 1,
       strategyTag: 'UPTREND · 20일선 +2.1%',
       // §④ S2 — 진입 시점 활성 전략의 시딩 키. 이 값이 FK 참조 대상이다.
-      strategy_key: 'default-uptrend',
+      strategy_key: 'turtle-20d-breakout',
       rationale: '국면 UPTREND',
       stopLoss: { price: 190000 },
       takeProfit: [{ seq: 1, price: 220000 }, { seq: 2, price: 230000 }],
@@ -93,22 +94,22 @@ eq('dry_run 반영', map.positionRows(POS, true)[0].dry_run, true)
 ok('ticker 없는 행은 버린다', map.positionRows({ positions: [{ qty: 1 }] }, false).length === 0)
 // §④ S2 리뷰 차단 — strategy_key 소스 교체가 회귀되지 않게 잠근다.
 eq('★★ strategy_key 는 시딩 키 (사람이 읽는 strategyTag 를 push 하지 않는다 — FK 위반)',
-  rows[0].strategy_key, 'default-uptrend')
+  rows[0].strategy_key, 'turtle-20d-breakout')
 eq('★ strategy_key 미기록 포지션은 null (FK 는 nullable — 옛 포지션 호환)',
   rows[1].strategy_key, null)
 
 // §④ S2 — strategyRows·settingsRow 매핑 (부팅 시 부팅 1회 push)
 const STRATS = {
-  'default-uptrend': {
-    strategy_key: 'default-uptrend',
+  'turtle-20d-breakout': {
+    strategy_key: 'turtle-20d-breakout',
     display_name: '기본 상승장 전략',
     max_positions: 5, position_size_pct: 15,
     stop_loss_pct: -4, take_profit_1_pct: 6, take_profit_2_pct: 12,
     trailing_stop_pct: 3, max_daily_loss_pct: -5,
     allow_new_entry: true, allowed_regimes: ['UPTREND'], active: true,
   },
-  'default-sideways': {
-    strategy_key: 'default-sideways',
+  'rsi2-pullback': {
+    strategy_key: 'rsi2-pullback',
     display_name: '기본 횡보장 전략',
     max_positions: 3, position_size_pct: 10,
     stop_loss_pct: -3, take_profit_1_pct: 4, take_profit_2_pct: 8,
@@ -124,11 +125,11 @@ eq('null/빈 입력이면 빈 배열', map.strategyRows(null), [])
 
 const setRow = map.settingsRow({
   id: 1,
-  uptrend_strategy_key: 'default-uptrend',
-  sideways_strategy_key: 'default-sideways',
-  correction_strategy_key: 'default-correction',
+  uptrend_strategy_key: 'turtle-20d-breakout',
+  sideways_strategy_key: 'rsi2-pullback',
+  correction_strategy_key: 'bollinger-lower-reversion',
 })
-eq('settingsRow shape', setRow.uptrend_strategy_key, 'default-uptrend')
+eq('settingsRow shape', setRow.uptrend_strategy_key, 'turtle-20d-breakout')
 eq('★ id != 1 은 무시한다 (단일 행 강제 — C-3 정합)', map.settingsRow({ id: 2 }), null)
 eq('null 입력 → null', map.settingsRow(null), null)
 
@@ -159,8 +160,8 @@ eq('null 입력 → null', map.settingsRow(null), null)
     !('capital_bucket' in map.positionRows(POS, false, 14)[0]) &&
       'capital_bucket' in map.positionRows(POS, false, 15)[0])
 
-  const S = { id: 1, uptrend_strategy_key: 'default-uptrend', sideways_strategy_key: 'default-sideways',
-    correction_strategy_key: 'default-correction', core_pct: 40, satellite_pct: 60 }
+  const S = { id: 1, uptrend_strategy_key: 'turtle-20d-breakout', sideways_strategy_key: 'rsi2-pullback',
+    correction_strategy_key: 'bollinger-lower-reversion', core_pct: 40, satellite_pct: 60 }
   const oldSet = map.settingsRow(S, 14)
   const newSet = map.settingsRow(S, 15)
   ok('★★ v14 이하에는 core_pct·satellite_pct 키가 없다 (settings 는 drain 순서상 맨 앞이다)',
@@ -209,25 +210,25 @@ const stateM = await import('../engine/state.mjs')
 // 그 함수를 거치지 않는다 — 그래서 배열을 직접 넣는다.
 const S_SETTINGS = {
   id: 1,
-  uptrend_strategy_key: 'default-uptrend',
-  sideways_strategy_key: 'default-sideways',
-  correction_strategy_key: 'default-correction',
-  uptrend_strategy_keys: ['default-uptrend'],
-  sideways_strategy_keys: ['default-sideways'],
-  correction_strategy_keys: ['default-correction'],
+  uptrend_strategy_key: 'turtle-20d-breakout',
+  sideways_strategy_key: 'rsi2-pullback',
+  correction_strategy_key: 'bollinger-lower-reversion',
+  uptrend_strategy_keys: ['turtle-20d-breakout'],
+  sideways_strategy_keys: ['rsi2-pullback'],
+  correction_strategy_keys: ['bollinger-lower-reversion'],
 }
 // `allowed_regimes` 가 없으면 §5.2 국면 필터가 전 전략을 배제한다 — 픽스처에도 필수다.
 const S_STRATS = {
-  'default-uptrend': { strategy_key: 'default-uptrend', max_positions: 5, allow_new_entry: true, allowed_regimes: ['UPTREND'] },
-  'default-sideways': { strategy_key: 'default-sideways', max_positions: 3, allow_new_entry: true, allowed_regimes: ['SIDEWAYS'] },
-  'default-correction': { strategy_key: 'default-correction', max_positions: 2, allow_new_entry: true, allowed_regimes: ['CORRECTION'] },
+  'turtle-20d-breakout': { strategy_key: 'turtle-20d-breakout', max_positions: 5, allow_new_entry: true, allowed_regimes: ['UPTREND'] },
+  'rsi2-pullback': { strategy_key: 'rsi2-pullback', max_positions: 3, allow_new_entry: true, allowed_regimes: ['SIDEWAYS'] },
+  'bollinger-lower-reversion': { strategy_key: 'bollinger-lower-reversion', max_positions: 2, allow_new_entry: true, allowed_regimes: ['CORRECTION'] },
 }
-eq('UPTREND → default-uptrend',
-  stateM.resolveActiveStrategy({ regime: 'UPTREND' }, S_SETTINGS, S_STRATS).key, 'default-uptrend')
-eq('SIDEWAYS → default-sideways',
-  stateM.resolveActiveStrategy({ regime: 'SIDEWAYS' }, S_SETTINGS, S_STRATS).key, 'default-sideways')
-eq('CORRECTION → default-correction',
-  stateM.resolveActiveStrategy({ regime: 'CORRECTION' }, S_SETTINGS, S_STRATS).key, 'default-correction')
+eq('UPTREND → turtle-20d-breakout',
+  stateM.resolveActiveStrategy({ regime: 'UPTREND' }, S_SETTINGS, S_STRATS).key, 'turtle-20d-breakout')
+eq('SIDEWAYS → rsi2-pullback',
+  stateM.resolveActiveStrategy({ regime: 'SIDEWAYS' }, S_SETTINGS, S_STRATS).key, 'rsi2-pullback')
+eq('CORRECTION → bollinger-lower-reversion',
+  stateM.resolveActiveStrategy({ regime: 'CORRECTION' }, S_SETTINGS, S_STRATS).key, 'bollinger-lower-reversion')
 eq('★ DOWNTREND → null (C-3: 매핑 자체가 없다)',
   stateM.resolveActiveStrategy({ regime: 'DOWNTREND' }, S_SETTINGS, S_STRATS).key, null)
 eq('★ DOWNTREND 는 경고도 없다 (신규 진입 스킵의 자연 경로)',
@@ -235,11 +236,11 @@ eq('★ DOWNTREND 는 경고도 없다 (신규 진입 스킵의 자연 경로)',
 // 매핑된 키가 strategies 에 없음 → null + warning (fail-closed 원천)
 const missing = stateM.resolveActiveStrategy(
   { regime: 'UPTREND' }, S_SETTINGS,
-  { 'default-sideways': S_STRATS['default-sideways'] }, // uptrend 없음
+  { 'rsi2-pullback': S_STRATS['rsi2-pullback'] }, // uptrend 없음
 )
 eq('★★ 매핑된 키가 strategies 에 없으면 null', missing.strategy, null)
 ok('★ 그리고 warning 이 담긴다 (조용히 접지 않는다)',
-  /default-uptrend/.test(missing.warning ?? ''), missing.warning)
+  /turtle-20d-breakout/.test(missing.warning ?? ''), missing.warning)
 // 파일 없음 = fail-closed 원천
 eq('settings 없음 → null + warning',
   stateM.resolveActiveStrategy({ regime: 'UPTREND' }, null, S_STRATS).strategy, null)
@@ -250,7 +251,7 @@ eq('regime 없음 → 무경고 null (부팅 초 정상 상태)',
 ok('★ 단수 컬럼만 있으면 배열 부재로 warning (승계 소유자는 loadSettings 하나)',
   /uptrend_strategy_keys/.test(stateM.resolveActiveStrategy(
     { regime: 'UPTREND' },
-    { id: 1, uptrend_strategy_key: 'default-uptrend' },
+    { id: 1, uptrend_strategy_key: 'turtle-20d-breakout' },
     S_STRATS,
   ).warning ?? ''), '경고 없음')
 // 빈 배열 = 설정 오류다. 경보 게이트(daemon.mjs `warnings.length > 0`)가 이것을 정상
@@ -421,22 +422,17 @@ const server = createServer((req, res) => {
       }
       // v6 절 [7] — selftest 가 실계정에서 하는 시험을 스텁으로 흉내낸다.
       // 목적은 "selftest 스크립트가 정상 프로젝트 흐름을 끝까지 걸어가는가" 이지, 실제
-      // FK/CHECK 검증이 아니다. 그래서 시딩 조회는 3건 반환하고, 위반 upsert 는 4xx 로
-      // 접어 selftest 의 catch 분기(정상 차단)를 태운다.
+      // FK/CHECK 검증이 아니다. 그래서 시딩 조회는 **로컬 SSOT 와 같은 키 집합**을 돌려주고,
+      // 위반 upsert 는 4xx 로 접어 selftest 의 catch 분기(정상 차단)를 태운다.
       if (req.method === 'GET' && req.url.startsWith('/rest/v1/strategies')) {
-        // like.default-* 조회 — 시딩된 3종을 돌려준다
-        return json([
-          { strategy_key: 'default-uptrend' },
-          { strategy_key: 'default-sideways' },
-          { strategy_key: 'default-correction' },
-        ])
+        return json(Object.keys(SEED_STRATEGIES).map((strategy_key) => ({ strategy_key })))
       }
       if (req.method === 'GET' && req.url.startsWith('/rest/v1/settings')) {
         return json([{
           id: 1,
-          uptrend_strategy_key: 'default-uptrend',
-          sideways_strategy_key: 'default-sideways',
-          correction_strategy_key: 'default-correction',
+          uptrend_strategy_key: 'turtle-20d-breakout',
+          sideways_strategy_key: 'rsi2-pullback',
+          correction_strategy_key: 'bollinger-lower-reversion',
         }])
       }
       if (req.method === 'POST' && req.url.startsWith('/rest/v1/settings')) {
@@ -723,7 +719,7 @@ ok('버전 오름차순', migrations.every((m, i) => i === 0 || m.version > migr
   ok('★ markPositions 가 state.schemaVersion 을 map 에 넘긴다 (스펙 ②)',
     mirrorSrc.includes('positionRows(positionsData, state.dryRun, state.schemaVersion)'))
   ok('★ markSettings 가 state.schemaVersion 을 map 에 넘긴다 (스펙 ②)',
-    mirrorSrc.includes('settingsRow(settings, state.schemaVersion)'))
+    mirrorSrc.includes('settingsRow(settings, state.schemaVersion, strategies, mlog)'))
   const daemonSrc = readSrc(new URL('../engine/daemon.mjs', import.meta.url), 'utf8')
   const v9 = schema.loadMigrations().find((m) => m.version === 9)
 
@@ -810,17 +806,9 @@ ok('★ positions.strategy_key 컬럼 추가 (S2 에서 활용)',
   /alter table public\.positions[\s\S]*add column if not exists strategy_key text/i.test(m0006))
 ok('★ daemon_heartbeat.active_strategy_key 컬럼 추가',
   /alter table public\.daemon_heartbeat[\s\S]*add column if not exists active_strategy_key text/i.test(m0006))
-// 시딩 값이 §③-1 표와 일치하는지. 3종 각각을 `strategy_key` 리터럴 근처의 숫자와 함께 잡는다.
-// 값의 `.` 은 regex 메타문자라 escape 한다. 값 사이 구분자는 콤마·공백 조합(SQL 정렬 자유).
-const escRe = (s) => s.replace(/[.\-]/g, '\\$&')
-const seedRe = (key, values) =>
-  new RegExp(`'${key}'[^)]*${values.map(escRe).join('[\\s,]+')}`, 'i')
-ok('★★ default-uptrend 시딩값 (5, 15, -4.0, 6.0, 12.0, 3.0, -5.0) — A-1·B-1',
-  seedRe('default-uptrend', ['5', '15', '-4.0', '6.0', '12.0', '3.0', '-5.0']).test(m0006))
-ok('★★ default-sideways 시딩값 (3, 10, -3.0, 4.0, 8.0, 2.25, -5.0)',
-  seedRe('default-sideways', ['3', '10', '-3.0', '4.0', '8.0', '2.25', '-5.0']).test(m0006))
-ok('★★ default-correction 시딩값 (2, 8, -2.5, 3.0, 6.0, 1.875, -5.0)',
-  seedRe('default-correction', ['2', '8', '-2.5', '3.0', '6.0', '1.875', '-5.0']).test(m0006))
+// ⚠️ v6 가 시딩한 예전 기본 전략 3종의 **값 단언은 ⑤ S6 이 걷어냈다** — 그 3행은 `0018` 3절이
+// 삭제하므로 값이 소비되지 않는다. 살아 있는 시딩 계약(⑤ 8행 값·전환 순서·기본 배열)은
+// `scripts/test-gate.mjs` 의 `G-D22`·`G-D42`·`G-D43` 이 소유한다.
 ok('★ 시딩은 on conflict do nothing (재실행 안전)',
   (m0006.match(/on conflict[^;]*do nothing/gi) ?? []).length >= 2)
 ok('★ authenticated 는 SELECT 만 · INSERT/UPDATE/DELETE 정책 없음 (G-2)',
@@ -892,7 +880,7 @@ ok('★ 상태 조회·설정 통로는 service_role 전용',
 // 화면도 정상으로 보이므로 사람이 알아챌 지점이 여기밖에 없다.
 const hbRow = map.heartbeatRow({
   daemonVersion: 'test', schemaVersion: 7, mode: 'paper', dryRun: false,
-  running: true, startedAt: null, pid: 1, activeStrategyKey: 'default-uptrend',
+  running: true, startedAt: null, pid: 1, activeStrategyKey: 'turtle-20d-breakout',
 })
 ok('★★ heartbeatRow payload 에 감시자 컬럼이 없다 — 있으면 상태 기계가 매 30초 리셋된다',
   !('stale_alerted_at' in hbRow) && !('last_alive_check_at' in hbRow),
@@ -929,7 +917,7 @@ eq('정상 키는 ok', watchdog.invokeKeyState({ WATCHDOG_INVOKE_KEY: 'k'.repeat
 // ── 축 1: heartbeatRow 화이트리스트 확장 (is_trading_day IN · 감시자 컬럼 여전히 OUT)
 const hbRowV8True = map.heartbeatRow({
   daemonVersion: 'test', schemaVersion: 8, mode: 'paper', dryRun: false,
-  running: true, startedAt: null, pid: 1, activeStrategyKey: 'default-uptrend',
+  running: true, startedAt: null, pid: 1, activeStrategyKey: 'turtle-20d-breakout',
   isTradingDay: true,
 })
 eq('★ v8 — heartbeatRow 에 is_trading_day 가 실린다 (감시자가 공휴일 판정에 쓴다)',

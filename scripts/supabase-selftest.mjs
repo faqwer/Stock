@@ -30,6 +30,7 @@ import {
   SCHEMA_CACHE_RETRY,
 } from '../engine/mirror/schema.mjs'
 import { configureWatchdog, functionUrl, invokeKeyState } from '../engine/mirror/watchdog.mjs'
+import { S6_REMOVED_STRATEGY_KEYS, STRATEGIES } from './seed-strategies.mjs'
 
 const READ_ONLY = process.argv.includes('--read-only')
 
@@ -366,7 +367,8 @@ if (!v5Ready) {
 //
 // 이 절이 실증하는 것:
 //   1) v6 스키마가 적용됐다 (`strategies`·`settings` 테이블 존재)
-//   2) 시딩 3건이 존재한다 (default-uptrend·default-sideways·default-correction)
+//   2) 시딩이 로컬 SSOT(`seed-strategies.mjs::STRATEGIES`)와 같은 키 집합을 갖는다
+//      (⑤ S6 이 옛 `default-*` 3종을 지우고 일간 전략 8행으로 갈아탔다 · 0018)
 //   3) FK 위반: `settings.uptrend_strategy_key = 'nonexistent'` INSERT → 에러
 //   4) CHECK 위반: `strategies.allowed_regimes = array['DOWNTREND']` INSERT → 에러
 //   5) 재실행 안전 — 위 위반 케이스가 쓰기 부산물을 남기지 않는다
@@ -409,21 +411,41 @@ let v6Ready = false
 }
 
 if (v6Ready) {
-  // 시딩 3건 존재 확인. `on conflict do nothing` 이 재실행 안전하다면 이 값은 항상 3 이다.
+  // 시딩 존재 확인 — **기대 목록의 원천은 로컬 SSOT 상수 하나다**(사본을 두면 갈라진다).
+  // ⑤ S6 이 옛 `default-*` 3종을 지웠으므로 그 잔존도 함께 본다 — 남아 있으면 사용자가
+  // GUI 에서 다시 켤 수 있고, 그 전략들은 진입 조건이 없어 아무 종목이나 통과시킨다.
   try {
-    const seeded = await select(
-      cfg,
-      'strategies',
-      'select=strategy_key&strategy_key=like.default-*',
-    )
-    const keys = (seeded ?? []).map((r) => r.strategy_key).sort()
-    const expected = ['default-correction', 'default-sideways', 'default-uptrend']
-    const same = keys.length === 3 && expected.every((k, i) => k === keys[i])
-    if (same) {
-      ok(`기본 전략 3종 시딩 확인 (${keys.join(', ')})`)
+    const seeded = await select(cfg, 'strategies', 'select=strategy_key')
+    const keys = (seeded ?? []).map((r) => r.strategy_key)
+    const expected = Object.keys(STRATEGIES)
+    const missing = expected.filter((k) => !keys.includes(k))
+    // ⑤ S6 이 지운 3종. **리터럴 목록이다** — `startsWith('default-')` 로 재면 사용자가
+    // `default-` 로 시작하는 키를 만들었을 때 거짓 경보가 난다(GUI 는 임의 키를 허용한다).
+    const stale = keys.filter((k) => S6_REMOVED_STRATEGY_KEYS.includes(k))
+    // ⚠️ **버전 인지형이다.** `0018` 3절 DELETE 는 `positions.strategy_key` FK 참조가 남아
+    //    있으면 `23503` 으로 트랜잭션 전체를 롤백하고, 그러면 `schema_version` 도 안 올라
+    //    **다음 부팅에 자동 재시도**된다(`engine/mirror/schema.mjs:126`). 그 정상적인 재시도
+    //    중간 상태를 `bad()` 로 찍으면 사용자가 있지도 않은 결함을 쫓는다.
+    const applied = Number(r.version) >= 18
+    if (missing.length === 0 && stale.length === 0) {
+      ok(`전략 시딩 확인 ${expected.length}건 (로컬 SSOT 와 키 집합 일치)`)
     } else {
-      bad(`기본 전략 시딩이 어긋납니다 — 기대 ${expected.join(', ')} / 실제 ${keys.join(', ') || '(없음)'}`)
-      note('시딩 SQL 의 `on conflict do nothing` 이 예전 잘못된 행을 못 덮은 것일 수 있습니다.')
+      if (missing.length > 0) bad(`전략 시딩 누락: ${missing.join(', ')}`)
+      if (stale.length > 0) {
+        if (applied) {
+          bad(`삭제됐어야 할 옛 전략이 남아 있습니다: ${stale.join(', ')}`)
+          note(
+            '데몬을 한 번 기동하면 ensureLocalSeed 규칙 11 이 로컬 맵에서 지우고 미러가 따라옵니다. ' +
+              '그래도 남으면 로컬 state/strategies.json 을 확인하세요.',
+          )
+        } else {
+          note(
+            `옛 전략 ${stale.join(', ')} 이(가) 남아 있습니다 — schema_version=${r.version} 이라 ` +
+              '마이그레이션 0018(⑤ 일간 전략 8행 + 전환 + 옛 3행 삭제)이 아직 적용되지 않았습니다. ' +
+              '데몬을 기동하면 자동 적용됩니다.',
+          )
+        }
+      }
     }
   } catch (e) {
     bad(`시딩 조회 실패: ${e.message}`)

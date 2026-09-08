@@ -170,7 +170,7 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
   }
   const strategy_key = (obj.strategy_key as string).trim()
   if (!KEY_RE.test(strategy_key)) {
-    return { ok: false, error: `strategy_key: 소문자·숫자·하이픈만 허용됩니다 (예: default-uptrend).` }
+    return { ok: false, error: `strategy_key: 소문자·숫자·하이픈만 허용됩니다 (예: turtle-20d-breakout).` }
   }
   const display_name = (obj.display_name as string).trim()
 

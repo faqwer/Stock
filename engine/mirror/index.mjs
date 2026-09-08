@@ -274,10 +274,15 @@ export function markStrategies(strategies) {
   })
 }
 
-/** settings 단일 행 push (§④ S2). 부팅 시 1회 + S3 편집 시. */
-export function markSettings(settings) {
+/**
+ * settings 단일 행 push (§④ S2). 부팅 시 1회 + S3 편집 시.
+ *
+ * `strategies` 를 함께 넘긴다 — 단수 키가 그 맵에 없으면 `settingsRow` 가 null 을 내고
+ * 이 행 push 를 건너뛴다(⑤ §9.3.2 · 표시 축). 다른 테이블 push 는 그대로 진행된다.
+ */
+export function markSettings(settings, strategies = null) {
   guard(() => {
-    const row = settingsRow(settings, state.schemaVersion)
+    const row = settingsRow(settings, state.schemaVersion, strategies, mlog)
     if (row) state.slots.settings = row
   })
 }
