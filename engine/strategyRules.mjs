@@ -64,7 +64,9 @@ const defineRule = ({
   test,
   entryMode,
   triggerFrom = null,
-  deriveLines = () => ({}),
+  // ⚠️ 기본값은 `null` 이다 — `() => ({})` 로 두면 소비자의 `rule?.deriveLines` 가드가
+  //    never-true 가 되어, **파생 축이 없는 전략도 캔들을 읽고 경고를 찍는다**(S5 리뷰 권고).
+  deriveLines = null,
   maxHoldingDays = null,
 }) => ({
   requiredIndicators: Object.freeze(requiredIndicators),

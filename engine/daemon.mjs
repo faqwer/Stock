@@ -1436,6 +1436,9 @@ function findName(positionsData, ticker) {
 function eodExitLabel(reason) {
   if (reason === 'STOP_BELOW_CLOSE') return '🔴 장전 손절선 하회 청산'
   if (reason === 'STALE_POSITION') return '🔴 보유 장기화 청산'
+  // ⑤ S5 §6.6 — LW 원전(익일 시가 청산). 모르는 값이면 일반 문구로 폴백하므로 없어도 안전하지만,
+  //   사용자가 '왜 팔렸나' 를 알아야 해서 라벨을 준다. 매매 경로는 기존 eodExit 그대로다.
+  if (reason === 'MAX_HOLDING_DAYS') return '🔵 보유 상한 도달 청산'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
 }
 

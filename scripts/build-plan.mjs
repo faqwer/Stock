@@ -30,7 +30,7 @@ import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
-import { priceIsSane } from '../engine/risk.mjs'
+import { isValidStopPrice, isValidTakeProfitPrice, priceIsSane } from '../engine/risk.mjs'
 import { matchesCandidate, strategyRules } from '../engine/strategyRules.mjs'
 import {
   capitalPcts,
@@ -366,6 +366,136 @@ export function planCandidate({
     },
   }
 }
+
+/**
+ * 파생 청산선을 계획 후보에 사영한다 (⑤ §6.3 · S5). **순수 함수 — 게이트가 직접 부른다.**
+ *
+ * ⚠️ **파생은 개선 장치이지 진입 자격이 아니다.** 어느 층이 실패해도 **그 축의 파생만 버리고**
+ *    `%` 값으로 계속한다 — ⛔ **후보를 탈락시키지 마라**(§6.3.1 · 4회차 차단 4 · `G-D58`).
+ *    3회차 문장(*"부등호가 깨지면 후보 탈락"*)은 폐기됐다. 되살리면 `rsi2-pullback` 이 죽어
+ *    **S6 이후 CORRECTION 매매가 조용히 0** 이 된다.
+ *
+ * **4층 게이트 (§6.3.1):**
+ *   L1 유한 양수 · L2 `stop < ref` / `tp > ref`(`risk.mjs` 재사용) ·
+ *   L3 손절폭 >= 트레일링 폭(손절 축만) · L4 적용 후 부등호·R:R
+ *
+ * ⚠️ **두 L4 는 각각 *상대 축을 `%` 값으로* 두고 검사한다.** 손절 채택은 risk 를 줄여 R:R 을
+ *    **올리므로** 결합은 항상 각 검사값보다 좋다 — 그래서 동시 적용이 안전하다(`G-D35` ⓒ).
+ *
+ * ⚠️ **호가 정렬은 층 검사 *앞*에 온다** (`S4` 가 남긴 계약). 파생값은 지표라 호가에 맞지 않고
+ *    (`sma20`·`bbMiddle` 은 평균이다), 그대로 심으면 **지정가 매도 주문이 거부된다**. 손절은
+ *    `floorToTick`·익절은 `ceilToTick` — 기존 방향 규약 그대로다(`G-N17b`).
+ *
+ * @returns {{ candidate: object, derived: string[] }} `derived` 는 채택된 축 (M-12 계측)
+ */
+export function applyDerivedLines(candidate, indicators, strategyKey, market, quotePrice) {
+  const rule = strategyRules[strategyKey]
+  const d = rule?.deriveLines?.(indicators)
+  if (!d || (d.stopCandidate === undefined && d.tp1Candidate === undefined)) {
+    return { candidate, derived: [] }
+  }
+
+  const ref = candidate.entry?.splits?.[0]?.price
+  const minPrice = candidate.entry?.minPrice
+  const maxPrice = candidate.entry?.maxPrice
+  const pctStop = candidate.stopLoss?.price
+  const pctTp1 = candidate.takeProfit?.[0]?.price
+  const tp2 = candidate.takeProfit?.[1]?.price
+  const trailPct = candidate.trailingStop?.trailPct
+  // ⚠️ `quotePrice` 를 모르면 파생하지 않는다 — ④ 축을 검사할 수 없는 상태에서 선을 옮기면
+  //    apply-plan 이 계획 전체를 거부할 수 있다(fail-safe · 지어내지 않는다).
+  if (![ref, minPrice, maxPrice, pctStop, pctTp1, tp2, trailPct, quotePrice].every((v) => Number.isFinite(v) && v > 0)) {
+    return { candidate, derived: [] }
+  }
+
+  const rr = (stop, tp) => (tp - ref) / (ref - stop)
+  // ⚠️⚠️ **L4 = "계획을 죽이는 검사" 의 완전집합이다.** 세 바퀴 연속 같은 유형(축 누락)이 나왔고,
+  //    원인은 이 목록을 *"planCandidate 검사"* 로 좁게 출발해 **사후에 하나씩 붙여 온 것**이다.
+  //    ⛔ **새 축을 붙이는 방식으로 고치지 마라** — 아래 목록이 완전집합이고, 근거는 3바퀴 리뷰가
+  //    `apply-plan` 의 `push` 조건을 **전수 확인**한 결과다. 이 목록을 바꾸려면 스펙 §6.3.1 을 먼저 고친다.
+  //
+  //      ① stop < ref < tp < tp2      — planCandidate:301
+  //      ② stop < minPrice            — planCandidate:304 · apply-plan:131   (trailPct <= |stop|/2 에서 도달)
+  //      ③ tp > maxPrice              — apply-plan:166   *"사자마자 절반을 판다"*  (1.5×|stop| <= 1% 에서 도달)
+  //      ④ stop < 현재가 < tp          — apply-plan:643·647 (라이브 시세 축)
+  //         ⚠️ 파생은 손절을 **위로**·익절을 **아래로** = 둘 다 현재가 쪽으로 민다. 이 두 검사의
+  //            여유를 **구조적으로 깎는다** — 익절 쪽은 여유가 `ref×1.05` → `ref×1.01` 로 4배 줄었다.
+  //            `BREAKOUT` 은 `ref`(돌파 레벨) ≠ 현재가라 ①~③ 만으로는 못 막는다.
+  //         ℹ️ build-plan 시점과 apply-plan 시점의 시세는 다르므로 **드리프트분은 못 막는다.**
+  //            그래도 파생이 만드는 **체계적 증가분**은 사라진다.
+  //      ⑤ R:R >= MIN_RISK_REWARD     — planCandidate:312
+  //
+  //    ⛔ 그 밖의 apply-plan 조건은 파생이 건드리지 않는다(3바퀴 전수 확인):
+  //       `sl.pct<0`·`tp.pct>0`(부호는 ① 이 보장) · `tp[j-1] >= tp[j]` · `sl >= tp[0]`(① 이 함의) ·
+  //       `activateAtPct>0` · `riskReward>0` · `priceIsSane`(파생은 항상 ref 쪽으로 **좁힌다**) ·
+  //       `minPrice/maxPrice ↔ splits[0]/triggerPrice`(파생이 안 건드린다).
+  const ok = (stop, tp) =>
+    stop < ref &&
+    ref < tp &&
+    tp < tp2 &&
+    stop < minPrice &&
+    tp > maxPrice &&
+    stop < quotePrice &&
+    tp > quotePrice &&
+    rr(stop, tp) >= MIN_RISK_REWARD
+
+  // ---- 손절 축 — `max` 사영 (더 높은 쪽 = 더 엄격) ----
+  let stopPrice = pctStop
+  if (Number.isFinite(d.stopCandidate)) {
+    const v = floorToTick(d.stopCandidate, market)
+    // L3 하한은 `trailing_stop_pct` 에서 파생한다 — 발명값이 아니다. 손절폭이 트레일링 폭보다
+    // 좁으면 **트레일링이 발동할 기회 자체가 없다**(같은 되돌림에서 손절이 먼저 나간다).
+    // ⚠️ 경계값이 정확히 같으면 **채택**한다(`<=` · `G-D33`·`G-D58` L3 가 같은 계약을 잰다).
+    const l3Cap = ref * (1 - trailPct / 100)
+    if (isValidStopPrice(v, ref) && v <= l3Cap) {
+      const merged = Math.max(pctStop, v)
+      // L4 — 상대 축(익절)은 `%` 값으로 둔다.
+      if (ok(merged, pctTp1)) stopPrice = merged
+    }
+  }
+
+  // ---- 익절 축 — `min` 사영 (더 낮은 쪽 = 더 빨리 실현) ----
+  let tp1 = pctTp1
+  if (Number.isFinite(d.tp1Candidate)) {
+    const w = ceilToTick(d.tp1Candidate, market)
+    if (isValidTakeProfitPrice(w, ref)) {
+      const merged = Math.min(pctTp1, w)
+      // L4 — 상대 축(손절)은 `%` 값으로 둔다.
+      if (ok(pctStop, merged)) tp1 = merged
+    }
+  }
+
+  const derived = []
+  if (stopPrice !== pctStop) derived.push('stop')
+  if (tp1 !== pctTp1) derived.push('tp1')
+  if (derived.length === 0) return { candidate, derived }
+
+  // ⚠️ **`pct`·`rationale` 도 함께 맞춘다** (`money:` 인접 · 리뷰 권고). 매수 체결 카톡은
+  //    `stopLoss.pct` 로 `손절 97,000원 (-4.0%)` 를 찍고 `rationale` 로 `(R:R 1.75)` 를 찍는다 —
+  //    가격만 바꾸면 **한 메시지 안에서 세 값이 서로 어긋난다**(실제 −3.0% · R:R 2.33).
+  //    원문을 고치지 않고 **뒤에 정정을 덧붙인다** — 그러면 모순이 아니라 이력이 되고,
+  //    `planCandidate` 의 문장 조립을 사본으로 만들 필요도 없다.
+  const riskReward = rr(stopPrice, tp1)
+  const pctOf = (price) => Number((((price - ref) / ref) * 100).toFixed(2))
+  const stopPct = pctOf(stopPrice)
+  const tp1Pct = pctOf(tp1)
+  return {
+    candidate: {
+      ...candidate,
+      stopLoss: { ...candidate.stopLoss, price: stopPrice, pct: stopPct },
+      takeProfit: candidate.takeProfit.map((t, i) => (i === 0 ? { ...t, price: tp1, pct: tp1Pct } : t)),
+      // 표시 축이지만 `pct` 를 맞춘 이유가 그대로 적용된다 — 실제 활성화는 tp1 **가격** 체결이
+      // 판정한다(`risk.mjs`). 값이 갈리면 화면과 판정이 다른 숫자를 말한다.
+      trailingStop: { ...candidate.trailingStop, activateAtPct: tp1Pct },
+      riskReward: Number(riskReward.toFixed(2)),
+      rationale:
+        `${candidate.rationale} · 청산선 파생(${derived.join('·')}) → ` +
+        `손절 ${stopPct}% / 1차 익절 ${tp1Pct}% (R:R ${riskReward.toFixed(2)})`,
+    },
+    derived,
+  }
+}
+
 
 // ---------------------------------------------------------------------------
 // 자금 구조 — 코어/새틀라이트 (스펙 ② docs/WORK-2026-08-26-strategy-engine-02-capital-structure.md)
@@ -1142,10 +1272,17 @@ async function main() {
       continue
     }
 
+    // ⑤ S5 §6.3 — 전략별 청산선 파생을 사영한다. **후보를 죽이지 않는다** — 층이 실패하면
+    //   파생만 버리고 % 값으로 계속한다(G-D58). 채택 여부는 M-12 계측 대상이라 한 줄 남긴다.
+    const dl = applyDerivedLines(r.candidate, c.indicators, c.strategyKey, market, q.price)
+    process.stderr.write(
+      `   ${ticker} 청산선 ${dl.derived.length ? dl.derived.map((x) => `derived:${x}`).join(' ') : 'derived:none'}\n`,
+    )
+
     // ⑤ S2 — screen-candidates 가 계산한 §9.4 지표 블록을 계획에 그대로 통과시킨다.
     //   apply-plan 은 이 블록을 검증하지 않는다(표시·감사용 · G-D12). 유일한 소비자는
     //   S3 의 matchesCandidate 와 §8.3 장중 트리거(prevHigh·prevLow)다.
-    priced.push({ ...r.candidate, indicators: c.indicators })
+    priced.push({ ...dl.candidate, indicators: c.indicators })
   }
 
   // 8) 예산 배정 (§3.5 절차 3·4 · §5-A) — 남은 몫에 못 미치는 후보는 통째로 제외한다.

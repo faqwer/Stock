@@ -36,8 +36,11 @@
 import { acquireRolloverLock, runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { notifyKakaoBlock } from '../engine/notify/kakao.mjs'
+import { bollinger, low10, sma } from '../engine/indicators.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
+import { strategyRules } from '../engine/strategyRules.mjs'
 import { isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
+import { candleFilePath } from './fetch-candles.mjs'
 import {
   loadStrategies,
   positionsPath,
@@ -216,6 +219,86 @@ function rolloverParamsFor(pos, strategyMap) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// ⑤ S5 §6.3.2 — rollover 축의 청산선 파생 (**이 절이 rollover 축의 유일한 소유자다**)
+//
+// 계획 축(`build-plan`)과 세 가지가 다르다:
+//   (1) 적용 층은 **L1·L2 만**이다. ⛔ L3·L4 는 적용하지 않는다 —
+//       L3 로 기각하면 **어제의 더 느슨한 손절선이 남는다**(익절 메커니즘을 위해 손실 방어를
+//       포기하는 것이라 운영규칙 2 와 반대다). L4 의 R:R 은 **진입 판단**이라 보유 포지션에
+//       의미가 없다. 최종 방어는 아래 **상향만 허용** 게이트(④ 불변식 19)가 그대로 한다.
+//   (2) 신선도는 **마지막 D봉의 `date`** 로 잰다. ⛔ `asOfDate` 는 **캔들 파일에 없는 필드**이고
+//       (키는 `ticker`·`name`·`updatedAt`·`periods`), ⛔ `updatedAt` 은 *"언제 수집했나"* 이지
+//       *"어느 날 봉까지 있나"* 가 아니다 — `fetch-candles.mjs` 의 skip 조건이 **전부 실패**라
+//       D 만 실패한 부분 실패는 파일을 쓴다(`updatedAt` 갱신 + 옛 D봉 유지).
+//   (3) ⛔ **자르지 않는다.** 저녁에 도는 이 스크립트는 마지막 봉이 **이미 익일 관점의 `t-1`** 이라
+//       자르면 `t-2` 를 본다(CLAUDE.md 계약 ②). (2) 의 신선도 검사가 바로 그 전제를 보증한다.
+// ---------------------------------------------------------------------------
+
+/** 오늘(KST)의 `YYYYMMDD`. 캔들 봉의 `date` 형식과 맞춘다. */
+function todayYmd() {
+  return kstParts().isoDate.replaceAll('-', '')
+}
+
+/**
+ * rollover 축 지표. ⛔ **배열을 자르지도 뒤집지도 않는다** (§6.3.2-(3)).
+ * 값이 모자라면 각 함수가 `null` 을 내고, `deriveLines` 가 그 축을 조용히 건너뛴다.
+ */
+function rolloverIndicators(candles) {
+  const closes = candles.map((c) => c.close)
+  const bb = bollinger(closes, 20, 2)
+  return {
+    low10: low10(candles),
+    sma5: sma(closes, 5),
+    sma20: sma(closes, 20),
+    bbMiddle: bb ? bb.middle : null,
+    bbUpper: bb ? bb.upper : null,
+  }
+}
+
+/**
+ * 진입 당시 전략의 파생 후보. 캔들이 없거나 **오늘 것이 아니면 `{}`** 를 낸다(fail-safe).
+ *
+ * ⚠️ **정상적으로 stale 이 되는 날이 있다** — `--no-candles`·수집 실패·**데몬 생존일**
+ *    (워크플로우 C 가 수집을 건너뛴다). **그날은 파생이 안 도는 것이 옳다.**
+ *    ⛔ *"파생이 자주 안 돈다"* 를 이유로 이 검사를 느슨하게 만들지 마라 — 그러면 **며칠 전
+ *    지표로 오늘의 손절선을 만든다.**
+ */
+function derivedCandidatesFor(pos) {
+  const rule = strategyRules[pos.strategy_key]
+  if (!rule?.deriveLines) return {}
+  let json
+  try {
+    json = readJSON(candleFilePath(pos.ticker))
+  } catch {
+    json = null
+  }
+  const D = json?.periods?.D
+  if (!Array.isArray(D) || D.length === 0) {
+    process.stderr.write(`   ${pos.ticker} 캔들 없음 — 청산선 파생 건너뜀 (derived:none)\n`)
+    return {}
+  }
+  const last = D[D.length - 1]?.date
+  if (String(last) !== todayYmd()) {
+    process.stderr.write(
+      `   ${pos.ticker} 캔들이 오늘 것이 아니다 (마지막 봉 ${last ?? '없음'}, 오늘 ${todayYmd()}) — 청산선 파생 건너뜀 (derived:none)\n`,
+    )
+    return {}
+  }
+  // ⚠️ 봉 원소 불량(`null`·필드 결측)은 지표 계산에서 throw 한다 — 그 하나가 **그날 전
+  //    포지션의 선 재배치를 유실시킨다.** 파일 부재와 같은 처리로 떨어뜨린다(§11.5 와 같은 축).
+  //    ⛔ **`deriveLines` 는 try 밖이다** — 규칙 본문의 버그까지 삼키면 조용한 `{}` 가 된다.
+  let ind
+  try {
+    ind = rolloverIndicators(D)
+  } catch (e) {
+    process.stderr.write(`   ${pos.ticker} 캔들 계산 실패 (${e.message}) — 청산선 파생 건너뜀 (derived:none)
+`)
+    return {}
+  }
+  return rule.deriveLines(ind) ?? {}
+}
+
 function rollover(pos, strategyMap) {
   const closingPrice = pos.lastPrice ?? pos.avgPrice
   const pnlPct = ((closingPrice - pos.avgPrice) / pos.avgPrice) * 100
@@ -238,11 +321,41 @@ function rollover(pos, strategyMap) {
   //   감시가 사라지는 것이 아니라 "시간 기반 강제 청산" 하나만 빠진다.
   //   `capitalBucket` 이 `null` 인 옛 포지션은 `null !== 'core'` → **룰이 그대로 적용된다**
   //   (② §6.2 — 옛 포지션은 새틀라이트로 취급).
-  if (pos.capitalBucket !== 'core' && (pos.holdingDays ?? 0) > 5 && pnlPct < 2) {
+  // ⑤ S5 §6.6 — 전략별 보유기간 상한(LW = 1 = 원전의 익일 시가 청산)을 **OR 로 얹는다.**
+  //   ⛔ 위 `holdingDays > 5 && pnlPct < 2` 항을 지우거나 고치지 마라 — 동작 변경 금지다.
+  //   ⚠️ **두 항의 기준이 다르다.** 기존 항은 **증가 전** 값을 쓰고(`:346` 이 나중에 +1 한다),
+  //      신설 항은 **증가 후** 값을 쓴다 — 안 그러면 D+2 청산이 되어 원전(D+1 시가)보다
+  //      하룻밤+하루가 더 노출된다(4회차 차단 2).
+  //   ⚠️ **OR 전체가 `capitalBucket !== 'core'` 항 안쪽**이다. 아래 `:269` 코어 조기 return 은
+  //      이 분기보다 **뒤**라 방어가 되지 않는다 — "선행 가드가 있으니 코어는 도달하지 않는다"
+  //      는 모델을 만들지 마라(4회차 차단 1 이 정확히 그것이었다).
+  //   ⚠️ `pendingOrder` 예외 — §8.2.1 이 미체결을 정상 경로로 인정했으므로 진입일 장후에 매수가
+  //      미체결로 남는 일은 드물지 않다. 그 상태에서 예약하면 **익일 시초에 산 즉시 팔린다.**
+  //      건너뛰어도 하루 늦어질 뿐이고, 체결되면 다음 rollover 가 다시 본다.
+  const maxHold = strategyRules[pos.strategy_key]?.maxHoldingDays ?? null
+  const holdingDaysAfter = (pos.holdingDays ?? 0) + 1
+  const maxHoldDue = Number.isInteger(maxHold) && !pos.pendingOrder && holdingDaysAfter >= maxHold
+  const staleDue = (pos.holdingDays ?? 0) > 5 && pnlPct < 2
+  if (
+    pos.capitalBucket !== 'core' &&
+    (staleDue || maxHoldDue)
+  ) {
     return {
       ...pos,
-      eodExit: { reason: 'STALE_POSITION', scheduledAt: 'NEXT_OPEN' },
-      rolloverChanges: [`보유 ${pos.holdingDays}일 & 수익 ${pnlPct.toFixed(2)}% → 익일 시초가 청산`],
+      // ⚠️ **두 조건이 동시에 참일 수 있다.** 그때 `reason` 과 `rolloverChanges` 가 갈리면
+      //    사후 감사에서 사유가 어긋난다 — 한 변수로 판정해 둘이 항상 같은 축을 가리키게 한다.
+      //    **기존 룰이 우선**이다(⑤ 가 만든 축이 아니라 먼저 있던 축이다).
+      eodExit: {
+        // `eodExitLabel` 이 모르는 값이면 일반 문구로 폴백하므로 새 값이 안전하다
+        // (라벨은 `daemon.mjs` 가 1줄로 갖는다).
+        reason: staleDue ? 'STALE_POSITION' : 'MAX_HOLDING_DAYS',
+        scheduledAt: 'NEXT_OPEN',
+      },
+      rolloverChanges: [
+        staleDue
+          ? `보유 ${pos.holdingDays}일 & 수익 ${pnlPct.toFixed(2)}% → 익일 시초가 청산`
+          : `보유 상한 ${maxHold}일 도달(익일 ${holdingDaysAfter}일차) → 익일 시초가 청산`,
+      ],
     }
   }
 
@@ -334,6 +447,53 @@ function rollover(pos, strategyMap) {
         )
         changes.push(`익절1 → ${ceilToTick(escapeTp, pos.market)} (탈출 우선, +2%)`)
       }
+    }
+  }
+
+  // ⑤ S5 §6.3.2 — 파생 청산선 사영. **patch 체인 뒤**에 온다 — 위 네 분기를 0줄 고치고,
+  //   그 산출물 위에 **더 엄격한 쪽만** 얹는다.
+  //   손절: `max` 사영이지만 rollover 에서는 **상향만 허용 게이트(④ 불변식 19)가 그 역할**을 한다.
+  //   익절: `min` 사영 — 더 낮은 쪽 = 더 빨리 실현. 뒤로 미는 방향은 구조적으로 불가능하다.
+  //   ⛔ L3·L4 를 여기에 넣지 마라 (§6.3.2-(1)).
+  const derived = derivedCandidatesFor(pos)
+
+  if (Number.isFinite(derived.stopCandidate)) {
+    const cand = floorToTick(derived.stopCandidate, pos.market)
+    const cur = patch.stopLoss?.price ?? pos.stopLoss?.price
+    // L2 — 종가 위 손절선은 익일 첫 틱 전량 청산이다. `isValidStop` 이 그 축을 이미 소유한다.
+    if (!isValidStop(cand, closingPrice)) {
+      changes.push(`⚠️ 손절 파생 기각(${cand}, 종가=${closingPrice}) — 기존 값 유지`)
+    } else if (!cur || cand > cur) {
+      patch.stopLoss = {
+        ...(patch.stopLoss ?? pos.stopLoss ?? {}),
+        price: cand,
+        // 기존 4분기가 전부 pct 를 함께 갱신한다 — 파생만 빼면 price 와 pct 가 갈린다.
+        pct: Number((((cand - pos.avgPrice) / pos.avgPrice) * 100).toFixed(2)),
+        rolledOver: true,
+      }
+      changes.push(`손절 ${cur ?? '-'} → ${cand} (파생 · strategy:${pos.strategy_key})`)
+    }
+  }
+
+  if (Number.isFinite(derived.tp1Candidate) && pos.takeProfit?.[0] && !pos.takeProfit[0].filled) {
+    const cand = ceilToTick(derived.tp1Candidate, pos.market)
+    const cur = patch.takeProfit?.[0]?.price ?? pos.takeProfit[0].price
+    // L2 대칭 — 평단 아래 익절선은 다음 틱에 즉시 발동한다(기존 분기와 같은 기준을 쓴다).
+    if (!isValidTp(cand, pos.avgPrice)) {
+      changes.push(`⚠️ 익절1 파생 기각(${cand}, 평단=${pos.avgPrice}) — 기존 값 유지`)
+    } else if (Number.isFinite(cur) && cand < cur) {
+      const base = patch.takeProfit ?? pos.takeProfit
+      patch.takeProfit = base.map((t, i) =>
+        i === 0
+          ? {
+              ...t,
+              price: cand,
+              pct: Number((((cand - pos.avgPrice) / pos.avgPrice) * 100).toFixed(2)),
+              rolledOver: true,
+            }
+          : t,
+      )
+      changes.push(`익절1 ${cur} → ${cand} (파생 · strategy:${pos.strategy_key})`)
     }
   }
 

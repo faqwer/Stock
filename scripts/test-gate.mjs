@@ -55,6 +55,7 @@ import {
   financialVerdict,
   MIN_MARKET_CAP_KRW,
   planCandidate,
+  applyDerivedLines,
   resolveEntryRef,
   positionBucket,
   quarterlyOperatingIncome,
@@ -7773,6 +7774,511 @@ check('G-D31b 트리거 해석기는 무상태다 (ORB 축 범위 게이트)', (
   // 키 오타 방어 — 이 파일이 특별 취급하는 키가 실재하는 BREAKOUT 전략인가.
   assert.equal(strategyRules[LW_STRATEGY_KEY]?.entryMode, 'BREAKOUT')
   assert.equal(strategyRules[LW_STRATEGY_KEY]?.maxHoldingDays, 1)
+})
+
+// ---------------------------------------------------------------------------
+// 스펙 ⑤ S5 — 전략별 청산선 파생 (G-D32~G-D37 · G-D58)
+//
+// ⚠️ `stoploss:` 등급이다. 여기가 지키는 것은 셋이다:
+//   ① 손절은 `max`(더 엄격) · 익절은 `min`(더 빨리) — 반대 방향은 구조적으로 불가능해야 한다.
+//   ② **파생 실패로 후보를 죽이지 않는다** — 파생만 버리고 `%` 값으로 간다(4회차 차단 4).
+//   ③ `evaluateHolding` 은 0줄이다 — 전략별 청산은 **가격 값**이지 판정 분기가 아니다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ⑤ S5 — 청산선 파생 (G-D32~G-D37 · G-D58)')
+
+/** §10.1 실제 파라미터 (seed-strategies 와 같은 값). */
+const D_TURTLE = { stopLossPct: -4, takeProfit1Pct: 7, takeProfit2Pct: 14, positionSizePct: 12, trailingStopPct: 3 }
+const D_RSI2 = { stopLossPct: -2.5, takeProfit1Pct: 5, takeProfit2Pct: 10, positionSizePct: 8, trailingStopPct: 1.875 }
+/** L4 ② 축 도달용 — `trailPct <= |stop|/2` 라야 L3 상한이 minPrice 위로 올라간다. */
+const wideStop = { stopLossPct: -8, takeProfit1Pct: 14, takeProfit2Pct: 20, positionSizePct: 10, trailingStopPct: 3 }
+/** L4 ③ 축 도달용 — `1.5 × |stop| <= 1%` 라야 R:R 하한이 maxPrice 아래로 내려간다. */
+const tightStop = { stopLossPct: -0.6, takeProfit1Pct: 5, takeProfit2Pct: 10, positionSizePct: 8, trailingStopPct: 0.45 }
+
+/** ref 로 계획 1건을 만들고 파생을 사영한다. 두 축을 한 번에 재는 헬퍼. */
+// ⚠️ `quote` 는 **`ref` 와 다를 수 있다** — `BREAKOUT` 의 `ref` 는 돌파 레벨이고 현재가가 아니다.
+//    apply-plan:643·647 이 라이브 시세로 손절·익절을 다시 보므로 파생도 그 축을 검사해야 한다.
+const derive = (strategyKey, params, indicators, ref = 100_000, market = 'KOSPI', quote = ref) => {
+  const r = planCandidate(planArgs({ ref, market, params, strategyKey, entryMode: 'BREAKOUT' }))
+  assert.equal(r.ok, true, r.reason)
+  return applyDerivedLines(r.candidate, indicators, strategyKey, market, quote)
+}
+
+check('G-D32 evaluateHolding 불변 — 전략별 청산은 가격 값이지 판정 분기가 아니다', () => {
+  assert.equal(evaluateHolding.length, 2, `시그니처가 ${evaluateHolding.length}인자다`)
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'risk.mjs'), 'utf8')
+  // ⚠️ 전략 테이블이 risk.mjs 에 들어오는 순간 판정 순서와 파라미터가 두 곳으로 갈린다.
+  assert.doesNotMatch(src, /\bstrategyRules\b/, 'risk.mjs 가 전략 규칙을 참조한다')
+  assert.doesNotMatch(src, /\bstrategies\b/, 'risk.mjs 가 전략 테이블을 참조한다')
+  assert.match(src, /export function evaluateHolding\(position, price\)/)
+})
+
+check('G-D33 손절선 파생은 max — 더 엄격한 쪽 (L3 포함 경계 시험 겸함)', () => {
+  // ⭐ ref×(1−3.0/100) = 97000 이라 low10 이 L3 상한과 **정확히 같다.**
+  //    L3 를 `<` 로 쓴 구현은 파생을 버려 96000 이 되어 실패한다. ⛔ 세 숫자를 바꾸지 마라.
+  const a = derive('turtle-20d-breakout', D_TURTLE, { low10: 97_000 })
+  assert.equal(a.candidate.stopLoss.price, 97_000, '경계값은 채택한다(<=)')
+  assert.deepEqual(a.derived, ['stop'])
+  // 파생값이 %손절선보다 낮으면 max 가 % 를 고른다. ⚠️ min 이면 94000 이 되어 손절이 느슨해진다.
+  const b = derive('turtle-20d-breakout', D_TURTLE, { low10: 94_000 })
+  assert.equal(b.candidate.stopLoss.price, 96_000, 'max 사영 — %손절선 유지')
+  assert.deepEqual(b.derived, [])
+})
+
+check('G-D34 익절선 파생은 min — 더 빨리 실현 (L4 밴드 [103800, 105000])', () => {
+  // stop −2.5 → 97500(risk 2500) · %익절선 105000 · L4 하한 = ceilToTick(100000 + 1.5×2500) = 103800
+  const base = derive('rsi2-pullback', D_RSI2, {})
+  assert.equal(base.candidate.stopLoss.price, 97_500)
+  assert.equal(base.candidate.takeProfit[0].price, 105_000)
+
+  const a = derive('rsi2-pullback', D_RSI2, { sma5: 104_000 }) // 밴드 안
+  assert.equal(a.candidate.takeProfit[0].price, 104_000, 'min 사영 — 파생 채택')
+  assert.equal(a.candidate.riskReward, 1.6, 'R:R 을 파생 후 값으로 다시 싣는다')
+  const b = derive('rsi2-pullback', D_RSI2, { sma5: 106_000 }) // % 가 더 낮다
+  assert.equal(b.candidate.takeProfit[0].price, 105_000, 'max 면 익절이 뒤로 밀린다')
+  // ⭐ ⓒ 밴드 아래 — R:R 0.8 < 1.5 → L4 실패 → **파생만 버린다.** ⛔ ok:false 가 아니다.
+  const c = derive('rsi2-pullback', D_RSI2, { sma5: 102_000 })
+  assert.equal(c.candidate.takeProfit[0].price, 105_000)
+  assert.deepEqual(c.derived, [])
+})
+
+check('G-D35 파생 적용 후 산출물이 정합하다 — 네 분기 전부', () => {
+  const inv = (label, out) => {
+    const c = out.candidate
+    const ref = c.entry.splits[0].price
+    assert.ok(c.stopLoss.price < ref, `${label}: stop < ref`)
+    assert.ok(ref < c.takeProfit[0].price, `${label}: ref < tp1`)
+    assert.ok(c.takeProfit[0].price < c.takeProfit[1].price, `${label}: tp1 < tp2`)
+    const rr = (c.takeProfit[0].price - ref) / (ref - c.stopLoss.price)
+    assert.ok(rr >= 1.5, `${label}: R:R ${rr.toFixed(2)} >= 1.5`)
+    // ⛔ 후보 생존 계약의 소유자는 G-D58 하나다 — 여기서 ok:false 를 기대하지 마라.
+    assert.equal(c.ticker, '005930', `${label}: 후보가 살아 있다`)
+  }
+  inv('ⓐ 손절만', derive('turtle-20d-breakout', D_TURTLE, { low10: 97_000 }))
+  inv('ⓑ 익절만', derive('rsi2-pullback', D_RSI2, { sma5: 104_000 }))
+  // ⭐ ⓒ 결합 — **현행 8전략은 축을 하나만 낸다.** 두 L4 는 각각 *상대 축을 % 값으로* 검사하므로
+  //    동시 적용은 어느 층도 직접 검사하지 않는데, **지금은 그 경로에 도달할 수 없다.**
+  //    ⚠️ 도달 불가한 케이스를 "통과" 로 위장하지 않는다 — 대신 **전제 자체를 단언**한다.
+  //    두 축을 함께 내는 전략이 추가되면 이 단언이 실패하고, 그때 결합 안전성
+  //    (손절 채택은 risk 를 줄여 R:R 을 **올리므로** 결합은 각 검사값보다 항상 좋다)을
+  //    직접 재는 케이스를 여기 추가한다.
+  const twoAxis = []
+  for (const [key, rule] of Object.entries(strategyRules)) {
+    // ⚠️ 키 무관 probe — 고정 키 목록이면 새 전략이 다른 지표(atr14·keltner 등)를 쓸 때
+    //    `{}` 를 받아 **조용히 초록**이 되고 미검증 결합 L4 가 열린다.
+    const probe = new Proxy({}, { get: () => 100_000 })
+    const d = rule.deriveLines?.(probe) ?? {}
+    if (d.stopCandidate !== undefined && d.tp1Candidate !== undefined) twoAxis.push(key)
+  }
+  assert.deepEqual(
+    twoAxis,
+    [],
+    `두 축을 함께 내는 전략이 생겼다 — 결합 L4 안전성을 직접 단언하는 케이스를 G-D35 에 추가하라: ${twoAxis.join(', ')}`,
+  )
+  inv('ⓓ 둘 다 기각', derive('turtle-20d-breakout', D_TURTLE, { low10: 99_999 })) // L3 위 → 기각
+})
+
+check('G-D36 파생값이 비유한이면 전략 % 값만 쓴다 — 에러가 아니다', () => {
+  for (const bad of [null, NaN, 0, undefined, '97000']) {
+    const out = derive('turtle-20d-breakout', D_TURTLE, { low10: bad })
+    assert.equal(out.candidate.stopLoss.price, 96_000, `low10=${String(bad)}`)
+    assert.deepEqual(out.derived, [])
+  }
+  // 지표 블록 자체가 없어도 같다 — 지어내지 않는다.
+  assert.equal(derive('turtle-20d-breakout', D_TURTLE, {}).candidate.stopLoss.price, 96_000)
+  // 규칙 없는 키(default-* 등)는 파생 자체가 없다 — S5 가 매매 동작을 0줄 바꾸는 근거.
+  const none = derive('default-uptrend', D_TURTLE, { low10: 97_000 })
+  assert.deepEqual(none.derived, [])
+  assert.equal(none.candidate.stopLoss.price, 96_000)
+})
+
+check('G-D37 tp2·트레일링은 파생 대상이 아니다', () => {
+  for (const [key, params, ind] of [
+    ['turtle-20d-breakout', D_TURTLE, { low10: 97_000 }],
+    ['rsi2-pullback', D_RSI2, { sma5: 104_000 }],
+  ]) {
+    const c = derive(key, params, ind).candidate
+    assert.equal(c.takeProfit[1].price, ceilToTick(100_000 * (1 + params.takeProfit2Pct / 100), 'KOSPI'))
+    assert.equal(c.trailingStop.trailPct, params.trailingStopPct)
+  }
+})
+
+check('G-D58 파생 채택 4층 게이트 — 실패하면 파생만 버린다 (ok:true 유지)', () => {
+  // L2 — 손절 후보가 ref 위(하락 구간 SMA20). 채택하면 익일 첫 틱 전량 청산이다.
+  const l2 = derive('golden-cross-align', D_TURTLE, { sma20: 101_000 })
+  assert.equal(l2.candidate.stopLoss.price, 96_000)
+  assert.deepEqual(l2.derived, [])
+  // L2 대칭 — 익절 후보가 ref 아래.
+  const l2t = derive('rsi2-pullback', D_RSI2, { sma5: 99_000 })
+  assert.equal(l2t.candidate.takeProfit[0].price, 105_000)
+  // L3 — 손절폭이 트레일링 폭보다 좁다(97001 > 상한 97000). 잡음 한 번에 청산될 자리다.
+  const l3 = derive('turtle-20d-breakout', D_TURTLE, { low10: 97_100 })
+  assert.equal(l3.candidate.stopLoss.price, 96_000, 'L3 상한 위는 기각')
+  // L4 — 익절 후보가 R:R 을 1.5 아래로 떨어뜨린다.
+  const l4 = derive('rsi2-pullback', D_RSI2, { sma5: 102_000 })
+  assert.equal(l4.candidate.takeProfit[0].price, 105_000)
+  // ⚠️ 네 케이스 전부에서 후보가 살아 있어야 한다 — ok:false 구현은 여기서 실패한다.
+  for (const out of [l2, l2t, l3, l4]) assert.ok(out.candidate.budgetKRW > 0)
+
+  // ⭐ L4 minPrice 축 (리뷰 차단) — 파생 손절선이 **갭하락 하한 위**로 올라가면
+  //    `apply-plan.mjs:131` 이 **계획 전체를 거부**해(exit 1) 그날 신규 진입이 0 이 된다.
+  //    후보 하나의 파생 때문에 계획이 통째로 죽는 것이 이 축의 실제 대가다.
+  //    도달 조건은 `trailPct <= |stopLossPct| / 2` — 현행 시드값(`trailing = |stop| × 0.75`)
+  //    에서는 닿지 않지만 **둘의 비율을 강제하는 제약이 코드·DB 어디에도 없다**(GUI 편집 대상).
+  const l4min = derive('turtle-20d-breakout', wideStop, { low10: 96_500 })
+  assert.equal(l4min.candidate.entry.minPrice, 96_000)
+  assert.equal(l4min.candidate.stopLoss.price, 92_000, 'minPrice 검사가 빠지면 96500 이 채택되어 계획 전체가 거부된다')
+  assert.deepEqual(l4min.derived, [])
+  assert.ok(l4min.candidate.stopLoss.price < l4min.candidate.entry.minPrice, 'apply-plan:131 계약')
+  // ⚠️ 경계 — `apply-plan:131` 은 `slPrice < minPrice` **엄격**이다. `<=` 구현은 여기서 실패한다.
+  const l4minEdge = derive('turtle-20d-breakout', wideStop, { low10: 96_000 })
+  assert.deepEqual(l4minEdge.derived, [], 'stop === minPrice 는 기각이다(엄격 부등호)')
+
+  // ⭐ L4 maxPrice 축 (2바퀴 리뷰 차단) — 익절 `min` 사영이 tp1 을 **진입 상한 아래**로 끌어내리면
+  //    `apply-plan:166` 이 계획 전체를 거부한다 — *"상한이 1차 익절선 위면 그 가격에 진입한 순간
+  //    익절 조건이 이미 성립한다 — 사자마자 절반을 판다."*
+  //    ⚠️ **1바퀴에 "apply-plan 도 이 검사를 하지 않는다" 로 잘못 판단했다** — `minPrice` 절만
+  //    보고 `maxPrice` 절을 확인하지 않은 것이 원인이다. 두 축의 도달 등급은 같다.
+  const l4max = derive('rsi2-pullback', tightStop, { sma5: 100_900 })
+  assert.equal(l4max.candidate.entry.maxPrice, 101_000)
+  assert.equal(l4max.candidate.takeProfit[0].price, 105_000, 'maxPrice 검사가 빠지면 100900 이 채택되어 계획 전체가 거부된다')
+  assert.deepEqual(l4max.derived, [])
+  assert.ok(l4max.candidate.entry.maxPrice < l4max.candidate.takeProfit[0].price, 'apply-plan:166 계약')
+  // 상한 **위**는 정상 채택된다 — 축을 통째로 막는 구현이 아니다.
+  const above = derive('rsi2-pullback', tightStop, { sma5: 101_100 })
+  assert.equal(above.candidate.takeProfit[0].price, 101_100)
+  assert.deepEqual(above.derived, ['tp1'])
+  // ⚠️ 경계 — `apply-plan:166` 은 `maxPrice < tp1` **엄격**이다. `>=` 구현은 여기서 실패한다.
+  const l4maxEdge = derive('rsi2-pullback', tightStop, { sma5: 101_000 })
+  assert.deepEqual(l4maxEdge.derived, [], 'tp === maxPrice 는 기각이다(엄격 부등호)')
+
+  // ⭐ L4 라이브 시세 축 (3바퀴 리뷰 차단) — `BREAKOUT` 은 `ref`(돌파 레벨) ≠ 현재가라
+  //    ①~③ 만으로는 못 막는다. 파생은 손절을 위로·익절을 아래로 밀어 `apply-plan:643·647`
+  //    의 여유를 **구조적으로 깎는다.**
+  const q = derive('golden-cross-align', D_TURTLE, { sma20: 97_000 }, 100_000, 'KOSPI', 96_500)
+  assert.deepEqual(q.derived, [], '파생 손절선이 현재가 위인데 채택됐다 — 진입 즉시 청산·계획 거부')
+  assert.equal(q.candidate.stopLoss.price, 96_000)
+  // 현재가가 충분히 위면 같은 값이 정상 채택된다 — 축을 통째로 막는 구현이 아니다.
+  const qOk = derive('golden-cross-align', D_TURTLE, { sma20: 97_000 }, 100_000, 'KOSPI', 99_000)
+  assert.deepEqual(qOk.derived, ['stop'])
+  assert.equal(qOk.candidate.stopLoss.price, 97_000)
+  // 시세를 모르면 파생하지 않는다(fail-safe · 지어내지 않는다).
+  for (const badQ of [null, 0, NaN, '100000']) {
+    assert.deepEqual(derive('golden-cross-align', D_TURTLE, { sma20: 97_000 }, 100_000, 'KOSPI', badQ).derived, [])
+  }
+  // ⚠️ 인자를 **생략한** 호출도 파생하지 않아야 한다 — 헬퍼의 기본값을 우회해 직접 부른다
+  //    (`derive(…, undefined)` 는 기본값이 채워져 이 축을 재지 못한다).
+  const bare = planCandidate(planArgs({ ref: 100_000, params: D_TURTLE, strategyKey: 'golden-cross-align', entryMode: 'BREAKOUT' }))
+  assert.deepEqual(applyDerivedLines(bare.candidate, { sma20: 97_000 }, 'golden-cross-align', 'KOSPI').derived, [])
+
+  // 호가 정렬 — 파생값은 지표라 호가에 맞지 않는다(sma20·bbMiddle 은 평균이다).
+  //   S4 가 남긴 계약: 정렬하지 않으면 지정가 매도 주문이 거부된다.
+  const t = derive('golden-cross-align', D_TURTLE, { sma20: 96_512.837 })
+  assert.equal(t.candidate.stopLoss.price % tickSize(t.candidate.stopLoss.price, 'KOSPI'), 0)
+  assert.deepEqual(t.derived, ['stop'])
+  assert.equal(t.candidate.stopLoss.price, floorToTick(96_512.837, 'KOSPI'), '손절은 floor (G-N17b)')
+})
+
+// ---------------------------------------------------------------------------
+// 스펙 ⑤ S5 — rollover 축 (G-D38~G-D40 · G-D54~G-D56 · G-D64)
+//
+// spawn 방식이다 — `rollover-lines.mjs` 는 top-level 에서 CLI 를 실행하므로 import 할 수 없다.
+// 임시 `STOCK_ROOT` 에 상태를 심고 `--dry-run --preview` 로 돌려 출력을 읽는다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 ⑤ S5 — rollover 축 (G-D38~G-D40 · G-D54~G-D56 · G-D64)')
+
+/** 오늘(KST) YYYYMMDD — 캔들 봉 date 형식. */
+const dToday = () => {
+  const p = kstParts()
+  return `${p.y}${String(p.m).padStart(2, '0')}${String(p.d).padStart(2, '0')}`
+}
+
+/**
+ * 합성 일봉 30개. 마지막 봉의 date 로 신선도를 만든다.
+ * `low` 가 곧 `low10` 이므로 터틀 손절 후보를 이 값으로 직접 통제한다.
+ */
+const dBars = (lastDate, { low = 98_000 } = {}) => {
+  const D = []
+  for (let i = 0; i < 30; i += 1) {
+    D.push({ date: String(20260101 + i), open: 100_000, high: 101_000, low, close: 100_000, volume: 1000 })
+  }
+  D[D.length - 1].date = lastDate
+  return D
+}
+
+/** rollover 를 1회 돌리고 stdout+stderr 를 돌려준다. candles=null 이면 파일 자체가 없다. */
+const dRollover = (over = {}, candles = dBars(dToday())) => {
+  const root = mkdtempSync(join(tmpdir(), 'd-roll-'))
+  try {
+    seedStrategiesFile(root)
+    mkdirSync(join(root, 'state', 'candles'), { recursive: true })
+    writeFileSync(
+      join(root, 'state', 'regime.json'),
+      JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'UPTREND', params: upParams }),
+    )
+    const pos = {
+      ticker: '005930',
+      name: '삼성전자',
+      market: 'KOSPI',
+      qty: 10,
+      avgPrice: 100_000,
+      lastPrice: 100_000, // rollover 축의 ref = 당일 종가 (§6.3.2)
+      holdingDays: 2,
+      strategy_key: 'turtle-20d-breakout',
+      capitalBucket: 'satellite',
+      stopLoss: { price: 97_000, pct: -4 },
+      takeProfit: [
+        { price: 107_000, pct: 7, sellPctOfPosition: 50 },
+        { price: 114_000, pct: 14, sellPctOfPosition: 50 },
+      ],
+      ...over,
+    }
+    writeFileSync(
+      join(root, 'state', 'positions.dryrun.json'),
+      JSON.stringify({ updatedAt: new Date().toISOString(), positions: [pos] }),
+    )
+    if (candles) {
+      writeFileSync(
+        join(root, 'state', 'candles', `${pos.ticker}.json`),
+        JSON.stringify({
+          ticker: pos.ticker,
+          name: pos.name,
+          updatedAt: new Date().toISOString(),
+          periods: { D: candles },
+        }),
+      )
+    }
+    const r = spawnSync(
+      process.execPath,
+      [join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs'), '--dry-run', '--preview'],
+      { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 },
+    )
+    return { out: `${r.stdout ?? ''}${r.stderr ?? ''}`, code: r.status }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+check('G-D38 rollover 손절선은 상향만 — 파생이 낮으면 어제 값이 산다 (④ 불변식 19)', () => {
+  // 당일 종가 100000 · low10 98000 → L2 통과(98000 < 100000) · 어제 손절선 97000 보다 높다 → 상향
+  const up = dRollover({}, dBars(dToday(), { low: 98_000 }))
+  assert.match(up.out, /손절 97000 → 98000 \(파생/, `상향이 안 됐다: ${up.out}`)
+  // ⚠️ L3(트레일링 하한)는 rollover 축에 적용하지 않는다(§6.3.2-(1)) — 적용하면 여기서
+  //    98000 이 기각되고 **어제의 더 느슨한 97000 이 남는다.** 그것이 운영규칙 2 와 반대다.
+
+  // 파생값이 어제 손절선보다 낮으면 그대로 유지한다 — 하향 금지.
+  const down = dRollover({}, dBars(dToday(), { low: 95_000 }))
+  assert.doesNotMatch(down.out, /손절 97000 →/, `손절선이 내려갔다: ${down.out}`)
+  assert.match(down.out, /현재 손절 97000/)
+})
+
+check('G-D39 rollover 는 진입 당시 전략을 쓴다 — 국면이 바뀌어도 (④ §11 층 1)', () => {
+  const r = dRollover({}, dBars(dToday(), { low: 98_000 }))
+  assert.match(r.out, /strategy:turtle-20d-breakout/, `진입 당시 전략 태그가 없다: ${r.out}`)
+  // 규칙 없는 키는 파생이 없다 — S5 가 매매 동작을 0줄 바꾸는 근거(default-* 만 배정된다).
+  const legacy = dRollover({ strategy_key: 'default-uptrend' }, dBars(dToday(), { low: 98_000 }))
+  assert.doesNotMatch(legacy.out, /\(파생 ·/, `규칙 없는 키에 파생이 돌았다: ${legacy.out}`)
+})
+
+check('G-D40 코어는 파생 대상이 아니다 (③ §4.5.1)', () => {
+  const r = dRollover(
+    { capitalBucket: 'core', strategy_key: 'core-monthly-factor' },
+    dBars(dToday(), { low: 98_000 }),
+  )
+  assert.match(r.out, /코어 — 라인 재배치 없음/)
+  assert.doesNotMatch(r.out, /\(파생 ·/, `코어에 파생이 돌았다: ${r.out}`)
+  assert.match(r.out, /현재 손절 97000/, '코어 손절선이 바뀌었다')
+})
+
+check('G-D54 LW = 익일 시가 청산 · off-by-one 없음 (진입일 장후 첫 rollover 에서 예약)', () => {
+  // ⚠️ holdingDays=0 이 진입일이다(daemon 이 0 으로 심는다). 3회차 판정식(>= 1 을 증가 전
+  //    값에 적용)은 여기서 예약하지 않아 **D+2 청산**이 된다 — 원전보다 하룻밤+하루 더 노출.
+  const r = dRollover({ strategy_key: 'volatility-breakout-lw', holdingDays: 0, lastPrice: 108_000 })
+  assert.match(r.out, /eodExit=MAX_HOLDING_DAYS/, `진입일 장후에 예약되지 않았다: ${r.out}`)
+  assert.match(r.out, /보유 상한 1일 도달/)
+  // 손익 무관 — 원전은 무조건 청산이다(pnlPct 를 끼우면 원전이 아니다).
+  const loss = dRollover({ strategy_key: 'volatility-breakout-lw', holdingDays: 0, lastPrice: 99_000 })
+  assert.match(loss.out, /eodExit=MAX_HOLDING_DAYS/, `손실이면 예약이 빠졌다: ${loss.out}`)
+  // §6.6.1 — pendingOrder 가 있으면 적용하지 않는다. 익일 시초에 산 즉시 팔리는 것을 막는다.
+  const pend = dRollover({
+    strategy_key: 'volatility-breakout-lw',
+    holdingDays: 0,
+    lastPrice: 108_000,
+    pendingOrder: { orderNo: 'X1' },
+  })
+  assert.doesNotMatch(pend.out, /MAX_HOLDING_DAYS/, `pendingOrder 인데 예약됐다: ${pend.out}`)
+})
+
+check('G-D55 기존 룰은 그대로 산다 — 두 항의 기준이 다르다', () => {
+  // ⓐ 현행 룰은 **증가 전** 값으로 판정한다(maxHoldingDays = null 인 전략).
+  const a = dRollover({ holdingDays: 6, lastPrice: 100_500 })
+  assert.match(a.out, /eodExit=STALE_POSITION/, `기존 룰이 죽었다: ${a.out}`)
+  assert.match(a.out, /보유 6일 & 수익/)
+  // ⓑ 경계 — 5 > 5 는 거짓이다. 신설 항이 이 경계를 앞당기면 안 된다.
+  const b = dRollover({ holdingDays: 5, lastPrice: 100_500 })
+  assert.doesNotMatch(b.out, /eodExit=/, `경계가 앞당겨졌다: ${b.out}`)
+  // ⓒ 수익 2% 이상이면 예약 없음 (기존 조건 불변)
+  const c = dRollover({ holdingDays: 6, lastPrice: 103_000 })
+  assert.doesNotMatch(c.out, /STALE_POSITION/, `수익 조건이 깨졌다: ${c.out}`)
+})
+
+check('G-D56 코어는 두 항 어디에도 도달하지 않는다 (4회차 차단 1 회귀)', () => {
+  // ⓐ 코어 + 기존 룰 조건 → 예약 없음. ⚠️ :269 조기 return 은 이 분기보다 **뒤**라
+  //    방어가 되지 않는다 — 코어 제외는 조건 **안쪽**의 항이 한다.
+  const a = dRollover({
+    capitalBucket: 'core',
+    strategy_key: 'core-monthly-factor',
+    holdingDays: 6,
+    lastPrice: 99_000,
+  })
+  assert.doesNotMatch(a.out, /eodExit=/, `코어가 강제 청산됐다: ${a.out}`)
+  assert.match(a.out, /코어 — 라인 재배치 없음/)
+  // ⓑ 코어에 LW 키를 억지로 넣어도 신설 항이 발화하지 않는다(OR 전체가 코어 항 안쪽이다).
+  const b = dRollover({
+    capitalBucket: 'core',
+    strategy_key: 'volatility-breakout-lw',
+    holdingDays: 6,
+    lastPrice: 99_000,
+  })
+  assert.doesNotMatch(b.out, /MAX_HOLDING_DAYS/, `코어에 보유 상한이 걸렸다: ${b.out}`)
+})
+
+check('G-D64 ⭐ 캔들 신선도 — 필드가 실재하고 실데이터에서 통과한다', () => {
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs'), 'utf8')
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  // ⓐ ⚠️ **asOfDate 는 캔들 파일에 없는 필드다.** 쓰면 undefined !== 오늘 이 항상 참이라
+  //    파생이 **영구 0건**이 된다 — 픽스처에 그 필드를 넣으면 초록이 되므로 소스로 막는다.
+  const fnAt = code.indexOf('function derivedCandidatesFor')
+  assert.ok(fnAt > 0, '신선도 판정 함수를 찾지 못했다')
+  const fnBody = code.slice(fnAt, code.indexOf('\n}', fnAt))
+  // ⚠️ 판정 함수 본문으로 좁힌다 — rollover 가 나중에 `regime.asOfDate` 를 **정당하게** 읽을 수
+  //    있고, 파일 전체 grep 이면 그때 엉뚱한 사유로 실패한다.
+  assert.doesNotMatch(fnBody, /asOfDate/, 'rollover 가 존재하지 않는 필드로 신선도를 잰다')
+  // updatedAt 은 "언제 수집했나" 이지 "어느 날 봉까지 있나" 가 아니다 — 부분 실패에 갱신된다.
+  // ⚠️ **신선도 판정 함수 본문으로 한정한다** — 파일 전체에는 positions 저장의 `updatedAt` 이
+  //    정상적으로 있고, 그것과 섞으면 이 단언이 무의미해진다.
+  assert.doesNotMatch(fnBody, /updatedAt/, 'updatedAt 을 신선도 판정에 쓴다')
+  assert.match(fnBody, /periods\?\.D|periods\.D/, '캔들 봉 배열을 보지 않는다')
+
+  // ⓑ 마지막 봉이 오늘 → 파생 적용
+  assert.match(dRollover({}, dBars(dToday(), { low: 98_000 })).out, /손절 97000 → 98000 \(파생/)
+  // ⓒ 어제 → 파생 없음 · 경고 1줄 · rollover 는 정상 완료(다른 포지션 처리 계속)
+  const stale = dRollover({}, dBars('20260101', { low: 98_000 }))
+  assert.match(stale.out, /캔들이 오늘 것이 아니다/)
+  assert.match(stale.out, /derived:none/)
+  assert.doesNotMatch(stale.out, /\(파생 ·/, '적용 로그가 아니라 경고 로그만 있어야 한다')
+  assert.match(stale.out, /재배치 결과/, 'rollover 가 중단됐다')
+  // ⓓ 파일 부재·빈 배열 → 같은 처리 · 예외 전파 0
+  for (const c of [null, []]) {
+    const r = dRollover({}, c)
+    assert.match(r.out, /derived:none/, `fail-safe 가 아니다: ${r.out}`)
+    assert.match(r.out, /재배치 결과/)
+  }
+  // ⓔ ⭐ 실데이터 통과 시험 — 리포의 실제 캔들을 **그대로 읽어** 마지막 봉 date 만 오늘로 바꾼다.
+  //    합성 픽스처만으로는 "실파일 구조에서 실제로 도는가" 를 못 잰다.
+  const realPath = join(REPO_ROOT_PATH, 'state', 'candles', '005930.json')
+  // ⚠️ `state/` 는 커밋되지 않는다 — 클린 체크아웃에서 이 축이 **조용히 사라지면** 아무도
+  //    모른다. skip 을 시끄럽게 남긴다(게이트 실패는 아니다 · 환경 데이터라 CI 성격이 다르다).
+  if (!existsSync(realPath)) {
+    console.log('     ⚠️ G-D64 ⓔ skip — state/candles/005930.json 이 없다 (실데이터 통과 시험 미실행)')
+  } else {
+    const real = JSON.parse(readFileSync(realPath, 'utf8'))
+    const D = real.periods.D.map((b) => ({ ...b }))
+    D[D.length - 1].date = dToday()
+    const close = D[D.length - 1].close
+    const r = dRollover({ avgPrice: close, lastPrice: close }, D)
+    assert.match(r.out, /재배치 결과/)
+    assert.doesNotMatch(r.out, /캔들이 오늘 것이 아니다/, '실데이터가 stale 로 판정됐다')
+    assert.doesNotMatch(r.out, /derived:none/, `실데이터에서 파생이 돌지 않았다: ${r.out}`)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// G-D58 ⓕ·ⓖ — L4 완전집합의 **노화 감지** (10회차 신설 · §6.3.1.1)
+//
+// ⚠️ 이 두 게이트의 존재 이유는 *"다음 세션이 축을 하나씩 붙이는 것"* 을 막는 것이다.
+//    `S5` 리뷰 1·2·3바퀴가 **전부 L4 축 누락**으로 차단됐고(②minPrice → ③maxPrice → ④현재가),
+//    원인은 목록을 사람이 재열거해 온 것이다. ⓕ 는 축마다 행동을 잠그고,
+//    ⓖ 는 **실제 `apply-plan` 을 돌려** 목록이 낡았는지 코드가 스스로 말하게 한다.
+// ---------------------------------------------------------------------------
+console.log('\nG-D58 ⓕ·ⓖ — L4 완전집합 노화 감지 (§6.3.1.1)')
+
+check('G-D58 ⓕ ⭐ L4 5축 — 축마다 한 케이스씩 잠근다', () => {
+  // 각 축을 **하나만** 위반시킨다 → 파생이 버려지고 % 값이 남는다 · ok:true · derived []
+  const kept = (label, out, expectStop, expectTp1) => {
+    assert.deepEqual(out.derived, [], `${label}: 파생이 채택됐다`)
+    assert.equal(out.candidate.stopLoss.price, expectStop, `${label}: 손절이 % 값이 아니다`)
+    assert.equal(out.candidate.takeProfit[0].price, expectTp1, `${label}: 익절이 % 값이 아니다`)
+    assert.ok(out.candidate.budgetKRW > 0, `${label}: 후보가 죽었다`)
+  }
+
+  // ① stop < ref — 손절 후보가 기준가 위 (하락 구간 SMA20)
+  kept('① stop<ref', derive('golden-cross-align', D_TURTLE, { sma20: 101_000 }), 96_000, 107_000)
+  // ② stop < minPrice — 갭하락 하한 위 (planCandidate:304 · apply-plan:131)
+  kept('② stop<minPrice', derive('turtle-20d-breakout', wideStop, { low10: 96_500 }), 92_000, 114_000)
+  // ③ tp > maxPrice — 진입 상한 이하 (apply-plan:166 "사자마자 절반을 판다")
+  kept('③ tp>maxPrice', derive('rsi2-pullback', tightStop, { sma5: 100_900 }), 99_400, 105_000)
+  // ④ stop < 현재가 < tp — 라이브 시세 축 (apply-plan:643·647)
+  //    ⚠️ **`BREAKOUT` 픽스처로 잰다** — `quote = ref` 기본값으로 재면 ④ 가 ① 에 흡수돼
+  //       케이스가 공허해진다. 여기서는 ref(돌파 레벨) 100,000 ≠ quote 96,500 이다.
+  kept('④ stop<quote', derive('golden-cross-align', D_TURTLE, { sma20: 97_000 }, 100_000, 'KOSPI', 96_500), 96_000, 107_000)
+  // ⑤ R:R >= 1.5 — 익절 후보가 하한 아래
+  kept('⑤ R:R', derive('rsi2-pullback', D_RSI2, { sma5: 102_000 }), 97_500, 105_000)
+
+  // ⚠️ 다섯 축이 **전부 살아 있어야** 한다 — 하나라도 빠지면 그 케이스가 채택으로 바뀐다.
+  //    ④ 는 다른 축으로 대체 불가다: 같은 입력을 quote 만 올리면 정상 채택된다.
+  const q = derive('golden-cross-align', D_TURTLE, { sma20: 97_000 }, 100_000, 'KOSPI', 99_000)
+  assert.deepEqual(q.derived, ['stop'], '④ 축이 다른 축에 흡수됐다 — 케이스가 공허하다')
+})
+
+check('G-D58 ⓖ ⭐ 드리프트 — 파생 산출물이 *실제* apply-plan 을 통과한다 (spawn)', () => {
+  // **파생이 최대로 채택되는 극단 픽스처** — 두 선을 게이트가 허용하는 한 가장 ref 쪽으로 민다.
+  //   손절: L3 상한에 **정확히**(ref×0.97 = 97,000) · 익절: R:R 하한 바로 위(103,800)
+  // ⚠️ 두 축을 함께 내는 전략이 없으므로(G-D35 ⓒ) 국면이 다른 두 계획으로 나눠 돌린다.
+  const cases = [
+    { key: 'turtle-20d-breakout', params: D_TURTLE, ind: { low10: 97_000 }, regime: 'UPTREND', stop: 97_000, tp1: 107_000 },
+    { key: 'rsi2-pullback', params: D_RSI2, ind: { sma5: 103_800 }, regime: 'SIDEWAYS', stop: 97_500, tp1: 103_800 },
+  ]
+  const kstToday = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10)
+
+  for (const c of cases) {
+    const r = planCandidate(planArgs({ ref: 100_000, params: c.params, strategyKey: c.key, entryMode: 'BREAKOUT' }))
+    assert.equal(r.ok, true, r.reason)
+    const dl = applyDerivedLines(r.candidate, c.ind, c.key, 'KOSPI', 100_000)
+    assert.equal(dl.candidate.stopLoss.price, c.stop, `${c.key}: 극단 픽스처가 채택되지 않았다`)
+    assert.equal(dl.candidate.takeProfit[0].price, c.tp1, `${c.key}: 익절 극단값이 다르다`)
+
+    // ⚠️ STOCK_ROOT 를 임시 디렉터리로 준다 — 리포 루트면 정상 케이스가 **실제 state/ 에**
+    //    plan-<오늘>.json 을 쓴다(CLAUDE.md 함정). ⛔ 코어 후보를 넣지 마라(consumedOnDate 부작용).
+    const dataRoot = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'd58g-')))
+    const draftPath = join(dataRoot, 'draft.json')
+    writeFileSync(
+      draftPath,
+      JSON.stringify({
+        asOfDate: kstToday,
+        regime: c.regime,
+        cashKRW: 100_000_000,
+        capitalPlan: unsetCapitalPlan(100_000_000, 3),
+        warnings: [],
+        candidates: [{ ...dl.candidate, financialGrade: 'B' }],
+      }),
+    )
+    try {
+      const p = spawnSync(
+        process.execPath,
+        [join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'), draftPath, '--no-price-check', '--no-cash-check'],
+        { env: { ...process.env, STOCK_ROOT: dataRoot }, encoding: 'utf8', timeout: 30_000 },
+      )
+      const out = `${p.stdout ?? ''}${p.stderr ?? ''}`
+      // ⚠️ **여기가 터지면 `apply-plan` 이 새 검사를 얻은 것이다** — §6.3.1.1 의 5축 목록이 낡았다.
+      //    ⛔ 픽스처를 완화해 통과시키지 마라. 목록을 먼저 고치고 `ok()` 에 축을 더한다.
+      assert.equal(p.status, 0, `${c.key}: 파생 산출물이 apply-plan 에 거부됐다 — L4 목록이 낡았다\n${out}`)
+      assert.ok(existsSync(join(dataRoot, 'state', `plan-${kstToday}.json`)), `${c.key}: 저장되지 않았다`)
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+  // ℹ️ ④ 축은 이 케이스가 못 잰다 — `--no-price-check` 가 apply-plan:643·647 을 건너뛴다.
+  //    ④ 의 소유자는 ⓕ 다.
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
