@@ -6826,16 +6826,27 @@ check('G-D13 matchesCandidate 삽입 위치 — 정원 → strategyEligible → 
     'strategyEligible 시그니처는 (strategy, regimeName) 2인자여야 한다',
   )
 
-  // ★ S3 정합성 계약 — **매매 동작 0줄 변경.** `settings` 가 아직 `default-*` 를 가리키므로
-  //   실운영 배정은 규칙 없는 전략만 만난다. 규칙 부재는 "조건 없음" 이지 "부적격" 이 아니다
-  //   — 여기서 false 를 반환하는 구현은 그날부터 후보 0건이 된다(④ §11 층 1 fail-safe 와 같은 축).
-  const legacy = [{ key: 'default-uptrend', strategy: SEED_STRATEGIES['default-uptrend'] }]
+  // ★ S3 정합성 계약 — **규칙 부재는 "조건 없음" 이지 "부적격" 이 아니다.**
+  //   `strategyRules` 에 없는 키(사용자 정의 전략 · ③ 소유의 `core-monthly-factor`)는
+  //   `matchesCandidate` 가 **true** 를 낸다(fail-open · ④ §11 층 1 fail-safe 와 같은 축).
+  //   여기서 false 를 반환하는 구현은 **그 전략의 후보가 그날부터 0건**이 된다.
+  //
+  //   ⚠️ **픽스처는 `default-uptrend` 가 아니라 커스텀 키다** (`S6` 착수 전 선결 · 2026-09-08).
+  //      예전에는 `default-uptrend` 로 쟀는데, `S6` 이 그 키를 **지우면**(§9.3) 픽스처가
+  //      `undefined` 를 참조해 **설계상 옳은 이유로 실패**했다. ⛔ 그때 게이트를 통과시키려고
+  //      자동 삭제·치환 방향으로 고치지 마라 — **계약은 키 이름이 아니라 "규칙 부재" 축이다.**
+  //      커스텀 키는 삭제 대상이 아니므로 이 단언은 `S6` 전후로 같은 것을 잰다.
+  //      ⛔ 이 키를 `strategyRules` 에 등록하지 마라 — 등록하는 순간 이 게이트가 공허해진다.
+  const customKey = 'my-custom'
+  assert.equal(strategyRules[customKey], undefined, `${customKey} 가 규칙을 얻었다 — 이 게이트가 공허해진다`)
+  const legacy = [{ key: customKey, strategy: dStrat('turtle-20d-breakout', { strategy_key: customKey }) }]
   const noInd = { ticker: 'T00099', name: '지표없음' }
   const sk = []
   assert.equal(assignByPriority([noInd], legacy, 'UPTREND', sk).length, 1, '규칙 없는 전략은 ⑤ 이전 그대로 배정된다')
-  assert.equal(noInd.strategyKey, 'default-uptrend')
+  assert.equal(noInd.strategyKey, customKey)
   assert.equal(sk.length, 0)
 })
+
 
 check('G-D14 후보 조건 불충족 → 다음 전략으로 · 앞 전략 정원은 소진되지 않는다', () => {
   const list = [
