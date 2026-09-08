@@ -22,7 +22,6 @@
 | `WORK-2026-08-18-candidate-s-backstop.md` | 후보 S 예약주문 백스톱 — 🧊 **동결**(`live` 전환과 함께 깨운다) |
 | `T-4-market-thermometer-research.md` | 후보 T-4 조사 결과 — **진행하지 않기로 함**(재개 시 먼저 읽는다) |
 | `TradingStrategy.md` | 전략 규칙 원문 |
-| `WORK-2026-08-26-strategy-catalog-review.md` | 전략 카탈로그 검수 — 전략 엔진 트랙 5단계의 입력 문서 |
 | `WORK-NEXT-backlog.md` | 살아 있는 백로그 |
 
 **단계 1·2·2.5·3·4 스펙은 재설계 이후의 이행 경로다** — `WORK-2026-08-10-supabase-mirror.md`(단계 1 미러) · `WORK-2026-08-11-mobile-web-viewer.md`(단계 2 모바일 웹, S1~S10) · `WORK-2026-08-13-stage-2_5-installer.md`(단계 2.5 설치본 전환, S1~S5) · `WORK-2026-08-16-stage-3-command-queue.md`(단계 3 명령 큐 + 원격 STOP, S1~S3) · `WORK-2026-08-17-stage-4-strategies.md`(단계 4 전략 테이블화, S1~S3) · `WORK-2026-08-17-stage-5-failure-defense.md`(단계 5 장애 방어, S1~S2 · **S3 취소**). 여섯 다 **현행 설계와 어긋나지 않는다** — 아래 "재설계 이전 전제" 주의는 그보다 오래된 문서들에 대한 것이다.
@@ -35,6 +34,11 @@
 > `WORK-2026-08-30-strategy-engine-04-multi-strategy.md`(**④ 다전략 구조** · `b573a1c` · 2026-09-04) ·
 > `WORK-2026-09-04-strategy-engine-05-daily-strategies.md`(**⑤ 일간 전략** · `ca338ca` · 2026-09-08 ·
 > **① 지표 계층을 흡수했다** — 별도 스펙이 없는 이유다).
+>
+> **입력 문서도 함께 있다** — `WORK-2026-08-26-strategy-catalog-review.md`(전략 카탈로그 검수 · 2026-08-26).
+> ②③④⑤ 가 전부 여기서 나왔다. **검수의 판단이 스펙과 어긋나면 스펙이 이긴다** — 실제로 ⑤ 가
+> 세 곳을 뒤집었다(① 흡수 · ORB 적용 제외 · LW 청산은 익일 시가). 카탈로그 원문은 살아 있다:
+> [`../TradingStrategy.md`](../TradingStrategy.md).
 >
 > ⭐ **⑤ 는 이 트랙에서 처음으로 매매 동작을 바꾼 스펙이다** — `S1`~`S5` 는 각 세션 끝에서 0줄이었고
 > `S6` 이 옛 `default-*` 3종을 파일·DB 에서 지웠다. 11회차 개정 이력에 **리뷰 차단 2건이 같은 유형**

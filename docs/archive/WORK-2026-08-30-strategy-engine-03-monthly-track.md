@@ -55,7 +55,7 @@
 | B-1 | 조합 시나리오 (마스터 파일 실패 + 코어 lastPrice stale 동시 발생) 시 어느 축이 이기는지 명시 안 됨 | 검토 | **§5.5 에 조합 시나리오 명시 · 잠금**: ② §11-B-1-fc (`coreCycleSkipped=true`) 축이 먼저 이긴다 — `coreReservedByHoldings = null` 이 되면 §5.5 (a) 의 "재무 스냅샷 확보 절차 6 은 그대로" 가 무의미해지고 신규 편성은 어차피 못 한다. warnings 는 `CORE_CYCLE_SKIPPED` (② 소유 · block) + `CORE_MASTER_STALE` (③ 소유 · warn) 이 공존. `coreCycleSkipped` 는 `true`. ② §7-A 검증은 그대로 통과. |
 **계열:** 전략 엔진 트랙 5단계 스펙 중 **③** (①=지표 계층 · ②=자금 구조 · ③=월간 트랙 · ④=다전략 구조 · ⑤=일간 전략)
 **입력 문서:**
-- [`../WORK-2026-08-26-strategy-catalog-review.md`](../WORK-2026-08-26-strategy-catalog-review.md) §2.6 (월간 트랙 우선 착수) · §6 (5단계 분해 · 실측 미제 목록) · §B-5 (백테스트 제약 · 아카이빙)
+- [`../WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) §2.6 (월간 트랙 우선 착수) · §6 (5단계 분해 · 실측 미제 목록) · §B-5 (백테스트 제약 · 아카이빙)
 - [`../TradingStrategy.md`](../TradingStrategy.md) §0 (제약표) · §1 (월간 전략) · §4-2 (전략 스위칭) · §4-3 (백테스트 · 아카이빙) · §4-4 (파라미터 원칙)
 - [`WORK-2026-08-26-strategy-engine-02-capital-structure.md`](WORK-2026-08-26-strategy-engine-02-capital-structure.md) — **승인 완료 · 2026-08-30 아카이브** · §11-D-1 (월경계 트리거 게이트) · §11-D-2 (강제 리밸런싱 경로) · §11-B-1 (`pricePerTicker` 조회 규약) · §11-B-1-fc (사이클 fail-closed) · §12 (이관 항목 4건)
 - [`../SystemDesign.md`](../SystemDesign.md) §4.3 (거래 범위 제한) · §5.2 (전략 스키마 · 진입 당시 전략 유지)
@@ -685,7 +685,7 @@ if (kospi100Count !== 100 || kospi50Count !== 50) {
 
 **차단 B1 의 뿌리:** §6.1 은 모멘텀을 `state/candles/<ticker>.json` 에서 읽는데, `fetch-candles.mjs::candleTargets` 는 **보유 ∪ 당일 계획 후보**만 수집한다. 실측 `ls state/candles/` → **3건.** 99종목 유니버스가 실제로는 3종목이 되고 percentile 이 0/0.5/1 이 되어 그 3건이 전부 상위 N 으로 **실매수된다.**
 
-**전제 (재승인 요청 금지):** 유니버스 캔들 수집은 **2026-08-31 사용자 승인 완료**다 — 백로그 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) **Y-1**. 확정 사양: **D(일봉) 1회 호출 · 99종목 · 매일 · 실측 1.9분 · 금전 비용 0원 · 미러 push 없음.** 초기 추정 "495회 / 29분" 은 **오류였다** — 그것은 현행 `PERIOD_PLAN`(D 3회 + W 1회 + M 1회 = 종목당 5회)을 그대로 적용한 값이고, 모멘텀에는 **D 100봉 1회면 충분**하다(`MOMENTUM_LOOKBACK=63` + 1 = 64봉 요건). 이 축은 응답(60ms)이 아니라 **limiter 간격(0.8건/초)에 지배된다.**
+**전제 (재승인 요청 금지):** 유니버스 캔들 수집은 **2026-08-31 사용자 승인 완료**다 — 백로그 [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) **Y-1**. 확정 사양: **D(일봉) 1회 호출 · 99종목 · 매일 · 실측 1.9분 · 금전 비용 0원 · 미러 push 없음.** 초기 추정 "495회 / 29분" 은 **오류였다** — 그것은 현행 `PERIOD_PLAN`(D 3회 + W 1회 + M 1회 = 종목당 5회)을 그대로 적용한 값이고, 모멘텀에는 **D 100봉 1회면 충분**하다(`MOMENTUM_LOOKBACK=63` + 1 = 64봉 요건). 이 축은 응답(60ms)이 아니라 **limiter 간격(0.8건/초)에 지배된다.**
 
 **조달 규약 (개발자가 그대로 옮긴다):**
 
@@ -1856,7 +1856,7 @@ scoredCount / universeSize >= 0.70     AND     scoredCount >= 30
 ### 17.9 개발자 신고 1 (§9 미배선) — 조건 이행
 
 리뷰어 판정 *"멈춘 판단이 옳다 (조건부)"* 의 조건 2건을 이행했다:
-- **백로그 등재** — [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) **Y-2** (미정 5건 나열: 판정 시점·매도 수량·**멱등 기록**·손절과의 순서·미상위 코어 `factorRank`).
+- **백로그 등재** — [`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md) **Y-2** (미정 5건 나열: 판정 시점·매도 수량·**멱등 기록**·손절과의 순서·미상위 코어 `factorRank`).
 - **CLAUDE.md 헤더 명시** — 이미 *"③ 이 남긴 미완 1건"* 으로 적혀 있다.
 - **이번 세션에서 §9 를 설계하지 않았다** (등재까지가 범위).
 

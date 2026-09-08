@@ -505,7 +505,7 @@ risk.mjs:210  트레일링 활성화가 tp1 체결에 묶여 있다  →  트레
    JSON 의 `filters.minDailyTradeValueKRW` 에는 실려 나가 **적용된 것처럼 보인다.**
    **후보 W(선발 기준 설정화)와 전략 엔진 트랙 양쪽의 선행이다** — 설정으로 노출하든
    전략 조건으로 쓰든 그 값이 실제로 동작해야 한다. 근거:
-   [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) 부록.
+   [`WORK-2026-08-26-strategy-catalog-review.md`](archive/WORK-2026-08-26-strategy-catalog-review.md) 부록.
 
 
 ---
@@ -543,7 +543,7 @@ GUI 전략 관리가 `운용 원칙 · 전략 관리` 탭으로.
 | 항목 | 위치 | 값 |
 |------|------|-----|
 | 저가주·초고가주 제외 | `scripts/screen-candidates.mjs:32-33` | 3,000원 ~ 1,000,000원 |
-| 유동성(일 거래대금) | `scripts/screen-candidates.mjs:34` | ⚠️ **선언만 있고 필터로 쓰이지 않는다** (2026-08-26 실측) — `filterByRegime` 은 이평 이격만 보고, `tradeValueRaw` 는 `scoreForRegime` 의 `log10` 정렬 가중치에만 들어간다. 그런데 출력 JSON 의 `filters.minDailyTradeValueKRW` 에는 50억이 실려 나가 **적용된 것처럼 보인다.** 설정으로 노출하기 전에 수선해야 한다(XS). 근거: [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) 부록 |
+| 유동성(일 거래대금) | `scripts/screen-candidates.mjs:34` | ⚠️ **선언만 있고 필터로 쓰이지 않는다** (2026-08-26 실측) — `filterByRegime` 은 이평 이격만 보고, `tradeValueRaw` 는 `scoreForRegime` 의 `log10` 정렬 가중치에만 들어간다. 그런데 출력 JSON 의 `filters.minDailyTradeValueKRW` 에는 50억이 실려 나가 **적용된 것처럼 보인다.** 설정으로 노출하기 전에 수선해야 한다(XS). 근거: [`WORK-2026-08-26-strategy-catalog-review.md`](archive/WORK-2026-08-26-strategy-catalog-review.md) 부록 |
 | 국면 판정 임계값 | `scripts/decide-regime.mjs:48` `REGIME_TABLE` | 이평 이격·상회일수 조합 |
 | 재무 등급 컷 | `fundamental-analyst` 프롬프트 | D등급 제외 |
 | 거래량 지표(RVOL 등) | 계산은 하되 **저장하지 않는다** | — |

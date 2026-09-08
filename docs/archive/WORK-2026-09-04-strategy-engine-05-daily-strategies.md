@@ -478,7 +478,7 @@ max(§5.1 의 모든 "최소 봉 수") ≤ PERIOD_PLAN.D.want
 | 문서 | ⑤ 가 받는 것 |
 |---|---|
 | [`docs/TradingStrategy.md`](../TradingStrategy.md) | **카탈로그** §2.1~§2.7 (구현 스펙 아님) · §0 제약 6개 · §3 4국면 배정 |
-| [`docs/WORK-2026-08-26-strategy-catalog-review.md`](../WORK-2026-08-26-strategy-catalog-review.md) | §2.4 구현 가능 목록 · §2.2 F-1·F-2 함정 · §3 B-1·B-2·B-4·B-5 · §6 5단계 분해 |
+| [`docs/WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) | §2.4 구현 가능 목록 · §2.2 F-1·F-2 함정 · §3 B-1·B-2·B-4·B-5 · §6 5단계 분해 |
 | [`archive/WORK-2026-08-26-strategy-engine-02-capital-structure.md`](WORK-2026-08-26-strategy-engine-02-capital-structure.md) | ② 코어/새틀라이트 · `capitalPlan` · 국면 단위 노출 상한의 자리 |
 | [`archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md`](WORK-2026-08-30-strategy-engine-03-monthly-track.md) | ③ `core-monthly-factor` 상수 · `holdingDays > 5` 코어 예외 · §9 배율 |
 | [`archive/WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](WORK-2026-08-30-strategy-engine-04-multi-strategy.md) | ④ **⑤ 가 올라탈 계약** — §5.2 `resolveActiveStrategies` · §7.2 `strategyEligible`/`assignByPriority` + **⑤ 확장 지점** · §4B 백필 규약 · §12 불변식 |

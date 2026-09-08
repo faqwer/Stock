@@ -10,7 +10,7 @@
 여기 실린 8전략이 실제로 매매에 든다. ⛔ **이 문서의 수치를 고쳐 구현을 바꾸려 하지 마라**:
 값의 소유자는 `scripts/seed-strategies.mjs::STRATEGIES` 와 마이그레이션 `0018` 이고,
 `G-D22`·`G-D57` 이 둘의 일치와 호가 반올림 뒤 R:R 하한을 잠근다.
-**검수 근거:** [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md)
+**검수 근거:** [`WORK-2026-08-26-strategy-catalog-review.md`](archive/WORK-2026-08-26-strategy-catalog-review.md)
 
 ### 2026-09-04 개정분 — 무엇을 왜 고쳤는가
 

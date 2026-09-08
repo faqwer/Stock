@@ -5,9 +5,9 @@
 **계열:** 전략 엔진 트랙 5단계 스펙 중 **②** (①=지표 계층 · ②=자금 구조 · ③=월간 트랙 · ④=다전략 구조 · ⑤=일간 전략)
 **입력 문서:**
 - [`WORK-2026-08-26-strategy-catalog-review.md`](WORK-2026-08-26-strategy-catalog-review.md) §2.6-4 · §6-② · B-3
-- [`TradingStrategy.md`](TradingStrategy.md) §1 · §4-2
-- [`SystemDesign.md`](SystemDesign.md) §4.3 (거래 범위 제한) · §5.2 (전략 스키마)
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) §4.1 (국면 파라미터) · §6 (리스크)
+- [`TradingStrategy.md`](../TradingStrategy.md) §1 · §4-2
+- [`SystemDesign.md`](../SystemDesign.md) §4.3 (거래 범위 제한) · §5.2 (전략 스키마)
+- [`ARCHITECTURE.md`](../ARCHITECTURE.md) §4.1 (국면 파라미터) · §6 (리스크)
 - `CLAUDE.md` 확정 결정 (`positions`·`watchlist` postgres_changes 금지, 계획의 `entry.minPrice`·`maxPrice` 필수, `BREAKOUT` 기준가는 `triggerPrice`, 진입 당시 전략 유지, 재배치·데몬 양방향 pid 락, `daemonPid.mjs` 가 pid 판독의 유일 소유자, KIS limiter 는 프로세스 단위)
 
 **리뷰어:** `code-reviewer` (**리스크 로직 커밋 게이트 — 필수**).
