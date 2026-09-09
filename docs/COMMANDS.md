@@ -50,9 +50,12 @@ node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확�
 #   08:30 브리핑(build-plan)·장후 core-monthly·데몬 부팅이 각각 자가 치유하지만,
 #   배포 직후 이걸 1회 돌리면 그 하루도 없앤다. 채울 것이 없으면 쓰지 않는 no-op 이다.
 node scripts/seed-strategies.mjs
+#   ⛔ 데몬·계획 편성(build-plan·core-monthly)이 도는 중이면 **exit 1 로 거부한다**(Z-3 W5).
+#   CLI 의 read-modify-write 사이에 GUI·데몬이 쓰면 그 편집이 조용히 사라진다(lost update).
+#   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
-node scripts/test-gate.mjs                # 429건. 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 432건. 선행: npm --prefix gui run build:main
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
 node scripts/test-supabase-mirror.mjs     # 418건 (약 17초 — selftest 자식 프로세스 3회 포함)
                                           #   [v12] signals 매핑 + [T-3 S2] 채점 순수 함수를 포함한다

@@ -128,7 +128,7 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
   [`archive/WORK-2026-09-04-z2-premarket-seeding.md`](archive/WORK-2026-09-04-z2-premarket-seeding.md).
   `ensureLocalSeed` 가 `build-plan`·`core-monthly` 의 **pid 락 안쪽**에서 돈다.
   ⚠️ **`apply-plan` 에 넣으면 `G-N8b` 가 깨진다 — 재추론 금지.**
-- ④ 최종 리뷰 권고 중 **`Z-3`~`Z-6` 4건이 미판정**으로 백로그에 남아 있다(전부 차단 아님).
+- ④ 최종 리뷰 권고 중 `Z-3`·`Z-4`·`Z-5` 는 2026-09-09 에 닫혔다(구현 완료·커밋 대기 · [스펙](WORK-2026-09-09-z345-backlog-cleanup.md)). **남은 것은 `Z-1`(표시 축)·`Z-6`(브리핑 재개 선결) 2건**이다(전부 차단 아님).
 - ⚠️ **④ 가 남긴 규약 §4B** — 로컬 SSOT 의 *키 집합*을 바꾸는 스펙은 `ensureLocalSeed` 백필을
   같은 배정표에 함께 요구한다. 마이그레이션만으로는 **데몬에 도달하지 않는다**(미러 단방향).
 - ✅ **옛 `default-*` 3종은 ⑤ `S6` 이 지웠다 (2026-09-08 · `ca338ca`).** 끈 게 아니라

@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5864,11 +5864,22 @@ console.log('\n스펙 ④ — 마이그레이션 0017 (G-N11c · G-N14 · G-N15 
 // ---------------------------------------------------------------------------
 const seedModUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs')).href
 
+/**
+ * 픽스처 값이 이것이면 파일 대신 **디렉터리**를 만든다 — `readJSON` 이 파싱이 아닌 이유로
+ * 던지는 경로(EISDIR/EACCES)를 실물로 재현하는 유일한 방법이다 (Z-3 W4 · `G-Z4` ⓓ).
+ * 반환값에서도 같은 표시로 돌아온다(디렉터리는 `readFileSync` 가 던지므로 문자열이 없다).
+ */
+const SEED_DIR = '<<DIR>>'
+
 /** 임시 루트에 파일을 깔고 자식에서 `ensureLocalSeed()` 1회 · 결과 파일을 되돌린다. */
 const runSeed = (files) => {
   const dataRoot = mkdtempSync(join(tmpdir(), 'seed-merge-'))
   mkdirSync(join(dataRoot, 'state'), { recursive: true })
   for (const [name, body] of Object.entries(files)) {
+    if (body === SEED_DIR) {
+      mkdirSync(join(dataRoot, 'state', name), { recursive: true })
+      continue
+    }
     const raw = typeof body === 'string' ? body : JSON.stringify(body, null, 2)
     writeFileSync(join(dataRoot, 'state', name), raw)
   }
@@ -5885,7 +5896,9 @@ const runSeed = (files) => {
     )
     const readState = (name) => {
       const f = join(dataRoot, 'state', name)
-      return existsSync(f) ? readFileSync(f, 'utf8') : null
+      if (!existsSync(f)) return null
+      // 디렉터리면 바이트가 없다 — 덮이지 않았음을 이 표시로 단언한다(`G-Z4` ⓓ).
+      return statSync(f).isDirectory() ? SEED_DIR : readFileSync(f, 'utf8')
     }
     return {
       code: r.status,
@@ -5942,12 +5955,18 @@ console.log('\n스펙 ④ 리뷰 반환 — 시딩 누락 키 병합 · GUI 배�
   check('G-N28 ★★ 사용자 편집값은 보존된다 — 있는 키는 값이 무엇이든 안 건드린다 (money)', () => {
     // 자금 몫을 되돌리면 사용자가 정한 배분이 사라지고, max_positions 를 기본값으로
     // "고치면" 상한이 2 → 5 로 **완화**된다 (기본값이 대개 가장 느슨한 값이다).
+    // ⭐ `correction_max_positions: 0` 은 **유효값이면서 falsy** 다 (Z-4 ⓐ) —
+    //    `loadSettings::intOrKeep` 의 허용 범위가 0~100 이고(`engine/state.mjs:152`)
+    //    `0` 은 "그 국면 신규 진입 금지" 다. 기본값 `2` 로 "고치면" **위험 축에서 완화**다.
+    //    ⛔ 이 줄을 truthy 로 바꾸지 마라 — 보존 판정식을 `!target[k]` 로 뒤집는 회귀를
+    //    이 게이트가 **직접** 잡는 유일한 근거가 사라진다(전에는 `G-N31` 이 우연히 잡았다).
     const r = runSeed({
       'settings.json': legacySettings({
         core_pct: 40,
         satellite_pct: 60,
         uptrend_max_positions: 2,
         sideways_exposure_pct: 30,
+        correction_max_positions: 0,
       }),
       'strategies.json': legacyStrategies(),
     })
@@ -5957,6 +5976,8 @@ console.log('\n스펙 ④ 리뷰 반환 — 시딩 누락 키 병합 · GUI 배�
     assert.equal(s.satellite_pct, 60, '자금 몫이 덮였다')
     assert.equal(s.uptrend_max_positions, 2, '사용자 상한이 기본값으로 완화됐다')
     assert.equal(s.sideways_exposure_pct, 30, '사용자 노출 상한이 완화됐다')
+    assert.equal(s.correction_max_positions, 0, 'falsy 유효값(0)이 기본값 2 로 완화됐다')
+    assert.ok(!r.filled.includes('correction_max_positions'), 'falsy 유효값을 "부재" 로 보고 채웠다')
     assert.ok(!r.filled.includes('uptrend_max_positions'), '있는 키를 채웠다고 보고했다')
     assert.ok(r.filled.includes('uptrend_strategy_keys'), '없는 키를 안 채웠다')
   })
@@ -5993,6 +6014,10 @@ console.log('\n스펙 ④ 리뷰 반환 — 시딩 누락 키 병합 · GUI 배�
   })
 
   check('G-N31 채울 것이 없으면 다시 쓰지 않는다 (updatedAt 보존 = 부팅마다 무해)', () => {
+    // ⚠️ **약화 금지 — falsy 보존의 이중 방어다.** `SEED_SETTINGS.core_pct` 는 `0` 이라,
+    //    `fillMissing` 의 조건이 `!target[k]` 로 뒤집히면 이 픽스처는 `filled` 가 비지 않아
+    //    여기서도 빨개진다. 1차 방어는 `G-N28`(`correction_max_positions: 0`)이고 이쪽은 그
+    //    짝이다 — 둘 중 하나를 truthy 로 "정리" 하면 방어가 한 겹 사라진다.
     const r = runSeed({
       'settings.json': { updatedAt: 'KEEP-ME', settings: { ...SEED_SETTINGS } },
       'strategies.json': { updatedAt: 'KEEP-ME-2', strategies: { ...SEED_STRATEGIES } },
@@ -6116,6 +6141,317 @@ check('G-Z2 ★★ 두 진입점 모두 pid 락 안쪽에서 · 발동 조건 �
     /ensureLocalSeed/,
     'apply-plan 이 시딩한다 — 마지막 게이트가 자기 검증 대상을 만든다',
   )
+})
+
+// ---------------------------------------------------------------------------
+// 스펙 Z-3 — 시딩의 3분기 구분선 · seed CLI pid 가드 (G-Z4 · G-Z5)
+//
+// 2026-09-09 사용자 판정: **부재는 물질화 · 빈 배열은 유지 · 읽기 실패는 무접촉.** 코드는
+// 이미 그렇게 돈다 — 여기서 잠그는 것은 **구분선 자체**다. 빈 배열을 채우면 사용자가 명시적으로
+// 비운 상태가 소리 없이 되살아나고(2026-09-04 판정 위반), 부재를 fail-closed 로 만들면 스키마를
+// 얹은 날 아침 전 사용자의 매매가 멈춘다(`Z-2` 유형).
+// ---------------------------------------------------------------------------
+console.log('\n스펙 Z-3 — 시딩 3분기 구분선 · seed CLI pid 가드 (G-Z4 · G-Z5)')
+
+{
+  /** ④ shape 에 도달하지 않은 파일 — 단수·복수 전략 키가 **둘 다 없다**. */
+  const bareSettings = (over = {}) => ({
+    updatedAt: 'Z4-KEEP',
+    settings: { id: 1, core_pct: 40, satellite_pct: 60, ...over },
+  })
+  const fullStrategies = () => ({ updatedAt: 'Z4-KEEP-2', strategies: { ...SEED_STRATEGIES } })
+  const REGIMES = ['uptrend', 'sideways', 'correction']
+
+  check('G-Z4 ★★ 시딩의 3분기 구분선 — 부재는 물질화 · 빈 배열은 유지 · 읽기 실패는 무접촉', () => {
+    // ⓐ 부재(undefined) → 출하 기본 배열로 물질화한다. 안 채우면 GUI 전략 탭이 렌더 크래시하고
+    //    `resolveActiveStrategies` 가 fail-closed 로 접혀 그날 신규 진입이 0 이 된다(④ §4B).
+    {
+      const r = runSeed({ 'settings.json': bareSettings(), 'strategies.json': fullStrategies() })
+      assert.equal(r.code, 0, `시딩이 실패했다: ${r.out}`)
+      const s = JSON.parse(r.settingsRaw).settings
+      for (const p of REGIMES) {
+        assert.deepEqual(
+          s[`${p}_strategy_keys`],
+          SEED_SETTINGS[`${p}_strategy_keys`],
+          `${p}_strategy_keys 가 출하 기본으로 물질화되지 않았다`,
+        )
+        assert.ok(r.filled.includes(`${p}_strategy_keys`), `${p}_strategy_keys 를 채우고도 보고하지 않았다`)
+      }
+      assert.equal(s.core_pct, 40, '있는 키를 덮었다')
+      assert.ok(
+        r.logs.some((l) => /보강/.test(l)),
+        '파일을 고치고도 로그 1줄을 남기지 않았다 — 조용한 변경이다',
+      )
+    }
+
+    // ⓑ 빈 배열([]) → **채우지 않는다.** `[]` 를 만드는 주체는 규칙 10 과 손편집뿐이고
+    //    (GUI 는 `validateMapping` 이 빈 배열을 거부해 만들 수 없다) 그래서 그것은 부재가
+    //    아니라 **기록된 상태**다. 채우면 2026-09-04 사용자 판정을 정면으로 뒤집는다.
+    {
+      const r = runSeed({
+        'settings.json': bareSettings({ uptrend_strategy_keys: [] }),
+        'strategies.json': fullStrategies(),
+      })
+      assert.equal(r.code, 0, `시딩이 실패했다: ${r.out}`)
+      const s = JSON.parse(r.settingsRaw).settings
+      assert.deepEqual(s.uptrend_strategy_keys, [], '빈 배열이 기본값으로 되살아났다')
+      assert.ok(!r.filled.includes('uptrend_strategy_keys'), '빈 배열을 "부재" 로 보고 채웠다')
+      // 빈 배열 하나가 다른 국면의 백필을 막지 않는다 (분기는 키 단위다).
+      for (const p of ['sideways', 'correction']) {
+        assert.deepEqual(s[`${p}_strategy_keys`], SEED_SETTINGS[`${p}_strategy_keys`], `${p} 백필이 막혔다`)
+      }
+    }
+
+    // ⓒ 배열은 사용자 선택 · 단수 키는 부재 → 단수 키는 **출하 기본**이다.
+    //    ⛔ 배열 첫 원소에서 파생하지 않는다 — 그 값의 소유자는 규칙 12 와 미러 가드 둘뿐이고,
+    //    세 번째 소유자를 만들면 사용자가 고르지 않은 값이 웹에 사실처럼 뜬다.
+    //    표시 축의 잔여(웹이 배열 대신 단수 키를 읽는다)는 백로그 `Z-1` 이 갖는다.
+    {
+      const chosen = {
+        uptrend_strategy_keys: ['golden-cross-align'],
+        sideways_strategy_keys: ['bollinger-lower-reversion'],
+        correction_strategy_keys: ['golden-cross-align'],
+      }
+      const r = runSeed({ 'settings.json': bareSettings(chosen), 'strategies.json': fullStrategies() })
+      assert.equal(r.code, 0, `시딩이 실패했다: ${r.out}`)
+      const s = JSON.parse(r.settingsRaw).settings
+      for (const p of REGIMES) {
+        // 픽스처는 세 국면 모두 첫 원소가 출하 기본과 **다르다** — 파생 구현이면 여기서 갈린다.
+        assert.notEqual(chosen[`${p}_strategy_keys`][0], SEED_SETTINGS[`${p}_strategy_key`])
+        assert.equal(
+          s[`${p}_strategy_key`],
+          SEED_SETTINGS[`${p}_strategy_key`],
+          `${p}_strategy_key 를 배열 첫 원소에서 파생했다 — 소유자가 셋이 된다`,
+        )
+        assert.deepEqual(s[`${p}_strategy_keys`], chosen[`${p}_strategy_keys`], '사용자 선택 배열을 건드렸다')
+      }
+    }
+
+    // ⓓ 읽기 실패(디렉터리) → **무접촉.** 부팅 경로는 살고, 파일은 원문 그대로 남고,
+    //    다른 파일의 보강은 계속된다. 라벨은 `읽기 실패` 여야 한다(Z-3 W4) — `파싱 실패` 는
+    //    사람을 JSON 본문 쪽으로 잘못 보낸다.
+    //    ℹ️ 2026-09-09 실측(Windows 10 · Node 20): 디렉터리 `readFileSync` 의 errno 는 `EISDIR`.
+    //       다른 OS·권한 형태를 위해 코드 집합을 넓게 둔다.
+    {
+      const r = runSeed({ 'settings.json': SEED_DIR, 'strategies.json': fullStrategies() })
+      assert.equal(r.code, 0, `데몬 부팅 경로가 죽었다 — 그날 손절 감시가 0 이 된다: ${r.out}`)
+      assert.equal(r.settingsRaw, SEED_DIR, '읽기 실패한 자리를 덮어썼다 — 복구 경로가 사라진다')
+      assert.ok(
+        JSON.parse(r.strategiesRaw).strategies['core-monthly-factor'],
+        '한쪽 읽기 실패가 다른 파일의 보강을 막았다',
+      )
+      const line = r.logs.find((l) => /읽기 실패/.test(l))
+      assert.ok(line, `진단 라벨이 '읽기 실패' 가 아니다: ${JSON.stringify(r.logs)}`)
+      assert.match(line, /EISDIR|EPERM|EACCES|EBUSY/, 'e.message 를 가공했다 — OS 오류 코드가 사라졌다')
+    }
+
+    // ⓔ 소스 — 값 단언이 못 보는 배선을 잡는다.
+    {
+      const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs'), 'utf8').replace(/\r\n/g, '\n')
+      const i = src.indexOf('function fillMissing(')
+      assert.ok(i >= 0, 'fillMissing 을 찾지 못했다 — 게이트가 조용히 무력해진다')
+      const body = src.slice(i, src.indexOf('\n}\n', i))
+      assert.match(body, /target\[k\] !== undefined/, 'fillMissing 이 "물리적 부재" 가 아닌 것으로 판정한다')
+      assert.doesNotMatch(
+        src,
+        /_strategy_keys[^\n]{0,20}length === 0/,
+        '배열 길이 기반 채움 분기가 생겼다 — 빈 배열이 기본값으로 되살아난다',
+      )
+    }
+  })
+
+  /** 임시 루트에 pid 파일만 깔고 **CLI 진입점**을 자식으로 돌린다 (`G-Z5`). */
+  const runSeedCli = (pidFiles = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'seed-cli-'))
+    mkdirSync(join(root, 'state'), { recursive: true })
+    for (const [name, pid] of Object.entries(pidFiles)) {
+      writeFileSync(join(root, 'state', name), String(pid))
+    }
+    try {
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs')], {
+        env: { ...process.env, STOCK_ROOT: root },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      return {
+        code: r.status,
+        out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
+        err: String(r.stderr ?? ''),
+        files: readdirSync(join(root, 'state')).sort(),
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  check('G-Z5 ★★ seed CLI 는 데몬·계획 편성과 겹쳐 돌지 않는다 (lost update · 읽기 전용 판정)', () => {
+    // 파일 쓰기는 원자적이라 찢어진 파일은 안 생긴다. 막는 것은 **lost update** 다 —
+    // CLI 의 read-modify-write 사이에 GUI(`writeMapping`)나 데몬 부팅이 쓰면 그 편집이
+    // 조용히 사라진다. CLI 는 사람이 손으로 치는 명령이라 거부가 즉시 도달한다(시끄러운 실패).
+
+    // ⓐ 데몬이 살아 있으면 거부한다 — **아무것도 쓰지 않는다.**
+    {
+      const r = runSeedCli({ 'daemon.pid': process.pid })
+      assert.equal(r.code, 1, `데몬 가동 중인데 시딩이 돌았다: ${r.out}`)
+      assert.match(r.err, new RegExp(String(process.pid)), 'stderr 에 어느 pid 인지가 없다')
+      assert.match(r.err, /STOP/, '복귀 경로(GUI STOP) 안내가 없다')
+      assert.deepEqual(r.files, ['daemon.pid'], '거부하면서 파일을 썼다 — lost update 창이 그대로다')
+    }
+
+    // ⓑ 아무도 안 돌면 기존 동작 그대로다.
+    {
+      const r = runSeedCli()
+      assert.equal(r.code, 0, `정상 실행이 막혔다: ${r.out}`)
+      assert.deepEqual(r.files, ['settings.json', 'strategies.json'], `시딩이 돌지 않았다: ${r.out}`)
+    }
+
+    // ⓒ stale pid 는 없는 것으로 본다. ⛔ fail-closed 로 만들지 마라 — 크래시로 남은 파일
+    //    하나가 사람이 손으로 치는 복구 명령을 영구히 막는다(`daemonPid.mjs` 규약과 같은 결).
+    {
+      // 리포 관례 — 존재하지 않는 pid 는 `999_999` 리터럴이다(G-20c·G-M22·G-D59 와 같다).
+      // ⛔ spawn 으로 만든 죽은 pid 를 쓰지 마라 — OS 가 pid 를 재사용하면 드물게 흔들린다.
+      const r = runSeedCli({ 'daemon.pid': 999_999 })
+      assert.equal(r.code, 0, `stale 락에 막혔다 — fail-closed 는 이 축의 오답이다: ${r.out}`)
+      assert.ok(r.files.includes('settings.json'), `stale 인데 시딩이 안 됐다: ${r.out}`)
+    }
+
+    // ⓓ 계획 편성 락도 같은 축이다 (`build-plan`·`core-monthly` 가 이 락 안쪽에서 시딩한다).
+    {
+      const r = runSeedCli({ 'build-plan.pid': process.pid })
+      assert.equal(r.code, 1, `편성 중인데 시딩이 돌았다: ${r.out}`)
+      assert.deepEqual(r.files, ['build-plan.pid'], '거부하면서 파일을 썼다')
+    }
+
+    // ⓔ 소스 — 가드는 **CLI 블록 안**에만 있다. `ensureLocalSeed` 안으로 옮기면
+    //    `build-plan`·`core-monthly` 가 자기가 쥔 락에 자기가 막혀 08:30 계획이 통째로 죽는다.
+    {
+      const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs'), 'utf8').replace(/\r\n/g, '\n')
+      const cliIdx = src.indexOf('if (process.argv[1] === fileURLToPath(import.meta.url))')
+      assert.ok(cliIdx > 0, 'CLI 진입점 블록을 찾지 못했다 — 게이트가 조용히 무력해진다')
+      const bodyOf = (name) => {
+        const i = src.indexOf(`function ${name}(`)
+        assert.ok(i >= 0, `${name} 을 찾지 못했다`)
+        const end = src.indexOf('\n}\n', i)
+        assert.ok(end > i, `${name} 본문 끝을 찾지 못했다`)
+        return src.slice(i, end)
+      }
+      for (const fn of ['runningDaemonPid', 'runningBuildPlanPid']) {
+        assert.ok(
+          src.indexOf(fn) > cliIdx,
+          `${fn} 가 CLI 블록 밖에서 쓰인다 — 락을 쥔 build-plan·core-monthly 가 자기 락에 막힌다`,
+        )
+        for (const target of ['ensureLocalSeed', 'ensureFile']) {
+          assert.ok(!bodyOf(target).includes(fn), `${target} 본문에 ${fn} 가 있다 (§3.4 재진입)`)
+        }
+      }
+      // pid 판독의 소유자는 `engine/daemonPid.mjs` 하나다 — 사본·자체 stale 판정 금지.
+      assert.doesNotMatch(src, /process\.kill\(/, 'pid 판독을 복제했다 — 소유자는 daemonPid.mjs 하나다')
+      // 락을 **획득하지** 않는다(읽기 전용 판정). 획득하면 릴리스 경로·역방향 대기가 생긴다.
+      assert.doesNotMatch(src, /acquire(BuildPlan|Rollover)Lock\s*\(/, 'seed CLI 가 락을 획득한다 — 읽기 전용 판정이다')
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 스펙 Z-5 — 계획 스키마 문서가 코드와 동기화돼 있다 (G-Z6)
+//
+// `capitalPlan`·`warnings`·`capitalBucket`·`strategyKey`·`indicators` 는 ②·③·④·⑤ 가
+// 차례로 얹었는데 `ARCHITECTURE.md` §4.2 에는 **한 번도 적히지 않았다.** 같은 드리프트가 세
+// 스펙 연속으로 났으므로 문서만 고치고 끝내지 않는다 — 이 게이트가 코드↔문서를 잰다.
+// 계약은 세 곳이 함께 갖는다(코드 · trade-strategist 프롬프트 · 이 문서). 한 곳만 고치면
+// LLM 경로의 계획이 통째로 거부된다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 Z-5 — 계획 스키마 문서 동기화 (G-Z6)')
+
+check('G-Z6 ★★ ARCHITECTURE §4.2 가 apply-plan 의 계획 계약과 동기화돼 있다', () => {
+  const doc = readFileSync(join(REPO_ROOT_PATH, 'docs', 'ARCHITECTURE.md'), 'utf8').replace(/\r\n/g, '\n')
+  const from = doc.indexOf('### 4.2 ')
+  const to = doc.indexOf('### 4.3 ', from + 1)
+  assert.ok(from >= 0 && to > from, '§4.2~§4.3 구간을 찾지 못했다 — 절 번호가 바뀌었다면 이 게이트를 함께 고친다')
+  const raw = doc.slice(from, to)
+  // ★ **JSON 예시 블록은 계약이 아니다 — 구간에서 제외한다.** 예시를 포함하면 표에서 필드 설명을
+  //   통째로 지워도 같은 토큰이 예시에 남아 **초록이 된다**(2세션 리뷰 실측: `capitalPlan` 표 16줄을
+  //   전부 지워도 `forcedRebalance` 하나만 걸렸다). 재는 대상은 **서술과 표**이고, 그것을 읽는 것은
+  //   사람과 `trade-strategist` 프롬프트다.
+  const fences = raw.match(/```[\s\S]*?```/g) ?? []
+  assert.ok(
+    fences.some((f) => f.startsWith('```json')),
+    '§4.2 의 계획 JSON 예시 블록을 찾지 못했다 — 예시가 사라졌거나 펜스 형식이 바뀌면 제외 로직이 무력해진다',
+  )
+  const sec = raw.replace(/```[\s\S]*?```/g, '')
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'), 'utf8').replace(/\r\n/g, '\n')
+
+  // ⓐ 경고 코드 (코드 → 문서). 화이트리스트에 code 를 더하고 문서를 안 고치면 여기서 빨개진다.
+  const wcBlock = src.match(/VALID_WARNING_CODES\s*=\s*new Set\(\[([\s\S]*?)\]\)/)
+  assert.ok(wcBlock, 'VALID_WARNING_CODES 블록을 찾지 못했다 — 추출이 깨졌다')
+  const codes = [...wcBlock[1].matchAll(/'([A-Z0-9_]+)'/g)].map((m) => m[1])
+  // ★ 추출이 비면 **실패**로 접는다. 리팩터로 정규식이 안 맞게 되면 단언 0건 = 영구 초록이
+  //   되는데, 그것이 이 게이트가 막으려는 바로 그 상태다(⑤ 게이트 규약 · `G-D62`).
+  assert.ok(codes.length > 0, '경고 코드 추출이 0건이다 — 조용한 초록을 막으려고 실패로 접는다')
+  assert.ok(
+    codes.includes('CORE_CYCLE_SKIPPED'),
+    `추출 집합이 잘렸다 (${codes.join(',')}) — apply-plan 자신이 이 code 를 이름으로 분기한다`,
+  )
+  // ★ **불릿 1개 토큰 삭제가 빨개져야 한다.** 구간 어디에나 있으면 통과하는 방식은 약하다 —
+  //   `CORE_QUOTE_STALE` 은 `tickers` 조건부 필수 설명에도 나오므로 화이트리스트에서 지워도
+  //   초록이었다. 대조 대상은 **화이트리스트를 자처하는 그 줄** 하나다.
+  const wl = sec.split('\n').find((l) => l.includes('VALID_WARNING_CODES'))
+  assert.ok(wl, '§4.2 에 `VALID_WARNING_CODES` 를 소유자로 지목한 화이트리스트 서술이 없다')
+  for (const c of codes) assert.ok(wl.includes(c), `§4.2 화이트리스트 서술에 경고 code ${c} 가 없다 — 문서가 코드보다 낡았다`)
+
+  // ⓑ capitalPlan 필드 (코드 → 문서). 합계 라벨(`a+b`)은 필드가 아니라 제외한다.
+  const i = src.indexOf('function validateCapitalPlan(pl) {')
+  assert.ok(i > 0, 'validateCapitalPlan 을 찾지 못했다 — 추출이 깨졌다')
+  const end = src.indexOf('\n}\n', i)
+  assert.ok(end > i, 'validateCapitalPlan 본문 끝을 찾지 못했다')
+  const body = src.slice(i, end)
+  const fields = [...new Set([...body.matchAll(/\b(?:intIn|finiteGte0|at)\(\s*'([^']+)'/g)].map((m) => m[1]))].filter(
+    (f) => !f.includes('+'),
+  )
+  assert.ok(fields.length > 0, 'capitalPlan 필드 추출이 0건이다 — 조용한 초록을 막으려고 실패로 접는다')
+  // 추출 집합이 스펙 §4.4 의 13필드를 **포함**하는지 — 검증기를 다른 형태로 다시 쓰면
+  // 추출이 조용히 얇아진다. 그때 빨개지는 것이 여기다.
+  for (const f of [
+    'baseEquityKRW',
+    'corePct',
+    'satellitePct',
+    'unsetFallback',
+    'coreCycleSkipped',
+    'coreBudgetKRW',
+    'satelliteBudgetKRW',
+    'coreExposureCapKRW',
+    'regimeSatelliteCapKRW',
+    'coreNewEntryCapKRW',
+    'regimeMultiplier',
+    'regimeMaxPositions',
+    'regimeExposurePct',
+  ]) {
+    assert.ok(fields.includes(f), `추출 집합에 ${f} 가 없다 — 검증기가 그 필드를 안 보거나 추출이 깨졌다`)
+  }
+  // ★ **표 1줄 삭제가 빨개져야 한다** (§8.4.6). `sec.includes(f)` 는 약하다 — 같은 토큰이
+  //   본문 서술에도 나와서(`coreNewEntryCapKRW` 는 3곳) 행을 지워도 초록이었다. 계약을 지고
+  //   있는 것은 **표의 그 행**이므로 행 단위로 잰다. 첫 칸의 백틱 식별자를 모두 모은다
+  //   (`corePct` · `satellitePct` 처럼 한 행이 두 필드를 담는 경우가 있다).
+  const rowFields = new Set()
+  for (const m of sec.matchAll(/^\|\s*((?:`[A-Za-z0-9_]+`\s*·?\s*)+)\|/gm)) {
+    for (const n of m[1].matchAll(/`([A-Za-z0-9_]+)`/g)) rowFields.add(n[1])
+  }
+  assert.ok(rowFields.size > 0, '§4.2 에서 필드 표 행을 하나도 찾지 못했다 — 표가 사라졌거나 형식이 바뀌었다')
+  for (const f of fields) {
+    assert.ok(rowFields.has(f), `§4.2 필드 표에 capitalPlan.${f} 행이 없다 — 문서가 코드보다 낡았다`)
+  }
+
+  // ⓒ 고정 문자열 — 후보 레벨 계약과 `indicators` 의 보장된 소비 지점.
+  //    `prevHigh`·`prevLow` 는 `apply-plan` 이 검증하지 않지만 `intradayTrigger` 가 읽는다.
+  //    문서에서 빠지면 "미검증 = 안 쓰임" 으로 오독돼 블록이 얇아진다(그러면 조용히 매매가 준다).
+  for (const t of ['capitalBucket', 'strategyKey', 'indicators', 'prevHigh', 'prevLow', 'forcedRebalance']) {
+    assert.ok(sec.includes(t), `§4.2 에 ${t} 서술이 없다`)
+  }
+
+  // ⚠️ **한계.** ⓑ 의 추출은 `validateCapitalPlan` 이 `intIn(...)`·`finiteGte0(...)`·`at(...)`
+  //    형태로 필드명을 문자열 리터럴로 쓰는 것에 의존한다. 검증기를 다른 형태(테이블 주도 등)로
+  //    다시 쓰면 추출이 깨지고, 그때는 위의 "0건이면 실패" 가드와 13필드 포함 단언이 빨강으로
+  //    알린다 — 조용히 초록이 되지는 않는다.
 })
 
 // ---------------------------------------------------------------------------

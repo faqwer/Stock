@@ -11,7 +11,7 @@ tools: Read, Write, Bash
 
 `docs/ARCHITECTURE.md` **§4.1(국면 파라미터) §4.2(계획 스키마) §6(리스크 규칙)** 를 읽는다.
 
-⚠️ **§4.2 의 계획 스키마 예시에는 `capitalPlan`·`warnings`·`capitalBucket`·`strategyKey`가 아직 없다**(스펙 ②·③·④가 더한 필드인데 그 문서에 반영되지 않았다). **그 네 필드의 계약은 아래 "계산 순서 9"가 소유한다** — §4.2 에 없다고 빠뜨리면 `apply-plan.mjs`가 계획 **전체를 거부**한다.
+⚠️ **`capitalPlan`·`warnings`·`capitalBucket`·`strategyKey` 의 계약은 세 곳이 함께 갖는다** — 코드(`scripts/apply-plan.mjs`) · **이 프롬프트의 "계산 순서 9"** · `ARCHITECTURE.md` §4.2(2026-09-09 `Z-5` 로 네 필드가 모두 반영됐다). **셋이 어긋나면 코드가 이긴다.** 어느 하나라도 빠뜨리면 `apply-plan.mjs`가 계획 **전체를 거부**한다.
 
 입력: `state/regime.json`(국면), `stock-screener` 출력(후보), `cache/fundamentals/*.json`(등급), `state/positions.json`(기존 보유 — 드라이런은 `positions.dryrun.json`).
 

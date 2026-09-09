@@ -230,6 +230,12 @@ const SETTINGS_BASE = {
  *    (④ §4.2 · 승계 규칙 이중화 금지). 여기는 파일에 **물리적으로 심는** 자리이고
  *    `loadSettings` 는 **읽을 때** 부재를 승계하는 자리다 — 두 값이 갈라지면 안 된다.
  *
+ *  - ⛔ **단수 키(`<regime>_strategy_key`)를 배열 첫 원소에서 파생하지 마라** (Z-3 W3 판정 ·
+ *    2026-09-09 · `G-Z4` ⓒ 가 잠근다). 단수 키가 없으면 `SETTINGS_BASE` 의 **출하 기본**이
+ *    그대로 간다. 그 값의 소유자는 규칙 12(`fixRetiredSingularKeys`)와 미러 가드
+ *    (`engine/mirror/map.mjs::settingsRow`) **둘뿐**이고, 여기에 세 번째 소유자를 만들면
+ *    사용자가 고르지 않은 값이 웹에 사실처럼 뜬다. 표시 축의 잔여는 백로그 `Z-1` 이 갖는다.
+ *
  * @param {object} prev 기존 settings (없으면 `{}`)
  */
 function multiShapeDefaults(prev) {
@@ -258,6 +264,15 @@ export const SETTINGS = { ...SETTINGS_BASE, ...multiShapeDefaults({}) }
  * 건드리지 않는다 — 사용자 편집값 보존이 이 파일의 유일한 불변식이고, 손상값을 여기서
  * "고치면" ④ §4.2 의 세 지점 연쇄(`loadSettings` → `build-plan` → `apply-plan intIn`)가
  * 통째로 무의미해진다. `core_pct`/`satellite_pct` 의 기존 값도 이 규칙으로 보존된다.
+ *
+ * ⭐ **3분기 구분선** (Z-3 W2 판정 · 2026-09-09 사용자 확정 · `G-Z4` 가 잠근다):
+ *  ⓐ **부재(`undefined`)는 물질화한다.** 선택이 **기록된 적이 없는** ④ 이행 상태이고, 여기서
+ *     fail-closed 를 택하면 스키마를 얹은 날 아침에 전 사용자의 매매가 멈춘다(`Z-2` 유형).
+ *  ⓑ **빈 배열(`[]`)은 절대 채우지 않는다.** `[]` 를 만드는 주체는 규칙 10 과 손편집뿐이고
+ *     (GUI 는 `[]` 를 만들 수 없다 · `strategyFile.ts::validateMapping`), 그래서 그것은 부재가
+ *     아니라 **기록된 상태**다. 채우면 사용자가 명시적으로 비운 상태가 소리 없이 되살아난다
+ *     (2026-09-04 사용자 판정 위반). ⛔ `!target[k]` 로 넓히지 마라 — `0`·`[]` 이 함께 덮인다.
+ *  ⓒ **읽기 실패는 무접촉.** `ensureFile` 의 catch 가 파일을 원문 그대로 두고 `value:null`.
  *
  * @returns {string[]} 채운 키 목록 (빈 배열이면 쓸 것이 없다)
  */
@@ -405,7 +420,14 @@ function ensureFile(path, field, defaultsFor, log, migrate = null) {
   try {
     data = readJSON(path)
   } catch (e) {
-    log(`⚠️  ${path} 파싱 실패 — 시딩·보강을 건너뛴다 (${e.message}) · 로더가 fail-closed 한다`)
+    // ⭐ 라벨은 **`읽기 실패`** 다 (Z-3 W4). `readJSON` 이 던지는 원인은 파싱만이 아니다 —
+    //    권한(EACCES)·디렉터리(EISDIR)·I/O 오류가 같은 catch 로 들어온다. 이 줄은 데몬 부팅
+    //    경로의 **진단 1줄**이고 그 뒤는 fail-closed 라, 사람이 어디를 볼지 정하는 유일한
+    //    문장이다. ⛔ `e.message` 를 가공·요약하지 마라 — OS 오류 코드가 거기 실려 있다.
+    log(
+      `⚠️  ${path} 읽기 실패 — 시딩·보강을 건너뛴다 (${e.message})` +
+        ' · 파싱·권한·경로 중 하나 · 로더가 fail-closed 한다',
+    )
     // ⛔ `value: null` 이다 — 무엇이 유효한지 모르는 상태를 소비자가 구분해야 한다(규칙 10).
     return { wrote: 0, kept: 1, filled: [], removed: [], value: null }
   }
@@ -514,12 +536,42 @@ export function ensureLocalSeed(log = () => {}) {
 
 // CLI 진입점. 데몬이 import 만 할 때는 이 블록이 실행되지 않는다.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { wrote, kept, filled, removed } = ensureLocalSeed((m) => console.log(`  ✓ ${m}`))
-  if (kept > 0 && wrote < 2 && filled.length === 0 && removed.length === 0) {
-    console.log(`  (건너뜀 ${kept}건 — 이미 존재하는 파일은 보존)`)
+  // ⚠️ **pid 가드는 이 블록 안에만 있다** (Z-3 W5 · §3.4). `ensureLocalSeed` 본문에 넣으면
+  //    `build-plan`·`core-monthly` 가 **자기가 쥔 락에 자기가 막혀** 08:30 계획이 통째로 죽는다
+  //    (그 둘은 `acquireBuildPlanLock` 안쪽에서 이 함수를 부른다 · `Z-2`).
+  // 왜 막나: 파일 쓰기는 원자적(tmp→rename)이라 찢어진 파일은 안 생기지만, CLI 의
+  //    read-modify-write 사이에 GUI(`writeMapping`)나 데몬 부팅이 쓰면 그 편집이 **조용히
+  //    사라진다**(lost update). 건강한 설치에서 CLI 는 아무것도 쓰지 않으므로(`G-N31`) 여기서
+  //    막히는 실행은 대부분 불필요한 실행이고, 진짜 치유가 필요하면 데몬 재기동이 같은 일을 한다.
+  // ⛔ 락을 **획득하지 않는다** — 읽기 전용 판정이다(릴리스 경로·역방향 대기를 만들지 않는다).
+  //    TOCTOU(판정 직후 데몬 기동)는 남지만 결과가 **같은 내용의 재기록**이라 손실이 없다.
+  // ⛔ pid 판독·stale 판정을 여기 복제하지 마라 — 소유자는 `engine/daemonPid.mjs` 하나다.
+  //    **CLI 블록 안에서 동적 import** 한다 — 근거는 둘이다: ⓐ `G-D65` ⓔ(*"import 만으로 파일을
+  //    쓰지 않는다"*) ⓑ TLA 전파를 CLI 경로에 가둔다. ⛔ *"최상위 부작용을 늘리지 않으려고"* 가
+  //    아니다 — `daemonPid.mjs` 는 부작용이 0 이다(2026-09-09 리뷰 정정).
+  const { runningBuildPlanPid, runningDaemonPid } = await import('../engine/daemonPid.mjs')
+  const busy = [
+    ['데몬', runningDaemonPid()],
+    ['계획 편성(build-plan·core-monthly)', runningBuildPlanPid()],
+  ].find(([, pid]) => pid > 0)
+  if (busy) {
+    console.error(
+      `❌ ${busy[0]}이 실행 중이다 (pid ${busy[1]}) — 시딩을 거부한다 (아무것도 쓰지 않았다).\n` +
+        `   데몬 부팅·계획 편성 경로가 이미 같은 시딩을 돌린다 — 지금 겹쳐 쓰면 그쪽 편집이 조용히 사라진다.\n` +
+        '   필요하면 GUI 에서 STOP 후 다시 실행하라.',
+    )
+    // ⛔ `process.exit()` 를 쓰지 마라 — **Windows 는 TTY stderr 가 비동기**라 위 3줄이 잘린 채
+    //    종료될 수 있다(2026-09-09 리뷰 권고). 이 CLI 가 막힐 때 사람이 받는 유일한 안내문이라,
+    //    종료 코드만 세우고 자연 종료시켜 출력을 비운다.
+    process.exitCode = 1
+  } else {
+    const { wrote, kept, filled, removed } = ensureLocalSeed((m) => console.log(`  ✓ ${m}`))
+    if (kept > 0 && wrote < 2 && filled.length === 0 && removed.length === 0) {
+      console.log(`  (건너뜀 ${kept}건 — 이미 존재하는 파일은 보존)`)
+    }
+    console.log(
+      `\n완료: 새로 만든 파일 ${wrote}건 · 기존 파일 보존 ${kept}건 · 채운 누락 키 ${filled.length}건` +
+        ` · 제거한 무효 전략 참조 ${removed.length}건`,
+    )
   }
-  console.log(
-    `\n완료: 새로 만든 파일 ${wrote}건 · 기존 파일 보존 ${kept}건 · 채운 누락 키 ${filled.length}건` +
-      ` · 제거한 무효 전략 참조 ${removed.length}건`,
-  )
 }

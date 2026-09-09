@@ -80,6 +80,8 @@ LLM은 **판단이 필요한 곳에만** 쓴다. 반복·계산·감시는 전�
 
 **정상 운영일 상한: 8회.** 장중 추가 호출은 원칙적으로 0. 예외는 §2.3.
 
+> **이 표는 예산 대상 에이전트만 담는다.** 개발 5역할(`trading-planner`·`trading-engineer`·`code-reviewer` = Opus · `dashboard-designer` = Sonnet · `git-release-manager` = Haiku)은 장전·장중 예산 밖이고, **모델의 소유자는 `.claude/agents/<이름>.md` frontmatter 의 `model:` 하나다** — 여기에 사본을 만들지 마라(드리프트 원천이 된다).
+
 ### 2.3 장중 LLM 호출이 허용되는 유일한 경우
 
 엔진이 **룰로 판정 불가한 이상 상황**을 만났을 때만, `state/escalation.json`에 사유를 쓰고 사람에게 카톡으로 알린다. 엔진이 스스로 에이전트를 부르지 않는다 — 사용자가 판단해 호출한다.
@@ -224,14 +226,16 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
       "conviction": "HIGH",
       "strategyTag": "HBM 수급 개선 + 20일선 돌파",
       "financialGrade": "A",
+      "capitalBucket": "satellite",
+      "strategyKey": "turtle-20d-breakout",
       "entry": {
-        "mode": "LIMIT_ON_DIP",
+        "mode": "BREAKOUT",
         "triggerPrice": 78500,
         "minPrice": 76900,
         "maxPrice": 79300,
         "splits": [
           { "seq": 1, "pctOfBudget": 60, "price": 78500 },
-          { "seq": 2, "pctOfBudget": 40, "price": 77000 }
+          { "seq": 2, "pctOfBudget": 40, "price": 79000 }
         ]
       },
       "budgetKRW": 1500000,
@@ -242,7 +246,8 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
       ],
       "trailingStop": { "activateAtPct": 6.0, "trailPct": 3.0 },
       "riskReward": 1.5,
-      "rationale": "재무 A등급·부채비율 28%, 뉴스 긍정 68%, 반도체 업황 회복 초입"
+      "rationale": "재무 A등급·부채비율 28%, 뉴스 긍정 68%, 반도체 업황 회복 초입",
+      "indicators": { "prevHigh": 79100, "prevLow": 77200, "high20": 78500, "sma20": 76800 }
     }
   ],
   "cashCheck": {
@@ -253,17 +258,90 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
     "gatedKRW": 98000000,
     "scaleFactor": 1,
     "skipped": false
-  }
+  },
+  "capitalPlan": {
+    "baseEquityKRW": 10000000,
+    "corePct": 40,
+    "satellitePct": 60,
+    "unsetFallback": false,
+    "coreCycleSkipped": false,
+    "coreBudgetKRW": 4000000,
+    "satelliteBudgetKRW": 6000000,
+    "coreExposureCapKRW": 4000000,
+    "regimeSatelliteCapKRW": 6000000,
+    "coreReservedByHoldings": 0,
+    "coreNewEntryCapKRW": 4000000,
+    "regimeMultiplier": 1,
+    "regimeMaxPositions": 5,
+    "regimeExposurePct": 100
+  },
+  "warnings": []
 }
 ```
 
 `entry.mode`: `MARKET_OPEN`(시초가) · `LIMIT_ON_DIP`(지정가 눌림목) · `BREAKOUT`(돌파 시 추격)
+
+> **위 예시를 그대로 베끼지 마라 — 두 곳이 함수적으로 묶여 있다.** ① `entry.mode`는 `strategyKey`가 정한다(`engine/strategyRules.mjs`의 `entryMode` · 예시의 `turtle-20d-breakout`은 `BREAKOUT`이다). 임의로 고르는 값이 아니다. ② `indicators`는 **위에 보인 4개가 전부가 아니다** — 선발 지표 스냅샷을 통째로 싣는 **열린 집합**이고(아래 `candidates[].indicators` 절), 전략마다 읽는 키가 다르다.
 
 `entry.minPrice`·`entry.maxPrice`: **둘 다 필수다** — `apply-plan.mjs`가 누락을 거부한다. 진입 가격의 창을 정한다: 하한 아래는 갭하락이라 손절선이 이미 진입가 위이고(진입 즉시 손절), 상한 위는 갭상승이라 익절폭이 깎인 자리에서 시작한다. 룰은 `minPrice = 기준가 × (1 + stopLossPct/200)`(내림) · `maxPrice = 기준가 × 1.01`(올림)로 잡는다. `risk.evaluateEntry`가 두 값을 모두 읽고, **없으면 그 검사만 건너뛴다** — 그래서 "채우지 않으면 조용히 상한 없이 도는" 상태가 생기지 않도록 계획 단계에서 필수로 막는다. `BREAKOUT`이면 `triggerPrice ≤ maxPrice`여야 한다(둘이 어긋나면 진입 조건과 상한이 동시에 성립하지 않아 **영원히 진입하지 않는다**).
 
 `cashCheck`(선택): `apply-plan.mjs`가 KIS 주문가능현금과 예산 합계(`sum(budgetKRW)`)를 대조한 기록. 구속 조건은 `cashKRW`가 아니라 예산 합계다 — 실제로 나갈 돈이기 때문. 부족률 10% 이내면 각 후보 `budgetKRW`를 `scaleFactor`로 비례 축소하고, 초과하면 계획을 거부한다(exit 1). 통과 후 `cashKRW`는 항상 KIS 실측값이거나 `cashCheck.skipped === true`다. 조회 실패는 fail-closed(추측값으로 메우지 않는다). `--no-cash-check`는 탈출구.
 
 `gatedKRW`는 축소 계수의 분모다 — `MARKET_OPEN` 후보는 장중 게이트가 시장가 슬리피지 여유(`MARKET_SLIPPAGE`)를 얹어 현금을 요구하므로 여기에도 같은 여유를 반영한다. 반영하지 않으면 축소된 계획의 마지막 후보가 게이트에 걸려 진입 자체를 못 한다. 후보가 0건(DOWNTREND)이면 KIS를 호출하지 않으므로 `{ requiredKRW: 0, skipped: true, reason: "no-candidates" }`로 남긴다(`cashKRW`가 실측값이 아님을 명시).
+
+#### `capitalPlan` — 자본 배분 스냅샷 (**필수**)
+
+소유자는 `apply-plan.mjs::validateCapitalPlan`이다(**예외 하나** — `forcedRebalance` 행은 `validateMonthlyTrigger`가 소유한다). **없거나 객체가 아니면 계획을 저장하지 않는다** — 근거 없는 예산으로 주문을 내지 않는다. 금액 비교의 허용오차는 **±1원**(`KRW_TOL` · 백분율 나눗셈의 `floor` 때문). `baseEquityKRW`가 양수가 아니면 **그 자리에서 검증을 멈춘다**(뒤의 산식이 전부 기준자산을 분모로 써서 파생 오류만 쏟아진다).
+
+| 필드 | 필수 | 검증 |
+|---|---|---|
+| `baseEquityKRW` | 필수 | 유한 **양수**. 모든 산식의 분모 |
+| `corePct` · `satellitePct` | 필수 | 각 **0~100 정수** · 합 **≤ 100** |
+| `unsetFallback` | 필수 | boolean. 미설정 모드(§6.1)의 대체값 분기를 **값으로** 검증한다 |
+| `coreCycleSkipped` | 필수 | boolean. 월간 코어 사이클을 건너뛴 상태 |
+| `coreBudgetKRW` | 필수 | 0 이상 · `floor(base × corePct/100)` |
+| `satelliteBudgetKRW` | 필수 | 0 이상 · `floor(base × satellitePct/100)` · `core + satellite ≤ base` |
+| `coreExposureCapKRW` | 필수 | 0 이상 · `floor(coreBudgetKRW × regimeMultiplier)` |
+| `regimeSatelliteCapKRW` | 필수 | 0 이상 · `min(satelliteBudgetKRW, floor(base × regimeExposurePct/100))` · `satelliteBudgetKRW` 초과 금지 |
+| `coreReservedByHoldings` | 조건부 | `coreCycleSkipped=false`면 **0 이상 정수** · `true`면 **`null`**(값 확정 불가) |
+| `coreNewEntryCapKRW` | 필수 | 0 이상 · **정확히** `max(0, coreExposureCapKRW − coreReservedByHoldings)`(허용오차 없음) · 사이클 skip 이면 `0` |
+| `regimeMultiplier` | 필수 | 유한 **0~1** |
+| `regimeMaxPositions` | 필수 | **0~100 정수**. `candidates.length`가 이 값을 넘으면 계획 거부 — **상한 100 을 반드시 건다**(`>= 0`만 보면 손편집된 `150`이 통과해 동시보유 상한이 사실상 해제된다) |
+| `regimeExposurePct` | 필수 | **0~100 정수** |
+| `forcedRebalance` | **선택** | **소유자는 `validateMonthlyTrigger`**(`apply-plan.mjs:527~542`) — 이 행만 `validateCapitalPlan` 밖이다. boolean(없으면 `false`). `true`면 `CORE_FORCED_REBALANCE` 경고가 **정확히 1건**, `true`가 아니면 **0건**(양방향 정합). ⚠️ **`Y-6` 미해소** — 이 필드만 팩터 스냅샷과 대조되지 않아, LLM 경로가 붙이면 월경계 재시도 창을 우회해 임의 종목을 코어로 넣을 수 있다(오늘은 LLM 경로가 닫혀 미노출) |
+
+두 분기는 값까지 검증한다. **`unsetFallback = true`**면 `corePct + satellitePct = 0` · `coreBudgetKRW = 0` · `satelliteBudgetKRW = baseEquityKRW` · `coreExposureCapKRW = 0` · `regimeSatelliteCapKRW = min(baseEquityKRW, floor(base × regimeExposurePct/100))`(**이 다섯은 허용오차 없이 정확히 일치**해야 한다 — 미설정 분기는 `KRW_TOL`을 쓰지 않는다). **`coreCycleSkipped = true`**면 `coreReservedByHoldings = null` · `coreNewEntryCapKRW = 0` · `CORE_CYCLE_SKIPPED` 경고 1건(`severity: block`) · **코어 후보 0건**이다.
+
+#### `warnings` — 편성 중 관측된 이상 (**필수 배열 · 없으면 `[]`**)
+
+배열이 아니면 계획을 거부한다. 원소 shape은 `{ code, severity, message, at, tickers? }`.
+
+- **`code`는 화이트리스트다** — `CORE_CYCLE_SKIPPED` · `CORE_QUOTE_STALE` · `CORE_NEW_ENTRY_BLOCKED` · `SETTINGS_UNSET` · `CORE_MASTER_STALE` · `CORE_FACTOR_STALE` · `CORE_FORCED_REBALANCE`. 목록의 소유자는 `apply-plan.mjs::VALID_WARNING_CODES`이고 **새 code 는 스펙 개정 대상이다**(임의 추가는 계획 전체를 거부시킨다).
+- `severity`: `block` · `warn` · `info`.
+- `message`: 비어 있지 않은 문자열.
+- `at`: **ISO 8601 UTC**(`2026-07-28T08:45:12Z` · `Z` 필수 · 파싱 가능해야 한다). 계획 안의 다른 시각 필드가 KST 오프셋인 것과 다르다.
+- `tickers`: `CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`에서 **조건부 필수**(비어 있지 않은 배열). 어느 종목 때문인지 모르면 사후 감사가 불가능하다. 다른 code 도 넣었으면 같은 규칙을 받는다.
+
+`severity: 'block'`이라고 해서 `apply-plan`이 계획을 막지는 않는다 — 경고는 **사용자 알림 축**이고, 안전 축은 `build-plan`이 이미 후보를 0건으로 끝내는 것으로 닫는다. 여기서 거부하면 그날의 새틀라이트 편성까지 함께 잃는다.
+
+#### `candidates[].capitalBucket` — 예산 몫 (**필수**)
+
+`core` 또는 `satellite`. **누락을 통과시키지 않는다.** 빈 `takeProfit`은 **`core`에서만 허용**한다(코어는 월간 재편성이 청산을 대신한다). 같은 티커가 두 몫에 걸치면 노출이 이중 계상되므로 계획을 거부한다. 몫별 예산 합계는 `coreNewEntryCapKRW`·`regimeSatelliteCapKRW`, 그리고 그 합과 `baseEquityKRW`를 넘지 못한다.
+
+#### `candidates[].strategyKey` — 전략 FK (**필수**)
+
+비어 있지 않은 문자열이고 `state/strategies.json`의 키를 가리켜야 한다. **누락·미존재·`active === false`·그 국면 미허용은 계획 전체를 exit 1로 거부한다** — 코어 하나가 틀리면 그날의 새틀라이트까지 함께 사라진다.
+
+#### `candidates[].indicators` — 선발 지표 스냅샷 (선택 · **미검증**)
+
+`build-plan.mjs`가 선발 단계의 지표 블록을 **통째로** 싣는다. **닫힌 필드 목록이 아니다**(열린 집합 · 지표가 늘면 그대로 늘어난다). `apply-plan`은 이 블록을 **검증하지 않는다** — 표시·감사용이기 때문이다. 다만 **소비가 보장된 필드가 있고, 그것들은 계획 밖에서 읽힌다**:
+
+- **장중 트리거** `engine/intradayTrigger.mjs` 가 `prevHigh`·`prevLow`를 읽어 LW 목표가(`open + (prevHigh − prevLow) × k`)를 재계산한다 — **장중 KIS 조회 0건**으로 돌기 위한 배선이다. 셋 중 하나라도 없으면 지어내지 않고 그날 그 종목을 제외한다.
+- **전략 배정** `engine/strategyRules.mjs::matchesCandidate` 가 각 전략의 `requiredIndicators`를 읽는다 — `prevVolume`·`volAvg20`(**볼린저 스퀴즈 돌파** `bollinger-squeeze-breakout` · `strategyRules.mjs:137`) · `sma5Prev`·`sma20Prev`(**골든크로스** `golden-cross-align` · t-2 기준 · `:187`) 등. ⚠️ 이 넷은 "변동성 돌파"(`volatility-breakout-lw`)의 것이 아니다 — 그 전략이 읽는 것은 `prevHigh`·`prevLow` **와 공통 모멘텀 7필드**(`MOMENTUM_INDICATORS` · `:35`)로 모두 9개다(`:118`).
+
+즉 **검증되지 않는다는 것이 "안 쓰인다"는 뜻이 아니다.** 이 블록을 얇게 만들면 조용히 매매가 줄어든다(트리거 산출 불가 → 그날 제외 · 배정 조건 불충족 → 후보 0건).
+
+> **이 계약은 세 곳이 함께 갖는다** — 코드(`scripts/apply-plan.mjs`) · `.claude/agents/trade-strategist.md` 프롬프트 · 이 문서. **한 곳만 고치면 LLM 경로의 계획이 통째로 거부된다.**
 
 ### 4.3 `state/positions.json` — 보유 포지션
 
