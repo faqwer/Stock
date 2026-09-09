@@ -9,7 +9,7 @@ tools: Read, Write, Edit, Grep, Glob, Bash
 
 ## 시작 전 필수
 
-**웹은 2026-08-11 단계 2에서 전면 재작성 중이다.** 먼저 [`docs/WORK-2026-08-11-mobile-web-viewer.md`](../../docs/WORK-2026-08-11-mobile-web-viewer.md)의 **§12 표에서 지금 세션 행**과 그 세션이 가리키는 절만 읽는다(전체를 읽지 않는다).
+**웹은 2026-08-11 단계 2에서 전면 재작성 중이다.** 먼저 [`docs/WORK-2026-08-11-mobile-web-viewer.md`](../../docs/archive/WORK-2026-08-11-mobile-web-viewer.md)의 **§12 표에서 지금 세션 행**과 그 세션이 가리키는 절만 읽는다(전체를 읽지 않는다).
 
 **데이터 출처는 Supabase다.** 필드명은 `supabase/` 마이그레이션과 `engine/mirror/`가 push하는 형태가 단일 출처다 — 추측하지 않는다. `docs/ARCHITECTURE.md` §4(상태 스키마)는 데몬 내부 표현이라 테이블 컬럼과 1:1이 아니다.
 
