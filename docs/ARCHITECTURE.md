@@ -80,7 +80,7 @@ LLM은 **판단이 필요한 곳에만** 쓴다. 반복·계산·감시는 전�
 
 **정상 운영일 상한: 8회.** 장중 추가 호출은 원칙적으로 0. 예외는 §2.3.
 
-> **이 표는 예산 대상 에이전트만 담는다.** 개발 5역할(`trading-planner`·`trading-engineer`·`code-reviewer` = Opus · `dashboard-designer` = Sonnet · `git-release-manager` = Haiku)은 장전·장중 예산 밖이고, **모델의 소유자는 `.claude/agents/<이름>.md` frontmatter 의 `model:` 하나다** — 여기에 사본을 만들지 마라(드리프트 원천이 된다).
+> **이 표는 예산 대상 호출만 담는다.** 개발 5역할(`trading-planner`·`trading-engineer`·`code-reviewer`·`dashboard-designer`·`git-release-manager`)이 개발 세션에서 쓰는 호출은 장전·장중 예산 합계에 들지 않는다 — `git-release-manager` 는 15:45 정산 1회만 예산 대상이라 위 표에 있다. **모델의 소유자는 `.claude/agents/<이름>.md` frontmatter 의 `model:` 하나다** — 이 문서에서 모델 값을 담는 곳은 **위 표의 `모델` 칸뿐이고**(예산 산정에 단가가 필요하다), 그 밖에는 사본을 만들지 마라(드리프트 원천이 된다).
 
 ### 2.3 장중 LLM 호출이 허용되는 유일한 경우
 

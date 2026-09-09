@@ -6394,10 +6394,43 @@ check('G-Z6 ★★ ARCHITECTURE §4.2 가 apply-plan 의 계획 계약과 동기
   )
   // ★ **불릿 1개 토큰 삭제가 빨개져야 한다.** 구간 어디에나 있으면 통과하는 방식은 약하다 —
   //   `CORE_QUOTE_STALE` 은 `tickers` 조건부 필수 설명에도 나오므로 화이트리스트에서 지워도
-  //   초록이었다. 대조 대상은 **화이트리스트를 자처하는 그 줄** 하나다.
-  const wl = sec.split('\n').find((l) => l.includes('VALID_WARNING_CODES'))
-  assert.ok(wl, '§4.2 에 `VALID_WARNING_CODES` 를 소유자로 지목한 화이트리스트 서술이 없다')
-  for (const c of codes) assert.ok(wl.includes(c), `§4.2 화이트리스트 서술에 경고 code ${c} 가 없다 — 문서가 코드보다 낡았다`)
+  //   초록이었다. 대조 대상은 **화이트리스트를 자처하는 그 서술** 하나다.
+  // ★ 단위는 **줄이 아니라 서술 블록**이다 (Z-7). 줄로 재면 불릿을 두 줄로 리플로우하는 것만으로
+  //   빨개졌다 — 서식만 바꾼 정당한 개정이 헛빨강을 만든다. 블록은 **빈 줄·불릿 시작·표 행·제목**
+  //   에서 끊는다.
+  // ⚠️ **여기서 더 넓히지 마라.** "연속 비어 있지 않은 줄 전체" 로 묶으면 `warnings` 불릿 5개가
+  //   한 블록이 되어, 화이트리스트에서 `CORE_QUOTE_STALE` 을 지워도 같은 토큰이 `tickers` 불릿에
+  //   남아 **초록이 된다** — 바로 위 주석이 막으려던 그 사례가 되살아난다.
+  const blocks = []
+  let cur = null
+  for (const line of sec.split('\n')) {
+    if (line.trim() === '') {
+      cur = null // 빈 줄이 블록을 닫는다
+      continue
+    }
+    const isRow = /^\s*\|/.test(line)
+    if (cur === null || isRow || /^\s*[-*+]\s/.test(line) || /^\s{0,3}#/.test(line)) {
+      cur = [line]
+      blocks.push(cur)
+    } else {
+      cur.push(line) // 리플로우된 불릿·문단의 연속 줄
+    }
+    if (isRow) cur = null // 표 행은 한 줄이 한 블록 — 다음 줄과 잇지 않는다
+  }
+  const owners = blocks.map((b) => b.join('\n')).filter((b) => b.includes('VALID_WARNING_CODES'))
+  assert.ok(
+    owners.length > 0,
+    '§4.2 에 `VALID_WARNING_CODES` 를 소유자로 지목한 화이트리스트 서술 블록이 없다 — 서술이 사라졌거나 블록 형식(불릿/문단/표)이 바뀌었다',
+  )
+  if (!owners.some((b) => codes.every((c) => b.includes(c)))) {
+    // 진단이 오해를 만들지 않게 **code 를 가장 많이 담은 후보 블록** 기준으로 빠진 것만 찍는다.
+    const hits = (b) => codes.filter((c) => b.includes(c)).length
+    const best = owners.reduce((a, b) => (hits(b) > hits(a) ? b : a))
+    const missing = codes.filter((c) => !best.includes(c))
+    assert.fail(
+      `§4.2 화이트리스트 서술에 경고 code ${missing.join(',')} 가 없다 (후보 블록 ${owners.length}개 · 최다 일치 블록 기준) — 문서가 코드보다 낡았거나 화이트리스트 서술이 여러 블록으로 쪼개졌다`,
+    )
+  }
 
   // ⓑ capitalPlan 필드 (코드 → 문서). 합계 라벨(`a+b`)은 필드가 아니라 제외한다.
   const i = src.indexOf('function validateCapitalPlan(pl) {')
@@ -6432,19 +6465,54 @@ check('G-Z6 ★★ ARCHITECTURE §4.2 가 apply-plan 의 계획 계약과 동기
   //   본문 서술에도 나와서(`coreNewEntryCapKRW` 는 3곳) 행을 지워도 초록이었다. 계약을 지고
   //   있는 것은 **표의 그 행**이므로 행 단위로 잰다. 첫 칸의 백틱 식별자를 모두 모은다
   //   (`corePct` · `satellitePct` 처럼 한 행이 두 필드를 담는 경우가 있다).
-  const rowFields = new Set()
-  for (const m of sec.matchAll(/^\|\s*((?:`[A-Za-z0-9_]+`\s*·?\s*)+)\|/gm)) {
-    for (const n of m[1].matchAll(/`([A-Za-z0-9_]+)`/g)) rowFields.add(n[1])
+  // ★ 재는 것은 행의 **존재**가 아니라 행이 담은 **계약**이다 (Z-7). 존재만 재면 함정이 한 칸
+  //   옆으로 옮겨간다 — 행을 남기고 **검증 칸만 비우면 조용한 초록**이었고, 그것이 이 게이트가
+  //   막으려는 실패 유형 자신이다(`G-D62`). 반대로 첫 칸을 굵게 쓰면 행을 놓쳐 헛빨강이었다 —
+  //   그 축을 고치는 것은 **칸 분해 + 백틱 앵커**이지 강조 제거가 아니다(강조는 백틱 밖에 붙는다).
+  const rowOf = new Map()
+  for (const line of sec.split('\n')) {
+    if (!/^\s*\|/.test(line)) continue
+    const parts = line.split('|')
+    // 앞뒤 구분자가 만든 빈 조각만 버린다 — `while` 로 벗기면 **비어 있는 마지막 칸**까지 사라져
+    // "검증 칸이 비었다" 가 "칸 수가 모자라다" 로 둔갑한다.
+    if (parts[0].trim() === '') parts.shift()
+    if (parts.length && parts[parts.length - 1].trim() === '') parts.pop()
+    const cells = parts.map((c) => c.trim())
+    if (cells.length === 0) continue
+    // 첫 칸의 백틱 식별자가 앵커다. 헤더·구분선·비필드 표는 여기서 걸러진다.
+    for (const n of cells[0].matchAll(/`([A-Za-z0-9_]+)`/g)) {
+      if (!rowOf.has(n[1])) rowOf.set(n[1], cells) // 같은 식별자가 두 행이면 먼저 나온 행
+    }
   }
-  assert.ok(rowFields.size > 0, '§4.2 에서 필드 표 행을 하나도 찾지 못했다 — 표가 사라졌거나 형식이 바뀌었다')
-  for (const f of fields) {
-    assert.ok(rowFields.has(f), `§4.2 필드 표에 capitalPlan.${f} 행이 없다 — 문서가 코드보다 낡았다`)
+  assert.ok(rowOf.size > 0, '§4.2 에서 필드 표 행을 하나도 찾지 못했다 — 표가 사라졌거나 형식이 바뀌었다')
+  // `forcedRebalance` 는 소유자가 `validateMonthlyTrigger` 라 `fields` 추출에 안 잡힌다. 여기서
+  // 함께 재면 아래 ⓒ 고정 문자열 목록보다 **상위집합**이다(행 존재 + 3칸 + 어휘 + 검증 서술).
+  for (const f of [...fields, 'forcedRebalance']) {
+    const cells = rowOf.get(f)
+    assert.ok(cells, `§4.2 필드 표에 capitalPlan.${f} 행이 없다 — 문서가 코드보다 낡았다`)
+    // ⚠️ 칸 **순서** 전제: `필드 | 필수 | 검증`. 4칸 이상으로 늘리는 것은 통과하지만, 그때
+    //    `cells[1]`·`cells[2]` 가 여전히 필수·검증 칸이어야 한다. 순서를 바꾸면 이 게이트를 함께 고친다.
+    assert.ok(
+      cells.length >= 3,
+      `§4.2 필드 표의 \`${f}\` 행이 3칸 이상이 아니다 — 표 형식이 바뀌었으면 이 게이트를 함께 고친다 (${cells.join(' | ')})`,
+    )
+    assert.ok(
+      /^(필수|선택|조건부)/.test(cells[1].replace(/[*_`\s]/g, '')),
+      `\`${f}\` 행의 필수 칸이 \`필수|선택|조건부\` 가 아니다 (\`${cells[1]}\`)`,
+    )
+    // 길이 임계는 두지 않는다 — 대리 지표라 본문을 정당하게 줄이는 개정에서 헛빨강을 만든다
+    // (가장 짧은 칸은 `regimeMultiplier` 의 `유한 **0~1**` 이다). 재는 성질은 "계약 서술이 있다".
+    assert.ok(
+      cells[2].replace(/[*_`\s·-]/g, '').length > 0,
+      `§4.2 필드 표의 \`${f}\` 행에 검증 설명이 없다 — 행만 남기고 계약을 지웠다`,
+    )
   }
 
   // ⓒ 고정 문자열 — 후보 레벨 계약과 `indicators` 의 보장된 소비 지점.
   //    `prevHigh`·`prevLow` 는 `apply-plan` 이 검증하지 않지만 `intradayTrigger` 가 읽는다.
   //    문서에서 빠지면 "미검증 = 안 쓰임" 으로 오독돼 블록이 얇아진다(그러면 조용히 매매가 준다).
-  for (const t of ['capitalBucket', 'strategyKey', 'indicators', 'prevHigh', 'prevLow', 'forcedRebalance']) {
+  //    `forcedRebalance` 는 위 표 검사가 상위집합이라 여기서 뺐다(Z-7).
+  for (const t of ['capitalBucket', 'strategyKey', 'indicators', 'prevHigh', 'prevLow']) {
     assert.ok(sec.includes(t), `§4.2 에 ${t} 서술이 없다`)
   }
 
@@ -6452,6 +6520,21 @@ check('G-Z6 ★★ ARCHITECTURE §4.2 가 apply-plan 의 계획 계약과 동기
   //    형태로 필드명을 문자열 리터럴로 쓰는 것에 의존한다. 검증기를 다른 형태(테이블 주도 등)로
   //    다시 쓰면 추출이 깨지고, 그때는 위의 "0건이면 실패" 가드와 13필드 포함 단언이 빨강으로
   //    알린다 — 조용히 초록이 되지는 않는다.
+  //    ⓐ `owners.some(...)` 은 *"어느 한 블록이 7 code 를 전부 담는다"* 를 잰다 — 중복 서술이
+  //      있으면 **그중 하나만 최신이어도 초록**이다. `every` 로 바꾸면 문서 어디서든 code 를
+  //      언급하는 순간 빨개지므로 오답이다.
+  //    ⓐ 화이트리스트 열거를 **여러 블록으로 쪼개면**(빈 줄로 가르기 · 하위 불릿으로 내리기 ·
+  //      표로 전환) 빨개진다 — 구조 변경이라 정당한 빨강이고, 진단이 "여러 블록으로 쪼개졌다"
+  //      를 말한다.
+  //    ⓑ 검증 칸은 **비어 있지 않음**까지만 잰다 — 한 글자짜리 설명은 통과한다(사람 리뷰가
+  //      잡는 축). 길이 임계는 대리 지표라 두지 않았다.
+  //    ⓑ 첫 칸 식별자는 **백틱**이 앵커다 — 백틱 없는 평문 필드명은 행으로 잡지 않는다
+  //      (산문과 구분이 불가능해진다). 백틱 **안쪽** 강조(`` `**corePct**` ``)도 잡지 않는데,
+  //      코드 스팬은 강조를 렌더하지 않으므로 그 표기 자체가 문서 오타다(빨강이 옳다).
+  //    ⓑ 첫 칸은 "칸 안 어디서나" 로 잡는다 — §4.2 **앞쪽**에 같은 식별자를 첫 칸에 포함한
+  //      다른 3칸 표 행이 생기면 그 행이 맵을 차지해(먼저 나온 행 우선) 진짜 행의 검증 칸을
+  //      비워도 초록이다. 오늘 §4.2 의 표는 `capitalPlan` 하나뿐이라 미노출이고, 표가 늘면
+  //      이 게이트를 함께 고친다.
 })
 
 // ---------------------------------------------------------------------------
