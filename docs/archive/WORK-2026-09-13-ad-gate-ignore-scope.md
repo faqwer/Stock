@@ -1,9 +1,10 @@
 # 스펙: AD — `G-D5 ⓒ` 가 gitignore 된 빌드 산출물을 사본으로 센다 (크기 XS · 환경 의존 빨강 · 차단 아님)
 
-> **상태: 리뷰 통과 · 커밋 대기 (2026-09-13) · 리뷰 1회 차단 0건** · 대상은 `scripts/test-gate.mjs` 의 `G-D5 ⓒ` 본문 하나다.
+> **상태: 종결 (2026-09-13 · `f34ee31`) · 매매 판정 0줄 · 신규 게이트 0건(기준선 **432** 유지)**
+> 리뷰 **1회 · 차단 0건**(권고 2건 `shrink:` 반영 후 재검증). 대상은 `scripts/test-gate.mjs` 의 `G-D5 ⓒ` 본문 하나뿐이었다. · 대상은 `scripts/test-gate.mjs` 의 `G-D5 ⓒ` 본문 하나다.
 > **매매 판정 0줄 · 신규 게이트 0건(기준선 432 유지) · `frontend/`·`gui/` 0줄.**
 >
-> 출처는 백로그 [**후보 AD**](WORK-NEXT-backlog.md#후보-ad--g-d5-ⓒ-가-gitignore-된-빌드-산출물을-사본으로-센다-크기-xs--2026-09-09-등록--환경-의존-빨강)
+> 출처는 백로그 [**후보 AD**](../WORK-NEXT-backlog.md#후보-ad--g-d5-ⓒ-가-gitignore-된-빌드-산출물을-사본으로-센다-크기-xs--2026-09-09-등록--환경-의존-빨강)
 > (`Z-7` 구현 중 발견 · 리뷰어가 별개 결함으로 등록 권고 · 2026-09-09 사용자 판정 "백로그 등록만").
 
 ---
@@ -177,5 +178,5 @@ CLAUDE.md 게이트 규약: **성질을 재라 · 역주입으로 게이트가 �
 
 ---
 
-**종결 요건:** §4 의 V1~V4 전부 통과 · 리뷰 차단 0 · 커밋 · [`archive/`](archive/) 이관 +
-[`STATUS.md`](STATUS.md)·[`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md)·`CLAUDE.md` 동기화.
+**종결 요건:** §4 의 V1~V4 전부 통과 · 리뷰 차단 0 · 커밋 · [`archive/`](./) 이관 +
+[`STATUS.md`](../STATUS.md)·[`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md)·`CLAUDE.md` 동기화.
