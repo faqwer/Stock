@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
@@ -6637,10 +6637,14 @@ check('G-D5 ⓒ 평활계수 리터럴 `2 / (n + 1)` 은 리포 전체에서 1�
   //    다른 곳(engine/·scripts/·gui/·frontend/)에 사본이 생기면 이 게이트가 잡는다.
   const roots = ['engine', 'scripts', 'gui', 'frontend', 'supabase', 'shared']
   const exts = new Set(['.mjs', '.js', '.ts', '.tsx', '.mts', '.cts'])
+  // ⚠️ **`skipDirs` 는 순회 가지치기(속도)일 뿐 무시 *판정*이 아니다** (후보 AD).
+  //    ⛔ 여기에 `release` 같은 산출물 디렉터리를 더하지 마라 — 무시 규칙의 소유자는
+  //    `.gitignore` 하나이고, 아래 `git check-ignore` 가 그것을 읽는다. 리터럴을 더하면
+  //    원천이 둘로 갈라져 다음 산출물 디렉터리가 생기는 날 같은 결함이 되돌아온다.
   const skipDirs = new Set(['node_modules', 'dist', 'build', '.next', 'renderer'])
   const pattern = /2\s*\/\s*\(\s*(?:n|period|N|len|length|k|p)\s*\+\s*1\s*\)/g
-  let count = 0
-  const hits = []
+  const relPath = (p) => relative(REPO_ROOT_PATH, p).split(sep).join('/')
+  const raw = []
   const walk = (dir) => {
     let entries
     try {
@@ -6661,14 +6665,34 @@ check('G-D5 ⓒ 평활계수 리터럴 `2 / (n + 1)` 은 리포 전체에서 1�
         if (p === join(REPO_ROOT_PATH, 'scripts', 'test-gate.mjs')) continue
         const src = readFileSync(p, 'utf8')
         const m = src.match(pattern)
-        if (m && m.length > 0) {
-          count += m.length
-          hits.push(`${p} × ${m.length}`)
-        }
+        if (m && m.length > 0) raw.push({ p, rel: relPath(p), n: m.length })
       }
     }
   }
   for (const r of roots) walk(join(REPO_ROOT_PATH, r))
+
+  // **적중 경로에서 gitignore 된 것을 걸러낸다** (후보 AD · 2026-09-13).
+  //   `gui/release/` 같은 빌드 산출물은 `engine/indicators.mjs` 의 사본을 그대로 담고 있어
+  //   패키징한 사람에게만 빨개졌다 — 그 빨강이 "원래 빨강" 으로 학습되면 옆의 진짜 빨강이
+  //   함께 무뎌진다(`G-D62` 유형). `G-D46` 은 이미 `git ls-files` 로 같은 함정을 피한다.
+  // ⛔ `git ls-files` 로 갈아타지 마라 — **미추적 사본**을 놓친다. 사본은 바로 그 상태로 태어난다.
+  // ⛔ `--no-index` 를 붙이지 마라 — 추적 중인 **원본**까지 무시로 판정될 수 있다.
+  let ignored = new Set()
+  if (raw.length > 0) {
+    const ci = spawnSync('git', ['check-ignore', '--stdin'], {
+      cwd: REPO_ROOT_PATH,
+      input: raw.map((h) => h.rel).join('\n') + '\n',
+      encoding: 'utf8',
+    })
+    // 적중 0건이면 exit 1 · 오류면 128. **거르지 못하면 거르지 않는다** — 게이트가 빨개지고
+    // 사람이 본다. 조용히 초록이 되는 방향으로 실패하지 않는다.
+    if (ci.status === 0) {
+      ignored = new Set(ci.stdout.split('\n').map((x) => x.trim()).filter(Boolean))
+    }
+  }
+  const kept = raw.filter((h) => !ignored.has(h.rel))
+  const count = kept.reduce((n, h) => n + h.n, 0)
+  const hits = kept.map((h) => `${h.p} × ${h.n}`)
   assert.equal(count, 1, `평활계수 리터럴은 engine/indicators.mjs 한 자리에만 있어야 한다. 발생: ${count}\n  ${hits.join('\n  ')}`)
   // 그리고 그 한 건은 indicators.mjs 에 있어야 한다 (사본이 아니라 원본)
   assert.ok(
