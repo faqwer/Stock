@@ -65,6 +65,40 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 스펙 `Z-1` — 두 화면이 국면별 전략 **배열**을 말한다 **종결 (`db77bb0` · 표시 축 · 매매 0줄 · 게이트 437 → 439)** (2026-09-13)
+
+스펙은 [`archive/WORK-2026-09-13-z1-multi-strategy-display.md`](archive/WORK-2026-09-13-z1-multi-strategy-display.md) ·
+리뷰 **3회**(차단 3 → 1 → 0) · `test-operating-rules` **14 → 22**(웹 ↔ GUI 동형 `deepEqual`) ·
+`test-supabase-mirror` **418 → 421** · **마이그레이션 0건** · 크기 **S → M** 재산정.
+
+**무엇이 거짓이었나.** 두 카드가 옛 단수 키(`settings.<regime>_strategy_key`)를 읽는데, 그 값의
+소유자는 **규칙 12 와 미러 가드 둘뿐이고 둘 다 출하 기본값**이다(GUI picker 는 배열만 저장한다).
+실 DB 실측: `uptrend_strategy_keys` 가 **3전략**인데 카드는 **1개만** 폈다 — LW·골든크로스·
+볼린저하단이 화면에서 통째로 빠져 있었다. **실물 확인 완료**(GUI 카드가 UPTREND 3행·SIDEWAYS 2행·
+CORRECTION 1행을 실제로 그렸다).
+
+**⚠️ 착수 실측이 백로그 전제를 3축 → 5축으로 넓혔다.** 빠져 있던 것은 **GUI 소비층**(별도 사본이
+같은 단수 키를 읽고 `gui/main` 이 **같은 Supabase 행**을 읽는다)과 **하트비트**(`r.list[0]?.key` 만
+싣는다)다. 그중 **2축은 코드 0줄로 닫았다** — 소비자 술어를 `keys.includes(liveKey)` 로 바꾸니
+하트비트 축이 같은 값으로 참인 문장이 됐고, 표시층이 단수 키를 안 읽자 시딩 축(`Z-3` W3)의 해가
+사라졌다(`seed-strategies.mjs` 무수정).
+
+⛔ **되돌리지 말 것** — ① 표시층이 단수 키를 다시 읽는 것(`G-Z9` 가 3트리 전역을 잰다 · 옛 컬럼
+DROP 도 금지) ② 미러 배열 가드를 **행 전체 스킵**으로(컬럼이 `not null` 이라 옛 배열을 못 지우므로
+얻는 것이 0이고 `core_pct` 까지 언다 — **컬럼 단위 생략**이 정답) ③ 맵 미제공 시 **무검사 통과**
+(단수 키 계약을 배열로 전용하면 0017 FK 트리거 → **드레인 세션 정지** · 1회차 차단) ④ 원소 판정을
+*"맵에 키가 있는가"* 로(기준은 **"`strategyRows` 가 DB 로 올리는가"**) ⑤ 배지 문구를 *"지금 이
+국면으로 매매 중"* 으로(출하 기본이 `rsi2-pullback` 을 두 국면에 담아 **한쪽에서 거짓** · 2회차 차단).
+
+**⚠️ 이 작업이 남긴 게이트 규약 — 죽은 단언이 3건 나왔다.** 전부 *"성질이 아니라 그 옆의 것을
+쟀다"* 이고 **초록인 채로 죽어 있었다**(`G-D45e` ⓒ 의 함수 경계 이스케이프 · `C4b` 가 배지 대신
+docblock 을 앵커 · **역주입 판정을 테스트 이름 grep 으로**). ⛔ **역주입은 `exit code` 로만
+판정한다.** 상세는 아카이브 스펙 §8.4.
+
+**갈라져 나온 후보 1건 → `Z-8`** (카드의 "최대 보유" 가 국면 상한이 아니라 전략 행 값 · 0017 의
+나머지 6컬럼을 미러가 아직 push 하지 않는다 · **착수 시 실측 선결**).
+
+
 ### 후보 `AC` — 종목당 포지션 상한 20% **종결 (`682edd3` · ⚠️ 리스크 로직 · 게이트 432 → 437)** (2026-09-13)
 
 스펙은 [`archive/WORK-2026-09-13-ac-position-size-cap.md`](archive/WORK-2026-09-13-ac-position-size-cap.md) ·
@@ -98,30 +132,3 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **`G-AC2` 는 리포 전역 성질을 잰다** — `git grep --untracked` 로 선언이 **정확히 2벌**임을 단언하고
 (미추적 신규 파일까지 본다 · `.gitignore` 대상은 자동 제외 — 후보 `AD` 가 지불한 축), 표시 문구와
 **`trade-strategist.md` 프롬프트(4번째 사본)**까지 함께 잠근다. 역주입 **7건** 전부 빨강 확인.
-
-
-### 후보 `AD` — `G-D5 ⓒ` 스캔 범위 **종결 (`f34ee31` · 매매 판정 0줄 · 신규 게이트 0건)** (2026-09-13)
-
-스펙은 [`archive/WORK-2026-09-13-ad-gate-ignore-scope.md`](archive/WORK-2026-09-13-ad-gate-ignore-scope.md) ·
-리뷰 **1회 · 차단 0건**(권고 2건 `shrink:` 반영) · `test-gate` **432건 유지**.
-고친 것은 `scripts/test-gate.mjs` 의 `G-D5 ⓒ` 본문 하나뿐이고 `engine/`·`gui/`·`frontend/` 는 **0줄**이다.
-
-**무엇이 문제였나.** `G-D5 ⓒ`(평활계수 리터럴 `2 / (n + 1)` 은 리포 전체에서 1건)가 gitignore 된
-Electron 패키징 산출물 `gui/release/win-unpacked/resources/engine/indicators.mjs` 를
-`engine/indicators.mjs` 의 사본으로 세어 **GUI 를 한 번이라도 패키징한 사람에게만 빨개졌다.**
-위험은 빨강 자체가 아니라 **학습**이다 — *"이 빨강은 원래 빨강"* 이 굳으면 옆의 진짜 빨강이
-함께 무뎌진다(`G-D62` 유형).
-
-**⚠️ 백로그가 예고한 고침(`skipDirs` 에 `release` 추가)을 쓰지 않았다.** 착수 실측에서
-리터럴 5개가 스캔 루트의 gitignore 대상 **6건 중 5건을 우연히 맞힌 것**으로 드러났고, 같은
-파일의 `G-D46` 이 이미 *"무시 규칙의 원천은 git"* 규약을 세워 뒀다(`git ls-files`).
-→ **무시 판정을 `git check-ignore` 로 옮겼다.** ⛔ `skipDirs` 에 산출물 디렉터리를 더하지
-마라 — 원천이 둘로 갈라져 다음 산출물 디렉터리가 생기는 날 같은 결함이 되돌아온다.
-
-⛔ **`git ls-files` 로 갈아타지도 마라.** 파일시스템 순회를 유지한 이유가 **미추적 사본 탐지**다
-(검증 V3 · 사본은 바로 그 상태로 태어난다). ⛔ **`--no-index` 금지**(추적 원본까지 무시로 판정될 수 있다).
-
-**리뷰가 남긴 사각지대 2건 — 조치 불요.** ① `engine/__daemon-test-shim.mjs` 는 `.gitignore` 라
-이제 이 게이트가 못 본다 — **기계가 만든 축자 사본**이라 안 세는 것이 옳고 오늘 영향 0이다.
-② 로컬 `.git/info/exclude`·`core.excludesFile` 도 적중을 억제할 수 있다 — **`G-D46` 이 이미
-같은 대가를 지불한다**(원천 일원화의 반대급부 · 별도 방어를 만들지 마라).
