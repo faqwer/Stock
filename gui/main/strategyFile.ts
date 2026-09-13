@@ -140,6 +140,19 @@ const KEY_RE = /^[a-z0-9][a-z0-9-]*$/
  */
 const CORE_STRATEGY_KEY = 'core-monthly-factor'
 
+/**
+ * 종목당 비중 상한(%) — 후보 AC (2026-09-13 · ⚠️ 리스크). 상한이 없으면 `position_size_pct = 100`
+ * 인 전략 하나가 기준자산 전액을 한 종목에 싣고, 포트폴리오 상한(`regimeSatelliteCapKRW`)·
+ * `max_positions` 를 **둘 다 만족하면서** 통과한다(간접 조임은 분산의 하한을 보장하지 않는다).
+ *
+ * 20 인 이유와 사본 계약은 `scripts/apply-plan.mjs::MAX_POSITION_SIZE_PCT` 주석이 갖는다 —
+ * 사본은 그 둘뿐이고 `G-AC2` 가 드리프트를 잰다(표시 문구는 `StrategiesView.tsx` 힌트 1건).
+ *
+ * ⛔ **초과를 clamp 하지 마라** — 저장을 거부할 뿐 값을 고치지 않는다. 코어 전략이 0 이므로
+ * 하한 0 은 그대로다.
+ */
+export const MAX_POSITION_SIZE_PCT = 20
+
 /** 문자열 필드 화이트리스트(§③-1). 저장 시 이 목록의 키만 받는다. */
 const STRATEGY_STRING_FIELDS = ['strategy_key', 'display_name'] as const
 const STRATEGY_NUMBER_FIELDS = [
@@ -187,8 +200,13 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
   if (numbers.max_positions < 0 || !Number.isInteger(numbers.max_positions)) {
     return { ok: false, error: 'max_positions: 0 이상의 정수여야 합니다.' }
   }
-  if (numbers.position_size_pct < 0) {
-    return { ok: false, error: 'position_size_pct: 0 이상이어야 합니다.' }
+  if (numbers.position_size_pct < 0 || numbers.position_size_pct > MAX_POSITION_SIZE_PCT) {
+    return {
+      ok: false,
+      error:
+        `position_size_pct: 0 이상 ${MAX_POSITION_SIZE_PCT} 이하여야 합니다 — ` +
+        `한 종목에 자산이 집중되는 것을 막습니다(최대 종목 수 5 × ${MAX_POSITION_SIZE_PCT}% = 100%).`,
+    }
   }
   if (numbers.stop_loss_pct >= 0) {
     return { ok: false, error: 'stop_loss_pct: 음수여야 합니다 (예: -4).' }

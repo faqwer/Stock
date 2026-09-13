@@ -243,6 +243,18 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
 /** ± 1원 — 예산은 원 단위 정수이고 백분율 나눗셈에 floor 가 있어 1원 이내 오차가 자연스럽다. */
 const KRW_TOL = 1
 
+/**
+ * 종목당 비중 상한(%) — 후보 AC (2026-09-13 · ⚠️ money). 기준자산 대비 **한 종목**의 예산 상한이다.
+ *
+ * 20 인 이유: 출하된 모든 값(⑤ 8전략 8~12 · 국면 기본 8~15 · 코어 0)보다 엄격히 크고,
+ * `max_positions` 최댓값 5(UPTREND) × 20% = 정확히 100% 라 두 축이 모순되지 않으며,
+ * 전액 노출 시 최소 5종목 분산이 보장된다.
+ *
+ * ⛔ **초과를 clamp 하지 마라** — 거부만 한다. 사용자가 넣지 않은 값으로 매매가 나간다.
+ * 사본은 `gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT` 하나뿐이고 `G-AC2` 가 드리프트를 잰다.
+ */
+const MAX_POSITION_SIZE_PCT = 20
+
 /** §4.3-D 화이트리스트. **③·④·⑤ 가 code 를 추가할 때는 스펙 개정을 거친다**(§11-D-4). */
 const VALID_WARNING_CODES = new Set([
   'CORE_CYCLE_SKIPPED',
@@ -453,6 +465,7 @@ function validateCapitalBucket(pl) {
   const cands = Array.isArray(pl.candidates) ? pl.candidates : []
   const coreTickers = new Set()
   const satTickers = new Set()
+  const perName = [] // 후보 AC — 종목당 상한 검사용. 상한이 `baseEquityKRW` 기준이라 아래 caps 가드 뒤에서 본다.
   let coreSum = 0
   let satSum = 0
   for (let i = 0; i < cands.length; i++) {
@@ -467,6 +480,7 @@ function validateCapitalBucket(pl) {
     }
     const budget = Number(c.budgetKRW)
     if (!Number.isFinite(budget)) continue // budgetKRW 자체의 오류는 위 후보 루프가 이미 잡았다
+    perName.push({ i, ticker: c.ticker, budget })
     if (c.capitalBucket === 'core') {
       coreTickers.add(String(c.ticker))
       coreSum += budget
@@ -492,6 +506,28 @@ function validateCapitalBucket(pl) {
     //   상한을 모르면 예산 합계를 검증할 수 없고, 검증할 수 없으면 통과시키지 않는다.
     push('capitalPlan', '예산 상한 필드가 없어 후보 예산 합계를 검증할 수 없다 — 계획을 거부한다')
     return
+  }
+  // ★ 후보 AC (2026-09-13 · ⚠️ money) — **종목당** 비중 상한. 합계 상한 3종은 포트폴리오 축이라
+  //   `max_positions = 1` + `position_size_pct = 100` 조합을 **전부 통과시킨다**(미설정 모드에서는
+  //   `regimeSatelliteCapKRW === baseEquityKRW` 다). 분산의 하한은 여기서만 보장된다.
+  //   ⚠️ **`caps.every(Number.isFinite)` 가드 뒤에 둔다** — `baseEquityKRW` 가 NaN 이면 `>` 비교가
+  //   항상 false 라 조용히 통과한다(바로 위 `coreNewEntryCapKRW` 주석이 지불한 것과 같은 유형).
+  //   ⛔ 분모를 `satelliteBudgetKRW` 로 바꾸지 마라 — `budgetKRW` 의 정의(`build-plan.mjs` 의
+  //   `baseEquityKRW × positionSizePct / 100`)와 갈라져 같은 설정이 모드에 따라 다르게 판정된다.
+  //   ⛔ `capitalBucket` 으로 가리지 마라 — 코어는 `floor(coreBudgetKRW / TOP_N)` 이라 구조적으로
+  //   상한 아래이고(동작 변화 0), `TOP_N`·`corePct` 가 바뀌는 날 공짜로 잡힌다.
+  //   ⚠️ **여기에는 `KRW_TOL` 을 붙이지 않는다 — 아래 세 검사와 다른 축이다.** 그쪽은 floor 된
+  //   값들의 **합계**라 1원 오차가 자연스럽지만, 이쪽은 단일 값을 **같은 산식**의 상한과 잰다
+  //   (`budgetKRW` 도 `cap` 도 `floor(base × pct/100)` 이라 비중이 20 이면 정확히 같은 값이다).
+  //   근거 없는 허용오차는 상한을 1원 올릴 뿐이다.
+  const perNameCapKRW = Math.floor((cp.baseEquityKRW * MAX_POSITION_SIZE_PCT) / 100)
+  for (const { i, ticker, budget } of perName) {
+    if (budget > perNameCapKRW) {
+      push(
+        `candidates[${i}].budgetKRW`,
+        `${ticker} 예산(${budget})이 종목당 상한(${perNameCapKRW} = 기준자산의 ${MAX_POSITION_SIZE_PCT}%)을 넘음`,
+      )
+    }
   }
   // ★ 기준은 **신규 코어 상한**이다 (③ §7.3.1 · ③-1 · ⚠️ money). `coreExposureCapKRW` 는
   //   기보유 코어를 포함한 **전체** 노출 상한이라, 그것으로 신규 예산만 재면 `기보유 + 신규`

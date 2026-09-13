@@ -208,6 +208,8 @@ Stock/
 | CORRECTION | 2 | 8% | -2.5% | +3% | +6% | 1.875% | -5% | 신중 |
 | DOWNTREND | 0 | 0% | -2% | +2% | — | — | — | **금지** |
 
+**★ 종목당 비중에는 상한 20% 가 걸려 있다 (후보 AC · 2026-09-13).** GUI 전략 편집(`gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT`)이 저장을 거부하고, 손편집·LLM 경로는 `scripts/apply-plan.mjs` 가 후보 예산(`budgetKRW > 기준자산 × 20%`)으로 잡아 **계획 전체를 exit 1** 로 거부한다. 어느 층도 값을 고치지 않는다(clamp 금지). 20 인 이유는 `max_positions` 최댓값 5 × 20% = 100% 이고 출하값(8~15)보다 엄격히 커서 동작 변화가 0 이기 때문이다. 포트폴리오 축(`regimeSatelliteCapKRW`·`exposure_pct`)은 **종목당 상한이 아니다** — `max_positions = 1` + 비중 100% 는 그 축을 전부 통과한다.
+
 DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DOWNTREND 전용 전략은 시딩하지 않으며(스키마 CHECK로 이중 차단, [`WORK-2026-08-17-stage-4-strategies.md`](archive/WORK-2026-08-17-stage-4-strategies.md) §③-3), 데몬은 국면 매핑 자체가 없어 자연 스킵한다. `trailingStopPct`는 시딩 시점에 `|stopLossPct| × 0.75`로 계산된 명시값이며 이후에는 컬럼 값이 유일한 진실이다(§③-2).
 
 ### 4.2 `state/plan-YYYY-MM-DD.json` — 당일 매매계획

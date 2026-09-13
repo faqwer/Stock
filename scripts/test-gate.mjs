@@ -2969,18 +2969,24 @@ console.log('\n스펙 ② 자금 구조 — apply-plan 정합 검증 (spawn)')
     assert.match(r.out, /D-8/)
   })
 
-  check('G-11 Σ budgetKRW 가 두 상한의 합을 넘으면 거부한다', () => {
-    // 새틀라이트 상한 60,000,000 — 후보 2건 × 40,000,000 = 80,000,000
+  check('G-11 Σ budgetKRW 가 상한을 넘으면 거부한다 (합계 축 · 종목당 상한과 분리)', () => {
+    // ★ 후보 AC (2026-09-13) — 픽스처를 **4건 × 16,000,000** 으로 쪼갰다. 옛 픽스처는 2건 ×
+    //   40,000,000 이라 **종목당 상한(base 의 20% = 20,000,000)에도 걸렸고**, 단언이
+    //   `/상한|넘음/` 이라 새 메시지에 그대로 매치됐다 — 합계 검사 3종을 전부 지워도 초록이
+    //   되는 상태였다(리뷰 차단). 지금은 각 후보가 상한 아래이고 합계만 넘는다.
+    //   64,000,000 > 새틀라이트 상한 60,000,000.
     const r = runApply(
       draft({
-        candidates: [
-          candidate({ budgetKRW: 40_000_000 }),
-          candidate({ ticker: '000660', name: 'SK하이닉스', budgetKRW: 40_000_000 }),
-        ],
+        capitalPlan: normalCapitalPlan({ regimeMaxPositions: 4 }),
+        candidates: ['005930', '000660', '035720', '051910'].map((t) =>
+          candidate({ ticker: t, budgetKRW: 16_000_000 }),
+        ),
       }),
     )
     assert.notEqual(r.code, 0, `거부해야 한다: ${r.out}`)
-    assert.match(r.out, /상한|넘음/)
+    // 사유를 합계 축으로 좁힌다 — 넓은 `/상한|넘음/` 은 어떤 거부에도 매치돼 축을 못 잰다.
+    assert.match(r.out, /새틀라이트 예산 합계|두 상한의 합/)
+    assert.doesNotMatch(r.out, /종목당 상한/, '종목당 상한이 대신 발화했다 — 픽스처가 축을 벗어났다')
   })
 
   check('G-13 candidates.length > regimeMaxPositions 를 거부한다', () => {
@@ -5324,10 +5330,13 @@ console.log('\n스펙 ④ — apply-plan 검증 (spawn · G-N8 · G-N8b · G-N9*
   })
 
   check('G-N9 새틀라이트 예산 합계가 국면 상한을 넘으면 거부한다 (② 회귀)', () => {
-    const three = ['000660', '005930', '035720'].map((t) => nCand({ ticker: t, budgetKRW: 25_000_000 }))
-    const r = runApply(nDraft({ candidates: three }))
-    assert.notEqual(r.code, 0, `75M > 60M 인데 통과했다: ${r.out}`)
+    // ★ 후보 AC — 3건 × 25,000,000 은 종목당 상한(20,000,000)에도 걸려 단독 발화가 아니었다.
+    //   4건 × 16,000,000 = 64,000,000 > 60,000,000 으로 합계 축만 남긴다.
+    const four = ['000660', '005930', '035720', '051910'].map((t) => nCand({ ticker: t, budgetKRW: 16_000_000 }))
+    const r = runApply(nDraft({ capitalPlan: nCp({ regimeMaxPositions: 4 }), candidates: four }))
+    assert.notEqual(r.code, 0, `64M > 60M 인데 통과했다: ${r.out}`)
     assert.match(r.out, /새틀라이트 예산 합계/)
+    assert.doesNotMatch(r.out, /종목당 상한/, '종목당 상한이 대신 발화했다 — 픽스처가 축을 벗어났다')
   })
 
   check('G-N9g ★ 미설정 모드 + 국면 노출 상한 — 정상 계획이 통과한다 (등호 검사면 거부된다)', () => {
@@ -5394,11 +5403,23 @@ console.log('\n스펙 ④ — apply-plan 검증 (spawn · G-N8 · G-N8b · G-N9*
 
   check('G-N9f 후보 예산 합계가 기준자산을 넘으면 거부한다 (± 1 은 통과 · ② 회귀)', () => {
     // 상한 축과 겹치지 않게 미설정 모드(cap = base)에서 잰다.
-    const cp = nUnsetCp(10_000_000, 100)
-    const at = (n) => runApply(nDraft({ capitalPlan: cp, cashKRW: 10_000_000, candidates: [nCand({ budgetKRW: n })] }))
+    // ★ 후보 AC (2026-09-13) — **후보를 6건으로 쪼갠다.** 옛 픽스처는 후보 1건에 기준자산
+    //   전액을 실었는데, 그 형태는 이제 종목당 상한(base 의 20%)에 걸려 *다른 사유로* 거부된다
+    //   — 그대로 두면 이 게이트가 재는 축(합계 vs 기준자산의 ± 1 허용오차)을 못 재게 된다.
+    //   6 × 1,666,667 = 10,000,002 이고 각 후보는 상한 2,000,000 아래다.
+    const cp = nUnsetCp(10_000_000, 100, { regimeMaxPositions: 6 })
+    const split = (total) => {
+      const each = Math.floor(total / 6)
+      return Array.from({ length: 6 }, (_, k) =>
+        nCand({ ticker: `00000${k}`, budgetKRW: k === 5 ? total - each * 5 : each }),
+      )
+    }
+    const at = (n) => runApply(nDraft({ capitalPlan: cp, cashKRW: 10_000_000, candidates: split(n) }))
     const over = at(10_000_002)
     assert.notEqual(over.code, 0, `기준자산 + 2 가 통과했다: ${over.out}`)
     assert.match(over.out, /기준자산/)
+    // 종목당 상한이 대신 잡은 것이 아님을 확정한다 (이 게이트의 축을 지킨다).
+    assert.doesNotMatch(over.out, /종목당 상한/, '종목당 상한이 대신 발화했다 — 픽스처가 축을 벗어났다')
     assert.equal(at(10_000_001).code, 0, '1원 오차를 거부했다')
   })
 
@@ -5522,6 +5543,50 @@ console.log('\n스펙 ④ — apply-plan 검증 (spawn · G-N8 · G-N8b · G-N9*
     assert.equal(s.cp.regimeMaxPositions, 3)
     assert.equal(s.cp.regimeExposurePct, 100, 'exposure_pct 부재 기본 100(상한 없음)이 아니다')
     assert.doesNotMatch(s.out, /정수가 아니다/, '부재에 손상 경고가 났다')
+  })
+
+  // -------------------------------------------------------------------------
+  // 후보 AC — 종목당 비중 상한 (2026-09-13 · ⚠️ money)
+  //
+  // 픽스처의 `baseEquityKRW` 가 1억이라 상한은 **2,000만원**이고
+  // `regimeSatelliteCapKRW` 는 6,000만원이다 — 합계 상한에 걸리지 않는 구간이라
+  // **새 검사만 단독으로 발화**한다(대리 지표 회피).
+  // -------------------------------------------------------------------------
+  check('G-AC1 ★★ 종목당 상한(기준자산 20%) 초과 후보는 계획 전체를 거부한다 (money · 후보 AC)', () => {
+    const pass = runApply(nDraft({ candidates: [nCand({ budgetKRW: 20_000_000 })] }))
+    assert.equal(pass.code, 0, `경계값 2,000만원이 거부됐다: ${pass.out}`)
+    assert.ok(pass.saved, '경계값 계획이 저장되지 않았다')
+
+    // 역주입 — 1원 초과
+    const fail = runApply(nDraft({ candidates: [nCand({ budgetKRW: 20_000_001 })] }))
+    assert.notEqual(fail.code, 0, `상한 1원 초과가 통과했다: ${fail.out}`)
+    assert.ok(!fail.saved, '거부된 계획이 저장됐다')
+    assert.match(fail.out, /종목당 상한/, '사유에 종목당 상한이 보이지 않는다')
+    assert.match(fail.out, /000660/, '사유에 티커가 없다 — 어느 종목인지 알 수 없다')
+    assert.match(fail.out, /20000000|20,000,000/, '사유에 상한 금액이 없다')
+    // ★ 대리 지표 차단 — 기존 **합계** 상한이 대신 잡은 것이 아님을 확정한다.
+    assert.doesNotMatch(fail.out, /새틀라이트 예산 합계/, '합계 검사가 대신 잡았다 — 새 검사가 발화하지 않았다')
+  })
+
+  check('G-AC1b 코어 후보는 동작 변화가 없다 — 버킷을 가리지 않되 base 10% 는 통과한다 (§6)', () => {
+    // 코어 예산은 `floor(coreBudgetKRW / TOP_N)` 이라 구조적으로 상한 아래다. 월경계 게이트가
+    // 별도 사유로 거부할 수 있으므로 **종목당 상한 사유가 붙지 않는 것**만 본다(대리 지표 회피).
+    const okCore = runApply(nDraft({ candidates: [nCand({ capitalBucket: 'core', budgetKRW: 10_000_000 })] }))
+    assert.doesNotMatch(okCore.out, /종목당 상한/, 'base 10% 코어 후보에 상한 사유가 붙었다')
+    // 그럼에도 버킷을 가리지 않는다 — `TOP_N`·`corePct` 가 바뀌는 날 잡히게 둔다.
+    const bigCore = runApply(nDraft({ candidates: [nCand({ capitalBucket: 'core', budgetKRW: 30_000_000 })] }))
+    assert.match(bigCore.out, /종목당 상한/, '코어가 상한 검사에서 면제됐다 — 버킷을 가리면 안 된다')
+  })
+
+  check('G-AC1c 상한 판정은 baseEquityKRW 기준이다 — 기준자산이 작으면 상한도 함께 내려간다', () => {
+    // ⛔ 분모를 `satelliteBudgetKRW` 로 바꾸면 같은 설정이 모드에 따라 다르게 판정된다(불변식 4).
+    // 미설정 모드(base = 1,000만 · 노출 100%)에서 상한은 200만원이다.
+    const cp = nUnsetCp(10_000_000, 100)
+    const pass = runApply(nDraft({ cashKRW: 10_000_000, capitalPlan: cp, candidates: [nCand({ budgetKRW: 2_000_000 })] }))
+    assert.equal(pass.code, 0, `경계값 200만원이 거부됐다: ${pass.out}`)
+    const fail = runApply(nDraft({ cashKRW: 10_000_000, capitalPlan: cp, candidates: [nCand({ budgetKRW: 2_000_001 })] }))
+    assert.notEqual(fail.code, 0, `기준자산 1,000만 계좌에서 200만 초과가 통과했다: ${fail.out}`)
+    assert.match(fail.out, /종목당 상한/)
   })
 }
 
@@ -5723,6 +5788,78 @@ console.log('\n스펙 ④ — GUI 전략 저장 게이트 (G-N13 · G-N13b · G-
     assert.equal(sf.validateStrategy({ ...SEED_STRATEGIES['core-monthly-factor'] }).ok, true)
     // DOWNTREND 는 저장 자체를 거부한다 (§③-3 · 이중 방어).
     assert.equal(sf.validateStrategy({ ...base, allowed_regimes: ['DOWNTREND'] }).ok, false)
+  })
+
+  check('G-AC2 종목당 상한값 사본이 일치하고 20 이다 (후보 AC · 드리프트 측정)', () => {
+    // ⛔ "셋이 서로 같다" 만 재지 마라 — 셋이 함께 50 으로 바뀌어도 초록이 된다(대리 지표).
+    //    **값 20 자체**를 단언한다.
+    const EXPECTED = 20
+    assert.equal(sf.MAX_POSITION_SIZE_PCT, EXPECTED, 'GUI 컴파일 산출물의 상한이 20 이 아니다 (build:main 미반영일 수 있다)')
+
+    // ★ **리포 전역으로 잰다 — 한 파일만 grep 하면 제3의 파일에 리터럴이 생기는 것을 못 잡는다**
+    //   (불변식 2 = "정확히 2벌"). 성질을 직접 재는 형태다.
+    //   `git grep --untracked` 를 쓰는 이유: **미추적 신규 파일까지 본다**(사본은 커밋 전에
+    //   태어난다). `.gitignore` 대상은 자동으로 빠지므로 빌드 산출물이 사본으로 세어지지
+    //   않는다 — 후보 AD 가 `G-D5 ⓒ` 에서 지불한 것과 같은 축이다.
+    //   ⛔ `--untracked` 를 빼지 마라 · ⛔ `--no-index` 를 붙이지 마라(추적 원본이 무시로 판정된다).
+    const grep = spawnSync(
+      'git',
+      [
+        'grep', '-nI', '--untracked', '-E',
+        '(const|let|var)[[:space:]]+MAX_POSITION_SIZE_PCT[[:space:]]*=[[:space:]]*[0-9]+',
+        '--', '*.mjs', '*.js', '*.ts', '*.tsx', '*.mts', '*.cts',
+      ],
+      { cwd: REPO_ROOT_PATH, encoding: 'utf8' },
+    )
+    // 적중 0건이면 exit 1 이다 — 그때도 아래 deepEqual 이 빨개진다(조용히 초록이 되지 않는다).
+    assert.ok(grep.status === 0 || grep.status === 1, `git grep 실행 실패 (status ${grep.status}): ${grep.stderr}`)
+    const declSites = (grep.stdout ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      // test-gate.mjs 자체는 제외한다 — 이 게이트의 패턴 문자열이 여기 있다(`G-D5 ⓒ` 와 같은 규약).
+      .filter((line) => !line.startsWith('scripts/test-gate.mjs:'))
+      .map((line) => {
+        const [rel] = line.split(':')
+        return { rel, value: Number(/=[^0-9]*([0-9]+)/.exec(line)[1]) }
+      })
+    assert.deepEqual(
+      declSites.map((d) => d.rel).sort(),
+      ['gui/main/strategyFile.ts', 'scripts/apply-plan.mjs'],
+      `상한 선언은 정확히 2벌이어야 한다 (불변식 2): ${JSON.stringify(declSites)}`,
+    )
+    for (const d of declSites) assert.equal(d.value, EXPECTED, `${d.rel} 의 상한이 ${EXPECTED} 이 아니다`)
+
+    // 표시 문구(렌더러 소스)도 같은 숫자를 보여야 한다 — 화면이 거짓말하면 사용자가 저장에서 막힌다.
+    const viewSrc = readFileSync(
+      join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'StrategiesView.tsx'),
+      'utf8',
+    )
+    const hint = /\['position_size_pct',\s*'[^']*',\s*'([^']*)'\]/.exec(viewSrc)
+    assert.ok(hint, 'StrategiesView 의 position_size_pct 힌트를 찾지 못했다')
+    // ⛔ `includes('20')` 으로 재지 마라 — `'0 이상 200 이하'` 도 통과한다.
+    assert.match(hint[1], new RegExp(`\\b${EXPECTED}\\b`), `힌트 문구에 상한 ${EXPECTED} 이 없다: ${hint[1]}`)
+
+    // LLM 경로(휴면 중인 장전 브리핑)의 프롬프트도 같은 숫자를 말해야 한다 — 어긋나면 재개일에
+    // `trade-strategist` 가 옛 값으로 계획을 만들고 apply-plan 이 그날 계획을 통째로 거부한다.
+    const promptSrc = readFileSync(join(REPO_ROOT_PATH, '.claude', 'agents', 'trade-strategist.md'), 'utf8')
+    assert.match(promptSrc, new RegExp(`종목당 상한 ${EXPECTED}%`), `trade-strategist 프롬프트의 상한이 ${EXPECTED}% 가 아니다`)
+  })
+
+  check('G-AC3 ★★ validateStrategy 가 종목당 상한 초과를 거부한다 (후보 AC · 하한 0 은 유지)', () => {
+    const base = { ...SEED_STRATEGIES['turtle-20d-breakout'] }
+    assert.equal(sf.validateStrategy({ ...base, position_size_pct: 20 }).ok, true, '경계값 20 이 거부됐다')
+    // 역주입 — 경계 바로 위
+    const over = sf.validateStrategy({ ...base, position_size_pct: 20.1 })
+    assert.equal(over.ok, false, '20.1 이 통과했다')
+    assert.match(over.error, /20/, '사유에 상한값이 없다 — 사용자가 얼마까지인지 모른다')
+    assert.equal(sf.validateStrategy({ ...base, position_size_pct: 100 }).ok, false, '100% 집중이 통과했다')
+    // 하한은 그대로 0 이다 — 코어 전략이 0 이라 여기를 올리면 코어가 저장 불가가 된다.
+    assert.equal(sf.validateStrategy({ ...SEED_STRATEGIES['core-monthly-factor'] }).ok, true, '코어(0%)가 거부됐다')
+    assert.equal(sf.validateStrategy({ ...base, position_size_pct: -1 }).ok, false, '음수가 통과했다')
+    // ⛔ 거부는 clamp 가 아니다 — 성공 케이스의 값이 고쳐지지 않았는지 확인한다.
+    const kept = sf.validateStrategy({ ...base, position_size_pct: 20 })
+    assert.equal(kept.value.position_size_pct, 20, '값이 조용히 바뀌었다 — clamp 금지(불변식 1)')
   })
 
   check('G-N26 ★★ writeMapping 은 자금 몫 2필드를 지우지 않는다 (money · 통째 대체는 실패한다)', () => {

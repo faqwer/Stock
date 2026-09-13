@@ -830,7 +830,9 @@ export default function StrategiesView({ strategies }: Props) {
             {(
               [
                 ['max_positions', '최대 종목 수', '정수 · 0 이상'],
-                ['position_size_pct', '종목당 비중(%)', '0 이상'],
+                // 상한 20 은 `gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT` 가 소유한다 —
+                // 여기는 표시 문구다(범위 판정은 main 이 한다 · 후보 AC · `G-AC2` 가 일치를 잰다).
+                ['position_size_pct', '종목당 비중(%)', '0 이상 20 이하'],
                 ['stop_loss_pct', '손절(%)', '음수 (예: -4)'],
                 ['take_profit_1_pct', '1차 익절(%)', '양수 (예: 6)'],
                 ['take_profit_2_pct', '2차 익절(%)', '양수 또는 비움'],
