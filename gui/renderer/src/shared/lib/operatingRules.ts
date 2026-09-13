@@ -27,9 +27,9 @@ const REGIME_ORDER: readonly RegimeKind[] = ['UPTREND', 'SIDEWAYS', 'CORRECTION'
 
 /** 매핑 컬럼 이름. `engine/state.mjs:MAPPING_COLUMN` 과 정합. */
 const MAPPING_COLUMN: Partial<Record<RegimeKind, keyof Settings>> = {
-  UPTREND: 'uptrend_strategy_key',
-  SIDEWAYS: 'sideways_strategy_key',
-  CORRECTION: 'correction_strategy_key',
+  UPTREND: 'uptrend_strategy_keys',
+  SIDEWAYS: 'sideways_strategy_keys',
+  CORRECTION: 'correction_strategy_keys',
 }
 
 export type RuleBody =
@@ -55,6 +55,19 @@ export interface RuleRow {
   isActive: boolean
   /** 매핑된 전략이 `active=false` 다. 사실만 표기하고 "안 돌아간다" 고 쓰지 않는다. */
   isDisabled: boolean
+  /**
+   * 매핑된 전략의 `allowed_regimes` 에 **이 국면이 없다** (`Z-1` 신설).
+   *
+   * 데몬은 `resolveActiveStrategies` 에서 이런 전략을 **조용히 거른다** — 배열을 나열하는
+   * 순간 그 사실이 화면에 드러나야 한다. `isDisabled` 와 같은 종류의 **사실 표기**이고,
+   * 여기서도 "안 돌아간다" 고 단정하지 않는다.
+   */
+  isExcluded: boolean
+  /**
+   * 렌더러의 React key. **한 국면이 여러 행을 내므로 `regime` 만으로는 유일하지 않다.**
+   * `` `${regime}:${전략키 또는 body.kind}` ``. ⛔ 렌더러에서 조립하지 마라 — 두 트리가 갈라진다.
+   */
+  rowKey: string
 }
 
 export function buildRuleRows(
@@ -67,30 +80,59 @@ export function buildRuleRows(
   // 멈춘 데몬의 키로는 아무 행도 강조하지 않는다.
   const liveKey = daemonStopped ? null : activeKey
 
-  return REGIME_ORDER.map((regime) => {
+  return REGIME_ORDER.flatMap((regime): RuleRow[] => {
     const column = MAPPING_COLUMN[regime]
     if (!column) {
-      return { regime, body: { kind: 'no-entry' } as RuleBody, isActive: false, isDisabled: false }
+      return [row(regime, `${regime}:no-entry`, { kind: 'no-entry' }, false, false, false)]
     }
 
-    const key = settings ? String(settings[column] ?? '') : ''
-    if (!key) {
-      return { regime, body: { kind: 'unmapped' } as RuleBody, isActive: false, isDisabled: false }
+    // ★ `Z-1` — **배열 순서 그대로** 펼친다. 순서가 곧 우선순위다(④ §5.2).
+    //   ⛔ 정렬·중복 제거·재배치 금지 · ⛔ 단수 키로 폴백하지 마라(그 폴백이 이 스펙이
+    //   없애는 거짓말이다 — 단수 키의 소유자는 출하 기본값이지 사용자의 선택이 아니다).
+    const raw = settings ? settings[column] : null
+    const keys = Array.isArray(raw) ? raw.map(String).filter((k) => k !== '') : []
+    if (keys.length === 0) {
+      return [row(regime, `${regime}:unmapped`, { kind: 'unmapped' }, false, false, false)]
     }
 
-    const strategy = byKey.get(key)
-    const isActive = liveKey != null && liveKey === key
-    if (!strategy) {
-      return { regime, body: { kind: 'missing', key } as RuleBody, isActive, isDisabled: false }
-    }
+    // ★ `isActive` 는 **국면 단위** 판정이고 그 국면의 모든 행에 같은 값이 실린다.
+    //   하트비트는 목록의 첫 전략 하나만 싣지만(`daemon.mjs` ④ §9), `includes` 로 보면
+    //   **같은 값으로 참인 문장**이 된다 — "데몬이 지금 이 국면의 목록으로 매매 중".
+    //   하트비트가 `settings` 보다 먼저 드레인돼 일시적으로 어긋나면 false = 강조가 빠진다
+    //   (낡은 값으로 "지금" 을 말하지 않는다 · 기존 안전 방향과 같다).
+    const isActive = liveKey != null && keys.includes(liveKey)
 
-    return {
-      regime,
-      body: { kind: 'strategy', strategy } as RuleBody,
-      isActive,
-      isDisabled: !strategy.active,
-    }
+    return keys.map((key) => {
+      const strategy = byKey.get(key)
+      if (!strategy) {
+        return row(regime, `${regime}:${key}`, { kind: 'missing', key }, isActive, false, false)
+      }
+      return row(
+        regime,
+        `${regime}:${key}`,
+        { kind: 'strategy', strategy },
+        isActive,
+        !strategy.active,
+        // ★ 사실만 표기한다 — "안 돌아간다" 고 쓰지 않는다(기존 §4-3 규약).
+        //   배열을 나열하는 순간, 데몬이 `resolveActiveStrategies` 에서 **조용히 거르는**
+        //   전략이 "이 국면의 운용 원칙" 으로 실린다. GUI picker 는 자격 있는 전략만
+        //   제시하지만, 매핑 후 그 전략의 `allowed_regimes` 를 편집하면 도달한다.
+        !(strategy.allowed_regimes ?? []).includes(regime),
+      )
+    })
   })
+}
+
+/** 행 1개. ⛔ 렌더러에서 조립하지 마라 — 두 트리가 갈라진다. */
+function row(
+  regime: RegimeKind,
+  rowKey: string,
+  body: RuleBody,
+  isActive: boolean,
+  isDisabled: boolean,
+  isExcluded: boolean,
+): RuleRow {
+  return { regime, rowKey, body, isActive, isDisabled, isExcluded }
 }
 
 /**

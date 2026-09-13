@@ -43,6 +43,15 @@ const str = (v) => (v === undefined || v === null || v === '' ? null : String(v)
  */
 export const CAPITAL_SCHEMA_VERSION = 15
 
+/**
+ * `settings.<regime>_strategy_keys`(배열 3컬럼)를 만든 마이그레이션 번호 (스펙 `Z-1` · 표시 축).
+ *
+ * 미만인 DB 에는 그 컬럼이 없다 — 보내면 PostgREST 가 거부하고, `settings` 는 drain 순서상
+ * **맨 앞**이라 그 아래 positions·orders·fills 가 세션 내내 멈춘다. `CAPITAL_SCHEMA_VERSION`
+ * 과 같은 형태의 가드이고 같은 이유다. 기본값 0("모른다")이면 필드를 뺀다.
+ */
+export const MULTI_STRATEGY_SCHEMA_VERSION = 17
+
 // ---------------------------------------------------------------------------
 // positions
 // ---------------------------------------------------------------------------
@@ -346,11 +355,67 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
       return null
     }
   }
+  // ★ `Z-1` — 국면별 **전략 배열**을 싣는다(표시 축). 이것이 없으면 두 화면의 운용 원칙 카드가
+  //   단수 키 하나만 보고 **사용자가 고르지 않은 전략의 손절·비중을 사실처럼 편다.**
+  //
+  //   ⚠️ **가드는 컬럼 단위 생략이지 행 전체 스킵이 아니다.** 배열 컬럼은 `not null` 이라
+  //   **어떤 경우에도 DB 의 옛 배열을 지울 수 없다** — 행을 통째로 스킵해 봐야 그 컬럼의
+  //   진실성은 하나도 나아지지 않고 `core_pct`·단수 키·`updated_at` 까지 함께 얼어붙는다.
+  //   단수 키 가드가 행 스킵인 이유는 *"보내면 FK 로 던진다"* 이고, 여기서는
+  //   *"안 보내면 안 던진다"* 가 성립한다 — **축이 다르다.**
+  //
+  //   ⛔ **원소를 걸러서 보내지 마라** — 유효성의 소유자는 ⑤ 규칙 10 하나다. 미러가 거르면
+  //   사용자가 고른 것보다 **좁은 목록이 웹에 사실처럼 뜨고**, 전부 걸러지면 빈 배열이 되어
+  //   0017 의 `nonempty` CHECK 로 **결국 드레인이 멈춘다**(가드가 막으려던 바로 그 정지).
+  //   ⛔ 정렬·중복 제거 금지 — **배열 순서가 곧 우선순위**다(④ §5.2).
+  const arrayCols = {}
+  if (schemaVersion >= MULTI_STRATEGY_SCHEMA_VERSION) {
+    for (const p of ['uptrend', 'sideways', 'correction']) {
+      const field = `${p}_strategy_keys`
+      const arr = settings[field]
+      // 0017 의 제약 셋을 그대로 뒤집은 판정이다: not null · nonempty CHECK · FK 트리거.
+      let skip = null
+      // ★★ **맵이 없으면 검사하지 않고 *생략*한다 — 통과시키지 않는다.**
+      //   ⛔ 단수 키의 "맵 미제공이면 무검사 통과"(아래 ⓓ 계약)를 여기로 전용하지 마라.
+      //   축이 다르다: 단수 키는 **시딩이 소유**해 DB(0006·0018)에 항상 존재하지만, 배열
+      //   원소는 **사용자가 소유**한다(GUI 가 임의 키를 만든다). `loadStrategies()` 는 손상
+      //   JSON 에 null 을 내고 `daemon.mjs` 는 그때도 `markSettings(settings, null)` 을 부르므로,
+      //   무검사로 실으면 DB `strategies` 에 없는 키 하나가 0017 FK 트리거를 던지고 —
+      //   `drainOnce` 가 슬롯을 비우지 않아 **positions·orders·fills 가 세션 내내 멈춘다**
+      //   (하트비트는 계속 초록이라 경보도 안 뜬다 = 가드가 막으려던 바로 그 정지).
+      //   생략의 대가는 0이다: 컬럼이 not null 이라 DB 의 옛 배열이 그대로 산다.
+      if (!strategies || typeof strategies !== 'object') skip = '전략 맵 없음 — 원소를 검증할 수 없다'
+      else if (!Array.isArray(arr)) skip = `배열이 아님 (${JSON.stringify(arr)})`
+      else if (arr.length === 0) skip = '빈 배열 — 0017 nonempty CHECK 위반'
+      else {
+        const unknown = arr.filter((k) => {
+          const key = str(k)
+          // ★ 맵에 키가 있는 것만으로는 부족하다 — DB 에 실제로 올라가는 것은 `strategyRows` 가
+          //   **값 객체의 `s.strategy_key`** 로 만든 행이다(§4 규칙 7 의 함의가 깨지는 자리).
+          //   그래서 존재 확인이 아니라 **그 값이 이 키와 같은지**를 본다: 값에 `strategy_key` 가
+          //   없으면 `strategyRows` 가 떨구고, 다른 키가 들어 있으면 DB 에는 *그* 키가 올라가
+          //   둘 다 이 원소가 DB 에 없는 상태가 된다 → 0017 FK 트리거 → drain 정지.
+          return key === null || strategies[key]?.strategy_key !== key
+        })
+        if (unknown.length > 0) skip = `strategies 에 없는 원소: ${unknown.join(', ')}`
+      }
+      if (skip) {
+        log?.(
+          `settings.${field} 컬럼 생략 — ${skip} ` +
+            `(표시 축 · 매매 무관 · GUI 전략 탭에서 재선택하면 해소)`,
+        )
+        continue
+      }
+      arrayCols[field] = arr.map(String)
+    }
+  }
+
   return {
     id: 1,
     uptrend_strategy_key: str(settings.uptrend_strategy_key),
     sideways_strategy_key: str(settings.sideways_strategy_key),
     correction_strategy_key: str(settings.correction_strategy_key),
+    ...arrayCols,
     // 코어/새틀라이트 몫 (스펙 ② §4.1 4-A). 로컬 SSOT 에 없으면 **0 으로 보낸다** — 0+0 은
     // "미설정" 이고 DB 기본값과 같다. 지어낸 비율을 push 하면 사용자가 GUI(④)에서 보게 될
     // 값이 실제 편성 근거와 갈라진다.

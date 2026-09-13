@@ -220,9 +220,17 @@ export interface Strategy {
  */
 export interface Settings {
   id: number
-  uptrend_strategy_key: string
-  sideways_strategy_key: string
-  correction_strategy_key: string
+  /**
+   * 국면별 전략 **배열** — 순서가 곧 우선순위다(④ §5.2 · 미러가 `Z-1` 에서 push 를 시작했다).
+   *
+   * ⛔ **옛 단수 컬럼(`<regime>_strategy_key`)을 여기에 되살리지 마라.** 그 값의 소유자는
+   * 규칙 12 와 미러 가드 둘뿐이고 **둘 다 출하 기본값을 쓴다** — 사용자가 GUI 에서 고른 값이
+   * 아니다. 그것을 읽으면 화면이 **사용자가 고르지 않은 전략의 손절·비중을 사실처럼 편다**
+   * (`Z-1` 이 없앤 거짓말). DB 에는 `not null` FK 자리표시자로 남아 있을 뿐이다.
+   */
+  uptrend_strategy_keys: string[]
+  sideways_strategy_keys: string[]
+  correction_strategy_keys: string[]
   updated_at: string
 }
 

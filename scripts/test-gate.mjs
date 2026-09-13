@@ -9450,6 +9450,11 @@ await check('G-D45e ★★ 미러 가드는 양방향이다 — 손상 키는 �
     uptrend_strategy_key: SEED_SETTINGS.uptrend_strategy_key,
     sideways_strategy_key: SEED_SETTINGS.sideways_strategy_key,
     correction_strategy_key: SEED_SETTINGS.correction_strategy_key,
+    // ★ `Z-1` — 배열 3컬럼도 실린다(표시 축). 없으면 v17 payload 가 그 컬럼을 생략해
+    //   ⓐ 가 "정상 상태" 를 재지 못한다.
+    uptrend_strategy_keys: SEED_SETTINGS.uptrend_strategy_keys,
+    sideways_strategy_keys: SEED_SETTINGS.sideways_strategy_keys,
+    correction_strategy_keys: SEED_SETTINGS.correction_strategy_keys,
   }
   // ⚠️ **맵을 손으로 만들지 마라** — 키를 일부러 뺀 인위적 맵으로 재면 게이트가 초록인데
   //    실제 이행 경로에서는 조건이 never-true 일 수 있다(11회차 리뷰가 잡은 것이 그것이다).
@@ -9478,10 +9483,46 @@ await check('G-D45e ★★ 미러 가드는 양방향이다 — 손상 키는 �
   }
   // ⓒ ⛔ 배열 첫 원소로 **치환하지 않는다** — 규칙 10 의 "치환 금지" 를 미러가 스스로 깨는 것이고,
   //    사용자가 고르지 않은 값이 웹에 사실처럼 뜬다.
+  //
+  //    ⚠️ **2026-09-13(`Z-1`) 정정 — 옛 판정은 대리 지표였다.** `!/_strategy_keys/.test(fn)`
+  //    (= 함수 본문에 그 문자열이 없다)로 쟀는데, 잠그려던 **성질**은 *"단수 키를 배열에서
+  //    파생하지 않는다"* 다. 미러가 배열을 **그대로 싣기만** 해도 옛 판정은 빨개져
+  //    **테스트가 결함 없는 구현을 금지**했다. 지금은 **출력값으로** 치환 부재를 잰다.
+  const secondKey = SEED_SETTINGS.uptrend_strategy_keys[1]
+  assert.ok(
+    secondKey && secondKey !== SEED_SETTINGS.uptrend_strategy_key && Object.hasOwn(strategies, secondKey),
+    '프로브 픽스처 무효 — 배열 두 번째 원소가 단수 키와 달라야 치환을 관측할 수 있다',
+  )
+  // 배열 첫 원소를 **단수 키와 다른 유효 키**로 둔다 — 치환이 일어나면 출력이 이 값이 된다.
+  const probed = settingsRow(
+    { ...base, uptrend_strategy_keys: [secondKey, SEED_SETTINGS.uptrend_strategy_key] },
+    17,
+    strategies,
+  )
+  assert.ok(probed, '치환 프로브 행이 통째로 스킵됐다 — 픽스처가 잘못됐다')
+  assert.equal(
+    probed.uptrend_strategy_key,
+    SEED_SETTINGS.uptrend_strategy_key,
+    '단수 키가 입력값과 다르다 — 어딘가에서 배열로부터 파생됐다',
+  )
+  assert.notEqual(probed.uptrend_strategy_key, secondKey, '단수 키가 배열 첫 원소로 치환됐다')
+  // 그리고 배열은 **손대지 않고 그대로** 실린다(정렬·중복 제거·부분 제거 금지 · 순서 = 우선순위).
+  assert.deepEqual(
+    probed.uptrend_strategy_keys,
+    [secondKey, SEED_SETTINGS.uptrend_strategy_key],
+    '배열이 재정렬·변형됐다 — 순서가 곧 우선순위다',
+  )
+  // 구조 축 — 첨자 파생(`[0]`·`.at(0)`·`.shift()`)이 생기면 잡는다. 성질 단언과 **함께** 둔다.
   const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'mirror', 'map.mjs'), 'utf8')
   const i0 = src.indexOf('export function settingsRow')
+  // ⚠️ 구분자는 **진짜 줄바꿈 문자**여야 한다 — 백슬래시를 이스케이프해 적으면 indexOf 가
+  //    -1 이라 `fn` 이 함수가 아니라 **파일 전체**가 되고, 아래 단언이 **초록인 채로 죽는다**
+  //    (1회차 리뷰가 잡았다 · 리포의 나머지 6곳과 같은 형태를 쓴다).
   const fn = src.slice(i0, src.indexOf('\n}\n', i0))
-  assert.ok(!/_strategy_keys/.test(fn), 'settingsRow 가 배열을 읽는다 — 치환 경로가 생겼다')
+  assert.ok(
+    !/_strategy_keys[^\n]*(\[\s*0\s*\]|\.at\(\s*0\s*\)|\.shift\(\))/.test(fn),
+    'settingsRow 가 배열에서 첫 원소를 꺼낸다 — 치환 경로가 생겼다',
+  )
   // ⓓ `strategies` 를 안 주면 검사하지 않는다 (기존 호출부 호환 · 부팅 전 push 를 막지 않는다)
   assert.ok(
     settingsRow({ ...base, uptrend_strategy_key: 'default-uptrend' }, 17),
@@ -9492,6 +9533,135 @@ await check('G-D45e ★★ 미러 가드는 양방향이다 — 손상 키는 �
   assert.match(dsrc, /markSettings\(settings,\s*strategies\)/, '데몬이 전략 맵을 안 넘긴다')
   const isrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'mirror', 'index.mjs'), 'utf8')
   assert.match(isrc, /settingsRow\(settings,\s*state\.schemaVersion,\s*strategies/, '미러가 맵을 안 넘긴다')
+})
+
+// ---------------------------------------------------------------------------
+// 스펙 Z-1 — 국면별 전략 **배열**의 미러 push 와 표시층 소비 (G-Z8 · G-Z9)
+//
+// 표시 축이고 매매와 무관하다(데몬은 로컬 파일의 배열만 읽는다). 그러나 **화면이 사용자가
+// 고르지 않은 전략의 손절·비중을 사실처럼 펴는** 상태였다 — 단수 키의 소유자는 규칙 12 와
+// 미러 가드 둘뿐이고 둘 다 출하 기본값을 쓴다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 Z-1 — 전략 배열 표시 (G-Z8 · G-Z9)')
+
+await check('G-Z8 ★★ 미러가 전략 배열을 싣는다 — 버전 가드 + 컬럼 단위 생략 (Z-1 §4-A)', async () => {
+  const { settingsRow, MULTI_STRATEGY_SCHEMA_VERSION } = await import('../engine/mirror/map.mjs')
+  const strategies = SEED_STRATEGIES
+  const keys = SEED_SETTINGS.uptrend_strategy_keys
+  const base = {
+    id: 1,
+    uptrend_strategy_key: SEED_SETTINGS.uptrend_strategy_key,
+    sideways_strategy_key: SEED_SETTINGS.sideways_strategy_key,
+    correction_strategy_key: SEED_SETTINGS.correction_strategy_key,
+    uptrend_strategy_keys: SEED_SETTINGS.uptrend_strategy_keys,
+    sideways_strategy_keys: SEED_SETTINGS.sideways_strategy_keys,
+    correction_strategy_keys: SEED_SETTINGS.correction_strategy_keys,
+  }
+  const COLS = ['uptrend_strategy_keys', 'sideways_strategy_keys', 'correction_strategy_keys']
+
+  // ⓔ 가드 상수는 0017 과 같은 번호다.
+  assert.equal(MULTI_STRATEGY_SCHEMA_VERSION, 17, '가드 상수가 0017 과 다르다')
+
+  // ⓐ 0017 미적용 DB 에는 **키 자체를 싣지 않는다** — 보내면 PGRST204 이고 settings 는 drain
+  //   순서상 맨 앞이라 그 아래 positions·orders·fills 가 세션 내내 멈춘다.
+  const v16 = settingsRow(base, 16, strategies)
+  for (const c of COLS) assert.ok(!(c in v16), `v16 에 ${c} 가 실렸다 — PGRST204 로 drain 이 멈춘다`)
+  assert.ok(
+    !('uptrend_strategy_keys' in settingsRow(base, undefined, strategies)),
+    '버전 인자 누락 시에도 싣지 않아야 한다 (기본값 0 = 모름 → 안전 방향)',
+  )
+
+  // ⓑ v17 이상이면 **원소·순서까지 로컬 배열 그대로**. ⛔ 정렬·중복 제거·부분 제거 금지.
+  const v17 = settingsRow(base, 17, strategies)
+  for (const c of COLS) assert.deepEqual(v17[c], base[c], `${c} 가 로컬 배열과 다르다`)
+  assert.ok(keys.length >= 2, '픽스처 전제 무효 — UPTREND 기본 배열이 2개 이상이어야 한다')
+
+  // ⓒ ★★ 원소 하나가 맵에 없으면 **그 컬럼만 빠지고 행은 살아 있다.** 행 전체 스킵으로
+  //   되돌리면 `core_pct`·단수 키·updated_at 까지 함께 얼어붙는데, 배열 컬럼은 not null 이라
+  //   어차피 DB 의 옛 값을 지울 수 없어 **얻는 것이 0**이다.
+  const logs = []
+  const bad = settingsRow(
+    { ...base, uptrend_strategy_keys: [keys[0], 'zzz-hand-edited'] },
+    17,
+    strategies,
+    (m) => logs.push(m),
+  )
+  assert.ok(bad, '무효 원소 때문에 행이 통째로 스킵됐다 — 부수 피해가 크다 (Z-1 §4-A 규칙 4)')
+  assert.ok(!('uptrend_strategy_keys' in bad), '무효 원소가 있는 컬럼이 그대로 실렸다 — FK 트리거로 던진다')
+  assert.equal(bad.sideways_strategy_keys.length, base.sideways_strategy_keys.length, '멀쩡한 컬럼까지 빠졌다')
+  assert.equal(bad.uptrend_strategy_key, base.uptrend_strategy_key, '단수 키가 함께 사라졌다')
+  assert.ok('core_pct' in bad, 'core_pct 가 함께 사라졌다 — 행 스킵으로 되돌아갔다')
+  assert.equal(logs.length, 1, `로그가 ${logs.length}줄이다`)
+  assert.match(logs[0], /uptrend_strategy_keys/)
+
+  // ⓓ 빈 배열·비배열도 같은 처분이다(0017 nonempty CHECK · not null).
+  for (const badVal of [[], null, undefined, 'not-an-array', {}]) {
+    const r = settingsRow({ ...base, correction_strategy_keys: badVal }, 17, strategies)
+    assert.ok(r, `${JSON.stringify(badVal)} 에서 행이 스킵됐다`)
+    assert.ok(!('correction_strategy_keys' in r), `${JSON.stringify(badVal)} 가 그대로 실렸다`)
+    assert.ok('uptrend_strategy_keys' in r, `${JSON.stringify(badVal)} 때문에 멀쩡한 컬럼이 빠졌다`)
+  }
+
+  // ⓔ2 ★★ 맵이 없으면 **검사하지 않고 생략한다 — 통과시키지 않는다.**
+  //   ⛔ 단수 키의 ⓓ 계약("맵 미제공이면 무검사 통과")을 배열로 전용하지 마라. 단수 키는
+  //   시딩이 소유해 DB 에 항상 존재하지만 배열 원소는 **사용자 소유**다. `loadStrategies()` 가
+  //   손상 JSON 에 null 을 내는 경로가 실재하고(데몬은 그때도 markSettings 를 부른다),
+  //   무검사로 실으면 0017 FK 트리거가 던져 **drain 이 세션 내내 멈춘다**(1회차 리뷰 차단).
+  const noMap = settingsRow({ ...base, uptrend_strategy_keys: ['zzz-hand-edited'] }, 17)
+  assert.ok(noMap, '맵이 없다고 행을 통째로 스킵했다 — 부수 피해가 크다')
+  for (const c of COLS) {
+    assert.ok(!(c in noMap), `맵 미제공인데 ${c} 가 무검사로 실렸다 — drain 정지 경로다`)
+  }
+  assert.equal(noMap.uptrend_strategy_key, base.uptrend_strategy_key, '단수 키까지 사라졌다')
+
+  // ⓖ ★ 원소 판정의 기준은 **`strategyRows` 가 DB 로 올리는 키**다 — 맵에 키가 있는 것만으로는
+  //   부족하다. 그 함수는 값 객체의 `s.strategy_key` 로 행을 만들므로, 값에 그 필드가 없거나
+  //   **다른 키**가 들어 있으면 이 원소는 DB 에 없는 상태가 되고 0017 FK 트리거가 던진다
+  //   (= drain 정지). 두 손편집 형태를 모두 잠근다.
+  for (const [label, entry] of [
+    ['strategy_key 없음', {}],
+    ['strategy_key 불일치', { strategy_key: 'somewhere-else' }],
+  ]) {
+    const key = 'hand-edited-entry'
+    const r = settingsRow(
+      { ...base, uptrend_strategy_keys: [key] },
+      17,
+      { ...strategies, [key]: entry },
+    )
+    assert.ok(r, `${label}: 행이 통째로 스킵됐다`)
+    assert.ok(
+      !('uptrend_strategy_keys' in r),
+      `${label}: 맵에 키만 있으면 통과시켰다 — strategyRows 는 이 원소를 DB 로 올리지 않는다 (FK 정지)`,
+    )
+  }
+
+  // ⓕ 호출부 배선 — 순수 함수만 보면 배선을 못 잡는다(S4 교훈 · G-D45e ⓔ 와 같은 이유).
+  const isrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'mirror', 'index.mjs'), 'utf8')
+  assert.match(isrc, /settingsRow\(settings,\s*state\.schemaVersion,\s*strategies/, '미러가 버전·맵을 안 넘긴다')
+})
+
+check('G-Z9 ★ 표시층은 옛 단수 매핑 키를 읽지 않는다 (Z-1 불변식)', () => {
+  // 단수 키는 DB 의 not null FK 자리표시자로만 남는다. 표시층이 그것을 읽으면 화면이
+  // **사용자가 고르지 않은 전략**의 파라미터를 편다 — 이 스펙이 없앤 거짓말이다.
+  // ⚠️ `active_strategy_key`(하트비트)는 **다른 필드다** — 국면 접두사로만 판정한다.
+  const tracked = spawnSync('git', ['ls-files', 'frontend/src', 'gui/renderer/src', 'gui/main'], {
+    cwd: REPO_ROOT_PATH,
+    encoding: 'utf8',
+  })
+  assert.equal(tracked.status, 0, 'git ls-files 실패')
+  const files = tracked.stdout.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+  assert.ok(files.length > 20, `추적 파일이 ${files.length}건이다 — 스캔 범위가 무너졌다`)
+  const hits = []
+  for (const rel of files) {
+    if (!/\.(ts|tsx)$/.test(rel)) continue
+    const src = readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
+    // 복수형을 **먼저 지운 뒤** 남은 단수형을 센다(가변 길이 lookbehind 회피).
+    const stripped = src.split('_strategy_keys').join('_STRATEGY_ARRAY_')
+    for (const m of stripped.matchAll(/(uptrend|sideways|correction)_strategy_key/g)) {
+      hits.push(`${rel}: ${m[0]}`)
+    }
+  }
+  assert.deepEqual(hits, [], `표시층이 옛 단수 매핑 키를 읽는다: ${hits.join(' · ')}`)
 })
 
 check('G-D46 ★★ 픽스처 정리 완료 — 리포에 옛 키가 남지 않았다 (ORB 범위 게이트 포함)', () => {

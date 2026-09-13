@@ -31,6 +31,8 @@ export interface StrategyRow {
   trailing_stop_pct: number
   max_daily_loss_pct: number
   allow_new_entry: boolean
+  /** `Z-1` — 렌더러의 `isExcluded` 판정에 쓴다. */
+  allowed_regimes: string[]
   active: boolean
   updated_at: string | null
 }
@@ -38,9 +40,10 @@ export interface StrategyRow {
 /** Supabase `settings` 행(id=1 하나). */
 export interface SettingsRow {
   id: number
-  uptrend_strategy_key: string | null
-  sideways_strategy_key: string | null
-  correction_strategy_key: string | null
+  // `Z-1` — 표시층은 **배열만** 읽는다. 쿼리가 `select=*` 라 컬럼 추가는 없다.
+  uptrend_strategy_keys: string[] | null
+  sideways_strategy_keys: string[] | null
+  correction_strategy_keys: string[] | null
   updated_at: string | null
 }
 

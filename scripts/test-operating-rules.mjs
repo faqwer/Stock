@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 운용 원칙 카드(T-2) 행 조립 회귀 테스트 — 스펙 §4.
+ * 운용 원칙 카드(T-2) 행 조립 회귀 테스트 — 스펙 §4 · `Z-1` 배열화.
  *
  *   node scripts/test-operating-rules.mjs
  *
@@ -10,6 +10,14 @@
  *   로직을 이 파일에 복사해 두면 원본을 망가뜨려도 전건 통과라 회귀 가치가 0이다.
  *   Node v20 은 `--experimental-strip-types` 가 없으므로 esbuild(vite 의 전이 의존이라
  *   `frontend/node_modules` 에 이미 있다 · 새 의존성 0)로 타입만 벗겨 메모리에서 import 한다.
+ *
+ * ★★ **두 트리를 함께 태운다** (`Z-1` §8.3 · 축 6). `buildRuleRows` 는 웹과 GUI 에 **사본 2벌**로
+ *   존재하고 그 분리는 의도된 것이다(두 트리는 컴포넌트를 공유하지 않는다). 사본을 없애는 대신
+ *   **갈라짐을 기계로 잡는다** — 아래 모든 케이스가 양쪽에 같은 입력을 흘리고 `deepEqual` 한다.
+ *   한쪽만 고치면 그 순간 빨개진다.
+ *
+ * ⛔ **이 하네스를 `test-gate.mjs` 로 합치지 마라** — esbuild(`frontend/node_modules`) 선행조건이
+ *   주 게이트에 붙는다.
  */
 
 import assert from 'node:assert/strict'
@@ -36,10 +44,23 @@ async function loadTs(rel) {
   return import(`data:text/javascript;base64,${b64}`)
 }
 
-const { buildRuleRows } = await loadTs('frontend/src/lib/operatingRules.ts')
+const web = await loadTs('frontend/src/lib/operatingRules.ts')
+// GUI 사본의 import 는 `import type` 뿐이라 타입 제거만으로 로드된다(런타임 의존 0).
+const gui = await loadTs('gui/renderer/src/shared/lib/operatingRules.ts')
+
+/**
+ * 두 트리에 같은 입력을 흘리고 **출력이 완전히 같은지** 단언한 뒤 그 결과를 돌려준다.
+ * 이하 모든 케이스가 이 함수를 거친다 — 한쪽 트리만 고치면 여기서 잡힌다.
+ */
+function run(settings, list, activeKey, stale) {
+  const a = web.buildRuleRows(settings, list, activeKey, stale)
+  const b = gui.buildRuleRows(settings, list, activeKey, stale)
+  assert.deepEqual(b, a, '웹과 GUI 의 buildRuleRows 결과가 갈라졌다 — 사본 2벌이 어긋났다')
+  return a
+}
 
 // ---------------------------------------------------------------------------
-// 픽스처 — 마이그레이션 v6 시딩값 그대로.
+// 픽스처 — `Z-1` 이후의 **배열** shape.
 // ---------------------------------------------------------------------------
 const strategy = (key, over = {}) => ({
   strategy_key: key,
@@ -52,20 +73,31 @@ const strategy = (key, over = {}) => ({
   trailing_stop_pct: 3,
   max_daily_loss_pct: -5,
   allow_new_entry: true,
-  allowed_regimes: ['UPTREND'],
+  // 기본은 3국면 전부 허용 — `isExcluded` 를 재는 케이스만 좁힌다.
+  allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'],
   active: true,
   updated_at: '2026-08-24T00:00:00Z',
   ...over,
 })
 
+/** ⑤ 출하 기본과 같은 모양 — UPTREND 3전략 · SIDEWAYS 2전략 · CORRECTION 1전략. */
 const SETTINGS = {
   id: 1,
-  uptrend_strategy_key: 'turtle-20d-breakout',
-  sideways_strategy_key: 'rsi2-pullback',
-  correction_strategy_key: 'bollinger-lower-reversion',
+  uptrend_strategy_keys: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'],
+  sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'],
+  correction_strategy_keys: ['rsi2-pullback'],
   updated_at: '2026-08-24T00:00:00Z',
 }
-const LIST = [strategy('turtle-20d-breakout'), strategy('rsi2-pullback'), strategy('bollinger-lower-reversion')]
+const LIST = [
+  strategy('turtle-20d-breakout'),
+  strategy('volatility-breakout-lw'),
+  strategy('golden-cross-align'),
+  strategy('rsi2-pullback'),
+  strategy('bollinger-lower-reversion'),
+]
+
+/** 국면별 행만 뽑는다. 배열화 이후 한 국면이 여러 행을 낸다. */
+const of = (rows, regime) => rows.filter((r) => r.regime === regime)
 
 let n = 0
 const check = (name, fn) => {
@@ -74,99 +106,211 @@ const check = (name, fn) => {
   console.log(`  ✓ ${name}`)
 }
 
-console.log('T-2 운용 원칙 — buildRuleRows')
+console.log('T-2 운용 원칙 — buildRuleRows (웹 ↔ GUI 동형 단언 포함)')
 
-// A. 행 순서와 개수는 데이터와 무관하게 고정. DOWNTREND 는 매핑 컬럼이 없어도 반드시 나온다.
-check('A 국면 4행이 고정 순서로 나온다 (DOWNTREND 포함)', () => {
-  const rows = buildRuleRows(SETTINGS, LIST, null, false)
+// A. 행 순서는 데이터와 무관하게 고정. DOWNTREND 는 매핑이 없어도 반드시 나온다.
+check('A 국면 순서가 고정이고 국면당 배열 길이만큼 행이 나온다 (DOWNTREND 포함)', () => {
+  const rows = run(SETTINGS, LIST, null, false)
   assert.deepEqual(
     rows.map((r) => r.regime),
-    ['UPTREND', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND'],
+    ['UPTREND', 'UPTREND', 'UPTREND', 'SIDEWAYS', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND'],
   )
-  assert.equal(rows[3].body.kind, 'no-entry')
+  assert.equal(rows.at(-1).body.kind, 'no-entry')
 })
 
-check('A2 데이터가 아예 없어도 4행 · 하락장은 여전히 no-entry', () => {
-  const rows = buildRuleRows(null, null, null, false)
+check('A2 데이터가 아예 없어도 국면 4행 · 하락장은 여전히 no-entry', () => {
+  const rows = run(null, null, null, false)
   assert.equal(rows.length, 4)
   assert.deepEqual(rows.slice(0, 3).map((r) => r.body.kind), ['unmapped', 'unmapped', 'unmapped'])
   assert.equal(rows[3].body.kind, 'no-entry')
 })
 
+check('A3 ★★ 배열 순서가 그대로 보존된다 — 순서가 곧 우선순위다 (정렬·중복 제거 금지)', () => {
+  const reversed = { ...SETTINGS, uptrend_strategy_keys: ['golden-cross-align', 'turtle-20d-breakout'] }
+  const rows = of(run(reversed, LIST, null, false), 'UPTREND')
+  assert.deepEqual(
+    rows.map((r) => r.body.strategy.strategy_key),
+    ['golden-cross-align', 'turtle-20d-breakout'],
+  )
+})
+
+check('A4 rowKey 가 행마다 유일하다 (React key · 한 국면이 여러 행을 낸다)', () => {
+  const rows = run(SETTINGS, LIST, null, false)
+  const keys = rows.map((r) => r.rowKey)
+  assert.equal(new Set(keys).size, keys.length, `rowKey 가 중복이다: ${keys.join(', ')}`)
+})
+
 // B. 정상 매핑.
-check('B 매핑된 전략이 파라미터와 함께 붙는다', () => {
-  const rows = buildRuleRows(SETTINGS, LIST, null, false)
-  assert.equal(rows[0].body.kind, 'strategy')
-  assert.equal(rows[0].body.strategy.strategy_key, 'turtle-20d-breakout')
-  assert.equal(rows[1].body.strategy.strategy_key, 'rsi2-pullback')
-  assert.equal(rows[2].body.strategy.strategy_key, 'bollinger-lower-reversion')
+check('B 배열의 각 전략이 파라미터와 함께 붙는다', () => {
+  const rows = run(SETTINGS, LIST, null, false)
+  assert.deepEqual(
+    of(rows, 'UPTREND').map((r) => r.body.strategy.strategy_key),
+    ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'],
+  )
+  assert.deepEqual(
+    of(rows, 'SIDEWAYS').map((r) => r.body.strategy.strategy_key),
+    ['rsi2-pullback', 'bollinger-lower-reversion'],
+  )
+})
+
+check('B2 ★★ 단수 키로 폴백하지 않는다 — 배열이 없으면 unmapped 다', () => {
+  // 이것이 `Z-1` 이 없앤 거짓말이다. 단수 키의 소유자는 출하 기본값이지 사용자의 선택이 아니다.
+  const legacy = {
+    id: 1,
+    uptrend_strategy_key: 'turtle-20d-breakout',
+    sideways_strategy_key: 'rsi2-pullback',
+    correction_strategy_key: 'bollinger-lower-reversion',
+    updated_at: '2026-08-24T00:00:00Z',
+  }
+  const rows = run(legacy, LIST, null, false)
+  assert.deepEqual(rows.slice(0, 3).map((r) => r.body.kind), ['unmapped', 'unmapped', 'unmapped'])
 })
 
 // C. 활성 강조는 **하트비트 키**로만 결정된다(국면에서 유도하지 않는다 · §2).
-check('C 하트비트 키와 같은 행만 isActive', () => {
-  const rows = buildRuleRows(SETTINGS, LIST, 'rsi2-pullback', false)
-  assert.deepEqual(rows.map((r) => r.isActive), [false, true, false, false])
+check('C ★★ 하트비트 키가 배열에 있으면 그 국면 전 행이 isActive (국면 단위 판정)', () => {
+  // 하트비트는 목록의 **첫 전략 하나**만 싣는다(④ §9). `===` 로 재면 나머지 행이 거짓으로
+  // 꺼진다 — 데몬은 그 목록 전체로 매매 중이다.
+  const rows = run(SETTINGS, LIST, 'turtle-20d-breakout', false)
+  assert.deepEqual(of(rows, 'UPTREND').map((r) => r.isActive), [true, true, true])
+  assert.deepEqual(of(rows, 'SIDEWAYS').map((r) => r.isActive), [false, false])
+})
+
+check('C1b ★★ 하트비트 키가 배열의 두 번째 원소여도 그 국면 전 행이 isActive', () => {
+  // 이 스펙의 핵심 회귀다 — `===` 로 되돌리면 즉시 빨개진다.
+  const rows = run(SETTINGS, LIST, 'bollinger-lower-reversion', false)
+  assert.deepEqual(of(rows, 'SIDEWAYS').map((r) => r.isActive), [true, true])
+  assert.deepEqual(of(rows, 'UPTREND').map((r) => r.isActive), [false, false, false])
 })
 
 check('C2 stale 하트비트면 강조를 전부 접는다', () => {
-  const rows = buildRuleRows(SETTINGS, LIST, 'rsi2-pullback', true)
-  assert.deepEqual(rows.map((r) => r.isActive), [false, false, false, false])
+  const rows = run(SETTINGS, LIST, 'rsi2-pullback', true)
+  assert.ok(rows.every((r) => r.isActive === false))
 })
 
 check('C3 활성 키가 null 이면(하락장·매핑 실패) 아무 행도 강조하지 않는다', () => {
-  const rows = buildRuleRows(SETTINGS, LIST, null, false)
-  assert.deepEqual(rows.map((r) => r.isActive), [false, false, false, false])
+  const rows = run(SETTINGS, LIST, null, false)
+  assert.ok(rows.every((r) => r.isActive === false))
 })
 
-check('C4 두 국면이 같은 전략을 가리키면 두 행 모두 강조된다', () => {
-  const shared = { ...SETTINGS, sideways_strategy_key: 'turtle-20d-breakout' }
-  const rows = buildRuleRows(shared, LIST, 'turtle-20d-breakout', false)
-  assert.deepEqual(rows.map((r) => r.isActive), [true, true, false, false])
+check('C4 ★★ 두 국면이 같은 전략을 담으면 양쪽 국면이 모두 강조된다 (배지 문구가 국면을 주장하면 안 되는 이유)', () => {
+  // ⚠️ **출하 기본이 바로 이 상태다** — `rsi2-pullback` 이 sideways·correction 양쪽에 담긴다
+  //    (`seed-strategies.mjs`). 데몬이 SIDEWAYS 로 매매 중이어도 CORRECTION 행이 함께 켜진다.
+  //
+  // ⛔ **그래서 배지 문구를 "지금 이 국면으로 매매 중" 으로 바꾸지 마라** — CORRECTION 행에서
+  //    거짓이 된다(1회차 리뷰 차단). `isActive` 는 **현재 국면을 모른다**(카드가 국면을 받지
+  //    않는다). 문구는 "지금 사용 중" = *그 전략이 쓰이고 있다* 여야 어느 행에서도 참이다.
+  //    ⛔ 국면을 주입해 고치려 하지도 마라 — 카드의 입력 계약이 바뀐다.
+  const shared = SETTINGS.sideways_strategy_keys.filter((k) => SETTINGS.correction_strategy_keys.includes(k))
+  assert.deepEqual(shared, ['rsi2-pullback'], '픽스처 전제 무효 — 두 국면이 공유하는 키가 있어야 한다')
+  const rows = run(SETTINGS, LIST, 'rsi2-pullback', false)
+  assert.deepEqual(of(rows, 'SIDEWAYS').map((r) => r.isActive), [true, true])
+  assert.deepEqual(of(rows, 'CORRECTION').map((r) => r.isActive), [true])
+})
+
+check('C4b ★ 배지 문구는 국면을 주장하지 않는다 (두 트리 대칭 · C4 의 모호성이 거짓이 되지 않게)', () => {
+  // 문구 축은 순수 함수가 아니라 **카드**에 있다. C4 가 값만 재고 문구를 안 재서
+  // 1회차에 거짓 표시가 통과했다 — 그 구멍을 여기서 막는다.
+  const cards = [
+    'frontend/src/components/OperatingRulesCard.tsx',
+    'gui/renderer/src/shared/components/OperatingRulesCard.tsx',
+  ]
+  for (const rel of cards) {
+    const src = readFileSync(join(ROOT, rel), 'utf8')
+    // ⚠️ **앵커는 배지 JSX 다 — 문자열 `'지금 사용 중'` 로 잡지 마라.** 그 문자열의 첫 히트는
+    //    파일 위쪽 prop docblock 이고(웹 L31 · GUI L35) 배지는 훨씬 아래(L84 · L97)라,
+    //    그 주변을 보면 **배지에 닿지 못해 단언이 초록인 채로 죽는다**(2회차 리뷰가 잡았다 ·
+    //    같은 유형이 이 작업에서 두 번째다).
+    const at = src.indexOf('row.isActive &&')
+    assert.ok(at > 0, `${rel}: isActive 배지 JSX 앵커를 찾지 못했다 — 카드 구조가 바뀌었다`)
+    const title = /title="([^"]*)"/.exec(src.slice(at))
+    assert.ok(title, `${rel}: isActive 배지에 title 이 없다`)
+    assert.ok(
+      !title[1].includes('이 국면'),
+      `${rel}: 배지 title 이 국면을 주장한다 — 두 국면이 같은 전략을 담으면 거짓이 된다: ${title[1]}`,
+    )
+  }
 })
 
 check('C5 하락장 행은 어떤 키가 와도 강조되지 않는다', () => {
-  const rows = buildRuleRows(SETTINGS, LIST, 'DOWNTREND', false)
-  assert.equal(rows[3].isActive, false)
-  assert.equal(rows[3].isDisabled, false)
+  const rows = run(SETTINGS, LIST, 'DOWNTREND', false)
+  const down = of(rows, 'DOWNTREND')[0]
+  assert.equal(down.isActive, false)
+  assert.equal(down.isDisabled, false)
+  assert.equal(down.isExcluded, false)
 })
 
 // D. 결함 상태 — 화면이 그대로 말한다.
-check('D 매핑 키가 strategies 에 없으면 missing + 키를 보존한다', () => {
-  const rows = buildRuleRows(SETTINGS, [strategy('turtle-20d-breakout')], null, false)
-  assert.equal(rows[1].body.kind, 'missing')
-  assert.equal(rows[1].body.key, 'rsi2-pullback')
+check('D ★ 원소 하나가 strategies 에 없으면 그 행만 missing (나머지는 그대로 편다)', () => {
+  const partial = LIST.filter((s) => s.strategy_key !== 'volatility-breakout-lw')
+  const rows = of(run(SETTINGS, partial, null, false), 'UPTREND')
+  assert.deepEqual(rows.map((r) => r.body.kind), ['strategy', 'missing', 'strategy'])
+  assert.equal(rows[1].body.key, 'volatility-breakout-lw')
 })
 
-check('D2 missing 이어도 하트비트가 그 키를 가리키면 강조는 유지된다', () => {
-  // 데몬은 그 키를 쓰고 있다고 말하는데 전략 행이 없는 상태다 — 강조를 지우면
-  // "지금 쓰이는 전략이 사라졌다"는 사실이 화면에서 약해진다.
-  const rows = buildRuleRows(SETTINGS, [strategy('turtle-20d-breakout')], 'rsi2-pullback', false)
-  assert.equal(rows[1].body.kind, 'missing')
-  assert.equal(rows[1].isActive, true)
+check('D2 missing 이어도 그 국면이 활성이면 강조는 유지된다', () => {
+  // 데몬은 그 목록을 쓰고 있다고 말하는데 전략 행이 없는 상태다 — 강조를 지우면
+  // "지금 쓰이는 전략이 사라졌다" 는 사실이 화면에서 약해진다.
+  const partial = LIST.filter((s) => s.strategy_key !== 'rsi2-pullback')
+  const rows = of(run(SETTINGS, partial, 'bollinger-lower-reversion', false), 'SIDEWAYS')
+  assert.equal(rows[0].body.kind, 'missing')
+  assert.equal(rows[0].isActive, true)
 })
 
-check('D3 매핑 컬럼이 빈 문자열이면 unmapped', () => {
-  const rows = buildRuleRows({ ...SETTINGS, correction_strategy_key: '' }, LIST, null, false)
-  assert.equal(rows[2].body.kind, 'unmapped')
+check('D3 빈 배열이면 unmapped (missing 으로 새지 않는다)', () => {
+  const rows = run({ ...SETTINGS, correction_strategy_keys: [] }, LIST, null, false)
+  const c = of(rows, 'CORRECTION')
+  assert.equal(c.length, 1)
+  assert.equal(c[0].body.kind, 'unmapped')
 })
 
-check('D4 매핑 컬럼이 null 이어도 unmapped (missing 으로 새지 않는다)', () => {
-  const rows = buildRuleRows({ ...SETTINGS, correction_strategy_key: null }, LIST, null, false)
-  assert.equal(rows[2].body.kind, 'unmapped')
+check('D4 배열 필드가 부재·null·비배열이어도 unmapped 다', () => {
+  for (const bad of [undefined, null, 'rsi2-pullback', {}]) {
+    const rows = run({ ...SETTINGS, correction_strategy_keys: bad }, LIST, null, false)
+    const c = of(rows, 'CORRECTION')
+    assert.equal(c.length, 1, `${JSON.stringify(bad)} 에서 행이 ${c.length}개다`)
+    assert.equal(c[0].body.kind, 'unmapped', `${JSON.stringify(bad)} 가 unmapped 가 아니다`)
+  }
+})
+
+check('D5 빈 문자열 원소는 버린다 — missing 행으로 만들지 않는다', () => {
+  const rows = of(run({ ...SETTINGS, uptrend_strategy_keys: ['', 'turtle-20d-breakout'] }, LIST, null, false), 'UPTREND')
+  assert.deepEqual(rows.map((r) => r.body.strategy.strategy_key), ['turtle-20d-breakout'])
 })
 
 check('E active=false 전략은 isDisabled 로 표기하되 파라미터는 그대로 편다', () => {
-  const list = [strategy('turtle-20d-breakout', { active: false }), ...LIST.slice(1)]
-  const rows = buildRuleRows(SETTINGS, list, null, false)
+  const list = LIST.map((s) => (s.strategy_key === 'turtle-20d-breakout' ? { ...s, active: false } : s))
+  const rows = of(run(SETTINGS, list, null, false), 'UPTREND')
   assert.equal(rows[0].isDisabled, true)
   assert.equal(rows[0].body.kind, 'strategy')
   assert.equal(rows[1].isDisabled, false)
 })
 
+check('E2 ★ allowed_regimes 에 이 국면이 없으면 isExcluded — body 는 strategy 그대로다', () => {
+  // 데몬은 이런 전략을 resolveActiveStrategies 에서 조용히 거른다. 사실만 표기하고
+  // "안 돌아간다" 고 단정하지 않는다 — 파라미터는 계속 편다.
+  const list = LIST.map((s) =>
+    s.strategy_key === 'volatility-breakout-lw' ? { ...s, allowed_regimes: ['SIDEWAYS'] } : s,
+  )
+  const rows = of(run(SETTINGS, list, null, false), 'UPTREND')
+  assert.deepEqual(rows.map((r) => r.isExcluded), [false, true, false])
+  assert.equal(rows[1].body.kind, 'strategy')
+})
+
+check('E3 allowed_regimes 가 부재여도 던지지 않는다 (옛 행 이월 · 제외로 표기)', () => {
+  const list = LIST.map((s) => {
+    if (s.strategy_key !== 'turtle-20d-breakout') return s
+    const { allowed_regimes: _drop, ...rest } = s
+    return rest
+  })
+  const rows = of(run(SETTINGS, list, null, false), 'UPTREND')
+  assert.equal(rows[0].isExcluded, true)
+  assert.equal(rows[0].body.kind, 'strategy')
+})
+
 check('F take_profit_2_pct = null 이 0 으로 접히지 않는다', () => {
-  const list = [strategy('turtle-20d-breakout', { take_profit_2_pct: null }), ...LIST.slice(1)]
-  const rows = buildRuleRows(SETTINGS, list, null, false)
+  const list = LIST.map((s) => (s.strategy_key === 'turtle-20d-breakout' ? { ...s, take_profit_2_pct: null } : s))
+  const rows = of(run(SETTINGS, list, null, false), 'UPTREND')
   assert.equal(rows[0].body.strategy.take_profit_2_pct, null)
 })
 
-console.log(`\n전건 통과 — ${n}건`)
+console.log(`\n전건 통과 — ${n}건 (웹 ↔ GUI 동형 포함)`)

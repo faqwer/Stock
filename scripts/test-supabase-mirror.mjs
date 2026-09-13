@@ -173,6 +173,26 @@ eq('null 입력 → null', map.settingsRow(null), null)
     [map.settingsRow({ ...S, core_pct: undefined, satellite_pct: undefined }, 15).core_pct,
      map.settingsRow({ ...S, core_pct: 'x', satellite_pct: null }, 15).satellite_pct], [0, 0])
   eq('가드 상수는 0015 마이그레이션과 같은 번호다', map.CAPITAL_SCHEMA_VERSION, 15)
+
+  // `Z-1` — 배열 3컬럼도 같은 형태의 버전 가드를 탄다(0017). v16 이하에 실으면 PGRST204 다.
+  const SA = { ...S,
+    uptrend_strategy_keys: ['turtle-20d-breakout', 'rsi2-pullback'],
+    sideways_strategy_keys: ['rsi2-pullback'],
+    correction_strategy_keys: ['bollinger-lower-reversion'] }
+  // ⚠️ 값 객체에 `strategy_key` 를 반드시 담는다 — 가드가 **`strategyRows` 가 DB 로 보내는 것**
+  //    과 같은 기준으로 보기 때문이다(그 함수는 `s?.strategy_key` 로 거른다). 빈 객체로 두면
+  //    실제 운영에서 DB 에 없을 키를 픽스처가 "있다" 고 우겨 게이트가 거짓 초록이 된다.
+  const MAP = Object.fromEntries(
+    ['turtle-20d-breakout', 'rsi2-pullback', 'bollinger-lower-reversion'].map((k) => [k, { strategy_key: k }]),
+  )
+  const v16 = map.settingsRow(SA, 16, MAP)
+  const v17 = map.settingsRow(SA, 17, MAP)
+  ok('★★ v16 이하에는 배열 3컬럼 키가 없다 (0017 미적용 DB · drain 맨 앞이다)',
+    !('uptrend_strategy_keys' in v16) && !('sideways_strategy_keys' in v16) &&
+      !('correction_strategy_keys' in v16))
+  eq('v17 이상에서는 배열이 원소·순서 그대로 실린다',
+    v17.uptrend_strategy_keys, ['turtle-20d-breakout', 'rsi2-pullback'])
+  eq('가드 상수는 0017 마이그레이션과 같은 번호다', map.MULTI_STRATEGY_SCHEMA_VERSION, 17)
 }
 
 const PLAN = {

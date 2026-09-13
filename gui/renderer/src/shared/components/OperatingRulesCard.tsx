@@ -68,7 +68,7 @@ export default function OperatingRulesCard({
         <>
           <ul className={styles.rows}>
             {rows.map((row) => (
-              <RuleRowItem key={row.regime} row={row} />
+              <RuleRowItem key={row.rowKey} row={row} />
             ))}
           </ul>
           <p className={styles.note}>
@@ -101,6 +101,14 @@ function RuleRowItem({ row }: { row: RuleRow }) {
           {row.isDisabled && (
             <span className={`${styles.badge} ${styles.badgeDisabled}`} title="전략이 비활성(active=false) 상태입니다">
               비활성
+            </span>
+          )}
+          {row.isExcluded && (
+            <span
+              className={`${styles.badge} ${styles.badgeDisabled}`}
+              title="이 전략의 허용 국면에 이 국면이 없습니다 — 데몬이 배정에서 거릅니다"
+            >
+              이 국면 제외
             </span>
           )}
         </span>
