@@ -46,6 +46,32 @@ export function hasPendingOrder(position) {
 const skip = (reason, detail) => ({ skipped: true, reason, detail, pending: null, trade: null })
 
 /**
+ * 매수 차단 사유 판정 (E-6 §5.1). 순수 함수 — I/O 없음.
+ *
+ * ⚠️ **음수 검사가 `needed` 비교보다 앞이다.** 음수는 언제나 `needed` 미만이라 순서를
+ *    뒤집으면 `MARGIN_DEBT` 에 **영원히 도달하지 않는다** — 미수 상태가 종목별
+ *    "현금 부족" 으로 묻히던 것이 이 결함의 정체였다.
+ */
+export function classifyCashBlock(orderableCash, needed) {
+  if (orderableCash < 0) return 'MARGIN_DEBT'
+  if (orderableCash < needed) return 'INSUFFICIENT_CASH'
+  return null
+}
+
+/**
+ * 매도 수량 상한 게이트 (E-6 §6.1). 순수 함수 — 전송할 수량 또는 `null`(차단).
+ *
+ * **모르면 통과한다.** `heldQty` 가 null·undefined·비정수·음수·NaN 이면 요청 수량 그대로다.
+ * ⛔ 손상값을 `Number(v) || 0` 으로 세탁하지 마라 — 0 은 차단이라 **손절이 전멸한다.**
+ * 하향(전량 거부가 아니라)인 이유: 전량 거부는 팔 수 있었던 수량까지 못 팔게 한다(§6.2).
+ */
+export function sellQtyGate(requestedQty, heldQty) {
+  if (!Number.isInteger(heldQty) || heldQty < 0) return requestedQty
+  if (heldQty === 0) return null
+  return heldQty < requestedQty ? heldQty : requestedQty
+}
+
+/**
  * 매수 전용 현금 게이트. 통과면 null, 막으면 skipped 응답.
  * 수량은 절대 조정하지 않는다 — 허용/거부만 한다(계획 수량을 몰래 줄이면 손익 계산이 어긋난다).
  * **매도는 이 함수를 거치지 않는다.** 손절·익절이 현금 조회 실패로 멈추면 안 된다.
@@ -69,26 +95,48 @@ async function cashGate(signal) {
   } catch (e) {
     return skip('CASH_CHECK_FAILED', e instanceof Error ? e.message : String(e))
   }
-  if (orderableCash < needed) return skip('INSUFFICIENT_CASH', { needed, orderableCash })
+  // 판정은 classifyCashBlock 한 곳이다 — 리터럴 비교를 여기 남기면 한쪽만 고치는 날이 온다.
+  const blocked = classifyCashBlock(orderableCash, needed)
+  if (blocked) return skip(blocked, { needed, orderableCash })
   return null
 }
 
 /**
  * 시그널 1건을 실행. 주문 성공 시 trades.jsonl에 append하고 pending 정보를 반환.
  * dryRun=true면 실제 주문 없이 로그만.
- * @returns { pending, trade } 또는 매수가 막힌 경우 { skipped, reason, detail, pending: null, trade: null }
+ * @returns { pending, trade, clampedFrom } 또는 막힌 경우 { skipped, reason, detail, pending: null, trade: null }
  *          — pending을 positions.json에 부착해야 다음 틱 중복 방지
+ *          — `clampedFrom` 은 매도 수량이 하향된 경우의 **원래 수량**(없으면 undefined)
+ *
+ * `heldQty` 는 daemon 이 기동 잔고로 만든 원장의 값이다(E-6 §4.2). **기본값 `null`(=미지)은
+ * 필수다** — ⛔ `0` 으로 바꾸면 인자를 빠뜨린 호출부 하나가 **그날 매도를 전멸시킨다.**
+ * ⚠️ 드라이런은 원장이 언제나 `null` 이라 이 게이트가 통과만 한다 — **검증 주체는
+ *    드라이런이 아니라 scripts/test-gate.mjs 의 주입 케이스다**(§6.5).
  */
-export async function executeSignal(signal, { dryRun = false } = {}) {
+export async function executeSignal(signal, { dryRun = false, heldQty = null } = {}) {
   // dry-run에서도 검사한다 — 게이트 자체가 검증 대상이다.
   if (signal.side === 'buy') {
     const blocked = await cashGate(signal)
     if (blocked) return blocked // 주문도 보내지 않고 trades.jsonl에도 남기지 않는다
   }
 
+  // 아래 모든 소비처(KIS args · trade · pending)가 이 값을 쓴다. pending 이 원래 수량으로
+  // 남으면 applyPendingFill 의 `ordered` 가 틀려 전량 체결이 부분체결로 오판정되고,
+  // pending 이 영구화되면 그 종목 손절이 미확정 상한(180초)까지 멈춘다.
+  let qty = signal.qty
+  let clampedFrom
+  if (signal.side === 'sell') {
+    const allowed = sellQtyGate(signal.qty, heldQty)
+    if (allowed === null) return skip('NO_SELLABLE_QTY', { requested: signal.qty, heldQty })
+    if (allowed < signal.qty) {
+      clampedFrom = signal.qty
+      qty = allowed
+    }
+  }
+
   const args = {
     ticker: signal.ticker,
-    qty: signal.qty,
+    qty,
     price: signal.market ? undefined : signal.price,
     market: !!signal.market,
   }
@@ -98,7 +146,7 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
     orderResult = {
       side: signal.side,
       ticker: signal.ticker,
-      qty: signal.qty,
+      qty,
       price: signal.market ? null : signal.price,
       market: !!signal.market,
       orderId: `DRYRUN-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -123,7 +171,7 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
           orderId: null,
           orgNo: null,
           side: signal.side,
-          qty: signal.qty,
+          qty,
           price: signal.market ? null : signal.price,
           market: !!signal.market,
           reason: signal.reason,
@@ -138,7 +186,7 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
           ts: nowIso,
           ticker: signal.ticker,
           side: signal.side,
-          qty: signal.qty,
+          qty,
           price: signal.market ? null : signal.price,
           market: !!signal.market,
           reason: signal.reason,
@@ -149,7 +197,7 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
           notified: false,
           event: 'ORDER_TIMEOUT',
         })
-        return { pending, trade: null, orderResult: null, timedOut: true }
+        return { pending, trade: null, orderResult: null, timedOut: true, clampedFrom }
       }
       throw e
     }
@@ -159,7 +207,7 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
     ts: new Date().toISOString(),
     ticker: signal.ticker,
     side: signal.side,
-    qty: signal.qty,
+    qty,
     price: signal.market ? null : signal.price,
     market: !!signal.market,
     reason: signal.reason,
@@ -175,7 +223,7 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
     orderId: orderResult.orderId,
     orgNo: orderResult.orgNo,
     side: signal.side,
-    qty: signal.qty,
+    qty,
     price: signal.market ? null : signal.price,
     market: !!signal.market,
     reason: signal.reason,
@@ -183,7 +231,7 @@ export async function executeSignal(signal, { dryRun = false } = {}) {
     attempts: 1,
   }
 
-  return { pending, trade, orderResult }
+  return { pending, trade, orderResult, clampedFrom }
 }
 
 export function attachPending(positions, ticker, pending) {
@@ -255,8 +303,9 @@ export function applyPendingFill(position, fill) {
  *
  * @returns {
  *   positions, resolved, removed, stillPending, realizedPnlKRW, unpricedSells,
- *   sellFillsToNotify, unconfirmedExpired
+ *   sellFillsToNotify, unconfirmedExpired, fills
  * }
+ *   `fills` — 확정 체결 [{ ticker, side, filledQty }] (daemon 의 매도 수량 원장 갱신용)
  *   `sellFillsToNotify` — 미확정에서 매칭된 뒤 정상 확정된 매도 (daemon 이 카톡 발송)
  *   `unconfirmedExpired` — 상한 도달로 승격된 항목 (daemon 이 카톡 발송)
  */
@@ -271,6 +320,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
       unpricedSells: [],
       sellFillsToNotify: [],
       unconfirmedExpired: [],
+      fills: [],
     }
   }
 
@@ -366,6 +416,8 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
   const unpricedSells = []
   const sellFillsToNotify = []
   const unconfirmedExpired = []
+  // 확정 체결만 모은다 — daemon 의 매도 수량 원장이 이 값으로만 증감한다(E-6 §6.3).
+  const fills = []
   let realizedPnlKRW = 0
   for (const p of positions) {
     if (!p.pendingOrder) {
@@ -442,6 +494,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
       realizedPnl,
       dryRun, // 드라이런 체결이 실거래 집계에 섞이지 않게 하는 표식
     })
+    fills.push({ ticker: p.ticker, side: p.pendingOrder.side, filledQty: appliedQty })
     resolved.push(p.ticker)
     // 매도 체결 카톡 — 미확정에서 매칭된 매도는 executeSellSignal 시점에 카톡을 못 보냈다(§③-3-d).
     // 여기서 daemon 에 반환해 대신 발송한다. 정상 경로(orderId 를 처음부터 갖고 있던 매도)는
@@ -472,6 +525,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
     unpricedSells,
     sellFillsToNotify,
     unconfirmedExpired,
+    fills,
     matchLog, // 미확정 매칭 성공 항목 — daemon 이 로그로 남긴다
   }
 }

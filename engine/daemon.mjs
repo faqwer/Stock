@@ -375,6 +375,60 @@ let entryFrozen = false // 신규 진입만 동결. 손절·익절 감시는 계
 const insufficientCashNotified = new Set() // 현금 부족 카톡은 종목당 하루 1회
 const invalidAmountNotified = new Set() // 주문금액 산출 실패 카톡도 종목당 하루 1회
 
+// ---------- 매도 수량 원장 (E-6 §4.2) ----------
+//
+// 기동 잔고 대조가 **이미 받아 온** 스냅샷을 상한으로 삼는다 — KIS 호출은 1회도 늘지 않는다.
+// `null` = 전 종목 미지(가드 no-op). ⚠️ **조회 실패를 빈 Map 으로 두지 마라** — 빈 Map 은
+// "전 종목 보유 0" 이라 그날 매도가 전멸한다. 드라이런·조회 실패·예외는 전부 null 이다.
+// 파일·DB 에 쓰지 않는다(프로세스 메모리 전용 · 재기동하면 실측 스냅샷이 다시 심긴다).
+let heldQtyByTicker = null
+const sellClampNotified = new Set() // 매도 수량 하향 카톡은 종목당 하루 1회
+const noSellableQtyNotified = new Set() // 보유 0 차단 카톡도 종목당 하루 1회
+
+/**
+ * 기동 잔고 스냅샷 → 원장. **`qty`(=hldg_qty)를 쓴다.**
+ * ⛔ `availableQty`(ord_psbl_qty)를 쓰지 마라 — 그 값은 미체결 매도만큼 줄어들어
+ *    **우리 자신의 pending 이 다음 매도를 깎는다.**
+ * 키는 문자열이다 — `Number()` 로 바꾸면 '005930' 의 앞 0 이 사라진다.
+ */
+export function initHeldQty(brokerPositions) {
+  const map = new Map()
+  for (const p of brokerPositions ?? []) {
+    // 손상값·0 이하는 키를 만들지 않는다(= 미지로 남긴다 → 무검사 통과).
+    // 티커 부재를 String() 에 넘기면 'undefined' 키가 생겨 그 규약이 깨진다.
+    if (p?.ticker == null || p.ticker === '') continue
+    if (Number.isInteger(p.qty) && p.qty > 0) map.set(String(p.ticker), p.qty)
+  }
+  return map
+}
+
+/**
+ * 확정 체결을 원장에 반영. **없던 키를 만들지 않는다** — 스냅샷에 없던 티커의 실보유는
+ * 우리가 모르는 값이고(UNTRACKED 가능), 추정 상한으로 매도를 깎으면 손절이 부분 집행된다.
+ * 체결 수량이 손상값이면 그 키를 지운다(= 모르게 됐다).
+ */
+export function applyFillToHeldQty(map, fill) {
+  if (!map) return
+  const key = String(fill?.ticker)
+  if (!map.has(key)) return
+  const q = fill?.filledQty
+  if (!Number.isInteger(q) || q < 0) {
+    map.delete(key)
+    return
+  }
+  const cur = map.get(key)
+  map.set(key, fill.side === 'buy' ? cur + q : Math.max(0, cur - q))
+}
+
+/** 키 삭제 = 미지로 되돌림. 미확정 **매수** 상한 만료(접수 여부를 모르게 된 순간)가 부른다. */
+export function forgetHeldQty(map, ticker) {
+  if (!map) return
+  map.delete(String(ticker))
+}
+
+/** 원장이 아는 상한. 모르면 null(=무검사 통과). */
+const heldQtyOf = (ticker) => heldQtyByTicker?.get(String(ticker)) ?? null
+
 // ---------- 전략 테이블 (WORK-2026-08-17-stage-4-strategies §④ S2) ----------
 //
 // **기동 시 1회 로드하고 장중에 갱신하지 않는다.** 활성 매핑을 장중에 바꾸면 진입 게이트가
@@ -556,6 +610,8 @@ async function tick() {
       const r = await resolvePendingOrders(positionsData.positions, { dryRun: DRY_RUN })
       positionsData.positions = r.positions
       realizedPnlToday += r.realizedPnlKRW
+      // 매도 수량 원장은 **확정 체결로만** 증감한다 (E-6 §4.2).
+      for (const f of r.fills ?? []) applyFillToHeldQty(heldQtyByTicker, f)
       for (const t of r.unpricedSells) log(`[${t}] 체결가 불명 — 실현손익 집계 제외`)
       // 미확정 pending → orderId 회수 로그 (§③-3-c).
       for (const m of r.matchLog ?? []) log(`[${m.ticker}] 미확정 주문 매칭 성공 (orderId=${m.orderId})`)
@@ -585,6 +641,8 @@ async function tick() {
       }
       // 미확정 상한 도달 (§③-4). 매수는 포지션 제거 · 매도는 pendingOrder 만 제거.
       for (const u of r.unconfirmedExpired ?? []) {
+        // 미확정 **매수** 만료는 접수 여부를 모르게 된 순간이다 — 상한을 미지로 되돌린다.
+        if (u.side === 'buy') forgetHeldQty(heldQtyByTicker, u.ticker)
         try {
           notifySafe(unconfirmedTimeoutMessage({ ...u, mode: MODE, ts: new Date() }))
         } catch (e) {
@@ -1031,6 +1089,27 @@ function handleEntrySkip(candidate, result) {
     return
   }
 
+  // 미수 상태 (E-6 §5.2). **계좌 단위 사건**이라 종목 Set 이 아니라 entryFrozen 하나로 막는다 —
+  // 그 tick 이후 진입 루프가 623·662 행에서 아예 진입 판정에 도달하지 않아 카톡도 1건으로 수렴한다.
+  // **해제는 데몬 재기동뿐이다** — ord_psbl_cash 가 양수로 돌아온 것이 반대매매 결과일 수 있다.
+  if (result.reason === 'MARGIN_DEBT') {
+    const { orderableCash } = result.detail ?? {}
+    cashCheckFailStreak = 0 // 조회는 성공했다 — 실패 스트릭과 섞지 않는다
+    const amount = Number(orderableCash).toLocaleString('ko-KR')
+    if (!entryFrozen) {
+      entryFrozen = true
+      log(`🚨 미수 상태 감지 (주문가능현금 ${amount}원) — 당일 신규 매수 전면 중단 (보유 감시는 계속)`)
+      // "신규 매수" 라고 쓴다 — "매매 중단" 으로 쓰면 손절까지 멈춘 것으로 오독된다.
+      notifySafe(
+        `🚨 미수 상태 감지 — 당일 신규 매수를 전면 중단합니다\n` +
+          `주문가능현금 ${amount}원\n` +
+          `손절·익절 감시는 계속 돌아갑니다.\n` +
+          `HTS 에서 예수금·미수금을 확인하세요. D+2 까지 미납이면 반대매매가 나갑니다.`,
+      )
+    }
+    return
+  }
+
   if (result.reason === 'INSUFFICIENT_CASH') {
     const { needed, orderableCash } = result.detail ?? {}
     cashCheckFailStreak = 0 // 조회가 성공했다는 증거 — 흩어진 실패로 동결되지 않게 리셋
@@ -1069,12 +1148,22 @@ async function executeSellSignal(sig, positionsData, ctx) {
     return false // 주문 API를 호출하지 않는다. 예산 보호가 목적이다.
   }
   try {
-    const result = await executeSignal(sig, { dryRun: DRY_RUN })
+    // 매도 수량 상한(E-6 §6.2). 원장이 모르면 null 이고 거동은 이 스펙 이전과 동일하다.
+    const result = await executeSignal(sig, { dryRun: DRY_RUN, heldQty: heldQtyOf(sig.ticker) })
     const { pending, timedOut } = result
     // 매도는 현금 게이트를 거치지 않으므로 도달하지 않는 경로지만, attachPending(null)이
     // 기존 pendingOrder를 지워 멱등성 가드를 무력화하므로 막아 둔다.
     if (result.skipped || !pending) {
       log(`[${sig.ticker}] 매도 주문 미전송 (${result.reason ?? 'pending 없음'})`)
+      // 이 차단은 KIS 를 1회도 부르지 않으므로 스트릭을 소비해도 예산 손해가 없다.
+      if (result.reason === 'NO_SELLABLE_QTY' && !noSellableQtyNotified.has(sig.ticker)) {
+        noSellableQtyNotified.add(sig.ticker)
+        notifySafe(
+          `⚠️ ${ctx.name ?? sig.ticker}(${sig.ticker}) 매도 미전송 — 기동 잔고 기준 보유 0주\n` +
+            `요청 ${sig.qty}주. positions.json 과 실잔고가 어긋났습니다(사유 ${sig.reason}).\n` +
+            `HTS 에서 보유 수량을 확인하세요.`,
+        )
+      }
       noteSellFailure(sig.ticker)
       return false
     }
@@ -1083,6 +1172,22 @@ async function executeSellSignal(sig, positionsData, ctx) {
     //   `hasPendingOrder` 가드가 다음 손절 판정을 스킵하므로 매도가 실제로 접수되지 않았다면
     //   180초 뒤 resolvePendingOrders 가 pendingOrder 를 제거해 손절 감시가 부활한다.
     sellFailStreak.delete(sig.ticker)
+    // **실제로 나간 수량**이다(하향됐을 수 있다). 로그·카톡·실현손익이 전부 이 값을 쓴다 —
+    // sig.qty 를 그대로 쓰면 사용자가 팔리지 않은 수량을 팔린 것으로 읽는다.
+    const sentQty = pending.qty
+    if (result.clampedFrom) {
+      log(
+        `⚠️ [${sig.ticker}] 매도 수량 하향 ${result.clampedFrom}주 → ${sentQty}주 (기동 잔고 기준) reason=${sig.reason}`,
+      )
+      if (!sellClampNotified.has(sig.ticker)) {
+        sellClampNotified.add(sig.ticker)
+        notifySafe(
+          `⚠️ ${ctx.name ?? sig.ticker}(${sig.ticker}) 매도 수량을 ${result.clampedFrom}주 → ${sentQty}주 로 줄여 전송했습니다\n` +
+            `기동 시 잔고 대조 기준 보유가 계획보다 적습니다(사유 ${sig.reason}).\n` +
+            `HTS 에서 실제 보유 수량을 확인하세요.`,
+        )
+      }
+    }
     positionsData.positions = attachPending(positionsData.positions, sig.ticker, pending)
     markTrades() // executeSignal이 trades.jsonl에 주문 레코드를 append했다
     if (timedOut) {
@@ -1090,16 +1195,16 @@ async function executeSellSignal(sig, positionsData, ctx) {
       // 정상 확정된 시점(=resolvePendingOrders 반환의 sellFillsToNotify) 에 daemon 이 낸다.
       // 여기서 "매도 체결" 카톡을 보내면 미체결 상태에 카톡이 나가 오독된다.
       log(
-        `[${sig.ticker}] 매도 주문 타임아웃 (${sig.qty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})`,
+        `[${sig.ticker}] 매도 주문 타임아웃 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})`,
       )
       return true // pending 등록 성공. 다음 tick 이 hasPendingOrder 로 스킵.
     }
     log(
-      `[${sig.ticker}] 매도 주문 전송 (${sig.qty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}`,
+      `[${sig.ticker}] 매도 주문 전송 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}`,
     )
     const realizedPnl =
       ctx.avgBuyPrice != null && ctx.currentPrice != null
-        ? (ctx.currentPrice - ctx.avgBuyPrice) * sig.qty
+        ? (ctx.currentPrice - ctx.avgBuyPrice) * sentQty
         : null
     const realizedPnlPct =
       ctx.avgBuyPrice != null && ctx.currentPrice != null
@@ -1110,7 +1215,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
         ticker: sig.ticker,
         name: ctx.name,
         price: sig.market ? ctx.currentPrice : sig.price,
-        qty: sig.qty,
+        qty: sentQty,
         reason: sig.reason,
         reasonLabel: ctx.reasonLabel, // eodExit 하위 사유 문구 우회
         strategyTag: sig.strategyTag,
@@ -1279,6 +1384,9 @@ async function reconcileWithBroker(filePositions) {
   let r
   try {
     broker = (await getBalance()).positions
+    // 조회 성공 = 매도 수량 상한을 안다 (E-6 §6.3). 이 한 줄이 KIS 호출을 늘리지 않는 근거다
+    // — 이미 받아 온 응답을 그대로 원장으로 삼는다.
+    heldQtyByTicker = initHeldQty(broker)
     r = reconcilePositions(filePositions, broker)
   } catch (e) {
     // "대조 실패"와 "불일치 0건"은 다른 사건이다. 같은 문구로 알리면 사용자가 무감시를

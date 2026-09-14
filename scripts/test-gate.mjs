@@ -38,8 +38,16 @@ import {
   resolveActiveStrategy,
   strategyToParams,
 } from '../engine/state.mjs'
-import { applyPendingFill, resolvePendingOrders } from '../engine/executor.mjs'
 import {
+  applyPendingFill,
+  classifyCashBlock,
+  resolvePendingOrders,
+  sellQtyGate,
+} from '../engine/executor.mjs'
+import {
+  applyFillToHeldQty,
+  forgetHeldQty,
+  initHeldQty,
   parseTickBudgetMs,
   TICK_BUDGET_DEFAULT_MS,
   TICK_BUDGET_MAX_MS,
@@ -10087,5 +10095,264 @@ check('G-E7c ★ scoreForRegime 은 유동성에 단조증가하고 단위 변�
     )
   }
 })
+
+// ===========================================================================
+// E-6 — 3층 주문 가드 2건 (미수 동결 · 매도 수량)
+//   WORK-2026-09-14-e6-order-guards.md §9
+//
+// 규약: **소스 grep 과 값 단언을 함께 둔다.** 값 단언만으로는 호출부 배선을 못 잡고,
+// grep 만으로는 판정이 실제로 그 값을 내는지 못 잡는다.
+// ===========================================================================
+
+console.log('\nE-6 주문 가드 (미수 동결 · 매도 수량)')
+
+/**
+ * 함수 본문만 잘라낸다. 구분자는 **진짜 줄바꿈**이다 — 이스케이프하면 indexOf 가 -1 이라
+ * 검사 대상이 파일 전체가 되고 **단언이 초록인 채로 죽는다**(Z-1 에서 이 유형 3건).
+ */
+const sliceFnBody = (src, header) => {
+  const start = src.indexOf(header)
+  assert.ok(start >= 0, `함수를 찾지 못했다: ${header}`)
+  const end = src.indexOf('\n}\n', start)
+  assert.ok(end > start, `함수 끝(줄 첫 칸의 닫는 중괄호)을 찾지 못했다: ${header}`)
+  return src.slice(start, end)
+}
+
+const EXECUTOR_SRC_PATH = join(REPO_ROOT_PATH, 'engine', 'executor.mjs')
+
+check('G-E6a ★★ classifyCashBlock — 음수는 MARGIN_DEBT, 부족은 INSUFFICIENT_CASH (판정 순서)', () => {
+  // 음수는 언제나 needed 미만이다. 순서가 뒤집히면 MARGIN_DEBT 에 **영원히 도달하지 않는다**.
+  assert.equal(classifyCashBlock(-1, 1000), 'MARGIN_DEBT', '음수 현금이 미수로 판정되지 않았다')
+  assert.equal(classifyCashBlock(-1, 1), 'MARGIN_DEBT', 'needed 가 작아도 음수는 미수다')
+  assert.equal(classifyCashBlock(0, 1000), 'INSUFFICIENT_CASH')
+  assert.equal(classifyCashBlock(999, 1000), 'INSUFFICIENT_CASH')
+  assert.equal(classifyCashBlock(1000, 1000), null, '정확히 같으면 통과해야 한다')
+  assert.equal(classifyCashBlock(1001, 1000), null)
+})
+
+check('G-E6b ★★ cashGate 는 그 판정만 쓴다 — 리터럴 비교가 두 벌로 남지 않는다', () => {
+  const src = readFileSync(EXECUTOR_SRC_PATH, 'utf8')
+  const body = sliceFnBody(src, 'async function cashGate(signal) {')
+  assert.ok(body.includes('classifyCashBlock('), 'cashGate 가 classifyCashBlock 을 부르지 않는다')
+  assert.equal(
+    body.split('orderableCash < needed').length - 1,
+    0,
+    'cashGate 에 orderableCash < needed 리터럴 비교가 남아 있다 — 판정이 두 벌이면 한쪽만 고치는 날이 온다',
+  )
+})
+
+check('G-E6c ★★ daemon 이 MARGIN_DEBT 에서 신규 진입을 동결한다 (INSUFFICIENT_CASH 보다 앞)', () => {
+  const src = readFileSync(DAEMON_SRC, 'utf8')
+  const body = sliceFnBody(src, 'function handleEntrySkip(candidate, result) {')
+  const margin = body.indexOf("result.reason === 'MARGIN_DEBT'")
+  const insufficient = body.indexOf("result.reason === 'INSUFFICIENT_CASH'")
+  assert.ok(margin >= 0, 'handleEntrySkip 에 MARGIN_DEBT 분기가 없다')
+  assert.ok(insufficient >= 0, 'INSUFFICIENT_CASH 분기가 사라졌다')
+  assert.ok(margin < insufficient, 'MARGIN_DEBT 분기가 INSUFFICIENT_CASH 뒤에 있다')
+  const block = body.slice(margin, insufficient)
+  assert.ok(block.includes('entryFrozen = true'), 'MARGIN_DEBT 인데 신규 진입을 동결하지 않는다')
+  assert.ok(
+    block.includes('cashCheckFailStreak = 0'),
+    '조회는 성공했는데 실패 스트릭을 리셋하지 않는다 — 두 사건이 섞인다',
+  )
+})
+
+check('G-E6d ★★ 미수 카톡은 하루 1건 · 문구가 "신규 매수" 를 명시한다', () => {
+  const src = readFileSync(DAEMON_SRC, 'utf8')
+  const body = sliceFnBody(src, 'function handleEntrySkip(candidate, result) {')
+  const margin = body.indexOf("result.reason === 'MARGIN_DEBT'")
+  const insufficient = body.indexOf("result.reason === 'INSUFFICIENT_CASH'")
+  assert.ok(margin >= 0 && margin < insufficient, 'MARGIN_DEBT 분기를 찾지 못했다')
+  const block = body.slice(margin, insufficient)
+  assert.match(
+    block,
+    /if \(!entryFrozen\)[\s\S]*?notifySafe\(/,
+    '미수 카톡이 !entryFrozen 가드 밖에 있다 — 60초마다 반복 발송된다',
+  )
+  // ★ **카톡 본문만 잰다.** 블록 전체를 재면 log 줄 하나로 "신규 매수" 가 충족되고(대리 지표),
+  //   금지 문구 쪽은 주석까지 걸린다 — 둘 다 성질이 아니라 텍스트를 재는 것이다.
+  const msgStart = block.indexOf('notifySafe(')
+  const message = block
+    .slice(msgStart)
+    .split('\n')
+    .filter((l) => !l.trim().startsWith('//'))
+    .join('\n')
+  assert.ok(message.includes('신규 매수'), '카톡 본문이 "신규 매수" 를 명시하지 않는다')
+  assert.ok(
+    !message.includes('매매 중단'),
+    '"매매 중단" 으로 쓰면 손절까지 멈춘 것으로 오독된다 — 동결 대상은 신규 매수뿐이다',
+  )
+})
+
+check('G-E6e ★★ sellQtyGate — 모르면 통과 · 0 이면 차단 · 적으면 하향', () => {
+  // 손상값을 0 으로 세탁하면(Number(v) || 0 함정) 손절이 전멸한다.
+  assert.equal(sellQtyGate(10, null), 10, 'null(미지)에서 매도가 막혔다')
+  assert.equal(sellQtyGate(10, undefined), 10)
+  assert.equal(sellQtyGate(10, NaN), 10)
+  assert.equal(sellQtyGate(10, '4'), 10, '문자열은 미지다 — 숫자로 세탁하면 안 된다')
+  assert.equal(sellQtyGate(10, -1), 10)
+  assert.equal(sellQtyGate(10, 1.5), 10)
+  assert.equal(sellQtyGate(10, 10), 10)
+  assert.equal(sellQtyGate(10, 25), 10, '원장이 더 크면 요청 수량 그대로다 — 매도를 늘리지 않는다')
+  assert.equal(sellQtyGate(10, 4), 4, '하향이 아니라 전량 거부면 팔 수 있던 수량까지 못 판다')
+  assert.equal(sellQtyGate(10, 0), null)
+})
+
+await check('G-E6f ★★ 하향이 주문·trade·pending 전부에 관통한다 · 차단은 trades.jsonl 을 남기지 않는다', () => {
+  // pending.qty 가 원래 수량으로 남으면 applyPendingFill 의 ordered 가 틀려 전량 체결이
+  // 부분체결로 오판정되고, pending 영구화로 **그 종목 손절이 180초 상한까지 멈춘다.**
+  // executor 는 DATA_ROOT 를 모듈 로드 시점에 굳히므로 자식 프로세스로 돌린다.
+  const executorUrl = pathToFileURL(EXECUTOR_SRC_PATH).href
+  const dataRoot = mkdtempSync(join(tmpdir(), 'e6-sellgate-'))
+  mkdirSync(join(dataRoot, 'state'), { recursive: true })
+  try {
+    const script =
+      "const fs = require('node:fs'), path = require('node:path');" +
+      "const f = path.join(process.env.STOCK_ROOT, 'state', 'trades.jsonl');" +
+      "const lines = () => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\\n').filter(Boolean).length : 0);" +
+      `import(${JSON.stringify(executorUrl)}).then(async (m) => {` +
+      "const sig = { ticker: '005930', side: 'sell', qty: 10, price: 70000, market: false, reason: 'STOP_LOSS' };" +
+      'const clamped = await m.executeSignal(sig, { dryRun: true, heldQty: 4 });' +
+      'const afterClamp = lines();' +
+      'const blocked = await m.executeSignal(sig, { dryRun: true, heldQty: 0 });' +
+      "console.log('E6F ' + JSON.stringify({" +
+      ' pendingQty: clamped.pending && clamped.pending.qty,' +
+      ' tradeQty: clamped.trade && clamped.trade.qty,' +
+      ' clampedFrom: clamped.clampedFrom,' +
+      ' skipped: !!blocked.skipped, reason: blocked.reason,' +
+      ' afterClamp, afterBlock: lines() }));' +
+      'process.exit(0)' +
+      '})'
+    const r = spawnSync(process.execPath, ['-e', script], {
+      env: { ...process.env, STOCK_ROOT: dataRoot },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    const line = `${r.stdout ?? ''}`.split(/\r?\n/).find((l) => l.startsWith('E6F '))
+    assert.ok(line, `결과 줄이 없다 (stdout: ${r.stdout} / stderr: ${r.stderr})`)
+    const v = JSON.parse(line.slice('E6F '.length))
+    assert.equal(v.clampedFrom, 10, '하향 전 수량(clampedFrom)이 실리지 않았다 — 호출부가 알림을 못 낸다')
+    assert.equal(v.pendingQty, 4, 'pending.qty 가 하향되지 않았다 — applyPendingFill 의 ordered 가 틀어진다')
+    assert.equal(v.tradeQty, 4, 'trades.jsonl 의 qty 가 실제 전송 수량과 다르다')
+    assert.equal(v.afterClamp, 1, '하향 전송이 trades.jsonl 에 1건 남지 않았다')
+    assert.ok(v.skipped, 'heldQty 0 인데 매도가 전송됐다')
+    assert.equal(v.reason, 'NO_SELLABLE_QTY', `차단 사유가 다르다: ${v.reason}`)
+    assert.equal(
+      v.afterBlock,
+      v.afterClamp,
+      '차단인데 trades.jsonl 이 늘었다 — cashGate 와 같은 규약이어야 한다',
+    )
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true })
+  }
+})
+
+check('G-E6g ★★ 두 가드가 서로의 축을 침범하지 않는다 · heldQty 기본값이 null', () => {
+  const src = readFileSync(EXECUTOR_SRC_PATH, 'utf8')
+  const body = sliceFnBody(src, 'export async function executeSignal(signal, {')
+  assert.match(
+    body.slice(0, body.indexOf(')')),
+    /heldQty = null/,
+    'heldQty 기본값이 null 이 아니다 — 0 이면 인자를 빠뜨린 호출부 하나가 그날 매도를 전멸시킨다',
+  )
+  // 각 게이트 호출 앞의 가장 가까운 side 분기를 본다.
+  const sideOf = (idx) => {
+    const before = body.slice(0, idx)
+    return before.lastIndexOf("signal.side === 'buy'") > before.lastIndexOf("signal.side === 'sell'")
+      ? 'buy'
+      : 'sell'
+  }
+  const cashIdx = body.indexOf('cashGate(')
+  const sellIdx = body.indexOf('sellQtyGate(')
+  assert.ok(cashIdx > 0, 'executeSignal 이 cashGate 를 부르지 않는다')
+  assert.ok(sellIdx > 0, 'executeSignal 이 sellQtyGate 를 부르지 않는다')
+  // ★ **분기 자체의 존재를 따로 단언한다.** sideOf 는 두 마커가 모두 없으면(둘 다 -1 →
+  //   -1 > -1 이 false) 'sell' 을 돌려준다 — 그 상태면 게이트를 **최상단 무조건 호출**로
+  //   옮겨 매수에까지 클램프가 걸려도 초록이다.
+  assert.ok(
+    body.lastIndexOf("signal.side === 'buy'", cashIdx) >= 0,
+    "cashGate 앞에 signal.side === 'buy' 분기가 없다 — 매도가 현금 조회에 묶인다",
+  )
+  assert.ok(
+    body.lastIndexOf("signal.side === 'sell'", sellIdx) >= 0,
+    "sellQtyGate 앞에 signal.side === 'sell' 분기가 없다 — 매수 수량까지 클램프된다",
+  )
+  assert.equal(sideOf(cashIdx), 'buy', 'cashGate 가 매수 분기 밖에서 불린다 — 손절이 현금 조회에 묶인다')
+  assert.equal(sideOf(sellIdx), 'sell', 'sellQtyGate 가 매도 분기 밖에서 불린다')
+})
+
+check('G-E6h ★★ daemon 배선 5축 (원장 초기화 · 전달 · 진입 경로 불변 · 체결 · 만료)', () => {
+  const src = readFileSync(DAEMON_SRC, 'utf8')
+  // ① 매도 경로가 원장을 넘긴다
+  const sellBody = sliceFnBody(src, 'async function executeSellSignal(sig, positionsData, ctx) {')
+  assert.match(
+    sellBody,
+    /executeSignal\(sig, \{ dryRun: DRY_RUN, heldQty:/,
+    '매도가 heldQty 를 넘기지 않는다',
+  )
+  // ② 진입(매수) 경로는 그대로다 — 매수는 이 가드의 축이 아니다
+  assert.equal(
+    src.split('executeSignal(sig, { dryRun: DRY_RUN })').length - 1,
+    1,
+    '진입 경로 호출이 1건이 아니다 — 매수에 heldQty 가 붙었거나 매도가 안 붙었다',
+  )
+  // ③ 잔고 조회 성공 경로에서만 원장을 만든다 (드라이런·실패는 null 유지)
+  const reconcileBody = sliceFnBody(src, 'async function reconcileWithBroker(filePositions) {')
+  assert.match(reconcileBody, /initHeldQty\(/, '잔고 대조가 원장을 초기화하지 않는다')
+  // ④ 미확정 매수 만료 → 미지로 되돌림
+  assert.match(
+    src,
+    /for \(const u of r\.unconfirmedExpired[\s\S]{0,400}?forgetHeldQty\(/,
+    '미확정 매수 만료가 원장 키를 지우지 않는다',
+  )
+  // ⑤ 확정 체결로만 증감
+  assert.match(
+    src,
+    /for \(const f of r\.fills[\s\S]{0,200}?applyFillToHeldQty\(/,
+    '확정 체결이 원장에 반영되지 않는다',
+  )
+})
+
+check('G-E6i ★★ 원장 순수 함수 3종 — 키를 만들지 않고, 손상값은 미지로 되돌린다', () => {
+  // 키가 숫자면 '005930' 의 앞 0 이 사라져 원장이 영영 매칭되지 않는다.
+  const m = initHeldQty([
+    { ticker: 5930, qty: 10 },
+    { ticker: '000660', qty: 7 },
+  ])
+  assert.deepEqual([...m.keys()].sort(), ['000660', '5930'], '키가 문자열이 아니다')
+  assert.equal(m.get('5930'), 10)
+  // 손상값·0 이하는 키를 만들지 않는다 = 미지 = 무검사 통과
+  const bad = initHeldQty([
+    { ticker: 'A', qty: '10' },
+    { ticker: 'B', qty: 0 },
+    { ticker: 'C', qty: -1 },
+  ])
+  assert.equal(bad.size, 0, `손상·0 이하 수량이 원장에 들어갔다: ${[...bad.keys()]}`)
+  // 티커가 없으면 String() 이 'undefined' 키를 만든다 — 규약은 "손상값은 키를 만들지 않는다" 다.
+  const noTicker = initHeldQty([{ qty: 10 }, { ticker: null, qty: 5 }, { ticker: '', qty: 5 }])
+  assert.equal(noTicker.size, 0, `티커 없는 행이 키를 만들었다: ${[...noTicker.keys()]}`)
+  assert.equal(initHeldQty(null).size, 0)
+
+  // 없는 키를 만들지 않는다 — 스냅샷에 없던 티커는 영원히 미지다(UNTRACKED 가능)
+  const led = initHeldQty([{ ticker: '005930', qty: 10 }])
+  applyFillToHeldQty(led, { ticker: '999999', side: 'buy', filledQty: 5 })
+  assert.equal(led.has('999999'), false, '원장이 모르던 티커에 키를 만들었다 — 추정 상한으로 손절이 깎인다')
+  applyFillToHeldQty(led, { ticker: '005930', side: 'buy', filledQty: 5 })
+  assert.equal(led.get('005930'), 15)
+  applyFillToHeldQty(led, { ticker: '005930', side: 'sell', filledQty: 4 })
+  assert.equal(led.get('005930'), 11)
+  applyFillToHeldQty(led, { ticker: '005930', side: 'sell', filledQty: 999 })
+  assert.equal(led.get('005930'), 0, '하한 0 이 아니다')
+  applyFillToHeldQty(led, { ticker: '005930', side: 'sell', filledQty: -1 })
+  assert.equal(led.has('005930'), false, '손상 체결량인데 키가 남았다 — 모르게 됐으면 미지로 되돌린다')
+
+  // null 원장(=전 종목 미지)에서 던지지 않는다
+  assert.doesNotThrow(() => applyFillToHeldQty(null, { ticker: 'x', side: 'sell', filledQty: 1 }))
+  assert.doesNotThrow(() => forgetHeldQty(null, 'x'))
+  const f = initHeldQty([{ ticker: '005930', qty: 10 }])
+  forgetHeldQty(f, '005930')
+  assert.equal(f.has('005930'), false, 'forgetHeldQty 가 키를 지우지 않았다')
+})
+
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
