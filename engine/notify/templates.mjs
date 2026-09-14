@@ -8,7 +8,7 @@
 const MAX = 1000
 
 const REASON_KO = {
-  STOP_LOSS: '🔴 손절',
+  STOP_LOSS: '🔴 손절선 청산',
   TRAILING_STOP: '🔴 트레일링 스톱',
   TAKE_PROFIT_1: '🟢 1차 익절',
   TAKE_PROFIT_2: '🟢 2차 익절',

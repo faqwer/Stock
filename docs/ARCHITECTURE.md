@@ -399,7 +399,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 - **`dryRun`은 집계 경계다.** 드라이런 레코드는 실거래 집계에 섞이지 않는다. 소비자(`daemon.restoreRealizedToday`, `settle-day`)는 자신의 `--dry-run` 플래그와 `!!t.dryRun === DRY_RUN`으로 대조해 한쪽만 읽는다. 같은 식을 쓰는 것은 **필요조건일 뿐이다** — 두 집계의 나머지 필터는 다르고(`settle-day`만 `side === 'sell'`·`filledQty > 0`을 본다), 합계가 일치하는 것은 매수의 `realizedPnl`이 `0`이고 취소의 기여분도 `0`이라는 별도 사실에 기댄다. **어느 한쪽에 조건을 더할 때 이 등식이 깨지지 않는지 확인해야 한다.** (`TRADING_MODE`와는 **별개 축**이다 — `paper`여도 실제 모의주문이 나가므로 `dryRun`은 `false`다.)
 - `realizedPnl`이 `null`인 경우는 둘이다: **① 체결가 미확인**(체결은 됐으나 가격이 안 넘어옴) **② 취소**(위 항목). ①은 낙관치로 메우지 않고 집계에서 제외한 뒤 건수만 표기한다(§7.3). ②는 애초에 체결이 아니므로 `filledQty`로 먼저 걸러낸다.
 
-`reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `MANUAL`
+`reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `DAILY_LOSS_LIQUIDATE` · `EOD_LIQUIDATE` · `REGIME_EXIT`. `reason` 은 **발동한 메커니즘**의 축이다 — 손익 결과는 `realizedPnl` 이 소유한다. 손절선이 평단 위로 올라간 뒤 발동한 이익 청산도 `STOP_LOSS` 로 기록된다(후보 AB 판정).
 
 ### 4.5 `daemon-status.json` — 데몬 하트비트 (GUI 관측 전용)
 
