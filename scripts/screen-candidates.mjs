@@ -2,8 +2,9 @@
 /**
  * 정량 스크리닝 → 상위 N 후보 (docs/ARCHITECTURE.md §2.1-2 · 스펙 ⑤ S2)
  *
- * KOSPI/KOSDAQ 거래량 상위 종목을 KIS 순위 API로 확보한 뒤 유동성·가격·모멘텀
- * 필터를 적용해 12~15개로 압축한다. LLM(stock-screener)에는 이 결과만 전달.
+ * KOSPI/KOSDAQ 거래량 상위 종목을 KIS 순위 API로 확보한 뒤 가격·모멘텀 필터를 적용해
+ * 12~15개로 압축한다. LLM(stock-screener)에는 이 결과만 전달.
+ * ⚠️ **유동성 하한은 없다 — pool 구성(거래량 상위 30/시장)이 그 자리다** (후보 E-7 · 2026-09-14).
  *
  * 사용:
  *   node --env-file=.env scripts/screen-candidates.mjs [--regime UPTREND] [--limit 15] [--markets KOSPI,KOSDAQ]
@@ -59,7 +60,6 @@ const PER_MARKET_POOL = 30 // 각 시장에서 순위 API로 가져올 상위 N
 
 const MIN_PRICE = 3000 // 저가주 제외
 const MAX_PRICE = 1_000_000 // 초고가주 제외
-const MIN_DAILY_TRADE_VALUE_KRW = 5_000_000_000 // 일 거래대금 50억+
 const EXCLUDE_NAME_PATTERNS = [
   /KODEX/i, /TIGER/i, /ARIRANG/i, /KINDEX/i, /SOL /i, /HANARO/i, /KOSEF/i, /KBSTAR/i,
   /인버스/, /레버리지/, /선물/, /채권/, /스팩/, /우$/, /2우B$/, /3우B$/,
@@ -130,7 +130,11 @@ async function volumeRank(marketKey, kis, token) {
       price: num(r.stck_prpr),
       changePct: num(r.prdy_ctrt),
       volumeShares: num(r.acml_vol),
-      // acml_tr_pbmn 단위: KIS 문서 확인 필요 — 순위 API별로 백만원/천원/원 상이. 지금은 상대 비교용.
+      // ⚠️ **단위 미확정 — 정렬 가중치 전용이다** (후보 E-7). `acml_tr_pbmn` 은 순위 API별로
+      //    원/천원/백만원이 갈린다. `scoreForRegime` 의 log10 항은 모든 행이 같은 단위라
+      //    **상수 이동**일 뿐이라 정렬에 무해하다(G-E7c). 하지만 **절대 임계와 비교하는 순간
+      //    자릿수가 틀리면 후보가 전량 탈락하고, 그 상태는 "조용한 장" 과 구분되지 않는다.**
+      //    ⛔ 임계 비교를 넣지 마라 — 단위·08:30 시간 의미 실측이 선결이고 소유자는 후보 W 다.
       tradeValueRaw: num(r.acml_tr_pbmn),
     }))
 }
@@ -303,7 +307,9 @@ async function enrich(candidate, { fetchFn = getCandles } = {}) {
 function filterByRegime(rows, regime) {
   return rows.filter((r) => {
     if (r.priceVsMA20Pct == null) return false
-    // 유동성은 pool이 이미 거래량 상위라 대개 통과. tradeValueRaw로 하위 컷.
+    // ⚠️ **유동성 하한은 없다** (후보 E-7 · 2026-09-14). pool 이 거래량 상위 30/시장이라
+    //    구조가 대신한다. ⛔ `tradeValueRaw` 로 컷을 넣지 마라 — 단위 미확정(위 volumeRank 주석) ·
+    //    `G-E7b` 가 이 불변을 잰다. 절대 임계 도입은 후보 W 소유.
     switch (regime) {
       case 'UPTREND':
         return r.priceVsMA5Pct != null && r.priceVsMA5Pct > 0 && r.priceVsMA20Pct > -2
@@ -318,6 +324,8 @@ function filterByRegime(rows, regime) {
 }
 
 function scoreForRegime(r, regime) {
+  // tradeValueRaw 는 단위 미확정이지만 **모든 행이 같은 단위**라 log10 항은 상수 이동 —
+  // 정렬 순서에 영향이 없다(G-E7c). ⛔ 임계 비교로 승격하지 마라.
   const trade = r.tradeValueRaw ?? 0
   const mom5 = r.change5DPct ?? 0
   const above20 = r.priceVsMA20Pct ?? 0
@@ -391,7 +399,6 @@ async function main() {
     filters: {
       minPriceKRW: MIN_PRICE,
       maxPriceKRW: MAX_PRICE,
-      minDailyTradeValueKRW: MIN_DAILY_TRADE_VALUE_KRW,
     },
     candidates: top,
   }

@@ -9940,4 +9940,129 @@ check('G-D63 ★★ 터틀 maxPrice 컷 관측 로그 — 침묵 감지 (제어 
     'risk.mjs 에서 maxPrice 컷 문장이 사라졌다 — 판정이 daemon 으로 옮겨졌다',
   )
 })
+// ---------------------------------------------------------------------------
+// 후보 E-7 — 선발 유동성 표기 (G-E7a~G-E7c)
+// 2026-08-26 발견: MIN_DAILY_TRADE_VALUE_KRW 가 선언·출력만 되고 어떤 판정에도 쓰이지
+// 않았다. E-7 은 필터를 만들지 않고 거짓 표기를 지웠다(단위·08:30 시간 의미 미실측).
+// 아래 3건은 전부 동기라 await 이 필요 없다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 E-7 — 선발 유동성 표기 (G-E7a~G-E7c)')
+
+check('G-E7a ★ 선언된 MIN_/MAX_ 임계는 전부 판정처가 있고 filters 는 판정하는 것만 광고한다', () => {
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
+  // ⚠️ 구분자는 **진짜 줄바꿈**이다. 이스케이프된 문자열을 쓰면 indexOf 가 -1 이라
+  //    검사 대상이 파일 전체가 되고 단언이 초록인 채로 죽는다(Z-1 이 값을 치른 유형).
+  const NL = String.fromCharCode(10)
+  const iF = src.indexOf(NL + '    filters: {')
+  assert.notEqual(iF, -1, 'filters 블록을 못 찾았다 — 게이트가 죽었다')
+  const iEnd = src.indexOf(NL + '    },', iF)
+  assert.notEqual(iEnd, -1, 'filters 블록의 끝을 못 찾았다 — 게이트가 죽었다')
+  const filtersBlock = src.slice(iF, iEnd)
+
+  // 선언 수집. 정규식이 죽으면 빈 배열로 조용히 통과하므로 표본 크기를 먼저 확정한다.
+  const declared = [...src.matchAll(/^const\s+((?:MIN|MAX)_[A-Z0-9_]+)\s*=/gm)].map((m) => m[1])
+  assert.ok(
+    declared.length >= 2,
+    '임계 상수 선언을 2건 미만 수집했다 — 정규식이 죽었다: ' + JSON.stringify(declared),
+  )
+
+  // 판정처 후보 텍스트 = 소스에서 **선언 줄 전체**와 filters 리터럴을 뺀 나머지.
+  const rest = src
+    .split(NL)
+    .filter((line) => !/^const\s+(?:MIN|MAX)_[A-Z0-9_]+\s*=/.test(line))
+    .join(NL)
+    .replace(filtersBlock, '')
+
+  // ⓐ 선언된 임계는 전부 어딘가에서 판정에 쓰인다.
+  const orphans = declared.filter((n) => !rest.includes(n))
+  assert.deepEqual(
+    orphans,
+    [],
+    orphans.map((n) => n + ' 는 선언만 있고 판정에 쓰이지 않는다').join(' · '),
+  )
+
+  // ⓑ filters 의 각 항목은 "<키>: <식별자>," 꼴이고 그 식별자가 declared 에 있어야 한다.
+  const items = [...filtersBlock.matchAll(/^\s{6}([A-Za-z][A-Za-z0-9]*):\s*([A-Za-z_][A-Za-z0-9_]*),/gm)]
+  assert.ok(items.length >= 1, 'filters 항목을 1건도 수집하지 못했다 — 게이트가 죽었다')
+  for (const [, key, ident] of items) {
+    assert.ok(
+      declared.includes(ident),
+      'filters.' + key + ' 가 참조하는 ' + ident + ' 는 선언된 임계가 아니다',
+    )
+  }
+  // ⛔ 리터럴 값 금지 — 위 정규식에 안 걸리는 항목이 남아 있으면 실패시킨다.
+  //    (filtersBlock 의 첫 두 줄은 빈 줄과 filters 여는 줄이라 항목이 아니다.)
+  const itemLines = filtersBlock.split(NL).slice(2).filter((l) => l.includes(':'))
+  assert.equal(
+    itemLines.length,
+    items.length,
+    'filters 에 식별자 참조가 아닌 항목이 있다(리터럴 금지): ' + JSON.stringify(itemLines),
+  )
+})
+
+check('G-E7b ★★ filterByRegime 은 tradeValueRaw 5벌에 불변 (값 단언 · 대조군 포함)', () => {
+  const base = { ticker: '005930', priceVsMA5Pct: 1.5, priceVsMA20Pct: 2.0, change5DPct: 3.0 }
+  const regimes = ['UPTREND', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND']
+
+  // 🚨 살아 있음 증명(대조군) 먼저 — 픽스처가 실제로 후보를 통과시킨다는 것을 확정한다.
+  //    이게 없으면 "어차피 전부 0건이라 항상 같다" 로 초록인 채 죽는다.
+  for (const regime of ['UPTREND', 'SIDEWAYS', 'CORRECTION']) {
+    assert.equal(
+      SCREEN.filterByRegime([{ ...base }], regime).length,
+      1,
+      regime + ': 기준 행이 통과하지 않는다 — 대조군이 죽어 불변 단언이 공허해진다',
+    )
+    assert.equal(
+      SCREEN.filterByRegime([{ ...base, priceVsMA20Pct: null }], regime).length,
+      0,
+      regime + ': priceVsMA20Pct=null 이 걸러지지 않는다 — 필터가 아무것도 안 한다',
+    )
+  }
+
+  // 불변: tradeValueRaw 를 어떻게 바꿔도 통과 건수가 같다.
+  for (const regime of regimes) {
+    const expected = SCREEN.filterByRegime([{ ...base }], regime).length
+    for (const trade of [undefined, null, 0, 1, 9.9e12]) {
+      assert.equal(
+        SCREEN.filterByRegime([{ ...base, tradeValueRaw: trade }], regime).length,
+        expected,
+        regime + ': tradeValueRaw=' + String(trade) + ' 에서 통과 건수가 달라졌다 — 유동성 컷이 들어왔다',
+      )
+    }
+  }
+})
+
+check('G-E7c ★ scoreForRegime 은 유동성에 단조증가하고 단위 변환에 정렬이 불변', () => {
+  const scored = ['UPTREND', 'SIDEWAYS', 'CORRECTION']
+
+  // 단조성 — log10 항이 지워지지 않았는지(상수 제거가 살아 있는 사용처를 함께 지우는 사고).
+  const a = { ticker: 'A', tradeValueRaw: 1e9, change5DPct: 2.0, priceVsMA20Pct: 1.0 }
+  const b = { ...a, ticker: 'B', tradeValueRaw: 1e10 }
+  for (const regime of scored) {
+    assert.ok(
+      SCREEN.scoreForRegime(b, regime) > SCREEN.scoreForRegime(a, regime),
+      regime + ': tradeValueRaw 가 10배인데 점수가 크지 않다 — log10 가중치가 사라졌다',
+    )
+  }
+
+  // 단위 불변 — 모든 행에 같은 배율을 곱하면 log10 항은 상수 이동이라 정렬이 그대로다.
+  // ⚠️ 픽스처는 실측 자릿수(1e8~1e12)만 쓴다. trade 가 작으면 log10(x+1) 의 +1 항이
+  //    지배해 상수 이동이 성립하지 않는다 — 결함이 아니라 log10(x+1) 의 성질이다.
+  const rows = [
+    { ticker: 'AAA', tradeValueRaw: 3e11, change5DPct: 1.0, priceVsMA20Pct: 2.0 },
+    { ticker: 'BBB', tradeValueRaw: 8e9, change5DPct: 4.0, priceVsMA20Pct: 0.5 },
+    { ticker: 'CCC', tradeValueRaw: 5e10, change5DPct: 2.5, priceVsMA20Pct: 1.2 },
+  ]
+  const order = (rs, regime) =>
+    [...rs].sort((x, y) => SCREEN.scoreForRegime(y, regime) - SCREEN.scoreForRegime(x, regime)).map((r) => r.ticker)
+  const scaled = rows.map((r) => ({ ...r, tradeValueRaw: r.tradeValueRaw * 1e-6 }))
+  for (const regime of scored) {
+    assert.deepEqual(
+      order(scaled, regime),
+      order(rows, regime),
+      regime + ': 단위를 백만 분의 1 로 바꾸자 정렬이 달라졌다 — log10 가중치가 상수 이동이 아니다',
+    )
+  }
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
