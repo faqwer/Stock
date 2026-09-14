@@ -118,7 +118,12 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
 바꾼 곳: 스키마(`0017`) · `resolveActiveStrategies` · build-plan 배정 · apply-plan 검증 4곳 ·
 데몬 일일손실 복수화 + 전략별 정지 게이트 · rollover 전략 보존 · GUI 편집 화면 ·
 **`ensureLocalSeed` 누락 키 병합**(최종 리뷰 차단 2건 대응).
-**`frontend/` 는 0줄**(미러가 배열을 push 하지 않아 웹은 배열을 못 본다 — 백로그 Z-1).
+⚠️ **이 서술은 `Z-1` 이전 상태다 (2026-09-13 `db77bb0` 로 닫혔다).** 미러가
+`settings.<regime>_strategy_keys` **배열 3컬럼을 push** 하고(`engine/mirror/map.mjs:374`)
+웹·GUI 가 그것을 읽는다(`frontend/src/lib/operatingRules.ts` · `gui/renderer` 전략 탭).
+⛔ **표시층이 옛 단수 키(`settings.<regime>_strategy_key`)를 다시 읽게 하지 마라** — 그 값은
+이제 DB `not null` FK 자리표시자일 뿐이고, 읽으면 **사용자가 고르지 않은 전략의 손절·비중이
+사실처럼 펴진다**(`G-Z9` 가 3트리 전역을 잰다).
 
 ### 4.4 지금 당장의 다음 액션
 
@@ -128,7 +133,9 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
   [`archive/WORK-2026-09-04-z2-premarket-seeding.md`](archive/WORK-2026-09-04-z2-premarket-seeding.md).
   `ensureLocalSeed` 가 `build-plan`·`core-monthly` 의 **pid 락 안쪽**에서 돈다.
   ⚠️ **`apply-plan` 에 넣으면 `G-N8b` 가 깨진다 — 재추론 금지.**
-- ④ 최종 리뷰 권고 중 `Z-3`·`Z-4`·`Z-5` 는 2026-09-09 `b615bb0` 로 닫혔다([아카이브](archive/WORK-2026-09-09-z345-backlog-cleanup.md)). **남은 것은 `Z-1`(표시 축)·`Z-6`(브리핑 재개 선결) 2건**이다(전부 차단 아님).
+- ④ 최종 리뷰 권고 중 `Z-3`·`Z-4`·`Z-5` 는 2026-09-09 `b615bb0` 로 닫혔고, **`Z-1` 도
+  2026-09-13 `db77bb0` 로 닫혔다**([아카이브](archive/WORK-2026-09-13-z1-multi-strategy-display.md) ·
+  갈라져 나온 `Z-8` 은 2026-09-14 `7ca7512`). **남은 것은 `Z-6`(브리핑 재개 선결) 하나**다(차단 아님).
 - ⚠️ **④ 가 남긴 규약 §4B** — 로컬 SSOT 의 *키 집합*을 바꾸는 스펙은 `ensureLocalSeed` 백필을
   같은 배정표에 함께 요구한다. 마이그레이션만으로는 **데몬에 도달하지 않는다**(미러 단방향).
 - ✅ **옛 `default-*` 3종은 ⑤ `S6` 이 지웠다 (2026-09-08 · `ca338ca`).** 끈 게 아니라
@@ -145,10 +152,10 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
 | 항목 | 상태 |
 |---|---|
 | **장전 브리핑 트랙 전체** | 보류 (2026-08-13 사용자 결정). `state/regime.json` 이 2026-08-07 에 멈춘 건 **의도된 상태**다 — 화면이 경고해도 브리핑을 돌려 고치지 않는다 |
-| **`live` 전환** | 미승인. 전환하려면 별도 스펙(F·H-2·UNTRACKED 소액 실측) |
+| **`live` 전환** | 미승인. 전환하려면 별도 스펙(F·H-2·UNTRACKED 소액 실측). **선결 과제에 남은 것은 후보 `F`(무감시 포지션 시간 제한) 하나** — 3층 주문 가드 4항목은 2026-09-14 `E-6` 이 전부 닫았다([`SystemDesign.md`](SystemDesign.md) §4.3) |
 | **Y-2** (③ 미완) | 월중 배율 축소 매도 미배선. 멱등 규약이 없어 개발자가 멈췄고 리뷰어가 옳다고 판정했다 — 기획자 확정 대상 |
 | **Y-6** (⚠️ 브리핑 재개 선결) | `capitalPlan.forcedRebalance` 가 팩터 스냅샷과 미대조 — LLM 경로가 열리면 임의 종목이 코어로 들어갈 수 있다 |
-| **Z-1** | 미러가 settings 배열을 push 하지 않는다 (표시 축 · 매매 무관) |
+| **AF** (⚠️ 브리핑 재개 선결) | `market-indicators.mjs:58` 이 **지수 API** 의 `acml_tr_pbmn` 을 `tradeValueKRW`(원 단위 가정) 이름으로 LLM 에 넘긴다 — 단위 미확인. ⛔ `E-7` 의 **순위 API** 실측(원)을 그대로 옮기지 마라 |
 
 ---
 
