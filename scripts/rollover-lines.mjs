@@ -15,6 +15,7 @@
  *   | 손실 0~-2%             | 손절 유지, 익절 국면값으로 재계산              |
  *   | 손실 -2% 이하          | 손절 유지, 1차 익절 낮춰 탈출 우선            |
  *   | 보유 5일 초과 & 수익 <2% | eodExit 플래그 설정 (익일 시초가 청산 예약)  |
+ *   | 손절선 무효(코어 제외)  | eodExit=UNARMED_STOPLOSS 예약 — 무감시 상한 1거래일 (후보 F) |
  *
  * 사용:
  *   node --env-file=.env scripts/rollover-lines.mjs [--dry-run] [--preview]
@@ -25,7 +26,7 @@
  *   --force    같은 날 재실행 금지를 푼다. 기본은 거부다 — 이 스크립트는 멱등이 아니라
  *              실행할 때마다 holdingDays가 +1이고, 그것이 익일 시초가 청산을 앞당긴다.
  *
- * 종료 코드: 0=정상 · 1=실패(저장 안 됨) · **2=저장됨 + 손절선 없는 포지션 경보**.
+ * 종료 코드: 0=정상 · 1=실패(저장 안 됨) · **2=저장됨 + 손절 감시 경보(예약 또는 잔여 무감시)**.
  * 2를 1과 뭉치면 호출부가 "실패"로 접고 사용자가 다시 눌러 holdingDays를 또 올린다.
  *
  * ⚠️ --dry-run은 2026-08-03에 의미가 바뀌었다. 이전에는 "저장 안 함"이었으나, 같은 플래그가
@@ -39,7 +40,7 @@ import { notifyKakaoBlock } from '../engine/notify/kakao.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
-import { isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
+import { isStopLossArmed, isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
 import {
   loadStrategies,
@@ -506,6 +507,32 @@ const rolled = positionsData.positions.map((p) => ({
   holdingDays: (p.holdingDays ?? 0) + 1,
 }))
 
+// ---------- 후보 F — 무감시 포지션의 지속 시간 상한 (최대 1거래일) ----------
+//
+// 손절선이 없는 포지션은 가격이 얼마가 되든 자동 손절되지 않는다. 데몬은 경보만 하고 멈추므로
+// (장중 임의 청산은 새 리스크다), 그대로 두면 무감시가 **무한정** 이어진다. 여기서 익일 시초가
+// 청산을 예약해 상한을 건다 — 새 매도 경로를 만드는 것이 아니라 기존 `eodExit: NEXT_OPEN`
+// 메커니즘을 그대로 쓴다.
+//
+// ⛔ `rollover()` 본문 안으로 옮기지 마라. 그 함수는 코어 조기 return·4분기·파생 사영을 가지고
+//    있어, 안쪽에 넣으면 어느 분기에서 심어야 하는지가 분기마다 갈린다. 여기는 **네 분기와 코어
+//    return 이 전부 끝난 뒤**라 판정 입력이 최종 상태 하나뿐이다.
+// ⛔ 코어는 제외한다 (③ §4.5). 코어 청산 경로는 셋으로 못 박혀 있고, 한 번 팔면 §7.3 게이트
+//    때문에 그 달 안에 되살 수 없으며 그 예산은 새틀라이트가 쓰지 못한다 — 오판정 1건의 대가가
+//    한 달치 코어 트랙이다. 무감시 코어는 데이터 드리프트가 아니라 `core-monthly` 진입 경로의
+//    회귀 신호이므로, 고칠 곳은 매도가 아니다. 아래 `unarmed` 경보(exit 2)로 계속 시끄럽게 남는다.
+// ⛔ 이미 `eodExit` 이 있으면 덮어쓰지 마라 — 사유가 바뀌면 사후 감사가 어긋난다.
+// ⚠️ `capitalBucket` 이 null·undefined 인 옛 포지션은 **대상이다**(② §6.2 새틀라이트 취급).
+// 멱등: 재실행 시 대상은 이미 `eodExit` 을 가져 제외된다. `holdingDays` 는 읽지도 쓰지도 않는다.
+// --preview 에서도 심는다(메모리에서만) — 미리보기는 "저장하면 무슨 일이 일어나는가" 를 보여야 한다.
+const reserved = []
+for (let i = 0; i < rolled.length; i++) {
+  const p = rolled[i]
+  if (p.eodExit || isStopLossArmed(p) || p.capitalBucket === 'core') continue
+  rolled[i] = { ...p, eodExit: { reason: 'UNARMED_STOPLOSS', scheduledAt: 'NEXT_OPEN' } }
+  reserved.push(rolled[i])
+}
+
 const summary = rolled.map((p) => ({
   ticker: p.ticker,
   name: p.name,
@@ -530,7 +557,8 @@ if (PREVIEW) {
 // 층 2가 손절선 설정을 건너뛴 포지션은 무감시로 남는다. 그대로 exit 0으로 끝내면
 // 원 결함("NaN 출력 후 ✅ 재배치 완료")과 같은 형태의 조용한 실패다 — 운영자도 자동화도
 // 성공으로 읽는다. eodExit이 예약된 포지션은 익일 시초가에 청산되므로 제외한다.
-const unarmed = rolled.filter((p) => !p.eodExit && !(Number.isFinite(p.stopLoss?.price) && p.stopLoss.price > 0))
+// 후보 F 이후 여기 남는 것은 **무감시 코어뿐**이다(위 예약 패스가 새틀라이트를 흡수한다).
+const unarmed = rolled.filter((p) => !p.eodExit && !isStopLossArmed(p))
 
 // 저장 (rolloverChanges 필드는 저장하지 않음 — 요약용)
 const cleaned = rolled.map(({ rolloverChanges, ...rest }) => rest)
@@ -546,16 +574,41 @@ console.log(
   `\n✅ ${cleaned.length}개 포지션 재배치 완료 → ${DRY_RUN ? '드라이런' : '실거래'}\n   ${POSITIONS_FILE}`,
 )
 
+// 후보 F — 예약 목록은 기존 무감시 경보와 같은 형식으로 찍는다(운영자가 한 눈에 비교한다).
+// PREVIEW 는 위에서 이미 exit 0 으로 나갔으므로 여기는 저장한 실행뿐이다 — 마커 가드와 같은 이유로
+// 미리보기가 그날의 카톡 1회를 먹으면 정작 저장하는 실행이 조용해진다.
+if (reserved.length) {
+  process.stderr.write(
+    `\n⏳ 손절선 미확정 ${reserved.length}건 — 익일 시초가 청산을 예약했다:\n` +
+      reserved.map((p) => `  - ${p.ticker} ${p.name ?? ''} (손절선: ${JSON.stringify(p.stopLoss ?? null)})\n`).join('') +
+      `→ 손절선을 확정하면 이 예약은 자동으로 무효가 된다(팔지 않는다). 그대로 두면 익일 시초가에 전량 매도한다.\n`,
+  )
+  await notifyKakaoBlock({
+    title: `손절선 미확정 ${reserved.length}건 — 익일 시초가 청산 예약`,
+    cause: reserved.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
+    guide:
+      '손절선을 확정하면 예약은 자동으로 무효가 된다(다시 비우면 예약이 되살아난다). ' +
+      '그대로 두면 익일 시초가에 전량 시장가 매도한다.',
+    marker: 'rollover-unarmed-exit',
+  })
+}
+
 if (unarmed.length) {
   process.stderr.write(
     `\n🚨 손절선 없이 남은 포지션 ${unarmed.length}건 — 이 종목들은 손절이 발동하지 않는다:\n` +
       unarmed.map((p) => `  - ${p.ticker} ${p.name ?? ''} (손절선: ${JSON.stringify(p.stopLoss ?? null)})\n`).join('') +
       `→ state/regime.json 파라미터를 확인하고 손절선을 직접 설정하거나 trade-strategist를 호출한다.\n` +
-      `  (재배치 자체는 저장됐다. 데몬도 기동 시 같은 종목을 경보한다.)\n`,
+      `  (재배치 자체는 저장됐다. 데몬도 기동 시 같은 종목을 경보한다.)\n` +
+      `  ⚠️ 코어는 시간 제한(익일 시초가 청산) 대상이 아니다 — 진입 경로(core-monthly)를 확인한다.\n`,
   )
+}
+
+if (reserved.length || unarmed.length) {
   // ★ **exit 1이 아니라 2다.** 1로 나가면 호출부(단계 2.5 S5의 GUI)가 "재배치 실패"로 접고,
   //   사용자는 저장이 안 된 줄 알고 **다시 누른다** — 그러면 위 멱등성 가드가 막아 주긴 하지만
   //   그 전에는 holdingDays가 또 올라갔다. "저장은 됐고 경보가 있다"는 세 번째 상태이므로
   //   코드도 세 번째 값이어야 한다. 0=정상 · 1=실패(저장 안 됨) · 2=저장됨+경보.
+  //   후보 F 로 **의미가 넓어졌다**: 2 = 저장됨 + 손절 감시 경보(㈎ 예약을 걸었다 ㈏ 무감시가
+  //   남았다=코어). 둘 다 "저장은 됐고 사람이 볼 것이 있다" 는 같은 상태다.
   process.exit(2)
 }

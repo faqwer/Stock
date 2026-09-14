@@ -17,7 +17,7 @@ import type { IpcError } from './useDaemon'
 /** `gui/main/rollover.ts`의 응답 계약. 스키마의 단일 출처는 그쪽이고 여기는 반영이다. */
 export interface RolloverResponse {
   ok: boolean
-  /** `alert` = 저장은 됐고 손절선 없는 포지션 경보가 있다(실패가 아니다). */
+  /** `alert` = 저장은 됐고 손절 감시 경보가 있다(익일 청산 예약 또는 잔여 무감시 · 실패가 아니다). */
   result: 'done' | 'alert' | 'failed' | 'busy' | 'blocked'
   at?: string
   dryRun?: boolean

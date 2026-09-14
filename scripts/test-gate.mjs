@@ -46,6 +46,7 @@ import {
 } from '../engine/executor.mjs'
 import {
   applyFillToHeldQty,
+  eodExitLabel,
   forgetHeldQty,
   initHeldQty,
   parseTickBudgetMs,
@@ -91,6 +92,7 @@ import { fetchSeries, PERIOD_PLAN, UNIVERSE_D_PLAN } from './fetch-candles.mjs'
 import {
   dailyLossExitSignals,
   evaluateEntry,
+  evaluateEodExit,
   evaluateHolding,
   isDailyLossBreached,
   isStopLossArmed,
@@ -10354,5 +10356,187 @@ check('G-E6i ★★ 원장 순수 함수 3종 — 키를 만들지 않고, 손�
   assert.equal(f.has('005930'), false, 'forgetHeldQty 가 키를 지우지 않았다')
 })
 
+
+// ===========================================================================
+// 후보 F — 무감시 포지션의 지속 시간 제한 (G-F1 ~ G-F6)
+//   docs/WORK-2026-09-14-f-unarmed-position-ttl.md §8
+//
+// 잠그는 것: 무감시 새틀라이트에 익일 시초가 청산이 **예약되고 저장된다** · 코어에는 예약하지
+// 않는다(팔면 그 달 재매수 불가) · 기존 `eodExit` 사유를 덮어쓰지 않는다 · 무장 포지션은
+// 건드리지 않는다 · 사유가 소멸하면(손절선 확정) 집행하지 않는다 · 그 가드가 다른 사유로
+// 새지 않는다(새면 LW 보유 상한 청산이 죽는다).
+//
+// ⚠️ **`--preview` 없이 돌린다.** 저장·exit 2 는 preview 에서 재현되지 않는다(preview 는 그 앞에서
+//    exit 0 으로 나간다). 그래서 카톡 경로가 실제로 열린다 — spawn env 에 카카오 키를 **빈 값**으로
+//    주고(미설정 → 네트워크 0), 임시 루트에 `strategies.json` 을 함께 깔아
+//    `loadStrategies()` 실패 카톡까지 막는다.
+// ===========================================================================
+
+console.log('\n후보 F — 무감시 포지션 TTL (G-F1~G-F6)')
+
+/** 무감시 픽스처 한 건. 손실 -1.43% 라 rollover 의 3번째 분기(익절만)에 떨어져 손절선이 비어 있는 채로 남는다. */
+const fPos = (over = {}) => ({
+  ticker: '005930',
+  name: '삼성전자',
+  market: 'KOSPI',
+  qty: 10,
+  avgPrice: 70_000,
+  lastPrice: 69_000,
+  holdingDays: 1,
+  takeProfit: [{ price: 74_200, pct: 6, sellPctOfPosition: 100 }],
+  ...over,
+})
+
+const runRolloverF = (positions) => {
+  const root = mkdtempSync(join(tmpdir(), 'rollover-f-'))
+  seedStrategiesFile(root)
+  writeFileSync(
+    join(root, 'state', 'regime.json'),
+    JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'UPTREND', params: upParams }),
+  )
+  writeFileSync(
+    join(root, 'state', 'positions.dryrun.json'),
+    JSON.stringify({ updatedAt: new Date().toISOString(), positions }),
+  )
+  try {
+    const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs'), '--dry-run'], {
+      env: {
+        ...process.env,
+        STOCK_ROOT: root,
+        // ⚠️ 비preview 실행은 알림 경로가 열려 있다. 빈 값이면 isConfigured() 가 false 라 네트워크 0.
+        KAKAO_REST_API_KEY: '',
+        KAKAO_REFRESH_TOKEN: '',
+      },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    const saved = JSON.parse(readFileSync(join(root, 'state', 'positions.dryrun.json'), 'utf8'))
+    return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, saved: saved.positions }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+check('G-F1 무감시 새틀라이트에 UNARMED_STOPLOSS 가 심기고 저장된다 · exit 2', () => {
+  const r = runRolloverF([fPos({ capitalBucket: 'satellite' })])
+  // ★ 저장 파일이 정본이다 — stdout 만 보면 "찍기만 하고 저장 안 함" 회귀를 놓친다.
+  assert.equal(r.saved.length, 1)
+  assert.equal(
+    r.saved[0].eodExit?.reason,
+    'UNARMED_STOPLOSS',
+    `예약이 저장되지 않았다: ${JSON.stringify(r.saved[0].eodExit)} / ${r.out}`,
+  )
+  assert.equal(r.saved[0].eodExit?.scheduledAt, 'NEXT_OPEN')
+  // 손절선을 지어내지 않는다 — F 는 시간을 제한하는 스펙이지 손절선을 만드는 스펙이 아니다.
+  assert.equal(isStopLossArmed(r.saved[0]), false, `F 가 손절선을 채웠다: ${JSON.stringify(r.saved[0].stopLoss)}`)
+  // 예약 패스는 `rolled[i]` 를 **새 객체로 교체**한다. 그 교체가 `cleaned = rolled.map(...)` 의
+  // `rolloverChanges` 제거보다 **뒤**로 가면 요약 전용 필드가 상태 파일에 굳는다(리뷰 권고 · 축 4).
+  assert.equal(
+    r.saved[0].rolloverChanges,
+    undefined,
+    `요약 전용 필드가 저장 파일에 샜다: ${JSON.stringify(r.saved[0].rolloverChanges)}`,
+  )
+  assert.equal(r.status, 2, `exit 2 여야 한다(저장됨 + 경보): ${r.status} / ${r.out}`)
+})
+
+check('G-F2 무감시 코어에는 예약하지 않는다 — 그래도 exit 2 로 경보한다', () => {
+  const r = runRolloverF([fPos({ capitalBucket: 'core', strategy_key: 'core-monthly-factor' })])
+  assert.equal(r.saved.length, 1)
+  assert.equal(
+    r.saved[0].eodExit,
+    undefined,
+    `코어에 청산이 예약됐다 — 팔면 그 달 재매수가 불가능하다: ${JSON.stringify(r.saved[0].eodExit)}`,
+  )
+  assert.equal(r.status, 2, `무감시 코어가 조용히 통과했다: ${r.status} / ${r.out}`)
+})
+
+check('G-F3 이미 있는 eodExit 사유를 덮어쓰지 않는다', () => {
+  const r = runRolloverF([
+    fPos({ capitalBucket: 'satellite', eodExit: { reason: 'STALE_POSITION', scheduledAt: 'NEXT_OPEN' } }),
+  ])
+  assert.equal(
+    r.saved[0].eodExit?.reason,
+    'STALE_POSITION',
+    `사유가 바뀌었다 — 사후 감사가 어긋난다: ${JSON.stringify(r.saved[0].eodExit)}`,
+  )
+  // 이미 예약된 포지션은 새 예약도 잔여 무감시도 아니다 → 경보 없음.
+  assert.equal(r.status, 0, `덮어쓰기가 일어나 예약 건수가 늘었다: ${r.status} / ${r.out}`)
+})
+
+check('G-F4 무장 포지션은 예약되지 않는다 · exit 0 (오탐 방지)', () => {
+  const r = runRolloverF([fPos({ capitalBucket: 'satellite', stopLoss: { price: 67_000, pct: -4 } })])
+  assert.equal(r.saved[0].eodExit, undefined, `무장 포지션이 청산 예약됐다: ${JSON.stringify(r.saved[0].eodExit)}`)
+  assert.equal(r.saved[0].stopLoss?.price, 67_000, '무장 포지션의 손절선이 바뀌었다')
+  assert.equal(r.status, 0, `정상인데 경보가 났다: ${r.status} / ${r.out}`)
+})
+
+check('G-F5 evaluateEodExit 사유 소멸 재검사 — 3방향 값 단언', () => {
+  const base = { ticker: '005930', qty: 10, avgPrice: 70_000 }
+  // ⓐ UNARMED_STOPLOSS + 손절선 확정 → 팔지 않는다(사용자의 교정 창이 가짜가 되면 안 된다)
+  assert.equal(
+    evaluateEodExit({ ...base, stopLoss: { price: 67_000, pct: -4 }, eodExit: { reason: 'UNARMED_STOPLOSS' } }),
+    null,
+    '손절선을 확정했는데 예약이 그대로 집행됐다',
+  )
+  // ⓑ UNARMED_STOPLOSS + 여전히 무감시 → 전량 시장가 청산
+  const b = evaluateEodExit({ ...base, stopLoss: null, eodExit: { reason: 'UNARMED_STOPLOSS' } })
+  assert.equal(b?.reason, REASON.EOD_LIQUIDATE, `매도 사유가 EOD_LIQUIDATE 가 아니다: ${JSON.stringify(b)}`)
+  assert.equal(b?.side, 'sell')
+  assert.equal(b?.qty, 10, '전량이 아니다')
+  assert.equal(b?.market, true, '시장가가 아니다')
+  // ⓒ 다른 사유 + 손절선 확정 → **그대로 집행된다**. 여기가 빨개지면 가드가 번진 것이고,
+  //    그러면 "손절선이 있으니 보유 상한을 무시한다" 가 되어 LW 익일 시가 청산이 죽는다.
+  const c = evaluateEodExit({ ...base, stopLoss: { price: 67_000, pct: -4 }, eodExit: { reason: 'STALE_POSITION' } })
+  assert.equal(c?.reason, REASON.EOD_LIQUIDATE, `가드가 STALE_POSITION 으로 번졌다: ${JSON.stringify(c)}`)
+  const d = evaluateEodExit({ ...base, stopLoss: { price: 67_000, pct: -4 }, eodExit: { reason: 'MAX_HOLDING_DAYS' } })
+  assert.equal(d?.reason, REASON.EOD_LIQUIDATE, `가드가 MAX_HOLDING_DAYS 로 번졌다: ${JSON.stringify(d)}`)
+})
+
+check('G-F6 드리프트 — 라벨은 있고 REASON 에는 새 값이 없다 · 리터럴이 세 곳에 산다', () => {
+  // ⓐ 라벨 값 단언. 모르는 값은 null 폴백이라 "라벨이 없어도 안전" 하지만, 사용자는 왜 팔렸는지 알아야 한다.
+  const label = eodExitLabel('UNARMED_STOPLOSS')
+  assert.equal(typeof label, 'string', `UNARMED_STOPLOSS 라벨이 없다: ${JSON.stringify(label)}`)
+  assert.ok(label.length > 0)
+  assert.equal(eodExitLabel('NOPE_UNKNOWN'), null, '모르는 사유의 폴백이 깨졌다')
+  // ⓑ 후보 AB 조항 — `reason` 은 발동 메커니즘 축이고 trades.jsonl 의 소급 규약을 가른다.
+  //    새로 생긴 문자열은 `eodExit.reason` 하위 사유이지 REASON 상수가 아니다.
+  const strayed = Object.values(REASON).filter((v) => /UNARMED/i.test(String(v)))
+  assert.deepEqual(strayed, [], `REASON 에 UNARMED 계열 값이 생겼다: ${strayed.join(',')}`)
+  const reasonSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'risk.mjs'), 'utf8')
+  const reasonBlock = reasonSrc.slice(
+    reasonSrc.indexOf('export const REASON'),
+    reasonSrc.indexOf('export function evaluateEodExit'),
+  )
+  assert.ok(reasonBlock.length > 100, 'REASON 블록을 찾지 못했다 — 게이트가 빈 문자열을 재고 있다')
+  assert.doesNotMatch(reasonBlock, /UNARMED/, 'REASON 상수 블록에 UNARMED 가 들어왔다')
+  // ⓒ 세 축(심는 곳·판정하는 곳·라벨)이 같은 리터럴을 쓴다. 하나가 사라지면 예약이 조용히 무의미해진다.
+  for (const [dir, file] of [
+    ['scripts', 'rollover-lines.mjs'],
+    ['engine', 'risk.mjs'],
+    ['engine', 'daemon.mjs'],
+  ]) {
+    const src = readFileSync(join(REPO_ROOT_PATH, dir, file), 'utf8')
+    assert.match(src, /'UNARMED_STOPLOSS'/, `${dir}/${file} 에 UNARMED_STOPLOSS 리터럴이 없다`)
+  }
+})
+
+check('G-F7 순서 의존 — rollover 4분기가 먼저 무장시키면 예약하지 않는다', () => {
+  // ★ **예약 패스의 위치가 규칙의 일부다.** `rollover()` 4분기 **뒤**여야 한다.
+  //   앞·안쪽으로 옮기면 "그 분기가 손절선을 부여할 수 있었던" 포지션까지 청산 예약이 되어,
+  //   살릴 수 있는 포지션을 익일 시가에 전량 시장가로 판다. G-F1~F6 은 전부 **손실** 픽스처라
+  //   이 회귀를 **초록인 채로 통과시킨다** — 수익 픽스처가 있어야 잠긴다(리뷰 권고 · 축 1).
+  const r = runRolloverF([fPos({ capitalBucket: 'satellite', lastPrice: 71_000 })])
+  assert.equal(
+    isStopLossArmed(r.saved[0]),
+    true,
+    `4분기가 손절선을 부여하지 못했다 — 픽스처 전제가 깨졌다: ${JSON.stringify(r.saved[0].stopLoss)} / ${r.out}`,
+  )
+  assert.equal(
+    r.saved[0].eodExit,
+    undefined,
+    `무장 가능한 포지션에 청산이 예약됐다 — 예약 패스가 4분기보다 앞에 있다: ${JSON.stringify(r.saved[0].eodExit)}`,
+  )
+  assert.equal(r.status, 0, `정상 무장인데 경보가 났다: ${r.status} / ${r.out}`)
+})
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

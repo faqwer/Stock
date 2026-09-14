@@ -42,7 +42,7 @@ const ROLLOVER_TIMEOUT_MS = 60_000
  */
 const OUTPUT_LINES = 60
 
-/** 0=정상 · 1=실패(저장 안 됨) · 2=저장됨 + 손절선 없는 포지션 경보(스크립트 헤더 참조). */
+/** 0=정상 · 1=실패(저장 안 됨) · 2=저장됨 + 손절 감시 경보(예약 또는 잔여 무감시 · 스크립트 헤더 참조). */
 const EXIT_SAVED_WITH_ALERT = 2
 
 export type RolloverResult = 'done' | 'alert' | 'failed' | 'busy' | 'blocked'

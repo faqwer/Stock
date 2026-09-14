@@ -44,6 +44,14 @@ export const REASON = Object.freeze({
 export function evaluateEodExit(position) {
   if (!position?.eodExit) return null
   if (!(position.qty > 0)) return null
+  // 후보 F — 사유 소멸 재검사. `UNARMED_STOPLOSS` 예약의 근거는 "손절 감시가 없다" 하나뿐이라,
+  // 경보를 받은 사용자가 저녁에 손절선을 확정했으면 근거가 사라진 것이다. 그래도 팔면 교정 창이
+  // 가짜가 된다. 필드는 지우지 않는다 — 데몬의 상태 변경 0이고, 손절선을 다시 비우면 서 있는
+  // 예약이 그대로 발동해 시간 상한이 유지된다.
+  // ⛔ 다른 `reason` 으로 번지게 하지 마라. `STOP_BELOW_CLOSE`·`STALE_POSITION`·`MAX_HOLDING_DAYS`
+  //    는 arming 과 무관한 축이고, 새면 "손절선이 있으니 보유 상한을 무시한다" 가 되어 LW 의
+  //    익일 시가 청산이 죽는다.
+  if (position.eodExit.reason === 'UNARMED_STOPLOSS' && isStopLossArmed(position)) return null
   return sell(position, position.qty, true, REASON.EOD_LIQUIDATE)
 }
 

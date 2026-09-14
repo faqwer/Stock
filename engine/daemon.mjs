@@ -1340,8 +1340,11 @@ function noteSellFailure(ticker) {
  * 계산해 `null`로 저장하면 이 상태가 된다(S-2에서 실제 재현). 운영규칙 2가 "손절 우선"인데
  * 손절 자체가 없는 것이므로, 감시 구멍을 조용히 두지 않는다.
  *
- * 틱마다 쏘면 알림이 마비되므로 종목당 1회만. 자동 청산은 하지 않는다 — 손절선을 모르는
- * 상태에서 임의 청산은 새 리스크다. 사용자가 판단하도록 알리는 데서 멈춘다(§2.3).
+ * 틱마다 쏘면 알림이 마비되므로 종목당 1회만. **데몬은** 자동 청산하지 않는다 — 손절선을 모르는
+ * 상태에서 장중에 임의 청산하는 것은 새 리스크다. 사용자가 판단하도록 알리는 데서 멈춘다(§2.3).
+ * 다만 **무한정 방치되지도 않는다**: 무감시 지속 시간의 상한(최대 1거래일)은 장후 재배치가
+ * `eodExit: UNARMED_STOPLOSS` 예약으로 건다(후보 F · §6.4). 코어는 그 대상이 아니라
+ * 이 경보를 계속 받는다.
  */
 function warnIfStopLossUnarmed(position) {
   if (isStopLossArmed(position)) return
@@ -1568,12 +1571,14 @@ function findName(positionsData, ticker) {
 }
 
 /** eodExit 하위 사유별 카톡 라벨 (스펙 §1.4). 미지정 코드는 기본 EOD 라벨을 쓴다. */
-function eodExitLabel(reason) {
+export function eodExitLabel(reason) {
   if (reason === 'STOP_BELOW_CLOSE') return '🔴 장전 손절선 하회 청산'
   if (reason === 'STALE_POSITION') return '🔴 보유 장기화 청산'
   // ⑤ S5 §6.6 — LW 원전(익일 시가 청산). 모르는 값이면 일반 문구로 폴백하므로 없어도 안전하지만,
   //   사용자가 '왜 팔렸나' 를 알아야 해서 라벨을 준다. 매매 경로는 기존 eodExit 그대로다.
   if (reason === 'MAX_HOLDING_DAYS') return '🔵 보유 상한 도달 청산'
+  // 후보 F — 장후 재배치가 무감시 포지션에 건 시간 상한(최대 1거래일). 발동 메커니즘만 말한다.
+  if (reason === 'UNARMED_STOPLOSS') return '🔴 손절선 미확정 청산'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
 }
 
