@@ -352,6 +352,13 @@ console.log('\n[5] rest.mjs — 스텁 서버 상대 왕복')
 
 const seen = []
 let mode = 'ok'
+/**
+ * `PATCH /rest/v1/settings` 가 `return=representation` 으로 돌려줄 행. **0행 = id=1 행이
+ * 없는 설치**(폴백 경로 검증용). 기본은 1행 — 정상 프로젝트의 모습이다.
+ */
+let settingsPatchRows = [{ id: 1 }]
+/** settings PATCH 응답 코드. 200 이 아니면 그 코드로 실패시킨다(일시/영구 경계 검증). */
+let settingsPatchStatus = 200
 // 방금 만든 테이블이 PostgREST 캐시에 아직 없는 상태를 N회 재현한다 ([10] 캔들 push 재시도).
 let candleCacheMiss = 0
 let selftestVersion = 0
@@ -483,6 +490,31 @@ const server = createServer((req, res) => {
       }
       res.writeHead(204)
       return res.end()
+    }
+    // ★★ 0017 의 `settings_strategy_keys_fk` BEFORE INSERT 트리거를 흉내낸다 (2026-09-13 §13).
+    //    `POST ...?on_conflict=id` 는 `INSERT ... ON CONFLICT` 이고 Postgres 는 **충돌 판정보다
+    //    먼저** 이 트리거를 돌린다 — NEW 는 제안된 INSERT 튜플이라, 배열 컬럼이 payload 에서
+    //    빠져 있으면 default 가 없어 `NULL` 이고 `foreach ... in array NULL` 이 22004 로 던진다.
+    //    **이 응답이 없으면 게이트가 초록인 채로 실물이 죽는다** — 실제로 그렇게 441건이 지나갔다.
+    if (req.method === 'POST' && req.url.startsWith('/rest/v1/settings')) {
+      const rows = (() => { try { return JSON.parse(body) } catch { return [] } })()
+      const nullArray = rows.some((r) =>
+        ['uptrend', 'sideways', 'correction'].some((p) => !(`${p}_strategy_keys` in r)))
+      if (nullArray) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"22004","message":"FOREACH expression must not be null"}')
+      }
+    }
+    // settings 는 PATCH 로 나간다 (2026-09-13 §13). PostgREST 는 representation 으로
+    // **갱신된 행 배열**을 돌려주고, 미러는 그 길이로 "행이 존재하는가" 를 판정한다.
+    if (req.method === 'PATCH' && req.url.startsWith('/rest/v1/settings')) {
+      // 일시(5xx) / 영구(4xx) 경계를 재기 위한 강제 오류. 200 이면 정상 응답이다.
+      if (settingsPatchStatus !== 200) {
+        res.writeHead(settingsPatchStatus, { 'content-type': 'application/json' })
+        return res.end('{"message":"stub 강제 오류"}')
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify(settingsPatchRows))
     }
     if (req.url.startsWith('/rest/v1/schema_version')) {
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -654,6 +686,129 @@ const ordersBefore = reqs('POST', 'orders').length
 await new Promise((r) => setTimeout(r, 1600))
 eq('★ 새 줄이 없으면 재전송하지 않는다', reqs('POST', 'orders').length, ordersBefore)
 
+// ── ★★ settings 는 PATCH 로 나간다 (2026-09-13 실측 22004 · §13) ────────────
+// 재현 조건 그대로: ⑤ 시딩이 `default-*` 참조를 지워 **배열 3개가 전부 빈 배열**이고,
+// `Z-1` 가드가 세 배열 컬럼을 생략한 payload. 이 payload 를 POST-upsert 로 보내면
+// `INSERT ... ON CONFLICT` 의 BEFORE INSERT 트리거가 NULL 배열을 만나 22004 로 던지고,
+// settings 는 drain 맨 앞이라 그 아래가 세션 내내 0건이 된다.
+//
+// ⚠️ **`settingsRow` 의 반환값만 재는 것으로는 이 결함이 안 잡힌다** — 게이트 441건이
+//    전부 초록인 채로 실물에서 터졌다. 여기서는 **가로챈 요청 객체**로 잰다.
+const SETTINGS_BASE = {
+  id: 1,
+  uptrend_strategy_key: 'turtle-20d-breakout',
+  sideways_strategy_key: 'rsi2-pullback',
+  correction_strategy_key: 'bollinger-lower-reversion',
+  uptrend_max_positions: 5,
+  sideways_max_positions: 3,
+  correction_max_positions: 2,
+  core_pct: 0,
+  satellite_pct: 0,
+  // ★ 리포 실측 상태 — 채우지 마라. 이 빈 배열이 재현 조건이다.
+  uptrend_strategy_keys: [],
+  sideways_strategy_keys: [],
+  correction_strategy_keys: [],
+}
+const SETTINGS_FULL = {
+  ...SETTINGS_BASE,
+  uptrend_strategy_keys: ['turtle-20d-breakout'],
+  sideways_strategy_keys: ['rsi2-pullback'],
+  correction_strategy_keys: ['bollinger-lower-reversion'],
+}
+const settingsReqs = () => since().filter((s) => s.url.startsWith('/rest/v1/settings'))
+
+// 전제 확인 — 스텁은 로컬 최신 스키마(v17 이상)를 보고하므로 배열 축이 살아 있다.
+ok('전제: 스텁 프로젝트가 v17 이상이다 (배열 컬럼 축이 있다)', LATEST >= 17, `v${LATEST}`)
+ok('전제: 배열이 빈 payload 는 세 배열 컬럼이 생략된다 (Z-1 가드)',
+  ['uptrend', 'sideways', 'correction'].every(
+    (p) => !(`${p}_strategy_keys` in map.settingsRow(SETTINGS_BASE, LATEST, SEED_STRATEGIES))))
+
+mirror.markSettings(SETTINGS_BASE, SEED_STRATEGIES)
+ok('settings 가 올라간다', await waitFor(() => settingsReqs().length > 0))
+const firstSettings = settingsReqs()[0]
+// ⓐ
+eq('★★ settings 슬롯은 PATCH 로 나간다 (upsert 면 22004 로 드레인이 멈춘다)',
+  [firstSettings.method, firstSettings.url], ['PATCH', '/rest/v1/settings?id=eq.1'])
+// ⓑ
+eq('★★ 배열이 생략된 payload 에서 POST 가 나가지 않는다 (22004 의 직접 원인 축)',
+  settingsReqs().filter((s) => s.method === 'POST').length, 0)
+ok('★ 생략된 배열 컬럼은 본문에도 없다 (DB 의 옛 배열이 그대로 산다)',
+  !/strategy_keys/.test(firstSettings.body), firstSettings.body.slice(0, 200))
+ok('PATCH 본문에 id 가 실린다 (폴백 INSERT 가 그 값을 필요로 한다 · filter 와 같은 값이라 무동작)',
+  JSON.parse(firstSettings.body).id === 1)
+
+// ⓒ — PATCH 0행 + 생략 payload. **던지지 않고 아래 슬롯이 진행한다.**
+//     이 결함의 진짜 피해가 거기다: settings 하나가 positions·orders·fills 를 볼모로 잡았다.
+settingsPatchRows = []
+const posBefore = reqs('POST', 'positions').length
+const settingsBefore = settingsReqs().length
+mirror.markSettings(SETTINGS_BASE, SEED_STRATEGIES)
+mirror.markPositions({ updatedAt: '2026-08-10T03:00:00.000Z', positions: [POS.positions[0]] })
+ok('★★ settings PATCH 가 0행이어도 그 아래 positions 가 올라간다 (드레인이 멈추지 않는다)',
+  await waitFor(() => reqs('POST', 'positions').length > posBefore),
+  `positions POST ${posBefore} → ${reqs('POST', 'positions').length}`)
+eq('★★ 0행 + 생략 payload 는 INSERT 를 시도하지 않는다 (만들 수 없는 행이다)',
+  settingsReqs().slice(settingsBefore).filter((s) => s.method === 'POST').length, 0)
+ok('★ 실패 스트릭이 오르지 않는다 (예외로 새지 않았다)', mirror.mirrorStatus().failStreak === 0)
+
+// ⓓ — PATCH 0행 + 완전 payload → upsert 폴백 1회. 이때는 NULL 이 될 배열이 없어 INSERT 가 안전하다.
+const settingsBefore2 = settingsReqs().length
+mirror.markSettings(SETTINGS_FULL, SEED_STRATEGIES)
+ok('★★ 0행 + 완전 payload 는 upsert 로 1회 폴백한다 (행이 사라진 설치의 복구 경로)',
+  await waitFor(() => settingsReqs().slice(settingsBefore2).some((s) => s.method === 'POST')))
+const fallback = settingsReqs().slice(settingsBefore2)
+eq('폴백은 PATCH → POST 순서 · POST 는 1건', [
+  fallback.filter((s) => s.method === 'PATCH').length,
+  fallback.filter((s) => s.method === 'POST').length,
+], [1, 1])
+ok('폴백 POST 는 on_conflict=id upsert 다', fallback.at(-1).url.includes('on_conflict=id'))
+settingsPatchRows = [{ id: 1 }]
+
+// ⓔ — DB 계약 회귀 가드. `settings` 에 **not null 인데 default 가 없는** 컬럼이 하나라도
+//     있으면 INSERT 튜플을 만들 수 없는 payload 가 존재할 수 있다 → POST-upsert 는 기본
+//     경로가 될 수 없다. 다음에 같은 유형의 컬럼이 생겨도 이 축이 잡는다.
+{
+  const notNull = new Set()
+  const hasDefault = new Set()
+  const noteClause = (col, rest) => {
+    if (/\bnot\s+null\b/i.test(rest)) notNull.add(col)
+    if (/\bdefault\b/i.test(rest)) hasDefault.add(col)
+  }
+  for (const m of schema.loadMigrations()) {
+    const sql = m.sql.replace(/--[^\n]*/g, '')
+    for (const stmt of sql.split(';')) {
+      if (!/public\.settings/i.test(stmt)) continue
+      if (/create\s+table[\s\S]*?public\.settings/i.test(stmt)) {
+        const body = stmt.slice(stmt.indexOf('(') + 1, stmt.lastIndexOf(')'))
+        for (const clause of body.split(',')) {
+          const mm = clause.match(/^\s*([a-z_][a-z0-9_]*)\s+(.+)$/is)
+          if (mm && !/^(constraint|primary|check|unique|foreign)$/i.test(mm[1])) noteClause(mm[1], mm[2])
+        }
+        continue
+      }
+      if (!/alter\s+table[\s\S]*?public\.settings/i.test(stmt)) continue
+      for (const clause of stmt.split(',')) {
+        const add = clause.match(/add\s+column\s+(?:if\s+not\s+exists\s+)?([a-z_][a-z0-9_]*)\s+(.+)$/is)
+        if (add) noteClause(add[1], add[2])
+        const sn = clause.match(/alter\s+column\s+([a-z_][a-z0-9_]*)\s+set\s+not\s+null/is)
+        if (sn) notNull.add(sn[1])
+        const sd = clause.match(/alter\s+column\s+([a-z_][a-z0-9_]*)\s+set\s+default/is)
+        if (sd) hasDefault.add(sd[1])
+        const dr = clause.match(/drop\s+column\s+(?:if\s+exists\s+)?([a-z_][a-z0-9_]*)/is)
+        if (dr) { notNull.delete(dr[1]); hasDefault.delete(dr[1]) }
+      }
+    }
+  }
+  const naked = [...notNull].filter((c) => !hasDefault.has(c)).sort()
+  // 0017 절차 3 이 배열에 default 를 일부러 안 줬고(⛔ 주지 마라), 0006 의 단수 키도 같은 부류다.
+  ok('★ 마이그레이션에서 settings 의 "not null · default 없음" 컬럼을 실제로 뽑았다',
+    naked.includes('uptrend_strategy_keys') && naked.includes('uptrend_strategy_key'),
+    naked.join(', '))
+  ok('★★ 그런 컬럼이 있는 한 settings 는 POST-upsert 를 기본 경로로 쓰지 않는다 (DB 계약 회귀 가드)',
+    naked.length === 0 || settingsReqs()[0].method === 'PATCH',
+    `naked=[${naked.join(', ')}] 첫 요청=${settingsReqs()[0]?.method}`)
+}
+
 // ── 실패 격리: 슬롯을 비우지 않고 다음 주기에 재시도한다.
 mode = 'fail'
 mirror.markRegime({ asOfDate: '2026-08-10', regime: 'UPTREND', confidence: 0.7 })
@@ -665,6 +820,42 @@ const afterRecover = reqs('POST', 'regime').length
 await new Promise((r) => setTimeout(r, 1600))
 eq('★ 복구 후 재전송이 멈춘다 (슬롯이 비워졌다)', reqs('POST', 'regime').length, afterRecover)
 eq('실패 스트릭이 리셋된다', mirror.mirrorStatus().failStreak, 0)
+
+// ── settings push 의 일시/영구 경계 (§13).
+//    ⚠️ **이 블록을 위의 실패 격리 앞으로 옮기지 마라** — `mode='fail'` 은 모든 요청에 500 을
+//    주고 하트비트가 드레인 맨 앞이라(주기 5초), 앞에 초 단위 대기를 끼우면 하트비트가 먼저
+//    던져 `regime` 재시도 단언이 영영 성립하지 않는다(실제로 그렇게 한 번 깨졌다).
+//
+// ⓕ — **영구 오류(4xx)만 삼킨다.** 제약 위반은 재시도해도 영구히 같은 결과라 슬롯을 붙들지
+//     않는다. 대신 daemon_logs 에 한 건 남긴다 — `[mirror]` 접두사 로그는 원격 push 대상이
+//     아니라(daemon.mjs), 안 남기면 표시 축이 로컬 콘솔에서만 죽고 웹은 옛 값을 사실처럼 편다.
+settingsPatchStatus = 400
+const posBefore2 = reqs('POST', 'positions').length
+const logsBefore = reqs('POST', 'daemon_logs').length
+mirror.markSettings(SETTINGS_FULL, SEED_STRATEGIES)
+mirror.markPositions({ updatedAt: '2026-08-10T03:05:00.000Z', positions: [POS.positions[0]] })
+ok('★★ settings 4xx 는 삼킨다 — 그 아래 positions 가 올라간다',
+  await waitFor(() => reqs('POST', 'positions').length > posBefore2),
+  `positions POST ${posBefore2} → ${reqs('POST', 'positions').length}`)
+ok('★ 4xx 는 실패 스트릭을 올리지 않는다 (예외로 새지 않았다)', mirror.mirrorStatus().failStreak === 0)
+ok('★★ 4xx 는 daemon_logs 에 남는다 (mlog 는 원격에 안 간다 — 조용히 죽지 않게)',
+  await waitFor(() => reqs('POST', 'daemon_logs')
+    .slice(logsBefore).some((r) => /settings push 실패/.test(r.body))))
+
+// ⓖ — **일시 오류(5xx·네트워크·타임아웃)는 다시 던진다.** 삼키면 한 번의 blip 이 웹의 운용
+//     원칙을 **다음 부팅까지** 옛 값에 묶고(`markSettings` 는 부팅당 1회다) `mirrorStatus()` 는
+//     그동안 정상으로 보고한다. 던져서 잃는 것은 없다 — 그 상황이면 아래 슬롯도 같이 실패한다.
+settingsPatchStatus = 500
+mirror.markSettings(SETTINGS_FULL, SEED_STRATEGIES)
+ok('★★ settings 5xx 는 실패 스트릭에 잡힌다 (일시 오류를 삼키지 않는다)',
+  await waitFor(() => mirror.mirrorStatus().failStreak > 0),
+  `failStreak=${mirror.mirrorStatus().failStreak}`)
+settingsPatchStatus = 200
+const nBeforeRecover = settingsReqs().length
+ok('★★ 복구되면 markSettings 없이도 같은 settings 가 다시 나간다 (슬롯을 안 비웠다)',
+  await waitFor(() => settingsReqs().length > nBeforeRecover))
+ok('★ 복구 후 실패 스트릭이 0 으로 돌아온다',
+  await waitFor(() => mirror.mirrorStatus().failStreak === 0))
 
 // ── 로그 큐 (§8.3)
 mirror.markLog('error', 'daemon', '🚨 손절 감시 없음')

@@ -135,6 +135,15 @@
   border-color: var(--tone-caution-border);
 }
 
+/* 국면 동시보유 상한 (`Z-8`) — 국면당 1회. 전략 정원(행 단위 값)과 **축이 다르므로**
+   파라미터 그리드 안이 아니라 머리 바로 아래 한 줄로 둔다. */
+.regimeCap {
+  margin-bottom: 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
 /* 파라미터 그리드 — 좁으면 2열, 넓어지면 자동으로 늘어난다. */
 .params {
   display: grid;

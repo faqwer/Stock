@@ -86,6 +86,10 @@ const SETTINGS = {
   uptrend_strategy_keys: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'],
   sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'],
   correction_strategy_keys: ['rsi2-pullback'],
+  // `Z-8` — 국면 **동시보유 상한**(0017 컬럼 · 미러가 v17+ 에서 push). 전략 정원과 다른 축이다.
+  uptrend_max_positions: 5,
+  sideways_max_positions: 3,
+  correction_max_positions: 2,
   updated_at: '2026-08-24T00:00:00Z',
 }
 const LIST = [
@@ -311,6 +315,88 @@ check('F take_profit_2_pct = null 이 0 으로 접히지 않는다', () => {
   const list = LIST.map((s) => (s.strategy_key === 'turtle-20d-breakout' ? { ...s, take_profit_2_pct: null } : s))
   const rows = of(run(SETTINGS, list, null, false), 'UPTREND')
   assert.equal(rows[0].body.strategy.take_profit_2_pct, null)
+})
+
+// ---------------------------------------------------------------------------
+// G. `Z-8` — 국면 동시보유 상한(`settings.<regime>_max_positions`).
+//
+// 전략 정원(`strategy.max_positions`)과 **다른 축이다.** 정원은 후보를 전략에 배정할 때의
+// 몫이고, 이쪽이 데몬의 진입을 실제로 막는 값이다(피제수는 계좌 전체 보유 수 · 코어 포함).
+// ---------------------------------------------------------------------------
+check('G1 ★★ 국면 상한이 그 국면의 모든 행에 실린다 (행마다 다른 값이 아니다)', () => {
+  const rows = run(SETTINGS, LIST, null, false)
+  assert.deepEqual(of(rows, 'UPTREND').map((r) => r.regimeCap), [5, 5, 5])
+  assert.deepEqual(of(rows, 'SIDEWAYS').map((r) => r.regimeCap), [3, 3])
+  assert.deepEqual(of(rows, 'CORRECTION').map((r) => r.regimeCap), [2])
+})
+
+check('G2 DOWNTREND 행은 regimeCap 이 null 이다 (그 국면에는 컬럼 자체가 없다)', () => {
+  const rows = run(SETTINGS, LIST, null, false)
+  assert.equal(of(rows, 'DOWNTREND')[0].regimeCap, null)
+})
+
+check('G3 ★★ 손상·부재는 null 이다 — 기본값(5/3/2)으로 대체하지 않는다', () => {
+  // ⛔ 여기서 대체값을 넣으면 **사용자가 넣지 않은 숫자를 화면이 사실처럼 말한다.**
+  //    미러도 같은 축에서 손상 컬럼을 생략한다(`G-Z10`) — 값이 화면에 안 오는 것이 정상 경로다.
+  for (const bad of ['5', 3.5, -1, NaN, null, true, [], {}, undefined]) {
+    const rows = of(run({ ...SETTINGS, correction_max_positions: bad }, LIST, null, false), 'CORRECTION')
+    assert.equal(rows[0].regimeCap, null, `${JSON.stringify(bad)} 가 null 로 접히지 않았다`)
+  }
+  // 필드 자체가 없는 행(0017 미적용 DB · 미러가 컬럼을 생략한 경우)
+  const { correction_max_positions: _drop, ...noField } = SETTINGS
+  assert.equal(of(run(noField, LIST, null, false), 'CORRECTION')[0].regimeCap, null)
+  // settings 자체가 없으면 전 행 null
+  assert.ok(run(null, LIST, null, false).every((r) => r.regimeCap === null))
+})
+
+check('G4 ★★ 0 은 유효값이다 — falsy 로 떨구지 않는다 (그 국면 신규 진입 정지)', () => {
+  const rows = of(run({ ...SETTINGS, uptrend_max_positions: 0 }, LIST, null, false), 'UPTREND')
+  assert.deepEqual(rows.map((r) => r.regimeCap), [0, 0, 0])
+})
+
+check('G5 ★★ isRegimeHead 는 국면당 정확히 1건이고 그 국면의 첫 행이다', () => {
+  // 같은 값을 3행에 반복하면 그것이 다시 *행 단위 숫자*로 읽힌다 — `Z-8` 이 없애는 오독이다.
+  // `unmapped`·`no-entry` 행도 그 국면의 첫 행이면 true 다.
+  const rows = run({ ...SETTINGS, correction_strategy_keys: [] }, LIST, null, false)
+  for (const regime of ['UPTREND', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND']) {
+    const flags = of(rows, regime).map((r) => r.isRegimeHead)
+    assert.equal(flags.filter(Boolean).length, 1, `${regime} 의 head 가 ${flags.filter(Boolean).length}건이다`)
+    assert.equal(flags[0], true, `${regime} 의 첫 행이 head 가 아니다`)
+  }
+  assert.equal(of(rows, 'CORRECTION')[0].body.kind, 'unmapped', '픽스처 전제 무효 — unmapped 행이어야 한다')
+  assert.equal(of(rows, 'DOWNTREND')[0].body.kind, 'no-entry', '픽스처 전제 무효 — no-entry 행이어야 한다')
+})
+
+check('G6 ★ 두 카드가 상한 줄을 isRegimeHead 게이트 아래에서만 그린다 (문구는 두 트리 동일)', () => {
+  // 문구·게이트 축은 순수 함수가 아니라 **카드**에 있다(C4b 와 같은 이유).
+  // ⚠️ 앵커는 **JSX 조건식**이다 — 문자열 `'국면 동시보유 상한'` 으로 잡으면 각주 문장이
+  //    먼저 히트해 게이트에 닿지 못한 채 단언이 초록으로 죽는다(`Z-1` 이 이 유형으로 값을 치렀다).
+  const CAP_TITLE = '이 국면일 때 계좌 전체 보유 종목 수가 이 값에 도달하면 신규 진입이 멈춥니다 (코어 포함)'
+  const seen = []
+  for (const rel of [
+    'frontend/src/components/OperatingRulesCard.tsx',
+    'gui/renderer/src/shared/components/OperatingRulesCard.tsx',
+  ]) {
+    const src = readFileSync(join(ROOT, rel), 'utf8')
+    const at = src.indexOf('row.isRegimeHead')
+    assert.ok(at > 0, `${rel}: 상한 줄의 isRegimeHead 게이트를 찾지 못했다`)
+    // `regimeCap != null` 까지 함께 봐야 한다 — 없으면 0017 미적용 DB 에서 빈 줄이 뜬다.
+    assert.match(
+      src.slice(at, at + 60),
+      /row\.isRegimeHead && row\.regimeCap != null/,
+      `${rel}: 상한 줄이 regimeCap null 검사를 함께 하지 않는다`,
+    )
+    const block = src.slice(at, at + 500)
+    assert.ok(
+      block.includes('국면 동시보유 상한 {row.regimeCap}종목'),
+      `${rel}: 상한 본문이 게이트 안에 없다`,
+    )
+    const title = /title="([^"]*)"/.exec(block)
+    assert.ok(title, `${rel}: 상한 줄에 title 이 없다`)
+    seen.push(title[1])
+  }
+  assert.equal(seen[0], CAP_TITLE, `웹 카드의 상한 title 이 스펙 문구와 다르다: ${seen[0]}`)
+  assert.equal(seen[1], seen[0], `두 트리의 상한 title 이 갈라졌다: ${seen[1]}`)
 })
 
 console.log(`\n전건 통과 — ${n}건 (웹 ↔ GUI 동형 포함)`)

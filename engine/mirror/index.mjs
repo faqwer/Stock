@@ -18,6 +18,7 @@ import { DAEMON_VERSION } from '../version.mjs'
 import {
   dailyRiskRow,
   heartbeatRow,
+  MULTI_STRATEGY_SCHEMA_VERSION,
   positionRows,
   regimeRow,
   settingsRow,
@@ -346,6 +347,76 @@ async function run() {
   }
 }
 
+/** 0017 이 `not null` 로 만들었지만 **default 를 주지 않은** 컬럼 (그 파일 절차 3 주석). */
+const NAKED_NOT_NULL_SETTINGS_COLS = [
+  'uptrend_strategy_keys',
+  'sideways_strategy_keys',
+  'correction_strategy_keys',
+]
+
+/**
+ * settings 단일 행 push. **upsert 가 아니라 PATCH 다** (2026-09-13 실측 결함).
+ *
+ * ⛔ **`upsert(cfg, 'settings', ...)` 로 되돌리지 마라.** `POST ...?on_conflict=id` 는
+ *    `INSERT ... ON CONFLICT` 이고, Postgres 는 **BEFORE INSERT 트리거를 충돌 판정보다 먼저**
+ *    돌린다. 그때 NEW 는 *제안된 INSERT 튜플*이라 `settingsRow` 가 생략한 배열 컬럼이 `NULL`
+ *    이고(0017 이 배열에 default 를 일부러 안 줬다), `settings_strategy_keys_fk` 의
+ *    `foreach k in array new.<...>_strategy_keys` 가 **22004 (FOREACH expression must not be
+ *    null)** 로 던진다. 실측: `state/settings.json` 의 배열이 ⑤ 시딩으로 비어 `Z-1` 가드가 세
+ *    컬럼을 생략한 상태에서 HTTP 400 → settings 는 drain **맨 앞**이라 그 아래
+ *    positions·watchlist·regime·daily_risk·trades 가 세션 내내 0건이었다(하트비트는 이미
+ *    나간 뒤라 웹·감시자는 초록). **`Z-1` 의 "안 보내면 안 던진다" 는 upsert 경로에서 거짓이었다.**
+ *
+ * PATCH 는 INSERT 튜플을 만들지 않으므로 트리거가 **기존 행의 배열 값**을 본다 — 컬럼 단위
+ * 생략이 비로소 실제로 동작한다. 행은 항상 있다(`0006:119` 가 id=1 을 심고 `ensureSchema` 가
+ * `schedule()` 보다 먼저 돈다).
+ *
+ * `id` 는 본문에 그대로 둔다 — filter 와 같은 값이라 PATCH 에서는 무동작이고, 아래 폴백
+ * INSERT 는 그 값을 **필요로 한다**(`settingsRow` 반환을 두 경로가 공유한다).
+ */
+async function pushSettings(cfg, row) {
+  // 배열 컬럼이 하나라도 생략됐으면 INSERT 로는 만들 수 없는 payload 다. v17 미만 DB 에는
+  // 그 컬럼 자체가 없으므로 "완전" 이다.
+  const insertable =
+    state.schemaVersion < MULTI_STRATEGY_SCHEMA_VERSION ||
+    NAKED_NOT_NULL_SETTINGS_COLS.every((c) => c in row)
+
+  try {
+    const updated = await patch(cfg, 'settings', 'id=eq.1', row)
+    // representation 이라 갱신된 행이 돌아온다. 1행 이상이면 끝.
+    if (Array.isArray(updated) && updated.length > 0) return
+
+    // 0행 = id=1 행이 사라진 설치(수동 삭제 · 0006 은 schema_version 이 높아 재적용되지 않는다).
+    if (!insertable) {
+      mlog(
+        'settings PATCH 0행 — id=1 행이 없는데 배열 컬럼이 생략된 payload 라 INSERT 할 수 없다 ' +
+          '(표시 축 · 매매 무관 · GUI 전략 탭에서 국면별 전략을 고르면 해소)',
+      )
+      return
+    }
+    await upsert(cfg, 'settings', [row], 'id')
+  } catch (e) {
+    // ★ **영구 오류만 삼킨다.** settings 는 표시 축인데 drain 맨 앞이라, 제약 위반 하나가
+    //   그 아래 자금 데이터(positions·orders·fills)를 세션 내내 볼모로 잡는다 — 이 결함의
+    //   본체가 정확히 그것이었다. 4xx(22004·23502·23514·23503 …)는 재시도해도 영구히 같은
+    //   결과라 슬롯을 붙들 이유가 없다. 다음 `markSettings` 가 다시 시도한다.
+    //
+    // ⛔ **전부 삼키지 마라.** 네트워크 오류·타임아웃·5xx 는 *일시적*이라 다시 던져 기존
+    //    재시도 기계(`run()` 의 `failStreak`·슬롯 미소거)에 맡긴다 — 삼키면 한 번의 blip 이
+    //    웹의 운용 원칙을 **다음 부팅까지** 옛 값에 묶어 두고(`markSettings` 는 부팅당 1회다)
+    //    `mirrorStatus()` 는 그동안 정상으로 보고한다. 던져서 잃는 것도 없다: 그 상황이면
+    //    아래 슬롯도 어차피 같은 이유로 실패한다.
+    const permanent = Number.isInteger(e?.status) && e.status >= 400 && e.status < 500
+    if (!permanent) throw e
+    mlog(`settings push 실패(영구 · 무시): ${e.message}`)
+    // `[mirror]` 접두사 로그는 원격 push 대상에서 제외된다(자기 실패를 자기가 밀어 올리지
+    // 않는다 · daemon.mjs). 그래서 이 한 건은 **따로** daemon_logs 에 남긴다 — 안 그러면
+    // 표시 축이 로컬 콘솔에서만 죽고 웹은 옛 값을 사실처럼 편다. `initMirror` 의 스키마
+    // 경고와 같은 패턴이다.
+    markLog('warn', 'mirror', `settings push 실패 — 웹의 운용 원칙이 옛 값에서 멈춘다: ${e.message}`)
+  }
+}
+
 /**
  * 밀린 것을 한 번에 밀어 올린다. **성공한 슬롯만 비운다** — 중간에 던져도 남은 것은
  * 다음 주기에 다시 시도된다.
@@ -387,7 +458,7 @@ async function drainOnce() {
     state.slots.strategies = null
   }
   if (state.slots.settings) {
-    await upsert(cfg, 'settings', [state.slots.settings], 'id')
+    await pushSettings(cfg, state.slots.settings)
     state.slots.settings = null
   }
 

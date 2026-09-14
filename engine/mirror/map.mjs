@@ -410,12 +410,51 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
     }
   }
 
+  // ★ `Z-8` — 국면 **동시보유 상한**을 싣는다(표시 축). 카드는 지금까지 전략 정원을
+  //   "최대 보유" 로 불렀고, 진입을 실제로 막는 이 값(`risk.mjs` 가 쓰는 값)은 두 화면
+  //   어디에도 없었다.
+  //
+  //   ⚠️ **가드는 컬럼 단위 생략이다** — 배열 컬럼과 같은 축이고 행 전체 스킵이 아니다.
+  //   0017 의 컬럼은 `not null` + default 라 **안 보내면 DB 의 옛 값이 그대로 산다**
+  //   (= 화면이 옛 값에서 멈출 뿐이고 그 사실은 카드 각주가 이미 말한다). 반대로 보내면
+  //   던진다: `-1` → nonneg CHECK(23514) · `"150"`·`3.5` → 22P02 · `2147483648` → int4
+  //   overflow(22003). `settings` 는 drain 맨 앞이라 하나만 던져도 그 아래
+  //   positions·orders·fills 가 세션 내내 멈춘다(하트비트는 초록이라 경보도 없다).
+  //
+  //   ⛔ **clamp·기본값 대체 금지** — 손상값을 5/3/2 나 0 으로 바꾸면 **사용자가 넣지 않은
+  //   숫자가 화면에 사실처럼 뜬다.** `loadSettings` 가 손상을 고치지 않는 이유와 같은 축이고,
+  //   중간에 세탁이 하나 들어가면 그 연쇄가 통째로 무의미해진다(④ §4.2).
+  //   ⛔ 여기서 범위 정책을 재발명하지 마라 — 이 층의 판정 기준은 **"DB 가 받아들이는가"**
+  //   하나이고, 값의 타당성은 마지막 게이트(`apply-plan` 의 `intIn`)가 거부한다.
+  const capCols = {}
+  if (schemaVersion >= MULTI_STRATEGY_SCHEMA_VERSION) {
+    for (const p of ['uptrend', 'sideways', 'correction']) {
+      const field = `${p}_max_positions`
+      const v = settings[field]
+      // 0017 의 제약을 그대로 뒤집은 판정이다: int4 · not null · `>= 0` CHECK.
+      let skip = null
+      if (!Number.isInteger(v)) skip = `정수가 아님 (${JSON.stringify(v)})`
+      else if (v < 0) skip = `음수 — 0017 nonneg CHECK 위반 (${v})`
+      // GUI 전략 탭은 정수 ≥ 0 이면 무조건 저장한다 — 손편집이 아니어도 도달하는 경로다.
+      else if (v > 2147483647) skip = `int4 범위 초과 (${v})`
+      if (skip) {
+        log?.(
+          `settings.${field} 컬럼 생략 — ${skip} ` +
+            `(표시 축 · 매매 무관 · GUI 전략 탭에서 고치면 해소)`,
+        )
+        continue
+      }
+      capCols[field] = v
+    }
+  }
+
   return {
     id: 1,
     uptrend_strategy_key: str(settings.uptrend_strategy_key),
     sideways_strategy_key: str(settings.sideways_strategy_key),
     correction_strategy_key: str(settings.correction_strategy_key),
     ...arrayCols,
+    ...capCols,
     // 코어/새틀라이트 몫 (스펙 ② §4.1 4-A). 로컬 SSOT 에 없으면 **0 으로 보낸다** — 0+0 은
     // "미설정" 이고 DB 기본값과 같다. 지어낸 비율을 push 하면 사용자가 GUI(④)에서 보게 될
     // 값이 실제 편성 근거와 갈라진다.

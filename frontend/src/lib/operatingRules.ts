@@ -26,6 +26,17 @@ const MAPPING_COLUMN: Partial<Record<RegimeKind, keyof Settings>> = {
   CORRECTION: 'correction_strategy_keys',
 }
 
+/**
+ * `settings` 의 국면별 **동시보유 상한** 컬럼 이름 (`Z-8`). 전략 정원(`strategy.max_positions`)
+ * 과 **다른 축이다** — 이쪽이 데몬의 진입을 실제로 막는 값이고(`risk.mjs`), 피제수는 계좌
+ * 전체 보유 수다(코어 포함). **DOWNTREND 는 없다** — 그 국면은 신규 진입 자체를 하지 않는다.
+ */
+const CAP_COLUMN: Partial<Record<RegimeKind, keyof Settings>> = {
+  UPTREND: 'uptrend_max_positions',
+  SIDEWAYS: 'sideways_max_positions',
+  CORRECTION: 'correction_max_positions',
+}
+
 export type RuleBody =
   /** 정상 — 파라미터를 편다. */
   | { kind: 'strategy'; strategy: Strategy }
@@ -62,6 +73,16 @@ export interface RuleRow {
    * `` `${regime}:${전략키 또는 body.kind}` ``. ⛔ 렌더러에서 조립하지 마라 — 두 트리가 갈라진다.
    */
   rowKey: string
+  /**
+   * 국면 동시보유 상한 (`settings.<regime>_max_positions`). 없거나 손상이면 `null` 이고
+   * 카드는 그때 **아무것도 그리지 않는다**(0017 미적용 DB 에서 헛경고가 뜬다).
+   */
+  regimeCap: number | null
+  /**
+   * 이 국면의 첫 행. 상한을 **국면당 1회만** 그리기 위한 표시다 — 같은 값을 3행에 반복하면
+   * 그것이 다시 *행 단위 숫자*로 읽힌다(`Z-8` 이 없애는 오독). ⛔ 렌더러에서 유도하지 마라.
+   */
+  isRegimeHead: boolean
 }
 
 export function buildRuleRows(
@@ -75,9 +96,11 @@ export function buildRuleRows(
   const liveKey = stale ? null : activeKey
 
   return REGIME_ORDER.flatMap((regime): RuleRow[] => {
+    // 국면 단위 사실이다 — 그 국면이 몇 행을 내든 값은 하나이고 첫 행에만 그려진다.
+    const regimeCap = regimeCapOf(settings, regime)
     const column = MAPPING_COLUMN[regime]
     if (!column) {
-      return [row(regime, `${regime}:no-entry`, { kind: 'no-entry' }, false, false, false)]
+      return withRegimeCap([row(regime, `${regime}:no-entry`, { kind: 'no-entry' }, false, false, false)], regimeCap)
     }
 
     // ★ `Z-1` — **배열 순서 그대로** 펼친다. 순서가 곧 우선순위다(④ §5.2).
@@ -86,7 +109,7 @@ export function buildRuleRows(
     const raw = settings ? settings[column] : null
     const keys = Array.isArray(raw) ? raw.map(String).filter((k) => k !== '') : []
     if (keys.length === 0) {
-      return [row(regime, `${regime}:unmapped`, { kind: 'unmapped' }, false, false, false)]
+      return withRegimeCap([row(regime, `${regime}:unmapped`, { kind: 'unmapped' }, false, false, false)], regimeCap)
     }
 
     // ★ `isActive` 는 **국면 단위** 판정이고 그 국면의 모든 행에 같은 값이 실린다.
@@ -96,7 +119,7 @@ export function buildRuleRows(
     //   (낡은 값으로 "지금" 을 말하지 않는다 · 기존 안전 방향과 같다).
     const isActive = liveKey != null && keys.includes(liveKey)
 
-    return keys.map((key) => {
+    return withRegimeCap(keys.map((key) => {
       const strategy = byKey.get(key)
       if (!strategy) {
         return row(regime, `${regime}:${key}`, { kind: 'missing', key }, isActive, false, false)
@@ -113,7 +136,7 @@ export function buildRuleRows(
         //   제시하지만, 매핑 후 그 전략의 `allowed_regimes` 를 편집하면 도달한다.
         !(strategy.allowed_regimes ?? []).includes(regime),
       )
-    })
+    }), regimeCap)
   })
 }
 
@@ -126,5 +149,31 @@ function row(
   isDisabled: boolean,
   isExcluded: boolean,
 ): RuleRow {
-  return { regime, rowKey, body, isActive, isDisabled, isExcluded }
+  // 국면 단위 필드는 `withRegimeCap` 이 얹는다 — 행 하나는 자기가 몇 번째인지 모른다.
+  return { regime, rowKey, body, isActive, isDisabled, isExcluded, regimeCap: null, isRegimeHead: false }
+}
+
+/**
+ * 국면 단위 사실을 그 국면의 행들에 얹는다 (`Z-8`). **상한은 첫 행에만 그려진다.**
+ *
+ * ⛔ 카드에서 `rows[i - 1].regime !== row.regime` 로 유도하지 마라 — 그러면 같은 그룹핑의
+ *   사본이 두 트리에 하나씩 생긴다(`rowKey` 선례와 같은 이유).
+ */
+function withRegimeCap(rows: RuleRow[], regimeCap: number | null): RuleRow[] {
+  return rows.map((r, i) => ({ ...r, regimeCap, isRegimeHead: i === 0 }))
+}
+
+/**
+ * 국면 동시보유 상한을 읽는다. 판정을 통과하지 못하면 **`null`**(DOWNTREND · `settings`
+ * 부재 · 컬럼 부재 · 손상값).
+ *
+ * ⛔ `Number(v) || 0` 세탁 금지 · ⛔ 기본값(5/3/2) 대체 금지 — 사용자가 넣지 않은 숫자를
+ *   화면이 사실처럼 말한다. **`0` 은 유효값이다**(그 국면 신규 진입 정지) — falsy 로
+ *   떨구면 화면이 상한을 숨긴다.
+ */
+function regimeCapOf(settings: Settings | null, regime: RegimeKind): number | null {
+  const column = CAP_COLUMN[regime]
+  if (!settings || !column) return null
+  const v = settings[column]
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null
 }

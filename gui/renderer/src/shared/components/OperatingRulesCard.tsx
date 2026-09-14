@@ -74,6 +74,9 @@ export default function OperatingRulesCard({
           <p className={styles.note}>
             데몬이 <strong>마지막으로 기동할 때 읽은</strong> 값입니다 — 지금 매매에 쓰이는 값이
             이것입니다. 상단 “전략” 화면에서 방금 고친 값은 데몬을 재기동해야 여기 반영됩니다.
+            전략 정원은 그 전략 하나에 배정되는 종목 수이고, 국면 동시보유 상한은 그 국면일 때 계좌
+            전체의 보유 종목 수 상한입니다 — 정원의 합이 상한보다 커도 상한에 도달하면 신규 진입이
+            멈춥니다.
           </p>
         </>
       )}
@@ -114,6 +117,17 @@ function RuleRowItem({ row }: { row: RuleRow }) {
         </span>
       </div>
 
+      {/* ★ `Z-8` — 국면 단위 사실이라 **국면당 1회**만 그린다(`isRegimeHead`).
+          `null` 이면 아무것도 그리지 않는다 — 0017 미적용 DB 에서 헛경고가 뜬다. */}
+      {row.isRegimeHead && row.regimeCap != null && (
+        <p
+          className={styles.regimeCap}
+          title="이 국면일 때 계좌 전체 보유 종목 수가 이 값에 도달하면 신규 진입이 멈춥니다 (코어 포함)"
+        >
+          국면 동시보유 상한 {row.regimeCap}종목
+        </p>
+      )}
+
       <RuleBodyView row={row} />
     </li>
   )
@@ -145,7 +159,7 @@ function RuleBodyView({ row }: { row: RuleRow }) {
   const s = body.strategy
   return (
     <div className={styles.params}>
-      <Param label="최대 보유" value={`${s.max_positions}종목`} />
+      <Param label="전략 정원" value={`${s.max_positions}종목`} />
       <Param label="종목당 비중" value={`${s.position_size_pct}%`} />
       <Param label="손절" value={signedPct(s.stop_loss_pct)} tone="down" />
       <Param label="1차 익절" value={signedPct(s.take_profit_1_pct)} tone="up" />

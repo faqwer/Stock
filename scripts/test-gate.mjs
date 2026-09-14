@@ -9556,6 +9556,11 @@ await check('G-Z8 ★★ 미러가 전략 배열을 싣는다 — 버전 가드 
     uptrend_strategy_keys: SEED_SETTINGS.uptrend_strategy_keys,
     sideways_strategy_keys: SEED_SETTINGS.sideways_strategy_keys,
     correction_strategy_keys: SEED_SETTINGS.correction_strategy_keys,
+    // `Z-8` — 상한 3컬럼도 실린다. `loadSettings` 가 부재를 기본값으로 승계하므로 데몬
+    // 메모리의 settings 에는 **언제나 있다**(없으면 미러가 컬럼을 생략하고 1줄 남긴다).
+    uptrend_max_positions: SEED_SETTINGS.uptrend_max_positions,
+    sideways_max_positions: SEED_SETTINGS.sideways_max_positions,
+    correction_max_positions: SEED_SETTINGS.correction_max_positions,
   }
   const COLS = ['uptrend_strategy_keys', 'sideways_strategy_keys', 'correction_strategy_keys']
 
@@ -9662,6 +9667,129 @@ check('G-Z9 ★ 표시층은 옛 단수 매핑 키를 읽지 않는다 (Z-1 불�
     }
   }
   assert.deepEqual(hits, [], `표시층이 옛 단수 매핑 키를 읽는다: ${hits.join(' · ')}`)
+})
+
+// ---------------------------------------------------------------------------
+// 스펙 Z-8 — 국면 **동시보유 상한**의 미러 push 와 표시층 소비 (G-Z10 · G-Z11)
+//
+// 표시 축이다(데몬은 로컬 파일만 읽는다). 그러나 두 카드가 **전략 정원**을 "최대 보유" 로
+// 부르고 있었고 — `Z-1` 로 한 국면이 여러 행이 되면서 3행이 각각 "최대 보유 5종목" 을
+// 말하는데 실제 상한은 5 인 상태였다(화면이 15종목까지 산다고 읽힌다). 진입을 실제로 막는
+// 값(`settings.<regime>_max_positions`)은 두 화면 어디에도 없었다.
+// ---------------------------------------------------------------------------
+console.log('\n스펙 Z-8 — 국면 동시보유 상한 표시 (G-Z10 · G-Z11)')
+
+await check('G-Z10 ★★ 미러가 국면 동시보유 상한을 싣는다 — 버전 가드 + 컬럼 단위 생략 (Z-8 §4-A)', async () => {
+  const { settingsRow, MULTI_STRATEGY_SCHEMA_VERSION } = await import('../engine/mirror/map.mjs')
+  const strategies = SEED_STRATEGIES
+  const base = {
+    id: 1,
+    uptrend_strategy_key: SEED_SETTINGS.uptrend_strategy_key,
+    sideways_strategy_key: SEED_SETTINGS.sideways_strategy_key,
+    correction_strategy_key: SEED_SETTINGS.correction_strategy_key,
+    uptrend_strategy_keys: SEED_SETTINGS.uptrend_strategy_keys,
+    sideways_strategy_keys: SEED_SETTINGS.sideways_strategy_keys,
+    correction_strategy_keys: SEED_SETTINGS.correction_strategy_keys,
+    uptrend_max_positions: SEED_SETTINGS.uptrend_max_positions,
+    sideways_max_positions: SEED_SETTINGS.sideways_max_positions,
+    correction_max_positions: SEED_SETTINGS.correction_max_positions,
+  }
+  const CAPS = ['uptrend_max_positions', 'sideways_max_positions', 'correction_max_positions']
+  for (const c of CAPS) {
+    assert.ok(Number.isInteger(base[c]), `픽스처 전제 무효 — SEED_SETTINGS.${c} 가 정수가 아니다`)
+  }
+
+  // ⓖ 버전 게이트는 0017 이 만든 같은 컬럼이다 — ⛔ 새 상수를 만들지 않았다.
+  assert.equal(MULTI_STRATEGY_SCHEMA_VERSION, 17, '가드 상수가 0017 과 다르다')
+
+  // ⓐ 0017 미적용 DB 에는 **키 자체를 싣지 않는다**(PGRST204). settings 는 drain 맨 앞이라
+  //   여기서 던지면 positions·orders·fills 가 세션 내내 멈춘다.
+  const v16 = settingsRow(base, 16, strategies)
+  for (const c of CAPS) assert.ok(!(c in v16), `v16 에 ${c} 가 실렸다 — PGRST204 로 drain 이 멈춘다`)
+  const noVer = settingsRow(base, undefined, strategies)
+  for (const c of CAPS) assert.ok(!(c in noVer), `버전 인자 누락인데 ${c} 가 실렸다 (기본 0 = 모름 → 안전 방향)`)
+
+  // ⓑ v17 이상이면 로컬 값을 **그대로** 싣는다.
+  const v17 = settingsRow(base, 17, strategies)
+  for (const c of CAPS) assert.equal(v17[c], base[c], `${c} 가 로컬 값과 다르다`)
+
+  // ⓒ ★★ `0` 은 유효값이다 — 그 국면 신규 진입 정지. falsy 로 떨구면 화면이 상한을 숨긴다.
+  const zero = settingsRow({ ...base, uptrend_max_positions: 0 }, 17, strategies)
+  assert.equal(zero.uptrend_max_positions, 0, '0 이 떨어졌다 — 진입 정지는 사용자가 고를 수 있는 설정이다')
+
+  // ⓓ·ⓔ 손상값은 **그 컬럼만** 빠진다. 행·다른 상한·배열·단수 키·core_pct 는 살아 있다.
+  //   ⛔ 대체값(5/3/2/0)이 실리면 안 된다 — 사용자가 넣지 않은 숫자가 화면에 사실처럼 뜬다.
+  //   `2147483648` 은 int4 overflow(22003) 이고 GUI 전략 탭이 저장할 수 있는 값이다(도달 가능).
+  //   ★ **세 접두사 전부에 주입한다** (Z-8 리뷰 권고). 구현이 3접두사 루프라 위험은 낮지만,
+  //     **한 접두사만 가드하는 회귀**는 ⓑ(정상값)로 잡히지 않는다 — 그 컬럼만 손상값이
+  //     그대로 실려 DB 가 던지고 settings 가 drain 맨 앞이라 세션 내내 멈춘다.
+  for (const prefix of ['uptrend', 'sideways', 'correction']) {
+    const col = `${prefix}_max_positions`
+    const others = CAPS.filter((c) => c !== col)
+    for (const bad of ['150', '5', 3.5, -1, NaN, null, undefined, true, [], {}, 2147483648]) {
+      const label = `${col}=${String(bad)}`
+      const logs = []
+      const r = settingsRow({ ...base, [col]: bad }, 17, strategies, (m) => logs.push(m))
+      assert.ok(r, `${label}: 행이 통째로 스킵됐다 — 부수 피해가 크다 (Z-8 §4-A 규칙 4)`)
+      assert.ok(!(col in r), `${label}: 손상값이 그대로 실렸다 — DB 가 던진다`)
+      for (const sub of [5, 3, 2, 0]) {
+        assert.notEqual(r[col], sub, `${label}: 대체값 ${sub} 이 실렸다 — clamp 회귀`)
+      }
+      // ⓕ 정상 컬럼은 그대로 실린다(정상값과 손상값이 섞인 상태).
+      for (const o of others) assert.equal(r[o], base[o], `${label}: 멀쩡한 상한(${o})까지 빠졌다`)
+      assert.deepEqual(r[`${prefix}_strategy_keys`], base[`${prefix}_strategy_keys`], `${label}: 배열 컬럼이 함께 빠졌다`)
+      assert.equal(r[`${prefix}_strategy_key`], base[`${prefix}_strategy_key`], `${label}: 단수 키가 함께 사라졌다`)
+      assert.ok('core_pct' in r, `${label}: core_pct 가 함께 사라졌다 — 행 스킵으로 되돌아갔다`)
+      assert.ok(r.updated_at, `${label}: updated_at 이 함께 사라졌다`)
+      assert.equal(logs.length, 1, `${label}: 로그가 ${logs.length}줄이다`)
+      assert.match(logs[0], new RegExp(col), `${label}: 로그가 어느 컬럼인지 말하지 않는다`)
+    }
+  }
+})
+
+check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 (Z-8 §4-B·§4-C · 소스 grep)', () => {
+  // 추적 파일만 본다(빌드 산출물 배제 · `G-Z9`·`G-D5 ⓒ` 규약).
+  const tracked = spawnSync('git', ['ls-files', 'frontend/src', 'gui/renderer/src'], {
+    cwd: REPO_ROOT_PATH,
+    encoding: 'utf8',
+  })
+  assert.equal(tracked.status, 0, 'git ls-files 실패')
+  const files = new Set(tracked.stdout.split(/\r?\n/).map((x) => x.trim()).filter(Boolean))
+  assert.ok(files.size > 20, `추적 파일이 ${files.size}건이다 — 스캔 범위가 무너졌다`)
+
+  // ⓐ 두 트리의 순수 함수가 **각각** 컬럼을 읽는다 — 한쪽만 고친 상태를 차단한다.
+  for (const rel of ['frontend/src/lib/operatingRules.ts', 'gui/renderer/src/shared/lib/operatingRules.ts']) {
+    assert.ok(files.has(rel), `${rel} 이 추적 파일에 없다 — 경로가 바뀌었다`)
+    const src = readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
+    for (const p of ['uptrend', 'sideways', 'correction']) {
+      assert.ok(src.includes(`${p}_max_positions`), `${rel}: ${p}_max_positions 를 읽지 않는다`)
+    }
+    assert.ok(src.includes('isRegimeHead'), `${rel}: 국면당 1회 표시를 순수 함수가 내지 않는다`)
+  }
+
+  // ⓑ·ⓒ 카드 2벌 — 옛 라벨 0건 · 신규 문구 3종이 **각각 1건**(두 트리 바이트 동일).
+  const FOOTNOTE =
+    '전략 정원은 그 전략 하나에 배정되는 종목 수이고, 국면 동시보유 상한은 그 국면일 때 계좌 ' +
+    '전체의 보유 종목 수 상한입니다 — 정원의 합이 상한보다 커도 상한에 도달하면 신규 진입이 멈춥니다.'
+  const CAP_TITLE = '이 국면일 때 계좌 전체 보유 종목 수가 이 값에 도달하면 신규 진입이 멈춥니다 (코어 포함)'
+  const count = (body, needle) => body.split(needle).length - 1
+  for (const rel of [
+    'frontend/src/components/OperatingRulesCard.tsx',
+    'gui/renderer/src/shared/components/OperatingRulesCard.tsx',
+  ]) {
+    assert.ok(files.has(rel), `${rel} 이 추적 파일에 없다 — 경로가 바뀌었다`)
+    const raw = readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
+    assert.equal(count(raw, '최대 보유'), 0, `${rel}: 옛 라벨 "최대 보유" 가 남아 있다 — 전략 정원을 국면 상한처럼 말한다`)
+    assert.equal(count(raw, CAP_TITLE), 1, `${rel}: 상한 줄 title 이 1건이 아니다 (두 트리 바이트 동일이어야 한다)`)
+    // JSX 본문은 줄바꿈+들여쓰기로 접히므로 **공백을 접어서** 센다.
+    const flat = raw.replace(/\s+/g, ' ')
+    assert.equal(count(flat, FOOTNOTE), 1, `${rel}: §4-C 3 각주 문장이 1건이 아니다`)
+    // ⚠️ 각주에도 두 용어가 들어 있다 — **각주를 지운 뒤** 표시 문구를 세지 않으면
+    //    "정확히 1건" 이 구조적으로 불가능해진다(문구가 맞아도 2건).
+    const body = flat.split(FOOTNOTE).join(' ')
+    assert.equal(count(body, '전략 정원'), 1, `${rel}: 라벨 "전략 정원" 이 1건이 아니다`)
+    assert.equal(count(body, '국면 동시보유 상한'), 1, `${rel}: 상한 줄 문구가 1건이 아니다 (국면당 1회)`)
+  }
 })
 
 check('G-D46 ★★ 픽스처 정리 완료 — 리포에 옛 키가 남지 않았다 (ORB 범위 게이트 포함)', () => {
