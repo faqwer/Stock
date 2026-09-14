@@ -65,6 +65,40 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `AB` — 이익 구간 청산이 `🔴 손절` 이라고 말했다 **종결 (`5bbcf43` · 표시 축 · 런타임 1줄 · 매매 판정 0줄 · 게이트 444 유지)** (2026-09-14)
+
+스펙은 [`archive/WORK-2026-09-14-ab-exit-reason.md`](archive/WORK-2026-09-14-ab-exit-reason.md) ·
+리뷰 **1회**(차단 **0** · 권고 **0**) · `test-sell-message` 5 · `test-track-record` 74 ·
+**마이그레이션 0건 · 신규 게이트 0건.**
+
+rollover 가 손절선을 평단 위로 올린 뒤(`rollover-lines.mjs:393~401` 본전 상향 · `:407~422` 종가
+기준 재계산) 그 선에 걸려 나가는 청산은 **이익으로 나가도** 카톡이 `🔴 손절` 이라고 말했다.
+`손절` 은 축약어가 아니라 **"손실을 잘랐다" 는 단정**이라 그 경우 거짓이다. → `'🔴 손절선 청산'`
+(기존 eodExit 라벨 3종이 전부 `… 청산` 이라 같은 계열로 읽힌다).
+
+**하지 않은 것이 이 작업의 본체다.** ① **새 `REASON` 값을 만들지 않았다** — `REASON` 은 **발동
+메커니즘** 축이고 손익은 `realizedPnl` 이 소유한다. 섞으면 `trades.jsonl` 의 과거 행과 신규 행이
+다른 규약으로 갈리고 **소급이 불가능하다**. ② **"이익 구간" 을 판정하지 않는다** — 수수료·거래세
+모델이 리포에 **없고** `sellMessage` 의 `realizedPnl` 도 체결가가 아닌 `currentPrice` 추정치라,
+왕복 비용 아래의 `+0.1%` 를 "이익" 이라 적으면 **거짓이 하나 더 생긴다**. 그래서 해법이 **결과를
+단정하지 않는 라벨 하나**다(분기 0 · 임계 0 · 상수 0).
+
+**⚠️ 착수 실측이 백로그의 "함께 움직인다" 4건 중 2건을 뒤집었다.** `settle-day` 에 **사유별 집계가
+없고**(스냅샷에 그대로 실을 뿐), **웹·GUI 둘 다 `reason` 을 표시하지 않는다**(두 `TrackRecordTable`
+이 의도적 제외를 주석으로 밝힌다). 즉 이 사유가 사용자에게 보이는 곳은 **카톡 1건뿐**이고, 그래서
+고칠 표면도 1곳이었다. 🚨 그 주석이 근거로 든 **`gui/renderer` 의 `REASON_KO` 는 실재하지 않았다** —
+소유자는 `engine/notify/templates.mjs` 하나다(주석 2벌을 사실로 고쳤다 · 런타임 0줄). 같은 결로
+`ARCHITECTURE.md:402` 의 사유 목록도 **양방향 드리프트**였다(코드에 없는 `MANUAL` 을 적고 실제 쓰이는
+`DAILY_LOSS_LIQUIDATE` 를 빠뜨렸다) — `REASON` 9종과 일치시켰다.
+
+⛔ **되돌리지 말 것** — ① 이익 청산용 `REASON` 값 신설 ② 손익으로 라벨을 가르는 임계
+③ `orders.reason` 에 CHECK 제약(0018 유지) ④ `REASON_KO` 를 `shared/` 로 이동(`CLAUDE.md` 가
+`shared/` 에 코드를 금지한다 · 수요도 0이다).
+
+⚠️ **설치본은 재패키징 전까지 옛 라벨로 카톡을 보낸다**(`gui/release/` 는 gitignore 사본).
+모든 엔진 변경에 공통인 성질이고 표시 문구라 자금 영향 0.
+
+
 ### 후보 `AE` — 전략 탭이 카드와 **다른 이름**으로 같은 두 숫자를 불렀다 **종결 (`52fb469` · 표시 축 · 매매 0줄 · 숫자 0줄 · 게이트 444 유지)** (2026-09-14)
 
 스펙은 [`archive/WORK-2026-09-14-ae-strategy-tab-terms.md`](archive/WORK-2026-09-14-ae-strategy-tab-terms.md) ·
@@ -94,39 +128,3 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 ⚠️ **스펙 §8 의 부수 근거 1건이 리뷰 실측에서 틀렸다** — `G-AC2` 는 `MAX_POSITION_SIZE_PCT`
 **상수 선언**만 grep 하지 그 메시지 문자열을 재지 않는다. 비범위 결론은 1차 근거만으로 유효해
 **문장만 사실에 맞게 다듬었다**(코드 변경 0).
-
-
-### 후보 `Z-8` — 카드의 "최대 보유" 는 **전략 정원**이었다 **종결 (`7ca7512` · 표시 축 · 매매 0줄 · 게이트 439 → 441)** (2026-09-14)
-
-스펙은 [`archive/WORK-2026-09-13-z8-max-positions-display.md`](archive/WORK-2026-09-13-z8-max-positions-display.md) ·
-리뷰 **2회**(본체 차단 0 · 델타 차단 0 · 권고 3건 반영) · `test-supabase-mirror` **421 → 442** ·
-`test-operating-rules` **22 → 28** · **마이그레이션 0건**(0017 이 컬럼을 이미 갖고 있다 · 0018 유지) ·
-쿼리 **0줄**(두 화면 다 `select=*`).
-
-**백로그 문면이 반만 맞았다.** 착수 실측이 *"카드가 국면 상한 대신 전략 행 값을 편다"* 를 뒤집었다 —
-**두 숫자 다 살아 있고 축이 다르다.** 전략 정원(`strategies[key].max_positions`)은
-`build-plan::assignByPriority` 의 배정 정원이라 **지우면 배열 2번째 이후 전략이 매매에 도달하지
-않고**, 국면 동시보유 상한(`settings.<regime>_max_positions`)은 `risk.mjs:320` 이 **계좌 전체**
-보유 수와 재는 값이다. 그래서 고침은 "틀린 숫자 교체" 가 아니라 **라벨 정정 + 상한 노출**이 됐다.
-**실물 확인 완료**(카드가 DB 값 그대로 UPTREND 상한 5 → 편집 후 9 를 국면당 1회 폈다).
-
-⛔ **되돌리지 말 것** — ① `exposure_pct` 3컬럼 push·실효 부등식 화면 노출(판정 ⓑ·ⓓ — 소유자가
-이미 둘이다) ② `RuleRow[]` → `RuleGroup[]` 구조 전환(같은 화면에 비용만) ③ 전략 정원 삭제.
-
-**⚠️ 이 스펙의 진짜 수확은 실물 확인이 잡은 `Z-1` 결함이다 — 게이트 441건이 초록인 채였다.**
-`Z-1` 의 배열 **컬럼 단위 생략**이 upsert 경로에서 `22004` 를 냈다: `POST ...?on_conflict=id` 는
-`INSERT ... ON CONFLICT` 이고 Postgres 가 **BEFORE INSERT 트리거를 충돌 판정보다 먼저** 제안 INSERT
-튜플에 돌리는데, 0017 이 배열에 default 를 주지 않아 생략 컬럼이 `NULL` 이 된다. `settings` 는
-drain 맨 앞이라 그 아래 `positions`·`watchlist`·`regime`·`daily_risk`·`trades` 가 **세션 내내
-0건**이었고 **하트비트는 맨 먼저 나가 웹·감시자는 계속 초록**이었다. 도달 조건은 예외가 아니라
-**⑤ `S6` 첫 부팅 후의 정상 상태**다.
-
-→ **`settings` push 를 `PATCH /rest/v1/settings?id=eq.1` 로 바꿨다**(`pushSettings` 가 소유).
-INSERT 튜플이 없으니 트리거가 기존 행의 배열을 본다. 0행이면 **완전 payload 일 때만** upsert 1회
-폴백. 삼키는 것은 **HTTP 4xx 뿐**이고(영구 · `daemon_logs` 에 1건) 네트워크·타임아웃·5xx 는
-**다시 던져** `failStreak`·슬롯 미소거 재시도에 맡긴다. ⛔ upsert 복귀 · 배열 default 마이그레이션 ·
-전부 삼키기 전부 금지.
-
-**게이트 규약이 하나 늘었다 — `settingsRow` 의 *반환값*만 재면 DB 가 그 payload 를 받는지는
-아무도 안 잰다.** `test-supabase-mirror` 의 스텁이 이제 **0017 트리거를 흉내낸다**(배열 빠진 POST →
-400 + 22004). 그게 없으면 새 게이트마저 초록인 채로 죽는다 — 실제로 첫 시도에서 죽어 있었다.
