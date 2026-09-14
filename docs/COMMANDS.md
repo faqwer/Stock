@@ -16,6 +16,9 @@ node --env-file=.env scripts/screen-candidates.mjs --regime UPTREND
 node --env-file=.env engine/daemon.mjs --dry-run
 
 # 드라이런 장후 처리 (--dry-run 없으면 실거래 상태를 건드린다)
+# ⚠️ 정산·재배치·코어 편성은 **GUI 가 거래일 15:50~22:00 창에 자동 실행한다**(후보 Y-5).
+#    아래는 **수동·복구용**이다 — GUI 가 꺼져 있었거나 자동 패스가 실패한 날에 쓴다.
+#    자동 패스는 `--force` 를 쓰지 않는다. 같은 날 다시 돌리려면 GUI 재배치 버튼이 소유자다.
 node --env-file=.env scripts/settle-day.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만, 저장 안 함

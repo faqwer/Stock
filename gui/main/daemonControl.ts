@@ -139,6 +139,22 @@ export function setRolloverProbe(probe: () => boolean): void {
   rolloverBusy = probe
 }
 
+/**
+ * 장후 정산 패스가 도는 중인지 묻는 훅. `postmarket.ts`가 등록한다 (후보 Y-5 §4.6).
+ *
+ * **필요한 구간은 `settle-day` 뿐이다** — 재배치는 `rolloverBusy` 가, `core-monthly` 는
+ * 자기 pid 락(`계획 편성 실행 중`)이 이미 막는다. `settle-day` 만 어떤 락도 쥐지 않는데
+ * 그 구간은 ~5분이고 KIS 를 ~180회 태운다. 그 사이 데몬이 뜨면 limiter 가 프로세스별로
+ * 갈라져 **개장 시세가 아니라 캔들 수집이 `EGW00201` 로 밀린다.**
+ *
+ * ⛔ `checkStartBlocked` 안에 넣지 마라 — 그 함수는 파일 기반 판정(렌더러 배너용)이고
+ *    이 상태는 GUI main 의 in-process 플래그다. 두 축을 섞으면 배너가 거짓을 말한다.
+ */
+let postmarketBusy: () => boolean = () => false
+export function setPostmarketProbe(probe: () => boolean): void {
+  postmarketBusy = probe
+}
+
 /** 같은 훅을 설정 저장(`settings.ts`)도 본다 — 브리핑이 도는 중에는 `.env`를 고치지 않는다. */
 export function premarketRunning(): boolean {
   return premarketBusy()
@@ -510,6 +526,15 @@ function startDaemon(roots: Roots, dryRun: boolean) {
     return {
       error:
         '익일 라인 재배치가 실행 중입니다 — 지금 기동하면 데몬이 포지션 파일을 덮어써 손절선 상향이 유실됩니다. 완료 후 기동하십시오.',
+      code: 409,
+    }
+  }
+
+  // 장후 정산 패스(`settle-day` 구간)가 도는 중이면 기동하지 않는다 (후보 Y-5 §4.6 · `ratelimit:`).
+  if (postmarketBusy()) {
+    return {
+      error:
+        '장후 정산이 실행 중입니다 — 지금 기동하면 KIS 호출이 겹쳐 캔들 수집이 EGW00201 로 밀립니다. 완료 후 기동하십시오.',
       code: 409,
     }
   }

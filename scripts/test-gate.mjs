@@ -10539,4 +10539,345 @@ check('G-F7 순서 의존 — rollover 4분기가 먼저 무장시키면 예약�
   assert.equal(r.status, 0, `정상 무장인데 경보가 났다: ${r.status} / ${r.out}`)
 })
 
+// ---------------------------------------------------------------------------
+// 장후 정산 자동화 (후보 Y-5 · G-Y5a ~ G-Y5i)
+// ---------------------------------------------------------------------------
+// 잠그는 것: **창 판정**(정각이 아니라 15:50~22:00) · **데몬 공존 시 실행 0** ·
+// **모드 추측 금지** · **하루 1회** · **`--force` 0건** · **드라이런 짝** · **직렬 실행** ·
+// **결과 분류**(exit 2 = 성공 / exit 1 + 이미 재배치 = 실패 아님) · **드리프트**.
+//
+// ⓑ **실제 spawn 을 하지 않는다** — 단계 실행기를 주입한다. 실측 단계는 최대 35분이다.
+// ⓒ **카톡은 `_setKakaoNotifierForTest` 로 가로챈다** — 안 하면 게이트가 실제 카톡을 쏜다.
+console.log('\n장후 정산 자동화 (Y-5 · 창 / 데몬 공존 / 모드 짝 / 하루1회 / force0 / 직렬 / 분류)')
+
+const guiPostmarketJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'postmarket.js')
+const guiPostmarketTs = join(REPO_ROOT_PATH, 'gui', 'main', 'postmarket.ts')
+// ⓐ **산출물이 없으면 skip 이 아니라 FAIL 이다.** require 가 그대로 던져 게이트 전체가
+//    비정상 종료한다 — 존재 확인 check 를 따로 두면 뒤 9건이 조용히 사라진다(skip 은 회귀를
+//    잠그지 못한다). 빌드 명령: npm --prefix gui run build:main
+const y5req = createRequire(import.meta.url)
+const postmarketMod = y5req(guiPostmarketJs)
+const y5daemonControl = y5req(guiDaemonControlJs)
+const y5cal = { isTradingDay, kstParts }
+
+/** KST 시각 고정 — 마커의 `date`(`new Date()` 기반)와 주입 시각이 갈리면 멱등 판정이 무의미해진다. */
+const y5at = async (iso, fn) => {
+  const now = new Date(iso)
+  const origDate = Date
+  globalThis.Date = class extends origDate {
+    constructor(...args) { if (args.length === 0) super(now.getTime()); else super(...args) }
+    static now() { return now.getTime() }
+  }
+  globalThis.Date.parse = origDate.parse
+  globalThis.Date.UTC = origDate.UTC
+  try {
+    return await fn()
+  } finally {
+    globalThis.Date = origDate
+  }
+}
+
+/** 단계 순서·겹침 판정용 단조 카운터. `Date.now()` 는 고정돼 있어 쓸 수 없다. */
+let y5seq = 0
+
+/**
+ * 임시 데이터 루트. ⛔ 실 `state/` 를 건드리지 않는다.
+ * @param heartbeat null 이면 `daemon-status.json` 부재 = `todayDryRun === null`(모드 미확정).
+ */
+const y5MakeRoot = ({ nowIso, heartbeat = { dryRun: false }, daemonAlive = false, rolledOverAt = null, real = 1, dry = 1 }) => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'y5-postmarket-'))
+  mkdirSync(join(dataRoot, 'state'), { recursive: true })
+  if (heartbeat) {
+    writeFileSync(
+      join(dataRoot, 'state', 'daemon-status.json'),
+      JSON.stringify({ lastTickAt: nowIso, dryRun: heartbeat.dryRun }),
+    )
+  }
+  const mk = (n) => Array.from({ length: n }, (_, i) => ({ ticker: String(100000 + i) }))
+  const target = heartbeat?.dryRun === true ? 'positions.dryrun.json' : 'positions.json'
+  for (const [f, n] of [['positions.json', real], ['positions.dryrun.json', dry]]) {
+    const body = { positions: mk(n) }
+    if (rolledOverAt && f === target) body.rolledOverAt = rolledOverAt
+    writeFileSync(join(dataRoot, 'state', f), JSON.stringify(body))
+  }
+  if (daemonAlive) writeFileSync(join(dataRoot, 'state', 'daemon.pid'), String(process.pid))
+  return { repo: process.cwd(), data: dataRoot }
+}
+
+/** 주입 실행기 — 인자·순서·구간을 기록한다(실제 spawn 없음). */
+const y5MakeRunner = ({ settleCode = 0, coreCode = 0, rolloverRes = { ok: true, result: 'done' }, delayMs = 0 } = {}) => {
+  const calls = []
+  const stamp = async (rec) => {
+    calls.push(rec)
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs))
+    rec.exit = y5seq++
+    return rec
+  }
+  return {
+    calls,
+    runner: {
+      async exec(_roots, args, timeoutMs) {
+        const name = args.some((a) => String(a).includes('settle-day')) ? 'settle' : 'core'
+        await stamp({ name, args, timeoutMs, enter: y5seq++, exit: -1 })
+        return { code: name === 'settle' ? settleCode : coreCode, stdout: '', stderr: '' }
+      },
+      async rollover(_roots, opts) {
+        await stamp({ name: 'rollover', opts, enter: y5seq++, exit: -1 })
+        return rolloverRes
+      },
+    },
+  }
+}
+
+/** 루트·실행기·카톡 주입을 한 번에 걸고 반드시 되돌린다. */
+const y5with = async (opts, fn) => {
+  const roots = y5MakeRoot(opts)
+  const { calls, runner } = y5MakeRunner(opts)
+  const kakao = []
+  postmarketMod._setStepRunnerForTest(runner)
+  // 미실행 알림 래치는 모듈 수명(날짜 키)이다 — 초기화하지 않으면 같은 날짜를 쓰는 뒤
+  // 케이스가 "카톡 0건" 으로 뒤집힌다(테스트끼리 상태가 샌다).
+  postmarketMod._resetMissedLatchForTest()
+  y5daemonControl._setKakaoNotifierForTest(async (m) => { kakao.push(m) })
+  try {
+    return await fn({ roots, calls, kakao })
+  } finally {
+    postmarketMod._setStepRunnerForTest(null)
+    y5daemonControl._setKakaoNotifierForTest(null)
+    rmSync(roots.data, { recursive: true, force: true })
+  }
+}
+
+const y5Tick = (roots, iso) => y5at(iso, () => postmarketMod.tickPostmarket(roots, y5cal, new Date(iso)))
+const y5Marker = (roots) => {
+  const f = join(roots.data, 'state', 'postmarket-run.json')
+  return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null
+}
+
+await check('G-Y5a 창 판정 5축 — 15:49 미발화 · 15:50 발화 · 18:30 발화(정각 아님) · 22:00 미발화 · 휴장일 미발화', async () => {
+  // 2026-08-07 금(거래일) · 2026-08-08 토(휴장).
+  // ★ 18:30 이 **발화**여야 한다 — 장후는 입력이 전부 확정값이라 늦은 실행이 의미를 바꾸지
+  //   않는다. 여기를 `dueTrigger`(분 단위 정확 일치)로 바꾸면 GUI 를 15:50 에 안 켜 둔 날의
+  //   재배치가 통째로 사라지고 익일 손절선이 어제 값에 머문다.
+  const cases = [
+    ['2026-08-07T15:49:00+09:00', 'skipped'],
+    ['2026-08-07T15:50:00+09:00', 'done'],
+    ['2026-08-07T18:30:00+09:00', 'done'],
+    ['2026-08-07T22:00:00+09:00', 'missed'],
+    ['2026-08-08T16:00:00+09:00', 'skipped'],
+  ]
+  for (const [iso, want] of cases) {
+    await y5with({ nowIso: iso }, async ({ roots, calls }) => {
+      const r = await y5Tick(roots, iso)
+      assert.equal(r, want, `${iso} → ${r} (기대 ${want})`)
+      assert.equal(
+        calls.length,
+        want === 'done' ? 3 : 0,
+        `${iso} 의 단계 실행 횟수가 ${calls.length}건이다 (기대 ${want === 'done' ? 3 : 0})`,
+      )
+    })
+  }
+})
+
+await check('G-Y5b 데몬 생존 시 실행 0 — 단계 0회 · 마커 미생성 · 대기(⛔ STOP 시키지 않는다)', async () => {
+  const iso = '2026-08-07T16:00:00+09:00'
+  await y5with({ nowIso: iso, daemonAlive: true }, async ({ roots, calls, kakao }) => {
+    const r = await y5Tick(roots, iso)
+    // 'waiting' 이어야 한다. 'blocked' 면 조건 5 가 tick 에서 사라져 패스 본문의 가드가
+    // 대신 막은 것이고, 그러면 데몬이 꺼진 뒤 자동 재시도가 사라진다.
+    assert.equal(r, 'waiting', `데몬 생존 시 대기여야 한다 (실제: ${r})`)
+    assert.equal(calls.length, 0, `데몬 가동 중에 단계가 돌았다: ${calls.length}건`)
+    assert.equal(y5Marker(roots), null, '마커가 생성됐다 — 오늘 슬롯이 소비되면 데몬 종료 후 자동 실행이 사라진다')
+    assert.equal(kakao.length, 0, `대기는 조용하다 — 카톡 ${kakao.length}건`)
+  })
+})
+
+await check('G-Y5c 모드 추측 금지 — 하트비트 부재면 실행 0 · 22:00 뒤 카톡 1건 + 마커 전부 skipped', async () => {
+  const iso = '2026-08-07T16:00:00+09:00'
+  await y5with({ nowIso: iso, heartbeat: null }, async ({ roots, calls, kakao }) => {
+    const r = await y5Tick(roots, iso)
+    // `?? false` 기본값을 주면 여기서 패스가 돌고 **드라이런 테스트가 실보유 손절선을 바꾼다**.
+    assert.equal(r, 'waiting', `모드 미확정이면 대기여야 한다 (실제: ${r})`)
+    assert.equal(calls.length, 0, `모드를 추측해 단계를 돌렸다: ${calls.length}건`)
+    assert.equal(kakao.length, 0)
+
+    const late = '2026-08-07T22:00:30+09:00'
+    const r2 = await y5Tick(roots, late)
+    assert.equal(r2, 'missed', `마감 뒤에는 미실행을 알려야 한다 (실제: ${r2}) — 조용한 누락이 최대 위험이다`)
+    assert.equal(calls.length, 0, `마감 뒤에 단계가 돌았다: ${calls.length}건`)
+    assert.equal(kakao.length, 1, `미실행 카톡은 정확히 1건 (실제: ${kakao.length})`)
+    assert.match(kakao[0], /미실행/, `문구에 미실행이 없다: ${kakao[0]}`)
+    assert.match(kakao[0], /기동 이력/, `사유가 실려야 한다: ${kakao[0]}`)
+    const m = y5Marker(roots)
+    assert.deepEqual(m?.steps, { settle: 'skipped', rollover: 'skipped', core: 'skipped' }, `steps: ${JSON.stringify(m?.steps)}`)
+    assert.equal(m?.dryRun, null, `미실행 마커의 dryRun 은 null 이어야 한다: ${JSON.stringify(m?.dryRun)}`)
+  })
+})
+
+await check('G-Y5d 패스 1일 1회 — 같은 날 3회 tick 에 1세트 · 마커 날짜가 바뀌면 다시 1세트', async () => {
+  const iso = '2026-08-07T16:00:00+09:00'
+  await y5with({ nowIso: iso }, async ({ roots, calls }) => {
+    for (let i = 0; i < 3; i += 1) await y5Tick(roots, iso)
+    assert.equal(calls.length, 3, `같은 날 3회 tick 에 1세트(3단계)만 돌아야 한다 — 실제 ${calls.length}건 (KIS ~180회 재소비 + 카톡 중복)`)
+    // 날짜가 바뀌면 자동 해제된다(마커의 소비 판정은 `date` 하나다).
+    const f = join(roots.data, 'state', 'postmarket-run.json')
+    const m = JSON.parse(readFileSync(f, 'utf8'))
+    m.date = '2026-08-06'
+    writeFileSync(f, JSON.stringify(m))
+    await y5Tick(roots, iso)
+    assert.equal(calls.length, 6, `날짜 해제 후 다시 1세트가 돌아야 한다 — 실제 누적 ${calls.length}건`)
+  })
+})
+
+await check('G-Y5e ⚠️ 자동 경로에 강제 플래그가 없다 — 인자 0건 · runRollover force:false · 소스 grep', async () => {
+  const iso = '2026-08-07T16:00:00+09:00'
+  await y5with({ nowIso: iso }, async ({ roots, calls }) => {
+    await y5Tick(roots, iso)
+    const forced = calls.filter((c) => (c.args ?? []).includes('--force'))
+    assert.deepEqual(forced.map((c) => c.name), [], `spawn 인자에 강제 플래그가 있다: ${JSON.stringify(forced)}`)
+    const ro = calls.find((c) => c.name === 'rollover')
+    assert.ok(ro, '재배치 단계가 실행되지 않았다 — 픽스처 전제가 깨졌다')
+    assert.equal(ro.opts.force, false, `재배치가 강제로 불렸다 — holdingDays 가 +1 되고 팔리지 않아야 할 종목이 익일 시가에 팔린다: ${JSON.stringify(ro.opts)}`)
+    assert.equal(ro.opts.preview, false, `자동 경로는 저장해야 한다: ${JSON.stringify(ro.opts)}`)
+  })
+  // 값 단언만으로는 다른 호출부가 생기는 것을 못 잡는다 — 소스 grep 을 함께 둔다.
+  const src = readFileSync(guiPostmarketTs, 'utf8')
+  assert.doesNotMatch(src, /--force/, 'postmarket.ts 에 강제 플래그 리터럴이 생겼다 — 자동 경로에 그것이 존재할 이유가 없다')
+  assert.doesNotMatch(src, /force:\s*true/, 'postmarket.ts 에 force: true 가 생겼다')
+  assert.match(src, /force:\s*false/, 'postmarket.ts 에서 force: false 가 사라졌다 — 재배치 호출이 기본값에 의존하게 됐다')
+})
+
+await check('G-Y5f 드라이런 짝 맞추기 — settle 에만 --dry-run · rollover 는 같은 값 · core 에는 없다(양방향)', async () => {
+  for (const dryRun of [true, false]) {
+    const iso = '2026-08-07T16:00:00+09:00'
+    await y5with({ nowIso: iso, heartbeat: { dryRun } }, async ({ roots, calls }) => {
+      const r = await y5Tick(roots, iso)
+      assert.equal(r, 'done', `dryRun=${dryRun} 패스가 돌지 않았다: ${r}`)
+      const settle = calls.find((c) => c.name === 'settle')
+      const core = calls.find((c) => c.name === 'core')
+      const ro = calls.find((c) => c.name === 'rollover')
+      assert.equal(settle.args.includes('--dry-run'), dryRun, `정산 인자가 짝과 어긋난다 (dryRun=${dryRun}): ${JSON.stringify(settle.args)}`)
+      assert.equal(ro.opts.dryRun, dryRun, `재배치가 반대 파티션을 건드린다 (dryRun=${dryRun}): ${JSON.stringify(ro.opts)}`)
+      // 코어 편성에는 드라이런 축이 없다 — 팩터 스냅샷은 시장 사실이다(워크플로우 C 각주).
+      assert.equal(core.args.includes('--dry-run'), false, `코어 편성에 드라이런 인자가 붙었다: ${JSON.stringify(core.args)}`)
+      // 마커도 같은 파티션을 가리켜야 한다.
+      assert.equal(y5Marker(roots)?.dryRun, dryRun)
+    })
+  }
+})
+
+await check('G-Y5g 직렬 실행 — settle → rollover → core 순서 · 구간 겹침 0 (⛔ Promise.all 금지)', async () => {
+  const iso = '2026-08-07T16:00:00+09:00'
+  // 지연을 넣어야 병렬화가 실제로 겹침으로 드러난다(즉시 반환이면 우연히 직렬로 보인다).
+  await y5with({ nowIso: iso, delayMs: 15 }, async ({ roots, calls }) => {
+    await y5Tick(roots, iso)
+    assert.deepEqual(calls.map((c) => c.name), ['settle', 'rollover', 'core'], `단계 순서가 워크플로우 C 와 다르다: ${calls.map((c) => c.name).join('→')}`)
+    for (let i = 0; i + 1 < calls.length; i += 1) {
+      // 프로세스별 limiter — 겹치면 합산 호출이 한도를 넘어 EGW00201 이 난다.
+      assert.ok(
+        calls[i].exit < calls[i + 1].enter,
+        `${calls[i].name} 과 ${calls[i + 1].name} 의 구간이 겹친다 (exit ${calls[i].exit} / enter ${calls[i + 1].enter})`,
+      )
+    }
+  })
+})
+
+await check('G-Y5h 실패가 뒤를 막지 않는다 + 결과 분류 4종 — failed / alert=성공 / already / 타임아웃', async () => {
+  const iso = '2026-08-07T16:00:00+09:00'
+  // ⓐ 단계 1 이 실패해도 2·3 이 돈다. 막으면 정산 실패 한 번이 그날 재배치를 막아
+  //    손절선이 어제 값에 머문다(운영규칙 2 역행).
+  await y5with({ nowIso: iso, settleCode: 1 }, async ({ roots, calls }) => {
+    await y5Tick(roots, iso)
+    assert.deepEqual(calls.map((c) => c.name), ['settle', 'rollover', 'core'], `앞 단계 실패가 뒤를 막았다: ${calls.map((c) => c.name).join('→')}`)
+    assert.equal(y5Marker(roots)?.steps.settle, 'failed')
+  })
+  // ⓑ exit 2 = 저장됨 + 손절 감시 경보. **성공이다** — 실패로 접으면 사용자가 다시 누르고
+  //    그때마다 holdingDays 가 올라간다.
+  await y5with({ nowIso: iso, rolloverRes: { ok: true, result: 'alert', exitCode: 2 } }, async ({ roots }) => {
+    await y5Tick(roots, iso)
+    assert.equal(y5Marker(roots)?.steps.rollover, 'alert', `exit 2 가 성공으로 분류되지 않았다: ${JSON.stringify(y5Marker(roots)?.steps)}`)
+  })
+  // ⓒ exit 1 + 오늘 이미 재배치됨 = `already`. 실패가 아니다(사용자가 15:45 에 눌러 둔 정상 상황).
+  //    1차 근거는 출력 문자열이 아니라 `rolledOverAt` 이라는 **사실**이다.
+  await y5with({ nowIso: iso, rolledOverAt: iso, rolloverRes: { ok: false, result: 'failed', exitCode: 1 } }, async ({ roots }) => {
+    await y5Tick(roots, iso)
+    assert.equal(y5Marker(roots)?.steps.rollover, 'already', `이미 완료가 실패로 접혔다: ${JSON.stringify(y5Marker(roots)?.steps)}`)
+  })
+  // ⓓ code:null = 타임아웃(자식 강제 종료) → failed.
+  await y5with({ nowIso: iso, coreCode: null }, async ({ roots, kakao }) => {
+    await y5Tick(roots, iso)
+    assert.equal(y5Marker(roots)?.steps.core, 'failed', `타임아웃이 실패로 잡히지 않았다: ${JSON.stringify(y5Marker(roots)?.steps)}`)
+    // 카톡은 패스당 1건이다(⛔ 단계마다 보내지 마라).
+    assert.equal(kakao.length, 1, `요약 카톡이 ${kakao.length}건이다 — 하루 1건이 이 패스의 계약이다`)
+    assert.match(kakao[0], /일부 실패/, `실패가 요약에 드러나야 한다: ${kakao[0]}`)
+  })
+})
+
+check('G-Y5i 드리프트·경계 — 타임아웃 상한 · 자정 미초과 · dueTrigger 미사용(달력은 재사용) · probe 배선', () => {
+  const M = postmarketMod
+  // ⓐ 실측 34.6분짜리 편성을 자르면 매달 한 번 반토막 난 채 실패로 기록된다.
+  assert.equal(M.POSTMARKET_START_MIN, 15 * 60 + 50, `창 시작이 15:50 이 아니다: ${M.POSTMARKET_START_MIN}`)
+  assert.equal(M.POSTMARKET_DEADLINE_MIN, 22 * 60, `창 마감이 22:00 이 아니다: ${M.POSTMARKET_DEADLINE_MIN}`)
+  assert.ok(M.CORE_TIMEOUT_MS >= 35 * 60_000, `코어 타임아웃이 35분 미만이다: ${M.CORE_TIMEOUT_MS}ms`)
+  // ⓑ 마감 직전 착수라도 KST 자정을 넘지 않는다(`core-monthly` 는 실행 중 KST 날짜를 여러 번 센다).
+  const roSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'rollover.ts'), 'utf8')
+  const roMatch = roSrc.match(/ROLLOVER_TIMEOUT_MS\s*=\s*([\d_]+)/)
+  assert.ok(roMatch, 'rollover.ts 에서 ROLLOVER_TIMEOUT_MS 를 찾지 못했다 — 합계를 잴 수 없다')
+  const totalMin = (M.SETTLE_TIMEOUT_MS + Number(roMatch[1].replace(/_/g, '')) + M.CORE_TIMEOUT_MS) / 60_000
+  assert.ok(M.POSTMARKET_DEADLINE_MIN + totalMin < 24 * 60, `마감(${M.POSTMARKET_DEADLINE_MIN}분) + 최악 소요(${totalMin}분)가 자정을 넘는다`)
+  // ⓒ 창이지 정각이 아니다 — 의도를 주석으로 남기고, **컴파일 산출물에는 호출이 0건**이어야
+  //    한다. 달력만은 반드시 재사용한다(휴장일 판정 사본 금지).
+  const src = readFileSync(guiPostmarketTs, 'utf8')
+  const js = readFileSync(guiPostmarketJs, 'utf8')
+  assert.match(src, /⛔ `dueTrigger`/, 'postmarket.ts 에 dueTrigger 를 쓰지 않는다는 의도 주석이 없다')
+  // ⚠️ tsc 는 주석을 지우지 않는다 — 문자열 grep 은 위 의도 주석에 거짓 양성으로 걸린다.
+  //    재는 것은 **호출**이다: CJS 산출물에서 명명 import 호출은 `schedule_1.<이름>` 으로 남는다.
+  assert.doesNotMatch(js, /schedule_1\.dueTrigger/, '컴파일 산출물이 dueTrigger 를 부른다 — 창이 정각으로 좁아졌다')
+  assert.doesNotMatch(src, /import\s*\{[^}]*dueTrigger/, 'postmarket.ts 가 dueTrigger 를 import 한다')
+  assert.match(src, /loadCalendar\(/, 'postmarket.ts 가 loadCalendar 를 쓰지 않는다 — 달력을 자체 구현했을 가능성')
+  assert.match(js, /schedule_1\.loadCalendar/, '산출물에 loadCalendar 호출이 없다 — 달력 재사용이 주석뿐이다')
+  assert.doesNotMatch(src, /function isTradingDay|HOLIDAYS/, 'postmarket.ts 가 휴장일 판정을 복제했다')
+  // 마커를 **쓰는 쪽**과 tick 이 **읽고 비교하는 쪽**이 다른 KST 포매터를 쓰면 한쪽이 바뀌는 날
+  // 멱등 판정이 조용히 깨진다. 원천은 `cal.kstParts().isoDate` 하나뿐이어야 한다.
+  assert.doesNotMatch(src, /Asia\/Seoul/, 'postmarket.ts 가 자체 KST 포매터를 들고 있다 — 날짜 원천이 둘로 갈라졌다')
+  // ⓓ 역방향 가드가 **`startDaemon` 안에** 배선돼 있다. `settle-day` 구간(~5분 · KIS ~180회)이
+  //    유일한 무방비 구간이라, 그 사이 데몬이 뜨면 limiter 가 갈라져 캔들 수집이 밀린다.
+  assert.equal(typeof y5daemonControl.setPostmarketProbe, 'function', 'daemonControl 에 setPostmarketProbe 가 없다')
+  assert.match(src, /setPostmarketProbe\(/, 'postmarket.ts 가 probe 를 등록하지 않는다 — 역방향 가드가 꺼져 있다')
+  const dcSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+  const fnStart = dcSrc.indexOf('function startDaemon(')
+  assert.ok(fnStart > 0, 'daemonControl.ts 에서 startDaemon 을 찾지 못했다')
+  // 함수 경계 구분자는 **진짜 줄바꿈**이다 — 이스케이프하면 indexOf 가 -1 이라 검사 대상이
+  // 파일 전체가 되고 단언이 초록인 채로 죽는다(Z-1 이 값을 치른 유형).
+  const fnEnd = dcSrc.indexOf('\n}\n', fnStart)
+  assert.ok(fnEnd > fnStart, 'startDaemon 의 끝을 찾지 못했다 — 게이트가 파일 전체를 재고 있다')
+  const body = dcSrc.slice(fnStart, fnEnd)
+  assert.ok(body.length > 100 && body.length < dcSrc.length, `startDaemon 본문 추출이 이상하다: ${body.length}자`)
+  assert.match(body, /postmarketBusy\(\)/, 'startDaemon 이 장후 정산 probe 를 보지 않는다 — 정산 중 데몬 기동이 그대로 통과한다')
+})
+
+await check('G-Y5j 미실행 알림은 하루 1건 — 마커 쓰기가 실패해도 20초 폴링이 반복 발송하지 않는다 (idem)', async () => {
+  const late = '2026-08-07T22:05:00+09:00'
+  await y5with({ nowIso: late, heartbeat: null }, async ({ roots, calls, kakao }) => {
+    // ★ 실패 주입: 마커 경로를 **디렉터리**로 막는다 → tmp→rename 이 EPERM 으로 죽고
+    //   판독도 EISDIR 로 죽어 **마커가 영영 부재**다 = 20초 폴링이 같은 분기로 되돌아온다.
+    //   이때 발송을 막는 것은 마커가 아니라 **날짜 래치**다(불변식 10).
+    mkdirSync(join(roots.data, 'state', 'postmarket-run.json'), { recursive: true })
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal(await y5Tick(roots, late), 'missed', `${i + 1}회차 tick 이 missed 가 아니다`)
+    }
+    assert.equal(
+      postmarketMod.readPostmarketMarker(roots.data),
+      null,
+      '마커 쓰기 실패 주입이 먹지 않았다 — 픽스처 전제가 깨졌다(이 게이트가 아무것도 재지 않는다)',
+    )
+    assert.equal(
+      kakao.length,
+      1,
+      `미실행 카톡이 ${kakao.length}건이다 — 래치가 없으면 22:00~24:00 동안 약 360건이 나간다`,
+    )
+    assert.equal(calls.length, 0, `미실행 분기에서 단계가 돌았다: ${calls.length}건`)
+  })
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

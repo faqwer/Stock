@@ -28,6 +28,7 @@ import StatusBadges from './components/StatusBadges'
 import StrategiesView from './components/StrategiesView'
 import { useDaemon } from './hooks/useDaemon'
 import { usePremarket } from './hooks/usePremarket'
+import { usePostmarket } from './hooks/usePostmarket'
 import { useRollover } from './hooks/useRollover'
 import { useSettings } from './hooks/useSettings'
 import { useStrategies } from './hooks/useStrategies'
@@ -80,6 +81,7 @@ export default function App() {
   const daemon = useDaemon()
   const premarket = usePremarket()
   const rollover = useRollover()
+  const postmarket = usePostmarket()
   const settings = useSettings()
   const strategiesHook = useStrategies()
   // 운용 원칙 카드는 **Supabase** 를 읽는다 — 위 useStrategies(로컬 파일 · 편집용)와
@@ -178,7 +180,12 @@ export default function App() {
             onOpenQr={qrReady ? () => setQrOpen(true) : undefined}
             onOpenGlossary={() => setGlossaryOpen(true)}
           />
-          <DaemonControl daemon={daemon} premarket={premarket} rollover={rollover} />
+          <DaemonControl
+            daemon={daemon}
+            premarket={premarket}
+            rollover={rollover}
+            postmarket={postmarket}
+          />
         </>
       ),
     },

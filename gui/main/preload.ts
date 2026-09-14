@@ -22,6 +22,8 @@ export const CHANNELS = {
   premarketStatus: 'premarket:status',
   rolloverRun: 'rollover:run',
   rolloverStatus: 'rollover:status',
+  postmarketRun: 'postmarket:run',
+  postmarketStatus: 'postmarket:status',
   envRead: 'env:read',
   envSave: 'env:save',
   envMode: 'env:mode',
@@ -80,6 +82,18 @@ export interface PremarketApi {
  */
 export interface RolloverApi {
   run(opts: { dryRun: boolean; preview: boolean; force?: boolean }): Promise<unknown>
+  status(): Promise<unknown>
+}
+
+/**
+ * 장후 정산 패스 (후보 Y-5 · `settle-day` → `rollover-lines` → `core-monthly`).
+ *
+ * **`run()`은 인자를 받지 않는다.** 드라이런 여부는 main 이 오늘 하트비트에서 정한다 —
+ * 렌더러가 모드를 지정할 수 있으면 짝 맞추기 가드가 통째로 무의미해진다(§4.7 · 판정 5).
+ * 자동 실행이 기본이고 이 표면은 **복구용 수동 경로**다.
+ */
+export interface PostmarketApi {
+  run(): Promise<unknown>
   status(): Promise<unknown>
 }
 
@@ -237,6 +251,12 @@ const rollover: RolloverApi = {
   status: () => ipcRenderer.invoke(CHANNELS.rolloverStatus),
 }
 
+const postmarket: PostmarketApi = {
+  // 모드는 main 이 하트비트에서 정한다 — 인자가 없다(위 인터페이스 주석).
+  run: () => ipcRenderer.invoke(CHANNELS.postmarketRun),
+  status: () => ipcRenderer.invoke(CHANNELS.postmarketStatus),
+}
+
 const env: EnvApi = {
   read: () => ipcRenderer.invoke(CHANNELS.envRead),
   // 검증은 main이 한다(화이트리스트 + 키별 형식). 여기서 보정하면 잘못된 값이 정상 요청으로 둔갑한다.
@@ -301,6 +321,7 @@ contextBridge.exposeInMainWorld('daemon', daemon)
 contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
 contextBridge.exposeInMainWorld('rollover', rollover)
+contextBridge.exposeInMainWorld('postmarket', postmarket)
 contextBridge.exposeInMainWorld('env', env)
 contextBridge.exposeInMainWorld('settings', settings)
 contextBridge.exposeInMainWorld('qr', qr)

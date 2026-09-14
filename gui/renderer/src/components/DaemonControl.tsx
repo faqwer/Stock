@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import type { UseDaemon } from '../hooks/useDaemon'
+import type { UsePostmarket } from '../hooks/usePostmarket'
 import type { UsePremarket } from '../hooks/usePremarket'
 import type { UseRollover } from '../hooks/useRollover'
 import styles from './DaemonControl.module.css'
@@ -29,6 +30,7 @@ interface Props {
   daemon: UseDaemon
   premarket: UsePremarket
   rollover: UseRollover
+  postmarket: UsePostmarket
 }
 
 function fmtClock(iso: string | null): string {
@@ -46,7 +48,20 @@ function fmtElapsed(startedAt: string | null, now: string): string {
   return h > 0 ? `${h}시간 ${min % 60}분` : `${min}분`
 }
 
-export default function DaemonControl({ daemon, premarket, rollover }: Props) {
+/** 마커의 `date`(KST ISO)와 비교할 오늘 날짜. main 의 `kstIsoDate`와 같은 판정이다. */
+function todayKst(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
+}
+
+const PM_STEP_KO: Record<string, string> = {
+  ok: '완료',
+  alert: '⚠️경보',
+  already: '이미 완료',
+  failed: '실패',
+  skipped: '미실행',
+}
+
+export default function DaemonControl({ daemon, premarket, rollover, postmarket }: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
   const [logOpen, setLogOpen] = useState(false)
 
@@ -96,6 +111,29 @@ export default function DaemonControl({ daemon, premarket, rollover }: Props) {
   //    모드라, 오전 실거래 → 오후 드라이런 테스트를 한 날에는 대상이 드라이런으로 잡히고
   //    **실보유 포지션은 손대지 않은 채 "완료"로 끝난다.** 그래서 반대편 파티션에 남은
   //    포지션 수를 함께 보여주고, 남아 있으면 그쪽도 돌릴 수 있게 한다.
+  // ── 장후 정산 자동 패스 (후보 Y-5) ──
+  // ★ **모드를 화면이 정하지 않는다** — `run()`에 인자가 없고 main이 하트비트에서 읽는다.
+  //   여기서 보여주는 것은 사실뿐이다: 오늘 패스가 돌았는가, 지금 눌러도 되는가.
+  const pmk = postmarket.status
+  const pmkToday = pmk?.marker && pmk.marker.date === todayKst() ? pmk.marker : null
+  const pmkLine = pmkToday
+    ? `오늘 장후 정산: ${
+        pmkToday.dryRun === null ? '미실행' : PM_STEP_KO[pmkToday.steps.settle] ?? '?'
+      }${pmkToday.finishedAt ? ` ${fmtClock(pmkToday.finishedAt)}` : ''}${
+        pmkToday.dryRun === null ? '' : ` (${pmkToday.dryRun ? '드라이런' : '실거래'})`
+      } · 재배치 ${PM_STEP_KO[pmkToday.steps.rollover] ?? '?'} · 코어 ${
+        PM_STEP_KO[pmkToday.steps.core] ?? '?'
+      }`
+    : '오늘 장후 정산: 미실행'
+  const pmkBlockReason = status.running
+    ? '데몬 가동 중에는 정산하지 않습니다 — 캔들이 조용히 0건으로 건너뛰고 재배치가 유실됩니다.'
+    : pmk === null
+      ? '상태 조회 중…'
+      : pmk.todayDryRun === null
+        ? '오늘 데몬 기동 이력이 없어 드라이런 여부를 확정할 수 없습니다.'
+        : null
+  const pmkDisabled = postmarket.busy || status.running || pmk === null || pmk.todayDryRun === null
+
   const ro = rollover.status
   const roDryRun = ro?.todayDryRun ?? null
   const roDisabled = rollover.busy || status.running || ro === null
@@ -313,6 +351,35 @@ export default function DaemonControl({ daemon, premarket, rollover }: Props) {
           그래서 GUI가 spawn을 소유한다. */}
       <div className={styles.pushSection}>
         <span className={styles.postRunLabel}>익일 라인 재배치 (장후)</span>
+
+        {/* ── 장후 정산 자동 패스 (후보 Y-5) ──
+            정상 경로는 GUI 타이머다. 이 버튼은 **복구 경로**이고 같은 `runPostmarketPass`를
+            부른다 — 두 번째 실행 경로를 만들면 가드가 갈라진다. 재배치의 `rolledOverAt`
+            가드는 여기서도 그대로다(`force: false`) — 의도적 재실행은 아래 버튼이 소유한다. */}
+        <p className={styles.note}>
+          거래일 <strong>15:50~22:00</strong> 창에 GUI가 정산 → 재배치 → 코어 편성을 한 번
+          자동 실행합니다(데몬이 스스로 끝난 뒤). 아래 버튼은 그 패스가 실패했을 때의
+          복구용입니다.
+        </p>
+
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => void postmarket.run()}
+            disabled={pmkDisabled}
+            title={pmkBlockReason ?? '정산 → 재배치 → 코어 편성을 순서대로 1회 실행합니다.'}
+          >
+            장후 정산 지금 실행
+          </button>
+          <span className={styles.hint}>{pmkLine}</span>
+          {postmarket.busy && (
+            <span className={styles.hint}>실행 중… (코어 편성일에는 최대 1시간)</span>
+          )}
+        </div>
+
+        {pmkBlockReason && !postmarket.busy && <p className={styles.note}>{pmkBlockReason}</p>}
+        {postmarket.actionError && <p className={styles.alert}>{postmarket.actionError}</p>}
 
         <p className={styles.note}>
           당일 팔리지 않은 포지션의 손절·익절선을 룰로 다시 놓습니다.{' '}

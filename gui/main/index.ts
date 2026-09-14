@@ -12,6 +12,7 @@ import { registerFills } from './fills'
 import { registerBoard } from './board'
 import { registerDaemonControl } from './daemonControl'
 import { registerPremarket } from './premarket'
+import { registerPostmarket } from './postmarket'
 import { registerRollover } from './rollover'
 import { registerSettings } from './settings'
 import { registerStrategies } from './strategies'
@@ -95,6 +96,10 @@ app.whenReady().then(async () => {
   // 빠뜨리면 코드 루트의 빈 state/를 재배치하고 실보유 손절선은 그대로 남는다 — GUI가 spawn을
   // 소유해 그 실수를 없앤다. 데몬 가동 중에는 거부한다(같은 파일 동시 쓰기).
   registerRollover(roots)
+  // 장후 정산 자동화(후보 Y-5). 거래일 15:50~22:00 창에 `settle-day` → `rollover-lines` →
+  // `core-monthly` 를 **한 번** 순차 실행한다. ⚠️ await — 달력을 등록 시 1회 읽는다.
+  // 데몬이 살아 있으면 실행하지 않고 기다린다(STOP 권한 없음).
+  await registerPostmarket(roots)
   // 로컬 설정 UI(§7.1) — `.env` 편집·거래 모드·데이터 폴더. 시크릿 값은 렌더러로 나가지 않는다.
   registerSettings(roots)
   // 전략·활성 매핑 편집 UI(§④ S3). 데몬 가동 중에는 write 가 409 로 잠긴다 —

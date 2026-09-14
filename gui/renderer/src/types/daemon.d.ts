@@ -1,5 +1,6 @@
 import type { DaemonStatus, IpcError } from '../hooks/useDaemon'
 import type { PremarketResponse, PremarketStatus } from '../hooks/usePremarket'
+import type { PostmarketResponse, PostmarketStatus } from '../hooks/usePostmarket'
 import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
 import type { Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
@@ -48,6 +49,15 @@ declare global {
         force?: boolean
       }): Promise<RolloverResponse | IpcError>
       status(): Promise<RolloverStatus | IpcError>
+    }
+    /**
+     * 장후 정산 패스(후보 Y-5 · `settle-day` → `rollover-lines` → `core-monthly`).
+     * **`run()` 은 인자가 없다** — 드라이런 여부는 main 이 오늘 하트비트에서 정한다.
+     * 정상 경로는 GUI 타이머(15:50~22:00 창)이고 이 표면은 복구용 수동 경로다.
+     */
+    postmarket: {
+      run(): Promise<PostmarketResponse | IpcError>
+      status(): Promise<PostmarketStatus | IpcError>
     }
     /**
      * 로컬 설정(§7.1). **시크릿 값은 이 표면으로 내려오지 않는다** — `set: true/false`뿐이다.
