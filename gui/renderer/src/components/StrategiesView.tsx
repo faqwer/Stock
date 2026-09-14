@@ -21,7 +21,7 @@ import styles from './StrategiesView.module.css'
  * **DOWNTREND 금지**: `allowed_regimes` 편집칸에 DOWNTREND 가 들어가면 main 이 400 을 낸다
  * (§③-3 · CHECK 제약과 이중). 화면도 DOWNTREND 를 선택지에서 제외한다.
  *
- * **국면별 매핑 카드 (④ §10.3)** — 국면 하나당 **새틀라이트 전략의 우선순위 배열** + 국면 상한
+ * **국면별 매핑 카드 (④ §10.3)** — 국면 하나당 **새틀라이트 전략의 우선순위 배열** + 국면 동시보유 상한
  * (`max_positions`) + 국면 노출 상한(`exposure_pct`)을 함께 편집한다. 코어(`core-monthly-factor`)는
  * ③ 이 소유하는 상수라 이 화면에서는 별도 카드로 **읽기 전용** 표시만 한다 — 새틀라이트 배열에
  * 넣으려 하면 main 이 거부한다(§10.4).
@@ -205,7 +205,7 @@ function parseMappingDraft(
     const maxRaw = draft[maxField].trim()
     const maxNum = Number(maxRaw)
     if (maxRaw === '' || !Number.isInteger(maxNum) || maxNum < 0) {
-      return { ok: false, error: `${label}: 국면 상한(최대 종목 수)은 0 이상 정수여야 합니다.` }
+      return { ok: false, error: `${label}: 국면 동시보유 상한은 0 이상 정수여야 합니다.` }
     }
     out[maxField] = maxNum
 
@@ -221,7 +221,7 @@ function parseMappingDraft(
 }
 
 /**
- * 실효 부등식 경고 (④ 9회차 P2). 목록 앞쪽 전략들의 정원 합이 국면 상한에 먼저 도달하면
+ * 실효 부등식 경고 (④ 9회차 P2). 목록 앞쪽 전략들의 정원 합이 국면 동시보유 상한에 먼저 도달하면
  * 그 뒤 전략은 후보를 배정받아도 전부 잘린다 — 저장을 막지는 않고 카드에 알리기만 한다.
  */
 function capWarning(
@@ -441,7 +441,7 @@ export default function StrategiesView({ strategies }: Props) {
             </div>
             <div className={styles.summary}>
               <span className={styles.summaryItem}>
-                <span className={styles.summaryLabel}>최대</span>
+                <span className={styles.summaryLabel}>정원</span>
                 {coreStrategy.max_positions}종
               </span>
               <span className={styles.summaryItem}>
@@ -474,7 +474,7 @@ export default function StrategiesView({ strategies }: Props) {
         <div className={styles.head}>
           <h3 className={styles.sectionTitle}>국면별 새틀라이트 매핑</h3>
           <p className={styles.sectionNote}>
-            국면마다 활성 새틀라이트 전략의 우선순위 배열 · 국면 상한 · 노출 상한(%)을 정합니다.
+            국면마다 활성 새틀라이트 전략의 우선순위 배열 · 국면 동시보유 상한 · 노출 상한(%)을 정합니다.
             DOWNTREND 는 매핑이 없어 신규 진입이 자연 스킵됩니다. 목록 순서가 후보 배정 우선순위입니다
             — 위쪽 전략이 정원을 먼저 채웁니다.
           </p>
@@ -608,7 +608,7 @@ export default function StrategiesView({ strategies }: Props) {
 
                     <div className={styles.field}>
                       <label className={styles.label} htmlFor={`cap-${regime}`}>
-                        국면 상한(종목 수)
+                        국면 동시보유 상한(종목 수)
                       </label>
                       {editingMapping ? (
                         <input
@@ -649,9 +649,9 @@ export default function StrategiesView({ strategies }: Props) {
 
                     {warn && (
                       <p className={styles.warn}>
-                        ⚠️ 앞선 전략의 정원 합({warn.sum})이 국면 상한({warn.cap}) 이상입니다 —{' '}
+                        ⚠️ 앞선 전략의 정원 합({warn.sum})이 국면 동시보유 상한({warn.cap}) 이상입니다 —{' '}
                         <strong>{warn.cutAfter}번째 이후 전략은 후보를 배정받아도 전부 잘립니다.</strong>{' '}
-                        각 전략의 최대 종목 수를 줄이거나 국면 상한을 늘리세요.
+                        각 전략의 정원을 줄이거나 국면 동시보유 상한을 늘리세요.
                       </p>
                     )}
                   </div>
@@ -746,7 +746,7 @@ export default function StrategiesView({ strategies }: Props) {
                   {s.allowed_regimes.join(' · ')}
                 </span>
                 <span className={styles.summaryItem}>
-                  <span className={styles.summaryLabel}>최대</span>
+                  <span className={styles.summaryLabel}>정원</span>
                   {s.max_positions}종
                 </span>
                 <span className={styles.summaryItem}>
@@ -829,7 +829,7 @@ export default function StrategiesView({ strategies }: Props) {
 
             {(
               [
-                ['max_positions', '최대 종목 수', '정수 · 0 이상'],
+                ['max_positions', '전략 정원(종목 수)', '정수 · 0 이상'],
                 // 상한 20 은 `gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT` 가 소유한다 —
                 // 여기는 표시 문구다(범위 판정은 main 이 한다 · 후보 AC · `G-AC2` 가 일치를 잰다).
                 ['position_size_pct', '종목당 비중(%)', '0 이상 20 이하'],

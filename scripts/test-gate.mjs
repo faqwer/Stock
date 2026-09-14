@@ -9747,7 +9747,7 @@ await check('G-Z10 ★★ 미러가 국면 동시보유 상한을 싣는다 — 
   }
 })
 
-check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 (Z-8 §4-B·§4-C · 소스 grep)', () => {
+check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 + 전략 탭 용어 동형 (Z-8 §4-B·§4-C · 후보 AE · 소스 grep)', () => {
   // 추적 파일만 본다(빌드 산출물 배제 · `G-Z9`·`G-D5 ⓒ` 규약).
   const tracked = spawnSync('git', ['ls-files', 'frontend/src', 'gui/renderer/src'], {
     cwd: REPO_ROOT_PATH,
@@ -9789,6 +9789,29 @@ check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 (Z-8 §
     const body = flat.split(FOOTNOTE).join(' ')
     assert.equal(count(body, '전략 정원'), 1, `${rel}: 라벨 "전략 정원" 이 1건이 아니다`)
     assert.equal(count(body, '국면 동시보유 상한'), 1, `${rel}: 상한 줄 문구가 1건이 아니다 (국면당 1회)`)
+  }
+
+  // ⓓ GUI 전략 탭 용어 동형 (후보 AE §6.3) — 대상은 이 파일 **한 개**다.
+  //    ⛔ `gui/main/strategyFile.ts` 를 넣지 마라(§8 비범위 · `최대 종목 수` 가 살아 있어 ⓓ-1 이 즉시 빨개진다).
+  //    ⛔ 맨 `최대` 2글자를 0-카운트로 재지 마라 — 흔한 낱말이라 헛빨강이 난다.
+  const STRAT_VIEW = 'gui/renderer/src/components/StrategiesView.tsx'
+  assert.ok(files.has(STRAT_VIEW), `${STRAT_VIEW} 이 추적 파일에 없다 — 경로가 바뀌었다`)
+  {
+    const flat = readFileSync(join(REPO_ROOT_PATH, STRAT_VIEW), 'utf8').replace(/\s+/g, ' ')
+    // 옛 용어는 0건으로 잰다 — 산문이 늘어도 안 깨지고 옛 용어가 돌아올 때만 깨진다.
+    assert.equal(count(flat, '최대 종목 수'), 0, `${STRAT_VIEW}: 옛 구 "최대 종목 수" 가 남아 있다 — 두 축을 같은 이름으로 부른다`)
+    assert.equal(count(flat, 'summaryLabel}>최대<'), 0, `${STRAT_VIEW}: 요약 칩 라벨이 "최대" 로 남아 있다 — 전략 정원을 국면 상한처럼 말한다`)
+    assert.equal(count(flat, '국면 상한'), 0, `${STRAT_VIEW}: 옛 라벨 "국면 상한" 이 남아 있다`)
+    // 칩 라벨은 소스 2벌(코어 카드 + 전략 목록) — 한쪽만 고친 상태를 차단한다.
+    assert.equal(count(flat, 'summaryLabel}>정원<'), 2, `${STRAT_VIEW}: 요약 칩 라벨 "정원" 이 2건이 아니다 — 2벌 중 한쪽만 고쳤다`)
+    // 신규 용어는 "정확히 1건" 이 구조적으로 보장되는 지점에서만 센다(라벨 지우기 우회 차단).
+    assert.equal(count(flat, '국면 동시보유 상한(종목 수)'), 1, `${STRAT_VIEW}: 매핑 카드 필드 라벨이 1건이 아니다`)
+    assert.equal(
+      count(flat, '국면 동시보유 상한은 0 이상 정수여야 합니다'),
+      1,
+      `${STRAT_VIEW}: 검증 에러 문장이 1건이 아니다`,
+    )
+    assert.equal(count(flat, "'전략 정원(종목 수)'"), 1, `${STRAT_VIEW}: 편집 폼 입력 라벨이 1건이 아니다`)
   }
 })
 
