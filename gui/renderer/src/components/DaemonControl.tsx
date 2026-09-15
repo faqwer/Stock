@@ -157,22 +157,26 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
   const roTargetRolled =
     ro && roDryRun !== null ? (roDryRun ? ro.rolledToday.dryrun : ro.rolledToday.real) : false
 
-  // ── 장전 브리핑 ──
-  // 데몬 가동 중에는 막는다. 데몬은 틱마다 plan·regime을 다시 읽으므로 지금 갈아치우면
-  // 장중에 진입 판정과 손절폭이 바뀐다(main도 같은 조건을 blocked로 한 번 더 막는다).
-  const pmRunning = premarket.busy || premarket.status?.running === true
-  const pmDisabled = !premarket.status || pmRunning || status.running
+  // ── 장전 브리핑 (+ 후보 AH: 장중 편성) ──
+  // ★ 활성 여부의 권위는 main 의 `gate.allowed` 하나다 — 여기서 `code`로 조건을 다시
+  //   조립하지 않는다(스펙 §7 6번). `gate` 자체가 없으면(구 main·첫 조회 전) **비활성**이
+  //   안전한 쪽이다 — `?? false`류 세탁으로 "허용"을 기본값 삼지 않는다.
+  const pmGate = premarket.status?.gate
+  const pmDisabled = !premarket.status || premarket.busy || pmGate?.allowed !== true
+  // 사유 문구는 `gate.reason` 을 그대로 옮긴다 — main 의 `evaluatePremarketGate` 가 유일한
+  // 소유자다(문구 사본이 두 벌이 되면 다음에 한쪽만 고쳐진다). 아래 세 갈래는 gate 자체가
+  // 없을 때(로딩 중 · 클릭 왕복 중 · 구 main)의 자리표시자일 뿐 사유를 새로 짓지 않는다.
   const pmBlockReason = !premarket.status
     ? '상태 조회 중…'
-    : pmRunning
-      ? '이미 실행 중입니다.'
-      : status.running
-        ? '데몬 가동 중에는 계획을 다시 만들지 않습니다 — 정지 후 실행하세요.'
-        : null
+    : premarket.busy
+      ? '요청을 처리하는 중입니다…'
+      : (pmGate?.reason ?? (pmGate ? null : '실행 가부를 판정할 수 없습니다 — GUI를 재시작하세요.'))
   const pmResult = premarket.status?.lastResult ?? null
   const pmStale = premarket.status?.staleToday === true
   const runPremarket = async () => {
-    // 이미 오늘 계획이 있으면 덮어쓴다. 진입가·손절선이 통째로 바뀌는 일이라 한 번 묻는다.
+    // C-1 (§5.4 표) — 오늘 계획이 있으면 덮어쓴다는 경고. 축 5 개정으로 게이트 2번
+    // (`TODAY_PLAN`)이 이제 버튼 자체를 막아 **도달 불가**가 됐지만, 렌더러·main 이
+    // desync 됐을 때(F-17)의 이중 방어로 남긴다. ⛔ 지우지 마라.
     if (
       premarket.status?.todayPlanExists &&
       !window.confirm(
@@ -181,6 +185,27 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
     ) {
       return
     }
+
+    // C-2·C-3 (§5.4) — 해당하는 줄만 **하나의 confirm** 에 합성한다. 둘 다 "허용된 실행"에
+    // 얹는 부가 경고라 사유의 소유자가 아니고(=사유 문구 사본이 아니다), 판정 자체는
+    // main 의 gate 가 이미 끝냈다(둘 다 여기서는 안내일 뿐 차단이 아니다).
+    // ⛔ 렌더러가 시각·달력을 판정하지 않는다(§5.4.1) — `watchGapRisk` 는 main 이 거래일·
+    //    개장 시각·편성 상한을 함께 보고 내려준 값이고, 여기서는 문구만 합성한다.
+    const lines: string[] = []
+    const pm = premarket.status
+    if (pm?.watchGapRisk === true) {
+      lines.push(
+        `편성에 최대 10분이 걸리고 그동안 데몬을 켤 수 없습니다. 보유 ${pm.positionCount}종목의 ` +
+          '손절 감시 시작이 그만큼 늦어집니다.',
+      )
+    }
+    if (premarket.status?.todayRegime === 'DOWNTREND') {
+      lines.push('지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다.')
+    }
+    if (lines.length > 0 && !window.confirm(`${lines.join('\n\n')}\n\n계속할까요?`)) {
+      return
+    }
+
     await premarket.run()
   }
 
@@ -293,15 +318,20 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
           >
             장전 브리핑 실행
           </button>
-          {pmRunning && (
+          {(premarket.busy || premarket.status?.running === true) && (
             <span className={styles.hint}>
               실행 중… KIS 초당 1건 제한 탓에 수 분 걸립니다. 창을 닫지 마세요.
             </span>
           )}
-          {!pmRunning && premarket.status?.todayPlanExists && (
-            <span className={styles.hint}>오늘 계획 있음</span>
-          )}
+          {!(premarket.busy || premarket.status?.running === true) &&
+            premarket.status?.todayPlanExists && <span className={styles.hint}>오늘 계획 있음</span>}
         </div>
+
+        {/* 비활성 사유(§7 6번) — main `gate.reason` 을 그대로 보인다. 실행 중 힌트와 겹치는
+            문구는 두 번 보여주지 않는다. */}
+        {pmDisabled && !(premarket.busy || premarket.status?.running === true) && pmBlockReason && (
+          <p className={styles.note}>{pmBlockReason}</p>
+        )}
 
         {premarket.actionError && <p className={styles.alert}>{premarket.actionError}</p>}
 

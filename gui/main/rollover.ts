@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { ipcMain } from 'electron'
@@ -90,11 +90,33 @@ function isTodayKst(iso: unknown): boolean {
   return fmt(new Date(t)) === fmt(new Date())
 }
 
-function partition(dataRoot: string, dryRun: boolean) {
+export interface PositionPartition {
+  /** 그 파티션의 보유 포지션 수(미체결 낙관적 포지션 포함). */
+  count: number
+  rolledToday: boolean
+  /**
+   * 파일을 **확정적으로** 판독했는가. `false` = 미지(파일은 있는데 내용을 못 읽었다).
+   *
+   * `readJsonSafe` 는 부재와 파싱 실패를 둘 다 `null` 로 접는데, 그 접기는 손상된 파일을
+   * **"보유 0건"** 으로 읽는 fail-open 이다. 재배치에서는 무해했지만(어차피 스크립트가 다시
+   * 읽는다) 장중 편성 판정에서는 **무감시 공백을 여는 방향**이라 갈라야 한다(후보 AH 축 1-G).
+   * 부재는 첫 실행의 정상 상태이므로 0건이 맞다 — 미지가 아니다.
+   */
+  readable: boolean
+}
+
+/**
+ * 포지션 파티션 판독기 — **리포에 한 벌뿐이다**(사본 금지 · `engine/daemonPid.mjs` 와 같은 축).
+ * 소비자는 `rolloverStatus`(둘 다 보고)와 `premarket.ts` 의 장중 편성 게이트다.
+ */
+export function readPositionsPartition(dataRoot: string, dryRun: boolean): PositionPartition {
   const file = resolve(dataRoot, 'state', dryRun ? 'positions.dryrun.json' : 'positions.json')
   const data = readJsonSafe(file)
+  // 부재 → 판독 성공(0건) · 존재하는데 못 읽음 → 미지. `positions` 가 배열이 아닌 것도 미지다
+  // (엔진이 쓴 파일은 언제나 배열을 담는다 — 아니면 파일이 손상된 것이다).
+  const readable = data === null ? !existsSync(file) : Array.isArray(data.positions)
   const positions = Array.isArray(data?.positions) ? data.positions : []
-  return { count: positions.length, rolledToday: isTodayKst(data?.rolledOverAt) }
+  return { count: positions.length, rolledToday: isTodayKst(data?.rolledOverAt), readable }
 }
 
 /**
@@ -110,8 +132,8 @@ function partition(dataRoot: string, dryRun: boolean) {
  */
 export function rolloverStatus(roots: Roots): RolloverStatus {
   const hb = readJsonSafe(resolve(roots.data, 'state', 'daemon-status.json'))
-  const real = partition(roots.data, false)
-  const dryrun = partition(roots.data, true)
+  const real = readPositionsPartition(roots.data, false)
+  const dryrun = readPositionsPartition(roots.data, true)
   return {
     todayDryRun:
       hb && isTodayKst(hb.lastTickAt ?? hb.startedAt) ? hb.dryRun === true : null,

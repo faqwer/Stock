@@ -10880,4 +10880,410 @@ await check('G-Y5j 미실행 알림은 하루 1건 — 마커 쓰기가 실패�
   })
 })
 
+// ---------------------------------------------------------------------------
+// 장중 브리핑 게이트 (후보 AH · G-AH1 ~ G-AH8)
+// ---------------------------------------------------------------------------
+// 한 문장 규칙: **"장전 브리핑을 못 돌린 날에만 · 감시를 멈출 것이 없을 때만 · 14:00 전까지만."**
+//
+// 잠그는 것: **판정 순서**(TODAY_PLAN 이 맨 앞 · DEADLINE 이 데몬 검사 앞) · **보유 술어**
+// (DAEMON_HOLDINGS 문구에 "정지 후" 부재) · **미지 = 차단**(부재는 0건) · **계획 파일 무접촉**
+// (존재 검사 1회 · 파싱 0) · **국면 무예외** · **진입 창 무변경** · **엔진/스크립트 무오염**.
+//
+// 판정 함수가 순수해서 **픽스처만으로 6축 결론이 전부 검증된다** — KIS 0건 · 실 state/ 무접촉.
+console.log('\n장중 브리핑 게이트 (AH · 순서 / 보유 술어 / 미지 차단 / 계획 무접촉 / 국면 무예외)')
+
+const guiPremarketJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'premarket.js')
+check('gui/dist/main/premarket.js 존재 (없으면 npm --prefix gui run build:main)', () => {
+  assert.ok(existsSync(guiPremarketJs), `${guiPremarketJs} 없음`)
+})
+
+// 산출물이 없으면 require 가 그대로 던져 게이트 전체가 비정상 종료한다 — 위 존재 확인이
+// 그것을 먼저 빨간불로 남긴다(skip 은 회귀를 잠그지 못한다).
+const ahPremarket = createRequire(import.meta.url)(guiPremarketJs)
+const { evaluatePremarketGate: ahGate, collectGateInput: ahCollect } = ahPremarket
+const ahTsPath = join(REPO_ROOT_PATH, 'gui', 'main', 'premarket.ts')
+const ahTs = readFileSync(ahTsPath, 'utf8')
+const ahCal = { isTradingDay, kstParts }
+
+/** 기본 입력 = "전부 통과" 상태. 각 케이스는 재는 축만 덮어쓴다. */
+const ahIn = (o = {}) => ({
+  running: false,
+  positionsReadable: true,
+  positionCount: 0,
+  todayPlanExists: false,
+  daemonRunning: false,
+  isTradingDay: true,
+  minutesOfDayKST: 10 * 60,
+  ...o,
+})
+const ahCode = (o = {}) => ahGate(ahIn(o)).code
+/**
+ * 수집기 픽스처의 고정 시각(2026-09-18 금 10:00 KST · 마감 전).
+ * ⛔ `new Date()` 를 쓰지 마라 — 14:00 이후에 돌리면 DEADLINE 이 끼어들어 다른 축의 단언이
+ * 빨개진다(게이트가 시각에 따라 결과를 바꾸면 회귀를 잠그지 못한다).
+ */
+const ahNow = new Date('2026-09-18T10:00:00+09:00')
+
+/**
+ * `evaluatePremarketGate` **본문만** 잘라낸다.
+ * 함수 경계 구분자는 **진짜 줄바꿈**이다 — 이스케이프하면 indexOf 가 -1 이라 검사 대상이
+ * 파일 전체가 되고 단언이 초록인 채로 죽는다(Z-1 이 값을 치른 유형).
+ */
+const ahGateBody = (() => {
+  const from = ahTs.indexOf('export function evaluatePremarketGate(')
+  assert.ok(from > 0, 'premarket.ts 에서 evaluatePremarketGate 를 찾지 못했다')
+  const to = ahTs.indexOf('\n}\n', from)
+  assert.ok(to > from, 'evaluatePremarketGate 의 끝을 찾지 못했다 — 게이트가 파일 전체를 재고 있다')
+  const body = ahTs.slice(from, to)
+  assert.ok(body.length > 200 && body.length < ahTs.length / 2, `본문 추출이 이상하다: ${body.length}자`)
+  return body
+})()
+
+/** 임시 데이터 루트 — 실 `state/` 를 건드리지 않는다. */
+const ahMakeRoot = ({ plan = false, real = null, dry = null, daemonAlive = false } = {}) => {
+  const data = mkdtempSync(join(tmpdir(), 'ah-premarket-'))
+  mkdirSync(join(data, 'state'), { recursive: true })
+  const write = (f, body) => writeFileSync(join(data, 'state', f), body)
+  // null = 파일 부재(첫 실행) · 숫자 = 정상 n건 · 문자열 = 그 내용 그대로(손상 주입).
+  for (const [f, v] of [['positions.json', real], ['positions.dryrun.json', dry]]) {
+    if (v === null) continue
+    write(
+      f,
+      typeof v === 'string'
+        ? v
+        : JSON.stringify({ positions: Array.from({ length: v }, (_, i) => ({ ticker: String(100000 + i) })) }),
+    )
+  }
+  // ⛔ 벽시계 금지 — 계획 파일명은 **주입 시각(`ahNow`)** 으로 짓는다. `new Date()` 로 지으면
+  //    수집기가 주입 시각을 제대로 쓰는지를 못 재고(둘이 갈려도 초록), 픽스처가 날짜를 탄다.
+  if (plan) write(`plan-${kstParts(ahNow).isoDate}.json`, JSON.stringify({ candidates: [] }))
+  if (daemonAlive) write('daemon.pid', String(process.pid))
+  return { repo: REPO_ROOT_PATH, data }
+}
+const ahWith = (opts, fn) => {
+  const roots = ahMakeRoot(opts)
+  try {
+    return fn(roots)
+  } finally {
+    rmSync(roots.data, { recursive: true, force: true })
+  }
+}
+
+check('G-AH1 보유 술어 — 데몬O·보유0 → DAEMON · 데몬O·보유1 → DAEMON_HOLDINGS(문구에 "정지 후" 금지) · 데몬X·보유1 → 허용', () => {
+  assert.equal(ahCode({ daemonRunning: true, positionCount: 0 }), 'DAEMON')
+  const held = ahGate(ahIn({ daemonRunning: true, positionCount: 3 }))
+  assert.equal(held.code, 'DAEMON_HOLDINGS', `보유가 있는데 ${held.code} 다 — 화면이 사용자를 무감시 공백으로 안내한다`)
+  assert.match(held.reason, /보유 3종목/, `사유에 보유 수가 없다: ${held.reason}`)
+  // 이 조항이 스펙의 핵심이다 — 보유가 있을 때 정지를 권하면 손절 감시가 5~10분 사라진다.
+  assert.doesNotMatch(held.reason, /정지 후/, `DAEMON_HOLDINGS 문구가 정지를 권한다: ${held.reason}`)
+  // 데몬이 없으면 지금 이 순간 잃는 감시가 0이다 — 대가를 치를지는 사람이 정한다(확인 대화).
+  const free = ahGate(ahIn({ daemonRunning: false, positionCount: 3 }))
+  assert.equal(free.allowed, true, `데몬 없이 보유만 있는데 막혔다: ${free.code}`)
+  assert.equal(free.code, null)
+  // 소스: 보유 분기가 `daemonRunning` 판정 **뒤**에 붙어 있다(본문 내 위치 비교).
+  assert.ok(
+    ahGateBody.indexOf('daemonRunning') < ahGateBody.indexOf('DAEMON_HOLDINGS'),
+    '보유 분기가 daemonRunning 판정보다 앞에 있다 — 데몬이 없는 날에도 보유만으로 막힌다',
+  )
+})
+
+check('G-AH2 마감 시각 — 거래일 13:59 허용 · 14:00 DEADLINE · 21:00 DEADLINE · 토요일 21:00 허용 · 리터럴 1곳', () => {
+  assert.equal(ahGate(ahIn({ minutesOfDayKST: 13 * 60 + 59 })).allowed, true)
+  assert.equal(ahCode({ minutesOfDayKST: 14 * 60 }), 'DEADLINE', '14:00 정각이 통과했다 — 경계는 이상(>=)이다')
+  assert.equal(ahCode({ minutesOfDayKST: 21 * 60 }), 'DEADLINE', '장후가 열려 있다 — rollover-lines 직전에 regime.json 이 바뀐다')
+  assert.equal(
+    ahGate(ahIn({ isTradingDay: false, minutesOfDayKST: 21 * 60 })).allowed,
+    true,
+    '비거래일까지 막혔다(개발·검증 경로)',
+  )
+  // 소스: `14 * 60` 리터럴이 gui/main 전역에서 정확히 1곳(불변식 6).
+  const mainDir = join(REPO_ROOT_PATH, 'gui', 'main')
+  const tsFiles = readdirSync(mainDir, { recursive: true }).filter((f) => String(f).endsWith('.ts'))
+  assert.ok(tsFiles.length > 0, 'gui/main 에 .ts 가 없다 — 검사가 무력화됐다')
+  const hits = tsFiles.flatMap((f) =>
+    (readFileSync(join(mainDir, f), 'utf8').match(/14\s*\*\s*60/g) ?? []).map(() => String(f)),
+  )
+  assert.deepEqual(hits, ['premarket.ts'], `마감 리터럴이 premarket.ts 1곳이 아니다: ${JSON.stringify(hits)}`)
+  // 배선: 수집기가 KST 분·거래일을 실제로 계산한다(순수 함수 단언만으로는 못 잡는다).
+  ahWith({}, (roots) => {
+    const fri = ahCollect(roots, ahCal, new Date('2026-09-18T14:00:00+09:00'))
+    assert.equal(fri.minutesOfDayKST, 14 * 60, `KST 분 계산이 틀렸다: ${fri.minutesOfDayKST}`)
+    assert.equal(fri.isTradingDay, true)
+    assert.equal(ahGate(fri).code, 'DEADLINE')
+    const sat = ahCollect(roots, ahCal, new Date('2026-09-19T21:00:00+09:00'))
+    assert.equal(sat.isTradingDay, false, '토요일이 거래일로 잡혔다 — 달력 판정이 복제됐다')
+  })
+})
+
+check('G-AH3 오늘 브리핑 완주 시 거부 — TODAY_PLAN · 계획 파일 무접촉(존재 검사 1회) · entriesToday 0건', () => {
+  assert.equal(ahCode({ todayPlanExists: true }), 'TODAY_PLAN')
+  assert.equal(ahGate(ahIn({ todayPlanExists: false })).allowed, true)
+  // 진입 건수·국면과 무관하다 — 빈 계획도 5단계 완주의 증거다(축 5).
+  assert.equal(ahCode({ todayPlanExists: true, positionCount: 0, daemonRunning: false }), 'TODAY_PLAN')
+  // 배선 + 불변식 9: 존재만 본다. 읽지도·지우지도·덮어쓰지도 않는다.
+  ahWith({ plan: true }, (roots) => {
+    const f = join(roots.data, 'state', `plan-${kstParts(ahNow).isoDate}.json`)
+    const before = readFileSync(f, 'utf8')
+    const mtime = statSync(f).mtimeMs
+    assert.equal(ahCollect(roots, ahCal, ahNow).todayPlanExists, true, '계획 파일이 있는데 false 다 — 경로 조립이 틀렸다')
+    assert.equal(ahGate(ahCollect(roots, ahCal, ahNow)).code, 'TODAY_PLAN')
+    assert.ok(existsSync(f), '계획 파일이 사라졌다 — 게이트가 계획을 지웠다')
+    assert.equal(readFileSync(f, 'utf8'), before, '계획 파일 내용이 바뀌었다')
+    assert.equal(statSync(f).mtimeMs, mtime, '계획 파일 mtime 이 바뀌었다')
+  })
+  ahWith({}, (roots) => {
+    assert.equal(ahCollect(roots, ahCal, ahNow).todayPlanExists, false, '계획이 없는데 true 다 — 복구 경로가 통째로 막힌다')
+  })
+  // 소스 ⓐ: premarket.ts 가 파일에서 읽는 것은 `regime.json` 뿐이다(계획은 존재 검사만).
+  const reads = ahTs.split('\n').filter((l) => l.includes('readFileSync('))
+  assert.ok(reads.length > 0, 'readFileSync 가 0건이다 — 이 검사가 무력화됐다(국면 판독이 사라졌나)')
+  assert.deepEqual(
+    reads.filter((l) => !l.includes("'regime.json'")),
+    [],
+    `premarket.ts 가 regime.json 외의 파일을 읽는다 — 계획 파일 파싱 금지(불변식 9):\n     ${reads.join('\n     ')}`,
+  )
+  // 선언 1건은 호출이 아니다 — 빼고 센다(안 빼면 "1건 모자람"이 영구 빨강이 된다).
+  assert.equal((ahTs.match(/function todayPlanPath\(/g) ?? []).length, 1, 'todayPlanPath 선언이 1개가 아니다')
+  const planPathCalls = (ahTs.match(/todayPlanPath\(/g) ?? []).length - 1
+  assert.ok(planPathCalls >= 2, `todayPlanPath 호출이 ${planPathCalls}건이다 — 검사 전제가 깨졌다`)
+  assert.equal(
+    (ahTs.match(/existsSync\(todayPlanPath\(/g) ?? []).length,
+    planPathCalls,
+    '계획 경로가 existsSync 이외의 자리에 쓰였다 — 파싱·쓰기 경로가 생겼다',
+  )
+  // 소스 ⓑ: 1차 결론(진입 존재 술어)의 잔재가 없다. 구체 토큰이라 헛빨강이 나지 않는다.
+  const mainDir = join(REPO_ROOT_PATH, 'gui', 'main')
+  const offenders = readdirSync(mainDir, { recursive: true })
+    .filter((f) => String(f).endsWith('.ts'))
+    .filter((f) => readFileSync(join(mainDir, f), 'utf8').includes('entriesToday'))
+  assert.deepEqual(offenders.map(String), [], `entriesToday 가 되살아났다(축 5 개정으로 폐기): ${offenders}`)
+})
+
+check('G-AH4 미지 = 차단 — 파싱 실패 → UNKNOWN_POSITIONS · 파일 부재 → 허용(0건) · 두 파티션 OR', () => {
+  assert.equal(ahCode({ positionsReadable: false }), 'UNKNOWN_POSITIONS')
+  // 미지를 0으로 메우면 "보유 0건이라 허용" 이라는 거짓 판정이 된다.
+  assert.equal(
+    ahCode({ positionsReadable: false, daemonRunning: true, positionCount: 0 }),
+    'UNKNOWN_POSITIONS',
+  )
+  // 부재 = 첫 실행의 정상 상태다. fail-closed 로 만들면 새 설치가 통째로 막힌다.
+  ahWith({}, (roots) => {
+    const i = ahCollect(roots, ahCal, ahNow)
+    assert.equal(i.positionsReadable, true, '파일 부재가 미지로 잡혔다 — 첫 실행이 막힌다')
+    assert.equal(i.positionCount, 0)
+    assert.equal(ahGate(i).allowed, true)
+  })
+  // 손상은 파티션 어느 쪽이든 미지다(OR).
+  for (const [name, opts] of [['real', { real: '{"positions":' }], ['dryrun', { dry: '{oops' }]]) {
+    ahWith(opts, (roots) => {
+      const i = ahCollect(roots, ahCal, ahNow)
+      assert.equal(i.positionsReadable, false, `${name} 파티션 손상이 미지로 잡히지 않았다`)
+      assert.equal(ahGate(i).code, 'UNKNOWN_POSITIONS')
+    })
+  }
+  // 정상 두 파티션은 합산된다(어느 쪽을 정지시키든 감시 대상이 있다는 사실은 같다).
+  ahWith({ real: 2, dry: 1, daemonAlive: true }, (roots) => {
+    const i = ahCollect(roots, ahCal, ahNow)
+    assert.equal(i.positionCount, 3, `두 파티션 합계가 ${i.positionCount} 다`)
+    assert.equal(i.daemonRunning, true, '데몬 pid 판독이 배선되지 않았다')
+    assert.equal(ahGate(i).code, 'DAEMON_HOLDINGS')
+  })
+  // 소스: 판독기가 ENOENT 와 파싱 실패를 **다르게** 처리한다(판독기는 1벌 · 사본 금지).
+  const roSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'rollover.ts'), 'utf8')
+  const from = roSrc.indexOf('export function readPositionsPartition(')
+  assert.ok(from > 0, 'rollover.ts 에 readPositionsPartition 이 없다 — 판독기 사본이 생겼을 수 있다')
+  const to = roSrc.indexOf('\n}\n', from)
+  assert.ok(to > from, 'readPositionsPartition 의 끝을 찾지 못했다 — 게이트가 파일 전체를 재고 있다')
+  assert.match(roSrc.slice(from, to), /existsSync\(file\)/, '판독기가 부재와 파싱 실패를 구분하지 않는다')
+  assert.match(ahTs, /readPositionsPartition/, 'premarket.ts 가 공용 판독기를 쓰지 않는다 — 사본 금지(F-16)')
+})
+
+check('G-AH5 판정 순서 — ⓐ TODAY_PLAN 이 가장 앞 · ⓑ DEADLINE 이 데몬 검사 앞 · ⓒ 미지가 보유 판정 앞', () => {
+  // ⓐ 그날 내내 참인 조건이 맨 앞이다. 뒤에 두면 "STOP 했더니 오늘은 이미 돌았다고 한다".
+  assert.equal(
+    ahCode({
+      todayPlanExists: true,
+      positionsReadable: false,
+      daemonRunning: true,
+      positionCount: 1,
+      minutesOfDayKST: 14 * 60 + 30,
+    }),
+    'TODAY_PLAN',
+  )
+  // ⓑ 시각은 사용자가 무엇을 해도 안 바뀐다 — STOP 뒤의 "2단계 발견"을 막는다.
+  assert.equal(ahCode({ daemonRunning: true, positionCount: 1, minutesOfDayKST: 14 * 60 + 30 }), 'DEADLINE')
+  // ⓒ 5번이 그 수를 쓴다 — 미지인 채로 통과시키면 판정이 거짓말이 된다.
+  assert.equal(ahCode({ positionsReadable: false, daemonRunning: true, positionCount: 1 }), 'UNKNOWN_POSITIONS')
+  assert.equal(ahCode({ running: true, todayPlanExists: true }), 'BUSY')
+  // 소스 순서도 함께 잰다(값 단언만으로는 분기가 중복 추가된 경우를 못 가른다).
+  const order = ['BUSY', 'TODAY_PLAN', 'UNKNOWN_POSITIONS', 'DEADLINE', 'DAEMON_HOLDINGS', 'DAEMON']
+  const at = order.map((c) => ahGateBody.indexOf(`'${c}'`))
+  assert.deepEqual(
+    at.filter((i) => i < 0),
+    [],
+    `본문에서 사유 코드를 찾지 못했다: ${JSON.stringify(order.map((c, i) => [c, at[i]]))}`,
+  )
+  assert.deepEqual(
+    at,
+    [...at].sort((a, b) => a - b),
+    `판정 분기 순서가 바뀌었다: ${JSON.stringify(order.map((c, i) => [c, at[i]]))}`,
+  )
+})
+
+check('G-AH6 진입 창 무변경 — maxPrice 계수·resolveEntryRef 선언이 현행 그대로 (실측으로 닫힌 축)', () => {
+  const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+  assert.equal(
+    (bp.match(/const maxPrice = ceilToTick\(ref \* 1\.01, market\)/g) ?? []).length,
+    1,
+    'maxPrice 계수가 바뀌었다 — 진입 창은 AH 의 비범위다(N-4)',
+  )
+  assert.equal(
+    (bp.match(/export function resolveEntryRef\(strategyKey, indicators, quotePrice, market\)/g) ?? []).length,
+    1,
+    'resolveEntryRef 선언이 바뀌었다 — 기준가 축은 AH 의 비범위다(N-4)',
+  )
+})
+
+check('G-AH7 엔진·스크립트 무오염 — premarket.mjs 데몬 가드 유지 · 시각/포지션 판정 0건 · GUI 새 타이머 0개', () => {
+  const pm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8')
+  // ⓐ 0번 단계 데몬 가드는 그대로 둔다(불변식 2 · 우회 경로를 만들지 않는다).
+  assert.equal(
+    (pm.match(/runningDaemonPid\(\)/g) ?? []).length,
+    1,
+    'premarket.mjs 의 0번 단계 데몬 가드가 사라졌다(N-3)',
+  )
+  // ⓑ 14:00 은 **유용성**의 문제라 GUI 가 소유한다 — 스크립트는 개발자의 수동 복구 경로다.
+  assert.equal((pm.match(/marketPhase\(/g) ?? []).length, 0, 'premarket.mjs 에 시각 게이트가 들어갔다(불변식 1)')
+  assert.equal((pm.match(/positions\.json/g) ?? []).length, 0, 'premarket.mjs 가 포지션을 판정한다(불변식 1)')
+  // ⓒ 자동 트리거를 만들지 않는다(N-1). 기존 08:30 타이머 1개는 `AUTO_TRIGGER_ENABLED`(false)
+  //    뒤에 있어 **실제로 걸리는 타이머는 0개**다 — 그 구조를 그대로 잰다.
+  assert.equal(
+    (ahTs.match(/setInterval\(/g) ?? []).length,
+    1,
+    'gui/main/premarket.ts 에 타이머가 추가됐다 — 장중 자동 실행 금지(N-1)',
+  )
+  assert.match(ahTs, /const AUTO_TRIGGER_ENABLED: boolean = false/, 'AUTO_TRIGGER_ENABLED 가 false 가 아니다(불변식 3)')
+  //    ⚠️ 블록의 **존재**만 재면 대리 지표다 — 본문을 `console.log` 만 남겨도 초록인 채로
+  //    08:30 타이머가 실제로 걸린다. 블록을 잘라 `return` 을 직접 잰다.
+  const offGuard = ahTs.indexOf('if (!AUTO_TRIGGER_ENABLED) {')
+  assert.ok(offGuard > 0, '비활성 조기 반환이 사라졌다 — 타이머가 실제로 걸린다')
+  // 블록 경계 구분자는 **진짜 줄바꿈**이다(이스케이프하면 indexOf 가 -1 이라 파일 전체를 잰다).
+  const offEnd = ahTs.indexOf('\n  }\n', offGuard)
+  assert.ok(offEnd > offGuard, '비활성 블록의 끝을 찾지 못했다 — 게이트가 파일 전체를 재고 있다')
+  assert.match(
+    ahTs.slice(offGuard, offEnd),
+    /return/,
+    '비활성 블록이 return 하지 않는다 — 로그만 남기고 08:30 타이머가 그대로 걸린다(N-1)',
+  )
+  // 데몬을 자동으로 정지·재기동하지 않는다(N-2).
+  assert.doesNotMatch(ahTs, /stopDaemon|startDaemon/, 'premarket.ts 가 데몬을 직접 조작한다(N-2)')
+})
+
+check('G-AH8 DOWNTREND 무예외 — 판정 입력에 국면이 없다 · 본문 0건 · screen-candidates 조기 반환 유지', () => {
+  // 시그니처 단언: 수집기가 내는 키는 7개뿐이고 국면이 없다(런타임 확인 · 주석이 아니다).
+  ahWith({}, (roots) => {
+    assert.deepEqual(
+      Object.keys(ahCollect(roots, ahCal, ahNow)).sort(),
+      [
+        'daemonRunning',
+        'isTradingDay',
+        'minutesOfDayKST',
+        'positionCount',
+        'positionsReadable',
+        'running',
+        'todayPlanExists',
+      ],
+      '판정 입력 집합이 바뀌었다 — 국면이 들어오면 오늘의 국면으로 오늘의 실행을 막게 된다(축 6)',
+    )
+  })
+  // 국면을 실어 보내도 판정은 달라지지 않는다.
+  assert.equal(
+    ahGate({ ...ahIn(), regime: 'DOWNTREND' }).allowed,
+    true,
+    '국면이 판정을 바꿨다 — 판정 순서가 뒤집힌다(축 6)',
+  )
+  assert.doesNotMatch(ahGateBody, /DOWNTREND/, '판정 함수가 국면을 본다 — 안내는 렌더러 소유다')
+  const sc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
+  assert.equal(
+    (sc.match(/if \(REGIME === 'DOWNTREND'\) \{/g) ?? []).length,
+    1,
+    'screen-candidates 의 DOWNTREND 조기 반환이 사라졌다 — 운영규칙 3 의 소유자다',
+  )
+})
+
+check('G-AH9 실행 직전 재판정 — runPremarket 이 gate 를 다시 부른다 (§5.2 · 렌더러 비활성만 믿지 않는다)', () => {
+  // ⚠️ 이 검사는 **소스 단언뿐**이다. `runPremarket` 을 실제로 부르면 게이트가 회귀한 순간
+  //    `scripts/premarket.mjs` 가 spawn 돼 KIS 약 200건이 나간다 — 테스트가 브리핑을 돌리면 안 된다.
+  const from = ahTs.indexOf('export async function runPremarket(')
+  assert.ok(from > 0, 'premarket.ts 에서 runPremarket 을 찾지 못했다')
+  // 함수 경계 구분자는 **진짜 줄바꿈**이다(이스케이프하면 indexOf 가 -1 이라 파일 전체를 잰다).
+  const to = ahTs.indexOf('\n}\n', from)
+  assert.ok(to > from, 'runPremarket 의 끝을 찾지 못했다 — 게이트가 파일 전체를 재고 있다')
+  const body = ahTs.slice(from, to)
+  assert.ok(body.length > 200 && body.length < ahTs.length / 2, `본문 추출이 이상하다: ${body.length}자`)
+  // 이 3줄이 사라지면 남는 방어가 렌더러 비활성뿐이고, 그 조건이 회귀하는 순간 그대로 통과한다(F-17).
+  assert.equal(
+    (body.match(/evaluatePremarketGate\(/g) ?? []).length,
+    1,
+    'runPremarket 이 실행 직전 재판정을 하지 않는다 — 상태 조회와 클릭 사이의 변화를 놓친다(§5.2)',
+  )
+  assert.equal(
+    (body.match(/collectGateInput\(/g) ?? []).length,
+    1,
+    'runPremarket 이 입력을 새로 모으지 않는다 — 조회 시점의 낡은 판정으로 실행된다',
+  )
+  assert.match(body, /result: 'blocked'/, '거부 결과가 blocked 로 반환되지 않는다')
+})
+
+check('G-AH10 C-2 술어(watchGapRisk) — 토요일 10:00 경고 없음 · 평일 08:55 경고 있음 · 렌더러 시각 판정 0건', () => {
+  const { watchGapRisk: ahWatchGap } = ahPremarket
+  assert.equal(typeof ahWatchGap, 'function', 'watchGapRisk 가 main 에서 export 되지 않는다')
+  // ── 값: 두 픽스처가 이 술어의 존재 이유다(리뷰가 잡은 결함 ①·②) ──────────────
+  ahWith({ real: 2 }, (roots) => {
+    // ① 거짓 경고: 토요일 10:00. 휴장일에는 멈출 감시가 없다 — 거짓 경고가 진짜 경고를 죽인다.
+    const sat = ahCollect(roots, ahCal, new Date('2026-09-19T10:00:00+09:00'))
+    assert.equal(sat.isTradingDay, false, '토요일이 거래일로 잡혔다 — 픽스처 전제가 깨졌다')
+    assert.equal(ahWatchGap(sat), false, '토요일 10:00 에 무감시 경고가 떴다 — 휴장일 분기가 빠졌다')
+    // ② 경고 누락: 평일 08:55 = AH 의 주 시나리오. 09:05 완료면 정규장 5분이 실제로 무감시다.
+    const pre = ahCollect(roots, ahCal, new Date('2026-09-18T08:55:00+09:00'))
+    assert.equal(ahWatchGap(pre), true, '08:55 착수(→09:05 완료)에 경고가 0건이다 — 주 시나리오를 놓친다')
+  })
+  // 경계: 편성 상한을 더한 시점이 09:00 이상인가. "지금이 장중인가" 가 아니다.
+  const held = { positionCount: 1 }
+  assert.equal(ahWatchGap(ahIn({ ...held, minutesOfDayKST: 8 * 60 + 49 })), false, '08:49 → 08:59 완료인데 경고가 떴다')
+  assert.equal(ahWatchGap(ahIn({ ...held, minutesOfDayKST: 8 * 60 + 50 })), true, '08:50 → 09:00 완료인데 경고가 없다')
+  // 상한 없음: 거래일 14:00 이후는 게이트 4번(DEADLINE)이 막는다 — 여기 새 리터럴을 만들지 않는다.
+  assert.equal(ahWatchGap(ahIn({ ...held, minutesOfDayKST: 13 * 60 + 59 })), true, '13:59 에 경고가 꺼졌다 — 상한 리터럴이 생겼다')
+  // 나머지 축: 멈출 감시가 없거나(보유 0) 이미 멈춰 있지 않으면(데몬 O) 경고할 것이 없다.
+  assert.equal(ahWatchGap(ahIn({ positionCount: 0 })), false, '보유 0건인데 경고가 떴다')
+  assert.equal(ahWatchGap(ahIn({ ...held, daemonRunning: true })), false, '데몬 가동 중인데 C-2 가 떴다 — 그쪽은 게이트가 막는다')
+  // ── 소스: 상한 리터럴 파생(사본 금지) · 상태 배선 ────────────────────────────
+  assert.match(
+    ahTs,
+    /const PREMARKET_MAX_MINUTES = PREMARKET_TIMEOUT_MS \/ 60_000/,
+    '편성 상한이 타임아웃에서 파생되지 않는다 — 두 번째 리터럴이 생겼다',
+  )
+  assert.equal((ahTs.match(/600_000/g) ?? []).length, 1, '편성 상한 리터럴이 2곳이다(사본 금지)')
+  assert.match(ahTs, /watchGapRisk: watchGapRisk\(input\)/, 'premarket:status 가 watchGapRisk 를 안 내려준다')
+  // ── 소유권: 렌더러는 시각·달력을 판정하지 않는다(gate.reason 과 같은 축) ──────
+  const rendererSrc = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src')
+  const rFiles = readdirSync(rendererSrc, { recursive: true }).filter((f) => /\.tsx?$/.test(String(f)))
+  assert.ok(rFiles.length > 0, 'gui/renderer/src 에 .ts(x) 가 없다 — 검사가 무력화됐다')
+  const rHit = (re) =>
+    rFiles.filter((f) => re.test(readFileSync(join(rendererSrc, f), 'utf8'))).map(String)
+  assert.deepEqual(rHit(/isRegularSessionNow/), [], '렌더러가 정규장 창을 스스로 판정한다(§5.4.1)')
+  // REGULAR 창 리터럴은 UI 층에 사본이 0건이다 — 지금이 안 만드는 비용 0인 유일한 시점이다.
+  assert.deepEqual(rHit(/15\s*\*\s*60\s*\+\s*20/), [], '렌더러에 정규장 종료 리터럴이 생겼다')
+  assert.deepEqual(rHit(/9\s*\*\s*60/), [], '렌더러에 개장 시각 리터럴이 생겼다')
+  const dc = readFileSync(join(rendererSrc, 'components', 'DaemonControl.tsx'), 'utf8')
+  assert.match(dc, /watchGapRisk === true/, 'C-2 가 main 의 술어를 쓰지 않는다')
+  // `gate` 는 왔는데 `positionCount` 만 없는 조합에서 `?? 0` 이 C-2 를 조용히 껐다.
+  assert.doesNotMatch(dc, /positionCount \?\? 0/, 'positionCount 폴백이 남아 있다 — 경고가 조용히 꺼진다')
+  const hk = readFileSync(join(rendererSrc, 'hooks', 'usePremarket.ts'), 'utf8')
+  assert.match(hk, /\n  positionCount: number\n/, 'positionCount 가 여전히 optional 이다')
+  assert.match(hk, /\n  watchGapRisk: boolean\n/, 'watchGapRisk 가 훅 타입에 없다')
+  // 사유 문구의 소유자는 main 하나다(6코드 중 1개에만 맞는 폴백은 거짓말이 된다).
+  assert.doesNotMatch(hk, /데몬 가동 중에는 실행할 수 없습니다/, 'blocked 폴백 문구가 남아 있다 — 사유 사본이다')
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

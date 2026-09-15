@@ -68,6 +68,10 @@ export interface SnapshotApi {
  *
  * **이 표면으로는 주문이 나가지 않는다.** 데몬 기동은 `daemon.start()`뿐이고, 그것은 사용자가
  * 직접 눌러야 한다(인간 관문).
+ *
+ * `status()`의 `gate`(`{ allowed, code, reason }`)가 **실행 가부의 권위**다 — 렌더러는 그것을
+ * 표시할 뿐이고, `run()`도 실행 직전에 main에서 같은 판정을 다시 돌린다(후보 AH §5.2).
+ * `code`: `BUSY` | `TODAY_PLAN` | `UNKNOWN_POSITIONS` | `DEADLINE` | `DAEMON_HOLDINGS` | `DAEMON`.
  */
 export interface PremarketApi {
   run(): Promise<unknown>

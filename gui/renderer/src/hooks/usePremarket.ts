@@ -31,6 +31,25 @@ export interface PremarketResponse {
   reason?: string
 }
 
+/**
+ * 장중 편성 게이트 판정 결과(후보 AH). **권위는 `gui/main/premarket.ts`
+ * `evaluatePremarketGate` 하나다** — 렌더러는 `allowed`만 보고 활성/비활성을 정하고,
+ * `reason`은 그대로 화면에 옮긴다(사유 문구를 렌더러가 다시 짓지 않는다).
+ */
+export type GateCode =
+  | 'BUSY'
+  | 'TODAY_PLAN'
+  | 'UNKNOWN_POSITIONS'
+  | 'DEADLINE'
+  | 'DAEMON_HOLDINGS'
+  | 'DAEMON'
+
+export interface GateVerdict {
+  allowed: boolean
+  code: GateCode | null
+  reason: string | null
+}
+
 export interface PremarketStatus {
   running: boolean
   lastRunAt: string | null
@@ -38,6 +57,19 @@ export interface PremarketStatus {
   todayPlanExists: boolean
   /** 거래일인데 오늘 계획이 없다 — 트리거 시각(08:30)이 지난 뒤에만 참이다. */
   staleToday: boolean
+  /**
+   * 실행 가부 판정. **권위는 main이다.** 여기만 optional 인 이유는 **부재가 곧 의미를 갖기
+   * 때문**이다 — *"판정 불가 → 버튼 비활성"*(`pmGate?.allowed !== true`). 나머지 필드는
+   * 필수로 둔다: `gate` 는 왔는데 `positionCount` 만 없는 조합에서 `?? 0` 폴백이 C-2 경고를
+   * **조용히 꺼 버린다**.
+   */
+  gate?: GateVerdict
+  /** 두 파티션(real+dryrun) 합계. 확인 대화 C-2의 "보유 N종목" 원천. */
+  positionCount: number
+  /** 오늘자 국면. 오늘자가 아니거나 못 읽으면 `null`(미지). */
+  todayRegime: string | null
+  /** 확인 대화 C-2의 술어. **시각·달력 판정은 main 소유다** — 화면은 문구만 합성한다. */
+  watchGapRisk: boolean
 }
 
 const POLL_MS = 15000
@@ -98,13 +130,13 @@ export function usePremarket(): UsePremarket {
         setActionError(res.error)
       } else if (!res.ok) {
         // busy·blocked는 main이 lastResult에 남기지 않는다 — 여기서만 보여줄 수 있다.
+        // ⛔ blocked 폴백 문구를 만들지 마라 — **사유의 소유자는 main 하나다**(게이트 6코드).
+        //    main 은 blocked 에 `reason` 을 항상 싣는다(`allowed:false` ⇒ `reason` 비어 있지 않음).
         setActionError(
           res.reason ??
             (res.result === 'busy'
               ? '이미 실행 중입니다.'
-              : res.result === 'blocked'
-                ? '데몬 가동 중에는 실행할 수 없습니다.'
-                : '장전 브리핑이 실패했습니다. 아래 실패 원인을 확인하세요.'),
+              : '장전 브리핑이 실패했습니다. 아래 실패 원인을 확인하세요.'),
         )
       }
     } catch (e) {

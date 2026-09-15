@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { ipcMain } from 'electron'
@@ -7,6 +7,7 @@ import type { Roots } from './config'
 import { daemonRunning, setPremarketProbe } from './daemonControl'
 import { BASE_URL_BY_MODE } from './envFile'
 import { run, scrub, tail } from './childProc'
+import { readPositionsPartition } from './rollover'
 import { dueTrigger, loadCalendar, type CalendarApi } from './schedule'
 
 /**
@@ -16,8 +17,10 @@ import { dueTrigger, loadCalendar, type CalendarApi } from './schedule'
  * "DOWNTREND면 건너뛴다" 같은 규칙을 알면 규칙이 TypeScript와 Node 양쪽에 생겨 갈라진다
  * (§1 A-5′). spawn하는 프로세스도 **하나**다.
  *
- * **state/에 쓰지 않는다**(A-5′). 여기서 하는 파일 접근은 오늘자 계획 존재 확인(읽기)뿐이고,
- * 쓰기는 전부 spawn된 스크립트가 `state.writeJSON`(임시파일 → rename)으로 한다.
+ * **state/에 쓰지 않는다**(A-5′). 여기서 하는 파일 접근은 읽기뿐이다 — 오늘자 계획은
+ * **존재 확인만**(파싱하지 않는다 · 후보 AH 불변식 9), 포지션은 `rollover.ts` 의 공용
+ * 판독기, 국면은 확인 대화용 1회. 쓰기는 전부 spawn된 스크립트가
+ * `state.writeJSON`(임시파일 → rename)으로 한다.
  *
  * **데몬 기동은 여기서 하지 않는다.** 계획 생성(주문 없음)과 데몬 기동(주문 있음)의 경계가
  * 인간 관문이다(§3.1). `daemon:start` 자동 트리거는 만들지 않는다.
@@ -31,6 +34,8 @@ const CHANNELS: Pick<typeof import('./preload').CHANNELS, 'premarketRun' | 'prem
 
 /** KIS 초당 1건 제한 탓에 100건 안팎을 순차 조회한다(실측 약 2분). 기본 2분으로는 부족하다. */
 const PREMARKET_TIMEOUT_MS = 600_000
+/** 편성 소요의 코드상 상한(분). ⛔ 두 번째 리터럴을 만들지 마라 — 타임아웃에서 파생한다. */
+const PREMARKET_MAX_MINUTES = PREMARKET_TIMEOUT_MS / 60_000
 const TRIGGER_POLL_MS = 20_000
 
 /**
@@ -73,6 +78,135 @@ export interface PremarketStatus {
   todayPlanExists: boolean
   /** 거래일인데 오늘 계획이 없다 — 앱이 꺼져 있어 자동 트리거를 놓친 경우가 여기 잡힌다. */
   staleToday: boolean
+  /** 실행 가부 판정. **권위는 main 이다** — 렌더러는 이 값을 표시만 한다(§5.2 · F-17). */
+  gate: GateVerdict
+  /** 두 파티션(real+dryrun) 합계. 확인 대화 C-2 의 "보유 N종목" 원천이다. */
+  positionCount: number
+  /**
+   * 오늘자 국면. `regime.json.asOfDate` 가 오늘이 아니거나 못 읽으면 **`null`(미지)** 이다 —
+   * 낡은 국면으로 화면이 결과를 예측하면 추측이 된다(확인 대화 C-3 은 오늘자일 때만 뜬다).
+   */
+  todayRegime: string | null
+  /** 확인 대화 C-2 의 술어(§5.4.1). **판정은 main 이 소유한다** — 렌더러는 문구만 합성한다. */
+  watchGapRisk: boolean
+}
+
+// ---------------------------------------------------------------------------
+// 장중 편성 게이트 (후보 AH)
+// ---------------------------------------------------------------------------
+/**
+ * 장중 편성 마감 — 거래일 KST 14:00. **리터럴은 이 한 곳뿐이다**(불변식 6).
+ *
+ * 신규 진입은 15:15 에 닫히고(`calendar.mjs::canOpenNewPosition`) 편성 소요의 코드상 상한은
+ * 10분(`PREMARKET_TIMEOUT_MS`)이다. 14:00 착수 → 최악 14:10 완료 → 진입 창 65분 = 상한의
+ * 6.5배. 그 뒤에 만든 계획은 진입을 한 건도 낳지 못하면서 KIS 약 200건만 태우고 국면 파일을
+ * 덮어쓴다(그날 저녁 `rollover-lines` 가 그 값을 소비한다).
+ *
+ * ⛔ `.env`·설정으로 노출하지 마라(요청되지 않은 확장점) · ⛔ `scripts/premarket.mjs` 로
+ * 옮기지 마라(그쪽은 개발자의 수동 복구 경로다 — 0번 단계 데몬 가드와 축이 다르다).
+ */
+const INTRADAY_DEADLINE_MIN = 14 * 60
+
+export type GateCode =
+  | 'BUSY'
+  | 'TODAY_PLAN'
+  | 'UNKNOWN_POSITIONS'
+  | 'DEADLINE'
+  | 'DAEMON_HOLDINGS'
+  | 'DAEMON'
+
+export interface GateInput {
+  /** 이미 실행 중인가(모듈 상태). */
+  running: boolean
+  /** 두 파티션을 **모두** 확정 판독했는가. `false` 면 보유 수가 미지다. */
+  positionsReadable: boolean
+  /** real + dryrun 합계. 미체결 낙관적 포지션도 포함된다(F-6 의 위험이 함께 덮인다). */
+  positionCount: number
+  /** `state/plan-<오늘 KST>.json` 이 존재하는가 = 오늘 장전 브리핑이 5단계까지 완주했는가. */
+  todayPlanExists: boolean
+  daemonRunning: boolean
+  isTradingDay: boolean
+  /** KST 기준 hh*60+mm. */
+  minutesOfDayKST: number
+}
+
+export interface GateVerdict {
+  allowed: boolean
+  code: GateCode | null
+  reason: string | null
+}
+
+/**
+ * 브리핑 실행 가부 판정 — **순수 함수다**(`fs`·`electron`·`Date.now()` 를 부르지 않는다).
+ *
+ * 한 문장 규칙: *"장전 브리핑을 못 돌린 날에만 · 감시를 멈출 것이 없을 때만 · 14:00 전까지만."*
+ *
+ * **판정 순서가 규칙의 일부다 — 첫 일치에서 반환한다.** 순서를 바꾸면 사용자가 데몬을 STOP
+ * 시킨 **뒤에야** 거부를 만나는 "2단계 발견" 이 된다:
+ *   - `TODAY_PLAN` 이 맨 앞(2번)인 이유: 그날 내내 참이고 사용자가 무엇을 해도 안 바뀐다.
+ *     ⛔ **뒤로 옮기지 마라.**
+ *   - `UNKNOWN_POSITIONS` 가 `DAEMON_HOLDINGS` 앞인 이유: 5번이 그 수를 쓴다. 미지인 채로
+ *     통과시키면 판정이 거짓말이 된다(⛔ 0으로 메우지 마라).
+ *   - `DEADLINE` 이 데몬 검사 앞인 이유: 시각도 사용자가 못 바꾼다.
+ *   - `DAEMON_HOLDINGS` 가 `DAEMON` 앞인 이유: **말해야 할 것이 다르다.** 보유가 있는데
+ *     *"정지 후 실행하십시오"* 라고 말하는 것이 오늘의 가장 큰 결함이다 — 화면이 사용자를
+ *     무감시 공백으로 안내한다. ⛔ **5번 문구에 "정지 후" 를 넣지 마라.**
+ *
+ * ⛔ 국면은 입력에 **없다**. 국면은 브리핑 1단계가 새로 판정하는 값이라, 오늘의 국면으로
+ * 오늘의 실행을 막으면 판정 순서가 뒤집힌다(축 6). 안내 문구는 렌더러가 소유한다.
+ */
+export function evaluatePremarketGate(input: GateInput): GateVerdict {
+  const block = (code: GateCode, reason: string): GateVerdict => ({ allowed: false, code, reason })
+  if (input.running) return block('BUSY', '장전 브리핑이 이미 실행 중입니다.')
+  if (input.todayPlanExists) {
+    return block(
+      'TODAY_PLAN',
+      '오늘 장전 브리핑이 이미 실행됐습니다 — 장중 편성은 브리핑을 못 돌린 날의 복구 수단입니다.',
+    )
+  }
+  if (!input.positionsReadable) {
+    return block(
+      'UNKNOWN_POSITIONS',
+      '보유 포지션 파일을 읽지 못했습니다 — 감시 대상 수를 확정할 수 없어 편성하지 않습니다.',
+    )
+  }
+  if (input.isTradingDay && input.minutesOfDayKST >= INTRADAY_DEADLINE_MIN) {
+    return block(
+      'DEADLINE',
+      '장중 편성 마감(14:00)이 지났습니다 — 15:15 신규 진입 컷까지 남은 시간이 편성 소요(최대 10분)에 비해 짧습니다.',
+    )
+  }
+  if (input.daemonRunning && input.positionCount > 0) {
+    return block(
+      'DAEMON_HOLDINGS',
+      `보유 ${input.positionCount}종목의 손절 감시를 5~10분 멈추게 됩니다 — 장중 편성은 보유 0건일 때만 허용합니다.`,
+    )
+  }
+  if (input.daemonRunning) {
+    return block('DAEMON', '데몬이 가동 중입니다. 정지 후 장전 브리핑을 실행하십시오.')
+  }
+  return { allowed: true, code: null, reason: null }
+}
+
+/**
+ * 확인 대화 C-2(무감시 지연 경고)의 술어 — **순수 함수 · main 소유**(§5.4.1).
+ *
+ * 재는 것은 *"지금이 장중인가"* 가 아니라 **"편성이 끝나는 시점이 개장 뒤인가"** 다. 그것이
+ * 무감시 공백이 실제로 생기는 조건이다 — 08:55 에 착수하면 09:05 에 끝나 정규장 5분이
+ * 무감시인데, "지금이 REGULAR 인가" 로 재면 경고가 0건이 된다(`AH` 의 주 시나리오).
+ *
+ * ⛔ **`isTradingDay` 를 빼지 마라** — 빼면 토요일 10:00 에 거짓 경고가 뜨고,
+ * **거짓 경고가 진짜 경고를 죽인다**(`marketPhase()` 도 휴장일을 맨 앞에서 가른다).
+ * ⛔ **상한을 두지 마라** — 거래일 14:00 이후는 게이트 4번(`DEADLINE`)이 이미 막는다.
+ * ⛔ **렌더러로 옮기지 마라** — 시각·달력 판정의 소유권 축은 `gate.reason` 과 같다.
+ */
+export function watchGapRisk(input: GateInput): boolean {
+  return (
+    !input.daemonRunning &&
+    input.positionCount > 0 &&
+    input.isTradingDay &&
+    input.minutesOfDayKST + PREMARKET_MAX_MINUTES >= 9 * 60 // 09:00 개장
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -89,8 +223,9 @@ let lastFired: string | null = null
 // 실행
 // ---------------------------------------------------------------------------
 
-function todayPlanPath(dataRoot: string, cal: CalendarApi): string {
-  return resolve(dataRoot, 'state', `plan-${cal.kstParts(new Date()).isoDate}.json`)
+/** ⚠️ `now` 는 필수다 — 주입 시각을 무시하면 판정 시각과 계획 날짜가 갈린다. */
+function todayPlanPath(dataRoot: string, cal: CalendarApi, now: Date): string {
+  return resolve(dataRoot, 'state', `plan-${cal.kstParts(now).isoDate}.json`)
 }
 
 /**
@@ -103,6 +238,47 @@ function triggerTimePassed(cal: CalendarApi, now: Date): boolean {
   const [h, m] = (AUTO_TRIGGER_TIMES[0] ?? '08:30').split(':').map(Number)
   const { hh, mm } = cal.kstParts(now)
   return hh * 60 + mm >= h * 60 + m
+}
+
+/**
+ * 오늘자 국면 — `asOfDate` 가 오늘이 **아니면 `null`** 이다.
+ *
+ * 렌더러의 확인 대화 C-3(*"지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다"*)만 쓴다.
+ * 낡은 국면으로 결과를 예측하면 추측이 되므로(운영규칙 1) 미지는 미지로 넘긴다.
+ * ⛔ 판정 함수에 넣지 마라 — 국면은 브리핑 1단계가 **새로 판정하는** 값이다(축 6).
+ */
+function readTodayRegime(dataRoot: string, cal: CalendarApi): string | null {
+  try {
+    const raw = readFileSync(resolve(dataRoot, 'state', 'regime.json'), 'utf8')
+    const o = JSON.parse(raw) as { asOfDate?: unknown; regime?: unknown }
+    if (o?.asOfDate !== cal.kstParts(new Date()).isoDate) return null
+    return typeof o.regime === 'string' ? scrub(o.regime) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 판정 입력을 모은다 — **이 모듈의 유일한 I/O 지점**이다(판정 자체는 순수 함수가 한다).
+ *
+ * 계획 파일은 **존재만 본다**(불변식 9) — 읽지도, 지우지도, 덮어쓰지도 않는다. 빈 계획도
+ * 브리핑 완주의 증거라 `candidates.length` 로 갈라선 안 된다(축 5).
+ * 포지션은 **두 파티션을 OR** 로 본다 — 어느 쪽을 정지시키든 *"감시 중인 대상이 있다"* 는
+ * 사실은 같다. 판독기는 `rollover.ts` 한 벌이다(⛔ 사본 금지 · F-16).
+ */
+export function collectGateInput(roots: Roots, cal: CalendarApi, now: Date = new Date()): GateInput {
+  const real = readPositionsPartition(roots.data, false)
+  const dry = readPositionsPartition(roots.data, true)
+  const { hh, mm } = cal.kstParts(now)
+  return {
+    running,
+    positionsReadable: real.readable && dry.readable,
+    positionCount: real.count + dry.count,
+    todayPlanExists: existsSync(todayPlanPath(roots.data, cal, now)),
+    daemonRunning: daemonRunning(roots.data),
+    isTradingDay: cal.isTradingDay(now),
+    minutesOfDayKST: hh * 60 + mm,
+  }
 }
 
 /** 스크립트가 준 결과 줄을 읽는다. 자기 프로세스의 출력이라도 형식을 검증하고 마스킹한다. */
@@ -133,17 +309,14 @@ function parseResult(stdout: string): Partial<PremarketResponse> {
   }
 }
 
-export async function runPremarket(roots: Roots): Promise<PremarketResponse> {
+export async function runPremarket(roots: Roots, cal: CalendarApi): Promise<PremarketResponse> {
   // 두 가드 모두 첫 await 이전에 동기적으로 돈다 — 사이에 다른 요청이 끼어들 틈이 없다.
   if (running) return { ok: false, result: 'busy' }
-  // 데몬은 틱마다 계획·국면 파일을 다시 읽는다. 가동 중에 갈아치우면 장중에 진입 판정과
-  // 손절폭이 바뀐다(§3.2). 모드를 가리지 않고 막는다.
-  if (daemonRunning(roots.data)) {
-    return {
-      ok: false,
-      result: 'blocked',
-      reason: '데몬이 가동 중입니다. 정지 후 장전 브리핑을 실행하십시오.',
-    }
+  // ★ **실행 직전에 다시 판정한다**(§5.2). 상태 조회와 클릭 사이에 데몬이 뜨거나 14:00 이
+  //   지날 수 있고, 렌더러의 비활성만 믿으면 그 조건이 회귀하는 순간 그대로 통과한다(F-17).
+  const gate = evaluatePremarketGate(collectGateInput(roots, cal))
+  if (!gate.allowed) {
+    return { ok: false, result: 'blocked', reason: gate.reason ?? undefined }
   }
   running = true
   try {
@@ -203,17 +376,21 @@ export async function registerPremarket(roots: Roots): Promise<void> {
   // 브리핑이 도는 동안 데몬 기동을 막는다(역방향 가드). 이쪽 `running`이 유일한 출처다.
   setPremarketProbe(() => running)
 
-  ipcMain.handle(CHANNELS.premarketRun, () => runPremarket(roots))
+  ipcMain.handle(CHANNELS.premarketRun, () => runPremarket(roots, cal))
 
   ipcMain.handle(CHANNELS.premarketStatus, (): PremarketStatus => {
-    const planExists = existsSync(todayPlanPath(roots.data, cal))
+    const input = collectGateInput(roots, cal)
     return {
       running,
       lastRunAt,
       lastResult,
-      todayPlanExists: planExists,
+      todayPlanExists: input.todayPlanExists,
       staleToday:
-        cal.isTradingDay(new Date()) && triggerTimePassed(cal, new Date()) && !planExists,
+        cal.isTradingDay(new Date()) && triggerTimePassed(cal, new Date()) && !input.todayPlanExists,
+      gate: evaluatePremarketGate(input),
+      positionCount: input.positionCount,
+      todayRegime: readTodayRegime(roots.data, cal),
+      watchGapRisk: watchGapRisk(input),
     }
   })
 
@@ -227,13 +404,15 @@ export async function registerPremarket(roots: Roots): Promise<void> {
     if (!key) return
     // 발화 기록을 **먼저** 남긴다. 실행이 길어져도 다음 폴링이 같은 슬롯을 다시 쏘지 않는다.
     lastFired = key
-    // 자동 실행만 오늘자 계획이 있으면 건너뛴다. 수동 버튼은 사용자가 명시적으로 누른 것이라
-    // 재실행을 허용한다(§3.2).
-    if (existsSync(todayPlanPath(roots.data, cal))) {
+    // 오늘자 계획이 있으면 건너뛴다. ⚠️ 후보 AH 축 5 이후로는 **수동 버튼도** 같은 조건에서
+    // 거부된다(`TODAY_PLAN`) — 장중 편성은 브리핑을 못 돌린 날의 복구 수단이기 때문이다.
+    // 이 검사는 그래도 남긴다: 자동 경로는 카톡·로그 문구가 다르고, 게이트가 회귀해도
+    // 08:30 자동 재실행이 계획을 갈아치우지 않는다(이중 방어).
+    if (existsSync(todayPlanPath(roots.data, cal, new Date()))) {
       console.log(`[gui] 장전 브리핑 ${key} 건너뜀 — 오늘 계획이 이미 있습니다.`)
       return
     }
-    void runPremarket(roots).then((r) => {
+    void runPremarket(roots, cal).then((r) => {
       console.log(
         `[gui] 장전 브리핑 ${key} → ${r.result}` +
           `${r.regime ? ` (${r.regime}, 후보 ${r.candidateCount ?? '?'}종목)` : ''}` +
