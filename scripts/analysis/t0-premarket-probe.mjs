@@ -141,6 +141,27 @@ const volumeRankOf = (kis, token, iscd) =>
  * 호출 수 = volume-rank 2 + 티커 수(기본 3) + 지수 2 = **7회** (0.8건/초 → 약 9초).
  */
 async function probe() {
+  // ── 인자 검증을 **KIS 호출보다 앞에** 둔다 ─────────────────────────────────
+  // 뒤에 두면 잘못된 인자로 토큰 1회 + volume-rank 2회를 이미 태운 뒤에 멈춘다(예산 낭비이고,
+  // 08:35 회차는 그 3회가 limiter 간격만큼 시각을 밀기도 한다).
+  const tickersArg = arg('--tickers')
+  const fromArg = (tickersArg ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^\d{6}$/.test(s))
+  // ⛔ **조용한 폴백 금지** — `--tickers` 를 줬는데 유효 코드가 0건이면 **여기서 멈춘다.**
+  // 폴백하면 volume-rank 자동 선택이 돌아 **회차마다 종목이 갈리고 쌍 비교(⑥)가 오염된다.**
+  // 2026-09-16 2차 실측에서 실제로 밟았다 — PowerShell 이 맨 토큰 `005930` 을 숫자로 파싱해
+  // 선행 0 을 지운 `5930` 을 보냈고, 정규식이 전부 걸러 `fromArg` 가 빈 배열이 됐다.
+  // **로그에는 아무 이상이 없어 판정이 끝난 뒤에야 알았다** — 그 대가가 재측정 하루다.
+  // ⚠️ 인자 **부재**(`null`)는 정상 경로다(자동 선택). 막는 것은 **"줬는데 못 읽은"** 경우뿐이다.
+  if (tickersArg !== null && fromArg.length === 0) {
+    console.error(`❌ --tickers 에 6자리 종목코드가 하나도 없다: "${tickersArg}"`)
+    console.error('   PowerShell 이면 따옴표로 감싸라 — 맨 토큰은 선행 0 이 사라진다.')
+    console.error("   예: -Tickers '005930,002990,001390'")
+    process.exit(1)
+  }
+
   const daemon = runningDaemonPid()
   if (daemon) {
     process.stderr.write(
@@ -159,10 +180,6 @@ async function probe() {
   const vrKospi = await volumeRankOf(kis, token, INDEX_ISCD.KOSPI)
   const vrKosdaq = await volumeRankOf(kis, token, INDEX_ISCD.KOSDAQ)
   const rows = (vrKospi.body?.output ?? []).filter((r) => /^\d{6}$/.test(r.mksc_shrn_iscd ?? ''))
-  const fromArg = (arg('--tickers') ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => /^\d{6}$/.test(s))
   const picked = fromArg.length
     ? fromArg
     : [

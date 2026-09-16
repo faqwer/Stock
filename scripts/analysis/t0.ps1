@@ -10,9 +10,32 @@
 param([ValidateSet('auto', 'dump', 'compare')][string]$Mode = 'auto', [switch]$Force,
     # ⚠️ 회차마다 종목이 갈리면 **쌍 비교가 통째로 무의미해진다**(2026-09-15 에 실제로 밟았다 —
     # volume-rank 순위가 바뀌어 공통 종목이 005930 하나뿐이었다). 같은 날 여러 번 잴 때는 고정한다.
-    [string]$Tickers = '')
+    #
+    # 🚨 **반드시 따옴표로 넘겨라** — `-Tickers 005930,002990` 처럼 맨 토큰으로 주면 PowerShell 이
+    #    쉼표를 **배열 리터럴**로 파싱하고 각 원소를 **숫자**로 만들어 **선행 0 이 사라진다**
+    #    (`005930` → `5930`). 타입을 `[string[]]` 으로 바꿔도 **막지 못한다** — 토큰이 파서 단계에서
+    #    이미 숫자다(2026-09-16 실측에서 검증). 2026-09-16 2차 실측이 이걸 밟아 인자가 조용히
+    #    무효가 됐고, 프로브가 volume-rank 자동 선택으로 폴백해 **쌍 비교(⑥)가 오염됐다.**
+    #    ✅ 안전: `-Tickers '005930,002990,001390'` · `-Tickers '005930','002990'`
+    #    아래 검증 블록이 어긋난 입력을 **exit 1 로 세운다** — 조용히 넘어가지 않는다.
+    [string[]]$Tickers = @())
 
 $ErrorActionPreference = 'Stop'
+
+# ── -Tickers 검증 (⛔ 조용한 실패 금지) ───────────────────────────────────────
+# 위 param 주석의 선행 0 소실을 **여기서 세운다.** `005930` → `5930` 은 6자리가 아니므로 걸린다.
+# ⚠️ 이 검사를 KIS 호출보다 **앞**에 둔다 — 뒤에 두면 잘못된 종목으로 이미 덤프가 찍힌다.
+$tickerList = @($Tickers | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } |
+    Where-Object { $_ })
+if ($tickerList.Count -gt 0) {
+    $bad = @($tickerList | Where-Object { $_ -notmatch '^\d{6}$' })
+    if ($bad.Count -gt 0) {
+        Write-Host "X -Tickers 가 6자리 종목코드가 아니다: $($bad -join ', ')" -ForegroundColor Red
+        Write-Host "  PowerShell 이 맨 토큰의 선행 0 을 지운다 — 따옴표로 감싸라:" -ForegroundColor Yellow
+        Write-Host "    .\scripts\analysis\t0.ps1 -Tickers '005930,002990,001390'" -ForegroundColor Yellow
+        exit 1
+    }
+}
 
 # ⚠️ node 는 stdout 에 UTF-8 바이트를 쓰는데 Windows PowerShell 5.1 은 콘솔 코드페이지(한국어
 # 949)로 디코드한다 — 예약 실행 로그가 통째로 깨져 **아침에 읽을 수 없다**(실측 2026-09-15).
@@ -75,7 +98,7 @@ if (Test-Path $pidFile) {
 # ErrorRecord 포장(파일·줄번호·CategoryInfo 6줄)을 벗겨 로그를 사람이 읽을 수 있게 만든다.
 $ErrorActionPreference = 'Continue'
 $probeArgs = @('--env-file=.env', 'scripts/analysis/t0-premarket-probe.mjs')
-if ($Tickers) { $probeArgs += @('--tickers', $Tickers) }
+if ($tickerList.Count -gt 0) { $probeArgs += @('--tickers', ($tickerList -join ',')) }
 node @probeArgs 2>&1 | ForEach-Object { $_.ToString() }
 $code = $LASTEXITCODE
 
