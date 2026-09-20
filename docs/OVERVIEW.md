@@ -23,7 +23,13 @@
        → apply-plan.mjs 가 검증 → state/plan-YYYY-MM-DD.json
        ※ 지금은 LLM 대신 룰(premarket.mjs)이 이 자리를 대신한다
 
-08:50  데몬 START   GUI 가 떠 있으면 자동 (checkStartBlocked 게이트 통과 시) · 웹 START 는 불가
+09:03  2단계 가격 확정  build-plan → apply-plan → state/plan-YYYY-MM-DD.json
+       ※ 08:30~09:00 의 stck_prpr 은 전일 종가다(T0 4거래일 실측) — 가격선은 09:00 이후에만 긋는다
+       ※ 자동 트리거는 아직 꺼져 있다(AUTO_TRIGGER_ENABLED=false · AG T6 이 켠다)
+
+09:05  데몬 START   GUI 가 떠 있으면 자동 (checkStartBlocked 게이트 통과 시) · 웹 START 는 불가
+       ※ 2단계가 도는 중이면 차단이 아니라 지연(20초 재시도 · 상한 09:20)
+       ※ 09:03 이전에 수동 START 하면 2단계가 막혀 그날 신규 진입이 0
 
 09:00~15:30  장중 집행  ★ LLM 0토큰 ★
        데몬 tick: 보유 10초 / 관심 60초 폴링

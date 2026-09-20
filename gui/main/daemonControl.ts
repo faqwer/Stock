@@ -96,14 +96,21 @@ export function setPremarketProbe(probe: () => boolean): void {
  * (`dueTrigger`·`loadCalendar`·`TRIGGER_POLL_MS`)을 재사용한다 — 복제하면 휴장일
  * 판정이 갈라져 데몬만 켜지는 사고가 난다(스펙 §⑤).
  *
- * ⚠️ **소급 실행이 없다** (`dueTrigger` 계약). 08:50 이 지난 뒤에 GUI 를 켜면 그날은
+ * ⚠️ **소급 실행이 없다** (`dueTrigger` 계약). 09:05 가 지난 뒤에 GUI 를 켜면 그날은
  * 자동 기동되지 않는다. 놓친 사실은 화면 배지로 알린다(U-2).
  *
  * ⚠️ **모드는 여기서 강제하지 않는다** — `startDaemon()`이 이미 `TRADING_MODE=paper`
  * 를 spawn env 에 못 박고, `.env` 에 `live` 가 선언돼 있으면 `checkStartBlocked()`가
  * 차단한다(자동 실패 → 카톡). live 자동 기동 승인이 나기 전까지 이 조합이 방어선이다.
+ *
+ * 🚨 **08:50 → 09:05 (후보 AG §2.7.2).** 장전 브리핑 2단계가 09:03 에 가격을 확정하므로,
+ * 옛 08:50 그대로면 데몬이 먼저 떠서 **2단계가 매 거래일 `blocked`** 가 된다(신규 진입 영구 0).
+ * 대가는 09:00~09:05 감시 지연이다 — 08:50~09:00 은 `PRE_AUCTION` 이라 원래 감시 이득이 0이고,
+ * 손절선은 진입 시 포지션에 embed 돼 있어 **판정 기준은 바뀌지 않는다**(§2.7.3).
+ * ⛔ 이 시각을 `AUTO_TRIGGER_ENABLED` 에 묶지 마라 — 플래그를 켜는 날 한쪽을 빠뜨리면
+ * 신규 진입이 영구 0 이 된다. 아침 순서는 **하나**다.
  */
-const AUTO_START_TIMES: readonly string[] = ['08:50']
+const AUTO_START_TIMES: readonly string[] = ['09:05']
 const AUTO_START_POLL_MS = 20_000
 /** 오늘 슬롯이 이미 발화됐는가(`YYYY-MM-DD HH:MM`). */
 let autoStartFired: string | null = null
@@ -116,11 +123,25 @@ const BUILD_PLAN_LOCK_MAX_AGE_MS = 15 * 60 * 1000
 
 /** 이 차단 사유만 "차단" 이 아니라 "지연" 으로 처리한다 (스펙 ③ §7.6). */
 const AUTO_START_DEFER_REASON = '계획 편성 실행 중'
-/** 지연 상한 — KST 개장 시각. 설정으로 노출하지 않는다(스펙 확정값). */
-const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60
+/**
+ * 두 번째 지연 사유 — GUI in-process 브리핑 플래그 (후보 AG §2.7.1).
+ *
+ * 편성 락은 `build-plan` 이 끝나면 풀리는데 2단계는 **`apply-plan` 으로 끝난다**
+ * (`apply-plan.mjs` 는 락을 쥐지 않는다). 그 구간이 매 거래일 열리고, 거기서 자동 START 가
+ * 발화하면 `checkStartBlocked` 는 `null` → `startDaemon` 이 409 → **`failed` 로 확정되며
+ * 슬롯이 소비된다**(소급 실행 없음 = 그날 데몬이 뜨지 않는다). 그래서 지연 사유로 승격한다.
+ */
+const AUTO_START_PREMARKET_DEFER_REASON = '장전 브리핑 실행 중'
+/**
+ * 지연 상한 — KST 09:20 (후보 AG §2.7.2). 설정으로 노출하지 않는다(스펙 확정값).
+ *
+ * 🚨 **`AUTO_START_TIMES` 와 반드시 함께 움직인다.** 옛 09:00 을 그대로 두면 09:05 슬롯은
+ * **발화 즉시 상한 도달**이라 지연 경로가 통째로 죽는다(= 편성 중이면 그날 감시 0).
+ */
+const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60 + 20
 /**
  * 지연 중인 슬롯 키. **`autoStartFired`와 별 변수다** — `dueTrigger`의 소급 금지 계약을
- * 건드리지 않고(08:50 이 지나면 다시 발화하지 않는다) 재시도만 이 변수로 잇는다.
+ * 건드리지 않고(09:05 가 지나면 다시 발화하지 않는다) 재시도만 이 변수로 잇는다.
  */
 let autoStartDeferredKey: string | null = null
 /** 카톡 발송 스크립트 경로(주입) — 등록 시 결정된다. */
@@ -188,6 +209,11 @@ type SummarizeFn = (positions: unknown[]) => PositionSummary
 // ---------------------------------------------------------------------------
 // 헬퍼
 // ---------------------------------------------------------------------------
+
+/** 분(hh*60+mm) → `HH:MM`. 상한 문구에 두 번째 리터럴을 만들지 않으려고 둔다(갈라지면 거짓말이 된다). */
+function hhmmOfMinutes(min: number): string {
+  return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
+}
 
 /** KST 기준 YYYY-MM-DD (en-CA 로캘이 그 형식을 낸다) */
 function kstDate(d = new Date()): string {
@@ -340,11 +366,11 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
 // ---------------------------------------------------------------------------
 
 /**
- * 오늘 자동 트리거가 지났는가(브리핑의 `triggerTimePassed` 와 같은 판정).
+ * 오늘 자동 트리거가 지났는가(브리핑의 `timePassed` 와 같은 판정).
  * KST 기준, 거래일에만 의미가 있다.
  */
 function autoStartTimePassed(cal: CalendarApi, now: Date): boolean {
-  const [h, m] = (AUTO_START_TIMES[0] ?? '08:50').split(':').map(Number)
+  const [h, m] = AUTO_START_TIMES[0].split(':').map(Number)
   const { hh, mm } = cal.kstParts(now)
   return hh * 60 + mm >= h * 60 + m
 }
@@ -360,7 +386,7 @@ function buildAutoStart(cal: CalendarApi, now: Date, guiStartedToday: boolean) {
   const trading = cal.isTradingDay(now)
   const passed = trading && autoStartTimePassed(cal, now)
   return {
-    triggerTime: AUTO_START_TIMES[0] ?? '08:50',
+    triggerTime: AUTO_START_TIMES[0],
     triggerTimePassed: passed,
     firedToday: autoStartFired?.startsWith(cal.kstParts(now).isoDate) === true,
     staleToday: trading && passed && autoStartFired === null && !guiStartedToday,
@@ -909,7 +935,8 @@ export async function tickHangWatch(
  * 순서:
  *   1) `dueTrigger` 로 발화 여부 판정 (휴장일·중복·소급 없음)
  *   2) 이미 데몬이 가동 중이면 조용히 스킵(카톡도 안 낸다 — 사용자가 수동으로 켠 상태)
- *   3) `checkStartBlocked` — 우회로 없음. 차단 사유를 카톡으로 알린다
+ *   3) `checkStartBlocked` + `premarketRunning()` — 우회로 없음. 편성·브리핑 중이면 **지연**,
+ *      그 외 차단 사유는 카톡으로 알린다
  *   4) `startDaemon(roots, dryRun=false)` — U-1 결정: 항상 실거래
  *   5) 성공/실패 카톡 (모드·드라이런 여부·계획 유무·`live` 여부 문구 구분)
  *
@@ -941,30 +968,58 @@ export async function tickAutoStart(
 
   // 게이트 우회 금지(§⑦). live 는 여기서 걸린다.
   const blocked = checkStartBlocked(roots.data)
-  if (blocked) {
-    // ★ **편성 중은 차단이 아니라 지연이다** (스펙 ③ §7.6 · ⚠️ 감시 공백).
-    //   그대로 차단하면 `autoStartFired` 만 찍히고 **소급 실행이 없어 그날 감시가 0** 이 된다 —
-    //   겹침을 막은 대가로 손절 감시를 통째로 잃는다. 편성이 끝나면 다음 폴링(≤20초)이 켠다.
-    //   조용한 유실보다 시끄러운 지연이 낫다: 09:00 까지 안 끝나면 카톡 + 배너 + 감시자 v8.
-    if (blocked.reason === AUTO_START_DEFER_REASON) {
-      const { hh, mm } = cal.kstParts(new Date())
-      if (hh * 60 + mm < AUTO_START_DEFER_DEADLINE_MIN) {
-        console.log(`[gui] 데몬 자동 START ${key} 지연 — ${blocked.reason} (20초 뒤 재시도)`)
-        autoStartDeferredKey = key
-        autoStartFired = null // 슬롯을 소비하지 않는다 — 지연은 실패가 아니다
-        return 'deferred'
-      }
-      autoStartDeferredKey = null // 상한 도달 — 여기서 확정하고 아래 카톡 1건으로 끝낸다
-      console.log(`[gui] 데몬 자동 START ${key} 지연 상한(09:00) 도달 — ${blocked.reason}`)
-      await sendAutoStartNotification(
-        roots,
-        `[자동매매] 데몬 자동 START 실패 (${key})\n` +
-          `사유: 편성이 아직 돌고 있어 데몬을 자동 기동하지 못했습니다 (09:00 상한 도달)\n` +
-          `상세: ${blocked.detail}\n\n` +
-          `편성을 끝내고 수동 START 하십시오 — 지금은 손절 감시가 돌지 않습니다.`,
-      )
-      return 'blocked'
+
+  // ★ **편성·브리핑 중은 차단이 아니라 지연이다** (스펙 ③ §7.6 · 후보 AG §2.7.1 · ⚠️ 감시 공백).
+  //   그대로 차단하면 `autoStartFired` 만 찍히고 **소급 실행이 없어 그날 감시가 0** 이 된다 —
+  //   겹침을 막은 대가로 손절 감시를 통째로 잃는다. 끝나면 다음 폴링(≤20초)이 켠다.
+  //   조용한 유실보다 시끄러운 지연이 낫다: 상한까지 안 끝나면 카톡 + 배너 + 감시자 v8.
+  //
+  //   **지연 사유는 두 축이고 분기는 한 벌이다.** ① 편성 락(파일 · CLI 경로도 보인다)
+  //   ② 장전 브리핑 in-process 플래그 — **락이 풀린 `apply-plan` 구간**을 덮는다(2단계의
+  //   마지막이라 매 거래일 열린다). ⛔ 분기를 두 벌로 만들지 마라 — 갈리는 것은 사유
+  //   문자열뿐이고 상한·카톡·재시도는 하나다.
+  //   ⚠️ 명령줄로 직접 돌린 `node scripts/premarket.mjs` 는 이 플래그를 세우지 않는다 —
+  //   그 경로의 `apply-plan` 구간은 **수용된 잔여**다(⛔ 여기에 새 락을 만들지 마라:
+  //   `premarket.mjs` 가 락을 쥐면 자식 `build-plan` 이 "이미 실행 중" 으로 죽는다).
+  const deferReason =
+    blocked?.reason === AUTO_START_DEFER_REASON
+      ? blocked.reason
+      : !blocked && premarketRunning()
+        ? AUTO_START_PREMARKET_DEFER_REASON
+        : null
+  if (deferReason) {
+    const { hh, mm } = cal.kstParts(new Date())
+    if (hh * 60 + mm < AUTO_START_DEFER_DEADLINE_MIN) {
+      console.log(`[gui] 데몬 자동 START ${key} 지연 — ${deferReason} (20초 뒤 재시도)`)
+      autoStartDeferredKey = key
+      autoStartFired = null // 슬롯을 소비하지 않는다 — 지연은 실패가 아니다
+      return 'deferred'
     }
+    autoStartDeferredKey = null // 상한 도달 — 여기서 확정하고 아래 카톡 1건으로 끝낸다
+    const deadline = hhmmOfMinutes(AUTO_START_DEFER_DEADLINE_MIN)
+    console.log(`[gui] 데몬 자동 START ${key} 지연 상한(${deadline}) 도달 — ${deferReason}`)
+    // ⛔ **이 분기는 "기다리라" 가 아니라 "기동하지 않는다" 다.** 문구가 기동을 약속하면
+    //   화면·알림이 사용자를 **무감시 공백에 세워 둔다**(`AH` 가 `DAEMON_HOLDINGS` 에서 고친
+    //   것과 같은 유형의 결함이다). 그래서 detail 은 *"자동 기동하지 않는다 · 수동 START 가
+    //   필요하다"* 이고 마지막 줄은 **지금 손절 감시가 0** 이라는 사실을 말한다.
+    // ⛔ 마지막 줄을 고정 문구로 되돌리지 마라 — 사유에 따라 **사용자가 찾을 대상이 다르다**
+    //   (브리핑 지연인데 "편성을 끝내고" 라고 하면 엉뚱한 곳을 보게 된다).
+    const detail =
+      blocked?.detail ??
+      '장전 브리핑 2단계가 아직 실행 중입니다 — 자동 기동하지 않습니다. 수동 START 가 필요합니다.'
+    const pending =
+      deferReason === AUTO_START_PREMARKET_DEFER_REASON ? '장전 브리핑(2단계)' : '계획 편성'
+    await sendAutoStartNotification(
+      roots,
+      `[자동매매] 데몬 자동 START 실패 (${key})\n` +
+        `사유: ${deferReason} — 데몬을 자동 기동하지 못했습니다 (${deadline} 상한 도달)\n` +
+        `상세: ${detail}\n\n` +
+        `${pending}이 끝나면 수동 START 하십시오 — 지금은 손절 감시가 돌지 않습니다.`,
+    )
+    return 'blocked'
+  }
+
+  if (blocked) {
     autoStartDeferredKey = null
     console.log(`[gui] 데몬 자동 START ${key} 게이트 차단 — ${blocked.reason}`)
     await sendAutoStartNotification(

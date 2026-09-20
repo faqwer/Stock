@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { ipcMain } from 'electron'
@@ -39,14 +39,37 @@ const PREMARKET_MAX_MINUTES = PREMARKET_TIMEOUT_MS / 60_000
 const TRIGGER_POLL_MS = 20_000
 
 /**
- * 자동 트리거 시각(§8 결정 6 — 08:30). 거래일만, 소급 실행 없음.
+ * 스테이지별 자동 트리거 시각 — **매핑이 원천이고 시각 목록이 여기서 파생한다**(AG §2.5-2).
+ * 배열 인덱스 + 1 이 스테이지 번호다. 두 벌로 두면 시각과 스테이지가 따로 논다.
  *
- * ⚠️ **08:30 자동 실행은 기본 비활성이다.** 며칠 수동 버튼으로 결과를 확인한 뒤 켠다.
- * 켜는 법: 아래 `AUTO_TRIGGER_ENABLED`를 `true`로 바꾸고 `npm --prefix gui run build:main`
- * 후 앱 재시작. 끄고 켜는 데 코드 변경이 필요한 것은 의도다 — 무인 실행을 늘리는 결정은
- * 설정 파일 한 줄이 아니라 커밋으로 남아야 한다.
+ * **08:30 = 1단계**(지표 → 국면 → 선발 → 재무 워밍 · 가격선 미확정) ·
+ * **09:03 = 2단계**(진입가·손절·익절 확정 → `apply-plan`). 2단계가 09:00 **이후**인 것이
+ * 이 분리의 전부다 — 시가는 09:00 단일가 체결로 비로소 결정된다(§T0 실측 4거래일).
  */
-const AUTO_TRIGGER_TIMES: readonly string[] = ['08:30']
+const STAGE_TIMES = ['08:30', '09:03'] as const
+export type StageNo = 1 | 2
+
+/** 자동 트리거 시각(거래일만 · 소급 실행 없음). `dueTrigger` 가 두 슬롯을 각각 1회 발화한다. */
+const AUTO_TRIGGER_TIMES: readonly string[] = STAGE_TIMES
+
+/**
+ * 발화 키(`YYYY-MM-DD HH:MM`)의 시각 → 스테이지. 목록에 없으면 **`null`(추측하지 않는다)**.
+ * 여기서 기본값 1·2 중 하나를 고르면 모르는 슬롯이 엉뚱한 스테이지를 돌린다.
+ */
+export function stageOfKey(key: string): StageNo | null {
+  const i = (STAGE_TIMES as readonly string[]).indexOf(key.slice(-5))
+  return i === 0 ? 1 : i === 1 ? 2 : null
+}
+
+/**
+ * ⚠️ **자동 실행은 기본 비활성이다.** 며칠 수동 버튼으로 결과를 확인한 뒤 켠다.
+ * 켜는 법: 이 값을 `true`로 바꾸고 `npm --prefix gui run build:main` 후 앱 재시작.
+ * 끄고 켜는 데 코드 변경이 필요한 것은 의도다 — 무인 실행을 늘리는 결정은 설정 파일
+ * 한 줄이 아니라 **별도 커밋**으로 남아야 한다(§8-3 이 켜는 조건을 소유한다).
+ *
+ * ⛔ **데몬 자동 START 시각(`daemonControl.ts::AUTO_START_TIMES`)을 이 플래그에 묶지 마라** —
+ * 플래그를 켜는 날 한쪽을 빠뜨리면 신규 진입이 영구 0 이 된다. 아침 순서는 **하나**다.
+ */
 // 타입을 boolean으로 명시한다(리터럴 false로 좁혀지면 아래 분기가 죽은 코드로 보인다).
 const AUTO_TRIGGER_ENABLED: boolean = false
 
@@ -61,6 +84,11 @@ export interface PremarketResponse {
   at?: string
   /** 실패 시 어느 단계에서 멈췄는지(스크립트가 알려준 값). */
   stage?: string
+  /**
+   * 스테이지 번호(1·2 · 전체 실행이면 마지막으로 진입한 스테이지).
+   * ⚠️ **`stage`(실패 단계명 문자열)와 다른 축이다** — 숫자로 덮으면 화면에서 단계명이 사라진다.
+   */
+  stageNo?: number
   regime?: string
   candidateCount?: number
   /** 게이트에 걸려 빠진 종목 수. 후보 0건이 정상인지 아닌지를 화면에서 가르는 근거다. */
@@ -76,8 +104,19 @@ export interface PremarketStatus {
   lastRunAt: string | null
   lastResult: PremarketResponse | null
   todayPlanExists: boolean
-  /** 거래일인데 오늘 계획이 없다 — 앱이 꺼져 있어 자동 트리거를 놓친 경우가 여기 잡힌다. */
+  /**
+   * 거래일인데 **2단계 시각(09:03)이 지나도록** 오늘 계획이 없다 — 앱이 꺼져 있어 자동
+   * 트리거를 놓친 경우가 여기 잡힌다.
+   *
+   * ⛔ 기준 시각을 1단계(08:30)로 되돌리지 마라 — 08:31~09:03 은 **계획이 없는 것이 정상**인
+   * 구간이고, 거기서 경고를 띄우면 **거짓 경고가 진짜 경고를 죽인다**(§2.5-5).
+   */
   staleToday: boolean
+  /**
+   * 1단계 상태(AG §2.5-5). `doneAt` 은 `premarket-stage1-<오늘>.json` 의 기록 시각(없으면 `null`),
+   * `stale` 은 *"거래일 · 08:30 경과 · 1단계 산출물 없음"* 이다.
+   */
+  stage1: { doneAt: string | null; stale: boolean }
   /** 실행 가부 판정. **권위는 main 이다** — 렌더러는 이 값을 표시만 한다(§5.2 · F-17). */
   gate: GateVerdict
   /** 두 파티션(real+dryrun) 합계. 확인 대화 C-2 의 "보유 N종목" 원천이다. */
@@ -228,14 +267,31 @@ function todayPlanPath(dataRoot: string, cal: CalendarApi, now: Date): string {
   return resolve(dataRoot, 'state', `plan-${cal.kstParts(now).isoDate}.json`)
 }
 
+/** 1단계 산출물. **존재·기록 시각만 본다** — 파싱은 `premarket.mjs --stage 2` 의 몫이다. */
+function todayStage1Path(dataRoot: string, cal: CalendarApi, now: Date): string {
+  return resolve(dataRoot, 'state', `premarket-stage1-${cal.kstParts(now).isoDate}.json`)
+}
+
 /**
- * 오늘의 첫 자동 트리거 시각이 지났는가.
+ * 파일이 쓰인 시각(ISO) — 없거나 못 읽으면 **`null`(미지)**.
+ * 내용을 읽지 않는 이유는 AH 불변식 9와 같다: 산출물의 소유자는 스크립트다.
+ */
+function fileWrittenAt(path: string): string | null {
+  try {
+    return statSync(path).mtime.toISOString()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 그 시각(`HH:MM`)이 지났는가 — KST 분 단위 비교.
  *
- * 이게 없으면 거래일 00:00부터 "오늘 계획 없음" 경고가 뜬다 — **08:30 전에 계획이 없는 것은
+ * 이게 없으면 거래일 00:00부터 "오늘 계획 없음" 경고가 뜬다 — **트리거 전에 산출물이 없는 것은
  * 정상이다.** 매일 아침 켤 때마다 거짓 경고를 보면 진짜 경고를 무시하게 된다.
  */
-function triggerTimePassed(cal: CalendarApi, now: Date): boolean {
-  const [h, m] = (AUTO_TRIGGER_TIMES[0] ?? '08:30').split(':').map(Number)
+function timePassed(cal: CalendarApi, now: Date, hhmm: string): boolean {
+  const [h, m] = hhmm.split(':').map(Number)
   const { hh, mm } = cal.kstParts(now)
   return hh * 60 + mm >= h * 60 + m
 }
@@ -300,7 +356,9 @@ function parseResult(stdout: string): Partial<PremarketResponse> {
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
   return {
     ok: r.ok === true,
+    // `stage`(실패 단계명 문자열)와 `stageNo`(1·2)는 **다른 축**이다 — 덮지 말고 둘 다 싣는다.
     stage: str(r.stage),
+    stageNo: num(r.stageNo),
     regime: str(r.regime),
     candidateCount: num(r.candidateCount),
     skippedCount: num(r.skippedCount),
@@ -309,7 +367,15 @@ function parseResult(stdout: string): Partial<PremarketResponse> {
   }
 }
 
-export async function runPremarket(roots: Roots, cal: CalendarApi): Promise<PremarketResponse> {
+/**
+ * `stage` 는 **자동 트리거만 준다**(1·2). 수동 버튼은 `null` = 인자 없는 전체 실행이다 —
+ * 렌더러가 스테이지를 지정할 수 있으면 검증 순서를 우회할 수 있다(W-1의 정신 · §2.5-4).
+ */
+export async function runPremarket(
+  roots: Roots,
+  cal: CalendarApi,
+  stage: StageNo | null = null,
+): Promise<PremarketResponse> {
   // 두 가드 모두 첫 await 이전에 동기적으로 돈다 — 사이에 다른 요청이 끼어들 틈이 없다.
   if (running) return { ok: false, result: 'busy' }
   // ★ **실행 직전에 다시 판정한다**(§5.2). 상태 조회와 클릭 사이에 데몬이 뜨거나 14:00 이
@@ -325,6 +391,7 @@ export async function runPremarket(roots: Roots, cal: CalendarApi): Promise<Prem
       [
         `--env-file=${resolve(roots.data, '.env')}`,
         resolve(roots.repo, 'scripts', 'premarket.mjs'),
+        ...(stage === null ? [] : ['--stage', String(stage)]),
       ],
       roots.repo,
       PREMARKET_TIMEOUT_MS,
@@ -349,6 +416,7 @@ export async function runPremarket(roots: Roots, cal: CalendarApi): Promise<Prem
             result: 'failed',
             at,
             stage: summary.stage,
+            stageNo: summary.stageNo,
             regime: summary.regime,
             reason: summary.reason,
             exitCode: r.code,
@@ -379,14 +447,21 @@ export async function registerPremarket(roots: Roots): Promise<void> {
   ipcMain.handle(CHANNELS.premarketRun, () => runPremarket(roots, cal))
 
   ipcMain.handle(CHANNELS.premarketStatus, (): PremarketStatus => {
-    const input = collectGateInput(roots, cal)
+    const now = new Date()
+    const input = collectGateInput(roots, cal, now)
+    const stage1DoneAt = fileWrittenAt(todayStage1Path(roots.data, cal, now))
     return {
       running,
       lastRunAt,
       lastResult,
       todayPlanExists: input.todayPlanExists,
+      // 기준은 **2단계 시각**이다(§2.5-5). 1단계 시각으로 재면 08:31~09:03 내내 거짓 경고가 뜬다.
       staleToday:
-        cal.isTradingDay(new Date()) && triggerTimePassed(cal, new Date()) && !input.todayPlanExists,
+        cal.isTradingDay(now) && timePassed(cal, now, STAGE_TIMES[1]) && !input.todayPlanExists,
+      stage1: {
+        doneAt: stage1DoneAt,
+        stale: cal.isTradingDay(now) && timePassed(cal, now, STAGE_TIMES[0]) && stage1DoneAt === null,
+      },
       gate: evaluatePremarketGate(input),
       positionCount: input.positionCount,
       todayRegime: readTodayRegime(roots.data, cal),
@@ -400,21 +475,28 @@ export async function registerPremarket(roots: Roots): Promise<void> {
     return
   }
   setInterval(() => {
-    const key = dueTrigger(cal, new Date(), lastFired, AUTO_TRIGGER_TIMES)
+    const now = new Date()
+    const key = dueTrigger(cal, now, lastFired, AUTO_TRIGGER_TIMES)
     if (!key) return
     // 발화 기록을 **먼저** 남긴다. 실행이 길어져도 다음 폴링이 같은 슬롯을 다시 쏘지 않는다.
+    // (`dueTrigger` 의 키에 시각이 들어 있어 **단일 `lastFired` 로도 두 슬롯이 각각 1회** 뛴다.)
     lastFired = key
-    // 오늘자 계획이 있으면 건너뛴다. ⚠️ 후보 AH 축 5 이후로는 **수동 버튼도** 같은 조건에서
-    // 거부된다(`TODAY_PLAN`) — 장중 편성은 브리핑을 못 돌린 날의 복구 수단이기 때문이다.
-    // 이 검사는 그래도 남긴다: 자동 경로는 카톡·로그 문구가 다르고, 게이트가 회귀해도
-    // 08:30 자동 재실행이 계획을 갈아치우지 않는다(이중 방어).
-    if (existsSync(todayPlanPath(roots.data, cal, new Date()))) {
-      console.log(`[gui] 장전 브리핑 ${key} 건너뜀 — 오늘 계획이 이미 있습니다.`)
+    const stage = stageOfKey(key)
+    if (stage === null) return // 도달 불가(목록에서 파생된 키) — 스테이지를 추측하지 않는다
+    // 오늘 이미 돌았으면 건너뛴다. **증거가 스테이지마다 다르다**: 1단계는 자기 산출물 또는
+    // 계획 파일(둘 다 "오늘 돌았다" 이다 — ⛔ `regime.json` 을 다시 갈아치우지 마라), 2단계는
+    // 계획 파일. ⚠️ 후보 AH 축 5 이후로는 **수동 버튼도** 계획이 있으면 거부된다(`TODAY_PLAN`).
+    // 이 검사는 그래도 남긴다: 게이트가 회귀해도 자동 재실행이 계획을 갈아치우지 않는다(이중 방어).
+    const alreadyDone =
+      existsSync(todayPlanPath(roots.data, cal, now)) ||
+      (stage === 1 && existsSync(todayStage1Path(roots.data, cal, now)))
+    if (alreadyDone) {
+      console.log(`[gui] 장전 브리핑 ${key} (${stage}단계) 건너뜀 — 오늘 산출물이 이미 있습니다.`)
       return
     }
-    void runPremarket(roots, cal).then((r) => {
+    void runPremarket(roots, cal, stage).then((r) => {
       console.log(
-        `[gui] 장전 브리핑 ${key} → ${r.result}` +
+        `[gui] 장전 브리핑 ${key} (${stage}단계) → ${r.result}` +
           `${r.regime ? ` (${r.regime}, 후보 ${r.candidateCount ?? '?'}종목)` : ''}` +
           `${r.reason ? ` (${r.reason})` : ''}`,
       )

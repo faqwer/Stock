@@ -440,7 +440,7 @@ START 가 발화하면 `checkStartBlocked` 는 `null` → `startDaemon` 이 `pre
 | **T0** | KIS 원시 응답 실측 (착수 선행) | `trading-engineer` | 🔒 **종결** (2026-09-15·16·17·18 · 4거래일) |
 | **T1** | `premarket.mjs` 스테이지 분리 + 1단계 상태 파일 **+ 재무 캐시 워밍(§2.2.1)** | `trading-engineer` | 대기 — **다음 착수** |
 | **T2** | `quoteIsLive` 가드 배선 | `trading-engineer` | 대기(선행 해소 — T0 종결) |
-| **T3** | GUI 트리거 2슬롯 + status 확장 **+ 자동 START 순서(§2.7)** | `trading-engineer` | 대기 |
+| **T3** | GUI 트리거 2슬롯 + status 확장 **+ 자동 START 순서(§2.7)** | `trading-engineer` | ✅ 구현·리뷰 통과 · **잔여 1건(아래)** |
 | **T4** | 렌더러 2단계 표시 + 아침 순서 안내 | `dashboard-designer` | 대기 |
 | **T5** | 문서 정리(옛 스펙 세션 6 흡수 포함) | `trading-planner` | 대기 |
 | **T6** | `AUTO_TRIGGER_ENABLED = true` (§8-3) | `trading-engineer` | 대기 — **T1~T5 + 관측 3거래일 후** |
@@ -451,6 +451,15 @@ START 가 발화하면 `checkStartBlocked` 는 `null` → `startDaemon` 이 `pre
   꺼진 채 수동 버튼만 동작한다).
 - **재무 워밍을 T1 에 두는 이유:** 1단계의 정의(무엇이 1단계인가)에 속하고, `--stage 1` 구현과 **같은
   실행 경로**를 검증하기 때문이다. ⛔ 별도 세션으로 쪼개지 마라(같은 파일을 두 번 열게 된다).
+- 🚩 **T3 잔여 — §2.5-8 / §2.6 의 *"자동 경로 `blocked` 카톡 1건"* 이 미구현이다 (2026-09-20 리뷰 판정).**
+  `AUTO_TRIGGER_ENABLED = false` 라 **오늘은 도달 불가 경로**이고 돈이 걸린 결함이 아니라 T3 커밋을
+  막지 않는다. **그러나 `T6` 의 선행 조건이다** — 플래그를 켜는 날 자동 트리거가 `blocked` 로 끝나면
+  **아무도 모른다**(`AH` 이전의 "조용한 유실" 이 그대로 되살아난다).
+  - **소유자는 `T3b`(신설 · `trading-engineer`)다.** ⛔ T4 에 넣지 마라(렌더러 세션이라 main 프로세스
+    카톡 훅을 배선할 자리가 아니다) · ⛔ **T6 에 넣지 마라**(§8-3 이 *"상수 1줄만 바꾸는 별도 커밋 ·
+    다른 변경과 섞지 마라"* 로 못박았다).
+  - 발송 훅은 **`daemonControl.ts::sendAutoStartNotification` 재사용**이면 충분하다(이미 export).
+    관측 가능하게 하려면 `tickPremarketTrigger` 추출이 필요하다 — **그 구조 변경이 T3b 의 실질**이다.
 - **T3 이 열리면 아침 순서가 바뀐다**(자동 START 09:05). 자동 트리거가 아직 꺼진 상태라도 **그 변경은
   즉시 발효**한다 — 관측 기간의 운용 절차는 §8-3 이 소유한다.
 
