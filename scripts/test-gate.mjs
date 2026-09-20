@@ -15,8 +15,9 @@
  */
 
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
@@ -68,6 +69,7 @@ import {
   resolveEntryRef,
   positionBucket,
   quarterlyOperatingIncome,
+  quoteIsLive,
   regimeMultiplierFor,
   resolveMarket,
   screenStatus,
@@ -11660,6 +11662,367 @@ await check('G-AG8 DOWNTREND — 락 앞에서 반환 · 워밍 0건 · asOfDate
     /new Date\(\)\.toISOString\(\)/,
     'UTC 날짜 계산이 되살아났다 — KST 소유자는 engine/calendar.mjs::kstParts 하나다',
   )
+})
+
+// ---------------------------------------------------------------------------
+// 후보 AG T2 — 가격 양성 확인 가드 (스펙 §0.3 · §2.4 · 실패 모드 #9·#10)
+//
+// 닫는 결함: 09:03 에도 시세가 죽어 있는 날(지연 개장 · 종목 단위 거래정지·VI · 시장 전체
+//            조치)에 **어제 종가로 오늘 손절선이 잡히는** 경로. 2단계 분리만으로는 빈도만
+//            낮아지고 남는다. 08:35·08:50 의 `stck_prpr` 이 전일 종가라는 것은 T0 4거래일
+//            실측이고(무예외), 판별자는 `stck_oprc > 0` **단독**이다.
+//
+// 재는 것 셋 — 하나라도 빠지면 다음 세션이 모르고 깬다:
+//   ⓐ 판정 자체(값) — 순수 함수라 값으로 잰다. 거래량 축이 섞이지 않은 것도 **값으로** 잰다.
+//   ⓑ 호출부 배선(구조) — 값 단언은 함수만 보고 "그게 실제로 불리는가" 를 못 본다.
+//   ⓒ 주입(성질) — 08:30 구간 시세를 스텁 KIS 로 먹여 **실제로 제외/거부되는지** 본다.
+//      소스 단언이 통과하면서도 가드가 죽어 있는 경우는 여기서만 잡힌다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AG T2 — 가격 양성 확인 가드 (G-AG9~G-AG12)')
+
+const AG_BUILD = join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs')
+const AG_APPLY = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs')
+const agBuildCode = agStripComments(readFileSync(AG_BUILD, 'utf8'))
+const agApplyCode = agStripComments(readFileSync(AG_APPLY, 'utf8'))
+
+/**
+ * KIS 시세가 들어오는 지점마다 **그 뒤 구간**을 잘라 준다 — 그 경계가 곧 *"이 시세로 무엇을
+ * 하기 전에 무엇을 검사하는가"* 의 경계다. 호출부는 잘린 구간의 `indexOf` 에 **`> 0` 선행
+ * 단언**을 단다(-1 이면 검사 대상이 뒤엉켜 단언이 초록인 채로 죽는다).
+ */
+const agQuoteSegments = (code) => {
+  const marks = []
+  for (let i = code.indexOf('await getPrice('); i !== -1; i = code.indexOf('await getPrice(', i + 1)) {
+    marks.push(i)
+  }
+  return marks.map((start, n) => code.slice(start, marks[n + 1] ?? code.length))
+}
+
+/**
+ * KIS 스텁. **주입 검증이 실제 KIS 를 부르면 안 된다** — 08:30 구간은 하루 30분뿐이라
+ * 재현할 수 없고, 게이트는 휴장일에도 같은 답을 내야 한다. `KIS_BASE_URL` 하나로 전 경로가 갈린다.
+ * ★ 자식은 **비동기로** 띄운다 — `spawnSync` 는 이벤트 루프를 막아 이 서버가 응답하지 못한다.
+ */
+const agStubKis = async (outputOf) => {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    const json = (body) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(body))
+    }
+    if (url.pathname === '/oauth2/tokenP') return json({ access_token: 'gate-stub', expires_in: 86_400 })
+    if (url.pathname.endsWith('/trading/inquire-psbl-order')) {
+      return json({ rt_cd: '0', output: { ord_psbl_cash: '100000000' } })
+    }
+    if (url.pathname.endsWith('/quotations/inquire-price')) {
+      const o = outputOf(url.searchParams.get('fid_input_iscd'))
+      return o ? json({ rt_cd: '0', output: o }) : json({ rt_cd: '1', msg1: '스텁 미등록 종목' })
+    }
+    res.writeHead(404)
+    res.end('{}')
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    close: () => new Promise((r) => server.close(r)),
+  }
+}
+
+/** 스텁 전용 env. ★ `KIS_BASE_URL` 을 **항상** 덮어쓴다 — 빠지면 게이트가 실계좌를 친다. */
+const agStubEnv = (root, baseUrl) => ({
+  ...process.env,
+  STOCK_ROOT: root,
+  KIS_BASE_URL: baseUrl,
+  KIS_APP_KEY: 'gate-stub',
+  KIS_APP_SECRET: 'gate-stub',
+  KIS_CANO: '50000000',
+  KIS_ACNT_PRDT_CD: '01',
+  TRADING_MODE: 'paper',
+  KAKAO_REST_API_KEY: '',
+  KAKAO_REFRESH_TOKEN: '',
+})
+
+const agRun = (args, env, timeoutMs = 90_000) =>
+  new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { env })
+    let out = ''
+    child.stdout.on('data', (d) => (out += d))
+    child.stderr.on('data', (d) => (out += d))
+    const timer = setTimeout(() => child.kill(), timeoutMs)
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve({ code, out })
+    })
+  })
+
+/**
+ * 08:30 동시호가 모사 (T0 4거래일 실측 그대로): `stck_prpr === 전일 종가` · **`stck_oprc = 0`**.
+ * ★ `acml_vol` 은 **0이 아니다**(09-15 08:35 의 27·209·40 유형). 거래량을 보는 판정이라면
+ *   이 시세를 라이브로 오인한다 — 값이 0이 아닌 것이 이 픽스처의 요점이다.
+ */
+const agDeadQuote = (price) => ({
+  stck_prpr: String(price),
+  stck_prdy_clpr: String(price),
+  stck_oprc: '0',
+  acml_vol: '209',
+  prdy_ctrt: '0.00',
+  mrkt_warn_cls_code: '00',
+  mang_issu_cls_code: 'N',
+  temp_stop_yn: 'N',
+  sltr_yn: 'N',
+  invt_caful_yn: 'N',
+  short_over_yn: 'N',
+  hts_avls: '3000000',
+  rprs_mrkt_kor_name: 'KOSPI',
+})
+
+check('G-AG9 quoteIsLive — 시가 단독 판정 · 부재/비유한값 거부 · 거래량 축 0건 (값 + 함수 본문)', () => {
+  // ── 값: §7 T2 검증 1 ───────────────────────────────────────────────────────
+  assert.equal(quoteIsLive({ open: 248000 }), true, '정규장 시가를 거부했다 — 그날 전 종목이 탈락한다')
+  assert.equal(quoteIsLive({ open: 0 }), false, '동시호가(시가 0)를 통과시켰다 — 어제 종가로 손절선이 잡힌다')
+  assert.equal(quoteIsLive({ open: null }), false, 'null 통과 (engine/kis/quote.mjs 의 num 은 결측을 null 로 준다)')
+  assert.equal(quoteIsLive({}), false, '필드 부재를 통과시켰다 — fail-closed 방향이 뒤집혔다')
+  assert.equal(quoteIsLive({ open: undefined }), false, 'undefined 를 통과시켰다')
+  assert.equal(quoteIsLive({ open: NaN }), false, 'NaN 을 통과시켰다')
+  assert.equal(quoteIsLive({ open: -1 }), false, '음수를 통과시켰다')
+  assert.equal(quoteIsLive(null), false, '응답이 통째로 없을 때 던지거나 통과시켰다')
+  assert.equal(quoteIsLive(undefined), false, '응답이 통째로 없을 때 던지거나 통과시켰다')
+  // ★ 이 두 건이 "거래량 축이 섞이지 않았다" 를 **값으로** 잰다 — T0 3차 판정 3의 실측 쌍이다.
+  //   09-15 08:35(죽은 시각)은 acml_vol 이 27·209·40, 09-18 08:35 은 전 종목 0 이었다.
+  //   AND 로 두면 아래 두 번째가, OR 로 두면 첫 번째가 깨진다.
+  assert.equal(quoteIsLive({ open: 0, volume: 209 }), false, '거래량으로 죽은 시각을 라이브로 판정했다(09-15 유형)')
+  assert.equal(quoteIsLive({ open: 248000, volume: 0 }), true, '거래량 0 을 이유로 정규장 시세를 버렸다(09-18 유형)')
+
+  // ── 소스: 함수 **본문**에 거래량 축이 없다 (경계는 진짜 줄바꿈) ────────────
+  const fnStart = agBuildCode.indexOf('export function quoteIsLive(')
+  assert.ok(fnStart > 0, 'build-plan 이 quoteIsLive 를 export 하지 않는다 — apply-plan 의 import 가 링크 시점에 죽는다')
+  const fnEnd = agBuildCode.indexOf('\n}', fnStart)
+  assert.ok(fnEnd > fnStart, '함수 끝을 못 찾았다 — 구분자가 어긋나면 검사 대상이 파일 전체가 되어 단언이 초록인 채 죽는다')
+  const body = agBuildCode.slice(fnStart, fnEnd)
+  assert.match(body, /open/, 'quoteIsLive 가 시가를 보지 않는다')
+  assert.doesNotMatch(
+    body,
+    /volume|acml_vol/,
+    'quoteIsLive 에 거래량 축이 들어왔다 — 날짜가 값을 뒤집는다(T0 3차 판정 3). 축이 하나뿐이면 조합할 이유가 없다',
+  )
+  assert.doesNotMatch(body, /new_mkop_cls_code/, '장운영구분은 KIS 응답에 존재하지 않는다(4거래일 전 관측)')
+})
+
+check('G-AG10 배선(소스) — 직접 호출 시세 지점마다 quoteIsLive 가 priceIsSane 앞에 선다', () => {
+  // build-plan: 코어(③ §4.1)와 새틀라이트 두 경로다. **한 곳만 막으면 코어가 뚫린다.**
+  const segs = agQuoteSegments(agBuildCode)
+  assert.ok(segs.length >= 2, `build-plan 의 KIS 시세 지점이 ${segs.length}곳이다 — 두 경로가 보이지 않는다`)
+
+  // ⚠️ 위 구간 단언은 `await getPrice(` 형태만 본다 — **주입형(DI) 경로는 대상이 아니다.**
+  // 현재 1건 = `computeCoreReservedByHoldings`(`:619`)이고 **의도적 면제**다(T2 리뷰 판정 ⓒ):
+  // 그 경로는 보유 코어의 예산 점유분에 **값을 매길 뿐 선을 긋지 않고**(소비처는
+  // `coreNewEntryCapKRW` 하나), 밤샘 보유분에는 전일 종가가 **올바른 mark** 이며, 가드를 넣어도
+  // `lastPrice` 신선 분기는 `getQuote` 를 아예 부르지 않아 차단이 파일 신선도에 좌우된다.
+  // ⛔ 수를 늘리려거든 **가드 필요 여부를 먼저 판정하라** — 늘어난 경로는 이 게이트가 못 본다.
+  assert.equal(
+    [...agBuildCode.matchAll(/await getQuote\(/g)].length,
+    1,
+    '주입형 시세 경로가 늘었다 — G-AG10 의 구간 단언은 이 형태를 보지 못한다',
+  )
+  segs.forEach((seg, n) => {
+    const gi = seg.indexOf('quoteIsLive(')
+    const pi = seg.indexOf('priceIsSane(')
+    assert.ok(gi > 0, `build-plan 시세 지점 #${n + 1} 에 가드가 없다 — 그 경로로 어제 종가가 계획에 들어간다`)
+    assert.ok(pi > 0, `build-plan 시세 지점 #${n + 1} 에서 priceIsSane 이 사라졌다 — 배치 기준점이 없어졌다`)
+    // 순서가 뒤집히면 "가격 이상치" 사유가 "시가 미형성" 을 가린다. 동시호가 값은 전일 종가라
+    // priceIsSane 을 **항상 통과**하므로, 뒤에 두면 가드는 여전히 돌지만 진단이 흐려진다.
+    assert.ok(gi < pi, `build-plan 시세 지점 #${n + 1}: 가드가 priceIsSane 뒤에 있다 (§2.4 는 **직전**을 요구한다)`)
+    const guard = seg.slice(gi, pi)
+    assert.match(guard, /skipped\.push\(/, `build-plan 시세 지점 #${n + 1}: 제외 사유가 집계되지 않는다 — 조용한 탈락이다`)
+    assert.match(guard, /continue/, `build-plan 시세 지점 #${n + 1}: 가드가 걸려도 그 후보가 계속 진행된다`)
+  })
+
+  // apply-plan: 정의는 **한 벌**이다. 사본이 생기면 게이트가 잠근 정의와 갈라진다.
+  assert.match(
+    agApplyCode,
+    /import \{[^}]*\bquoteIsLive\b[^}]*\} from '\.\/build-plan\.mjs'/,
+    'apply-plan 이 quoteIsLive 를 build-plan 에서 import 하지 않는다 — 사본을 만들었는지 확인하라',
+  )
+  assert.doesNotMatch(agApplyCode, /function quoteIsLive/, 'apply-plan 에 quoteIsLive 사본이 생겼다')
+  const applySegs = agQuoteSegments(agApplyCode)
+  assert.ok(applySegs.length > 0, 'apply-plan 의 시세 sanity 루프에서 KIS 호출이 사라졌다')
+  applySegs.forEach((seg, n) => {
+    const gi = seg.indexOf('quoteIsLive(')
+    const pi = seg.indexOf('priceIsSane(')
+    assert.ok(gi > 0, `apply-plan 시세 지점 #${n + 1} 에 가드가 없다`)
+    assert.ok(pi > 0, `apply-plan 시세 지점 #${n + 1} 에서 priceIsSane 이 사라졌다`)
+    assert.ok(gi < pi, `apply-plan 시세 지점 #${n + 1}: 가드가 priceIsSane 뒤에 있다`)
+    // ★ 거동이 build-plan 과 **다르다** — 조용한 제외가 아니라 **draft 전체 거부**다.
+    assert.match(
+      seg.slice(gi, pi),
+      /push\(/,
+      `apply-plan 시세 지점 #${n + 1}: 가드 실패가 errors 로 올라가지 않는다 — 죽은 시세가 통과한다`,
+    )
+  })
+})
+
+await check('G-AG11 주입 — 08:30 시세는 코어·새틀라이트 두 경로에서 제외되고 premarket 이 실패로 접는다', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gate-ag-t2-build-'))
+  // 코어 후보 005930(팩터 스냅샷) · 새틀라이트 후보 000660(1단계 후보 파일). 둘 다 죽은 시세다.
+  const stub = await agStubKis((t) =>
+    t === '005930' ? agDeadQuote(70_000) : t === '000660' ? agDeadQuote(60_000) : null,
+  )
+  try {
+    const stateDir = join(root, 'state')
+    mkdirSync(stateDir, { recursive: true })
+    mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
+    writeFileSync(
+      join(stateDir, 'regime.json'),
+      JSON.stringify({ asOfDate: agToday, regime: 'SIDEWAYS', params: { allowNewEntry: true, maxPositions: 3 } }),
+    )
+    // ★ 규칙 없는 커스텀 전략 — matchesCandidate 가 fail-open(true)이라 지표 픽스처 없이
+    //   후보가 배정된다. 시드 전략을 쓰면 후보가 **지표 조건**에서 먼저 떨어져, 이 테스트가
+    //   가드와 무관한 이유로 초록이 된다(측정 대상이 바뀐다).
+    writeFileSync(
+      join(stateDir, 'strategies.json'),
+      JSON.stringify({
+        updatedAt: new Date().toISOString(),
+        strategies: {
+          ...SEED_STRATEGIES,
+          'gate-ag-probe': {
+            strategy_key: 'gate-ag-probe',
+            display_name: 'T2 주입 프로브',
+            max_positions: 3,
+            position_size_pct: 8,
+            stop_loss_pct: -5,
+            take_profit_1_pct: 5,
+            take_profit_2_pct: 10,
+            trailing_stop_pct: 2,
+            max_daily_loss_pct: -5,
+            allow_new_entry: true,
+            allowed_regimes: ['SIDEWAYS'],
+            active: true,
+          },
+        },
+      }),
+    )
+    writeFileSync(
+      join(stateDir, 'settings.json'),
+      JSON.stringify({
+        updatedAt: new Date().toISOString(),
+        settings: { ...SEED_SETTINGS, sideways_strategy_keys: ['gate-ag-probe'] },
+      }),
+    )
+    writeFileSync(
+      join(root, 'cache', 'factors', 'latest.json'),
+      JSON.stringify({
+        monthKey: agToday.slice(0, 7),
+        consumedOnDate: null,
+        forcedRebalance: true,
+        coreScoring: { monthKey: agToday.slice(0, 7) },
+        weights: {},
+        scored: [{ ticker: '005930', factorScore: 1, factorRank: 1 }],
+      }),
+    )
+    writeFileSync(
+      join(stateDir, `premarket-stage1-${agToday}.json`),
+      JSON.stringify({
+        asOfDate: agToday,
+        regime: 'SIDEWAYS',
+        candidates: [{ ticker: '000660', name: 'SK하이닉스', market: 'KOSPI' }],
+      }),
+    )
+
+    const r = await agRun([AG_PREMARKET, '--stage', '2'], agStubEnv(root, stub.url))
+    // ⓐ 두 경로가 **각각** 이 가드로 떨어졌는가 — 사유를 안 재면 "배정 실패"·"시세 조회 실패"
+    //    같은 다른 이유로 0건이 된 것을 그대로 통과시킨다(측정 대상이 바뀐다).
+    assert.match(r.out, /005930 코어 시가 미형성/, `코어 경로가 가드를 지나지 않았다: ${r.out.slice(-1500)}`)
+    assert.match(r.out, /000660 시가 미형성/, `새틀라이트 경로가 가드를 지나지 않았다: ${r.out.slice(-1500)}`)
+    // ⓑ 초안 집계 — inputs > 0 이어야 premarket 의 접기 규칙이 발동한다.
+    const draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+    assert.ok(draft.screening.inputs > 0, '후보가 0건으로 들어갔다 — 이 픽스처는 접기 규칙을 재지 못한다')
+    assert.equal(draft.screening.accepted, 0, `죽은 시세로 만든 후보가 채택됐다: ${JSON.stringify(draft.screening)}`)
+    assert.ok(draft.screening.skipped >= 2, `제외 집계가 2건 미만이다: ${JSON.stringify(draft.screening)}`)
+    // ⓒ premarket 이 **실패로 접는다** — 판정은 exit code 로만 한다(문구 grep 은 거짓 양성).
+    assert.equal(r.code, 1, `2단계가 exit 1 로 끝나지 않았다 (실측 ${r.code}): ${r.out.slice(-1500)}`)
+    // ⓓ 계획 미생성 — 어제 종가로 만든 손절선이 state 에 남으면 데몬이 그것으로 감시한다.
+    assert.equal(existsSync(join(stateDir, `plan-${agToday}.json`)), false, '계획 파일이 만들어졌다')
+  } finally {
+    await stub.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await check('G-AG12 주입 — apply-plan 은 draft 전체를 거부하고 파일을 만들지 않는다 (시가>0 은 통과)', async () => {
+  const draft = {
+    asOfDate: agToday,
+    regime: 'SIDEWAYS',
+    cashKRW: 100_000_000,
+    capitalPlan: {
+      baseEquityKRW: 100_000_000,
+      corePct: 40,
+      satellitePct: 60,
+      coreBudgetKRW: 40_000_000,
+      satelliteBudgetKRW: 60_000_000,
+      regimeMultiplier: 1.0,
+      coreExposureCapKRW: 40_000_000,
+      regimeSatelliteCapKRW: 60_000_000,
+      regimeMaxPositions: 3,
+      regimeExposurePct: 100,
+      unsetFallback: false,
+      coreReservedByHoldings: 0,
+      coreNewEntryCapKRW: 40_000_000,
+      coreCycleSkipped: false,
+    },
+    warnings: [],
+    candidates: [
+      {
+        ticker: '005930',
+        name: '삼성전자',
+        market: 'KOSPI',
+        capitalBucket: 'satellite',
+        strategyKey: 'rsi2-pullback',
+        budgetKRW: 10_000_000,
+        conviction: 'MEDIUM',
+        riskReward: 2.0,
+        entry: {
+          mode: 'LIMIT_ON_DIP',
+          minPrice: 64_400,
+          maxPrice: 70_700,
+          splits: [{ price: 68_600, pctOfBudget: 100 }],
+        },
+        stopLoss: { price: 63_000, pct: -8 },
+        takeProfit: [{ price: 80_500, pct: 15, sellPctOfPosition: 100 }],
+      },
+    ],
+  }
+
+  // ★ STOCK_ROOT 를 임시 디렉터리로 돌린다 — 통과 케이스가 **실제** state/plan-<오늘>.json 을
+  //   저장하고, 코어가 담긴 계획이면 cache/factors 의 consumedOnDate 까지 찍는다.
+  const runApply = async (outputOf) => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-ag-t2-apply-')))
+    const stub = await agStubKis(outputOf)
+    const draftPath = join(root, 'draft.json')
+    writeFileSync(draftPath, JSON.stringify(draft))
+    try {
+      const r = await agRun([AG_APPLY, draftPath, '--no-cash-check'], agStubEnv(root, stub.url))
+      return { ...r, saved: existsSync(join(root, 'state', `plan-${agToday}.json`)) }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  // ⓐ 죽은 시세 → errors 에 사유가 실리고 **파일 미생성**
+  const dead = await runApply((t) => (t === '005930' ? agDeadQuote(68_600) : null))
+  assert.match(dead.out, /시가 미형성/, `거부 사유가 없다: ${dead.out.slice(-1500)}`)
+  assert.equal(dead.code, 1, `exit 1 이어야 한다 (실측 ${dead.code}): ${dead.out.slice(-1500)}`)
+  assert.equal(dead.saved, false, 'plan 파일이 저장됐다 — 어제 종가로 만든 손절선을 데몬이 읽는다')
+
+  // ⓑ 대조군: 시가가 형성된 같은 시세는 **이 가드를 지난다**(뒤의 상태 게이트에서 걸린다).
+  //    가드가 true 상수면 ⓐ 가, 전 시세를 거부하면 ⓑ 가 깨진다 — 두 방향을 함께 잠근다.
+  const live = await runApply((t) =>
+    t === '005930'
+      ? { ...agDeadQuote(68_600), stck_oprc: '68600', acml_vol: '0', mang_issu_cls_code: 'Y' }
+      : null,
+  )
+  assert.doesNotMatch(live.out, /시가 미형성/, `시가가 형성된 시세를 가드가 거부했다: ${live.out.slice(-1500)}`)
+  assert.match(live.out, /관리종목/, `가드 뒤의 상태 게이트에 도달하지 못했다: ${live.out.slice(-1500)}`)
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

@@ -98,6 +98,32 @@ export function screenStatus(status) {
 }
 
 /**
+ * **오늘 정규장에서 체결이 있었는가** — 가격이 손절·익절·진입선으로 흘러가기 전의 양성 확인
+ * (AG 스펙 §0.3 · §2.4). 08:30 동시호가의 `stck_prpr` 은 **전일 종가**다(T0 4거래일 실측 · 무예외).
+ * 그 값으로 선을 그으면 **어제 종가로 오늘 손절선이 잡힌다**(룰화 스펙 §8-6).
+ *
+ * **판별자는 시가 하나다.** 대리 지표가 아니라 인과가 붙어 있다 — 시가는 09:00 단일가 체결로
+ * 비로소 결정된다(죽은 시각 24관측 전부 0 · 라이브 12관측 전부 >0 · 예외 0건).
+ *
+ * ⛔ 누적거래량 축을 보조로도 더하지 마라 — **날짜가 값을 뒤집는다**(09-15 08:35 은 27·209·40,
+ *    09-18 08:35 은 전 종목 0). `&&` 는 사유를 흐리고 `||` 는 09-15 유형의 날에 전 종목을
+ *    **거짓 라이브**로 통과시킨다. 축이 하나뿐이면 조합할 이유가 없다.
+ * ⛔ `new_mkop_cls_code`(장운영구분)를 찾지 마라 — 응답에 없다(4거래일 전 관측).
+ *
+ * **필드 부재·null·NaN 은 거부다** — `> 0` 이 전부 false 로 만든다(fail-closed 방향).
+ * ⛔ `Number(v) || 0` 세탁 금지.
+ *
+ * ⚠️ 이 함수는 *"오늘이 거래일인가"* 를 재지 않는다. 재는 것은 *"현재 세션의 시가가 형성됐는가"*
+ *    하나이고 휴장일 판정의 소유자는 `engine/calendar.mjs` 다(휴장일의 시가 값은 미측정).
+ *
+ * `priceIsSane`(전일 종가 대비 ±30%)과는 **판정 축이 다르다** — 동시호가 값은 정확히 전일
+ * 종가라 그 함수를 항상 통과한다. 그래서 고치지 않고 함수를 나눈다.
+ */
+export function quoteIsLive(q) {
+  return q?.open > 0
+}
+
+/**
  * 호가단위 판정에 쓸 시장. **후보 파일의 `market` 라벨을 믿지 않는다** — 전환기에는
  * `stock-screener`(LLM)가 만든 계획도 같은 필드를 채우고, 오라벨은 호가 비적합가 →
  * **KIS 주문 거부**를 만든다(세션 1이 고친 것과 같은 경로).
@@ -1125,6 +1151,12 @@ async function main() {
         skipped.push(`${ticker} 전일 종가 없음 (${q.previousClose})`)
         continue
       }
+      // AG §2.4 — 오늘 정규장 체결이 있는 시세만 계획으로 흘려보낸다. 동시호가·지연개장·
+      // 거래정지·VI 에서는 시가가 0이고, 그때의 현재가는 **어제 종가**다(§0.3).
+      if (!quoteIsLive(q)) {
+        skipped.push(`${ticker} 코어 시가 미형성 — 정규장 체결 전 시세 (open=${q.open})`)
+        continue
+      }
       if (!priceIsSane(q.price, q.previousClose)) {
         skipped.push(`${ticker} 코어 가격 이상치 (price=${q.price}, prev=${q.previousClose})`)
         continue
@@ -1213,6 +1245,12 @@ async function main() {
     }
     if (!Number.isFinite(q.price) || q.price <= 0) {
       skipped.push(`${ticker} 현재가 이상 (${q.price})`)
+      continue
+    }
+    // AG §2.4 — 위와 같은 가드. 가격이 계획으로 흘러가는 지점이 둘이므로 둘 다 선다
+    // (한 곳만 막으면 코어가 뚫린다).
+    if (!quoteIsLive(q)) {
+      skipped.push(`${ticker} 시가 미형성 — 정규장 체결 전 시세 (open=${q.open})`)
       continue
     }
     if (!priceIsSane(q.price, q.previousClose)) {

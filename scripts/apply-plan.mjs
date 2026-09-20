@@ -28,7 +28,7 @@ import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engin
 import { loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
 // 잠근 정의와 갈라진다.
-import { financialVerdict, screenStatus } from './build-plan.mjs'
+import { financialVerdict, quoteIsLive, screenStatus } from './build-plan.mjs'
 import { markSnapshotConsumed } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
@@ -671,6 +671,13 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
     const c = plan.candidates[i]
     try {
       const q = await getPrice(c.ticker)
+      // AG §2.4 — 오늘 정규장 체결이 없는 시세(동시호가·지연개장·거래정지·VI)로 그은 선은
+      // **어제 종가 기준**이다. build-plan 은 그 후보만 조용히 빼지만, 여기 오는 초안은
+      // 사람이 만들었을 수 있으므로 **표면화한다** — draft 전체 거부(세션 3.5 불변식과 같은 방향).
+      if (!quoteIsLive(q)) {
+        push(`candidates[${i}]`, `시가 미형성 — 오늘 정규장 체결 전 시세 (open=${q.open})`)
+        continue
+      }
       if (!priceIsSane(q.price, q.previousClose)) {
         push(`candidates[${i}]`, `현재가 이상치 (price=${q.price}, prevClose=${q.previousClose})`)
         continue
