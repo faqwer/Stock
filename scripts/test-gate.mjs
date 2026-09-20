@@ -11286,4 +11286,380 @@ check('G-AH10 C-2 술어(watchGapRisk) — 토요일 10:00 경고 없음 · 평�
   assert.doesNotMatch(hk, /데몬 가동 중에는 실행할 수 없습니다/, 'blocked 폴백 문구가 남아 있다 — 사유 사본이다')
 })
 
+// ---------------------------------------------------------------------------
+// 후보 AG T1 — 장전 브리핑 2단계 분리 + 재무 캐시 워밍
+//   (docs/WORK-2026-08-12-premarket-two-stage-trigger.md §2.1·§2.2·§2.2.1·§2.3·§4)
+//
+// 잠그는 것:
+//   · `--stage` 는 1·2 외에 기본값을 추정하지 않는다 — 오타 하나가 09:03에 08:30 파이프라인을
+//     다시 돌리면 그날 계획이 동시호가 시세로 만들어진다.
+//   · 2단계 진입 조건은 fail-closed 다 — 어긋나면 **아무 파일도 쓰지 않는다.**
+//   · 08:30 동시호가의 `stck_prpr = 0` 이 전 종목을 **조용히** 탈락시키지 않는다.
+//   · 재무 워밍은 최적화이지 게이트가 아니다 — 실패해도 선발 결과·exit code 를 바꾸지 않는다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AG T1 — 장전 브리핑 스테이지 분리 (G-AG1~G-AG8)')
+
+const AG_PREMARKET = join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs')
+const AG_SCREEN = join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs')
+const agPremarketSrc = readFileSync(AG_PREMARKET, 'utf8')
+const agScreenSrc = readFileSync(AG_SCREEN, 'utf8')
+// 동적 로드 — CLI 가드 덕분에 import 만으로는 브리핑이 돌지 않는다(G-AG1 이 그 가드를 잰다).
+const PREMARKET_MOD = await import('./premarket.mjs')
+
+/**
+ * 주석을 지운 소스. **소스 단언은 코드를 재야 한다** — 주석이 양성 단언을 만족시키면 게이트가
+ * 초록인 채로 죽고(구현 0줄에도 통과), 음성 단언을 위반하면 ⛔ 경고 주석 하나가 빨간불을 만든다.
+ * (URL 의 `//` 는 앞 문자가 `:` 라 남는다.)
+ */
+const agStripComments = (src) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+const agPremarketCode = agStripComments(agPremarketSrc)
+const agScreenCode = agStripComments(agScreenSrc)
+
+/** 자격증명을 비워 둔다 — 게이트가 실제 카톡·KIS 를 부르면 안 된다(2026-08-25 실측 사고). */
+const agEnv = (root) => ({
+  ...process.env,
+  STOCK_ROOT: root,
+  KAKAO_REST_API_KEY: '',
+  KAKAO_REFRESH_TOKEN: '',
+  KIS_APP_KEY: '',
+  KIS_APP_SECRET: '',
+})
+
+/** state/ 전체의 내용 스냅샷. "파일 무변경" 은 mtime 이 아니라 **내용**으로 잰다. */
+const agSnapshot = (dir) => {
+  if (!existsSync(dir)) return {}
+  const out = {}
+  for (const f of readdirSync(dir, { recursive: true })) {
+    const p = join(dir, String(f))
+    if (statSync(p).isFile()) out[String(f)] = readFileSync(p, 'utf8')
+  }
+  return out
+}
+
+/** 임시 STOCK_ROOT 하나를 만들고 정리까지 책임진다. */
+const agWithRoot = (fn) => {
+  const root = mkdtempSync(join(tmpdir(), 'gate-ag-'))
+  const stateDir = join(root, 'state')
+  mkdirSync(stateDir, { recursive: true })
+  try {
+    return fn(root, stateDir)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+const agToday = kstParts().isoDate
+const agYesterday = (() => {
+  const d = new Date(`${agToday}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() - 1)
+  return d.toISOString().slice(0, 10)
+})()
+
+check('G-AG1 --stage 파싱 — 1·2·미지정만 허용 · 잘못된 값은 파일을 건드리기 전에 exit 1', () => {
+  const { parseStageArg } = PREMARKET_MOD
+  // ── 값: 세 케이스(§7 T1 검증 7) ─────────────────────────────────────────────
+  assert.equal(parseStageArg(['--stage', '1']), 1)
+  assert.equal(parseStageArg(['--stage', '2']), 2)
+  assert.equal(parseStageArg([]), null, '인자 없는 전체 실행은 살아 있어야 한다(§2.1-1)')
+  // `=` 형식도 **같은 검증**을 지난다 — 옛 indexOf 판정은 여기서 -1 을 냈고, -1 이 곧
+  // "미지정"(= 전체 실행)이었다. T3 의 GUI 매핑이 `--stage=1` 이면 08:30 에 build-plan 이 돈다.
+  assert.equal(parseStageArg(['--stage=1']), 1)
+  assert.equal(parseStageArg(['--stage=2']), 2)
+  // ⛔ 기본값 추정 금지 — 잘못된 값도, 오타도, 모르는 인자도 **전부 예외**다(null 이 아니다).
+  const agBadArgs = [
+    ['--stage', '3'],
+    ['--stage', '0'],
+    ['--stage', 'one'],
+    ['--stage'],
+    ['--stage', ''],
+    ['--stage=3'],
+    ['--stage='],
+    ['--stag', '1'],
+    ['-s', '1'],
+    ['--stage', '1', 'extra'],
+    ['--stage', '1', '--stage', '2'],
+  ]
+  for (const bad of agBadArgs) {
+    assert.throws(() => parseStageArg(bad), /--stage|알 수 없는 인자/, `조용히 통과했다: ${JSON.stringify(bad)}`)
+  }
+
+  // ── 성질: 실제 프로세스가 **아무것도 쓰지 않고** exit 1 인가 ────────────────
+  agWithRoot((root, stateDir) => {
+    const before = agSnapshot(stateDir)
+    for (const args of [['--stage', '3'], ['--stage=3'], ['--stag', '1']]) {
+      const r = spawnSync(process.execPath, [AG_PREMARKET, ...args], {
+        env: agEnv(root),
+        encoding: 'utf8',
+        timeout: 20_000,
+      })
+      assert.equal(r.status, 1, `[${args.join(' ')}] 잘못된 인자는 exit 1 이어야 한다 (실측 ${r.status})`)
+      assert.match(`${r.stderr}`, /--stage|알 수 없는 인자/, `[${args.join(' ')}] 사유가 없다: ${r.stderr}`)
+      assert.deepEqual(agSnapshot(stateDir), before, `[${args.join(' ')}] 인자 오류인데 state/ 가 바뀌었다`)
+    }
+  })
+
+  // ── 소스: import 로 파이프라인이 돌면 안 된다(테스트가 KIS 200건을 쏜다) ────
+  assert.match(
+    agPremarketCode,
+    /import\.meta\.url === pathToFileURL\(process\.argv\[1\]\)\.href/,
+    'premarket.mjs 에 CLI 진입점 가드가 없다 — import 만으로 브리핑이 돈다',
+  )
+})
+
+await check('G-AG2 2단계 진입 조건 fail-closed — stage1-missing · 어제 파일 · regime-mismatch · state/ 무변경', async () => {
+  const stage1 = (date, regime) => JSON.stringify({ asOfDate: date, regime, candidates: [] })
+  const regimeFile = (date, regime) => JSON.stringify({ asOfDate: date, regime, params: {} })
+  const cases = [
+    { name: '1단계 파일 없음', files: { 'regime.json': regimeFile(agToday, 'UPTREND') }, reason: /stage1-missing/ },
+    {
+      name: '1단계 파일이 어제 것',
+      files: {
+        [`premarket-stage1-${agYesterday}.json`]: stage1(agYesterday, 'UPTREND'),
+        [`premarket-stage1-${agToday}.json`]: stage1(agYesterday, 'UPTREND'),
+        'regime.json': regimeFile(agToday, 'UPTREND'),
+      },
+      reason: /stage1-missing/,
+    },
+    {
+      name: '1단계 파일이 깨졌다',
+      files: { [`premarket-stage1-${agToday}.json`]: '{ 반쪽', 'regime.json': regimeFile(agToday, 'UPTREND') },
+      reason: /stage1-missing/,
+    },
+    {
+      name: '국면이 1단계와 다르다',
+      files: {
+        [`premarket-stage1-${agToday}.json`]: stage1(agToday, 'UPTREND'),
+        'regime.json': regimeFile(agToday, 'CORRECTION'),
+      },
+      reason: /regime-mismatch/,
+    },
+    {
+      name: 'regime.json 이 어제 판정',
+      files: {
+        [`premarket-stage1-${agToday}.json`]: stage1(agToday, 'UPTREND'),
+        'regime.json': regimeFile(agYesterday, 'UPTREND'),
+      },
+      reason: /regime-mismatch/,
+    },
+  ]
+  for (const c of cases) {
+    agWithRoot((root, stateDir) => {
+      for (const [f, body] of Object.entries(c.files)) writeFileSync(join(stateDir, f), body)
+      const before = agSnapshot(stateDir)
+      const r = spawnSync(process.execPath, [AG_PREMARKET, '--stage', '2'], {
+        env: agEnv(root),
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      const out = `${r.stdout}\n${r.stderr}`
+      assert.equal(r.status, 1, `[${c.name}] exit 1 이어야 한다 (실측 ${r.status}) — ${out.slice(0, 400)}`)
+      assert.match(out, c.reason, `[${c.name}] 사유 문자열이 스펙과 다르다: ${out.slice(0, 400)}`)
+      // ★ 핵심: 아무 파일도 쓰지 않는다. 계획·초안이 생기면 그날 동시호가 가격이 계획에 남는다.
+      assert.deepEqual(agSnapshot(stateDir), before, `[${c.name}] 거부했는데 state/ 가 바뀌었다`)
+      assert.ok(!existsSync(join(stateDir, `plan-${agToday}.json`)), `[${c.name}] 계획 파일이 생겼다`)
+      assert.ok(!existsSync(join(stateDir, `plan-draft-${agToday}.json`)), `[${c.name}] 초안이 생겼다`)
+    })
+  }
+})
+
+await check('G-AG3 데몬 가동 중이면 스테이지와 무관하게 사전 점검에서 멈춘다 (§2.1-4 · 파일 무변경)', async () => {
+  // `--stage=2` 도 실제 CLI 경로로 함께 잰다 — 파싱이 살아 있어야 이 가드에 도달한다.
+  for (const args of [['--stage', '1'], ['--stage', '2'], ['--stage=2'], []]) {
+    agWithRoot((root, stateDir) => {
+      // 살아 있는 pid = 이 테스트 프로세스 자신.
+      writeFileSync(join(stateDir, 'daemon.pid'), String(process.pid), { mode: 0o600 })
+      writeFileSync(join(stateDir, `premarket-stage1-${agToday}.json`), JSON.stringify({ asOfDate: agToday, regime: 'UPTREND', candidates: [] }))
+      writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime: 'UPTREND', params: {} }))
+      const before = agSnapshot(stateDir)
+      const r = spawnSync(process.execPath, [AG_PREMARKET, ...args], {
+        env: agEnv(root),
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      const out = `${r.stdout}\n${r.stderr}`
+      assert.equal(r.status, 1, `[${args.join(' ') || '전체'}] 데몬 가동 중인데 exit ${r.status}`)
+      assert.match(out, /데몬이 가동 중/, `[${args.join(' ') || '전체'}] 사유가 데몬이 아니다: ${out.slice(0, 300)}`)
+      assert.match(out, /사전 점검/, `[${args.join(' ') || '전체'}] 사전 점검 단계에서 멈추지 않았다`)
+      assert.deepEqual(agSnapshot(stateDir), before, `[${args.join(' ') || '전체'}] state/ 가 바뀌었다`)
+    })
+  }
+})
+
+check('G-AG4 전체 실행은 분기 두 벌이 아니다 — 1→2 순차 호출 · 데몬 가드가 첫머리 (소스)', () => {
+  const idx = (s) => agPremarketCode.indexOf(s)
+  assert.ok(idx('await runStage1(today, ctx)') > 0, '전체 실행이 runStage1 을 부르지 않는다')
+  assert.ok(idx('await runStage2(today, ctx)') > 0, '전체 실행이 runStage2 를 부르지 않는다')
+  assert.match(agPremarketCode, /stage === null \|\| stage === 1/, '전체 실행이 1단계를 건너뛴다')
+  assert.match(agPremarketCode, /stage === null \|\| stage === 2/, '전체 실행이 2단계를 건너뛴다')
+  // ★ 하위 스크립트 spawn 은 각 1건 — 스테이지별 분기가 두 벌이 되면 여기가 2 가 된다.
+  for (const s of ['market-indicators.mjs', 'decide-regime.mjs', 'screen-candidates.mjs', 'build-plan.mjs', 'apply-plan.mjs']) {
+    const n = (agPremarketCode.match(new RegExp(s.replace('.', '\\.'), 'g')) ?? []).length
+    assert.equal(n, 1, `${s} 참조가 ${n}건이다 — 분기가 두 벌이 됐다`)
+  }
+  // 1단계 파일을 쓰는 곳도 한 곳뿐이고, **전체 실행도 그 경로를 지난다**(§2.1-2).
+  assert.equal(
+    (agPremarketCode.match(/writeJSON\(/g) ?? []).length,
+    1,
+    '상태 쓰기가 두 곳이다 — 원자적 쓰기 경로는 하나여야 한다',
+  )
+  // state/ 로 나가는 쓰기는 전부 writeJSON(임시파일 → rename)이다. fs 직접 쓰기는 임시
+  // 디렉터리의 지표 이음매 1건뿐 — 상태가 아니라 파이프의 이음매다.
+  assert.doesNotMatch(agPremarketCode, /writeFileSync\([^)]*statePath/, 'state/ 에 fs 직접 쓰기가 생겼다')
+  const agFsWrites = agPremarketCode.match(/writeFileSync\(\w+/g) ?? []
+  assert.deepEqual(agFsWrites, ['writeFileSync(indPath'], `fs 직접 쓰기가 늘었다: ${JSON.stringify(agFsWrites)}`)
+  // 데몬 가드는 스테이지 분기보다 **앞**이다(세션 4 리뷰 차단 2 · 되돌리지 않는다).
+  assert.ok(
+    idx('runningDaemonPid()') > 0 && idx('runningDaemonPid()') < idx('await runStage1(today, ctx)'),
+    '데몬 가동 검사가 스테이지 분기 뒤로 갔다 — 앞 단계가 regime.json 을 이미 갈아치운 뒤가 된다',
+  )
+  // PREMARKET_RESULT 의 기존 문자열 `stage` 를 숫자로 덮지 않는다(GUI 파서 회귀 금지 · §2.1-6).
+  assert.match(agPremarketCode, /stageNo: 1/, '결과 줄에 스테이지 번호가 없다')
+  assert.match(agPremarketCode, /stageNo: 2/, '결과 줄에 스테이지 번호가 없다')
+  assert.match(agPremarketCode, /stage: '완료'/, '기존 stage 문자열 필드가 사라졌다 — GUI 파서 회귀')
+})
+
+await check('G-AG5 §2.2 전일 종가 대체 — 0·음수·null·NaN 이 전 종목 조용한 탈락을 만들지 않는다', async () => {
+  // 종가가 전부 100 인 봉 → ma20 = 100. 옛 `??` 는 price=0 을 통과시켜 priceVsMA20Pct = -100 이
+  // 되고 filterByRegime 이 전 종목을 버렸다(08:30 동시호가에서 실제로 열리는 경로).
+  const fetchFn = async (_ticker, { to }) => {
+    const y = Number(to.slice(0, 4))
+    const m = Number(to.slice(4, 6))
+    const d = Number(to.slice(6, 8))
+    const base = new Date(Date.UTC(y, m - 1, d))
+    return Array.from({ length: 40 }, (_, i) => {
+      const dt = new Date(base.getTime() - i * 86400000)
+      return {
+        date: `${dt.getUTCFullYear()}${String(dt.getUTCMonth() + 1).padStart(2, '0')}${String(dt.getUTCDate()).padStart(2, '0')}`,
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100,
+        volume: 1000,
+      }
+    })
+  }
+  for (const bad of [0, -1, null, undefined, NaN, '100']) {
+    const r = await SCREEN.enrich({ ticker: '005930', price: bad, tradeValueRaw: 1000 }, { fetchFn })
+    assert.equal(
+      r.priceVsMA20Pct,
+      0,
+      `price=${String(bad)} 가 전일 종가로 대체되지 않았다 (실측 ${r.priceVsMA20Pct}) — 전 종목이 조용히 탈락한다`,
+    )
+    // ★ 이것이 결함의 정체다 — 대체가 없으면 priceVsMA20Pct = -100 이라 **전 종목이 탈락**한다.
+    assert.equal(
+      SCREEN.filterByRegime([r], 'SIDEWAYS').length,
+      1,
+      `price=${String(bad)} 가 SIDEWAYS 필터에서 탈락했다 — 조용한 전 종목 탈락 경로`,
+    )
+  }
+  // 정상 값은 그대로 쓴다 — 대체가 정상 경로를 덮으면 순위가 거짓이 된다.
+  const ok = await SCREEN.enrich({ ticker: '005930', price: 110, tradeValueRaw: 1000 }, { fetchFn })
+  assert.equal(ok.priceVsMA20Pct, 10, `정상 현재가가 대체됐다 (실측 ${ok.priceVsMA20Pct})`)
+  // 소스: `??` 로 되돌리면 0 이 다시 통과한다.
+  assert.doesNotMatch(agScreenCode, /candidate\.price \?\? closes/, '`??` 대체가 되살아났다 — 0 이 통과한다')
+  assert.match(agScreenCode, /전일 종가 대체 \$\{priceFallbacks\}/, '대체 건수 stderr 집계가 없다(§2.2)')
+})
+
+await check('G-AG6 §2.2.1 재무 워밍 — 예외 전파 0 · 히트/수집 분류 · 후보를 거르지 않는다 (값)', async () => {
+  const startedAt = Date.now()
+  const table = {
+    '000001': { fetchedAt: startedAt - 86_400_000 }, // 캐시 히트
+    '000002': { fetchedAt: startedAt + 5 }, // 이번 실행에서 수집
+    '000003': { fetchedAt: startedAt + 5, incomplete: 'stability.totalEquity' }, // 미캐시 → 실패
+    '000004': 'throw',
+    '000005': null,
+  }
+  const fundamentalsOf = async (t) => {
+    if (table[t] === 'throw') throw new Error('mock KIS 장애')
+    return table[t]
+  }
+  const r = await SCREEN.warmFundamentals(Object.keys(table), { fundamentalsOf, startedAt })
+  assert.deepEqual(r, { total: 5, hit: 1, collected: 1, failed: 3 }, `워밍 집계가 다르다: ${JSON.stringify(r)}`)
+
+  // ★ 실패 모드 #19 — 전 종목이 던져도 **거부되지 않는다**(exit code 불변의 근거).
+  const allThrow = await SCREEN.warmFundamentals(['000001', '000002'], {
+    fundamentalsOf: async () => {
+      throw new Error('mock')
+    },
+  })
+  assert.deepEqual(allThrow, { total: 2, hit: 0, collected: 0, failed: 2 })
+
+  // ★ 검증 0ⓐ 의 성질 — 같은 날 두 번째 실행은 전부 캐시 히트(수집 0 · KIS 0건).
+  const second = await SCREEN.warmFundamentals(['000001', '000002'], {
+    fundamentalsOf: async () => ({ fetchedAt: Date.now() - 3_600_000 }),
+  })
+  assert.equal(second.collected, 0, '캐시 히트가 수집으로 잡힌다 — 2회차 stderr 가 거짓이 된다')
+  assert.equal(second.hit, 2)
+
+  // ★ 워밍은 **후보를 거르지 않는다** — 반환값에 종목 목록이 없다(재무 D 게이트 소유자는 build-plan).
+  assert.deepEqual(Object.keys(r).sort(), ['collected', 'failed', 'hit', 'total'])
+})
+
+check('G-AG7 §2.2.1 배치·소유권 (소스) — stdout 뒤 · refresh 금지 · 새 프로세스 0건 · premarket 은 재무를 모른다', () => {
+  // ⓓ 위치: 산출물이 먼저 확정되어야 워밍 실패가 선발 결과를 죽이지 못한다.
+  //    **진짜 줄바꿈 기준**으로 자른 문자열 위치 비교다(이스케이프하면 indexOf 가 -1 이라 단언이 죽는다).
+  const outIdx = agScreenCode.indexOf('process.stdout.write(JSON.stringify(out')
+  const warmIdx = agScreenCode.indexOf('await warmFundamentals(top.map(')
+  assert.ok(outIdx > 0, 'stdout 산출물 출력 지점을 찾지 못했다 — 이 게이트가 무력화됐다')
+  assert.ok(warmIdx > 0, '워밍 호출 지점을 찾지 못했다(대상이 top 이 아니다?)')
+  assert.ok(warmIdx > outIdx, '워밍이 stdout 출력보다 앞이다 — 워밍 지연·예외가 선발 결과를 죽인다')
+  // 대상은 후보(≤LIMIT)뿐 — pool 전체(60×6=360건)로 넓히지 않는다.
+  assert.doesNotMatch(agScreenCode, /warmFundamentals\(pools/, '워밍 대상이 pool 전체다 — KIS 360건')
+  // refresh 금지 — 매일 전 종목 재수집이면 KIS 90건/일이 상설로 늘어난다(제0원칙).
+  assert.equal((agScreenCode.match(/refresh:\s*true/g) ?? []).length, 0, '`refresh: true` 가 들어갔다')
+  // 소유자는 이 프로세스 하나 — 새 프로세스를 띄우면 limiter 가 갈라져 EGW00201.
+  assert.doesNotMatch(agScreenCode, /child_process|spawnSync?\(/, 'screen-candidates 가 프로세스를 띄운다')
+  assert.equal(
+    (agScreenCode.match(/from '\.\/financial-snapshot\.mjs'/g) ?? []).length,
+    1,
+    '재무 import 가 1건이 아니다',
+  )
+  // 워밍 뒤에는 산출물을 다시 만지지 않는다 — 결과로 후보를 거르면 게이트가 두 벌이 된다.
+  const tail = agScreenCode.slice(warmIdx)
+  assert.doesNotMatch(tail, /top\s*=|out\.candidates|\.filter\(/, '워밍 결과가 후보를 거른다(§4 불변식)')
+  // premarket 은 spawn 오케스트레이터다 — KIS 를 직접 부르지 않는다.
+  assert.doesNotMatch(agPremarketCode, /financial-snapshot|getFundamentals/, 'premarket 이 재무를 직접 부른다')
+  assert.doesNotMatch(agPremarketCode, /kis\/(quote|auth|order)\.mjs/, 'premarket 이 KIS API 를 직접 부른다')
+  // 프로세스 경계에는 limiter 가 없다 — 단계 간격은 유지한다(§2.1-5).
+  assert.match(agPremarketCode, /const STAGE_GAP_MS = Math\.max\(1500, Math\.ceil\(CALL_GAP_MS \* 1\.2\)\)/, 'STAGE_GAP_MS 가 사라졌다')
+})
+
+await check('G-AG8 DOWNTREND — 락 앞에서 반환 · 워밍 0건 · asOfDate 는 KST(UTC 날짜 회귀 잠금)', async () => {
+  agWithRoot((root, stateDir) => {
+    // ★ **살아 있는 편성 락을 미리 깔아 둔다.** 예전 단언(`!existsSync(build-plan.pid)`)은
+    //   죽어 있었다 — `acquireBuildPlanLock` 이 `process.on('exit')` 로 지우므로 spawnSync
+    //   반환 시점엔 **언제나** 파일이 없다(흔적은 관측 불가능하다). 여기서는 성질을 잰다:
+    //   조기 반환이 락 **뒤**로 밀리면 acquireBuildPlanLock 이 "이미 실행 중" 으로 던져 exit 1 이다.
+    writeFileSync(join(stateDir, 'build-plan.pid'), String(process.pid), { mode: 0o600 })
+    const r = spawnSync(process.execPath, [AG_SCREEN, '--regime', 'DOWNTREND'], {
+      env: agEnv(root),
+      encoding: 'utf8',
+      timeout: 20_000,
+    })
+    assert.equal(
+      r.status,
+      0,
+      `편성 락이 살아 있어도 DOWNTREND 는 락 앞에서 반환해야 한다 (실측 exit ${r.status}): ${r.stderr}`,
+    )
+    const j = JSON.parse(r.stdout)
+    assert.deepEqual(j.candidates, [], 'DOWNTREND 에 후보가 나왔다 — 운영규칙 3')
+    // ★ UTC 회귀: 08:30 KST 는 UTC 로 전날 23:30 이다. 어제 날짜를 쓰면 2단계가 매번
+    //   stage1-missing 으로 막혀 DOWNTREND 날의 빈 계획이 만들어지지 않는다(§5).
+    assert.equal(j.asOfDate, agToday, `asOfDate 가 KST 오늘이 아니다 (실측 ${j.asOfDate})`)
+    assert.doesNotMatch(`${r.stderr}`, /재무 워밍/, 'DOWNTREND 인데 워밍이 돌았다(§2.2.1 규칙 8)')
+    // 남의 락을 건드리지 않았는가 — 소유자 검사 없이 release 하면 남의 편성이 두 벌로 돈다.
+    assert.equal(
+      readFileSync(join(stateDir, 'build-plan.pid'), 'utf8'),
+      String(process.pid),
+      'DOWNTREND 실행이 남의 편성 락을 덮거나 지웠다',
+    )
+  })
+  assert.doesNotMatch(
+    agScreenCode,
+    /new Date\(\)\.toISOString\(\)/,
+    'UTC 날짜 계산이 되살아났다 — KST 소유자는 engine/calendar.mjs::kstParts 하나다',
+  )
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

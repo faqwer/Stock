@@ -32,7 +32,9 @@ import { getToken, kisConfig, commonHeaders } from '../engine/kis/auth.mjs'
 import { acquire } from '../engine/kis/limiter.mjs'
 import { getCandles } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
+import { kstParts } from '../engine/calendar.mjs'
 import { fetchSeries, PERIOD_PLAN } from './fetch-candles.mjs'
+import { getFundamentals } from './financial-snapshot.mjs'
 import {
   atr,
   bbWidthRank126,
@@ -145,6 +147,17 @@ async function volumeRank(marketKey, kis, token) {
 
 /** 유한 수치인가. 문자열 `"1000"` 은 false — 조용한 변환을 만들지 않는다 (§9.4.1 · G-D61 ⓑ). */
 const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v)
+
+/**
+ * 순위 API가 준 현재가를 정렬 기준으로 쓸 수 있는가 (AG §2.2).
+ *
+ * **08:30 동시호가에는 `stck_prpr` 이 `0` 으로 오는 경로가 실제로 열린다.** 옛 `??` 는 `0` 을
+ * 그대로 통과시켜 `priceVsMA20Pct = -100` 이 되고, 그러면 `filterByRegime` 이 **전 종목을
+ * 조용히 탈락**시킨다 — 산출물은 "후보 0건" 이라 **조용한 장과 구분되지 않는다.**
+ * 0·음수·비유한값은 전일 종가(`closes[last]`)로 대체한다. **이 단계는 가격선을 만들지 않으므로**
+ * (손절·익절은 2단계 `build-plan` 이 소유한다) 전일 종가 대체는 순위 판단의 기준일 뿐이다.
+ */
+const isUsablePrice = (v) => isFiniteNum(v) && v > 0
 
 /**
  * 마지막 원소가 t-1 인 오름차순 캔들 배열에서 §9.4 지표 블록을 계산한다.
@@ -287,7 +300,8 @@ async function enrich(candidate, { fetchFn = getCandles } = {}) {
   const ma5 = sma(closes, 5)
   const ma20 = sma(closes, 20)
   const ma60 = sma(closes, 60)
-  const price = candidate.price ?? closes[last]
+  // ⛔ `candidate.price ?? closes[last]` 로 되돌리지 마라 — `0` 이 통과한다(위 isUsablePrice 주석).
+  const price = isUsablePrice(candidate.price) ? candidate.price : closes[last]
   return {
     ...candidate,
     ma5: ma5 != null ? Math.round(ma5) : null,
@@ -323,6 +337,43 @@ function filterByRegime(rows, regime) {
   })
 }
 
+/**
+ * 재무 캐시 워밍 (AG §2.2.1) — **2단계의 소요를 유계로 만드는 최적화다. 게이트가 아니다.**
+ *
+ * 재무 D 게이트는 `build-plan` 이 **마지막**에 보고 캐시 미스면 종목당 KIS 6건이다. 워밍이
+ * 없으면 09:03 2단계가 최악 +90건·+112초가 되어 데몬 자동 START 와 정면으로 겹친다. 재무는
+ * **전일 데이터**라 08:30 에 채워도 판정이 바뀌지 않는다.
+ *
+ * **소유자가 이 파일인 이유:** 이 프로세스가 이미 후보 목록을 갖고, 이미 build-plan 락을
+ * 쥐고 있으며, **같은 in-process limiter** 를 쓴다. 새 프로세스를 띄우면 limiter 가 갈라져
+ * 합산 호출이 한도를 넘고 `EGW00201` 이 난다.
+ *
+ * ⛔ **결과로 후보를 거르지 마라** — 재무 D 게이트의 소유자는 `build-plan` 하나다(규칙이 두 벌이
+ *    되면 갈라진다). 여기서는 **캐시만 채운다.**
+ * ⛔ `{ refresh: true }` 금지 — 매일 전 종목 재수집이면 KIS 90건/일이 상설로 늘어난다.
+ * ★ **실패는 전부 삼킨다**(종목별 try + 호출부 바깥 try). 워밍 실패의 대가는 2단계가 예전처럼
+ *   미스를 물고 가는 것뿐이고, exit code 를 바꾸면 **선발 결과가 워밍 때문에 죽는다**(실패 모드 #19).
+ *
+ * 히트/수집 구분은 **반환값의 `fetchedAt`** 으로 잰다 — 소요 시간 같은 대리 지표가 아니다.
+ * `incomplete` 는 캐시되지 않은 채 반환되므로(다음 실행이 재시도한다) 수집이 아니라 실패로 센다.
+ */
+export async function warmFundamentals(tickers, { fundamentalsOf = getFundamentals, startedAt = Date.now() } = {}) {
+  let hit = 0
+  let collected = 0
+  let failed = 0
+  for (const ticker of tickers) {
+    try {
+      const d = await fundamentalsOf(ticker)
+      if (!d || d.incomplete) failed += 1
+      else if (isFiniteNum(d.fetchedAt) && d.fetchedAt >= startedAt) collected += 1
+      else hit += 1
+    } catch {
+      failed += 1
+    }
+  }
+  return { total: tickers.length, hit, collected, failed }
+}
+
 function scoreForRegime(r, regime) {
   // tradeValueRaw 는 단위 미확정이지만 **모든 행이 같은 단위**라 log10 항은 상수 이동 —
   // 정렬 순서에 영향이 없다(G-E7c). ⛔ 임계 비교로 승격하지 마라.
@@ -344,7 +395,10 @@ async function main() {
     process.stdout.write(
       JSON.stringify(
         {
-          asOfDate: new Date().toISOString().slice(0, 10),
+          // ⚠️ **KST 다.** 옛 코드는 `new Date().toISOString()`(UTC)이라 08:30 KST 에 **어제
+          //    날짜**를 냈고, AG 2단계의 `asOfDate === 오늘` 게이트가 DOWNTREND 인 날마다
+          //    `stage1-missing` 으로 막았다(§5 "DOWNTREND 에도 2단계는 빈 계획을 만든다" 위반).
+          asOfDate: kstParts().isoDate,
           regime: 'DOWNTREND',
           candidates: [],
           reason: 'DOWNTREND 국면 — 신규 진입 금지',
@@ -379,6 +433,13 @@ async function main() {
     `원시 후보 ${pools.length}개 — 250봉 3회 지표 계산 중 (약 ${Math.round(pools.length * 3 / 0.8)}초 소요)\n`,
   )
 
+  // 전일 종가 대체 건수 (§2.2). 08:30 동시호가에서 `stck_prpr = 0` 이 오는지 실측 없이는
+  // 알 수 없었던 값이고, 전 종목 조용한 탈락과 "정말 후보가 없는 날" 을 가르는 유일한 단서다.
+  const priceFallbacks = pools.filter((c) => !isUsablePrice(c.price)).length
+  if (priceFallbacks > 0) {
+    process.stderr.write(`현재가 결측·0 → 전일 종가 대체 ${priceFallbacks}/${pools.length}종목\n`)
+  }
+
   const enriched = []
   for (const c of pools) {
     const r = await enrich(c)
@@ -388,10 +449,8 @@ async function main() {
   filtered.sort((a, b) => scoreForRegime(b, REGIME) - scoreForRegime(a, REGIME))
   const top = filtered.slice(0, LIMIT)
 
-  const p = new Date()
-  const isoDate = new Date(p.getTime() + 9 * 3600_000).toISOString().slice(0, 10)
   const out = {
-    asOfDate: isoDate,
+    asOfDate: kstParts().isoDate,
     regime: REGIME,
     markets: MARKETS,
     poolSize: pools.length,
@@ -403,6 +462,16 @@ async function main() {
     candidates: top,
   }
   process.stdout.write(JSON.stringify(out, null, 2) + '\n')
+
+  // ★ **산출물이 확정된 뒤에** 워밍을 돈다(§2.2.1 규칙 1) — 순서가 뒤집히면 워밍 지연·예외가
+  //   선발 결과를 죽인다. 대상은 출력된 후보뿐이다(⛔ pool 전체로 넓히면 60×6 = 360건).
+  //   ⛔ stdout 에 쓰지 마라 — premarket 이 이 출력을 JSON 으로 파싱한다.
+  try {
+    const w = await warmFundamentals(top.map((c) => c.ticker))
+    process.stderr.write(`재무 워밍 ${w.total}종목 — 히트 ${w.hit} · 수집 ${w.collected} · 실패 ${w.failed}\n`)
+  } catch (e) {
+    process.stderr.write(`재무 워밍 생략 (${e.message})\n`)
+  }
 }
 
 // ★ 테스트 지점 — computeIndicators 는 순수 함수라 게이트가 직접 부른다.

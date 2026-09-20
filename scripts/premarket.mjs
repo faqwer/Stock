@@ -1,9 +1,17 @@
 #!/usr/bin/env node
 /**
- * 장전 브리핑 오케스트레이터 (docs/WORK-2026-08-06-rule-based-premarket.md §1·§3·§4)
+ * 장전 브리핑 오케스트레이터
+ *   (docs/WORK-2026-08-06-rule-based-premarket.md §1·§3·§4
+ *    docs/WORK-2026-08-12-premarket-two-stage-trigger.md §2.1~§2.3 — 2단계 분리 T1)
  *
- * 워크플로우 A를 순차 실행한다:
- *   market-indicators → decide-regime → screen-candidates → build-plan → apply-plan → 카톡 1건
+ * 워크플로우 A를 순차 실행한다. **두 스테이지로 나뉜다:**
+ *   1단계(08:30)  market-indicators → decide-regime → screen-candidates(+재무 캐시 워밍)
+ *                 → state/regime.json · state/premarket-stage1-<날짜>.json · 카톡 1건
+ *   2단계(09:03)  build-plan → apply-plan → state/plan-<날짜>.json · 카톡 1건
+ *
+ * **왜 나누나:** 가격이 돈이 되는 지점은 `build-plan`의 `ref` 한 곳이다(§0.1). 그 앞 세 단계는
+ * 가격선을 만들지 않으므로, 뒤 두 단계만 개장 뒤로 미루면 "어제 종가로 오늘 손절선이 잡히는"
+ * 경로가 구조적으로 닫힌다. 새 경계를 발명하지 않는다 — 코드가 이미 그어 둔 경계다.
  *
  * **GUI가 spawn하는 프로세스는 이것 하나다**(§1 A-5′). 단계 분기를 GUI가 판단하면 "DOWNTREND면
  * 건너뛴다" 같은 규칙이 TypeScript와 Node 양쪽에 생겨 조용히 갈라진다.
@@ -15,22 +23,26 @@
  * 실패 단계를 카톡으로 알린 뒤 exit 1. **자동 재시도는 없다** — 재시도는 예측 불가능한 시각에
  * 계획을 만든다(§3.2). 사용자가 버튼으로 다시 돌린다.
  *
- * 사용: node --env-file=.env scripts/premarket.mjs
+ * 사용: node --env-file=.env scripts/premarket.mjs [--stage 1|2]
  */
 
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { CALL_GAP_MS } from '../engine/kis/limiter.mjs'
 import { sendText } from '../engine/notify/kakao.mjs'
 import { REPO_ROOT } from '../engine/paths.mjs'
-import { readJSON, statePath } from '../engine/state.mjs'
+import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 
-/** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 마지막 줄을 결과로 읽는다. */
+/** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 **마지막** 줄을 결과로 읽는다. */
 const RESULT_MARKER = 'PREMARKET_RESULT'
+
+/** 1단계 산출물 = `screen-candidates`의 stdout 그대로(§2.2). 새 스키마를 만들지 않는다. */
+const stage1Path = (date) => statePath(`premarket-stage1-${date}.json`)
 
 /**
  * 단계 사이 간격. rate limiter(`engine/kis/limiter.mjs`)는 **프로세스 스코프**라 프로세스
@@ -44,6 +56,31 @@ const RESULT_MARKER = 'PREMARKET_RESULT'
  */
 const STAGE_GAP_MS = Math.max(1500, Math.ceil(CALL_GAP_MS * 1.2))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * `--stage` 파싱. **1·2 외에는 예외다 — 기본값을 추정하지 않는다**(§2.1-3).
+ *
+ * 미지정(`null`)은 "두 스테이지 연속 실행"이라는 **명시적 계약**이고 오타(`--stage 3`)와는
+ * 다른 축이다. 둘을 같게 접으면 오타 하나가 조용히 전체 실행이 되어, 09:03 슬롯이 08:30
+ * 파이프라인을 다시 돌린다 — 그러면 **동시호가 시세로 손절선이 잡힌다**(§0.1).
+ *
+ * ★ **그래서 토큰을 훑는다.** 옛 `indexOf('--stage')` 는 `--stage=1`·`--stag 1` 에서 −1 을
+ *   돌려주고, −1 은 "미지정"과 구분되지 않아 **오타가 조용히 전체 실행**이 됐다. `=` 형식은
+ *   같은 검증에 넣고, **인식하지 못한 인자는 전부 거부**한다(fail-closed 방향).
+ */
+export function parseStageArg(argv) {
+  let stage = null
+  for (let i = 0; i < argv.length; i += 1) {
+    const m = /^--stage(?:=(.*))?$/.exec(argv[i])
+    if (!m) throw new Error(`알 수 없는 인자입니다: ${argv[i]} (쓸 수 있는 인자는 --stage 1|2 뿐)`)
+    if (stage !== null) throw new Error('--stage 를 두 번 주었습니다 — 어느 쪽인지 추측하지 않습니다')
+    // `--stage=1` 이면 캡처값, `--stage 1` 이면 다음 토큰(소비한다).
+    const v = m[1] !== undefined ? m[1] : argv[(i += 1)]
+    if (v !== '1' && v !== '2') throw new Error(`--stage 값은 1 또는 2 여야 합니다 (받은 값: ${v ?? '없음'})`)
+    stage = Number(v)
+  }
+  return stage
+}
 
 /** 실패 지점을 카톡·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다. */
 function fail(stage, detail) {
@@ -106,24 +143,17 @@ async function notify(lines) {
   }
 }
 
-async function main() {
-  const today = kstParts().isoDate
+/**
+ * 1단계 — 지표 → 국면 → 선발. **가격선을 만들지 않는다.**
+ *
+ * 산출물은 `screen-candidates`의 stdout 그대로이고, 2단계가 그 파일을 `--candidates`로
+ * 그대로 넘긴다(§2.2 · 인자 형식 변경 0).
+ */
+async function runStage1(today, ctx) {
+  ctx.stageNo = 1
   // 중간 산출물은 state/가 아니라 임시 디렉터리에 둔다. 상태가 아니라 파이프의 이음매다.
   const tmp = mkdtempSync(join(tmpdir(), 'premarket-'))
-  let regime = null
   try {
-    // 0) 어떤 파일도 건드리기 전에 데몬부터 확인한다. 뒤에 두면 앞 단계가 이미
-    //    regime.json을 갈아치운 뒤가 된다.
-    //
-    // **이 가드가 GUI가 아니라 여기 있는 이유:** 데몬은 틱마다 `plan-*.json`·`regime.json`을
-    // 다시 읽는다. 가동 중에 갈아치우면 **장중에 진입 판정과 손절폭이 바뀐다.**
-    // GUI(`premarket.ts`)에도 같은 검사가 있지만, 그것만으로는 `node scripts/premarket.mjs`
-    // 한 줄이 규칙을 통째로 우회한다 — 파일을 쓰는 쪽이 스스로를 지켜야 한다.
-    const livePid = runningDaemonPid()
-    if (livePid) {
-      fail('사전 점검', `데몬이 가동 중이다 (pid ${livePid}). 정지한 뒤 다시 실행하십시오.`)
-    }
-
     // 1) 지표 → 국면. 지표가 부족하거나 오늘 것이 아니면 decide-regime이 exit 1이고
     //    기존 regime.json을 건드리지 않는다(§4 첫 행).
     const indicators = runStage('시장 지표', 'market-indicators.mjs', [], { capture: true })
@@ -138,97 +168,230 @@ async function main() {
     if (!regimeData || regimeData.asOfDate !== today || typeof regimeData.regime !== 'string') {
       fail('국면 판정', `regime.json이 오늘 판정이 아니다 (asOfDate=${regimeData?.asOfDate ?? '없음'})`)
     }
-    regime = regimeData.regime
+    ctx.regime = regimeData.regime
     await sleep(STAGE_GAP_MS)
 
     // 2) 후보. DOWNTREND면 screen-candidates가 KIS 호출 0건으로 빈 리스트를 낸다 —
     //    "DOWNTREND면 건너뛴다"를 여기서 다시 판정하지 않는 이유다(규칙 두 벌 금지).
-    const candidates = runStage('종목 선발', 'screen-candidates.mjs', ['--regime', regime], {
-      capture: true,
-    })
-    parseStdout('종목 선발', candidates)
-    const candPath = join(tmp, 'candidates.json')
-    writeFileSync(candPath, candidates)
-    await sleep(STAGE_GAP_MS)
-
-    // 3) 초안. 후보 0건·신규진입 금지 국면에도 빈 계획을 만든다(§2.1 규칙 2 — 데몬이
-    //    baseEquity 산출에 쓴다).
-    runStage('계획 초안', 'build-plan.mjs', ['--candidates', candPath])
-
-    // 후보가 있었는데 **하나도 남지 않았다면** 정상이 아니다. 게이트가 제 일을 한 것일 수도,
-    // 08:30 동시호가 시세가 전부 이상치로 잡힌 것일 수도 있는데(§8-6) 산출물은 똑같이 빈
-    // 계획이다. 성공으로 접으면 카톡에 "완료 · 후보 0종목"만 뜨고 원인은 stderr에 묻힌다.
-    // inputs === 0(DOWNTREND 등 애초에 후보 없음)은 정상이므로 통과시킨다 — 이때의 빈 계획은
-    // 데몬이 baseEquity 산출에 쓴다(§2.1 규칙 2).
-    const draft = readJSON(statePath(`plan-draft-${today}.json`))
-    const screening = draft?.screening ?? null
-    if (screening && screening.inputs > 0 && screening.accepted === 0) {
-      fail(
-        '계획 초안',
-        `후보 ${screening.inputs}종목이 전부 제외됐다 (제외 ${screening.skipped}건). ` +
-          `제외 사유는 위 stderr의 "제외:" 줄을 확인하십시오.`,
-      )
+    const screen = parseStdout(
+      '종목 선발',
+      runStage('종목 선발', 'screen-candidates.mjs', ['--regime', ctx.regime], { capture: true }),
+    )
+    // 2단계의 진입 조건(§2.3)이 이 파일의 `asOfDate`·`regime`을 본다. **쓰기 전에** 확인한다 —
+    // 어긋난 파일을 남기면 09:03에 `stage1-missing`으로 뒤늦게 터지고 원인은 08:30에 있다.
+    if (!Array.isArray(screen.candidates)) fail('종목 선발', '출력에 candidates 배열이 없다')
+    if (screen.asOfDate !== today) {
+      fail('종목 선발', `선발 산출물이 오늘 것이 아니다 (asOfDate=${screen.asOfDate ?? '없음'})`)
     }
-    await sleep(STAGE_GAP_MS)
-
-    // 4) 검증 게이트. 초안이 state/plan-*.json이 되는 유일한 경로다.
-    runStage('계획 검증', 'apply-plan.mjs', [statePath(`plan-draft-${today}.json`)])
-
-    const plan = readJSON(statePath(`plan-${today}.json`))
-    if (!plan || !Array.isArray(plan.candidates)) {
-      fail('계획 검증', `계획 파일을 읽지 못했다: ${statePath(`plan-${today}.json`)}`)
+    if (screen.regime !== ctx.regime) {
+      fail('종목 선발', `선발 산출물의 국면이 다르다 (${screen.regime ?? '없음'} ≠ ${ctx.regime})`)
     }
-    const totalBudgetKRW = plan.candidates.reduce((s, c) => s + (Number(c.budgetKRW) || 0), 0)
+    writeJSON(stage1Path(today), screen)
 
-    // 카톡에는 국면·후보 수·총 예산만 싣는다. 예수금(cashKRW)·계좌번호는 싣지 않는다(`secret:`).
     await notify([
-      `📋 장전 브리핑 완료 — ${today}`,
+      `🧭 장전 브리핑 1단계 완료 — ${today}`,
       ``,
-      `국면: ${regime}${regimeData.params?.allowNewEntry === true ? '' : ' (신규 진입 금지)'}`,
-      `후보: ${plan.candidates.length}종목${screening?.skipped ? ` (제외 ${screening.skipped}건)` : ''}`,
-      `총 예산: ${totalBudgetKRW.toLocaleString('ko-KR')}원`,
+      `국면: ${ctx.regime}${regimeData.params?.allowNewEntry === true ? '' : ' (신규 진입 금지)'}`,
+      `후보: ${screen.candidates.length}종목`,
       ``,
-      `데몬은 자동으로 뜨지 않습니다 — 계획을 확인하고 직접 기동하십시오.`,
+      `가격선(진입·손절·익절)은 2단계에서 확정됩니다 — 개장 뒤 정규장 체결가 기준입니다.`,
       ``,
       `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
     ])
 
     emitResult({
       ok: true,
+      stageNo: 1,
       stage: '완료',
-      regime,
-      candidateCount: plan.candidates.length,
-      // 채택 0건이 정상인 날(DOWNTREND)과 아닌 날을 화면에서도 가를 수 있게 함께 싣는다.
-      skippedCount: screening?.skipped ?? 0,
-      totalBudgetKRW,
+      regime: ctx.regime,
+      candidateCount: screen.candidates.length,
     })
     console.log(
-      `\n✅ 장전 브리핑 완료 — 국면 ${regime} · 후보 ${plan.candidates.length}종목 · ` +
-        `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원`,
+      `\n✅ 장전 브리핑 1단계 완료 — 국면 ${ctx.regime} · 후보 ${screen.candidates.length}종목`,
     )
-  } catch (e) {
-    const stage = e.stage ?? '알 수 없음'
-    // 조용한 실패가 "오늘은 후보가 없었나 보다"로 읽히면 안 된다(§3.1).
-    await notify([
-      `⚠️ 장전 브리핑 실패 — 단계: ${stage}`,
-      ``,
-      `사유: ${e.message}`,
-      regime ? `국면: ${regime}` : null,
-      ``,
-      `오늘 계획은 만들어지지 않았습니다(신규 진입 0). 보유 종목 손절 감시는 영향받지 않습니다.`,
-      ``,
-      `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
-    ])
-    emitResult({ ok: false, stage, regime, reason: e.message })
-    process.stderr.write(`\n❌ 장전 브리핑 실패 (${stage}): ${e.message}\n`)
-    process.exitCode = 1
+    return screen
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
 }
 
-main().catch((e) => {
-  // main은 스스로 실패를 처리한다. 여기 오는 것은 카톡·정리 단계의 예외뿐이다.
-  process.stderr.write(`[premarket] ${e.message}\n`)
-  process.exit(1)
-})
+/**
+ * 2단계 진입 조건 (§2.3) — **fail-closed.** 하나라도 어긋나면 아무 파일도 쓰지 않는다.
+ *
+ * 1단계가 실패했거나 앱이 08:30에 꺼져 있었으면 2단계는 **1단계를 대신 돌리지 않는다.**
+ * 그러면 09:03에 국면 판정이 시작돼 종료 시각을 예측할 수 없고, 실패 원인도 한 화면에 섞인다.
+ */
+function checkStage2Preconditions(today) {
+  let screen = null
+  try {
+    screen = readJSON(stage1Path(today))
+  } catch (e) {
+    // 깨진 파일은 "없는 것"과 같은 축이다 — 반쪽 산출물로 계획을 세우지 않는다.
+    fail('사전 점검', `stage1-missing: 1단계 산출물을 읽지 못했다 (${e.message})`)
+  }
+  if (!screen || !Array.isArray(screen.candidates)) {
+    fail('사전 점검', `stage1-missing: 1단계 산출물이 없다 (${stage1Path(today)})`)
+  }
+  if (screen.asOfDate !== today) {
+    fail(
+      '사전 점검',
+      `stage1-missing: 1단계 산출물이 오늘 것이 아니다 (asOfDate=${screen.asOfDate ?? '없음'})`,
+    )
+  }
+
+  // 두 스테이지 사이에 국면 파일이 다른 경로로 바뀐 상태에서 계획을 세우지 않는다.
+  const regimeData = readJSON(statePath('regime.json'))
+  if (!regimeData || regimeData.asOfDate !== today) {
+    fail(
+      '사전 점검',
+      `regime-mismatch: regime.json이 오늘 판정이 아니다 (asOfDate=${regimeData?.asOfDate ?? '없음'})`,
+    )
+  }
+  if (regimeData.regime !== screen.regime) {
+    fail(
+      '사전 점검',
+      `regime-mismatch: 국면이 1단계와 다르다 (1단계 ${screen.regime} ≠ 현재 ${regimeData.regime})`,
+    )
+  }
+  // 두 국면이 같음을 바로 위에서 단언했으므로 값은 하나다 — 소비자가 어느 쪽을 쓸지 고민하지 않게 한다.
+  return { regime: screen.regime, regimeData }
+}
+
+/** 2단계 — 초안 → 검증. **여기서만 가격이 돈이 된다.** */
+async function runStage2(today, ctx) {
+  ctx.stageNo = 2
+  const { regime, regimeData } = checkStage2Preconditions(today)
+  ctx.regime = regime
+
+  // 3) 초안. 후보 0건·신규진입 금지 국면에도 빈 계획을 만든다(§2.1 규칙 2 — 데몬이
+  //    baseEquity 산출에 쓴다).
+  runStage('계획 초안', 'build-plan.mjs', ['--candidates', stage1Path(today)])
+
+  // 후보가 있었는데 **하나도 남지 않았다면** 정상이 아니다. 게이트가 제 일을 한 것일 수도,
+  // 동시호가 시세가 전부 이상치로 잡힌 것일 수도 있는데(§8-6) 산출물은 똑같이 빈
+  // 계획이다. 성공으로 접으면 카톡에 "완료 · 후보 0종목"만 뜨고 원인은 stderr에 묻힌다.
+  // inputs === 0(DOWNTREND 등 애초에 후보 없음)은 정상이므로 통과시킨다 — 이때의 빈 계획은
+  // 데몬이 baseEquity 산출에 쓴다(§2.1 규칙 2).
+  const draft = readJSON(statePath(`plan-draft-${today}.json`))
+  const screening = draft?.screening ?? null
+  if (screening && screening.inputs > 0 && screening.accepted === 0) {
+    fail(
+      '계획 초안',
+      `후보 ${screening.inputs}종목이 전부 제외됐다 (제외 ${screening.skipped}건). ` +
+        `제외 사유는 위 stderr의 "제외:" 줄을 확인하십시오.`,
+    )
+  }
+  await sleep(STAGE_GAP_MS)
+
+  // 4) 검증 게이트. 초안이 state/plan-*.json이 되는 유일한 경로다.
+  runStage('계획 검증', 'apply-plan.mjs', [statePath(`plan-draft-${today}.json`)])
+
+  const plan = readJSON(statePath(`plan-${today}.json`))
+  if (!plan || !Array.isArray(plan.candidates)) {
+    fail('계획 검증', `계획 파일을 읽지 못했다: ${statePath(`plan-${today}.json`)}`)
+  }
+  const totalBudgetKRW = plan.candidates.reduce((s, c) => s + (Number(c.budgetKRW) || 0), 0)
+
+  // 카톡에는 국면·후보 수·총 예산만 싣는다. 예수금(cashKRW)·계좌번호는 싣지 않는다(`secret:`).
+  //
+  // ⚠️ 옛 문구 *"데몬은 자동으로 뜨지 않습니다"* 는 2026-08-18 자동 START 이후 **사실이 아니다**
+  //    (§2.6) — 화면·알림이 사용자를 틀린 기대에 두면 그가 수동 START를 누르고, 그것이 2단계를
+  //    막는다. 기동 **시각**은 `gui/main/daemonControl.ts::AUTO_START_TIMES`가 소유한다.
+  //    여기에 숫자를 복사하면 그 상수가 움직이는 날(T3) 한쪽만 바뀌어 알림이 거짓말을 한다.
+  await notify([
+    `📋 장전 브리핑 2단계 완료 — ${today}`,
+    ``,
+    `국면: ${ctx.regime}${regimeData.params?.allowNewEntry === true ? '' : ' (신규 진입 금지)'}`,
+    `후보: ${plan.candidates.length}종목${screening?.skipped ? ` (제외 ${screening.skipped}건)` : ''}`,
+    `총 예산: ${totalBudgetKRW.toLocaleString('ko-KR')}원`,
+    ``,
+    `계획을 확인하십시오. 데몬 기동은 GUI가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`,
+    ``,
+    `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
+  ])
+
+  emitResult({
+    ok: true,
+    stageNo: 2,
+    stage: '완료',
+    regime: ctx.regime,
+    candidateCount: plan.candidates.length,
+    // 채택 0건이 정상인 날(DOWNTREND)과 아닌 날을 화면에서도 가를 수 있게 함께 싣는다.
+    skippedCount: screening?.skipped ?? 0,
+    totalBudgetKRW,
+  })
+  console.log(
+    `\n✅ 장전 브리핑 2단계 완료 — 국면 ${ctx.regime} · 후보 ${plan.candidates.length}종목 · ` +
+      `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원`,
+  )
+}
+
+async function main(stage) {
+  const today = kstParts().isoDate
+  // `stageNo`(1·2)와 `stage`(단계명 문자열)는 **다른 축**이다. 결과 줄·실패 카톡에 둘 다 싣는다 —
+  // 어느 스테이지의 어느 단계에서 멈췄는지가 사용자의 복구 행동을 가른다.
+  // ⚠️ 기존 `stage` 필드(문자열)는 GUI 파서가 이미 읽는다 — 숫자로 덮으면 실패 단계명이
+  //    화면에서 사라진다(§2.1-6 "GUI 파서 회귀 금지"). 그래서 번호는 새 키로 싣는다.
+  const ctx = { stageNo: stage, regime: null }
+  try {
+    // 0) 어떤 파일도 건드리기 전에 데몬부터 확인한다. **스테이지와 무관하게 여기가 첫머리다.**
+    //    뒤에 두면 앞 단계가 이미 regime.json을 갈아치운 뒤가 된다.
+    //
+    // **이 가드가 GUI가 아니라 여기 있는 이유:** 데몬은 틱마다 `plan-*.json`·`regime.json`을
+    // 다시 읽는다. 가동 중에 갈아치우면 **장중에 진입 판정과 손절폭이 바뀐다.**
+    // GUI(`premarket.ts`)에도 같은 검사가 있지만, 그것만으로는 `node scripts/premarket.mjs`
+    // 한 줄이 규칙을 통째로 우회한다 — 파일을 쓰는 쪽이 스스로를 지켜야 한다.
+    const livePid = runningDaemonPid()
+    if (livePid) {
+      fail('사전 점검', `데몬이 가동 중이다 (pid ${livePid}). 정지한 뒤 다시 실행하십시오.`)
+    }
+
+    // 전체 실행(인자 없음)은 **`--stage 1` → `--stage 2`를 같은 프로세스에서 순차 호출**하는
+    // 것이다(§2.1-2). 분기를 두 벌로 만들지 않는다 — 전체 실행도 1단계 파일을 남긴다.
+    if (stage === null || stage === 1) await runStage1(today, ctx)
+    if (stage === null || stage === 2) {
+      // 스테이지 경계도 프로세스 경계와 같은 이유로 벌린다(앞 단계의 마지막 KIS 호출).
+      if (stage === null) await sleep(STAGE_GAP_MS)
+      await runStage2(today, ctx)
+    }
+  } catch (e) {
+    const failedStage = e.stage ?? '알 수 없음'
+    // 조용한 실패가 "오늘은 후보가 없었나 보다"로 읽히면 안 된다(§3.1).
+    await notify([
+      `⚠️ 장전 브리핑 실패 — ${ctx.stageNo ?? '?'}단계 · 단계: ${failedStage}`,
+      ``,
+      `사유: ${e.message}`,
+      ctx.regime ? `국면: ${ctx.regime}` : null,
+      ``,
+      `오늘 계획은 만들어지지 않았습니다(신규 진입 0). 보유 종목 손절 감시는 영향받지 않습니다.`,
+      ``,
+      `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
+    ])
+    emitResult({
+      ok: false,
+      stageNo: ctx.stageNo,
+      stage: failedStage,
+      regime: ctx.regime,
+      reason: e.message,
+    })
+    process.stderr.write(`\n❌ 장전 브리핑 실패 (${ctx.stageNo ?? '?'}단계 · ${failedStage}): ${e.message}\n`)
+    process.exitCode = 1
+  }
+}
+
+// CLI로 직접 실행할 때만 main() — test-gate가 이 파일을 import하는 순간 KIS 파이프라인이
+// spawn되지 않게 한다(`screen-candidates.mjs`와 같은 규약).
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let stageArg = null
+  try {
+    stageArg = parseStageArg(process.argv.slice(2))
+  } catch (e) {
+    process.stderr.write(`[premarket] ${e.message}\n`)
+    process.exit(1)
+  }
+  main(stageArg).catch((e) => {
+    // main은 스스로 실패를 처리한다. 여기 오는 것은 카톡·정리 단계의 예외뿐이다.
+    process.stderr.write(`[premarket] ${e.message}\n`)
+    process.exit(1)
+  })
+}
