@@ -4,7 +4,10 @@ import { resolve } from 'node:path'
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
-import { daemonRunning, setPremarketProbe } from './daemonControl'
+// `sendAutoStartNotification` 은 **카톡 발송 훅**이다(데몬 제어가 아니다). 자동 START 가 쓰는
+// 것을 그대로 재사용한다 — 사본을 만들면 spawn 인자·마스킹·테스트 주입점이 두 벌이 된다(§2.5-8).
+// ⛔ 이 import 를 데몬 기동·정지 호출로 확장하지 마라(§2.5-7 · G-AH7 이 잰다).
+import { daemonRunning, sendAutoStartNotification, setPremarketProbe } from './daemonControl'
 import { BASE_URL_BY_MODE } from './envFile'
 import { run, scrub, tail } from './childProc'
 import { readPositionsPartition } from './rollover'
@@ -97,6 +100,11 @@ export interface PremarketResponse {
   exitCode?: number | null
   stderrTail?: string[]
   reason?: string
+  /**
+   * `result === 'blocked'` 일 때 어느 게이트가 막았는가. **`reason`(사람이 읽는 안내)과 다른 축**이다 —
+   * 자동 경로 카톡이 문구를 스스로 고르려면 코드가 필요하다(§2.5-8 · `BLOCKED_CAUSE`).
+   */
+  gateCode?: GateCode
 }
 
 export interface PremarketStatus {
@@ -382,7 +390,12 @@ export async function runPremarket(
   //   지날 수 있고, 렌더러의 비활성만 믿으면 그 조건이 회귀하는 순간 그대로 통과한다(F-17).
   const gate = evaluatePremarketGate(collectGateInput(roots, cal))
   if (!gate.allowed) {
-    return { ok: false, result: 'blocked', reason: gate.reason ?? undefined }
+    return {
+      ok: false,
+      result: 'blocked',
+      reason: gate.reason ?? undefined,
+      gateCode: gate.code ?? undefined,
+    }
   }
   running = true
   try {
@@ -435,6 +448,112 @@ export async function runPremarket(
 }
 
 // ---------------------------------------------------------------------------
+// 자동 트리거 1회 판정 (§2.5 · 카톡 §2.6)
+// ---------------------------------------------------------------------------
+
+/**
+ * 자동 경로 카톡의 **사유 한 줄** — ⛔ `evaluatePremarketGate` 의 `reason` 을 그대로 싣지 마라.
+ *
+ * 그 문구는 **사용자가 버튼을 누른 장중 편성**을 위한 안내다. `DAEMON` 은 *"정지 후 장전
+ * 브리핑을 실행하십시오"* 로 끝나는데, 09:03 무인 경로에서 그 문장을 보내면 알림이 사용자를
+ * **무감시 공백으로 안내한다**(`AH` 가 `DAEMON_HOLDINGS` 에서 고친 것과 같은 유형 · 자동 START
+ * 상한 카톡이 *"끝나는 대로 기동합니다"* 로 차단된 것과 같은 축이다).
+ *
+ * 그래서 여기 있는 것은 **사실뿐이고 행동 지시가 0건**이다. `Record<GateCode, …>` 라 게이트
+ * 코드가 늘면 **컴파일이 깨진다** — 새 코드가 조용히 `undefined` 사유로 나가지 않는다.
+ */
+const BLOCKED_CAUSE: Record<GateCode, string> = {
+  BUSY: '장전 브리핑이 아직 실행 중이었습니다',
+  TODAY_PLAN: '오늘 계획이 이미 있습니다',
+  UNKNOWN_POSITIONS: '보유 포지션 파일을 읽지 못했습니다',
+  DEADLINE: '장중 편성 마감(14:00)이 지났습니다',
+  DAEMON_HOLDINGS: '데몬이 가동 중입니다 (보유 종목 감시 중)',
+  DAEMON: '데몬이 가동 중입니다',
+}
+
+/** `tickPremarketTrigger` 의 판정 결과 — 게이트가 **값으로** 잰다(문자열 로그가 아니다). */
+export type PremarketTriggerOutcome =
+  | 'disabled'
+  | 'skipped'
+  | 'unmapped'
+  | 'already-done'
+  | PremarketResult
+
+/**
+ * 자동 트리거 1회 판정 + 실행. 20초 폴링 타이머가 호출한다 —
+ * (⛔ 이 주석에 타이머 함수명을 리터럴로 적지 마라 — `G-AH7` 이 **소스 전체에서** 그 이름을
+ *  세어 *"GUI 새 타이머 0개"* 를 잰다. 주석 한 줄이 그 단언을 빨갛게 만든다.)
+ * **`daemonControl.ts::tickAutoStart` 와 같은 모양**이다(주입 가능한 인자 · 판정 가능한 반환값).
+ * 클로저 안에 두면 게이트가 값으로 잴 수단이 없어 회귀를 잠그지 못한다.
+ *
+ * 순서(T3 확정 · ⛔ 바꾸지 마라):
+ *   1) `dueTrigger` — 휴장일·중복·소급 없음. 발화 기록을 **먼저** 남긴다(실행이 길어져도 재발화 없음)
+ *   2) `stageOfKey` — 모르는 슬롯은 **추측하지 않는다**
+ *   3) 오늘 산출물이 이미 있으면 skip(이중 방어) — ⚠️ **카톡 0건**(정상 상태다 · §2.5-8)
+ *   4) `runPremarket` — AH 게이트는 그 안에서 실행 직전에 재판정된다
+ *   5) `blocked` 면 **카톡 1건**(§2.6) — 무인 운영에서 조용한 유실을 막는 유일한 통로다
+ *
+ * ⛔ **여기서 데몬을 켜거나 끄지 않는다**(§2.5-7). 아침 순서는 시각과 술어로만 만든다 —
+ * 자동 START 는 `daemonControl.ts` 의 독립 경로이고 이 함수는 그쪽을 호출하지 않는다.
+ *
+ * `enabled` 는 **기본값이 `AUTO_TRIGGER_ENABLED` 하나에서 온다**(원천 1벌). 게이트가
+ * *"플래그가 꺼지면 애초에 발화하지 않는다"* 를 값으로 재고, 켠 경로도 같은 함수로 잰다 —
+ * ⛔ 가변 전역 setter 를 만들지 마라(테스트 간 상태가 새고 프로덕션에서 호출될 수 있다).
+ */
+export async function tickPremarketTrigger(
+  roots: Roots,
+  cal: CalendarApi,
+  enabled: boolean = AUTO_TRIGGER_ENABLED,
+): Promise<PremarketTriggerOutcome> {
+  if (!enabled) return 'disabled'
+  const now = new Date()
+  const key = dueTrigger(cal, now, lastFired, AUTO_TRIGGER_TIMES)
+  if (!key) return 'skipped'
+  // 발화 기록을 **먼저** 남긴다. 실행이 길어져도 다음 폴링이 같은 슬롯을 다시 쏘지 않는다.
+  // (`dueTrigger` 의 키에 시각이 들어 있어 **단일 `lastFired` 로도 두 슬롯이 각각 1회** 뛴다.)
+  lastFired = key
+  const stage = stageOfKey(key)
+  if (stage === null) return 'unmapped' // 도달 불가(목록에서 파생된 키) — 스테이지를 추측하지 않는다
+  // 오늘 이미 돌았으면 건너뛴다. **증거가 스테이지마다 다르다**: 1단계는 자기 산출물 또는
+  // 계획 파일(둘 다 "오늘 돌았다" 이다 — ⛔ `regime.json` 을 다시 갈아치우지 마라), 2단계는
+  // 계획 파일. ⚠️ 후보 AH 축 5 이후로는 **수동 버튼도** 계획이 있으면 거부된다(`TODAY_PLAN`).
+  // 이 검사는 그래도 남긴다: 게이트가 회귀해도 자동 재실행이 계획을 갈아치우지 않는다(이중 방어).
+  const alreadyDone =
+    existsSync(todayPlanPath(roots.data, cal, now)) ||
+    (stage === 1 && existsSync(todayStage1Path(roots.data, cal, now)))
+  if (alreadyDone) {
+    console.log(`[gui] 장전 브리핑 ${key} (${stage}단계) 건너뜀 — 오늘 산출물이 이미 있습니다.`)
+    return 'already-done'
+  }
+  const r = await runPremarket(roots, cal, stage)
+  console.log(
+    `[gui] 장전 브리핑 ${key} (${stage}단계) → ${r.result}` +
+      `${r.regime ? ` (${r.regime}, 후보 ${r.candidateCount ?? '?'}종목)` : ''}` +
+      `${r.reason ? ` (${r.reason})` : ''}`,
+  )
+  if (r.result === 'blocked') {
+    // ⛔ **기동 약속·정지 지시를 넣지 마라.** 이 알림이 말하는 것은 *"오늘 이 단계가 돌지
+    //    않았다"* 와 *"그 대가는 신규 진입 0이다"* 둘뿐이고, 감시 축은 **사실**로만 적는다 —
+    //    `TODAY_PLAN`·`DEADLINE`·`UNKNOWN_POSITIONS` 로 막힌 날은 **데몬 생사를 보기 전에**
+    //    먼저 반환하므로 그 순간 데몬이 꺼져 있을 수 있고, 그러면 *"감시는 정상"* 이 거짓이
+    //    된다. 차단이 감시를 **바꾸지 않는다**는 것은 어느 사유에서도 참이다.
+    //    (⛔ 이 근거로 `BUSY` 를 들지 마라 — 그 코드는 이 경로에서 **도달 불가**다:
+    //     `runPremarket` 이 `running` 을 먼저 보고 `'busy'` 로 빠져 게이트에 닿지 않는다.
+    //     ⛔ 그래도 `BLOCKED_CAUSE.BUSY` 키는 지우지 마라 — `Record` 전수성이 깨진다.)
+    // 발송은 best-effort 다(`sendAutoStartNotification` 이 예외를 삼킨다) — 카톡 실패가
+    // 브리핑 판정을 바꾸지 않는다.
+    await sendAutoStartNotification(
+      roots,
+      `[자동매매] 장전 브리핑 ${stage}단계 차단 (${key})\n` +
+        `사유: ${r.gateCode ? BLOCKED_CAUSE[r.gateCode] : '차단 사유를 확인하지 못했습니다'}\n\n` +
+        `오늘 신규 진입은 0건입니다 — 이 슬롯은 소급 실행하지 않습니다.\n` +
+        `보유 종목의 손절 감시는 이 차단의 영향을 받지 않습니다.`,
+    )
+  }
+  return r.result
+}
+
+// ---------------------------------------------------------------------------
 // 등록
 // ---------------------------------------------------------------------------
 export async function registerPremarket(roots: Roots): Promise<void> {
@@ -474,32 +593,5 @@ export async function registerPremarket(roots: Roots): Promise<void> {
     console.log('[gui] 장전 브리핑 자동 트리거 비활성 — 수동 버튼으로만 실행됩니다.')
     return
   }
-  setInterval(() => {
-    const now = new Date()
-    const key = dueTrigger(cal, now, lastFired, AUTO_TRIGGER_TIMES)
-    if (!key) return
-    // 발화 기록을 **먼저** 남긴다. 실행이 길어져도 다음 폴링이 같은 슬롯을 다시 쏘지 않는다.
-    // (`dueTrigger` 의 키에 시각이 들어 있어 **단일 `lastFired` 로도 두 슬롯이 각각 1회** 뛴다.)
-    lastFired = key
-    const stage = stageOfKey(key)
-    if (stage === null) return // 도달 불가(목록에서 파생된 키) — 스테이지를 추측하지 않는다
-    // 오늘 이미 돌았으면 건너뛴다. **증거가 스테이지마다 다르다**: 1단계는 자기 산출물 또는
-    // 계획 파일(둘 다 "오늘 돌았다" 이다 — ⛔ `regime.json` 을 다시 갈아치우지 마라), 2단계는
-    // 계획 파일. ⚠️ 후보 AH 축 5 이후로는 **수동 버튼도** 계획이 있으면 거부된다(`TODAY_PLAN`).
-    // 이 검사는 그래도 남긴다: 게이트가 회귀해도 자동 재실행이 계획을 갈아치우지 않는다(이중 방어).
-    const alreadyDone =
-      existsSync(todayPlanPath(roots.data, cal, now)) ||
-      (stage === 1 && existsSync(todayStage1Path(roots.data, cal, now)))
-    if (alreadyDone) {
-      console.log(`[gui] 장전 브리핑 ${key} (${stage}단계) 건너뜀 — 오늘 산출물이 이미 있습니다.`)
-      return
-    }
-    void runPremarket(roots, cal, stage).then((r) => {
-      console.log(
-        `[gui] 장전 브리핑 ${key} (${stage}단계) → ${r.result}` +
-          `${r.regime ? ` (${r.regime}, 후보 ${r.candidateCount ?? '?'}종목)` : ''}` +
-          `${r.reason ? ` (${r.reason})` : ''}`,
-      )
-    })
-  }, TRIGGER_POLL_MS)
+  setInterval(() => void tickPremarketTrigger(roots, cal), TRIGGER_POLL_MS)
 }

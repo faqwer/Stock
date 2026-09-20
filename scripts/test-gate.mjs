@@ -12206,4 +12206,205 @@ check('G-AG17 스테이지 매핑·인자 배선 — 08:30→1 · 09:03→2 · �
     'stage(실패 단계명 문자열) 파싱이 사라졌다 — 숫자로 덮으면 화면에서 단계명이 사라진다')
 })
 
+// ---------------------------------------------------------------------------
+// 후보 AG T3b — 자동 경로 `blocked` 카톡 1건 + 트리거 추출 (G-AG18)
+//
+// 잠그는 것: **조용한 유실의 부재**다. `AUTO_TRIGGER_ENABLED` 를 켜는 날 자동 트리거가
+// `blocked` 로 끝나면 콘솔 로그뿐이라 아무도 모른다 — 사용자는 *"오늘 계획이 없다"* 를
+// 알 수 없다(`AH` 이전의 결함과 같은 결).
+//
+// ⚠️ **발송 훅의 사본 금지는 런타임으로 증명된다** — 아래 케이스들은 `daemonControl` 에
+//    주입한 mock 하나로 `premarket.ts` 의 발송을 가로챈다. 사본이면 가로채지지 않아
+//    `calls.length === 0` 으로 **빨개진다**(소스 grep 보다 강하다).
+// ---------------------------------------------------------------------------
+console.log('\n후보 AG T3b — 자동 경로 blocked 카톡 (G-AG18)')
+
+const ag3bPremarketJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'premarket.js')
+const ag3bDaemonJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'daemonControl.js')
+check('gui/dist/main 산출물 존재 (없으면 npm --prefix gui run build:main)', () => {
+  assert.ok(existsSync(ag3bPremarketJs), `${ag3bPremarketJs} 없음`)
+  assert.ok(existsSync(ag3bDaemonJs), `${ag3bDaemonJs} 없음`)
+})
+
+const ag3bReq = createRequire(import.meta.url)
+const ag3bPm = ag3bReq(ag3bPremarketJs)
+const ag3bDc = ag3bReq(ag3bDaemonJs)
+const ag3bCal = { isTradingDay, kstParts }
+
+/**
+ * KST 시각을 고정한다 — `tickPremarketTrigger` 가 내부에서 만드는 `new Date()` 만 잡으면 된다.
+ * (자동 START 블록의 같은 이름 헬퍼는 그 블록 스코프 안이라 여기서 쓸 수 없다.)
+ */
+const ag3bAt = async (iso, fn) => {
+  const now = new Date(iso)
+  const origDate = Date
+  globalThis.Date = class extends origDate {
+    constructor(...args) { if (args.length === 0) super(now.getTime()); else super(...args) }
+    static now() { return now.getTime() }
+  }
+  globalThis.Date.parse = origDate.parse
+  globalThis.Date.UTC = origDate.UTC
+  try {
+    return await fn()
+  } finally {
+    globalThis.Date = origDate
+  }
+}
+
+/**
+ * 임시 데이터 루트. `daemonAlive` 는 **자기 pid** 를 심어 `daemonRunning` 을 참으로 만든다
+ * (AH 하네스와 같은 방식) → AH 게이트가 `DAEMON` 으로 막는다 = 실패 모드 #6.
+ * ⛔ 실 `state/` 를 쓰지 마라 · ⛔ `repo` 에 리포 루트를 주지 마라(진짜 브리핑이 spawn 된다).
+ */
+const ag3bRoot = ({ plan = null, daemonAlive = false } = {}) => {
+  const data = mkdtempSync(join(tmpdir(), 'ag3b-pm-'))
+  mkdirSync(join(data, 'state'), { recursive: true })
+  if (plan) writeFileSync(join(data, 'state', `plan-${plan}.json`), JSON.stringify({ candidates: [] }))
+  if (daemonAlive) writeFileSync(join(data, 'state', 'daemon.pid'), String(process.pid))
+  // repo 는 **빈 임시 디렉터리**다 — 게이트를 통과하는 케이스에서도 spawn 이 즉시 실패한다.
+  const repo = mkdtempSync(join(tmpdir(), 'ag3b-repo-'))
+  return { repo, data }
+}
+const ag3bWith = async (opts, fn) => {
+  const roots = ag3bRoot(opts)
+  const calls = []
+  ag3bDc._setKakaoNotifierForTest(async (m) => { calls.push(m) })
+  try {
+    return await fn(roots, calls)
+  } finally {
+    ag3bDc._setKakaoNotifierForTest(null)
+    rmSync(roots.data, { recursive: true, force: true })
+    rmSync(roots.repo, { recursive: true, force: true })
+  }
+}
+
+// 'lastFired' 는 모듈 전역이다 — 케이스마다 **다른 거래일**을 쓴다(같은 날을 재사용하면
+// 앞 케이스가 슬롯을 먹어 뒤 케이스가 'skipped' 로 접히고, 초록인 채 아무것도 못 잰다).
+check('G-AG18 ⓪ 픽스처 날짜가 전부 거래일이다 (아니면 아래가 전부 skipped 로 접힌다)', () => {
+  for (const d of ['2026-08-10', '2026-08-11', '2026-08-12', '2026-08-13', '2026-08-14']) {
+    assert.equal(isTradingDay(new Date(`${d}T09:03:00+09:00`)), true, `${d} 가 거래일이 아니다`)
+  }
+})
+
+await check('G-AG18 ⓐ 자동 경로 blocked → 카톡 정확히 1건 · 사유 + 신규진입0 + 보유감시 · 기동약속/정지지시 0건 (§2.5-8·§2.6)', async () => {
+  await ag3bWith({ daemonAlive: true }, async (roots, calls) => {
+    const r = await ag3bAt('2026-08-10T09:03:00+09:00', () =>
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
+    assert.equal(r, 'blocked', `데몬 가동 중 09:03 슬롯이 blocked 가 아니다: ${r}`)
+    assert.equal(calls.length, 1, `blocked 카톡이 ${calls.length}건이다 — 1건이어야 한다(조용한 유실 금지)`)
+    const m = calls[0]
+    // ⓐ-1 사유: 게이트 코드에서 온 문장이 실려야 한다(무엇이 막았는지 모르면 알림이 무의미하다).
+    assert.match(m, /사유: 데몬이 가동 중입니다/, `사유가 실리지 않았다:\n${m}`)
+    assert.match(m, /2단계/, `스테이지 번호가 없다:\n${m}`)
+    // ⓐ-2 그날의 결과 두 축 — 하나라도 빠지면 사용자가 "감시까지 멈췄나" 로 오해한다.
+    assert.match(m, /신규 진입은 0건/, `신규 진입 0 축이 없다:\n${m}`)
+    assert.match(m, /보유 종목의 손절 감시/, `보유 감시 축이 없다:\n${m}`)
+    // ⓐ-3 기동 약속·정지 지시·대기 지시 금지. T3 리뷰가 자동 START 상한 카톡에서 차단한
+    //      유형이고, 게이트 문구를 그대로 실으면(`DAEMON` = "정지 후 … 실행하십시오")
+    //      알림이 사용자를 **무감시 공백으로 안내한다**.
+    assert.doesNotMatch(m, /기동|정지|중지|멈추|기다|STOP/, `기동 약속·정지/대기 지시가 실렸다:\n${m}`)
+    assert.doesNotMatch(m, /정지 후 장전 브리핑을 실행/, `게이트 reason 이 그대로 실렸다:\n${m}`)
+  })
+})
+
+await check('G-AG18 ⓑ skip·미발화는 카톡 0건 — 계획이 이미 있는 것은 정상이다 (§2.5-8)', async () => {
+  // ⓑ-1 오늘 산출물이 이미 있다 → 'already-done' · **발송 대상이 아니다**.
+  await ag3bWith({ plan: '2026-08-11' }, async (roots, calls) => {
+    const r = await ag3bAt('2026-08-11T09:03:00+09:00', () =>
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
+    assert.equal(r, 'already-done', `계획이 있는데 ${r} 다 — skip 판정이 깨졌다`)
+    assert.equal(calls.length, 0, `skip 에 카톡이 ${calls.length}건 나갔다 — 정상 상태에 알림을 쏘면 진짜 경보가 죽는다`)
+  })
+  // ⓑ-2 슬롯 시각이 아니다 → 'skipped' · 0건(소급 실행 없음).
+  await ag3bWith({}, async (roots, calls) => {
+    const r = await ag3bAt('2026-08-12T09:04:00+09:00', () =>
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
+    assert.equal(r, 'skipped', `슬롯 시각이 아닌데 ${r} 다`)
+    assert.equal(calls.length, 0, `미발화에 카톡이 ${calls.length}건 나갔다`)
+  })
+})
+
+await check('G-AG18 ⓒ AUTO_TRIGGER_ENABLED=false 면 애초에 발화하지 않는다 — 슬롯도 소비하지 않는다', async () => {
+  await ag3bWith({ daemonAlive: true }, async (roots, calls) => {
+    // 기본값(= 상수)으로 부른다. 3번째 인자를 주지 않는 것이 프로덕션 타이머와 같은 호출이다.
+    const off = await ag3bAt('2026-08-13T09:03:00+09:00', () =>
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal))
+    assert.equal(off, 'disabled', `플래그가 꺼졌는데 ${off} 다 — T6 없이 무인 실행이 열렸다`)
+    assert.equal(calls.length, 0, '비활성 경로에서 카톡이 나갔다')
+    // ★ **슬롯 미소비를 값으로 잰다.** 위 호출이 `dueTrigger` 뒤에서 걸렀다면 `lastFired` 가
+    //   이미 찍혀 아래가 'skipped' 로 접힌다 — 그러면 이 단언이 빨개진다.
+    const on = await ag3bAt('2026-08-13T09:03:00+09:00', () =>
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
+    assert.equal(on, 'blocked', `비활성 호출이 슬롯을 먹었다(${on}) — 플래그 검사가 발화 뒤에 있다`)
+    assert.equal(calls.length, 1)
+  })
+  // 소스: 기본값의 원천은 상수 한 벌이다(두 벌이면 켜는 날 한쪽이 남는다).
+  assert.match(agPremarketTsCode, /enabled: boolean = AUTO_TRIGGER_ENABLED/,
+    'tickPremarketTrigger 의 enabled 기본값이 AUTO_TRIGGER_ENABLED 에서 오지 않는다')
+  assert.match(agPremarketTsCode, /const AUTO_TRIGGER_ENABLED: boolean = false/,
+    'AUTO_TRIGGER_ENABLED 가 false 가 아니다 — 활성화는 T6 의 별도 커밋이다')
+})
+
+await check('G-AG18 ⓓ blocked 이외에는 카톡 0건 — 실패 카톡의 소유자는 premarket.mjs 다 (§2.6)', async () => {
+  // 게이트는 통과하고(데몬 없음·계획 없음·거래일 08:30) spawn 이 즉시 실패하는 픽스처다.
+  // repo 가 빈 임시 디렉터리라 `scripts/premarket.mjs`·`.env` 가 없어 자식이 곧장 죽는다 —
+  // **KIS 도 카톡도 타지 않는다.**
+  await ag3bWith({}, async (roots, calls) => {
+    const r = await ag3bAt('2026-08-14T08:30:00+09:00', () =>
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
+    assert.equal(r, 'failed', `게이트 통과 후 spawn 실패가 ${r} 로 접혔다 — 픽스처가 게이트에 걸렸나`)
+    assert.equal(calls.length, 0, `failed 에 GUI 가 카톡을 ${calls.length}건 냈다 — 실패 알림은 스크립트가 소유한다(2건이 된다)`)
+  })
+})
+
+check('G-AG18 ⓔ 발송 훅은 사본이 아니고, 데몬 제어로 번지지 않는다 (§2.5-7·§2.5-8)', () => {
+  // ⓔ-1 daemonControl 에서 가져오는 이름의 **집합**을 잰다. 새 이름이 늘면 빨개진다 —
+  //      `startDaemon`·`stopDaemon` 이 들어오는 날이 §2.5-7 을 넘는 날이다.
+  //
+  // ⛔ **`exec` 로 첫 줄만 보지 마라** — import 는 여러 줄일 수 있고, 그러면 두 번째 줄에
+  //    `import { startDaemon } from './daemonControl'` 를 더해도 **게이트가 초록이다**
+  //    (2026-09-20 리뷰가 역주입으로 실증했다 · gui 에 ESLint 가 없어 중복 import 방어도 0).
+  //    그래서 **전 건의 합집합**을 잰다.
+  const imps = [...agPremarketTsCode.matchAll(/import \{([^}]*)\} from '\.\/daemonControl'/g)]
+  assert.ok(imps.length > 0, "premarket.ts 가 './daemonControl' 에서 import 하지 않는다 — 발송 훅이 사본이 됐나")
+  assert.deepEqual(
+    [...new Set(imps.flatMap((m) => m[1].split(',').map((s) => s.trim()).filter(Boolean)))].sort(),
+    ['daemonRunning', 'sendAutoStartNotification', 'setPremarketProbe'],
+    '브리핑이 daemonControl 에서 가져오는 이름이 바뀌었다 — 데몬 생사 조작 금지(§2.5-7)',
+  )
+  // ⓔ-1b 위는 `from './daemonControl'` 형태만 본다. **제어 함수의 이름 자체**를 소스 전역에서
+  //      0-카운트로 잰다 — 경로를 달리 쓰거나(`../main/daemonControl`) 동적 import 로 우회해도 걸린다.
+  for (const name of ['startDaemon', 'stopDaemon', 'requestStop']) {
+    assert.equal(
+      (agPremarketTsCode.match(new RegExp(`\\b${name}\\b`, 'g')) ?? []).length,
+      0,
+      `premarket.ts 에 ${name} 이 있다 — 브리핑이 데몬을 켜거나 끈다(§2.5-7 ⛔)`,
+    )
+  }
+  // ⓔ-2 카톡 스택을 직접 띄우지 않는다(사본 0건). 문구·마스킹·타임아웃이 두 벌이 되면 갈라진다.
+  assert.equal((agPremarketTsCode.match(/kakao/gi) ?? []).length, 0,
+    'premarket.ts 가 카톡 스크립트를 직접 spawn 한다 — 발송 훅 사본 금지(§2.5-8)')
+  // ⓔ-3 자동 트리거는 타이머 하나이고 본문은 추출된 함수다(클로저면 게이트가 값을 못 잰다).
+  assert.match(agPremarketTsCode, /setInterval\(\(\) => void tickPremarketTrigger\(roots, cal\), TRIGGER_POLL_MS\)/,
+    '타이머가 tickPremarketTrigger 를 부르지 않는다 — 판정이 다시 클로저로 들어갔다')
+  // ⓔ-4 사유 문구의 소유자는 BLOCKED_CAUSE 한 벌이고 **게이트 reason 을 싣지 않는다.**
+  assert.match(agPremarketTsCode, /const BLOCKED_CAUSE: Record<GateCode, string>/,
+    'BLOCKED_CAUSE 가 Record<GateCode, …> 가 아니다 — 새 게이트 코드가 undefined 사유로 나간다')
+  const from = agPremarketTsCode.indexOf('export async function tickPremarketTrigger(')
+  assert.ok(from > 0, 'premarket.ts 에서 tickPremarketTrigger 를 찾지 못했다')
+  // 함수 경계 구분자는 **진짜 줄바꿈**이다(이스케이프하면 indexOf 가 -1 이라 파일 전체를 잰다).
+  const to = agPremarketTsCode.indexOf('\n}\n', from)
+  assert.ok(to > from, 'tickPremarketTrigger 의 끝을 찾지 못했다 — 단언이 파일 전체를 재고 있다')
+  const body = agPremarketTsCode.slice(from, to)
+  assert.ok(body.length > 400 && body.length < agPremarketTsCode.length / 2, `본문 추출이 이상하다: ${body.length}자`)
+  // 발송 **인자**만 잘라 잰다 — 함수 전체를 재면 콘솔 로그의 `r.reason` 에 걸려 빨개진다
+  //   (그 로그는 T3 거동이고 사용자에게 가지 않는다). 경계는 **진짜 줄바꿈**이다.
+  const sendAt = body.indexOf('sendAutoStartNotification(')
+  assert.ok(sendAt > 0, 'tickPremarketTrigger 가 카톡을 보내지 않는다 — blocked 가 조용히 유실된다(§2.5-8)')
+  const sendEnd = body.indexOf('\n    )', sendAt)
+  assert.ok(sendEnd > sendAt, '발송 호출의 끝을 찾지 못했다 — 단언이 함수 전체를 재고 있다')
+  assert.doesNotMatch(body.slice(sendAt, sendEnd), /r\.reason/,
+    '카톡 본문이 게이트 reason 을 싣는다 — DAEMON 사유는 "정지 후 … 실행하십시오" 로 끝난다(무감시 공백 안내)')
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
