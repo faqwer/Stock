@@ -813,7 +813,7 @@ export async function sendAutoStartNotification(roots: Roots, message: string): 
       process.execPath,
       [
         `--env-file=${resolve(roots.data, '.env')}`,
-        resolve(roots.repo, 'scripts', 'kakao-test.mjs'),
+        resolve(roots.repo, 'scripts', 'telegram-test.mjs'),
         message,
       ],
       roots.repo,

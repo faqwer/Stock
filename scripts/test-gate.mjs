@@ -4829,16 +4829,16 @@ console.log('\n스펙 ④ — resolveActiveStrategies 순수 함수 (G-N1~G-N6 �
 // 두 함수는 **미export** 다(④ §6.1 Z5 가 "build-plan 이 이 객체를 못 본다" 의 근거로 그
 // 사실을 든다). 그래서 원본을 한 글자도 고치지 않고 **같은 디렉터리에 사본 + test 전용
 // export 두 줄**을 붙여 자식 프로세스에서 실행한다. 사본이 engine/ 안이어야 상대 import
-// (`./notify/kakao.mjs` 등)가 해석된다. spawnSync 는 동기라 사본은 그 호출 동안만 산다.
+// (`./notify/telegram.mjs` 등)가 해석된다. spawnSync 는 동기라 사본은 그 호출 동안만 산다.
 //
-// 카톡 spy 는 **마커 파일**이다 — `notifyKakaoBlock` 은 마커를 쓴 뒤에야 `sendText` 로 가고,
-// 자식은 KAKAO_* 를 비워 띄우므로 실제 발송 경로는 애초에 닫혀 있다.
+// 알림 spy 는 **마커 파일**이다 — `notifyBlock` 은 마커를 쓴 뒤에야 `sendText` 로 가고,
+// 자식은 TELEGRAM_* 를 비워 띄우므로 실제 발송 경로는 애초에 닫혀 있다.
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // 데몬 내부 함수용 shim 하네스 (④ G-N6b~G-N6d · ⑤ G-D63 이 공유한다)
 //
 // 원본을 한 글자도 고치지 않고 **같은 디렉터리에 사본 + test 전용 export 두 줄**을 붙여
-// 자식 프로세스에서 실행한다. 사본이 engine/ 안이어야 상대 import(`./notify/kakao.mjs` 등)가
+// 자식 프로세스에서 실행한다. 사본이 engine/ 안이어야 상대 import(`./notify/telegram.mjs` 등)가
 // 해석된다. spawnSync 는 동기라 사본은 그 호출 동안만 산다.
 // ---------------------------------------------------------------------------
 const DAEMON_SRC = join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')
@@ -4870,7 +4870,7 @@ const runShim = (files, body) => {
           "\nconsole.log('##R##' + JSON.stringify(out))\n",
       ],
       {
-        env: { ...process.env, STOCK_ROOT: dataRoot, KAKAO_REST_API_KEY: '', KAKAO_REFRESH_TOKEN: '' },
+        env: { ...process.env, STOCK_ROOT: dataRoot, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '' },
         encoding: 'utf8',
         timeout: 30_000,
       },
@@ -4959,7 +4959,7 @@ console.log('\n스펙 ④ — currentRegimeParams 경보 게이트 · strictestO
     )
     assert.equal(r.code, 0, r.out)
     assert.ok(r.marker, '마커 파일이 없다 — rate limit 의 원천이 사라졌다')
-    // 마커가 있으면 notifyKakaoBlock 은 sendText 앞에서 되돌아간다 = 발송 0건.
+    // 마커가 있으면 notifyBlock 은 sendText 앞에서 되돌아간다 = 발송 0건.
     assert.equal(r.alertLogs, 1, `같은 원인인데 로그가 ${r.alertLogs}건 — lastFallbackCause 억제가 없다`)
     assert.equal(r.results.length, 2)
     assert.equal(r.results[1].allowNewEntry, false)
@@ -5752,7 +5752,7 @@ console.log('\n스펙 ④ — rollover 진입 전략 보존 (spawn · G-N16~G-N1
     try {
       const args = preview ? ['--dry-run', '--preview'] : ['--dry-run']
       const r = spawnSync(process.execPath, [rolloverJs, ...args], {
-        env: { ...process.env, STOCK_ROOT: dataRoot, KAKAO_REST_API_KEY: '', KAKAO_REFRESH_TOKEN: '' },
+        env: { ...process.env, STOCK_ROOT: dataRoot, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '' },
         encoding: 'utf8',
         timeout: 30_000,
       })
@@ -9160,7 +9160,7 @@ check('G-D44 ★★ 빈 배열 → 시끄러운 실패 (조용히 묻히면 원�
   // ⑤ §9.3.3 — 카톡 문구가 **복귀 경로**를 말해야 한다. 규칙 10 이 만든 빈 배열은
   // 데몬을 다시 띄워도 채워지지 않으므로(제거만 한다) *"재기동하세요"* 는 거짓 안내다.
   // ⚠️ 마커 파일은 `{marker,title,cause,at}` 만 담고 `guide` 는 카톡 본문에만 실린다
-  //    (`engine/notify/kakao.mjs:181`) — 그래서 문구는 소스에서 잰다.
+  //    (`engine/notify/telegram.mjs::notifyBlock`) — 그래서 문구는 소스에서 잰다.
   const dsrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
   const iMarker = dsrc.indexOf("marker: 'strategy-fallback'")
   assert.ok(iMarker > 0, 'strategy-fallback 카톡 블록이 사라졌다')
@@ -10502,8 +10502,8 @@ const runRolloverF = (positions) => {
         ...process.env,
         STOCK_ROOT: root,
         // ⚠️ 비preview 실행은 알림 경로가 열려 있다. 빈 값이면 isConfigured() 가 false 라 네트워크 0.
-        KAKAO_REST_API_KEY: '',
-        KAKAO_REFRESH_TOKEN: '',
+        TELEGRAM_BOT_TOKEN: '',
+        TELEGRAM_CHAT_ID: '',
       },
       encoding: 'utf8',
       timeout: 30_000,
@@ -11418,8 +11418,8 @@ const agScreenCode = agStripComments(agScreenSrc)
 const agEnv = (root) => ({
   ...process.env,
   STOCK_ROOT: root,
-  KAKAO_REST_API_KEY: '',
-  KAKAO_REFRESH_TOKEN: '',
+  TELEGRAM_BOT_TOKEN: '',
+  TELEGRAM_CHAT_ID: '',
   KIS_APP_KEY: '',
   KIS_APP_SECRET: '',
 })
@@ -11834,8 +11834,8 @@ const agStubEnv = (root, baseUrl) => ({
   KIS_CANO: '50000000',
   KIS_ACNT_PRDT_CD: '01',
   TRADING_MODE: 'paper',
-  KAKAO_REST_API_KEY: '',
-  KAKAO_REFRESH_TOKEN: '',
+  TELEGRAM_BOT_TOKEN: '',
+  TELEGRAM_CHAT_ID: '',
 })
 
 const agRun = (args, env, timeoutMs = 90_000) =>
@@ -12635,4 +12635,349 @@ check('G-AG19 ⓖ 상태가 사실을 말한다 — 실행 중은 차단이 아�
     'lastRunToday 가 KST 날짜 비교로 판정되지 않는다',
   )
 })
+// ---------------------------------------------------------------------------
+// 후보 AK / TG1 — 알림 채널 전면 대체 (카카오톡 → 텔레그램 봇)
+//
+// 🚨 이 채널의 위험 축은 카카오와 다르다: **봇 토큰이 URL 경로에 있다**
+//    (`https://api.telegram.org/bot<TOKEN>/sendMessage`). 카카오는 헤더였다.
+//    그래서 "요청 URL 을 어디에도 남기지 않는다" 가 `secret:` 불변식이 됐다.
+//
+// ⚠️ TG1 은 **로컬 발송 경로만** 소유한다. 감시자(`engine/mirror/watchdog.mjs`·`supabase/`)는
+//    TG2, GUI 설정·배지는 TG3, 문서는 TG4 다. 아래 게이트의 제목은 그 범위를 그대로 말한다 —
+//    ⛔ 재기 쉬운 범위만 재고 제목이 전체를 주장하게 하지 마라.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AK / TG1 — 텔레그램 발송 채널 (G-TG1~G-TG5 · G-TG8)')
+
+const TELEGRAM_SRC_PATH = join(REPO_ROOT_PATH, 'engine', 'notify', 'telegram.mjs')
+const TELEGRAM_SRC = existsSync(TELEGRAM_SRC_PATH) ? readFileSync(TELEGRAM_SRC_PATH, 'utf8') : ''
+
+/**
+ * 텔레그램 모듈을 **자식 프로세스**에서 돌린다.
+ *
+ * 자식인 이유 셋: ① `warnUnconfiguredOnce` 가 모듈 전역 상태라 한 프로세스에서 두 번 못 잰다
+ * ② `logs/telegram.log` 를 임시 STOCK_ROOT 로 격리해 실제 내용을 읽을 수 있다
+ * ③ 자격증명을 게이트 프로세스의 `process.env` 에 심지 않는다.
+ *
+ * **자격증명 기본값은 빈 문자열이다** — 인자로 주지 않으면 실발송 경로가 애초에 닫힌다.
+ * @param env  덮어쓸 환경변수
+ * @param body 자식에서 돌 코드. `m`(모듈)·`out`(결과 배열)이 스코프에 있다.
+ */
+const runTelegram = (env, body) => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'tg-test-'))
+  try {
+    const r = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const m = await import(${JSON.stringify(pathToFileURL(TELEGRAM_SRC_PATH).href)})\nconst out = []\n` +
+          body +
+          "\nconsole.log('##R##' + JSON.stringify(out))\n",
+      ],
+      {
+        env: {
+          ...process.env,
+          STOCK_ROOT: dataRoot,
+          TELEGRAM_BOT_TOKEN: '',
+          TELEGRAM_CHAT_ID: '',
+          TELEGRAM_TIMEOUT_MS: '',
+          ...env,
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    )
+    const text = `${r.stdout ?? ''}${r.stderr ?? ''}`
+    const line = text.split('\n').find((l) => l.startsWith('##R##'))
+    const logFile = join(dataRoot, 'logs', 'telegram.log')
+    return {
+      code: r.status,
+      out: text,
+      results: line ? JSON.parse(line.slice(5)) : null,
+      log: existsSync(logFile) ? readFileSync(logFile, 'utf8') : '',
+    }
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true })
+  }
+}
+
+// 형식만 유효한 **가짜** 자격증명. 실제 값은 `.env` 에만 있고 게이트는 절대 읽지 않는다.
+const FAKE_BOT_TOKEN = '1234567890:AAFfakefakefakefakefakefakefake_XYZ'
+const FAKE_CHAT_ID = '987654321'
+const CONFIGURED_ENV = { TELEGRAM_BOT_TOKEN: FAKE_BOT_TOKEN, TELEGRAM_CHAT_ID: FAKE_CHAT_ID }
+
+check('G-TG1 ⓐ 카카오 잔재 — TG1 소관 코드에 0건 · 남은 소유자는 알려진 목록 그대로', () => {
+  // ⚠️ **무시 판정의 소유자는 `.gitignore` 하나다**(후보 AD) — 아래 `git check-ignore` 가 그것을
+  //    읽는다. `skipDirs` 는 순회 가지치기(속도)일 뿐 판정이 아니다. ⛔ 여기에 `release` 같은
+  //    산출물 디렉터리를 더하지 마라. ⛔ `git ls-files` 로 갈아타지 마라(미추적 사본을 놓친다).
+  const roots = ['engine', 'scripts', 'gui', 'frontend', 'supabase', 'shared']
+  const exts = new Set(['.mjs', '.js', '.ts', '.tsx', '.mts', '.cts', '.sql', '.json', '.css'])
+  const skipDirs = new Set(['node_modules', 'dist', 'build', '.next'])
+  const pattern = /KAKAO_|kapi\.kakao\.com|kauth\.kakao\.com|kakao-token\.json|kakao\.mjs|kakao-test|'kakao'/g
+  // ⚠️ 이 게이트 자신은 위 패턴을 리터럴로 품는다 — 스캔에서 뺀다(`G-D5 ⓒ` 와 같은 규약).
+  //    ⛔ `docs/` 는 애초에 스캔 대상이 아니다(문서 전환은 TG4·TG5 소관 · 경로 목록에 없다).
+  const SELF = join(REPO_ROOT_PATH, 'scripts', 'test-gate.mjs')
+  const relPath = (p) => relative(REPO_ROOT_PATH, p).split(sep).join('/')
+  const raw = []
+  const walk = (dir) => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      const p = join(dir, e.name)
+      if (e.isDirectory()) {
+        if (skipDirs.has(e.name)) continue
+        walk(p)
+      } else if (e.isFile()) {
+        const dot = e.name.lastIndexOf('.')
+        if (!exts.has(dot >= 0 ? e.name.slice(dot) : '')) continue
+        if (p === SELF) continue
+        pattern.lastIndex = 0
+        if (pattern.test(readFileSync(p, 'utf8'))) raw.push(relPath(p))
+      }
+    }
+  }
+  for (const r of roots) walk(join(REPO_ROOT_PATH, r))
+
+  let ignored = new Set()
+  if (raw.length > 0) {
+    const ci = spawnSync('git', ['check-ignore', '--stdin'], {
+      cwd: REPO_ROOT_PATH,
+      input: `${raw.join('\n')}\n`,
+      encoding: 'utf8',
+    })
+    // 적중 0건이면 exit 1 · 오류면 128. **거르지 못하면 거르지 않는다** — 조용히 초록이 되는
+    // 방향으로 실패하지 않는다.
+    if (ci.status === 0) ignored = new Set(ci.stdout.split('\n').map((x) => x.trim()).filter(Boolean))
+  }
+  const hits = raw.filter((p) => !ignored.has(p)).sort()
+
+  // **아직 카카오를 소유한 파일의 완전 목록.** 늘어나도 줄어도 빨개진다 —
+  //   · 늘면: TG1 이 지운 것이 되살아났거나 새 참조가 생겼다
+  //   · 줄면: TG2·TG3 가 전환했는데 이 목록이 따라오지 않았다(드리프트)
+  // ⛔ 여기에 파일을 **더해서** 초록을 만들지 마라. 전환하거나, 왜 남는지를 옆에 적어라.
+  const PENDING = [
+    'engine/mirror/watchdog.mjs', //                      TG2 — pushKakaoAccessToken·Vault 이름
+    'gui/main/daemonControl.ts', //                       TG3 — spawn 경로·mock 이름
+    'gui/main/settings.ts', //                            TG3 — 설정 키·검증 정규식
+    'gui/renderer/src/components/SettingsView.tsx', //    TG3 — 섹션 리터럴
+    'gui/renderer/src/components/StatusBadges.tsx', //    TG3 — 배지 key·section
+    'scripts/supabase-selftest.mjs', //                   TG2 — Vault 필요 시크릿 목록
+    'scripts/test-env-config.mjs', //                     TG3 — "타 설정 보존" 픽스처
+    'scripts/test-supabase-mirror.mjs', //                TG2 — 0007 허용목록 회귀
+    'supabase/functions/notify-daemon-stale/index.ts', // TG2 — 발송 본문
+    'supabase/migrations/0007_daemon_watchdog.sql', //    ⛔ 영구 — 기존 마이그레이션은 고치지 않는다(0019 가 얹는다)
+  ].sort()
+  assert.deepEqual(
+    hits,
+    PENDING,
+    `카카오 잔재 목록이 예상과 다르다.\n  실제: ${JSON.stringify(hits)}\n  예상: ${JSON.stringify(PENDING)}`,
+  )
+})
+
+check('G-TG1 ⓑ 파일 개명 — telegram.mjs·telegram-test.mjs 가 있고 kakao 짝은 사라졌다', () => {
+  // ⚠️ `!existsSync(...)` 단독은 경로 오타만 나도 초록이다(이 리포가 실제로 밟은 약한 단언).
+  //    **있어야 할 쪽을 함께 단언**해 짝을 맞춘다.
+  assert.ok(existsSync(TELEGRAM_SRC_PATH), 'engine/notify/telegram.mjs 가 없다')
+  assert.ok(existsSync(join(REPO_ROOT_PATH, 'scripts', 'telegram-test.mjs')), 'scripts/telegram-test.mjs 가 없다')
+  assert.ok(!existsSync(join(REPO_ROOT_PATH, 'engine', 'notify', 'kakao.mjs')), 'engine/notify/kakao.mjs 가 남아 있다')
+  assert.ok(!existsSync(join(REPO_ROOT_PATH, 'scripts', 'kakao-test.mjs')), 'scripts/kakao-test.mjs 가 남아 있다')
+})
+
+check('G-TG1 ⓒ import 5곳이 새 모듈을 가리킨다 (경로 + 이름)', () => {
+  // 🚨 경로만 재면 `notifyKakaoBlock` 같은 옛 이름이 남아도 초록이다 — **줄 전체**를 잰다.
+  const wants = [
+    [
+      'engine/daemon.mjs',
+      "import { isConfigured as telegramConfigured, notifyBlock, sendText } from './notify/telegram.mjs'",
+    ],
+    ['scripts/premarket.mjs', "import { sendText } from '../engine/notify/telegram.mjs'"],
+    ['scripts/rollover-lines.mjs', "import { notifyBlock } from '../engine/notify/telegram.mjs'"],
+    ['scripts/core-monthly.mjs', "await import('../engine/notify/telegram.mjs')"],
+    ['scripts/telegram-test.mjs', "import { isConfigured, sendText } from '../engine/notify/telegram.mjs'"],
+  ]
+  for (const [rel, want] of wants) {
+    const src = readFileSync(join(REPO_ROOT_PATH, ...rel.split('/')), 'utf8')
+    assert.ok(src.includes(want), `${rel} 의 import 가 바뀌지 않았다 — 기대: ${want}`)
+    assert.ok(!/notifyKakaoBlock|kakaoConfigured/.test(src), `${rel} 에 옛 export 이름이 남아 있다`)
+  }
+  // 데몬 기동 문구도 채널을 말한다(미설정이면 하루치 알림이 조용히 사라지는 축).
+  const daemon = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+  assert.ok(daemon.includes('telegramConfigured()'), '기동 시 채널 설정 여부를 알리지 않는다')
+  assert.match(daemon, /텔레그램 알림: 미설정/, '미설정 경고 문구가 채널을 말하지 않는다')
+})
+
+await check('G-TG2 미설정이면 네트워크에 닿지 않는다 — fetch 호출 0회 (⛔ grep 으로 대신하지 마라)', () => {
+  const r = runTelegram(
+    {}, // 자격증명 없음(기본값)
+    'let calls = 0\n' +
+      "globalThis.fetch = async () => { calls += 1; return new Response('{}') }\n" +
+      "out.push(await m.sendText('x'))\n" +
+      "out.push(await m.sendText('y'))\n" +
+      "out.push(await m.notifyBlock({ title: 't', cause: 'c', marker: 'tg-gate' }))\n" +
+      'out.push(calls)\n',
+  )
+  assert.equal(r.code, 0, r.out)
+  assert.equal(r.results[3], 0, `미설정인데 fetch 가 ${r.results[3]}회 나갔다`)
+  assert.equal(r.results[0].ok, false)
+  assert.equal(r.results[0].skipped, true, '미설정 반환에 skipped 가 없다')
+  assert.equal(r.results[0].reason, 'telegram-not-configured', `reason 이 다르다: ${r.results[0].reason}`)
+  // notifyBlock 도 같은 경로로 접힌다(마커를 쓴 뒤 sendText 가 건너뛴다).
+  assert.equal(r.results[2].reason, 'telegram-not-configured', 'notifyBlock 이 다른 경로로 샜다')
+  // 로그는 **프로세스당 1줄**. 장중 알림이 수십 건 나도 같아야 한다.
+  assert.equal(
+    (r.log.match(/skip: 텔레그램 미설정/g) ?? []).length,
+    1,
+    `미설정 로그가 프로세스당 1줄이 아니다:\n${r.log}`,
+  )
+})
+
+await check('G-TG3 4096자 상한 — 앞을 남기고 `…(N자 잘림)` 표기 · 서러게이트 보호 · 분할 없음', () => {
+  const head = '🔵 매수 체결 — 삼성전자(005930) 무엇/왜가 첫 줄에 있다'
+  const long = head + 'x'.repeat(5000)
+  const emoji = 'A'.repeat(4000) + '\u{1F600}'.repeat(100)
+  const r = runTelegram(
+    CONFIGURED_ENV,
+    'const seen = []\n' +
+      "globalThis.fetch = async (u, init) => { seen.push(JSON.parse(init.body)); return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }) }\n" +
+      `out.push(await m.sendText(${JSON.stringify(long)}))\n` +
+      // 서러게이트 경계: 4000자 뒤부터 2코드유닛 이모지가 이어진다 — 절단면이 짝 중간에 온다.
+      `out.push(await m.sendText(${JSON.stringify(emoji)}))\n` +
+      'out.push(seen)\n',
+  )
+  assert.equal(r.code, 0, r.out)
+  const seen = r.results[2]
+  assert.equal(seen.length, 2, `분할 전송이 일어났다 — 요청 ${seen.length}건 (알림 1건 = 사건 1건)`)
+
+  const t = seen[0].text
+  assert.ok(t.length <= 4096, `상한 초과 ${t.length}자 — 텔레그램이 400 으로 거부한다`)
+  const mk = t.match(/\n…\((\d+)자 잘림\)$/)
+  assert.ok(mk, `잘린 사실이 본문에 없다(조용한 절단) — 꼬리 40자: ${JSON.stringify(t.slice(-40))}`)
+  assert.equal(t.slice(0, head.length), head, '앞이 아니라 꼬리를 남겼다 — 무엇에 대한 메시지인지가 사라진다')
+  // N 이 실제 버린 글자 수와 일치한다(대충 적은 숫자가 아니다).
+  assert.equal(Number(mk[1]), long.length - (t.length - mk[0].length), 'N 이 실제 버린 글자 수와 다르다')
+
+  const e = seen[1].text
+  const emk = e.match(/\n…\((\d+)자 잘림\)$/)
+  assert.ok(emk, '서러게이트 케이스에 잘림 표기가 없다')
+  assert.ok(e.length <= 4096, `서러게이트 보정 뒤 상한 초과 ${e.length}자`)
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(e), '짝 없는 상위 서러게이트가 남았다 — 400 을 부른다')
+  assert.ok(!/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(e), '짝 없는 하위 서러게이트가 남았다')
+  // 🚨 **보정이 실제로 발동했는지**를 잰다. 보정이 없으면 머리 길이가 딱 `4096 - 표기길이` 다.
+  assert.equal(
+    e.length - emk[0].length,
+    4096 - emk[0].length - 1,
+    '이모지 경계 보정이 발동하지 않았다(머리가 1자 줄지 않았다)',
+  )
+
+  // 구 카카오 경로의 **조용한 절단**이 되살아나지 않는다.
+  assert.equal((TELEGRAM_SRC.match(/slice\(0, ?1000\)/g) ?? []).length, 0, 'slice(0, 1000) 조용한 절단이 남아 있다')
+})
+
+await check('G-TG4 parse_mode 0건 — 소스 grep + 실제 payload 키 부재 (평문만 보낸다)', () => {
+  // ⓐ 소스. 본문의 `*`·`_`·`-` 가 파싱되면 400 이 나거나 표시가 깨진다.
+  assert.equal((TELEGRAM_SRC.match(/parse_mode/g) ?? []).length, 0, 'telegram.mjs 에 parse_mode 가 있다')
+  // ⓑ 값. 소스 grep 만으로는 배선을 못 잡는다(게이트 규약) — 실제 payload 를 본다.
+  const plain = '별표 * 밑줄 _ 괄호 ( 하이픈 - 퍼센트 %'
+  const r = runTelegram(
+    CONFIGURED_ENV,
+    'let body = null\n' +
+      "globalThis.fetch = async (u, init) => { body = JSON.parse(init.body); return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }) }\n" +
+      `await m.sendText(${JSON.stringify(plain)})\n` +
+      'out.push(body)\nout.push(Object.keys(body).sort())\n',
+  )
+  assert.equal(r.code, 0, r.out)
+  assert.deepEqual(r.results[1], ['chat_id', 'text'], `payload 키가 chat_id·text 둘뿐이 아니다: ${r.results[1]}`)
+  assert.equal(r.results[0].chat_id, FAKE_CHAT_ID, 'chat_id 가 실리지 않았다')
+  assert.equal(r.results[0].text, plain, '본문이 변형됐다 — 평문 그대로여야 한다')
+})
+
+await check('G-TG5 🚨 마스킹 — 봇 토큰·요청 URL 이 반환값·로그 어디에도 남지 않는다', () => {
+  // 텔레그램은 토큰이 **URL 경로**에 있다(카카오는 헤더였다). 오류 본문이 요청 URL 을 그대로
+  // 되돌려 주는 상황을 스텁으로 만든다 — 이것이 실제 유출 경로다.
+  const r = runTelegram(
+    CONFIGURED_ENV,
+    "globalThis.fetch = async (u) => new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request at ' + String(u) + ' token=' + process.env.TELEGRAM_BOT_TOKEN }), { status: 400, headers: { 'content-type': 'application/json' } })\n" +
+      "out.push(await m.sendText('hi'))\n" +
+      // 예외 경로도 같은 방어를 통과해야 한다(`fetch failed` 의 cause·프록시 메시지).
+      "globalThis.fetch = async (u) => { throw new TypeError('connect ECONNREFUSED ' + String(u)) }\n" +
+      "out.push(await m.sendText('hi'))\n",
+  )
+  assert.equal(r.code, 0, r.out)
+  const dump = JSON.stringify(r.results)
+  for (const [label, text] of [
+    ['반환값', dump],
+    ['로그 파일', r.log],
+  ]) {
+    assert.ok(!text.includes(FAKE_BOT_TOKEN), `${label}에 봇 토큰 원문이 있다`)
+    assert.ok(!text.includes('api.telegram.org'), `${label}에 요청 URL 이 있다 — 토큰이 경로에 있다`)
+  }
+  // 🚨 **필드를 통째로 지운 것이 아니라 마스킹했는지**를 함께 잰다.
+  //    (없는 것을 없다고 재면 진단값을 다 버려도 초록이다 — 이 리포가 밟은 약한 단언 유형)
+  assert.equal(r.results[0].ok, false)
+  assert.equal(r.results[0].status, 400, '실패 응답의 status 가 사라졌다')
+  assert.match(
+    r.results[0].response.description,
+    /bot\*\*\*|<텔레그램 API>/,
+    `응답 본문이 마스킹 흔적 없이 비었다: ${JSON.stringify(r.results[0].response)}`,
+  )
+  assert.match(r.results[1].error, /<텔레그램 API>/, `예외 메시지에 마스킹 흔적이 없다: ${r.results[1].error}`)
+  assert.ok(r.log.includes('send failed 400'), `실패가 로그에 남지 않았다:\n${r.log}`)
+})
+
+await check('G-TG5 ⓑ 타임아웃은 httpTimeoutMs() 파생 — 기동 시 await 가 데몬을 멈추지 않는다', () => {
+  // 소스 grep(배선) + 실제 소요 시간(값). 둘 중 하나만으로는 못 잡는다.
+  assert.match(
+    TELEGRAM_SRC,
+    /httpTimeoutMs\('TELEGRAM_TIMEOUT_MS', DEFAULT_TELEGRAM_TIMEOUT_MS\)/,
+    '타임아웃이 httpTimeoutMs 파생이 아니다',
+  )
+  assert.match(TELEGRAM_SRC, /signal: AbortSignal\.timeout\(timeoutMs\)/, 'fetch 에 AbortSignal 이 붙지 않았다')
+  const t0 = Date.now()
+  const r = runTelegram(
+    { ...CONFIGURED_ENV, TELEGRAM_TIMEOUT_MS: '1500' },
+    // 응답하지 않는 서버. signal 을 존중해야만 끝난다.
+    // ⚠️ `AbortSignal.timeout` 의 타이머는 unref 돼 이벤트 루프를 붙잡지 않는다 — 유지
+    //    타이머가 없으면 자식이 abort 전에 exit 13(unsettled TLA)으로 끝나 측정이 안 된다.
+    'globalThis.fetch = (u, init) => new Promise((_, rej) => {\n' +
+    '  const keep = setTimeout(() => {}, 20000)\n' +
+    '  init.signal.addEventListener("abort", () => { clearTimeout(keep); rej(init.signal.reason) })\n' +
+    '})\n' +
+      "out.push(await m.sendText('hang'))\n",
+  )
+  const elapsed = Date.now() - t0
+  assert.equal(r.code, 0, `타임아웃이 없어 자식이 매달렸다\n${r.out}`)
+  assert.equal(r.results[0].ok, false)
+  assert.match(r.results[0].error, /타임아웃 1500ms/, `env 값이 타임아웃에 반영되지 않았다: ${r.results[0].error}`)
+  // 상한만 재면 기본값 8초를 하드코딩해도 통과한다 — 자식 기동(~1초)을 감안한 창으로 잰다.
+  assert.ok(elapsed < 6000, `1500ms 로 설정했는데 ${elapsed}ms 걸렸다 — 값이 무시됐다`)
+})
+
+check('G-TG8 🚨 토큰 갱신 기계 부활 차단 — telegram.mjs (봇 토큰은 만료가 없다)', () => {
+  // §0.3 결함의 회귀 잠금: 카카오는 접근토큰이 6시간이고 **갱신 주체가 데몬**이라,
+  // 데몬이 6시간 넘게 죽으면 클라우드 감시자까지 벙어리가 됐다.
+  // ⚠️ `engine/mirror/watchdog.mjs` 쪽 잔재(`pushKakaoAccessToken`)는 **TG2** 가 지운다 —
+  //    여기서는 재지 않는다(TG1 은 호출만 끊었다).
+  for (const bad of ['refresh', 'accessToken', 'access_token', 'expiresAt', 'expires_in', 'getAccessToken', 'kakao']) {
+    assert.equal(
+      (TELEGRAM_SRC.match(new RegExp(bad, 'g')) ?? []).length,
+      0,
+      `telegram.mjs 에 갱신 기계 잔재 '${bad}' 가 있다`,
+    )
+  }
+  // 호출을 실제로 끊었는가 — 이름 grep 은 동적 import 를 놓치므로 import 경로 전체를 본다.
+  assert.ok(!/from '\.\.\/mirror\//.test(TELEGRAM_SRC), 'telegram.mjs 가 감시자 모듈을 다시 import 한다')
+  // 상태 파일 접근은 **하루 1회 마커**뿐이다(자격증명의 소유자는 process.env 하나).
+  const stateLines = TELEGRAM_SRC.split('\n').filter((l) => l.includes('statePath('))
+  assert.ok(stateLines.length > 0, 'statePath 사용처를 찾지 못했다 — notifyBlock 의 마커가 사라졌나')
+  for (const l of stateLines) {
+    assert.ok(l.includes('notif-'), `statePath 가 마커 외의 파일을 만진다: ${l.trim()}`)
+  }
+  // 자격증명은 env 에서만 온다.
+  assert.match(TELEGRAM_SRC, /process\.env\[name\]/, '자격증명을 process.env 에서 읽지 않는다')
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

@@ -825,7 +825,7 @@ async function main() {
   // stdout + 카톡 1건이 유일한 관측 지점이다. **카톡 실패가 정산을 막지 않는다.**
   console.log(`⚠️ 이번 사이클의 코어 편성에 실패했다 (${r.monthKey}) — 다음 거래일 장후에 재시도한다.`)
   try {
-    const { sendText } = await import('../engine/notify/kakao.mjs')
+    const { sendText } = await import('../engine/notify/telegram.mjs')
     await sendText(
       `[자동매매] 월간 코어 편성 실패 (${r.monthKey})\n` +
         r.warnings.map((w) => `· ${w.code}: ${w.message}`).join('\n') +

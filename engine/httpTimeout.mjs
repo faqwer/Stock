@@ -47,7 +47,7 @@ export function httpTimeoutMs(envName, defaultMs) {
  * `AbortSignal.timeout` 예외를 사람이 읽을 문구로 바꾼다.
  *
  * **원본 예외를 그대로 흘리지 않는다** — 요청 body 에 앱키·시크릿이 든 경로가 있어서
- * (토큰 발급·카카오), 메시지에 무엇이 섞일지 가정하지 않는 편이 안전하다.
+ * (토큰 발급·텔레그램), 메시지에 무엇이 섞일지 가정하지 않는 편이 안전하다.
  */
 export function timeoutMessage(e, timeoutMs) {
   if (e?.name === 'TimeoutError' || e?.name === 'AbortError') return `타임아웃 ${timeoutMs}ms`

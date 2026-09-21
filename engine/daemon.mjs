@@ -49,7 +49,7 @@ import {
 } from './executor.mjs'
 import { cancel } from './kis/order.mjs'
 import { getBalance, getOrderableCash } from './kis/balance.mjs'
-import { isConfigured as kakaoConfigured, notifyKakaoBlock, sendText } from './notify/kakao.mjs'
+import { isConfigured as telegramConfigured, notifyBlock, sendText } from './notify/telegram.mjs'
 import { buyMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
 import {
   initMirror,
@@ -477,7 +477,7 @@ function currentRegimeParams(regime) {
         log(`⚠️ 활성 전략 결정 실패 — ${cause} · fail-closed (신규 진입 0)`)
         lastFallbackCause = cause
       }
-      notifyKakaoBlock({
+      notifyBlock({
         title: '활성 전략 결정 실패',
         cause,
         // ⑤ §9.3.3 — 배열이 비는 경로(규칙 10 이 무효 참조를 제거)에서는 사용자가 **직접 고르기
@@ -1613,11 +1613,11 @@ function strictestOf(list, field) {
 async function main() {
   log(`자동매매 엔진 시작 (mode=${MODE}, dryRun=${DRY_RUN}, tick=${TICK_SEC}s)`)
   if (MODE === 'live') log('⚠️  TRADING_MODE=live — 실전 주문이 나갑니다!')
-  // 카톡은 데몬의 유일한 대사용자 채널이다. 미설정이면 하루치 알림이 조용히 사라지므로 기동 시 알린다.
+  // 알림은 데몬의 유일한 대사용자 채널이다. 미설정이면 하루치 알림이 조용히 사라지므로 기동 시 알린다.
   log(
-    kakaoConfigured()
-      ? '카카오 알림: 사용 가능'
-      : '⚠️  카카오 알림: 미설정 — 매매 알림이 발송되지 않습니다 (.env의 KAKAO_* 확인)',
+    telegramConfigured()
+      ? '텔레그램 알림: 사용 가능'
+      : '⚠️  텔레그램 알림: 미설정 — 매매 알림이 발송되지 않습니다 (.env의 TELEGRAM_* 확인)',
   )
   acquireLock()
   refuseIfRolloverRunning()

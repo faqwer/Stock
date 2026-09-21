@@ -123,8 +123,9 @@ export async function notifyBlock({ title, cause, guide, marker }) {
     const body = `🚫 ${title}\n원인: ${cause}` + (guide ? `\n조치: ${guide}` : '')
     return await sendText(body)
   } catch (e) {
-    logTelegram(`notifyBlock 실패(무시): ${mask(e instanceof Error ? e.message : String(e))}`)
-    return { ok: false, error: mask(e instanceof Error ? e.message : String(e)) }
+    const msg = mask(e instanceof Error ? e.message : String(e))
+    logTelegram(`notifyBlock 실패(무시): ${msg}`)
+    return { ok: false, error: msg }
   }
 }
 
@@ -161,8 +162,15 @@ function truncate(s) {
  */
 function mask(text) {
   let out = String(text ?? '')
-  // ① URL 통째로. 토큰이 경로에 있으므로 호스트까지 함께 지운다.
-  out = out.replace(/https?:\/\/api\.telegram\.org\/\S*/gi, '<텔레그램 API>')
+  // ① URL 통째로. 토큰이 **경로에** 있으므로 호스트까지 함께 지운다(카카오는 헤더였다 — 축이 다르다).
+  //
+  // ⚠️ 이 치환이 실제로 값을 하는 곳은 **오류 본문이 요청 URL 을 echo 하는 경로**다.
+  //    ⛔ *"`connect ECONNREFUSED https://…` 류 예외에 호스트가 남는다"* 를 근거로 적지 마라 —
+  //    실측상 Node 20 undici 의 `e.message` 는 `"fetch failed"` 뿐이고 URL 은 `cause` 에만 있는데
+  //    이 코드는 `cause` 를 쓰지 않는다(2026-09-21 리뷰 실측).
+  // ⛔ `\S*` 로 되돌리지 마라 — greedy 라 URL 이 JSON 문자열 값 끝에 오면 닫는 `"}` 까지 먹어
+  //    `JSON.parse` 가 깨지고 `response` 진단값이 통째로 사라진다(유출 방향으로는 안전하나 눈이 먼다).
+  out = out.replace(/https?:\/\/api\.telegram\.org\/[^\s"'<>\\]*/gi, '<텔레그램 API>')
   // ② .env 값 그대로가 실려 온 경우.
   const token = envTrim('TELEGRAM_BOT_TOKEN')
   if (token.length >= 8) out = out.split(token).join(`${token.slice(0, 4)}***`)

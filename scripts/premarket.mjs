@@ -34,7 +34,7 @@ import { pathToFileURL } from 'node:url'
 import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { CALL_GAP_MS } from '../engine/kis/limiter.mjs'
-import { sendText } from '../engine/notify/kakao.mjs'
+import { sendText } from '../engine/notify/telegram.mjs'
 import { REPO_ROOT } from '../engine/paths.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 

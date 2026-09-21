@@ -36,7 +36,7 @@
 
 import { acquireRolloverLock, runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
-import { notifyKakaoBlock } from '../engine/notify/kakao.mjs'
+import { notifyBlock } from '../engine/notify/telegram.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
@@ -183,7 +183,7 @@ if (!strategies) {
   // PREVIEW 에서는 마커를 쓰지 않는다 — 계산만 보는 실행이 그날의 경보 1회를 먹으면
   // 정작 저장하는 실행이 조용해진다.
   if (!PREVIEW) {
-    await notifyKakaoBlock({
+    await notifyBlock({
       title: 'rollover 전략 조회 실패',
       cause: 'state/strategies.json 을 읽을 수 없다 — 익일 손절·익절선을 국면 파라미터로 재배치했다',
       guide: '전략 파일을 확인하고, 필요하면 데몬을 한 번 돌려 미러를 복제한 뒤 --force 로 재실행하라',
@@ -583,7 +583,7 @@ if (reserved.length) {
       reserved.map((p) => `  - ${p.ticker} ${p.name ?? ''} (손절선: ${JSON.stringify(p.stopLoss ?? null)})\n`).join('') +
       `→ 손절선을 확정하면 이 예약은 자동으로 무효가 된다(팔지 않는다). 그대로 두면 익일 시초가에 전량 매도한다.\n`,
   )
-  await notifyKakaoBlock({
+  await notifyBlock({
     title: `손절선 미확정 ${reserved.length}건 — 익일 시초가 청산 예약`,
     cause: reserved.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
     guide:

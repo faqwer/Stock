@@ -12,7 +12,7 @@
  *   1. 환경변수 `STOCK_ROOT` — GUI가 데몬을 spawn할 때 주입한다
  *   2. 없으면 코드 루트 — 개발 모드. 현행 동작 그대로다(하위 호환)
  *
- * `state.mjs`·`kakao.mjs`·`financial-snapshot.mjs`가 각자 `import.meta.url`로 루트를 계산하던
+ * `state.mjs`·`notify/telegram.mjs`·`financial-snapshot.mjs`가 각자 `import.meta.url`로 루트를 계산하던
  * 것을 여기로 모은다. 흩어져 있으면 한쪽만 고쳐졌을 때 상태가 두 폴더로 갈리고, 데몬이 빈
  * `positions.json`을 보고 **보유 종목을 인식하지 못한 채 매매를 시작한다.**
  *
