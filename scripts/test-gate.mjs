@@ -10731,14 +10731,14 @@ const y5MakeRunner = ({ settleCode = 0, coreCode = 0, rolloverRes = { ok: true, 
 const y5with = async (opts, fn) => {
   const roots = y5MakeRoot(opts)
   const { calls, runner } = y5MakeRunner(opts)
-  const kakao = []
+  const sent = []
   postmarketMod._setStepRunnerForTest(runner)
   // 미실행 알림 래치는 모듈 수명(날짜 키)이다 — 초기화하지 않으면 같은 날짜를 쓰는 뒤
   // 케이스가 "알림 0건" 으로 뒤집힌다(테스트끼리 상태가 샌다).
   postmarketMod._resetMissedLatchForTest()
-  y5daemonControl._setTelegramNotifierForTest(async (m) => { kakao.push(m) })
+  y5daemonControl._setTelegramNotifierForTest(async (m) => { sent.push(m) })
   try {
-    return await fn({ roots, calls, kakao })
+    return await fn({ roots, calls, sent })
   } finally {
     postmarketMod._setStepRunnerForTest(null)
     y5daemonControl._setTelegramNotifierForTest(null)
@@ -10779,33 +10779,33 @@ await check('G-Y5a 창 판정 5축 — 15:49 미발화 · 15:50 발화 · 18:30 
 
 await check('G-Y5b 데몬 생존 시 실행 0 — 단계 0회 · 마커 미생성 · 대기(⛔ STOP 시키지 않는다)', async () => {
   const iso = '2026-08-07T16:00:00+09:00'
-  await y5with({ nowIso: iso, daemonAlive: true }, async ({ roots, calls, kakao }) => {
+  await y5with({ nowIso: iso, daemonAlive: true }, async ({ roots, calls, sent }) => {
     const r = await y5Tick(roots, iso)
     // 'waiting' 이어야 한다. 'blocked' 면 조건 5 가 tick 에서 사라져 패스 본문의 가드가
     // 대신 막은 것이고, 그러면 데몬이 꺼진 뒤 자동 재시도가 사라진다.
     assert.equal(r, 'waiting', `데몬 생존 시 대기여야 한다 (실제: ${r})`)
     assert.equal(calls.length, 0, `데몬 가동 중에 단계가 돌았다: ${calls.length}건`)
     assert.equal(y5Marker(roots), null, '마커가 생성됐다 — 오늘 슬롯이 소비되면 데몬 종료 후 자동 실행이 사라진다')
-    assert.equal(kakao.length, 0, `대기는 조용하다 — 알림 ${kakao.length}건`)
+    assert.equal(sent.length, 0, `대기는 조용하다 — 알림 ${sent.length}건`)
   })
 })
 
 await check('G-Y5c 모드 추측 금지 — 하트비트 부재면 실행 0 · 22:00 뒤 알림 1건 + 마커 전부 skipped', async () => {
   const iso = '2026-08-07T16:00:00+09:00'
-  await y5with({ nowIso: iso, heartbeat: null }, async ({ roots, calls, kakao }) => {
+  await y5with({ nowIso: iso, heartbeat: null }, async ({ roots, calls, sent }) => {
     const r = await y5Tick(roots, iso)
     // `?? false` 기본값을 주면 여기서 패스가 돌고 **드라이런 테스트가 실보유 손절선을 바꾼다**.
     assert.equal(r, 'waiting', `모드 미확정이면 대기여야 한다 (실제: ${r})`)
     assert.equal(calls.length, 0, `모드를 추측해 단계를 돌렸다: ${calls.length}건`)
-    assert.equal(kakao.length, 0)
+    assert.equal(sent.length, 0)
 
     const late = '2026-08-07T22:00:30+09:00'
     const r2 = await y5Tick(roots, late)
     assert.equal(r2, 'missed', `마감 뒤에는 미실행을 알려야 한다 (실제: ${r2}) — 조용한 누락이 최대 위험이다`)
     assert.equal(calls.length, 0, `마감 뒤에 단계가 돌았다: ${calls.length}건`)
-    assert.equal(kakao.length, 1, `미실행 알림은 정확히 1건 (실제: ${kakao.length})`)
-    assert.match(kakao[0], /미실행/, `문구에 미실행이 없다: ${kakao[0]}`)
-    assert.match(kakao[0], /기동 이력/, `사유가 실려야 한다: ${kakao[0]}`)
+    assert.equal(sent.length, 1, `미실행 알림은 정확히 1건 (실제: ${sent.length})`)
+    assert.match(sent[0], /미실행/, `문구에 미실행이 없다: ${sent[0]}`)
+    assert.match(sent[0], /기동 이력/, `사유가 실려야 한다: ${sent[0]}`)
     const m = y5Marker(roots)
     assert.deepEqual(m?.steps, { settle: 'skipped', rollover: 'skipped', core: 'skipped' }, `steps: ${JSON.stringify(m?.steps)}`)
     assert.equal(m?.dryRun, null, `미실행 마커의 dryRun 은 null 이어야 한다: ${JSON.stringify(m?.dryRun)}`)
@@ -10902,12 +10902,12 @@ await check('G-Y5h 실패가 뒤를 막지 않는다 + 결과 분류 4종 — fa
     assert.equal(y5Marker(roots)?.steps.rollover, 'already', `이미 완료가 실패로 접혔다: ${JSON.stringify(y5Marker(roots)?.steps)}`)
   })
   // ⓓ code:null = 타임아웃(자식 강제 종료) → failed.
-  await y5with({ nowIso: iso, coreCode: null }, async ({ roots, kakao }) => {
+  await y5with({ nowIso: iso, coreCode: null }, async ({ roots, sent }) => {
     await y5Tick(roots, iso)
     assert.equal(y5Marker(roots)?.steps.core, 'failed', `타임아웃이 실패로 잡히지 않았다: ${JSON.stringify(y5Marker(roots)?.steps)}`)
     // 알림은 패스당 1건이다(⛔ 단계마다 보내지 마라).
-    assert.equal(kakao.length, 1, `요약 알림이 ${kakao.length}건이다 — 하루 1건이 이 패스의 계약이다`)
-    assert.match(kakao[0], /일부 실패/, `실패가 요약에 드러나야 한다: ${kakao[0]}`)
+    assert.equal(sent.length, 1, `요약 알림이 ${sent.length}건이다 — 하루 1건이 이 패스의 계약이다`)
+    assert.match(sent[0], /일부 실패/, `실패가 요약에 드러나야 한다: ${sent[0]}`)
   })
 })
 
@@ -10956,7 +10956,7 @@ check('G-Y5i 드리프트·경계 — 타임아웃 상한 · 자정 미초과 ·
 
 await check('G-Y5j 미실행 알림은 하루 1건 — 마커 쓰기가 실패해도 20초 폴링이 반복 발송하지 않는다 (idem)', async () => {
   const late = '2026-08-07T22:05:00+09:00'
-  await y5with({ nowIso: late, heartbeat: null }, async ({ roots, calls, kakao }) => {
+  await y5with({ nowIso: late, heartbeat: null }, async ({ roots, calls, sent }) => {
     // ★ 실패 주입: 마커 경로를 **디렉터리**로 막는다 → tmp→rename 이 EPERM 으로 죽고
     //   판독도 EISDIR 로 죽어 **마커가 영영 부재**다 = 20초 폴링이 같은 분기로 되돌아온다.
     //   이때 발송을 막는 것은 마커가 아니라 **날짜 래치**다(불변식 10).
@@ -10970,9 +10970,9 @@ await check('G-Y5j 미실행 알림은 하루 1건 — 마커 쓰기가 실패�
       '마커 쓰기 실패 주입이 먹지 않았다 — 픽스처 전제가 깨졌다(이 게이트가 아무것도 재지 않는다)',
     )
     assert.equal(
-      kakao.length,
+      sent.length,
       1,
-      `미실행 알림이 ${kakao.length}건이다 — 래치가 없으면 22:00~24:00 동안 약 360건이 나간다`,
+      `미실행 알림이 ${sent.length}건이다 — 래치가 없으면 22:00~24:00 동안 약 360건이 나간다`,
     )
     assert.equal(calls.length, 0, `미실행 분기에서 단계가 돌았다: ${calls.length}건`)
   })
