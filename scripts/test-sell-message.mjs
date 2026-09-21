@@ -45,7 +45,7 @@ console.log('sellMessage · pricingUnknown 분기')
 check('pricingUnknown=true → "체결가 미확인" 포함, +0원 미노출', () => {
   const msg = sellMessage({
     ...base,
-    realizedPnl: 0, // avgPrice 폴백으로 계산된 값 — 이 숫자가 카톡에 그대로 뜨면 오독
+    realizedPnl: 0, // avgPrice 폴백으로 계산된 값 — 이 숫자가 알림에 그대로 뜨면 오독
     realizedPnlPct: 0,
     pricingUnknown: true,
   })

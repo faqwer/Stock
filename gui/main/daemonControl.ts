@@ -101,7 +101,7 @@ export function setPremarketProbe(probe: () => boolean): void {
  *
  * ⚠️ **모드는 여기서 강제하지 않는다** — `startDaemon()`이 이미 `TRADING_MODE=paper`
  * 를 spawn env 에 못 박고, `.env` 에 `live` 가 선언돼 있으면 `checkStartBlocked()`가
- * 차단한다(자동 실패 → 카톡). live 자동 기동 승인이 나기 전까지 이 조합이 방어선이다.
+ * 차단한다(자동 실패 → 알림). live 자동 기동 승인이 나기 전까지 이 조합이 방어선이다.
  *
  * 🚨 **08:50 → 09:05 (후보 AG §2.7.2).** 장전 브리핑 2단계가 09:03 에 가격을 확정하므로,
  * 옛 08:50 그대로면 데몬이 먼저 떠서 **2단계가 매 거래일 `blocked`** 가 된다(신규 진입 영구 0).
@@ -184,15 +184,16 @@ export function premarketRunning(): boolean {
 const HEARTBEAT_STALE_MS = 120_000 // 틱은 limiter 대기로 수십 초 걸린다. 오경보는 진짜 경보를 죽인다
 
 /**
- * 데몬 무응답 **카톡** 임계 (2026-08-25 사용자 결정).
+ * 데몬 무응답 **알림** 임계 (2026-08-25 사용자 결정).
  *
  * 화면 배지(`HEARTBEAT_STALE_MS` = 2분)보다 **보수적이다.** 배지는 눈에 보일 때만 비용이
- * 들지만 카톡은 폰을 울린다 — 오경보가 반복되면 진짜 경보가 무시된다.
+ * 들지만 알림은 폰을 울린다 — 오경보가 반복되면 진짜 경보가 무시된다.
  *
- * ★ **왜 GUI 가 이 일을 하나.** 데몬이 hang 이면 데몬 스스로는 알릴 수 없고, 클라우드
- *   감시자(v7)는 Vault 에 카톡 토큰이 없어 발송하지 못한다. GUI 는 **로컬 카톡 토큰**을
- *   쓰므로 그 제약이 없다. 대신 **GUI 가 떠 있어야만** 동작한다 — PC 전원·절전·GUI 종료는
- *   못 잡는다. 클라우드 감시자를 대체하지 않고 보완한다(커버 범위가 다르다).
+ * ★ **왜 GUI 가 이 일을 하나.** 데몬이 hang 이면 데몬 스스로는 알릴 수 없다. 클라우드
+ *   감시자(v7)도 같은 사고를 보지만 임계가 **5분**이고, Supabase·Edge Function·`WATCHDOG_INVOKE_KEY`
+ *   가 모두 설정돼 있어야 한다(선택 기능이라 비면 전 경로 no-op). GUI 는 **로컬 `.env` 의 봇
+ *   토큰**으로 3분에 알리므로 그 전제가 없다. 대신 **GUI 가 떠 있어야만** 동작한다 —
+ *   PC 전원·절전·GUI 종료는 못 잡는다. 클라우드 감시자를 대체하지 않고 보완한다(커버 범위가 다르다).
  */
 const HEARTBEAT_ALERT_MS = 180_000
 const LOG_TAIL_BYTES = 8192
@@ -739,7 +740,7 @@ function waitForExit(c: ChildProcess, ms: number): Promise<boolean> {
  * 시그널 단독이던 예전 방식은 두 가지를 깨뜨렸다:
  *   1) **오경보** — Windows 에는 실제 시그널이 없어 데몬의 SIGTERM 핸들러조차 돌지 않는다.
  *      `running=true` 인 채 하트비트가 멈추므로 클라우드 감시자(단계 5)가 5분 뒤 "데몬 응답
- *      없음" 카톡을 보낸다. STOP 은 정규 종료 수단이라 오경보가 상시화되고, 오경보 하나면
+ *      없음" 알림을 보낸다. STOP 은 정규 종료 수단이라 오경보가 상시화되고, 오경보 하나면
  *      경보 채널 전체가 무시된다.
  *   2) **in-flight 매도 절단** — tick 한가운데서 프로세스가 사라진다. 명령 큐 경로는 데몬이
  *      tick 을 마치고 내려가는 것을 보장한다(단계 3 §③-4).
@@ -884,7 +885,7 @@ export function _resetAutoStartFiredForTest(): void {
  * 이번 무응답 구간의 경보를 이미 보냈는가.
  *
  * ★ **래치가 곧 중복 방지다.** 폴링이 20초마다 도는데 래치가 없으면 무응답이 이어지는 동안
- *   카톡이 20초마다 나간다. 감시자 v7 의 `stale_alerted_at` 과 같은 상태 기계다 —
+ *   알림이 20초마다 나간다. 감시자 v7 의 `stale_alerted_at` 과 같은 상태 기계다 —
  *   **데몬이 살아나거나 멈추면 해제**되어 다음 구간에서 다시 울린다.
  */
 let hangAlerted = false
@@ -895,10 +896,11 @@ export function _resetHangAlertedForTest(): void {
 }
 
 /**
- * 데몬 무응답 1회 판정 + 카톡. `setInterval(20s)` 이 자동 START 와 함께 호출한다.
+ * 데몬 무응답 1회 판정 + 알림. `setInterval(20s)` 이 자동 START 와 함께 호출한다.
  *
- * **왜 GUI 인가 —** 데몬이 hang 이면 스스로 알릴 수 없고, 클라우드 감시자(v7)는 Vault 에
- * 카톡 토큰이 없어 발송하지 못한다. GUI 는 로컬 토큰을 쓰므로 그 제약이 없다.
+ * **왜 GUI 인가 —** 데몬이 hang 이면 스스로 알릴 수 없다. 클라우드 감시자(v7)는 임계가
+ * 5분이고 Supabase 설정이 있어야만 동작하는 선택 기능이다. GUI 는 로컬 `.env` 의 봇 토큰으로
+ * 3분에 알리므로 그 전제가 없다.
  * 대신 **GUI 가 떠 있어야만** 동작한다(PC 전원·절전·GUI 종료는 못 잡는다) — 클라우드
  * 감시자를 대체하지 않고 보완한다.
  *
@@ -909,7 +911,7 @@ export function _resetHangAlertedForTest(): void {
  * 경보하지 **않는** 세 경우:
  *   1) 데몬이 안 돌고 있다 — 멈춘 것은 무응답이 아니다
  *   2) **드라이런** — 주문을 내지 않으므로 멈춰도 손절할 포지션이 없다(감시자 v7 과 같은
- *      규약). 개발 중 드라이런을 껐다 켤 때마다 카톡이 오면 안 된다
+ *      규약). 개발 중 드라이런을 껐다 켤 때마다 알림이 오면 안 된다
  *   3) 이미 이번 구간에 알렸다(래치)
  */
 export async function tickHangWatch(
@@ -921,7 +923,7 @@ export async function tickHangWatch(
   try {
     st = buildStatus(roots, summarizePositions, cal)
   } catch (e) {
-    // 상태를 못 읽는 것과 데몬이 죽은 것은 다르다. 근거 없이 카톡을 내지 않는다.
+    // 상태를 못 읽는 것과 데몬이 죽은 것은 다르다. 근거 없이 알림을 내지 않는다.
     console.error('[gui] 무응답 감시 상태 조회 실패:', e instanceof Error ? e.message : e)
     return 'skipped'
   }
@@ -964,14 +966,14 @@ export async function tickHangWatch(
  *
  * 순서:
  *   1) `dueTrigger` 로 발화 여부 판정 (휴장일·중복·소급 없음)
- *   2) 이미 데몬이 가동 중이면 조용히 스킵(카톡도 안 낸다 — 사용자가 수동으로 켠 상태)
+ *   2) 이미 데몬이 가동 중이면 조용히 스킵(알림도 안 낸다 — 사용자가 수동으로 켠 상태)
  *   3) `checkStartBlocked` + `premarketRunning()` — 우회로 없음. 편성·브리핑 중이면 **지연**,
- *      그 외 차단 사유는 카톡으로 알린다
+ *      그 외 차단 사유는 텔레그램으로 알린다
  *   4) `startDaemon(roots, dryRun=false)` — U-1 결정: 항상 실거래
- *   5) 성공/실패 카톡 (모드·드라이런 여부·계획 유무·`live` 여부 문구 구분)
+ *   5) 성공/실패 알림 (모드·드라이런 여부·계획 유무·`live` 여부 문구 구분)
  *
  * **발화 기록을 성공/실패와 무관하게 남긴다** — 실패도 오늘의 시도로 친다. 안 그러면
- * 다음 폴링(20초 뒤)이 같은 슬롯을 다시 쏘고 spawn 실패면 카톡이 3회 이상 반복된다.
+ * 다음 폴링(20초 뒤)이 같은 슬롯을 다시 쏘고 spawn 실패면 알림이 3회 이상 반복된다.
  * 실패 복구는 사용자의 수동 START 다(§⑦ idem:).
  */
 export async function tickAutoStart(
@@ -987,7 +989,7 @@ export async function tickAutoStart(
   // 아래에서 되돌린다 — 그 사유는 사람 개입이 아니라 "몇 초 뒤면 풀린다" 이기 때문이다.
   autoStartFired = key
 
-  // 이미 가동 중이면 사용자가 수동으로 켠 상태다. 카톡을 내지 않는다 — 그러면
+  // 이미 가동 중이면 사용자가 수동으로 켠 상태다. 알림을 내지 않는다 — 그러면
   // 08:35 에 START 를 누른 사용자에게 15분 뒤 "자동 기동 스킵" 이 오는 게 이상하다.
   // **지연 상태도 여기서 조용히 해제된다**(§7.6 구현 주의).
   if (daemonRunning(roots.data)) {
@@ -1002,12 +1004,12 @@ export async function tickAutoStart(
   // ★ **편성·브리핑 중은 차단이 아니라 지연이다** (스펙 ③ §7.6 · 후보 AG §2.7.1 · ⚠️ 감시 공백).
   //   그대로 차단하면 `autoStartFired` 만 찍히고 **소급 실행이 없어 그날 감시가 0** 이 된다 —
   //   겹침을 막은 대가로 손절 감시를 통째로 잃는다. 끝나면 다음 폴링(≤20초)이 켠다.
-  //   조용한 유실보다 시끄러운 지연이 낫다: 상한까지 안 끝나면 카톡 + 배너 + 감시자 v8.
+  //   조용한 유실보다 시끄러운 지연이 낫다: 상한까지 안 끝나면 알림 + 배너 + 감시자 v8.
   //
   //   **지연 사유는 두 축이고 분기는 한 벌이다.** ① 편성 락(파일 · CLI 경로도 보인다)
   //   ② 장전 브리핑 in-process 플래그 — **락이 풀린 `apply-plan` 구간**을 덮는다(2단계의
   //   마지막이라 매 거래일 열린다). ⛔ 분기를 두 벌로 만들지 마라 — 갈리는 것은 사유
-  //   문자열뿐이고 상한·카톡·재시도는 하나다.
+  //   문자열뿐이고 상한·알림·재시도는 하나다.
   //   ⚠️ 명령줄로 직접 돌린 `node scripts/premarket.mjs` 는 이 플래그를 세우지 않는다 —
   //   그 경로의 `apply-plan` 구간은 **수용된 잔여**다(⛔ 여기에 새 락을 만들지 마라:
   //   `premarket.mjs` 가 락을 쥐면 자식 `build-plan` 이 "이미 실행 중" 으로 죽는다).
@@ -1025,7 +1027,7 @@ export async function tickAutoStart(
       autoStartFired = null // 슬롯을 소비하지 않는다 — 지연은 실패가 아니다
       return 'deferred'
     }
-    autoStartDeferredKey = null // 상한 도달 — 여기서 확정하고 아래 카톡 1건으로 끝낸다
+    autoStartDeferredKey = null // 상한 도달 — 여기서 확정하고 아래 알림 1건으로 끝낸다
     const deadline = hhmmOfMinutes(AUTO_START_DEFER_DEADLINE_MIN)
     console.log(`[gui] 데몬 자동 START ${key} 지연 상한(${deadline}) 도달 — ${deferReason}`)
     // ⛔ **이 분기는 "기다리라" 가 아니라 "기동하지 않는다" 다.** 문구가 기동을 약속하면
@@ -1076,7 +1078,7 @@ export async function tickAutoStart(
     return 'failed'
   }
 
-  // 성공. 모드·계획 유무를 카톡에 담는다(스펙 §③-2). .env 를 다시 읽어 실제 모드를 확인한다
+  // 성공. 모드·계획 유무를 알림에 담는다(스펙 §③-2). .env 를 다시 읽어 실제 모드를 확인한다
   // — `checkStartBlocked` 를 통과한 시점에서는 paper 뿐이지만, 미래 live 가 열리면 문구가
   // 자동으로 바뀌어야 한다(스펙 §⑦ live: 관문).
   let mode: 'paper' | 'live' = 'paper'
@@ -1145,10 +1147,9 @@ export async function registerDaemonControl(roots: Roots): Promise<void> {
   // ── 데몬 무응답 감시 (2026-08-25) ──────────────────────────────────────────
   // 같은 20초 폴링을 쓴다 — 타이머를 하나 더 세울 이유가 없다.
   //
-  // ★ **데몬이 hang 이면 스스로는 알릴 수 없고, 클라우드 감시자(v7)는 Vault 에 카톡 토큰이
-  //   없어 발송하지 못한다.** GUI 는 로컬 토큰을 쓰므로 지금 유일하게 작동하는 알림
-  //   경로다. 대신 GUI 가 떠 있어야만 동작한다 — 둘은 커버 범위가 다르고 서로를 대체하지
-  //   않는다.
+  // ★ **데몬이 hang 이면 스스로는 알릴 수 없다.** 클라우드 감시자(v7)는 임계 5분 + Supabase
+  //   설정이 전제인 선택 기능이고, GUI 는 로컬 `.env` 의 봇 토큰으로 3분에 알린다. 대신
+  //   GUI 가 떠 있어야만 동작한다 — 둘은 커버 범위가 다르고 서로를 대체하지 않는다.
   setInterval(
     () => void tickHangWatch(roots, summarizePositions, cal),
     AUTO_START_POLL_MS,

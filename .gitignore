@@ -28,7 +28,7 @@ lerna-debug.log*
 # Claude Code 로컬 세션 세팅 (permission 캐시 등 — 사용자별)
 .claude/settings.local.json
 
-# 런타임 상태 — 계좌 잔고·포지션·카카오 토큰이 들어 있어 절대 커밋 금지
+# 런타임 상태 — 계좌 잔고·포지션 등 운영 데이터가 들어 있어 절대 커밋 금지
 state/
 cache/
 # 월별 보존 자산 (스펙 ③ §10) — 마스터 zip · 팩터 스냅샷 · 재무 스냅샷.
@@ -64,3 +64,6 @@ Thumbs.db
 # test-gate 가 만드는 daemon.mjs 사본 (④ §15.1 · 정상 실행에서는 spawn 동안만 존재한다).
 # 중단되면 남을 수 있고, 그 상태로 커밋되면 매매 코드 사본이 리포에 들어간다.
 engine/__daemon-test-shim.mjs
+
+# supabase CLI 산출물 (링크 정보·버전 캐시) — extraResources 의 migrations·functions 와 무관하다
+supabase/.temp/

@@ -650,7 +650,7 @@ export function loadCoreSnapshot({ now = new Date() } = {}) {
   const snap = readFactorSnapshot()
   if (!snap || snap.monthKey !== monthKey) {
     // 재시도 창(1~5번째 거래일) 안이면 아직 회복 가능하다 — 창을 넘기면 그 달은 코어 없이
-    // 지나가므로 카톡·배너가 뜨는 `block` 으로 올린다(§4.3 · §7.5).
+    // 지나가므로 알림·배너가 뜨는 `block` 으로 올린다(§4.3 · §7.5).
     const severity = inRetryWindow ? 'warn' : 'block'
     warnings.push(
       warn(
@@ -822,7 +822,7 @@ async function main() {
   }
 
   // 실패 알림 (§7.2.A). 계획 파일이 아직 없어 warnings 를 실을 자리가 없다 —
-  // stdout + 카톡 1건이 유일한 관측 지점이다. **카톡 실패가 정산을 막지 않는다.**
+  // stdout + 알림 1건이 유일한 관측 지점이다. **알림 실패가 정산을 막지 않는다.**
   console.log(`⚠️ 이번 사이클의 코어 편성에 실패했다 (${r.monthKey}) — 다음 거래일 장후에 재시도한다.`)
   try {
     const { sendText } = await import('../engine/notify/telegram.mjs')
@@ -833,7 +833,7 @@ async function main() {
         '\n\n다음 거래일 장후 정산이 자동으로 재시도합니다 (그 달 5번째 거래일까지).',
     )
   } catch (e) {
-    console.log(`   카톡 알림 실패 (편성 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
+    console.log(`   텔레그램 알림 실패 (편성 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
   }
 }
 

@@ -110,7 +110,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 node --env-file=.env scripts/apply-plan.mjs state/plan-YYYY-MM-DD.json
 ```
 
-`rationale`과 `strategyTag`는 **카카오톡 메시지에 그대로 실린다.** 사용자가 그 한 줄로 왜 이 거래를 했는지 알 수 있게 쓴다. 재무 등급·선발 근거·국면을 각각 인용한다.
+`rationale`과 `strategyTag`는 **텔레그램 메시지에 그대로 실린다.** 사용자가 그 한 줄로 왜 이 거래를 했는지 알 수 있게 쓴다. 재무 등급·선발 근거·국면을 각각 인용한다.
 
 ## 장후 라인 재배치
 

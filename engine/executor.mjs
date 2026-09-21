@@ -26,7 +26,7 @@ import { appendJSONL, statePath } from './state.mjs'
  * 기본 180초는 KIS 체결 조회 반영 지연 실측 없이 추정한 값 — 조회 30초 주기에서 6회 시도.
  *
  * 상한 도달 시:
- *  - **매수**: 포지션 제거 + 카톡. "접수됐을 가능성" 을 사용자에게 알린다.
+ *  - **매수**: 포지션 제거 + 알림. "접수됐을 가능성" 을 사용자에게 알린다.
  *  - **매도**: `pendingOrder` 만 제거하고 포지션은 남긴다. 손절 감시가 부활한다.
  *    (매도 pending 이 방치돼 손절이 완전히 꺼지는 것이 최악의 실패 — 미확정 방치보다 안전.)
  */
@@ -306,8 +306,8 @@ export function applyPendingFill(position, fill) {
  *   sellFillsToNotify, unconfirmedExpired, fills
  * }
  *   `fills` — 확정 체결 [{ ticker, side, filledQty }] (daemon 의 매도 수량 원장 갱신용)
- *   `sellFillsToNotify` — 미확정에서 매칭된 뒤 정상 확정된 매도 (daemon 이 카톡 발송)
- *   `unconfirmedExpired` — 상한 도달로 승격된 항목 (daemon 이 카톡 발송)
+ *   `sellFillsToNotify` — 미확정에서 매칭된 뒤 정상 확정된 매도 (daemon 이 텔레그램 발송)
+ *   `unconfirmedExpired` — 상한 도달로 승격된 항목 (daemon 이 텔레그램 발송)
  */
 export async function resolvePendingOrders(positions, { dryRun = false, now = Date.now() } = {}) {
   if (!positions.some((p) => p.pendingOrder)) {
@@ -394,7 +394,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
       })
       if (match) {
         // orderId 회수. **orgNo 는 체결 조회 응답에 없으므로 null 로 남는다** (§③-3-c 한계).
-        // 취소가 필요한 경우 `cancelStalePendings` 가 orgNo 없음을 감지하고 카톡으로 승격한다.
+        // 취소가 필요한 경우 `cancelStalePendings` 가 orgNo 없음을 감지하고 알림으로 승격한다.
         matchLog.push({ ticker: p.ticker, orderId: match.orderId })
         p.pendingOrder = {
           ...po,
@@ -455,7 +455,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
         })
         unconfirmedExpired.push(detail)
         if (po.side === 'buy') {
-          // 매수: 포지션 제거. 카톡에서 "접수됐을 가능성 있음 — HTS 확인 필요" 를 알린다.
+          // 매수: 포지션 제거. 알림에서 "접수됐을 가능성 있음 — HTS 확인 필요" 를 알린다.
           removed.push(p.ticker)
         } else {
           // 매도: pendingOrder 만 제거. **포지션은 남긴다** — 손절 감시 부활.
@@ -496,7 +496,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
     })
     fills.push({ ticker: p.ticker, side: p.pendingOrder.side, filledQty: appliedQty })
     resolved.push(p.ticker)
-    // 매도 체결 카톡 — 미확정에서 매칭된 매도는 executeSellSignal 시점에 카톡을 못 보냈다(§③-3-d).
+    // 매도 체결 알림 — 미확정에서 매칭된 매도는 executeSellSignal 시점에 알림을 못 보냈다(§③-3-d).
     // 여기서 daemon 에 반환해 대신 발송한다. 정상 경로(orderId 를 처음부터 갖고 있던 매도)는
     // `executeSellSignal` 이 이미 보냈으므로 unconfirmedReason 이 있는 것만 대상이다.
     if (p.pendingOrder.side === 'sell' && p.pendingOrder.unconfirmedReason) {

@@ -78,7 +78,7 @@ node scripts/test-signal-radar.mjs        # 22건. 선행: npm --prefix frontend
 node scripts/test-command-queue.mjs       # 48건. 선행 없음 — 명령 큐 claim-then-execute 원자성 · STOP/START
 node scripts/test-eodexit-settle.mjs      # 12건. 선행 없음 — eodExit 판정 + settle-day 실현손익 재작성
 node scripts/test-cashfield.mjs           # 8건. 선행 없음 — 주문가능현금의 "조용한 0" 회귀(fetch 스텁)
-node scripts/test-sell-message.mjs        # 5건. 선행 없음 — 매도 카톡 문구
+node scripts/test-sell-message.mjs        # 5건. 선행 없음 — 매도 알림 문구
 ```
 
 ---

@@ -18,7 +18,7 @@ git diff --cached --name-only
 
 | 대상 | 이유 |
 |------|------|
-| `.env`, `*.env` (`.env.example` 제외) | KIS 앱키·카카오 토큰 |
+| `.env`, `*.env` (`.env.example` 제외) | KIS 앱키·텔레그램 봇 토큰 |
 | `state/` | 계좌 잔고·포지션·토큰 |
 | `cache/` | 재생성 가능 |
 | `dist/`, `node_modules/` | Vercel이 빌드 |

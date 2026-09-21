@@ -184,7 +184,7 @@ check('비-FILL_CONFIRMED(주문 이벤트)는 모두 무시', () => {
 
 check('daemon.restoreRealizedToday와 동일한 원천을 참조한다 (side==="sell" & realizedPnl 필드)', () => {
   // 재현: 데몬이 realizedPnlToday에 더하는 값(executor.applyPendingFill 결과)이
-  // settle-day의 realizedPnlKRW와 같아야 카톡·대시보드가 어긋나지 않는다.
+  // settle-day의 realizedPnlKRW와 같아야 알림·대시보드가 어긋나지 않는다.
   const fills = [
     { event: 'FILL_CONFIRMED', side: 'sell', filledQty: 10, avgPrice: 10000, realizedPnl: 3000 },
     { event: 'FILL_CONFIRMED', side: 'sell', filledQty: 5, avgPrice: 20000, realizedPnl: -1500 },

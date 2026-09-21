@@ -43,7 +43,7 @@
 | `check_daemon_alive()` | **본체에 조건 분기 추가.** 별도 함수를 만들지 않는다 — Vault 접근·claim·pg_net 발송 코드가 100% 겹친다 |
 | `stale_alerted_at` 상태 기계 | **한 사이클 1회 규약 공유.** 하나의 사이클 안에서 v7 사유("응답 없음")와 v8 사유("미기동") 중 먼저 조건을 만족한 쪽이 claim 한다. 상대 사이클로 넘어가려면 조건이 풀리고 `stale_alerted_at=null` 로 리셋돼야 한다 |
 | Edge Function `notify-daemon-stale` | **재사용. 문구만 분기.** SQL 이 다른 `text` 를 만들어 보내면 Edge Function 은 그대로 카톡으로 옮긴다 — 함수 자체는 변경 없음 |
-| `WATCHDOG_INVOKE_KEY` · `WATCHDOG_FUNCTION_URL` · `KAKAO_ACCESS_TOKEN` | Vault 그대로 |
+| `WATCHDOG_INVOKE_KEY` · `WATCHDOG_FUNCTION_URL` · 발송 채널 자격증명 | Vault 그대로 (⚠️ 채널 자격은 2026-09-21 `0019` 에서 `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID` 2종으로 교체됐다 — 후보 `AK`) |
 
 ### ②-2 마이그레이션 v8 (`0008_watchdog_not_started.sql`)
 

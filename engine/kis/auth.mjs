@@ -109,7 +109,7 @@ export async function getToken(config = kisConfig()) {
     // ★ **서버 본문을 그대로 싣지 않는다.** 요청 body 에 appkey·appsecret 이 들어가므로
     //   오류 응답이 그것을 되돌려줄 가능성을 배제할 수 없고(같은 이유로 notify/telegram.mjs 는
     //   client_id 가 오류 본문에 실려 오는 것을 실제로 관측했다), **이 메시지는 이제
-    //   카톡 경보로도 나간다**(E-5 의 시세 연속 실패 알림 경로). 로그에서 stdout 을
+    //   텔레그램 경보로도 나간다**(E-5 의 시세 연속 실패 알림 경로). 로그에서 stdout 을
     //   넘어 밖으로 나가는 문자열이라 검증 전에는 무해로 가정하지 않는다.
     throw new Error(`KIS 토큰 발급 실패 (${res.status}): ${scrubSecrets(text, config).slice(0, 200)}${hint}`)
   }

@@ -412,7 +412,7 @@ ok('★★ fail-safe 타이머에 unref?.() 가 있다 (정상 종료가 60초 �
   /SHUTDOWN_DEADLINE_SEC \* 1000\)\.unref\?\.\(\)/.test(daemonSrc))
 ok('★ fail-safe 는 process.exit(1) 로 강제 종료',
   /setTimeout\([\s\S]*?process\.exit\(1\)[\s\S]*?SHUTDOWN_DEADLINE_SEC \* 1000\)/.test(daemonSrc))
-ok('★ fail-safe 발동 시 카톡 경보를 함께 낸다',
+ok('★ fail-safe 발동 시 알림 경보를 함께 낸다',
   /setTimeout\([\s\S]*?notifySafe\([\s\S]*?강제 종료합니다[\s\S]*?SHUTDOWN_DEADLINE_SEC \* 1000\)/.test(daemonSrc))
 ok('★ fail-safe 는 stopCommandPoller 로 타이머를 먼저 정리',
   /setTimeout\([\s\S]*?stopCommandPoller\(\)[\s\S]*?process\.exit\(1\)[\s\S]*?SHUTDOWN_DEADLINE_SEC \* 1000\)/.test(daemonSrc))

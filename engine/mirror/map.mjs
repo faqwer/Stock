@@ -475,7 +475,7 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
  *
  * 둘은 v7 감시자(`check_daemon_alive()`)가 소유하는 상태 기계다. 이 payload 에 섞이면
  * upsert 가 매 30초 `stale_alerted_at` 을 덮어써 "한 사이클 1회" 규약이 무너지고, 데몬이
- * 죽은 동안 **매 분 카톡이 나간다.** 이 함수가 화이트리스트인 것이 그 방어선이고,
+ * 죽은 동안 **매 분 알림이 나간다.** 이 함수가 화이트리스트인 것이 그 방어선이고,
  * `scripts/test-supabase-mirror.mjs` 가 회귀로 잡는다. 데몬은 두 컬럼을 읽지도 않는다.
  *
  * ★ **v8 (`is_trading_day`) 는 여기 들어간다 — 감시자 컬럼이 아니다** (0008 §1).

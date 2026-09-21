@@ -1050,7 +1050,7 @@ ok('★★ 경보 claim 은 조건부 UPDATE 다 — 이중 발송·매분 발�
   /set stale_alerted_at = now\(\)\s*where id = 1 and stale_alerted_at is null/i.test(m0007))
 ok('★★ 복구 시 stale_alerted_at 을 null 로 되돌린다 (다음 사고에 다시 울린다)',
   /set stale_alerted_at = null/i.test(m0007))
-// 이 가드가 빠지면 매일 장 마감 5분 뒤 카톡이 온다 — 오경보 하나로 채널 전체가 무시된다.
+// 이 가드가 빠지면 매일 장 마감 5분 뒤 알림이 온다 — 오경보 하나로 채널 전체가 무시된다.
 ok('★★ 정상 종료(running=false)는 경보하지 않는다',
   /if v_running is not true/i.test(m0007))
 // ★ 리뷰 차단 — 드라이런 데몬은 주문을 내지 않으므로 죽어도 멈출 손절이 없다. 개발 중
@@ -1064,7 +1064,7 @@ ok('★ 확장이 없어도 마이그레이션은 통과한다 (크론 등록은
   /do \$mig\$[\s\S]*pg_extension where extname = 'pg_cron'[\s\S]*exception when others[\s\S]*\$mig\$/i.test(m0007))
 ok('★ 크론은 1분 주기로 등록된다',
   /cron\.schedule\('daemon-alive-check', '\* \* \* \* \*'/i.test(m0007))
-// 감시 함수는 카톡을 발송시킨다 — RPC 로 열리면 아무나 사용자에게 알림을 쏠 수 있다.
+// 감시 함수는 알림을 발송시킨다 — RPC 로 열리면 아무나 사용자에게 알림을 쏠 수 있다.
 ok('★★ check_daemon_alive 는 어느 롤에도 EXECUTE 를 주지 않는다',
   /revoke all on function public\.check_daemon_alive\(\) from service_role/i.test(m0007) &&
     !/grant execute on function public\.check_daemon_alive/i.test(m0007))
@@ -1087,7 +1087,7 @@ ok('★ 상태 조회·설정 통로는 service_role 전용',
 // ── heartbeatRow 가 감시자 컬럼을 건드리지 않는지 (§⑦ bug: 축 · 0007 §1 주석)
 //
 // **이 회귀가 없으면 무력화가 조용히 일어난다.** payload 에 컬럼이 섞이면 데몬 upsert 가 매
-// 30초 stale_alerted_at 을 지우고, 그때부터 데몬이 죽은 동안 카톡이 매 분 나간다. 스키마도
+// 30초 stale_alerted_at 을 지우고, 그때부터 데몬이 죽은 동안 알림이 매 분 나간다. 스키마도
 // 화면도 정상으로 보이므로 사람이 알아챌 지점이 여기밖에 없다.
 const hbRow = map.heartbeatRow({
   daemonVersion: 'test', schemaVersion: 7, mode: 'paper', dryRun: false,

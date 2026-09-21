@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
-// `sendAutoStartNotification` 은 **카톡 발송 훅**이다(데몬 제어가 아니다). 자동 START 가 쓰는
+// `sendAutoStartNotification` 은 **텔레그램 발송 훅**이다(데몬 제어가 아니다). 자동 START 가 쓰는
 // 것을 그대로 재사용한다 — 사본을 만들면 spawn 인자·마스킹·테스트 주입점이 두 벌이 된다(§2.5-8).
 // ⛔ 이 import 를 데몬 기동·정지 호출로 확장하지 마라(§2.5-7 · G-AH7 이 잰다).
 import { daemonRunning, sendAutoStartNotification, setPremarketProbe } from './daemonControl'
@@ -102,7 +102,7 @@ export interface PremarketResponse {
   reason?: string
   /**
    * `result === 'blocked'` 일 때 어느 게이트가 막았는가. **`reason`(사람이 읽는 안내)과 다른 축**이다 —
-   * 자동 경로 카톡이 문구를 스스로 고르려면 코드가 필요하다(§2.5-8 · `BLOCKED_CAUSE`).
+   * 자동 경로 알림이 문구를 스스로 고르려면 코드가 필요하다(§2.5-8 · `BLOCKED_CAUSE`).
    */
   gateCode?: GateCode
 }
@@ -494,16 +494,16 @@ export async function runPremarket(
 }
 
 // ---------------------------------------------------------------------------
-// 자동 트리거 1회 판정 (§2.5 · 카톡 §2.6)
+// 자동 트리거 1회 판정 (§2.5 · 알림 §2.6)
 // ---------------------------------------------------------------------------
 
 /**
- * 자동 경로 카톡의 **사유 한 줄** — ⛔ `evaluatePremarketGate` 의 `reason` 을 그대로 싣지 마라.
+ * 자동 경로 알림의 **사유 한 줄** — ⛔ `evaluatePremarketGate` 의 `reason` 을 그대로 싣지 마라.
  *
  * 그 문구는 **사용자가 버튼을 누른 장중 편성**을 위한 안내다. `DAEMON` 은 *"정지 후 장전
  * 브리핑을 실행하십시오"* 로 끝나는데, 09:03 무인 경로에서 그 문장을 보내면 알림이 사용자를
  * **무감시 공백으로 안내한다**(`AH` 가 `DAEMON_HOLDINGS` 에서 고친 것과 같은 유형 · 자동 START
- * 상한 카톡이 *"끝나는 대로 기동합니다"* 로 차단된 것과 같은 축이다).
+ * 상한 알림이 *"끝나는 대로 기동합니다"* 로 차단된 것과 같은 축이다).
  *
  * 그래서 여기 있는 것은 **사실뿐이고 행동 지시가 0건**이다. `Record<GateCode, …>` 라 게이트
  * 코드가 늘면 **컴파일이 깨진다** — 새 코드가 조용히 `undefined` 사유로 나가지 않는다.
@@ -535,9 +535,9 @@ export type PremarketTriggerOutcome =
  * 순서(T3 확정 · ⛔ 바꾸지 마라):
  *   1) `dueTrigger` — 휴장일·중복·소급 없음. 발화 기록을 **먼저** 남긴다(실행이 길어져도 재발화 없음)
  *   2) `stageOfKey` — 모르는 슬롯은 **추측하지 않는다**
- *   3) 오늘 산출물이 이미 있으면 skip(이중 방어) — ⚠️ **카톡 0건**(정상 상태다 · §2.5-8)
+ *   3) 오늘 산출물이 이미 있으면 skip(이중 방어) — ⚠️ **알림 0건**(정상 상태다 · §2.5-8)
  *   4) `runPremarket` — AH 게이트는 그 안에서 실행 직전에 재판정된다
- *   5) `blocked` 면 **카톡 1건**(§2.6) — 무인 운영에서 조용한 유실을 막는 유일한 통로다
+ *   5) `blocked` 면 **알림 1건**(§2.6) — 무인 운영에서 조용한 유실을 막는 유일한 통로다
  *
  * ⛔ **여기서 데몬을 켜거나 끄지 않는다**(§2.5-7). 아침 순서는 시각과 술어로만 만든다 —
  * 자동 START 는 `daemonControl.ts` 의 독립 경로이고 이 함수는 그쪽을 호출하지 않는다.
@@ -586,7 +586,7 @@ export async function tickPremarketTrigger(
     //    (⛔ 이 근거로 `BUSY` 를 들지 마라 — 그 코드는 이 경로에서 **도달 불가**다:
     //     `runPremarket` 이 `running` 을 먼저 보고 `'busy'` 로 빠져 게이트에 닿지 않는다.
     //     ⛔ 그래도 `BLOCKED_CAUSE.BUSY` 키는 지우지 마라 — `Record` 전수성이 깨진다.)
-    // 발송은 best-effort 다(`sendAutoStartNotification` 이 예외를 삼킨다) — 카톡 실패가
+    // 발송은 best-effort 다(`sendAutoStartNotification` 이 예외를 삼킨다) — 알림 실패가
     // 브리핑 판정을 바꾸지 않는다.
     await sendAutoStartNotification(
       roots,

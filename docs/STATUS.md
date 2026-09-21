@@ -18,7 +18,7 @@
 
 ## 트리별 역할
 
-- `engine/` — 데몬·리스크 판정·KIS 연동·카톡 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
+- `engine/` — 데몬·리스크 판정·KIS 연동·텔레그램 + `mirror/`(Supabase 단방향 push). 장중 LLM 0토큰
 - `gui/` — Electron 데스크톱 앱. 데몬 제어 + 장전 브리핑·**익일 라인 재배치** 실행 + 로컬 설정(`.env` 편집)
   + 스냅샷 뷰 + 모바일 온보딩 QR + 용어 가이드. **웹 화면의 상위집합이다**(2026-08-25 —
   웹에 있는 화면은 GUI 에도 있다. 새 화면을 웹에 만들면 **같은 세션에서 GUI 에도 만든다**). **`renderer/src/shared/` 가 뷰 컴포넌트를 소유한다**
@@ -30,7 +30,7 @@
   빌드 설정이 얽힌다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 회귀 테스트 **14종**([`COMMANDS.md`](COMMANDS.md)) + 분석 스크립트(`analysis/` · ⛔ `test-gate` 미등록)
 - `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v14(데몬이 자동 적용 · 정산의 캔들·Market Pulse push 도 적용한다)
-  + `functions/notify-daemon-stale/`(감시자 경보를 카톡 form-encoded 로 옮기는 Edge Function —
+  + `functions/notify-daemon-stale/`(감시자 경보를 텔레그램으로 보내는 Edge Function —
   **배포는 사용자 CLI**, `--no-verify-jwt`)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). 온보딩 · 메인(헤더·국면·일일리스크·보유/포착
   통합 보드·상세·**전략 성과**) · 로그. **URL 라우팅을 쓰지 않는다**(fragment 를 QR payload 와 매직링크
@@ -136,7 +136,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 마커가 손상·삭제돼도 스크립트 자신의 가드가 `exit 1` → `already` 로 접혀 **`holdingDays` 가 불변**이다.
 ⛔ **`--force` 는 자동 경로 어디에도 없다**(소스 grep + 인자 단언 + 역주입으로 잠금).
 
-🚨 **리뷰가 차단 1건을 잡았다 (`idem:`).** 미실행(missed) 분기가 **마커 쓰기 실패를 삼키고 카톡을
+🚨 **리뷰가 차단 1건을 잡았다 (`idem:`).** 미실행(missed) 분기가 **마커 쓰기 실패를 삼키고 알림을
 보내**, 20초 폴링으로 **22:00~24:00 에 약 360건**이 나갈 수 있었다. 이 채널은 **손절 경보와 같은
 채널**이라 실제 대가는 *"다음 진짜 경보가 묻히는 것"* 이다. ⚠️ **고친 방향이 중요하다** — *"`writeMarker`
 성공을 발송의 전제로"* 는 **오답**이다(쓰기 실패 시 알림 자체가 사라져 §4.3 *"조용한 누락이 최대
@@ -154,6 +154,6 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 ⚠️ **수용된 잔여 4건**(스펙 §7) — 임시공휴일 유령 `holdingDays +1`(대가는 하루로 유계 · 소유자는
 달력 표 `Y-3`) · 수동 버튼이 **마커를 선소비**해 그날 자동 패스를 스킵 · CLI 로 워크플로우 C 를
-직접 돌린 날에도 22:00 "미실행" 카톡(마커가 유일한 SSOT) · 실운영 첫날 관찰 미수행.
+직접 돌린 날에도 22:00 "미실행" 알림(마커가 유일한 SSOT) · 실운영 첫날 관찰 미수행.
 ⛔ *"거래가 있었는지"* 추론 휴리스틱을 만들지 마라 — 매매 0건인 정상 거래일과 구분되지 않는다.
 

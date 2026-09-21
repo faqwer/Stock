@@ -345,7 +345,7 @@ export function planCandidate({
     return { ok: false, reason: `예산 ${budgetKRW}원으로 1주(${ref}원)도 못 산다` }
   }
 
-  // 근거 문장은 지표에서 조립한다 — 문장을 지어내지 않는다. 이 두 값은 카톡에 그대로 실린다.
+  // 근거 문장은 지표에서 조립한다 — 문장을 지어내지 않는다. 이 두 값은 알림에 그대로 실린다.
   const bits = []
   if (Number.isFinite(metrics.priceVsMA20Pct)) bits.push(`20일선 ${pct(metrics.priceVsMA20Pct)}%`)
   if (Number.isFinite(metrics.change5DPct)) bits.push(`5일 ${pct(metrics.change5DPct)}%`)
@@ -496,7 +496,7 @@ export function applyDerivedLines(candidate, indicators, strategyKey, market, qu
   if (tp1 !== pctTp1) derived.push('tp1')
   if (derived.length === 0) return { candidate, derived }
 
-  // ⚠️ **`pct`·`rationale` 도 함께 맞춘다** (`money:` 인접 · 리뷰 권고). 매수 체결 카톡은
+  // ⚠️ **`pct`·`rationale` 도 함께 맞춘다** (`money:` 인접 · 리뷰 권고). 매수 체결 알림은
   //    `stopLoss.pct` 로 `손절 97,000원 (-4.0%)` 를 찍고 `rationale` 로 `(R:R 1.75)` 를 찍는다 —
   //    가격만 바꾸면 **한 메시지 안에서 세 값이 서로 어긋난다**(실제 −3.0% · R:R 2.33).
   //    원문을 고치지 않고 **뒤에 정정을 덧붙인다** — 그러면 모순이 아니라 이력이 되고,

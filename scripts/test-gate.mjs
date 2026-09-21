@@ -162,7 +162,7 @@ const fail = (name, e) => {
  *
  * 예전에는 `fn()` 의 반환값을 버렸다 — async 테스트가 **실행되기도 전에 ✅ 로 찍히고**
  * 본문은 나중에 돌았다. 즉 **검증이 아니었다.** 더 나쁜 것은, 늦게 도는 본문이 이미
- * 해제된 mock·지워진 임시 디렉토리를 만나 **실제 카톡 spawn 을 시도하는 것까지
+ * 해제된 mock·지워진 임시 디렉토리를 만나 **실제 알림 spawn 을 시도하는 것까지
  * 관측됐다**(2026-08-25). 자동 START 3건이 그동안 이 상태였다.
  */
 const check = (name, fn) => {
@@ -1479,7 +1479,7 @@ if (existsSync(guiScheduleJs)) {
 // 데몬 자동 START (WORK-2026-08-18 auto-start S1)
 // ---------------------------------------------------------------------------
 // 브리핑과 **같은 트리거 골격**을 재사용하는지, 기동 게이트를 우회하지 않는지, 실패 시
-// 카톡 경로가 호출되는지, GUI 재시작 후 fired 가 초기화돼도 같은 슬롯에서 두 번 뛰지
+// 텔레그램 경로가 호출되는지, GUI 재시작 후 fired 가 초기화돼도 같은 슬롯에서 두 번 뛰지
 // 않는지 — 스펙 §⑤ 회귀 항목 4건.
 console.log('\n데몬 자동 START (WORK-2026-08-18 · dueTrigger 재사용 / 게이트 통과 / 알림 / idem)')
 
@@ -1511,7 +1511,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
   // 2) 게이트 통과 필수 — checkStartBlocked 가 실패하면 spawn 하지 않고 알림만 낸다.
   //    우회로가 생기면 여기서 blocked 가 아니라 started 가 나온다(스펙 §⑦).
-  await check('★ 게이트 차단 시 spawn 하지 않고 카톡 경로가 호출된다 (알림 mock)', async () => {
+  await check('★ 게이트 차단 시 spawn 하지 않고 텔레그램 경로가 호출된다 (알림 mock)', async () => {
     // 시간대: 거래일 09:05 KST — 트리거 발화 시각(후보 AG §2.7.2 로 08:50 에서 이동했다).
     const now = new Date('2026-08-07T09:05:00+09:00')
     // 임시 데이터 루트 — .env 없이 두면 checkStartBlocked 가 ".env 없음" 으로 차단한다.
@@ -1533,7 +1533,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       try {
         const result = await daemonControl.tickAutoStart(roots, cal)
         assert.equal(result, 'blocked', `게이트 차단 시 blocked 를 반환해야 한다 (실제: ${result})`)
-        assert.equal(calls.length, 1, `카톡 알림이 정확히 1건 발송돼야 한다 (실제: ${calls.length})`)
+        assert.equal(calls.length, 1, `텔레그램 알림이 정확히 1건 발송돼야 한다 (실제: ${calls.length})`)
         assert.match(calls[0], /차단/, `알림 문구에 "차단" 이 없다: ${calls[0]}`)
         assert.match(calls[0], /\.env 없음/, `알림에 게이트 사유가 실려야 한다: ${calls[0]}`)
       } finally {
@@ -1589,7 +1589,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
         assert.notEqual(first, 'skipped', `첫 tick 이 skipped 다 — dueTrigger 시각 판정이 안 맞는다: ${first}`)
         assert.equal(second, 'skipped', `같은 슬롯 두 번째 tick 은 skipped 여야 한다 (실제: ${second})`)
         // 알림도 두 번 나가지 않는다.
-        assert.equal(calls.length, 1, `같은 슬롯에 카톡이 2회 이상 나갔다: ${calls.length}건`)
+        assert.equal(calls.length, 1, `같은 슬롯에 알림이 2회 이상 나갔다: ${calls.length}건`)
       } finally {
         globalThis.Date = origDate
       }
@@ -1625,7 +1625,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
         assert.equal(result, 'skipped',
           `09:06 재시작 후 tick 이 skipped 가 아니다 — 소급 실행 금지 규칙이 깨졌다: ${result}`)
         assert.equal(calls.length, 0,
-          `소급 실행이 없으면 카톡도 안 가야 한다 (실제: ${calls.length}건)`)
+          `소급 실행이 없으면 알림도 안 가야 한다 (실제: ${calls.length}건)`)
       } finally {
         globalThis.Date = origDate
       }
@@ -1730,7 +1730,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     }
   })
 
-  await check('G-M35 편성 락이 있으면 차단이 아니라 지연이다 — 카톡 0건 · 슬롯 미소비 (⚠️ 감시 공백)', async () => {
+  await check('G-M35 편성 락이 있으면 차단이 아니라 지연이다 — 알림 0건 · 슬롯 미소비 (⚠️ 감시 공백)', async () => {
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-defer-'))
     mkdirSync(join(dataRoot, 'state'), { recursive: true })
     writeGateEnv(dataRoot)
@@ -1742,13 +1742,13 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     try {
       const first = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(first, 'deferred', `편성 중에는 지연이어야 한다 (실제: ${first}) — blocked 면 그날 감시가 0 이 된다`)
-      assert.equal(calls.length, 0, `지연은 조용하다 — 카톡 ${calls.length}건`)
+      assert.equal(calls.length, 0, `지연은 조용하다 — 알림 ${calls.length}건`)
 
       // 08:50 슬롯을 소비하지 않았으므로 다음 폴링이 다시 시도한다 (dueTrigger 는 08:51 에
       // 발화하지 않는다 — 지연 상태가 그 자리를 대신한다).
       const again = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(again, 'deferred', `락이 남아 있으면 계속 지연이어야 한다 (실제: ${again})`)
-      assert.equal(calls.length, 0, `반복 지연에도 카톡은 없다 — ${calls.length}건`)
+      assert.equal(calls.length, 0, `반복 지연에도 알림은 없다 — ${calls.length}건`)
 
       // 편성이 끝나면(락 해제) 다음 폴링이 정상 경로로 간다. 여기서 'started' 를 요구하지
       // 않는 이유: 성공 경로는 **진짜 데몬을 spawn** 한다 — 테스트가 KIS 프로세스를 띄우면 안 된다.
@@ -1757,7 +1757,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       writeFileSync(join(dataRoot, 'state', 'rollover.pid'), String(process.pid))
       const resumed = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:20+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(resumed, 'blocked', `락 해제 후 재평가되지 않았다 (실제: ${resumed})`)
-      assert.equal(calls.length, 1, `다른 사유는 즉시 알린다 — 카톡 ${calls.length}건`)
+      assert.equal(calls.length, 1, `다른 사유는 즉시 알린다 — 알림 ${calls.length}건`)
       assert.match(calls[0], /재배치 실행 중/, `사유가 실려야 한다: ${calls[0]}`)
     } finally {
       daemonControl._setTelegramNotifierForTest(null)
@@ -1765,7 +1765,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     }
   })
 
-  await check('G-M36 지연 상한은 KST 09:20 — 카톡 1건 + 확정, 수동 START 는 조용히 해제 (idem)', async () => {
+  await check('G-M36 지연 상한은 KST 09:20 — 알림 1건 + 확정, 수동 START 는 조용히 해제 (idem)', async () => {
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-deadline-'))
     mkdirSync(join(dataRoot, 'state'), { recursive: true })
     writeGateEnv(dataRoot)
@@ -1781,10 +1781,10 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T09:19:00+09:00')))
       const atDeadline = await withNoSpawn(() => atFixedTime('2026-08-07T09:20:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(atDeadline, 'blocked', `09:20 도달 시 확정돼야 한다 (실제: ${atDeadline})`)
-      assert.equal(calls.length, 1, `상한 도달 카톡은 정확히 1건 (실제: ${calls.length})`)
+      assert.equal(calls.length, 1, `상한 도달 알림은 정확히 1건 (실제: ${calls.length})`)
       // ⚠️ /편성/ 로는 못 잡는다 — 옛 마지막 줄("편성을 끝내고…")이 **사유와 무관하게** 매칭돼
       //    지연 사유 삼항을 뒤집어도 초록이었다(T3 리뷰). 사유 문자열 자체로 좁힌다.
-      assert.match(calls[0], /계획 편성 실행 중/, `상한 카톡에 이 축의 지연 사유가 없다: ${calls[0]}`)
+      assert.match(calls[0], /계획 편성 실행 중/, `상한 알림에 이 축의 지연 사유가 없다: ${calls[0]}`)
       const after = await withNoSpawn(() => atFixedTime('2026-08-07T09:20:20+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(after, 'skipped', `확정 후에는 재시도하지 않는다 (실제: ${after})`)
       assert.equal(calls.length, 1, `재발송이 있었다: ${calls.length}건`)
@@ -1793,7 +1793,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       rmSync(dataRoot, { recursive: true, force: true })
     }
 
-    // 지연 중 사용자가 수동 START 하면 조용히 해제된다 (카톡 0건).
+    // 지연 중 사용자가 수동 START 하면 조용히 해제된다 (알림 0건).
     const dataRoot2 = mkdtempSync(join(tmpdir(), 'auto-start-manual-'))
     mkdirSync(join(dataRoot2, 'state'), { recursive: true })
     writeGateEnv(dataRoot2)
@@ -1808,7 +1808,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       writeFileSync(join(dataRoot2, 'state', 'daemon.pid'), String(process.pid))
       const r = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:00+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
       assert.equal(r, 'busy', `수동 START 를 인지하지 못했다 (실제: ${r})`)
-      assert.equal(calls2.length, 0, `조용히 해제해야 한다 — 카톡 ${calls2.length}건`)
+      assert.equal(calls2.length, 0, `조용히 해제해야 한다 — 알림 ${calls2.length}건`)
       const after = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:20+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
       assert.equal(after, 'skipped', `해제 후 슬롯이 다시 뛰었다 (실제: ${after})`)
     } finally {
@@ -1842,7 +1842,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       const first = await atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       assert.equal(first, 'deferred',
         `브리핑 중에는 지연이어야 한다 (실제: ${first}) — 'failed' 면 슬롯이 소비돼 그날 데몬이 안 뜬다`)
-      assert.equal(calls.length, 0, `지연은 조용하다 — 카톡 ${calls.length}건`)
+      assert.equal(calls.length, 0, `지연은 조용하다 — 알림 ${calls.length}건`)
       assert.equal(existsSync(join(dataRoot, 'logs')), false, 'startDaemon 이 호출됐다 — 로그 디렉터리가 생겼다')
 
       // 슬롯 미소비 — dueTrigger 가 발화하지 않는 시각에도 재시도가 이어진다.
@@ -1852,11 +1852,11 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       // 상한 경계: 09:19 지연 · 09:20 확정. 두 상수가 함께 움직이지 않으면 여기서 갈린다.
       const edge = await atFixedTime('2026-08-07T09:19:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       assert.equal(edge, 'deferred', `09:19 는 상한 이전이다 (실제: ${edge})`)
-      assert.equal(calls.length, 0, `상한 전 카톡 ${calls.length}건`)
+      assert.equal(calls.length, 0, `상한 전 알림 ${calls.length}건`)
 
       const over = await atFixedTime('2026-08-07T09:20:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       assert.equal(over, 'blocked', `09:20 상한에서 확정돼야 한다 (실제: ${over})`)
-      assert.equal(calls.length, 1, `상한 카톡은 정확히 1건 (실제: ${calls.length})`)
+      assert.equal(calls.length, 1, `상한 알림은 정확히 1건 (실제: ${calls.length})`)
       assert.match(calls[0], /장전 브리핑 실행 중/, `지연 사유가 실려야 한다: ${calls[0]}`)
       assert.match(calls[0], /09:20/, `상한 시각 문구가 상수와 갈렸다(옛 09:00): ${calls[0]}`)
       // 🚨 **문구가 사용자를 무감시 공백에서 기다리게 하면 안 된다** — 이 분기는 "기동하지 않기로
@@ -1881,7 +1881,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 // 데몬 무응답 감시 (2026-08-25)
 //
 // 데몬이 hang 이면 스스로 알릴 수 없고, 클라우드 감시자는 Vault 토큰이 없어 발송하지
-// 못한다. GUI 가 로컬 카톡 토큰으로 알리는 경로가 이 케이스들이 잠그는 대상이다.
+// 못한다. GUI 가 로컬 봇 토큰으로 3분에 알리는 경로가 이 케이스들이 잠그는 대상이다.
 // ---------------------------------------------------------------------------
 console.log('\n데몬 무응답 감시 (3분 임계 / 중복 방지 / 드라이런 제외)')
 {
@@ -1928,33 +1928,33 @@ console.log('\n데몬 무응답 감시 (3분 임계 / 중복 방지 / 드라이�
   await check('정상 주기(30초 전 틱)에는 경보하지 않는다', async () => {
     const { first, calls } = await runWatch({ ageMs: 30_000 })
     assert.equal(first, 'ok', `정상이면 ok 여야 한다 (실제: ${first})`)
-    assert.equal(calls.length, 0, `카톡이 나가면 안 된다 (실제: ${calls.length}건)`)
+    assert.equal(calls.length, 0, `알림이 나가면 안 된다 (실제: ${calls.length}건)`)
   })
 
   await check('임계 직전(2분 50초)에는 아직 경보하지 않는다 — 화면 배지보다 보수적', async () => {
     const { first, calls } = await runWatch({ ageMs: 170_000 })
     assert.equal(first, 'ok', `3분 미만이면 ok 여야 한다 (실제: ${first})`)
-    assert.equal(calls.length, 0, `카톡이 나가면 안 된다 (실제: ${calls.length}건)`)
+    assert.equal(calls.length, 0, `알림이 나가면 안 된다 (실제: ${calls.length}건)`)
   })
 
-  await check('★ 3분 초과면 카톡 1건 — 손절 감시가 멈췄을 수 있다는 사실을 알린다', async () => {
+  await check('★ 3분 초과면 알림 1건 — 손절 감시가 멈췄을 수 있다는 사실을 알린다', async () => {
     const { first, calls } = await runWatch({ ageMs: 200_000 })
     assert.equal(first, 'alerted', `3분 초과면 alerted 여야 한다 (실제: ${first})`)
-    assert.equal(calls.length, 1, `카톡이 정확히 1건이어야 한다 (실제: ${calls.length}건)`)
+    assert.equal(calls.length, 1, `알림이 정확히 1건이어야 한다 (실제: ${calls.length}건)`)
     assert.match(calls[0], /응답하지 않습니다/, `문구가 무응답을 말해야 한다: ${calls[0]}`)
     assert.match(calls[0], /손절/, `손절 감시 위험을 말해야 한다: ${calls[0]}`)
   })
 
-  await check('★★ 중복 방지 — 같은 무응답 구간에서 두 번째 폴링은 카톡을 내지 않는다', async () => {
+  await check('★★ 중복 방지 — 같은 무응답 구간에서 두 번째 폴링은 알림을 내지 않는다', async () => {
     const { second, calls } = await runWatch({ ageMs: 200_000 })
     assert.equal(second, 'suppressed', `두 번째는 suppressed 여야 한다 (실제: ${second})`)
-    assert.equal(calls.length, 1, `20초마다 카톡이 나가면 재앙이다 (실제: ${calls.length}건)`)
+    assert.equal(calls.length, 1, `20초마다 알림이 나가면 재앙이다 (실제: ${calls.length}건)`)
   })
 
   await check('★ 드라이런은 경보하지 않는다 — 주문을 안 내므로 손절할 포지션이 없다', async () => {
     const { first, calls } = await runWatch({ ageMs: 600_000, dryRun: true })
     assert.equal(first, 'ok', `드라이런은 ok 로 접혀야 한다 (실제: ${first})`)
-    assert.equal(calls.length, 0, `개발 중 드라이런마다 카톡이 오면 안 된다 (실제: ${calls.length}건)`)
+    assert.equal(calls.length, 0, `개발 중 드라이런마다 알림이 오면 안 된다 (실제: ${calls.length}건)`)
   })
 
   await check('데몬이 안 돌면 경보하지 않는다 — 멈춘 것은 무응답이 아니다', async () => {
@@ -1966,7 +1966,7 @@ console.log('\n데몬 무응답 감시 (3분 임계 / 중복 방지 / 드라이�
     try {
       const r = await daemonControl.tickHangWatch({ repo: process.cwd(), data: dataRoot }, summarize, cal)
       assert.equal(r, 'ok', `pid 파일이 없으면 ok 여야 한다 (실제: ${r})`)
-      assert.equal(calls.length, 0, `카톡이 나가면 안 된다 (실제: ${calls.length}건)`)
+      assert.equal(calls.length, 0, `알림이 나가면 안 된다 (실제: ${calls.length}건)`)
     } finally {
       daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
@@ -2322,7 +2322,7 @@ console.log('\n후보 P 불변식 — GUI main 의 아웃바운드 (정적 검�
 // tick 시간 예산 (WORK-2026-08-26-tick-budget)
 //
 // 개별 호출은 전부 유계지만(fetch 13곳 타임아웃) **합계 예산이 없다.** 전면 지연 시 tick
-// 1회가 약 370초까지 가서 GUI 카톡(180초)·클라우드 v7(300초) 임계를 **정상 동작 중에**
+// 1회가 약 370초까지 가서 GUI 알림(180초)·클라우드 v7(300초) 임계를 **정상 동작 중에**
 // 넘긴다 — 오경보가 반복되면 진짜 경보가 무시된다. 관심종목 진입 탐색 루프에만 예산을
 // 걸어 그 아래로 유지한다. **보유 감시는 예산 대상이 아니다** — 손절을 자르는 일이다.
 //
@@ -2347,14 +2347,14 @@ console.log('\ntick 시간 예산 (clamp + 흐름 정적 검사)')
     assert.equal(parseTickBudgetMs('45000'), 45_000, '정상값')
   })
 
-  check('★ 기본 예산은 GUI 카톡 임계(180초) 아래에서 끝난다', () => {
+  check('★ 기본 예산은 GUI 알림 임계(180초) 아래에서 끝난다', () => {
     // 예산 검사가 후보 처리 **앞**이라 통과 직후 최대 (보유 패스 31초 + quote 6.25초)
     // 약 37초가 더 간다. 기본값을 올리면 이 여유가 사라져 오경보가 돌아온다.
     const WORST_TAIL_MS = 37_000
     const GUI_ALERT_MS = 180_000 // gui/main/daemonControl.ts 의 HEARTBEAT_ALERT_MS
     assert.ok(
       TICK_BUDGET_DEFAULT_MS + WORST_TAIL_MS < GUI_ALERT_MS,
-      `기본 예산 ${TICK_BUDGET_DEFAULT_MS}ms + 꼬리 ${WORST_TAIL_MS}ms 가 GUI 카톡 임계 ${GUI_ALERT_MS}ms 를 넘는다`,
+      `기본 예산 ${TICK_BUDGET_DEFAULT_MS}ms + 꼬리 ${WORST_TAIL_MS}ms 가 GUI 알림 임계 ${GUI_ALERT_MS}ms 를 넘는다`,
     )
   })
 
@@ -4241,7 +4241,7 @@ check('G-M12 아카이빙은 원자적으로 쓰고 .tmp 를 남기지 않는다
     assert.equal(r.result.top, 0, '근거 없는 3종목이 상위 N 으로 나갔다')
     const w = r.result.warnings.filter((x) => x.code === 'CORE_FACTOR_STALE')
     assert.equal(w.length, 1, `CORE_FACTOR_STALE 1건이어야 한다: ${JSON.stringify(r.result.warnings)}`)
-    assert.equal(w[0].severity, 'block', '카톡·배너가 뜨지 않는다')
+    assert.equal(w[0].severity, 'block', '알림·배너가 뜨지 않는다')
     assert.match(w[0].message, /3\/100/, `메시지에 숫자가 없다: ${w[0].message}`)
     assert.equal(r.snapshot.monthKey, '2026-07', '부실한 달의 스냅샷이 이전 것을 덮었다')
     assert.equal(r.archiveExists, false, '부실한 달을 아카이브했다 — 백테스트가 사실로 읽는다')
@@ -4318,7 +4318,7 @@ check('G-M12 아카이빙은 원자적으로 쓰고 .tmp 를 남기지 않는다
     assert.deepEqual(
       outWindow.result.warnings,
       [{ code: 'CORE_FACTOR_STALE', severity: 'block' }],
-      '재시도 창을 넘겼는데 warn 이면 그 달을 코어 없이 보내는 사실이 카톡·배너에 안 뜬다',
+      '재시도 창을 넘겼는데 warn 이면 그 달을 코어 없이 보내는 사실이 알림·배너에 안 뜬다',
     )
 
     // (b) 미소비 → 편성. 같은 날 재실행도 같은 결과(멱등).
@@ -4675,7 +4675,7 @@ console.log('\n스펙 ③ — holdingDays > 5 코어 예외 (⚠️ 리스크 �
 // 시끄러운 실패) · 전략별 정원 소진 · 전략별 진입 정지 2층 · 국면 노출/포지션 상한(⚠️ money) ·
 // 손상 설정의 무세탁 3지점 연쇄 · rollover 진입 전략 보존. 어느 하나가 사라지면 배열 2번째
 // 이후 전략이 매매에 도달하지 않거나(실효 상실), 손상된 상한이 세탁돼 동시보유가 풀리거나,
-// DOWNTREND 인 날마다 카톡이 울려 진짜 실패가 묻힌다.
+// DOWNTREND 인 날마다 알림이 울려 진짜 실패가 묻힌다.
 // ===========================================================================
 
 console.log('\n스펙 ④ — resolveActiveStrategies 순수 함수 (G-N1~G-N6 · G-N6e · G-N10b · G-N12 · G-N20)')
@@ -4738,7 +4738,7 @@ console.log('\n스펙 ④ — resolveActiveStrategies 순수 함수 (G-N1~G-N6 �
   })
 
   check('G-N5 ★★ DOWNTREND 는 자연 스킵이고 warning 이 0 건이다 (§6.1 경보 게이트의 전제)', () => {
-    // 여기에 warning 을 더하면 G-N6d 의 게이트가 DOWNTREND 마다 카톡을 쏜다.
+    // 여기에 warning 을 더하면 G-N6d 의 게이트가 DOWNTREND 마다 알림을 쏜다.
     const r = resolveActiveStrategies({ regime: 'DOWNTREND' }, nSettings(), nStrats())
     assert.equal(r.list.length, 0)
     assert.equal(r.warnings.length, 0, `DOWNTREND 에 경고가 붙었다: ${r.warnings.join(' · ')}`)
@@ -4934,7 +4934,7 @@ console.log('\n스펙 ④ — currentRegimeParams 경보 게이트 · strictestO
     'settings.json': { settings: validSettings() },
   }
 
-  check('G-N6b ★ fallback shape — maxPositions 0 · allowNewEntry false · 소비자 없는 필드 부재 · 카톡 1건', () => {
+  check('G-N6b ★ fallback shape — maxPositions 0 · allowNewEntry false · 소비자 없는 필드 부재 · 알림 1건', () => {
     const r = runShim(FAIL_FILES, "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))")
     assert.equal(r.code, 0, `시나리오가 실패했다: ${r.out}`)
     const p = r.results[0]
@@ -4947,11 +4947,11 @@ console.log('\n스펙 ④ — currentRegimeParams 경보 게이트 · strictestO
     for (const f of ['regimeMaxPositions', 'regimeExposurePct', '_list']) {
       assert.equal(f in p, false, `tick 소비자 0건인 필드가 남아 있다: ${f}`)
     }
-    assert.ok(r.marker, `카톡 wrapper 가 발화하지 않았다: ${r.out}`)
+    assert.ok(r.marker, `알림 wrapper 가 발화하지 않았다: ${r.out}`)
     assert.equal(r.alertLogs, 1, `경보 로그가 ${r.alertLogs}건이다`)
   })
 
-  check('G-N6c ★ fallback 카톡은 하루 1회 — 두 번째 tick 은 마커에 막힌다', () => {
+  check('G-N6c ★ fallback 알림은 하루 1회 — 두 번째 tick 은 마커에 막힌다', () => {
     const r = runShim(
       FAIL_FILES,
       "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))\n" +
@@ -4973,7 +4973,7 @@ console.log('\n스펙 ④ — currentRegimeParams 경보 게이트 · strictestO
           `out.push(m.currentRegimeParams(${JSON.stringify(regime)}))`,
       )
       assert.equal(r.code, 0, r.out)
-      assert.equal(r.marker, null, `${JSON.stringify(regime)} 에서 카톡이 나갔다 — 매일 오경보다`)
+      assert.equal(r.marker, null, `${JSON.stringify(regime)} 에서 알림이 나갔다 — 매일 오경보다`)
       assert.equal(r.alertLogs, 0, `${JSON.stringify(regime)} 에서 경보 로그 ${r.alertLogs}건`)
       // 값 축은 그대로 fail-closed 다 — 조용한 것은 경보뿐이다.
       assert.equal(r.results[0].maxPositions, 0)
@@ -4981,11 +4981,11 @@ console.log('\n스펙 ④ — currentRegimeParams 경보 게이트 · strictestO
     }
     // 대조군: 진짜 실패는 시끄럽다.
     const bad = runShim(FAIL_FILES, "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))")
-    assert.ok(bad.marker, '진짜 실패인데 카톡이 없다 — 게이트가 과잉 차단이다')
+    assert.ok(bad.marker, '진짜 실패인데 알림이 없다 — 게이트가 과잉 차단이다')
     assert.equal(bad.alertLogs, 1)
   })
 
-  check('G-N6e-b ★★ 빈 배열은 카톡이 발화한다 (G-N6e 의 짝 · fail-open 방지)', () => {
+  check('G-N6e-b ★★ 빈 배열은 알림이 발화한다 (G-N6e 의 짝 · fail-open 방지)', () => {
     const files = {
       'strategies.json': { strategies: validStrategies() },
       'settings.json': { settings: validSettings({ uptrend_strategy_keys: [] }) },
@@ -5002,7 +5002,7 @@ console.log('\n스펙 ④ — currentRegimeParams 경보 게이트 · strictestO
     assert.equal(r.code, 0, r.out)
     assert.equal(r.results[0].maxPositions, 4, 'settings.uptrend_max_positions 가 원천이 아니다')
     assert.equal(r.results[0].allowNewEntry, true)
-    assert.equal(r.marker, null, '정상 경로에서 카톡이 나갔다')
+    assert.equal(r.marker, null, '정상 경로에서 알림이 나갔다')
   })
 
   check('G-N22 ★★ 일일손실 한도는 가장 엄격한 값 — Math.min 이면 -5 가 나와 실패한다', () => {
@@ -5800,7 +5800,7 @@ console.log('\n스펙 ④ — rollover 진입 전략 보존 (spawn · G-N16~G-N1
     assert.match(keep.out, /현재 손절 69000/, keep.out)
   })
 
-  check('G-N16d ★ strategies 로드 실패는 exit 0 + 층 2 + 카톡 1건 (§11.5)', () => {
+  check('G-N16d ★ strategies 로드 실패는 exit 0 + 층 2 + 알림 1건 (§11.5)', () => {
     const r = runRollover({}, { seed: false, preview: false })
     assert.equal(r.code, 0, `로드 실패로 재배치가 죽었다 — 그날 손절선이 전일 값에 묶인다: ${r.out}`)
     assert.match(r.out, /strategies\.json 로드 실패/, r.out)
@@ -9142,11 +9142,11 @@ check('G-D44 ★★ 빈 배열 → 시끄러운 실패 (조용히 묻히면 원�
   }
   const r = resolveActiveStrategies({ regime: 'UPTREND' }, settings, strategies)
   assert.equal(r.list.length, 0, '빈 배열인데 활성 전략이 나왔다')
-  // ⚠️ warnings 가 비면 ④ G-N6d 게이트가 이것을 "정상 DOWNTREND" 로 오인해 카톡이 안 나간다.
+  // ⚠️ warnings 가 비면 ④ G-N6d 게이트가 이것을 "정상 DOWNTREND" 로 오인해 알림이 안 나간다.
   assert.equal(r.warnings.length, 1, `warnings 가 ${r.warnings.length}건이다 — 조용한 실패다`)
   assert.match(r.warnings[0], /비어 있음 — 활성 전략 0/)
 
-  // 데몬 경로 — 카톡 1건 + 매매 정지.
+  // 데몬 경로 — 알림 1건 + 매매 정지.
   const shim = runShim(
     { 'strategies.json': { strategies }, 'settings.json': { settings } },
     "out.push(m.currentRegimeParams({ regime: 'UPTREND' }))",
@@ -9154,16 +9154,16 @@ check('G-D44 ★★ 빈 배열 → 시끄러운 실패 (조용히 묻히면 원�
   assert.equal(shim.code, 0, shim.out)
   assert.equal(shim.results[0].maxPositions, 0, '빈 배열인데 국면 기본 상한을 물려받았다')
   assert.equal(shim.results[0].allowNewEntry, false)
-  assert.ok(shim.marker, '카톡이 나가지 않았다 — 사용자가 매매 정지 사실을 모른다')
+  assert.ok(shim.marker, '알림이 나가지 않았다 — 사용자가 매매 정지 사실을 모른다')
   assert.match(shim.marker.cause, /비어 있음 — 활성 전략 0/, '마커 원인이 빈 배열을 말하지 않는다')
 
-  // ⑤ §9.3.3 — 카톡 문구가 **복귀 경로**를 말해야 한다. 규칙 10 이 만든 빈 배열은
+  // ⑤ §9.3.3 — 알림 문구가 **복귀 경로**를 말해야 한다. 규칙 10 이 만든 빈 배열은
   // 데몬을 다시 띄워도 채워지지 않으므로(제거만 한다) *"재기동하세요"* 는 거짓 안내다.
-  // ⚠️ 마커 파일은 `{marker,title,cause,at}` 만 담고 `guide` 는 카톡 본문에만 실린다
+  // ⚠️ 마커 파일은 `{marker,title,cause,at}` 만 담고 `guide` 는 알림 본문에만 실린다
   //    (`engine/notify/telegram.mjs::notifyBlock`) — 그래서 문구는 소스에서 잰다.
   const dsrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
   const iMarker = dsrc.indexOf("marker: 'strategy-fallback'")
-  assert.ok(iMarker > 0, 'strategy-fallback 카톡 블록이 사라졌다')
+  assert.ok(iMarker > 0, 'strategy-fallback 알림 블록이 사라졌다')
   const block = dsrc.slice(Math.max(0, iMarker - 900), iMarker)
   assert.ok(block.includes('GUI 전략 탭'), 'guide 가 복귀 경로(GUI 전략 탭)를 말하지 않는다')
   assert.ok(block.includes('신규 진입이 멈춥니다'), 'guide 가 매매 정지 사실을 말하지 않는다')
@@ -10257,7 +10257,7 @@ check('G-E6c ★★ daemon 이 MARGIN_DEBT 에서 신규 진입을 동결한다 
   )
 })
 
-check('G-E6d ★★ 미수 카톡은 하루 1건 · 문구가 "신규 매수" 를 명시한다', () => {
+check('G-E6d ★★ 미수 알림은 하루 1건 · 문구가 "신규 매수" 를 명시한다', () => {
   const src = readFileSync(DAEMON_SRC, 'utf8')
   const body = sliceFnBody(src, 'function handleEntrySkip(candidate, result) {')
   const margin = body.indexOf("result.reason === 'MARGIN_DEBT'")
@@ -10267,9 +10267,9 @@ check('G-E6d ★★ 미수 카톡은 하루 1건 · 문구가 "신규 매수" �
   assert.match(
     block,
     /if \(!entryFrozen\)[\s\S]*?notifySafe\(/,
-    '미수 카톡이 !entryFrozen 가드 밖에 있다 — 60초마다 반복 발송된다',
+    '미수 알림이 !entryFrozen 가드 밖에 있다 — 60초마다 반복 발송된다',
   )
-  // ★ **카톡 본문만 잰다.** 블록 전체를 재면 log 줄 하나로 "신규 매수" 가 충족되고(대리 지표),
+  // ★ **알림 본문만 잰다.** 블록 전체를 재면 log 줄 하나로 "신규 매수" 가 충족되고(대리 지표),
   //   금지 문구 쪽은 주석까지 걸린다 — 둘 다 성질이 아니라 텍스트를 재는 것이다.
   const msgStart = block.indexOf('notifySafe(')
   const message = block
@@ -10277,7 +10277,7 @@ check('G-E6d ★★ 미수 카톡은 하루 1건 · 문구가 "신규 매수" �
     .split('\n')
     .filter((l) => !l.trim().startsWith('//'))
     .join('\n')
-  assert.ok(message.includes('신규 매수'), '카톡 본문이 "신규 매수" 를 명시하지 않는다')
+  assert.ok(message.includes('신규 매수'), '알림 본문이 "신규 매수" 를 명시하지 않는다')
   assert.ok(
     !message.includes('매매 중단'),
     '"매매 중단" 으로 쓰면 손절까지 멈춘 것으로 오독된다 — 동결 대상은 신규 매수뿐이다',
@@ -10465,9 +10465,9 @@ check('G-E6i ★★ 원장 순수 함수 3종 — 키를 만들지 않고, 손�
 // 새지 않는다(새면 LW 보유 상한 청산이 죽는다).
 //
 // ⚠️ **`--preview` 없이 돌린다.** 저장·exit 2 는 preview 에서 재현되지 않는다(preview 는 그 앞에서
-//    exit 0 으로 나간다). 그래서 카톡 경로가 실제로 열린다 — spawn env 에 카카오 키를 **빈 값**으로
+//    exit 0 으로 나간다). 그래서 텔레그램 경로가 실제로 열린다 — spawn env 에 텔레그램 자격을 **빈 값**으로
 //    주고(미설정 → 네트워크 0), 임시 루트에 `strategies.json` 을 함께 깔아
-//    `loadStrategies()` 실패 카톡까지 막는다.
+//    `loadStrategies()` 실패 알림까지 막는다.
 // ===========================================================================
 
 console.log('\n후보 F — 무감시 포지션 TTL (G-F1~G-F6)')
@@ -10645,7 +10645,7 @@ check('G-F7 순서 의존 — rollover 4분기가 먼저 무장시키면 예약�
 // **결과 분류**(exit 2 = 성공 / exit 1 + 이미 재배치 = 실패 아님) · **드리프트**.
 //
 // ⓑ **실제 spawn 을 하지 않는다** — 단계 실행기를 주입한다. 실측 단계는 최대 35분이다.
-// ⓒ **카톡은 `_setTelegramNotifierForTest` 로 가로챈다** — 안 하면 게이트가 실제 카톡을 쏜다.
+// ⓒ **알림은 `_setTelegramNotifierForTest` 로 가로챈다** — 안 하면 게이트가 실제 알림을 쏜다.
 console.log('\n장후 정산 자동화 (Y-5 · 창 / 데몬 공존 / 모드 짝 / 하루1회 / force0 / 직렬 / 분류)')
 
 const guiPostmarketJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'postmarket.js')
@@ -10727,14 +10727,14 @@ const y5MakeRunner = ({ settleCode = 0, coreCode = 0, rolloverRes = { ok: true, 
   }
 }
 
-/** 루트·실행기·카톡 주입을 한 번에 걸고 반드시 되돌린다. */
+/** 루트·실행기·알림 주입을 한 번에 걸고 반드시 되돌린다. */
 const y5with = async (opts, fn) => {
   const roots = y5MakeRoot(opts)
   const { calls, runner } = y5MakeRunner(opts)
   const kakao = []
   postmarketMod._setStepRunnerForTest(runner)
   // 미실행 알림 래치는 모듈 수명(날짜 키)이다 — 초기화하지 않으면 같은 날짜를 쓰는 뒤
-  // 케이스가 "카톡 0건" 으로 뒤집힌다(테스트끼리 상태가 샌다).
+  // 케이스가 "알림 0건" 으로 뒤집힌다(테스트끼리 상태가 샌다).
   postmarketMod._resetMissedLatchForTest()
   y5daemonControl._setTelegramNotifierForTest(async (m) => { kakao.push(m) })
   try {
@@ -10786,11 +10786,11 @@ await check('G-Y5b 데몬 생존 시 실행 0 — 단계 0회 · 마커 미생�
     assert.equal(r, 'waiting', `데몬 생존 시 대기여야 한다 (실제: ${r})`)
     assert.equal(calls.length, 0, `데몬 가동 중에 단계가 돌았다: ${calls.length}건`)
     assert.equal(y5Marker(roots), null, '마커가 생성됐다 — 오늘 슬롯이 소비되면 데몬 종료 후 자동 실행이 사라진다')
-    assert.equal(kakao.length, 0, `대기는 조용하다 — 카톡 ${kakao.length}건`)
+    assert.equal(kakao.length, 0, `대기는 조용하다 — 알림 ${kakao.length}건`)
   })
 })
 
-await check('G-Y5c 모드 추측 금지 — 하트비트 부재면 실행 0 · 22:00 뒤 카톡 1건 + 마커 전부 skipped', async () => {
+await check('G-Y5c 모드 추측 금지 — 하트비트 부재면 실행 0 · 22:00 뒤 알림 1건 + 마커 전부 skipped', async () => {
   const iso = '2026-08-07T16:00:00+09:00'
   await y5with({ nowIso: iso, heartbeat: null }, async ({ roots, calls, kakao }) => {
     const r = await y5Tick(roots, iso)
@@ -10803,7 +10803,7 @@ await check('G-Y5c 모드 추측 금지 — 하트비트 부재면 실행 0 · 2
     const r2 = await y5Tick(roots, late)
     assert.equal(r2, 'missed', `마감 뒤에는 미실행을 알려야 한다 (실제: ${r2}) — 조용한 누락이 최대 위험이다`)
     assert.equal(calls.length, 0, `마감 뒤에 단계가 돌았다: ${calls.length}건`)
-    assert.equal(kakao.length, 1, `미실행 카톡은 정확히 1건 (실제: ${kakao.length})`)
+    assert.equal(kakao.length, 1, `미실행 알림은 정확히 1건 (실제: ${kakao.length})`)
     assert.match(kakao[0], /미실행/, `문구에 미실행이 없다: ${kakao[0]}`)
     assert.match(kakao[0], /기동 이력/, `사유가 실려야 한다: ${kakao[0]}`)
     const m = y5Marker(roots)
@@ -10816,7 +10816,7 @@ await check('G-Y5d 패스 1일 1회 — 같은 날 3회 tick 에 1세트 · 마�
   const iso = '2026-08-07T16:00:00+09:00'
   await y5with({ nowIso: iso }, async ({ roots, calls }) => {
     for (let i = 0; i < 3; i += 1) await y5Tick(roots, iso)
-    assert.equal(calls.length, 3, `같은 날 3회 tick 에 1세트(3단계)만 돌아야 한다 — 실제 ${calls.length}건 (KIS ~180회 재소비 + 카톡 중복)`)
+    assert.equal(calls.length, 3, `같은 날 3회 tick 에 1세트(3단계)만 돌아야 한다 — 실제 ${calls.length}건 (KIS ~180회 재소비 + 알림 중복)`)
     // 날짜가 바뀌면 자동 해제된다(마커의 소비 판정은 `date` 하나다).
     const f = join(roots.data, 'state', 'postmarket-run.json')
     const m = JSON.parse(readFileSync(f, 'utf8'))
@@ -10905,8 +10905,8 @@ await check('G-Y5h 실패가 뒤를 막지 않는다 + 결과 분류 4종 — fa
   await y5with({ nowIso: iso, coreCode: null }, async ({ roots, kakao }) => {
     await y5Tick(roots, iso)
     assert.equal(y5Marker(roots)?.steps.core, 'failed', `타임아웃이 실패로 잡히지 않았다: ${JSON.stringify(y5Marker(roots)?.steps)}`)
-    // 카톡은 패스당 1건이다(⛔ 단계마다 보내지 마라).
-    assert.equal(kakao.length, 1, `요약 카톡이 ${kakao.length}건이다 — 하루 1건이 이 패스의 계약이다`)
+    // 알림은 패스당 1건이다(⛔ 단계마다 보내지 마라).
+    assert.equal(kakao.length, 1, `요약 알림이 ${kakao.length}건이다 — 하루 1건이 이 패스의 계약이다`)
     assert.match(kakao[0], /일부 실패/, `실패가 요약에 드러나야 한다: ${kakao[0]}`)
   })
 })
@@ -10972,7 +10972,7 @@ await check('G-Y5j 미실행 알림은 하루 1건 — 마커 쓰기가 실패�
     assert.equal(
       kakao.length,
       1,
-      `미실행 카톡이 ${kakao.length}건이다 — 래치가 없으면 22:00~24:00 동안 약 360건이 나간다`,
+      `미실행 알림이 ${kakao.length}건이다 — 래치가 없으면 22:00~24:00 동안 약 360건이 나간다`,
     )
     assert.equal(calls.length, 0, `미실행 분기에서 단계가 돌았다: ${calls.length}건`)
   })
@@ -11414,7 +11414,7 @@ const agStripComments = (src) =>
 const agPremarketCode = agStripComments(agPremarketSrc)
 const agScreenCode = agStripComments(agScreenSrc)
 
-/** 자격증명을 비워 둔다 — 게이트가 실제 카톡·KIS 를 부르면 안 된다(2026-08-25 실측 사고). */
+/** 자격증명을 비워 둔다 — 게이트가 실제 알림·KIS 를 부르면 안 된다(2026-08-25 실측 사고). */
 const agEnv = (root) => ({
   ...process.env,
   STOCK_ROOT: root,
@@ -12207,7 +12207,7 @@ check('G-AG17 스테이지 매핑·인자 배선 — 08:30→1 · 09:03→2 · �
 })
 
 // ---------------------------------------------------------------------------
-// 후보 AG T3b — 자동 경로 `blocked` 카톡 1건 + 트리거 추출 (G-AG18)
+// 후보 AG T3b — 자동 경로 `blocked` 알림 1건 + 트리거 추출 (G-AG18)
 //
 // 잠그는 것: **조용한 유실의 부재**다. `AUTO_TRIGGER_ENABLED` 를 켜는 날 자동 트리거가
 // `blocked` 로 끝나면 콘솔 로그뿐이라 아무도 모른다 — 사용자는 *"오늘 계획이 없다"* 를
@@ -12217,7 +12217,7 @@ check('G-AG17 스테이지 매핑·인자 배선 — 08:30→1 · 09:03→2 · �
 //    주입한 mock 하나로 `premarket.ts` 의 발송을 가로챈다. 사본이면 가로채지지 않아
 //    `calls.length === 0` 으로 **빨개진다**(소스 grep 보다 강하다).
 // ---------------------------------------------------------------------------
-console.log('\n후보 AG T3b — 자동 경로 blocked 카톡 (G-AG18)')
+console.log('\n후보 AG T3b — 자동 경로 blocked 알림 (G-AG18)')
 
 const ag3bPremarketJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'premarket.js')
 const ag3bDaemonJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'daemonControl.js')
@@ -12286,12 +12286,12 @@ check('G-AG18 ⓪ 픽스처 날짜가 전부 거래일이다 (아니면 아래�
   }
 })
 
-await check('G-AG18 ⓐ 자동 경로 blocked → 카톡 정확히 1건 · 사유 + 신규진입0 + 보유감시 · 기동약속/정지지시 0건 (§2.5-8·§2.6)', async () => {
+await check('G-AG18 ⓐ 자동 경로 blocked → 알림 정확히 1건 · 사유 + 신규진입0 + 보유감시 · 기동약속/정지지시 0건 (§2.5-8·§2.6)', async () => {
   await ag3bWith({ daemonAlive: true }, async (roots, calls) => {
     const r = await ag3bAt('2026-08-10T09:03:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
     assert.equal(r, 'blocked', `데몬 가동 중 09:03 슬롯이 blocked 가 아니다: ${r}`)
-    assert.equal(calls.length, 1, `blocked 카톡이 ${calls.length}건이다 — 1건이어야 한다(조용한 유실 금지)`)
+    assert.equal(calls.length, 1, `blocked 알림이 ${calls.length}건이다 — 1건이어야 한다(조용한 유실 금지)`)
     const m = calls[0]
     // ⓐ-1 사유: 게이트 코드에서 온 문장이 실려야 한다(무엇이 막았는지 모르면 알림이 무의미하다).
     assert.match(m, /사유: 데몬이 가동 중입니다/, `사유가 실리지 않았다:\n${m}`)
@@ -12299,7 +12299,7 @@ await check('G-AG18 ⓐ 자동 경로 blocked → 카톡 정확히 1건 · 사�
     // ⓐ-2 그날의 결과 두 축 — 하나라도 빠지면 사용자가 "감시까지 멈췄나" 로 오해한다.
     assert.match(m, /신규 진입은 0건/, `신규 진입 0 축이 없다:\n${m}`)
     assert.match(m, /보유 종목의 손절 감시/, `보유 감시 축이 없다:\n${m}`)
-    // ⓐ-3 기동 약속·정지 지시·대기 지시 금지. T3 리뷰가 자동 START 상한 카톡에서 차단한
+    // ⓐ-3 기동 약속·정지 지시·대기 지시 금지. T3 리뷰가 자동 START 상한 알림에서 차단한
     //      유형이고, 게이트 문구를 그대로 실으면(`DAEMON` = "정지 후 … 실행하십시오")
     //      알림이 사용자를 **무감시 공백으로 안내한다**.
     assert.doesNotMatch(m, /기동|정지|중지|멈추|기다|STOP/, `기동 약속·정지/대기 지시가 실렸다:\n${m}`)
@@ -12307,20 +12307,20 @@ await check('G-AG18 ⓐ 자동 경로 blocked → 카톡 정확히 1건 · 사�
   })
 })
 
-await check('G-AG18 ⓑ skip·미발화는 카톡 0건 — 계획이 이미 있는 것은 정상이다 (§2.5-8)', async () => {
+await check('G-AG18 ⓑ skip·미발화는 알림 0건 — 계획이 이미 있는 것은 정상이다 (§2.5-8)', async () => {
   // ⓑ-1 오늘 산출물이 이미 있다 → 'already-done' · **발송 대상이 아니다**.
   await ag3bWith({ plan: '2026-08-11' }, async (roots, calls) => {
     const r = await ag3bAt('2026-08-11T09:03:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
     assert.equal(r, 'already-done', `계획이 있는데 ${r} 다 — skip 판정이 깨졌다`)
-    assert.equal(calls.length, 0, `skip 에 카톡이 ${calls.length}건 나갔다 — 정상 상태에 알림을 쏘면 진짜 경보가 죽는다`)
+    assert.equal(calls.length, 0, `skip 에 알림이 ${calls.length}건 나갔다 — 정상 상태에 알림을 쏘면 진짜 경보가 죽는다`)
   })
   // ⓑ-2 슬롯 시각이 아니다 → 'skipped' · 0건(소급 실행 없음).
   await ag3bWith({}, async (roots, calls) => {
     const r = await ag3bAt('2026-08-12T09:04:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
     assert.equal(r, 'skipped', `슬롯 시각이 아닌데 ${r} 다`)
-    assert.equal(calls.length, 0, `미발화에 카톡이 ${calls.length}건 나갔다`)
+    assert.equal(calls.length, 0, `미발화에 알림이 ${calls.length}건 나갔다`)
   })
 })
 
@@ -12330,7 +12330,7 @@ await check('G-AG18 ⓒ AUTO_TRIGGER_ENABLED=false 면 애초에 발화하지 �
     const off = await ag3bAt('2026-08-13T09:03:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal))
     assert.equal(off, 'disabled', `플래그가 꺼졌는데 ${off} 다 — T6 없이 무인 실행이 열렸다`)
-    assert.equal(calls.length, 0, '비활성 경로에서 카톡이 나갔다')
+    assert.equal(calls.length, 0, '비활성 경로에서 알림이 나갔다')
     // ★ **슬롯 미소비를 값으로 잰다.** 위 호출이 `dueTrigger` 뒤에서 걸렀다면 `lastFired` 가
     //   이미 찍혀 아래가 'skipped' 로 접힌다 — 그러면 이 단언이 빨개진다.
     const on = await ag3bAt('2026-08-13T09:03:00+09:00', () =>
@@ -12345,15 +12345,15 @@ await check('G-AG18 ⓒ AUTO_TRIGGER_ENABLED=false 면 애초에 발화하지 �
     'AUTO_TRIGGER_ENABLED 가 false 가 아니다 — 활성화는 T6 의 별도 커밋이다')
 })
 
-await check('G-AG18 ⓓ blocked 이외에는 카톡 0건 — 실패 카톡의 소유자는 premarket.mjs 다 (§2.6)', async () => {
+await check('G-AG18 ⓓ blocked 이외에는 알림 0건 — 실패 알림의 소유자는 premarket.mjs 다 (§2.6)', async () => {
   // 게이트는 통과하고(데몬 없음·계획 없음·거래일 08:30) spawn 이 즉시 실패하는 픽스처다.
   // repo 가 빈 임시 디렉터리라 `scripts/premarket.mjs`·`.env` 가 없어 자식이 곧장 죽는다 —
-  // **KIS 도 카톡도 타지 않는다.**
+  // **KIS 도 알림도 타지 않는다.**
   await ag3bWith({}, async (roots, calls) => {
     const r = await ag3bAt('2026-08-14T08:30:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
     assert.equal(r, 'failed', `게이트 통과 후 spawn 실패가 ${r} 로 접혔다 — 픽스처가 게이트에 걸렸나`)
-    assert.equal(calls.length, 0, `failed 에 GUI 가 카톡을 ${calls.length}건 냈다 — 실패 알림은 스크립트가 소유한다(2건이 된다)`)
+    assert.equal(calls.length, 0, `failed 에 GUI 가 알림을 ${calls.length}건 냈다 — 실패 알림은 스크립트가 소유한다(2건이 된다)`)
   })
 })
 
@@ -12381,9 +12381,9 @@ check('G-AG18 ⓔ 발송 훅은 사본이 아니고, 데몬 제어로 번지지 
       `premarket.ts 에 ${name} 이 있다 — 브리핑이 데몬을 켜거나 끈다(§2.5-7 ⛔)`,
     )
   }
-  // ⓔ-2 카톡 스택을 직접 띄우지 않는다(사본 0건). 문구·마스킹·타임아웃이 두 벌이 되면 갈라진다.
+  // ⓔ-2 알림 스택을 직접 띄우지 않는다(사본 0건). 문구·마스킹·타임아웃이 두 벌이 되면 갈라진다.
   assert.equal((agPremarketTsCode.match(/kakao/gi) ?? []).length, 0,
-    'premarket.ts 가 카톡 스크립트를 직접 spawn 한다 — 발송 훅 사본 금지(§2.5-8)')
+    'premarket.ts 가 알림 스크립트를 직접 spawn 한다 — 발송 훅 사본 금지(§2.5-8)')
   // ⓔ-3 자동 트리거는 타이머 하나이고 본문은 추출된 함수다(클로저면 게이트가 값을 못 잰다).
   assert.match(agPremarketTsCode, /setInterval\(\(\) => void tickPremarketTrigger\(roots, cal\), TRIGGER_POLL_MS\)/,
     '타이머가 tickPremarketTrigger 를 부르지 않는다 — 판정이 다시 클로저로 들어갔다')
@@ -12400,11 +12400,11 @@ check('G-AG18 ⓔ 발송 훅은 사본이 아니고, 데몬 제어로 번지지 
   // 발송 **인자**만 잘라 잰다 — 함수 전체를 재면 콘솔 로그의 `r.reason` 에 걸려 빨개진다
   //   (그 로그는 T3 거동이고 사용자에게 가지 않는다). 경계는 **진짜 줄바꿈**이다.
   const sendAt = body.indexOf('sendAutoStartNotification(')
-  assert.ok(sendAt > 0, 'tickPremarketTrigger 가 카톡을 보내지 않는다 — blocked 가 조용히 유실된다(§2.5-8)')
+  assert.ok(sendAt > 0, 'tickPremarketTrigger 가 알림을 보내지 않는다 — blocked 가 조용히 유실된다(§2.5-8)')
   const sendEnd = body.indexOf('\n    )', sendAt)
   assert.ok(sendEnd > sendAt, '발송 호출의 끝을 찾지 못했다 — 단언이 함수 전체를 재고 있다')
   assert.doesNotMatch(body.slice(sendAt, sendEnd), /r\.reason/,
-    '카톡 본문이 게이트 reason 을 싣는다 — DAEMON 사유는 "정지 후 … 실행하십시오" 로 끝난다(무감시 공백 안내)')
+    '알림 본문이 게이트 reason 을 싣는다 — DAEMON 사유는 "정지 후 … 실행하십시오" 로 끝난다(무감시 공백 안내)')
 })
 
 
@@ -12636,7 +12636,7 @@ check('G-AG19 ⓖ 상태가 사실을 말한다 — 실행 중은 차단이 아�
   )
 })
 // ---------------------------------------------------------------------------
-// 후보 AK / TG1 — 알림 채널 전면 대체 (카카오톡 → 텔레그램 봇)
+// 후보 AK / TG1 — 알림 채널 전면 대체 (텔레그램 → 텔레그램 봇)
 //
 // 🚨 이 채널의 위험 축은 카카오와 다르다: **봇 토큰이 URL 경로에 있다**
 //    (`https://api.telegram.org/bot<TOKEN>/sendMessage`). 카카오는 헤더였다.

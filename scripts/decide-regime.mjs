@@ -160,7 +160,7 @@ export function decideRegime(indicators, prevRegime = null, { band = BAND_PCT } 
 
   // confidence = **검사한 전체 조건 중 만족한 비율**(두 지수 평균). 채택되지 않은 국면의
   // 조건까지 분모에 들어가므로 1에 가까워지지 않는다 — "확신도"가 아니라 지표 간 일치도의
-  // 거친 관측값이다. 카톡·거래기록에 실리니 이 정의를 알고 읽어야 한다.
+  // 거친 관측값이다. 알림·거래기록에 실리니 이 정의를 알고 읽어야 한다.
   // **파라미터 조정 입력으로 쓰지 않는다**(조정 규칙을 만드는 순간 근거 없는 숫자가 생긴다).
   const confidence = Number(
     (INDICES.reduce((s, k) => s + per[k].met / per[k].total, 0) / INDICES.length).toFixed(2),

@@ -79,7 +79,7 @@ if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candid
 
 // ④ §8.2 — `strategyKey` FK 검증용. **로드 실패는 fail-closed** 다: strategies 없이 계획을
 // 통과시키면 어떤 전략으로 진입하는지 아무도 모르는 채로 장이 열린다(배정 자체가 성립하지
-// 않아 진입 0건이 되는데, 사용자는 "계획 확정" 카톡을 이미 받은 뒤다).
+// 않아 진입 0건이 되는데, 사용자는 "계획 확정" 알림을 이미 받은 뒤다).
 const strategies = loadStrategies()
 if (!strategies) {
   push('root', 'strategies 로드 실패 · 계획 검증 불가 (state/strategies.json 확인 필요)')

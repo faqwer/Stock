@@ -89,7 +89,7 @@ function kstTimeOf(ts) {
 // 집계마다 따로 걸면 한 곳을 빠뜨렸을 때 실현손익%는 실거래인데 체결 테이블에는
 // 드라이런이 남는 식으로 화면이 서로 모순된다.
 // 식은 daemon.restoreRealizedToday(daemon.mjs:694)와 동일하게 맞춘다 — 두 집계가
-// 다른 값을 내면 카톡·데몬 로그와 대시보드가 어긋난다.
+// 다른 값을 내면 알림·데몬 로그와 대시보드가 어긋난다.
 const todaysDated = trades.filter((t) => t.ts && kstDateOf(t.ts) === targetDate)
 const todaysTrades = todaysDated.filter((t) => !!t.dryRun === DRY_RUN)
 // 모드가 안 맞아 버린 건수. 0이 아닌데 집계가 비면 "매매가 없던 날"이 아니라 "플래그를
@@ -99,7 +99,7 @@ const excludedByMode = todaysDated.length - todaysTrades.length
 
 // ---------- 실현손익 집계 ----------
 // FILL_CONFIRMED.realizedPnl(executor.applyPendingFill이 기록)을 진실 원천으로 삼는다.
-// 데몬의 daemon.restoreRealizedToday와 동일한 원천 — 대시보드와 카톡·데몬 로그가
+// 데몬의 daemon.restoreRealizedToday와 동일한 원천 — 대시보드와 알림·데몬 로그가
 // 어긋나지 않게 한다. BUY 트레이드 재계산 방식(옛 근사치)은 부분체결·평단 갱신·취소가
 // 얽힌 경로에서 데몬 계산값과 어긋난다.
 //
@@ -108,7 +108,7 @@ const excludedByMode = todaysDated.length - todaysTrades.length
 
 function estimateRealized() {
   let realizedTotal = 0
-  let realizedBase = 0 // 취득원가 합(SELL 체결 기준). 카톡 장후요약의 계좌자산 분모와는 다르다 — 표기 시 유의.
+  let realizedBase = 0 // 취득원가 합(SELL 체결 기준). 알림 장후요약의 계좌자산 분모와는 다르다 — 표기 시 유의.
   let unpricedSellCount = 0
   let sellFillCount = 0
   for (const t of todaysTrades) {
@@ -212,7 +212,7 @@ const snapshot = {
     positionsCount: pos.positionsCount,
     totalUnrealizedPct: pos.totalUnrealizedPct,
     // todayRealizedPnlPct의 분모는 취득원가 합(realizedBase)이다.
-    // 카톡 장후요약(eodSummary)의 분모는 계좌 전체(baseEquityKRW) 기준이라 두 지표의
+    // 알림 장후요약(eodSummary)의 분모는 계좌 전체(baseEquityKRW) 기준이라 두 지표의
     // 절대값 크기가 다를 수 있다. 데몬 로그의 실현손익(원)은 realizedPnlKRW와 정확히 일치.
     todayRealizedPnlPct: realized.realizedPnlPct,
     todayRealizedPnlKRW: realized.realizedPnlKRW,

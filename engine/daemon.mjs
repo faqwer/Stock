@@ -92,7 +92,7 @@ const POLL_WATCH_SEC = Number(process.env.POLL_WATCH_SEC ?? 60)
  * ★ **왜 필요한가.** 개별 호출은 전부 유계지만(fetch 13곳 타임아웃) **합계 예산이 없다.**
  *   `maybeHoldingPass` 가 관심 루프 안에서 후보마다 호출되고 시각을 매번 다시 읽으므로,
  *   보유 패스가 길어지면 다음 후보 앞에서 또 만기가 지나 **매 후보마다 보유 패스가 발동한다.**
- *   전면 지연(quote 5초 타임아웃) 시 tick 1회가 약 370초 — GUI 카톡(180초)·클라우드
+ *   전면 지연(quote 5초 타임아웃) 시 tick 1회가 약 370초 — GUI 알림(180초)·클라우드
  *   v7(300초) 임계를 **정상 동작 중에 넘긴다.** 오경보가 반복되면 진짜 경보가 무시된다.
  *
  * ★ **자르는 대상이 진입 탐색인 이유.** 보유 감시·체결 조회·일일손실 청산은 반쪽에서 자르면
@@ -101,7 +101,7 @@ const POLL_WATCH_SEC = Number(process.env.POLL_WATCH_SEC ?? 60)
  *   데몬이 죽으면 손절 감시가 0 이 되고 재기동 경로가 없다(GUI 자동 START 는 08:50 1회뿐).
  *
  * ★ **기본 120초의 근거.** 예산 검사가 후보 처리 **전**이라 통과 직후 최대 (보유 패스 31초 +
- *   quote 6.25초) ≈ 37초가 더 간다. 120 + 37 ≈ 157초 < 180초(GUI 카톡 임계).
+ *   quote 6.25초) ≈ 37초가 더 간다. 120 + 37 ≈ 157초 < 180초(GUI 알림 임계).
  *
  * ★ **clamp 한다.** 상한이 없으면 한 줄로 이 방어가 무력화되고, 하한이 없으면 관심 루프가
  *   통째로 죽는다. `httpTimeoutMs` 와 같은 규약(범위 밖·비수치는 조용히 기본값)이지만
@@ -372,8 +372,8 @@ let lastWatchTick = 0
 let lastResolveTick = 0
 let cashCheckFailStreak = 0 // 주문가능현금 조회 연속 실패
 let entryFrozen = false // 신규 진입만 동결. 손절·익절 감시는 계속 돈다.
-const insufficientCashNotified = new Set() // 현금 부족 카톡은 종목당 하루 1회
-const invalidAmountNotified = new Set() // 주문금액 산출 실패 카톡도 종목당 하루 1회
+const insufficientCashNotified = new Set() // 현금 부족 알림은 종목당 하루 1회
+const invalidAmountNotified = new Set() // 주문금액 산출 실패 알림도 종목당 하루 1회
 
 // ---------- 매도 수량 원장 (E-6 §4.2) ----------
 //
@@ -382,8 +382,8 @@ const invalidAmountNotified = new Set() // 주문금액 산출 실패 카톡도 
 // "전 종목 보유 0" 이라 그날 매도가 전멸한다. 드라이런·조회 실패·예외는 전부 null 이다.
 // 파일·DB 에 쓰지 않는다(프로세스 메모리 전용 · 재기동하면 실측 스냅샷이 다시 심긴다).
 let heldQtyByTicker = null
-const sellClampNotified = new Set() // 매도 수량 하향 카톡은 종목당 하루 1회
-const noSellableQtyNotified = new Set() // 보유 0 차단 카톡도 종목당 하루 1회
+const sellClampNotified = new Set() // 매도 수량 하향 알림은 종목당 하루 1회
+const noSellableQtyNotified = new Set() // 보유 0 차단 알림도 종목당 하루 1회
 
 /**
  * 기동 잔고 스냅샷 → 원장. **`qty`(=hldg_qty)를 쓴다.**
@@ -467,7 +467,7 @@ function currentRegimeParams(regime) {
     // settings 로드 실패 · 매핑 실패 · 활성 전략 0 · DOWNTREND. 신규 진입 0 이 안전 방향이다.
     // **경보는 warnings 가 있을 때만** — warnings 가 비었다는 것은 §5.2 절차 1 반환(DOWNTREND ·
     // 국면 미판정)이고 그건 정상이고 장기 지속되는 상태다. 무조건 울리면 DOWNTREND 인 날마다
-    // 카톡 1건 + 하루 ~2,000줄 로그가 나가고 그 피로가 진짜 실패를 덮는다.
+    // 알림 1건 + 하루 ~2,000줄 로그가 나가고 그 피로가 진짜 실패를 덮는다.
     // ⚠️ 아래 fallback return 은 이 조건 밖이다 — 매매 동작은 warnings 유무와 무관하게 같다.
     if (r.warnings.length > 0) {
       const cause = r.warnings.join(' · ')
@@ -615,7 +615,7 @@ async function tick() {
       for (const t of r.unpricedSells) log(`[${t}] 체결가 불명 — 실현손익 집계 제외`)
       // 미확정 pending → orderId 회수 로그 (§③-3-c).
       for (const m of r.matchLog ?? []) log(`[${m.ticker}] 미확정 주문 매칭 성공 (orderId=${m.orderId})`)
-      // 미확정 → 정상 확정된 매도의 카톡. 원래 executeSellSignal 시점에 나갔어야 하는데
+      // 미확정 → 정상 확정된 매도의 알림. 원래 executeSellSignal 시점에 나갔어야 하는데
       // 미확정 경로에서는 그때 보내지 않았으므로 여기서 대신 낸다(§③-3-d). 예외가 다음 종목
       // 알림을 막지 않게 개별로 감싼다.
       for (const s of r.sellFillsToNotify ?? []) {
@@ -636,7 +636,7 @@ async function tick() {
             }),
           )
         } catch (e) {
-          log(`[${s.ticker}] 미확정→확정 매도 카톡 생성 실패: ${e.message}`)
+          log(`[${s.ticker}] 미확정→확정 매도 알림 생성 실패: ${e.message}`)
         }
       }
       // 미확정 상한 도달 (§③-4). 매수는 포지션 제거 · 매도는 pendingOrder 만 제거.
@@ -646,7 +646,7 @@ async function tick() {
         try {
           notifySafe(unconfirmedTimeoutMessage({ ...u, mode: MODE, ts: new Date() }))
         } catch (e) {
-          log(`[${u.ticker}] 미확정 상한 카톡 생성 실패: ${e.message}`)
+          log(`[${u.ticker}] 미확정 상한 알림 생성 실패: ${e.message}`)
         }
         log(
           `⚠️ [${u.ticker}] 주문 미확정 ${u.unconfirmedSec}초 — ${u.side === 'buy' ? '포지션 제거' : 'pendingOrder 해제 · 손절 감시 부활'}`,
@@ -774,7 +774,7 @@ async function tick() {
         // ★ **미확정 매수도 낙관적으로 포지션을 만든다** (WORK-2026-08-25-order-timeout §③-3-a).
         //   접수됐으면 다음 resolve 사이클에 매칭돼 avgPrice·strategy_key·rationale 근거가 그대로
         //   실현손익 산정에 쓰인다. 매칭 못 하고 180초를 넘으면 resolvePendingOrders 가 포지션을
-        //   제거하고 unconfirmedExpired 로 승격시켜 daemon 이 카톡을 낸다.
+        //   제거하고 unconfirmedExpired 로 승격시켜 daemon 이 알림을 낸다.
         const newPos = {
           ticker: c.ticker,
           name: c.name,
@@ -804,7 +804,7 @@ async function tick() {
           // 매도 판정 파라미터 원천은 아래 stopLoss/takeProfit/trailingStop 의 embedded 값이고
           // 매 tick 그것만 본다 — strategies[position.strategy_key] 로 조회하지 마라(이중 진실).
           strategy_key: c.strategyKey,
-          // 진입 근거(LLM 자연어). 카톡(:280)에만 나가던 값을 포지션에도 남겨
+          // 진입 근거(LLM 자연어). 알림(:280)에만 나가던 값을 포지션에도 남겨
           // settle-day → 스냅샷 → 대시보드 상세 뷰까지 흐르게 한다. 소급 적용은 없다.
           rationale: c.rationale ?? null,
           stopLoss: c.stopLoss,
@@ -821,10 +821,10 @@ async function tick() {
         savePositions(positionsData)
         markTrades()
         if (timedOut) {
-          // ★ 미확정 진입 — 접수 여부 불명. "매수 체결" 카톡은 오독을 부르므로 여기서 보내지
-          //   않는다. 매칭 성공 시에도 여기서는 알리지 않는다 — 미확정 매수의 확정 카톡은
+          // ★ 미확정 진입 — 접수 여부 불명. "매수 체결" 알림은 오독을 부르므로 여기서 보내지
+          //   않는다. 매칭 성공 시에도 여기서는 알리지 않는다 — 미확정 매수의 확정 알림은
           //   §③-3-d 의 매도 반환 규약과 대칭이지만 매수는 스펙 대상이 아니라 조용히 넘긴다
-          //   (§②-2: "카톡은 이 지점에서 보내지 않는다"). 사용자는 대시보드로 확인한다.
+          //   (§②-2: "알림은 이 지점에서 보내지 않는다"). 사용자는 대시보드로 확인한다.
           log(
             `[${c.ticker}] 진입 주문 타임아웃 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록`,
           )
@@ -953,7 +953,7 @@ async function maybeHoldingPass(positionsData, phase) {
       const sig = evaluateEodExit(p)
       if (sig) {
         const q0 = await fetchPriceSafe(p.ticker)
-        // 폴백이 avgPrice까지 내려가면 실현손익이 0으로 계산돼 카톡의 "+0원/+0.0%" 표기가
+        // 폴백이 avgPrice까지 내려가면 실현손익이 0으로 계산돼 알림의 "+0원/+0.0%" 표기가
         // 사용자에게 무손실 청산으로 오독된다. 판별을 여기서 계산해 알림 페이로드로 전달하고
         // templates가 표기를 대체하게 한다. (WORK-2026-07-29-kakao-unpriced-sell)
         // 0/음수 값은 priceIsSane 경로에서 별도로 걸러진다. 여기서는 순수 null 판별만 본다.
@@ -1051,7 +1051,7 @@ async function runDailyLossExit(positionsData, nowSec) {
     if (!dailyLossSettledLogged) {
       dailyLossSettledLogged = true
       const note = givenUp.size ? ` (재시도 포기 ${givenUp.size}건 포함)` : ''
-      log(`일일손실 청산 완료 — 보유 잔량 0${note}`) // 개별 매도 카톡이 이미 나갔으므로 알림 없음
+      log(`일일손실 청산 완료 — 보유 잔량 0${note}`) // 개별 매도 알림이 이미 나갔으므로 추가 알림 없음
     }
     return sent
   }
@@ -1073,7 +1073,7 @@ async function runDailyLossExit(positionsData, nowSec) {
   return sent
 }
 
-/** 현금 게이트에 막힌 진입 처리. 포지션·카톡·positions.json 어느 것도 건드리지 않는다. */
+/** 현금 게이트에 막힌 진입 처리. 포지션·알림·positions.json 어느 것도 건드리지 않는다. */
 function handleEntrySkip(candidate, result) {
   // 계획·시그널 결함(수량/가격 이상). API는 멀쩡하므로 조회 실패 스트릭을 건드리지 않는다.
   // 다만 로그만 남기면 60초마다 영원히 조용히 반복되므로 종목당 1회는 알린다.
@@ -1090,7 +1090,7 @@ function handleEntrySkip(candidate, result) {
   }
 
   // 미수 상태 (E-6 §5.2). **계좌 단위 사건**이라 종목 Set 이 아니라 entryFrozen 하나로 막는다 —
-  // 그 tick 이후 진입 루프가 623·662 행에서 아예 진입 판정에 도달하지 않아 카톡도 1건으로 수렴한다.
+  // 그 tick 이후 진입 루프가 623·662 행에서 아예 진입 판정에 도달하지 않아 알림도 1건으로 수렴한다.
   // **해제는 데몬 재기동뿐이다** — ord_psbl_cash 가 양수로 돌아온 것이 반대매매 결과일 수 있다.
   if (result.reason === 'MARGIN_DEBT') {
     const { orderableCash } = result.detail ?? {}
@@ -1114,7 +1114,7 @@ function handleEntrySkip(candidate, result) {
     const { needed, orderableCash } = result.detail ?? {}
     cashCheckFailStreak = 0 // 조회가 성공했다는 증거 — 흩어진 실패로 동결되지 않게 리셋
     log(`[${candidate.ticker}] 현금 부족 — 진입 스킵 (필요 ${needed}원 / 주문가능 ${orderableCash}원)`)
-    // 60초마다 재판정되므로 카톡은 종목당 하루 1회로 억제한다.
+    // 60초마다 재판정되므로 알림은 종목당 하루 1회로 억제한다.
     if (!insufficientCashNotified.has(candidate.ticker)) {
       insufficientCashNotified.add(candidate.ticker)
       notifySafe(
@@ -1172,7 +1172,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
     //   `hasPendingOrder` 가드가 다음 손절 판정을 스킵하므로 매도가 실제로 접수되지 않았다면
     //   180초 뒤 resolvePendingOrders 가 pendingOrder 를 제거해 손절 감시가 부활한다.
     sellFailStreak.delete(sig.ticker)
-    // **실제로 나간 수량**이다(하향됐을 수 있다). 로그·카톡·실현손익이 전부 이 값을 쓴다 —
+    // **실제로 나간 수량**이다(하향됐을 수 있다). 로그·알림·실현손익이 전부 이 값을 쓴다 —
     // sig.qty 를 그대로 쓰면 사용자가 팔리지 않은 수량을 팔린 것으로 읽는다.
     const sentQty = pending.qty
     if (result.clampedFrom) {
@@ -1191,9 +1191,9 @@ async function executeSellSignal(sig, positionsData, ctx) {
     positionsData.positions = attachPending(positionsData.positions, sig.ticker, pending)
     markTrades() // executeSignal이 trades.jsonl에 주문 레코드를 append했다
     if (timedOut) {
-      // 매도 미확정 — 접수 여부 불명. 매도 체결 카톡은 §③-3-d 규약에 따라 미확정에서 매칭돼
+      // 매도 미확정 — 접수 여부 불명. 매도 체결 알림은 §③-3-d 규약에 따라 미확정에서 매칭돼
       // 정상 확정된 시점(=resolvePendingOrders 반환의 sellFillsToNotify) 에 daemon 이 낸다.
-      // 여기서 "매도 체결" 카톡을 보내면 미체결 상태에 카톡이 나가 오독된다.
+      // 여기서 "매도 체결" 알림을 보내면 미체결 상태에 알림이 나가 오독된다.
       log(
         `[${sig.ticker}] 매도 주문 타임아웃 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})`,
       )
@@ -1271,7 +1271,7 @@ async function cancelStalePendings(positionsData) {
     // ★ **`orgNo` 없이 취소를 부를 수 없다** (WORK-2026-08-25-order-timeout §③-3-c 한계 · §⑨-2).
     //   미확정 pending 이 매칭으로 회수될 때 `orderId` 는 KIS 체결 조회에서 얻지만 `orgNo` 는
     //   응답 필드에 없어 null 로 남는다. 취소를 시도해도 order.mjs 가 assert 로 던진다.
-    //   시도 자체를 스킵하고 카톡으로 승격시켜 사용자가 HTS 로 수동 취소하게 한다.
+    //   시도 자체를 스킵하고 알림으로 승격시켜 사용자가 HTS 로 수동 취소하게 한다.
     if (!po.orgNo) {
       if (!pendingCancelAlerted.has(p.ticker)) {
         pendingCancelAlerted.add(p.ticker)
@@ -1424,7 +1424,7 @@ async function reconcileWithBroker(filePositions) {
       log(`잔고 대조 정상 — 불일치 0건 (대조 대상 ${r.comparedCount}건 / 잔고 보유 ${broker.length}건${excl})`)
       return
     }
-    // 로그는 절단 없이 전 종목을 남긴다. 유형당 5종목 상한은 카톡에만 걸린다.
+    // 로그는 절단 없이 전 종목을 남긴다. 유형당 5종목 상한은 알림에만 걸린다.
     log(`🚨 잔고 대조 불일치 ${total}건${excl} — 자동 보정하지 않는다(손절선 미상). 감시는 파일 기준으로 계속된다.`)
     for (const p of r.untracked) {
       log(`  [미추적 실보유] ${p.name ?? ''}(${p.ticker}) 잔고 ${p.qty}주 평단 ${p.avgPrice ?? '불명'} — 손절·익절·청산 어느 경로에도 없다`)
@@ -1570,7 +1570,7 @@ function findName(positionsData, ticker) {
   return positionsData.positions.find((p) => p.ticker === ticker)?.name
 }
 
-/** eodExit 하위 사유별 카톡 라벨 (스펙 §1.4). 미지정 코드는 기본 EOD 라벨을 쓴다. */
+/** eodExit 하위 사유별 알림 라벨 (스펙 §1.4). 미지정 코드는 기본 EOD 라벨을 쓴다. */
 export function eodExitLabel(reason) {
   if (reason === 'STOP_BELOW_CLOSE') return '🔴 장전 손절선 하회 청산'
   if (reason === 'STALE_POSITION') return '🔴 보유 장기화 청산'
@@ -1749,7 +1749,7 @@ async function main() {
       log,
       notify: notifySafe,
       onStop: () => {
-        // 두 번째 호출은 no-op(멱등). 같은 폴에 STOP 2건이 들어와도 카톡·로그가 한 번만 나간다.
+        // 두 번째 호출은 no-op(멱등). 같은 폴에 STOP 2건이 들어와도 알림·로그가 한 번만 나간다.
         if (shutdownRequested) return
         shutdownRequested = true
         log('🛑 원격 STOP 수신 · 현재 tick 마감 후 종료')
@@ -1762,7 +1762,7 @@ async function main() {
         // acquireLock 의 process.on('exit') 이 대신 처리한다.
         setTimeout(() => {
           log(`🚨 원격 STOP 후 ${SHUTDOWN_DEADLINE_SEC}초 초과 — 강제 종료`)
-          // 카톡 전송을 기다리지 않는다 — hang 자체가 원인일 수 있다. best-effort.
+          // 텔레그램 전송을 기다리지 않는다 — hang 자체가 원인일 수 있다. best-effort.
           notifySafe(
             `🚨 원격 STOP 후 ${SHUTDOWN_DEADLINE_SEC}초 안에 tick 이 끝나지 않아 강제 종료합니다.`,
           )

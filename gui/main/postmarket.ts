@@ -174,7 +174,7 @@ export function classifyRollover(res: RolloverResponse, alreadyRolled: boolean):
 }
 
 // ---------------------------------------------------------------------------
-// 카톡 요약 (§4.5) — 하루 1건
+// 텔레그램 요약 (§4.5) — 하루 1건
 // ---------------------------------------------------------------------------
 const STEP_KO: Record<StepResult, string> = {
   ok: '완료',
@@ -267,11 +267,11 @@ export interface PostmarketResponse {
 let running = false
 
 /**
- * 오늘 미실행 카톡을 이미 보낸 KST 날짜. **래치가 곧 중복 방지다**
+ * 오늘 미실행 알림을 이미 보낸 KST 날짜. **래치가 곧 중복 방지다**
  * (`daemonControl.ts::hangAlerted` 와 같은 상태 기계 · 후보 Y-5 리뷰 차단).
  *
  * ★ 마커 쓰기가 실패하면 마커는 계속 부재이고 20초 폴링이 같은 분기로 다시 들어온다 —
- *   래치가 없으면 22:00~24:00 동안 **요약 카톡이 약 360건** 나간다(불변식 10 위반).
+ *   래치가 없으면 22:00~24:00 동안 **요약 알림이 약 360건** 나간다(불변식 10 위반).
  *   날짜가 바뀌면 자동으로 풀린다.
  */
 let missedNotifiedDate: string | null = null
@@ -387,7 +387,7 @@ export async function runPostmarketPass(
       const lastLine = res.output?.filter((l) => l.trim() !== '').slice(-1)[0]
       if (marker.steps.rollover === 'already') {
         // ⛔ 스크립트의 stderr 를 그대로 싣지 마라 — 그 끝줄이 강제 재실행 안내라서, 정상 상황을
-        //   알리는 카톡이 사용자를 강제 재실행으로 떠민다(불변식 1 이 막는 바로 그 행동이다).
+        //   알리는 메시지가 사용자를 강제 재실행으로 떠민다(불변식 1 이 막는 바로 그 행동이다).
         rolloverNote = '오늘 이미 재배치됐습니다 — 다시 돌리지 않았습니다(정상)'
       } else if (marker.steps.rollover !== 'ok') {
         rolloverNote = res.reason ?? lastLine ?? null
@@ -451,7 +451,7 @@ export type PostmarketTick = 'skipped' | 'waiting' | 'missed' | 'done' | 'blocke
  * 20초 폴링 1회 판정 + 실행. **전부 참일 때만** 패스가 돈다.
  *
  *   1) 거래일             → 아니면 조용히 스킵
- *   2) 15:50 ≤ 지금 < 22:00 → 이르면 조용히 스킵 / 22:00 이후면 `missed`(카톡 1건 + 마커)
+ *   2) 15:50 ≤ 지금 < 22:00 → 이르면 조용히 스킵 / 22:00 이후면 `missed`(알림 1건 + 마커)
  *   3) 오늘 마커 미소비    → 소비됐으면 조용히 스킵
  *   4) 동시 실행 아님      → 조용히 스킵
  *   5) 데몬 부재          → 살아 있으면 **대기**(STOP 시키지 않는다). 22:00 이 알아서 마감한다

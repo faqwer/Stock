@@ -6,8 +6,8 @@
  *
  * 워크플로우 A를 순차 실행한다. **두 스테이지로 나뉜다:**
  *   1단계(08:30)  market-indicators → decide-regime → screen-candidates(+재무 캐시 워밍)
- *                 → state/regime.json · state/premarket-stage1-<날짜>.json · 카톡 1건
- *   2단계(09:03)  build-plan → apply-plan → state/plan-<날짜>.json · 카톡 1건
+ *                 → state/regime.json · state/premarket-stage1-<날짜>.json · 알림 1건
+ *   2단계(09:03)  build-plan → apply-plan → state/plan-<날짜>.json · 알림 1건
  *
  * **왜 나누나:** 가격이 돈이 되는 지점은 `build-plan`의 `ref` 한 곳이다(§0.1). 그 앞 세 단계는
  * 가격선을 만들지 않으므로, 뒤 두 단계만 개장 뒤로 미루면 "어제 종가로 오늘 손절선이 잡히는"
@@ -20,7 +20,7 @@
  * 주문을 낼 수 있는 프로세스(데몬)는 사용자가 버튼을 눌러야만 뜬다 — 그 경계가 인간 관문이다.
  *
  * 실패는 전부 "그날 신규 진입 0"으로 수렴한다(§4). 어느 단계든 exit≠0이면 그 자리에서 멈추고
- * 실패 단계를 카톡으로 알린 뒤 exit 1. **자동 재시도는 없다** — 재시도는 예측 불가능한 시각에
+ * 실패 단계를 텔레그램으로 알린 뒤 exit 1. **자동 재시도는 없다** — 재시도는 예측 불가능한 시각에
  * 계획을 만든다(§3.2). 사용자가 버튼으로 다시 돌린다.
  *
  * 사용: node --env-file=.env scripts/premarket.mjs [--stage 1|2]
@@ -82,7 +82,7 @@ export function parseStageArg(argv) {
   return stage
 }
 
-/** 실패 지점을 카톡·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다. */
+/** 실패 지점을 알림·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다. */
 function fail(stage, detail) {
   const e = new Error(detail)
   e.stage = stage
@@ -92,7 +92,7 @@ function fail(stage, detail) {
 /**
  * 하위 스크립트 1개를 동기 실행한다.
  *
- * `--env-file`로 부모에 로드된 KIS·카카오 자격증명은 `process.env`에 있고 자식이 그대로
+ * `--env-file`로 부모에 로드된 KIS·텔레그램 자격증명은 `process.env`에 있고 자식이 그대로
  * 상속한다(GUI가 넣는 `ELECTRON_RUN_AS_NODE`도 함께). 그래서 자식에 `--env-file`을 다시
  * 붙이지 않는다 — 붙이면 GUI 실행 시 경로가 두 벌이 된다.
  *
@@ -129,17 +129,17 @@ function emitResult(obj) {
   process.stdout.write(`${RESULT_MARKER} ${JSON.stringify(obj)}\n`)
 }
 
-/** 카톡은 best-effort다 — 전송 실패가 계획 결과를 바꾸지 않는다(§7 부수 규칙). */
+/** 알림은 best-effort다 — 전송 실패가 계획 결과를 바꾸지 않는다(§7 부수 규칙). */
 async function notify(lines) {
   try {
     const r = await sendText(lines.filter((l) => l !== null).join('\n'))
     if (!r.ok) {
       process.stderr.write(
-        `[premarket] 카톡 전송 실패: ${r.reason ?? r.error ?? r.status ?? '알 수 없음'}\n`,
+        `[premarket] 텔레그램 전송 실패: ${r.reason ?? r.error ?? r.status ?? '알 수 없음'}\n`,
       )
     }
   } catch (e) {
-    process.stderr.write(`[premarket] 카톡 전송 예외: ${e.message}\n`)
+    process.stderr.write(`[premarket] 텔레그램 전송 예외: ${e.message}\n`)
   }
 }
 
@@ -269,7 +269,7 @@ async function runStage2(today, ctx) {
 
   // 후보가 있었는데 **하나도 남지 않았다면** 정상이 아니다. 게이트가 제 일을 한 것일 수도,
   // 동시호가 시세가 전부 이상치로 잡힌 것일 수도 있는데(§8-6) 산출물은 똑같이 빈
-  // 계획이다. 성공으로 접으면 카톡에 "완료 · 후보 0종목"만 뜨고 원인은 stderr에 묻힌다.
+  // 계획이다. 성공으로 접으면 알림에 "완료 · 후보 0종목"만 뜨고 원인은 stderr에 묻힌다.
   // inputs === 0(DOWNTREND 등 애초에 후보 없음)은 정상이므로 통과시킨다 — 이때의 빈 계획은
   // 데몬이 baseEquity 산출에 쓴다(§2.1 규칙 2).
   const draft = readJSON(statePath(`plan-draft-${today}.json`))
@@ -292,7 +292,7 @@ async function runStage2(today, ctx) {
   }
   const totalBudgetKRW = plan.candidates.reduce((s, c) => s + (Number(c.budgetKRW) || 0), 0)
 
-  // 카톡에는 국면·후보 수·총 예산만 싣는다. 예수금(cashKRW)·계좌번호는 싣지 않는다(`secret:`).
+  // 알림에는 국면·후보 수·총 예산만 싣는다. 예수금(cashKRW)·계좌번호는 싣지 않는다(`secret:`).
   //
   // ⚠️ 옛 문구 *"데몬은 자동으로 뜨지 않습니다"* 는 2026-08-18 자동 START 이후 **사실이 아니다**
   //    (§2.6) — 화면·알림이 사용자를 틀린 기대에 두면 그가 수동 START를 누르고, 그것이 2단계를
@@ -328,7 +328,7 @@ async function runStage2(today, ctx) {
 
 async function main(stage) {
   const today = kstParts().isoDate
-  // `stageNo`(1·2)와 `stage`(단계명 문자열)는 **다른 축**이다. 결과 줄·실패 카톡에 둘 다 싣는다 —
+  // `stageNo`(1·2)와 `stage`(단계명 문자열)는 **다른 축**이다. 결과 줄·실패 알림에 둘 다 싣는다 —
   // 어느 스테이지의 어느 단계에서 멈췄는지가 사용자의 복구 행동을 가른다.
   // ⚠️ 기존 `stage` 필드(문자열)는 GUI 파서가 이미 읽는다 — 숫자로 덮으면 실패 단계명이
   //    화면에서 사라진다(§2.1-6 "GUI 파서 회귀 금지"). 그래서 번호는 새 키로 싣는다.
@@ -390,7 +390,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(1)
   }
   main(stageArg).catch((e) => {
-    // main은 스스로 실패를 처리한다. 여기 오는 것은 카톡·정리 단계의 예외뿐이다.
+    // main은 스스로 실패를 처리한다. 여기 오는 것은 알림·정리 단계의 예외뿐이다.
     process.stderr.write(`[premarket] ${e.message}\n`)
     process.exit(1)
   })
