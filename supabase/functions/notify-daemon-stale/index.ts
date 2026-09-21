@@ -1,7 +1,7 @@
 /**
  * notify-daemon-stale — 감시자 경보를 텔레그램으로 내보내는 발송 계층
  *
- *   docs/WORK-2026-09-21-ak-telegram-notify.md §2.4 · §5.4 (후보 `AK` TG2)
+ *   docs/archive/WORK-2026-09-21-ak-telegram-notify.md §2.4 · §5.4 (후보 `AK` TG2)
  *
  * **왜 이 함수가 있나 (근거 둘 — 2026-09-21 사용자 판정).**
  *   ① 🔐 **봇 토큰이 URL 경로에 있다**(`/bot<TOKEN>/sendMessage`). `pg_net` 이 텔레그램을 직접

@@ -1,5 +1,5 @@
 /**
- * 클라우드 감시자 설정 주입 (docs/WORK-2026-09-21-ak-telegram-notify.md §5.2 · 후보 `AK` TG2)
+ * 클라우드 감시자 설정 주입 (docs/archive/WORK-2026-09-21-ak-telegram-notify.md §5.2 · 후보 `AK` TG2)
  *
  * 감시자(`supabase/migrations/0007_daemon_watchdog.sql`)는 DB 안에서 혼자 도는 SQL 함수라
  * 자기가 호출할 Edge Function 주소도, 경보를 보낼 텔레그램 자격도 스스로 알 수 없다.
