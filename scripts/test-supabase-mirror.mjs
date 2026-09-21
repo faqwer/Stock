@@ -1107,9 +1107,9 @@ eq('URL 이 없으면 null (지어내지 않는다)', watchdog.functionUrl(''), 
 eq('★ 짧은 키는 감시자 활성으로 보지 않는다', watchdog.invokeKey({ WATCHDOG_INVOKE_KEY: 'short' }), null)
 eq('16자 이상이면 활성', watchdog.invokeKey({ WATCHDOG_INVOKE_KEY: 'k'.repeat(16) }), 'k'.repeat(16))
 eq('미설정이면 null — 감시자 미사용이 기본이다', watchdog.invokeKey({}), null)
-// 감시자를 안 쓰면 카톡 토큰이 클라우드로 올라갈 이유가 없다. 네트워크 호출 없이 즉시 반환.
-eq('★ 감시자 비활성이면 토큰 push 는 no-op',
-  (await watchdog.pushKakaoAccessToken('tok', {})).pushed, false)
+// ⚠️ 옛 `pushKakaoAccessToken` 단언은 **후보 AK TG2 가 지웠다** — 갱신 훅 자체가 없어졌다
+//    (봇 토큰은 만료가 없다). 그 자리의 성질(*"자격이 덜 갖춰지면 rpc 를 한 건도 내지 않는다"*)은
+//    이제 `configureWatchdog` 이 소유하고 `test-gate.mjs` 의 `G-TG7` 이 fetch 카운터로 잰다.
 // ★ 리뷰 차단 — "안 쓴다"와 "잘못 넣었다"가 같은 값으로 접히면, 짧은 키를 넣은 사용자에게
 // 경고가 한 줄도 안 뜨고 사고 때 알림이 안 온다(호출부들이 '미설정'을 정상으로 흘린다).
 eq('★★ 짧은 키는 미설정이 아니라 too-short 로 구분된다',

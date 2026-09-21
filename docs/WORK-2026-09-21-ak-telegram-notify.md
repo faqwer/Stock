@@ -344,8 +344,19 @@ pg_cron(1분) → check_daemon_alive()            [0008 소유 · 무변경]
      **그 사이클 경보가 조용히 유실되고 다시 울리지 않는다.** 반대로 URL·KEY 가 없으면 기존 코드
      (`0007:207-212`)가 **claim 을 되돌려** 설정이 끝난 뒤 첫 주기에 울린다. **기존 경로를 재사용해
      새 SQL 분기를 만들지 않는다.**
-4. 4종을 순서대로 push 한다:
-   `WATCHDOG_FUNCTION_URL` · `WATCHDOG_INVOKE_KEY` · `TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID`
+4. 4종을 **이 순서대로** push 한다 (⚠️ **2026-09-21 TG2 리뷰가 정정했다 — 초안은 URL·KEY 가
+   앞이었다. ⛔ 되돌리지 마라**):
+   `TELEGRAM_BOT_TOKEN` · `TELEGRAM_CHAT_ID` · `WATCHDOG_FUNCTION_URL` · `WATCHDOG_INVOKE_KEY`
+   - **왜 이 순서인가 — DB 가 발사 스위치로 보는 값(URL·KEY)을 마지막에 올린다.**
+     `check_daemon_alive()`(`0007:205-212`)는 **URL·KEY 둘만 보고** 발사할지 claim 을 되돌릴지
+     정한다(텔레그램 자격은 DB 에 노출조차 하지 않는 것이 §5.3-3 의 설계라 볼 방법이 없다).
+     URL·KEY 가 먼저 올라간 뒤 BOT/CHAT push 가 실패하면 DB 는 *"채널 준비됨"* 으로 보고
+     `stale_alerted_at` 을 **claim 한 채** 발사하고, Edge Function 이 `telegram_not_configured` 로
+     실패해 **그 사이클 경보가 유실되고 다시 울리지 않는다** — 3번이 막으려던 바로 그 실패가
+     push 중간 실패로 되살아난다. 이 순서면 어디서 실패해도 URL·KEY 가 아직 없어
+     `0007:207-212` 의 claim 되돌리기가 돈다. `G-TG7 ⓐ` 가 순서를 잠근다.
+   - 이 순서가 실제로 의미를 갖는 이유는 **§5.3-6 의 Vault 정리가 URL·KEY 를 지우고 같은
+     부팅이 다시 채우기** 때문이다 — 옛 값이 남아 있으면 순서가 무의미해진다.
 5. 예외는 **그대로 삼키고** 사유를 `scrubValues(e.message, [key, botToken])` 로 가린 뒤 로그 1줄.
    (⛔ `chat_id` 는 scrub 대상에 넣지 마라 — §3.2 R5-3)
 6. 성공 로그에서 *"다음 토큰 갱신 때 채워집니다"* 문구를 **삭제한다**(갱신이 없다).

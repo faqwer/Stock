@@ -12761,12 +12761,14 @@ check('G-TG1 ⓐ 카카오 잔재 — TG1 소관 코드에 0건 · 남은 소유
   // ⛔ 여기에 파일을 **더해서** 초록을 만들지 마라. 전환하거나, 왜 남는지를 옆에 적어라.
   // ✅ TG3 가 전환 완료: daemonControl.ts · settings.ts · SettingsView.tsx · StatusBadges.tsx ·
   //    test-env-config.mjs — **다시 넣지 마라**(되살아나면 이 단언이 빨개지는 것이 정상이다).
+  // ✅ TG2 가 전환 완료: watchdog.mjs · supabase-selftest.mjs · notify-daemon-stale/index.ts.
+  //    남은 셋은 **전부 영구**다 — 아래에 왜 남는지를 적는다.
   const PENDING = [
-    'engine/mirror/watchdog.mjs', //                      TG2 — pushKakaoAccessToken·Vault 이름
-    'scripts/supabase-selftest.mjs', //                   TG2 — Vault 필요 시크릿 목록
-    'scripts/test-supabase-mirror.mjs', //                TG2 — 0007 허용목록 회귀
-    'supabase/functions/notify-daemon-stale/index.ts', // TG2 — 발송 본문
-    'supabase/migrations/0007_daemon_watchdog.sql', //    ⛔ 영구 — 기존 마이그레이션은 고치지 않는다(0019 가 얹는다)
+    // 0007 의 허용목록 리터럴을 회귀로 잰다. 0007 은 고치지 않으므로 이 단언도 그대로다.
+    'scripts/test-supabase-mirror.mjs', //             ⛔ 영구 — 0007 허용목록 회귀
+    'supabase/migrations/0007_daemon_watchdog.sql', // ⛔ 영구 — 기존 마이그레이션은 고치지 않는다(0019 가 얹는다)
+    // 죽은 시크릿을 **지우는** delete 문이라 그 이름을 품을 수밖에 없다(§5.3-6).
+    'supabase/migrations/0019_telegram_watchdog.sql', // ⛔ 영구 — Vault 정리 대상 이름
   ].sort()
   assert.deepEqual(
     hits,
@@ -12953,11 +12955,14 @@ await check('G-TG5 ⓑ 타임아웃은 httpTimeoutMs() 파생 — 기동 시 awa
   assert.ok(elapsed < 6000, `1500ms 로 설정했는데 ${elapsed}ms 걸렸다 — 값이 무시됐다`)
 })
 
-check('G-TG8 🚨 토큰 갱신 기계 부활 차단 — telegram.mjs (봇 토큰은 만료가 없다)', () => {
+// 감시자 소스는 여기(G-TG8)와 아래 TG2 블록이 함께 쓴다 — **한 벌만 읽는다**(두 벌이면
+// 한쪽만 갱신되는 날 두 게이트가 다른 파일을 보고 판정한다).
+const WATCHDOG_SRC_PATH = join(REPO_ROOT_PATH, 'engine', 'mirror', 'watchdog.mjs')
+const WATCHDOG_SRC = readFileSync(WATCHDOG_SRC_PATH, 'utf8')
+
+check('G-TG8 🚨 토큰 갱신 기계 부활 차단 — telegram.mjs · watchdog.mjs (봇 토큰은 만료가 없다)', () => {
   // §0.3 결함의 회귀 잠금: 카카오는 접근토큰이 6시간이고 **갱신 주체가 데몬**이라,
   // 데몬이 6시간 넘게 죽으면 클라우드 감시자까지 벙어리가 됐다.
-  // ⚠️ `engine/mirror/watchdog.mjs` 쪽 잔재(`pushKakaoAccessToken`)는 **TG2** 가 지운다 —
-  //    여기서는 재지 않는다(TG1 은 호출만 끊었다).
   for (const bad of ['refresh', 'accessToken', 'access_token', 'expiresAt', 'expires_in', 'getAccessToken', 'kakao']) {
     assert.equal(
       (TELEGRAM_SRC.match(new RegExp(bad, 'g')) ?? []).length,
@@ -12975,6 +12980,240 @@ check('G-TG8 🚨 토큰 갱신 기계 부활 차단 — telegram.mjs (봇 토�
   }
   // 자격증명은 env 에서만 온다.
   assert.match(TELEGRAM_SRC, /process\.env\[name\]/, '자격증명을 process.env 에서 읽지 않는다')
+
+  // 🚨 **감시자 쪽 절반** (TG2 가 지웠다). 갱신 훅이 여기 되살아나면 §0.3 결함이 그대로
+  //    돌아온다 — Vault 값이 6시간마다 만료되고, 갱신 주체가 죽은 데몬이 된다.
+  for (const bad of ['readJSON', 'statePath', 'AccessToken', 'access_token', 'expiresAt', 'kakao', 'KAKAO']) {
+    assert.equal(
+      (WATCHDOG_SRC.match(new RegExp(bad, 'g')) ?? []).length,
+      0,
+      `watchdog.mjs 에 갱신 기계 잔재 '${bad}' 가 있다`,
+    )
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 후보 AK / TG2 — 클라우드 감시자 3점 (watchdog.mjs · 0019 · Edge Function)
+//
+// 🚨 이 경로의 실패 방식은 **조용하다.** 자격이 덜 갖춰졌는데 URL·KEY 만 Vault 에 올라가면
+//    `check_daemon_alive()` 가 stale 을 **claim 하고**(`stale_alerted_at` 소비) 발송에 실패한다 —
+//    **그 사이클 경보가 영영 유실되고 다시 울리지 않는다.** 아무것도 안 올리면 `0007:207-212`
+//    가 claim 을 되돌려 설정이 끝난 뒤 첫 주기에 울린다. 그래서 **전부 아니면 전무**다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AK / TG2 — 클라우드 감시자 (G-TG7 · G-TG9)')
+
+// `WATCHDOG_SRC_PATH`·`WATCHDOG_SRC` 는 G-TG8 앞에서 이미 읽었다 — 여기서 다시 읽지 마라.
+const MIG_0019_PATH = join(REPO_ROOT_PATH, 'supabase', 'migrations', '0019_telegram_watchdog.sql')
+const MIG_0019 = existsSync(MIG_0019_PATH) ? readFileSync(MIG_0019_PATH, 'utf8') : ''
+
+/**
+ * `configureWatchdog` 을 **자식 프로세스**에서 실제로 돌리고 나간 rpc 를 값으로 잡는다.
+ *
+ * 자식인 이유: 자격증명이 `process.env` 에서 오므로(모듈이 env 를 직접 읽는다) 게이트
+ * 프로세스의 env 를 오염시키지 않고 조합을 바꾸려면 프로세스를 갈아야 한다.
+ * **스텁은 `globalThis.fetch`** 다 — `rpc` 를 mock 하면 `rest.mjs` 배선을 건너뛰어
+ * *"rpc 를 안 불렀다"* 가 아니라 *"내 mock 을 안 불렀다"* 를 재게 된다(대리 지표).
+ */
+const runWatchdog = (env, cfgUrl = 'https://proj.supabase.co') => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'wd-test-'))
+  try {
+    const r = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const m = await import(${JSON.stringify(pathToFileURL(WATCHDOG_SRC_PATH).href)})\n` +
+          'const calls = []\n' +
+          'globalThis.fetch = async (url, init) => {\n' +
+          '  calls.push({ url: String(url), body: init?.body ?? null })\n' +
+          '  return new Response(null, { status: 204 })\n' +
+          '}\n' +
+          `const cfg = { url: ${JSON.stringify(cfgUrl)}, key: 'k'.repeat(40), timeoutMs: 5000 }\n` +
+          'const res = await m.configureWatchdog(cfg, { log: () => {} })\n' +
+          "console.log('##R##' + JSON.stringify({ res, calls }))\n",
+      ],
+      {
+        env: {
+          ...process.env,
+          STOCK_ROOT: dataRoot,
+          WATCHDOG_INVOKE_KEY: '',
+          TELEGRAM_BOT_TOKEN: '',
+          TELEGRAM_CHAT_ID: '',
+          ...env,
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    )
+    const text = `${r.stdout ?? ''}${r.stderr ?? ''}`
+    const line = text.split('\n').find((l) => l.startsWith('##R##'))
+    const parsed = line ? JSON.parse(line.slice(5)) : { res: null, calls: null }
+    return { code: r.status, out: text, res: parsed.res, calls: parsed.calls }
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true })
+  }
+}
+
+const GOOD_KEY = { WATCHDOG_INVOKE_KEY: 'w'.repeat(24) }
+/**
+ * 🚨 **순서가 규칙의 일부다 — DB 가 발사 스위치로 보는 값(URL·KEY)이 맨 뒤다.**
+ *
+ * `check_daemon_alive()`(`0007:205-212`)는 **URL·KEY 둘만 보고** 발사할지 claim 을 되돌릴지
+ * 정한다 — 텔레그램 자격은 DB 에 노출조차 하지 않는 것이 설계(§5.3-3)라 볼 방법이 없다.
+ * 그래서 **URL·KEY 가 먼저 올라가 있으면 claim 되돌리기가 돌지 않는다**: DB 가 "채널 준비됨"
+ * 으로 보고 `stale_alerted_at` 을 claim 한 채 발사하고, Edge Function 이
+ * `telegram_not_configured` 로 실패해 **그 사이클 경보가 영영 유실된다.**
+ * 이 순서면 BOT/CHAT push 가 실패해도 URL·KEY 가 아직 없어 `0007:207-212` 가 claim 을 되돌리고,
+ * 설정이 끝난 뒤 첫 주기에 울린다.
+ */
+const PUSH_NAMES = ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'WATCHDOG_FUNCTION_URL', 'WATCHDOG_INVOKE_KEY']
+
+await check('G-TG7 ⓐ 자격 4종이 갖춰지면 정확히 4건 push — 이름·순서·값을 잰다', () => {
+  const r = runWatchdog({ ...GOOD_KEY, ...CONFIGURED_ENV })
+  assert.equal(r.code, 0, r.out)
+  assert.equal(r.res.configured, true, `configured=false — 사유: ${r.res.reason}`)
+  for (const c of r.calls) {
+    assert.ok(
+      c.url.endsWith('/rest/v1/rpc/watchdog_set_secret'),
+      `watchdog_set_secret 이 아닌 곳으로 나갔다: ${c.url}`,
+    )
+  }
+  const bodies = r.calls.map((c) => JSON.parse(c.body))
+  // 🚨 순서까지 잰다 — 근거는 위 `PUSH_NAMES` 주석(URL·KEY 를 먼저 올리면 claim 되돌리기가
+  //    죽어 그 사이클 경보가 유실된다). ⛔ 기대값을 URL·KEY 앞으로 되돌리지 마라.
+  assert.deepEqual(bodies.map((b) => b.p_name), PUSH_NAMES, `push 이름·순서가 다르다`)
+  const byName = Object.fromEntries(bodies.map((b) => [b.p_name, b.p_value]))
+  // 값이 `.env`·`SUPABASE_URL` 에서 온다 — 이름만 재면 빈 값·엉뚱한 값을 올려도 초록이다.
+  assert.equal(byName.WATCHDOG_FUNCTION_URL, 'https://proj.supabase.co/functions/v1/notify-daemon-stale')
+  assert.equal(byName.WATCHDOG_INVOKE_KEY, GOOD_KEY.WATCHDOG_INVOKE_KEY)
+  assert.equal(byName.TELEGRAM_BOT_TOKEN, FAKE_BOT_TOKEN, '봇 토큰이 .env 값 그대로 올라가지 않았다')
+  assert.equal(byName.TELEGRAM_CHAT_ID, FAKE_CHAT_ID, 'chat_id 가 .env 값 그대로 올라가지 않았다')
+})
+
+await check('G-TG7 ⓑ WATCHDOG_INVOKE_KEY 가 없거나 짧으면 rpc 0회 — 안 쓰는 기능에 봇 토큰을 올리지 않는다', () => {
+  for (const [label, env] of [
+    ['미설정', {}],
+    ['너무 짧음', { WATCHDOG_INVOKE_KEY: 'short' }],
+  ]) {
+    const r = runWatchdog({ ...env, ...CONFIGURED_ENV })
+    assert.equal(r.code, 0, r.out)
+    assert.equal(r.calls.length, 0, `호출 키 ${label}인데 rpc 가 ${r.calls.length}건 나갔다`)
+    assert.equal(r.res.configured, false, `호출 키 ${label}인데 configured=true`)
+  }
+  // SUPABASE_URL 이 없어도 같다(cfg 축) — 지어낸 주소를 올리지 않는다. **값으로 잰다**
+  //   (`cfg` 는 인자라 주입할 수 있다 — 소스 grep 으로 대신할 이유가 없다).
+  const noUrl = runWatchdog({ ...GOOD_KEY, ...CONFIGURED_ENV }, '')
+  assert.equal(noUrl.code, 0, noUrl.out)
+  assert.equal(noUrl.calls.length, 0, `SUPABASE_URL 이 없는데 rpc 가 ${noUrl.calls.length}건 나갔다`)
+  assert.equal(noUrl.res.configured, false, 'SUPABASE_URL 이 없는데 configured=true')
+  assert.match(noUrl.res.reason, /SUPABASE_URL/, `사유가 어떤 값이 없는지 말하지 않는다: ${noUrl.res.reason}`)
+})
+
+await check('G-TG7 ⓒ 🚨 텔레그램 자격이 하나라도 없으면 rpc 0회 — 전부 아니면 전무 (부분 push 금지)', () => {
+  // ★ 부분 조합이 핵심이다. "둘 다 없음" 만 재면 **봇 토큰만 있는 설치**가 URL·KEY 를 올려
+  //   claim 을 소비하는 경로가 초록인 채로 산다.
+  for (const [label, env] of [
+    ['둘 다 없음', {}],
+    ['chat_id 만 없음', { TELEGRAM_BOT_TOKEN: FAKE_BOT_TOKEN }],
+    ['봇 토큰만 없음', { TELEGRAM_CHAT_ID: FAKE_CHAT_ID }],
+    ['봇 토큰 형식 무효', { TELEGRAM_BOT_TOKEN: 'not-a-token', TELEGRAM_CHAT_ID: FAKE_CHAT_ID }],
+    ['chat_id 형식 무효', { TELEGRAM_BOT_TOKEN: FAKE_BOT_TOKEN, TELEGRAM_CHAT_ID: '12' }],
+  ]) {
+    const r = runWatchdog({ ...GOOD_KEY, ...env })
+    assert.equal(r.code, 0, r.out)
+    assert.equal(r.calls.length, 0, `${label} 인데 rpc 가 ${r.calls.length}건 나갔다 — 부분 push 는 경보를 잃는다`)
+    assert.equal(r.res.configured, false, `${label} 인데 configured=true`)
+  }
+})
+
+await check('G-TG7 ⓓ 🚨 거부 사유에 "미설정" 이 없다 — 있으면 원격 경고가 통째로 삼켜진다', () => {
+  // 두 벌의 결합이라 **양쪽을 함께** 잰다: 필터는 `index.mjs` 가, 문자열은 `watchdog.mjs` 가
+  // 소유한다. 한쪽만 재면 다른 쪽이 조용히 바뀌어도 초록이다.
+  const mirrorIndex = readFileSync(join(REPO_ROOT_PATH, 'engine', 'mirror', 'index.mjs'), 'utf8')
+  assert.match(
+    mirrorIndex,
+    /!\/미설정\/\.test\(w\.reason\)/,
+    'index.mjs 의 경고 필터가 바뀌었다 — 아래 문자열 제약의 근거가 사라졌으니 함께 다시 판단해라',
+  )
+  const r = runWatchdog({ ...GOOD_KEY })
+  assert.equal(r.code, 0, r.out)
+  assert.ok(r.res.reason, '거부 사유가 비어 있다 — 사유가 없으면 index.mjs 가 아무것도 남기지 않는다')
+  assert.ok(
+    !/미설정/.test(r.res.reason),
+    `사유에 "미설정" 이 들어 있어 원격 로그 경고가 삼켜진다: ${r.res.reason}`,
+  )
+  // 사유가 무엇을 넣어야 하는지 말해야 한다 — "켰다고 믿는 사람" 이 읽을 유일한 줄이다.
+  assert.match(r.res.reason, /TELEGRAM_BOT_TOKEN/, '사유가 어떤 값이 없는지 말하지 않는다')
+})
+
+check('G-TG9 🚨 0019 허용목록 ↔ watchdog.mjs push 이름 집합이 같다 (갈리면 감시자가 조용히 죽는다)', () => {
+  assert.ok(MIG_0019.length > 0, 'supabase/migrations/0019_telegram_watchdog.sql 이 없다')
+  // 실제로 push 하는 이름을 소스에서 뽑는다 — 상수 목록을 믿지 않는다.
+  const pushed = [...WATCHDOG_SRC.matchAll(/p_name: '([A-Z_]+)'/g)].map((m) => m[1])
+  assert.deepEqual(pushed, PUSH_NAMES, 'watchdog.mjs 의 push 이름이 바뀌었다')
+
+  // `watchdog_secret` · `watchdog_set_secret` 두 벌 모두 같은 집합이어야 한다.
+  const allow = [...MIG_0019.matchAll(/p_name not in \(([^)]*)\)/g)].map((m) =>
+    [...m[1].matchAll(/'([A-Z_]+)'/g)].map((x) => x[1]),
+  )
+  assert.equal(allow.length, 2, `0019 의 허용목록이 2벌이 아니다 (발견 ${allow.length}벌)`)
+  const want = [...PUSH_NAMES].sort()
+  for (const set of allow) {
+    assert.deepEqual([...set].sort(), want, `허용목록이 push 대상과 다르다: ${JSON.stringify(set)}`)
+  }
+  // 카카오 통로는 drop 된다 — 남기면 다음 세션이 살아 있는 경로로 읽는다.
+  assert.match(MIG_0019, /drop function if exists public\.watchdog_kakao_token\(\)/, '옛 통로를 drop 하지 않는다')
+  // Vault 정리 블록은 **던지면 안 된다** — 던지면 스키마 버전이 영구히 멈춘다.
+  const cleanup = MIG_0019.slice(MIG_0019.indexOf('delete from vault.secrets'))
+  assert.match(cleanup, /exception when others then\s*\n\s*raise notice/, 'Vault 정리 예외를 notice 로 접지 않는다')
+})
+
+check('G-TG9 ⓑ 같은 4종을 상태 조회·selftest 도 본다 (한 곳만 늘면 확인 절차가 거짓말을 한다)', () => {
+  // 함수 경계로 잘라서 본다 — 자르지 않으면 §5.3-6 의 delete 문(`KAKAO_ACCESS_TOKEN` 포함)이
+  // 같은 정규식에 걸려 **검사 대상이 파일 전체**가 된다.
+  const i = MIG_0019.indexOf('function public.watchdog_status')
+  const j = MIG_0019.indexOf('revoke all on function public.watchdog_status', i)
+  assert.ok(i >= 0 && j > i, 'watchdog_status 함수 경계를 찾지 못했다')
+  const statusNames = [...MIG_0019.slice(i, j).matchAll(/where name in \(([^)]*)\)/g)]
+  assert.equal(statusNames.length, 1, 'watchdog_status 안의 시크릿 이름 목록이 1벌이 아니다')
+  assert.deepEqual(
+    [...statusNames[0][1].matchAll(/'([A-Z_]+)'/g)].map((x) => x[1]).sort(),
+    [...PUSH_NAMES].sort(),
+    'watchdog_status 가 세는 시크릿 집합이 push 대상과 다르다',
+  )
+  const selftest = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'supabase-selftest.mjs'), 'utf8')
+  const need = selftest.match(/const need = \[([^\]]*)\]/)
+  assert.ok(need, 'supabase-selftest.mjs 의 need 목록을 찾지 못했다')
+  assert.deepEqual(
+    [...need[1].matchAll(/'([A-Z_]+)'/g)].map((x) => x[1]).sort(),
+    [...PUSH_NAMES].sort(),
+    'selftest 가 확인하는 시크릿 집합이 push 대상과 다르다 — §10-7 절차가 거짓이 된다',
+  )
+})
+
+check('G-TG4 ⓒ Edge Function 도 평문만 보낸다 — 발송 body 리터럴이 chat_id·text 둘뿐', () => {
+  // §8.2 의 G-TG4 는 *"telegram.mjs·Edge Function 소스"* 를 잰다. 로컬 절반은 TG1 이 닫았고
+  // 함수 본문을 텔레그램으로 바꾼 것이 TG2 라 나머지 절반을 여기서 닫는다.
+  // ⛔ 단순 `parse_mode` grep 으로 재지 마라 — 이 파일은 *"⛔ parse_mode 를 넣지 마라"* 라는
+  //    금지 주석을 2건 품고 있어 **주석이 있다는 이유로 빨개진다**(대리 지표).
+  //    재는 것은 **성질**이다: 실제로 나가는 payload 의 키 집합.
+  const fn = readFileSync(
+    join(REPO_ROOT_PATH, 'supabase', 'functions', 'notify-daemon-stale', 'index.ts'),
+    'utf8',
+  )
+  const i = fn.indexOf('api.telegram.org')
+  assert.ok(i > 0, 'Edge Function 이 텔레그램으로 보내지 않는다')
+  const m = /body: JSON\.stringify\(\{([^}]*)\}\)/.exec(fn.slice(i))
+  assert.ok(m, '텔레그램 발송의 body 리터럴을 찾지 못했다')
+  const keys = m[1].split(',').map((s) => s.trim().split(':')[0].trim()).filter(Boolean).sort()
+  assert.deepEqual(keys, ['chat_id', 'text'], `발송 payload 키가 chat_id·text 둘뿐이 아니다: ${keys}`)
+  // 발송 실패 응답도 **키 집합으로** 잰다(같은 이유 — 금지어 grep 은 금지 주석에 걸린다).
+  // 텔레그램 오류 본문은 요청 URL 을 echo 할 수 있고 그 URL 에 봇 토큰이 들어 있다
+  // (카카오는 헤더였다 — 축이 다르다). ⛔ `description`·URL·스택을 여기에 더하지 마라.
+  const err = /json\(502, \{([^}]*telegram_send_failed[^}]*)\}\)/.exec(fn)
+  assert.ok(err, '발송 실패 응답 리터럴을 찾지 못했다')
+  const errKeys = err[1].split(',').map((s) => s.trim().split(':')[0].trim()).filter(Boolean).sort()
+  assert.deepEqual(errKeys, ['code', 'error', 'status'], `실패 응답 키가 늘었다: ${errKeys}`)
 })
 
 // ---------------------------------------------------------------------------
