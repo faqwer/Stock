@@ -6,7 +6,7 @@ import type { IpcError } from './useDaemon'
  * 장전 브리핑 훅 — `gui/main/premarket.ts`(세션 4)의 렌더러 쪽 호출부.
  *
  * 그 IPC는 지금까지 **호출부가 없어 죽어 있었다.** 이 훅과 `DaemonControl`의 버튼이 그 유일한
- * 실행 경로다(08:30 자동 트리거는 여전히 기본 비활성 — `premarket.ts`의 `AUTO_TRIGGER_ENABLED`).
+ * 실행 경로다(자동 트리거 2슬롯은 여전히 기본 비활성 — `premarket.ts`의 `AUTO_TRIGGER_ENABLED`).
  *
  * **버튼은 계획 생성까지만 한다.** 데몬 기동은 별도 버튼이고, 그 경계가 인간 관문이다.
  *
@@ -20,7 +20,14 @@ export interface PremarketResponse {
   ok: boolean
   result: PremarketResult
   at?: string
+  /** 실패 시 어느 단계에서 멈췄는지(스크립트가 알려준 **단계명 문자열**). */
   stage?: string
+  /**
+   * 스테이지 번호(1·2 · 전체 실행이면 마지막으로 진입한 스테이지).
+   * ⚠️ **`stage`(단계명 문자열)와 다른 축이다** — 숫자로 덮으면 화면에서 단계명이 사라진다.
+   * 구 main 은 이 필드를 주지 않는다 → **부재 = 미지**(어느 단계의 결과인지 추측하지 않는다).
+   */
+  stageNo?: number
   regime?: string
   candidateCount?: number
   /** 게이트에 걸려 빠진 종목 수. 후보 0건이 정상인지 아닌지를 화면에서 가르는 근거다. */
@@ -29,6 +36,11 @@ export interface PremarketResponse {
   exitCode?: number | null
   stderrTail?: string[]
   reason?: string
+  /**
+   * 차단 게이트의 **기계 판독용** 코드(T3b). `reason`(사람이 읽는 안내)과 다른 축이다 —
+   * ⛔ 이 코드로 사유 문구를 렌더러가 다시 짓지 마라(문구의 소유자는 main 하나다).
+   */
+  gateCode?: GateCode
 }
 
 /**
@@ -54,9 +66,38 @@ export interface PremarketStatus {
   running: boolean
   lastRunAt: string | null
   lastResult: PremarketResponse | null
+  /**
+   * `lastResult` 가 오늘(KST) 실행의 결과인가 — **판정은 main 이 소유한다.**
+   * 선택 필드다(구 main + 신 렌더러 조합에서 `undefined`). 부재면 **오늘 것으로 취급하지
+   * 않는다** — 날짜를 모르는 결과를 오늘로 그리는 것이 이 필드가 막는 결함이다.
+   */
+  lastRunToday?: boolean
   todayPlanExists: boolean
-  /** 거래일인데 오늘 계획이 없다 — 트리거 시각(08:30)이 지난 뒤에만 참이다. */
+  /**
+   * 거래일인데 **2단계 슬롯 시각이 지나도록** 오늘 계획이 없다(사후 경고).
+   * ⚠️ `startBlocksStage2`(사전 경고)와 **반대 축**이다 — 합치지 마라.
+   */
   staleToday: boolean
+  /**
+   * 1단계 상태. `doneAt` 은 `premarket-stage1-<오늘>.json` 의 기록 시각(없으면 **`null` = 미지**),
+   * `stale` 은 *"거래일 · 1단계 슬롯 경과 · 산출물 없음"* 이다(판정은 전부 main 소유).
+   *
+   * 구 main 은 이 객체를 주지 않는다 → **optional 이다.** 읽을 때 `?.` 없이 파고들면
+   * 렌더 크래시이고, 이 패널의 크래시는 **START 경로 상실**이다.
+   */
+  stage1?: { doneAt: string | null; stale: boolean }
+  /**
+   * 스테이지별 자동 트리거 시각(main 의 `STAGE_TIMES` 그 자체 · 인덱스+1 = 스테이지 번호).
+   * 화면 문구의 시각은 **전부 여기서 온다** — ⛔ 렌더러에 시각 리터럴을 만들지 마라.
+   * 구 main 대비 optional 이고, 배열이 아닐 수 있다고 보고 읽는다(부재 = 그 문구를 아예 안 띄운다).
+   */
+  stageTimes?: readonly string[]
+  /**
+   * **지금 기동하면 오늘 2단계가 차단되는가.** 거래일·시각·계획 존재를 main 이 함께 보고 내려준
+   * 값이다 — ⛔ 렌더러에서 `new Date()`·달력으로 다시 판정하지 마라(거짓 경고가 진짜 경고를 죽인다).
+   * 부재 = 미지 → 경고하지 않는다(`=== true` 로만 읽는다).
+   */
+  startBlocksStage2?: boolean
   /**
    * 실행 가부 판정. **권위는 main이다.** 여기만 optional 인 이유는 **부재가 곧 의미를 갖기
    * 때문**이다 — *"판정 불가 → 버튼 비활성"*(`pmGate?.allowed !== true`). 나머지 필드는

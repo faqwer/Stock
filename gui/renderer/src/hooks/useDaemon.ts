@@ -47,8 +47,11 @@ export interface DaemonStatus {
   /**
    * 자동 START(WORK-2026-08-18) 상태.
    * `staleToday` 는 브리핑의 같은 이름 필드와 같은 의미다 — 거래일에 트리거 시각
-   * (08:50)이 지났는데 아직 자동 발화도 수동 기동도 없을 때 참. 소급 실행이 없어
+   * (`triggerTime`)이 지났는데 아직 자동 발화도 수동 기동도 없을 때 참. 소급 실행이 없어
    * 사용자가 수동 START 를 눌러야 한다는 신호다.
+   *
+   * ⛔ **주석에도 시각 리터럴을 적지 마라.** 그 값은 main 의 `AUTO_START_TIMES[0]` 하나가
+   * 소유하고 실제로 움직였다(AG §2.7.2). 사본은 조용히 낡는다 — 화면이 거짓말을 한다.
    */
   autoStart: {
     triggerTime: string

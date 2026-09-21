@@ -12407,4 +12407,232 @@ check('G-AG18 ⓔ 발송 훅은 사본이 아니고, 데몬 제어로 번지지 
     '카톡 본문이 게이트 reason 을 싣는다 — DAEMON 사유는 "정지 후 … 실행하십시오" 로 끝난다(무감시 공백 안내)')
 })
 
+
+// ---------------------------------------------------------------------------
+// 후보 AG T4 — 렌더러 2단계 패널 + 기동 맞교환 경고 (G-AG19)
+//
+// 잠그는 것 셋:
+//   ⓐ **경고 술어의 소유권** — 거래일·시각 판정은 main 이다. 렌더러 사본이 실제로
+//      "토요일 10:00 거짓 경고" 를 냈고, **거짓 경고가 진짜 경고를 죽인다**.
+//   ⓑ **시각 리터럴 0건** — 화면의 `08:50` 은 상수가 09:05 로 움직인 뒤에도 그대로 남아
+//      화면이 거짓말을 했다. 원천은 `STAGE_TIMES`·`AUTO_START_TIMES` 둘뿐이다.
+//   ⓒ **"오늘 계획 없음" 축** — 빼면 계획이 이미 있는 날에도 경고가 떠서(=매일) 경고가 죽는다.
+//
+// ⚠️ 이 블록은 **판정을 값으로 잰다**(소스 grep 은 배선·소유권에만 쓴다). 술어가 순수해서
+//    픽스처만으로 4축 결론이 전부 나온다 — KIS 0건 · 실 `state/` 무접촉.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AG T4 — 렌더러 2단계 패널 · 기동 맞교환 경고 (G-AG19)')
+
+const t4Pm = ag3bReq(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'premarket.js'))
+const t4Cal = { isTradingDay, kstParts }
+const t4RendererSrc = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src')
+const t4Dc = readFileSync(join(t4RendererSrc, 'components', 'DaemonControl.tsx'), 'utf8')
+const t4Hook = readFileSync(join(t4RendererSrc, 'hooks', 'usePremarket.ts'), 'utf8')
+
+check('G-AG19 ⓐ 경고 술어 값 — 2단계 전 경고 · 지난 뒤 미경고 · 휴장일 미경고 · 계획 있으면 미경고 (§3.3)', () => {
+  const f = t4Pm.startBlocksStage2
+  assert.equal(typeof f, 'function', 'startBlocksStage2 가 main 에서 export 되지 않는다')
+  // 픽스처 전제부터 못박는다 — 아니면 아래가 전부 "거래일이 아니라서 false" 로 초록이 된다.
+  const tradingDay = '2026-09-18' // 금
+  const holiday = '2026-09-19' // 토
+  assert.equal(isTradingDay(new Date(`${tradingDay}T09:02:00+09:00`)), true, '픽스처 전제가 깨졌다(거래일)')
+  assert.equal(isTradingDay(new Date(`${holiday}T09:02:00+09:00`)), false, '픽스처 전제가 깨졌다(휴장일)')
+  const at = (iso, plan = false) => f(t4Cal, new Date(iso), plan)
+  // ① 아침 전 구간 — 아직 살릴 수 있다.
+  assert.equal(at(`${tradingDay}T08:00:00+09:00`), true, '08:00 에 경고가 없다 — 기동이 2단계를 버리는 시점이다')
+  assert.equal(at(`${tradingDay}T09:02:00+09:00`), true, '09:02 에 경고가 없다 — T4 의 주 시나리오를 놓친다')
+  // ② 경계 — 2단계 슬롯 정각부터는 기동이 그날 2단계를 못 막는다(그 뒤의 축은 staleToday 다).
+  assert.equal(at(`${tradingDay}T09:03:00+09:00`), false, '09:03 정각에 경고가 남았다 — 경계가 한 칸 밀렸다')
+  assert.equal(at(`${tradingDay}T09:04:00+09:00`), false, '09:04 에 경고가 떴다 — 지난 슬롯을 막겠다고 말한다')
+  // ③ 휴장일 — 멈출 것도 버릴 것도 없다. 이 축을 빼면 토요일 아침마다 거짓 경고다.
+  assert.equal(at(`${holiday}T09:02:00+09:00`), false, '토요일 09:02 에 경고가 떴다 — 거짓 경고가 진짜 경고를 죽인다')
+  // ④ 오늘 계획이 이미 있으면 기동이 버릴 것이 없다.
+  assert.equal(at(`${tradingDay}T09:02:00+09:00`, true), false, '계획이 있는데 경고가 떴다 — "계획 없음" 축이 빠졌다')
+  // ⑤ `staleToday` 와 **반대 축**임을 값으로 못박는다(합치면 둘 중 하나가 늘 거짓이 된다).
+  assert.notEqual(
+    at(`${tradingDay}T09:02:00+09:00`),
+    at(`${tradingDay}T09:04:00+09:00`),
+    '경고가 2단계 슬롯 전후로 갈리지 않는다 — 시각 축이 판정에서 빠졌다',
+  )
+})
+
+check('G-AG19 ⓑ 배선·원천 — status 가 술어와 시각을 내려보낸다 · 새 시각 비교식 0건 (§2.5-5)', () => {
+  // 술어 본문: 세 축이 **모두** 있고, 시각 비교는 **기존 `timePassed` 하나**를 쓴다.
+  // 함수 경계 구분자는 **진짜 줄바꿈**이다 — 이스케이프하면 indexOf 가 -1 이라 검사 대상이
+  // 파일 전체가 되고 단언이 초록인 채로 죽는다(Z-1 이 값을 치른 유형).
+  const from = agPremarketTsCode.indexOf('export function startBlocksStage2(')
+  assert.ok(from > 0, 'premarket.ts 에서 startBlocksStage2 를 찾지 못했다')
+  const to = agPremarketTsCode.indexOf('\n}\n', from)
+  assert.ok(to > from, 'startBlocksStage2 의 끝을 찾지 못했다 — 단언이 파일 전체를 재고 있다')
+  const body = agPremarketTsCode.slice(from, to)
+  assert.ok(body.length > 50 && body.length < agPremarketTsCode.length / 2, `본문 추출이 이상하다: ${body.length}자`)
+  assert.match(body, /cal\.isTradingDay\(now\)/, '술어에서 거래일 축이 빠졌다')
+  assert.match(body, /timePassed\(cal, now, STAGE_TIMES\[1\]\)/, '2단계 시각 판정이 기존 timePassed·STAGE_TIMES 에서 오지 않는다')
+  // ⛔ 맨 `todayPlanExists` 로 재지 마라 — 인자 이름만 남아도 통과한다(역주입이 실증했다).
+  //    **부정 조건으로 쓰이는가**를 잰다. 값 단언(ⓐ ④)이 본진이고 이건 그 배선 확인이다.
+  assert.match(body, /&& !todayPlanExists/, '술어에서 "오늘 계획 없음" 축이 빠졌다')
+  // ⛔ 새 시각 비교식 금지 — 분 환산·시각 파싱이 본문에 생기면 원천이 둘로 갈라진다.
+  assert.doesNotMatch(body, /\d+\s*\*\s*60|split\(':'\)|getHours|kstParts/, '술어에 새 시각 비교식이 생겼다(원천 2벌)')
+  // status 배선 — 값이 화면까지 가지 않으면 위 단언은 순수 함수만 재고 끝난다(호출부 누락).
+  assert.match(
+    agPremarketTsCode,
+    /startBlocksStage2: startBlocksStage2\(cal, now, input\.todayPlanExists\)/,
+    'premarket:status 가 startBlocksStage2 를 안 내려준다',
+  )
+  assert.match(agPremarketTsCode, /\n      stageTimes: STAGE_TIMES,\n/, 'premarket:status 가 stageTimes 를 안 내려준다')
+  // 시각의 원천은 상수 한 벌이다(따옴표 리터럴 기준).
+  assert.equal((agPremarketTsCode.match(/'09:03'/g) ?? []).length, 1, "premarket.ts 에 '09:03' 리터럴이 2곳이다 — STAGE_TIMES 가 원천이다")
+})
+
+check('G-AG19 ⓒ 렌더러 소유권 — 경고·단계 판정 구간에 시각·달력 0건 (§5.4.1 과 같은 축)', () => {
+  // 시작만 자른다. 앞쪽의 `fmtClock`·`todayKst`(포맷·장후 마커 축)는 이 지점보다 위에 있어
+  // 걸리지 않고, **뒤로는 JSX 까지 전부 잰다.**
+  //
+  // 🚨 ⛔ **`return (` 앞에서 끊지 마라.** 그렇게 잘랐더니 파일 34KB 중 파생부 4.5KB 만 재고
+  //    **JSX 22KB 가 통째로 무검사**였다 — 2026-09-21 리뷰가 JSX 에
+  //    `{showStartWarn && new Date().getDay() !== 6 && (` 를 심어 **exit 0(초록)** 으로 실증했다.
+  //    **렌더러 판정이 되살아나는 가장 자연스러운 자리가 JSX 의 `&&` 가드**인데 바로 거기가
+  //    사각지대였다. 경계를 못 찾으면 검사 대상이 0자가 되어 초록인 채 죽는 것도 같은 결이다.
+  const from = t4Dc.indexOf('  // ── 2단계 상태 패널 (AG §7 T4)')
+  assert.ok(from > 0, 'DaemonControl.tsx 에서 2단계 파생 구간의 시작을 찾지 못했다')
+  const raw = t4Dc.slice(from)
+  assert.ok(raw.length > 1000, `구간 추출이 이상하다: ${raw.length}자`)
+  // 구간이 **JSX 를 실제로 덮는지**를 성질로 잰다(길이 상한 같은 대리 지표가 아니다).
+  assert.ok(
+    raw.includes('\n  return (\n'),
+    '구간에 JSX return 이 없다 — 게이트가 렌더 본문을 보지 않는다(약한 단언)',
+  )
+  // **코드를 재고 산문은 재지 않는다.** 주석에는 ⛔ 조항이 금지 토큰을 그대로 인용하므로,
+  // 주석을 남겨 두면 *"하지 마라"* 라고 적은 줄이 게이트를 빨갛게 만든다(그러면 다음 사람이
+  // 게이트를 약하게 고친다). 대신 **벗긴 뒤에도 구간이 여전히 크다**는 것을 먼저 확인한다 —
+  // 벗기기가 과하면 검사 대상이 비어 단언이 **초록인 채로 죽는다**.
+  const region = raw
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .map((l) => l.replace(/\/\/.*$/, ''))
+    .join('\n')
+  assert.ok(region.length > 800, `주석을 벗기니 구간이 ${region.length}자다 — 검사 대상이 비었다`)
+  for (const [re, why] of [
+    [/new Date\b/, '렌더러가 벽시계를 읽는다'],
+    [/Date\.now/, '렌더러가 벽시계를 읽는다'],
+    [/Intl\.DateTimeFormat/, '렌더러가 달력을 판정한다'],
+    [/isTradingDay|kstParts|marketPhase/, '렌더러가 거래일·국면을 판정한다'],
+    [/getHours|getMinutes/, '렌더러가 시·분을 판정한다'],
+  ]) {
+    assert.doesNotMatch(region, re, `${why} — 판정의 소유자는 main 이다(토요일 거짓 경고 전례)`)
+  }
+  // 경고는 main 의 술어를 **그대로** 읽는다(`?? true` 류 세탁 금지 — 미지가 경고가 되면 안 된다).
+  assert.match(region, /startBlocksStage2 === true/, '경고가 main 의 술어를 쓰지 않는다')
+  assert.doesNotMatch(region, /startBlocksStage2 \?\?/, '경고 술어에 기본값 세탁이 생겼다(미지 = 경고 아님)')
+  // 시각 문구는 status 값이고, 없으면 **아예 띄우지 않는다**(시각 없는 경고는 안내가 아니다).
+  assert.match(region, /pmStage2Time !== null/, '시각 부재를 견디지 않는다 — 경고가 빈 시각을 말한다')
+  assert.match(region, /Array\.isArray\(pmSt\?\.stageTimes\)/, 'stageTimes 부재를 견디지 않는다 — 렌더 크래시 = START 경로 상실')
+})
+
+check('G-AG19 ⓓ 시각 리터럴 0건 — 렌더러 전역 (08:50 회귀 잠금)', () => {
+  const files = readdirSync(t4RendererSrc, { recursive: true }).filter((f) => /\.tsx?$/.test(String(f)))
+  assert.ok(files.length > 0, 'gui/renderer/src 에 .ts(x) 가 없다 — 검사가 무력화됐다')
+  // 아침 순서 상수는 **전부** main 소유다. 주석의 사본도 금지한다 — 조용히 낡아서,
+  // 다음 사람이 그 주석을 근거로 화면 문구를 되돌린다(이 트랙이 실제로 밟았다).
+  for (const t of ['08:50', '09:03', '09:05', '08:30']) {
+    const hit = files.filter((f) => readFileSync(join(t4RendererSrc, f), 'utf8').includes(t)).map(String)
+    assert.deepEqual(hit, [], `렌더러에 ${t} 리터럴이 있다 — 원천은 STAGE_TIMES·AUTO_START_TIMES 다`)
+  }
+  // 배지·경고가 값을 **렌더링**하는지(리터럴만 지우고 값을 안 쓰면 위 단언은 초록이다).
+  assert.match(t4Dc, /\{status\.autoStart\.triggerTime\}/, '자동 START 배지가 triggerTime 을 렌더링하지 않는다')
+  assert.match(t4Dc, /\{pmStage2Time\}/, '경고가 2단계 시각을 렌더링하지 않는다')
+  assert.match(t4Dc, /데몬은 \$\{autoStartTime\}에 자동으로 뜹니다/, '경고가 자동 START 시각을 렌더링하지 않는다')
+  assert.match(t4Dc, /오늘 신규 진입이 없습니다/, '경고가 대가(신규 진입 0)를 말하지 않는다')
+  // ⛔ AH 가 고친 결함으로 되돌아가지 않는다 — 화면이 사용자를 무감시 공백으로 안내하면 안 된다.
+  assert.doesNotMatch(t4Dc, /정지 후/, '화면에 "정지 후" 안내가 생겼다 — 무감시 공백으로 안내한다(AH ⛔)')
+})
+
+check('G-AG19 ⓔ 5상태 전수 · 미지를 0으로 메우지 않는다 (훅 타입은 부재를 견딘다)', () => {
+  // 5상태가 **전부** 있다. 하나라도 빠지면 그 상태의 화면 표현이 사라진다(대기 ≠ 실패 ≠ 차단).
+  assert.match(t4Dc, /type StageState = 'pending' \| 'running' \| 'done' \| 'failed' \| 'blocked'/, '단계 상태 5종이 아니다')
+  assert.match(t4Dc, /Record<StageState, \{ label: string; mark: string; cls: string \}>/, '상태 표가 전수(Record<StageState,…>) 가 아니다')
+  for (const label of ['대기', '실행 중', '완료', '실패', '차단']) {
+    assert.ok(t4Dc.includes(`label: '${label}'`), `상태 라벨 "${label}" 이 없다 — 색만으로는 상태가 사라진다`)
+  }
+  // 색맹 대응: 색(cls)과 라벨을 **둘 다** 준다 — 다섯 항목 모두 mark 를 갖는다.
+  // ⛔ 파일 전역에서 세지 마라 — 데몬 배지에도 `mark:` 가 있어 카운트가 흔한 낱말이 된다(헛빨강).
+  const viewFrom = t4Dc.indexOf('const STAGE_STATE_VIEW')
+  assert.ok(viewFrom > 0, 'STAGE_STATE_VIEW 를 찾지 못했다')
+  // 함수·객체 경계 구분자는 **진짜 줄바꿈**이다(이스케이프하면 indexOf 가 -1 이라 파일 전체를 잰다).
+  const viewTo = t4Dc.indexOf('\n}\n', viewFrom)
+  assert.ok(viewTo > viewFrom, 'STAGE_STATE_VIEW 의 끝을 찾지 못했다 — 단언이 파일 전체를 재고 있다')
+  const view = t4Dc.slice(viewFrom, viewTo)
+  assert.equal((view.match(/mark: '/g) ?? []).length, 5, '상태 표의 mark 가 5건이 아니다 — 색 외의 축이 빠졌다')
+  assert.equal((view.match(/cls: styles\./g) ?? []).length, 5, '상태 표의 색 지정이 5건이 아니다')
+  // 구 main 대비 **부재를 견딘다**: optional 이라 무방비 인덱싱은 tsc 가 막는다.
+  assert.match(t4Hook, /\n  stage1\?: \{ doneAt: string \| null; stale: boolean \}\n/, 'stage1 이 optional 이 아니다')
+  assert.match(t4Hook, /\n  stageTimes\?: readonly string\[\]\n/, 'stageTimes 가 optional 이 아니다')
+  assert.match(t4Hook, /\n  startBlocksStage2\?: boolean\n/, 'startBlocksStage2 가 optional 이 아니다')
+  // `stage`(단계명)와 `stageNo`(숫자)는 다른 축이다 — 덮으면 실패 단계가 화면에서 사라진다.
+  assert.match(t4Hook, /\n  stage\?: string\n/, '훅에서 stage(단계명)가 사라졌다')
+  assert.match(t4Hook, /\n  stageNo\?: number\n/, '훅에 stageNo 가 없다 — 어느 단계의 숫자인지 화면이 모른다')
+  assert.match(t4Dc, /pmResult\.stageNo === no/, '결과 숫자를 단계와 대조하지 않는다 — 엉뚱한 단계에 후보 수가 붙는다')
+})
+
+check('G-AG19 ⓕ 웹 무오염 — 2단계 패널은 GUI 전용이다 (§7 T4 · GUI 상위집합)', () => {
+  const webSrc = join(REPO_ROOT_PATH, 'frontend', 'src')
+  const files = readdirSync(webSrc, { recursive: true }).filter((f) => /\.tsx?$/.test(String(f)))
+  assert.ok(files.length > 0, 'frontend/src 에 .ts(x) 가 없다 — 검사가 무력화됐다')
+  for (const t of ['startBlocksStage2', 'stageTimes', 'premarket-stage1']) {
+    const hit = files.filter((f) => readFileSync(join(webSrc, f), 'utf8').includes(t)).map(String)
+    assert.deepEqual(hit, [], `웹에 ${t} 가 생겼다 — 이 패널은 GUI 전용이다(웹은 데몬을 기동하지 않는다)`)
+  }
+})
+
+check('G-AG19 ⓖ 상태가 사실을 말한다 — 실행 중은 차단이 아니고, 어제 결과는 오늘이 아니다', () => {
+  // 2026-09-21 리뷰 차단 2건의 회귀 잠금. **둘 다 "화면이 사실이 아닌 것을 말하는" 결함**이고,
+  // 이 리포가 *"거짓 경고가 진짜 경고를 죽인다"* 로 값을 치른 축과 같은 결이다.
+  const body = (() => {
+    const from = t4Dc.indexOf('const stageStateOf =')
+    assert.ok(from > 0, 'stageStateOf 를 찾지 못했다')
+    const to = t4Dc.indexOf('\n  }\n', from)
+    assert.ok(to > from, 'stageStateOf 의 끝을 찾지 못했다 — 단언이 파일 전체를 재고 있다')
+    return t4Dc.slice(from, to)
+  })()
+
+  // ⓖ-1 **실행 중 분기가 blocked 판정보다 앞**이다. 브리핑이 도는 동안 main 의 게이트는
+  //      `BUSY` 로 `allowed:false` 를 내는데, 그것은 *"지금 새로 돌릴 수 없다"* 이지 그 단계가
+  //      차단됐다는 뜻이 아니다. 뒤로 가면 1단계가 도는 5~10분 내내 2단계가 "⊘ 차단" 이다.
+  const iBusy = body.indexOf('if (pmBusyNow)')
+  const iBlocked = body.indexOf("return 'blocked'")
+  assert.ok(iBusy > 0, 'stageStateOf 에 pmBusyNow 분기가 없다')
+  assert.ok(iBlocked > 0, "stageStateOf 에 blocked 판정이 없다")
+  assert.ok(
+    iBusy < iBlocked,
+    '실행 중 판정이 blocked 뒤로 갔다 — 브리핑이 도는 동안 다음 단계가 "차단" 으로 표시된다(대기다)',
+  )
+  // 실행 중일 때 아직 차례가 아닌 단계는 **대기**여야 한다(차단도, 실행 중도 아니다).
+  assert.match(
+    body,
+    /if \(pmBusyNow\) return [^\n]*'pending'/,
+    '실행 중인데 차례가 아닌 단계를 pending 으로 내지 않는다',
+  )
+
+  // ⓖ-2 **어제 결과를 오늘로 그리지 않는다.** `lastResult` 는 앱 수명 동안 살고 날짜 경계에서
+  //      비워지지 않는데 GUI 상주는 설계된 운영 모드다(장후 자동 패스 · 자동 START).
+  const iRes = t4Dc.indexOf('const resOf =')
+  assert.ok(iRes > 0, 'resOf 를 찾지 못했다')
+  const resBody = t4Dc.slice(iRes, t4Dc.indexOf('\n', t4Dc.indexOf('\n', iRes) + 1) + 1)
+  assert.match(
+    resBody,
+    /lastRunToday === true/,
+    'resOf 가 lastRunToday 를 보지 않는다 — 어제 실패가 오늘의 상태로 표시된다',
+  )
+  // ⛔ 렌더러가 날짜를 직접 재지 않는다(판정의 소유자는 main).
+  assert.doesNotMatch(resBody, /new Date|toISOString|slice\(0, ?10\)/, 'resOf 가 날짜를 직접 잰다')
+
+  // ⓖ-3 main 이 그 판정을 소유하고 status 로 내려보낸다.
+  const mainSrc = agStripComments(readFileSync(AG_PREMARKET_TS, 'utf8'))
+  assert.match(mainSrc, /lastRunToday:/, 'premarket:status 가 lastRunToday 를 내려보내지 않는다')
+  assert.match(
+    mainSrc,
+    /cal\.kstParts\([^)]*\)\.isoDate === cal\.kstParts\(now\)\.isoDate/,
+    'lastRunToday 가 KST 날짜 비교로 판정되지 않는다',
+  )
+})
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

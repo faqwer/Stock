@@ -53,6 +53,29 @@ function todayKst(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
 }
 
+/** 원화 — 천단위 구분 + `원`. **숫자일 때만 부른다**(0원과 미조회를 같은 칸에 담지 않는다). */
+function fmtKRW(v: number): string {
+  return `${Math.round(v).toLocaleString('ko-KR')}원`
+}
+
+/**
+ * 장전 브리핑 단계 상태 5종(AG §7 T4).
+ *
+ * **판정 재료는 산출물·결과·게이트뿐이다** — ⛔ 여기서 시각·달력을 재지 마라. 시각이 들어가는
+ * 판정(2단계 슬롯 경과·거래일)은 전부 main 이 소유하고 `premarket:status` 로 내려온다
+ * (`watchGapRisk`·`startBlocksStage2` 와 같은 소유권 축 · 렌더러 사본이 토요일 거짓 경고를 냈다).
+ */
+type StageState = 'pending' | 'running' | 'done' | 'failed' | 'blocked'
+
+/** 색과 **라벨을 둘 다** 준다 — 색만으로 가르면 색각 이상 사용자에게 상태가 사라진다. */
+const STAGE_STATE_VIEW: Record<StageState, { label: string; mark: string; cls: string }> = {
+  pending: { label: '대기', mark: '○', cls: styles.badgeIdle },
+  running: { label: '실행 중', mark: '◐', cls: styles.badgeBusy },
+  done: { label: '완료', mark: '●', cls: styles.badgeDone },
+  failed: { label: '실패', mark: '✕', cls: styles.badgeError },
+  blocked: { label: '차단', mark: '⊘', cls: styles.badgeWarn },
+}
+
 const PM_STEP_KO: Record<string, string> = {
   ok: '완료',
   alert: '⚠️경보',
@@ -173,6 +196,90 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
       : (pmGate?.reason ?? (pmGate ? null : '실행 가부를 판정할 수 없습니다 — GUI를 재시작하세요.'))
   const pmResult = premarket.status?.lastResult ?? null
   const pmStale = premarket.status?.staleToday === true
+
+  // ── 2단계 상태 패널 (AG §7 T4) ──────────────────────────────────────────
+  const pmSt = premarket.status
+  // ⛔ `stageTimes[i]` 를 무방비로 파고들지 마라 — 구 main 은 이 필드를 주지 않고, 이 패널의
+  //    렌더 크래시는 **START 경로 상실**이다(렌더러에 ErrorBoundary 가 0건이다).
+  const pmStageTimes: readonly unknown[] = Array.isArray(pmSt?.stageTimes) ? pmSt.stageTimes : []
+  const stageTime = (i: number): string | null => {
+    const t = pmStageTimes[i]
+    return typeof t === 'string' ? t : null
+  }
+  // 결과 숫자는 **그 단계의 것일 때만** 읽는다. `stageNo` 가 없으면 미지다 — 어느 단계의
+  // 후보 수·예산인지 추측해서 붙이면 화면이 사실이 아닌 것을 말한다.
+  //
+  // 🚨 **오늘 것이 아니면 읽지 않는다.** `lastResult` 는 앱 수명 동안 살고 날짜 경계에서
+  //    비워지지 않는데 GUI 상주는 설계된 운영 모드다 — 어제 2단계가 실패한 채 켜 두면
+  //    오늘 아침 패널이 **어제의 실패를 오늘의 상태로** 그린다(§3.3 경고를 읽어야 할 시점에).
+  //    ⛔ 여기서 날짜를 재지 마라 — 판정의 소유자는 main(`lastRunToday`)이다.
+  const resOf = (no: number) =>
+    pmSt?.lastRunToday === true && pmResult && pmResult.stageNo === no ? pmResult : null
+  const pmBusyNow = premarket.busy || pmSt?.running === true
+  // 1단계의 증거는 **자기 산출물 또는 오늘 계획**이다(§2.5-3 의 skip 근거와 같은 규약) —
+  // 수동 전체 실행이 1단계 파일을 남기지 않은 설치에서도 "완주"를 완주로 읽는다.
+  const stage1Done = pmSt?.stage1?.doneAt != null || pmSt?.todayPlanExists === true
+  const stage2Done = pmSt?.todayPlanExists === true
+  const stageStateOf = (no: 1 | 2): StageState => {
+    if (no === 1 ? stage1Done : stage2Done) return 'done'
+    // main 은 "지금 몇 단계가 도는가" 를 주지 않는다. 파이프라인이 1 → 2 순차라, **산출물이
+    // 아직 없는 첫 단계**가 도는 단계다(전체 실행도 같은 순서다).
+    //
+    // 🚨 **실행 중이면 여기서 끝낸다 — 아래 `blocked` 로 떨어뜨리지 마라.** 브리핑이 도는 동안
+    //    main 의 게이트는 `BUSY` 로 `allowed:false` 를 내는데, 그것은 *"지금 새로 돌릴 수 없다"*
+    //    이지 **그 단계가 차단됐다는 뜻이 아니다.** 떨어뜨리면 1단계가 도는 5~10분 내내 화면이
+    //    *"1단계 실행 중 / 2단계 ⊘ 차단"* 을 말한다 — 아직 차례가 오지 않은 것뿐이라 **대기**다.
+    if (pmBusyNow) return no === 1 || stage1Done ? 'running' : 'pending'
+    const r = resOf(no)
+    if (r && !r.ok) return 'failed'
+    // 차단 사유의 소유자는 main 의 `gate` 하나다 — 여기서 코드로 조건을 다시 조립하지 않는다.
+    if (pmSt?.gate?.allowed === false) return 'blocked'
+    return 'pending'
+  }
+  const r1 = resOf(1)
+  const r2 = resOf(2)
+  /** 빈 칸은 `—`·0 으로 메우지 않고 **아예 빼낸다** — 미조회와 0을 같은 모양으로 적지 않는다. */
+  const bits = (xs: (string | null | false)[]) => xs.filter((x): x is string => typeof x === 'string')
+  const pmStages = [
+    {
+      no: 1 as const,
+      title: '1단계 · 국면 판정 → 종목 선발',
+      time: stageTime(0),
+      state: stageStateOf(1),
+      bits: bits([
+        pmSt?.todayRegime ? `국면 ${pmSt.todayRegime}` : null,
+        typeof r1?.candidateCount === 'number' && `후보 ${r1.candidateCount}종목`,
+        pmSt?.stage1?.doneAt ? `완료 ${fmtClock(pmSt.stage1.doneAt)}` : null,
+        r1 && !r1.ok && r1.stage ? `실패 지점 ${r1.stage}` : null,
+        pmSt?.stage1?.stale === true && !stage1Done ? '트리거를 놓쳤습니다 (소급 실행 없음)' : null,
+      ]),
+    },
+    {
+      no: 2 as const,
+      title: '2단계 · 진입가·손절·익절 확정',
+      time: stageTime(1),
+      state: stageStateOf(2),
+      bits: bits([
+        stage2Done ? '계획 확정' : null,
+        typeof r2?.candidateCount === 'number' && `후보 ${r2.candidateCount}종목`,
+        typeof r2?.totalBudgetKRW === 'number' && `총 예산 ${fmtKRW(r2.totalBudgetKRW)}`,
+        r2 && !r2.ok && r2.stage ? `실패 지점 ${r2.stage}` : null,
+      ]),
+    },
+  ]
+
+  // ── 기동 버튼 옆 맞교환 경고 (AG §3.3) ─────────────────────────────────
+  // 술어의 소유자는 main 의 `startBlocksStage2` 하나다(거래일 · 2단계 슬롯 이전 · 오늘 계획 없음).
+  // ⛔ 여기서 `new Date()` 로 되짚지 마라. 시각 문구도 전부 status 값이다 — 부재면 **띄우지 않는다**
+  //    (시각 없는 경고는 사용자가 무엇을 놓치는지 모른다).
+  // ★ 데몬이 이미 가동 중이면 띄우지 않는다: "지금 기동하면" 이 사실이 아니게 되고, 그 상태에서
+  //   할 수 있는 말은 *"정지하라"* 뿐인데 **화면이 사용자를 무감시 공백으로 안내하는 것**이
+  //   후보 AH 가 고친 결함이다. 그 경우의 안내는 브리핑 게이트 사유가 이미 소유한다.
+  const pmStage2Time = stageTime(1)
+  const autoStartTime =
+    typeof status.autoStart?.triggerTime === 'string' ? status.autoStart.triggerTime : null
+  const showStartWarn =
+    pmSt?.startBlocksStage2 === true && !status.running && pmStage2Time !== null
   const runPremarket = async () => {
     // C-1 (§5.4 표) — 오늘 계획이 있으면 덮어쓴다는 경고. 축 5 개정으로 게이트 2번
     // (`TODAY_PLAN`)이 이제 버튼 자체를 막아 **도달 불가**가 됐지만, 렌더러·main 이
@@ -262,6 +369,15 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
         {busy && <span className={styles.hint}>요청 처리 중…</span>}
       </div>
 
+      {showStartWarn && (
+        <p className={styles.startWarn}>
+          <span aria-hidden="true">▲</span> 지금 기동하면 <strong>{pmStage2Time}</strong> 자동 가격
+          확정이 차단되어 <strong>오늘 신규 진입이 없습니다</strong>.
+          {autoStartTime !== null && ` 데몬은 ${autoStartTime}에 자동으로 뜹니다.`} 보유 종목의 손절
+          감시를 지금 시작해야 한다면 그대로 기동하십시오 — 맞교환입니다.
+        </p>
+      )}
+
       {/* GUI가 정지시킬 수 없는 외부 데몬은 명령으로 안내한다(고아 데몬 관리). */}
       {status.owner === 'external' && status.pid != null && (
         <p className={styles.note}>
@@ -275,8 +391,10 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
       {actionError && <p className={styles.alert}>{actionError}</p>}
 
       {/* ── 자동 START 놓침 배지 (WORK-2026-08-18 U-2) ──
-          08:50 트리거는 소급 실행되지 않는다. 늦게 켠 사용자가 "자동으로 켜졌겠지" 라고
-          오해하지 않게 배지로 알린다 — 브리핑 staleToday 와 같은 패턴이다. */}
+          자동 START 트리거는 소급 실행되지 않는다. 늦게 켠 사용자가 "자동으로 켜졌겠지" 라고
+          오해하지 않게 배지로 알린다 — 브리핑 staleToday 와 같은 패턴이다.
+          ⛔ **시각을 리터럴로 적지 마라 — 주석에도.** 원천은 main 의 `AUTO_START_TIMES[0]` 하나이고
+          그 값은 실제로 움직였다(AG §2.7.2) — 배지가 렌더링하는 `triggerTime` 이 그 값이다. */}
       {status.autoStart.staleToday && !status.running && (
         <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
           <span aria-hidden="true">▲</span> 오늘 데몬 자동 START({status.autoStart.triggerTime})를
@@ -295,7 +413,38 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
           국면 판정 → 종목 선발 → 재무 검증 → 계획 생성 → apply-plan 검증까지 한 번에 돈다.
           **주문은 나가지 않는다.** 데몬 기동은 위 버튼이고, 그 경계가 인간 관문이다. */}
       <div className={styles.pushSection}>
-        <span className={styles.postRunLabel}>장전 브리핑 (계획 생성)</span>
+        <span className={styles.postRunLabel}>장전 브리핑 (2단계 · 계획 생성)</span>
+
+        {/* ── 2단계 상태 (AG §7 T4) ──
+            1단계(국면·후보 수·완료 시각) / 2단계(계획 확정·후보 수·총 예산)를 **각각** 보인다.
+            한 줄로 합치면 *"1단계는 끝났고 2단계가 남았다"* 라는 **개장 직후의 정상 상태**를
+            화면이 표현할 방법이 없다. 시각은 전부 main 의 `stageTimes` 값이다(리터럴 0건). */}
+        {/* 첫 조회 전에는 **아예 보여주지 않는다.** 미조회를 "대기" 로 적으면 *"오늘 아직
+            안 돌았다"* 와 *"아직 물어보지 않았다"* 가 같은 모양이 된다 — 다른 상태다. */}
+        {pmSt === null ? (
+          <span className={styles.hint}>브리핑 상태 조회 중…</span>
+        ) : (
+        <div className={styles.stageGrid}>
+          {pmStages.map((st) => {
+            const view = STAGE_STATE_VIEW[st.state]
+            return (
+              <div key={st.no} className={styles.stageRow}>
+                <span className={`${styles.badge} ${view.cls} ${styles.stageBadge}`}>
+                  <span aria-hidden="true">{view.mark}</span> {view.label}
+                </span>
+                <span className={styles.stageName}>
+                  {st.title}
+                  {st.time !== null && <span className={styles.stageTime}> {st.time}</span>}
+                </span>
+                {/* 빈 칸은 `—`·0 으로 메우지 않는다 — 있는 사실만 적고 없으면 안 적는다. */}
+                {st.bits.length > 0 && (
+                  <span className={styles.stageBits}>{st.bits.join(' · ')}</span>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        )}
 
         {pmStale && (
           <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>

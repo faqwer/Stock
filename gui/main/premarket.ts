@@ -111,6 +111,19 @@ export interface PremarketStatus {
   running: boolean
   lastRunAt: string | null
   lastResult: PremarketResponse | null
+  /**
+   * `lastResult` 가 **오늘(KST) 실행의 결과인가.**
+   *
+   * `lastRunAt`·`lastResult` 는 **앱 수명 동안 살고 날짜 경계에서 비워지지 않는데**, GUI 상주는
+   * 설계된 운영 모드다(장후 자동 패스 15:50~22:00 · 자동 START). 그래서 어제 2단계가 실패한 채
+   * 켜 두면 화면이 **어제의 실패를 오늘의 상태로** 그릴 수 있다 — 하필 §3.3 맞교환 경고를
+   * 읽어야 할 시점이다.
+   *
+   * ⛔ **렌더러에서 날짜를 재지 마라** — 판정의 소유자는 main 이다(T4 제1 제약).
+   * ⚠️ `lastResult` 자체를 `null` 로 죽이지 않는 이유: 기존 결과 줄은 *"마지막 실행 HH:MM"* 과
+   * 함께 보여 **어제 것이어도 맥락이 있다.** 날짜에 민감한 표시만 이 플래그를 본다.
+   */
+  lastRunToday: boolean
   todayPlanExists: boolean
   /**
    * 거래일인데 **2단계 시각(09:03)이 지나도록** 오늘 계획이 없다 — 앱이 꺼져 있어 자동
@@ -136,6 +149,21 @@ export interface PremarketStatus {
   todayRegime: string | null
   /** 확인 대화 C-2 의 술어(§5.4.1). **판정은 main 이 소유한다** — 렌더러는 문구만 합성한다. */
   watchGapRisk: boolean
+  /**
+   * 스테이지별 자동 트리거 시각 — **`STAGE_TIMES` 그 자체**다(사본이 아니다 · 인덱스+1 = 스테이지 번호).
+   *
+   * 렌더러가 *"1단계(08:30)"*·*"09:03 자동 가격 확정"* 을 **리터럴로 적지 않게** 하려고 내려보낸다.
+   * 상수가 움직이는 날(T6·후속) 화면이 거짓말을 하지 않는 유일한 방법이다.
+   */
+  stageTimes: readonly string[]
+  /**
+   * **지금 데몬을 기동하면 오늘 2단계(가격 확정)가 차단되는가** — T4 버튼 옆 경고의 술어.
+   *
+   * ⚠️ `staleToday` 와 **반대 축**이다: 그쪽은 *"09:03 이 지나도록 계획이 없다"*(사후),
+   * 이쪽은 *"아직 09:03 전이라 아직 살릴 수 있다"*(사전)이다. 둘을 하나로 합치지 마라.
+   * 판정은 `startBlocksStage2()` 가 소유한다 — ⛔ 렌더러에서 시각·달력을 재지 마라.
+   */
+  startBlocksStage2: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +330,24 @@ function timePassed(cal: CalendarApi, now: Date, hhmm: string): boolean {
   const [h, m] = hhmm.split(':').map(Number)
   const { hh, mm } = cal.kstParts(now)
   return hh * 60 + mm >= h * 60 + m
+}
+
+/**
+ * **수동 기동이 오늘의 2단계를 버리는 선택인가** (§3.3 · T4 경고의 술어).
+ *
+ * 세 축이 모두 참일 때만 참이다:
+ *   ⓐ **거래일** — ⛔ 빼지 마라. 빼면 토요일 아침에 거짓 경고가 뜨고, `watchGapRisk` 와 같은
+ *      이유로 **거짓 경고가 진짜 경고를 죽인다**(렌더러 사본이 실제로 그 결함을 냈다).
+ *   ⓑ **2단계 슬롯(`STAGE_TIMES[1]`)이 아직 안 지났다** — 지난 뒤의 기동은 2단계를 못 막는다
+ *      (그 상황의 술어는 `staleToday` 쪽이다). 판정은 기존 `timePassed` **하나**를 쓴다 —
+ *      ⛔ 새 시각 비교식을 만들지 마라(두 벌이 되면 한쪽만 고쳐진다).
+ *   ⓒ **오늘 계획이 아직 없다** — 이미 있으면 기동이 버릴 것이 없다.
+ *
+ * ⛔ **데몬 기동을 코드로 막지 마라**(§3.3) — 감시를 원하는 판단은 항상 유효하다. 이 술어가
+ * 하는 일은 **맞교환을 누르기 전에 보여주는 것**뿐이다.
+ */
+export function startBlocksStage2(cal: CalendarApi, now: Date, todayPlanExists: boolean): boolean {
+  return cal.isTradingDay(now) && !timePassed(cal, now, STAGE_TIMES[1]) && !todayPlanExists
 }
 
 /**
@@ -573,6 +619,15 @@ export async function registerPremarket(roots: Roots): Promise<void> {
       running,
       lastRunAt,
       lastResult,
+      // 날짜 판정은 여기서 끝낸다(⛔ 렌더러로 내보내지 마라). 파싱 실패는 **미지가 아니라
+      // "오늘이 아님"** 으로 접는다 — 이 플래그의 용도가 *"오늘 것일 때만 보여준다"* 라서
+      // 거짓 양성(어제 결과를 오늘로 표시)이 거짓 음성(표시 생략)보다 나쁘다.
+      lastRunToday: (() => {
+        if (lastRunAt === null) return false
+        const t = new Date(lastRunAt)
+        if (Number.isNaN(t.getTime())) return false
+        return cal.kstParts(t).isoDate === cal.kstParts(now).isoDate
+      })(),
       todayPlanExists: input.todayPlanExists,
       // 기준은 **2단계 시각**이다(§2.5-5). 1단계 시각으로 재면 08:31~09:03 내내 거짓 경고가 뜬다.
       staleToday:
@@ -585,6 +640,9 @@ export async function registerPremarket(roots: Roots): Promise<void> {
       positionCount: input.positionCount,
       todayRegime: readTodayRegime(roots.data, cal),
       watchGapRisk: watchGapRisk(input),
+      // 시각의 원천은 상수 하나다 — 렌더러는 이 값을 **렌더링만** 한다(리터럴 사본 0건).
+      stageTimes: STAGE_TIMES,
+      startBlocksStage2: startBlocksStage2(cal, now, input.todayPlanExists),
     }
   })
 
