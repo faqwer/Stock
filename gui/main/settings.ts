@@ -77,11 +77,6 @@ interface FieldSpec {
 /** 필수 여부의 출처는 `envFile.REQUIRED_KEYS` 하나다 — 여기서 다시 적으면 두 목록이 갈라진다. */
 const isRequired = (key: string): boolean => (REQUIRED_KEYS as readonly string[]).includes(key)
 
-const nonBlank =
-  (label: string) =>
-  (v: string): string | null =>
-    /^\S+$/.test(v) ? null : `${label}: 공백 없이 입력하세요.`
-
 const digits =
   (label: string) =>
   (v: string): string | null =>
@@ -96,6 +91,20 @@ const secretLike =
       : v.length < 8
         ? `${label}: 8자 이상이어야 합니다. 발급받은 값을 그대로 붙여넣으세요.`
         : null
+
+/**
+ * 텔레그램 자격증명의 형식 (후보 `AK` §7.2).
+ *
+ * 봇 토큰은 `<bot_id>:<시크릿>`, chat_id 는 정수(개인 양수 · 그룹 음수)다.
+ * `.env.example` 의 한글 플레이스홀더가 그대로 남아 있으면 둘 다에서 탈락한다(비ASCII → 무효).
+ *
+ * ⚠️ **이 두 리터럴은 `engine/notify/telegram.mjs` 에도 같은 값으로 있다** — 계층 경계 때문에
+ *    2벌이다(⛔ `gui/main` 이 엔진 모듈을 import 하게 만들지 마라 · 후보 `P` 조항).
+ *    갈리면 **GUI 가 통과시킨 값을 엔진이 거부한다**(저장은 됐는데 알림은 안 온다 — 조용한 실패).
+ *    게이트 `G-TG6` 가 문자 단위 동일성을 잰다. ⛔ 한쪽만 고치지 마라.
+ */
+const TELEGRAM_BOT_RE = /^\d{6,}:[A-Za-z0-9_-]{30,}$/
+const TELEGRAM_CHAT_RE = /^-?\d{5,}$/
 
 const posInt =
   (label: string) =>
@@ -115,8 +124,26 @@ const FIELDS: Record<string, FieldSpec> = {
   KIS_APP_SECRET: { secret: true, validate: secretLike('앱시크릿') },
   KIS_CANO: { secret: false, validate: digits('계좌번호') },
   KIS_ACNT_PRDT_CD: { secret: false, validate: digits('상품코드') },
-  KAKAO_REST_API_KEY: { secret: true, validate: nonBlank('카카오 REST API 키') },
-  KAKAO_REFRESH_TOKEN: { secret: true, validate: secretLike('카카오 refresh token') },
+  // 후보 AK — 텔레그램 봇 알림. 값 검증은 `TELEGRAM_BOT_RE`·`TELEGRAM_CHAT_RE`(바로 위) 가 한다.
+  //
+  // ★ **`TELEGRAM_CHAT_ID` 는 `secret: false` 다.** 비밀이 아니고(봇 토큰 없이는 쓸모가 없다),
+  //   화면에 값이 보여야 사용자가 오입력을 스스로 찾는다. 가리면 "알림이 안 온다" 의 원인이
+  //   토큰인지 chat_id 인지 구분할 방법이 사라진다.
+  //   ⛔ `hidden: true` 로도 바꾸지 마라 — 같은 이유다(값을 되돌려주지 않으면 진단이 불가능).
+  TELEGRAM_BOT_TOKEN: {
+    secret: true,
+    validate: (v) =>
+      TELEGRAM_BOT_RE.test(v)
+        ? null
+        : '텔레그램 봇 토큰: BotFather가 준 <숫자>:<영숫자> 형식을 그대로 붙여넣으세요.',
+  },
+  TELEGRAM_CHAT_ID: {
+    secret: false,
+    validate: (v) =>
+      TELEGRAM_CHAT_RE.test(v)
+        ? null
+        : '텔레그램 chat_id: 숫자만 입력하세요 (그룹 채팅은 앞에 - 가 붙습니다).',
+  },
   // 단계 1 — Supabase 미러. engine/mirror/rest.mjs 가 읽는다.
   SUPABASE_URL: {
     secret: false,

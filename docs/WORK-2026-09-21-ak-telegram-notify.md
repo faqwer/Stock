@@ -535,6 +535,7 @@ TELEGRAM_CHAT_ID:   { secret: false, validate: <CHAT_RE 기반 '텔레그램 cha
 | **G-TG7** | **감시자 push 는 전부 아니면 전무** | rpc 스텁으로 잰다. ⓐ 4종 정상 → `watchdog_set_secret` 이름 집합 `= {URL, KEY, BOT, CHAT}` ⓑ `WATCHDOG_INVOKE_KEY` 없음 → rpc **0회** ⓒ **텔레그램 자격 없음 → rpc 0회** ⓓ ⓒ의 `reason` 에 **`미설정` 이 포함되지 않는다**(`index.mjs:153` 이 삼키는 것을 막는 축 — §5.2-3) |
 | **G-TG8** | **갱신 기계 부활 차단** | `engine/notify/telegram.mjs` 에 `refresh`·`accessToken`·`expiresAt`·`statePath` 0건 · `engine/mirror/watchdog.mjs` 에 `readJSON`·`statePath`·`push*AccessToken` 0건. **이것이 §0.3 결함의 회귀 잠금이다** |
 | **G-TG9** | **0019 허용목록 ↔ push 대상 드리프트** | `0019_*.sql` 의 `p_name not in (...)` 리터럴 집합이 `watchdog.mjs` 가 push 하는 이름 집합과 **같다**. 갈리면 `watchdog_set_secret` 이 예외를 던지고 감시자가 **조용히** 죽는다(`Z-8` 유형) |
+| **G-TG10** | **🚨 미설정이 "발송 성공" 으로 읽히지 않는다** (TG3 인계 축) | ⓐ 미설정 마커 리터럴이 `telegram-test.mjs`·`daemonControl.ts`·**dist** 세 곳에서 같고, 마커 출력이 `if (!isConfigured())` 분기 **안**이며 그 분기가 `exit 0` 으로 끝난다 · ⓑ **실 spawn 경로를 값으로 잰다** — 빈 `.env` 를 심은 임시 데이터 루트로 mock 없이 `sendAutoStartNotification` 을 호출하면 `console.error` 가 **정확히 1건**, 문구에 `미설정` 이 있고 "발송 실패" 가 **없고** 잃어버린 알림의 **첫 줄만** 실린다(⛔ notifier mock 으로 재지 마라 — `G-AG18` 이 그렇게 우회해서 이 함정이 초록인 채 살았다) · ⓒ `TELEGRAM_CHAT_ID.secret === false`(⛔ 가리면 오설정 진단 불가) · main↔renderer `secret` 일치 · `REQUIRED_KEYS` 에 `TELEGRAM` 0건 · ⓓ 배지 `section` ↔ `bind()` 앵커 일치 · 배지 문구 고정 · 두 화면 모두 `?.set` 로 부재를 견딘다 |
 
 **게이트 규약(필수):**
 - 신규 단언은 **역주입으로 실제로 잡는지 확인한다** — 초록인 채로 결함이 산 전례가 있다(`G-D62`).
@@ -583,6 +584,23 @@ TELEGRAM_CHAT_ID:   { secret: false, validate: <CHAT_RE 기반 '텔레그램 cha
 >   ⛔ **`r.code` 하나로 성공/실패/미설정 세 상태를 가르려 하지 마라** — 그것이 이 함정의 원인이다.
 > - ⚠️ **어떤 게이트도 이 dangling 경로를 잡지 못했다** — `G-AG18` 은 `_setKakaoNotifierForTest` mock 을
 >   주입해 **실 spawn 경로를 우회**한다. TG3 는 이 축을 값으로 재는 단언을 남겨라.
+
+> ### 📌 TG3 가 넘긴 것 — TG4·TG5 에서 닫는다 (2026-09-21 TG3 리뷰 · 차단 0건)
+>
+> - **`TG4`(문서 SSOT)에 코드 주석이 포함된다.** `gui/main/` 3파일에 채널명 *"카톡"* 이 약 30곳
+>   남았다(`daemonControl.ts` 20 · `premarket.ts` 8 · `postmarket.ts` 2+). `G-TG1` 패턴은 **한글을
+>   보지 않아** 잡히지 않는다. ⛔ **기계적 일괄 치환을 하지 마라** — 감시자 Vault 를 말하는 서술
+>   (*"Vault 에 카톡 토큰이 없어 발송하지 못한다"*)은 **`TG2` 전까지 현재 사실**이라, 바꾸면 거짓이
+>   된다. 문맥을 보고 고른다.
+> - **`TG5`(백로그)에 후보 2건을 올린다.**
+>   1. **GUI 의 `set` 판정이 형식을 보지 않는다.** `env.fields.*.set` 은 *"키가 있고 값이 비지
+>      않음"* 까지만 본다(`envFile.valueOf`). 손편집으로 **형식이 틀린 값**을 넣으면 배지·설정
+>      경고가 **둘 다 침묵**하는데 엔진은 미설정으로 본다 — 이 세션이 닫은 함정의 GUI 판본이다.
+>      기본 경로는 안전하다(`.env.example` 의 `TELEGRAM` 2줄이 주석이라 복사해도 `set:false`).
+>      main 에 `FIELDS[key].validate` 가 이미 있으니 `set` 과 **별개 축**으로 내려보낼 수 있다.
+>   2. **패키징 빌드에서 `console.error` 가 어디에도 남지 않는다.** 그래서 불변식 *"다만 로그는
+>      남긴다"* 의 실제 도달점은 **배지 하나**다. `settings.ts::logModeChange` 가 같은 이유로
+>      `logs/` 에 쓴다 — 같은 패턴으로 1줄 남기는 것을 검토한다.
 | **TG4** | 문서 SSOT — `ARCHITECTURE` §1·§2.3·**§7 전면**·§8 · `SystemDesign` 19곳 · `COMMANDS`·`OVERVIEW`·`STATUS` · `shared/glossary.json` | `trading-engineer` | ✅ 코드 무변경 |
 | **TG5** | 백로그·연동 — 후보 `AJ` 흡수 종결 · 후보 `AK` 등재 · `live` 선결 "그 밖" 항목 교체 · `AG` §8-3 의존 1줄 · `CLAUDE.md` 문안 제시(§12.4 · **교체는 사용자가 한다**) | `trading-planner` 문안 → `trading-engineer` 편집 | ✅ 코드 무변경 |
 | **TG6** | 실발송 검증 + 아카이브 이관 — §11 검증 4건 통과 확인 · 이 문서를 `docs/archive/` 로 · `STATUS.md` 이력 | 사용자 + `git-release-manager` | — 종결 |

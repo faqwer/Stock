@@ -1518,7 +1518,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-blocked-'))
     const roots = { repo: process.cwd(), data: dataRoot }
     let calls = []
-    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._setTelegramNotifierForTest(async (msg) => { calls.push(msg) })
     daemonControl._resetAutoStartFiredForTest()
     try {
       // 시간 주입을 위해 Date 를 잠시 고정한다. dueTrigger 는 now 를 인자로 받으므로
@@ -1540,7 +1540,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
         globalThis.Date = origDate
       }
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
@@ -1572,7 +1572,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-idem-'))
     const roots = { repo: process.cwd(), data: dataRoot }
     let calls = []
-    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._setTelegramNotifierForTest(async (msg) => { calls.push(msg) })
     daemonControl._resetAutoStartFiredForTest()
     try {
       const origDate = Date
@@ -1594,7 +1594,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
         globalThis.Date = origDate
       }
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
@@ -1607,7 +1607,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-recover-'))
     const roots = { repo: process.cwd(), data: dataRoot }
     let calls = []
-    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._setTelegramNotifierForTest(async (msg) => { calls.push(msg) })
     // "재시작" = fired 가 null 로 초기화된 상태(모듈 로드 직후와 동일). 소급 없음 규칙은
     // dueTrigger 의 "분 단위 정확 일치" 계약이 잠근다 — 09:05 가 지난 뒤에는 fired 가 null
     // 이어도 09:05 슬롯이 다시 뛰지 않는다.
@@ -1630,7 +1630,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
         globalThis.Date = origDate
       }
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
@@ -1718,14 +1718,14 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     // 고정 시각(09:05) 기준 16분 전 — 상한 15분을 넘겨 stale 이다.
     writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:49:00+09:00')))
     const calls = []
-    daemonControl._setKakaoNotifierForTest(async (m) => calls.push(m))
+    daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
     daemonControl._resetAutoStartFiredForTest()
     try {
       const r = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () =>
         daemonControl.tickAutoStart({ repo: process.cwd(), data: dataRoot }, cal)))
       assert.notEqual(r, 'deferred', 'stale 락이 START 를 지연시켰다 — 크래시가 남긴 파일이 감시를 막는다')
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
@@ -1737,7 +1737,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
     const roots = { repo: process.cwd(), data: dataRoot }
     const calls = []
-    daemonControl._setKakaoNotifierForTest(async (m) => calls.push(m))
+    daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
     daemonControl._resetAutoStartFiredForTest()
     try {
       const first = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
@@ -1760,7 +1760,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       assert.equal(calls.length, 1, `다른 사유는 즉시 알린다 — 카톡 ${calls.length}건`)
       assert.match(calls[0], /재배치 실행 중/, `사유가 실려야 한다: ${calls[0]}`)
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
@@ -1772,7 +1772,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
     const roots = { repo: process.cwd(), data: dataRoot }
     const calls = []
-    daemonControl._setKakaoNotifierForTest(async (m) => calls.push(m))
+    daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
     daemonControl._resetAutoStartFiredForTest()
     try {
       assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'deferred')
@@ -1789,7 +1789,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       assert.equal(after, 'skipped', `확정 후에는 재시도하지 않는다 (실제: ${after})`)
       assert.equal(calls.length, 1, `재발송이 있었다: ${calls.length}건`)
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
 
@@ -1800,7 +1800,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     writeBuildPlanLock(dataRoot2, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
     const roots2 = { repo: process.cwd(), data: dataRoot2 }
     const calls2 = []
-    daemonControl._setKakaoNotifierForTest(async (m) => calls2.push(m))
+    daemonControl._setTelegramNotifierForTest(async (m) => calls2.push(m))
     daemonControl._resetAutoStartFiredForTest()
     try {
       assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots2, cal))), 'deferred')
@@ -1812,7 +1812,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       const after = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:20+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
       assert.equal(after, 'skipped', `해제 후 슬롯이 다시 뛰었다 (실제: ${after})`)
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot2, { recursive: true, force: true })
     }
   })
@@ -1833,7 +1833,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     assert.equal(existsSync(join(dataRoot, 'state', 'build-plan.pid')), false, '전제가 깨졌다')
     const roots = { repo: process.cwd(), data: dataRoot }
     const calls = []
-    daemonControl._setKakaoNotifierForTest(async (m) => calls.push(m))
+    daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
     daemonControl._resetAutoStartFiredForTest()
     // 브리핑 훅이 이 케이스의 입력이다. **spawn 안전벨트를 겸한다** — 승격이 되돌려져도
     // `startDaemon` 의 `premarketBusy` 검사가 spawn 직전에 막는다(그때 반환은 'failed' 다).
@@ -1871,7 +1871,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       assert.equal(existsSync(join(dataRoot, 'logs')), false, '상한 도달 후 기동했다 — ⛔ 강제 기동 금지')
     } finally {
       daemonControl.setPremarketProbe(() => false)
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
@@ -1913,14 +1913,14 @@ console.log('\n데몬 무응답 감시 (3분 임계 / 중복 방지 / 드라이�
   const runWatch = async ({ ageMs, dryRun = false }) => {
     const { roots, dataRoot } = makeRoot({ ageMs, dryRun })
     const calls = []
-    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._setTelegramNotifierForTest(async (msg) => { calls.push(msg) })
     daemonControl._resetHangAlertedForTest()
     try {
       const first = await daemonControl.tickHangWatch(roots, summarize, cal)
       const second = await daemonControl.tickHangWatch(roots, summarize, cal)
       return { first, second, calls }
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
   }
@@ -1961,14 +1961,14 @@ console.log('\n데몬 무응답 감시 (3분 임계 / 중복 방지 / 드라이�
     const dataRoot = mkdtempSync(join(tmpdir(), 'hang-watch-off-'))
     mkdirSync(join(dataRoot, 'state'), { recursive: true })
     const calls = []
-    daemonControl._setKakaoNotifierForTest(async (msg) => { calls.push(msg) })
+    daemonControl._setTelegramNotifierForTest(async (msg) => { calls.push(msg) })
     daemonControl._resetHangAlertedForTest()
     try {
       const r = await daemonControl.tickHangWatch({ repo: process.cwd(), data: dataRoot }, summarize, cal)
       assert.equal(r, 'ok', `pid 파일이 없으면 ok 여야 한다 (실제: ${r})`)
       assert.equal(calls.length, 0, `카톡이 나가면 안 된다 (실제: ${calls.length}건)`)
     } finally {
-      daemonControl._setKakaoNotifierForTest(null)
+      daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
@@ -10645,7 +10645,7 @@ check('G-F7 순서 의존 — rollover 4분기가 먼저 무장시키면 예약�
 // **결과 분류**(exit 2 = 성공 / exit 1 + 이미 재배치 = 실패 아님) · **드리프트**.
 //
 // ⓑ **실제 spawn 을 하지 않는다** — 단계 실행기를 주입한다. 실측 단계는 최대 35분이다.
-// ⓒ **카톡은 `_setKakaoNotifierForTest` 로 가로챈다** — 안 하면 게이트가 실제 카톡을 쏜다.
+// ⓒ **카톡은 `_setTelegramNotifierForTest` 로 가로챈다** — 안 하면 게이트가 실제 카톡을 쏜다.
 console.log('\n장후 정산 자동화 (Y-5 · 창 / 데몬 공존 / 모드 짝 / 하루1회 / force0 / 직렬 / 분류)')
 
 const guiPostmarketJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'postmarket.js')
@@ -10736,12 +10736,12 @@ const y5with = async (opts, fn) => {
   // 미실행 알림 래치는 모듈 수명(날짜 키)이다 — 초기화하지 않으면 같은 날짜를 쓰는 뒤
   // 케이스가 "카톡 0건" 으로 뒤집힌다(테스트끼리 상태가 샌다).
   postmarketMod._resetMissedLatchForTest()
-  y5daemonControl._setKakaoNotifierForTest(async (m) => { kakao.push(m) })
+  y5daemonControl._setTelegramNotifierForTest(async (m) => { kakao.push(m) })
   try {
     return await fn({ roots, calls, kakao })
   } finally {
     postmarketMod._setStepRunnerForTest(null)
-    y5daemonControl._setKakaoNotifierForTest(null)
+    y5daemonControl._setTelegramNotifierForTest(null)
     rmSync(roots.data, { recursive: true, force: true })
   }
 }
@@ -12268,11 +12268,11 @@ const ag3bRoot = ({ plan = null, daemonAlive = false } = {}) => {
 const ag3bWith = async (opts, fn) => {
   const roots = ag3bRoot(opts)
   const calls = []
-  ag3bDc._setKakaoNotifierForTest(async (m) => { calls.push(m) })
+  ag3bDc._setTelegramNotifierForTest(async (m) => { calls.push(m) })
   try {
     return await fn(roots, calls)
   } finally {
-    ag3bDc._setKakaoNotifierForTest(null)
+    ag3bDc._setTelegramNotifierForTest(null)
     rmSync(roots.data, { recursive: true, force: true })
     rmSync(roots.repo, { recursive: true, force: true })
   }
@@ -12759,14 +12759,11 @@ check('G-TG1 ⓐ 카카오 잔재 — TG1 소관 코드에 0건 · 남은 소유
   //   · 늘면: TG1 이 지운 것이 되살아났거나 새 참조가 생겼다
   //   · 줄면: TG2·TG3 가 전환했는데 이 목록이 따라오지 않았다(드리프트)
   // ⛔ 여기에 파일을 **더해서** 초록을 만들지 마라. 전환하거나, 왜 남는지를 옆에 적어라.
+  // ✅ TG3 가 전환 완료: daemonControl.ts · settings.ts · SettingsView.tsx · StatusBadges.tsx ·
+  //    test-env-config.mjs — **다시 넣지 마라**(되살아나면 이 단언이 빨개지는 것이 정상이다).
   const PENDING = [
     'engine/mirror/watchdog.mjs', //                      TG2 — pushKakaoAccessToken·Vault 이름
-    'gui/main/daemonControl.ts', //                       TG3 — spawn 경로·mock 이름
-    'gui/main/settings.ts', //                            TG3 — 설정 키·검증 정규식
-    'gui/renderer/src/components/SettingsView.tsx', //    TG3 — 섹션 리터럴
-    'gui/renderer/src/components/StatusBadges.tsx', //    TG3 — 배지 key·section
     'scripts/supabase-selftest.mjs', //                   TG2 — Vault 필요 시크릿 목록
-    'scripts/test-env-config.mjs', //                     TG3 — "타 설정 보존" 픽스처
     'scripts/test-supabase-mirror.mjs', //                TG2 — 0007 허용목록 회귀
     'supabase/functions/notify-daemon-stale/index.ts', // TG2 — 발송 본문
     'supabase/migrations/0007_daemon_watchdog.sql', //    ⛔ 영구 — 기존 마이그레이션은 고치지 않는다(0019 가 얹는다)
@@ -12978,6 +12975,233 @@ check('G-TG8 🚨 토큰 갱신 기계 부활 차단 — telegram.mjs (봇 토�
   }
   // 자격증명은 env 에서만 온다.
   assert.match(TELEGRAM_SRC, /process\.env\[name\]/, '자격증명을 process.env 에서 읽지 않는다')
+})
+
+// ---------------------------------------------------------------------------
+console.log('\n후보 AK / TG3 — GUI 설정·배지 + 🚨 미설정 판정 축 (G-TG6 · G-TG10)')
+
+const tg3Req = createRequire(import.meta.url)
+const TG3_SETTINGS_TS = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'settings.ts'), 'utf8')
+const TG3_SETTINGS_VIEW = readFileSync(
+  join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'SettingsView.tsx'),
+  'utf8',
+)
+const TG3_STATUS_BADGES = readFileSync(
+  join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'StatusBadges.tsx'),
+  'utf8',
+)
+const TG3_DAEMON_CONTROL_TS = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+const TG3_TELEGRAM_TEST = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'telegram-test.mjs'), 'utf8')
+
+/**
+ * `const <name> = /…/flags` 의 정규식 **리터럴 문자열**을 소스에서 그대로 뽑는다.
+ *
+ * ⛔ 평가한 `RegExp` 끼리 비교하지 마라 — `source` 가 같아도 flags 가 다를 수 있고, 무엇보다
+ *    G-TG6 이 재려는 것은 *"문자 단위로 같다"* 이다(사람이 한쪽만 고치는 것을 막는 축).
+ */
+const tg3ReLiteral = (src, name, where) => {
+  const m = new RegExp(`const\\s+${name}\\s*=\\s*(/[^\\n]*/[a-z]*)`).exec(src)
+  assert.ok(m, `${where} 에서 ${name} 리터럴을 찾지 못했다 — 이름이 바뀌었나`)
+  return m[1]
+}
+
+/** 소스에서 뽑은 리터럴을 실제 판정에 쓴다(리터럴 동일성 + 값 단언을 함께 재는 규약). */
+const tg3Compile = (lit) => {
+  const end = lit.lastIndexOf('/')
+  return new RegExp(lit.slice(1, end), lit.slice(end + 1))
+}
+
+check('G-TG6 🚨 검증 정규식 2벌 동일 — telegram.mjs ↔ gui/main/settings.ts', () => {
+  // 갈리면 **GUI 가 통과시킨 값을 엔진이 거부한다** — 저장은 됐는데 알림은 안 온다(조용한 실패).
+  // 2벌인 것은 계층 경계 때문이다(⛔ gui/main 이 엔진 모듈을 import 하게 만들지 마라 · 후보 P).
+  for (const [engineName, guiName] of [
+    ['BOT_RE', 'TELEGRAM_BOT_RE'],
+    ['CHAT_RE', 'TELEGRAM_CHAT_RE'],
+  ]) {
+    assert.equal(
+      tg3ReLiteral(TG3_SETTINGS_TS, guiName, 'gui/main/settings.ts'),
+      tg3ReLiteral(TELEGRAM_SRC, engineName, 'engine/notify/telegram.mjs'),
+      `${engineName} ↔ ${guiName} 리터럴이 갈렸다 — GUI 가 통과시킨 값을 엔진이 거부한다`,
+    )
+  }
+})
+
+check('G-TG6 ⓑ 값 단언 — 플레이스홀더·짧은 값은 떨어지고 그룹 음수 chat_id 는 통과한다', () => {
+  // 리터럴 동일성(위)만 재면 *"둘 다 똑같이 틀린"* 경우를 못 잡는다. 소스에서 뽑은 그 리터럴로
+  // 실제 판정을 돌린다. ⚠️ 아래 토큰은 **형식만 맞춘 가짜다** — ⛔ 실 자격증명을 게이트에 적지 마라.
+  const bot = tg3Compile(tg3ReLiteral(TELEGRAM_SRC, 'BOT_RE', 'engine/notify/telegram.mjs'))
+  const chat = tg3Compile(tg3ReLiteral(TELEGRAM_SRC, 'CHAT_RE', 'engine/notify/telegram.mjs'))
+  for (const [re, value, want, label] of [
+    [bot, '8012345678:AAHk9xQ-_zZ1234567890abcdefghijklmno', true, '정상 봇 토큰'],
+    [bot, '봇_토큰을_여기에', false, '.env.example 한글 플레이스홀더'],
+    [bot, '', false, '빈 값'],
+    [bot, '8012345678:short', false, '시크릿부 30자 미만'],
+    [bot, '8012345678', false, '콜론 없음'],
+    [chat, '123456789', true, '개인 chat_id'],
+    [chat, '-1001234567890', true, '그룹 chat_id(음수)'],
+    [chat, '숫자를_여기에', false, '한글 플레이스홀더'],
+    [chat, '1234', false, '5자리 미만'],
+    [chat, '', false, '빈 값'],
+  ]) {
+    assert.equal(re.test(value), want, `${label}: ${JSON.stringify(value)} 판정이 ${want} 여야 한다`)
+  }
+})
+
+check('G-TG10 ⓐ 🚨 미설정 마커 2벌 동일 — telegram-test.mjs ↔ daemonControl.ts ↔ dist', () => {
+  const cli = /const SKIPPED_MARKER = '([^']+)'/.exec(TG3_TELEGRAM_TEST)
+  const gui = /const TELEGRAM_SKIPPED_MARKER = '([^']+)'/.exec(TG3_DAEMON_CONTROL_TS)
+  assert.ok(cli, 'telegram-test.mjs 에 SKIPPED_MARKER 가 없다 — 미설정이 다시 조용해진다')
+  assert.ok(gui, 'daemonControl.ts 에 TELEGRAM_SKIPPED_MARKER 가 없다')
+  assert.equal(gui[1], cli[1], '마커 2벌이 갈렸다 — 미설정이 "발송 성공" 으로 읽힌다')
+
+  // 실 spawn 경로가 읽는 것은 **dist** 다. ⓑ 가 값으로 재지만, 빌드 누락은 여기서 먼저 잡는다.
+  assert.ok(
+    readFileSync(guiDaemonControlJs, 'utf8').includes(cli[1]),
+    'gui/dist/main/daemonControl.js 에 마커가 없다 — build:main 이 반영되지 않았다',
+  )
+
+  // ⛔ **성공 경로에서 찍으면 안 된다** — 그러면 모든 발송이 "미설정" 으로 읽혀 진짜 사고가 묻힌다.
+  //    마커 출력이 `if (!isConfigured())` 분기 안(= 그 분기의 exit 앞)인지를 위치로 잰다.
+  const guardAt = TG3_TELEGRAM_TEST.indexOf('if (!isConfigured())')
+  const printAt = TG3_TELEGRAM_TEST.indexOf('console.log(SKIPPED_MARKER)')
+  const exitAt = TG3_TELEGRAM_TEST.indexOf('process.exit(0)', guardAt)
+  assert.ok(
+    guardAt >= 0 && printAt > guardAt && exitAt > printAt,
+    '마커 출력이 미설정 분기 밖이다 — 성공 경로에서도 찍히면 모든 발송이 "미설정" 으로 읽힌다',
+  )
+  // ⛔ **CLI 가 argv 본문을 stdout 으로 되울리면 안 된다** — 호출부는 stdout 에서 마커를 찾는다.
+  //    되울리는 순간, 본문에 마커 문자열이 든 알림 1건이 **발송 성공을 "미설정" 으로 뒤집는다**
+  //    (사용자 메시지는 이 리포 밖에서도 온다 — `premarket.ts` 의 게이트 사유 문자열 등).
+  assert.ok(
+    !/console\.log\([^)]*\b(text|custom)\b/.test(TG3_TELEGRAM_TEST),
+    'telegram-test.mjs 가 본문을 stdout 으로 되울린다 — 마커 판정이 본문에 오염된다',
+  )
+  // 미설정의 exit 코드는 **0 이 옳다**(§12.1 `AJ` 승계 — 미설정은 실패가 아니다).
+  // ⛔ exit 1 로 되돌리지 마라 — 알림 미설정이 자동 START 실패로 보고된다.
+  assert.ok(
+    !/process\.exit\(1\)/.test(TG3_TELEGRAM_TEST.slice(guardAt, exitAt)),
+    '미설정 분기가 exit 1 로 끝난다 — 미설정은 실패가 아니다',
+  )
+})
+
+await check('G-TG10 ⓑ 🚨 미설정 설치에서 실 spawn 경로가 로그를 남긴다 (mock 우회 없음)', async () => {
+  // ⚠️ **이 축을 mock 으로 재면 안 된다.** `G-AG18` 은 notifier 를 주입해 실 spawn 경로를
+  //    우회했고, 그래서 *"exit 0 = 발송 성공"* 함정이 게이트 전부 초록인 채 살아 있었다.
+  //    여기서는 주입 없이(`_setTelegramNotifierForTest(null)` 상태) **진짜 자식**을 띄운다.
+  const dc = tg3Req(guiDaemonControlJs)
+  // ⚠️ `createRequire` 캐시를 앞 블록들과 공유한다 — 그쪽이 mock 을 복원하지 않았으면 여기서
+  //    재는 대상이 통째로 바뀐다(실패 방향이라 안전하긴 하나, 원인이 엉뚱한 곳을 가리킨다).
+  //    **이 테스트는 자족해야 한다** — 실 경로를 명시적으로 되돌리고 시작한다.
+  dc._setTelegramNotifierForTest(null)
+  const dataRoot = mkdtempSync(join(tmpdir(), 'tg3-unconfigured-'))
+  // `--env-file` 은 파일이 **없으면 exit 9** 다 → code!==0 이라 "발송 실패" 로 읽혀 재려는 축
+  // (미설정)이 측정되지 않는다. 빈 파일로 둔다.
+  writeFileSync(join(dataRoot, '.env'), '')
+
+  // 🚨 `childProc.run` 이 `{ ...process.env }` 를 자식에 넘긴다 — 이 PC 에 실 자격증명이
+  //    export 돼 있으면 **게이트가 실제 텔레그램을 쏜다.** 빈 값으로 덮어 그 경로를 닫는다.
+  const saved = { bot: process.env.TELEGRAM_BOT_TOKEN, chat: process.env.TELEGRAM_CHAT_ID }
+  process.env.TELEGRAM_BOT_TOKEN = ''
+  process.env.TELEGRAM_CHAT_ID = ''
+
+  const errs = []
+  const origError = console.error
+  console.error = (...a) => errs.push(a.map(String).join(' '))
+  try {
+    await dc.sendAutoStartNotification(
+      { repo: REPO_ROOT_PATH, data: dataRoot },
+      '자동 START 성공 — 게이트 픽스처\n둘째 줄은 로그에 실리지 않는다',
+    )
+  } finally {
+    console.error = origError
+    for (const [k, v] of [
+      ['TELEGRAM_BOT_TOKEN', saved.bot],
+      ['TELEGRAM_CHAT_ID', saved.chat],
+    ]) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    rmSync(dataRoot, { recursive: true, force: true })
+  }
+
+  assert.equal(
+    errs.length,
+    1,
+    `미설정인데 로그가 ${errs.length}건이다 — 조용한 실패가 이 스펙의 최대 위험이다\n${errs.join('\n')}`,
+  )
+  assert.match(errs[0], /미설정/, `로그가 미설정을 말하지 않는다: ${errs[0]}`)
+  // 미설정과 발송 실패는 **사용자가 고칠 것이 다르다** — 섞어 적으면 진단이 어긋난다.
+  assert.ok(!/발송 실패|exit /.test(errs[0]), `미설정이 발송 실패로 보고된다: ${errs[0]}`)
+  // 무엇을 못 받았는지가 실려야 한다 — 다만 **첫 줄만**(본문 전체는 로그를 삼킨다).
+  assert.match(errs[0], /자동 START 성공/, `잃어버린 알림의 내용이 없다: ${errs[0]}`)
+  assert.ok(!errs[0].includes('둘째 줄'), `본문 전체가 로그에 실린다 — 첫 줄만 남긴다: ${errs[0]}`)
+
+  // 소스 축 — **두 분기가 같은 방어를 건다.** 값으로 잰 것은 미설정 분기 하나뿐이고(위),
+  // 실패 분기의 `r.stderr` 는 자식이 쓴 것이라 무엇이 실릴지 이쪽이 정할 수 없다.
+  // 한쪽만 `scrub` 하면 안전한 경로와 아닌 경로가 같은 함수 안에 공존한다.
+  for (const line of TG3_DAEMON_CONTROL_TS.split('\n').filter((l) => l.includes('[gui] 텔레그램'))) {
+    if (!/\$\{/.test(line)) continue // 보간이 없는 줄은 자식 출력을 싣지 않는다
+    assert.match(line, /scrub\(/, `텔레그램 로그 줄이 scrub 을 거치지 않는다: ${line.trim()}`)
+  }
+})
+
+check('G-TG10 ⓒ GUI 설정 필드 — chat_id 는 가리지 않는다 · main↔renderer secret 일치', () => {
+  // main 의 `FIELDS` 가 정본(저장·검증)이고 renderer 의 `FieldMeta` 는 **입력 타입**을 정한다.
+  // 갈리면 password 칸에 넣은 값이 화면으로 되돌아온다.
+  const flagAfter = (src, anchor, where) => {
+    const i = src.indexOf(anchor)
+    assert.ok(i >= 0, `${where} 에 ${anchor} 가 없다`)
+    const m = /secret:\s*(true|false)/.exec(src.slice(i, i + 400))
+    assert.ok(m, `${where} 의 ${anchor} 에서 secret 플래그를 찾지 못했다`)
+    return m[1] === 'true'
+  }
+  for (const key of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID']) {
+    assert.equal(
+      flagAfter(TG3_SETTINGS_VIEW, `key: '${key}'`, 'SettingsView.tsx'),
+      flagAfter(TG3_SETTINGS_TS, `${key}: {`, 'gui/main/settings.ts'),
+      `${key} 의 secret 플래그가 main↔renderer 에서 갈렸다`,
+    )
+  }
+  // ★ 봇 토큰만 가린다. **chat_id 는 보여야 한다** — 가리면 "알림이 안 온다" 의 원인이 토큰인지
+  //   chat_id 인지 사용자가 구분할 수 없다(⛔ hidden 으로도 바꾸지 마라 · 스펙 §7.2).
+  assert.equal(flagAfter(TG3_SETTINGS_TS, 'TELEGRAM_BOT_TOKEN: {', 'settings.ts'), true, '봇 토큰이 노출된다')
+  assert.equal(
+    flagAfter(TG3_SETTINGS_TS, 'TELEGRAM_CHAT_ID: {', 'settings.ts'),
+    false,
+    'chat_id 를 가리면 오설정 진단이 불가능해진다',
+  )
+  // ⛔ 알림은 **필수가 아니다** — 필수로 올리면 알림 설정 하나가 그날 손절 감시를 0으로 만든다.
+  const req = /REQUIRED_KEYS\s*=\s*\[([^\]]*)\]/.exec(
+    readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'envFile.ts'), 'utf8'),
+  )
+  assert.ok(req, 'envFile.ts 의 REQUIRED_KEYS 를 찾지 못했다')
+  assert.ok(!/TELEGRAM/.test(req[1]), 'TELEGRAM_* 이 필수 키가 됐다 — 알림 미설정이 데몬 기동을 막는다')
+})
+
+check('G-TG10 ⓓ 배지 ↔ 설정 섹션 앵커가 이어진다 (문구 고정)', () => {
+  // 배지를 눌러 해당 칸으로 가는 경로다 — 리터럴이 갈리면 스크롤이 **조용히** 죽는다.
+  assert.match(TG3_STATUS_BADGES, /section:\s*'telegram'/, '배지의 section 이 telegram 이 아니다')
+  assert.match(TG3_SETTINGS_VIEW, /bind\('telegram'\)/, 'SettingsView 에 telegram 앵커가 없다')
+  assert.match(
+    TG3_SETTINGS_VIEW,
+    /SettingsSection\s*=\s*'kis'\s*\|\s*'telegram'/,
+    "SettingsSection 타입에 'telegram' 이 없다",
+  )
+  // ⛔ 문구를 바꾸지 마라 — 사용자가 잃는 것은 "채널" 이 아니라 **체결 사실**이다.
+  assert.ok(
+    TG3_STATUS_BADGES.includes('알림 꺼짐 — 체결돼도 알려주지 않습니다'),
+    '배지 문구가 바뀌었다 — 무엇을 잃는지가 사라지면 사용자가 켜지 않는다',
+  )
+  // 두 화면이 같은 축을 본다. **부재·null 을 견뎌야 한다** — 구버전 main 이 이 키를 안
+  // 내려보내면 `?.set` 없이 터지고, 렌더러에 ErrorBoundary 가 0건이라 크래시는 곧 START 경로
+  // 상실이다(④ 가 밟은 유형).
+  for (const [src, where] of [
+    [TG3_STATUS_BADGES, 'StatusBadges.tsx'],
+    [TG3_SETTINGS_VIEW, 'SettingsView.tsx'],
+  ]) {
+    assert.match(src, /TELEGRAM_BOT_TOKEN\?\.set/, `${where} 가 봇 토큰 설정 여부를 옵셔널 체이닝으로 읽지 않는다`)
+    assert.match(src, /TELEGRAM_CHAT_ID\?\.set/, `${where} 가 chat_id 설정 여부를 옵셔널 체이닝으로 읽지 않는다`)
+  }
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

@@ -6,7 +6,7 @@ import styles from './Settings.module.css'
 /**
  * 로컬 설정 화면 (SystemDesign §7.1.1·§7.1.2·§7.1.4·§7.1.5).
  *
- * **현재 값을 보여주지 않는 칸이 있다.** 시크릿(앱키·시크릿·카카오 토큰)은 main이 값을
+ * **현재 값을 보여주지 않는 칸이 있다.** 시크릿(앱키·시크릿·텔레그램 봇 토큰)은 main이 값을
  * 내려보내지 않으므로 "등록됨 / 미등록"만 뜬다 — 수정은 곧 새로 입력이다. 실용적 손해는 없다:
  * API 키는 보고 고치는 값이 아니라 재발급받아 갈아끼우는 값이다.
  *
@@ -64,9 +64,30 @@ const KIS_FIELDS: FieldMeta[] = [
   },
 ]
 
-const KAKAO_FIELDS: FieldMeta[] = [
-  { key: 'KAKAO_REST_API_KEY', label: 'REST API 키', secret: true, required: false },
-  { key: 'KAKAO_REFRESH_TOKEN', label: 'refresh token', secret: true, required: false },
+/**
+ * 후보 AK — 텔레그램 봇 알림.
+ *
+ * ★ **`chat_id` 는 `secret: false` 다** — 비밀이 아니고(봇 토큰 없이는 쓸모가 없다), 값이 보여야
+ *   사용자가 오입력을 스스로 찾는다. 봇 토큰만 가린다(기존 시크릿 칸과 같은 규칙).
+ *   판정의 정본은 main 의 `FieldSpec` 이고 여기 `secret` 은 **입력 타입**을 정한다 — 두 값이
+ *   갈리면 password 칸에 넣은 값이 화면으로 되돌아온다. ⛔ 한쪽만 바꾸지 마라.
+ */
+const TELEGRAM_FIELDS: FieldMeta[] = [
+  {
+    key: 'TELEGRAM_BOT_TOKEN',
+    label: '봇 토큰',
+    secret: true,
+    required: false,
+    hint: '텔레그램에서 @BotFather 에게 /newbot — 받은 <숫자>:<영숫자> 를 그대로 붙여넣습니다. 만료되지 않습니다.',
+  },
+  {
+    key: 'TELEGRAM_CHAT_ID',
+    label: 'chat_id',
+    secret: false,
+    required: false,
+    placeholder: '123456789',
+    hint: '봇에게 아무 메시지나 1건 보낸 뒤 확인합니다(봇은 먼저 말을 걸 수 없습니다). 그룹 채팅은 앞에 - 가 붙습니다.',
+  },
 ]
 
 /** 단계 1 — Supabase 미러 (SystemDesign §5·§6). 없어도 매매는 그대로 동작한다. */
@@ -139,7 +160,7 @@ const ADVANCED_FIELDS: FieldMeta[] = [
   },
 ]
 
-export type SettingsSection = 'kis' | 'kakao' | 'supabase' | 'mode' | 'data'
+export type SettingsSection = 'kis' | 'telegram' | 'supabase' | 'mode' | 'data'
 
 interface Props {
   settings: UseSettings
@@ -259,7 +280,8 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
     )
   }
 
-  const kakaoOff = !env.fields.KAKAO_REST_API_KEY?.set || !env.fields.KAKAO_REFRESH_TOKEN?.set
+  // 부재·null 을 견딘다 — main 이 이 키를 안 내려보내는 구버전이면 `?.set` 이 undefined 다.
+  const telegramOff = !env.fields.TELEGRAM_BOT_TOKEN?.set || !env.fields.TELEGRAM_CHAT_ID?.set
 
   return (
     <section className={styles.panel}>
@@ -304,19 +326,22 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
         {KIS_FIELDS.map(renderField)}
       </section>
 
-      {/* ── 권장: 카카오 ── */}
-      <section className={styles.section} ref={bind('kakao')}>
+      {/* ── 권장: 텔레그램 ── */}
+      <section className={styles.section} ref={bind('telegram')}>
         <div className={styles.sectionHead}>
-          <h3 className={styles.sectionTitle}>카카오톡 알림</h3>
+          <h3 className={styles.sectionTitle}>텔레그램 알림</h3>
           <span className={styles.sectionNote}>선택 — 그러나 강력 권장</span>
         </div>
-        {kakaoOff && (
+        {telegramOff && (
           <p className={styles.warn}>
             ▲ 알림이 꺼져 있습니다 — 체결·손절이 나가도 알려주지 않습니다. 매매는 정상 동작하지만,
             무슨 일이 일어나는지 모른 채 돈이 움직입니다.
           </p>
         )}
-        {KAKAO_FIELDS.map(renderField)}
+        {TELEGRAM_FIELDS.map(renderField)}
+        <p className={styles.sectionNote}>
+          봇 토큰은 <strong>만료되지 않습니다</strong> — 주기적으로 재발급할 필요가 없습니다.
+        </p>
       </section>
 
       {/* ── 선택: Supabase 미러 (단계 1) ── */}
@@ -328,7 +353,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
         <p className={styles.sectionNote}>
           데몬이 포지션·체결·생존신호를 <strong>본인 소유의</strong> Supabase 프로젝트로 올려, 밖에서
           휴대폰으로 확인할 수 있게 합니다. 올라가는 것은 매매 <strong>결과</strong>뿐이며 KIS
-          앱키·카카오 토큰은 이 PC를 벗어나지 않습니다. 비워 두면 기능이 꺼질 뿐 매매는 그대로
+          앱키·텔레그램 봇 토큰은 이 PC를 벗어나지 않습니다. 비워 두면 기능이 꺼질 뿐 매매는 그대로
           동작합니다.
         </p>
         {SUPABASE_FIELDS.map(renderField)}

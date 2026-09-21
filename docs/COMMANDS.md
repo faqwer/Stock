@@ -41,7 +41,7 @@ node --env-file=.env scripts/track-signals.mjs            # 대상이 없으면 
 node --env-file=.env scripts/track-signals.mjs --dry-run  # 드라이런 파티션
 
 # 연동 점검
-node --env-file=.env scripts/kakao-test.mjs
+node --env-file=.env scripts/telegram-test.mjs
 node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS·명령큐·전략·감시자)
 node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
 node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확인용 더미(드라이런만) — 정리 SQL은 STATUS.md
@@ -58,7 +58,7 @@ node scripts/seed-strategies.mjs
 #   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
-node scripts/test-gate.mjs                # 521건. 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 527건. 선행: npm --prefix gui run build:main
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
 node scripts/test-supabase-mirror.mjs     # 442건 (약 17초 — selftest 자식 프로세스 3회 포함)
                                           #   [v12] signals 매핑 + [T-3 S2] 채점 순수 함수를 포함한다

@@ -52,7 +52,7 @@ writeFileSync(
     'export KIS_CANO=12345678',
     'KIS_APP_KEY=dup-second   # 중복 — 제거 대상',
     '',
-    'KAKAO_REST_API_KEY=keepme12345',
+    'TELEGRAM_CHAT_ID=987654321',
     '',
   ].join('\n'),
 )
@@ -63,12 +63,12 @@ ok(after.includes('KIS_APP_KEY=new-key-1234'), '값 교체')
 ok(!after.includes('dup-second'), '중복 선언 제거')
 ok(after.split('KIS_APP_KEY=').length === 2, '키가 정확히 1회', after)
 ok(after.includes('export KIS_CANO=87654321'), 'export 접두어 보존')
-ok(after.includes('KAKAO_REST_API_KEY=keepme12345'), '타 설정 보존')
+ok(after.includes('TELEGRAM_CHAT_ID=987654321'), '타 설정 보존')
 
-e.writeEnvKeys(root, { POLL_WATCH_SEC: '90', KAKAO_REST_API_KEY: null })
+e.writeEnvKeys(root, { POLL_WATCH_SEC: '90', TELEGRAM_CHAT_ID: null })
 const after2 = readFileSync(envAt(root), 'utf8')
 ok(after2.includes('POLL_WATCH_SEC=90'), '신규 키 추가')
-ok(!after2.includes('KAKAO_REST_API_KEY'), 'null → 줄 삭제')
+ok(!after2.includes('TELEGRAM_CHAT_ID'), 'null → 줄 삭제')
 ok(!/\n\n+$/.test(after2), '파일 끝 빈 줄 누적 없음')
 
 // 교체만 하는 저장을 반복해도 파일 끝 개행이 늘어나지 않아야 한다(join이 매번 하나를 더 붙인다).

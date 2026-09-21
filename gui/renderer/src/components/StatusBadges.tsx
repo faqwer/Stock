@@ -11,7 +11,7 @@ import styles from './Settings.module.css'
  * **색 위계는 3단계다.** 꺼진 선택 기능이 전부 주황이면 화면이 경고판이 되고, 그러면 빨강까지
  * 같이 무시된다:
  *   1. 차단(빨강) — 데몬이 뜨지 않는다. 지금 고쳐야 한다
- *   2. 경고(주황) — 카카오톡 알림 하나뿐이다. 돌아가지만 무슨 일이 나는지 모른다
+ *   2. 경고(주황) — 텔레그램 알림 하나뿐이다. 돌아가지만 무슨 일이 나는지 모른다
  *   3. 중립(회색) — 현재 모드 표시. 정상은 조용한 것이 맞다
  *
  * **켜진 기능은 강조하지 않는다.** 초록 배지를 줄줄이 달면 꺼진 것이 묻힌다.
@@ -104,14 +104,18 @@ export default function StatusBadges({ env, onOpen, onOpenQr, onOpenGlossary }: 
     })
   }
 
-  const kakaoOff = !env.fields.KAKAO_REST_API_KEY?.set || !env.fields.KAKAO_REFRESH_TOKEN?.set
-  if (kakaoOff) {
+  // 후보 AK — 텔레그램. **부재·null 을 견딘다**(`?.set` 이 undefined 면 "꺼짐" 으로 읽는다) —
+  // 구버전 main 이 이 키를 안 내려보내도 렌더가 죽지 않는다(렌더러에 ErrorBoundary 가 0건이라
+  // 크래시는 곧 START 경로 상실이다).
+  const telegramOff = !env.fields.TELEGRAM_BOT_TOKEN?.set || !env.fields.TELEGRAM_CHAT_ID?.set
+  if (telegramOff) {
     items.push({
-      key: 'kakao',
+      key: 'telegram',
       level: 'warn',
       mark: '▲',
+      // ⛔ 문구를 바꾸지 마라 — 사용자가 잃는 것은 "채널" 이 아니라 **체결 사실**이다.
       text: '알림 꺼짐 — 체결돼도 알려주지 않습니다',
-      section: 'kakao',
+      section: 'telegram',
     })
   }
 

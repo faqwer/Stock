@@ -240,12 +240,17 @@ export function buildSummaryMessage(input: {
   return lines.join('\n')
 }
 
-/** 카톡 실패가 패스를 막지 않는다(best-effort). 로그는 남긴다 — 조용한 실패가 최대 위험이다. */
+/**
+ * 알림 실패가 패스를 막지 않는다(best-effort). 로그는 남긴다 — 조용한 실패가 최대 위험이다.
+ *
+ * ⚠️ 이 `catch` 는 사실상 도달하지 않는다 — `sendAutoStartNotification` 이 예외를 스스로 삼킨다.
+ *    **미설정·발송 실패의 로그 책임은 그쪽에 있다**(`TELEGRAM_SKIPPED_MARKER` 주석 참조).
+ */
 async function notify(roots: Roots, message: string): Promise<void> {
   try {
     await sendAutoStartNotification(roots, message)
   } catch (e) {
-    console.error('[gui] 장후 정산 요약 카톡 실패:', e instanceof Error ? e.message : e)
+    console.error('[gui] 장후 정산 요약 텔레그램 실패:', e instanceof Error ? e.message : e)
   }
 }
 

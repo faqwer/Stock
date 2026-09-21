@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
-import { run as runChild } from './childProc'
+import { run as runChild, scrub } from './childProc'
 import {
   BASE_URL_BY_MODE,
   baseUrlMismatch,
@@ -144,8 +144,8 @@ const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60 + 20
  * 건드리지 않고(09:05 가 지나면 다시 발화하지 않는다) 재시도만 이 변수로 잇는다.
  */
 let autoStartDeferredKey: string | null = null
-/** 카톡 발송 스크립트 경로(주입) — 등록 시 결정된다. */
-let notifyKakaoScript: ((message: string) => Promise<void>) | null = null
+/** 알림 발송 훅(주입) — 테스트만 채운다. 프로덕션은 null 이고 아래가 실제 CLI 를 spawn 한다. */
+let notifyTelegramScript: ((message: string) => Promise<void>) | null = null
 
 /**
  * 익일 라인 재배치가 도는 중인지 묻는 훅. `rollover.ts`가 등록한다 (단계 2.5 S5).
@@ -791,21 +791,41 @@ async function loadSummarize(repoRoot: string): Promise<SummarizeFn> {
 // ---------------------------------------------------------------------------
 
 /**
- * 카톡 알림 발송. `scripts/kakao-test.mjs` 를 spawn 해서 기존 kakao 스택을 그대로 쓴다 —
- * GUI main 은 `--env-file` 없이 뜨므로 KAKAO_* 값이 자기 process.env 에 없고,
- * `engine/notify/kakao.mjs` 는 `statePath()`(STOCK_ROOT 필요) 로 토큰 캐시를 읽는다.
+ * `scripts/telegram-test.mjs` 가 **미설정**(자격증명 없음)을 알리는 stdout 마커.
+ *
+ * 🚨 **exit code 하나로 성공·실패·미설정 세 상태를 가를 수 없다.** CLI 는 미설정을 `exit 0` 으로
+ *    끝낸다 — 그것이 옳다(*"미설정은 실패가 아니다"* · 알림 설정 하나가 그날 손절 감시를 0으로
+ *    만들면 안 된다). 그래서 **세 번째 상태는 별도 축으로 온다**: stdout 마커의 유무다.
+ *      · `code !== 0`        → 발송 실패
+ *      · `code === 0` + 마커 → **미설정**(발송 안 함 — 조용히 지나가면 안 된다)
+ *      · `code === 0`        → 발송 성공
+ *    ⛔ `r.code !== 0` 만 보는 코드로 되돌리지 마라 — 미설정 설치에서 **로그가 한 줄도 안 남고**,
+ *       아래 불변식(*"다만 로그는 남긴다"*)이 무너진다. 영향은 이 함수의 호출 7곳 전부이며 그중
+ *       둘(`premarket.ts` 의 `blocked` · `postmarket.ts` 의 장후 미실행)은 *"조용한 누락이 최대
+ *       위험"* 이라고 못박힌 채널이다.
+ *
+ * ⚠️ **이 리터럴은 `scripts/telegram-test.mjs` 에도 같은 값으로 있다** — 계층 경계 때문에 2벌이다
+ *    (GUI main 은 리포의 ESM 스크립트를 import 하지 않는다). 갈리면 **미설정이 성공으로 읽힌다**.
+ *    게이트가 두 벌의 동일성을 잰다. ⛔ 한쪽만 고치지 마라.
+ */
+const TELEGRAM_SKIPPED_MARKER = '##TELEGRAM:SKIPPED##'
+
+/**
+ * 텔레그램 알림 발송. `scripts/telegram-test.mjs` 를 spawn 해서 엔진의 발송 스택을 그대로 쓴다 —
+ * GUI main 은 `--env-file` 없이 뜨므로 `TELEGRAM_*` 값이 자기 process.env 에 없고,
+ * `engine/notify/telegram.mjs` 는 `logsPath()`(STOCK_ROOT 필요) 로 로그를 남긴다.
  * spawn 이 두 문제를 함께 접는다.
  *
- * **best-effort 다.** 발송 실패가 자동 START 자체를 막지 않는다(카톡 실패가 매매를
+ * **best-effort 다.** 발송 실패가 자동 START 자체를 막지 않는다(알림 실패가 매매를
  * 막지 않는다는 원칙과 같은 방향). 다만 로그는 남긴다 — 조용한 실패가 이 스펙의
- * 최대 위험이다(스펙 §0 불변식 4).
+ * 최대 위험이다(스펙 §0 불변식 4). **미설정도 여기서는 "조용한" 쪽이다** — 위 마커 참조.
  *
  * 테스트에서 mock 하기 위해 export 한다(스펙 §⑤).
  */
 export async function sendAutoStartNotification(roots: Roots, message: string): Promise<void> {
-  if (notifyKakaoScript) {
+  if (notifyTelegramScript) {
     // 테스트가 주입한 mock 이 있으면 그것을 쓴다.
-    await notifyKakaoScript(message)
+    await notifyTelegramScript(message)
     return
   }
   try {
@@ -818,20 +838,30 @@ export async function sendAutoStartNotification(roots: Roots, message: string): 
       ],
       roots.repo,
       15_000,
-      // childProc 의 run 은 kakao 스택이 요구하는 STOCK_ROOT·ELECTRON_RUN_AS_NODE 을 필요로 한다.
+      // childProc 의 run 은 엔진 스택이 요구하는 STOCK_ROOT·ELECTRON_RUN_AS_NODE 을 필요로 한다.
       { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data },
     )
+    if (r.code === 0 && r.stdout.includes(TELEGRAM_SKIPPED_MARKER)) {
+      // 알림이 통째로 사라진 사건이다. 매매는 그대로 돌지만 **사용자는 아무것도 못 받는다** —
+      // 무엇을 못 받았는지 첫 줄로 남긴다. `scrub` 은 계좌번호·KIS 키가 실리는 경로를 막는다.
+      console.error(
+        `[gui] 텔레그램 미설정 — 알림을 보내지 않았습니다(매매는 정상): ${scrub(message).split('\n')[0].slice(0, 200)}`,
+      )
+      return
+    }
     if (r.code !== 0) {
-      console.error(`[gui] 자동 START 카톡 발송 실패 (exit ${r.code}): ${r.stderr.slice(0, 300)}`)
+      // 미설정 분기와 **같은 방어를 건다** — stderr 는 자식이 쓴 것이라 무엇이 실릴지 이쪽이
+      // 정할 수 없다(비대칭으로 두면 한쪽만 안전하다).
+      console.error(`[gui] 텔레그램 발송 실패 (exit ${r.code}): ${scrub(r.stderr).slice(0, 300)}`)
     }
   } catch (e) {
-    console.error(`[gui] 자동 START 카톡 발송 예외:`, e instanceof Error ? e.message : e)
+    console.error(`[gui] 텔레그램 발송 예외:`, e instanceof Error ? e.message : e)
   }
 }
 
-/** 테스트가 카톡 발송을 가로챈다. 프로덕션 경로는 undefined 로 남긴다. */
-export function _setKakaoNotifierForTest(fn: ((message: string) => Promise<void>) | null): void {
-  notifyKakaoScript = fn
+/** 테스트가 알림 발송을 가로챈다. 프로덕션 경로는 null 로 남긴다. */
+export function _setTelegramNotifierForTest(fn: ((message: string) => Promise<void>) | null): void {
+  notifyTelegramScript = fn
 }
 
 /**
@@ -917,7 +947,7 @@ export async function tickHangWatch(
   hangAlerted = true
 
   const minutes = Math.floor(ageMs / 60_000)
-  console.log(`[gui] 데몬 무응답 ${minutes}분 — 카톡 발송`)
+  console.log(`[gui] 데몬 무응답 ${minutes}분 — 텔레그램 발송`)
   await sendAutoStartNotification(
     roots,
     `[자동매매] ⚠️ 데몬이 ${minutes}분째 응답하지 않습니다\n` +
@@ -1054,7 +1084,7 @@ export async function tickAutoStart(
     const text = readEnvText(roots.data)
     if (text !== null) mode = modeOf(text)
   } catch {
-    /* 판독 실패는 카톡 문구에서만 무시 — checkStartBlocked 를 이미 통과했다 */
+    /* 판독 실패는 알림 문구에서만 무시 — checkStartBlocked 를 이미 통과했다 */
   }
   const planFile = resolve(roots.data, 'state', `plan-${cal.kstParts(new Date()).isoDate}.json`)
   const planExists = existsSync(planFile)
