@@ -12281,7 +12281,7 @@ const ag3bWith = async (opts, fn) => {
 // 'lastFired' 는 모듈 전역이다 — 케이스마다 **다른 거래일**을 쓴다(같은 날을 재사용하면
 // 앞 케이스가 슬롯을 먹어 뒤 케이스가 'skipped' 로 접히고, 초록인 채 아무것도 못 잰다).
 check('G-AG18 ⓪ 픽스처 날짜가 전부 거래일이다 (아니면 아래가 전부 skipped 로 접힌다)', () => {
-  for (const d of ['2026-08-10', '2026-08-11', '2026-08-12', '2026-08-13', '2026-08-14']) {
+  for (const d of ['2026-08-10', '2026-08-11', '2026-08-12', '2026-08-13', '2026-08-14', '2026-08-18']) {
     assert.equal(isTradingDay(new Date(`${d}T09:03:00+09:00`)), true, `${d} 가 거래일이 아니다`)
   }
 })
@@ -12345,16 +12345,73 @@ await check('G-AG18 ⓒ AUTO_TRIGGER_ENABLED=false 면 애초에 발화하지 �
     'AUTO_TRIGGER_ENABLED 가 false 가 아니다 — 활성화는 T6 의 별도 커밋이다')
 })
 
-await check('G-AG18 ⓓ blocked 이외에는 알림 0건 — 실패 알림의 소유자는 premarket.mjs 다 (§2.6)', async () => {
+// ⓓ 실패 알림의 소유자는 **마커가 가른다**(§7 `T3c`). 옛 ⓓ 는 *"blocked 이외에는 0건"* 이라
+// 단언했는데, 그 픽스처가 **곧 이 결함의 케이스**였다(빈 repo → spawn 실패 → 마커 없음 →
+// 스크립트가 알리지 못한 채 종료). 즉 **게이트가 결함을 값으로 고정하고 있었다.**
+// 축을 느슨하게 푸는 것이 아니라 **판별선을 정확하게** 만든다 — ⓓ-2 가 옛 금지를 그대로 잇는다.
+await check('G-AG18 ⓓ-1 마커 부재로 죽은 failed → 알림 정확히 1건 · "?단계" 아님 (§7 T3c)', async () => {
   // 게이트는 통과하고(데몬 없음·계획 없음·거래일 08:30) spawn 이 즉시 실패하는 픽스처다.
   // repo 가 빈 임시 디렉터리라 `scripts/premarket.mjs`·`.env` 가 없어 자식이 곧장 죽는다 —
-  // **KIS 도 알림도 타지 않는다.**
+  // **KIS 도 스크립트 알림도 타지 않는다.** 이때 GUI 가 대신 알리지 않으면 조용한 유실이다.
   await ag3bWith({}, async (roots, calls) => {
     const r = await ag3bAt('2026-08-14T08:30:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
     assert.equal(r, 'failed', `게이트 통과 후 spawn 실패가 ${r} 로 접혔다 — 픽스처가 게이트에 걸렸나`)
-    assert.equal(calls.length, 0, `failed 에 GUI 가 알림을 ${calls.length}건 냈다 — 실패 알림은 스크립트가 소유한다(2건이 된다)`)
+    assert.equal(calls.length, 1, `마커 없이 죽은 failed 의 알림이 ${calls.length}건이다 — 1건이어야 한다(조용한 유실 금지)`)
+    const m = calls[0]
+    // ★ 스테이지 번호의 출처는 `stageOfKey` 의 지역값이다. `r.stageNo` 를 쓰면 **마커에서
+    //   오는 값**이라 이 경로에서는 언제나 `undefined` → 문안이 "?단계" 가 된다.
+    assert.match(m, /1단계/, `스테이지 번호가 없다:\n${m}`)
+    assert.doesNotMatch(m, /\?단계/, `스테이지 번호가 마커(r.stageNo)에서 왔다 — 이 경로에서는 항상 undefined 다:\n${m}`)
+    assert.match(m, /결과를 남기지 못하고/, `사유 한 줄이 없다:\n${m}`)
+    assert.match(m, /신규 진입은 0건/, `신규 진입 0 축이 없다:\n${m}`)
+    assert.match(m, /손절 감시/, `보유 감시 축이 없다:\n${m}`)
+    // 무인 알림에 행동 지시를 넣으면 사용자를 **무감시 공백으로 안내한다**(ⓐ 와 같은 축).
+    assert.doesNotMatch(m, /기동|정지|중지|멈추|기다|STOP/, `기동 약속·정지/대기 지시가 실렸다:\n${m}`)
   })
+})
+
+await check('G-AG18 ⓓ-2 마커를 남긴 failed → 알림 0건 — 그 실패는 스크립트가 이미 알렸다 (§2.6)', async () => {
+  // **실제로 spawn 한다.** 가짜 `scripts/premarket.mjs` 가 마커 한 줄을 뱉고 exit 1 한다 —
+  // `premarket.mjs` 의 `catch` 가 `notify` 뒤에 `emitResult` 하는 것과 같은 상태다(ⓓ-3 이 그
+  // 순서를 잠근다). 여기서 GUI 까지 알리면 **2건**이 되어 옛 ⓓ 가 막던 것이 되살아난다.
+  await ag3bWith({}, async (roots, calls) => {
+    mkdirSync(join(roots.repo, 'scripts'), { recursive: true })
+    writeFileSync(
+      join(roots.repo, 'scripts', 'premarket.mjs'),
+      'process.stdout.write(`PREMARKET_RESULT ${JSON.stringify({ ok: false, stageNo: 1, stage: "선발", reason: "테스트" })}\\n`)\nprocess.exit(1)\n',
+    )
+    // `--env-file` 은 **부재를 거부한다** — 빈 파일이면 통과한다(자격증명 0건).
+    writeFileSync(join(roots.data, '.env'), '')
+    const r = await ag3bAt('2026-08-18T08:30:00+09:00', () =>
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
+    assert.equal(r, 'failed', `마커를 남긴 exit 1 이 ${r} 로 접혔다 — 픽스처가 게이트에 걸렸나`)
+    assert.equal(calls.length, 0, `스크립트가 이미 알린 실패에 GUI 가 ${calls.length}건 더 냈다 — 알림 2건이 된다`)
+  })
+  // 소스: 술어의 **방향**은 값으로 못 잰다(필드가 항상 실려 있으면 두 표현이 같은 값을 낸다).
+  // `=== false` 는 필드를 빠뜨린 리팩터가 **조용한 유실로 복귀**하는 쪽이고, `!== true` 는
+  // 중복 1건으로 끝나는 쪽이다 — 미탐이 더 비싸므로 알리는 쪽으로 fail-safe 해야 한다.
+  assert.match(agPremarketTsCode, /r\.result === 'failed' && r\.resultLineSeen !== true/,
+    "실패 알림 술어가 `r.resultLineSeen !== true` 가 아니다 — `=== false` 면 필드 누락이 조용한 유실이 된다(§7 T3c 판정 ②-다)")
+})
+
+check('G-AG18 ⓓ-3 premarket.mjs 의 catch 는 notify 를 emitResult 보다 **먼저** 한다 (ⓓ 판별선의 인과)', () => {
+  // 마커 부재가 *"알리지 못했다"* 의 **인과**인 근거가 이 순서다. 뒤집히면 마커를 남기고도
+  // 알림 없이 죽는 창이 열려 ⓓ-1·ⓓ-2 가 **초록인 채로** 술어의 전제가 무너진다.
+  // 블록 경계는 **진짜 줄바꿈**이다(이스케이프하면 indexOf 가 -1 이라 파일 전체를 잰다).
+  const from = agPremarketCode.indexOf('\n  } catch (e) {\n    const failedStage')
+  assert.ok(from > 0, 'premarket.mjs 의 main catch 블록을 찾지 못했다 — 단언이 파일 전체를 재고 있다')
+  const to = agPremarketCode.indexOf('\n  }\n', from + 1)
+  assert.ok(to > from, 'main catch 블록의 끝을 찾지 못했다 — 단언이 파일 전체를 재고 있다')
+  const block = agPremarketCode.slice(from, to)
+  const notifyAt = block.indexOf('notify(')
+  const emitAt = block.indexOf('emitResult(')
+  assert.ok(notifyAt > 0, `catch 블록에 notify( 호출이 없다 — 실패 알림이 사라졌다:\n${block}`)
+  assert.ok(emitAt > 0, `catch 블록에 emitResult( 호출이 없다 — GUI 가 실패 사유를 못 읽는다:\n${block}`)
+  assert.ok(
+    notifyAt < emitAt,
+    `catch 에서 emitResult 가 notify 보다 먼저다 — "마커가 있다 ⟹ 알림이 시도됐다" 가 거짓이 되어 G-AG18 ⓓ 의 판별선이 무너진다`,
+  )
 })
 
 check('G-AG18 ⓔ 발송 훅은 사본이 아니고, 데몬 제어로 번지지 않는다 (§2.5-7·§2.5-8)', () => {

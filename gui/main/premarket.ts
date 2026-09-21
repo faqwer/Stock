@@ -101,6 +101,15 @@ export interface PremarketResponse {
   stderrTail?: string[]
   reason?: string
   /**
+   * **`result === 'failed'` 일 때만 실린다** — 자식이 `PREMARKET_RESULT` 줄을 남겼는가.
+   *
+   * 이름이 가리키는 것은 **관측 사실**이다(⛔ `scriptNotified` 류로 바꾸지 마라 — 추론을
+   * 이름에 박으면 다음 세션이 다른 근거로 이 값을 세운다). 거짓이면 자식이 **자기 실패
+   * 알림에 도달하기 전에** 죽었다는 뜻이고, 그때만 GUI 가 대신 알린다(§7 `T3c` 판정 ②).
+   * ⛔ `done`·`busy`·`blocked` 에 싣지 마라 — 축이 오염된다.
+   */
+  resultLineSeen?: boolean
+  /**
    * `result === 'blocked'` 일 때 어느 게이트가 막았는가. **`reason`(사람이 읽는 안내)과 다른 축**이다 —
    * 자동 경로 알림이 문구를 스스로 고르려면 코드가 필요하다(§2.5-8 · `BLOCKED_CAUSE`).
    */
@@ -391,20 +400,28 @@ export function collectGateInput(roots: Roots, cal: CalendarApi, now: Date = new
   }
 }
 
-/** 스크립트가 준 결과 줄을 읽는다. 자기 프로세스의 출력이라도 형식을 검증하고 마스킹한다. */
-function parseResult(stdout: string): Partial<PremarketResponse> {
+/**
+ * 스크립트가 준 결과 줄을 읽는다. 자기 프로세스의 출력이라도 형식을 검증하고 마스킹한다.
+ *
+ * **읽지 못하면 `null` 이다**(마커 부재 · JSON 파싱 실패 · 객체 아님 · §7 `T3c` 판정 ②-바).
+ * 예전에는 셋 다 `{}` 라 *"읽었는데 값이 없다"* 와 **구분이 불가능**했는데, 그 구분이
+ * `tickPremarketTrigger` 의 판별선이다 — `premarket.mjs` 의 `catch` 는 `notify` 를 **먼저**
+ * 하고 `emitResult` 를 나중에 하므로 **마커가 있다 ⟹ 알림이 이미 시도됐다**(대리 지표가
+ * 아니라 인과다). ⛔ 실패 시 `{}` 로 되돌리지 마라 — 조용한 유실이 그대로 복귀한다.
+ */
+function parseResult(stdout: string): Partial<PremarketResponse> | null {
   const line = stdout
     .split(/\r?\n/)
     .reverse()
     .find((l) => l.startsWith(RESULT_MARKER))
-  if (!line) return {}
+  if (!line) return null
   let o: unknown
   try {
     o = JSON.parse(line.slice(RESULT_MARKER.length))
   } catch {
-    return {}
+    return null
   }
-  if (!o || typeof o !== 'object') return {}
+  if (!o || typeof o !== 'object') return null
   const r = o as Record<string, unknown>
   const str = (v: unknown) => (typeof v === 'string' ? scrub(v) : undefined)
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -468,16 +485,18 @@ export async function runPremarket(
     const summary = parseResult(r.stdout)
     const at = new Date().toISOString()
     const res: PremarketResponse =
-      r.code === 0 && summary.ok === true
+      r.code === 0 && summary !== null && summary.ok === true
         ? { ok: true, result: 'done', at, ...summary }
         : {
             ok: false,
             result: 'failed',
             at,
-            stage: summary.stage,
-            stageNo: summary.stageNo,
-            regime: summary.regime,
-            reason: summary.reason,
+            // 마커를 **확인했을 때만** 침묵한다(§7 `T3c` 판정 ②-다 · 알리는 쪽으로 fail-safe).
+            resultLineSeen: summary !== null,
+            stage: summary?.stage,
+            stageNo: summary?.stageNo,
+            regime: summary?.regime,
+            reason: summary?.reason,
             exitCode: r.code,
             // **stdout이 아니라 stderr가 뒤에 온다.** tail은 마지막 N줄만 남기는데, 하위
             // 스크립트의 성공 로그와 PREMARKET_RESULT 줄이 stdout을 채우고 있어 순서가
@@ -538,6 +557,8 @@ export type PremarketTriggerOutcome =
  *   3) 오늘 산출물이 이미 있으면 skip(이중 방어) — ⚠️ **알림 0건**(정상 상태다 · §2.5-8)
  *   4) `runPremarket` — AH 게이트는 그 안에서 실행 직전에 재판정된다
  *   5) `blocked` 면 **알림 1건**(§2.6) — 무인 운영에서 조용한 유실을 막는 유일한 통로다
+ *   6) `failed` **중 마커를 읽지 못한 것만** 알림 1건(§7 `T3c`) — 스크립트가 자기 실패
+ *      알림에 도달하지 못하고 죽은 경우다. 마커가 있으면 **0건**(스크립트가 이미 알렸다)
  *
  * ⛔ **여기서 데몬을 켜거나 끄지 않는다**(§2.5-7). 아침 순서는 시각과 술어로만 만든다 —
  * 자동 START 는 `daemonControl.ts` 의 독립 경로이고 이 함수는 그쪽을 호출하지 않는다.
@@ -594,6 +615,29 @@ export async function tickPremarketTrigger(
         `사유: ${r.gateCode ? BLOCKED_CAUSE[r.gateCode] : '차단 사유를 확인하지 못했습니다'}\n\n` +
         `오늘 신규 진입은 0건입니다 — 이 슬롯은 소급 실행하지 않습니다.\n` +
         `보유 종목의 손절 감시는 이 차단의 영향을 받지 않습니다.`,
+    )
+  }
+  // ★ **자식이 자기 실패 알림에 도달하기 전에 죽은 경우만** GUI 가 대신 알린다(§7 `T3c`).
+  //   `.env` 부재 · import 시점 예외 · spawn 실패 · 타임아웃 강제 종료면 스크립트의 실패
+  //   알림이 **나가지 못하고** 여기서 콘솔 로그로만 끝나 무인 운영에서 조용히 유실된다.
+  //   ⛔ **`r.result === 'failed'` 만으로 넓히지 마라** — 정상 실패는 스크립트가 이미
+  //      알리므로 **2건**이 된다(판별선은 `PREMARKET_RESULT` 마커 부재 하나다).
+  //   ⛔ **`=== false` 로 쓰지 마라** — 필드를 빠뜨린 리팩터가 **조용한 유실로 복귀**한다.
+  //      반대 방향이면 *"이미 실패 알림이 간 날"* 의 중복 1건으로 끝난다(미탐이 더 비싸다).
+  //   ⛔ **`exitCode`·`stderrTail` 을 술어에 섞지 마라** — 정상 실패도 `1`, 크래시도 `1` 이라
+  //      정보가 0이고, 문자열 매칭은 문구 드리프트에 매달리는 대리 지표다.
+  if (r.result === 'failed' && r.resultLineSeen !== true) {
+    // 🚨 스테이지 번호는 **`stageOfKey` 의 지역값**이다 — `r.stageNo` 의 출처가 하필
+    //    **마커**라서(없어서 보내는 알림이다) 그것을 쓰면 문안이 *"?단계"* 가 된다.
+    // ⛔ `stderrTail` 금지(경로·환경 문자열이 그대로 나간다 · 화면은 이미 갖고 있다) ·
+    //    ⛔ `r.reason` 금지 · ⛔ 행동 지시·기동 약속 금지(무감시 공백 안내 금지).
+    // 마지막 두 줄은 `blocked` 와 **같은 사실**이다 — 실패가 감시를 바꾸지 않는다.
+    await sendAutoStartNotification(
+      roots,
+      `[자동매매] 장전 브리핑 ${stage}단계 실패 (${key})\n` +
+        `사유: 스크립트가 결과를 남기지 못하고 종료했습니다 (종료 코드 ${r.exitCode ?? '없음 — 강제 종료 또는 실행 시작 실패'})\n\n` +
+        `오늘 신규 진입은 0건입니다 — 이 슬롯은 소급 실행하지 않습니다.\n` +
+        `보유 종목의 손절 감시는 이 실패의 영향을 받지 않습니다.`,
     )
   }
   return r.result
