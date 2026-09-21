@@ -50,7 +50,7 @@ node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확�
 #   state/strategies.json · state/settings.json 의 키가 늘어난 배포를 '장후 정산 이후 ·
 #   다음 아침 브리핑 이전' 에 하면 그 하루는 창이 열린다 — 브리핑의 apply-plan §8.2 FK 가
 #   core-monthly-factor 를 못 찾아 그날 계획이 통째로 exit 1 이다(새틀라이트까지).
-#   08:30 브리핑(build-plan)·장후 core-monthly·데몬 부팅이 각각 자가 치유하지만,
+#   브리핑 2단계(09:03 build-plan)·장후 core-monthly·데몬 부팅이 각각 자가 치유하지만,
 #   배포 직후 이걸 1회 돌리면 그 하루도 없앤다. 채울 것이 없으면 쓰지 않는 no-op 이다.
 node scripts/seed-strategies.mjs
 #   ⛔ 데몬·계획 편성(build-plan·core-monthly)이 도는 중이면 **exit 1 로 거부한다**(Z-3 W5).

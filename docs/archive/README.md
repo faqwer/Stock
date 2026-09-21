@@ -14,15 +14,16 @@
 | `STATUS.md` | 현재 상태·트리별 역할·최근 작업 이력 (2026-08-24 분리) |
 | `SystemDesign.md` | 재설계(2026-08-10) 이후의 배포·데이터·UI **SSOT** |
 | `ARCHITECTURE.md` | 엔진 내부 — 상태 스키마·KIS 연동·리스크 로직·카톡 |
-| `WORK-2026-08-06-rule-based-premarket.md` | 장전 룰화 (세션 6 남음) |
 | `WORK-2026-08-05-h-candidates.md` | 후보 H — 재판단 대상 |
-| `WORK-2026-08-12-premarket-two-stage-trigger.md` | 장전 브리핑 2단계 자동화 (T0 실측 대기 — 미착수) |
+| `WORK-2026-08-12-premarket-two-stage-trigger.md` | 장전 브리핑 2단계 자동화 (후보 `AG` · **T1~T4 구현 완료 · T5 문서 · T6 활성화가 남았다**) |
 | `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S2 선행 실측 대기) |
 | `WORK-2026-08-18-watchdog-not-started.md` | 감시자 v8 미기동 경보 (실측 4/6 대기) |
 | `WORK-2026-08-18-candidate-s-backstop.md` | 후보 S 예약주문 백스톱 — 🧊 **동결**(`live` 전환과 함께 깨운다) |
 | `T-4-market-thermometer-research.md` | 후보 T-4 조사 결과 — **진행하지 않기로 함**(재개 시 먼저 읽는다) |
 | `TradingStrategy.md` | 전략 규칙 원문 |
 | `WORK-NEXT-backlog.md` | 살아 있는 백로그 |
+
+> **`WORK-2026-08-06-rule-based-premarket.md`(장전 룰화)는 2026-09-21 에 여기로 왔다.** 세션 1~5 는 2026-08-06~08-10 에 끝났고, 마지막까지 남아 있던 **세션 6(문서 정리)은 후보 `AG` 의 `T5` 가 흡수했다**. ⛔ **그 문서의 §8-6·세션 4 결과에 남은 *"08:30 `stck_prpr` 미실측 · `new_mkop_cls_code` 로 동시호가를 거부하는 편이 안전하다"* 를 구현 지시로 읽지 마라** — 4거래일 실측이 기각했고(응답에 그 필드가 없다) 판별자는 **`stck_oprc > 0` 단독**이다. 정본은 [`../WORK-2026-08-12-premarket-two-stage-trigger.md`](../WORK-2026-08-12-premarket-two-stage-trigger.md) §2.4·§T0. **살아 있는 결정 1건이 그 문서에 남아 있다** — §8-8(R:R 1.5 게이트를 그대로 둔다 · `shared/glossary.json` 이 근거로 인용한다).
 
 **단계 1·2·2.5·3·4 스펙은 재설계 이후의 이행 경로다** — `WORK-2026-08-10-supabase-mirror.md`(단계 1 미러) · `WORK-2026-08-11-mobile-web-viewer.md`(단계 2 모바일 웹, S1~S10) · `WORK-2026-08-13-stage-2_5-installer.md`(단계 2.5 설치본 전환, S1~S5) · `WORK-2026-08-16-stage-3-command-queue.md`(단계 3 명령 큐 + 원격 STOP, S1~S3) · `WORK-2026-08-17-stage-4-strategies.md`(단계 4 전략 테이블화, S1~S3) · `WORK-2026-08-17-stage-5-failure-defense.md`(단계 5 장애 방어, S1~S2 · **S3 취소**). 여섯 다 **현행 설계와 어긋나지 않는다** — 아래 "재설계 이전 전제" 주의는 그보다 오래된 문서들에 대한 것이다.
 

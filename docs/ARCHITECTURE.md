@@ -25,9 +25,13 @@
 
 ```
 [로컬 PC — 트레이딩 엔진]                      [Supabase]        [Vercel — 모바일 웹]
-08:30  장전 브리핑 (룰. LLM은 예산 내에서만)
+08:30  장전 브리핑 1단계 (룰 · LLM 0토큰)
+         지표 → 국면 → 선발 → 재무 캐시 워밍
+         → state/regime.json · state/premarket-stage1-YYYY-MM-DD.json
+09:00  장 시작 (시가 단일가 체결 — 여기서 처음 stck_oprc > 0 이 된다)
+09:03  장전 브리핑 2단계 — 가격 확정
          → state/plan-YYYY-MM-DD.json
-08:50  데몬 기동
+09:05  데몬 자동 START (2단계가 아직 돌면 지연 · 20초 재시도 · 상한 09:20)
          → 보유 10초 / 관심 60초 폴링
          → 손절·익절 판정 (룰, LLM 0토큰)
          → KIS 모의주문 전송              단방향   사용자별      anon 키 + RLS
@@ -36,6 +40,10 @@
 15:30  장 종료
 15:40  장후 정산 + 익일 라인 재배치
 ```
+
+> **아침 시각·순서의 소유자는 [`WORK-2026-08-12-premarket-two-stage-trigger.md`](WORK-2026-08-12-premarket-two-stage-trigger.md) §2.7·§3.3 하나다.** 08:35·08:50 의 `stck_prpr` 은 **전일 종가**이고(4거래일 실측 · §T0), 그래서 가격을 만드는 단계는 **09:00 이후**여야 한다 — `quoteIsLive(q) = q.open > 0` 을 통과하지 못한 시세로는 후보를 담지 않는다. ⛔ **2단계(09:03) → 자동 START(09:05) → 지연 상한(09:20) 의 순서를 뒤집지 마라**(자동 START 가 앞서면 브리핑이 데몬 가드로 매일 차단되어 신규 진입이 영구 0이다).
+>
+> ⚠️ **위 그림에서 지금 자동으로 도는 것은 09:05 데몬 자동 START 뿐이다.** 08:30·09:03 두 슬롯은 배선돼 있으나 `AUTO_TRIGGER_ENABLED = false` 라 **사용자가 GUI 버튼으로 돌린다**(켜는 것은 `T6` · 상수 1줄 별도 커밋). **08:50~09:00 에 데몬이 없는 것은 손실이 아니다** — 그 구간은 `PRE_AUCTION` 이라 보유 감시가 원래 0건이고, 실제로 미뤄지는 것은 **09:00~09:05 5분**이다(성질은 "미실행" 이 아니라 "지연" — 손절·익절선은 진입 시 포지션에 embed 된다).
 
 **KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 웹은 Supabase만 읽고 KIS에 직접 닿지 않는다 — 그래서 `frontend/api/quote.ts` 프록시가 폐기된다(§11).
 
@@ -71,16 +79,19 @@ LLM은 **판단이 필요한 곳에만** 쓴다. 반복·계산·감시는 전�
 
 | 시각 | 에이전트 | 모델 | 호출 | 조건 |
 |------|----------|------|------|------|
-| 08:30 | `market-regime-analyst` | Sonnet | 1 | 매일 |
-| 08:35 | `stock-screener` | Sonnet | 1 | 매일 |
-| 08:40 | `fundamental-analyst` | Sonnet | 0~3 | **캐시 미스 종목만** |
-| 08:45 | `trade-strategist` | Opus | 1 | 매일 |
-| 15:40 | `trade-strategist` | Opus | 0~1 | **국면 변경 or 미청산 포지션 존재 시만** |
-| 15:45 | `git-release-manager` | Haiku | 1 | 매일 |
+| 08:30 · 09:03 | **없음** — `scripts/premarket.mjs` 룰 파이프라인 | — | **0** | 매일. LLM을 부르지 않는다 |
+| 15:40 | `trade-strategist` | Opus | 0~1 | **국면 변경 or 룰 처리 불가 포지션이 있을 때만** |
+| 사용자 요청 시 | `git-release-manager` | Haiku | 0~1 | **커밋·배포를 요청했을 때만**(운영규칙 6) |
 
-**정상 운영일 상한: 8회.** 장중 추가 호출은 원칙적으로 0. 예외는 §2.3.
+**정상 운영일 상한: 2회이고, 아무 일도 없는 날은 0회다.** 장중 추가 호출은 원칙적으로 0. 예외는 §2.3.
 
-> **이 표는 예산 대상 호출만 담는다.** 개발 5역할(`trading-planner`·`trading-engineer`·`code-reviewer`·`dashboard-designer`·`git-release-manager`)이 개발 세션에서 쓰는 호출은 장전·장중 예산 합계에 들지 않는다 — `git-release-manager` 는 15:45 정산 1회만 예산 대상이라 위 표에 있다. **모델의 소유자는 `.claude/agents/<이름>.md` frontmatter 의 `model:` 하나다** — 이 문서에서 모델 값을 담는 곳은 **위 표의 `모델` 칸뿐이고**(예산 산정에 단가가 필요하다), 그 밖에는 사본을 만들지 마라(드리프트 원천이 된다).
+> 🔒 **장전 LLM 0회는 룰화(2026-08-06 스펙 · [아카이브](archive/WORK-2026-08-06-rule-based-premarket.md))가 만든 상태이고, 2단계 분리(`AG`)가 그 파이프라인을 08:30/09:03 으로 나눴다.** 정례 경로는 `market-indicators` → `decide-regime` → `screen-candidates` → `build-plan` → `apply-plan` **5개 Node 스크립트**이고 `claude`·`anthropic`·`agent` 참조가 0건이다.
+>
+> **에이전트 4개(`market-regime-analyst`·`stock-screener`·`fundamental-analyst`·`trade-strategist`)는 정의 파일만 남아 있고 정례 호출이 없다** — 룰이 판정을 거부했거나 테마·맥락 판단이 필요할 때 **사용자가 수동 호출하는 에스컬레이션 경로**다(§2.3). 그 산출물도 `apply-plan` 의 검증 게이트를 그대로 지난다. 정의 파일은 **존재만으로 토큰을 쓰지 않는다**(스폰 시에만 비용이 든다). ⛔ 이 표를 근거로 에이전트 정의를 지우지 마라.
+>
+> ⚠️ **이 스펙의 실제 제약은 LLM 이 아니라 KIS 초당 호출 한도(§5.3)다.** 장전 룰 파이프라인은 하루 **약 202~292건**을 쓴다(1단계 약 182건 + 재무 워밍 0~90건 + 2단계 ≤20건).
+
+> **이 표는 예산 대상 호출만 담는다.** 개발 5역할(`trading-planner`·`trading-engineer`·`code-reviewer`·`dashboard-designer`·`git-release-manager`)이 개발 세션에서 쓰는 호출은 장전·장중 예산 합계에 들지 않는다 — `git-release-manager` 는 **장후 커밋·배포 호출만** 예산 대상이라 위 표에 있다(운영규칙 6 이 그것을 사용자 요청 시로 묶는다). **모델의 소유자는 `.claude/agents/<이름>.md` frontmatter 의 `model:` 하나다** — 이 문서에서 모델 값을 담는 곳은 **위 표의 `모델` 칸뿐이고**(예산 산정에 단가가 필요하다), 그 밖에는 사본을 만들지 마라(드리프트 원천이 된다).
 
 ### 2.3 장중 LLM 호출이 허용되는 유일한 경우
 
@@ -102,7 +113,7 @@ Stock/
 ├── .env                          # 시크릿 (git 무시)
 │
 ├── engine/                       # 장중 트레이딩 엔진 — LLM 0토큰
-│   ├── daemon.mjs                # 메인 루프. 08:50 기동 → 15:40 종료
+│   ├── daemon.mjs                # 메인 루프. 09:05 자동 START → 15:40 종료
 │   ├── calendar.mjs              # 휴장일·장 시간·동시호가 구간 판정
 │   ├── paths.mjs                 # STOCK_ROOT 결정 — 데이터 루트 단일 진입점 (단계 0)
 │   ├── version.mjs               # DAEMON_VERSION (하트비트·버전 스큐 판정용)

@@ -18,10 +18,12 @@
 ## 2. 하루가 어떻게 흐르는가 (런타임)
 
 ```
-08:30  장전 브리핑  [현재 보류 — 아래 §5]
-       market-regime-analyst → stock-screener → fundamental-analyst → trade-strategist
-       → apply-plan.mjs 가 검증 → state/plan-YYYY-MM-DD.json
-       ※ 지금은 LLM 대신 룰(premarket.mjs)이 이 자리를 대신한다
+08:30  장전 브리핑 1단계 (룰 · LLM 0토큰)
+       market-indicators → decide-regime → screen-candidates → 재무 캐시 워밍
+       → state/regime.json · state/premarket-stage1-YYYY-MM-DD.json
+       ※ 가격선을 만들지 않는 단계다 — 그래서 시세가 죽어 있어도 안전하다
+       ※ LLM 에이전트 4개(regime·screener·fundamental·strategist)는 정례 호출 0회 ·
+         에스컬레이션 전용이다 [LLM 트랙은 보류 — 아래 §5]
 
 09:03  2단계 가격 확정  build-plan → apply-plan → state/plan-YYYY-MM-DD.json
        ※ 08:30~09:00 의 stck_prpr 은 전일 종가다(T0 4거래일 실측) — 가격선은 09:00 이후에만 긋는다
