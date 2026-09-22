@@ -65,16 +65,18 @@ export function stageOfKey(key: string): StageNo | null {
 }
 
 /**
- * ⚠️ **자동 실행은 기본 비활성이다.** 며칠 수동 버튼으로 결과를 확인한 뒤 켠다.
- * 켜는 법: 이 값을 `true`로 바꾸고 `npm --prefix gui run build:main` 후 앱 재시작.
- * 끄고 켜는 데 코드 변경이 필요한 것은 의도다 — 무인 실행을 늘리는 결정은 설정 파일
- * 한 줄이 아니라 **별도 커밋**으로 남아야 한다(§8-3 이 켜는 조건을 소유한다).
+ * ⚠️ **자동 실행은 켜져 있다**(T6 · 2026-09-22 사용자 판정 — 정시 실행은 사람보다 스케줄러가
+ * 잘한다. 수동 실행이 18분 늦어 2단계가 거부된 실측이 근거다).
+ * 되돌리는 법: 이 값을 `false`로 바꾸고 `npm --prefix gui run build:main` 후 앱 재시작.
+ * 끄고 켜는 데 코드 변경이 필요한 것은 의도다 — 무인 실행을 늘리거나 줄이는 결정은 설정 파일
+ * 한 줄이 아니라 **별도 커밋**으로 남아야 한다(§8-3 이 이 조항을 소유한다).
  *
  * ⛔ **데몬 자동 START 시각(`daemonControl.ts::AUTO_START_TIMES`)을 이 플래그에 묶지 마라** —
- * 플래그를 켜는 날 한쪽을 빠뜨리면 신규 진입이 영구 0 이 된다. 아침 순서는 **하나**다.
+ * 한쪽만 되돌리면 신규 진입이 영구 0 이 된다. 아침 순서는 **하나**다.
  */
-// 타입을 boolean으로 명시한다(리터럴 false로 좁혀지면 아래 분기가 죽은 코드로 보인다).
-const AUTO_TRIGGER_ENABLED: boolean = false
+// 타입을 boolean으로 명시한다(리터럴 true로 좁혀지면 아래 비활성 분기가 죽은 코드로 보인다 —
+// 그 분기는 되돌릴 때 필요한 구조다).
+const AUTO_TRIGGER_ENABLED: boolean = true
 
 /** `scripts/premarket.mjs`가 stdout 마지막에 남기는 결과 줄의 접두어. */
 const RESULT_MARKER = 'PREMARKET_RESULT'
@@ -690,7 +692,7 @@ export async function registerPremarket(roots: Roots): Promise<void> {
     }
   })
 
-  // 자동 트리거는 기본 비활성이다(위 상수 주석). 꺼져 있으면 타이머 자체를 걸지 않는다.
+  // 플래그를 되돌린 빌드(위 상수 주석)에서는 타이머 자체를 걸지 않는다.
   if (!AUTO_TRIGGER_ENABLED) {
     console.log('[gui] 장전 브리핑 자동 트리거 비활성 — 수동 버튼으로만 실행됩니다.')
     return

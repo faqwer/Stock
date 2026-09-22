@@ -11253,14 +11253,18 @@ check('G-AH7 엔진·스크립트 무오염 — premarket.mjs 데몬 가드 유�
   // ⓑ 14:00 은 **유용성**의 문제라 GUI 가 소유한다 — 스크립트는 개발자의 수동 복구 경로다.
   assert.equal((pm.match(/marketPhase\(/g) ?? []).length, 0, 'premarket.mjs 에 시각 게이트가 들어갔다(불변식 1)')
   assert.equal((pm.match(/positions\.json/g) ?? []).length, 0, 'premarket.mjs 가 포지션을 판정한다(불변식 1)')
-  // ⓒ 자동 트리거를 만들지 않는다(N-1). 기존 08:30 타이머 1개는 `AUTO_TRIGGER_ENABLED`(false)
-  //    뒤에 있어 **실제로 걸리는 타이머는 0개**다 — 그 구조를 그대로 잰다.
+  // ⓒ AH 가 자동 실행을 만들지 않는다(N-1). 타이머 **1개**가 이 항목의 본체다 — 그 1개는
+  //    AG 의 아침 트리거(08:30·09:03)이고, 2개가 되는 날이 AH 가 장중 자동 실행을 더한 날이다.
+  //    ⚠️ AG T6 이 2026-09-22 에 `AUTO_TRIGGER_ENABLED` 를 켰다 — 옛 주석의 *"실제로 걸리는
+  //    타이머는 0개"* 전제는 **이제 거짓이다**(그 전제로 이 단언을 읽지 마라).
   assert.equal(
     (ahTs.match(/setInterval\(/g) ?? []).length,
     1,
     'gui/main/premarket.ts 에 타이머가 추가됐다 — 장중 자동 실행 금지(N-1)',
   )
-  assert.match(ahTs, /const AUTO_TRIGGER_ENABLED: boolean = false/, 'AUTO_TRIGGER_ENABLED 가 false 가 아니다(불변식 3)')
+  assert.match(ahTs, /const AUTO_TRIGGER_ENABLED: boolean = true/, 'AUTO_TRIGGER_ENABLED 가 true 가 아니다 — T6(2026-09-22)이 켠 값이다(불변식 3)')
+  //    아래 비활성 조기 반환 단언들은 **그대로 살린다** — 플래그를 되돌리는 순간 타이머가
+  //    걸리지 않아야 하고, 그 되돌릴 수 있는 구조가 남아 있는지가 이 단언들의 몫이다.
   //    ⚠️ 블록의 **존재**만 재면 대리 지표다 — 본문을 `console.log` 만 남겨도 초록인 채로
   //    08:30 타이머가 실제로 걸린다. 블록을 잘라 `return` 을 직접 잰다.
   const offGuard = ahTs.indexOf('if (!AUTO_TRIGGER_ENABLED) {')
@@ -12170,9 +12174,9 @@ check('G-AG13 아침 순서 상수 — 1단계 < 2단계 < 자동 START < 지연
   // 매핑 원천은 한 벌이다 — 시각 목록이 STAGE_TIMES 에서 파생한다(둘을 따로 적으면 갈라진다).
   assert.match(agPremarketTsCode, /const AUTO_TRIGGER_TIMES: readonly string\[\] = STAGE_TIMES/,
     'AUTO_TRIGGER_TIMES 가 STAGE_TIMES 에서 파생하지 않는다 — 시각 목록과 스테이지가 따로 논다')
-  // T6 이 켠다. 여기서 켜면 무인 실행이 커밋 없이 늘어난다.
-  assert.match(agPremarketTsCode, /const AUTO_TRIGGER_ENABLED: boolean = false/,
-    'AUTO_TRIGGER_ENABLED 가 false 가 아니다 — 활성화는 T6 의 별도 커밋이다')
+  // T6 이 2026-09-22 에 켰다(별도 커밋). 여기서 되돌리면 아침 무인 실행이 커밋 없이 사라진다.
+  assert.match(agPremarketTsCode, /const AUTO_TRIGGER_ENABLED: boolean = true/,
+    'AUTO_TRIGGER_ENABLED 가 true 가 아니다 — T6(2026-09-22)이 켠 값이고 되돌리는 것도 별도 커밋이다')
   // ⛔ 조건부 배선 금지: 아침 순서는 하나다(플래그를 켜는 날 한쪽을 빠뜨리면 진입 영구 0).
   assert.doesNotMatch(agDaemonCtlCode, /AUTO_TRIGGER_ENABLED/,
     'daemonControl.ts 가 브리핑 활성 플래그를 읽는다 — START 시각이 조건부가 됐다')
@@ -12281,7 +12285,7 @@ const ag3bWith = async (opts, fn) => {
 // 'lastFired' 는 모듈 전역이다 — 케이스마다 **다른 거래일**을 쓴다(같은 날을 재사용하면
 // 앞 케이스가 슬롯을 먹어 뒤 케이스가 'skipped' 로 접히고, 초록인 채 아무것도 못 잰다).
 check('G-AG18 ⓪ 픽스처 날짜가 전부 거래일이다 (아니면 아래가 전부 skipped 로 접힌다)', () => {
-  for (const d of ['2026-08-10', '2026-08-11', '2026-08-12', '2026-08-13', '2026-08-14', '2026-08-18']) {
+  for (const d of ['2026-08-10', '2026-08-11', '2026-08-12', '2026-08-13', '2026-08-14', '2026-08-18', '2026-08-19']) {
     assert.equal(isTradingDay(new Date(`${d}T09:03:00+09:00`)), true, `${d} 가 거래일이 아니다`)
   }
 })
@@ -12324,12 +12328,16 @@ await check('G-AG18 ⓑ skip·미발화는 알림 0건 — 계획이 이미 있�
   })
 })
 
-await check('G-AG18 ⓒ AUTO_TRIGGER_ENABLED=false 면 애초에 발화하지 않는다 — 슬롯도 소비하지 않는다', async () => {
+// ⚠️ **두 축을 모두 남긴다.** T6(2026-09-22)이 상수를 켠 뒤로 *"비활성이면 발화하지 않는다"* 는
+//    기본값 호출로 잴 수 없다 — 그래서 ⓒ-1 은 `false` 를 **명시 주입**해서 그 성질(플래그 검사가
+//    `dueTrigger` 발화보다 **앞**이라 슬롯을 소비하지 않는다)을 그대로 잰다. ⓒ-2 는 **기본값 호출**
+//    (프로덕션 타이머와 같은 호출)이 켜진 상태로 도는지를 잰다 — 상수만 켜고 배선이 어긋나면
+//    ⓒ-1 은 초록인 채로 무인 실행이 0건이다.
+await check('G-AG18 ⓒ-1 비활성 주입(false)은 발화하지 않는다 — 슬롯도 소비하지 않는다', async () => {
   await ag3bWith({ daemonAlive: true }, async (roots, calls) => {
-    // 기본값(= 상수)으로 부른다. 3번째 인자를 주지 않는 것이 프로덕션 타이머와 같은 호출이다.
     const off = await ag3bAt('2026-08-13T09:03:00+09:00', () =>
-      ag3bPm.tickPremarketTrigger(roots, ag3bCal))
-    assert.equal(off, 'disabled', `플래그가 꺼졌는데 ${off} 다 — T6 없이 무인 실행이 열렸다`)
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal, false))
+    assert.equal(off, 'disabled', `플래그를 꺼서 불렀는데 ${off} 다 — 되돌릴 수 있는 비활성 경로가 사라졌다`)
     assert.equal(calls.length, 0, '비활성 경로에서 알림이 나갔다')
     // ★ **슬롯 미소비를 값으로 잰다.** 위 호출이 `dueTrigger` 뒤에서 걸렀다면 `lastFired` 가
     //   이미 찍혀 아래가 'skipped' 로 접힌다 — 그러면 이 단언이 빨개진다.
@@ -12338,11 +12346,23 @@ await check('G-AG18 ⓒ AUTO_TRIGGER_ENABLED=false 면 애초에 발화하지 �
     assert.equal(on, 'blocked', `비활성 호출이 슬롯을 먹었다(${on}) — 플래그 검사가 발화 뒤에 있다`)
     assert.equal(calls.length, 1)
   })
-  // 소스: 기본값의 원천은 상수 한 벌이다(두 벌이면 켜는 날 한쪽이 남는다).
+  // 소스: 기본값의 원천은 상수 한 벌이다(두 벌이면 되돌리는 날 한쪽이 남는다).
   assert.match(agPremarketTsCode, /enabled: boolean = AUTO_TRIGGER_ENABLED/,
     'tickPremarketTrigger 의 enabled 기본값이 AUTO_TRIGGER_ENABLED 에서 오지 않는다')
-  assert.match(agPremarketTsCode, /const AUTO_TRIGGER_ENABLED: boolean = false/,
-    'AUTO_TRIGGER_ENABLED 가 false 가 아니다 — 활성화는 T6 의 별도 커밋이다')
+  assert.match(agPremarketTsCode, /const AUTO_TRIGGER_ENABLED: boolean = true/,
+    'AUTO_TRIGGER_ENABLED 가 true 가 아니다 — T6(2026-09-22)이 켠 값이다')
+})
+
+await check('G-AG18 ⓒ-2 기본값 호출(= 상수)은 켜져 있다 — 프로덕션 타이머 경로가 실제로 발화한다 (T6)', async () => {
+  // 'lastFired' 가 모듈 전역이라 ⓒ-1 이 쓴 08-13 을 재사용하면 'skipped' 로 접힌다 — 새 거래일.
+  await ag3bWith({ daemonAlive: true }, async (roots, calls) => {
+    // 3번째 인자를 **주지 않는 것**이 프로덕션 타이머(`setInterval` → tickPremarketTrigger(roots, cal))와
+    // 같은 호출이다. 상수가 꺼져 있으면 여기가 'disabled' 로 접혀 빨개진다.
+    const dflt = await ag3bAt('2026-08-19T09:03:00+09:00', () =>
+      ag3bPm.tickPremarketTrigger(roots, ag3bCal))
+    assert.equal(dflt, 'blocked', `기본값 호출이 ${dflt} 다 — 상수가 꺼져 있으면 아침 무인 실행이 0건이다(T6)`)
+    assert.equal(calls.length, 1, `기본값 호출의 blocked 알림이 ${calls.length}건이다 — 1건이어야 한다`)
+  })
 })
 
 // ⓓ 실패 알림의 소유자는 **마커가 가른다**(§7 `T3c`). 옛 ⓓ 는 *"blocked 이외에는 0건"* 이라
