@@ -89,8 +89,9 @@ app.whenReady().then(async () => {
   // 창보다 먼저 등록한다. 렌더러의 첫 폴링이 없는 채널을 때리면 invoke가 reject된다.
   // 두 루트는 여기서 한 번 결정해 넘긴다 — 아래 모듈들이 경로를 다시 계산하지 않는다.
   await registerDaemonControl(roots)
-  // 장전 브리핑 핸들러(수동 버튼). 08:30 자동 트리거는 코드에 있으나 **기본 비활성**이다
-  // (premarket.ts의 AUTO_TRIGGER_ENABLED). 데몬 기동은 여기서도 자동화하지 않는다.
+  // 장전 브리핑 핸들러(수동 버튼) + 자동 트리거 2슬롯(08:30·09:03). 트리거는 2026-09-22 에
+  // 켜졌다(T6 · premarket.ts의 AUTO_TRIGGER_ENABLED = true). 데몬 자동 START 는 여기가
+  // 아니라 daemonControl.ts 가 소유한다 — 아침 순서를 한 플래그에 묶지 않는다.
   await registerPremarket(roots)
   // 익일 라인 재배치(§6.4 · 단계 2.5 S5). 설치본에서 사용자가 `STOCK_ROOT`를 직접 걸다
   // 빠뜨리면 코드 루트의 빈 state/를 재배치하고 실보유 손절선은 그대로 남는다 — GUI가 spawn을

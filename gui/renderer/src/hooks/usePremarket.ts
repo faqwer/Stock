@@ -5,8 +5,10 @@ import type { IpcError } from './useDaemon'
 /**
  * 장전 브리핑 훅 — `gui/main/premarket.ts`(세션 4)의 렌더러 쪽 호출부.
  *
- * 그 IPC는 지금까지 **호출부가 없어 죽어 있었다.** 이 훅과 `DaemonControl`의 버튼이 그 유일한
- * 실행 경로다(자동 트리거 2슬롯은 여전히 기본 비활성 — `premarket.ts`의 `AUTO_TRIGGER_ENABLED`).
+ * 이 훅과 `DaemonControl`의 버튼은 **수동 경로**다. 자동 트리거 2슬롯은 **2026-09-22 에
+ * 켜졌다**(`T6` · `premarket.ts`의 `AUTO_TRIGGER_ENABLED = true`) — 버튼은 그것과 같은
+ * `runPremarket` 을 부르는 복구·수동 입구로 남는다. ⛔ 시각 리터럴을 여기 적지 마라
+ * (원천은 `STAGE_TIMES` 하나다 · `G-AG19 ⓓ` 가 렌더러 전역을 잰다).
  *
  * **버튼은 계획 생성까지만 한다.** 데몬 기동은 별도 버튼이고, 그 경계가 인간 관문이다.
  *
