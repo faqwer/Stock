@@ -118,12 +118,11 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
     }
   })()
 
-  // 오늘 기동 이력이 없으면 명령을 띄우지 않는다 — 근거 없는 명령이 새 실수의 원천이 된다.
-  // 재배치(2번)는 아래 버튼이 소유하므로 목록에서 뺐다(단계 2.5 S5) — 같은 일을 하는 두
-  // 경로를 나란히 두면 사용자가 **가드가 없는 쪽**(CLI)을 고를 수 있다.
-  const postCmds = status.todayHeartbeat
-    ? [`node --env-file=.env scripts/settle-day.mjs${status.todayHeartbeat.dryRun ? ' --dry-run' : ''}`]
-    : null
+  // ⛔ **장후 정산 CLI 명령 안내를 되살리지 마라 (2026-09-22).** 재배치(2번)를 단계 2.5 S5 가
+  //    같은 이유로 이미 뺐고, 후보 Y-5 가 `settle-day` 까지 자동 패스 + 수동 버튼으로 덮으면서
+  //    마지막 하나도 근거를 잃었다 — **같은 일을 하는 두 경로를 나란히 두면 사용자가 가드가
+  //    없는 쪽(CLI)을 고를 수 있다.** 버튼 경로는 드라이런 짝·동시 실행·데몬 생존 가드를
+  //    통과하지만 복사된 명령은 그 전부를 우회한다. CLI 는 `docs/COMMANDS.md` 가 소유한다.
 
   // ── 익일 라인 재배치 ──
   // ★ **드라이런 짝을 화면이 정한다.** 워크플로우 C의 "드라이런으로 돌린 날은 1~3 전부
@@ -639,36 +638,6 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
             </summary>
             <pre className={styles.log}>{rollover.last.output.join('\n')}</pre>
           </details>
-        )}
-      </div>
-
-      {/* 장후 정산 — 아직 버튼이 없다. 실행하지 않고 안내만 한다 */}
-      <div className={styles.postRun}>
-        <span className={styles.postRunLabel}>장후 정산 명령</span>
-        {postCmds ? (
-          <>
-            {status.running && (
-              <p className={styles.warn}>
-                데몬 가동 중에는 실행하지 마십시오 — 재배치가 유실됩니다.
-              </p>
-            )}
-            <div className={styles.cmdList}>
-              {postCmds.map((cmd) => (
-                <div key={cmd} className={styles.cmdRow}>
-                  <code className={styles.code}>{cmd}</code>
-                  <button
-                    type="button"
-                    className={styles.copyBtn}
-                    onClick={() => navigator.clipboard?.writeText(cmd)}
-                  >
-                    복사
-                  </button>
-                </div>
-              ))}
-            </div>
-          </>
-        ) : (
-          <p className={styles.note}>오늘 데몬 기동 이력 없음</p>
         )}
       </div>
 
