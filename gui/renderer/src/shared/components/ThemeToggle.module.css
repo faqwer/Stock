@@ -32,12 +32,12 @@
 
 .active {
   background: var(--color-accent);
-  color: #ffffff;
+  color: var(--color-solid-fg);
 }
 
 .active:hover {
   background: var(--color-accent);
-  color: #ffffff;
+  color: var(--color-solid-fg);
 }
 
 .icon {

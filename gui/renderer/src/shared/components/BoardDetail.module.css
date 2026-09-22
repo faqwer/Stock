@@ -214,7 +214,8 @@
 }
 
 .periodBtn {
-  padding: 0.15rem 0.5rem;
+  /* 세로 패딩 0.2rem — 0.15rem이면 실측 높이가 22.7px로 WCAG 2.5.8(24×24 최소)에 못 미친다. */
+  padding: 0.2rem 0.5rem;
   font-size: 0.7rem;
   font-weight: 500;
   background: var(--color-surface);
@@ -234,11 +235,11 @@
 }
 .periodBtnActive {
   background: var(--color-accent);
-  color: #fff;
+  color: var(--color-solid-fg);
 }
 .periodBtnActive:hover {
   background: var(--color-accent);
-  color: #fff;
+  color: var(--color-solid-fg);
 }
 
 /* ── 60이평선 축적 중 배지 ──────────────────────────────── */

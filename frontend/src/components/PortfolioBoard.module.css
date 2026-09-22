@@ -127,7 +127,8 @@
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background 0.1s;
-  min-height: 2.25rem;
+  /* 종목을 바꾸는 유일한 조작이다 — 터치 타깃 44px 하한(WCAG 2.5.5 권장치). */
+  min-height: 2.75rem;
   border: 1.5px solid transparent;
 }
 

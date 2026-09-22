@@ -175,7 +175,7 @@
 }
 
 .btnPrimary {
-  color: #fff;
+  color: var(--color-solid-fg);
   background: var(--color-accent);
   border-color: var(--color-accent);
 }

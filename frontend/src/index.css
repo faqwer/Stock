@@ -50,6 +50,11 @@
   --color-down: #2563eb;
   --color-flat: #374151;
 
+  /* --color-accent·--color-up·--color-down 을 배경 전체(버튼 활성·수평선 라벨 등)로
+     칠할 때 그 위에 얹는 전경색. 하드코딩 #fff 로 흩어져 있으면 다크 테마의 파스텔
+     accent(#60a5fa) 위에서 대비 2.5:1 로 WCAG AA(4.5:1)에 못 미친다 — 실측(2026-09-22). */
+  --color-solid-fg: #ffffff;
+
   /* 의미 텍스트(리스트 라벨·불릿) */
   --color-success: #059669;
   --color-danger: #dc2626;
@@ -136,6 +141,9 @@
   --color-down: #60a5fa;
   --color-flat: #cbd5e1;
 
+  /* 다크에서는 흰색 대신 짙은 배경색을 얹는다 — 파스텔 accent/up/down 위에서 7:1 안팎 */
+  --color-solid-fg: #0f172a;
+
   --color-success: #34d399;
   --color-danger: #f87171;
   --color-highlight: #60a5fa;
@@ -202,6 +210,8 @@
   --color-up: #d32f2f;
   --color-down: #1565c0;
   --color-flat: #333333;
+
+  --color-solid-fg: #ffffff;
 
   --color-success: #006100;
   --color-danger: #9c0006;

@@ -23,7 +23,10 @@
   background: var(--color-bg);
   border-bottom: 1px solid var(--color-border);
   /* 배너가 화면을 통째로 먹어 패널이 0 이 되는 것만 막는다 — 넘치면 헤더 안에서 스크롤한다
-     (휠·터치로 닿는다). 평소에는 발동하지 않는 안전판이다. */
+     (휠·터치로 닿는다). 평소에는 발동하지 않는 안전판이다.
+     ★ 폴백이 먼저다(.shell과 같은 규칙) — dvh 미지원 브라우저에서 이 줄만 무효가 되면
+       안전판 자체가 사라진다. */
+  max-height: 70vh;
   max-height: 70dvh;
   overflow-y: auto;
 }
@@ -129,8 +132,14 @@
 }
 
 /* ── 탭 버튼 ────────────────────────────────────────────── */
+/* 모바일 하단 탭은 화면을 바꾸는 유일한 조작이다 — 터치 타깃 44px 하한(고정폭이 아니라
+   min-height 로만 키운다: 패딩만 늘리면 좁은 화면에서 레일이 넘쳐 슬라이드가 더 잦아진다). */
 .tab {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
   padding: 0.4rem 0.85rem;
   font: inherit;
   font-size: 0.8125rem;
@@ -176,12 +185,6 @@
     background: none;
     border-top: none;
     border-right: none;
-  }
-
-  /* 세로 레일에서는 가운데 정렬 트릭을 해제한다 — 위에서부터 쌓는 것이 맞다. */
-  .rail > :first-child,
-  .rail > :last-child {
-    margin-inline: 0;
   }
 
   /* 세로 레일에서는 가운데 정렬 트릭을 해제한다 — 위에서부터 쌓는 것이 맞다. */

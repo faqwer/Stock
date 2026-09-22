@@ -118,17 +118,17 @@
 }
 
 .hLabelStop {
-  color: #fff;
+  color: var(--color-solid-fg);
   background: var(--color-down);
 }
 
 .hLabelTp {
-  color: #fff;
+  color: var(--color-solid-fg);
   background: var(--color-up);
 }
 
 .hLabelAnchor {
-  color: #fff;
+  color: var(--color-solid-fg);
   background: var(--color-accent);
 }
 
