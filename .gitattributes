@@ -2,3 +2,5 @@
 *.ts text eol=lf
 *.js text eol=lf
 *.mjs text eol=lf
+docs/diagrams/*.html text eol=lf
+docs/diagrams/*.json text eol=lf

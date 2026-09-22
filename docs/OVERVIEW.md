@@ -4,6 +4,7 @@
 > 이건 **개요 전용**이고 판단 근거는 담지 않는다. 상세는 각 문서가 소유한다:
 > 운영 상태 [`STATUS.md`](STATUS.md) · 배포·데이터 [`SystemDesign.md`](SystemDesign.md) ·
 > 엔진 내부 [`ARCHITECTURE.md`](ARCHITECTURE.md) · 다음 후보 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md).
+> 빌드·런타임 의존성 그림 [`diagrams/architecture.html`](diagrams/architecture.html) — 브라우저로 연다.
 
 ---
 
@@ -27,7 +28,7 @@
 
 09:03  2단계 가격 확정  build-plan → apply-plan → state/plan-YYYY-MM-DD.json
        ※ 08:30~09:00 의 stck_prpr 은 전일 종가다(T0 4거래일 실측) — 가격선은 09:00 이후에만 긋는다
-       ※ 자동 트리거는 아직 꺼져 있다(AUTO_TRIGGER_ENABLED=false · AG T6 이 켠다)
+       ※ 자동 트리거는 켜져 있다(AUTO_TRIGGER_ENABLED=true · T6 · 0a54ca6) — GUI 가 떠 있어야 돈다
 
 09:05  데몬 START   GUI 가 떠 있으면 자동 (checkStartBlocked 게이트 통과 시) · 웹 START 는 불가
        ※ 2단계가 도는 중이면 차단이 아니라 지연(20초 재시도 · 상한 09:20)

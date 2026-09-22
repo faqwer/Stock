@@ -1,0 +1,440 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "국내 주식 자동매매 시스템 — 빌드 구조와 런타임 의존성",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1330,
+      540
+    ],
+    "repository": {
+      "url": "https://github.com/faqwer/Stock",
+      "provider": "github",
+      "link_mode": "local-only",
+      "revision": "89b4ae37fe43a2fbc9e333ed78190a3e81cfe4bb"
+    },
+    "views": [
+      {
+        "id": "operator",
+        "label": "조작 경로",
+        "focus": [
+          "gui",
+          "premarket",
+          "postmarket",
+          "daemon"
+        ],
+        "note": "GUI 가 타이머를 소유한다 — 꺼져 있으면 장전 브리핑도 장후 정산도 돌지 않는다."
+      },
+      {
+        "id": "money",
+        "label": "돈이 나가는 경로",
+        "focus": [
+          "daemon",
+          "kis",
+          "statefs",
+          "telegram"
+        ],
+        "note": "데몬만 KIS 에 주문을 낸다. 손절 판정과 체결 알림이 이 경로에 있다."
+      },
+      {
+        "id": "readplane",
+        "label": "읽기 전용 공개면",
+        "focus": [
+          "daemon",
+          "supabase",
+          "web",
+          "watchdog"
+        ],
+        "note": "상태는 단방향 push 로만 나간다. 웹은 anon 키로 읽기만 한다."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "gui",
+      "type": "frontend",
+      "label": "Electron GUI",
+      "sublabel": "gui/main + gui/renderer",
+      "tag": "타이머 소유",
+      "pos": [
+        290,
+        40
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "gui/main/index.ts",
+          "label": "메인 프로세스"
+        },
+        {
+          "path": "gui/main/schedule.ts",
+          "label": "자동 트리거 타이머"
+        }
+      ]
+    },
+    {
+      "id": "premarket",
+      "type": "backend",
+      "label": "장전 브리핑",
+      "sublabel": "scripts/premarket.mjs",
+      "tag": "08:30 · 09:03",
+      "pos": [
+        60,
+        220
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "scripts/premarket.mjs",
+          "label": "2단계 오케스트레이터"
+        },
+        {
+          "path": "scripts/screen-candidates.mjs",
+          "label": "선발 225초"
+        }
+      ]
+    },
+    {
+      "id": "postmarket",
+      "type": "backend",
+      "label": "장후 정산",
+      "sublabel": "settle · rollover · core-monthly",
+      "tag": "15:50~22:00",
+      "pos": [
+        290,
+        220
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "scripts/settle-day.mjs",
+          "label": "정산 · 캔들 수집"
+        },
+        {
+          "path": "scripts/rollover-lines.mjs",
+          "label": "익일 손절선 재배치"
+        }
+      ]
+    },
+    {
+      "id": "daemon",
+      "type": "backend",
+      "label": "매매 데몬",
+      "sublabel": "engine/daemon.mjs",
+      "tag": "보유 10초 · 관심 60초",
+      "pos": [
+        520,
+        220
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "engine/daemon.mjs",
+          "label": "장중 감시 루프"
+        },
+        {
+          "path": "engine/risk.mjs",
+          "label": "손절 · 익절 판정"
+        },
+        {
+          "path": "engine/executor.mjs",
+          "label": "주문 집행"
+        }
+      ]
+    },
+    {
+      "id": "statefs",
+      "type": "database",
+      "label": "로컬 SSOT — state/ · cache/",
+      "sublabel": "설치 폴더 밖 · 매매 판정의 단일 원천",
+      "pos": [
+        60,
+        400
+      ],
+      "size": [
+        640,
+        76
+      ],
+      "sources": [
+        {
+          "path": "engine/paths.mjs",
+          "label": "데이터 루트 해석"
+        },
+        {
+          "path": "engine/state.mjs",
+          "label": "원자적 쓰기"
+        }
+      ]
+    },
+    {
+      "id": "kis",
+      "type": "external",
+      "label": "KIS OpenAPI",
+      "sublabel": "모의투자 · 시세 / 주문",
+      "tag": "프로세스 단위 limiter",
+      "pos": [
+        840,
+        110
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "engine/kis/limiter.mjs",
+          "label": "호출 예산"
+        },
+        {
+          "path": "engine/kis/order.mjs",
+          "label": "주문"
+        }
+      ]
+    },
+    {
+      "id": "telegram",
+      "type": "external",
+      "label": "Telegram Bot",
+      "sublabel": "api.telegram.org",
+      "tag": "토큰 만료 없음",
+      "pos": [
+        840,
+        400
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "engine/notify/telegram.mjs",
+          "label": "발송 경로"
+        }
+      ]
+    },
+    {
+      "id": "web",
+      "type": "frontend",
+      "label": "웹 뷰어",
+      "sublabel": "Vercel · React 18 + Vite",
+      "tag": "읽기 전용",
+      "pos": [
+        1090,
+        40
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "frontend/src/App.tsx",
+          "label": "탭 셸"
+        }
+      ]
+    },
+    {
+      "id": "supabase",
+      "type": "cloud",
+      "label": "Supabase",
+      "sublabel": "Postgres + RLS",
+      "tag": "사용자별 완전 격리",
+      "pos": [
+        1090,
+        220
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "engine/mirror/index.mjs",
+          "label": "드레인 순서"
+        },
+        {
+          "path": "supabase/migrations/0001_init.sql",
+          "label": "스키마"
+        }
+      ]
+    },
+    {
+      "id": "watchdog",
+      "type": "cloud",
+      "label": "클라우드 감시자",
+      "sublabel": "Edge Function",
+      "tag": "알림 전용",
+      "pos": [
+        1090,
+        400
+      ],
+      "size": [
+        180,
+        76
+      ],
+      "sources": [
+        {
+          "path": "supabase/functions/notify-daemon-stale/index.ts",
+          "label": "하트비트 단절 감시"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "로컬 PC — KIS 앱키 · service_role 키는 여기를 벗어나지 않는다",
+      "wraps": [
+        "gui",
+        "premarket",
+        "postmarket",
+        "daemon",
+        "statefs"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "클라우드 — anon 키로 읽는 공개면",
+      "wraps": [
+        "web",
+        "supabase",
+        "watchdog"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "gui-premarket",
+      "from": "gui",
+      "to": "premarket",
+      "label": "08:30 1단계 · 09:03 2단계 자동 트리거"
+    },
+    {
+      "id": "gui-postmarket",
+      "from": "gui",
+      "to": "postmarket",
+      "label": "거래일 15:50~22:00 자동 패스 · 하루 1회",
+      "labelDy": 24
+    },
+    {
+      "id": "gui-daemon",
+      "from": "gui",
+      "to": "daemon",
+      "label": "spawn · START/STOP · 09:05 자동 START",
+      "variant": "emphasis"
+    },
+    {
+      "id": "premarket-state",
+      "from": "premarket",
+      "to": "statefs",
+      "label": "regime · plan-<날짜>.json",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "postmarket-state",
+      "from": "postmarket",
+      "to": "statefs",
+      "label": "익일 손절 · 익절선",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 24
+    },
+    {
+      "id": "daemon-state",
+      "from": "daemon",
+      "to": "statefs",
+      "label": "positions · orders · fills",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "daemon-kis",
+      "from": "daemon",
+      "to": "kis",
+      "label": "시세 폴링 · 모의주문",
+      "variant": "emphasis"
+    },
+    {
+      "id": "daemon-telegram",
+      "from": "daemon",
+      "to": "telegram",
+      "label": "체결 · 손절 경보"
+    },
+    {
+      "id": "daemon-push",
+      "from": "daemon",
+      "to": "supabase",
+      "label": "engine/mirror 단방향 push · PATCH",
+      "variant": "emphasis"
+    },
+    {
+      "id": "supabase-web",
+      "from": "supabase",
+      "to": "web",
+      "label": "anon 읽기 · 60초 폴링",
+      "variant": "emphasis"
+    },
+    {
+      "id": "supabase-watchdog",
+      "from": "supabase",
+      "to": "watchdog",
+      "label": "pg_cron · pg_net",
+      "variant": "dashed",
+      "labelDy": 24
+    },
+    {
+      "id": "watchdog-telegram",
+      "from": "watchdog",
+      "to": "telegram",
+      "label": "5분 단절 · 09:15 미기동",
+      "variant": "security",
+      "labelDy": -40
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "빌드 구조",
+      "items": [
+        "engine/ · scripts/ — 빌드 없음. node: 내장만 쓴다 (외부 npm 의존성 0)",
+        "gui/main → tsc · gui/renderer → tsc + vite (dist 는 gitignore)",
+        "frontend/ — Vercel 이 빌드. 로컬 npm run build 금지",
+        "supabase/ — 마이그레이션 19종 + Edge Function 1개"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "런타임 의존성",
+      "items": [
+        "GUI 가 타이머를 소유 — 꺼지면 장전·장후 자동 패스가 0",
+        "장전 선발도 같은 KIS 예산을 쓴다 (+120회/일)",
+        "limiter 가 프로세스 단위 → 겹치면 손절 판정 유실",
+        "그래서 3경로가 양방향 pid 락으로 배타 실행된다"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "신뢰 경계",
+      "items": [
+        "KIS 앱키는 로컬 .env 를 벗어나지 않는다",
+        "브라우저는 anon 키 + 매직링크 세션만 갖는다",
+        "START 는 GUI 만 · STOP 은 웹도 허용 (RLS 강제)",
+        "state/ 가 원천이고 Supabase 는 사본이다"
+      ]
+    }
+  ]
+}
