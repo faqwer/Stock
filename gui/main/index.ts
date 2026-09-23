@@ -1,8 +1,14 @@
 import { join } from 'node:path'
 
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, Menu, Tray } from 'electron'
 
-import { resolveDataRoot, resolveRepoRoot, type Roots } from './config'
+import {
+  markTrayHintShown,
+  readTrayHintShown,
+  resolveDataRoot,
+  resolveRepoRoot,
+  type Roots,
+} from './config'
 import { registerCandles } from './candles'
 import { registerMarketPulse } from './marketPulse'
 import { registerOperatingRules } from './operatingRules'
@@ -27,6 +33,16 @@ const RENDERER_HTML = join(__dirname, '..', '..', 'renderer', 'dist', 'index.htm
 // 같은 손절 신호로 중복 매도가 나간다.
 if (!app.requestSingleInstanceLock()) app.quit()
 
+// 후보 AR ⓐ — 트레이·창 수명 주기의 모듈 상태 (R1). 지역 변수면 GC 로 트레이 아이콘이
+// 사라지고, quitting 은 close 핸들러와 before-quit/session-end 핸들러가 함께 봐야 한다.
+let tray: Tray | null = null
+let quitting = false
+
+// 트레이 없이 앱을 끝내려는 진짜 종료 의도(R2-1). close 핸들러가 이 경우 숨기지 않는다.
+app.on('before-quit', () => {
+  quitting = true
+})
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 1200,
@@ -46,6 +62,30 @@ function createWindow(): void {
   // setWindowOpenHandler는 새 창만 막고 top-level 네비게이션은 막지 못한다.
   win.webContents.on('will-navigate', (event) => event.preventDefault())
 
+  // 후보 AR ⓐ R2-2 — Windows 로그오프·재시작·업데이트 재부팅에서는 숨김 가로채기가
+  // 종료를 막지 않는다(§4 불변식 5). before-quit 과 같은 플래그를 쓴다.
+  win.on('session-end', () => {
+    quitting = true
+  })
+
+  // 후보 AR ⓐ R5 — X 는 종료가 아니라 숨김이다. 트레이가 없으면(R3-4 폴백) 오늘과 같이
+  // 기본 동작(닫힘)을 허용한다 — 트레이 없이 숨기면 창도 종료 경로도 없는 유령 프로세스가 된다.
+  win.on('close', (e) => {
+    if (quitting) return
+    const t = tray
+    if (!t) return
+    e.preventDefault()
+    win.hide()
+    if (readTrayHintShown() !== true) {
+      // 문구 확정(사용자 판정) — 바꾸지 않는다.
+      t.displayBalloon({
+        title: 'Stock Daemon GUI',
+        content: '트레이로 숨겼습니다 — 자동화는 계속 돕니다',
+      })
+      markTrayHintShown()
+    }
+  })
+
   // E-3: loadFile만 사용한다. loadURL('http://...')은 쓰지 않는다.
   // 실패(대개 렌더러 미빌드)를 삼키면 빈 창만 뜨고 원인을 알 수 없다 — 경로를 찍고 끝낸다.
   win.loadFile(RENDERER_HTML).catch((e: unknown) => {
@@ -54,12 +94,20 @@ function createWindow(): void {
   })
 }
 
-// 두 번째 인스턴스는 조용히 죽는 대신 원래 창을 띄워 준다(더블클릭이 먹통으로 보이지 않게).
-app.on('second-instance', () => {
+// 후보 AR ⓐ R4 — 숨긴 창을 앞으로 내는 유일한 함수. second-instance·트레이 좌클릭·
+// `창 열기` 가 전부 이 함수로 수렴한다(사본 금지).
+function showMainWindow(): void {
   const [win] = BrowserWindow.getAllWindows()
   if (!win) return
   if (win.isMinimized()) win.restore()
+  win.show()
   win.focus()
+}
+
+// 두 번째 인스턴스는 조용히 죽는 대신 원래 창을 띄워 준다(더블클릭이 먹통으로 보이지 않게).
+// hide() 된 창은 최소화 상태가 아니라서 옛 restore()+focus() 만으로는 보이지 않았다(§1 사실 3).
+app.on('second-instance', () => {
+  showMainWindow()
 })
 
 app.whenReady().then(async () => {
@@ -125,6 +173,27 @@ app.whenReady().then(async () => {
   registerSignals(roots)
   registerFills(roots)
   registerBoard(roots)
+  // 후보 AR ⓐ R3 — 트레이 생성은 창을 만들기 직전. 실행 파일 아이콘을 그대로 쓴다(새
+  // 리소스 0 · 설치본이 나중에 앱 아이콘을 얻으면 자동으로 따라간다).
+  try {
+    const icon = await app.getFileIcon(process.execPath, { size: 'small' })
+    tray = new Tray(icon)
+    tray.setToolTip('Stock Daemon GUI')
+    tray.on('click', () => showMainWindow())
+    const trayMenu = Menu.buildFromTemplate([
+      { label: '창 열기', click: () => showMainWindow() },
+      { label: '종료', click: () => app.quit() },
+    ])
+    tray.setContextMenu(trayMenu)
+  } catch (e) {
+    // 삼키고 숨김을 켜지 않는다 — 트레이 없이 숨기면 창도 종료 경로도 없는 유령
+    // 프로세스가 된다(R5 의 폴백·R6 이 이 상태를 함께 막는다).
+    // new Tray() 는 성공했는데 그 뒤(setToolTip·setContextMenu 등)가 던진 경우 OS 트레이
+    // 아이콘이 고아로 남을 수 있다 — destroy() 로 정리한 뒤에 null 로 되돌린다.
+    tray?.destroy()
+    tray = null
+    console.error('[gui] 트레이 생성 실패 — X 는 종료로 동작합니다:', e instanceof Error ? e.message : e)
+  }
   createWindow()
 }).catch((e: unknown) => {
   // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.
@@ -132,6 +201,11 @@ app.whenReady().then(async () => {
   app.quit()
 })
 
-// Windows 전용(스펙 §범위 밖: macOS/Linux 빌드 없음) — 창을 닫으면 앱을 끝낸다.
+// Windows 전용(스펙 §범위 밖: macOS/Linux 빌드 없음).
+// 후보 AR ⓐ R6 — app.quit() 이 시작한 종료(트레이 `종료`)에서는 Electron 이 이 이벤트를
+// 내지 않는다. 여기가 불리는 것은 트레이 생성이 실패해 숨김을 켜지 않은 경우(R3-4 폴백)
+// 뿐이고, 그때는 오늘처럼 창이 닫히면 앱이 끝나야 한다.
 // spawn된 데몬은 detached라 앱 종료와 무관하게 살아 있다(§A-7, 세션 2).
-app.on('window-all-closed', () => app.quit())
+app.on('window-all-closed', () => {
+  if (!tray) app.quit()
+})

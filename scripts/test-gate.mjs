@@ -14434,4 +14434,173 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
   })
 }
 
+// 후보 AR ⓐ — GUI 창 X 는 종료가 아니라 트레이 숨김 (G-AR1)
+// Electron main 은 node 로 돌릴 수 없으므로 소스 단언이다(§6). 구간은 앵커 뒤 첫 여는
+// 괄호부터 **짝이 맞는** 닫는 괄호까지로 자른다 — 중첩 객체 리터럴(displayBalloon 등)에
+// 흔들리지 않는다. 앵커·짝을 못 찾으면 즉시 실패한다(Z-1 유형 방지 · 전 파일이 검사
+// 대상이 되는 사고를 막는다).
+console.log('\n후보 AR ⓐ — GUI 창 닫기(X)는 트레이 숨김 (G-AR1)')
+{
+  const guiMainRoot = join(REPO_ROOT_PATH, 'gui', 'main')
+  const arIdxSrc = readFileSync(join(guiMainRoot, 'index.ts'), 'utf8')
+  const arCfgSrc = readFileSync(join(guiMainRoot, 'config.ts'), 'utf8')
+
+  /** 여는 괄호(code[open])부터 짝이 맞는 닫는 괄호까지 — 중첩에 흔들리지 않는다. */
+  const arMatchBrace = (code, open) => {
+    const pairs = { '(': ')', '[': ']', '{': '}' }
+    const close = pairs[code[open]]
+    if (!close) return -1
+    let depth = 0
+    for (let i = open; i < code.length; i += 1) {
+      if (code[i] === code[open]) depth += 1
+      else if (code[i] === close) {
+        depth -= 1
+        if (depth === 0) return i
+      }
+    }
+    return -1
+  }
+
+  /** anchor 뒤 첫 openChar 부터 짝이 맞는 곳까지의 구간. 못 찾으면 실패로 판정한다. */
+  const arRegion = (code, anchor, openChar = '{') => {
+    const start = code.indexOf(anchor)
+    assert.ok(start >= 0, `${anchor} 를 찾지 못했다`)
+    // anchor **뒤**부터 openChar 를 찾는다 — anchor 자체(예: 반환 타입 `{ ... }`)에 openChar 가
+    // 섞여 있으면 start 기준 탐색이 그 안쪽에서 멈춰 함수 본문이 아니라 타입 리터럴을 자른다.
+    const open = code.indexOf(openChar, start + anchor.length)
+    assert.ok(open >= 0, `${anchor} 뒤 여는 '${openChar}' 를 찾지 못했다`)
+    const close = arMatchBrace(code, open)
+    assert.ok(close > open, `${anchor} 의 짝을 찾지 못했다 — 구간 경계 -1 은 실패다`)
+    return code.slice(start, close + 1)
+  }
+
+  const arCount = (s, re) => (s.match(re) ?? []).length
+
+  check('G-AR1 ⓐ 무조건 종료 없음 — window-all-closed 핸들러는 정확히 1건 · tray 가드를 거친다', () => {
+    assert.equal(
+      arCount(arIdxSrc, /window-all-closed['"]\s*,\s*\(\)\s*=>\s*app\.quit\(\)/g),
+      0,
+      '무조건 app.quit() 으로 되돌아갔다',
+    )
+    assert.equal(
+      arCount(arIdxSrc, /app\.on\(\s*['"]window-all-closed['"]/g),
+      1,
+      'window-all-closed 핸들러가 정확히 1건이 아니다(지워졌거나 늘었다)',
+    )
+    const region = arRegion(arIdxSrc, "app.on('window-all-closed'")
+    assert.ok(arCount(region, /\btray\b/g) >= 1, 'window-all-closed 구간에 tray 참조가 없다')
+  })
+
+  check('G-AR1 ⓑ 다시 띄우기 — showMainWindow 는 show·focus 각 1건 · second-instance 는 showMainWindow 로 수렴', () => {
+    const fn = arRegion(arIdxSrc, 'function showMainWindow(): void ')
+    assert.equal(arCount(fn, /\.show\(\)/g), 1, 'showMainWindow 에 .show() 가 없다')
+    assert.equal(arCount(fn, /\.focus\(\)/g), 1, 'showMainWindow 에 .focus() 가 없다')
+    const region = arRegion(arIdxSrc, "app.on('second-instance'")
+    assert.equal(arCount(region, /showMainWindow\(/g), 1, 'second-instance 가 showMainWindow 를 부르지 않는다')
+  })
+
+  check('G-AR1 ⓒ 숨김 가로채기 — close 는 preventDefault·hide·quitting, before-quit·session-end 는 quitting=true', () => {
+    const closeRegion = arRegion(arIdxSrc, "win.on('close'")
+    for (const [label, re] of [
+      ['preventDefault', /preventDefault/g],
+      ['.hide()', /\.hide\(\)/g],
+      ['quitting', /\bquitting\b/g],
+    ]) {
+      assert.ok(arCount(closeRegion, re) >= 1, `close 핸들러 구간에 ${label} 이 없다`)
+    }
+    const beforeQuit = arRegion(arIdxSrc, "app.on('before-quit'")
+    assert.ok(arCount(beforeQuit, /quitting\s*=\s*true/g) >= 1, 'before-quit 이 quitting 을 세우지 않는다')
+    const sessionEnd = arRegion(arIdxSrc, "win.on('session-end'")
+    assert.ok(arCount(sessionEnd, /quitting\s*=\s*true/g) >= 1, 'session-end 가 quitting 을 세우지 않는다')
+    // R5-1 폴백 — tray 가 없으면(트레이 생성 실패) preventDefault 전에 반드시 빠져나가야
+    // 한다. 그 순서가 뒤집히면 트레이 없이 숨겨 유령 프로세스가 된다.
+    const preventIdx = closeRegion.indexOf('preventDefault')
+    assert.ok(preventIdx >= 0, 'close 핸들러에 preventDefault 가 없다')
+    const trayGuardMatch = /if\s*\(\s*!(?:tray|t)\s*\)\s*return/.exec(closeRegion)
+    assert.ok(trayGuardMatch, 'close 핸들러에 tray 널 가드(if (!tray) return 류)가 없다 — R5-1 폴백 누락')
+    assert.ok(
+      trayGuardMatch.index < preventIdx,
+      'tray 널 가드가 preventDefault 보다 뒤에 있다 — 트레이 없이도 숨김이 발동할 수 있다(R5-1)',
+    )
+  })
+
+  check('G-AR1 ⓓ 트레이 메뉴 범위 — label 정확히 2건(창 열기·종료) · START 노출 0건', () => {
+    const menu = arRegion(arIdxSrc, 'Menu.buildFromTemplate(', '[')
+    assert.equal(arCount(menu, /label/g), 2, '트레이 메뉴 label 이 정확히 2건이 아니다')
+    assert.match(menu, /창 열기/, '창 열기 항목이 없다')
+    assert.match(menu, /종료/, '종료 항목이 없다')
+    assert.equal(arCount(arIdxSrc, /startDaemon/g), 0, '트레이 관련 파일에 startDaemon 참조가 있다')
+    assert.equal(arCount(arIdxSrc, /daemon:start/g), 0, "트레이 관련 파일에 'daemon:start' 참조가 있다")
+  })
+
+  check('G-AR1 ⓔ 정적 아이콘 — daemon-status·heartbeat·setImage( 파일 전역 0건', () => {
+    for (const re of [/daemon-status/g, /heartbeat/g, /setImage\(/g]) {
+      assert.equal(arCount(arIdxSrc, re), 0, `${re} 가 index.ts 에 있다 — 트레이 아이콘은 정적이어야 한다`)
+    }
+  })
+
+  check('G-AR1 ⓕ 문구·1회 영속 — 풍선 문구 정확히 1건 · trayHintShown 은 config.ts 에 있다 · index.ts 는 state 경로를 조립하지 않는다', () => {
+    const phrase = '트레이로 숨겼습니다 — 자동화는 계속 돕니다'
+    assert.equal(arIdxSrc.split(phrase).length - 1, 1, '풍선 안내 문구가 정확히 1건이 아니다(문구가 바뀌었을 수 있다)')
+    assert.ok(arCount(arCfgSrc, /trayHintShown/g) >= 1, "config.ts 에 'trayHintShown' 이 없다")
+    assert.equal(arCount(arIdxSrc, /'state'/g), 0, "index.ts 가 'state' 경로를 직접 조립한다 — config.ts 의 기존 쓰기를 재사용해야 한다")
+  })
+
+  check('G-AR1 ⓖ markTrayHintShown 은 ok=false(파일은 있는데 읽기·파싱 실패)면 쓰지 않는다 — writeConfig 보다 가드가 먼저', () => {
+    const fn = arRegion(arCfgSrc, 'export function markTrayHintShown(): void ')
+    const guardMatch = /if\s*\(\s*!ok\s*\)/.exec(fn)
+    assert.ok(guardMatch, 'markTrayHintShown 에 ok 가드가 없다 — ENOENT 와 손상 파일을 구분하지 않는다')
+    const writeIdx = fn.indexOf('writeConfig(')
+    assert.ok(writeIdx >= 0, 'markTrayHintShown 이 writeConfig 를 부르지 않는다')
+    assert.ok(
+      guardMatch.index < writeIdx,
+      'ok 가드가 writeConfig 호출보다 뒤에 있다 — 손상된 설정 위에 trayHintShown 을 병합 쓰기할 수 있다(repoRoot·dataRoot 소실 위험)',
+    )
+  })
+
+  check('G-AR1 ⓖ readConfigResult 의 파일-읽기 실패 분기가 isMissingFileError 배선을 잃지 않았다 (dist 가 오래돼도 잡는 소스 회귀)', () => {
+    // 반환 타입 자체가 `{ config: ...; ok: boolean }` 로 여는 중괄호를 품는다 — anchor 를
+    // 그 타입까지 포함해 통째로 넘겨야 arRegion 이 본문(진짜 함수 바디)을 자른다.
+    const fn = arRegion(arCfgSrc, 'function readConfigResult(): { config: StoredConfig; ok: boolean } ')
+    assert.ok(
+      /ok:\s*isMissingFileError\(e\)/.test(fn),
+      "readConfigResult 의 catch(e) 분기가 'ok: isMissingFileError(e)' 를 배선하지 않는다 — ENOENT/손상 구분이 소스에서 끊겼다",
+    )
+  })
+}
+
+// 후보 AR ⓐ — 설정 파일 읽기 실패 분류는 값으로 잠근다 (G-AR1 ⓖ).
+// isMissingFileError·parseStoredConfig 는 app.getPath 에 닿지 않는 순수 함수라 Electron 없이
+// 컴파일 산출물을 직접 require 해 실제 값으로 검증할 수 있다(dueTrigger 와 같은 관례 ·
+// require('electron')은 실행 파일 경로 문자열을 돌려줄 뿐이라 로드에 지장이 없다).
+console.log('\n후보 AR ⓐ — 설정 파일 읽기 실패 분류 (G-AR1 ⓖ · config.ts 값 단언)')
+const guiConfigJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'config.js')
+check('gui 컴파일 산출물 존재 (없으면 npm --prefix gui run build:main)', () => {
+  assert.ok(existsSync(guiConfigJs), `${guiConfigJs} 없음`)
+})
+if (existsSync(guiConfigJs)) {
+  const { isMissingFileError, parseStoredConfig } = createRequire(import.meta.url)(guiConfigJs)
+
+  check('G-AR1 ⓖ isMissingFileError — ENOENT 만 true, EBUSY·EACCES·코드 없음·null 은 전부 false', () => {
+    assert.equal(isMissingFileError({ code: 'ENOENT' }), true, 'ENOENT 를 손상으로 오판했다')
+    assert.equal(isMissingFileError({ code: 'EBUSY' }), false, 'EBUSY(백신 잠금 유형)를 파일 없음으로 오판했다')
+    assert.equal(isMissingFileError({ code: 'EACCES' }), false, 'EACCES 를 파일 없음으로 오판했다')
+    assert.equal(isMissingFileError(new Error('code 없음')), false, 'code 없는 예외를 파일 없음으로 오판했다')
+    assert.equal(isMissingFileError(null), false)
+  })
+
+  check('G-AR1 ⓖ parseStoredConfig — 정상 JSON 은 객체, 손상·잘린 JSON 은 null', () => {
+    assert.deepEqual(parseStoredConfig('{"repoRoot":"C:\\\\x","dataRoot":"C:\\\\y"}'), {
+      repoRoot: 'C:\\x',
+      dataRoot: 'C:\\y',
+    })
+    assert.equal(parseStoredConfig('not json'), null, '완전히 깨진 JSON 을 통과시켰다')
+    assert.equal(parseStoredConfig('{"a":1,'), null, '잘린 JSON(중간에 끊긴 쓰기 유형)을 통과시켰다')
+    assert.equal(parseStoredConfig(''), null, '빈 문자열(0바이트 파일)을 통과시켰다')
+    assert.equal(parseStoredConfig('\uFEFF{"repoRoot":"C:\\\\x"}'), null, 'BOM 이 붙은 JSON 을 통과시켰다 — JSON.parse 는 BOM 을 벗기지 않는다')
+    assert.deepEqual(parseStoredConfig('null'), {}, 'JSON null 값을 객체가 아닌 것으로 잘못 처리했다')
+    assert.deepEqual(parseStoredConfig('"just a string"'), {})
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

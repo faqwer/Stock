@@ -99,16 +99,54 @@ function configFile(): string {
 interface StoredConfig {
   repoRoot?: unknown
   dataRoot?: unknown
+  /** 트레이 숨김 풍선 안내를 이미 보여줬는가(후보 AR ⓐ). 부재 = 아직 안 보여 줌. */
+  trayHintShown?: unknown
 }
 
-/** 저장된 설정. 파일이 없거나 깨졌으면 빈 객체 — 다음 순위로 넘어간다. */
-function readConfig(): StoredConfig {
+/**
+ * 읽기 실패가 "파일이 없음"(ENOENT)인지 판정한다 — 그 경우만 안전하게 새로 쓸 수 있다.
+ * 그 밖(EBUSY·백신 잠금·권한 등 일시적 실패)은 **파일이 있는데 못 읽은 것**이라 병합 쓰기의
+ * 원본으로 삼으면 안 된다. 순수 함수 — 값 단언 대상(G-AR1).
+ */
+export function isMissingFileError(e: unknown): boolean {
+  return !!(e && typeof e === 'object' && 'code' in e && (e as NodeJS.ErrnoException).code === 'ENOENT')
+}
+
+/**
+ * JSON 텍스트를 StoredConfig 로 파싱한다. 실패(손상된 JSON)면 `null`. 순수 함수 — 값 단언 대상.
+ */
+export function parseStoredConfig(raw: string): StoredConfig | null {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(configFile(), 'utf8'))
+    const parsed: unknown = JSON.parse(raw)
     return parsed && typeof parsed === 'object' ? (parsed as StoredConfig) : {}
   } catch {
-    return {}
+    return null
   }
+}
+
+/**
+ * 저장된 설정 + 신뢰 가능 여부.
+ *
+ * `ok: false` 는 **파일은 있는데 읽기·파싱에 실패했다**(EBUSY·백신 잠금·JSON 손상 등)는 뜻이다.
+ * 그 위에 병합 쓰기를 하면 `repoRoot`·`dataRoot` 가 지워지고, 다음 기동의 `resolveDataRoot`가
+ * 빈 기본 폴더로 조용히 폴백해 09:05 자동 START 데몬이 손절 감시 없이 뜬다. 파일이 아예
+ * 없는 것(ENOENT)은 잃을 값이 없으므로 `ok: true` 로 취급한다.
+ */
+function readConfigResult(): { config: StoredConfig; ok: boolean } {
+  let raw: string
+  try {
+    raw = readFileSync(configFile(), 'utf8')
+  } catch (e) {
+    return { config: {}, ok: isMissingFileError(e) }
+  }
+  const parsed = parseStoredConfig(raw)
+  return parsed === null ? { config: {}, ok: false } : { config: parsed, ok: true }
+}
+
+/** 저장된 설정. 파일이 없거나 깨졌으면 빈 객체 — 다음 순위로 넘어간다. (`saveRoot` 의 기존
+ * fail-open 동작 그대로 — 이 함수를 쓰는 경로는 바꾸지 않는다.) */
+function readConfig(): StoredConfig {
+  return readConfigResult().config
 }
 
 function savedRoot(key: keyof StoredConfig): string | null {
@@ -117,14 +155,13 @@ function savedRoot(key: keyof StoredConfig): string | null {
 }
 
 /**
- * 검증을 통과한 경로만 저장한다. tmp→rename — 저장 중 종료돼도 반쪽 JSON이 남지 않게.
- * **다른 키는 보존한다** — repoRoot 저장이 dataRoot를 지우면 다음 기동이 데이터를 잃는다.
+ * tmp→rename 원자적 쓰기. 저장 중 종료돼도 반쪽 JSON이 남지 않게.
+ * **다른 키는 보존한다** — 한 키 저장이 나머지를 지우면 다음 기동이 그 값을 잃는다.
  */
-function saveRoot(key: keyof StoredConfig, root: string): void {
+function writeConfig(next: StoredConfig): void {
   const file = configFile()
   try {
     mkdirSync(dirname(file), { recursive: true })
-    const next = { ...readConfig(), [key]: root }
     const tmp = `${file}.tmp`
     writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     renameSync(tmp, file)
@@ -132,6 +169,31 @@ function saveRoot(key: keyof StoredConfig, root: string): void {
     // 설정 저장 실패는 치명적이지 않다 — 다음 실행에서 다시 물어보면 된다.
     console.error(`[gui] 설정 저장 실패(${file}):`, e instanceof Error ? e.message : e)
   }
+}
+
+/** 검증을 통과한 경로만 저장한다. */
+function saveRoot(key: keyof StoredConfig, root: string): void {
+  writeConfig({ ...readConfig(), [key]: root })
+}
+
+/** 트레이 숨김 풍선 안내를 이미 보여줬는가(후보 AR ⓐ · R5-3). */
+export function readTrayHintShown(): boolean {
+  return readConfig().trayHintShown === true
+}
+
+/**
+ * 풍선 안내를 보여준 뒤 1회만 표시되도록 플래그를 영속한다. 실패해도 치명적이지 않다(fail-safe).
+ *
+ * **읽기가 신뢰할 수 없으면(`ok: false`) 쓰지 않고 건너뛴다** — `repoRoot`·`dataRoot` 를 지우는
+ * 것보다 안내가 한 번 더 뜨는 편이 낫다(readConfigResult 문서 참고).
+ */
+export function markTrayHintShown(): void {
+  const { config, ok } = readConfigResult()
+  if (!ok) {
+    console.error(`[gui] 설정 파일을 신뢰할 수 없어 트레이 안내 플래그 저장을 건너뜁니다(${configFile()})`)
+    return
+  }
+  writeConfig({ ...config, trayHintShown: true })
 }
 
 async function warn(what: 'repo' | 'data', source: string, reason: string): Promise<void> {
