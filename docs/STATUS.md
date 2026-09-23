@@ -76,7 +76,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 스펙은 [`archive/WORK-2026-09-23-aq-batch-logging.md`](archive/WORK-2026-09-23-aq-batch-logging.md).
 GUI 가 spawn 하는 `premarket`·`settle-day`·`core-monthly`·`rollover` 의 stdout·stderr 가
 `logs/<이름>-<KST날짜>.log` 에 **줄 단위 scrub 후 append** 된다 · 날짜 로그는 GUI 기동 시 **30일** 넘은 것을 지운다(이름 기준 · mtime 아님).
-🔄 **`AG` 관측 중 사용자 판정으로 앞당겼다** — 관측 2·3일차(9/28~)의 기준 코드는 그 뒤 `AP`(`1fccf38`)·`AV`(`371fb16`)까지 들어가 **`371fb16`** 이다.
+🔄 **`AG` 관측 중 사용자 판정으로 앞당겼다** — 관측 2·3일차(9/28~)의 기준 코드는 그 뒤 `AP`(`1fccf38`)·`AV`(`371fb16`)·`AR` ⓐ(`2728701`)까지 들어가 **`2728701`** 이다.
 
 🚨 **리뷰 3회 · 2회차가 `secret:` 차단 1건을 실물 재현으로 잡았다.** 64KB 강제 flush 가 **가린 문자열**을 자르면
 봇 토큰 숫자 접두부가 먼저 `[숫자 마스킹됨]` 이 되어 이어 오는 `:AAH…` 가 **평문으로 샌다** — 필요한 성질은 멱등이 아니라
