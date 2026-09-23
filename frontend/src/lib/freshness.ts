@@ -70,23 +70,42 @@ function ageLabel(sec: number): string {
   return rest === 0 ? `${hour}시간` : `${hour}시간 ${rest}분`
 }
 
+/** 하트비트 배너 문구를 **변하지 않는 조각**과 **변하는 조각**으로 나눈 것(후보 `AO`). */
+export interface HeartbeatBannerParts {
+  /** 고정 문구. */
+  lead: string
+  /** 유일하게 변하는 조각 — 초가 흐르는 동안 매초 바뀐다. */
+  age: string
+  /** 고정 문구(보유 종목 수 구간에 따라 3갈래 중 하나로 고른다 · §9.4). */
+  rest: string
+}
+
 /**
- * 최상단 배너 문구.
+ * 최상단 배너 문구를 조각으로 나눈다 — **배너 문장을 만드는 유일한 곳**(§B-2 규정 2 · 문구 원천 1벌).
  *
- * **첫 줄은 배지와 같은 형식으로 맞춘다**(2026-08-12 사용자 결정) — 같은 값을 두 곳에서 다른
+ * **`lead`는 헤더 배지와 같은 형식으로 맞춘다**(2026-08-12 사용자 결정) — 같은 값을 두 곳에서 다른
  * 말("마지막 갱신 756초 전" vs "756초")로 쓰면 읽는 사람이 두 번 해석한다.
- * **둘째 줄은 §9.4 확정 문구다. 임의로 바꾸지 마라.**
+ * **`rest`는 §9.4 확정 문구다(선행 줄바꿈 포함). 임의로 바꾸지 않는다.**
  *
- * @param positionCount 보유 종목 수. 0이면 후행 문장을 뺀다(§9.4).
+ * live region 재낭독을 막으려면(후보 `AO`) 스크린리더에 매초 다시 읽히면 안 되는 `age`를 화면
+ * 컴포넌트가 assertive 영역 **밖**에 둘 수 있어야 하고, 그러려면 문구가 처음부터 조각으로
+ * 갈라져 있어야 한다 — 화면에 보이는 문자열은 `lead + age + rest`로 조립한 결과와 항상 같다.
+ *
+ * @param positionCount 보유 종목 수. 0이면 `rest`가 빈 문자열이다(§9.4).
  *   **`null`은 "조회 실패"이지 0이 아니다** — 데몬이 죽은 시점에는 `positions` 조회도 함께
  *   실패하기 쉬운데, 그때 0으로 접으면 경고에서 손절 문장이 통째로 사라진다. 미상 전용
  *   문장을 따로 둔다(§9.4의 두 확정 케이스는 그대로 유지하고 세 번째만 추가).
  */
-export function heartbeatBannerText(ageSec: number, positionCount: number | null): string {
-  const head = `데몬 응답 없음 · ${ageLabel(ageSec)}`
+export function heartbeatBannerParts(ageSec: number, positionCount: number | null): HeartbeatBannerParts {
+  const lead = '데몬 응답 없음 · '
+  const age = ageLabel(ageSec)
   if (positionCount == null) {
-    return `${head}\n보유 종목 수를 확인하지 못했습니다. 손절 감시가 멈춰 있을 수 있습니다 — PC 상태를 확인하세요.`
+    return {
+      lead,
+      age,
+      rest: '\n보유 종목 수를 확인하지 못했습니다. 손절 감시가 멈춰 있을 수 있습니다 — PC 상태를 확인하세요.',
+    }
   }
-  if (positionCount <= 0) return head
-  return `${head}\n보유 ${positionCount}종목의 손절 감시가 멈춰 있을 수 있습니다. PC 상태를 확인하세요.`
+  if (positionCount <= 0) return { lead, age, rest: '' }
+  return { lead, age, rest: `\n보유 ${positionCount}종목의 손절 감시가 멈춰 있을 수 있습니다. PC 상태를 확인하세요.` }
 }

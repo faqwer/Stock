@@ -13520,4 +13520,90 @@ check('G-TG10 ⓓ 배지 ↔ 설정 섹션 앵커가 이어진다 (문구 고정
   }
 })
 
+check('G-AO1 ★ 하트비트 배너의 assertive 영역이 나이를 담지 않는다 (후보 AO · 개정판 · 소스 + 문구 불변)', () => {
+  // 추적 파일만 본다(빌드 산출물 배제 · `G-Z11` 규약).
+  const BANNER = 'frontend/src/components/HeartbeatBanner.tsx'
+  const FRESHNESS = 'frontend/src/lib/freshness.ts'
+  const tracked = spawnSync('git', ['ls-files', 'frontend/src'], {
+    cwd: REPO_ROOT_PATH,
+    encoding: 'utf8',
+  })
+  assert.equal(tracked.status, 0, 'git ls-files 실패')
+  const frontendFiles = tracked.stdout.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
+  const frontendFileSet = new Set(frontendFiles)
+  assert.ok(frontendFileSet.has(BANNER), `${BANNER} 이 추적 파일에 없다 — 경로가 바뀌었다`)
+  assert.ok(frontendFileSet.has(FRESHNESS), `${FRESHNESS} 이 추적 파일에 없다 — 경로가 바뀌었다`)
+
+  // ⓐ 구조 — **JSX 영역만** 본다(⚠️ 파일 전체로 재면 주석에 리터럴을 적기만 해도 빨개진다).
+  //    `indexOf` 가 -1 이면 fail-closed(검사 대상을 못 찾았다는 뜻이지 통과가 아니다).
+  const bannerSrc = readFileSync(join(REPO_ROOT_PATH, BANNER), 'utf8')
+  const jsxStart = bannerSrc.indexOf('return (')
+  assert.ok(jsxStart >= 0, "HeartbeatBanner.tsx 에서 'return (' 을 찾지 못했다 — JSX 영역을 특정할 수 없다(fail-closed)")
+  const jsx = bannerSrc.slice(jsxStart)
+
+  const alertCount = (jsx.match(/role="alert"/g) ?? []).length
+  assert.equal(alertCount, 2, `JSX 영역의 role="alert" 가 ${alertCount}건이다 — 정확히 2건이어야 한다(침묵 축도 이 값이 잠근다)`)
+
+  const leadSpan = '<span role="alert">{parts.lead}</span>'
+  const restSpan = '<span role="alert">{parts.rest}</span>'
+  assert.ok(jsx.includes(leadSpan), 'lead 를 담은 alert 스팬이 정확한 형태로 없다')
+  assert.ok(jsx.includes(restSpan), 'rest 를 담은 alert 스팬이 정확한 형태로 없다')
+
+  const ageNeedle = '{parts.age}'
+  const ageCount = jsx.split(ageNeedle).length - 1
+  assert.equal(ageCount, 1, `JSX 영역의 ${ageNeedle} 가 ${ageCount}건이다 — 정확히 1건이어야 한다`)
+
+  // ⛔ 옛 판독 "두 매치 밖" 은 스팬 리터럴 안에 {parts.age} 가 물리적으로 들어갈 수 없어 구조적으로
+  //    항상 참이었다(죽은 단언 · `Z-1` 유형) — 뺐다. 대신 §B-4 가 새로 세운 두 축을 잰다.
+  const ariaLiveCount = (jsx.match(/aria-live/g) ?? []).length
+  assert.equal(ariaLiveCount, 0, `JSX 영역에 aria-live 가 ${ariaLiveCount}건이다 — live region 재낭독 결함이 부활한다`)
+  const ariaHiddenCount = (jsx.match(/aria-hidden/g) ?? []).length
+  assert.equal(ariaHiddenCount, 0, `JSX 영역에 aria-hidden 이 ${ariaHiddenCount}건이다 — 나이를 읽을 수 없게 만든다(§B-4)`)
+
+  // §9.4 확정 문장 — ⓑ·ⓒ 가 함께 쓴다.
+  const literals3 = [
+    '데몬 응답 없음 · ',
+    '보유 종목 수를 확인하지 못했습니다. 손절 감시가 멈춰 있을 수 있습니다 — PC 상태를 확인하세요.',
+    '종목의 손절 감시가 멈춰 있을 수 있습니다. PC 상태를 확인하세요.',
+  ]
+
+  // ⓑ 조립 원천 1벌 — **함수 이름이 아니라 성질을 잰다**(개명이라는 정상 변경까지 빨개지면 안 된다).
+  const freshnessSrc = readFileSync(join(REPO_ROOT_PATH, FRESHNESS), 'utf8')
+  const assemblerExports = freshnessSrc.match(/export function heartbeatBanner\w*/g) ?? []
+  assert.equal(
+    assemblerExports.length,
+    1,
+    `freshness.ts 가 export 하는 배너 조립 함수가 ${assemblerExports.length}건이다 — 정확히 1개여야 한다: ${assemblerExports.join(', ')}`,
+  )
+
+  // 문장 리터럴은 freshness.ts 밖(추적된 frontend/src 전체)에 0건이어야 한다 — 조립 원천이 갈리면
+  // 검색이 한쪽만 고친 상태를 놓친다.
+  for (const rel of frontendFiles) {
+    if (rel === FRESHNESS) continue
+    const body = readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
+    for (const lit of literals3) {
+      const n = body.split(lit).length - 1
+      assert.equal(n, 0, `${rel} 에 배너 문장 리터럴 "${lit}" 이 있다 — 조립 원천이 2벌이다`)
+    }
+  }
+
+  assert.match(
+    bannerSrc,
+    /import\s*\{[^}]*\bheartbeatBannerParts\b[^}]*\}\s*from\s*['"]\.\.\/lib\/freshness['"]/,
+    'HeartbeatBanner.tsx 가 heartbeatBannerParts 를 import 로 배선하지 않는다',
+  )
+
+  // ⓒ 문구 불변 — §9.4 확정 문장 3개가 `freshness.ts` 안에 각각 1건 + 선행 줄바꿈(소스형 `\n보유 `) 2건.
+  //    🆕 선행 `\n` 은 문장의 일부다(§B-4) — 지우면 보이는 문자열이 바뀌는데 옛 목록은 이 축을 못 잡았다.
+  for (const lit of literals3) {
+    const n = freshnessSrc.split(lit).length - 1
+    assert.equal(n, 1, `문구 "${lit}" 가 freshness.ts 에 ${n}건이다 — 정확히 1건이어야 한다(§9.4 확정 문구)`)
+  }
+  // ⚠️ 여기의 `'\\n보유 '` 는 이스케이프 2글자(백슬래시+n)를 **소스 문자열 그대로** 센다 — 실제
+  //    줄바꿈 문자로 치환해 세면 안 된다(치환하면 파일에 실제 개행이 없으므로 항상 0건이 되어 죽는다).
+  const nlBoyuNeedle = '\\n보유 '
+  const nlBoyuCount = freshnessSrc.split(nlBoyuNeedle).length - 1
+  assert.equal(nlBoyuCount, 2, `freshness.ts 의 소스형 '\\n보유 ' 가 ${nlBoyuCount}건이다 — 정확히 2건이어야 한다(선행 줄바꿈 보존)`)
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
