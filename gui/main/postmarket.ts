@@ -127,6 +127,8 @@ export interface PostmarketStepRunner {
     roots: Roots,
     args: string[],
     timeoutMs: number,
+    // 로그 파일 이름 — 호출부 리터럴이다. ⛔ args 에서 파생시키지 마라(후보 AQ 규칙 1-3).
+    logName: string,
   ): Promise<{ code: number | null; stdout: string; stderr: string }>
   /** 재배치. 기본 구현은 `rollover.ts::runRollover` — ⛔ spawn 을 새로 짜지 않는다. */
   rollover(
@@ -136,15 +138,22 @@ export interface PostmarketStepRunner {
 }
 
 const defaultRunner: PostmarketStepRunner = {
-  exec: (roots, args, timeoutMs) =>
-    run(process.execPath, args, roots.repo, timeoutMs, {
-      // `premarket.ts`·`rollover.ts` 와 **글자 그대로 같은** env 다.
-      // ⛔ STOCK_ROOT 를 빠뜨리지 마라 — 코드 루트의 빈 state/ 를 정산하고도 성공으로 끝난다.
-      ELECTRON_RUN_AS_NODE: '1',
-      STOCK_ROOT: roots.data,
-      TRADING_MODE: 'paper',
-      KIS_BASE_URL: BASE_URL_BY_MODE.paper,
-    }),
+  exec: (roots, args, timeoutMs, logName) =>
+    run(
+      process.execPath,
+      args,
+      roots.repo,
+      timeoutMs,
+      {
+        // `premarket.ts`·`rollover.ts` 와 **글자 그대로 같은** env 다.
+        // ⛔ STOCK_ROOT 를 빠뜨리지 마라 — 코드 루트의 빈 state/ 를 정산하고도 성공으로 끝난다.
+        ELECTRON_RUN_AS_NODE: '1',
+        STOCK_ROOT: roots.data,
+        TRADING_MODE: 'paper',
+        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+      },
+      { dataRoot: roots.data, name: logName },
+    ),
   rollover: (roots, opts) => runRollover(roots, opts),
 }
 
@@ -367,6 +376,7 @@ export async function runPostmarketPass(
           ...(dryRun ? ['--dry-run'] : []),
         ],
         SETTLE_TIMEOUT_MS,
+        'settle-day',
       )
       marker.steps.settle = r.code === 0 ? 'ok' : 'failed'
     } catch (e) {
@@ -403,6 +413,7 @@ export async function runPostmarketPass(
         roots,
         [envFile, resolve(roots.repo, 'scripts', 'core-monthly.mjs')],
         CORE_TIMEOUT_MS,
+        'core-monthly',
       )
       marker.steps.core = r.code === 0 ? 'ok' : 'failed'
     } catch (e) {

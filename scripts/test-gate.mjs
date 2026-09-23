@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -12277,7 +12278,10 @@ const ag3bWith = async (opts, fn) => {
     return await fn(roots, calls)
   } finally {
     ag3bDc._setTelegramNotifierForTest(null)
-    rmSync(roots.data, { recursive: true, force: true })
+    // run() 은 배치 로그 스트림의 end() 를 기다리지 않는다(후보 AQ 규칙 3-4 · best-effort) —
+    // Windows 는 열린 파일이 남은 디렉터리를 못 지운다. **비동기** rm 으로 재시도해야 그 사이 이벤트 루프가
+    //   스트림을 닫는다(rmSync 의 재시도는 루프를 막고 기다려서 영영 안 닫힌다).
+    await rm(roots.data, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     rmSync(roots.repo, { recursive: true, force: true })
   }
 }
@@ -13605,5 +13609,247 @@ check('G-AO1 ★ 하트비트 배너의 assertive 영역이 나이를 담지 않
   const nlBoyuCount = freshnessSrc.split(nlBoyuNeedle).length - 1
   assert.equal(nlBoyuCount, 2, `freshness.ts 의 소스형 '\\n보유 ' 가 ${nlBoyuCount}건이다 — 정확히 2건이어야 한다(선행 줄바꿈 보존)`)
 })
+
+// ---------------------------------------------------------------------------
+// 후보 AQ — GUI 배치의 자식 출력이 마스킹을 거쳐 파일에 보관된다 (G-AQ1)
+//
+// 자식을 **실제로** 돌려 파일 내용을 본다(대리 지표 금지). ⓒ 가 이 게이트의 존재 이유다 —
+// 청크 단위 scrub 은 앱키가 청크 경계에 걸리는 날에만 새서 **대부분의 실행에서 초록**이다.
+// 그래서 자식이 비밀값을 여러 write 로 **일부러 쪼개** 내보낸다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AQ — 배치 로그 보관 (G-AQ1)')
+{
+  const aqChildJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'childProc.js')
+  const aqSinkJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'logSink.js')
+  check('G-AQ1 gui/dist/main/childProc.js·logSink.js 존재 (없으면 npm --prefix gui run build:main)', () => {
+    assert.ok(existsSync(aqChildJs), `${aqChildJs} 없음`)
+    assert.ok(existsSync(aqSinkJs), `${aqSinkJs} 없음`)
+  })
+  if (existsSync(aqChildJs) && existsSync(aqSinkJs)) {
+    const aqReq = createRequire(import.meta.url)
+    const aqChild = aqReq(aqChildJs)
+    const aqSink = aqReq(aqSinkJs)
+    const APPKEY = 'PSgateFAKEappkeyAbCdEfGhIjKlMnOpQrStUvWx' // 40자
+    const BOTTOK = '1234567890:AAHgateFAKEbotTOKENabcdefghijklmnopq'
+    const ACCT = '50123456789'
+    const dataRoot = mkdtempSync(join(tmpdir(), 'aq1-'))
+    const brokenRoot = mkdtempSync(join(tmpdir(), 'aq1b-'))
+    try {
+      writeFileSync(join(dataRoot, '.env'), `KIS_APP_KEY=${APPKEY}\nTELEGRAM_BOT_TOKEN=${BOTTOK}\n`)
+      aqChild.loadMaskTargets(dataRoot)
+      const logPath = join(dataRoot, 'logs', `gate-probe-${aqSink.kstDate()}.log`)
+      // 비밀값 3종을 7자·6자·나머지로 쪼개 80ms 간격 write — 수신 측에서 청크가 갈리게 한다.
+      const probe =
+        `const K=${JSON.stringify(APPKEY)},T=${JSON.stringify(BOTTOK)},N=${JSON.stringify(ACCT)};` +
+        'const sl=(ms)=>new Promise((r)=>setTimeout(r,ms));' +
+        '(async()=>{' +
+        "for(let i=0;i<400;i++)console.log('filler-'+i+'-'+'y'.repeat(50));" +
+        "console.error('stderr-line-1');await sl(100);" +
+        "for(const s of [K,T,N]){process.stdout.write('leak:'+s.slice(0,7));await sl(80);" +
+        "process.stdout.write(s.slice(7,13));await sl(80);process.stdout.write(s.slice(13)+'\\n');await sl(80)}" +
+        "process.stderr.write('err:'+K.slice(0,5));await sl(80);process.stderr.write(K.slice(5)+'\\n');" +
+        "console.log('tail-line')})()"
+      const logOpt = { dataRoot, name: 'gate-probe' }
+      // end() 는 완료를 기다리지 않는다(best-effort) — 푸터가 n건 보일 때까지 폴링한다. 상한 5초를 넘기면
+      // 그냥 돌아가고 뒤의 단언이 빨갛게 만든다(고정 sleep 은 느린 머신에서 헛빨강 · 빠른 머신에서 낭비).
+      const aqWaitEnd = async (path, name, n) => {
+        for (const t0 = Date.now(); Date.now() - t0 < 5_000; await new Promise((res) => setTimeout(res, 20))) {
+          if (existsSync(path) && readFileSync(path, 'utf8').split(` END ${name} code=`).length - 1 >= n) return
+        }
+      }
+
+      await check('G-AQ1 ⓐ ★ 자식 출력 전문(16KB 초과)이 헤더·푸터와 함께 파일에 남는다', async () => {
+        const r = await aqChild.run(process.execPath, ['-e', probe], REPO_ROOT_PATH, 30_000, {}, logOpt)
+        assert.equal(r.code, 0, `자식 실패 (${r.stderr})`)
+        assert.match(r.stdout, /tail-line/, '반환 stdout 이 달라졌다')
+        assert.ok(r.stdout.length <= 16_000, `반환 버퍼 상한이 바뀌었다: ${r.stdout.length}`)
+        await aqWaitEnd(logPath, 'gate-probe', 1)
+        assert.ok(existsSync(logPath), `${logPath} 없음 — sink 배선이 없다`)
+        const body = readFileSync(logPath, 'utf8')
+        assert.equal((body.match(/^===== .+ START gate-probe =====$/gm) ?? []).length, 1, 'START 헤더가 1건이 아니다')
+        assert.equal((body.match(/ END gate-probe code=0 /g) ?? []).length, 1, 'END 푸터(code=0)가 1건이 아니다')
+        assert.equal((body.match(/^filler-\d+-y{50}$/gm) ?? []).length, 400, '본문 400줄 전부가 남지 않았다 (CAPTURE_MAX 우회 실패)')
+        assert.ok(body.length > 20_000, `파일이 전문보다 작다: ${body.length}`)
+        assert.match(body, /^stderr-line-1$/m, 'stderr 가 파일에 없다')
+      })
+
+      await check('G-AQ1 ⓒ ★★ 청크 경계로 쪼갠 비밀값이 파일에 평문으로 남지 않는다', async () => {
+        assert.ok(existsSync(logPath), `${logPath} 없음`)
+        const body = readFileSync(logPath, 'utf8')
+        assert.equal(body.includes(APPKEY), false, 'KIS 앱키 평문이 파일에 있다 — 청크 단위 scrub 인가')
+        assert.equal(body.includes(BOTTOK.slice(BOTTOK.indexOf(':'))), false, '봇 토큰 뒷부분(:AAH…)이 평문으로 남았다')
+        assert.equal(body.includes(BOTTOK.slice(0, 10)), false, '봇 토큰 숫자 접두부가 남았다')
+        assert.equal(body.includes(ACCT), false, '8자리 이상 숫자(계좌번호류)가 평문으로 남았다')
+        assert.ok(body.includes('[비밀값마스킹]'), '[비밀값마스킹] 이 0건이다')
+        assert.equal(body.includes('KIS 키 마스킹됨'), false, '옛 라벨(KIS 키 마스킹됨)이 남았다 — 봇 토큰에 KIS 라벨이 붙는다')
+      })
+
+      check('G-AQ1 ⓒ-2 가린 라벨 뒤에서도 URL 자격증명 규칙이 사용자 부분까지 잡는다 (라벨 공백 금지)', () => {
+        const out = aqChild.scrub(`fetch https://gateuser:${APPKEY}@example.com/x 실패`)
+        assert.equal(out, 'fetch https://[자격증명 마스킹됨]@example.com/x 실패', `라벨이 URL 규칙을 깨뜨렸다: ${out}`)
+      })
+
+      // 강제 flush 픽스처 공용 — 싱크 하나에 feed 들을 넣고 푸터까지 기다린 뒤 파일 본문을 준다.
+      const aqFlushBody = async (name, feeds) => {
+        const path = join(dataRoot, 'logs', `${name}-${aqSink.kstDate()}.log`)
+        const sink = aqSink.createLogSink(dataRoot, name, aqChild.scrub)
+        assert.ok(sink, 'createLogSink 가 null')
+        const feed = sink.feeder()
+        for (const s of feeds) feed(s)
+        sink.end(`===== END ${name} code=0 =====`)
+        await aqWaitEnd(path, name, 1)
+        const body = readFileSync(path, 'utf8')
+        assert.equal(body.split(` END ${name} code=`).length - 1, 1, '푸터가 없다')
+        return body
+      }
+      // 공백 있는 개행 없는 채움 — 강제 flush 가 공백 경계에서 자르는 경로를 탄다.
+      const aqSpaced = 'x'.repeat(99) + ' '
+      const AQ_SPACED_N = 700 // 70,000자 > 64KB
+
+      await check('G-AQ1 ⓖ ★ 개행 없는 64KB 강제 flush 경계에 걸친 비밀값이 쪼개져 새지 않는다', async () => {
+        // 온전히 도착한 키 40개가 자름선 부근을 덮고 · 마지막 키는 20자만 도착한 상태로 64KB 를 넘긴다.
+        const body = await aqFlushBody('gate-flush', [
+          aqSpaced.repeat(AQ_SPACED_N) + ` ${APPKEY}`.repeat(40) + ` ${APPKEY.slice(0, 20)}`,
+          `${APPKEY.slice(20)}\n`,
+        ])
+        assert.equal(body.includes(APPKEY.slice(0, 12)), false, '키 앞 조각이 평문으로 남았다')
+        assert.equal(body.includes(APPKEY.slice(-12)), false, '키 뒤 조각이 평문으로 남았다')
+        assert.equal(body.split('[비밀값마스킹]').length - 1, 41, '가린 키가 41건이 아니다')
+        assert.equal(body.split('x').length - 1, 99 * AQ_SPACED_N, '강제 flush 가 본문을 잃거나 두 번 썼다')
+      })
+
+      await check('G-AQ1 ⓖ-2 ★★ 숫자 접두부만 도착한 봇 토큰·계좌번호가 자름선에 걸려도 나머지가 새지 않는다', async () => {
+        // 가린 문자열을 자르면 숫자 규칙이 `1234567890` 을 먼저 라벨로 바꿔 놓아, 이어 오는 `:AAH…` 에
+        // 값 대조가 빗나간다(합성 안정성 결함 · 재리뷰 재현). 계좌번호는 앞 9자리만 가려지고 `89` 가 붙는다.
+        const body = await aqFlushBody('gate-flush-num', [
+          aqSpaced.repeat(AQ_SPACED_N) + ' tok=' + BOTTOK.slice(0, 10),
+          BOTTOK.slice(10) + ' ' + aqSpaced.repeat(AQ_SPACED_N) + ' acct=' + ACCT.slice(0, 9),
+          `${ACCT.slice(9)} done\n`,
+        ])
+        assert.equal(body.includes(BOTTOK.slice(10)), false, '봇 토큰 비밀 부분(:AAH…)이 평문으로 남았다 — 가린 뒤 잘랐다')
+        assert.equal(body.includes(BOTTOK.slice(0, 10)), false, '봇 토큰 숫자 접두부가 남았다')
+        assert.ok(body.includes('tok=[비밀값마스킹]'), '봇 토큰이 값 대조로 통째 가려지지 않았다')
+        assert.equal(/마스킹됨\]\d/.test(body), false, '숫자 라벨 뒤에 숫자가 붙었다 — 계좌번호 뒤 조각이 샜다')
+        assert.ok(/acct=\[숫자 마스킹됨\] done/.test(body), '계좌번호가 한 번에 가려지지 않았다')
+      })
+
+      await check('G-AQ1 ⓖ-3 ★ 공백 없는 64KB 초과 덩어리는 조각을 남기지 않고 통째로 생략한다', async () => {
+        // 어디를 잘라도 비밀값이 걸칠 수 있는 경우 — 누설 쪽이 아니라 과잉 생략 쪽이어야 한다.
+        const body = await aqFlushBody('gate-flush-blob', [
+          'head ' + 'z'.repeat(70_000) + APPKEY.slice(0, 20),
+          'z'.repeat(70_000) + BOTTOK.slice(0, 10),
+          BOTTOK.slice(10) + ' after-blob\n',
+        ])
+        assert.equal(body.includes(APPKEY.slice(0, 12)), false, '키 앞 조각이 남았다')
+        assert.equal(body.includes(BOTTOK.slice(10)), false, '봇 토큰 비밀 부분이 남았다')
+        assert.equal(body.includes('zzzz'), false, '덩어리 조각이 남았다 — 생략이 아니라 잘랐다')
+        assert.ok(body.includes('[공백 없는 긴 덩어리 생략'), '생략 표지가 없다')
+        assert.ok(/^head /m.test(body) && body.includes(' after-blob'), '덩어리 앞뒤 본문을 잃었다')
+      })
+
+      await check('G-AQ1 ⓗ ★ 청크 경계에서 쪼개진 한글이 깨지지 않는다 (화면 버퍼·파일 둘 다)', async () => {
+        const utf8Path = join(dataRoot, 'logs', `gate-utf8-${aqSink.kstDate()}.log`)
+        const probeKo =
+          "const b=Buffer.from('한글경계-확인\\n','utf8');" +
+          'process.stdout.write(b.subarray(0,1));setTimeout(()=>process.stdout.write(b.subarray(1)),150)'
+        const r = await aqChild.run(process.execPath, ['-e', probeKo], REPO_ROOT_PATH, 30_000, {}, { dataRoot, name: 'gate-utf8' })
+        assert.equal(r.code, 0, `자식 실패 (${r.stderr})`)
+        assert.match(r.stdout, /^한글경계-확인$/m, `반환 stdout 의 한글이 깨졌다: ${JSON.stringify(r.stdout)}`)
+        await aqWaitEnd(utf8Path, 'gate-utf8', 1)
+        const body = readFileSync(utf8Path, 'utf8')
+        assert.match(body, /^한글경계-확인$/m, '파일의 한글이 깨졌다 — 청크마다 toString 하고 있다')
+        assert.equal(body.includes('\uFFFD'), false, '파일에 U+FFFD 가 있다')
+      })
+
+      await check('G-AQ1 ⓑ 같은 날 재실행은 append — START 헤더 정확히 2건', async () => {
+        const r = await aqChild.run(process.execPath, ['-e', "console.log('second')"], REPO_ROOT_PATH, 30_000, {}, logOpt)
+        assert.equal(r.code, 0)
+        await aqWaitEnd(logPath, 'gate-probe', 2)
+        const body = readFileSync(logPath, 'utf8')
+        assert.equal((body.match(/^===== .+ START gate-probe =====$/gm) ?? []).length, 2, '앞 실행이 덮였다 (truncate)')
+        assert.match(body, /^second$/m)
+      })
+
+      await check('G-AQ1 ⓓ 로그를 못 열어도 자식은 돌고 반환이 같다 · createLogSink 는 null', async () => {
+        writeFileSync(join(brokenRoot, 'logs'), 'logs 자리에 파일') // mkdir 실패 유도
+        assert.equal(aqSink.createLogSink(brokenRoot, 'gate-probe', (s) => s), null, 'createLogSink 가 null 을 돌려주지 않았다')
+        const r = await aqChild.run(process.execPath, ['-e', "console.log('ok')"], REPO_ROOT_PATH, 30_000, {}, {
+          dataRoot: brokenRoot,
+          name: 'gate-probe',
+        })
+        assert.equal(r.code, 0, `자식이 실패했다 (${r.stderr})`)
+        assert.match(r.stdout, /^ok/)
+      })
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(brokenRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  }
+
+  check('G-AQ1 ⓔ 로깅 대상은 호출부 리터럴 4종 · 텔레그램 자식은 0건', () => {
+    // 주석을 걷어낸 뒤 잰다 — 주석 속 리터럴이 개수를 채우면 배선이 빠져도 초록이다.
+    // (`https://` 같은 문자열 속 `//` 는 앞 글자가 `:` 라 걷히지 않는다.)
+    const src = (f) =>
+      readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', f), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(^|[^:])\/\/.*$/gm, '$1')
+    const count = (s, needle) => s.split(needle).length - 1
+    // `open` 위치의 `(` 부터 짝이 맞는 `)` 까지(호출 인자 전체).
+    const callText = (s, open) => {
+      let depth = 0
+      let j = open
+      for (; j < s.length; j++) {
+        if (s[j] === '(') depth++
+        else if (s[j] === ')' && --depth === 0) break
+      }
+      return s.slice(open, j + 1)
+    }
+    assert.equal(count(src('premarket.ts'), "name: 'premarket'"), 1, "premarket.ts 의 name: 'premarket' 가 1건이 아니다")
+    assert.equal(count(src('rollover.ts'), "name: 'rollover'"), 1, "rollover.ts 의 name: 'rollover' 가 1건이 아니다")
+    const pm = src('postmarket.ts')
+    assert.equal(count(pm, "'settle-day'"), 1, "postmarket.ts 의 'settle-day' 가 1건이 아니다")
+    assert.equal(count(pm, "'core-monthly'"), 1, "postmarket.ts 의 'core-monthly' 가 1건이 아니다")
+    // ★ 성질: 기본 실행기가 받은 logName 을 run() 의 로그 인자로 **실제로** 넘긴다. 호출부가 이름을
+    // 넘겨도 여기서 버리면 settle-day·core-monthly 는 파일이 안 생긴다(개수 세기는 그걸 못 잡는다).
+    const drAt = pm.indexOf('const defaultRunner')
+    const exAt = pm.indexOf('exec:', drAt)
+    const roAt = pm.indexOf('rollover:', exAt)
+    const runAt = pm.indexOf('run(', exAt)
+    assert.ok(drAt >= 0 && exAt > drAt && runAt > exAt && runAt < roAt, 'postmarket.ts 의 defaultRunner.exec → run( 을 찾지 못했다')
+    assert.match(pm.slice(exAt, runAt), /^exec:\s*\([^)]*\blogName\b[^)]*\)\s*=>\s*$/, 'defaultRunner.exec 가 logName 을 받지 않는다')
+    const runArgs = callText(pm, runAt + 'run'.length)
+    assert.match(
+      runArgs,
+      /\{\s*dataRoot\s*:\s*roots\.data\s*,\s*name\s*:\s*logName\s*,?\s*\}\s*,?\s*\)$/,
+      `defaultRunner.exec 가 run() 의 마지막 인자로 { dataRoot, name: logName } 을 넘기지 않는다:\n${runArgs}`,
+    )
+    // daemonControl 의 runChild( 호출 인자 전체를 괄호 짝으로 잘라 본다(함수 경계 판독이 아니다).
+    const dc = src('daemonControl.ts')
+    let calls = 0
+    for (let i = dc.indexOf('runChild('); i >= 0; i = dc.indexOf('runChild(', i + 1)) {
+      const argText = callText(dc, i + 'runChild'.length)
+      calls++
+      assert.equal(
+        /\bname\s*:|dataRoot\s*:/.test(argText),
+        false,
+        `daemonControl.ts 의 runChild 호출에 로그 인자가 있다(§1.3 — 봇 토큰이 URL 에 있다):\n${argText}`,
+      )
+    }
+    assert.ok(calls >= 1, 'daemonControl.ts 에 runChild( 호출이 없다 — 판독 대상이 사라졌다')
+  })
+
+  check('G-AQ1 ⓕ kstDate 정의는 logSink.ts 한 곳 · daemonControl 은 import', () => {
+    const dir = join(REPO_ROOT_PATH, 'gui', 'main')
+    const owners = readdirSync(dir)
+      .filter((f) => f.endsWith('.ts'))
+      .flatMap((f) => (readFileSync(join(dir, f), 'utf8').match(/function kstDate\s*\(/g) ?? []).map(() => f))
+    assert.deepEqual(owners, ['logSink.ts'], `kstDate 정의 위치: ${owners.join(', ')}`)
+    assert.match(
+      readFileSync(join(dir, 'daemonControl.ts'), 'utf8'),
+      /import\s*\{[^}]*\bkstDate\b[^}]*\}\s*from\s*'\.\/logSink'/,
+      'daemonControl.ts 가 kstDate 를 logSink 에서 import 하지 않는다',
+    )
+  })
+}
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

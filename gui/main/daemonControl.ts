@@ -7,6 +7,7 @@ import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
 import { run as runChild, scrub } from './childProc'
+import { dailyLogPath, kstDate, logDir } from './logSink'
 import {
   BASE_URL_BY_MODE,
   baseUrlMismatch,
@@ -214,16 +215,6 @@ type SummarizeFn = (positions: unknown[]) => PositionSummary
 /** 분(hh*60+mm) → `HH:MM`. 상한 문구에 두 번째 리터럴을 만들지 않으려고 둔다(갈라지면 거짓말이 된다). */
 function hhmmOfMinutes(min: number): string {
   return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
-}
-
-/** KST 기준 YYYY-MM-DD (en-CA 로캘이 그 형식을 낸다) */
-function kstDate(d = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(d)
 }
 
 function readJsonFile(path: string): any | null {
@@ -579,10 +570,9 @@ function startDaemon(roots: Roots, dryRun: boolean) {
   try {
     // 로그는 파일 fd로 받는다. 파이프를 쓰면 앱이 죽는 순간 자식의 stdout이
     // EPIPE로 터져 **손절 감시 데몬이 뷰어와 함께 죽는다**(§A-6).
-    const logDir = resolve(roots.data, 'logs')
     // 이 모듈의 **유일한 쓰기**다. state/에는 한 바이트도 쓰지 않는다(§A-5).
-    mkdirSync(logDir, { recursive: true })
-    const path = resolve(logDir, `daemon-${kstDate()}.log`)
+    mkdirSync(logDir(roots.data), { recursive: true })
+    const path = dailyLogPath(roots.data, 'daemon')
     logFd = openSync(path, 'a')
     logFilePath = path
 

@@ -483,6 +483,8 @@ export async function runPremarket(
         TRADING_MODE: 'paper',
         KIS_BASE_URL: BASE_URL_BY_MODE.paper,
       },
+      // 실패 원인을 GUI 재시작 뒤에도 복원할 수 있게 전문을 로컬 파일에 남긴다(후보 AQ).
+      { dataRoot: roots.data, name: 'premarket' },
     )
     const summary = parseResult(r.stdout)
     const at = new Date().toISOString()

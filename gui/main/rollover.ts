@@ -190,6 +190,8 @@ export async function runRollover(
         TRADING_MODE: 'paper',
         KIS_BASE_URL: BASE_URL_BY_MODE.paper,
       },
+      // 장후 자동 패스의 재배치도 이 호출 하나를 지난다 — 로깅은 여기서만 한다(이중 기록 금지 · 후보 AQ).
+      { dataRoot: roots.data, name: 'rollover' },
     )
     const at = new Date().toISOString()
     // 스크립트는 손절선 없이 남은 포지션을 **stderr**로 경보한다. stdout만 보여주면 그 경보가

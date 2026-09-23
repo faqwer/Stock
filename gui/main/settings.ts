@@ -20,6 +20,7 @@ import {
   writeEnvKeys,
 } from './envFile'
 import { loadMaskTargets } from './childProc'
+import { logDir } from './logSink'
 import { buildQrPayload } from './qrOnboarding'
 
 /**
@@ -224,7 +225,7 @@ const FIELDS: Record<string, FieldSpec> = {
 /** 전환 이력은 `logs/`에 남긴다(§7.1.2) — 패키징된 앱의 stdout은 어디에도 남지 않는다. */
 function logModeChange(dataRoot: string, line: string): void {
   try {
-    const dir = resolve(dataRoot, 'logs')
+    const dir = logDir(dataRoot)
     mkdirSync(dir, { recursive: true })
     appendFileSync(resolve(dir, 'mode-changes.log'), `${new Date().toISOString()} ${line}\n`, 'utf8')
   } catch (e) {
