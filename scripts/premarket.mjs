@@ -28,14 +28,14 @@
 
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { CALL_GAP_MS } from '../engine/kis/limiter.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
-import { REPO_ROOT } from '../engine/paths.mjs'
+import { DATA_ROOT, REPO_ROOT } from '../engine/paths.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 
 /** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 **마지막** 줄을 결과로 읽는다. */
@@ -80,6 +80,63 @@ export function parseStageArg(argv) {
     stage = Number(v)
   }
   return stage
+}
+
+/**
+ * 텔레그램 `사유:` 줄에서 지울 경로 루트 (AV R6). **값은 원천에서 받는다** — 루트를 여기서 다시
+ * 계산하면 데이터 루트 계산이 두 곳이 된다(소유자 `engine/paths.mjs`).
+ * 임시 폴더·사용자 폴더는 Windows 사용자명을 품는다.
+ */
+export const PATH_ROOTS = Object.freeze([
+  [DATA_ROOT, '<데이터 폴더>'],
+  [REPO_ROOT, '<앱 폴더>'],
+  [tmpdir(), '<임시 폴더>'],
+  [homedir(), '<사용자 폴더>'],
+])
+
+/**
+ * 알려진 루트 값을 라벨로 치환한다 (AV R6) — 경로 꼬리(`state/x.json`)는 진단이라 남긴다.
+ *
+ * ⛔ 정규식으로 경로를 **탐지**하지 마라 — 임의 문구에서 경계를 추측하게 된다(공백 든 경로 ·
+ *    `'a' -> 'b'`). 알려진 값의 split/join 이 리포의 기존 마스킹 패턴이다.
+ * - 파일시스템 루트 자체(드라이브 루트·`/`)는 건너뛴다 — 치환하면 본문의 모든 `/` 가 라벨로 뭉개진다.
+ * - **긴 값부터** 치환한다 — 데이터·임시 폴더는 대개 사용자 폴더 아래라, 짧은 쪽이 먼저 돌면
+ *   `<사용자 폴더>` 뒤에 나머지가 붙어 어느 폴더인지가 사라진다.
+ * - 자르지 않는다(4096자 처리는 `sendText` 소유 · AK).
+ */
+export function redactPaths(text, roots) {
+  let out = String(text ?? '')
+  const pairs = (Array.isArray(roots) ? roots : [])
+    .filter((p) => Array.isArray(p) && typeof p[0] === 'string' && p[0] !== '' && parse(p[0]).root !== p[0])
+    .sort((a, b) => b[0].length - a[0].length)
+  for (const [value, label] of pairs) out = out.split(value).join(label)
+  return out
+}
+
+/**
+ * 2단계 "후보 전부 제외" 실패 문구 (AV R4) — 거부한 게이트별 건수를 **0이 아닌 것 전부** 싣는다.
+ * 상위 N개로 자르면 "시가 미형성 1건" 이 기타에 묻혀 "시간을 잘못 골랐다" 가 "살 게 없다" 로 읽힌다.
+ * 집계가 손상·부재면 수치만 싣는다(던지지 않는다 — 진단 필드 하나로 알림을 잃지 않는다).
+ * 티커·경로를 싣지 않는다(상수 라벨과 건수뿐).
+ */
+export function formatScreeningFailure(screening) {
+  const head = `후보 ${screening?.inputs}종목이 전부 제외됐다`
+  const rs = screening?.reasons
+  const valid =
+    Array.isArray(rs) &&
+    rs.length > 0 && // 빈 목록은 "제외 0건: " 로 끝나는 문구가 된다 — 폴백으로 보낸다
+    rs.every(
+      (r) =>
+        typeof r?.code === 'string' &&
+        r.code !== '' &&
+        typeof r.label === 'string' &&
+        r.label !== '' &&
+        Number.isInteger(r.count) &&
+        r.count > 0,
+    ) &&
+    rs.reduce((sum, r) => sum + r.count, 0) === screening.skipped
+  if (!valid) return `${head} (제외 ${screening?.skipped}건 · 사유 집계를 읽지 못했다)`
+  return `${head} — 제외 ${screening.skipped}건: ${rs.map((r) => `${r.label} ${r.count}`).join(' · ')}`
 }
 
 /** 실패 지점을 알림·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다. */
@@ -275,11 +332,7 @@ async function runStage2(today, ctx) {
   const draft = readJSON(statePath(`plan-draft-${today}.json`))
   const screening = draft?.screening ?? null
   if (screening && screening.inputs > 0 && screening.accepted === 0) {
-    fail(
-      '계획 초안',
-      `후보 ${screening.inputs}종목이 전부 제외됐다 (제외 ${screening.skipped}건). ` +
-        `제외 사유는 위 stderr의 "제외:" 줄을 확인하십시오.`,
-    )
+    fail('계획 초안', formatScreeningFailure(screening))
   }
   await sleep(STAGE_GAP_MS)
 
@@ -360,7 +413,10 @@ async function main(stage) {
     await notify([
       `⚠️ 장전 브리핑 실패 — ${ctx.stageNo ?? '?'}단계 · 단계: ${failedStage}`,
       ``,
-      `사유: ${e.message}`,
+      // AV R6 — 텔레그램 사본만 경로를 치환한다. 원문은 stderr·PREMARKET_RESULT.reason 이 갖는다(로컬 진단).
+      `사유: ${redactPaths(e.message, PATH_ROOTS)}`,
+      // AV R5 — 전문의 위치만 말한다. ⛔ 로그 파일명·절대 경로를 싣지 마라(이름의 소유자는 GUI logSink).
+      `상세: GUI 로 실행했다면 데이터 폴더 logs/ 의 오늘 장전 브리핑 로그에 전문이 남습니다(명령줄 실행이면 그 터미널).`,
       ctx.regime ? `국면: ${ctx.regime}` : null,
       ``,
       `오늘 계획은 만들어지지 않았습니다(신규 진입 0). 보유 종목 손절 감시는 영향받지 않습니다.`,

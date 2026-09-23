@@ -5450,7 +5450,7 @@ console.log('\n스펙 ④ — 전략 배정 순수 함수 (G-N7b · G-N11b~e · 
   check('G-N11b 코어 후보의 strategyKey 는 상수 검증만 한다 — 재배정 없음 · 아니면 throw', () => {
     const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
     // 새틀라이트 배정 대상에 코어 후보가 섞이지 않는다(별도 배열).
-    assert.match(src, /assignByPriority\(satelliteInputs, activeStrategies, regime, skipped\)/,
+    assert.match(src, /assignByPriority\(satelliteInputs, activeStrategies, regime, skipped, reasons\)/,
       '배정 입력이 새틀라이트 전용 배열이 아니다')
     // 상수가 아니면 편성을 중단한다(fail-closed).
     assert.match(src, /코어 후보 \$\{c\.ticker\} strategyKey 이상/, '코어 상수 검증 throw 가 없다')
@@ -12087,7 +12087,9 @@ check('G-AG10 배선(소스) — 직접 호출 시세 지점마다 quoteIsLive �
     // priceIsSane 을 **항상 통과**하므로, 뒤에 두면 가드는 여전히 돌지만 진단이 흐려진다.
     assert.ok(gi < pi, `build-plan 시세 지점 #${n + 1}: 가드가 priceIsSane 뒤에 있다 (§2.4 는 **직전**을 요구한다)`)
     const guard = seg.slice(gi, pi)
-    assert.match(guard, /skipped\.push\(/, `build-plan 시세 지점 #${n + 1}: 제외 사유가 집계되지 않는다 — 조용한 탈락이다`)
+    // AV(G-AV1 ⓒ) — 집계 요구를 **사유 코드까지** 잰다. `skipped.push(` 로 되돌리거나 다른 코드를
+    //   달면(시가 미형성이 "가격 이상치" 로 세어진다) 실패 알림이 "시간 탓" 을 "살 게 없다" 로 읽힌다.
+    assert.match(guard, /pushSkip\([^)]*'QUOTE_NOT_LIVE'/, `build-plan 시세 지점 #${n + 1}: 제외 사유가 QUOTE_NOT_LIVE 로 집계되지 않는다 — 조용한 탈락·오분류다`)
     assert.match(guard, /continue/, `build-plan 시세 지점 #${n + 1}: 가드가 걸려도 그 후보가 계속 진행된다`)
   })
 
@@ -12114,6 +12116,14 @@ check('G-AG10 배선(소스) — 직접 호출 시세 지점마다 quoteIsLive �
     )
   })
 })
+
+/** 자식 출력에서 **마지막** `PREMARKET_RESULT` 줄을 읽는다(GUI 파서와 같은 규약) · 없으면 null. */
+const avResultOf = (out) => {
+  const line = String(out).split(/\r?\n/).filter((l) => l.startsWith('PREMARKET_RESULT ')).pop()
+  return line ? JSON.parse(line.slice('PREMARKET_RESULT '.length)) : null
+}
+/** G-AV1 ⓕ 가 "ⓔ 와 다른 문구" 를 값으로 대조하려고 G-AG11 의 실패 사유를 받아 둔다. */
+let avDeadReason = null
 
 await check('G-AG11 주입 — 08:30 시세는 코어·새틀라이트 두 경로에서 제외되고 premarket 이 실패로 접는다', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gate-ag-t2-build-'))
@@ -12194,6 +12204,17 @@ await check('G-AG11 주입 — 08:30 시세는 코어·새틀라이트 두 경�
     assert.ok(draft.screening.skipped >= 2, `제외 집계가 2건 미만이다: ${JSON.stringify(draft.screening)}`)
     // ⓒ premarket 이 **실패로 접는다** — 판정은 exit code 로만 한다(문구 grep 은 거짓 양성).
     assert.equal(r.code, 1, `2단계가 exit 1 로 끝나지 않았다 (실측 ${r.code}): ${r.out.slice(-1500)}`)
+    // G-AV1 ⓔ — 초안 집계가 **시가 미형성 단독**이고 실패 사유가 그것을 말한다(stderr 지시 0건).
+    assert.deepEqual(
+      draft.screening.reasons,
+      [{ code: 'QUOTE_NOT_LIVE', label: '시가 미형성(정규장 체결 전 시세)', count: draft.screening.skipped }],
+      `G-AV1 ⓔ 사유 집계가 QUOTE_NOT_LIVE 단독이 아니다: ${JSON.stringify(draft.screening)}`,
+    )
+    const res = avResultOf(r.out)
+    assert.ok(res, `G-AV1 ⓔ PREMARKET_RESULT 줄이 없다: ${r.out.slice(-800)}`)
+    assert.match(res.reason, /시가 미형성/, `G-AV1 ⓔ 실패 사유에 게이트 라벨이 없다: ${res.reason}`)
+    assert.doesNotMatch(res.reason, /stderr/, `G-AV1 ⓔ 실패 사유가 여전히 stderr 를 가리킨다: ${res.reason}`)
+    avDeadReason = res.reason
     // ⓓ 계획 미생성 — 어제 종가로 만든 손절선이 state 에 남으면 데몬이 그것으로 감시한다.
     assert.equal(existsSync(join(stateDir, `plan-${agToday}.json`)), false, '계획 파일이 만들어졌다')
   } finally {
@@ -14067,6 +14088,349 @@ console.log('\n후보 AQ — 로그 보존 정리 (G-AQ2)')
       const n = (readFileSync(join(aq2Dir, f), 'utf8').match(/(?<!function )\bpruneLogs\(/g) ?? []).length
       assert.equal(n, 0, `${f} 가 pruneLogs 를 부른다 — 배치 경로 호출 금지`)
     }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 AV — 2단계 실패 알림이 제외 사유를 게이트별로 싣는다 · 사유 줄의 경로 치환 (G-AV1)
+//   (docs/WORK-2026-09-23-av-premarket-failure-reasons.md §6)
+//
+// 소스 판독(ⓐⓑⓒⓗⓚ)과 값 단언(ⓑⓓⓔⓕⓖⓘⓙ)을 **함께** 둔다 — 값 단언은 호출부 배선을 못 보고,
+// 소스 단언은 동작을 못 본다. ⓒ 는 G-AG10 안에, ⓔ 는 G-AG11 안에 있다.
+// ⚠️ 구간 경계는 **괄호 짝 세기**로 자른다 — 첫 `])` 는 템플릿 안에 속을 수 있다. 짝을 못 찾으면 실패.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환 (G-AV1)')
+{
+  const BP = await import('./build-plan.mjs')
+  const { formatScreeningFailure, redactPaths, PATH_ROOTS } = PREMARKET_MOD
+  const { homedir } = await import('node:os')
+  const { parse } = await import('node:path')
+  const avBuildCode = agStripComments(readFileSync(AG_BUILD, 'utf8'))
+  const avPmCode = agStripComments(readFileSync(AG_PREMARKET, 'utf8'))
+
+  /** `code[open]` 의 여는 괄호에 짝이 되는 닫는 괄호 위치. 못 찾으면 -1(호출부가 실패로 판정한다). */
+  const avMatch = (code, open) => {
+    const pairs = { '(': ')', '[': ']', '{': '}' }
+    const close = pairs[code[open]]
+    if (!close) return -1
+    let depth = 0
+    for (let i = open; i < code.length; i += 1) {
+      if (code[i] === code[open]) depth += 1
+      else if (code[i] === close) {
+        depth -= 1
+        if (depth === 0) return i
+      }
+    }
+    return -1
+  }
+  /** `marker` 가 나타나는 모든 곳에서, marker 끝의 여는 괄호부터 짝까지의 구간. */
+  const avSpans = (code, marker) => {
+    const out = []
+    for (let i = code.indexOf(marker); i !== -1; i = code.indexOf(marker, i + 1)) {
+      const open = i + marker.length - 1
+      const end = avMatch(code, open)
+      assert.ok(end > open, `${marker} 의 짝 괄호를 찾지 못했다 — 구간이 파일 전체가 되어 단언이 초록인 채로 죽는다`)
+      out.push(code.slice(open, end + 1))
+    }
+    return out
+  }
+  /** 함수 본문(선언 ~ 줄머리 `}`) — CRLF 안전 · 못 찾으면 실패. */
+  const avFnBody = (code, decl) => {
+    const s = code.indexOf(decl)
+    assert.ok(s > 0, `${decl} 선언을 찾지 못했다`)
+    const m = /\r?\n\}(\r?\n|$)/.exec(code.slice(s))
+    assert.ok(m, `${decl} 본문 끝을 찾지 못했다`)
+    return code.slice(s, s + m.index)
+  }
+
+  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 23곳', () => {
+    const pushes = [...avBuildCode.matchAll(/skipped\.push\(/g)].length
+    assert.equal(pushes, 2, `build-plan 의 skipped.push( 가 ${pushes}건이다 — 사유 코드 없이 제외하는 지점이 생겼다`)
+    assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
+    assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
+    const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
+    assert.equal(calls, 23, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점과 다르다`)
+  })
+
+  check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
+    const lit = [...avBuildCode.matchAll(/\bpushSkip\(\s*skipped,\s*reasons,\s*'([A-Z_]+)'/g)].map((m) => m[1])
+    const assign = avFnBody(avBuildCode, 'export function assignByPriority(')
+    const assignCodes = [...assign.matchAll(/'(STRATEGY_[A-Z_]+)'/g)].map((m) => m[1])
+    assert.deepEqual([...new Set(assignCodes)].sort(), ['STRATEGY_CONDITION', 'STRATEGY_UNASSIGNED'], 'assignByPriority 의 두 코드가 다르다')
+    // 리터럴이 아닌 호출은 assignByPriority 의 1건뿐이다(그 밖은 코드가 소스에서 안 보여 이 게이트를 우회한다).
+    const nonLit = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(\s*skipped,\s*reasons,(?!\s*')/g)].length
+    assert.equal(nonLit, 1, `리터럴이 아닌 사유 코드 호출이 ${nonLit}건이다`)
+    assert.match(assign, /pushSkip\(skipped, reasons, code,/, '비리터럴 호출이 assignByPriority 밖에 있다')
+    const src = new Set([...lit, ...assignCodes])
+    const keys = new Set(Object.keys(BP.PLAN_SKIP_REASON))
+    assert.equal(keys.size, 16, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 은 16개`)
+    for (const k of keys) assert.ok(src.has(k), `PLAN_SKIP_REASON.${k} 를 쓰는 지점이 없다(죽은 코드)`)
+    for (const k of src) assert.ok(keys.has(k), `표에 없는 사유 코드 '${k}' 를 쓴다 — 집계에서 조용히 빠진다`)
+    for (const [k, v] of Object.entries(BP.PLAN_SKIP_REASON)) {
+      assert.ok(typeof v === 'string' && v !== '' && !/\d{6}/.test(v), `라벨 ${k} 가 비었거나 티커를 품는다`)
+    }
+  })
+
+  check('G-AV1 ⓓ 순수 함수 — allocate 3코드 · assign 조건/정원/0전략 · 4인자 호환 · 텍스트 불변 · 정렬', () => {
+    const alloc = BP.allocateCandidates(
+      [
+        { ticker: 'A', budgetKRW: 1_000_000, capitalBucket: 'satellite' },
+        { ticker: 'B', budgetKRW: 0, capitalBucket: 'satellite' },
+        { ticker: 'C', budgetKRW: 999_000_000, capitalBucket: 'satellite' },
+        { ticker: 'D', budgetKRW: 1_000_000, capitalBucket: 'satellite' },
+        { ticker: 'E', budgetKRW: 1_000_000, capitalBucket: 'satellite' },
+      ],
+      { coreNewEntryCapKRW: 0, regimeSatelliteCapKRW: 10_000_000, regimeMaxPositions: 2 },
+    )
+    assert.deepEqual(alloc.accepted.map((c) => c.ticker), ['A', 'D'])
+    assert.deepEqual(alloc.reasons, { BUDGET_INVALID: 1, BUDGET_SHORT: 1, REGIME_MAX_POSITIONS: 1 })
+    assert.equal(Object.values(alloc.reasons).reduce((s, n) => s + n, 0), alloc.skipped.length, 'allocate Σcount ≠ skipped')
+    // 텍스트 불변 — 기존 문구와 정확히 일치(stderr·로그·기존 게이트가 이 문자열을 읽는다).
+    assert.equal(alloc.skipped[0], 'B 예산 이상 (0)')
+    assert.equal(alloc.skipped[2], 'E 국면 포지션 상한 2건 초과 (우선순위 하위)')
+
+    const keys = Object.keys(strategyRules).slice(0, 6)
+    assert.equal(keys.length, 6, '규칙 있는 전략이 6개 미만이다 — 픽스처를 고쳐라')
+    const list = (maxPos) =>
+      keys.map((k) => ({
+        key: k,
+        strategy: { strategy_key: k, allowed_regimes: ['UPTREND'], take_profit_2_pct: 10, max_positions: maxPos },
+      }))
+    const cand = () => [{ ticker: 'X', indicators: {} }] // 지표 부재 → 모든 규칙이 조건 거부
+    const sum = (r) => Object.values(r).reduce((s, n) => s + n, 0)
+
+    const sk1 = []
+    const r1 = {}
+    BP.assignByPriority(cand(), list(3), 'UPTREND', sk1, r1)
+    assert.deepEqual(r1, { STRATEGY_CONDITION: 1 }, `① 6전략 전부 조건 거부가 ${JSON.stringify(r1)} 로 세어졌다`)
+    assert.equal(sk1[0], 'X 활성 전략 6개 배정 실패 — 정원 소진/미적격 0개 · 후보 조건 불충족 6개 (§7)')
+
+    const sk2 = []
+    const r2 = {}
+    BP.assignByPriority(cand(), list(0), 'UPTREND', sk2, r2)
+    assert.deepEqual(r2, { STRATEGY_UNASSIGNED: 1 }, `② 정원 0 이 ${JSON.stringify(r2)} 로 세어졌다`)
+
+    const sk3 = []
+    const r3 = {}
+    BP.assignByPriority(cand(), [], 'UPTREND', sk3, r3)
+    assert.deepEqual(r3, { STRATEGY_UNASSIGNED: 1 }, `③ 활성 전략 0개가 ${JSON.stringify(r3)} 로 세어졌다 — "조건 불충족" 거짓 라벨`)
+    for (const [sk, r] of [[sk1, r1], [sk2, r2], [sk3, r3]]) assert.equal(sum(r), sk.length, 'assign Σcount ≠ skipped')
+
+    const sk4 = []
+    BP.assignByPriority(cand(), list(3), 'UPTREND', sk4) // ④ 5번째 인자 없음 — 기존 호출 계약
+    assert.deepEqual(sk4, sk1, '④ 4인자 호출의 skipped 가 다르다')
+
+    // 정렬 — 건수 내림차순 · 동률은 선언 순서 · 0 과 표에 없는 코드는 싣지 않는다.
+    const s = BP.summarizeSkipReasons({ HELD: 1, QUOTE_NOT_LIVE: 1, FINANCIAL: 3, BOGUS: 2, PRICE_INSANE: 0 })
+    assert.deepEqual(
+      s.map((x) => [x.code, x.count]),
+      [['FINANCIAL', 3], ['QUOTE_NOT_LIVE', 1], ['HELD', 1]],
+    )
+    assert.equal(s[0].label, BP.PLAN_SKIP_REASON.FINANCIAL)
+  })
+
+  await check('G-AV1 ⓕ 대조 — 라이브 시세 · §7 조건 위반 → STRATEGY_CONDITION · 문구가 ⓔ 와 다르다', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-av-cond-'))
+    // 시세는 **라이브**(open > 0)다 — 그래도 시가 미형성으로 세어지면 분류가 거짓이다.
+    const live = (p) => ({ ...agDeadQuote(p), stck_oprc: String(p) })
+    const stub = await agStubKis((t) => (t === '000660' || t === '035720' ? live(60_000) : null))
+    try {
+      const stateDir = join(root, 'state')
+      mkdirSync(stateDir, { recursive: true })
+      writeFileSync(
+        join(stateDir, 'regime.json'),
+        JSON.stringify({ asOfDate: agToday, regime: 'SIDEWAYS', params: { allowNewEntry: true, maxPositions: 3 } }),
+      )
+      writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({ updatedAt: new Date().toISOString(), strategies: SEED_STRATEGIES }))
+      writeFileSync(
+        join(stateDir, 'settings.json'),
+        JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, sideways_strategy_keys: ['rsi2-pullback'] } }),
+      )
+      // rsi2-pullback: rsi2 ≤ 10 AND prevClose > sma200. 둘 다 한 축씩 어긴다.
+      writeFileSync(
+        join(stateDir, `premarket-stage1-${agToday}.json`),
+        JSON.stringify({
+          asOfDate: agToday,
+          regime: 'SIDEWAYS',
+          candidates: [
+            { ticker: '000660', name: 'SK하이닉스', market: 'KOSPI', indicators: { rsi2: 50, prevClose: 100, sma200: 90 } },
+            { ticker: '035720', name: '카카오', market: 'KOSPI', indicators: { rsi2: 5, prevClose: 80, sma200: 90 } },
+          ],
+        }),
+      )
+      const r = await agRun([AG_PREMARKET, '--stage', '2'], agStubEnv(root, stub.url))
+      assert.equal(r.code, 1, `2단계가 exit 1 이 아니다 (실측 ${r.code}): ${r.out.slice(-1500)}`)
+      const draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+      const codes = draft.screening.reasons.map((x) => x.code)
+      assert.ok(codes.includes('STRATEGY_CONDITION'), `조건 불충족이 세어지지 않았다: ${JSON.stringify(draft.screening)}`)
+      assert.ok(!codes.includes('QUOTE_NOT_LIVE'), `라이브 시세인데 시가 미형성으로 세어졌다: ${JSON.stringify(draft.screening)}`)
+      assert.equal(
+        draft.screening.reasons.reduce((s, x) => s + x.count, 0),
+        draft.screening.skipped,
+        'Σcount ≠ skipped',
+      )
+      const res = avResultOf(r.out)
+      assert.ok(res, 'PREMARKET_RESULT 줄이 없다')
+      assert.match(res.reason, /전략 조건 불충족/, `사유에 조건 라벨이 없다: ${res.reason}`)
+      assert.ok(avDeadReason, 'G-AG11(ⓔ) 이 실패 사유를 남기지 않았다 — 대조 대상이 없다')
+      assert.notEqual(res.reason, avDeadReason, '"시간 탓" 과 "살 게 없다" 가 같은 문구다 — 이 후보의 존재 이유가 무너졌다')
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-AV1 ⓖ formatScreeningFailure — 유효/부재/Σ불일치/원소손상 · 16코드 길이 · stderr·티커 0건', () => {
+    const lab = BP.PLAN_SKIP_REASON
+    const ok = formatScreeningFailure({
+      inputs: 15,
+      accepted: 0,
+      skipped: 15,
+      reasons: [
+        { code: 'STRATEGY_CONDITION', label: lab.STRATEGY_CONDITION, count: 14 },
+        { code: 'FINANCIAL', label: lab.FINANCIAL, count: 1 },
+      ],
+    })
+    assert.equal(ok, '후보 15종목이 전부 제외됐다 — 제외 15건: 전략 조건 불충족(§7) 14 · 재무 게이트 1')
+    const fb = '후보 15종목이 전부 제외됐다 (제외 15건 · 사유 집계를 읽지 못했다)'
+    const outs = [ok]
+    for (const bad of [
+      { inputs: 15, accepted: 0, skipped: 15 }, // 부재(옛 초안)
+      { inputs: 15, accepted: 0, skipped: 15, reasons: [{ code: 'FINANCIAL', label: lab.FINANCIAL, count: 14 }] }, // Σ 불일치
+      { inputs: 15, accepted: 0, skipped: 15, reasons: [{ code: 'FINANCIAL', label: '', count: 15 }] }, // 라벨 손상
+      { inputs: 15, accepted: 0, skipped: 15, reasons: [{ code: 'FINANCIAL', label: lab.FINANCIAL, count: '15' }] }, // 건수 손상
+      { inputs: 15, accepted: 0, skipped: 15, reasons: [null] },
+    ]) {
+      const t = formatScreeningFailure(bad)
+      assert.equal(t, fb, `손상·부재 입력이 폴백 문구가 아니다: ${t}`)
+      outs.push(t)
+    }
+    const all = Object.entries(lab).map(([code, label], i) => ({ code, label, count: i + 1 }))
+    const big = formatScreeningFailure({ inputs: 200, accepted: 0, skipped: all.reduce((s, x) => s + x.count, 0), reasons: all })
+    assert.ok(big.length < 4096, `16코드 문구가 ${big.length}자다`)
+    for (const { label } of all) assert.ok(big.includes(label), `0이 아닌 사유 '${label}' 가 빠졌다 — 전부 실어야 한다`)
+    outs.push(big)
+    for (const t of outs) {
+      assert.doesNotMatch(t, /stderr/, `문구에 stderr 지시가 있다: ${t}`)
+      assert.doesNotMatch(t, /\b\d{6}\b/, `문구에 티커가 있다: ${t}`)
+    }
+  })
+
+  check('G-AV1 ⓗ 꼬리 한 줄 — 실패 notify 에 logs/ 1건 · 로그 파일명 0건 · emitResult reason 은 원문', () => {
+    const arrays = avSpans(avPmCode, 'notify([')
+    const failArr = arrays.filter((a) => a.includes('장전 브리핑 실패'))
+    assert.equal(failArr.length, 1, '실패 notify 배열을 하나로 특정하지 못했다')
+    assert.equal((failArr[0].match(/logs\//g) ?? []).length, 1, '실패 알림에 로그 위치 꼬리가 1줄이 아니다')
+    assert.doesNotMatch(failArr[0], /premarket-/, '실패 알림에 로그 파일명이 박혔다 — 이름의 소유자는 GUI logSink 다')
+    assert.doesNotMatch(avPmCode, /premarket-[^'"`\s]*\.log/, 'premarket.mjs 에 로그 파일명 리터럴이 생겼다')
+    const emits = avSpans(avPmCode, 'emitResult(').filter((a) => a.includes('ok: false'))
+    assert.equal(emits.length, 1, '실패 emitResult 를 하나로 특정하지 못했다')
+    assert.doesNotMatch(emits[0], /logs\/|redactPaths/, 'GUI 로 가는 reason 에 꼬리·치환이 들어갔다')
+  })
+
+  check('G-AV1 ⓘ redactPaths — 중첩·두 경로·임시·홈 직하·루트 가드·무경로·POSIX', () => {
+    const H = 'C:\\Users\\gate-user'
+    const D = `${H}\\stock-data`
+    const T = `${H}\\AppData\\Local\\Temp`
+    const A = 'D:\\apps\\stock'
+    // ★ 짧은 홈을 **먼저** 둔다 — 길이 정렬이 없으면 ① 이 `<사용자 폴더>\stock-data…` 가 된다.
+    const roots = [[H, '<사용자 폴더>'], [T, '<임시 폴더>'], [A, '<앱 폴더>'], [D, '<데이터 폴더>']]
+    const r1 = redactPaths(`EPERM: open '${D}\\state\\x.json'`, roots)
+    assert.equal(r1, "EPERM: open '<데이터 폴더>\\state\\x.json'")
+    assert.ok(!r1.includes(H), '① 홈 경로가 남았다')
+    const r2 = redactPaths(`rename '${D}\\a.tmp' -> '${D}\\a'`, roots)
+    assert.equal((r2.match(/<데이터 폴더>/g) ?? []).length, 2, `② 두 경로 중 하나만 치환됐다: ${r2}`)
+    assert.equal(redactPaths(`rmdir ${T}\\premarket-abc`, roots), 'rmdir <임시 폴더>\\premarket-abc')
+    assert.equal(redactPaths(`spawnSync ${H}\\App\\x.exe ENOENT`, roots), 'spawnSync <사용자 폴더>\\App\\x.exe ENOENT')
+    assert.equal(redactPaths(`실행 ${A}\\node.exe`, roots), '실행 <앱 폴더>\\node.exe')
+    // ⑤ 루트 가드 — 파일시스템 루트·빈 값·비문자열 홈이 본문을 뭉개지 않는다.
+    const fsRoot = parse(REPO_ROOT_PATH).root
+    const plain = '후보 3종목이 전부 제외됐다 (제외 3건 · 사유 집계를 읽지 못했다)'
+    const withRoot = `open '${fsRoot}x' 와 '/y'`
+    for (const h of [fsRoot, '/', '', undefined]) {
+      const t = [[h, '<사용자 폴더>']]
+      assert.equal(redactPaths(plain, t), plain, `⑤ 홈=${JSON.stringify(h)} 가 경로 없는 문장을 바꿨다`)
+      assert.equal(redactPaths(withRoot, t), withRoot, `⑤ 홈=${JSON.stringify(h)} 가 루트 문장을 뭉갰다`)
+    }
+    // ⑥ 경로 없는 문장은 모든 표에서 바이트 동일
+    for (const t of [roots, PATH_ROOTS, [], null]) assert.equal(redactPaths(plain, t), plain)
+    assert.equal(redactPaths(undefined, roots), '')
+    // ⑦ POSIX 형
+    const ph = '/home/u'
+    const r7 = redactPaths(`open '${ph}/stock-data/state/x.json'`, [[ph, '<사용자 폴더>'], [`${ph}/stock-data`, '<데이터 폴더>']])
+    assert.equal(r7, "open '<데이터 폴더>/state/x.json'")
+    // 실제 표 — 라벨 4개 · 임시/홈 값은 os 에서 받는다(재계산 금지는 ⓚ 가 소스로 잰다).
+    assert.deepEqual(PATH_ROOTS.map((p) => p[1]), ['<데이터 폴더>', '<앱 폴더>', '<임시 폴더>', '<사용자 폴더>'])
+    assert.equal(PATH_ROOTS[2][0], tmpdir())
+    assert.equal(PATH_ROOTS[3][0], homedir())
+  })
+
+  await check('G-AV1 ⓙ e2e — 실제 실패 알림 본문에 루트 경로 0건 · PREMARKET_RESULT.reason 은 원문 (fetch 스텁 · 실발송 0)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-av-tg-'))
+    const work = mkdtempSync(join(tmpdir(), 'gate-av-tgstub-'))
+    try {
+      const sink = join(work, 'sent.jsonl')
+      const preload = join(work, 'fetch-stub.mjs')
+      // ⛔ 실발송 금지 — 자식의 fetch 를 통째로 가로챈다(KIS 도달 전 종료라 다른 호출도 없다).
+      writeFileSync(
+        preload,
+        "import { appendFileSync } from 'node:fs'\n" +
+          'globalThis.fetch = async (u, init) => {\n' +
+          '  appendFileSync(process.env.AV_TG_SINK, JSON.stringify(JSON.parse(init.body).text) + "\\n")\n' +
+          "  return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } })\n" +
+          '}\n',
+      )
+      const env = {
+        ...process.env,
+        ...CONFIGURED_ENV,
+        STOCK_ROOT: root, // 1단계 파일 없음 → 사전 점검 실패(경로를 품는 분기)
+        KIS_BASE_URL: 'http://127.0.0.1:9', // 도달하면 안 된다 — 도달해도 실계좌가 아니다
+        AV_TG_SINK: sink,
+      }
+      const r = await agRun(['--import', pathToFileURL(preload).href, AG_PREMARKET, '--stage', '2'], env, 60_000)
+      assert.equal(r.code, 1, `exit 1 이 아니다 (실측 ${r.code}): ${r.out.slice(-1500)}`)
+      const sent = existsSync(sink) ? readFileSync(sink, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
+      assert.equal(sent.length, 1, `텔레그램 본문이 ${sent.length}건이다: ${r.out.slice(-800)}`)
+      const body = sent[0]
+      const reasonLine = body.split('\n').find((l) => l.startsWith('사유: '))
+      assert.ok(reasonLine, `본문에 사유 줄이 없다: ${body}`)
+      assert.match(reasonLine, /stage1-missing/)
+      assert.ok(reasonLine.includes('<데이터 폴더>'), `사유 줄에 데이터 폴더 라벨이 없다: ${reasonLine}`)
+      for (const v of [root, homedir(), tmpdir()]) {
+        assert.ok(!body.includes(v), `텔레그램 본문에 경로 루트가 샜다 (${v})`)
+      }
+      assert.ok(body.includes('logs/'), '본문에 로그 위치 꼬리가 없다')
+      const res = avResultOf(r.out)
+      assert.ok(res, 'PREMARKET_RESULT 줄이 없다')
+      assert.ok(res.reason.includes(root), `PREMARKET_RESULT.reason 이 원문 경로를 잃었다 — 치환이 GUI 진단까지 먹었다: ${res.reason}`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+      rmSync(work, { recursive: true, force: true })
+    }
+  })
+
+  check('G-AV1 ⓚ 알림 배열 전수 — 경로 생성식·.message 는 redactPaths 인자 안에서만 · 루트 표 원천', () => {
+    const arrays = avSpans(avPmCode, 'notify([')
+    assert.equal(arrays.length, 3, `notify([ 가 ${arrays.length}건이다 — 배열이 늘면 이 게이트를 먼저 고쳐라`)
+    for (const a of arrays) {
+      let outside = a
+      for (const inner of avSpans(a, 'redactPaths(')) outside = outside.split(inner).join('()')
+      for (const bad of ['.message', 'statePath(', 'stage1Path(', 'DATA_ROOT', 'REPO_ROOT', 'tmpdir(', 'homedir(']) {
+        assert.ok(!outside.includes(bad), `알림 배열에 ${bad} 가 redactPaths 밖에서 실린다:\n${a}`)
+      }
+    }
+    const failArr = arrays.filter((a) => a.includes('장전 브리핑 실패'))
+    assert.equal(failArr.length, 1)
+    assert.equal((failArr[0].match(/redactPaths\(/g) ?? []).length, 1, '실패 배열의 redactPaths( 가 1건이 아니다')
+    assert.match(failArr[0], /redactPaths\(e\.message, PATH_ROOTS\)/, '사유 줄이 PATH_ROOTS 로 치환하지 않는다')
+    const decl = avSpans(avPmCode, 'export const PATH_ROOTS = Object.freeze(')
+    assert.equal(decl.length, 1, 'PATH_ROOTS 선언을 찾지 못했다')
+    for (const [needle, re] of [['DATA_ROOT', /\bDATA_ROOT\b/g], ['REPO_ROOT', /\bREPO_ROOT\b/g], ['tmpdir()', /\btmpdir\(\)/g], ['homedir()', /\bhomedir\(\)/g]]) {
+      assert.equal((decl[0].match(re) ?? []).length, 1, `PATH_ROOTS 선언의 ${needle} 가 1건이 아니다`)
+    }
+    assert.match(avPmCode, /import \{[^}]*\bDATA_ROOT\b[^}]*\} from '\.\.\/engine\/paths\.mjs'/, 'DATA_ROOT 를 paths.mjs 에서 받지 않는다')
+    assert.doesNotMatch(avPmCode, /STOCK_ROOT|\bresolve\(/, 'premarket.mjs 가 데이터 루트를 다시 계산한다')
+    assert.equal((avPmCode.match(/reason: e\.message/g) ?? []).length, 1, 'emitResult 의 원문 reason 이 1건이 아니다')
   })
 }
 

@@ -729,6 +729,55 @@ export function computeCapitalPlan({
 }
 
 /**
+ * 편성 제외 사유 코드 (AV R1) — **어느 게이트가 거부했는가** 하나의 축이다.
+ *
+ * ⛔ `trades.jsonl` 의 `REASON`(청산 발동 메커니즘 · 후보 AB)과 다른 열거형이다 — 섞으면 두 축의
+ *    과거 행이 다른 규약으로 갈린다. 이름부터 가른다.
+ * 선언 순서가 `screening.reasons` 의 **동률 정렬 순서**다. 라벨은 텔레그램·GUI 에 그대로 나간다
+ * (상수 문자열만 — 티커·수치를 넣지 마라).
+ */
+export const PLAN_SKIP_REASON = Object.freeze({
+  QUOTE_NOT_LIVE: '시가 미형성(정규장 체결 전 시세)',
+  STRATEGY_CONDITION: '전략 조건 불충족(§7)',
+  STRATEGY_UNASSIGNED: '전략 배정 실패(정원·미적격)',
+  FINANCIAL: '재무 게이트',
+  FUNDAMENTALS_FETCH_FAILED: '재무 수집 실패',
+  QUOTE_FETCH_FAILED: '시세 조회 실패',
+  PREV_CLOSE_MISSING: '전일 종가 없음',
+  PRICE_INVALID: '현재가 이상',
+  PRICE_INSANE: '가격 이상치',
+  STATUS_EXCLUDED: '종목 상태·규모 배제',
+  ENTRY_REF_MISSING: '진입 기준가 없음',
+  PLAN_REJECTED: '가격선 산출 거부',
+  HELD: '보유 중',
+  REGIME_MAX_POSITIONS: '국면 포지션 상한',
+  BUDGET_INVALID: '예산 이상',
+  BUDGET_SHORT: '예산 잔액 부족',
+})
+
+/**
+ * 제외 1건을 기록한다. **분류는 여기(push 지점)에서 코드로 붙인다** — stderr `제외:` 문자열을
+ * 사후 파싱하면 문구가 바뀌는 날 조용히 오분류된다. `text` 는 기존 문구 그대로다.
+ * `reasons` 가 없으면 세지 않는다(기존 4인자 `assignByPriority` 호출).
+ */
+export function pushSkip(skipped, reasons, code, text) {
+  skipped.push(text)
+  if (reasons && typeof reasons === 'object') reasons[code] = (reasons[code] ?? 0) + 1
+}
+
+/**
+ * 코드별 건수 → `screening.reasons` (AV R3) — `count > 0` 만 · 건수 내림차순 · 동률은 선언 순서.
+ * 정렬의 소유자는 여기 하나다(소비자는 순서대로 쓴다). 표에 없는 코드는 싣지 않는다 —
+ * 그러면 `Σcount ≠ skipped` 가 되어 소비자의 폴백이 잡는다(진단 필드 하나로 계획을 잃지 않는다).
+ */
+export function summarizeSkipReasons(reasons) {
+  return Object.keys(PLAN_SKIP_REASON)
+    .filter((code) => reasons?.[code] > 0)
+    .map((code) => ({ code, label: PLAN_SKIP_REASON[code], count: reasons[code] }))
+    .sort((a, b) => b.count - a.count) // Array#sort 는 안정 정렬 — 동률은 선언 순서가 남는다
+}
+
+/**
  * 후보별 예산 배정 — 순수 함수 (§3.5 절차 3·4 · §5-A).
  *
  * **입력 순서가 곧 우선순위다** (재정렬하지 않는다). 남은 예산이 후보의 요구액보다 적으면
@@ -745,21 +794,22 @@ export function allocateCandidates(candidates, { coreNewEntryCapKRW, regimeSatel
   const maxN = Number.isFinite(regimeMaxPositions) ? regimeMaxPositions : 0
   const accepted = []
   const skipped = []
+  const reasons = {}
   for (const c of candidates ?? []) {
     const ticker = String(c?.ticker ?? '')
     if (accepted.length >= maxN) {
-      skipped.push(`${ticker} 국면 포지션 상한 ${maxN}건 초과 (우선순위 하위)`)
+      pushSkip(skipped, reasons, 'REGIME_MAX_POSITIONS', `${ticker} 국면 포지션 상한 ${maxN}건 초과 (우선순위 하위)`)
       continue
     }
     const need = Number(c?.budgetKRW)
     if (!Number.isFinite(need) || need <= 0) {
-      skipped.push(`${ticker} 예산 이상 (${c?.budgetKRW})`)
+      pushSkip(skipped, reasons, 'BUDGET_INVALID', `${ticker} 예산 이상 (${c?.budgetKRW})`)
       continue
     }
     const isCore = c?.capitalBucket === 'core'
     const left = isCore ? coreLeft : satLeft
     if (need > left) {
-      skipped.push(
+      pushSkip(skipped, reasons, 'BUDGET_SHORT',
         `${ticker} ${isCore ? '코어' : '새틀라이트'} 예산 잔액 ${left.toLocaleString('ko-KR')}원 < ` +
           `요구 ${need.toLocaleString('ko-KR')}원 — 후보 제외(축소하지 않는다)`,
       )
@@ -769,7 +819,7 @@ export function allocateCandidates(candidates, { coreNewEntryCapKRW, regimeSatel
     else satLeft -= need
     accepted.push(c)
   }
-  return { accepted, skipped }
+  return { accepted, skipped, reasons }
 }
 
 // ---------------------------------------------------------------------------
@@ -817,8 +867,9 @@ export function strategyEligible(strategy, regimeName) {
  * @param {Array<{strategy: object, key: string}>} activeStrategies 우선순위 순서
  * @param {string} regimeName 국면 문자열
  * @param {string[]} skipped 제외 사유 수집기(호출부의 배열을 그대로 쓴다)
+ * @param {object} [reasons] 사유 코드별 건수(AV · 선택 — 기존 4인자 호출은 세지 않는다)
  */
-export function assignByPriority(satelliteCandidates, activeStrategies, regimeName, skipped) {
+export function assignByPriority(satelliteCandidates, activeStrategies, regimeName, skipped, reasons) {
   const list = Array.isArray(activeStrategies) ? activeStrategies : []
   const left = new Map(list.map((x) => [x.key, Number(x.strategy?.max_positions) || 0]))
   const assigned = []
@@ -843,7 +894,9 @@ export function assignByPriority(satelliteCandidates, activeStrategies, regimeNa
     }
     if (!placed) {
       // 사유를 갈라 적는다 — 전략이 §7 조건으로 영구 0건이 되는 상태가 로그에서 구분돼야 한다(S3 리뷰 권고).
-      skipped.push(
+      // ★ `list.length > 0` 필수 — 활성 전략 0개면 `0 === 0` 이 참이 되어 "조건 불충족" 거짓 라벨이 붙는다(AV R1).
+      const code = list.length > 0 && condFail === list.length ? 'STRATEGY_CONDITION' : 'STRATEGY_UNASSIGNED'
+      pushSkip(skipped, reasons, code,
         `${c?.ticker ?? ''} 활성 전략 ${list.length}개 배정 실패 — ` +
           `정원 소진/미적격 ${list.length - condFail}개 · 후보 조건 불충족 ${condFail}개 (§7)`
       )
@@ -1118,6 +1171,7 @@ async function main() {
   const held = new Set(holdings.map((p) => String(p.ticker)))
   const priced = []
   const skipped = []
+  const reasons = {} // AV — 사유 코드별 건수(`pushSkip` 이 센다 · 판정에는 쓰지 않는다)
 
   // 7-C) 코어 후보 (③ §4.1~4.5) — 새틀라이트보다 **먼저** 담는다. 입력 순서가 곧 우선순위이고
   //      (`allocateCandidates`), 코어는 월 1회 확정되는 전략 배분이라 그날의 스크리너 후보에
@@ -1134,38 +1188,38 @@ async function main() {
       if (priced.length >= slots) break
       const ticker = String(s.ticker)
       if (held.has(ticker)) {
-        skipped.push(`${ticker} 코어 보유 중`)
+        pushSkip(skipped, reasons, 'HELD', `${ticker} 코어 보유 중`)
         continue
       }
       let q
       try {
         q = await getPrice(ticker)
       } catch (e) {
-        skipped.push(`${ticker} 코어 시세 조회 실패 (${e.message})`)
+        pushSkip(skipped, reasons, 'QUOTE_FETCH_FAILED', `${ticker} 코어 시세 조회 실패 (${e.message})`)
         continue
       }
       // §4.4 — `MARKET_OPEN` 의 기준가는 **전일 종가**다. 08:30 동시호가의 현재가를 기준으로
       // 창을 잡으면 그 흔들림이 그대로 상·하한이 된다(CLAUDE.md 기준가 규약).
       const ref = Number(q.previousClose)
       if (!Number.isFinite(ref) || ref <= 0) {
-        skipped.push(`${ticker} 전일 종가 없음 (${q.previousClose})`)
+        pushSkip(skipped, reasons, 'PREV_CLOSE_MISSING', `${ticker} 전일 종가 없음 (${q.previousClose})`)
         continue
       }
       // AG §2.4 — 오늘 정규장 체결이 있는 시세만 계획으로 흘려보낸다. 동시호가·지연개장·
       // 거래정지·VI 에서는 시가가 0이고, 그때의 현재가는 **어제 종가**다(§0.3).
       if (!quoteIsLive(q)) {
-        skipped.push(`${ticker} 코어 시가 미형성 — 정규장 체결 전 시세 (open=${q.open})`)
+        pushSkip(skipped, reasons, 'QUOTE_NOT_LIVE', `${ticker} 코어 시가 미형성 — 정규장 체결 전 시세 (open=${q.open})`)
         continue
       }
       if (!priceIsSane(q.price, q.previousClose)) {
-        skipped.push(`${ticker} 코어 가격 이상치 (price=${q.price}, prev=${q.previousClose})`)
+        pushSkip(skipped, reasons, 'PRICE_INSANE', `${ticker} 코어 가격 이상치 (price=${q.price}, prev=${q.previousClose})`)
         continue
       }
       // 상태·규모 게이트는 코어도 우회하지 않는다 — 거래정지·관리종목을 월 단위로 들고
       // 있으면 손절 지정가가 체결되지 않는다. 같은 getPrice 응답이라 KIS 추가 호출 0건.
       const bad = screenStatus(q.status)
       if (bad) {
-        skipped.push(`${ticker} ${bad}`)
+        pushSkip(skipped, reasons, 'STATUS_EXCLUDED', `${ticker} ${bad}`)
         continue
       }
       // 재무 D 게이트도 우회하지 않는다(운영 규칙 · 워크플로우 A 3단계). 팩터 계산에서 이미
@@ -1174,12 +1228,12 @@ async function main() {
       try {
         fundamentals = await getFundamentals(ticker)
       } catch (e) {
-        skipped.push(`${ticker} 코어 재무 수집 실패 (${e.message})`)
+        pushSkip(skipped, reasons, 'FUNDAMENTALS_FETCH_FAILED', `${ticker} 코어 재무 수집 실패 (${e.message})`)
         continue
       }
       const dq = financialVerdict(fundamentals)
       if (dq) {
-        skipped.push(`${ticker} ${dq}`)
+        pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${dq}`)
         continue
       }
       const r = planCoreCandidate({
@@ -1194,7 +1248,7 @@ async function main() {
         ceilTick: ceilToTick,
       })
       if (!r.ok) {
-        skipped.push(`${ticker} 코어 ${r.reason}`)
+        pushSkip(skipped, reasons, 'PLAN_REJECTED', `${ticker} 코어 ${r.reason}`)
         continue
       }
       priced.push(r.candidate)
@@ -1225,12 +1279,12 @@ async function main() {
   for (const c of inputs) {
     const t = String(c?.ticker ?? '')
     if (held.has(t)) {
-      skipped.push(`${t} 보유 중`)
+      pushSkip(skipped, reasons, 'HELD', `${t} 보유 중`)
       continue
     }
     satelliteInputs.push(c)
   }
-  const assignedSatellites = assignByPriority(satelliteInputs, activeStrategies, regime, skipped)
+  const assignedSatellites = assignByPriority(satelliteInputs, activeStrategies, regime, skipped, reasons)
 
   for (const c of assignedSatellites) {
     if (priced.length >= slots) break
@@ -1240,28 +1294,28 @@ async function main() {
     try {
       q = await getPrice(ticker)
     } catch (e) {
-      skipped.push(`${ticker} 시세 조회 실패 (${e.message})`)
+      pushSkip(skipped, reasons, 'QUOTE_FETCH_FAILED', `${ticker} 시세 조회 실패 (${e.message})`)
       continue
     }
     if (!Number.isFinite(q.price) || q.price <= 0) {
-      skipped.push(`${ticker} 현재가 이상 (${q.price})`)
+      pushSkip(skipped, reasons, 'PRICE_INVALID', `${ticker} 현재가 이상 (${q.price})`)
       continue
     }
     // AG §2.4 — 위와 같은 가드. 가격이 계획으로 흘러가는 지점이 둘이므로 둘 다 선다
     // (한 곳만 막으면 코어가 뚫린다).
     if (!quoteIsLive(q)) {
-      skipped.push(`${ticker} 시가 미형성 — 정규장 체결 전 시세 (open=${q.open})`)
+      pushSkip(skipped, reasons, 'QUOTE_NOT_LIVE', `${ticker} 시가 미형성 — 정규장 체결 전 시세 (open=${q.open})`)
       continue
     }
     if (!priceIsSane(q.price, q.previousClose)) {
-      skipped.push(`${ticker} 가격 이상치 (price=${q.price}, prev=${q.previousClose})`)
+      pushSkip(skipped, reasons, 'PRICE_INSANE', `${ticker} 가격 이상치 (price=${q.price}, prev=${q.previousClose})`)
       continue
     }
 
     // 상태·규모 게이트 — 같은 getPrice 응답에서 나오므로 KIS 추가 호출 0건
     const bad = screenStatus(q.status)
     if (bad) {
-      skipped.push(`${ticker} ${bad}`)
+      pushSkip(skipped, reasons, 'STATUS_EXCLUDED', `${ticker} ${bad}`)
       continue
     }
 
@@ -1270,7 +1324,7 @@ async function main() {
     const market = resolveMarket(q.status?.marketName)
     const { entryMode, ref, reason: refReason } = resolveEntryRef(c.strategyKey, c.indicators, q.price, market)
     if (ref === null) {
-      skipped.push(`${ticker} ${refReason}`)
+      pushSkip(skipped, reasons, 'ENTRY_REF_MISSING', `${ticker} ${refReason}`)
       continue
     }
 
@@ -1291,7 +1345,7 @@ async function main() {
       entryMode,
     })
     if (!r.ok) {
-      skipped.push(`${ticker} ${r.reason}`)
+      pushSkip(skipped, reasons, 'PLAN_REJECTED', `${ticker} ${r.reason}`)
       continue
     }
 
@@ -1301,12 +1355,12 @@ async function main() {
     try {
       fundamentals = await getFundamentals(ticker)
     } catch (e) {
-      skipped.push(`${ticker} 재무 수집 실패 (${e.message})`)
+      pushSkip(skipped, reasons, 'FUNDAMENTALS_FETCH_FAILED', `${ticker} 재무 수집 실패 (${e.message})`)
       continue
     }
     const dq = financialVerdict(fundamentals)
     if (dq) {
-      skipped.push(`${ticker} ${dq}`)
+      pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${dq}`)
       continue
     }
 
@@ -1331,6 +1385,7 @@ async function main() {
   })
   const accepted = alloc.accepted
   skipped.push(...alloc.skipped)
+  for (const [code, n] of Object.entries(alloc.reasons)) reasons[code] = (reasons[code] ?? 0) + n
 
   writeJSON(draftPath, {
     ...planShell(),
@@ -1338,7 +1393,14 @@ async function main() {
     // "후보는 있었는데 전부 걸러졌다"는 전혀 다른 상황인데, 제외 사유는 stderr로만 나가서
     // 산출물만 보면 똑같이 `candidates: []`다. 08:30 동시호가에 `stck_prpr`이 0을 반환하면
     // 전 종목이 시세 이상으로 걸러지는데(§8-6 미실측), 그것이 "오늘은 후보가 없네"로 읽힌다.
-    screening: { inputs: inputs.length, accepted: accepted.length, skipped: skipped.length },
+    // `reasons`(AV R3) — 거부한 게이트별 건수. 실패 알림이 "시간을 잘못 골랐다" 와 "살 게 없다" 를
+    // 가르는 원천이다. 진단 필드라 `Σcount ≠ skipped` 여도 던지지 않는다(소비자 폴백이 잡는다).
+    screening: {
+      inputs: inputs.length,
+      accepted: accepted.length,
+      skipped: skipped.length,
+      reasons: summarizeSkipReasons(reasons),
+    },
     candidates: accepted,
   })
 
