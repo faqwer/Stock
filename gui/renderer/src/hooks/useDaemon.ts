@@ -45,19 +45,25 @@ export interface DaemonStatus {
   /** 오늘(KST) 기동 이력이 있을 때만 값이 있다. 없으면 장후 명령을 띄우지 않는다. */
   todayHeartbeat: { dryRun: boolean } | null
   /**
-   * 자동 START(WORK-2026-08-18) 상태.
-   * `staleToday` 는 브리핑의 같은 이름 필드와 같은 의미다 — 거래일에 트리거 시각
-   * (`triggerTime`)이 지났는데 아직 자동 발화도 수동 기동도 없을 때 참. 소급 실행이 없어
-   * 사용자가 수동 START 를 눌러야 한다는 신호다.
+   * 자동 START(WORK-2026-08-18 U-2 · WORK-2026-09-23 AP) 상태.
+   * `phase` 는 main(`buildAutoStart`)이 판정하는 단일 열거값이다 — 렌더러는 그리기만
+   * 한다(CLAUDE.md `AH` 축과 같은 결 — 판정을 렌더러에서 되짚지 않는다).
    *
-   * ⛔ **주석에도 시각 리터럴을 적지 마라.** 그 값은 main 의 `AUTO_START_TIMES[0]` 하나가
-   * 소유하고 실제로 움직였다(AG §2.7.2). 사본은 조용히 낡는다 — 화면이 거짓말을 한다.
+   * - `NONE` — 배지 없음(휴장일 · 아직 차례가 아님)
+   * - `DEFERRED` — 설계대로 지연 중, 끝나면 자동 기동(중립 안내 · 수동 기동 지시 금지)
+   * - `STARTED` — 오늘 이미 데몬이 떴다(자동·수동 무관, 배지 없음)
+   * - `NOT_STARTED` — 오늘 슬롯이 발화했으나 기동하지 못했다(경고 + `notStartedReason`)
+   * - `MISSED` — 슬롯 분이 끝났는데 발화도 지연도 기동도 없다 = 진짜 놓침(경고)
+   *
+   * ⛔ **주석에도 시각 리터럴을 적지 마라.** `triggerTime`·`deferDeadline` 은 main 의
+   * `AUTO_START_TIMES[0]`·`AUTO_START_DEFER_DEADLINE_MIN` 하나가 소유하고 실제로
+   * 움직였다(AG §2.7.2). 사본은 조용히 낡는다 — 화면이 거짓말을 한다.
    */
   autoStart: {
     triggerTime: string
-    triggerTimePassed: boolean
-    firedToday: boolean
-    staleToday: boolean
+    deferDeadline: string
+    phase: 'NONE' | 'DEFERRED' | 'STARTED' | 'NOT_STARTED' | 'MISSED'
+    notStartedReason: string | null
   }
   serverTime: string
   /** running:false일 때도 채워진다 — 자식이 즉시 죽었을 때 원인을 보여줘야 한다. */

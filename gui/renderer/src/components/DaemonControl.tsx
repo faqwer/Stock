@@ -389,12 +389,26 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
       {status.startBlocked && <p className={styles.alert}>{status.startBlocked.detail}</p>}
       {actionError && <p className={styles.alert}>{actionError}</p>}
 
-      {/* ── 자동 START 놓침 배지 (WORK-2026-08-18 U-2) ──
-          자동 START 트리거는 소급 실행되지 않는다. 늦게 켠 사용자가 "자동으로 켜졌겠지" 라고
-          오해하지 않게 배지로 알린다 — 브리핑 staleToday 와 같은 패턴이다.
-          ⛔ **시각을 리터럴로 적지 마라 — 주석에도.** 원천은 main 의 `AUTO_START_TIMES[0]` 하나이고
-          그 값은 실제로 움직였다(AG §2.7.2) — 배지가 렌더링하는 `triggerTime` 이 그 값이다. */}
-      {status.autoStart.staleToday && !status.running && (
+      {/* ── 자동 START 상태 배지 (WORK-2026-08-18 U-2 · WORK-2026-09-23 AP) ──
+          `phase` 는 main(`buildAutoStart`)이 판정한다 — 렌더러는 그리기만 한다(§2 순서가
+          규칙의 일부다). `NONE`·`STARTED` 는 배지 없음.
+          ⛔ **시각을 리터럴로 적지 마라 — 주석에도.** `triggerTime`·`deferDeadline` 은 main 의
+          `AUTO_START_TIMES[0]`·`AUTO_START_DEFER_DEADLINE_MIN` 하나가 소유한다. */}
+      {!status.running && status.autoStart.phase === 'DEFERRED' && (
+        <span className={`${styles.badge} ${styles.badgeIdle} ${styles.staleBadge}`}>
+          <span aria-hidden="true">●</span> 데몬 자동 START 대기 중 — 장전 브리핑·계획 편성이
+          끝나면 자동으로 기동합니다(상한 {status.autoStart.deferDeadline}). 수동 기동이
+          필요하지 않습니다.
+        </span>
+      )}
+      {!status.running && status.autoStart.phase === 'NOT_STARTED' && (
+        <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
+          <span aria-hidden="true">▲</span> 오늘 데몬 자동 START({status.autoStart.triggerTime})가
+          기동하지 못했습니다 — {status.autoStart.notStartedReason}. 지금 손절 감시가 돌지
+          않습니다. 수동 START 가 필요합니다.
+        </span>
+      )}
+      {!status.running && status.autoStart.phase === 'MISSED' && (
         <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
           <span aria-hidden="true">▲</span> 오늘 데몬 자동 START({status.autoStart.triggerTime})를
           놓쳤습니다 — 소급 실행되지 않습니다. 수동으로 기동하세요.

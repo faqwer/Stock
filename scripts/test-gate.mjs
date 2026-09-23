@@ -1876,6 +1876,159 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       rmSync(dataRoot, { recursive: true, force: true })
     }
   })
+
+  // -------------------------------------------------------------------------
+  // 후보 AP — 자동 START 배지 상태는 main 이 판정하고 지연을 놓침으로 읽지 않는다 (G-AP1)
+  //
+  // 잠그는 것: `buildAutoStart` 의 5상태 · 판정 순서 · "오늘" = 키의 날짜 접두 · 놓침은 엄격 `>`.
+  // 상태는 **`tickAutoStart` 실경로**로 만든다(⛔ test-only setter 금지 · 스펙 R1-3).
+  // 값 단언(ⓐ~ⓕ)과 소스 grep(ⓖ)을 함께 둔다 — 렌더러 몫(ⓗ)은 렌더러 변경과 함께 들어온다.
+  // -------------------------------------------------------------------------
+  const apRoot = (tag) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), `ap1-${tag}-`))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeGateEnv(dataRoot)
+    return { repo: process.cwd(), data: dataRoot }
+  }
+  const apPhase = (iso) => daemonControl.buildAutoStart(cal, new Date(iso))
+  const apRun = async (tag, fn) => {
+    const roots = apRoot(tag)
+    const calls = []
+    daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      await fn(roots, calls)
+    } finally {
+      daemonControl._resetAutoStartFiredForTest()
+      daemonControl._setTelegramNotifierForTest(null)
+      rmSync(roots.data, { recursive: true, force: true })
+    }
+  }
+
+  await check('G-AP1 ⓐ 9/23 재현 — 편성 지연 중 09:06:56 은 DEFERRED (놓침 아님) · 상한은 상수에서', async () => {
+    assert.equal(typeof daemonControl.buildAutoStart, 'function', 'buildAutoStart 가 export 되지 않았다')
+    await apRun('deferred', async (roots) => {
+      writeBuildPlanLock(roots.data, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
+      const r = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(r, 'deferred', `전제: 지연이어야 한다 (실제: ${r})`)
+      const s = apPhase('2026-08-07T09:06:56+09:00')
+      assert.equal(s.phase, 'DEFERRED', `지연 중을 ${s.phase} 로 읽었다 — 화면이 헛된 수동 START 를 지시한다`)
+      assert.equal(s.deferDeadline, '09:20', `deferDeadline=${s.deferDeadline}`)
+      assert.equal(s.triggerTime, '09:05', `triggerTime=${s.triggerTime}`)
+      assert.equal(s.notStartedReason, null, 'DEFERRED 에 사유가 실렸다')
+      for (const k of ['staleToday', 'firedToday', 'triggerTimePassed'])
+        assert.equal(k in s, false, `삭제된 필드 ${k} 가 남아 있다 — 같은 뜻의 필드가 두 벌이다`)
+    })
+  })
+
+  await check('G-AP1 ⓑ 진짜 놓침 경계 — 트리거 분 안은 NONE · 분이 끝나야 MISSED (엄격 >)', async () => {
+    await apRun('missed', async () => {
+      assert.equal(apPhase('2026-08-07T09:04:59+09:00').phase, 'NONE')
+      assert.equal(apPhase('2026-08-07T09:05:30+09:00').phase, 'NONE',
+        '트리거 분 안(폴링 대기)을 놓침으로 읽었다 — 09:05:00~첫 폴링 사이 거짓 배지')
+      const s = apPhase('2026-08-07T09:06:00+09:00')
+      assert.equal(s.phase, 'MISSED', `발화·지연·기동 없이 분이 지났는데 ${s.phase}`)
+      assert.equal(s.notStartedReason, null)
+    })
+  })
+
+  await check('G-AP1 ⓒⓕ 날짜를 넘긴 발화 키는 오늘을 가리지 않는다 · busy 는 STARTED · 휴장일 NONE', async () => {
+    await apRun('stale-key', async (roots) => {
+      // 어제(08-06) 이미 떠 있던 데몬 → busy 로 어제 키가 남는다(GUI 상주 시나리오).
+      writeFileSync(join(roots.data, 'state', 'daemon.pid'), String(process.pid))
+      const r = await withNoSpawn(() => atFixedTime('2026-08-06T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(r, 'busy', `전제: busy 여야 한다 (실제: ${r})`)
+      assert.equal(apPhase('2026-08-06T09:06:00+09:00').phase, 'STARTED', '오늘 busy 발화는 STARTED 다 (ⓕ)')
+      const s = apPhase('2026-08-07T09:06:00+09:00')
+      assert.equal(s.phase, 'MISSED', `어제 키가 오늘의 놓침을 가렸다 (실제: ${s.phase}) — 거짓 음성`)
+      assert.equal(apPhase('2026-08-08T10:00:00+09:00').phase, 'NONE', '토요일은 NONE 이다 (ⓕ)')
+    })
+  })
+
+  await check('G-AP1 ⓓ 지연 상한 도달은 NOT_STARTED — 사유는 지연 사유 라벨', async () => {
+    await apRun('deadline', async (roots) => {
+      writeBuildPlanLock(roots.data, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'deferred')
+      writeBuildPlanLock(roots.data, new Date(Date.parse('2026-08-07T09:19:00+09:00')))
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T09:20:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'blocked')
+      const s = apPhase('2026-08-07T09:20:20+09:00')
+      assert.equal(s.phase, 'NOT_STARTED', `기동하지 못한 날 화면이 ${s.phase} 로 침묵한다`)
+      assert.equal(s.notStartedReason, '계획 편성 실행 중', `사유=${s.notStartedReason}`)
+      assert.equal(apPhase('2026-08-10T09:20:20+09:00').phase, 'MISSED', '어제의 NOT_STARTED 가 다음 거래일로 번졌다')
+    })
+  })
+
+  await check('G-AP1 ⓔ 게이트 차단은 NOT_STARTED — 사유는 짧은 라벨(상세·pid 없음)', async () => {
+    await apRun('gate', async (roots) => {
+      writeFileSync(join(roots.data, 'state', 'rollover.pid'), String(process.pid))
+      const r = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(r, 'blocked', `전제: 차단이어야 한다 (실제: ${r})`)
+      const s = apPhase('2026-08-07T09:05:30+09:00')
+      assert.equal(s.phase, 'NOT_STARTED', `게이트 차단을 ${s.phase} 로 읽었다`)
+      assert.equal(s.notStartedReason, '재배치 실행 중', `사유=${s.notStartedReason}`)
+    })
+  })
+
+  check('G-AP1 ⓖ buildAutoStart 는 시각을 원천 상수에서 파생한다 (리터럴 0건 · 상한 선언 형태 유지)', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+    const start = src.indexOf('export function buildAutoStart(')
+    assert.ok(start >= 0, 'buildAutoStart 선언을 찾지 못했다')
+    const endMatch = /\r?\n\}\r?\n/.exec(src.slice(start))
+    assert.ok(endMatch, 'buildAutoStart 본문 끝을 찾지 못했다 — 경계 구분자 -1 은 실패다')
+    const body = src.slice(start, start + endMatch.index)
+    const count = (re) => (body.match(re) ?? []).length
+    assert.equal(count(/hhmmOfMinutes\(AUTO_START_DEFER_DEADLINE_MIN\)/g), 1, 'deferDeadline 이 상수에서 파생되지 않는다')
+    assert.ok(count(/AUTO_START_TIMES\[0\]/g) >= 1, 'triggerTime·놓침 판정이 AUTO_START_TIMES 를 읽지 않는다')
+    assert.equal(count(/'0?9:\d\d'/g), 0, 'buildAutoStart 에 아침 시각 리터럴이 있다 (AG 조항)')
+    assert.equal(count(/autoStartFired\s*===\s*null/g), 0, '"오늘" 판정을 null 비교로 되돌렸다 (§1.1-3ⓐ)')
+    assert.equal((src.match(/AUTO_START_DEFER_DEADLINE_MIN\s*=\s*9\s*\*\s*60\s*\+\s*20/g) ?? []).length, 1,
+      '상한 선언 형태(9 * 60 + 20)가 바뀌었다 — G-AN1 ⓐ 가 그 모양으로 판독한다')
+  })
+
+  check('G-AP1 ⓗ 렌더러는 5상태를 그대로 그린다 · 지연 문구에 수동 기동 지시 0건', () => {
+    const hookPath = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'hooks', 'useDaemon.ts')
+    const tsxPath = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'DaemonControl.tsx')
+    const hookSrc = readFileSync(hookPath, 'utf8')
+    const tsxSrc = readFileSync(tsxPath, 'utf8')
+
+    // 1. useDaemon.ts 의 `autoStart:` 타입 블록 안에 삭제된 필드가 남아 있지 않다.
+    const blockStart = hookSrc.indexOf('autoStart:')
+    assert.ok(blockStart >= 0, 'useDaemon.ts 에서 autoStart: 타입 선언을 찾지 못했다')
+    const blockEndMatch = /\r?\n\s*\}/.exec(hookSrc.slice(blockStart))
+    assert.ok(blockEndMatch, 'autoStart 타입 블록의 끝(줄바꿈+})을 찾지 못했다 — 경계 구분자 -1 은 실패다')
+    const autoStartBlock = hookSrc.slice(blockStart, blockStart + blockEndMatch.index)
+    assert.equal((autoStartBlock.match(/staleToday/g) ?? []).length, 0,
+      'autoStart 타입 블록에 삭제된 staleToday 가 남아 있다')
+    assert.equal((hookSrc.match(/autoStart\.staleToday/g) ?? []).length, 0,
+      'useDaemon.ts 에 autoStart.staleToday 참조가 남아 있다')
+    assert.equal((tsxSrc.match(/autoStart\.staleToday/g) ?? []).length, 0,
+      'DaemonControl.tsx 에 autoStart.staleToday 참조가 남아 있다')
+
+    // 2. 3상태 문자열이 렌더러 어딘가(타입 선언 또는 분기 비교)에 등장한다.
+    const combined = hookSrc + '\n' + tsxSrc
+    for (const phase of ['MISSED', 'DEFERRED', 'NOT_STARTED']) {
+      assert.ok(combined.includes(`'${phase}'`), `phase 값 '${phase}' 가 렌더러에서 사라졌다`)
+    }
+
+    // 3. deferDeadline 이 실제로 렌더링된다.
+    assert.ok(tsxSrc.includes('{status.autoStart.deferDeadline}'),
+      'DEFERRED 배지가 deferDeadline 을 렌더링하지 않는다')
+
+    // 4. 아침 시각 리터럴 0건 (기존 08:50 금지 grep 과 같은 축).
+    assert.equal((hookSrc.match(/\b0?9:\d\d\b/g) ?? []).length, 0, 'useDaemon.ts 에 아침 시각 리터럴이 있다')
+    assert.equal((tsxSrc.match(/\b0?9:\d\d\b/g) ?? []).length, 0, 'DaemonControl.tsx 에 아침 시각 리터럴이 있다')
+
+    // 5. 'DEFERRED' 분기 ~ 다음 phase === 사이에 "수동으로 기동" 문구가 없다.
+    const deferredCondIdx = tsxSrc.indexOf("phase === 'DEFERRED'")
+    assert.ok(deferredCondIdx >= 0, "DaemonControl.tsx 에 phase === 'DEFERRED' 분기가 없다")
+    const nextPhaseIdx = tsxSrc.indexOf('phase ===', deferredCondIdx + 1)
+    assert.ok(nextPhaseIdx > deferredCondIdx, "DEFERRED 다음 phase === 분기를 찾지 못했다 — 경계 구분자 -1 은 실패다")
+    const deferredSection = tsxSrc.slice(deferredCondIdx, nextPhaseIdx)
+    assert.equal(deferredSection.includes('수동으로 기동'), false,
+      'DEFERRED 문구가 수동 기동을 지시한다 — 이 후보의 불변식 위반')
+    assert.equal(/수동\s*START/.test(deferredSection), false,
+      'DEFERRED 문구가 수동 START 를 지시한다 — 이 후보의 불변식 위반')
+  })
 }
 
 // ---------------------------------------------------------------------------

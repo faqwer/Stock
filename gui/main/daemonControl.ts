@@ -69,8 +69,8 @@ let lastExit: { code: number | null; signal: string | null; at: string } | null 
 /** spawn 진행 중 플래그. 연타로 자식이 둘 생기는 것을 막는다(409는 최종 방어선이다). */
 let starting = false
 /**
- * 마지막으로 이 GUI 가 데몬을 성공 spawn 한 KST 날짜(YYYY-MM-DD). 자동 트리거의
- * `staleToday` 배지가 "오늘 이미 수동 START 했나"를 가르는 근거다. `child` 가 이후
+ * 마지막으로 이 GUI 가 데몬을 성공 spawn 한 KST 날짜(YYYY-MM-DD). 자동 START 배지
+ * (`buildAutoStart` 의 `STARTED`)가 "오늘 이미 수동 START 했나"를 가르는 근거다. `child` 가 이후
  * 종료돼도 지운다면 배지가 되살아나 잘못된 안내가 뜬다.
  */
 let lastGuiStartedDate: string | null = null
@@ -145,6 +145,13 @@ const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60 + 20
  * 건드리지 않고(09:05 가 지나면 다시 발화하지 않는다) 재시도만 이 변수로 잇는다.
  */
 let autoStartDeferredKey: string | null = null
+/**
+ * 오늘 슬롯이 발화했으나 **기동하지 못한** 결과(후보 AP R1-1) — 상한 도달·게이트 차단·spawn 실패.
+ * 셋 다 `autoStartFired = key` 인 채로 끝나 발화 기록만으로는 `busy` 와 구별되지 않는다 —
+ * 그래서 기동 못 한 날 화면이 침묵했다. `label` 은 짧은 사유만 싣는다(⛔ `result.error`·
+ * `blocked.detail` 금지 — 상세·pid·경로는 텔레그램과 `startBlocked` 배너가 소유한다).
+ */
+let autoStartOutcome: { key: string; label: string } | null = null
 /** 알림 발송 훅(주입) — 테스트만 채운다. 프로덕션은 null 이고 아래가 실제 CLI 를 spawn 한다. */
 let notifyTelegramScript: ((message: string) => Promise<void>) | null = null
 
@@ -357,32 +364,45 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
 // 상태 조립 (§B-3, §B-4)
 // ---------------------------------------------------------------------------
 
-/**
- * 오늘 자동 트리거가 지났는가(브리핑의 `timePassed` 와 같은 판정).
- * KST 기준, 거래일에만 의미가 있다.
- */
-function autoStartTimePassed(cal: CalendarApi, now: Date): boolean {
-  const [h, m] = AUTO_START_TIMES[0].split(':').map(Number)
-  const { hh, mm } = cal.kstParts(now)
-  return hh * 60 + mm >= h * 60 + m
-}
+/** 자동 START 배지 상태 (후보 AP §2). 판정 소유자는 main 하나다 — 렌더러는 그리기만 한다. */
+export type AutoStartPhase = 'NONE' | 'DEFERRED' | 'STARTED' | 'NOT_STARTED' | 'MISSED'
 
 /**
  * 자동 START 상태 요약 — U-2(놓친 트리거 표시)의 근거. 렌더러가 배지를 낸다.
  *
- * `staleToday` 는 브리핑과 같은 패턴이다: 거래일 · 트리거 시각 통과 · 아직 미발화 ·
- * GUI 가 기동한 데몬이 오늘 없다. 소급 기동은 하지 않는다 — 사용자가 수동 START 를
- * 누르라는 신호일 뿐이다.
+ * **판정 순서가 규칙의 일부다** (스펙 AP §2 표 순서 1~7). 앞 술어가 참이면 뒤는 보지 않는다.
+ * - 지연(2)이 기동(3)보다 앞: 지연 중에는 `startDaemon` 이 아직 불리지 않았다(방어적 순서).
+ * - 기동(3)이 기동 못 함(4)보다 앞: 자동이 실패한 뒤 사용자가 수동으로 띄웠다면 그날의
+ *   경고 목적은 달성됐다(`lastGuiStartedDate` 계약 승계).
+ * - 놓침(6)은 트리거 분이 **완전히 지난 뒤**(엄격 `>`)다 — 트리거 분 안에서는 `dueTrigger` 가
+ *   아직 발화할 수 있다(폴링 20초). `>=` 면 09:05:00~첫 폴링 사이에 거짓 배지가 뜬다.
+ *
+ * "오늘" 은 전부 **키의 날짜 접두**로 잰다. ⛔ `autoStartFired === null` 로 재지 마라 —
+ * GUI 상주 중 어제 키가 남아 있으면 오늘 놓쳐도 배지가 안 뜬다(거짓 음성 · §1.1-3ⓐ).
+ *
+ * 순수 판정이다(모듈 변수를 읽기만 한다) — 게이트가 시각을 주입해 부른다.
  */
-function buildAutoStart(cal: CalendarApi, now: Date, guiStartedToday: boolean) {
-  const trading = cal.isTradingDay(now)
-  const passed = trading && autoStartTimePassed(cal, now)
-  return {
+export function buildAutoStart(cal: CalendarApi, now: Date) {
+  const { hh, mm, isoDate } = cal.kstParts(now)
+  const isToday = (key: string | null) => key?.startsWith(isoDate) === true
+  const base = {
     triggerTime: AUTO_START_TIMES[0],
-    triggerTimePassed: passed,
-    firedToday: autoStartFired?.startsWith(cal.kstParts(now).isoDate) === true,
-    staleToday: trading && passed && autoStartFired === null && !guiStartedToday,
+    deferDeadline: hhmmOfMinutes(AUTO_START_DEFER_DEADLINE_MIN),
   }
+  const result = (phase: AutoStartPhase, notStartedReason: string | null = null) => ({
+    ...base,
+    phase,
+    notStartedReason,
+  })
+
+  if (!cal.isTradingDay(now)) return result('NONE')
+  if (isToday(autoStartDeferredKey)) return result('DEFERRED')
+  if (lastGuiStartedDate === isoDate) return result('STARTED')
+  if (autoStartOutcome && isToday(autoStartOutcome.key)) return result('NOT_STARTED', autoStartOutcome.label)
+  if (isToday(autoStartFired)) return result('STARTED') // busy — 이미 떠 있던 데몬이 있었다
+  const [th, tm] = AUTO_START_TIMES[0].split(':').map(Number)
+  if (hh * 60 + mm > th * 60 + tm) return result('MISSED')
+  return result('NONE')
 }
 
 function buildStatus(roots: Roots, summarizePositions: SummarizeFn, cal: CalendarApi) {
@@ -458,7 +478,7 @@ function buildStatus(roots: Roots, summarizePositions: SummarizeFn, cal: Calenda
     positionsSource: posDryRun ? 'dryrun' : 'real',
     todayHeartbeat,
     // 자동 START 상태(S1 · U-2). 렌더러가 "오늘 트리거를 놓쳤다" 배지를 이 필드로 판단한다.
-    autoStart: buildAutoStart(cal, new Date(), lastGuiStartedDate === kstDate()),
+    autoStart: buildAutoStart(cal, new Date()),
     serverTime: new Date().toISOString(),
     // 가동 중일 때로 한정하지 않는다 — **자식이 즉시 죽었을 때가 바로 원인을 봐야 할
     // 때다.** logFilePath는 이 앱이 spawn했을 때만 설정되므로, CLI로 띄운 데몬의
@@ -865,6 +885,8 @@ export function _setTelegramNotifierForTest(fn: ((message: string) => Promise<vo
 export function _resetAutoStartFiredForTest(): void {
   autoStartFired = null
   autoStartDeferredKey = null
+  autoStartOutcome = null
+  lastGuiStartedDate = null
 }
 
 // ---------------------------------------------------------------------------
@@ -985,6 +1007,7 @@ export async function tickAutoStart(
   if (daemonRunning(roots.data)) {
     console.log(`[gui] 데몬 자동 START ${key} 스킵 — 이미 가동 중`)
     autoStartDeferredKey = null
+    autoStartOutcome = null
     return 'busy'
   }
 
@@ -1018,6 +1041,7 @@ export async function tickAutoStart(
       return 'deferred'
     }
     autoStartDeferredKey = null // 상한 도달 — 여기서 확정하고 아래 알림 1건으로 끝낸다
+    autoStartOutcome = { key, label: deferReason }
     const deadline = hhmmOfMinutes(AUTO_START_DEFER_DEADLINE_MIN)
     console.log(`[gui] 데몬 자동 START ${key} 지연 상한(${deadline}) 도달 — ${deferReason}`)
     // ⛔ **이 분기는 "기다리라" 가 아니라 "기동하지 않는다" 다.** 문구가 기동을 약속하면
@@ -1043,6 +1067,7 @@ export async function tickAutoStart(
 
   if (blocked) {
     autoStartDeferredKey = null
+    autoStartOutcome = { key, label: blocked.reason }
     console.log(`[gui] 데몬 자동 START ${key} 게이트 차단 — ${blocked.reason}`)
     await sendAutoStartNotification(
       roots,
@@ -1058,6 +1083,7 @@ export async function tickAutoStart(
   // U-1: 항상 실거래(--dry-run 없음). 스펙 결정 · state 파일 분기 방지.
   const result = startDaemon(roots, false)
   if ('error' in result) {
+    autoStartOutcome = { key, label: '기동 실패' } // ⛔ result.error 금지 — 경로·pid 가 섞인다
     console.log(`[gui] 데몬 자동 START ${key} spawn 실패 — ${result.error}`)
     await sendAutoStartNotification(
       roots,
@@ -1067,6 +1093,7 @@ export async function tickAutoStart(
     )
     return 'failed'
   }
+  autoStartOutcome = null
 
   // 성공. 모드·계획 유무를 알림에 담는다(스펙 §③-2). .env 를 다시 읽어 실제 모드를 확인한다
   // — `checkStartBlocked` 를 통과한 시점에서는 paper 뿐이지만, 미래 live 가 열리면 문구가
