@@ -17,6 +17,7 @@ import { registerRollover } from './rollover'
 import { registerSettings } from './settings'
 import { registerStrategies } from './strategies'
 import { loadMaskTargets } from './childProc'
+import { pruneLogs } from './logSink'
 
 // 렌더러 빌드 산출물. 개발 실행(gui/)과 패키징(asar) 모두 이 상대 위치가 유지된다.
 const RENDERER_HTML = join(__dirname, '..', '..', 'renderer', 'dist', 'index.html')
@@ -86,6 +87,13 @@ app.whenReady().then(async () => {
   // **어떤 자식도 spawn하기 전에** 마스킹 대상을 채운다. 자식 출력은 전부 같은 scrub을
   // 지나므로, 등록 순서에 기대지 않고 여기서 한 번 명시적으로 부른다.
   loadMaskTargets(dataRoot)
+  // 30일 지난 날짜 로그를 기동 시 1회 지운다(후보 AQ 규칙 6). 실패해도 기동은 계속한다.
+  // ⛔ 주기 타이머·배치 경로로 옮기지 마라 — 35분 배치 도중에 도는 삭제는 만들 이유가 없다.
+  try {
+    pruneLogs(dataRoot)
+  } catch (e) {
+    console.error('[gui] 로그 보존 정리 실패:', e instanceof Error ? e.message : e)
+  }
   // 창보다 먼저 등록한다. 렌더러의 첫 폴링이 없는 채널을 때리면 invoke가 reject된다.
   // 두 루트는 여기서 한 번 결정해 넘긴다 — 아래 모듈들이 경로를 다시 계산하지 않는다.
   await registerDaemonControl(roots)

@@ -46,6 +46,8 @@ node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트�
 node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
 node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확인용 더미(드라이런만) — 정리 SQL은 STATUS.md
 
+# 로그는 <STOCK_ROOT>/logs/ — daemon-<KST날짜>.log · GUI 배치 premarket|settle-day|core-monthly|rollover-<KST날짜>.log(마스킹 · 같은 날 재실행은 뒤에 붙는다 · 후보 AQ) · 날짜 붙은 로그는 GUI 기동 시 30일 넘은 것을 지운다 · telegram.log 는 누적
+
 # 릴리스 보완 — **로컬 SSOT 키 집합을 바꾼 배포 직후** 1회 (스펙 Z-2 잔여 위험 2)
 #   state/strategies.json · state/settings.json 의 키가 늘어난 배포를 '장후 정산 이후 ·
 #   다음 아침 브리핑 이전' 에 하면 그 하루는 창이 열린다 — 브리핑의 apply-plan §8.2 FK 가

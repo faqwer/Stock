@@ -1,8 +1,8 @@
-import { createWriteStream, mkdirSync } from 'node:fs'
+import { createWriteStream, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 /**
- * `<STOCK_ROOT>/logs/` 의 경로·날짜·기록 싱크를 소유한다(후보 AQ).
+ * `<STOCK_ROOT>/logs/` 의 경로·날짜·기록 싱크·보존 정리를 소유한다(후보 AQ).
  *
  * **왜 별도 파일인가.** `kstDate` 가 `daemonControl.ts` 안에 있으면 `childProc.ts` 가 그것을
  * 쓰려고 import 하는 순간 순환(daemonControl → childProc → daemonControl)이 되고, 복사하면
@@ -135,5 +135,52 @@ export function createLogSink(
       dead = true
       ws.end()
     },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 보존 정리 (규칙 6)
+// ---------------------------------------------------------------------------
+
+/** 보존 일수. 리터럴의 소유자는 여기 하나다. */
+export const LOG_RETENTION_DAYS = 30
+
+/** 날짜가 이름에 박힌 로그만 대상이다 — `telegram.log`(누적)·`monthly-track/`(디렉터리)는 여기 안 맞는다. */
+const DATED_LOG = /^[a-z][a-z0-9-]*-(\d{4})-(\d{2})-(\d{2})\.log$/
+
+/**
+ * `logs/` 최상위의 `<이름>-YYYY-MM-DD.log` 중 KST 오늘 − `days` 일보다 과거인 것만 지운다.
+ *
+ * **판정은 이름으로만 한다** — `mtime` 은 백업·복사가 바꾼다. 날짜가 달력에 없는 이름은 건너뛴다.
+ * ⛔ 정규식을 넓히거나 재귀 삭제로 바꾸지 마라 — 발송 이력·월간 트랙 원장이 같은 디렉터리에 있다.
+ */
+export function pruneLogs(
+  dataRoot: string,
+  { days = LOG_RETENTION_DAYS, now = new Date() }: { days?: number; now?: Date } = {},
+): void {
+  const dir = logDir(dataRoot)
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return // logs/ 가 아직 없다 — 지울 것이 없다.
+  }
+  const cutoff = new Date(Date.parse(`${kstDate(now)}T00:00:00Z`) - days * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  for (const ent of entries) {
+    if (!ent.isFile()) continue
+    const m = DATED_LOG.exec(ent.name)
+    if (!m) continue
+    const ymd = `${m[1]}-${m[2]}-${m[3]}`
+    const t = Date.parse(`${ymd}T00:00:00Z`)
+    // 왕복 일치 — 2026-13-45·2026-02-30 같은 이름은 무엇이 들어 있는지 모르니 건드리지 않는다.
+    if (!Number.isFinite(t) || new Date(t).toISOString().slice(0, 10) !== ymd) continue
+    if (ymd >= cutoff) continue
+    try {
+      unlinkSync(resolve(dir, ent.name))
+    } catch (e) {
+      console.error(`[gui] 로그 정리 실패(${ent.name}):`, e instanceof Error ? e.message : e)
+    }
   }
 }

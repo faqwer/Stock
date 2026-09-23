@@ -13852,4 +13852,69 @@ console.log('\n후보 AQ — 배치 로그 보관 (G-AQ1)')
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 AQ — 로그 보존 정리가 대상만 지운다 (G-AQ2)
+//
+// 같은 디렉터리에 **지우면 안 되는 것**이 있다 — `telegram.log`(발송 이력 누적) ·
+// `monthly-track/`(월간 트랙 원장). 픽스처 전수로 잰다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AQ — 로그 보존 정리 (G-AQ2)')
+{
+  const aq2Dir = join(REPO_ROOT_PATH, 'gui', 'main')
+  check('G-AQ2 ⓐ 보존 일수 리터럴은 logSink.ts 한 곳', () => {
+    assert.equal((readFileSync(join(aq2Dir, 'logSink.ts'), 'utf8').match(/LOG_RETENTION_DAYS\s*=\s*30/g) ?? []).length, 1)
+    for (const f of readdirSync(aq2Dir).filter((x) => x.endsWith('.ts') && x !== 'logSink.ts')) {
+      assert.equal(/LOG_RETENTION_DAYS\s*=/.test(readFileSync(join(aq2Dir, f), 'utf8')), false, `${f} 에 보존 일수 사본이 있다`)
+    }
+  })
+
+  const aq2SinkJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'logSink.js')
+  check('G-AQ2 ⓑ ★ pruneLogs 는 이름 규약 + 최상위 파일 + 30일 초과만 지운다', () => {
+    assert.ok(existsSync(aq2SinkJs), `${aq2SinkJs} 없음 (npm --prefix gui run build:main)`)
+    const { pruneLogs } = createRequire(import.meta.url)(aq2SinkJs)
+    const now = new Date('2026-09-23T03:00:00Z') // KST 2026-09-23 12:00
+    const ago = (n) => new Date(Date.parse('2026-09-23T00:00:00Z') - n * 86_400_000).toISOString().slice(0, 10)
+    const root = mkdtempSync(join(tmpdir(), 'aq2-'))
+    try {
+      const logs = join(root, 'logs')
+      mkdirSync(join(logs, 'monthly-track'), { recursive: true })
+      // ⑨ 이름은 규약에 맞지만 **디렉터리**다 — 최상위 파일 조건·재귀 삭제 금지를 잰다.
+      mkdirSync(join(logs, 'archive-2020-01-01.log'), { recursive: true })
+      const keep = [
+        `daemon-${ago(0)}.log`, // ① 오늘
+        `premarket-${ago(29)}.log`, // ② 29일 전
+        'telegram.log', // ⑤ 날짜 없는 누적
+        join('monthly-track', '2026-09.json'), // ⑥ 디렉터리 안
+        'daemon-2026-13-45.log', // ⑦ 불가능한 날짜
+        'daemon-2025-02-30.log', // ⑦' 불가능한 **과거** 날짜 — 왕복 검사를 빼면 이것이 지워진다
+        '메모.txt', // ⑧
+        join('archive-2020-01-01.log', 'inner.txt'), // ⑨ 디렉터리 안
+      ]
+      const gone = [`premarket-${ago(31)}.log`, `daemon-${ago(400)}.log`] // ③ ④
+      // mtime 은 **전부 400일 전**으로 심는다 — 이름이 아니라 mtime 으로 판정하는 회귀가 오면
+      // 지우면 안 되는 파일(①②⑤…)이 사라져 빨개진다(방금 만든 파일이면 그 회귀가 초록이다).
+      const old = new Date(Date.parse('2026-09-23T00:00:00Z') - 400 * 86_400_000)
+      for (const f of [...keep, ...gone]) {
+        writeFileSync(join(logs, f), 'x')
+        utimesSync(join(logs, f), old, old)
+      }
+      pruneLogs(root, { now })
+      for (const f of keep) assert.ok(existsSync(join(logs, f)), `${f} 가 지워졌다 — 지우면 안 되는 파일이다`)
+      for (const f of gone) assert.equal(existsSync(join(logs, f)), false, `${f} 가 남았다 — 30일 초과인데 안 지웠다`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-AQ2 ⓒ pruneLogs 는 index.ts 기동 경로 try 안에서만 불린다', () => {
+    const idx = readFileSync(join(aq2Dir, 'index.ts'), 'utf8')
+    assert.equal((idx.match(/pruneLogs\(/g) ?? []).length, 1, 'index.ts 의 pruneLogs( 호출이 1건이 아니다')
+    assert.match(idx, /try\s*\{\s*pruneLogs\(/, 'pruneLogs 가 try 블록 안에 있지 않다')
+    for (const f of readdirSync(aq2Dir).filter((x) => x.endsWith('.ts') && x !== 'index.ts')) {
+      const n = (readFileSync(join(aq2Dir, f), 'utf8').match(/(?<!function )\bpruneLogs\(/g) ?? []).length
+      assert.equal(n, 0, `${f} 가 pruneLogs 를 부른다 — 배치 경로 호출 금지`)
+    }
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
