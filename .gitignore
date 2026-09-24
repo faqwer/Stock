@@ -7,6 +7,10 @@ dist/
 **/dist/
 dist-ssr/
 build/
+# `gui/build/` 는 산출물이 아니라 NSIS 설치 스크립트 소스다(후보 AS-2 · installer.nsh) —
+# 위 `build/`(무접두 — 트리 전 깊이의 "build" 디렉터리를 먹는다) 의 예외로 되살린다.
+!gui/build/
+!gui/build/**
 # electron-builder 산출물 (NSIS 설치본 — 수백 MB)
 gui/release/
 

@@ -1,4 +1,7 @@
-import { app, ipcMain } from 'electron'
+import { existsSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { app, dialog, ipcMain } from 'electron'
 
 /**
  * PC 로그인 시 GUI 자동 실행 (후보 `AS-1` · 설정 화면 토글).
@@ -36,6 +39,15 @@ import { app, ipcMain } from 'electron'
  *   (`G-AS1` ⓚ 가 `AS-2` 에서 문자 단위 동일성을 잰다).
  */
 export const LOGIN_ITEM_NAME = 'com.stock.daemon-gui'
+
+/**
+ * 설치 화면 체크박스 요청을 담는 1회용 파일 이름(`AS-2`). 값 자체는 무관하고 **존재**가
+ * 요청이다 — `consumeInstallRequest` 가 기동 시 1회 소비한다(§3B 판정 2 · R11).
+ *
+ * ⛔ **`gui/build/installer.nsh` 의 같은 리터럴과 짝이다(쓰기·삭제 양쪽) — 한쪽만 고치지
+ *   마라**(`G-AS1` ⓚ).
+ */
+const INSTALL_REQUEST_FILENAME = 'login-item-request'
 
 export type LoginItemState = 'unsupported' | 'on' | 'off' | 'blocked' | 'unknown'
 
@@ -155,4 +167,49 @@ export function registerLoginItem(): void {
     if (!r.ok) return { error: r.error, code: 500 }
     return { ok: true, state: r.state }
   })
+}
+
+/** 소비 실패·적용 실패를 알리는 경고 대화상자(R11-5). **`await` 하지 않는다** — 기동
+ *  경로(창 생성)를 막지 않는다. */
+function showInstallRequestFailure(reason: string): void {
+  void dialog.showMessageBox({
+    type: 'warning',
+    title: 'Stock Daemon GUI',
+    message: '설치 때 선택한 "PC 시작 시 자동 실행" 을 켜지 못했습니다.',
+    detail: `${reason}\n\n⚙ 설정 › PC 시작 시 실행 에서 다시 켤 수 있습니다.`,
+    buttons: ['확인'],
+  })
+}
+
+/**
+ * 설치 화면 체크박스 요청을 소비한다(`AS-2` · R11). `index.ts` 의 `createWindow()` 직후
+ * 1회 호출한다. 개발 실행은 요청 파일을 보지도 지우지도 않는다(R11-1 — 사실 10: `userData`
+ * 를 공유해도 설치본의 요청을 훔치지 않는다).
+ *
+ * **먼저 지운다(idem).** 지우지 못한 채 적용하면 다음 기동마다 다시 켜져, 사용자가 설정
+ * 화면에서 끄기를 눌러도 다음 로그인에 되살아난다 — 요청 1건 = 적용 최대 1회(R11-3).
+ */
+export function consumeInstallRequest(): void {
+  if (!app.isPackaged) return
+  const file = join(app.getPath('userData'), INSTALL_REQUEST_FILENAME)
+  if (!existsSync(file)) return
+
+  try {
+    unlinkSync(file)
+  } catch (e) {
+    showInstallRequestFailure(e instanceof Error ? e.message : String(e))
+    return
+  }
+
+  let r: ApplyLoginItemResult
+  try {
+    r = applyLoginItem(true)
+  } catch (e) {
+    r = { ok: false, error: e instanceof Error ? e.message : String(e) }
+  }
+  if (!r.ok) {
+    showInstallRequestFailure(r.error)
+    return
+  }
+  console.log('[gui] 설치 시 선택한 "PC 시작 시 자동 실행" 요청을 적용했습니다.')
 }

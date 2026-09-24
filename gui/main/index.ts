@@ -21,7 +21,7 @@ import { registerPremarket } from './premarket'
 import { registerPostmarket } from './postmarket'
 import { registerRollover } from './rollover'
 import { registerSettings } from './settings'
-import { registerLoginItem } from './loginItem'
+import { consumeInstallRequest, registerLoginItem } from './loginItem'
 import { registerStrategies } from './strategies'
 import { loadMaskTargets } from './childProc'
 import { pruneLogs } from './logSink'
@@ -256,6 +256,9 @@ app.whenReady().then(async () => {
     console.error('[gui] 트레이 생성 실패 — X 는 종료로 동작합니다:', e instanceof Error ? e.message : e)
   }
   createWindow()
+  // 설치 화면 체크박스 요청 소비(후보 AS-2 · R11). 개발 실행은 registerLoginItem 과 같은
+  // isPackaged 가드로 무접촉(요청 파일을 보지도 지우지도 않는다).
+  consumeInstallRequest()
 }).catch((e: unknown) => {
   // 기동 중 예외를 삼키면 창도 없이 프로세스만 남는다. 사유를 남기고 종료한다.
   console.error('[gui] 기동 실패:', e)

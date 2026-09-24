@@ -48,5 +48,9 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  # PC 시작 시 실행 설치 화면 체크박스(후보 AS-2 · docs/WORK-2026-09-24-as-login-item.md §3B).
+  # 기본 경로(build/installer.nsh)라도 명시한다 — 암묵 탐색은 파일 하나 지우면 조용히
+  # 사라진다.
+  include: build/installer.nsh
 
 # 코드사이닝 없음(스펙 §7 · 비용 반려). 첫 실행 시 SmartScreen 경고는 감수한다.

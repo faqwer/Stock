@@ -14984,4 +14984,108 @@ if (existsSync(guiLoginItemJs)) {
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 AS-2 — 설치 화면 체크박스 · 제거 시 정리
+//   (docs/WORK-2026-09-24-as-login-item.md §3B · G-AS1 ⓗ~ⓛ)
+//
+// NSIS 파일은 arRegion(중괄호 매칭)을 쓸 수 없다 — `!macro NAME ... !macroend` ·
+// `Function NAME ... FunctionEnd` 는 중괄호가 아니라 짝이 되는 키워드로 닫힌다. 그래서
+// 전용 절단 함수 nsisRegion 을 쓴다(첫 매치 기준 · 못 찾으면 즉시 실패).
+// ⚠️ installer.nsh 도 .gitattributes 상 text=auto 라 CRLF 가능 — 줄바꿈 구분자로 자르지
+// 않는다(G-AS1 ⓐ~ⓖ 규약과 동일).
+// ---------------------------------------------------------------------------
+console.log('\n후보 AS-2 — 설치 화면 체크박스 · 제거 시 정리는 요청 파일 1회용 · 업그레이드 무접촉 (G-AS1 ⓗ~ⓛ)')
+{
+  const nshPath = join(REPO_ROOT_PATH, 'gui', 'build', 'installer.nsh')
+  const nshSrc = readFileSync(nshPath, 'utf8')
+  const ebYamlSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'electron-builder.yml'), 'utf8')
+  const as2LoginSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'loginItem.ts'), 'utf8')
+  const as2IdxSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'index.ts'), 'utf8')
+
+  /** anchor 부터 그 뒤 첫 endMarker 까지 — `!macro/!macroend`·`Function/FunctionEnd` 처럼
+   *  중괄호가 아니라 짝 키워드로 닫히는 NSIS 블록 전용(G-AR1 의 arRegion 과 같은 규약 ·
+   *  못 찾으면 즉시 실패). */
+  function nsisRegion(code, anchor, endMarker) {
+    const start = code.indexOf(anchor)
+    assert.ok(start >= 0, `${anchor} 를 찾지 못했다`)
+    const end = code.indexOf(endMarker, start + anchor.length)
+    assert.ok(end >= 0, `${anchor} 뒤 '${endMarker}' 를 찾지 못했다`)
+    return code.slice(start, end + endMarker.length)
+  }
+
+  check('G-AS1 ⓗ 기본 해제 — StrCpy $AsLoginItem 0 · NSD_Uncheck 1건 · NSD_Check 0건 · oneClick:false · include 고정', () => {
+    assert.ok(arCount(nshSrc, /StrCpy\s+\$AsLoginItem\s+0/g) >= 1, "installer.nsh 에 'StrCpy $AsLoginItem 0' 이 없다 — 초기값이 꺼짐이 아니다")
+    assert.equal(arCount(nshSrc, /NSD_Uncheck/g), 1, 'NSD_Uncheck 호출이 정확히 1건이 아니다')
+    assert.equal(arCount(nshSrc, /NSD_Check\b/g), 0, "NSD_Check 가 있다 — 체크박스가 체크된 상태로 생성된다(기본 켜짐)")
+    assert.equal(arCount(ebYamlSrc, /oneClick:\s*false/g), 1, "electron-builder.yml 에 'oneClick: false' 가 정확히 1건이 아니다")
+    assert.equal(
+      arCount(ebYamlSrc, /include:\s*build\/installer\.nsh/g),
+      1,
+      "electron-builder.yml 에 'include: build/installer.nsh' 가 정확히 1건이 아니다",
+    )
+  })
+
+  check('G-AS1 ⓘ 설치기는 Run 에 안 쓴다 — WriteReg 전역 0건 · customInstall 구간에 $AsLoginItem 조건 · MUI_FINISHPAGE_SHOWREADME 0건', () => {
+    assert.equal(arCount(nshSrc, /WriteReg/g), 0, 'installer.nsh 전역에 WriteReg 가 있다 — 설치기가 Run 키에 직접 쓴다')
+    const installRegion = nsisRegion(nshSrc, '!macro customInstall', '!macroend')
+    assert.ok(arCount(installRegion, /\$AsLoginItem/g) >= 1, 'customInstall 구간에 $AsLoginItem 조건이 없다')
+    assert.equal(arCount(nshSrc, /MUI_FINISHPAGE_SHOWREADME/g), 0, 'MUI_FINISHPAGE_SHOWREADME 를 재활용했다 — 판정 1 이 기각한 방안(finish 앱 실행과 경합)')
+  })
+
+  check('G-AS1 ⓙ 업그레이드 무접촉 — customUnInstall 은 isUpdated 가드 뒤에 DeleteRegValue 2건 · AsLoginItemShow 는 isUpdated 1건', () => {
+    const unRegion = nsisRegion(nshSrc, '!macro customUnInstall', '!macroend')
+    const updIdx = unRegion.search(/isUpdated/)
+    assert.ok(updIdx >= 0, 'customUnInstall 구간에 isUpdated 가드가 없다')
+    const delIdx = unRegion.indexOf('DeleteRegValue')
+    assert.ok(delIdx >= 0, 'customUnInstall 구간에 DeleteRegValue 가 없다')
+    assert.ok(updIdx < delIdx, 'customUnInstall 의 isUpdated 가드가 DeleteRegValue 보다 뒤에 있다 — 업그레이드 제거에서도 지운다')
+    assert.equal(arCount(unRegion, /DeleteRegValue/g), 2, 'customUnInstall 구간의 DeleteRegValue 가 정확히 2건(Run · StartupApproved\\Run)이 아니다')
+    // 가드의 **극성**까지 잰다 — ${if} ${isUpdated} 로 뒤집으면 위치 단언은 초록인 채
+    // "업그레이드 때만 지운다" 로 역회귀한다(AS-2 리뷰 권고). 삭제 3건이 모두 가드 블록 안이어야 한다.
+    const guard = unRegion.match(/\$\{ifNot\}\s*\$\{isUpdated\}([\s\S]*?)\$\{endIf\}/)
+    assert.ok(guard, 'customUnInstall 에 ${ifNot} ${isUpdated} … ${endIf} 가드가 없다 — 극성이 뒤집혔거나 가드가 사라졌다')
+    assert.equal(arCount(guard[1], /DeleteRegValue/g), 2, 'DeleteRegValue 2건이 ${ifNot} ${isUpdated} 가드 블록 안에 있지 않다')
+    assert.ok(guard[1].includes('login-item-request'), '요청 파일 Delete 가 ${ifNot} ${isUpdated} 가드 블록 안에 있지 않다')
+
+    const showRegion = nsisRegion(nshSrc, 'Function AsLoginItemShow', 'FunctionEnd')
+    assert.equal(arCount(showRegion, /isUpdated/g), 1, 'AsLoginItemShow 구간의 isUpdated 가 정확히 1건이 아니다 — 업그레이드에서 페이지를 건너뛰지 않을 수 있다')
+  })
+
+  check('G-AS1 ⓚ 리터럴 2벌 동일 — DeleteRegValue 값 이름 2건 == LOGIN_ITEM_NAME · 요청 파일 이름이 installer.nsh·loginItem.ts 양쪽에 존재', () => {
+    const unRegion = nsisRegion(nshSrc, '!macro customUnInstall', '!macroend')
+    const names = [...unRegion.matchAll(/DeleteRegValue\s+HKCU\s+"[^"]+"\s+"([^"]+)"/g)].map((m) => m[1])
+    assert.equal(names.length, 2, 'customUnInstall 구간에서 DeleteRegValue 값 이름을 2건 추출하지 못했다(정규식이 실제 형태와 어긋났을 수 있다)')
+    for (const n of names) {
+      assert.equal(n, 'com.stock.daemon-gui', `DeleteRegValue 값 이름이 loginItem.ts::LOGIN_ITEM_NAME 과 다르다: '${n}'`)
+    }
+    assert.ok(nshSrc.includes('login-item-request'), "installer.nsh 에 'login-item-request' 가 없다")
+    assert.ok(as2LoginSrc.includes('login-item-request'), "loginItem.ts 에 'login-item-request' 가 없다")
+  })
+
+  check('G-AS1 ⓛ 소비 순서(idem) — isPackaged < unlinkSync < applyLoginItem( · await dialog 0건 · index.ts 배선 · applyLoginItem 호출자 정확히 2곳', () => {
+    const fn = arRegion(as2LoginSrc, 'export function consumeInstallRequest(): void ')
+    const packagedIdx = fn.search(/isPackaged/)
+    const unlinkIdx = fn.indexOf('unlinkSync')
+    const applyIdx = fn.indexOf('applyLoginItem(')
+    assert.ok(packagedIdx >= 0, 'consumeInstallRequest 구간에 isPackaged 가 없다')
+    assert.ok(unlinkIdx >= 0, 'consumeInstallRequest 구간에 unlinkSync 가 없다')
+    assert.ok(applyIdx >= 0, 'consumeInstallRequest 구간에 applyLoginItem( 호출이 없다')
+    assert.ok(packagedIdx < unlinkIdx, 'isPackaged 검사가 unlinkSync 보다 뒤에 있다 — 개발 실행이 요청 파일을 건드릴 수 있다')
+    assert.ok(unlinkIdx < applyIdx, 'unlinkSync 가 applyLoginItem( 호출보다 뒤에 있다 — 지우지 못한 채 적용하면 매 기동마다 되살아난다(idem 위반)')
+    assert.equal(arCount(fn, /await\s+dialog/g), 0, 'consumeInstallRequest 구간에 await dialog 가 있다 — 대화상자가 기동 경로(창 생성)를 막는다')
+    // 위치만으로는 "삭제 실패 → 그래도 적용" 회귀를 못 잡는다(AS-2 리뷰 권고) — unlinkSync 와
+    // applyLoginItem( 사이에 return 이 있어야 삭제 실패 시 등록하지 않는다.
+    assert.ok(/\breturn\b/.test(fn.slice(unlinkIdx, applyIdx)), 'unlinkSync 와 applyLoginItem( 사이에 return 이 없다 — 요청 파일을 지우지 못해도 등록해 매 기동마다 되살아난다')
+
+    assert.equal(arCount(as2IdxSrc, /consumeInstallRequest\(/g), 1, 'index.ts 의 consumeInstallRequest( 호출이 정확히 1건이 아니다')
+    const createWinIdx = as2IdxSrc.indexOf('createWindow()')
+    const consumeIdx = as2IdxSrc.indexOf('consumeInstallRequest(')
+    assert.ok(createWinIdx >= 0 && consumeIdx > createWinIdx, 'consumeInstallRequest( 호출이 createWindow() 보다 뒤에 있지 않다')
+
+    const applyTotal = arCount(as2LoginSrc, /applyLoginItem\(/g)
+    const applyDef = arCount(as2LoginSrc, /function applyLoginItem\(/g)
+    assert.equal(applyTotal - applyDef, 2, "applyLoginItem( 호출자가 loginItem.ts 안에 정확히 2곳(login-item:set · consumeInstallRequest)이 아니다")
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
