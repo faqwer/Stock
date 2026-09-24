@@ -44,6 +44,7 @@ node --env-file=.env scripts/track-signals.mjs --dry-run  # 드라이런 파티�
 node --env-file=.env scripts/telegram-test.mjs
 node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS·명령큐·전략·감시자)
 node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
+node --env-file=.env scripts/sync-state.mjs          # 로컬 state ↔ Supabase 판독 전용 대조(AU-1 · 쓰기 0 · exit 0 같음/2 어긋남/1 실패)
 node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확인용 더미(드라이런만) — 정리 SQL은 STATUS.md
 
 # 로그는 <STOCK_ROOT>/logs/ — daemon-<KST날짜>.log · GUI 배치 premarket|settle-day|core-monthly|rollover-<KST날짜>.log(마스킹 · 같은 날 재실행은 뒤에 붙는다 · 후보 AQ) · 날짜 붙은 로그는 GUI 기동 시 30일 넘은 것을 지운다 · telegram.log 는 누적

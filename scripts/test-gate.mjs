@@ -15088,4 +15088,137 @@ console.log('\n후보 AS-2 — 설치 화면 체크박스 · 제거 시 정리�
   })
 }
 
+console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
+{
+  // CRLF → LF 정규화 — autocrlf 환경에서 구간·줄 단언이 초록인 채로 죽지 않게 한다.
+  const lf = (p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const au1Cli = lf(['scripts', 'sync-state.mjs'])
+  const au1SyncDir = join(REPO_ROOT_PATH, 'engine', 'sync')
+  const au1SyncSrcs = readdirSync(au1SyncDir).filter((f) => f.endsWith('.mjs')).map((f) => [f, lf(['engine', 'sync', f])])
+  const au1Decide = lf(['engine', 'sync', 'decide.mjs'])
+  const { canonicalHash, compareSets, decide3, diffRow } = await import(pathToFileURL(join(au1SyncDir, 'decide.mjs')).href)
+
+  check('G-AU1 ⓐ 판독 전용 — sync-state·engine/sync 에 쓰기·원격 쓰기·알림·락 획득·KIS·직접 fetch 0건', () => {
+    const banned = /writeJSON|writeFileSync|renameSync|appendFileSync|appendJSONL|unlinkSync|mkdirSync|rmSync|\bupsert\(|\bpatch\(|\bremove\(|insertIgnoreDuplicates\(|\brpc\(|notify|telegram|acquire\w*Lock|engine\/kis\/|mirror\/index|\bfetch\(/g
+    for (const [name, src] of [['scripts/sync-state.mjs', au1Cli], ...au1SyncSrcs.map(([f, s]) => [`engine/sync/${f}`, s])]) {
+      const hits = src.match(banned) ?? []
+      assert.equal(hits.length, 0, `${name} 에 쓰기·알림 토큰이 있다: ${hits.join(', ')} — AU-1 은 판독 전용이다(R1-3)`)
+    }
+  })
+
+  check('G-AU1 ⓑ decide3 값 표 — R1-4 5행 + 기준 부재 ∧ L≠R = conflict', () => {
+    assert.equal(decide3('a', 'a', null), 'agree')
+    assert.equal(decide3('a', 'a', 'b'), 'agree')
+    assert.equal(decide3('a', 'a', 'a'), 'agree')
+    assert.equal(decide3('a', 'b', null), 'conflict', '기준 부재 ∧ L≠R 이 conflict 가 아니다 — 첫 대면을 pull 로 접으면 출하 시딩이 편집을 덮는다')
+    assert.equal(decide3('a', 'b', undefined), 'conflict', '기준 undefined 가 부재로 취급되지 않는다')
+    assert.equal(decide3('b', 'a', 'b'), 'pull')
+    assert.equal(decide3('a', 'b', 'b'), 'push')
+    assert.equal(decide3('a', 'b', 'c'), 'conflict')
+    // compareSets 는 기준 없이 부르면 다른 행을 conflict 로 보고한다(AU-1 의 실제 호출 형태).
+    const [c] = compareSets([{ k: 'x', v: 1 }], [{ k: 'x', v: 2 }], 'k')
+    assert.equal(c.status, 'diff')
+    assert.equal(c.decision, 'conflict')
+  })
+
+  check('G-AU1 ⓒ canonicalHash — 키 순서 무관 · 배열 순서 유관 · 최상위 updatedAt/updated_at 만 제외', () => {
+    const h = canonicalHash
+    assert.equal(h({ a: 1, b: { c: 2, d: 3 } }), h({ b: { d: 3, c: 2 }, a: 1 }), '키 순서가 해시를 바꾼다')
+    assert.notEqual(h({ keys: ['x', 'y'] }), h({ keys: ['y', 'x'] }), '배열 순서가 해시에 반영되지 않는다 — 국면 전략 배열 순서 = 우선순위다')
+    assert.equal(h({ a: 1, updatedAt: 't1' }), h({ a: 1, updatedAt: 't2' }), 'updatedAt 만 다른데 해시가 다르다')
+    assert.equal(h({ a: 1, updated_at: 't1' }), h({ a: 1 }), 'updated_at 만 다른데 해시가 다르다')
+    assert.notEqual(h({ a: 1, b: 2 }), h({ a: 1, b: 3 }), '그 밖의 필드 1개 차이를 못 잰다')
+    assert.notEqual(h({ a: 1 }), h({ a: 1, b: null }), '필드 부재와 null 이 같게 해시된다')
+    assert.notEqual(h({ n: { updatedAt: 't1' } }), h({ n: { updatedAt: 't2' } }), '중첩된 updatedAt 까지 지운다 — 제외는 최상위뿐이다(R0-10)')
+    // diffRow — 원격에만 있는 컬럼은 "다름" 이 아니라 비교 불가로 분리된다(R1-2).
+    const d = diffRow({ a: 1, b: 2, updated_at: 'x' }, { a: 1, b: 3, extra: 9, updated_at: 'y' })
+    assert.deepEqual(d, { same: false, diff: ['b'], localOnly: [], remoteOnly: ['extra'] })
+    assert.equal(diffRow({ a: 1 }, { a: 1, extra: 9 }).same, true)
+    assert.throws(() => compareSets([{ k: 'x' }, { k: 'x' }], [], 'k'), /두 번/, '같은 키 2행을 조용히 덮는다')
+  })
+
+  check('G-AU1 ⓓ 시계 0 · I/O 0 — decide.mjs 에 Date.now·new Date 0건 · import 는 node:crypto 하나', () => {
+    assert.equal(arCount(au1Decide, /Date\.now|new Date/g), 0, 'engine/sync/decide.mjs 에 벽시계가 있다 — "더 최신" 을 시각으로 가르지 않는다(§4-3)')
+    const imports = [...au1Decide.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1])
+    assert.deepEqual(imports, ['node:crypto'], `decide.mjs import 가 node:crypto 하나가 아니다: ${imports.join(', ')}`)
+  })
+
+  check('G-AU1 ⓔ 미설정 — 빈 STOCK_ROOT · SUPABASE 없음 → exit 0 · SYNC_UNCONFIGURED · 루트 파일 0개', () => {
+    const root = mkdtempSync(join(tmpdir(), 'au1-unconf-'))
+    try {
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs')], {
+        env: { ...process.env, STOCK_ROOT: root, SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '' },
+        encoding: 'utf8',
+      })
+      assert.equal(r.status, 0, `미설정이 exit ${r.status} — 미설정은 실패가 아니다\n${r.stderr}`)
+      assert.ok(r.stdout.includes('SYNC_UNCONFIGURED'), `stdout 에 SYNC_UNCONFIGURED 가 없다: ${r.stdout}`)
+      assert.deepEqual(readdirSync(root), [], '미설정 실행이 데이터 루트에 무언가를 만들었다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-AU1 ⓔ-2 로컬 가동 중 — 살아 있는 daemon.pid → 네트워크 전에 SYNC_BUSY · exit 0 · 파일 불변', () => {
+    const root = mkdtempSync(join(tmpdir(), 'au1-busy-'))
+    try {
+      mkdirSync(join(root, 'state'))
+      writeFileSync(join(root, 'state', 'daemon.pid'), String(process.pid)) // 이 게이트 자신 = 살아 있는 pid
+      // 닿을 수 없는 주소 — 가드가 select 뒤로 밀리면 요청 실패로 exit 1 이 된다.
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs')], {
+        env: { ...process.env, STOCK_ROOT: root, SUPABASE_URL: 'https://au1-gate.invalid', SUPABASE_SERVICE_ROLE_KEY: 'k'.repeat(40), MIRROR_TIMEOUT_MS: '1000' },
+        encoding: 'utf8',
+      })
+      assert.equal(r.status, 0, `가동 중 가드가 exit ${r.status}\n${r.stdout}${r.stderr}`)
+      assert.ok(r.stdout.includes('SYNC_BUSY'), `stdout 에 SYNC_BUSY 가 없다: ${r.stdout}`)
+      assert.ok(!r.stdout.includes('k'.repeat(40)) && !r.stderr.includes('k'.repeat(40)), '출력에 service_role 키가 실렸다')
+      assert.deepEqual(readdirSync(join(root, 'state')), ['daemon.pid'], 'BUSY 실행이 state/ 를 바꿨다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-AU1 ⓕ 가드 순서·소유자 — daemonPid.mjs 3함수 import · .pid 직접 판독 0 · 미설정 < 로컬 가드 < 원격 하트비트 < 첫 select', () => {
+    const imp = au1Cli.match(/^import \{([^}]*)\} from '\.\.\/engine\/daemonPid\.mjs'/m)
+    assert.ok(imp, "sync-state.mjs 가 '../engine/daemonPid.mjs' 에서 import 하지 않는다")
+    for (const n of ['livePid', 'runningRolloverPid', 'runningBuildPlanPid']) {
+      assert.ok(new RegExp(`\\b${n}\\b`).test(imp[1]), `daemonPid.mjs import 에 ${n} 가 없다`)
+    }
+    assert.equal(arCount(au1Cli, /readFileSync/g), 0, 'sync-state.mjs 가 readFileSync 를 직접 쓴다 — pid 판독 사본 금지')
+    const unconf = au1Cli.indexOf("'SYNC_UNCONFIGURED")
+    const guard = au1Cli.indexOf('livePid(')
+    const guardEnd = au1Cli.indexOf('runningBuildPlanPid()')
+    const hb = au1Cli.indexOf("'daemon_heartbeat'")
+    const firstSelect = Math.min(...[au1Cli.indexOf('select('), au1Cli.indexOf('remoteRows(')].filter((i) => i >= 0))
+    assert.ok(unconf >= 0 && guard >= 0 && guardEnd >= 0 && hb >= 0 && Number.isFinite(firstSelect), '가드 앵커를 찾지 못했다')
+    assert.ok(unconf < guard, '미설정 판정이 로컬 가동 가드보다 뒤다(R0-2 ①<②)')
+    assert.ok(guardEnd < firstSelect, '로컬 가동 가드가 첫 원격 판독(select)보다 뒤다 — 데몬과 겹친 채 읽는다(§4-6)')
+    assert.ok(guardEnd < hb, '로컬 가동 가드가 원격 하트비트 판독보다 뒤다(R0-2 ②<③)')
+    const noHb = au1Cli.slice(0, hb)
+    for (const t of ["'settings'", "'strategies'", "'positions'", "'regime'"]) {
+      assert.ok(!noHb.includes(t), `원격 하트비트 판정 앞에서 ${t} 를 읽는다(R0-2 ③)`)
+    }
+  })
+
+  check('G-AU1 ⓖ 파티션 — dry_run=eq.false 질의 · 드라이런 경로 0건 · positionsPath 인자는 리터럴 false 뿐', () => {
+    assert.ok(au1Cli.includes('dry_run=eq.false'), '원격 positions 질의에 dry_run=eq.false 가 없다')
+    assert.equal(arCount(au1Cli, /dry_run=eq\.true|positions\.dryrun|DRY_RUN|dryRun\s*[:=]/g), 0, 'sync-state.mjs 에 드라이런 파티션 경로가 있다(R0-7)')
+    const calls = [...au1Cli.matchAll(/positionsPath\(([^)]*)\)/g)].map((m) => m[1].trim())
+    assert.ok(calls.length >= 1, 'positionsPath( 호출이 없다')
+    assert.ok(calls.every((a) => a === 'false'), `positionsPath 인자가 리터럴 false 가 아니다: ${calls.join(', ')}`)
+  })
+
+  check('G-AU1 ⓗ 투영 사본 없음 — map.mjs 4함수 import · stop_loss: 리터럴 0 · 매핑 함수 재정의 0 · 키는 scrubKey 로만', () => {
+    const imp = au1Cli.match(/^import \{([^}]*)\} from '\.\.\/engine\/mirror\/map\.mjs'/m)
+    assert.ok(imp, "sync-state.mjs 가 '../engine/mirror/map.mjs' 에서 import 하지 않는다")
+    for (const n of ['settingsRow', 'strategyRows', 'positionRows', 'regimeRow']) {
+      assert.ok(new RegExp(`\\b${n}\\b`).test(imp[1]), `map.mjs import 에 ${n} 가 없다`)
+    }
+    assert.equal(arCount(au1Cli, /stop_loss\s*:/g), 0, 'sync-state.mjs 에 stop_loss: 리터럴이 있다 — 투영 사본이다')
+    assert.equal(arCount(au1Cli, /function\s+(settingsRow|strategyRows|positionRows?|regimeRow)\b/g), 0, '매핑 함수를 로컬에 다시 정의했다')
+    assert.equal(arCount(au1Cli, /cfg\.url/g), 0, 'sync-state.mjs 가 cfg.url 을 직접 쓴다 — 요청 URL 을 출력에 실을 수 있다')
+    assert.equal(arCount(au1Cli, /cfg\.key/g), 1, 'cfg.key 사용이 scrubKey 1곳이 아니다')
+    assert.ok(/scrubKey\(.*, cfg\.key\)/.test(au1Cli), 'cfg.key 가 scrubKey 인자로만 쓰이지 않는다')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
