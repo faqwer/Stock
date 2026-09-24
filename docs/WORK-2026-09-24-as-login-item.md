@@ -1,6 +1,6 @@
 # 스펙: 후보 `AS` — PC 로그인 시 **GUI 자동 실행** 옵션 (설치본 전용 · 기본 꺼짐 · 설치 화면 체크박스)
 
-- **상태:** 기획 확정 (2회차 · 2026-09-24 사용자 판정 반영) — 구현 대기
+- **상태:** **`AS-1` 완료** (`7bc8283` + 수정 `2f0c8ae` · 실물 확인 2026-09-24 사용자 · §13) · **`AS-2` 대기**(`AG` 관측 종료 뒤)
 - **출처:** 백로그 `## 후보 AS`(2026-09-23 사용자 요청) · ⓓ 는 같은 날 사용자 확정(부팅 시 **창을 띄운다**) · **2026-09-24 사용자 판정:** *"설치본에만 적용하고 기본값은 꺼짐이고, 설치할 때 자동으로 실행될지 체크하는 화면이 있어야 할 것 같다."*
 - **분할 (§7):** **`AS-1`** 설정 화면 토글 + 값 이름 고정(크기 S · **9/27 커밋 목표**) → **`AS-2`** 설치 화면 체크박스 + 제거 시 정리(크기 S+ · **`AG` 관측 종료 뒤**). **커밋은 따로.**
 - **토큰 영향:** LLM 호출 증감 **+0회/일** · KIS 호출 증감 **+0건/일** (OS 레지스트리·파일 1개만)
@@ -41,7 +41,7 @@
 | 7 | 설치본 분기의 원천은 `app.isPackaged` 하나다 | `gui/main/config.ts:240` · `:315` · `:318-319` |
 | 8 | NSIS: **`oneClick: false`(보조 설치 · 페이지 있음)** · `perMachine: false`(→ `HKCU\…\Run`) · 설치 경로 변경 허용 · `appId: com.stock.daemon-gui` · `include`/`gui/build/` **없음** · `setAppUserModelId` 호출 0건 | `gui/electron-builder.yml:1` · `:45-50` · `gui/` grep |
 | 9 | 창은 생성 즉시 보인다(`show: false` 없음) — **ⓓ "창을 띄운다" 는 코드 변경 0줄로 성립** | `gui/main/index.ts:47-57` · `:254` |
-| 10 | ⚠️ **(1회차 정정)** `userData` 는 `%APPDATA%\<productName>` 이고 개발 실행도 같은 `gui/package.json` 의 `productName`(`Stock Daemon GUI`)을 쓴다 → **설치본과 개발 실행이 `userData` 를 공유할 수 있다.** `config.ts` 주석이 이미 그것을 전제한다(*"같은 PC의 개발 실행이 저장해 둔 리포 경로가 설치본으로 새면 안 된다"*). 단일 인스턴스 잠금도 `userData` 기준이다. **착수 실측 대상**(§1 끝) | `gui/package.json:3` · `gui/main/config.ts:230-231` · `gui/main/index.ts:34` |
+| 10 | ⚠️ **(1회차 정정)** `userData` 는 `%APPDATA%\<productName>` 이고 개발 실행도 같은 `gui/package.json` 의 `productName`(`Stock Daemon GUI`)을 쓴다 → **설치본과 개발 실행이 `userData` 를 공유할 수 있다.** `config.ts` 주석이 이미 그것을 전제한다(*"같은 PC의 개발 실행이 저장해 둔 리포 경로가 설치본으로 새면 안 된다"*). 단일 인스턴스 잠금도 `userData` 기준이다. ✅ **실측 확정 (2026-09-24): 공유한다** — `%APPDATA%\Stock Daemon GUI` 폴더 1개뿐이고 `config.json` 에 개발 실행의 `repoRoot` 가 있다. 그래서 개발 실행이 요청 파일을 **보지도 지우지도 않는** R11 가드가 필수다 | `gui/package.json:3` · `gui/main/config.ts:230-231` · `gui/main/index.ts:34` |
 | 11 | GUI main 은 `process.cwd()` 에 의존하지 않는다(로그인 기동의 cwd 는 보통 `System32`) — 자식 spawn 은 `cwd: roots.repo` | `gui/main` grep · `gui/main/daemonControl.ts:616` |
 | 12 | Electron **33.4.11** 타입에 `LoginItemSettings.executableWillLaunchAtLogin` 이 있다 | `gui/package.json:22` · `gui/node_modules/electron/electron.d.ts:19890` · `:19942` |
 | 13 | IPC 예외 → `{ error, code: 500 }` 공용 래퍼 `guard()` | `gui/main/daemonControl.ts:1191-1197` |
@@ -389,5 +389,18 @@ export function classifyLoginItem(packaged: boolean, s: unknown, execPath: strin
 - **차단 항목 없음.**
 - **확인 사항 1건 (비차단 · 사용자):** 아침 자동화를 돌리는 PC 의 일상 GUI 가 설치본인가 개발 리포인가. 개발 GUI 운영 PC 는 `AS` 의 이득이 0 이다(R3 · 사용자 확정). `AG` §8-3 의 *"개발 GUI 첫 기동 시…"* 문구가 개발 GUI 운영을 시사한다.
 - **착수 실측 2건(§1 끝 ④⑤):** `userData` 공유 여부 · 설치기 계산 경로와 `userData` 일치. 틀리면 R3 근거 3의 서술과 R10-3 경로가 바뀌므로 되돌린다.
+
+## §13. `AS-1` 실물 확인 결과 (2026-09-24 사용자 · 설치본 · `2f0c8ae`)
+
+| 항목 | 결과 |
+|------|------|
+| ① [켜기] → 화면 `켜짐` · Run 에 `com.stock.daemon-gui` | ✅ 통과 (`7bc8283` 에서는 `unknown` — 공백 경로 결함 · 3회차 정정 `2f0c8ae` 로 해소) |
+| ② 로그오프→로그인 → GUI 창이 뜬다 · 데몬은 안 뜬다 | ✅ 통과 — **따옴표 없는 공백 경로 Run 값으로도 실제 기동됨** |
+| ③ 작업 관리자 `사용 안 함` → 설정 화면 경고(`blocked`) → [켜기] → `켜짐` | ✅ 통과. ⚠️ 작업 관리자 시작 프로그램 탭은 **스스로 새로고침하지 않아** [켜기] 뒤에도 `사용 안 함` 으로 남아 보였다 — 닫았다 다시 열면 `사용`. 결함 아님(개발 PC 재현: [켜기] 가 `StartupApproved` 값을 지우고 되읽기 `enabled:true`) |
+| ④ [끄기] → Run 값 소멸 · 로그인해도 안 뜬다 | ✅ 통과 |
+| ⑤ 개발 실행 `unsupported` 표시 | 게이트 ⓒ·ⓖ 로 갈음(화면 미확인) |
+
+- **남은 기록(비차단 · 리뷰 권고):** Run 값이 따옴표 없는 공백 경로라 `...\Programs\Stock.exe` 같은 파일이 있으면 그것이 대신 실행될 수 있다(같은 사용자 권한 · 권한 상승 없음). 따옴표를 넣으려면 R4 가 금지한 `path` 인자가 필요하다 — `AS-2` 착수 때 기획자가 판정한다. → ✅ **판정: 유지 (2026-09-24 오케스트레이터).** `path` 인자로 따옴표를 넣으면 R4 금지와 충돌하고 `launchItems` 되읽기 규약이 다시 바뀐다 · 같은 사용자 권한이라 상승 위험 없음 · 로그인 기동은 ② 로 실측 통과.
+- **착수 실측 ⑤ (2026-09-24):** 설치기 계산 `$APPDATA\${APP_PRODUCT_FILENAME}` = `Stock Daemon GUI` = `userData` 폴더명 일치(`gui/package.json:3` · `electron-builder.yml:2` 의 `productName` 동일).
 
 > 투자 자문 아님 — 모의투자 도구의 GUI·설치 프로그램 변경 스펙이다.
