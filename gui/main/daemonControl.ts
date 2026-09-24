@@ -3,7 +3,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { ipcMain } from 'electron'
+import { ipcMain, type MessageBoxOptions } from 'electron'
 
 import type { Roots } from './config'
 import { run as runChild, scrub } from './childProc'
@@ -405,28 +405,32 @@ export function buildAutoStart(cal: CalendarApi, now: Date) {
   return result('NONE')
 }
 
+export type DaemonRunKind = 'gui' | 'external' | 'none'
+
+/**
+ * 데몬 실행 상태 3분기(§3 R1) — `buildStatus`·트레이 `종료`(후보 AR ⓑ) 공통 원천.
+ *
+ * GUI 가 띄운 `child` 가 살아 있으면 `gui`, 아니면 `state/daemon.pid` 가 가리키는 살아 있는
+ * 외부 프로세스면 `external`, 둘 다 아니면 `none`. ⛔ 인라인 사본 금지 — 판정이 갈라지면
+ * 화면 배지와 트레이 종료 확인 창이 서로 다른 상태를 보여준다.
+ */
+export function daemonRunState(dataRoot: string): { kind: DaemonRunKind; pid: number | null } {
+  if (child && child.exitCode === null && child.pid) {
+    return { kind: 'gui', pid: child.pid }
+  }
+  const filePid = livePidFromFile(dataRoot)
+  return filePid !== null ? { kind: 'external', pid: filePid } : { kind: 'none', pid: null }
+}
+
 function buildStatus(roots: Roots, summarizePositions: SummarizeFn, cal: CalendarApi) {
   const statePathOf = (name: string) => resolve(roots.data, 'state', name)
   const heartbeat = readJsonFile(statePathOf('daemon-status.json'))
 
   // --- 실행 상태 3분기 ---
-  let running = false
-  let owner: 'gui' | 'external' | null = null
-  let pid: number | null = null
-
-  if (child && child.exitCode === null && child.pid) {
-    running = true
-    owner = 'gui'
-    pid = child.pid
-  } else {
-    const raw = readFileSync_safe(statePathOf('daemon.pid'))
-    const filePid = raw ? Number(raw.trim()) : NaN
-    if (pidAlive(filePid)) {
-      running = true
-      owner = 'external'
-      pid = filePid
-    }
-  }
+  const runState = daemonRunState(roots.data)
+  const running = runState.kind !== 'none'
+  const owner: 'gui' | 'external' | null = runState.kind === 'none' ? null : runState.kind
+  const pid = runState.pid
 
   // 하트비트는 pid가 일치할 때만 신뢰한다. 불일치면 모드 불명이다 —
   // 죽은 데몬의 stale 하트비트를 현재 프로세스의 모드로 오인하면 안 된다.
@@ -774,6 +778,68 @@ async function stopDaemon(roots: Roots) {
   }
   c.kill('SIGTERM')
   return { stopped: true, graceful: false }
+}
+
+// ---------------------------------------------------------------------------
+// 트레이 `종료` (후보 AR ⓑ)
+// ---------------------------------------------------------------------------
+
+/**
+ * 트레이 `종료` 확인 문구(§0-1 사용자 확정 · §4 R2). 순수 함수 — 상태(`kind`)만 보고
+ * 시각·보유·국면으로는 분기하지 않는다.
+ *
+ * 반환 타입은 Electron 의 `MessageBoxOptions` 를 그대로 쓴다 — `dialog.showMessageBox` 에
+ * 바로 넘기는 값이라 사본 인터페이스를 따로 두면 두 타입이 갈라질 수 있다. 세 상태가
+ * 공유하는 `type`·`title`·`defaultId`·`cancelId` 는 `base` 하나로 모은다.
+ */
+export function quitConfirmSpec(s: { kind: DaemonRunKind; pid: number | null }): MessageBoxOptions {
+  const base = { type: 'warning' as const, title: 'Stock Daemon GUI 종료', defaultId: 0, cancelId: 0 }
+  if (s.kind === 'gui') {
+    return {
+      ...base,
+      message: '데몬도 함께 종료되어 손절 감시가 멈춥니다.',
+      detail: `데몬(pid ${s.pid})을 정지한 뒤 GUI 를 끕니다. GUI 가 꺼져 있는 동안에는 장전 브리핑과 데몬 자동 START 도 돌지 않습니다.`,
+      buttons: ['취소', '종료'],
+    }
+  }
+  if (s.kind === 'external') {
+    return {
+      ...base,
+      message: `이 GUI 가 띄우지 않은 데몬(pid ${s.pid})은 종료하지 않습니다 — GUI 만 종료합니다.`,
+      detail: '그 데몬은 계속 돌며 손절 감시도 계속됩니다.',
+      buttons: ['취소', 'GUI 만 종료'],
+    }
+  }
+  return {
+    ...base,
+    message: '데몬은 가동 중이 아닙니다 — GUI 만 종료합니다.',
+    detail: 'GUI 가 꺼져 있는 동안에는 장전 브리핑과 데몬 자동 START 가 돌지 않아 손절 감시가 시작되지 않습니다.',
+    buttons: ['취소', '종료'],
+  }
+}
+
+/**
+ * 트레이 `종료` 확인 뒤 데몬을 내린다(§4 R4). `stopDaemon` 의 `stopped:true` 는 신호를
+ * 보냈다는 뜻일 뿐 종료 확인이 아니다(`SIGTERM` 뒤 확인 없이 반환 · §1 사실 5) — 반드시
+ * `daemonRunState` 를 다시 읽어 실제로 내려갔는지 본다. 외부 pid 는 건드리지 않는다
+ * (`stopDaemon` 이 이미 자기 `child` 만 정지한다).
+ */
+export async function stopDaemonForQuit(roots: Roots): Promise<{ ok: true } | { ok: false; reason: string }> {
+  try {
+    const c = child
+    if (c && c.exitCode === null) {
+      await stopDaemon(roots)
+      if (!(await waitForExit(c, 5_000))) {
+        return { ok: false, reason: `정지 신호 후 5초 안에 데몬(pid ${c.pid})이 끝나지 않았습니다.` }
+      }
+    }
+    const after = daemonRunState(roots.data)
+    return after.kind === 'none'
+      ? { ok: true }
+      : { ok: false, reason: `정지 후에도 데몬이 가동 중입니다(pid ${after.pid}).` }
+  } catch (e) {
+    return { ok: false, reason: `데몬 정지 중 오류: ${e instanceof Error ? e.message : String(e)}` }
+  }
 }
 
 // ---------------------------------------------------------------------------

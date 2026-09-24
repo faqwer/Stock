@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 
-import { app, BrowserWindow, Menu, Tray } from 'electron'
+import { app, BrowserWindow, dialog, Menu, Tray } from 'electron'
 
 import {
   markTrayHintShown,
@@ -16,7 +16,7 @@ import { registerDailyRisk } from './dailyRisk'
 import { registerSignals } from './signals'
 import { registerFills } from './fills'
 import { registerBoard } from './board'
-import { registerDaemonControl } from './daemonControl'
+import { daemonRunState, quitConfirmSpec, registerDaemonControl, stopDaemonForQuit } from './daemonControl'
 import { registerPremarket } from './premarket'
 import { registerPostmarket } from './postmarket'
 import { registerRollover } from './rollover'
@@ -104,6 +104,63 @@ function showMainWindow(): void {
   win.focus()
 }
 
+// 재진입 가드(idem) — 정지 대기(4~43초) 동안 확인이 안 보이는 것처럼 보여 사용자가 `종료`를
+// 다시 누르기 쉽다. 두 번째 클릭이 stopDaemon 을 다시 부르면 daemon_commands 에 STOP 이 한
+// 번 더 들어가고, 첫 STOP 으로 데몬이 이미 내려가 있으면 그 두 번째 행은 pending 으로 남는다.
+// engine/commands.mjs 폴링에는 만료 필터가 없어 다음 거래일 09:05 자동 START 데몬이 그 STOP
+// 을 첫 폴링에서 먹고 곧바로 내려가 그날 손절 감시가 0이 된다.
+let quitInFlight = false
+
+// 후보 AR ⓑ — 트레이 `종료` 의 유일한 click 대상(§4 R3). 항상 확인 창을 띄우고, `gui` 상태일
+// 때만 데몬을 함께 내린다 — `external` 데몬은 건드리지 않고(§0-1-4) `before-quit` 에서는
+// 기다리지 않는다(§2 P1 · Windows 종료 차단 방지).
+async function onTrayQuit(roots: Roots): Promise<void> {
+  if (quitInFlight) {
+    // 무시하되 창은 보여준다 — 사용자가 "눌렀는데 반응이 없다"고 느끼지 않게.
+    showMainWindow()
+    return
+  }
+  quitInFlight = true
+  // ⚠️ 전제: 종료를 취소하는 핸들러(`will-quit`·`before-quit` 의 preventDefault)가 없다.
+  // 생기면 leaving 이 가드를 잡은 채 남아 트레이 `종료` 가 영구히 무반응이 된다.
+  let leaving = false
+  const quit = (): void => {
+    leaving = true
+    app.quit()
+  }
+  try {
+    const r = await dialog.showMessageBox(quitConfirmSpec(daemonRunState(roots.data)))
+    if (r.response !== 1) return
+    // 확인 뒤 상태를 한 번 다시 읽는다(§0-1-5) — 대화 상자가 떠 있는 동안 상태가 바뀌었어도
+    // 다시 묻지 않고 이 값으로 처리한다.
+    const s = daemonRunState(roots.data)
+    if (s.kind !== 'gui') {
+      quit()
+      return
+    }
+    const q = await stopDaemonForQuit(roots)
+    if (q.ok) {
+      quit()
+      return
+    }
+    console.error('[gui] 트레이 종료 — 데몬 정지 실패:', q.reason)
+    const r2 = await dialog.showMessageBox({
+      type: 'error',
+      title: 'Stock Daemon GUI 종료',
+      message: '데몬을 정지하지 못했습니다 — 데몬은 아직 돌고 있을 수 있습니다.',
+      detail: q.reason,
+      buttons: ['취소', 'GUI 만 종료'],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    if (r2.response === 1) quit()
+  } finally {
+    // 취소로 끝나는 경로에서만 해제한다. 종료로 가는 경로(quit())는 잡은 채 끝낸다 —
+    // 종료가 진행되는 사이의 재클릭이 STOP 을 한 번 더 넣지 못하게.
+    if (!leaving) quitInFlight = false
+  }
+}
+
 // 두 번째 인스턴스는 조용히 죽는 대신 원래 창을 띄워 준다(더블클릭이 먹통으로 보이지 않게).
 // hide() 된 창은 최소화 상태가 아니라서 옛 restore()+focus() 만으로는 보이지 않았다(§1 사실 3).
 app.on('second-instance', () => {
@@ -182,7 +239,7 @@ app.whenReady().then(async () => {
     tray.on('click', () => showMainWindow())
     const trayMenu = Menu.buildFromTemplate([
       { label: '창 열기', click: () => showMainWindow() },
-      { label: '종료', click: () => app.quit() },
+      { label: '종료', click: () => void onTrayQuit(roots) },
     ])
     tray.setContextMenu(trayMenu)
   } catch (e) {

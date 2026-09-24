@@ -14603,4 +14603,176 @@ if (existsSync(guiConfigJs)) {
   })
 }
 
+// 후보 AR ⓑ — 트레이 `종료` 시 데몬 동반 종료 (G-AR2)
+// 소스 단언은 §6 규약대로 앵커 뒤 첫 여는 괄호부터 짝이 맞는 곳까지 자른다(Z-1 유형 방지).
+console.log('\n후보 AR ⓑ — 트레이 종료 시 데몬 동반 종료 (G-AR2)')
+{
+  const guiMainRoot = join(REPO_ROOT_PATH, 'gui', 'main')
+  const ar2IdxSrc = readFileSync(join(guiMainRoot, 'index.ts'), 'utf8')
+  const ar2DcSrc = readFileSync(join(guiMainRoot, 'daemonControl.ts'), 'utf8')
+
+  const ar2MatchBrace = (code, open) => {
+    const pairs = { '(': ')', '[': ']', '{': '}' }
+    const close = pairs[code[open]]
+    if (!close) return -1
+    let depth = 0
+    for (let i = open; i < code.length; i += 1) {
+      if (code[i] === code[open]) depth += 1
+      else if (code[i] === close) {
+        depth -= 1
+        if (depth === 0) return i
+      }
+    }
+    return -1
+  }
+  const ar2Region = (code, anchor, openChar = '{') => {
+    const start = code.indexOf(anchor)
+    assert.ok(start >= 0, `${anchor} 를 찾지 못했다`)
+    // anchor 뒤부터 openChar 를 찾는다 — anchor 자체(반환 타입 `{ ... }` 등)에 openChar 가
+    // 섞여 있으면 start 기준 탐색이 그 안쪽에서 멈춰 진짜 본문이 아니라 타입 리터럴을 자른다.
+    const open = code.indexOf(openChar, start + anchor.length)
+    assert.ok(open >= 0, `${anchor} 뒤 여는 '${openChar}' 를 찾지 못했다`)
+    const close = ar2MatchBrace(code, open)
+    assert.ok(close > open, `${anchor} 의 짝을 찾지 못했다 — 구간 경계 -1 은 실패다`)
+    return code.slice(start, close + 1)
+  }
+  const ar2Count = (s, re) => (s.match(re) ?? []).length
+  const STOP_FOR_QUIT_ANCHOR =
+    'export async function stopDaemonForQuit(roots: Roots): Promise<{ ok: true } | { ok: false; reason: string }> '
+  const ON_TRAY_QUIT_ANCHOR = 'async function onTrayQuit(roots: Roots): Promise<void> '
+
+  check('G-AR2 ⓐ 트레이 종료만 동반 종료 — 메뉴 구간 app.quit 0 · onTrayQuit( 1 · stopDaemonForQuit( 전역 1건은 onTrayQuit 안', () => {
+    const menu = ar2Region(ar2IdxSrc, 'Menu.buildFromTemplate(', '[')
+    assert.equal(ar2Count(menu, /app\.quit/g), 0, '트레이 메뉴에 app.quit 이 남아 있다 — 확인 없이 끝난다')
+    assert.equal(ar2Count(menu, /onTrayQuit\(/g), 1, '트레이 종료 항목이 onTrayQuit 를 부르지 않는다')
+    assert.equal(ar2Count(ar2IdxSrc, /stopDaemonForQuit\(/g), 1, 'stopDaemonForQuit( 호출이 index.ts 전역에 정확히 1건이 아니다')
+    const fn = ar2Region(ar2IdxSrc, ON_TRAY_QUIT_ANCHOR)
+    assert.ok(ar2Count(fn, /stopDaemonForQuit\(/g) >= 1, 'stopDaemonForQuit 호출이 onTrayQuit 구간 밖에 있다')
+  })
+
+  check('G-AR2 ⓑ 확인 창 무조건 — 첫 await 는 showMessageBox(quitConfirmSpec( · 보유/국면/시각 분기 금지', () => {
+    const fn = ar2Region(ar2IdxSrc, ON_TRAY_QUIT_ANCHOR)
+    const firstAwait = fn.indexOf('await')
+    assert.ok(firstAwait >= 0, 'onTrayQuit 에 await 가 없다')
+    assert.match(
+      fn.slice(firstAwait, firstAwait + 80),
+      /await dialog\.showMessageBox\(quitConfirmSpec\(/,
+      '첫 await 가 showMessageBox(quitConfirmSpec( 이 아니다 — 무조건 확인이 깨졌다',
+    )
+    for (const bad of ['positions', 'marketPhase', 'isTradingDay']) {
+      assert.equal(ar2Count(fn, new RegExp(bad, 'g')), 0, `onTrayQuit 이 ${bad} 로 분기한다 — 무조건 확인이 아니다`)
+    }
+  })
+
+  check('G-AR2 ⓒ external 은 죽이지 않는다 — stopDaemonForQuit 구간에 process.kill 0건', () => {
+    const fn = ar2Region(ar2DcSrc, STOP_FOR_QUIT_ANCHOR)
+    assert.equal(ar2Count(fn, /process\.kill/g), 0, 'stopDaemonForQuit 이 외부 pid 를 죽이려 한다')
+  })
+
+  check('G-AR2 ⓓ 정지 실패 비침묵 — waitForExit( 1건 · onTrayQuit 의 .ok 분기 뒤 showMessageBox', () => {
+    const stopFn = ar2Region(ar2DcSrc, STOP_FOR_QUIT_ANCHOR)
+    assert.equal(ar2Count(stopFn, /waitForExit\(/g), 1, 'stopDaemonForQuit 이 waitForExit 로 재확인하지 않는다')
+    const quitFn = ar2Region(ar2IdxSrc, ON_TRAY_QUIT_ANCHOR)
+    const okIdx = quitFn.search(/if\s*\(\s*q\.ok\s*\)/)
+    assert.ok(okIdx >= 0, 'onTrayQuit 에 q.ok 분기가 없다')
+    const dialogIdx = quitFn.indexOf('showMessageBox', okIdx)
+    assert.ok(dialogIdx > okIdx, '.ok 분기 뒤에 실패 안내 showMessageBox 가 없다 — 정지 실패가 조용히 넘어간다')
+  })
+
+  check('G-AR2 ⓔ detached 무접촉 — daemonControl.ts 에 detached: true 정확히 1건', () => {
+    assert.equal(ar2Count(ar2DcSrc, /detached:\s*true/g), 1, 'detached: true 가 정확히 1건이 아니다')
+  })
+
+  check('G-AR2 ⓕ before-quit·session-end 무변경 — quitting=true 1건 · preventDefault·await·stopDaemon 0건', () => {
+    for (const anchor of ["app.on('before-quit'", "win.on('session-end'"]) {
+      const region = ar2Region(ar2IdxSrc, anchor)
+      assert.equal(ar2Count(region, /quitting\s*=\s*true/g), 1, `${anchor} 구간에 quitting = true 가 정확히 1건이 아니다`)
+      for (const bad of [/preventDefault/g, /\bawait\b/g, /stopDaemon/g]) {
+        assert.equal(ar2Count(region, bad), 0, `${anchor} 구간에 ${bad} 가 있다 — Windows 종료를 막을 수 있다`)
+      }
+    }
+  })
+
+  check('G-AR2 ⓖ 재진입 가드(idem) — 진행 중 재클릭은 무시 · try/finally 로 항상 해제', () => {
+    assert.equal(
+      ar2Count(ar2IdxSrc, /^let quitInFlight = false$/m),
+      1,
+      'quitInFlight 모듈 플래그 선언(let, 최상위)이 없다',
+    )
+    const fn = ar2Region(ar2IdxSrc, ON_TRAY_QUIT_ANCHOR)
+    const guardIdx = fn.search(/if\s*\(\s*quitInFlight\s*\)/)
+    assert.ok(guardIdx >= 0, 'onTrayQuit 에 quitInFlight 재진입 가드가 없다')
+    const setTrueIdx = fn.indexOf('quitInFlight = true')
+    assert.ok(setTrueIdx > guardIdx, 'quitInFlight = true 가 가드보다 앞서 있다 — 재진입 가드가 무의미하다')
+    const firstAwaitIdx = fn.indexOf('await ')
+    assert.ok(firstAwaitIdx > 0 && setTrueIdx < firstAwaitIdx, 'quitInFlight = true 가 첫 await(확인 창) 뒤에 있다 — 창이 떠 있는 동안 재클릭이 두 번째 확인 창·STOP 을 만든다')
+    assert.equal(ar2Count(fn, /\bapp\.quit\(\)/g), 1, 'onTrayQuit 의 app.quit() 은 quit() 헬퍼 안 1건뿐이어야 한다 — 가드를 푸는 종료 경로가 생긴다')
+    assert.ok(/if\s*\(\s*!leaving\s*\)\s*quitInFlight\s*=\s*false/.test(fn),'finally 가 종료 경로(leaving)에서도 가드를 푼다 — 종료 중 재클릭이 STOP 을 한 번 더 넣는다')
+    const finallyIdx = fn.search(/finally\s*\{/)
+    assert.ok(finallyIdx > setTrueIdx, 'onTrayQuit 에 finally 블록이 없다(재진입 가드가 없으면 취소/실패 경로에서 영구히 잠긴다)')
+    const releaseIdx = fn.indexOf('quitInFlight = false', finallyIdx)
+    assert.ok(releaseIdx > finallyIdx, 'finally 블록이 quitInFlight 를 해제하지 않는다')
+  })
+
+  check('G-AR2 ⓗ buildStatus 는 daemonRunState 를 부른다 — 3분기 인라인 사본 금지', () => {
+    const fn = ar2Region(ar2DcSrc, 'function buildStatus(roots: Roots, summarizePositions: SummarizeFn, cal: CalendarApi) ')
+    assert.ok(ar2Count(fn, /daemonRunState\(/g) >= 1, 'buildStatus 가 daemonRunState 를 부르지 않는다 — 화면 배지와 트레이 종료가 서로 다른 상태를 볼 수 있다')
+  })
+}
+
+// 후보 AR ⓑ — 확인 문구·정지 후 재판독은 값으로 잠근다 (G-AR2 값 단언).
+// daemonRunState·quitConfirmSpec·stopDaemonForQuit 는 ipcMain 을 함수 안에서만 쓰는 export라
+// Electron 없이 컴파일 산출물을 직접 require 해 실제 값으로 검증할 수 있다(G-AR1 ⓖ 와 같은 관례).
+console.log('\n후보 AR ⓑ — 트레이 종료 확인·정지 재판독 (G-AR2 값 단언)')
+// guiDaemonControlJs 는 위(GUI 자동 트리거 섹션)에서 이미 선언한 모듈 전역 상수를 재사용한다.
+check('gui 컴파일 산출물 존재 (없으면 npm --prefix gui run build:main) — G-AR2', () => {
+  assert.ok(existsSync(guiDaemonControlJs), `${guiDaemonControlJs} 없음`)
+})
+if (existsSync(guiDaemonControlJs)) {
+  const { daemonRunState, quitConfirmSpec, stopDaemonForQuit } = createRequire(import.meta.url)(guiDaemonControlJs)
+
+  check('G-AR2 ⓑ quitConfirmSpec — 3상태 모두 defaultId=0·cancelId=0·buttons[0]="취소" · gui 문구 고정', () => {
+    for (const kind of ['gui', 'external', 'none']) {
+      const spec = quitConfirmSpec({ kind, pid: kind === 'none' ? null : 4242 })
+      assert.equal(spec.defaultId, 0, `${kind} defaultId`)
+      assert.equal(spec.cancelId, 0, `${kind} cancelId`)
+      assert.equal(spec.buttons[0], '취소', `${kind} buttons[0]`)
+    }
+    const gui = quitConfirmSpec({ kind: 'gui', pid: 4242 })
+    assert.equal(gui.message, '데몬도 함께 종료되어 손절 감시가 멈춥니다.')
+  })
+
+  await check('G-AR2 ⓒ external 은 daemonRunState 로 잡히고 "종료하지 않습니다" 문구를 낸다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-ar2-ext-'))
+    try {
+      mkdirSync(join(dir, 'state'), { recursive: true })
+      writeFileSync(join(dir, 'state', 'daemon.pid'), String(process.pid))
+      const s = daemonRunState(dir)
+      assert.equal(s.kind, 'external', `kind=${s.kind}`)
+      assert.equal(s.pid, process.pid)
+      assert.match(quitConfirmSpec(s).message, /종료하지 않습니다/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-AR2 ⓓ 정지 실패 비침묵 — 여전히 가동 중인 외부 pid 는 ok:false(reason 에 pid) · 빈 dataRoot 는 ok:true', async () => {
+    const extDir = mkdtempSync(join(tmpdir(), 'gate-ar2-ext2-'))
+    const emptyDir = mkdtempSync(join(tmpdir(), 'gate-ar2-empty-'))
+    try {
+      mkdirSync(join(extDir, 'state'), { recursive: true })
+      writeFileSync(join(extDir, 'state', 'daemon.pid'), String(process.pid))
+      const r1 = await stopDaemonForQuit({ repo: REPO_ROOT_PATH, data: extDir })
+      assert.equal(r1.ok, false, 'child 없이도 여전히 가동 중인 외부 pid 를 ok:true 로 오판했다')
+      assert.ok(r1.reason.includes(String(process.pid)), `reason 에 pid 가 없다: ${r1.reason}`)
+
+      const r2 = await stopDaemonForQuit({ repo: REPO_ROOT_PATH, data: emptyDir })
+      assert.equal(r2.ok, true, `빈 dataRoot 인데 ok:true 가 아니다: ${JSON.stringify(r2)}`)
+    } finally {
+      rmSync(extDir, { recursive: true, force: true })
+      rmSync(emptyDir, { recursive: true, force: true })
+    }
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
