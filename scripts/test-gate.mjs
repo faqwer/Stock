@@ -14439,42 +14439,47 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
 // 괄호부터 **짝이 맞는** 닫는 괄호까지로 자른다 — 중첩 객체 리터럴(displayBalloon 등)에
 // 흔들리지 않는다. 앵커·짝을 못 찾으면 즉시 실패한다(Z-1 유형 방지 · 전 파일이 검사
 // 대상이 되는 사고를 막는다).
+//
+// `arMatchBrace`·`arRegion`·`arCount` 는 모듈 최상위 함수다 — G-AR1 뿐 아니라 후보 `AS`
+// 의 `G-AS1` 도 그대로 재사용한다(스펙 §6 — 사본 금지).
+/** 여는 괄호(code[open])부터 짝이 맞는 닫는 괄호까지 — 중첩에 흔들리지 않는다. */
+function arMatchBrace(code, open) {
+  const pairs = { '(': ')', '[': ']', '{': '}' }
+  const close = pairs[code[open]]
+  if (!close) return -1
+  let depth = 0
+  for (let i = open; i < code.length; i += 1) {
+    if (code[i] === code[open]) depth += 1
+    else if (code[i] === close) {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+/** anchor 뒤 첫 openChar 부터 짝이 맞는 곳까지의 구간. 못 찾으면 실패로 판정한다. */
+function arRegion(code, anchor, openChar = '{') {
+  const start = code.indexOf(anchor)
+  assert.ok(start >= 0, `${anchor} 를 찾지 못했다`)
+  // anchor **뒤**부터 openChar 를 찾는다 — anchor 자체(예: 반환 타입 `{ ... }`)에 openChar 가
+  // 섞여 있으면 start 기준 탐색이 그 안쪽에서 멈춰 함수 본문이 아니라 타입 리터럴을 자른다.
+  const open = code.indexOf(openChar, start + anchor.length)
+  assert.ok(open >= 0, `${anchor} 뒤 여는 '${openChar}' 를 찾지 못했다`)
+  const close = arMatchBrace(code, open)
+  assert.ok(close > open, `${anchor} 의 짝을 찾지 못했다 — 구간 경계 -1 은 실패다`)
+  return code.slice(start, close + 1)
+}
+
+function arCount(s, re) {
+  return (s.match(re) ?? []).length
+}
+
 console.log('\n후보 AR ⓐ — GUI 창 닫기(X)는 트레이 숨김 (G-AR1)')
 {
   const guiMainRoot = join(REPO_ROOT_PATH, 'gui', 'main')
   const arIdxSrc = readFileSync(join(guiMainRoot, 'index.ts'), 'utf8')
   const arCfgSrc = readFileSync(join(guiMainRoot, 'config.ts'), 'utf8')
-
-  /** 여는 괄호(code[open])부터 짝이 맞는 닫는 괄호까지 — 중첩에 흔들리지 않는다. */
-  const arMatchBrace = (code, open) => {
-    const pairs = { '(': ')', '[': ']', '{': '}' }
-    const close = pairs[code[open]]
-    if (!close) return -1
-    let depth = 0
-    for (let i = open; i < code.length; i += 1) {
-      if (code[i] === code[open]) depth += 1
-      else if (code[i] === close) {
-        depth -= 1
-        if (depth === 0) return i
-      }
-    }
-    return -1
-  }
-
-  /** anchor 뒤 첫 openChar 부터 짝이 맞는 곳까지의 구간. 못 찾으면 실패로 판정한다. */
-  const arRegion = (code, anchor, openChar = '{') => {
-    const start = code.indexOf(anchor)
-    assert.ok(start >= 0, `${anchor} 를 찾지 못했다`)
-    // anchor **뒤**부터 openChar 를 찾는다 — anchor 자체(예: 반환 타입 `{ ... }`)에 openChar 가
-    // 섞여 있으면 start 기준 탐색이 그 안쪽에서 멈춰 함수 본문이 아니라 타입 리터럴을 자른다.
-    const open = code.indexOf(openChar, start + anchor.length)
-    assert.ok(open >= 0, `${anchor} 뒤 여는 '${openChar}' 를 찾지 못했다`)
-    const close = arMatchBrace(code, open)
-    assert.ok(close > open, `${anchor} 의 짝을 찾지 못했다 — 구간 경계 -1 은 실패다`)
-    return code.slice(start, close + 1)
-  }
-
-  const arCount = (s, re) => (s.match(re) ?? []).length
 
   check('G-AR1 ⓐ 무조건 종료 없음 — window-all-closed 핸들러는 정확히 1건 · tray 가드를 거친다', () => {
     assert.equal(
@@ -14772,6 +14777,187 @@ if (existsSync(guiDaemonControlJs)) {
       rmSync(extDir, { recursive: true, force: true })
       rmSync(emptyDir, { recursive: true, force: true })
     }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 AS-1 — PC 로그인 시 GUI 자동 실행은 사용자가 고를 때만 · 설치본만 · 되읽은 상태만
+//   (docs/WORK-2026-09-24-as-login-item.md §6 · G-AS1 ⓐ~ⓖ)
+//
+// 구간 절단은 G-AR1 의 arMatchBrace·arRegion·arCount 를 그대로 재사용한다(사본 금지).
+// ⚠️ SettingsView.tsx 는 .gitattributes 상 text=auto 라 작업 트리 CRLF 가능 — 줄바꿈
+// 구분자로 자르지 않고 앵커 문자열 indexOf 와 공백 정규화(\s+)로만 비교한다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AS-1 — 로그인 자동 실행은 사용자가 고를 때만 · 설치본만 · 되읽은 상태만 (G-AS1)')
+{
+  const guiMainRoot = join(REPO_ROOT_PATH, 'gui', 'main')
+  const asLoginSrc = readFileSync(join(guiMainRoot, 'loginItem.ts'), 'utf8')
+  const asIdxSrc = readFileSync(join(guiMainRoot, 'index.ts'), 'utf8')
+  const asCfgSrc = readFileSync(join(guiMainRoot, 'config.ts'), 'utf8')
+  const asMainFiles = readdirSync(guiMainRoot).filter((f) => f.endsWith('.ts'))
+  const asSrcOf = (f) => (f === 'loginItem.ts' ? asLoginSrc : f === 'index.ts' ? asIdxSrc : readFileSync(join(guiMainRoot, f), 'utf8'))
+  const APPLY_ANCHOR = 'export function applyLoginItem(openAtLogin: boolean): ApplyLoginItemResult '
+
+  check('G-AS1 ⓐ 쓰기 1곳 — setLoginItemSettings( 은 gui/main 전역 정확히 1건이고 applyLoginItem 구간 안 · index.ts 는 0건', () => {
+    let total = 0
+    for (const f of asMainFiles) total += arCount(asSrcOf(f), /setLoginItemSettings\(/g)
+    assert.equal(total, 1, 'gui/main 전역 setLoginItemSettings( 호출이 정확히 1건이 아니다')
+    const fn = arRegion(asLoginSrc, APPLY_ANCHOR)
+    assert.equal(arCount(fn, /setLoginItemSettings\(/g), 1, 'applyLoginItem 구간 안에 setLoginItemSettings( 호출이 없다')
+    assert.equal(arCount(asIdxSrc, /setLoginItemSettings\(/g), 0, 'index.ts 가 setLoginItemSettings 를 직접 부른다')
+    assert.equal(arCount(asIdxSrc, /applyLoginItem\(/g), 0, 'index.ts 가 applyLoginItem 을 직접 부른다')
+  })
+
+  check('G-AS1 ⓑ 인자 규약 · 창 숨김 없음', () => {
+    const anchorIdx = asLoginSrc.indexOf('setLoginItemSettings(')
+    assert.ok(anchorIdx >= 0, 'setLoginItemSettings( 호출을 찾지 못했다')
+    const open = anchorIdx + 'setLoginItemSettings'.length
+    assert.equal(asLoginSrc[open], '(', 'setLoginItemSettings 뒤가 여는 괄호가 아니다')
+    const close = arMatchBrace(asLoginSrc, open)
+    assert.ok(close > open, 'setLoginItemSettings( 인자 괄호의 짝을 찾지 못했다')
+    const argRegion = asLoginSrc.slice(open, close + 1)
+    // `\bpath\b` 류로 잡는다(콜론 요구 금지) — `{ openAtLogin, path, name }` 같은 ES2015
+    // 축약 속성은 `path:` 로 안 써도 값을 얹는다. 이 region 은 setLoginItemSettings 호출의
+    // 인자 괄호 안으로 좁혀 뒀으므로 classifyLoginItem 의 launchItems 판정 코드(같은 파일의
+    // path·enabled 참조)와 충돌하지 않는다.
+    for (const bad of ['path', 'args', 'enabled', 'openAsHidden']) {
+      assert.equal(new RegExp(`\\b${bad}\\b`).test(argRegion), false, `setLoginItemSettings 인자에 ${bad} 가 있다`)
+    }
+    assert.equal(arCount(argRegion, /name:\s*LOGIN_ITEM_NAME/g), 1, 'setLoginItemSettings 인자에 name: LOGIN_ITEM_NAME 이 정확히 1건이 아니다')
+
+    for (const f of asMainFiles) {
+      const src = asSrcOf(f)
+      for (const m of src.matchAll(/getLoginItemSettings\(([^)]*)\)/g)) {
+        assert.equal(m[1], '', `${f} 의 getLoginItemSettings 호출이 빈 괄호가 아니다: (${m[1]})`)
+      }
+      for (const bad of [/wasOpenedAtLogin/g, /openAsHidden/g, /--hidden/g]) {
+        assert.equal(arCount(src, bad), 0, `${f} 에 ${bad} 가 있다`)
+      }
+    }
+  })
+
+  check('G-AS1 ⓒ 설치본 전용 — isPackaged 가 OS 접촉보다 먼저(login-item:read·login-item:set 각각)', () => {
+    const readRegion = arRegion(asLoginSrc, "'login-item:read'")
+    const readPackagedIdx = readRegion.search(/isPackaged/)
+    assert.ok(readPackagedIdx >= 0, "login-item:read 구간에 isPackaged 가 없다")
+    const readOsIdx = readRegion.indexOf('getLoginItemSettings(')
+    assert.ok(readOsIdx > readPackagedIdx, "login-item:read 구간에서 isPackaged 가 getLoginItemSettings( 보다 먼저 오지 않는다")
+
+    const setRegion = arRegion(asLoginSrc, "'login-item:set'")
+    const setPackagedIdx = setRegion.search(/isPackaged/)
+    assert.ok(setPackagedIdx >= 0, "login-item:set 구간에 isPackaged 가 없다")
+    const setApplyIdx = setRegion.indexOf('applyLoginItem(')
+    assert.ok(setApplyIdx > setPackagedIdx, "login-item:set 구간에서 isPackaged 가 applyLoginItem( 보다 먼저 오지 않는다")
+  })
+
+  check('G-AS1 ⓓ 되읽기 — applyLoginItem 은 쓰기 뒤에 되읽는다 · login-item:set 은 boolean 타입가드를 갖는다', () => {
+    const fn = arRegion(asLoginSrc, APPLY_ANCHOR)
+    const setIdx = fn.indexOf('setLoginItemSettings(')
+    const getIdx = fn.indexOf('getLoginItemSettings(')
+    assert.ok(setIdx >= 0 && getIdx >= 0, 'applyLoginItem 구간에 setLoginItemSettings(/getLoginItemSettings( 가 없다')
+    assert.ok(getIdx > setIdx, 'applyLoginItem 이 되읽기보다 쓰기를 나중에 한다 — 순서가 뒤집혔다')
+    assert.equal(arCount(fn, /classifyLoginItem\(/g), 1, 'applyLoginItem 구간의 classifyLoginItem( 호출이 1건이 아니다')
+    assert.equal(arCount(fn, /ok:\s*false/g), 1, 'applyLoginItem 구간의 ok: false 가 1건이 아니다')
+
+    const setRegion = arRegion(asLoginSrc, "'login-item:set'")
+    assert.equal(
+      arCount(setRegion, /typeof\s+[\w.?]+\s*!==\s*['"]boolean['"]/g),
+      1,
+      "login-item:set 구간에 typeof ... !== 'boolean' 타입가드가 정확히 1건이 아니다",
+    )
+  })
+
+  check('G-AS1 ⓔ 사본 없음 — config.ts 에 상태 사본 없음 · loginItem.ts 는 파일에 쓰지 않는다', () => {
+    for (const bad of ['openAtLogin', 'loginItem', 'autoLaunch']) {
+      assert.equal(asCfgSrc.includes(bad), false, `config.ts 에 '${bad}' 가 있다 — 로그인 항목 상태 사본 금지(R1)`)
+    }
+    for (const bad of ['writeFileSync', 'writeConfig']) {
+      assert.equal(asLoginSrc.includes(bad), false, `loginItem.ts 에 '${bad}' 가 있다`)
+    }
+  })
+
+  check('G-AS1 ⓕ 인간 관문 무혼입 · 안내 문구 고정', () => {
+    for (const bad of ['daemonControl', 'premarket', 'startDaemon', 'daemon:start']) {
+      assert.equal(asLoginSrc.includes(bad), false, `loginItem.ts 에 '${bad}' 가 있다 — 인간 관문 혼입`)
+    }
+    const svPath = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
+    const svSrc = readFileSync(svPath, 'utf8')
+    const anchorIdx = svSrc.indexOf('PC 시작 시 실행')
+    assert.ok(anchorIdx >= 0, "SettingsView.tsx 에 'PC 시작 시 실행' 섹션을 찾지 못했다")
+    const sectionEnd = svSrc.indexOf('</section>', anchorIdx)
+    assert.ok(sectionEnd >= 0, "'PC 시작 시 실행' 뒤 </section> 을 찾지 못했다")
+    const region = svSrc.slice(anchorIdx, sectionEnd)
+    assert.equal(arCount(region, /\d{1,2}:\d{2}/g), 0, "'PC 시작 시 실행' 섹션에 시각 리터럴이 있다(CLAUDE.md AG 조항)")
+    // CRLF·JSX 줄바꿈 흡수 — 공백류를 단일 스페이스로 정규화한 뒤 비교한다.
+    const normalized = region.replace(/\s+/g, ' ')
+    const phrase =
+      '이 설정은 GUI 창을 띄우는 것까지입니다. 데몬 기동은 기존 자동 START 규칙과 기동 게이트가 정합니다. PC 를 켠 뒤 Windows 에 로그인해야 실행됩니다.'
+    assert.equal(normalized.split(phrase).length - 1, 1, 'R8-6 고정 안내 문구가 정확히 1건이 아니다')
+  })
+}
+
+// 후보 AS-1 — 로그인 자동 실행 상태 분류는 값으로 잠근다 (G-AS1 ⓖ).
+// classifyLoginItem 은 Electron 에 닿지 않는 순수 함수라 컴파일 산출물을 직접 require 해
+// 실제 값으로 검증할 수 있다(G-AR1 ⓖ 와 같은 관례).
+console.log('\n후보 AS-1 — 로그인 자동 실행 상태 분류 (G-AS1 ⓖ · loginItem.ts 값 단언)')
+const guiLoginItemJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'loginItem.js')
+check('gui 컴파일 산출물 존재 (없으면 npm --prefix gui run build:main) — G-AS1', () => {
+  assert.ok(existsSync(guiLoginItemJs), `${guiLoginItemJs} 없음`)
+})
+if (existsSync(guiLoginItemJs)) {
+  const { classifyLoginItem, LOGIN_ITEM_NAME } = createRequire(import.meta.url)(guiLoginItemJs)
+
+  // 2회차 정정(리뷰 차단) — 판정 원천을 launchItems 로 바꿨다. openAtLogin·
+  // executableWillLaunchAtLogin 은 AUMID 이름의 항목만 봐서 우리가 고정한 이름(name)으로
+  // 쓴 값과 어긋난다(Electron 33.4.11 electron.d.ts 확인 — LoginItemSettingsOptions 에
+  // name 이 없다). EXEC_PATH 는 픽스처 공통 실행 파일 경로.
+  const EXEC_PATH = 'C:\\Program Files\\Stock Daemon GUI\\Stock Daemon GUI.exe'
+  const item = (over) => ({ name: LOGIN_ITEM_NAME, path: EXEC_PATH, scope: 'user', enabled: true, ...over })
+
+  check('G-AS1 ⓖ classifyLoginItem — launchItems 판정 순서·미지 미접힘 값 단언 · LOGIN_ITEM_NAME 고정', () => {
+    assert.equal(
+      classifyLoginItem(false, { launchItems: [item()] }, EXEC_PATH),
+      'unsupported',
+      '개발 실행(packaged=false)을 unsupported 로 접지 않는다',
+    )
+    assert.equal(classifyLoginItem(true, null, EXEC_PATH), 'unknown', 'null 을 unknown 으로 접지 않는다')
+    assert.equal(
+      classifyLoginItem(true, { launchItems: 'nope' }, EXEC_PATH),
+      'unknown',
+      'launchItems 가 배열이 아닌데 unknown 이 아니다',
+    )
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ name: 'other-app' })] }, EXEC_PATH),
+      'off',
+      '이름이 다른 항목만 있는데 off 가 아니다 — 등록된 적 없음과 같은 상태다',
+    )
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ scope: 'machine' })] }, EXEC_PATH),
+      'off',
+      'scope: machine 항목을(시스템 전역 설치 등) 우리 사용자 항목으로 오판했다',
+    )
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ path: 'C:\\other\\app.exe' })] }, EXEC_PATH),
+      'unknown',
+      'path 가 실행 파일과 다른 고아 항목을 on/off 로 접었다',
+    )
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item(), item({ enabled: false })] }, EXEC_PATH),
+      'unknown',
+      '같은 이름 항목이 2개 이상인데 unknown 이 아니다 — 중복을 임의로 골랐다',
+    )
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ path: EXEC_PATH.toUpperCase() })] }, EXEC_PATH),
+      'on',
+      'path 대소문자 차이를 다른 경로로 오판했다(Windows 경로는 대소문자를 구분하지 않는다)',
+    )
+    assert.equal(classifyLoginItem(true, { launchItems: [item({ enabled: false })] }, EXEC_PATH), 'blocked')
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ enabled: undefined })] }, EXEC_PATH),
+      'unknown',
+      'enabled 필드 결측을 on/off 로 접었다 — 미지를 긍정으로 접지 마라',
+    )
+    assert.equal(LOGIN_ITEM_NAME, 'com.stock.daemon-gui')
   })
 }
 

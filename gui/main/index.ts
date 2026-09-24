@@ -21,6 +21,7 @@ import { registerPremarket } from './premarket'
 import { registerPostmarket } from './postmarket'
 import { registerRollover } from './rollover'
 import { registerSettings } from './settings'
+import { registerLoginItem } from './loginItem'
 import { registerStrategies } from './strategies'
 import { loadMaskTargets } from './childProc'
 import { pruneLogs } from './logSink'
@@ -216,6 +217,9 @@ app.whenReady().then(async () => {
   await registerPostmarket(roots)
   // 로컬 설정 UI(§7.1) — `.env` 편집·거래 모드·데이터 폴더. 시크릿 값은 렌더러로 나가지 않는다.
   registerSettings(roots)
+  // PC 로그인 시 GUI 자동 실행(후보 AS-1 · 설정 화면 토글). 설치본 전용 · 기본 꺼짐 ·
+  // 원천은 OS(Run 키) 하나뿐이라 roots 를 받지 않는다.
+  registerLoginItem()
   // 전략·활성 매핑 편집 UI(§④ S3). 데몬 가동 중에는 write 가 409 로 잠긴다 —
   // 데몬이 부팅 시점의 파일을 캐시하므로 지금 저장해도 화면과 실동작이 갈라진다.
   // ⚠️ await — 시딩 상수(기본 제공 전략 키)를 등록 시 1회 읽는다. 창을 만들기 전에 끝나야

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import type { IpcError } from './useDaemon'
+import type { LoginItemReadResult } from '../types/daemon'
 
 /**
  * 로컬 설정(`.env`) 훅 — SystemDesign §7.1.
@@ -58,6 +59,13 @@ export interface UseSettings {
   setPaperMode: () => Promise<boolean>
   openDataFolder: () => Promise<void>
   chooseDataFolder: () => Promise<void>
+  /**
+   * PC 로그인 시 GUI 자동 실행(후보 AS-1). `null` = 아직 읽지 않음("확인 중…").
+   * 폴링하지 않는다 — `refreshLoginItem()` 을 호출한 시점의 값만 담는다(R8-2).
+   */
+  loginItem: LoginItemReadResult | null
+  refreshLoginItem: () => Promise<void>
+  setLoginItem: (openAtLogin: boolean) => Promise<boolean>
 }
 
 export function useSettings(): UseSettings {
@@ -66,6 +74,7 @@ export function useSettings(): UseSettings {
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [lastSave, setLastSave] = useState<SaveResult | null>(null)
+  const [loginItem, setLoginItemState] = useState<LoginItemReadResult | null>(null)
 
   const reload = useCallback(async () => {
     try {
@@ -134,6 +143,28 @@ export function useSettings(): UseSettings {
     await run(() => window.settings.chooseDataFolder())
   }, [run])
 
+  /** 폴링하지 않는다(R8-2) — 마운트 시 1회, `setLoginItem` 직후 다시 부른다. */
+  const refreshLoginItem = useCallback(async () => {
+    try {
+      const res = await window.settings.loginItem()
+      setLoginItemState(isIpcError(res) ? { state: 'unknown', reason: res.error } : res)
+    } catch (e) {
+      setLoginItemState({ state: 'unknown', reason: e instanceof Error ? e.message : String(e) })
+    }
+  }, [])
+
+  const setLoginItem = useCallback(
+    async (openAtLogin: boolean) => {
+      // 이 액션만의 busy/actionError 를 쓰지 않고 공용 run()을 그대로 쓴다 — 성공/실패와
+      // 무관하게 finally 에서 항상 refreshLoginItem() 을 부른다(R8-1 — 되읽은 값만 화면에
+      // 남긴다).
+      const ok = await run(() => window.settings.setLoginItem(openAtLogin))
+      await refreshLoginItem()
+      return ok
+    },
+    [run, refreshLoginItem],
+  )
+
   return {
     env,
     loadError,
@@ -145,5 +176,8 @@ export function useSettings(): UseSettings {
     setPaperMode,
     openDataFolder,
     chooseDataFolder,
+    loginItem,
+    refreshLoginItem,
+    setLoginItem,
   }
 }

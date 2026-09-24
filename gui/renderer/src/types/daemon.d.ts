@@ -72,6 +72,16 @@ declare global {
       openDataFolder(): Promise<{ ok: true } | IpcError>
       /** `path: null` = 사용자가 취소함(실패가 아니다). */
       chooseDataFolder(): Promise<{ ok: true; path: string | null } | IpcError>
+      /**
+       * PC 로그인 시 GUI 자동 실행 상태 읽기(후보 AS-1). 원천은 Windows Run 키 하나 — 이
+       * 표면은 읽기 전용이고 폴링하지 않는다(설정 화면 마운트 시 1회 · R8-2).
+       */
+      loginItem(): Promise<LoginItemReadResult | IpcError>
+      /**
+       * 켜기/끄기. 성공하면 되읽은 실제 상태를 돌려준다(main의 `applyLoginItem`이 쓰기 직후
+       * 되읽어 확인한다 — Electron의 `setLoginItemSettings`는 반환값·예외가 없다).
+       */
+      setLoginItem(openAtLogin: boolean): Promise<{ ok: true; state: LoginItemState } | IpcError>
     }
     /**
      * 모바일 온보딩 QR(§4.1). **인자 없음** — main이 `.env`에서 조립한 문자열만 내려온다.
@@ -412,3 +422,16 @@ export interface MarketPulseIntradayFile {
 export type QrPayloadResult =
   | { ok: true; payload: string; redirectUrl: string }
   | { ok: false; reason: string; missing: string[] }
+
+/**
+ * PC 로그인 시 GUI 자동 실행 상태(후보 AS-1) — `gui/main/loginItem.ts::classifyLoginItem`
+ * 과 정합. `unsupported`=개발 실행 · `unknown`=되읽기 실패 또는 판독 불가(미지를 `on`으로
+ * 접지 않는다) · `blocked`=등록돼 있지만 Windows 시작 프로그램에서 꺼져 있다.
+ */
+export type LoginItemState = 'unsupported' | 'on' | 'off' | 'blocked' | 'unknown'
+
+export interface LoginItemReadResult {
+  state: LoginItemState
+  /** 되읽기 실패 사유. `state: 'unknown'` 이 아니면 null. */
+  reason: string | null
+}

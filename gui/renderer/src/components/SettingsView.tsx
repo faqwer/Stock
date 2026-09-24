@@ -172,7 +172,8 @@ interface Props {
 }
 
 export default function SettingsView({ settings, onboarding, onClose, focusSection }: Props) {
-  const { env, loadError, busy, actionError, lastSave, save, setPaperMode } = settings
+  const { env, loadError, busy, actionError, lastSave, save, setPaperMode, loginItem, refreshLoginItem, setLoginItem } =
+    settings
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [advancedOpen, setAdvancedOpen] = useState(false)
   // 섹션 엘리먼트를 한 ref 객체에 모은다. 섹션마다 useRef를 두면 매 렌더 새 객체가 만들어져
@@ -186,6 +187,12 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
     if (!focusSection) return
     sections.current[focusSection]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [focusSection])
+
+  // 후보 AS-1 R8-2 — 마운트 시 1회만 읽는다. 폴링하지 않는다(원천은 OS 하나 · 값 변경은
+  // 이 화면의 버튼 또는 설치 화면(AS-2)에서만 일어난다).
+  useEffect(() => {
+    void refreshLoginItem()
+  }, [refreshLoginItem])
 
   if (loadError) {
     return (
@@ -483,6 +490,68 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
         </div>
         <p className={styles.sectionNote}>
           위치를 바꿔도 파일은 옮기지 않습니다. 적용은 앱을 다시 시작한 뒤부터입니다.
+        </p>
+      </section>
+
+      {/* ── PC 시작 시 실행 (후보 AS-1 · 설치본 전용) ── */}
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>PC 시작 시 실행</h3>
+        {loginItem === null && <p className={styles.sectionNote}>확인 중…</p>}
+        {loginItem?.state === 'unsupported' && (
+          <p className={styles.sectionNote}>
+            개발 실행에서는 설정할 수 없습니다 — 설치본(Stock Daemon GUI)에서 켜세요.
+          </p>
+        )}
+        {loginItem?.state === 'unknown' && (
+          <p className={styles.alert}>
+            ✕ 등록 상태를 읽지 못했습니다{loginItem.reason ? ` — ${loginItem.reason}` : ''}
+          </p>
+        )}
+        {loginItem?.state === 'on' && (
+          <div className={styles.actions}>
+            <p className={styles.sectionNote}>켜짐 — Windows 에 로그인하면 GUI 창이 자동으로 뜹니다.</p>
+            <button
+              type="button"
+              className={styles.btn}
+              disabled={busy}
+              onClick={() => void setLoginItem(false)}
+            >
+              끄기
+            </button>
+          </div>
+        )}
+        {loginItem?.state === 'off' && (
+          <div className={styles.actions}>
+            <p className={styles.sectionNote}>꺼짐</p>
+            <button
+              type="button"
+              className={styles.btn}
+              disabled={busy}
+              onClick={() => void setLoginItem(true)}
+            >
+              켜기
+            </button>
+          </div>
+        )}
+        {loginItem?.state === 'blocked' && (
+          <div className={styles.actions}>
+            <p className={styles.warn}>
+              ▲ 등록돼 있지만 Windows 시작 프로그램에서 꺼져 있어 실행되지 않습니다. [켜기]를
+              누르면 다시 허용합니다.
+            </p>
+            <button
+              type="button"
+              className={styles.btn}
+              disabled={busy}
+              onClick={() => void setLoginItem(true)}
+            >
+              켜기
+            </button>
+          </div>
+        )}
+        <p className={styles.sectionNote}>
+          이 설정은 GUI 창을 띄우는 것까지입니다. 데몬 기동은 기존 자동 START 규칙과 기동
+          게이트가 정합니다. PC 를 켠 뒤 Windows 에 로그인해야 실행됩니다.
         </p>
       </section>
 

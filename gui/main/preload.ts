@@ -30,6 +30,8 @@ export const CHANNELS = {
   settingsOpenData: 'settings:openDataFolder',
   settingsChooseData: 'settings:chooseDataFolder',
   qrPayload: 'qr:payload',
+  loginItemRead: 'login-item:read',
+  loginItemSet: 'login-item:set',
   strategiesRead: 'strategies:read',
   strategiesSave: 'strategies:save',
   strategiesMapping: 'strategies:mapping',
@@ -122,10 +124,16 @@ export interface EnvApi {
 /**
  * 데이터 폴더 열기·변경. **대상 경로는 main이 고정한다** — 렌더러가 지정할 수 있으면
  * `shell.openPath`가 임의 경로 실행 표면이 된다. 경로 **표시**는 `env.read()`가 함께 싣는다.
+ *
+ * `loginItem()`·`setLoginItem()`은 PC 로그인 시 GUI 자동 실행(후보 AS-1). 원천은 OS
+ * (Windows Run 키) 하나이고 main의 `loginItem.ts`가 유일한 쓰기 지점을 갖는다 — 여기는
+ * 그 두 채널을 그대로 잇는다.
  */
 export interface SettingsApi {
   openDataFolder(): Promise<unknown>
   chooseDataFolder(): Promise<unknown>
+  loginItem(): Promise<unknown>
+  setLoginItem(openAtLogin: boolean): Promise<unknown>
 }
 
 /**
@@ -271,6 +279,9 @@ const env: EnvApi = {
 const settings: SettingsApi = {
   openDataFolder: () => ipcRenderer.invoke(CHANNELS.settingsOpenData),
   chooseDataFolder: () => ipcRenderer.invoke(CHANNELS.settingsChooseData),
+  loginItem: () => ipcRenderer.invoke(CHANNELS.loginItemRead),
+  // 검증(boolean 여부)은 main이 한다(§IPC 계약과 같은 이유) — 여기서 캐스팅하지 않는다.
+  setLoginItem: (openAtLogin) => ipcRenderer.invoke(CHANNELS.loginItemSet, { openAtLogin }),
 }
 
 const qr: QrApi = {
