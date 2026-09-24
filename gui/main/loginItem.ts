@@ -53,7 +53,8 @@ export type LoginItemState = 'unsupported' | 'on' | 'off' | 'blocked' | 'unknown
  * 3. `name === LOGIN_ITEM_NAME && scope === 'user'` 인 항목을 찾는다.
  *    - 0건 → `'off'`(등록된 적 없거나 완전히 지워짐)
  *    - 2건 이상 → `'unknown'`(중복은 미지 — 어느 것이 유효한지 고르지 않는다)
- * 4. 그 항목의 `path` 가 `execPath` 와 대소문자 무시로 다르면(또는 문자열이 아니면) →
+ * 4. 그 항목의 `path`(+ 공백으로 이은 `args` — 아래 3회차 정정)가 `execPath` 와 대소문자
+ *    무시로 다르면(또는 문자열이 아니면) →
  *    `'unknown'`(방어 분기 — Electron 은 실행 파일이 지금 exe 와 다른 Run 값을 `launchItems`
  *    에서 이미 걸러 내므로 옛 설치 경로의 고아 항목은 여기 오지 않고 3 의 0건 → `'off'` 가
  *    된다. 그 규약이 바뀌는 날에도 off·on 으로 접지 않도록 남긴다)
@@ -72,11 +73,20 @@ export function classifyLoginItem(packaged: boolean, s: unknown, execPath: strin
       it !== null &&
       (it as { name?: unknown }).name === LOGIN_ITEM_NAME &&
       (it as { scope?: unknown }).scope === 'user',
-  ) as Array<{ path?: unknown; enabled?: unknown }>
+  ) as Array<{ path?: unknown; args?: unknown; enabled?: unknown }>
   if (matches.length === 0) return 'off'
   if (matches.length > 1) return 'unknown'
   const item = matches[0]
-  if (typeof item.path !== 'string' || item.path.toLowerCase() !== execPath.toLowerCase()) return 'unknown'
+  // 3회차 정정(설치본 실물 · 2026-09-24) — Electron 33 은 공백이 든 실행 파일 경로를 **따옴표
+  // 없이** Run 값에 쓰고, 되읽을 때 그 값을 공백으로 잘라 path·args 로 나눈다
+  // (`...\Stock` + [`Daemon`, `GUI\Stock`, ...]). 우리는 args 를 쓰지 않으므로 path 와 args 를
+  // 공백 하나로 다시 이으면 원래 Run 값 = execPath 가 된다. 잇지 않고 path 만 대조하면 설치본에서
+  // 항상 unknown 이다. 연속 공백 등으로 복원이 어긋나면 unknown(미지를 접지 않는다).
+  if (typeof item.path !== 'string') return 'unknown'
+  const args = item.args === undefined ? [] : item.args
+  if (!Array.isArray(args) || !args.every((a) => typeof a === 'string')) return 'unknown'
+  const cmd = [item.path, ...args].join(' ')
+  if (cmd.toLowerCase() !== execPath.toLowerCase()) return 'unknown'
   if (item.enabled === true) return 'on'
   if (item.enabled === false) return 'blocked'
   return 'unknown'

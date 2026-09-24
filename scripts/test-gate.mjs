@@ -14951,6 +14951,29 @@ if (existsSync(guiLoginItemJs)) {
       'on',
       'path 대소문자 차이를 다른 경로로 오판했다(Windows 경로는 대소문자를 구분하지 않는다)',
     )
+    // 3회차 정정(설치본 실물 · 2026-09-24) — Electron 33 은 공백 경로를 따옴표 없이 Run 에 쓰고
+    // 되읽을 때 공백으로 잘라 돌려준다. 실측 형태 그대로의 픽스처다(위 item() 은 자르지 않은
+    // 비현실 형태라 이 결함을 초록으로 통과시켰다).
+    const [splitPath, ...splitArgs] = EXEC_PATH.split(' ')
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ path: splitPath, args: splitArgs })] }, EXEC_PATH),
+      'on',
+      'Electron 이 공백에서 자른 path·args 를 다시 잇지 않았다 — 설치본에서 켜도 항상 unknown 이 된다',
+    )
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ path: splitPath, args: splitArgs, enabled: false })] }, EXEC_PATH),
+      'blocked',
+    )
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ args: ['--hidden'] })] }, EXEC_PATH),
+      'unknown',
+      '우리가 쓰지 않는 인자가 붙은 항목을 on 으로 접었다',
+    )
+    assert.equal(
+      classifyLoginItem(true, { launchItems: [item({ path: splitPath, args: [1, 2] })] }, EXEC_PATH),
+      'unknown',
+      'args 가 문자열 배열이 아닌데 unknown 이 아니다',
+    )
     assert.equal(classifyLoginItem(true, { launchItems: [item({ enabled: false })] }, EXEC_PATH), 'blocked')
     assert.equal(
       classifyLoginItem(true, { launchItems: [item({ enabled: undefined })] }, EXEC_PATH),
