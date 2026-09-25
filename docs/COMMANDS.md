@@ -44,7 +44,9 @@ node --env-file=.env scripts/track-signals.mjs --dry-run  # 드라이런 파티�
 node --env-file=.env scripts/telegram-test.mjs
 node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS·명령큐·전략·감시자)
 node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
-node --env-file=.env scripts/sync-state.mjs          # 로컬 state ↔ Supabase 판독 전용 대조(AU-1 · 쓰기 0 · exit 0 같음/2 어긋남/1 실패)
+node --env-file=.env scripts/sync-state.mjs --check  # 로컬 state ↔ Supabase 판독 전용 대조(쓰기 0 · exit 0 같음/2 어긋남/1 실패)
+node --env-file=.env scripts/sync-state.mjs --sync   # settings·strategies 양방향 동기화(AU-2 · 첫 대면이면 exit 2 + 차이 보고)
+                                                     #   첫 대면 채택은 사용자가 고른 방향만: --sync --adopt local|remote · 인자 없음 = 사용 오류(exit 1)
 node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확인용 더미(드라이런만) — 정리 SQL은 STATUS.md
 
 # 로그는 <STOCK_ROOT>/logs/ — daemon-<KST날짜>.log · GUI 배치 premarket|settle-day|core-monthly|rollover-<KST날짜>.log(마스킹 · 같은 날 재실행은 뒤에 붙는다 · 후보 AQ) · 날짜 붙은 로그는 GUI 기동 시 30일 넘은 것을 지운다 · telegram.log 는 누적
@@ -61,9 +63,9 @@ node scripts/seed-strategies.mjs
 #   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요)
-node scripts/test-gate.mjs                # 527건. 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 645건. 선행: npm --prefix gui run build:main
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
-node scripts/test-supabase-mirror.mjs     # 442건 (약 17초 — selftest 자식 프로세스 3회 포함)
+node scripts/test-supabase-mirror.mjs     # 452건 (약 17초 — selftest 자식 프로세스 3회 포함)
                                           #   [v12] signals 매핑 + [T-3 S2] 채점 순수 함수를 포함한다
 node scripts/test-operating-rules.mjs     # 14건. 선행 없음 — 운영규칙 파라미터 전개(⑤ 8전략 포함)
 node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main

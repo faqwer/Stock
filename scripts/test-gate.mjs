@@ -9823,6 +9823,10 @@ await check('G-Z8 ★★ 미러가 전략 배열을 싣는다 — 버전 가드 
     uptrend_max_positions: SEED_SETTINGS.uptrend_max_positions,
     sideways_max_positions: SEED_SETTINGS.sideways_max_positions,
     correction_max_positions: SEED_SETTINGS.correction_max_positions,
+    // `AU-2` R2-1 — 노출 상한 3컬럼도 실린다(같은 이유로 데몬 메모리에는 언제나 있다).
+    uptrend_exposure_pct: SEED_SETTINGS.uptrend_exposure_pct,
+    sideways_exposure_pct: SEED_SETTINGS.sideways_exposure_pct,
+    correction_exposure_pct: SEED_SETTINGS.correction_exposure_pct,
   }
   const COLS = ['uptrend_strategy_keys', 'sideways_strategy_keys', 'correction_strategy_keys']
 
@@ -9955,6 +9959,9 @@ await check('G-Z10 ★★ 미러가 국면 동시보유 상한을 싣는다 — 
     uptrend_max_positions: SEED_SETTINGS.uptrend_max_positions,
     sideways_max_positions: SEED_SETTINGS.sideways_max_positions,
     correction_max_positions: SEED_SETTINGS.correction_max_positions,
+    uptrend_exposure_pct: SEED_SETTINGS.uptrend_exposure_pct,
+    sideways_exposure_pct: SEED_SETTINGS.sideways_exposure_pct,
+    correction_exposure_pct: SEED_SETTINGS.correction_exposure_pct,
   }
   const CAPS = ['uptrend_max_positions', 'sideways_max_positions', 'correction_max_positions']
   for (const c of CAPS) {
@@ -15098,27 +15105,52 @@ console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
   const au1Decide = lf(['engine', 'sync', 'decide.mjs'])
   const { canonicalHash, compareSets, decide3, diffRow } = await import(pathToFileURL(join(au1SyncDir, 'decide.mjs')).href)
 
-  check('G-AU1 ⓐ 판독 전용 — sync-state·engine/sync 에 쓰기·원격 쓰기·알림·락 획득·KIS·직접 fetch 0건', () => {
-    const banned = /writeJSON|writeFileSync|renameSync|appendFileSync|appendJSONL|unlinkSync|mkdirSync|rmSync|\bupsert\(|\bpatch\(|\bremove\(|insertIgnoreDuplicates\(|\brpc\(|notify|telegram|acquire\w*Lock|engine\/kis\/|mirror\/index|\bfetch\(/g
-    for (const [name, src] of [['scripts/sync-state.mjs', au1Cli], ...au1SyncSrcs.map(([f, s]) => [`engine/sync/${f}`, s])]) {
-      const hits = src.match(banned) ?? []
-      assert.equal(hits.length, 0, `${name} 에 쓰기·알림 토큰이 있다: ${hits.join(', ')} — AU-1 은 판독 전용이다(R1-3)`)
+  check('G-AU1 ⓐ 판독 전용(--check) — COMMIT 앞(import 제외)에 쓰기·원격 쓰기·락·KIS·fetch 0건 · --check 는 COMMIT 앞에서 exit · 알림은 CHECK 가드 함수 1곳 · engine/sync 쓰기 0', () => {
+    // AU-2 이후 쓰기가 생겼다 — 판독 전용 성질은 이제 "`--check` 가 쓰기 구간에 도달하지 못한다" 로 잰다.
+    const marker = au1Cli.indexOf('// ── COMMIT ──')
+    assert.ok(marker > 0, "sync-state.mjs 에 '// ── COMMIT ──' 구간 표지가 없다")
+    const pre = au1Cli.slice(0, marker).split('\n').filter((l) => !/^import /.test(l)).join('\n')
+    const writes = /writeJSON|writeFileSync|renameSync|appendFileSync|appendJSONL|unlinkSync|mkdirSync|rmSync|\bupsert\(|\bpatch\(|\bremove\(|pushSettings\(|insertIgnoreDuplicates\(|\brpc\(|acquire\w*Lock|engine\/kis\/|\bfetch\(/g
+    const hits = pre.match(writes) ?? []
+    assert.equal(hits.length, 0, `COMMIT 구간 앞에 쓰기 토큰이 있다: ${hits.join(', ')} — --check 가 도달할 수 있다(R1-3)`)
+    // --check 탈출은 COMMIT 직전의 마지막 문장이다 — 그 뒤에는 닫는 괄호·주석·빈 줄뿐.
+    const chk = pre.lastIndexOf('if (CHECK) {')
+    assert.ok(chk > 0, 'COMMIT 앞에 if (CHECK) { 탈출 블록이 없다')
+    const tail = pre.slice(chk)
+    const ex = tail.indexOf('process.exit(')
+    assert.ok(ex > 0, 'if (CHECK) 블록이 process.exit 로 끝나지 않는다 — --check 가 COMMIT 에 들어간다')
+    const after = tail.slice(ex).split('\n').slice(1)
+    assert.ok(after.every((l) => /^\s*(\}|\/\/.*)?\s*$/.test(l)), `--check 탈출과 COMMIT 사이에 문장이 있다: ${after.filter((l) => l.trim()).join(' | ')}`)
+    // 알림은 alert 하나로만 · 그 첫 문장이 CHECK 가드다.
+    assert.equal(arCount(au1Cli, /sendText\(/g), 1, 'sendText( 호출이 alert 1곳이 아니다')
+    assert.ok(/async function alert\(text\) \{\n\s*if \(CHECK \|\| !text\) return\n\s*const r = await sendText\(text\)/.test(au1Cli), 'alert 의 첫 문장이 CHECK 가드가 아니다 — --check 가 알림을 보낸다')
+    // engine/sync/*.mjs 는 순수·판독 전용이다(쓰기 주체는 sync-state 의 COMMIT 구간 하나).
+    const banned = /writeJSON|writeFileSync|renameSync|appendFileSync|appendJSONL|unlinkSync|mkdirSync|rmSync|\bupsert\(|\bpatch\(|\bremove\(|insertIgnoreDuplicates\(|\brpc\(|notify|telegram|sendText|acquire\w*Lock|engine\/kis\/|mirror\/index|\bfetch\(/g
+    for (const [f, src] of au1SyncSrcs) {
+      const h = src.match(banned) ?? []
+      assert.equal(h.length, 0, `engine/sync/${f} 에 쓰기·알림 토큰이 있다: ${h.join(', ')}`)
     }
   })
 
-  check('G-AU1 ⓑ decide3 값 표 — R1-4 5행 + 기준 부재 ∧ L≠R = conflict', () => {
-    assert.equal(decide3('a', 'a', null), 'agree')
-    assert.equal(decide3('a', 'a', 'b'), 'agree')
-    assert.equal(decide3('a', 'a', 'a'), 'agree')
-    assert.equal(decide3('a', 'b', null), 'conflict', '기준 부재 ∧ L≠R 이 conflict 가 아니다 — 첫 대면을 pull 로 접으면 출하 시딩이 편집을 덮는다')
-    assert.equal(decide3('a', 'b', undefined), 'conflict', '기준 undefined 가 부재로 취급되지 않는다')
-    assert.equal(decide3('b', 'a', 'b'), 'pull')
-    assert.equal(decide3('a', 'b', 'b'), 'push')
-    assert.equal(decide3('a', 'b', 'c'), 'conflict')
+  check('G-AU1 ⓑ decide3 값 표 — R1-4 5행 + 기준 부재 ∧ L≠R = conflict + 해시 아닌 인자는 던진다', () => {
+    const [a, b, c] = ['a', 'b', 'c'].map((ch) => ch.repeat(64))
+    assert.equal(decide3(a, a, null), 'agree')
+    assert.equal(decide3(a, a, b), 'agree')
+    assert.equal(decide3(a, a, a), 'agree')
+    assert.equal(decide3(a, b, null), 'conflict', '기준 부재 ∧ L≠R 이 conflict 가 아니다 — 첫 대면을 pull 로 접으면 출하 시딩이 편집을 덮는다')
+    assert.equal(decide3(a, b, undefined), 'conflict', '기준 undefined 가 부재로 취급되지 않는다')
+    assert.equal(decide3(b, a, b), 'pull')
+    assert.equal(decide3(a, b, b), 'push')
+    assert.equal(decide3(a, b, c), 'conflict')
+    // ★ AU-1 리뷰 권고 1 — 해시 누락(undefined·undefined)이 agree 로 기준을 심는 경로를 닫는다.
+    assert.throws(() => decide3(undefined, undefined, null), /hex 64/, '해시 누락이 agree 로 접힌다 — 쓰기 판단에 쓰인다')
+    assert.throws(() => decide3('x', 'x', null), /hex 64/, '해시가 아닌 같은 문자열이 agree 로 접힌다')
+    assert.throws(() => decide3(a, b, 'zz'), /기준 B/, '해시가 아닌 기준이 통과한다')
+    assert.throws(() => decide3(a.toUpperCase(), a.toUpperCase(), null), /hex 64/, '대문자 hex 가 통과한다(canonicalHash 는 소문자다)')
     // compareSets 는 기준 없이 부르면 다른 행을 conflict 로 보고한다(AU-1 의 실제 호출 형태).
-    const [c] = compareSets([{ k: 'x', v: 1 }], [{ k: 'x', v: 2 }], 'k')
-    assert.equal(c.status, 'diff')
-    assert.equal(c.decision, 'conflict')
+    const [row] = compareSets([{ k: 'x', v: 1 }], [{ k: 'x', v: 2 }], 'k')
+    assert.equal(row.status, 'diff')
+    assert.equal(row.decision, 'conflict')
   })
 
   check('G-AU1 ⓒ canonicalHash — 키 순서 무관 · 배열 순서 유관 · 최상위 updatedAt/updated_at 만 제외', () => {
@@ -15146,7 +15178,7 @@ console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
   check('G-AU1 ⓔ 미설정 — 빈 STOCK_ROOT · SUPABASE 없음 → exit 0 · SYNC_UNCONFIGURED · 루트 파일 0개', () => {
     const root = mkdtempSync(join(tmpdir(), 'au1-unconf-'))
     try {
-      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs')], {
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs'), '--sync'], {
         env: { ...process.env, STOCK_ROOT: root, SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '' },
         encoding: 'utf8',
       })
@@ -15164,7 +15196,7 @@ console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
       mkdirSync(join(root, 'state'))
       writeFileSync(join(root, 'state', 'daemon.pid'), String(process.pid)) // 이 게이트 자신 = 살아 있는 pid
       // 닿을 수 없는 주소 — 가드가 select 뒤로 밀리면 요청 실패로 exit 1 이 된다.
-      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs')], {
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs'), '--sync'], {
         env: { ...process.env, STOCK_ROOT: root, SUPABASE_URL: 'https://au1-gate.invalid', SUPABASE_SERVICE_ROLE_KEY: 'k'.repeat(40), MIRROR_TIMEOUT_MS: '1000' },
         encoding: 'utf8',
       })
@@ -15219,6 +15251,405 @@ console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
     assert.equal(arCount(au1Cli, /cfg\.key/g), 1, 'cfg.key 사용이 scrubKey 1곳이 아니다')
     assert.ok(/scrubKey\(.*, cfg\.key\)/.test(au1Cli), 'cfg.key 가 scrubKey 인자로만 쓰이지 않는다')
   })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 AU-2 — settings·strategies 양방향 · 데몬 부팅 push 게이트 (G-AU2)
+//
+// ⚠️ 실제 Supabase·텔레그램 0건 — 루프백 스텁 서버 + 임시 STOCK_ROOT 만 쓴다(`TELEGRAM_*` 는 비운다).
+// ⚠️ 자식은 **비동기 spawn** 이다 — spawnSync 는 이 프로세스의 이벤트 루프를 멈춰 스텁이 응답하지 못한다.
+// 데몬 게이트(R2-7)의 요청 단위 검증은 `test-supabase-mirror` 가 갖는다(ⓘ·ⓚ).
+// ---------------------------------------------------------------------------
+console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
+{
+  const lf = (p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const au2Cli = lf(['scripts', 'sync-state.mjs'])
+  const au2Idx = lf(['engine', 'mirror', 'index.mjs'])
+  const au2Decide = lf(['engine', 'sync', 'decide.mjs'])
+  const au2Map = await import('../engine/mirror/map.mjs')
+  const au2D = await import('../engine/sync/decide.mjs')
+  const au2Base = await import('../engine/sync/base.mjs')
+  const au2Mirror = await import('../engine/mirror/index.mjs')
+  const SV = 19
+  const project = { settingsRow: au2Map.settingsRow, strategyRows: au2Map.strategyRows }
+  const clone = (v) => structuredClone(v)
+  const hashesOf = (settings, strategies) => ({
+    projectionVersion: au2Base.PROJECTION_VERSION,
+    ...au2D.configHashes({ schemaVersion: SV, settings, strategies }, project),
+  })
+  const remoteOf = (settings, strategies) => ({ settings: au2Map.settingsRow(settings, SV, strategies), strategies: au2Map.strategyRows(strategies) })
+  const plan = (local, strategies, remote, base, adopt = null) =>
+    au2D.planConfig({ schemaVersion: SV, local: { settings: clone(local), strategies: clone(strategies) }, remote: clone(remote), base, adopt, removedKeys: SEED_RETIRED_KEYS }, project)
+
+  const L0 = clone(SEED_SETTINGS)
+  const S0 = clone(SEED_STRATEGIES)
+  const B0 = hashesOf(L0, S0)
+  const R0 = remoteOf(L0, S0)
+  const SK = 'turtle-20d-breakout'
+  assert.ok(S0[SK] && L0.uptrend_strategy_keys.includes(SK), `픽스처 전제 무효 — ${SK} 가 시딩에 없다`)
+
+  // ── 스텁 Supabase (루프백) ──
+  let st = null
+  const au2Server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      st.reqs.push({ method: req.method, url: req.url, body })
+      const json = (code, obj) => {
+        res.writeHead(code, { 'content-type': 'application/json' })
+        res.end(obj === undefined ? '' : JSON.stringify(obj))
+      }
+      const u = req.url
+      if (req.method === 'GET') {
+        if (u.startsWith('/rest/v1/daemon_heartbeat')) return json(200, [{ running: false, last_seen_at: null }])
+        if (u.startsWith('/rest/v1/schema_version')) return json(200, [{ version: SV }])
+        if (u.startsWith('/rest/v1/settings')) return json(200, st.remote.settings ? [st.remote.settings] : [])
+        if (u.startsWith('/rest/v1/strategies')) return json(200, st.remote.strategies)
+        if (u.startsWith('/rest/v1/positions')) return json(200, [])
+        if (u.startsWith('/rest/v1/regime')) {
+          // 계획 뒤 · 커밋 전의 마지막 판독 — CAS 주입 지점(GUI 저장 흉내).
+          st.onRegime?.()
+          return json(200, [])
+        }
+        return json(404, { message: `stub: 모르는 GET ${u}` })
+      }
+      if (req.method === 'PATCH' && u.startsWith('/rest/v1/settings')) {
+        if (st.patchStatus !== 200) return json(st.patchStatus, { message: 'stub 강제 오류' })
+        st.remote.settings = { ...st.remote.settings, ...JSON.parse(body) }
+        return json(200, [st.remote.settings])
+      }
+      if (req.method === 'POST' && u.startsWith('/rest/v1/strategies')) {
+        for (const r of JSON.parse(body)) st.remote.strategies = [...st.remote.strategies.filter((x) => x.strategy_key !== r.strategy_key), r]
+        res.writeHead(201)
+        return res.end()
+      }
+      return json(400, { message: `stub: 예상 밖 쓰기 ${req.method} ${u}` })
+    })
+  })
+  await new Promise((r) => au2Server.listen(0, '127.0.0.1', r))
+  const au2Port = au2Server.address().port
+
+  /** 시나리오 1회 — 임시 루트에 로컬 파일을 심고 CLI 를 돌린다. 판정은 exit code·파일·가로챈 요청으로만. */
+  async function au2Run({ local, strategies, remote, base = null, baseRaw = null, args = ['--sync'], patchStatus = 200, onRegime = null }) {
+    const root = mkdtempSync(join(tmpdir(), 'au2-'))
+    mkdirSync(join(root, 'state'))
+    const sp = join(root, 'state', 'settings.json')
+    const tp = join(root, 'state', 'strategies.json')
+    const bp = join(root, 'state', 'sync-base.json')
+    writeFileSync(sp, JSON.stringify({ updatedAt: 'T0', settings: local }, null, 2))
+    writeFileSync(tp, JSON.stringify({ updatedAt: 'T0', strategies }, null, 2))
+    if (base || baseRaw) writeFileSync(bp, baseRaw ?? JSON.stringify(base))
+    const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : null)
+    const before = { s: read(sp), t: read(tp), b: read(bp) }
+    st = { reqs: [], remote: clone(remote), patchStatus, onRegime: onRegime ? () => onRegime(sp) : null }
+    const child = spawn(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs'), ...args], {
+      env: {
+        ...process.env,
+        STOCK_ROOT: root,
+        SUPABASE_URL: `http://127.0.0.1:${au2Port}`,
+        SUPABASE_SERVICE_ROLE_KEY: 'k'.repeat(40),
+        MIRROR_TIMEOUT_MS: '5000',
+        TELEGRAM_BOT_TOKEN: '',
+        TELEGRAM_CHAT_ID: '',
+      },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => (stdout += d))
+    child.stderr.on('data', (d) => (stderr += d))
+    const code = await new Promise((r) => child.on('close', r))
+    const after = { s: read(sp), t: read(tp), b: read(bp) }
+    rmSync(root, { recursive: true, force: true })
+    const writes = st.reqs.filter((q) => q.method !== 'GET')
+    return { code, stdout, stderr, writes, before, after, out: `${stdout}\n${stderr}` }
+  }
+  const unchanged = (r, label) => {
+    assert.equal(r.after.s, r.before.s, `${label}: settings.json 이 바뀌었다`)
+    assert.equal(r.after.t, r.before.t, `${label}: strategies.json 이 바뀌었다`)
+    assert.equal(r.after.b, r.before.b, `${label}: sync-base.json 이 바뀌었다`)
+    assert.deepEqual(r.writes.map((q) => `${q.method} ${q.url}`), [], `${label}: 원격 쓰기가 나갔다`)
+  }
+
+  const Lrev = { ...L0, sideways_strategy_keys: [...L0.sideways_strategy_keys].reverse() }
+  const L1 = { ...L0, uptrend_max_positions: L0.uptrend_max_positions - 1 }
+  const S1 = { ...S0, [SK]: { ...S0[SK], position_size_pct: S0[SK].position_size_pct - 1 } }
+
+  check('G-AU2 ⓐ exposure_pct 컬럼 단위 생략 — -1·"150"·3.5·2147483648·150 → 키 부재 · 0·40·100 → 실림 · 행·다른 컬럼 생존 · 로그 1줄', () => {
+    for (const prefix of ['uptrend', 'sideways', 'correction']) {
+      const col = `${prefix}_exposure_pct`
+      for (const bad of [-1, '150', 3.5, 2147483648, 150, null, undefined]) {
+        const logs = []
+        const r = au2Map.settingsRow({ ...L0, [col]: bad }, SV, S0, (m) => logs.push(m))
+        assert.ok(r, `${col}=${String(bad)}: 행이 통째로 스킵됐다`)
+        assert.ok(!(col in r), `${col}=${String(bad)}: 손상값이 실렸다 — 0017 CHECK·int4 로 settings 가 영구 실패한다`)
+        assert.equal(r[`${prefix}_max_positions`], L0[`${prefix}_max_positions`], `${col}=${String(bad)}: 옆 컬럼이 빠졌다`)
+        assert.equal(logs.length, 1, `${col}=${String(bad)}: 로그가 ${logs.length}줄이다`)
+      }
+      for (const good of [0, 40, 100]) {
+        assert.equal(au2Map.settingsRow({ ...L0, [col]: good }, SV, S0)[col], good, `${col}=${good} 가 실리지 않는다 — push 누락(R2-1)`)
+      }
+      assert.ok(!(col in au2Map.settingsRow(L0, 16, S0)), `v16 에 ${col} 가 실렸다 — PGRST204`)
+    }
+  })
+
+  check('G-AU2 ⓑ pushSettings export · 리포 전역 upsert(cfg, \'settings\' 는 pushSettings 폴백 1곳 · sync-state 의 settings 쓰기는 pushSettings 하나', () => {
+    assert.equal(typeof au2Mirror.pushSettings, 'function', 'pushSettings 가 export 되지 않았다')
+    const files = spawnSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+      .stdout.split('\n').filter((f) => /\.(mjs|js|ts)$/.test(f) && !/^scripts\/test-/.test(f) && !/node_modules|\/dist\//.test(f))
+    const hits = files.filter((f) => readFileSync(join(REPO_ROOT_PATH, f), 'utf8').includes("upsert(cfg, 'settings'"))
+    // `supabase-selftest.mjs` 는 FK 시험이 **뚫렸을 때의 원복** 1곳이다(push 경로가 아닌 진단 탐침 ·
+    // AU-2 이전부터 있음). 그 밖의 새 사본은 전부 빨강이다.
+    assert.deepEqual(hits, ['engine/mirror/index.mjs', 'scripts/supabase-selftest.mjs'], `upsert(cfg, 'settings' 가 폴백 1곳 밖에 있다: ${hits.join(', ')} — 0017 트리거 22004 로 드레인 전멸(Z-8)`)
+    assert.equal(arCount(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'supabase-selftest.mjs'), 'utf8'), /upsert\(cfg, 'settings'/g), 1, 'selftest 의 settings upsert 가 원복 1곳이 아니다')
+    // 주석 줄(⛔ 경고문)은 호출이 아니다 — 코드 줄만 센다.
+    const code = au2Idx.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n')
+    assert.equal(arCount(code, /upsert\(cfg, 'settings'/g), 1, 'index.mjs 의 settings upsert 코드가 폴백 1곳이 아니다')
+    const fb = code.slice(code.indexOf('export async function pushSettings('))
+    assert.ok(fb.indexOf("patch(cfg, 'settings', 'id=eq.1', row)") >= 0 && fb.indexOf("patch(cfg, 'settings'") < fb.indexOf("upsert(cfg, 'settings'"), 'pushSettings 가 PATCH 먼저가 아니다(Z-8)')
+    assert.equal(arCount(au2Cli, /pushSettings\(cfg, plan\.push\.settings, schemaVersion\)/g), 1, 'sync-state 가 pushSettings 로 settings 를 쓰지 않는다')
+    assert.equal(arCount(au2Cli, /patch\(|'settings', \[/g), 0, 'sync-state 가 settings 를 직접 쓴다 — pushSettings 사본이다')
+  })
+
+  check('G-AU2 ⓒ R2-2 unsyncable — 세탁되는 로컬(position_size_pct "12" · stop_loss_pct null · core_pct 2.5 · [] 배열)은 쓰지 않는다 (AU-1 리뷰 권고 2)', () => {
+    const cases = [
+      ['position_size_pct "12"', L0, { ...S0, [SK]: { ...S0[SK], position_size_pct: String(S0[SK].position_size_pct) } }],
+      ['stop_loss_pct null(??0 세탁)', L0, { ...S0, [SK]: { ...S0[SK], stop_loss_pct: null } }],
+      ['active 부재(지어낸 true)', L0, { ...S0, [SK]: Object.fromEntries(Object.entries(S0[SK]).filter(([k]) => k !== 'active')) }],
+      ['core_pct 2.5(0 세탁)', { ...L0, core_pct: 2.5 }, S0],
+      ['exposure "150"(컬럼 생략)', { ...L0, uptrend_exposure_pct: '150' }, S0],
+      // ★ Z-3 — [] 는 사용자 선택 상태다. 원격(nonempty CHECK)이 표현 못 하니 동기화 불가일 뿐, 채우지 않는다.
+      ['[] 배열', { ...L0, sideways_strategy_keys: [] }, S0],
+    ]
+    for (const [label, ls, ss] of cases) {
+      // 원격을 "로컬 투영과 같음" 으로 둔다 — 세탁 뒤의 '같음' 이 agree/push 로 새지 않는지가 요점이다.
+      const p = plan(ls, ss, remoteOf(ls, ss), B0)
+      assert.equal(p.status, 'unsyncable', `${label}: 상태가 ${p.status} — 세탁 뒤 '같음' 이 쓰기로 샌다`)
+      assert.deepEqual([p.next, p.push], [{ settings: null, strategies: null }, { settings: null, strategies: [] }], `${label}: 쓰기 계획이 있다`)
+      assert.equal(au2D.configPushBlocked(p) !== null, true, `${label}: 데몬 게이트가 막지 않는다`)
+    }
+  })
+
+  await check('G-AU2 ⓒ-2 unsyncable spawn — exit 2 · 로컬·원격·기준 무변경', async () => {
+    const bad = { ...S0, [SK]: { ...S0[SK], position_size_pct: String(S0[SK].position_size_pct) } }
+    const r = await au2Run({ local: L0, strategies: bad, remote: remoteOf(Lrev, S0), base: B0 })
+    assert.equal(r.code, 2, `exit ${r.code}\n${r.out}`)
+    unchanged(r, 'unsyncable')
+    assert.match(r.stdout, /동기화 불가/, 'stdout 에 동기화 불가 사유가 없다')
+  })
+
+  check('G-AU2 ⓓ R2-4 부재 4분기 + S6 원격 행은 로컬에 쓰지 않는다', () => {
+    const [a, b] = ['a', 'b'].map((c) => c.repeat(64))
+    assert.equal(au2D.strategyKeyAction(a, null, null), 'push', '원격 부재(기준 없음)가 push 가 아니다')
+    assert.equal(au2D.strategyKeyAction(a, null, b), 'push', '원격 부재(기준 있음)가 push 가 아니다 — 원격은 행을 지우지 않는다')
+    assert.equal(au2D.strategyKeyAction(null, a, b), 'deleted-local', '로컬 부재 + 기준 있음이 deleted-local 이 아니다')
+    assert.equal(au2D.strategyKeyAction(null, a, null), 'remote-only', '로컬 부재 + 기준 없음이 remote-only 가 아니다')
+    assert.equal(au2D.strategyKeyAction(a, b, b), 'push')
+    assert.equal(au2D.strategyKeyAction(a, b, a), 'pull')
+    assert.equal(au2D.strategyKeyAction(a, b, null), 'conflict')
+    // 원격에만 있는 사용자 전략 — 참조되지 않으면 받지 않고, pull 된 settings 가 참조하면 받는다.
+    const userRow = { ...au2Map.strategyRows({ [SK]: S0[SK] })[0], strategy_key: 'user-x', display_name: '사용자' }
+    const pIgn = plan(L0, S0, { ...R0, strategies: [...R0.strategies, userRow] }, B0)
+    assert.equal(pIgn.items.find((i) => i.key === 'user-x')?.action, 'remote-only')
+    assert.equal(pIgn.next.strategies, null, '참조되지 않는 원격 전략을 받았다')
+    const Lx = { ...L0, sideways_strategy_keys: [...L0.sideways_strategy_keys, 'user-x'] }
+    const pRef = plan(L0, S0, { settings: au2Map.settingsRow(Lx, SV, { ...S0, 'user-x': { ...S0[SK], strategy_key: 'user-x', display_name: '사용자' } }), strategies: [...R0.strategies, userRow] }, B0)
+    assert.equal(pRef.status, 'ok', `참조 pull 이 막혔다: ${[...pRef.unsyncable, ...pRef.conflicts].join(' · ')}`)
+    assert.equal(pRef.items.find((i) => i.key === 'user-x')?.action, 'pull')
+    assert.equal(pRef.next.strategies?.['user-x']?.strategy_key, 'user-x', '참조된 원격 전략을 받지 않았다 — 닫힘이 깨진다')
+    // 로컬에서 지운 키(기준 있음) → 원격이 남아 있어도 되살리지 않는다.
+    const { [SK]: _gone, ...Sdel } = S0
+    const Ldel = { ...L0 }
+    for (const p of ['uptrend', 'sideways', 'correction']) Ldel[`${p}_strategy_keys`] = L0[`${p}_strategy_keys`].filter((k) => k !== SK)
+    Ldel.uptrend_strategy_key = Ldel.uptrend_strategy_keys[0]
+    const pDel = plan(Ldel, Sdel, R0, B0)
+    assert.equal(pDel.items.find((i) => i.key === SK)?.action, 'deleted-local', '이 PC 가 지운 키를 deleted-local 로 읽지 않는다')
+    assert.equal(pDel.next.strategies, null, '이 PC 가 지운 전략을 되살렸다')
+    // S6 — 원격 settings 가 지운 출하 키를 가리켜도 로컬에 쓰지 않는다(규칙 11) → 닫힘 위반으로 묶음 무변경.
+    const s6 = SEED_RETIRED_KEYS[0]
+    const s6Row = { ...au2Map.strategyRows({ [SK]: S0[SK] })[0], strategy_key: s6 }
+    const Ls6 = { ...L0, uptrend_strategy_keys: [...L0.uptrend_strategy_keys, s6] }
+    const pS6 = plan(L0, S0, { settings: { ...R0.settings, uptrend_strategy_keys: Ls6.uptrend_strategy_keys }, strategies: [...R0.strategies, s6Row] }, B0)
+    assert.equal(pS6.items.find((i) => i.key === s6)?.action, 'ignored-removed', `S6 키 ${s6} 가 pull 된다 — 규칙 11 역행`)
+    assert.notEqual(pS6.status, 'ok', 'S6 키를 가리키는 settings 가 닫힘 검사를 통과했다')
+    // 닫힘(R2-5)은 왕복 검사에 가려 exit code 로는 안 보인다 — 사유로 직접 잰다(역주입 closure-off).
+    assert.ok(pS6.conflicts.some((c) => /닫힘 위반/.test(c) && c.includes(s6)), `닫힘 위반 사유가 없다: ${[...pS6.unsyncable, ...pS6.conflicts].join(' · ')}`)
+    assert.deepEqual(au2D.closureMissing({ ...L0, uptrend_strategy_keys: [SK, 'zzz'] }, S0), ['zzz'])
+    assert.deepEqual(au2D.closureMissing(L0, S0), [])
+    assert.equal(pS6.next.strategies, null)
+  })
+
+  await check('G-AU2 ⓔ R2-5 닫힘 위반(S6 참조) spawn — exit 2 · 두 파일 원문 그대로 · 원격 쓰기 0', async () => {
+    const s6 = SEED_RETIRED_KEYS[0]
+    const s6Row = { ...au2Map.strategyRows({ [SK]: S0[SK] })[0], strategy_key: s6 }
+    const remote = { settings: { ...R0.settings, uptrend_strategy_keys: [...L0.uptrend_strategy_keys, s6] }, strategies: [...R0.strategies, s6Row] }
+    const r = await au2Run({ local: L0, strategies: S0, remote, base: B0 })
+    assert.equal(r.code, 2, `exit ${r.code}\n${r.out}`)
+    unchanged(r, '닫힘 위반')
+    assert.ok(!r.after.t.includes(s6), `strategies.json 에 ${s6} 가 기록됐다`)
+  })
+
+  check('G-AU2 ⓕ R2-6 쓰기 순서 3분기 + 단일 파일', () => {
+    const w = au2D.writeOrder
+    assert.equal(w({ settingsChanged: true, strategiesChanged: true, stratFirstClosed: true, settingsFirstClosed: true }), 'strategies-first')
+    assert.equal(w({ settingsChanged: true, strategiesChanged: true, stratFirstClosed: false, settingsFirstClosed: true }), 'settings-first')
+    assert.equal(w({ settingsChanged: true, strategiesChanged: true, stratFirstClosed: false, settingsFirstClosed: false }), null, '중간이 닫히지 않는데 순서를 골랐다')
+    assert.equal(w({ settingsChanged: true, strategiesChanged: false, stratFirstClosed: false, settingsFirstClosed: false }), 'settings')
+    assert.equal(w({ settingsChanged: false, strategiesChanged: false }), 'none')
+  })
+
+  await check('G-AU2 ⓖ R0-4 CAS — 계획 뒤 settings.json 변경 주입 → exit 1 · 주입된 원문 그대로 · 기준 불변 · 원격 쓰기 0', async () => {
+    const gui = JSON.stringify({ updatedAt: 'GUI', settings: { ...L0, uptrend_max_positions: 7 } }, null, 2)
+    const r = await au2Run({ local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0, onRegime: (sp) => writeFileSync(sp, gui) })
+    assert.equal(r.code, 1, `exit ${r.code}\n${r.out}`)
+    assert.equal(r.after.s, gui, 'CAS 불일치인데 settings.json 을 덮었다 — GUI 편집이 사라진다')
+    assert.equal(r.after.t, r.before.t)
+    assert.equal(r.after.b, r.before.b, 'CAS 실패인데 기준을 갱신했다')
+    assert.equal(r.writes.length, 0)
+    assert.match(r.stdout, /CAS/)
+  })
+
+  await check('G-AU2 ⓗ 기준은 커밋 뒤에만 — 원격 쓰기 실패(5xx·4xx) 주입 → exit 1 · sync-base.json 불변', async () => {
+    for (const status of [500, 400]) {
+      const r = await au2Run({ local: L1, strategies: S0, remote: R0, base: B0, patchStatus: status })
+      assert.equal(r.code, 1, `PATCH ${status}: exit ${r.code}\n${r.out}`)
+      assert.equal(r.after.b, r.before.b, `PATCH ${status}: 원격 쓰기가 실패했는데 기준을 갱신했다 — 다음 실행이 원격 옛 값을 pull 한다`)
+      assert.equal(r.writes.filter((q) => q.method === 'PATCH').length, 1)
+    }
+    const src = au2Cli.slice(au2Cli.indexOf('// ── COMMIT ──'))
+    const iRemote = src.indexOf('pushSettings(cfg')
+    const iBase = src.indexOf('writeJSON(statePath(SYNC_BASE_FILE)')
+    const iLocal = src.indexOf('writeJSON(statePath(name), next)')
+    assert.ok(iLocal > 0 && iRemote > iLocal && iBase > iRemote, `쓰기 순서가 로컬 → 원격 → 기준이 아니다 (${iLocal}/${iRemote}/${iBase})`)
+  })
+
+  check('G-AU2 ⓘ R2-7 데몬 게이트 배선 — initMirror 가 원격 판독 뒤 schedule · 두 mark 가 허용 플래그를 먼저 본다 · 채택 방향 null', () => {
+    const init = au2Idx.slice(au2Idx.indexOf('export async function initMirror'), au2Idx.indexOf('export async function stopMirror'))
+    const iGate = init.indexOf('state.configPushAllowed = await configPushGate(cfg)')
+    const iSchema = init.indexOf('state.schemaVersion = r.version')
+    const iSched = init.indexOf('schedule()')
+    assert.ok(iGate > iSchema && iSched > iGate, `게이트가 스키마 확인 뒤 · 드레인 시작 전에 있지 않다 (${iSchema}/${iGate}/${iSched})`)
+    for (const [fn, proj] of [['markStrategies', 'strategyRows('], ['markSettings', 'settingsRow(']]) {
+      const body = au2Idx.slice(au2Idx.indexOf(`export function ${fn}(`))
+      const iFlag = body.indexOf('if (!state.configPushAllowed) return')
+      assert.ok(iFlag > 0 && iFlag < body.indexOf(proj), `${fn} 가 허용 플래그를 슬롯 적재 전에 보지 않는다`)
+    }
+    const gate = au2Idx.slice(au2Idx.indexOf('async function configPushGate'), au2Idx.indexOf('/** 정상 종료 경로 전용.'))
+    assert.ok(/select\(cfg, 'settings'/.test(gate) && /select\(cfg, 'strategies'/.test(gate), '게이트가 원격 settings·strategies 를 읽지 않는다')
+    assert.ok(gate.includes('planConfig(') && gate.includes('configPushBlocked(plan)'), '게이트가 sync-state 와 같은 계획 함수를 쓰지 않는다')
+    assert.ok(/adopt: null/.test(gate), '데몬 게이트가 채택 방향을 정한다(R2-9)')
+    assert.ok(/catch \(e\) \{\n\s*reason = /.test(gate) && /return false\n\}/.test(gate), '판독 실패가 push 거부로 접히지 않는다')
+    assert.match(au2Idx, /configPushAllowed: false,/, '허용 플래그 기본값이 false 가 아니다')
+    // 결정 표: pull·conflict·unsyncable 은 막고 push·agree 는 연다.
+    assert.equal(au2D.configPushBlocked(plan(L1, S0, R0, B0)), null, 'push 결정을 막았다')
+    assert.equal(au2D.configPushBlocked(plan(L0, S0, R0, B0)), null, 'agree 를 막았다')
+    assert.match(au2D.configPushBlocked(plan(L0, S0, remoteOf(Lrev, S0), B0)) ?? '', /pull/, 'pull 결정에서 push 한다 — 원격의 최신을 로컬 옛 값으로 덮는다')
+    assert.match(au2D.configPushBlocked(plan(L1, S0, R0, null)) ?? '', /conflict/, '첫 대면에서 push 한다 — 출하 기본이 원격을 덮는다')
+  })
+
+  await check('G-AU2 ⓙ 알림 0건 조건 — 무변경은 syncMessage null · alert 인자는 전부 syncMessage · agree spawn 은 exit 0 · 기준 생성 · 쓰기 0', async () => {
+    assert.equal(au2D.syncMessage({}), null, '무변경인데 알림 본문이 있다')
+    assert.equal(au2D.syncMessage({ pulls: 0, pushes: 0, blocked: 0, lines: ['x'] }), null, '변경 0 인데 줄만으로 알림이 나간다')
+    assert.match(au2D.syncMessage({ pulls: 2, pushes: 1 }) ?? '', /^🔄 상태 동기화 — 원격→로컬 2 · 로컬→원격 1 · 충돌 0$/)
+    assert.match(au2D.syncMessage({ failure: 'x' }) ?? '', /실패/)
+    assert.equal(arCount(au2Cli, /await alert\(/g), arCount(au2Cli, /await alert\(syncMessage\(/g), 'alert 에 syncMessage 를 거치지 않은 본문이 있다 — 무변경 0건 규칙 우회')
+    assert.equal(arCount(au2Cli, /parse_mode/g), 0)
+    const r = await au2Run({ local: L0, strategies: S0, remote: R0, base: null })
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.out}`)
+    assert.match(r.stdout, /SYNC_DONE — 원격→로컬 0 · 로컬→원격 0/)
+    assert.equal(r.writes.length, 0, 'agree 인데 원격 쓰기')
+    assert.deepEqual(JSON.parse(r.after.b), hashesOf(L0, S0), '첫 agree 가 기준을 만들지 않았다(§7 ②)')
+    assert.equal(r.after.s, r.before.s)
+  })
+
+  await check('G-AU2 pull — 기준=로컬 · 원격 배열 순서 변경 → settings.json 해당 키만 교체 · 원격 쓰기 0 · 기준 갱신 · 필드 전→후 보고', async () => {
+    const r = await au2Run({ local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0 })
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.out}`)
+    const f = JSON.parse(r.after.s)
+    assert.deepEqual(f.settings.sideways_strategy_keys, Lrev.sideways_strategy_keys, '배열 순서가 받아지지 않았다 — 순서가 우선순위다')
+    assert.deepEqual({ ...f.settings, sideways_strategy_keys: null }, { ...L0, sideways_strategy_keys: null }, '다른 키가 바뀌었다')
+    assert.equal(r.after.t, r.before.t, 'strategies.json 이 바뀌었다')
+    assert.equal(r.writes.length, 0, 'pull 인데 원격 쓰기가 나갔다')
+    assert.equal(JSON.parse(r.after.b).settings, hashesOf(Lrev, S0).settings, '기준이 새 값으로 갱신되지 않았다')
+    assert.match(r.stdout, /settings\.sideways_strategy_keys: .* → .* \(원격→로컬\)/, '필드 단위 전→후가 없다(§4-5)')
+  })
+
+  await check('G-AU2 push — 로컬 편집(settings·전략) → strategies upsert 가 settings PATCH 보다 먼저 · 기준 갱신 · 로컬 무변경', async () => {
+    const r = await au2Run({ local: L1, strategies: S1, remote: R0, base: B0 })
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.out}`)
+    const kinds = r.writes.map((q) => `${q.method} ${q.url.split('?')[0]}`)
+    assert.deepEqual(kinds, ['POST /rest/v1/strategies', 'PATCH /rest/v1/settings'], `원격 쓰기 순서·종류: ${kinds.join(', ')}`)
+    assert.equal(r.writes[1].url, '/rest/v1/settings?id=eq.1', 'settings 가 PATCH id=eq.1 이 아니다(Z-8)')
+    assert.equal(JSON.parse(r.writes[1].body).uptrend_max_positions, L1.uptrend_max_positions)
+    assert.deepEqual(JSON.parse(r.writes[0].body).map((x) => x.strategy_key), [SK], '바뀐 전략 1개만 올려야 한다')
+    assert.equal(r.after.s, r.before.s)
+    assert.equal(r.after.t, r.before.t)
+    assert.deepEqual(JSON.parse(r.after.b), hashesOf(L1, S1))
+  })
+
+  await check('G-AU2 R2-9 첫 대면 — 기준 없음 ∧ 로컬≠원격 → 첫 줄이 채택 질문 · exit 2 · 무변경 · 기준 미생성 (기본 채택 없음)', async () => {
+    const r = await au2Run({ local: L1, strategies: S0, remote: R0, base: null })
+    assert.equal(r.code, 2, `exit ${r.code}\n${r.out}`)
+    assert.ok(r.stdout.split('\n')[0].startsWith('첫 대면 — 어느 쪽을 기준으로 삼을지 정하세요: `--sync --adopt local`(이 PC) 또는 `--sync --adopt remote`(원격)'), `첫 줄: ${r.stdout.split('\n')[0]}`)
+    unchanged(r, '첫 대면')
+    assert.match(r.stdout, /uptrend_max_positions: 로컬 \d+ · 원격 \d+/, '필드 단위 차이 보고가 없다')
+    // 손상 기준 파일 = 기준 부재(⛔ 빈 객체로 접지 마라) → 같은 결론.
+    const c = await au2Run({ local: L1, strategies: S0, remote: R0, baseRaw: '{not json' })
+    assert.equal(c.code, 2, `손상 기준: exit ${c.code}\n${c.out}`)
+    assert.match(c.stdout, /기준 파일 손상/)
+    assert.equal(c.writes.length, 0)
+    assert.equal(c.after.s, c.before.s)
+  })
+
+  await check('G-AU2 R2-8 --adopt remote|local — 사람이 고른 방향만 · 부재 규칙은 그대로 · 인자 없는 --adopt 는 거부', async () => {
+    const rr = await au2Run({ local: L1, strategies: S0, remote: R0, base: null, args: ['--sync', '--adopt', 'remote'] })
+    assert.equal(rr.code, 0, `adopt remote: exit ${rr.code}\n${rr.out}`)
+    assert.equal(JSON.parse(rr.after.s).settings.uptrend_max_positions, L0.uptrend_max_positions, 'adopt remote 가 원격 값을 받지 않았다')
+    assert.equal(rr.writes.length, 0)
+    const rl = await au2Run({ local: L1, strategies: S0, remote: R0, base: null, args: ['--sync', '--adopt', 'local'] })
+    assert.equal(rl.code, 0, `adopt local: exit ${rl.code}\n${rl.out}`)
+    assert.equal(rl.after.s, rl.before.s)
+    assert.deepEqual(rl.writes.map((q) => q.method), ['PATCH'])
+    const bad = await au2Run({ local: L1, strategies: S0, remote: R0, base: null, args: ['--adopt'] })
+    assert.equal(bad.code, 1, '방향 없는 --adopt 가 받아들여졌다 — 기본 채택 방향이 생긴다')
+    assert.equal(bad.writes.length + bad.stdout.length, 0)
+    for (const a of [['--adopt', 'remote'], ['--sync', '--adopt'], ['--sync', '--adopt', 'both'], ['--check', '--sync']]) {
+      const x = await au2Run({ local: L1, strategies: S0, remote: R0, base: null, args: a })
+      assert.equal(x.code, 1, `${a.join(' ')} 가 받아들여졌다 — --adopt 는 --sync 뒤의 방향 하나만`)
+      unchanged(x, a.join(' '))
+    }
+  })
+
+  await check('G-AU2 인자 없는 실행 = 사용 오류 — pull 이 걸리는 상태에서도 exit 1 · 사용법 안내 · 요청 0 · 파일·기준 무변경 (AU-2 리뷰 bug:)', async () => {
+    const r = await au2Run({ local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0, args: [] })
+    assert.equal(r.code, 1, `인자 없는 실행이 exit ${r.code} — 쓰기(또는 조용한 --check)로 해석됐다\n${r.out}`)
+    unchanged(r, '인자 없음')
+    assert.match(r.stderr, /--check[\s\S]*--sync/, '사용법 안내가 없다')
+    assert.equal(r.stdout, '', '인자 없는 실행이 보고를 냈다 — --check 로 조용히 접혔다')
+  })
+
+  await check('G-AU2 --check — pull 이 걸리는 상태에서도 쓰기·기준·알림 0 · exit 2 (G-AU1 ⓐ 행동 측정)', async () => {
+    const r = await au2Run({ local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0, args: ['--check'] })
+    assert.equal(r.code, 2, `exit ${r.code}\n${r.out}`)
+    unchanged(r, '--check')
+    assert.match(r.stdout, /SYNC_CHECK_DONE/)
+    assert.ok(!r.out.includes('k'.repeat(40)), '출력에 service_role 키가 실렸다')
+  })
+
+  check('G-AU2 R0-2 ③ 원격 하트비트 판독 불가 = 살아 있음 (fail-closed · AU-1 리뷰 권고 3)', () => {
+    const now = Date.parse('2026-09-25T00:30:00Z')
+    const W = 10 * 60 * 1000
+    assert.equal(au2D.remoteDaemonLive({ running: true, last_seen_at: 'garbage' }, now, W), true, '판독 불가 시각이 "죽음" 으로 읽힌다 — 다른 PC 데몬이 움직이는 중에 쓴다')
+    assert.equal(au2D.remoteDaemonLive({ running: true, last_seen_at: null }, now, W), true, 'null 시각이 "죽음" 으로 읽힌다')
+    assert.equal(au2D.remoteDaemonLive({ running: true, last_seen_at: '2026-09-25T00:25:00Z' }, now, W), true)
+    assert.equal(au2D.remoteDaemonLive({ running: true, last_seen_at: '2026-09-25T00:10:00Z' }, now, W), false)
+    assert.equal(au2D.remoteDaemonLive({ running: false, last_seen_at: '2026-09-25T00:29:00Z' }, now, W), false)
+    assert.equal(au2D.remoteDaemonLive(undefined, now, W), false)
+    assert.ok(au2Decide.includes('return !(Date.parse(hb.last_seen_at) <= nowMs - windowMs)'), 'remoteDaemonLive 의 fail-closed 형태(!(… <= …))가 바뀌었다')
+    assert.equal(arCount(au2Cli, /remoteDaemonLive\(hb, Date\.now\(\), REMOTE_LIVE_WINDOW_MS\)/g), 1, 'sync-state 가 생존 판정을 decide.mjs 에 맡기지 않는다')
+    assert.equal(arCount(au2Cli, /Date\.parse|last_seen_at\s*[<>]/g), 0, 'sync-state 에 생존 판정 사본이 있다')
+  })
+
+  await new Promise((r) => au2Server.close(r))
 }
 
 // ---------------------------------------------------------------------------

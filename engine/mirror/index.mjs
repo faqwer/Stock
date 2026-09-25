@@ -29,9 +29,13 @@ import {
   tradeRows,
   watchlistRows,
 } from './map.mjs'
-import { insertIgnoreDuplicates, patch, readConfig, remove, upsert } from './rest.mjs'
+import { insertIgnoreDuplicates, patch, readConfig, remove, select, upsert } from './rest.mjs'
 import { ensureSchema } from './schema.mjs'
 import { configureWatchdog } from './watchdog.mjs'
+import { S6_REMOVED_STRATEGY_KEYS } from '../../scripts/seed-strategies.mjs'
+import { loadSettings, loadStrategies } from '../state.mjs'
+import { readSyncBase } from '../sync/base.mjs'
+import { configPushBlocked, planConfig } from '../sync/decide.mjs'
 
 const CURSOR_FILE = () => statePath('mirror-cursor.json')
 const TRADES_FILE = () => statePath('trades.jsonl')
@@ -72,6 +76,9 @@ const state = {
     strategies: null, // { rows } — 부팅 시 1회 + S3 편집 시(현재 미구현)
     settings: null, // 단일 행
   },
+  // `AU-2` R2-7 — 이번 세션에 settings·strategies 를 push 해도 되는가. `initMirror` 가 원격을
+  // 읽고 정한다. 기본 false 다: 게이트가 돌지 않았으면(미러 비활성) 어차피 guard 가 막는다.
+  configPushAllowed: false,
   tradesDirty: false,
   logQueue: [],
 }
@@ -130,6 +137,11 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
   state.schemaVersion = r.version
   state.enabled = true
 
+  // `AU-2` R2-7 — settings·strategies push 게이트. **`markStrategies`·`markSettings` 보다 먼저**
+  // 원격을 읽어야 한다(데몬은 이 함수가 끝난 뒤 두 mark 를 부른다). 판독 실패는 push 를 건너뛸
+  // 뿐 미러·매매·기동에는 영향이 없다 — 표시 축이고, 던지면 손절 감시가 늦어진다.
+  state.configPushAllowed = await configPushGate(cfg)
+
   // 부분 실패 — 미러는 살았지만 최신 스키마가 아니다(§8.1). 삼키면 사용자는 Realtime 이
   // 안 걸린 줄도 모른 채 "화면이 늦게 갱신된다"만 겪는다. 로그와 경보 양쪽에 남긴다.
   if (r.reason) {
@@ -158,6 +170,54 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
   markHeartbeat({ mode, running: true, startedAt: new Date().toISOString(), pid: process.pid })
   schedule()
   return { enabled: true, version: r.version }
+}
+
+/**
+ * `AU-2` R2-7 — 데몬 부팅 settings·strategies push 게이트. **던지지 않는다.**
+ *
+ * ★ **이 게이트가 없으면 양방향 동기화가 무너진다.** 새 PC 의 데몬이 출하 기본 설정을 push 하면
+ *   옛 PC 가 다음 동기화에서 그것을 `pull` 한다 — 사용자가 고른 전략이 사라진다. 그래서 원격을
+ *   읽고 `sync-state` 와 **같은 계획 함수**(`planConfig`)로 판정해 `push`/`agree` 일 때만 올린다.
+ *   `pull`·`conflict`(기준 없는 첫 대면 포함)·`unsyncable`·판독 실패는 이번 세션 push 를 건너뛴다.
+ *
+ * 로컬 값은 데몬이 방금 쓴 것과 **같은 로더**로 다시 읽는다(데몬 diff 0 · 사이에 GUI 가 저장했으면
+ * 최신 파일로 판정한다 — 틀려도 다음 동기화가 충돌로 드러낸다). 원격 2건은 병렬이다(타임아웃
+ * 합이 아니라 최댓값만 부팅을 늦춘다).
+ *
+ * `[mirror]` 로그는 원격에 안 가므로 건너뛸 때는 `markLog` 1건을 따로 남긴다(웹에서 보이게).
+ *
+ * @returns {Promise<boolean>} push 허용 여부
+ */
+async function configPushGate(cfg) {
+  let reason
+  try {
+    const [settingsRows, strategyRowsRemote] = await Promise.all([
+      select(cfg, 'settings', 'select=*&id=eq.1'),
+      select(cfg, 'strategies', 'select=*'),
+    ])
+    if (!Array.isArray(settingsRows) || !Array.isArray(strategyRowsRemote)) {
+      throw new Error('원격 settings·strategies 응답이 배열이 아니다')
+    }
+    const plan = planConfig(
+      {
+        schemaVersion: state.schemaVersion,
+        local: { settings: loadSettings(), strategies: loadStrategies() },
+        remote: { settings: settingsRows[0] ?? null, strategies: strategyRowsRemote },
+        base: readSyncBase().base,
+        adopt: null, // ⛔ 데몬은 채택 방향을 정하지 않는다(R2-9)
+        removedKeys: S6_REMOVED_STRATEGY_KEYS,
+      },
+      { settingsRow, strategyRows },
+    )
+    reason = configPushBlocked(plan)
+    if (!reason) return true
+  } catch (e) {
+    reason = `원격 판독 실패 — ${e.message}`
+  }
+  const msg = `settings·strategies push 건너뜀 (R2-7) — ${reason} · 매매 무관 · node --env-file=.env scripts/sync-state.mjs --check 로 확인`
+  mlog(msg)
+  markLog('warn', 'mirror', msg)
+  return false
 }
 
 /** 정상 종료 경로 전용. 마지막으로 남은 것을 밀어 올리고 `running=false`를 찍는다. */
@@ -270,6 +330,7 @@ export function markHeartbeat(patch) {
  */
 export function markStrategies(strategies) {
   guard(() => {
+    if (!state.configPushAllowed) return // R2-7 — 사유는 initMirror 가 이미 남겼다
     const rows = strategyRows(strategies)
     if (rows.length > 0) state.slots.strategies = { rows }
   })
@@ -283,6 +344,7 @@ export function markStrategies(strategies) {
  */
 export function markSettings(settings, strategies = null) {
   guard(() => {
+    if (!state.configPushAllowed) return // R2-7 — 사유는 initMirror 가 이미 남겼다
     const row = settingsRow(settings, state.schemaVersion, strategies, mlog)
     if (row) state.slots.settings = row
   })
@@ -373,18 +435,26 @@ const NAKED_NOT_NULL_SETTINGS_COLS = [
  *
  * `id` 는 본문에 그대로 둔다 — filter 와 같은 값이라 PATCH 에서는 무동작이고, 아래 폴백
  * INSERT 는 그 값을 **필요로 한다**(`settingsRow` 반환을 두 경로가 공유한다).
+ *
+ * **export 한다 (`AU-2` R2-3)** — `scripts/sync-state.mjs` 의 settings push 가 이 함수 하나를
+ * 쓴다(⛔ 사본 · ⛔ `upsert(cfg, 'settings', …)`). 그쪽은 미러를 초기화하지 않으므로 스키마
+ * 버전을 인자로 받는다.
+ *
+ * @returns {Promise<boolean>} 원격 행이 실제로 갱신됐으면 true. **삼킨 영구 오류·0행 무INSERT 는
+ *          false** — 드레인은 무시하지만 동기화는 이 값으로 기준 파일을 쓸지 정한다(성공이 아닌데
+ *          기준을 심으면 다음 실행이 원격의 옛 값을 `pull` 한다).
  */
-async function pushSettings(cfg, row) {
+export async function pushSettings(cfg, row, schemaVersion = state.schemaVersion) {
   // 배열 컬럼이 하나라도 생략됐으면 INSERT 로는 만들 수 없는 payload 다. v17 미만 DB 에는
   // 그 컬럼 자체가 없으므로 "완전" 이다.
   const insertable =
-    state.schemaVersion < MULTI_STRATEGY_SCHEMA_VERSION ||
+    schemaVersion < MULTI_STRATEGY_SCHEMA_VERSION ||
     NAKED_NOT_NULL_SETTINGS_COLS.every((c) => c in row)
 
   try {
     const updated = await patch(cfg, 'settings', 'id=eq.1', row)
     // representation 이라 갱신된 행이 돌아온다. 1행 이상이면 끝.
-    if (Array.isArray(updated) && updated.length > 0) return
+    if (Array.isArray(updated) && updated.length > 0) return true
 
     // 0행 = id=1 행이 사라진 설치(수동 삭제 · 0006 은 schema_version 이 높아 재적용되지 않는다).
     if (!insertable) {
@@ -392,9 +462,10 @@ async function pushSettings(cfg, row) {
         'settings PATCH 0행 — id=1 행이 없는데 배열 컬럼이 생략된 payload 라 INSERT 할 수 없다 ' +
           '(표시 축 · 매매 무관 · GUI 전략 탭에서 국면별 전략을 고르면 해소)',
       )
-      return
+      return false
     }
     await upsert(cfg, 'settings', [row], 'id')
+    return true
   } catch (e) {
     // ★ **영구 오류만 삼킨다.** settings 는 표시 축인데 drain 맨 앞이라, 제약 위반 하나가
     //   그 아래 자금 데이터(positions·orders·fills)를 세션 내내 볼모로 잡는다 — 이 결함의
@@ -414,6 +485,7 @@ async function pushSettings(cfg, row) {
     // 표시 축이 로컬 콘솔에서만 죽고 웹은 옛 값을 사실처럼 편다. `initMirror` 의 스키마
     // 경고와 같은 패턴이다.
     markLog('warn', 'mirror', `settings push 실패 — 웹의 운용 원칙이 옛 값에서 멈춘다: ${e.message}`)
+    return false
   }
 }
 

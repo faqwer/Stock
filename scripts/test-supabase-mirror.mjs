@@ -46,7 +46,7 @@ const ROOT = mkdtempSync(join(tmpdir(), 'mirror-test-'))
 mkdirSync(join(ROOT, 'state'), { recursive: true })
 process.env.STOCK_ROOT = ROOT
 
-const { STRATEGIES: SEED_STRATEGIES } = await import('./seed-strategies.mjs')
+const { STRATEGIES: SEED_STRATEGIES, SETTINGS: SEED_SETTINGS } = await import('./seed-strategies.mjs')
 const map = await import('../engine/mirror/map.mjs')
 const rest = await import('../engine/mirror/rest.mjs')
 
@@ -359,6 +359,14 @@ let mode = 'ok'
 let settingsPatchRows = [{ id: 1 }]
 /** settings PATCH 응답 코드. 200 이 아니면 그 코드로 실패시킨다(일시/영구 경계 검증). */
 let settingsPatchStatus = 200
+/**
+ * `AU-2` R2-7 — 데몬 부팅 push 게이트가 읽는 원격 settings·strategies. 기본은 **빈 원격**
+ * (신규 프로젝트 = 아직 push 안 됨 → push 허용). `configGetStatus` 가 200 이 아니면 두 GET 이
+ * 그 코드로 실패한다(판독 실패 → 그 세션 push 건너뜀 검증용).
+ */
+let remoteSettingsRows = []
+let remoteStrategyRows = []
+let configGetStatus = 200
 // 방금 만든 테이블이 PostgREST 캐시에 아직 없는 상태를 N회 재현한다 ([10] 캔들 push 재시도).
 let candleCacheMiss = 0
 let selftestVersion = 0
@@ -496,6 +504,29 @@ const server = createServer((req, res) => {
     //    먼저** 이 트리거를 돌린다 — NEW 는 제안된 INSERT 튜플이라, 배열 컬럼이 payload 에서
     //    빠져 있으면 default 가 없어 `NULL` 이고 `foreach ... in array NULL` 이 22004 로 던진다.
     //    **이 응답이 없으면 게이트가 초록인 채로 실물이 죽는다** — 실제로 그렇게 441건이 지나갔다.
+    if (req.method === 'GET' && (req.url.startsWith('/rest/v1/settings') || req.url.startsWith('/rest/v1/strategies'))) {
+      if (configGetStatus !== 200) {
+        res.writeHead(configGetStatus, { 'content-type': 'application/json' })
+        return res.end('{"message":"stub 강제 오류"}')
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify(req.url.startsWith('/rest/v1/settings') ? remoteSettingsRows : remoteStrategyRows))
+    }
+    // ★★ `AU-2` G-AU2 ⓚ — 0017 의 `<regime>_exposure_pct` 제약(int4 · between 0 and 100)을 흉내낸다.
+    //    `Z-8` 교훈: 반환값(`settingsRow`)만 재면 DB 가 그 payload 를 받는지는 안 잰다. 컬럼 단위
+    //    생략 가드가 빠지면 이 응답이 PATCH 를 400 으로 만든다.
+    if ((req.method === 'PATCH' || req.method === 'POST') && req.url.startsWith('/rest/v1/settings')) {
+      const parsed = (() => { try { return JSON.parse(body) } catch { return null } })()
+      const rowsX = Array.isArray(parsed) ? parsed : parsed ? [parsed] : []
+      const badExposure = rowsX.some((r) => ['uptrend', 'sideways', 'correction'].some((p) => {
+        const k = `${p}_exposure_pct`
+        return k in r && !(Number.isInteger(r[k]) && r[k] >= 0 && r[k] <= 100)
+      }))
+      if (badExposure) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"23514","message":"new row for relation \\"settings\\" violates check constraint \\"uptrend_exposure_pct_range\\""}')
+      }
+    }
     if (req.method === 'POST' && req.url.startsWith('/rest/v1/settings')) {
       const rows = (() => { try { return JSON.parse(body) } catch { return [] } })()
       const nullArray = rows.some((r) =>
@@ -612,6 +643,11 @@ eq('초기화 전에는 비활성', mirror.mirrorStatus().enabled, false)
 // §8.3 원격 지원에서 가장 필요한 정보가 통째로 사라진다.
 mirror.markLog('error', 'daemon', '🚨 초기화 전 경보 — 손절 감시 없음')
 
+// `AU-2` R2-7 — 게이트는 데몬과 같은 로더로 로컬 SSOT 를 읽는다. 데몬은 부팅 때 항상 시딩하므로
+// 파일이 있는 상태가 실물이다(없으면 게이트가 '동기화 불가' 로 push 를 막는다 — 아래 ⓘ 에서 잰다).
+writeFileSync(join(ROOT, 'state', 'strategies.json'), JSON.stringify({ strategies: SEED_STRATEGIES }), 'utf8')
+writeFileSync(join(ROOT, 'state', 'settings.json'), JSON.stringify({ settings: SEED_SETTINGS }), 'utf8')
+
 const base = seen.length
 const logLines = []
 const init = await mirror.initMirror({ dryRun: true, mode: 'paper', log: (m) => logLines.push(m) })
@@ -715,7 +751,8 @@ const SETTINGS_FULL = {
   sideways_strategy_keys: ['rsi2-pullback'],
   correction_strategy_keys: ['bollinger-lower-reversion'],
 }
-const settingsReqs = () => since().filter((s) => s.url.startsWith('/rest/v1/settings'))
+// GET 은 `AU-2` R2-7 부팅 게이트의 원격 판독이다 — push 단언에서는 뺀다.
+const settingsReqs = () => since().filter((s) => s.method !== 'GET' && s.url.startsWith('/rest/v1/settings'))
 
 // 전제 확인 — 스텁은 로컬 최신 스키마(v17 이상)를 보고하므로 배열 축이 살아 있다.
 ok('전제: 스텁 프로젝트가 v17 이상이다 (배열 컬럼 축이 있다)', LATEST >= 17, `v${LATEST}`)
@@ -887,6 +924,68 @@ ok('실패 사실을 로그로 남긴다 (조용히 접지 않는다)',
 ok('★ 실패를 경보로도 올린다 — 사용자가 Realtime 미적용을 알 수 있다',
   await waitFor(() => reqs('POST', 'daemon_logs').some((s) => s.body.includes('스키마 마이그레이션 미완료'))))
 await mirror.stopMirror({ mode: 'paper', running: false })
+
+// ── ★★ `AU-2` R2-7 — 데몬 부팅 settings·strategies push 게이트 (G-AU2 ⓘ) ─────────
+// 새 PC 의 출하 기본 설정이 원격을 덮으면 옛 PC 가 다음 동기화에서 그것을 pull 한다(사용자가 고른
+// 전략이 사라진다). 게이트는 initMirror 가 원격을 읽고 정한다 — **가로챈 요청으로** 잰다.
+{
+  const pushesSince = (from) => seen.slice(from).filter((q) =>
+    (q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')) ||
+    (q.method === 'POST' && (q.url.startsWith('/rest/v1/settings') || q.url.startsWith('/rest/v1/strategies'))))
+  /** initMirror → 두 mark → 표지 슬롯(regime)이 나갈 때까지 기다린 뒤 그 사이 push 요청을 돌려준다. */
+  async function bootAndMark(label) {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    mirror.markStrategies(SEED_STRATEGIES)
+    mirror.markSettings(SEED_SETTINGS, SEED_STRATEGIES)
+    mirror.markRegime({ asOfDate: '2026-09-25', regime: 'SIDEWAYS', confidence: 0.5 })
+    const drained = await waitFor(() => seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/regime')))
+    const pushed = pushesSince(from)
+    const logs = seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs')).map((q) => q.body).join(' | ')
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    return { drained, pushed, logs, gets: seen.slice(from).filter((q) => q.method === 'GET' && /\/rest\/v1\/(settings|strategies)/.test(q.url)) }
+  }
+  const localRow = map.settingsRow(SEED_SETTINGS, LATEST, SEED_STRATEGIES)
+
+  // ⓘ-1 원격 판독 실패 → 그 세션 push 0건 + daemon_logs 1건
+  configGetStatus = 500
+  const r1 = await bootAndMark('판독 실패')
+  configGetStatus = 200
+  ok('R2-7 전제: 게이트가 원격 settings·strategies 를 읽었다', r1.gets.length >= 2, `GET ${r1.gets.length}건`)
+  ok('R2-7 전제: 드레인은 돌았다 (표지 슬롯이 나갔다)', r1.drained)
+  eq('★★ R2-7 원격 판독 실패 → settings·strategies push 0건 (슬롯 null)', r1.pushed.map((q) => `${q.method} ${q.url}`), [])
+  ok('★ R2-7 건너뜀을 daemon_logs 에 남긴다 ([mirror] 로그는 원격에 안 간다)', /push 건너뜀/.test(r1.logs))
+
+  // ⓘ-2 첫 대면 — 원격이 로컬과 다르고 기준 파일이 없다 → conflict → 건너뜀
+  remoteSettingsRows = [{ ...localRow, uptrend_max_positions: 9 }]
+  const r2 = await bootAndMark('첫 대면')
+  eq('★★ R2-7 첫 대면(기준 없음 · 로컬≠원격) → push 0건 — 출하 기본이 원격을 덮지 않는다',
+    r2.pushed.map((q) => `${q.method} ${q.url}`), [])
+
+  // ⓘ-3 원격 = 로컬(agree) → push 허용 (게이트가 영구히 닫히는 결함이 아닌지)
+  remoteSettingsRows = [{ ...localRow }]
+  const r3 = await bootAndMark('일치')
+  ok('★ R2-7 원격=로컬 → settings PATCH 가 나간다', r3.pushed.some((q) => q.method === 'PATCH'), JSON.stringify(r3.pushed.map((q) => q.method)))
+  ok('★ R2-7 원격에 없는 전략 → strategies upsert 가 나간다 (부재 = 아직 안 올림)',
+    r3.pushed.some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/strategies')))
+  remoteSettingsRows = []
+}
+
+// ── ★★ `AU-2` G-AU2 ⓚ — exposure_pct 는 컬럼 단위 생략이다 (스텁이 0017 range CHECK 를 흉내낸다)
+{
+  const from = seen.length
+  await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+  mirror.markSettings({ ...SEED_SETTINGS, uptrend_exposure_pct: 150, sideways_exposure_pct: 40 }, SEED_STRATEGIES)
+  ok('exposure 픽스처 PATCH 가 나간다', await waitFor(() => seen.slice(from).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))))
+  const patchReq = seen.slice(from).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))
+  const body = JSON.parse(patchReq.body)
+  ok('★★ 범위 밖 exposure(150)는 PATCH 본문에 없다 — 실으면 23514 로 settings 가 영구 실패한다', !('uptrend_exposure_pct' in body), patchReq.body.slice(0, 200))
+  eq('★ 정상 exposure 는 실린다 (push 누락 메우기 · R2-1)', [body.sideways_exposure_pct, body.correction_exposure_pct], [40, 100])
+  await new Promise((r) => setTimeout(r, 1200))
+  ok('★★ 스텁 제약을 통과했다 — settings push 실패 로그 0건',
+    !seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs') && /settings push 실패/.test(q.body)))
+  await mirror.stopMirror({ mode: 'paper', running: false })
+}
 
 // 설정 자체가 없을 때
 delete process.env.SUPABASE_URL

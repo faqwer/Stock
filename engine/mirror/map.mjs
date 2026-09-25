@@ -446,6 +446,27 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
       }
       capCols[field] = v
     }
+    // ★ `AU-2` R2-1 — 국면 **노출 상한**도 싣는다(push 무손실화). 0017 이 컬럼을 만들고 default
+    //   100 으로 채웠지만 지금까지 싣지 않아 **원격 값은 로컬과 무관한 100** 이었다 — 그 상태로는
+    //   동기화가 이 값을 받아 올 수 없다(무손실이 아니면 pull 불가).
+    //   가드는 `_max_positions` 와 **같은 컬럼 단위 생략**이다. 0017 제약을 그대로 뒤집은 판정:
+    //   int4 · not null · `between 0 and 100` CHECK. 던지면 settings 가 drain 맨 앞이라
+    //   positions 이하가 세션 내내 멈춘다. ⛔ clamp·기본값 대체 금지(위와 같은 이유).
+    for (const p of ['uptrend', 'sideways', 'correction']) {
+      const field = `${p}_exposure_pct`
+      const v = settings[field]
+      let skip = null
+      if (!Number.isInteger(v)) skip = `정수가 아님 (${JSON.stringify(v)})`
+      else if (v < 0 || v > 100) skip = `0~100 밖 — 0017 range CHECK 위반 (${v})`
+      if (skip) {
+        log?.(
+          `settings.${field} 컬럼 생략 — ${skip} ` +
+            `(표시 축 · 매매 무관 · GUI 전략 탭에서 고치면 해소)`,
+        )
+        continue
+      }
+      capCols[field] = v
+    }
   }
 
   return {
