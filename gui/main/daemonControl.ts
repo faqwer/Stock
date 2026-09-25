@@ -111,7 +111,7 @@ export function setPremarketProbe(probe: () => boolean): void {
  * ⛔ 이 시각을 `AUTO_TRIGGER_ENABLED` 에 묶지 마라 — 플래그를 켜는 날 한쪽을 빠뜨리면
  * 신규 진입이 영구 0 이 된다. 아침 순서는 **하나**다.
  */
-const AUTO_START_TIMES: readonly string[] = ['09:05']
+export const AUTO_START_TIMES: readonly string[] = ['09:05']
 const AUTO_START_POLL_MS = 20_000
 /** 오늘 슬롯이 이미 발화됐는가(`YYYY-MM-DD HH:MM`). */
 let autoStartFired: string | null = null
@@ -139,7 +139,7 @@ const AUTO_START_PREMARKET_DEFER_REASON = '장전 브리핑 실행 중'
  * 🚨 **`AUTO_START_TIMES` 와 반드시 함께 움직인다.** 옛 09:00 을 그대로 두면 09:05 슬롯은
  * **발화 즉시 상한 도달**이라 지연 경로가 통째로 죽는다(= 편성 중이면 그날 감시 0).
  */
-const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60 + 20
+export const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60 + 20
 /**
  * 지연 중인 슬롯 키. **`autoStartFired`와 별 변수다** — `dueTrigger`의 소급 금지 계약을
  * 건드리지 않고(09:05 가 지나면 다시 발화하지 않는다) 재시도만 이 변수로 잇는다.

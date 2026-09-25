@@ -38,7 +38,7 @@ const CHANNELS: Pick<typeof import('./preload').CHANNELS, 'premarketRun' | 'prem
 /** KIS 초당 1건 제한 탓에 100건 안팎을 순차 조회한다(실측 약 2분). 기본 2분으로는 부족하다. */
 const PREMARKET_TIMEOUT_MS = 600_000
 /** 편성 소요의 코드상 상한(분). ⛔ 두 번째 리터럴을 만들지 마라 — 타임아웃에서 파생한다. */
-const PREMARKET_MAX_MINUTES = PREMARKET_TIMEOUT_MS / 60_000
+export const PREMARKET_MAX_MINUTES = PREMARKET_TIMEOUT_MS / 60_000
 const TRIGGER_POLL_MS = 20_000
 
 /**
@@ -49,7 +49,7 @@ const TRIGGER_POLL_MS = 20_000
  * **09:03 = 2단계**(진입가·손절·익절 확정 → `apply-plan`). 2단계가 09:00 **이후**인 것이
  * 이 분리의 전부다 — 시가는 09:00 단일가 체결로 비로소 결정된다(§T0 실측 4거래일).
  */
-const STAGE_TIMES = ['08:30', '09:03'] as const
+export const STAGE_TIMES = ['08:30', '09:03'] as const
 export type StageNo = 1 | 2
 
 /** 자동 트리거 시각(거래일만 · 소급 실행 없음). `dueTrigger` 가 두 슬롯을 각각 1회 발화한다. */
@@ -76,7 +76,7 @@ export function stageOfKey(key: string): StageNo | null {
  */
 // 타입을 boolean으로 명시한다(리터럴 true로 좁혀지면 아래 비활성 분기가 죽은 코드로 보인다 —
 // 그 분기는 되돌릴 때 필요한 구조다).
-const AUTO_TRIGGER_ENABLED: boolean = true
+export const AUTO_TRIGGER_ENABLED: boolean = true
 
 /** `scripts/premarket.mjs`가 stdout 마지막에 남기는 결과 줄의 접두어. */
 const RESULT_MARKER = 'PREMARKET_RESULT'
@@ -337,7 +337,7 @@ function fileWrittenAt(path: string): string | null {
  * 이게 없으면 거래일 00:00부터 "오늘 계획 없음" 경고가 뜬다 — **트리거 전에 산출물이 없는 것은
  * 정상이다.** 매일 아침 켤 때마다 거짓 경고를 보면 진짜 경고를 무시하게 된다.
  */
-function timePassed(cal: CalendarApi, now: Date, hhmm: string): boolean {
+export function timePassed(cal: CalendarApi, now: Date, hhmm: string): boolean {
   const [h, m] = hhmm.split(':').map(Number)
   const { hh, mm } = cal.kstParts(now)
   return hh * 60 + mm >= h * 60 + m
@@ -531,7 +531,7 @@ export async function runPremarket(
  * 그래서 여기 있는 것은 **사실뿐이고 행동 지시가 0건**이다. `Record<GateCode, …>` 라 게이트
  * 코드가 늘면 **컴파일이 깨진다** — 새 코드가 조용히 `undefined` 사유로 나가지 않는다.
  */
-const BLOCKED_CAUSE: Record<GateCode, string> = {
+export const BLOCKED_CAUSE: Record<GateCode, string> = {
   BUSY: '장전 브리핑이 아직 실행 중이었습니다',
   TODAY_PLAN: '오늘 계획이 이미 있습니다',
   UNKNOWN_POSITIONS: '보유 포지션 파일을 읽지 못했습니다',

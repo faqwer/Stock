@@ -443,6 +443,26 @@ writeFileSync(path + '.tmp', JSON.stringify(data, null, 2))
 renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 ```
 
+### 4.7 `state/market-open-probe-YYYY-MM-DD.json` — 달력 오판 확인 기록 (후보 `AW-1`)
+
+```json
+{
+  "date": "2026-09-25",
+  "checkedAt": "2026-09-25T01:18:13.420Z",
+  "ticker": "005930",
+  "verdict": "CLOSED",
+  "volume1": 20864376,
+  "volume2": 20864376,
+  "intervalMs": 120000,
+  "error": null
+}
+```
+
+- **쓰기 주체는 `scripts/market-open-probe.mjs` 단독**(GUI 가 달력 휴장 평일 정규장 개시~2단계 시각 사이에 하루 1회 spawn). 판정은 `engine/sessionWatch.mjs::volumeVerdict` — 누적거래량 **증가 = `OPEN` · 동일 = `CLOSED` · 감소/결측/조회 실패 = `UNKNOWN`**. `NOT_IN_SESSION`·`SKIPPED_DAEMON` 은 KIS 를 부르지 않고 **기록도 남기지 않는다**(마커만).
+- **소비자는 GUI 하나** — `verdict === 'OPEN'` 이고 `date` 가 오늘이면 `process.env.<MARKET_OPEN_OVERRIDE_ENV>` 를 오늘로 심는다(재시작 재수화). 그 뒤 `isTradingDay` 가 그날 하루만 개장으로 답하고 GUI 가 띄우는 자식은 env 상속으로 따라온다.
+- **부재 = 오버라이드 없음**(마이그레이션 불필요). 드라이런 파티션 없음(시장 사실). 파일이 있으면 그날 다시 확인하지 않는다(`already-done`).
+- ⛔ `engine/calendar.mjs` 는 이 파일을 읽지 않는다 — 달력 판정이 파일 I/O 에 흔들리면 안 된다.
+
 ---
 
 ## §5. KIS Open API

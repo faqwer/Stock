@@ -18,6 +18,7 @@ import { registerFills } from './fills'
 import { registerBoard } from './board'
 import { daemonRunState, quitConfirmSpec, registerDaemonControl, stopDaemonForQuit } from './daemonControl'
 import { registerPremarket } from './premarket'
+import { registerMarketOpenProbe } from './marketOpenProbe'
 import { registerPostmarket } from './postmarket'
 import { registerRollover } from './rollover'
 import { registerSettings } from './settings'
@@ -202,6 +203,10 @@ app.whenReady().then(async () => {
   }
   // 창보다 먼저 등록한다. 렌더러의 첫 폴링이 없는 채널을 때리면 invoke가 reject된다.
   // 두 루트는 여기서 한 번 결정해 넘긴다 — 아래 모듈들이 경로를 다시 계산하지 않는다.
+  // 달력 오판 확인(후보 AW-1) — 달력 휴장 평일 정규장 개시 직후 거래량 변화로 개장을 확인하고,
+  // 열렸으면 그날 하루만 개장일로 취급한다. 데몬 제어보다 **먼저** 등록해 재시작 직후의 재수화가
+  // 다른 아침 판정보다 앞서게 한다. 데몬은 켜지 않는다(기존 자동 START 슬롯이 판정한다).
+  await registerMarketOpenProbe(roots)
   await registerDaemonControl(roots)
   // 장전 브리핑 핸들러(수동 버튼) + 자동 트리거 2슬롯(08:30·09:03). 트리거는 2026-09-22 에
   // 켜졌다(T6 · premarket.ts의 AUTO_TRIGGER_ENABLED = true). 데몬 자동 START 는 여기가

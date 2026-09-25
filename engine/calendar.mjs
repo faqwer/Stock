@@ -34,7 +34,10 @@ const HOLIDAYS = new Set([
   //    부처님오신날은 **토·일 모두** 대체지만 설날·추석은 **일요일만**이다. 이 둘을 같은 규칙으로
   //    읽은 것이 원인이었다. ⚠️ 정부가 **임시공휴일**로 지정하면 그때 더한다(별도 조치 · 2023년 10/2 전례).
   //    🚨 **틀리면 조용하다** — 폐장으로 잘못 넣으면 그날 브리핑·자동 START 가 서고
-  //    **보유가 있으면 손절 감시가 0** 인데, 감시자 v8 도 같은 달력을 보므로 아무도 알리지 않는다.
+  //    **보유가 있으면 손절 감시가 0** 이다. 감시자 v8 은 데몬이 **마지막으로 심은**
+  //    `is_trading_day`(직전 거래일의 true)를 보므로 달력 휴장 평일마다 울릴 수 있어 오판일과
+  //    정상 휴장일을 가르지 못한다. 안전망은 `AW` 다 — GUI 가 달력 휴장 평일 정규장 개시 직후
+  //    대표 종목 거래량 변화로 개장을 확인하고, 열렸으면 그날 하루만 아래 오버라이드로 개장 취급한다.
   '2026-10-05', // 개천절 대체 (10/3 토)
   '2026-10-09', // 한글날
   '2026-12-25', // 크리스마스
@@ -66,16 +69,42 @@ export function kstParts(date = new Date()) {
   }
 }
 
+/**
+ * 달력 오판일 개장 오버라이드 (후보 `AW` · 스펙 §2.5). 값 = `YYYY-MM-DD`(KST).
+ *
+ * 그 날짜와 같을 때만 `HOLIDAYS` 를 무시한다 — 수명은 비교식이 정한다(자정 자연 소멸).
+ * 설정 주체는 GUI 하나이고(거래량 변화로 개장이 **실측된** 날만) 자식 프로세스는 env 상속으로 받는다.
+ * ⛔ 이 이름 리터럴을 다른 곳에 복사하지 마라 — 소비자는 이 상수를 import 한다.
+ */
+export const MARKET_OPEN_OVERRIDE_ENV = 'STOCK_MARKET_OPEN_OVERRIDE'
+
+// 파일·네트워크를 보지 않는다 — 판독 실패가 매매일 판정을 흔들면 안 된다.
+// 형식이 정확히 맞지 않으면 없는 것으로 본다(⛔ trim·정규화 금지 — 손상값을 살려 쓰지 않는다).
+function openOverrideDate() {
+  if (typeof process === 'undefined') return null
+  const v = process.env?.[MARKET_OPEN_OVERRIDE_ENV]
+  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null
+}
+
 export function isTradingDay(date = new Date()) {
   const p = kstParts(date)
+  // ⛔ 주말 검사가 오버라이드보다 **앞**이다 — 오버라이드는 휴장 → 개장 한 방향 · 평일만.
   if (p.wday === 0 || p.wday === 6) return false
-  if (HOLIDAYS.has(p.isoDate)) return false
+  if (HOLIDAYS.has(p.isoDate) && p.isoDate !== openOverrideDate()) return false
   return true
 }
 
-/** 'HOLIDAY' | 'PRE_MARKET' | 'PRE_AUCTION' | 'REGULAR' | 'POST_AUCTION' | 'CLOSED' */
-export function marketPhase(date = new Date()) {
-  if (!isTradingDay(date)) return 'HOLIDAY'
+/** 달력(`HOLIDAYS`)상 평일 휴장일인가. **오버라이드를 보지 않는다** — AW 확인 대상 판정용. */
+export function isListedHoliday(date = new Date()) {
+  const p = kstParts(date)
+  return p.wday !== 0 && p.wday !== 6 && HOLIDAYS.has(p.isoDate)
+}
+
+/**
+ * 시계만으로 본 세션 구간 — 달력을 보지 않는다. 경계 리터럴의 소유자는 이 함수 하나다.
+ * 'PRE_MARKET' | 'PRE_AUCTION' | 'REGULAR' | 'POST_AUCTION' | 'CLOSED'
+ */
+export function sessionPhaseByClock(date = new Date()) {
   const { hh, mm } = kstParts(date)
   const t = hh * 100 + mm
   if (t < 830) return 'PRE_MARKET'
@@ -83,6 +112,11 @@ export function marketPhase(date = new Date()) {
   if (t < 1520) return 'REGULAR'
   if (t < 1530) return 'POST_AUCTION'
   return 'CLOSED'
+}
+
+/** 'HOLIDAY' | 'PRE_MARKET' | 'PRE_AUCTION' | 'REGULAR' | 'POST_AUCTION' | 'CLOSED' */
+export function marketPhase(date = new Date()) {
+  return isTradingDay(date) ? sessionPhaseByClock(date) : 'HOLIDAY'
 }
 
 export function isRegularSession(date = new Date()) {

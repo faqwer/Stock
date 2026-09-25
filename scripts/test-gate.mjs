@@ -15221,4 +15221,370 @@ console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 AW-1 — 달력 오판은 거래량 변화 실측으로만 · 그날만 · 같은 문으로 (G-AW1)
+//
+// ⚠️ `process.env` 를 만지는 케이스는 전부 try/finally 로 원복한다(다음 게이트의 달력이 흔들린다).
+// ⚠️ 임시 데이터 루트 + deps 주입 stub 만 쓴다 — 실제 CLI·텔레그램·브리핑 spawn 0건.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
+{
+  const awCalMod = await import('../engine/calendar.mjs')
+  const awSw = await import('../engine/sessionWatch.mjs')
+  const AW_ENV = awCalMod.MARKET_OPEN_OVERRIDE_ENV
+  const awCal = {
+    isTradingDay: awCalMod.isTradingDay,
+    kstParts: awCalMod.kstParts,
+    isListedHoliday: awCalMod.isListedHoliday,
+    sessionPhaseByClock: awCalMod.sessionPhaseByClock,
+    openOverrideEnv: AW_ENV,
+  }
+  const awAt = (iso, hhmm = '12:00') => new Date(`${iso}T${hhmm}:00+09:00`)
+  // CRLF 체크아웃에서도 경계·정규식이 같게 동작하도록 LF 로 정규화한다.
+  const awRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const awSaveEnv = () => {
+    const had = Object.prototype.hasOwnProperty.call(process.env, AW_ENV)
+    const orig = process.env[AW_ENV]
+    return () => {
+      if (had) process.env[AW_ENV] = orig
+      else delete process.env[AW_ENV]
+    }
+  }
+  const awWithEnv = (v, fn) => {
+    const restore = awSaveEnv()
+    if (v === undefined) delete process.env[AW_ENV]
+    else process.env[AW_ENV] = v
+    try {
+      return fn()
+    } finally {
+      restore()
+    }
+  }
+  const awCalSrc = awRead('engine', 'calendar.mjs')
+  const awCliSrc = awRead('scripts', 'market-open-probe.mjs')
+  const awSwSrc = awRead('engine', 'sessionWatch.mjs')
+  const awTs = awRead('gui', 'main', 'marketOpenProbe.ts')
+  const awScan = (re) => {
+    const hits = []
+    for (const top of [['engine'], ['scripts'], ['gui', 'main']]) {
+      const dir = join(REPO_ROOT_PATH, ...top)
+      for (const f of readdirSync(dir, { recursive: true })) {
+        const rel = String(f)
+        if (!/\.(mjs|ts|js)$/.test(rel) || rel === 'test-gate.mjs') continue
+        const n = arCount(readFileSync(join(dir, rel), 'utf8'), re)
+        for (let i = 0; i < n; i++) hits.push(`${top.join('/')}/${rel.replace(/\\/g, '/')}`)
+      }
+    }
+    return hits
+  }
+
+  check('G-AW1 ⓐ 무변경(env 부재) — 2026 전일 isTradingDay = 평일 && !isListedHoliday · marketPhase = 달력 ? 시계 : HOLIDAY', () => {
+    awWithEnv(undefined, () => {
+      let n = 0
+      for (let t = Date.UTC(2026, 0, 1); t <= Date.UTC(2026, 11, 31); t += 86_400_000) {
+        const iso = new Date(t).toISOString().slice(0, 10)
+        const d = awAt(iso)
+        const wd = awCalMod.kstParts(d).wday
+        const weekday = wd !== 0 && wd !== 6
+        assert.equal(awCalMod.isTradingDay(d), weekday && !awCalMod.isListedHoliday(d), `${iso} isTradingDay 불일치`)
+        if (!weekday) assert.equal(awCalMod.isListedHoliday(d), false, `${iso}(주말) 이 isListedHoliday=true`)
+        n++
+      }
+      assert.equal(n, 365, '2026 전일을 돌지 못했다')
+      assert.equal(awCalMod.isListedHoliday(awAt('2026-09-28')), false, '09-28 은 개장일이다')
+      assert.equal(awCalMod.isListedHoliday(awAt('2026-10-05')), true)
+      assert.equal(awCalMod.isListedHoliday(awAt('2026-10-03')), false, '10-03(토)')
+      for (const iso of ['2026-09-30', '2026-10-05']) {
+        for (const hm of ['08:29', '08:30', '08:59', '09:00', '15:19', '15:20', '15:29', '15:30']) {
+          const d = awAt(iso, hm)
+          const want = awCalMod.isTradingDay(d) ? awCalMod.sessionPhaseByClock(d) : 'HOLIDAY'
+          assert.equal(awCalMod.marketPhase(d), want, `${iso} ${hm} marketPhase`)
+        }
+      }
+      assert.equal(awCalMod.marketPhase(awAt('2026-10-05', '10:00')), 'HOLIDAY')
+      assert.equal(awCalMod.sessionPhaseByClock(awAt('2026-10-05', '10:00')), 'REGULAR')
+    })
+    // 값으로는 못 잡는다(HOLIDAYS 가 전부 평일이다) — 주말 배제를 소스로 잰다.
+    const s = awCalSrc.indexOf('export function isListedHoliday(')
+    const body = awCalSrc.slice(s, awCalSrc.indexOf('\n}\n', s))
+    assert.ok(s >= 0 && /p\.wday !== 0 && p\.wday !== 6/.test(body), 'isListedHoliday 에 주말 배제가 없다')
+  })
+
+  check('G-AW1 ⓑ 오버라이드 값 — 그 날짜만 · 주말 불가 · 형식 정확히', () => {
+    awWithEnv('2026-10-05', () => {
+      assert.equal(awCalMod.isTradingDay(awAt('2026-10-05')), true)
+      assert.equal(awCalMod.isTradingDay(awAt('2026-10-09')), false, '다른 휴장일까지 열렸다')
+      assert.equal(awCalMod.isListedHoliday(awAt('2026-10-05')), true, 'isListedHoliday 가 오버라이드를 봤다')
+      assert.equal(awCalMod.marketPhase(awAt('2026-10-05', '10:00')), 'REGULAR')
+    })
+    awWithEnv('2026-10-03', () => assert.equal(awCalMod.isTradingDay(awAt('2026-10-03')), false, '주말이 열렸다'))
+    for (const v of ['', 'true', '2026-10-5', ' 2026-10-05', '2026-10-05 ', '2026-10-05\n']) {
+      awWithEnv(v, () => assert.equal(awCalMod.isTradingDay(awAt('2026-10-05')), false, `형식이 틀린 값 ${JSON.stringify(v)} 이 열었다`))
+    }
+  })
+
+  check('G-AW1 ⓒ 달력 순수성 · 오버라이드 이름 리터럴 1곳', () => {
+    assert.equal(arCount(awCalSrc, /node:fs|\bfetch\(|readFileSync/g), 0, 'calendar.mjs 가 파일·네트워크를 본다')
+    assert.equal(arCount(awCalSrc, /process\.env/g), 1, 'calendar.mjs 의 process.env 참조가 1곳이 아니다')
+    assert.equal(arCount(awCalSrc, /^import /gm), 0, 'calendar.mjs 에 import 가 생겼다')
+    const hits = awScan(/STOCK_MARKET_OPEN_OVERRIDE/g)
+    assert.deepEqual(hits, ['engine/calendar.mjs'], `오버라이드 이름 리터럴이 1곳이 아니다: ${hits.join(', ')}`)
+  })
+
+  const awMo = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'marketOpenProbe.js'))
+  const awPm = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'premarket.js'))
+  const awDc = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'daemonControl.js'))
+
+  check("G-AW1 ⓒ′ 간격 원천 1곳 — 정의 1 · CLI import · PROBE_TIMEOUT_MS = 간격+60초 · sessionWatch import 0", () => {
+    const defs = awScan(/(const|let|var)\s+VOLUME_CHANGE_INTERVAL_MS\s*=/g)
+    assert.deepEqual(defs, ['engine/sessionWatch.mjs'], `VOLUME_CHANGE_INTERVAL_MS 정의: ${defs.join(', ')}`)
+    assert.equal(arCount(awSwSrc, /^\s*import\b/gm), 0, 'sessionWatch.mjs 에 import 가 있다(순수 모듈)')
+    assert.ok(/^import \{[^}]*\bVOLUME_CHANGE_INTERVAL_MS\b[^}]*\} from '\.\.\/engine\/sessionWatch\.mjs'/m.test(awCliSrc), 'CLI 가 간격을 import 하지 않는다')
+    assert.equal(arCount(awCliSrc, /120_?000|\b2\s*\*\s*60\b/g), 0, 'CLI 에 간격 리터럴이 있다')
+    assert.equal(awMo.PROBE_TIMEOUT_MS, awSw.VOLUME_CHANGE_INTERVAL_MS + 60_000, 'PROBE_TIMEOUT_MS ≠ 간격 + 60초')
+  })
+
+  check('G-AW1 ⓓ CLI 순서·호출 수 — 시계 < 데몬 pid < getPrice < sleep < getPrice · 금지 토큰 0', () => {
+    const i1 = awCliSrc.indexOf('sessionPhaseByClock(')
+    const i2 = awCliSrc.indexOf('runningDaemonPid(')
+    const g1 = awCliSrc.indexOf('getPrice(')
+    const s1 = awCliSrc.indexOf('sleep(', g1)
+    const g2 = awCliSrc.indexOf('getPrice(', g1 + 1)
+    assert.ok(i1 >= 0 && i2 >= 0 && g1 >= 0 && s1 >= 0 && g2 >= 0, '앵커를 찾지 못했다')
+    assert.ok(i1 < i2 && i2 < g1 && g1 < s1 && s1 < g2, `순서 위반: 시계 ${i1} · pid ${i2} · q1 ${g1} · sleep ${s1} · q2 ${g2}`)
+    assert.equal(arCount(awCliSrc, /getPrice\(/g), 2, 'getPrice( 가 정확히 2건이 아니다')
+    assert.ok(/^import \{[^}]*\bvolumeVerdict\b[^}]*\} from '\.\.\/engine\/sessionWatch\.mjs'/m.test(awCliSrc), 'volumeVerdict 를 sessionWatch 에서 import 하지 않는다')
+    assert.ok(/^import \{[^}]*\brunningDaemonPid\b[^}]*\} from '\.\.\/engine\/daemonPid\.mjs'/m.test(awCliSrc), 'pid 판독 소유자(daemonPid.mjs)를 쓰지 않는다')
+    for (const [re, what] of [
+      [/quoteIsLive/g, 'quoteIsLive'], [/\.open\b/g, '.open'], [/\|\|\s*0/g, '|| 0'], [/\?\?\s*0/g, '?? 0'],
+      [/sendText|notify/g, '알림'], [/acquireBuildPlanLock/g, '편성 락'], [/process\.argv/g, '인자'],
+    ]) assert.equal(arCount(awCliSrc, re), 0, `CLI 에 ${what} 가 있다`)
+    assert.equal(arCount(awCliSrc, /const PROBE_TICKER = '005930'/g), 1, 'PROBE_TICKER 고정 1곳이 아니다')
+  })
+
+  check('G-AW1 ⓔ volumeVerdict 값 — 증가 OPEN · 동일 CLOSED · 감소/결측/비수 UNKNOWN · 휴장 실측 픽스처', () => {
+    const v = awSw.volumeVerdict
+    assert.equal(v(100, 150), 'OPEN')
+    assert.equal(v(100, 100), 'CLOSED')
+    assert.equal(v(0, 0), 'CLOSED')
+    assert.equal(v(150, 100), 'UNKNOWN')
+    for (const [a, b] of [[null, 100], [100, null], [undefined, 100], [NaN, 100], [100, Infinity], ['100', 150], [-1, 5]]) {
+      assert.equal(v(a, b), 'UNKNOWN', `(${a}, ${b})`)
+    }
+    assert.equal(v(20864376, 20864376), 'CLOSED', '2026-09-25 추석 실측(005930 · 동결)')
+    assert.equal(awSw.VOLUME_CHANGE_INTERVAL_MS, 120_000)
+  })
+
+  check('G-AW1 ⓕ 확인 창 값 — [정규장 개시, 2단계 시각) · 달력 휴장 평일만 · 날짜 래치 · 시각 리터럴 0', () => {
+    const due = (iso, hm, fired = null) => awMo.probeDue(awCal, awAt(iso, hm), fired)
+    awWithEnv(undefined, () => {
+      assert.equal(due('2026-10-05', '08:59'), false)
+      assert.equal(due('2026-10-05', '09:00'), true)
+      assert.equal(due('2026-10-05', '09:02'), true)
+      assert.equal(due('2026-10-05', '09:03'), false)
+      assert.equal(due('2026-10-06', '09:00'), false, '거래일에 발화')
+      assert.equal(due('2026-10-03', '09:00'), false, '토요일에 발화')
+      assert.equal(due('2026-10-05', '09:00', '2026-10-05'), false, '날짜 래치 무시')
+    })
+    awWithEnv('2026-10-05', () => assert.equal(due('2026-10-05', '09:01'), true, '오버라이드가 창을 닫았다'))
+    assert.equal(arCount(awTs, /\b\d{1,2}:\d{2}\b/g), 0, 'marketOpenProbe.ts 에 HH:MM 리터럴이 있다')
+    assert.equal(arCount(awTs, /STAGE_TIMES\[1\]/g), 1, 'STAGE_TIMES[1] 사용이 1곳이 아니다')
+    assert.equal(arCount(awTs, /dueTrigger/g), 0, 'marketOpenProbe.ts 가 dueTrigger 를 쓴다')
+  })
+
+  check('G-AW1 ⓖ 기동 판정 값 — 실제 상수로 09:02·09:04 WAKE · 09:05 TOO_LATE · off AUTO_OFF · 상한 초과 TOO_LATE', () => {
+    const [h, m] = awDc.AUTO_START_TIMES[0].split(':').map(Number)
+    const base = {
+      autoStartMin: h * 60 + m,
+      deferDeadlineMin: awDc.AUTO_START_DEFER_DEADLINE_MIN,
+      premarketMaxMin: awPm.PREMARKET_MAX_MINUTES,
+      autoTriggerEnabled: true,
+    }
+    const w = (min, o = {}) => awMo.wakeDecision({ ...base, minutesOfDay: min, ...o })
+    assert.equal(w(9 * 60 + 2), 'WAKE')
+    assert.equal(w(9 * 60 + 4), 'WAKE')
+    assert.equal(w(9 * 60 + 5), 'TOO_LATE')
+    assert.equal(w(9 * 60 + 2, { autoTriggerEnabled: false }), 'AUTO_OFF')
+    assert.equal(w(9 * 60 + 2, { premarketMaxMin: 30 }), 'TOO_LATE')
+  })
+
+  check('G-AW1 ⓗ 같은 문 — 데몬 기동·게이트 호출 0 · engine/kis 0 · 브리핑 호출 1(null) · 자식 env 상속 유지', () => {
+    for (const t of ['startDaemon', 'daemon:start', 'tickAutoStart', 'autoStartDeferredKey', 'evaluatePremarketGate', 'engine/kis']) {
+      assert.equal(awTs.split(t).length - 1, 0, `marketOpenProbe.ts 에 ${t} 가 있다`)
+    }
+    assert.equal(arCount(awTs, /runPremarket\(/g), 1, 'runPremarket( 호출이 1건이 아니다')
+    assert.ok(/runPremarket\(roots, cal, null\)/.test(awTs), '브리핑 호출이 전체 실행(null)이 아니다')
+    const fnSlice = (src, head) => {
+      const s = src.indexOf(head)
+      const e = src.indexOf('\n}\n', s) // 최상위 닫는 중괄호(LF 정규화 뒤)
+      assert.ok(s >= 0 && e > s, `${head} 구간을 찾지 못했다`)
+      return src.slice(s, e)
+    }
+    const sd = fnSlice(awRead('gui', 'main', 'daemonControl.ts'), 'function startDaemon(')
+    assert.equal(arCount(sd, /\.\.\.process\.env\b/g), 1, 'startDaemon spawn env 에 ...process.env 가 없다')
+    const rn = fnSlice(awRead('gui', 'main', 'childProc.ts'), 'export function run(')
+    assert.equal(arCount(rn, /\.\.\.process\.env\b/g), 1, 'childProc run env 에 ...process.env 가 없다')
+  })
+
+  check('G-AW1 ⓘ 동기 구간 — OPEN 분기 env 대입 < 브리핑 호출 · 사이 await 0', () => {
+    const a = awTs.lastIndexOf('process.env[cal.openOverrideEnv] = today')
+    const b = awTs.indexOf('runPremarket(')
+    assert.ok(a >= 0 && b >= 0, '앵커를 찾지 못했다')
+    assert.ok(a < b, 'env 대입이 브리핑 호출보다 뒤다')
+    assert.equal(arCount(awTs.slice(a, b), /\bawait\b/g), 0, 'env 대입과 브리핑 호출 사이에 await 가 있다')
+  })
+
+  // ⓙ·ⓚ — deps 주입 하네스. 모듈의 날짜 래치가 프로세스 수명이라 **케이스마다 다른 달력 휴장 평일**을
+  // 쓴다(가변 전역 setter 를 만들지 않기 위해서다).
+  const awRoot = () => {
+    const data = mkdtempSync(join(tmpdir(), 'aw1-'))
+    mkdirSync(join(data, 'state'), { recursive: true })
+    return { data, repo: join(data, 'no-repo') }
+  }
+  const awMarker = (verdict, date) =>
+    `log\nMARKET_OPEN_PROBE ${JSON.stringify({ verdict, date, ticker: '005930', volume1: 100, volume2: verdict === 'OPEN' ? 150 : 100, intervalMs: 120000, recorded: true, checkedAt: awAt(date, '09:02').toISOString() })}\n`
+  const awHarness = ({ stdout = '', code = 0, clockHm = '09:02', brief = { ok: true, result: 'done' }, iso }) => {
+    const calls = { run: 0, notify: [], premarket: 0, stage: undefined, envAtPremarket: undefined }
+    const deps = {
+      run: async () => {
+        calls.run++
+        return { code, stdout, stderr: '' }
+      },
+      notify: async (_r, text) => {
+        calls.notify.push(text)
+      },
+      runPremarket: (_r, _c, stage) => {
+        calls.premarket++
+        calls.stage = stage
+        calls.envAtPremarket = process.env[AW_ENV]
+        return Promise.resolve(brief)
+      },
+      clock: () => awAt(iso, clockHm),
+    }
+    return { calls, deps }
+  }
+  const awCase = async (iso, opts, fn) => {
+    const roots = awRoot()
+    const restore = awSaveEnv()
+    delete process.env[AW_ENV]
+    try {
+      const { calls, deps } = awHarness({ ...opts, iso })
+      const out = await awMo.tickMarketOpenProbe(roots, awCal, awAt(iso, '09:00'), deps)
+      await fn(out, calls, process.env[AW_ENV])
+    } finally {
+      restore()
+      rmSync(roots.data, { recursive: true, force: true })
+    }
+  }
+
+  await check('G-AW1 ⓙ 알림·기동 규약 — OPEN 외 알림 0·기동 0 · OPEN 09:02 경보 1+브리핑 1 · 09:05 경보 1·브리핑 0 · 후속 규약 · busy', async () => {
+    const quiet = [
+      ['2026-01-01', { stdout: awMarker('CLOSED', '2026-01-01') }, 'CLOSED'],
+      ['2026-02-16', { stdout: awMarker('UNKNOWN', '2026-02-16') }, 'UNKNOWN'],
+      ['2026-02-17', { stdout: awMarker('SKIPPED_DAEMON', '2026-02-17') }, 'SKIPPED_DAEMON'],
+      ['2026-02-18', { stdout: 'MARKET_OPEN_PROBE {깨진' }, 'unknown'],
+      ['2026-03-02', { stdout: awMarker('OPEN', '2026-03-02'), code: 1 }, 'unknown'],
+      ['2026-12-25', { stdout: awMarker('OPEN', '2026-12-24') }, 'unknown'], // 날짜가 어긋난 마커
+    ]
+    for (const [iso, opts, want] of quiet) {
+      await awCase(iso, opts, (out, calls, env) => {
+        assert.equal(out, want, `${iso} 반환`)
+        assert.equal(calls.run, 1, `${iso} run 호출`)
+        assert.equal(calls.notify.length, 0, `${iso} 알림이 나갔다`)
+        assert.equal(calls.premarket, 0, `${iso} 브리핑이 돌았다`)
+        assert.equal(env, undefined, `${iso} 오버라이드가 설정됐다`)
+      })
+    }
+    await awCase('2026-05-01', { stdout: awMarker('OPEN', '2026-05-01'), clockHm: '09:02' }, (out, calls, env) => {
+      assert.equal(out, 'open-woken')
+      assert.equal(calls.premarket, 1, '브리핑이 돌지 않았다')
+      assert.equal(calls.stage, null, '전체 실행이 아니다')
+      assert.equal(calls.envAtPremarket, '2026-05-01', '브리핑 호출 시점에 오버라이드가 없다')
+      assert.equal(env, '2026-05-01')
+      assert.equal(calls.notify.length, 1, `done 인데 알림이 ${calls.notify.length}건`)
+      assert.ok(calls.notify[0].includes('달력 오판') && calls.notify[0].includes('100 → 150'), calls.notify[0])
+    })
+    await awCase('2026-05-05', { stdout: awMarker('OPEN', '2026-05-05'), clockHm: '09:05' }, (out, calls, env) => {
+      assert.equal(out, 'open-too-late')
+      assert.equal(calls.premarket, 0, '늦었는데 브리핑이 돌았다')
+      assert.equal(calls.notify.length, 1)
+      assert.equal(env, '2026-05-05', 'TOO_LATE 에도 오늘은 개장 취급이어야 한다')
+    })
+    await awCase('2026-05-25', { stdout: awMarker('OPEN', '2026-05-25'), brief: { ok: false, result: 'blocked', gateCode: 'DAEMON' } }, (out, calls) => {
+      assert.equal(out, 'open-woken')
+      assert.equal(calls.notify.length, 2, 'blocked 후속 알림이 1건이 아니다')
+      assert.ok(calls.notify[1].includes('데몬이 가동 중입니다'), calls.notify[1])
+    })
+    await awCase('2026-08-17', { stdout: awMarker('OPEN', '2026-08-17'), brief: { ok: false, result: 'failed', resultLineSeen: true } }, (_o, calls) => {
+      assert.equal(calls.notify.length, 1, '마커 있는 failed 에 후속이 나갔다')
+    })
+    // busy — 첫 tick 의 CLI 가 도는 동안 **다른 날짜**의 tick 이 와도 CLI 를 두 번 띄우지 않는다
+    // (같은 날짜면 날짜 래치가 먼저 막아 이 가드를 재지 못한다).
+    const roots = awRoot()
+    let release
+    let runs = 0
+    const deps = {
+      // 첫 호출만 매달린다 — 가드가 사라져 두 번째가 뜨면 즉시 끝나야 hang 이 아니라 ❌ 로 드러난다.
+      run: () => {
+        runs++
+        if (runs > 1) return Promise.resolve({ code: 0, stdout: awMarker('CLOSED', '2026-09-25'), stderr: '' })
+        return new Promise((r) => {
+          release = () => r({ code: 0, stdout: awMarker('CLOSED', '2026-09-24'), stderr: '' })
+        })
+      },
+      notify: async () => {
+        throw new Error('알림 금지')
+      },
+      runPremarket: () => {
+        throw new Error('기동 금지')
+      },
+      clock: () => awAt('2026-09-24', '09:02'),
+    }
+    try {
+      const first = awMo.tickMarketOpenProbe(roots, awCal, awAt('2026-09-24', '09:00'), deps)
+      const second = await awMo.tickMarketOpenProbe(roots, awCal, awAt('2026-09-25', '09:00'), deps)
+      assert.equal(second, 'busy')
+      release()
+      assert.equal(await first, 'CLOSED')
+      assert.equal(runs, 1, `CLI 가 ${runs}번 떴다`)
+    } finally {
+      rmSync(roots.data, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-AW1 ⓚ 재수화 — overrideFromRecord 값 · OPEN 기록이면 창 밖 tick 도 env 를 심는다 · 기록 있으면 CLI 0', async () => {
+    const f = awMo.overrideFromRecord
+    const T = '2026-10-05'
+    assert.equal(f({ date: T, verdict: 'OPEN' }, T), T)
+    for (const bad of [{ date: '2026-10-04', verdict: 'OPEN' }, { date: T, verdict: 'CLOSED' }, { date: T, verdict: 'UNKNOWN' }, null, undefined, [{ date: T, verdict: 'OPEN' }], 'OPEN']) {
+      assert.equal(f(bad, T), null, JSON.stringify(bad))
+    }
+    const roots = awRoot()
+    const restore = awSaveEnv()
+    delete process.env[AW_ENV]
+    try {
+      writeFileSync(join(roots.data, 'state', `market-open-probe-${T}.json`), JSON.stringify({ date: T, verdict: 'OPEN' }))
+      const { calls, deps } = awHarness({ iso: T })
+      assert.equal(await awMo.tickMarketOpenProbe(roots, awCal, awAt(T, '14:00'), deps), 'skipped')
+      assert.equal(process.env[AW_ENV], T, '재수화가 오버라이드를 심지 않았다')
+      delete process.env[AW_ENV]
+      writeFileSync(join(roots.data, 'state', 'market-open-probe-2026-10-09.json'), JSON.stringify({ date: '2026-10-09', verdict: 'CLOSED' }))
+      assert.equal(await awMo.tickMarketOpenProbe(roots, awCal, awAt('2026-10-09', '09:01'), deps), 'already-done')
+      assert.equal(calls.run, 0, '기록이 있는데 CLI 를 띄웠다')
+      assert.equal(process.env[AW_ENV], undefined, 'CLOSED 기록이 오버라이드를 심었다')
+    } finally {
+      restore()
+      rmSync(roots.data, { recursive: true, force: true })
+    }
+  })
+
+  check('G-AW1 ⓛ 등록·타이머 — index.ts 에서 데몬 제어보다 먼저 · 타이머 1개', () => {
+    const idx = awRead('gui', 'main', 'index.ts')
+    const a = idx.indexOf('registerMarketOpenProbe(')
+    const b = idx.indexOf('registerDaemonControl(')
+    assert.ok(a >= 0 && b >= 0, '등록 앵커를 찾지 못했다')
+    assert.ok(a < b, 'registerMarketOpenProbe 가 registerDaemonControl 보다 뒤다')
+    assert.equal(arCount(awTs, /setInterval\(/g), 1, 'marketOpenProbe.ts 타이머가 1개가 아니다')
+  })
+}
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

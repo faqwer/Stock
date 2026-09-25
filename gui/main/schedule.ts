@@ -16,6 +16,17 @@ export interface CalendarApi {
 }
 
 /**
+ * 달력 오판 확인(후보 `AW`)이 추가로 쓰는 달력 함수 — `CalendarApi` 를 넓히지 않는다
+ * (기존 소비자·테스트 스텁이 두 함수만으로 계속 성립해야 한다).
+ * `openOverrideEnv` 는 오버라이드 환경변수 **이름** — 리터럴 소유자는 `engine/calendar.mjs` 하나다.
+ */
+export interface ProbeCalendarApi extends CalendarApi {
+  isListedHoliday(d: Date): boolean
+  sessionPhaseByClock(d: Date): string
+  openOverrideEnv: string
+}
+
+/**
  * 지금 자동 트리거가 발화해야 하면 슬롯 키(`YYYY-MM-DD HH:MM`)를, 아니면 null.
  *
  * 순수 함수다 — 시각을 주입해 검증한다(실시간 대기 불필요).
@@ -39,11 +50,26 @@ export function dueTrigger(
 }
 
 /** `engine/calendar.mjs`(ESM)를 repoRoot 기준으로 불러온다 — 휴장일 판정을 복제하지 않는다. */
-export async function loadCalendar(repoRoot: string): Promise<CalendarApi> {
+export async function loadCalendar(repoRoot: string): Promise<ProbeCalendarApi> {
   const url = pathToFileURL(resolve(repoRoot, 'engine', 'calendar.mjs')).href
-  const mod = (await import(url)) as Partial<CalendarApi>
+  const mod = (await import(url)) as Partial<Omit<ProbeCalendarApi, 'openOverrideEnv'>> & {
+    MARKET_OPEN_OVERRIDE_ENV?: unknown
+  }
   if (typeof mod.isTradingDay !== 'function' || typeof mod.kstParts !== 'function') {
     throw new Error(`engine/calendar.mjs에서 isTradingDay·kstParts를 찾을 수 없습니다: ${url}`)
   }
-  return { isTradingDay: mod.isTradingDay, kstParts: mod.kstParts }
+  if (
+    typeof mod.isListedHoliday !== 'function' ||
+    typeof mod.sessionPhaseByClock !== 'function' ||
+    typeof mod.MARKET_OPEN_OVERRIDE_ENV !== 'string'
+  ) {
+    throw new Error(`engine/calendar.mjs에서 isListedHoliday·sessionPhaseByClock·MARKET_OPEN_OVERRIDE_ENV를 찾을 수 없습니다: ${url}`)
+  }
+  return {
+    isTradingDay: mod.isTradingDay,
+    kstParts: mod.kstParts,
+    isListedHoliday: mod.isListedHoliday,
+    sessionPhaseByClock: mod.sessionPhaseByClock,
+    openOverrideEnv: mod.MARKET_OPEN_OVERRIDE_ENV,
+  }
 }
