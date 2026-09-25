@@ -45,11 +45,11 @@
 >
 > ✅ **위 그림의 세 슬롯이 전부 자동이다 (`T6` · 2026-09-22 · `0a54ca6`).** 08:30 1단계 · 09:03 2단계 · 09:05 데몬 자동 START 가 `AUTO_TRIGGER_ENABLED = true` 로 돈다 — **단 GUI 가 떠 있을 때만이다**(타이머의 주인이 GUI 다 · 꺼져 있으면 아무것도 돌지 않는다). 수동 버튼은 복구 경로로 남아 있고 ⛔ **끄는 것도 별도 커밋이다.** **08:50~09:00 에 데몬이 없는 것은 손실이 아니다** — 그 구간은 `PRE_AUCTION` 이라 보유 감시가 원래 0건이고, 실제로 미뤄지는 것은 **09:00~09:05 5분**이다(성질은 "미실행" 이 아니라 "지연" — 손절·익절선은 진입 시 포지션에 embed 된다).
 
-**KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 웹은 Supabase만 읽고 KIS에 직접 닿지 않는다 — 그래서 `frontend/api/quote.ts` 프록시가 폐기된다(§11).
+**KIS 앱키는 로컬 `.env`를 벗어나지 않는다.** 웹은 Supabase만 읽고 KIS에 직접 닿지 않는다 — 그래서 `frontend/api/quote.ts` 프록시는 폐기됐다(리포에 없다 · §11). ⛔ 되살리지 마라.
 
 **Vercel Cron은 사용하지 않는다.** Hobby 플랜은 크론 최소 간격이 **1일 1회**이고 실행 시각 정밀도가 **±59분**이어서(`*/5 * * * *` 같은 표현은 배포 자체가 거부됨) 장중 감시에 쓸 수 없다. Vercel은 껍데기일 뿐이고, 감시는 전부 로컬 데몬이 한다.
 
-> 위 그림은 **단계 2 완료 시점**의 구조다. 현행 코드에는 `frontend/public/state/` git 스냅샷 경로가 아직 살아 있다(단계 2.5에서 폐기). 이행 순서는 [`SystemDesign.md`](SystemDesign.md) §12.
+> `frontend/public/state/` git 스냅샷 경로는 **단계 2.5 에서 폐기가 끝났다**(리포에 없다 · 스냅샷은 데이터 루트 `state/snapshot.json`). 이행 경로는 [`SystemDesign.md`](SystemDesign.md) §12.
 
 ---
 
@@ -117,17 +117,34 @@ Stock/
 │   ├── calendar.mjs              # 휴장일·장 시간·동시호가 구간 판정
 │   ├── paths.mjs                 # STOCK_ROOT 결정 — 데이터 루트 단일 진입점 (단계 0)
 │   ├── version.mjs               # DAEMON_VERSION (하트비트·버전 스큐 판정용)
+│   ├── daemonPid.mjs             # pid 락 판독의 유일한 소유자 (데몬·재배치 양방향 락)
+│   ├── accountLock.mjs           # 계좌 단위 데몬 잠금 (데이터 루트가 달라도 같은 계좌면 하나만)
+│   ├── httpTimeout.mjs           # 아웃바운드 fetch 타임아웃 값 (새 fetch 는 반드시 이걸 쓴다)
+│   ├── commands.mjs              # 명령 큐 소비 (원격 STOP · 단계 3)
+│   ├── indicators.mjs            # 지표 계층 (⑤ §5)
+│   ├── strategyRules.mjs         # 전략별 규칙 — 순수 상수·함수 (⑤ §7)
+│   ├── intradayTrigger.mjs       # 장중 트리거 해석 (LW 전용 · 순수)
+│   ├── pricing.mjs               # 호가 단위 산술
+│   ├── marketPulseIntraday.mjs   # Market Pulse 장중 5분봉 수집
+│   ├── sessionWatch.mjs          # 누적거래량 변화로 개장 판정 (AW · 순수 · 확인 CLI 가 쓴다)
 │   ├── kis/
 │   │   ├── auth.mjs              # 토큰 발급 + 파일 캐시 (§5.1)
 │   │   ├── quote.mjs             # 현재가·캔들 조회
 │   │   ├── order.mjs             # 매수·매도·정정취소 (§5.2)
+│   │   ├── orderResv.mjs         # 예약주문 (후보 S 백스톱 전용 · 🧊 동결)
 │   │   ├── balance.mjs           # 잔고·체결 조회
 │   │   └── limiter.mjs           # 전역 rate limiter (§5.3) — 필수
 │   ├── mirror/                   # Supabase 단방향 push (단계 1) — 의존성 0, PostgREST 직접
 │   │   ├── index.mjs             #   mark*() 동기 매핑 + 코얼레싱 드레인. 실패를 tick에 던지지 않는다
 │   │   ├── rest.mjs              #   fetch 래퍼 (타임아웃·MirrorError)
 │   │   ├── map.mjs               #   상태 → 행 매핑
-│   │   └── schema.mjs            #   마이그레이션 자동 적용 (version > 현재값만)
+│   │   ├── schema.mjs            #   마이그레이션 자동 적용 (version > 현재값만)
+│   │   ├── candles.mjs           #   캔들 push — 일회성 경로 (정산)
+│   │   ├── market-pulse.mjs      #   Market Pulse push — 일회성 경로
+│   │   └── watchdog.mjs          #   클라우드 감시자 설정 주입 (AK TG2)
+│   ├── sync/                     # 로컬 state ↔ Supabase 대조·동기화 판정 (후보 AU)
+│   │   ├── decide.mjs            #   순수 판정 (AU-1)
+│   │   └── base.mjs              #   state/sync-base.json 판독
 │   ├── risk.mjs                  # 손절·익절·트레일링 판정 + 잔고 대조 (§6)
 │   ├── executor.mjs              # 시그널 → 주문 실행 + 멱등성 보장
 │   ├── summary.mjs               # 정산 집계
@@ -145,13 +162,19 @@ Stock/
 │   ├── apply-plan.mjs            # 계획 JSON 스키마 검증 후 저장
 │   ├── rollover-lines.mjs        # 익일 손절·익절선 룰 기반 재배치 (§6.4)
 │   ├── settle-day.mjs            # 장후 정산 → 스냅샷
+│   ├── core-monthly.mjs          # 월간 코어 편성 (③ · 발동 조건 자체 판정)
+│   ├── seed-strategies.mjs       # 로컬 전략·설정 시딩 (ensureLocalSeed)
+│   ├── fetch-candles.mjs · fetch-market-pulse.mjs · track-signals.mjs   # 정산 부속 수집·채점
+│   ├── market-open-probe.mjs     # 달력 휴장 평일 개장 확인 (AW-1 · §4.7)
+│   ├── sync-state.mjs            # 로컬 ↔ Supabase 대조(--check)·동기화(--sync) (AU)
+│   ├── backstop-probe.mjs        # 예약주문 실호출 프로브 (후보 S 전용)
 │   ├── telegram-test.mjs         # 텔레그램 연동 점검
 │   ├── supabase-selftest.mjs     # 미러 실연결 점검 (--read-only 지원)
 │   └── test-*.mjs                # 오프라인 회귀 — gate·supabase-mirror·env-config 외
 │
 ├── supabase/                     # 사용자별 프로젝트 스키마 (단계 1~2)
 │   ├── 0000_bootstrap.sql        #   수동 1회 (PostgREST에 DDL이 없다)
-│   └── migrations/000{1..4}_*.sql#   데몬이 자동 적용 (SystemDesign §8.1)
+│   └── migrations/00{01..19}_*.sql#  데몬이 자동 적용 (SystemDesign §8.1)
 │
 ├── <STOCK_ROOT>/                 # ★ 런타임 데이터 — 설치 폴더 밖 (engine/paths.mjs가 결정)
 │   ├── state/                    #   plan·positions·trades·regime·daily-risk·daemon-status
@@ -172,10 +195,20 @@ Stock/
     │   ├── settings.ts           # 로컬 설정 UI 필드 정의·검증 (단계 0.5)
     │   ├── envFile.ts            # .env 원자적 read/write + 키 역할 검증
     │   ├── premarket.ts          # 장전 브리핑 트리거 IPC
-    │   ├── webPush.ts            # ⚠ git push 스냅샷 — 단계 2 S9에서 폐기 예정
+    │   ├── postmarket.ts         # 장후 정산 자동 패스 (Y-5 · 15:50~22:00 창)
+    │   ├── schedule.ts           # 아침·장후 타이머 판정
+    │   ├── marketOpenProbe.ts    # 휴장 평일 개장 확인 타이머 (AW-1)
+    │   ├── loginItem.ts          # PC 시작 시 실행 (AS · 설치본 전용)
+    │   ├── childProc.ts · logSink.ts   # 배치 spawn · 출력 마스킹 보관 (AQ)
+    │   ├── rollover.ts           # 익일 라인 재배치 IPC
+    │   ├── strategyFile.ts · strategies.ts   # 전략 편집 (GUI 전용)
+    │   ├── supabaseRead.ts · board.ts · candles.ts · fills.ts · signals.ts · dailyRisk.ts · marketPulse.ts · operatingRules.ts
+    │   │                         #   웹과 같은 화면용 판독 (GUI ⊇ 웹)
+    │   ├── qrOnboarding.ts       # 모바일 온보딩 QR
     │   ├── config.ts             # repoRoot 결정
     │   └── preload.ts            # contextBridge
     ├── renderer/                 # React UI
+    ├── build/installer.nsh       # NSIS 커스텀 스크립트 (AS-2 · PC 시작 시 실행 체크박스·제거 시 정리)
     └── electron-builder.yml      # NSIS installer, win x64
 ```
 
@@ -462,6 +495,10 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 - **소비자는 GUI 하나** — `verdict === 'OPEN'` 이고 `date` 가 오늘이면 `process.env.<MARKET_OPEN_OVERRIDE_ENV>` 를 오늘로 심는다(재시작 재수화). 그 뒤 `isTradingDay` 가 그날 하루만 개장으로 답하고 GUI 가 띄우는 자식은 env 상속으로 따라온다.
 - **부재 = 오버라이드 없음**(마이그레이션 불필요). 드라이런 파티션 없음(시장 사실). 파일이 있으면 그날 다시 확인하지 않는다(`already-done`).
 - ⛔ `engine/calendar.mjs` 는 이 파일을 읽지 않는다 — 달력 판정이 파일 I/O 에 흔들리면 안 된다.
+
+### 4.8 `state/sync-base.json` — 동기화 기준 해시 (후보 `AU-2`)
+
+마지막으로 로컬·원격이 일치했던 `settings`·`strategies` 투영의 해시(3방향 판정의 기준). **쓰기는 `scripts/sync-state.mjs` 의 동기화 성공 뒤 하나**, 판독은 `engine/sync/base.mjs` 하나(데몬 부팅 설정 push 게이트도 이것을 쓴다). 부재·판독 실패 = 기준 없음(첫 대면 절차). 상세 규칙은 [`AU` 스펙](WORK-2026-09-25-au-bidirectional-sync.md)이 소유한다.
 
 ---
 
@@ -753,6 +790,8 @@ R:R  1.5
 | `WEB_APP_URL` | (선택) 모바일 웹 뷰어 주소. **비면 GUI가 공용 배포 주소를 쓴다**(`gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL`) — 자기 Vercel에 따로 배포했을 때만 채운다 |
 | `SUPABASE_ANON_KEY` | (선택) 웹이 쓰는 공개 키. RLS가 지킨다. **여기에 service_role 키를 넣으면 DB 전권이 브라우저로 나간다** — GUI는 거부하지만 손편집엔 방어가 없다 |
 | `MIRROR_FLUSH_SEC` / `MIRROR_HEARTBEAT_SEC` / `MIRROR_TIMEOUT_MS` | (선택) 미러 드레인·하트비트 주기, 요청 타임아웃 (기본 `2`/`30`/`8000`) |
+| `TICK_BUDGET_MS` | (선택) 관심 루프 1 tick 예산 (기본 120초 · 30~600초 clamp). 보유 감시·체결 조회·일일손실 청산은 예산 대상이 아니다 |
+| `STOCK_MARKET_OPEN_OVERRIDE` | (`.env` 설정 대상 아님) GUI 가 `AW-1` 확인에서 `OPEN` 을 받으면 프로세스 env 에 오늘 날짜(`YYYY-MM-DD`)로 심는 값 — 그날 하루만 `isTradingDay` 가 개장으로 답한다(`engine/calendar.mjs::MARKET_OPEN_OVERRIDE_ENV` · §4.7) |
 
 ---
 
@@ -782,17 +821,17 @@ R:R  1.5
 
 ## §11. 배포 (Vercel)
 
-> ⚠ **이 절은 재설계(2026-08-10) 이전 구조를 기술한다.** 현행 설계는 [`SystemDesign.md`](SystemDesign.md) §3.3·§12가 SSOT다. 아래 스냅샷 커밋 경로는 **단계 2에서 Supabase 조회로 대체되고, 단계 2.5에서 경로 자체가 폐기된다.** 새 코드를 이 절에 맞춰 쓰지 마라.
+> ⚠ **이 절은 재설계(2026-08-10) 이전 구조의 폐기 기록을 담는다.** 현행 설계는 [`SystemDesign.md`](SystemDesign.md) §3.3·§12가 SSOT다. 아래 스냅샷 커밋 경로는 **단계 2에서 Supabase 조회로 대체됐고, 단계 2.5에서 경로 자체가 폐기됐다.** ⛔ 새 코드를 이 절에 맞춰 쓰지 마라 · 폐기된 경로를 되살리지 마라.
 
 - `origin` = `https://github.com/faqwer/Stock.git`, `main` push → Vercel 자동 배포
 - Vercel Root Directory: **`frontend`** (모노레포이므로 필수 설정). Framework: Vite
 - **소스만 커밋.** `dist/`·`node_modules/`·`.env`·`state/`·`cache/`는 `.gitignore`로 제외. 로컬 빌드는 하지 않는다(Vercel이 빌드)
 
-**폐기 예정 (단계 2 → 2.5):**
+**폐기 완료 (단계 2 → 2.5):**
 
-- `frontend/public/state/` 스냅샷 커밋 — Electron `webPush.ts`가 `git add/commit/push`로 밀어올리던 경로. **단계 2 S9에서 `webPush.ts`를 먼저 없앤다**(소비자가 사라진 뒤에도 stale 스냅샷을 자동 커밋하는 것이 위험하므로)
-- `frontend/api/quote.ts`(KIS 서버리스 프록시) — 재설계 원칙 "KIS 앱키는 로컬 `.env`를 벗어나지 않는다"에 정면으로 어긋나 폐기 확정
-- 스냅샷이 **실거래 정산 결과만** 담던 규칙(`--dry-run`은 `snapshot.dryrun.json`으로 갈림, S-3)은 Supabase에서 `dry_run` 컬럼 파티션으로 이어진다
+- `frontend/public/state/` 스냅샷 커밋 — Electron `webPush.ts`가 `git add/commit/push`로 밀어올리던 경로. **단계 2 S9 에서 `webPush.ts` 를 먼저 없앴고**(`5da2780` · 소비자가 사라진 뒤에도 stale 스냅샷을 자동 커밋하는 것이 위험했으므로), 단계 2.5 에서 `frontend/public/state/` 경로 자체를 없앴다
+- `frontend/api/quote.ts`(KIS 서버리스 프록시) — 재설계 원칙 "KIS 앱키는 로컬 `.env`를 벗어나지 않는다"에 정면으로 어긋나 폐기했다(리포에 없다)
+- 스냅샷이 **실거래 정산 결과만** 담던 규칙(`--dry-run`은 `snapshot.dryrun.json`으로 갈림, S-3)은 Supabase에서 `dry_run` 컬럼 파티션으로 이어졌다
 
 **새 구조:** 데몬이 자기 Supabase로 push → 웹은 anon 키 + RLS로 **자기 데이터만** 읽는다. 웹 껍데기 한 벌을 모든 사용자가 공유하고, 각자의 프로젝트 URL은 QR 온보딩으로 브라우저에 저장된다.
 

@@ -26,6 +26,9 @@
        ※ LLM 에이전트 4개(regime·screener·fundamental·strategist)는 정례 호출 0회 ·
          에스컬레이션 전용이다 [LLM 트랙은 보류 — 아래 §5]
 
+09:00~09:03  (달력 휴장 평일에만) 실제 개장 확인 — 대표 종목 거래량 변화로 판정 · 개장이면
+       경보 + 그날 브리핑·자동 START 를 깨운다 (AW-1 · 0a191f1 · GUI 가 떠 있어야 돈다)
+
 09:03  2단계 가격 확정  build-plan → apply-plan → state/plan-YYYY-MM-DD.json
        ※ 08:30~09:00 의 stck_prpr 은 전일 종가다(T0 4거래일 실측) — 가격선은 09:00 이후에만 긋는다
        ※ 자동 트리거는 켜져 있다(AUTO_TRIGGER_ENABLED=true · T6 · 0a54ca6) — GUI 가 떠 있어야 돈다
@@ -134,17 +137,19 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
 이제 DB `not null` FK 자리표시자일 뿐이고, 읽으면 **사용자가 고르지 않은 전략의 손절·비중이
 사실처럼 펴진다**(`G-Z9` 가 3트리 전역을 잰다).
 
-### 4.4 지금 당장의 다음 액션
+### 4.4 지금 당장의 다음 액션 (2026-09-25 기준 · 순서와 상태의 소유자는 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md))
 
-- **④ 는 닫혔다** (2026-09-04 · `b573a1c` · 구현·리뷰·커밋·아카이브). 스펙은
-  [`archive/WORK-2026-08-30-strategy-engine-04-multi-strategy.md`](archive/WORK-2026-08-30-strategy-engine-04-multi-strategy.md).
-- **`Z-2` 는 닫혔다** (2026-09-04 · `80321e9` · 리뷰 차단 0 · `test-gate` 347). 스펙은
-  [`archive/WORK-2026-09-04-z2-premarket-seeding.md`](archive/WORK-2026-09-04-z2-premarket-seeding.md).
-  `ensureLocalSeed` 가 `build-plan`·`core-monthly` 의 **pid 락 안쪽**에서 돈다.
-  ⚠️ **`apply-plan` 에 넣으면 `G-N8b` 가 깨진다 — 재추론 금지.**
-- ④ 최종 리뷰 권고 중 `Z-3`·`Z-4`·`Z-5` 는 2026-09-09 `b615bb0` 로 닫혔고, **`Z-1` 도
-  2026-09-13 `db77bb0` 로 닫혔다**([아카이브](archive/WORK-2026-09-13-z1-multi-strategy-display.md) ·
-  갈라져 나온 `Z-8` 은 2026-09-14 `7ca7512`). **남은 것은 `Z-6`(브리핑 재개 선결) 하나**다(차단 아님).
+1. **`AG` 관측 3거래일 — 2·3일차는 2026-09-28(월)부터.** GUI 를 09:00 전에 띄워 두고 손대지 않는다.
+   절차·기준 코드·기록의 소유자는 [2단계 스펙](WORK-2026-08-12-premarket-two-stage-trigger.md) §8-3.
+2. **9/30~10/2 (비관측 거래일 중 하루) — 개장일 거래량 증가 실측** ([`AW`](WORK-2026-09-25-aw-holiday-misjudge.md) §10-5).
+3. **10/5(월 · 달력 휴장) — `AW-1` 첫 실발동 확인(§10-6) · 후보 `BA` 선행 실측**(지수 API `asOf`).
+4. **관측 종료 뒤:** `AW-2` → [`BB`](WORK-2026-09-25-bb-cross-pc-daemon-guard.md) → `AU-3` → `AU-5` → `AU-4`
+   ([`AU`](WORK-2026-09-25-au-bidirectional-sync.md)) → 후보 `BC`.
+
+**닫힌 트랙(참고):** ④ `b573a1c` · `Z-2` `80321e9` · `Z-3`·`Z-4`·`Z-5` `b615bb0` · `Z-1` `db77bb0` · `Z-8` `7ca7512`.
+④ 유래 잔여는 `Z-6`(브리핑 재개 선결) 하나다(차단 아님). ⚠️ `ensureLocalSeed` 를 `apply-plan` 에 넣으면
+`G-N8b` 가 깨진다 — 재추론 금지.
+
 - ⚠️ **④ 가 남긴 규약 §4B** — 로컬 SSOT 의 *키 집합*을 바꾸는 스펙은 `ensureLocalSeed` 백필을
   같은 배정표에 함께 요구한다. 마이그레이션만으로는 **데몬에 도달하지 않는다**(미러 단방향).
 - ✅ **옛 `default-*` 3종은 ⑤ `S6` 이 지웠다 (2026-09-08 · `ca338ca`).** 끈 게 아니라
@@ -161,7 +166,7 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
 | 항목 | 상태 |
 |---|---|
 | **장전 브리핑 트랙 전체** | 보류 (2026-08-13 사용자 결정). `state/regime.json` 이 2026-08-25 에 멈춘 건 **의도된 상태**다 — 화면이 경고해도 브리핑을 돌려 고치지 않는다 |
-| **`live` 전환** | 미승인. 전환하려면 별도 스펙(F·H-2·UNTRACKED 소액 실측). **선결 과제에 남은 것은 후보 `F`(무감시 포지션 시간 제한) 하나** — 3층 주문 가드 4항목은 2026-09-14 `E-6` 이 전부 닫았다([`SystemDesign.md`](SystemDesign.md) §4.3) |
+| **`live` 전환** | 미승인. 전환하려면 별도 스펙(H-2·UNTRACKED 소액 실측). **"실운영 전 선결 과제" 절은 비었다** — 3층 주문 가드 4항목은 2026-09-14 `E-6`(`158f4f3`)이, 후보 `F`(무감시 포지션 시간 제한)는 2026-09-14 `0552581` 이 닫았다([`SystemDesign.md`](SystemDesign.md) §4.3). ⚠️ **비었다 = 전환 승인이 아니다** |
 | **Y-2** (③ 미완) | 월중 배율 축소 매도 미배선. 멱등 규약이 없어 개발자가 멈췄고 리뷰어가 옳다고 판정했다 — 기획자 확정 대상 |
 | **Y-6** (⚠️ 브리핑 재개 선결) | `capitalPlan.forcedRebalance` 가 팩터 스냅샷과 미대조 — LLM 경로가 열리면 임의 종목이 코어로 들어갈 수 있다 |
 | **AF** (⚠️ 브리핑 재개 선결) | `market-indicators.mjs:58` 이 **지수 API** 의 `acml_tr_pbmn` 을 `tradeValueKRW`(원 단위 가정) 이름으로 LLM 에 넘긴다 — 단위 미확인. ⛔ `E-7` 의 **순위 API** 실측(원)을 그대로 옮기지 마라 |

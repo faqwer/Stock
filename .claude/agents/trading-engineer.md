@@ -88,7 +88,7 @@ node --env-file=.env scripts/get-price.mjs 005930 KOSPI
 
 - 주석은 한국어. **"왜"를 적는다**(무엇을 하는지는 코드가 말한다). rate limit·멱등성·원자성 결정은 이유를 남긴다.
 - 에러 메시지는 한국어로, 어떤 값이 문제였는지 포함한다.
-- `scripts/get-price.mjs`가 검증된 참조 구현이다. KIS 인증·토큰 파일 캐시 패턴을 따르고, 복사하지 말고 `engine/kis/auth.mjs`로 추출해 공유한다(사다리 2번).
+- KIS 인증·토큰 파일 캐시는 `scripts/get-price.mjs`(검증된 참조 구현)에서 **이미 `engine/kis/auth.mjs` 로 추출됐다.** 새 코드는 `auth.mjs` 를 import 한다 — 사본을 만들지 않는다(사다리 2번). (`get-price.mjs` 는 독립 CLI 라 옛 사본을 그대로 갖고 있다.)
 - `tr_id`는 모의(`V`)/실전(`T`) 접두사가 다르고 틀리면 주문이 거부된다. §5.2 표를 쓰되 **구현 시 공식 문서로 재확인한다**: https://github.com/koreainvestment/open-trading-api
 
 ## 하지 않는 것

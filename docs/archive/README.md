@@ -13,10 +13,17 @@
 | `COMMANDS.md` | 자주 쓰는 명령 전부 (2026-08-24 `CLAUDE.md` 에서 분리) |
 | `STATUS.md` | 현재 상태·트리별 역할·최근 작업 이력 (2026-08-24 분리) |
 | `SystemDesign.md` | 재설계(2026-08-10) 이후의 배포·데이터·UI **SSOT** |
-| `ARCHITECTURE.md` | 엔진 내부 — 상태 스키마·KIS 연동·리스크 로직·카톡 |
+| `OVERVIEW.md` | 한 장 지도 — 하루 런타임 플로우·구성요소·트랙 현황 (판단 근거 없음) |
+| `ARCHITECTURE.md` | 엔진 내부 — 상태 스키마·KIS 연동·리스크 로직·텔레그램(후보 `AK` `f3a2a5f` 로 카카오에서 전환) |
 | `WORK-2026-08-05-h-candidates.md` | 후보 H — 재판단 대상 |
-| `WORK-2026-08-12-premarket-two-stage-trigger.md` | 장전 브리핑 2단계 자동화 (후보 `AG` · **T1~T4 구현 완료 · T5 문서 · T6 활성화가 남았다**) |
-| `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S2 선행 실측 대기) |
+| `WORK-2026-08-12-premarket-two-stage-trigger.md` | 장전 브리핑 2단계 자동화 (후보 `AG` · **T1~T6 커밋 완료 — `T6` `0a54ca6` · 남은 것은 관측 3거래일(§8-3)**) |
+| `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S1 완료 · **S2 는 `AG` `T6` 로 이관·종결** · S3 옵션) |
+| `WORK-2026-09-22-an-ao-watchdog-and-banner.md` | 후보 `AN`(감시자 v8 미기동 임계 · `AG` 종결 뒤 커밋) · `AO`(종결) 합본 |
+| `WORK-2026-09-23-ap-auto-start-badge-phase.md` | 후보 `AP` — 커밋 `1fccf38` · 관측일 실물 확인 대기 |
+| `WORK-2026-09-23-av-premarket-failure-reasons.md` | 후보 `AV` — 커밋 `371fb16` · 실패 문구 텔레그램 실물 확인 대기 |
+| `WORK-2026-09-25-au-bidirectional-sync.md` | 후보 `AU` — Supabase ↔ 로컬 양방향 동기화 (`AU-1` `28c5fdc` · `AU-2` `ab55cd5` · `AU-3`~`AU-5` 관측 뒤) |
+| `WORK-2026-09-25-aw-holiday-misjudge.md` | 후보 `AW` — 폐장일 오판 자가 확인 (`AW-1` `0a191f1` · `AW-2` 관측 뒤) |
+| `WORK-2026-09-25-bb-cross-pc-daemon-guard.md` | 후보 `BB` — 다른 PC 데몬 이중 기동 방지 (구현 0줄 · 관측 뒤 · `AU-3` 전) |
 | `WORK-2026-08-18-watchdog-not-started.md` | 감시자 v8 미기동 경보 (실측 4/6 대기) |
 | `WORK-2026-08-18-candidate-s-backstop.md` | 후보 S 예약주문 백스톱 — 🧊 **동결**(`live` 전환과 함께 깨운다) |
 | `T-4-market-thermometer-research.md` | 후보 T-4 조사 결과 — **진행하지 않기로 함**(재개 시 먼저 읽는다) |
@@ -54,7 +61,7 @@
 > **④ 는 18회차까지 간 이 리포에서 가장 긴 개정 트랙이다.** §18~§26 에 회차별 리뷰 원문이 전부 있고,
 > **§4B 는 ④ 이후 모든 스펙이 지켜야 할 규약**이다 — 로컬 SSOT 의 *키 집합*을 바꾸면 `ensureLocalSeed`
 > 백필을 함께 요구한다(마이그레이션만으로는 데몬에 도달하지 않는다 · 미러 단방향). 최종 리뷰 권고
-> 7건은 **미판정 상태로 백로그 `Z-2`~`Z-6` 에 이관**했다. `Z-2` 는 2026-09-04 에(`WORK-2026-09-04-z2-premarket-seeding.md`) 닫혔다. `Z-3`·`Z-4`·`Z-5` 는 [`WORK-2026-09-09-z345-backlog-cleanup.md`](WORK-2026-09-09-z345-backlog-cleanup.md)(시딩 3분기 구분선 · seed CLI pid 가드 · 계획 스키마 문서)가 닫는다 — 구현·리뷰 차단 반영은 끝났지만 **커밋 전이라 아직 `docs/` 에 있다**(이관은 커밋 뒤). **④ 유래 잔여는 실질 2건이다** — `Z-1`(웹 단수 키 표시 · `Z-3` W3 를 흡수했다)과 `Z-6`(브리핑 재개 선결).
+> 7건은 **미판정 상태로 백로그 `Z-2`~`Z-6` 에 이관**했다. `Z-2` 는 2026-09-04 에(`WORK-2026-09-04-z2-premarket-seeding.md`) 닫혔다. `Z-3`·`Z-4`·`Z-5` 는 2026-09-09 `b615bb0` 으로 닫혔다([`WORK-2026-09-09-z345-backlog-cleanup.md`](WORK-2026-09-09-z345-backlog-cleanup.md) · 시딩 3분기 구분선 · seed CLI pid 가드 · 계획 스키마 문서). `Z-1`(웹 단수 키 표시 · `Z-3` W3 를 흡수했다)은 2026-09-13 `db77bb0` 으로 닫혔다([`WORK-2026-09-13-z1-multi-strategy-display.md`](WORK-2026-09-13-z1-multi-strategy-display.md)). 셋 다 여기(archive)에 있다. **④ 유래 잔여는 `Z-6`(브리핑 재개 선결) 하나다.**
 
 ## 주의 — 여기 문서는 재설계 이전 전제를 담는다
 

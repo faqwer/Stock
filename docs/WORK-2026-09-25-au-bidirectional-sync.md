@@ -1,6 +1,6 @@
 # 스펙: 후보 `AU` — Supabase ↔ 로컬 **양방향 동기화** (장전 시작 시 · 장후 정산 후)
 
-- **상태:** 🟡 **진행** — `AU-1` 커밋 `28c5fdc`(판독 전용 대조 CLI) · `AU-2`~`AU-5` 구현 0줄(2회차 개정 · 2026-09-25 · 열린 질문 5건 사용자 답 반영). ⛔ 종결 전 `docs/archive/` 로 옮기지 마라(2026-08-31 실패 사례).
+- **상태:** 🟡 **진행** — `AU-1` 커밋 `28c5fdc`(판독 전용 대조 CLI) · `AU-2` 커밋 `ab55cd5`(settings·strategies 양방향 · 데몬 부팅 설정 push 게이트 · 사용자 판정으로 관측 전 커밋) · **첫 동기화 완료(2026-09-25 · 리포 루트 `--adopt local` · 설치본 루트 `--adopt remote` · 이 PC 기준 국면 전략 배열 6/4/2 · 동시보유 상한 9/6)** · `AU-3`·`AU-5`·`AU-4` 구현 0줄 — **`AG` 관측 종료 뒤**(`AU-3` 앞에 `BB`). ⛔ 종결 전 `docs/archive/` 로 옮기지 마라(2026-08-31 실패 사례).
 - **사용자 답 (2026-09-25 · §12):** **Q1 승인**(KIS 잔고 +2~4건/일 · `AU-3` 선행 조건 해소) · **Q2 같은 Supabase 사용 — 사용자 수용**(개발 편집 유입) · **Q3 → 후보 `BB` 로 분리** · **Q4 → `AU-5` 코어 편성 소비 표식 동기화 신설**(§3.5) · **Q5 장중 PC 교체 안 함 → 비범위 확정**(§8).
 - **출처:** 백로그 `## 후보 AU`(2026-09-23 사용자 요청 · `docs/WORK-NEXT-backlog.md:2527`) · 동기: *"GUI 를 다른 PC 에서 실행 시 잘못된 데이터를 가지고 있을 수 있다."*
 - **사용자 판정 (2026-09-25 · 재추론 금지):**
@@ -8,9 +8,10 @@
      **CLAUDE.md 재설계 요지(2026-08-10 · "데몬이 상태를 Supabase로 단방향 push")를 사용자가 뒤집었다.** 백로그의
      *"⛔ 첫 판부터 양방향으로 만들지 마라 · 경고만 하는 읽기 전용 대조부터"* 권고는 **최종 형태로서는 기각**됐다 —
      이 스펙의 `AU-1`(판독 전용)은 그 권고의 부활이 아니라 **분할 출하의 첫 단계**다(§7).
-  2. **일정: 9/27(일)까지 커밋 시도.** `AG` 관측이 9/28(월)부터(기준 코드 `a4ba279`). 크기 L → **단계 분할**(§7).
+  2. **일정: 9/27(일)까지 커밋 시도.** `AG` 관측이 9/28(월)부터(기준 코드는 [`AG` 스펙](WORK-2026-08-12-premarket-two-stage-trigger.md) §8-3 의 기준 코드 문장이 소유한다). 크기 L → **단계 분할**(§7).
 - **이 스펙의 입장:** 판정 1 을 거스르지 않는다. **"양방향이되 §4 불변식 안에서"** 다 — 자금 안전장치는 판정과 별개로 박는다.
-- **분할 (§7):** `AU-1` 판독 전용 대조 CLI(✅ `28c5fdc`) → `AU-2` 설정·전략 양방향 → `AU-3` 포지션·국면 양방향(마이그레이션 0020 · KIS 대조) → `AU-5` 코어 편성 소비 표식(마이그레이션 0021) → `AU-4` GUI·브리핑 배선(**아침 경로 변경**). `AU-2` 이후는 **`AG` 관측 종료 뒤**.
+- **분할 (§7):** `AU-1` 판독 전용 대조 CLI(✅ `28c5fdc`) → `AU-2` 설정·전략 양방향(✅ `ab55cd5`) → (`BB`) → `AU-3` 포지션·국면 양방향(마이그레이션 · KIS 대조) → `AU-5` 코어 편성 소비 표식(마이그레이션) → `AU-4` GUI·브리핑 배선(**아침 경로 변경**). `AU-3` 이후는 **`AG` 관측 종료 뒤**.
+- **마이그레이션 번호 (예정 · 커밋 순서가 확정한다):** 규칙은 [`BB` 스펙](WORK-2026-09-25-bb-cross-pc-daemon-guard.md) R1-3 — 번호 = **커밋 시점 리포 최대 번호 + 1**(먼저 커밋하는 쪽이 갖는다 · ⛔ 예약 번호 건너뛰기 금지). 계획 순서대로면 **`BB` 0020 → `AU-3` 0021 → `AU-5` 0022** 이다. 본문의 `schemaVersion >= N` 임계도 그 확정 번호를 따른다. ⚠️ [`AN`](WORK-2026-09-22-an-ao-watchdog-and-banner.md) 도 같은 규칙을 따르므로 `AN` 이 먼저 커밋되면 뒤 번호가 하나씩 밀린다.
 - **토큰 영향:** LLM **+0회/일**(전부 결정론 룰).
 - **KIS 영향:** `AU-1`·`AU-2`·`AU-5` **+0건/일** · `AU-3` 부터 **+2~4건/일**(동기화 1회당 잔고 조회 1회(연속조회 페이지 포함) × 장전·장후 · `paper` 만) → ✅ **제0원칙 승인 (2026-09-25 사용자 · Q1).** `AU-5` 는 오히려 **감소 방향**이다(다른 PC 가 받은 스냅샷이 그 달 `core-monthly` 발동(~35분 · KIS)을 없앤다).
 - **비용 영향:** 새 인프라·의존성 0 · Supabase 호출은 동기화 1회당 GET 수 건 + 기존과 같은 upsert/PATCH(무료 티어 안) · 마이그레이션 2건(`AU-3` 컬럼 2개 · `AU-5` 테이블 1개 · 월 1행).
@@ -140,7 +141,7 @@
 
 ### §3.3 `AU-3` — 포지션·국면 양방향
 
-- **R3-1 스키마 0020.** `positions.doc jsonb null`(로컬 포지션 객체 전체) · `regime.hysteresis_base text null`. ⛔ default·CHECK·NOT NULL 금지(0018 유지 선례 · 기존 행 검사로 스키마가 멈춘다). `positionRow` 는 `schemaVersion >= 20` 일 때만 `doc` 을 싣는다(`CAPITAL_SCHEMA_VERSION` 형 가드). `regimeRow` 도 같다. ⛔ `VITE_APP_MIN_SCHEMA_VERSION` 을 올리지 마라(표시 무관). ⛔ `replica identity full` 금지(positions Realtime 유출 조항).
+- **R3-1 스키마 0021(예정 · 번호는 상단 "마이그레이션 번호" 줄 · 아래 `20` 도 확정 번호를 따른다).** `positions.doc jsonb null`(로컬 포지션 객체 전체) · `regime.hysteresis_base text null`. ⛔ default·CHECK·NOT NULL 금지(0018 유지 선례 · 기존 행 검사로 스키마가 멈춘다). `positionRow` 는 `schemaVersion >= 20` 일 때만 `doc` 을 싣는다(`CAPITAL_SCHEMA_VERSION` 형 가드). `regimeRow` 도 같다. ⛔ `VITE_APP_MIN_SCHEMA_VERSION` 을 올리지 마라(표시 무관). ⛔ `replica identity full` 금지(positions Realtime 유출 조항).
 - **R3-2 원격 포지션 판독.** `doc` 이 null 인 원격 행이 하나라도 있으면(구 빌드 데몬이 push) **포지션 그룹 = `unsyncable`**(무변경 · 알림). ⛔ 행 컬럼으로 문서를 재구성하지 마라(§1 #4 손실).
 - **R3-3 동일성.** 포지션 동일성은 `(ticker, entryDate)` 다. 같은 티커라도 `entryDate` 가 다르면 **다른 포지션**(청산 후 재진입)이고 필드를 섞지 않는다.
 - **R3-4 선택.** 동일성 하나에 로컬·원격 둘 다 있으면 **`holdingDays` 가 큰 쪽의 문서 전체**를 택한다. 같으면 **로컬**. ⛔ `updatedAt`·`updated_at`·`lastPriceAt` 으로 고르지 마라.
@@ -180,7 +181,7 @@
 
 - **왜 필요한가.** 소비 표식은 09:03 에 **아침 브리핑을 돈 PC** 에만 찍힌다(§1 #22). 다른 PC 는 그 달 코어가 이미 편성된 줄 모르고, 자기 스냅샷이 미소비면 **같은 달 코어를 다시 편성**한다(코어 = 자산의 최대 40%). `AU-3` 이 포지션을 맞추면 `coreReservedByHoldings` 가 보유 코어만큼 신규 한도를 깎아 **피해가 줄지만**, 체결되지 않은 코어 주문·보유 청산 뒤 재편성까지는 못 막는다 → 표식 자체를 맞춘다.
 - **스냅샷 본문도 옮기는 이유.** 스냅샷은 시장 사실이라 원칙상 각 PC 가 다시 만들 수 있다. 하지만 ① 생성이 ~35분 · KIS 를 태우고(§1 #21) ② 두 PC 가 **다른 날** 만들면 상위 N 종목이 달라, 한 PC 가 편성한 코어를 다른 PC 의 `apply-plan` 규칙 2 가 *"스냅샷 밖 종목"* 으로 보게 된다(§1 #23 · 월중 리밸런싱·강제 리밸런싱에서 의미가 갈린다). **한 달에 한 벌**로 맞추는 쪽이 싸고 결정론적이다.
-- **R5-1 스키마 0021.** 새 테이블 `factor_snapshot(month_key text primary key, doc jsonb not null, updated_at timestamptz)` · RLS **enable · 정책 0**(웹 표시 대상 아님 → service_role 만 · 웹·GUI 화면에 새 표면 0 이라 "GUI ⊇ 웹" 규약 무관). ⛔ 새 테이블이라 `not null` 은 허용(기존 행 검사 문제 없음) · ⛔ `VITE_APP_MIN_SCHEMA_VERSION` 올리지 마라.
+- **R5-1 스키마 0022(예정 · 번호는 상단 "마이그레이션 번호" 줄).** 새 테이블 `factor_snapshot(month_key text primary key, doc jsonb not null, updated_at timestamptz)` · RLS **enable · 정책 0**(웹 표시 대상 아님 → service_role 만 · 웹·GUI 화면에 새 표면 0 이라 "GUI ⊇ 웹" 규약 무관). ⛔ 새 테이블이라 `not null` 은 허용(기존 행 검사 문제 없음) · ⛔ `VITE_APP_MIN_SCHEMA_VERSION` 올리지 마라.
 - **R5-2 push 주체.** 데몬 미러가 아니라 **동기화 스크립트만** 올린다(스냅샷은 데몬이 쓰지 않는 파일이다 · 장후 `core-monthly` 가 만들고 09:03 `apply-plan` 이 표식을 찍는다 → 장후 동기화가 둘 다 실어 나른다). `doc` = 파일 원문 객체 그대로(무손실).
 - **R5-3 세대 키.** 스냅샷의 세대 = `(monthKey, coreScoring.asOfDate)` 사전식 비교(둘 다 문자열 · 벽시계 아님). 로컬·원격 중 **세대가 큰 문서 전체**를 택한다. 같으면 로컬. 한쪽이 없으면 있는 쪽. `coreScoring.asOfDate` 가 없거나 형식이 `YYYY-MM-DD` 가 아닌 문서는 **`unsyncable`**(묶음 무변경 · 알림).
 - **R5-4 소비 표식 overlay — "같은 달에 한 번이라도 소비됐으면 소비됨" (손절 max 와 같은 안전 필드 overlay 형).** 택한 문서를 `W` 라 할 때:
@@ -249,7 +250,7 @@
 
 ### `G-AU3` (`AU-3`)
 
-ⓐ **손절 max 값 표**(원격 낮음 → 로컬 유지 · 원격 높음 → 원격 값 · null/값 → 값 · 값/null → 값 · null/null → null) · ⓑ **R3-7 표 7행 전부** + 수량 불일치 → 무변경 + 동일 티커 복수 `entryDate` → 무변경 · ⓒ R3-6 가격 가드(진 쪽 값 ≥ `lastPrice` → 무변경 · 택한 문서 자신의 값 ≥ `lastPrice` → 통과) · ⓓ `holdingDays` 동률 → 로컬 · ⓔ `pendingOrder` 한쪽 → 무변경 · ⓕ `doc` null 원격 행 → 포지션 그룹 `unsyncable` · ⓖ KIS 실패 스텁 → 전 대상 무변경(설정 그룹까지 · R0-3) · ⓗ `acquireRolloverLock(` 위치 < 포지션 `writeJSON` 위치 · 새 `.pid` 리터럴 0 · ⓘ `positionRow` 의 `doc` 은 `schemaVersion >= 20` 에서만(19 → 키 부재) · ⓙ `doc` 왕복 deep-equal(§1 #4 손실 필드 전부 포함 픽스처) · ⓚ 0020 에 `default`·`not null`·`check`·`replica identity` **0건** · ⓛ **불변식 1 성질 검사** — 무작위 로컬/원격 쌍 200개(고정 시드)에서 결과 손절 < 로컬 손절 **0건**.
+ⓐ **손절 max 값 표**(원격 낮음 → 로컬 유지 · 원격 높음 → 원격 값 · null/값 → 값 · 값/null → 값 · null/null → null) · ⓑ **R3-7 표 7행 전부** + 수량 불일치 → 무변경 + 동일 티커 복수 `entryDate` → 무변경 · ⓒ R3-6 가격 가드(진 쪽 값 ≥ `lastPrice` → 무변경 · 택한 문서 자신의 값 ≥ `lastPrice` → 통과) · ⓓ `holdingDays` 동률 → 로컬 · ⓔ `pendingOrder` 한쪽 → 무변경 · ⓕ `doc` null 원격 행 → 포지션 그룹 `unsyncable` · ⓖ KIS 실패 스텁 → 전 대상 무변경(설정 그룹까지 · R0-3) · ⓗ `acquireRolloverLock(` 위치 < 포지션 `writeJSON` 위치 · 새 `.pid` 리터럴 0 · ⓘ `positionRow` 의 `doc` 은 `schemaVersion >= 20` 에서만(19 → 키 부재) · ⓙ `doc` 왕복 deep-equal(§1 #4 손실 필드 전부 포함 픽스처) · ⓚ `AU-3` 마이그레이션(번호 예정 · 상단 줄)에 `default`·`not null`·`check`·`replica identity` **0건** · ⓛ **불변식 1 성질 검사** — 무작위 로컬/원격 쌍 200개(고정 시드)에서 결과 손절 < 로컬 손절 **0건**.
 
 ### `G-AU4` (`AU-4`)
 
@@ -257,7 +258,7 @@
 
 ### `G-AU5` (`AU-5`)
 
-ⓐ **세대 선택 값 표** — `(monthKey, asOfDate)` 큰 쪽 · 동률 → 로컬 · 한쪽 부재 → 있는 쪽 · `asOfDate` 형식 위반 → `unsyncable` · ⓑ **소비 overlay 값 표** — (미소비 W · 같은 달 다른 문서 소비 `D`) → `D` · (소비 `D1`·`D2`) → `min` · (다른 달 문서의 소비) → 무시 · (`forcedRebalance` W · 생성일보다 앞선 소비) → `null` · (`forcedRebalance` W · 생성일 이후 소비) → 그 날짜 · ⓒ **성질 검사** — 무작위 쌍 200개(고정 시드)에서 "입력에 같은 달·유효 소비가 있는데 결과가 null" **0건**(강제 리밸런싱 예외 제외) · ⓓ R5-5 같은 세대·다른 내용 → 로컬 문서의 `consumedOnDate` 외 필드 **원문 그대로** · 소비만 overlay · ⓔ 경로 사본 없음 — 동기화 코드에 `'factors'`·`latest.json` 리터럴 **0건**(`factorsLatestPath`·`readFactorSnapshot` import) · ⓕ 0021 에 `enable row level security` 1건 · `create policy` **0건** · ⓖ 데몬 미러(`engine/mirror/index.mjs`)에 `factor_snapshot` **0건**(push 주체는 동기화 스크립트 하나).
+ⓐ **세대 선택 값 표** — `(monthKey, asOfDate)` 큰 쪽 · 동률 → 로컬 · 한쪽 부재 → 있는 쪽 · `asOfDate` 형식 위반 → `unsyncable` · ⓑ **소비 overlay 값 표** — (미소비 W · 같은 달 다른 문서 소비 `D`) → `D` · (소비 `D1`·`D2`) → `min` · (다른 달 문서의 소비) → 무시 · (`forcedRebalance` W · 생성일보다 앞선 소비) → `null` · (`forcedRebalance` W · 생성일 이후 소비) → 그 날짜 · ⓒ **성질 검사** — 무작위 쌍 200개(고정 시드)에서 "입력에 같은 달·유효 소비가 있는데 결과가 null" **0건**(강제 리밸런싱 예외 제외) · ⓓ R5-5 같은 세대·다른 내용 → 로컬 문서의 `consumedOnDate` 외 필드 **원문 그대로** · 소비만 overlay · ⓔ 경로 사본 없음 — 동기화 코드에 `'factors'`·`latest.json` 리터럴 **0건**(`factorsLatestPath`·`readFactorSnapshot` import) · ⓕ `AU-5` 마이그레이션(번호 예정 · 상단 줄)에 `enable row level security` 1건 · `create policy` **0건** · ⓖ 데몬 미러(`engine/mirror/index.mjs`)에 `factor_snapshot` **0건**(push 주체는 동기화 스크립트 하나).
 
 - 기존 게이트 전건 그대로 초록(특히 `G-Z9`·`G-D41b`·`G-D45h`·`G-D65`·`G-F7`·`G-TG*`·`G-AR*`·`G-AS1`).
 
@@ -265,17 +266,17 @@
 
 ## §7. 🚨 분할·착수·커밋 시점
 
-> **`AG` 관측은 2026-09-28(월)부터이고 기준 코드는 `a4ba279` 다.** ⛔ 관측일 사이에 아침 경로(`premarket.mjs`·`gui/main` 타이머·데몬 부팅·미러 드레인)를 바꾸는 커밋을 반쯤 넣는 것이 가장 나쁘다(`AP`·`AV`·`AR`·`AS` 선례).
+> **`AG` 관측은 2026-09-28(월)부터다 — 기준 코드는 [`AG` 스펙](WORK-2026-08-12-premarket-two-stage-trigger.md) §8-3 의 기준 코드 문장이 소유한다(⛔ 여기 사본을 두지 마라 · 사본이 계속 낡았다).** ⛔ 관측일 사이에 아침 경로(`premarket.mjs`·`gui/main` 타이머·데몬 부팅·미러 드레인)를 바꾸는 커밋을 반쯤 넣는 것이 가장 나쁘다(`AP`·`AV`·`AR`·`AS` 선례).
 
 | 단계 | 범위 | 크기 | 아침 경로 | 커밋 시점 |
 |---|---|---|---|---|
 | **`AU-1`** | 새 파일 `engine/sync/decide.mjs`(순수 · `canonicalHash`·`decide3`·투영 비교) + `scripts/sync-state.mjs`(`--check` 만) + `G-AU1` + `docs/COMMANDS.md` 1줄 | S | **무접촉** — `premarket.mjs`·`gui/`·`engine/daemon.mjs`·`engine/mirror/*` **수정 0**(`map.mjs`·`rest.mjs` 는 import 만) | ✅ **`28c5fdc`** |
-| **`AU-2`** | §3.2 전부 · `map.mjs::settingsRow` exposure · `index.mjs` `pushSettings` export + R2-7 부팅 게이트 · `sync-base.json` · `--adopt` · R2-9 첫 대면 보고 · 텔레그램 · `G-AU2` | M | **데몬 부팅·드레인 변경** | `AG` 관측 종료 뒤 |
-| **`AU-3`** | §3.3 전부 · 마이그레이션 0020 · `positionRow`/`regimeRow` · KIS 잔고 중재 · 재배치 락 · `G-AU3` | L | **데몬 드레인 변경** | `AU-2` 커밋·실물 확인 뒤 · Q1 승인 ✅(2026-09-25) |
-| **`AU-5`** | §3.5 전부 · 마이그레이션 0021(`factor_snapshot`) · 소비 overlay · `G-AU5` | S~M | 무접촉(동기화 스크립트만 · 데몬·`premarket` 수정 0) | `AU-3` 뒤 · 별도 커밋 |
+| **`AU-2`** | §3.2 전부 · `map.mjs::settingsRow` exposure · `index.mjs` `pushSettings` export + R2-7 부팅 게이트 · `sync-base.json` · `--adopt` · R2-9 첫 대면 보고 · 텔레그램 · `G-AU2` | M | **데몬 부팅·드레인 변경** | ✅ **`ab55cd5`**(사용자 판정으로 관측 전 커밋 · 첫 동기화 2026-09-25 완료) |
+| **`AU-3`** | §3.3 전부 · 마이그레이션 0021(예정) · `positionRow`/`regimeRow` · KIS 잔고 중재 · 재배치 락 · `G-AU3` | L | **데몬 드레인 변경** | `AG` 관측 종료 · `BB` 커밋 뒤 · Q1 승인 ✅(2026-09-25) |
+| **`AU-5`** | §3.5 전부 · 마이그레이션 0022(예정 · `factor_snapshot`) · 소비 overlay · `G-AU5` | S~M | 무접촉(동기화 스크립트만 · 데몬·`premarket` 수정 0) | `AU-3` 뒤 · 별도 커밋 |
 | **`AU-4`** | §3.4 전부 · `G-AU4` | M | **변경(08:30 1단계 첫 스텝)** | `AU-5` 뒤 · 관측 중이 아닐 때 |
 
-- `AU-1` 은 **런타임 경로 파일이 0개**라 `AG` 스펙 §8-3 `:883` 의 기준 코드 문장을 고칠 필요가 없다(`git-release-manager` 가 diff 파일 목록으로 확인 — `premarket.mjs`·`gui/`·`engine/daemon.mjs`·`engine/mirror/` 가 하나라도 있으면 **커밋 중단**).
+- `AU-1` 은 **런타임 경로 파일이 0개**라 `AG` 스펙 §8-3 의 기준 코드 문장을 고칠 필요가 없었다(`git-release-manager` 가 diff 파일 목록으로 확인 — `premarket.mjs`·`gui/`·`engine/daemon.mjs`·`engine/mirror/` 가 하나라도 있으면 **커밋 중단**).
 - `AU-1` 만으로 얻는 것: 두 PC 에서 CLI 를 돌려 **어긋남(특히 티커별 손절선)을 눈으로 확인**할 수 있다. 쓰기는 0 이다 — 판정 1 의 최종 형태는 `AU-3`·`AU-4` 에서 완성된다.
 - **`AU-2` 배포 첫날 절차(루트마다 · 개발 리포와 설치본 각각):** ⓪ **선행 조건: 설치본을 `AU-2` 빌드로 재설치한 뒤에 시작한다** — 옛 설치본 데몬은 R2-7 게이트 없이 부팅마다 push 하므로, 리포에서 먼저 채택하면 옛 설치본이 그 위에 출하·옛 값을 덮고 리포의 다음 동기화가 그것을 `pull` 한다(R2-7 시나리오 그대로) ① 데몬 기동 **전에** `sync-state.mjs --sync` 1회(⛔ 인자 없는 실행은 exit 1) ② `agree` 면 기준 생성으로 끝 ③ `conflict`(첫 대면)면 **R2-9 보고를 사용자에게 그대로 보여 주고 채택 방향을 묻는다** — 개발 리포는 이미 불일치가 실측됐다(R2-9 ⚠️) ④ 사용자가 답한 방향으로 `--sync --adopt local|remote` 1회 ⑤ 두 번째 루트는 ①부터 반복(첫 루트가 원격을 바꿨으면 그 루트에는 새 원격이 보인다). ⛔ 에이전트가 방향을 추정해 `--adopt` 를 치지 마라. 절차를 건너뛰면 R2-7 이 그날 settings·strategies push 를 건너뛴다(웹 운용 원칙 카드만 옛 값 · 매매 무관).
 

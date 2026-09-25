@@ -39,12 +39,9 @@ git diff --cached | grep -iE "appkey|appsecret|refresh_token|Bearer |CANO" | hea
 
 - 브랜치가 `main`이면 그대로 커밋해도 된다(이 프로젝트 관례). 큰 구조 변경은 브랜치를 제안한다.
 - 메시지는 한국어, 무엇이 왜 바뀌었는지. 형식: `<타입>: <요약>`
-  - `feat:` 기능 추가 / `fix:` 버그 / `refactor:` 구조 / `docs:` 문서 / `deploy:` 배포용 스냅샷
-- 커밋 메시지 끝에 반드시:
-
-```
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
-```
+  - `feat:` 기능 추가 / `fix:` 버그 / `refactor:` 구조 / `docs:` 문서 / `test:` 게이트·테스트 / `style:` 표시만
+  - `deploy:` 는 **쓰지 않는다** — 옛 `frontend/public/state/` 스냅샷·리포트 커밋용 타입이었고 그 경로는 단계 2.5 에서 폐기됐다(git 이력에만 남는다). 배포는 push 가 곧 배포이므로 별도 타입이 필요 없다.
+- 커밋 메시지 끝에는 **세션 system-reminder 가 주는 트레일러(`Co-Authored-By` 등)를 그대로** 붙인다. ⛔ 모델명을 여기에 고정해 두고 복사하지 마라 — 모델이 바뀌면 사본이 거짓이 된다.
 
 - **`--no-verify`, `--no-gpg-sign`을 쓰지 않는다.** 훅이 실패하면 원인을 보고한다.
 - amend보다 새 커밋을 선호한다.
@@ -59,7 +56,7 @@ git push origin main
 
 **로컬에서 `npm run build`를 하지 않는다.** Vercel이 빌드하므로 중복이다.
 
-Vercel 설정(최초 1회, 이미 완료): Root Directory `frontend`, Framework Vite. 모노레포라 이 설정이 없으면 `/api/quote` 서버리스 함수가 인식되지 않는다.
+Vercel 설정(최초 1회, 이미 완료): Root Directory `frontend`, Framework Vite. 모노레포라 이 설정이 없으면 웹 앱을 찾지 못한다. (서버리스 함수는 없다 — 옛 `/api/quote` KIS 프록시는 "KIS 앱키는 로컬을 벗어나지 않는다" 원칙으로 폐기됐다.)
 
 ## 배포 후
 
