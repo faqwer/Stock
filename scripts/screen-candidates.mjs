@@ -33,7 +33,7 @@ import { acquire } from '../engine/kis/limiter.mjs'
 import { getCandles } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
-import { fetchSeries, PERIOD_PLAN } from './fetch-candles.mjs'
+import { fetchSeries, PERIOD_PLAN, todayKstDate } from './fetch-candles.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import {
   atr,
@@ -164,8 +164,10 @@ const isUsablePrice = (v) => isFiniteNum(v) && v > 0
  *
  * ★ **입력은 오름차순이다** — `fetchSeries` 가 이미 그렇게 준다(라인 191-194). 지표 함수들도
  *   오름차순을 계약으로 갖는다(engine/indicators.mjs 파일 상단 규약).
- * ★ **당일 봉 제외**는 소비자 책임 — 이 함수는 받은 배열을 그대로 소비한다. 08:30 호출이면
- *   가장 최근 봉이 t-1(어제 종가) 이라 자연 정합.
+ * ★ **당일 봉 제외**는 소비자 책임 — 이 함수는 받은 배열을 그대로 소비한다. `enrich` 가 KIS
+ *   요청 범위로 KST 실행일 봉을 받지 않는다(`BD`). 08:30 의 마지막 봉은 오늘 날짜의 **자리표시 봉**
+ *   (H=L=C · 동시호가 거래량)이고 장중이면 **부분 봉**이라, 받으면 `prev*`·`sma*` 등이 그 봉을
+ *   t-1 로 먹는다.
  * ★ **봉 수 미달은 `null`** (G-D11) — `bars` 로 일괄 게이트를 걸지 않는다. RSI2(4봉)까지도
  *   같이 죽이면 §5.3 마지막 경고를 밟는다.
  *
@@ -270,7 +272,7 @@ function computeIndicators(candles, asOf) {
  *   → **얇은 헬퍼로 간다** — fetchSeries 의 창 계산·중복 흡수 규약은 그대로 재사용하되
  *   각 창 호출을 try/catch 로 감싸는 병렬 구현 하나. 60줄이 안 된다.
  */
-async function fetchCandlesResilient(ticker, fetchFn) {
+async function fetchCandlesResilient(ticker, fetchFn, today = todayKstDate()) {
   // fetchSeries 는 인자로 `fetchFn` 을 받아 그대로 호출한다 — 우리가 `fetchFn` 을 try/catch
   // 로 감싸면 fetchSeries 는 실패를 "빈 배열" 로 본다.
   //  ★ 빈 배열 = "이 구간에 봉이 없다" 로 처리돼 loop break (fetch-candles.mjs:180 규약).
@@ -283,14 +285,22 @@ async function fetchCandlesResilient(ticker, fetchFn) {
       return []
     }
   }
-  return fetchSeries(ticker, 'D', wrapped, { plan: PERIOD_PLAN.D })
+  // ★ 요청 범위의 끝을 **KST 실행일의 달력 전일**로 둔다(`BD`) — 실행일 봉(08:30 자리표시 봉 ·
+  //   장중 부분 봉)을 애초에 받지 않는다. KIS 는 `to` 이하의 존재하는 봉만 주므로 월요일이면
+  //   금요일, 연휴 뒤면 마지막 개장일까지 온다(거래일 달력 불필요). `fetchSeries` 는 여전히
+  //   `want` 개를 채우므로 완성봉 251개 · 호출 수 불변.
+  //   ⛔ `today:` 인자를 지우지 마라 · 받은 뒤 날짜로 거르는 방식으로 바꾸지 마라 — 이미
+  //   `want` 로 잘린 배열에서 빼면 250봉 → `ret250` null → 추세추종 6전략 영구 0건(게이트는 초록).
+  //   ⛔ `today` 를 `new Date()` 로컬 날짜로 만들지 마라 — 실행 머신 TZ 에 따라 하루 밀린다.
+  const prevDay = new Date(today.getTime() - 86_400_000)
+  return fetchSeries(ticker, 'D', wrapped, { plan: PERIOD_PLAN.D, today: prevDay })
 }
 
-async function enrich(candidate, { fetchFn = getCandles } = {}) {
+async function enrich(candidate, { fetchFn = getCandles, today = todayKstDate() } = {}) {
   // ★ **최소 봉 요건은 filterByRegime 이 정한다** — 여기서는 지표만 계산한다.
   //   기존 규약 유지: 20봉 미만이면 priceVsMA20Pct 가 null 이 되어 아래 filter 가 걸러 낸다.
-  //   `fetchFn` 인자는 테스트 주입구 — 게이트가 mock 카운터를 세운다(G-D9·G-D10).
-  const candles = await fetchCandlesResilient(candidate.ticker, fetchFn)
+  //   `fetchFn`·`today` 인자는 테스트 주입구 — 게이트가 mock 카운터를 세운다(G-D9·G-D10·G-BD1).
+  const candles = await fetchCandlesResilient(candidate.ticker, fetchFn, today)
   const closes = candles.map((c) => c.close).filter((v) => v != null)
   if (closes.length === 0) return null
   const asOf = candles.length ? candles[candles.length - 1].date : null

@@ -8256,6 +8256,139 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
   // <<< G-D62 BODY END
 })
 
+// ---------------------------------------------------------------------------
+// 후보 BD — 장전 1단계가 KST 실행일 봉(08:30 자리표시 봉 · 장중 부분 봉)을 받지 않는다
+//
+// ⚠️ `gbd1` 은 **자기완결 함수**다 — `G-BD2` 가 `toString()` 으로 자식 프로세스에 그대로 옮겨
+//    역주입 사본에 돌린다. 바깥 식별자를 참조하지 마라(자식에서 ReferenceError = 거짓 빨강).
+// ---------------------------------------------------------------------------
+
+async function gbd1(mod, src, { assert, D_WANT, strategyRules }, part = 'all') {
+  const DAY = 86_400_000
+  const T = Date.UTC(2026, 8, 28) // 주입 today — 실행 시각과 무관하게 결정적이다
+  const ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '')
+  const msOf = (s) => Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)))
+  const closeAt = (ms) => 1000 + (ms - Date.UTC(2025, 0, 1)) / DAY
+  // 완성봉 — 종가가 고가 쪽(CLV +0.5 · 매집) · 레인지 4 · 거래량 정상. G-D62 `gBar` 와 같은 모양.
+  const bar = (ms) => {
+    const c = closeAt(ms)
+    return { date: ymdOf(ms), open: c, high: c + 1, low: c - 3, close: c, volume: 100000 }
+  }
+  // KIS 흉내 — `to` 를 존중하고 한 창 100건 상한. `to >= 오늘` 이면 오늘 날짜 **자리표시 봉**
+  // (O=H=L=C=전일종가 · 동시호가 거래량 1087 · 2026-09-28 036540 실측 형태)을 끝에 붙인다.
+  const fetchFn = async (_ticker, { from, to }) => {
+    const out = []
+    const hi = Math.min(msOf(to), T - DAY)
+    for (let ms = msOf(from); ms <= hi; ms += DAY) out.push(bar(ms))
+    if (msOf(to) >= T) {
+      const p = closeAt(T - DAY)
+      out.push({ date: ymdOf(T), open: p, high: p, low: p, close: p, volume: 1087 })
+    }
+    return out.slice(-100)
+  }
+
+  if (part === 'a' || part === 'all') {
+    // 함수 경계는 **진짜 줄바꿈**으로 자른다 · CRLF 체크아웃도 같은 경계가 되게 LF 로 접는다.
+    const s = src.replace(/\r\n/g, '\n')
+    const i = s.indexOf('async function fetchCandlesResilient(')
+    const j = s.indexOf('\n}\n', i)
+    assert.ok(i >= 0 && j > i, 'fetchCandlesResilient 본문 경계를 찾지 못했다')
+    const body = s.slice(i, j).replace(/\/\/.*$/gm, '')
+    assert.match(body, /fetchSeries\([^)]*\{[^}]*\btoday\s*:/, 'fetchSeries 옵션에 today(요청 범위 끝)가 없다 (BD)')
+    assert.doesNotMatch(body, /\.filter\(/, '받은 뒤 거르지 마라 — 251→250봉 → ret250 null (BD 규칙 4)')
+  }
+
+  const r = await mod.enrich({ ticker: '036540', price: 12000, tradeValueRaw: 1000 }, { fetchFn, today: new Date(T) })
+  const ind = r.indicators
+
+  if (part === 'b' || part === 'all') {
+    const expected = Array.from({ length: D_WANT }, (_, k) => bar(T - (D_WANT - k) * DAY))
+    const last = expected[expected.length - 1].date
+    assert.ok(ind.asOf < ymdOf(T), `asOf(${ind.asOf}) 가 실행일(${ymdOf(T)}) 보다 앞이어야 한다`)
+    assert.equal(ind.asOf, last, '마지막 봉은 마지막 완성봉이어야 한다')
+    assert.equal(ind.bars, D_WANT, `완성봉 ${D_WANT}개여야 한다 (실측 ${ind.bars})`)
+    assert.notEqual(ind.ret250, null, 'ret250 이 null — 추세추종 6전략 영구 0건')
+    assert.notEqual(ind.prevHigh, ind.prevLow, 'prevHigh === prevLow — 자리표시 봉을 t-1 로 먹었다')
+    assert.equal(ind.adWindowFlat, false, 'Chaikin 창에 H=L 봉이 들었다')
+    // 성질 단언 — 필드별 대리 지표가 아니라 "완성봉만으로 계산한 것과 같다".
+    assert.deepStrictEqual(ind, mod.computeIndicators(expected, last))
+  }
+
+  if (part === 'c' || part === 'all') {
+    for (const key of ['volatility-breakout-lw', 'chaikin-ad-line']) {
+      const ok = strategyRules[key].matchesCandidate({ ticker: '036540', name: 'G-BD1', indicators: ind })
+      assert.equal(ok, true, `${key} 가 완성봉 기준에서 통과해야 한다`)
+    }
+  }
+}
+
+console.log('\n후보 BD — 장전 1단계 실행일 봉 제외 (G-BD1·G-BD2)')
+
+await check('G-BD1 fetchCandlesResilient 가 KST 실행일 봉을 요청하지 않는다 (ⓐ 소스 · ⓑ 값 · ⓒ 전략)', () =>
+  gbd1(SCREEN, readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8'), {
+    assert,
+    D_WANT,
+    strategyRules,
+  }),
+)
+
+await check('G-BD2 역주입 — today 삭제 · 받은 뒤 filter 사본은 G-BD1 이 빨강 (exit code 로만)', () => {
+  const orig = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const repoUrl = pathToFileURL(REPO_ROOT_PATH).href.replace(/\/$/, '')
+  const dir = mkdtempSync(join(tmpdir(), 'gbd2-'))
+  const needle = "return fetchSeries(ticker, 'D', wrapped, { plan: PERIOD_PLAN.D, today: prevDay })"
+  const mutants = {
+    control: orig,
+    noToday: orig.replace(needle, "return fetchSeries(ticker, 'D', wrapped, { plan: PERIOD_PLAN.D })"),
+    filter: orig.replace(
+      needle,
+      "return (await fetchSeries(ticker, 'D', wrapped, { plan: PERIOD_PLAN.D })).filter((c) => c.date < today.toISOString().slice(0, 10).replace(/-/g, ''))",
+    ),
+  }
+  // no-op 가드 — 치환이 빗나가면 사본이 원본과 같아 "빨강 기대" 가 거짓 근거로 초록이 된다.
+  assert.ok(orig.includes(needle), `역주입 대상 문장이 원본에 없다: ${needle}`)
+  assert.notEqual(mutants.noToday, orig)
+  assert.notEqual(mutants.filter, orig)
+  const run = (name, part) => {
+    const copy = join(dir, `${name}.mjs`)
+    writeFileSync(
+      copy,
+      mutants[name].replace(/from '\.\.\//g, `from '${repoUrl}/`).replace(/from '\.\//g, `from '${repoUrl}/scripts/`),
+    )
+    const runner = join(dir, `run-${name}.mjs`)
+    writeFileSync(
+      runner,
+      `import assert from 'node:assert/strict'\n` +
+        `import { readFileSync } from 'node:fs'\n` +
+        `import * as mod from ${JSON.stringify(pathToFileURL(copy).href)}\n` +
+        `import { PERIOD_PLAN } from ${JSON.stringify(`${repoUrl}/scripts/fetch-candles.mjs`)}\n` +
+        `import { strategyRules } from ${JSON.stringify(`${repoUrl}/engine/strategyRules.mjs`)}\n` +
+        `const gbd1 = ${gbd1.toString()}\n` +
+        `await gbd1(mod, readFileSync(${JSON.stringify(copy)}, 'utf8'), { assert, D_WANT: PERIOD_PLAN.D.want, strategyRules }, ${JSON.stringify(part)})\n`,
+    )
+    const r = spawnSync(process.execPath, [runner], {
+      env: { ...process.env, STOCK_ROOT: dir },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }
+  }
+  try {
+    const c = run('control', 'all')
+    assert.equal(c.status, 0, `대조군(원본 사본)이 초록이어야 한다 — 러너가 망가졌다:\n${c.out}`)
+    for (const part of ['a', 'b', 'c']) {
+      const r = run('noToday', part)
+      assert.notEqual(r.status, 0, `today 삭제 사본에서 G-BD1 ${part} 가 초록이다 — 게이트가 죽었다`)
+    }
+    for (const part of ['a', 'b']) {
+      const r = run('filter', part)
+      assert.notEqual(r.status, 0, `받은 뒤 filter 사본에서 G-BD1 ${part} 가 초록이다 — 게이트가 죽었다`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 console.log('\n스펙 ⑤ S3 — 차이킨 A/D 전략 (G-D51~G-D53)')
 
 /** 매집(종가가 고가 근처) 또는 분산(종가가 저가 근처) 캔들 n개. 오름차순. */
