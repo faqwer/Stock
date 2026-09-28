@@ -12095,12 +12095,16 @@ const agQuoteSegments = (code) => {
  * KIS 스텁. **주입 검증이 실제 KIS 를 부르면 안 된다** — 08:30 구간은 하루 30분뿐이라
  * 재현할 수 없고, 게이트는 휴장일에도 같은 답을 내야 한다. `KIS_BASE_URL` 하나로 전 경로가 갈린다.
  * ★ 자식은 **비동기로** 띄운다 — `spawnSync` 는 이벤트 루프를 막아 이 서버가 응답하지 못한다.
+ * BE-2 — `outputOf(ticker, n)` 의 `n` 은 **그 종목의 n번째 시세 요청**(1부터)이고, 반환이
+ *   `{ __httpStatus }` 면 그 상태로 응답한다(일시 오류 모사). `quoteHits` 가 종목별 요청 수다 —
+ *   재시도 단언은 출력이 아니라 **서버가 실제로 받은 요청 수**로 잰다(스텁 거짓 초록 방지).
  */
 const agStubKis = async (outputOf) => {
+  const quoteHits = new Map()
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
-    const json = (body) => {
-      res.writeHead(200, { 'content-type': 'application/json' })
+    const json = (body, status = 200) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
       res.end(JSON.stringify(body))
     }
     if (url.pathname === '/oauth2/tokenP') return json({ access_token: 'gate-stub', expires_in: 86_400 })
@@ -12108,7 +12112,11 @@ const agStubKis = async (outputOf) => {
       return json({ rt_cd: '0', output: { ord_psbl_cash: '100000000' } })
     }
     if (url.pathname.endsWith('/quotations/inquire-price')) {
-      const o = outputOf(url.searchParams.get('fid_input_iscd'))
+      const t = url.searchParams.get('fid_input_iscd')
+      const n = (quoteHits.get(t) ?? 0) + 1
+      quoteHits.set(t, n)
+      const o = outputOf(t, n)
+      if (o?.__httpStatus) return json({}, o.__httpStatus)
       return o ? json({ rt_cd: '0', output: o }) : json({ rt_cd: '1', msg1: '스텁 미등록 종목' })
     }
     res.writeHead(404)
@@ -12117,6 +12125,7 @@ const agStubKis = async (outputOf) => {
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   return {
     url: `http://127.0.0.1:${server.address().port}`,
+    quoteHits,
     close: () => new Promise((r) => server.close(r)),
   }
 }
@@ -12125,6 +12134,12 @@ const agStubKis = async (outputOf) => {
 const agStubEnv = (root, baseUrl) => ({
   ...process.env,
   STOCK_ROOT: root,
+  // 토큰 캐시(`auth.mjs` 의 `join(tmpdir(), …)`)를 임시 루트 안으로 격리한다 — 안 하면 스텁 실행이
+  // **실제** `kis-token-cache.json` 에 스텁 항목을 read-modify-write 로 써서, 데몬의 토큰 재발급과
+  // 겹치면 실 항목이 유실될 수 있다(BE-2 리뷰 권고 · G-BE2 와 같은 규약). 루트는 호출부가 지운다.
+  TEMP: root,
+  TMP: root,
+  TMPDIR: root,
   KIS_BASE_URL: baseUrl,
   KIS_APP_KEY: 'gate-stub',
   KIS_APP_SECRET: 'gate-stub',
@@ -12363,75 +12378,76 @@ await check('G-AG11 주입 — 08:30 시세는 코어·새틀라이트 두 경�
   }
 })
 
-await check('G-AG12 주입 — apply-plan 은 draft 전체를 거부하고 파일을 만들지 않는다 (시가>0 은 통과)', async () => {
-  const draft = {
-    asOfDate: agToday,
-    regime: 'SIDEWAYS',
-    cashKRW: 100_000_000,
-    capitalPlan: {
-      baseEquityKRW: 100_000_000,
-      corePct: 40,
-      satellitePct: 60,
-      coreBudgetKRW: 40_000_000,
-      satelliteBudgetKRW: 60_000_000,
-      regimeMultiplier: 1.0,
-      coreExposureCapKRW: 40_000_000,
-      regimeSatelliteCapKRW: 60_000_000,
-      regimeMaxPositions: 3,
-      regimeExposurePct: 100,
-      unsetFallback: false,
-      coreReservedByHoldings: 0,
-      coreNewEntryCapKRW: 40_000_000,
-      coreCycleSkipped: false,
-    },
-    warnings: [],
-    candidates: [
-      {
-        ticker: '005930',
-        name: '삼성전자',
-        market: 'KOSPI',
-        capitalBucket: 'satellite',
-        strategyKey: 'rsi2-pullback',
-        budgetKRW: 10_000_000,
-        conviction: 'MEDIUM',
-        riskReward: 2.0,
-        entry: {
-          mode: 'LIMIT_ON_DIP',
-          minPrice: 64_400,
-          maxPrice: 70_700,
-          splits: [{ price: 68_600, pctOfBudget: 100 }],
-        },
-        stopLoss: { price: 63_000, pct: -8 },
-        takeProfit: [{ price: 80_500, pct: 15, sellPctOfPosition: 100 }],
+/** G-AG12·G-BE4 공용 초안 — **새틀라이트만**(코어 없음 → `cache/factors` `consumedOnDate` 무접촉). */
+const agApplyDraft = {
+  asOfDate: agToday,
+  regime: 'SIDEWAYS',
+  cashKRW: 100_000_000,
+  capitalPlan: {
+    baseEquityKRW: 100_000_000,
+    corePct: 40,
+    satellitePct: 60,
+    coreBudgetKRW: 40_000_000,
+    satelliteBudgetKRW: 60_000_000,
+    regimeMultiplier: 1.0,
+    coreExposureCapKRW: 40_000_000,
+    regimeSatelliteCapKRW: 60_000_000,
+    regimeMaxPositions: 3,
+    regimeExposurePct: 100,
+    unsetFallback: false,
+    coreReservedByHoldings: 0,
+    coreNewEntryCapKRW: 40_000_000,
+    coreCycleSkipped: false,
+  },
+  warnings: [],
+  candidates: [
+    {
+      ticker: '005930',
+      name: '삼성전자',
+      market: 'KOSPI',
+      capitalBucket: 'satellite',
+      strategyKey: 'rsi2-pullback',
+      budgetKRW: 10_000_000,
+      conviction: 'MEDIUM',
+      riskReward: 2.0,
+      entry: {
+        mode: 'LIMIT_ON_DIP',
+        minPrice: 64_400,
+        maxPrice: 70_700,
+        splits: [{ price: 68_600, pctOfBudget: 100 }],
       },
-    ],
-  }
+      stopLoss: { price: 63_000, pct: -8 },
+      takeProfit: [{ price: 80_500, pct: 15, sellPctOfPosition: 100 }],
+    },
+  ],
+}
 
-  // ★ STOCK_ROOT 를 임시 디렉터리로 돌린다 — 통과 케이스가 **실제** state/plan-<오늘>.json 을
-  //   저장하고, 코어가 담긴 계획이면 cache/factors 의 consumedOnDate 까지 찍는다.
-  const runApply = async (outputOf) => {
-    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-ag-t2-apply-')))
-    const stub = await agStubKis(outputOf)
-    const draftPath = join(root, 'draft.json')
-    writeFileSync(draftPath, JSON.stringify(draft))
-    try {
-      const r = await agRun([AG_APPLY, draftPath, '--no-cash-check'], agStubEnv(root, stub.url))
-      return { ...r, saved: existsSync(join(root, 'state', `plan-${agToday}.json`)) }
-    } finally {
-      await stub.close()
-      rmSync(root, { recursive: true, force: true })
-    }
+// ★ STOCK_ROOT 를 임시 디렉터리로 돌린다 — 통과 케이스가 **실제** state/plan-<오늘>.json 을
+//   저장하고, 코어가 담긴 계획이면 cache/factors 의 consumedOnDate 까지 찍는다.
+const agRunApply = async (outputOf) => {
+  const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-ag-t2-apply-')))
+  const stub = await agStubKis(outputOf)
+  const draftPath = join(root, 'draft.json')
+  writeFileSync(draftPath, JSON.stringify(agApplyDraft))
+  try {
+    const r = await agRun([AG_APPLY, draftPath, '--no-cash-check'], agStubEnv(root, stub.url))
+    return { ...r, saved: existsSync(join(root, 'state', `plan-${agToday}.json`)), quoteHits: stub.quoteHits }
+  } finally {
+    await stub.close()
+    rmSync(root, { recursive: true, force: true })
   }
+}
 
+await check('G-AG12 주입 — apply-plan 은 draft 전체를 거부하고 파일을 만들지 않는다 (시가>0 은 통과)', async () => {
   // ⓐ 죽은 시세 → errors 에 사유가 실리고 **파일 미생성**
-  const dead = await runApply((t) => (t === '005930' ? agDeadQuote(68_600) : null))
+  const dead = await agRunApply((t) => (t === '005930' ? agDeadQuote(68_600) : null))
   assert.match(dead.out, /시가 미형성/, `거부 사유가 없다: ${dead.out.slice(-1500)}`)
   assert.equal(dead.code, 1, `exit 1 이어야 한다 (실측 ${dead.code}): ${dead.out.slice(-1500)}`)
   assert.equal(dead.saved, false, 'plan 파일이 저장됐다 — 어제 종가로 만든 손절선을 데몬이 읽는다')
 
   // ⓑ 대조군: 시가가 형성된 같은 시세는 **이 가드를 지난다**(뒤의 상태 게이트에서 걸린다).
   //    가드가 true 상수면 ⓐ 가, 전 시세를 거부하면 ⓑ 가 깨진다 — 두 방향을 함께 잠근다.
-  const live = await runApply((t) =>
+  const live = await agRunApply((t) =>
     t === '005930'
       ? { ...agDeadQuote(68_600), stck_oprc: '68600', acml_vol: '0', mang_issu_cls_code: 'Y' }
       : null,
@@ -16260,6 +16276,53 @@ console.log('\n2단계 시세 조회 일시 오류 1회 재시도 (BE)')
     assert.ok(body.includes('?.transient !== true'), '헬퍼 판정이 transient 엄격 비교가 아니다')
     const daemon = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
     assert.ok(!/transient|getPriceRetryOnce/.test(daemon), 'daemon.mjs 에 재시도·transient 사본이 생겼다')
+  })
+
+  // BE-2 — apply-plan 가격 검증. 실행 규약은 G-AG12 그대로(agRunApply: 임시 STOCK_ROOT · 스텁 KIS ·
+  //   --no-cash-check · 새틀라이트만). 통과 판정 = 관리종목 시세로 "가드 뒤 상태 게이트 도달".
+  //   ★ 요청 수는 **스텁 서버가 받은 수**로 잰다 — 출력만 보면 스텁이 503 을 무시해도 초록이다.
+  const beLive = { ...agDeadQuote(68_600), stck_oprc: '68600', acml_vol: '0', mang_issu_cls_code: 'Y' }
+  await check('G-BE4 apply-plan 주입 — 503 1회는 재시도로 통과 · 2회는 거부 · 영구 오류는 재시도 0', async () => {
+    // ⓐ 1번째 503 → 2번째 정상
+    const a = await agRunApply((t, n) => (t !== '005930' ? null : n === 1 ? { __httpStatus: 503 } : beLive))
+    assert.equal(a.quoteHits.get('005930'), 2, `ⓐ 시세 요청이 2회가 아니다 (${a.quoteHits.get('005930')}): ${a.out.slice(-1500)}`)
+    assert.doesNotMatch(a.out, /시세 조회 실패/, `ⓐ 일시 오류 1회로 거부됐다: ${a.out.slice(-1500)}`)
+    assert.match(a.out, /관리종목/, `ⓐ 재시도 응답으로 상태 게이트에 도달하지 못했다: ${a.out.slice(-1500)}`)
+    // ⓑ 2번 모두 503 → 계획 전체 거부 · 3번째 요청 없음
+    const b = await agRunApply((t) => (t === '005930' ? { __httpStatus: 503 } : null))
+    assert.equal(b.code, 1, `ⓑ exit 1 이 아니다 (실측 ${b.code}): ${b.out.slice(-1500)}`)
+    assert.match(b.out, /시세 조회 실패: 재시도 후/, `ⓑ 거부 사유가 없다: ${b.out.slice(-1500)}`)
+    assert.equal(b.quoteHits.get('005930'), 2, `ⓑ 시세 요청이 2회가 아니다 (${b.quoteHits.get('005930')})`)
+    assert.equal(b.saved, false, 'ⓑ plan 파일이 저장됐다')
+    // ⓒ rt_cd '1'(스텁 미등록 = 영구) → 재시도 0
+    const c = await agRunApply(() => null)
+    assert.equal(c.code, 1, `ⓒ exit 1 이 아니다 (실측 ${c.code}): ${c.out.slice(-1500)}`)
+    assert.match(c.out, /시세 조회 실패/, `ⓒ 거부 사유가 없다: ${c.out.slice(-1500)}`)
+    assert.doesNotMatch(c.out, /재시도 후/, 'ⓒ 영구 오류를 재시도했다')
+    assert.equal(c.quoteHits.get('005930'), 1, `ⓒ 시세 요청이 1회가 아니다 (${c.quoteHits.get('005930')})`)
+  })
+
+  check('G-BE5 배선 — apply-plan 호출부 1곳이 build-plan 헬퍼 경유 · 헬퍼 정의는 리포 1벌', () => {
+    // ⓐ agApplyCode 는 주석 제거본이다(AG T2 에서 읽었다)
+    assert.equal((agApplyCode.match(/await getPrice\(/g) ?? []).length, 0, 'apply-plan 에 getPrice 직접 호출이 남았다')
+    assert.equal((agApplyCode.match(/getPriceRetryOnce\(/g) ?? []).length, 1, 'apply-plan 의 헬퍼 호출이 1건이 아니다')
+    assert.match(
+      agApplyCode,
+      /import \{[^}]*\bgetPriceRetryOnce\b[^}]*\} from '\.\/build-plan\.mjs'/,
+      'apply-plan 이 헬퍼를 build-plan 에서 import 하지 않는다',
+    )
+    // ⓑ 정의 1벌 — 게이트 자신(test-gate.mjs)은 문자열로 정의를 인용하므로 뺀다.
+    const defs = []
+    for (const dir of ['scripts', 'engine']) {
+      for (const f of readdirSync(join(REPO_ROOT_PATH, dir), { recursive: true })) {
+        if (!String(f).endsWith('.mjs') || String(f).endsWith('test-gate.mjs')) continue
+        const code = agStripComments(readFileSync(join(REPO_ROOT_PATH, dir, String(f)), 'utf8'))
+        const n = (code.match(/\bfunction\s+getPriceRetryOnce\b|\bgetPriceRetryOnce\s*=[^=]/g) ?? []).length
+        for (let k = 0; k < n; k++) defs.push(join(dir, String(f)))
+      }
+    }
+    assert.deepEqual(defs, [join('scripts', 'build-plan.mjs')], `헬퍼 정의가 1벌이 아니다: ${defs.join(', ')}`)
+    // ⓒ 데몬 0건은 G-BE3 가 잰다(중복 단언 없음).
   })
 }
 

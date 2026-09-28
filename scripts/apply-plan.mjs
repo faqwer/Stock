@@ -22,13 +22,13 @@ import { readFileSync } from 'node:fs'
 
 import { CORE_REFRESH_MAX_ORDINAL, kstParts, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
-import { getPrice } from '../engine/kis/quote.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
 import { loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
 // 잠근 정의와 갈라진다.
-import { financialVerdict, quoteIsLive, screenStatus } from './build-plan.mjs'
+// `getPriceRetryOnce`(BE-2) — 시세 획득만 일시 오류 1회 재시도한다. 정의는 build-plan 한 벌이다.
+import { financialVerdict, getPriceRetryOnce, quoteIsLive, screenStatus } from './build-plan.mjs'
 import { markSnapshotConsumed } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
@@ -670,7 +670,8 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
   for (let i = 0; i < plan.candidates.length; i++) {
     const c = plan.candidates[i]
     try {
-      const q = await getPrice(c.ticker)
+      // BE-2 — 일시 오류(타임아웃·5xx)만 2초 뒤 1회 재시도. 아래 게이트는 하나도 완화하지 않는다.
+      const q = await getPriceRetryOnce(c.ticker)
       // AG §2.4 — 오늘 정규장 체결이 없는 시세(동시호가·지연개장·거래정지·VI)로 그은 선은
       // **어제 종가 기준**이다. build-plan 은 그 후보만 조용히 빼지만, 여기 오는 초안은
       // 사람이 만들었을 수 있으므로 **표면화한다** — draft 전체 거부(세션 3.5 불변식과 같은 방향).
