@@ -6,7 +6,7 @@
 - **크기:** XS~S (main 판정 1곳 + 결과 기록 변수 1개 + 렌더러 배지 3분기 + 게이트 1건)
 - **토큰 영향:** LLM 호출 증감 **+0회/일** · KIS 호출 증감 **+0건/일** (GUI 내부 판정만 바뀐다)
 - **비용 영향:** **0** (제0원칙 대상 아님)
-- **순서:** `AP` 먼저, `AV`([`WORK-2026-09-23-av-premarket-failure-reasons.md`](WORK-2026-09-23-av-premarket-failure-reasons.md)) 다음 · **커밋은 후보별로 분리**
+- **순서:** `AP` 먼저, `AV`([`WORK-2026-09-23-av-premarket-failure-reasons.md`](archive/WORK-2026-09-23-av-premarket-failure-reasons.md)) 다음 · **커밋은 후보별로 분리**
 
 ---
 

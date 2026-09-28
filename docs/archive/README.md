@@ -20,7 +20,6 @@
 | `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S1 완료 · **S2 는 `AG` `T6` 로 이관·종결** · S3 옵션) |
 | `WORK-2026-09-22-an-ao-watchdog-and-banner.md` | 후보 `AN`(감시자 v8 미기동 임계 · `AG` 종결 뒤 커밋) · `AO`(종결) 합본 |
 | `WORK-2026-09-23-ap-auto-start-badge-phase.md` | 후보 `AP` — 커밋 `1fccf38` · 관측일 실물 확인 대기 |
-| `WORK-2026-09-23-av-premarket-failure-reasons.md` | 후보 `AV` — 커밋 `371fb16` · 실패 문구 텔레그램 실물 확인 대기 |
 | `WORK-2026-09-25-au-bidirectional-sync.md` | 후보 `AU` — Supabase ↔ 로컬 양방향 동기화 (`AU-1` `28c5fdc` · `AU-2` `ab55cd5` · `AU-3`~`AU-5` 관측 뒤) |
 | `WORK-2026-09-25-aw-holiday-misjudge.md` | 후보 `AW` — 폐장일 오판 자가 확인 (`AW-1` `0a191f1` · `AW-2` 관측 뒤) |
 | `WORK-2026-09-25-bb-cross-pc-daemon-guard.md` | 후보 `BB` — 다른 PC 데몬 이중 기동 방지 (구현 0줄 · 관측 뒤 · `AU-3` 전) |
