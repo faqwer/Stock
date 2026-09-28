@@ -1,7 +1,7 @@
 # 스펙: 2단계 `build-plan` 시세 조회 — 일시 오류 1회 재시도 (후보 `BE`)
 
-> 상태: 📝 **스펙 1회차** · 구현 0줄 · 크기 **XS** · 🚨 **다음 거래일 08:30(`AG` 관측 3일차) 전에 구현·리뷰·커밋**(`BD` 선례 · 사용자 판정 2026-09-28 *"재시도안을 하자"*).
-> ⛔ 커밋 전까지 아카이브 금지(2026-08-31 실패 사례). 끝나면 `AG` §8-3 기준 코드 문장 갱신(§7).
+> 상태: ✅ **§BE-1(`build-plan`) 커밋 `da46966` · §BE-2(`apply-plan`) 커밋 `9a0d341`** · ⏳ **실물 확인 대기**(`AG` 관측 3일차)
+> ⛔ §BE-2 커밋 전까지 아카이브 금지(2026-08-31 실패 사례). `AG` §8-3 기준 코드 문장 갱신은 **오케스트레이터 소유**(§BE-2.7).
 
 ## 1. 목적
 
@@ -113,6 +113,65 @@
 
 - **Q1 (제0원칙):** 최악 KIS +20건/일(실패 종목당 +1)을 "재시도안" 판정에 포함된 것으로 보는가 — 기획자는 포함으로 판단.
 - **Q2:** 09-25 전례처럼 90초 단위 장애에는 2초 1회 재시도가 효과 없다. 그 경우 후보를 잃는 것은 **수용**(대안: 장시간 대기는 자동 START 를 늦춰 보유 감시를 깎는다). 이견 있으면 알려 달라.
+
+---
+
+## §BE-2. `apply-plan` 가격 검증에도 같은 재시도 (크기 XS · 2026-09-28 사용자 판정)
+
+### BE-2.1 목적
+`build-plan` 이 재시도로 살린 종목이 **바로 다음 단계** `apply-plan` 의 시세 조회 일시 오류 1회로 **계획 전체 거부(exit 1)** 를 만들지 않게 한다.
+
+### BE-2.2 실측 사실 (코드 전수 확인 · `da46966` 기준)
+- `scripts/apply-plan.mjs` 의 `getPrice` 호출은 **1곳뿐**이다 — 가격 sanity 루프(`if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length)` 블록)의 `const q = await getPrice(c.ticker)`. 그 `try` 의 `catch` 가 `push(\`candidates[${i}]\`, \`시세 조회 실패: ${e.message}\`)` 로 errors 에 싣고 → 계획 전체 exit 1.
+- `apply-plan` 은 **이미 `./build-plan.mjs` 를 import 한다**(`financialVerdict`·`quoteIsLive`·`screenStatus`). 즉 build-plan 모듈 평가는 **오늘 매 실행 이미 일어나고 있다** — 이름 하나를 import 목록에 더해도 모듈 평가·최상위 부작용은 **증가 0**이다.
+- `build-plan.mjs` 의 CLI 본체는 `if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)` 가드 안에 있다(`args` 파싱도 함수 내부). `build-plan` 은 `apply-plan` 을 import 하지 않는다(순환 없음 · 공통 의존 `core-monthly.mjs` 는 양쪽이 이미 import).
+- 반대로 `apply-plan.mjs` 는 **최상위 스크립트**(`process.argv` 최상위 파싱 · 검증이 최상위 `await`)라 import 대상이 될 수 없다 — 헬퍼를 이쪽에 두는 안은 성립하지 않는다.
+
+### BE-2.3 헬퍼 위치 판정
+**`build-plan.mjs` 에 그대로 둔다 · `apply-plan` 은 기존 `./build-plan.mjs` import 목록에 `getPriceRetryOnce` 를 추가한다.**
+- 근거: BE-2.2 의 두 사실(이미 import 중 · CLI 가드) — 새 의존 간선 0 · 새 파일 0.
+- ⛔ `engine/kis/quoteRetry.mjs` 신설 안 **기각**: 이득(부작용 격리)이 이미 0인데 파일·import 경로만 늘고, `engine/kis/` 에 두면 **데몬이 가져다 쓰기 쉬운 자리**가 된다(§5 불변식 "데몬 사본 금지" 와 반대 방향).
+- ⛔ `apply-plan` 안에 헬퍼 사본·인라인 재시도 루프 금지(정의는 리포 전체 1곳).
+
+### BE-2.4 규칙
+1. 그 1곳을 `const q = await getPriceRetryOnce(c.ticker)` 로 교체. 주입 인자 없음(기본값 = 실 `getPrice` · 2000ms).
+2. 분류·횟수·대기·두 번째 실패 메시지는 §4.1·§4.2 **그대로**(새 규칙 0).
+3. 재시도도 실패 → **지금과 같은** `시세 조회 실패: <메시지>` push → 계획 전체 exit 1(추측 0 · 문구 무변경 · 메시지가 `재시도 후 ` 로 시작할 뿐).
+4. 영구 오류(`rt_cd`·4xx 등) → 재시도 없이 즉시 같은 거부.
+5. `catch` 블록·그 뒤 게이트(`quoteIsLive`·`priceIsSane`·손절/익절 대 현재가·±30%·상태·재무) 순서·내용 **무변경** — 재시도 성공 시 두 번째 응답으로 판정.
+
+### BE-2.5 경로별 영향 · 시간 예산
+| 경로 | 영향 |
+|---|---|
+| `--no-price-check` | 루프 자체를 건너뛴다 → **무변경**(KIS 0건 그대로) |
+| `premarket` 2단계(09:03) · `AH` 장중 전체 실행 | 같은 `apply-plan` 을 spawn → 재시도 적용 |
+| LLM 에스컬레이션 산출물 검증 | 같은 루프 → 적용. **게이트를 하나도 완화하지 않는다**(시세 획득만 재시도) |
+| `--integration` 실 KIS 테스트 | 호출 규약 무변경 |
+
+- 시간: 후보 N종목(계획 후보 ≤ 국면 동시보유 상한 + 코어 상위 N) × 최대 +7초. `build-plan` 과 합산해도 한 종목의 최악 호출은 **4회**(두 단계 × 2) · 전면 장애 최악 `build-plan` +140초 + `apply-plan` +7N초 → N=10 이어도 +210초 · 09:03 시작 기준 조회 부분 약 09:10 · **09:20 상한 안**.
+- KIS: 실패 종목당 +1 · 정상일 +0 · 제0원칙은 §6 판단과 동일(Q1).
+- LLM: +0.
+
+### BE-2.6 게이트 · 역주입
+기존 `agStubKis` 를 확장한다: `outputOf(ticker, n)` 에 **그 종목의 n번째 시세 요청 번호**를 넘기고, 반환이 `{ __httpStatus: 503 }` 면 그 상태로 응답 · 스텁이 종목별 시세 요청 횟수를 노출. ⛔ 새 스텁 서버 사본 금지. 실행 규약은 `G-AG12 runApply` 그대로 — **`STOCK_ROOT` = 임시 디렉터리 · `agStubEnv`(KIS_BASE_URL 강제 덮어쓰기) · `--no-cash-check` · 후보는 새틀라이트만(코어 없음 → `cache/factors` `consumedOnDate` 무접촉)**. 통과 판정은 G-AG12 ⓑ 방식(시가 형성 + `mang_issu_cls_code: 'Y'` → *"가드 뒤 상태 게이트 도달"* = 관리종목 사유 · 재무 게이트·plan 저장까지 가지 않는다).
+- **`G-BE4` (apply-plan 값 단언 · spawn · 각 케이스 실 대기 2초 포함)**
+  ⓐ 1번째 503 → 2번째 정상(관리종목 시세): 출력에 `시세 조회 실패` **없음** · `관리종목` 있음 · 시세 요청 **2회**
+  ⓑ 2번 모두 503: exit 1 · 출력에 `시세 조회 실패: 재시도 후` · 시세 요청 **2회** · plan 파일 미생성
+  ⓒ `rt_cd:'1'`(스텁 미등록 = 영구): exit 1 · `시세 조회 실패` 있음 · `재시도 후` 없음 · 시세 요청 **1회**
+- **`G-BE5` (배선 grep · 주석 제거 후 코드 기준)** ⓐ `apply-plan.mjs` 에 `await getPrice(` **0건** ∧ `getPriceRetryOnce(` **1건** ∧ import 원천이 `'./build-plan.mjs'` ⓑ `function getPriceRetryOnce` 정의가 `scripts/`·`engine/` 전체에서 **정확히 1건**(build-plan) ⓒ 기존 `G-BE3` 의 데몬 0건 단언 유지.
+- ⚠️ `agQuoteSegments` 는 이미 `getPrice(?:RetryOnce)?` 를 센다 — AG 계열 apply-plan 세그먼트 단언이 교체 뒤에도 같은 지점을 잡는지 개발자가 확인(`indexOf > 0` 선행 단언 규약).
+- **역주입(exit code 로만)**: ① apply-plan 호출부를 `getPrice` 로 되돌림 → `G-BE4 ⓐ`·`G-BE5 ⓐ` exit ≠ 0 ② apply-plan 에 헬퍼 사본 정의 → `G-BE5 ⓑ` exit ≠ 0 ③ 스텁 확장을 무시(항상 200) → `G-BE4 ⓐ` 의 요청 2회 단언이 잡는지(스텁 자체의 거짓 초록 방지).
+- ⛔ 게이트 밖에서 `apply-plan` 을 검증 목적으로 손으로 돌릴 때도 **`STOCK_ROOT` 를 임시 디렉터리로**(CLAUDE.md 함정 — 정상 케이스가 실제 `state/plan-<오늘>.json` 을 저장하고 코어가 담기면 `consumedOnDate` 로 그 달 코어가 소비된다).
+
+### BE-2.7 배정 · 일정
+| 작업 | 담당 에이전트 |
+|------|---------------|
+| apply-plan 호출부 1곳 · import 1이름 · 스텁 확장 · `G-BE4`·`G-BE5` · 역주입 | `trading-engineer` |
+| 리뷰(`guess:` `bug:` · 게이트 완화 0 · 데몬 무접촉 · 스텁 거짓 초록) | `code-reviewer` |
+| 커밋 · 백로그 `BE` 행 상태 갱신 | `git-release-manager` |
+
+- **`AG` §8-3 기준 코드 문장 갱신은 오케스트레이터가 한다** — 대기 중인 정정 수정과 같은 커밋. 기획자 제안 문구(체인 끝 추가): *"→ `BE-2` `<해시>`(`apply-plan` 가격 검증 시세 조회 일시 오류 1회 재시도 · 실패한 조회에서만 거동 변경 · 거부 규칙 무변경)"*.
+- 일정: 2026-09-28 당일 커밋 → 그 뒤 스펙 전체 아카이브 가능(§8.4 실물 확인은 종결 요건 아님).
 
 ---
 면책: 모의투자용 시스템 설계 문서이며 투자 자문이 아니다.
