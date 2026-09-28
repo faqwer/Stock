@@ -70,6 +70,9 @@ function statusOf(o) {
  *
  * **재시도하지 않는다.** 다음 폴링이 자연 재시도다 — 즉시 재시도는 limiter 예산을 두 배로
  * 태우고, 무응답 상황에서는 그 재시도도 매달릴 가능성이 높다.
+ * `getPrice` 자신은 재시도하지 않는다 — 유일한 호출부 재시도는 `build-plan` 2단계(`BE`)이고
+ * 데몬은 다음 tick 이 재시도다. 그 판정 재료로 **일시 오류(fetch reject · 5xx)에만**
+ * Error 에 `transient = true` 를 단다 — 메시지 파싱으로 가르면 문구가 바뀔 때 조용히 죽는다.
  */
 const DEFAULT_QUOTE_TIMEOUT_MS = 5_000
 
@@ -91,11 +94,16 @@ export async function getPrice(ticker, config = kisConfig()) {
   } catch (e) {
     // 타임아웃을 **던진다** — 호출부(`daemon.mjs` 의 fetchPriceSafe)가 잡아 null 로 바꾸고
     // 그 종목을 스킵한다. 여기서 조용히 null 을 돌려주면 "시세 없음" 과 구분되지 않는다.
-    throw new Error(`KIS 현재가 조회 실패: ${timeoutMessage(e, timeoutMs)}`)
+    const err = new Error(`KIS 현재가 조회 실패: ${timeoutMessage(e, timeoutMs)}`)
+    err.transient = true
+    throw err
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new Error(`KIS 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
+    const err = new Error(`KIS 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
+    // 4xx 는 요청 자체가 틀린 것이라 다시 물어도 같다 — 5xx 만 일시로 본다.
+    if (res.status >= 500) err.transient = true
+    throw err
   }
   const j = await res.json()
   if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '시세 없음'}`)

@@ -756,6 +756,37 @@ export const PLAN_SKIP_REASON = Object.freeze({
 })
 
 /**
+ * 2단계 시세 조회 — 일시 오류에 한해 **1회만** 다시 묻는다 (후보 `BE` · 2026-09-28).
+ *
+ * 실측: 장중 전체 실행에서 모멘텀 통과 1종목이 5초 타임아웃 1회로 `QUOTE_FETCH_FAILED` →
+ * 그날 채택 0. 판정은 `quote.mjs` 가 **발생 지점에서** 단 `transient` 속성 하나다 —
+ * ⛔ 메시지 파싱 금지(문구가 바뀌면 조용히 재시도가 죽는다). 영구 오류(`rt_cd`·4xx·기타)는
+ * 다시 물어도 같으므로 즉시 던진다. 두 번째 실패는 `transient` 를 **옮기지 않는다** —
+ * 상위가 또 재시도하면 종목당 호출 ≤2 불변식이 깨진다. 대기는 limiter 용이 아니라
+ * (`getPrice` 안의 `acquire()` 가 이미 지킨다) 서버 회복용이다.
+ * ⛔ 데몬 경로에 사본을 만들지 마라 — 데몬은 다음 tick 이 재시도다.
+ */
+export const QUOTE_RETRY_DELAY_MS = 2000
+
+export async function getPriceRetryOnce(
+  ticker,
+  { getQuote = getPrice, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), delayMs = QUOTE_RETRY_DELAY_MS } = {},
+) {
+  try {
+    return await getQuote(ticker)
+  } catch (e1) {
+    if (e1?.transient !== true) throw e1
+    console.log(`[build-plan] ${ticker} 시세 조회 일시 오류 — ${delayMs}ms 뒤 1회 재시도 (${e1.message})`)
+  }
+  await sleep(delayMs)
+  try {
+    return await getQuote(ticker)
+  } catch (e2) {
+    throw new Error('재시도 후 ' + (e2?.message ?? String(e2)))
+  }
+}
+
+/**
  * 제외 1건을 기록한다. **분류는 여기(push 지점)에서 코드로 붙인다** — stderr `제외:` 문자열을
  * 사후 파싱하면 문구가 바뀌는 날 조용히 오분류된다. `text` 는 기존 문구 그대로다.
  * `reasons` 가 없으면 세지 않는다(기존 4인자 `assignByPriority` 호출).
@@ -1193,7 +1224,7 @@ async function main() {
       }
       let q
       try {
-        q = await getPrice(ticker)
+        q = await getPriceRetryOnce(ticker)
       } catch (e) {
         pushSkip(skipped, reasons, 'QUOTE_FETCH_FAILED', `${ticker} 코어 시세 조회 실패 (${e.message})`)
         continue
@@ -1292,7 +1323,7 @@ async function main() {
 
     let q
     try {
-      q = await getPrice(ticker)
+      q = await getPriceRetryOnce(ticker)
     } catch (e) {
       pushSkip(skipped, reasons, 'QUOTE_FETCH_FAILED', `${ticker} 시세 조회 실패 (${e.message})`)
       continue

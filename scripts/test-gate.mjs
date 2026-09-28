@@ -64,6 +64,7 @@ import {
   computeCoreReservedByHoldings,
   effectiveQuotaWarning,
   financialVerdict,
+  getPriceRetryOnce,
   MIN_MARKET_CAP_KRW,
   planCandidate,
   applyDerivedLines,
@@ -12085,10 +12086,8 @@ const agApplyCode = agStripComments(readFileSync(AG_APPLY, 'utf8'))
  * 단언**을 단다(-1 이면 검사 대상이 뒤엉켜 단언이 초록인 채로 죽는다).
  */
 const agQuoteSegments = (code) => {
-  const marks = []
-  for (let i = code.indexOf('await getPrice('); i !== -1; i = code.indexOf('await getPrice(', i + 1)) {
-    marks.push(i)
-  }
+  // `getPriceRetryOnce`(BE) 는 build-plan 의 시세 지점 래퍼다 — 같은 지점으로 센다.
+  const marks = [...code.matchAll(/await getPrice(?:RetryOnce)?\(/g)].map((m) => m.index)
   return marks.map((start, n) => code.slice(start, marks[n + 1] ?? code.length))
 }
 
@@ -12214,7 +12213,8 @@ check('G-AG10 배선(소스) — 직접 호출 시세 지점마다 quoteIsLive �
   // `lastPrice` 신선 분기는 `getQuote` 를 아예 부르지 않아 차단이 파일 신선도에 좌우된다.
   // ⛔ 수를 늘리려거든 **가드 필요 여부를 먼저 판정하라** — 늘어난 경로는 이 게이트가 못 본다.
   assert.equal(
-    [...agBuildCode.matchAll(/await getQuote\(/g)].length,
+    // BE 재시도 헬퍼 본문의 `getQuote` 는 시세 지점이 아니라 위 2곳의 래퍼 안쪽이라 뺀다.
+    [...agBuildCode.replace(/export async function getPriceRetryOnce\([\s\S]*?\r?\n\}\r?\n/, '').matchAll(/await getQuote\(/g)].length,
     1,
     '주입형 시세 경로가 늘었다 — G-AG10 의 구간 단언은 이 형태를 보지 못한다',
   )
@@ -16151,4 +16151,116 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
     assert.equal(arCount(awTs, /setInterval\(/g), 1, 'marketOpenProbe.ts 타이머가 1개가 아니다')
   })
 }
+// ---------------------------------------------------------------------------
+// 후보 BE — 2단계 build-plan 시세 조회 일시 오류 1회 재시도
+// ---------------------------------------------------------------------------
+console.log('\n2단계 시세 조회 일시 오류 1회 재시도 (BE)')
+{
+  const beStub = (seq) => {
+    const st = { calls: 0, sleeps: [] }
+    st.getQuote = async (t) => {
+      const x = seq[st.calls++]
+      if (x instanceof Error) throw x
+      return { ticker: t, price: x }
+    }
+    st.sleep = async (ms) => { st.sleeps.push(ms) }
+    return st
+  }
+  const beTransient = (m) => Object.assign(new Error(m), { transient: true })
+
+  await check('G-BE1 헬퍼 — 일시 1회 재시도 · 영구 즉시 throw · 두 번째 실패는 transient 비전파', async () => {
+    // ⓐ 1회차 일시 → 2회차 성공
+    let st = beStub([beTransient('KIS 현재가 조회 실패: 타임아웃 5000ms'), 101])
+    const q = await getPriceRetryOnce('036540', st)
+    assert.equal(q.price, 101, '두 번째 응답을 쓰지 않았다')
+    assert.equal(st.calls, 2)
+    assert.deepEqual(st.sleeps, [2000], '대기가 2000ms 1회가 아니다')
+    // ⓑ 2회 모두 일시 → throw · 호출 2 · transient 비전파
+    st = beStub([beTransient('a'), beTransient('KIS 현재가 조회 실패 (503): x')])
+    await assert.rejects(getPriceRetryOnce('036540', st), (e) => {
+      assert.notEqual(e.transient, true, '두 번째 실패가 transient 를 옮겼다(상위 이중 재시도)')
+      assert.ok(e.message.startsWith('재시도 후 '), `메시지: ${e.message}`)
+      return true
+    })
+    assert.equal(st.calls, 2, '3번째 호출이 나갔다')
+    // ⓒ 영구 오류 → 호출 1 · 대기 0
+    st = beStub([new Error('KIS 응답 오류: 시세 없음'), 1])
+    await assert.rejects(getPriceRetryOnce('036540', st), /KIS 응답 오류/)
+    assert.equal(st.calls, 1, '영구 오류를 재시도했다')
+    assert.equal(st.sleeps.length, 0)
+    // truthy 지만 true 가 아닌 값도 영구다(엄격 비교)
+    st = beStub([Object.assign(new Error('x'), { transient: 'yes' }), 1])
+    await assert.rejects(getPriceRetryOnce('036540', st))
+    assert.equal(st.calls, 1, 'transient 판정이 엄격 비교가 아니다')
+    // ⓓ 1회차 성공
+    st = beStub([7])
+    assert.equal((await getPriceRetryOnce('036540', st)).price, 7)
+    assert.equal(st.calls, 1)
+    assert.equal(st.sleeps.length, 0)
+  })
+
+  check('G-BE2 quote.mjs 태깅 — fetch reject·5xx 만 transient · 4xx·rt_cd 는 아님 (fetch 스텁 · 토큰 캐시 격리)', () => {
+    // 자식 프로세스에서 돈다 — 토큰 캐시(os.tmpdir()/kis-token-cache.json)를 임시 디렉터리로
+    // 격리하고 `globalThis.fetch` 를 스텁한다. 실 KIS 호출 0건(`.invalid` 도메인).
+    const tmp = mkdtempSync(join(tmpdir(), 'be2-'))
+    const quoteUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'quote.mjs')).href
+    const script =
+      `const m = await import(${JSON.stringify(quoteUrl)})\n` +
+      'let mode\n' +
+      'globalThis.fetch = async (u) => {\n' +
+      "  if (String(u).includes('/oauth2/tokenP')) return new Response(JSON.stringify({ access_token: 'tk', expires_in: 86400 }), { status: 200 })\n" +
+      "  if (mode === 'timeout') throw new DOMException('signal timed out', 'TimeoutError')\n" +
+      "  if (mode === '503') return new Response('busy', { status: 503 })\n" +
+      "  if (mode === '400') return new Response('bad', { status: 400 })\n" +
+      "  return new Response(JSON.stringify({ rt_cd: '1', msg1: '종목 없음' }), { status: 200 })\n" +
+      '}\n' +
+      'const out = {}\n' +
+      "for (const k of ['timeout', '503', '400', 'rt']) {\n" +
+      '  mode = k\n' +
+      "  try { await m.getPrice('005930'); out[k] = 'resolved' } catch (e) { out[k] = { t: e.transient ?? null, msg: e.message } }\n" +
+      '}\n' +
+      'console.log(JSON.stringify(out))\n'
+    try {
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: {
+          ...process.env,
+          TEMP: tmp, TMP: tmp, TMPDIR: tmp,
+          KIS_BASE_URL: 'https://be2-gate.invalid',
+          KIS_APP_KEY: 'BE2GATEKEY0000', KIS_APP_SECRET: 'BE2GATESECRET0000',
+          KIS_RATE_LIMIT_PER_SEC: '0.8',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      assert.equal(r.status, 0, `자식 실패: ${r.stdout}${r.stderr}`)
+      const out = JSON.parse(r.stdout.trim().split('\n').pop())
+      assert.equal(out.timeout.t, true, `타임아웃이 transient 가 아니다: ${JSON.stringify(out.timeout)}`)
+      assert.match(out.timeout.msg, /^KIS 현재가 조회 실패: 타임아웃 \d+ms$/, '타임아웃 메시지가 바뀌었다')
+      assert.equal(out['503'].t, true, `503 이 transient 가 아니다: ${JSON.stringify(out['503'])}`)
+      assert.notEqual(out['400'].t, true, '400 이 transient 로 태깅됐다')
+      assert.notEqual(out.rt.t, true, 'rt_cd 오류가 transient 로 태깅됐다')
+      assert.match(out.rt.msg, /^KIS 응답 오류: 종목 없음$/)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BE3 배선 — build-plan 호출부 2곳이 헬퍼 경유 · 데몬 무접촉 · 메시지 기반 판정 0', () => {
+    const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8').replace(/\r\n/g, '\n')
+    const start = bp.indexOf('export async function getPriceRetryOnce(')
+    assert.ok(start >= 0, '헬퍼 정의를 찾지 못했다')
+    const end = bp.indexOf('\n}\n', start)
+    assert.ok(end > start, '헬퍼 본문 끝을 찾지 못했다')
+    const body = bp.slice(start, end)
+    const outside = bp.slice(0, start) + bp.slice(end)
+    assert.ok((outside.match(/await getPriceRetryOnce\(ticker\)/g) ?? []).length >= 2, '헬퍼 호출이 2곳 미만이다')
+    assert.equal((outside.match(/await getPrice\(/g) ?? []).length, 0, 'build-plan 에 getPrice 직접 호출이 남았다')
+    // 기본 sleep 의 `setTimeout(` 만 빼고 잰다 — 그 외 timeout 낱말은 메시지 파싱의 흔적이다.
+    assert.ok(!/타임아웃|timeout/i.test(body.replaceAll('setTimeout(', '')), '헬퍼가 메시지로 재시도를 판정한다')
+    assert.ok(body.includes('?.transient !== true'), '헬퍼 판정이 transient 엄격 비교가 아니다')
+    const daemon = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+    assert.ok(!/transient|getPriceRetryOnce/.test(daemon), 'daemon.mjs 에 재시도·transient 사본이 생겼다')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
