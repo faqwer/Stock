@@ -109,7 +109,15 @@ export function positionRows(positionsData, dryRun, schemaVersion = 0) {
 // watchlist — 오늘 계획의 후보
 // ---------------------------------------------------------------------------
 
-export function watchlistRows(plan, dryRun) {
+/**
+ * `watchlist.strategy_key` 를 만든 마이그레이션 번호 (후보 `BI` · 표시 축).
+ *
+ * 미만인 DB 에 이 키를 실으면 PostgREST 가 거부(PGRST204)하고 슬롯이 안 비워져 drain 이
+ * 멈춘다(v9 선례). `CAPITAL_SCHEMA_VERSION` 과 같은 형태 — 기본값 0("모른다")이면 키를 뺀다.
+ */
+export const WATCHLIST_STRATEGY_KEY_SCHEMA_VERSION = 20
+
+export function watchlistRows(plan, dryRun, schemaVersion = 0) {
   return (plan?.candidates ?? [])
     .filter((c) => c?.ticker)
     .map((c) => ({
@@ -120,6 +128,8 @@ export function watchlistRows(plan, dryRun) {
       source: 'screener',
       rationale: str(c.rationale),
       strategy_tag: str(c.strategyTag),
+      // 전략 이름 표시의 원천(BI). strategy_tag 는 국면+지표 조각이라 이름이 아니다 — 둘 다 싣는다.
+      ...(schemaVersion >= WATCHLIST_STRATEGY_KEY_SCHEMA_VERSION ? { strategy_key: str(c.strategyKey) } : {}),
       entry_min_price: num(c.entry?.minPrice),
       entry_max_price: num(c.entry?.maxPrice),
       // 상세 차트의 기준선(v11). minPrice(갭하락 하한선)와 다른 값이다 — 겸용 금지.

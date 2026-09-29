@@ -271,7 +271,7 @@ export function markPositions(positionsData) {
 
 export function markWatchlist(plan) {
   guard(() => {
-    const rows = watchlistRows(plan, state.dryRun)
+    const rows = watchlistRows(plan, state.dryRun, state.schemaVersion)
     state.slots.watchlist = { rows, tickers: rows.map((r) => r.ticker) }
     // 계획이 새로 오면 포착가를 다시 시도한다 — 빠졌다 들어온 종목은 새 포착이다.
     state.capturedTried = new Set()

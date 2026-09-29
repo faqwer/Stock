@@ -33,7 +33,7 @@ import { acquire } from '../engine/kis/limiter.mjs'
 import { getCandles } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
-import { fetchSeries, PERIOD_PLAN, todayKstDate } from './fetch-candles.mjs'
+import { cacheDailyCandles, fetchSeries, PERIOD_PLAN, todayKstDate } from './fetch-candles.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import {
   atr,
@@ -296,11 +296,14 @@ async function fetchCandlesResilient(ticker, fetchFn, today = todayKstDate()) {
   return fetchSeries(ticker, 'D', wrapped, { plan: PERIOD_PLAN.D, today: prevDay })
 }
 
-async function enrich(candidate, { fetchFn = getCandles, today = todayKstDate() } = {}) {
+async function enrich(candidate, { fetchFn = getCandles, today = todayKstDate(), sink } = {}) {
   // ★ **최소 봉 요건은 filterByRegime 이 정한다** — 여기서는 지표만 계산한다.
   //   기존 규약 유지: 20봉 미만이면 priceVsMA20Pct 가 null 이 되어 아래 filter 가 걸러 낸다.
   //   `fetchFn`·`today` 인자는 테스트 주입구 — 게이트가 mock 카운터를 세운다(G-D9·G-D10·G-BD1).
   const candles = await fetchCandlesResilient(candidate.ticker, fetchFn, today)
+  // `BI` — 받은 봉을 호출자에게 넘길 뿐이다. ⛔ 여기서 파일을 쓰지 마라(게이트가 이 함수를
+  //   직접 불러 실제 state/candles/ 를 덮는다) · ⛔ 반환 객체에 봉을 싣지 마라(stage1 파일 비대).
+  if (sink instanceof Map && candles.length > 0) sink.set(candidate.ticker, candles)
   const closes = candles.map((c) => c.close).filter((v) => v != null)
   if (closes.length === 0) return null
   const asOf = candles.length ? candles[candles.length - 1].date : null
@@ -451,8 +454,9 @@ async function main() {
   }
 
   const enriched = []
+  const sink = new Map()
   for (const c of pools) {
-    const r = await enrich(c)
+    const r = await enrich(c, { sink })
     if (r) enriched.push(r)
   }
   const filtered = filterByRegime(enriched, REGIME)
@@ -472,6 +476,24 @@ async function main() {
     candidates: top,
   }
   process.stdout.write(JSON.stringify(out, null, 2) + '\n')
+
+  // `BI` — top 후보의 D봉을 GUI 상세 차트 캐시에 남긴다(이미 받은 봉 · KIS +0).
+  //   ★ 산출물 확정 **뒤** · exit code 무관 — 표시용 캐시 실패가 그날 선발을 죽이면 안 된다.
+  //   ⛔ pools 로 넓히지 마라(포착 후보는 top 의 부분집합) · ⛔ stdout 금지(premarket 이 파싱한다).
+  try {
+    let written = 0
+    let unchanged = 0
+    let failed = 0
+    for (const c of top) {
+      const r = cacheDailyCandles(c.ticker, c.name, sink.get(c.ticker))
+      if (r.written) written += 1
+      else if (r.reason === 'unchanged') unchanged += 1
+      else failed += 1
+    }
+    process.stderr.write(`캔들 캐시 ${top.length}종목 — 기록 ${written} · 변화없음 ${unchanged} · 실패 ${failed}\n`)
+  } catch (e) {
+    process.stderr.write(`캔들 캐시 생략 (${e.message})\n`)
+  }
 
   // ★ **산출물이 확정된 뒤에** 워밍을 돈다(§2.2.1 규칙 1) — 순서가 뒤집히면 워밍 지연·예외가
   //   선발 결과를 죽인다. 대상은 출력된 후보뿐이다(⛔ pool 전체로 넓히면 60×6 = 360건).

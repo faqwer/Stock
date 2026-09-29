@@ -31,6 +31,8 @@
  * 캔들만 로컬에 채워 보려면 정산 한 판을 통째로 돌릴 수는 없다.
  */
 
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { kstParts } from '../engine/calendar.mjs'
@@ -234,6 +236,64 @@ function readCandleFile(ticker) {
     return readJSON(candleFilePath(ticker))
   } catch {
     return null
+  }
+}
+
+/**
+ * 장전 1단계가 **이미 받은** D봉을 캐시에 병합한다 (후보 `BI` 규칙 A · KIS +0).
+ *
+ * **동기 함수 · 던지지 않는다.** 표시용 캐시라 실패가 선발을 죽이면 안 된다.
+ * 판독과 쓰기 사이에 `await` 가 없어야 겹친 장후 수집과의 lost update 창이 ms 로 묶인다.
+ *
+ * @returns {{written: boolean, reason: 'written'|'unchanged'|'empty'|'bad-ticker'|'read-failed'|'write-failed'}}
+ */
+export function cacheDailyCandles(ticker, name, candles) {
+  // 파일 경로가 되는 값이다 — `../x` 가 캐시 밖을 쓰게 두지 않는다.
+  if (typeof ticker !== 'string' || !TICKER_RE.test(ticker)) return { written: false, reason: 'bad-ticker' }
+  if (!Array.isArray(candles) || candles.length === 0) return { written: false, reason: 'empty' }
+  const path = candleFilePath(ticker)
+  // ★ 3분기 판독 — 부재·실패를 접지 마라(`readCandleFile` 의 null 금지). 잠긴 파일(EBUSY)
+  //   하나가 W·M 을 지운 D-only 파일로 덮인다.
+  let prev = null
+  if (existsSync(path)) {
+    try {
+      prev = JSON.parse(readFileSync(path, 'utf8'))
+      if (!prev || typeof prev !== 'object' || Array.isArray(prev)) throw new Error('객체 아님')
+    } catch {
+      return { written: false, reason: 'read-failed' }
+    }
+  }
+  const prevD = Array.isArray(prev?.periods?.D) ? prev.periods.D : []
+  // 다른 경로로 더 길게 쌓인 파일을 자르지 않는다(fetchUniverseCandles 와 같은 max).
+  const want = Math.max(prevD.length, PERIOD_PLAN.D.want)
+  const mergedD = mergeSeries(prevD, candles, want)
+  // 새 정보가 없으면 쓰지 않는다 — 장후 정산이 이미 받은 종목은 여기서 빠져 경합 면이 줄어든다.
+  const prevDates = new Set(prevD.map((c) => String(c?.date)))
+  if (prev && mergedD.length === prevDates.size && mergedD.every((c) => prevDates.has(String(c.date)))) {
+    return { written: false, reason: 'unchanged' }
+  }
+  // ★ 프로세스 고유 tmp — 공용 `.tmp` 는 겹친 장후 수집의 rename 을 ENOENT 로 만든다(그쪽
+  //   writeJSON 은 try 밖이라 그날 캔들 수집 나머지와 미러 push 가 날아간다).
+  const tmp = `${path}.${process.pid}.tmp`
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    const data = {
+      ticker,
+      name: prev?.name ?? name ?? null,
+      updatedAt: new Date().toISOString(),
+      // periods 스프레드로 W·M 을 그대로 둔다.
+      periods: { ...(prev?.periods ?? {}), D: mergedD },
+    }
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
+    renameSync(tmp, path)
+    return { written: true, reason: 'written' }
+  } catch {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      // 잔여물 정리 실패는 무시 — 다음 쓰기가 같은 이름을 덮는다.
+    }
+    return { written: false, reason: 'write-failed' }
   }
 }
 
