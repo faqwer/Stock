@@ -45,7 +45,7 @@ node --env-file=.env scripts/telegram-test.mjs
 node --env-file=.env scripts/supabase-selftest.mjs   # 미러 실연결 (부트스트랩·마이그레이션·Realtime·RLS·명령큐·전략·감시자)
 node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그레이션·쓰기 없이 현재 버전만
 node --env-file=.env scripts/sync-state.mjs --check  # 로컬 state ↔ Supabase 판독 전용 대조(쓰기 0 · exit 0 같음/2 어긋남/1 실패)
-node --env-file=.env scripts/sync-state.mjs --sync   # settings·strategies 양방향 동기화(AU-2 · 첫 대면이면 exit 2 + 차이 보고)
+node --env-file=.env scripts/sync-state.mjs --sync   # settings·strategies·positions·regime 양방향 동기화(AU-2·AU-3 · 포지션은 KIS 잔고 1회 중재 · 첫 대면이면 exit 2 + 차이 보고 · 데몬 정지 상태에서)
                                                      #   첫 대면 채택은 사용자가 고른 방향만: --sync --adopt local|remote · 인자 없음 = 사용 오류(exit 1)
 node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확인용 더미(드라이런만) — 정리 SQL은 STATUS.md
 

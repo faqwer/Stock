@@ -125,7 +125,18 @@ export async function getBalance(kis = kisConfig(), trading = tradingConfig()) {
       )
     }
 
-    for (const r of j.output1 ?? []) {
+    // ★ **`output1` 이 배열이 아니면(부재·null·객체) 던진다** (AU-3 리뷰). `?? []` 로 접으면 "모름" 이
+    //   "보유 0건" 이 되어, 동기화가 로컬 포지션을 "다른 PC 에서 청산됨" 으로 지운다. 진짜 무보유는 KIS 가
+    //   **빈 배열**로 준다 — 그 구분이 핵심이라 `[]` 은 그대로 통과한다. 호출자(데몬 기동 대조·sync)는
+    //   둘 다 이 예외를 "대조 실패" 경로로 받는다(데몬은 경보만 · 기동·감시 계속).
+    if (!Array.isArray(j.output1)) {
+      throw new Error(`KIS 잔고 응답에 output1 배열이 없다 (${page}페이지 · ${JSON.stringify(j.output1)?.slice(0, 60)}) — 보유를 모른다`)
+    }
+    for (const r of j.output1) {
+      // 수량이 숫자로 읽히지 않는 행을 0 으로 접으면 그 보유가 목록에서 사라진다(위와 같은 결과). 모른다로 던진다.
+      if (!Number.isFinite(Number(r?.hldg_qty)) || r?.hldg_qty === '' || r?.hldg_qty == null) {
+        throw new Error(`KIS 잔고 행 수량 판독 불가 (${r?.pdno ?? '종목코드 없음'} · hldg_qty=${JSON.stringify(r?.hldg_qty)})`)
+      }
       const p = toPosition(r)
       if (p.qty > 0) positions.push(p)
     }

@@ -2,18 +2,20 @@
 /**
  * 상태 동기화 — 로컬 `state/` ↔ Supabase (스펙 `AU` · docs/WORK-2026-09-25-au-bidirectional-sync.md)
  *
- *   node --env-file=.env scripts/sync-state.mjs --check                 # 판독 전용 대조 (쓰기 0 · 알림 0)
- *   node --env-file=.env scripts/sync-state.mjs --sync                  # 동기화 (AU-2: settings·strategies 양방향)
+ *   node --env-file=.env scripts/sync-state.mjs --check                 # 판독 전용 대조 (쓰기 0 · 알림 0 · KIS 0)
+ *   node --env-file=.env scripts/sync-state.mjs --sync                  # 동기화 (settings·strategies·positions·regime 양방향)
  *   node --env-file=.env scripts/sync-state.mjs --sync --adopt local    # 첫 대면·충돌 해소 — 사람이 고른 방향만
  *   node --env-file=.env scripts/sync-state.mjs --sync --adopt remote
  *   (인자 없음 = 사용 오류 · exit 1)
  *
- * **쓰는 대상은 `AU-2` 범위뿐이다** — {settings + strategies} 한 묶음(R0-3)과 기준 파일
- * `state/sync-base.json`(R0-9). positions·regime 은 `AU-3` 전까지 **보고만** 한다.
+ * **묶음은 셋이다(R0-3)** — {settings + strategies}(`AU-2` · 기준 파일 `state/sync-base.json` R0-9) ·
+ * {positions}(`AU-3` · 실거래 파티션만 · KIS 잔고 1회 중재 · 재배치 락 안에서만 쓴다) · {regime}(`AU-3`).
+ * 충돌·동기화 불가는 **그 묶음만** 무변경(exit 2) · 실패는 **전 묶음** 무변경(exit 1).
+ * `--adopt` 는 {settings + strategies} 에만 걸린다 — 포지션·국면은 병합 규칙이 해소한다(R2-8).
  *
- * 구조가 규칙이다: **판독 → 계획(`engine/sync/decide.mjs::planConfig` · 순수) → 보고 →
- * `--check` 면 여기서 끝 → 커밋.** 쓰기 호출(로컬·원격·기준·알림)은 전부 맨 아래 `COMMIT`
- * 구간에만 있다 — `--check` 가 그 구간에 도달하지 못함을 `G-AU1 ⓐ`·`G-AU2` 가 잰다.
+ * 구조가 규칙이다: **판독 → 계획(`engine/sync/decide.mjs` · 순수) → 보고 → `--check` 면 여기서 끝 →
+ * 커밋.** 쓰기 호출(로컬·원격·기준·알림)과 KIS 호출은 전부 맨 아래 `COMMIT` 구간에만 있다 —
+ * `--check` 가 그 구간에 도달하지 못함을 `G-AU1 ⓐ`·`G-AU2` 가 잰다.
  *
  * ⛔ **채택 방향을 스크립트가 정하지 않는다 (R2-9).** 기준이 없는 첫 대면에서 로컬≠원격이면
  * 아무것도 쓰지 않고 차이를 보고한 뒤 exit 2 로 끝난다. `--adopt` 는 사람이 고를 때만 쓴다.
@@ -21,18 +23,33 @@
  * 선행 가드 순서가 규칙이다(R0-2): 미설정 → 로컬 가동 중 → 원격 데몬 생존. 셋 다 exit 0 이고
  * 구분은 stdout 마커가 한다(⛔ exit code 하나로 미설정을 가르지 않는다 · `G-TG10` 승계).
  *
- * 종료 코드(R0-6): 0 = 완료(무변경·미설정·BUSY 포함) · 2 = 충돌·동기화 불가(묶음 무변경) ·
+ * 종료 코드(R0-6): 0 = 완료(무변경·미설정·BUSY 포함) · 2 = 충돌·동기화 불가(그 묶음만 무변경) ·
  * 1 = 실패(전 묶음 무변경). `--check` 는 AU-1 의미 그대로다(0 같음 · 2 어긋남 · 1 판독 실패).
  * 드라이런 파티션은 읽지도 쓰지도 않는다(R0-7 · `--dry-run` 인자는 없다).
  */
 
-import { livePid, runningBuildPlanPid, runningRolloverPid } from '../engine/daemonPid.mjs'
+import { unlinkSync } from 'node:fs'
+
+import { acquireRolloverLock, livePid, runningBuildPlanPid, runningRolloverPid } from '../engine/daemonPid.mjs'
+import { getBalance } from '../engine/kis/balance.mjs'
 import { pushSettings } from '../engine/mirror/index.mjs'
-import { positionRows, regimeRow, settingsRow, strategyRows } from '../engine/mirror/map.mjs'
-import { readConfig, scrubKey, select, upsert } from '../engine/mirror/rest.mjs'
+import { positionRows, regimeRow, settingsRow, staleTickerFilter, strategyRows } from '../engine/mirror/map.mjs'
+import { readConfig, remove, scrubKey, select, upsert } from '../engine/mirror/rest.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
 import { PROJECTION_VERSION, readSyncBase, SYNC_BASE_FILE } from '../engine/sync/base.mjs'
-import { canonicalHash, compareSets, configHashes, diffRow, pick, planConfig, remoteDaemonLive, syncMessage } from '../engine/sync/decide.mjs'
+import {
+  canonicalHash,
+  compareSets,
+  configHashes,
+  diffRow,
+  pick,
+  planConfig,
+  planPositions,
+  planRegime,
+  remoteDaemonLive,
+  SYNC_DOC_SCHEMA,
+  syncMessage,
+} from '../engine/sync/decide.mjs'
 import { loadSettings, loadStrategies, positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { S6_REMOVED_STRATEGY_KEYS } from './seed-strategies.mjs'
 
@@ -49,9 +66,9 @@ const ADOPT = SYNC && args.length === 3 ? args[2] : null
 if (!CHECK && !SYNC) {
   console.error(
     `❌ ${args.length === 0 ? '모드가 없다' : `지원하지 않는 인자: ${args.join(' ')}`} — 사용법:\n` +
-      '   --check                       판독 전용 대조 (쓰기 0 · 알림 0)\n' +
-      '   --sync                        동기화 (settings·strategies 양방향)\n' +
-      '   --sync --adopt local|remote   첫 대면·충돌 해소 — 사람이 고른 방향만',
+      '   --check                       판독 전용 대조 (쓰기 0 · 알림 0 · KIS 0)\n' +
+      '   --sync                        동기화 (settings·strategies·positions·regime 양방향)\n' +
+      '   --sync --adopt local|remote   첫 대면·충돌 해소 — 사람이 고른 방향만 (settings·strategies)',
   )
   process.exit(1)
 }
@@ -87,13 +104,14 @@ if (!cfg) {
 
 // ── R0-2 ② 로컬 가동 중 — 판독 소유자는 daemonPid.mjs 하나다 ─────────────────
 // 데몬·재배치·편성이 파일을 움직이는 중이면 반쯤 갱신된 상태를 재고, 쓰면 서로 덮는다.
-// 커밋 직전에 한 번 더 부른다(판독과 커밋 사이에 데몬이 뜰 수 있다).
+// 커밋 직전에 한 번 더 부른다(판독과 커밋 사이에 데몬이 뜰 수 있다). 그때는 이 프로세스가 쥔
+// 재배치 락(R3-9)이 자기 자신으로 보이므로 자기 pid 는 빼고 본다.
 const busyList = () =>
   [
     ['데몬', livePid('daemon.pid')],
     ['재배치', runningRolloverPid()],
     ['편성', runningBuildPlanPid()],
-  ].filter(([, pid]) => pid > 0)
+  ].filter(([, pid]) => pid > 0 && pid !== process.pid)
 const busy = busyList()
 if (busy.length > 0) {
   console.log(`SYNC_BUSY — ${busy.map(([n, pid]) => `${n}(pid ${pid})`).join(' · ')} 가동 중 · 끝난 뒤 다시 실행하라`)
@@ -132,32 +150,46 @@ let schemaVersion
 try {
   const [row] = await remoteRows('schema_version', 'select=version&order=version.desc&limit=1')
   schemaVersion = row?.version
-  // 투영(capital_bucket·배열 컬럼)이 버전에 따라 갈린다 — 모르는 버전으로 투영하면 거짓 차이가 난다.
+  // 투영(capital_bucket·배열 컬럼·doc)이 버전에 따라 갈린다 — 모르는 버전으로 투영하면 거짓 차이가 난다.
   if (!Number.isInteger(schemaVersion) || schemaVersion < 1) throw new Error(`스키마 버전이 정수가 아니다: ${show(schemaVersion)}`)
 } catch (e) {
   await failEarly(`원격 스키마 버전 판독 실패 — 동기화 불가: ${safe(e)}`)
 }
 
-// ── 판독: {settings + strategies} 묶음 ───────────────────────────────────────
+// ── 판독: 로컬 원문 전부 → 원격 전부 ─────────────────────────────────────────
 // 실패는 여기 모은다 — 하나라도 있으면 전 묶음 무변경 · exit 1 (R0-3 ①).
 const failures = []
 
-// 원문을 **로더보다 먼저** 읽는다 — CAS(R0-4) 기준이다. 사이에 GUI 가 저장하면 원문은 옛것,
-// 계획은 새것이 되어 커밋의 CAS 가 반드시 불일치로 멈춘다(안전 방향).
-function readRaw(name) {
+// 원문을 **로더·원격 판독보다 먼저** 읽는다 — CAS(R0-4) 기준이다. 사이에 GUI·데몬이 저장하면
+// 원문은 옛것, 계획은 새것이 되어 커밋의 CAS 가 반드시 불일치로 멈춘다(안전 방향).
+// 부재는 null(= 빈 상태) · 손상은 undefined(= 실패).
+const SETTINGS_FILE = statePath('settings.json')
+const STRATEGIES_FILE = statePath('strategies.json')
+const POSITIONS_FILE = positionsPath(false) // R0-7·R3-12 — 실거래 파티션만. 드라이런 파일은 열지 않는다.
+const REGIME_FILE = statePath('regime.json')
+function readRaw(path, label) {
   try {
-    return readJSON(statePath(name))
+    return readJSON(path)
   } catch (e) {
-    failures.push(`로컬 ${name} 판독 불가(손상 JSON): ${e.message}`)
+    failures.push(`로컬 ${label} 판독 불가(손상 JSON): ${e.message}`)
     return undefined
   }
 }
-const rawSettingsFile = readRaw('settings.json')
-const rawStrategiesFile = readRaw('strategies.json')
+const rawSettingsFile = readRaw(SETTINGS_FILE, 'settings.json')
+const rawStrategiesFile = readRaw(STRATEGIES_FILE, 'strategies.json')
+const rawPositionsFile = readRaw(POSITIONS_FILE, 'positions.json')
+const rawRegimeFile = readRaw(REGIME_FILE, 'regime.json')
 const localSettings = loadSettings()
 const localStrategies = loadStrategies()
 if (rawSettingsFile && !localSettings) failures.push('로컬 settings.json 판독 불가(모양 손상 또는 승계 불가)')
 if (rawStrategiesFile && !localStrategies) failures.push('로컬 strategies.json 판독 불가(모양 손상)')
+// 파일 부재 = 이 PC 가 추적 중인 보유가 없다(새 PC). 추가는 KIS·원격 증거가 모두 있을 때만 일어나고
+// 제거할 대상도 없으니 부재를 빈 목록으로 읽어도 지어내는 것이 없다. ⛔ **손상은 빈 목록으로 접지 않는다** — 실패다.
+let localPositions = []
+if (rawPositionsFile) {
+  if (Array.isArray(rawPositionsFile.positions)) localPositions = rawPositionsFile.positions
+  else failures.push('로컬 positions.json 에 positions 배열이 없다(손상)')
+}
 
 let remoteSettings = null
 let remoteStrategies = []
@@ -171,9 +203,25 @@ try {
   failures.push(configReadError.message)
 }
 
+let remotePositions = []
+let remoteRegime = null
+let stateReadError = null
+try {
+  remotePositions = await remoteRows('positions', 'select=*&dry_run=eq.false')
+  // 파티션을 질의에만 맡기지 않는다 — 다른 파티션 행이 섞이면 드라이런 손절선을 실거래로 읽는다.
+  const foreign = remotePositions.filter((r) => r?.dry_run !== false)
+  if (foreign.length > 0) throw new Error(`원격 응답에 dry_run=false 가 아닌 행 ${foreign.length}건`)
+  ;[remoteRegime = null] = await remoteRows('regime', 'select=*&order=trade_date.desc&limit=1')
+} catch (e) {
+  stateReadError = new Error(`원격 positions·regime 판독 실패: ${safe(e)}`)
+  failures.push(stateReadError.message)
+}
+
 const { base, note: baseNote } = readSyncBase()
 const project = { settingsRow, strategyRows }
 let plan = null
+let posPlan = null
+let regPlan = null
 if (failures.length === 0) {
   try {
     plan = planConfig(
@@ -187,6 +235,9 @@ if (failures.length === 0) {
       },
       project,
     )
+    // 포지션 1차 계획은 KIS 없이 — 중재(2차)는 `--sync` 의 COMMIT 구간에서만(--check 는 KIS 0 · R1-3).
+    posPlan = planPositions({ schemaVersion, local: localPositions, remote: remotePositions, broker: null })
+    regPlan = planRegime({ schemaVersion, local: rawRegimeFile, remote: remoteRegime }, { regimeRow })
   } catch (e) {
     failures.push(`계획 실패: ${e.message}`)
   }
@@ -268,8 +319,9 @@ await section('strategies', async () => {
   }
 })
 
-// ── positions (실거래 파티션만 · AU-3 전까지 보고만) ────────────────────────
-// 투영이 싣는 로컬 필드. 나머지는 원격에 없다(§1 #4) — "같음" 으로 접지 않고 비교 불가로 적는다.
+// ── positions (실거래 파티션만) ──────────────────────────────────────────────
+// 투영이 행 컬럼으로 싣는 로컬 필드. 0022 미만이면 나머지는 원격에 없다(§1 #4) — "같음" 으로 접지 않고
+// 비교 불가로 적는다. 0022 이상이면 `doc` 이 전부 싣는다.
 const POSITION_CARRIED = new Set([
   'ticker', 'name', 'market', 'capitalBucket', 'qty', 'avgPrice', 'lastPrice', 'entryDate', 'holdingDays',
   'stopLoss', 'takeProfit', 'trailingStop', 'pendingOrder', 'strategy_key', 'rationale',
@@ -290,17 +342,20 @@ function positionUncarried(p) {
   return list
 }
 
-await section('positions (dry_run=false · 보고만)', async () => {
-  const data = readJSON(positionsPath(false))
-  if (data !== null && !Array.isArray(data?.positions)) throw new Error('로컬 positions.json 에 positions 배열이 없다(손상)')
-  if (data === null) out('  로컬 positions.json 없음')
-  const remote = await remoteRows('positions', 'select=*&dry_run=eq.false')
-  // 파티션을 질의에만 맡기지 않는다 — 다른 파티션 행이 섞이면 드라이런 손절선을 실거래로 읽는다.
-  const foreign = remote.filter((r) => r?.dry_run !== false)
-  if (foreign.length > 0) throw new Error(`원격 응답에 dry_run=false 가 아닌 행 ${foreign.length}건`)
-  const byTicker = new Map((data?.positions ?? []).filter((p) => p?.ticker).map((p) => [String(p.ticker), p]))
-  const cmp = compareSets(positionRows(data, false, schemaVersion), remote, 'ticker')
-  out(`  로컬 ${byTicker.size}종목 · 원격 ${remote.length}종목`)
+await section('positions (dry_run=false)', async () => {
+  if (stateReadError) throw new Error('원격 판독 실패(아래 계획 참조)')
+  if (!rawPositionsFile) out('  로컬 positions.json 없음')
+  const byTicker = new Map(localPositions.filter((p) => p?.ticker).map((p) => [String(p.ticker), p]))
+  out(`  로컬 ${localPositions.length}건 · 원격 ${remotePositions.length}건`)
+  let cmp
+  try {
+    cmp = compareSets(positionRows({ positions: localPositions }, false, schemaVersion), remotePositions, 'ticker')
+  } catch (e) {
+    // 같은 티커 2건 등 — 티커 단위 보고만 못 할 뿐 판정은 계획(planPositions)이 한다.
+    count('diff')
+    out(`  ⚠️ 티커 단위 대조 불가 — ${e.message}`)
+    return
+  }
   for (const c of cmp) {
     count(c.status)
     // 손절선은 상태와 무관하게 늘 보인다(R1-2) — 다른 PC 가 아침에 받아 갈 값이 이것이다.
@@ -310,17 +365,23 @@ await section('positions (dry_run=false · 보고만)', async () => {
     out(`  ${c.key}: ${label}${fields} · ${stop}`)
     if (c.row) printRow(c.row, c.local, c.remote)
     const p = byTicker.get(c.key)
-    if (p && c.remote) printRow(null, {}, {}, positionUncarried(p))
+    if (p && c.remote && schemaVersion < SYNC_DOC_SCHEMA) printRow(null, {}, {}, positionUncarried(p))
   }
 })
 
-// ── regime (원격 최신 1행 · AU-3 전까지 보고만) ─────────────────────────────
-const REGIME_CARRIED = new Set(['asOfDate', 'regime', 'confidence', 'params', 'evidence'])
-await section('regime (최신 1행 · 보고만)', async () => {
-  const local = readJSON(statePath('regime.json'))
-  const row = local ? regimeRow(local) : null
-  const [remote] = await remoteRows('regime', 'select=*&order=trade_date.desc&limit=1')
-  if (local && !row) throw new Error('로컬 regime.json 투영 불가(asOfDate·regime 누락)')
+// ── regime (원격 최신 1행) ───────────────────────────────────────────────────
+await section('regime (최신 1행)', async () => {
+  if (stateReadError) throw new Error('원격 판독 실패(아래 계획 참조)')
+  const carried = new Set(['asOfDate', 'regime', 'confidence', 'params', 'evidence', ...(schemaVersion >= SYNC_DOC_SCHEMA ? ['hysteresisBase'] : [])])
+  const local = rawRegimeFile
+  const row = local ? regimeRow(local, schemaVersion) : null
+  const remote = remoteRegime
+  if (local && !row) {
+    // 판정은 계획(planRegime)이 한다 — 여기서 던지면 다른 묶음까지 실패로 끌려간다.
+    count('diff')
+    out('  ⚠️ 로컬 regime.json 투영 불가(asOfDate·regime 누락)')
+    return
+  }
   if (!row || !remote) {
     count(row || remote ? 'diff' : 'same')
     out(`  ${!row && !remote ? '양쪽 없음' : row ? `로컬에만 있음 (${row.trade_date})` : `원격에만 있음 (${remote.trade_date})`}`)
@@ -329,10 +390,10 @@ await section('regime (최신 1행 · 보고만)', async () => {
   const r = diffRow(row, remote)
   count(r.same ? 'same' : 'diff')
   out(`  로컬 ${row.trade_date} ${row.regime} · 원격 ${remote.trade_date} ${remote.regime} · ${r.same ? '같음' : `다름 [${[...r.diff, ...r.localOnly].join(', ')}]`}`)
-  printRow(r, row, remote, Object.keys(local).filter((k) => !REGIME_CARRIED.has(k)).map((k) => [k, local[k]]))
+  printRow(r, row, remote, Object.keys(local).filter((k) => !carried.has(k)).map((k) => [k, local[k]]))
 })
 
-// ── 계획 요약 {settings + strategies} ────────────────────────────────────────
+// ── 계획 요약 ────────────────────────────────────────────────────────────────
 out('\n■ 동기화 계획 {settings + strategies}')
 if (baseNote) out(`  ⚠️ ${baseNote}`)
 out(`  기준 ${base ? '있음' : '없음'} · 채택 ${ADOPT ?? '없음(자동 채택 안 함)'}`)
@@ -348,6 +409,21 @@ if (plan) {
 } else {
   out('  계획 없음 — 판독 실패')
 }
+out('\n■ 동기화 계획 {positions}')
+if (posPlan) {
+  out(`  상태 ${posPlan.status === 'need-broker' ? 'KIS 잔고 중재 대기 — --sync 에서 1회 조회한다(--check 는 KIS 0)' : posPlan.status}`)
+  for (const u of posPlan.unsyncable) out(`  ⛔ 동기화 불가: ${u}`)
+  for (const c of posPlan.conflicts) out(`  ⚠️ 충돌: ${c}`)
+} else {
+  out('  계획 없음 — 판독 실패')
+}
+out('\n■ 동기화 계획 {regime}')
+if (regPlan) {
+  out(`  상태 ${regPlan.status} · ${regPlan.action}${regPlan.line ? ` — ${regPlan.line}` : ''}`)
+  for (const u of regPlan.reasons) out(`  ${regPlan.status === 'conflict' ? '⚠️ 충돌' : '⛔ 동기화 불가'}: ${u}`)
+} else {
+  out('  계획 없음 — 판독 실패')
+}
 
 if (CHECK) {
   out(`\nSYNC_CHECK_DONE — 같음 ${tally.same} · 다름·한쪽 ${tally.diff} · 판독 실패 ${failures.length} (쓰기 0)`)
@@ -355,9 +431,9 @@ if (CHECK) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// ── COMMIT ── 쓰기(로컬 파일 · 원격 · 기준 파일 · 알림)는 **이 아래에만** 있다.
-//    `--check` 는 바로 위에서 끝났다. 순서: 로컬 전부 → 원격 → 기준(R0-3). 실패는 기준을
-//    쓰지 않으므로 다음 실행이 같은 결론을 다시 낸다(멱등).
+// ── COMMIT ── 쓰기(로컬 파일 · 원격 · 기준 파일 · 알림)와 KIS 호출은 **이 아래에만** 있다.
+//    `--check` 는 바로 위에서 끝났다. 순서: KIS 중재 → 로컬 전부 → 원격 → 기준(R0-3). 실패는
+//    기준을 쓰지 않으므로 다음 실행이 같은 결론을 다시 낸다(멱등).
 // ════════════════════════════════════════════════════════════════════════════
 
 if (failures.length > 0) {
@@ -366,65 +442,136 @@ if (failures.length > 0) {
   process.exit(1)
 }
 
-if (plan.status !== 'ok') {
-  const lines = [...(plan.firstEncounter ? [FIRST_ENCOUNTER_LINE] : []), ...plan.unsyncable, ...plan.conflicts]
-  out(`\nSYNC_BLOCKED — {settings + strategies} 무변경 (${plan.status})`)
-  await alert(syncMessage({ blocked: plan.unsyncable.length + plan.conflicts.length, lines }))
-  process.exit(2)
+// ── KIS 잔고 중재 (R3-7) — 1회. 실패·연속조회 미완은 **전 묶음 무변경**(R0-3 ① · G-AU3 ⓖ).
+// ⛔ 조회 실패를 "보유 0건" 으로 접지 마라 — 그 순간 로컬 포지션이 "다른 PC 에서 청산됨" 으로 지워진다.
+if (posPlan.status === 'need-broker') {
+  try {
+    // avgPrice(= KIS `pchs_avg_pric`)는 원격 문서 평단 대조의 원천이다(R3-6 · 같은 응답이라 KIS 호출 증가 0).
+    const broker = (await getBalance()).positions.map((b) => ({ ticker: b.ticker, qty: b.qty, lastPrice: b.lastPrice, avgPrice: b.avgPrice }))
+    posPlan = planPositions({ schemaVersion, local: localPositions, remote: remotePositions, broker })
+  } catch (e) {
+    const msg = `KIS 잔고 중재 실패 — 전 묶음 무변경: ${safe(e)}`
+    out(`\nSYNC_FAILED — ${msg}`)
+    await alert(syncMessage({ failure: msg }))
+    process.exit(1)
+  }
 }
 
+// ── 묶음별 판정 — 충돌·동기화 불가는 그 묶음만 무변경(R0-3 ②)
+const cfgOk = plan.status === 'ok'
+const posOk = posPlan.status === 'ok'
+const regOk = regPlan.status === 'ok'
+const blockedLines = []
+// 알림 머리의 "충돌 N" 은 사유 건수다 — 첫 대면 안내 줄은 사유가 아니다.
+const blockedCount =
+  (cfgOk ? 0 : plan.unsyncable.length + plan.conflicts.length) +
+  (posOk ? 0 : posPlan.unsyncable.length + posPlan.conflicts.length) +
+  (regOk ? 0 : regPlan.reasons.length)
+// 포지션 사유가 맨 앞이다 — 즉시 청산 유도 차단(R3-6)이 알림에서 가장 먼저 보여야 한다(R0-5).
+if (!posOk) {
+  out(`\nSYNC_BLOCKED — {positions} 무변경 (${posPlan.status})`)
+  blockedLines.push(...posPlan.unsyncable, ...posPlan.conflicts)
+}
+if (!cfgOk) {
+  out(`\nSYNC_BLOCKED — {settings + strategies} 무변경 (${plan.status})`)
+  blockedLines.push(...(plan.firstEncounter ? [FIRST_ENCOUNTER_LINE] : []), ...plan.unsyncable, ...plan.conflicts)
+}
+if (!regOk) {
+  out(`\nSYNC_BLOCKED — {regime} 무변경 (${regPlan.status})`)
+  blockedLines.push(...regPlan.reasons)
+}
+for (const l of blockedLines) out(`  ${l}`)
+
 // 필드 단위 전→후 (R0-5 · §4-5 조용한 덮어쓰기 없음). 알림·stdout 이 같은 줄을 쓴다.
-const localSetRow = settingsRow(localSettings, schemaVersion, localStrategies)
-const localStratRows = Object.fromEntries(strategyRows(localStrategies).map((r) => [r.strategy_key, r]))
-const remoteStratRows = new Map(remoteStrategies.map((r) => [r.strategy_key, r]))
 const changeLines = []
 function describe(label, from, to, dir) {
   if (!from) return changeLines.push(`${label}: 새로 만듦 (${dir})`)
   const d = diffRow(to, pick(from, Object.keys(to)))
   for (const k of [...d.diff, ...d.localOnly]) changeLines.push(`${label}.${k}: ${show(from[k])} → ${show(to[k])} (${dir})`)
 }
-for (const i of plan.items) {
-  if (i.kind === 'settings' && i.action === 'pull') describe('settings', localSetRow, remoteSettings, '원격→로컬')
-  if (i.kind === 'settings' && i.action === 'push') describe('settings', remoteSettings, localSetRow, '로컬→원격')
-  if (i.kind === 'strategy' && i.action === 'pull') describe(`전략 ${i.key}`, localStratRows[i.key] ?? null, pick(remoteStratRows.get(i.key), Object.keys(localStratRows[i.key] ?? remoteStratRows.get(i.key))), '원격→로컬')
-  if (i.kind === 'strategy' && i.action === 'push') describe(`전략 ${i.key}`, remoteStratRows.get(i.key) ?? null, localStratRows[i.key], '로컬→원격')
+let pulls = 0
+let pushes = 0
+if (cfgOk) {
+  const localSetRow = settingsRow(localSettings, schemaVersion, localStrategies)
+  const localStratRows = Object.fromEntries(strategyRows(localStrategies).map((r) => [r.strategy_key, r]))
+  const remoteStratRows = new Map(remoteStrategies.map((r) => [r.strategy_key, r]))
+  for (const i of plan.items) {
+    if (i.kind === 'settings' && i.action === 'pull') describe('settings', localSetRow, remoteSettings, '원격→로컬')
+    if (i.kind === 'settings' && i.action === 'push') describe('settings', remoteSettings, localSetRow, '로컬→원격')
+    if (i.kind === 'strategy' && i.action === 'pull') describe(`전략 ${i.key}`, localStratRows[i.key] ?? null, pick(remoteStratRows.get(i.key), Object.keys(localStratRows[i.key] ?? remoteStratRows.get(i.key))), '원격→로컬')
+    if (i.kind === 'strategy' && i.action === 'push') describe(`전략 ${i.key}`, remoteStratRows.get(i.key) ?? null, localStratRows[i.key], '로컬→원격')
+  }
+  pulls += plan.items.filter((i) => i.action === 'pull').length
+  pushes += plan.items.filter((i) => i.action === 'push').length
 }
-const pulls = plan.items.filter((i) => i.action === 'pull').length
-const pushes = plan.items.filter((i) => i.action === 'push').length
+// 맨 앞 줄 순서(R0-5): 원격 eodExit 예약(받는 순간 다음 정규장 첫 tick 에 전량 청산 · 2026-09-29 사용자 판정) →
+// 손절선 상향. 둘 다 "무엇이 곧 팔리는가/덜 팔리는가" 라 필드 변경 줄보다 앞이다.
+const stopLines = posOk ? [...posPlan.notices, ...posPlan.stopRaises] : []
+if (posOk) {
+  changeLines.push(...posPlan.changes.map((l) => `포지션 ${l}`))
+  pulls += posPlan.pulls
+  pushes += posPlan.pushes
+}
+if (regOk && regPlan.action !== 'none') {
+  changeLines.push(regPlan.line)
+  if (regPlan.action === 'pull') pulls += 1
+  else pushes += 1
+}
 
 const written = []
+const rawOf = new Map([
+  [SETTINGS_FILE, rawSettingsFile],
+  [STRATEGIES_FILE, rawStrategiesFile],
+  [POSITIONS_FILE, rawPositionsFile],
+  [REGIME_FILE, rawRegimeFile],
+])
 try {
-  // R0-2 ② 재확인 — 판독과 커밋 사이에 데몬·재배치·편성이 떴으면 쓰지 않는다.
+  const at = new Date().toISOString()
+  const writes = [] // [경로, 새 내용]
+  if (cfgOk) {
+    const cw = []
+    if (plan.next.strategies) cw.push([STRATEGIES_FILE, { ...rawStrategiesFile, updatedAt: at, strategies: plan.next.strategies }])
+    if (plan.next.settings) cw.push([SETTINGS_FILE, { ...rawSettingsFile, updatedAt: at, settings: plan.next.settings }])
+    if (plan.order === 'settings-first') cw.reverse()
+    writes.push(...cw)
+  }
+  const positionsWrite = posOk && posPlan.next !== null
+  if (positionsWrite) writes.push([POSITIONS_FILE, { ...(rawPositionsFile ?? {}), updatedAt: at, positions: posPlan.next }])
+  if (regOk && regPlan.action === 'pull') writes.push([REGIME_FILE, regPlan.pullDoc])
+
+  // R3-9 — 포지션을 쓰는 실행은 재배치 락을 **먼저** 쥔다(write-then-check · 데몬은 이 락을 보고
+  // 기동을 거부한다). ⛔ 새 락 파일을 만들지 마라 — 판독 소유자는 daemonPid.mjs 하나다.
+  // 다른 재배치가 쥐고 있으면 던진다 → 실패 · 아무것도 안 썼다.
+  const releaseLock = positionsWrite ? acquireRolloverLock() : null
+
+  // R0-2 ② 재확인 — 판독과 커밋 사이에 데몬·재배치·편성이 떴으면 쓰지 않는다(락을 쥔 **뒤**에 본다).
   const nowBusy = busyList()
   if (nowBusy.length > 0) throw new Error(`커밋 직전 ${nowBusy.map(([n]) => n).join('·')} 가동 감지 — 쓰지 않는다`)
 
-  // ── 로컬 (R2-6 순서 · R0-4 CAS) ──
-  const at = new Date().toISOString()
-  const writes = []
-  if (plan.next.strategies) writes.push(['strategies.json', rawStrategiesFile, { ...rawStrategiesFile, updatedAt: at, strategies: plan.next.strategies }])
-  if (plan.next.settings) writes.push(['settings.json', rawSettingsFile, { ...rawSettingsFile, updatedAt: at, settings: plan.next.settings }])
-  if (plan.order === 'settings-first') writes.reverse()
+  // ── 로컬 (R2-6 순서 · R0-4 CAS)
   if (writes.length > 0) {
-    // CAS 는 **두 파일 모두** 첫 rename 전에 본다 — 계획이 둘 다 읽었고(닫힘 검사), 두 번째
-    // 파일에서 불일치를 알면 이미 첫 파일을 바꾼 뒤다.
+    // CAS 는 **네 파일 모두** 첫 rename 전에 본다 — 계획이 전부 읽었고, 두 번째 파일에서 불일치를
+    // 알면 이미 첫 파일을 바꾼 뒤다.
     // ponytail: 검사와 rename 사이 수 ms 창은 남는다(OS 파일 락 없음). GUI 저장이 그 창에
     //   들어오면 한쪽이 덮인다 — 업그레이드 경로는 GUI 저장과 공유하는 락 파일.
-    for (const [name, raw] of [['settings.json', rawSettingsFile], ['strategies.json', rawStrategiesFile]]) {
-      if (canonicalHash({ f: readJSON(statePath(name)) }) !== canonicalHash({ f: raw })) {
-        throw new Error(`CAS 불일치 — 계획 뒤 ${name} 이 바뀌었다(GUI 저장 등) · 전 묶음 무변경`)
+    for (const [path, raw] of rawOf) {
+      if (canonicalHash({ f: readJSON(path) }) !== canonicalHash({ f: raw })) {
+        throw new Error(`CAS 불일치 — 계획 뒤 ${path.split(/[\\/]/).pop()} 이 바뀌었다(GUI 저장·데몬 등) · 전 묶음 무변경`)
       }
     }
     try {
-      for (const [name, , next] of writes) {
-        writeJSON(statePath(name), next)
-        written.push(name)
+      for (const [path, next] of writes) {
+        writeJSON(path, next)
+        written.push(path)
       }
     } catch (e) {
-      // 두 번째 쓰기가 실패하면 첫 파일을 원문으로 되돌린다 — 묶음은 전부 아니면 무변경이다.
-      for (const name of [...written].reverse()) {
+      // 중간 쓰기가 실패하면 앞의 파일을 원문으로 되돌린다 — 실패는 전 묶음 무변경이다(R0-3 ①).
+      for (const path of [...written].reverse()) {
         try {
-          writeJSON(statePath(name), name === 'settings.json' ? rawSettingsFile : rawStrategiesFile)
-          written.splice(written.indexOf(name), 1)
+          const raw = rawOf.get(path)
+          if (raw === null) unlinkSync(path) // 원래 없던 파일
+          else writeJSON(path, raw)
+          written.splice(written.indexOf(path), 1)
         } catch {
           /* 되돌리기 실패는 아래 메시지가 남은 파일 목록으로 알린다 */
         }
@@ -432,25 +579,41 @@ try {
       throw e
     }
   }
+  // 로컬 포지션 쓰기가 끝났다 — 원격 쓰기(수 초)까지 데몬 기동을 막을 이유가 없다.
+  releaseLock?.()
 
-  // ── 원격 — strategies 먼저(settings 배열의 FK 대상) · settings 는 PATCH 하나로만(`Z-8`) ──
-  if (plan.push.strategies.length > 0) await upsert(cfg, 'strategies', plan.push.strategies, 'strategy_key')
-  if (plan.push.settings && !(await pushSettings(cfg, plan.push.settings, schemaVersion))) {
-    throw new Error('settings PATCH 가 반영되지 않았다(영구 오류 또는 0행) — 기준을 쓰지 않는다')
+  // ── 원격 — strategies 먼저(settings 배열·positions.strategy_key 의 FK 대상) · settings 는 PATCH 하나로만(`Z-8`)
+  if (cfgOk) {
+    if (plan.push.strategies.length > 0) await upsert(cfg, 'strategies', plan.push.strategies, 'strategy_key')
+    if (plan.push.settings && !(await pushSettings(cfg, plan.push.settings, schemaVersion))) {
+      throw new Error('settings PATCH 가 반영되지 않았다(영구 오류 또는 0행) — 기준을 쓰지 않는다')
+    }
   }
+  if (posOk && posPlan.push) {
+    // 데몬 드레인과 같은 순서 — upsert 먼저, 지우기는 뒤(지우기부터 하면 upsert 실패 시 원격이 빈다).
+    // 필터는 staleTickerFilter 로만 만든다(빈 목록이어도 파티션 조건이 남는다).
+    const rows = positionRows({ updatedAt: at, positions: posPlan.push }, false, schemaVersion)
+    await upsert(cfg, 'positions', rows, 'ticker,dry_run')
+    await remove(cfg, 'positions', staleTickerFilter(rows.map((r) => r.ticker), false))
+  }
+  if (regOk && regPlan.action === 'push') await upsert(cfg, 'regime', [regPlan.pushRow], 'trade_date')
 
-  // ── 기준 (R0-9) — 커밋 **뒤에만**. 다시 읽은 로컬로 계산한다(다음 실행의 L 과 같은 식).
-  const h = configHashes({ schemaVersion, settings: loadSettings(), strategies: loadStrategies() }, project)
-  writeJSON(statePath(SYNC_BASE_FILE), { projectionVersion: PROJECTION_VERSION, settings: h.settings, strategies: h.strategies })
+  // ── 기준 (R0-9) — {settings + strategies} 커밋 **뒤에만**. 다시 읽은 로컬로 계산한다(다음 실행의 L 과 같은 식).
+  if (cfgOk) {
+    const h = configHashes({ schemaVersion, settings: loadSettings(), strategies: loadStrategies() }, project)
+    writeJSON(statePath(SYNC_BASE_FILE), { projectionVersion: PROJECTION_VERSION, settings: h.settings, strategies: h.strategies })
+  }
 } catch (e) {
-  const reason = `${safe(e)}${written.length > 0 ? ` · 로컬 반영됨: ${written.join(', ')}` : ''}`
+  const names = written.map((p) => p.split(/[\\/]/).pop())
+  const reason = `${safe(e)}${names.length > 0 ? ` · 로컬 반영됨: ${names.join(', ')}` : ''}`
   out(`\nSYNC_FAILED — ${reason}`)
-  for (const l of changeLines) out(`  ${l}`)
-  await alert(syncMessage({ pulls, pushes, failure: reason, lines: changeLines }))
+  for (const l of [...stopLines, ...changeLines]) out(`  ${l}`)
+  await alert(syncMessage({ pulls, pushes, failure: reason, lines: [...stopLines, ...changeLines] }))
   process.exit(1)
 }
 
-out(`\nSYNC_DONE — 원격→로컬 ${pulls} · 로컬→원격 ${pushes} · 기준 갱신`)
-for (const l of changeLines) out(`  ${l}`)
-await alert(syncMessage({ pulls, pushes, lines: changeLines }))
-process.exit(0)
+const blockedBundles = [!cfgOk, !posOk, !regOk].filter(Boolean).length
+out(`\nSYNC_DONE — 원격→로컬 ${pulls} · 로컬→원격 ${pushes}${cfgOk ? ' · 기준 갱신' : ''}${blockedBundles > 0 ? ` · 무변경 묶음 ${blockedBundles}` : ''}`)
+for (const l of [...stopLines, ...changeLines]) out(`  ${l}`)
+await alert(syncMessage({ pulls, pushes, blocked: blockedCount, lines: [...stopLines, ...blockedLines, ...changeLines] }))
+process.exit(blockedBundles > 0 ? 2 : 0)

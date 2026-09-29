@@ -387,3 +387,379 @@ export function syncMessage({ pulls = 0, pushes = 0, blocked = 0, failure = null
   const head = `🔄 상태 동기화 — 원격→로컬 ${pulls} · 로컬→원격 ${pushes} · 충돌 ${blocked}${failure ? ' · 실패' : ''}`
   return [head, ...(failure ? [`실패: ${failure}`] : []), ...lines].join('\n')
 }
+
+// ---------------------------------------------------------------------------
+// AU-3 — {positions} 묶음 계획 (R3-2 ~ R3-8) · {regime} 묶음 계획 (R3-11)
+//
+// "더 최신" 의 원천은 벽시계가 아니다(§1 결론 (가)): 포지션은 `holdingDays`(재배치만 올리는 단조
+// 논리 시계) + 손절선 max + **KIS 잔고 중재**, 국면은 `asOfDate`(거래일 문자열).
+// ---------------------------------------------------------------------------
+
+/** `positions.doc`·`regime.hysteresis_base` 가 있는 스키마(0022). `map.mjs::SYNC_DOC_SCHEMA_VERSION` 과 같은 값이다(G-AU3 ⓘ 가 대조). */
+export const SYNC_DOC_SCHEMA = 22
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * 손절가 판독. 무감시(부재·null)는 null, 유효한 양수는 그 값, **그 밖은 손상**(undefined).
+ * 손상을 null 로 접지 않는다 — 접으면 max 가 반대편 값으로 "무감시 해소" 를 해 버린다(손상은 고치지 않는다).
+ */
+function stopOf(doc) {
+  const p = doc?.stopLoss?.price
+  if (p === null || p === undefined) return null
+  return Number.isFinite(p) && p > 0 ? p : undefined
+}
+
+/** 포지션 문서 하나의 모양 검사. 위반 사유 목록(빈 배열 = 통과). 원격 `doc` 은 신뢰 경계다. */
+function positionDocProblems(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return ['문서가 객체가 아니다']
+  const out = []
+  if (typeof d.ticker !== 'string' || !d.ticker) out.push('ticker')
+  if (typeof d.entryDate !== 'string' || !ISO_DATE.test(d.entryDate)) out.push(`entryDate=${JSON.stringify(d.entryDate)}`)
+  if (!Number.isInteger(d.holdingDays) || d.holdingDays < 0) out.push(`holdingDays=${JSON.stringify(d.holdingDays)}`)
+  if (!Number.isInteger(d.qty) || d.qty <= 0) out.push(`qty=${JSON.stringify(d.qty)}`)
+  if (stopOf(d) === undefined) out.push(`stopLoss.price=${JSON.stringify(d.stopLoss?.price)}`)
+  return out
+}
+
+/**
+ * R3-6 확대 (2026-09-29 사용자 판정 "막는다") — **원격에서 온 문서**(추가 · holdingDays 로 채택)가 받는 순간
+ * 청산을 일으키는가. 사유 문자열 또는 null.
+ *
+ * - 현재가가 0·비유한수(판독 불가)면 판정할 수 없으니 막는다(안전 방향).
+ * - 손절선 ≥ 현재가 → 다음 tick 손절 시장가 매도.
+ * - 활성 트레일링 스톱의 발동가(`peakPrice*(1-trailPct/100)`) ≥ 현재가 → 다음 tick 전량 시장가 매도.
+ * - 미체결 익절(`!filled`) 중 하나라도 ≤ 현재가(또는 가격이 유한 양수가 아님) → 다음 tick 익절 매도. 체결된 단은 `evaluateHolding` 이 다시
+ *   발동하지 않으므로(risk.mjs 의 `!tp.filled`) 재지 않는다 — 재면 1차 익절 뒤 오른 종목이 매번 충돌이 된다.
+ * 로컬 문서가 채택된 경우는 부르지 않는다(재배치 STOP_BELOW_CLOSE 로 정당하게 만든 상태일 수 있다).
+ */
+function remoteDocTrigger(doc, { lastPrice, avgPrice: kisAvg }) {
+  if (!(Number.isFinite(lastPrice) && lastPrice > 0)) return `KIS 현재가 ${JSON.stringify(lastPrice)} 판독 불가 — 원격 문서를 검증할 수 없다`
+  // ── 일일 손실 한도 입력 (3차 리뷰 차단 · 2026-09-29 사용자 판정 "KIS 값과 대조")
+  //   데몬의 `dailyPnlPct` = (실현 + Σ(lastPrice−avgPrice)·qty) / (현금 + Σavg·qty) 는 **첫 REGULAR 보유 패스가
+  //   시세 갱신 전에 파일 값으로** 계산한다 — 원격 문서의 avg 1억 · last 1원 하나가 한도를 트립시켜 전 종목을
+  //   시장가로 판다. 그래서 문서가 KIS 값보다 **손실을 크게 보이게 하는 방향**만 막는다(안전 방향은 통과):
+  //   - avgPrice 가 높을수록 비율이 나빠진다(∂pct/∂avg = −qty·자산/분모² < 0). 위로는 KIS 평단 + 0.5원까지만
+  //     (KIS `pchs_avg_pric` 소수 자리 반올림 흡수 · 체결평균을 평단으로 쓰므로 정상 차이는 0에 가깝다 ·
+  //     executor.mjs 가 매수 체결 시 avgFill 로 덮는다). 아래로는 1% 까지 — 낮으면 한도 판정은 안전하지만
+  //     재배치가 평단으로 본전 손절·익절을 다시 계산하므로(rollover-lines) 터무니없는 값은 막는다.
+  //   - lastPrice 는 **비교하지 않고 KIS 현재가로 대체한다**(호출자 · 4차 리뷰 · 2026-09-29). 문서 값은 데몬의
+  //     마지막 폴링(15:20 전후) 관측값이라 확정 종가와 시점이 달라, 비교하면 정상 문서가 이틀에 한 번 충돌한다.
+  //     대체하면 산식의 현재가 입력이 조작 불가가 되고 허용 폭도 필요 없다(운영규칙 1 — 가격의 원천은 KIS).
+  //   KIS 평단이 0·음수·NaN(판독 불가)이면 아래 범위식이 어느 문서 평단으로도 참이 되지 않아 그대로 충돌이다.
+  if (!(doc.avgPrice <= kisAvg + AVG_UP_TOL_KRW && doc.avgPrice >= kisAvg * (1 - AVG_DOWN_TOL_PCT / 100))) {
+    return `원격 문서 평단 ${doc.avgPrice} ≠ KIS 평단 ${kisAvg} (허용 +${AVG_UP_TOL_KRW}원 · −${AVG_DOWN_TOL_PCT}%) — 일일 손실 판정을 왜곡한다`
+  }
+
+  const stop = stopOf(doc)
+  if (stop !== null && stop >= lastPrice) return `원격 문서 손절선 ${stop} ≥ KIS 현재가 ${lastPrice}`
+  // 미체결 익절 단의 가격이 유한 양수가 아니면 막는다 — 엔진은 `price >= tp.price` 로 비교해서 문자열 "1" 을
+  // 숫자로 바꿔 발동한다(거르기만 하면 그 문서가 통과해 받는 순간 익절 매도가 나간다 · 재리뷰 bug:).
+  for (const t of Array.isArray(doc.takeProfit) ? doc.takeProfit : []) {
+    if (!t || t.filled) continue
+    if (typeof t.price !== 'number' || !Number.isFinite(t.price) || t.price <= 0) return `원격 문서 미체결 익절가 ${JSON.stringify(t.price)} 가 유한 양수가 아니다`
+    if (t.price <= lastPrice) return `원격 문서 익절가 ${t.price} ≤ KIS 현재가 ${lastPrice}`
+  }
+  // 트레일링 스톱 — `risk.mjs::evaluateHolding` 의 발동식과 **같은 산식·같은 부등호**다(G-AU3 ⓒ 가 소스·값으로 대조).
+  // 활성인데 파라미터를 못 읽으면 발동 여부를 모르니 막는다.
+  const ts = doc.trailingStop
+  if (ts?.active) {
+    const ok = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0
+    if (!ok(ts.peakPrice) || !ok(ts.trailPct)) return `원격 문서 트레일링 스톱 파라미터 판독 불가 (peakPrice=${JSON.stringify(ts.peakPrice)} · trailPct=${JSON.stringify(ts.trailPct)})`
+    const trigger = ts.peakPrice * (1 - ts.trailPct / 100)
+    if (lastPrice <= trigger) return `원격 문서 트레일링 발동가 ${trigger} ≥ KIS 현재가 ${lastPrice}`
+  }
+  return null
+}
+
+/** 원격 문서 평단의 KIS 대조 허용 폭 — 위로 0.5원(반올림) · 아래로 1%. 근거는 remoteDocTrigger 주석. */
+const AVG_UP_TOL_KRW = 0.5
+const AVG_DOWN_TOL_PCT = 1
+
+/** 원격 문서 추가 모양 검사 (3차 리뷰 권고) — 금액·배열 필드가 숫자·배열이 아니면 받지 않는다. */
+function remoteDocShapeProblems(d) {
+  const out = []
+  const pos = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0
+  if (!pos(d.avgPrice)) out.push(`avgPrice=${JSON.stringify(d.avgPrice)}`)
+  // lastPrice 는 보지 않는다 — 원격발 문서에서는 KIS 현재가로 대체된다(withKisLastPrice).
+  if (d.takeProfit !== undefined && d.takeProfit !== null && !(Array.isArray(d.takeProfit) && d.takeProfit.every((t) => t && typeof t === 'object'))) {
+    out.push('takeProfit 가 객체 배열이 아니다')
+  } else if (Array.isArray(d.takeProfit)) {
+    // 매도 비율 — 엔진은 floor(qty × pct/100) 을 판다. 100 초과면 보유보다 많이, 0 이하·비수치면 NaN·0 주문이다.
+    for (const t of d.takeProfit) {
+      if ('sellPctOfPosition' in t && !(typeof t.sellPctOfPosition === 'number' && t.sellPctOfPosition > 0 && t.sellPctOfPosition <= 100)) {
+        out.push(`takeProfit[].sellPctOfPosition=${JSON.stringify(t.sellPctOfPosition)}`)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * 원격발 문서의 lastPrice 를 KIS 현재가로 대체한다 (4차 리뷰 · 2026-09-29 · 운영규칙 1).
+ * lastPrice 는 전략 상태가 아니라 **관측값**이다(데몬도 첫 보유 패스에서 시세로 덮는다). 바뀐 값은 필드 변경
+ * 줄로만 남긴다 — 이것 하나로 알림 조건을 만들지 않는다(추가·채택 자체가 이미 변경이라 호출 경로에서 독립 트리거가 없다).
+ */
+function withKisLastPrice(id, doc, kisLast, changes) {
+  if (doc.lastPrice === kisLast) return doc
+  changes.push(`${id}.lastPrice: ${JSON.stringify(doc.lastPrice)} → ${kisLast} (KIS 현재가로 대체 · 관측값)`)
+  return { ...doc, lastPrice: kisLast }
+}
+
+/**
+ * 원격 문서의 eodExit 예약 알림 줄 (2026-09-29 사용자 판정 "예외로 수용"). 정당한 재배치 예약과 구별할 수
+ * 없어 받되, 받는 순간 다음 정규장 첫 tick 에 전량 시장가 청산된다는 사실을 알림 맨 앞에 싣는다.
+ */
+function eodNotice(id, doc) {
+  if (!doc.eodExit) return null
+  return `⚠️ ${id.split('|')[0]}: 다음 정규장 시가(첫 REGULAR tick) 전량 청산 예정(원격 eodExit · ${doc.eodExit.reason ?? doc.eodExit.type ?? '사유 없음'})`
+}
+
+/** 포지션 동일성 (R3-3). 같은 티커라도 진입일이 다르면 다른 포지션(청산 후 재진입)이다. */
+const idOf = (d) => `${d.ticker}|${d.entryDate}`
+
+/**
+ * 손절선 병합 (R3-5 · 운영규칙 2). `own` 은 택한 문서의 값, `other` 는 진 쪽 값(null = 무감시).
+ * 둘 다 null 이면 null(⛔ 지어내지 않는다 · F 조항) · 한쪽 null 이면 다른 쪽 값 · 아니면 큰 값.
+ */
+export function mergeStop(own, other) {
+  if (own === null) return other
+  if (other === null) return own
+  return Math.max(own, other)
+}
+
+/**
+ * {positions} 묶음 계획. **I/O 0 · 시계 0.**
+ *
+ * 두 번 부른다: `broker` 를 null 로 넘기면 KIS 없이 판정할 수 있는 것(스키마·모양·doc 부재·미체결)만
+ * 보고 **`status: 'need-broker'`** 를 낸다 — 호출자는 그때만 `getBalance()` 를 1회 부르고 다시 넘긴다.
+ * 이미 동기화 불가·충돌이면 KIS 를 부르지 않는다(결과가 바뀌지 않는다). 양쪽 다 비었으면 `ok`(할 일 0 · KIS 0).
+ *
+ * @param {object} p
+ * @param {number} p.schemaVersion
+ * @param {object[]} p.local  로컬 `positions.json` 의 positions(파일 부재 = [])
+ * @param {object[]} p.remote 원격 행(`dry_run=false` 파티션)
+ * @param {Array<{ticker:string, qty:number, lastPrice:number}>|null} p.broker KIS 잔고(qty>0 행) · null = 아직 안 부름
+ * @returns {{ status: 'ok'|'unsyncable'|'conflict'|'need-broker', unsyncable: string[], conflicts: string[],
+ *             next: object[]|null, push: object[]|null, stopRaises: string[], changes: string[],
+ *             pulls: number, pushes: number }}
+ *          `next` = 로컬에 쓸 새 positions 배열(무변경 null) · `push` = 원격에 올릴 결과 문서 집합(무변경 null)
+ */
+export function planPositions({ schemaVersion, local, remote, broker = null }) {
+  const unsyncable = []
+  const conflicts = []
+  const res = (extra = {}) => ({
+    status: unsyncable.length > 0 ? 'unsyncable' : conflicts.length > 0 ? 'conflict' : 'ok',
+    unsyncable,
+    conflicts,
+    next: null,
+    push: null,
+    stopRaises: [],
+    notices: [],
+    changes: [],
+    pulls: 0,
+    pushes: 0,
+    ...extra,
+  })
+  if (!Array.isArray(local) || !Array.isArray(remote)) throw new Error('planPositions: local·remote 는 배열이어야 한다')
+  if (local.length === 0 && remote.length === 0) return res()
+  if (!(schemaVersion >= SYNC_DOC_SCHEMA)) {
+    unsyncable.push(`원격 스키마 v${schemaVersion} < ${SYNC_DOC_SCHEMA} — positions.doc 컬럼이 없어 원격이 포지션을 무손실로 표현하지 못한다(마이그레이션 0022 적용 필요)`)
+    return res()
+  }
+
+  // ── 모양 (R3-2 · 신뢰 경계) — 손상은 고치지 않는다
+  const L = new Map()
+  for (const d of local) {
+    const bad = positionDocProblems(d)
+    if (bad.length > 0) unsyncable.push(`로컬 포지션 ${d?.ticker ?? '(티커 없음)'} 모양 위반 [${bad.join(', ')}]`)
+    else if (L.has(idOf(d))) unsyncable.push(`로컬 포지션 ${idOf(d)} 가 두 번 있다`)
+    else L.set(idOf(d), d)
+  }
+  const R = new Map()
+  for (const row of remote) {
+    const t = row?.ticker
+    // ⛔ 행 컬럼으로 문서를 재구성하지 않는다(§1 #4 손실) — doc 이 없는 행이 하나라도 있으면 묶음 전체가 불가다.
+    if (row?.doc === null || row?.doc === undefined) {
+      unsyncable.push(`원격 포지션 ${t ?? '(티커 없음)'} 에 doc 이 없다 — 구 빌드 데몬이 push 한 행(그 PC 에서 새 빌드 데몬을 한 번 띄우면 해소) (R3-2)`)
+      continue
+    }
+    const bad = positionDocProblems(row.doc)
+    if (bad.length === 0) bad.push(...remoteDocShapeProblems(row.doc))
+    if (row.doc?.ticker !== t) bad.push(`doc.ticker ${JSON.stringify(row.doc?.ticker)} ≠ 행 ticker ${JSON.stringify(t)}`)
+    if (row.dry_run !== false) bad.push('dry_run 이 false 가 아니다')
+    if (bad.length > 0) unsyncable.push(`원격 포지션 ${t ?? '(티커 없음)'} 모양 위반 [${bad.join(', ')}]`)
+    else if (R.has(idOf(row.doc))) unsyncable.push(`원격 포지션 ${idOf(row.doc)} 가 두 번 있다`)
+    else R.set(idOf(row.doc), row.doc)
+  }
+  if (unsyncable.length > 0) return res()
+
+  // ── 미체결 (R3-8) — 체결 수렴은 데몬(resolvePendingOrders) 소유다
+  for (const [side, m] of [['로컬', L], ['원격', R]]) {
+    for (const [id, d] of m) if (d.pendingOrder) conflicts.push(`${side} 포지션 ${id} 에 미체결 주문이 있다 — 데몬이 체결을 수렴한 뒤 다시 실행 (R3-8)`)
+  }
+  if (conflicts.length > 0) return res()
+  if (broker === null) return res({ status: 'need-broker' })
+
+  // ── KIS 잔고 (R3-7) — 존재·수량의 진실. 신뢰 경계라 모양부터 본다(모르는 모양 = 던짐 = 실패).
+  if (!Array.isArray(broker)) throw new Error('KIS 잔고가 배열이 아니다')
+  const held = new Map()
+  for (const b of broker) {
+    if (typeof b?.ticker !== 'string' || !b.ticker || !Number.isInteger(b.qty) || b.qty <= 0 || !Number.isFinite(b.lastPrice) || !Number.isFinite(b.avgPrice)) {
+      throw new Error(`KIS 잔고 행 모양 위반: ${JSON.stringify(b).slice(0, 120)}`)
+    }
+    const h = held.get(b.ticker)
+    held.set(b.ticker, { qty: (h?.qty ?? 0) + b.qty, lastPrice: b.lastPrice, avgPrice: b.avgPrice })
+  }
+
+  const result = new Map()
+  const stopRaises = []
+  const changes = []
+  const notices = []
+  for (const id of [...new Set([...L.keys(), ...R.keys()])].sort()) {
+    const l = L.get(id) ?? null
+    const r = R.get(id) ?? null
+    const h = held.get((l ?? r).ticker) ?? null
+    if (l && r && h) {
+      // R3-4 — holdingDays 큰 쪽의 문서 전체 · 동률은 로컬. ⛔ updatedAt·lastPriceAt 으로 고르지 않는다.
+      const remoteWins = r.holdingDays > l.holdingDays
+      const [win, lose] = remoteWins ? [r, l] : [l, r]
+      const own = stopOf(win)
+      const merged = mergeStop(own, stopOf(lose))
+      let doc = win
+      if (merged !== own) {
+        // R3-6 — 진 쪽 값으로 **올라간** 손절선이 현재가 이상이면 받는 순간 시장가 청산이다. 막는다.
+        //   택한 문서가 **로컬**이면 그 자신의 손절선은 재판정하지 않는다(재배치 STOP_BELOW_CLOSE 로 정당한 상태) ·
+        //   택한 문서가 **원격**이면 아래 remoteDocTrigger 가 문서 자체를 잰다(2026-09-29 사용자 판정).
+        if (!(merged < h.lastPrice)) {
+          conflicts.push(`${id}: ${remoteWins ? '로컬' : '원격'} 손절선 ${merged} 이 KIS 현재가 ${h.lastPrice} 이상 — 받으면 즉시 청산된다 (R3-6)`)
+          continue
+        }
+        // ⛔ price 외 필드(pct 등)는 섞지 않는다 — 문서 선택(R3-4)이 소유한다.
+        doc = { ...win, stopLoss: { ...(win.stopLoss ?? {}), price: merged } }
+        stopRaises.push(`🔺 손절선 상향 ${id}: ${own ?? '없음(무감시)'} → ${merged} (${remoteWins ? '로컬' : '원격'} 값이 더 높다)`)
+      }
+      if (remoteWins) {
+        const why = remoteDocTrigger(doc, h)
+        if (why) {
+          conflicts.push(`🚫 ${id}: ${why} — 받으면 즉시 청산된다 · 포지션 묶음 무변경 (R3-6)`)
+          continue
+        }
+        changes.push(`${id}: 원격 문서 채택 (holdingDays 로컬 ${l.holdingDays} < 원격 ${r.holdingDays})`)
+        const n = eodNotice(id, doc)
+        if (n) notices.push(n)
+        doc = withKisLastPrice(id, doc, h.lastPrice, changes)
+      }
+      result.set(id, doc)
+    } else if (!l && r && h) {
+      const why = remoteDocTrigger(r, h)
+      if (why) {
+        conflicts.push(`🚫 ${id}: ${why} — 받으면 즉시 청산된다 · 포지션 묶음 무변경 (R3-6)`)
+        continue
+      }
+      changes.push(`${id}: 원격 문서 추가 — 다른 PC 가 산 보유 (KIS ${h.qty}주)`)
+      const n = eodNotice(id, r)
+      if (n) notices.push(n)
+      result.set(id, withKisLastPrice(id, r, h.lastPrice, changes))
+    } else if (l && !r && !h) {
+      // 원격 부재 ∧ 잔고 0 — **양쪽 증거**가 있을 때만 지운다(다른 PC 에서 청산됨).
+      changes.push(`${id}: 로컬에서 제거 — 원격 부재 · KIS 잔고 0 (다른 PC 에서 청산됨)`)
+    } else if (l) {
+      // 로컬 유지 — (로컬·KIS) 원격 부재는 삭제 근거가 아니다 · (로컬·원격·KIS 0) PHANTOM 은 기동 잔고 대조 소유.
+      result.set(id, l)
+    }
+    // (원격만 · KIS 0) = 추가하지 않음 · (KIS 만) = UNTRACKED — 손절선을 모르니 편입하지 않는다(daemon.mjs 사유 승계).
+  }
+
+  // 결과 집합 — 티커당 1개 · KIS 보유 티커의 수량 합 = KIS 수량(⛔ 고쳐 쓰지 않는다 · 자동 보정 금지).
+  // KIS 0 인 티커(PHANTOM)는 수량 대조 대상이 아니다 — 위 표의 "로컬 유지" 행이고 기동 잔고 대조가 경보한다.
+  const byTicker = new Map()
+  for (const d of result.values()) byTicker.set(d.ticker, [...(byTicker.get(d.ticker) ?? []), d])
+  for (const [t, docs] of byTicker) {
+    if (docs.length > 1) conflicts.push(`${t}: 진입일이 다른 포지션 ${docs.length}개 (${docs.map((d) => d.entryDate).join(', ')}) — 같은 티커는 하나여야 한다 (R3-7)`)
+    const h = held.get(t)
+    const sum = docs.reduce((s, d) => s + d.qty, 0)
+    if (h && sum !== h.qty) conflicts.push(`${t}: 수량 ${sum}주 ≠ KIS ${h.qty}주 — 자동 보정하지 않는다 (R3-7)`)
+  }
+  if (conflicts.length > 0) return res()
+
+  // 불변식 1 (§4-1) — 결과에 남은 로컬 포지션의 손절선이 내려가거나 사라지면 계획 자체가 결함이다(쓰지 않고 던진다).
+  for (const [id, d] of result) {
+    const before = L.has(id) ? stopOf(L.get(id)) : null
+    const after = stopOf(d)
+    if (before !== null && !(after !== null && after >= before)) throw new Error(`불변식 1 위반: ${id} 손절선 ${before} → ${after}`)
+  }
+
+  // 로컬 순서를 보존하고 새로 들어온 것은 뒤에(동일성 순).
+  const next = [
+    ...local.filter((d) => result.has(idOf(d))).map((d) => result.get(idOf(d))),
+    ...[...result.keys()].filter((id) => !L.has(id)).map((id) => result.get(id)),
+  ]
+  const same = (a, b) => canonicalHash({ v: a ?? null }) === canonicalHash({ v: b ?? null })
+  const remoteByTicker = new Map([...R.values()].map((d) => [d.ticker, d]))
+  const pushes = [...new Set([...byTicker.keys(), ...remoteByTicker.keys()])].filter((t) => !same(byTicker.get(t)?.[0], remoteByTicker.get(t))).length
+  const pulls = [...new Set([...L.keys(), ...result.keys()])].filter((id) => !same(L.get(id), result.get(id))).length
+  return res({ next: pulls > 0 ? next : null, push: pushes > 0 ? next : null, stopRaises, notices, changes, pulls, pushes })
+}
+
+const REGIME_VALUES = ['UPTREND', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND']
+
+/** 원격 regime 행 → 로컬 `regime.json` 문서. 이름만 옮긴다(값 변환 0). */
+export function regimeDocFromRow(row) {
+  return {
+    asOfDate: row.trade_date,
+    regime: row.regime,
+    confidence: row.confidence,
+    evidence: row.evidence,
+    params: row.params,
+    hysteresisBase: row.hysteresis_base,
+  }
+}
+
+/**
+ * {regime} 묶음 계획 (R3-11). **I/O 0 · 시계 0.** 투영(`regimeRow`)은 인자로 받는다(사본 금지).
+ *
+ * 원격 `trade_date` > 로컬 `asOfDate` → pull(`hysteresis_base` 가 비면 **안 받는다** = 무손실 아님) ·
+ * 작으면 push · 같고 내용이 같으면 무변경 · 같고 다르면 충돌. 날짜는 `YYYY-MM-DD` 라 문자열 비교가 곧 날짜 비교다.
+ *
+ * @returns {{ status: 'ok'|'unsyncable'|'conflict', reasons: string[], action: 'none'|'pull'|'push',
+ *             pullDoc: object|null, pushRow: object|null, line: string|null }}
+ */
+export function planRegime({ schemaVersion, local, remote }, { regimeRow }) {
+  const out = (status, extra = {}) => ({ status, reasons: [], action: 'none', pullDoc: null, pushRow: null, line: null, ...extra })
+  if (!local && !remote) return out('ok')
+  if (!(schemaVersion >= SYNC_DOC_SCHEMA)) {
+    return out('unsyncable', { reasons: [`원격 스키마 v${schemaVersion} < ${SYNC_DOC_SCHEMA} — regime.hysteresis_base 컬럼이 없다(마이그레이션 0022 적용 필요)`] })
+  }
+  // 로컬 무손실 — 투영 왕복에서 값이 바뀌면(세탁·지어낸 필드·싣지 않는 필드) 어느 방향도 하지 않는다(R2-2 승계).
+  let lRow = null
+  if (local) {
+    lRow = regimeRow(local, schemaVersion)
+    const loss = lRow ? roundTripLoss(local, regimeDocFromRow(lRow)) : ['asOfDate·regime 누락']
+    if (loss.length > 0 || !ISO_DATE.test(local.asOfDate) || !REGIME_VALUES.includes(local.regime)) {
+      return out('unsyncable', { reasons: [`로컬 regime.json 이 투영 왕복에서 바뀐다 [${loss.join(', ') || 'asOfDate·regime 형식'}] — 손상은 고치지 않는다`] })
+    }
+  }
+  if (remote) {
+    const rRow = regimeRow(regimeDocFromRow(remote), schemaVersion)
+    const loss = rRow ? roundTripLoss(pick(remote, Object.keys(rRow)), rRow) : ['trade_date·regime 누락']
+    if (loss.length > 0 || !ISO_DATE.test(String(remote.trade_date)) || !REGIME_VALUES.includes(remote.regime)) {
+      return out('unsyncable', { reasons: [`원격 regime ${remote.trade_date} 행 모양 위반 [${loss.join(', ') || 'trade_date·regime 형식'}] — 받지 않는다`] })
+    }
+  }
+  const lDate = local?.asOfDate ?? null
+  const rDate = remote?.trade_date ?? null
+  if (rDate !== null && (lDate === null || rDate > lDate)) {
+    if (remote.hysteresis_base === null || remote.hysteresis_base === undefined) {
+      return out('unsyncable', { reasons: [`원격 regime ${rDate} 의 hysteresis_base 가 비어 있다 — 무손실이 아니라 받지 않는다 (R3-11)`] })
+    }
+    const line = `regime: ${lDate ?? '없음'} ${local?.regime ?? ''} → ${rDate} ${remote.regime} · hysteresisBase ${JSON.stringify(local?.hysteresisBase ?? null)} → ${JSON.stringify(remote.hysteresis_base)} (원격→로컬)`
+    return out('ok', { action: 'pull', pullDoc: regimeDocFromRow(remote), line })
+  }
+  if (lDate !== null && (rDate === null || lDate > rDate)) {
+    return out('ok', { action: 'push', pushRow: lRow, line: `regime: 원격 ${rDate ?? '없음'} → ${lDate} ${local.regime} (로컬→원격)` })
+  }
+  if (canonicalHash(lRow) === canonicalHash(pick(remote, Object.keys(lRow)))) return out('ok')
+  const d = diffRow(lRow, remote)
+  return out('conflict', { reasons: [`regime ${lDate}: 같은 날짜인데 내용이 다르다 [${[...d.diff, ...d.localOnly].join(', ')}] — 무변경 (R3-11)`] })
+}

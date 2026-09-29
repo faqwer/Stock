@@ -370,6 +370,12 @@ let configGetStatus = 200
 // 방금 만든 테이블이 PostgREST 캐시에 아직 없는 상태를 N회 재현한다 ([10] 캔들 push 재시도).
 let candleCacheMiss = 0
 let selftestVersion = 0
+/**
+ * `AU-3` G-AU3 — 스텁 DB 의 "실제" 스키마 버전. schema_version 판독이 보고한 값에서 시작해 exec_sql 로
+ * 적용된 마이그레이션(`values (N)`)만큼 오른다. 0022 미만인데 `doc`·`hysteresis_base` 를 실으면
+ * PGRST204 로 거부한다 — `Z-8` 교훈: map 반환값만 재면 DB 가 그 payload 를 받는지는 안 잰다.
+ */
+let stubDbVersion = 0
 /** publication 정상 — 데몬이 지우지 않는 3종만, replica identity 기본값 */
 const SAFE_ROWS = [
   { table_name: 'daemon_heartbeat', replica_identity: 'default' },
@@ -499,6 +505,20 @@ const server = createServer((req, res) => {
       res.writeHead(204)
       return res.end()
     }
+    if (req.method === 'POST' && req.url.startsWith('/rest/v1/rpc/exec_sql')) {
+      const m = body.match(/schema_version[^;]*values \((\d+)\)/i)
+      if (m) stubDbVersion = Math.max(stubDbVersion, Number(m[1]))
+    }
+    if (req.method === 'POST' && (req.url.startsWith('/rest/v1/positions') || req.url.startsWith('/rest/v1/regime'))) {
+      const rowsX = (() => { try { return JSON.parse(body) } catch { return [] } })()
+      const newCol = rowsX.some((r) => 'doc' in r || 'hysteresis_base' in r)
+      const badType = rowsX.some((r) => ('doc' in r && r.doc !== null && (typeof r.doc !== 'object' || Array.isArray(r.doc))) ||
+        ('hysteresis_base' in r && r.hysteresis_base !== null && typeof r.hysteresis_base !== 'string'))
+      if ((newCol && stubDbVersion < 22) || badType) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"PGRST204","message":"Could not find the \'doc\' column in the schema cache"}')
+      }
+    }
     // ★★ 0017 의 `settings_strategy_keys_fk` BEFORE INSERT 트리거를 흉내낸다 (2026-09-13 §13).
     //    `POST ...?on_conflict=id` 는 `INSERT ... ON CONFLICT` 이고 Postgres 는 **충돌 판정보다
     //    먼저** 이 트리거를 돌린다 — NEW 는 제안된 INSERT 튜플이라, 배열 컬럼이 payload 에서
@@ -552,6 +572,7 @@ const server = createServer((req, res) => {
       // sqlfail-v0 = 부트스트랩 대장은 있으나 아무 마이그레이션도 안 붙은 상태
       // v10/candlefail = 캔들 마이그레이션까지 적용된 프로젝트 ([10] 캔들 push 검증용)
       const v10 = mode === 'v10' || mode === 'candlefail'
+      stubDbVersion = mode === 'sqlfail-v0' ? 0 : v10 ? 10 : 1
       return res.end(mode === 'sqlfail-v0' ? '[]' : v10 ? '[{"version":10}]' : '[{"version":1}]')
     }
     res.writeHead(204)
@@ -681,6 +702,13 @@ eq('★ 마지막 값만 전송된다', JSON.parse(reqs('POST', 'positions')[0].
 // 버전을 안 넘기면(기본값 0) 이 필드가 조용히 사라지므로, 배선의 살아 있음을 실전송으로 잡는다.
 ok('★★ 실전송 body 에 capital_bucket 이 실린다 (v15 · schemaVersion 배선이 살아 있는지)',
   'capital_bucket' in JSON.parse(reqs('POST', 'positions')[0].body)[0])
+// `AU-3` — 0022 적용 프로젝트(스텁이 exec_sql 로 v22 이상이 됐다)면 doc 이 실리고 **DB 가 받는다**.
+{
+  const row0 = JSON.parse(reqs('POST', 'positions')[0].body)[0]
+  ok('★★ AU-3 — v22 이상이면 positions 실전송 body 에 doc(로컬 객체 전체)이 실린다',
+    LATEST >= 22 && row0.doc && row0.doc.ticker === row0.ticker && JSON.stringify(row0.doc) === JSON.stringify(POS.positions[0]),
+    `LATEST=${LATEST} doc=${JSON.stringify(row0.doc)?.slice(0, 120)}`)
+}
 // DELETE 는 upsert **응답을 받은 뒤** 나가므로, 위의 POST 관측만으로는 아직 안 와 있을 수
 // 있다(3회 중 1회꼴로 재현). 요청 관측으로 다음 단계를 단언하면 간헐 실패한다 — 직전에
 // 잡은 커서 경합과 같은 유형이다. 아래 두 단언도 이 대기에 함께 기댄다.
@@ -923,6 +951,19 @@ ok('실패 사실을 로그로 남긴다 (조용히 접지 않는다)',
   degradedLogs.some((m) => /마이그레이션.*실패/.test(m)), degradedLogs.join(' | '))
 ok('★ 실패를 경보로도 올린다 — 사용자가 Realtime 미적용을 알 수 있다',
   await waitFor(() => reqs('POST', 'daemon_logs').some((s) => s.body.includes('스키마 마이그레이션 미완료'))))
+// `AU-3` G-AU3 ⓘ — v1 에 멈춘 프로젝트(0022 미적용)에서도 positions·regime 이 올라간다. doc·hysteresis_base 를
+// 실으면 스텁이 PGRST204 로 거부하고 슬롯이 안 비워져 드레인이 멈춘다(v9 선례와 같은 축).
+{
+  const pFrom = seen.length
+  mirror.markPositions({ updatedAt: '2026-09-29T00:00:00.000Z', positions: [POS.positions[0]] })
+  mirror.markRegime({ asOfDate: '2026-09-29', regime: 'UPTREND', confidence: 0.6, hysteresisBase: 'SIDEWAYS' })
+  const posts = () => seen.slice(pFrom).filter((q) => q.method === 'POST' && /^\/rest\/v1\/(positions|regime)/.test(q.url))
+  ok('v1 프로젝트에서 positions·regime push 가 나간다', await waitFor(() => posts().length >= 2), `${posts().length}건`)
+  ok('★★ AU-3 — 0022 미적용(v1)이면 doc·hysteresis_base 를 싣지 않는다 (PGRST204 → 드레인 정지 차단)',
+    posts().every((q) => JSON.parse(q.body).every((r) => !('doc' in r) && !('hysteresis_base' in r))))
+  await new Promise((r) => setTimeout(r, 1200))
+  eq('★ 스텁 제약을 통과했다 — 실패 스트릭 0', mirror.mirrorStatus().failStreak, 0)
+}
 await mirror.stopMirror({ mode: 'paper', running: false })
 
 // ── ★★ `AU-2` R2-7 — 데몬 부팅 settings·strategies push 게이트 (G-AU2 ⓘ) ─────────

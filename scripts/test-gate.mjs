@@ -15667,7 +15667,7 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
     const src = au2Cli.slice(au2Cli.indexOf('// ── COMMIT ──'))
     const iRemote = src.indexOf('pushSettings(cfg')
     const iBase = src.indexOf('writeJSON(statePath(SYNC_BASE_FILE)')
-    const iLocal = src.indexOf('writeJSON(statePath(name), next)')
+    const iLocal = src.indexOf('writeJSON(path, next)')
     assert.ok(iLocal > 0 && iRemote > iLocal && iBase > iRemote, `쓰기 순서가 로컬 → 원격 → 기준이 아니다 (${iLocal}/${iRemote}/${iBase})`)
   })
 
@@ -15799,6 +15799,656 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
   })
 
   await new Promise((r) => au2Server.close(r))
+}
+
+// ---------------------------------------------------------------------------
+// 후보 AU-3 — 포지션·국면 양방향 (G-AU3 ★ 손절 하향 0 · 날조 0 · 부분 적용 0)
+//
+// ⚠️ 실제 Supabase·KIS·텔레그램 0건 — 루프백 스텁 하나가 PostgREST 와 KIS(토큰·잔고)를 함께 흉내낸다.
+//    KIS 토큰 캐시(`auth.mjs` 의 tmpdir)는 TEMP/TMP 를 임시 루트로 돌려 격리한다(G-BE2 규약).
+// ⚠️ 판정은 exit code · 파일 원문 · 스텁이 실제로 받은 요청으로만 잰다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
+{
+  const lf = (p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const au3Cli = lf(['scripts', 'sync-state.mjs'])
+  const au3Map = await import('../engine/mirror/map.mjs')
+  const au3D = await import('../engine/sync/decide.mjs')
+  const au3Base = await import('../engine/sync/base.mjs')
+  const SV = 22
+  const clone = (v) => structuredClone(v)
+  const SK = 'turtle-20d-breakout'
+  // §1 #4 의 손실 필드를 **전부** 담은 로컬 포지션(stopLoss.pct·rolledOver·takeProfit[].filled·sellPctOfPosition·
+  // eodExit·factorRank·lastPriceAt·strategyTag · pendingOrder 는 ⓙ 에서 따로).
+  const P = (o = {}) => ({
+    ticker: '005930',
+    name: '삼성전자',
+    market: 'KOSPI',
+    capitalBucket: 'satellite',
+    factorRank: null,
+    qty: 10,
+    avgPrice: 70000,
+    entryDate: '2026-09-20',
+    holdingDays: 3,
+    strategyTag: 'UPTREND · 20일선 +2.1%',
+    strategy_key: SK,
+    rationale: '돌파',
+    stopLoss: { price: 66000, pct: -4, rolledOver: true },
+    takeProfit: [{ price: 75000, sellPctOfPosition: 50, filled: false }, { price: 80000, sellPctOfPosition: 50, filled: false }],
+    trailingStop: null,
+    lastPrice: 71000,
+    lastPriceAt: '2026-09-29T06:30:00.000Z',
+    eodExit: { type: 'NEXT_OPEN', reason: 'MAX_HOLDING_DAYS' },
+    ...o,
+  })
+  const withStop = (d, price) => ({ ...d, stopLoss: price === null ? null : { ...(d.stopLoss ?? {}), price } })
+  const rowOf = (d, sv = SV) => au3Map.positionRow(d, false, '2026-09-29T00:00:00.000Z', sv)
+  // KIS 잔고 행 — 평단 기본값은 P() 의 avgPrice(70000)와 같다(원격 문서 평단 대조 · 3차 리뷰).
+  const K = (ticker, qty, lastPrice = 71000, avgPrice = 70000) => ({ ticker, qty, lastPrice, avgPrice })
+  const planP = (local, remote, broker, sv = SV) =>
+    au3D.planPositions({ schemaVersion: sv, local: clone(local), remote: remote.map((d) => (d && d.dry_run === false ? clone(d) : rowOf(d, sv))), broker: broker === null ? null : clone(broker) })
+  const stopIn = (p, id) => {
+    const d = (p.next ?? p.push ?? []).find((x) => `${x.ticker}|${x.entryDate}` === id)
+    return d ? (d.stopLoss?.price ?? null) : undefined
+  }
+
+  check('G-AU3 ⓐ 손절 max 값 표 — 원격 낮음→로컬 · 원격 높음→원격 · null/값→값 · 값/null→값 · null/null→null (계획 경유)', () => {
+    const m = au3D.mergeStop
+    assert.equal(m(66000, 65000), 66000)
+    assert.equal(m(66000, 67000), 67000)
+    assert.equal(m(null, 67000), 67000, '무감시 로컬이 원격 값으로 해소되지 않는다')
+    assert.equal(m(66000, null), 66000, '원격 무감시가 로컬 손절선을 지운다 — 값 → null 금지(§4-1)')
+    assert.equal(m(null, null), null, '둘 다 null 인데 손절선을 지어냈다(F 조항)')
+    const id = '005930|2026-09-20'
+    const run = (l, r) => planP([withStop(P(), l)], [withStop(P(), r)], [K('005930', 10)])
+    const low = run(66000, 65000)
+    assert.equal(low.status, 'ok')
+    assert.equal(stopIn(low, id), 66000, '원격이 낮은데 로컬 손절선이 내려갔다')
+    assert.equal(low.next, null, '원격이 낮을 뿐인데 로컬을 바꿨다')
+    const high = run(66000, 67000)
+    assert.equal(high.status, 'ok')
+    assert.equal(high.next?.[0]?.stopLoss?.price, 67000, '원격이 높은데 받지 않았다')
+    assert.equal(high.next[0].stopLoss.pct, -4, '손절선 외 필드가 진 쪽에서 섞였다(R3-5)')
+    assert.match(high.stopRaises[0] ?? '', /손절선 상향 005930\|2026-09-20: 66000 → 67000/, '손절선 상향 줄이 없다(알림 맨 앞)')
+    assert.equal(run(null, 67000).next?.[0]?.stopLoss?.price, 67000)
+    assert.equal(stopIn(run(66000, null), id), 66000)
+    const nn = run(null, null)
+    assert.equal(nn.status, 'ok')
+    assert.deepEqual([nn.next, nn.push], [null, null], 'null/null 인데 값이 생겼다(무변경 = 로컬 null 유지)')
+    // 손상 값은 null 로 접지 않는다 — 접으면 원격 값으로 "무감시 해소" 가 일어난다.
+    assert.equal(planP([withStop(P(), 'x')], [P()], null).status, 'unsyncable', '손상 손절선이 무감시로 접혔다')
+  })
+
+  check('G-AU3 ⓑ R3-7 표 7행 + 수량 불일치 + 동일 티커 복수 entryDate → 무변경', () => {
+    const A = P()
+    const Bp = P({ ticker: '000660', name: 'SK하이닉스', entryDate: '2026-09-22', qty: 5, holdingDays: 1 })
+    // 1 L·R·K → 선택 문서
+    const r1 = planP([A], [A], [K('005930', 10)])
+    assert.deepEqual([r1.status, r1.next, r1.push], ['ok', null, null], '같은 문서인데 쓰기가 생겼다')
+    // 2 −·R·K → 원격 문서 추가 (본 시나리오)
+    const r2 = planP([], [A], [K('005930', 10)])
+    assert.equal(r2.status, 'ok')
+    assert.deepEqual(r2.next, [A], '다른 PC 가 산 보유를 추가하지 않았다')
+    assert.equal(r2.push, null, '원격과 같은데 push 했다')
+    // 3 L·−·K → 로컬 유지 (원격 부재는 삭제 근거가 아니다) + 원격에 올린다
+    const r3 = planP([A], [], [K('005930', 10)])
+    assert.deepEqual([r3.status, r3.next, r3.push], ['ok', null, [A]])
+    // 4 −·R·− → 추가하지 않음(원격의 낡은 행은 결과 집합 = 빈 목록으로 정리)
+    const r4 = planP([], [A], [])
+    assert.deepEqual([r4.status, r4.next, r4.push], ['ok', null, []], 'KIS 0 인 원격 문서를 추가했다(날조)')
+    // 5 L·−·− → 제거 (양쪽 증거)
+    const r5 = planP([A, Bp], [Bp], [K('000660', 5)])
+    assert.equal(r5.status, 'ok')
+    assert.deepEqual(r5.next, [Bp], '원격 부재 ∧ KIS 0 인 로컬 포지션을 지우지 않았다')
+    // 6 L·R·− → 로컬 유지 (PHANTOM 은 기동 잔고 대조 소유)
+    const r6 = planP([A], [A], [])
+    assert.deepEqual([r6.status, r6.next, r6.push], ['ok', null, null], 'L·R·KIS0 에서 로컬을 지웠다')
+    // 7 −·−·K → 아무것도 하지 않음 (UNTRACKED 편입 금지)
+    const r7 = planP([A], [A], [K('005930', 10), K('035420', 3)])
+    assert.equal(r7.status, 'ok')
+    assert.equal(r7.next, null, 'UNTRACKED 를 편입했다 — 손절선을 모른다')
+    assert.equal(r7.push, null)
+    // 수량 불일치 → 무변경 (⛔ KIS 값으로 고쳐 쓰지 않는다)
+    const q = planP([], [A], [K('005930', 7)])
+    assert.equal(q.status, 'conflict', '수량 불일치가 통과했다')
+    assert.deepEqual([q.next, q.push], [null, null])
+    // 동일 티커 복수 entryDate → 무변경
+    const dup = planP([A], [P({ entryDate: '2026-09-25', holdingDays: 0 })], [K('005930', 10)])
+    assert.equal(dup.status, 'conflict', '같은 티커에 진입일 둘이 남았는데 통과했다')
+    assert.match(dup.conflicts.join(' '), /진입일이 다른 포지션 2개/)
+    // KIS 는 1차 계획에서 부르지 않는다 — 양쪽이 비면 KIS 도 필요 없다
+    assert.equal(planP([A], [A], null).status, 'need-broker')
+    assert.equal(planP([], [], null).status, 'ok', '양쪽 빈 포지션인데 KIS 를 요구한다')
+  })
+
+  await check('G-AU3 ⓒ R3-6 가격 가드 — 진 쪽 값 ≥ 현재가 → 무변경 · 원격발 문서(추가·채택) 손절 ≥ · 미체결 익절 ≤(또는 비수치) · 트레일링 발동가 ≥ 현재가 → 무변경 · 로컬 채택 문서 자신 → 통과 (2026-09-29 사용자 판정)', async () => {
+    const loserHigh = planP([withStop(P({ holdingDays: 3 }), 66000)], [withStop(P({ holdingDays: 2 }), 72000)], [K('005930', 10, 71000)])
+    assert.equal(loserHigh.status, 'conflict', '진 쪽(원격) 손절선이 현재가 위인데 받았다 — 즉시 시장가 청산')
+    assert.deepEqual([loserHigh.next, loserHigh.push], [null, null])
+    assert.equal(planP([withStop(P(), 66000)], [withStop(P({ holdingDays: 2 }), 71000)], [K('005930', 10, 71000)]).status, 'conflict', '현재가와 같은 값(≥)이 통과했다')
+    // 로컬 채택 문서 자신의 손절선 ≥ 현재가 → 통과(재배치 STOP_BELOW_CLOSE 정당 상태 · 재판정하지 않는다)
+    const own = planP([withStop(P({ holdingDays: 4 }), 72000)], [withStop(P({ holdingDays: 3 }), 66000)], [K('005930', 10, 71000)])
+    assert.equal(own.status, 'ok', '로컬 채택 문서 자신의 손절선을 재판정했다(재배치 STOP_BELOW_CLOSE 상태)')
+    assert.deepEqual(own.push?.[0]?.stopLoss?.price, 72000)
+    // 원격 채택 문서(holdingDays 큼) 자신의 손절선 ≥ 현재가 → 무변경
+    const rWinStop = planP([withStop(P({ holdingDays: 3 }), 66000)], [withStop(P({ holdingDays: 4 }), 72000)], [K('005930', 10, 71000)])
+    assert.equal(rWinStop.status, 'conflict', '원격 채택 문서의 손절선이 현재가 위인데 받았다 — 즉시 손절 매도')
+    assert.match(rWinStop.conflicts[0], /^🚫 005930\|2026-09-20: 원격 문서 손절선 72000 ≥ KIS 현재가 71000/)
+    // 원격 채택 문서의 미체결 익절 ≤ 현재가 → 무변경 · 체결된 단은 재지 않는다
+    const tpLow = [{ price: 70000, sellPctOfPosition: 50, filled: false }, { price: 80000, sellPctOfPosition: 50, filled: false }]
+    const rWinTp = planP([P({ holdingDays: 3 })], [P({ holdingDays: 4, takeProfit: tpLow })], [K('005930', 10, 71000)])
+    assert.equal(rWinTp.status, 'conflict', '원격 채택 문서의 익절가가 현재가 아래인데 받았다 — 즉시 익절 매도')
+    assert.deepEqual([rWinTp.next, rWinTp.push], [null, null])
+    const tpFilled = [{ ...tpLow[0], filled: true }, tpLow[1]]
+    assert.equal(planP([P({ holdingDays: 3 })], [P({ holdingDays: 4, takeProfit: tpFilled })], [K('005930', 10, 71000)]).status, 'ok', '체결된 익절 단까지 재서 1차 익절 뒤 오른 종목이 매번 충돌이 된다')
+    // 원격 추가 문서(로컬 없음) 손절 ≥ 현재가 · 익절 ≤ 현재가 → 무변경
+    const addStop = planP([], [withStop(P(), 71000)], [K('005930', 10, 71000)])
+    assert.equal(addStop.status, 'conflict', '원격 추가 문서의 손절선이 현재가 이상인데 추가했다')
+    assert.deepEqual([addStop.next, addStop.push], [null, null])
+    assert.equal(planP([], [P({ takeProfit: tpLow })], [K('005930', 10, 71000)]).status, 'conflict', '원격 추가 문서의 익절가가 현재가 이하인데 추가했다')
+    // 현재가 판독 불가(0·NaN) → 원격발 문서는 충돌(안전 방향) · 로컬 채택 무변경 경로는 통과
+    assert.equal(planP([], [P()], [K('005930', 10, 0)]).status, 'conflict')
+    // 손절·익절 비교로는 안 걸리는 문서(무감시 · 익절 없음)도 현재가를 모르면 받지 않는다 — 가드 단독 측정.
+    assert.equal(planP([], [withStop(P({ takeProfit: [] }), null)], [K('005930', 10, 0)]).status, 'conflict', '현재가 판독 불가인데 원격 문서를 추가했다')
+    assert.equal(planP([], [withStop(P({ takeProfit: [] }), null)], [K('005930', 10, 71000)]).status, 'ok')
+    assert.equal(planP([P({ holdingDays: 3 })], [P({ holdingDays: 4, name: 'x' })], [{ ticker: '005930', qty: 10, lastPrice: 0, avgPrice: 70000 }]).status, 'conflict')
+    assert.equal(planP([P()], [P()], [K('005930', 10, 0)]).status, 'ok', '로컬 채택·무변경 문서를 현재가 판독 불가로 막았다')
+    // 현재가 0(판독 불가) — 올라간 손절선은 무조건 막힌다(안전 방향).
+    assert.equal(planP([withStop(P(), 66000)], [withStop(P({ holdingDays: 1 }), 67000)], [K('005930', 10, 0)]).status, 'conflict')
+    // 트레일링 스톱 (재리뷰 bug: a) — 발동가 = 80000*(1-10/100) = 72000
+    const trail = (o) => P({ trailingStop: { active: true, peakPrice: 80000, trailPct: 10, ...o } })
+    assert.equal(planP([], [trail()], [K('005930', 10, 71000)]).status, 'conflict', '원격 추가 문서의 트레일링이 발동 조건인데 추가했다 — 즉시 전량 매도')
+    assert.equal(planP([], [{ ...trail(), lastPrice: 72000 }], [K('005930', 10, 72000)]).status, 'conflict', '발동가와 같은 현재가(<=)가 통과했다')
+    assert.equal(planP([P({ holdingDays: 3 })], [{ ...trail(), holdingDays: 4 }], [K('005930', 10, 71000)]).status, 'conflict', '원격 채택 문서의 트레일링 발동 조건이 통과했다')
+    assert.equal(planP([], [{ ...trail(), lastPrice: 72500 }], [K('005930', 10, 72500)]).status, 'ok', '트레일링 발동가 미만(현재가 > 발동가)인데 막았다')
+    assert.equal(planP([], [trail({ active: false, peakPrice: null })], [K('005930', 10, 71000)]).status, 'ok', '비활성 트레일링을 막았다')
+    for (const bad of [{ peakPrice: null }, { peakPrice: '80000' }, { trailPct: NaN }, { trailPct: undefined }, { trailPct: 0 }]) {
+      // 익절 단을 비워 다른 가드가 먼저 걸리지 않게 한다 — 파라미터 가드 단독 측정.
+      const d = { ...trail(bad), takeProfit: [], lastPrice: 99000 }
+      assert.equal(planP([], [d], [K('005930', 10, 99000)]).status, 'conflict', `활성 트레일링 파라미터 ${JSON.stringify(bad)} 가 통과했다`)
+    }
+    // 비수치 미체결 익절가 (재리뷰 bug: b) — 엔진은 문자열을 숫자로 바꿔 비교해 발동한다
+    const tpStr = [{ price: '1', sellPctOfPosition: 50, filled: false }, { price: 80000, sellPctOfPosition: 50, filled: false }]
+    assert.equal(planP([], [P({ takeProfit: tpStr })], [K('005930', 10, 71000)]).status, 'conflict', '익절가 문자열 "1" 이 통과했다')
+    assert.equal(planP([], [P({ takeProfit: [{ ...tpStr[0], filled: true }, tpStr[1]] })], [K('005930', 10, 71000)]).status, 'ok', '체결된 단의 가격까지 잰다')
+    // 값 대조 — 엔진이 매도 시그널을 내는 원격 문서는 반드시 막힌다(risk.mjs::evaluateHolding 과 한 방향 동치).
+    const { evaluateHolding } = await import('../engine/risk.mjs')
+    let missed = 0
+    for (const peak of [70000, 75000, 80000, 90000]) {
+      for (const pct of [1, 5, 10, 20]) {
+        for (const price of [60000, 66500, 68000, 71000, 72000, 74000, 79000]) {
+          const d = P({ lastPrice: price, takeProfit: [{ price: 99000, sellPctOfPosition: 50, filled: false }, { price: 99500, sellPctOfPosition: 50, filled: false }], trailingStop: { active: true, peakPrice: peak, trailPct: pct } })
+          const sells = evaluateHolding(d, price).signal !== null
+          const blocked = planP([], [d], [K('005930', 10, price)]).status === 'conflict'
+          if (sells && !blocked) missed += 1
+        }
+      }
+    }
+    assert.equal(missed, 0, `엔진은 매도하는데 동기화가 받은 원격 문서 ${missed}건`)
+    // 소스 대조 — 발동 산식·부등호 사본이 어긋나지 않는다(decide.mjs 는 node:crypto 외 import 금지라 값+소스로 잠근다).
+    const riskSrc = lf(['engine', 'risk.mjs'])
+    const decSrc = lf(['engine', 'sync', 'decide.mjs'])
+    const F = 'const trigger = ts.peakPrice * (1 - ts.trailPct / 100)'
+    assert.ok(riskSrc.includes(F) && decSrc.includes(F), 'risk.mjs 와 decide.mjs 의 트레일링 발동 산식이 같은 문장이 아니다')
+    assert.ok(/if \(price <= trigger\)/.test(riskSrc) && /if \(lastPrice <= trigger\)/.test(decSrc), '트레일링 발동 부등호(<=)가 두 벌에서 같지 않다')
+  })
+
+  await check('G-AU3 ⓒ-2 일일 손실 입력 — 원격발 문서 avgPrice·lastPrice 를 KIS 와 대조 · 모양 검사 · 데몬 산식 값 대조(KIS 로는 안 트립 → 문서로 트립 0건) (3차 리뷰 차단 · 2026-09-29 사용자 판정)', async () => {
+    // avgPrice — 위로 +0.5원 · 아래로 −1%
+    const add = (o, k = K('005930', 10)) => planP([], [P(o)], [k]).status
+    assert.equal(add({ avgPrice: 1e8 }), 'conflict', '원격 문서 평단 1억이 통과했다 — 일일 손실 한도가 거짓 발동한다')
+    assert.equal(add({ avgPrice: 70000.4 }), 'ok', 'KIS 평단 반올림 차이(0.4원)를 막았다')
+    assert.equal(add({ avgPrice: 70000.6 }), 'conflict', '평단 +0.6원(손실 과장 방향)이 통과했다')
+    assert.equal(add({ avgPrice: 69400 }), 'ok', '평단 −0.86%(안전 방향 · 허용 폭 안)를 막았다')
+    assert.equal(add({ avgPrice: 69000 }), 'conflict', '평단 −1.4% 가 통과했다')
+    assert.equal(add({}, K('005930', 10, 71000, 0)), 'conflict', 'KIS 평단 판독 불가(0)인데 원격 문서를 받았다')
+    // lastPrice — 비교하지 않고 KIS 현재가로 **대체**한다(4차 리뷰 · 2026-09-29). 결과 문서 값으로 잰다.
+    const lastOf = (o, k = K('005930', 10)) => {
+      const x = planP([], [P(o)], [k])
+      return [x.status, x.next?.[0]?.lastPrice]
+    }
+    assert.deepEqual(lastOf({ lastPrice: 70500 }, K('005930', 10, 71000)), ['ok', 71000], '정상 문서(15:20 관측가 < KIS 종가)가 충돌했거나 KIS 값으로 대체되지 않았다')
+    assert.deepEqual(lastOf({ lastPrice: 60000 }), ['ok', 71000], '묵은(더 낮은) 문서가 충돌했거나 대체되지 않았다')
+    assert.deepEqual(lastOf({ lastPrice: 90000 }), ['ok', 71000], '묵은(더 높은) 문서가 대체되지 않았다')
+    assert.deepEqual(lastOf({ lastPrice: 1 }), ['ok', 71000], '조작 lastPrice(1원)가 결과에 남았다 — 첫 보유 패스가 한도를 트립한다')
+    assert.deepEqual(lastOf({ lastPrice: null }), ['ok', 71000], 'lastPrice null 문서가 대체되지 않았다')
+    const rwLast = planP([P({ holdingDays: 3 })], [P({ holdingDays: 4, lastPrice: 1 })], [K('005930', 10)])
+    assert.deepEqual([rwLast.status, rwLast.next?.[0]?.lastPrice], ['ok', 71000], '원격 채택 문서의 lastPrice 가 KIS 값으로 대체되지 않았다')
+    assert.ok(rwLast.changes.some((c) => /lastPrice: 1 → 71000 \(KIS 현재가로 대체/.test(c)), '대체가 필드 변경 줄에 없다(stdout 전→후)')
+    // 로컬 채택 문서는 건드리지 않는다(로컬 데몬이 쓴 값)
+    const keep = planP([P({ holdingDays: 4, lastPrice: 60000 })], [P({ holdingDays: 3 })], [K('005930', 10)])
+    assert.deepEqual([keep.status, keep.next], ['ok', null], '로컬 채택 문서의 lastPrice 를 바꿨다')
+    // KIS 현재가가 유한 양수가 아니면 여전히 충돌
+    assert.equal(lastOf({}, K('005930', 10, 0))[0], 'conflict')
+    // 로컬 채택 문서는 대조하지 않는다(로컬 데몬이 쓴 값)
+    assert.equal(planP([P({ holdingDays: 4, lastPrice: 60000 })], [P({ holdingDays: 3 })], [K('005930', 10)]).status, 'ok')
+    // 모양 (권고) — 원격 문서의 금액·배열 필드
+    for (const [o, label] of [[{ avgPrice: '70000' }, 'avgPrice 문자열'], [{ takeProfit: [{ price: 99000, sellPctOfPosition: 150 }] }, 'sellPctOfPosition 150'], [{ takeProfit: [{ price: 99000, sellPctOfPosition: 0 }] }, 'sellPctOfPosition 0'], [{ takeProfit: [{ price: 99000, sellPctOfPosition: '50' }] }, 'sellPctOfPosition 문자열'], [{ takeProfit: {} }, 'takeProfit 객체'], [{ takeProfit: [1] }, 'takeProfit 원소 숫자']]) {
+      assert.equal(planP([], [P(o)], null).status, 'unsyncable', `원격 문서 ${label} 가 모양 검사를 통과했다`)
+    }
+    // 데몬 산식 사본 잠금 — daemon.mjs 는 최상위 부작용이 있어 import 할 수 없다. 문장을 대조한다.
+    const dSrc = lf(['engine', 'daemon.mjs'])
+    for (const line of [
+      'for (const p of positions) unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * p.qty',
+      'return ((realizedPnlToday + unreal) / baseEquityKRW) * 100',
+      'for (const p of positionsData.positions) base += p.avgPrice * p.qty',
+      'isDailyLossBreached(pnlPct, maxDailyLossPct)',
+    ]) assert.ok(dSrc.includes(line), `daemon.mjs 일일 손실 산식이 바뀌었다 — 게이트 사본을 함께 고쳐라: ${line}`)
+    const { isDailyLossBreached } = await import('../engine/risk.mjs')
+    const pct = (positions, cash, realized) => {
+      let base = cash
+      for (const p of positions) base += p.avgPrice * p.qty
+      let unreal = 0
+      for (const p of positions) unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * p.qty
+      return ((realized + unreal) / base) * 100
+    }
+    // 값 대조 — 고정 시드. KIS 실제 값으로는 트립하지 않는 계좌에 원격 문서를 넣었을 때 트립하는 조합이
+    // **대조를 통과한 것 중** 0건이어야 한다. 대조 없이 넣으면 트립하는 조합이 실제로 있어야(공허 방지).
+    let seed = 0xa3_0929
+    const rnd = () => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const pick = (a) => a[Math.floor(rnd() * a.length)]
+    const LIMIT = -5
+    let accepted = 0
+    let violations = 0
+    let unguarded = 0
+    for (let i = 0; i < 400; i++) {
+      const qty = 1 + Math.floor(rnd() * 200)
+      const avgK = Math.round((10000 + rnd() * 90000) * 100) / 100
+      const lastK = Math.max(1, Math.round(avgK * (0.8 + rnd() * 0.4)))
+      const cash = 1e6 + rnd() * 5e7
+      const other = { ticker: '000660', qty: 5, avgPrice: 100000, lastPrice: 100000 * (0.9 + rnd() * 0.2) }
+      const base0 = cash + avgK * qty + other.avgPrice * other.qty
+      const realized = -base0 * (0.02 + rnd() * 0.03) // 실현 −2%~−5% — 한도 경계 근처를 많이 만든다
+      const avgD = pick([avgK, avgK + 0.3, avgK + 0.6, avgK * 1.005, avgK * 0.995, avgK * 0.98, avgK * 1000, avgK * 0.001])
+      const lastD = pick([lastK, lastK + 500, Math.round(lastK * 0.99), Math.round(lastK * 0.7), Math.round(lastK * 1.5), 1])
+      const doc = P({ qty, avgPrice: avgD, lastPrice: lastD, stopLoss: { price: 1 }, takeProfit: [{ price: lastK * 10, filled: false }], trailingStop: null })
+      const truth = { ...doc, avgPrice: avgK, lastPrice: lastK }
+      const kisTrips = isDailyLossBreached(pct([truth, other], cash, realized), LIMIT)
+      if (kisTrips) continue
+      const docTrips = isDailyLossBreached(pct([doc, other], cash, realized), LIMIT)
+      if (docTrips) unguarded += 1
+      const p = planP([], [doc], [K('005930', qty, lastK, avgK)])
+      if (p.status !== 'ok') continue
+      accepted += 1
+      // 결과 문서(대체 후)로 잰다 — 데몬이 읽는 것은 원문이 아니라 동기화가 쓴 문서다.
+      if (isDailyLossBreached(pct([p.next[0], other], cash, realized), LIMIT)) violations += 1
+    }
+    assert.equal(violations, 0, `대조를 통과한 원격 문서가 일일 손실 한도를 거짓 트립한 조합 ${violations}건`)
+    assert.ok(unguarded > 0, '대조 없이도 트립하는 조합이 없다 — 값 대조가 공허하다')
+    assert.ok(accepted >= 50, `대조를 통과한 조합이 ${accepted}건뿐 — 정상 문서가 거짓 충돌을 낸다`)
+  })
+
+  check('G-AU3 eodExit 수용 알림 — 원격발 문서의 eodExit 는 통과 · 알림 맨 앞 줄 문구 (2026-09-29 사용자 판정 "예외로 수용")', () => {
+    const d = P({ eodExit: { type: 'NEXT_OPEN', reason: 'UNARMED_STOPLOSS' } })
+    const p = planP([], [d], [K('005930', 10)])
+    assert.equal(p.status, 'ok', '원격 eodExit 문서를 막았다 — 사용자 판정은 수용이다')
+    assert.deepEqual(p.notices, ['⚠️ 005930: 다음 정규장 시가(첫 REGULAR tick) 전량 청산 예정(원격 eodExit · UNARMED_STOPLOSS)'])
+    const rw = planP([P({ eodExit: null, holdingDays: 3 })], [{ ...d, holdingDays: 4 }], [K('005930', 10)])
+    assert.equal(rw.notices.length, 1, '원격 채택 문서의 eodExit 를 알리지 않는다')
+    assert.deepEqual(planP([{ ...d, holdingDays: 4 }], [P({ eodExit: null })], [K('005930', 10)]).notices, [], '로컬 문서의 eodExit 까지 원격 예약으로 알린다')
+    assert.match(au3Cli, /const stopLines = posOk \? \[\.\.\.posPlan\.notices, \.\.\.posPlan\.stopRaises\] : \[\]/, 'eodExit 알림이 알림 줄 맨 앞(손절 상향보다 앞)이 아니다')
+  })
+
+  check('G-AU3 ⓓ holdingDays 동률 → 로컬 문서 · 원격이 크면 원격 문서 전체 (⛔ updatedAt·lastPriceAt 으로 고르지 않는다)', () => {
+    const l = P({ name: '로컬', lastPriceAt: '2026-01-01T00:00:00.000Z' })
+    const r = P({ name: '원격', lastPriceAt: '2099-01-01T00:00:00.000Z', eodExit: null })
+    const tie = planP([l], [r], [K('005930', 10)])
+    assert.equal(tie.status, 'ok')
+    assert.equal(tie.next, null, '동률인데 원격 문서를 택했다')
+    assert.deepEqual(tie.push, [l], '동률 = 로컬 문서가 원격으로 올라가야 한다')
+    const win = planP([l], [{ ...r, holdingDays: 4 }], [K('005930', 10)])
+    assert.deepEqual(win.next, [{ ...r, holdingDays: 4 }], 'holdingDays 가 큰 원격 문서 전체를 택하지 않았다')
+    assert.equal(win.next[0].eodExit, null, '문서 단위 선택인데 로컬 eodExit 가 섞였다')
+  })
+
+  check('G-AU3 ⓔ pendingOrder 한쪽 → 포지션 묶음 무변경 (KIS 전에 판정)', () => {
+    const po = { side: 'sell', qty: 10, orderId: 'X1', status: 'submitted', price: 66000, reason: 'STOP_LOSS' }
+    for (const [label, l, r] of [['로컬', P({ pendingOrder: po }), P()], ['원격', P(), P({ pendingOrder: po })]]) {
+      const x = planP([l], [r], null)
+      assert.equal(x.status, 'conflict', `${label} 미체결이 통과했다(R3-8)`)
+      assert.deepEqual([x.next, x.push], [null, null])
+    }
+  })
+
+  check('G-AU3 ⓕ doc null 원격 행 → 포지션 묶음 unsyncable · 스키마 v21 → unsyncable (⛔ 행 컬럼으로 재구성 금지)', () => {
+    const legacy = { ...rowOf(P()), doc: null }
+    const x = planP([P({ ticker: '000660' })], [rowOf(P({ ticker: '000660' })), legacy], null)
+    assert.equal(x.status, 'unsyncable', 'doc 없는 원격 행이 있는데 동기화한다')
+    assert.deepEqual([x.next, x.push], [null, null])
+    const noKey = rowOf(P(), 21)
+    assert.ok(!('doc' in noKey))
+    assert.equal(planP([], [noKey], null, 22).status, 'unsyncable', 'doc 키가 없는 행이 통과했다')
+    assert.equal(planP([P()], [], null, 21).status, 'unsyncable', 'v21 에서 포지션을 동기화한다(무손실 아님)')
+    const bad = { ...rowOf(P()), doc: { ...P(), ticker: '000660' } }
+    assert.equal(planP([], [bad], null).status, 'unsyncable', 'doc.ticker ≠ 행 ticker 가 통과했다')
+  })
+
+  // ── 스텁 (Supabase + KIS) ──
+  let st = null
+  const au3Server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      st.reqs.push({ method: req.method, url: req.url, body })
+      const json = (code, obj) => {
+        res.writeHead(code, { 'content-type': 'application/json' })
+        res.end(obj === undefined ? '' : JSON.stringify(obj))
+      }
+      const u = req.url
+      if (u.startsWith('/oauth2/tokenP')) return json(200, { access_token: 'au3-stub', expires_in: 86_400 })
+      if (u.includes('/trading/inquire-balance')) {
+        st.kisHits += 1
+        if (st.balanceStatus !== 200) return json(st.balanceStatus, { rt_cd: '1', msg1: 'stub 강제 오류' })
+        const output1 = st.balance.map((b) => ({ pdno: b.ticker, prdt_name: b.ticker, hldg_qty: String(b.qty), ord_psbl_qty: String(b.qty), pchs_avg_pric: String(b.avgPrice ?? 70000), prpr: String(b.lastPrice) }))
+        return json(200, { rt_cd: '0', output1, output2: [{ dnca_tot_amt: '0' }] })
+      }
+      if (req.method === 'GET') {
+        if (u.startsWith('/rest/v1/daemon_heartbeat')) return json(200, [{ running: false, last_seen_at: null }])
+        if (u.startsWith('/rest/v1/schema_version')) return json(200, [{ version: st.sv }])
+        if (u.startsWith('/rest/v1/settings')) return json(200, st.remote.settings ? [st.remote.settings] : [])
+        if (u.startsWith('/rest/v1/strategies')) return json(200, st.remote.strategies)
+        if (u.startsWith('/rest/v1/positions')) return json(200, st.remote.positions)
+        if (u.startsWith('/rest/v1/regime')) return json(200, st.remote.regime ? [st.remote.regime] : [])
+        return json(404, { message: `stub: 모르는 GET ${u}` })
+      }
+      if (req.method === 'PATCH' && u.startsWith('/rest/v1/settings')) {
+        st.remote.settings = { ...st.remote.settings, ...JSON.parse(body) }
+        return json(200, [st.remote.settings])
+      }
+      if (req.method === 'POST' && (u.startsWith('/rest/v1/strategies') || u.startsWith('/rest/v1/positions') || u.startsWith('/rest/v1/regime'))) {
+        // 0022 흉내 — 미적용(v<22) 스키마에 새 컬럼을 실으면 PGRST204.
+        const rows = JSON.parse(body)
+        if (st.sv < 22 && rows.some((r) => 'doc' in r || 'hysteresis_base' in r)) return json(400, { code: 'PGRST204', message: 'column not found' })
+        res.writeHead(201)
+        return res.end()
+      }
+      if (req.method === 'DELETE' && u.startsWith('/rest/v1/positions')) {
+        res.writeHead(204)
+        return res.end()
+      }
+      return json(400, { message: `stub: 예상 밖 쓰기 ${req.method} ${u}` })
+    })
+  })
+  await new Promise((r) => au3Server.listen(0, '127.0.0.1', r))
+  const au3Url = `http://127.0.0.1:${au3Server.address().port}`
+
+  const project = { settingsRow: au3Map.settingsRow, strategyRows: au3Map.strategyRows }
+  const L0 = clone(SEED_SETTINGS)
+  const S0 = clone(SEED_STRATEGIES)
+  const B0 = { projectionVersion: au3Base.PROJECTION_VERSION, ...au3D.configHashes({ schemaVersion: SV, settings: L0, strategies: S0 }, project) }
+  const R0 = { settings: au3Map.settingsRow(L0, SV, S0), strategies: au3Map.strategyRows(S0) }
+  const Lrev = { ...L0, sideways_strategy_keys: [...L0.sideways_strategy_keys].reverse() }
+  const REG = { asOfDate: '2026-09-28', regime: 'SIDEWAYS', confidence: 0.5, evidence: ['e'], params: { maxPositions: 3 }, hysteresisBase: 'SIDEWAYS' }
+
+  /** 시나리오 1회 — 판정은 exit code·파일 원문·가로챈 요청으로만. */
+  async function au3Run({ positions = undefined, regime = undefined, remote = {}, balance = [], balanceStatus = 200, sv = SV, settingsRemote = R0 }) {
+    const root = mkdtempSync(join(tmpdir(), 'au3-'))
+    mkdirSync(join(root, 'state'))
+    const f = (n) => join(root, 'state', n)
+    writeFileSync(f('settings.json'), JSON.stringify({ updatedAt: 'T0', settings: L0 }, null, 2))
+    writeFileSync(f('strategies.json'), JSON.stringify({ updatedAt: 'T0', strategies: S0 }, null, 2))
+    writeFileSync(f('sync-base.json'), JSON.stringify(B0))
+    if (positions !== undefined) writeFileSync(f('positions.json'), JSON.stringify({ updatedAt: 'T0', positions }, null, 2))
+    if (regime !== undefined) writeFileSync(f('regime.json'), JSON.stringify(regime, null, 2))
+    const names = ['settings.json', 'strategies.json', 'sync-base.json', 'positions.json', 'regime.json']
+    const snap = () => Object.fromEntries(names.map((n) => [n, existsSync(f(n)) ? readFileSync(f(n), 'utf8') : null]))
+    const before = snap()
+    st = {
+      reqs: [],
+      sv,
+      kisHits: 0,
+      balance,
+      balanceStatus,
+      remote: { settings: clone(settingsRemote.settings), strategies: clone(settingsRemote.strategies), positions: (remote.positions ?? []).map((d) => (d.dry_run === false ? clone(d) : rowOf(d, sv))), regime: remote.regime ?? null },
+    }
+    const child = spawn(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs'), '--sync'], {
+      env: {
+        ...process.env,
+        STOCK_ROOT: root,
+        TEMP: root,
+        TMP: root,
+        TMPDIR: root,
+        SUPABASE_URL: au3Url,
+        SUPABASE_SERVICE_ROLE_KEY: 'k'.repeat(40),
+        MIRROR_TIMEOUT_MS: '5000',
+        KIS_BASE_URL: au3Url, // ★ 항상 덮는다 — 빠지면 게이트가 실계좌를 친다
+        KIS_APP_KEY: 'gate-stub',
+        KIS_APP_SECRET: 'gate-stub',
+        KIS_CANO: '50000000',
+        KIS_ACNT_PRDT_CD: '01',
+        TRADING_MODE: 'paper',
+        TELEGRAM_BOT_TOKEN: '',
+        TELEGRAM_CHAT_ID: '',
+      },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => (stdout += d))
+    child.stderr.on('data', (d) => (stderr += d))
+    const code = await new Promise((r) => child.on('close', r))
+    const after = snap()
+    const lockLeft = existsSync(f('rollover.pid'))
+    rmSync(root, { recursive: true, force: true })
+    const writes = st.reqs.filter((q) => q.method !== 'GET' && !q.url.startsWith('/oauth2/') && !q.url.includes('/uapi/'))
+    return { code, stdout, stderr, out: `${stdout}\n${stderr}`, before, after, writes, kisHits: st.kisHits, lockLeft }
+  }
+
+  await check('G-AU3 ⓖ KIS 실패 스텁 → 전 묶음 무변경 (settings pull 이 걸린 상태에서도) · exit 1 · 원격 쓰기 0', async () => {
+    const r = await au3Run({
+      positions: [P()],
+      remote: { positions: [withStop(P({ holdingDays: 4 }), 68000)] },
+      balanceStatus: 500,
+      settingsRemote: { settings: au3Map.settingsRow(Lrev, SV, S0), strategies: R0.strategies },
+    })
+    assert.equal(r.code, 1, `exit ${r.code}\n${r.out}`)
+    assert.ok(r.kisHits >= 1, 'KIS 잔고를 부르지 않았다 — 스텁 전제 무효')
+    assert.deepEqual(r.after, r.before, 'KIS 실패인데 로컬 파일이 바뀌었다(settings 포함 전 묶음 무변경 · R0-3 ①)')
+    assert.deepEqual(r.writes.map((q) => `${q.method} ${q.url}`), [], 'KIS 실패인데 원격 쓰기가 나갔다')
+    assert.match(r.stdout, /KIS 잔고 중재 실패/)
+    assert.ok(!r.out.includes('k'.repeat(40)), '출력에 service_role 키가 실렸다')
+  })
+
+  check('G-AU3 ⓗ 재배치 락 → R0-2 ② 재확인 → 포지션 writeJSON 순서 · 새 .pid 리터럴 0 · 락 획득은 daemonPid.mjs 하나', () => {
+    const src = au3Cli.slice(au3Cli.indexOf('// ── COMMIT ──'))
+    const iLock = src.indexOf('acquireRolloverLock()')
+    const iBusy = src.indexOf('const nowBusy = busyList()')
+    const iWrite = src.indexOf('writeJSON(path, next)')
+    const iPosPush = src.indexOf('POSITIONS_FILE, {')
+    assert.ok(iPosPush > 0 && iLock > iPosPush, '포지션 쓰기 계획 뒤에 락을 쥐지 않는다')
+    assert.ok(iLock > 0 && iBusy > iLock && iWrite > iBusy, `락 < 재확인 < 쓰기 순서가 아니다 (${iLock}/${iBusy}/${iWrite})`)
+    assert.match(src, /const releaseLock = positionsWrite \? acquireRolloverLock\(\) : null/, '포지션을 쓰는 실행만 락을 쥐는 형태가 아니다')
+    assert.equal(arCount(au3Cli, /\.pid'/g), 1, "sync-state 에 'daemon.pid' 외의 .pid 리터럴이 있다 — 새 락 파일 금지(R3-9)")
+    assert.match(au3Cli, /^import \{[^}]*\bacquireRolloverLock\b[^}]*\} from '\.\.\/engine\/daemonPid\.mjs'/m)
+    // 자기 락을 자기 가동으로 읽지 않는다(재확인이 영원히 BUSY 가 되는 결함).
+    assert.match(au3Cli, /\.filter\(\(\[, pid\]\) => pid > 0 && pid !== process\.pid\)/)
+  })
+
+  check('G-AU3 권고 — decide.mjs 의 REGIME_VALUES 사본이 decide-regime.mjs 의 CONSERVATIVE_ORDER 와 같은 집합', () => {
+    const grab = (m, name) => {
+      assert.ok(m, `${name} 선언을 찾지 못했다`)
+      return [...m[1].matchAll(/'([A-Z]+)'/g)].map((x) => x[1]).sort()
+    }
+    const a = grab(lf(['engine', 'sync', 'decide.mjs']).match(/const REGIME_VALUES = \[([^\]]*)\]/), 'REGIME_VALUES')
+    const b = grab(lf(['scripts', 'decide-regime.mjs']).match(/const CONSERVATIVE_ORDER = \[([^\]]*)\]/), 'CONSERVATIVE_ORDER')
+    assert.equal(a.length, 4)
+    assert.deepEqual(a, b, `국면 목록이 갈라졌다: sync ${a.join(',')} · decide-regime ${b.join(',')}`)
+  })
+
+  await check('G-AU3 getBalance — rt_cd 0 인데 output1 부재·null·객체 → 던진다 · [] → 보유 0건 · hldg_qty 판독 불가 → 던진다 · 데몬 소비자는 try 안', async () => {
+    let body = null
+    const srv = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (req.url.startsWith('/oauth2/tokenP')) return res.end(JSON.stringify({ access_token: 'bal-stub', expires_in: 86_400 }))
+      res.end(JSON.stringify(body))
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    const root = mkdtempSync(join(tmpdir(), 'au3-bal-'))
+    const code = "import { getBalance } from './engine/kis/balance.mjs'\ngetBalance().then((r) => console.log('OK ' + r.positions.length), (e) => console.log('THROW ' + e.message))"
+    const run = async (b) => {
+      body = b
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+        cwd: REPO_ROOT_PATH,
+        env: { ...process.env, TEMP: root, TMP: root, TMPDIR: root, KIS_BASE_URL: `http://127.0.0.1:${srv.address().port}`, KIS_APP_KEY: 'gate-stub', KIS_APP_SECRET: 'gate-stub', KIS_CANO: '50000000', KIS_ACNT_PRDT_CD: '01', TRADING_MODE: 'paper' },
+      })
+      let o = ''
+      child.stdout.on('data', (d) => (o += d))
+      child.stderr.on('data', (d) => (o += d))
+      await new Promise((r) => child.on('close', r))
+      // limiter 가 기동 줄을 찍는다 — 결과 줄만 고른다.
+      return o.split(/\r?\n/).filter((l) => /^(OK|THROW) /.test(l)).join('\n')
+    }
+    try {
+      const row = { pdno: '005930', prdt_name: 'x', hldg_qty: '10', ord_psbl_qty: '10', pchs_avg_pric: '70000', prpr: '71000' }
+      assert.match(await run({ rt_cd: '0', output2: [{}] }), /^THROW .*output1 배열이 없다/, 'output1 부재가 보유 0건으로 접혔다 — 동기화가 로컬 포지션을 지운다')
+      assert.match(await run({ rt_cd: '0', output1: null, output2: [{}] }), /^THROW /, 'output1 null 이 통과했다')
+      assert.match(await run({ rt_cd: '0', output1: {}, output2: [{}] }), /^THROW /, 'output1 객체가 통과했다')
+      assert.equal(await run({ rt_cd: '0', output1: [], output2: [{}] }), 'OK 0', '빈 배열(진짜 무보유)을 거부했다')
+      assert.equal(await run({ rt_cd: '0', output1: [row], output2: [{}] }), 'OK 1')
+      assert.match(await run({ rt_cd: '0', output1: [{ ...row, hldg_qty: '' }], output2: [{}] }), /^THROW .*수량 판독 불가/, '수량 판독 불가 행이 0주로 접혀 사라졌다')
+      assert.match(await run({ rt_cd: '0', output1: [{ ...row, hldg_qty: 'abc' }], output2: [{}] }), /^THROW /)
+    } finally {
+      await new Promise((r) => srv.close(r))
+      rmSync(root, { recursive: true, force: true })
+    }
+    // 데몬 소비자 — 새 예외가 기동·감시를 멈추지 않는다: 호출이 try 안이고 catch 가 경보 후 return 이다.
+    const d = lf(['engine', 'daemon.mjs'])
+    const rc = d.slice(d.indexOf('async function reconcileWithBroker('))
+    const iTry = rc.indexOf('try {')
+    const iCall = rc.indexOf('(await getBalance()).positions')
+    const iCatch = rc.indexOf('} catch (e) {')
+    assert.ok(iTry > 0 && iCall > iTry && iCatch > iCall, '데몬 잔고 대조의 getBalance 가 try 안이 아니다 — 새 예외가 기동을 죽인다')
+    assert.match(rc.slice(iCatch, iCatch + 1200), /잔고 대조 실패[\s\S]*?return\n/, 'catch 가 경보 후 return 하지 않는다')
+  })
+
+  check('G-AU3 ⓘ doc·hysteresis_base 는 schemaVersion >= 22 에서만 (21 → 키 부재) · 상수 22 두 벌 일치 · 0022 존재', () => {
+    assert.ok(!('doc' in au3Map.positionRow(P(), false, 'T', 21)), 'v21 에 doc 이 실렸다 — PGRST204 로 positions 드레인이 멈춘다')
+    assert.ok('doc' in au3Map.positionRow(P(), false, 'T', 22), 'v22 에 doc 이 없다 — 원격이 무손실이 아니다')
+    assert.ok(!('doc' in au3Map.positionRow(P(), false, 'T')), '스키마 버전 미지(0)에 doc 이 실렸다')
+    assert.ok(!('hysteresis_base' in au3Map.regimeRow(REG, 21)), 'v21 에 hysteresis_base 가 실렸다')
+    assert.equal(au3Map.regimeRow(REG, 22).hysteresis_base, 'SIDEWAYS')
+    assert.equal(au3Map.regimeRow({ ...REG, hysteresisBase: null }, 22).hysteresis_base, null)
+    assert.equal(au3Map.SYNC_DOC_SCHEMA_VERSION, 22)
+    assert.equal(au3D.SYNC_DOC_SCHEMA, au3Map.SYNC_DOC_SCHEMA_VERSION, 'decide.mjs 와 map.mjs 의 0022 임계가 갈라졌다')
+    const mig = readdirSync(join(REPO_ROOT_PATH, 'supabase', 'migrations')).filter((n) => n.startsWith('0022_'))
+    assert.equal(mig.length, 1, '0022 마이그레이션이 하나가 아니다')
+    assert.match(lf(['supabase', 'migrations', mig[0]]), /values \(22\)/)
+    // 미러 배선 — 드레인이 스키마 버전을 넘긴다(안 넘기면 0 = 영구 미적재).
+    assert.match(lf(['engine', 'mirror', 'index.mjs']), /regimeRow\(regime, state\.schemaVersion\)/)
+  })
+
+  check('G-AU3 ⓙ doc 왕복 deep-equal — §1 #4 손실 필드 전부 + pendingOrder 객체 · 매핑 뒤 원본 변형이 doc 에 새지 않는다', () => {
+    const src = P({ pendingOrder: { side: 'buy', qty: 10, orderId: 'O1', status: 'unconfirmed', price: null, unconfirmedReason: 'timeout' } })
+    const row = au3Map.positionRow(src, false, 'T', 22)
+    const back = JSON.parse(JSON.stringify(row)).doc
+    assert.deepEqual(back, src, 'doc 왕복에서 필드가 바뀌었다')
+    for (const k of ['eodExit', 'factorRank', 'lastPriceAt', 'strategyTag']) assert.ok(k in back, `${k} 가 doc 에 없다`)
+    assert.equal(back.stopLoss.pct, -4)
+    assert.equal(back.takeProfit[0].filled, false)
+    src.stopLoss.price = 1
+    assert.equal(row.doc.stopLoss.price, 66000, 'doc 이 원본 참조다 — 드레인 전에 데몬이 바꾼 값이 올라간다')
+    // 원격 → 계획 → 로컬 쓰기 문서도 원문 그대로(재구성 0)
+    const pulled = planP([], [P()], [K('005930', 10)])
+    assert.deepEqual(pulled.next, [P()])
+  })
+
+  check('G-AU3 ⓚ 0022 에 default·not null·check·replica identity 0건 (주석 제외)', () => {
+    const mig = readdirSync(join(REPO_ROOT_PATH, 'supabase', 'migrations')).find((n) => n.startsWith('0022_'))
+    const code = lf(['supabase', 'migrations', mig]).replace(/--[^\n]*/g, '')
+    for (const re of [/\bdefault\b/i, /\bnot\s+null\b/i, /\bcheck\b/i, /replica\s+identity/i]) {
+      assert.ok(!re.test(code), `0022 에 ${re} 가 있다 — 기존 행 검사로 스키마 버전이 멈추거나 Realtime 유출이 되살아난다`)
+    }
+    assert.match(code, /add column if not exists doc jsonb;/)
+    assert.match(code, /add column if not exists hysteresis_base text;/)
+  })
+
+  check('G-AU3 ⓛ 불변식 1 성질 검사 — 고정 시드 무작위 200쌍 · 결과 손절 < 로컬 손절 0건 · 값→null 0건', () => {
+    let seed = 0x5eed_a3
+    const rnd = () => {
+      // mulberry32 — 고정 시드 재현
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const stop = () => (rnd() < 0.25 ? null : 50000 + Math.floor(rnd() * 30000))
+    let violations = 0
+    let decided = 0
+    for (let i = 0; i < 200; i++) {
+      const l = withStop(P({ holdingDays: Math.floor(rnd() * 5) }), stop())
+      const r = withStop(P({ holdingDays: Math.floor(rnd() * 5), name: `원격${i}` }), stop())
+      const lastPrice = rnd() < 0.3 ? 50000 + Math.floor(rnd() * 30000) : 1e9
+      const p = planP([l], [r], [K('005930', 10, lastPrice)])
+      if (p.status !== 'ok') continue
+      decided += 1
+      const after = stopIn({ next: p.next ?? [l] }, '005930|2026-09-20')
+      const before = l.stopLoss?.price ?? null
+      if (before !== null && !(after !== null && after >= before)) violations += 1
+    }
+    assert.equal(violations, 0, `손절선이 내려간 결과 ${violations}건 (§4-1)`)
+    assert.ok(decided >= 100, `판정된 쌍이 ${decided}건뿐 — 성질 검사가 공허하다`)
+  })
+
+  await check('G-AU3 PC-B 시나리오 — 포지션 파일 없음 · 원격 문서 + KIS 보유 → 문서 추가(손절선 = 원격 값) · 원격 쓰기 0 · 락 해제', async () => {
+    const A = withStop(P({ holdingDays: 4 }), 68000)
+    const r = await au3Run({ remote: { positions: [A] }, balance: [K('005930', 10)] })
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.out}`)
+    assert.equal(r.kisHits, 1, `KIS 잔고 호출이 ${r.kisHits}회 — 1회여야 한다`)
+    assert.deepEqual(JSON.parse(r.after['positions.json']).positions, [A], '원격 문서가 원문 그대로 추가되지 않았다')
+    assert.deepEqual(r.writes.map((q) => q.method), [], '원격과 같은 결과인데 원격 쓰기가 나갔다')
+    assert.equal(r.lockLeft, false, '재배치 락이 남았다 — 데몬 기동이 막힌다')
+    assert.equal(r.after['settings.json'], r.before['settings.json'])
+  })
+
+  await check('G-AU3 push — 로컬 재배치 상향(holdingDays↑) → positions upsert(doc 포함) 다음 staleTickerFilter 삭제 · 로컬 무변경', async () => {
+    const local = withStop(P({ holdingDays: 4 }), 68000)
+    const r = await au3Run({ positions: [local], remote: { positions: [withStop(P({ holdingDays: 3 }), 66000), P({ ticker: '000660', entryDate: '2026-09-01' })] }, balance: [K('005930', 10)] })
+    assert.equal(r.code, 0, `exit ${r.code}\n${r.out}`)
+    const kinds = r.writes.map((q) => `${q.method} ${q.url.split('?')[0]}`)
+    assert.deepEqual(kinds, ['POST /rest/v1/positions', 'DELETE /rest/v1/positions'], `원격 쓰기 순서: ${kinds.join(', ')} — upsert 먼저(드레인과 같은 순서)`)
+    assert.deepEqual(JSON.parse(r.writes[0].body).map((x) => x.doc), [local], 'doc 이 로컬 문서가 아니다')
+    assert.equal(decodeURIComponent(r.writes[1].url.split('?')[1]), 'dry_run=eq.false&ticker=not.in.("005930")', '삭제 필터가 staleTickerFilter 가 아니다')
+    assert.equal(r.after['positions.json'], r.before['positions.json'], 'push 인데 로컬을 바꿨다')
+  })
+
+  await check('G-AU3 R0-3 ② 묶음 독립 — 포지션 충돌(미체결) + settings pull → settings 만 반영 · 포지션 무변경 · exit 2 · KIS 0', async () => {
+    const r = await au3Run({
+      positions: [P({ pendingOrder: { side: 'sell', qty: 10, orderId: 'X', status: 'submitted' } })],
+      remote: { positions: [P()] },
+      settingsRemote: { settings: au3Map.settingsRow(Lrev, SV, S0), strategies: R0.strategies },
+    })
+    assert.equal(r.code, 2, `exit ${r.code}\n${r.out}`)
+    assert.deepEqual(JSON.parse(r.after['settings.json']).settings.sideways_strategy_keys, Lrev.sideways_strategy_keys, '다른 묶음(settings)이 진행되지 않았다')
+    assert.equal(r.after['positions.json'], r.before['positions.json'])
+    assert.equal(r.kisHits, 0, '이미 충돌인 포지션 묶음 때문에 KIS 를 불렀다')
+    assert.deepEqual(r.writes, [])
+    assert.match(r.stdout, /SYNC_BLOCKED — \{positions\} 무변경/)
+  })
+
+  await check('G-AU3 regime R3-11 — 원격 최신 pull(hysteresis_base 포함) · null 이면 unsyncable · 로컬 최신 push · 같은 날 다른 내용 conflict', async () => {
+    const newer = au3Map.regimeRow({ ...REG, asOfDate: '2026-09-29', regime: 'UPTREND', hysteresisBase: 'SIDEWAYS' }, SV)
+    const pull = await au3Run({ regime: REG, remote: { regime: newer } })
+    assert.equal(pull.code, 0, `exit ${pull.code}\n${pull.out}`)
+    assert.deepEqual(JSON.parse(pull.after['regime.json']), { ...REG, asOfDate: '2026-09-29', regime: 'UPTREND', hysteresisBase: 'SIDEWAYS' })
+    assert.equal(pull.kisHits, 0, '포지션이 없는데 KIS 를 불렀다')
+    const nul = await au3Run({ regime: REG, remote: { regime: { ...newer, hysteresis_base: null } } })
+    assert.equal(nul.code, 2, `hysteresis_base null: exit ${nul.code}\n${nul.out}`)
+    assert.equal(nul.after['regime.json'], nul.before['regime.json'], 'hysteresis_base 없는 원격을 받았다(무손실 아님)')
+    const push = await au3Run({ regime: { ...REG, asOfDate: '2026-09-29' }, remote: { regime: au3Map.regimeRow(REG, SV) } })
+    assert.equal(push.code, 0, `exit ${push.code}\n${push.out}`)
+    assert.deepEqual(push.writes.map((q) => `${q.method} ${q.url.split('?')[0]}`), ['POST /rest/v1/regime'])
+    assert.equal(JSON.parse(push.writes[0].body)[0].hysteresis_base, 'SIDEWAYS')
+    const same = await au3Run({ regime: REG, remote: { regime: au3Map.regimeRow({ ...REG, regime: 'CORRECTION' }, SV) } })
+    assert.equal(same.code, 2, `같은 날 다른 내용: exit ${same.code}\n${same.out}`)
+    assert.equal(same.after['regime.json'], same.before['regime.json'])
+    assert.deepEqual(same.writes, [])
+  })
+
+  await new Promise((r) => au3Server.close(r))
 }
 
 // ---------------------------------------------------------------------------

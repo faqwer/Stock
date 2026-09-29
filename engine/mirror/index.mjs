@@ -299,7 +299,7 @@ export function markWatchPrice(ticker, price) {
 
 export function markRegime(regime) {
   guard(() => {
-    const row = regimeRow(regime)
+    const row = regimeRow(regime, state.schemaVersion)
     if (row) state.slots.regime = row
   })
 }

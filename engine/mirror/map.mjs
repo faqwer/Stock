@@ -52,6 +52,15 @@ export const CAPITAL_SCHEMA_VERSION = 15
  */
 export const MULTI_STRATEGY_SCHEMA_VERSION = 17
 
+/**
+ * `positions.doc`·`regime.hysteresis_base` 를 만든 마이그레이션 번호 (후보 `AU-3` · 0022).
+ *
+ * 두 컬럼은 **동기화의 원격→로컬 원천**이다(행 컬럼은 손실 투영 — 스펙 §1 #4·#5). 미만인 DB 에
+ * 실으면 PGRST204 로 positions·regime 슬롯이 안 비워져 드레인이 멈춘다 — `CAPITAL_SCHEMA_VERSION`
+ * 과 같은 형태의 가드이고 같은 이유다. 기본값 0("모른다")이면 키를 뺀다.
+ */
+export const SYNC_DOC_SCHEMA_VERSION = 22
+
 // ---------------------------------------------------------------------------
 // positions
 // ---------------------------------------------------------------------------
@@ -94,6 +103,10 @@ export function positionRow(p, dryRun, updatedAt, schemaVersion = 0) {
     // 옛 포지션(strategy_key 미기록) 은 null 로 간다 — FK 는 nullable 이라 허용된다.
     strategy_key: str(p.strategy_key),
     rationale: str(p.rationale),
+    // 후보 AU-3 — 로컬 객체 전체(무손실). **JSON 왕복 사본**을 싣는다: 참조를 들고 있으면 드레인
+    // 전에 데몬이 객체를 바꿔 반쯤 갱신된 문서가 올라가고(mark* 규약), undefined 필드는 jsonb 가
+    // 어차피 버리므로 저장될 모양과 같게 맞춘다. 0022 미적용 DB 에서는 키 자체를 싣지 않는다.
+    ...(schemaVersion >= SYNC_DOC_SCHEMA_VERSION ? { doc: JSON.parse(JSON.stringify(p)) } : {}),
     updated_at: updatedAt ?? new Date().toISOString(),
   }
 }
@@ -303,7 +316,7 @@ export function dailyRiskRow(snapshot, dryRun) {
   }
 }
 
-export function regimeRow(regime) {
+export function regimeRow(regime, schemaVersion = 0) {
   if (!regime?.asOfDate || !regime?.regime) return null
   return {
     trade_date: String(regime.asOfDate),
@@ -311,6 +324,8 @@ export function regimeRow(regime) {
     confidence: num(regime.confidence),
     params: regime.params ?? null,
     evidence: regime.evidence ?? null,
+    // 후보 AU-3 — 다음 날 판정 입력(decide-regime::hysteresisInput). 0022 미적용 DB 에는 싣지 않는다.
+    ...(schemaVersion >= SYNC_DOC_SCHEMA_VERSION ? { hysteresis_base: str(regime.hysteresisBase) } : {}),
     updated_at: new Date().toISOString(),
   }
 }
