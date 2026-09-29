@@ -137,14 +137,15 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
 이제 DB `not null` FK 자리표시자일 뿐이고, 읽으면 **사용자가 고르지 않은 전략의 손절·비중이
 사실처럼 펴진다**(`G-Z9` 가 3트리 전역을 잰다).
 
-### 4.4 지금 당장의 다음 액션 (2026-09-25 기준 · 순서와 상태의 소유자는 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md))
+### 4.4 지금 당장의 다음 액션 (2026-09-29 기준 · 순서와 상태의 소유자는 [`WORK-NEXT-backlog.md`](WORK-NEXT-backlog.md) 🗓)
 
-1. **`AG` 관측 3거래일 — 2·3일차는 2026-09-28(월)부터.** GUI 를 09:00 전에 띄워 두고 손대지 않는다.
-   절차·기준 코드·기록의 소유자는 [2단계 스펙](WORK-2026-08-12-premarket-two-stage-trigger.md) §8-3.
-2. **9/30~10/2 (비관측 거래일 중 하루) — 개장일 거래량 증가 실측** ([`AW`](WORK-2026-09-25-aw-holiday-misjudge.md) §10-5).
+0. ✅ **`AG` 종결(2026-09-29)** — 아침 자동화(08:30·09:03·09:05)는 **운영 상태**다. GUI 가 떠 있어야 돈다.
+   기록은 [2단계 스펙(아카이브)](archive/WORK-2026-08-12-premarket-two-stage-trigger.md) §8-3.
+1. **후보 `BI`**(포착 종목 캔들 캐시 · 전략 이름 표시 · 사용자 지정) — 백로그 후보 BI 절.
+2. **9/30~10/2 중 하루 — 개장일 거래량 증가 실측** ([`AW`](WORK-2026-09-25-aw-holiday-misjudge.md) §10-5).
 3. **10/5(월 · 달력 휴장) — `AW-1` 첫 실발동 확인(§10-6) · 후보 `BA` 선행 실측**(지수 API `asOf`).
-4. **관측 종료 뒤:** `AW-2` → [`BB`](WORK-2026-09-25-bb-cross-pc-daemon-guard.md) → `AU-3` → `AU-5` → `AU-4`
-   ([`AU`](WORK-2026-09-25-au-bidirectional-sync.md)) → 후보 `BC`.
+4. **이어서:** `AW-2` → [`BB`](WORK-2026-09-25-bb-cross-pc-daemon-guard.md) → `AU-3` → `AU-5` → `AU-4`
+   ([`AU`](WORK-2026-09-25-au-bidirectional-sync.md)) → 후보 `BC` → `BA`. `BG`·`BH`·`W` 위치는 사용자 판정 대기.
 
 **닫힌 트랙(참고):** ④ `b573a1c` · `Z-2` `80321e9` · `Z-3`·`Z-4`·`Z-5` `b615bb0` · `Z-1` `db77bb0` · `Z-8` `7ca7512`.
 ④ 유래 잔여는 `Z-6`(브리핑 재개 선결) 하나다(차단 아님). ⚠️ `ensureLocalSeed` 를 `apply-plan` 에 넣으면

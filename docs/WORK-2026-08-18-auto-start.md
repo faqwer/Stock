@@ -109,7 +109,7 @@ setInterval(TRIGGER_POLL_MS)  ← 20초 폴링
 
 > **`S2` 는 이 스펙의 범위가 아니다.** 선결 실측(§8-6)은 `AG` 의 `T0` 가 **4거래일로 닫았고**, 그 결과가
 > *"08:35·08:50 은 전일 종가"* 라서 **활성화가 XS 가 아니라 2단계 분리(M~L)** 가 됐다.
-> 소유자는 [`WORK-2026-08-12-premarket-two-stage-trigger.md`](WORK-2026-08-12-premarket-two-stage-trigger.md) 이고,
+> 소유자는 [`archive/WORK-2026-08-12-premarket-two-stage-trigger.md`](archive/WORK-2026-08-12-premarket-two-stage-trigger.md) 이고(2026-09-29 종결),
 > 그 스펙의 `T3` 이 **이 스펙의 `AUTO_START_TIMES` 를 08:50 → 09:05 로, 지연 상한을 09:00 → 09:20 으로 옮겼다**
 > (두 상수는 함께 움직인다). ⛔ **`S2` 를 여기서 따로 착수하지 마라** · ⛔ **자동 START 시각을 08:50 로 되돌리지 마라**
 > (되돌리면 2단계가 매 거래일 `blocked` 로 끝나 신규 진입이 영구 0 이다).
