@@ -16825,4 +16825,317 @@ check(
   },
 )
 
+// ---------------------------------------------------------------------------
+// 후보 BB — 다른 PC 데몬이 살아 있으면 기동하지 않는다 · 판독 실패는 통과 · 경합은 claim 이 닫는다 (G-BB1)
+// ---------------------------------------------------------------------------
+console.log('\n후보 BB — 다른 PC 데몬 기동 차단 (G-BB1)')
+{
+  const bb = await import('../engine/hostGuard.mjs')
+  const bbMap = await import('../engine/mirror/map.mjs')
+  const bbRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const bbSrc = bbRead('engine', 'hostGuard.mjs')
+  const bbDaemon = bbRead('engine', 'daemon.mjs')
+  const ME = '11111111-1111-4111-8111-111111111111'
+  const OTHER = '22222222-2222-4222-8222-222222222222'
+  const NOW = Date.parse('2026-10-05T00:05:00.000Z')
+  const iso = (ms) => new Date(ms).toISOString()
+  const hb = (over = {}) => ({
+    id: 1,
+    running: true,
+    last_seen_at: iso(NOW - 10_000),
+    host_id: OTHER,
+    pid: 4242,
+    started_at: iso(NOW - 60_000),
+    ...over,
+  })
+  const decide = (row) => bb.decideRemoteDaemon({ row, myHostId: ME, nowMs: NOW }).code
+  const CFG = { url: 'https://bbgate.supabase.co', key: 'k'.repeat(40), timeoutMs: 1000 }
+  // 주입 deps — 호출을 기록한다. rows/patchRes 가 함수면 호출 결과(던지면 그대로 던짐)를 쓴다.
+  const run = async ({ rows = [hb()], patchRes = [{ id: 1 }], cfg = CFG, hostIdResult = { id: ME }, readConfigThrows = false } = {}) => {
+    const calls = []
+    const res = await bb.guardRemoteDaemon({
+      hostIdResult,
+      nowMs: NOW,
+      pid: 777,
+      mode: 'paper',
+      dryRun: false,
+      deps: {
+        readConfig: () => {
+          if (readConfigThrows) throw new Error('SUPABASE_URL은 https여야 한다 (받은 값: http://leak.example)')
+          return cfg
+        },
+        select: async (...a) => {
+          calls.push(['select', ...a])
+          return typeof rows === 'function' ? rows() : rows
+        },
+        patch: async (...a) => {
+          calls.push(['patch', ...a])
+          return typeof patchRes === 'function' ? patchRes() : patchRes
+        },
+      },
+    })
+    return { res, calls, patches: calls.filter((c) => c[0] === 'patch') }
+  }
+  const boom = (msg) => () => {
+    throw new Error(msg)
+  }
+
+  check('G-BB1 ⓐ 부팅 위치 — 계좌 잠금 < 가드 < writeHeartbeat < 시딩 < KIS 판독 < initMirror · 호출 1곳', () => {
+    const start = bbDaemon.indexOf('async function main(')
+    const end = bbDaemon.indexOf('if (process.argv[1] === fileURLToPath')
+    assert.ok(start >= 0 && end > start, 'main() 구간 앵커를 찾지 못했다')
+    const m = bbDaemon.slice(start, end)
+    const order = ['acquireAccountLockOrExit()', 'guardRemoteDaemon(', 'writeHeartbeat()', 'ensureLocalSeed(', 'establishBaseEquity(', 'initMirror(']
+    const at = order.map((k) => m.indexOf(k))
+    at.forEach((v, i) => assert.ok(v >= 0, `main() 에 ${order[i]} 가 없다`))
+    for (let i = 1; i < at.length; i++) assert.ok(at[i - 1] < at[i], `${order[i - 1]} 가 ${order[i]} 보다 앞이어야 한다`)
+    // 리포 전역(engine·scripts 비테스트) 호출 정확히 1곳 — 정의(`function guardRemoteDaemon(`)는 뺀다.
+    let calls = 0
+    const walk = (dir) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const f = join(dir, e.name)
+        if (e.isDirectory()) walk(f)
+        else if (e.name.endsWith('.mjs') && !e.name.startsWith('test-')) {
+          const code = readFileSync(f, 'utf8')
+          calls += (code.match(/guardRemoteDaemon\(/g) ?? []).length - (code.match(/function guardRemoteDaemon\(/g) ?? []).length
+        }
+      }
+    }
+    walk(join(REPO_ROOT_PATH, 'engine'))
+    walk(join(REPO_ROOT_PATH, 'scripts'))
+    assert.equal(calls, 1, `guardRemoteDaemon( 호출이 ${calls}곳이다 (정확히 1곳)`)
+    // 거부 분기 — throw 로 main().catch 경로 · stopMirror·process.exit 0건.
+    const refuseAt = m.indexOf("hostGuard.action === 'REFUSE'")
+    const refuseEnd = m.indexOf('const hostId = hostIdResult.id', refuseAt)
+    assert.ok(refuseAt > 0 && refuseEnd > refuseAt, 'REFUSE 분기 앵커를 찾지 못했다')
+    const refuseBlock = m.slice(refuseAt, refuseEnd).replace(/\/\/.*$/gm, '') // 주석(⛔ 조항)은 재지 않는다
+    assert.match(refuseBlock, /throw new Error\(/, 'REFUSE 가 throw 로 main().catch 경로를 타지 않는다')
+    assert.doesNotMatch(refuseBlock, /stopMirror|process\.exit/, 'REFUSE 분기에 stopMirror·process.exit 이 있다')
+  })
+
+  check('G-BB1 ⓑ 판정표 값 — R3 8행 · 경계 엄격 > · 미래 시각 · 문자열 running', () => {
+    assert.equal(bb.HOST_LIVE_WINDOW_MS, 300_000)
+    assert.equal(decide(null), 'NO_ROW')
+    const noCol = hb()
+    delete noCol.host_id
+    assert.equal(decide(noCol), 'SCHEMA_PENDING')
+    assert.equal(decide(hb({ running: false })), 'NOT_RUNNING')
+    assert.equal(decide(hb({ running: 'true' })), 'NOT_RUNNING')
+    assert.equal(decide(hb({ last_seen_at: 'garbage' })), 'UNREADABLE')
+    assert.equal(decide(hb({ last_seen_at: null })), 'UNREADABLE')
+    assert.equal(decide(hb({ last_seen_at: iso(NOW - 300_001) })), 'STALE')
+    assert.equal(decide(hb({ last_seen_at: iso(NOW - 300_000) })), 'OTHER_HOST_LIVE', '정확히 300초는 살아 있음(엄격 >)')
+    assert.equal(decide(hb({ last_seen_at: iso(NOW - 300_000), host_id: ME })), 'SELF')
+    assert.equal(decide(hb({ host_id: ME })), 'SELF')
+    assert.equal(decide(hb({ host_id: null })), 'LEGACY_LIVE')
+    assert.equal(decide(hb()), 'OTHER_HOST_LIVE')
+    assert.equal(decide(hb({ last_seen_at: iso(NOW + 60_000) })), 'OTHER_HOST_LIVE', '원격 시계가 앞서면 살아 있음')
+    assert.equal(decide(hb({ mode: 'live', dry_run: true })), 'OTHER_HOST_LIVE', 'mode·dry_run 이 판정을 바꿨다')
+    const fs = bbSrc.indexOf('export function decideRemoteDaemon')
+    const fe = bbSrc.indexOf('// ---------- 문구', fs)
+    assert.ok(fs >= 0 && fe > fs, 'decideRemoteDaemon 구간 앵커를 찾지 못했다')
+    assert.doesNotMatch(bbSrc.slice(fs, fe), /Date\.now|new Date/, '판정 함수가 현재 시각을 읽는다')
+  })
+
+  await check('G-BB1 ⓒ 판독 실패 = 통과 — READ_FAILED·UNCONFIGURED·CONFIG_ERROR·비배열·GUARD_ERROR·HOSTID', async () => {
+    const thrown = await run({ rows: boom('요청 실패 (GET /rest/v1/daemon_heartbeat): 타임아웃') })
+    assert.equal(thrown.res.action, 'START')
+    assert.equal(thrown.res.code, 'READ_FAILED')
+    assert.ok(thrown.res.warn && thrown.res.warn.length > 0, 'READ_FAILED 에 경고가 없다')
+    assert.equal(thrown.patches.length, 0, 'READ_FAILED 인데 patch 가 나갔다')
+    const noCfg = await run({ cfg: null })
+    assert.deepEqual([noCfg.res.action, noCfg.res.code, noCfg.res.warn], ['START', 'UNCONFIGURED', null])
+    assert.equal(noCfg.calls.length, 0)
+    const cfgErr = await run({ readConfigThrows: true })
+    assert.deepEqual([cfgErr.res.action, cfgErr.res.code], ['START', 'CONFIG_ERROR'])
+    assert.doesNotMatch(cfgErr.res.warn, /leak\.example|http:\/\//, 'CONFIG_ERROR 경고에 URL 이 실렸다')
+    const nonArr = await run({ rows: { message: 'x' } })
+    assert.deepEqual([nonArr.res.action, nonArr.res.code], ['START', 'READ_FAILED'])
+    const hostErr = await run({ hostIdResult: { error: 'host-id 형식 오류' } })
+    assert.deepEqual([hostErr.res.action, hostErr.res.code], ['START', 'HOSTID_UNREADABLE'])
+    assert.equal(hostErr.calls.length, 0, 'HOSTID_UNREADABLE 인데 원격을 읽었다')
+    // 가드 내부 예외 — 판정 함수가 던지도록 행에 getter 를 심는다.
+    const bomb = {
+      id: 1,
+      host_id: OTHER,
+      get running() {
+        throw new Error('boom')
+      },
+    }
+    const ge = await run({ rows: [bomb] })
+    assert.deepEqual([ge.res.action, ge.res.code], ['START', 'GUARD_ERROR'])
+    for (const r of [thrown, cfgErr, nonArr, hostErr, ge]) {
+      assert.ok(r.res.warn.startsWith('⚠️ 다른 PC 데몬 확인 불가'), `${r.res.code} 경고 첫 줄이 다르다`)
+      assert.doesNotMatch(r.res.warn, /미설정/, `${r.res.code} 경고에 미설정`)
+      assert.doesNotMatch(r.res.warn, /k{40}|bbgate\.supabase\.co/, `${r.res.code} 경고에 키·URL`)
+    }
+  })
+
+  await check('G-BB1 ⓓ claim 원자성 — [] = LOST_RACE 거부 · [row] = CLAIMED · 던짐 = CLAIM_FAILED · 필터·본문', async () => {
+    const lost = await run({ rows: [hb({ running: false })], patchRes: [] })
+    assert.deepEqual([lost.res.action, lost.res.code], ['REFUSE', 'LOST_RACE'])
+    const won = await run({ rows: [hb({ running: false })] })
+    assert.deepEqual([won.res.action, won.res.code, won.res.warn], ['START', 'CLAIMED:NOT_RUNNING', null])
+    const failed = await run({ rows: [hb({ running: false })], patchRes: boom('HTTP 500') })
+    assert.deepEqual([failed.res.action, failed.res.code], ['START', 'CLAIM_FAILED'])
+    assert.equal((await run({ rows: [hb({ last_seen_at: iso(NOW - 400_000) })] })).res.code, 'CLAIMED:STALE')
+    assert.equal((await run({ rows: [hb({ host_id: ME })] })).res.code, 'CLAIMED:SELF')
+    const legacy = await run({ rows: [hb({ host_id: null })] })
+    assert.equal(legacy.res.code, 'CLAIMED:LEGACY_LIVE')
+    assert.ok(legacy.res.warn, 'LEGACY_LIVE 에 경고가 없다')
+    const [, cfgArg, table, filter, body] = won.patches[0]
+    assert.equal(cfgArg, CFG)
+    assert.equal(table, 'daemon_heartbeat')
+    const dec = decodeURIComponent(filter)
+    for (const frag of ['id=eq.1', 'running.is.false', 'last_seen_at.lt.', `host_id.eq.${ME}`, 'host_id.is.null']) {
+      assert.equal(dec.split(frag).length - 1, 1, `필터에 ${frag} 가 정확히 1건이 아니다: ${dec}`)
+    }
+    assert.ok(dec.includes(`last_seen_at.lt.${iso(NOW - 300_000)}`), `cutoff 가 now-300초 Z ISO 가 아니다: ${dec}`)
+    assert.doesNotMatch(filter, /\+/, '필터에 + 가 있다(공백으로 풀린다)')
+    assert.deepEqual(Object.keys(body).sort(), ['dry_run', 'host_id', 'last_seen_at', 'mode', 'pid', 'running', 'started_at'])
+    assert.deepEqual(body, { host_id: ME, running: true, last_seen_at: iso(NOW), started_at: iso(NOW), pid: 777, mode: 'paper', dry_run: false })
+    // Q4 — 이 부팅의 모드가 실린다(이전 세션 dry_run=true 가 남으면 v7·v8 둘 다 침묵).
+    let dryBody = null
+    const dryBoot = await bb.guardRemoteDaemon({
+      hostIdResult: { id: ME },
+      nowMs: NOW,
+      pid: 1,
+      mode: 'paper',
+      dryRun: true,
+      deps: {
+        readConfig: () => CFG,
+        select: async () => [hb({ running: false, dry_run: false })],
+        patch: async (...a) => {
+          dryBody = a[3]
+          return [{ id: 1 }]
+        },
+      },
+    })
+    assert.equal(dryBoot.code, 'CLAIMED:NOT_RUNNING')
+    assert.equal(dryBody?.dry_run, true, '드라이런 부팅인데 claim 본문 dry_run 이 true 가 아니다')
+    // 소스 — 데몬이 이 부팅의 MODE·DRY_RUN 을 가드에 넘긴다.
+    assert.match(bbDaemon, /guardRemoteDaemon\(\{ hostIdResult, mode: MODE, dryRun: DRY_RUN \}\)/, '데몬이 mode·dryRun 을 가드에 넘기지 않는다')
+  })
+
+  await check('G-BB1 ⓔ 거부 경로 무쓰기 — OTHER_HOST_LIVE patch 0 · LOST_RACE 추가 요청 0 · upsert/remove/rpc 0', async () => {
+    const other = await run()
+    assert.deepEqual([other.res.action, other.res.code], ['REFUSE', 'OTHER_HOST_LIVE'])
+    assert.equal(other.patches.length, 0, 'OTHER_HOST_LIVE 인데 patch 가 나갔다')
+    assert.equal(other.calls.length, 1)
+    const lost = await run({ rows: [hb({ last_seen_at: iso(NOW - 400_000) })], patchRes: [] })
+    assert.equal(lost.res.code, 'LOST_RACE')
+    assert.deepEqual(lost.calls.map((c) => c[0]), ['select', 'patch'], 'LOST_RACE 뒤에 추가 요청이 있다')
+    for (const bad of ['upsert(', 'remove(', 'rpc(']) assert.equal(bbSrc.split(bad).length - 1, 0, `hostGuard.mjs 에 ${bad} 가 있다`)
+  })
+
+  await check('G-BB1 ⓕ select 문자열 — 정확히 select=*&id=eq.1 · host_id 명시 0', async () => {
+    assert.equal(bb.HEARTBEAT_QUERY, 'select=*&id=eq.1')
+    const r = await run({ rows: [] })
+    assert.equal(r.res.code, 'NO_ROW')
+    assert.deepEqual(r.calls[0].slice(2), ['daemon_heartbeat', 'select=*&id=eq.1'])
+    assert.equal((bbSrc.match(/select=[^'"`]*host_id/g) ?? []).length, 0, 'select= 에 host_id 를 명시했다')
+  })
+
+  check('G-BB1 ⓖ 하트비트 매핑 — 스키마 가드 · null 미적재 · 배선 2곳', () => {
+    const V = bbMap.HOST_ID_SCHEMA_VERSION
+    const base = { daemonVersion: 'x', mode: 'paper', dryRun: false, running: true, startedAt: null, pid: 1 }
+    assert.equal(Object.hasOwn(bbMap.heartbeatRow({ ...base, schemaVersion: V - 1, hostId: 'x' }), 'host_id'), false, '미적용 DB 에 host_id 를 싣는다')
+    assert.equal(bbMap.heartbeatRow({ ...base, schemaVersion: V, hostId: ME }).host_id, ME)
+    // Q3 ⓑ — null(자기 식별자를 모른다)은 null 로 싣고, undefined·'' 는 키를 생략한다.
+    const nullRow = bbMap.heartbeatRow({ ...base, schemaVersion: V, hostId: null })
+    assert.ok(Object.hasOwn(nullRow, 'host_id') && nullRow.host_id === null, 'hostId=null 인데 host_id: null 이 실리지 않는다')
+    assert.equal(Object.hasOwn(bbMap.heartbeatRow({ ...base, schemaVersion: V - 1, hostId: null }), 'host_id'), false, '미적용 DB 에 host_id: null 을 싣는다')
+    for (const hostId of ['', undefined]) {
+      assert.equal(Object.hasOwn(bbMap.heartbeatRow({ ...base, schemaVersion: V, hostId }), 'host_id'), false, `hostId=${hostId} 인데 host_id 키가 있다`)
+    }
+    const row = bbMap.heartbeatRow({ ...base, schemaVersion: V, hostId: ME })
+    for (const k of ['stale_alerted_at', 'last_alive_check_at']) assert.equal(Object.hasOwn(row, k), false, `감시자 컬럼 ${k} 가 실렸다`)
+    const idx = bbRead('engine', 'mirror', 'index.mjs')
+    const ds = idx.indexOf('async function drainOnce(')
+    const de = idx.indexOf("'daemon_heartbeat', [row]", ds)
+    assert.ok(ds >= 0 && de > ds, 'drainOnce 하트비트 구간 앵커를 찾지 못했다')
+    assert.equal(idx.slice(ds, de).split('hostId: state.slots.heartbeat.hostId').length - 1, 1, 'drainOnce 가 hostId 를 넘기지 않는다')
+    const beats = bbDaemon.match(/markHeartbeat\(\{[^}]*\}\)/g) ?? []
+    const boot = beats.filter((b) => b.includes('isTradingDay') && b.includes('tickAt'))
+    assert.equal(boot.length, 1, `부팅 markHeartbeat 가 ${boot.length}건`)
+    assert.match(boot[0], /hostId/, '부팅 markHeartbeat 에 hostId 가 없다')
+  })
+
+  check('G-BB1 ⓗ 호스트 ID 파일 — 생성·재사용 · 손상 불변 · 경로가 데이터 루트 밖', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bb-hostid-'))
+    try {
+      const p = bb.hostIdPath({ LOCALAPPDATA: dir })
+      assert.ok(p.startsWith(dir) && p.includes('StockDaemonHost'), `경로가 LOCALAPPDATA 아래가 아니다: ${p}`)
+      const a = bb.readOrCreateHostId(p)
+      assert.match(a.id ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      assert.deepEqual(bb.readOrCreateHostId(p), a, '두 번째 호출이 다른 값을 준다')
+      writeFileSync(p, 'not-a-uuid')
+      const bad = bb.readOrCreateHostId(p)
+      assert.ok(bad.error && !bad.id, '손상 파일인데 id 를 반환했다')
+      assert.equal(readFileSync(p, 'utf8'), 'not-a-uuid', '손상 파일을 덮어썼다')
+      const y = join(dir, 'data-root-y')
+      assert.equal(bb.hostIdPath({ LOCALAPPDATA: dir, STOCK_ROOT: y }).includes(y), false, '경로가 STOCK_ROOT 를 따른다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    assert.equal((bbSrc.match(/hostname\(|tmpdir\(/g) ?? []).length, 0, 'hostGuard.mjs 가 hostname·tmpdir 을 쓴다')
+  })
+
+  check('G-BB1 ⓘ 마이그레이션 — 번호 연속 · host_id 파일 1개 = HOST_ID_SCHEMA_VERSION · 제약 0', () => {
+    const migDir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+    const files = readdirSync(migDir).filter((f) => /^\d{4}_.*\.sql$/.test(f))
+    const nums = files.map((f) => Number(f.slice(0, 4))).sort((a, b) => a - b)
+    nums.forEach((n, i) => assert.equal(n, i + 1, `마이그레이션 번호가 연속이 아니다: ${nums.join(',')}`))
+    const withHost = files.filter((f) => /add column if not exists host_id/i.test(readFileSync(join(migDir, f), 'utf8')))
+    assert.equal(withHost.length, 1, `host_id 추가 파일이 ${withHost.length}개`)
+    assert.equal(Number(withHost[0].slice(0, 4)), bbMap.HOST_ID_SCHEMA_VERSION, '마이그레이션 번호 ≠ HOST_ID_SCHEMA_VERSION')
+    const sql = readFileSync(join(migDir, withHost[0]), 'utf8').replace(/\r\n/g, '\n')
+    const stmt = sql.match(/alter table public\.daemon_heartbeat[^;]*;/i)?.[0] ?? ''
+    assert.match(stmt, /add column if not exists host_id text\s*;/i)
+    assert.doesNotMatch(stmt, /not null|default|check|replica identity/i)
+    assert.doesNotMatch(sql.replace(/--.*$/gm, ''), /replica identity|create index|add constraint/i)
+    assert.match(sql, new RegExp(`values \\(${bbMap.HOST_ID_SCHEMA_VERSION}\\)`), 'schema_version 기록이 번호와 다르다')
+  })
+
+  check('G-BB1 ⓙ 축 분리 — sync-state 10분 유지 · 상수 재사용 0 · gui 무접촉', () => {
+    assert.match(bbRead('scripts', 'sync-state.mjs'), /const REMOTE_LIVE_WINDOW_MS = 10 \* 60 \* 1000/)
+    assert.doesNotMatch(bbSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''), /REMOTE_LIVE_WINDOW_MS|sync-state/, 'hostGuard 가 sync-state 의 창을 재사용한다')
+    let hits = 0
+    const walk = (dir) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (e.name === 'node_modules' || e.name.startsWith('dist') || e.name === 'release') continue
+        const f = join(dir, e.name)
+        if (e.isDirectory()) walk(f)
+        else if (/\.(ts|tsx|mjs|js)$/.test(e.name)) hits += (readFileSync(f, 'utf8').match(/hostGuard|host_id/g) ?? []).length
+      }
+    }
+    walk(join(REPO_ROOT_PATH, 'gui', 'main'))
+    walk(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src'))
+    assert.equal(hits, 0, `gui/ 에 hostGuard·host_id 가 ${hits}건`)
+  })
+
+  await check('G-BB1 ⓚ 문구 — 경고 미설정 0 · 거부 🚫 + 자동 START 성공 안내 · 경고 ⚠️', async () => {
+    const other = (await run()).res.refuse
+    const lost = (await run({ rows: [hb({ running: false })], patchRes: [] })).res.refuse
+    for (const t of [other, lost]) {
+      assert.ok(t.startsWith('🚫 데몬 기동 거부'), '거부 첫 줄이 🚫 가 아니다')
+      assert.equal(t.split('자동 START 성공').length - 1, 1, '거부 문구에 자동 START 성공 안내가 1건이 아니다')
+      assert.match(t, /원격: pid 4242 · 시작 \d\d:\d\d:\d\d · 마지막 신호 \d\d:\d\d:\d\d · PC …2222/)
+      assert.match(t, /이 PC: …1111/)
+    }
+    assert.ok(lost.startsWith('🚫 데몬 기동 거부 — 같은 순간 다른 PC 의 데몬이 먼저 기동했습니다'))
+    // KST 표기 — started_at = NOW-60초 = 2026-10-05 09:04:00 KST
+    assert.match(other, /시작 09:04:00/, 'KST 변환이 아니다')
+    const warns = [
+      (await run({ rows: boom('x') })).res.warn,
+      (await run({ rows: [hb({ host_id: null })] })).res.warn,
+      (await run({ rows: [hb({ last_seen_at: 'bad' })] })).res.warn,
+    ]
+    for (const w of warns) {
+      assert.ok(w.startsWith('⚠️'), `경고 첫 줄이 ⚠️ 가 아니다: ${w}`)
+      assert.doesNotMatch(w, /미설정/)
+    }
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

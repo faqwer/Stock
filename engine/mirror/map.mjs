@@ -117,6 +117,21 @@ export function positionRows(positionsData, dryRun, schemaVersion = 0) {
  */
 export const WATCHLIST_STRATEGY_KEY_SCHEMA_VERSION = 20
 
+/**
+ * 0021 — `daemon_heartbeat.host_id` (후보 BB). 다른 PC 데몬 기동 차단의 판정 원천이다.
+ * **미적용 DB 에서는 키 자체를 싣지 않는다** — 하트비트는 드레인 맨 앞이라 400 한 번이 드레인 전체를
+ * 멈춘다.
+ *
+ * 값은 세 갈래다(스펙 §12 Q3 · 2026-09-29 사용자 판정 ⓑ):
+ * - 문자열 → 그 값.
+ * - **`null` → `host_id: null`** — 데몬이 자기 PC 식별자를 **모른다**(host-id 판독 실패)는 기록이다.
+ *   생략하면 행에 **다른 PC 의 식별자가 남아**, 그 PC 가 뒤이어 뜰 때 `SELF` 로 claim 해 **경고 없이
+ *   두 데몬이 돈다.** null 이면 그 PC 는 `LEGACY_LIVE`(경고 1건) 로 간다.
+ * - `undefined`(심지 않은 옛 호출부·부팅 초) → **키 생략.** ⛔ `undefined` 를 null 로 접지 마라 —
+ *   upsert(merge) 가 자기 식별자를 매 하트비트 지워 다음 부팅의 `SELF` 판정이 죽는다.
+ */
+export const HOST_ID_SCHEMA_VERSION = 21
+
 export function watchlistRows(plan, dryRun, schemaVersion = 0) {
   return (plan?.candidates ?? [])
     .filter((c) => c?.ticker)
@@ -525,6 +540,7 @@ export function heartbeatRow({
   activeStrategyKey,
   isTradingDay,
   tickAt,
+  hostId,
 }) {
   return {
     id: 1,
@@ -556,6 +572,10 @@ export function heartbeatRow({
     is_trading_day: typeof isTradingDay === 'boolean' ? isTradingDay : null,
     started_at: startedAt ?? null,
     pid: Number.isFinite(pid) ? pid : null,
+    // 후보 BB — 스키마 가드 뒤에서만. 문자열 → 값 · null → null · 그 밖 → 생략(HOST_ID_SCHEMA_VERSION 주석).
+    ...(schemaVersion >= HOST_ID_SCHEMA_VERSION && ((typeof hostId === 'string' && hostId) || hostId === null)
+      ? { host_id: hostId }
+      : {}),
   }
 }
 

@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { acquireAccountLock } from './accountLock.mjs'
 import { canOpenNewPosition, isListedHoliday, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
 import { runningRolloverPid } from './daemonPid.mjs'
+import { guardRemoteDaemon, hostIdPath, readOrCreateHostId } from './hostGuard.mjs'
 import { CLOSED_SUSPECT_MIN_TICKERS, VOLUME_CHANGE_INTERVAL_MS, createSessionWatch } from './sessionWatch.mjs'
 import { resolveIntradayTrigger } from './intradayTrigger.mjs'
 import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
@@ -1655,6 +1656,25 @@ async function main() {
   acquireLock()
   refuseIfRolloverRunning()
   acquireAccountLockOrExit()
+  // 다른 PC 데몬 기동 차단 (후보 BB · engine/hostGuard.mjs). 계좌 잠금이 못 보는 PC 간 축만 덮는다.
+  // ⛔ initMirror·KIS 판독 뒤로 옮기지 마라 — initMirror 의 markHeartbeat({ running: true }) + 드레인이
+  //   다른 PC 의 살아 있는 행을 덮고, KIS 판독은 같은 앱키를 쓰는 그 데몬의 서버측 한도를 깎는다.
+  //   이 자리면 거부 시 로컬 상태 파일·원격 행·KIS 어느 것도 건드리지 않은 채 끝난다.
+  // ⛔ 판독 실패·가드 예외를 거부로 바꾸지 마라 — 막는 사유는 OTHER_HOST_LIVE·LOST_RACE 둘뿐이다.
+  const hostIdResult = readOrCreateHostId(hostIdPath())
+  const hostGuard = await guardRemoteDaemon({ hostIdResult, mode: MODE, dryRun: DRY_RUN })
+  log(`원격 데몬 확인 — ${hostGuard.code}`)
+  if (hostGuard.warn) {
+    await notifySafe(hostGuard.warn)
+    log(hostGuard.warn.split('\n')[0])
+  }
+  if (hostGuard.action === 'REFUSE') {
+    // 선례 2건(재배치·계좌 잠금)과 같은 종료 경로 — main().catch → exit(1) · exit 훅이 락을 푼다.
+    // ⛔ stopMirror 금지(미러가 뜨지도 않았다 · 원격에 쓰면 안 된다).
+    await notifySafe(hostGuard.refuse)
+    throw new Error(hostGuard.refuse.split('\n')[0])
+  }
+  const hostId = hostIdResult.id ?? null
   daemonStartedAt = new Date().toISOString()
   writeHeartbeat()
 
@@ -1760,7 +1780,7 @@ async function main() {
   // ★ `tickAt` 초기값도 여기서 심는다 (2026-08-25). 없으면 map 이 드레인 시각으로 폴백하는데,
   //   그러면 **첫 tick 이 hang 인 경우 하트비트가 영원히 싱싱해 보인다** — 부팅 스탬프를
   //   박아 두면 그 구간부터 시각이 멈춘다. 첫 tick 이 정상 완료하면 곧바로 덮인다.
-  markHeartbeat({ isTradingDay: isTradingDay(), tickAt: new Date().toISOString() })
+  markHeartbeat({ isTradingDay: isTradingDay(), tickAt: new Date().toISOString(), hostId })
   // 부팅 시 1회 전략·설정 push (§④ S2). GUI 편집 UI 가 붙는 S3 부터 편집마다 갱신된다.
   // upsert 라 재기동 시 재실행 안전. 로드 실패면 null 이라 markStrategies/markSettings 가
   // 조용히 스킵한다(guard).

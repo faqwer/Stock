@@ -518,6 +518,8 @@ async function drainOnce() {
       //   드레인 시각을 쓰면 tick 이 hang 이어도 하트비트가 계속 살아 있는 것처럼 보인다
       //   (2026-08-25). 데몬이 안 심으면 map 이 현재 시각으로 폴백한다(호환).
       tickAt: state.slots.heartbeat.tickAt,
+      // 후보 BB — 데몬이 부팅 markHeartbeat 로 심는다. map 이 스키마 가드 뒤에서만 싣는다.
+      hostId: state.slots.heartbeat.hostId,
     })
     await upsert(cfg, 'daemon_heartbeat', [row], 'id')
     state.lastHeartbeatAt = now
