@@ -71,6 +71,29 @@ export function formatPnlPair(
   return { line1, line2: `${sign}${Math.abs(pctVal).toFixed(2)}%` }
 }
 
+/**
+ * 전략 키 → 표시 이름 (후보 `BI` 규칙 E-1).
+ *
+ * `strategies` 는 이미 로드된 `useOperatingRules` 결과를 그대로 넘긴다 — 이 함수는
+ * 새 조회를 하지 않는다. `key` 가 없으면 표시하지 않고(`null`), 이름을 못 찾으면(원격
+ * `strategies` 가 아직 push 게이트로 늦거나 사용자 정의 키인 날) **키 원문**으로 접는다 —
+ * "알 수 없음"·빈칸으로 접으면 정상적으로 늦는 날을 결함으로 오독한다.
+ */
+export interface StrategyNameLookup {
+  strategy_key: string
+  display_name: string
+}
+
+export function strategyDisplayName(
+  key: string | null | undefined,
+  strategies: StrategyNameLookup[] | null | undefined,
+): string | null {
+  if (key == null || key === '') return null
+  const found = strategies?.find((s) => s.strategy_key === key)
+  const name = found?.display_name
+  return name != null && name !== '' ? name : key
+}
+
 /** timestamptz → 로컬 시각 `08-12 15:40:12`. */
 export function timeLabel(iso: string | null | undefined): string {
   if (!iso) return DASH

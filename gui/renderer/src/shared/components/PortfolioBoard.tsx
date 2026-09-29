@@ -28,6 +28,7 @@ import { useEffect, useState } from 'react'
 
 
 import type { PositionRow as Position, WatchlistRow as WatchlistItem } from '../../types/daemon'
+import { strategyDisplayName, type StrategyNameLookup } from '../lib/format'
 import { BoardDetail, type ActivityProps } from './BoardDetail'
 
 import styles from './PortfolioBoard.module.css'
@@ -108,9 +109,14 @@ interface Props {
   now: number
   /** 상세 창의 "오늘 활동" 블록으로 그대로 흘려보낸다. */
   activity: ActivityProps
+  /**
+   * 전략 이름 원천(후보 `BI`) — **이미 로드된** `useOperatingRules` 결과 그대로.
+   * 새 쿼리·IPC 채널을 만들지 않는다. 로드 실패·미로드는 `null`.
+   */
+  strategies: StrategyNameLookup[] | null
 }
 
-export function PortfolioBoard({ positions, watchlist, now, activity }: Props) {
+export function PortfolioBoard({ positions, watchlist, now, activity, strategies }: Props) {
   const posList = positions.rows == null ? [] : sortPositions(positions.rows)
   const watchList = watchlist.rows == null ? [] : sortWatchlist(watchlist.rows)
 
@@ -227,6 +233,7 @@ export function PortfolioBoard({ positions, watchlist, now, activity }: Props) {
             {watchList.map((w) => {
               const wv = watchlistPct(w)
               const isSelected = selected?.type === 'watchlist' && selected.ticker === w.ticker
+              const stratName = strategyDisplayName(w.strategy_key, strategies)
               return (
                 <div
                   key={w.ticker}
@@ -243,7 +250,9 @@ export function PortfolioBoard({ positions, watchlist, now, activity }: Props) {
                 >
                   <div className={styles.rowLeft}>
                     <span className={styles.rowName}>{w.name ?? w.ticker}</span>
-                    <span className={styles.rowSub}>{w.ticker}</span>
+                    <span className={styles.rowSub}>
+                      {w.ticker}{stratName != null ? ` · ${stratName}` : ''}
+                    </span>
                   </div>
                   <PctLabel value={wv} />
                 </div>
@@ -262,10 +271,10 @@ export function PortfolioBoard({ positions, watchlist, now, activity }: Props) {
             </div>
           )}
           {selected != null && selectedPosition != null && (
-            <BoardDetail type="position" item={selectedPosition} now={now} activity={activity} />
+            <BoardDetail type="position" item={selectedPosition} now={now} activity={activity} strategies={strategies} />
           )}
           {selected != null && selectedWatchlist != null && (
-            <BoardDetail type="watchlist" item={selectedWatchlist} now={now} activity={activity} />
+            <BoardDetail type="watchlist" item={selectedWatchlist} now={now} activity={activity} strategies={strategies} />
           )}
         </div>
       </div>

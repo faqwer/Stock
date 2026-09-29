@@ -256,6 +256,7 @@ export default function App() {
             watchlist={board.watchlist}
             now={nowMs}
             activity={{ fills: fillsState.fills, orders: board.todayOrders.rows }}
+            strategies={rules.data?.strategies ?? null}
           />
         </>
       ),

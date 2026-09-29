@@ -16326,4 +16326,373 @@ console.log('\n2단계 시세 조회 일시 오류 1회 재시도 (BE)')
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 BI — 포착 종목 캔들 캐시(1단계 D봉 병합) · watchlist.strategy_key 미러 (G-BI1~4·6)
+//
+// ⚠️ `gbi1Case`·`gbi2Src`·`gbi3` 는 **자기완결 함수**다 — G-BI1·G-BI6 이 `toString()` 으로 자식
+//    프로세스에 옮겨 원본·역주입 사본에 똑같이 돌린다. 바깥 식별자를 참조하지 마라.
+//    G-BI1 이 자식인 이유: `paths.mjs` 의 DATA_ROOT 는 프로세스당 1회 계산이라 빈 STOCK_ROOT 가
+//    필요한 캐시 쓰기 검증은 이 프로세스 안에서 할 수 없다.
+// ---------------------------------------------------------------------------
+
+async function gbi1Case(mod, part, { assert, fs, join, root }) {
+  const dir = join(root, 'state', 'candles')
+  const DAY = 86_400_000
+  const T = Date.UTC(2026, 8, 29)
+  const ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '')
+  const bar = (ms, c = 1000) => ({ date: ymdOf(ms), open: c, high: c + 1, low: c - 1, close: c, volume: 10 })
+  const bars = (n, endMs, c) => Array.from({ length: n }, (_, k) => bar(endMs - (n - 1 - k) * DAY, c))
+  const seed = (ticker, content) => {
+    fs.mkdirSync(dir, { recursive: true })
+    const p = join(dir, `${ticker}.json`)
+    fs.writeFileSync(p, typeof content === 'string' ? content : JSON.stringify(content, null, 2))
+    return p
+  }
+  const readF = (ticker) => JSON.parse(fs.readFileSync(join(dir, `${ticker}.json`), 'utf8'))
+  if (part === 'a') {
+    assert.equal(fs.existsSync(join(root, 'state')), false, 'ⓐ 빈 루트에서 시작해야 한다(state 선행 생성 금지)')
+    const input = bars(5, T - DAY)
+    assert.deepEqual(mod.cacheDailyCandles('005930', '삼성전자', input), { written: true, reason: 'written' })
+    const f = readF('005930')
+    assert.deepEqual(Object.keys(f.periods), ['D'], 'ⓐ periods 키가 D 하나가 아니다')
+    assert.equal(f.periods.D.length, input.length, 'ⓐ 봉 수 ≠ 입력 수')
+    assert.equal(f.ticker, '005930')
+    assert.equal(f.name, '삼성전자')
+    assert.deepEqual(fs.readdirSync(dir), ['005930.json'], 'ⓐ tmp 잔여물이 남았다')
+  }
+  if (part === 'b') {
+    const W = bars(3, T, 7)
+    const M = bars(2, T, 9)
+    const oldD = bars(10, T) // 마지막 = 오늘(장후 정산이 이미 받은 봉)
+    seed('000660', { ticker: '000660', name: '하이닉스', updatedAt: 'x', periods: { D: oldD, W, M } })
+    const past = bar(T - 30 * DAY, 555) // 기존 D 에 없는 과거 날짜
+    const r = mod.cacheDailyCandles('000660', '다른이름', [past, ...bars(5, T - DAY)])
+    assert.equal(r.reason, 'written', `ⓑ 기록되지 않았다 (${r.reason})`)
+    const f = readF('000660')
+    assert.deepEqual(f.periods.W, W, 'ⓑ W 가 보존되지 않았다')
+    assert.deepEqual(f.periods.M, M, 'ⓑ M 이 보존되지 않았다')
+    assert.equal(f.periods.D.at(-1).date, ymdOf(T), 'ⓑ 오늘 봉이 지워졌다')
+    assert.ok(f.periods.D.some((c) => c.date === past.date), 'ⓑ 새 과거 봉이 병합되지 않았다')
+    assert.equal(f.name, '하이닉스', 'ⓑ 기존 name 이 이겨야 한다')
+  }
+  if (part === 'c') {
+    const p = seed('035720', { ticker: '035720', name: '카카오', updatedAt: 'x', periods: { D: bars(10, T), W: [] } })
+    const before = fs.readFileSync(p)
+    assert.deepEqual(mod.cacheDailyCandles('035720', '카카오', bars(5, T - DAY)), { written: false, reason: 'unchanged' })
+    assert.ok(fs.readFileSync(p).equals(before), 'ⓒ 새 정보가 없는데 파일이 바뀌었다')
+  }
+  if (part === 'd') {
+    seed('051910', { ticker: '051910', name: 'LG화학', updatedAt: 'x', periods: { D: bars(100, T - DAY) } })
+    assert.equal(mod.cacheDailyCandles('051910', 'LG화학', bars(251, T - DAY)).reason, 'written')
+    assert.equal(readF('051910').periods.D.length, 251, 'ⓓ 100봉 + 251봉 → 251봉이 아니다')
+  }
+  if (part === 'e') {
+    const p = seed('207940', '{ "periods": { "W": [1], "M": [2] ')
+    const before = fs.readFileSync(p)
+    assert.deepEqual(mod.cacheDailyCandles('207940', 'x', bars(5, T - DAY)), { written: false, reason: 'read-failed' })
+    assert.ok(fs.readFileSync(p).equals(before), 'ⓔ 판독 실패 파일을 덮었다(W·M 유실)')
+  }
+  if (part === 'f') {
+    assert.equal(mod.cacheDailyCandles('005380', 'x', []).reason, 'empty')
+    assert.equal(mod.cacheDailyCandles('005380', 'x', null).reason, 'empty')
+    assert.equal(mod.cacheDailyCandles('12345', 'x', bars(3, T - DAY)).reason, 'bad-ticker')
+    assert.equal(mod.cacheDailyCandles('../x', 'x', bars(3, T - DAY)).reason, 'bad-ticker')
+    assert.equal(mod.cacheDailyCandles(5930, 'x', bars(3, T - DAY)).reason, 'bad-ticker')
+    assert.equal(fs.existsSync(join(root, 'state')), false, 'ⓕ 파일을 만들었다')
+  }
+  if (part === 'g') {
+    fs.mkdirSync(join(root, 'state'), { recursive: true })
+    fs.writeFileSync(join(root, 'state', 'candles'), 'not-a-dir')
+    assert.deepEqual(mod.cacheDailyCandles('005930', 'x', bars(3, T - DAY)), { written: false, reason: 'write-failed' })
+    assert.equal(fs.readFileSync(join(root, 'state', 'candles'), 'utf8'), 'not-a-dir')
+  }
+}
+
+function gbi2Src(src, assert) {
+  // 함수 경계는 **진짜 줄바꿈** · CRLF 체크아웃도 같은 경계가 되게 LF 로 접는다.
+  const s = src.replace(/\r\n/g, '\n')
+  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const body = (sig) => {
+    const i = s.indexOf(sig)
+    const j = s.indexOf('\n}\n', i)
+    assert.ok(i >= 0 && j > i, `${sig} 본문 경계를 찾지 못했다`)
+    return strip(s.slice(i, j))
+  }
+  // ⓑ enrich·fetchCandlesResilient 는 파일을 쓰지 않는다(게이트가 직접 부른다)
+  for (const sig of ['async function enrich(', 'async function fetchCandlesResilient(']) {
+    assert.doesNotMatch(body(sig), /cacheDailyCandles|writeFileSync|writeJSON/, `ⓑ ${sig} 안에서 파일을 쓴다`)
+  }
+  // ⓐ main — stdout 뒤 · 워밍 앞 · try 안 · 호출 1건
+  const m = body('async function main(')
+  const iOut = m.indexOf('process.stdout.write(JSON.stringify(out')
+  const iCache = m.indexOf('cacheDailyCandles(')
+  const iWarm = m.indexOf('warmFundamentals(')
+  assert.ok(iOut >= 0, 'ⓐ main 에 stdout 산출물 쓰기가 없다')
+  assert.ok(iCache > iOut, 'ⓐ 캐시 호출이 stdout 산출물 뒤가 아니다')
+  assert.ok(iWarm > iCache, 'ⓐ 캐시 호출이 재무 워밍 앞이 아니다')
+  assert.equal(m.split('cacheDailyCandles(').length - 1, 1, 'ⓐ main 의 캐시 호출이 1건이 아니다')
+  const iTry = m.lastIndexOf('try {', iCache)
+  const iCatch = m.indexOf('} catch', iCache)
+  assert.ok(iTry > iOut && iCatch > iCache && iCatch < iWarm, 'ⓐ 캐시 호출이 자기 try 안에 있지 않다')
+  // ⓓ 캐시 블록 KIS +0 · 대상은 top 뿐(pools 로 넓히지 마라)
+  assert.doesNotMatch(m.slice(iTry, iCatch), /fetchSeries|getCandles/, 'ⓓ 캐시 블록이 KIS 를 부른다')
+  assert.match(m.slice(iTry, iCatch), /for \(const c of top\)/, '캐시 대상이 top 이 아니다')
+}
+
+function gbi3(map, assert) {
+  const V = map.WATCHLIST_STRATEGY_KEY_SCHEMA_VERSION
+  assert.ok(Number.isInteger(V) && V > 0, `상수가 양의 정수가 아니다 (${V})`)
+  const PLAN = {
+    candidates: [
+      { ticker: '035720', strategyKey: 'trend-pullback', strategyTag: 'UPTREND · 20일선 +2.1%' },
+      { ticker: '000660', strategyTag: 'UPTREND' },
+    ],
+  }
+  const a = map.watchlistRows(PLAN, false, V)
+  assert.equal(a[0].strategy_key, 'trend-pullback', 'v 이상에서 strategy_key 가 실리지 않는다')
+  assert.ok('strategy_key' in a[1] && a[1].strategy_key === null, 'strategyKey 없는 후보가 null 이 아니다')
+  assert.equal(a[0].strategy_tag, 'UPTREND · 20일선 +2.1%', 'strategy_tag 매핑이 바뀌었다')
+  assert.equal(map.watchlistRows(PLAN, false, V + 1)[0].strategy_key, 'trend-pullback')
+  for (const [label, rows] of [
+    ['v-1', map.watchlistRows(PLAN, false, V - 1)],
+    ['인자 생략', map.watchlistRows(PLAN, false)],
+  ]) {
+    for (const r of rows) assert.equal('strategy_key' in r, false, `${label} 인데 strategy_key 키가 있다 — 미적용 DB 에서 drain 정지`)
+  }
+}
+
+const gbiRepoUrl = pathToFileURL(REPO_ROOT_PATH).href.replace(/\/$/, '')
+
+/**
+ * 자식 프로세스 1회 — 빈 STOCK_ROOT · `modRel` 원본(또는 `mutated` 사본)을 import 해 `fnSrc` 를 돈다.
+ * 판정은 **exit code** 로만 한다(출력 grep 은 거짓 양성).
+ */
+function gbiChild(fnSrc, modRel, part, mutated = null) {
+  const root = mkdtempSync(join(tmpdir(), 'gbi-'))
+  const work = mkdtempSync(join(tmpdir(), 'gbi-w-'))
+  try {
+    let modUrl = `${gbiRepoUrl}/${modRel}`
+    if (mutated != null) {
+      const base = `${gbiRepoUrl}/${modRel.split('/').slice(0, -1).join('/')}/`
+      const copy = join(work, 'mod.mjs')
+      writeFileSync(
+        copy,
+        mutated.replace(/from '\.\.\//g, `from '${new URL('../', base).href}`).replace(/from '\.\//g, `from '${base}`),
+      )
+      modUrl = pathToFileURL(copy).href
+    }
+    const runner = join(work, 'run.mjs')
+    writeFileSync(
+      runner,
+      `import assert from 'node:assert/strict'\n` +
+        `import * as fs from 'node:fs'\n` +
+        `import { join } from 'node:path'\n` +
+        `import * as mod from ${JSON.stringify(modUrl)}\n` +
+        `const fn = ${fnSrc}\n` +
+        `await fn(mod, ${JSON.stringify(part)}, { assert, fs, join, root: ${JSON.stringify(root)} })\n`,
+    )
+    const r = spawnSync(process.execPath, [runner], {
+      env: { ...process.env, STOCK_ROOT: root },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+// gbi3·gbi2Src 를 같은 러너 모양으로 감싼다.
+const gbi3Runner = `async (mod, _part, { assert }) => (${gbi3.toString()})(mod, assert)`
+const gbi2Runner = (src) => `async (_mod, _part, { assert }) => (${gbi2Src.toString()})(${JSON.stringify(src)}, assert)`
+
+console.log('\n후보 BI — 포착 종목 캔들 캐시 · watchlist.strategy_key (G-BI1~4·6)')
+
+const gbiFetchSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'fetch-candles.mjs'), 'utf8').replace(/\r\n/g, '\n')
+const gbiScreenSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8').replace(/\r\n/g, '\n')
+const gbiMapSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'mirror', 'map.mjs'), 'utf8').replace(/\r\n/g, '\n')
+const GBI_MAP = await import('../engine/mirror/map.mjs')
+
+check('G-BI1 cacheDailyCandles 병합 규약 (ⓐ부재 ⓑW·M 보존 ⓒ변화없음 ⓓ251 ⓔ판독실패 무접촉 ⓕ입력거부 ⓖ쓰기실패)', () => {
+  for (const part of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) {
+    const r = gbiChild(gbi1Case.toString(), 'scripts/fetch-candles.mjs', part)
+    assert.equal(r.status, 0, `${part} 실패:\n${r.out}`)
+  }
+})
+
+await check('G-BI2 1단계 배선 — ⓐ위치 ⓑenrich 무쓰기 ⓒsink 값·KIS +0 ⓓ캐시 블록 KIS 0', async () => {
+  gbi2Src(gbiScreenSrc, assert)
+  // ⓒ 값 — mock fetchFn. to 를 존중하고 창당 100건 상한(KIS 흉내).
+  const DAY = 86_400_000
+  const T = Date.UTC(2026, 8, 29)
+  const ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '')
+  const msOf = (s) => Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)))
+  let calls = 0
+  const fetchFn = async (_t, { from, to }) => {
+    calls += 1
+    const out = []
+    for (let ms = msOf(from); ms <= Math.min(msOf(to), T - DAY); ms += DAY) {
+      const c = 1000 + (ms - Date.UTC(2025, 0, 1)) / DAY
+      out.push({ date: ymdOf(ms), open: c, high: c + 1, low: c - 3, close: c, volume: 100000 })
+    }
+    return out.slice(-100)
+  }
+  const cand = { ticker: '036540', name: 'G-BI2', price: 12000, tradeValueRaw: 1000 }
+  calls = 0
+  const plain = await SCREEN.enrich(cand, { fetchFn, today: new Date(T) })
+  const plainCalls = calls
+  calls = 0
+  const sink = new Map()
+  const withSink = await SCREEN.enrich(cand, { fetchFn, today: new Date(T), sink })
+  assert.equal(calls, plainCalls, `sink 가 KIS 호출 수를 바꿨다 (${plainCalls} → ${calls})`)
+  assert.deepStrictEqual(withSink, plain, 'sink 가 반환 객체를 바꿨다')
+  assert.equal('candles' in withSink, false, '반환 객체에 봉 배열이 실렸다')
+  const got = await SCREEN.fetchCandlesResilient(cand.ticker, fetchFn, new Date(T))
+  assert.ok(got.length > 0, 'mock 이 봉을 주지 않았다(픽스처 결함)')
+  assert.equal(sink.get(cand.ticker)?.length, got.length, 'sink 봉 수 ≠ 받은 봉 수')
+  assert.ok(!Object.values(withSink).some((v) => Array.isArray(v) && v.length === got.length), '반환 객체에 봉 배열이 실렸다')
+})
+
+check('G-BI3 미러 버전 가드 — v 이상만 strategy_key · 미만·생략은 키 부재 · 부재 후보는 null', () => {
+  gbi3(GBI_MAP, assert)
+})
+
+check('G-BI4 마이그레이션·배선 — 1개 · 번호 = 상수 · 연속 번호 · FK/not null/default/check 0 · markWatchlist 배선', () => {
+  const migDir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+  const files = readdirSync(migDir).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort()
+  const mine = files.filter((f) => f.endsWith('_watchlist_strategy_key.sql'))
+  assert.equal(mine.length, 1, `*_watchlist_strategy_key.sql 이 1개가 아니다: ${mine.join(', ')}`)
+  const n = Number(mine[0].slice(0, 4))
+  assert.equal(n, GBI_MAP.WATCHLIST_STRATEGY_KEY_SCHEMA_VERSION, `파일 번호(${n}) ≠ 상수`)
+  // 건너뛰기·중복 없음 — 번호가 1..N 연속이어야 한다.
+  const nums = files.map((f) => Number(f.slice(0, 4)))
+  assert.deepEqual(nums, nums.map((_, i) => i + 1), `마이그레이션 번호가 연속이 아니다: ${nums.join(',')}`)
+  // 주석(`--`)을 뺀 본문만 잰다 — 금지 이유를 적은 주석이 헛빨강을 내지 않게.
+  const sql = readFileSync(join(migDir, mine[0]), 'utf8').replace(/--.*$/gm, '')
+  assert.match(sql, /add column if not exists strategy_key text\s*;/i)
+  assert.doesNotMatch(sql, /references|not null|default|check/i, 'FK·not null·default·check 금지')
+  assert.match(sql, new RegExp(`insert into public\\.schema_version \\(version\\) values \\(${n}\\) on conflict do nothing`))
+  const idx = readFileSync(join(REPO_ROOT_PATH, 'engine', 'mirror', 'index.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const i = idx.indexOf('export function markWatchlist(')
+  const j = idx.indexOf('\n}\n', i)
+  assert.ok(i >= 0 && j > i, 'markWatchlist 본문 경계를 찾지 못했다')
+  assert.match(idx.slice(i, j), /watchlistRows\(plan, state\.dryRun, state\.schemaVersion\)/, 'markWatchlist 가 schemaVersion 을 넘기지 않는다')
+})
+
+check('G-BI6 역주입 — ①periods 스프레드 ②3분기 판독 ③버전 가드 ④enrich 안 호출 → 해당 게이트 빨강 (exit code 로만)', () => {
+  const spreadNeedle = 'periods: { ...(prev?.periods ?? {}), D: mergedD },'
+  const readRe = /  let prev = null\n  if \(existsSync\(path\)\) \{[\s\S]*?\n  \}\n(?=  const prevD)/
+  const guardNeedle = 'schemaVersion >= WATCHLIST_STRATEGY_KEY_SCHEMA_VERSION ? { strategy_key'
+  const callNeedle = '      const r = cacheDailyCandles(c.ticker, c.name, sink.get(c.ticker))\n'
+  const sinkNeedle = '  if (sink instanceof Map && candles.length > 0) sink.set(candidate.ticker, candles)\n'
+  const m1 = gbiFetchSrc.replace(spreadNeedle, 'periods: { D: mergedD },')
+  const m2 = gbiFetchSrc.replace(readRe, '  const prev = readCandleFile(ticker)\n')
+  const m3 = gbiMapSrc.replace(guardNeedle, 'true ? { strategy_key')
+  const m4 = gbiScreenSrc
+    .replace(callNeedle, "      const r = { written: false, reason: 'moved' }\n")
+    .replace(sinkNeedle, `${sinkNeedle}  cacheDailyCandles(candidate.ticker, candidate.name, candles)\n`)
+  // no-op 가드 — 치환이 빗나가면 사본 = 원본이라 "빨강 기대" 가 거짓 근거가 된다.
+  assert.notEqual(m1, gbiFetchSrc, '① 치환 실패')
+  assert.notEqual(m2, gbiFetchSrc, '② 치환 실패')
+  assert.notEqual(m3, gbiMapSrc, '③ 치환 실패')
+  assert.ok(gbiScreenSrc.includes(callNeedle) && gbiScreenSrc.includes(sinkNeedle), '④ 치환 대상이 원본에 없다')
+  // 대조군 — 원본 사본은 초록이어야 러너가 멀쩡하다는 근거가 선다.
+  const cases = (srcs) => [
+    [gbi1Case.toString(), 'scripts/fetch-candles.mjs', 'b', srcs[0]],
+    [gbi1Case.toString(), 'scripts/fetch-candles.mjs', 'e', srcs[1]],
+    [gbi3Runner, 'engine/mirror/map.mjs', '-', srcs[2]],
+    [gbi2Runner(srcs[3]), 'engine/mirror/map.mjs', '-', null],
+  ]
+  const labels = ['① periods: { D } → G-BI1 ⓑ', '② readCandleFile 로 접기 → G-BI1 ⓔ', '③ 버전 가드 제거 → G-BI3', '④ enrich 안 호출 → G-BI2 ⓑ']
+  cases([gbiFetchSrc, gbiFetchSrc, gbiMapSrc, gbiScreenSrc]).forEach(([fn, rel, part, src], k) => {
+    const r = gbiChild(fn, rel, part, src)
+    assert.equal(r.status, 0, `대조군 ${labels[k]} 이 빨강이다 — 러너가 망가졌다:\n${r.out}`)
+  })
+  cases([m1, m2, m3, m4]).forEach(([fn, rel, part, src], k) => {
+    const r = gbiChild(fn, rel, part, src)
+    assert.notEqual(r.status, 0, `${labels[k]} 사본에서 게이트가 초록이다 — 게이트가 죽었다`)
+  })
+})
+
+// 스펙 BI — 표시 2트리: 전략 이름 (`strategyDisplayName` · 포착 목록·상세 배지 · 보유 상세 배지 Q2)
+
+console.log('\n스펙 BI — 표시 2트리: 전략 이름 (G-BI5)')
+
+check(
+  'G-BI5 소스 — strategyDisplayName 트리당 1개 · 두 BoardDetail·PortfolioBoard 호출 · 보유 배지 원문 렌더 0건(Q2) · 새 쿼리·IPC 0증가',
+  () => {
+    const biCollectFiles = (root, exts) => {
+      const out = []
+      for (const f of readdirSync(root, { recursive: true })) {
+        const rel = String(f)
+        if (!exts.some((e) => rel.endsWith(e))) continue
+        out.push(join(root, rel))
+      }
+      return out
+    }
+
+    const biTrees = {
+      web: join(REPO_ROOT_PATH, 'frontend', 'src'),
+      gui: join(REPO_ROOT_PATH, 'gui', 'renderer', 'src'),
+    }
+
+    for (const [label, root] of Object.entries(biTrees)) {
+      const files = biCollectFiles(root, ['.ts', '.tsx'])
+
+      // ① 정의는 트리마다 정확히 1개 — 함수 경계 구분자는 진짜 줄바꿈(`\n}\n`).
+      let defCount = 0
+      let defBody = ''
+      for (const f of files) {
+        const code = readFileSync(f, 'utf8')
+        const idx = code.indexOf('export function strategyDisplayName(')
+        if (idx < 0) continue
+        defCount++
+        const end = code.indexOf('\n}\n', idx)
+        assert.ok(end > idx, `${label}: strategyDisplayName 본문 끝을 찾지 못했다 (${f})`)
+        defBody = code.slice(idx, end)
+      }
+      assert.equal(defCount, 1, `${label}: strategyDisplayName 정의가 1개가 아니다 (실측 ${defCount})`)
+      assert.ok(defBody.includes('display_name'), `${label}: 정의 본문에 display_name 참조가 없다`)
+      assert.match(defBody, /:\s*key\b/, `${label}: 정의 본문에 키 원문 폴백이 없다`)
+
+      // ② 두 BoardDetail·PortfolioBoard 가 호출한다
+      const boardDetailFile = files.find((f) => f.endsWith(`${sep}BoardDetail.tsx`))
+      const portfolioBoardFile = files.find((f) => f.endsWith(`${sep}PortfolioBoard.tsx`))
+      assert.ok(boardDetailFile, `${label}: BoardDetail.tsx 를 찾지 못했다`)
+      assert.ok(portfolioBoardFile, `${label}: PortfolioBoard.tsx 를 찾지 못했다`)
+      const bdCode = readFileSync(boardDetailFile, 'utf8')
+      const pbCode = readFileSync(portfolioBoardFile, 'utf8')
+      assert.match(bdCode, /\bstrategyDisplayName\(/, `${label}: BoardDetail 이 strategyDisplayName 을 호출하지 않는다`)
+      assert.match(pbCode, /\bstrategyDisplayName\(/, `${label}: PortfolioBoard 가 strategyDisplayName 을 호출하지 않는다`)
+
+      // ③ 보유 상세 배지(Q2 확정) — `strategyDisplayName(p.strategy_key` 로 렌더 · 원문 렌더 0건
+      assert.match(
+        bdCode,
+        /strategyDisplayName\(p\.strategy_key/,
+        `${label}: 보유 배지가 strategyDisplayName(p.strategy_key 로 렌더하지 않는다`,
+      )
+      assert.equal(
+        (bdCode.match(/>\{p\.strategy_key\}</g) ?? []).length,
+        0,
+        `${label}: 보유 배지에 strategy_key 원문 렌더가 남아 있다`,
+      )
+    }
+
+    // ④ strategies 원천 경로 0증가 — 웹은 `.from('strategies')`(useOperatingRules),
+    //   GUI 는 `selectRows(..., 'strategies', ...)`(gui/main/operatingRules.ts) 각 1건뿐이다.
+    //   ⛔ 전체 IPC 채널 수 고정 단언을 두지 마라 — BI 와 무관한 채널 추가에 헛빨강이 난다(리뷰 권고).
+    let fromStrategiesCount = 0
+    let selectStrategiesCount = 0
+    for (const root of [biTrees.web, biTrees.gui, join(REPO_ROOT_PATH, 'gui', 'main')]) {
+      for (const f of biCollectFiles(root, ['.ts', '.tsx'])) {
+        const code = readFileSync(f, 'utf8')
+        fromStrategiesCount += (code.match(/\.from\(['"]strategies['"]\)/g) ?? []).length
+        selectStrategiesCount += (code.match(/selectRows(?:<[^>]*>)?\([^,]+,\s*['"]strategies['"]/g) ?? []).length
+      }
+    }
+    assert.equal(fromStrategiesCount, 1, `웹 from('strategies') 쿼리가 늘었다 (실측 ${fromStrategiesCount}건, 기존 1건)`)
+    assert.equal(selectStrategiesCount, 1, `GUI selectRows('strategies') 경로가 늘었다 (실측 ${selectStrategiesCount}건, 기존 1건)`)
+  },
+)
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

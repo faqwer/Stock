@@ -29,6 +29,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { PolledState } from '../hooks/usePolled'
 import { useDragScroll } from '../hooks/useDragScroll'
 import type { Position, WatchlistItem } from '../lib/types'
+import { strategyDisplayName, type StrategyNameLookup } from '../lib/format'
 import { BoardDetail } from './BoardDetail'
 import panels from './panels.module.css'
 import styles from './PortfolioBoard.module.css'
@@ -101,9 +102,14 @@ interface Props {
   watchlist: PolledState<WatchlistItem[]>
   now: number
   client: SupabaseClient
+  /**
+   * 전략 이름 원천(후보 `BI`) — **이미 로드된** `useOperatingRules` 결과 그대로.
+   * 새 쿼리를 만들지 않는다. 로드 실패·미로드는 `null`.
+   */
+  strategies: StrategyNameLookup[] | null
 }
 
-export function PortfolioBoard({ positions, watchlist, now, client }: Props) {
+export function PortfolioBoard({ positions, watchlist, now, client, strategies }: Props) {
   const posList = positions.data == null ? [] : sortPositions(positions.data)
   const watchList = watchlist.data == null ? [] : sortWatchlist(watchlist.data)
 
@@ -220,6 +226,7 @@ export function PortfolioBoard({ positions, watchlist, now, client }: Props) {
             {watchList.map((w) => {
               const wv = watchlistPct(w)
               const isSelected = selected?.type === 'watchlist' && selected.ticker === w.ticker
+              const stratName = strategyDisplayName(w.strategy_key, strategies)
               return (
                 <div
                   key={w.ticker}
@@ -236,7 +243,9 @@ export function PortfolioBoard({ positions, watchlist, now, client }: Props) {
                 >
                   <div className={styles.rowLeft}>
                     <span className={styles.rowName}>{w.name ?? w.ticker}</span>
-                    <span className={styles.rowSub}>{w.ticker}</span>
+                    <span className={styles.rowSub}>
+                      {w.ticker}{stratName != null ? ` · ${stratName}` : ''}
+                    </span>
                   </div>
                   <PctLabel value={wv} />
                 </div>
@@ -255,10 +264,22 @@ export function PortfolioBoard({ positions, watchlist, now, client }: Props) {
             </div>
           )}
           {selected != null && selectedPosition != null && (
-            <BoardDetail type="position" item={selectedPosition} now={now} client={client} />
+            <BoardDetail
+              type="position"
+              item={selectedPosition}
+              now={now}
+              client={client}
+              strategies={strategies}
+            />
           )}
           {selected != null && selectedWatchlist != null && (
-            <BoardDetail type="watchlist" item={selectedWatchlist} now={now} client={client} />
+            <BoardDetail
+              type="watchlist"
+              item={selectedWatchlist}
+              now={now}
+              client={client}
+              strategies={strategies}
+            />
           )}
         </div>
       </div>

@@ -17,7 +17,7 @@ import { useCandles } from '../../hooks/useCandles'
 import type { PositionRow as Position, TrailingStopRow as TrailingStop, WatchlistRow as WatchlistItem } from '../../types/daemon'
 import type { Candle } from '../types/candles'
 import type { FillRow, OrderRow } from '../../types/daemon'
-import { krw, krwSigned, num, timeLabel } from '../lib/format'
+import { krw, krwSigned, num, strategyDisplayName, timeLabel, type StrategyNameLookup } from '../lib/format'
 import { CandleChart } from './CandleChart'
 
 import styles from './BoardDetail.module.css'
@@ -38,6 +38,8 @@ interface PositionProps {
   item: Position
   now: number
   activity: ActivityProps
+  /** 전략 이름 원천(후보 `BI`) — 이미 로드된 `useOperatingRules` 결과. 새 쿼리 없음. */
+  strategies: StrategyNameLookup[] | null
 }
 
 interface WatchlistProps {
@@ -45,20 +47,31 @@ interface WatchlistProps {
   item: WatchlistItem
   now: number
   activity: ActivityProps
+  strategies: StrategyNameLookup[] | null
 }
 
 type Props = PositionProps | WatchlistProps
 
 export function BoardDetail(props: Props) {
   if (props.type === 'position') {
-    return <PositionDetailPanel p={props.item} now={props.now} activity={props.activity} />
+    return <PositionDetailPanel p={props.item} now={props.now} activity={props.activity} strategies={props.strategies} />
   }
-  return <WatchlistDetailPanel w={props.item} now={props.now} activity={props.activity} />
+  return <WatchlistDetailPanel w={props.item} now={props.now} activity={props.activity} strategies={props.strategies} />
 }
 
 /* ── 보유 종목 상세 ───────────────────────────────────── */
 
-function PositionDetailPanel({ p, now, activity }: { p: Position; now: number; activity: ActivityProps }) {
+function PositionDetailPanel({
+  p,
+  now,
+  activity,
+  strategies,
+}: {
+  p: Position
+  now: number
+  activity: ActivityProps
+  strategies: StrategyNameLookup[] | null
+}) {
   // 우측 상세도 넘칠 때만 조용히 스크롤한다(≥1024px 에서 board 고정 높이) — 마우스로 잡아 당길 수 있게.
   
 
@@ -103,7 +116,9 @@ function PositionDetailPanel({ p, now, activity }: { p: Position; now: number; a
               <span className={styles.ticker}>{p.ticker}</span>
               {p.market && <span className={styles.market}>{p.market}</span>}
               {p.strategy_key && (
-                <span className={`${styles.badge} ${styles.toneNeutral}`}>{p.strategy_key}</span>
+                <span className={`${styles.badge} ${styles.toneNeutral}`}>
+                  {strategyDisplayName(p.strategy_key, strategies)}
+                </span>
               )}
               <span className={`${styles.badge} ${styles.toneNeutral}`}>보유</span>
             </div>
@@ -301,7 +316,17 @@ function RationaleBlock({ text }: { text: string | null }) {
 
 /* ── 포착 종목 상세 ───────────────────────────────────── */
 
-function WatchlistDetailPanel({ w, now, activity }: { w: WatchlistItem; now: number; activity: ActivityProps }) {
+function WatchlistDetailPanel({
+  w,
+  now,
+  activity,
+  strategies,
+}: {
+  w: WatchlistItem
+  now: number
+  activity: ActivityProps
+  strategies: StrategyNameLookup[] | null
+}) {
   
 
   // 일/주/월 전환 — 기본 일봉(§1.7). 종목 바뀌면 일봉으로 초기화.
@@ -326,6 +351,7 @@ function WatchlistDetailPanel({ w, now, activity }: { w: WatchlistItem; now: num
       : false
 
   const entryRange = rangeLabel(w.entry_min_price, w.entry_max_price)
+  const watchStratName = strategyDisplayName(w.strategy_key, strategies)
 
   return (
     <div className={styles.detail}>
@@ -336,6 +362,9 @@ function WatchlistDetailPanel({ w, now, activity }: { w: WatchlistItem; now: num
           <div className={styles.headMeta}>
             <span className={styles.ticker}>{w.ticker}</span>
             {w.market && <span className={styles.market}>{w.market}</span>}
+            {watchStratName != null && (
+              <span className={`${styles.badge} ${styles.toneNeutral}`}>{watchStratName}</span>
+            )}
             {w.strategy_tag && (
               <span className={`${styles.badge} ${styles.toneNeutral}`}>{w.strategy_tag}</span>
             )}

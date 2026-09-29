@@ -110,7 +110,13 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
       // 보드는 안쪽 리스트가 스크롤한다 — 패널 높이를 끝까지 준다.
       fill: true,
       render: () => (
-        <PortfolioBoard positions={positions} watchlist={watchlist} now={now} client={client} />
+        <PortfolioBoard
+          positions={positions}
+          watchlist={watchlist}
+          now={now}
+          client={client}
+          strategies={rules.data?.strategies ?? null}
+        />
       ),
     },
     {

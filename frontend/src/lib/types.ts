@@ -72,6 +72,12 @@ export interface WatchlistItem {
   source: string | null
   rationale: string | null
   strategy_tag: string | null
+  /**
+   * 전략 키(v20 · `WATCHLIST_STRATEGY_KEY_SCHEMA_VERSION`). **`strategy_tag` 와 다른 값이다** —
+   * 이쪽은 국면+지표 조각이 아니라 전략을 고르는 키다. v20 미적용 DB·미러 스키마 가드
+   * 미만이면 컬럼 자체가 없으므로 `undefined` 가 온다 — `strategy_tag` 처럼 `!= null` 로 가른다.
+   */
+  strategy_key?: string | null
   entry_min_price: number | null
   entry_max_price: number | null
   /**

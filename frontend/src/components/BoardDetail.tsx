@@ -16,7 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { useDragScroll } from '../hooks/useDragScroll'
 import { useCandles } from '../hooks/useCandles'
 import type { Candle, Position, TrailingStop, WatchlistItem } from '../lib/types'
-import { krw, krwSigned, num, timeLabel } from '../lib/format'
+import { krw, krwSigned, num, strategyDisplayName, timeLabel, type StrategyNameLookup } from '../lib/format'
 import { CandleChart } from './CandleChart'
 import panels from './panels.module.css'
 import styles from './BoardDetail.module.css'
@@ -29,6 +29,8 @@ interface PositionProps {
   item: Position
   now: number
   client: SupabaseClient
+  /** 전략 이름 원천(후보 `BI`) — 이미 로드된 `useOperatingRules` 결과. 새 쿼리 없음. */
+  strategies: StrategyNameLookup[] | null
 }
 
 interface WatchlistProps {
@@ -36,20 +38,35 @@ interface WatchlistProps {
   item: WatchlistItem
   now: number
   client: SupabaseClient
+  strategies: StrategyNameLookup[] | null
 }
 
 type Props = PositionProps | WatchlistProps
 
 export function BoardDetail(props: Props) {
   if (props.type === 'position') {
-    return <PositionDetailPanel p={props.item} now={props.now} client={props.client} />
+    return (
+      <PositionDetailPanel p={props.item} now={props.now} client={props.client} strategies={props.strategies} />
+    )
   }
-  return <WatchlistDetailPanel w={props.item} now={props.now} client={props.client} />
+  return (
+    <WatchlistDetailPanel w={props.item} now={props.now} client={props.client} strategies={props.strategies} />
+  )
 }
 
 /* ── 보유 종목 상세 ───────────────────────────────────── */
 
-function PositionDetailPanel({ p, now, client }: { p: Position; now: number; client: SupabaseClient }) {
+function PositionDetailPanel({
+  p,
+  now,
+  client,
+  strategies,
+}: {
+  p: Position
+  now: number
+  client: SupabaseClient
+  strategies: StrategyNameLookup[] | null
+}) {
   // 우측 상세도 넘칠 때만 조용히 스크롤한다(≥1024px 에서 board 고정 높이) — 마우스로 잡아 당길 수 있게.
   const detailRef = useDragScroll<HTMLDivElement>()
 
@@ -94,7 +111,9 @@ function PositionDetailPanel({ p, now, client }: { p: Position; now: number; cli
               <span className={styles.ticker}>{p.ticker}</span>
               {p.market && <span className={styles.market}>{p.market}</span>}
               {p.strategy_key && (
-                <span className={`${panels.badge} ${panels.toneNeutral}`}>{p.strategy_key}</span>
+                <span className={`${panels.badge} ${panels.toneNeutral}`}>
+                  {strategyDisplayName(p.strategy_key, strategies)}
+                </span>
               )}
               <span className={`${panels.badge} ${panels.toneNeutral}`}>보유</span>
             </div>
@@ -290,7 +309,17 @@ function RationaleBlock({ text }: { text: string | null }) {
 
 /* ── 포착 종목 상세 ───────────────────────────────────── */
 
-function WatchlistDetailPanel({ w, now, client }: { w: WatchlistItem; now: number; client: SupabaseClient }) {
+function WatchlistDetailPanel({
+  w,
+  now,
+  client,
+  strategies,
+}: {
+  w: WatchlistItem
+  now: number
+  client: SupabaseClient
+  strategies: StrategyNameLookup[] | null
+}) {
   const detailRef = useDragScroll<HTMLDivElement>()
 
   // 일/주/월 전환 — 기본 일봉(§1.7). 종목 바뀌면 일봉으로 초기화.
@@ -315,6 +344,7 @@ function WatchlistDetailPanel({ w, now, client }: { w: WatchlistItem; now: numbe
       : false
 
   const entryRange = rangeLabel(w.entry_min_price, w.entry_max_price)
+  const watchStratName = strategyDisplayName(w.strategy_key, strategies)
 
   return (
     <div className={styles.detail} ref={detailRef}>
@@ -325,6 +355,9 @@ function WatchlistDetailPanel({ w, now, client }: { w: WatchlistItem; now: numbe
           <div className={styles.headMeta}>
             <span className={styles.ticker}>{w.ticker}</span>
             {w.market && <span className={styles.market}>{w.market}</span>}
+            {watchStratName != null && (
+              <span className={`${panels.badge} ${panels.toneNeutral}`}>{watchStratName}</span>
+            )}
             {w.strategy_tag && (
               <span className={`${panels.badge} ${panels.toneNeutral}`}>{w.strategy_tag}</span>
             )}
