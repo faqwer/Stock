@@ -261,7 +261,8 @@ CLAUDE.md 헤더: *"`CLAUDE.md` 의 인간 관문 조항은 `AI` 가 종결될 �
 2. `resolved` → `null`.
 3. `phase !== 'REGULAR'` → `null`.
 4. `listedHoliday === true` → `resolved = true` · `null`(오버라이드 날 = `AW-1` 이 이미 OPEN 으로 확인).
-5. `typeof volume !== 'number'` · 비유한 · 음수 → `null`(관측으로 치지 않는다 · ⛔ 0 으로 세탁 금지).
+5. `halted === true`(데몬이 `q.status?.tempStop === 'Y'` 로 넘김) → `null`(관측으로 치지 않는다 · 개장일에도 거래량이 멈춘 종목이라 거짓 경보를 만든다 · 미지는 정지로 접지 않는다 · 2026-09-29 사용자 판정 · 리뷰 권고).
+5′. `typeof volume !== 'number'` · 비유한 · 음수 → `null`(관측으로 치지 않는다 · ⛔ 0 으로 세탁 금지).
 6. 그 종목 첫 관측이면 `{ volume, atMs: nowMs }` 저장 · `null`.
 7. `nowMs − atMs < VOLUME_CHANGE_INTERVAL_MS` → `null`(첫 관측 유지).
 8. `v = volumeVerdict(첫.volume, volume)`:
@@ -337,9 +338,9 @@ CLAUDE.md 헤더: *"`CLAUDE.md` 의 인간 관문 조항은 `AI` 가 종결될 �
 
 | 항목 | 재는 것 | 역주입 |
 |------|--------|--------|
-| **ⓐ 판정 값** | REGULAR · 서로 다른 3종목이 각각 간격 이상 벌어진 두 관측에서 거래량 동일 → 세 번째 종목 판정 시 `'ALERT'` · 이후 `null` · 간격 미만 쌍만 → `null` · 같은 종목 반복 → `null` · 한 종목 증가 → 이후 동일 3종목이어도 `null` · PRE_AUCTION → `null` · `listedHoliday:true` → `null` · `volume:null`·`NaN`·`'100'` → 관측 무시 · 감소 → 재기준(그 뒤 동일이면 그때부터 간격 재계산) · 날짜 변경 리셋 · **휴장 실측 픽스처 3종목**(§1.1 값) → `'ALERT'` | `CLOSED_SUSPECT_MIN_TICKERS` 를 1로 → 빨강 · 간격 검사 삭제 → 즉시 `ALERT` 라 빨강 |
+| **ⓐ 판정 값** | REGULAR · 서로 다른 3종목이 각각 간격 이상 벌어진 두 관측에서 거래량 동일 → 세 번째 종목 판정 시 `'ALERT'` · 이후 `null` · 간격 미만 쌍만 → `null` · 같은 종목 반복 → `null` · 한 종목 증가 → 이후 동일 3종목이어도 `null` · PRE_AUCTION → `null` · `listedHoliday:true` → `null` · `volume:null`·`NaN`·`'100'` → 관측 무시 · `halted:true` → 관측 무시 · `halted:undefined` → 관측 · 감소 → 재기준(그 뒤 동일이면 그때부터 간격 재계산) · 날짜 변경 리셋 · **휴장 실측 픽스처 3종목**(§1.1 값) → `'ALERT'` | `CLOSED_SUSPECT_MIN_TICKERS` 를 1로 → 빨강 · 간격 검사 삭제 → 즉시 `ALERT` 라 빨강 |
 | **ⓑ 공유 원천** | `createSessionWatch` 가 `volumeVerdict`·`VOLUME_CHANGE_INTERVAL_MS` 를 같은 파일에서 쓴다(사본 비교식 `>\s*first` 류 0) · `sessionWatch.mjs` import 0 | 내부에 `v2 > v1` 사본 → 빨강 |
-| **ⓒ 위치** | `sessionWatch.observe(` 가 `daemon.mjs` 1건 · `async function fetchPriceSafe` 구간 안 · `q?.price == null` 검사 **뒤** · 인자에 `q.volume` | 관측을 검사 앞으로 → 빨강 |
+| **ⓒ 위치** | `sessionWatch.observe(` 가 `daemon.mjs` 1건 · `async function fetchPriceSafe` 구간 안 · `q?.price == null` 검사 **뒤** · 인자에 `q.volume` · `halted: q.status?.tempStop === 'Y'` | 관측을 검사 앞으로 → 빨강 |
 | **ⓓ 매매 무영향** | `'ALERT'` 분기 블록에 `continue`·`return`·`break`·`entryFrozen`·`shutdownRequested`·`sell(`·`buy(` 0 | 블록에 `return null` → 빨강 |
 
 - 기존 게이트 전건 **그대로 초록**(특히 `G-AH7`·후보 P 2건·`G-AV1`·`quoteIsLive` 계열 — `quoteIsLive` 는 무변경).
@@ -417,7 +418,7 @@ CLAUDE.md 헤더: *"`CLAUDE.md` 의 인간 관문 조항은 `AI` 가 종결될 �
 2. ~~**(비차단 · 사용자)** 9/24·9/25 09:15 이후 감시자 "데몬 미기동" 텔레그램을 받았는가(실보유가 있었다면) → §1.2-2 확정.~~ → **답: 받지 않았다 (2026-09-25 사용자).** "v8 이 모든 달력 휴장 평일에 오경보한다" 는 의심은 이 이틀에 대해 **재현되지 않았다** — 감시자 미설정(`WATCHDOG_INVOKE_KEY` 공란 → no-op)·실보유 0 등 다른 이유로 침묵했을 수 있어 **코드 경로의 참·거짓은 미확정**으로 둔다. v8 수정은 여전히 이 스펙 범위 밖(`AN` 소관).
 3. **(비차단 · 기본 = 수용)** 확인 창(09:00~09:03) 뒤에 GUI 를 켠 오판일은 확인하지 않는다. 늦게 켠 날도 알림만 받으려면 별도 판정.
 4. **(비차단 · 백로그 등록 대상)** §1.2-1 — 달력에 없는 임시공휴일에 2단계가 돌면 9/23 시세가 `quoteIsLive` 를 통과한다. 지금 막고 있는 것이 1단계 `asOfDate` 검사뿐인지(휴장일 지수 API 실측) 확인이 필요하다.
-5. **(비차단 · `AW-1` 리뷰 권고 · 수동 START 금지 규약 밖)** 달력 휴장 평일에 **수동 START 한 데몬**은 `HOLIDAY` 로 대기만 하는데(`daemon.mjs:586`), CLI 는 데몬 생존을 보고 `SKIPPED_DAEMON` 으로 빠져 GUI 알림이 0건이다 — 그날 실제로 장이 열리면 손절 감시 0 이 조용히 이어지고, 이미 떠 있는 데몬은 나중에 심은 env 를 받지 못한다. 달력 휴장 평일의 `SKIPPED_DAEMON` 을 경보 1건으로 올릴지 `AW-2` 착수 때 판정. (CLI 주석의 *"데몬이 떠 있으면 이미 거래일로 돈다"* 전제도 그때 고친다.)
+5. **(✅ 판정: 경보 안 함 · 2026-09-29 사용자 — 수용 · CLI 주석의 틀린 전제만 정정)** ~~**(비차단 · `AW-1` 리뷰 권고 · 수동 START 금지 규약 밖)** 달력 휴장 평일에 **수동 START 한 데몬**은 `HOLIDAY` 로 대기만 하는데(`daemon.mjs:586`), CLI 는 데몬 생존을 보고 `SKIPPED_DAEMON` 으로 빠져 GUI 알림이 0건이다 — 그날 실제로 장이 열리면 손절 감시 0 이 조용히 이어지고, 이미 떠 있는 데몬은 나중에 심은 env 를 받지 못한다. 달력 휴장 평일의 `SKIPPED_DAEMON` 을 경보 1건으로 올릴지 `AW-2` 착수 때 판정. (CLI 주석의 *"데몬이 떠 있으면 이미 거래일로 돈다"* 전제도 그때 고친다.)~~ 근거: 달력 휴장 평일 수동 START × 달력 오판(실제 개장)이 겹쳐야 도달하는 이중 희귀 경로이고, 수동 START 는 규약 밖이다.
 6. **(수용 · `AW-1` 리뷰 권고)** CLI 는 build-plan 락을 잡지 않는다 — 휴장일 09:00~09:02 에 사용자가 브리핑을 수동 실행하면 두 프로세스가 각자 limiter 로 KIS 를 부른다. CLI 호출은 2건뿐이고 그 시각에 데몬이 없어 손절 감시 영향 0 이다.
 7. **(해소 · `AW-1` 리뷰 권고)** `TOO_LATE` 판정이 09:05 분 안에 나오면 같은 분의 자동 START 슬롯이 오버라이드 뒤에 발화할 수 있어, 옛 문구(*"지금 데몬이 꺼져 있어…"*)가 거짓이 될 수 있었다 → 사실형 문구로 교체(R4-2 `<TOO_LATE>`).
 

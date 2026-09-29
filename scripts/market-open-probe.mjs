@@ -37,7 +37,8 @@ async function main() {
     return
   }
   // 데몬과 KIS rate limiter 를 공유할 수 없다(프로세스 단위) — 떠 있으면 비켜선다.
-  // 데몬이 떠 있다면 그날은 이미 거래일로 돌고 있으므로 확인할 필요도 없다.
+  // ⚠️ 데몬이 떠 있다고 거래일로 도는 것은 아니다 — 달력 휴장 평일에 수동 START 한 데몬은 HOLIDAY 로
+  //    대기한다. 그날 실제로 장이 열려도 여기서는 알리지 않는다(수동 START 금지 규약 밖 · 스펙 §12-5 수용).
   if (runningDaemonPid()) {
     emit({ ...base, verdict: 'SKIPPED_DAEMON', recorded: false, checkedAt: new Date().toISOString() })
     return

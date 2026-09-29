@@ -20,8 +20,9 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { acquireAccountLock } from './accountLock.mjs'
-import { canOpenNewPosition, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
+import { canOpenNewPosition, isListedHoliday, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
 import { runningRolloverPid } from './daemonPid.mjs'
+import { CLOSED_SUSPECT_MIN_TICKERS, VOLUME_CHANGE_INTERVAL_MS, createSessionWatch } from './sessionWatch.mjs'
 import { resolveIntradayTrigger } from './intradayTrigger.mjs'
 import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // 계좌 잠금 거부 메시지에 홀더의 데이터 루트를 싣는다 — 이 잠금이 존재하는 이유가
@@ -320,6 +321,21 @@ let quoteFailStreak = 0
 let quoteFailNotified = false
 
 /**
+ * 반대 방향 달력 점검(후보 `AW-2`) — 달력은 개장인데 정규장 시세의 누적거래량이 여러 종목에서
+ * 간격 이상 멈춰 있으면 1회 알린다. 이미 받은 응답만 보고 KIS 호출은 0건이다.
+ * ⛔ 반환값으로 어떤 분기도 바꾸지 마라 — 증상 알림이지 매매 차단이 아니다(스펙 §4B R6).
+ */
+const sessionWatch = createSessionWatch()
+function alertSessionSuspect(isoDate) {
+  const msg =
+    `⚠️ 달력 점검 — 오늘(${isoDate})은 달력상 개장일인데 정규장 시간에 조회한 ${CLOSED_SUSPECT_MIN_TICKERS}종목의 누적거래량이 ` +
+    `${VOLUME_CHANGE_INTERVAL_MS / 60000}분 이상 변하지 않았습니다. 임시공휴일·휴장일 누락일 수 있습니다. ` +
+    '매매 판정은 바뀌지 않습니다. 휴장이 맞다면 engine/calendar.mjs 의 HOLIDAYS 에 추가하십시오.'
+  log(`⚠️ [AW] ${msg}`)
+  notifySafe(msg)
+}
+
+/**
  * 시세 조회 + 실패 흡수.
  *
  * ★ **실패를 조용히 넘기지 않는다**(E-5). 예전에는 로그만 남기고 `null` 을 돌려줬는데,
@@ -348,6 +364,23 @@ async function fetchPriceSafe(ticker) {
     // 성공하면 경보도 재무장한다 — 다음 연속 실패 구간에서 다시 알린다.
     quoteFailStreak = 0
     quoteFailNotified = false
+    // 달력 점검(`AW-2`)이 무엇을 던져도 손절 감시 시세를 잃지 않는다.
+    try {
+      const now = new Date()
+      const isoDate = kstParts(now).isoDate
+      const seen = sessionWatch.observe(ticker, q.volume, {
+        phase: marketPhase(now),
+        isoDate,
+        listedHoliday: isListedHoliday(now),
+        halted: q.status?.tempStop === 'Y',
+        nowMs: now.getTime(),
+      })
+      if (seen === 'ALERT') {
+        alertSessionSuspect(isoDate)
+      }
+    } catch (e) {
+      log(`[AW] 달력 점검 관측 실패(무시): ${e.message}`)
+    }
     return q
   }
 

@@ -28,3 +28,65 @@ export function volumeVerdict(v1, v2) {
   // 누적값은 줄 수 없다 — 이상 응답을 어느 쪽으로도 접지 않는다.
   return 'UNKNOWN'
 }
+
+/** 반대 방향 경보에 필요한 "거래량 불변" 종목 수 — 한 종목의 거래정지가 거짓 경보를 만들지 않게(§4B). */
+export const CLOSED_SUSPECT_MIN_TICKERS = 3
+
+/**
+ * 반대 방향(`AW-2`) — 달력은 개장인데 실제로는 휴장인 날을 데몬의 **기존 시세 응답**으로 알아챈다.
+ * 추가 KIS 호출 0. `observe` 는 `'ALERT' | null` 만 돌려주고 **매매 판정에 쓰지 않는다**(증상 알림).
+ *
+ * ⛔ 규칙 순서 고정(스펙 §4B R5) · ⛔ 종목 1건으로 단정하지 마라 — 한 종목이라도 증가하면 그날은 LIVE 다.
+ */
+export function createSessionWatch() {
+  let day = null
+  let resolved = false
+  let first = new Map()
+  let flat = new Set()
+
+  return {
+    observe(ticker, volume, { phase, isoDate, listedHoliday, halted, nowMs }) {
+      if (isoDate !== day) {
+        day = isoDate
+        resolved = false
+        first = new Map()
+        flat = new Set()
+      }
+      if (resolved) return null
+      if (phase !== 'REGULAR') return null
+      // 오버라이드 날 — `AW-1` 이 이미 OPEN 으로 확인했다.
+      if (listedHoliday === true) {
+        resolved = true
+        return null
+      }
+      // 거래정지 종목은 개장일에도 거래량이 멈춰 있다 — 관측으로 치면 거짓 경보가 된다.
+      if (halted === true) return null
+      // 결측은 관측으로 치지 않는다(⛔ 0 으로 세탁 금지 — 결측 쌍이 CLOSED 가 된다).
+      if (!validVolume(volume)) return null
+
+      const f = first.get(ticker)
+      if (!f) {
+        first.set(ticker, { volume, atMs: nowMs })
+        return null
+      }
+      if (nowMs - f.atMs < VOLUME_CHANGE_INTERVAL_MS) return null
+
+      const v = volumeVerdict(f.volume, volume)
+      if (v === 'OPEN') {
+        resolved = true
+        return null
+      }
+      if (v === 'CLOSED') {
+        flat.add(ticker)
+        if (flat.size >= CLOSED_SUSPECT_MIN_TICKERS) {
+          resolved = true
+          return 'ALERT'
+        }
+        return null
+      }
+      // 감소 — 이상 응답을 어느 쪽으로도 접지 않고 기준을 다시 잡는다.
+      first.set(ticker, { volume, atMs: nowMs })
+      return null
+    },
+  }
+}

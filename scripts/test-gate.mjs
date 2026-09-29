@@ -16168,6 +16168,136 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
   })
 }
 // ---------------------------------------------------------------------------
+// 후보 AW-2 — 반대 방향(달력=개장 · 실제=휴장)은 0건 · 거래량 불변 · 3종목 · 알림만 (G-AW2)
+// ---------------------------------------------------------------------------
+console.log('\n후보 AW-2 — 반대 방향 달력 점검 (G-AW2)')
+{
+  const aw2Sw = await import('../engine/sessionWatch.mjs')
+  const aw2Read = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const aw2SwSrc = aw2Read('engine', 'sessionWatch.mjs')
+  const aw2Daemon = aw2Read('engine', 'daemon.mjs')
+  const IV = aw2Sw.VOLUME_CHANGE_INTERVAL_MS
+  const ctx = (over = {}) => ({ phase: 'REGULAR', isoDate: '2026-10-06', listedHoliday: false, nowMs: 0, ...over })
+
+  check('G-AW2 ⓐ 판정 값 — 3종목 불변만 ALERT 1회 · 간격 미만·반복·증가·장외·오버라이드·결측·감소·날짜', () => {
+    // 3종목 불변 → 세 번째에서 ALERT · 이후 null
+    let w = aw2Sw.createSessionWatch()
+    for (const t of ['A', 'B', 'C']) assert.equal(w.observe(t, 100, ctx({ nowMs: 0 })), null)
+    assert.equal(w.observe('A', 100, ctx({ nowMs: IV })), null)
+    assert.equal(w.observe('B', 100, ctx({ nowMs: IV })), null)
+    assert.equal(w.observe('C', 100, ctx({ nowMs: IV })), 'ALERT', '3종목 불변인데 ALERT 가 아니다')
+    assert.equal(w.observe('D', 100, ctx({ nowMs: IV * 3 })), null, 'ALERT 뒤 재발화')
+    assert.equal(w.observe('A', 100, ctx({ nowMs: IV * 3 })), null, 'ALERT 뒤 재발화')
+
+    // 간격 미만 쌍만 → null
+    w = aw2Sw.createSessionWatch()
+    for (const t of ['A', 'B', 'C']) w.observe(t, 100, ctx({ nowMs: 0 }))
+    for (const t of ['A', 'B', 'C']) assert.equal(w.observe(t, 100, ctx({ nowMs: IV - 1 })), null, '간격 미만에서 판정했다')
+
+    // 같은 종목 반복 → null
+    w = aw2Sw.createSessionWatch()
+    w.observe('A', 100, ctx({ nowMs: 0 }))
+    for (let i = 1; i <= 5; i++) assert.equal(w.observe('A', 100, ctx({ nowMs: IV * i })), null, '종목 1건으로 단정했다')
+
+    // 한 종목 증가 → 그날 LIVE · 이후 3종목 불변이어도 null
+    w = aw2Sw.createSessionWatch()
+    for (const t of ['X', 'A', 'B', 'C']) w.observe(t, 100, ctx({ nowMs: 0 }))
+    assert.equal(w.observe('X', 101, ctx({ nowMs: IV })), null)
+    for (const t of ['A', 'B', 'C']) assert.equal(w.observe(t, 100, ctx({ nowMs: IV })), null, '증가 뒤에도 경보했다')
+
+    // PRE_AUCTION → null(관측도 안 한다) · listedHoliday → null
+    w = aw2Sw.createSessionWatch()
+    for (const t of ['A', 'B', 'C']) w.observe(t, 100, ctx({ phase: 'PRE_AUCTION', nowMs: 0 }))
+    for (const t of ['A', 'B', 'C']) assert.equal(w.observe(t, 100, ctx({ phase: 'PRE_AUCTION', nowMs: IV })), null, '장외에서 판정했다')
+    w = aw2Sw.createSessionWatch()
+    for (const t of ['A', 'B', 'C']) w.observe(t, 100, ctx({ listedHoliday: true, nowMs: 0 }))
+    for (const t of ['A', 'B', 'C']) assert.equal(w.observe(t, 100, ctx({ listedHoliday: true, nowMs: IV })), null, '오버라이드 날에 경보했다')
+
+    // 결측·비수 → 관측 무시(0 으로 세탁하면 null↔null 이 CLOSED 가 된다)
+    for (const bad of [null, NaN, '100', undefined, -1]) {
+      w = aw2Sw.createSessionWatch()
+      for (const t of ['A', 'B', 'C']) w.observe(t, bad, ctx({ nowMs: 0 }))
+      for (const t of ['A', 'B', 'C']) assert.equal(w.observe(t, bad, ctx({ nowMs: IV })), null, `결측 ${String(bad)} 을 관측으로 쳤다`)
+    }
+
+    // 감소 → 재기준(그 시점부터 간격 재계산)
+    w = aw2Sw.createSessionWatch()
+    for (const t of ['A', 'B', 'C']) w.observe(t, 200, ctx({ nowMs: 0 }))
+    w.observe('A', 150, ctx({ nowMs: IV })) // 감소 → A 기준 = (150, IV)
+    w.observe('B', 200, ctx({ nowMs: IV }))
+    assert.equal(w.observe('A', 150, ctx({ nowMs: IV * 2 - 1 })), null, '감소 뒤 간격을 재계산하지 않았다')
+    assert.equal(w.observe('C', 200, ctx({ nowMs: IV * 2 - 1 })), null, 'A 가 아직 불변 확정 전인데 경보')
+    assert.equal(w.observe('A', 150, ctx({ nowMs: IV * 2 })), 'ALERT', '재기준 뒤 불변이 경보로 이어지지 않았다')
+
+    // 날짜 변경 리셋
+    w = aw2Sw.createSessionWatch()
+    for (const t of ['A', 'B', 'C']) w.observe(t, 100, ctx({ nowMs: 0 }))
+    for (const t of ['A', 'B']) w.observe(t, 100, ctx({ nowMs: IV }))
+    assert.equal(w.observe('C', 100, ctx({ isoDate: '2026-10-07', nowMs: IV })), null, '날짜가 바뀌었는데 어제 관측으로 판정했다')
+    w = aw2Sw.createSessionWatch()
+    w.observe('X', 1, ctx({ nowMs: 0 }))
+    w.observe('X', 2, ctx({ nowMs: IV })) // 10-06 LIVE 확정
+    for (const t of ['A', 'B', 'C']) w.observe(t, 100, ctx({ isoDate: '2026-10-07', nowMs: 0 }))
+    const out = ['A', 'B', 'C'].map((t) => w.observe(t, 100, ctx({ isoDate: '2026-10-07', nowMs: IV })))
+    assert.deepEqual(out, [null, null, 'ALERT'], '날짜가 바뀌어도 어제의 LIVE 확정이 남았다')
+
+    // 거래정지 종목은 관측하지 않는다(개장일 거짓 경보 방지) · 모르면(undefined) 관측한다
+    w = aw2Sw.createSessionWatch()
+    for (const t of ['A', 'B', 'C']) w.observe(t, 100, ctx({ halted: true, nowMs: 0 }))
+    for (const t of ['A', 'B', 'C']) assert.equal(w.observe(t, 100, ctx({ halted: true, nowMs: IV })), null, '거래정지 종목으로 경보했다')
+    w = aw2Sw.createSessionWatch()
+    for (const t of ['A', 'B', 'C']) w.observe(t, 100, ctx({ nowMs: 0 }))
+    const hu = ['A', 'B', 'C'].map((t) => w.observe(t, 100, ctx({ halted: undefined, nowMs: IV })))
+    assert.deepEqual(hu, [null, null, 'ALERT'], '거래정지 여부 미지를 정지로 접었다')
+
+    // 휴장 실측 픽스처(2026-09-25 추석 · 스펙 §1.1 · 9시간 간격 동결)
+    w = aw2Sw.createSessionWatch()
+    const fx = [['005930', 20864376], ['000660', 2947714], ['035420', 1148820]]
+    for (const [t, v] of fx) w.observe(t, v, ctx({ nowMs: 0 }))
+    const r = fx.map(([t, v]) => w.observe(t, v, ctx({ nowMs: 9 * 3600_000 })))
+    assert.deepEqual(r, [null, null, 'ALERT'], '휴장 실측 픽스처가 ALERT 가 아니다')
+    assert.equal(aw2Sw.CLOSED_SUSPECT_MIN_TICKERS, 3)
+  })
+
+  check('G-AW2 ⓑ 공유 원천 — createSessionWatch 는 volumeVerdict·간격을 같은 파일에서 쓴다 · 사본 비교식 0 · import 0', () => {
+    const s = aw2SwSrc.indexOf('export function createSessionWatch(')
+    assert.ok(s >= 0, 'createSessionWatch 가 없다')
+    const body = aw2SwSrc.slice(s)
+    assert.ok(/volumeVerdict\(/.test(body), 'createSessionWatch 가 volumeVerdict 를 쓰지 않는다')
+    assert.ok(/VOLUME_CHANGE_INTERVAL_MS/.test(body), 'createSessionWatch 가 간격 상수를 쓰지 않는다')
+    assert.equal(arCount(body, /volume\s*(?:[<>]=?|===)\s*f\.volume|f\.volume\s*(?:[<>]=?|===)\s*volume/g), 0, '판정 비교식 사본이 있다')
+    assert.equal(arCount(aw2SwSrc, /^\s*import\b/gm), 0, 'sessionWatch.mjs 에 import 가 있다')
+    assert.equal(arCount(body, /\|\|\s*0|\?\?\s*0/g), 0, '결측 세탁이 있다')
+  })
+
+  check('G-AW2 ⓒ 위치 — daemon.mjs 의 observe 1건 · fetchPriceSafe 안 · price null 검사 뒤 · q.volume', () => {
+    assert.equal(arCount(aw2Daemon, /sessionWatch\.observe\(/g), 1, 'observe 호출이 1건이 아니다')
+    const s = aw2Daemon.indexOf('async function fetchPriceSafe(')
+    const e = aw2Daemon.indexOf('\n}\n', s)
+    assert.ok(s >= 0 && e > s, 'fetchPriceSafe 경계를 찾지 못했다')
+    const body = aw2Daemon.slice(s, e)
+    const o = body.indexOf('sessionWatch.observe(')
+    const n = body.indexOf('q?.price == null')
+    assert.ok(o >= 0, 'observe 가 fetchPriceSafe 밖이다')
+    assert.ok(n >= 0 && n < o, 'observe 가 price null 검사 앞이다')
+    assert.ok(/sessionWatch\.observe\(ticker, q\.volume,/.test(body), 'observe 인자가 q.volume 이 아니다')
+    assert.ok(/halted: q\.status\?\.tempStop === 'Y'/.test(body), '거래정지 여부를 observe 에 넘기지 않는다')
+    assert.ok(/^import \{[^}]*\bcreateSessionWatch\b[^}]*\} from '\.\/sessionWatch\.mjs'/m.test(aw2Daemon), 'createSessionWatch import 가 없다')
+  })
+
+  check('G-AW2 ⓓ 매매 무영향 — ALERT 분기·경보 함수에 흐름 제어·동결·주문·조회 0', () => {
+    const s = aw2Daemon.indexOf("if (seen === 'ALERT') {")
+    assert.ok(s >= 0, 'ALERT 분기를 찾지 못했다')
+    const blk = aw2Daemon.slice(s, aw2Daemon.indexOf('\n      }\n', s))
+    const f = aw2Daemon.indexOf('function alertSessionSuspect(')
+    assert.ok(f >= 0, 'alertSessionSuspect 를 찾지 못했다')
+    const fn = aw2Daemon.slice(f, aw2Daemon.indexOf('\n}\n', f))
+    for (const [src, where] of [[blk, 'ALERT 분기'], [fn, 'alertSessionSuspect']]) {
+      assert.equal(arCount(src, /\bcontinue\b|\breturn\b|\bbreak\b|entryFrozen|shutdownRequested|\bsell\(|\bbuy\(|getPrice\(/g), 0, `${where} 에 흐름 제어·주문·조회가 있다`)
+    }
+  })
+}
+// ---------------------------------------------------------------------------
 // 후보 BE — 2단계 build-plan 시세 조회 일시 오류 1회 재시도
 // ---------------------------------------------------------------------------
 console.log('\n2단계 시세 조회 일시 오류 1회 재시도 (BE)')
