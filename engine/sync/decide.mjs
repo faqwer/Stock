@@ -763,3 +763,115 @@ export function planRegime({ schemaVersion, local, remote }, { regimeRow }) {
   const d = diffRow(lRow, remote)
   return out('conflict', { reasons: [`regime ${lDate}: 같은 날짜인데 내용이 다르다 [${[...d.diff, ...d.localOnly].join(', ')}] — 무변경 (R3-11)`] })
 }
+
+// ---------------------------------------------------------------------------
+// AU-5 — {factor} 묶음 계획 (R5-3 ~ R5-5) · 코어 편성 소비 표식
+//
+// 세대의 원천도 벽시계가 아니다 — `(monthKey, coreScoring.asOfDate)` 문자열 쌍이다. 원격 `updated_at`
+// 은 push 시각이라 판정에 쓰지 않는다(§1 결론 (가)).
+// ---------------------------------------------------------------------------
+
+/** `factor_snapshot` 테이블이 있는 스키마(0023). 그 전 원격은 이 테이블을 모른다 — 질의조차 하지 않는다. */
+export const FACTOR_SYNC_SCHEMA = 23
+
+const MONTH_KEY = /^\d{4}-\d{2}$/
+
+/** 스냅샷 문서 모양 — 위반이면 사유 문자열. 세대 키·소비 표식을 사전식으로 비교하므로 형식이 곧 정합성이다. */
+function factorDocProblem(d) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return '문서가 객체가 아니다'
+  if (typeof d.monthKey !== 'string' || !MONTH_KEY.test(d.monthKey)) return `monthKey 형식 위반 ${JSON.stringify(d.monthKey)}`
+  const asOf = d.coreScoring?.asOfDate
+  if (typeof asOf !== 'string' || !ISO_DATE.test(asOf)) return `coreScoring.asOfDate 없음·형식 위반 ${JSON.stringify(asOf)}`
+  const c = d.consumedOnDate
+  // 표식이 형식 밖이면 min 비교가 거짓이 된다 — "소비됨" 을 지울 수 있는 입력은 받지 않는다(불변식 12).
+  if (c !== undefined && c !== null && (typeof c !== 'string' || !ISO_DATE.test(c))) return `consumedOnDate 형식 위반 ${JSON.stringify(c)}`
+  return null
+}
+
+/** 세대 비교 — monthKey 먼저, 같으면 asOfDate. 둘 다 고정 길이 숫자 문자열이라 사전식 = 시간순. */
+function factorGenCmp(a, b) {
+  if (a.monthKey !== b.monthKey) return a.monthKey < b.monthKey ? -1 : 1
+  const x = a.coreScoring.asOfDate
+  const y = b.coreScoring.asOfDate
+  return x === y ? 0 : x < y ? -1 : 1
+}
+
+/**
+ * R5-4 소비 표식 overlay — *"같은 달에 한 번이라도 소비됐으면 소비됨"*.
+ * 이른 날짜가 이긴다: `apply-plan` 은 *"null 도 오늘도 아니면 거부"* 라 늦은 날짜(=오늘)를 남기면
+ * 어제 편성된 코어의 같은 날 재편성 창이 다시 열린다.
+ *
+ * 유일한 초기화는 W 가 강제 리밸런싱 세대일 때다(§7.4 · 사용자가 요청한 정당한 소비 초기화) — 그때는
+ * **W 와 같은 세대 문서의 소비만** 인정한다. ⛔ 날짜 비교(`>= asOfDate`)로 되돌리지 마라(2026-09-30
+ * 사용자 판정): 강제 스냅샷의 asOfDate 는 장후 생성일이라 같은 날 09:03 옛 세대 소비가 살아남아
+ * 강제 리밸런싱이 알림 없이 사라진다.
+ */
+export function overlayConsumed(W, docs) {
+  const forced = W.forcedRebalance === true
+  const c = docs
+    .filter((d) => d && d.monthKey === W.monthKey && (!forced || d.coreScoring?.asOfDate === W.coreScoring.asOfDate))
+    .map((d) => d.consumedOnDate ?? null)
+    .filter((v) => v !== null)
+  return c.length === 0 ? null : c.sort()[0]
+}
+
+/**
+ * {factor} 묶음 계획 (R5-3 ~ R5-5). **I/O 0 · 시계 0.**
+ *
+ * @param local  로컬 스냅샷 파일 원문(없으면 null)
+ * @param remote 원격 `factor_snapshot` 최신 1행 `{ month_key, doc }`(없으면 null). 원격은 월당 1행이고
+ *               최신 행보다 큰 세대는 원격에 없으므로 "같은 달 문서" 는 이 한 행으로 전부다.
+ * @returns {{ status: 'ok'|'unsyncable'|'conflict', reasons: string[], localNext: object|null,
+ *             pushDoc: object|null, overlayLine: string|null, line: string|null }}
+ *   `localNext` 는 **conflict 에서도** 채워질 수 있다 — R5-5 소비 overlay(R0-3 의 유일한 예외).
+ */
+export function planFactor({ schemaVersion, local, remote }) {
+  const out = (status, extra = {}) => ({ status, reasons: [], localNext: null, pushDoc: null, overlayLine: null, line: null, ...extra })
+  if (!(schemaVersion >= FACTOR_SYNC_SCHEMA)) {
+    // 원격에 테이블이 없다 — 로컬이 없으면 할 일도 없고, 있으면 실어 나를 곳이 없다(AU-3 의 0022 미적용과 같은 결).
+    return local
+      ? out('unsyncable', { reasons: [`원격 스키마 v${schemaVersion} < ${FACTOR_SYNC_SCHEMA} — factor_snapshot 테이블이 없다(마이그레이션 0023 적용 필요 · 새 빌드 데몬 1회 기동)`] })
+      : out('ok')
+  }
+  if (!local && !remote) return out('ok')
+  const reasons = []
+  const lp = local ? factorDocProblem(local) : null
+  if (lp) reasons.push(`로컬 팩터 스냅샷 ${lp} — 손상은 고치지 않는다`)
+  let R = null
+  if (remote) {
+    const rp = factorDocProblem(remote.doc) ?? (remote.month_key === remote.doc.monthKey ? null : `month_key ${JSON.stringify(remote.month_key)} ≠ doc.monthKey`)
+    if (rp) reasons.push(`원격 factor_snapshot ${JSON.stringify(remote.month_key)} ${rp} — 받지 않는다`)
+    else R = remote.doc
+  }
+  if (reasons.length > 0) return out('unsyncable', { reasons })
+
+  const L = local
+  const gen = (d) => `(${d.monthKey}, ${d.coreScoring.asOfDate})`
+  const strip = ({ consumedOnDate: _c, ...rest }) => rest
+  const W = !R ? L : !L ? R : factorGenCmp(L, R) < 0 ? R : L // 동률 → 로컬(R5-3)
+  const consumed = overlayConsumed(W, [L, R])
+  const was = W.consumedOnDate ?? null
+  const overlayLine =
+    consumed === was ? null : `코어 소비 표식 ${W.monthKey}: consumedOnDate ${JSON.stringify(was)} → ${JSON.stringify(consumed)} (같은 달 소비 overlay · R5-4)`
+
+  if (L && R && factorGenCmp(L, R) === 0 && canonicalHash(strip(L)) !== canonicalHash(strip(R))) {
+    // R5-5 — 같은 날 두 PC 가 각자 편성했다. 문서는 고르지 않지만 소비 표식은 안전 축이라 로컬에 얹는다
+    // (로컬 문서의 다른 필드는 원문 그대로 · 원격 무접촉).
+    const d = diffRow(strip(L), strip(R))
+    return out('conflict', {
+      reasons: [`팩터 스냅샷 ${gen(L)}: 같은 세대인데 내용이 다르다 [${[...d.diff, ...d.localOnly, ...d.remoteOnly].join(', ')}] — 문서 무변경 (R5-5)`],
+      localNext: consumed === (L.consumedOnDate ?? null) ? null : { ...L, consumedOnDate: consumed },
+      overlayLine,
+    })
+  }
+  const next = consumed === was ? W : { ...W, consumedOnDate: consumed }
+  const h = canonicalHash(next)
+  const localNext = !L || canonicalHash(L) !== h ? next : null
+  const pushDoc = !R || canonicalHash(R) !== h ? next : null
+  const line = localNext
+    ? `팩터 스냅샷: ${L ? gen(L) : '없음'} → ${gen(next)} (원격→로컬)`
+    : pushDoc
+      ? `팩터 스냅샷: 원격 ${R ? gen(R) : '없음'} → ${gen(next)} (로컬→원격)`
+      : null
+  return out('ok', { localNext, pushDoc, overlayLine, line })
+}

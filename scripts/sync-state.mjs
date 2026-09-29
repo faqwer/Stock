@@ -3,15 +3,17 @@
  * 상태 동기화 — 로컬 `state/` ↔ Supabase (스펙 `AU` · docs/WORK-2026-09-25-au-bidirectional-sync.md)
  *
  *   node --env-file=.env scripts/sync-state.mjs --check                 # 판독 전용 대조 (쓰기 0 · 알림 0 · KIS 0)
- *   node --env-file=.env scripts/sync-state.mjs --sync                  # 동기화 (settings·strategies·positions·regime 양방향)
+ *   node --env-file=.env scripts/sync-state.mjs --sync                  # 동기화 (settings·strategies·positions·regime·factor 양방향)
  *   node --env-file=.env scripts/sync-state.mjs --sync --adopt local    # 첫 대면·충돌 해소 — 사람이 고른 방향만
  *   node --env-file=.env scripts/sync-state.mjs --sync --adopt remote
  *   (인자 없음 = 사용 오류 · exit 1)
  *
- * **묶음은 셋이다(R0-3)** — {settings + strategies}(`AU-2` · 기준 파일 `state/sync-base.json` R0-9) ·
- * {positions}(`AU-3` · 실거래 파티션만 · KIS 잔고 1회 중재 · 재배치 락 안에서만 쓴다) · {regime}(`AU-3`).
- * 충돌·동기화 불가는 **그 묶음만** 무변경(exit 2) · 실패는 **전 묶음** 무변경(exit 1).
- * `--adopt` 는 {settings + strategies} 에만 걸린다 — 포지션·국면은 병합 규칙이 해소한다(R2-8).
+ * **묶음은 넷이다(R0-3)** — {settings + strategies}(`AU-2` · 기준 파일 `state/sync-base.json` R0-9) ·
+ * {positions}(`AU-3` · 실거래 파티션만 · KIS 잔고 1회 중재 · 재배치 락 안에서만 쓴다) · {regime}(`AU-3`) ·
+ * {factor}(`AU-5` · 코어 팩터 스냅샷 + 소비 표식 · 원격 테이블 `factor_snapshot` 은 이 스크립트만 쓴다).
+ * 충돌·동기화 불가는 **그 묶음만** 무변경(exit 2) · 실패는 **전 묶음** 무변경(exit 1). 유일한 예외는
+ * {factor} 충돌에서도 소비 표식 overlay 를 로컬에 얹는 것(R5-5 · 안전 축).
+ * `--adopt` 는 {settings + strategies} 에만 걸린다 — 포지션·국면·팩터는 병합 규칙이 해소한다(R2-8).
  *
  * 구조가 규칙이다: **판독 → 계획(`engine/sync/decide.mjs` · 순수) → 보고 → `--check` 면 여기서 끝 →
  * 커밋.** 쓰기 호출(로컬·원격·기준·알림)과 KIS 호출은 전부 맨 아래 `COMMIT` 구간에만 있다 —
@@ -43,7 +45,9 @@ import {
   configHashes,
   diffRow,
   pick,
+  FACTOR_SYNC_SCHEMA,
   planConfig,
+  planFactor,
   planPositions,
   planRegime,
   remoteDaemonLive,
@@ -51,6 +55,7 @@ import {
   syncMessage,
 } from '../engine/sync/decide.mjs'
 import { loadSettings, loadStrategies, positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { factorsLatestPath } from './core-monthly.mjs'
 import { S6_REMOVED_STRATEGY_KEYS } from './seed-strategies.mjs'
 
 /** 원격 데몬 생존 창. PC 간 시계 차 허용폭이다 — 틀려도 방향은 "동기화 안 함"(손실 0 · R0-2 ③). */
@@ -67,7 +72,7 @@ if (!CHECK && !SYNC) {
   console.error(
     `❌ ${args.length === 0 ? '모드가 없다' : `지원하지 않는 인자: ${args.join(' ')}`} — 사용법:\n` +
       '   --check                       판독 전용 대조 (쓰기 0 · 알림 0 · KIS 0)\n' +
-      '   --sync                        동기화 (settings·strategies·positions·regime 양방향)\n' +
+      '   --sync                        동기화 (settings·strategies·positions·regime·factor 양방향)\n' +
       '   --sync --adopt local|remote   첫 대면·충돌 해소 — 사람이 고른 방향만 (settings·strategies)',
   )
   process.exit(1)
@@ -167,6 +172,9 @@ const SETTINGS_FILE = statePath('settings.json')
 const STRATEGIES_FILE = statePath('strategies.json')
 const POSITIONS_FILE = positionsPath(false) // R0-7·R3-12 — 실거래 파티션만. 드라이런 파일은 열지 않는다.
 const REGIME_FILE = statePath('regime.json')
+// 경로 소유자는 core-monthly.mjs 하나다(R5-6 · ⛔ 사본 금지). 판독은 `readFactorSnapshot` 이 아니라 readRaw 다 —
+// 그 함수는 손상을 null(= 없음)로 접어 원격 문서가 손상 파일을 조용히 덮게 만든다(R0-3 ① 손상 = 실패).
+const FACTOR_FILE = factorsLatestPath()
 function readRaw(path, label) {
   try {
     return readJSON(path)
@@ -179,6 +187,7 @@ const rawSettingsFile = readRaw(SETTINGS_FILE, 'settings.json')
 const rawStrategiesFile = readRaw(STRATEGIES_FILE, 'strategies.json')
 const rawPositionsFile = readRaw(POSITIONS_FILE, 'positions.json')
 const rawRegimeFile = readRaw(REGIME_FILE, 'regime.json')
+const rawFactorFile = readRaw(FACTOR_FILE, '팩터 스냅샷')
 const localSettings = loadSettings()
 const localStrategies = loadStrategies()
 if (rawSettingsFile && !localSettings) failures.push('로컬 settings.json 판독 불가(모양 손상 또는 승계 불가)')
@@ -221,7 +230,19 @@ const { base, note: baseNote } = readSyncBase()
 const project = { settingsRow, strategyRows }
 let plan = null
 let posPlan = null
+// 0023 미적용 원격은 테이블이 없다 — 질의하면 404 가 **전 묶음 실패**로 번진다. 질의하지 않고 계획이
+// {factor} 만 unsyncable 로 둔다(AU-3 의 0022 미적용과 같은 결 · 새 빌드 데몬이 한 번 떠 0023 을 적용하면 풀린다).
+let remoteFactor = null
+if (schemaVersion >= FACTOR_SYNC_SCHEMA) {
+  try {
+    ;[remoteFactor = null] = await remoteRows('factor_snapshot', 'select=month_key,doc&order=month_key.desc&limit=1')
+  } catch (e) {
+    failures.push(`원격 factor_snapshot 판독 실패: ${safe(e)}`)
+  }
+}
+
 let regPlan = null
+let facPlan = null
 if (failures.length === 0) {
   try {
     plan = planConfig(
@@ -238,6 +259,7 @@ if (failures.length === 0) {
     // 포지션 1차 계획은 KIS 없이 — 중재(2차)는 `--sync` 의 COMMIT 구간에서만(--check 는 KIS 0 · R1-3).
     posPlan = planPositions({ schemaVersion, local: localPositions, remote: remotePositions, broker: null })
     regPlan = planRegime({ schemaVersion, local: rawRegimeFile, remote: remoteRegime }, { regimeRow })
+    facPlan = planFactor({ schemaVersion, local: rawFactorFile, remote: remoteFactor })
   } catch (e) {
     failures.push(`계획 실패: ${e.message}`)
   }
@@ -393,6 +415,26 @@ await section('regime (최신 1행)', async () => {
   printRow(r, row, remote, Object.keys(local).filter((k) => !carried.has(k)).map((k) => [k, local[k]]))
 })
 
+// ── factor_snapshot (코어 팩터 스냅샷 · 원격 최신 1행) ─────────────────────────
+await section('factor_snapshot (최신 1행)', async () => {
+  const gen = (d) => `${d.monthKey ?? '?'}·${d.coreScoring?.asOfDate ?? '?'} · 소비 ${show(d.consumedOnDate ?? null)}`
+  const local = rawFactorFile
+  const remote = remoteFactor?.doc ?? null
+  if (!(schemaVersion >= FACTOR_SYNC_SCHEMA)) {
+    count(local ? 'diff' : 'same')
+    out(`  원격 테이블 없음(v${schemaVersion} < ${FACTOR_SYNC_SCHEMA})${local ? ` · 로컬 ${gen(local)}` : ' · 로컬 없음'}`)
+    return
+  }
+  if (!local || !remote) {
+    count(local || remote ? 'diff' : 'same')
+    out(`  ${!local && !remote ? '양쪽 없음' : local ? `로컬에만 있음 (${gen(local)})` : `원격에만 있음 (${gen(remote)})`}`)
+    return
+  }
+  const same = canonicalHash(local) === canonicalHash(remote)
+  count(same ? 'same' : 'diff')
+  out(`  로컬 ${gen(local)} · 원격 ${gen(remote)} · ${same ? '같음' : '다름'}`)
+})
+
 // ── 계획 요약 ────────────────────────────────────────────────────────────────
 out('\n■ 동기화 계획 {settings + strategies}')
 if (baseNote) out(`  ⚠️ ${baseNote}`)
@@ -421,6 +463,15 @@ out('\n■ 동기화 계획 {regime}')
 if (regPlan) {
   out(`  상태 ${regPlan.status} · ${regPlan.action}${regPlan.line ? ` — ${regPlan.line}` : ''}`)
   for (const u of regPlan.reasons) out(`  ${regPlan.status === 'conflict' ? '⚠️ 충돌' : '⛔ 동기화 불가'}: ${u}`)
+} else {
+  out('  계획 없음 — 판독 실패')
+}
+
+out('\n■ 동기화 계획 {factor}')
+if (facPlan) {
+  out(`  상태 ${facPlan.status}${facPlan.line ? ` — ${facPlan.line}` : ''}`)
+  if (facPlan.overlayLine) out(`  ${facPlan.overlayLine}`)
+  for (const u of facPlan.reasons) out(`  ${facPlan.status === 'conflict' ? '⚠️ 충돌' : '⛔ 동기화 불가'}: ${u}`)
 } else {
   out('  계획 없음 — 판독 실패')
 }
@@ -461,12 +512,14 @@ if (posPlan.status === 'need-broker') {
 const cfgOk = plan.status === 'ok'
 const posOk = posPlan.status === 'ok'
 const regOk = regPlan.status === 'ok'
+const facOk = facPlan.status === 'ok'
 const blockedLines = []
 // 알림 머리의 "충돌 N" 은 사유 건수다 — 첫 대면 안내 줄은 사유가 아니다.
 const blockedCount =
   (cfgOk ? 0 : plan.unsyncable.length + plan.conflicts.length) +
   (posOk ? 0 : posPlan.unsyncable.length + posPlan.conflicts.length) +
-  (regOk ? 0 : regPlan.reasons.length)
+  (regOk ? 0 : regPlan.reasons.length) +
+  (facOk ? 0 : facPlan.reasons.length)
 // 포지션 사유가 맨 앞이다 — 즉시 청산 유도 차단(R3-6)이 알림에서 가장 먼저 보여야 한다(R0-5).
 if (!posOk) {
   out(`\nSYNC_BLOCKED — {positions} 무변경 (${posPlan.status})`)
@@ -479,6 +532,10 @@ if (!cfgOk) {
 if (!regOk) {
   out(`\nSYNC_BLOCKED — {regime} 무변경 (${regPlan.status})`)
   blockedLines.push(...regPlan.reasons)
+}
+if (!facOk) {
+  out(`\nSYNC_BLOCKED — {factor} 무변경 (${facPlan.status})${facPlan.localNext ? ' · 소비 표식 overlay 만 로컬 적용(R5-5)' : ''}`)
+  blockedLines.push(...facPlan.reasons)
 }
 for (const l of blockedLines) out(`  ${l}`)
 
@@ -507,6 +564,9 @@ if (cfgOk) {
 // 맨 앞 줄 순서(R0-5): 원격 eodExit 예약(받는 순간 다음 정규장 첫 tick 에 전량 청산 · 2026-09-29 사용자 판정) →
 // 손절선 상향. 둘 다 "무엇이 곧 팔리는가/덜 팔리는가" 라 필드 변경 줄보다 앞이다.
 const stopLines = posOk ? [...posPlan.notices, ...posPlan.stopRaises] : []
+// 코어 소비 표식이 바뀐 줄도 앞이다(R5-4) — "이번 달 코어를 다시 사는가" 가 그 값 하나로 갈린다.
+// 충돌 묶음에서도 로컬에 얹히므로(R5-5) localNext 가 있으면 싣는다.
+const factorFront = facPlan.overlayLine && (facOk || facPlan.localNext) ? [facPlan.overlayLine] : []
 if (posOk) {
   changeLines.push(...posPlan.changes.map((l) => `포지션 ${l}`))
   pulls += posPlan.pulls
@@ -517,6 +577,10 @@ if (regOk && regPlan.action !== 'none') {
   if (regPlan.action === 'pull') pulls += 1
   else pushes += 1
 }
+// R5-5 — 충돌이어도 localNext(소비 overlay) 는 로컬 변경이다 · pushDoc 는 ok 에서만 나간다.
+if (facPlan.localNext) pulls += 1
+if (facOk && facPlan.pushDoc) pushes += 1
+if (facOk && facPlan.line) changeLines.push(facPlan.line)
 
 const written = []
 const rawOf = new Map([
@@ -524,6 +588,7 @@ const rawOf = new Map([
   [STRATEGIES_FILE, rawStrategiesFile],
   [POSITIONS_FILE, rawPositionsFile],
   [REGIME_FILE, rawRegimeFile],
+  [FACTOR_FILE, rawFactorFile],
 ])
 try {
   const at = new Date().toISOString()
@@ -538,6 +603,8 @@ try {
   const positionsWrite = posOk && posPlan.next !== null
   if (positionsWrite) writes.push([POSITIONS_FILE, { ...(rawPositionsFile ?? {}), updatedAt: at, positions: posPlan.next }])
   if (regOk && regPlan.action === 'pull') writes.push([REGIME_FILE, regPlan.pullDoc])
+  // ok 면 채택 문서 전체 · conflict 면 로컬 원문 + consumedOnDate 만(R5-5). unsyncable 은 계획이 null 로 둔다.
+  if (facPlan.localNext) writes.push([FACTOR_FILE, facPlan.localNext])
 
   // R3-9 — 포지션을 쓰는 실행은 재배치 락을 **먼저** 쥔다(write-then-check · 데몬은 이 락을 보고
   // 기동을 거부한다). ⛔ 새 락 파일을 만들지 마라 — 판독 소유자는 daemonPid.mjs 하나다.
@@ -597,6 +664,10 @@ try {
     await remove(cfg, 'positions', staleTickerFilter(rows.map((r) => r.ticker), false))
   }
   if (regOk && regPlan.action === 'push') await upsert(cfg, 'regime', [regPlan.pushRow], 'trade_date')
+  // R5-2 — 원격 factor_snapshot 을 쓰는 주체는 여기 하나다(데몬 미러 0건 · G-AU5 ⓖ). doc = 문서 원문 그대로.
+  if (facOk && facPlan.pushDoc) {
+    await upsert(cfg, 'factor_snapshot', [{ month_key: facPlan.pushDoc.monthKey, doc: facPlan.pushDoc, updated_at: at }], 'month_key')
+  }
 
   // ── 기준 (R0-9) — {settings + strategies} 커밋 **뒤에만**. 다시 읽은 로컬로 계산한다(다음 실행의 L 과 같은 식).
   if (cfgOk) {
@@ -607,13 +678,13 @@ try {
   const names = written.map((p) => p.split(/[\\/]/).pop())
   const reason = `${safe(e)}${names.length > 0 ? ` · 로컬 반영됨: ${names.join(', ')}` : ''}`
   out(`\nSYNC_FAILED — ${reason}`)
-  for (const l of [...stopLines, ...changeLines]) out(`  ${l}`)
-  await alert(syncMessage({ pulls, pushes, failure: reason, lines: [...stopLines, ...changeLines] }))
+  for (const l of [...stopLines, ...factorFront, ...changeLines]) out(`  ${l}`)
+  await alert(syncMessage({ pulls, pushes, failure: reason, lines: [...stopLines, ...factorFront, ...changeLines] }))
   process.exit(1)
 }
 
-const blockedBundles = [!cfgOk, !posOk, !regOk].filter(Boolean).length
+const blockedBundles = [!cfgOk, !posOk, !regOk, !facOk].filter(Boolean).length
 out(`\nSYNC_DONE — 원격→로컬 ${pulls} · 로컬→원격 ${pushes}${cfgOk ? ' · 기준 갱신' : ''}${blockedBundles > 0 ? ` · 무변경 묶음 ${blockedBundles}` : ''}`)
-for (const l of [...stopLines, ...changeLines]) out(`  ${l}`)
-await alert(syncMessage({ pulls, pushes, blocked: blockedCount, lines: [...stopLines, ...blockedLines, ...changeLines] }))
+for (const l of [...stopLines, ...factorFront, ...changeLines]) out(`  ${l}`)
+await alert(syncMessage({ pulls, pushes, blocked: blockedCount, lines: [...stopLines, ...factorFront, ...blockedLines, ...changeLines] }))
 process.exit(blockedBundles > 0 ? 2 : 0)

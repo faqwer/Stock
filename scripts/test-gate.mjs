@@ -16452,6 +16452,322 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
 }
 
 // ---------------------------------------------------------------------------
+// 후보 AU-5 — 코어 편성 소비 표식 동기화 (G-AU5 ★ 소비 소실 0 · 부분 적용 0(R5-5 예외 하나) · 경로 사본 0)
+//
+// ⚠️ 실제 Supabase·KIS·텔레그램 0건 — 루프백 스텁 하나가 PostgREST 를 흉내낸다(포지션 0건이라 KIS 는 안 불린다).
+// ⚠️ 판정은 exit code · 파일 원문 · 스텁이 실제로 받은 요청으로만 잰다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 AU-5 — 코어 편성 소비 표식 동기화 (G-AU5)')
+{
+  const lf = (p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const au5Cli = lf(['scripts', 'sync-state.mjs'])
+  const au5Dsrc = lf(['engine', 'sync', 'decide.mjs'])
+  const au5D = await import('../engine/sync/decide.mjs')
+  const au5Map = await import('../engine/mirror/map.mjs')
+  const au5Base = await import('../engine/sync/base.mjs')
+  const SV = 23
+  const clone = (v) => structuredClone(v)
+  // core-monthly 가 쓰는 모양 그대로(monthKey 는 N 기준 · asOfDate 는 실행일 — 둘이 다른 것이 정상).
+  const F = (o = {}, cs = {}) => ({
+    monthKey: '2026-10',
+    coreScoring: { asOfDate: '2026-09-30', universe: 'KOSPI100', universeSize: 100, scoredCount: 95, factorSetVersion: 1, topN: 10, monthKey: '2026-10', ...cs },
+    weights: { momentum: 0.5, value: 0.5 },
+    scored: [{ ticker: '005930', score: 1.2 }, { ticker: '000660', score: 0.9 }],
+    forcedRebalance: false,
+    consumedOnDate: null,
+    ...o,
+  })
+  const row = (d) => ({ month_key: d.monthKey, doc: clone(d) })
+  const plan = (local, remote, sv = SV) => au5D.planFactor({ schemaVersion: sv, local: local ? clone(local) : null, remote: remote ? row(remote) : null })
+  const result = (p, L) => p.localNext ?? p.pushDoc ?? L // 무변경이면 로컬(= 원격)이 결과다
+
+  check('G-AU5 ⓐ 세대 선택 값 표 — (monthKey, asOfDate) 큰 쪽 · 동률 → 로컬 · 한쪽 부재 → 있는 쪽 · asOfDate 형식 위반 → unsyncable', () => {
+    const newerDay = F({}, { asOfDate: '2026-10-01' })
+    let p = plan(F(), newerDay)
+    assert.equal(p.status, 'ok')
+    assert.deepEqual(p.localNext, newerDay, '원격 세대(asOfDate)가 큰데 원격 문서 전체를 받지 않았다')
+    assert.equal(p.pushDoc, null)
+    const newerMonth = F({ monthKey: '2026-11' }, { asOfDate: '2026-10-30' })
+    p = plan(newerMonth, F({}, { asOfDate: '2026-10-31' }))
+    assert.deepEqual([p.localNext, p.pushDoc], [null, newerMonth], 'monthKey 가 먼저다 — 로컬 다음 달 문서를 올리지 않았다')
+    const tieL = F({ scored: [{ ticker: '005930', score: 1.2 }] })
+    p = plan(tieL, F())
+    assert.equal(p.status, 'conflict', '같은 세대·다른 내용인데 한쪽을 골랐다')
+    // 동률의 W 가 로컬인지는 overlay 알림 줄로만 관측된다 — W=로컬(미소비)이면 "null → 원격 소비" 줄이 생기고,
+    // W=원격(이미 소비)이면 값이 안 바뀌어 줄이 없다(알림 누락).
+    p = plan(F(), F({ consumedOnDate: '2026-10-01' }))
+    assert.equal(p.status, 'ok')
+    assert.equal(p.localNext?.consumedOnDate, '2026-10-01')
+    assert.match(p.overlayLine ?? '', /null → "2026-10-01"/, '동률인데 원격 문서를 W 로 골랐다(R5-3 동률 → 로컬) — 로컬 소비 변경 알림이 사라진다')
+    p = plan(F(), F())
+    assert.deepEqual([p.status, p.localNext, p.pushDoc], ['ok', null, null], '같은 문서인데 쓰기가 생겼다')
+    p = plan(null, F())
+    assert.deepEqual([p.localNext, p.pushDoc], [F(), null], '로컬 부재인데 원격을 받지 않았다')
+    p = plan(F(), null)
+    assert.deepEqual([p.localNext, p.pushDoc], [null, F()], '원격 부재인데 로컬을 올리지 않았다')
+    for (const bad of [F({}, { asOfDate: '2026/09/30' }), F({}, { asOfDate: undefined }), F({ coreScoring: null }), F({ monthKey: 202610 }), F({ consumedOnDate: 'yesterday' })]) {
+      for (const [l, r] of [[bad, F()], [F(), bad]]) {
+        p = plan(l, r)
+        assert.equal(p.status, 'unsyncable', `형식 위반 문서가 통과했다: ${JSON.stringify(bad.coreScoring?.asOfDate)} · ${JSON.stringify(bad.monthKey)} · ${JSON.stringify(bad.consumedOnDate)}`)
+        assert.deepEqual([p.localNext, p.pushDoc], [null, null], 'unsyncable 인데 쓰기가 있다')
+      }
+    }
+    p = au5D.planFactor({ schemaVersion: SV, local: F(), remote: { month_key: '2026-09', doc: F() } })
+    assert.equal(p.status, 'unsyncable', 'month_key ≠ doc.monthKey 원격 행이 통과했다')
+    assert.equal(plan(F(), null, 22).status, 'unsyncable', 'v22(0023 미적용)에서 로컬 스냅샷을 동기화한다고 했다')
+    assert.deepEqual([plan(null, null, 22).status, plan(null, null, 22).localNext], ['ok', null], 'v22 · 로컬 없음은 할 일 없음(ok)이어야 한다')
+  })
+
+  check('G-AU5 ⓑ 소비 overlay 값 표 — 미소비 W+다른 문서 소비 → D · D1·D2 → min · 다른 달 소비 → 무시 · 강제 W+옛 세대 소비(생성일 당일 포함) → null · 강제 W+같은 세대 소비 → 그 날짜', () => {
+    const W = F({}, { asOfDate: '2026-10-01' }) // 원격 · 세대가 커서 W
+    let p = plan(F({ consumedOnDate: '2026-10-01' }), W)
+    assert.equal(p.localNext?.consumedOnDate, '2026-10-01', '로컬이 안 소비를 원격 새 세대가 지웠다(불변식 12)')
+    assert.equal(p.pushDoc?.consumedOnDate, '2026-10-01', '소비 overlay 가 원격에 실리지 않았다')
+    assert.match(p.overlayLine ?? '', /null → "2026-10-01"/, 'overlay 로 값이 바뀌었는데 알림 줄이 없다')
+    p = plan(F({ consumedOnDate: '2026-10-02' }), F({ consumedOnDate: '2026-10-01' }, { asOfDate: '2026-10-01' }))
+    assert.equal(result(p, null).consumedOnDate, '2026-10-01', '두 소비 중 min 이 아니다')
+    p = plan(F({ consumedOnDate: '2026-10-01' }), F({ consumedOnDate: '2026-10-02' }, { asOfDate: '2026-10-01' }))
+    assert.equal(result(p, null).consumedOnDate, '2026-10-01', '두 소비 중 min 이 아니다(반대 방향)')
+    p = plan(F({ monthKey: '2026-09', consumedOnDate: '2026-09-01' }, { asOfDate: '2026-08-29', monthKey: '2026-09' }), F())
+    assert.equal(result(p, null).consumedOnDate, null, '다른 달 소비가 이번 달 문서에 얹혔다')
+    // 강제 W — 같은 세대 문서의 소비만 인정한다(R5-4 ② · 2026-09-30 사용자 판정 · 날짜 비교 아님).
+    const forced = (asOf, o = {}) => F({ forcedRebalance: true, ...o }, { asOfDate: asOf })
+    p = plan(F({ consumedOnDate: '2026-10-01' }), forced('2026-10-05'))
+    assert.equal(result(p, null).consumedOnDate, null, '강제 리밸런싱 세대에 옛 세대 소비가 남았다(정당한 초기화 무효)')
+    p = plan(F({ consumedOnDate: '2026-10-06' }), forced('2026-10-05'))
+    assert.equal(result(p, null).consumedOnDate, null, '옛 세대 소비는 생성일 뒤 날짜여도 강제 세대에 얹히지 않는다')
+    // 두 PC 흐름(리뷰 발견): 로컬 옛 문서가 X 09:03 에 소비 · 원격 강제 문서는 X 장후 생성·미소비 → 강제 리밸런싱이 살아야 한다.
+    p = plan(F({ consumedOnDate: '2026-10-05' }), forced('2026-10-05'))
+    assert.equal(p.status, 'ok')
+    assert.equal(p.localNext?.consumedOnDate, null, '생성일 당일 옛 세대 소비가 강제 세대에 얹혔다 — 강제 리밸런싱이 조용히 사라진다')
+    assert.equal(p.localNext?.forcedRebalance, true)
+    assert.equal(p.pushDoc, null, '원격 강제 문서를 소비됨으로 덮으려 한다')
+    assert.equal(au5D.overlayConsumed(forced('2026-10-05'), [forced('2026-10-05'), F({ consumedOnDate: '2026-10-05' })]), null, '옛 세대의 생성일 당일 소비가 남았다')
+    // 같은 세대 문서의 소비는 남는다(장후 수동 apply-plan 이 강제 문서 자신에 찍은 소비).
+    assert.equal(au5D.overlayConsumed(forced('2026-10-05'), [forced('2026-10-05'), forced('2026-10-05', { consumedOnDate: '2026-10-06' })]), '2026-10-06', '강제 W 와 같은 세대 소비를 지웠다')
+    p = plan(forced('2026-10-05', { consumedOnDate: '2026-10-06' }), forced('2026-10-05'))
+    assert.equal(result(p, null).consumedOnDate, '2026-10-06', '같은 세대 소비가 동기화로 사라졌다(불변식 12)')
+  })
+
+  check('G-AU5 ⓒ 성질 검사 — 고정 시드 무작위 200쌍 · 같은 달 유효 소비가 있는데 결과 null 0건(강제 리밸런싱 초기화 제외)', () => {
+    let seed = 20260929
+    // LCG 하위 비트는 주기가 짧다 — 상위 비트를 쓴다.
+    const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648), Math.floor(seed / 65536) % n)
+    const pickOf = (a) => a[rnd(a.length)]
+    const gen = () =>
+      F(
+        { monthKey: pickOf(['2026-09', '2026-10']), forcedRebalance: rnd(4) === 0, consumedOnDate: pickOf([null, null, '2026-10-01', '2026-10-03', '2026-10-07']) },
+        { asOfDate: pickOf(['2026-09-30', '2026-10-02', '2026-10-05']) },
+      )
+    let applicable = 0
+    let bad = 0
+    for (let i = 0; i < 200; i += 1) {
+      const L = rnd(8) === 0 ? null : gen()
+      const R = rnd(8) === 0 ? null : gen()
+      if (!L && !R) continue
+      const p = plan(L, R)
+      assert.notEqual(p.status, 'unsyncable', '유효 문서인데 unsyncable')
+      // W 를 독립적으로 다시 계산한다(검사 대상 함수를 쓰지 않는다).
+      const k = (d) => `${d.monthKey}|${d.coreScoring.asOfDate}`
+      const W = !R ? L : !L ? R : k(R) > k(L) ? R : L
+      // 강제 W 는 같은 세대 문서의 소비만 유효하다(R5-4 ② 세대 기준).
+      const valid = [L, R].filter((d) => d && d.monthKey === W.monthKey && d.consumedOnDate && (!W.forcedRebalance || k(d) === k(W)))
+      if (valid.length === 0) continue
+      applicable += 1
+      const out = p.status === 'conflict' ? (p.localNext ?? L) : result(p, L)
+      if (out.consumedOnDate === null || out.consumedOnDate === undefined) bad += 1
+    }
+    assert.ok(applicable >= 40, `성질이 적용되는 쌍이 ${applicable}건뿐 — 검사가 공허하다`)
+    assert.equal(bad, 0, `같은 달 유효 소비가 있는데 결과가 미소비인 쌍 ${bad}건 — 코어 이중 매수 창`)
+  })
+
+  check('G-AU5 ⓓ R5-5 같은 세대·다른 내용 → conflict · 로컬 문서의 consumedOnDate 외 필드 원문 그대로 · 소비만 overlay · 원격 무접촉', () => {
+    const L = F({ scored: [{ ticker: '035420', score: 2 }] })
+    const R = F({ consumedOnDate: '2026-10-01' })
+    const p = plan(L, R)
+    assert.equal(p.status, 'conflict')
+    assert.equal(p.pushDoc, null, '충돌인데 원격에 쓴다')
+    assert.deepEqual(p.localNext, { ...L, consumedOnDate: '2026-10-01' }, '로컬 문서가 소비 외 필드까지 바뀌었거나 소비가 얹히지 않았다')
+    assert.ok(p.overlayLine, '충돌 overlay 에 알림 줄이 없다')
+    const q = plan(F({ scored: [], consumedOnDate: '2026-10-01' }), F())
+    assert.deepEqual([q.status, q.localNext], ['conflict', null], '로컬이 이미 소비인데 로컬 쓰기가 생겼다')
+  })
+
+  check('G-AU5 ⓔ 경로 사본 없음 — 동기화 코드에 factors·latest.json 리터럴 0건 · factorsLatestPath 를 core-monthly 에서 import · decide.mjs 시계 0', () => {
+    for (const [name, src] of [['sync-state.mjs', au5Cli], ['decide.mjs', au5Dsrc]]) {
+      assert.equal(arCount(src, /['"`]factors['"`]/g), 0, `${name} 에 'factors' 리터럴이 있다 — 경로 사본`)
+      assert.equal(arCount(src, /latest\.json/g), 0, `${name} 에 latest.json 리터럴이 있다 — 경로 사본`)
+    }
+    assert.match(au5Cli, /^import \{ factorsLatestPath \} from '\.\/core-monthly\.mjs'$/m, 'factorsLatestPath 를 core-monthly 에서 가져오지 않는다')
+    assert.match(au5Cli, /const FACTOR_FILE = factorsLatestPath\(\)/)
+    const cm = lf(['scripts', 'core-monthly.mjs'])
+    assert.match(cm, /^export const factorsLatestPath = /m)
+    assert.match(cm, /^if \(process\.argv\[1\] && import\.meta\.url === pathToFileURL\(process\.argv\[1\]\)\.href\) \{$/m, 'core-monthly 의 CLI 블록이 가드 밖이다 — import 만으로 편성이 돈다')
+    const body = au5Dsrc.slice(au5Dsrc.indexOf('// AU-5 — {factor}'))
+    assert.equal(arCount(body, /Date\.now|new Date/g), 0, 'planFactor 구간에 벽시계가 있다(불변식 3)')
+  })
+
+  check('G-AU5 ⓕ 0023 — factor_snapshot 생성 · enable row level security 1건 · create policy 0건 · schema_version 23 (주석 제외)', () => {
+    const mig = readdirSync(join(REPO_ROOT_PATH, 'supabase', 'migrations')).filter((n) => n.startsWith('0023_'))
+    assert.equal(mig.length, 1, '0023 마이그레이션이 하나가 아니다')
+    const code = lf(['supabase', 'migrations', mig[0]]).split('\n').filter((l) => !/^\s*--/.test(l)).join('\n')
+    assert.match(code, /create table if not exists public\.factor_snapshot/)
+    assert.equal(arCount(code, /enable row level security/gi), 1, 'RLS enable 이 1건이 아니다')
+    assert.equal(arCount(code, /create policy/gi), 0, '정책이 있다 — anon 이 코어 후보 목록에 닿는다')
+    assert.match(code, /values \(23\)/)
+    assert.equal(au5D.FACTOR_SYNC_SCHEMA, 23, '임계와 마이그레이션 번호가 갈라졌다')
+  })
+
+  check('G-AU5 ⓖ 데몬 미러(engine/mirror/*)에 factor_snapshot 0건 · sync-state 의 원격 쓰기 1곳(COMMIT 뒤)', () => {
+    for (const n of readdirSync(join(REPO_ROOT_PATH, 'engine', 'mirror')).filter((x) => x.endsWith('.mjs'))) {
+      assert.equal(arCount(lf(['engine', 'mirror', n]), /factor_snapshot/g), 0, `engine/mirror/${n} 에 factor_snapshot 이 있다 — push 주체는 동기화 스크립트 하나다`)
+    }
+    const commit = au5Cli.indexOf('// ── COMMIT ──')
+    const w = [...au5Cli.matchAll(/upsert\(cfg, 'factor_snapshot'/g)].map((m) => m.index)
+    assert.equal(w.length, 1, 'factor_snapshot 쓰기가 1곳이 아니다')
+    assert.ok(w[0] > commit, 'factor_snapshot 쓰기가 COMMIT 구간 밖이다 — --check 가 쓸 수 있다')
+  })
+
+  // ── 스텁 (Supabase) ──
+  let st = null
+  const au5Server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      st.reqs.push({ method: req.method, url: req.url, body })
+      const json = (code, obj) => {
+        res.writeHead(code, { 'content-type': 'application/json' })
+        res.end(obj === undefined ? '' : JSON.stringify(obj))
+      }
+      const u = req.url
+      if (req.method === 'GET') {
+        if (u.startsWith('/rest/v1/daemon_heartbeat')) return json(200, [{ running: false, last_seen_at: null }])
+        if (u.startsWith('/rest/v1/schema_version')) return json(200, [{ version: st.sv }])
+        if (u.startsWith('/rest/v1/settings')) return json(200, [st.settings])
+        if (u.startsWith('/rest/v1/strategies')) return json(200, st.strategies)
+        if (u.startsWith('/rest/v1/positions') || u.startsWith('/rest/v1/regime')) return json(200, [])
+        // 0023 흉내 — 미적용이면 테이블이 없다(질의가 나가면 404 가 전 묶음 실패로 번진다).
+        if (u.startsWith('/rest/v1/factor_snapshot')) return st.sv < 23 ? json(404, { code: '42P01', message: 'relation does not exist' }) : json(200, st.factor ? [row(st.factor)] : [])
+        return json(404, { message: `stub: 모르는 GET ${u}` })
+      }
+      if (req.method === 'POST' && u.startsWith('/rest/v1/factor_snapshot')) {
+        if (st.postStatus !== 201) return json(st.postStatus, { message: 'stub 강제 오류' })
+        res.writeHead(201)
+        return res.end()
+      }
+      return json(400, { message: `stub: 예상 밖 쓰기 ${req.method} ${u}` })
+    })
+  })
+  await new Promise((r) => au5Server.listen(0, '127.0.0.1', r))
+  const au5Url = `http://127.0.0.1:${au5Server.address().port}`
+  const project = { settingsRow: au5Map.settingsRow, strategyRows: au5Map.strategyRows }
+
+  async function au5Run({ local = undefined, remote = null, sv = SV, postStatus = 201, settingsRaw = null }) {
+    const root = mkdtempSync(join(tmpdir(), 'au5-'))
+    mkdirSync(join(root, 'state'))
+    const L0 = clone(SEED_SETTINGS)
+    const S0 = clone(SEED_STRATEGIES)
+    writeFileSync(join(root, 'state', 'settings.json'), settingsRaw ?? JSON.stringify({ updatedAt: 'T0', settings: L0 }, null, 2))
+    writeFileSync(join(root, 'state', 'strategies.json'), JSON.stringify({ updatedAt: 'T0', strategies: S0 }, null, 2))
+    writeFileSync(join(root, 'state', 'sync-base.json'), JSON.stringify({ projectionVersion: au5Base.PROJECTION_VERSION, ...au5D.configHashes({ schemaVersion: sv, settings: L0, strategies: S0 }, project) }))
+    const ff = join(root, 'cache', 'factors', 'latest.json') // 테스트 픽스처 경로(동기화 코드 아님)
+    if (local !== undefined) {
+      mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
+      writeFileSync(ff, typeof local === 'string' ? local : JSON.stringify(local, null, 2))
+    }
+    const readF = () => (existsSync(ff) ? readFileSync(ff, 'utf8') : null)
+    const before = readF()
+    st = { reqs: [], sv, postStatus, settings: au5Map.settingsRow(L0, sv, S0), strategies: au5Map.strategyRows(S0), factor: remote }
+    const child = spawn(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs'), '--sync'], {
+      env: {
+        ...process.env,
+        STOCK_ROOT: root,
+        TEMP: root,
+        TMP: root,
+        TMPDIR: root,
+        SUPABASE_URL: au5Url,
+        SUPABASE_SERVICE_ROLE_KEY: 'k'.repeat(40),
+        MIRROR_TIMEOUT_MS: '5000',
+        KIS_BASE_URL: au5Url, // ★ 항상 덮는다 — 빠지면 게이트가 실계좌를 친다
+        KIS_APP_KEY: 'gate-stub',
+        KIS_APP_SECRET: 'gate-stub',
+        KIS_CANO: '50000000',
+        KIS_ACNT_PRDT_CD: '01',
+        TRADING_MODE: 'paper',
+        TELEGRAM_BOT_TOKEN: '',
+        TELEGRAM_CHAT_ID: '',
+      },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (d) => (stdout += d))
+    child.stderr.on('data', (d) => (stderr += d))
+    const code = await new Promise((r) => child.on('close', r))
+    const after = readF()
+    rmSync(root, { recursive: true, force: true })
+    const writes = st.reqs.filter((q) => q.method !== 'GET')
+    const factorGets = st.reqs.filter((q) => q.method === 'GET' && q.url.startsWith('/rest/v1/factor_snapshot')).length
+    return { code, stdout, out: `${stdout}\n${stderr}`, before, after, writes, factorGets }
+  }
+
+  await check('G-AU5 spawn — 로컬만 → factor_snapshot upsert(doc = 파일 원문) · 원격 새 세대 → 로컬 원문 교체 · 쓰기 0', async () => {
+    const push = await au5Run({ local: F({ consumedOnDate: '2026-10-01' }) })
+    assert.equal(push.code, 0, `exit ${push.code}\n${push.out}`)
+    assert.deepEqual(push.writes.map((q) => `${q.method} ${decodeURIComponent(q.url)}`), ['POST /rest/v1/factor_snapshot?on_conflict=month_key'])
+    const [sent] = JSON.parse(push.writes[0].body)
+    assert.deepEqual([sent.month_key, sent.doc], ['2026-10', F({ consumedOnDate: '2026-10-01' })], 'doc 이 파일 원문이 아니다')
+    assert.equal(push.after, push.before, 'push 인데 로컬을 바꿨다')
+    const newer = F({}, { asOfDate: '2026-10-01' })
+    const pull = await au5Run({ local: F({ consumedOnDate: '2026-10-01' }), remote: newer })
+    assert.equal(pull.code, 0, `exit ${pull.code}\n${pull.out}`)
+    assert.deepEqual(JSON.parse(pull.after), { ...newer, consumedOnDate: '2026-10-01' }, '원격 새 세대 + 로컬 소비 overlay 가 아니다')
+    assert.deepEqual(pull.writes.map((q) => q.method), ['POST'], '로컬 소비가 원격 문서에 실려 올라가지 않았다')
+    assert.equal(JSON.parse(pull.writes[0].body)[0].doc.consumedOnDate, '2026-10-01')
+    assert.match(pull.stdout, /코어 소비 표식 2026-10: consumedOnDate null → "2026-10-01"/)
+  })
+
+  await check('G-AU5 spawn R5-5 — 같은 세대·다른 내용 → exit 2 · 로컬은 consumedOnDate 만 바뀜 · 원격 쓰기 0', async () => {
+    const L = F({ scored: [{ ticker: '035420', score: 2 }] })
+    const r = await au5Run({ local: L, remote: F({ consumedOnDate: '2026-10-01' }) })
+    assert.equal(r.code, 2, `exit ${r.code}\n${r.out}`)
+    assert.deepEqual(JSON.parse(r.after), { ...L, consumedOnDate: '2026-10-01' }, '로컬 문서의 소비 외 필드가 바뀌었거나 소비가 얹히지 않았다')
+    assert.deepEqual(r.writes, [], '충돌인데 원격 쓰기가 나갔다')
+    assert.match(r.stdout, /SYNC_BLOCKED — \{factor\} 무변경 \(conflict\) · 소비 표식 overlay 만 로컬 적용/)
+  })
+
+  await check('G-AU5 spawn 0023 미적용(v22) — factor_snapshot 질의 0 · 로컬 스냅샷 있으면 {factor} 만 무변경 exit 2 · 없으면 exit 0', async () => {
+    const r = await au5Run({ local: F(), sv: 22 })
+    assert.equal(r.code, 2, `exit ${r.code}\n${r.out}`)
+    assert.equal(r.factorGets, 0, '테이블 없는 원격에 factor_snapshot 을 질의했다 — 404 가 전 묶음 실패로 번진다')
+    assert.equal(r.after, r.before)
+    assert.deepEqual(r.writes, [])
+    const none = await au5Run({ sv: 22 })
+    assert.equal(none.code, 0, `로컬 스냅샷 없음 · v22: exit ${none.code}\n${none.out}`)
+  })
+
+  await check('G-AU5 spawn 실패 — 손상 로컬 스냅샷 → exit 1 · 원격 문서로 덮지 않음 · 원격 upsert 5xx → exit 1', async () => {
+    const bad = await au5Run({ local: '{"monthKey": "2026-10", ', remote: F() })
+    assert.equal(bad.code, 1, `손상: exit ${bad.code}\n${bad.out}`)
+    assert.equal(bad.after, bad.before, '손상 로컬 파일을 원격 문서로 덮었다(R0-3 ① 손상 = 실패)')
+    assert.deepEqual(bad.writes, [])
+    const fail = await au5Run({ local: F(), postStatus: 500 })
+    assert.equal(fail.code, 1, `upsert 500: exit ${fail.code}\n${fail.out}`)
+    assert.ok(!fail.out.includes('k'.repeat(40)), '출력에 service_role 키가 실렸다')
+  })
+
+  await check('G-AU5 spawn R5-5 예외의 경계 — factor 충돌(overlay 대기) + 다른 묶음 실패(손상 settings.json) → exit 1 · 팩터 파일 원문 무변경 · 원격 쓰기 0', async () => {
+    const L = F({ scored: [{ ticker: '035420', score: 2 }] })
+    const r = await au5Run({ local: L, remote: F({ consumedOnDate: '2026-10-01' }), settingsRaw: '{"updatedAt": "T0", ' })
+    assert.equal(r.code, 1, `exit ${r.code}
+${r.out}`)
+    assert.equal(r.after, r.before, '실패(전 묶음 무변경)인데 소비 overlay 를 로컬에 썼다 — R5-5 예외는 충돌에만 적용된다')
+    assert.deepEqual(r.writes, [])
+  })
+
+  await new Promise((r) => au5Server.close(r))
+}
+
+// ---------------------------------------------------------------------------
 // 후보 AW-1 — 달력 오판은 거래량 변화 실측으로만 · 그날만 · 같은 문으로 (G-AW1)
 //
 // ⚠️ `process.env` 를 만지는 케이스는 전부 try/finally 로 원복한다(다음 게이트의 달력이 흔들린다).
