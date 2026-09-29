@@ -75,6 +75,13 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `BI` — 포착 종목 **캔들 캐시** · **전략 이름 표시** 종결 (`5281c3d` 엔진 + `1edd4fd` 표시 · 마이그레이션 0020 · KIS +0회/일 · LLM +0회/일) (2026-09-29)
+
+스펙은 [`archive/WORK-2026-09-29-bi-watch-candles-strategy-name.md`](archive/WORK-2026-09-29-bi-watch-candles-strategy-name.md).
+① 1단계(`screen-candidates`)가 **이미 받은** top 후보 D봉을 `state/candles/<ticker>.json` 에 병합 저장(`cacheDailyCandles` · W·M 보존 · 읽기 실패 무접촉 · pid tmp → rename · 실패는 stderr 1줄 · exit code 불변) — GUI 포착 상세 차트가 장후 정산을 기다리지 않는다. 웹 차트는 그대로 장후(후보 `BJ` 로 보류).
+② `watchlist.strategy_key`(0020 · nullable · FK 없음) 를 미러가 **v20 이상일 때만** 싣고, GUI·웹 포착 목록·상세와 **보유 상세 배지**가 `strategyDisplayName` 으로 전략 이름을 보인다(못 찾으면 키 원문).
+**실물 확인** 1단계 임시 루트 1회(15종목 기록 · 마지막 D봉 = 전일) · 데몬 재기동 후 GUI·웹 전략 이름 표시 ✅. **남은 것** 08:30 실경로에서 포착 차트가 아침부터 차는지 자연 확인(오늘 08:30 은 수정 전 코드였다).
+
 ### 후보 `AG` — 장전 브리핑 **2단계 자동 실행** 종결 (구현 `T1`~`T6` · 활성화 `0a54ca6` · 관측 3거래일 9/23·9/28·9/29 · LLM +0회/일) (2026-09-29)
 
 스펙은 [`archive/WORK-2026-08-12-premarket-two-stage-trigger.md`](archive/WORK-2026-08-12-premarket-two-stage-trigger.md)(결과 요약은 머리말 · 관측 기록은 §8-3).
@@ -82,10 +89,3 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **관측 결과** — ⓐ 자동 START 지연: 1일차만 ✅(2·3일차는 2단계가 09:05 전에 끝나 미발생) · ⓑ 단계당 텔레그램 1건: 3일 ✅ · ⓒ 편성: 1·2일차 0건 → 3일차(`BD` 이후) **첫 편성 1건**(직접 비교 불가) · ⓔ `plan` mtime 09:03:42(`AN` 전제 확정).
 **관측 중 드러나 커밋된 것** `BD` `cb48658` · `BE` `da46966` · `BE-2` `9a0d341`. **남은 것** `AP`(지연이 나는 날 배지 실물 확인 · 사용자 판정으로 남김). **등록** `BH`(1단계 KIS 일시 장애 재시도) · `BG`(브리핑 중 감시 공백) · `W`(후보 풀 확장 스펙).
 "관측 기준 코드" 개념은 이 종결로 끝났다 — 다른 후보의 *"관측 중 착수 금지"* 조건은 전부 해제.
-
-### 후보 `AV` — 브리핑 실패 알림이 **사유를 가른다** 종결 (`371fb16` · 실물 확인 2026-09-28 · 마이그레이션 0건 · KIS +0회/일 · LLM +0회/일) (2026-09-28)
-
-스펙은 [`archive/WORK-2026-09-23-av-premarket-failure-reasons.md`](archive/WORK-2026-09-23-av-premarket-failure-reasons.md).
-*"시간을 잘못 골랐다"* 와 *"오늘은 살 게 없다"* 가 같은 문장이던 실패 텔레그램이 제외 사유를 **집계로** 가른다(분류는 push 지점에서 코드로 · 경로·stderr 는 싣지 않는다).
-**실물 확인** — `AG` 관측 2일차(2026-09-28) 09:03 실패 알림: *"후보 15종목이 전부 제외됐다 — 제외 15건: 전략 조건 불충족(§7) 15"*. 같은 날 관측 기록은 2단계 스펙 §8-3 이 소유한다.
-
