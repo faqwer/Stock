@@ -119,6 +119,7 @@ Stock/
 │   ├── version.mjs               # DAEMON_VERSION (하트비트·버전 스큐 판정용)
 │   ├── daemonPid.mjs             # pid 락 판독의 유일한 소유자 (데몬·재배치 양방향 락)
 │   ├── accountLock.mjs           # 계좌 단위 데몬 잠금 (데이터 루트가 달라도 같은 계좌면 하나만)
+│   ├── hostGuard.mjs             # 다른 PC 데몬 기동 차단 (부팅 시 원격 하트비트 판독 + claim · 계좌 잠금이 못 보는 PC 간 축)
 │   ├── httpTimeout.mjs           # 아웃바운드 fetch 타임아웃 값 (새 fetch 는 반드시 이걸 쓴다)
 │   ├── commands.mjs              # 명령 큐 소비 (원격 STOP · 단계 3)
 │   ├── indicators.mjs            # 지표 계층 (⑤ §5)

@@ -297,7 +297,8 @@ daemon_heartbeat (
   mode           text not null,          -- 'paper' | 'live'
   dry_run        boolean not null,
   running        boolean not null,       -- 매매 루프 가동 여부
-  active_strategy_key text
+  active_strategy_key text,
+  host_id        text                    -- 0021 · 데몬을 띄운 PC 의 UUID · 다른 PC 데몬 기동 차단 판정(후보 BB)
 )
 
 -- 데몬 로그 (원격 지원용, §8.3)

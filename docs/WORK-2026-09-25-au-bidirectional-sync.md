@@ -11,7 +11,7 @@
   2. **일정: 9/27(일)까지 커밋 시도.** `AG` 관측이 9/28(월)부터(기준 코드는 [`AG` 스펙](archive/WORK-2026-08-12-premarket-two-stage-trigger.md) §8-3 의 기준 코드 문장이 소유한다 · ✅ 2026-09-29 관측 종료). 크기 L → **단계 분할**(§7).
 - **이 스펙의 입장:** 판정 1 을 거스르지 않는다. **"양방향이되 §4 불변식 안에서"** 다 — 자금 안전장치는 판정과 별개로 박는다.
 - **분할 (§7):** `AU-1` 판독 전용 대조 CLI(✅ `28c5fdc`) → `AU-2` 설정·전략 양방향(✅ `ab55cd5`) → (`BB`) → `AU-3` 포지션·국면 양방향(마이그레이션 · KIS 대조) → `AU-5` 코어 편성 소비 표식(마이그레이션) → `AU-4` GUI·브리핑 배선(**아침 경로 변경**). `AU-3` 이후는 **`AG` 관측 종료 뒤**(✅ 2026-09-29 종료 — 착수 가능).
-- **마이그레이션 번호 (예정 · 커밋 순서가 확정한다):** 규칙은 [`BB` 스펙](WORK-2026-09-25-bb-cross-pc-daemon-guard.md) R1-3 — 번호 = **커밋 시점 리포 최대 번호 + 1**(먼저 커밋하는 쪽이 갖는다 · ⛔ 예약 번호 건너뛰기 금지). 계획 순서대로면 **`BB` 0020 → `AU-3` 0021 → `AU-5` 0022** 이다. 본문의 `schemaVersion >= N` 임계도 그 확정 번호를 따른다. ⚠️ [`AN`](WORK-2026-09-22-an-ao-watchdog-and-banner.md) 도 같은 규칙을 따르므로 `AN` 이 먼저 커밋되면 뒤 번호가 하나씩 밀린다.
+- **마이그레이션 번호 (예정 · 커밋 순서가 확정한다):** 규칙은 [`BB` 스펙](WORK-2026-09-25-bb-cross-pc-daemon-guard.md) R1-3 — 번호 = **커밋 시점 리포 최대 번호 + 1**(먼저 커밋하는 쪽이 갖는다 · ⛔ 예약 번호 건너뛰기 금지). **`0020` 은 `BI`(`5281c3d`)·`0021` 은 `BB` 가 가졌다** — 계획 순서대로면 **`AU-3` 0022 → `AU-5` 0023** 이다(2026-09-29 정정). 본문의 `schemaVersion >= N` 임계도 그 확정 번호를 따른다. ⚠️ [`AN`](WORK-2026-09-22-an-ao-watchdog-and-banner.md) 도 같은 규칙을 따르므로 `AN` 이 먼저 커밋되면 뒤 번호가 하나씩 밀린다.
 - **토큰 영향:** LLM **+0회/일**(전부 결정론 룰).
 - **KIS 영향:** `AU-1`·`AU-2`·`AU-5` **+0건/일** · `AU-3` 부터 **+2~4건/일**(동기화 1회당 잔고 조회 1회(연속조회 페이지 포함) × 장전·장후 · `paper` 만) → ✅ **제0원칙 승인 (2026-09-25 사용자 · Q1).** `AU-5` 는 오히려 **감소 방향**이다(다른 PC 가 받은 스냅샷이 그 달 `core-monthly` 발동(~35분 · KIS)을 없앤다).
 - **비용 영향:** 새 인프라·의존성 0 · Supabase 호출은 동기화 1회당 GET 수 건 + 기존과 같은 upsert/PATCH(무료 티어 안) · 마이그레이션 2건(`AU-3` 컬럼 2개 · `AU-5` 테이블 1개 · 월 1행).
@@ -141,7 +141,7 @@
 
 ### §3.3 `AU-3` — 포지션·국면 양방향
 
-- **R3-1 스키마 0021(예정 · 번호는 상단 "마이그레이션 번호" 줄 · 아래 `20` 도 확정 번호를 따른다).** `positions.doc jsonb null`(로컬 포지션 객체 전체) · `regime.hysteresis_base text null`. ⛔ default·CHECK·NOT NULL 금지(0018 유지 선례 · 기존 행 검사로 스키마가 멈춘다). `positionRow` 는 `schemaVersion >= 20` 일 때만 `doc` 을 싣는다(`CAPITAL_SCHEMA_VERSION` 형 가드). `regimeRow` 도 같다. ⛔ `VITE_APP_MIN_SCHEMA_VERSION` 을 올리지 마라(표시 무관). ⛔ `replica identity full` 금지(positions Realtime 유출 조항).
+- **R3-1 스키마 0022(예정 · 번호는 상단 "마이그레이션 번호" 줄 · 아래 `22` 도 확정 번호를 따른다).** `positions.doc jsonb null`(로컬 포지션 객체 전체) · `regime.hysteresis_base text null`. ⛔ default·CHECK·NOT NULL 금지(0018 유지 선례 · 기존 행 검사로 스키마가 멈춘다). `positionRow` 는 `schemaVersion >= 22` 일 때만 `doc` 을 싣는다(`CAPITAL_SCHEMA_VERSION` 형 가드). `regimeRow` 도 같다. ⛔ `VITE_APP_MIN_SCHEMA_VERSION` 을 올리지 마라(표시 무관). ⛔ `replica identity full` 금지(positions Realtime 유출 조항).
 - **R3-2 원격 포지션 판독.** `doc` 이 null 인 원격 행이 하나라도 있으면(구 빌드 데몬이 push) **포지션 그룹 = `unsyncable`**(무변경 · 알림). ⛔ 행 컬럼으로 문서를 재구성하지 마라(§1 #4 손실).
 - **R3-3 동일성.** 포지션 동일성은 `(ticker, entryDate)` 다. 같은 티커라도 `entryDate` 가 다르면 **다른 포지션**(청산 후 재진입)이고 필드를 섞지 않는다.
 - **R3-4 선택.** 동일성 하나에 로컬·원격 둘 다 있으면 **`holdingDays` 가 큰 쪽의 문서 전체**를 택한다. 같으면 **로컬**. ⛔ `updatedAt`·`updated_at`·`lastPriceAt` 으로 고르지 마라.
@@ -181,7 +181,7 @@
 
 - **왜 필요한가.** 소비 표식은 09:03 에 **아침 브리핑을 돈 PC** 에만 찍힌다(§1 #22). 다른 PC 는 그 달 코어가 이미 편성된 줄 모르고, 자기 스냅샷이 미소비면 **같은 달 코어를 다시 편성**한다(코어 = 자산의 최대 40%). `AU-3` 이 포지션을 맞추면 `coreReservedByHoldings` 가 보유 코어만큼 신규 한도를 깎아 **피해가 줄지만**, 체결되지 않은 코어 주문·보유 청산 뒤 재편성까지는 못 막는다 → 표식 자체를 맞춘다.
 - **스냅샷 본문도 옮기는 이유.** 스냅샷은 시장 사실이라 원칙상 각 PC 가 다시 만들 수 있다. 하지만 ① 생성이 ~35분 · KIS 를 태우고(§1 #21) ② 두 PC 가 **다른 날** 만들면 상위 N 종목이 달라, 한 PC 가 편성한 코어를 다른 PC 의 `apply-plan` 규칙 2 가 *"스냅샷 밖 종목"* 으로 보게 된다(§1 #23 · 월중 리밸런싱·강제 리밸런싱에서 의미가 갈린다). **한 달에 한 벌**로 맞추는 쪽이 싸고 결정론적이다.
-- **R5-1 스키마 0022(예정 · 번호는 상단 "마이그레이션 번호" 줄).** 새 테이블 `factor_snapshot(month_key text primary key, doc jsonb not null, updated_at timestamptz)` · RLS **enable · 정책 0**(웹 표시 대상 아님 → service_role 만 · 웹·GUI 화면에 새 표면 0 이라 "GUI ⊇ 웹" 규약 무관). ⛔ 새 테이블이라 `not null` 은 허용(기존 행 검사 문제 없음) · ⛔ `VITE_APP_MIN_SCHEMA_VERSION` 올리지 마라.
+- **R5-1 스키마 0023(예정 · 번호는 상단 "마이그레이션 번호" 줄).** 새 테이블 `factor_snapshot(month_key text primary key, doc jsonb not null, updated_at timestamptz)` · RLS **enable · 정책 0**(웹 표시 대상 아님 → service_role 만 · 웹·GUI 화면에 새 표면 0 이라 "GUI ⊇ 웹" 규약 무관). ⛔ 새 테이블이라 `not null` 은 허용(기존 행 검사 문제 없음) · ⛔ `VITE_APP_MIN_SCHEMA_VERSION` 올리지 마라.
 - **R5-2 push 주체.** 데몬 미러가 아니라 **동기화 스크립트만** 올린다(스냅샷은 데몬이 쓰지 않는 파일이다 · 장후 `core-monthly` 가 만들고 09:03 `apply-plan` 이 표식을 찍는다 → 장후 동기화가 둘 다 실어 나른다). `doc` = 파일 원문 객체 그대로(무손실).
 - **R5-3 세대 키.** 스냅샷의 세대 = `(monthKey, coreScoring.asOfDate)` 사전식 비교(둘 다 문자열 · 벽시계 아님). 로컬·원격 중 **세대가 큰 문서 전체**를 택한다. 같으면 로컬. 한쪽이 없으면 있는 쪽. `coreScoring.asOfDate` 가 없거나 형식이 `YYYY-MM-DD` 가 아닌 문서는 **`unsyncable`**(묶음 무변경 · 알림).
 - **R5-4 소비 표식 overlay — "같은 달에 한 번이라도 소비됐으면 소비됨" (손절 max 와 같은 안전 필드 overlay 형).** 택한 문서를 `W` 라 할 때:
@@ -250,7 +250,7 @@
 
 ### `G-AU3` (`AU-3`)
 
-ⓐ **손절 max 값 표**(원격 낮음 → 로컬 유지 · 원격 높음 → 원격 값 · null/값 → 값 · 값/null → 값 · null/null → null) · ⓑ **R3-7 표 7행 전부** + 수량 불일치 → 무변경 + 동일 티커 복수 `entryDate` → 무변경 · ⓒ R3-6 가격 가드(진 쪽 값 ≥ `lastPrice` → 무변경 · 택한 문서 자신의 값 ≥ `lastPrice` → 통과) · ⓓ `holdingDays` 동률 → 로컬 · ⓔ `pendingOrder` 한쪽 → 무변경 · ⓕ `doc` null 원격 행 → 포지션 그룹 `unsyncable` · ⓖ KIS 실패 스텁 → 전 대상 무변경(설정 그룹까지 · R0-3) · ⓗ `acquireRolloverLock(` 위치 < 포지션 `writeJSON` 위치 · 새 `.pid` 리터럴 0 · ⓘ `positionRow` 의 `doc` 은 `schemaVersion >= 20` 에서만(19 → 키 부재) · ⓙ `doc` 왕복 deep-equal(§1 #4 손실 필드 전부 포함 픽스처) · ⓚ `AU-3` 마이그레이션(번호 예정 · 상단 줄)에 `default`·`not null`·`check`·`replica identity` **0건** · ⓛ **불변식 1 성질 검사** — 무작위 로컬/원격 쌍 200개(고정 시드)에서 결과 손절 < 로컬 손절 **0건**.
+ⓐ **손절 max 값 표**(원격 낮음 → 로컬 유지 · 원격 높음 → 원격 값 · null/값 → 값 · 값/null → 값 · null/null → null) · ⓑ **R3-7 표 7행 전부** + 수량 불일치 → 무변경 + 동일 티커 복수 `entryDate` → 무변경 · ⓒ R3-6 가격 가드(진 쪽 값 ≥ `lastPrice` → 무변경 · 택한 문서 자신의 값 ≥ `lastPrice` → 통과) · ⓓ `holdingDays` 동률 → 로컬 · ⓔ `pendingOrder` 한쪽 → 무변경 · ⓕ `doc` null 원격 행 → 포지션 그룹 `unsyncable` · ⓖ KIS 실패 스텁 → 전 대상 무변경(설정 그룹까지 · R0-3) · ⓗ `acquireRolloverLock(` 위치 < 포지션 `writeJSON` 위치 · 새 `.pid` 리터럴 0 · ⓘ `positionRow` 의 `doc` 은 `schemaVersion >= 22` 에서만(21 → 키 부재) · ⓙ `doc` 왕복 deep-equal(§1 #4 손실 필드 전부 포함 픽스처) · ⓚ `AU-3` 마이그레이션(번호 예정 · 상단 줄)에 `default`·`not null`·`check`·`replica identity` **0건** · ⓛ **불변식 1 성질 검사** — 무작위 로컬/원격 쌍 200개(고정 시드)에서 결과 손절 < 로컬 손절 **0건**.
 
 ### `G-AU4` (`AU-4`)
 
@@ -272,8 +272,8 @@
 |---|---|---|---|---|
 | **`AU-1`** | 새 파일 `engine/sync/decide.mjs`(순수 · `canonicalHash`·`decide3`·투영 비교) + `scripts/sync-state.mjs`(`--check` 만) + `G-AU1` + `docs/COMMANDS.md` 1줄 | S | **무접촉** — `premarket.mjs`·`gui/`·`engine/daemon.mjs`·`engine/mirror/*` **수정 0**(`map.mjs`·`rest.mjs` 는 import 만) | ✅ **`28c5fdc`** |
 | **`AU-2`** | §3.2 전부 · `map.mjs::settingsRow` exposure · `index.mjs` `pushSettings` export + R2-7 부팅 게이트 · `sync-base.json` · `--adopt` · R2-9 첫 대면 보고 · 텔레그램 · `G-AU2` | M | **데몬 부팅·드레인 변경** | ✅ **`ab55cd5`**(사용자 판정으로 관측 전 커밋 · 첫 동기화 2026-09-25 완료) |
-| **`AU-3`** | §3.3 전부 · 마이그레이션 0021(예정) · `positionRow`/`regimeRow` · KIS 잔고 중재 · 재배치 락 · `G-AU3` | L | **데몬 드레인 변경** | `AG` 관측 종료 ✅(2026-09-29) · `BB` 커밋 뒤 · Q1 승인 ✅(2026-09-25) |
-| **`AU-5`** | §3.5 전부 · 마이그레이션 0022(예정 · `factor_snapshot`) · 소비 overlay · `G-AU5` | S~M | 무접촉(동기화 스크립트만 · 데몬·`premarket` 수정 0) | `AU-3` 뒤 · 별도 커밋 |
+| **`AU-3`** | §3.3 전부 · 마이그레이션 0022(예정) · `positionRow`/`regimeRow` · KIS 잔고 중재 · 재배치 락 · `G-AU3` | L | **데몬 드레인 변경** | `AG` 관측 종료 ✅(2026-09-29) · `BB` 커밋 뒤 · Q1 승인 ✅(2026-09-25) |
+| **`AU-5`** | §3.5 전부 · 마이그레이션 0023(예정 · `factor_snapshot`) · 소비 overlay · `G-AU5` | S~M | 무접촉(동기화 스크립트만 · 데몬·`premarket` 수정 0) | `AU-3` 뒤 · 별도 커밋 |
 | **`AU-4`** | §3.4 전부 · `G-AU4` | M | **변경(08:30 1단계 첫 스텝)** | `AU-5` 뒤 · 관측 중이 아닐 때(✅ `AG` 관측 2026-09-29 종료) |
 
 - `AU-1` 은 **런타임 경로 파일이 0개**라 `AG` 스펙 §8-3 의 기준 코드 문장을 고칠 필요가 없었다(`git-release-manager` 가 diff 파일 목록으로 확인 — `premarket.mjs`·`gui/`·`engine/daemon.mjs`·`engine/mirror/` 가 하나라도 있으면 **커밋 중단**).
