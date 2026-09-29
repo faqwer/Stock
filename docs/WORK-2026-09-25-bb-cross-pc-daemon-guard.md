@@ -303,7 +303,9 @@ GUI 의 "자동 START 성공" 알림은 프로세스 생성까지만 뜻합니�
 - ① `CLAIMED:NOT_RUNNING` — ⚠️ **`SCHEMA_PENDING` 은 관측 불가였다.** `0021` 이 **15:10 KST 에 이미 적용**돼 있었다(`schema_version.applied_at`). 그 시각에 돌던 것은 09:05 에 뜬 장중 데몬뿐이고, 장중 Market Pulse 수집(`engine/mirror/market-pulse.mjs:64`)이 `ensureSchema` 로 **작업 트리의 미커밋 마이그레이션 파일**을 읽어 적용한 것으로 보인다(원인 추정 · 부가 컬럼이라 무해). `SCHEMA_PENDING` 분기는 `G-BB1 ⓑ` 값 단언이 소유한다. 행 `host_id` = `host-id` 파일 값 ✅.
 - ② `CLAIMED:NOT_RUNNING` ✅ · ③ **exit 1** · `OTHER_HOST_LIVE` · 행 `host_id`·`last_seen_at`·`pid` 불변(무쓰기) ✅ · 임시 루트 `daemon-status.json` 미갱신 ✅ · ④ `CLAIMED:STALE` ✅ · ⑤ `CLAIMED:SELF` ✅ · ⑥ `CLAIMED:LEGACY_LIVE` + ⚠️ ✅ · ⑦ `READ_FAILED` + ⚠️ · 기동 계속 ✅ · ⑧ `UNCONFIGURED` · 알림 0 ✅ · ⑨ `HOSTID_UNREADABLE` + ⚠️ · 손상 파일 불변 ✅ · **행 `host_id=null`**(Q3 ⓑ 실물 확인 ✅).
 - 종료 후 행을 `running=false · dry_run=false · mode=paper · host_id=<이 PC>` 로 되돌렸다(드라이런 흔적이 남으면 v8 이 다음 날 침묵한다).
-- 남은 것: 텔레그램 문구 육안 확인(🚫 1 · ⚠️ 3) · ⑩ 설치본 같은 날 배포 · ⑪ 첫 거래일 09:05.
+- 텔레그램 육안 확인 ✅(사용자 · 🚫 1 · ⚠️ 3 도착 · 문구 가독성은 알림 전반 문제로 후보 `BK` 등록).
+- ⑩ ✅ 2026-09-29 16:01 설치본 빌드(`0152e8b` 기준 · NSIS 82MB) → 무인 설치(`/S` · exit 0) → **설치본 코드**(`resources/engine`)로 설치본 데이터 루트 복사본에서 `--dry-run --once` → `CLAIMED:NOT_RUNNING` · 행 `host_id` 가 개발 리포와 **같은 값**(같은 PC = 같은 호스트 · 판정 1 실측). 행은 `dry_run=false · running=false` 로 되돌렸다.
+- 남은 것: ⑪ 첫 거래일(2026-09-30) 09:05 자동 START — 로그 `CLAIMED:*` · 거부·경고 0.
 
 ---
 
