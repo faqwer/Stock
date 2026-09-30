@@ -1976,6 +1976,87 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     })
   })
 
+  // -------------------------------------------------------------------------
+  // 후보 BC — 자동 START 성공은 기동 확인(창 안 생존) 뒤에만 알린다 (G-BC1)
+  //
+  // 실경로로 잰다: roots.repo 를 가짜 리포로 돌려 `engine/daemon.mjs` 자리에 즉시 끝나는/오래 사는
+  // 스크립트를 둔다 — 진짜 데몬은 뜰 수 없다. 확인 창은 테스트 setter 로 줄인다.
+  // -------------------------------------------------------------------------
+  const bcRun = async (tag, daemonSrc, fn) => {
+    const fakeRepo = mkdtempSync(join(tmpdir(), `bc1-repo-${tag}-`))
+    mkdirSync(join(fakeRepo, 'engine'), { recursive: true })
+    writeFileSync(join(fakeRepo, 'engine', 'daemon.mjs'), daemonSrc)
+    await apRun(`bc-${tag}`, async (roots, calls) => {
+      daemonControl._setBootConfirmMsForTest(1500)
+      try {
+        await fn({ repo: fakeRepo, data: roots.data }, calls)
+      } finally {
+        daemonControl._setBootConfirmMsForTest(60_000)
+        // 자식이 로그 fd 를 쥔 채면 임시 루트 삭제가 실패하고 다음 케이스가 busy 로 접힌다 — 종료까지 기다린다.
+        if (daemonControl.daemonRunState(roots.data).kind === 'gui') await daemonControl.stopDaemonForQuit(roots)
+      }
+    })
+    rmSync(fakeRepo, { recursive: true, force: true })
+  }
+
+  await check('G-BC1 ⓐ 기동 직후 종료 → failed · 실패 알림 1건(성공 0) · 배지 NOT_STARTED', async () => {
+    await bcRun('exit', 'process.exit(3)\n', async (roots, calls) => {
+      const r = await atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      assert.equal(r, 'failed', `기동 직후 끝난 데몬을 ${r} 로 읽었다`)
+      assert.equal(calls.length, 1, `알림 ${calls.length}건`)
+      assert.match(calls[0], /기동 직후 종료/)
+      assert.match(calls[0], /종료 코드: 3/)
+      assert.doesNotMatch(calls[0], /성공/, '실패 알림에 "성공" 이 섞였다')
+      assert.doesNotMatch(calls[0], /daemon\.mjs|bc1-repo|[A-Za-z]:\\/, '알림에 경로가 실렸다')
+      const s = apPhase('2026-08-07T09:06:00+09:00')
+      assert.equal(s.phase, 'NOT_STARTED', `배지가 ${s.phase} 로 남았다 — 거짓 STARTED`)
+      assert.equal(s.notStartedReason, '기동 직후 종료')
+    })
+  })
+
+  await check('G-BC1 ⓑ 확인 창을 살아서 넘김 → started · 성공 알림 1건 · 배지 STARTED', async () => {
+    await bcRun('alive', 'setTimeout(() => {}, 30000)\n', async (roots, calls) => {
+      const r = await atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      assert.equal(r, 'started', `살아 있는 데몬을 ${r} 로 읽었다`)
+      assert.equal(calls.length, 1, `알림 ${calls.length}건`)
+      assert.match(calls[0], /자동 START 성공/)
+      assert.match(calls[0], /기동 확인: 2초 생존/)
+      assert.equal(apPhase('2026-08-07T09:06:00+09:00').phase, 'STARTED')
+    })
+  })
+
+  await check('G-BC1 ⓒ 확인 창 안에 사용자 STOP → 알림 0건 (거짓 경고 금지)', async () => {
+    await bcRun('stop', 'setTimeout(() => {}, 30000)\n', async (roots, calls) => {
+      const p = atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      await new Promise((res) => setTimeout(res, 300))
+      const q = await daemonControl.stopDaemonForQuit(roots)
+      assert.equal(q.ok, true, `전제: STOP 이 끝나야 한다 (${q.reason})`)
+      assert.equal(await p, 'started', '전제: 기동 경로를 탔어야 한다(busy·blocked 로 접히면 이 단언은 죽는다)')
+      assert.equal(calls.length, 0, `사용자 STOP 에 알림 ${calls.length}건: ${calls[0]}`)
+    })
+  })
+
+  await check('G-BC1 ⓔ 확인 창 안 exit 0(웹 원격 STOP·신호) → 알림 0건 · 부팅 거부는 exit 1 이라 ⓐ 가 잡는다', async () => {
+    await bcRun('exit0', 'process.exit(0)\n', async (roots, calls) => {
+      const r = await atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      assert.equal(r, 'started', `의도된 종료를 ${r} 로 읽었다`)
+      assert.equal(calls.length, 0, `의도된 종료에 알림 ${calls.length}건: ${calls[0]}`)
+    })
+  })
+
+  check('G-BC1 ⓓ 소스 — 성공 문구는 waitForExit 뒤 · hostGuard 거부 문구에 옛 보정 0건', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+    const start = src.indexOf('export async function tickAutoStart(')
+    assert.ok(start >= 0, 'tickAutoStart 선언을 찾지 못했다')
+    const body = src.slice(start)
+    const wait = body.indexOf('waitForExit(c, autoStartBootConfirmMs)')
+    const ok = body.indexOf('데몬 자동 START 성공')
+    assert.ok(wait >= 0 && ok >= 0, `확인 대기(${wait}) 또는 성공 문구(${ok})가 없다`)
+    assert.ok(wait < ok, '성공 문구가 기동 확인보다 앞이다 — spawn 직후 거짓 성공')
+    const hg = readFileSync(join(REPO_ROOT_PATH, 'engine', 'hostGuard.mjs'), 'utf8')
+    assert.equal(hg.includes('자동 START 성공'), false, 'hostGuard 에 옛 보정 문구가 남았다')
+  })
+
   check('G-AP1 ⓖ buildAutoStart 는 시각을 원천 상수에서 파생한다 (리터럴 0건 · 상한 선언 형태 유지)', () => {
     const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
     const start = src.indexOf('export function buildAutoStart(')
@@ -18531,12 +18612,13 @@ console.log('\n후보 BB — 다른 PC 데몬 기동 차단 (G-BB1)')
     assert.equal(hits, 0, `gui/ 에 hostGuard·host_id 가 ${hits}건`)
   })
 
-  await check('G-BB1 ⓚ 문구 — 경고 미설정 0 · 거부 🚫 + 자동 START 성공 안내 · 경고 ⚠️', async () => {
+  // BC R3 — GUI 가 기동 확인 뒤에만 성공을 알리므로 거부 문구의 "성공 알림은 spawn 까지만" 보정은 지웠다(0건).
+  await check('G-BB1 ⓚ 문구 — 경고 미설정 0 · 거부 🚫 · 자동 START 성공 보정 0건(BC) · 경고 ⚠️', async () => {
     const other = (await run()).res.refuse
     const lost = (await run({ rows: [hb({ running: false })], patchRes: [] })).res.refuse
     for (const t of [other, lost]) {
       assert.ok(t.startsWith('🚫 데몬 기동 거부'), '거부 첫 줄이 🚫 가 아니다')
-      assert.equal(t.split('자동 START 성공').length - 1, 1, '거부 문구에 자동 START 성공 안내가 1건이 아니다')
+      assert.equal(t.split('자동 START 성공').length - 1, 0, '거부 문구에 옛 자동 START 성공 보정이 남았다(BC R3)')
       assert.match(t, /원격: pid 4242 · 시작 \d\d:\d\d:\d\d · 마지막 신호 \d\d:\d\d:\d\d · PC …2222/)
       assert.match(t, /이 PC: …1111/)
     }

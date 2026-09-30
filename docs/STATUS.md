@@ -75,16 +75,14 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `BC` — **자동 START 거짓 성공 통지** 종결 (KIS·LLM +0) (2026-09-30)
+
+스펙은 [`archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md`](archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md).
+`tickAutoStart` 가 spawn 직후가 아니라 **60초 생존 확인 뒤**에만 성공을 알린다 · 창 안 exit≠0 = 실패 알림 1건 + 배지 `NOT_STARTED`(기동 직후 종료) · GUI STOP·exit 0·새 자식 감시 중은 무알림. `hostGuard` 거부 문구의 임시 보정 줄 삭제. ⏳ 실물: 다음 거래일 09:05 성공 알림에 *"기동 확인: 60초 생존"*.
+
 ### 후보 `BN` — `trades.jsonl` **깨진 줄이 데몬 기동을 막던 결함** 종결 · 선행 `BM` 기준 자산 지연 확정(`594fe34`) (KIS·LLM +0) (2026-09-30)
 
 스펙은 [`archive/WORK-2026-09-30-bn-trades-corrupt-line.md`](archive/WORK-2026-09-30-bn-trades-corrupt-line.md) · `BM` 은 [`WORK-2026-09-30-bm-base-equity-retry.md`](WORK-2026-09-30-bm-base-equity-retry.md)(자연 발생 실패일 실물 대기).
 `BM`: 기동 시 주문가능현금 조회 1회 실패가 그날 일일 손실 한도를 끄던 것을 61초→300초 지연 확정으로 회복 · 미확정 동안 신규 진입 동결 · 오늘 주문이 있으면(같은 날 재기동 포함) 확정 포기.
 `BN`: 데몬의 `trades.jsonl` 판독 3곳을 관대 판독기로 · 오늘일 수 있는 손상 = 신규 진입 동결 + M4 · 과거 증명 손상 = 경고만(M5) · 잘린 꼬리 뒤 개행 1바이트 · 같은 날 재기동 판정 승계(`state/trades-damage.json`). 둘 다 **live 선결 해제**.
 **실기동 검증** 2026-09-30 11:10~11:17 임시 루트 3회(원격·텔레그램 키 제거).
-
-### 후보 `BB` — **다른 PC 데몬 기동 차단** 종결 (`0152e8b` · 마이그레이션 0021 · KIS +0회/일 · LLM +0회/일) (2026-09-30)
-
-스펙은 [`archive/WORK-2026-09-25-bb-cross-pc-daemon-guard.md`](archive/WORK-2026-09-25-bb-cross-pc-daemon-guard.md).
-데몬 부팅 시 원격 `daemon_heartbeat` 를 판독하고 조건부 PATCH 로 claim 한다(`engine/hostGuard.mjs` · `host_id` 0021). 기동을 막는 사유는 `OTHER_HOST_LIVE`·`LOST_RACE` **둘뿐**이고 판독 실패·미설정은 기동을 계속한다(손절 감시 우선).
-**실물 확인** §9 ①~⑩(2026-09-29 · 임시 루트·설치본) · ⑪ 2026-09-30 09:05 자동 START `CLAIMED:NOT_RUNNING` · 거부 0. 같은 날 `AU-5`(`476e666` · 0023)도 커밋됐다(AU 는 진행 중 — 스펙 소유).
-

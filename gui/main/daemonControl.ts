@@ -152,6 +152,14 @@ let autoStartDeferredKey: string | null = null
  * `blocked.detail` 금지 — 상세·pid·경로는 텔레그램과 `startBlocked` 배너가 소유한다).
  */
 let autoStartOutcome: { key: string; label: string } | null = null
+/**
+ * 자동 START 기동 확인 창 (후보 BC R1). spawn 성공은 "떴다" 가 아니다 — 계좌 잠금·다른 PC 가드·
+ * 부팅 fatal 은 전부 기동 직후 스스로 끝난다. 이 창 안에 끝나면 성공이 아니라 실패로 알린다.
+ * 60초 = 부팅 경로의 네트워크 왕복(가드 GET+PATCH · KIS 판독 · 미러)이 타임아웃까지 가도 대부분 끝나는 폭.
+ */
+let autoStartBootConfirmMs = 60_000
+/** 사용자가 STOP 한 자식 — 확인 창 안의 종료를 "기동 직후 종료" 로 오경보하지 않으려는 표식(BC R1). */
+let stopRequestedChild: ChildProcess | null = null
 /** 알림 발송 훅(주입) — 테스트만 채운다. 프로덕션은 null 이고 아래가 실제 CLI 를 spawn 한다. */
 let notifyTelegramScript: ((message: string) => Promise<void>) | null = null
 
@@ -779,6 +787,7 @@ async function stopDaemon(roots: Roots) {
     return { error: 'GUI에서 기동한 데몬이 없습니다.', code: 409 }
   }
   const c = child
+  stopRequestedChild = c
 
   if (await requestStopViaQueue(roots)) {
     if (await waitForExit(c, GRACEFUL_STOP_TIMEOUT_MS)) {
@@ -963,6 +972,11 @@ export function _resetAutoStartFiredForTest(): void {
   autoStartDeferredKey = null
   autoStartOutcome = null
   lastGuiStartedDate = null
+}
+
+/** 테스트가 기동 확인 창(BC R1)을 줄인다. 프로덕션은 부르지 않는다. */
+export function _setBootConfirmMsForTest(ms: number): void {
+  autoStartBootConfirmMs = ms
 }
 
 // ---------------------------------------------------------------------------
@@ -1171,6 +1185,37 @@ export async function tickAutoStart(
   }
   autoStartOutcome = null
 
+  // ★ **기동 확인 뒤에만 성공을 알린다 (후보 BC R1).** spawn 직후 "성공" 을 보내면 계좌 잠금·
+  //   다른 PC 가드로 몇 초 만에 끝난 데몬을 성공으로 알리고 배지도 STARTED 로 남는다 — 거짓
+  //   성공이 진짜 경보(데몬이 보낸 거부 알림)의 무게를 깎는다. 슬롯은 위에서 이미 소비됐다 —
+  //   ⛔ 여기서 재시도·재기동을 만들지 마라(실패 복구는 사람의 수동 START 다).
+  //   `child !== c` = 'error' 이벤트로 정리된 자식('exit' 가 안 올 수 있다 · 새 자식은 c 가 끝나야만 생긴다).
+  const c = child
+  const endedEarly = !c || (await waitForExit(c, autoStartBootConfirmMs)) || child !== c
+  if (endedEarly) {
+    const code = c?.exitCode ?? null
+    // 기동 실패가 아닌 종료 3갈래 — 거짓 경고 금지(경보 채널이 손절 채널이다).
+    //   ① GUI STOP ② exit 0 = 의도된 종료(웹 원격 STOP · 신호) — 부팅 거부는 전부 exit 1 이다
+    //   ③ 새 자식이 이미 감시 중('error' 로 정리된 c 뒤 수동 START) — "감시가 돌지 않는다" 가 거짓이다.
+    if ((c && stopRequestedChild === c) || code === 0 || (child !== null && child !== c)) {
+      console.log(`[gui] 데몬 자동 START ${key} — 확인 창 안에 의도된 종료/새 기동 (exit ${code})`)
+      return 'started'
+    }
+    autoStartOutcome = { key, label: '기동 직후 종료' }
+    // 그 사이 새 자식(수동 START)이 없을 때만 배지를 되돌린다 — 있으면 STARTED 가 사실이다.
+    if (child === null) lastGuiStartedDate = null
+    console.log(`[gui] 데몬 자동 START ${key} — 기동 직후 종료 (exit ${code})`)
+    // ⛔ 로그 꼬리·stderr·경로를 싣지 마라 — 사유 원문은 데몬이 보낸 직전 알림과 GUI 로그가 소유한다.
+    await sendAutoStartNotification(
+      roots,
+      `[자동매매] 데몬 자동 START 실패 — 기동 직후 종료 (${key})\n` +
+        `종료 코드: ${code ?? '알 수 없음'} · 기동 ${Math.round(autoStartBootConfirmMs / 1000)}초 안에 끝났습니다\n` +
+        `사유는 데몬이 보낸 직전 알림 또는 GUI 로그를 확인하십시오.\n\n` +
+        `지금은 손절 감시가 돌지 않습니다 — 원인을 해소한 뒤 수동 START 하십시오.`,
+    )
+    return 'failed'
+  }
+
   // 성공. 모드·계획 유무를 알림에 담는다(스펙 §③-2). .env 를 다시 읽어 실제 모드를 확인한다
   // — `checkStartBlocked` 를 통과한 시점에서는 paper 뿐이지만, 미래 live 가 열리면 문구가
   // 자동으로 바뀌어야 한다(스펙 §⑦ live: 관문).
@@ -1188,7 +1233,7 @@ export async function tickAutoStart(
     roots,
     `[자동매매] 데몬 자동 START 성공 (${key})\n` +
       `모드: ${modeLine} · 드라이런: 아니오\n` +
-      `pid: ${result.pid}\n` +
+      `pid: ${result.pid} · 기동 확인: ${Math.round(autoStartBootConfirmMs / 1000)}초 생존\n` +
       `오늘 계획: ${planExists ? '있음' : '없음 (보유 감시만 · 신규 진입 없음)'}`,
   )
   return 'started'

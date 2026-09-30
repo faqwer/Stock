@@ -148,7 +148,6 @@ function refuseText(code, row, myHostId) {
     `원격: pid ${row?.pid ?? '?'} · 시작 ${kstTime(row?.started_at)} · 마지막 신호 ${kstTime(row?.last_seen_at)} · PC ${tail4(row?.host_id)}`,
     `이 PC: ${tail4(myHostId)}`,
     '이 PC 의 데몬은 뜨지 않았습니다 — 손절 감시는 다른 PC 의 데몬이 맡고 있습니다.',
-    'GUI 의 "자동 START 성공" 알림은 프로세스 생성까지만 뜻합니다.',
     '이 PC 로 옮기려면 다른 PC 의 데몬을 STOP 한 뒤 다시 START 하십시오.',
   ].join('\n')
 }
