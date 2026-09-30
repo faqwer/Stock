@@ -565,7 +565,14 @@ let shutdownRequested = false
 const SHUTDOWN_DEADLINE_SEC = 60
 
 // 당일 손익 지표 (§6.1-5)
-let baseEquityKRW = 0 // 당일 시작 자산. 기동 시 확정 후 불변 — 분모가 수축하면 과잉 트립한다
+// 당일 시작 자산. **한 번 양수로 확정되면 불변** — 분모가 수축하면 과잉 트립한다(BM R3).
+// 0 → 양수 전이는 기동 확정과 `lateBaseEquityPass` 두 곳뿐이고 양수 → 다른 값 전이는 없다.
+// 0 인 동안은 일일 손실 판정이 비활성이고 신규 진입이 동결된다(BM R5).
+let baseEquityKRW = 0
+// BM — 기동 조회가 **실패**로 끝났을 때만 채워진다. null = 재시도 대상 아님(확정됨·진짜 0·포기).
+let lateBase = null // { attempts, lastAttemptMs, error }
+// BM — 기동 시 오늘 주문 행 때문에 KIS 확정을 포기했다(M3 는 이미 나갔다 · 기동 경고 중복 방지).
+let baseEquityGaveUp = false
 let realizedPnlToday = 0 // 당일 실현손익 누계(원)
 
 // 매도 주문 실패 스트릭 (§9.6). 손절·익절·청산 **모든** 매도 경로가 같은 상한을 받는다.
@@ -713,6 +720,9 @@ async function tick() {
     canOpenNewPosition() &&
     !dailyLossTripped &&
     !entryFrozen &&
+    // BM R5 — 기준 자산 미확정이면 일일 손실 한도가 없다. 노출을 늘리지 않는다(entryFrozen 과
+    // 별개 축: 그쪽은 자동 해제 금지, 이쪽은 확정되는 순간 풀린다).
+    baseEquityKRW > 0 &&
     !shutdownRequested &&
     now - lastWatchTick >= POLL_WATCH_SEC &&
     plan?.candidates?.length
@@ -751,7 +761,7 @@ async function tick() {
       // 앞에만 두면 같은 반복이 그대로 내려가 강제 청산 중에 매수 1건을 낸다(§6.1 우선순위).
       // canOpenNewPosition()도 다시 본다 — 인터리브로 루프가 수십 초 늘어나 15:15 컷오프를
       // 넘길 수 있는데, 틱 시작의 판정을 그대로 쓰면 마감 후 진입이 나간다(§6.3).
-      if (entryFrozen || dailyLossTripped || shutdownRequested || !canOpenNewPosition()) break
+      if (entryFrozen || !(baseEquityKRW > 0) || dailyLossTripped || shutdownRequested || !canOpenNewPosition()) break
 
       const q = await fetchPriceSafe(c.ticker)
       if (!q) continue
@@ -1548,7 +1558,7 @@ function dailyPnlPct(positions) {
  * plan.cashKRW는 apply-plan이 KIS 실측 orderableCash로 덮어쓴 값이고 avgPrice는 체결가다.
  * 같은 날 재시작이면 저장값을 그대로 써서 분모가 흔들리지 않게 한다.
  */
-async function establishBaseEquity(positionsData, plan) {
+export async function establishBaseEquity(positionsData, plan) {
   const today = kstDate()
   const saved = readJSON(DAILY_RISK_FILE)
   if (saved?.date === today && Number(saved.baseEquityKRW) > 0) return Number(saved.baseEquityKRW)
@@ -1560,18 +1570,42 @@ async function establishBaseEquity(positionsData, plan) {
   let cash = plan?.cashCheck?.skipped === false ? Number(plan.cashKRW) : NaN
   let cashSource = 'plan'
   if (!Number.isFinite(cash) || cash < 0) {
+    // BM — 오늘 주문이 이미 있으면 KIS 현금은 시작 자산이 아니다(미체결 매수가 깎고 체결 매도가
+    // 실현손익을 섞는다 → 과잉 트립). 지연 확정 포기 뒤 같은 날 재기동이 이 경로로 들어온다.
+    // 판독 실패도 "주문 없음" 을 증명하지 못하므로 포기 쪽으로 접는다(신규 진입 동결 = 안전 측).
+    let reason = null
+    try {
+      if (countTodayTradeRows(readJSONL(statePath('trades.jsonl')), today, DRY_RUN) > 0) reason = '오늘 주문 발생'
+    } catch (e) {
+      reason = `거래 기록 판독 실패: ${e.message}`
+    }
+    if (reason) {
+      baseEquityGaveUp = true // lateBase 를 만들지 않는다 — 지연 재시도 없음
+      const msg = baseEquityMessage('M3', { reason })
+      log(msg)
+      notifySafe(msg)
+      return 0
+    }
     try {
       cash = (await getOrderableCash()).orderableCash
       cashSource = 'kis'
     } catch (e) {
       log(`기준 자산 확정 실패 — 주문가능현금 조회 오류: ${e.message}`)
-      return 0 // 추측으로 메우지 않는다. 판정 비활성 + 경보로 간다.
+      // 추측으로 메우지 않는다. 판정 비활성 + 신규 진입 동결 + 지연 확정(BM). 동기 재시도를
+      // 하지 않는 이유: 09:05 첫 tick 의 손절 감시를 수십 초 늦춘다. 기동 조회도 1회로 친다.
+      lateBase = { attempts: 1, lastAttemptMs: Date.now(), error: e.message }
+      return 0
     }
   }
+  return commitBaseEquity(positionsData, cash, cashSource)
+}
+
+/** 기준 자산 = 현금 + Σ(취득원가). 기동·지연 확정이 같은 식·같은 파일 형태를 쓴다(원자적 쓰기). */
+function commitBaseEquity(positionsData, cash, cashSource) {
   let base = cash
   for (const p of positionsData.positions) base += p.avgPrice * p.qty
   writeJSON(DAILY_RISK_FILE, {
-    date: today,
+    date: kstDate(),
     dryRun: DRY_RUN,
     baseEquityKRW: base,
     cashKRW: cash,
@@ -1579,6 +1613,112 @@ async function establishBaseEquity(positionsData, plan) {
     establishedAt: new Date().toISOString(),
   })
   return base
+}
+
+const LATE_BASE_FAST_MS = 61_000 // KIS 토큰 발급 1분 1회 제한(EGW00133) 위
+const LATE_BASE_SLOW_MS = 300_000
+const LATE_BASE_FAST_TRIES = 10
+
+/**
+ * BM R1 — 기준 자산 지연 확정 판정. 순수·동기. **검사 순서가 규칙이다.**
+ * ① 오늘 주문 행이 하나라도 있으면 포기: 미체결 매수는 `ord_psbl_cash` 를 깎고(분모 과소 →
+ *    과잉 트립 = 전량 강제 청산) 체결된 매도는 실현손익을 분모에 섞는다. 보정식은 미실측 전제다.
+ * ② 정규장이 끝났으면 포기(더 확정할 이유가 없다) · 08:30 전은 대기.
+ * ③ pending 이 붙은 포지션이 있으면 대기 · ④ 간격 미달이면 대기 · ⑤ 시도.
+ * 오류 분류는 하지 않는다 — 분 단위 재조회라 영구 오류여도 호출이 상한 안에 갇힌다.
+ * @returns {'TRY'|'WAIT'|'GIVE_UP'}
+ */
+export function lateBaseEquityStep({ nowMs, phase, attempts, lastAttemptMs, todayRows, anyPending }) {
+  if (todayRows > 0) return 'GIVE_UP'
+  if (phase === 'POST_AUCTION' || phase === 'CLOSED' || phase === 'HOLIDAY') return 'GIVE_UP'
+  if (phase === 'PRE_MARKET') return 'WAIT'
+  if (anyPending) return 'WAIT'
+  if (nowMs - lastAttemptMs < (attempts < LATE_BASE_FAST_TRIES ? LATE_BASE_FAST_MS : LATE_BASE_SLOW_MS)) return 'WAIT'
+  return 'TRY'
+}
+
+/**
+ * 오늘(KST)·같은 파티션의 trades.jsonl 행 수 — 이벤트 종류 무관(주문·타임아웃·체결·미확정 전부).
+ * 날짜·파티션 판정은 `restoreRealizedToday` 와 같은 식이다(ts 는 UTC ISO — slice 로 자르지 않는다).
+ * ts 가 판독 불가인 행은 날짜를 모르므로 세지 않는다(한 줄 때문에 그날 확정을 영구 포기하지 않는다).
+ */
+export function countTodayTradeRows(rows, today, dryRun) {
+  let n = 0
+  for (const r of rows) {
+    if (!!r?.dryRun !== dryRun) continue
+    const d = new Date(r?.ts)
+    if (Number.isNaN(d.getTime())) continue
+    if (kstParts(d).isoDate === today) n += 1
+  }
+  return n
+}
+
+/** BM R4 — 텔레그램·로그 문구(M1 기동 실패 · M2 지연 확정 · M3 포기). 로그와 알림이 같은 문장을 쓴다. */
+export function baseEquityMessage(kind, d) {
+  if (kind === 'M1') {
+    return `⚠️ 기준 자산 미확정 — 주문가능현금 조회 실패(${d.error}). 일일 손실 한도 비활성 · 신규 진입 동결. ${LATE_BASE_FAST_MS / 1000}초 뒤부터 재시도합니다.`
+  }
+  if (kind === 'M2') {
+    return `✅ 기준 자산 확정(지연 ${d.attempt}회차) ${Math.round(d.base).toLocaleString('ko-KR')}원 — 일일 손실 한도 ${d.pct}% 활성 · 신규 진입 동결 해제`
+  }
+  return `🚨 기준 자산 오늘 확정 불가 — ${d.reason}. 종일 일일 손실 한도 비활성 · 종일 신규 진입 동결. 종목별 손절·익절은 계속 동작합니다.`
+}
+
+/**
+ * BM R2 — 메인 루프가 `tick()` 완료 뒤 1회 부른다. ⛔ tick·maybeHoldingPass 안에 넣지 않는다
+ * (관심 루프 예산·손절 패스를 건드리지 않는다). **어떤 예외도 던지지 않는다.**
+ * 멱등: 성공·포기 모두 `lateBase = null` 로 끝나 같은 날 두 번째 전이·알림이 없다(각 ≤1건).
+ * 시도 전에 attempts·lastAttemptMs 를 먼저 올린다 — 무엇이 던지든 다음 시도는 간격 뒤다.
+ */
+export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase()) {
+  // 종료 요청 중이면 KIS 1콜로 종료를 늦추지 않는다.
+  if (!lateBase || baseEquityKRW > 0 || shutdownRequested) return
+  try {
+    const positionsData = readJSON(POSITIONS_FILE) ?? { positions: [] }
+    const todayRows = countTodayTradeRows(readJSONL(statePath('trades.jsonl')), kstDate(), DRY_RUN)
+    const step = lateBaseEquityStep({
+      nowMs,
+      phase,
+      attempts: lateBase.attempts,
+      lastAttemptMs: lateBase.lastAttemptMs,
+      todayRows,
+      anyPending: (positionsData.positions ?? []).some(hasPendingOrder),
+    })
+    if (step === 'WAIT') return
+    if (step === 'GIVE_UP') {
+      lateBase = null
+      const msg = baseEquityMessage('M3', { reason: todayRows > 0 ? '오늘 주문 발생' : '정규장 종료' })
+      log(msg)
+      notifySafe(msg)
+      return
+    }
+    lateBase.attempts += 1
+    lateBase.lastAttemptMs = nowMs
+    const attempt = lateBase.attempts
+    let cash
+    try {
+      cash = (await getOrderableCash()).orderableCash
+    } catch (e) {
+      lateBase.error = e.message
+      log(`기준 자산 지연 확정 ${attempt}회차 실패 — ${e.message}`)
+      return
+    }
+    const base = commitBaseEquity(positionsData, cash, 'kis')
+    lateBase = null
+    if (!(base > 0)) {
+      // 진짜 0(현금 0·보유 0) — 재시도 대상이 아니다. 동결은 현금 게이트와 같은 결과다.
+      log(`⚠️  기준 자산 지연 확정 ${attempt}회차 — 양수가 아니다(${base}) · 재시도 종료 · 판정 비활성 유지`)
+      return
+    }
+    baseEquityKRW = base
+    markDailyRiskIfChanged(positionsData)
+    const msg = baseEquityMessage('M2', { attempt, base, pct: maxDailyLossPct })
+    log(msg)
+    notifySafe(msg)
+  } catch (e) {
+    // 상태 파일 판독 실패 등 — tick 마다 부르므로 같은 사유는 1회만 적는다.
+    logTriggerOnce(`late-base|${e.message}`, `⚠️  기준 자산 지연 확정 판정 오류(다음 tick 재평가): ${e.message}`)
+  }
 }
 
 /**
@@ -1834,9 +1974,14 @@ async function main() {
         ` / 실현손익 누계 ${Math.round(realizedPnlToday).toLocaleString('ko-KR')}원` +
         ` (한도 ${maxDailyLossPct}%)`,
     )
-  } else {
-    log('⚠️  기준 자산 0 — 일일 손실 한도 판정 비활성 (계획·보유 없음)')
-    notifySafe('⚠️ 기준 자산 0 — 일일 손실 한도 판정이 비활성입니다 (계획·보유 없음)')
+  } else if (lateBase) {
+    // 조회 **실패**다 — 진짜 0 분기의 사유 문구는 여기서 거짓이라 쓰지 않는다(BM R4 M1).
+    const msg = baseEquityMessage('M1', { error: lateBase.error })
+    log(msg)
+    notifySafe(msg)
+  } else if (!baseEquityGaveUp) {
+    log('⚠️  기준 자산 0 — 일일 손실 한도 판정 비활성 · 신규 진입 동결 (계획·보유 없음)')
+    notifySafe('⚠️ 기준 자산 0 — 일일 손실 한도 판정이 비활성이고 신규 진입이 동결됩니다 (계획·보유 없음)')
   }
 
   while (true) {
@@ -1855,6 +2000,8 @@ async function main() {
     } catch (e) {
       log(`tick 예외: ${e instanceof Error ? e.stack : String(e)}`)
     }
+    // BM R2 — tick 완료 뒤 1회. 기동 조회가 실패한 날만 일한다(그 외 즉시 반환). 던지지 않는다.
+    await lateBaseEquityPass()
 
     if (ONCE) {
       log('--once — 1틱 후 종료')

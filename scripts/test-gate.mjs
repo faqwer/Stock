@@ -18104,4 +18104,270 @@ console.log('\n후보 BB — 다른 PC 데몬 기동 차단 (G-BB1)')
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 BM — 기준 자산 지연 확정 · 미확정 동안 신규 진입 동결 (G-BM1~6)
+// ---------------------------------------------------------------------------
+console.log('\n후보 BM — 기준 자산 지연 확정 (G-BM1~6)')
+{
+  const bm = await import('../engine/daemon.mjs')
+  const { readJSONL: bmReadJSONL } = await import('../engine/state.mjs')
+  const bmDaemon = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  // 함수 본문 = 선언부터 첫 "\n}\n"(진짜 줄바꿈)까지. 앵커를 못 찾으면 빨강(파일 전체로 번지지 않게).
+  const bmBody = (sig) => {
+    const s = bmDaemon.indexOf(sig)
+    assert.ok(s >= 0, `${sig} 를 찾지 못했다`)
+    const e = bmDaemon.indexOf('\n}\n', s)
+    assert.ok(e > s, `${sig} 본문 끝을 찾지 못했다`)
+    return bmDaemon.slice(s, e)
+  }
+  const bmStrip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+
+  check('G-BM1 판정 순서 — 주문 행 > 장 종료 > pending > 간격(61초·300초) > 시도', () => {
+    const S = bm.lateBaseEquityStep
+    const base = { nowMs: 1_000_000, phase: 'REGULAR', attempts: 1, lastAttemptMs: 0, todayRows: 0, anyPending: false }
+    // ⓐ 오늘 행이 있으면 phase·pending·간격과 무관하게 포기
+    for (const phase of ['PRE_MARKET', 'PRE_AUCTION', 'REGULAR', 'CLOSED']) {
+      assert.equal(S({ ...base, phase, todayRows: 1, anyPending: true, lastAttemptMs: base.nowMs }), 'GIVE_UP', `todayRows>0 · ${phase} 가 포기가 아니다`)
+    }
+    // ⓑ
+    for (const phase of ['POST_AUCTION', 'CLOSED', 'HOLIDAY']) assert.equal(S({ ...base, phase }), 'GIVE_UP', `${phase} 가 포기가 아니다`)
+    assert.equal(S({ ...base, phase: 'PRE_MARKET' }), 'WAIT')
+    assert.equal(S({ ...base, phase: 'PRE_AUCTION' }), 'TRY')
+    // ⓒ
+    assert.equal(S({ ...base, anyPending: true }), 'WAIT', 'pending 중에 시도한다 — 미체결 매수가 분모를 깎는다')
+    // ⓓ 첫 10회 61초
+    assert.equal(S({ ...base, nowMs: 60_999, lastAttemptMs: 0 }), 'WAIT')
+    assert.equal(S({ ...base, nowMs: 61_000, lastAttemptMs: 0 }), 'TRY')
+    assert.equal(S({ ...base, attempts: 9, nowMs: 61_000, lastAttemptMs: 0 }), 'TRY')
+    // ⓔ 10회부터 300초
+    assert.equal(S({ ...base, attempts: 10, nowMs: 299_999, lastAttemptMs: 0 }), 'WAIT')
+    assert.equal(S({ ...base, attempts: 10, nowMs: 300_000, lastAttemptMs: 0 }), 'TRY')
+  })
+
+  check('G-BM2 오늘 행 계수 — 파티션·KST 날짜(UTC 전일 15:30Z = KST 오늘 00:30) · ts 판독 불가 제외', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bm2-'))
+    try {
+      mkdirSync(join(root, 'state'))
+      const f = join(root, 'state', 'trades.jsonl')
+      const rows = [
+        { ts: '2026-09-30T00:30:00.000Z', event: 'ORDER', dryRun: false }, // KST 09-30 09:30
+        { ts: '2026-09-29T15:30:00.000Z', event: 'ORDER_TIMEOUT' }, // KST 09-30 00:30 · dryRun 부재 = 실거래
+        { ts: '2026-09-29T14:59:00.000Z', event: 'FILL_CONFIRMED', dryRun: false }, // KST 09-29 23:59 — 전일
+        { ts: '2026-09-30T01:00:00.000Z', event: 'ORDER', dryRun: true }, // 다른 파티션
+        { ts: 'bad', event: 'ORDER', dryRun: false },
+      ]
+      writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+      const got = bmReadJSONL(f)
+      assert.equal(bm.countTodayTradeRows(got, '2026-09-30', false), 2, '실거래 파티션 오늘 행이 2가 아니다')
+      assert.equal(bm.countTodayTradeRows(got, '2026-09-30', true), 1, '드라이런 파티션 오늘 행이 1이 아니다')
+      assert.equal(bm.countTodayTradeRows(got, '2026-10-01', false), 0)
+      assert.equal(bm.countTodayTradeRows([], '2026-09-30', false), 0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // 배선: 판정 입력이 이 함수 + 데몬 파티션이다.
+    assert.match(bmBody('export async function lateBaseEquityPass('), /countTodayTradeRows\(readJSONL\(statePath\('trades\.jsonl'\)\), kstDate\(\), DRY_RUN\)/)
+  })
+
+  check('G-BM3 배선 — 메인 루프 tick() 뒤 1곳 · tick·maybeHoldingPass 에 없음 · 기동 순서 · transient·process.exit 신규 0', () => {
+    const start = bmDaemon.indexOf('async function main(')
+    const end = bmDaemon.indexOf('if (process.argv[1] === fileURLToPath')
+    assert.ok(start >= 0 && end > start, 'main() 구간 앵커를 찾지 못했다')
+    const m = bmDaemon.slice(start, end)
+    const iWhile = m.indexOf('while (true) {')
+    const iTick = m.indexOf('await tick()')
+    const iPass = m.indexOf('await lateBaseEquityPass()')
+    assert.ok(iWhile >= 0 && iTick > iWhile && iPass > iTick, `메인 루프에서 tick() 뒤가 아니다 (${iWhile}/${iTick}/${iPass})`)
+    assert.ok(m.indexOf('establishBaseEquity(') >= 0 && m.indexOf('establishBaseEquity(') < m.indexOf('initMirror('), 'establishBaseEquity( 가 initMirror( 앞이 아니다')
+    const calls = (bmStrip(bmDaemon).match(/(?<!function )lateBaseEquityPass\(/g) ?? []).length
+    assert.equal(calls, 1, `lateBaseEquityPass 호출이 ${calls}곳 — 메인 루프 1곳이어야 한다`)
+    for (const sig of ['async function tick() {', 'async function maybeHoldingPass(']) {
+      assert.ok(!/lateBaseEquity/.test(bmBody(sig)), `${sig} 본문에 지연 확정이 들어갔다`)
+    }
+    assert.ok(!/transient/.test(bmDaemon), 'daemon.mjs 에 transient 가 생겼다(G-BE3)')
+    const exits = (bmStrip(bmDaemon).match(/process\.exit\(/g) ?? []).length
+    assert.equal(exits, 5, `daemon.mjs 의 process.exit( (주석 제외) 가 ${exits}건 — BM 이전 5건`)
+  })
+
+  await check('G-BM4 늦은 확정 — 기동 실패 → 61초 전 대기 · 뒤 성공 1회 · 파일 = 현금+Σ · kis · M2 1건 · 확정 뒤 재조회 0', async () => {
+    let psbl = 0
+    const srv = createServer((req, res) => {
+      const json = (code, o) => {
+        res.writeHead(code, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(o))
+      }
+      if (req.url.startsWith('/oauth2/tokenP')) return json(200, { access_token: 'bm-stub', expires_in: 86_400 })
+      if (req.url.includes('/trading/inquire-psbl-order')) {
+        psbl += 1
+        return psbl === 1 ? json(500, { rt_cd: '1', msg1: 'stub 강제 오류' }) : json(200, { rt_cd: '0', output: { ord_psbl_cash: '1000000' } })
+      }
+      json(404, {})
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    const root = mkdtempSync(join(tmpdir(), 'bm4-'))
+    try {
+      mkdirSync(join(root, 'state'))
+      const positions = { updatedAt: 'T0', positions: [{ ticker: '005930', name: 'x', qty: 10, avgPrice: 70000 }] }
+      writeFileSync(join(root, 'state', 'positions.json'), JSON.stringify(positions))
+      // ★ 텔레그램은 URL 이 고정이라 자식의 전역 fetch 를 가로채 센다 — 실제 api.telegram.org 로는 한 건도 나가지 않는다.
+      const code = [
+        'const tg = []',
+        'const realFetch = globalThis.fetch',
+        "globalThis.fetch = (u, o) => { if (String(u).startsWith('https://api.telegram.org/')) { tg.push(JSON.parse(o.body).text); return Promise.resolve(new Response('{\"ok\":true}', { status: 200 })) } return realFetch(u, o) }",
+        "const d = await import('./engine/daemon.mjs')",
+        "const { readFileSync } = await import('node:fs')",
+        "const pos = JSON.parse(readFileSync(process.env.BM_POS, 'utf8'))",
+        'const b0 = await d.establishBaseEquity(pos, null)',
+        'const t0 = Date.now()',
+        "await d.lateBaseEquityPass(t0 + 30_000, 'REGULAR')",
+        "await d.lateBaseEquityPass(t0 + 62_000, 'REGULAR')",
+        "await d.lateBaseEquityPass(t0 + 999_000, 'REGULAR')",
+        "await d.lateBaseEquityPass(t0 + 9_999_000, 'CLOSED')",
+        'await new Promise((r) => setTimeout(r, 300))',
+        "console.log('RESULT ' + JSON.stringify({ b0, tg }))",
+      ].join('\n')
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+        cwd: REPO_ROOT_PATH,
+        env: {
+          ...process.env,
+          STOCK_ROOT: root,
+          TEMP: root,
+          TMP: root,
+          TMPDIR: root,
+          BM_POS: join(root, 'state', 'positions.json'),
+          KIS_BASE_URL: `http://127.0.0.1:${srv.address().port}`, // ★ 항상 덮는다 — 빠지면 게이트가 실계좌를 친다
+          KIS_APP_KEY: 'gate-stub',
+          KIS_APP_SECRET: 'gate-stub',
+          KIS_CANO: '50000000',
+          KIS_ACNT_PRDT_CD: '01',
+          TRADING_MODE: 'paper',
+          SUPABASE_URL: '',
+          SUPABASE_SERVICE_ROLE_KEY: '',
+          TELEGRAM_BOT_TOKEN: `123456:${'a'.repeat(35)}`,
+          TELEGRAM_CHAT_ID: '12345',
+        },
+      })
+      let out = ''
+      child.stdout.on('data', (x) => (out += x))
+      child.stderr.on('data', (x) => (out += x))
+      const exit = await new Promise((r) => child.on('close', r))
+      assert.equal(exit, 0, `자식 exit ${exit}\n${out}`)
+      const line = out.split(/\r?\n/).find((l) => l.startsWith('RESULT '))
+      assert.ok(line, `결과 줄 없음\n${out}`)
+      const r = JSON.parse(line.slice(7))
+      assert.equal(r.b0, 0, '기동 조회 실패인데 0 이 아니다(추측값)')
+      assert.equal(psbl, 2, `주문가능현금 요청 ${psbl}건 — 기동 1 + 지연 성공 1 이어야 한다(대기·확정 뒤 재조회 0)`)
+      const dr = JSON.parse(readFileSync(join(root, 'state', 'daily-risk.json'), 'utf8'))
+      assert.equal(dr.baseEquityKRW, 1_000_000 + 70000 * 10)
+      assert.equal(dr.cashKRW, 1_000_000)
+      assert.equal(dr.cashSource, 'kis')
+      assert.equal(dr.dryRun, false)
+      assert.equal(r.tg.length, 1, `텔레그램 ${r.tg.length}건 — M2 1건이어야 한다(확정 뒤 M3 없음)\n${r.tg.join('\n')}`)
+      assert.ok(r.tg[0].startsWith('✅ 기준 자산 확정(지연 2회차) 1,700,000원'), r.tg[0])
+      const m2Logs = out.split(/\r?\n/).filter((l) => !l.startsWith('RESULT ') && l.includes('기준 자산 확정(지연'))
+      assert.equal(m2Logs.length, 1, '지연 확정 로그가 1줄이 아니다')
+    } finally {
+      await new Promise((r) => srv.close(r))
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BM5 문구 — 조회 실패 M1 에 "계획·보유 없음" 0 · main 의 실패 분기가 M1 을 쓴다 · M3 사유', () => {
+    const m1 = bm.baseEquityMessage('M1', { error: 'KIS 주문가능현금 조회 실패: 타임아웃 8000ms' })
+    assert.ok(!m1.includes('계획·보유 없음'), m1)
+    assert.ok(m1.startsWith('⚠️ 기준 자산 미확정 — 주문가능현금 조회 실패(KIS 주문가능현금 조회 실패: 타임아웃 8000ms)'), m1)
+    assert.ok(m1.includes('신규 진입 동결') && m1.includes('61초 뒤부터 재시도'), m1)
+    assert.ok(bm.baseEquityMessage('M3', { reason: '정규장 종료' }).startsWith('🚨 기준 자산 오늘 확정 불가 — 정규장 종료.'))
+    const m = bmDaemon.slice(bmDaemon.indexOf('async function main('))
+    const i = m.indexOf('} else if (lateBase) {')
+    assert.ok(i >= 0, 'main 에 조회 실패 분기가 없다')
+    const j = m.indexOf('} else if (!baseEquityGaveUp) {', i)
+    assert.ok(j > i, 'main 에 포기(M3 기발송) 분기 가드가 없다 — 재기동 시 거짓 사유가 겹친다')
+    const branch = m.slice(i, j)
+    assert.match(branch, /baseEquityMessage\('M1'/)
+    assert.ok(!branch.includes('계획·보유 없음'), '실패 분기에 거짓 사유가 남았다')
+    // 진짜 0 분기도 이제 동결된다 — 문구가 그것을 말한다.
+    assert.ok(m.slice(j, m.indexOf('\n  }\n', j)).split('신규 진입').length - 1 >= 2, '진짜 0 경고에 신규 진입 동결 구절이 없다')
+  })
+
+  await check('G-BM7 기동 KIS 경로 — 오늘 주문 행 1 + 계획 없음 → KIS 조회 0 · 기준 자산 0(동결) · M3 1건 · 지연 재시도 0', async () => {
+    let psbl = 0
+    const srv = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (req.url.startsWith('/oauth2/tokenP')) return res.end(JSON.stringify({ access_token: 'bm7-stub', expires_in: 86_400 }))
+      if (req.url.includes('/trading/inquire-psbl-order')) psbl += 1
+      res.end(JSON.stringify({ rt_cd: '0', output: { ord_psbl_cash: '1000000' } }))
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    const root = mkdtempSync(join(tmpdir(), 'bm7-'))
+    try {
+      mkdirSync(join(root, 'state'))
+      // 동결 중 손절 매도 체결 1행(오늘 · 실거래 파티션) — 재기동 시나리오.
+      writeFileSync(join(root, 'state', 'trades.jsonl'), JSON.stringify({ ts: new Date().toISOString(), event: 'FILL_CONFIRMED', side: 'sell', dryRun: false, realizedPnl: -50000 }) + '\n')
+      const code = [
+        'const tg = []',
+        'const realFetch = globalThis.fetch',
+        "globalThis.fetch = (u, o) => { if (String(u).startsWith('https://api.telegram.org/')) { tg.push(JSON.parse(o.body).text); return Promise.resolve(new Response('{\"ok\":true}', { status: 200 })) } return realFetch(u, o) }",
+        "const d = await import('./engine/daemon.mjs')",
+        "const b0 = await d.establishBaseEquity({ positions: [{ ticker: '005930', name: 'x', qty: 5, avgPrice: 70000 }] }, null)",
+        'const t0 = Date.now()',
+        "await d.lateBaseEquityPass(t0 + 62_000, 'REGULAR')",
+        "await d.lateBaseEquityPass(t0 + 999_000, 'REGULAR')",
+        'await new Promise((r) => setTimeout(r, 300))',
+        "console.log('RESULT ' + JSON.stringify({ b0, tg }))",
+      ].join('\n')
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+        cwd: REPO_ROOT_PATH,
+        env: {
+          ...process.env,
+          STOCK_ROOT: root,
+          TEMP: root,
+          TMP: root,
+          TMPDIR: root,
+          KIS_BASE_URL: `http://127.0.0.1:${srv.address().port}`, // ★ 항상 덮는다 — 빠지면 게이트가 실계좌를 친다
+          KIS_APP_KEY: 'gate-stub',
+          KIS_APP_SECRET: 'gate-stub',
+          KIS_CANO: '50000000',
+          KIS_ACNT_PRDT_CD: '01',
+          TRADING_MODE: 'paper',
+          SUPABASE_URL: '',
+          SUPABASE_SERVICE_ROLE_KEY: '',
+          TELEGRAM_BOT_TOKEN: `123456:${'a'.repeat(35)}`,
+          TELEGRAM_CHAT_ID: '12345',
+        },
+      })
+      let out = ''
+      child.stdout.on('data', (x) => (out += x))
+      child.stderr.on('data', (x) => (out += x))
+      const exit = await new Promise((r) => child.on('close', r))
+      assert.equal(exit, 0, `자식 exit ${exit}\n${out}`)
+      const line = out.split(/\r?\n/).find((l) => l.startsWith('RESULT '))
+      assert.ok(line, `결과 줄 없음\n${out}`)
+      const r = JSON.parse(line.slice(7))
+      assert.equal(psbl, 0, `오늘 주문이 있는데 주문가능현금을 ${psbl}회 조회했다 — 매도로 줄어든 분모로 확정된다`)
+      assert.equal(r.b0, 0, '기준 자산이 0 이 아니다 — 진입 동결이 풀린다')
+      assert.ok(!existsSync(join(root, 'state', 'daily-risk.json')), 'daily-risk 가 쓰였다')
+      assert.equal(r.tg.length, 1, `텔레그램 ${r.tg.length}건 — M3 1건이어야 한다\n${r.tg.join('\n')}`)
+      assert.ok(r.tg[0].startsWith('🚨 기준 자산 오늘 확정 불가 — 오늘 주문 발생.'), r.tg[0])
+    } finally {
+      await new Promise((r) => srv.close(r))
+      rmSync(root, { recursive: true, force: true })
+    }
+    // 소스: 검사가 KIS 조회 앞 · plan.cashKRW 경로는 그 뒤(계획 실측값은 무검사 유지)
+    const eb = bmBody('export async function establishBaseEquity(')
+    const iCnt = eb.indexOf('countTodayTradeRows(')
+    const iKis = eb.indexOf('await getOrderableCash()')
+    const iPlan = eb.indexOf('plan?.cashCheck?.skipped === false')
+    assert.ok(iPlan >= 0 && iCnt > iPlan && iKis > iCnt, `순서가 plan < 계수 < KIS 가 아니다 (${iPlan}/${iCnt}/${iKis})`)
+  })
+
+  check('G-BM6 진입 게이트 2곳에 baseEquityKRW > 0 · 매도 경로(maybeHoldingPass) 0건', () => {
+    const t = bmBody('async function tick() {')
+    const gate = t.slice(t.indexOf('canOpenNewPosition() &&'), t.indexOf('plan?.candidates?.length'))
+    assert.ok(/\n\s+baseEquityKRW > 0 &&/.test(gate), '진입 조건(tick 상단)에 baseEquityKRW > 0 이 없다')
+    assert.match(t, /if \(entryFrozen \|\| !\(baseEquityKRW > 0\) \|\| dailyLossTripped \|\| shutdownRequested \|\| !canOpenNewPosition\(\)\) break/, '루프 재검사에 baseEquityKRW > 0 이 없다')
+    assert.ok(!/baseEquityKRW/.test(bmBody('async function maybeHoldingPass(')), '매도 경로에 기준 자산 조건이 들어갔다')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
