@@ -79,6 +79,34 @@ function writeCached(key, accessToken, expiresAt) {
  */
 const DEFAULT_AUTH_TIMEOUT_MS = 8_000
 
+/**
+ * 일시 오류 종료 코드 (BH R2) — 자식 스크립트가 **일시 장애로 끝났다**는 사실을 부모
+ * (`premarket.mjs::runStage`)에 넘기는 유일한 통로다. 부모는 stderr 를 흘려보내므로(`inherit`)
+ * 종료 코드 말고는 받을 것이 없고, 메시지를 파싱해 가르면 문구가 바뀌는 날 조용히 죽는다.
+ * 75 = BSD `EX_TEMPFAIL`("다시 시도하면 될 수 있다") — 기존 `exit 1`·`exit 2`(sync-state 충돌)와 겹치지 않는다.
+ * ⛔ 판정 사본을 스크립트마다 만들지 마라 — 정의는 여기 한 벌이다(`G-BH5 ⓒ`).
+ */
+export const EXIT_TRANSIENT = 75
+
+/** 최상위 catch 의 종료 코드. 판정은 `transient === true` 엄격 비교 하나다(`BE` §4.1 규약). */
+export function exitCodeFor(e) {
+  return e?.transient === true ? EXIT_TRANSIENT : 1
+}
+
+/**
+ * 토큰 발급 1분 1회 제한(`EGW00133`) 여부 — **서버 오류 코드 필드**의 동등 비교다(사람용 문구 아님).
+ * 실물은 HTTP 403 + JSON `{"error_code":"EGW00133",…}`(2026-09-29 로그). 본문이 JSON 이 아니면 아니다.
+ * 안내 문구(hint)와 일시 판정이 이 술어 하나를 함께 쓴다 — 두 벌이면 한쪽만 바뀐다.
+ */
+function isTokenRateLimited(status, text) {
+  if (status !== 403) return false
+  try {
+    return JSON.parse(text)?.error_code === 'EGW00133'
+  } catch {
+    return false
+  }
+}
+
 export async function getToken(config = kisConfig()) {
   const key = cacheKey(config)
   const cached = readCached(key)
@@ -99,19 +127,24 @@ export async function getToken(config = kisConfig()) {
     })
   } catch (e) {
     // 앱키·시크릿이 body 에 있으므로 **원본 예외를 그대로 흘리지 않는다**(timeoutMessage).
-    throw new Error(`KIS 토큰 발급 실패: ${timeoutMessage(e, timeoutMs)}`)
+    // 무응답·네트워크 오류는 일시다(BH R1) — 다시 물으면 될 수 있다.
+    const err = new Error(`KIS 토큰 발급 실패: ${timeoutMessage(e, timeoutMs)}`)
+    err.transient = true
+    throw err
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    const hint = text.includes('EGW00133')
-      ? ' — 토큰 발급은 1분당 1회 제한입니다. 약 1분 후 재시도하세요.'
-      : ''
+    const rateLimited = isTokenRateLimited(res.status, text)
+    const hint = rateLimited ? ' — 토큰 발급은 1분당 1회 제한입니다. 약 1분 후 재시도하세요.' : ''
     // ★ **서버 본문을 그대로 싣지 않는다.** 요청 body 에 appkey·appsecret 이 들어가므로
     //   오류 응답이 그것을 되돌려줄 가능성을 배제할 수 없고(같은 이유로 notify/telegram.mjs 는
     //   client_id 가 오류 본문에 실려 오는 것을 실제로 관측했다), **이 메시지는 이제
     //   텔레그램 경보로도 나간다**(E-5 의 시세 연속 실패 알림 경로). 로그에서 stdout 을
     //   넘어 밖으로 나가는 문자열이라 검증 전에는 무해로 가정하지 않는다.
-    throw new Error(`KIS 토큰 발급 실패 (${res.status}): ${scrubSecrets(text, config).slice(0, 200)}${hint}`)
+    const err = new Error(`KIS 토큰 발급 실패 (${res.status}): ${scrubSecrets(text, config).slice(0, 200)}${hint}`)
+    // 5xx·발급 제한만 일시(BH R1). 그 밖 4xx 는 앱키·권한 문제라 다시 물어도 같다.
+    if (res.status >= 500 || rateLimited) err.transient = true
+    throw err
   }
   const j = await res.json()
   if (!j?.access_token) throw new Error(`KIS 토큰 응답이 비어 있음: ${JSON.stringify(j).slice(0, 200)}`)

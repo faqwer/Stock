@@ -11635,10 +11635,11 @@ check('G-AH6 진입 창 무변경 — maxPrice 계수·resolveEntryRef 선언이
 check('G-AH7 엔진·스크립트 무오염 — premarket.mjs 데몬 가드 유지 · 시각/포지션 판정 0건 · GUI 새 타이머 0개', () => {
   const pm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8')
   // ⓐ 0번 단계 데몬 가드는 그대로 둔다(불변식 2 · 우회 경로를 만들지 않는다).
+  // BH — 1단계 시도마다 같은 가드를 다시 잰다(재시도 창 race) → 0번 단계 1 + 시도 본문 1 = 2.
   assert.equal(
     (pm.match(/runningDaemonPid\(\)/g) ?? []).length,
-    1,
-    'premarket.mjs 의 0번 단계 데몬 가드가 사라졌다(N-3)',
+    2,
+    'premarket.mjs 의 데몬 가드(0번 단계 + 1단계 시도마다)가 2곳이 아니다(N-3 · BH)',
   )
   // ⓑ 14:00 은 **유용성**의 문제라 GUI 가 소유한다 — 스크립트는 개발자의 수동 복구 경로다.
   assert.equal((pm.match(/marketPhase\(/g) ?? []).length, 0, 'premarket.mjs 에 시각 게이트가 들어갔다(불변식 1)')
@@ -12112,7 +12113,11 @@ check('G-AG7 §2.2.1 배치·소유권 (소스) — stdout 뒤 · refresh 금지
   assert.doesNotMatch(tail, /top\s*=|out\.candidates|\.filter\(/, '워밍 결과가 후보를 거른다(§4 불변식)')
   // premarket 은 spawn 오케스트레이터다 — KIS 를 직접 부르지 않는다.
   assert.doesNotMatch(agPremarketCode, /financial-snapshot|getFundamentals/, 'premarket 이 재무를 직접 부른다')
-  assert.doesNotMatch(agPremarketCode, /kis\/(quote|auth|order)\.mjs/, 'premarket 이 KIS API 를 직접 부른다')
+  // BH R2 — 종료 코드 상수 `EXIT_TRANSIENT` **하나만** auth.mjs 에서 받는 것은 허용한다(정의 한 벌 · G-BH5 ⓒ).
+  //   그 한 줄을 정확히 지운 뒤 잰다 — 다른 이름이 import 에 끼면 줄이 안 지워져 여기서 빨개진다.
+  const agPmNoExitImport = agPremarketCode.replace("import { EXIT_TRANSIENT } from '../engine/kis/auth.mjs'", '')
+  assert.doesNotMatch(agPmNoExitImport, /kis\/(quote|auth|order)\.mjs/, 'premarket 이 KIS API 를 직접 부른다')
+  assert.doesNotMatch(agPremarketCode, /\bgetToken\b|\bkisConfig\b|\bgetPrice\b/, 'premarket 이 KIS 호출 함수를 쓴다')
   // 프로세스 경계에는 limiter 가 없다 — 단계 간격은 유지한다(§2.1-5).
   assert.match(agPremarketCode, /const STAGE_GAP_MS = Math\.max\(1500, Math\.ceil\(CALL_GAP_MS \* 1\.2\)\)/, 'STAGE_GAP_MS 가 사라졌다')
 })
@@ -19477,6 +19482,473 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
     const ex = boSrc(['engine', 'executor.mjs'])
     assert.ok(!ex.includes('PENDING_BLIND'), '1회차 가드 해제 경로(PENDING_BLIND)가 있다')
     assert.match(boBody(d, 'async function tick('), /r\.checked\?\.length/, '점검 필드 변경이 저장되지 않는다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 BH — 장전 1단계 KIS 일시 장애 재시도 (G-BH1~9)
+// ---------------------------------------------------------------------------
+console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
+{
+  const bhRead = (p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const bhStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(이스케이프하면 -1 → 파일 전체가 검사 대상이 된다). */
+  const bhFn = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `${head} 를 찾지 못했다`)
+    const b = src.indexOf('\n}\n', a)
+    assert.ok(b > a, `${head} 의 끝을 찾지 못했다`)
+    const body = src.slice(a, b)
+    assert.ok(body.length < src.length / 2, `${head} 본문 추출이 이상하다(${body.length}자 / 파일 ${src.length}자)`)
+    return body
+  }
+  /** `fail(` 호출 전문(짝 괄호까지). */
+  const bhFailCalls = (body) => {
+    const out = []
+    for (let i = body.indexOf('fail('); i >= 0; i = body.indexOf('fail(', i + 1)) {
+      if (/\w/.test(body[i - 1] ?? '')) continue // `function fail(` 등 식별자 일부 제외
+      const close = arMatchBrace(body, i + 4)
+      assert.ok(close > i, `fail( 호출의 짝을 찾지 못했다: ${body.slice(i, i + 80)}`)
+      out.push(body.slice(i, close + 1))
+    }
+    return out
+  }
+  const bhPmCode = bhStrip(bhRead(['scripts', 'premarket.mjs']))
+  const pm = PREMARKET_MOD
+
+  /**
+   * KIS 스텁 — 경로별 응답을 `routes(pathname)` 이 정한다. 반환 `'hang'` 이면 **응답하지 않는다**
+   * (TCP 만 붙고 무응답 · 09-29 관측 형태). ★ 자식은 비동기 spawn(agRun) — spawnSync 면 이 서버가 못 돈다.
+   */
+  const bhStub = async (routes) => {
+    const hits = new Map()
+    const server = createServer((req, res) => {
+      const p = new URL(req.url, 'http://127.0.0.1').pathname
+      hits.set(p, (hits.get(p) ?? 0) + 1)
+      const r = routes(p)
+      if (r === 'hang') return
+      const body = typeof r?.body === 'string' ? r.body : JSON.stringify(r?.body ?? {})
+      res.writeHead(r?.status ?? 404, { 'content-type': 'application/json' })
+      res.end(body)
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    return {
+      url: `http://127.0.0.1:${server.address().port}`,
+      hits,
+      close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r) }),
+    }
+  }
+  const TOKEN_OK = { status: 200, body: { access_token: 'gate-stub', expires_in: 86_400 } }
+  const bhRunChild = async (script, args, routes, extraEnv = {}, timeoutMs = 60_000) => {
+    const stub = await bhStub(routes)
+    const root = mkdtempSync(join(tmpdir(), 'gate-bh-'))
+    try {
+      const t0 = Date.now()
+      const r = await agRun([join(REPO_ROOT_PATH, 'scripts', script), ...args], { ...agStubEnv(root, stub.url), ...extraEnv }, timeoutMs)
+      return { ...r, ms: Date.now() - t0, hits: stub.hits }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  check('G-BH1 토큰 태깅 — reject·5xx·403+EGW00133 만 transient · 다른 403·비-JSON·토큰 부재는 아님 (fetch 스텁 · 캐시 격리)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'bh1-'))
+    const authUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'auth.mjs')).href
+    const script =
+      `const m = await import(${JSON.stringify(authUrl)})\n` +
+      'let mode\n' +
+      'globalThis.fetch = async () => {\n' +
+      "  if (mode === 'a') throw new DOMException('signal timed out', 'TimeoutError')\n" +
+      "  if (mode === 'b') return new Response('busy', { status: 503 })\n" +
+      "  if (mode === 'c') return new Response(JSON.stringify({ error_code: 'EGW00133', error_description: '접근토큰 발급 잠시 후 다시 시도하세요(1분당 1회)' }), { status: 403 })\n" +
+      "  if (mode === 'd') return new Response(JSON.stringify({ error_code: 'EGW00103', error_description: 'EGW00133 아님' }), { status: 403 })\n" +
+      "  if (mode === 'e') return new Response('EGW00133 forbidden', { status: 403 })\n" +
+      "  return new Response(JSON.stringify({ foo: 1 }), { status: 200 })\n" +
+      '}\n' +
+      'const out = {}\n' +
+      "for (const k of ['a', 'b', 'c', 'd', 'e', 'f']) {\n" +
+      '  mode = k\n' +
+      "  try { await m.getToken(); out[k] = 'resolved' } catch (e) { out[k] = { t: e.transient ?? null, msg: e.message } }\n" +
+      '}\n' +
+      'console.log(JSON.stringify(out))\n'
+    try {
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: {
+          ...process.env,
+          TEMP: tmp, TMP: tmp, TMPDIR: tmp,
+          KIS_BASE_URL: 'https://bh1-gate.invalid',
+          KIS_APP_KEY: 'BH1GATEKEY0000', KIS_APP_SECRET: 'BH1GATESECRET0000',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      assert.equal(r.status, 0, `자식 실패: ${r.stdout}${r.stderr}`)
+      const out = JSON.parse(r.stdout.trim().split('\n').pop())
+      assert.equal(out.a.t, true, `ⓐ reject 가 transient 가 아니다: ${JSON.stringify(out.a)}`)
+      assert.match(out.a.msg, /^KIS 토큰 발급 실패: 타임아웃 \d+ms$/, 'ⓐ 메시지가 바뀌었다(R1-3)')
+      assert.equal(out.b.t, true, `ⓑ 503 이 transient 가 아니다: ${JSON.stringify(out.b)}`)
+      assert.equal(out.c.t, true, `ⓒ 403+EGW00133 이 transient 가 아니다: ${JSON.stringify(out.c)}`)
+      assert.match(out.c.msg, /1분당 1회 제한/, 'ⓒ 발급 제한 안내가 사라졌다(술어 1벌)')
+      assert.notEqual(out.d.t, true, 'ⓓ 403 다른 error_code 가 transient 다 — 앱키·권한 오류를 23분 두드린다')
+      assert.doesNotMatch(out.d.msg, /1분당 1회 제한/, 'ⓓ 안내가 문구 포함 여부로 붙었다(필드 비교가 아니다)')
+      assert.notEqual(out.e.t, true, 'ⓔ 403 비-JSON 본문이 transient 다 — 문구 파싱이다')
+      assert.notEqual(out.f.t, true, 'ⓕ 200 + access_token 부재가 transient 다')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-BH2 자식 종료 코드 — 지수 503/rt_cd/무응답 → 75 · 토큰 403(비-133)·지수 4xx → 1 · 순위 503/rt_cd → 75 · 무응답은 유한 시간', async () => {
+    const IDX = '/uapi/domestic-stock/v1/quotations/inquire-index-price'
+    const VR = '/uapi/domestic-stock/v1/quotations/volume-rank'
+    const mi = (idx, tok = TOKEN_OK, env) =>
+      bhRunChild('market-indicators.mjs', [], (p) => (p === '/oauth2/tokenP' ? tok : p === IDX ? idx : { status: 404 }), env)
+    const a = await mi({ status: 503, body: 'busy' })
+    assert.equal(a.code, 75, `ⓐ 지수 503 → exit ${a.code}: ${a.out.slice(-600)}`)
+    assert.equal(a.hits.get(IDX), 1, 'ⓐ 지수 요청이 1회가 아니다 — 자식이 스스로 재시도한다')
+    const b = await mi({ status: 200, body: { rt_cd: '0' } }, { status: 403, body: { error_code: 'EGW00103' } })
+    assert.equal(b.code, 1, `ⓑ 토큰 403(비-133) → exit ${b.code}: ${b.out.slice(-600)}`)
+    const b2 = await mi({ status: 400, body: 'bad' })
+    assert.equal(b2.code, 1, `ⓑ-2 지수 400 → exit ${b2.code}: ${b2.out.slice(-600)}`)
+    assert.match(b2.out, /지수 현재가 조회 실패 \(400\)/, 'ⓑ-2 상태 코드가 메시지에 없다(R3-2 · Q1 실측 재료)')
+    const d = await mi('hang', TOKEN_OK, { KIS_QUOTE_TIMEOUT_MS: '1000' })
+    assert.equal(d.code, 75, `ⓓ 무응답 → exit ${d.code} (${d.ms}ms): ${d.out.slice(-600)}`)
+    assert.ok(d.ms < 20_000, `ⓓ 무응답에서 ${d.ms}ms 걸렸다 — 타임아웃이 1초로 걸리지 않는다`)
+    const e = await mi({ status: 200, body: { rt_cd: '1', msg1: '조회 처리 중 오류' } })
+    assert.equal(e.code, 75, `ⓔ 지수 rt_cd '1' → exit ${e.code} (Q1=A 일시): ${e.out.slice(-600)}`)
+    const f = await mi({ status: 200, body: 'not json' })
+    assert.equal(f.code, 1, `ⓔ-2 지수 200 비-JSON → exit ${f.code} (영구): ${f.out.slice(-600)}`)
+    const sc = (vr) =>
+      bhRunChild('screen-candidates.mjs', ['--regime', 'UPTREND'], (p) => (p === '/oauth2/tokenP' ? TOKEN_OK : p === VR ? vr : { status: 404 }))
+    const c = await sc({ status: 503, body: 'busy' })
+    assert.equal(c.code, 75, `ⓒ 순위 503 → exit ${c.code}: ${c.out.slice(-600)}`)
+    const c2 = await sc({ status: 200, body: { rt_cd: '1', msg1: '조회 처리 중 오류' } })
+    assert.equal(c2.code, 75, `ⓔ 순위 rt_cd '1' → exit ${c2.code}: ${c2.out.slice(-600)}`)
+    // 200 인데 JSON 아님(빈 본문 포함) = 영구 — 두 조회가 같은 분류다(BH R1 표)
+    for (const body of ['', 'not json']) {
+      const m = await mi({ status: 200, body })
+      assert.equal(m.code, 1, `ⓔ-3 지수 200 본문 ${JSON.stringify(body)} → exit ${m.code} (영구여야 한다): ${m.out.slice(-600)}`)
+      const s = await sc({ status: 200, body })
+      assert.equal(s.code, 1, `ⓔ-3 순위 200 본문 ${JSON.stringify(body)} → exit ${s.code} (영구여야 한다): ${s.out.slice(-600)}`)
+    }
+    const c3 = await sc({ status: 403, body: 'no' })
+    assert.equal(c3.code, 1, `ⓒ-2 순위 403 → exit ${c3.code}: ${c3.out.slice(-600)}`)
+  })
+
+  await check('G-BH3 retryStage1 값 — 일시→성공 2회·61초 1회 · 영구 1회 · 마감에서 멈춤(attempts) · 마감 없음 1회 · 간격 ≥ 60초', async () => {
+    const T = (m) => Object.assign(new Error(m), { transient: true, stage: '시장 지표' })
+    const run = async (seq, opts) => {
+      const st = { calls: 0, sleeps: [], starts: [], t: 0 }
+      const attempt = async (n) => {
+        st.calls += 1
+        st.starts.push(st.t)
+        assert.equal(n, st.calls, '시도 번호가 1부터 연속이 아니다')
+        const x = seq[Math.min(st.calls - 1, seq.length - 1)]
+        if (x instanceof Error) throw x
+        return x
+      }
+      const sleep = async (ms) => { st.sleeps.push(ms); st.t += ms }
+      try {
+        st.value = await pm.retryStage1(attempt, { now: () => st.t, sleep, ...opts })
+      } catch (e) {
+        st.error = e
+      }
+      return st
+    }
+    // ⓐ 일시 → 성공 (기본 간격 = 상수)
+    let s = await run([T('x'), 'ok2'], { deadlineMs: 10_000_000 })
+    assert.equal(s.value, 'ok2', 'ⓐ 두 번째 시도의 값이 아니다')
+    assert.equal(s.calls, 2)
+    assert.deepEqual(s.sleeps, [61_000], `ⓐ 대기가 61000ms 1회가 아니다: ${s.sleeps}`)
+    // ⓑ 영구 → 1회
+    s = await run([new Error('종료 코드 1'), 'never'], { deadlineMs: 10_000_000 })
+    assert.equal(s.calls, 1, 'ⓑ 영구 오류를 재시도했다')
+    assert.equal(s.sleeps.length, 0)
+    assert.equal(s.error?.attempts, 1)
+    s = await run([Object.assign(new Error('x'), { transient: 'yes' }), 'never'], { deadlineMs: 10_000_000 })
+    assert.equal(s.calls, 1, 'ⓑ-2 transient 판정이 엄격 비교가 아니다')
+    // ⓒ 계속 일시 — 마감 = 61000×3 + 500
+    const D = 61_000 * 3 + 500
+    s = await run([T('x')], { deadlineMs: D })
+    assert.equal(s.calls, 4, `ⓒ 시도 수 ${s.calls} ≠ 4`)
+    assert.equal(s.error?.attempts, 4, 'ⓒ attempts 가 부착되지 않았다')
+    assert.equal(s.error?.transient, true, 'ⓒ 최종 Error 의 transient 가 사라졌다')
+    assert.ok(s.starts.every((t) => t <= D), `ⓒ 마감 뒤에 시작한 시도가 있다: ${s.starts}`)
+    assert.ok(s.sleeps.every((ms) => ms === 61_000))
+    // ⓓ 마감 없음 → 1회
+    for (const deadlineMs of [null, undefined, NaN]) {
+      s = await run([T('x'), 'never'], { deadlineMs })
+      assert.equal(s.calls, 1, `ⓓ 마감 ${deadlineMs} 에서 재시도했다`)
+    }
+    // ⓔ 간격 상수
+    assert.ok(pm.STAGE1_RETRY_INTERVAL_MS >= 60_000, `ⓔ 간격 ${pm.STAGE1_RETRY_INTERVAL_MS} < 60000 — 토큰 1분 1회 제한`)
+    assert.equal(pm.STAGE1_RETRY_INTERVAL_MS, 61_000)
+  })
+
+  check('G-BH4 env 파싱 — 부재·빈·비수치·음수·소수 → null · stage≠1 → null · 안전 정수 > 0 만 값', () => {
+    const k = pm.STAGE1_RETRY_ENV
+    assert.equal(k, 'PREMARKET_STAGE1_RETRY_UNTIL_MS', 'R5 가 넘기는 env 이름이 바뀌었다 — GUI 계약')
+    for (const v of [undefined, '', 'abc', '-1', '1.5', '0', ' 5', '+5', '1e12', '99999999999999999999']) {
+      assert.equal(pm.stage1RetryDeadline(1, v === undefined ? {} : { [k]: v }), null, `값 ${JSON.stringify(v)} 이 재시도를 켰다`)
+    }
+    assert.equal(pm.stage1RetryDeadline(1, { [k]: '1790000000000' }), 1_790_000_000_000)
+    for (const st of [null, 2]) assert.equal(pm.stage1RetryDeadline(st, { [k]: '1790000000000' }), null, `stage ${st} 에서 재시도가 켜졌다`)
+    // 배선 — main 이 stage 를 넘긴다(전체 실행·2단계는 null 이 된다)
+    assert.match(bhPmCode, /retryUntilMs: stage1RetryDeadline\(stage\)/, 'main 이 stage 로 마감을 판독하지 않는다')
+  })
+
+  check('G-BH5 배선 — 헬퍼에 알림·동기화 0 · runSyncStep 1회·루프 밖 · 종료 코드 정의 1벌 · 메시지 기반 판정 0', () => {
+    // ⓐ
+    const loop = bhFn(bhPmCode, 'export async function retryStage1(')
+    assert.equal(arCount(loop, /notify\(|sendText|runSyncStep/g), 0, 'ⓐ 재시도 헬퍼가 알림·동기화를 부른다 — 시도마다 텔레그램')
+    assert.match(loop, /e\?\.transient !== true/, 'ⓐ 판정이 transient 엄격 비교가 아니다')
+    assert.doesNotMatch(loop, /\.message|타임아웃|timeout/i, 'ⓐ 헬퍼가 메시지로 판정한다')
+    // ⓑ
+    const calls = arCount(bhPmCode, /runSyncStep\(/g) - arCount(bhPmCode, /function runSyncStep\(/g)
+    assert.equal(calls, 1, `ⓑ runSyncStep( 호출이 ${calls}건이다`)
+    const st1 = bhFn(bhPmCode, 'async function runStage1(')
+    const syncAt = st1.indexOf('runSyncStep(')
+    const loopAt = st1.indexOf('retryStage1(')
+    assert.ok(syncAt > 0 && loopAt > syncAt, `ⓑ runSyncStep( (${syncAt}) 가 retryStage1( (${loopAt}) 앞에 없다 — 재시도마다 동기화가 돈다`)
+    // ⓒ 정의 1벌
+    const defs = []
+    const walk = (d) => {
+      for (const f of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, f.name)
+        if (f.isDirectory()) { if (f.name !== 'node_modules') walk(p) } else if (f.name.endsWith('.mjs') && f.name !== 'test-gate.mjs') { // 게이트 자신은 패턴 문자열을 품는다
+          const src = bhStrip(readFileSync(p, 'utf8'))
+          if (/\bEXIT_TRANSIENT\s*=|function exitCodeFor\b|exitCodeFor\s*=/.test(src)) defs.push(relative(REPO_ROOT_PATH, p).split(sep).join('/'))
+          assert.doesNotMatch(src, /process\.exit\(\s*75\s*\)/, `ⓒ ${p} 에 75 리터럴 종료가 있다 — exitCodeFor 사본`)
+        }
+      }
+    }
+    walk(join(REPO_ROOT_PATH, 'engine'))
+    walk(join(REPO_ROOT_PATH, 'scripts'))
+    assert.deepEqual(defs, ['engine/kis/auth.mjs'], `ⓒ EXIT_TRANSIENT/exitCodeFor 정의 위치: ${defs}`)
+    for (const f of ['market-indicators.mjs', 'screen-candidates.mjs']) {
+      assert.match(bhStrip(bhRead(['scripts', f])), /process\.exit\(exitCodeFor\(e\)\)/, `ⓒ ${f} 의 catch 가 exitCodeFor 를 쓰지 않는다`)
+    }
+    // ⓓ transient 를 다는 줄·술어에 메시지/문구 파싱 0
+    const sites = [
+      bhFn(bhStrip(bhRead(['engine', 'kis', 'auth.mjs'])), 'export async function getToken('),
+      bhFn(bhStrip(bhRead(['engine', 'kis', 'auth.mjs'])), 'function isTokenRateLimited('),
+      bhFn(bhStrip(bhRead(['scripts', 'market-indicators.mjs'])), 'async function fetchIndex('),
+      bhFn(bhStrip(bhRead(['scripts', 'screen-candidates.mjs'])), 'async function volumeRank('),
+    ]
+    for (const body of sites) {
+      for (const line of body.split('\n').filter((l) => /transient|rateLimited/.test(l))) {
+        assert.doesNotMatch(line, /\.message|\.includes\(|\.test\(|\.match\(/, `ⓓ 분류가 문구 기반이다: ${line.trim()}`)
+      }
+      // 타임아웃 문구를 정규식으로 잡아 분류하는 형태(`/타임아웃|timeout/i.test(...)`) 0건
+      assert.doesNotMatch(body, /\/[^/\n]*(타임아웃|timeout)[^/\n]*\/[a-z]*\.test\(/i, 'ⓓ 타임아웃 문구 정규식 분류가 있다')
+    }
+    assert.doesNotMatch(sites[1], /includes\(|\.test\(|\.match\(/, 'ⓓ EGW00133 판정이 필드 비교가 아니다')
+    assert.match(sites[1], /error_code === 'EGW00133'/)
+  })
+
+  check('G-BH6 GUI 파생 값 — 마감=08:53 KST · kill=09:02:40 KST · env·상한은 stage===1 분기에만 · 08:53/09:02 리터럴 0건', () => {
+    const { stage1RetryDeadlineMs, stage1RunTimeoutMs } = ahPremarket
+    assert.equal(typeof stage1RetryDeadlineMs, 'function', 'gui/dist/main/premarket.js 가 stage1RetryDeadlineMs 를 export 하지 않는다(빌드 필요: npm --prefix gui run build:main)')
+    assert.equal(typeof stage1RunTimeoutMs, 'function', 'gui/dist/main/premarket.js 가 stage1RunTimeoutMs 를 export 하지 않는다')
+
+    // ⓐ 거래일 08:30 KST → 마감 = 같은 날 08:53 KST epoch (= 09:03 − PREMARKET_TIMEOUT_MS(10분))
+    const now0830 = new Date('2026-09-18T08:30:00+09:00')
+    assert.equal(ahCal.isTradingDay(now0830), true, '픽스처 날짜(2026-09-18)가 거래일이 아니다 — 픽스처가 깨졌다')
+    const deadline = stage1RetryDeadlineMs(ahCal, now0830)
+    assert.equal(
+      deadline,
+      new Date('2026-09-18T08:53:00+09:00').getTime(),
+      `ⓐ 마감이 08:53 KST 가 아니다: ${new Date(deadline).toISOString()}`,
+    )
+
+    // ⓑ 08:30 발화 시 kill 시각 = 09:02:40 KST(09:03 폴링 20초 전) — now + timeoutMs 로 잰다
+    const runTimeout = stage1RunTimeoutMs(ahCal, now0830)
+    const killAt = now0830.getTime() + runTimeout
+    const pollAt0903 = new Date('2026-09-18T09:03:00+09:00').getTime()
+    assert.ok(killAt < pollAt0903, `ⓑ kill 시각이 09:03 폴링 전이 아니다: ${new Date(killAt).toISOString()}`)
+    assert.equal(
+      killAt,
+      new Date('2026-09-18T09:02:40+09:00').getTime(),
+      `ⓑ kill 시각이 09:02:40 KST 가 아니다: ${new Date(killAt).toISOString()}`,
+    )
+    // 1회 편성 상한(10분) 아래로는 줄지 않는다 — 마감 임박 호출도 정상 소요를 자르지 않는다.
+    const nearDeadline = new Date('2026-09-18T08:58:00+09:00')
+    assert.ok(stage1RunTimeoutMs(ahCal, nearDeadline) >= 600_000, '마감 임박 호출에서 상한이 10분 미만으로 잘렸다')
+
+    // ⓒ env·kill 상한이 `stage === 1` 조건 없이 계산되지 않는다 — 소스 단언(실제 호출은 KIS 를
+    //    태운다 · G-AH9 와 같은 이유로 runPremarket 을 직접 부르지 않는다).
+    const rpFrom = ahTs.indexOf('export async function runPremarket(')
+    assert.ok(rpFrom > 0, 'premarket.ts 에서 runPremarket 을 찾지 못했다')
+    const rpTo = ahTs.indexOf('\n}\n', rpFrom)
+    assert.ok(rpTo > rpFrom, 'runPremarket 의 끝을 찾지 못했다 — 게이트가 파일 전체를 재고 있다')
+    const rpBody = ahTs.slice(rpFrom, rpTo)
+    assert.ok(rpBody.length > 200 && rpBody.length < ahTs.length / 2, `본문 추출이 이상하다: ${rpBody.length}자`)
+    assert.equal((rpBody.match(/STAGE1_RETRY_ENV/g) ?? []).length, 1, 'runPremarket 안에 STAGE1_RETRY_ENV 참조가 1건이 아니다')
+    assert.match(
+      rpBody,
+      /const stage1Deadline = stage === 1 \? stage1RetryDeadlineMs\(cal, now\) : null/,
+      'ⓒ 재시도 마감이 stage === 1 조건 없이 계산된다 — 2단계·전체 실행에도 env 가 실릴 수 있다',
+    )
+    assert.match(
+      rpBody,
+      /const timeoutMs = stage === 1 \? stage1RunTimeoutMs\(cal, now\) : PREMARKET_TIMEOUT_MS/,
+      'ⓒ 벽시계 kill 상한이 stage === 1 조건 없이 계산된다',
+    )
+    assert.match(
+      rpBody,
+      /stage1Deadline !== null && stage1Deadline > now\.getTime\(\)\s*\n\s*\? \{ \[STAGE1_RETRY_ENV\]: String\(stage1Deadline\) \}\s*\n\s*: \{\}/,
+      'ⓒ 마감을 넘긴 경우에도 env 를 넣는다(R5-3 "마감 ≤ now 면 env 를 넣지 않는다" 위반)',
+    )
+
+    // ⓓ 시각 리터럴 신설 금지 — gui/main 전역 · scripts/premarket.mjs 에 '08:53'·'09:02' 0건
+    const mainDir = join(REPO_ROOT_PATH, 'gui', 'main')
+    const tsFiles = readdirSync(mainDir, { recursive: true }).filter((f) => String(f).endsWith('.ts'))
+    assert.ok(tsFiles.length > 0, 'gui/main 에 .ts 가 없다 — 검사가 무력화됐다')
+    for (const f of tsFiles) {
+      const src = readFileSync(join(mainDir, f), 'utf8')
+      assert.doesNotMatch(src, /08:53|09:02/, `${f} 에 시각 리터럴이 생겼다(08:53/09:02 금지) — STAGE_TIMES 파생을 깨는 사본`)
+    }
+    assert.doesNotMatch(bhPmCode, /08:53|09:02/, 'scripts/premarket.mjs 에 시각 리터럴이 생겼다(08:53/09:02 금지)')
+
+    // ⓔ env 이름 계약 — TS 사본과 premarket.mjs 원천이 같은 값이다(한쪽만 바뀌면 재시도가 **조용히 0**).
+    const tsEnv = /const STAGE1_RETRY_ENV = '([A-Z0-9_]+)'/.exec(ahTs)
+    assert.ok(tsEnv, "ⓔ gui/main/premarket.ts 에 const STAGE1_RETRY_ENV = '...' 가 없다")
+    assert.equal(tsEnv[1], pm.STAGE1_RETRY_ENV, `ⓔ env 이름이 갈렸다 — GUI '${tsEnv[1]}' ≠ premarket.mjs '${pm.STAGE1_RETRY_ENV}'`)
+  })
+
+  check('G-BH7 사유 코드 — 1단계 fail( 전부 코드 인자 · 코드 집합 == 라벨표 · 알림 줄 값 · catch 배선', () => {
+    const used = new Set()
+    const take = (call, re, where) => {
+      const m = re.exec(call)
+      assert.ok(m, `ⓐ ${where} 의 fail( 에 사유 코드가 없다: ${call}`)
+      used.add(m[1])
+    }
+    const st1Calls = bhFailCalls(bhFn(bhPmCode, 'async function runStage1('))
+    const psCalls = bhFailCalls(bhFn(bhPmCode, 'function parseStdout('))
+    const rsCalls = bhFailCalls(bhFn(bhPmCode, 'function runStage('))
+    assert.ok(st1Calls.length >= 4 && psCalls.length >= 2 && rsCalls.length >= 3, `ⓐ fail( 호출 수가 이상하다 (${st1Calls.length}/${psCalls.length}/${rsCalls.length}) — 추출이 죽었다`)
+    for (const c of [...st1Calls, ...psCalls]) take(c, /,\s*'([A-Z_]+)'\s*\)$/, '1단계')
+    for (const c of rsCalls) take(c, /,\s*code\('([A-Z_]+)'\)(?:,\s*true)?\s*\)$/, 'runStage')
+    const guard = bhFailCalls(bhFn(bhPmCode, 'async function main(')).filter((c) => c.includes('데몬이 가동 중'))
+    assert.equal(guard.length, 1, 'ⓐ 데몬 가드 fail( 를 특정하지 못했다')
+    take(guard[0], /,\s*'([A-Z_]+)'\s*\)$/, '데몬 가드')
+    // ⓑ 전수 — 쓰인 코드 == 라벨표 키 (양방향)
+    assert.deepEqual([...used].sort(), Object.keys(pm.STAGE1_REASON_LABELS).sort(), `ⓑ 코드 집합 불일치: ${[...used]}`)
+    // 75 만 transient 를 단다
+    const tr = rsCalls.filter((c) => /,\s*true\s*\)$/.test(c))
+    assert.equal(tr.length, 1, 'ⓑ transient 를 다는 fail( 이 1건이 아니다')
+    assert.match(tr[0], /code\('KIS_TRANSIENT'\)/)
+    assert.match(bhFn(bhPmCode, 'function runStage('), /r\.status === EXIT_TRANSIENT/, 'ⓑ runStage 가 EXIT_TRANSIENT 로 판정하지 않는다')
+    // ⓒ 값
+    const D = new Date(`${agToday}T08:53:00+09:00`).getTime()
+    const L = pm.STAGE1_REASON_LABELS
+    let lines = pm.stage1FailureLines({ reasonCode: 'KIS_TRANSIENT', attempts: 3, transient: true }, D)
+    assert.deepEqual(lines, [`원인: ${L.KIS_TRANSIENT}`, '시도: 3회 (61초 간격 · 마감 08:53 까지 회복되지 않음)'])
+    lines = pm.stage1FailureLines({ reasonCode: 'KIS_TRANSIENT', attempts: 1, transient: true }, D)
+    assert.equal(lines.length, 2, 'ⓒ 일시로 끝난 1회 시도에 시도 줄이 없다')
+    assert.deepEqual(pm.stage1FailureLines({ reasonCode: 'STEP_FAILED', attempts: 1 }, D), [`원인: ${L.STEP_FAILED}`], 'ⓒ 영구 1회에 시도 줄이 붙었다')
+    assert.deepEqual(pm.stage1FailureLines({ reasonCode: 'KIS_TRANSIENT', attempts: 1, transient: true }, null), [`원인: ${L.KIS_TRANSIENT}`], 'ⓒ 마감 없는 실행에 "마감까지" 줄이 붙었다')
+    assert.deepEqual(pm.stage1FailureLines({ message: 'x' }, D), [], 'ⓒ 코드 없는 실패(2단계)에 줄이 붙었다')
+    assert.deepEqual(
+      pm.stage1FailureLines({ reasonCode: 'STEP_FAILED', attempts: 2 }, D),
+      [`원인: ${L.STEP_FAILED}`],
+      'ⓒ 2회차가 영구 오류로 끝났는데 "마감까지 회복되지 않음" 시도 줄이 붙었다',
+    )
+    assert.deepEqual(pm.stage1FailureLines({ reasonCode: 'toString' }, D), [], 'ⓒ 라벨표 밖 키가 라벨을 냈다')
+    const all = Object.values(L).join('\n')
+    for (const [v] of pm.PATH_ROOTS) assert.ok(!all.includes(v), `ⓒ 라벨에 경로 루트가 있다: ${v}`)
+    assert.doesNotMatch(all, /https?:|KIS_|TELEGRAM|SUPABASE/, 'ⓒ 라벨에 URL·env 가 있다')
+    // catch 배선 — 원인/시도 줄이 사유 줄 앞 · 결과 줄 선택 필드
+    const from = bhPmCode.indexOf('\n  } catch (e) {\n    const failedStage')
+    const to = bhPmCode.indexOf('\n  }\n', from + 1)
+    assert.ok(from > 0 && to > from, 'main catch 블록을 찾지 못했다')
+    const blk = bhPmCode.slice(from, to)
+    const linesAt = blk.indexOf('...stage1FailureLines(e, ctx.retryUntilMs)')
+    assert.ok(linesAt > 0 && linesAt < blk.indexOf('`사유: '), 'ⓒ 원인/시도 줄이 사유 줄 앞에 없다')
+    assert.match(blk, /reasonCode: e\.reasonCode/, 'ⓒ PREMARKET_RESULT 에 reasonCode 가 없다')
+    assert.match(blk, /attempts: e\.attempts/, 'ⓒ PREMARKET_RESULT 에 attempts 가 없다')
+  })
+
+  await check('G-BH7 ⓓ e2e — 1단계 지수 503 · 마감 임박 → 재시도 0 · exit 1 · 알림 1건(원인·시도 줄) · 결과 reasonCode/attempts (스텁 · 실발송 0)', async () => {
+    const IDX = '/uapi/domestic-stock/v1/quotations/inquire-index-price'
+    const stub = await bhStub((p) => (p === '/oauth2/tokenP' ? TOKEN_OK : p === IDX ? { status: 503, body: 'busy' } : { status: 404 }))
+    const root = mkdtempSync(join(tmpdir(), 'gate-bh-e2e-'))
+    const work = mkdtempSync(join(tmpdir(), 'gate-bh-tg-'))
+    try {
+      const sink = join(work, 'sent.jsonl')
+      const preload = join(work, 'fetch-stub.mjs')
+      // 부모(premarket)의 fetch 는 텔레그램뿐이다 — 가로채 본문만 남긴다(자식은 preload 를 받지 않는다).
+      writeFileSync(
+        preload,
+        "import { appendFileSync } from 'node:fs'\n" +
+          'globalThis.fetch = async (u, init) => {\n' +
+          '  appendFileSync(process.env.BH_TG_SINK, JSON.stringify(JSON.parse(init.body).text) + "\\n")\n' +
+          "  return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } })\n" +
+          '}\n',
+      )
+      // 마감 = 지금 + 30초 → 첫 실패 시점에 now + 61초 > 마감 → 재시도 없이 최종 실패(실시간 61초 대기 회피).
+      const deadline = Date.now() + 30_000
+      const env = {
+        ...agStubEnv(root, stub.url),
+        ...CONFIGURED_ENV,
+        SUPABASE_URL: '',
+        SUPABASE_SERVICE_ROLE_KEY: '',
+        BH_TG_SINK: sink,
+        PREMARKET_STAGE1_RETRY_UNTIL_MS: String(deadline),
+      }
+      const r = await agRun(['--import', pathToFileURL(preload).href, AG_PREMARKET, '--stage', '1'], env, 120_000)
+      assert.equal(r.code, 1, `exit 1 이 아니다 (실측 ${r.code}): ${r.out.slice(-1500)}`)
+      assert.equal(stub.hits.get(IDX), 1, `지수 요청이 ${stub.hits.get(IDX)}회다 — 마감 임박에서 재시도했다`)
+      const res = avResultOf(r.out)
+      assert.ok(res, `PREMARKET_RESULT 가 없다: ${r.out.slice(-800)}`)
+      assert.equal(res.reasonCode, 'KIS_TRANSIENT', `reasonCode: ${JSON.stringify(res)}`)
+      assert.equal(res.attempts, 1)
+      assert.equal(res.stage, '시장 지표')
+      assert.match(res.reason, /KIS 일시 장애 \(종료 코드 75\)/)
+      const sent = existsSync(sink) ? readFileSync(sink, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
+      const fails = sent.filter((b) => b.includes('장전 브리핑 실패'))
+      assert.equal(fails.length, 1, `실패 알림이 ${fails.length}건이다`)
+      const body = fails[0].split('\n')
+      const iCause = body.findIndex((l) => l === `원인: ${pm.STAGE1_REASON_LABELS.KIS_TRANSIENT}`)
+      const iTry = body.findIndex((l) => l.startsWith('시도: 1회 (61초 간격 · 마감 '))
+      const iWhy = body.findIndex((l) => l.startsWith('사유: '))
+      assert.ok(iCause > 0 && iTry > iCause && iWhy > iTry, `원인→시도→사유 순서가 아니다:\n${fails[0]}`)
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+      rmSync(work, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BH10 race — 1단계 시도 본문 첫머리에서 데몬 가드를 다시 잰다 · DAEMON_RUNNING(영구) · 판독 소유자 재사용', () => {
+    const st1 = bhFn(bhPmCode, 'async function runStage1(')
+    const body = st1.slice(st1.indexOf('async (attempt) =>'))
+    assert.ok(st1.indexOf('async (attempt) =>') > 0, '시도 본문 클로저를 찾지 못했다')
+    const g = body.indexOf('runningDaemonPid()')
+    const ind = body.indexOf("'market-indicators.mjs'")
+    assert.ok(g > 0 && ind > g, `시도 본문에서 데몬 재확인(${g})이 market-indicators(${ind}) 앞에 없다 — 재시도 창에 뜬 데몬과 겹친다`)
+    const calls = bhFailCalls(body.slice(g, ind)).filter((c) => c.includes('데몬이 가동 중'))
+    assert.equal(calls.length, 1, '재확인 뒤 데몬 fail( 이 1건이 아니다')
+    assert.match(calls[0], /,\s*'DAEMON_RUNNING'\s*\)$/, '재확인 실패가 DAEMON_RUNNING 영구가 아니다(transient 금지)')
+    assert.match(bhPmCode, /import \{[^}]*\brunningDaemonPid\b[^}]*\} from '\.\.\/engine\/daemonPid\.mjs'/, '판독 소유자(daemonPid.mjs)를 쓰지 않는다')
+    assert.doesNotMatch(bhPmCode, /daemon\.pid/, 'pid 파일 판독 사본이 생겼다')
+  })
+
+  check('G-BH8 데몬 무변경 — daemon.mjs 에 transient·EXIT_TRANSIENT·retryStage1·exitCodeFor 0건', () => {
+    const d = bhRead(['engine', 'daemon.mjs'])
+    assert.equal(arCount(d, /transient|EXIT_TRANSIENT|retryStage1|exitCodeFor/g), 0, 'daemon.mjs 에 BH 축이 번졌다')
+  })
+
+  check('G-BH9 타임아웃 존재 — 1단계 경로 3파일의 모든 fetch( 에 AbortSignal.timeout', () => {
+    for (const f of ['market-indicators.mjs', 'screen-candidates.mjs', 'financial-snapshot.mjs']) {
+      const src = bhStrip(bhRead(['scripts', f]))
+      const idx = [...src.matchAll(/\bfetch\(/g)].map((m) => m.index)
+      assert.ok(idx.length >= 1, `${f} 에서 fetch( 를 찾지 못했다 — 게이트가 죽었다`)
+      for (const i of idx) {
+        assert.ok(src.slice(i, i + 200).includes('AbortSignal.timeout'), `${f} 의 fetch( 에 타임아웃이 없다: ${src.slice(i, i + 120)}`)
+      }
+    }
   })
 }
 

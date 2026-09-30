@@ -74,7 +74,8 @@ function statusOf(o) {
  * 데몬은 다음 tick 이 재시도다. 그 판정 재료로 **일시 오류(fetch reject · 5xx)에만**
  * Error 에 `transient = true` 를 단다 — 메시지 파싱으로 가르면 문구가 바뀔 때 조용히 죽는다.
  */
-const DEFAULT_QUOTE_TIMEOUT_MS = 5_000
+// 1단계 조회(지수·거래량 순위 · BH R3)도 이 값을 받는다 — 사본을 두지 않으려고 export 한다.
+export const DEFAULT_QUOTE_TIMEOUT_MS = 5_000
 
 /** 현재가 조회. { price, previousClose, open, high, low, volume, changePct, status } */
 export async function getPrice(ticker, config = kisConfig()) {

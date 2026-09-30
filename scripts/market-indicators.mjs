@@ -17,8 +17,10 @@
  */
 
 import { kstParts } from '../engine/calendar.mjs'
-import { getToken, kisConfig, commonHeaders } from '../engine/kis/auth.mjs'
+import { getToken, kisConfig, commonHeaders, exitCodeFor } from '../engine/kis/auth.mjs'
 import { acquire } from '../engine/kis/limiter.mjs'
+import { DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
+import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 
 const INDICES = [
   { key: 'KOSPI', code: '0001' },
@@ -38,14 +40,43 @@ function yyyymmdd(d) {
   return `${y}${m}${day}`
 }
 
+/**
+ * 지수 조회 1건 (BH R1·R3).
+ *
+ * ★ **타임아웃이 선결이다.** 없던 시절 서버가 TCP 만 붙고 무응답이면(09-29 관측 형태) 이 자식이
+ *   무한 대기했고 부모 `spawnSync` 도 따라 매달렸다 — 재시도 루프가 제어권을 되찾을 수 없다.
+ *   값은 `getPrice` 와 같은 env·기본값이다(새 env 금지).
+ * ★ **일시/영구는 발생 지점에서 속성으로 가른다**(⛔ 메시지 파싱): fetch reject(본문 수신 중 타임아웃 포함)·
+ *   5xx·`rt_cd !== '0'`(파라미터 고정 조회라 종목 데이터 조건이 없다 · Q1=A)은 `transient`,
+ *   4xx·200 인데 JSON 이 아님은 영구다.
+ */
+async function fetchIndex(url, kis, token, trId, label) {
+  const timeoutMs = httpTimeoutMs('KIS_QUOTE_TIMEOUT_MS', DEFAULT_QUOTE_TIMEOUT_MS)
+  let res
+  let text
+  try {
+    res = await fetch(url, { headers: commonHeaders(kis, token, trId), signal: AbortSignal.timeout(timeoutMs) })
+    text = await res.text()
+  } catch (e) {
+    throw Object.assign(new Error(`${label} 실패: ${timeoutMessage(e, timeoutMs)}`), { transient: true })
+  }
+  if (!res.ok) {
+    // 상태 코드를 싣는다 — 다음 장애에서 5xx 인지 200+rt_cd 인지의 실측 재료다(Q1).
+    const err = new Error(`${label} 실패 (${res.status}): ${text.slice(0, 200)}`)
+    if (res.status >= 500) err.transient = true
+    throw err
+  }
+  const j = JSON.parse(text) // 200 인데 JSON 이 아니면 SyntaxError — 영구(분류 불가를 일시로 접지 않는다)
+  if (j?.rt_cd !== '0') throw Object.assign(new Error(`${label} 실패: ${j?.msg1}`), { transient: true })
+  return j
+}
+
 async function getIndexPrice(code, kis, token) {
   await acquire()
   const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/quotations/inquire-index-price`)
   url.searchParams.set('FID_COND_MRKT_DIV_CODE', 'U')
   url.searchParams.set('FID_INPUT_ISCD', code)
-  const res = await fetch(url, { headers: commonHeaders(kis, token, 'FHPUP02100000') })
-  const j = await res.json()
-  if (j.rt_cd !== '0') throw new Error(`지수 현재가 조회 실패: ${j.msg1}`)
+  const j = await fetchIndex(url, kis, token, 'FHPUP02100000', '지수 현재가 조회')
   const o = j.output ?? {}
   return {
     current: num(o.bstp_nmix_prpr),
@@ -77,9 +108,7 @@ async function getIndexCandles(code, kis, token) {
   url.searchParams.set('FID_INPUT_DATE_1', yyyymmdd(today))
   url.searchParams.set('FID_INPUT_DATE_2', yyyymmdd(today))
   url.searchParams.set('FID_PERIOD_DIV_CODE', 'D')
-  const res = await fetch(url, { headers: commonHeaders(kis, token, 'FHPUP02120000') })
-  const j = await res.json()
-  if (j.rt_cd !== '0') throw new Error(`지수 일봉 조회 실패: ${j.msg1}`)
+  const j = await fetchIndex(url, kis, token, 'FHPUP02120000', '지수 일봉 조회')
   return (j.output2 ?? []).map((r) => ({
     date: r.stck_bsop_date,
     close: num(r.bstp_nmix_prpr),
@@ -177,5 +206,6 @@ async function main() {
 
 main().catch((e) => {
   process.stderr.write(`[market-indicators] ${e.message}\n`)
-  process.exit(1)
+  // 일시 장애면 75 — 부모(premarket)가 재시도 여부를 이 코드 하나로 안다(BH R2).
+  process.exit(exitCodeFor(e))
 })

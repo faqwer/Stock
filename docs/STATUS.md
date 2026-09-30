@@ -75,14 +75,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `BH` — **장전 1단계 KIS 일시 장애 재시도** (KIS 장애일 한정 최악 +154건/일 · 사용자 승인 · LLM +0) (2026-09-30)
+
+스펙은 [`WORK-2026-09-30-bh-stage1-transient-retry.md`](WORK-2026-09-30-bh-stage1-transient-retry.md)(장애일 실물 대기).
+자동 08:30 1단계만 일시 오류(발생 지점 `transient` 표식 · 자식 종료 코드 75)일 때 61초 간격으로 마감(`STAGE_TIMES[1]−PREMARKET_TIMEOUT_MS`)까지 재시도 · 자동 1단계 kill 은 `STAGE_TIMES[1]−TRIGGER_POLL_MS` · 시도 중 알림 0 · 최종 실패 알림에 `원인:`·`시도:` · 1단계 경로 타임아웃 없던 fetch 5곳 해소 · 시도마다 데몬 재확인.
+
 ### 후보 `BC` — **자동 START 거짓 성공 통지** 종결 (KIS·LLM +0) (2026-09-30)
 
 스펙은 [`archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md`](archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md).
 `tickAutoStart` 가 spawn 직후가 아니라 **60초 생존 확인 뒤**에만 성공을 알린다 · 창 안 exit≠0 = 실패 알림 1건 + 배지 `NOT_STARTED`(기동 직후 종료) · GUI STOP·exit 0·새 자식 감시 중은 무알림. `hostGuard` 거부 문구의 임시 보정 줄 삭제. ⏳ 실물: 다음 거래일 09:05 성공 알림에 *"기동 확인: 60초 생존"*.
-
-### 후보 `BN` — `trades.jsonl` **깨진 줄이 데몬 기동을 막던 결함** 종결 · 선행 `BM` 기준 자산 지연 확정(`594fe34`) (KIS·LLM +0) (2026-09-30)
-
-스펙은 [`archive/WORK-2026-09-30-bn-trades-corrupt-line.md`](archive/WORK-2026-09-30-bn-trades-corrupt-line.md) · `BM` 은 [`WORK-2026-09-30-bm-base-equity-retry.md`](WORK-2026-09-30-bm-base-equity-retry.md)(자연 발생 실패일 실물 대기).
-`BM`: 기동 시 주문가능현금 조회 1회 실패가 그날 일일 손실 한도를 끄던 것을 61초→300초 지연 확정으로 회복 · 미확정 동안 신규 진입 동결 · 오늘 주문이 있으면(같은 날 재기동 포함) 확정 포기.
-`BN`: 데몬의 `trades.jsonl` 판독 3곳을 관대 판독기로 · 오늘일 수 있는 손상 = 신규 진입 동결 + M4 · 과거 증명 손상 = 경고만(M5) · 잘린 꼬리 뒤 개행 1바이트 · 같은 날 재기동 판정 승계(`state/trades-damage.json`). 둘 다 **live 선결 해제**.
-**실기동 검증** 2026-09-30 11:10~11:17 임시 루트 3회(원격·텔레그램 키 제거).

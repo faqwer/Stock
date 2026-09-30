@@ -28,9 +28,10 @@
  *    `filterByRegime`·`scoreForRegime` 는 그대로 산다(정합성 · §11.S2 마지막 문단).
  */
 
-import { getToken, kisConfig, commonHeaders } from '../engine/kis/auth.mjs'
+import { getToken, kisConfig, commonHeaders, exitCodeFor } from '../engine/kis/auth.mjs'
+import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { acquire } from '../engine/kis/limiter.mjs'
-import { getCandles } from '../engine/kis/quote.mjs'
+import { getCandles, DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { cacheDailyCandles, fetchSeries, PERIOD_PLAN, todayKstDate } from './fetch-candles.mjs'
@@ -108,16 +109,32 @@ async function volumeRank(marketKey, kis, token) {
     FID_INPUT_DATE_1: '',
   }
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
-  const res = await fetch(url, { headers: commonHeaders(kis, token, 'FHPST01710000') })
-  const text = await res.text()
-  let j = {}
+  // BH R3 — 타임아웃이 없으면 무응답 서버 하나가 이 자식과 부모 spawnSync 를 무한 대기시킨다.
+  //   값은 getPrice 와 같은 env·기본값. 본문 수신까지 같은 신호 안에 둔다(헤더만 오고 멎는 경우).
+  const timeoutMs = httpTimeoutMs('KIS_QUOTE_TIMEOUT_MS', DEFAULT_QUOTE_TIMEOUT_MS)
+  let res
+  let text
   try {
-    j = text ? JSON.parse(text) : {}
+    res = await fetch(url, { headers: commonHeaders(kis, token, 'FHPST01710000'), signal: AbortSignal.timeout(timeoutMs) })
+    text = await res.text()
+  } catch (e) {
+    // 무응답·네트워크 오류는 일시(BH R1) — 부모가 exit 75 로 받아 1단계를 다시 돌린다.
+    throw Object.assign(new Error(`거래량 순위 조회 실패 [${marketKey}]: ${timeoutMessage(e, timeoutMs)}`), { transient: true })
+  }
+  let j = {}
+  let parsed = false
+  try {
+    // 빈 본문도 "JSON 아님" 이다(영구) — market-indicators::fetchIndex 와 같은 분류(BH R1).
+    j = JSON.parse(text)
+    parsed = true
   } catch {
     /* non-JSON */
   }
   if (!res.ok || j?.rt_cd !== '0') {
-    throw new Error(`거래량 순위 조회 실패 [${marketKey}] (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    const err = new Error(`거래량 순위 조회 실패 [${marketKey}] (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    // 5xx · 200+rt_cd≠'0'(파라미터 고정 조회 · Q1=A)만 일시. 4xx·200 비-JSON 은 영구(분류 불가를 일시로 접지 않는다).
+    if (res.status >= 500 || (res.ok && parsed && j?.rt_cd !== '0')) err.transient = true
+    throw err
   }
   return (j.output ?? [])
     // 6자리 숫자가 아닌 코드는 보통주가 아니다(신주인수권·ETN 등 — `0039P0`·`Q530107` 실측).
@@ -514,6 +531,7 @@ import { pathToFileURL } from 'node:url'
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((e) => {
     process.stderr.write(`[screen-candidates] ${e.message}\n`)
-    process.exit(1)
+    // 일시 장애면 75(BH R2). 락 획득 실패는 위에서 따로 exit 1 이다(영구).
+    process.exit(exitCodeFor(e))
   })
 }

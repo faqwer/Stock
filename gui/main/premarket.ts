@@ -362,6 +362,50 @@ export function startBlocksStage2(cal: CalendarApi, now: Date, todayPlanExists: 
 }
 
 /**
+ * 자동 08:30 1단계에만 GUI 가 넣는 재시도 마감 env 이름 (`BH` R5).
+ *
+ * 계약의 소유자는 `scripts/premarket.mjs::STAGE1_RETRY_ENV` 하나다 — 여기 있는 것은 계층 경계를
+ * 넘는 문자열 사본이다(`RESULT_MARKER`가 반대 방향으로 이미 두는 전례 · TS 는 그 `.mjs` 를
+ * import 하지 않는다). ⛔ 수동 버튼(`stage: null`)·CLI 경로에는 이 env 를 넣지 않는다(§10 Q2).
+ */
+const STAGE1_RETRY_ENV = 'PREMARKET_STAGE1_RETRY_UNTIL_MS'
+
+/**
+ * KST 벽시계 `HH:MM`(오늘 · `cal.kstParts(now).isoDate` 기준)의 epoch ms.
+ *
+ * KST 는 UTC+9 고정(서머타임 없음)이라 `Date.UTC(...)`로 그 숫자를 UTC 로 지은 뒤 9시간을 뺀다 —
+ * `board.ts::kstMidnightAsUtcIso` 와 같은 공식을 자정 한 시각이 아니라 임의 `HH:MM` 으로
+ * 일반화한 것뿐이다(새 판정을 만드는 게 아니라 같은 산수를 다시 쓴다).
+ */
+function kstHhmmEpochMs(cal: CalendarApi, now: Date, hhmm: string): number {
+  const { isoDate } = cal.kstParts(now)
+  const [y, mo, d] = isoDate.split('-').map(Number)
+  const [hh, mm] = hhmm.split(':').map(Number)
+  return Date.UTC(y, mo - 1, d, hh, mm, 0) - 9 * 3600 * 1000
+}
+
+/**
+ * 1단계 재시도 마감 (`BH` R5-1) — 오늘(KST) 2단계 시각(`STAGE_TIMES[1]`)의 epoch ms 에서
+ * 1회 편성 상한(`PREMARKET_TIMEOUT_MS`)을 뺀 값. 마지막 시도가 편성 상한을 다 써도 2단계
+ * 전에 끝난다는 뜻이다. ⛔ 시각 문자열 리터럴을 새로 적지 마라 — 전부 `STAGE_TIMES`·
+ * `PREMARKET_TIMEOUT_MS` 에서 파생한다(값은 게이트 `G-BH6` ⓐ가 잰다).
+ */
+export function stage1RetryDeadlineMs(cal: CalendarApi, now: Date): number {
+  return kstHhmmEpochMs(cal, now, STAGE_TIMES[1]) - PREMARKET_TIMEOUT_MS
+}
+
+/**
+ * 자동 1단계 프로세스의 벽시계 kill 상한 (`BH` R5-2) — 2단계 발화 폴링(`TRIGGER_POLL_MS`) **전에**
+ * 반드시 끝나게 한다(08:30 발화 시 2단계 시각까지 약 32분 40초 여유 중 폴링 간격만큼 먼저 kill).
+ * 겹치면 2단계 슬롯이 `running` 이 참인 채로 `busy` 로 **알림 없이** 소비된다(`AG` 불변식 — 이
+ * 함수가 지키는 것이 그것이다). 1회 편성 상한 아래로는 내려가지 않는다(`Math.max` — 정상
+ * 소요를 자르지 않는다). ⛔ 시각 문자열 리터럴 금지(값은 게이트 `G-BH6` ⓑ가 잰다).
+ */
+export function stage1RunTimeoutMs(cal: CalendarApi, now: Date): number {
+  return Math.max(PREMARKET_TIMEOUT_MS, kstHhmmEpochMs(cal, now, STAGE_TIMES[1]) - now.getTime() - TRIGGER_POLL_MS)
+}
+
+/**
  * 오늘자 국면 — `asOfDate` 가 오늘이 **아니면 `null`** 이다.
  *
  * 렌더러의 확인 대화 C-3(*"지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다"*)만 쓴다.
@@ -464,6 +508,18 @@ export async function runPremarket(
   }
   running = true
   try {
+    const now = new Date()
+    // BH R5-3 — **자동 1단계일 때만** 재시도 마감 env 와 벽시계 kill 상한을 바꾼다.
+    // 마감이 이미 지났으면(예: 앱을 늦게 띄워 재시도 마감 시각을 넘긴 뒤에야 트리거가 도는 경우)
+    // env 를 넣지 않는다 — `premarket.mjs::stage1RetryDeadline` 도 부재를 "재시도 0"으로 읽으므로
+    // 계약이 같다(마감을 넘긴 재시도를 약속하지 않는다). `stage === null`·`2` 는 기존과 동일
+    // (`PREMARKET_TIMEOUT_MS` · env 없음).
+    const stage1Deadline = stage === 1 ? stage1RetryDeadlineMs(cal, now) : null
+    const timeoutMs = stage === 1 ? stage1RunTimeoutMs(cal, now) : PREMARKET_TIMEOUT_MS
+    const retryEnv: Record<string, string> =
+      stage1Deadline !== null && stage1Deadline > now.getTime()
+        ? { [STAGE1_RETRY_ENV]: String(stage1Deadline) }
+        : {}
     const r = await run(
       process.execPath,
       [
@@ -472,7 +528,7 @@ export async function runPremarket(
         ...(stage === null ? [] : ['--stage', String(stage)]),
       ],
       roots.repo,
-      PREMARKET_TIMEOUT_MS,
+      timeoutMs,
       // process.execPath는 electron.exe다. ELECTRON_RUN_AS_NODE가 없으면 자식이 두 번째
       // 앱으로 뜬다. STOCK_ROOT를 빠뜨리면 계획이 다른 폴더의 state/에 쓰여 데몬이 못 읽는다.
       // 모드·주소는 데몬 spawn과 같은 값으로 못 박는다 — 이 파이프라인은 KIS 시세를 부르고
@@ -482,6 +538,7 @@ export async function runPremarket(
         STOCK_ROOT: roots.data,
         TRADING_MODE: 'paper',
         KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+        ...retryEnv,
       },
       // 실패 원인을 GUI 재시작 뒤에도 복원할 수 있게 전문을 로컬 파일에 남긴다(후보 AQ).
       { dataRoot: roots.data, name: 'premarket' },

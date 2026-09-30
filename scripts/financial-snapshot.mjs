@@ -70,6 +70,13 @@ function num(v) {
   return Number.isFinite(n) ? n : null
 }
 
+/**
+ * 재무 조회 타임아웃 (BH R3) — 느린 조회 축(`quote.mjs::CANDLE_TIMEOUT_MS`·`fetch-market-pulse` 와 같은 값).
+ * 없으면 무응답 서버 하나가 1단계 재무 워밍·2단계 build-plan 을 무한 대기시킨다. 실패 처리
+ * (→ `incomplete`/`{}`)는 호출부가 이미 소유한다 — 여기서 태깅하지 않는다(워밍은 실패를 삼킨다).
+ */
+const FIN_TIMEOUT_MS = 15_000
+
 async function fetchKis(path, trId, ticker, kis, token, extra = {}) {
   await acquire()
   const url = new URL(`${kis.baseUrl}${path}`)
@@ -77,7 +84,7 @@ async function fetchKis(path, trId, ticker, kis, token, extra = {}) {
   url.searchParams.set('fid_cond_mrkt_div_code', 'J')
   url.searchParams.set('fid_input_iscd', ticker)
   for (const [k, v] of Object.entries(extra)) url.searchParams.set(k, v)
-  const res = await fetch(url, { headers: commonHeaders(kis, token, trId) })
+  const res = await fetch(url, { headers: commonHeaders(kis, token, trId), signal: AbortSignal.timeout(FIN_TIMEOUT_MS) })
   const text = await res.text()
   let j = {}
   try {
@@ -96,7 +103,7 @@ async function fetchQuoteValuation(ticker, kis, token) {
   const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/quotations/inquire-price`)
   url.searchParams.set('fid_cond_mrkt_div_code', 'J')
   url.searchParams.set('fid_input_iscd', ticker)
-  const res = await fetch(url, { headers: commonHeaders(kis, token, 'FHKST01010100') })
+  const res = await fetch(url, { headers: commonHeaders(kis, token, 'FHKST01010100'), signal: AbortSignal.timeout(FIN_TIMEOUT_MS) })
   const j = await res.json().catch(() => ({}))
   if (j?.rt_cd !== '0') return {}
   const o = j.output ?? {}

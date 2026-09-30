@@ -20,8 +20,11 @@
  * 주문을 낼 수 있는 프로세스(데몬)는 사용자가 버튼을 눌러야만 뜬다 — 그 경계가 인간 관문이다.
  *
  * 실패는 전부 "그날 신규 진입 0"으로 수렴한다(§4). 어느 단계든 exit≠0이면 그 자리에서 멈추고
- * 실패 단계를 텔레그램으로 알린 뒤 exit 1. **자동 재시도는 없다** — 재시도는 예측 불가능한 시각에
- * 계획을 만든다(§3.2). 사용자가 버튼으로 다시 돌린다.
+ * 실패 단계를 텔레그램으로 알린 뒤 exit 1. **재시도는 한 경우뿐이다(`BH`)** — 1단계(`--stage 1`)가
+ * KIS 일시 장애(자식 exit 75)로 끝났고 GUI 가 마감(`PREMARKET_STAGE1_RETRY_UNTIL_MS`)을 넘겨 준
+ * 자동 08:30 실행일 때, 61초 간격으로 마감까지 1단계만 다시 돈다(`retryStage1`). 마감은 GUI 가
+ * `STAGE_TIMES` 에서 파생하므로 계획이 예측 불가능한 시각에 생기지 않는다(§3.2 의 우려). 그 밖
+ * (영구 오류·2단계·수동 전체 실행·CLI)은 재시도 0 — 사용자가 버튼으로 다시 돌린다.
  *
  * 사용: node --env-file=.env scripts/premarket.mjs [--stage 1|2]
  */
@@ -34,6 +37,8 @@ import { pathToFileURL } from 'node:url'
 import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { CALL_GAP_MS } from '../engine/kis/limiter.mjs'
+// 종료 코드 규약 상수만 받는다 — premarket 은 KIS API 를 부르지 않는다(G-AG7 이 이 한 줄만 허용한다).
+import { EXIT_TRANSIENT } from '../engine/kis/auth.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
 import { DATA_ROOT, REPO_ROOT } from '../engine/paths.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
@@ -179,10 +184,97 @@ export function runSyncStep(timeoutMs = SYNC_STEP_TIMEOUT_MS) {
   return outcome
 }
 
-/** 실패 지점을 알림·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다. */
-function fail(stage, detail) {
+/**
+ * 1단계 실패 사유 코드 → 텔레그램 `원인:` 라벨 (BH R6 · `AV` 규약 — push 지점에서 코드로 붙이고
+ * 알림은 라벨만 싣는다). ⛔ 자식 stderr·메시지를 파싱해 코드를 고르지 마라 · ⛔ 라벨에 경로·env·URL 금지.
+ * 코드는 1단계 경로 + 데몬 가드에만 붙는다 — 2단계 `fail` 은 `AV` 가 소유한다(코드 없음 → 줄 생략).
+ */
+export const STAGE1_REASON_LABELS = Object.freeze({
+  KIS_TRANSIENT: 'KIS 서버 일시 장애 (응답 없음 · 서버 오류 · 토큰 발급 제한)',
+  STEP_FAILED: '하위 단계 오류 (일시 장애 아님)',
+  OUTPUT_INVALID: '하위 단계 산출물 이상',
+  DAEMON_RUNNING: '데몬 가동 중',
+})
+
+/**
+ * 1단계 재시도 간격 (BH R4-5 · 사용자 판정). 토큰 발급이 **1분 1회**(`EGW00133`)라 60초 미만이면
+ * 재시도 자신이 발급 제한을 만든다 — 1초 여유를 둔다. ⛔ env 로 열지 마라 · ⛔ 60_000 미만 금지.
+ */
+export const STAGE1_RETRY_INTERVAL_MS = 61_000
+
+/** GUI(`gui/main/premarket.ts`)가 자동 1단계에만 넣는 마감 env (epoch ms · 10진 정수 문자열). */
+export const STAGE1_RETRY_ENV = 'PREMARKET_STAGE1_RETRY_UNTIL_MS'
+
+/**
+ * 재시도 마감 판독 (BH R4-1). **`stage === 1` 이고 env 가 안전 정수 > 0 일 때만** 값이다 —
+ * 부재·빈 값·비정수·음수·`stage !== 1`(전체 실행·2단계) → `null` = 재시도 0(오늘과 동일).
+ * ⛔ 기본값을 만들지 마라 — 시각 리터럴 사본이 된다(원천은 GUI 의 `STAGE_TIMES`).
+ */
+export function stage1RetryDeadline(stage, env = process.env) {
+  if (stage !== 1) return null
+  const raw = env?.[STAGE1_RETRY_ENV]
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
+  const v = Number(raw)
+  return Number.isSafeInteger(v) && v > 0 ? v : null
+}
+
+/** epoch ms → `HH:MM`(KST). 넘겨받은 마감을 표시할 뿐이다 — 새 시각을 만들지 않는다. */
+function hhmmKst(ms) {
+  const p = kstParts(new Date(ms))
+  return `${String(p.hh).padStart(2, '0')}:${String(p.mm).padStart(2, '0')}`
+}
+
+/**
+ * 1단계 재시도 루프 (BH R4). 시도 본문(`attempt(n)`)이 던지면:
+ * `transient !== true` → 즉시 던진다 · 마감이 없거나 `now + interval > deadline` → 던진다 ·
+ * 그 밖 → stderr 한 줄 → `interval` 대기 → 다음 시도. 던지는 Error 에는 `attempts = n` 을 단다.
+ *
+ * ★ 판정은 `transient === true` 엄격 비교 하나다(`BE` 규약) — 영구 오류를 다시 돌리면 같은 결함으로
+ *   KIS 를 23분간 두드린다. 대기 **전에** 마감을 재므로 마지막 대기 뒤의 시도도 마감 전에 시작한다.
+ * ⛔ 여기서 알림·동기화를 부르지 마라 — 시도마다 텔레그램이 나간다(손절 경보와 같은 채널 · G-BH5 ⓐ).
+ */
+export async function retryStage1(attempt, { deadlineMs = null, now = Date.now, sleep: wait = sleep, intervalMs = STAGE1_RETRY_INTERVAL_MS } = {}) {
+  for (let n = 1; ; n += 1) {
+    try {
+      return await attempt(n)
+    } catch (e) {
+      if (e && typeof e === 'object') e.attempts = n
+      if (e?.transient !== true || !Number.isFinite(deadlineMs) || now() + intervalMs > deadlineMs) throw e
+      process.stderr.write(
+        `[premarket] 1단계 KIS 일시 장애 (시도 ${n} · 단계: ${e.stage ?? '알 수 없음'}) — ` +
+          `${Math.round(intervalMs / 1000)}초 뒤 재시도 · 마감 ${hhmmKst(deadlineMs)} KST\n`,
+      )
+      await wait(intervalMs)
+    }
+  }
+}
+
+/**
+ * 최종 실패 알림에 끼우는 줄 (BH R6-2) — `원인:`(코드가 있을 때) · `시도:`(마감이 있고 **마지막 오류가
+ * 일시 장애**일 때만). 마감이 없거나(수동·CLI) 마지막이 영구 오류면(예: 2회차에 영구) `시도:` 줄을
+ * 싣지 않는다 — *"마감까지 회복되지 않음"* 이 거짓이 된다. 상수 라벨·횟수·시각뿐이라 경로가 섞이지 않는다.
+ */
+export function stage1FailureLines(e, deadlineMs) {
+  const out = []
+  // 자기 키만 — 프로토타입 키(`toString` 등)가 라벨로 새지 않게 한다.
+  const label = Object.hasOwn(STAGE1_REASON_LABELS, e?.reasonCode ?? '') ? STAGE1_REASON_LABELS[e.reasonCode] : null
+  if (label) out.push(`원인: ${label}`)
+  const n = e?.attempts
+  if (Number.isFinite(deadlineMs) && Number.isInteger(n) && n >= 1 && e?.transient === true) {
+    out.push(`시도: ${n}회 (${Math.round(STAGE1_RETRY_INTERVAL_MS / 1000)}초 간격 · 마감 ${hhmmKst(deadlineMs)} 까지 회복되지 않음)`)
+  }
+  return out
+}
+
+/**
+ * 실패 지점을 알림·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다.
+ * `code` 는 1단계 사유 코드(R6 · 호출 지점에서 붙인다), `transient` 는 자식 exit 75 만 참이다(R2-5).
+ */
+function fail(stage, detail, code, transient = false) {
   const e = new Error(detail)
   e.stage = stage
+  if (code) e.reasonCode = code
+  if (transient) e.transient = true
   throw e
 }
 
@@ -195,7 +287,7 @@ function fail(stage, detail) {
  *
  * stderr는 흘려보낸다(`inherit`): GUI가 파이프로 받아 실패 사유를 화면에 싣는다.
  */
-function runStage(stage, script, args, { capture = false } = {}) {
+function runStage(stage, script, args, { capture = false, coded = false } = {}) {
   process.stderr.write(`\n▶ ${stage} — ${script} ${args.join(' ')}\n`)
   const r = spawnSync(process.execPath, [join(REPO_ROOT, 'scripts', script), ...args], {
     cwd: REPO_ROOT,
@@ -203,9 +295,15 @@ function runStage(stage, script, args, { capture = false } = {}) {
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
   })
-  if (r.error) fail(stage, `실행 실패: ${r.error.message}`)
+  // 사유 코드는 1단계 경로에만 붙인다(`coded` · R6-1) — 2단계 알림은 AV 가 소유한다(무변경).
+  const code = (c) => (coded ? c : undefined)
+  if (r.error) fail(stage, `실행 실패: ${r.error.message}`, code('STEP_FAILED'))
+  // 자식이 스스로 "일시 장애" 라고 말한 경우만 transient(R2-5) — 신호 종료·그 밖 비0 은 영구다.
+  if (r.status === EXIT_TRANSIENT) {
+    fail(stage, `KIS 일시 장애 (종료 코드 ${EXIT_TRANSIENT})`, code('KIS_TRANSIENT'), true)
+  }
   if (r.status !== 0) {
-    fail(stage, `종료 코드 ${r.status ?? 'null'}${r.signal ? ` (신호 ${r.signal})` : ''}`)
+    fail(stage, `종료 코드 ${r.status ?? 'null'}${r.signal ? ` (신호 ${r.signal})` : ''}`, code('STEP_FAILED'))
   }
   return r.stdout ?? ''
 }
@@ -216,9 +314,9 @@ function parseStdout(stage, text) {
   try {
     j = JSON.parse(text)
   } catch (e) {
-    fail(stage, `출력 JSON 파싱 실패: ${e.message}`)
+    fail(stage, `출력 JSON 파싱 실패: ${e.message}`, 'OUTPUT_INVALID')
   }
-  if (!j || typeof j !== 'object') fail(stage, '출력이 JSON 객체가 아니다')
+  if (!j || typeof j !== 'object') fail(stage, '출력이 JSON 객체가 아니다', 'OUTPUT_INVALID')
   return j
 }
 
@@ -248,73 +346,91 @@ async function notify(lines) {
  */
 async function runStage1(today, ctx) {
   ctx.stageNo = 1
-  // 중간 산출물은 state/가 아니라 임시 디렉터리에 둔다. 상태가 아니라 파이프의 이음매다.
-  const tmp = mkdtempSync(join(tmpdir(), 'premarket-'))
-  try {
-    // 0) 상태 동기화 (AU R4-1) — market-indicators **앞**. 결과와 무관하게 계속한다(runSyncStep 주석).
-    //    간격은 KIS 때문이다 — 동기화가 잔고를 1회 조회하고 limiter 는 프로세스 스코프다.
-    runSyncStep()
-    await sleep(STAGE_GAP_MS)
+  // 0) 상태 동기화 (AU R4-1) — market-indicators **앞**. 결과와 무관하게 계속한다(runSyncStep 주석).
+  //    간격은 KIS 때문이다 — 동기화가 잔고를 1회 조회하고 limiter 는 프로세스 스코프다.
+  //    ⛔ 재시도 루프 **밖에서 1회**다(BH R4-2) — 안에 두면 시도마다 동기화 텔레그램이 나간다.
+  runSyncStep()
+  await sleep(STAGE_GAP_MS)
 
-    // 1) 지표 → 국면. 지표가 부족하거나 오늘 것이 아니면 decide-regime이 exit 1이고
-    //    기존 regime.json을 건드리지 않는다(§4 첫 행).
-    const indicators = runStage('시장 지표', 'market-indicators.mjs', [], { capture: true })
-    parseStdout('시장 지표', indicators)
-    const indPath = join(tmp, 'indicators.json')
-    writeFileSync(indPath, indicators)
-    await sleep(STAGE_GAP_MS)
+  // 시도 본문 (BH R4-3). 재실행 무해 근거: market-indicators 는 읽기 전용 · regime.json 은 원자 덮어쓰기 ·
+  // stage1 파일은 **성공한 시도에서만** 쓴다 · screen-candidates 락은 exit 해제 · 캐시는 멱등.
+  return retryStage1(
+    async (attempt) => {
+      // 실패한 앞 시도의 국면이 최종 실패 알림에 남지 않게 시도마다 비운다.
+      ctx.regime = null
+      // race — 재시도 창(~23분) 동안 CLI 로 데몬이 떴으면 regime.json 교체·limiter 겹침이 된다.
+      // main 첫머리 가드를 **시도마다** 다시 잰다(판독 소유자 daemonPid.mjs 재사용). 영구 — 재시도 0.
+      const livePidNow = runningDaemonPid()
+      if (livePidNow) {
+        fail('사전 점검', `데몬이 가동 중이다 (pid ${livePidNow}). 정지한 뒤 다시 실행하십시오.`, 'DAEMON_RUNNING')
+      }
+      // 중간 산출물은 state/가 아니라 임시 디렉터리에 둔다. 상태가 아니라 파이프의 이음매다.
+      const tmp = mkdtempSync(join(tmpdir(), 'premarket-'))
+      try {
+        // 1) 지표 → 국면. 지표가 부족하거나 오늘 것이 아니면 decide-regime이 exit 1이고
+        //    기존 regime.json을 건드리지 않는다(§4 첫 행).
+        const indicators = runStage('시장 지표', 'market-indicators.mjs', [], { capture: true, coded: true })
+        parseStdout('시장 지표', indicators)
+        const indPath = join(tmp, 'indicators.json')
+        writeFileSync(indPath, indicators)
+        await sleep(STAGE_GAP_MS)
 
-    runStage('국면 판정', 'decide-regime.mjs', ['--indicators', indPath])
+        runStage('국면 판정', 'decide-regime.mjs', ['--indicators', indPath], { coded: true })
 
-    const regimeData = readJSON(statePath('regime.json'))
-    if (!regimeData || regimeData.asOfDate !== today || typeof regimeData.regime !== 'string') {
-      fail('국면 판정', `regime.json이 오늘 판정이 아니다 (asOfDate=${regimeData?.asOfDate ?? '없음'})`)
-    }
-    ctx.regime = regimeData.regime
-    await sleep(STAGE_GAP_MS)
+        const regimeData = readJSON(statePath('regime.json'))
+        if (!regimeData || regimeData.asOfDate !== today || typeof regimeData.regime !== 'string') {
+          fail('국면 판정', `regime.json이 오늘 판정이 아니다 (asOfDate=${regimeData?.asOfDate ?? '없음'})`, 'OUTPUT_INVALID')
+        }
+        ctx.regime = regimeData.regime
+        await sleep(STAGE_GAP_MS)
 
-    // 2) 후보. DOWNTREND면 screen-candidates가 KIS 호출 0건으로 빈 리스트를 낸다 —
-    //    "DOWNTREND면 건너뛴다"를 여기서 다시 판정하지 않는 이유다(규칙 두 벌 금지).
-    const screen = parseStdout(
-      '종목 선발',
-      runStage('종목 선발', 'screen-candidates.mjs', ['--regime', ctx.regime], { capture: true }),
-    )
-    // 2단계의 진입 조건(§2.3)이 이 파일의 `asOfDate`·`regime`을 본다. **쓰기 전에** 확인한다 —
-    // 어긋난 파일을 남기면 09:03에 `stage1-missing`으로 뒤늦게 터지고 원인은 08:30에 있다.
-    if (!Array.isArray(screen.candidates)) fail('종목 선발', '출력에 candidates 배열이 없다')
-    if (screen.asOfDate !== today) {
-      fail('종목 선발', `선발 산출물이 오늘 것이 아니다 (asOfDate=${screen.asOfDate ?? '없음'})`)
-    }
-    if (screen.regime !== ctx.regime) {
-      fail('종목 선발', `선발 산출물의 국면이 다르다 (${screen.regime ?? '없음'} ≠ ${ctx.regime})`)
-    }
-    writeJSON(stage1Path(today), screen)
+        // 2) 후보. DOWNTREND면 screen-candidates가 KIS 호출 0건으로 빈 리스트를 낸다 —
+        //    "DOWNTREND면 건너뛴다"를 여기서 다시 판정하지 않는 이유다(규칙 두 벌 금지).
+        const screen = parseStdout(
+          '종목 선발',
+          runStage('종목 선발', 'screen-candidates.mjs', ['--regime', ctx.regime], { capture: true, coded: true }),
+        )
+        // 2단계의 진입 조건(§2.3)이 이 파일의 `asOfDate`·`regime`을 본다. **쓰기 전에** 확인한다 —
+        // 어긋난 파일을 남기면 09:03에 `stage1-missing`으로 뒤늦게 터지고 원인은 08:30에 있다.
+        if (!Array.isArray(screen.candidates)) fail('종목 선발', '출력에 candidates 배열이 없다', 'OUTPUT_INVALID')
+        if (screen.asOfDate !== today) {
+          fail('종목 선발', `선발 산출물이 오늘 것이 아니다 (asOfDate=${screen.asOfDate ?? '없음'})`, 'OUTPUT_INVALID')
+        }
+        if (screen.regime !== ctx.regime) {
+          fail('종목 선발', `선발 산출물의 국면이 다르다 (${screen.regime ?? '없음'} ≠ ${ctx.regime})`, 'OUTPUT_INVALID')
+        }
+        writeJSON(stage1Path(today), screen)
 
-    await notify([
-      `🧭 장전 브리핑 1단계 완료 — ${today}`,
-      ``,
-      `국면: ${ctx.regime}${regimeData.params?.allowNewEntry === true ? '' : ' (신규 진입 금지)'}`,
-      `후보: ${screen.candidates.length}종목`,
-      ``,
-      `가격선(진입·손절·익절)은 2단계에서 확정됩니다 — 개장 뒤 정규장 체결가 기준입니다.`,
-      ``,
-      `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
-    ])
+        await notify([
+          `🧭 장전 브리핑 1단계 완료 — ${today}`,
+          attempt >= 2 ? `(KIS 일시 장애로 ${attempt}회 시도 후 완료)` : null,
+          ``,
+          `국면: ${ctx.regime}${regimeData.params?.allowNewEntry === true ? '' : ' (신규 진입 금지)'}`,
+          `후보: ${screen.candidates.length}종목`,
+          ``,
+          `가격선(진입·손절·익절)은 2단계에서 확정됩니다 — 개장 뒤 정규장 체결가 기준입니다.`,
+          ``,
+          `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
+        ])
 
-    emitResult({
-      ok: true,
-      stageNo: 1,
-      stage: '완료',
-      regime: ctx.regime,
-      candidateCount: screen.candidates.length,
-    })
-    console.log(
-      `\n✅ 장전 브리핑 1단계 완료 — 국면 ${ctx.regime} · 후보 ${screen.candidates.length}종목`,
-    )
-    return screen
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
-  }
+        emitResult({
+          ok: true,
+          stageNo: 1,
+          stage: '완료',
+          regime: ctx.regime,
+          candidateCount: screen.candidates.length,
+          ...(ctx.retryUntilMs !== null ? { attempts: attempt } : {}),
+        })
+        console.log(
+          `\n✅ 장전 브리핑 1단계 완료 — 국면 ${ctx.regime} · 후보 ${screen.candidates.length}종목`,
+        )
+        return screen
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
+    },
+    { deadlineMs: ctx.retryUntilMs },
+  )
 }
 
 /**
@@ -430,7 +546,8 @@ async function main(stage) {
   // 어느 스테이지의 어느 단계에서 멈췄는지가 사용자의 복구 행동을 가른다.
   // ⚠️ 기존 `stage` 필드(문자열)는 GUI 파서가 이미 읽는다 — 숫자로 덮으면 실패 단계명이
   //    화면에서 사라진다(§2.1-6 "GUI 파서 회귀 금지"). 그래서 번호는 새 키로 싣는다.
-  const ctx = { stageNo: stage, regime: null }
+  // `retryUntilMs` — 자동 08:30 1단계에만 GUI 가 넘기는 재시도 마감(BH R4-1 · 아니면 null = 재시도 0).
+  const ctx = { stageNo: stage, regime: null, retryUntilMs: stage1RetryDeadline(stage) }
   try {
     // 0) 어떤 파일도 건드리기 전에 데몬부터 확인한다. **스테이지와 무관하게 여기가 첫머리다.**
     //    뒤에 두면 앞 단계가 이미 regime.json을 갈아치운 뒤가 된다.
@@ -441,7 +558,7 @@ async function main(stage) {
     // 한 줄이 규칙을 통째로 우회한다 — 파일을 쓰는 쪽이 스스로를 지켜야 한다.
     const livePid = runningDaemonPid()
     if (livePid) {
-      fail('사전 점검', `데몬이 가동 중이다 (pid ${livePid}). 정지한 뒤 다시 실행하십시오.`)
+      fail('사전 점검', `데몬이 가동 중이다 (pid ${livePid}). 정지한 뒤 다시 실행하십시오.`, 'DAEMON_RUNNING')
     }
 
     // 전체 실행(인자 없음)은 **`--stage 1` → `--stage 2`를 같은 프로세스에서 순차 호출**하는
@@ -458,6 +575,8 @@ async function main(stage) {
     await notify([
       `⚠️ 장전 브리핑 실패 — ${ctx.stageNo ?? '?'}단계 · 단계: ${failedStage}`,
       ``,
+      // BH R6-2 — 원인(사유 코드 라벨)·시도(재시도가 켜졌을 때). 상수 라벨·횟수·시각뿐이다.
+      ...stage1FailureLines(e, ctx.retryUntilMs),
       // AV R6 — 텔레그램 사본만 경로를 치환한다. 원문은 stderr·PREMARKET_RESULT.reason 이 갖는다(로컬 진단).
       `사유: ${redactPaths(e.message, PATH_ROOTS)}`,
       // AV R5 — 전문의 위치만 말한다. ⛔ 로그 파일명·절대 경로를 싣지 마라(이름의 소유자는 GUI logSink).
@@ -474,6 +593,9 @@ async function main(stage) {
       stage: failedStage,
       regime: ctx.regime,
       reason: e.message,
+      // BH R6-4 — 선택 필드. GUI parseResult 는 모르는 키를 버린다(파서 회귀 0).
+      ...(e.reasonCode ? { reasonCode: e.reasonCode } : {}),
+      ...(ctx.retryUntilMs !== null ? { attempts: e.attempts ?? 0 } : {}),
     })
     process.stderr.write(`\n❌ 장전 브리핑 실패 (${ctx.stageNo ?? '?'}단계 · ${failedStage}): ${e.message}\n`)
     process.exitCode = 1
