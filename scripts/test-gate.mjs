@@ -18166,7 +18166,9 @@ console.log('\n후보 BM — 기준 자산 지연 확정 (G-BM1~6)')
       rmSync(root, { recursive: true, force: true })
     }
     // 배선: 판정 입력이 이 함수 + 데몬 파티션이다.
-    assert.match(bmBody('export async function lateBaseEquityPass('), /countTodayTradeRows\(readJSONL\(statePath\('trades\.jsonl'\)\), kstDate\(\), DRY_RUN\)/)
+    // BN R6 — 판독기가 관대한 판독으로 바뀌었다(깨진 줄에서 영구 WAIT 금지). 재는 성질은 그대로.
+    assert.match(bmBody('export async function lateBaseEquityPass('), /countTodayTradeRows\(readJSONLTolerant\(TRADES_FILE\)\.rows, kstDate\(\), DRY_RUN\)/)
+    assert.match(bmDaemon, /\nconst TRADES_FILE = statePath\('trades\.jsonl'\)\n/)
   })
 
   check('G-BM3 배선 — 메인 루프 tick() 뒤 1곳 · tick·maybeHoldingPass 에 없음 · 기동 순서 · transient·process.exit 신규 0', () => {
@@ -18367,6 +18369,326 @@ console.log('\n후보 BM — 기준 자산 지연 확정 (G-BM1~6)')
     assert.ok(/\n\s+baseEquityKRW > 0 &&/.test(gate), '진입 조건(tick 상단)에 baseEquityKRW > 0 이 없다')
     assert.match(t, /if \(entryFrozen \|\| !\(baseEquityKRW > 0\) \|\| dailyLossTripped \|\| shutdownRequested \|\| !canOpenNewPosition\(\)\) break/, '루프 재검사에 baseEquityKRW > 0 이 없다')
     assert.ok(!/baseEquityKRW/.test(bmBody('async function maybeHoldingPass(')), '매도 경로에 기준 자산 조건이 들어갔다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 BN — trades.jsonl 깨진 줄이 데몬 기동을 막지 않는다 (G-BN1~8)
+// ---------------------------------------------------------------------------
+console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
+{
+  const bn = await import('../engine/daemon.mjs')
+  const bnState = await import('../engine/state.mjs')
+  const bnDaemon = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const bnStateSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'state.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const bnStrip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  // 함수 본문 = 선언부터 첫 "\n}\n"(진짜 줄바꿈)까지. 앵커를 못 찾으면 빨강.
+  const bnBody = (src, sig) => {
+    const s = src.indexOf(sig)
+    assert.ok(s >= 0, `${sig} 를 찾지 못했다`)
+    const e = src.indexOf('\n}\n', s)
+    assert.ok(e > s, `${sig} 본문 끝을 찾지 못했다`)
+    return src.slice(s, e)
+  }
+  const bnMain = () => {
+    const s = bnDaemon.indexOf('async function main(')
+    const e = bnDaemon.indexOf('if (process.argv[1] === fileURLToPath')
+    assert.ok(s >= 0 && e > s, 'main() 구간 앵커를 찾지 못했다')
+    return bnStrip(bnDaemon.slice(s, e))
+  }
+  const assertOrder = (src, keys) => {
+    const idx = keys.map((k) => src.indexOf(k))
+    for (let i = 0; i < keys.length; i += 1) {
+      assert.ok(idx[i] >= 0, `${keys[i]} 가 없다`)
+      if (i > 0) assert.ok(idx[i] > idx[i - 1], `순서 위반: ${keys[i - 1]} → ${keys[i]} (${idx[i - 1]}/${idx[i]})`)
+    }
+  }
+  const TODAY = '2026-09-30'
+  const MT_TODAY = Date.parse('2026-09-30T03:00:00.000Z')
+  const MT_YEST = Date.parse('2026-09-29T03:00:00.000Z')
+
+  check('G-BN1 판독기 — 중간 깨진 줄·빈 줄·NUL 꼬리·잘린 꼬리 · 물리 줄 번호 · 던지지 않음 · readJSONL 은 여전히 던진다 · I/O 예외는 던진다', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bn1-'))
+    try {
+      const f = join(root, 't.jsonl')
+      writeFileSync(f, '{"a":1}\n\n{"a":2\n{"a":3}\n\0\0\0\n{"a":4}\n{"ts":"2026-09-3')
+      const r = bnState.readJSONLTolerant(f)
+      assert.deepEqual(r.rows, [{ a: 1 }, { a: 3 }, { a: 4 }])
+      assert.deepEqual(r.rowLineNos, [1, 4, 6])
+      assert.deepEqual(r.bad.map((b) => [b.lineNo, b.rowsBefore]), [[3, 1], [5, 2], [7, 3]])
+      assert.equal(Buffer.from(r.bad[2].raw).toString('utf8'), '{"ts":"2026-09-3', 'raw 가 원문 줄이 아니다')
+      assert.throws(() => bnState.readJSONL(f), SyntaxError, 'readJSONL 계약이 바뀌었다 — settle-day 가 조용히 과소 정산한다')
+      assert.deepEqual(bnState.readJSONLTolerant(join(root, 'none.jsonl')), { rows: [], rowLineNos: [], bad: [] })
+      // I/O 예외(디렉터리 = EISDIR)는 던진다 — 빈 결과로 접으면 "오늘 거래 0" 이 된다.
+      assert.throws(() => bnState.readJSONLTolerant(root), (e) => typeof e.code === 'string', 'I/O 예외를 삼켰다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BN2 손상 판정(R2) — mtime · 뒤 행 날짜(KST 경계 · 파티션 무관 · 무효 ts) · 날짜 미상 체결 행', () => {
+    const C = (rows, bad, mtimeMs, dryRun = false) =>
+      bn.classifyTradesDamage({ rows, rowLineNos: rows.map((_, i) => 100 + i), bad, mtimeMs }, TODAY, dryRun)
+    const B = (lineNo, rowsBefore) => ({ lineNo, rowsBefore, raw: Buffer.from(`broken-${lineNo}`) })
+    const tod = { ts: '2026-09-30T01:00:00.000Z', event: 'ORDER' }
+    const yst = { ts: '2026-09-29T01:00:00.000Z', event: 'ORDER' }
+    // ⓐ 잘린 마지막 줄 + mtime 오늘 → suspect
+    let r = C([tod], [B(2, 1)], MT_TODAY)
+    assert.deepEqual([r.suspectLines, r.pastLines], [[2], []], 'ⓐ')
+    // ⓑ 같은 파일 mtime 어제 → past
+    r = C([tod], [B(2, 1)], MT_YEST)
+    assert.deepEqual([r.suspectLines, r.pastLines], [[], [2]], 'ⓑ mtime 어제가 과거를 증명하지 못했다')
+    assert.equal(r.past[0].sha256.length, 64)
+    // ⓒ 중간 깨진 줄 뒤에 KST 어제 행 → past
+    r = C([yst, yst], [B(2, 1)], MT_TODAY)
+    assert.deepEqual([r.suspectLines, r.pastLines], [[], [2]], 'ⓒ')
+    // ⓓ 뒤에 오늘 행만 → suspect (앞의 어제 행은 증거가 아니다)
+    r = C([yst, tod, tod], [B(2, 1)], MT_TODAY)
+    assert.deepEqual([r.suspectLines, r.pastLines], [[2], []], 'ⓓ 오늘 행이 과거 증거가 됐다(<=)')
+    // ⓔ 뒤 행 ts 무효뿐(문자열 아님 포함) → suspect
+    r = C([{ ts: 'bad' }, { ts: null }, { ts: 0 }, {}], [B(1, 0)], MT_TODAY)
+    assert.deepEqual([r.suspectLines, r.pastLines], [[1], []], 'ⓔ 무효 ts 가 증거가 됐다')
+    // ⓕ KST 경계 — 09-29T15:30Z = KST 09-30 00:30 은 오늘이다
+    r = C([{ ts: '2026-09-29T15:30:00.000Z' }], [B(1, 0)], MT_TODAY)
+    assert.deepEqual(r.suspectLines, [1], 'ⓕ UTC 전일 = KST 오늘 을 과거로 봤다(slice 판정)')
+    r = C([{ ts: '2026-09-29T14:59:00.000Z' }], [B(1, 0)], MT_TODAY)
+    assert.deepEqual(r.pastLines, [1], 'ⓕ KST 09-29 23:59 는 과거다')
+    // ⓖ 뒤 행이 다른 파티션이어도 증거다
+    r = C([{ ...yst, dryRun: true }], [B(1, 0)], MT_TODAY, false)
+    assert.deepEqual(r.pastLines, [1], 'ⓖ')
+    // ⓗ 체결·유한 손익·같은 파티션·ts 무효 행 → 날짜 미상 항목(줄 번호는 판독기가 준 물리 번호)
+    const fill = { event: 'FILL_CONFIRMED', realizedPnl: -5000, dryRun: false, ts: 'bad' }
+    r = C([tod, fill], [], MT_TODAY)
+    assert.deepEqual([r.suspectLines, r.pastLines], [[101], []], 'ⓗ')
+    r = C([{ ...fill, ts: undefined }], [], MT_TODAY)
+    assert.deepEqual(r.suspectLines, [100], 'ⓗ ts 부재')
+    for (const x of [{ ...fill, dryRun: true }, { ...fill, realizedPnl: null }, { ...fill, event: 'ORDER' }]) {
+      r = C([x], [], MT_TODAY)
+      assert.deepEqual([r.suspectLines, r.pastLines], [[], []], `ⓗ 항목이 아니어야 한다: ${JSON.stringify(x)}`)
+    }
+    // 손상 없음 → 빈 판정
+    assert.deepEqual(C([tod], [], MT_TODAY), { suspectLines: [], pastLines: [], past: [] })
+  })
+
+  check('G-BN3 실현손익 재생 — 무효 ts 에서 던지지 않음 · 필터 4축(이벤트·유한·파티션·KST 오늘)', () => {
+    const rows = [
+      { event: 'FILL_CONFIRMED', realizedPnl: -100, dryRun: false, ts: '2026-09-30T01:00:00.000Z' },
+      { event: 'FILL_CONFIRMED', realizedPnl: -20, ts: '2026-09-29T15:30:00.000Z' }, // KST 오늘 00:30 · dryRun 부재 = 실거래
+      { event: 'FILL_CONFIRMED', realizedPnl: -7, dryRun: false, ts: '2026-09-29T14:59:00.000Z' }, // KST 전일
+      { event: 'FILL_CONFIRMED', realizedPnl: 50, dryRun: true, ts: '2026-09-30T01:00:00.000Z' },
+      { event: 'FILL_CONFIRMED', realizedPnl: -1000, dryRun: false, ts: 'bad' },
+      { event: 'FILL_CONFIRMED', realizedPnl: -1000, dryRun: false },
+      { event: 'FILL_CONFIRMED', realizedPnl: -1000, dryRun: false, ts: null },
+      { event: 'FILL_CONFIRMED', realizedPnl: null, dryRun: false, ts: '2026-09-30T01:00:00.000Z' },
+      { event: 'ORDER', realizedPnl: -9, dryRun: false, ts: '2026-09-30T01:00:00.000Z' },
+      null,
+      5,
+    ]
+    assert.equal(bn.restoreRealizedToday(rows, TODAY, false), -120)
+    assert.equal(bn.restoreRealizedToday(rows, TODAY, true), 50)
+    assert.equal(bn.restoreRealizedToday([], TODAY, false), 0)
+  })
+
+  check('G-BN4 개행 종단 — 잘린 꼬리 +\\n 1바이트 · \\n 끝·빈 파일·없음 은 무접촉', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bn4-'))
+    try {
+      const f = join(root, 't.jsonl')
+      const orig = Buffer.from('{"a":1}\n{"ts":"2026-09-3\u00ea', 'utf8').subarray(0, -1) // 멀티바이트 반쪽 꼬리
+      writeFileSync(f, orig)
+      assert.equal(bnState.terminateJSONLTail(f), true)
+      assert.ok(readFileSync(f).equals(Buffer.concat([orig, Buffer.from('\n')])), '원본 바이트 + \\n 이 아니다')
+      assert.equal(bnState.terminateJSONLTail(f), false, '두 번째 호출이 또 덧붙였다')
+      for (const content of ['{"a":1}\n', '']) {
+        writeFileSync(f, content)
+        assert.equal(bnState.terminateJSONLTail(f), false)
+        assert.equal(readFileSync(f, 'utf8'), content)
+      }
+      const none = join(root, 'none.jsonl')
+      assert.equal(bnState.terminateJSONLTail(none), false)
+      assert.ok(!existsSync(none), '없는 파일을 만들었다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // 원문 보존 — 재작성 API 0건
+    assert.ok(!/writeFileSync|renameSync|truncate|writeJSON\(/.test(bnStrip(bnBody(bnStateSrc, 'export function terminateJSONLTail('))), '개행 종단에 재작성 API 가 들어갔다')
+  })
+
+  check('G-BN5 배선 — readJSONL( 0 · main 순서 · 동결 분기 · trades 재작성 0 · lateBase 에 R2 0 · process.exit 기준선', () => {
+    const src = bnStrip(bnDaemon)
+    assert.ok(!/readJSONL\(/.test(bnDaemon), 'daemon.mjs 에 readJSONL( 가 남았다(깨진 줄 = 기동 fatal)')
+    const m = bnMain()
+    assertOrder(m, ['readTradesLedger(', 'establishBaseEquity(', 'restoreRealizedToday(ledger.rows', 'terminateJSONLTail(TRADES_FILE)', 'reconcileWithBroker('])
+    assert.match(m, /establishBaseEquity\(startupPositions, loadTodayPlan\(\), ledger\)/, '기준 자산이 기동 판독을 받지 않는다(두 판독)')
+    const iF = m.indexOf('if (ledger.error || ledger.suspectLines.length > 0) {')
+    const iE = m.indexOf('} else if (ledger.pastLines.length > 0) {', iF)
+    assert.ok(iF >= 0 && iE > iF, '동결 분기를 찾지 못했다')
+    assert.ok(m.slice(iF, iE).includes('entryFrozen = true'), '동결 분기에 entryFrozen = true 가 없다')
+    assert.ok(!m.slice(iE, m.indexOf('\n  }\n', iE)).includes('entryFrozen'), '과거 손상 분기가 동결한다(Q1 = 경고만)')
+    assert.ok(!/(writeFileSync|writeJSON|renameSync|truncate\w*)\(\s*(TRADES_FILE|statePath\('trades\.jsonl'\))/.test(src), 'trades.jsonl 을 재작성한다')
+    assert.equal((src.match(/entryFrozen = false/g) ?? []).length, 1, 'entryFrozen 해제 경로가 생겼다(선언 1곳뿐이어야 한다)')
+    const lb = bnBody(bnDaemon, 'export async function lateBaseEquityPass(')
+    assert.ok(!/classifyTradesDamage\(|readTradesLedger\(/.test(lb), 'lateBaseEquityPass 가 손상 판정을 부른다')
+    assert.ok(!/restoreRealizedToday|classifyTradesDamage|entryFrozen/.test(bnBody(bnDaemon, 'async function maybeHoldingPass(')), '매도 경로에 BN 이 들어갔다')
+    assert.equal((src.match(/process\.exit\(/g) ?? []).length, 5, 'process.exit 기준선(5) 변경')
+    // 판독기가 readJSONL 에 위임하지 않는다(계약 분리)
+    assert.ok(!/readJSONL\(/.test(bnBody(bnStateSrc, 'export function readJSONLTolerant(')))
+    assert.ok(!/readJSONLTolerant/.test(bnBody(bnStateSrc, 'export function readJSONL(')))
+  })
+
+  const bnSpawn = async (root, code, extraEnv = {}, srvPort = 1) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: REPO_ROOT_PATH,
+      env: {
+        ...process.env,
+        STOCK_ROOT: root,
+        TEMP: root,
+        TMP: root,
+        TMPDIR: root,
+        KIS_BASE_URL: `http://127.0.0.1:${srvPort}`, // ★ 항상 덮는다 — 빠지면 게이트가 실계좌를 친다
+        KIS_APP_KEY: 'gate-stub',
+        KIS_APP_SECRET: 'gate-stub',
+        KIS_CANO: '50000000',
+        KIS_ACNT_PRDT_CD: '01',
+        TRADING_MODE: 'paper',
+        SUPABASE_URL: '',
+        SUPABASE_SERVICE_ROLE_KEY: '',
+        TELEGRAM_BOT_TOKEN: `123456:${'a'.repeat(35)}`,
+        TELEGRAM_CHAT_ID: '12345',
+        ...extraEnv,
+      },
+    })
+    let out = ''
+    child.stdout.on('data', (x) => (out += x))
+    child.stderr.on('data', (x) => (out += x))
+    const exit = await new Promise((r) => child.on('close', r))
+    assert.equal(exit, 0, `자식 exit ${exit}\n${out}`)
+    const line = out.split(/\r?\n/).find((l) => l.startsWith('RESULT '))
+    assert.ok(line, `결과 줄 없음\n${out}`)
+    return JSON.parse(line.slice(7))
+  }
+
+  await check('G-BN6 기동 KIS 경로 — 잘린 꼬리 + mtime 오늘 → 포기(손상 · KIS 0) · mtime 어제 + 오늘 행 0 → KIS 경로', async () => {
+    let psbl = 0
+    const srv = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (req.url.startsWith('/oauth2/tokenP')) return res.end(JSON.stringify({ access_token: 'bn6-stub', expires_in: 86_400 }))
+      if (req.url.includes('/trading/inquire-psbl-order')) psbl += 1
+      res.end(JSON.stringify({ rt_cd: '0', output: { ord_psbl_cash: '1000000' } }))
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    const root = mkdtempSync(join(tmpdir(), 'bn6-'))
+    try {
+      mkdirSync(join(root, 'state'))
+      const yest = new Date(Date.now() - 86_400_000).toISOString()
+      writeFileSync(join(root, 'state', 'trades.jsonl'), JSON.stringify({ ts: yest, event: 'ORDER', dryRun: false }) + '\n{"ts":"2026-09-3')
+      const code = [
+        'const tg = []',
+        'const realFetch = globalThis.fetch',
+        "globalThis.fetch = (u, o) => { if (String(u).startsWith('https://api.telegram.org/')) { tg.push(JSON.parse(o.body).text); return Promise.resolve(new Response('{\"ok\":true}', { status: 200 })) } return realFetch(u, o) }",
+        "const d = await import('./engine/daemon.mjs')",
+        "const { utimesSync } = await import('node:fs')",
+        "const pos = { positions: [{ ticker: '005930', name: 'x', qty: 5, avgPrice: 70000 }] }",
+        'const b0 = await d.establishBaseEquity(pos, null)',
+        'await new Promise((r) => setTimeout(r, 300))',
+        'const tg0 = tg.length',
+        'const y = new Date(Date.now() - 86_400_000)',
+        'utimesSync(process.env.BN_TRADES, y, y)',
+        'const b1 = await d.establishBaseEquity(pos, null)',
+        'await new Promise((r) => setTimeout(r, 300))',
+        "console.log('RESULT ' + JSON.stringify({ b0, b1, tg, tg0 }))",
+      ].join('\n')
+      const r = await bnSpawn(root, code, { BN_TRADES: join(root, 'state', 'trades.jsonl') }, srv.address().port)
+      assert.equal(r.b0, 0, '손상(오늘일 수 있음)인데 기준 자산을 확정했다')
+      assert.equal(r.tg0, 1, `1차 텔레그램 ${r.tg0}건 — M3 1건이어야 한다`)
+      assert.ok(r.tg[0].startsWith('🚨 기준 자산 오늘 확정 불가 — 거래 기록 손상'), r.tg[0])
+      assert.equal(r.b1, 1_000_000 + 70000 * 5, 'mtime 어제(과거 손상)인데 KIS 경로로 가지 않았다')
+      assert.equal(psbl, 1, `주문가능현금 조회 ${psbl}회 — 손상 기동 0 + 과거 손상 기동 1 이어야 한다`)
+      assert.equal(r.tg.length, 1)
+    } finally {
+      await new Promise((r) => srv.close(r))
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-BN8 같은 날 재기동 판정 불변(R2-0) — 1·2·3회차 동일 · 마커 날짜·해시·줄 번호 불일치는 승계 없음 · suspect 비승계', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bn8-'))
+    try {
+      mkdirSync(join(root, 'state'))
+      // 자식 안의 boot() 는 main 의 R3 판독 → 마커 → R4 를 그대로 옮긴 것이다(아래 grep 이 main 쪽을 잰다).
+      const code = [
+        "const d = await import('./engine/daemon.mjs')",
+        "const s = await import('./engine/state.mjs')",
+        "const { kstParts } = await import('./engine/calendar.mjs')",
+        "const fs = await import('node:fs')",
+        'const T = process.env.BN_TRADES, M = process.env.BN_MARKER',
+        'const today = kstParts().isoDate',
+        'const y = new Date(Date.now() - 86_400_000)',
+        'const boot = () => { const l = d.readTradesLedger(today); if (l.past.length) s.writeJSON(M, { date: today, past: l.past }); s.terminateJSONLTail(T); return { s: l.suspectLines, p: l.pastLines, e: l.error } }',
+        'const setup = (c, old = true) => { fs.rmSync(M, { force: true }); fs.writeFileSync(T, c); if (old) fs.utimesSync(T, y, y) }',
+        "const good = JSON.stringify({ ts: new Date().toISOString(), event: 'ORDER', dryRun: false }) + '\\n'",
+        "const base = JSON.stringify({ ts: y.toISOString(), event: 'ORDER', dryRun: false }) + '\\n{\"ts\":\"BROKEN-A'",
+        'const R = {}',
+        'setup(base)',
+        'R.b1 = boot()',
+        'R.marker = fs.existsSync(M)',
+        'fs.appendFileSync(T, good + good)',
+        'R.b2 = boot()',
+        'R.b3 = boot()',
+        "R.prefix = fs.readFileSync(T, 'utf8') === base + '\\n' + good + good",
+        // ⓐ 마커 날짜가 어제
+        'setup(base); boot(); fs.appendFileSync(T, good)',
+        "{ const mk = JSON.parse(fs.readFileSync(M, 'utf8')); mk.date = '2000-01-01'; s.writeJSON(M, mk) }",
+        'R.a = boot()',
+        // ⓑ 그 줄 원문 1바이트 변경(해시 불일치 · 줄 번호 같음)
+        "setup(base); boot(); fs.writeFileSync(T, fs.readFileSync(T, 'utf8').replace('BROKEN-A', 'BROKEN-B') + good)",
+        'R.b = boot()',
+        // ⓒ 줄 번호만 같고 다른 깨진 줄
+        "setup(base); boot(); fs.writeFileSync(T, fs.readFileSync(T, 'utf8').replace('{\"ts\":\"BROKEN-A', '{\"other\":') + good)",
+        'R.c = boot()',
+        // ⓒ′ 같은 원문이 다른 줄 번호로 밀림(앞 줄 삭제) → 승계 없음
+        "setup(base); boot(); fs.writeFileSync(T, fs.readFileSync(T, 'utf8').split('\\n').slice(1).join('\\n') + good)",
+        'R.c2 = boot()',
+        // ⓓ 1회차가 suspect(mtime 오늘) → 마커에 싣지 않는다
+        'setup(base, false)',
+        'R.d = boot()',
+        'R.dMarker = fs.existsSync(M)',
+        "console.log('RESULT ' + JSON.stringify(R))",
+      ].join('\n')
+      const r = await bnSpawn(root, code, { BN_TRADES: join(root, 'state', 'trades.jsonl'), BN_MARKER: join(root, 'state', 'trades-damage.json') })
+      assert.deepEqual(r.b1, { s: [], p: [2], e: null }, `1회차 ${JSON.stringify(r.b1)}`)
+      assert.equal(r.marker, true, '1회차 과거 판정이 마커에 기록되지 않았다')
+      assert.deepEqual(r.b2, r.b1, `2회차가 1회차와 다르다 ${JSON.stringify(r.b2)} — 같은 날 재기동이 동결로 뒤집힌다`)
+      assert.deepEqual(r.b3, r.b1, `3회차가 1회차와 다르다 ${JSON.stringify(r.b3)}`)
+      assert.equal(r.prefix, true, 'R4 가 원문 뒤 \\n 1바이트가 아니다')
+      assert.deepEqual(r.a, { s: [2], p: [], e: null }, `ⓐ 다른 날짜 마커를 승계했다 ${JSON.stringify(r.a)}`)
+      assert.deepEqual(r.b, { s: [2], p: [], e: null }, `ⓑ 해시 불일치를 승계했다 ${JSON.stringify(r.b)}`)
+      assert.deepEqual(r.c, { s: [2], p: [], e: null }, `ⓒ 다른 줄을 승계했다 ${JSON.stringify(r.c)}`)
+      assert.deepEqual(r.c2, { s: [1], p: [], e: null }, `ⓒ′ 줄 번호 불일치를 승계했다 ${JSON.stringify(r.c2)}`)
+      assert.deepEqual(r.d, { s: [2], p: [], e: null }, `ⓓ ${JSON.stringify(r.d)}`)
+      assert.equal(r.dMarker, false, 'ⓓ suspect 가 마커에 실렸다(비승계 위반)')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // main 쪽: 판정 → 마커 기록(오늘 · 과거 항목) → R4 → reconcile
+    const m = bnMain()
+    assertOrder(m, ['readTradesLedger(bootToday)', 'writeJSON(TRADES_DAMAGE_FILE, { date: bootToday, past: ledger.past })', 'terminateJSONLTail(TRADES_FILE)', 'reconcileWithBroker('])
+    assert.match(m, /if \(ledger\.past\.length > 0\) \{/, '마커 기록 조건이 과거 항목 존재가 아니다')
+  })
+
+  check('G-BN7 문구 — M4/M5 필수 요소 · 절대 경로·줄 내용·"미설정" 0 · 5개 초과 "외 N"', () => {
+    const m4 = bn.tradesDamageMessage('M4', { error: null, suspectLines: [3, 7, 9, 11, 12, 15, 20], pastLines: [] })
+    assert.ok(m4.startsWith('🚨') && m4.includes('state/trades.jsonl 3, 7, 9, 11, 12번째 줄 외 2'), m4)
+    for (const k of ['과소 복원', '일일 손실 한도가 느슨', '종일 신규 진입을 동결', '손절·익절은 계속', '원문은 그대로', '재기동하면 해제']) assert.ok(m4.includes(k), `M4 에 "${k}" 없음`)
+    const m4e = bn.tradesDamageMessage('M4', { error: 'EBUSY', suspectLines: [], pastLines: [] })
+    assert.ok(m4e.includes('판독 불가(EBUSY)'), m4e)
+    const m5 = bn.tradesDamageMessage('M5', { error: null, suspectLines: [], pastLines: [4] })
+    assert.ok(m5.startsWith('⚠️') && m5.includes('state/trades.jsonl 4번째 줄'), m5)
+    for (const k of ['오늘 매매 영향 없음', '장후 정산·웹 체결 표시가 멈', '원문은 그대로', '고쳐']) assert.ok(m5.includes(k), `M5 에 "${k}" 없음`)
+    for (const t of [m4, m4e, m5]) {
+      assert.ok(!/미설정|[A-Za-z]:\\|\/Users\/|\{"/.test(t), `금지 요소: ${t}`)
+    }
+    // 오류는 코드만 싣는다(메시지에는 절대 경로가 들어간다)
+    assert.match(bnBody(bnDaemon, 'export function readTradesLedger('), /error: String\(e\.code \?\? e\.message\)/)
   })
 }
 

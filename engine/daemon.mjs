@@ -15,7 +15,8 @@
  *   - 가격 sanity check로 이상 시세 스킵 (§9.4)
  */
 
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -73,10 +74,11 @@ import {
   loadStrategies,
   positionsPath,
   readJSON,
-  readJSONL,
+  readJSONLTolerant,
   resolveActiveStrategies,
   resolveActiveStrategy,
   statePath,
+  terminateJSONLTail,
   writeJSON,
 } from './state.mjs'
 import { paramsFor } from '../scripts/decide-regime.mjs'
@@ -154,6 +156,9 @@ const REGIME_FILE = statePath('regime.json')
 // 드라이런과 실거래가 앵커를 공유하면, 장중 드라이런 기동이 08:50에 확정한 실거래 기준을
 // 덮어써 이후 재시작 때 잘못된 분모를 쓰게 된다. trades.jsonl처럼 여기도 분리한다.
 const DAILY_RISK_FILE = statePath(DRY_RUN ? 'daily-risk.dryrun.json' : 'daily-risk.json')
+const TRADES_FILE = statePath('trades.jsonl')
+// 후보 BN R2-0 — 같은 날 재기동이 "과거 손상" 판정을 승계하는 마커. 파티션 무관 한 벌(trades.jsonl 이 한 벌이다).
+const TRADES_DAMAGE_FILE = statePath('trades-damage.json')
 // 하트비트 — 로컬 GUI 관측 전용. **어떤 판정에도 입력되지 않는다**(risk·rollover·settle-day
 // 어느 것도 읽지 않는다). 그래서 드라이런/실거래로 파일을 가르지 않는다 — daemon.pid 공유로
 // 두 모드는 애초에 동시 실행이 불가능하고(E-2), 하나여야 "마지막 세션이 어느 쪽이었나"를
@@ -1557,8 +1562,10 @@ function dailyPnlPct(positions) {
  * 당일 시작 자산을 확정한다. 기동 시 1회. KIS 추가 조회 없음 —
  * plan.cashKRW는 apply-plan이 KIS 실측 orderableCash로 덮어쓴 값이고 avgPrice는 체결가다.
  * 같은 날 재시작이면 저장값을 그대로 써서 분모가 흔들리지 않게 한다.
+ * `ledger` 는 main 이 기동 시 1회 읽은 `readTradesLedger()` 결과다 — 같은 기동의 포기 판정과
+ * 실현손익 재생이 서로 다른 판독을 보지 않게 넘겨받는다(BN R3-2). 미제공(단독 호출)이면 스스로 읽는다.
  */
-export async function establishBaseEquity(positionsData, plan) {
+export async function establishBaseEquity(positionsData, plan, ledger) {
   const today = kstDate()
   const saved = readJSON(DAILY_RISK_FILE)
   if (saved?.date === today && Number(saved.baseEquityKRW) > 0) return Number(saved.baseEquityKRW)
@@ -1573,12 +1580,12 @@ export async function establishBaseEquity(positionsData, plan) {
     // BM — 오늘 주문이 이미 있으면 KIS 현금은 시작 자산이 아니다(미체결 매수가 깎고 체결 매도가
     // 실현손익을 섞는다 → 과잉 트립). 지연 확정 포기 뒤 같은 날 재기동이 이 경로로 들어온다.
     // 판독 실패도 "주문 없음" 을 증명하지 못하므로 포기 쪽으로 접는다(신규 진입 동결 = 안전 측).
+    // BN — 오늘 것일 수 있는 깨진 줄(suspect)도 같다. 그 줄이 오늘 주문이었을 수 있다.
+    const lg = ledger ?? readTradesLedger(today)
     let reason = null
-    try {
-      if (countTodayTradeRows(readJSONL(statePath('trades.jsonl')), today, DRY_RUN) > 0) reason = '오늘 주문 발생'
-    } catch (e) {
-      reason = `거래 기록 판독 실패: ${e.message}`
-    }
+    if (lg.error) reason = `거래 기록 판독 실패: ${lg.error}`
+    else if (lg.suspectLines.length > 0) reason = '거래 기록 손상 — 오늘 주문 여부 판정 불가'
+    else if (countTodayTradeRows(lg.rows, today, DRY_RUN) > 0) reason = '오늘 주문 발생'
     if (reason) {
       baseEquityGaveUp = true // lateBase 를 만들지 않는다 — 지연 재시도 없음
       const msg = baseEquityMessage('M3', { reason })
@@ -1675,7 +1682,9 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
   if (!lateBase || baseEquityKRW > 0 || shutdownRequested) return
   try {
     const positionsData = readJSON(POSITIONS_FILE) ?? { positions: [] }
-    const todayRows = countTodayTradeRows(readJSONL(statePath('trades.jsonl')), kstDate(), DRY_RUN)
+    // BN R6 — 관대한 판독(깨진 줄 하나로 영구 WAIT 가 되지 않게). 손상 판정(R2)은 기동 1회의 소유라
+    // 여기서 부르지 않는다 — R4 이후 mtime 이 오늘로 바뀌어 기동과 다른 판정을 낸다.
+    const todayRows = countTodayTradeRows(readJSONLTolerant(TRADES_FILE).rows, kstDate(), DRY_RUN)
     const step = lateBaseEquityStep({
       nowMs,
       phase,
@@ -1722,22 +1731,117 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
 }
 
 /**
- * 당일 실현손익을 trades.jsonl에서 재생한다. 기동 시 1회.
+ * 당일 실현손익을 trades.jsonl 행(기동 판독 1회분)에서 재생한다. 기동 시 1회.
  * 별도 파일에 누계를 저장하지 않는 이유: append-only 로그에서 파생 가능한 값을 이중으로
- * 관리하면 두 개의 진실이 생긴다.
+ * 관리하면 두 개의 진실이 생긴다. 날짜 미상 행은 건너뛴다(던지면 그날 손절 감시가 0 · BN) —
+ * 그 행이 빠진 과소 복원은 `classifyTradesDamage` 가 따로 세어 신규 진입을 동결한다.
  */
-function restoreRealizedToday() {
-  const today = kstDate()
+export function restoreRealizedToday(rows, today = kstDate(), dryRun = DRY_RUN) {
   let sum = 0
-  for (const r of readJSONL(statePath('trades.jsonl'))) {
+  for (const r of rows) {
     if (r?.event !== 'FILL_CONFIRMED') continue
     if (!Number.isFinite(r.realizedPnl)) continue
-    if (!!r.dryRun !== DRY_RUN) continue
-    // ts는 UTC ISO다. slice(0,10)으로 자르면 08:50~09:00 KST가 전일 UTC로 잡혀 하루가 쪼개진다.
-    if (kstParts(new Date(r.ts)).isoDate !== today) continue
+    if (!!r.dryRun !== dryRun) continue
+    if (tradeKstDay(r.ts) !== today) continue
     sum += r.realizedPnl
   }
   return sum
+}
+
+/**
+ * ts → KST `YYYY-MM-DD`, 판독 불가면 null. ts 는 UTC ISO 다 — slice(0,10) 으로 자르면
+ * 08:50~09:00 KST 가 전일 UTC 로 잡혀 하루가 쪼개진다. Invalid Date 는 kstParts 가 RangeError 로
+ * 던지므로 먼저 거른다. 문자열만 받는 이유: `new Date(null)` 은 1970 이 되어 날짜 미상 행이
+ * "과거 증거" 로 둔갑하고, 그 행의 손익은 재생에서 조용히 빠진다.
+ */
+function tradeKstDay(ts) {
+  if (typeof ts !== 'string') return null
+  const d = new Date(ts)
+  return Number.isNaN(d.getTime()) ? null : kstParts(d).isoDate
+}
+
+/**
+ * 후보 BN R2 — trades.jsonl 손상 판정. 순수(입력 → 판정 · I/O 없음). "오늘 기록일 수 있는가" 만 가린다.
+ * 날짜 미상 항목 = ⓐ 깨진 줄 ⓑ 오늘 실현손익에 들어갈 수 있는데(체결·유한 손익·같은 파티션) 날짜 미상인 행.
+ * 항목마다 ① 오늘 마커의 (lineNo, sha256) 둘 다 일치 → past(승계) ② 파일 mtime 이 오늘 이전 → past
+ * ③ 파일상 뒤에 KST 오늘 이전 행이 있으면 past(append 순서 = 시간 순서 · 쓰는 주체가 데몬 하나 ·
+ * 뒤 행의 파티션은 묻지 않는다) ④ 그 밖에는 suspect(날짜를 모르면 오늘 것으로 본다 · 보수).
+ * ①이 있는 이유: R4 의 개행 덧붙임이 mtime 을 오늘로 바꿔, 없으면 같은 날 재기동이 어제 손상을
+ * suspect 로 뒤집는다(판정이 기동 횟수에 좌우). ⛔ suspect 는 승계하지 않는다 — 과거 증명만 승계한다.
+ * @returns {{ suspectLines: number[], pastLines: number[], past: { lineNo: number, sha256: string }[] }}
+ *   `past` 는 오늘 마커에 기록할 항목(pastLines 의 해시 포함판).
+ */
+export function classifyTradesDamage({ rows, rowLineNos, bad, mtimeMs }, today, dryRun, marker = null) {
+  const sha = (b) => createHash('sha256').update(b).digest('hex')
+  // after = 이 항목보다 파일상 뒤에 있는 rows 의 시작 인덱스
+  const items = bad.map((b) => ({ lineNo: b.lineNo, after: b.rowsBefore, sha256: sha(b.raw) }))
+  rows.forEach((r, i) => {
+    if (r?.event !== 'FILL_CONFIRMED' || !Number.isFinite(r.realizedPnl) || !!r.dryRun !== dryRun) return
+    if (tradeKstDay(r.ts) !== null) return
+    // ponytail: 파싱된 행은 원문 바이트를 들고 있지 않아 재직렬화를 해시한다 — 값이 바뀌면 해시도
+    // 바뀌고 공백만 바뀐 편집은 같은 행으로 본다(의미 불변). 원문 해시가 필요해지면 판독기가 raw 를 싣는다.
+    items.push({ lineNo: rowLineNos[i], after: i + 1, sha256: sha(JSON.stringify(r)) })
+  })
+  items.sort((a, b) => a.lineNo - b.lineNo)
+  const inherited = marker?.date === today && Array.isArray(marker.past) ? marker.past : []
+  const mtimeDay = Number.isFinite(mtimeMs) ? kstParts(new Date(mtimeMs)).isoDate : null
+  const suspectLines = []
+  const past = []
+  for (const it of items) {
+    const isPast =
+      inherited.some((p) => p?.lineNo === it.lineNo && p?.sha256 === it.sha256) ||
+      (mtimeDay !== null && mtimeDay < today) ||
+      rows.slice(it.after).some((r) => {
+        const day = tradeKstDay(r?.ts)
+        return day !== null && day < today
+      })
+    if (isPast) past.push({ lineNo: it.lineNo, sha256: it.sha256 })
+    else suspectLines.push(it.lineNo)
+  }
+  return { suspectLines, pastLines: past.map((p) => p.lineNo), past }
+}
+
+/**
+ * 기동 판독 1회: stat(mtime) → 관대한 판독 → 손상 판정. **던지지 않는다.** I/O 예외는 `error`
+ * (호출자가 "판독 불가" = 포기·동결로 처리 · ⛔ 빈 배열로 접지 마라 = "오늘 거래 0").
+ * `error` 는 오류 코드만 싣는다 — 메시지에는 절대 경로가 들어 있어 텔레그램으로 샌다.
+ */
+export function readTradesLedger(today = kstDate()) {
+  let marker = null
+  try {
+    marker = readJSON(TRADES_DAMAGE_FILE)
+  } catch {
+    // 마커 판독 실패 = 승계 없음(첫 판정과 같다 · 동결 쪽으로 기운다)
+  }
+  try {
+    let mtimeMs = NaN
+    try {
+      mtimeMs = statSync(TRADES_FILE).mtimeMs
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e
+    }
+    const parsed = readJSONLTolerant(TRADES_FILE)
+    return { rows: parsed.rows, error: null, ...classifyTradesDamage({ ...parsed, mtimeMs }, today, DRY_RUN, marker) }
+  } catch (e) {
+    return { rows: [], error: String(e.code ?? e.message), suspectLines: [], pastLines: [], past: [] }
+  }
+}
+
+/** BN R5 — M4(동결) · M5(과거 손상). 절대 경로·깨진 줄 내용을 싣지 않는다. */
+export function tradesDamageMessage(kind, ledger) {
+  const lines = (ns) => `${ns.slice(0, 5).join(', ')}번째 줄${ns.length > 5 ? ` 외 ${ns.length - 5}` : ''}`
+  if (kind === 'M4') {
+    const where = ledger.error ? `판독 불가(${ledger.error})` : lines(ledger.suspectLines)
+    return (
+      `🚨 거래 기록 손상 — state/trades.jsonl ${where}. 오늘 실현손익이 과소 복원되어 일일 손실 한도가 느슨할 수 있어 ` +
+      '종일 신규 진입을 동결합니다. 종목별 손절·익절은 계속 동작합니다. ' +
+      '원문은 그대로 두었습니다 — 그 줄을 고친 뒤 재기동하면 해제됩니다.'
+    )
+  }
+  return (
+    `⚠️ 과거 거래 기록 손상 — state/trades.jsonl ${lines(ledger.pastLines)}. 오늘 매매 영향 없음. ` +
+    '장후 정산·웹 체결 표시가 멈춥니다. 원문은 그대로 두었습니다 — 그 줄을 고쳐 주세요.'
+  )
 }
 
 function findName(positionsData, ticker) {
@@ -1894,8 +1998,37 @@ async function main() {
   )
 
   const startupPositions = readJSON(POSITIONS_FILE) ?? { positions: [] }
-  baseEquityKRW = await establishBaseEquity(startupPositions, loadTodayPlan())
-  realizedPnlToday = restoreRealizedToday()
+  // BN R3 — **순서가 규칙이다.** 판독 1회 → 기준 자산 → 실현손익 → 동결·알림 → 마커 → 개행 종단.
+  // 개행 종단이 판정·마커보다 앞이면 판정이 자기 쓰기의 mtime(오늘)을 읽어 어제 손상을 suspect 로 뒤집는다.
+  // 개행 종단은 첫 append 가능 지점(reconcileWithBroker)보다 앞이어야 잘린 꼬리가 다음 레코드를 먹지 않는다.
+  const bootToday = kstDate()
+  const ledger = readTradesLedger(bootToday)
+  baseEquityKRW = await establishBaseEquity(startupPositions, loadTodayPlan(), ledger)
+  realizedPnlToday = restoreRealizedToday(ledger.rows, bootToday)
+  if (ledger.error || ledger.suspectLines.length > 0) {
+    // E-6 래치 재사용 — 종일 동결 · 자동 해제 없음 · 재기동 시 재판정. 매도 경로는 이 래치를 보지 않는다.
+    entryFrozen = true
+    const msg = tradesDamageMessage('M4', ledger)
+    log(msg)
+    notifySafe(msg)
+  } else if (ledger.pastLines.length > 0) {
+    const msg = tradesDamageMessage('M5', ledger)
+    log(msg)
+    notifySafe(msg)
+  }
+  if (ledger.past.length > 0) {
+    try {
+      writeJSON(TRADES_DAMAGE_FILE, { date: bootToday, past: ledger.past })
+    } catch (e) {
+      // 실패해도 결과는 같은 날 재기동이 동결 쪽으로 기우는 것뿐 — 기동을 막지 않는다.
+      log(`⚠️  거래 기록 손상 마커 기록 실패(같은 날 재기동은 재판정): ${e.code ?? e.message}`)
+    }
+  }
+  try {
+    if (terminateJSONLTail(TRADES_FILE)) log('trades.jsonl 끝에 개행 1바이트를 덧붙였다(잘린 꼬리 뒤 다음 기록 보호 · 원문 무변경)')
+  } catch (e) {
+    log(`⚠️  trades.jsonl 개행 종단 실패: ${e.code ?? e.message}`)
+  }
 
   // 손절 감시 점검은 **기동 시**가 핵심이다. 오염은 장후 rollover에서 생기는데
   // 감시 루프는 REGULAR/POST_AUCTION에만 돌아, 거기에만 두면 다음 날 장이 열려야 알게 된다.

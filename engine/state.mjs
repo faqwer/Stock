@@ -63,6 +63,65 @@ export function readJSONL(path) {
     .map((line) => JSON.parse(line))
 }
 
+/**
+ * 후보 BN R1 — 깨진 줄에서 던지지 않는 JSONL 판독기. **데몬 기동·지연 확정 전용이다.**
+ * ⛔ `readJSONL` 을 이것으로 대체·위임하지 마라 — settle-day 는 던짐에 기대 시끄럽게 실패하고,
+ *   조용히 건너뛰면 정산 금액이 표시 없이 줄어든다.
+ * 버퍼를 `\n` 바이트로 가르는 이유: `bad[].raw` 는 R2-0 마커의 sha256 원천이라 **원문 바이트**여야
+ * 한다(잘린 꼬리는 UTF-8 한 글자가 반쯤 잘려 있기 쉽고, 문자열 디코드는 그 바이트를 U+FFFD 로 뭉갠다).
+ * 파일 없음 = 빈 결과 · 그 밖의 I/O 예외는 **던진다**(빈 배열로 접으면 "오늘 거래 0" 이 된다).
+ * @returns {{ rows: any[], rowLineNos: number[], bad: { lineNo: number, rowsBefore: number, raw: Buffer }[] }}
+ *   lineNo 는 빈 줄까지 센 물리 줄 번호(1부터 · 편집기에서 그 줄로 가야 한다).
+ */
+export function readJSONLTolerant(path) {
+  let buf
+  try {
+    buf = readFileSync(path)
+  } catch (e) {
+    if (e.code === 'ENOENT') return { rows: [], rowLineNos: [], bad: [] }
+    throw e
+  }
+  const rows = []
+  const rowLineNos = []
+  const bad = []
+  let start = 0
+  for (let lineNo = 1; start < buf.length; lineNo += 1) {
+    let end = buf.indexOf(10, start)
+    if (end < 0) end = buf.length
+    const raw = buf.subarray(start, end)
+    start = end + 1
+    const line = raw.toString('utf8')
+    if (!line.trim()) continue
+    try {
+      rows.push(JSON.parse(line))
+      rowLineNos.push(lineNo)
+    } catch {
+      bad.push({ lineNo, rowsBefore: rows.length, raw })
+    }
+  }
+  return { rows, rowLineNos, bad }
+}
+
+/**
+ * 후보 BN R4 — 마지막 바이트가 `\n` 이 아니면 `\n` 1바이트만 덧붙인다. 없거나 빈 파일은 무접촉.
+ * 잘린 꼬리 뒤에 다음 appendJSONL 이 붙으면 **다음 레코드까지** 판독 불가가 된다 — 그것만 막는다.
+ * ⛔ 재작성(writeFileSync·rename·truncate) 금지 — 원문 보존. ⛔ appendJSONL 안으로 넣지 마라
+ *   (잘린 꼬리는 크래시 뒤 기동에서만 생긴다 · 쓰는 주체가 데몬 하나).
+ * @returns {boolean} 덧붙였는지
+ */
+export function terminateJSONLTail(path) {
+  let buf
+  try {
+    buf = readFileSync(path)
+  } catch (e) {
+    if (e.code === 'ENOENT') return false
+    throw e
+  }
+  if (buf.length === 0 || buf[buf.length - 1] === 10) return false
+  appendFileSync(path, '\n')
+  return true
+}
+
 // ---------- 전략·설정 로더 (WORK-2026-08-17-stage-4-strategies §④ S2) ----------
 //
 // 로컬 SSOT 는 `state/strategies.json` · `state/settings.json` 이다(SystemDesign §11-1 C안).

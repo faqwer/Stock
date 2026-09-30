@@ -75,16 +75,16 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `BN` — `trades.jsonl` **깨진 줄이 데몬 기동을 막던 결함** 종결 · 선행 `BM` 기준 자산 지연 확정(`594fe34`) (KIS·LLM +0) (2026-09-30)
+
+스펙은 [`archive/WORK-2026-09-30-bn-trades-corrupt-line.md`](archive/WORK-2026-09-30-bn-trades-corrupt-line.md) · `BM` 은 [`WORK-2026-09-30-bm-base-equity-retry.md`](WORK-2026-09-30-bm-base-equity-retry.md)(자연 발생 실패일 실물 대기).
+`BM`: 기동 시 주문가능현금 조회 1회 실패가 그날 일일 손실 한도를 끄던 것을 61초→300초 지연 확정으로 회복 · 미확정 동안 신규 진입 동결 · 오늘 주문이 있으면(같은 날 재기동 포함) 확정 포기.
+`BN`: 데몬의 `trades.jsonl` 판독 3곳을 관대 판독기로 · 오늘일 수 있는 손상 = 신규 진입 동결 + M4 · 과거 증명 손상 = 경고만(M5) · 잘린 꼬리 뒤 개행 1바이트 · 같은 날 재기동 판정 승계(`state/trades-damage.json`). 둘 다 **live 선결 해제**.
+**실기동 검증** 2026-09-30 11:10~11:17 임시 루트 3회(원격·텔레그램 키 제거).
+
 ### 후보 `BB` — **다른 PC 데몬 기동 차단** 종결 (`0152e8b` · 마이그레이션 0021 · KIS +0회/일 · LLM +0회/일) (2026-09-30)
 
 스펙은 [`archive/WORK-2026-09-25-bb-cross-pc-daemon-guard.md`](archive/WORK-2026-09-25-bb-cross-pc-daemon-guard.md).
 데몬 부팅 시 원격 `daemon_heartbeat` 를 판독하고 조건부 PATCH 로 claim 한다(`engine/hostGuard.mjs` · `host_id` 0021). 기동을 막는 사유는 `OTHER_HOST_LIVE`·`LOST_RACE` **둘뿐**이고 판독 실패·미설정은 기동을 계속한다(손절 감시 우선).
 **실물 확인** §9 ①~⑩(2026-09-29 · 임시 루트·설치본) · ⑪ 2026-09-30 09:05 자동 START `CLAIMED:NOT_RUNNING` · 거부 0. 같은 날 `AU-5`(`476e666` · 0023)도 커밋됐다(AU 는 진행 중 — 스펙 소유).
-
-### 후보 `BI` — 포착 종목 **캔들 캐시** · **전략 이름 표시** 종결 (`5281c3d` 엔진 + `1edd4fd` 표시 · 마이그레이션 0020 · KIS +0회/일 · LLM +0회/일) (2026-09-29)
-
-스펙은 [`archive/WORK-2026-09-29-bi-watch-candles-strategy-name.md`](archive/WORK-2026-09-29-bi-watch-candles-strategy-name.md).
-① 1단계(`screen-candidates`)가 **이미 받은** top 후보 D봉을 `state/candles/<ticker>.json` 에 병합 저장(`cacheDailyCandles` · W·M 보존 · 읽기 실패 무접촉 · pid tmp → rename · 실패는 stderr 1줄 · exit code 불변) — GUI 포착 상세 차트가 장후 정산을 기다리지 않는다. 웹 차트는 그대로 장후(후보 `BJ` 로 보류).
-② `watchlist.strategy_key`(0020 · nullable · FK 없음) 를 미러가 **v20 이상일 때만** 싣고, GUI·웹 포착 목록·상세와 **보유 상세 배지**가 `strategyDisplayName` 으로 전략 이름을 보인다(못 찾으면 키 원문).
-**실물 확인** 1단계 임시 루트 1회(15종목 기록 · 마지막 D봉 = 전일) · 데몬 재기동 후 GUI·웹 전략 이름 표시 ✅. **남은 것** 08:30 실경로에서 포착 차트가 아침부터 차는지 자연 확인(오늘 08:30 은 수정 전 코드였다).
 
