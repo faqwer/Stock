@@ -188,6 +188,23 @@ export function unconfirmedTimeoutMessage(u) {
   const priceLabel = u.market ? '시장가' : `${n(u.price)}원`
   const amount = !u.market && u.price != null && u.qty != null ? u.price * u.qty : null
 
+  if (u.side === 'buy' && u.outcome === 'ISOLATED') {
+    // 후보 BO §3.4 — 미접수가 증명되지 않은 매수는 지우지 않는다(체결됐다면 실보유가 무추적이 된다).
+    // 미확정은 orgNo 가 없어 API 취소가 불가하다 → 사람이 HTS 에서 취소·체결을 본다.
+    const lines = [
+      `🚨 진입 주문 미확정 · 격리 — ${u.name ?? ''}(${u.ticker})`,
+      ``,
+      `주문  ${priceLabel} × ${n(u.qty)}주` + (amount != null ? ` = ${n(amount)}원 (매수)` : ' (매수)'),
+      `경과  ${elapsed} 미확정 · 사유 ${u.reasonCode ?? '-'}`,
+      ``,
+      `체결 여부를 KIS 값으로 확정하지 못했습니다.`,
+      `포지션·가드를 유지합니다 — 이 종목 손절 감시가 꺼져 있습니다.`,
+      `- HTS 에서 주문 취소 확인 · 체결 여부 확인.`,
+      `- 체결됐으면 데몬 재기동 전 pendingOrder 정리.`,
+      `${hhmmss(ts)} · ${modeTag(mode)}`,
+    ]
+    return trim(lines.join('\n'))
+  }
   if (u.side === 'buy') {
     const lines = [
       `⚠️ 진입 주문 미확정 — ${u.name ?? ''}(${u.ticker})`,
@@ -217,6 +234,46 @@ export function unconfirmedTimeoutMessage(u) {
     ``,
     `HTS 에서 미체결 주문 유무를 확인하세요.`,
     `${hhmmss(ts)} · ${modeTag(mode)}`,
+  ]
+  return trim(lines.join('\n'))
+}
+
+/**
+ * 체결 확정 불가 · 격리 알림 (후보 BO R6). 주문번호는 있는데 체결 조회 상세 행이 없고, 체결 요약·
+ * 잔고 증분으로도 확정하지 못한 pending. **가드를 유지한다** — 기계가 수량을 정하면 유령이 된다.
+ * `gaveUp` 이면 자동 점검 상한(12회)에 닿은 두 번째 알림이다.
+ * @param d { ticker, name, side, qty, reasonCode, brokerQty, baseQty, elapsedSec, checkCount, gaveUp, ts, mode }
+ */
+const ISOLATION_REASON_KO = {
+  OPEN: '미체결(잔고·요약에 체결 없음)',
+  NOT_SEEN: '잔량 없음 응답인데 체결이 아직 안 보임',
+  PARTIAL_OPEN: '부분체결 · 잔량이 살아 있을 수 있음',
+  NO_BASE: '주문 전 보유 미지',
+  NO_BALANCE: '잔고 조회 실패',
+  NO_SUMMARY: '체결 요약 없음',
+  SUMMARY_ERROR: '체결 요약 조회 실패',
+  LOCAL_DRIFT: '로컬 수량과 실잔고가 이미 다름',
+  INCONSISTENT: '수동 매매·다른 주문 간섭 의심',
+  NO_PRICE: '체결가 미확인',
+  NO_DATE: '주문 시각 판독 불가',
+}
+
+export function isolatedPendingMessage(d) {
+  const ts = d.ts ?? new Date()
+  const sec = Math.max(0, Number(d.elapsedSec) || 0)
+  const m = Math.floor(sec / 60)
+  const lines = [
+    `🚨 체결 확정 불가 · 격리${d.gaveUp ? ' · 자동 점검 종료' : ''} — ${d.name ?? ''}(${d.ticker})`,
+    ``,
+    `주문  ${d.side === 'buy' ? '매수' : '매도'} ${n(d.qty)}주 · 경과 ${m > 0 ? `${m}분 ${sec % 60}초` : `${sec}초`}`,
+    `사유  ${ISOLATION_REASON_KO[d.reasonCode] ?? '확인 불가'} (${d.reasonCode ?? '-'})`,
+    `잔고 ${d.brokerQty ?? '-'}주 · 주문 전 보유 ${d.baseQty ?? '-'}주`,
+    ``,
+    `이 종목 손절 감시가 꺼져 있습니다(중복 주문 가드 유지).`,
+    d.gaveUp ? `자동 재점검을 멈췄습니다.` : `자동 재점검은 계속합니다(최대 약 50분).`,
+    `- HTS 에서 체결·미체결 확인.`,
+    `- 체결됐으면 데몬 재기동 전 pendingOrder 정리.`,
+    `${hhmmss(ts)} · ${modeTag(d.mode)}`,
   ]
   return trim(lines.join('\n'))
 }

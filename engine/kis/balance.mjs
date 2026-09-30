@@ -245,16 +245,10 @@ export async function getOrderableCash(
 }
 
 /**
- * 일별 주문/체결 조회. 미지정 시 오늘 하루.
- * @param filter { from, to, ticker, side, filled } — filled: 'all'|'filled'|'pending'
+ * 일별 주문/체결 조회(inquire-daily-ccld) 원 요청. 상세(`getExecutions`)와 요약(`getExecutionSummary`)이
+ * **같은 TR** 이라 요청·limiter·타임아웃을 한 곳에 둔다. 응답 JSON 을 그대로 돌려준다.
  */
-export async function getExecutions(filter = {}, kis = kisConfig(), trading = tradingConfig()) {
-  const today = new Date()
-  const from = filter.from ?? yyyymmdd(today)
-  const to = filter.to ?? yyyymmdd(today)
-  const side = { buy: '02', sell: '01' }[filter.side] ?? '00'
-  const filledDvsn = { filled: '01', pending: '02' }[filter.filled] ?? '00'
-
+async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, trading) {
   await acquire()
   const token = await getToken(kis)
   const trId = trading.isPaper ? 'VTTC8001R' : 'TTTC8001R'
@@ -266,7 +260,7 @@ export async function getExecutions(filter = {}, kis = kisConfig(), trading = tr
     INQR_END_DT: to,
     SLL_BUY_DVSN_CD: side,
     INQR_DVSN: '00',
-    PDNO: filter.ticker ?? '',
+    PDNO: ticker ?? '',
     CCLD_DVSN: filledDvsn,
     ORD_GNO_BRNO: '',
     ODNO: '',
@@ -297,6 +291,26 @@ export async function getExecutions(filter = {}, kis = kisConfig(), trading = tr
   if (!res.ok || j?.rt_cd !== '0') {
     throw new Error(`KIS 체결 조회 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
   }
+  return j
+}
+
+/**
+ * 일별 주문/체결 조회. 미지정 시 오늘 하루.
+ * @param filter { from, to, ticker, side, filled } — filled: 'all'|'filled'|'pending'
+ */
+export async function getExecutions(filter = {}, kis = kisConfig(), trading = tradingConfig()) {
+  const today = new Date()
+  const j = await inquireDailyCcld(
+    {
+      from: filter.from ?? yyyymmdd(today),
+      to: filter.to ?? yyyymmdd(today),
+      side: { buy: '02', sell: '01' }[filter.side] ?? '00',
+      ticker: filter.ticker,
+      filledDvsn: { filled: '01', pending: '02' }[filter.filled] ?? '00',
+    },
+    kis,
+    trading,
+  )
 
   return (j.output1 ?? []).map((r) => ({
     orderDate: r.ord_dt,
@@ -314,4 +328,42 @@ export async function getExecutions(filter = {}, kis = kisConfig(), trading = tr
     orderTime: r.ord_tmd,
     canceled: r.cncl_yn === 'Y',
   }))
+}
+
+/**
+ * 체결 요약 판독 (후보 BO R1). 순수 함수 — 응답 JSON → `{ ordQty, ccldQty, ccldAmt }`.
+ *
+ * ⛔ **`num()` 을 쓰지 마라.** 빈 `tot_ord_qty` 가 0 으로 세탁되면 `NOT_ACCEPTED`(주문 0 · 체결 0)로
+ *    판정되어 **체결된 매수 포지션이 제거된다**(= 실보유 무감시). 판독 불가는 전부 throw(= 모른다).
+ * `msg_cd 70070000` + 숫자 `output2` 는 정상이다(T0 실측 2026-09-30 · `output1` 0건이어도 온다).
+ */
+export function parseCcldSummary(j) {
+  if (j?.rt_cd !== '0') throw new Error(`KIS 체결 요약 rt_cd=${JSON.stringify(j?.rt_cd)} — 판독 불가`)
+  const o = Array.isArray(j.output2) ? j.output2[0] : j.output2
+  if (!o || typeof o !== 'object' || Array.isArray(o)) {
+    throw new Error(`KIS 체결 요약에 output2 가 없다 (${JSON.stringify(j.output2)?.slice(0, 60)})`)
+  }
+  const field = (k) => {
+    const raw = o[k]
+    if ((typeof raw !== 'string' && typeof raw !== 'number') || String(raw).trim() === '') {
+      throw new Error(`KIS 체결 요약 ${k} 판독 불가 (${JSON.stringify(raw)})`)
+    }
+    const v = Number(String(raw).trim())
+    if (!Number.isFinite(v) || v < 0) throw new Error(`KIS 체결 요약 ${k} 비정상 (${JSON.stringify(raw)})`)
+    return v
+  }
+  return { ordQty: field('tot_ord_qty'), ccldQty: field('tot_ccld_qty'), ccldAmt: field('tot_ccld_amt') }
+}
+
+/**
+ * 종목·방향·주문일 체결 요약 (후보 BO 단계 1). 상세 행(`output1`)이 비어도 `output2` 합계는 온다
+ * (2026-09-30 실측 · `PDNO`·`SLL_BUY_DVSN_CD` 필터가 `output2` 에 먹는다).
+ * @param date 'YYYYMMDD' (KST 주문일)
+ */
+export async function getExecutionSummary({ ticker, side, date }, kis = kisConfig(), trading = tradingConfig()) {
+  if (!/^\d{8}$/.test(String(date))) throw new Error(`체결 요약 조회 날짜 비정상: ${JSON.stringify(date)}`)
+  const dvsn = { buy: '02', sell: '01' }[side]
+  if (!dvsn) throw new Error(`체결 요약 조회 방향 비정상: ${JSON.stringify(side)}`)
+  const j = await inquireDailyCcld({ from: date, to: date, side: dvsn, ticker: String(ticker), filledDvsn: '00' }, kis, trading)
+  return parseCcldSummary(j)
 }

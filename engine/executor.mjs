@@ -15,7 +15,7 @@
  */
 
 import { buy, sell } from './kis/order.mjs'
-import { getExecutions, getOrderableCash } from './kis/balance.mjs'
+import { getBalance, getExecutions, getExecutionSummary, getOrderableCash } from './kis/balance.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO } from './risk.mjs'
 import { appendJSONL, statePath } from './state.mjs'
 
@@ -113,7 +113,10 @@ async function cashGate(signal) {
  * ⚠️ 드라이런은 원장이 언제나 `null` 이라 이 게이트가 통과만 한다 — **검증 주체는
  *    드라이런이 아니라 scripts/test-gate.mjs 의 주입 케이스다**(§6.5).
  */
-export async function executeSignal(signal, { dryRun = false, heldQty = null } = {}) {
+export async function executeSignal(signal, { dryRun = false, heldQty = null, baseQty = null } = {}) {
+  // 주문 전 브로커 보유(후보 BO §3.1 단계 2 의 기준점). daemon 이 원장에서 KIS 0회로 만든다.
+  // 정수가 아니면 null(=잔고 증분 확정 불가 · 단계 1 만 탄다) — 추측값을 싣지 않는다.
+  const base = Number.isInteger(baseQty) ? baseQty : null
   // dry-run에서도 검사한다 — 게이트 자체가 검증 대상이다.
   if (signal.side === 'buy') {
     const blocked = await cashGate(signal)
@@ -180,6 +183,7 @@ export async function executeSignal(signal, { dryRun = false, heldQty = null } =
           status: 'unconfirmed',
           unconfirmedSince: nowIso,
           unconfirmedReason: 'timeout',
+          baseQty: base,
         }
         // 감사 로그. orderId 없이도 "이 시각에 타임아웃이 있었다" 는 사실을 남긴다.
         appendJSONL(statePath('trades.jsonl'), {
@@ -229,6 +233,7 @@ export async function executeSignal(signal, { dryRun = false, heldQty = null } =
     reason: signal.reason,
     submittedAt: orderResult.submittedAt,
     attempts: 1,
+    baseQty: base,
   }
 
   return { pending, trade, orderResult, clampedFrom }
@@ -288,6 +293,107 @@ export function applyPendingFill(position, fill) {
   }
 }
 
+// ---------- 상세 행 없는 체결 확정 (후보 BO · docs/WORK-2026-09-30-bo-fill-confirm-fallback.md) ----------
+//
+// `output1` 에 주문번호 행이 없어도(2026-09-30 실측 · 체결 20분 뒤에도 0건) KIS 값 두 원천 — 체결 요약
+// `output2` · 잔고 증분 — 으로 체결을 확정한다. 둘 다 못 하면 **가드를 유지한 채 격리**한다.
+// ⛔ **시간 경과로 pendingOrder 를 지우지 마라**(1회차 R5 · 사용자가 되돌렸다) — 주문수량이 든 채 가드가
+//    풀리면 확인되지 않은 수량이 포지션으로 남는다(유령 → 없는 평가손이 일일 손실 한도를 트립시킨다).
+
+/** 첫 점검까지 · 3회차까지 간격 · 그 뒤 간격 · pending 당 총 점검 상한 (§3.5 · R4). */
+const FALLBACK_FIRST_MS = 60_000
+const FALLBACK_FAST_MS = 60_000
+const FALLBACK_SLOW_MS = 300_000
+const FALLBACK_FAST_COUNT = 3
+export const FALLBACK_MAX_CHECKS = 12
+/** 격리 알림 시점(주문 경과) — R6. */
+const ISOLATE_ALERT_MS = 180_000
+
+/**
+ * "취소할 잔량 없음"(ⓐ) 인식 (R8). 전량 체결된 지정가를 90초 취소 경로가 부르면 이 응답이 온다.
+ * ponytail: live `msg_cd` 는 미측정이라 집합이 비어 있다 — 첫 관측 시 채운다(별도 커밋 · §11).
+ */
+const NO_REMAINING_MSG_CDS = new Set()
+export function isNoRemainingCancelError(e) {
+  if (e?.msgCd && NO_REMAINING_MSG_CDS.has(String(e.msgCd))) return true
+  return /정정\/?취소할 수량이 없/.test(String(e?.msg1 ?? ''))
+}
+
+/**
+ * 단계 1 — 체결 요약 판정 (§3.1). 순수 함수.
+ * @param s { ordQty:O, ccldQty:C, ccldAmt:A } — 종목·방향·주문일 필터 합계
+ * @param Q pendingOrder.qty (E-6 하향 뒤)
+ * @param noRemaining ⓐ 관측 여부
+ * ★ `O == Q` 가 핵심이다 — 같은 날 같은 종목·방향의 다른 주문이 섞이면 합계가 이 주문의 것이 아니다.
+ * `NOT_ACCEPTED` 는 호출부가 **미확정(orderId 없음) 전용**으로만 쓴다 — 주문번호가 있는 pending 에선 UNKNOWN.
+ */
+export function classifyCcldSummary(s, Q, noRemaining) {
+  const { ordQty: O, ccldQty: C, ccldAmt: A } = s ?? {}
+  if (O === Q && C === Q && A > 0) return { kind: 'FILLED', filledQty: Q, avgFillPrice: A / Q, canceled: false }
+  // ★ `O === Q` 필수 — ⓐ 는 **전량 체결일 때도** 온다. 요약이 이 주문을 아직 못 봐서 `O=0,C=0` 인
+  //   순간 "체결 0" 으로 닫으면 매도는 판 주식이 남는 유령 · 매수는 실보유 무추적이 된다(리뷰 차단).
+  if (O === Q && C === 0 && noRemaining === true) return { kind: 'CANCELED_ZERO', filledQty: 0, avgFillPrice: null, canceled: true }
+  // ⓐ 는 주문이 접수됐다는 증거라 미접수 증명이 될 수 없다 → UNKNOWN(격리 · 안전 측).
+  if (O === 0 && C === 0 && noRemaining !== true) return { kind: 'NOT_ACCEPTED' }
+  return { kind: 'UNKNOWN' }
+}
+
+/**
+ * 단계 2 — 잔고 증분 판정 (§3.1). 순수 함수.
+ * `B`=pendingOrder.baseQty(주문 전 브로커 보유) · `H`=잔고 hldg_qty(없으면 0 · 조회 실패면 null) ·
+ * `P`=잔고 평단 · `localPre`=주문 전 로컬 수량 · `s`=같은 사이클 요약.
+ * ★ 규칙 2(`localPre === B`)가 "확정 뒤 로컬 수량 = 브로커 보유" 를 보장한다 — 빼면 증분이 로컬과
+ *   어긋난 수량 위에 얹힌다.
+ * ⛔ 매수 평단을 주문가로 메우지 않는다 — KIS 값이 없으면 `NO_PRICE` 로 확정하지 않는다.
+ */
+export function classifyBalanceDelta({ side, Q, B, H, P, localPre, noRemaining, s }) {
+  const U = (reason) => ({ kind: 'UNRESOLVED', reason })
+  if (!Number.isInteger(B)) return U('NO_BASE')
+  if (!Number.isInteger(H)) return U('NO_BALANCE')
+  if (!s) return U('NO_SUMMARY')
+  if (localPre !== B) return U('LOCAL_DRIFT')
+  const C = s.ccldQty
+  const A = s.ccldAmt
+  const isBuy = side === 'buy'
+  const f = isBuy ? H - B : B - H
+  if (f < 0 || f > Q || f > C) return U('INCONSISTENT')
+  let kind
+  let canceled = false
+  // f === 0 은 "이 주문 체결을 잔고가 못 봤다" 일 뿐이다 — 닫으면 위 CANCELED_ZERO 의 `O === Q` 보호를
+  // 우회한다(요약·잔고가 함께 늦으면 체결 0 오확정). 사유를 부분체결과 갈라 알림이 오독되지 않게 한다.
+  if (f === 0) return { kind: 'OPEN', reason: noRemaining === true ? 'NOT_SEEN' : 'OPEN' }
+  if (f === Q) kind = 'FILLED'
+  else if (noRemaining === true && f === C) {
+    kind = 'FILLED_CLOSED'
+    canceled = true
+  } else return { kind: 'PARTIAL_OPEN', reason: 'PARTIAL_OPEN' }
+
+  let avgFillPrice
+  if (f === C && A > 0) avgFillPrice = A / C
+  else if (isBuy && B === 0 && H === f && P > 0) avgFillPrice = P
+  else if (!isBuy) avgFillPrice = null // 매도: 기존 "체결가 불명 · 실현손익 집계 제외" 경로
+  else return U('NO_PRICE')
+  return { kind, filledQty: f, avgFillPrice, canceled }
+}
+
+/** ISO 시각 → KST 'YYYYMMDD'. 판독 불가면 null (R2). */
+function kstYmd(iso) {
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return null
+  return new Date(ms + 9 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '')
+}
+
+/** 대체 점검 시각 도래 여부 (R4). */
+function fallbackDue(po, now) {
+  if (!(now - Date.parse(po.submittedAt) >= FALLBACK_FIRST_MS)) return false
+  const n = po.checkCount ?? 0
+  if (n >= FALLBACK_MAX_CHECKS) return false
+  const last = Date.parse(po.checkedAt)
+  if (!Number.isFinite(last)) return true
+  if (Date.parse(po.noRemainingAt) > last) return true // ⓐ 관측 직후는 즉시
+  return now - last >= (n < FALLBACK_FAST_COUNT ? FALLBACK_FAST_MS : FALLBACK_SLOW_MS)
+}
+
 /**
  * KIS 체결 조회로 pending을 정리하고 체결 결과를 포지션에 반영한다. daemon이 30초마다 호출.
  *
@@ -298,18 +404,35 @@ export function applyPendingFill(position, fill) {
  *
  * ★ **미확정(`status='unconfirmed'`) pending 도 여기서 다룬다** — POST 타임아웃 후 orderId 가
  *   null 이라 일반 경로가 매칭 못 한다. `(ticker · side · qty · price · submittedAt ± 60초)` 로
- *   `getExecutions` 결과에서 회수하고, 상한(§③-4) 도달 시 매수는 포지션 제거, 매도는
- *   `pendingOrder` 만 제거해 손절 감시를 되살린다.
+ *   `getExecutions` 결과에서 회수한다. 상한 만료 순간 요약·잔고로 한 번 더 확정을 시도하고(BO §3.4),
+ *   `NOT_ACCEPTED` 증명일 때만 매수 포지션을 제거한다 — 그 밖의 매수는 **격리**(가드 유지)한다.
+ *   매도는 기존대로 `pendingOrder` 만 제거해 손절 감시를 되살린다.
+ *
+ * ★ **상세 행이 없는 주문번호 pending**(BO R3)은 60초부터 요약 → 잔고 증분으로 확정한다(R4·R5).
+ *   못 하면 가드를 유지하고 180초에 격리 알림 1건 · 점검 상한 12회에 1건 더(R6).
+ *
+ * 주입(R12): `fetchExecutions`·`fetchSummary`·`fetchBalance` — 기본값 실함수(전부 limiter 경유).
  *
  * @returns {
  *   positions, resolved, removed, stillPending, realizedPnlKRW, unpricedSells,
- *   sellFillsToNotify, unconfirmedExpired, fills
+ *   sellFillsToNotify, unconfirmedExpired, fills, matchLog, checked, isolated, isolatedGaveUp, fallbackLog
  * }
- *   `fills` — 확정 체결 [{ ticker, side, filledQty }] (daemon 의 매도 수량 원장 갱신용)
+ *   `fills` — 확정 체결 [{ ticker, side, filledQty, baseQty }] (daemon 의 매도 수량 원장 갱신용)
  *   `sellFillsToNotify` — 미확정에서 매칭된 뒤 정상 확정된 매도 (daemon 이 텔레그램 발송)
- *   `unconfirmedExpired` — 상한 도달로 승격된 항목 (daemon 이 텔레그램 발송)
+ *   `unconfirmedExpired` — 상한 도달 항목 · `outcome`: REMOVED(매수 제거) | ISOLATED(매수 격리) | RELEASED(매도 가드 해제)
+ *   `checked` — 이 사이클에 대체 점검한 종목(pendingOrder 의 점검 필드가 바뀌었다 → daemon 이 저장)
+ *   `isolated`·`isolatedGaveUp` — 격리 알림 대상 (daemon 이 텔레그램 발송)
  */
-export async function resolvePendingOrders(positions, { dryRun = false, now = Date.now() } = {}) {
+export async function resolvePendingOrders(
+  positions,
+  {
+    dryRun = false,
+    now = Date.now(),
+    fetchExecutions = getExecutions,
+    fetchSummary = getExecutionSummary,
+    fetchBalance = getBalance,
+  } = {},
+) {
   if (!positions.some((p) => p.pendingOrder)) {
     return {
       positions,
@@ -321,6 +444,11 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
       sellFillsToNotify: [],
       unconfirmedExpired: [],
       fills: [],
+      matchLog: [],
+      checked: [],
+      isolated: [],
+      isolatedGaveUp: [],
+      fallbackLog: [],
     }
   }
 
@@ -330,6 +458,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
 
   let executions = null
   let fillOf
+  let hasRow = () => true // 드라이런: 대체 확정 대상 없음(R11)
   if (dryRun) {
     // 시장가는 pendingOrder.price가 null이다. 평단으로 대신하면 실현손익이 항상 0이 되어
     // 손익 경로를 드라이런으로 전혀 검증할 수 없으므로, 최근 시세를 체결가로 가정한다.
@@ -339,7 +468,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
       canceled: false,
     })
   } else {
-    executions = await getExecutions({ filled: 'all' })
+    executions = await fetchExecutions({ filled: 'all' })
     const byOrderId = new Map()
     const canceledByOrigin = new Set()
     for (const e of executions) {
@@ -363,6 +492,7 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
       const hit = byOrderId.get(p.pendingOrder.orderId) ?? { filledQty: 0, canceled: false }
       return canceledByOrigin.has(p.pendingOrder.orderId) ? { ...hit, canceled: true } : hit
     }
+    hasRow = (id) => byOrderId.has(id) || canceledByOrigin.has(id)
   }
 
   // ── 1단계: 미확정 pending 을 실체결 조회에서 매칭해 orderId 회수 (§③-3-c).
@@ -408,6 +538,75 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
     }
   }
 
+  // ── 대체 확정 (BO R5). 잔고는 **사이클당 1회**만 부르고 대상 종목이 공유한다(§3.5 · rate 예산).
+  //    조회 실패도 사이클 안에서는 재시도하지 않는다(null 캐시).
+  const fallbackLog = [] // { ticker, msg } — daemon 이 로그로 남긴다
+  let balancePromise = null
+  const balanceOnce = () =>
+    (balancePromise ??= Promise.resolve()
+      .then(() => fetchBalance())
+      .then((b) => {
+        const m = new Map()
+        for (const x of b.positions) m.set(String(x.ticker), x)
+        return m
+      })
+      .catch((e) => {
+        fallbackLog.push({ ticker: '-', msg: `잔고 조회 실패(대체 확정): ${e?.message ?? e}` })
+        return null
+      }))
+
+  /**
+   * 점검 1회. pendingOrder 의 `checkedAt`·`checkCount` 를 갱신한다(조회 실패도 1회로 센다 — 상한이 호출량을 묶는다).
+   * @returns { fill, by } 확정 | { notAccepted: true } | { reason, H } 미확정
+   */
+  const fallbackCheck = async (p, unconfirmed) => {
+    const po = p.pendingOrder
+    po.checkedAt = new Date(now).toISOString()
+    po.checkCount = (po.checkCount ?? 0) + 1
+    const date = kstYmd(po.submittedAt)
+    if (!date) return { reason: 'NO_DATE', H: null }
+    let s
+    try {
+      s = await fetchSummary({ ticker: p.ticker, side: po.side, date })
+    } catch (e) {
+      fallbackLog.push({ ticker: p.ticker, msg: `체결 요약 조회 실패: ${e?.message ?? e}` })
+      return { reason: 'SUMMARY_ERROR', H: null }
+    }
+    const noRemaining = !!po.noRemainingAt
+    const c1 = classifyCcldSummary(s, po.qty, noRemaining)
+    if (c1.kind === 'FILLED' || c1.kind === 'CANCELED_ZERO') return { fill: c1, by: 'ccld-summary' }
+    if (c1.kind === 'NOT_ACCEPTED' && unconfirmed) return { notAccepted: true }
+    const B = Number.isInteger(po.baseQty) ? po.baseQty : null
+    // 기준점이 없으면 잔고를 불러도 확정할 수 없다 — 호출하지 않는다(규칙 1 과 같은 결과 · 예산 절약).
+    const bal = B === null ? null : await balanceOnce()
+    const row = bal?.get(String(p.ticker))
+    const H = bal ? (row?.qty ?? 0) : null
+    const c2 = classifyBalanceDelta({
+      side: po.side,
+      Q: po.qty,
+      B,
+      H,
+      P: row?.avgPrice ?? 0,
+      localPre: po.side === 'buy' ? p.qty - po.qty : p.qty,
+      noRemaining,
+      s,
+    })
+    if (c2.kind === 'FILLED' || c2.kind === 'FILLED_CLOSED') return { fill: c2, by: 'balance-delta' }
+    return { reason: c2.reason, H }
+  }
+
+  const isolationDetail = (p, r, ageMs) => ({
+    ticker: p.ticker,
+    name: p.name,
+    side: p.pendingOrder.side,
+    qty: p.pendingOrder.qty,
+    reasonCode: r.reason ?? 'UNKNOWN',
+    brokerQty: r.H ?? null,
+    baseQty: Number.isInteger(p.pendingOrder.baseQty) ? p.pendingOrder.baseQty : null,
+    elapsedSec: Math.round(ageMs / 1000),
+    checkCount: p.pendingOrder.checkCount,
+  })
+
   const maxUnconfirmedSec = unconfirmedMaxSec()
   const next = []
   const resolved = []
@@ -416,6 +615,9 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
   const unpricedSells = []
   const sellFillsToNotify = []
   const unconfirmedExpired = []
+  const checked = []
+  const isolated = []
+  const isolatedGaveUp = []
   // 확정 체결만 모은다 — daemon 의 매도 수량 원장이 이 값으로만 증감한다(E-6 §6.3).
   const fills = []
   let realizedPnlKRW = 0
@@ -425,54 +627,111 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
       continue
     }
 
-    // ── 2단계: 매칭 못 한 미확정은 상한 판정만 한다 — orderId 가 없어 applyPendingFill 로 못 간다.
+    let fill = null
+    let confirmedBy = null
+
+    // ── 2단계: 매칭 못 한 미확정 — orderId 가 없어 상세 행으로는 못 간다.
     if (p.pendingOrder.status === 'unconfirmed') {
       const po = p.pendingOrder
       const ageSec = Math.max(0, (now - Date.parse(po.unconfirmedSince)) / 1000)
-      if (ageSec > maxUnconfirmedSec) {
-        // 상한 도달 — 승격.
-        const detail = {
-          ticker: p.ticker,
-          name: p.name,
-          side: po.side,
-          qty: po.qty,
-          price: po.price,
-          market: po.market,
-          reason: po.reason,
-          unconfirmedSec: Math.round(ageSec),
-        }
-        appendJSONL(statePath('trades.jsonl'), {
-          ts: new Date().toISOString(),
-          ticker: p.ticker,
-          event: 'ORDER_UNCONFIRMED_TIMEOUT',
-          side: po.side,
-          qty: po.qty,
-          price: po.price,
-          market: po.market,
-          reason: po.reason,
-          unconfirmedSec: Math.round(ageSec),
-          dryRun,
-        })
-        unconfirmedExpired.push(detail)
-        if (po.side === 'buy') {
-          // 매수: 포지션 제거. 알림에서 "접수됐을 가능성 있음 — HTS 확인 필요" 를 알린다.
-          removed.push(p.ticker)
-        } else {
-          // 매도: pendingOrder 만 제거. **포지션은 남긴다** — 손절 감시 부활.
-          // 재판정에서 매도 조건이 여전히 참이면 새 주문이 나간다(중복 방지 가드가 해제됐으므로).
-          const { pendingOrder, ...rest } = p
-          next.push(rest)
-        }
+      if (!(ageSec > maxUnconfirmedSec)) {
+        // 상한 미도달 — 계속 미확정. 다음 사이클에 다시 매칭 시도.
+        stillPending.push(p.ticker)
+        next.push(p)
         continue
       }
-      // 상한 미도달 — 계속 미확정. 다음 사이클에 다시 매칭 시도.
-      stillPending.push(p.ticker)
-      next.push(p)
-      continue
+      if (po.isolatedAlertedAt) {
+        // 만료 뒤 격리된 매수 — R4 주기로 확정만 시도한다(만료 이벤트·알림은 이미 1회 나갔다 · R7).
+        // ponytail: 여기서의 NOT_ACCEPTED 는 제거하지 않는다(격리 유지 · 사람이 이미 알림을 받았다).
+        if (!dryRun && fallbackDue(po, now)) {
+          checked.push(p.ticker)
+          const r = await fallbackCheck(p, true)
+          if (r.fill) {
+            fill = r.fill
+            confirmedBy = r.by
+          } else if (po.checkCount >= FALLBACK_MAX_CHECKS) {
+            isolatedGaveUp.push(isolationDetail(p, r, now - Date.parse(po.submittedAt)))
+          }
+        }
+        if (!fill) {
+          stillPending.push(p.ticker)
+          next.push(p)
+          continue
+        }
+      } else {
+        // 상한 도달 순간 — 단계 1 → 단계 2 (BO §3.4). 드라이런은 조회하지 않는다(R11 · 기존 동작).
+        const r = dryRun ? {} : await fallbackCheck(p, true)
+        if (!dryRun) checked.push(p.ticker)
+        if (r.fill) {
+          fill = r.fill
+          confirmedBy = r.by
+        } else {
+          const isBuy = po.side === 'buy'
+          // 매수 제거는 **미접수 증명(NOT_ACCEPTED)** 일 때만 — 모르면 지우지 않는다(F6).
+          // 매도는 기존 동작(pendingOrder 제거 · 손절 감시 부활 · 실보유 주식에 대한 기존 설계).
+          const outcome = isBuy ? (dryRun || r.notAccepted ? 'REMOVED' : 'ISOLATED') : 'RELEASED'
+          const detail = {
+            ticker: p.ticker,
+            name: p.name,
+            side: po.side,
+            qty: po.qty,
+            price: po.price,
+            market: po.market,
+            reason: po.reason,
+            unconfirmedSec: Math.round(ageSec),
+            outcome,
+            reasonCode: r.notAccepted ? 'NOT_ACCEPTED' : (r.reason ?? null),
+          }
+          appendJSONL(statePath('trades.jsonl'), {
+            ts: new Date().toISOString(),
+            ticker: p.ticker,
+            event: 'ORDER_UNCONFIRMED_TIMEOUT',
+            side: po.side,
+            qty: po.qty,
+            price: po.price,
+            market: po.market,
+            reason: po.reason,
+            unconfirmedSec: Math.round(ageSec),
+            outcome,
+            dryRun,
+          })
+          unconfirmedExpired.push(detail)
+          if (outcome === 'REMOVED') removed.push(p.ticker)
+          else if (outcome === 'ISOLATED') {
+            // 가드·수량·평단 무변경. 이 표식이 "만료 알림 1회" 와 이후 주기 점검(R7)을 가른다.
+            po.isolatedAlertedAt = new Date(now).toISOString()
+            stillPending.push(p.ticker)
+            next.push(p)
+          } else {
+            const { pendingOrder, ...rest } = p
+            next.push(rest)
+          }
+          continue
+        }
+      }
+    } else {
+      // ── 3단계: 일반 경로 (orderId 있음). 미확정에서 매칭된 것도 여기서 확정된다.
+      fill = fillOf(p)
+      const po = p.pendingOrder
+      // R3 — 상세 행도 취소 행도 없는 주문번호 pending 만 대체 확정 대상이다(행이 있으면 기존 경로).
+      if (!dryRun && po.orderId && !hasRow(po.orderId) && fallbackDue(po, now)) {
+        checked.push(p.ticker)
+        const r = await fallbackCheck(p, false)
+        if (r.fill) {
+          fill = r.fill
+          confirmedBy = r.by
+        } else {
+          // R6 — 격리. ⛔ pendingOrder 제거·수량/평단 변경·FILL_CONFIRMED 전부 없음.
+          const ageMs = now - Date.parse(po.submittedAt)
+          if (ageMs >= ISOLATE_ALERT_MS && !po.isolatedAlertedAt) {
+            po.isolatedAlertedAt = new Date(now).toISOString()
+            isolated.push(isolationDetail(p, r, ageMs))
+          }
+          if (po.checkCount >= FALLBACK_MAX_CHECKS) isolatedGaveUp.push(isolationDetail(p, r, ageMs))
+        }
+      }
     }
 
-    // ── 3단계: 일반 경로 (orderId 있음). 미확정에서 매칭된 것도 여기서 확정된다.
-    const fill = fillOf(p)
     const { position, closed, appliedQty, realizedPnl } = applyPendingFill(p, fill)
     if (!closed) {
       stillPending.push(p.ticker)
@@ -492,9 +751,16 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
       avgFillPrice: fill.avgFillPrice ?? null,
       avgPrice: p.avgPrice, // 실현손익의 근거를 로그만으로 재구성할 수 있게 남긴다
       realizedPnl,
+      ...(confirmedBy ? { confirmedBy } : {}), // 상세 행 없이 확정된 경로(BO §4)
       dryRun, // 드라이런 체결이 실거래 집계에 섞이지 않게 하는 표식
     })
-    fills.push({ ticker: p.ticker, side: p.pendingOrder.side, filledQty: appliedQty })
+    // baseQty 동봉 — 원장에 키가 없던 종목(오늘 산 종목)도 확정 체결로 키가 생긴다(BO R9).
+    fills.push({
+      ticker: p.ticker,
+      side: p.pendingOrder.side,
+      filledQty: appliedQty,
+      baseQty: Number.isInteger(p.pendingOrder.baseQty) ? p.pendingOrder.baseQty : null,
+    })
     resolved.push(p.ticker)
     // 매도 체결 알림 — 미확정에서 매칭된 매도는 executeSellSignal 시점에 알림을 못 보냈다(§③-3-d).
     // 여기서 daemon 에 반환해 대신 발송한다. 정상 경로(orderId 를 처음부터 갖고 있던 매도)는
@@ -527,6 +793,10 @@ export async function resolvePendingOrders(positions, { dryRun = false, now = Da
     unconfirmedExpired,
     fills,
     matchLog, // 미확정 매칭 성공 항목 — daemon 이 로그로 남긴다
+    checked,
+    isolated,
+    isolatedGaveUp,
+    fallbackLog,
   }
 }
 

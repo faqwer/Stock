@@ -47,13 +47,14 @@ import {
   attachPending,
   executeSignal,
   hasPendingOrder,
+  isNoRemainingCancelError,
   pendingAgeMs,
   resolvePendingOrders,
 } from './executor.mjs'
 import { cancel } from './kis/order.mjs'
 import { getBalance, getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as telegramConfigured, notifyBlock, sendText } from './notify/telegram.mjs'
-import { buyMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
+import { buyMessage, isolatedPendingMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
 import {
   initMirror,
   markDailyRisk,
@@ -442,15 +443,23 @@ export function initHeldQty(brokerPositions) {
 }
 
 /**
- * 확정 체결을 원장에 반영. **없던 키를 만들지 않는다** — 스냅샷에 없던 티커의 실보유는
+ * 확정 체결을 원장에 반영. **추정으로는 없던 키를 만들지 않는다** — 스냅샷에 없던 티커의 실보유는
  * 우리가 모르는 값이고(UNTRACKED 가능), 추정 상한으로 매도를 깎으면 손절이 부분 집행된다.
+ * 예외는 체결에 `baseQty`(주문 전 브로커 보유 · 기동 스냅샷 + 확정 체결에서 온 값)가 정수로 실린
+ * 경우 하나다(후보 BO R9) — 근거가 기동 잔고 원장(키 부재 = 0) + KIS 확정 체결이라 추정 상한이 아니고, 오늘 산 종목의 같은 날 매도가
+ * `baseQty` 를 갖게 하는 전제다(없으면 두 번째 주문의 잔고 증분 확정이 불가능하다).
  * 체결 수량이 손상값이면 그 키를 지운다(= 모르게 됐다).
  */
 export function applyFillToHeldQty(map, fill) {
   if (!map) return
   const key = String(fill?.ticker)
-  if (!map.has(key)) return
   const q = fill?.filledQty
+  if (!map.has(key)) {
+    if (!Number.isInteger(fill?.baseQty) || !Number.isInteger(q) || q < 0) return
+    const v = fill.baseQty + (fill.side === 'buy' ? q : -q)
+    if (v >= 0) map.set(key, v) // 음수 = 기준점이 틀렸다 → 미지로 남긴다
+    return
+  }
   if (!Number.isInteger(q) || q < 0) {
     map.delete(key)
     return
@@ -467,6 +476,24 @@ export function forgetHeldQty(map, ticker) {
 
 /** 원장이 아는 상한. 모르면 null(=무검사 통과). */
 const heldQtyOf = (ticker) => heldQtyByTicker?.get(String(ticker)) ?? null
+
+/**
+ * 주문 전 브로커 보유 = `pendingOrder.baseQty` (후보 BO §3.1 · KIS 0회). 잔고 증분 확정의 기준점이다.
+ * - 원장 null(드라이런·기동 잔고 실패) → null
+ * - 키 있음 → 그 값
+ * - 키 없음 · 매수 · 로컬에 그 종목 포지션 없음(신규 진입) → 0 (기동 스냅샷에 없었고, 이후 데몬
+ *   매수는 R9 로 키를 만든다)
+ * - 그 밖 → null (모른다 — 기준점을 지어내지 않는다)
+ */
+export function baseQtyOf(map, ticker, side, positions) {
+  if (!map) return null
+  const key = String(ticker)
+  if (map.has(key)) return map.get(key)
+  // ponytail: 0 은 KIS 값이 아니라 "기동 잔고 원장에 키가 없으면 0 으로 본다" 는 추론이다 — 기동 뒤 HTS 로
+  //   같은 종목을 정확히 Q주 수동 매수하고 우리 주문이 미체결이면 FILLED 로 오판할 수 있다(Q4 운영 전제로 수용).
+  if (side === 'buy' && !(positions ?? []).some((p) => String(p.ticker) === key)) return 0
+  return null
+}
 
 // ---------- 전략 테이블 (WORK-2026-08-17-stage-4-strategies §④ S2) ----------
 //
@@ -685,20 +712,41 @@ async function tick() {
           log(`[${s.ticker}] 미확정→확정 매도 알림 생성 실패: ${e.message}`)
         }
       }
-      // 미확정 상한 도달 (§③-4). 매수는 포지션 제거 · 매도는 pendingOrder 만 제거.
+      // 미확정 상한 도달 (§③-4 · BO §3.4). 매수는 미접수 증명이면 제거 · 아니면 격리(가드 유지) ·
+      // 매도는 pendingOrder 만 제거.
       for (const u of r.unconfirmedExpired ?? []) {
-        // 미확정 **매수** 만료는 접수 여부를 모르게 된 순간이다 — 상한을 미지로 되돌린다.
-        if (u.side === 'buy') forgetHeldQty(heldQtyByTicker, u.ticker)
+        // 미확정 **매수** 제거는 원장 상한을 미지로 되돌린다. 격리는 원장 무접촉(BO §3.6 · G-E6h ⑤).
+        if (u.side === 'buy' && u.outcome === 'REMOVED') forgetHeldQty(heldQtyByTicker, u.ticker)
         try {
           notifySafe(unconfirmedTimeoutMessage({ ...u, mode: MODE, ts: new Date() }))
         } catch (e) {
           log(`[${u.ticker}] 미확정 상한 알림 생성 실패: ${e.message}`)
         }
-        log(
-          `⚠️ [${u.ticker}] 주문 미확정 ${u.unconfirmedSec}초 — ${u.side === 'buy' ? '포지션 제거' : 'pendingOrder 해제 · 손절 감시 부활'}`,
-        )
+        const what = { REMOVED: '포지션 제거', ISOLATED: `격리 — 가드 유지 (${u.reasonCode ?? '-'})`, RELEASED: 'pendingOrder 해제 · 손절 감시 부활' }
+        log(`⚠️ [${u.ticker}] 주문 미확정 ${u.unconfirmedSec}초 — ${what[u.outcome] ?? u.outcome}`)
       }
-      if (r.resolved.length || r.removed.length || (r.unconfirmedExpired?.length ?? 0) > 0 || (r.matchLog?.length ?? 0) > 0) {
+      // 상세 행 없는 체결의 대체 확정 (BO R5·R6). 조회 실패는 로그 1줄 — pending 은 무변경이다.
+      for (const f of r.fallbackLog ?? []) log(`[${f.ticker}] ${f.msg}`)
+      for (const [list, gaveUp] of [[r.isolated ?? [], false], [r.isolatedGaveUp ?? [], true]]) {
+        for (const d of list) {
+          log(
+            `⚠️ [${d.ticker}] 체결 확정 불가 ${d.elapsedSec}초 — 격리(가드 유지)${gaveUp ? ' · 자동 점검 종료' : ''} ` +
+              `사유=${d.reasonCode} 잔고=${d.brokerQty ?? '-'} baseQty=${d.baseQty ?? '-'} 점검=${d.checkCount}`,
+          )
+          try {
+            notifySafe(isolatedPendingMessage({ ...d, gaveUp, mode: MODE, ts: new Date() }))
+          } catch (e) {
+            log(`[${d.ticker}] 격리 알림 생성 실패: ${e.message}`)
+          }
+        }
+      }
+      if (
+        r.resolved.length ||
+        r.removed.length ||
+        (r.unconfirmedExpired?.length ?? 0) > 0 ||
+        (r.matchLog?.length ?? 0) > 0 ||
+        (r.checked?.length ?? 0) > 0
+      ) {
         positionsData.updatedAt = new Date().toISOString()
         savePositions(positionsData)
         markTrades() // resolvePendingOrders가 FILL_CONFIRMED/ORDER_UNCONFIRMED_TIMEOUT 를 append했다
@@ -812,7 +860,11 @@ async function tick() {
       if (!sig) continue
 
       try {
-        const result = await executeSignal(sig, { dryRun: DRY_RUN })
+        // baseQty = 주문 전 브로커 보유(BO §3.1 단계 2 기준점). 매수는 heldQty 축이 아니다(E-6).
+        const result = await executeSignal(sig, {
+          dryRun: DRY_RUN,
+          baseQty: baseQtyOf(heldQtyByTicker, sig.ticker, 'buy', positionsData.positions),
+        })
         // 현금 게이트에 막힌 경우: 주문이 나가지 않았으므로 포지션도 만들지 않는다.
         if (result.skipped) {
           handleEntrySkip(c, result)
@@ -822,8 +874,8 @@ async function tick() {
         const { pending, timedOut } = result
         // ★ **미확정 매수도 낙관적으로 포지션을 만든다** (WORK-2026-08-25-order-timeout §③-3-a).
         //   접수됐으면 다음 resolve 사이클에 매칭돼 avgPrice·strategy_key·rationale 근거가 그대로
-        //   실현손익 산정에 쓰인다. 매칭 못 하고 180초를 넘으면 resolvePendingOrders 가 포지션을
-        //   제거하고 unconfirmedExpired 로 승격시켜 daemon 이 알림을 낸다.
+        //   실현손익 산정에 쓰인다. 매칭 못 하고 180초를 넘으면 resolvePendingOrders 가 요약·잔고로
+        //   확정을 시도하고, 미접수 증명이면 포지션을 제거 · 아니면 격리(가드 유지)한다(BO §3.4).
         const newPos = {
           ticker: c.ticker,
           name: c.name,
@@ -1198,7 +1250,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
   }
   try {
     // 매도 수량 상한(E-6 §6.2). 원장이 모르면 null 이고 거동은 이 스펙 이전과 동일하다.
-    const result = await executeSignal(sig, { dryRun: DRY_RUN, heldQty: heldQtyOf(sig.ticker) })
+    const result = await executeSignal(sig, { dryRun: DRY_RUN, heldQty: heldQtyOf(sig.ticker), baseQty: baseQtyOf(heldQtyByTicker, sig.ticker, 'sell', positionsData.positions) })
     const { pending, timedOut } = result
     // 매도는 현금 게이트를 거치지 않으므로 도달하지 않는 경로지만, attachPending(null)이
     // 기존 pendingOrder를 지워 멱등성 가드를 무력화하므로 막아 둔다.
@@ -1301,6 +1353,9 @@ async function cancelStalePendings(positionsData) {
   for (const p of positionsData.positions) {
     const po = p.pendingOrder
     if (!po || po.market === true) continue
+    // 취소할 잔량이 없다고 KIS 가 이미 말했다(ⓐ · BO R8) — 재취소도 3회 실패 경보도 없다.
+    // 확정은 resolvePendingOrders 의 체결 요약이 즉시 점검으로 한다.
+    if (po.noRemainingAt) continue
     if (pendingAgeMs(po, nowMs) < PENDING_STALE_SEC * 1000) continue
 
     const attempts = po.cancelAttempts ?? 0
@@ -1345,6 +1400,14 @@ async function cancelStalePendings(positionsData) {
       await cancel({ ticker: p.ticker, orderId: po.orderId, orgNo: po.orgNo })
       log(`[${p.ticker}] 미체결 주문 취소 요청 (${po.orderId})`)
     } catch (e) {
+      // ⓐ "정정/취소할 수량이 없습니다" = 전량 체결(또는 이미 취소) — 실패가 아니다(BO R8).
+      //    실패로 세면 3회 뒤 거짓 "잔량이 감시 밖" 경보가 나간다. **cancelAttempts 증가 앞**이어야 한다.
+      if (isNoRemainingCancelError(e)) {
+        po.noRemainingAt = new Date().toISOString()
+        log(`[${p.ticker}] 취소할 잔량 없음 (msg_cd=${e.msgCd ?? '-'}) — 체결 요약으로 확정한다`)
+        changed = true
+        continue
+      }
       log(`[${p.ticker}] 취소 요청 실패: ${e.message}`)
     }
     // 성공·실패 무관하게 기록한다. 실패도 재시도 간격·상한의 대상이다.
@@ -1553,9 +1616,20 @@ function markDailyRiskIfChanged(positionsData) {
  */
 function dailyPnlPct(positions) {
   if (!(baseEquityKRW > 0)) return 0 // 판정 불가 — 트립하지 않는다
+  return ((realizedPnlToday + unrealizedPnlKRW(positions)) / baseEquityKRW) * 100
+}
+
+/** 일일 손실 산식의 미실현 합(원). 순수 함수 — 게이트가 값으로 잰다(G-BO8). */
+export function unrealizedPnlKRW(positions) {
   let unreal = 0
-  for (const p of positions) unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * p.qty
-  return ((realizedPnlToday + unreal) / baseEquityKRW) * 100
+  for (const p of positions) {
+    // 매수 pending 의 주문 수량은 체결 확정 전이라 평가손익이 없다(BO R10). 넣으면 체결됐는지
+    // 모르는 수량의 **없는 손실**이 한도를 트립시켜 실보유 전 종목을 강제 청산할 수 있다.
+    // 매도 pending 은 그대로 — 주식은 체결 확정 전까지 보유다(실현손익은 확정 시 들어온다).
+    const q = p.pendingOrder?.side === 'buy' ? Math.max(0, p.qty - p.pendingOrder.qty) : p.qty
+    unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * q
+  }
+  return unreal
 }
 
 /**

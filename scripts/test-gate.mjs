@@ -42,16 +42,22 @@ import {
 } from '../engine/state.mjs'
 import {
   applyPendingFill,
+  classifyBalanceDelta,
   classifyCashBlock,
+  classifyCcldSummary,
+  isNoRemainingCancelError,
   resolvePendingOrders,
   sellQtyGate,
 } from '../engine/executor.mjs'
+import { parseCcldSummary } from '../engine/kis/balance.mjs'
 import {
   applyFillToHeldQty,
   eodExitLabel,
   forgetHeldQty,
   initHeldQty,
   parseTickBudgetMs,
+  baseQtyOf,
+  unrealizedPnlKRW,
   TICK_BUDGET_DEFAULT_MS,
   TICK_BUDGET_MAX_MS,
   TICK_BUDGET_MIN_MS,
@@ -10685,12 +10691,14 @@ check('G-E6h ★★ daemon 배선 5축 (원장 초기화 · 전달 · 진입 경
     /executeSignal\(sig, \{ dryRun: DRY_RUN, heldQty:/,
     '매도가 heldQty 를 넘기지 않는다',
   )
-  // ② 진입(매수) 경로는 그대로다 — 매수는 이 가드의 축이 아니다
+  // ② 진입(매수) 경로에는 heldQty 가 없다 — 매수는 이 가드의 축이 아니다
+  //    (후보 BO 가 baseQty 만 더했다 · 호출부는 매수 1 + 매도 1 = 2건)
   assert.equal(
-    src.split('executeSignal(sig, { dryRun: DRY_RUN })').length - 1,
+    (src.match(/executeSignal\(sig, \{\n\s+dryRun: DRY_RUN,\n\s+baseQty: [^\n]*\n\s+\}\)/g) ?? []).length,
     1,
-    '진입 경로 호출이 1건이 아니다 — 매수에 heldQty 가 붙었거나 매도가 안 붙었다',
+    '진입 경로 호출이 1건이 아니다 — 매수에 heldQty 가 붙었거나 baseQty 가 빠졌다',
   )
+  assert.equal((src.match(/executeSignal\(sig, /g) ?? []).length, 2, 'executeSignal 호출부가 2건(매수·매도)이 아니다')
   // ③ 잔고 조회 성공 경로에서만 원장을 만든다 (드라이런·실패는 null 유지)
   const reconcileBody = sliceFnBody(src, 'async function reconcileWithBroker(filePositions) {')
   assert.match(reconcileBody, /initHeldQty\(/, '잔고 대조가 원장을 초기화하지 않는다')
@@ -16029,8 +16037,10 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
     // 데몬 산식 사본 잠금 — daemon.mjs 는 최상위 부작용이 있어 import 할 수 없다. 문장을 대조한다.
     const dSrc = lf(['engine', 'daemon.mjs'])
     for (const line of [
-      'for (const p of positions) unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * p.qty',
-      'return ((realizedPnlToday + unreal) / baseEquityKRW) * 100',
+      // 후보 BO R10 — 매수 pending 의 주문 수량은 미실현에서 뺀다(아래 사본도 같은 산식)
+      "const q = p.pendingOrder?.side === 'buy' ? Math.max(0, p.qty - p.pendingOrder.qty) : p.qty",
+      'unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * q',
+      'return ((realizedPnlToday + unrealizedPnlKRW(positions)) / baseEquityKRW) * 100',
       'for (const p of positionsData.positions) base += p.avgPrice * p.qty',
       'isDailyLossBreached(pnlPct, maxDailyLossPct)',
     ]) assert.ok(dSrc.includes(line), `daemon.mjs 일일 손실 산식이 바뀌었다 — 게이트 사본을 함께 고쳐라: ${line}`)
@@ -16039,7 +16049,10 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
       let base = cash
       for (const p of positions) base += p.avgPrice * p.qty
       let unreal = 0
-      for (const p of positions) unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * p.qty
+      for (const p of positions) {
+        const q = p.pendingOrder?.side === 'buy' ? Math.max(0, p.qty - p.pendingOrder.qty) : p.qty
+        unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * q
+      }
       return ((realized + unreal) / base) * 100
     }
     // 값 대조 — 고정 시드. KIS 실제 값으로는 트립하지 않는 계좌에 원격 문서를 넣었을 때 트립하는 조합이
@@ -18689,6 +18702,261 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
     }
     // 오류는 코드만 싣는다(메시지에는 절대 경로가 들어간다)
     assert.match(bnBody(bnDaemon, 'export function readTradesLedger('), /error: String\(e\.code \?\? e\.message\)/)
+  })
+}
+
+// ===========================================================================
+// 후보 BO — 체결 조회 상세 행이 없을 때의 체결 확정 대체 경로 (G-BO1 ~ G-BO11)
+//   docs/WORK-2026-09-30-bo-fill-confirm-fallback.md §9
+//
+// 잠그는 것: 상세 행(output1)이 없어도 KIS 값(체결 요약 · 잔고 증분)으로만 확정한다 · 확정 못 하면
+// **가드를 유지한 채 격리**한다(⛔ 시간 경과로 pendingOrder 를 지우지 않는다 = 1회차 유령) ·
+// 미확정 매수 제거는 미접수 증명일 때만 · 일일 손실 산식에서 매수 pending 수량을 뺀다.
+// ===========================================================================
+{
+  console.log('\n후보 BO — 상세 행 없는 체결 확정')
+  const boSrc = (rel) => readFileSync(join(REPO_ROOT_PATH, ...rel), 'utf8').replace(/\r\n/g, '\n')
+  const boBody = (src, sig) => {
+    const s = src.indexOf(sig)
+    assert.ok(s >= 0, `${sig} 를 찾지 못했다`)
+    const e = src.indexOf('\n}\n', s)
+    assert.ok(e > s, `${sig} 본문 끝을 찾지 못했다`)
+    return src.slice(s, e)
+  }
+  const F1 = { ordQty: 166, ccldQty: 166, ccldAmt: 7943100 } // T0 실측 2026-09-30 028050
+
+  check('G-BO1 요약 판정 — F1 FILLED 47850 · O≠Q/C<Q/A=0 → UNKNOWN · ⓐ+C0 → CANCELED_ZERO · O0C0 → NOT_ACCEPTED', () => {
+    const f = classifyCcldSummary(F1, 166, false)
+    assert.deepEqual([f.kind, f.filledQty, f.avgFillPrice, f.canceled], ['FILLED', 166, 47850, false])
+    assert.equal(classifyCcldSummary({ ordQty: 332, ccldQty: 332, ccldAmt: 1e7 }, 166, false).kind, 'UNKNOWN')
+    // 같은 날 같은 종목·방향 주문이 둘이면 C==Q 여도 이 주문의 체결이 아닐 수 있다 — O==Q 가 막는다
+    assert.equal(classifyCcldSummary({ ordQty: 332, ccldQty: 166, ccldAmt: 7943100 }, 166, false).kind, 'UNKNOWN', 'O≠Q 인데 FILLED — 다른 주문의 체결을 이 주문으로 확정했다')
+    assert.equal(classifyCcldSummary({ ordQty: 166, ccldQty: 40, ccldAmt: 1e6 }, 166, false).kind, 'UNKNOWN')
+    const z = classifyCcldSummary({ ordQty: 166, ccldQty: 0, ccldAmt: 0 }, 166, true)
+    assert.deepEqual([z.kind, z.filledQty, z.canceled], ['CANCELED_ZERO', 0, true])
+    assert.equal(classifyCcldSummary({ ordQty: 166, ccldQty: 0, ccldAmt: 0 }, 166, false).kind, 'UNKNOWN')
+    // 리뷰 차단 — ⓐ 는 전량 체결에도 온다. 요약이 이 주문을 못 본(O=0) 순간 "체결 0" 으로 닫으면 유령·무추적
+    assert.equal(classifyCcldSummary({ ordQty: 0, ccldQty: 0, ccldAmt: 0 }, 166, true).kind, 'UNKNOWN', 'O=0 인데 ⓐ 로 체결 0 확정 — 전량 체결 주문을 취소로 닫았다')
+    assert.equal(classifyCcldSummary({ ordQty: 332, ccldQty: 0, ccldAmt: 0 }, 166, true).kind, 'UNKNOWN', 'O>Q 합산인데 ⓐ 로 체결 0 확정')
+    assert.equal(classifyCcldSummary({ ordQty: 0, ccldQty: 0, ccldAmt: 0 }, 166, false).kind, 'NOT_ACCEPTED')
+    assert.equal(classifyCcldSummary({ ordQty: 166, ccldQty: 166, ccldAmt: 0 }, 166, false).kind, 'UNKNOWN', 'A=0 인데 확정 — 평단이 0/NaN 이 된다')
+  })
+
+  check('G-BO2 요약 파서 — 부재·null·빈값·문자·음수 throw · F1 원문 정상 · num( 0건', () => {
+    const raw = { tot_ord_qty: '166', tot_ccld_qty: '166', tot_ccld_amt: '7943100', pchs_avg_pric: '47850.0000' }
+    const ok = { rt_cd: '0', msg_cd: '70070000', output1: [], output2: raw }
+    assert.deepEqual(parseCcldSummary(ok), F1)
+    assert.deepEqual(parseCcldSummary({ ...ok, output2: [raw] }), F1, '배열 output2')
+    assert.deepEqual(parseCcldSummary({ ...ok, output2: { ...raw, tot_ord_qty: ' 166 ' } }), F1, '공백 패딩')
+    assert.throws(() => parseCcldSummary({ rt_cd: '1', output2: raw }))
+    assert.throws(() => parseCcldSummary({ rt_cd: '0' }), 'output2 부재')
+    assert.throws(() => parseCcldSummary({ rt_cd: '0', output2: [] }), 'output2 빈 배열')
+    for (const v of [undefined, null, '', '   ', 'abc', '-1']) {
+      assert.throws(() => parseCcldSummary({ ...ok, output2: { ...raw, tot_ord_qty: v } }), `tot_ord_qty=${JSON.stringify(v)} 가 통과했다 — 0 세탁이면 체결된 매수가 NOT_ACCEPTED 로 제거된다`)
+    }
+    assert.ok(!/\bnum\(/.test(boBody(boSrc(['engine', 'kis', 'balance.mjs']), 'export function parseCcldSummary(')), 'parseCcldSummary 가 num() 을 쓴다')
+  })
+
+  check('G-BO3 잔고 증분 판정 — 매수·두 번째 매도·부분+ⓐ·무ⓐ·NO_BASE·LOCAL_DRIFT·INCONSISTENT·NO_PRICE', () => {
+    const S = (O, C, A) => ({ ordQty: O, ccldQty: C, ccldAmt: A })
+    const b1 = classifyBalanceDelta({ side: 'buy', Q: 166, B: 0, H: 166, P: 47850, localPre: 0, noRemaining: false, s: S(332, 166, 7943100) })
+    assert.deepEqual([b1.kind, b1.filledQty, b1.avgFillPrice], ['FILLED', 166, 47850])
+    // 1차 익절 30 확정 뒤 손절 50 — 요약은 두 주문 합(O=80)이라 단계 1 이 못 닫는다
+    const s2 = classifyBalanceDelta({ side: 'sell', Q: 50, B: 70, H: 20, P: 0, localPre: 70, noRemaining: false, s: S(80, 80, 4e6) })
+    assert.deepEqual([s2.kind, s2.filledQty, s2.avgFillPrice], ['FILLED', 50, null])
+    const p1 = classifyBalanceDelta({ side: 'buy', Q: 100, B: 0, H: 40, P: 1000, localPre: 0, noRemaining: true, s: S(100, 40, 40000) })
+    assert.deepEqual([p1.kind, p1.filledQty, p1.avgFillPrice, p1.canceled], ['FILLED_CLOSED', 40, 1000, true])
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 100, B: 0, H: 40, P: 1000, localPre: 0, noRemaining: false, s: S(100, 40, 40000) }).kind, 'PARTIAL_OPEN')
+    // f=0 — 단순 미체결은 OPEN(부분체결로 오독 금지) · ⓐ+C=0 이어도 잔고로는 닫지 않는다(요약 O=Q 보호 우회 금지)
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 100, B: 0, H: 0, P: 0, localPre: 0, noRemaining: false, s: S(100, 0, 0) }).reason, 'OPEN')
+    const z0 = classifyBalanceDelta({ side: 'sell', Q: 10, B: 10, H: 10, P: 0, localPre: 10, noRemaining: true, s: S(0, 0, 0) })
+    assert.ok(z0.kind !== 'FILLED_CLOSED' && z0.reason === 'NOT_SEEN', `ⓐ + 요약 미반영을 잔고로 체결 0 확정했다: ${JSON.stringify(z0)}`)
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 166, B: null, H: 166, P: 1, localPre: 0, noRemaining: false, s: F1 }).reason, 'NO_BASE')
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 166, B: 0, H: null, P: 1, localPre: 0, noRemaining: false, s: F1 }).reason, 'NO_BALANCE')
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 166, B: 0, H: 166, P: 1, localPre: 0, noRemaining: false, s: null }).reason, 'NO_SUMMARY')
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 166, B: 0, H: 176, P: 1, localPre: 10, noRemaining: false, s: F1 }).reason, 'LOCAL_DRIFT', '로컬-브로커 불일치 위에 증분을 얹었다')
+    // 수동 매수 10 이 끼었다: f=176 > Q — 그리고 f ≤ Q 여도 f > C 면 잡는다
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 166, B: 0, H: 176, P: 1, localPre: 0, noRemaining: false, s: F1 }).reason, 'INCONSISTENT')
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 166, B: 0, H: 100, P: 1, localPre: 0, noRemaining: true, s: S(166, 60, 1) }).reason, 'INCONSISTENT', 'f > C 인데 확정 — 수동분을 우리 체결로 기록한다')
+    assert.equal(classifyBalanceDelta({ side: 'sell', Q: 10, B: 10, H: 12, P: 1, localPre: 10, noRemaining: false, s: F1 }).reason, 'INCONSISTENT', '음수 증분')
+    assert.equal(classifyBalanceDelta({ side: 'buy', Q: 40, B: 0, H: 40, P: 0, localPre: 0, noRemaining: false, s: S(60, 60, 6e4) }).reason, 'NO_PRICE', '매수 평단을 KIS 값 없이 확정했다')
+  })
+
+  // ── G-BO4~7 · 임시 STOCK_ROOT 자식 — trades.jsonl 을 실 state/ 에 쓰지 않는다. KIS 는 전부 주입 스텁.
+  const boRun = async (body) => {
+    const root = mkdtempSync(join(tmpdir(), 'bo-'))
+    try {
+      const code = [
+        `const ex = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'executor.mjs')).href)})`,
+        `const { readFileSync, existsSync } = await import('node:fs')`,
+        `const TR = ${JSON.stringify(join(root, 'state', 'trades.jsonl'))}`,
+        `const trades = () => (existsSync(TR) ? readFileSync(TR, 'utf8').trim().split('\\n').filter(Boolean).map((l) => JSON.parse(l)) : [])`,
+        `const T0 = Date.parse('2026-09-30T04:26:57.000Z')`,
+        `const F1 = ${JSON.stringify(F1)}`,
+        `const calls = { exec: 0, sum: 0, bal: 0 }`,
+        `const po = (x = {}) => ({ orderId: '0000123', orgNo: '00950', side: 'buy', qty: 166, price: 47900, market: false, reason: 'ENTRY', submittedAt: new Date(T0).toISOString(), attempts: 1, baseQty: 0, ...x })`,
+        `const pos = (x = {}, p = {}) => ({ ticker: '028050', name: 'T', qty: 166, avgPrice: 47900, lastPrice: 47900, ...x, pendingOrder: po(p) })`,
+        `const opts = (sec, o = {}) => ({ now: T0 + sec * 1000,`,
+        `  fetchExecutions: async () => { calls.exec++; return o.execs ?? [] },`,
+        `  fetchSummary: async (a) => { calls.sum++; if (o.sumThrow) throw new Error('stub'); return typeof o.sum === 'function' ? o.sum(a) : (o.sum ?? F1) },`,
+        `  fetchBalance: async () => { calls.bal++; if (o.balThrow) throw new Error('stub'); return { positions: o.bal ?? [] } } })`,
+        `const out = {}`,
+        body,
+        `console.log('RESULT ' + JSON.stringify(out))`,
+      ].join('\n')
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+        cwd: REPO_ROOT_PATH,
+        env: {
+          ...process.env,
+          STOCK_ROOT: root,
+          KIS_BASE_URL: 'http://127.0.0.1:1', // ★ 스텁 누락 시에도 실계좌에 닿지 않는다
+          KIS_APP_KEY: 'gate-stub',
+          KIS_APP_SECRET: 'gate-stub',
+          KIS_CANO: '50000000',
+          KIS_ACNT_PRDT_CD: '01',
+          TRADING_MODE: 'paper',
+          ORDER_UNCONFIRMED_MAX_SEC: '',
+        },
+      })
+      let out = ''
+      child.stdout.on('data', (x) => (out += x))
+      child.stderr.on('data', (x) => (out += x))
+      const exit = await new Promise((r) => child.on('close', r))
+      assert.equal(exit, 0, `자식 exit ${exit}\n${out}`)
+      const line = out.split(/\r?\n/).find((l) => l.startsWith('RESULT '))
+      assert.ok(line, `결과 줄 없음\n${out}`)
+      return JSON.parse(line.slice(7))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  await check('G-BO4 사고 재현 — output1 0건 · 요약 F1 · 61초 → 166주 47850 확정 · pending 해제 · ccld-summary · 잔고 0회', async () => {
+    const r = await boRun(`
+      const x = await ex.resolvePendingOrders([pos()], opts(61))
+      const fc = trades().filter((t) => t.event === 'FILL_CONFIRMED')
+      Object.assign(out, { qty: x.positions[0]?.qty, avg: x.positions[0]?.avgPrice, pending: !!x.positions[0]?.pendingOrder, fc: fc.length, by: fc[0]?.confirmedBy, fills: x.fills, ...calls })`)
+    assert.deepEqual([r.qty, r.avg, r.pending], [166, 47850, false], JSON.stringify(r))
+    assert.deepEqual([r.fc, r.by], [1, 'ccld-summary'])
+    assert.deepEqual(r.fills, [{ ticker: '028050', side: 'buy', filledQty: 166, baseQty: 0 }], 'fills 에 baseQty 가 없다(R9 원장 보정의 입력)')
+    assert.deepEqual([r.sum, r.bal], [1, 0], '요약 FILLED 인데 잔고를 불렀다')
+  })
+
+  await check('G-BO5 잔고 증분 확정 — 요약 UNKNOWN(O=332) · H=B+Q → balance-delta · 대상 2건이어도 잔고 1회', async () => {
+    const r = await boRun(`
+      const sum = (a) => (a.ticker === '028050' ? { ordQty: 332, ccldQty: 166, ccldAmt: 7943100 } : { ordQty: 20, ccldQty: 10, ccldAmt: 10000 })
+      const bal = [{ ticker: '028050', qty: 166, avgPrice: 47850 }, { ticker: '000660', qty: 10, avgPrice: 1000 }]
+      const x = await ex.resolvePendingOrders([pos(), pos({ ticker: '000660', qty: 10, avgPrice: 1100 }, { orderId: '0000124', qty: 10, price: 1100 })], opts(61, { sum, bal }))
+      const fc = trades().filter((t) => t.event === 'FILL_CONFIRMED')
+      Object.assign(out, { n: x.positions.filter((p) => p.pendingOrder).length, by: fc.map((t) => t.confirmedBy), avg: x.positions.map((p) => p.avgPrice), ...calls })`)
+    assert.equal(r.n, 0, JSON.stringify(r))
+    assert.deepEqual(r.by, ['balance-delta', 'balance-delta'])
+    assert.deepEqual(r.avg, [47850, 1000])
+    assert.equal(r.bal, 1, `잔고가 사이클당 1회가 아니다 (${r.bal}회)`)
+  })
+
+  await check('G-BO6 정상일 +0 · 유령 없음 — 행 있음·59초 조회 0 · NO_BASE 181/1000초 가드 유지 · 격리 1회 · 12회 뒤 조회 0', async () => {
+    const r = await boRun(`
+      await ex.resolvePendingOrders([pos()], opts(200, { execs: [{ orderId: '0000123', filledQty: 0, canceled: false }] }))
+      out.row = { ...calls }
+      await ex.resolvePendingOrders([pos()], opts(59))
+      out.early = { ...calls }
+      const U = { ordQty: 332, ccldQty: 166, ccldAmt: 7943100 }
+      const a = await ex.resolvePendingOrders([pos({}, { baseQty: null })], opts(181, { sum: U }))
+      const b = await ex.resolvePendingOrders(a.positions, opts(1000, { sum: U }))
+      const p = b.positions[0]
+      Object.assign(out, { pend: !!p?.pendingOrder, qty: p?.qty, avg: p?.avgPrice, fc: trades().filter((t) => t.event === 'FILL_CONFIRMED').length,
+        iso: a.isolated.length + b.isolated.length, code: a.isolated[0]?.reasonCode, checked: a.checked.length, cc: p?.pendingOrder?.checkCount })
+      const before = calls.sum
+      await ex.resolvePendingOrders([pos({}, { baseQty: null, checkCount: 12, checkedAt: new Date(T0).toISOString() })], opts(5000, { sum: U }))
+      out.capped = calls.sum - before`)
+    assert.deepEqual([r.row.sum, r.row.bal], [0, 0], '상세 행이 있는데 대체 조회를 했다(정상일 +0 위반)')
+    assert.deepEqual([r.early.sum, r.early.bal], [0, 0], '60초 전에 조회했다')
+    assert.equal(r.pend, true, '확정 못 한 pending 의 가드가 풀렸다 — 1회차 유령(주문수량 든 채 pendingOrder 제거)')
+    assert.deepEqual([r.qty, r.avg, r.fc], [166, 47900, 0], '확정 없이 수량·평단이 바뀌었거나 FILL_CONFIRMED 가 남았다')
+    assert.equal(r.iso, 1, `격리 알림 ${r.iso}회`)
+    assert.equal(r.code, 'NO_BASE')
+    assert.deepEqual([r.checked, r.cc], [1, 2], '점검 필드가 갱신되지 않았다(daemon 저장 신호)')
+    assert.equal(r.capped, 0, '점검 상한 12회 뒤에도 조회했다')
+  })
+
+  await check('G-BO7 미확정 만료 — 매수 FILLED 확정 · NOT_ACCEPTED 제거 · 그 밖/throw 격리 유지 · 매도 그 밖 가드 해제', async () => {
+    const r = await boRun(`
+      const un = (x = {}, p = {}) => pos(x, { orderId: null, orgNo: null, status: 'unconfirmed', unconfirmedSince: new Date(T0).toISOString(), unconfirmedReason: 'timeout', ...p })
+      const U = { ordQty: 332, ccldQty: 166, ccldAmt: 7943100 }
+      const f = await ex.resolvePendingOrders([un()], opts(181))
+      out.filled = [f.positions[0]?.qty, f.positions[0]?.avgPrice, !!f.positions[0]?.pendingOrder, f.unconfirmedExpired.length]
+      const n = await ex.resolvePendingOrders([un()], opts(181, { sum: { ordQty: 0, ccldQty: 0, ccldAmt: 0 } }))
+      out.na = [n.positions.length, n.removed, n.unconfirmedExpired[0]?.outcome]
+      const o = await ex.resolvePendingOrders([un({}, { baseQty: null })], opts(181, { sum: U }))
+      out.other = [o.positions.length, !!o.positions[0]?.pendingOrder, o.positions[0]?.qty, o.unconfirmedExpired[0]?.outcome, o.removed.length]
+      const o2 = await ex.resolvePendingOrders(o.positions, opts(1000, { sum: U }))
+      out.again = [o2.unconfirmedExpired.length, !!o2.positions[0]?.pendingOrder]
+      const t = await ex.resolvePendingOrders([un()], opts(181, { sumThrow: true }))
+      out.thr = [t.positions.length, !!t.positions[0]?.pendingOrder, t.unconfirmedExpired[0]?.outcome]
+      const s = await ex.resolvePendingOrders([un({}, { side: 'sell', reason: 'STOP_LOSS', baseQty: null })], opts(181, { sum: U }))
+      out.sell = [s.positions.length, !!s.positions[0]?.pendingOrder, s.unconfirmedExpired[0]?.outcome]`)
+    assert.deepEqual(r.filled, [166, 47850, false, 0], `FILLED ${JSON.stringify(r.filled)}`)
+    assert.deepEqual(r.na, [0, ['028050'], 'REMOVED'])
+    assert.deepEqual(r.other, [1, true, 166, 'ISOLATED', 0], '미접수 증명 없이 매수 포지션을 지웠다 — 체결됐다면 실보유가 무추적이 된다')
+    assert.deepEqual(r.again, [0, true], '만료 이벤트가 두 번 나갔거나 격리가 풀렸다')
+    assert.deepEqual(r.thr, [1, true, 'ISOLATED'], '요약 throw 에 매수를 지웠다')
+    assert.deepEqual(r.sell, [1, false, 'RELEASED'], '매도 만료 기존 동작(가드 해제·포지션 유지)이 바뀌었다')
+  })
+
+  check('G-BO8 일일 손실 산식 — 매수 pending 수량 제외 · 기보유분만 · 매도 pending 전량', () => {
+    const P = (x) => ({ ticker: 'A', avgPrice: 1000, lastPrice: 900, ...x })
+    assert.equal(unrealizedPnlKRW([P({ qty: 166, pendingOrder: { side: 'buy', qty: 166 } })]), 0, '체결 미확정 매수 수량의 평가손이 한도 산식에 들어갔다')
+    assert.equal(unrealizedPnlKRW([P({ qty: 15, pendingOrder: { side: 'buy', qty: 5 } })]), -1000)
+    assert.equal(unrealizedPnlKRW([P({ qty: 10, pendingOrder: { side: 'sell', qty: 10 } })]), -1000)
+    assert.equal(unrealizedPnlKRW([P({ qty: 10 })]), -1000)
+    const d = boBody(boSrc(['engine', 'daemon.mjs']), 'function dailyPnlPct(')
+    assert.match(d, /unrealizedPnlKRW\(positions\)/, 'dailyPnlPct 가 보정된 산식을 쓰지 않는다')
+  })
+
+  check('G-BO9 원장 보정 — 키 없음 + baseQty 0 매수 166 → 166 · baseQty 없음 → 미생성 · 매도 10-10 → 0', () => {
+    const m = initHeldQty([])
+    applyFillToHeldQty(m, { ticker: '028050', side: 'buy', filledQty: 166, baseQty: 0 })
+    assert.equal(m.get('028050'), 166, '오늘 산 종목의 원장 키가 생기지 않았다 — 같은 날 매도의 baseQty 가 null 이 된다')
+    applyFillToHeldQty(m, { ticker: '999999', side: 'buy', filledQty: 5 })
+    assert.equal(m.has('999999'), false, 'baseQty 없는 체결이 키를 만들었다(G-E6i 추정 상한 금지)')
+    applyFillToHeldQty(m, { ticker: '777777', side: 'sell', filledQty: 10, baseQty: 10 })
+    assert.equal(m.get('777777'), 0)
+    applyFillToHeldQty(m, { ticker: '666666', side: 'sell', filledQty: 11, baseQty: 10 })
+    assert.equal(m.has('666666'), false, '음수 기준이 키를 만들었다')
+    // baseQtyOf — 원장 null → null · 키 → 값 · 신규 진입 → 0 · 그 밖 → null
+    assert.equal(baseQtyOf(null, 'A', 'buy', []), null)
+    assert.equal(baseQtyOf(m, '028050', 'sell', []), 166)
+    assert.equal(baseQtyOf(m, 'NEW', 'buy', []), 0)
+    assert.equal(baseQtyOf(m, 'NEW', 'buy', [{ ticker: 'NEW' }]), null)
+    assert.equal(baseQtyOf(m, 'NEW', 'sell', []), null)
+  })
+
+  check('G-BO10 ⓐ 인식 — 모의 문구 true · 주문 불가 false · 분기가 cancelAttempts 증가 앞', () => {
+    assert.equal(isNoRemainingCancelError({ msg1: '모의투자 정정/취소할 수량이 없습니다.' }), true)
+    assert.equal(isNoRemainingCancelError({ msg1: '정정취소할 수량이 없습니다' }), true)
+    assert.equal(isNoRemainingCancelError({ msg1: '주문 불가' }), false)
+    assert.equal(isNoRemainingCancelError(new Error('KIS 주문 취소 타임아웃')), false)
+    const c = boBody(boSrc(['engine', 'daemon.mjs']), 'async function cancelStalePendings(')
+    const i = c.indexOf('if (isNoRemainingCancelError(e)) {')
+    const j = c.indexOf('po.cancelAttempts = attempts + 1')
+    assert.ok(i > 0 && j > i, 'ⓐ 분기가 cancelAttempts 증가 앞에 없다 — 전량 체결이 실패 3회로 세어져 거짓 경보가 나간다')
+    assert.match(c.slice(i, j), /po\.noRemainingAt = [\s\S]*?continue/, 'ⓐ 분기가 noRemainingAt 기록 후 continue 하지 않는다')
+    assert.match(c, /if \(po\.noRemainingAt\) continue/, 'ⓐ 뒤 재취소 가드가 없다')
+    const o = boBody(boSrc(['engine', 'kis', 'order.mjs']), 'export async function cancel(')
+    assert.match(o, /err\.msgCd = j\?\.msg_cd/, '취소 예외에 msgCd 가 없다')
+  })
+
+  check('G-BO11 배선 · 가드 불변 — 두 호출부 baseQty · 보유 루프 pending 스킵 · 일일손실 pending 제외 · PENDING_BLIND 0', () => {
+    const d = boSrc(['engine', 'daemon.mjs'])
+    const calls = [...d.matchAll(/executeSignal\(sig, \{[\s\S]{0,200}?\}\)/g)].map((m) => m[0])
+    assert.equal(calls.length, 2)
+    for (const c of calls) assert.match(c, /baseQty: baseQtyOf\(heldQtyByTicker, sig\.ticker, '(buy|sell)'/, `baseQty 미전달: ${c}`)
+    assert.match(boBody(d, 'async function maybeHoldingPass('), /if \(hasPendingOrder\(p\)\) continue/, '보유 루프 pending 가드가 없다')
+    assert.match(boSrc(['engine', 'risk.mjs']), /!p\.pendingOrder/, 'dailyLossExitSignals 의 pending 제외가 없다')
+    const ex = boSrc(['engine', 'executor.mjs'])
+    assert.ok(!ex.includes('PENDING_BLIND'), '1회차 가드 해제 경로(PENDING_BLIND)가 있다')
+    assert.match(boBody(d, 'async function tick('), /r\.checked\?\.length/, '점검 필드 변경이 저장되지 않는다')
   })
 }
 

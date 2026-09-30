@@ -172,7 +172,12 @@ export async function cancel(
     /* non-JSON */
   }
   if (!res.ok || j?.rt_cd !== '0') {
-    throw new Error(`KIS 주문 취소 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    // 코드·문구를 속성으로 싣는다 — "취소할 잔량 없음"(전량 체결 · 후보 BO R8)을 실패와 구별해야
+    // 거짓 "잔량이 감시 밖" 경보가 안 나간다. 판정은 executor.isNoRemainingCancelError 가 한다.
+    const err = new Error(`KIS 주문 취소 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    err.msgCd = j?.msg_cd ?? null
+    err.msg1 = j?.msg1 ?? null
+    throw err
   }
   return { orderId, orgNo, canceledAt: new Date().toISOString() }
 }
