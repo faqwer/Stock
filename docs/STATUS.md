@@ -75,6 +75,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `BB` — **다른 PC 데몬 기동 차단** 종결 (`0152e8b` · 마이그레이션 0021 · KIS +0회/일 · LLM +0회/일) (2026-09-30)
+
+스펙은 [`archive/WORK-2026-09-25-bb-cross-pc-daemon-guard.md`](archive/WORK-2026-09-25-bb-cross-pc-daemon-guard.md).
+데몬 부팅 시 원격 `daemon_heartbeat` 를 판독하고 조건부 PATCH 로 claim 한다(`engine/hostGuard.mjs` · `host_id` 0021). 기동을 막는 사유는 `OTHER_HOST_LIVE`·`LOST_RACE` **둘뿐**이고 판독 실패·미설정은 기동을 계속한다(손절 감시 우선).
+**실물 확인** §9 ①~⑩(2026-09-29 · 임시 루트·설치본) · ⑪ 2026-09-30 09:05 자동 START `CLAIMED:NOT_RUNNING` · 거부 0. 같은 날 `AU-5`(`476e666` · 0023)도 커밋됐다(AU 는 진행 중 — 스펙 소유).
+
 ### 후보 `BI` — 포착 종목 **캔들 캐시** · **전략 이름 표시** 종결 (`5281c3d` 엔진 + `1edd4fd` 표시 · 마이그레이션 0020 · KIS +0회/일 · LLM +0회/일) (2026-09-29)
 
 스펙은 [`archive/WORK-2026-09-29-bi-watch-candles-strategy-name.md`](archive/WORK-2026-09-29-bi-watch-candles-strategy-name.md).
@@ -82,10 +88,3 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 ② `watchlist.strategy_key`(0020 · nullable · FK 없음) 를 미러가 **v20 이상일 때만** 싣고, GUI·웹 포착 목록·상세와 **보유 상세 배지**가 `strategyDisplayName` 으로 전략 이름을 보인다(못 찾으면 키 원문).
 **실물 확인** 1단계 임시 루트 1회(15종목 기록 · 마지막 D봉 = 전일) · 데몬 재기동 후 GUI·웹 전략 이름 표시 ✅. **남은 것** 08:30 실경로에서 포착 차트가 아침부터 차는지 자연 확인(오늘 08:30 은 수정 전 코드였다).
 
-### 후보 `AG` — 장전 브리핑 **2단계 자동 실행** 종결 (구현 `T1`~`T6` · 활성화 `0a54ca6` · 관측 3거래일 9/23·9/28·9/29 · LLM +0회/일) (2026-09-29)
-
-스펙은 [`archive/WORK-2026-08-12-premarket-two-stage-trigger.md`](archive/WORK-2026-08-12-premarket-two-stage-trigger.md)(결과 요약은 머리말 · 관측 기록은 §8-3).
-08:30 1단계(판단) · 09:03 2단계(정규장 체결가로 가격선 · `quoteIsLive = q.open > 0` 단독) · 09:05 자동 START(2단계 점유 시 지연 · 상한 09:20)가 **GUI 만 떠 있으면 무인으로 돈다.**
-**관측 결과** — ⓐ 자동 START 지연: 1일차만 ✅(2·3일차는 2단계가 09:05 전에 끝나 미발생) · ⓑ 단계당 텔레그램 1건: 3일 ✅ · ⓒ 편성: 1·2일차 0건 → 3일차(`BD` 이후) **첫 편성 1건**(직접 비교 불가) · ⓔ `plan` mtime 09:03:42(`AN` 전제 확정).
-**관측 중 드러나 커밋된 것** `BD` `cb48658` · `BE` `da46966` · `BE-2` `9a0d341`. **남은 것** `AP`(지연이 나는 날 배지 실물 확인 · 사용자 판정으로 남김). **등록** `BH`(1단계 KIS 일시 장애 재시도) · `BG`(브리핑 중 감시 공백) · `W`(후보 풀 확장 스펙).
-"관측 기준 코드" 개념은 이 종결로 끝났다 — 다른 후보의 *"관측 중 착수 금지"* 조건은 전부 해제.

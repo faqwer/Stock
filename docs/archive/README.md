@@ -21,7 +21,6 @@
 | `WORK-2026-09-23-ap-auto-start-badge-phase.md` | 후보 `AP` — 커밋 `1fccf38` · 지연이 나는 날 실물 확인 대기 |
 | `WORK-2026-09-25-au-bidirectional-sync.md` | 후보 `AU` — Supabase ↔ 로컬 양방향 동기화 (`AU-1` `28c5fdc` · `AU-2` `ab55cd5` · `AU-3`~`AU-5` 착수 가능) |
 | `WORK-2026-09-25-aw-holiday-misjudge.md` | 후보 `AW` — 폐장일 오판 자가 확인 (`AW-1` `0a191f1` · `AW-2` 착수 가능) |
-| `WORK-2026-09-25-bb-cross-pc-daemon-guard.md` | 후보 `BB` — 다른 PC 데몬 이중 기동 방지 (구현 0줄 · 착수 가능 · `AU-3` 전) |
 | `WORK-2026-09-28-premarket-today-bar.md` · `WORK-2026-09-28-stage2-quote-retry.md` | 후보 `BD` · `BE` — 커밋 · 실물 확인 ✅(2026-09-29) · 아카이브 대기 |
 | `WORK-2026-09-28-w-candidate-pool.md` | 후보 `W` — 후보 풀 확장 (구현 0줄 · 사용자 판정 5건 대기) |
 | `WORK-2026-08-18-watchdog-not-started.md` | 감시자 v8 미기동 경보 (실측 4/6 대기) |

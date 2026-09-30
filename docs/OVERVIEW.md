@@ -144,7 +144,7 @@ DB `settings` 의 `<regime>_strategy_key` 단수 컬럼이 **배열 + 국면 정
 1. **후보 `BI`**(포착 종목 캔들 캐시 · 전략 이름 표시 · 사용자 지정) — 백로그 후보 BI 절.
 2. **9/30~10/2 중 하루 — 개장일 거래량 증가 실측** ([`AW`](WORK-2026-09-25-aw-holiday-misjudge.md) §10-5).
 3. **10/5(월 · 달력 휴장) — `AW-1` 첫 실발동 확인(§10-6) · 후보 `BA` 선행 실측**(지수 API `asOf`).
-4. **이어서:** `AW-2` → [`BB`](WORK-2026-09-25-bb-cross-pc-daemon-guard.md) → `AU-3` → `AU-5` → `AU-4`
+4. **이어서:** ~~`AW-2`~~ · ~~[`BB`](archive/WORK-2026-09-25-bb-cross-pc-daemon-guard.md)~~(2026-09-30 종결) · ~~`AU-3`~~ · ~~`AU-5`~~ → `AU-4`
    ([`AU`](WORK-2026-09-25-au-bidirectional-sync.md)) → 후보 `BC` → `BA`. `BG`·`BH`·`W` 위치는 사용자 판정 대기.
 
 **닫힌 트랙(참고):** ④ `b573a1c` · `Z-2` `80321e9` · `Z-3`·`Z-4`·`Z-5` `b615bb0` · `Z-1` `db77bb0` · `Z-8` `7ca7512`.

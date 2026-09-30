@@ -1,5 +1,5 @@
 /**
- * 다른 PC 의 데몬 기동 차단 (후보 `BB` · docs/WORK-2026-09-25-bb-cross-pc-daemon-guard.md)
+ * 다른 PC 의 데몬 기동 차단 (후보 `BB` · docs/archive/WORK-2026-09-25-bb-cross-pc-daemon-guard.md)
  *
  * 계좌 잠금(`accountLock.mjs`)은 OS 임시 폴더에 있어 **같은 PC** 의 두 데이터 루트만 막는다.
  * 이 모듈은 그것이 못 보는 축 — **다른 PC 가 같은 Supabase·같은 계좌로 데몬을 띄운 경우** — 만
