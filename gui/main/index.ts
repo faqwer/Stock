@@ -21,6 +21,7 @@ import { registerPremarket } from './premarket'
 import { registerMarketOpenProbe } from './marketOpenProbe'
 import { registerPostmarket } from './postmarket'
 import { registerRollover } from './rollover'
+import { registerSync } from './sync'
 import { registerSettings } from './settings'
 import { consumeInstallRequest, registerLoginItem } from './loginItem'
 import { registerStrategies } from './strategies'
@@ -220,6 +221,9 @@ app.whenReady().then(async () => {
   // `core-monthly` 를 **한 번** 순차 실행한다. ⚠️ await — 달력을 등록 시 1회 읽는다.
   // 데몬이 살아 있으면 실행하지 않고 기다린다(STOP 권한 없음).
   await registerPostmarket(roots)
+  // 상태 동기화 배지·수동 채택(후보 AU R4-3). 판독은 `state/sync-last.json` 하나 — 쓰기는
+  // `--sync --adopt` spawn 뿐이고, START 경로(daemonControl.ts)와는 엮이지 않는다(R4-4).
+  registerSync(roots)
   // 로컬 설정 UI(§7.1) — `.env` 편집·거래 모드·데이터 폴더. 시크릿 값은 렌더러로 나가지 않는다.
   registerSettings(roots)
   // PC 로그인 시 GUI 자동 실행(후보 AS-1 · 설정 화면 토글). 설치본 전용 · 기본 꺼짐 ·

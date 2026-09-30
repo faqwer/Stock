@@ -2,6 +2,7 @@ import type { DaemonStatus, IpcError } from '../hooks/useDaemon'
 import type { PremarketResponse, PremarketStatus } from '../hooks/usePremarket'
 import type { PostmarketResponse, PostmarketStatus } from '../hooks/usePostmarket'
 import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
+import type { SyncAdoptResponse, SyncStatus } from '../hooks/useSync'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
 import type { Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
 
@@ -58,6 +59,14 @@ declare global {
     postmarket: {
       run(): Promise<PostmarketResponse | IpcError>
       status(): Promise<PostmarketStatus | IpcError>
+    }
+    /**
+     * 상태 동기화 배지·수동 채택(후보 AU R4-3·R4-5). `adopt()` 는 충돌 배지의 두 버튼
+     * 전용이고 사람이 고른 방향만 받는다(R2-9) — `'remote'|'local'` 외의 값은 main 이 거부한다.
+     */
+    sync: {
+      status(): Promise<SyncStatus | IpcError>
+      adopt(direction: 'remote' | 'local'): Promise<SyncAdoptResponse | IpcError>
     }
     /**
      * 로컬 설정(§7.1). **시크릿 값은 이 표면으로 내려오지 않는다** — `set: true/false`뿐이다.

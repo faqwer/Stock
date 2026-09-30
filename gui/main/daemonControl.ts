@@ -189,6 +189,16 @@ export function premarketRunning(): boolean {
   return premarketBusy()
 }
 
+/**
+ * 장후 정산 패스가 도는 중인가(후보 AU R4-3·R4-5 리뷰 차단 · `race:`). `postmarketBusy` 는
+ * 이미 `registerPostmarket` 이 등록해 둔 훅이다 — `sync.ts` 의 adopt 가 이것을 재사용해
+ * `settle-day` 구간(락 없음 · ~5분 · KIS ~180회)과 겹쳐 `positions.json`·`regime.json` 을
+ * 동시에 건드리는 것을 막는다. ⛔ `postmarket.ts` 에 사본을 만들지 마라 — 훅은 하나다.
+ */
+export function postmarketRunning(): boolean {
+  return postmarketBusy()
+}
+
 const HEARTBEAT_STALE_MS = 120_000 // 틱은 limiter 대기로 수십 초 걸린다. 오경보는 진짜 경보를 죽인다
 
 /**

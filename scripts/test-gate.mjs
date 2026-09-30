@@ -11006,7 +11006,7 @@ const y5MakeRoot = ({ nowIso, heartbeat = { dryRun: false }, daemonAlive = false
 }
 
 /** 주입 실행기 — 인자·순서·구간을 기록한다(실제 spawn 없음). */
-const y5MakeRunner = ({ settleCode = 0, coreCode = 0, rolloverRes = { ok: true, result: 'done' }, delayMs = 0 } = {}) => {
+const y5MakeRunner = ({ settleCode = 0, coreCode = 0, syncCode = 0, syncStdout = '', rolloverRes = { ok: true, result: 'done' }, delayMs = 0 } = {}) => {
   const calls = []
   const stamp = async (rec) => {
     calls.push(rec)
@@ -11018,9 +11018,11 @@ const y5MakeRunner = ({ settleCode = 0, coreCode = 0, rolloverRes = { ok: true, 
     calls,
     runner: {
       async exec(_roots, args, timeoutMs) {
-        const name = args.some((a) => String(a).includes('settle-day')) ? 'settle' : 'core'
+        const has = (n) => args.some((a) => String(a).includes(n))
+        const name = has('settle-day') ? 'settle' : has('sync-state') ? 'sync' : 'core'
         await stamp({ name, args, timeoutMs, enter: y5seq++, exit: -1 })
-        return { code: name === 'settle' ? settleCode : coreCode, stdout: '', stderr: '' }
+        const code = { settle: settleCode, core: coreCode, sync: syncCode }[name]
+        return { code, stdout: name === 'sync' ? syncStdout : '', stderr: '' }
       },
       async rollover(_roots, opts) {
         await stamp({ name: 'rollover', opts, enter: y5seq++, exit: -1 })
@@ -11073,8 +11075,8 @@ await check('G-Y5a 창 판정 5축 — 15:49 미발화 · 15:50 발화 · 18:30 
       assert.equal(r, want, `${iso} → ${r} (기대 ${want})`)
       assert.equal(
         calls.length,
-        want === 'done' ? 3 : 0,
-        `${iso} 의 단계 실행 횟수가 ${calls.length}건이다 (기대 ${want === 'done' ? 3 : 0})`,
+        want === 'done' ? 4 : 0,
+        `${iso} 의 단계 실행 횟수가 ${calls.length}건이다 (기대 ${want === 'done' ? 4 : 0})`,
       )
     })
   }
@@ -11110,7 +11112,7 @@ await check('G-Y5c 모드 추측 금지 — 하트비트 부재면 실행 0 · 2
     assert.match(sent[0], /미실행/, `문구에 미실행이 없다: ${sent[0]}`)
     assert.match(sent[0], /기동 이력/, `사유가 실려야 한다: ${sent[0]}`)
     const m = y5Marker(roots)
-    assert.deepEqual(m?.steps, { settle: 'skipped', rollover: 'skipped', core: 'skipped' }, `steps: ${JSON.stringify(m?.steps)}`)
+    assert.deepEqual(m?.steps, { settle: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' }, `steps: ${JSON.stringify(m?.steps)}`)
     assert.equal(m?.dryRun, null, `미실행 마커의 dryRun 은 null 이어야 한다: ${JSON.stringify(m?.dryRun)}`)
   })
 })
@@ -11119,14 +11121,14 @@ await check('G-Y5d 패스 1일 1회 — 같은 날 3회 tick 에 1세트 · 마�
   const iso = '2026-08-07T16:00:00+09:00'
   await y5with({ nowIso: iso }, async ({ roots, calls }) => {
     for (let i = 0; i < 3; i += 1) await y5Tick(roots, iso)
-    assert.equal(calls.length, 3, `같은 날 3회 tick 에 1세트(3단계)만 돌아야 한다 — 실제 ${calls.length}건 (KIS ~180회 재소비 + 알림 중복)`)
+    assert.equal(calls.length, 4, `같은 날 3회 tick 에 1세트(4단계)만 돌아야 한다 — 실제 ${calls.length}건 (KIS ~180회 재소비 + 알림 중복)`)
     // 날짜가 바뀌면 자동 해제된다(마커의 소비 판정은 `date` 하나다).
     const f = join(roots.data, 'state', 'postmarket-run.json')
     const m = JSON.parse(readFileSync(f, 'utf8'))
     m.date = '2026-08-06'
     writeFileSync(f, JSON.stringify(m))
     await y5Tick(roots, iso)
-    assert.equal(calls.length, 6, `날짜 해제 후 다시 1세트가 돌아야 한다 — 실제 누적 ${calls.length}건`)
+    assert.equal(calls.length, 8, `날짜 해제 후 다시 1세트가 돌아야 한다 — 실제 누적 ${calls.length}건`)
   })
 })
 
@@ -11161,6 +11163,9 @@ await check('G-Y5f 드라이런 짝 맞추기 — settle 에만 --dry-run · rol
       assert.equal(ro.opts.dryRun, dryRun, `재배치가 반대 파티션을 건드린다 (dryRun=${dryRun}): ${JSON.stringify(ro.opts)}`)
       // 코어 편성에는 드라이런 축이 없다 — 팩터 스냅샷은 시장 사실이다(워크플로우 C 각주).
       assert.equal(core.args.includes('--dry-run'), false, `코어 편성에 드라이런 인자가 붙었다: ${JSON.stringify(core.args)}`)
+      // 상태 동기화도 드라이런 축이 없다 — 실거래 파티션만 만진다(AU R0-7 · 인자 자체가 없다).
+      const sync = calls.find((c) => c.name === 'sync')
+      assert.equal(sync?.args.includes('--dry-run'), false, `상태 동기화에 드라이런 인자가 붙었다: ${JSON.stringify(sync?.args)}`)
       // 마커도 같은 파티션을 가리켜야 한다.
       assert.equal(y5Marker(roots)?.dryRun, dryRun)
     })
@@ -11172,7 +11177,7 @@ await check('G-Y5g 직렬 실행 — settle → rollover → core 순서 · 구�
   // 지연을 넣어야 병렬화가 실제로 겹침으로 드러난다(즉시 반환이면 우연히 직렬로 보인다).
   await y5with({ nowIso: iso, delayMs: 15 }, async ({ roots, calls }) => {
     await y5Tick(roots, iso)
-    assert.deepEqual(calls.map((c) => c.name), ['settle', 'rollover', 'core'], `단계 순서가 워크플로우 C 와 다르다: ${calls.map((c) => c.name).join('→')}`)
+    assert.deepEqual(calls.map((c) => c.name), ['settle', 'rollover', 'core', 'sync'], `단계 순서가 워크플로우 C(+AU R4-2 동기화)와 다르다: ${calls.map((c) => c.name).join('→')}`)
     for (let i = 0; i + 1 < calls.length; i += 1) {
       // 프로세스별 limiter — 겹치면 합산 호출이 한도를 넘어 EGW00201 이 난다.
       assert.ok(
@@ -11189,7 +11194,7 @@ await check('G-Y5h 실패가 뒤를 막지 않는다 + 결과 분류 4종 — fa
   //    손절선이 어제 값에 머문다(운영규칙 2 역행).
   await y5with({ nowIso: iso, settleCode: 1 }, async ({ roots, calls }) => {
     await y5Tick(roots, iso)
-    assert.deepEqual(calls.map((c) => c.name), ['settle', 'rollover', 'core'], `앞 단계 실패가 뒤를 막았다: ${calls.map((c) => c.name).join('→')}`)
+    assert.deepEqual(calls.map((c) => c.name), ['settle', 'rollover', 'core', 'sync'], `앞 단계 실패가 뒤를 막았다: ${calls.map((c) => c.name).join('→')}`)
     assert.equal(y5Marker(roots)?.steps.settle, 'failed')
   })
   // ⓑ exit 2 = 저장됨 + 손절 감시 경보. **성공이다** — 실패로 접으면 사용자가 다시 누르고
@@ -11224,7 +11229,8 @@ check('G-Y5i 드리프트·경계 — 타임아웃 상한 · 자정 미초과 ·
   const roSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'rollover.ts'), 'utf8')
   const roMatch = roSrc.match(/ROLLOVER_TIMEOUT_MS\s*=\s*([\d_]+)/)
   assert.ok(roMatch, 'rollover.ts 에서 ROLLOVER_TIMEOUT_MS 를 찾지 못했다 — 합계를 잴 수 없다')
-  const totalMin = (M.SETTLE_TIMEOUT_MS + Number(roMatch[1].replace(/_/g, '')) + M.CORE_TIMEOUT_MS) / 60_000
+  assert.ok(Number.isFinite(M.SYNC_TIMEOUT_MS) && M.SYNC_TIMEOUT_MS > 0, `SYNC_TIMEOUT_MS 가 없다: ${M.SYNC_TIMEOUT_MS}`)
+  const totalMin = (M.SETTLE_TIMEOUT_MS + Number(roMatch[1].replace(/_/g, '')) + M.CORE_TIMEOUT_MS + M.SYNC_TIMEOUT_MS) / 60_000
   assert.ok(M.POSTMARKET_DEADLINE_MIN + totalMin < 24 * 60, `마감(${M.POSTMARKET_DEADLINE_MIN}분) + 최악 소요(${totalMin}분)가 자정을 넘는다`)
   // ⓒ 창이지 정각이 아니다 — 의도를 주석으로 남기고, **컴파일 산출물에는 호출이 0건**이어야
   //    한다. 달력만은 반드시 재사용한다(휴장일 판정 사본 금지).
@@ -15332,7 +15338,7 @@ console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
     assert.deepEqual(imports, ['node:crypto'], `decide.mjs import 가 node:crypto 하나가 아니다: ${imports.join(', ')}`)
   })
 
-  check('G-AU1 ⓔ 미설정 — 빈 STOCK_ROOT · SUPABASE 없음 → exit 0 · SYNC_UNCONFIGURED · 루트 파일 0개', () => {
+  check('G-AU1 ⓔ 미설정 — 빈 STOCK_ROOT · SUPABASE 없음 → exit 0 · SYNC_UNCONFIGURED · 루트 파일은 배지 원천 state/sync-last.json 하나 (AU-4)', () => {
     const root = mkdtempSync(join(tmpdir(), 'au1-unconf-'))
     try {
       const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs'), '--sync'], {
@@ -15341,7 +15347,10 @@ console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
       })
       assert.equal(r.status, 0, `미설정이 exit ${r.status} — 미설정은 실패가 아니다\n${r.stderr}`)
       assert.ok(r.stdout.includes('SYNC_UNCONFIGURED'), `stdout 에 SYNC_UNCONFIGURED 가 없다: ${r.stdout}`)
-      assert.deepEqual(readdirSync(root), [], '미설정 실행이 데이터 루트에 무언가를 만들었다')
+      // AU-4 R4-3 — 미설정도 배지 원천은 남긴다("오늘 동기화 없음" 과 구별된다). 그 밖의 파일은 0개다.
+      assert.deepEqual(readdirSync(root), ['state'], '미설정 실행이 데이터 루트에 state/ 밖의 무언가를 만들었다')
+      assert.deepEqual(readdirSync(join(root, 'state')), ['sync-last.json'], '미설정 실행이 sync-last.json 외의 파일을 만들었다')
+      assert.equal(JSON.parse(readFileSync(join(root, 'state', 'sync-last.json'), 'utf8')).result, 'unconfigured', '미설정의 sync-last.json result 가 unconfigured 가 아니다')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -15458,7 +15467,7 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
       }
       const u = req.url
       if (req.method === 'GET') {
-        if (u.startsWith('/rest/v1/daemon_heartbeat')) return json(200, [{ running: false, last_seen_at: null }])
+        if (u.startsWith('/rest/v1/daemon_heartbeat')) return json(200, st.hb ?? [{ running: false, last_seen_at: null }])
         if (u.startsWith('/rest/v1/schema_version')) return json(200, [{ version: SV }])
         if (u.startsWith('/rest/v1/settings')) return json(200, st.remote.settings ? [st.remote.settings] : [])
         if (u.startsWith('/rest/v1/strategies')) return json(200, st.remote.strategies)
@@ -15487,7 +15496,7 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
   const au2Port = au2Server.address().port
 
   /** 시나리오 1회 — 임시 루트에 로컬 파일을 심고 CLI 를 돌린다. 판정은 exit code·파일·가로챈 요청으로만. */
-  async function au2Run({ local, strategies, remote, base = null, baseRaw = null, args = ['--sync'], patchStatus = 200, onRegime = null }) {
+  async function au2Run({ local, strategies, remote, base = null, baseRaw = null, args = ['--sync'], patchStatus = 200, onRegime = null, hb = null, lastDir = false, env = {} }) {
     const root = mkdtempSync(join(tmpdir(), 'au2-'))
     mkdirSync(join(root, 'state'))
     const sp = join(root, 'state', 'settings.json')
@@ -15498,7 +15507,10 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
     if (base || baseRaw) writeFileSync(bp, baseRaw ?? JSON.stringify(base))
     const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : null)
     const before = { s: read(sp), t: read(tp), b: read(bp) }
-    st = { reqs: [], remote: clone(remote), patchStatus, onRegime: onRegime ? () => onRegime(sp) : null }
+    // lastDir — sync-last.json 자리를 디렉터리로 막아 그 파일 쓰기만 실패시킨다(G-AU4 ⓕ).
+    const lp = join(root, 'state', 'sync-last.json')
+    if (lastDir) mkdirSync(lp)
+    st = { reqs: [], remote: clone(remote), patchStatus, onRegime: onRegime ? () => onRegime(sp) : null, hb }
     const child = spawn(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'sync-state.mjs'), ...args], {
       env: {
         ...process.env,
@@ -15508,6 +15520,7 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
         MIRROR_TIMEOUT_MS: '5000',
         TELEGRAM_BOT_TOKEN: '',
         TELEGRAM_CHAT_ID: '',
+        ...env,
       },
     })
     let stdout = ''
@@ -15516,9 +15529,10 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
     child.stderr.on('data', (d) => (stderr += d))
     const code = await new Promise((r) => child.on('close', r))
     const after = { s: read(sp), t: read(tp), b: read(bp) }
+    const lastRaw = existsSync(lp) && statSync(lp).isFile() ? readFileSync(lp, 'utf8') : null
     rmSync(root, { recursive: true, force: true })
     const writes = st.reqs.filter((q) => q.method !== 'GET')
-    return { code, stdout, stderr, writes, before, after, out: `${stdout}\n${stderr}` }
+    return { code, stdout, stderr, writes, before, after, lastRaw, last: lastRaw === null ? null : JSON.parse(lastRaw), out: `${stdout}\n${stderr}` }
   }
   const unchanged = (r, label) => {
     assert.equal(r.after.s, r.before.s, `${label}: settings.json 이 바뀌었다`)
@@ -15804,6 +15818,79 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
     assert.ok(au2Decide.includes('return !(Date.parse(hb.last_seen_at) <= nowMs - windowMs)'), 'remoteDaemonLive 의 fail-closed 형태(!(… <= …))가 바뀌었다')
     assert.equal(arCount(au2Cli, /remoteDaemonLive\(hb, Date\.now\(\), REMOTE_LIVE_WINDOW_MS\)/g), 1, 'sync-state 가 생존 판정을 decide.mjs 에 맡기지 않는다')
     assert.equal(arCount(au2Cli, /Date\.parse|last_seen_at\s*[<>]/g), 0, 'sync-state 에 생존 판정 사본이 있다')
+  })
+
+  await check('G-AU4 ⓕ sync-last.json 값 — unchanged·synced·conflict(첫 대면 · 필드 차이 · adoptable)·failed·remote-live · --check 는 안 쓴다 · 쓰기 실패가 exit code·결과를 바꾸지 않는다 · 키 0', async () => {
+    const today = kstParts(new Date()).isoDate
+    const shape = (r, label) => {
+      const l = r.last
+      assert.ok(l, `${label}: sync-last.json 이 없다\n${r.out}`)
+      assert.equal(l.date, today, `${label}: date 가 오늘(KST)이 아니다: ${l.date}`)
+      assert.ok(!Number.isNaN(Date.parse(l.at)), `${label}: at 이 시각이 아니다: ${l.at}`)
+      assert.equal(typeof l.summary, 'string', `${label}: summary 가 문자열이 아니다`)
+      assert.ok(Array.isArray(l.conflicts) && l.conflicts.every((x) => typeof x === 'string'), `${label}: conflicts 가 문자열 배열이 아니다`)
+      assert.equal(typeof l.adoptable, 'boolean', `${label}: adoptable 이 boolean 이 아니다`)
+      assert.ok(!r.lastRaw.includes('k'.repeat(40)), `${label}: sync-last.json 에 service_role 키가 실렸다`)
+      return l
+    }
+    const a = await au2Run({ local: L0, strategies: S0, remote: R0, base: B0 })
+    assert.equal(a.code, 0, `agree exit ${a.code}\n${a.out}`)
+    let l = shape(a, 'agree')
+    assert.equal(l.result, 'unchanged')
+    assert.deepEqual([l.conflicts, l.adoptable], [[], false])
+
+    const p = await au2Run({ local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0 })
+    assert.equal(p.code, 0, `pull exit ${p.code}\n${p.out}`)
+    assert.equal(shape(p, 'pull').result, 'synced', '변경이 있었는데 synced 가 아니다')
+
+    // 첫 대면 — 버튼을 누르기 전에 보일 내용(R4-5): 채택 질문 + 필드 단위 차이 + exposure 경고(R2-9).
+    const f = await au2Run({ local: L1, strategies: S0, remote: R0, base: null })
+    assert.equal(f.code, 2, `첫 대면 exit ${f.code}\n${f.out}`)
+    l = shape(f, '첫 대면')
+    assert.equal(l.result, 'conflict')
+    assert.ok(l.conflicts[0]?.startsWith('첫 대면 — 어느 쪽을 기준으로 삼을지 정하세요'), `conflicts 첫 줄이 채택 질문이 아니다: ${l.conflicts[0]}`)
+    assert.ok(l.conflicts.some((x) => /uptrend_max_positions: 로컬 \d+ · 원격 \d+/.test(x)), `필드 단위 차이가 conflicts 에 없다:\n${l.conflicts.join('\n')}`)
+    assert.ok(l.conflicts.some((x) => /exposure_pct/.test(x)), 'exposure 신뢰 불가 경고가 conflicts 에 없다(R2-9)')
+    assert.equal(l.adoptable, true, '설정 충돌인데 adoptable 이 false 다 — 버튼이 안 보인다')
+
+    const x = await au2Run({ local: L1, strategies: S1, remote: R0, base: B0, patchStatus: 500 })
+    assert.equal(x.code, 1, `원격 쓰기 실패 exit ${x.code}\n${x.out}`)
+    l = shape(x, '실패')
+    assert.equal(l.result, 'failed')
+    assert.ok(l.summary.length > 0, '실패인데 summary 가 비었다')
+    assert.equal(l.adoptable, false)
+
+    const rl = await au2Run({ local: L0, strategies: S0, remote: R0, base: B0, hb: [{ running: true, last_seen_at: new Date().toISOString() }] })
+    assert.equal(rl.code, 0, `원격 데몬 생존 exit ${rl.code}\n${rl.out}`)
+    assert.match(rl.stdout, /SYNC_REMOTE_DAEMON_LIVE/)
+    assert.equal(shape(rl, '원격 생존').result, 'remote-live')
+
+    const c = await au2Run({ local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0, args: ['--check'] })
+    assert.equal(c.code, 2, `--check exit ${c.code}\n${c.out}`)
+    assert.equal(c.lastRaw, null, '--check 가 sync-last.json 을 썼다(R1-3 파일 0개)')
+
+    // 쓰기 실패 — 동기화 결과(파일·exit code)는 그대로다.
+    const w = await au2Run({ local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0, lastDir: true })
+    assert.equal(w.code, 0, `sync-last.json 쓰기 실패가 exit code 를 바꿨다: ${w.code}\n${w.out}`)
+    assert.match(w.stdout, /SYNC_DONE/)
+    assert.match(w.stderr, /sync-last\.json 기록 실패/, '쓰기 실패가 로그에 남지 않았다')
+    assert.deepEqual(JSON.parse(w.after.s).settings.sideways_strategy_keys, Lrev.sideways_strategy_keys, '쓰기 실패가 pull 을 막았다')
+    const w2 = await au2Run({ local: L1, strategies: S0, remote: R0, base: null, lastDir: true })
+    assert.equal(w2.code, 2, `첫 대면 + 쓰기 실패 exit ${w2.code}`)
+  })
+
+  await check('G-AU4 ⓙ-2 시간 예산 값 — 예산 0 주입 → pull·push 가 걸린 상태에서도 쓰기 0(로컬·원격·기준) · exit 1 · sync-last failed(사유 예산) · 늘리는 주입은 무시', async () => {
+    for (const [label, opt] of [['pull', { local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0 }], ['push', { local: L1, strategies: S1, remote: R0, base: B0 }]]) {
+      const r = await au2Run({ ...opt, env: { SYNC_COMMIT_BUDGET_MS: '0' } })
+      assert.equal(r.code, 1, `${label}: 예산 초과가 exit ${r.code}\n${r.out}`)
+      unchanged(r, `${label} 예산 초과`)
+      assert.equal(r.last?.result, 'failed', `${label}: sync-last 가 failed 가 아니다: ${r.lastRaw}`)
+      assert.match(r.last.summary, /시간 예산 초과/, `${label}: 사유가 예산이 아니다: ${r.last.summary}`)
+    }
+    // 늘리는 방향(기본값 초과)은 무시된다 — 정상 pull 이 그대로 돈다(예산 0 과 대조군).
+    const big = await au2Run({ local: L0, strategies: S0, remote: remoteOf(Lrev, S0), base: B0, env: { SYNC_COMMIT_BUDGET_MS: '999999999' } })
+    assert.equal(big.code, 0, `대조군 exit ${big.code}\n${big.out}`)
+    assert.equal(big.last?.result, 'synced')
   })
 
   await new Promise((r) => au2Server.close(r))
@@ -16462,6 +16549,357 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
   })
 
   await new Promise((r) => au3Server.close(r))
+}
+
+// ---------------------------------------------------------------------------
+// 후보 AU-4 — 배선 (G-AU4 ★ 장전 첫 스텝 · 장후 넷째 스텝 · 차단 게이트 0 · START 경로 0 · GUI 쓰기 0)
+//
+// ⚠️ 실제 Supabase·텔레그램 0건 — 미설정·`.invalid` 주소·임시 STOCK_ROOT 만 쓴다. 장후 값 단언은 Y-5 의
+//    주입 실행기(y5with)를 재사용한다(실 spawn 0).
+// ---------------------------------------------------------------------------
+console.log('\n후보 AU-4 — 배선 (G-AU4)')
+{
+  const lf = (p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(이스케이프하면 -1 → 파일 전체가 검사 대상이 된다). */
+  const fnOf = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `${head} 를 찾지 못했다`)
+    const b = src.indexOf('\n}\n', a)
+    assert.ok(b > a, `${head} 의 끝을 찾지 못했다`)
+    const body = src.slice(a, b)
+    assert.ok(body.length < src.length / 2, `${head} 본문 추출이 이상하다(${body.length}자 / 파일 ${src.length}자)`)
+    return body
+  }
+  const au4Pre = lf(['scripts', 'premarket.mjs'])
+  const au4Pm = lf(['gui', 'main', 'postmarket.ts'])
+  const au4Cli = lf(['scripts', 'sync-state.mjs'])
+  const guiMainDir = join(REPO_ROOT_PATH, 'gui', 'main')
+  const guiMainSrcs = readdirSync(guiMainDir).filter((f) => f.endsWith('.ts')).map((f) => [f, lf(['gui', 'main', f])])
+
+  check('G-AU4 ⓐ 장전 — 1단계에서 runSyncStep( < market-indicators · 호출 줄이 결과를 쓰지 않는다 · 함수에 fail(/throw/exit 0 · --sync · 2단계 구간 sync 0건', () => {
+    const st1 = fnOf(au4Pre, 'async function runStage1(')
+    const syncAt = st1.indexOf('runSyncStep(')
+    const indAt = st1.indexOf("'market-indicators.mjs'")
+    assert.ok(syncAt > 0 && indAt > 0, `1단계에서 runSyncStep( (${syncAt}) 또는 'market-indicators.mjs' (${indAt}) 를 찾지 못했다`)
+    assert.ok(syncAt < indAt, '상태 동기화가 market-indicators 뒤에 있다 — 국면 판정 입력(히스테리시스·포지션)을 받지 못한다(R3-11 · R4-1)')
+    // 호출 줄은 결과를 버린다 — fail( 로 잇거나 if 로 분기하면 차단 게이트다(R4-1 ⛔).
+    const line = st1.slice(st1.lastIndexOf('\n', syncAt) + 1, st1.indexOf('\n', syncAt)).trim()
+    assert.equal(line, 'runSyncStep()', `동기화 호출 줄이 결과를 쓴다: ${line}`)
+    const fn = fnOf(au4Pre, 'export function runSyncStep(')
+    assert.equal(arCount(fn, /\bfail\(|\bthrow\b|process\.exit|exitCode/g), 0, 'runSyncStep 이 1단계를 멈출 수 있다 — 동기화 결과와 무관하게 계속해야 한다(R4-1)')
+    assert.match(fn, /'sync-state\.mjs'\), '--sync'\]/, "runSyncStep 이 '--sync' 로 부르지 않는다 — 인자 없는 실행은 사용 오류 exit 1 이다(R1-1)")
+    assert.match(fn, /timeout: timeoutMs/, 'runSyncStep 에 합계 상한(timeout)이 없다')
+    assert.equal(arCount(au4Pre, /'sync-state\.mjs'/g), 1, "premarket.mjs 의 'sync-state.mjs' 가 1곳이 아니다")
+    for (const head of ['async function runStage2(', 'function checkStage2Preconditions(']) {
+      assert.equal(arCount(fnOf(au4Pre, head), /sync-state|runSyncStep|--sync|SYNC_/g), 0, `${head} 구간에 동기화가 있다 — 2단계(09:03)에는 넣지 않는다(R4-1)`)
+    }
+  })
+
+  await check('G-AU4 ⓐ-2 runSyncStep 값 — 미설정(exit 0)·실패(exit 1)·타임아웃 전부 던지지 않고 반환 · --sync 로 부른다(sync-last.json 결과로 확인) · 상한 ≤ 90초', async () => {
+    const pre = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs')).href)
+    assert.ok(pre.SYNC_STEP_TIMEOUT_MS > 0 && pre.SYNC_STEP_TIMEOUT_MS <= 90_000, `합계 상한이 90초를 넘는다: ${pre.SYNC_STEP_TIMEOUT_MS}`)
+    const url = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs')).href
+    const root = mkdtempSync(join(tmpdir(), 'au4-pre-'))
+    const run = (env, t) =>
+      spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(url)}); console.log('OUTCOME ' + m.runSyncStep(${t}))`], {
+        env: { ...process.env, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '', STOCK_ROOT: root, ...env },
+        encoding: 'utf8',
+        timeout: 60_000,
+      })
+    const last = () => JSON.parse(readFileSync(join(root, 'state', 'sync-last.json'), 'utf8')).result
+    try {
+      const u = run({ SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '' }, 60_000)
+      assert.equal(u.status, 0, `미설정: 호출자가 exit ${u.status}\n${u.stdout}${u.stderr}`)
+      assert.match(u.stdout, /SYNC_UNCONFIGURED/)
+      assert.match(u.stdout, /OUTCOME 종료 코드 0/)
+      assert.equal(last(), 'unconfigured', '--sync 로 부르지 않았다(인자 없는 실행은 사용 오류라 파일을 쓰지 않는다)')
+      const f = run({ SUPABASE_URL: 'https://au4-gate.invalid', SUPABASE_SERVICE_ROLE_KEY: 'k'.repeat(40), MIRROR_TIMEOUT_MS: '1000' }, 60_000)
+      assert.equal(f.status, 0, `동기화 실패가 호출자를 멈췄다: exit ${f.status}\n${f.stdout}${f.stderr}`)
+      assert.match(f.stdout, /OUTCOME 종료 코드 1/, `실패가 exit 1 로 관측되지 않았다:\n${f.stdout}${f.stderr}`)
+      assert.equal(last(), 'failed')
+      assert.ok(!`${f.stdout}${f.stderr}`.includes('k'.repeat(40)), '출력에 service_role 키가 실렸다')
+      const t = run({ SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '' }, 1)
+      assert.equal(t.status, 0, `타임아웃이 호출자를 멈췄다: exit ${t.status}\n${t.stderr}`)
+      assert.match(t.stdout, /OUTCOME 타임아웃 1ms/, `타임아웃이 관측되지 않았다:\n${t.stdout}${t.stderr}`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check("G-AU4 ⓑ 장후 — runPostmarketPass 에서 'sync-state.mjs' > 'core-monthly.mjs' · --sync · 강제·채택 인자 0 · sync-state 리터럴 1곳", () => {
+    const pass = fnOf(au4Pm, 'export async function runPostmarketPass(')
+    const coreAt = pass.indexOf("'core-monthly.mjs'")
+    const syncAt = pass.indexOf("'sync-state.mjs'")
+    assert.ok(coreAt > 0 && syncAt > 0, `패스 본문에서 core-monthly(${coreAt})·sync-state(${syncAt}) 를 찾지 못했다`)
+    assert.ok(syncAt > coreAt, '상태 동기화가 core-monthly 앞이다 — 확정 전의 팩터 스냅샷·손절선을 올린다(R4-2)')
+    assert.match(pass, /'sync-state\.mjs'\), '--sync'\]/, "장후 동기화가 '--sync' 로 부르지 않는다")
+    assert.equal(arCount(au4Pm, /--force|--adopt/g), 0, 'postmarket.ts 에 강제·채택 인자가 있다 — 채택 방향은 사람이 고른다(R2-9 · Y-5)')
+    assert.equal(arCount(au4Pm, /'sync-state\.mjs'/g), 1)
+    assert.equal(arCount(au4Pm, /'sync-state'/g), 1, "로그 이름 'sync-state' 가 호출부 리터럴 1곳이 아니다(AQ 규칙 1-3)")
+  })
+
+  await check('G-AU4 ⓑ-2 장후 넷째 단계 값 — core 뒤 · --sync · 0=ok · 미설정 마커=skipped · 2=alert · 1/타임아웃=failed · 앞 3단계·요약 1건 불변', async () => {
+    const iso = '2026-08-07T16:00:00+09:00'
+    const cases = [
+      [{ syncCode: 0 }, 'ok', '완료'],
+      [{ syncCode: 0, syncStdout: 'SYNC_UNCONFIGURED — 미설정\n' }, 'skipped', '완료'],
+      [{ syncCode: 0, syncStdout: 'x\nSYNC_REMOTE_DAEMON_LIVE — 생존\n' }, 'skipped', '완료'],
+      [{ syncCode: 2 }, 'alert', '완료'],
+      [{ syncCode: 1 }, 'failed', '일부 실패'],
+      [{ syncCode: null }, 'failed', '일부 실패'],
+    ]
+    for (const dryRun of [false, true]) {
+      for (const [opt, want, head] of cases) {
+        await y5with({ nowIso: iso, heartbeat: { dryRun }, ...opt }, async ({ roots, calls, sent }) => {
+          const label = `dryRun=${dryRun} ${JSON.stringify(opt)}`
+          assert.equal(await y5Tick(roots, iso), 'done', `${label}: 패스가 끝나지 않았다`)
+          const m = y5Marker(roots)
+          assert.deepEqual(m?.steps, { settle: 'ok', rollover: 'ok', core: 'ok', sync: want }, `${label}: steps ${JSON.stringify(m?.steps)}`)
+          assert.ok(m?.finishedAt, `${label}: 동기화 결과가 마커 완료를 막았다`)
+          assert.equal(sent.length, 1, `${label}: 요약 알림 ${sent.length}건 — 하루 1건`)
+          assert.match(sent[0], new RegExp(`장후 정산 ${head} `), `${label}: 요약 머리: ${sent[0].split('\n')[0]}`)
+          assert.match(sent[0], /· 상태 동기화: /, `${label}: 요약에 동기화 줄이 없다`)
+          const last = calls.at(-1)
+          assert.equal(last?.name, 'sync', `${label}: 마지막 단계가 동기화가 아니다`)
+          assert.ok(last.args.includes('--sync'), `${label}: --sync 가 없다: ${JSON.stringify(last.args)}`)
+          for (const bad of ['--force', '--adopt', '--dry-run']) assert.ok(!last.args.includes(bad), `${label}: ${bad} 가 붙었다`)
+        })
+      }
+    }
+  })
+
+  check('G-AU4 ⓒ service_role 키 값이 렌더러·프론트에 닿지 않는다 — frontend/src 0건 · 렌더러는 .env 필드 이름 리터럴뿐 · main 이 secret 으로 잠근다', () => {
+    const files = (dir) =>
+      readdirSync(dir, { recursive: true })
+        .map(String)
+        .filter((f) => /\.(ts|tsx|js|jsx|mjs)$/.test(f))
+        .map((f) => [f, strip(readFileSync(join(dir, f), 'utf8'))])
+    const fe = files(join(REPO_ROOT_PATH, 'frontend', 'src')).filter(([, t]) => /SERVICE_ROLE/.test(t)).map(([f]) => f)
+    assert.deepEqual(fe, [], `frontend/src 에 SERVICE_ROLE 이 있다(불변식 9): ${fe.join(', ')}`)
+    const rendererDir = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src')
+    const rendererFiles = files(rendererDir)
+    assert.ok(rendererFiles.length > 10, `렌더러 소스를 못 읽었다(${rendererFiles.length}개) — 게이트가 아무것도 재지 않는다`)
+    // 렌더러는 .env 편집 화면이라 **필드 이름**은 안다. 값의 통로(import.meta.env·process.env·다른 식별자)는 0이어야 한다.
+    const bad = rendererFiles.filter(([, t]) => /SERVICE_ROLE/.test(t.split("'SUPABASE_SERVICE_ROLE_KEY'").join(''))).map(([f]) => f)
+    assert.deepEqual(bad, [], `렌더러에 필드 이름 리터럴 밖의 SERVICE_ROLE 이 있다: ${bad.join(', ')}`)
+    const settings = lf(['gui', 'main', 'settings.ts'])
+    assert.match(settings, /SUPABASE_SERVICE_ROLE_KEY: \{ secret: true,/, 'settings.ts 가 service_role 키를 secret 으로 잠그지 않는다 — 저장 값이 렌더러로 되돌아간다')
+  })
+
+  check('G-AU4 ⓓ START 경로에 동기화 0건 — daemonControl.ts 에 sync-state 0 · gui/main 에서 sync-state 를 부르는 파일은 postmarket.ts·sync.ts 뿐', () => {
+    const dc = guiMainSrcs.find(([f]) => f === 'daemonControl.ts')
+    assert.ok(dc, 'daemonControl.ts 를 찾지 못했다')
+    assert.equal(arCount(dc[1], /sync-state/g), 0, 'daemonControl.ts 에 sync-state 가 있다 — 09:05 자동 START 순서(AG)를 흔든다(R4-4)')
+    // sync.ts — 충돌 배지의 [원격으로 맞추기]·[이 PC 로 맞추기] 가 `--sync --adopt` 를 spawn 하는
+    // 유일한 자리다(R4-3). 허용 목록은 이 파일 **하나만** 늘린다 — daemonControl.ts 0건 단언은 그대로다.
+    const users = guiMainSrcs.filter(([, t]) => /sync-state/.test(t)).map(([f]) => f).sort()
+    assert.deepEqual(users, ['postmarket.ts', 'sync.ts'], `gui/main 에서 sync-state 를 부르는 파일: ${users.join(', ')}`)
+  })
+
+  check('G-AU4 ⓔ gui/main 은 Supabase 상태를 쓰지 않는다 — 쓰기 메서드 fetch 는 daemon_commands STOP 큐 1곳뿐 · mirror 모듈 import 0', () => {
+    const callText = (t, open) => {
+      let depth = 0
+      let j = open
+      for (; j < t.length; j++) {
+        if (t[j] === '(') depth++
+        else if (t[j] === ')' && --depth === 0) break
+      }
+      return t.slice(open, j + 1)
+    }
+    const WRITE = /method:\s*['"`](POST|PATCH|PUT|DELETE)['"`]/i
+    const writes = []
+    let fetches = 0
+    for (const [f, raw] of guiMainSrcs) {
+      const t = strip(raw)
+      for (let i = t.indexOf('fetch('); i >= 0; i = t.indexOf('fetch(', i + 1)) {
+        fetches++
+        const call = callText(t, i + 'fetch'.length)
+        if (WRITE.test(call)) writes.push([f, call])
+      }
+      assert.doesNotMatch(t, /from\s+['"][^'"]*mirror\/|require\(\s*['"][^'"]*mirror\//, `${f} 가 engine/mirror 를 import 한다 — GUI main 은 원격에 쓰지 않는다(R0-1)`)
+    }
+    assert.ok(fetches >= 2, `gui/main 에서 fetch( 를 ${fetches}건밖에 못 찾았다 — 게이트가 아무것도 재지 않는다`)
+    const total = guiMainSrcs.reduce((n, [, raw]) => n + arCount(strip(raw), new RegExp(WRITE.source, 'gi')), 0)
+    assert.equal(total, writes.length, 'fetch( 밖에 쓰기 메서드가 있다 — 다른 HTTP 경로로 원격에 쓴다')
+    // 유일한 예외 — 웹 원격 STOP 과 같은 명령 큐(단계 3 · 상태 테이블이 아니다).
+    assert.equal(writes.length, 1, `gui/main 의 쓰기 fetch 가 ${writes.length}건이다:\n${writes.map(([f, c]) => `${f}: ${c.slice(0, 120)}`).join('\n')}`)
+    assert.equal(writes[0][0], 'daemonControl.ts')
+    assert.match(writes[0][1], /\/rest\/v1\/daemon_commands`/, `유일한 쓰기가 daemon_commands 가 아니다: ${writes[0][1].slice(0, 120)}`)
+  })
+
+  check('G-AU4 ⓕ-1 sync-last.json 쓰기 배선 — recordLast 는 COMMIT 아래 · 첫 문장 CHECK 가드 · writeJSON 1곳(try 안 · 삼킴) · BUSY 가드에는 없다 · failed 5곳 · adoptable 은 decide3 conflict 에서만', () => {
+    const commit = au4Cli.indexOf('// ── COMMIT ──')
+    const def = au4Cli.indexOf('\nfunction recordLast(')
+    assert.ok(commit > 0 && def > commit, 'recordLast 정의가 COMMIT 구간 아래가 아니다 — 쓰기 토큰이 --check 경로에 놓인다(G-AU1 ⓐ)')
+    const body = fnOf(au4Cli, '\nfunction recordLast(')
+    assert.match(body, /^\nfunction recordLast\([^\n]*\{\n\s*if \(CHECK\) return\n\s*try \{/, 'recordLast 의 첫 문장이 CHECK 가드가 아니다 — --check 가 파일을 쓴다(R1-3)')
+    assert.equal(arCount(au4Cli, /writeJSON\(statePath\(SYNC_LAST_FILE\)/g), 1, 'sync-last.json 쓰기가 1곳이 아니다')
+    assert.equal(arCount(body, /writeJSON\(statePath\(SYNC_LAST_FILE\)/g), 1, 'sync-last.json 쓰기가 recordLast 밖에 있다')
+    assert.match(body, /\} catch \(e\) \{\n\s*console\.error\(/, 'recordLast 가 쓰기 실패를 삼키지 않는다 — 배지 파일 하나가 동기화 exit code 를 바꾼다')
+    assert.equal(arCount(body, /process\.exit|\bthrow\b/g), 0, 'recordLast 가 종료·예외를 낸다')
+    const busyAt = au4Cli.indexOf('if (busy.length > 0) {')
+    const busy = au4Cli.slice(busyAt, au4Cli.indexOf('\n}\n', busyAt))
+    assert.ok(busyAt > 0 && busy.includes('SYNC_BUSY'), 'SYNC_BUSY 가드를 찾지 못했다')
+    assert.equal(arCount(busy, /recordLast\(/g), 0, 'SYNC_BUSY 에서 파일을 쓴다 — 로컬 가동 중 0바이트(§4-6)')
+    assert.equal(arCount(au4Cli, /recordLast\('failed'/g), 6, "recordLast('failed' 가 6곳(설정 오류·가드 판독·판독 실패·KIS·시간 예산·커밋)이 아니다")
+    assert.match(au4Cli, /const adoptable = !cfgOk && plan\.status === 'conflict' && plan\.items\.some\(\(i\) => i\.action === 'conflict'\)/, 'adoptable 판정이 바뀌었다 — --adopt 가 풀 수 없는 충돌에 버튼이 뜬다')
+  })
+
+  await check('G-AU4 ⓙ 시간 예산 배선 — 예산 검사가 KIS 중재 뒤 · 락·로컬 rename·원격 쓰기 앞 · 부모 상한 3벌 같은 값 · 예산 + 원격 쓰기 최악 < 부모 · 줄이는 주입만 허용', async () => {
+    const commit = au4Cli.indexOf('// ── COMMIT ──')
+    const kis = au4Cli.indexOf('await getBalance()')
+    const chk = au4Cli.indexOf('if (elapsedMs > COMMIT_BUDGET_MS) {')
+    const firstWrite = Math.min(
+      ...['acquireRolloverLock()', 'writeJSON(path, next)', 'await upsert(cfg', 'pushSettings(cfg'].map((t) => {
+        const i = au4Cli.indexOf(t, commit)
+        assert.ok(i > 0, `COMMIT 구간에서 ${t} 를 찾지 못했다`)
+        return i
+      }),
+    )
+    assert.ok(commit > 0 && kis > commit && chk > 0, `앵커를 찾지 못했다 (COMMIT ${commit} · KIS ${kis} · 예산 ${chk})`)
+    assert.ok(chk > kis, '예산 검사가 KIS 중재 앞이다 — 잔고 조회가 늦으면 예산을 넘긴 채 쓴다')
+    assert.ok(chk < firstWrite, '예산 검사가 첫 쓰기(락·rename·원격) 뒤다 — 부모 kill 이 쓰기 도중에 떨어진다(§4-4·§4-5)')
+    const block = au4Cli.slice(chk, au4Cli.indexOf('\n}\n', chk))
+    assert.match(block, /recordLast\('failed', msg\)[\s\S]*process\.exit\(1\)/, '예산 초과 분기가 failed 기록 + exit 1 이 아니다')
+    assert.equal(arCount(block, /writeJSON|upsert\(|pushSettings\(|remove\(|acquire\w*Lock/g), 0, '예산 초과 분기가 무언가를 쓴다')
+    assert.match(au4Cli, /const elapsedMs = Math\.round\(performance\.now\(\)\)/, '경과 기점이 프로세스 시작(performance.now)이 아니다')
+    assert.match(au4Cli, /v >= 0 && v <= SYNC_COMMIT_BUDGET_MS \? v : SYNC_COMMIT_BUDGET_MS/, 'env 예산 주입이 늘리는 방향을 허용한다')
+    const base = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'sync', 'base.mjs')).href)
+    const pre = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs')).href)
+    assert.equal(pre.SYNC_STEP_TIMEOUT_MS, base.SYNC_PARENT_TIMEOUT_MS, '장전 kill 상한이 base.mjs 원천과 다르다')
+    assert.equal(postmarketMod.SYNC_TIMEOUT_MS, base.SYNC_PARENT_TIMEOUT_MS, '장후 kill 상한(postmarket.ts 사본)이 base.mjs 원천과 다르다')
+    // 원격 쓰기 최대 6건(strategies·settings·positions upsert+remove·regime·factor) × MIRROR 기본 8초.
+    assert.ok(base.SYNC_COMMIT_BUDGET_MS + 6 * 8000 < base.SYNC_PARENT_TIMEOUT_MS, `예산 ${base.SYNC_COMMIT_BUDGET_MS} + 커밋 최악 48000 이 부모 ${base.SYNC_PARENT_TIMEOUT_MS} 이상이다`)
+  })
+
+  // ── GUI 쪽 (R4-3·R4-5 · gui/main/sync.ts · gui/renderer/src/components/DaemonControl.tsx) ──
+  const au4SyncTs = lf(['gui', 'main', 'sync.ts'])
+  const au4DcTsx = lf(['gui', 'renderer', 'src', 'components', 'DaemonControl.tsx'])
+  /** `(` 에서 시작해 짝이 맞는 `)` 까지. `callText`(ⓔ)와 같은 방식이다. */
+  const parenBlock = (t, openIdx) => {
+    let depth = 0
+    let j = openIdx
+    for (; j < t.length; j++) {
+      if (t[j] === '(') depth++
+      else if (t[j] === ')' && --depth === 0) break
+    }
+    return t.slice(openIdx, j + 1)
+  }
+
+  check('G-AU4 ⓖ-1 adopt 버튼이 conflicts 표시와 같은 조건 블록 안에 있다 — 보고가 버튼보다 앞 · adoptable 조건 안에서만(R4-5·R2-8)', () => {
+    const scAt = au4DcTsx.indexOf('syncConflict && (')
+    assert.ok(scAt > 0, "DaemonControl.tsx 에서 'syncConflict && (' 를 찾지 못했다")
+    const scBlock = parenBlock(au4DcTsx, au4DcTsx.indexOf('(', scAt))
+    assert.match(scBlock, /syncConflict\.conflicts/, 'syncConflict 조건 블록 안에 차이 보고(conflicts)가 없다')
+    assert.match(scBlock, /원격으로 맞추기/, "'원격으로 맞추기' 버튼이 syncConflict 조건 블록 밖에 있다")
+    assert.match(scBlock, /이 PC 로 맞추기/, "'이 PC 로 맞추기' 버튼이 syncConflict 조건 블록 밖에 있다")
+    const confAt = scBlock.indexOf('syncConflict.conflicts')
+    const btnAt = scBlock.indexOf('원격으로 맞추기')
+    assert.ok(confAt >= 0 && btnAt > confAt, '차이 보고가 버튼보다 뒤에 있다 — 보고 없이 방향만 고르게 한다(R4-5)')
+    const adoptAt = scBlock.indexOf('syncAdoptable')
+    assert.ok(adoptAt >= 0 && adoptAt < btnAt, "'syncAdoptable' 조건이 버튼보다 뒤에 있다 — 풀 수 없는 충돌에도 버튼이 뜬다(R2-8)")
+  })
+
+  await check('G-AU4 ⓖ-2 adopt 인자 값 — buildAdoptArgs 는 remote·local 외 전부 null(임의 문자열도) · spawn args 는 --sync --adopt <dir> 뿐 · --force 0건', async () => {
+    const guiSyncJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'sync.js')
+    // ⓐ(위 주석 참조)와 같은 방침 — 산출물이 없으면 require 가 그대로 던져 게이트 전체가 FAIL 한다.
+    const syncMod = createRequire(import.meta.url)(guiSyncJs)
+    assert.deepEqual(syncMod.buildAdoptArgs('remote'), ['--sync', '--adopt', 'remote'])
+    assert.deepEqual(syncMod.buildAdoptArgs('local'), ['--sync', '--adopt', 'local'])
+    for (const bad of ['REMOTE', 'both', '--force', '', undefined, null, 1, { direction: 'remote' }, ['remote']]) {
+      assert.equal(syncMod.buildAdoptArgs(bad), null, `buildAdoptArgs(${JSON.stringify(bad)}) 이 null 이 아니다 — 렌더러가 임의 값을 보내도 spawn 되면 안 된다(R2-9)`)
+    }
+    assert.equal(arCount(strip(au4SyncTs), /--force/g), 0, 'sync.ts 에 --force 가 있다(주석 제외) — 채택 방향은 사람이 고른다(R2-9)')
+    assert.equal(arCount(au4SyncTs, /'sync-state\.mjs'/g), 1, "sync.ts 의 'sync-state.mjs' 가 1곳이 아니다")
+
+    // 값 단언 — runSyncAdopt 가 잘못된 direction 을 받으면 spawn 없이 즉시 실패로 끝난다.
+    const root = mkdtempSync(join(tmpdir(), 'au4-sync-'))
+    try {
+      const res = await syncMod.runSyncAdopt({ repo: REPO_ROOT_PATH, data: root }, 'bogus')
+      assert.deepEqual(res, { ok: false, result: 'failed', reason: "direction 은 'remote' 또는 'local' 이어야 합니다." })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-AU4 ⓗ 렌더러 폴링 — useSync.ts·usePostmarket.ts 모두 폴링 useEffect 안에 setInterval + cancelled 래치 + clearInterval(언마운트 정리)', () => {
+    /** `{` 에서 시작해 짝이 맞는 `}` 까지. */
+    const braceBlock = (t, openIdx) => {
+      let depth = 0
+      let j = openIdx
+      for (; j < t.length; j++) {
+        if (t[j] === '{') depth++
+        else if (t[j] === '}' && --depth === 0) break
+      }
+      return t.slice(openIdx, j + 1)
+    }
+    const files = [
+      ['useSync.ts', lf(['gui', 'renderer', 'src', 'hooks', 'useSync.ts'])],
+      ['usePostmarket.ts', lf(['gui', 'renderer', 'src', 'hooks', 'usePostmarket.ts'])],
+    ]
+    for (const [name, src] of files) {
+      const ueAt = src.indexOf('useEffect(() => {')
+      assert.ok(ueAt >= 0, `${name} 에서 폴링 useEffect(() => { 를 찾지 못했다`)
+      const ueBlock = braceBlock(src, src.indexOf('{', ueAt))
+      assert.match(
+        ueBlock,
+        /window\.setInterval\(/,
+        `${name} 의 useEffect 안에 window.setInterval 이 없다 — GUI 는 08:30 전부터 떠 있는데 마운트 1회만 읽으면 그날 갱신을 놓친다`,
+      )
+      assert.match(
+        ueBlock,
+        /return \(\) => \{\s*cancelled = true\s*window\.clearInterval\(id\)/,
+        `${name} 의 cleanup 이 cancelled 래치 + window.clearInterval 로 정리하지 않는다 — 언마운트 후에도 폴링이 남는다`,
+      )
+    }
+  })
+
+  await check('G-AU4 ⓘ adopt 가 장전·장후 실행 중이면 busy 로 즉시 거부(spawn 없음) — daemonControl 의 기존 판정 재사용(사본 금지) · 사유 표시 · SyncStatus.running 제거', async () => {
+    assert.match(
+      au4SyncTs,
+      /import \{ premarketRunning, postmarketRunning \} from '\.\/daemonControl'/,
+      "sync.ts 가 daemonControl 의 기존 실행 중 판정을 재사용하지 않는다 — premarket.ts·postmarket.ts 에 사본을 만들면 안 된다",
+    )
+    const guiSyncJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'sync.js')
+    const syncMod = createRequire(import.meta.url)(guiSyncJs)
+    const dc = createRequire(import.meta.url)(guiDaemonControlJs)
+    const root = mkdtempSync(join(tmpdir(), 'au4-busy-'))
+    try {
+      dc.setPremarketProbe(() => true)
+      const t0 = Date.now()
+      const r1 = await syncMod.runSyncAdopt({ repo: REPO_ROOT_PATH, data: root }, 'remote')
+      assert.ok(Date.now() - t0 < 2000, '장전 브리핑 가드가 spawn 을 기다렸다 — 첫 await 전에 동기적으로 거부해야 한다')
+      assert.deepEqual(r1, {
+        ok: false,
+        result: 'busy',
+        reason: '장전 브리핑이 실행 중입니다 — 끝난 뒤 다시 시도하십시오.',
+      })
+      dc.setPremarketProbe(() => false)
+
+      dc.setPostmarketProbe(() => true)
+      const t1 = Date.now()
+      const r2 = await syncMod.runSyncAdopt({ repo: REPO_ROOT_PATH, data: root }, 'local')
+      assert.ok(Date.now() - t1 < 2000, '장후 정산 가드가 spawn 을 기다렸다 — 첫 await 전에 동기적으로 거부해야 한다')
+      assert.deepEqual(r2, {
+        ok: false,
+        result: 'busy',
+        reason: '장후 정산이 실행 중입니다 — 끝난 뒤 다시 시도하십시오.',
+      })
+    } finally {
+      // 이 훅은 daemonControl 모듈 전역 상태다 — 되돌리지 않으면 뒤의 다른 게이트가 오염된다.
+      dc.setPremarketProbe(() => false)
+      dc.setPostmarketProbe(() => false)
+      // 가드가 깨져 실제로 spawn 되면(역주입) 자식이 `logs/` 에 쓰는 중일 수 있다 — 다른 곳과
+      // 같은 재시도 정리를 쓴다(ENOTEMPTY 가 진짜 단언 실패를 가리면 안 된다).
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+    // 권고 3 — 읽는 곳이 없던 SyncStatus.running 을 지웠다.
+    const ifaceAt = au4SyncTs.indexOf('export interface SyncStatus {')
+    assert.ok(ifaceAt >= 0, 'sync.ts 에서 SyncStatus 인터페이스를 찾지 못했다')
+    const ifaceBlock = au4SyncTs.slice(ifaceAt, au4SyncTs.indexOf('}', ifaceAt))
+    assert.doesNotMatch(ifaceBlock, /running/, 'SyncStatus 에 쓰이지 않는 running 필드가 남아 있다')
+  })
 }
 
 // ---------------------------------------------------------------------------

@@ -14,8 +14,8 @@ import { loadCalendar, type CalendarApi } from './schedule'
  * 장후 정산 자동화 (후보 Y-5 · IPC `postmarket:run` / `postmarket:status`).
  *
  * 워크플로우 C 의 1~3 번(`settle-day` → `rollover-lines` → `core-monthly`)을 거래일 장후에
- * **한 번** 순차 실행한다. 4 번(장후 LLM)은 자동화 대상이 아니다 — 엔진이 스스로 에이전트를
- * 부르지 않는다(제1원칙 §2.3).
+ * **한 번** 순차 실행하고, 끝에 상태 동기화(`sync-state --sync` · 후보 AU R4-2)를 붙인다.
+ * 4 번(장후 LLM)은 자동화 대상이 아니다 — 엔진이 스스로 에이전트를 부르지 않는다(제1원칙 §2.3).
  *
  * ── 왜 GUI 타이머인가 (판정 1) ───────────────────────────────────────────────
  * 데몬 종료 훅이 아니다. 훅은 **비정상 종료한 날 통째로 빠지고**, 죽는 프로세스 안에서 돌아
@@ -65,6 +65,17 @@ export const SETTLE_TIMEOUT_MS = 900_000
  * **강제 종료**하고 `code: null` 을 돌려주므로, 짧으면 매달 한 번 편성이 반토막 난 채 실패한다.
  */
 export const CORE_TIMEOUT_MS = 3_600_000
+/**
+ * 상태 동기화 합계 상한 — 원천은 `engine/sync/base.mjs::SYNC_PARENT_TIMEOUT_MS`(CJS 라 import 불가 · 리터럴 사본 ·
+ * `G-AU4 ⓙ` 가 같은 값인지 잰다). sync-state 는 첫 쓰기 전에 자기 예산(`SYNC_COMMIT_BUDGET_MS`)을 보고 넘으면
+ * 쓰지 않고 멈춘다 — 이 kill 이 쓰기 도중에 떨어지지 않게 하는 짝이다. 넘기면 `run()` 이 죽이고 `failed`.
+ */
+export const SYNC_TIMEOUT_MS = 90_000
+/**
+ * 동기화가 **돌지 않은** exit 0 — 미설정·로컬 가동 중·다른 PC 데몬 생존. 구분은 stdout 마커다
+ * (⛔ exit code 하나로 미설정을 가르지 않는다 · `G-TG10` 승계). 성공으로 적으면 요약이 거짓이 된다.
+ */
+const SYNC_NOT_RUN = /^SYNC_(UNCONFIGURED|BUSY|REMOTE_DAEMON_LIVE)\b/m
 
 // ---------------------------------------------------------------------------
 // 마커 (§4.2)
@@ -76,6 +87,8 @@ export interface PostmarketSteps {
   settle: StepResult
   rollover: StepResult
   core: StepResult
+  /** 상태 동기화(AU R4-2). `alert` = exit 2(충돌 묶음만 무변경) · `skipped` = 미설정 등 미실행. */
+  sync: StepResult
 }
 
 export interface PostmarketMarker {
@@ -122,7 +135,7 @@ function writeMarker(dataRoot: string, marker: PostmarketMarker): void {
 // 단계 실행기 (주입 가능 — 게이트가 35분짜리 실측 단계를 돌 수 없다)
 // ---------------------------------------------------------------------------
 export interface PostmarketStepRunner {
-  /** `settle-day`·`core-monthly` spawn. 기본 구현은 `childProc.run`. */
+  /** `settle-day`·`core-monthly`·`sync-state` spawn. 기본 구현은 `childProc.run`. */
   exec(
     roots: Roots,
     args: string[],
@@ -225,7 +238,7 @@ export function buildSummaryMessage(input: {
   missedReason: string | null
 }): string {
   const { marker, settleDetail, rolloverNote, otherPartition, missedReason } = input
-  const values = [marker.steps.settle, marker.steps.rollover, marker.steps.core]
+  const values = [marker.steps.settle, marker.steps.rollover, marker.steps.core, marker.steps.sync]
   const head = missedReason ? '미실행' : values.includes('failed') ? '일부 실패' : '완료'
   const mode = marker.dryRun === null ? '모드 미확정' : marker.dryRun ? '드라이런' : '실거래'
   const lines = [`[자동매매] 장후 정산 ${head} (${marker.date} · ${mode})`]
@@ -240,6 +253,12 @@ export function buildSummaryMessage(input: {
   )
   // 발동일이 아니면 `exit 0` no-op 이다 — 성공과 구분하지 않는다(§4.4-4).
   lines.push(`· 코어 편성: ${STEP_KO[marker.steps.core]}(해당 없는 날 포함)`)
+  // 상세(무엇이 바뀌었나·무엇이 충돌했나)는 sync-state 가 스스로 1건 보낸다(R0-5) — 여기는 결과만.
+  lines.push(
+    `· 상태 동기화: ${STEP_KO[marker.steps.sync]}${
+      marker.steps.sync === 'alert' ? ' — 충돌 묶음 무변경(GUI 에서 확인)' : ''
+    }`,
+  )
   if (otherPartition && otherPartition.count > 0) {
     lines.push(
       `⚠️ ${otherPartition.label} 파티션에 ${otherPartition.count}종목이 남아 있습니다 — GUI 에서 확인하십시오.`,
@@ -345,7 +364,7 @@ export async function runPostmarketPass(
     dryRun,
     startedAt: new Date().toISOString(),
     finishedAt: null,
-    steps: { settle: 'skipped', rollover: 'skipped', core: 'skipped' },
+    steps: { settle: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' },
     trigger,
   }
   // ★ **마커를 첫 단계 시작 전에 남긴다**(불변식 6). 패스 도중 GUI 가 죽었을 때 재기동이
@@ -421,6 +440,29 @@ export async function runPostmarketPass(
       marker.steps.core = 'failed'
     }
 
+    // ── 단계 4 · 상태 동기화 (후보 AU R4-2) — **core-monthly 뒤**(팩터 스냅샷·재배치 손절선이 확정된 뒤 올린다).
+    //   드라이런 날에도 돈다 — 스크립트가 실거래 파티션만 만진다(R0-7 · `--dry-run` 인자 자체가 없다).
+    //   ⛔ 강제 플래그·채택 방향 인자 금지 — 채택 방향은 사람이 고른다(R2-9). 실패는 앞 단계 결과를 바꾸지 않는다.
+    try {
+      const r = await runner.exec(
+        roots,
+        [envFile, resolve(roots.repo, 'scripts', 'sync-state.mjs'), '--sync'],
+        SYNC_TIMEOUT_MS,
+        'sync-state',
+      )
+      marker.steps.sync =
+        r.code === 0
+          ? SYNC_NOT_RUN.test(r.stdout)
+            ? 'skipped'
+            : 'ok'
+          : r.code === 2
+            ? 'alert'
+            : 'failed'
+    } catch (e) {
+      console.error('[gui] 장후 정산 4/4 상태 동기화 예외:', e instanceof Error ? e.message : e)
+      marker.steps.sync = 'failed'
+    }
+
     marker.finishedAt = new Date().toISOString()
     try {
       writeMarker(roots.data, marker)
@@ -448,7 +490,7 @@ export async function runPostmarketPass(
     }),
   )
   console.log(
-    `[gui] 장후 정산 ${marker.trigger} → 정산 ${marker.steps.settle} · 재배치 ${marker.steps.rollover} · 코어 ${marker.steps.core}`,
+    `[gui] 장후 정산 ${marker.trigger} → 정산 ${marker.steps.settle} · 재배치 ${marker.steps.rollover} · 코어 ${marker.steps.core} · 동기화 ${marker.steps.sync}`,
   )
   return { ok: true, result: 'done' }
 }
@@ -493,7 +535,7 @@ export async function tickPostmarket(
       dryRun: null,
       startedAt: at,
       finishedAt: at,
-      steps: { settle: 'skipped', rollover: 'skipped', core: 'skipped' },
+      steps: { settle: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' },
       trigger: 'auto',
     }
     try {

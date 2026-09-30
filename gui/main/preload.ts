@@ -24,6 +24,8 @@ export const CHANNELS = {
   rolloverStatus: 'rollover:status',
   postmarketRun: 'postmarket:run',
   postmarketStatus: 'postmarket:status',
+  syncStatus: 'sync:status',
+  syncAdopt: 'sync:adopt',
   envRead: 'env:read',
   envSave: 'env:save',
   envMode: 'env:mode',
@@ -101,6 +103,18 @@ export interface RolloverApi {
 export interface PostmarketApi {
   run(): Promise<unknown>
   status(): Promise<unknown>
+}
+
+/**
+ * 상태 동기화 배지·수동 채택 (후보 AU R4-3·R4-5 · `gui/main/sync.ts`).
+ *
+ * `status()` 는 `state/sync-last.json` 을 그대로 반영한다(판정 입력이 아니다 — 관측 전용).
+ * `adopt()` 는 충돌 배지의 두 버튼 전용이고, **사람이 고른 방향만** 받는다(R2-9) —
+ * `'remote'|'local'` 외의 값은 main 이 거부하고 아무것도 spawn 하지 않는다.
+ */
+export interface SyncApi {
+  status(): Promise<unknown>
+  adopt(direction: 'remote' | 'local'): Promise<unknown>
 }
 
 /**
@@ -269,6 +283,12 @@ const postmarket: PostmarketApi = {
   status: () => ipcRenderer.invoke(CHANNELS.postmarketStatus),
 }
 
+const sync: SyncApi = {
+  status: () => ipcRenderer.invoke(CHANNELS.syncStatus),
+  // 검증(방향이 'remote'|'local' 인지)은 main 이 한다 — 여기서 보정하면 잘못된 값이 정상 요청으로 둔갑한다.
+  adopt: (direction) => ipcRenderer.invoke(CHANNELS.syncAdopt, { direction }),
+}
+
 const env: EnvApi = {
   read: () => ipcRenderer.invoke(CHANNELS.envRead),
   // 검증은 main이 한다(화이트리스트 + 키별 형식). 여기서 보정하면 잘못된 값이 정상 요청으로 둔갑한다.
@@ -337,6 +357,7 @@ contextBridge.exposeInMainWorld('snapshot', snapshot)
 contextBridge.exposeInMainWorld('premarket', premarket)
 contextBridge.exposeInMainWorld('rollover', rollover)
 contextBridge.exposeInMainWorld('postmarket', postmarket)
+contextBridge.exposeInMainWorld('sync', sync)
 contextBridge.exposeInMainWorld('env', env)
 contextBridge.exposeInMainWorld('settings', settings)
 contextBridge.exposeInMainWorld('qr', qr)

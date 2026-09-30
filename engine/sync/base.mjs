@@ -12,6 +12,21 @@ import { readJSON, statePath } from '../state.mjs'
 export const SYNC_BASE_FILE = 'sync-base.json'
 
 /**
+ * 부모가 `sync-state.mjs` 를 죽이는 합계 상한 — 장전 `scripts/premarket.mjs::SYNC_STEP_TIMEOUT_MS`(이 값을 import) ·
+ * 장후 `gui/main/postmarket.ts::SYNC_TIMEOUT_MS`(CJS 라 import 불가 → 리터럴 사본 · `G-AU4 ⓙ` 가 같은 값인지 잰다).
+ */
+export const SYNC_PARENT_TIMEOUT_MS = 90_000
+
+/**
+ * `sync-state.mjs` 가 **첫 쓰기에 들어갈 수 있는** 경과 시간(프로세스 시작부터) 상한. 넘으면 아무것도 쓰지 않고 실패한다.
+ * 쓰기 도중 부모 kill 이 떨어지면 로컬만 바뀌고 알림·배지가 없거나(불변식 5) 두 rename 사이에서 끊긴다(불변식 4).
+ * 관계: 부모 90초 − 이 값 30초 = 60초 ≥ 커밋 최악(원격 쓰기 최대 6건 × `MIRROR_TIMEOUT_MS` 기본 8초 = 48초 + 로컬 rename ms).
+ * `sync-last.json` 은 알림보다 먼저 쓰므로 kill 이 알림 도중이면 알림만 잃는다.
+ * ponytail: `MIRROR_TIMEOUT_MS` 를 올리면 위 부등식이 깨진다(rest.mjs 에 상한 없음) — 그때는 이 값을 줄인다.
+ */
+export const SYNC_COMMIT_BUDGET_MS = 30_000
+
+/**
  * 투영 규약 버전. **투영(`map.mjs` 의 settingsRow·strategyRows)이나 해시 규칙이 바뀌면 올린다** —
  * 옛 해시는 새 투영과 같은 내용에도 다르게 나와, 기준이 있는 채로 `pull`/`push` 오판을 낸다.
  * 다르면 기준 부재로 취급한다(→ 차이가 있으면 충돌 · 첫 대면 절차).

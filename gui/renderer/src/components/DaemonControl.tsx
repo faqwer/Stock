@@ -4,6 +4,7 @@ import type { UseDaemon } from '../hooks/useDaemon'
 import type { UsePostmarket } from '../hooks/usePostmarket'
 import type { UsePremarket } from '../hooks/usePremarket'
 import type { UseRollover } from '../hooks/useRollover'
+import type { UseSync } from '../hooks/useSync'
 import styles from './DaemonControl.module.css'
 
 /**
@@ -31,6 +32,7 @@ interface Props {
   premarket: UsePremarket
   rollover: UseRollover
   postmarket: UsePostmarket
+  sync: UseSync
 }
 
 function fmtClock(iso: string | null): string {
@@ -84,7 +86,7 @@ const PM_STEP_KO: Record<string, string> = {
   skipped: '미실행',
 }
 
-export default function DaemonControl({ daemon, premarket, rollover, postmarket }: Props) {
+export default function DaemonControl({ daemon, premarket, rollover, postmarket, sync }: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
   const [logOpen, setLogOpen] = useState(false)
 
@@ -145,7 +147,7 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
         pmkToday.dryRun === null ? '' : ` (${pmkToday.dryRun ? '드라이런' : '실거래'})`
       } · 재배치 ${PM_STEP_KO[pmkToday.steps.rollover] ?? '?'} · 코어 ${
         PM_STEP_KO[pmkToday.steps.core] ?? '?'
-      }`
+      } · 동기화 ${PM_STEP_KO[pmkToday.steps.sync] ?? '?'}`
     : '오늘 장후 정산: 미실행'
   const pmkBlockReason = status.running
     ? '데몬 가동 중에는 정산하지 않습니다 — 캔들이 조용히 0건으로 건너뛰고 재배치가 유실됩니다.'
@@ -155,6 +157,40 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
         ? '오늘 데몬 기동 이력이 없어 드라이런 여부를 확정할 수 없습니다.'
         : null
   const pmkDisabled = postmarket.busy || status.running || pmk === null || pmk.todayDryRun === null
+
+  // ── 상태 동기화 배지 (후보 AU R4-3·R4-4·R4-5) ──
+  // ★ **한 줄이다 — 새 탭·새 카드를 만들지 않는다.** 원천은 `state/sync-last.json`
+  //   (관측 전용 · 판정 입력 아님) — 판정은 전부 `scripts/sync-state.mjs` 가 갖는다.
+  const sc = sync.status?.last
+  const scToday = sc && sc.date === todayKst() ? sc : null
+  const syncBadge = !scToday
+    ? { cls: styles.badgeIdle, mark: '○', text: '오늘 동기화 없음' }
+    : scToday.result === 'synced'
+      ? { cls: styles.badgeDone, mark: '●', text: `동기화됨 (${fmtClock(scToday.at)})` }
+      : scToday.result === 'unchanged'
+        ? { cls: styles.badgeDone, mark: '●', text: '변경 없음' }
+        : scToday.result === 'unconfigured'
+          ? { cls: styles.badgeIdle, mark: '○', text: '미설정' } // 중립 — 경고색 금지(실패 아님)
+          : scToday.result === 'remote-live'
+            ? { cls: styles.badgeIdle, mark: '○', text: '다른 PC 가동 중 — 건너뜀' }
+            : scToday.result === 'failed'
+              ? { cls: styles.badgeError, mark: '✕', text: `실패 — ${scToday.summary}` }
+              : { cls: styles.badgeWarn, mark: '▲', text: '충돌 — 아래에서 확인하십시오' }
+  // `--adopt` 로 풀리는 충돌일 때만 버튼을 보인다(R2-8 — 포지션·국면·팩터 충돌엔 버튼이 없다).
+  const syncConflict = scToday?.result === 'conflict' ? scToday : null
+  const syncAdoptable = syncConflict?.adoptable === true
+  const confirmSyncAdopt = (direction: 'remote' | 'local') => {
+    const label = direction === 'remote' ? '원격' : '이 PC'
+    // R4-5 — 차이는 이미 위에 펼쳐 보이고 있다. 이 확인은 **덮어쓰기 1단계**다.
+    if (
+      !window.confirm(
+        `${label} 값을 기준으로 이 PC 와 원격의 설정·전략을 맞춥니다.\n반대쪽 값은 덮어써집니다.\n\n계속할까요?`,
+      )
+    ) {
+      return
+    }
+    void sync.adopt(direction)
+  }
 
   const ro = rollover.status
   const roDryRun = ro?.todayDryRun ?? null
@@ -651,6 +687,60 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket 
               {rollover.last.at ? ` · ${fmtClock(rollover.last.at)}` : ''}
             </summary>
             <pre className={styles.log}>{rollover.last.output.join('\n')}</pre>
+          </details>
+        )}
+
+        {/* ── 상태 동기화 배지 (후보 AU R4-3·R4-4·R4-5) ──
+            이 패널의 한 줄이다 — 새 탭·새 카드를 만들지 않는다. START(수동·자동) 경로와는
+            엮이지 않는다(R4-4 · 자동 START 순서(AG)를 흔들지 않는다). */}
+        <div className={styles.actions}>
+          <span className={`${styles.badge} ${syncBadge.cls}`}>
+            {syncBadge.mark} 상태 동기화: {syncBadge.text}
+          </span>
+          {sync.busy && <span className={styles.hint}>실행 중…</span>}
+        </div>
+
+        {syncConflict && (
+          <>
+            {/* R4-5 — 버튼을 누르기 **전에** 차이를 펼쳐 보인다(보고 없이 방향만 고르게 하지 않는다). */}
+            <pre className={styles.log}>
+              {syncConflict.conflicts.length > 0 ? syncConflict.conflicts.join('\n') : '(사유 없음)'}
+            </pre>
+            {syncAdoptable ? (
+              <div className={styles.actions}>
+                <button
+                  type="button"
+                  className={styles.btn}
+                  onClick={() => confirmSyncAdopt('remote')}
+                  disabled={sync.busy}
+                  title="원격 값을 기준으로 이 PC 의 설정·전략을 맞춥니다."
+                >
+                  원격으로 맞추기
+                </button>
+                <button
+                  type="button"
+                  className={styles.btn}
+                  onClick={() => confirmSyncAdopt('local')}
+                  disabled={sync.busy}
+                  title="이 PC 값을 기준으로 원격 설정·전략을 맞춥니다."
+                >
+                  이 PC 로 맞추기
+                </button>
+              </div>
+            ) : (
+              <p className={styles.note}>
+                이 충돌은 버튼으로 풀 수 없습니다(포지션·국면·팩터) — 위 사유를 확인하십시오.
+              </p>
+            )}
+          </>
+        )}
+        {sync.actionError && <p className={styles.alert}>{sync.actionError}</p>}
+        {/* BUSY·다른 PC 데몬 생존 등으로 `skipped` 가 나면 `ok:true`라 actionError 가 비어 있다 —
+            그래도 무슨 일이 있었는지는 보여야 한다("눌렀는데 아무 반응이 없다"를 막는다). */}
+        {sync.lastOutput && sync.lastOutput.length > 0 && (
+          <details className={styles.logBlock} open>
+            <summary className={styles.logToggle}>동기화 실행 결과</summary>
+            <pre className={styles.log}>{sync.lastOutput.join('\n')}</pre>
           </details>
         )}
       </div>

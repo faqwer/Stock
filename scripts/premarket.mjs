@@ -5,7 +5,7 @@
  *    docs/WORK-2026-08-12-premarket-two-stage-trigger.md §2.1~§2.3 — 2단계 분리 T1)
  *
  * 워크플로우 A를 순차 실행한다. **두 스테이지로 나뉜다:**
- *   1단계(08:30)  market-indicators → decide-regime → screen-candidates(+재무 캐시 워밍)
+ *   1단계(08:30)  [sync-state --sync] → market-indicators → decide-regime → screen-candidates(+재무 캐시 워밍)
  *                 → state/regime.json · state/premarket-stage1-<날짜>.json · 알림 1건
  *   2단계(09:03)  build-plan → apply-plan → state/plan-<날짜>.json · 알림 1건
  *
@@ -37,6 +37,7 @@ import { CALL_GAP_MS } from '../engine/kis/limiter.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
 import { DATA_ROOT, REPO_ROOT } from '../engine/paths.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { SYNC_PARENT_TIMEOUT_MS } from '../engine/sync/base.mjs'
 
 /** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 **마지막** 줄을 결과로 읽는다. */
 const RESULT_MARKER = 'PREMARKET_RESULT'
@@ -139,6 +140,45 @@ export function formatScreeningFailure(screening) {
   return `${head} — 제외 ${screening.skipped}건: ${rs.map((r) => `${r.label} ${r.count}`).join(' · ')}`
 }
 
+/**
+ * 상태 동기화(`sync-state.mjs --sync` · AU R4-1)의 **합계** 상한. 안의 호출(원격 판독 ~7회 · KIS 잔고 1회 ·
+ * 원격 쓰기 몇 건)은 각자 타임아웃(`httpTimeoutMs`·`MIRROR_TIMEOUT_MS`)으로 유계지만 합계는 아니다 —
+ * 매달리면 08:30 경로가 밀려 09:03 2단계가 `stage1-missing` 이 되고 그날 신규 진입이 0이다.
+ * ponytail: 스펙은 "`httpTimeoutMs()` 기반" 이라 적었으나 그 함수는 60초 상한 clamp 라 90초를 낼 수 없다 —
+ *   상수로 둔다. 값의 소유자는 `engine/sync/base.mjs` 다 — sync-state 의 첫 쓰기 예산(`SYNC_COMMIT_BUDGET_MS`)이
+ *   이 값과 짝이라 한 곳에서 관계가 보여야 한다(쓰기 도중 kill 방지).
+ */
+export const SYNC_STEP_TIMEOUT_MS = SYNC_PARENT_TIMEOUT_MS
+
+/**
+ * 1단계 첫 스텝 — 다른 PC 가 어제 장후에 올린 포지션·국면·설정을 **국면 판정 앞에서** 받는다(AU R4-1).
+ *
+ * ⛔ **이 함수는 던지지 않는다 · 결과를 `fail(` 로 잇지 마라 · 차단 게이트로 승격하지 마라.** 동기화는
+ *    1단계의 입력을 갱신할 뿐 전제가 아니다 — 미설정(exit 0 · `SYNC_UNCONFIGURED` · 불변식 8)·충돌(exit 2)·
+ *    실패(exit 1)·타임아웃 전부 1단계를 계속한다. 상세는 sync-state 가 스스로 남긴다(텔레그램 1건 ·
+ *    `state/sync-last.json`). ⛔ `--sync` 를 빼지 마라 — 인자 없는 실행은 사용 오류 exit 1 이다(R1-1).
+ *    ⛔ 2단계(09:03)에는 넣지 않는다(R4-1 · 장중 계획 입력을 흔든다).
+ * 타임아웃이면 spawnSync 가 자식을 죽인다 — sync-state 의 파일 쓰기는 각각 tmp→rename 이고 기준 파일은
+ * 커밋 맨 끝이라, 도중에 죽어도 다음 실행이 같은 결론을 다시 낸다(R0-3 멱등).
+ *
+ * @returns {string} 결과 한 줄(로그용)
+ */
+export function runSyncStep(timeoutMs = SYNC_STEP_TIMEOUT_MS) {
+  process.stderr.write('\n▶ 상태 동기화 — sync-state.mjs --sync\n')
+  const r = spawnSync(process.execPath, [join(REPO_ROOT, 'scripts', 'sync-state.mjs'), '--sync'], {
+    cwd: REPO_ROOT,
+    stdio: ['ignore', 'inherit', 'inherit'],
+    timeout: timeoutMs,
+  })
+  const outcome = r.error
+    ? r.error.code === 'ETIMEDOUT'
+      ? `타임아웃 ${timeoutMs}ms — 종료시켰다`
+      : `실행 실패: ${r.error.message}`
+    : `종료 코드 ${r.status ?? 'null'}${r.signal ? ` (신호 ${r.signal})` : ''}`
+  process.stderr.write(`  상태 동기화 ${outcome} — 결과와 무관하게 1단계를 계속한다\n`)
+  return outcome
+}
+
 /** 실패 지점을 알림·GUI에 그대로 싣기 위해 단계명을 예외에 붙인다. */
 function fail(stage, detail) {
   const e = new Error(detail)
@@ -211,6 +251,11 @@ async function runStage1(today, ctx) {
   // 중간 산출물은 state/가 아니라 임시 디렉터리에 둔다. 상태가 아니라 파이프의 이음매다.
   const tmp = mkdtempSync(join(tmpdir(), 'premarket-'))
   try {
+    // 0) 상태 동기화 (AU R4-1) — market-indicators **앞**. 결과와 무관하게 계속한다(runSyncStep 주석).
+    //    간격은 KIS 때문이다 — 동기화가 잔고를 1회 조회하고 limiter 는 프로세스 스코프다.
+    runSyncStep()
+    await sleep(STAGE_GAP_MS)
+
     // 1) 지표 → 국면. 지표가 부족하거나 오늘 것이 아니면 decide-regime이 exit 1이고
     //    기존 regime.json을 건드리지 않는다(§4 첫 행).
     const indicators = runStage('시장 지표', 'market-indicators.mjs', [], { capture: true })

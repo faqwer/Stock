@@ -28,6 +28,9 @@
  * 종료 코드(R0-6): 0 = 완료(무변경·미설정·BUSY 포함) · 2 = 충돌·동기화 불가(그 묶음만 무변경) ·
  * 1 = 실패(전 묶음 무변경). `--check` 는 AU-1 의미 그대로다(0 같음 · 2 어긋남 · 1 판독 실패).
  * 드라이런 파티션은 읽지도 쓰지도 않는다(R0-7 · `--dry-run` 인자는 없다).
+ *
+ * `--sync` 는 결과를 `state/sync-last.json` 에 남긴다(R4-3 · GUI 배지 원천 · 관측 전용 — 판정 입력이 아니다).
+ * 스키마·값의 뜻은 아래 `recordLast` 가 소유한다.
  */
 
 import { unlinkSync } from 'node:fs'
@@ -38,7 +41,7 @@ import { pushSettings } from '../engine/mirror/index.mjs'
 import { positionRows, regimeRow, settingsRow, staleTickerFilter, strategyRows } from '../engine/mirror/map.mjs'
 import { readConfig, remove, scrubKey, select, upsert } from '../engine/mirror/rest.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
-import { PROJECTION_VERSION, readSyncBase, SYNC_BASE_FILE } from '../engine/sync/base.mjs'
+import { PROJECTION_VERSION, readSyncBase, SYNC_BASE_FILE, SYNC_COMMIT_BUDGET_MS, SYNC_PARENT_TIMEOUT_MS } from '../engine/sync/base.mjs'
 import {
   canonicalHash,
   compareSets,
@@ -55,11 +58,25 @@ import {
   syncMessage,
 } from '../engine/sync/decide.mjs'
 import { loadSettings, loadStrategies, positionsPath, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { kstParts } from '../engine/calendar.mjs'
 import { factorsLatestPath } from './core-monthly.mjs'
 import { S6_REMOVED_STRATEGY_KEYS } from './seed-strategies.mjs'
 
 /** 원격 데몬 생존 창. PC 간 시계 차 허용폭이다 — 틀려도 방향은 "동기화 안 함"(손실 0 · R0-2 ③). */
 const REMOTE_LIVE_WINDOW_MS = 10 * 60 * 1000
+
+/**
+ * 첫 쓰기 전 시간 예산(ms). env `SYNC_COMMIT_BUDGET_MS` 는 **줄이는 방향만** 받는다(게이트의 예산 0 주입용) —
+ * 늘리면 부모 kill 과의 관계(`engine/sync/base.mjs`)가 깨지므로 그 이상·비정수는 기본값이다.
+ */
+const COMMIT_BUDGET_MS = (() => {
+  const raw = process.env.SYNC_COMMIT_BUDGET_MS
+  const v = Number(raw)
+  return raw !== undefined && raw.trim() !== '' && Number.isInteger(v) && v >= 0 && v <= SYNC_COMMIT_BUDGET_MS ? v : SYNC_COMMIT_BUDGET_MS
+})()
+
+/** GUI 배지 원천 파일 이름(R4-3). 쓰는 주체는 `recordLast` 하나다. */
+const SYNC_LAST_FILE = 'sync-last.json'
 
 // ★ 모드는 **명시해야만** 한다. 인자 없는 실행은 사용 오류다 — 쓰기로 해석하면 판독만 원한 사람이
 //   파일을 바꾸고, `--check` 로 조용히 접으면 동기화를 원한 사람이 됐다고 믿는다(AU-2 리뷰 `bug:`).
@@ -78,7 +95,13 @@ if (!CHECK && !SYNC) {
   process.exit(1)
 }
 
-const out = (s = '') => console.log(s)
+// 보고 줄은 stdout 과 함께 `report` 에도 모은다 — sync-last.json 의 차이 보고(R4-5)는 **stdout 과 같은 줄**이다
+// (보고를 두 번 만들면 화면이 보여 준 차이와 스크립트가 잰 차이가 갈라진다).
+const report = []
+const out = (s = '') => {
+  console.log(s)
+  report.push(...String(s).split('\n').filter((l) => l.trim() !== ''))
+}
 const show = (v) => (v === undefined ? '(없음)' : JSON.stringify(v))
 
 /**
@@ -99,11 +122,13 @@ try {
   // ⛔ 이 사유에 '미설정' 을 넣지 마라 — 켰다고 믿는 사람의 오류를 미설정처럼 삼키는 소비자가 있다.
   const msg = `Supabase 설정 오류 — 동기화 불가: ${e.message}`
   console.error(`❌ ${msg}`)
+  recordLast('failed', msg)
   await alert(syncMessage({ failure: msg }))
   process.exit(1)
 }
 if (!cfg) {
   console.log('SYNC_UNCONFIGURED — SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY 가 비어 있어 동기화하지 않는다 (실패 아님)')
+  recordLast('unconfigured', 'Supabase 미설정 — 동기화하지 않는다 (실패 아님)')
   process.exit(0)
 }
 
@@ -135,6 +160,7 @@ async function remoteRows(table, query) {
 /** 가드·판독 단계의 실패 — 아무것도 쓰지 않았다. */
 async function failEarly(msg) {
   console.error(`❌ ${msg}`)
+  recordLast('failed', msg)
   await alert(syncMessage({ failure: msg }))
   process.exit(1)
 }
@@ -144,7 +170,9 @@ try {
   const [hb] = await remoteRows('daemon_heartbeat', 'select=running,last_seen_at&id=eq.1')
   // 판독 불가 시각 = 살아 있음(fail-closed) — 판정 소유자는 decide.mjs::remoteDaemonLive.
   if (remoteDaemonLive(hb, Date.now(), REMOTE_LIVE_WINDOW_MS)) {
-    console.log(`SYNC_REMOTE_DAEMON_LIVE — 원격 하트비트 running · last_seen_at ${hb.last_seen_at} · 다른 PC 데몬이 상태를 움직이는 중`)
+    const msg = `SYNC_REMOTE_DAEMON_LIVE — 원격 하트비트 running · last_seen_at ${hb.last_seen_at} · 다른 PC 데몬이 상태를 움직이는 중`
+    console.log(msg)
+    recordLast('remote-live', msg)
     process.exit(0)
   }
 } catch (e) {
@@ -272,6 +300,7 @@ const FIRST_ENCOUNTER_LINE = '첫 대면 — 어느 쪽을 기준으로 삼을�
 if (plan?.firstEncounter) out(FIRST_ENCOUNTER_LINE)
 out(`${CHECK ? 'SYNC_CHECK — 판독 전용 대조' : ADOPT ? `SYNC_ADOPT — ${ADOPT} 채택` : 'SYNC_RUN — 동기화'} (원격 스키마 v${schemaVersion} · 실거래 파티션만${CHECK ? ' · 쓰기 0' : ''})`)
 const tally = { same: 0, diff: 0 }
+const cfgReportFrom = report.length // {settings + strategies} 차이 보고의 시작(R4-5 · sync-last.json)
 
 /** 대상 하나. 실패는 기록하고 다음 대상으로 간다 — 보고는 계속하되 커밋은 막힌다(R0-3 ①). */
 async function section(title, fn) {
@@ -340,6 +369,8 @@ await section('strategies', async () => {
     printRow(c.row, c.local, c.remote, Object.keys(src).filter((k) => !Object.hasOwn(c.local, k)).map((k) => [k, src[k]]))
   }
 })
+
+const cfgReportTo = report.length
 
 // ── positions (실거래 파티션만) ──────────────────────────────────────────────
 // 투영이 행 컬럼으로 싣는 로컬 필드. 0022 미만이면 나머지는 원격에 없다(§1 #4) — "같음" 으로 접지 않고
@@ -436,6 +467,7 @@ await section('factor_snapshot (최신 1행)', async () => {
 })
 
 // ── 계획 요약 ────────────────────────────────────────────────────────────────
+const cfgPlanFrom = report.length
 out('\n■ 동기화 계획 {settings + strategies}')
 if (baseNote) out(`  ⚠️ ${baseNote}`)
 out(`  기준 ${base ? '있음' : '없음'} · 채택 ${ADOPT ?? '없음(자동 채택 안 함)'}`)
@@ -451,6 +483,7 @@ if (plan) {
 } else {
   out('  계획 없음 — 판독 실패')
 }
+const cfgPlanTo = report.length
 out('\n■ 동기화 계획 {positions}')
 if (posPlan) {
   out(`  상태 ${posPlan.status === 'need-broker' ? 'KIS 잔고 중재 대기 — --sync 에서 1회 조회한다(--check 는 KIS 0)' : posPlan.status}`)
@@ -487,8 +520,40 @@ if (CHECK) {
 //    기준을 쓰지 않으므로 다음 실행이 같은 결론을 다시 낸다(멱등).
 // ════════════════════════════════════════════════════════════════════════════
 
+/**
+ * GUI 배지 원천 `state/sync-last.json` (R4-3). **관측 전용** — ⛔ 어떤 판정도 이 파일을 입력으로 읽지 마라.
+ *
+ *   { date: KST 'YYYY-MM-DD', at: ISO, result, summary: string, conflicts: string[], adoptable: boolean }
+ *
+ *   result          exit  뜻
+ *   'synced'         0    전 묶음 처리 · 변경 1건 이상(원격→로컬 또는 로컬→원격)
+ *   'unchanged'      0    전 묶음 처리 · 변경 0건
+ *   'conflict'       2    충돌·동기화 불가·첫 대면이 1묶음 이상 — 그 묶음만 무변경(나머지는 적용됐을 수 있다)
+ *   'unconfigured'   0    Supabase 미설정(`SYNC_UNCONFIGURED` · 실패 아님 · 불변식 8)
+ *   'remote-live'    0    다른 PC 데몬이 살아 있어 건너뜀(`SYNC_REMOTE_DAEMON_LIVE`)
+ *   'failed'         1    실패 — 전 묶음 무변경(설정 오류·원격 판독·KIS·CAS·원격 쓰기 등 · 사유는 summary)
+ *
+ * `conflicts` 는 'conflict' 일 때만 채운다 — 사유 줄 전부 + {settings + strategies} 가 막혔으면 stdout 과 같은
+ * 필드 단위 차이 보고(R2-9 · R4-5). `adoptable` 은 `--sync --adopt local|remote` 가 풀 수 있는 충돌이 있을 때만 true.
+ *
+ * 쓰지 않는 경우: `--check`(R1-3 파일 0개) · 로컬 가동 중 `SYNC_BUSY`(§4-6 0바이트) · 사용 오류. 그날 파일이
+ * 없으면 배지가 "오늘 동기화 없음" 으로 보인다(사실 그대로다).
+ * 쓰기 실패는 동기화 결과·exit code 를 바꾸지 않는다 — 결과의 소유자는 exit code·stdout 이고 이 파일은 사본이다.
+ * 가드 단계(COMMIT 구간 앞)에서도 불리므로 첫 문장이 CHECK 가드다(`G-AU4`).
+ */
+function recordLast(result, summary, { conflicts = [], adoptable = false } = {}) {
+  if (CHECK) return
+  try {
+    const now = new Date()
+    writeJSON(statePath(SYNC_LAST_FILE), { date: kstParts(now).isoDate, at: now.toISOString(), result, summary, conflicts, adoptable })
+  } catch (e) {
+    console.error(`⚠️ ${SYNC_LAST_FILE} 기록 실패(무시 · 동기화 결과와 무관): ${e.message}`)
+  }
+}
+
 if (failures.length > 0) {
   out(`\nSYNC_FAILED — ${failures.join(' · ')}`)
+  recordLast('failed', `판독 실패 ${failures.length}건 — 전 묶음 무변경: ${failures.join(' · ')}`)
   await alert(syncMessage({ failure: `판독 실패 ${failures.length}건 — 전 묶음 무변경`, lines: failures }))
   process.exit(1)
 }
@@ -503,6 +568,7 @@ if (posPlan.status === 'need-broker') {
   } catch (e) {
     const msg = `KIS 잔고 중재 실패 — 전 묶음 무변경: ${safe(e)}`
     out(`\nSYNC_FAILED — ${msg}`)
+    recordLast('failed', msg)
     await alert(syncMessage({ failure: msg }))
     process.exit(1)
   }
@@ -581,6 +647,19 @@ if (regOk && regPlan.action !== 'none') {
 if (facPlan.localNext) pulls += 1
 if (facOk && facPlan.pushDoc) pushes += 1
 if (facOk && facPlan.line) changeLines.push(facPlan.line)
+
+// ── 시간 예산 (AU-4 리뷰) — **첫 쓰기 직전**(KIS 중재 뒤 · 락·로컬 rename·원격 쓰기 앞). 부모가 90초에 죽이는데
+//    그 kill 이 쓰기 도중에 떨어지면 로컬만 바뀌고 알림·배지가 없거나(§4-5) 두 rename 사이에서 끊긴다(§4-4).
+//    넘었으면 아무것도 쓰지 않고 실패한다 — 기준 파일을 안 쓰므로 다음 실행이 같은 결론을 다시 낸다(R0-3).
+//    `performance.now()` = 프로세스 시작부터의 경과(부모 타이머와 같은 기점 · 벽시계 조정 무관).
+const elapsedMs = Math.round(performance.now())
+if (elapsedMs > COMMIT_BUDGET_MS) {
+  const msg = `시간 예산 초과 — 경과 ${elapsedMs}ms > ${COMMIT_BUDGET_MS}ms(부모 상한 ${SYNC_PARENT_TIMEOUT_MS}ms) · 쓰기 전에 멈춘다 · 전 묶음 무변경`
+  out(`\nSYNC_FAILED — ${msg}`)
+  recordLast('failed', msg)
+  await alert(syncMessage({ failure: msg }))
+  process.exit(1)
+}
 
 const written = []
 const rawOf = new Map([
@@ -679,12 +758,24 @@ try {
   const reason = `${safe(e)}${names.length > 0 ? ` · 로컬 반영됨: ${names.join(', ')}` : ''}`
   out(`\nSYNC_FAILED — ${reason}`)
   for (const l of [...stopLines, ...factorFront, ...changeLines]) out(`  ${l}`)
+  recordLast('failed', reason)
   await alert(syncMessage({ pulls, pushes, failure: reason, lines: [...stopLines, ...factorFront, ...changeLines] }))
   process.exit(1)
 }
 
 const blockedBundles = [!cfgOk, !posOk, !regOk, !facOk].filter(Boolean).length
-out(`\nSYNC_DONE — 원격→로컬 ${pulls} · 로컬→원격 ${pushes}${cfgOk ? ' · 기준 갱신' : ''}${blockedBundles > 0 ? ` · 무변경 묶음 ${blockedBundles}` : ''}`)
+const doneLine = `SYNC_DONE — 원격→로컬 ${pulls} · 로컬→원격 ${pushes}${cfgOk ? ' · 기준 갱신' : ''}${blockedBundles > 0 ? ` · 무변경 묶음 ${blockedBundles}` : ''}`
+out(`\n${doneLine}`)
 for (const l of [...stopLines, ...factorFront, ...changeLines]) out(`  ${l}`)
+if (blockedBundles > 0) {
+  // R4-5 — 버튼을 누르기 전에 보일 내용: 사유 전부 + {settings + strategies} 가 막혔으면 필드 단위 차이(R2-9 보고).
+  const cfgDiff = cfgOk ? [] : ['— {settings + strategies} 로컬 vs 원격 차이 —', ...report.slice(cfgReportFrom, cfgReportTo), ...report.slice(cfgPlanFrom, cfgPlanTo)]
+  // `--adopt` 가 푸는 것은 양쪽에 다 있고 다른 설정·전략 항목(decide3 conflict)뿐이다(R2-8) — 포지션·국면·팩터
+  // 충돌이나 unsyncable 에 버튼을 보이면 눌러도 그대로라 사용자가 반복해서 누른다.
+  const adoptable = !cfgOk && plan.status === 'conflict' && plan.items.some((i) => i.action === 'conflict')
+  recordLast('conflict', doneLine, { conflicts: [...blockedLines, ...cfgDiff], adoptable })
+} else {
+  recordLast(pulls + pushes > 0 ? 'synced' : 'unchanged', doneLine)
+}
 await alert(syncMessage({ pulls, pushes, blocked: blockedCount, lines: [...stopLines, ...factorFront, ...blockedLines, ...changeLines] }))
 process.exit(blockedBundles > 0 ? 2 : 0)
