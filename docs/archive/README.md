@@ -19,9 +19,9 @@
 | `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S1 완료 · **S2 는 `AG` `T6` 로 이관·종결** · S3 옵션) |
 | `WORK-2026-09-22-an-ao-watchdog-and-banner.md` | 후보 `AN`(감시자 v8 미기동 임계 · `AG` 종결로 커밋 가능) · `AO`(종결) 합본 |
 | `WORK-2026-09-23-ap-auto-start-badge-phase.md` | 후보 `AP` — 커밋 `1fccf38` · 지연이 나는 날 실물 확인 대기 |
-| `WORK-2026-09-25-au-bidirectional-sync.md` | 후보 `AU` — Supabase ↔ 로컬 양방향 동기화 (`AU-1` `28c5fdc` · `AU-2` `ab55cd5` · `AU-3`~`AU-5` 착수 가능) |
-| `WORK-2026-09-25-aw-holiday-misjudge.md` | 후보 `AW` — 폐장일 오판 자가 확인 (`AW-1` `0a191f1` · `AW-2` 착수 가능) |
-| `WORK-2026-09-28-premarket-today-bar.md` · `WORK-2026-09-28-stage2-quote-retry.md` | 후보 `BD` · `BE` — 커밋 · 실물 확인 ✅(2026-09-29) · 아카이브 대기 |
+| `WORK-2026-09-25-au-bidirectional-sync.md` | 후보 `AU` — Supabase ↔ 로컬 양방향 동기화 (`AU-1`~`AU-5` 전부 커밋 · §9 실물 대기) |
+| `WORK-2026-09-25-aw-holiday-misjudge.md` | 후보 `AW` — 폐장일 오판 자가 확인 (`AW-1` `0a191f1` · `AW-2` `f691f23` · 실물 대기 · 10/5 첫 실발동) |
+| `WORK-2026-09-30-bh-stage1-transient-retry.md` · `WORK-2026-09-30-bm-base-equity-retry.md` · `WORK-2026-09-30-bo-fill-confirm-fallback.md` | 후보 `BH` · `BM` · `BO` — 커밋 · 실물 확인 대기 |
 | `WORK-2026-09-28-w-candidate-pool.md` | 후보 `W` — 후보 풀 확장 (구현 0줄 · 사용자 판정 5건 대기) |
 | `WORK-2026-08-18-watchdog-not-started.md` | 감시자 v8 미기동 경보 (실측 4/6 대기) |
 | `WORK-2026-08-18-candidate-s-backstop.md` | 후보 S 예약주문 백스톱 — 🧊 **동결**(`live` 전환과 함께 깨운다) |

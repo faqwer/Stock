@@ -26,7 +26,7 @@
 ```
 [로컬 PC — 트레이딩 엔진]                      [Supabase]        [Vercel — 모바일 웹]
 08:30  장전 브리핑 1단계 (룰 · LLM 0토큰)
-         지표 → 국면 → 선발 → 재무 캐시 워밍
+         [상태 동기화 sync-state ⇄ Supabase] → 지표 → 국면 → 선발 → 재무 캐시 워밍
          → state/regime.json · state/premarket-stage1-YYYY-MM-DD.json
 09:00  장 시작 (시가 단일가 체결 — 여기서 처음 stck_oprc > 0 이 된다)
 09:03  장전 브리핑 2단계 — 가격 확정
@@ -38,8 +38,10 @@
          → 텔레그램 알림                  ──push─→  프로젝트  ←──읽기 전용 조회
          → 미러가 상태를 push (실패해도 매매는 계속)
 15:30  장 종료
-15:40  장후 정산 + 익일 라인 재배치
+15:40  장후 정산 + 익일 라인 재배치 + 코어 편성 + 상태 동기화 (GUI 자동 · 15:50~22:00 창)
 ```
+
+> **미러(`engine/mirror/`)는 push 전용이다.** 원격 → 로컬 방향은 `scripts/sync-state.mjs`(판정 `engine/sync/`) 하나가 소유하고, 장전 1단계 첫 스텝과 장후 자동 패스 끝에서만 돈다(후보 `AU` · 2026-09-25 사용자 판정으로 "단방향 push" 를 뒤집었다).
 
 > **아침 시각·순서의 소유자는 [`archive/WORK-2026-08-12-premarket-two-stage-trigger.md`](archive/WORK-2026-08-12-premarket-two-stage-trigger.md) §2.7·§3.3 하나다(2026-09-29 종결 · 규칙은 살아 있다).** 08:35·08:50 의 `stck_prpr` 은 **전일 종가**이고(4거래일 실측 · §T0), 그래서 가격을 만드는 단계는 **09:00 이후**여야 한다 — `quoteIsLive(q) = q.open > 0` 을 통과하지 못한 시세로는 후보를 담지 않는다. ⛔ **2단계(09:03) → 자동 START(09:05) → 지연 상한(09:20) 의 순서를 뒤집지 마라**(자동 START 가 앞서면 브리핑이 데몬 가드로 매일 차단되어 신규 진입이 영구 0이다).
 >
@@ -135,7 +137,7 @@ Stock/
 │   │   ├── orderResv.mjs         # 예약주문 (후보 S 백스톱 전용 · 🧊 동결)
 │   │   ├── balance.mjs           # 잔고·체결 조회
 │   │   └── limiter.mjs           # 전역 rate limiter (§5.3) — 필수
-│   ├── mirror/                   # Supabase 단방향 push (단계 1) — 의존성 0, PostgREST 직접
+│   ├── mirror/                   # Supabase push 전용 (단계 1) — 의존성 0, PostgREST 직접 · pull 은 sync/
 │   │   ├── index.mjs             #   mark*() 동기 매핑 + 코얼레싱 드레인. 실패를 tick에 던지지 않는다
 │   │   ├── rest.mjs              #   fetch 래퍼 (타임아웃·MirrorError)
 │   │   ├── map.mjs               #   상태 → 행 매핑
