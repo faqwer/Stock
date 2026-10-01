@@ -83,4 +83,4 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 ### 후보 `BC` — **자동 START 거짓 성공 통지** 종결 (KIS·LLM +0) (2026-09-30)
 
 스펙은 [`archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md`](archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md).
-`tickAutoStart` 가 spawn 직후가 아니라 **60초 생존 확인 뒤**에만 성공을 알린다 · 창 안 exit≠0 = 실패 알림 1건 + 배지 `NOT_STARTED`(기동 직후 종료) · GUI STOP·exit 0·새 자식 감시 중은 무알림. `hostGuard` 거부 문구의 임시 보정 줄 삭제. ⏳ 실물: 다음 거래일 09:05 성공 알림에 *"기동 확인: 60초 생존"*.
+`tickAutoStart` 가 spawn 직후가 아니라 **60초 생존 확인 뒤**에만 성공을 알린다 · 창 안 exit≠0 = 실패 알림 1건 + 배지 `NOT_STARTED`(기동 직후 종료) · GUI STOP·exit 0·새 자식 감시 중은 무알림. `hostGuard` 거부 문구의 임시 보정 줄 삭제. ✅ 실물 확인 2026-10-01(09:05 성공 알림에 *"기동 확인: 60초 생존"* · 사용자 확인).
