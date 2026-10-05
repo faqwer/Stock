@@ -134,10 +134,19 @@ export function sellMessage(p) {
  * UNTRACKED(손절 감시가 아예 없는 실보유)를 맨 앞에 두어 절단돼도 살아남게 한다.
  * 유형당 5종목까지만 나열하고 나머지는 "외 N건"으로 접는다(전체 목록은 로그에 남는다).
  */
-export function reconcileMessage(r, { mode } = {}) {
+export function reconcileMessage(r, { mode, mirrorConfigured = false } = {}) {
   const total = r.untracked.length + r.phantom.length + r.qtyOver.length + r.qtyUnder.length
   const blocks = [
     section('🚨 미추적 실보유', r.untracked, (p) => `• ${p.name ?? ''}(${p.ticker}) 잔고 ${n(p.qty)}주 @${n(p.avgPrice)}`),
+    // 후보 `BT` R6 — 미추적 블록 **바로 뒤**(맨 앞을 밀지 않는다 · 절단 규약). 원격 미러를 쓰는 설치에서만
+    // 다른 PC 의 포지션일 수 있다. 안내뿐이다 — 채택은 `sync-state` 가 KIS 잔고로 중재해 한다.
+    r.untracked.length > 0 && mirrorConfigured === true
+      ? [
+          `다른 PC 가 보유·관리하던 포지션일 수 있습니다.`,
+          `→ 그 PC 에서 상태 동기화를 한 번 돌리고(원격에 손절선 문서를 올림), 이 PC 는 데몬 STOP 뒤 상태 동기화 → 재START 하세요.`,
+          ``,
+        ].join('\n')
+      : null,
     section('⚠️ 유령 포지션(파일에만)', r.phantom, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)}주`),
     section('⚠️ 수량 초과(파일>잔고)', r.qtyOver, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)} / 잔고 ${n(p.brokerQty)}주`),
     section('⚠️ 수량 부족(파일<잔고)', r.qtyUnder, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)} / 잔고 ${n(p.brokerQty)}주`),

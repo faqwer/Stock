@@ -399,6 +399,8 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 > **드라이런은 `positions.dryrun.json`을 쓴다.** 코드에서 경로는 `state.positionsPath(dryRun)` 한 곳에서만 계산한다 — 각자 계산하면 한 곳을 빠뜨렸을 때 조용히 실거래 파일을 건드린다. 이 파일은 전체 rewrite 방식이라 `trades.jsonl`처럼 레코드 표식으로 섞을 수 없다(두 프로세스가 서로의 포지션을 날린다).
 >
 > **소비처는 넷이다:** `engine/daemon.mjs` · `scripts/rollover-lines.mjs` · `scripts/settle-day.mjs` — 그리고 **`trade-strategist` 에이전트**(장후 라인 재배치, 워크플로우 C-3). 앞의 셋은 헬퍼를 지나지만 **에이전트는 코드가 아니라 지침으로 통제된다** — 새 소비처를 만들 때 코드 밖 경로를 빠뜨리지 않는다.
+>
+> **미러는 실거래 파티션에서 이 세션이 가졌던 티커만 지운다(`BT`)** — 원격 전용 행의 삭제는 KIS 잔고로 중재하는 `sync-state` 만 한다.
 
 ```json
 {

@@ -610,6 +610,22 @@ export function staleTickerFilter(keep, dryRun) {
   return list.length === 0 ? base : `${base}&ticker=not.in.(${list.join(',')})`
 }
 
+/**
+ * 후보 `BT` — **실거래 파티션 전용** positions 삭제 필터. 이 데몬 세션이 로컬에 가졌다가 이제
+ * 없는 티커만 지정해 지운다(`ticker=in.(…)`).
+ *
+ * ★ `staleTickerFilter` 의 `not.in` 은 *"내가 모르는 것 전부"* 라서, 로컬 0건 PC 의 부팅 drain 이
+ *   다른 PC 의 실보유 손절선 원천을 지웠다(2026-10-01 · 028050). 원격 전용 행의 삭제는 KIS 잔고로
+ *   중재하는 `sync-state` 만 한다.
+ *
+ * ⛔ 어떤 입력에서도 `ticker=` 조건 없는 필터를 내지 않는다 — 빈 입력은 `null`(호출부가 DELETE 를
+ *    보내지 않는다). ⛔ `not.in` 금지. ⛔ 파티션 인자 없음(드라이런은 `staleTickerFilter` 유지).
+ */
+export function ownedTickerDeleteFilter(tickers) {
+  const list = (tickers ?? []).filter(Boolean).map((t) => encodeURIComponent(`"${String(t)}"`))
+  return list.length === 0 ? null : `dry_run=eq.false&ticker=in.(${list.join(',')})`
+}
+
 // ---------------------------------------------------------------------------
 // candles — 일/주/월봉 (후보 T-1d 세션 1 · 0010)
 //

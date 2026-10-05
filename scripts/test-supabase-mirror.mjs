@@ -376,6 +376,8 @@ let selftestVersion = 0
  * PGRST204 로 거부한다 — `Z-8` 교훈: map 반환값만 재면 DB 가 그 payload 를 받는지는 안 잰다.
  */
 let stubDbVersion = 0
+/** 후보 BT G-BT1 ⓔ — 이 횟수만큼 `DELETE /rest/v1/positions` 를 500 으로 실패시킨다(재시도 검증). */
+let positionsDeleteFail = 0
 /** publication 정상 — 데몬이 지우지 않는 3종만, replica identity 기본값 */
 const SAFE_ROWS = [
   { table_name: 'daemon_heartbeat', replica_identity: 'default' },
@@ -407,6 +409,11 @@ const server = createServer((req, res) => {
       return res.end('{"code":"PGRST205","message":"Could not find the table"}')
     }
     if (mode === 'hang') return // 응답하지 않는다 → 타임아웃 검증
+    if (positionsDeleteFail > 0 && req.method === 'DELETE' && req.url.startsWith('/rest/v1/positions')) {
+      positionsDeleteFail -= 1
+      res.writeHead(500, { 'content-type': 'application/json' })
+      return res.end('{"message":"boom"}')
+    }
     // v10 을 방금 적용한 직후 — notify pgrst 가 비동기라 candles 가 아직 캐시에 없다.
     if (candleCacheMiss > 0 && req.url.startsWith('/rest/v1/candles')) {
       candleCacheMiss -= 1
@@ -1025,6 +1032,72 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   await new Promise((r) => setTimeout(r, 1200))
   ok('★★ 스텁 제약을 통과했다 — settings push 실패 로그 0건',
     !seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs') && /settings push 실패/.test(q.body)))
+  await mirror.stopMirror({ mode: 'paper', running: false })
+}
+
+// ── ★★ 후보 BT G-BT1 ⓐ~ⓔ — 실거래 positions 삭제는 이 세션이 가졌던 티커만 ─────────────
+// 2026-10-01: 로컬 0건 PC 의 부팅 drain 이 `dry_run=eq.false` 단독 필터로 다른 PC 의 실보유
+// 손절선 원천(028050)을 지웠다. **가로챈 DELETE 요청**으로 잰다(필터 함수 반환값만 재면 배선을 못 본다).
+{
+  const X = '111111'
+  const Y = '222222'
+  const Z = '999999' // 원격 전용 행(다른 PC 의 포지션) — 이 세션은 한 번도 갖지 않는다
+  const P = (t) => ({ ticker: t, qty: 1, avgPrice: 1000, stopLoss: { price: 900 }, takeProfit: [] })
+  const posDeletes = (from) => seen.slice(from).filter((q) => q.method === 'DELETE' && q.url.startsWith('/rest/v1/positions'))
+  const filterOf = (q) => decodeURIComponent(q.url.slice('/rest/v1/positions?'.length))
+  let marker = 0
+  /** 표지 슬롯(regime · positions 뒤에 drain)이 나갈 때까지 기다린다 = positions 분기 완주. */
+  async function drained(from) {
+    const d = `2026-10-${String(++marker).padStart(2, '0')}`
+    mirror.markRegime({ asOfDate: d, regime: 'SIDEWAYS', confidence: 0.5 })
+    return waitFor(() => seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/regime') && q.body.includes(d)))
+  }
+
+  // ⓐ 빈 keep 부팅 — 실거래 세션 · 로컬 0건
+  const from = seen.length
+  await mirror.initMirror({ dryRun: false, mode: 'paper', log: () => {} })
+  mirror.markPositions({ updatedAt: '2026-10-01T00:00:00.000Z', positions: [] })
+  ok('G-BT1 ⓐ 전제: drain 이 positions 분기를 지났다', await drained(from))
+  eq('★★ G-BT1 ⓐ 실거래 · 로컬 0건 부팅 → positions DELETE 0건 (파티션 단독 필터 = 실거래 전삭제)',
+    posDeletes(from).map(filterOf), [])
+
+  // ⓑ 정당 청산 — [X,Y] → drain → [X] → drain → DELETE 정확히 1건 = in.("Y")
+  const fromB1 = seen.length
+  mirror.markPositions({ updatedAt: '2026-10-01T01:00:00.000Z', positions: [P(X), P(Y)] })
+  ok('G-BT1 ⓑ 전제: 첫 drain 이 지났다', await drained(fromB1))
+  eq('G-BT1 ⓑ 첫 drain(사라진 티커 없음) → DELETE 0건', posDeletes(fromB1).length, 0)
+  const fromB2 = seen.length
+  mirror.markPositions({ updatedAt: '2026-10-01T02:00:00.000Z', positions: [P(X)] })
+  ok('G-BT1 ⓑ 전제: 둘째 drain 이 지났다', await drained(fromB2))
+  eq('★★ G-BT1 ⓑ 이 세션이 가졌다가 사라진 Y 만 지운다 — DELETE 정확히 1건',
+    posDeletes(fromB2).map(filterOf), ['dry_run=eq.false&ticker=in.("222222")'])
+
+  // ⓒ 원격 전용 행 Z — 이 세션의 모든 positions DELETE 가 in.( 을 갖고 Z 를 갖지 않는다
+  const all = posDeletes(from).map(filterOf)
+  ok('★★ G-BT1 ⓒ 원격 전용 행(Z)을 지우는 요청 0건 · 전부 ticker=in.( · not.in 0건',
+    all.length > 0 && all.every((f) => f.includes('ticker=in.(') && !f.includes('not.in') && !f.includes(Z)), JSON.stringify(all))
+
+  // ⓔ 실패 재시도 — DELETE 1회 500 → 슬롯 유지 → 다음 drain 이 같은 필터로 재전송 → 성공 후 슬롯 비움
+  const fromE = seen.length
+  positionsDeleteFail = 1
+  mirror.markPositions({ updatedAt: '2026-10-01T03:00:00.000Z', positions: [] })
+  ok('G-BT1 ⓔ 재전송이 나간다', await waitFor(() => posDeletes(fromE).length >= 2), `${posDeletes(fromE).length}건`)
+  ok('G-BT1 ⓔ 전제: 성공 drain 이 지났다', await drained(fromE))
+  // 한 바퀴 더 — 슬롯이 남았다면 이 drain 이 셋째 DELETE 를 낸다.
+  ok('G-BT1 ⓔ 전제: 성공 뒤 drain 이 한 번 더 지났다', await drained(seen.length))
+  const eF = posDeletes(fromE).map(filterOf)
+  eq('★★ G-BT1 ⓔ 500 뒤 같은 필터로 정확히 1회 재전송 · 성공 후 재전송 없음 (슬롯 비움)', eF,
+    ['dry_run=eq.false&ticker=in.("111111","222222")', 'dry_run=eq.false&ticker=in.("111111","222222")'])
+  eq('G-BT1 ⓔ 복구 — 실패 스트릭 0', mirror.mirrorStatus().failStreak, 0)
+  positionsDeleteFail = 0
+  await mirror.stopMirror({ mode: 'paper', running: false })
+
+  // ⓓ 드라이런 불변 — 빈 keep → 기존과 같은 파티션 필터
+  const fromD = seen.length
+  await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+  mirror.markPositions({ updatedAt: '2026-10-01T04:00:00.000Z', positions: [] })
+  ok('G-BT1 ⓓ 전제: drain 이 지났다', await drained(fromD))
+  eq('★ G-BT1 ⓓ 드라이런 파티션은 기존 동작(로컬이 진실) — 필터 = dry_run=eq.true', posDeletes(fromD).map(filterOf), ['dry_run=eq.true'])
   await mirror.stopMirror({ mode: 'paper', running: false })
 }
 

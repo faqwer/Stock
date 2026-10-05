@@ -24,6 +24,7 @@ import {
   settingsRow,
   signalMeta,
   signalRow,
+  ownedTickerDeleteFilter,
   staleTickerFilter,
   strategyRows,
   tradeRows,
@@ -79,6 +80,10 @@ const state = {
   // `AU-2` R2-7 — 이번 세션에 settings·strategies 를 push 해도 되는가. `initMirror` 가 원격을
   // 읽고 정한다. 기본 false 다: 게이트가 돌지 않았으면(미러 비활성) 어차피 guard 가 막는다.
   configPushAllowed: false,
+  // 후보 `BT` R1 — 이 데몬 세션에서 `markPositions` 로 한 번이라도 로컬에 있었던 티커(단조 · 빼지 않는다).
+  // 실거래 파티션의 positions 삭제는 이 집합 안에서만 한다 — 이 PC 가 모르는 원격 행은 다른 PC 의
+  // 손절선 원천이다. `initMirror` 가 새 Set 으로 초기화한다.
+  positionTickersSeen: new Set(),
   tradesDirty: false,
   logQueue: [],
 }
@@ -101,6 +106,9 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
   state.dryRun = !!dryRun
   state.stopped = false
   state.disabled = false
+  // 후보 `BT` R1 — 세션 = 데몬 프로세스 1회. 지난 세션의 인지 집합을 들고 가면 이 세션이 모르는
+  // 원격 행을 지울 수 있다.
+  state.positionTickersSeen = new Set()
 
   /** 이번 세션은 미러를 쓰지 않는다. 버퍼링해 둔 로그는 갈 곳이 없으므로 버린다. */
   const giveUp = (reason) => {
@@ -266,6 +274,10 @@ export function markPositions(positionsData) {
     // 멈춘다(v9 선례와 같은 축). 버전 판정은 map 이 갖고, 여기서는 값만 넘긴다.
     const rows = positionRows(positionsData, state.dryRun, state.schemaVersion)
     state.slots.positions = { rows, tickers: rows.map((r) => r.ticker) }
+    // 후보 `BT` R2 — drain 시점이 아니라 **여기서** 기록한다. 슬롯은 코얼레싱이라 drain 전에
+    // 덮인 중간 payload 의 티커도 "이 세션이 가졌던 것" 에 들어가야 그 청산이 지워진다
+    // (원격에 올라간 적 없는 티커의 DELETE 는 0행이라 무해).
+    for (const r of rows) state.positionTickersSeen.add(r.ticker)
   })
 }
 
@@ -540,7 +552,17 @@ async function drainOnce() {
     const { rows, tickers } = state.slots.positions
     // upsert가 먼저다. 지우기부터 하면 upsert 실패 시 미러가 빈 채로 남는다.
     await upsert(cfg, 'positions', rows, 'ticker,dry_run')
-    await remove(cfg, 'positions', staleTickerFilter(tickers, state.dryRun))
+    if (state.dryRun) {
+      // 후보 `BT` R5 — 드라이런 파티션은 동기화 대상 밖이라 유령 행을 지울 주체가 없다 → 로컬이 진실(기존 동작).
+      await remove(cfg, 'positions', staleTickerFilter(tickers, true))
+    } else {
+      // 후보 `BT` R3 — 실거래는 **이 세션이 가졌다가 지금 없는 티커만** 지운다. ⛔ `not.in`/파티션 단독
+      // 필터로 되돌리지 마라: 로컬 0건 PC 의 부팅 drain 이 다른 PC 의 손절선 원천을 지운다(2026-10-01).
+      // 실패하면 슬롯이 남고 인지 집합도 그대로라 다음 drain 이 같은 필터로 재시도한다(멱등).
+      const keep = new Set(tickers)
+      const filter = ownedTickerDeleteFilter([...state.positionTickersSeen].filter((t) => !keep.has(t)))
+      if (filter) await remove(cfg, 'positions', filter)
+    }
     state.slots.positions = null
   }
 

@@ -69,6 +69,7 @@ import {
   markWatchlist,
   stopMirror,
 } from './mirror/index.mjs'
+import { readConfig } from './mirror/rest.mjs'
 import { startCommandPoller, stopCommandPoller } from './commands.mjs'
 import {
   loadSettings,
@@ -1545,7 +1546,13 @@ async function reconcileWithBroker(filePositions) {
     for (const p of r.qtyOver) log(`  [수량 초과] ${p.name ?? ''}(${p.ticker}) 파일 ${p.fileQty}주 > 잔고 ${p.brokerQty}주`)
     for (const p of r.qtyUnder) log(`  [수량 부족] ${p.name ?? ''}(${p.ticker}) 파일 ${p.fileQty}주 < 잔고 ${p.brokerQty}주`)
     // 기동당 최대 1건으로 합친다. --once가 곧바로 exit해도 전송이 끊기지 않게 여기서만 await한다.
-    await notifySafe(reconcileMessage(r, { mode: MODE }))
+    // 후보 `BT` R6 — 잔고 대조는 initMirror 보다 앞이라 미러 상태를 못 쓴다 → 설정 판독의 소유자(readConfig)를
+    // 네트워크 없이 부른다. 설정 오류는 "안 씀" 과 같게 접는다(안내문 한 블록의 유무일 뿐).
+    let mirrorConfigured = false
+    try {
+      mirrorConfigured = !!readConfig()
+    } catch {}
+    await notifySafe(reconcileMessage(r, { mode: MODE, mirrorConfigured }))
   } catch (e) {
     // 조회는 됐고 판정도 났는데 알림을 못 만든 경우. 위 상세 로그는 이미 남아 있으므로
     // 그 사실을 명시한다 — "조회 실패"로 알리면 운영자가 엉뚱한 곳(KIS 인증·계좌)을 본다.

@@ -19952,4 +19952,89 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 BT — 미러가 이 세션이 모르는 원격 실거래 positions 행을 지우지 않는다 (G-BT1 ⓕⓖⓗ)
+// drain 동작(ⓐ~ⓔ·ⓘ)은 fetch 스텁이 있는 scripts/test-supabase-mirror.mjs 가 잰다.
+// ---------------------------------------------------------------------------
+console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (BT)')
+{
+  const btRead = (p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const btStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(못 찾으면 단언 실패 — 죽은 단언 방지). */
+  const btFn = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `${head} 를 찾지 못했다`)
+    const b = src.indexOf('\n}\n', a)
+    assert.ok(b > a, `${head} 의 끝을 찾지 못했다`)
+    const body = src.slice(a, b)
+    assert.ok(body.length < src.length / 2, `${head} 본문 추출이 이상하다(${body.length}자 / 파일 ${src.length}자)`)
+    return body
+  }
+  const btMap = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'mirror', 'map.mjs')).href)
+  const btTpl = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'notify', 'templates.mjs')).href)
+
+  check('G-BT1 ⓕ ownedTickerDeleteFilter — 빈 입력은 null · 아니면 항상 dry_run=eq.false&ticker=in.( · not.in 0건', () => {
+    const f = btMap.ownedTickerDeleteFilter
+    assert.equal(typeof f, 'function', 'ownedTickerDeleteFilter 가 export 되지 않았다')
+    for (const empty of [[], null, undefined, ['', null]]) {
+      assert.equal(f(empty), null, `빈 입력 ${JSON.stringify(empty)} 에서 null 이 아니다 — 파티션 단독 필터는 실거래 전삭제다`)
+    }
+    assert.equal(f(['005930']), 'dry_run=eq.false&ticker=in.(%22005930%22)')
+    assert.equal(f(['005930', '000660']), 'dry_run=eq.false&ticker=in.(%22005930%22,%22000660%22)')
+    for (const inp of [['005930'], ['a', '', 'b'], [0, '1'], ['x"y']]) {
+      const out = f(inp)
+      assert.ok(out === null || (out.startsWith('dry_run=eq.false&') && out.includes('ticker=in.(') && !out.includes('not.in')),
+        `입력 ${JSON.stringify(inp)} → ${out} — ticker=in.( 이 없거나 not.in 이 있다`)
+    }
+    assert.equal(f.length, 1, '파티션 인자를 받지 마라 — 실거래 전용이다')
+  })
+
+  check('G-BT1 ⓖ 소스 — 실거래 분기가 staleTickerFilter 를 안 부른다 · 인지 집합 초기화가 initMirror 안 · sync-state 의 staleTickerFilter 1건 유지', () => {
+    const idx = btStrip(btRead(['engine', 'mirror', 'index.mjs']))
+    const drain = btFn(idx, 'async function drainOnce(')
+    const a = drain.indexOf('if (state.slots.positions)')
+    const b = drain.indexOf('if (state.slots.watchlist)', a)
+    assert.ok(a > 0 && b > a, `drainOnce 의 positions 분기를 찾지 못했다 (${a}, ${b})`)
+    const posBranch = drain.slice(a, b)
+    const els = posBranch.indexOf('} else {')
+    assert.ok(els > 0, 'positions 분기에 드라이런/실거래 갈래(} else {)가 없다')
+    const live = posBranch.slice(els)
+    assert.ok(!live.includes('staleTickerFilter'), '실거래 갈래가 staleTickerFilter(not.in · 모르는 것 전부)를 부른다')
+    assert.ok(live.includes('ownedTickerDeleteFilter(') && live.includes('positionTickersSeen'), '실거래 갈래가 인지 집합·ownedTickerDeleteFilter 를 쓰지 않는다')
+    assert.ok(/if \(filter\) await remove\(/.test(live), '실거래 갈래가 null 필터에서 DELETE 를 건너뛰지 않는다')
+    assert.ok(posBranch.indexOf("upsert(cfg, 'positions'") < posBranch.indexOf('remove('), 'upsert 가 remove 보다 먼저가 아니다')
+    assert.ok(posBranch.indexOf('state.slots.positions = null') > posBranch.lastIndexOf('remove('), '슬롯 소거가 remove 뒤가 아니다(실패 시 재시도 소실)')
+    const pre = posBranch.slice(0, els)
+    assert.ok(/if \(state\.dryRun\)/.test(pre) && pre.includes('staleTickerFilter(tickers, true)'), '드라이런 갈래가 기존 staleTickerFilter 동작이 아니다(R5)')
+    const init = btFn(idx, 'export async function initMirror(')
+    assert.ok(/state\.positionTickersSeen = new Set\(\)/.test(init), 'initMirror 본문에서 positionTickersSeen 을 새 Set 으로 초기화하지 않는다')
+    const mark = btFn(idx, 'export function markPositions(')
+    assert.ok(/guard\(/.test(mark) && mark.includes('state.positionTickersSeen.add('), 'markPositions(guard 안)가 인지 집합에 기록하지 않는다')
+    const sync = btStrip(btRead(['scripts', 'sync-state.mjs']))
+    assert.equal((sync.match(/staleTickerFilter\(/g) ?? []).length, 1, 'sync-state 의 staleTickerFilter 사용(KIS 중재 경로)이 1건이 아니다')
+  })
+
+  check('G-BT1 ⓗ 잔고 대조 안내 — 미추적+미러 설정일 때만 2줄 · 첫 섹션 유지 · "미설정" 0 · daemon 배선', () => {
+    const r = (untracked) => ({ untracked, phantom: [], qtyOver: [], qtyUnder: [], excludedCount: 0 })
+    const U = [{ ticker: '028050', name: '삼성E&A', qty: 10, avgPrice: 30000 }]
+    const L1 = '다른 PC 가 보유·관리하던 포지션일 수 있습니다.'
+    const L2 = '→ 그 PC 에서 상태 동기화를 한 번 돌리고(원격에 손절선 문서를 올림), 이 PC 는 데몬 STOP 뒤 상태 동기화 → 재START 하세요.'
+    const on = btTpl.reconcileMessage(r(U), { mode: 'paper', mirrorConfigured: true })
+    assert.ok(on.includes(L1) && on.includes(L2), `안내 2줄이 없다:\n${on}`)
+    const sec = on.split('\n\n')
+    assert.ok(sec[1]?.startsWith('[🚨 미추적 실보유 1건]'), `첫 섹션 머리가 미추적이 아니다:\n${on}`)
+    assert.ok(on.indexOf(L1) > on.indexOf('[🚨 미추적 실보유'), '안내가 미추적 블록보다 앞이다(절단 규약)')
+    assert.ok(!on.includes('미설정'), '본문에 "미설정" 이 있다')
+    const noU = btTpl.reconcileMessage({ ...r([]), phantom: [{ ticker: '1', fileQty: 1 }] }, { mode: 'paper', mirrorConfigured: true })
+    assert.ok(!noU.includes(L1), 'untracked 0건인데 안내가 실렸다')
+    for (const opt of [{ mode: 'paper', mirrorConfigured: false }, { mode: 'paper' }]) {
+      assert.ok(!btTpl.reconcileMessage(r(U), opt).includes(L1), `mirrorConfigured=${opt.mirrorConfigured} 인데 안내가 실렸다`)
+    }
+    const d = btStrip(btRead(['engine', 'daemon.mjs']))
+    assert.match(d, /import \{ readConfig \} from '\.\/mirror\/rest\.mjs'/, 'daemon 이 설정 판독 소유자(readConfig)를 쓰지 않는다')
+    assert.match(d, /reconcileMessage\(r, \{ mode: MODE, mirrorConfigured \}\)/, 'reconcileMessage 호출부에 mirrorConfigured 가 배선되지 않았다')
+    assert.doesNotMatch(d, /process\.env\.SUPABASE_(URL|SERVICE_ROLE_KEY)/, 'daemon 에 미러 env 이름 사본이 생겼다')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
