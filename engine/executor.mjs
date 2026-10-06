@@ -346,7 +346,7 @@ export function classifyCcldSummary(s, Q, noRemaining) {
  *   어긋난 수량 위에 얹힌다.
  * ⛔ 매수 평단을 주문가로 메우지 않는다 — KIS 값이 없으면 `NO_PRICE` 로 확정하지 않는다.
  */
-export function classifyBalanceDelta({ side, Q, B, H, P, localPre, noRemaining, s }) {
+export function classifyBalanceDelta({ side, Q, B, H, P, localPre, noRemaining, settled, s }) {
   const U = (reason) => ({ kind: 'UNRESOLVED', reason })
   if (!Number.isInteger(B)) return U('NO_BASE')
   if (!Number.isInteger(H)) return U('NO_BALANCE')
@@ -361,7 +361,12 @@ export function classifyBalanceDelta({ side, Q, B, H, P, localPre, noRemaining, 
   let canceled = false
   // f === 0 은 "이 주문 체결을 잔고가 못 봤다" 일 뿐이다 — 닫으면 위 CANCELED_ZERO 의 `O === Q` 보호를
   // 우회한다(요약·잔고가 함께 늦으면 체결 0 오확정). 사유를 부분체결과 갈라 알림이 오독되지 않게 한다.
-  if (f === 0) return { kind: 'OPEN', reason: noRemaining === true ? 'NOT_SEEN' : 'OPEN' }
+  // 예외는 정착(BU §3.1 · isSettled)뿐이다 — 반영 지연 가능성이 닫힌 뒤의 `C === 0 && H === B` 는 KIS 가
+  // 말한 체결 0 이다. 시간은 신뢰 조건일 뿐 근거가 아니다(⛔ `C === 0` 을 빼지 마라 — 체결을 지운다).
+  if (f === 0) {
+    if (settled === true && C === 0) return { kind: 'CANCELED_ZERO', filledQty: 0, avgFillPrice: null, canceled: true }
+    return { kind: 'OPEN', reason: noRemaining === true ? 'NOT_SEEN' : 'OPEN' }
+  }
   if (f === Q) kind = 'FILLED'
   else if (noRemaining === true && f === C) {
     kind = 'FILLED_CLOSED'
@@ -383,10 +388,32 @@ function kstYmd(iso) {
   return new Date(ms + 9 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '')
 }
 
+/** 우리 취소 수락 뒤 요약·잔고 반영 지연을 배제하는 대기 (BU §3.1 정착 ① · T1 실측 확정 81초의 7배+). */
+export const ZERO_SETTLE_MS = 600_000
+
+/**
+ * 정착 판정 (BU R2). 순수 함수 — true 면 `f === 0` 관측이 체결 0 의 증거가 된다.
+ * ② 전일 주문: 당일 유효 주문이라 잔량은 소멸했고 하룻밤이 지나 반영 지연도 없다.
+ * ① 같은 날: 우리 취소가 **수락**됐고(이후 새 체결 불가) ⓐ 가 왔고 수락 후 600초가 지났다.
+ * ⛔ `cancelRequestedAt` 으로 대신하지 마라 — 실패한 취소에도 찍힌다(U5).
+ */
+export function isSettled(po, now) {
+  const d = kstYmd(po?.submittedAt)
+  if (!d) return false
+  if (d < kstYmd(new Date(now).toISOString())) return true
+  const acc = Date.parse(po.cancelAcceptedAt)
+  return Number.isFinite(acc) && Number.isFinite(Date.parse(po.noRemainingAt)) && now - acc >= ZERO_SETTLE_MS
+}
+
+/** 오늘(KST) 점검 횟수 (BU R4) — 상한 12 는 점검일 기준이다. 포기된 격리가 다음 거래일에 다시 결론을 시도한다. */
+function effCount(po, now) {
+  return kstYmd(po.checkedAt) === kstYmd(new Date(now).toISOString()) ? (po.checkCount ?? 0) : 0
+}
+
 /** 대체 점검 시각 도래 여부 (R4). */
 function fallbackDue(po, now) {
   if (!(now - Date.parse(po.submittedAt) >= FALLBACK_FIRST_MS)) return false
-  const n = po.checkCount ?? 0
+  const n = effCount(po, now)
   if (n >= FALLBACK_MAX_CHECKS) return false
   const last = Date.parse(po.checkedAt)
   if (!Number.isFinite(last)) return true
@@ -410,6 +437,7 @@ function fallbackDue(po, now) {
  *
  * ★ **상세 행이 없는 주문번호 pending**(BO R3)은 60초부터 요약 → 잔고 증분으로 확정한다(R4·R5).
  *   못 하면 가드를 유지하고 180초에 격리 알림 1건 · 점검 상한 12회에 1건 더(R6).
+ *   상한은 **점검일(KST) 기준**이라 포기된 격리는 다음 거래일 첫 점검에서 정착 ② 로 다시 결론을 시도한다(BU R4).
  *
  * 주입(R12): `fetchExecutions`·`fetchSummary`·`fetchBalance` — 기본값 실함수(전부 limiter 경유).
  *
@@ -561,8 +589,8 @@ export async function resolvePendingOrders(
    */
   const fallbackCheck = async (p, unconfirmed) => {
     const po = p.pendingOrder
+    po.checkCount = effCount(po, now) + 1 // ★ checkedAt 갱신 전에 센다 — 뒤에 세면 날짜가 늘 오늘이다
     po.checkedAt = new Date(now).toISOString()
-    po.checkCount = (po.checkCount ?? 0) + 1
     const date = kstYmd(po.submittedAt)
     if (!date) return { reason: 'NO_DATE', H: null }
     let s
@@ -572,7 +600,9 @@ export async function resolvePendingOrders(
       fallbackLog.push({ ticker: p.ticker, msg: `체결 요약 조회 실패: ${e?.message ?? e}` })
       return { reason: 'SUMMARY_ERROR', H: null }
     }
-    const noRemaining = !!po.noRemainingAt
+    // 전일 주문은 잔량이 구조적으로 소멸했다(당일 유효 · BU R5) — ⓐ 와 같은 사실이다.
+    const noRemaining = !!po.noRemainingAt || date < kstYmd(po.checkedAt)
+    const settled = isSettled(po, now)
     const c1 = classifyCcldSummary(s, po.qty, noRemaining)
     if (c1.kind === 'FILLED' || c1.kind === 'CANCELED_ZERO') return { fill: c1, by: 'ccld-summary' }
     if (c1.kind === 'NOT_ACCEPTED' && unconfirmed) return { notAccepted: true }
@@ -589,9 +619,10 @@ export async function resolvePendingOrders(
       P: row?.avgPrice ?? 0,
       localPre: po.side === 'buy' ? p.qty - po.qty : p.qty,
       noRemaining,
+      settled,
       s,
     })
-    if (c2.kind === 'FILLED' || c2.kind === 'FILLED_CLOSED') return { fill: c2, by: 'balance-delta' }
+    if (c2.kind === 'FILLED' || c2.kind === 'FILLED_CLOSED' || c2.kind === 'CANCELED_ZERO') return { fill: c2, by: 'balance-delta' }
     return { reason: c2.reason, H }
   }
 
@@ -723,7 +754,11 @@ export async function resolvePendingOrders(
         } else {
           // R6 — 격리. ⛔ pendingOrder 제거·수량/평단 변경·FILL_CONFIRMED 전부 없음.
           const ageMs = now - Date.parse(po.submittedAt)
-          if (ageMs >= ISOLATE_ALERT_MS && !po.isolatedAlertedAt) {
+          // BU R6 — 우리 취소가 수락됐고 정착 대기 중인 체결 0 관측은 보류한다. 이 계좌는 output1 결함이
+          // 지속이라 미체결 취소마다 거짓 "손절 감시 꺼짐" 이 나간다. 600초 뒤 미확정이면 다음 점검에서 1회.
+          const settling =
+            now - Date.parse(po.cancelAcceptedAt) < ZERO_SETTLE_MS && (r.reason === 'OPEN' || r.reason === 'NOT_SEEN')
+          if (ageMs >= ISOLATE_ALERT_MS && !po.isolatedAlertedAt && !settling) {
             po.isolatedAlertedAt = new Date(now).toISOString()
             isolated.push(isolationDetail(p, r, ageMs))
           }

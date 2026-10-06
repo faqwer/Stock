@@ -46,6 +46,7 @@ import {
   classifyCashBlock,
   classifyCcldSummary,
   isNoRemainingCancelError,
+  isSettled,
   resolvePendingOrders,
   sellQtyGate,
 } from '../engine/executor.mjs'
@@ -19482,6 +19483,137 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
     const ex = boSrc(['engine', 'executor.mjs'])
     assert.ok(!ex.includes('PENDING_BLIND'), '1회차 가드 해제 경로(PENDING_BLIND)가 있다')
     assert.match(boBody(d, 'async function tick('), /r\.checked\?\.length/, '점검 필드 변경이 저장되지 않는다')
+  })
+
+  // -------------------------------------------------------------------------
+  // 후보 BU — 우리 취소가 수락된 체결 0 주문의 확정 · 포기된 격리의 일자 경계 (G-BU1 ~ G-BU8)
+  //   docs/WORK-2026-10-06-bu-canceled-zero-isolation.md §9 · BO 의 boRun 하네스를 그대로 쓴다.
+  // 잠그는 것: 체결 0 확정의 근거는 언제나 `C === 0 && H === B`(KIS 값)이고 시간은 신뢰 조건일 뿐이다 ·
+  // 정착 ① 은 **취소 수락**(cancelAcceptedAt)만 증거로 친다 · 점검 상한은 점검일 기준이다.
+  // -------------------------------------------------------------------------
+  console.log('\n후보 BU — 취소 수락 체결 0 확정 · 포기 격리 일자 경계')
+  const S0 = (O, C, A) => ({ ordQty: O, ccldQty: C, ccldAmt: A })
+
+  check('G-BU1 단계 2 정착 — settled+C0+H=B → CANCELED_ZERO · 미정착 OPEN/NOT_SEEN · C>0·H≠B·LOCAL_DRIFT 는 닫지 않음', () => {
+    const base = { side: 'buy', Q: 28, B: 0, H: 0, P: 0, localPre: 0, noRemaining: true, s: S0(0, 0, 0) }
+    const z = classifyBalanceDelta({ ...base, settled: true })
+    assert.deepEqual([z.kind, z.filledQty, z.avgFillPrice, z.canceled], ['CANCELED_ZERO', 0, null, true], JSON.stringify(z))
+    assert.equal(classifyBalanceDelta({ ...base, settled: false }).reason, 'NOT_SEEN', '정착 전 체결 0 을 닫았다(BO 동시 지연 방어 우회)')
+    assert.equal(classifyBalanceDelta({ ...base, noRemaining: false, settled: false }).reason, 'OPEN')
+    assert.equal(classifyBalanceDelta(base).reason, 'NOT_SEEN', 'settled 미전달이 정착으로 읽혔다')
+    const c5 = classifyBalanceDelta({ ...base, settled: true, s: S0(28, 5, 209500) })
+    assert.equal(c5.kind, 'OPEN', `요약 체결 5 인데 체결 0 으로 닫았다 — 체결을 지운다: ${JSON.stringify(c5)}`)
+    const f = classifyBalanceDelta({ ...base, settled: true, H: 28, P: 41900, s: S0(28, 28, 1173200) })
+    assert.deepEqual([f.kind, f.filledQty, f.avgFillPrice], ['FILLED', 28, 41900])
+    assert.equal(classifyBalanceDelta({ ...base, settled: true, H: 28, P: 41900 }).reason, 'INCONSISTENT', '잔고가 움직였는데 정착으로 체결 0')
+    assert.equal(classifyBalanceDelta({ ...base, settled: true, localPre: 5 }).reason, 'LOCAL_DRIFT')
+  })
+
+  check('G-BU2 정착 판정 — 수락+ⓐ 599초 false · 600초 true · 요청만/수락만 false · 전일 true · KST 경계 · 판독 불가 false', () => {
+    const T = Date.parse('2026-10-06T00:05:30.000Z') // KST 09:05:30
+    const iso = (s) => new Date(T + s * 1000).toISOString()
+    const same = { submittedAt: iso(0), cancelAcceptedAt: iso(101), noRemainingAt: iso(199) }
+    assert.equal(isSettled(same, T + 700 * 1000), false, '수락 후 599초에 정착')
+    assert.equal(isSettled(same, T + 701 * 1000), true)
+    assert.equal(isSettled({ submittedAt: iso(0), cancelRequestedAt: iso(101), noRemainingAt: iso(199) }, T + 1101e3), false, 'cancelRequestedAt(실패에도 찍힘)을 수락으로 읽었다')
+    assert.equal(isSettled({ submittedAt: iso(0), cancelAcceptedAt: iso(101) }, T + 1101e3), false, 'ⓐ 없이 정착')
+    assert.equal(isSettled({ submittedAt: '2026-10-05T05:00:00.000Z' }, T), true, '전일 주문이 정착이 아니다')
+    // UTC 날짜는 전일이지만 KST 로는 오늘(08:00) — UTC 로 자르면 오늘 주문을 정착 ② 로 닫는다
+    assert.equal(isSettled({ submittedAt: '2026-10-05T23:00:00.000Z' }, T), false, 'KST 가 아니라 UTC 날짜로 판정했다')
+    assert.equal(isSettled({ ...same, submittedAt: 'garbage' }, T + 1101e3), false)
+    assert.equal(isSettled({ cancelAcceptedAt: iso(101), noRemainingAt: iso(199) }, T + 1101e3), false, 'submittedAt 부재인데 정착')
+  })
+
+  const BU_PRE = `
+      const iso = (s) => new Date(T0 + s * 1000).toISOString()
+      const Z = { ordQty: 0, ccldQty: 0, ccldAmt: 0 }
+      const p0 = (p = {}) => pos({ ticker: '003160', qty: 28, avgPrice: 41900, lastPrice: 41900 },
+        { qty: 28, price: 41900, cancelRequestedAt: iso(101), cancelAttempts: 1, cancelAcceptedAt: iso(101), noRemainingAt: iso(199), ...p })
+      const fcs = () => trades().filter((t) => t.event === 'FILL_CONFIRMED')`
+
+  await check('G-BU3 사고 재현 — 수락 +101 · ⓐ +199 · 요약 0 · 잔고 행 없음 → +700 유지·알림 보류 · +800 체결 0 확정', async () => {
+    const r = await boRun(`${BU_PRE}
+      const a = await ex.resolvePendingOrders([p0()], opts(700, { sum: Z }))
+      out.a = { n: a.positions.length, pend: !!a.positions[0]?.pendingOrder, fc: fcs().length, iso: a.isolated.length }
+      const b = await ex.resolvePendingOrders(a.positions, opts(800, { sum: Z }))
+      out.b = { n: b.positions.length, removed: b.removed, fc: fcs().map((t) => [t.filledQty, t.confirmedBy]), fills: b.fills, iso: b.isolated.length }
+      const { cancelAcceptedAt, ...noAcc } = p0().pendingOrder
+      const c = await ex.resolvePendingOrders([{ ...p0(), pendingOrder: noAcc }], opts(700, { sum: Z }))
+      const d = await ex.resolvePendingOrders(c.positions, opts(800, { sum: Z }))
+      out.ctl = { iso: c.isolated.length, pend: !!d.positions[0]?.pendingOrder }`)
+    assert.deepEqual(r.a, { n: 1, pend: true, fc: 0, iso: 0 }, `정착 전에 닫았거나 격리 알림이 보류되지 않았다: ${JSON.stringify(r.a)}`)
+    assert.deepEqual([r.b.n, r.b.removed, r.b.fc, r.b.iso], [0, ['003160'], [[0, 'balance-delta']], 0], `정착 뒤 체결 0 확정 실패: ${JSON.stringify(r.b)}`)
+    assert.deepEqual(r.b.fills, [{ ticker: '003160', side: 'buy', filledQty: 0, baseQty: 0 }])
+    assert.deepEqual(r.ctl, { iso: 1, pend: true }, `수락 기록 없는 주문이 보류·확정됐다(cancelRequestedAt·ⓐ 단독은 증거가 아니다): ${JSON.stringify(r.ctl)}`)
+  })
+
+  await check('G-BU4 경합 방어 — 정착 뒤 요약 체결 28 → FILLED · 요약 0 + 잔고 28 → pending 유지(INCONSISTENT)', async () => {
+    const r = await boRun(`${BU_PRE}
+      const a = await ex.resolvePendingOrders([p0()], opts(700, { sum: Z }))
+      const b = await ex.resolvePendingOrders(a.positions, opts(800, { sum: { ordQty: 28, ccldQty: 28, ccldAmt: 1173200 } }))
+      out.f = [b.positions[0]?.qty, b.positions[0]?.avgPrice, !!b.positions[0]?.pendingOrder]
+      const a2 = await ex.resolvePendingOrders([p0()], opts(700, { sum: Z }))
+      const c = await ex.resolvePendingOrders(a2.positions, opts(800, { sum: Z, bal: [{ ticker: '003160', qty: 28, avgPrice: 41900 }] }))
+      out.inc = [c.positions.length, !!c.positions[0]?.pendingOrder, c.positions[0]?.qty, c.isolated[0]?.reasonCode]`)
+    assert.deepEqual(r.f, [28, 41900, false], `체결된 주문을 확정하지 못했다: ${JSON.stringify(r.f)}`)
+    assert.deepEqual(r.inc, [1, true, 28, 'INCONSISTENT'], `잔고가 움직였는데 체결 0 으로 닫았다 — 실보유 무추적: ${JSON.stringify(r.inc)}`)
+  })
+
+  await check('G-BU5 매도 대칭 — 매도 50 · B50 H50 · 수락+ⓐ+600초 · 요약 0 → pending 해제 · qty 50 · 실현손익 0', async () => {
+    const r = await boRun(`${BU_PRE}
+      const s0 = pos({ ticker: '003160', qty: 50, avgPrice: 40000, lastPrice: 41900 },
+        { side: 'sell', qty: 50, price: 42000, reason: 'TAKE_PROFIT_1', baseQty: 50, cancelAcceptedAt: iso(91), noRemainingAt: iso(150) })
+      const x = await ex.resolvePendingOrders([s0], opts(691, { sum: Z, bal: [{ ticker: '003160', qty: 50, avgPrice: 40000 }] }))
+      Object.assign(out, { n: x.positions.length, pend: !!x.positions[0]?.pendingOrder, qty: x.positions[0]?.qty, pnl: x.realizedPnlKRW,
+        fills: x.fills, fc: fcs().map((t) => [t.filledQty, t.confirmedBy]) })`)
+    assert.deepEqual([r.n, r.pend, r.qty, r.pnl], [1, false, 50, 0], `매도 체결 0 이 확정되지 않았다(실보유 무감시 잔존): ${JSON.stringify(r)}`)
+    assert.deepEqual(r.fills, [{ ticker: '003160', side: 'sell', filledQty: 0, baseQty: 50 }])
+    assert.deepEqual(r.fc, [[0, 'balance-delta']])
+  })
+
+  await check('G-BU6 일자 경계 — 전일·12회 → 오늘 재점검 · 체결 0 제거 · O>Q 혼합 FILLED 41900 · 미확정 격리 동일 · 같은 날 12회 조회 0', async () => {
+    const r = await boRun(`${BU_PRE}
+      const Y = { submittedAt: iso(-86400), checkCount: 12, checkedAt: iso(-86400 + 3000), cancelAcceptedAt: undefined, noRemainingAt: undefined, cancelRequestedAt: undefined }
+      let k = calls.sum
+      const a = await ex.resolvePendingOrders([p0(Y)], opts(10, { sum: Z }))
+      out.zero = { called: calls.sum - k, n: a.positions.length, removed: a.removed }
+      const b = await ex.resolvePendingOrders([p0(Y)], opts(10, { sum: { ordQty: 56, ccldQty: 28, ccldAmt: 1173200 }, bal: [{ ticker: '003160', qty: 28, avgPrice: 41900 }] }))
+      out.fill = [b.positions[0]?.qty, b.positions[0]?.avgPrice, !!b.positions[0]?.pendingOrder, fcs().at(-1)?.confirmedBy]
+      const U = p0({ ...Y, orderId: null, orgNo: null, status: 'unconfirmed', unconfirmedSince: iso(-86400), unconfirmedReason: 'timeout', isolatedAlertedAt: iso(-86400 + 200) })
+      const c = await ex.resolvePendingOrders([U], opts(10, { sum: Z }))
+      out.unc = [c.positions.length, c.removed]
+      const nb = await ex.resolvePendingOrders([p0({ ...Y, baseQty: null })], opts(10, { sum: Z }))
+      out.reset = [!!nb.positions[0]?.pendingOrder, nb.positions[0]?.pendingOrder?.checkCount, nb.isolatedGaveUp.length]
+      k = calls.sum
+      await ex.resolvePendingOrders([p0({ checkCount: 12, checkedAt: iso(100), cancelAcceptedAt: undefined, noRemainingAt: undefined })], opts(5000, { sum: Z }))
+      out.capped = calls.sum - k`)
+    assert.deepEqual(r.zero, { called: 1, n: 0, removed: ['003160'] }, `포기된 전일 격리가 오늘 결론나지 않았다: ${JSON.stringify(r.zero)}`)
+    assert.deepEqual(r.fill, [28, 41900, false, 'balance-delta'], `전일 체결 매수 확정 실패: ${JSON.stringify(r.fill)}`)
+    assert.deepEqual(r.unc, [0, ['003160']], `미확정 격리 매수가 다음 날 결론나지 않았다: ${JSON.stringify(r.unc)}`)
+    assert.deepEqual(r.reset, [true, 1, 0], `점검 카운트가 날짜로 초기화되지 않았다: ${JSON.stringify(r.reset)}`)
+    assert.equal(r.capped, 0, '같은 날 12회 뒤에도 조회했다(BO 상한 위반)')
+  })
+
+  check('G-BU7 취소 수락 배선 — cancelStalePendings 의 await cancel( ~ catch 사이 1건 · catch·공통 꼬리 0건', () => {
+    const c = boBody(boSrc(['engine', 'daemon.mjs']), 'async function cancelStalePendings(').replace(/\/\/.*$/gm, '')
+    const a = c.indexOf('await cancel(')
+    const k = c.indexOf('} catch (e) {', a)
+    assert.ok(a > 0 && k > a && c.includes('po.cancelAttempts = attempts + 1', k), '구조를 찾지 못했다')
+    const n = (t) => (t.match(/cancelAcceptedAt\s*=/g) ?? []).length
+    assert.equal(n(c.slice(a, k)), 1, '취소 성공 분기에 cancelAcceptedAt 기록이 없다 — 정착 ① 이 영영 성립하지 않는다')
+    assert.equal(n(c.slice(k)), 0, 'catch·공통 꼬리에 cancelAcceptedAt — 실패한 취소가 체결 0 확정의 증거가 된다')
+    assert.equal(n(c.slice(0, a)), 0, 'await cancel( 앞에 cancelAcceptedAt')
+  })
+
+  await check('G-BU8 문구 — gaveUp: 다음 거래일·동기화가 멈춥니다·격리 해제 · 옛 "재기동 전 pendingOrder 정리" 0건', async () => {
+    const tpl = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'notify', 'templates.mjs')).href)
+    const d = { ticker: '003160', name: '일진디스플', side: 'buy', qty: 28, reasonCode: 'NOT_SEEN', brokerQty: 0, baseQty: 0, elapsedSec: 2739, checkCount: 12, mode: 'paper', ts: new Date() }
+    const g = tpl.isolatedPendingMessage({ ...d, gaveUp: true })
+    for (const w of ['다음 거래일', '동기화가 멈춥니다', '격리 해제']) assert.ok(g.includes(w), `gaveUp 알림에 "${w}" 없음:\n${g}`)
+    const o = tpl.isolatedPendingMessage({ ...d, gaveUp: false })
+    assert.ok(o.includes('동기화가 멈춥니다') && !o.includes('다음 거래일'), o)
+    for (const m of [g, o]) assert.ok(!m.includes('데몬 재기동 전 pendingOrder 정리'), '틀린 안내(재기동은 pending 을 정리하지 않는다)가 남았다')
+    assert.match(boSrc(['docs', 'ARCHITECTURE.md']), /\*\*격리 해제\(수동 정리\)\*\*/, 'ARCHITECTURE §6.2 에 "격리 해제" 절차가 없다')
   })
 }
 

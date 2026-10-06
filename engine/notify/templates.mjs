@@ -279,9 +279,12 @@ export function isolatedPendingMessage(d) {
     `잔고 ${d.brokerQty ?? '-'}주 · 주문 전 보유 ${d.baseQty ?? '-'}주`,
     ``,
     `이 종목 손절 감시가 꺼져 있습니다(중복 주문 가드 유지).`,
-    d.gaveUp ? `자동 재점검을 멈췄습니다.` : `자동 재점검은 계속합니다(최대 약 50분).`,
+    `이 주문이 남아 있는 동안 이 PC 의 포지션 동기화가 멈춥니다.`,
+    d.gaveUp
+      ? `오늘 자동 재점검을 멈췄습니다 — 다음 거래일 데몬 기동 직후 다시 결론을 시도합니다.`
+      : `자동 재점검은 계속합니다(최대 약 50분).`,
     `- HTS 에서 체결·미체결 확인.`,
-    `- 체결됐으면 데몬 재기동 전 pendingOrder 정리.`,
+    ...(d.gaveUp ? [`그래도 남으면 수동 정리: ARCHITECTURE §6.2 "격리 해제".`] : []),
     `${hhmmss(ts)} · ${modeTag(d.mode)}`,
   ]
   return trim(lines.join('\n'))

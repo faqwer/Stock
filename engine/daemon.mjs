@@ -1399,6 +1399,9 @@ async function cancelStalePendings(positionsData) {
       // 원주문 수량을 넘기면 부분체결분만큼 취소가능수량이 줄어 있어 KIS가 수량 초과로 거부하는데,
       // 그게 바로 이 기능이 막으려는 시나리오(부분체결 후 잔량이 영구 pending)다.
       await cancel({ ticker: p.ticker, orderId: po.orderId, orgNo: po.orgNo })
+      // 수락(rt_cd 0) 시각 — 이후 이 주문에 새 체결이 없다(잔량 전부 취소). 정착 ① 의 기준점(BU R1).
+      // ⛔ catch·공통 꼬리로 옮기지 마라 — 실패한 취소가 체결 0 확정의 증거가 된다.
+      if (!po.cancelAcceptedAt) po.cancelAcceptedAt = new Date().toISOString()
       log(`[${p.ticker}] 미체결 주문 취소 요청 (${po.orderId})`)
     } catch (e) {
       // ⓐ "정정/취소할 수량이 없습니다" = 전량 체결(또는 이미 취소) — 실패가 아니다(BO R8).
