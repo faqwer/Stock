@@ -75,12 +75,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `BT` — **포지션을 모르는 PC 의 데몬이 원격 실거래 포지션 행을 지우던 결함** 종결 (KIS·LLM +0 · Supabase DELETE 감소) (2026-10-06)
+
+스펙은 [`archive/WORK-2026-10-05-bt-positions-delete-guard.md`](archive/WORK-2026-10-05-bt-positions-delete-guard.md) · 커밋 `59bc3ac`.
+2026-10-01 desktop 이 `positions.json` 없이 실거래 데몬을 띄워 미러가 `dry_run=eq.false` 전삭제 → 회사 PC 보유 028050 원격 문서 소멸 → 다음 날 무감시. 실거래 미러 삭제를 **이번 세션에 로컬에 가졌던 티커만**으로 한정 · 미추적 실보유 경보에 다른 PC 안내 2줄 · `G-BT1`. 실물: desktop 실거래 기동 후 원격 행 생존 · 동기화 후 불일치 0건 · 드라이런 통과. 잔여 `BT-2`(GUI 경고) 미착수.
+
 ### 후보 `BH` — **장전 1단계 KIS 일시 장애 재시도** (KIS 장애일 한정 최악 +154건/일 · 사용자 승인 · LLM +0) (2026-09-30)
 
 스펙은 [`WORK-2026-09-30-bh-stage1-transient-retry.md`](WORK-2026-09-30-bh-stage1-transient-retry.md)(장애일 실물 대기).
 자동 08:30 1단계만 일시 오류(발생 지점 `transient` 표식 · 자식 종료 코드 75)일 때 61초 간격으로 마감(`STAGE_TIMES[1]−PREMARKET_TIMEOUT_MS`)까지 재시도 · 자동 1단계 kill 은 `STAGE_TIMES[1]−TRIGGER_POLL_MS` · 시도 중 알림 0 · 최종 실패 알림에 `원인:`·`시도:` · 1단계 경로 타임아웃 없던 fetch 5곳 해소 · 시도마다 데몬 재확인.
-
-### 후보 `BC` — **자동 START 거짓 성공 통지** 종결 (KIS·LLM +0) (2026-09-30)
-
-스펙은 [`archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md`](archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md).
-`tickAutoStart` 가 spawn 직후가 아니라 **60초 생존 확인 뒤**에만 성공을 알린다 · 창 안 exit≠0 = 실패 알림 1건 + 배지 `NOT_STARTED`(기동 직후 종료) · GUI STOP·exit 0·새 자식 감시 중은 무알림. `hostGuard` 거부 문구의 임시 보정 줄 삭제. ✅ 실물 확인 2026-10-01(09:05 성공 알림에 *"기동 확인: 60초 생존"* · 사용자 확인).
