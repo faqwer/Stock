@@ -1478,7 +1478,8 @@ function simulateCheckDaemonAlive({
       && dow >= 1 && dow <= 5
       && vIsTradingDay === true
       && vDryRun !== true
-      && hhmm >= 915) {
+      && hhmm >= 915
+      && hhmm < 1530) { // 0024 · 후보 BV — 장 마감 뒤 정상 종료를 미기동으로 오인하지 않는다
     if (hasPositions) {
       if (vAlerted != null) return 'noop'
       return 'v8-alert'
@@ -1541,6 +1542,16 @@ ok('포지션 0 은 무경보 (§③-3)',
   v8Base({ hasPositions: false }) === 'noop')
 ok('★ v8 재발송 금지 (이미 alerted · 한 사이클 1회)',
   v8Base({ vAlerted: new Date(NOW - 60e3) }) === 'noop')
+// -- 후보 BV (0024): 15:30 상한 — 15:40 정상 종료 뒤 매 거래일 거짓 경보가 났다(2026-10-06 사용자 관측)
+ok('★★ BV: 15:29 미기동은 여전히 v8 발송 (POST_AUCTION 감시 구간)',
+  v8Base({ hhmm: 1529 }) === 'v8-alert')
+ok('★★★ BV: 15:30 이후 정상 종료(running=false)는 무경보 (장후 거짓 경보 회귀 금지)',
+  v8Base({ hhmm: 1530 }) === 'noop' && v8Base({ hhmm: 1541 }) === 'noop' && v8Base({ hhmm: 2359 }) === 'noop')
+ok('★★ BV: 장중에 v8 이 claim 했으면 15:30 이후 리셋 경로로 비운다 (다음 거래일에 다시 울린다)',
+  v8Base({ hhmm: 1545, vAlerted: new Date(NOW - 3600e3) }) === 'reset')
+ok('★★ BV: v7(running=true · stale)은 장후에도 그대로 발송 — 상한은 v8 에만',
+  s({ vRunning: true, vDryRun: false, vLastSeen: STALE, vAlerted: null,
+      vIsTradingDay: true, dow: 2, hhmm: 1600, hasPositions: true }) === 'v7-alert')
 
 // -- 리셋 경로 도달성 (결함 2 재확인 · 결함 1 수정 후 자연 해소) ---------------
 // 시나리오: 어제 v8 이 claim → 오늘 사용자가 데몬 켜 running=true·fresh 로 하트비트가 옴
@@ -1574,6 +1585,26 @@ ok('★ 두 경로가 같은 컬럼(stale_alerted_at)을 잡는다 — 별도 �
 // v7 경보·v8 경보 모두 fail-safe 로 시크릿이 없으면 claim 을 되돌린다 (다음 주기에 다시 울린다)
 ok('★ 시크릿 미설정 시 claim 을 되돌리는 fail-safe 가 두 경로에 다 있다',
   (m0008.match(/update public\.daemon_heartbeat set stale_alerted_at = null where id = 1/gi) ?? []).length >= 2)
+
+// ── 축 6: 0024(후보 BV) — check_daemon_alive() 의 새 소유자 · 위 시뮬레이션의 15:30 상한이 SQL 에 있다
+const m0024 = migrations.find((m) => m.version === 24)?.sql ?? ''
+const m0024Code = m0024.split(/\r?\n/).filter((l) => !/^\s*--/.test(l)).join('\n')
+ok('★ v24 마이그레이션이 로더에 인식된다 · schema_version 24', m0024.length > 0 && /values \(24\)/.test(m0024Code))
+ok('★★★ BV: 0024 코드(주석 제외)에 함수 정의가 정확히 1회 · 백틱 0 · alter table 0 (복사 조각이 맨 SQL 로 섞이면 exec_sql 이 구문 오류로 v23 에 멈춘다 — 리뷰 차단)',
+  (m0024Code.match(/create or replace function public\.check_daemon_alive\(\)/gi) ?? []).length === 1 &&
+    !m0024Code.includes('`') && !/alter table/i.test(m0024Code))
+ok('★★★ BV: 0024 의 v8 조건에 하한 915 와 상한 1530 이 함께 있다 (주석 제외)',
+  /v_hhmm >= 915\s*\n\s*and v_hhmm < 1530/.test(m0024Code))
+ok('★★ 0024 가 check_daemon_alive 를 create or replace 하고 EXECUTE 를 어느 롤에도 주지 않는다',
+  /create or replace function public\.check_daemon_alive\(\)/i.test(m0024Code) &&
+    /revoke all on function public\.check_daemon_alive\(\) from service_role/i.test(m0024Code) &&
+    !/grant execute/i.test(m0024Code))
+ok('★★ 0024 는 v7 이 v8 보다 먼저 · 조건부 claim 2회 · fail-safe 되돌림 2회 (0008 규약 승계)',
+  m0024Code.indexOf('데몬 응답 없음') < m0024Code.indexOf('데몬 미기동') &&
+    (m0024Code.match(/where id = 1 and stale_alerted_at is null/gi) ?? []).length === 2 &&
+    (m0024Code.match(/update public\.daemon_heartbeat set stale_alerted_at = null where id = 1/gi) ?? []).length >= 2)
+ok('★★ 0024 이후 마이그레이션이 check_daemon_alive 를 다시 정의하지 않는다 (정의가 둘이 되면 소유자 확인)',
+  migrations.filter((m) => m.version > 24 && /function public\.check_daemon_alive/i.test(m.sql)).length === 0)
 
 // ---------------------------------------------------------------------------
 console.log('\n[8] Realtime publication — DELETE 이벤트 유출 방지 (§10 · S1 리뷰 차단 2)')
