@@ -75,17 +75,13 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+
+### 후보 `BG-3` — **아침 순서 재배치** (데몬 가동 중 브리핑 · 1단계 08:00 · 자동 START 08:55 · 2단계 09:03 guest) (2026-10-08)
+
+스펙은 [`WORK-2026-10-07-bg-briefing-watch-gap.md`](WORK-2026-10-07-bg-briefing-watch-gap.md) · 커밋 `3e0e2d1`.
+1단계를 marketOpenProbe 09:00→08:00 로 앞당기고(KIS 한도 guest 임대), 자동 START 는 09:05→08:55 로(지연 상한 09:20 유지), 2단계는 09:03 guest 모드 강화(예약 대출금 추적·토큰 선행 갱신). 결정: ① M5 실물 확인 생략(첫 적용일이 M5 겸함) ② 08:00 KIS 응답(volume-rank 등) 미측정 수용. 실물 확인 중 — M1~M6 · 첫 적용일 2026-10-08.
+
 ### 후보 `BG-2` — **데몬 가동 중 브리핑 허용** (LLM +0 · KIS 호출 분할·임대) (2026-10-07)
 
 스펙은 [`WORK-2026-10-07-bg-briefing-watch-gap.md`](WORK-2026-10-07-bg-briefing-watch-gap.md) · 커밋 `0a4577b`.
 데몬이 2단계를 직접 수행하고 guest 권한으로 KIS 한도를 임대로 나눠 쓴다(R1~R4 규칙 40~43). 데몬 ∧ 오늘 계획만 거부(DAEMON_PLAN_EXISTS). AH 게이트 DAEMON* 삭제. 손실 한도 1회 강화. 브리핑 상한 guest 30분. 임대 모델 R1~R4 강화. 실물 확인(M1~M6) 진행 중 — M5 = BG-3 착수 선결.
-
-### 후보 `BT` — **포지션을 모르는 PC 의 데몬이 원격 실거래 포지션 행을 지우던 결함** 종결 (KIS·LLM +0 · Supabase DELETE 감소) (2026-10-06)
-
-스펙은 [`archive/WORK-2026-10-05-bt-positions-delete-guard.md`](archive/WORK-2026-10-05-bt-positions-delete-guard.md) · 커밋 `59bc3ac`.
-2026-10-01 desktop 이 `positions.json` 없이 실거래 데몬을 띄워 미러가 `dry_run=eq.false` 전삭제 → 회사 PC 보유 028050 원격 문서 소멸 → 다음 날 무감시. 실거래 미러 삭제를 **이번 세션에 로컬에 가졌던 티커만**으로 한정 · 미추적 실보유 경보에 다른 PC 안내 2줄 · `G-BT1`. 실물: desktop 실거래 기동 후 원격 행 생존 · 동기화 후 불일치 0건 · 드라이런 통과. 잔여 `BT-2`(GUI 경고) 미착수.
-
-### 후보 `BH` — **장전 1단계 KIS 일시 장애 재시도** (KIS 장애일 한정 최악 +154건/일 · 사용자 승인 · LLM +0) (2026-09-30)
-
-스펙은 [`WORK-2026-09-30-bh-stage1-transient-retry.md`](WORK-2026-09-30-bh-stage1-transient-retry.md)(장애일 실물 대기).
-자동 08:30 1단계만 일시 오류(발생 지점 `transient` 표식 · 자식 종료 코드 75)일 때 61초 간격으로 마감(`STAGE_TIMES[1]−PREMARKET_TIMEOUT_MS`)까지 재시도 · 자동 1단계 kill 은 `STAGE_TIMES[1]−TRIGGER_POLL_MS` · 시도 중 알림 0 · 최종 실패 알림에 `원인:`·`시도:` · 1단계 경로 타임아웃 없던 fetch 5곳 해소 · 시도마다 데몬 재확인.
