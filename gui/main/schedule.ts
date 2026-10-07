@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
  * 자동 트리거 시각 판정 + 휴장일 달력.
  *
  * 단계 2 S9에서 `webPush.ts`를 폐기하며 꺼내 왔다. 지금 유일한 소비자는
- * 장전 브리핑 트리거(`premarket.ts`, 08:30)이지만, **`engine/calendar.mjs`를
+ * 장전 브리핑 트리거(`premarket.ts`)와 데몬 자동 START(`daemonControl.ts`)이지만, **`engine/calendar.mjs`를
  * 유일한 휴장일 판정 출처로 유지**하는 것이 이 모듈의 존재 이유다 —
  * main 프로세스가 달력을 자체 구현하는 순간 엔진과 갈라진다.
  */

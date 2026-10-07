@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import type { Roots } from './config'
 import { run } from './childProc'
 // 텔레그램 발송 훅 재사용(사본 금지 · 브리핑 자동 경로와 같은 이유). ⛔ 데몬 제어 호출로 넓히지 마라.
-import { AUTO_START_DEFER_DEADLINE_MIN, AUTO_START_TIMES, sendAutoStartNotification } from './daemonControl'
+import { armAutoStartToday, AUTO_START_DEFER_DEADLINE_MIN, sendAutoStartNotification } from './daemonControl'
 import { BASE_URL_BY_MODE } from './envFile'
 import {
   AUTO_TRIGGER_ENABLED,
@@ -26,8 +26,9 @@ import { loadCalendar, type ProbeCalendarApi } from './schedule'
  * 달력을 import 한 GUI 판정과 GUI 가 띄우는 모든 자식(브리핑·데몬·장후 패스)이 함께 따라온다.
  *
  * **같은 문 원칙(§2.4):** 여기서 데몬을 켜지 않는다. 브리핑은 기존 실행 함수(AH 게이트가 실행
- * 직전에 재판정)로 부르고, 데몬은 기존 자동 START 슬롯이 판정한다. 바뀌는 것은 *"오늘이
- * 거래일인가"* 라는 문의 입력 하나다.
+ * 직전에 재판정)로 부르고, 데몬은 **자동 START 를 1회 무장**만 한다(BG-3 규칙 38 · `armAutoStartToday`
+ * → 자동 START 지연 경로가 게이트·브리핑 지연·상한·기동 확인을 그대로 판정한다). 자동 START 슬롯은
+ * 개장 전이라 확인 창보다 항상 앞이고, 슬롯에 맡기면 그날 데몬이 뜨지 않는다.
  *
  * ⛔ 시세를 직접 조회하지 않는다(limiter 가 프로세스 단위라 데몬과 공유 불가) — CLI 가 한다.
  * ⛔ 시각 리터럴을 만들지 않는다 — 창·기동 판정은 전부 기존 상수에서 파생한다.
@@ -48,11 +49,6 @@ let lastProbeDate: string | null = null
 /** CLI 가 도는 중인가(약 2분 · 다음 폴링이 겹치지 않게). */
 let probing = false
 
-const minutesOf = (hhmm: string): number => {
-  const [h, m] = hhmm.split(':').map(Number)
-  return h * 60 + m
-}
-
 const hhmmOf = (cal: ProbeCalendarApi, d: Date): string => {
   const { hh, mm } = cal.kstParts(d)
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
@@ -64,8 +60,8 @@ const hhmmOf = (cal: ProbeCalendarApi, d: Date): string => {
  * ⛔ 휴장 술어를 `!isTradingDay` 로 바꾸지 마라 — 주말에 발화하고, 오버라이드를 심은 뒤에는
  *    거래일이 되어 술어가 뒤집힌다(재수화가 창을 닫아 버린다). `isListedHoliday` 는 오버라이드를
  *    보지 않는다.
- * ⛔ 창의 끝을 늦추지 마라 — 판정은 시작 + 2분 뒤에 나오므로 늦게 시작하면 자동 START 슬롯과
- *    비결정적으로 경합한다(§2.3).
+ * ⛔ 창의 끝을 늦추지 마라 — 판정은 시작 + 2분 뒤에 나오므로 늦게 시작하면 브리핑이 2단계 슬롯·
+ *    지연 상한과 비결정적으로 경합한다(§2.3).
  */
 export function probeDue(cal: ProbeCalendarApi, now: Date, firedDate: string | null): boolean {
   return (
@@ -81,19 +77,19 @@ export type WakeDecision = 'WAKE' | 'TOO_LATE' | 'AUTO_OFF'
 /**
  * OPEN 판정 뒤 브리핑을 깨울 것인가. `minutesOfDay` 는 **판정(마커 수신) 시각**이다.
  *
- * ⓐ 자동 START 슬롯 이후면 늦었다(슬롯은 소급 발화하지 않는다).
  * ⓑ 브리핑 타임아웃 상한을 더해 지연 상한을 넘으면 늦었다 — 브리핑이 지연 사유로 남은 채
  *    상한에 닿으면 그날 데몬이 뜨지 않는다. 이 식이 참이면 브리핑은 반드시 상한 전에 끝난다.
+ *
+ * ⛔ 옛 ⓐ(*"자동 START 슬롯 이후면 늦었다"*)를 되살리지 마라 (BG-3 규칙 38) — 자동 START 슬롯은 확인 창보다
+ *    항상 앞이라 **늘 TOO_LATE** 가 된다. 무장은 OPEN 이면 갈래와 무관하게 한다(`tickMarketOpenProbe`).
  */
 export function wakeDecision(i: {
   minutesOfDay: number
-  autoStartMin: number
   deferDeadlineMin: number
   premarketMaxMin: number
   autoTriggerEnabled: boolean
 }): WakeDecision {
   if (!i.autoTriggerEnabled) return 'AUTO_OFF'
-  if (i.minutesOfDay >= i.autoStartMin) return 'TOO_LATE'
   if (i.minutesOfDay + i.premarketMaxMin > i.deferDeadlineMin) return 'TOO_LATE'
   return 'WAKE'
 }
@@ -162,6 +158,8 @@ export interface ProbeDeps {
   run: typeof run
   notify: (roots: Roots, text: string) => Promise<void>
   runPremarket: typeof runPremarket
+  /** 오늘 자동 START 1회 무장(BG-3 규칙 38) — 소유자는 `daemonControl.ts::armAutoStartToday`. */
+  armAutoStart: (cal: ProbeCalendarApi, now: Date) => boolean
   clock: () => Date
 }
 
@@ -169,6 +167,7 @@ const PROD_DEPS: ProbeDeps = {
   run,
   notify: sendAutoStartNotification,
   runPremarket,
+  armAutoStart: armAutoStartToday,
   clock: () => new Date(),
 }
 
@@ -192,10 +191,10 @@ function alertText(cal: ProbeCalendarApi, today: string, m: ProbeMarker, d: Wake
   const ticker = typeof m.ticker === 'string' ? m.ticker : '?'
   const action =
     d === 'WAKE'
-      ? '장전 브리핑(1·2단계)을 지금 실행합니다. 데몬 자동 START 는 기존 규칙대로 판정되고 결과는 이어지는 알림으로 옵니다.'
+      ? '장전 브리핑(1·2단계)을 지금 실행하고 데몬 자동 START 를 오늘 1회 예약합니다(브리핑이 끝나면 기동 판정 · 결과는 이어지는 알림으로 옵니다 · 데몬이 이미 가동 중이면 알림 없음).'
       : d === 'TOO_LATE'
-        ? '브리핑 자동 실행 시각이 지나 브리핑은 실행하지 않습니다. 데몬 자동 START 는 기존 규칙대로 판정됩니다 — 데몬이 떠 있지 않으면 보유 종목 손절 감시가 없으니 GUI 에서 데몬 상태를 확인하세요.'
-        : '브리핑 자동 실행이 꺼져 있어 실행하지 않습니다. 데몬 자동 START 는 기존 규칙대로 판정됩니다.'
+        ? '브리핑 자동 실행 시각이 지나 브리핑은 하지 않습니다. 데몬 자동 START 는 오늘 1회 예약합니다 — 보유 종목 손절 감시용 · 결과는 이어지는 알림으로 옵니다(데몬이 이미 가동 중이면 알림 없음).'
+        : '브리핑 자동 실행이 꺼져 있어 브리핑은 하지 않습니다. 데몬 자동 START 는 오늘 1회 예약합니다 — 보유 종목 손절 감시용 · 결과는 이어지는 알림으로 옵니다(데몬이 이미 가동 중이면 알림 없음).'
   return (
     `[자동매매] 🚨 달력 오판 — 오늘(${today})은 달력상 휴장일인데 장이 열렸습니다\n` +
     `근거: ${ticker} 누적거래량 ${numText(m.volume1)} → ${numText(m.volume2)} (${minutes}분 사이 증가 · ${at} 판정)\n` +
@@ -210,8 +209,9 @@ function alertText(cal: ProbeCalendarApi, today: string, m: ProbeMarker, d: Wake
  * 1회 판정 + 실행. 폴링 타이머가 부른다. 순서(⛔ 바꾸지 마라 · 스펙 R3):
  *   0) 재수화  1) 실행 중이면 busy  2) 창 밖이면 skipped  3) 날짜 래치를 **먼저**
  *   4) 오늘 기록이 있으면 already-done  5) CLI spawn  6) OPEN 이 아니면 알림 0건
- *   7) OPEN: env 대입 → 기동 판정 → (WAKE) 브리핑 호출 — **사이에 await 없음**(2단계 슬롯이
- *      끼어들 틈을 없앤다 · 브리핑의 실행 중 플래그가 첫 await 전에 선다)
+ *   7) OPEN: env 대입 → 기동 판정 → (WAKE) 브리핑 호출 → 자동 START 무장(세 갈래 모두) — **사이에 await 없음**
+ *      (2단계 슬롯이 끼어들 틈을 없앤다 · 브리핑의 실행 중 플래그가 첫 await 전에 서서 무장된
+ *      자동 START 는 브리핑이 끝날 때까지 지연된다)
  *   8) 경보 1건  9) 브리핑 결과가 차단·중복·무마커 실패면 후속 1건
  */
 export async function tickMarketOpenProbe(
@@ -265,13 +265,17 @@ export async function tickMarketOpenProbe(
   const t = cal.kstParts(deps.clock())
   const d = wakeDecision({
     minutesOfDay: t.hh * 60 + t.mm,
-    autoStartMin: minutesOf(AUTO_START_TIMES[0]),
     deferDeadlineMin: AUTO_START_DEFER_DEADLINE_MIN,
     premarketMaxMin: PREMARKET_MAX_MINUTES,
     autoTriggerEnabled: AUTO_TRIGGER_ENABLED,
   })
   const brief: Promise<PremarketResponse | null> | null =
     d === 'WAKE' ? deps.runPremarket(roots, cal, null).catch(() => null) : null
+  // BG-3 규칙 38 — OPEN 이면 갈래(WAKE·TOO_LATE·AUTO_OFF)와 무관하게 오늘 자동 START 를 1회 무장한다.
+  //   브리핑은 WAKE 만 돌리지만 보유 감시는 브리핑과 별개다 — 무장이 없으면 그날 데몬이 뜨지 않는다(손절 감시 0).
+  //   브리핑이 없는 갈래는 지연 사유가 없어 다음 폴링에 바로 기동된다. ⛔ `AUTO_TRIGGER_ENABLED` 에 묶지 마라
+  //   (`daemonControl.ts` 자동 START 시각 조항). 브리핑 호출 **뒤**라 WAKE 의 첫 지연 판정이 실행 중 플래그를 본다.
+  deps.armAutoStart(cal, now)
   console.log(`[gui] 🚨 달력 오판 확인 ${today} → OPEN — 오늘을 개장일로 취급 · ${d}`)
 
   // 알림 실패가 판정·기동을 바꾸지 않는다(best-effort).

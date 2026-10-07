@@ -129,7 +129,7 @@ export function parseStoredConfig(raw: string): StoredConfig | null {
  *
  * `ok: false` 는 **파일은 있는데 읽기·파싱에 실패했다**(EBUSY·백신 잠금·JSON 손상 등)는 뜻이다.
  * 그 위에 병합 쓰기를 하면 `repoRoot`·`dataRoot` 가 지워지고, 다음 기동의 `resolveDataRoot`가
- * 빈 기본 폴더로 조용히 폴백해 09:05 자동 START 데몬이 손절 감시 없이 뜬다. 파일이 아예
+ * 빈 기본 폴더로 조용히 폴백해 08:55 자동 START 데몬이 손절 감시 없이 뜬다. 파일이 아예
  * 없는 것(ENOENT)은 잃을 값이 없으므로 `ok: true` 로 취급한다.
  */
 function readConfigResult(): { config: StoredConfig; ok: boolean } {

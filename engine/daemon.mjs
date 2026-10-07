@@ -2,7 +2,7 @@
 /**
  * 트레이딩 엔진 데몬 — 장중 감시·집행 (docs/ARCHITECTURE.md §1, §2, §6, §9)
  *
- * 08:50 기동 → 15:40 종료. 이 사이 LLM 0토큰.
+ * GUI 자동 START(`gui/main/daemonControl.ts::AUTO_START_TIMES`) 기동 → 15:40 종료. 이 사이 LLM 0토큰.
  * 매 tick(기본 5초)마다:
  *   1) pending 주문 체결 확인 (30s 주기)
  *   2) 보유 종목 리스크 판정 (10s 주기) — 손절·트레일링·익절
@@ -105,7 +105,7 @@ const POLL_WATCH_SEC = Number(process.env.POLL_WATCH_SEC ?? 60)
  * ★ **자르는 대상이 진입 탐색인 이유.** 보유 감시·체결 조회·일일손실 청산은 반쪽에서 자르면
  *   손절을 잃거나 상태가 깨진다. 진입은 60초 주기라 원래 즉시성이 낮고, 잘려도 다음 바퀴가
  *   **끊긴 지점부터** 이어본다. `process.exit` 형 워치독을 쓰지 않는 이유는 스펙 §2 —
- *   데몬이 죽으면 손절 감시가 0 이 되고 재기동 경로가 없다(GUI 자동 START 는 08:50 1회뿐).
+ *   데몬이 죽으면 손절 감시가 0 이 되고 재기동 경로가 없다(GUI 자동 START 는 `AUTO_START_TIMES` 슬롯 1회뿐).
  *
  * ★ **기본 120초의 근거.** 예산 검사가 후보 처리 **전**이라 통과 직후 최대 (보유 패스 31초 +
  *   quote 6.25초) ≈ 37초가 더 간다. 120 + 37 ≈ 157초 < 180초(GUI 알림 임계).
@@ -159,7 +159,7 @@ const PID_FILE = statePath('daemon.pid')
 // 드라이런이 실보유 포지션의 손절선·pending을 덮어쓰지 않게 파일을 가른다(state.positionsPath).
 const POSITIONS_FILE = positionsPath(DRY_RUN)
 const REGIME_FILE = statePath('regime.json')
-// 드라이런과 실거래가 앵커를 공유하면, 장중 드라이런 기동이 08:50에 확정한 실거래 기준을
+// 드라이런과 실거래가 앵커를 공유하면, 장중 드라이런 기동이 아침 자동 START(`AUTO_START_TIMES`)에 확정한 실거래 기준을
 // 덮어써 이후 재시작 때 잘못된 분모를 쓰게 된다. trades.jsonl처럼 여기도 분리한다.
 const DAILY_RISK_FILE = statePath(DRY_RUN ? 'daily-risk.dryrun.json' : 'daily-risk.json')
 const TRADES_FILE = statePath('trades.jsonl')
@@ -893,7 +893,7 @@ async function tick() {
       if (strategies?.[c.strategyKey]?.allow_new_entry === false) continue
 
       // ⭐ **장중 트리거 해석** (스펙 ⑤ §8.3 · `order:`). LW 만 목표가가 **당일 시가**에
-      //   의존해 계획 단계(08:30)에 실제 값이 없다 — 나머지 7전략은 no-op 이다.
+      //   의존해 장전 계획 단계(`STAGE_TIMES`)에 실제 값이 없다 — 나머지 7전략은 no-op 이다.
       //   `q` 는 바로 위에서 받은 응답이라 **KIS 호출은 늘지 않는다.**
       //   ⚠️ **계획 객체도 계획 파일도 고치지 않는다** — 얕은 사본 하나만 만들어 넘긴다.
       const trig = resolveIntradayTrigger(c, q, c.strategyKey)
@@ -1741,7 +1741,7 @@ export async function establishBaseEquity(positionsData, plan, ledger) {
     } catch (e) {
       log(`기준 자산 확정 실패 — 주문가능현금 조회 오류: ${e.message}`)
       // 추측으로 메우지 않는다. 판정 비활성 + 신규 진입 동결 + 지연 확정(BM). 동기 재시도를
-      // 하지 않는 이유: 09:05 첫 tick 의 손절 감시를 수십 초 늦춘다. 기동 조회도 1회로 친다.
+      // 하지 않는 이유: 기동 직후 첫 tick 의 손절 감시를 수십 초 늦춘다. 기동 조회도 1회로 친다.
       lateBase = { attempts: 1, lastAttemptMs: Date.now(), error: e.message }
       return 0
     }
@@ -2154,7 +2154,7 @@ async function main() {
   // 국면별 손실 한도를 반영한다(§6.1-5). 환경변수는 운영자의 하드 상한, 국면값은 그 안에서
   // 조이는 용도라 **더 엄격한 쪽**을 쓴다 — 어느 방향으로도 한도가 느슨해지지 않는다.
   // 기동 시 1회 확정: 분모(baseEquityKRW)가 당일 고정이듯 한도도 장중에 흔들리면 안 된다.
-  // 어제 국면을 오늘 청산 트리거로 쓰지 않는다. 08:30 워크플로우 A가 돌지 않은 날
+  // 어제 국면을 오늘 청산 트리거로 쓰지 않는다. 장전 워크플로우 A가 돌지 않은 날
   // (운영자 부재·LLM 예산 소진) regime.json에는 전일 값이 그대로 남는데, 어제 DOWNTREND의
   // -2%가 오늘 한도가 되면 1억 계좌가 200만 원 손실에서 전량 청산된다.
   // establishBaseEquity가 daily-risk에 거는 날짜 게이트와 같은 방침이다 — 그쪽은 stale해도
@@ -2213,7 +2213,7 @@ async function main() {
 
   // 손절 감시 점검은 **기동 시**가 핵심이다. 오염은 장후 rollover에서 생기는데
   // 감시 루프는 REGULAR/POST_AUCTION에만 돌아, 거기에만 두면 다음 날 장이 열려야 알게 된다.
-  // 08:50 기동에서 알리면 장 시작 전에 손절선을 고칠 시간이 있다.
+  // 아침 자동 START(`AUTO_START_TIMES` · 개장 전) 기동에서 알리면 장 시작 전에 손절선을 고칠 시간이 있다.
   // qty<=0은 감시 루프와 같은 기준으로 건너뛴다 — 잔여 0주에 오경보를 내지 않는다.
   for (const p of startupPositions.positions ?? []) {
     if (p.qty > 0) warnIfStopLossUnarmed(p)

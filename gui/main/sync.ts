@@ -17,7 +17,7 @@ import { BASE_URL_BY_MODE } from './envFile'
  *   2. 사용자가 충돌 배지의 두 버튼 중 하나를 누르면 `--sync --adopt remote|local` 을 spawn 한다.
  *
  * ⛔ **여기서 Supabase 에 쓰거나 `state/` 를 직접 쓰지 않는다**(R0-1 · gui/main 은 spawn 만).
- * ⛔ **START(수동·자동) 경로에 이 모듈을 엮지 마라**(R4-4 · 09:05 자동 START 순서(`AG`)를 흔든다).
+ * ⛔ **START(수동·자동) 경로에 이 모듈을 엮지 마라**(R4-4 · 08:55 자동 START 순서(`AG`·`BG-3`)를 흔든다).
  * ⛔ **`--force` 를 붙이지 마라** — 채택 방향은 사람이 고른다(R2-9). 인자는 `buildAdoptArgs` 가
  *    유일하게 조립하고, 렌더러가 무엇을 보내든 `'remote'|'local'` 외에는 spawn 하지 않는다.
  */

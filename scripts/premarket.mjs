@@ -5,7 +5,7 @@
  *    docs/WORK-2026-08-12-premarket-two-stage-trigger.md §2.1~§2.3 — 2단계 분리 T1)
  *
  * 워크플로우 A를 순차 실행한다. **두 스테이지로 나뉜다:**
- *   1단계(08:30)  [sync-state --sync] → market-indicators → decide-regime → screen-candidates(+재무 캐시 워밍)
+ *   1단계(08:00)  [sync-state --sync] → market-indicators → decide-regime → screen-candidates(+재무 캐시 워밍)
  *                 → state/regime.json · state/premarket-stage1-<날짜>.json · 알림 1건
  *   2단계(09:03)  build-plan → apply-plan → state/plan-<날짜>.json · 알림 1건
  *
@@ -22,7 +22,7 @@
  * 실패는 전부 "그날 신규 진입 0"으로 수렴한다(§4). 어느 단계든 exit≠0이면 그 자리에서 멈추고
  * 실패 단계를 텔레그램으로 알린 뒤 exit 1. **재시도는 한 경우뿐이다(`BH`)** — 1단계(`--stage 1`)가
  * KIS 일시 장애(자식 exit 75)로 끝났고 GUI 가 마감(`PREMARKET_STAGE1_RETRY_UNTIL_MS`)을 넘겨 준
- * 자동 08:30 실행일 때, 61초 간격으로 마감까지 1단계만 다시 돈다(`retryStage1`). 마감은 GUI 가
+ * 자동 1단계 실행일 때, 61초 간격으로 마감까지 1단계만 다시 돈다(`retryStage1`). 마감은 GUI 가
  * `STAGE_TIMES` 에서 파생하므로 계획이 예측 불가능한 시각에 생기지 않는다(§3.2 의 우려). 그 밖
  * (영구 오류·2단계·수동 전체 실행·CLI)은 재시도 0 — 사용자가 버튼으로 다시 돌린다.
  *
@@ -557,7 +557,7 @@ async function main(stage) {
   // 어느 스테이지의 어느 단계에서 멈췄는지가 사용자의 복구 행동을 가른다.
   // ⚠️ 기존 `stage` 필드(문자열)는 GUI 파서가 이미 읽는다 — 숫자로 덮으면 실패 단계명이
   //    화면에서 사라진다(§2.1-6 "GUI 파서 회귀 금지"). 그래서 번호는 새 키로 싣는다.
-  // `retryUntilMs` — 자동 08:30 1단계에만 GUI 가 넘기는 재시도 마감(BH R4-1 · 아니면 null = 재시도 0).
+  // `retryUntilMs` — 자동 1단계에만 GUI 가 넘기는 재시도 마감(BH R4-1 · 아니면 null = 재시도 0).
   const ctx = { stageNo: stage, regime: null, retryUntilMs: stage1RetryDeadline(stage) }
   try {
     // 0) 어떤 파일도 건드리기 전에 데몬·오늘 계획부터 확인한다. **스테이지와 무관하게 여기가 첫머리다.**

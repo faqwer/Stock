@@ -159,8 +159,11 @@ const seedStrategiesFile = (root, strategies = SEED_STRATEGIES) => {
 }
 
 let passed = 0
+/** 통과한 게이트 이름 — 선행 전제를 "같은 실행에서 초록" 으로 재는 게이트(G-BG17)가 읽는다. */
+const passedNames = new Set()
 const pass = (name) => {
   passed += 1
+  passedNames.add(name)
   console.log(`  ✅ ${name}`)
 }
 const fail = (name, e) => {
@@ -1523,8 +1526,8 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   // 2) 게이트 통과 필수 — checkStartBlocked 가 실패하면 spawn 하지 않고 알림만 낸다.
   //    우회로가 생기면 여기서 blocked 가 아니라 started 가 나온다(스펙 §⑦).
   await check('★ 게이트 차단 시 spawn 하지 않고 텔레그램 경로가 호출된다 (알림 mock)', async () => {
-    // 시간대: 거래일 09:05 KST — 트리거 발화 시각(후보 AG §2.7.2 로 08:50 에서 이동했다).
-    const now = new Date('2026-08-07T09:05:00+09:00')
+    // 시간대: 거래일 08:55 KST — 트리거 발화 시각(BG-3 이 09:05 에서 당겼다).
+    const now = new Date('2026-08-07T08:55:00+09:00')
     // 임시 데이터 루트 — .env 없이 두면 checkStartBlocked 가 ".env 없음" 으로 차단한다.
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-blocked-'))
     const roots = { repo: process.cwd(), data: dataRoot }
@@ -1576,8 +1579,8 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   //    같은 슬롯을 두 번 tick 해도 두 번째가 skipped 인지 검증한다 — 이것이 fired 초기화
   //    후에도 같은 슬롯이 두 번 spawn 되지 않는 최소 보장이다(모듈 재로드는 시나리오가
   //    아니라 원인일 뿐이라, 같은 슬롯 중복 발화 방지는 dueTrigger 계약 자체로 잠긴다).
-  await check('★ 같은 슬롯 (09:05) 두 번 tick — 두 번째는 skipped (idem)', async () => {
-    const now = new Date('2026-08-07T09:05:00+09:00')
+  await check('★ 같은 슬롯 (08:55) 두 번 tick — 두 번째는 skipped (idem)', async () => {
+    const now = new Date('2026-08-07T08:55:00+09:00')
     // .env 는 없지만 게이트 차단 여부는 상관없다 — 두 번째 호출이 dueTrigger 단계에서
     // 걸러지는 것을 검증한다(첫 호출의 결과와 무관).
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-idem-'))
@@ -1610,18 +1613,18 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     }
   })
 
-  // 5) GUI 재시작 시나리오 — 09:05 직전(예: 09:04:59)에 재시작하면 fired 가 초기화돼도
-  //    바로 다음 폴링에서 dueTrigger 가 정확히 09:05 슬롯 1회만 잡는다. **09:05 지난 뒤**
+  // 5) GUI 재시작 시나리오 — 08:55 직전(예: 08:54:59)에 재시작하면 fired 가 초기화돼도
+  //    바로 다음 폴링에서 dueTrigger 가 정확히 08:55 슬롯 1회만 잡는다. **08:55 지난 뒤**
   //    재시작하면 소급 실행이 없어 다시 뛰지 않는다(불변식 6).
-  await check('★ GUI 재시작 후 09:05 지나면 소급 실행 없음 (불변식 6 · fired 초기화 무해)', async () => {
-    const now = new Date('2026-08-07T09:06:00+09:00') // 09:05 가 이미 지났다
+  await check('★ GUI 재시작 후 08:55 지나면 소급 실행 없음 (불변식 6 · fired 초기화 무해)', async () => {
+    const now = new Date('2026-08-07T08:56:00+09:00') // 08:55 가 이미 지났다
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-recover-'))
     const roots = { repo: process.cwd(), data: dataRoot }
     let calls = []
     daemonControl._setTelegramNotifierForTest(async (msg) => { calls.push(msg) })
     // "재시작" = fired 가 null 로 초기화된 상태(모듈 로드 직후와 동일). 소급 없음 규칙은
-    // dueTrigger 의 "분 단위 정확 일치" 계약이 잠근다 — 09:05 가 지난 뒤에는 fired 가 null
-    // 이어도 09:05 슬롯이 다시 뛰지 않는다.
+    // dueTrigger 의 "분 단위 정확 일치" 계약이 잠근다 — 08:55 가 지난 뒤에는 fired 가 null
+    // 이어도 08:55 슬롯이 다시 뛰지 않는다.
     daemonControl._resetAutoStartFiredForTest()
     try {
       const origDate = Date
@@ -1634,7 +1637,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       try {
         const result = await daemonControl.tickAutoStart(roots, cal)
         assert.equal(result, 'skipped',
-          `09:06 재시작 후 tick 이 skipped 가 아니다 — 소급 실행 금지 규칙이 깨졌다: ${result}`)
+          `08:56 재시작 후 tick 이 skipped 가 아니다 — 소급 실행 금지 규칙이 깨졌다: ${result}`)
         assert.equal(calls.length, 0,
           `소급 실행이 없으면 알림도 안 가야 한다 (실제: ${calls.length}건)`)
       } finally {
@@ -1726,13 +1729,13 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-stale-lock-'))
     mkdirSync(join(dataRoot, 'state'), { recursive: true })
     writeGateEnv(dataRoot)
-    // 고정 시각(09:05) 기준 16분 전 — 상한 15분을 넘겨 stale 이다.
-    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:49:00+09:00')))
+    // 고정 시각(08:55) 기준 16분 전 — 상한 15분을 넘겨 stale 이다.
+    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:39:00+09:00')))
     const calls = []
     daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
     daemonControl._resetAutoStartFiredForTest()
     try {
-      const r = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () =>
+      const r = await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () =>
         daemonControl.tickAutoStart({ repo: process.cwd(), data: dataRoot }, cal)))
       assert.notEqual(r, 'deferred', 'stale 락이 START 를 지연시켰다 — 크래시가 남긴 파일이 감시를 막는다')
     } finally {
@@ -1745,19 +1748,19 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-defer-'))
     mkdirSync(join(dataRoot, 'state'), { recursive: true })
     writeGateEnv(dataRoot)
-    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
+    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:54:30+09:00')))
     const roots = { repo: process.cwd(), data: dataRoot }
     const calls = []
     daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
     daemonControl._resetAutoStartFiredForTest()
     try {
-      const first = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      const first = await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(first, 'deferred', `편성 중에는 지연이어야 한다 (실제: ${first}) — blocked 면 그날 감시가 0 이 된다`)
       assert.equal(calls.length, 0, `지연은 조용하다 — 알림 ${calls.length}건`)
 
       // 08:50 슬롯을 소비하지 않았으므로 다음 폴링이 다시 시도한다 (dueTrigger 는 08:51 에
       // 발화하지 않는다 — 지연 상태가 그 자리를 대신한다).
-      const again = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      const again = await withNoSpawn(() => atFixedTime('2026-08-07T08:56:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(again, 'deferred', `락이 남아 있으면 계속 지연이어야 한다 (실제: ${again})`)
       assert.equal(calls.length, 0, `반복 지연에도 알림은 없다 — ${calls.length}건`)
 
@@ -1766,7 +1769,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       // 대신 재배치 락으로 갈아 끼워 "지연이 풀리고 게이트가 다시 평가된다" 를 확인한다.
       unlinkSync(join(dataRoot, 'state', 'build-plan.pid'))
       writeFileSync(join(dataRoot, 'state', 'rollover.pid'), String(process.pid))
-      const resumed = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:20+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      const resumed = await withNoSpawn(() => atFixedTime('2026-08-07T08:56:20+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(resumed, 'blocked', `락 해제 후 재평가되지 않았다 (실제: ${resumed})`)
       assert.equal(calls.length, 1, `다른 사유는 즉시 알린다 — 알림 ${calls.length}건`)
       assert.match(calls[0], /재배치 실행 중/, `사유가 실려야 한다: ${calls[0]}`)
@@ -1780,13 +1783,13 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-deadline-'))
     mkdirSync(join(dataRoot, 'state'), { recursive: true })
     writeGateEnv(dataRoot)
-    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
+    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:54:30+09:00')))
     const roots = { repo: process.cwd(), data: dataRoot }
     const calls = []
     daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
     daemonControl._resetAutoStartFiredForTest()
     try {
-      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'deferred')
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'deferred')
       // 편성이 계속 돌고 있다 — 엔진은 락을 touch 한다(G-M33 주석). 그래야 상한 도달 시점에도
       // 여전히 '지연 사유' 다: touch 를 빼면 15분 상한에 락이 먼저 stale 이 돼 다른 축을 재게 된다.
       writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T09:19:00+09:00')))
@@ -1808,19 +1811,19 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     const dataRoot2 = mkdtempSync(join(tmpdir(), 'auto-start-manual-'))
     mkdirSync(join(dataRoot2, 'state'), { recursive: true })
     writeGateEnv(dataRoot2)
-    writeBuildPlanLock(dataRoot2, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
+    writeBuildPlanLock(dataRoot2, new Date(Date.parse('2026-08-07T08:54:30+09:00')))
     const roots2 = { repo: process.cwd(), data: dataRoot2 }
     const calls2 = []
     daemonControl._setTelegramNotifierForTest(async (m) => calls2.push(m))
     daemonControl._resetAutoStartFiredForTest()
     try {
-      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots2, cal))), 'deferred')
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots2, cal))), 'deferred')
       // 사용자가 손으로 켰다 — daemon.pid 가 살아 있다.
       writeFileSync(join(dataRoot2, 'state', 'daemon.pid'), String(process.pid))
-      const r = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:00+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
+      const r = await withNoSpawn(() => atFixedTime('2026-08-07T08:56:00+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
       assert.equal(r, 'busy', `수동 START 를 인지하지 못했다 (실제: ${r})`)
       assert.equal(calls2.length, 0, `조용히 해제해야 한다 — 알림 ${calls2.length}건`)
-      const after = await withNoSpawn(() => atFixedTime('2026-08-07T09:06:20+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
+      const after = await withNoSpawn(() => atFixedTime('2026-08-07T08:56:20+09:00', () => daemonControl.tickAutoStart(roots2, cal)))
       assert.equal(after, 'skipped', `해제 후 슬롯이 다시 뛰었다 (실제: ${after})`)
     } finally {
       daemonControl._setTelegramNotifierForTest(null)
@@ -1850,14 +1853,14 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     // `startDaemon` 의 `premarketBusy` 검사가 spawn 직전에 막는다(그때 반환은 'failed' 다).
     daemonControl.setPremarketProbe(() => true)
     try {
-      const first = await atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      const first = await atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       assert.equal(first, 'deferred',
         `브리핑 중에는 지연이어야 한다 (실제: ${first}) — 'failed' 면 슬롯이 소비돼 그날 데몬이 안 뜬다`)
       assert.equal(calls.length, 0, `지연은 조용하다 — 알림 ${calls.length}건`)
       assert.equal(existsSync(join(dataRoot, 'logs')), false, 'startDaemon 이 호출됐다 — 로그 디렉터리가 생겼다')
 
       // 슬롯 미소비 — dueTrigger 가 발화하지 않는 시각에도 재시도가 이어진다.
-      const again = await atFixedTime('2026-08-07T09:06:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      const again = await atFixedTime('2026-08-07T08:56:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       assert.equal(again, 'deferred', `재시도가 끊겼다 (실제: ${again}) — 슬롯을 소비했다는 뜻이다`)
 
       // 상한 경계: 09:19 지연 · 09:20 확정. 두 상수가 함께 움직이지 않으면 여기서 갈린다.
@@ -1918,13 +1921,13 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   await check('G-AP1 ⓐ 9/23 재현 — 편성 지연 중 09:06:56 은 DEFERRED (놓침 아님) · 상한은 상수에서', async () => {
     assert.equal(typeof daemonControl.buildAutoStart, 'function', 'buildAutoStart 가 export 되지 않았다')
     await apRun('deferred', async (roots) => {
-      writeBuildPlanLock(roots.data, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
-      const r = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      writeBuildPlanLock(roots.data, new Date(Date.parse('2026-08-07T08:54:30+09:00')))
+      const r = await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(r, 'deferred', `전제: 지연이어야 한다 (실제: ${r})`)
-      const s = apPhase('2026-08-07T09:06:56+09:00')
+      const s = apPhase('2026-08-07T08:56:56+09:00')
       assert.equal(s.phase, 'DEFERRED', `지연 중을 ${s.phase} 로 읽었다 — 화면이 헛된 수동 START 를 지시한다`)
       assert.equal(s.deferDeadline, '09:20', `deferDeadline=${s.deferDeadline}`)
-      assert.equal(s.triggerTime, '09:05', `triggerTime=${s.triggerTime}`)
+      assert.equal(s.triggerTime, '08:55', `triggerTime=${s.triggerTime}`)
       assert.equal(s.notStartedReason, null, 'DEFERRED 에 사유가 실렸다')
       for (const k of ['staleToday', 'firedToday', 'triggerTimePassed'])
         assert.equal(k in s, false, `삭제된 필드 ${k} 가 남아 있다 — 같은 뜻의 필드가 두 벌이다`)
@@ -1933,10 +1936,10 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
   await check('G-AP1 ⓑ 진짜 놓침 경계 — 트리거 분 안은 NONE · 분이 끝나야 MISSED (엄격 >)', async () => {
     await apRun('missed', async () => {
-      assert.equal(apPhase('2026-08-07T09:04:59+09:00').phase, 'NONE')
-      assert.equal(apPhase('2026-08-07T09:05:30+09:00').phase, 'NONE',
-        '트리거 분 안(폴링 대기)을 놓침으로 읽었다 — 09:05:00~첫 폴링 사이 거짓 배지')
-      const s = apPhase('2026-08-07T09:06:00+09:00')
+      assert.equal(apPhase('2026-08-07T08:54:59+09:00').phase, 'NONE')
+      assert.equal(apPhase('2026-08-07T08:55:30+09:00').phase, 'NONE',
+        '트리거 분 안(폴링 대기)을 놓침으로 읽었다 — 08:55:00~첫 폴링 사이 거짓 배지')
+      const s = apPhase('2026-08-07T08:56:00+09:00')
       assert.equal(s.phase, 'MISSED', `발화·지연·기동 없이 분이 지났는데 ${s.phase}`)
       assert.equal(s.notStartedReason, null)
     })
@@ -1946,10 +1949,10 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     await apRun('stale-key', async (roots) => {
       // 어제(08-06) 이미 떠 있던 데몬 → busy 로 어제 키가 남는다(GUI 상주 시나리오).
       writeFileSync(join(roots.data, 'state', 'daemon.pid'), String(process.pid))
-      const r = await withNoSpawn(() => atFixedTime('2026-08-06T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      const r = await withNoSpawn(() => atFixedTime('2026-08-06T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(r, 'busy', `전제: busy 여야 한다 (실제: ${r})`)
-      assert.equal(apPhase('2026-08-06T09:06:00+09:00').phase, 'STARTED', '오늘 busy 발화는 STARTED 다 (ⓕ)')
-      const s = apPhase('2026-08-07T09:06:00+09:00')
+      assert.equal(apPhase('2026-08-06T08:56:00+09:00').phase, 'STARTED', '오늘 busy 발화는 STARTED 다 (ⓕ)')
+      const s = apPhase('2026-08-07T08:56:00+09:00')
       assert.equal(s.phase, 'MISSED', `어제 키가 오늘의 놓침을 가렸다 (실제: ${s.phase}) — 거짓 음성`)
       assert.equal(apPhase('2026-08-08T10:00:00+09:00').phase, 'NONE', '토요일은 NONE 이다 (ⓕ)')
     })
@@ -1957,8 +1960,8 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
   await check('G-AP1 ⓓ 지연 상한 도달은 NOT_STARTED — 사유는 지연 사유 라벨', async () => {
     await apRun('deadline', async (roots) => {
-      writeBuildPlanLock(roots.data, new Date(Date.parse('2026-08-07T09:04:30+09:00')))
-      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'deferred')
+      writeBuildPlanLock(roots.data, new Date(Date.parse('2026-08-07T08:54:30+09:00')))
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'deferred')
       writeBuildPlanLock(roots.data, new Date(Date.parse('2026-08-07T09:19:00+09:00')))
       assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T09:20:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'blocked')
       const s = apPhase('2026-08-07T09:20:20+09:00')
@@ -1971,9 +1974,9 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   await check('G-AP1 ⓔ 게이트 차단은 NOT_STARTED — 사유는 짧은 라벨(상세·pid 없음)', async () => {
     await apRun('gate', async (roots) => {
       writeFileSync(join(roots.data, 'state', 'rollover.pid'), String(process.pid))
-      const r = await withNoSpawn(() => atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      const r = await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(r, 'blocked', `전제: 차단이어야 한다 (실제: ${r})`)
-      const s = apPhase('2026-08-07T09:05:30+09:00')
+      const s = apPhase('2026-08-07T08:55:30+09:00')
       assert.equal(s.phase, 'NOT_STARTED', `게이트 차단을 ${s.phase} 로 읽었다`)
       assert.equal(s.notStartedReason, '재배치 실행 중', `사유=${s.notStartedReason}`)
     })
@@ -2004,14 +2007,14 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
   await check('G-BC1 ⓐ 기동 직후 종료 → failed · 실패 알림 1건(성공 0) · 배지 NOT_STARTED', async () => {
     await bcRun('exit', 'process.exit(3)\n', async (roots, calls) => {
-      const r = await atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      const r = await atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       assert.equal(r, 'failed', `기동 직후 끝난 데몬을 ${r} 로 읽었다`)
       assert.equal(calls.length, 1, `알림 ${calls.length}건`)
       assert.match(calls[0], /기동 직후 종료/)
       assert.match(calls[0], /종료 코드: 3/)
       assert.doesNotMatch(calls[0], /성공/, '실패 알림에 "성공" 이 섞였다')
       assert.doesNotMatch(calls[0], /daemon\.mjs|bc1-repo|[A-Za-z]:\\/, '알림에 경로가 실렸다')
-      const s = apPhase('2026-08-07T09:06:00+09:00')
+      const s = apPhase('2026-08-07T08:56:00+09:00')
       assert.equal(s.phase, 'NOT_STARTED', `배지가 ${s.phase} 로 남았다 — 거짓 STARTED`)
       assert.equal(s.notStartedReason, '기동 직후 종료')
     })
@@ -2019,18 +2022,18 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
   await check('G-BC1 ⓑ 확인 창을 살아서 넘김 → started · 성공 알림 1건 · 배지 STARTED', async () => {
     await bcRun('alive', 'setTimeout(() => {}, 30000)\n', async (roots, calls) => {
-      const r = await atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      const r = await atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       assert.equal(r, 'started', `살아 있는 데몬을 ${r} 로 읽었다`)
       assert.equal(calls.length, 1, `알림 ${calls.length}건`)
       assert.match(calls[0], /자동 START 성공/)
       assert.match(calls[0], /기동 확인: 2초 생존/)
-      assert.equal(apPhase('2026-08-07T09:06:00+09:00').phase, 'STARTED')
+      assert.equal(apPhase('2026-08-07T08:56:00+09:00').phase, 'STARTED')
     })
   })
 
   await check('G-BC1 ⓒ 확인 창 안에 사용자 STOP → 알림 0건 (거짓 경고 금지)', async () => {
     await bcRun('stop', 'setTimeout(() => {}, 30000)\n', async (roots, calls) => {
-      const p = atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      const p = atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       await new Promise((res) => setTimeout(res, 300))
       const q = await daemonControl.stopDaemonForQuit(roots)
       assert.equal(q.ok, true, `전제: STOP 이 끝나야 한다 (${q.reason})`)
@@ -2041,7 +2044,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
   await check('G-BC1 ⓔ 확인 창 안 exit 0(웹 원격 STOP·신호) → 알림 0건 · 부팅 거부는 exit 1 이라 ⓐ 가 잡는다', async () => {
     await bcRun('exit0', 'process.exit(0)\n', async (roots, calls) => {
-      const r = await atFixedTime('2026-08-07T09:05:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
+      const r = await atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))
       assert.equal(r, 'started', `의도된 종료를 ${r} 로 읽었다`)
       assert.equal(calls.length, 0, `의도된 종료에 알림 ${calls.length}건: ${calls[0]}`)
     })
@@ -12590,18 +12593,18 @@ const agMinutesOf = (hhmm) => {
   return Number(m[1]) * 60 + Number(m[2])
 }
 
-check('G-AG13 아침 순서 상수 — 1단계 < 2단계 < 자동 START < 지연 상한 (분 단위 값 · §2.7.2)', () => {
+check('G-AG13 아침 순서 상수 — 1단계 < 자동 START < 개장 ≤ 2단계 < 지연 상한 (분 단위 값 · BG-3 §5)', () => {
   const stageDecl = /const STAGE_TIMES = \[([^\]]*)\] as const/.exec(agPremarketTsCode)
   assert.ok(stageDecl, 'premarket.ts 에 STAGE_TIMES 선언이 없다 — 스테이지↔시각 매핑의 원천이다')
   const stageTimes = stageDecl[1].match(/\d{2}:\d{2}/g) ?? []
-  assert.deepEqual(stageTimes, ['08:30', '09:03'],
-    `스테이지 시각이 확정값과 다르다: ${JSON.stringify(stageTimes)} (1단계 08:30 · 2단계 09:03)`)
+  assert.deepEqual(stageTimes, ['08:00', '09:03'],
+    `스테이지 시각이 확정값과 다르다: ${JSON.stringify(stageTimes)} (1단계 08:00 · 2단계 09:03 · BG-3)`)
 
   const startDecl = /const AUTO_START_TIMES: readonly string\[\] = \[([^\]]*)\]/.exec(agDaemonCtlCode)
   assert.ok(startDecl, 'daemonControl.ts 에 AUTO_START_TIMES 선언이 없다')
   const startTimes = startDecl[1].match(/\d{2}:\d{2}/g) ?? []
-  assert.deepEqual(startTimes, ['09:05'],
-    `자동 START 시각이 확정값과 다르다: ${JSON.stringify(startTimes)} (09:05 · 옛 08:50 이면 2단계가 매일 blocked)`)
+  assert.deepEqual(startTimes, ['08:55'],
+    `자동 START 시각이 확정값과 다르다: ${JSON.stringify(startTimes)} (08:55 · BG-3 — 09:00 이후면 정규장 무감시)`)
 
   const dlDecl = /const AUTO_START_DEFER_DEADLINE_MIN = (\d+) \* 60 \+ (\d+)/.exec(agDaemonCtlCode)
   assert.ok(dlDecl, 'AUTO_START_DEFER_DEADLINE_MIN 이 `h * 60 + m` 형태가 아니다 — 09:00 그대로일 가능성')
@@ -12609,10 +12612,11 @@ check('G-AG13 아침 순서 상수 — 1단계 < 2단계 < 자동 START < 지연
   assert.equal(deadlineMin, agMinutesOf('09:20'), `지연 상한이 09:20 이 아니다 (${deadlineMin}분)`)
 
   const [s1, s2, start] = [stageTimes[0], stageTimes[1], startTimes[0]].map(agMinutesOf)
-  assert.ok(s1 < s2, `1단계(${s1})가 2단계(${s2}) 뒤다 — 가격 확정이 선발보다 앞선다`)
-  assert.ok(s2 < start, `2단계(${s2}) ≥ 자동 START(${start}) — 데몬이 먼저 떠 2단계가 매 거래일 blocked 다`)
-  assert.ok(start < deadlineMin,
-    `자동 START(${start}) ≥ 지연 상한(${deadlineMin}) — 발화 즉시 상한 도달이라 지연 경로가 죽는다`)
+  assert.ok(s1 < start, `1단계(${s1}) ≥ 자동 START(${start}) — 국면 판정 전에 데몬이 떠 손실 한도를 옛 국면으로 고정한다`)
+  assert.ok(start < agMinutesOf('09:00'), `자동 START(${start}) ≥ 개장 — 정규장 첫 분이 무감시다(BG-3)`)
+  assert.ok(agMinutesOf('09:00') <= s2, `2단계(${s2}) 가 개장 전이다 — 시가가 확정되지 않았다(quoteIsLive)`)
+  assert.ok(s2 < deadlineMin,
+    `2단계(${s2}) ≥ 지연 상한(${deadlineMin}) — 아침 순서가 뒤집혔다`)
 
   // 매핑 원천은 한 벌이다 — 시각 목록이 STAGE_TIMES 에서 파생한다(둘을 따로 적으면 갈라진다).
   assert.match(agPremarketTsCode, /const AUTO_TRIGGER_TIMES: readonly string\[\] = STAGE_TIMES/,
@@ -12625,12 +12629,12 @@ check('G-AG13 아침 순서 상수 — 1단계 < 2단계 < 자동 START < 지연
     'daemonControl.ts 가 브리핑 활성 플래그를 읽는다 — START 시각이 조건부가 됐다')
 })
 
-check('G-AG17 스테이지 매핑·인자 배선 — 08:30→1 · 09:03→2 · 미지는 null · 수동 버튼은 인자 없음 (§2.5-2·4)', () => {
+check('G-AG17 스테이지 매핑·인자 배선 — 08:00→1 · 09:03→2 · 미지는 null · 수동 버튼은 인자 없음 (§2.5-2·4)', () => {
   const premarketJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'premarket.js')
   assert.ok(existsSync(premarketJs), `${premarketJs} 없음 — npm --prefix gui run build:main`)
   const { stageOfKey } = createRequire(import.meta.url)(premarketJs)
   assert.equal(typeof stageOfKey, 'function', 'stageOfKey 가 없다 — 매핑을 값으로 잴 수 없다')
-  assert.equal(stageOfKey('2026-08-07 08:30'), 1)
+  assert.equal(stageOfKey('2026-08-07 08:00'), 1)
   assert.equal(stageOfKey('2026-08-07 09:03'), 2)
   // 모르는 슬롯은 **추측하지 않는다** — 기본값 1·2 중 하나를 고르면 엉뚱한 스테이지가 돈다.
   assert.equal(stageOfKey('2026-08-07 09:04'), null)
@@ -12817,11 +12821,11 @@ await check('G-AG18 ⓒ-2 기본값 호출(= 상수)은 켜져 있다 — 프로
 // 스크립트가 알리지 못한 채 종료). 즉 **게이트가 결함을 값으로 고정하고 있었다.**
 // 축을 느슨하게 푸는 것이 아니라 **판별선을 정확하게** 만든다 — ⓓ-2 가 옛 금지를 그대로 잇는다.
 await check('G-AG18 ⓓ-1 마커 부재로 죽은 failed → 알림 정확히 1건 · "?단계" 아님 (§7 T3c)', async () => {
-  // 게이트는 통과하고(데몬 없음·계획 없음·거래일 08:30) spawn 이 즉시 실패하는 픽스처다.
+  // 게이트는 통과하고(데몬 없음·계획 없음·거래일 08:00) spawn 이 즉시 실패하는 픽스처다.
   // repo 가 빈 임시 디렉터리라 `scripts/premarket.mjs`·`.env` 가 없어 자식이 곧장 죽는다 —
   // **KIS 도 스크립트 알림도 타지 않는다.** 이때 GUI 가 대신 알리지 않으면 조용한 유실이다.
   await ag3bWith({}, async (roots, calls) => {
-    const r = await ag3bAt('2026-08-14T08:30:00+09:00', () =>
+    const r = await ag3bAt('2026-08-14T08:00:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
     assert.equal(r, 'failed', `게이트 통과 후 spawn 실패가 ${r} 로 접혔다 — 픽스처가 게이트에 걸렸나`)
     assert.equal(calls.length, 1, `마커 없이 죽은 failed 의 알림이 ${calls.length}건이다 — 1건이어야 한다(조용한 유실 금지)`)
@@ -12850,7 +12854,7 @@ await check('G-AG18 ⓓ-2 마커를 남긴 failed → 알림 0건 — 그 실패
     )
     // `--env-file` 은 **부재를 거부한다** — 빈 파일이면 통과한다(자격증명 0건).
     writeFileSync(join(roots.data, '.env'), '')
-    const r = await ag3bAt('2026-08-18T08:30:00+09:00', () =>
+    const r = await ag3bAt('2026-08-18T08:00:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
     assert.equal(r, 'failed', `마커를 남긴 exit 1 이 ${r} 로 접혔다 — 픽스처가 게이트에 걸렸나`)
     assert.equal(calls.length, 0, `스크립트가 이미 알린 실패에 GUI 가 ${calls.length}건 더 냈다 — 알림 2건이 된다`)
@@ -13008,7 +13012,7 @@ check('G-AG19 ⓓ 시각 리터럴 0건 — 렌더러 전역 (08:50 회귀 잠�
   assert.ok(files.length > 0, 'gui/renderer/src 에 .ts(x) 가 없다 — 검사가 무력화됐다')
   // 아침 순서 상수는 **전부** main 소유다. 주석의 사본도 금지한다 — 조용히 낡아서,
   // 다음 사람이 그 주석을 근거로 화면 문구를 되돌린다(이 트랙이 실제로 밟았다).
-  for (const t of ['08:50', '09:03', '09:05', '08:30']) {
+  for (const t of ['08:50', '09:03', '09:05', '08:30', '08:55', '08:00']) {
     const hit = files.filter((f) => readFileSync(join(t4RendererSrc, f), 'utf8').includes(t)).map(String)
     assert.deepEqual(hit, [], `렌더러에 ${t} 리터럴이 있다 — 원천은 STAGE_TIMES·AUTO_START_TIMES 다`)
   }
@@ -17442,28 +17446,32 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
     assert.equal(arCount(awTs, /dueTrigger/g), 0, 'marketOpenProbe.ts 가 dueTrigger 를 쓴다')
   })
 
-  check('G-AW1 ⓖ 기동 판정 값 — 실제 상수로 09:02·09:04 WAKE · 09:05 TOO_LATE · off AUTO_OFF · 상한 초과 TOO_LATE', () => {
-    const [h, m] = awDc.AUTO_START_TIMES[0].split(':').map(Number)
+  // BG-3 규칙 38 — 옛 ⓐ(자동 START 슬롯 이후 TOO_LATE)는 삭제됐다. 슬롯 08:55 가 창보다 앞이라 남기면 늘 TOO_LATE 다.
+  check('G-AW1 ⓖ 기동 판정 값 — 실제 상수로 09:00·09:02·09:05 WAKE · off AUTO_OFF · 상한 초과 TOO_LATE', () => {
     const base = {
-      autoStartMin: h * 60 + m,
       deferDeadlineMin: awDc.AUTO_START_DEFER_DEADLINE_MIN,
       premarketMaxMin: awPm.PREMARKET_MAX_MINUTES,
       autoTriggerEnabled: true,
     }
     const w = (min, o = {}) => awMo.wakeDecision({ ...base, minutesOfDay: min, ...o })
+    assert.equal(w(9 * 60), 'WAKE')
     assert.equal(w(9 * 60 + 2), 'WAKE')
-    assert.equal(w(9 * 60 + 4), 'WAKE')
-    assert.equal(w(9 * 60 + 5), 'TOO_LATE')
+    assert.equal(w(9 * 60 + 5), 'WAKE', '자동 START 슬롯 결합(옛 ⓐ)이 살아 있다 — 달력 오판일 데몬이 뜨지 않는다')
+    // ⓑ 경계 — 판정 + 브리핑 상한 = 지연 상한까지 WAKE · 1분 넘으면 TOO_LATE.
+    const edge = awDc.AUTO_START_DEFER_DEADLINE_MIN - awPm.PREMARKET_MAX_MINUTES
+    assert.equal(w(edge), 'WAKE')
+    assert.equal(w(edge + 1), 'TOO_LATE')
     assert.equal(w(9 * 60 + 2, { autoTriggerEnabled: false }), 'AUTO_OFF')
     assert.equal(w(9 * 60 + 2, { premarketMaxMin: 30 }), 'TOO_LATE')
   })
 
-  check('G-AW1 ⓗ 같은 문 — 데몬 기동·게이트 호출 0 · engine/kis 0 · 브리핑 호출 1(null) · 자식 env 상속 유지', () => {
-    for (const t of ['startDaemon', 'daemon:start', 'tickAutoStart', 'autoStartDeferredKey', 'evaluatePremarketGate', 'engine/kis']) {
+  check('G-AW1 ⓗ 같은 문 — 데몬 기동·게이트 호출 0 · engine/kis 0 · 브리핑 호출 1(null) · 무장은 armAutoStartToday 경유 · 자식 env 상속 유지', () => {
+    for (const t of ['startDaemon', 'daemon:start', 'tickAutoStart', 'autoStartDeferredKey', 'evaluatePremarketGate', 'engine/kis', 'AUTO_START_TIMES']) {
       assert.equal(awTs.split(t).length - 1, 0, `marketOpenProbe.ts 에 ${t} 가 있다`)
     }
     assert.equal(arCount(awTs, /runPremarket\(/g), 1, 'runPremarket( 호출이 1건이 아니다')
     assert.ok(/runPremarket\(roots, cal, null\)/.test(awTs), '브리핑 호출이 전체 실행(null)이 아니다')
+    assert.ok(/armAutoStart: armAutoStartToday/.test(awTs), '프로덕션 무장 훅이 daemonControl.armAutoStartToday 가 아니다')
     const fnSlice = (src, head) => {
       const s = src.indexOf(head)
       const e = src.indexOf('\n}\n', s) // 최상위 닫는 중괄호(LF 정규화 뒤)
@@ -17494,7 +17502,7 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
   const awMarker = (verdict, date) =>
     `log\nMARKET_OPEN_PROBE ${JSON.stringify({ verdict, date, ticker: '005930', volume1: 100, volume2: verdict === 'OPEN' ? 150 : 100, intervalMs: 120000, recorded: true, checkedAt: awAt(date, '09:02').toISOString() })}\n`
   const awHarness = ({ stdout = '', code = 0, clockHm = '09:02', brief = { ok: true, result: 'done' }, iso }) => {
-    const calls = { run: 0, notify: [], premarket: 0, stage: undefined, envAtPremarket: undefined }
+    const calls = { run: 0, notify: [], premarket: 0, stage: undefined, envAtPremarket: undefined, arm: [], premarketAtArm: undefined }
     const deps = {
       run: async () => {
         calls.run++
@@ -17506,8 +17514,13 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
       runPremarket: (_r, _c, stage) => {
         calls.premarket++
         calls.stage = stage
+        if (calls.arm.length > 0) calls.premarketAtArm = 'arm-first'
         calls.envAtPremarket = process.env[AW_ENV]
         return Promise.resolve(brief)
+      },
+      armAutoStart: (_c, now) => {
+        calls.arm.push(now)
+        return true
       },
       clock: () => awAt(iso, clockHm),
     }
@@ -17527,7 +17540,7 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
     }
   }
 
-  await check('G-AW1 ⓙ 알림·기동 규약 — OPEN 외 알림 0·기동 0 · OPEN 09:02 경보 1+브리핑 1 · 09:05 경보 1·브리핑 0 · 후속 규약 · busy', async () => {
+  await check('G-AW1 ⓙ 알림·기동 규약 — OPEN 외 알림 0·무장 0 · OPEN 09:02 경보 1+브리핑 1+무장 1 · 상한 초과 경보 1·브리핑 0·무장 1 · 후속 규약 · busy', async () => {
     const quiet = [
       ['2026-01-01', { stdout: awMarker('CLOSED', '2026-01-01') }, 'CLOSED'],
       ['2026-02-16', { stdout: awMarker('UNKNOWN', '2026-02-16') }, 'UNKNOWN'],
@@ -17542,6 +17555,7 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
         assert.equal(calls.run, 1, `${iso} run 호출`)
         assert.equal(calls.notify.length, 0, `${iso} 알림이 나갔다`)
         assert.equal(calls.premarket, 0, `${iso} 브리핑이 돌았다`)
+        assert.equal(calls.arm.length, 0, `${iso} 자동 START 가 무장됐다`)
         assert.equal(env, undefined, `${iso} 오버라이드가 설정됐다`)
       })
     }
@@ -17550,14 +17564,22 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
       assert.equal(calls.premarket, 1, '브리핑이 돌지 않았다')
       assert.equal(calls.stage, null, '전체 실행이 아니다')
       assert.equal(calls.envAtPremarket, '2026-05-01', '브리핑 호출 시점에 오버라이드가 없다')
+      assert.equal(calls.arm.length, 1, `WAKE 인데 자동 START 무장이 ${calls.arm.length}건이다`)
+      assert.equal(calls.premarketAtArm, undefined, '무장이 브리핑 호출보다 앞이다 — 첫 지연 판정이 실행 중 플래그를 못 본다')
       assert.equal(env, '2026-05-01')
       assert.equal(calls.notify.length, 1, `done 인데 알림이 ${calls.notify.length}건`)
       assert.ok(calls.notify[0].includes('달력 오판') && calls.notify[0].includes('100 → 150'), calls.notify[0])
     })
-    await awCase('2026-05-05', { stdout: awMarker('OPEN', '2026-05-05'), clockHm: '09:05' }, (out, calls, env) => {
+    // 상한 초과(ⓑ) — 시계를 지연 상한 − 브리핑 상한 + 1분으로 둔다(BG-3 이후 TOO_LATE 의 유일한 경로).
+    const lateMin = awDc.AUTO_START_DEFER_DEADLINE_MIN - awPm.PREMARKET_MAX_MINUTES + 1
+    const lateHm = `${String(Math.floor(lateMin / 60)).padStart(2, '0')}:${String(lateMin % 60).padStart(2, '0')}`
+    await awCase('2026-05-05', { stdout: awMarker('OPEN', '2026-05-05'), clockHm: lateHm }, (out, calls, env) => {
       assert.equal(out, 'open-too-late')
       assert.equal(calls.premarket, 0, '늦었는데 브리핑이 돌았다')
+      // BG-3 규칙 38 개정 — 브리핑은 안 돌려도 보유 감시를 위해 자동 START 는 무장한다(안 하면 그날 손절 감시 0).
+      assert.equal(calls.arm.length, 1, `TOO_LATE 인데 자동 START 무장이 ${calls.arm.length}건이다 — 그날 데몬이 뜨지 않는다`)
       assert.equal(calls.notify.length, 1)
+      assert.ok(calls.notify[0].includes('1회 예약'), `TOO_LATE 경보가 무장 사실을 말하지 않는다: ${calls.notify[0]}`)
       assert.equal(env, '2026-05-05', 'TOO_LATE 에도 오늘은 개장 취급이어야 한다')
     })
     await awCase('2026-05-25', { stdout: awMarker('OPEN', '2026-05-25'), brief: { ok: false, result: 'blocked', gateCode: 'UNKNOWN_POSITIONS' } }, (out, calls) => {
@@ -21028,6 +21050,180 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
     assert.equal((lim.match(/^\s*unreadableSince = /gm) ?? []).length, 1, '판독 실패 상태 갱신이 ownerShared 한 곳이 아니다')
     assert.match(bg2Body(lim, 'function ownerShared() {'), /unreadableSince = trackUnreadable\(unreadableSince, f\.text, now\)[\s\S]*judgeLease\(\{[^}]*unreadableSince \}\)/, 'ownerShared 가 연속 실패 상태를 판정에 넘기지 않는다')
     assert.doesNotMatch(bg2Body(lim, 'function guestLeaseStep('), /unreadableSince/, 'guest 판정이 owner 의 판독 실패 상태를 쓴다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 BG-3 — 아침 순서 재배치 (G-BG16 · G-BG17)
+//   docs/WORK-2026-10-07-bg-briefing-watch-gap.md §5 규칙 37~39 · §8.2.
+// 잠그는 것: 1단계 < 자동 START < 개장 ≤ 2단계 < 지연 상한 · 1단계 kill 이 2단계 폴링 전 ·
+//   달력 오판일(AW)은 슬롯 결합 없이 자동 START 를 1회 무장(지연 경로 · startDaemon 직접 호출 0).
+// ---------------------------------------------------------------------------
+{
+  console.log('\n후보 BG-3 — 아침 순서 재배치')
+  const bg3Req = createRequire(import.meta.url)
+  const bg3Dc = bg3Req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'daemonControl.js'))
+  const bg3Mo = bg3Req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'marketOpenProbe.js'))
+  const bg3CalMod = await import('../engine/calendar.mjs')
+  const bg3Min = (hhmm) => {
+    const m = /^(\d{2}):(\d{2})$/.exec(hhmm)
+    assert.ok(m, `시각 형식이 아니다: ${hhmm}`)
+    return Number(m[1]) * 60 + Number(m[2])
+  }
+  /** `tickAutoStart` 가 안에서 만드는 `new Date()` 를 고정한다(지연 상한 판정이 실제 시계를 보지 않게). */
+  const bg3At = async (iso, fn) => {
+    const now = new Date(iso)
+    const D = Date
+    globalThis.Date = class extends D {
+      constructor(...a) { if (a.length === 0) super(now.getTime()); else super(...a) }
+      static now() { return now.getTime() }
+    }
+    globalThis.Date.parse = D.parse
+    globalThis.Date.UTC = D.UTC
+    try {
+      return await fn()
+    } finally {
+      globalThis.Date = D
+    }
+  }
+
+  await check('G-BG16 AW 대체 — wakeDecision 에 autoStartMin 0건 · OPEN → 갈래 무관 무장 1(WAKE 실경로 DEFERRED→지연→기동 시도 · TOO_LATE 실경로 즉시 기동 시도 · 무장 키 알림) · idem · startDaemon 직접 호출 0', async () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'marketOpenProbe.ts'), 'utf8').replace(/\r\n/g, '\n')
+    assert.equal(src.split('autoStartMin').length - 1, 0, 'marketOpenProbe.ts 에 autoStartMin 이 남았다 — 슬롯 결합(옛 ⓐ)이면 달력 오판일 늘 TOO_LATE')
+    assert.equal(src.split('startDaemon').length - 1, 0, 'marketOpenProbe.ts 가 startDaemon 을 부른다(같은 문 원칙)')
+    // 무장은 브리핑 호출 뒤 · 사이 await 0 (첫 지연 판정이 실행 중 플래그를 봐야 한다).
+    const b = src.indexOf('deps.runPremarket(')
+    const a = src.indexOf('deps.armAutoStart(')
+    assert.ok(b >= 0 && a > b, `무장(${a})이 브리핑 호출(${b}) 뒤가 아니다`)
+    assert.equal((src.slice(b, a).match(/\bawait\b/g) ?? []).length, 0, '브리핑 호출과 무장 사이에 await 가 있다')
+    // 무장은 갈래(WAKE·TOO_LATE·AUTO_OFF)와 무관하다 — AUTO_OFF 는 상수라 값으로 못 만들므로 소스로 잰다.
+    assert.equal(src.split('deps.armAutoStart(').length - 1, 1, '무장 호출이 1곳이 아니다')
+    assert.match(src, /\n {2}deps\.armAutoStart\(cal, now\)\n/, '무장이 무조건 문장이 아니다 — 갈래 조건에 묶이면 TOO_LATE·AUTO_OFF 날 손절 감시 0')
+    const dc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8').replace(/\r\n/g, '\n')
+    const armFrom = dc.indexOf('export function armAutoStartToday(')
+    const armTo = dc.indexOf('\n}\n', armFrom)
+    assert.ok(armFrom >= 0 && armTo > armFrom, 'armAutoStartToday 본문을 찾지 못했다')
+    assert.doesNotMatch(dc.slice(armFrom, armTo), /startDaemon\(|tickAutoStart\(/, '무장 함수가 기동을 직접 부른다')
+
+    // 값 — 실경로. 달력 휴장 평일 09:00 확인 → OPEN → WAKE → 무장 → tickAutoStart 지연 경로.
+    const iso = '2026-02-17'
+    assert.equal(bg3CalMod.isListedHoliday(new Date(`${iso}T12:00:00+09:00`)), true, '픽스처 날짜가 달력 휴장일이 아니다')
+    const ENV = bg3CalMod.MARKET_OPEN_OVERRIDE_ENV
+    const hadEnv = Object.prototype.hasOwnProperty.call(process.env, ENV)
+    const origEnv = process.env[ENV]
+    delete process.env[ENV]
+    const data = mkdtempSync(join(tmpdir(), 'bg3-'))
+    mkdirSync(join(data, 'state'), { recursive: true })
+    // 게이트를 통과하는 최소 .env — 없으면 `.env 없음` 차단이 지연보다 먼저 걸려 지연 경로를 못 잰다.
+    writeFileSync(join(data, '.env'), 'TRADING_MODE=paper\nKIS_BASE_URL=https://openapivts.koreainvestment.com:29443\nKIS_APP_KEY=k\nKIS_APP_SECRET=s\nKIS_CANO=12345678\nKIS_ACNT_PRDT_CD=01\n')
+    const roots = { data, repo: join(data, 'no-repo') }
+    const cal = {
+      isTradingDay: bg3CalMod.isTradingDay,
+      kstParts: bg3CalMod.kstParts,
+      isListedHoliday: bg3CalMod.isListedHoliday,
+      sessionPhaseByClock: bg3CalMod.sessionPhaseByClock,
+      openOverrideEnv: ENV,
+    }
+    const notes = []
+    let arms = 0
+    bg3Dc._resetAutoStartFiredForTest()
+    bg3Dc._setTelegramNotifierForTest(async (m) => notes.push(m))
+    try {
+      const marker = `MARKET_OPEN_PROBE ${JSON.stringify({ verdict: 'OPEN', date: iso, ticker: '005930', volume1: 1, volume2: 2, intervalMs: 120000, recorded: true, checkedAt: new Date(`${iso}T09:02:00+09:00`).toISOString() })}\n`
+      const out = await bg3Mo.tickMarketOpenProbe(roots, cal, new Date(`${iso}T09:00:00+09:00`), {
+        run: async () => ({ code: 0, stdout: marker, stderr: '' }),
+        notify: async () => {},
+        runPremarket: () => Promise.resolve({ ok: true, result: 'done' }),
+        armAutoStart: (c, now) => {
+          arms++
+          return bg3Dc.armAutoStartToday(c, now)
+        },
+        clock: () => new Date(`${iso}T09:02:00+09:00`),
+      })
+      assert.equal(out, 'open-woken', `OPEN∧WAKE 전제가 깨졌다: ${out}`)
+      assert.equal(arms, 1, `무장 호출이 ${arms}건이다`)
+      assert.equal(bg3Dc.buildAutoStart(cal, new Date(`${iso}T09:02:30+09:00`)).phase, 'DEFERRED', '무장했는데 자동 START 배지가 지연이 아니다')
+      assert.equal(bg3Dc.armAutoStartToday(cal, new Date(`${iso}T09:02:40+09:00`)), false, '같은 날 두 번째 무장이 통과했다(idem)')
+      // 브리핑 실행 중 → 지연(기동 0 · 알림 0).
+      bg3Dc.setPremarketProbe(() => true)
+      const d = await bg3At(`${iso}T09:02:40+09:00`, () => bg3Dc.tickAutoStart(roots, cal))
+      assert.equal(d, 'deferred', `무장된 자동 START 가 브리핑 중 지연되지 않았다: ${d}`)
+      assert.equal(notes.length, 0, `지연에 알림 ${notes.length}건`)
+      // 브리핑 종료 → 기동 시도. spawn 은 재배치 훅이 startDaemon 안에서 막는다(409 → failed · 실프로세스 0).
+      bg3Dc.setPremarketProbe(() => false)
+      bg3Dc.setRolloverProbe(() => true)
+      const f = await bg3At(`${iso}T09:05:00+09:00`, () => bg3Dc.tickAutoStart(roots, cal))
+      assert.equal(f, 'failed', `무장 키가 기동 경로(startDaemon)에 닿지 않았다: ${f}`)
+      assert.equal(existsSync(join(data, 'logs')), false, '실제 데몬 spawn 이 시도됐다')
+      // 알림 키가 무장 경로를 말해야 한다 — 발화하지 않은 슬롯 시각을 찍지 않는다.
+      assert.ok(notes.length === 1 && notes[0].includes(`(${iso} 달력 오판 확인 무장)`) && !notes[0].includes(bg3Dc.AUTO_START_TIMES[0]), `무장 경로 알림 키가 어긋났다: ${notes.join(' | ')}`)
+
+      // TOO_LATE — 브리핑 0 · 무장 1 · 지연 사유가 없어 다음 폴링에 바로 기동 시도(보유 감시 회복).
+      const isoLate = '2026-02-16'
+      assert.equal(bg3CalMod.isListedHoliday(new Date(`${isoLate}T12:00:00+09:00`)), true, '픽스처 날짜가 달력 휴장일이 아니다')
+      bg3Dc._resetAutoStartFiredForTest()
+      bg3Dc.setRolloverProbe(() => false)
+      const lateMin = bg3Dc.AUTO_START_DEFER_DEADLINE_MIN - ahPremarket.PREMARKET_MAX_MINUTES + 1
+      const lateAt = new Date(`${isoLate}T09:00:00+09:00`)
+      lateAt.setUTCMinutes(lateAt.getUTCMinutes() + (lateMin - 9 * 60))
+      let lateBriefs = 0
+      const markerLate = `MARKET_OPEN_PROBE ${JSON.stringify({ verdict: 'OPEN', date: isoLate, ticker: '005930', volume1: 1, volume2: 2, intervalMs: 120000, recorded: true, checkedAt: lateAt.toISOString() })}\n`
+      const outLate = await bg3Mo.tickMarketOpenProbe(roots, cal, new Date(`${isoLate}T09:00:00+09:00`), {
+        run: async () => ({ code: 0, stdout: markerLate, stderr: '' }),
+        notify: async () => {},
+        runPremarket: () => {
+          lateBriefs++
+          return Promise.resolve({ ok: true, result: 'done' })
+        },
+        armAutoStart: (c, now) => {
+          arms++
+          return bg3Dc.armAutoStartToday(c, now)
+        },
+        clock: () => lateAt,
+      })
+      assert.equal(outLate, 'open-too-late', `TOO_LATE 전제가 깨졌다: ${outLate}`)
+      assert.equal(lateBriefs, 0, 'TOO_LATE 인데 브리핑이 돌았다')
+      assert.equal(arms, 2, `TOO_LATE 에 무장하지 않았다(누적 ${arms}) — 그날 손절 감시 0`)
+      bg3Dc.setRolloverProbe(() => true)
+      const lateStartAt = new Date(lateAt.getTime() + 20_000).toISOString()
+      const fl = await bg3At(lateStartAt, () => bg3Dc.tickAutoStart(roots, cal))
+      assert.equal(fl, 'failed', `TOO_LATE 무장 키가 기동 경로에 닿지 않았다: ${fl}`)
+      assert.equal(existsSync(join(data, 'logs')), false, '실제 데몬 spawn 이 시도됐다')
+    } finally {
+      bg3Dc.setRolloverProbe(() => false)
+      bg3Dc.setPremarketProbe(() => false)
+      bg3Dc._setTelegramNotifierForTest(null)
+      bg3Dc._resetAutoStartFiredForTest()
+      if (hadEnv) process.env[ENV] = origEnv
+      else delete process.env[ENV]
+      rmSync(data, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BG17 아침 순서 값 — STAGE_TIMES[0] < AUTO_START < 09:00 ≤ STAGE_TIMES[1] < 지연 상한 · 1단계 kill < 2단계 폴링(두 상한) · G-BG10·G-BG12 같은 실행 초록', () => {
+    const [s1, s2] = ahPremarket.STAGE_TIMES.map(bg3Min)
+    const start = bg3Min(bg3Dc.AUTO_START_TIMES[0])
+    const dl = bg3Dc.AUTO_START_DEFER_DEADLINE_MIN
+    const open = bg3Min('09:00')
+    assert.ok(s1 < start, `1단계(${ahPremarket.STAGE_TIMES[0]}) ≥ 자동 START(${bg3Dc.AUTO_START_TIMES[0]})`)
+    assert.ok(start < open, `자동 START(${bg3Dc.AUTO_START_TIMES[0]}) ≥ 09:00 — 정규장 무감시`)
+    assert.ok(open <= s2, `2단계(${ahPremarket.STAGE_TIMES[1]}) 가 개장 전`)
+    assert.ok(s2 < dl, `2단계(${ahPremarket.STAGE_TIMES[1]}) ≥ 지연 상한(${dl}분)`)
+    // BH 불변식 — 1단계 발화 시각에서 kill 이 2단계 폴링 전 · 재시도 창이 열려 있다(데몬 미가동·가동 두 상한).
+    const day = '2026-09-18'
+    const fire = new Date(`${day}T${ahPremarket.STAGE_TIMES[0]}:00+09:00`)
+    assert.equal(ahCal.isTradingDay(fire), true, '픽스처 날짜가 거래일이 아니다')
+    const poll2 = new Date(`${day}T${ahPremarket.STAGE_TIMES[1]}:00+09:00`).getTime()
+    for (const running of [false, true]) {
+      const cap = ahPremarket.premarketTimeoutMs({ daemonRunning: running })
+      const kill = fire.getTime() + ahPremarket.stage1RunTimeoutMs(ahCal, fire, cap)
+      assert.ok(kill < poll2, `daemonRunning=${running}: 1단계 kill(${new Date(kill).toISOString()}) 이 2단계 폴링 전이 아니다 — 2단계 슬롯이 busy 로 소비된다`)
+      assert.ok(ahPremarket.stage1RetryDeadlineMs(ahCal, fire, cap) > fire.getTime(), `daemonRunning=${running}: 재시도 마감이 발화 전이다`)
+    }
+    // BG-2 선행 전제 — 데몬 가동 중 2단계가 허용돼야 이 순서가 성립한다(없으면 신규 진입 영구 0).
+    for (const id of ['G-BG10 ', 'G-BG12 ']) {
+      assert.ok([...passedNames].some((n) => n.startsWith(id)), `${id.trim()} 가 이 실행에서 초록이 아니다 — BG-2 없이 BG-3 순서를 쓰면 2단계가 매 거래일 차단된다`)
+    }
   })
 }
 

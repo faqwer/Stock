@@ -793,7 +793,7 @@ export async function getPriceRetryOnce(
  * 실측(2026-10-01): `build-plan` 이 현금 조회 타임아웃 8초 1회로 exit 1 → 그날 계획 없음 = 진입 0.
  * `getPriceRetryOnce` 의 형제다(판정 규약 동일 · `transient` 엄격 비교 · 두 번째 실패는 표식 비전파).
  * 대기가 10초인 이유: 실패가 8초 무응답 뒤에 확정되므로 서버 회복 틈을 더 주되, 두 곳
- * (`build-plan`·`apply-plan`) 모두 1회씩 재시도해도 09:05 자동 START 전에 끝나는 값이다(스펙 §5.3).
+ * (`build-plan`·`apply-plan`) 모두 1회씩 재시도해도 2단계 상한 안에 끝나는 값이다(스펙 §5.3 · BG-3 이후 데몬은 08:55 에 먼저 떠 있다).
  * 로그 접두사가 `[cash-retry]` 인 이유: 두 스크립트가 공유한다.
  * `getCash` 는 **인자 없이** 부른다(`balance.mjs` §5.2 규약 — 계좌 단위 조회).
  * ⛔ 데몬 경로에 사본을 만들지 마라 — 데몬은 다음 tick·`BM` 지연 재시도가 재시도다.
@@ -1202,7 +1202,7 @@ async function main() {
   // 6.5) 월간 트랙 (③ §7.2.B 단계 B) — **스냅샷을 읽기만 한다. KIS 호출 0회.**
   //
   //      ★ 5회차에 무거운 KIS 축(마스터·재무 34.6분·팩터)이 **장후**(`core-monthly.mjs`)로
-  //        갔다. 여기 남겨 두면 08:50 데몬 자동 START 와 겹쳐 개장 직후 손절 감시 시세가
+  //        갔다. 여기 남겨 두면 데몬 자동 START(`AUTO_START_TIMES`)와 겹쳐 개장 직후 손절 감시 시세가
   //        `EGW00201` 로 밀린다(리뷰 차단 B4). 팩터 스냅샷은 월 단위 산출물이라 전날 저녁
   //        값과 당일 아침 값이 같다 — 최신성 요건이 걸리지 않는다.
   //      ★ **DOWNTREND·활성 전략·빈 슬롯 게이트 뒤에 그대로 둔다.** 진입이 없는 날에는
@@ -1251,7 +1251,7 @@ async function main() {
     const perName = Math.floor(capitalPlan.coreBudgetKRW / TOP_N)
     for (const s of monthly.top) {
       // 빈 슬롯을 넘겨 시세를 받아도 `allocateCandidates` 가 어차피 자른다 — 그만큼이
-      // 08:50 게이트를 잡아먹는 KIS 호출이다(새틀라이트 루프와 같은 규칙).
+      // 데몬과 나눠 쓰는 KIS 예산(BG-2 임대 guest 칸)을 잡아먹는 호출이다(새틀라이트 루프와 같은 규칙).
       if (priced.length >= slots) break
       const ticker = String(s.ticker)
       if (held.has(ticker)) {

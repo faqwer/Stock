@@ -93,25 +93,27 @@ export function setPremarketProbe(probe: () => boolean): void {
 // 자동 트리거 상태 (WORK-2026-08-18 auto-start S1)
 // ---------------------------------------------------------------------------
 /**
- * 데몬 자동 START 시각. `gui/main/premarket.ts`의 브리핑 08:30 과 같은 트리거 골격
+ * 데몬 자동 START 시각. `gui/main/premarket.ts`의 브리핑 1단계와 같은 트리거 골격
  * (`dueTrigger`·`loadCalendar`·`TRIGGER_POLL_MS`)을 재사용한다 — 복제하면 휴장일
  * 판정이 갈라져 데몬만 켜지는 사고가 난다(스펙 §⑤).
  *
- * ⚠️ **소급 실행이 없다** (`dueTrigger` 계약). 09:05 가 지난 뒤에 GUI 를 켜면 그날은
+ * ⚠️ **소급 실행이 없다** (`dueTrigger` 계약). 슬롯이 지난 뒤에 GUI 를 켜면 그날은
  * 자동 기동되지 않는다. 놓친 사실은 화면 배지로 알린다(U-2).
  *
  * ⚠️ **모드는 여기서 강제하지 않는다** — `startDaemon()`이 이미 `TRADING_MODE=paper`
  * 를 spawn env 에 못 박고, `.env` 에 `live` 가 선언돼 있으면 `checkStartBlocked()`가
  * 차단한다(자동 실패 → 알림). live 자동 기동 승인이 나기 전까지 이 조합이 방어선이다.
  *
- * 🚨 **08:50 → 09:05 (후보 AG §2.7.2).** 장전 브리핑 2단계가 09:03 에 가격을 확정하므로,
- * 옛 08:50 그대로면 데몬이 먼저 떠서 **2단계가 매 거래일 `blocked`** 가 된다(신규 진입 영구 0).
- * 대가는 09:00~09:05 감시 지연이다 — 08:50~09:00 은 `PRE_AUCTION` 이라 원래 감시 이득이 0이고,
- * 손절선은 진입 시 포지션에 embed 돼 있어 **판정 기준은 바뀌지 않는다**(§2.7.3).
+ * 🚨 **09:05 → 08:55 (후보 BG-3 · 아침 공백 제거).** 순서는 *1단계 → START 08:55 → 개장 09:00 →
+ * 2단계 09:03(guest) → 상한 09:20* 이다. 데몬이 개장 전에 떠 있어야 정규장 첫 분부터 손절 감시가
+ * 선다 — 08:55~09:00 은 `PRE_AUCTION` 이라 부팅(잔고 대조·기준 자산)만 끝난다. 2단계가 데몬 가동 중에
+ * 도는 것은 BG-2(임대 guest · `DAEMON_PLAN_EXISTS` 만 거부)가 열었다.
+ * ⛔ **09:00 이후로 미루지 마라**(정규장 무감시) · ⛔ **BG-2 없이 이 순서를 쓰지 마라**(옛 데몬 가드면
+ * 2단계가 매 거래일 차단 = 신규 진입 영구 0).
  * ⛔ 이 시각을 `AUTO_TRIGGER_ENABLED` 에 묶지 마라 — 플래그를 켜는 날 한쪽을 빠뜨리면
  * 신규 진입이 영구 0 이 된다. 아침 순서는 **하나**다.
  */
-export const AUTO_START_TIMES: readonly string[] = ['09:05']
+export const AUTO_START_TIMES: readonly string[] = ['08:55']
 const AUTO_START_POLL_MS = 20_000
 /** 오늘 슬롯이 이미 발화됐는가(`YYYY-MM-DD HH:MM`). */
 let autoStartFired: string | null = null
@@ -136,13 +138,14 @@ const AUTO_START_PREMARKET_DEFER_REASON = '장전 브리핑 실행 중'
 /**
  * 지연 상한 — KST 09:20 (후보 AG §2.7.2). 설정으로 노출하지 않는다(스펙 확정값).
  *
- * 🚨 **`AUTO_START_TIMES` 와 반드시 함께 움직인다.** 옛 09:00 을 그대로 두면 09:05 슬롯은
+ * 🚨 **`AUTO_START_TIMES` 와 반드시 함께 움직인다.** 상한이 슬롯보다 앞이면 슬롯은
  * **발화 즉시 상한 도달**이라 지연 경로가 통째로 죽는다(= 편성 중이면 그날 감시 0).
  */
 export const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60 + 20
 /**
  * 지연 중인 슬롯 키. **`autoStartFired`와 별 변수다** — `dueTrigger`의 소급 금지 계약을
- * 건드리지 않고(09:05 가 지나면 다시 발화하지 않는다) 재시도만 이 변수로 잇는다.
+ * 건드리지 않고(슬롯이 지나면 다시 발화하지 않는다) 재시도만 이 변수로 잇는다.
+ * 달력 오판일(AW)에는 `armAutoStartToday` 가 이 변수로 오늘 1회를 무장한다(BG-3 규칙 38).
  */
 let autoStartDeferredKey: string | null = null
 /**
@@ -378,6 +381,24 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
   return null
 }
 
+/**
+ * 달력 오판일(후보 AW) — 오늘 자동 START 를 1회 **무장**한다(BG-3 규칙 38). 반환: 무장했는가.
+ *
+ * 그날은 08:55 슬롯이 휴장 판정으로 발화하지 않았고(`dueTrigger` 는 소급하지 않는다) 개장 확인은
+ * 09:00 이후라, 무장이 없으면 데몬이 뜨지 않는다. 지연 키에 오늘 키를 넣어 `tickAutoStart` 의 **지연
+ * 경로를 그대로** 태운다 — 게이트 `checkStartBlocked` · `premarketRunning()` 지연 · 09:20 상한 · BC 60초
+ * 확인. ⛔ 여기서 `startDaemon` 을 부르지 마라(같은 문 원칙 · `G-AW1 ⓗ`).
+ * 오늘 이미 발화·지연 중이면 아무것도 하지 않는다(idem — 같은 날 두 번 불려도 무장은 1회).
+ */
+export function armAutoStartToday(cal: Pick<CalendarApi, 'kstParts'>, now: Date): boolean {
+  const { isoDate } = cal.kstParts(now)
+  if (autoStartFired?.startsWith(isoDate) || autoStartDeferredKey?.startsWith(isoDate)) return false
+  // 키는 날짜 접두만 계약이다(`isToday`·위 idem 이 `startsWith(isoDate)` 로 잰다 · `dueTrigger` 는 슬롯 키와
+  // 같음만 본다). 슬롯 시각을 붙이면 그날 발화하지 않은 슬롯이 알림에 "(… 08:55)" 로 찍힌다.
+  autoStartDeferredKey = `${isoDate} 달력 오판 확인 무장`
+  return true
+}
+
 // ---------------------------------------------------------------------------
 // 상태 조립 (§B-3, §B-4)
 // ---------------------------------------------------------------------------
@@ -393,7 +414,7 @@ export type AutoStartPhase = 'NONE' | 'DEFERRED' | 'STARTED' | 'NOT_STARTED' | '
  * - 기동(3)이 기동 못 함(4)보다 앞: 자동이 실패한 뒤 사용자가 수동으로 띄웠다면 그날의
  *   경고 목적은 달성됐다(`lastGuiStartedDate` 계약 승계).
  * - 놓침(6)은 트리거 분이 **완전히 지난 뒤**(엄격 `>`)다 — 트리거 분 안에서는 `dueTrigger` 가
- *   아직 발화할 수 있다(폴링 20초). `>=` 면 09:05:00~첫 폴링 사이에 거짓 배지가 뜬다.
+ *   아직 발화할 수 있다(폴링 20초). `>=` 면 슬롯 분 00초~첫 폴링 사이에 거짓 배지가 뜬다.
  *
  * "오늘" 은 전부 **키의 날짜 접두**로 잰다. ⛔ `autoStartFired === null` 로 재지 마라 —
  * GUI 상주 중 어제 키가 남아 있으면 오늘 놓쳐도 배지가 안 뜬다(거짓 음성 · §1.1-3ⓐ).

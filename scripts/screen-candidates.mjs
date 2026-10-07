@@ -16,10 +16,10 @@
  *   DOWNTREND  빈 리스트 (신규 진입 금지)
  *
  * ⚠️ **⑤ S2 — 데몬 상호배제 (`ratelimit:` · G-D59).** KIS limiter 는 프로세스 in-memory 이고,
- *    이 스크립트가 도는 08:30~08:34 창에 GUI 가 데몬 자동 START 를 시도하면 합계 호출이
+ *    이 스크립트가 도는 1단계 창에 GUI 가 데몬 자동 START 를 시도하면 합계 호출이
  *    한도(0.8건/초)를 넘어 그 tick 의 손절 판정이 조용히 유실된다. `build-plan.mjs:29` 와
  *    **같은 락**(`acquireBuildPlanLock`)을 잡아 GUI 의 `checkStartBlocked` 가 지연 사유
- *    (`AUTO_START_DEFER_REASON`)를 볼 수 있게 한다 — GUI 는 09:00 까지 20초 간격으로 재시도한다.
+ *    (`AUTO_START_DEFER_REASON`)를 볼 수 있게 한다 — GUI 는 지연 상한(`AUTO_START_DEFER_DEADLINE_MIN`)까지 20초 간격으로 재시도한다.
  *    락은 `process.on('exit')` 로 해제된다(build-plan 이 곧이어 같은 락을 다시 잡아야 하기 때문).
  *
  * ⚠️ **⑤ S2 — 지표 계층 배선.** 종목당 250봉을 `fetchSeries`(fetch-candles 재사용)로 받고
@@ -441,7 +441,7 @@ async function main() {
   }
 
   // ⚠️ **데몬 상호배제 (G-D59).** build-plan 과 같은 락을 잡는다 — write-then-check.
-  //    락 안에서 KIS 를 부르므로 GUI 자동 START 는 09:00 까지 지연 재시도된다.
+  //    락 안에서 KIS 를 부르므로 GUI 자동 START 는 지연 상한(`AUTO_START_DEFER_DEADLINE_MIN`)까지 지연 재시도된다.
   //    실패 메시지는 acquireBuildPlanLock 이 낸다("데몬이 실행 중" · "편성이 이미 실행 중").
   //    BG-2 규칙 28 — KIS 한도 임대(guest)로 도는 장전 브리핑 자식만 데몬 거부를 면제한다(칸을 나눠 쓰므로
   //    손절 감시 시세가 밀리지 않는다). 그 밖의 실행은 오늘처럼 거부.

@@ -706,7 +706,7 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
         continue
       }
       // 재무 게이트 — 정상 경로는 build-plan이 방금 채운 캐시가 히트(KIS 0건).
-      // 수동 경로 캐시 미스면 종목당 6건, 08:30~08:50 장전 구간이므로 §5.3 한도 안이다.
+      // 캐시 미스면 종목당 6건. 브리핑 경로는 limiter guest 칸(데몬 가동 중 · BG-2)으로 한도 안이고, 수동 CLI 는 exclusive 라 데몬 정지 상태에서 돌린다.
       try {
         const badFin = financialVerdict(await getFundamentals(c.ticker))
         if (badFin) push(`candidates[${i}]`, `재무 게이트 — ${badFin}`)

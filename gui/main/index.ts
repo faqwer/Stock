@@ -110,7 +110,7 @@ function showMainWindow(): void {
 // 재진입 가드(idem) — 정지 대기(4~43초) 동안 확인이 안 보이는 것처럼 보여 사용자가 `종료`를
 // 다시 누르기 쉽다. 두 번째 클릭이 stopDaemon 을 다시 부르면 daemon_commands 에 STOP 이 한
 // 번 더 들어가고, 첫 STOP 으로 데몬이 이미 내려가 있으면 그 두 번째 행은 pending 으로 남는다.
-// engine/commands.mjs 폴링에는 만료 필터가 없어 다음 거래일 09:05 자동 START 데몬이 그 STOP
+// engine/commands.mjs 폴링에는 만료 필터가 없어 다음 거래일 08:55 자동 START 데몬이 그 STOP
 // 을 첫 폴링에서 먹고 곧바로 내려가 그날 손절 감시가 0이 된다.
 let quitInFlight = false
 
@@ -209,7 +209,7 @@ app.whenReady().then(async () => {
   // 다른 아침 판정보다 앞서게 한다. 데몬은 켜지 않는다(기존 자동 START 슬롯이 판정한다).
   await registerMarketOpenProbe(roots)
   await registerDaemonControl(roots)
-  // 장전 브리핑 핸들러(수동 버튼) + 자동 트리거 2슬롯(08:30·09:03). 트리거는 2026-09-22 에
+  // 장전 브리핑 핸들러(수동 버튼) + 자동 트리거 2슬롯(`STAGE_TIMES` · 08:00·09:03). 트리거는 2026-09-22 에
   // 켜졌다(T6 · premarket.ts의 AUTO_TRIGGER_ENABLED = true). 데몬 자동 START 는 여기가
   // 아니라 daemonControl.ts 가 소유한다 — 아침 순서를 한 플래그에 묶지 않는다.
   await registerPremarket(roots)

@@ -10,7 +10,7 @@
  *   호스트 ID 실패는 전부 **통과**다. 막으면 Supabase 장애 하나가 그날 손절 감시를 0 으로 만든다
  *   (이 시스템에서 멈춤은 안전이 아니다 · 스펙 판정 3). ⛔ 판독 실패를 거부로 바꾸지 마라.
  * ★ **GET 만으로 끝내지 않는다 — 조건부 PATCH claim 이 본체다**(스펙 판정 4). 두 PC 의 GUI 가
- *   같은 분에 09:05 자동 START 를 쏘면 둘 다 "원격 없음" 을 본다. PATCH 는 단일 `UPDATE … WHERE`
+ *   같은 분에 08:55 자동 START 를 쏘면 둘 다 "원격 없음" 을 본다. PATCH 는 단일 `UPDATE … WHERE`
  *   이고 Postgres 가 같은 행의 동시 UPDATE 를 직렬화하며 WHERE 를 새 행 버전에 재평가하므로
  *   정확히 한 쪽만 1행을 받는다(`commands.mjs` claim 선례).
  */
@@ -166,7 +166,7 @@ export function claimFilter(myHostId, nowMs) {
 /**
  * 반환 `{ action: 'START' | 'REFUSE', code, warn, refuse }`. **던지지 않는다** — 가드 자체의
  * 예기치 못한 예외는 `GUARD_ERROR`(통과)로 접는다. ⛔ 거부로 접지 마라: 가드의 결함이 매일
- * 09:05 데몬을 죽이는 것이 이 스펙이 만들 수 있는 최악의 회귀다.
+ * 아침 자동 START 데몬을 죽이는 것이 이 스펙이 만들 수 있는 최악의 회귀다.
  * 거부 경로는 원격에 쓰지 않는다(`OTHER_HOST_LIVE` 는 PATCH 0 · `LOST_RACE` 는 0행 PATCH 뒤 추가 요청 0).
  */
 export async function guardRemoteDaemon({
