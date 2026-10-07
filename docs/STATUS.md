@@ -75,6 +75,11 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `BG-2` — **데몬 가동 중 브리핑 허용** (LLM +0 · KIS 호출 분할·임대) (2026-10-07)
+
+스펙은 [`WORK-2026-10-07-bg-briefing-watch-gap.md`](WORK-2026-10-07-bg-briefing-watch-gap.md) · 커밋 `0a4577b`.
+데몬이 2단계를 직접 수행하고 guest 권한으로 KIS 한도를 임대로 나눠 쓴다(R1~R4 규칙 40~43). 데몬 ∧ 오늘 계획만 거부(DAEMON_PLAN_EXISTS). AH 게이트 DAEMON* 삭제. 손실 한도 1회 강화. 브리핑 상한 guest 30분. 임대 모델 R1~R4 강화. 실물 확인(M1~M6) 진행 중 — M5 = BG-3 착수 선결.
+
 ### 후보 `BT` — **포지션을 모르는 PC 의 데몬이 원격 실거래 포지션 행을 지우던 결함** 종결 (KIS·LLM +0 · Supabase DELETE 감소) (2026-10-06)
 
 스펙은 [`archive/WORK-2026-10-05-bt-positions-delete-guard.md`](archive/WORK-2026-10-05-bt-positions-delete-guard.md) · 커밋 `59bc3ac`.
