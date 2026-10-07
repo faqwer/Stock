@@ -71,7 +71,9 @@ import {
   computeCoreReservedByHoldings,
   effectiveQuotaWarning,
   financialVerdict,
+  getOrderableCashRetryOnce,
   getPriceRetryOnce,
+  CASH_RETRY_DELAY_MS,
   MIN_MARKET_CAP_KRW,
   planCandidate,
   applyDerivedLines,
@@ -12200,8 +12202,9 @@ const agQuoteSegments = (code) => {
  *   `{ __httpStatus }` 면 그 상태로 응답한다(일시 오류 모사). `quoteHits` 가 종목별 요청 수다 —
  *   재시도 단언은 출력이 아니라 **서버가 실제로 받은 요청 수**로 잰다(스텁 거짓 초록 방지).
  */
-const agStubKis = async (outputOf) => {
+const agStubKis = async (outputOf, { cashOf } = {}) => {
   const quoteHits = new Map()
+  let cashHits = 0
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     const json = (body, status = 200) => {
@@ -12210,6 +12213,11 @@ const agStubKis = async (outputOf) => {
     }
     if (url.pathname === '/oauth2/tokenP') return json({ access_token: 'gate-stub', expires_in: 86_400 })
     if (url.pathname.endsWith('/trading/inquire-psbl-order')) {
+      // BS — `cashOf(n)` 은 n번째 현금 요청(1부터)의 응답. `{ __httpStatus, body? }` 면 그 상태로 응답한다.
+      //   생략 시 기존과 같은 정상 응답(기존 호출부 무변경).
+      const n = ++cashHits
+      const o = cashOf?.(n)
+      if (o?.__httpStatus) return json(o.body ?? {}, o.__httpStatus)
       return json({ rt_cd: '0', output: { ord_psbl_cash: '100000000' } })
     }
     if (url.pathname.endsWith('/quotations/inquire-price')) {
@@ -12227,6 +12235,9 @@ const agStubKis = async (outputOf) => {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     quoteHits,
+    get cashHits() {
+      return cashHits
+    },
     close: () => new Promise((r) => server.close(r)),
   }
 }
@@ -17957,6 +17968,199 @@ console.log('\n2단계 시세 조회 일시 오류 1회 재시도 (BE)')
     }
     assert.deepEqual(defs, [join('scripts', 'build-plan.mjs')], `헬퍼 정의가 1벌이 아니다: ${defs.join(', ')}`)
     // ⓒ 데몬 0건은 G-BE3 가 잰다(중복 단언 없음).
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 BS — 2단계 주문가능현금 조회 일시 오류 1회 재시도 (G-BS1~4)
+// ---------------------------------------------------------------------------
+console.log('\n2단계 주문가능현금 조회 일시 오류 1회 재시도 (BS)')
+{
+  const bsStub = (seq) => {
+    const st = { calls: 0, sleeps: [], argc: [] }
+    st.getCash = async function () {
+      st.argc.push(arguments.length)
+      const x = seq[st.calls++]
+      if (x instanceof Error) throw x
+      return { orderableCash: x, checkedAt: 'T' }
+    }
+    st.sleep = async (ms) => { st.sleeps.push(ms) }
+    return st
+  }
+  const bsTransient = (m) => Object.assign(new Error(m), { transient: true })
+  const bsCall = (st) => getOrderableCashRetryOnce({ getCash: st.getCash, sleep: st.sleep })
+
+  await check('G-BS1 헬퍼 — 일시 1회 재시도(10초) · 영구 즉시 throw · 두 번째 실패는 transient 비전파 · 인자 없이 호출', async () => {
+    assert.equal(CASH_RETRY_DELAY_MS, 10_000, 'CASH_RETRY_DELAY_MS 가 10000 이 아니다')
+    // ⓐ 1차 일시 → 2차 성공 (delayMs 는 주입하지 않는다 — 기본값을 잰다)
+    let st = bsStub([bsTransient('KIS 주문가능현금 조회 실패: 타임아웃 8000ms'), 123])
+    const r = await bsCall(st)
+    assert.equal(r.orderableCash, 123, '두 번째 응답을 쓰지 않았다')
+    assert.equal(st.calls, 2)
+    assert.deepEqual(st.sleeps, [10_000], `대기가 10000ms 1회가 아니다: ${JSON.stringify(st.sleeps)}`)
+    // ⓔ 인자 없이 불렸다(balance.mjs §5.2 규약)
+    assert.deepEqual(st.argc, [0, 0], `getCash 가 인자와 함께 불렸다: ${JSON.stringify(st.argc)}`)
+    // ⓑ 2회 모두 일시 → throw · 호출 2 · transient 비전파 · '재시도 후 '
+    st = bsStub([bsTransient('a'), bsTransient('KIS 주문가능현금 조회 실패 (503): x')])
+    await assert.rejects(bsCall(st), (e) => {
+      assert.notEqual(e.transient, true, '두 번째 실패가 transient 를 옮겼다(상위 이중 재시도)')
+      assert.ok(e.message.startsWith('재시도 후 '), `메시지: ${e.message}`)
+      return true
+    })
+    assert.equal(st.calls, 2, '3번째 호출이 나갔다')
+    // ⓒ 표식 없는 throw → 호출 1 · 대기 0 (truthy 비-true 도 영구 — 엄격 비교)
+    for (const e of [new Error('KIS 주문가능현금 조회 실패 (400): 계좌 오류'), Object.assign(new Error('x'), { transient: 'yes' })]) {
+      st = bsStub([e, 1])
+      await assert.rejects(bsCall(st), (got) => got === e)
+      assert.equal(st.calls, 1, `영구 오류를 재시도했다: ${e.message}`)
+      assert.equal(st.sleeps.length, 0)
+    }
+    // ⓓ 1차 성공 → 호출 1 · 대기 0
+    st = bsStub([7])
+    assert.equal((await bsCall(st)).orderableCash, 7)
+    assert.equal(st.calls, 1)
+    assert.equal(st.sleeps.length, 0)
+  })
+
+  check('G-BS2 balance.mjs 태깅 — fetch reject·5xx 만 transient · rt_cd 거부·필드 부재는 아님 · 토큰 transient 전파', () => {
+    // 자식 프로세스 — 토큰 캐시를 임시 디렉터리로 격리하고 `globalThis.fetch` 를 스텁한다(G-BE2 규약 · 실 KIS 0건).
+    const tmp = mkdtempSync(join(tmpdir(), 'bs2-'))
+    const balUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'balance.mjs')).href
+    const script =
+      `const m = await import(${JSON.stringify(balUrl)})\n` +
+      'let mode\n' +
+      'globalThis.fetch = async (u) => {\n' +
+      "  if (String(u).includes('/oauth2/tokenP')) {\n" +
+      "    if (mode === 'token') throw new DOMException('signal timed out', 'TimeoutError')\n" +
+      "    return new Response(JSON.stringify({ access_token: 'tk', expires_in: 86400 }), { status: 200 })\n" +
+      '  }\n' +
+      "  if (mode === 'timeout') throw new DOMException('signal timed out', 'TimeoutError')\n" +
+      "  if (mode === '503') return new Response('busy', { status: 503 })\n" +
+      "  if (mode === '400') return new Response(JSON.stringify({ rt_cd: '1', msg1: '계좌 오류' }), { status: 400 })\n" +
+      "  if (mode === 'rt') return new Response(JSON.stringify({ rt_cd: '1', msg1: '계좌 오류' }), { status: 200 })\n" +
+      "  if (mode === 'nofield') return new Response(JSON.stringify({ rt_cd: '0', output: { x: '1' } }), { status: 200 })\n" +
+      "  return new Response(JSON.stringify({ rt_cd: '0', output: { ord_psbl_cash: '99500000' } }), { status: 200 })\n" +
+      '}\n' +
+      'const out = {}\n' +
+      "for (const k of ['timeout', '503', '400', 'rt', 'nofield', 'ok']) {\n" +
+      '  mode = k\n' +
+      '  try { out[k] = { v: (await m.getOrderableCash()).orderableCash } } catch (e) { out[k] = { t: e.transient ?? null, msg: e.message } }\n' +
+      '}\n' +
+      // ⓖ 토큰 캐시(임시 TMP 안)를 지운 뒤 토큰 fetch reject — auth.mjs 의 표식이 그대로 전파되는가
+      "const { readdirSync, rmSync } = await import('node:fs')\n" +
+      "const { join } = await import('node:path')\n" +
+      "for (const f of readdirSync(process.env.TMP)) if (f.includes('kis-token')) rmSync(join(process.env.TMP, f), { force: true })\n" +
+      "mode = 'token'\n" +
+      "try { out.token = { v: (await m.getOrderableCash()).orderableCash } } catch (e) { out.token = { t: e.transient ?? null, msg: e.message } }\n" +
+      'console.log(JSON.stringify(out))\n'
+    try {
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: {
+          ...process.env,
+          TEMP: tmp, TMP: tmp, TMPDIR: tmp,
+          KIS_BASE_URL: 'https://bs2-gate.invalid',
+          KIS_APP_KEY: 'BS2GATEKEY0000', KIS_APP_SECRET: 'BS2GATESECRET0000',
+          KIS_CANO: '50000000', KIS_ACNT_PRDT_CD: '01', TRADING_MODE: 'paper',
+          KIS_RATE_LIMIT_PER_SEC: '0.8',
+        },
+        encoding: 'utf8',
+        timeout: 60_000,
+      })
+      assert.equal(r.status, 0, `자식 실패: ${r.stdout}${r.stderr}`)
+      const out = JSON.parse(r.stdout.trim().split('\n').pop())
+      assert.equal(out.timeout.t, true, `ⓐ 타임아웃이 transient 가 아니다: ${JSON.stringify(out.timeout)}`)
+      assert.match(out.timeout.msg, /^KIS 주문가능현금 조회 실패: 타임아웃 \d+ms$/, 'ⓐ 메시지가 바뀌었다')
+      assert.equal(out['503'].t, true, `ⓑ 503 이 transient 가 아니다: ${JSON.stringify(out['503'])}`)
+      assert.notEqual(out['400'].t, true, `ⓒ 400 rt_cd 거부가 transient 다: ${JSON.stringify(out['400'])}`)
+      assert.match(out['400'].msg ?? '', /^KIS 주문가능현금 조회 실패 \(400\): 계좌 오류$/, `ⓒ 메시지가 바뀌었다: ${JSON.stringify(out['400'])}`)
+      assert.notEqual(out.rt.t, true, `ⓓ 200 rt_cd 거부가 transient 다: ${JSON.stringify(out.rt)}`)
+      assert.ok(out.rt.msg, `ⓓ 200 rt_cd 거부가 throw 되지 않았다: ${JSON.stringify(out.rt)}`)
+      assert.notEqual(out.nofield.t, true, `ⓔ 필드 부재가 transient 다: ${JSON.stringify(out.nofield)}`)
+      assert.match(out.nofield.msg ?? '', /ord_psbl_cash/, `ⓔ 필드 부재가 throw 되지 않았다: ${JSON.stringify(out.nofield)}`)
+      assert.deepEqual(out.ok, { v: 99_500_000 }, `ⓕ 정상 응답 반환값이 바뀌었다: ${JSON.stringify(out.ok)}`)
+      assert.equal(out.token.t, true, `ⓖ 토큰 fetch reject 의 transient 가 전파되지 않았다: ${JSON.stringify(out.token)}`)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BS3 배선 — build-plan·apply-plan 이 헬퍼 경유 · 정의 1벌 · 데몬·executor 무접촉 · 메시지 판정 0', () => {
+    // ⓐ build-plan (주석 제거본 · 함수 경계는 진짜 줄바꿈)
+    const bp = agStripComments(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8').replace(/\r\n/g, '\n'))
+    const start = bp.indexOf('export async function getOrderableCashRetryOnce(')
+    assert.ok(start >= 0, '헬퍼 정의를 찾지 못했다')
+    const end = bp.indexOf('\n}\n', start)
+    assert.ok(end > start, '헬퍼 본문 끝을 찾지 못했다')
+    const body = bp.slice(start, end)
+    const outside = bp.slice(0, start) + bp.slice(end)
+    assert.equal((outside.match(/await getOrderableCash\(/g) ?? []).length, 0, 'build-plan 에 getOrderableCash 직접 호출이 남았다')
+    const ci = outside.indexOf('await getOrderableCashRetryOnce(')
+    assert.ok(ci >= 0, 'build-plan 에 헬퍼 호출이 없다')
+    const catchEnd = outside.indexOf('\n  }\n', outside.indexOf('catch (e)', ci))
+    const catchBlk = outside.slice(ci, catchEnd)
+    assert.ok(/catch \(e\) \{[\s\S]*process\.exit\(1\)/.test(catchBlk), `현금 실패 catch 가 process.exit(1) 이 아니다:\n${catchBlk}`)
+    assert.ok(!/exitCodeFor/.test(catchBlk), '현금 실패 catch 가 exitCodeFor 를 쓴다(2단계에는 부모 재시도가 없다)')
+    // ⓔ 메시지 기반 판정 0 · 엄격 비교
+    assert.ok(!/타임아웃|timeout/i.test(body.replaceAll('setTimeout(', '')), '헬퍼가 메시지로 재시도를 판정한다')
+    assert.ok(!/\.message\.includes/.test(body), '헬퍼가 message.includes 로 판정한다')
+    assert.ok(body.includes('?.transient !== true'), '헬퍼 판정이 transient 엄격 비교가 아니다')
+    // ⓑ apply-plan (agApplyCode = 주석 제거본)
+    assert.equal((agApplyCode.match(/await getOrderableCash\(/g) ?? []).length, 0, 'apply-plan 에 getOrderableCash 직접 호출이 남았다')
+    assert.equal((agApplyCode.match(/getOrderableCashRetryOnce\(/g) ?? []).length, 1, 'apply-plan 의 헬퍼 호출이 1건이 아니다')
+    assert.match(
+      agApplyCode,
+      /import \{[^}]*\bgetOrderableCashRetryOnce\b[^}]*\} from '\.\/build-plan\.mjs'/,
+      'apply-plan 이 헬퍼를 build-plan 에서 import 하지 않는다',
+    )
+    // ⓒ 정의 1벌 — 게이트 자신은 뺀다
+    const defs = []
+    for (const dir of ['scripts', 'engine']) {
+      for (const f of readdirSync(join(REPO_ROOT_PATH, dir), { recursive: true })) {
+        if (!String(f).endsWith('.mjs') || String(f).endsWith('test-gate.mjs')) continue
+        const code = agStripComments(readFileSync(join(REPO_ROOT_PATH, dir, String(f)), 'utf8'))
+        const n = (code.match(/\bfunction\s+getOrderableCashRetryOnce\b|\bgetOrderableCashRetryOnce\s*=[^=]/g) ?? []).length
+        for (let k = 0; k < n; k++) defs.push(join(dir, String(f)))
+      }
+    }
+    assert.deepEqual(defs, [join('scripts', 'build-plan.mjs')], `헬퍼 정의가 1벌이 아니다: ${defs.join(', ')}`)
+    // ⓓ 데몬·executor 무접촉
+    for (const f of ['daemon.mjs', 'executor.mjs']) {
+      const code = readFileSync(join(REPO_ROOT_PATH, 'engine', f), 'utf8')
+      assert.ok(!/transient|getOrderableCashRetryOnce/.test(code), `engine/${f} 에 transient·재시도 헬퍼가 생겼다`)
+    }
+  })
+
+  // ★ 요청 수는 **스텁 서버가 받은 수**(cashHits)로 잰다 — 출력만 보면 스텁이 503 을 무시해도 초록이다.
+  //   실행 규약은 G-AG12 그대로(임시 STOCK_ROOT · 스텁 KIS · 새틀라이트만 → consumedOnDate 무접촉) ·
+  //   플래그는 --no-price-check 만(가격·상태·재무 루프를 건너뛰어 현금 검증에 바로 도달한다).
+  const bsRunApply = async (cashOf) => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-bs-apply-')))
+    const stub = await agStubKis(() => null, { cashOf })
+    const draftPath = join(root, 'draft.json')
+    writeFileSync(draftPath, JSON.stringify(agApplyDraft))
+    try {
+      const r = await agRun([AG_APPLY, draftPath, '--no-price-check'], agStubEnv(root, stub.url))
+      return { ...r, saved: existsSync(join(root, 'state', `plan-${agToday}.json`)), cashHits: stub.cashHits }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  await check('G-BS4 apply-plan 주입 — 현금 503 1회는 재시도로 통과 · 400 rt_cd 거부는 재시도 0', async () => {
+    // ⓐ 1번째 503 → 2번째 정상 (실제 10초 대기 포함)
+    const a = await bsRunApply((n) => (n === 1 ? { __httpStatus: 503 } : null))
+    assert.equal(a.cashHits, 2, `ⓐ 현금 요청이 2회가 아니다 (${a.cashHits}): ${a.out.slice(-1500)}`)
+    assert.equal(a.code, 0, `ⓐ exit 0 이 아니다 (실측 ${a.code}): ${a.out.slice(-1500)}`)
+    assert.equal(a.saved, true, `ⓐ plan 파일이 생성되지 않았다: ${a.out.slice(-1500)}`)
+    assert.match(a.out, /주문가능현금 조회 일시 오류/, `ⓐ 재시도 로그가 없다: ${a.out.slice(-1500)}`)
+    // ⓑ 1번째 400 + rt_cd '1' → 영구 · 재시도 0
+    const b = await bsRunApply((n) => (n === 1 ? { __httpStatus: 400, body: { rt_cd: '1', msg1: '스텁 계좌 오류' } } : null))
+    assert.equal(b.code, 1, `ⓑ exit 1 이 아니다 (실측 ${b.code}): ${b.out.slice(-1500)}`)
+    assert.match(b.out, /주문가능현금 조회 실패/, `ⓑ 거부 사유가 없다: ${b.out.slice(-1500)}`)
+    assert.doesNotMatch(b.out, /재시도 후/, 'ⓑ 영구 오류를 재시도했다')
+    assert.equal(b.cashHits, 1, `ⓑ 현금 요청이 1회가 아니다 (${b.cashHits})`)
+    assert.equal(b.saved, false, 'ⓑ plan 파일이 저장됐다')
   })
 }
 

@@ -215,7 +215,11 @@ export async function getOrderableCash(
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (e) {
-    throw new Error(`KIS 주문가능현금 조회 실패: ${timeoutMessage(e, timeoutMs)}`)
+    // `transient` — 2단계(`build-plan`·`apply-plan`)의 1회 재시도 판정 표식(후보 `BS`).
+    // 데몬은 읽지 않는다(다음 tick·`BM` 지연 재시도가 데몬의 재시도다). 메시지는 바꾸지 않는다.
+    const err = new Error(`KIS 주문가능현금 조회 실패: ${timeoutMessage(e, timeoutMs)}`)
+    err.transient = true
+    throw err
   }
   const text = await res.text()
   let j = {}
@@ -225,7 +229,10 @@ export async function getOrderableCash(
     /* non-JSON */
   }
   if (!res.ok || j?.rt_cd !== '0') {
-    throw new Error(`KIS 주문가능현금 조회 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    const err = new Error(`KIS 주문가능현금 조회 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    // 5xx 만 일시로 본다 — 2xx/4xx 의 rt_cd 거부(계좌·권한·파라미터)는 다시 물어도 같다(`BS` §4.1).
+    if (res.status >= 500) err.transient = true
+    throw err
   }
 
   const o = (Array.isArray(j.output) ? j.output[0] : j.output) ?? {}

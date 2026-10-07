@@ -21,14 +21,14 @@
 import { readFileSync } from 'node:fs'
 
 import { CORE_REFRESH_MAX_ORDINAL, kstParts, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
-import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
 import { loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
 // 잠근 정의와 갈라진다.
 // `getPriceRetryOnce`(BE-2) — 시세 획득만 일시 오류 1회 재시도한다. 정의는 build-plan 한 벌이다.
-import { financialVerdict, getPriceRetryOnce, quoteIsLive, screenStatus } from './build-plan.mjs'
+// `getOrderableCashRetryOnce`(BS) — 현금 검증의 주문가능현금 조회도 같은 규약으로 1회 재시도한다.
+import { financialVerdict, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, screenStatus } from './build-plan.mjs'
 import { markSnapshotConsumed } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
@@ -746,7 +746,7 @@ if (errors.length === 0) {
     push('cashKRW', `예산 합계(${requiredKRW})보다 작음`) // 내부 불일치는 KIS 호출 전에 잡는다
   } else {
     try {
-      const { orderableCash, checkedAt } = await getOrderableCash()
+      const { orderableCash, checkedAt } = await getOrderableCashRetryOnce()
       const factor = Math.min(1, (orderableCash * (1 - CASH_RESERVE_RATIO)) / gatedKRW)
 
       if (factor < 0.9) {

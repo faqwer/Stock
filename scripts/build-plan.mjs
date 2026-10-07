@@ -787,6 +787,39 @@ export async function getPriceRetryOnce(
 }
 
 /**
+ * 2단계 주문가능현금 조회 — 일시 오류에 한해 **1회만** 다시 묻는다 (후보 `BS` · 2026-10-07).
+ *
+ * 실측(2026-10-01): `build-plan` 이 현금 조회 타임아웃 8초 1회로 exit 1 → 그날 계획 없음 = 진입 0.
+ * `getPriceRetryOnce` 의 형제다(판정 규약 동일 · `transient` 엄격 비교 · 두 번째 실패는 표식 비전파).
+ * 대기가 10초인 이유: 실패가 8초 무응답 뒤에 확정되므로 서버 회복 틈을 더 주되, 두 곳
+ * (`build-plan`·`apply-plan`) 모두 1회씩 재시도해도 09:05 자동 START 전에 끝나는 값이다(스펙 §5.3).
+ * 로그 접두사가 `[cash-retry]` 인 이유: 두 스크립트가 공유한다.
+ * `getCash` 는 **인자 없이** 부른다(`balance.mjs` §5.2 규약 — 계좌 단위 조회).
+ * ⛔ 데몬 경로에 사본을 만들지 마라 — 데몬은 다음 tick·`BM` 지연 재시도가 재시도다.
+ * ⛔ 실패를 추정·0·어제 값으로 메우지 마라 — 계획이 없으면 진입 0 이고 그것이 안전한 쪽이다.
+ */
+export const CASH_RETRY_DELAY_MS = 10_000
+
+export async function getOrderableCashRetryOnce({
+  getCash = getOrderableCash,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  delayMs = CASH_RETRY_DELAY_MS,
+} = {}) {
+  try {
+    return await getCash()
+  } catch (e1) {
+    if (e1?.transient !== true) throw e1
+    console.log(`[cash-retry] 주문가능현금 조회 일시 오류 — ${delayMs}ms 뒤 1회 재시도 (${e1.message})`)
+  }
+  await sleep(delayMs)
+  try {
+    return await getCash()
+  } catch (e2) {
+    throw new Error('재시도 후 ' + (e2?.message ?? String(e2)))
+  }
+}
+
+/**
  * 제외 1건을 기록한다. **분류는 여기(push 지점)에서 코드로 붙인다** — stderr `제외:` 문자열을
  * 사후 파싱하면 문구가 바뀌는 날 조용히 오분류된다. `text` 는 기존 문구 그대로다.
  * `reasons` 가 없으면 세지 않는다(기존 4인자 `assignByPriority` 호출).
@@ -1054,7 +1087,7 @@ async function main() {
   //      없다. 조회가 실패하면 계획 파일을 만들지 않는다 — 없는 계획은 진입 0건이라 안전 방향이다.
   let orderableCash
   try {
-    ;({ orderableCash } = await getOrderableCash())
+    ;({ orderableCash } = await getOrderableCashRetryOnce())
   } catch (e) {
     process.stderr.write(`주문가능현금 조회 실패 — 계획을 만들지 않는다: ${e.message}\n`)
     process.exit(1)
