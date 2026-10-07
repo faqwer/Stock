@@ -56,8 +56,8 @@ function assertYmd(v, label) {
 }
 
 async function call(path, trId, body, kis) {
-  await acquire()
   const token = await getToken(kis)
+  await acquire()
   const timeoutMs = httpTimeoutMs('KIS_ORDER_TIMEOUT_MS', DEFAULT_RESV_TIMEOUT_MS)
   let res
   try {

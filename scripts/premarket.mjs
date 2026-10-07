@@ -30,7 +30,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -49,6 +49,8 @@ const RESULT_MARKER = 'PREMARKET_RESULT'
 
 /** 1단계 산출물 = `screen-candidates`의 stdout 그대로(§2.2). 새 스키마를 만들지 않는다. */
 const stage1Path = (date) => statePath(`premarket-stage1-${date}.json`)
+/** 오늘 계획 파일 — 데몬 가드 2곳(BG-2 규칙 27)과 2단계 판독이 함께 쓴다. ⛔ 경로 식 사본을 새로 만들지 마라. */
+const todayPlanFile = (date) => statePath(`plan-${date}.json`)
 
 /**
  * 단계 사이 간격. rate limiter(`engine/kis/limiter.mjs`)는 **프로세스 스코프**라 프로세스
@@ -193,7 +195,7 @@ export const STAGE1_REASON_LABELS = Object.freeze({
   KIS_TRANSIENT: 'KIS 서버 일시 장애 (응답 없음 · 서버 오류 · 토큰 발급 제한)',
   STEP_FAILED: '하위 단계 오류 (일시 장애 아님)',
   OUTPUT_INVALID: '하위 단계 산출물 이상',
-  DAEMON_RUNNING: '데몬 가동 중',
+  DAEMON_PLAN_EXISTS: '데몬 가동 중 · 오늘 계획 이미 있음',
 })
 
 /**
@@ -358,11 +360,11 @@ async function runStage1(today, ctx) {
     async (attempt) => {
       // 실패한 앞 시도의 국면이 최종 실패 알림에 남지 않게 시도마다 비운다.
       ctx.regime = null
-      // race — 재시도 창(~23분) 동안 CLI 로 데몬이 떴으면 regime.json 교체·limiter 겹침이 된다.
-      // main 첫머리 가드를 **시도마다** 다시 잰다(판독 소유자 daemonPid.mjs 재사용). 영구 — 재시도 0.
+      // race — 재시도 창(~23분) 동안 데몬이 뜨고 계획이 생겼을 수 있다. main 첫머리 가드와 **같은
+      // 술어**를 시도마다 다시 잰다(BG-2 규칙 27 · 판독 소유자 daemonPid.mjs 재사용). 영구 — 재시도 0.
       const livePidNow = runningDaemonPid()
-      if (livePidNow) {
-        fail('사전 점검', `데몬이 가동 중이다 (pid ${livePidNow}). 정지한 뒤 다시 실행하십시오.`, 'DAEMON_RUNNING')
+      if (livePidNow && existsSync(todayPlanFile(today))) {
+        fail('사전 점검', `데몬(pid ${livePidNow})이 가동 중이고 오늘 계획이 이미 있다 (${todayPlanFile(today)}) — 가동 중에는 계획을 교체하지 않는다.`, 'DAEMON_PLAN_EXISTS')
       }
       // 중간 산출물은 state/가 아니라 임시 디렉터리에 둔다. 상태가 아니라 파이프의 이음매다.
       const tmp = mkdtempSync(join(tmpdir(), 'premarket-'))
@@ -500,18 +502,21 @@ async function runStage2(today, ctx) {
   // 4) 검증 게이트. 초안이 state/plan-*.json이 되는 유일한 경로다.
   runStage('계획 검증', 'apply-plan.mjs', [statePath(`plan-draft-${today}.json`)])
 
-  const plan = readJSON(statePath(`plan-${today}.json`))
+  const plan = readJSON(todayPlanFile(today))
   if (!plan || !Array.isArray(plan.candidates)) {
-    fail('계획 검증', `계획 파일을 읽지 못했다: ${statePath(`plan-${today}.json`)}`)
+    fail('계획 검증', `계획 파일을 읽지 못했다: ${todayPlanFile(today)}`)
   }
   const totalBudgetKRW = plan.candidates.reduce((s, c) => s + (Number(c.budgetKRW) || 0), 0)
 
   // 알림에는 국면·후보 수·총 예산만 싣는다. 예수금(cashKRW)·계좌번호는 싣지 않는다(`secret:`).
   //
   // ⚠️ 옛 문구 *"데몬은 자동으로 뜨지 않습니다"* 는 2026-08-18 자동 START 이후 **사실이 아니다**
-  //    (§2.6) — 화면·알림이 사용자를 틀린 기대에 두면 그가 수동 START를 누르고, 그것이 2단계를
-  //    막는다. 기동 **시각**은 `gui/main/daemonControl.ts::AUTO_START_TIMES`가 소유한다.
+  //    (§2.6) — 화면·알림이 사용자를 틀린 기대에 두면 거짓이 쌓인다(BG-2 이전에는 그 수동 START 가
+  //    2단계를 막았다). 기동 **시각**은 `gui/main/daemonControl.ts::AUTO_START_TIMES`가 소유한다.
   //    여기에 숫자를 복사하면 그 상수가 움직이는 날(T3) 한쪽만 바뀌어 알림이 거짓말을 한다.
+  // BG-2 규칙 33 — 데몬이 이미 떠 있으면(장중 복구·수동 조기 START) 그 데몬이 다음 tick 에 계획을 싣는다
+  //    (매 tick 재적재 · P1). 그날 사용자에게 "GUI 가 띄운다" 고 말하면 거짓이다.
+  const daemonUp = runningDaemonPid() > 0
   await notify([
     `📋 장전 브리핑 2단계 완료 — ${today}`,
     ``,
@@ -519,7 +524,9 @@ async function runStage2(today, ctx) {
     `후보: ${plan.candidates.length}종목${screening?.skipped ? ` (제외 ${screening.skipped}건)` : ''}`,
     `총 예산: ${totalBudgetKRW.toLocaleString('ko-KR')}원`,
     ``,
-    `계획을 확인하십시오. 데몬 기동은 GUI가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`,
+    daemonUp
+      ? `계획을 확인하십시오. 가동 중인 데몬이 다음 tick 에 계획을 싣습니다.`
+      : `계획을 확인하십시오. 데몬 기동은 GUI가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`,
     ``,
     `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
   ])
@@ -553,16 +560,19 @@ async function main(stage) {
   // `retryUntilMs` — 자동 08:30 1단계에만 GUI 가 넘기는 재시도 마감(BH R4-1 · 아니면 null = 재시도 0).
   const ctx = { stageNo: stage, regime: null, retryUntilMs: stage1RetryDeadline(stage) }
   try {
-    // 0) 어떤 파일도 건드리기 전에 데몬부터 확인한다. **스테이지와 무관하게 여기가 첫머리다.**
+    // 0) 어떤 파일도 건드리기 전에 데몬·오늘 계획부터 확인한다. **스테이지와 무관하게 여기가 첫머리다.**
     //    뒤에 두면 앞 단계가 이미 regime.json을 갈아치운 뒤가 된다.
     //
-    // **이 가드가 GUI가 아니라 여기 있는 이유:** 데몬은 틱마다 `plan-*.json`·`regime.json`을
-    // 다시 읽는다. 가동 중에 갈아치우면 **장중에 진입 판정과 손절폭이 바뀐다.**
-    // GUI(`premarket.ts`)에도 같은 검사가 있지만, 그것만으로는 `node scripts/premarket.mjs`
+    // BG-2 규칙 27 — 데몬 가동 중 브리핑은 **오늘 계획이 없을 때만** 돈다(guest · KIS 한도 임대).
+    //    데몬은 틱마다 `plan-*.json` 을 다시 읽으므로 가동 중 계획은 *없음 → 생성* 한 방향만 허용한다
+    //    (교체 = 장중에 진입 판정이 바뀐다). 국면 교체의 tick 소비자는 진입 판정뿐이고 계획이 없으면 진입 0 ·
+    //    손실 한도는 데몬 규칙 31 이 1회 강화만 한다. ⛔ 데몬 가동만으로 거부를 되살리지 마라 ·
+    //    ⛔ 거부 문구에 정지 지시를 넣지 마라(감시 공백으로 안내하게 된다).
+    // **이 가드가 GUI가 아니라 여기 있는 이유:** GUI 의 `TODAY_PLAN` 만으로는 `node scripts/premarket.mjs`
     // 한 줄이 규칙을 통째로 우회한다 — 파일을 쓰는 쪽이 스스로를 지켜야 한다.
     const livePid = runningDaemonPid()
-    if (livePid) {
-      fail('사전 점검', `데몬이 가동 중이다 (pid ${livePid}). 정지한 뒤 다시 실행하십시오.`, 'DAEMON_RUNNING')
+    if (livePid && existsSync(todayPlanFile(today))) {
+      fail('사전 점검', `데몬(pid ${livePid})이 가동 중이고 오늘 계획이 이미 있다 (${todayPlanFile(today)}) — 가동 중에는 계획을 교체하지 않는다.`, 'DAEMON_PLAN_EXISTS')
     }
 
     // 전체 실행(인자 없음)은 **`--stage 1` → `--stage 2`를 같은 프로세스에서 순차 호출**하는

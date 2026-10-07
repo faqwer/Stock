@@ -55,8 +55,6 @@ export type GateCode =
   | 'TODAY_PLAN'
   | 'UNKNOWN_POSITIONS'
   | 'DEADLINE'
-  | 'DAEMON_HOLDINGS'
-  | 'DAEMON'
 
 export interface GateVerdict {
   allowed: boolean
@@ -77,7 +75,6 @@ export interface PremarketStatus {
   todayPlanExists: boolean
   /**
    * 거래일인데 **2단계 슬롯 시각이 지나도록** 오늘 계획이 없다(사후 경고).
-   * ⚠️ `startBlocksStage2`(사전 경고)와 **반대 축**이다 — 합치지 마라.
    */
   staleToday: boolean
   /**
@@ -94,12 +91,6 @@ export interface PremarketStatus {
    * 구 main 대비 optional 이고, 배열이 아닐 수 있다고 보고 읽는다(부재 = 그 문구를 아예 안 띄운다).
    */
   stageTimes?: readonly string[]
-  /**
-   * **지금 기동하면 오늘 2단계가 차단되는가.** 거래일·시각·계획 존재를 main 이 함께 보고 내려준
-   * 값이다 — ⛔ 렌더러에서 `new Date()`·달력으로 다시 판정하지 마라(거짓 경고가 진짜 경고를 죽인다).
-   * 부재 = 미지 → 경고하지 않는다(`=== true` 로만 읽는다).
-   */
-  startBlocksStage2?: boolean
   /**
    * 실행 가부 판정. **권위는 main이다.** 여기만 optional 인 이유는 **부재가 곧 의미를 갖기
    * 때문**이다 — *"판정 불가 → 버튼 비활성"*(`pmGate?.allowed !== true`). 나머지 필드는

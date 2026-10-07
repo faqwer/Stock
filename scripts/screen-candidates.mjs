@@ -30,7 +30,7 @@
 
 import { getToken, kisConfig, commonHeaders, exitCodeFor } from '../engine/kis/auth.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
-import { acquire } from '../engine/kis/limiter.mjs'
+import { acquire, limiterRole } from '../engine/kis/limiter.mjs'
 import { getCandles, DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
@@ -443,8 +443,10 @@ async function main() {
   // ⚠️ **데몬 상호배제 (G-D59).** build-plan 과 같은 락을 잡는다 — write-then-check.
   //    락 안에서 KIS 를 부르므로 GUI 자동 START 는 09:00 까지 지연 재시도된다.
   //    실패 메시지는 acquireBuildPlanLock 이 낸다("데몬이 실행 중" · "편성이 이미 실행 중").
+  //    BG-2 규칙 28 — KIS 한도 임대(guest)로 도는 장전 브리핑 자식만 데몬 거부를 면제한다(칸을 나눠 쓰므로
+  //    손절 감시 시세가 밀리지 않는다). 그 밖의 실행은 오늘처럼 거부.
   try {
-    acquireBuildPlanLock()
+    acquireBuildPlanLock({ allowDaemon: limiterRole() === 'guest' })
   } catch (e) {
     process.stderr.write(`${e.message}\n`)
     process.exit(1)

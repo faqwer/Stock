@@ -67,15 +67,15 @@ export interface SnapshotApi {
  * 장전 브리핑(국면 판정 → 종목 선발 → 계획 생성 → 검증). **두 함수 모두 인자를 받지 않는다** —
  * 날짜·경로·모드를 렌더러가 지정할 수 있으면 검증 게이트를 우회할 수 있다(W-1의 정신).
  *
- * `run()`의 `result`: `done` | `failed` | `busy` | `blocked`. 데몬 가동 중에는 `blocked`다 —
- * 장중에 계획·국면 파일이 갈아치워지면 진입 판정과 손절폭이 바뀐다.
+ * `run()`의 `result`: `done` | `failed` | `busy` | `blocked`. 데몬 가동은 차단 사유가 아니다(후보 BG-2) —
+ * 브리핑이 KIS 한도를 임대받아 감시와 함께 돌고, 오늘 계획이 이미 있으면 `TODAY_PLAN` 으로 막힌다(교체 없음).
  *
  * **이 표면으로는 주문이 나가지 않는다.** 데몬 기동은 `daemon.start()`뿐이고, 그것은 사용자가
  * 직접 눌러야 한다(인간 관문).
  *
  * `status()`의 `gate`(`{ allowed, code, reason }`)가 **실행 가부의 권위**다 — 렌더러는 그것을
  * 표시할 뿐이고, `run()`도 실행 직전에 main에서 같은 판정을 다시 돌린다(후보 AH §5.2).
- * `code`: `BUSY` | `TODAY_PLAN` | `UNKNOWN_POSITIONS` | `DEADLINE` | `DAEMON_HOLDINGS` | `DAEMON`.
+ * `code`: `BUSY` | `TODAY_PLAN` | `UNKNOWN_POSITIONS` | `DEADLINE`.
  */
 export interface PremarketApi {
   run(): Promise<unknown>

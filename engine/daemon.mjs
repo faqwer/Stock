@@ -147,8 +147,11 @@ const MARKET_PULSE_INTRADAY_SEC = Number(process.env.MARKET_PULSE_INTRADAY_SEC ?
 const ENV_MAX_DAILY_LOSS_PCT = Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT)
 // 국면값과 합쳐 기동 시 확정한다(main). 분모(baseEquityKRW)가 당일 고정이듯 한도도
 // 고정이어야 한다 — 장중에 regime.json이 바뀌어 한도가 풀리면 트립 직전에 안전장치가
-// 사라진다. 확정 전까지는 환경변수 값을 쓴다.
+// 사라진다. 확정 전까지는 환경변수 값을 쓴다. 예외는 BG-2 규칙 31 의 **1회 강화** 하나뿐이다.
 let maxDailyLossPct = ENV_MAX_DAILY_LOSS_PCT
+// BG-2 규칙 31 ② — 기동 시 국면이 오늘 것이 아니었는가(기동 1회 대입) · 1회 강화 래치(되돌리지 않는다).
+let bootRegimeStale = false
+let lossLimitRechecked = false
 const RESOLVE_PENDING_SEC = 30
 const TICK_SEC = 5
 
@@ -700,6 +703,22 @@ async function tick() {
 
   const positionsData = readJSON(POSITIONS_FILE) ?? { updatedAt: null, positions: [] }
   const regime = readJSON(REGIME_FILE) ?? { params: {} }
+  // BG-2 규칙 31 ③ — 기동 시 국면이 stale 이었던 날, 데몬 가동 중 브리핑이 오늘 국면을 처음 쓰면 한도를
+  //   **1회 · 강화 방향으로만** 다시 계산한다(예전엔 장중 브리핑 = STOP→START 재기동이 이 일을 했다).
+  //   보유 패스·일일 손실 판정보다 앞이어야 그 tick 판정이 새 한도를 본다. 실패해도 데몬은 죽지 않는다.
+  const lossRecheck = recheckDailyLossLimit({
+    bootRegimeStale,
+    rechecked: lossLimitRechecked,
+    regime,
+    today: kstDate(),
+    current: maxDailyLossPct,
+    compute: () => computeDailyLossLimit({ regimeRaw: regime, today: kstDate(), settings, strategies }),
+  })
+  lossLimitRechecked = lossRecheck.rechecked
+  if (lossRecheck.action !== 'skip') {
+    if (lossRecheck.action === 'tighten') maxDailyLossPct = lossRecheck.pct
+    log(`일일 손실 한도 재검사(오늘 국면 첫 관측 · 1회) — ${lossRecheck.detail}`)
+  }
   const plan = loadTodayPlan()
   // 진입 게이트 파라미터의 원천을 여기서 확정한다 (§④ S2 · 스펙 ④ §6.1). 활성 전략 목록에서
   // 뽑은 포트폴리오 값이 `regime.params` 위치를 대체한다. **regime 객체 자체를 mutate 하지 않는다** —
@@ -2009,6 +2028,64 @@ function strictestOf(list, field) {
   return Math.max(...list.map((x) => x.strategy[field]))
 }
 
+/**
+ * 일일 손실 한도 계산 (§6.1-5 · BG-2 규칙 31 ①). **기동과 tick 재검사가 이 함수 하나를 부른다** — ⛔ 사본 금지.
+ * 활성 전략 값(다전략은 가장 엄격한 값)·없으면 `paramsFor` fallback 을 env 와 합쳐 더 엄격한 쪽을 고른다.
+ * 국면이 오늘 것이 아니면(stale) 국면 원천을 쓰지 않는다 — 어제 DOWNTREND 의 -2% 가 오늘 청산 트리거가 된다.
+ */
+export function computeDailyLossLimit({ regimeRaw, today, settings: st, strategies: sg, envPct = ENV_MAX_DAILY_LOSS_PCT }) {
+  const regimeStale = regimeRaw?.asOfDate !== today
+  // §④ S2: `resolveDailyLossLimit` 의 `regimePct` 인자 소스를 활성 전략(`max_daily_loss_pct`) 으로
+  // 교체한다. 우선순위 규칙은 그대로 — env 와 전략값 중 **더 엄격한 쪽**을 채택한다(§6.1-5).
+  // 활성 전략을 못 정한 경우(파일 없음·매핑 실패·DOWNTREND) 는 fallback 으로 paramsFor 를 쓴다 —
+  // 옛 regime.params.maxDailyLossPct 경로와 정합이며, stale 국면은 여기서도 무시한다.
+  let strategyLossPct
+  let regimeSource
+  if (!regimeStale && regimeRaw?.regime) {
+    const active = resolveActiveStrategies(regimeRaw, st, sg)
+    if (active.list.length > 0) {
+      // 다전략에서는 **가장 엄격한(0 에 가까운) 값**을 채택한다 (④ §6.4). list[0] 을 쓰면
+      // 느슨한 전략을 배열 첫 자리에 두는 것만으로 엄격한 전략의 한도가 통째로 무시된다.
+      strategyLossPct = strictestOf(active.list, 'max_daily_loss_pct')
+      regimeSource = `strategy=${active.list.map((x) => x.key).join('+')}`
+    } else {
+      // fallback: 전략 파일이 없거나 매핑에서 못 찾음. paramsFor 가 국면 기본을 준다.
+      try {
+        strategyLossPct = paramsFor(regimeRaw.regime).maxDailyLossPct
+        regimeSource = `paramsFor(${regimeRaw.regime})`
+      } catch {
+        strategyLossPct = undefined
+        regimeSource = '알 수 없는 국면'
+      }
+    }
+  }
+  const limit = resolveDailyLossLimit(envPct, strategyLossPct)
+  return { pct: limit.pct, source: limit.source, strategyLossPct, regimeSource, regimeStale, warnings: limit.warnings }
+}
+
+/**
+ * 일일 손실 한도 1회 강화 판정 (BG-2 규칙 31 ③ · 순수 함수 — `compute` 만 주입).
+ * - 기동 시 국면이 신선했던 날 · 이미 재검사한 뒤 · 국면이 아직 오늘 것이 아니면 `skip`(무접촉).
+ * - 그 밖에는 **래치를 판정 전에 세운다** — `compute` 가 던져도 재시도하지 않는다(`error` · 기존 값 유지).
+ * - 새 값이 더 엄격(음수라 0 에 더 가까운 쪽 · `strictestOf` 와 같은 방향)할 때만 `tighten`. 같거나 느슨하면 `keep`.
+ * ⛔ 완화 방향 금지 · ⛔ 두 번째 변경 금지.
+ * @returns {{ rechecked: boolean, action: 'skip'|'tighten'|'keep'|'error', pct: number, detail?: string }}
+ */
+export function recheckDailyLossLimit({ bootRegimeStale: stale, rechecked, regime, today, current, compute }) {
+  if (!stale || rechecked || regime?.asOfDate !== today) return { rechecked, action: 'skip', pct: current }
+  let next
+  try {
+    next = compute()
+  } catch (e) {
+    return { rechecked: true, action: 'error', pct: current, detail: `계산 실패 — ${current}% 유지: ${e?.message ?? e}` }
+  }
+  const src = `${next.source}${next.regimeSource ? ` [${next.regimeSource}]` : ''}`
+  if (Number.isFinite(next?.pct) && next.pct > current) {
+    return { rechecked: true, action: 'tighten', pct: next.pct, detail: `${current}% → ${next.pct}% (강화 · ${src})` }
+  }
+  return { rechecked: true, action: 'keep', pct: current, detail: `${current}% 유지 (재계산 ${next?.pct}% · ${src} · 같거나 느슨함)` }
+}
+
 // ---------- 메인 ----------
 
 async function main() {
@@ -2084,38 +2161,16 @@ async function main() {
   // 분모만 틀리지만, 여기는 stale이 곧 주문이라 더 엄격해야 한다.
   const regimeRaw = readJSON(REGIME_FILE)
   const regimeStale = regimeRaw?.asOfDate !== kstDate()
+  bootRegimeStale = regimeStale // 규칙 31 ② — tick 의 1회 강화 재검사가 이 값을 본다
   if (regimeStale && regimeRaw?.params?.maxDailyLossPct != null) {
     log(
       `⚠️  국면 파일이 오늘 것이 아니다 (asOfDate=${regimeRaw?.asOfDate ?? '없음'}, 오늘=${kstDate()})` +
         ` — 국면 손실 한도를 무시하고 환경변수를 쓴다. 장전 브리핑(워크플로우 A)을 확인하라.`,
     )
   }
-  // §④ S2: `resolveDailyLossLimit` 의 `regimePct` 인자 소스를 활성 전략(`max_daily_loss_pct`) 으로
-  // 교체한다. 우선순위 규칙은 그대로 — env 와 전략값 중 **더 엄격한 쪽**을 채택한다(§6.1-5).
-  // 활성 전략을 못 정한 경우(파일 없음·매핑 실패·DOWNTREND) 는 fallback 으로 paramsFor 를 쓴다 —
-  // 옛 regime.params.maxDailyLossPct 경로와 정합이며, stale 국면은 여기서도 무시한다.
-  let strategyLossPct
-  let regimeSource
-  if (!regimeStale && regimeRaw?.regime) {
-    const active = resolveActiveStrategies(regimeRaw, settings, strategies)
-    if (active.list.length > 0) {
-      // 다전략에서는 **가장 엄격한(0 에 가까운) 값**을 채택한다 (④ §6.4). list[0] 을 쓰면
-      // 느슨한 전략을 배열 첫 자리에 두는 것만으로 엄격한 전략의 한도가 통째로 무시된다.
-      strategyLossPct = strictestOf(active.list, 'max_daily_loss_pct')
-      regimeSource = `strategy=${active.list.map((x) => x.key).join('+')}`
-    } else {
-      // fallback: 전략 파일이 없거나 매핑에서 못 찾음. paramsFor 가 국면 기본을 준다.
-      try {
-        strategyLossPct = paramsFor(regimeRaw.regime).maxDailyLossPct
-        regimeSource = `paramsFor(${regimeRaw.regime})`
-      } catch {
-        strategyLossPct = undefined
-        regimeSource = '알 수 없는 국면'
-      }
-    }
-  }
-  const limit = resolveDailyLossLimit(ENV_MAX_DAILY_LOSS_PCT, strategyLossPct)
-  maxDailyLossPct = limit.pct // **대입은 여기 한 곳뿐** — 장중에 바꾸지 않는다
+  const limit = computeDailyLossLimit({ regimeRaw, today: kstDate(), settings, strategies })
+  const { strategyLossPct, regimeSource } = limit
+  maxDailyLossPct = limit.pct // **대입은 기동 1곳 + 규칙 31 의 1회 강화 1곳뿐** — 그 밖에는 장중에 바꾸지 않는다
   for (const w of limit.warnings) log(`⚠️  ${w}`)
   log(
     `일일 손실 한도 ${maxDailyLossPct}% ` +

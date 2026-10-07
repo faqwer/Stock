@@ -60,8 +60,8 @@ async function placeOrder(side, { ticker, qty, price, market = false }, kis, tra
   }
 
   const trId = TR_ID[side][trading.isPaper ? 'paper' : 'live']
-  await acquire()
   const token = await getToken(kis)
+  await acquire()
   const body = {
     CANO: trading.cano,
     ACNT_PRDT_CD: trading.acntPrdtCd,
@@ -132,8 +132,8 @@ export async function cancel(
   if (!orderId || !orgNo) throw new Error('cancel: orderId / orgNo 필수')
 
   const trId = TR_ID.cancel[trading.isPaper ? 'paper' : 'live']
-  await acquire()
   const token = await getToken(kis)
+  await acquire()
   const body = {
     CANO: trading.cano,
     ACNT_PRDT_CD: trading.acntPrdtCd,

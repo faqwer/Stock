@@ -80,8 +80,8 @@ export const DEFAULT_QUOTE_TIMEOUT_MS = 5_000
 /** 현재가 조회. { price, previousClose, open, high, low, volume, changePct, status } */
 export async function getPrice(ticker, config = kisConfig()) {
   assertTicker(ticker)
-  await acquire()
   const token = await getToken(config)
+  await acquire()
   const url = new URL(`${config.baseUrl}/uapi/domestic-stock/v1/quotations/inquire-price`)
   url.searchParams.set('fid_cond_mrkt_div_code', 'J')
   url.searchParams.set('fid_input_iscd', ticker)
@@ -149,8 +149,8 @@ export async function getCandles(
   const start = from ?? yyyymmdd(new Date(today.getTime() - 150 * 86400_000))
   const end = to ?? yyyymmdd(today)
 
-  await acquire()
   const token = await getToken(config)
+  await acquire()
   const url = new URL(`${config.baseUrl}/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice`)
   url.searchParams.set('FID_COND_MRKT_DIV_CODE', 'J')
   url.searchParams.set('FID_INPUT_ISCD', ticker)

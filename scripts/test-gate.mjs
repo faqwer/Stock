@@ -6618,7 +6618,8 @@ check('G-Z2 ★★ 두 진입점 모두 pid 락 안쪽에서 · 발동 조건 �
   // build-plan 은 G-Z1 이 실물로 확인하지만, "락 안쪽" 은 spawn 으로 관측되지 않는다.
   const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
   const bpMain = bp.slice(bp.indexOf('async function main()'))
-  const bpLock = bpMain.indexOf('acquireBuildPlanLock()')
+  // BG-2 규칙 28 — build-plan 은 인자(`{ allowDaemon }`)를 넘긴다. 괄호를 닫아 찾으면 -1 → 아래 부재 가드가 빨강.
+  const bpLock = bpMain.indexOf('acquireBuildPlanLock(')
   const bpSeed = bpMain.indexOf('ensureLocalSeed(')
   // ★ 부재 가드가 없으면 -1 < seedIdx 가 참이라, 락이 헬퍼로 감싸지거나 이름이 바뀐 순간
   //   순서 단언이 **조용히 무력화**된다 (cm 쪽과 같은 형태로 맞춘다).
@@ -7661,8 +7662,12 @@ await check('G-D59 데몬 상호배제 5계약 (ⓐ~ⓔ)', async () => {
     //   KIS 확인은 exit code + stderr 로 한다 (KIS 환경 필요 없음 — .env 이슈로 fail 하면 exit ≠ 0 이지만
     //   그건 이 게이트가 잡는 실패 원인이 아니다). 대신 stderr 에 "데몬" 이라는 토큰이 있어야 한다.
     writeFileSync(join(stateDir, 'daemon.pid'), String(process.pid), { mode: 0o600 })
+    // BG-2 규칙 28 — guest 만 데몬 거부를 면제받는다. 여기는 exclusive 경로라 계속 거부여야 한다
+    //   (부모 셸에 KIS_LIMITER_ROLE 이 남아 있어도 재는 축이 바뀌지 않게 명시적으로 지운다).
+    const d59Env = { ...process.env, STOCK_ROOT: tmpRoot }
+    delete d59Env.KIS_LIMITER_ROLE
     let r = spawnSync(process.execPath, [script, '--regime', 'UPTREND'], {
-      env: { ...process.env, STOCK_ROOT: tmpRoot },
+      env: d59Env,
       encoding: 'utf8',
       timeout: 15000,
     })
@@ -11460,22 +11465,15 @@ const ahWith = (opts, fn) => {
   }
 }
 
-check('G-AH1 보유 술어 — 데몬O·보유0 → DAEMON · 데몬O·보유1 → DAEMON_HOLDINGS(문구에 "정지 후" 금지) · 데몬X·보유1 → 허용', () => {
-  assert.equal(ahCode({ daemonRunning: true, positionCount: 0 }), 'DAEMON')
-  const held = ahGate(ahIn({ daemonRunning: true, positionCount: 3 }))
-  assert.equal(held.code, 'DAEMON_HOLDINGS', `보유가 있는데 ${held.code} 다 — 화면이 사용자를 무감시 공백으로 안내한다`)
-  assert.match(held.reason, /보유 3종목/, `사유에 보유 수가 없다: ${held.reason}`)
-  // 이 조항이 스펙의 핵심이다 — 보유가 있을 때 정지를 권하면 손절 감시가 5~10분 사라진다.
-  assert.doesNotMatch(held.reason, /정지 후/, `DAEMON_HOLDINGS 문구가 정지를 권한다: ${held.reason}`)
-  // 데몬이 없으면 지금 이 순간 잃는 감시가 0이다 — 대가를 치를지는 사람이 정한다(확인 대화).
-  const free = ahGate(ahIn({ daemonRunning: false, positionCount: 3 }))
-  assert.equal(free.allowed, true, `데몬 없이 보유만 있는데 막혔다: ${free.code}`)
-  assert.equal(free.code, null)
-  // 소스: 보유 분기가 `daemonRunning` 판정 **뒤**에 붙어 있다(본문 내 위치 비교).
-  assert.ok(
-    ahGateBody.indexOf('daemonRunning') < ahGateBody.indexOf('DAEMON_HOLDINGS'),
-    '보유 분기가 daemonRunning 판정보다 앞에 있다 — 데몬이 없는 날에도 보유만으로 막힌다',
-  )
+// BG-2 규칙 29 개정 — 옛 `DAEMON`·`DAEMON_HOLDINGS` 기대를 지웠다(데몬 가동은 거부 사유가 아니다).
+check('G-AH1 보유 술어 — 데몬O·보유0/3 → 허용 · 데몬X·보유3 → 허용 (BG-2 개정 · 데몬·보유는 거부 사유가 아니다)', () => {
+  for (const [daemonRunning, positionCount] of [[true, 0], [true, 3], [false, 3]]) {
+    const v = ahGate(ahIn({ daemonRunning, positionCount }))
+    assert.equal(v.allowed, true, `데몬=${daemonRunning}·보유=${positionCount} 인데 ${v.code} 로 막혔다 — 무감시 공백으로 안내하는 거부가 되살아났다`)
+    assert.equal(v.code, null)
+  }
+  // 소스: 게이트 본문이 데몬 가동을 판정에 쓰지 않는다(입력 필드는 watchGapRisk·타임아웃 선택용으로 남는다).
+  assert.doesNotMatch(ahGateBody, /daemonRunning|positionCount/, '게이트 본문이 데몬·보유 수로 판정한다 — BG-2 규칙 29 위반')
 })
 
 check('G-AH2 마감 시각 — 거래일 13:59 허용 · 14:00 DEADLINE · 21:00 DEADLINE · 토요일 21:00 허용 · 리터럴 1곳', () => {
@@ -11577,7 +11575,8 @@ check('G-AH4 미지 = 차단 — 파싱 실패 → UNKNOWN_POSITIONS · 파일 �
     const i = ahCollect(roots, ahCal, ahNow)
     assert.equal(i.positionCount, 3, `두 파티션 합계가 ${i.positionCount} 다`)
     assert.equal(i.daemonRunning, true, '데몬 pid 판독이 배선되지 않았다')
-    assert.equal(ahGate(i).code, 'DAEMON_HOLDINGS')
+    // BG-2 규칙 29 — 데몬 가동 + 보유는 허용이다(옛 기대 DAEMON_HOLDINGS).
+    assert.equal(ahGate(i).allowed, true, `데몬 가동 + 보유 3 인데 ${ahGate(i).code} 로 막혔다`)
   })
   // 소스: 판독기가 ENOENT 와 파싱 실패를 **다르게** 처리한다(판독기는 1벌 · 사본 금지).
   const roSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'rollover.ts'), 'utf8')
@@ -11589,7 +11588,7 @@ check('G-AH4 미지 = 차단 — 파싱 실패 → UNKNOWN_POSITIONS · 파일 �
   assert.match(ahTs, /readPositionsPartition/, 'premarket.ts 가 공용 판독기를 쓰지 않는다 — 사본 금지(F-16)')
 })
 
-check('G-AH5 판정 순서 — ⓐ TODAY_PLAN 이 가장 앞 · ⓑ DEADLINE 이 데몬 검사 앞 · ⓒ 미지가 보유 판정 앞', () => {
+check('G-AH5 판정 순서 — ⓐ TODAY_PLAN 이 가장 앞 · ⓒ 미지가 시각 앞 · 소스 순서 BUSY→TODAY_PLAN→UNKNOWN→DEADLINE (BG-2 개정)', () => {
   // ⓐ 그날 내내 참인 조건이 맨 앞이다. 뒤에 두면 "STOP 했더니 오늘은 이미 돌았다고 한다".
   assert.equal(
     ahCode({
@@ -11601,13 +11600,12 @@ check('G-AH5 판정 순서 — ⓐ TODAY_PLAN 이 가장 앞 · ⓑ DEADLINE 이
     }),
     'TODAY_PLAN',
   )
-  // ⓑ 시각은 사용자가 무엇을 해도 안 바뀐다 — STOP 뒤의 "2단계 발견"을 막는다.
-  assert.equal(ahCode({ daemonRunning: true, positionCount: 1, minutesOfDayKST: 14 * 60 + 30 }), 'DEADLINE')
-  // ⓒ 5번이 그 수를 쓴다 — 미지인 채로 통과시키면 판정이 거짓말이 된다.
-  assert.equal(ahCode({ positionsReadable: false, daemonRunning: true, positionCount: 1 }), 'UNKNOWN_POSITIONS')
+  // (옛 ⓑ "DEADLINE 이 데몬 검사 앞" 은 대상 소멸 — BG-2 가 데몬 검사를 지웠다.)
+  // ⓒ 미지인 채로 통과시키면 C-2 경고가 거짓말이 된다 — 시각보다 앞이다.
+  assert.equal(ahCode({ positionsReadable: false, daemonRunning: true, positionCount: 1, minutesOfDayKST: 14 * 60 + 30 }), 'UNKNOWN_POSITIONS')
   assert.equal(ahCode({ running: true, todayPlanExists: true }), 'BUSY')
   // 소스 순서도 함께 잰다(값 단언만으로는 분기가 중복 추가된 경우를 못 가른다).
-  const order = ['BUSY', 'TODAY_PLAN', 'UNKNOWN_POSITIONS', 'DEADLINE', 'DAEMON_HOLDINGS', 'DAEMON']
+  const order = ['BUSY', 'TODAY_PLAN', 'UNKNOWN_POSITIONS', 'DEADLINE']
   const at = order.map((c) => ahGateBody.indexOf(`'${c}'`))
   assert.deepEqual(
     at.filter((i) => i < 0),
@@ -11635,14 +11633,14 @@ check('G-AH6 진입 창 무변경 — maxPrice 계수·resolveEntryRef 선언이
   )
 })
 
-check('G-AH7 엔진·스크립트 무오염 — premarket.mjs 데몬 가드 유지 · 시각/포지션 판정 0건 · GUI 새 타이머 0개', () => {
+check('G-AH7 엔진·스크립트 무오염 — premarket.mjs DAEMON_PLAN_EXISTS 가드 2곳 · 시각/포지션 판정 0건 · GUI 새 타이머 0개', () => {
   const pm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8')
-  // ⓐ 0번 단계 데몬 가드는 그대로 둔다(불변식 2 · 우회 경로를 만들지 않는다).
-  // BH — 1단계 시도마다 같은 가드를 다시 잰다(재시도 창 race) → 0번 단계 1 + 시도 본문 1 = 2.
+  // ⓐ `DAEMON_PLAN_EXISTS` 가드 2곳(0번 단계 + 1단계 시도마다 · BG-2 규칙 27) + 2단계 완료 문구 판독 1곳
+  //    (규칙 33) = 3. 우회 경로를 만들지 않는다(불변식 2).
   assert.equal(
     (pm.match(/runningDaemonPid\(\)/g) ?? []).length,
-    2,
-    'premarket.mjs 의 데몬 가드(0번 단계 + 1단계 시도마다)가 2곳이 아니다(N-3 · BH)',
+    3,
+    'premarket.mjs 의 데몬 판독(가드 2 + 완료 문구 1)이 3곳이 아니다(N-3 · BH · BG-2)',
   )
   // ⓑ 14:00 은 **유용성**의 문제라 GUI 가 소유한다 — 스크립트는 개발자의 수동 복구 경로다.
   assert.equal((pm.match(/marketPhase\(/g) ?? []).length, 0, 'premarket.mjs 에 시각 게이트가 들어갔다(불변식 1)')
@@ -11959,7 +11957,7 @@ await check('G-AG2 2단계 진입 조건 fail-closed — stage1-missing · 어�
   }
 })
 
-await check('G-AG3 데몬 가동 중이면 스테이지와 무관하게 사전 점검에서 멈춘다 (§2.1-4 · 파일 무변경)', async () => {
+await check('G-AG3 데몬 가동 중 + 오늘 계획 있음이면 스테이지와 무관하게 사전 점검에서 멈춘다 (§2.1-4 · BG-2 규칙 27 · 파일 무변경)', async () => {
   // `--stage=2` 도 실제 CLI 경로로 함께 잰다 — 파싱이 살아 있어야 이 가드에 도달한다.
   for (const args of [['--stage', '1'], ['--stage', '2'], ['--stage=2'], []]) {
     agWithRoot((root, stateDir) => {
@@ -11967,6 +11965,8 @@ await check('G-AG3 데몬 가동 중이면 스테이지와 무관하게 사전 �
       writeFileSync(join(stateDir, 'daemon.pid'), String(process.pid), { mode: 0o600 })
       writeFileSync(join(stateDir, `premarket-stage1-${agToday}.json`), JSON.stringify({ asOfDate: agToday, regime: 'UPTREND', candidates: [] }))
       writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime: 'UPTREND', params: {} }))
+      // BG-2 — 데몬 가동만으로는 거부하지 않는다. 오늘 계획까지 있으면(=교체) 거부한다.
+      writeFileSync(join(stateDir, `plan-${agToday}.json`), JSON.stringify({ candidates: [] }))
       const before = agSnapshot(stateDir)
       const r = spawnSync(process.execPath, [AG_PREMARKET, ...args], {
         env: agEnv(root),
@@ -11974,8 +11974,8 @@ await check('G-AG3 데몬 가동 중이면 스테이지와 무관하게 사전 �
         timeout: 30_000,
       })
       const out = `${r.stdout}\n${r.stderr}`
-      assert.equal(r.status, 1, `[${args.join(' ') || '전체'}] 데몬 가동 중인데 exit ${r.status}`)
-      assert.match(out, /데몬이 가동 중/, `[${args.join(' ') || '전체'}] 사유가 데몬이 아니다: ${out.slice(0, 300)}`)
+      assert.equal(r.status, 1, `[${args.join(' ') || '전체'}] 데몬 가동 + 오늘 계획인데 exit ${r.status}`)
+      assert.match(out, /"reasonCode":"DAEMON_PLAN_EXISTS"/, `[${args.join(' ') || '전체'}] 사유가 DAEMON_PLAN_EXISTS 가 아니다: ${out.slice(0, 300)}`)
       assert.match(out, /사전 점검/, `[${args.join(' ') || '전체'}] 사전 점검 단계에서 멈추지 않았다`)
       assert.deepEqual(agSnapshot(stateDir), before, `[${args.join(' ') || '전체'}] state/ 가 바뀌었다`)
     })
@@ -12703,11 +12703,13 @@ const ag3bAt = async (iso, fn) => {
  * (AH 하네스와 같은 방식) → AH 게이트가 `DAEMON` 으로 막는다 = 실패 모드 #6.
  * ⛔ 실 `state/` 를 쓰지 마라 · ⛔ `repo` 에 리포 루트를 주지 마라(진짜 브리핑이 spawn 된다).
  */
-const ag3bRoot = ({ plan = null, daemonAlive = false } = {}) => {
+const ag3bRoot = ({ plan = null, daemonAlive = false, badPositions = false } = {}) => {
   const data = mkdtempSync(join(tmpdir(), 'ag3b-pm-'))
   mkdirSync(join(data, 'state'), { recursive: true })
   if (plan) writeFileSync(join(data, 'state', `plan-${plan}.json`), JSON.stringify({ candidates: [] }))
   if (daemonAlive) writeFileSync(join(data, 'state', 'daemon.pid'), String(process.pid))
+  // BG-2 이후 데몬 가동은 blocked 를 만들지 않는다 — blocked 픽스처는 포지션 판독 실패(UNKNOWN_POSITIONS)다.
+  if (badPositions) writeFileSync(join(data, 'state', 'positions.json'), '{"positions":')
   // repo 는 **빈 임시 디렉터리**다 — 게이트를 통과하는 케이스에서도 spawn 이 즉시 실패한다.
   const repo = mkdtempSync(join(tmpdir(), 'ag3b-repo-'))
   return { repo, data }
@@ -12737,23 +12739,22 @@ check('G-AG18 ⓪ 픽스처 날짜가 전부 거래일이다 (아니면 아래�
 })
 
 await check('G-AG18 ⓐ 자동 경로 blocked → 알림 정확히 1건 · 사유 + 신규진입0 + 보유감시 · 기동약속/정지지시 0건 (§2.5-8·§2.6)', async () => {
-  await ag3bWith({ daemonAlive: true }, async (roots, calls) => {
+  await ag3bWith({ badPositions: true }, async (roots, calls) => {
     const r = await ag3bAt('2026-08-10T09:03:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
-    assert.equal(r, 'blocked', `데몬 가동 중 09:03 슬롯이 blocked 가 아니다: ${r}`)
+    assert.equal(r, 'blocked', `포지션 판독 실패인데 09:03 슬롯이 blocked 가 아니다: ${r}`)
     assert.equal(calls.length, 1, `blocked 알림이 ${calls.length}건이다 — 1건이어야 한다(조용한 유실 금지)`)
     const m = calls[0]
     // ⓐ-1 사유: 게이트 코드에서 온 문장이 실려야 한다(무엇이 막았는지 모르면 알림이 무의미하다).
-    assert.match(m, /사유: 데몬이 가동 중입니다/, `사유가 실리지 않았다:\n${m}`)
+    assert.match(m, /사유: 보유 포지션 파일을 읽지 못했습니다/, `사유가 실리지 않았다:\n${m}`)
     assert.match(m, /2단계/, `스테이지 번호가 없다:\n${m}`)
     // ⓐ-2 그날의 결과 두 축 — 하나라도 빠지면 사용자가 "감시까지 멈췄나" 로 오해한다.
     assert.match(m, /신규 진입은 0건/, `신규 진입 0 축이 없다:\n${m}`)
     assert.match(m, /보유 종목의 손절 감시/, `보유 감시 축이 없다:\n${m}`)
     // ⓐ-3 기동 약속·정지 지시·대기 지시 금지. T3 리뷰가 자동 START 상한 알림에서 차단한
-    //      유형이고, 게이트 문구를 그대로 실으면(`DAEMON` = "정지 후 … 실행하십시오")
-    //      알림이 사용자를 **무감시 공백으로 안내한다**.
+    //      유형이고, 게이트 문구(버튼용 안내)를 그대로 실으면 알림이 사용자를 엉뚱한 행동으로 안내한다.
     assert.doesNotMatch(m, /기동|정지|중지|멈추|기다|STOP/, `기동 약속·정지/대기 지시가 실렸다:\n${m}`)
-    assert.doesNotMatch(m, /정지 후 장전 브리핑을 실행/, `게이트 reason 이 그대로 실렸다:\n${m}`)
+    assert.doesNotMatch(m, /감시 대상 수를 확정할 수 없어/, `게이트 reason 이 그대로 실렸다:\n${m}`)
   })
 })
 
@@ -12780,7 +12781,7 @@ await check('G-AG18 ⓑ skip·미발화는 알림 0건 — 계획이 이미 있�
 //    (프로덕션 타이머와 같은 호출)이 켜진 상태로 도는지를 잰다 — 상수만 켜고 배선이 어긋나면
 //    ⓒ-1 은 초록인 채로 무인 실행이 0건이다.
 await check('G-AG18 ⓒ-1 비활성 주입(false)은 발화하지 않는다 — 슬롯도 소비하지 않는다', async () => {
-  await ag3bWith({ daemonAlive: true }, async (roots, calls) => {
+  await ag3bWith({ badPositions: true }, async (roots, calls) => {
     const off = await ag3bAt('2026-08-13T09:03:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, false))
     assert.equal(off, 'disabled', `플래그를 꺼서 불렀는데 ${off} 다 — 되돌릴 수 있는 비활성 경로가 사라졌다`)
@@ -12801,7 +12802,7 @@ await check('G-AG18 ⓒ-1 비활성 주입(false)은 발화하지 않는다 — 
 
 await check('G-AG18 ⓒ-2 기본값 호출(= 상수)은 켜져 있다 — 프로덕션 타이머 경로가 실제로 발화한다 (T6)', async () => {
   // 'lastFired' 가 모듈 전역이라 ⓒ-1 이 쓴 08-13 을 재사용하면 'skipped' 로 접힌다 — 새 거래일.
-  await ag3bWith({ daemonAlive: true }, async (roots, calls) => {
+  await ag3bWith({ badPositions: true }, async (roots, calls) => {
     // 3번째 인자를 **주지 않는 것**이 프로덕션 타이머(`setInterval` → tickPremarketTrigger(roots, cal))와
     // 같은 호출이다. 상수가 꺼져 있으면 여기가 'disabled' 로 접혀 빨개진다.
     const dflt = await ag3bAt('2026-08-19T09:03:00+09:00', () =>
@@ -12952,56 +12953,10 @@ const t4RendererSrc = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src')
 const t4Dc = readFileSync(join(t4RendererSrc, 'components', 'DaemonControl.tsx'), 'utf8')
 const t4Hook = readFileSync(join(t4RendererSrc, 'hooks', 'usePremarket.ts'), 'utf8')
 
-check('G-AG19 ⓐ 경고 술어 값 — 2단계 전 경고 · 지난 뒤 미경고 · 휴장일 미경고 · 계획 있으면 미경고 (§3.3)', () => {
-  const f = t4Pm.startBlocksStage2
-  assert.equal(typeof f, 'function', 'startBlocksStage2 가 main 에서 export 되지 않는다')
-  // 픽스처 전제부터 못박는다 — 아니면 아래가 전부 "거래일이 아니라서 false" 로 초록이 된다.
-  const tradingDay = '2026-09-18' // 금
-  const holiday = '2026-09-19' // 토
-  assert.equal(isTradingDay(new Date(`${tradingDay}T09:02:00+09:00`)), true, '픽스처 전제가 깨졌다(거래일)')
-  assert.equal(isTradingDay(new Date(`${holiday}T09:02:00+09:00`)), false, '픽스처 전제가 깨졌다(휴장일)')
-  const at = (iso, plan = false) => f(t4Cal, new Date(iso), plan)
-  // ① 아침 전 구간 — 아직 살릴 수 있다.
-  assert.equal(at(`${tradingDay}T08:00:00+09:00`), true, '08:00 에 경고가 없다 — 기동이 2단계를 버리는 시점이다')
-  assert.equal(at(`${tradingDay}T09:02:00+09:00`), true, '09:02 에 경고가 없다 — T4 의 주 시나리오를 놓친다')
-  // ② 경계 — 2단계 슬롯 정각부터는 기동이 그날 2단계를 못 막는다(그 뒤의 축은 staleToday 다).
-  assert.equal(at(`${tradingDay}T09:03:00+09:00`), false, '09:03 정각에 경고가 남았다 — 경계가 한 칸 밀렸다')
-  assert.equal(at(`${tradingDay}T09:04:00+09:00`), false, '09:04 에 경고가 떴다 — 지난 슬롯을 막겠다고 말한다')
-  // ③ 휴장일 — 멈출 것도 버릴 것도 없다. 이 축을 빼면 토요일 아침마다 거짓 경고다.
-  assert.equal(at(`${holiday}T09:02:00+09:00`), false, '토요일 09:02 에 경고가 떴다 — 거짓 경고가 진짜 경고를 죽인다')
-  // ④ 오늘 계획이 이미 있으면 기동이 버릴 것이 없다.
-  assert.equal(at(`${tradingDay}T09:02:00+09:00`, true), false, '계획이 있는데 경고가 떴다 — "계획 없음" 축이 빠졌다')
-  // ⑤ `staleToday` 와 **반대 축**임을 값으로 못박는다(합치면 둘 중 하나가 늘 거짓이 된다).
-  assert.notEqual(
-    at(`${tradingDay}T09:02:00+09:00`),
-    at(`${tradingDay}T09:04:00+09:00`),
-    '경고가 2단계 슬롯 전후로 갈리지 않는다 — 시각 축이 판정에서 빠졌다',
-  )
-})
+// (G-AG19 ⓐ — `startBlocksStage2` 경고 술어 값 — 는 BG-2 규칙 34 로 삭제됐다. 잔재 0 은 G-BG15 가 잰다.)
 
-check('G-AG19 ⓑ 배선·원천 — status 가 술어와 시각을 내려보낸다 · 새 시각 비교식 0건 (§2.5-5)', () => {
-  // 술어 본문: 세 축이 **모두** 있고, 시각 비교는 **기존 `timePassed` 하나**를 쓴다.
-  // 함수 경계 구분자는 **진짜 줄바꿈**이다 — 이스케이프하면 indexOf 가 -1 이라 검사 대상이
-  // 파일 전체가 되고 단언이 초록인 채로 죽는다(Z-1 이 값을 치른 유형).
-  const from = agPremarketTsCode.indexOf('export function startBlocksStage2(')
-  assert.ok(from > 0, 'premarket.ts 에서 startBlocksStage2 를 찾지 못했다')
-  const to = agPremarketTsCode.indexOf('\n}\n', from)
-  assert.ok(to > from, 'startBlocksStage2 의 끝을 찾지 못했다 — 단언이 파일 전체를 재고 있다')
-  const body = agPremarketTsCode.slice(from, to)
-  assert.ok(body.length > 50 && body.length < agPremarketTsCode.length / 2, `본문 추출이 이상하다: ${body.length}자`)
-  assert.match(body, /cal\.isTradingDay\(now\)/, '술어에서 거래일 축이 빠졌다')
-  assert.match(body, /timePassed\(cal, now, STAGE_TIMES\[1\]\)/, '2단계 시각 판정이 기존 timePassed·STAGE_TIMES 에서 오지 않는다')
-  // ⛔ 맨 `todayPlanExists` 로 재지 마라 — 인자 이름만 남아도 통과한다(역주입이 실증했다).
-  //    **부정 조건으로 쓰이는가**를 잰다. 값 단언(ⓐ ④)이 본진이고 이건 그 배선 확인이다.
-  assert.match(body, /&& !todayPlanExists/, '술어에서 "오늘 계획 없음" 축이 빠졌다')
-  // ⛔ 새 시각 비교식 금지 — 분 환산·시각 파싱이 본문에 생기면 원천이 둘로 갈라진다.
-  assert.doesNotMatch(body, /\d+\s*\*\s*60|split\(':'\)|getHours|kstParts/, '술어에 새 시각 비교식이 생겼다(원천 2벌)')
-  // status 배선 — 값이 화면까지 가지 않으면 위 단언은 순수 함수만 재고 끝난다(호출부 누락).
-  assert.match(
-    agPremarketTsCode,
-    /startBlocksStage2: startBlocksStage2\(cal, now, input\.todayPlanExists\)/,
-    'premarket:status 가 startBlocksStage2 를 안 내려준다',
-  )
+check('G-AG19 ⓑ 배선·원천 — status 가 시각을 내려보낸다 · 시각 리터럴 원천 1벌 (§2.5-5 · BG-2 개정: 경고 술어 삭제)', () => {
+  // (술어 `startBlocksStage2` 의 본문·배선 단언은 BG-2 규칙 34 로 대상 소멸 — 잔재 0 은 G-BG15.)
   assert.match(agPremarketTsCode, /\n      stageTimes: STAGE_TIMES,\n/, 'premarket:status 가 stageTimes 를 안 내려준다')
   // 시각의 원천은 상수 한 벌이다(따옴표 리터럴 기준).
   assert.equal((agPremarketTsCode.match(/'09:03'/g) ?? []).length, 1, "premarket.ts 에 '09:03' 리터럴이 2곳이다 — STAGE_TIMES 가 원천이다")
@@ -13044,11 +12999,7 @@ check('G-AG19 ⓒ 렌더러 소유권 — 경고·단계 판정 구간에 시각
   ]) {
     assert.doesNotMatch(region, re, `${why} — 판정의 소유자는 main 이다(토요일 거짓 경고 전례)`)
   }
-  // 경고는 main 의 술어를 **그대로** 읽는다(`?? true` 류 세탁 금지 — 미지가 경고가 되면 안 된다).
-  assert.match(region, /startBlocksStage2 === true/, '경고가 main 의 술어를 쓰지 않는다')
-  assert.doesNotMatch(region, /startBlocksStage2 \?\?/, '경고 술어에 기본값 세탁이 생겼다(미지 = 경고 아님)')
-  // 시각 문구는 status 값이고, 없으면 **아예 띄우지 않는다**(시각 없는 경고는 안내가 아니다).
-  assert.match(region, /pmStage2Time !== null/, '시각 부재를 견디지 않는다 — 경고가 빈 시각을 말한다')
+  // (T4 경고 구간 단언은 BG-2 규칙 34 로 대상 소멸 — 잔재 0 은 G-BG15.)
   assert.match(region, /Array\.isArray\(pmSt\?\.stageTimes\)/, 'stageTimes 부재를 견디지 않는다 — 렌더 크래시 = START 경로 상실')
 })
 
@@ -13063,9 +13014,7 @@ check('G-AG19 ⓓ 시각 리터럴 0건 — 렌더러 전역 (08:50 회귀 잠�
   }
   // 배지·경고가 값을 **렌더링**하는지(리터럴만 지우고 값을 안 쓰면 위 단언은 초록이다).
   assert.match(t4Dc, /\{status\.autoStart\.triggerTime\}/, '자동 START 배지가 triggerTime 을 렌더링하지 않는다')
-  assert.match(t4Dc, /\{pmStage2Time\}/, '경고가 2단계 시각을 렌더링하지 않는다')
-  assert.match(t4Dc, /데몬은 \$\{autoStartTime\}에 자동으로 뜹니다/, '경고가 자동 START 시각을 렌더링하지 않는다')
-  assert.match(t4Dc, /오늘 신규 진입이 없습니다/, '경고가 대가(신규 진입 0)를 말하지 않는다')
+  // (T4 경고의 시각 렌더 단언은 BG-2 규칙 34 로 대상 소멸 — 경고 자체가 사라졌다.)
   // ⛔ AH 가 고친 결함으로 되돌아가지 않는다 — 화면이 사용자를 무감시 공백으로 안내하면 안 된다.
   assert.doesNotMatch(t4Dc, /정지 후/, '화면에 "정지 후" 안내가 생겼다 — 무감시 공백으로 안내한다(AH ⛔)')
 })
@@ -13090,7 +13039,6 @@ check('G-AG19 ⓔ 5상태 전수 · 미지를 0으로 메우지 않는다 (훅 �
   // 구 main 대비 **부재를 견딘다**: optional 이라 무방비 인덱싱은 tsc 가 막는다.
   assert.match(t4Hook, /\n  stage1\?: \{ doneAt: string \| null; stale: boolean \}\n/, 'stage1 이 optional 이 아니다')
   assert.match(t4Hook, /\n  stageTimes\?: readonly string\[\]\n/, 'stageTimes 가 optional 이 아니다')
-  assert.match(t4Hook, /\n  startBlocksStage2\?: boolean\n/, 'startBlocksStage2 가 optional 이 아니다')
   // `stage`(단계명)와 `stageNo`(숫자)는 다른 축이다 — 덮으면 실패 단계가 화면에서 사라진다.
   assert.match(t4Hook, /\n  stage\?: string\n/, '훅에서 stage(단계명)가 사라졌다')
   assert.match(t4Hook, /\n  stageNo\?: number\n/, '훅에 stageNo 가 없다 — 어느 단계의 숫자인지 화면이 모른다')
@@ -13101,7 +13049,7 @@ check('G-AG19 ⓕ 웹 무오염 — 2단계 패널은 GUI 전용이다 (§7 T4 �
   const webSrc = join(REPO_ROOT_PATH, 'frontend', 'src')
   const files = readdirSync(webSrc, { recursive: true }).filter((f) => /\.tsx?$/.test(String(f)))
   assert.ok(files.length > 0, 'frontend/src 에 .ts(x) 가 없다 — 검사가 무력화됐다')
-  for (const t of ['startBlocksStage2', 'stageTimes', 'premarket-stage1']) {
+  for (const t of ['stageTimes', 'premarket-stage1']) {
     const hit = files.filter((f) => readFileSync(join(webSrc, f), 'utf8').includes(t)).map(String)
     assert.deepEqual(hit, [], `웹에 ${t} 가 생겼다 — 이 패널은 GUI 전용이다(웹은 데몬을 기동하지 않는다)`)
   }
@@ -17612,10 +17560,11 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
       assert.equal(calls.notify.length, 1)
       assert.equal(env, '2026-05-05', 'TOO_LATE 에도 오늘은 개장 취급이어야 한다')
     })
-    await awCase('2026-05-25', { stdout: awMarker('OPEN', '2026-05-25'), brief: { ok: false, result: 'blocked', gateCode: 'DAEMON' } }, (out, calls) => {
+    await awCase('2026-05-25', { stdout: awMarker('OPEN', '2026-05-25'), brief: { ok: false, result: 'blocked', gateCode: 'UNKNOWN_POSITIONS' } }, (out, calls) => {
       assert.equal(out, 'open-woken')
       assert.equal(calls.notify.length, 2, 'blocked 후속 알림이 1건이 아니다')
-      assert.ok(calls.notify[1].includes('데몬이 가동 중입니다'), calls.notify[1])
+      // BG-2 — 데몬 코드는 사라졌다. 남는 코드의 BLOCKED_CAUSE 문구가 실려야 한다(undefined 금지).
+      assert.ok(calls.notify[1].includes('보유 포지션 파일을 읽지 못했습니다'), calls.notify[1])
     })
     await awCase('2026-08-17', { stdout: awMarker('OPEN', '2026-08-17'), brief: { ok: false, result: 'failed', resultLineSeen: true } }, (_o, calls) => {
       assert.equal(calls.notify.length, 1, '마커 있는 failed 에 후속이 나갔다')
@@ -20095,10 +20044,13 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
     assert.equal(typeof stage1RetryDeadlineMs, 'function', 'gui/dist/main/premarket.js 가 stage1RetryDeadlineMs 를 export 하지 않는다(빌드 필요: npm --prefix gui run build:main)')
     assert.equal(typeof stage1RunTimeoutMs, 'function', 'gui/dist/main/premarket.js 가 stage1RunTimeoutMs 를 export 하지 않는다')
 
-    // ⓐ 거래일 08:30 KST → 마감 = 같은 날 08:53 KST epoch (= 09:03 − PREMARKET_TIMEOUT_MS(10분))
+    // ⓐ 거래일 08:30 KST → 마감 = 같은 날 08:53 KST epoch (= 09:03 − 선택된 상한(데몬 미가동 10분))
+    //    BG-2 규칙 32 — 상한은 세 번째 인자(`premarketTimeoutMs` 의 선택값)다. 값은 **데몬 미가동 입력**에서 잰다.
+    const cap = ahPremarket.premarketTimeoutMs({ daemonRunning: false })
+    assert.equal(cap, 600_000, `데몬 미가동 상한이 10분이 아니다: ${cap}`)
     const now0830 = new Date('2026-09-18T08:30:00+09:00')
     assert.equal(ahCal.isTradingDay(now0830), true, '픽스처 날짜(2026-09-18)가 거래일이 아니다 — 픽스처가 깨졌다')
-    const deadline = stage1RetryDeadlineMs(ahCal, now0830)
+    const deadline = stage1RetryDeadlineMs(ahCal, now0830, cap)
     assert.equal(
       deadline,
       new Date('2026-09-18T08:53:00+09:00').getTime(),
@@ -20106,7 +20058,7 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
     )
 
     // ⓑ 08:30 발화 시 kill 시각 = 09:02:40 KST(09:03 폴링 20초 전) — now + timeoutMs 로 잰다
-    const runTimeout = stage1RunTimeoutMs(ahCal, now0830)
+    const runTimeout = stage1RunTimeoutMs(ahCal, now0830, cap)
     const killAt = now0830.getTime() + runTimeout
     const pollAt0903 = new Date('2026-09-18T09:03:00+09:00').getTime()
     assert.ok(killAt < pollAt0903, `ⓑ kill 시각이 09:03 폴링 전이 아니다: ${new Date(killAt).toISOString()}`)
@@ -20117,7 +20069,7 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
     )
     // 1회 편성 상한(10분) 아래로는 줄지 않는다 — 마감 임박 호출도 정상 소요를 자르지 않는다.
     const nearDeadline = new Date('2026-09-18T08:58:00+09:00')
-    assert.ok(stage1RunTimeoutMs(ahCal, nearDeadline) >= 600_000, '마감 임박 호출에서 상한이 10분 미만으로 잘렸다')
+    assert.ok(stage1RunTimeoutMs(ahCal, nearDeadline, cap) >= 600_000, '마감 임박 호출에서 상한이 10분 미만으로 잘렸다')
 
     // ⓒ env·kill 상한이 `stage === 1` 조건 없이 계산되지 않는다 — 소스 단언(실제 호출은 KIS 를
     //    태운다 · G-AH9 와 같은 이유로 runPremarket 을 직접 부르지 않는다).
@@ -20130,12 +20082,12 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
     assert.equal((rpBody.match(/STAGE1_RETRY_ENV/g) ?? []).length, 1, 'runPremarket 안에 STAGE1_RETRY_ENV 참조가 1건이 아니다')
     assert.match(
       rpBody,
-      /const stage1Deadline = stage === 1 \? stage1RetryDeadlineMs\(cal, now\) : null/,
+      /const stage1Deadline = stage === 1 \? stage1RetryDeadlineMs\(cal, now, runCapMs\) : null/,
       'ⓒ 재시도 마감이 stage === 1 조건 없이 계산된다 — 2단계·전체 실행에도 env 가 실릴 수 있다',
     )
     assert.match(
       rpBody,
-      /const timeoutMs = stage === 1 \? stage1RunTimeoutMs\(cal, now\) : PREMARKET_TIMEOUT_MS/,
+      /const timeoutMs = stage === 1 \? stage1RunTimeoutMs\(cal, now, runCapMs\) : runCapMs/,
       'ⓒ 벽시계 kill 상한이 stage === 1 조건 없이 계산된다',
     )
     assert.match(
@@ -20173,7 +20125,7 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
     assert.ok(st1Calls.length >= 4 && psCalls.length >= 2 && rsCalls.length >= 3, `ⓐ fail( 호출 수가 이상하다 (${st1Calls.length}/${psCalls.length}/${rsCalls.length}) — 추출이 죽었다`)
     for (const c of [...st1Calls, ...psCalls]) take(c, /,\s*'([A-Z_]+)'\s*\)$/, '1단계')
     for (const c of rsCalls) take(c, /,\s*code\('([A-Z_]+)'\)(?:,\s*true)?\s*\)$/, 'runStage')
-    const guard = bhFailCalls(bhFn(bhPmCode, 'async function main(')).filter((c) => c.includes('데몬이 가동 중'))
+    const guard = bhFailCalls(bhFn(bhPmCode, 'async function main(')).filter((c) => c.includes("'DAEMON_PLAN_EXISTS'"))
     assert.equal(guard.length, 1, 'ⓐ 데몬 가드 fail( 를 특정하지 못했다')
     take(guard[0], /,\s*'([A-Z_]+)'\s*\)$/, '데몬 가드')
     // ⓑ 전수 — 쓰인 코드 == 라벨표 키 (양방향)
@@ -20264,16 +20216,18 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
     }
   })
 
-  check('G-BH10 race — 1단계 시도 본문 첫머리에서 데몬 가드를 다시 잰다 · DAEMON_RUNNING(영구) · 판독 소유자 재사용', () => {
+  check('G-BH10 race — 1단계 시도 본문 첫머리에서 데몬 가드를 다시 잰다 · DAEMON_PLAN_EXISTS(영구 · 계획 존재 함께) · 판독 소유자 재사용', () => {
     const st1 = bhFn(bhPmCode, 'async function runStage1(')
     const body = st1.slice(st1.indexOf('async (attempt) =>'))
     assert.ok(st1.indexOf('async (attempt) =>') > 0, '시도 본문 클로저를 찾지 못했다')
     const g = body.indexOf('runningDaemonPid()')
     const ind = body.indexOf("'market-indicators.mjs'")
     assert.ok(g > 0 && ind > g, `시도 본문에서 데몬 재확인(${g})이 market-indicators(${ind}) 앞에 없다 — 재시도 창에 뜬 데몬과 겹친다`)
-    const calls = bhFailCalls(body.slice(g, ind)).filter((c) => c.includes('데몬이 가동 중'))
+    const calls = bhFailCalls(body.slice(g, ind)).filter((c) => c.includes("'DAEMON_PLAN_EXISTS'"))
     assert.equal(calls.length, 1, '재확인 뒤 데몬 fail( 이 1건이 아니다')
-    assert.match(calls[0], /,\s*'DAEMON_RUNNING'\s*\)$/, '재확인 실패가 DAEMON_RUNNING 영구가 아니다(transient 금지)')
+    assert.match(calls[0], /,\s*'DAEMON_PLAN_EXISTS'\s*\)$/, '재확인 실패가 DAEMON_PLAN_EXISTS 영구가 아니다(transient 금지)')
+    // BG-2 규칙 27 — 술어가 계획 존재를 함께 본다(데몬 가동만으로 거부하지 않는다).
+    assert.match(body.slice(g, ind), /if \(livePidNow && existsSync\(todayPlanFile\(today\)\)\)/, '재확인 술어가 오늘 계획 존재를 함께 보지 않는다')
     assert.match(bhPmCode, /import \{[^}]*\brunningDaemonPid\b[^}]*\} from '\.\.\/engine\/daemonPid\.mjs'/, '판독 소유자(daemonPid.mjs)를 쓰지 않는다')
     assert.doesNotMatch(bhPmCode, /daemon\.pid/, 'pid 파일 판독 사본이 생겼다')
   })
@@ -20699,6 +20653,381 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
     const ch = bgBody(d, 'function onLeaseChange(')
     assert.doesNotMatch(ch, /notifySafe|sendText|notifyBlock/, '임대 전이가 텔레그램을 보낸다(손절 채널)')
     assert.match(ch, /임대 구간 .*보유 패스 .*간격 평균 .*최대/s, '임대 종료 요약 줄이 없다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 BG-2 — 데몬 가동 중 브리핑 허용 + BG-1 보강 (G-BG10 ~ G-BG15 · G-BG18 ~ G-BG20)
+//   docs/WORK-2026-10-07-bg-briefing-watch-gap.md §4 · §4.1 · §8.2. 실프로세스는 STOCK_ROOT 임시 ·
+//   KIS·텔레그램 자격증명을 비운다(KIS 0회 · 실발송 0).
+// 잠그는 것: 데몬 가동은 브리핑 거부 사유가 아니다 · 가동 중 계획은 생성만 · 편성 락 면제는 guest 만 ·
+//   일일 손실 한도는 1회·강화만 · 브리핑 상한은 임대 배수 · 토큰은 칸 앞 · 갱신은 진행 기반 · 판독 불능 30초 상한.
+// ---------------------------------------------------------------------------
+{
+  console.log('\n후보 BG-2 — 데몬 가동 중 브리핑 허용 · BG-1 보강')
+  const bg2Lim = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'limiter.mjs')).href)
+  const bg2Daemon = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href)
+  const bg2Read = (parts) => readFileSync(join(REPO_ROOT_PATH, ...parts), 'utf8').replace(/\r\n/g, '\n')
+  const bg2Strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(이스케이프하면 -1 → 파일 전체가 검사 대상이 된다). */
+  const bg2Body = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `${head} 를 찾지 못했다`)
+    const b = src.indexOf('\n}\n', a)
+    assert.ok(b > a, `${head} 의 끝을 찾지 못했다`)
+    const body = src.slice(a, b)
+    assert.ok(body.length < src.length / 2, `${head} 본문 추출이 이상하다(${body.length}자 / 파일 ${src.length}자)`)
+    return body
+  }
+  const bg2Root = () => {
+    const d = mkdtempSync(join(tmpdir(), 'bg2-'))
+    mkdirSync(join(d, 'state'))
+    return d
+  }
+  const bg2Env = (root, extra = {}) => {
+    const e = { ...process.env, STOCK_ROOT: root, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '', KIS_APP_KEY: '', KIS_APP_SECRET: '', SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '', ...extra }
+    delete e.KIS_LIMITER_ROLE
+    if (extra.KIS_LIMITER_ROLE) e.KIS_LIMITER_ROLE = extra.KIS_LIMITER_ROLE
+    return e
+  }
+  /** 자식에서 ESM 코드 실행 — `imports` 의 모듈을 `m0`,`m1`… 로 받는다. */
+  const bg2Child = (root, imports, code, extraEnv = {}, timeout = 30_000) => {
+    const head = imports.map((p, i) => `const m${i} = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, ...p)).href)});`).join('\n')
+    return spawnSync(process.execPath, ['--input-type=module', '-e', `${head}\n${code}`], { env: bg2Env(root, extraEnv), encoding: 'utf8', timeout })
+  }
+  const bg2Result = (out) => {
+    const line = out.split(/\r?\n/).reverse().find((l) => l.startsWith('PREMARKET_RESULT '))
+    return line ? JSON.parse(line.slice('PREMARKET_RESULT '.length)) : null
+  }
+
+  await check('G-BG10 premarket 가드 — 데몬∧계획 → DAEMON_PLAN_EXISTS(영구) · 데몬∧무계획 → 통과 · 재시도 본문 같은 술어 · 첫머리 · 라벨·문구 · 경로 1벌', async () => {
+    const today = kstParts().isoDate
+    // ⓐ 값(실프로세스) — 데몬 생존(이 프로세스 pid) + 오늘 계획 → 사전 점검 · 영구 코드 · 파일 무변경.
+    for (const withPlan of [true, false]) {
+      const root = bg2Root()
+      try {
+        const st = join(root, 'state')
+        writeFileSync(join(st, 'daemon.pid'), String(process.pid))
+        if (withPlan) writeFileSync(join(st, `plan-${today}.json`), JSON.stringify({ candidates: [] }))
+        const before = readdirSync(st).sort().join(',')
+        const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), '--stage', '2'], { env: bg2Env(root), encoding: 'utf8', timeout: 30_000 })
+        const out = `${r.stdout}\n${r.stderr}`
+        const res = bg2Result(r.stdout)
+        assert.ok(res, `PREMARKET_RESULT 가 없다: ${out.slice(-600)}`)
+        assert.equal(r.status, 1, `exit ${r.status}: ${out.slice(-400)}`)
+        if (withPlan) {
+          assert.equal(res.reasonCode, 'DAEMON_PLAN_EXISTS', `데몬∧계획인데 사유가 ${res.reasonCode}: ${out.slice(-400)}`)
+          assert.equal(res.stage, '사전 점검')
+          assert.equal(res.transient, undefined, '영구 거부에 transient 가 붙었다')
+          assert.doesNotMatch(res.reason, /정지/, `거부 문구에 정지 지시가 있다: ${res.reason}`)
+          assert.equal(readdirSync(st).sort().join(','), before, '거부했는데 state/ 가 바뀌었다')
+        } else {
+          // 데몬 가드를 통과해 다음 사전 점검(1단계 산출물 없음)에서 멈춘다 = guest 로 진행한다는 뜻.
+          assert.notEqual(res.reasonCode, 'DAEMON_PLAN_EXISTS', '데몬∧무계획인데 데몬 가드가 막았다 — BG-2 규칙 27 위반')
+          assert.match(res.reason, /stage1-missing/, `데몬 가드 다음 단계에 도달하지 않았다: ${res.reason}`)
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // ⓑ 소스 — 두 가드가 같은 술어 · main 가드가 첫 runStage1/runStage2 앞 · 라벨표 · 경로 식 1벌.
+    const code = bg2Strip(bg2Read(['scripts', 'premarket.mjs']))
+    const main = bg2Body(code, 'async function main(stage) {')
+    const st1 = bg2Body(code, 'async function runStage1(')
+    const pred = /if \((livePid|livePidNow) && existsSync\(todayPlanFile\(today\)\)\) \{\n\s*fail\('사전 점검', [^\n]*'DAEMON_PLAN_EXISTS'\)/
+    assert.match(main, pred, 'main 가드가 "데몬 ∧ 오늘 계획" 술어 + DAEMON_PLAN_EXISTS 가 아니다')
+    assert.match(st1.slice(st1.indexOf('async (attempt) =>')), pred, '재시도 본문 가드가 main 과 같은 술어가 아니다')
+    const g = main.indexOf("'DAEMON_PLAN_EXISTS'")
+    assert.ok(g > 0 && g < main.indexOf('await runStage1(') && g < main.indexOf('await runStage2('), 'main 가드가 첫 runStage1/runStage2 뒤다')
+    assert.ok(st1.indexOf("'DAEMON_PLAN_EXISTS'") < st1.indexOf("'market-indicators.mjs'"), '재시도 본문 가드가 첫 하위 단계 뒤다')
+    assert.equal((code.match(/'DAEMON_PLAN_EXISTS'\)/g) ?? []).length, 2, 'DAEMON_PLAN_EXISTS fail( 이 2곳이 아니다')
+    for (const c of code.match(/fail\('사전 점검', [^\n]*'DAEMON_PLAN_EXISTS'\)/g) ?? []) assert.doesNotMatch(c, /정지/, `거부 문구에 정지 지시: ${c}`)
+    const pmMod = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs')).href)
+    assert.ok(!Object.hasOwn(pmMod.STAGE1_REASON_LABELS, 'DAEMON_RUNNING'), '라벨표에 옛 DAEMON_RUNNING 이 남았다')
+    assert.ok(Object.hasOwn(pmMod.STAGE1_REASON_LABELS, 'DAEMON_PLAN_EXISTS'), '라벨표에 DAEMON_PLAN_EXISTS 가 없다')
+    assert.doesNotMatch(Object.values(pmMod.STAGE1_REASON_LABELS).join('\n'), /정지|pid|\//, '라벨에 정지 지시·pid·경로가 있다')
+    assert.equal((code.match(/plan-\$\{/g) ?? []).length, 1, '계획 경로 식 `plan-${` 가 파일 안에 1벌이 아니다(헬퍼 사본)')
+    assert.match(code, /const todayPlanFile = \(date\) => statePath\(`plan-\$\{date\}\.json`\)/, '계획 경로 헬퍼가 없다')
+    // 규칙 33 — 완료 문구는 데몬 생존 1회 판독으로 갈린다(시각 리터럴 0).
+    const s2 = bg2Body(code, 'async function runStage2(')
+    assert.equal((s2.match(/runningDaemonPid\(\)/g) ?? []).length, 1, '2단계 완료 문구의 데몬 판독이 1회가 아니다')
+    assert.match(s2, /가동 중인 데몬이 다음 tick 에 계획을 싣습니다/, '규칙 33 문구가 없다')
+  })
+
+  await check('G-BG11 acquireBuildPlanLock — allowDaemon+데몬 → 획득 · 인자 없음+데몬 → throw(실프로세스) · 호출부 2곳 guest · core-monthly 인자 0 · 순환 import 0', async () => {
+    const lockCode = (arg) =>
+      `try { const l = m0.acquireBuildPlanLock(${arg}); process.stdout.write('acquired'); l.release?.() } catch (e) { process.stdout.write('threw:' + e.message) }`
+    for (const [arg, want] of [['{ allowDaemon: true }', 'acquired'], ['', 'threw:'], ['{ allowDaemon: false }', 'threw:'], ["{ allowDaemon: 'yes' }", 'threw:']]) {
+      const root = bg2Root()
+      try {
+        writeFileSync(join(root, 'state', 'daemon.pid'), String(process.pid))
+        const r = bg2Child(root, [['engine', 'daemonPid.mjs']], lockCode(arg))
+        assert.equal(r.status, 0, r.stderr)
+        assert.ok(r.stdout.startsWith(want), `acquireBuildPlanLock(${arg}) + 살아 있는 데몬 → ${r.stdout}`)
+        if (want === 'threw:') assert.match(r.stdout, /데몬\(pid=\d+\)이 실행 중/)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // limiterRole() 값 — guest env 만 'guest' · 비움 = exclusive · 오타 = null(guest 아님).
+    for (const [role, want] of [['guest', 'guest'], ['', 'exclusive'], ['gust', 'null']]) {
+      const root = bg2Root()
+      try {
+        const r = bg2Child(root, [['engine', 'kis', 'limiter.mjs']], 'process.stdout.write(String(m0.limiterRole()))', { KIS_LIMITER_ROLE: role })
+        assert.equal(r.stdout, want, `KIS_LIMITER_ROLE=${role} → limiterRole()=${r.stdout}`)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    const want = "acquireBuildPlanLock({ allowDaemon: limiterRole() === 'guest' })"
+    for (const f of ['screen-candidates.mjs', 'build-plan.mjs']) {
+      const c = bg2Strip(bg2Read(['scripts', f]))
+      assert.equal((c.match(/acquireBuildPlanLock\(/g) ?? []).length, 1, `${f} 의 락 호출이 1곳이 아니다`)
+      assert.ok(c.includes(want), `${f} 가 guest 판정으로 면제를 넘기지 않는다`)
+      assert.match(c, /import \{[^}]*\blimiterRole\b[^}]*\} from '\.\.\/engine\/kis\/limiter\.mjs'/, `${f} 가 limiterRole 을 limiter 에서 받지 않는다(env 사본 금지)`)
+      assert.doesNotMatch(c, /KIS_LIMITER_ROLE|LIMITER_ROLE_ENV/, `${f} 가 역할 env 를 직접 읽는다`)
+    }
+    const cm = bg2Strip(bg2Read(['scripts', 'core-monthly.mjs']))
+    assert.ok(cm.includes('lock = acquireBuildPlanLock()'), 'core-monthly 의 락이 인자 없음(= 데몬 거부)이 아니다')
+    const hits = spawnSync('git', ['grep', '--untracked', '-n', 'allowDaemon:', '--', 'engine', 'scripts', 'gui/main'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.ok(hits.status === 0 || hits.status === 1, `git grep 실패: ${hits.stderr}`)
+    const lines = hits.stdout.split('\n').filter(Boolean).filter((l) => !/^scripts\/test-[^:]*:/.test(l))
+    assert.equal(lines.length, 2, `allowDaemon: 가 리포에 2건이 아니다:\n${lines.join('\n')}`)
+    const dp = bg2Read(['engine', 'daemonPid.mjs'])
+    assert.doesNotMatch(bg2Strip(dp), /from '[^']*limiter[^']*'/, 'daemonPid.mjs 가 limiter 를 import 한다(순환)')
+    assert.match(bg2Body(dp, 'export function acquireBuildPlanLock('), /const daemonPid = allowDaemon === true \? 0 : runningDaemonPid\(\)/, '면제가 엄격 비교(=== true)가 아니다')
+  })
+
+  check('G-BG12 AH 게이트 — 새 순서 값 · 데몬O·보유3 → 허용 · GateCode(main·renderer)에 DAEMON 0건 · 문구 정지 0건 · daemonRunning 유지 · DEADLINE 숫자분 0건', () => {
+    const g = ahPremarket.evaluatePremarketGate
+    const base = { running: false, positionsReadable: true, positionCount: 0, todayPlanExists: false, daemonRunning: false, isTradingDay: true, minutesOfDayKST: 600 }
+    const code = (o) => g({ ...base, ...o }).code
+    // 순서: 각 조건을 전부 켠 상태에서 앞에서부터 하나씩 끈다.
+    const all = { running: true, todayPlanExists: true, positionsReadable: false, minutesOfDayKST: 14 * 60 + 30, daemonRunning: true, positionCount: 3 }
+    assert.equal(code(all), 'BUSY')
+    assert.equal(code({ ...all, running: false }), 'TODAY_PLAN')
+    assert.equal(code({ ...all, running: false, todayPlanExists: false }), 'UNKNOWN_POSITIONS')
+    assert.equal(code({ ...all, running: false, todayPlanExists: false, positionsReadable: true }), 'DEADLINE')
+    const free = g({ ...all, running: false, todayPlanExists: false, positionsReadable: true, minutesOfDayKST: 600 })
+    assert.equal(free.allowed, true, `데몬O·보유3·10:00 이 ${free.code} 로 막혔다`)
+    const reasons = []
+    for (const o of [{ running: true }, { todayPlanExists: true }, { positionsReadable: false }, { minutesOfDayKST: 14 * 60 }]) reasons.push(g({ ...base, ...o }).reason)
+    for (const r of [...reasons, ...Object.values(ahPremarket.BLOCKED_CAUSE)]) assert.doesNotMatch(r, /정지/, `게이트·BLOCKED_CAUSE 문구에 정지 지시: ${r}`)
+    assert.deepEqual(Object.keys(ahPremarket.BLOCKED_CAUSE).sort(), ['BUSY', 'DEADLINE', 'TODAY_PLAN', 'UNKNOWN_POSITIONS'])
+    assert.doesNotMatch(reasons[3], /\d+\s*분/, `DEADLINE 문구에 소요 숫자가 남았다: ${reasons[3]}`)
+    const unionOf = (src) => {
+      const a = src.indexOf('export type GateCode =')
+      assert.ok(a >= 0, 'GateCode 유니온을 찾지 못했다')
+      return src.slice(a, src.indexOf('\n\n', a))
+    }
+    const ts = bg2Read(['gui', 'main', 'premarket.ts'])
+    const hook = bg2Read(['gui', 'renderer', 'src', 'hooks', 'usePremarket.ts'])
+    for (const [n, src] of [['main', ts], ['renderer', hook]]) {
+      const u = unionOf(src)
+      assert.match(u, /'DEADLINE'/, `${n} GateCode 추출이 비었다`)
+      assert.doesNotMatch(u, /DAEMON/, `${n} GateCode 에 DAEMON 이 남았다`)
+    }
+    const gi = ts.slice(ts.indexOf('export interface GateInput {'), ts.indexOf('\n}\n', ts.indexOf('export interface GateInput {')))
+    assert.match(gi, /\n {2}daemonRunning: boolean\n/, 'GateInput.daemonRunning 이 지워졌다(watchGapRisk·타임아웃이 쓴다)')
+    assert.doesNotMatch(bg2Strip(bg2Body(ts, 'export function evaluatePremarketGate(')), /daemonRunning/, '게이트 본문이 다시 데몬 가동을 판정한다')
+  })
+
+  check('G-BG13 손실 한도 1회 강화 — 순수 함수 값 6종 · computeDailyLossLimit 호출 2곳 · 대입 2곳 · tick 순서', () => {
+    const { recheckDailyLossLimit: rc, computeDailyLossLimit: cdl } = bg2Daemon
+    const T = '2026-09-18'
+    const today = { asOfDate: T, regime: 'DOWNTREND' }
+    let calls = 0
+    const comp = (pct) => () => {
+      calls += 1
+      return { pct, source: 'regime', regimeSource: 'x' }
+    }
+    const args = (o) => ({ bootRegimeStale: true, rechecked: false, regime: today, today: T, current: -5, ...o })
+    let r = rc(args({ compute: comp(-2) }))
+    assert.deepEqual([r.action, r.pct, r.rechecked], ['tighten', -2, true], 'stale 기동 + 더 엄격 → 채택이 아니다')
+    r = rc(args({ compute: comp(-8) }))
+    assert.deepEqual([r.action, r.pct, r.rechecked], ['keep', -5, true], '더 느슨한 값으로 완화됐다')
+    r = rc(args({ compute: comp(-5) }))
+    assert.deepEqual([r.action, r.pct, r.rechecked], ['keep', -5, true], '같은 값이 유지가 아니다')
+    calls = 0
+    r = rc(args({ bootRegimeStale: false, compute: comp(-2) }))
+    assert.deepEqual([r.action, r.pct, r.rechecked, calls], ['skip', -5, false, 0], '신선 기동에 재검사가 돌았다')
+    r = rc(args({ rechecked: true, compute: comp(-2) }))
+    assert.deepEqual([r.action, r.pct, r.rechecked, calls], ['skip', -5, true, 0], '2회차에 재검사가 돌았다')
+    r = rc(args({ regime: { asOfDate: '2026-09-17' }, compute: comp(-2) }))
+    assert.deepEqual([r.action, r.rechecked, calls], ['skip', false, 0], '국면이 아직 어제 것인데 래치가 섰다')
+    r = rc(args({ compute: () => { throw new Error('boom') } }))
+    assert.deepEqual([r.action, r.pct, r.rechecked], ['error', -5, true], '재계산 throw 에서 래치가 안 섰거나 값이 바뀌었다')
+    r = rc(args({ compute: comp(NaN) }))
+    assert.deepEqual([r.action, r.pct], ['keep', -5], 'NaN 재계산을 채택했다')
+    // 계산 함수 값 — 오늘 DOWNTREND(전략 없음 → paramsFor) 는 env 보다 엄격 · stale 은 env.
+    assert.equal(cdl({ regimeRaw: today, today: T, settings: null, strategies: null, envPct: -5 }).pct, Math.max(-5, paramsFor('DOWNTREND').maxDailyLossPct))
+    assert.equal(cdl({ regimeRaw: { asOfDate: '2026-09-17', regime: 'DOWNTREND' }, today: T, settings: null, strategies: null, envPct: -5 }).pct, -5, 'stale 국면이 한도를 바꿨다')
+    // 배선
+    const d = bg2Strip(bg2Read(['engine', 'daemon.mjs']))
+    const callsAt = [...d.matchAll(/(?<!function )computeDailyLossLimit\(/g)]
+    assert.equal(callsAt.length, 2, `computeDailyLossLimit( 호출이 ${callsAt.length}곳이다(기동·tick 2곳)`)
+    assert.equal((d.match(/(?<!let )\bmaxDailyLossPct = /g) ?? []).length, 2, 'maxDailyLossPct 대입이 2곳(기동·1회 강화)이 아니다')
+    assert.match(d, /if \(lossRecheck\.action === 'tighten'\) maxDailyLossPct = lossRecheck\.pct/, '강화 대입이 tighten 분기에만 있지 않다')
+    const t = bg2Body(d, 'async function tick() {')
+    const iRegime = t.indexOf('readJSON(REGIME_FILE)')
+    const iRe = t.indexOf('recheckDailyLossLimit(')
+    const iHold = t.indexOf('maybeHoldingPass(')
+    assert.ok(iRegime > 0 && iRe > iRegime && iHold > iRe, `tick 순서가 readJSON(REGIME_FILE) < 재검사 < 첫 보유 패스가 아니다 (${iRegime}/${iRe}/${iHold})`)
+    assert.match(t, /lossLimitRechecked = lossRecheck\.rechecked/, '래치가 갱신되지 않는다')
+    assert.match(bg2Body(d, 'async function main() {'), /bootRegimeStale = regimeStale/, '기동 시 stale 이 기록되지 않는다')
+    assert.equal((d.match(/^\s*bootRegimeStale = /gm) ?? []).length, 1, 'bootRegimeStale 대입이 기동 1곳이 아니다')
+  })
+
+  check('G-BG14 타임아웃 파생 — GUI GUEST_SLOT_EVERY = limiter 값 · 데몬 30분/미가동 10분 · BH 파생이 세 번째 인자 · collectGateInput 1회', () => {
+    const ts = bg2Read(['gui', 'main', 'premarket.ts'])
+    const lit = /\nconst GUEST_SLOT_EVERY = (\d+)\n/.exec(ts)
+    assert.ok(lit, 'premarket.ts 에 GUEST_SLOT_EVERY 리터럴 사본이 없다')
+    assert.equal(Number(lit[1]), bg2Lim.GUEST_SLOT_EVERY, `GUI 사본 ${lit[1]} ≠ limiter ${bg2Lim.GUEST_SLOT_EVERY}`)
+    const { premarketTimeoutMs: pt, stage1RetryDeadlineMs: dl, stage1RunTimeoutMs: rt } = ahPremarket
+    assert.equal(pt({ daemonRunning: true }), 30 * 60_000)
+    assert.equal(pt({ daemonRunning: false }), 10 * 60_000)
+    const now = new Date('2026-09-18T08:30:00+09:00')
+    const at0903 = new Date('2026-09-18T09:03:00+09:00').getTime()
+    assert.equal(dl(ahCal, now, 1_800_000), at0903 - 1_800_000, '재시도 마감이 세 번째 인자를 쓰지 않는다')
+    assert.equal(dl(ahCal, now, 600_000), at0903 - 600_000)
+    // 08:40 → 슬롯까지 22분 40초 < 30분 — 세 번째 인자가 하한으로 이긴다(30분 = 데몬 가동 상한).
+    assert.equal(rt(ahCal, new Date('2026-09-18T08:40:00+09:00'), 1_800_000), 1_800_000, 'kill 상한이 세 번째 인자(30분)를 하한으로 쓰지 않는다')
+    assert.equal(rt(ahCal, new Date('2026-09-18T08:00:00+09:00'), 600_000), at0903 - new Date('2026-09-18T08:00:00+09:00').getTime() - 20_000)
+    const rp = bg2Body(bg2Strip(ts), 'export async function runPremarket(')
+    assert.equal((rp.match(/collectGateInput\(/g) ?? []).length, 1, 'runPremarket 안 collectGateInput( 이 1회가 아니다(게이트·타임아웃이 다른 사실을 본다)')
+    assert.doesNotMatch(rp, /daemonRunning\(/, 'runPremarket 이 데몬 가동을 다시 판독한다')
+    assert.match(rp, /const runCapMs = premarketTimeoutMs\(input\)/, '상한이 게이트 입력에서 오지 않는다')
+    assert.doesNotMatch(rp, /PREMARKET_TIMEOUT_MS/, 'runPremarket 이 상한 상수를 직접 쓴다(선택값 우회)')
+  })
+
+  check('G-BG15 T4 잔재 0 — startBlocksStage2 가 gui/main·gui/renderer/src 에 0건', () => {
+    for (const dir of [['gui', 'main'], ['gui', 'renderer', 'src']]) {
+      const base = join(REPO_ROOT_PATH, ...dir)
+      const files = readdirSync(base, { recursive: true }).filter((f) => /\.(tsx?|css)$/.test(String(f)))
+      assert.ok(files.length > 0, `${dir.join('/')} 에 파일이 없다 — 검사가 무력화됐다`)
+      const hit = files.filter((f) => /startBlocksStage2|startWarn|showStartWarn/.test(readFileSync(join(base, String(f)), 'utf8'))).map(String)
+      assert.deepEqual(hit, [], `T4 경고 잔재가 남았다(${dir.join('/')}): ${hit.join(', ')}`)
+    }
+    // C-2 문구(규칙 35) — 데몬 선기동 대안을 사실 문장으로 알린다.
+    assert.match(bg2Read(['gui', 'renderer', 'src', 'components', 'DaemonControl.tsx']), /데몬을 먼저 기동한 뒤 실행하면 감시가 끊기지 않습니다/, 'C-2 문구에 데몬 선기동 대안이 없다')
+  })
+
+  check('G-BG18 토큰은 칸 앞 — engine/kis 의 await acquire() 8곳 · 함수 안 getToken < acquire · acquire~fetch 사이 await 0', () => {
+    const kisDir = join(REPO_ROOT_PATH, 'engine', 'kis')
+    let total = 0
+    for (const f of readdirSync(kisDir).filter((x) => x.endsWith('.mjs') && x !== 'limiter.mjs')) {
+      const src = bg2Read(['engine', 'kis', f])
+      for (const m of src.matchAll(/await acquire\(\)/g)) {
+        total += 1
+        const i = m.index
+        const fnStart = Math.max(src.lastIndexOf('\nexport async function ', i), src.lastIndexOf('\nasync function ', i))
+        assert.ok(fnStart > 0, `${f}: acquire 를 감싼 함수를 찾지 못했다`)
+        const before = src.slice(fnStart, i)
+        assert.ok(before.includes('await getToken('), `${f}: acquire 앞에 getToken 이 없다(토큰을 칸 안에서 받는다)`)
+        const f1 = src.indexOf('fetch(', i)
+        assert.ok(f1 > i, `${f}: acquire 뒤 fetch 를 찾지 못했다`)
+        const gap = bg2Strip(src.slice(i + 'await acquire()'.length, f1)).replace(/await\s*$/, '')
+        assert.doesNotMatch(gap, /\bawait\b|getToken\(/, `${f}: acquire 와 fetch 사이에 await·getToken 이 있다:\n${gap.slice(0, 300)}`)
+      }
+    }
+    assert.equal(total, 8, `engine/kis 의 await acquire() 가 ${total}곳이다(8곳)`)
+  })
+
+  await check('G-BG19 진행 기반 갱신 · 갱신 쓰기 실패 안전 창 — ⓐ setInterval 0 ⓑ renewVerdict 값 ⓒ 실프로세스 tolerate·타이머 없음', async () => {
+    const lim = bg2Read(['engine', 'kis', 'limiter.mjs'])
+    assert.equal((lim.match(/setInterval\(/g) ?? []).length, 0, 'ⓐ limiter 에 setInterval( 이 있다 — 타이머가 hang 중인 임대를 살린다')
+    const { renewVerdict: v, LEASE_SAFE_MS: SAFE, LEASE_TTL_MS: TTL, SETTLE_SLOTS: SS, SLOT_MS } = bg2Lim
+    assert.equal(SAFE, TTL - SS * SLOT_MS, 'ⓑ LEASE_SAFE_MS 가 파생값이 아니다')
+    assert.match(lim, /\nexport const LEASE_SAFE_MS = LEASE_TTL_MS - SETTLE_SLOTS \* SLOT_MS\n/, 'ⓑ LEASE_SAFE_MS 가 리터럴이다')
+    const at = 1_800_000_000_000
+    assert.equal(v({ now: at, leaseWrittenAt: at, writeOk: true }), 'ok')
+    assert.equal(v({ now: at, leaseWrittenAt: 0, writeOk: true }), 'ok')
+    assert.equal(v({ now: at, leaseWrittenAt: at, writeOk: false }), 'tolerate', 'ⓑ 경과 0 실패가 tolerate 가 아니다')
+    assert.equal(v({ now: at + SAFE, leaseWrittenAt: at, writeOk: false }), 'tolerate', 'ⓑ 안전 창 경계가 tolerate 가 아니다')
+    assert.equal(v({ now: at + SAFE + 1, leaseWrittenAt: at, writeOk: false }), 'fail', 'ⓑ 안전 창 초과 실패가 fail 이 아니다')
+    assert.equal(v({ now: at, leaseWrittenAt: 0, writeOk: false }), 'fail', 'ⓑ 첫 기록 실패가 fail 이 아니다')
+    if (SLOT_MS === 1250) assert.equal(SAFE, 27_500)
+    // ⓑ-2 칸 시작 기준 재판정(리뷰 차단 ratelimit:) — 진입이 창 안이어도 칸 시작이 창 밖이면 호출 0.
+    const sw = bg2Lim.slotWithinLease
+    assert.equal(sw({ start: at + SAFE, leaseWrittenAt: at }), true, 'ⓑ-2 칸 시작 = 안전 창 경계를 막았다')
+    assert.equal(sw({ start: at + SAFE + 1, leaseWrittenAt: at }), false, 'ⓑ-2 칸 시작이 안전 창 밖인데 호출을 허용한다')
+    assert.equal(sw({ start: at + SAFE - 1, leaseWrittenAt: 0 }), false, 'ⓑ-2 임대를 쓴 적 없는데 공유 칸을 허용한다')
+    const acq = bg2Strip(bg2Body(lim, 'export function acquire() {'))
+    const iWait = acq.indexOf('const start = await waitOwnSlot(role)')
+    const iChk = acq.indexOf("if (role === 'guest' && !slotWithinLease({ start, leaseWrittenAt })) {")
+    const iSet = acq.indexOf('lastCallAt = start')
+    assert.ok(iWait > 0 && iChk > iWait && iSet > iChk, `ⓑ-2 공유 경로가 칸 시작으로 안전 창을 재판정하지 않는다 (${iWait}/${iChk}/${iSet})`)
+    assert.match(acq.slice(iChk, iSet), /throw new Error\(/, 'ⓑ-2 안전 창 밖 칸에서 던지지 않는다')
+    // ⓒ 실프로세스 — 첫 acquire 성공 → 쉬는 동안 갱신 없음(타이머 0) → tmp 를 디렉터리로 막음 → 갱신 시점 acquire 가 호출한다.
+    const root = bg2Root()
+    try {
+      const code = [
+        "const fs = await import('node:fs'); const p = await import('node:path');",
+        "const f = p.join(process.env.STOCK_ROOT, 'state', 'kis-lease.json');",
+        'await m0.acquire();',
+        "const r1 = JSON.parse(fs.readFileSync(f, 'utf8')).renewedAt;",
+        'await new Promise((r) => setTimeout(r, m0.LEASE_RENEW_MS + 300));',
+        "const r2 = JSON.parse(fs.readFileSync(f, 'utf8')).renewedAt;",
+        "fs.mkdirSync(f + '.tmp');",
+        "let called = false; try { await m0.acquire(); called = true } catch (e) { process.stdout.write('threw:' + e.message + '\\n') }",
+        "const r3 = JSON.parse(fs.readFileSync(f, 'utf8')).renewedAt;",
+        'process.stdout.write(JSON.stringify({ called, idle: r2 === r1, kept: r3 === r1 }))',
+      ].join('\n')
+      const r = bg2Child(root, [['engine', 'kis', 'limiter.mjs']], code, { KIS_LIMITER_ROLE: 'guest', KIS_RATE_LIMIT_PER_SEC: '4' })
+      assert.equal(r.status, 0, r.stderr)
+      const o = JSON.parse(r.stdout.split('\n').pop())
+      assert.equal(o.idle, true, 'ⓒ KIS 호출이 없는 동안 임대가 갱신됐다(타이머 갱신 — 규칙 41 위반)')
+      assert.equal(o.called, true, `ⓒ 안전 창 안 갱신 쓰기 실패에서 호출하지 않았다(tolerate 가 아니다):\n${r.stdout}`)
+      assert.equal(o.kept, true, 'ⓒ 쓰기 실패인데 임대 파일이 바뀌었다')
+      assert.match(r.stderr, /KIS 임대 갱신 쓰기 실패/, 'ⓒ tolerate 경고 줄이 없다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // ⓔ 재기록 전 판독 실패(권고 3)는 "남의 임대" sticky 가 아니다 — 판독 불가(디렉터리) → 쓰기 실패 판정 →
+    //    판독이 회복되면 다음 acquire 가 호출한다.
+    const root2 = bg2Root()
+    try {
+      const code = [
+        "const fs = await import('node:fs'); const p = await import('node:path');",
+        "const f = p.join(process.env.STOCK_ROOT, 'state', 'kis-lease.json');",
+        'fs.mkdirSync(f);',
+        "try { await m0.acquire(); process.stdout.write('called1\\n') } catch (e) { process.stdout.write('threw1:' + e.message + '\\n') }",
+        'fs.rmdirSync(f);',
+        "try { await m0.acquire(); process.stdout.write('called2\\n') } catch (e) { process.stdout.write('threw2:' + e.message + '\\n') }",
+      ].join('\n')
+      const r = bg2Child(root2, [['engine', 'kis', 'limiter.mjs']], code, { KIS_LIMITER_ROLE: 'guest', KIS_RATE_LIMIT_PER_SEC: '4' })
+      assert.equal(r.status, 0, r.stderr)
+      assert.match(r.stdout, /threw1:KIS 임대 파일 쓰기 실패[^\n]*임대 파일 판독 실패/, `ⓔ 판독 실패가 쓰기 실패 판정으로 가지 않았다:\n${r.stdout}`)
+      assert.doesNotMatch(r.stdout, /다른 프로세스가 KIS 임대를 쥐고 있다/, `ⓔ 판독 실패를 남의 임대로 오판했다(sticky):\n${r.stdout}`)
+      assert.match(r.stdout, /called2/, `ⓔ 판독 회복 뒤에도 호출하지 않는다(sticky):\n${r.stdout}`)
+    } finally {
+      rmSync(root2, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BG20 판독 실패 연속 30초 상한 — 첫 실패 유효 · +30,000 유효 · +30,001 무효 · 정상 판독 1회 리셋 · 배선', () => {
+    const { judgeLease: j, trackUnreadable: tr, LEASE_TTL_MS: TTL } = bg2Lim
+    const N = 1_800_000_000_000
+    const bad = '{"pid":1'
+    const good = JSON.stringify({ pid: 111, renewedAt: N, every: 3 })
+    const at = (t, u) => j({ text: bad, mtimeMs: t, now: t, selfPid: 222, isAlive: () => true, unreadableSince: u })
+    let u = tr(null, bad, N)
+    assert.equal(u, N, '첫 판독 실패 시각이 기록되지 않았다')
+    assert.equal(at(N, u), true, '첫 실패(신선 mtime)를 양보하지 않았다')
+    u = tr(u, bad, N + TTL)
+    assert.equal(u, N, '연속 실패에서 시작 시각이 밀렸다')
+    assert.equal(at(N + TTL, u), true, '+30,000 경계를 무효로 봤다')
+    assert.equal(at(N + TTL + 1, tr(u, bad, N + TTL + 1)), false, '+30,001 인데 계속 양보한다(영구 양보 — 규칙 43 위반)')
+    assert.equal(tr(u, good, N + TTL + 2), null, '정상 판독이 연속 실패를 리셋하지 않았다')
+    assert.equal(tr(u, null, N + TTL + 2), null, '부재가 연속 실패를 리셋하지 않았다')
+    const u2 = tr(null, bad, N + 60_000)
+    assert.equal(at(N + 60_000, u2), true, '리셋 뒤 새 실패를 양보하지 않았다')
+    // 기본값(unreadableSince 미지정)은 오늘과 같다 — G-BG2·G-BG2b 의 기존 단언이 그대로 성립하는 근거.
+    assert.equal(j({ text: bad, mtimeMs: N, now: N, selfPid: 1, isAlive: () => true }), true)
+    const lim = bg2Strip(bg2Read(['engine', 'kis', 'limiter.mjs']))
+    assert.equal((lim.match(/^\s*unreadableSince = /gm) ?? []).length, 1, '판독 실패 상태 갱신이 ownerShared 한 곳이 아니다')
+    assert.match(bg2Body(lim, 'function ownerShared() {'), /unreadableSince = trackUnreadable\(unreadableSince, f\.text, now\)[\s\S]*judgeLease\(\{[^}]*unreadableSince \}\)/, 'ownerShared 가 연속 실패 상태를 판정에 넘기지 않는다')
+    assert.doesNotMatch(bg2Body(lim, 'function guestLeaseStep('), /unreadableSince/, 'guest 판정이 owner 의 판독 실패 상태를 쓴다')
   })
 }
 

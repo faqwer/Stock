@@ -84,8 +84,8 @@ export async function getBalance(kis = kisConfig(), trading = tradingConfig()) {
   for (let page = 1; page <= MAX_BALANCE_PAGES; page++) {
     // limiter는 페이지마다 지난다. 루프 밖에 한 번만 두면 연속조회분이 한도를 우회해
     // EGW00201을 부르고, 그 실패가 같은 틱의 시세 조회(손절 감시)까지 끌고 내려간다.
-    await acquire()
     const token = await getToken(kis)
+    await acquire()
     const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/inquire-balance`)
     const params = {
       CANO: trading.cano,
@@ -192,8 +192,8 @@ export async function getOrderableCash(
   kis = kisConfig(),
   trading = tradingConfig(),
 ) {
-  await acquire()
   const token = await getToken(kis)
+  await acquire()
   const trId = trading.isPaper ? 'VTTC8908R' : 'TTTC8908R'
   const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/inquire-psbl-order`)
   const params = {
@@ -256,8 +256,8 @@ export async function getOrderableCash(
  * **같은 TR** 이라 요청·limiter·타임아웃을 한 곳에 둔다. 응답 JSON 을 그대로 돌려준다.
  */
 async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, trading) {
-  await acquire()
   const token = await getToken(kis)
+  await acquire()
   const trId = trading.isPaper ? 'VTTC8001R' : 'TTTC8001R'
   const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/inquire-daily-ccld`)
   const params = {

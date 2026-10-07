@@ -72,6 +72,12 @@ export const SETTLE_SLOTS = 2
 export const LEASE_RENEW_MS = 5_000
 /** 임대 유효 상한 — hang(갱신 정지)·pid 재사용이 데몬 몫을 깎는 최대 시간이다(규칙 20·21). */
 export const LEASE_TTL_MS = 30_000
+/**
+ * 갱신 쓰기 실패를 견디는 안전 창(BG-2 규칙 42 · 파생 · ⛔ 리터럴 금지). guest 의 마지막 허용 호출은
+ * `renewedAt + 이 값` 칸이고 owner 는 `renewedAt + TTL` 뒤 판정부터 전체 한도로 간다 — 그 사이 정착 칸이
+ * owner 판정 지연(≤1칸)을 덮는다.
+ */
+export const LEASE_SAFE_MS = LEASE_TTL_MS - SETTLE_SLOTS * SLOT_MS
 /** guest 를 켜는 env 이름 — 소유자는 여기 하나(`scripts/premarket.mjs` 가 자식에게 심는다). */
 export const LIMITER_ROLE_ENV = 'KIS_LIMITER_ROLE'
 const LEASE_FILE = 'kis-lease.json'
@@ -107,6 +113,13 @@ let notBefore = 0 // 정착 대기 — 이 시각 전에는 호출하지 않는�
 let lastCallAt = -Infinity // 자기 직전 호출(공유 경로는 칸 시작 시각 · 규칙 7 ⓐ)
 let leaseListener = null
 let leaseActive = false
+let unreadableSince = null // owner 전용 — 임대 판독 실패가 시작된 시각(규칙 43 · ⛔ guest 쪽에 두지 마라)
+
+/**
+ * 현재 역할 — `'exclusive' | 'owner' | 'guest'`, 잘못된 env 면 `null`(= guest 아님). 편성 락의 데몬 면제
+ * 판정(BG-2 규칙 28)이 이것을 읽는다 — ⛔ 호출부가 env 문자열을 따로 읽지 마라(사본).
+ */
+export const limiterRole = () => role
 
 /**
  * 데몬이 `acquireLock()` 직후(첫 KIS 호출보다 앞) 부른다(규칙 2). owner 만 받는다 — guest 는 env 로만.
@@ -126,22 +139,40 @@ export const isOwnSlot = (k, r) => (k % GUEST_SLOT_EVERY === 0) === (r === 'gues
 
 // ---------- 임대 판정 ----------
 
-/**
- * owner 의 **유효 임대** 판정(규칙 16 · 순수 함수). 각 줄이 막는 경로가 다르다 — ⛔ 어느 것도 지우지 마라(규칙 22).
- * @param {{ text: string|null, mtimeMs: number, now: number, selfPid: number, isAlive: (pid:number)=>boolean }} a
- *   text null = 파일 없음
- */
-export function judgeLease({ text, mtimeMs, now, selfPid, isAlive }) {
-  if (text == null) return false // 정상 종료(규칙 18) — guest exit 훅이 지웠다
+/** 임대 본문 파싱 — 판독 실패(파싱 실패·필드 결손)는 `null`. */
+function parseLease(text) {
   let lease = null
   try {
     lease = JSON.parse(text)
   } catch {
-    /* 아래 판독 실패 분기 */
+    return null
   }
-  if (!lease || !Number.isInteger(lease.pid) || lease.pid <= 0 || !Number.isFinite(lease.renewedAt)) {
-    // 판독 실패는 양보 쪽 — 단 mtime 기준 30초 상한(손상 파일 하나가 데몬 몫을 영구히 깎지 않게).
-    return Number.isFinite(mtimeMs) && Math.abs(now - mtimeMs) <= LEASE_TTL_MS
+  return lease && Number.isInteger(lease.pid) && lease.pid > 0 && Number.isFinite(lease.renewedAt) ? lease : null
+}
+
+/**
+ * owner 의 판독 실패 연속 시작 시각(규칙 43 · 순수 함수). 판독 실패 분기면 처음 본 시각을 유지하고,
+ * 그 밖(부재·정상 판독)이면 리셋한다.
+ */
+export const trackUnreadable = (prev, text, now) => (text != null && parseLease(text) == null ? (prev ?? now) : null)
+
+/**
+ * owner 의 **유효 임대** 판정(규칙 16 · 순수 함수). 각 줄이 막는 경로가 다르다 — ⛔ 어느 것도 지우지 마라(규칙 22).
+ * @param {{ text: string|null, mtimeMs: number, now: number, selfPid: number, isAlive: (pid:number)=>boolean,
+ *   unreadableSince?: number|null }} a  text null = 파일 없음 · unreadableSince = `trackUnreadable` 의 값
+ */
+export function judgeLease({ text, mtimeMs, now, selfPid, isAlive, unreadableSince = null }) {
+  if (text == null) return false // 정상 종료(규칙 18) — guest exit 훅이 지웠다
+  const lease = parseLease(text)
+  if (!lease) {
+    // 판독 실패는 양보 쪽 — 단 30초 상한 둘: mtime 기준(손상 파일 하나가 데몬 몫을 영구히 깎지 않게) ·
+    // 연속 실패 기준(규칙 43 — 판독·stat 이 계속 실패하면 readLeaseFile 이 mtime 을 매번 "지금" 으로
+    // 접어 mtime 상한만으로는 양보가 영구가 된다).
+    return (
+      Number.isFinite(mtimeMs) &&
+      Math.abs(now - mtimeMs) <= LEASE_TTL_MS &&
+      (unreadableSince == null || now - unreadableSince <= LEASE_TTL_MS)
+    )
   }
   if (lease.pid === selfPid) return false
   if (!isAlive(lease.pid)) return false // 비정상 사망(규칙 19) — TTL 을 기다리지 않는다
@@ -171,16 +202,15 @@ export function readLeaseFile(file = statePath(LEASE_FILE), { stat = statSync } 
   return { text, mtimeMs }
 }
 
-/** owner 관점의 유효 임대 — 지금 파일을 읽어 판정한다. */
-export function ownerLeaseValid(now = Date.now()) {
-  return judgeLease({ ...readLeaseFile(), now, selfPid: process.pid, isAlive: isPidAlive })
-}
-
 // owner: 매 acquire 마다 파일을 읽는다(최대 0.8회/초). ⛔ 데몬 쪽은 어떤 실패도 던지지 않는다.
+// 판독 실패 연속 상태(unreadableSince)의 갱신은 여기 한 곳뿐이다(규칙 43).
 function ownerShared() {
   let active = false
   try {
-    active = ownerLeaseValid()
+    const now = Date.now()
+    const f = readLeaseFile()
+    unreadableSince = trackUnreadable(unreadableSince, f.text, now)
+    active = judgeLease({ ...f, now, selfPid: process.pid, isAlive: isPidAlive, unreadableSince })
   } catch {
     active = false
   }
@@ -197,21 +227,48 @@ function ownerShared() {
 
 // ---------- guest 임대 쓰기 (단일 보유자) ----------
 
-let leaseWrittenAt = 0 // 0 = 아직 안 씀
-let leaseError = null // 한 번 실패하면 이후 acquire 전부 던진다(fail-closed · 규칙 15)
+let leaseWrittenAt = 0 // 0 = 아직 안 씀 · 마지막으로 **성공한** 쓰기 시각
+let leaseError = null // 다른 살아 있는 guest 의 임대를 만나면 이후 acquire 전부 던진다(sticky · 규칙 15)
 
-function renewLease(now) {
-  // 갱신이 TTL 근처까지 밀렸으면(이벤트 루프 정지 등) owner 가 그사이 임대를 무효로 보고 전체
-  // 속도로 돌았을 수 있다 — 다시 정착 칸을 기다린다. 없으면 재개 직후 호출이 owner 와 부딪힌다.
-  const stale = leaseWrittenAt > 0 && now - leaseWrittenAt > LEASE_TTL_MS - SLOT_MS
-  try {
-    writeJSON(statePath(LEASE_FILE), { pid: process.pid, renewedAt: now, every: GUEST_SLOT_EVERY })
-  } catch (e) {
-    leaseError = new Error(`KIS 임대 파일 쓰기 실패 — 브리핑을 멈춘다(데몬 무영향): ${e.message}`)
-    throw leaseError
+/**
+ * 임대 쓰기 결과 판정(BG-2 규칙 42 · 순수 함수). 갱신 쓰기 실패는 직전 임대가 owner 눈에 아직 살아 있는
+ * 동안(`LEASE_SAFE_MS`)만 견딘다 — 그 안이면 칸 보장이 깨지지 않는다. 첫 기록 실패·창 초과 실패는 `fail`.
+ * @returns {'ok'|'tolerate'|'fail'}
+ */
+export function renewVerdict({ now, leaseWrittenAt: at, writeOk }) {
+  if (writeOk) return 'ok'
+  if (at > 0 && now - at <= LEASE_SAFE_MS) return 'tolerate'
+  return 'fail'
+}
+
+/**
+ * 공유 칸이 임대 안전 창 안인가(BG-2 규칙 42 · 순수 함수). tolerate 판정은 `acquire()` 진입 시각이지만 실제
+ * 호출은 `waitOwnSlot` 이 고른 **칸 시작**에 나간다(최대 수 칸 뒤). 마지막 성공 쓰기(`renewedAt`)에서 칸 시작까지가
+ * `LEASE_SAFE_MS` 를 넘으면 owner 가 그 칸 무렵 임대를 만료로 보고 전체 버킷으로 돌 수 있다 — 호출하지 않는다.
+ */
+export const slotWithinLease = ({ start, leaseWrittenAt: at }) => at > 0 && start - at <= LEASE_SAFE_MS
+
+// ⛔ 동기 sleep 재시도 루프를 만들지 마라(이벤트 루프를 막는다) — 재시도 주체는 다음 acquire 다.
+// fail 은 sticky 가 아니다: 다음 acquire 가 다시 쓴다(일시적 EPERM 하나가 브리핑 전체를 죽이지 않게).
+// 반환: 이번에 쓰기가 성공했는가(tolerate 면 false).
+// `readErr` 가 있으면 쓰지 않고 그것을 쓰기 실패로 판정한다(재기록 전 임대 판독 실패 — 권고 3).
+function renewLease(now, readErr = null) {
+  let err = readErr
+  if (!err) {
+    try {
+      writeJSON(statePath(LEASE_FILE), { pid: process.pid, renewedAt: now, every: GUEST_SLOT_EVERY })
+    } catch (e) {
+      err = e
+    }
+  }
+  const v = renewVerdict({ now, leaseWrittenAt, writeOk: !err })
+  if (v === 'fail') throw new Error(`KIS 임대 파일 쓰기 실패 — 브리핑을 멈춘다(데몬 무영향): ${err.message}`)
+  if (v === 'tolerate') {
+    process.stderr.write(`[limiter] ⚠️ KIS 임대 갱신 쓰기 실패 — 직전 임대가 유효한 동안 진행한다(${now - leaseWrittenAt}ms 경과): ${err.message}\n`)
+    return false
   }
   leaseWrittenAt = now
-  if (stale) notBefore = Math.max(notBefore, now + SETTLE_SLOTS * SLOT_MS)
+  return true
 }
 
 function releaseLease() {
@@ -223,27 +280,34 @@ function releaseLease() {
   }
 }
 
+// 갱신은 **진행 기반**이다(BG-2 규칙 41) — 타이머로 살리지 않는다. KIS 호출이 멈추면(hang·긴 비KIS
+// 구간) 임대는 TTL 뒤 자연 만료되고 owner 가 전체 한도로 돌아간다. ⛔ 타이머 갱신을 되살리지 마라
+// (hang 상한이 30초에서 GUI 타임아웃 30분으로 늘어난다).
 function guestLeaseStep(now) {
   if (leaseError) throw leaseError
-  if (leaseWrittenAt > 0) {
-    if (now - leaseWrittenAt >= LEASE_RENEW_MS) renewLease(now)
-    return
-  }
-  // 첫 acquire — 데몬 생존과 무관하게 항상 쓴다(규칙 12). 다른 살아 있는 guest 의 신선한 임대는 덮지 않는다.
-  if (judgeLease({ ...readLeaseFile(), now, selfPid: process.pid, isAlive: isPidAlive })) {
-    leaseError = new Error(`다른 프로세스가 KIS 임대를 쥐고 있다 (${statePath(LEASE_FILE)}) — 브리핑을 멈춘다`)
-    throw leaseError
-  }
-  renewLease(now)
-  notBefore = Math.max(notBefore, now + SETTLE_SLOTS * SLOT_MS)
-  setInterval(() => {
-    try {
-      renewLease(Date.now())
-    } catch {
-      /* leaseError 가 잡았다 — 다음 acquire 가 던진다 */
+  if (leaseWrittenAt > 0 && now - leaseWrittenAt < LEASE_RENEW_MS) return
+  // 첫 기록(데몬 생존과 무관하게 항상 · 규칙 12), 또는 갱신이 TTL 근처까지 밀린 재기록 — owner 가 그사이
+  // 임대를 무효로 보고 전체 속도로 돌았을 수 있다. 둘 다 같은 검사(다른 살아 있는 guest 의 신선한 임대는
+  // 덮지 않는다)와 정착 칸을 거친다(규칙 41).
+  const fresh = leaseWrittenAt === 0 || now - leaseWrittenAt > LEASE_TTL_MS - SLOT_MS
+  let readErr = null
+  if (fresh) {
+    const f = readLeaseFile()
+    if (judgeLease({ ...f, now, selfPid: process.pid, isAlive: isPidAlive })) {
+      // 판독은 됐고 남의 살아 있는 신선한 임대다 — sticky 거부.
+      if (f.text != null && parseLease(f.text)) {
+        leaseError = new Error(`다른 프로세스가 KIS 임대를 쥐고 있다 (${statePath(LEASE_FILE)}) — 브리핑을 멈춘다`)
+        throw leaseError
+      }
+      // 판독 실패(EBUSY·반쪽 파일 등 — 자기 임대일 수도 있다)는 남의 것으로 단정하지 않는다. 덮어쓰지도 않고
+      // 이번 갱신을 쓰기 실패와 같이 판정한다(sticky 아님 · 다음 acquire 가 다시 읽는다 · 권고 3).
+      readErr = new Error('임대 파일 판독 실패')
     }
-  }, LEASE_RENEW_MS).unref()
-  process.on('exit', releaseLease)
+  }
+  const first = leaseWrittenAt === 0
+  if (!renewLease(now, readErr)) return // tolerate — 직전 임대로 진행
+  if (first) process.on('exit', releaseLease)
+  if (fresh) notBefore = Math.max(notBefore, now + SETTLE_SLOTS * SLOT_MS)
 }
 
 // ---------- 대기 ----------
@@ -272,7 +336,13 @@ export function acquire() {
     while (Date.now() < notBefore) await sleep(notBefore - Date.now())
     const shared = role === 'owner' ? ownerShared() : role === 'guest' ? runningDaemonPid() > 0 : false
     if (shared) {
-      lastCallAt = await waitOwnSlot(role)
+      const start = await waitOwnSlot(role)
+      // 규칙 42 — 안전 창 판정은 **칸 시작** 기준이다(진입 시각 기준이면 대기한 칸들만큼 owner 의 만료 판정을
+      // 넘어 전체 버킷의 owner 호출과 붙을 수 있다). 밖이면 호출 0 · throw(sticky 아님 — 다음 acquire 가 갱신).
+      if (role === 'guest' && !slotWithinLease({ start, leaseWrittenAt })) {
+        throw new Error(`KIS 임대 파일 쓰기 실패 — 칸 시작이 임대 안전 창 밖이라 호출하지 않는다(마지막 갱신 후 ${start - leaseWrittenAt}ms · 데몬 무영향)`)
+      }
+      lastCallAt = start
       // 버킷도 소비한 것으로 맞춘다 — 공유가 끝난 직후 버킷이 가득 찬 채로 바로 쏘면 자기 직전 호출과 붙는다.
       tokens = 0
       lastRefill = Date.now()

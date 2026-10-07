@@ -28,6 +28,7 @@ import { pathToFileURL } from 'node:url'
 import { kstParts } from '../engine/calendar.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
+import { limiterRole } from '../engine/kis/limiter.mjs'
 import { getPrice } from '../engine/kis/quote.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { isValidStopPrice, isValidTakeProfitPrice, priceIsSane } from '../engine/risk.mjs'
@@ -1034,8 +1035,10 @@ async function main() {
   //      상대를 확인해야 두 축이 "상대가 없다" 고 동시에 판단하는 창이 사라진다. 락은 15분
   //      상한(진행 중 touch · ③ §0.4.1)이고, **데몬·재배치는 이 락을 보지 않는다** —
   //      그 방향의 fail-closed 는 하루치 손절 감시를 잃는 오답이다(③ §0.4 안 A).
+  //    BG-2 규칙 28 — KIS 한도 임대(guest)로 도는 장전 브리핑 자식만 데몬 거부를 면제한다(칸을 나눠 쓰므로
+  //    손절 감시 시세가 밀리지 않는다). 그 밖의 실행은 오늘처럼 거부.
   try {
-    acquireBuildPlanLock()
+    acquireBuildPlanLock({ allowDaemon: limiterRole() === 'guest' })
   } catch (e) {
     process.stderr.write(`${e.message}\n`)
     process.exit(1)

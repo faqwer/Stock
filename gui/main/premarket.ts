@@ -39,6 +39,12 @@ const CHANNELS: Pick<typeof import('./preload').CHANNELS, 'premarketRun' | 'prem
 const PREMARKET_TIMEOUT_MS = 600_000
 /** 편성 소요의 코드상 상한(분). ⛔ 두 번째 리터럴을 만들지 마라 — 타임아웃에서 파생한다. */
 export const PREMARKET_MAX_MINUTES = PREMARKET_TIMEOUT_MS / 60_000
+/**
+ * guest 칸 주기 — **원천은 `engine/kis/limiter.mjs::GUEST_SLOT_EVERY`** 이고 이것은 계층 경계를 넘는 리터럴
+ * 사본이다(TS 는 그 `.mjs` 를 import 하지 않는다 · `G-BG14` 가 두 값을 대조한다). 데몬이 떠 있으면 브리핑은
+ * KIS 한도의 1/이 값만 빌려 쓰므로 소요 상한도 이 배수다(BG-2 규칙 32).
+ */
+const GUEST_SLOT_EVERY = 3
 const TRIGGER_POLL_MS = 20_000
 
 /**
@@ -167,14 +173,6 @@ export interface PremarketStatus {
    * 상수가 움직이는 날(T6·후속) 화면이 거짓말을 하지 않는 유일한 방법이다.
    */
   stageTimes: readonly string[]
-  /**
-   * **지금 데몬을 기동하면 오늘 2단계(가격 확정)가 차단되는가** — T4 버튼 옆 경고의 술어.
-   *
-   * ⚠️ `staleToday` 와 **반대 축**이다: 그쪽은 *"09:03 이 지나도록 계획이 없다"*(사후),
-   * 이쪽은 *"아직 09:03 전이라 아직 살릴 수 있다"*(사전)이다. 둘을 하나로 합치지 마라.
-   * 판정은 `startBlocksStage2()` 가 소유한다 — ⛔ 렌더러에서 시각·달력을 재지 마라.
-   */
-  startBlocksStage2: boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -184,8 +182,8 @@ export interface PremarketStatus {
  * 장중 편성 마감 — 거래일 KST 14:00. **리터럴은 이 한 곳뿐이다**(불변식 6).
  *
  * 신규 진입은 15:15 에 닫히고(`calendar.mjs::canOpenNewPosition`) 편성 소요의 코드상 상한은
- * 10분(`PREMARKET_TIMEOUT_MS`)이다. 14:00 착수 → 최악 14:10 완료 → 진입 창 65분 = 상한의
- * 6.5배. 그 뒤에 만든 계획은 진입을 한 건도 낳지 못하면서 KIS 약 200건만 태우고 국면 파일을
+ * 데몬 가동 중(guest · KIS 한도 1/3) 30분(`premarketTimeoutMs` · BG-2 규칙 32)이다. 14:00 착수 →
+ * 최악 14:30 완료 → 진입 창 45분. 그 뒤에 만든 계획은 진입을 한 건도 낳지 못하면서 KIS 약 200건만 태우고 국면 파일을
  * 덮어쓴다(그날 저녁 `rollover-lines` 가 그 값을 소비한다).
  *
  * ⛔ `.env`·설정으로 노출하지 마라(요청되지 않은 확장점) · ⛔ `scripts/premarket.mjs` 로
@@ -198,8 +196,6 @@ export type GateCode =
   | 'TODAY_PLAN'
   | 'UNKNOWN_POSITIONS'
   | 'DEADLINE'
-  | 'DAEMON_HOLDINGS'
-  | 'DAEMON'
 
 export interface GateInput {
   /** 이미 실행 중인가(모듈 상태). */
@@ -210,6 +206,7 @@ export interface GateInput {
   positionCount: number
   /** `state/plan-<오늘 KST>.json` 이 존재하는가 = 오늘 장전 브리핑이 5단계까지 완주했는가. */
   todayPlanExists: boolean
+  /** 판정 축이 아니다(BG-2 규칙 29) — `watchGapRisk` 와 소요 상한 선택(`premarketTimeoutMs`)이 쓴다. ⛔ 지우지 마라. */
   daemonRunning: boolean
   isTradingDay: boolean
   /** KST 기준 hh*60+mm. */
@@ -225,18 +222,17 @@ export interface GateVerdict {
 /**
  * 브리핑 실행 가부 판정 — **순수 함수다**(`fs`·`electron`·`Date.now()` 를 부르지 않는다).
  *
- * 한 문장 규칙: *"장전 브리핑을 못 돌린 날에만 · 감시를 멈출 것이 없을 때만 · 14:00 전까지만."*
+ * 한 문장 규칙: *"장전 브리핑을 못 돌린 날에만 · 보유 수를 아는 때만 · 14:00 전까지만."*
  *
- * **판정 순서가 규칙의 일부다 — 첫 일치에서 반환한다.** 순서를 바꾸면 사용자가 데몬을 STOP
- * 시킨 **뒤에야** 거부를 만나는 "2단계 발견" 이 된다:
- *   - `TODAY_PLAN` 이 맨 앞(2번)인 이유: 그날 내내 참이고 사용자가 무엇을 해도 안 바뀐다.
- *     ⛔ **뒤로 옮기지 마라.**
- *   - `UNKNOWN_POSITIONS` 가 `DAEMON_HOLDINGS` 앞인 이유: 5번이 그 수를 쓴다. 미지인 채로
- *     통과시키면 판정이 거짓말이 된다(⛔ 0으로 메우지 마라).
- *   - `DEADLINE` 이 데몬 검사 앞인 이유: 시각도 사용자가 못 바꾼다.
- *   - `DAEMON_HOLDINGS` 가 `DAEMON` 앞인 이유: **말해야 할 것이 다르다.** 보유가 있는데
- *     *"정지 후 실행하십시오"* 라고 말하는 것이 오늘의 가장 큰 결함이다 — 화면이 사용자를
- *     무감시 공백으로 안내한다. ⛔ **5번 문구에 "정지 후" 를 넣지 마라.**
+ * **판정 순서가 규칙의 일부다 — 첫 일치에서 반환한다**: `BUSY → TODAY_PLAN → UNKNOWN_POSITIONS → DEADLINE → 허용`.
+ *   - `TODAY_PLAN` 이 2번인 이유: 그날 내내 참이고 사용자가 무엇을 해도 안 바뀐다. ⛔ **뒤로 옮기지 마라.**
+ *   - `UNKNOWN_POSITIONS` — 미지인 채로 통과시키면 C-2 경고(`watchGapRisk`)가 거짓말이 된다(⛔ 0으로 메우지 마라).
+ *   - `DEADLINE` — 시각도 사용자가 못 바꾼다.
+ *
+ * **데몬 가동은 거부 사유가 아니다 (BG-2 규칙 29).** 데몬이 떠 있으면 브리핑이 KIS 한도를 임대받아(guest)
+ * 감시와 함께 돈다 — 가동 중 계획은 생성만 일어나고(`TODAY_PLAN`) 데몬이 다음 tick 에 싣는다.
+ * ⛔ **데몬 가동을 브리핑 거부 사유로 되살리지 마라** — 옛 거부 코드 두 개는 사용자를 정지(=무감시
+ * 공백)로 몰았다. ⛔ 게이트·자동 경로 문구에 정지 지시를 넣지 마라.
  *
  * ⛔ 국면은 입력에 **없다**. 국면은 브리핑 1단계가 새로 판정하는 값이라, 오늘의 국면으로
  * 오늘의 실행을 막으면 판정 순서가 뒤집힌다(축 6). 안내 문구는 렌더러가 소유한다.
@@ -259,17 +255,9 @@ export function evaluatePremarketGate(input: GateInput): GateVerdict {
   if (input.isTradingDay && input.minutesOfDayKST >= INTRADAY_DEADLINE_MIN) {
     return block(
       'DEADLINE',
-      '장중 편성 마감(14:00)이 지났습니다 — 15:15 신규 진입 컷까지 남은 시간이 편성 소요(최대 10분)에 비해 짧습니다.',
+      // 소요 숫자를 적지 않는다 — 데몬 가동 여부로 상한이 달라 어느 숫자든 한쪽에서 거짓이다(규칙 32).
+      '장중 편성 마감(14:00)이 지났습니다 — 15:15 신규 진입 컷까지 남은 시간이 편성 소요에 비해 짧습니다.',
     )
-  }
-  if (input.daemonRunning && input.positionCount > 0) {
-    return block(
-      'DAEMON_HOLDINGS',
-      `보유 ${input.positionCount}종목의 손절 감시를 5~10분 멈추게 됩니다 — 장중 편성은 보유 0건일 때만 허용합니다.`,
-    )
-  }
-  if (input.daemonRunning) {
-    return block('DAEMON', '데몬이 가동 중입니다. 정지 후 장전 브리핑을 실행하십시오.')
   }
   return { allowed: true, code: null, reason: null }
 }
@@ -344,21 +332,12 @@ export function timePassed(cal: CalendarApi, now: Date, hhmm: string): boolean {
 }
 
 /**
- * **수동 기동이 오늘의 2단계를 버리는 선택인가** (§3.3 · T4 경고의 술어).
- *
- * 세 축이 모두 참일 때만 참이다:
- *   ⓐ **거래일** — ⛔ 빼지 마라. 빼면 토요일 아침에 거짓 경고가 뜨고, `watchGapRisk` 와 같은
- *      이유로 **거짓 경고가 진짜 경고를 죽인다**(렌더러 사본이 실제로 그 결함을 냈다).
- *   ⓑ **2단계 슬롯(`STAGE_TIMES[1]`)이 아직 안 지났다** — 지난 뒤의 기동은 2단계를 못 막는다
- *      (그 상황의 술어는 `staleToday` 쪽이다). 판정은 기존 `timePassed` **하나**를 쓴다 —
- *      ⛔ 새 시각 비교식을 만들지 마라(두 벌이 되면 한쪽만 고쳐진다).
- *   ⓒ **오늘 계획이 아직 없다** — 이미 있으면 기동이 버릴 것이 없다.
- *
- * ⛔ **데몬 기동을 코드로 막지 마라**(§3.3) — 감시를 원하는 판단은 항상 유효하다. 이 술어가
- * 하는 일은 **맞교환을 누르기 전에 보여주는 것**뿐이다.
+ * 브리핑 1회 소요 상한 (BG-2 규칙 32 · 순수 함수). 데몬이 떠 있으면 브리핑은 KIS 한도의 1/`GUEST_SLOT_EVERY`
+ * 만 빌려 쓰므로 상한도 그 배수다. 입력은 **게이트와 같은 판독값**이어야 한다 — ⛔ `daemonRunning()` 을 다시
+ * 재지 마라(게이트와 타임아웃이 다른 시각의 사실을 보게 된다).
  */
-export function startBlocksStage2(cal: CalendarApi, now: Date, todayPlanExists: boolean): boolean {
-  return cal.isTradingDay(now) && !timePassed(cal, now, STAGE_TIMES[1]) && !todayPlanExists
+export function premarketTimeoutMs(input: Pick<GateInput, 'daemonRunning'>): number {
+  return input.daemonRunning ? PREMARKET_TIMEOUT_MS * GUEST_SLOT_EVERY : PREMARKET_TIMEOUT_MS
 }
 
 /**
@@ -386,23 +365,24 @@ function kstHhmmEpochMs(cal: CalendarApi, now: Date, hhmm: string): number {
 
 /**
  * 1단계 재시도 마감 (`BH` R5-1) — 오늘(KST) 2단계 시각(`STAGE_TIMES[1]`)의 epoch ms 에서
- * 1회 편성 상한(`PREMARKET_TIMEOUT_MS`)을 뺀 값. 마지막 시도가 편성 상한을 다 써도 2단계
- * 전에 끝난다는 뜻이다. ⛔ 시각 문자열 리터럴을 새로 적지 마라 — 전부 `STAGE_TIMES`·
- * `PREMARKET_TIMEOUT_MS` 에서 파생한다(값은 게이트 `G-BH6` ⓐ가 잰다).
+ * 1회 편성 상한(`timeoutMs` = `premarketTimeoutMs` 의 선택값 · BG-2 규칙 32)을 뺀 값. 마지막 시도가
+ * 편성 상한을 다 써도 2단계 전에 끝난다는 뜻이다. ⛔ 시각 문자열 리터럴을 새로 적지 마라 — 전부
+ * `STAGE_TIMES`·선택된 상한에서 파생한다 · ⛔ `timeoutMs` 에 기본값을 두지 마라(호출부가 선택값을
+ * 빠뜨리면 데몬 가동일에 10분으로 조용히 돌아간다 · 값은 게이트 `G-BH6` ⓐ가 잰다).
  */
-export function stage1RetryDeadlineMs(cal: CalendarApi, now: Date): number {
-  return kstHhmmEpochMs(cal, now, STAGE_TIMES[1]) - PREMARKET_TIMEOUT_MS
+export function stage1RetryDeadlineMs(cal: CalendarApi, now: Date, timeoutMs: number): number {
+  return kstHhmmEpochMs(cal, now, STAGE_TIMES[1]) - timeoutMs
 }
 
 /**
  * 자동 1단계 프로세스의 벽시계 kill 상한 (`BH` R5-2) — 2단계 발화 폴링(`TRIGGER_POLL_MS`) **전에**
  * 반드시 끝나게 한다(08:30 발화 시 2단계 시각까지 약 32분 40초 여유 중 폴링 간격만큼 먼저 kill).
  * 겹치면 2단계 슬롯이 `running` 이 참인 채로 `busy` 로 **알림 없이** 소비된다(`AG` 불변식 — 이
- * 함수가 지키는 것이 그것이다). 1회 편성 상한 아래로는 내려가지 않는다(`Math.max` — 정상
- * 소요를 자르지 않는다). ⛔ 시각 문자열 리터럴 금지(값은 게이트 `G-BH6` ⓑ가 잰다).
+ * 함수가 지키는 것이 그것이다). 1회 편성 상한(`timeoutMs` · 규칙 32 의 선택값) 아래로는 내려가지
+ * 않는다(`Math.max` — 정상 소요를 자르지 않는다). ⛔ 시각 문자열 리터럴 금지 · 기본값 금지(값은 `G-BH6` ⓑ).
  */
-export function stage1RunTimeoutMs(cal: CalendarApi, now: Date): number {
-  return Math.max(PREMARKET_TIMEOUT_MS, kstHhmmEpochMs(cal, now, STAGE_TIMES[1]) - now.getTime() - TRIGGER_POLL_MS)
+export function stage1RunTimeoutMs(cal: CalendarApi, now: Date, timeoutMs: number): number {
+  return Math.max(timeoutMs, kstHhmmEpochMs(cal, now, STAGE_TIMES[1]) - now.getTime() - TRIGGER_POLL_MS)
 }
 
 /**
@@ -497,7 +477,9 @@ export async function runPremarket(
   if (running) return { ok: false, result: 'busy' }
   // ★ **실행 직전에 다시 판정한다**(§5.2). 상태 조회와 클릭 사이에 데몬이 뜨거나 14:00 이
   //   지날 수 있고, 렌더러의 비활성만 믿으면 그 조건이 회귀하는 순간 그대로 통과한다(F-17).
-  const gate = evaluatePremarketGate(collectGateInput(roots, cal))
+  // BG-2 규칙 32 — 판정 입력을 **한 번** 모은다. 게이트와 소요 상한이 같은 사실(데몬 가동)을 본다.
+  const input = collectGateInput(roots, cal)
+  const gate = evaluatePremarketGate(input)
   if (!gate.allowed) {
     return {
       ok: false,
@@ -512,10 +494,11 @@ export async function runPremarket(
     // BH R5-3 — **자동 1단계일 때만** 재시도 마감 env 와 벽시계 kill 상한을 바꾼다.
     // 마감이 이미 지났으면(예: 앱을 늦게 띄워 재시도 마감 시각을 넘긴 뒤에야 트리거가 도는 경우)
     // env 를 넣지 않는다 — `premarket.mjs::stage1RetryDeadline` 도 부재를 "재시도 0"으로 읽으므로
-    // 계약이 같다(마감을 넘긴 재시도를 약속하지 않는다). `stage === null`·`2` 는 기존과 동일
-    // (`PREMARKET_TIMEOUT_MS` · env 없음).
-    const stage1Deadline = stage === 1 ? stage1RetryDeadlineMs(cal, now) : null
-    const timeoutMs = stage === 1 ? stage1RunTimeoutMs(cal, now) : PREMARKET_TIMEOUT_MS
+    // 계약이 같다(마감을 넘긴 재시도를 약속하지 않는다). `stage === null`·`2` 는 선택된 상한 그대로
+    // (env 없음). 상한은 데몬 가동 시 ×GUEST_SLOT_EVERY 다(BG-2 규칙 32 · 임대로 한도를 1/3 만 쓴다).
+    const runCapMs = premarketTimeoutMs(input)
+    const stage1Deadline = stage === 1 ? stage1RetryDeadlineMs(cal, now, runCapMs) : null
+    const timeoutMs = stage === 1 ? stage1RunTimeoutMs(cal, now, runCapMs) : runCapMs
     const retryEnv: Record<string, string> =
       stage1Deadline !== null && stage1Deadline > now.getTime()
         ? { [STAGE1_RETRY_ENV]: String(stage1Deadline) }
@@ -580,10 +563,10 @@ export async function runPremarket(
 /**
  * 자동 경로 알림의 **사유 한 줄** — ⛔ `evaluatePremarketGate` 의 `reason` 을 그대로 싣지 마라.
  *
- * 그 문구는 **사용자가 버튼을 누른 장중 편성**을 위한 안내다. `DAEMON` 은 *"정지 후 장전
- * 브리핑을 실행하십시오"* 로 끝나는데, 09:03 무인 경로에서 그 문장을 보내면 알림이 사용자를
- * **무감시 공백으로 안내한다**(`AH` 가 `DAEMON_HOLDINGS` 에서 고친 것과 같은 유형 · 자동 START
- * 상한 알림이 *"끝나는 대로 기동합니다"* 로 차단된 것과 같은 축이다).
+ * 그 문구는 **사용자가 버튼을 누른 장중 편성**을 위한 안내다. 무인 경로에서 버튼용 안내(행동 지시)를
+ * 보내면 알림이 사용자를 엉뚱한 행동으로 안내한다(옛 데몬 거부 코드의 *"정지 후 실행"* 이 무감시 공백으로
+ * 안내했던 유형 · BG-2 가 그 코드를 지웠다 · 자동 START 상한 알림이 *"끝나는 대로 기동합니다"* 로
+ * 차단된 것과 같은 축이다).
  *
  * 그래서 여기 있는 것은 **사실뿐이고 행동 지시가 0건**이다. `Record<GateCode, …>` 라 게이트
  * 코드가 늘면 **컴파일이 깨진다** — 새 코드가 조용히 `undefined` 사유로 나가지 않는다.
@@ -593,8 +576,6 @@ export const BLOCKED_CAUSE: Record<GateCode, string> = {
   TODAY_PLAN: '오늘 계획이 이미 있습니다',
   UNKNOWN_POSITIONS: '보유 포지션 파일을 읽지 못했습니다',
   DEADLINE: '장중 편성 마감(14:00)이 지났습니다',
-  DAEMON_HOLDINGS: '데몬이 가동 중입니다 (보유 종목 감시 중)',
-  DAEMON: '데몬이 가동 중입니다',
 }
 
 /** `tickPremarketTrigger` 의 판정 결과 — 게이트가 **값으로** 잰다(문자열 로그가 아니다). */
@@ -747,7 +728,6 @@ export async function registerPremarket(roots: Roots): Promise<void> {
       watchGapRisk: watchGapRisk(input),
       // 시각의 원천은 상수 하나다 — 렌더러는 이 값을 **렌더링만** 한다(리터럴 사본 0건).
       stageTimes: STAGE_TIMES,
-      startBlocksStage2: startBlocksStage2(cal, now, input.todayPlanExists),
     }
   })
 

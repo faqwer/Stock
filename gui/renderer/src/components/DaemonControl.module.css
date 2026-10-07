@@ -251,18 +251,6 @@
   color: var(--color-text-muted);
 }
 
-/* 기동 버튼 옆 맞교환 경고 — 차단이 아니라 **경고**다(caution). danger 로 쓰면
-   "막혔다" 로 읽히는데, 이 선택은 사용자가 해도 되는 선택이다. */
-.startWarn {
-  padding: 0.5rem 0.625rem;
-  font-size: 0.8125rem;
-  background: var(--tone-caution-bg);
-  color: var(--tone-caution-fg);
-  border: 1px solid var(--tone-caution-border);
-  border-radius: var(--radius-sm);
-  word-break: break-word;
-}
-
 /* 라벨과 같은 줄에 두지 않는다 — 배지를 제 줄에 둬 pushSection의 세로 gap이 여백으로 산다. */
 .staleBadge {
   align-self: flex-start; /* .pushSection이 column이라 stretch 기본값이면 배지가 가로로 늘어난다 */

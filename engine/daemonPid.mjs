@@ -171,8 +171,13 @@ export function runningBuildPlanPid() {
  *
  * 반환된 `release()` 는 `process.on('exit')` 에 걸려 있어 직접 부를 필요가 없다.
  * 함께 돌려주는 `touch()` 는 **긴 구간(재무 수집)에서 주기적으로 부른다**(③ §0.4.1).
+ *
+ * `allowDaemon` (후보 BG-2 규칙 28) — **KIS 한도 임대(guest)로 도는 장전 브리핑 자식만** 데몬 거부를
+ * 건너뛴다. 역할 판독은 호출부가 한다(`limiterRole() === 'guest'`) — ⛔ 이 파일이 limiter 를 import 하지
+ * 마라(limiter 가 이 파일을 import 한다 · 순환 · 모든 소비자가 limiter 기동 로그를 떠안는다).
+ * 락 쓰기·편성 중복 거부·재배치 거부·touch 는 그대로다(GUI 자동 START 지연 사유가 이 락을 본다).
  */
-export function acquireBuildPlanLock() {
+export function acquireBuildPlanLock({ allowDaemon = false } = {}) {
   const file = statePath(BUILD_PLAN_PID_FILE)
   const existing = runningBuildPlanPid()
   if (existing && existing !== process.pid) {
@@ -191,7 +196,7 @@ export function acquireBuildPlanLock() {
 
   // 쓴 **뒤에** 상대를 확인한다. KIS limiter 는 프로세스 단위라 겹치면 손절 감시 시세가
   // `EGW00201` 로 밀리고, 재배치는 `positions.json` 을 두고 경쟁한다.
-  const daemonPid = runningDaemonPid()
+  const daemonPid = allowDaemon === true ? 0 : runningDaemonPid()
   if (daemonPid) {
     release()
     throw new Error(`데몬(pid=${daemonPid})이 실행 중이다. build-plan 은 데몬 종료 후 실행하라.`)

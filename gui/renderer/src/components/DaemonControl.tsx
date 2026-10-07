@@ -65,7 +65,7 @@ function fmtKRW(v: number): string {
  *
  * **판정 재료는 산출물·결과·게이트뿐이다** — ⛔ 여기서 시각·달력을 재지 마라. 시각이 들어가는
  * 판정(2단계 슬롯 경과·거래일)은 전부 main 이 소유하고 `premarket:status` 로 내려온다
- * (`watchGapRisk`·`startBlocksStage2` 와 같은 소유권 축 · 렌더러 사본이 토요일 거짓 경고를 냈다).
+ * (`watchGapRisk` 와 같은 소유권 축 · 렌더러 사본이 토요일 거짓 경고를 냈다).
  */
 type StageState = 'pending' | 'running' | 'done' | 'failed' | 'blocked'
 
@@ -303,18 +303,8 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
     },
   ]
 
-  // ── 기동 버튼 옆 맞교환 경고 (AG §3.3) ─────────────────────────────────
-  // 술어의 소유자는 main 의 `startBlocksStage2` 하나다(거래일 · 2단계 슬롯 이전 · 오늘 계획 없음).
-  // ⛔ 여기서 `new Date()` 로 되짚지 마라. 시각 문구도 전부 status 값이다 — 부재면 **띄우지 않는다**
-  //    (시각 없는 경고는 사용자가 무엇을 놓치는지 모른다).
-  // ★ 데몬이 이미 가동 중이면 띄우지 않는다: "지금 기동하면" 이 사실이 아니게 되고, 그 상태에서
-  //   할 수 있는 말은 *"정지하라"* 뿐인데 **화면이 사용자를 무감시 공백으로 안내하는 것**이
-  //   후보 AH 가 고친 결함이다. 그 경우의 안내는 브리핑 게이트 사유가 이미 소유한다.
-  const pmStage2Time = stageTime(1)
-  const autoStartTime =
-    typeof status.autoStart?.triggerTime === 'string' ? status.autoStart.triggerTime : null
-  const showStartWarn =
-    pmSt?.startBlocksStage2 === true && !status.running && pmStage2Time !== null
+  // (옛 T4 맞교환 경고 — *"지금 기동하면 2단계가 차단된다"* — 는 후보 BG-2 가 지웠다. 데몬 가동 중에도
+  //  브리핑이 임대로 함께 돌아 조기 START 가 2단계를 막지 않는다. ⛔ 되살리지 마라 — 거짓 경고다.)
   const runPremarket = async () => {
     // C-1 (§5.4 표) — 오늘 계획이 있으면 덮어쓴다는 경고. 축 5 개정으로 게이트 2번
     // (`TODAY_PLAN`)이 이제 버튼 자체를 막아 **도달 불가**가 됐지만, 렌더러·main 이
@@ -336,9 +326,10 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
     const lines: string[] = []
     const pm = premarket.status
     if (pm?.watchGapRisk === true) {
+      // BG-2 규칙 35 — 데몬이 떠 있으면 브리핑은 감시와 함께 돈다. 그 대안을 사실 문장으로 알린다.
       lines.push(
         `편성에 최대 10분이 걸리고 그동안 데몬을 켤 수 없습니다. 보유 ${pm.positionCount}종목의 ` +
-          '손절 감시 시작이 그만큼 늦어집니다.',
+          '손절 감시 시작이 그만큼 늦어집니다. 데몬을 먼저 기동한 뒤 실행하면 감시가 끊기지 않습니다.',
       )
     }
     if (premarket.status?.todayRegime === 'DOWNTREND') {
@@ -403,15 +394,6 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
         </button>
         {busy && <span className={styles.hint}>요청 처리 중…</span>}
       </div>
-
-      {showStartWarn && (
-        <p className={styles.startWarn}>
-          <span aria-hidden="true">▲</span> 지금 기동하면 <strong>{pmStage2Time}</strong> 자동 가격
-          확정이 차단되어 <strong>오늘 신규 진입이 없습니다</strong>.
-          {autoStartTime !== null && ` 데몬은 ${autoStartTime}에 자동으로 뜹니다.`} 보유 종목의 손절
-          감시를 지금 시작해야 한다면 그대로 기동하십시오 — 맞교환입니다.
-        </p>
-      )}
 
       {/* GUI가 정지시킬 수 없는 외부 데몬은 명령으로 안내한다(고아 데몬 관리). */}
       {status.owner === 'external' && status.pid != null && (
