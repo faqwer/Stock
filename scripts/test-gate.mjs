@@ -14528,7 +14528,14 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
       )
       const r = await agRun([AG_PREMARKET, '--stage', '2'], agStubEnv(root, stub.url))
       assert.equal(r.code, 1, `2단계가 exit 1 이 아니다 (실측 ${r.code}): ${r.out.slice(-1500)}`)
-      const draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+      // 2026-10-07 BG-1 작업 중 1회 ENOENT(원인 미확인) — 다음 재현 때 원인이 보이게 자식 출력 꼬리를 싣는다.
+      let draft
+      try {
+        draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+      } catch (e) {
+        assert.fail(`plan-draft 판독 실패: ${e.message}
+${r.out.slice(-1500)}`)
+      }
       const codes = draft.screening.reasons.map((x) => x.code)
       assert.ok(codes.includes('STRATEGY_CONDITION'), `조건 불충족이 세어지지 않았다: ${JSON.stringify(draft.screening)}`)
       assert.ok(!codes.includes('QUOTE_NOT_LIVE'), `라이브 시세인데 시가 미형성으로 세어졌다: ${JSON.stringify(draft.screening)}`)
@@ -20370,6 +20377,328 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
     assert.match(d, /import \{ readConfig \} from '\.\/mirror\/rest\.mjs'/, 'daemon 이 설정 판독 소유자(readConfig)를 쓰지 않는다')
     assert.match(d, /reconcileMessage\(r, \{ mode: MODE, mirrorConfigured \}\)/, 'reconcileMessage 호출부에 mirrorConfigured 가 배선되지 않았다')
     assert.doesNotMatch(d, /process\.env\.SUPABASE_(URL|SERVICE_ROLE_KEY)/, 'daemon 에 미러 env 이름 사본이 생겼다')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 BG-1 — KIS 한도 임대 (G-BG1 ~ G-BG9)
+//   docs/WORK-2026-10-07-bg-briefing-watch-gap.md §3 · §8.2. 실프로세스 시나리오는 STOCK_ROOT 임시 ·
+//   KIS_RATE_LIMIT_PER_SEC=4(칸 250ms)로 돈다 — KIS 는 부르지 않는다(acquire 만 잰다).
+// 잠그는 것: 칸은 몫이 아니라 시간이다 · 임대가 무효면 데몬은 현행 버킷 그대로 · 복귀 판정 3종(삭제·pid 사망·TTL).
+// ---------------------------------------------------------------------------
+{
+  console.log('\n후보 BG-1 — KIS 한도 임대')
+  const bgLimUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'limiter.mjs')).href
+  const bgLim = await import(bgLimUrl)
+  const bgSrc = (parts) => readFileSync(join(REPO_ROOT_PATH, ...parts), 'utf8')
+  const bgBody = (src, sig) => {
+    const s = src.indexOf(sig)
+    assert.ok(s >= 0, `${sig} 를 찾지 못했다`)
+    const e = src.indexOf('\n}\n', s)
+    assert.ok(e > s, `${sig} 의 끝을 찾지 못했다`)
+    return src.slice(s, e)
+  }
+  const BG_SLOT = 250 // KIS_RATE_LIMIT_PER_SEC=4 의 CALL_GAP_MS — 자식 프로세스 기준
+  const BG_LATE = Math.floor(BG_SLOT / 10)
+  const bgRoot = () => {
+    const d = mkdtempSync(join(tmpdir(), 'bg1-'))
+    mkdirSync(join(d, 'state'))
+    return d
+  }
+  const bgLease = (root) => join(root, 'state', 'kis-lease.json')
+  const bgEnv = (root, role, perSec = '4') => {
+    const e = { ...process.env, STOCK_ROOT: root, KIS_RATE_LIMIT_PER_SEC: perSec }
+    delete e.KIS_LIMITER_ROLE
+    if (role) e.KIS_LIMITER_ROLE = role
+    return e
+  }
+  const bgSpawn = (root, role, code, perSec) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(bgLimUrl)});\n${code}`], {
+      env: bgEnv(root, role, perSec),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const r = { child, out: '', err: '' }
+    child.stdout.on('data', (d) => (r.out += d))
+    child.stderr.on('data', (d) => (r.err += d))
+    r.done = new Promise((res) => child.on('close', (c) => res(c)))
+    r.ready = new Promise((res) => child.stdout.on('data', () => r.out.includes('ready') && res()))
+    return r
+  }
+  // owner 의 **다음 판정** — acquire() 경로(ownerShared)를 그대로 지나 onLeaseChange 가 본 값을 낸다.
+  const bgOwnerJudge = async (root) => {
+    const r = bgSpawn(root, null, "let s = false; m.setLimiterRole('owner', { onLeaseChange: (a) => { s = a } }); await m.acquire(); process.stdout.write(String(s))")
+    const code = await r.done
+    assert.equal(code, 0, `owner 판정 자식 실패: ${r.err}`)
+    return r.out.trim() === 'true'
+  }
+  const bgKill = (child) => {
+    if (process.platform === 'win32') spawnSync('taskkill', ['/F', '/PID', String(child.pid)])
+    else child.kill('SIGKILL')
+  }
+  // 자식 하나가 N회 acquire 시각을 기록한다. owner 는 데몬처럼 daemon.pid 를 먼저 쓴다(acquireLock → setLimiterRole).
+  const bgTimes = (root, role, n) =>
+    bgSpawn(
+      root,
+      role === 'guest' ? 'guest' : null,
+      (role === 'owner'
+        ? "const fs = await import('node:fs'); const p = await import('node:path');\n" +
+          "fs.writeFileSync(p.join(process.env.STOCK_ROOT, 'state', 'daemon.pid'), String(process.pid));\n" +
+          "m.setLimiterRole('owner');\n"
+        : '') + `const t = []; for (let i = 0; i < ${n}; i++) { await m.acquire(); t.push(Date.now()) } process.stdout.write(JSON.stringify(t))`,
+    )
+  const bgGaps = (t) => t.slice(1).map((v, i) => v - t[i])
+
+  check('G-BG1 칸 판정 — 3,000칸 서로소·합집합 전체 · guest 1/3 · SLOT_MS = CALL_GAP_MS 파생 · 허용 지연 파생', () => {
+    let guest = 0
+    for (let k = 0; k < 3000; k++) {
+      const g = bgLim.isOwnSlot(k, 'guest')
+      const o = bgLim.isOwnSlot(k, 'owner')
+      assert.ok(g !== o, `칸 ${k}: guest=${g} owner=${o} — 서로소·합집합 위반`)
+      if (g) guest += 1
+    }
+    assert.equal(guest, 3000 / bgLim.GUEST_SLOT_EVERY, 'guest 칸 비율이 1/GUEST_SLOT_EVERY 가 아니다')
+    assert.equal(bgLim.SLOT_MS, bgLim.CALL_GAP_MS)
+    assert.equal(bgLim.LATE_TOLERANCE_MS, Math.floor(bgLim.SLOT_MS / 10))
+    const src = bgSrc(['engine', 'kis', 'limiter.mjs'])
+    assert.match(src, /export const SLOT_MS = CALL_GAP_MS\n/, 'SLOT_MS 가 CALL_GAP_MS 파생이 아니다')
+    assert.match(src, /export const LATE_TOLERANCE_MS = Math\.floor\(SLOT_MS \/ 10\)\n/, '허용 지연이 SLOT_MS 파생이 아니다')
+  })
+
+  check('G-BG2 임대 유효성 값 — 유효 · 자기 pid · 사망 pid · TTL 경계 · 파싱 실패+신선/묵은 mtime · 부재', () => {
+    const now = 1_800_000_000_000
+    const TTL = bgLim.LEASE_TTL_MS
+    assert.equal(TTL, 30_000)
+    const alive = (pid) => pid === 111 || pid === 222
+    const j = (o) => bgLim.judgeLease({ mtimeMs: NaN, now, selfPid: 222, isAlive: alive, ...o })
+    const L = (pid, renewedAt) => JSON.stringify({ pid, renewedAt, every: 3 })
+    assert.equal(j({ text: L(111, now - 1000) }), true, '유효 임대를 무효로 봤다')
+    assert.equal(j({ text: L(222, now - 1000) }), false, '자기 pid 임대를 유효로 봤다')
+    assert.equal(j({ text: L(333, now - 1000) }), false, '사망 pid 임대를 유효로 봤다')
+    assert.equal(j({ text: L(111, now - TTL) }), true, 'TTL 경계(=30초)를 무효로 봤다')
+    assert.equal(j({ text: L(111, now - TTL - 1) }), false, 'TTL 초과 임대를 유효로 봤다')
+    assert.equal(j({ text: '{"pid":11', mtimeMs: now - 1000 }), true, '파싱 실패+신선 mtime 을 양보하지 않았다')
+    assert.equal(j({ text: '', mtimeMs: now - 1000 }), true, '빈 파일+신선 mtime 을 양보하지 않았다')
+    assert.equal(j({ text: '{"pid":"x"}', mtimeMs: now - 1000 }), true, '모양 불량+신선 mtime 을 양보하지 않았다')
+    assert.equal(j({ text: '{"pid":11', mtimeMs: now - TTL - 1 }), false, '파싱 실패+묵은 mtime 을 유효로 봤다')
+    assert.equal(j({ text: '{"pid":11', mtimeMs: NaN }), false, '파싱 실패+mtime 불명을 유효로 봤다')
+    assert.equal(j({ text: null, mtimeMs: now }), false, '부재를 유효로 봤다')
+  })
+
+  await check('G-BG3 복귀(실프로세스) — ⓐ 정상 종료 삭제 ⓑ 강제 종료(exit 훅 없음) 즉시 ⓒ 갱신 정지 TTL', async () => {
+    // ⓐ 정상 종료 — 임대 중에는 공유, exit 훅이 지운 뒤 owner 다음 판정은 비공유.
+    const ra = bgRoot()
+    try {
+      const g = bgSpawn(ra, 'guest', "await m.acquire(); process.stdout.write('ready\\n'); setTimeout(() => {}, 6000)")
+      await Promise.race([g.ready, g.done])
+      assert.ok(g.out.includes('ready'), `guest 가 acquire 를 넘지 못했다: ${g.err}`)
+      const lease = JSON.parse(readFileSync(bgLease(ra), 'utf8'))
+      assert.equal(lease.pid, g.child.pid, '임대 pid 가 guest 가 아니다')
+      assert.equal(await bgOwnerJudge(ra), true, 'ⓐ guest 생존 중 owner 가 공유로 가지 않았다')
+      assert.equal(await g.done, 0, `guest 비정상 종료: ${g.err}`)
+      assert.ok(!existsSync(bgLease(ra)), 'ⓐ 정상 종료 뒤 임대 파일이 남았다(exit 훅)')
+      assert.equal(await bgOwnerJudge(ra), false, 'ⓐ 정상 종료 뒤 owner 가 전체 한도로 복귀하지 않았다')
+    } finally {
+      rmSync(ra, { recursive: true, force: true })
+    }
+    // ⓑ 강제 종료 — 파일이 남아도(신선한 renewedAt) pid 사망이면 다음 판정에서 즉시 복귀.
+    const rb = bgRoot()
+    try {
+      const g = bgSpawn(rb, 'guest', "await m.acquire(); process.stdout.write('ready\\n'); setInterval(() => {}, 1000)")
+      await Promise.race([g.ready, g.done])
+      assert.ok(g.out.includes('ready'), `guest 가 acquire 를 넘지 못했다: ${g.err}`)
+      assert.equal(await bgOwnerJudge(rb), true, 'ⓑ guest 생존 중 owner 가 공유로 가지 않았다')
+      bgKill(g.child)
+      await g.done
+      assert.ok(existsSync(bgLease(rb)), 'ⓑ 강제 종료인데 임대 파일이 지워졌다 — 시나리오가 exit 훅 미실행을 재현하지 못한다')
+      const left = JSON.parse(readFileSync(bgLease(rb), 'utf8'))
+      assert.ok(Date.now() - left.renewedAt < bgLim.LEASE_TTL_MS, 'ⓑ 남은 임대가 이미 TTL 밖이다 — pid 판정을 재지 못한다')
+      assert.equal(await bgOwnerJudge(rb), false, 'ⓑ guest 사망 뒤 owner 가 TTL 을 기다린다(pid 생존 판정 부재)')
+    } finally {
+      rmSync(rb, { recursive: true, force: true })
+    }
+    // ⓒ 갱신 정지 — 살아 있는 무관 프로세스(이 test-gate) pid · TTL 이전 공유 · 이후 비공유.
+    const rc = bgRoot()
+    try {
+      const w = (age) => writeFileSync(bgLease(rc), JSON.stringify({ pid: process.pid, renewedAt: Date.now() - age, every: 3 }))
+      w(10_000)
+      assert.equal(await bgOwnerJudge(rc), true, 'ⓒ TTL 이전(10초)인데 owner 가 공유로 가지 않았다')
+      w(bgLim.LEASE_TTL_MS + 1_000)
+      assert.equal(await bgOwnerJudge(rc), false, 'ⓒ 갱신 정지 TTL 초과인데 owner 가 계속 양보한다(TTL 판정 부재)')
+    } finally {
+      rmSync(rc, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-BG4 정적 분할 금지 — env 판독 허용 목록 · 임대 없는 owner 연속 5회 간격 = 현행 버킷', async () => {
+    const src = bgSrc(['engine', 'kis', 'limiter.mjs']).replace(/\/\/.*$/gm, '')
+    assert.doesNotMatch(src, /process\.env\[/, 'limiter 가 계산된 이름으로 env 를 읽는다')
+    const names = new Set([...src.matchAll(/process\.env\.([A-Za-z0-9_]+)/g)].map((x) => x[1]))
+    // TRADING_MODE 는 BG 이전부터 있던 경고용 판독이다(몫과 무관).
+    for (const n of names) assert.ok(['KIS_RATE_LIMIT_PER_SEC', 'KIS_LIMITER_ROLE', 'TRADING_MODE'].includes(n), `limiter 가 env ${n} 를 읽는다 — 몫을 env 로 받는 경로 금지`)
+    assert.doesNotMatch(src, /\.every\b(?!\s*\()/, 'owner 가 임대 파일의 every 로 몫을 받는다')
+    assert.match(src, /export const GUEST_SLOT_EVERY = 3\n/, 'GUEST_SLOT_EVERY 가 코드 상수 3 이 아니다')
+    for (const role of ['owner', 'exclusive']) {
+      const root = bgRoot()
+      try {
+        const r = bgTimes(root, role, 5)
+        assert.equal(await r.done, 0, `${role} 자식 실패: ${r.err}`)
+        const g = bgGaps(JSON.parse(r.out))
+        assert.equal(g.length, 4)
+        for (const v of g) {
+          assert.ok(v >= BG_SLOT - 5 && v < BG_SLOT * 1.5, `${role} 임대 없는 연속 간격 ${g.join(',')}ms — 현행 버킷(≈${BG_SLOT}ms)이 아니다`)
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+  })
+
+  await check('G-BG5 교차 프로세스 간격(실프로세스) — 동시 시작 · guest 도중 진입 · owner 도중 기동 · 최소 간격 ≥ 칸 − 허용 지연', async () => {
+    const scenarios = [
+      ['동시 시작', 0, 0],
+      ['guest 가 owner 도중 진입', 0, 1000],
+      ['owner 가 guest 도중 기동', 1000, 0],
+    ]
+    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms))
+    for (const [name, ownerDelay, guestDelay] of scenarios) {
+      const root = bgRoot()
+      try {
+        const start = async (delay, role, n) => {
+          await sleepMs(delay)
+          const r = bgTimes(root, role, n)
+          assert.equal(await r.done, 0, `${name}: ${role} 자식 실패: ${r.err}`)
+          return JSON.parse(r.out)
+        }
+        const [o, g] = await Promise.all([start(ownerDelay, 'owner', 16), start(guestDelay, 'guest', 8)])
+        assert.ok(g[0] < o[o.length - 1] && o[0] < g[g.length - 1], `${name}: 두 프로세스가 겹치지 않았다 — 시나리오가 무의미하다`)
+        const merged = [...o.map((t) => ['o', t]), ...g.map((t) => ['g', t])].sort((a, b) => a[1] - b[1])
+        // 측정 여유 2ms — 기록 시각(Date.now)은 limiter 의 늦은 기상 판정보다 최대 1ms 뒤에 찍힌다.
+        const minGap = Math.min(...merged.slice(1).map((x, i) => x[1] - merged[i][1]))
+        assert.ok(minGap >= BG_SLOT - BG_LATE - 2, `${name}: 병합 최소 간격 ${minGap}ms < ${BG_SLOT - BG_LATE}ms`)
+        // 겹친 구간에서는 각자 자기 칸만 쓴다(공유 모드가 실제로 켜졌다).
+        const k = (t) => Math.floor(t / BG_SLOT) % 3
+        for (const t of g) if (t > o[0] && t < o[o.length - 1]) assert.equal(k(t), 0, `${name}: guest 가 owner 칸(${k(t)})에서 호출했다`)
+        for (const t of o) if (t > g[0] && t < g[g.length - 1]) assert.notEqual(k(t), 0, `${name}: owner 가 guest 칸에서 호출했다`)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+  })
+
+  await check('G-BG6 guest fail-closed — 임대 쓰기 실패 → throw·호출 0(재시도도 throw) · 다른 살아 있는 guest 의 신선한 임대 → throw', async () => {
+    const code =
+      "for (let i = 0; i < 2; i++) { try { await m.acquire(); process.stdout.write('called\\n') } catch (e) { process.stdout.write('threw:' + e.message + '\\n') } }"
+    const r1 = bgRoot()
+    try {
+      mkdirSync(join(r1, 'state', 'kis-lease.json.tmp')) // tmp 자리를 디렉터리로 막아 원자적 쓰기를 실패시킨다
+      const g = bgSpawn(r1, 'guest', code)
+      assert.equal(await g.done, 0, g.err)
+      assert.ok(!g.out.includes('called'), `쓰기 실패인데 호출했다:\n${g.out}`)
+      assert.equal((g.out.match(/threw:KIS 임대 파일 쓰기 실패/g) ?? []).length, 2, `쓰기 실패 throw 가 2회가 아니다:\n${g.out}`)
+    } finally {
+      rmSync(r1, { recursive: true, force: true })
+    }
+    const r2 = bgRoot()
+    try {
+      const other = JSON.stringify({ pid: process.pid, renewedAt: Date.now(), every: 3 })
+      writeFileSync(bgLease(r2), other)
+      const g = bgSpawn(r2, 'guest', code)
+      assert.equal(await g.done, 0, g.err)
+      assert.ok(!g.out.includes('called'), `남의 신선한 임대를 덮고 호출했다:\n${g.out}`)
+      assert.equal((g.out.match(/threw:다른 프로세스가 KIS 임대를 쥐고 있다/g) ?? []).length, 2, g.out)
+      assert.equal(readFileSync(bgLease(r2), 'utf8'), other, '남의 임대 파일을 바꿨다')
+    } finally {
+      rmSync(r2, { recursive: true, force: true })
+    }
+    // 잘못된 역할 값은 exclusive 로 접지 않는다.
+    const r3 = bgRoot()
+    try {
+      const g = bgSpawn(r3, 'gust', code)
+      assert.equal(await g.done, 0, g.err)
+      assert.ok(!g.out.includes('called') && g.out.includes('threw:KIS_LIMITER_ROLE'), `잘못된 역할 값으로 호출했다:\n${g.out}`)
+    } finally {
+      rmSync(r3, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-BG4b 한도 env 손상 — KIS_RATE_LIMIT_PER_SEC=abc 는 0.8 로 접힌다 · 유효 임대 owner 의 acquire 가 끝난다(동기 무한루프 0)', async () => {
+    const root = bgRoot()
+    try {
+      writeFileSync(bgLease(root), JSON.stringify({ pid: process.pid, renewedAt: Date.now(), every: 3 }))
+      const r = bgSpawn(root, null, "let s = false; m.setLimiterRole('owner', { onLeaseChange: (a) => { s = a } }); await m.acquire(); await m.acquire(); process.stdout.write(JSON.stringify({ gap: m.CALL_GAP_MS, slot: m.SLOT_MS, shared: s }))", 'abc')
+      const timer = setTimeout(() => bgKill(r.child), 15_000)
+      const code = await r.done
+      clearTimeout(timer)
+      assert.equal(code, 0, `owner 가 15초 안에 acquire 2회를 끝내지 못했다(무한루프) · code=${code}: ${r.err.slice(-500)}`)
+      assert.deepEqual(JSON.parse(r.out), { gap: 1250, slot: 1250, shared: true }, '손상 env 가 기본 0.8(1,250ms)로 접히지 않았다')
+      assert.match(r.err, /KIS_RATE_LIMIT_PER_SEC 값이 숫자가 아니다/, '손상 env 경고가 없다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BG2b 임대 판독 stat 실패 — ENOENT 아님 = 양보(공유) · ENOENT = 무효', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bg1-stat-'))
+    try {
+      const f = join(dir, 'kis-lease.json')
+      writeFileSync(f, '{"pid":1')
+      const statErr = (code) => () => {
+        throw Object.assign(new Error(code), { code })
+      }
+      const j = (code) => bgLim.judgeLease({ ...bgLim.readLeaseFile(f, { stat: statErr(code) }), now: Date.now(), selfPid: process.pid, isAlive: () => true })
+      assert.equal(j('EPERM'), true, '판독·stat 이 둘 다 실패했는데 양보하지 않았다(§7 판독 실패는 양보 쪽)')
+      assert.equal(j('ENOENT'), false, '사이에 지워진 임대를 유효로 봤다')
+      assert.equal(bgLim.readLeaseFile(join(dir, 'none.json')).text, null, '부재가 text:null 이 아니다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BG7 배선 — daemon acquireLock < setLimiterRole(owner) < 첫 KIS 판독 · premarket guest env 가 main 첫 문장 · gui 0건', () => {
+    const d = bgSrc(['engine', 'daemon.mjs'])
+    const m = bgBody(d, 'async function main(')
+    const lock = m.indexOf('  acquireLock()\n')
+    const own = m.indexOf("setLimiterRole('owner'")
+    const kis = m.indexOf('establishBaseEquity(')
+    assert.ok(lock > 0 && own > 0 && kis > 0, 'main 앵커(acquireLock·setLimiterRole·establishBaseEquity)를 찾지 못했다')
+    assert.ok(lock < own && own < kis, 'main 순서가 acquireLock < setLimiterRole(owner) < 첫 KIS 판독이 아니다')
+    assert.doesNotMatch(m.slice(0, own), /getBalance\(|getOrderableCash\(|getPrice\(|fetchPriceSafe\(|reconcileWithBroker\(/, 'owner 선언 앞에 KIS 호출이 있다')
+    assert.equal((d.match(/setLimiterRole\(/g) ?? []).length, 1, 'daemon 의 setLimiterRole 호출이 1곳이 아니다')
+    const p = bgSrc(['scripts', 'premarket.mjs'])
+    const pm = bgBody(p, 'async function main(stage) {')
+    const env = pm.indexOf("process.env[LIMITER_ROLE_ENV] = 'guest'")
+    assert.ok(env > 0, 'premarket main 이 guest env 를 심지 않는다')
+    assert.equal(pm.slice(0, env).replace(/\/\/.*$/gm, '').replace('async function main(stage) {', '').trim(), '', 'guest env 가 main 첫 문장이 아니다')
+    for (const k of ['runStage1(', 'runStage2(', 'runningDaemonPid(']) assert.ok(pm.indexOf(k) > env, `${k} 가 guest env 보다 앞이다`)
+    assert.equal((p.match(/LIMITER_ROLE_ENV\]/g) ?? []).length, 1, 'premarket 이 역할 env 를 두 곳 이상에서 만진다')
+    // env 이름 리터럴은 limiter 하나뿐(engine·scripts 비테스트) · gui 는 0건.
+    const hits = spawnSync('git', ['grep', '--untracked', '-l', 'KIS_LIMITER_ROLE', '--', 'engine', 'scripts', 'gui'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.ok(hits.status === 0 || hits.status === 1, `git grep 실패: ${hits.stderr}`)
+    const files = hits.stdout.split('\n').filter(Boolean).filter((f) => !/\/test-[^/]*$/.test(f))
+    assert.deepEqual(files, ['engine/kis/limiter.mjs'], `KIS_LIMITER_ROLE 리터럴이 limiter 밖에 있다: ${files.join(', ')}`)
+  })
+
+  check('G-BG8 보유 우선 구조 보존 — tick 안 maybeHoldingPass 가 관심 루프 앞 1회 + 루프 안 fetchPriceSafe 앞 1회', () => {
+    const t = bgBody(bgSrc(['engine', 'daemon.mjs']), 'async function tick() {')
+    const calls = [...t.matchAll(/await maybeHoldingPass\(/g)].map((x) => x.index)
+    assert.equal(calls.length, 2, `tick 안 maybeHoldingPass 호출이 ${calls.length}곳이다`)
+    const loop = t.indexOf('while (scanned < cands.length)')
+    const fetch = t.indexOf('const q = await fetchPriceSafe(c.ticker)')
+    assert.ok(loop > 0 && fetch > loop, '관심 루프 앵커를 찾지 못했다')
+    assert.ok(calls[0] < loop, '첫 보유 패스가 관심 루프 앞이 아니다')
+    assert.ok(calls[1] > loop && calls[1] < fetch, '루프 안 보유 패스가 fetchPriceSafe 앞이 아니다')
+  })
+
+  await check('G-BG9 간격 요약 값 — 평균·최대·횟수 · 빈 입력 · 1건 · 배선(보유 패스 기록 · 텔레그램 0)', async () => {
+    const { summarizeHoldingIntervals: s } = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href)
+    assert.deepEqual(s([]), { count: 0, avgSec: null, maxSec: null })
+    assert.deepEqual(s([5_000]), { count: 1, avgSec: null, maxSec: null })
+    assert.deepEqual(s([0, 10_000, 30_000, 42_000]), { count: 4, avgSec: 14, maxSec: 20 })
+    const d = bgSrc(['engine', 'daemon.mjs'])
+    assert.match(bgBody(d, 'async function maybeHoldingPass('), /lastHoldingTick = now\n {2}if \(leaseStartedMs !== null\) leaseHoldingStarts\.push\(Date\.now\(\)\)/, '보유 패스 시작 기록이 만기 판정 직후가 아니다')
+    const ch = bgBody(d, 'function onLeaseChange(')
+    assert.doesNotMatch(ch, /notifySafe|sendText|notifyBlock/, '임대 전이가 텔레그램을 보낸다(손절 채널)')
+    assert.match(ch, /임대 구간 .*보유 패스 .*간격 평균 .*최대/s, '임대 종료 요약 줄이 없다')
   })
 }
 

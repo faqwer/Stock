@@ -36,7 +36,7 @@ import { join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
-import { CALL_GAP_MS } from '../engine/kis/limiter.mjs'
+import { CALL_GAP_MS, LIMITER_ROLE_ENV } from '../engine/kis/limiter.mjs'
 // 종료 코드 규약 상수만 받는다 — premarket 은 KIS API 를 부르지 않는다(G-AG7 이 이 한 줄만 허용한다).
 import { EXIT_TRANSIENT } from '../engine/kis/auth.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
@@ -541,6 +541,10 @@ async function runStage2(today, ctx) {
 }
 
 async function main(stage) {
+  // BG-1 규칙 3 — 자식(지표·선발·편성·검증·동기화)이 **guest** 로 KIS 한도를 임대받게 한다(env 상속).
+  //   데몬이 없으면 guest 도 현행 버킷 그대로다. ⛔ 첫 runSyncStep/runStage 뒤로 옮기지 마라.
+  //   이 프로세스 자신의 limiter 는 이미 import 됐으므로(exclusive) 영향받지 않는다 — KIS 를 부르지 않는다.
+  process.env[LIMITER_ROLE_ENV] = 'guest'
   const today = kstParts().isoDate
   // `stageNo`(1·2)와 `stage`(단계명 문자열)는 **다른 축**이다. 결과 줄·실패 알림에 둘 다 싣는다 —
   // 어느 스테이지의 어느 단계에서 멈췄는지가 사용자의 복구 행동을 가른다.

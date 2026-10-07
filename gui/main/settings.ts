@@ -197,7 +197,7 @@ const FIELDS: Record<string, FieldSpec> = {
   POLL_WATCH_SEC: { secret: false, validate: posInt('관심 폴링 주기') },
   KIS_RATE_LIMIT_PER_SEC: {
     secret: false,
-    // limiter는 0.1 미만을 0.1로 올려 잡는다(engine/kis/limiter.mjs:20). 화면 값과 실동작이
+    // limiter는 0.1 미만을 0.1로 올려 잡는다(engine/kis/limiter.mjs 의 `perSec`). 화면 값과 실동작이
     // 어긋나지 않게 여기서 막는다. 상향 경고는 아래 `warningsFor`가 따로 붙인다.
     validate: (v) =>
       Number.isFinite(Number(v)) && Number(v) >= 0.1

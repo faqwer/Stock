@@ -32,12 +32,20 @@ export function livePid(file) {
   } catch {
     return 0
   }
-  if (!Number.isInteger(pid) || pid <= 0) return 0
+  return isPidAlive(pid) ? pid : 0
+}
+
+/**
+ * pid 생존 판정 — **소유자는 여기 하나다**(KIS 임대 `engine/kis/limiter.mjs` 도 이것을 쓴다).
+ * `EPERM` 은 "다른 사용자 소유로 **존재함**" 이므로 살아 있는 것이다. `ESRCH` 만 사망이다.
+ */
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
   try {
     process.kill(pid, 0) // 존재 확인만 (신호 X)
-    return pid
+    return true
   } catch (e) {
-    return e?.code === 'EPERM' ? pid : 0
+    return e?.code === 'EPERM'
   }
 }
 

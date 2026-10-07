@@ -31,6 +31,7 @@ import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
 import { DATA_ROOT } from './paths.mjs'
 import { getPrice } from './kis/quote.mjs'
+import { GUEST_SLOT_EVERY, setLimiterRole } from './kis/limiter.mjs'
 import {
   DEFAULT_DAILY_LOSS_PCT,
   dailyLossExitSignals,
@@ -410,6 +411,43 @@ async function fetchPriceSafe(ticker) {
 
 let lastHoldingTick = 0
 let lastWatchTick = 0
+
+// ---------- KIS 임대 관측 (BG-1 규칙 26 · 실측 M1 의 원천) ----------
+// 임대(브리핑과 한도를 시간 칸으로 나누는 구간) 동안 보유 패스 시작 시각을 모아 종료 시 1줄로 남긴다.
+// ⛔ 텔레그램 금지 — 손절 경보와 같은 채널이다. 로그 접두사도 ⚠️·🚨 를 쓰지 않는다(원격 로그 대상 아님).
+let leaseStartedMs = null
+let leaseHoldingStarts = []
+
+/**
+ * 보유 패스 시작 시각들 → 횟수·간격 평균·최대(초). 간격이 없으면(0·1건) 평균·최대는 null.
+ * @param {number[]} startsMs
+ */
+export function summarizeHoldingIntervals(startsMs) {
+  const gaps = []
+  for (let i = 1; i < startsMs.length; i++) gaps.push((startsMs[i] - startsMs[i - 1]) / 1000)
+  return {
+    count: startsMs.length,
+    avgSec: gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null,
+    maxSec: gaps.length ? Math.max(...gaps) : null,
+  }
+}
+
+function onLeaseChange(active) {
+  if (active) {
+    leaseStartedMs = Date.now()
+    leaseHoldingStarts = []
+    log(`KIS 임대 시작 — 브리핑과 한도를 시간 칸으로 나눈다 (데몬 ${GUEST_SLOT_EVERY - 1}/${GUEST_SLOT_EVERY} 칸)`)
+    return
+  }
+  if (leaseStartedMs === null) return
+  const s = summarizeHoldingIntervals(leaseHoldingStarts)
+  const f = (v) => (v === null ? '-' : v.toFixed(1))
+  log(
+    `KIS 임대 종료 — 전체 한도 복귀 · 임대 구간 ${Math.round((Date.now() - leaseStartedMs) / 1000)}초 · ` +
+      `보유 패스 ${s.count}회 · 간격 평균 ${f(s.avgSec)}초 · 최대 ${f(s.maxSec)}초`,
+  )
+  leaseStartedMs = null
+}
 let lastResolveTick = 0
 let cashCheckFailStreak = 0 // 주문가능현금 조회 연속 실패
 let entryFrozen = false // 신규 진입만 동결. 손절·익절 감시는 계속 돈다.
@@ -1013,6 +1051,7 @@ async function maybeHoldingPass(positionsData, phase) {
   const now = Math.floor(Date.now() / 1000)
   if (now - lastHoldingTick < POLL_HOLDING_SEC) return
   lastHoldingTick = now
+  if (leaseStartedMs !== null) leaseHoldingStarts.push(Date.now())
   let changed = false
 
   const nowSec = Math.floor(Date.now() / 1000)
@@ -1982,6 +2021,9 @@ async function main() {
       : '⚠️  텔레그램 알림: 미설정 — 매매 알림이 발송되지 않습니다 (.env의 TELEGRAM_* 확인)',
   )
   acquireLock()
+  // BG-1 규칙 2 — 첫 KIS 호출보다 앞. pid 락을 쓴 **뒤**라야 guest 가 데몬 생존을 본다.
+  //   이후 첫 호출은 정착 2칸 뒤다(규칙 17). 임대가 없으면 현행 버킷과 같은 경로다.
+  setLimiterRole('owner', { onLeaseChange })
   refuseIfRolloverRunning()
   acquireAccountLockOrExit()
   // 다른 PC 데몬 기동 차단 (후보 BB · engine/hostGuard.mjs). 계좌 잠금이 못 보는 PC 간 축만 덮는다.
