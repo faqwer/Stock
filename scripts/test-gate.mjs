@@ -22001,6 +22001,77 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
     const w = roll.slice(roll.indexOf('const staleClose ='), roll.indexOf('const rolled = positionsData.positions.map('))
     assert.ok(w.length > 0 && !/process\.exit|return|continue/.test(w), 'R3 경고가 재배치 흐름을 바꾼다')
   })
+
+  // -------------------------------------------------------------------------
+  // 후보 BZ — 일일 손실 판정을 종목 루프 뒤(이번 패스 시세)에서도 한다 (G-BZ1·G-BZ2)
+  // -------------------------------------------------------------------------
+  console.log('\n일일 손실 2점 판정 (BZ)')
+  check('G-BZ1 maybeHoldingPass 배선 — 루프 앞(안전망)·뒤 2점 · 뒤는 새 트립일 때만 청산 · 저장 블록 앞 · 새 시세 원천 0', () => {
+    const body = brFn(brDaemonSrc, 'async function maybeHoldingPass(')
+    const call = 'tripDailyLossIfBreached(positionsData.positions, nowSec)'
+    const forAt = body.indexOf('for (let i = 0; i < positionsData.positions.length; i++) {')
+    assert.ok(forAt > 0, '종목 for 루프를 찾지 못했다')
+    const loopEnd = body.indexOf('\n  }\n', forAt)
+    assert.ok(loopEnd > forAt, '종목 for 루프의 끝을 찾지 못했다')
+    const pre = body.slice(0, forAt)
+    const after = body.slice(loopEnd)
+    // ⓐ 정확히 2회 — 루프 앞 1 · 루프 뒤 1
+    assert.equal(body.split(call).length - 1, 2, `${call} 가 본문에 정확히 2회가 아니다`)
+    assert.equal(pre.split(call).length - 1, 1, '루프 앞 판정(안전망)이 없다')
+    assert.equal(after.split(call).length - 1, 1, '루프 뒤 판정이 루프 끝 뒤에 없다')
+    // ⓑ 루프 뒤 판정은 markDailyRiskIfChanged·if (changed) 저장 블록 앞
+    const postAt = after.indexOf(call)
+    const mark = after.indexOf('markDailyRiskIfChanged(positionsData)')
+    const save = after.indexOf('if (changed) {')
+    assert.ok(mark > postAt, '루프 뒤 판정이 markDailyRiskIfChanged 뒤에 있다(또는 그 호출이 없다)')
+    assert.ok(save > postAt, '루프 뒤 판정이 if (changed) 저장 블록 뒤에 있다(또는 그 블록이 없다)')
+    // ⓒ 루프 뒤는 if (trip…) 조건 안에서만 청산 · 본문 runDailyLossExit( 정확히 2회
+    const postIf = `if (${call}) {`
+    const pi = after.indexOf(postIf)
+    assert.ok(pi >= 0 && pi + 4 === postAt, '루프 뒤 판정이 if (tripDailyLossIfBreached(...)) { 형태가 아니다')
+    const postBlockEnd = after.indexOf('\n  }\n', pi)
+    assert.ok(postBlockEnd > pi, '루프 뒤 if 블록의 끝을 찾지 못했다')
+    assert.ok(after.slice(pi, postBlockEnd).includes('runDailyLossExit('), '루프 뒤 if 블록 안에 runDailyLossExit( 가 없다')
+    assert.equal(body.split('runDailyLossExit(').length - 1, 2, '본문의 runDailyLossExit( 가 정확히 2회가 아니다(조건 없는 청산·중복 청산)')
+    // ⓓ 루프 앞 현행 블록 — if (dailyLossTripped) { … runDailyLossExit
+    const di = pre.indexOf('if (dailyLossTripped) {')
+    assert.ok(di > pre.indexOf(call), '루프 앞 판정 뒤에 if (dailyLossTripped) { 블록이 없다')
+    const diEnd = pre.indexOf('\n  }\n', di)
+    assert.ok(diEnd > di && pre.slice(di, diEnd).includes('runDailyLossExit(positionsData, nowSec)'), '루프 앞 청산 블록이 runDailyLossExit 를 부르지 않는다')
+    // ⓔ 판정 함수 본문 — 산식 문자열 · 래치가 알림보다 먼저 · 시세·예산 0
+    const fn = brFn(brDaemonSrc, 'function tripDailyLossIfBreached(positions, nowSec) {')
+    assert.ok(fn.includes('isDailyLossBreached(pnlPct, maxDailyLossPct)'), '판정 함수에 isDailyLossBreached(pnlPct, maxDailyLossPct) 가 없다')
+    const latch = fn.indexOf('dailyLossTripped = true')
+    const notify = fn.indexOf('notifySafe(')
+    assert.ok(latch > 0 && notify > latch, '래치(dailyLossTripped = true)가 notifySafe( 보다 앞이 아니다')
+    for (const k of ['fetchPriceSafe', 'getPrice', 'TICK_BUDGET_MS']) assert.ok(!fn.includes(k), `판정 함수에 ${k} 가 있다(새 시세 원천·예산 금지)`)
+    // ⓕ 새 시세 원천 0 — eodExit · 종목 시세 2곳뿐
+    assert.equal(body.split('fetchPriceSafe(').length - 1, 2, 'maybeHoldingPass 의 fetchPriceSafe( 가 2회가 아니다')
+  })
+
+  await check('G-BZ2 일일 손실 산식이 루프가 덮은 신선한 lastPrice 에 반응 · 매수 pending 수량 제외 유지(BO R10)', async () => {
+    const { isDailyLossBreached } = await import('../engine/risk.mjs')
+    const f = brD.unrealizedPnlKRW
+    assert.equal(typeof f, 'function', 'unrealizedPnlKRW 가 export 되지 않았다')
+    // 기준 자산 1억 · 한도 −2% · 보유 3종목 각 2,500만(평단 1만 × 2,500주) — daemon dailyPnlPct 와 같은 산식(실현 0)
+    const BASE = 100_000_000
+    const LIMIT = -2
+    const pct = (ps) => (f(ps) / BASE) * 100
+    const filePs = ['A', 'B', 'C'].map((t) => ({ ticker: t, avgPrice: 10_000, qty: 2_500, lastPrice: 9_800 })) // 파일 값(평단 −2%)
+    const quote = { A: 9_650, B: 9_650, C: 9_650 } // 이번 패스 시세(평단 −3.5%)
+    const freshPs = filePs.map((p) => ({ ...p, lastPrice: quote[p.ticker] })) // 루프의 { ...p, lastPrice: q.price } 와 같은 갱신
+    const fileTrip = isDailyLossBreached(pct(filePs), LIMIT)
+    const freshTrip = isDailyLossBreached(pct(freshPs), LIMIT)
+    assert.equal(fileTrip, false, `파일 값(${pct(filePs)}%)으로 트립했다 — 픽스처가 미트립 쪽이 아니다`)
+    assert.equal(freshTrip, true, `루프가 덮은 값(${pct(freshPs)}%)으로 트립하지 않았다`)
+    assert.notEqual(fileTrip, freshTrip, '파일 값과 신선한 값의 판정이 같다 — 공허 통과')
+    // BO R10 — 매수 pending 주문 수량(1,000주)은 미실현에서 빠진다 · 매도 pending 은 그대로 보유
+    const withBuy = freshPs.map((p, i) => (i === 0 ? { ...p, pendingOrder: { side: 'buy', qty: 1_000 } } : p))
+    assert.equal(f(withBuy), -350 * (1_500 + 2_500 + 2_500), '매수 pending 수량이 미실현에서 빠지지 않았다')
+    const withSell = freshPs.map((p, i) => (i === 0 ? { ...p, pendingOrder: { side: 'sell', qty: 1_000 } } : p))
+    assert.equal(f(withSell), -350 * 7_500, '매도 pending 수량이 미실현에서 빠졌다')
+    // 한계: 이 단언은 산식이 신선한 값에 반응함만 잰다 — 루프 뒤 배선은 G-BZ1 이 소유한다.
+  })
 }
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

@@ -76,12 +76,13 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `BZ` — **일일 손실 한도를 이번 보유 패스의 시세로도 판정** (루프 앞·뒤 2점 판정) (2026-10-09)
+
+스펙은 [`archive/WORK-2026-10-09-bz-daily-loss-fresh-price.md`](archive/WORK-2026-10-09-bz-daily-loss-fresh-price.md) · 리뷰 차단 0.
+`maybeHoldingPass` 의 판정을 `tripDailyLossIfBreached` 로 빼서 종목 루프 앞(묵은 파일 값 · 예외 안전망)과 루프 뒤(루프가 덮은 신선 시세 · 새 트립일 때만 같은 패스 `runDailyLossExit`)에서 돈다. 새 시세 원천·KIS 호출 0. `G-BZ1`(소스 6축)·`G-BZ2`(값 단언) · 역주입 7종 exit 1. ⏳ 장중 실물 미확인(선택 항목).
+
 ### 후보 `BP` — **계좌 단위 영구 주문 거부에 그날 신규 진입 동결** (종목마다 1분 재주문 제거) (2026-10-08)
 
 커밋 `20345db` · 백로그 후보 BP 절(별도 스펙 없음).
 `placeOrder` 거부 오류에 `msgCd`·`msg1` 을 싣고, 데몬 진입 주문 catch 가 `isAccountOrderReject`(msg_cd 집합 · 없으면 *"주문이 불가한 계좌"*)로 판정해 E-6 `entryFrozen` 래치 + 텔레그램 1건. 매도 경로 무접촉. ⏳ 재발일 `msg_cd` 실측 · 잔여 `BP-2`(매도 계좌 거부 재전송 · `INVALID_CHECK_ACNO`).
 
-### 후보 `AN` — **감시자 v8 미기동 임계 09:15 → 09:25** (자동 START 지연 상한 + 5분에서 파생) (2026-10-08)
-
-스펙은 [`archive/WORK-2026-09-22-an-ao-watchdog-and-banner.md`](archive/WORK-2026-09-22-an-ao-watchdog-and-banner.md) · 커밋 `3b0eb17` · 마이그레이션 `0026`(schema v26).
-임계를 `watchdog_not_started_hhmm()` 하나에 가두고 v8 조건·발송 문구가 둘 다 거기서 파생한다. `check_daemon_alive()` 본문은 `BV`(0024)에서 옮겼다. `G-AN1` 이 `AUTO_START_DEFER_DEADLINE_MIN + 5분 == SQL 임계` 를 잰다. 원격 적용은 새 빌드 데몬 첫 기동 때.

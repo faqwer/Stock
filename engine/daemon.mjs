@@ -1141,16 +1141,8 @@ async function maybeHoldingPass(positionsData, phase) {
 
   const nowSec = Math.floor(Date.now() / 1000)
 
-  // 일일 손실 한도 — 임계 판정은 1회만 (§6.1-5)
-  const pnlPct = dailyPnlPct(positionsData.positions)
-  if (!dailyLossTripped && isDailyLossBreached(pnlPct, maxDailyLossPct)) {
-    dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 2곳이 이 플래그를 본다
-    dailyLossTrippedAt = nowSec
-    log(`⚠️ 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%) — 전 포지션 시장가 청산`)
-    notifySafe(
-      `🚨 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%)\n전 포지션 시장가 청산 + 당일 신규 진입 중단`,
-    )
-  }
+  // 일일 손실 한도 — 루프 앞(안전망: 루프 중간 예외에도 패스당 1회는 판정한다 · BZ 안 ① 기각 사유)
+  tripDailyLossIfBreached(positionsData.positions, nowSec)
 
   // 청산 진행 — 종료 플래그로 막지 않는다. 대상이 없으면 KIS 호출 0으로 즉시 반환한다.
   // (게이트로 막았더니 "완료" 오판정이 감시까지 함께 꺼버렸다.)
@@ -1238,6 +1230,14 @@ async function maybeHoldingPass(positionsData, phase) {
     }
   }
 
+  // 일일 손실 한도 — 루프 뒤(BZ). 위 루프가 방금 받은 시세를 positionsData 에 반영했으므로 그 값으로
+  //   한 번 더 판정한다(파일 lastPrice 는 최대 ~85초 묵는다). 이번 호출이 새로 트립시켰을 때만 청산한다 —
+  //   이미 트립된 경우의 재시도는 다음 패스의 루프 앞 경로가 소유한다(한 패스 청산 2회 = 실패 스트릭 2배 소모).
+  //   ⛔ if (changed) 저장 블록 앞이어야 청산 pendingOrder 와 래치가 같은 패스에 저장·미러된다.
+  if (tripDailyLossIfBreached(positionsData.positions, nowSec)) {
+    changed = (await runDailyLossExit(positionsData, nowSec)) || changed
+  }
+
   // 트립 래치·진입 건수는 체결 경로 밖에서도 바뀐다. 키가 같으면 무동작이라 매 패스 불러도 싸다.
   markDailyRiskIfChanged(positionsData)
 
@@ -1300,6 +1300,25 @@ async function maybeClosingPass(positionsData, phase) {
         (failed.length ? ` · 실패 ${failed.join(', ')}${last ? ' (시도 상한 · 장후 재배치가 장중 관측값을 쓴다)' : ''}` : ''),
     )
   }
+}
+
+/**
+ * 일일 손실 한도 트립 판정 (§6.1-5). maybeHoldingPass 의 루프 앞·뒤 2곳이 부른다(BZ).
+ * 래치(`!dailyLossTripped`)가 두 호출을 가르므로 알림은 프로세스당 1회다.
+ * @returns 이번 호출이 래치를 세웠는지 — 이미 트립됐거나 미달이면 false
+ */
+function tripDailyLossIfBreached(positions, nowSec) {
+  const pnlPct = dailyPnlPct(positions)
+  if (!dailyLossTripped && isDailyLossBreached(pnlPct, maxDailyLossPct)) {
+    dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 2곳이 이 플래그를 본다
+    dailyLossTrippedAt = nowSec
+    log(`⚠️ 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%) — 전 포지션 시장가 청산`)
+    notifySafe(
+      `🚨 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%)\n전 포지션 시장가 청산 + 당일 신규 진입 중단`,
+    )
+    return true
+  }
+  return false
 }
 
 /**
