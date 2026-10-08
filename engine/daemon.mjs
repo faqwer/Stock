@@ -652,7 +652,7 @@ let realizedPnlToday = 0 // 당일 실현손익 누계(원)
 
 // 매도 주문 실패 스트릭 (§9.6). 손절·익절·청산 **모든** 매도 경로가 같은 상한을 받는다.
 const sellFailStreak = new Map() // ticker → { count, lastAt }
-const sellFailAlerted = new Set() // 중단 경보는 티커당 1회
+const sellFailAlerted = new Set() // 연속 실패 경보는 티커당 1회
 const stopLossUnarmedAlerted = new Set() // 손절 감시 없음 경보도 티커당 1회 (틱마다 쏘면 마비된다)
 // 장중 트리거 로그는 **종목·사유당 1회** (모든 틱에 발동하는 경로다). 티커만 키로 쓰면
 // 사유가 바뀌었을 때(산출 불가 → maxPrice 초과) 두 번째 사유가 조용히 묻힌다.
@@ -1513,9 +1513,16 @@ function noteSellFailure(ticker) {
   sellFailStreak.set(ticker, { count: n, lastAt: Date.now() })
   if (n >= SELL_FAIL_MAX && !sellFailAlerted.has(ticker)) {
     sellFailAlerted.add(ticker)
-    log(`⚠️ [${ticker}] 매도 주문 ${SELL_FAIL_MAX}회 연속 실패 — 당일 해당 종목 주문 중단`)
+    // ⛔ "중단합니다" 로 되돌리지 마라 (BP-2) — 손절·익절·eodExit 경로는 `isSellBlocked` 쿨다운 뒤 신호가
+    //   다시 서면 재전송한다(일시 장애로 손절이 당일 봉인되지 않게). 단 **일일손실 청산은 `givenUpOf` 로 이
+    //   종목을 다시 시도하지 않는다** — 문구가 두 경로를 모두 참으로 말해야 한다(리뷰 차단 · `G-BP2`).
+    log(
+      `⚠️ [${ticker}] 매도 주문 ${SELL_FAIL_MAX}회 연속 실패 — 매도 조건이 유지되면 ${SELL_FAIL_COOLDOWN_SEC}초 뒤 재시도 · 일일손실 청산은 재시도 안 함`,
+    )
     notifySafe(
-      `⚠️ ${ticker} 매도 주문 ${SELL_FAIL_MAX}회 연속 실패\n당일 해당 종목 주문을 중단합니다. 수동 확인이 필요합니다.`,
+      `⚠️ ${ticker} 매도 주문 ${SELL_FAIL_MAX}회 연속 실패 (이 알림은 오늘 이 종목에 1회)\n` +
+        `매도 조건(손절·익절·트레일링·장 마감 청산)이 유지되면 ${SELL_FAIL_COOLDOWN_SEC}초 뒤 다시 시도합니다.\n` +
+        `일일손실 청산은 이 종목을 더 시도하지 않습니다 — HTS 에서 계좌·주문 상태를 확인하고 수동으로 매도하세요.`,
     )
   }
 }

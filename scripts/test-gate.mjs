@@ -21737,6 +21737,23 @@ check('G-BP1 ★★ 계좌 단위 주문 거부 — ⓐ판정 값 ⓑ주문 오�
   assert.equal(ex.split('isAccountOrderReject(').length - 1, 1, 'executor(매도 포함 공용 경로)가 정의 밖에서 계좌 거부를 판정한다')
 })
 
+// ── 후보 BP-2 — 매도 3회 연속 실패 알림이 "중단" 을 말했지만 실제는 쿨다운 뒤 재시도다(문구 ≠ 동작)
+check('G-BP2 매도 연속 실패 알림 문구가 재시도 동작과 일치한다 — "중단" 0 · 쿨다운 상수 인용', () => {
+  const d = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+  const body = d.slice(d.indexOf('function noteSellFailure('), d.indexOf('\n}\n', d.indexOf('function noteSellFailure(')))
+  assert.ok(body.length > 0 && body.length < 2000, 'noteSellFailure 본문을 찾지 못했다')
+  const code = body.replace(/\/\/.*$/gm, '')
+  assert.doesNotMatch(code, /중단/, '알림·로그가 "중단" 을 말한다 — 실제는 isSellBlocked 쿨다운 뒤 재시도다')
+  assert.match(code, /SELL_FAIL_COOLDOWN_SEC/, '재시도 간격을 상수에서 인용하지 않는다')
+  // 일일손실 청산은 givenUpOf 로 이 종목을 다시 시도하지 않는다 — 문구가 그 경로를 재시도로 말하면 거짓이다(리뷰 차단)
+  assert.match(code, /일일손실 청산은 이 종목을 더 시도하지 않습니다/, '알림이 일일손실 청산 경로의 재시도 포기를 말하지 않는다')
+  const dle = d.slice(d.indexOf('async function runDailyLossExit('), d.indexOf('async function runDailyLossExit(') + 1500)
+  assert.match(dle, /count \?\? 0\) >= SELL_FAIL_MAX/, 'givenUpOf 원천이 바뀌었다 — 알림 문구의 일일손실 단서를 다시 판정하라')
+  // 동작 쪽 원천: 상한 뒤에도 쿨다운이 지나면 재시도한다(⛔ 영구 차단으로 바꾸지 마라)
+  const blocked = d.slice(d.indexOf('function isSellBlocked('), d.indexOf('function noteSellFailure('))
+  assert.match(blocked, /< SELL_FAIL_COOLDOWN_SEC/, 'isSellBlocked 가 쿨다운 재시도를 하지 않는다')
+})
+
 // ── 후보 AN — 감시자 v8 미기동 임계가 자동 START 지연 상한에서 파생된다 (SQL 은 TS 를 import 할 수 없다 → 산식을 게이트가 소유)
 check('G-AN1 ★ 감시자 v8 미기동 임계 = 자동 START 지연 상한 + 5분 (ⓐ원천 ⓑSQL ⓒ산식 ⓓ사본 0 · 0008 무수정)', () => {
   // ⓐ 원천 판독 — 판독 실패는 실패다(fail-closed)
