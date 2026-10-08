@@ -20,7 +20,7 @@
  *   웹 경로는 RLS 로 START INSERT 가 막혀 있지만, service_role 이 INSERT 한 START 는
  *   여기 도달할 수 있다. §4.2 비대칭이 무너지지 않게 무조건 no-op + done 처리한다.
  *
- * **기동 전 명령은 실행하지 않는다 (후보 AZ · docs/WORK-2026-10-08-az-stale-stop-expiry.md).**
+ * **기동 전 명령은 실행하지 않는다 (후보 AZ · docs/archive/WORK-2026-10-08-az-stale-stop-expiry.md).**
  *   0005 의 "재기동 시 backlog 를 첫 tick 에 흡수" 를 뒤집는다. 데몬이 없을 때 남은 STOP 은 이미
  *   사라진 데몬을 향한 요청이고, 그것을 다음 데몬(08:55 자동 START)에 적용하면 그날 손절 감시가 0
  *   이 된다. 기준은 가드 SELECT 응답의 서버 `Date` — `requested_at`(DB now()) 과 서버 시계끼리 잰다.

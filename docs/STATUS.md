@@ -76,12 +76,13 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `AZ` — **묵은 STOP 명령이 다음 데몬을 끄지 않게** (기동 전 명령 expired) (2026-10-08)
+
+스펙은 [`archive/WORK-2026-10-08-az-stale-stop-expiry.md`](archive/WORK-2026-10-08-az-stale-stop-expiry.md) · 커밋 `123fa60` · 마이그레이션 `0025`(schema v25).
+데몬은 `hostGuard` 하트비트 SELECT 응답의 서버 `Date` 를 기동 기준 시각으로 잡고, 명령 SELECT 에 `requested_at=gte.<기준>` 을 붙인다. 기준 전 pending 명령은 `status='expired'`(claimed_at 비움 · 삭제 없음)로 기록하고 텔레그램 기동당 1건. 기준을 못 얻으면 현행대로 실행. 실물: 옛 빌드 재현(첫 폴링에서 종료) → 고친 빌드 expired·계속 가동 · 가동 중 STOP 회귀 통과(mini_pc · 2026-10-08).
+
 ### 후보 `BG-3` — **아침 순서 재배치** (데몬 가동 중 브리핑 · 1단계 08:00 · 자동 START 08:55 · 2단계 09:03 guest) (2026-10-08)
 
 스펙은 [`WORK-2026-10-07-bg-briefing-watch-gap.md`](WORK-2026-10-07-bg-briefing-watch-gap.md) · 커밋 `3e0e2d1`.
 1단계를 marketOpenProbe 09:00→08:00 로 앞당기고(KIS 한도 guest 임대), 자동 START 는 09:05→08:55 로(지연 상한 09:20 유지), 2단계는 09:03 guest 모드 강화(예약 대출금 추적·토큰 선행 갱신). 결정: ① M5 실물 확인 생략(첫 적용일이 M5 겸함) ② 08:00 KIS 응답(volume-rank 등) 미측정 수용. 실물 확인 중 — M1~M6 · 첫 적용일 2026-10-08.
 
-### 후보 `BG-2` — **데몬 가동 중 브리핑 허용** (LLM +0 · KIS 호출 분할·임대) (2026-10-07)
-
-스펙은 [`WORK-2026-10-07-bg-briefing-watch-gap.md`](WORK-2026-10-07-bg-briefing-watch-gap.md) · 커밋 `0a4577b`.
-데몬이 2단계를 직접 수행하고 guest 권한으로 KIS 한도를 임대로 나눠 쓴다(R1~R4 규칙 40~43). 데몬 ∧ 오늘 계획만 거부(DAEMON_PLAN_EXISTS). AH 게이트 DAEMON* 삭제. 손실 한도 1회 강화. 브리핑 상한 guest 30분. 임대 모델 R1~R4 강화. 실물 확인(M1~M6) 진행 중 — M5 = BG-3 착수 선결.

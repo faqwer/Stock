@@ -377,7 +377,7 @@ create policy web_stop_only on daemon_commands
 -- START는 service_role(= 로컬 데몬/설정 UI)만
 ```
 
-**소비 규칙:** 데몬은 `claimed_at is null`인 행을 조건부 UPDATE로 선점한다(claim-then-execute). `idempotency_key` UNIQUE와 결합해 **폴링 중복·데몬 재기동 시 같은 명령이 두 번 실행되지 않게** 한다. **데몬 기동 시각(가드 SELECT 응답의 서버 `Date`)보다 먼저 요청된 명령은 실행하지 않고 `status='expired'`(`claimed_at` 비움)로 기록한다** — 이전 데몬을 향한 STOP 이 다음 날 자동 START 데몬을 내리지 않게 하기 위해서다(후보 AZ · `0025` · [스펙](WORK-2026-10-08-az-stale-stop-expiry.md)). 기준 시각을 모르면 현행대로 실행한다.
+**소비 규칙:** 데몬은 `claimed_at is null`인 행을 조건부 UPDATE로 선점한다(claim-then-execute). `idempotency_key` UNIQUE와 결합해 **폴링 중복·데몬 재기동 시 같은 명령이 두 번 실행되지 않게** 한다. **데몬 기동 시각(가드 SELECT 응답의 서버 `Date`)보다 먼저 요청된 명령은 실행하지 않고 `status='expired'`(`claimed_at` 비움)로 기록한다** — 이전 데몬을 향한 STOP 이 다음 날 자동 START 데몬을 내리지 않게 하기 위해서다(후보 AZ · `0025` · [스펙](archive/WORK-2026-10-08-az-stale-stop-expiry.md)). 기준 시각을 모르면 현행대로 실행한다.
 
 ### 5.4 매매 상태
 
