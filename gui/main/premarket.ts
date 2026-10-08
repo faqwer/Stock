@@ -126,6 +126,8 @@ export interface PremarketResponse {
 
 export interface PremarketStatus {
   running: boolean
+  /** 지금 도는 단계(실행 중이 아니면 `null`). **권위는 main 이다** — 렌더러는 산출물로 추정하지 않는다(후보 BF). */
+  runningStage: StageNo | null
   lastRunAt: string | null
   lastResult: PremarketResponse | null
   /**
@@ -290,6 +292,8 @@ export function watchGapRisk(input: GateInput): boolean {
 let running = false
 let lastRunAt: string | null = null
 let lastResult: PremarketResponse | null = null
+/** 도는 실행의 `--stage` 인자(`null` = 전체 실행)와 시작 시각 — `runningStage` 의 원천이다(후보 BF). */
+let currentRun: { stage: StageNo | null; startedAtMs: number } | null = null
 /** 자동 트리거 중복 발화 방지 키(`YYYY-MM-DD HH:MM`). */
 let lastFired: string | null = null
 
@@ -489,6 +493,7 @@ export async function runPremarket(
     }
   }
   running = true
+  currentRun = { stage, startedAtMs: Date.now() }
   try {
     const now = new Date()
     // BH R5-3 — **자동 1단계일 때만** 재시도 마감 env 와 벽시계 kill 상한을 바꾼다.
@@ -553,7 +558,25 @@ export async function runPremarket(
     return res
   } finally {
     running = false
+    currentRun = null
   }
+}
+
+/**
+ * 지금 도는 단계(후보 BF). `--stage N` 실행은 인자 그대로다. 전체 실행은 1 → 2 순차라
+ * **이번 실행이 1단계 산출물을 썼는가**로 경계를 가른다 — 아침에 쓴 파일이 남아 있어도 장중
+ * 재실행의 1단계 구간을 2단계로 읽지 않는다(1단계 파일은 성공한 시도에서만 쓰인다).
+ */
+export function runningStageFor(
+  run: { stage: StageNo | null; startedAtMs: number } | null,
+  stage1DoneAt: string | null,
+): StageNo | null {
+  if (run === null) return null
+  if (run.stage !== null) return run.stage
+  return stage1DoneAt !== null && Date.parse(stage1DoneAt) >= run.startedAtMs ? 2 : 1
+}
+function runningStageOf(stage1DoneAt: string | null): StageNo | null {
+  return running ? runningStageFor(currentRun, stage1DoneAt) : null
 }
 
 // ---------------------------------------------------------------------------
@@ -703,6 +726,7 @@ export async function registerPremarket(roots: Roots): Promise<void> {
     const stage1DoneAt = fileWrittenAt(todayStage1Path(roots.data, cal, now))
     return {
       running,
+      runningStage: runningStageOf(stage1DoneAt),
       lastRunAt,
       lastResult,
       // 날짜 판정은 여기서 끝낸다(⛔ 렌더러로 내보내지 마라). 파싱 실패는 **미지가 아니라

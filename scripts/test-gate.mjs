@@ -13260,6 +13260,41 @@ check('G-AG19 ⓖ 상태가 사실을 말한다 — 실행 중은 차단이 아�
     'lastRunToday 가 KST 날짜 비교로 판정되지 않는다',
   )
 })
+
+check('G-BF1 도는 단계는 main 이 준다 — 아침 1단계 파일이 장중 재실행의 1단계를 "2단계 실행 중" 으로 만들지 않는다', () => {
+  // 2026-09-28 실측: 장중 전체 실행(AH)이 1단계를 다시 도는 동안 패널이 *"1단계 완료 · 2단계 실행 중"* 을
+  // 말했다 — 렌더러가 **산출물 존재**로 단계를 추정했기 때문이다.
+  const mainSrc = agStripComments(readFileSync(AG_PREMARKET_TS, 'utf8'))
+  // ⓐ status 가 runningStage 를 내려보낸다.
+  assert.match(mainSrc, /runningStage: runningStageOf\(stage1DoneAt\)/, 'premarket:status 가 runningStage 를 내려보내지 않는다')
+  // ⓑ 전체 실행의 경계는 **이번 실행이 쓴** 1단계 파일이다(존재만 보면 아침 파일에 속는다).
+  //    값 단언 — 순수 함수 `runningStageFor` 를 빌드 산출물에서 잰다.
+  const f = t4Pm.runningStageFor
+  assert.equal(typeof f, 'function', 'runningStageFor 가 export 되지 않았다')
+  const t0 = Date.parse('2026-10-08T02:00:00.000Z')
+  const full = { stage: null, startedAtMs: t0 }
+  assert.equal(f(null, null), null, '미실행인데 단계를 낸다')
+  assert.equal(f(full, '2026-10-07T23:34:00.000Z'), 1, '아침 1단계 파일이 장중 재실행의 1단계를 2단계로 만든다')
+  assert.equal(f(full, null), 1, '1단계 파일이 없는 전체 실행이 1단계가 아니다')
+  assert.equal(f(full, '2026-10-08T02:04:00.000Z'), 2, '이번 실행이 쓴 1단계 파일 뒤인데 2단계가 아니다')
+  assert.equal(f({ stage: 2, startedAtMs: t0 }, '2026-10-07T23:34:00.000Z'), 2, '--stage 2 실행이 2단계가 아니다')
+  assert.equal(f({ stage: 1, startedAtMs: t0 }, '2026-10-08T02:04:00.000Z'), 1, '--stage 1 실행이 1단계가 아니다')
+  //    배선 — status 의 래퍼가 `running` 과 `currentRun` 을 그 함수에 넘긴다.
+  assert.match(mainSrc, /return running \? runningStageFor\(currentRun, stage1DoneAt\) : null/, 'runningStageOf 가 runningStageFor 에 실행 상태를 넘기지 않는다')
+  // ⓒ 실행 수명과 같이 산다 — 세울 때 함께 세우고 finally 에서 함께 지운다.
+  assert.match(mainSrc, /running = true\n\s*currentRun = \{ stage, startedAtMs: Date\.now\(\) \}/, 'currentRun 이 running 과 함께 세워지지 않는다')
+  assert.match(mainSrc, /running = false\n\s*currentRun = null/, 'currentRun 이 finally 에서 지워지지 않는다')
+  // ⓓ 렌더러는 main 의 값을 산출물 추정보다 **먼저** 본다.
+  const from = t4Dc.indexOf('const stageStateOf =')
+  const dc = t4Dc.replace(/\r\n/g, '\n') // autocrlf 체크아웃에서도 경계가 살아 있게
+  const fromN = dc.indexOf('const stageStateOf =')
+  const body = dc.slice(fromN, dc.indexOf('\n  }\n', fromN))
+  assert.ok(from > 0 && body.length > 0 && body.length < 3000, 'stageStateOf 경계를 못 찾았다 — 단언이 파일 전체를 재고 있다')
+  const iMain = body.indexOf('runningStage !== null')
+  const iDone = body.indexOf("return 'done'")
+  assert.ok(iMain > 0, 'stageStateOf 가 main 의 runningStage 를 보지 않는다')
+  assert.ok(iMain < iDone, 'runningStage 분기가 산출물 기반 done 판정 뒤에 있다 — 아침 1단계 파일이 재실행 1단계를 "완료" 로 만든다')
+})
 // ---------------------------------------------------------------------------
 // 후보 AK / TG1 — 알림 채널 전면 대체 (텔레그램 → 텔레그램 봇)
 //

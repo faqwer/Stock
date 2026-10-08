@@ -64,6 +64,11 @@ export interface GateVerdict {
 
 export interface PremarketStatus {
   running: boolean
+  /**
+   * 지금 도는 단계(실행 중이 아니면 `null`) — **판정은 main 이 소유한다**(후보 BF).
+   * 구 main 은 주지 않는다 → optional · 1·2 외의 값은 부재로 읽는다.
+   */
+  runningStage?: 1 | 2 | null
   lastRunAt: string | null
   lastResult: PremarketResponse | null
   /**

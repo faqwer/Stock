@@ -257,7 +257,15 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
   // 수동 전체 실행이 1단계 파일을 남기지 않은 설치에서도 "완주"를 완주로 읽는다.
   const stage1Done = pmSt?.stage1?.doneAt != null || pmSt?.todayPlanExists === true
   const stage2Done = pmSt?.todayPlanExists === true
+  // 후보 BF — 도는 단계의 권위는 main 이다. 산출물 추정보다 **먼저** 본다: 아침 1단계 파일이
+  // 남은 채 장중 전체 실행이 1단계를 다시 돌면 추정은 *"1단계 완료 · 2단계 실행 중"* 을 말한다.
+  // ⛔ 여기에 시각·mtime 비교를 덧대지 마라(`AH` — 렌더러 시각 판정 금지). 부재(구 main ·
+  // 클릭 왕복 중)면 아래 옛 추정으로 떨어진다.
+  const runningStage = pmSt?.runningStage === 1 || pmSt?.runningStage === 2 ? pmSt.runningStage : null
   const stageStateOf = (no: 1 | 2): StageState => {
+    if (pmSt?.running === true && runningStage !== null) {
+      return no === runningStage ? 'running' : no < runningStage ? 'done' : 'pending'
+    }
     if (no === 1 ? stage1Done : stage2Done) return 'done'
     // main 은 "지금 몇 단계가 도는가" 를 주지 않는다. 파이프라인이 1 → 2 순차라, **산출물이
     // 아직 없는 첫 단계**가 도는 단계다(전체 실행도 같은 순서다).
@@ -286,7 +294,8 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
       bits: bits([
         pmSt?.todayRegime ? `국면 ${pmSt.todayRegime}` : null,
         typeof r1?.candidateCount === 'number' && `후보 ${r1.candidateCount}종목`,
-        pmSt?.stage1?.doneAt ? `완료 ${fmtClock(pmSt.stage1.doneAt)}` : null,
+        // 1단계를 다시 도는 중이면 아침 완료 시각은 지금 단계의 사실이 아니다(후보 BF).
+        pmSt?.stage1?.doneAt && runningStage !== 1 ? `완료 ${fmtClock(pmSt.stage1.doneAt)}` : null,
         r1 && !r1.ok && r1.stage ? `실패 지점 ${r1.stage}` : null,
         pmSt?.stage1?.stale === true && !stage1Done ? '트리거를 놓쳤습니다 (소급 실행 없음)' : null,
       ]),
