@@ -1832,6 +1832,42 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     }
   })
 
+  // 후보 AX — 지연 중 절전으로 상한 tick 을 건너뛰면 **어제 지연 키가 남는다**. 깨어난 첫 tick 이 그 키로
+  // 기동 경로에 들어가면 휴장일·오후·다음 날 이른 아침에 **소급 기동**이 난다(`dueTrigger` 의 소급 금지 계약 위반).
+  await check('G-AX1 날짜가 지난 지연 키는 기동 경로에 들어가지 않는다 — 절전 복귀 소급 기동 차단', async () => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'auto-start-stale-defer-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeGateEnv(dataRoot)
+    writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:54:30+09:00')))
+    const roots = { repo: process.cwd(), data: dataRoot }
+    const calls = []
+    daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      // 금 08:55 지연 → (절전: 09:20 상한 tick 을 건너뜀) → 편성 락은 그 사이 끝났다.
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00',() => daemonControl.tickAutoStart(roots, cal))), 'deferred')
+      unlinkSync(join(dataRoot, 'state', 'build-plan.pid'))
+      // ① 토요일(휴장) 10:00 에 깨어난다.
+      const sat = await withNoSpawn(() => atFixedTime('2026-08-08T10:00:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(sat, 'skipped', `휴장일에 어제 지연 키로 기동 경로에 들어갔다 (실제: ${sat})`)
+      assert.equal(calls.length, 0, `어제 키로 알림이 나갔다: ${calls.length}건`)
+      // ② 다음 거래일(월) 07:30 — 1단계 전. ①과 독립으로 잰다(① 이 이미 키를 버렸으면 ② 는 아무것도 못 잰다).
+      daemonControl._resetAutoStartFiredForTest()
+      writeBuildPlanLock(dataRoot, new Date(Date.parse('2026-08-07T08:54:30+09:00')))
+      assert.equal(await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))), 'deferred')
+      unlinkSync(join(dataRoot, 'state', 'build-plan.pid'))
+      const mon = await withNoSpawn(() => atFixedTime('2026-08-10T07:30:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.equal(mon, 'skipped', `다음 날 이른 아침에 어제 지연 키로 기동 경로에 들어갔다 (실제: ${mon})`)
+      // ③ 그날 정규 슬롯은 정상 발화한다(지연 키 폐기가 슬롯을 막지 않는다 · 안전벨트 = 재배치 훅 → 'failed').
+      const slot = await withNoSpawn(() => atFixedTime('2026-08-10T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
+      assert.notEqual(slot, 'skipped', `어제 키 폐기 뒤 오늘 08:55 슬롯이 발화하지 않았다 (실제: ${slot})`)
+      assert.ok(calls.every((m) => !m.includes('2026-08-07')), `알림에 어제 키가 실렸다: ${calls.join(' | ')}`)
+    } finally {
+      daemonControl._setTelegramNotifierForTest(null)
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
   // -------------------------------------------------------------------------
   // 후보 AG §2.7.1 — `premarketRunning()` 을 지연 사유로 승격 (G-AG16)
   //

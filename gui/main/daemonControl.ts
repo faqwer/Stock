@@ -1106,7 +1106,16 @@ export async function tickAutoStart(
 ): Promise<'skipped' | 'blocked' | 'busy' | 'deferred' | 'started' | 'failed'> {
   // 지연 중이면 `dueTrigger` 를 우회해 재시도 분기로 들어간다 (스펙 ③ §7.6).
   // 우회가 **필수**다 — `dueTrigger` 는 분 단위 정확 일치라 08:51 폴링에서는 발화하지 않는다.
-  const key = autoStartDeferredKey ?? dueTrigger(cal, new Date(), autoStartFired, AUTO_START_TIMES)
+  // ⛔ 단 **오늘 키만** 우회한다 (후보 AX) — 지연 중 절전으로 상한 tick 을 건너뛰면 어제 키가 남고, 깨어난
+  //   첫 tick 이 그 키로 기동 경로에 들어가 휴장일·다음 날 이른 아침에 **소급 기동**한다(`dueTrigger` 의 소급
+  //   금지 계약 위반 · `G-AX1`). 폐기는 조용하다 — 그날 미기동은 감시자 v8 이 이미 알린다.
+  const now = new Date()
+  const today = cal.kstParts(now).isoDate
+  if (autoStartDeferredKey && !autoStartDeferredKey.startsWith(today)) {
+    console.log(`[gui] 데몬 자동 START 지연 키 ${autoStartDeferredKey} 폐기 — 날짜가 지났다(소급 기동 없음)`)
+    autoStartDeferredKey = null
+  }
+  const key = autoStartDeferredKey ?? dueTrigger(cal, now, autoStartFired, AUTO_START_TIMES)
   if (!key) return 'skipped'
 
   // 발화 기록은 **먼저** 남긴다 (브리핑과 같은 패턴 · idem). 지연으로 끝나는 경우에만
