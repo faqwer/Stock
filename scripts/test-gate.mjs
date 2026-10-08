@@ -21621,4 +21621,37 @@ console.log('\n후보 AZ — 기동 전 원격 명령 폐기 (G-AZ1·3·4·5)')
   })
 }
 
+// ── 후보 AN — 감시자 v8 미기동 임계가 자동 START 지연 상한에서 파생된다 (SQL 은 TS 를 import 할 수 없다 → 산식을 게이트가 소유)
+check('G-AN1 ★ 감시자 v8 미기동 임계 = 자동 START 지연 상한 + 5분 (ⓐ원천 ⓑSQL ⓒ산식 ⓓ사본 0 · 0008 무수정)', () => {
+  // ⓐ 원천 판독 — 판독 실패는 실패다(fail-closed)
+  const ts = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+  const src = /AUTO_START_DEFER_DEADLINE_MIN\s*=\s*(\d+)\s*\*\s*60\s*\+\s*(\d+)/.exec(ts)
+  assert.ok(src, 'AUTO_START_DEFER_DEADLINE_MIN 선언을 판독하지 못했다')
+  // ⓑ SQL 판독 — 임계 함수를 정의하는 마이그레이션 중 번호가 가장 큰 것(= 최종 정의)
+  const dir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+  const files = readdirSync(dir).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort()
+  const read = (f) => readFileSync(join(dir, f), 'utf8')
+  const thFile = files.filter((f) => /create or replace function public\.watchdog_not_started_hhmm/i.test(read(f))).pop()
+  assert.ok(thFile, 'watchdog_not_started_hhmm 를 정의하는 마이그레이션이 없다')
+  const sel = [...read(thFile).matchAll(/\$fn\$\s*select\s+(\d{3,4})\s*\$fn\$/g)]
+  assert.equal(sel.length, 1, `${thFile} 의 임계 select 가 1건이 아니다(${sel.length})`)
+  // ⓒ 산식 단언 — 마진 5분의 소유자는 이 게이트다
+  const min = Number(src[1]) * 60 + Number(src[2]) + 5
+  assert.equal(Number(sel[0][1]), Math.floor(min / 60) * 100 + (min % 60),
+    `SQL 임계(${sel[0][1]}) ≠ 지연 상한 + 5분 — AUTO_START_DEFER_DEADLINE_MIN 을 고쳤으면 새 마이그레이션으로 임계도 옮긴다`)
+  // ⓓ 사본 0건 — check_daemon_alive 최종 정의 본문(주석 포함)에 아침 시각 리터럴이 없다 · 경계는 진짜 줄바꿈
+  const fnFile = files.filter((f) => /create or replace function public\.check_daemon_alive\(\)/i.test(read(f))).pop()
+  assert.equal(fnFile, thFile, `check_daemon_alive 최종 정의(${fnFile})가 임계 함수 파일(${thFile})과 다르다`)
+  const m = read(fnFile)
+  const start = m.indexOf('create or replace function public.check_daemon_alive()')
+  const end = /\r?\n\$fn\$;/.exec(m.slice(start))
+  assert.ok(start >= 0 && end, 'check_daemon_alive 본문 경계를 찾지 못했다 — 경계 -1 은 실패다')
+  const body = m.slice(start, start + end.index)
+  assert.ok(/v_hhmm >= v_th/.test(body), 'v8 하한이 임계 함수에서 파생되지 않는다')
+  assert.equal((body.match(/09:\d\d/g) ?? []).length, 0, 'check_daemon_alive 본문에 09:MM 리터럴이 있다')
+  assert.equal((body.match(/\b9[0-2]\d\b/g) ?? []).length, 0, 'check_daemon_alive 본문에 9xx 시각 리터럴이 있다')
+  // 0008 은 과거 사실 — 소급 수정 금지
+  assert.equal((read('0008_watchdog_not_started.sql').match(/v_hhmm >= 915/g) ?? []).length, 1, '0008 이 수정됐다')
+})
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

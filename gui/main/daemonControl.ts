@@ -140,6 +140,7 @@ const AUTO_START_PREMARKET_DEFER_REASON = '장전 브리핑 실행 중'
  *
  * 🚨 **`AUTO_START_TIMES` 와 반드시 함께 움직인다.** 상한이 슬롯보다 앞이면 슬롯은
  * **발화 즉시 상한 도달**이라 지연 경로가 통째로 죽는다(= 편성 중이면 그날 감시 0).
+ * 🚨 클라우드 감시자 v8 의 미기동 임계(`watchdog_not_started_hhmm()`)가 이 값에서 파생된다 — `G-AN1` 이 잠근다.
  */
 export const AUTO_START_DEFER_DEADLINE_MIN = 9 * 60 + 20
 /**

@@ -1457,7 +1457,7 @@ ok('★★ v7 stale 경로가 v8 보다 먼저 (§⑦ race · 응답 없음이 �
 // 값을 지어내지 않는다 — SQL 이 못 하는 판정(포지션 존재·이미 alerted)만 인자로 받는다.
 function simulateCheckDaemonAlive({
   vRunning, vDryRun, vLastSeen, now, vAlerted, vIsTradingDay,
-  dow, hhmm, staleThresholdSec = 300, hasPositions,
+  dow, hhmm, staleThresholdSec = 300, notStartedHhmm = 925, hasPositions,
 }) {
   // 0007 L180: last_seen 이 null 이면 return
   if (vLastSeen == null) return 'noop'
@@ -1478,7 +1478,7 @@ function simulateCheckDaemonAlive({
       && dow >= 1 && dow <= 5
       && vIsTradingDay === true
       && vDryRun !== true
-      && hhmm >= 915
+      && hhmm >= notStartedHhmm // 0026 · 후보 AN — watchdog_not_started_hhmm()
       && hhmm < 1530) { // 0024 · 후보 BV — 장 마감 뒤 정상 종료를 미기동으로 오인하지 않는다
     if (hasPositions) {
       if (vAlerted != null) return 'noop'
@@ -1536,8 +1536,9 @@ ok('★ is_trading_day=null (구 데몬 하트비트) 는 무경보 (§⑥ 무�
   v8Base({ vIsTradingDay: null }) === 'noop')
 ok('드라이런 하트비트 → 무경보 (§③-4)',
   v8Base({ vDryRun: true }) === 'noop')
-ok('09:14 는 무경보 (경계값 · 09:15 미도달)',
-  v8Base({ hhmm: 914 }) === 'noop')
+ok('★★ AN: 자동 START 지연 구간(09:15~09:24)은 무경보 — 그 구간의 running=false 는 설계된 상태',
+  v8Base({ hhmm: 914 }) === 'noop' && v8Base({ hhmm: 915 }) === 'noop' && v8Base({ hhmm: 920 }) === 'noop' && v8Base({ hhmm: 924 }) === 'noop')
+ok('★★ AN: 임계(09:25)부터 v8 발송', v8Base({ hhmm: 925 }) === 'v8-alert')
 ok('포지션 0 은 무경보 (§③-3)',
   v8Base({ hasPositions: false }) === 'noop')
 ok('★ v8 재발송 금지 (이미 alerted · 한 사이클 1회)',
@@ -1603,8 +1604,36 @@ ok('★★ 0024 는 v7 이 v8 보다 먼저 · 조건부 claim 2회 · fail-safe
   m0024Code.indexOf('데몬 응답 없음') < m0024Code.indexOf('데몬 미기동') &&
     (m0024Code.match(/where id = 1 and stale_alerted_at is null/gi) ?? []).length === 2 &&
     (m0024Code.match(/update public\.daemon_heartbeat set stale_alerted_at = null where id = 1/gi) ?? []).length >= 2)
-ok('★★ 0024 이후 마이그레이션이 check_daemon_alive 를 다시 정의하지 않는다 (정의가 둘이 되면 소유자 확인)',
-  migrations.filter((m) => m.version > 24 && /function public\.check_daemon_alive/i.test(m.sql)).length === 0)
+ok('★★ 0024 뒤 check_daemon_alive 재정의는 0026(후보 AN) 하나뿐이다 (정의가 늘면 소유자 확인)',
+  migrations.filter((m) => m.version > 24 && /function public\.check_daemon_alive/i.test(m.sql)).map((m) => m.version).join() === '26')
+
+// ── 축 7: 0026(후보 AN) — check_daemon_alive() 의 새 소유자 · v8 하한을 watchdog_not_started_hhmm() 에서 파생
+const m0026 = migrations.find((m) => m.version === 26)?.sql ?? ''
+const m0026Code = m0026.split(/\r?\n/).filter((l) => !/^\s*--/.test(l)).join('\n')
+const fnOf = (code) => code.slice(code.indexOf('create or replace function public.check_daemon_alive()'))
+// 0024 → 0026 본문 차이는 변수 1 · 대입 1 · 하한 1 · 문구 2줄 · schema_version 뿐이다 — 그 밖의 줄을 손대면 빨강
+const lines = (t) => t.replace(/\s+--.*$/gm, '').split('\n')
+const l24 = lines(fnOf(m0024Code))
+const l26 = lines(fnOf(m0026Code))
+const added = l26.filter((l) => !l24.includes(l))
+const removed = l24.filter((l) => !l26.includes(l))
+ok('★ v26 마이그레이션이 로더에 인식된다 · schema_version 26', m0026.length > 0 && /values \(26\)/.test(m0026Code))
+ok('★★★ AN: 0026 코드(주석 제외)에 함수 정의가 각 1회 · 백틱 0 · alter table 0',
+  (m0026Code.match(/create or replace function public\.check_daemon_alive\(\)/gi) ?? []).length === 1 &&
+    (m0026Code.match(/create or replace function public\.watchdog_not_started_hhmm\(\)/gi) ?? []).length === 1 &&
+    !m0026Code.includes('`') && !/alter table/i.test(m0026Code))
+ok('★★★ AN: 0026 의 v8 조건 = 임계 함수 하한 + 1530 상한 (주석 제외)',
+  /v_th\s*:=\s*public\.watchdog_not_started_hhmm\(\);/.test(m0026Code) &&
+    /v_hhmm >= v_th\s*\n\s*and v_hhmm < 1530/.test(m0026Code))
+ok('★★★ AN: 0024 → 0026 본문 변경은 지정된 줄뿐 (v7·claim·리셋·요일·포지션 조건 무접촉)',
+  added.length === 6 && removed.length === 4,
+  `+${added.length} -${removed.length}\n+ ${added.join('\n+ ')}\n- ${removed.join('\n- ')}`)
+ok('★★ 0026 은 EXECUTE 를 어느 롤에도 주지 않는다 · v7 이 v8 보다 먼저',
+  /revoke all on function public\.check_daemon_alive\(\) from service_role/i.test(m0026Code) &&
+    !/grant execute/i.test(m0026Code) &&
+    m0026Code.indexOf('데몬 응답 없음') < m0026Code.indexOf('데몬 미기동'))
+ok('★★ 0026 이후 마이그레이션이 check_daemon_alive 를 다시 정의하지 않는다 (정의가 둘이 되면 소유자 확인)',
+  migrations.filter((m) => m.version > 26 && /function public\.check_daemon_alive/i.test(m.sql)).length === 0)
 
 // ---------------------------------------------------------------------------
 console.log('\n[8] Realtime publication — DELETE 이벤트 유출 방지 (§10 · S1 리뷰 차단 2)')
