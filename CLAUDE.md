@@ -82,7 +82,7 @@
 - `TRADING_MODE` 기본 `paper`, `KIS_BASE_URL`은 여기서 파생(§7.1.3)
 - 전략 전환 시 **진입 당시 전략 유지**(§5.2.1) · 수동 추가 종목도 **게이트 우회 없음**(§7.3)
 - **`positions`·`watchlist`는 웹에서 60초 폴링으로만 읽는다 — `postgres_changes` 구독 금지.** Realtime의 DELETE가 RLS를 우회하는데 데몬은 이 두 테이블의 행을 실제로 지운다 → 청산·탈락 시점이 anon으로 샌다. Realtime publication 은 3종(`daemon_heartbeat`·`orders`·`fills` · `0002`)이고 **웹이 실제로 구독하는 것은 `daemon_heartbeat` 하나**다(`useHeartbeat.ts`). **`replica identity full`을 걸면 유출이 되살아난다**(`supabase-selftest.mjs`가 매 실행 감지)
-- `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`** — 미달이면 배너 + STOP 버튼 잠금. **v7 이후(현재 v25)는 올리지 않았다**(올리면 배포 안 한 사용자에게 헛배너가 뜨고 STOP 이 잠긴다. 전부 표시용이라 없으면 화면 일부만 빈다)
+- `VITE_APP_MIN_SCHEMA_VERSION`은 **`6`** — 미달이면 배너 + STOP 버튼 잠금. **v7 이후(현재 v26)는 올리지 않았다**(올리면 배포 안 한 사용자에게 헛배너가 뜨고 STOP 이 잠긴다. 전부 표시용이라 없으면 화면 일부만 빈다)
 - **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라.** 토큰이 경로가 아니라 fragment에 실린다. 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)
 - **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라.** 기본값이면 QR을 본 제3자가 자기 이메일로 가입해 포지션·주문·손절선을 전부 연다. **프로젝트 설정 차단이 본체**이고 클라이언트 플래그는 우리 화면만 막는다
 - **클라우드 감시자는 알림만 보낸다 — 두 축.** v7=하트비트 5분 단절 · v8=평일 09:15~15:30 미기동(상한은 `0024` · `BV` — ⛔ 상한을 빼지 마라: 15:40 정상 종료가 매 거래일 거짓 경보가 된다). **v7 이 먼저 평가되고 v7 이 안 잡은 경로만 v8 이 본다**(같은 `stale_alerted_at` 공유 · 사이클당 1건). `pg_net` 비동기라 **발송 실패 재시도 없음**. `WATCHDOG_INVOKE_KEY` 가 비면 전부 no-op. 임시공휴일에는 v8 가 텔레그램 1회 오경보(수용 · 자금 손실 없음)

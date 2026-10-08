@@ -76,13 +76,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
-### 후보 `AZ` — **묵은 STOP 명령이 다음 데몬을 끄지 않게** (기동 전 명령 expired) (2026-10-08)
+### 후보 `BP` — **계좌 단위 영구 주문 거부에 그날 신규 진입 동결** (종목마다 1분 재주문 제거) (2026-10-08)
 
-스펙은 [`archive/WORK-2026-10-08-az-stale-stop-expiry.md`](archive/WORK-2026-10-08-az-stale-stop-expiry.md) · 커밋 `123fa60` · 마이그레이션 `0025`(schema v25).
-데몬은 `hostGuard` 하트비트 SELECT 응답의 서버 `Date` 를 기동 기준 시각으로 잡고, 명령 SELECT 에 `requested_at=gte.<기준>` 을 붙인다. 기준 전 pending 명령은 `status='expired'`(claimed_at 비움 · 삭제 없음)로 기록하고 텔레그램 기동당 1건. 기준을 못 얻으면 현행대로 실행. 실물: 옛 빌드 재현(첫 폴링에서 종료) → 고친 빌드 expired·계속 가동 · 가동 중 STOP 회귀 통과(mini_pc · 2026-10-08).
+커밋 `20345db` · 백로그 후보 BP 절(별도 스펙 없음).
+`placeOrder` 거부 오류에 `msgCd`·`msg1` 을 싣고, 데몬 진입 주문 catch 가 `isAccountOrderReject`(msg_cd 집합 · 없으면 *"주문이 불가한 계좌"*)로 판정해 E-6 `entryFrozen` 래치 + 텔레그램 1건. 매도 경로 무접촉. ⏳ 재발일 `msg_cd` 실측 · 잔여 `BP-2`(매도 계좌 거부 재전송 · `INVALID_CHECK_ACNO`).
 
-### 후보 `BG-3` — **아침 순서 재배치** (데몬 가동 중 브리핑 · 1단계 08:00 · 자동 START 08:55 · 2단계 09:03 guest) (2026-10-08)
+### 후보 `AN` — **감시자 v8 미기동 임계 09:15 → 09:25** (자동 START 지연 상한 + 5분에서 파생) (2026-10-08)
 
-스펙은 [`WORK-2026-10-07-bg-briefing-watch-gap.md`](WORK-2026-10-07-bg-briefing-watch-gap.md) · 커밋 `3e0e2d1`.
-1단계를 marketOpenProbe 09:00→08:00 로 앞당기고(KIS 한도 guest 임대), 자동 START 는 09:05→08:55 로(지연 상한 09:20 유지), 2단계는 09:03 guest 모드 강화(예약 대출금 추적·토큰 선행 갱신). 결정: ① M5 실물 확인 생략(첫 적용일이 M5 겸함) ② 08:00 KIS 응답(volume-rank 등) 미측정 수용. 실물 확인 중 — M1~M6 · 첫 적용일 2026-10-08.
-
+스펙은 [`archive/WORK-2026-09-22-an-ao-watchdog-and-banner.md`](archive/WORK-2026-09-22-an-ao-watchdog-and-banner.md) · 커밋 `3b0eb17` · 마이그레이션 `0026`(schema v26).
+임계를 `watchdog_not_started_hhmm()` 하나에 가두고 v8 조건·발송 문구가 둘 다 거기서 파생한다. `check_daemon_alive()` 본문은 `BV`(0024)에서 옮겼다. `G-AN1` 이 `AUTO_START_DEFER_DEADLINE_MIN + 5분 == SQL 임계` 를 잰다. 원격 적용은 새 빌드 데몬 첫 기동 때.

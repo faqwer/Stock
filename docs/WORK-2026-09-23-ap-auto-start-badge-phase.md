@@ -35,7 +35,7 @@
 | 10 | `firedToday` · `triggerTimePassed` 는 **렌더러가 읽지 않는다**(타입 선언뿐) | `gui/renderer/src/hooks/useDaemon.ts:56-61` · 사용처 grep 0건 |
 | 11 | 브리핑 in-process 실행 중에는 `checkStartBlocked` 가 `null` 이다 → **START 버튼이 활성**이고, 누르면 `startDaemon` 이 409 로 거부한다 | `daemonControl.ts:341-354` · `:533-539` · `useDaemon.ts:188` |
 | 12 | `dueTrigger` 는 분 단위 정확 일치 · 소급 없음 | `gui/main/schedule.ts:27-39` |
-| 13 | `G-AN1`(후보 `AN`)이 `AUTO_START_DEFER_DEADLINE_MIN` 을 **`/=\s*(\d+)\s*\*\s*60\s*\+\s*(\d+)/` 로 판독**할 예정이다 | [`WORK-2026-09-22-an-ao-watchdog-and-banner.md`](WORK-2026-09-22-an-ao-watchdog-and-banner.md) §A-7 ⓐ |
+| 13 | `G-AN1`(후보 `AN`)이 `AUTO_START_DEFER_DEADLINE_MIN` 을 **`/=\s*(\d+)\s*\*\s*60\s*\+\s*(\d+)/` 로 판독**할 예정이다 | [`WORK-2026-09-22-an-ao-watchdog-and-banner.md`](archive/WORK-2026-09-22-an-ao-watchdog-and-banner.md) §A-7 ⓐ |
 
 ### 1.1 백로그와 달라진 사실 (정정)
 

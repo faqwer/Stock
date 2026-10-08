@@ -17,7 +17,7 @@
 | `ARCHITECTURE.md` | 엔진 내부 — 상태 스키마·KIS 연동·리스크 로직·텔레그램(후보 `AK` `f3a2a5f` 로 카카오에서 전환) |
 | `WORK-2026-08-05-h-candidates.md` | 후보 H — 재판단 대상 |
 | `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S1 완료 · **S2 는 `AG` `T6` 로 이관·종결** · S3 옵션) |
-| `WORK-2026-09-22-an-ao-watchdog-and-banner.md` | 후보 `AN`(감시자 v8 미기동 임계 · `AG` 종결로 커밋 가능) · `AO`(종결) 합본 |
+| `WORK-2026-09-22-an-ao-watchdog-and-banner.md` | 후보 `AN`(감시자 v8 미기동 임계 · 종결 2026-10-08 `3b0eb17` · `0026`) · `AO`(종결) 합본 |
 | `WORK-2026-09-23-ap-auto-start-badge-phase.md` | 후보 `AP` — 커밋 `1fccf38` · 지연이 나는 날 실물 확인 대기 |
 | `WORK-2026-09-25-au-bidirectional-sync.md` | 후보 `AU` — Supabase ↔ 로컬 양방향 동기화 (`AU-1`~`AU-5` 전부 커밋 · §9 실물 대기) |
 | `WORK-2026-09-25-aw-holiday-misjudge.md` | 후보 `AW` — 폐장일 오판 자가 확인 (`AW-1` `0a191f1` · `AW-2` `f691f23` · 실물 대기 · 10/5 첫 실발동) |

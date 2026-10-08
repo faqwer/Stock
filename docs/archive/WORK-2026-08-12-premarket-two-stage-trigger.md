@@ -941,7 +941,7 @@ T0 ✅ ──> T2 ──┐
      그것만으로 전제가 확정된다**(성공했다면 `apply-plan` 이 더 걸리므로 반드시 더 늦다). 넘지 않았으면 **불확실**이다 ·
      ⛔ `draft` 를 `plan` 의 대용으로 승격시키지 마라(**한 방향으로만** 성립한다).
      판독: `ls -la --time-style='+%H:%M:%S' state/plan-<오늘>.json` · 근거는
-     [`AN` 스펙 §A-5](../WORK-2026-09-22-an-ao-watchdog-and-banner.md).
+     [`AN` 스펙 §A-5](WORK-2026-09-22-an-ao-watchdog-and-banner.md).
 4. **지연 개장일 목록 — ✅ 만들지 않는다(확정).** `engine/calendar.mjs`는 폐장일만 알지만, `quoteIsLive`
    가 **인과로 그 축을 덮는다** — 개장이 늦춰지면 `stck_oprc` 는 **정의상 0** 이고 전 종목이 제외되어
    2단계가 실패한다(#9). **관리되지 않는 목록은 틀린 목록이 된다.** ⛔ 목록을 만들지 마라 ·
