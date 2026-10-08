@@ -101,6 +101,8 @@ interface StoredConfig {
   dataRoot?: unknown
   /** 트레이 숨김 풍선 안내를 이미 보여줬는가(후보 AR ⓐ). 부재 = 아직 안 보여 줌. */
   trayHintShown?: unknown
+  /** 절전 방지(후보 AY)를 사용자가 껐는가. `true` 일 때만 꺼짐 — 부재 = 켜짐(기본값). */
+  keepAwakeDisabled?: unknown
 }
 
 /**
@@ -194,6 +196,26 @@ export function markTrayHintShown(): void {
     return
   }
   writeConfig({ ...config, trayHintShown: true })
+}
+
+/** 절전 방지(후보 AY)가 꺼져 있는가. 읽기 실패·부재 = 켜짐(⛔ 끈 상태를 기본값으로 만들지 마라). */
+export function readKeepAwakeDisabled(): boolean {
+  return readConfig().keepAwakeDisabled === true
+}
+
+/**
+ * 절전 방지 토글 저장. 실패 사유 문자열 또는 null.
+ * 읽기를 신뢰할 수 없으면 쓰지 않는다 — `repoRoot`·`dataRoot` 를 지우게 된다(readConfigResult 문서).
+ * 저장 후 되읽어 확인한다(`writeConfig` 는 실패를 로그로만 남긴다 — 켰다고 믿는 사람이 침묵을 만나지 않게).
+ */
+export function writeKeepAwakeDisabled(disabled: boolean): string | null {
+  const { config, ok } = readConfigResult()
+  if (!ok) return `설정 파일을 신뢰할 수 없어 저장하지 않았습니다(${configFile()})`
+  const next: StoredConfig = { ...config }
+  if (disabled) next.keepAwakeDisabled = true
+  else delete next.keepAwakeDisabled
+  writeConfig(next)
+  return readKeepAwakeDisabled() === disabled ? null : `설정을 저장하지 못했습니다(${configFile()})`
 }
 
 async function warn(what: 'repo' | 'data', source: string, reason: string): Promise<void> {

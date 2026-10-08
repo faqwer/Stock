@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { useKeepAwake } from '../hooks/useKeepAwake'
 import type { UseSettings } from '../hooks/useSettings'
 import styles from './Settings.module.css'
 
@@ -555,6 +556,8 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
         </p>
       </section>
 
+      <KeepAwakeSection />
+
       {/* ── 저장 ── */}
       <div className={styles.actions}>
         <button
@@ -595,6 +598,64 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           ))}
         </>
       )}
+    </section>
+  )
+}
+
+/**
+ * 거래일 절전 방지 (후보 AY). 판정·되읽기는 main 이 소유한다 — 여기는 그리기만 한다.
+ * ⛔ 사용 시간 `unknown` 을 "정상" 으로 그리지 마라 · ⛔ 자동 로그인을 권하지 마라.
+ */
+function KeepAwakeSection() {
+  const { status, loadError, actionError, busy, setEnabled } = useKeepAwake()
+  const ah = status?.activeHours
+  const hh = (h: number) => `${String(h).padStart(2, '0')}시`
+  return (
+    <section className={styles.section}>
+      <h3 className={styles.sectionTitle}>거래일 절전 방지</h3>
+      {status === null && !loadError && <p className={styles.sectionNote}>확인 중…</p>}
+      {loadError && <p className={styles.alert}>✕ 상태를 읽지 못했습니다 — {loadError}</p>}
+      {status && (
+        <div className={styles.actions}>
+          <p className={status.enabled ? styles.sectionNote : styles.warn}>
+            {status.enabled
+              ? status.active
+                ? '켜짐 — 지금 절전을 막고 있습니다.'
+                : status.wanted
+                  ? '켜짐 — 하지만 OS 에 적용되지 않았습니다.'
+                  : '켜짐 — 지금은 창 밖이라 절전을 막지 않습니다.'
+              : '▲ 꺼짐 — PC 가 유휴 절전에 들어가면 아침 자동화가 발화하지 않습니다.'}
+          </p>
+          <button type="button" className={styles.btn} disabled={busy} onClick={() => void setEnabled(!status.enabled)}>
+            {status.enabled ? '끄기' : '켜기'}
+          </button>
+        </div>
+      )}
+      {status?.error && <p className={styles.alert}>✕ 절전 방지 적용 실패 — {status.error}</p>}
+      {actionError && <p className={styles.alert}>✕ {actionError}</p>}
+      {status && (
+        <p className={styles.sectionNote}>
+          거래일 {status.windowStart} 부터 장후 자동 정산이 끝날 때까지(늦어도 마감 시각) 유휴 절전만 막습니다. 덮개
+          닫기·전원 버튼·직접 고른 절전은 막지 못하며, 아침 자동화 구간에 절전이 있었으면 텔레그램과 제어 탭으로
+          알립니다.
+        </p>
+      )}
+      {ah?.state === 'covered' && (
+        <p className={styles.sectionNote}>
+          Windows 업데이트 사용 시간 {hh(ah.start)}~{hh(ah.end)} — 자동화 구간을 덮습니다.
+        </p>
+      )}
+      {ah?.state === 'uncovered' && (
+        <p className={styles.warn}>
+          ▲ Windows 업데이트 사용 시간이 {hh(ah.start)}~{hh(ah.end)} 입니다 — 자동화 구간({hh(ah.needStart)}~
+          {hh(ah.needEnd)})을 덮지 않아 그 사이 업데이트 재시작이 날 수 있습니다. Windows 설정 › 업데이트 › 사용
+          시간에서 {hh(ah.needStart)}~{hh(ah.needEnd)} 로 바꾸기를 권합니다.
+        </p>
+      )}
+      {ah?.state === 'unknown' && (
+        <p className={styles.warn}>▲ Windows 업데이트 사용 시간 확인 불가 — {ah.reason}</p>
+      )}
+      <p className={styles.sectionNote}>재부팅 뒤에는 Windows 에 로그인하기 전까지 자동화가 돌지 않습니다.</p>
     </section>
   )
 }

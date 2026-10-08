@@ -1,6 +1,7 @@
 import { useState } from 'react'
 
 import type { UseDaemon } from '../hooks/useDaemon'
+import { useKeepAwake } from '../hooks/useKeepAwake'
 import type { UsePostmarket } from '../hooks/usePostmarket'
 import type { UsePremarket } from '../hooks/usePremarket'
 import type { UseRollover } from '../hooks/useRollover'
@@ -88,6 +89,7 @@ const PM_STEP_KO: Record<string, string> = {
 
 export default function DaemonControl({ daemon, premarket, rollover, postmarket, sync }: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
+  const morningSuspend = useKeepAwake().status?.morningSuspend ?? null
   const [logOpen, setLogOpen] = useState(false)
 
   if (!status) {
@@ -430,6 +432,14 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
         <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
           <span aria-hidden="true">▲</span> 오늘 데몬 자동 START({status.autoStart.triggerTime})를
           놓쳤습니다 — 소급 실행되지 않습니다. 수동으로 기동하세요.
+        </span>
+      )}
+
+      {/* ── 아침 절전 배지 (후보 AY) — 판정은 main(`keepAwake.ts`) · 렌더러는 그리기만 한다. */}
+      {morningSuspend && (
+        <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
+          <span aria-hidden="true">▲</span> 오늘 아침 자동화 구간에 PC 가 절전했습니다({morningSuspend.from} →{' '}
+          {morningSuspend.to}) — 절전 중 발화하지 못한 브리핑·자동 START 는 소급 실행되지 않습니다.
         </span>
       )}
 

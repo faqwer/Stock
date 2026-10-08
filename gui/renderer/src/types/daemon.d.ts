@@ -91,6 +91,9 @@ declare global {
        * 되읽어 확인한다 — Electron의 `setLoginItemSettings`는 반환값·예외가 없다).
        */
       setLoginItem(openAtLogin: boolean): Promise<{ ok: true; state: LoginItemState } | IpcError>
+      /** 거래일 절전 방지 상태(후보 AY · main `keepAwake.ts`). 사용 시간 판독은 main 이 10분 캐시한다. */
+      keepAwake(): Promise<KeepAwakeStatus | IpcError>
+      setKeepAwake(enabled: boolean): Promise<{ ok: true } | IpcError>
     }
     /**
      * 모바일 온보딩 QR(§4.1). **인자 없음** — main이 `.env`에서 조립한 문자열만 내려온다.
@@ -444,6 +447,23 @@ export type QrPayloadResult =
  * 접지 않는다) · `blocked`=등록돼 있지만 Windows 시작 프로그램에서 꺼져 있다.
  */
 export type LoginItemState = 'unsupported' | 'on' | 'off' | 'blocked' | 'unknown'
+
+/** `gui/main/keepAwake.ts::KeepAwakeStatus` 와 정합(후보 AY). */
+export type ActiveHoursCheck =
+  | { state: 'covered' | 'uncovered'; start: number; end: number; needStart: number; needEnd: number }
+  | { state: 'unknown'; reason: string }
+  | { state: 'unsupported' }
+
+export interface KeepAwakeStatus {
+  enabled: boolean
+  wanted: boolean
+  /** OS 되읽기 — 켰다고 믿지 않고 실제 상태를 보인다. */
+  active: boolean
+  error: string | null
+  windowStart: string
+  activeHours: ActiveHoursCheck
+  morningSuspend: { from: string; to: string } | null
+}
 
 export interface LoginItemReadResult {
   state: LoginItemState

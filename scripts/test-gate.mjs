@@ -1832,6 +1832,52 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     }
   })
 
+  // 후보 AY — 거래일 절전 방지 · 아침 절전 감지 · 사용 시간 점검 (스펙 WORK-2026-10-08-ay-keep-awake §4)
+  await check('G-AY1 절전 방지 창·아침 절전 판정·사용 시간 분류 · 시각 리터럴 0 · 되읽기 · 레지스트리 쓰기 0', async () => {
+    const ka = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'keepAwake.js'))
+    const at = (iso) => new Date(iso)
+    // ⓐ 창 — 2026-08-07(금 · 거래일) · 2026-08-08(토)
+    assert.equal(ka.KEEP_AWAKE_START_MIN, 7 * 60 + 50, '창 시작이 1단계(08:00) − 10분이 아니다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-07T07:49:00+09:00'), null), false, '07:49 에 켜졌다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-07T07:50:00+09:00'), null), true, '07:50 에 안 켜졌다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-07T17:00:00+09:00'), { date: '2026-08-07', finishedAt: null }), true, '장후 패스 도중에 풀렸다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-07T17:00:00+09:00'), { date: '2026-08-07', finishedAt: '2026-08-07T07:30:00Z' }), false, '장후 패스 완료 뒤에도 유지된다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-07T17:00:00+09:00'), { date: '2026-08-06', finishedAt: '2026-08-06T07:30:00Z' }), true, '어제 마커로 오늘 창이 풀렸다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-07T22:00:00+09:00'), null), false, '22:00 에도 유지된다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-08T10:00:00+09:00'), null), false, '휴장일에 켜졌다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-07T22:30:00+09:00'), { date: '2026-08-07', finishedAt: null }), true, '22:00 넘어 도는 장후 패스 도중에 풀렸다')
+    assert.equal(ka.shouldKeepAwake(cal, at('2026-08-07T22:30:00+09:00'), { date: '2026-08-07', finishedAt: '2026-08-07T13:00:00Z' }), false, '22:00 뒤 완료 마커인데 유지된다')
+    // ⓑ 아침 절전 — 구간 [07:50, 09:20) · 절전일~복귀일 거래일 전부
+    const ms = (a, b) => ka.morningSuspendDate(cal, at(a), at(b))
+    assert.equal(ms('2026-08-06T23:00:00+09:00', '2026-08-07T10:00:00+09:00'), '2026-08-07', '밤새 절전 → 10시 복귀를 놓쳤다')
+    assert.equal(ms('2026-08-07T08:30:00+09:00', '2026-08-07T08:40:00+09:00'), '2026-08-07', '08:30~08:40 절전을 놓쳤다')
+    assert.equal(ms('2026-08-07T09:20:00+09:00', '2026-08-07T11:00:00+09:00'), null, '상한 뒤 절전을 아침으로 셌다')
+    assert.equal(ms('2026-08-07T06:00:00+09:00', '2026-08-07T07:50:00+09:00'), null, '창 시작 전 복귀를 아침으로 셌다')
+    assert.equal(ms('2026-08-07T23:00:00+09:00', '2026-08-08T10:00:00+09:00'), null, '휴장일 아침을 알렸다')
+    assert.equal(ms('2026-08-07T08:30:00+09:00', '2026-08-08T10:00:00+09:00'), '2026-08-07', '금 아침 절전 → 토 복귀를 놓쳤다(복귀일만 봤다)')
+    assert.equal(ms('2026-08-06T08:30:00+09:00', '2026-08-07T07:00:00+09:00'), '2026-08-06', '목 아침 절전 → 금 07:00 복귀를 놓쳤다')
+    // ⓒ 사용 시간 — 덮어야 할 구간 [7, 22)
+    const reg = (s, e) => `\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings\r\n    ActiveHoursEnd    REG_DWORD    0x${e.toString(16)}\r\n    ActiveHoursStart    REG_DWORD    0x${s.toString(16)}\r\n    SmartActiveHoursStart    REG_DWORD    0x8\r\n`
+    assert.equal(ka.classifyActiveHours(reg(7, 22)).state, 'covered')
+    assert.equal(ka.classifyActiveHours(reg(8, 17)).state, 'uncovered', '2026-10-08 실측값(8~17)을 덮음으로 읽었다')
+    assert.equal(ka.classifyActiveHours(reg(6, 1)).state, 'covered', '자정 넘김(06~01)을 못 읽었다')
+    assert.equal(ka.classifyActiveHours(reg(23, 5)).state, 'uncovered', '자정 넘김(23~05)을 덮음으로 읽었다')
+    assert.equal(ka.classifyActiveHours(reg(8, 8)).state, 'unknown', '시작=끝을 단정했다')
+    assert.equal(ka.classifyActiveHours('ERROR: 키 없음').state, 'unknown', '판독 실패를 단정했다')
+    assert.equal(ka.classifyActiveHours(reg(7, 22) + '    SmartActiveHoursState    REG_DWORD    0x1' + String.fromCharCode(13, 10)).state, 'unknown', '자동 조정 중인데 단정했다')
+    assert.equal(ka.classifyActiveHours(reg(8, 17).replace('    ActiveHoursEnd', '    SmartActiveHoursEnd')).state, 'unknown', 'Smart 값을 사용 시간으로 읽었다')
+    // ⓓ 소스
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'keepAwake.ts'), 'utf8')
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    assert.doesNotMatch(code, /['"`]\d{2}:\d{2}['"`]/, '시각 리터럴이 생겼다 — STAGE_TIMES·상수에서 파생하라')
+    assert.match(code, /powerSaveBlocker\.isStarted\(/, '실제 상태 되읽기가 없다')
+    assert.doesNotMatch(code, /['"]add['"]|powercfg/i, '레지스트리 쓰기·powercfg 가 생겼다')
+    assert.doesNotMatch(code, /startDaemon|tickAutoStart|runPremarket|autoStartDeferredKey/, '매매·타이머 경로를 건드린다')
+    // 기본값 켜짐 — 부재·손상은 켜짐
+    const cfg = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'config.ts'), 'utf8')
+    assert.match(cfg, /keepAwakeDisabled === true/, '끈 상태 판정이 `=== true` 가 아니다 — 부재가 꺼짐이 된다')
+  })
+
   // 후보 AX — 지연 중 절전으로 상한 tick 을 건너뛰면 **어제 지연 키가 남는다**. 깨어난 첫 tick 이 그 키로
   // 기동 경로에 들어가면 휴장일·오후·다음 날 이른 아침에 **소급 기동**이 난다(`dueTrigger` 의 소급 금지 계약 위반).
   await check('G-AX1 날짜가 지난 지연 키는 기동 경로에 들어가지 않는다 — 절전 복귀 소급 기동 차단', async () => {

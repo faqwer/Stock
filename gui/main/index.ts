@@ -20,6 +20,7 @@ import { daemonRunState, quitConfirmSpec, registerDaemonControl, stopDaemonForQu
 import { registerPremarket } from './premarket'
 import { registerMarketOpenProbe } from './marketOpenProbe'
 import { registerPostmarket } from './postmarket'
+import { registerKeepAwake } from './keepAwake'
 import { registerRollover } from './rollover'
 import { registerSync } from './sync'
 import { registerSettings } from './settings'
@@ -221,6 +222,14 @@ app.whenReady().then(async () => {
   // `core-monthly` 를 **한 번** 순차 실행한다. ⚠️ await — 달력을 등록 시 1회 읽는다.
   // 데몬이 살아 있으면 실행하지 않고 기다린다(STOP 권한 없음).
   await registerPostmarket(roots)
+  // 거래일 절전 방지 · 아침 절전 감지 · 사용 시간 점검(후보 AY). 매매·타이머를 바꾸지 않는다 —
+  // 기록·배지·알림뿐이다. ⚠️ await — 달력을 등록 시 1회 읽는다.
+  //   매매와 무관한 기능이라 실패를 격리한다 — 여기서 던지면 GUI(= 데몬 기동의 유일한 경로)가 꺼진다.
+  try {
+    await registerKeepAwake(roots)
+  } catch (e) {
+    console.error('[gui] 절전 방지 등록 실패 — 절전 방지·아침 절전 감지 없이 계속:', e instanceof Error ? e.message : e)
+  }
   // 상태 동기화 배지·수동 채택(후보 AU R4-3). 판독은 `state/sync-last.json` 하나 — 쓰기는
   // `--sync --adopt` spawn 뿐이고, START 경로(daemonControl.ts)와는 엮이지 않는다(R4-4).
   registerSync(roots)
