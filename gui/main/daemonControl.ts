@@ -7,7 +7,7 @@ import { ipcMain, type MessageBoxOptions } from 'electron'
 
 import type { Roots } from './config'
 import { run as runChild, scrub } from './childProc'
-import { dailyLogPath, kstDate, logDir } from './logSink'
+import { appendLogLine, dailyLogPath, kstDate, logDir } from './logSink'
 import {
   BASE_URL_BY_MODE,
   baseUrlMismatch,
@@ -44,7 +44,7 @@ import { dueTrigger, loadCalendar, type CalendarApi } from './schedule'
  * spawn만 한다. import 하나로 주문 루프가 떴던 사고 이력의 결과다.
  *
  * **state/에 한 바이트도 쓰지 않는다**(§A-5). 상태 파일의 유일한 쓰기 주체는 데몬이다.
- * 유일한 쓰기는 logs/의 로그 파일 열기다.
+ * 쓰기는 logs/ 뿐이다 — 데몬 로그 파일 열기와 알림 미설정·실패 기록(`gui-notify` · 후보 AL).
  */
 
 // 채널명은 preload가 단일 출처다. **타입 위치로만** 참조한다 — 값 import(`import { CHANNELS }`)를
@@ -634,7 +634,7 @@ function startDaemon(roots: Roots, dryRun: boolean) {
   try {
     // 로그는 파일 fd로 받는다. 파이프를 쓰면 앱이 죽는 순간 자식의 stdout이
     // EPIPE로 터져 **손절 감시 데몬이 뷰어와 함께 죽는다**(§A-6).
-    // 이 모듈의 **유일한 쓰기**다. state/에는 한 바이트도 쓰지 않는다(§A-5).
+    // 이 모듈의 쓰기는 logs/ 뿐이다(+ `noteNotify`). state/에는 한 바이트도 쓰지 않는다(§A-5).
     mkdirSync(logDir(roots.data), { recursive: true })
     const path = dailyLogPath(roots.data, 'daemon')
     logFd = openSync(path, 'a')
@@ -962,7 +962,8 @@ export async function sendAutoStartNotification(roots: Roots, message: string): 
     if (r.code === 0 && r.stdout.includes(TELEGRAM_SKIPPED_MARKER)) {
       // 알림이 통째로 사라진 사건이다. 매매는 그대로 돌지만 **사용자는 아무것도 못 받는다** —
       // 무엇을 못 받았는지 첫 줄로 남긴다. `scrub` 은 계좌번호·KIS 키가 실리는 경로를 막는다.
-      console.error(
+      noteNotify(
+        roots,
         `[gui] 텔레그램 미설정 — 알림을 보내지 않았습니다(매매는 정상): ${scrub(message).split('\n')[0].slice(0, 200)}`,
       )
       return
@@ -970,11 +971,21 @@ export async function sendAutoStartNotification(roots: Roots, message: string): 
     if (r.code !== 0) {
       // 미설정 분기와 **같은 방어를 건다** — stderr 는 자식이 쓴 것이라 무엇이 실릴지 이쪽이
       // 정할 수 없다(비대칭으로 두면 한쪽만 안전하다).
-      console.error(`[gui] 텔레그램 발송 실패 (exit ${r.code}): ${scrub(r.stderr).slice(0, 300)}`)
+      noteNotify(roots, `[gui] 텔레그램 발송 실패 (exit ${r.code}): ${scrub(r.stderr).slice(0, 300)}`)
     }
   } catch (e) {
-    console.error(`[gui] 텔레그램 발송 예외:`, e instanceof Error ? e.message : e)
+    noteNotify(roots, `[gui] 텔레그램 발송 예외: ${scrub(e instanceof Error ? e.message : String(e))}`)
   }
+}
+
+/**
+ * 알림이 사라진 사실을 콘솔과 `logs/gui-notify-<날짜>.log` 양쪽에 남긴다(후보 AL). 패키징 빌드에서는
+ * 콘솔이 어디에도 남지 않아, 이것이 없으면 불변식 *"다만 로그는 남긴다"* 의 도달점이 배지 하나뿐이다.
+ * 줄바꿈은 접는다 — stderr 꼬리가 여러 줄이면 다음 줄이 다른 기록처럼 읽힌다.
+ */
+function noteNotify(roots: Roots, line: string): void {
+  console.error(line)
+  appendLogLine(roots.data, 'gui-notify', line.replace(/\r?\n/g, ' ⏎ '))
 }
 
 /** 테스트가 알림 발송을 가로챈다. 프로덕션 경로는 null 로 남긴다. */

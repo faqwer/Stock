@@ -16,6 +16,8 @@ import type { LoginItemReadResult } from '../types/daemon'
 
 export interface EnvFieldState {
   set: boolean
+  /** 값은 있는데 형식이 틀리다(후보 AL · 판정은 main). 구 main 은 주지 않는다 → optional. */
+  invalid?: boolean
   /** 시크릿이 아닌 키만 값이 온다. 시크릿은 항상 null이다. */
   value: string | null
 }

@@ -240,6 +240,12 @@ function logModeChange(dataRoot: string, line: string): void {
 
 export interface EnvFieldState {
   set: boolean
+  /**
+   * 값은 있는데 `FIELDS[key].validate` 를 통과하지 못한다(후보 AL) — **`set` 과 별개 축**이다.
+   * 손편집으로 형식이 틀린 값이 들어가면 엔진은 미설정으로 보는데 `set` 만 보면 화면이 침묵한다.
+   * ⛔ 새 검증기를 만들지 마라 — 원천은 `FIELDS` 하나다(엔진 정규식과의 동일성은 `G-TG6`).
+   */
+  invalid: boolean
   /** 시크릿이 아닌 키만 값이 온다. 시크릿은 항상 null이다. */
   value: string | null
 }
@@ -285,7 +291,11 @@ function buildState(roots: Roots): EnvState {
   const fields: Record<string, EnvFieldState> = {}
   for (const [key, spec] of Object.entries(FIELDS)) {
     const raw = text === null ? null : valueOf(text, key)
-    fields[key] = { set: raw !== null, value: spec.secret || spec.hidden ? null : raw }
+    fields[key] = {
+      set: raw !== null,
+      invalid: raw !== null && spec.validate(raw) !== null,
+      value: spec.secret || spec.hidden ? null : raw,
+    }
   }
   return {
     ...base,

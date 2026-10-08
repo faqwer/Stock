@@ -107,7 +107,11 @@ export default function StatusBadges({ env, onOpen, onOpenQr, onOpenGlossary }: 
   // 후보 AK — 텔레그램. **부재·null 을 견딘다**(`?.set` 이 undefined 면 "꺼짐" 으로 읽는다) —
   // 구버전 main 이 이 키를 안 내려보내도 렌더가 죽지 않는다(렌더러에 ErrorBoundary 가 0건이라
   // 크래시는 곧 START 경로 상실이다).
-  const telegramOff = !env.fields.TELEGRAM_BOT_TOKEN?.set || !env.fields.TELEGRAM_CHAT_ID?.set
+  // 후보 AL — 형식이 틀린 값도 엔진(`isConfigured`)에게는 꺼짐이다. `invalid` 부재(구 main)는 옛 판정 그대로.
+  const telegramInvalid =
+    env.fields.TELEGRAM_BOT_TOKEN?.invalid === true || env.fields.TELEGRAM_CHAT_ID?.invalid === true
+  const telegramOff =
+    !env.fields.TELEGRAM_BOT_TOKEN?.set || !env.fields.TELEGRAM_CHAT_ID?.set || telegramInvalid
   if (telegramOff) {
     items.push({
       key: 'telegram',

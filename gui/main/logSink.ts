@@ -1,4 +1,4 @@
-import { createWriteStream, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
+import { appendFileSync, createWriteStream, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 /**
@@ -30,6 +30,20 @@ export function logDir(dataRoot: string): string {
 
 export function dailyLogPath(dataRoot: string, name: string, d?: Date): string {
   return resolve(logDir(dataRoot), `${name}-${kstDate(d)}.log`)
+}
+
+/**
+ * 한 줄 append(후보 AL). 패키징 빌드의 main `console.error` 는 **어디에도 남지 않는다**(콘솔 미부착 ·
+ * 리다이렉트 0건) — 남아야 하는 사실은 이 함수로 `logs/<이름>-<KST날짜>.log` 에 쓴다(`pruneLogs` 대상).
+ * **실패는 삼킨다** — 로그가 알림·매매를 막지 않는다. ⛔ 마스킹을 여기서 하지 마라 — 호출부가 `scrub` 을 건다.
+ */
+export function appendLogLine(dataRoot: string, name: string, line: string): void {
+  try {
+    mkdirSync(logDir(dataRoot), { recursive: true })
+    appendFileSync(dailyLogPath(dataRoot, name), `${new Date().toISOString()} ${line}\n`, 'utf8')
+  } catch {
+    // best-effort
+  }
 }
 
 export interface LogSink {

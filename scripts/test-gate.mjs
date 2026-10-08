@@ -13295,6 +13295,46 @@ check('G-BF1 도는 단계는 main 이 준다 — 아침 1단계 파일이 장�
   assert.ok(iMain > 0, 'stageStateOf 가 main 의 runningStage 를 보지 않는다')
   assert.ok(iMain < iDone, 'runningStage 분기가 산출물 기반 done 판정 뒤에 있다 — 아침 1단계 파일이 재실행 1단계를 "완료" 로 만든다')
 })
+
+check('G-AL1 설정이 죽었는데 화면·로그가 조용하지 않다 — ⓐ 형식 오류는 set 과 별개 축 ⓑ 알림 유실은 logs/ 에 남는다', () => {
+  const rd = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  // ⓐ-1 main 은 기존 검증기(FIELDS[key].validate)로 invalid 를 판정한다 — 새 검증기 금지(G-TG6 원천 1벌).
+  //      ⚠️ ⓐ 는 소스 grep 뿐이다 — `settings.ts` 가 electron 을 import 해 `buildState` 를 값으로 못 돌린다.
+  //      정규식 자체의 값·엔진과의 동일성은 G-TG6 이 잰다.
+  const settingsSrc = agStripComments(rd('gui', 'main', 'settings.ts'))
+  assert.match(settingsSrc, /invalid: raw !== null && spec\.validate\(raw\) !== null/, 'invalid 가 FIELDS 의 validate 로 판정되지 않는다')
+  // ⓐ-2 두 소비자(배지·설정 경고)가 invalid 를 꺼짐으로 읽는다 · 렌더러에 정규식 사본 0건.
+  for (const f of ['StatusBadges.tsx', 'SettingsView.tsx']) {
+    const src = rd('gui', 'renderer', 'src', 'components', f)
+    assert.match(src, /TELEGRAM_BOT_TOKEN\?\.invalid === true \|\| env\.fields\.TELEGRAM_CHAT_ID\?\.invalid === true/, `${f} 가 invalid 를 보지 않는다`)
+    assert.match(src, /const telegramOff =\s*!env\.fields\.TELEGRAM_BOT_TOKEN\?\.set \|\| !env\.fields\.TELEGRAM_CHAT_ID\?\.set \|\| telegramInvalid/, `${f} 의 telegramOff 에 invalid 가 빠졌다`)
+    assert.doesNotMatch(src, /\\d\{6,\}:|\\d\{5,\}/, `${f} 에 텔레그램 정규식 사본이 생겼다`)
+  }
+  // ⓑ-1 값 단언 — appendLogLine 은 줄을 쓰고, 쓰기 실패는 던지지 않는다.
+  const { appendLogLine, dailyLogPath } = ag3bReq(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'logSink.js'))
+  const root = mkdtempSync(join(tmpdir(), 'al1-'))
+  try {
+    appendLogLine(root, 'gui-notify', '첫 줄')
+    appendLogLine(root, 'gui-notify', '둘째 줄')
+    const lines = readFileSync(dailyLogPath(root, 'gui-notify'), 'utf8').trimEnd().split('\n')
+    assert.equal(lines.length, 2, 'appendLogLine 이 한 줄씩 쌓지 않는다')
+    assert.match(lines[1], /^\d{4}-\d\d-\d\dT[^ ]+ 둘째 줄$/, 'appendLogLine 줄 형식이 <ISO> <내용> 이 아니다')
+    writeFileSync(join(root, 'blocker'), '')
+    assert.doesNotThrow(() => appendLogLine(join(root, 'blocker'), 'x', 'y'), 'appendLogLine 실패가 던진다 — 로그가 알림을 막는다')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  // ⓑ-2 배선 — sendAutoStartNotification 의 미설정·실패·예외 3갈래가 전부 noteNotify 를 지난다.
+  const dcSrc = agStripComments(rd('gui', 'main', 'daemonControl.ts'))
+  const from = dcSrc.indexOf('export async function sendAutoStartNotification(')
+  const body = dcSrc.slice(from, dcSrc.indexOf('\n}\n', from))
+  assert.ok(from > 0 && body.length > 0 && body.length < 3000, 'sendAutoStartNotification 경계를 못 찾았다')
+  assert.equal((body.match(/noteNotify\(/g) ?? []).length, 3, '알림 유실 3갈래가 전부 noteNotify 를 지나지 않는다')
+  assert.equal((body.match(/console\.error\(/g) ?? []).length, 0, 'sendAutoStartNotification 에 logs/ 를 우회하는 console.error 가 남았다')
+  assert.match(dcSrc, /appendLogLine\(roots\.data, 'gui-notify', line\.replace\(\/\\r\?\\n\/g, /, 'noteNotify 가 logs/ 에 쓰지 않거나 줄바꿈을 접지 않는다')
+  //      예외 갈래 마스킹 — 이번에 처음 생긴 방어라 되돌려지면 파일(영속)에 평문이 남는다.
+  assert.match(body, /noteNotify\(roots, `\[gui\] 텔레그램 발송 예외: \$\{scrub\(/, '발송 예외 갈래가 scrub 을 거치지 않는다')
+})
 // ---------------------------------------------------------------------------
 // 후보 AK / TG1 — 알림 채널 전면 대체 (텔레그램 → 텔레그램 봇)
 //

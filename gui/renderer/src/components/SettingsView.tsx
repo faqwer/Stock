@@ -289,7 +289,11 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
   }
 
   // 부재·null 을 견딘다 — main 이 이 키를 안 내려보내는 구버전이면 `?.set` 이 undefined 다.
-  const telegramOff = !env.fields.TELEGRAM_BOT_TOKEN?.set || !env.fields.TELEGRAM_CHAT_ID?.set
+  // 후보 AL — 형식이 틀린 값도 엔진(`isConfigured`)에게는 꺼짐이다. `invalid` 부재(구 main)는 옛 판정 그대로.
+  const telegramInvalid =
+    env.fields.TELEGRAM_BOT_TOKEN?.invalid === true || env.fields.TELEGRAM_CHAT_ID?.invalid === true
+  const telegramOff =
+    !env.fields.TELEGRAM_BOT_TOKEN?.set || !env.fields.TELEGRAM_CHAT_ID?.set || telegramInvalid
 
   return (
     <section className={styles.panel}>
@@ -344,6 +348,14 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           <p className={styles.warn}>
             ▲ 알림이 꺼져 있습니다 — 체결·손절이 나가도 알려주지 않습니다. 매매는 정상 동작하지만,
             무슨 일이 일어나는지 모른 채 돈이 움직입니다.
+            {/* 토큰은 값이 가려져 있어 어느 칸이 틀렸는지 칸 이름으로 말한다. */}
+            {telegramInvalid &&
+              ` ${[
+                env.fields.TELEGRAM_BOT_TOKEN?.invalid === true ? '봇 토큰' : null,
+                env.fields.TELEGRAM_CHAT_ID?.invalid === true ? 'chat_id' : null,
+              ]
+                .filter(Boolean)
+                .join('·')} 값의 형식이 맞지 않습니다 — 아래 칸에 다시 붙여넣으세요.`}
           </p>
         )}
         {TELEGRAM_FIELDS.map(renderField)}
