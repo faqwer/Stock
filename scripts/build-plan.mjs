@@ -1245,7 +1245,9 @@ async function main() {
   //      자리를 내주면 배분 자체가 성립하지 않는다.
   //      **이미 보유 중인 코어는 후보 대상이 아니다** — 그 몫은 `coreReservedByHoldings` 가
   //      이미 상한에서 빼 두었다(② §11-D-1).
-  if (monthly.top.length > 0) {
+  //      BX — 코어 예산 0(비율 미설정 · `SETTINGS_UNSET`)이면 `planCoreCandidate` 가 전부 버리는 게
+  //      루프 전에 확정이다. 돌면 종목마다 KIS 헛조회(guest 칸) + "가격선 산출 거부" 집계만 남는다.
+  if (monthly.top.length > 0 && capitalPlan.coreBudgetKRW > 0) {
     // §6.4 근거 — 코어 몫을 상위 N 으로 균등 분할한다. 상한(`coreNewEntryCapKRW`)은
     // `allocateCandidates` 가 따로 자른다.
     const perName = Math.floor(capitalPlan.coreBudgetKRW / TOP_N)

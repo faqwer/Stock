@@ -12395,6 +12395,73 @@ const avResultOf = (out) => {
 /** G-AV1 ⓕ 가 "ⓔ 와 다른 문구" 를 값으로 대조하려고 G-AG11 의 실패 사유를 받아 둔다. */
 let avDeadReason = null
 
+/**
+ * G-AG11·G-BX1 공용 픽스처 — 코어 후보 005930(팩터 스냅샷) · 새틀라이트 후보 000660(1단계 후보 파일).
+ * `settingsOver` 로 코어/새틀라이트 비율을 바꾼다(BX — 시드 기본 0/0 이면 코어 예산 0 이라 코어 루프를 건너뛴다).
+ */
+const agCoreFixture = (root, settingsOver = {}) => {
+  const stateDir = join(root, 'state')
+  mkdirSync(stateDir, { recursive: true })
+  mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
+  writeFileSync(
+    join(stateDir, 'regime.json'),
+    JSON.stringify({ asOfDate: agToday, regime: 'SIDEWAYS', params: { allowNewEntry: true, maxPositions: 3 } }),
+  )
+  // ★ 규칙 없는 커스텀 전략 — matchesCandidate 가 fail-open(true)이라 지표 픽스처 없이
+  //   후보가 배정된다. 시드 전략을 쓰면 후보가 **지표 조건**에서 먼저 떨어져, 이 테스트가
+  //   가드와 무관한 이유로 초록이 된다(측정 대상이 바뀐다).
+  writeFileSync(
+    join(stateDir, 'strategies.json'),
+    JSON.stringify({
+      updatedAt: new Date().toISOString(),
+      strategies: {
+        ...SEED_STRATEGIES,
+        'gate-ag-probe': {
+          strategy_key: 'gate-ag-probe',
+          display_name: 'T2 주입 프로브',
+          max_positions: 3,
+          position_size_pct: 8,
+          stop_loss_pct: -5,
+          take_profit_1_pct: 5,
+          take_profit_2_pct: 10,
+          trailing_stop_pct: 2,
+          max_daily_loss_pct: -5,
+          allow_new_entry: true,
+          allowed_regimes: ['SIDEWAYS'],
+          active: true,
+        },
+      },
+    }),
+  )
+  writeFileSync(
+    join(stateDir, 'settings.json'),
+    JSON.stringify({
+      updatedAt: new Date().toISOString(),
+      settings: { ...SEED_SETTINGS, sideways_strategy_keys: ['gate-ag-probe'], ...settingsOver },
+    }),
+  )
+  writeFileSync(
+    join(root, 'cache', 'factors', 'latest.json'),
+    JSON.stringify({
+      monthKey: agToday.slice(0, 7),
+      consumedOnDate: null,
+      forcedRebalance: true,
+      coreScoring: { monthKey: agToday.slice(0, 7) },
+      weights: {},
+      scored: [{ ticker: '005930', factorScore: 1, factorRank: 1 }],
+    }),
+  )
+  writeFileSync(
+    join(stateDir, `premarket-stage1-${agToday}.json`),
+    JSON.stringify({
+      asOfDate: agToday,
+      regime: 'SIDEWAYS',
+      candidates: [{ ticker: '000660', name: 'SK하이닉스', market: 'KOSPI' }],
+    }),
+  )
+  return stateDir
+}
+
 await check('G-AG11 주입 — 08:30 시세는 코어·새틀라이트 두 경로에서 제외되고 premarket 이 실패로 접는다', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gate-ag-t2-build-'))
   // 코어 후보 005930(팩터 스냅샷) · 새틀라이트 후보 000660(1단계 후보 파일). 둘 다 죽은 시세다.
@@ -12402,65 +12469,8 @@ await check('G-AG11 주입 — 08:30 시세는 코어·새틀라이트 두 경�
     t === '005930' ? agDeadQuote(70_000) : t === '000660' ? agDeadQuote(60_000) : null,
   )
   try {
-    const stateDir = join(root, 'state')
-    mkdirSync(stateDir, { recursive: true })
-    mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
-    writeFileSync(
-      join(stateDir, 'regime.json'),
-      JSON.stringify({ asOfDate: agToday, regime: 'SIDEWAYS', params: { allowNewEntry: true, maxPositions: 3 } }),
-    )
-    // ★ 규칙 없는 커스텀 전략 — matchesCandidate 가 fail-open(true)이라 지표 픽스처 없이
-    //   후보가 배정된다. 시드 전략을 쓰면 후보가 **지표 조건**에서 먼저 떨어져, 이 테스트가
-    //   가드와 무관한 이유로 초록이 된다(측정 대상이 바뀐다).
-    writeFileSync(
-      join(stateDir, 'strategies.json'),
-      JSON.stringify({
-        updatedAt: new Date().toISOString(),
-        strategies: {
-          ...SEED_STRATEGIES,
-          'gate-ag-probe': {
-            strategy_key: 'gate-ag-probe',
-            display_name: 'T2 주입 프로브',
-            max_positions: 3,
-            position_size_pct: 8,
-            stop_loss_pct: -5,
-            take_profit_1_pct: 5,
-            take_profit_2_pct: 10,
-            trailing_stop_pct: 2,
-            max_daily_loss_pct: -5,
-            allow_new_entry: true,
-            allowed_regimes: ['SIDEWAYS'],
-            active: true,
-          },
-        },
-      }),
-    )
-    writeFileSync(
-      join(stateDir, 'settings.json'),
-      JSON.stringify({
-        updatedAt: new Date().toISOString(),
-        settings: { ...SEED_SETTINGS, sideways_strategy_keys: ['gate-ag-probe'] },
-      }),
-    )
-    writeFileSync(
-      join(root, 'cache', 'factors', 'latest.json'),
-      JSON.stringify({
-        monthKey: agToday.slice(0, 7),
-        consumedOnDate: null,
-        forcedRebalance: true,
-        coreScoring: { monthKey: agToday.slice(0, 7) },
-        weights: {},
-        scored: [{ ticker: '005930', factorScore: 1, factorRank: 1 }],
-      }),
-    )
-    writeFileSync(
-      join(stateDir, `premarket-stage1-${agToday}.json`),
-      JSON.stringify({
-        asOfDate: agToday,
-        regime: 'SIDEWAYS',
-        candidates: [{ ticker: '000660', name: 'SK하이닉스', market: 'KOSPI' }],
-      }),
-    )
+    // BX — 코어 예산이 0 이면 코어 루프 자체를 건너뛰므로, 코어 경로의 가드를 재려면 비율을 켠다.
+    const stateDir = agCoreFixture(root, { core_pct: 40, satellite_pct: 60 })
 
     const r = await agRun([AG_PREMARKET, '--stage', '2'], agStubEnv(root, stub.url))
     // ⓐ 두 경로가 **각각** 이 가드로 떨어졌는가 — 사유를 안 재면 "배정 실패"·"시세 조회 실패"
@@ -12491,6 +12501,56 @@ await check('G-AG11 주입 — 08:30 시세는 코어·새틀라이트 두 경�
     await stub.close()
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// 후보 BX — 코어 예산 0(비율 미설정)이면 7-C 코어 루프에 들어가지 않는다 (G-BX1)
+await check('G-BX1 코어 예산 0 → 코어 시세 조회 0건 · "예산 이상 (0)" 0건 · 예산 > 0 이면 기존대로 조회 · 진입 조건 소스', async () => {
+  // ── 소스: 진입 조건에 예산 축이 있고, 마지막 방어선(planCoreCandidate 의 예산 검사)이 살아 있다.
+  const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(
+    bp,
+    /\n  if \(monthly\.top\.length > 0 && capitalPlan\.coreBudgetKRW > 0\) \{\n/,
+    '코어 루프 진입 조건에 coreBudgetKRW > 0 이 없다 — 예산 0 이면 KIS 를 헛조회한다',
+  )
+  const cm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(cm, /budgetKRW <= 0\) return \{ ok: false, reason: `예산 이상/, 'planCoreCandidate 의 예산 검사(마지막 방어선)가 사라졌다')
+
+  // ── 값: 같은 픽스처를 비율만 바꿔 두 번 돌린다. 판정은 **스텁이 실제로 받은 시세 요청 수**로 한다.
+  //    (getFundamentals 는 시세 통과 뒤에만 불리므로 코어 시세 0건 ⇒ 코어 재무 0건이다.)
+  const runWith = async (settingsOver) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-bx1-'))
+    const stub = await agStubKis((t) =>
+      t === '005930' ? agDeadQuote(70_000) : t === '000660' ? agDeadQuote(60_000) : null,
+    )
+    try {
+      const stateDir = agCoreFixture(root, settingsOver)
+      const r = await agRun([AG_PREMARKET, '--stage', '2'], agStubEnv(root, stub.url))
+      const draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+      return { out: r.out, draft, coreHits: stub.quoteHits.get('005930') ?? 0, satHits: stub.quoteHits.get('000660') ?? 0 }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  const zero = await runWith({}) // 시드 기본 core_pct 0 / satellite_pct 0 → unsetFallback · coreBudgetKRW 0
+  assert.equal(zero.draft.capitalPlan.coreBudgetKRW, 0, `전제 깨짐 — 코어 예산이 0 이 아니다: ${zero.draft.capitalPlan.coreBudgetKRW}`)
+  assert.ok(zero.satHits > 0, `새틀라이트 루프까지 오지 않았다 — 이 픽스처는 아무것도 재지 못한다: ${zero.out.slice(-1500)}`)
+  assert.equal(zero.coreHits, 0, `코어 예산 0 인데 코어 후보 시세를 ${zero.coreHits}회 조회했다 (guest 칸 헛소비)`)
+  assert.doesNotMatch(zero.out, /005930 코어/, `코어 경로 제외 줄이 남았다: ${zero.out.slice(-1500)}`)
+  // ⚠️ 아래 3개는 **보조 — 이 픽스처에서는 판별력 없음**(리뷰 권고 2026-10-08). 005930 이 죽은 시세라
+  //    수정 전에도 `planCoreCandidate` 앞의 QUOTE_NOT_LIVE 에서 떨어져 "예산 이상 (0)" 경로에 닿지 않는다.
+  //    결함을 잡는 것은 위의 `coreHits === 0` 과 `/005930 코어/` 두 단언이다.
+  assert.doesNotMatch(zero.out, /예산 이상 \(0\)/, '코어 예산 0 인데 "예산 이상 (0)" 제외가 남았다')
+  assert.ok(
+    !zero.draft.screening.reasons.some((x) => x.code === 'PLAN_REJECTED'),
+    `가격선 산출 거부가 집계됐다: ${JSON.stringify(zero.draft.screening)}`,
+  )
+  assert.equal(zero.draft.coreScoring, undefined, 'coreScoring 이 실렸다 — 코어 0건이면 선택 필드는 부재다')
+
+  const on = await runWith({ core_pct: 40, satellite_pct: 60 })
+  assert.ok(on.draft.capitalPlan.coreBudgetKRW > 0, `전제 깨짐 — 코어 예산이 0 이다: ${on.draft.capitalPlan.coreBudgetKRW}`)
+  assert.ok(on.coreHits > 0, `코어 예산 > 0 인데 코어 시세를 조회하지 않았다 — 코어 경로가 죽었다: ${on.out.slice(-1500)}`)
 })
 
 /** G-AG12·G-BE4 공용 초안 — **새틀라이트만**(코어 없음 → `cache/factors` `consumedOnDate` 무접촉). */
