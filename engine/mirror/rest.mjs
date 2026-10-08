@@ -65,7 +65,7 @@ function headers(cfg, extra) {
  * `AbortSignal.timeout`이 핵심이다 — 응답하지 않는 서버가 드레인 루프를 영구 점유하면
  * 미러가 밀리는 데서 끝나지 않고, 이후 모든 push가 줄줄이 막힌다.
  */
-async function request(cfg, path, { method = 'GET', body, prefer, accept } = {}) {
+async function request(cfg, path, { method = 'GET', body, prefer, accept, onDate } = {}) {
   const extra = {}
   if (prefer) extra.prefer = prefer
   if (accept) extra.accept = accept
@@ -91,6 +91,15 @@ async function request(cfg, path, { method = 'GET', body, prefer, accept } = {})
       { status: res.status, body: text },
     )
   }
+  // 서버 시각(HTTP `Date`) 통지 (후보 AZ). 데몬 기동 기준 시각의 원천이다 — `requested_at` 이
+  // DB now() 라 서버 시계끼리 비교해야 로컬 시계 차이에 무관하다. 성공 응답에서만 부른다.
+  // ⛔ try 를 빼지 마라: 콜백의 어떤 예외도 요청 결과(반환·던짐)를 바꾸면 안 된다.
+  if (typeof onDate === 'function') {
+    try {
+      const ms = Date.parse(res.headers.get('date') ?? '')
+      if (Number.isFinite(ms)) onDate(ms)
+    } catch {}
+  }
   if (res.status === 204) return null
   const text = await res.text()
   return text ? JSON.parse(text) : null
@@ -113,9 +122,9 @@ export class MirrorError extends Error {
   }
 }
 
-/** `GET /rest/v1/<table>?<query>` */
-export function select(cfg, table, query = '') {
-  return request(cfg, `/rest/v1/${table}${query ? `?${query}` : ''}`)
+/** `GET /rest/v1/<table>?<query>` — `opts.onDate` 는 응답의 서버 시각(ms)을 받는다(후보 AZ). */
+export function select(cfg, table, query = '', opts = {}) {
+  return request(cfg, `/rest/v1/${table}${query ? `?${query}` : ''}`, { onDate: opts?.onDate })
 }
 
 /**

@@ -2255,6 +2255,8 @@ async function main() {
     startCommandPoller({
       log,
       notify: notifySafe,
+      // 기동 기준 시각(서버 시계 · 후보 AZ) — 이보다 먼저 요청된 명령은 이전 데몬을 향한 것이라 실행하지 않는다.
+      bootServerMs: hostGuard.serverDateMs ?? null,
       onStop: () => {
         // 두 번째 호출은 no-op(멱등). 같은 폴에 STOP 2건이 들어와도 알림·로그가 한 번만 나간다.
         if (shutdownRequested) return

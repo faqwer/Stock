@@ -164,7 +164,7 @@ export function claimFilter(myHostId, nowMs) {
 }
 
 /**
- * 반환 `{ action: 'START' | 'REFUSE', code, warn, refuse }`. **던지지 않는다** — 가드 자체의
+ * 반환 `{ action: 'START' | 'REFUSE', code, warn, refuse, serverDateMs }`. **던지지 않는다** — 가드 자체의
  * 예기치 못한 예외는 `GUARD_ERROR`(통과)로 접는다. ⛔ 거부로 접지 마라: 가드의 결함이 매일
  * 아침 자동 START 데몬을 죽이는 것이 이 스펙이 만들 수 있는 최악의 회귀다.
  * 거부 경로는 원격에 쓰지 않는다(`OTHER_HOST_LIVE` 는 PATCH 0 · `LOST_RACE` 는 0행 PATCH 뒤 추가 요청 0).
@@ -179,7 +179,10 @@ export async function guardRemoteDaemon({
   deps = {},
 } = {}) {
   const d = { readConfig, select, patch, ...deps }
-  const start = (code, warn = null) => ({ action: 'START', code, warn, refuse: null })
+  // 가드 하트비트 SELECT 응답의 서버 시각 (후보 AZ) — 명령 폴러의 기동 기준 시각이 된다.
+  // 반환 필드 하나일 뿐 판정·코드·경고·요청 수는 바꾸지 않는다. 미수집(null)은 경고·거부가 아니다.
+  let serverDateMs = null
+  const start = (code, warn = null) => ({ action: 'START', code, warn, refuse: null, serverDateMs })
   try {
     const myHostId = hostIdResult?.id
     if (typeof myHostId !== 'string' || !myHostId) {
@@ -197,7 +200,7 @@ export async function guardRemoteDaemon({
 
     let rows
     try {
-      rows = await d.select(cfg, 'daemon_heartbeat', HEARTBEAT_QUERY)
+      rows = await d.select(cfg, 'daemon_heartbeat', HEARTBEAT_QUERY, { onDate: (ms) => { serverDateMs = ms } })
     } catch (e) {
       return start('READ_FAILED', warnText('READ_FAILED', summarize(e, cfg)))
     }
@@ -206,7 +209,7 @@ export async function guardRemoteDaemon({
     const row = rows[0] ?? null
     const decision = decideRemoteDaemon({ row, myHostId, nowMs })
     if (decision.action === 'REFUSE') {
-      return { action: 'REFUSE', code: decision.code, warn: null, refuse: refuseText(decision.code, row, myHostId) }
+      return { action: 'REFUSE', code: decision.code, warn: null, refuse: refuseText(decision.code, row, myHostId), serverDateMs }
     }
     if (decision.action === 'PASS') {
       return start(decision.code, decision.code === 'UNREADABLE' ? warnText('UNREADABLE', 'last_seen_at 판독 불가') : null)
@@ -231,7 +234,7 @@ export async function guardRemoteDaemon({
     }
     if (!Array.isArray(claimed)) return start('CLAIM_FAILED', warnText('CLAIM_FAILED', '응답이 배열이 아님'))
     if (claimed.length === 0) {
-      return { action: 'REFUSE', code: 'LOST_RACE', warn: null, refuse: refuseText('LOST_RACE', row, myHostId) }
+      return { action: 'REFUSE', code: 'LOST_RACE', warn: null, refuse: refuseText('LOST_RACE', row, myHostId), serverDateMs }
     }
     const code = `CLAIMED:${decision.code}`
     return start(code, decision.code === 'LEGACY_LIVE' ? warnText(code, null, LEGACY_HEAD) : null)

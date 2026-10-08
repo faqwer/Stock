@@ -18537,7 +18537,8 @@ console.log('\n후보 BB — 다른 PC 데몬 기동 차단 (G-BB1)')
   const decide = (row) => bb.decideRemoteDaemon({ row, myHostId: ME, nowMs: NOW }).code
   const CFG = { url: 'https://bbgate.supabase.co', key: 'k'.repeat(40), timeoutMs: 1000 }
   // 주입 deps — 호출을 기록한다. rows/patchRes 가 함수면 호출 결과(던지면 그대로 던짐)를 쓴다.
-  const run = async ({ rows = [hb()], patchRes = [{ id: 1 }], cfg = CFG, hostIdResult = { id: ME }, readConfigThrows = false } = {}) => {
+  // onDateMs 를 주면 select 목이 응답의 서버 시각 콜백(a[3].onDate)을 부른다(후보 AZ · G-AZ2) — 행 반환·던짐 **앞**.
+  const run = async ({ rows = [hb()], patchRes = [{ id: 1 }], cfg = CFG, hostIdResult = { id: ME }, readConfigThrows = false, onDateMs } = {}) => {
     const calls = []
     const res = await bb.guardRemoteDaemon({
       hostIdResult,
@@ -18552,6 +18553,7 @@ console.log('\n후보 BB — 다른 PC 데몬 기동 차단 (G-BB1)')
         },
         select: async (...a) => {
           calls.push(['select', ...a])
+          if (onDateMs !== undefined) a[3].onDate(onDateMs)
           return typeof rows === 'function' ? rows() : rows
         },
         patch: async (...a) => {
@@ -18718,8 +18720,39 @@ console.log('\n후보 BB — 다른 PC 데몬 기동 차단 (G-BB1)')
     assert.equal(bb.HEARTBEAT_QUERY, 'select=*&id=eq.1')
     const r = await run({ rows: [] })
     assert.equal(r.res.code, 'NO_ROW')
-    assert.deepEqual(r.calls[0].slice(2), ['daemon_heartbeat', 'select=*&id=eq.1'])
+    assert.deepEqual(r.calls[0].slice(2, 4), ['daemon_heartbeat', 'select=*&id=eq.1'])
+    // 후보 AZ — 4번째 인자는 서버 시각 콜백(onDate) 하나다. 쿼리 단언은 위에서 그대로 유지한다.
+    assert.equal(typeof r.calls[0][4]?.onDate, 'function', 'select 에 onDate 콜백을 넘기지 않는다')
+    assert.equal(r.calls[0].length, 5, `select 인자 수가 ${r.calls[0].length - 1}개 — cfg·table·query·opts 4개여야 한다`)
     assert.equal((bbSrc.match(/select=[^'"`]*host_id/g) ?? []).length, 0, 'select= 에 host_id 를 명시했다')
+  })
+
+  // 후보 AZ — 가드 하트비트 SELECT 응답의 서버 시각을 반환에 싣는다. 판정·코드·경고·요청 수는 무변경 (G-AZ2)
+  await check('G-AZ2 가드 반환 serverDateMs — 판정 4종 동일 · READ_FAILED 도 START · 미호출 null · 새 요청 0', async () => {
+    const MS = Date.parse('2026-10-09T08:55:03.000Z')
+    const pick = (r) => ({ action: r.action, code: r.code, warn: r.warn, refuse: r.refuse })
+    const cases = [
+      ['CLAIMED:NOT_RUNNING', { rows: [hb({ running: false })] }],
+      ['CLAIMED:LEGACY_LIVE', { rows: [hb({ host_id: null })] }],
+      ['NO_ROW', { rows: [] }],
+      ['OTHER_HOST_LIVE', {}],
+      ['LOST_RACE', { rows: [hb({ running: false })], patchRes: [] }],
+    ]
+    for (const [code, opt] of cases) {
+      const base = await run(opt)
+      const withDate = await run({ ...opt, onDateMs: MS })
+      assert.equal(withDate.res.code, code, `${code} 픽스처가 다른 판정을 냈다: ${withDate.res.code}`)
+      assert.equal(withDate.res.serverDateMs, MS, `${code} 에 serverDateMs 가 없다`)
+      assert.deepEqual(pick(withDate.res), pick(base.res), `${code} — onDate 호출이 판정·경고를 바꿨다`)
+      assert.equal(withDate.calls.length, base.calls.length, `${code} — 요청 수가 달라졌다`)
+      assert.equal(base.res.serverDateMs, null, `${code} — onDate 미호출인데 serverDateMs 가 null 이 아니다`)
+    }
+    const failed = await run({ rows: boom('HTTP 500'), onDateMs: MS })
+    assert.deepEqual([failed.res.action, failed.res.code], ['START', 'READ_FAILED'], 'onDate 뒤 select 실패가 START 가 아니다')
+    assert.equal((await run({ cfg: null })).res.serverDateMs, null, 'UNCONFIGURED 에 serverDateMs 가 null 이 아니다')
+    // 소스 — 가드의 원격 요청은 여전히 select 1 + patch 1(claim) 뿐이다.
+    assert.equal(bbSrc.split('d.select(').length - 1, 1, 'hostGuard.mjs 의 select 호출이 1곳이 아니다')
+    assert.equal(bbSrc.split('d.patch(').length - 1, 1, 'hostGuard.mjs 의 patch 호출이 1곳이 아니다')
   })
 
   check('G-BB1 ⓖ 하트비트 매핑 — 스키마 가드 · null 미적재 · 배선 2곳', () => {
@@ -21224,6 +21257,307 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
     for (const id of ['G-BG10 ', 'G-BG12 ']) {
       assert.ok([...passedNames].some((n) => n.startsWith(id)), `${id.trim()} 가 이 실행에서 초록이 아니다 — BG-2 없이 BG-3 순서를 쓰면 2단계가 매 거래일 차단된다`)
     }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 AZ — 기동 전에 요청된 원격 명령은 실행하지 않고 expired 로 기록한다 (G-AZ1·3·4·5 · G-AZ2 는 G-BB1 블록 안)
+// docs/WORK-2026-10-08-az-stale-stop-expiry.md §7
+// ---------------------------------------------------------------------------
+console.log('\n후보 AZ — 기동 전 원격 명령 폐기 (G-AZ1·3·4·5)')
+{
+  const azRest = await import('../engine/mirror/rest.mjs')
+  const azCmd = await import('../engine/commands.mjs')
+  const azRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const LEGACY_Q = 'select=id,command,idempotency_key,requested_from&claimed_at=is.null&status=eq.pending&order=requested_at.asc&limit=5'
+
+  await check('G-AZ1 rest.select onDate — Date 값 1회 · 없음·garbage 미호출 · 콜백 예외 무영향 · 4xx 미호출 · opts 생략 현행', async () => {
+    const seen = []
+    let mode = 'date'
+    const srv = createServer((req, res) => {
+      seen.push({ url: req.url, headers: { ...req.headers } })
+      if (mode === 'nodate') res.sendDate = false
+      if (mode === 'date' || mode === '4xx') res.setHeader('date', 'Fri, 09 Oct 2026 08:55:03 GMT')
+      if (mode === 'garbage') res.setHeader('date', 'garbage')
+      res.writeHead(mode === '4xx' ? 400 : 200, { 'content-type': 'application/json' })
+      res.end(mode === '4xx' ? '{"code":"23514"}' : '[{"id":1}]')
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    try {
+      const cfg = { url: `http://127.0.0.1:${srv.address().port}`, key: 'K'.repeat(40), timeoutMs: 2000 }
+      const got = []
+      const onDate = (ms) => got.push(ms)
+      // ⓐ
+      assert.deepEqual(await azRest.select(cfg, 't', 'select=*', { onDate }), [{ id: 1 }])
+      assert.deepEqual(got, [Date.parse('Fri, 09 Oct 2026 08:55:03 GMT')], 'onDate 가 Date 값으로 1회 불리지 않았다')
+      // ⓑ
+      for (const m of ['nodate', 'garbage']) {
+        mode = m
+        assert.deepEqual(await azRest.select(cfg, 't', 'select=*', { onDate }), [{ id: 1 }])
+      }
+      assert.equal(got.length, 1, `Date 없음·garbage 에서 onDate 가 불렸다: ${got}`)
+      // ⓒ
+      mode = 'date'
+      const rows = await azRest.select(cfg, 't', 'select=*', {
+        onDate: () => {
+          throw new Error('콜백 폭발')
+        },
+      })
+      assert.deepEqual(rows, [{ id: 1 }], 'onDate 예외가 select 결과를 바꿨다')
+      // ⓓ
+      mode = '4xx'
+      await assert.rejects(azRest.select(cfg, 't', 'select=*', { onDate }), (e) => e instanceof azRest.MirrorError && e.status === 400)
+      assert.equal(got.length, 1, '4xx 응답에서 onDate 가 불렸다')
+      // ⓔ opts 생략 — 경로·헤더가 opts 있는 호출과 같다(새 헤더·쿼리 0)
+      mode = 'date'
+      seen.length = 0
+      await azRest.select(cfg, 't', 'select=*')
+      await azRest.select(cfg, 't', 'select=*', { onDate })
+      assert.equal(seen[0].url, '/rest/v1/t?select=*')
+      assert.equal(seen[1].url, seen[0].url)
+      const hk = (h) => Object.entries(h).filter(([k]) => !['host', 'connection'].includes(k)).sort()
+      assert.deepEqual(hk(seen[0].headers), hk(seen[1].headers))
+      assert.ok(!('prefer' in seen[0].headers), 'opts 생략 select 에 prefer 가 실렸다')
+    } finally {
+      await new Promise((r) => srv.close(r))
+    }
+  })
+
+  check('G-AZ3 순수 함수 — pendingQuery 현행 리터럴 · gte/lt 같은 iso · + 0 · 문구', () => {
+    const iso = '2026-10-08T23:55:03.000Z'
+    assert.equal(azCmd.pendingQuery(null), LEGACY_Q, 'pendingQuery(null) 이 현행 문자열과 다르다')
+    assert.ok(azCmd.pendingQuery(iso).endsWith(`&requested_at=gte.${encodeURIComponent(iso)}`))
+    assert.ok(azCmd.pendingQuery(iso).startsWith(LEGACY_Q))
+    const sf = azCmd.staleFilter(iso)
+    assert.ok(sf.includes(`requested_at=lt.${encodeURIComponent(iso)}`), sf)
+    assert.ok(sf.includes('claimed_at=is.null') && sf.includes('status=eq.pending'), sf)
+    assert.ok(!sf.includes('+') && !azCmd.pendingQuery(iso).includes('+'), '필터에 + 가 있다(공백으로 풀린다)')
+    // 입력은 늦은 순 — 메시지는 오름차순으로 다시 정렬해야 한다.
+    const rows = Array.from({ length: 6 }, (_, i) => ({
+      command: i === 5 ? 'START' : 'STOP',
+      requested_at: new Date(Date.parse('2026-10-08T06:00:00Z') + (6 - i) * 1000).toISOString(),
+      requested_from: i === 0 ? null : 'web',
+    }))
+    const msg = azCmd.expiredCommandsMessage({ rows, bootIso: iso })
+    const lines = msg.split('\n')
+    assert.match(lines[0], /6건을 실행하지 않았습니다 \(STOP 5건\)/, lines[0])
+    assert.equal(lines[1], '데몬 기동 기준(서버 시각): 10-09 08:55:03')
+    assert.equal(lines.filter((l) => l.startsWith('· ')).length, 5, '나열이 5줄이 아니다')
+    assert.ok(lines.includes('(… 외 1건)'), '외 1건 줄이 없다')
+    assert.equal(lines[2], '· START · 요청 10-08 15:00:01 · web', `오름차순 정렬·KST 가 아니다: ${lines[2]}`)
+    assert.ok(msg.includes('· STOP · 요청 10-08 15:00:05 · web'))
+    assert.ok(!msg.includes('15:00:06'), '6번째(가장 늦은) 행이 나열됐다')
+    const fmsg = azCmd.expireFailedMessage({ status: 400, bootIso: iso })
+    assert.ok(fmsg.includes('HTTP 400') && fmsg.includes('실행하지 않았습니다'), fmsg)
+    for (const m of [msg, fmsg]) assert.doesNotMatch(m, /https?:|parse_mode|rest\/v1|requested_at=/i, '문구에 URL·필터가 실렸다')
+    // 판독 불가 시각(외부 입력)은 던지지 않고 '?'
+    assert.match(azCmd.expiredCommandsMessage({ rows: [{ command: 'STOP', requested_at: 'x' }], bootIso: 'y' }), /요청 \? · \?/)
+  })
+
+  // G-AZ4 — 스텁은 requested_at gte/lt · claimed_at=is.null · status=eq · id=eq 필터를 **실제로 해석**한다.
+  // ⛔ 필터를 무시하는 스텁이면 이 게이트는 죽은 단언이다(역주입 ⑥ 이 그것을 잰다).
+  const BOOT = Date.parse('2026-10-09T08:55:03.000Z')
+  const at = (dSec) => new Date(BOOT + dSec * 1000).toISOString()
+  const azMatch = (row, params) => {
+    for (const [k, v] of params) {
+      if (['select', 'order', 'limit'].includes(k)) continue
+      const dot = v.indexOf('.')
+      const op = v.slice(0, dot)
+      const val = v.slice(dot + 1)
+      const cell = row[k]
+      if (op === 'is' && val === 'null') {
+        if (cell !== null) return false
+      } else if (op === 'eq') {
+        if (String(cell) !== val) return false
+      } else if (op === 'gte') {
+        if (!(Date.parse(cell) >= Date.parse(val))) return false
+      } else if (op === 'lt') {
+        if (!(Date.parse(cell) < Date.parse(val))) return false
+      } else throw new Error(`스텁이 모르는 필터: ${k}=${v}`)
+    }
+    return true
+  }
+  const azStub = async (rows, { expireStatus = 200 } = {}) => {
+    const log = []
+    const srv = createServer((req, res) => {
+      let body = ''
+      req.on('data', (c) => (body += c))
+      req.on('end', () => {
+        const u = new URL(req.url, 'http://x')
+        const b = body ? JSON.parse(body) : undefined
+        log.push({ method: req.method, query: u.search.slice(1), body: b })
+        const json = (code, o) => {
+          res.writeHead(code, { 'content-type': 'application/json' })
+          res.end(JSON.stringify(o))
+        }
+        const params = [...u.searchParams]
+        if (req.method === 'GET') {
+          let out = rows.filter((r) => azMatch(r, params)).sort((a, z) => Date.parse(a.requested_at) - Date.parse(z.requested_at))
+          const lim = Number(u.searchParams.get('limit'))
+          if (lim) out = out.slice(0, lim)
+          return json(200, out.map(({ id, command, idempotency_key, requested_from }) => ({ id, command, idempotency_key, requested_from })))
+        }
+        if (req.method === 'PATCH') {
+          if (b?.status === 'expired' && expireStatus !== 200) return json(expireStatus, { message: 'stub 강제 실패' })
+          const hit = rows.filter((r) => azMatch(r, params))
+          for (const r of hit) Object.assign(r, b)
+          if (/return=minimal/.test(req.headers.prefer ?? '')) {
+            res.writeHead(204)
+            return res.end()
+          }
+          return json(200, hit)
+        }
+        json(405, {})
+      })
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    return { log, url: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise((r) => srv.close(r)) }
+  }
+  const row = (id, dSec, command = 'STOP', from = 'gui') => ({
+    id,
+    command,
+    idempotency_key: `k${id}`,
+    requested_from: from,
+    requested_at: at(dSec),
+    claimed_at: null,
+    done_at: null,
+    status: 'pending',
+    result: null,
+  })
+  // 폴러를 스텁에 붙이고 타이머는 즉시 끊는다 — pollOnce 는 테스트가 직접 부른다.
+  const azRun = async (rows, { expireStatus, boot = BOOT, noBoot = false } = {}, body) => {
+    const stub = await azStub(rows, { expireStatus })
+    const saved = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'MIRROR_TIMEOUT_MS'].map((k) => [k, process.env[k]])
+    process.env.SUPABASE_URL = stub.url
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'S'.repeat(40)
+    process.env.MIRROR_TIMEOUT_MS = '2000'
+    const t = { stops: 0, notes: [], logs: [] }
+    try {
+      const r = azCmd.startCommandPoller({
+        onStop: () => (t.stops += 1),
+        log: (m) => t.logs.push(m),
+        notify: (m) => (t.notes.push(m), Promise.resolve({ ok: true })),
+        ...(noBoot ? {} : { bootServerMs: boot }),
+      })
+      azCmd.stopCommandPoller()
+      assert.equal(r.enabled, true, '폴러가 켜지지 않았다')
+      const expires = () => stub.log.filter((l) => l.method === 'PATCH' && l.body?.status === 'expired')
+      const selects = () => stub.log.filter((l) => l.method === 'GET')
+      await body({ t, rows, log: stub.log, expires, selects, poll: () => azCmd.pollOnce() })
+    } finally {
+      azCmd.stopCommandPoller()
+      for (const [k, v] of saved) v === undefined ? delete process.env[k] : (process.env[k] = v)
+      await stub.close()
+    }
+  }
+
+  await check('G-AZ4 ⓐ 묵은 STOP 1 — 만료 PATCH 1(expired · claimed_at 키 없음) · onStop 0 · 알림 1 · 둘째 폴 만료 0·알림 0', async () => {
+    await azRun([row(1, -60)], {}, async ({ t, rows, expires, selects, poll }) => {
+      await poll()
+      assert.equal(expires().length, 1, '만료 PATCH 가 1회가 아니다')
+      const b = expires()[0].body
+      assert.equal(b.status, 'expired')
+      assert.ok(!('claimed_at' in b), '만료 본문에 claimed_at 이 있다(웹이 "데몬 수신" 거짓을 띄운다)')
+      assert.match(b.result, /\(AZ\)/)
+      assert.equal(t.stops, 0, '묵은 STOP 이 실행됐다')
+      assert.equal(t.notes.length, 1, `알림이 ${t.notes.length}건`)
+      assert.match(t.notes[0], /1건을 실행하지 않았습니다/)
+      assert.equal(rows[0].status, 'expired')
+      assert.equal(rows[0].claimed_at, null)
+      assert.equal(selects()[0].query, `${LEGACY_Q}&requested_at=gte.${encodeURIComponent(at(0))}`, 'SELECT 에 기준 gte 필터가 없다')
+      await poll()
+      assert.equal(expires().length, 1, '둘째 폴에 만료 PATCH 가 또 나갔다(래치 없음)')
+      assert.equal(t.notes.length, 1, '둘째 폴에 알림이 또 나갔다')
+      assert.ok(t.logs.some((l) => l.includes(`기동 기준 시각 ${at(0)}`)), '활성화 로그에 기준 시각이 없다')
+    })
+  })
+
+  await check('G-AZ4 ⓑ 묵은 STOP 6 + 새 STOP 1 (limit 5 굶주림) — 만료 성공·실패 둘 다 첫 폴에서 새 STOP 만 실행', async () => {
+    for (const expireStatus of [200, 500]) {
+      const rows = [...Array.from({ length: 6 }, (_, i) => row(i + 1, -600 + i)), row(7, 5, 'STOP', 'web')]
+      await azRun(rows, { expireStatus }, async ({ t, log, poll }) => {
+        await poll()
+        const claimed = log.filter((l) => l.method === 'PATCH' && l.body?.status === 'claimed').map((l) => l.query)
+        assert.equal(t.stops, 1, `만료 ${expireStatus}: onStop ${t.stops}회`)
+        assert.deepEqual(claimed, ['id=eq.7&claimed_at=is.null'], `만료 ${expireStatus}: 새 STOP 만 claim 해야 한다 — ${claimed}`)
+        assert.equal(rows[6].status, 'done')
+      })
+    }
+  })
+
+  await check('G-AZ4 ⓒ 만료 PATCH 500 — 같은 폴에서 SELECT·새 STOP 실행 · 알림 0 · 다음 폴 재시도', async () => {
+    await azRun([row(1, -60), row(2, 3)], { expireStatus: 500 }, async ({ t, rows, expires, selects, poll }) => {
+      await poll()
+      assert.equal(selects().length, 1, '만료 실패가 SELECT 를 막았다')
+      assert.equal(t.stops, 1, '만료 실패 뒤 새 STOP 이 실행되지 않았다')
+      assert.equal(rows[0].status, 'pending', '묵은 STOP 이 손대졌다')
+      assert.equal(t.notes.length, 0, '5xx 에 알림이 나갔다')
+      await poll()
+      assert.equal(expires().length, 2, '5xx 뒤 다음 폴에 만료 재시도가 없다')
+      assert.ok(t.logs.some((l) => l.includes('재시도 예정')))
+    })
+  })
+
+  await check('G-AZ4 ⓓ 만료 PATCH 400 — 실패 알림 1 · 다음 폴 만료 0 · 묵은 STOP 실행 0', async () => {
+    await azRun([row(1, -60)], { expireStatus: 400 }, async ({ t, expires, poll }) => {
+      await poll()
+      assert.equal(t.notes.length, 1, `4xx 알림이 ${t.notes.length}건`)
+      assert.match(t.notes[0], /HTTP 400/)
+      await poll()
+      assert.equal(expires().length, 1, '4xx 뒤 만료를 재시도했다')
+      assert.equal(t.notes.length, 1)
+      assert.equal(t.stops, 0, '묵은 STOP 이 실행됐다')
+    })
+  })
+
+  await check('G-AZ4 ⓔ 기준 없음 — 만료 0 · SELECT 현행 문자열 · 묵은 STOP 실행(현행 유지)', async () => {
+    for (const opt of [{ noBoot: true }, { boot: null }, { boot: Number.NaN }]) {
+      await azRun([row(1, -60)], opt, async ({ t, expires, selects, poll }) => {
+        await poll()
+        const tag = JSON.stringify(opt)
+        assert.equal(expires().length, 0, `${tag}: 만료 PATCH 가 나갔다`)
+        assert.equal(selects()[0].query, LEGACY_Q, `${tag}: SELECT 가 현행과 다르다`)
+        assert.equal(t.stops, 1, `${tag}: 기준 없음인데 STOP 이 실행되지 않았다`)
+        assert.ok(t.logs.some((l) => l.includes('기동 기준 시각 없음')))
+      })
+    }
+  })
+
+  await check('G-AZ4 ⓕ 회귀 — 기준 이후 STOP: claim(claimed_at=is.null) → onStop 1 → 결과 done', async () => {
+    await azRun([row(1, 0)], {}, async ({ t, rows, log, poll }) => {
+      await poll()
+      const patches = log.filter((l) => l.method === 'PATCH')
+      assert.deepEqual(patches.map((p) => p.body.status), ['expired', 'claimed', 'done'])
+      assert.equal(patches[1].query, 'id=eq.1&claimed_at=is.null')
+      assert.equal(t.stops, 1)
+      assert.equal(rows[0].status, 'done', '같은 초(경계) 요청이 실행되지 않았다 — gte 여야 한다')
+      assert.equal(t.notes.length, 0, '0행 만료에 알림이 나갔다')
+    })
+  })
+
+  check('G-AZ5 배선·마이그레이션 — 데몬 bootServerMs · 삭제·서식모드 0 · 0025 연속·값 · 0005 원문', () => {
+    const d = azRead('engine', 'daemon.mjs')
+    const main = d.indexOf('async function main(')
+    const callAt = d.indexOf('startCommandPoller({', main)
+    assert.ok(main > 0 && callAt > main, 'main 안에 startCommandPoller 호출이 없다')
+    assert.equal(d.split('startCommandPoller(').length - 1, 1, 'startCommandPoller 호출이 1곳이 아니다')
+    assert.ok(d.slice(callAt, callAt + 400).includes('bootServerMs: hostGuard.serverDateMs'), '데몬이 가드 서버 시각을 폴러에 넘기지 않는다')
+    const c = azRead('engine', 'commands.mjs')
+    for (const bad of ['remove(', 'DELETE', 'parse_mode']) assert.equal(c.split(bad).length - 1, 0, `commands.mjs 에 ${bad}`)
+    const dir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+    const files = readdirSync(dir).filter((f) => /^\d{4}_.*\.sql$/.test(f))
+    const nums = files.map((f) => Number(f.slice(0, 4))).sort((a, b) => a - b)
+    assert.deepEqual(nums, Array.from({ length: nums.length }, (_, i) => i + 1), `마이그레이션 번호가 1..N 연속이 아니다: ${nums}`)
+    const f25 = files.find((f) => f.startsWith('0025_'))
+    assert.ok(f25, '0025 마이그레이션이 없다')
+    const m = azRead('supabase', 'migrations', f25)
+    for (const v of ['pending', 'claimed', 'done', 'failed', 'expired']) assert.ok(m.includes(`'${v}'`), `0025 CHECK 에 '${v}' 가 없다`)
+    assert.match(m, /values \(25\)/)
+    assert.equal(
+      azRead('supabase', 'migrations', '0005_daemon_commands.sql').split('\n')[37],
+      "                    check (status in ('pending','claimed','done','failed')),",
+      '0005 의 원래 CHECK 줄이 바뀌었다(옛 파일 무수정)',
+    )
   })
 }
 

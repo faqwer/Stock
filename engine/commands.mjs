@@ -19,6 +19,13 @@
  * **`start` 방어적 no-op.**
  *   웹 경로는 RLS 로 START INSERT 가 막혀 있지만, service_role 이 INSERT 한 START 는
  *   여기 도달할 수 있다. §4.2 비대칭이 무너지지 않게 무조건 no-op + done 처리한다.
+ *
+ * **기동 전 명령은 실행하지 않는다 (후보 AZ · docs/WORK-2026-10-08-az-stale-stop-expiry.md).**
+ *   0005 의 "재기동 시 backlog 를 첫 tick 에 흡수" 를 뒤집는다. 데몬이 없을 때 남은 STOP 은 이미
+ *   사라진 데몬을 향한 요청이고, 그것을 다음 데몬(08:55 자동 START)에 적용하면 그날 손절 감시가 0
+ *   이 된다. 기준은 가드 SELECT 응답의 서버 `Date` — `requested_at`(DB now()) 과 서버 시계끼리 잰다.
+ *   실행 차단은 정규 SELECT 필터(`gte`)가 소유하고, 만료 패스(`lt`)는 기록·알림만 맡는다.
+ *   기준을 모르면 현행대로 실행한다(잘못 버리면 사용자의 정지 의사가 무시된다).
  */
 
 import { readConfig, patch, select, MirrorError, scrubKey } from './mirror/rest.mjs'
@@ -35,6 +42,8 @@ const state = {
   onStop: null,
   log: () => {},
   notify: () => Promise.resolve({ ok: false }),
+  bootIso: null, // 기동 기준 시각(서버 · Z ISO). null = 기준 없음 → 현행 동작
+  expireDone: false, // 만료 패스 래치 — 기동당 1회(텔레그램 최대 1건). 프로세스 메모리라 재기동 시 초기화
 }
 
 /** 미러와 같은 접두어로 로그를 낸다 — daemon.mjs 의 markLog 게이트가 이 접두어를 걸러낸다. */
@@ -45,15 +54,17 @@ function plog(msg) {
 /**
  * 폴러 기동. **미러가 활성일 때만 부른다** — 미설정이면 원격 STOP 자체가 없어 정합.
  *
- * @param {{ onStop: () => void, log?: (m: string) => void, notify?: (m: string) => Promise<any> }} opts
+ * @param {{ onStop: () => void, log?: (m: string) => void, notify?: (m: string) => Promise<any>, bootServerMs?: number|null }} opts
  * @returns {{ enabled: boolean, reason?: string }}
  */
-export function startCommandPoller({ onStop, log = () => {}, notify } = {}) {
+export function startCommandPoller({ onStop, log = () => {}, notify, bootServerMs = null } = {}) {
   if (typeof onStop !== 'function') throw new Error('startCommandPoller: onStop 콜백이 필요합니다')
   state.log = log
   state.onStop = onStop
   state.notify = typeof notify === 'function' ? notify : () => Promise.resolve({ ok: false })
   state.stopped = false
+  state.bootIso = Number.isFinite(bootServerMs) ? new Date(bootServerMs).toISOString() : null
+  state.expireDone = false
 
   let cfg
   try {
@@ -69,6 +80,11 @@ export function startCommandPoller({ onStop, log = () => {}, notify } = {}) {
   state.cfg = cfg
   state.enabled = true
   plog(`활성화 — ${POLL_SEC}초 폴링`)
+  plog(
+    state.bootIso
+      ? `기동 기준 시각 ${state.bootIso} — 이보다 먼저 요청된 명령은 실행하지 않는다`
+      : '기동 기준 시각 없음 — 기동 전 명령 필터 비활성(현행 동작)',
+  )
   schedule()
   return { enabled: true }
 }
@@ -112,17 +128,16 @@ async function run() {
  *   3) 성공적으로 claim 한 행만 실행 — 실패(0행)는 다른 데몬이 이미 가져간 것
  *   4) 실행 결과를 UPDATE (status = 'done' | 'failed', done_at, result)
  */
-async function pollOnce() {
+export async function pollOnce() {
   const cfg = state.cfg
   if (!cfg) return
 
+  // 만료 패스는 SELECT 앞에서 1회 — 던지지 않으므로 아래 SELECT·실행을 막지 않는다.
+  if (state.bootIso !== null && !state.expireDone) await expireStale(cfg)
+
   let pending
   try {
-    pending = await select(
-      cfg,
-      'daemon_commands',
-      `select=id,command,idempotency_key,requested_from&claimed_at=is.null&status=eq.pending&order=requested_at.asc&limit=${CLAIM_LIMIT}`,
-    )
+    pending = await select(cfg, 'daemon_commands', pendingQuery(state.bootIso))
   } catch (e) {
     if (e instanceof MirrorError && e.isMissingSchema) {
       // v5 미적용 — 데몬이 스키마를 뒤에서 올리고 있거나(schema.mjs), 사용자가 아직 selftest
@@ -136,6 +151,111 @@ async function pollOnce() {
 
   for (const row of pending) {
     await claimAndExecute(cfg, row)
+  }
+}
+
+/**
+ * 정규 SELECT 문자열 — 기동 전 명령의 **실행 차단은 이 필터가 소유한다** (후보 AZ R4).
+ * 코드에서 건너뛰지 않고 필터로 거르는 이유: `order=requested_at.asc&limit=5` 라 묵은 행이 5건
+ * 이상이면 결과 5칸을 묵은 행이 다 차지해 **새 STOP 이 굶는다**. 그래서 만료 기록의 성패와 무관하게
+ * 기준 이전 행은 이 데몬의 SELECT 에 나타나지 않는다.
+ * @param {string|null} bootIso
+ */
+export function pendingQuery(bootIso) {
+  const base = `select=id,command,idempotency_key,requested_from&claimed_at=is.null&status=eq.pending&order=requested_at.asc&limit=${CLAIM_LIMIT}`
+  return bootIso === null ? base : `${base}&requested_at=gte.${encodeURIComponent(bootIso)}`
+}
+
+/**
+ * 만료 패스 필터 — `pendingQuery` 의 `gte` 와 **같은 bootIso** 의 `lt` 라 pending 행을 빈틈·겹침
+ * 없이 가른다. encodeURIComponent: Z ISO 에는 없지만 `+` 가 실리면 PostgREST 가 공백으로 푼다.
+ * @param {string} bootIso
+ */
+export function staleFilter(bootIso) {
+  return `claimed_at=is.null&status=eq.pending&requested_at=lt.${encodeURIComponent(bootIso)}`
+}
+
+/** 서버 시각 → KST `MM-DD HH:MM:SS`. 판독 불가 값(외부 입력)은 '?' — 던지지 않는다. */
+function kst(v) {
+  const ms = typeof v === 'number' ? v : Date.parse(String(v ?? ''))
+  if (!Number.isFinite(ms)) return '?'
+  return new Date(ms + 9 * 3600_000).toISOString().slice(5, 19).replace('T', ' ')
+}
+
+const MAX_LISTED = 5
+
+/** 만료 성공 텔레그램 (R7). ⛔ URL·필터·키를 싣지 않는다 · 서식 모드 없는 평문. */
+export function expiredCommandsMessage({ rows, bootIso }) {
+  const list = (Array.isArray(rows) ? rows : [])
+    .slice()
+    .sort((a, b) => (Date.parse(a?.requested_at) || 0) - (Date.parse(b?.requested_at) || 0))
+  const stops = list.filter((r) => String(r?.command ?? '').toUpperCase() === 'STOP').length
+  const lines = [
+    `⚠️ 데몬 기동 전에 요청된 원격 명령 ${list.length}건을 실행하지 않았습니다 (STOP ${stops}건) — 이전 데몬을 향한 요청입니다`,
+    `데몬 기동 기준(서버 시각): ${kst(bootIso)}`,
+    ...list
+      .slice(0, MAX_LISTED)
+      .map((r) => `· ${String(r?.command ?? '?').toUpperCase()} · 요청 ${kst(r?.requested_at)} · ${r?.requested_from || '?'}`),
+  ]
+  if (list.length > MAX_LISTED) lines.push(`(… 외 ${list.length - MAX_LISTED}건)`)
+  lines.push('데몬은 계속 가동합니다 — 손절 감시 유지. 지금 멈추려면 STOP 을 다시 누르십시오.')
+  return lines.join('\n')
+}
+
+/** 만료 기록 4xx 실패 텔레그램 (R7). */
+export function expireFailedMessage({ status, bootIso }) {
+  return [
+    '⚠️ 데몬 기동 전에 요청된 원격 명령이 있으나 폐기 기록에 실패했습니다 — 실행하지 않았습니다',
+    `사유: HTTP ${status} (스키마 v25 미적용 가능성)`,
+    `데몬 기동 기준(서버 시각): ${kst(bootIso)}`,
+    '원격 기록은 pending 으로 남고 다음 기동에서 다시 폐기를 시도합니다. 데몬은 계속 가동합니다.',
+  ].join('\n')
+}
+
+/** 알림은 best-effort — 동기 예외·거절 어느 쪽도 폴링을 멈추지 않는다. 기다리지도 않는다(STOP SELECT 지연 방지). */
+function notifyBestEffort(msg) {
+  try {
+    Promise.resolve(state.notify(msg)).catch(() => {})
+  } catch {}
+}
+
+/**
+ * 기동 전 명령을 `expired` 로 기록한다 (R5). **어떤 경우에도 던지지 않는다.**
+ * 래치(`expireDone=true`)는 성공·0행·스키마 부재·4xx 에서 선다 — 알림을 내는 두 갈래가 모두
+ * 래치하므로 텔레그램은 기동당 최대 1건이다. 4xx 를 재시도하지 않는 이유: 0행 PATCH 는 CHECK 를
+ * 평가하지 않으니 4xx 는 "묵은 행이 있는데 DB 가 expired 를 거부"(0025 미적용) 같은 영구 사유다.
+ * 네트워크·타임아웃·5xx·비배열은 래치하지 않고 다음 폴링에 재시도한다.
+ * ⛔ 본문에 claimed_at 금지(웹이 "데몬 수신" 이라는 거짓을 띄운다) · ⛔ 행 삭제 금지(조용한 삭제).
+ */
+async function expireStale(cfg) {
+  const bootIso = state.bootIso
+  try {
+    const rows = await patch(cfg, 'daemon_commands', staleFilter(bootIso), {
+      status: 'expired',
+      done_at: new Date().toISOString(),
+      result: `데몬 기동(서버 ${bootIso}) 전에 요청된 명령 — 실행하지 않고 폐기 (AZ)`,
+    })
+    if (!Array.isArray(rows)) {
+      plog('기동 전 명령 폐기 기록 재시도 예정: 응답이 배열이 아님')
+      return
+    }
+    state.expireDone = true
+    if (rows.length === 0) return
+    plog(`기동 전 명령 ${rows.length}건 폐기(expired)`)
+    notifyBestEffort(expiredCommandsMessage({ rows, bootIso }))
+  } catch (e) {
+    if (e instanceof MirrorError && e.isMissingSchema) {
+      state.expireDone = true
+      plog('daemon_commands 테이블 없음 — 스키마 v5 대기 중. 기동 전 명령 폐기 기록 생략.')
+      return
+    }
+    if (e instanceof MirrorError && e.status >= 400 && e.status <= 499) {
+      state.expireDone = true
+      plog(`기동 전 명령 폐기 기록 실패(HTTP ${e.status}) — 실행하지 않음`)
+      notifyBestEffort(expireFailedMessage({ status: e.status, bootIso }))
+      return
+    }
+    plog(`기동 전 명령 폐기 기록 재시도 예정: ${scrubKey(String(e?.message ?? e), cfg.key)}`)
   }
 }
 
