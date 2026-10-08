@@ -1101,6 +1101,37 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   await mirror.stopMirror({ mode: 'paper', running: false })
 }
 
+// ── ★★ 후보 BR G-BR6 — 가격만 바뀐 저장은 실거래 파티션에 DELETE 를 내지 않는다 ─────────────
+// 보유 패스가 ≤60초마다 `savePositions` → `markPositions` 를 부른다. 티커 집합이 그대로면
+// `ownedTickerDeleteFilter([])` = null 이어야 한다(BT) — 실거래 갈래가 `not.in` 으로 되돌아가면
+// 가격 저장 1회마다 다른 PC 의 원격 행을 지운다. **가로챈 요청**으로 잰다.
+{
+  const T = '333333'
+  const posDeletes = (from) => seen.slice(from).filter((q) => q.method === 'DELETE' && q.url.startsWith('/rest/v1/positions'))
+  const posUpserts = (from) => seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/positions'))
+  let marker = 40
+  async function drained(from) {
+    const d = `2026-10-${String(++marker).padStart(2, '0')}`
+    mirror.markRegime({ asOfDate: d, regime: 'SIDEWAYS', confidence: 0.5 })
+    return waitFor(() => seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/regime') && q.body.includes(d)))
+  }
+  const from = seen.length
+  await mirror.initMirror({ dryRun: false, mode: 'paper', log: () => {} })
+  for (const [i, price] of [1000, 1010, 1020].entries()) {
+    mirror.markPositions({
+      updatedAt: `2026-10-08T0${i}:00:00.000Z`,
+      positions: [{ ticker: T, qty: 1, avgPrice: 1000, lastPrice: price, lastPriceAt: `2026-10-08T0${i}:00:00.000Z`, stopLoss: { price: 900 }, takeProfit: [] }],
+    })
+    ok(`G-BR6 전제: ${i + 1}번째 drain 이 지났다`, await drained(seen.length))
+  }
+  eq('★★ G-BR6 같은 티커 집합 · lastPrice 만 다른 markPositions 3회 → 실거래 positions DELETE 0건', posDeletes(from).length, 0)
+  const ups = posUpserts(from)
+  const lastRows = (() => { try { return JSON.parse(ups.at(-1)?.body ?? '[]') } catch { return [] } })()
+  eq('G-BR6 upsert 3회(가격 저장마다 1회)', ups.length, 3)
+  eq('G-BR6 마지막 upsert 행의 last_price = 마지막 값', lastRows.find((r) => r.ticker === T)?.last_price, 1020)
+  await mirror.stopMirror({ mode: 'paper', running: false })
+}
+
 // 설정 자체가 없을 때
 delete process.env.SUPABASE_URL
 delete process.env.SUPABASE_SERVICE_ROLE_KEY

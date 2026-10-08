@@ -25,7 +25,7 @@
 
 import { kstParts } from '../engine/calendar.mjs'
 import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from '../engine/state.mjs'
-import { normalizeRationale, summarizePositions } from '../engine/summary.mjs'
+import { normalizeRationale, staleCloseTickers, summarizePositions } from '../engine/summary.mjs'
 
 function todayKstIso() {
   const p = kstParts()
@@ -264,6 +264,11 @@ const snapshot = {
 writeJSON(SNAPSHOT_FILE, snapshot) // mkdir → tmp → rename (§4.5)
 
 console.log(`✅ 스냅샷 저장: ${SNAPSHOT_FILE}`)
+// 후보 `BR` R3 — 미실현이 장중 관측값으로 계산됐음을 알린다(스냅샷 구조·동작 무변경).
+const staleClose = staleCloseTickers(positionsData.positions, todayKstIso())
+if (staleClose.length) {
+  console.log(`⚠️ 미실현은 종가 기준이 아니다 — ${staleClose.join(', ')} (lastPriceAt 이 오늘 15:30 이전)`)
+}
 // 조용한 정상은 조용한 오류와 구분되지 않는다. 드라이런 정산 후 대시보드에 옛 값이 그대로인
 // 것이 정상임을 실행 시점에 알려, "정산이 안 됐나"로 오독하지 않게 한다.
 if (DRY_RUN) console.log('   ↳ 드라이런 산출물이라 GUI 스냅샷 뷰(state/snapshot.json)에는 반영되지 않는다.')

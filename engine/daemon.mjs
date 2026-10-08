@@ -355,8 +355,12 @@ function alertSessionSuspect(isoDate) {
  *   시세가 계속 오지 않으면 **손절 감시가 사실상 죽은 것인데도 사용자가 모른다.**
  *   `cashCheckFailStreak`(현금 조회) 와 같은 모양이되 **동결은 하지 않는다** — 감시를
  *   끄는 것이 목적이 아니다. 경보만 보내고 판정은 계속 돈다.
+ *
+ * `countFailure: false` — 실패를 `quoteFailStreak`(손절·익절 감시 경보)에 세지 않는다. 장 마감 뒤
+ *   종가 패스(BR R2) 전용이다: 그 시각에는 감시가 없으므로 "감시가 값을 못 받는다" 경보는 거짓이다.
+ *   로그 1줄은 그대로 남긴다. ⛔ 장중 경로에서 쓰지 마라 — 감시 구멍이 경보 밖으로 빠진다.
  */
-async function fetchPriceSafe(ticker) {
+async function fetchPriceSafe(ticker, { countFailure = true } = {}) {
   let q = null
   let reason = null
   try {
@@ -397,6 +401,10 @@ async function fetchPriceSafe(ticker) {
     return q
   }
 
+  if (!countFailure) {
+    log(`[${ticker}] 시세 조회 실패(종가 패스 · 감시 경보 집계 제외): ${reason}`)
+    return null
+  }
   quoteFailStreak += 1
   log(`[${ticker}] 시세 조회 실패(${quoteFailStreak}회 연속): ${reason}`)
   if (quoteFailStreak >= QUOTE_FAIL_ALERT_STREAK && !quoteFailNotified) {
@@ -415,6 +423,42 @@ async function fetchPriceSafe(ticker) {
 
 let lastHoldingTick = 0
 let lastWatchTick = 0
+
+// ---------- 보유 가격 저장 스로틀 · 종가 패스 (후보 BR) ----------
+// 보유 패스는 10초마다 시세를 받지만 tick 마다 파일을 다시 읽으므로, 저장하지 않은 관측값은 그 tick
+// 이 끝나면 버려진다 — 화면·정산·재배치·일일 손실 판정이 묵은 값을 먹었다. 가격만 바뀐 경우는
+// **60초에 1회 이하 · 변했을 때만** 기존 `savePositions` 로 남긴다(파일+미러 동반 · 새 경로 없음 ·
+// 2026-10-01/10-08 사용자 승인 범위 · 환경변수 아님).
+const PRICE_SAVE_SEC = 60
+let lastPriceSaveSec = 0
+
+/** 가격만 바뀐 저장을 지금 할 것인가. `changed` 저장이 이미 같은 일을 하므로 그때는 거짓. */
+export function priceSaveDue({ changed, priceDirty, nowSec, lastPriceSaveSec: last }) {
+  return !changed && priceDirty && nowSec - last >= PRICE_SAVE_SEC
+}
+
+// 15:30~15:40 종가 1회 기록. 데몬의 마지막 보유 패스는 15:29:5x(POST_AUCTION)라 그 값은 15:20 직전
+// 체결가다(AU-3 의 "15:20 관측값 < 종가"). 래치는 프로세스 단위 — 같은 날 재기동이면 다시 돌지만
+// 종가를 다시 쓰는 것이라 무해하다. 시도 상한 3회 · 30초 간격(KIS 최대 3N/일 · 2026-10-08 승인).
+// 데몬 종료 시각(KST HHMM). 메인 루프의 종료 판정과 종가 패스의 끝이 같은 값을 본다 — 갈라지면
+// 종가 패스가 종료 뒤로 밀리거나(무의미) 종료를 KIS 조회로 늦춘다.
+export const DAEMON_END_HHMM = 1540
+const CLOSING_PASS_MAX_TRIES = 3
+const CLOSING_PASS_GAP_SEC = 30
+const closingPass = { done: false, attempts: 0, lastAttemptSec: 0 }
+
+// 시작·거래일 조건은 `phase === 'CLOSED'` 가 소유한다 — `marketPhase` 는 비거래일을 HOLIDAY 로,
+// 거래일 15:30 이후만 CLOSED 로 낸다(calendar.mjs::sessionPhaseByClock · 그 전 시각은 PRE_MARKET).
+// 끝 시각은 남긴다 — 15:40 이후 tick(종료 판정 직전)이나 늦은 수동 기동이 KIS 를 부르지 않게.
+export function closingPassDue({ phase, hhmm, done, attempts, nowSec, lastAttemptSec }) {
+  return (
+    phase === 'CLOSED' &&
+    hhmm < DAEMON_END_HHMM &&
+    !done &&
+    attempts < CLOSING_PASS_MAX_TRIES &&
+    nowSec - lastAttemptSec >= CLOSING_PASS_GAP_SEC
+  )
+}
 
 // ---------- KIS 임대 관측 (BG-1 규칙 26 · 실측 M1 의 원천) ----------
 // 임대(브리핑과 한도를 시간 칸으로 나누는 구간) 동안 보유 패스 시작 시각을 모아 종료 시 1줄로 남긴다.
@@ -825,6 +869,8 @@ async function tick() {
 
   // 2) 보유 종목 리스크 판정 (10s)
   await maybeHoldingPass(positionsData, phase)
+  // 2-1) 종가 1회 기록 (15:30~15:40 CLOSED · 후보 BR R2) — 판정·주문 없음
+  await maybeClosingPass(positionsData, phase)
 
   // 3) 신규 진입 (60s, 15:15 이전). shutdownRequested 는 매도·pending 해제는 건드리지 않고
   // 여기만 막는다(스펙 §③-4 — "매도·pending 해제는 계속. 신규 진입만 스킵").
@@ -1086,6 +1132,12 @@ async function maybeHoldingPass(positionsData, phase) {
   lastHoldingTick = now
   if (leaseStartedMs !== null) leaseHoldingStarts.push(Date.now())
   let changed = false
+  // 가격만 바뀌었는가(BR R1). 비교 기준 `p` 는 positionsData 의 현재 값이다 — tick 의 첫 보유 패스면
+  //   파일에서 읽은 값이지만, 관심 루프 중간에 호출된 두 번째 이후 패스는 앞 패스가 메모리에서 이미
+  //   갱신한 값과 비교한다. 그래서 스로틀로 미룬 저장은 그 tick 에서 dirty 로 다시 잡히지 않을 수 있고
+  //   다음 tick(파일 재판독)에서 잡힌다 — 값 유실이 아니라 지연이다.
+  let priceDirty = false
+  const todayKst = kstDate()
 
   const nowSec = Math.floor(Date.now() / 1000)
 
@@ -1164,6 +1216,12 @@ async function maybeHoldingPass(positionsData, phase) {
     // 으로 믿는 창이 있었다(② §11-B-1 의 남는 미지). 값과 시각을 **같은 자리에서** 쓴다 —
     // 갈라놓으면 한쪽만 갱신되는 경로가 생긴다.
     const lastPriceAt = new Date().toISOString()
+    // ⛔ 시각 차이만으로 dirty 로 보지 마라 — 매 패스 dirty 가 되어 "가격 변화 시만" 승인 범위를 넘는다.
+    //   날짜 조건은 lastPriceAt 이 없거나 어제 것인 포지션을 첫 패스에 채우기 위함이다.
+    const seenAtMs = Date.parse(p.lastPriceAt)
+    if (q.price !== p.lastPrice || Number.isNaN(seenAtMs) || kstParts(new Date(seenAtMs)).isoDate !== todayKst) {
+      priceDirty = true
+    }
     if (patch) {
       positionsData.positions[i] = { ...p, ...patch, lastPrice: q.price, lastPriceAt }
       changed = true
@@ -1186,6 +1244,61 @@ async function maybeHoldingPass(positionsData, phase) {
   if (changed) {
     positionsData.updatedAt = new Date().toISOString()
     savePositions(positionsData)
+    lastPriceSaveSec = nowSec
+  } else if (priceSaveDue({ changed, priceDirty, nowSec, lastPriceSaveSec })) {
+    // 관측값 저장이 tick 을 죽이면 그 tick 의 진입·하트비트 스탬프가 사라진다(하트비트 파일과 같은 원칙).
+    // 실패하면 lastPriceSaveSec 를 올리지 않아 다음 패스가 재시도한다. 같은 사유는 1회만 적는다 —
+    // ⚠️ 로그는 원격 daemon_logs 로 가므로 10초마다 쌓이면 안 된다.
+    try {
+      positionsData.updatedAt = new Date().toISOString()
+      savePositions(positionsData)
+      lastPriceSaveSec = nowSec
+    } catch (e) {
+      logTriggerOnce(`price-save|${e.message}`, `⚠️ 보유 현재가 저장 실패(다음 패스 재시도): ${e.message}`)
+    }
+  }
+}
+
+/**
+ * 종가 패스 (후보 BR R2). 15:30~15:40 `CLOSED` 에 보유 종목 시세를 읽어 `lastPrice` 로 남긴다 —
+ * 장후 `rollover-lines`·`settle-day` 가 파일 `lastPrice` 를 종가로 쓰기 때문이다.
+ * ⛔ 판정·주문 0건 — pendingOrder 가 붙은 포지션도 가격만 갱신한다. 시세 경로는 `fetchPriceSafe`
+ *    하나(연속 실패 경보 소유 · limiter 경유). 실패한 종목은 기존 값 유지(⛔ 지어내지 마라).
+ * 종료 요청 중이면 KIS 로 종료를 늦추지 않는다(lateBaseEquityPass 와 같은 이유).
+ */
+async function maybeClosingPass(positionsData, phase) {
+  if (shutdownRequested) return
+  const nowSec = Math.floor(Date.now() / 1000)
+  const { hh, mm } = kstParts()
+  const due = closingPassDue({ phase, hhmm: hh * 100 + mm, ...closingPass, nowSec })
+  if (!due) return
+  // 시도 전에 올린다 — 무엇이 던져도 다음 시도는 간격 뒤이고 상한을 넘지 않는다.
+  closingPass.attempts += 1
+  closingPass.lastAttemptSec = nowSec
+  let updated = 0
+  const failed = []
+  for (let i = 0; i < positionsData.positions.length; i++) {
+    const p = positionsData.positions[i]
+    if (!(p.qty > 0)) continue
+    const q = await fetchPriceSafe(p.ticker, { countFailure: false })
+    if (q && priceIsSane(q.price, q.previousClose)) {
+      positionsData.positions[i] = { ...p, lastPrice: q.price, lastPriceAt: new Date().toISOString() }
+      updated += 1
+    } else {
+      failed.push(p.ticker)
+    }
+  }
+  if (updated > 0) {
+    positionsData.updatedAt = new Date().toISOString()
+    savePositions(positionsData)
+  }
+  if (failed.length === 0) closingPass.done = true
+  if (updated > 0 || failed.length > 0) {
+    const last = failed.length > 0 && closingPass.attempts >= CLOSING_PASS_MAX_TRIES
+    log(
+      `${last ? '⚠️ ' : ''}종가 패스 ${closingPass.attempts}회차 — 갱신 ${updated}건` +
+        (failed.length ? ` · 실패 ${failed.join(', ')}${last ? ' (시도 상한 · 장후 재배치가 장중 관측값을 쓴다)' : ''}` : ''),
+    )
   }
 }
 
@@ -2357,7 +2470,7 @@ async function main() {
     // 15:40 이후 종료 (평일에만; 휴장일에는 즉시 재확인 후 계속 대기)
     if (isTradingDay()) {
       const { hh, mm } = kstParts()
-      if (hh * 100 + mm >= 1540) {
+      if (hh * 100 + mm >= DAEMON_END_HHMM) {
         log('15:40 도달 — 데몬 종료')
         break
       }

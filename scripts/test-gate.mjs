@@ -21862,4 +21862,145 @@ check('G-AN1 ★ 감시자 v8 미기동 임계 = 자동 START 지연 상한 + 5�
   assert.equal((read('0008_watchdog_not_started.sql').match(/v_hhmm >= 915/g) ?? []).length, 1, '0008 이 수정됐다')
 })
 
+// ---------------------------------------------------------------------------
+// 후보 BR — 보유 종목 현재가 저장 스로틀 · 종가 패스 · 장후 종가 신선도 경고 (G-BR1~5·7 · G-BR6 은 test-supabase-mirror)
+// ---------------------------------------------------------------------------
+console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
+{
+  const brRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const brStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(못 찾으면 단언 실패 — 죽은 단언 방지). */
+  const brFn = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `${head} 를 찾지 못했다`)
+    const b = src.indexOf('\n}\n', a)
+    assert.ok(b > a, `${head} 의 끝을 찾지 못했다`)
+    const body = src.slice(a, b)
+    assert.ok(body.length < src.length / 4, `${head} 본문 추출이 이상하다(${body.length}자 / 파일 ${src.length}자)`)
+    return body
+  }
+  const brDaemonSrc = brStrip(brRead('engine', 'daemon.mjs'))
+  const brD = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href)
+  const brSummary = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'summary.mjs')).href)
+  const brCal = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'calendar.mjs')).href)
+
+  check('G-BR1 positions 쓰기·미러 경로는 savePositions 하나 — 가격 전용 경로 0', () => {
+    const d = brDaemonSrc
+    assert.equal(d.split('writeJSON(POSITIONS_FILE').length - 1, 1, 'daemon 의 writeJSON(POSITIONS_FILE 이 1건이 아니다')
+    const save = brFn(d, 'function savePositions(')
+    assert.ok(save.includes('writeJSON(POSITIONS_FILE') && save.includes('markPositions('), 'savePositions 본문이 파일 쓰기·미러 갱신을 함께 하지 않는다')
+    assert.equal(d.split('markPositions(').length - 1, 2, 'daemon 의 markPositions( 호출이 2건(savePositions 본문 · 부팅)이 아니다')
+    assert.ok(/markPositions\(startupPositions\)/.test(d), '부팅 markPositions 가 없다')
+    const idx = brStrip(brRead('engine', 'mirror', 'index.mjs'))
+    assert.equal(idx.split('state.slots.positions = {').length - 1, 1, 'mirror 의 positions 슬롯 대입이 1곳이 아니다')
+    const priceMarks = [...idx.matchAll(/export function (mark\w*Price)\b/g)].map((m) => m[1])
+    assert.deepEqual(priceMarks, ['markWatchPrice'], `가격 전용 미러 함수가 생겼다: ${priceMarks}`)
+  })
+
+  check('G-BR2 priceSaveDue — changed·dirty 없음·59초 → false · 60초·첫 패스 → true', () => {
+    const f = brD.priceSaveDue
+    assert.equal(typeof f, 'function', 'priceSaveDue 가 export 되지 않았다')
+    const base = { changed: false, priceDirty: true, nowSec: 10_000, lastPriceSaveSec: 10_000 - 60 }
+    assert.equal(f(base), true, '60초 경과·dirty 인데 저장하지 않는다')
+    assert.equal(f({ ...base, changed: true }), false, 'changed 저장과 겹쳐 두 번 쓴다')
+    assert.equal(f({ ...base, priceDirty: false }), false, '가격이 안 바뀌었는데 쓴다(승인 범위 "가격 변화 시만" 위반)')
+    assert.equal(f({ ...base, lastPriceSaveSec: 10_000 - 59 }), false, '59초 만에 다시 쓴다(60초 스로틀 위반)')
+    assert.equal(f({ ...base, lastPriceSaveSec: 0 }), true, '첫 패스에 쓰지 않는다')
+  })
+
+  check('G-BR3 maybeHoldingPass 배선 — 루프 안 저장 0 · 루프 뒤 priceSaveDue → savePositions · dirty 는 lastPriceAt 자리 · try/catch', () => {
+    const body = brFn(brDaemonSrc, 'async function maybeHoldingPass(')
+    const forAt = body.indexOf('for (let i = 0; i < positionsData.positions.length; i++) {')
+    assert.ok(forAt > 0, '종목 for 루프를 찾지 못했다')
+    const loopEnd = body.indexOf('\n  }\n', forAt)
+    assert.ok(loopEnd > forAt, '종목 for 루프의 끝을 찾지 못했다')
+    const loop = body.slice(forAt, loopEnd)
+    for (const k of ['savePositions(', 'writeJSON(', 'markPositions(']) {
+      assert.ok(!loop.includes(k), `종목 루프 안에서 ${k} 를 부른다 — 가격 저장은 루프 뒤 1회다`)
+    }
+    const la = loop.indexOf('const lastPriceAt =')
+    const pa = loop.indexOf('if (patch)', la)
+    assert.ok(la > 0 && pa > la, 'lastPriceAt 대입·patch 분기를 찾지 못했다')
+    assert.ok(loop.slice(la, pa).includes('priceDirty = true'), 'priceDirty 대입이 lastPriceAt 대입 자리에 없다')
+    const after = body.slice(loopEnd)
+    const due = after.indexOf('priceSaveDue(')
+    assert.ok(due > 0 && after.indexOf('savePositions(', due) > due, '루프 뒤에 priceSaveDue( → savePositions( 순서가 없다')
+    const branch = after.slice(due)
+    assert.ok(/try \{[\s\S]*savePositions\(positionsData\)[\s\S]*\} catch \(/.test(branch), '가격 저장 분기에 try/catch 가 없다(관측 저장이 tick 을 죽인다)')
+    assert.ok(/let priceDirty = false/.test(body.slice(0, forAt)), '패스 시작에 priceDirty = false 가 없다')
+  })
+
+  check('G-BR4 closingPassDue — CLOSED · 종료 시각 전 · 3회 · 30초 간격 · 종료 판정과 같은 상수', () => {
+    const f = brD.closingPassDue
+    assert.equal(typeof f, 'function', 'closingPassDue 가 export 되지 않았다')
+    assert.equal(brD.DAEMON_END_HHMM, 1540, '데몬 종료 시각이 15:40 이 아니다')
+    const ok = { phase: 'CLOSED', hhmm: 1530, done: false, attempts: 0, nowSec: 100_000, lastAttemptSec: 0 }
+    assert.equal(f(ok), true, '15:30 CLOSED 에 돌지 않는다')
+    assert.equal(f({ ...ok, hhmm: 1539 }), true, '15:39 CLOSED 에 돌지 않는다')
+    assert.equal(f({ ...ok, hhmm: 1540 }), false, '15:40(종료 시각)에 돈다')
+    assert.equal(f({ ...ok, hhmm: 2300 }), false, '늦은 수동 기동(23:00)에 돈다')
+    // 시작·거래일 조건의 소유자는 phase 다 — 실제 입력 짝(15:29=POST_AUCTION · 비거래일=HOLIDAY)으로 잰다
+    assert.equal(f({ ...ok, phase: 'POST_AUCTION', hhmm: 1529 }), false, 'POST_AUCTION 에 돈다')
+    assert.equal(f({ ...ok, phase: 'HOLIDAY', hhmm: 1531 }), false, '비거래일(HOLIDAY)에 돈다')
+    assert.equal(f({ ...ok, phase: 'REGULAR', hhmm: 1000 }), false, '정규장에 돈다')
+    assert.equal(f({ ...ok, attempts: 3 }), false, '3회 시도 뒤에도 돈다')
+    assert.equal(f({ ...ok, done: true }), false, '완료 뒤에도 돈다')
+    assert.equal(f({ ...ok, attempts: 1, lastAttemptSec: ok.nowSec - 29 }), false, '29초 만에 재시도한다')
+    assert.equal(f({ ...ok, attempts: 1, lastAttemptSec: ok.nowSec - 30 }), true, '30초 뒤 재시도하지 않는다')
+  })
+
+  check('G-BR5 종가 패스 배선 — tick 의 보유 패스 뒤 · fetchPriceSafe·priceIsSane·savePositions · 판정·주문 0 · 종료 요청 검사', () => {
+    const tick = brFn(brDaemonSrc, 'async function tick(')
+    const h = tick.indexOf('await maybeHoldingPass(positionsData, phase)')
+    const c = tick.indexOf('await maybeClosingPass(positionsData, phase)')
+    assert.ok(h > 0 && c > h, 'tick 에서 maybeHoldingPass 뒤에 종가 패스 호출이 없다')
+    const body = brFn(brDaemonSrc, 'async function maybeClosingPass(')
+    for (const k of ['fetchPriceSafe(', 'priceIsSane(', 'savePositions(', 'shutdownRequested', 'closingPassDue(']) {
+      assert.ok(body.includes(k), `종가 패스 본문에 ${k} 가 없다`)
+    }
+    for (const k of ['evaluateHolding(', 'evaluateEodExit(', 'executeSellSignal(', 'executeSignal(', 'placeOrder(', 'getPrice(']) {
+      assert.ok(!body.includes(k), `종가 패스가 ${k} 를 부른다 — 판정·주문·새 시세 경로 금지`)
+    }
+    assert.ok(body.indexOf('closingPass.attempts += 1') < body.indexOf('fetchPriceSafe('), '시도 횟수를 조회 전에 올리지 않는다')
+    // 장 마감 뒤 실패가 "감시가 값을 못 받는다" 경보 streak 에 쌓이면 거짓 경보다
+    assert.ok(body.includes('fetchPriceSafe(p.ticker, { countFailure: false })'), '종가 패스의 조회 실패가 감시 경보 streak 에 쌓인다')
+    const fps = brFn(brDaemonSrc, 'async function fetchPriceSafe(')
+    const skip = fps.indexOf('if (!countFailure)')
+    assert.ok(skip > 0 && skip < fps.indexOf('quoteFailStreak += 1'), 'countFailure 분기가 streak 증가 앞에 없다')
+    assert.equal(brDaemonSrc.split('countFailure: false').length - 1, 1, 'countFailure: false 가 종가 패스 밖에서도 쓰인다(장중 감시 경보 구멍)')
+    // 종료 판정과 종가 패스 끝이 같은 상수를 본다
+    const main = brFn(brDaemonSrc, 'async function main(')
+    assert.ok(/hh \* 100 \+ mm >= DAEMON_END_HHMM/.test(main), '메인 루프 종료 판정이 DAEMON_END_HHMM 을 쓰지 않는다')
+    assert.ok(!/>= 1540/.test(main), '메인 루프에 1540 리터럴이 남았다')
+  })
+
+  check('G-BR7 staleCloseTickers — 부재·파싱불가·15:30 전·어제 → 포함 · 오늘 15:31 → 제외 · 두 장후 스크립트 배선 · closingPrice 무변경', () => {
+    const f = brSummary.staleCloseTickers
+    assert.equal(typeof f, 'function', 'staleCloseTickers 가 export 되지 않았다')
+    const P = (ticker, lastPriceAt) => ({ ticker, lastPriceAt })
+    const got = f([
+      P('A', undefined), P('B', 'not-a-date'),
+      P('C', '2026-10-08T06:29:00.000Z'), // KST 15:29
+      P('D', '2026-10-08T06:31:00.000Z'), // KST 15:31
+      P('E', '2026-10-07T06:31:00.000Z'), // 어제 15:31
+      P('F', '2026-10-08T06:30:00.000Z'), // KST 15:30 경계 → 제외
+    ], '2026-10-08')
+    assert.deepEqual(got, ['A', 'B', 'C', 'E'])
+    assert.deepEqual(f([P('D', '2026-10-08T06:31:00.000Z')], '20261008'), [], 'YYYYMMDD 입력을 받지 못한다')
+    assert.deepEqual(f([], '2026-10-08'), [])
+    // R3 의 15:30 은 종가 패스가 시작될 수 있는 첫 시각(= CLOSED 경계)과 같아야 한다 — 그 원천은 calendar 다
+    assert.equal(brCal.sessionPhaseByClock(new Date('2026-10-08T06:30:00.000Z')), 'CLOSED', 'KST 15:30 이 CLOSED 가 아니다 — R3 임계 1530 을 다시 맞춰라')
+    assert.equal(brCal.sessionPhaseByClock(new Date('2026-10-08T06:29:00.000Z')), 'POST_AUCTION', 'KST 15:29 가 POST_AUCTION 이 아니다 — R3 임계 1530 을 다시 맞춰라')
+    const roll = brStrip(brRead('scripts', 'rollover-lines.mjs'))
+    const settle = brStrip(brRead('scripts', 'settle-day.mjs'))
+    assert.ok(roll.includes('staleCloseTickers(positionsData.positions'), 'rollover-lines 가 staleCloseTickers 를 부르지 않는다')
+    assert.ok(roll.indexOf('staleCloseTickers(') < roll.indexOf('const rolled = positionsData.positions.map('), 'rollover-lines 경고가 재배치 계산 앞이 아니다')
+    assert.ok(settle.includes('staleCloseTickers(positionsData.positions'), 'settle-day 가 staleCloseTickers 를 부르지 않는다')
+    assert.equal(roll.split('const closingPrice = pos.lastPrice ?? pos.avgPrice').length - 1, 1, 'rollover-lines 의 closingPrice 원천이 바뀌었다(B안 기각)')
+    // 경고는 동작을 바꾸지 않는다 — exit·continue·return 이 경고 블록에 없다
+    const w = roll.slice(roll.indexOf('const staleClose ='), roll.indexOf('const rolled = positionsData.positions.map('))
+    assert.ok(w.length > 0 && !/process\.exit|return|continue/.test(w), 'R3 경고가 재배치 흐름을 바꾼다')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

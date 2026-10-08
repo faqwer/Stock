@@ -421,11 +421,14 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
       ],
       "trailingStop": { "activateAtPct": 6.0, "trailPct": 3.0, "active": false, "peakPrice": null },
       "lastPrice": 79100,
+      "lastPriceAt": "2026-07-28T06:31:05.000Z",
       "unrealizedPct": 0.76
     }
   ]
 }
 ```
+
+> **`lastPrice`·`lastPriceAt` 저장 주기 (후보 `BR`).** `lastPriceAt` 은 **그 종목의** 시세 관측 시각이다(파일 `updatedAt` 은 다른 종목 갱신으로도 전진한다). 데몬은 모든 쓰기를 `savePositions`(파일+미러 동반) 한 경로로 하고, 저장 시점은 셋이다 — ① 손절선·트레일링·주문·체결 등 **변경 시 즉시** · ② **가격만 바뀌었으면 ≤60초에 1회**(보유 패스 루프 밖 · 가격이 그대로면 쓰지 않는다 · `lastPriceAt` 이 오늘 것이 아니면 첫 패스에 채운다) · ③ **15:30~15:40 종가 패스 1회**(`CLOSED` · 실패 시 30초 간격 최대 3회 · 판정·주문 없음). 장후 `rollover-lines`·`settle-day` 는 이 `lastPrice` 를 종가로 쓰고, `lastPriceAt` 이 오늘 15:30 이전이면 **경고만** 낸다(동작 무변경 — 종가 패스가 못 돈 날을 드러낸다). ⚠️ 15:30 이후 `stck_prpr` = 당일 종가는 첫 거래일 실측 대상이다.
 
 ### 4.4 `state/trades.jsonl` — 매매 로그 (한 줄 = 한 이벤트)
 

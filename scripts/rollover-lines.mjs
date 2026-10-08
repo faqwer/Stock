@@ -42,6 +42,7 @@ import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
 import { isStopLossArmed, isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
+import { staleCloseTickers } from '../engine/summary.mjs'
 import {
   loadStrategies,
   positionsPath,
@@ -499,6 +500,14 @@ function rollover(pos, strategyMap) {
   }
 
   return { ...pos, ...patch, rolloverChanges: changes.length ? changes : ['변경 없음'] }
+}
+
+// 후보 `BR` R3 — 종가 패스가 못 돈 날(데몬이 15:30 전에 멈춤 · 시세 3회 실패)을 시끄럽게 만든다.
+// ⛔ 경고만 한다 — 이걸 근거로 재배치를 건너뛰거나 exit code 를 바꾸지 마라(어제 손절선이 남는 쪽이 더 나쁘다).
+const staleClose = staleCloseTickers(positionsData.positions, todayYmd())
+if (staleClose.length) {
+  process.stderr.write(`⚠️ 종가가 아닌 관측값으로 재배치한다 — ${staleClose.join(', ')} (lastPriceAt 이 오늘 15:30 이전)
+`)
 }
 
 const now = new Date().toISOString()

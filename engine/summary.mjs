@@ -74,3 +74,31 @@ export function summarizePositions(positions) {
     positionsCount: rows.length,
   }
 }
+
+/**
+ * 장후 종가 신선도 경고 대상(후보 `BR` R3). `lastPriceAt` 이 부재·파싱 불가·KST 날짜 ≠ 오늘·
+ * KST 시각 < 15:30 인 포지션의 티커 배열 — 그 `lastPrice` 는 종가가 아니라 장중 관측값이다.
+ * 종가 패스(데몬 15:30~15:40)가 못 돈 날을 **시끄럽게** 만드는 것이 목적이고 판정·저장은
+ * 바꾸지 않는다(⛔ 이걸 근거로 재배치를 건너뛰면 어제 손절선이 남는다).
+ * 이 모듈은 순수해야 해서(위 머리말) calendar.mjs 를 끌어오지 않는다 — KST 는 DST 가 없어 +9h 로 충분하다.
+ *
+ * @param {Array<object>} positions
+ * @param {string} today - KST 오늘 날짜(`YYYY-MM-DD` 또는 `YYYYMMDD`)
+ * @returns {string[]}
+ */
+export function staleCloseTickers(positions, today) {
+  const todayKey = String(today).replaceAll('-', '')
+  const out = []
+  for (const p of positions ?? []) {
+    const t = typeof p?.lastPriceAt === 'string' ? Date.parse(p.lastPriceAt) : NaN
+    if (Number.isNaN(t)) {
+      out.push(p?.ticker)
+      continue
+    }
+    const kst = new Date(t + 9 * 3600_000).toISOString() // YYYY-MM-DDTHH:MM…(KST 벽시계)
+    const day = kst.slice(0, 10).replaceAll('-', '')
+    const hhmm = Number(kst.slice(11, 13)) * 100 + Number(kst.slice(14, 16))
+    if (day !== todayKey || hhmm < 1530) out.push(p?.ticker)
+  }
+  return out
+}
