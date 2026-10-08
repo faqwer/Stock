@@ -1237,9 +1237,11 @@ export async function tickAutoStart(
     return 'failed'
   }
 
-  // 성공. 모드·계획 유무를 알림에 담는다(스펙 §③-2). .env 를 다시 읽어 실제 모드를 확인한다
+  // 성공. 모드를 알림에 담는다(스펙 §③-2). .env 를 다시 읽어 실제 모드를 확인한다
   // — `checkStartBlocked` 를 통과한 시점에서는 paper 뿐이지만, 미래 live 가 열리면 문구가
   // 자동으로 바뀌어야 한다(스펙 §⑦ live: 관문).
+  // ⛔ "오늘 계획" 줄을 되살리지 마라 (BG-3 · 2026-10-08 사용자 판정) — 자동 START(`AUTO_START_TIMES`)가 2단계
+  // (`STAGE_TIMES[1]`)보다 앞이라 기동 시점에는 늘 계획이 없다. 그날 매매 여부는 2단계 성공·실패 알림이 소유한다.
   let mode: 'paper' | 'live' = 'paper'
   try {
     const text = readEnvText(roots.data)
@@ -1247,15 +1249,12 @@ export async function tickAutoStart(
   } catch {
     /* 판독 실패는 알림 문구에서만 무시 — checkStartBlocked 를 이미 통과했다 */
   }
-  const planFile = resolve(roots.data, 'state', `plan-${cal.kstParts(new Date()).isoDate}.json`)
-  const planExists = existsSync(planFile)
   const modeLine = mode === 'live' ? '⚠️ 실전(LIVE)' : '모의(paper)'
   await sendAutoStartNotification(
     roots,
     `[자동매매] 데몬 자동 START 성공 (${key})\n` +
       `모드: ${modeLine} · 드라이런: 아니오\n` +
-      `pid: ${result.pid} · 기동 확인: ${Math.round(autoStartBootConfirmMs / 1000)}초 생존\n` +
-      `오늘 계획: ${planExists ? '있음' : '없음 (보유 감시만 · 신규 진입 없음)'}`,
+      `pid: ${result.pid} · 기동 확인: ${Math.round(autoStartBootConfirmMs / 1000)}초 생존`,
   )
   return 'started'
 }
