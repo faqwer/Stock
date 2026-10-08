@@ -97,7 +97,14 @@ async function placeOrder(side, { ticker, qty, price, market = false }, kis, tra
     /* non-JSON */
   }
   if (!res.ok || j?.rt_cd !== '0') {
-    throw new Error(`KIS ${side} 주문 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    // 코드·문구를 속성으로 싣는다 — 계좌 단위 영구 거부(후보 BP)를 종목 단위 거부와 구별한다.
+    // 판정은 executor.isAccountOrderReject 가 한다. msg_cd 는 로그에도 남긴다(BP 실측 · 미측정).
+    const err = new Error(
+      `KIS ${side} 주문 실패 (${res.status}${j?.msg_cd ? ` ${j.msg_cd}` : ''}): ${j?.msg1 ?? text.slice(0, 200)}`,
+    )
+    err.msgCd = j?.msg_cd ?? null
+    err.msg1 = j?.msg1 ?? null
+    throw err
   }
   const o = j.output ?? {}
   return {

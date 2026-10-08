@@ -45,6 +45,7 @@ import {
   classifyBalanceDelta,
   classifyCashBlock,
   classifyCcldSummary,
+  isAccountOrderReject,
   isNoRemainingCancelError,
   isSettled,
   resolvePendingOrders,
@@ -21620,6 +21621,32 @@ console.log('\n후보 AZ — 기동 전 원격 명령 폐기 (G-AZ1·3·4·5)')
     )
   })
 }
+
+// ── 후보 BP — 계좌 단위 영구 주문 거부 → 그날 신규 진입 동결 + 알림 1건 (종목마다 1분 재주문 제거)
+check('G-BP1 ★★ 계좌 단위 주문 거부 — ⓐ판정 값 ⓑ주문 오류에 msgCd·msg1 ⓒ진입 catch 에서만 래치 ⓓ매도 경로 무접촉', () => {
+  // ⓐ 값 — 실발생 문구(2026-09-30)는 참 · 종목 단위 거부·문구 없음은 거짓
+  assert.equal(isAccountOrderReject({ msg1: '모의투자 주문이 불가한 계좌입니다.' }), true)
+  for (const m of ['주문가능수량을 초과 하였습니다.', '호가단위 오류입니다.', '매매정지 종목입니다.', '', undefined]) {
+    assert.equal(isAccountOrderReject({ msg1: m }), false, `종목 단위 거부를 계좌 단위로 읽었다: ${m}`)
+  }
+  assert.equal(isAccountOrderReject(new Error('모의투자 주문이 불가한 계좌입니다.')), false, 'msg1 이 아니라 message 를 읽는다')
+  assert.equal(isAccountOrderReject(null), false)
+  // ⓑ placeOrder 의 거부 오류가 코드·문구를 속성으로 싣는다
+  const ord = readFileSync(join(REPO_ROOT_PATH, 'engine', 'kis', 'order.mjs'), 'utf8')
+  const po = ord.slice(ord.indexOf('async function placeOrder('), ord.indexOf('export async function cancel('))
+  assert.ok(po.includes('err.msgCd = j?.msg_cd ?? null') && po.includes('err.msg1 = j?.msg1 ?? null'), 'placeOrder 오류에 msgCd·msg1 이 없다')
+  // ⓒ 진입 주문 catch 안에서만 · 래치 + 알림
+  const src = readFileSync(DAEMON_SRC, 'utf8')
+  assert.equal(src.split('isAccountOrderReject(').length - 1, 1, 'daemon 의 isAccountOrderReject 호출이 1곳이 아니다')
+  const at = src.indexOf('isAccountOrderReject(e) && !entryFrozen')
+  const fail = src.lastIndexOf('진입 주문 실패:', at)
+  assert.ok(at > 0 && fail > 0 && at - fail < 600, '진입 주문 실패 catch 안에 계좌 거부 분기가 없다')
+  const blk = src.slice(at, at + 900)
+  assert.ok(blk.indexOf('entryFrozen = true') > 0 && blk.indexOf('notifySafe(') > blk.indexOf('entryFrozen = true'), '래치 뒤 알림 1건이 없다')
+  // ⓓ 매도 경로는 이 판정을 모른다
+  const ex = readFileSync(join(REPO_ROOT_PATH, 'engine', 'executor.mjs'), 'utf8')
+  assert.equal(ex.split('isAccountOrderReject(').length - 1, 1, 'executor(매도 포함 공용 경로)가 정의 밖에서 계좌 거부를 판정한다')
+})
 
 // ── 후보 AN — 감시자 v8 미기동 임계가 자동 START 지연 상한에서 파생된다 (SQL 은 TS 를 import 할 수 없다 → 산식을 게이트가 소유)
 check('G-AN1 ★ 감시자 v8 미기동 임계 = 자동 START 지연 상한 + 5분 (ⓐ원천 ⓑSQL ⓒ산식 ⓓ사본 0 · 0008 무수정)', () => {

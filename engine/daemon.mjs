@@ -48,6 +48,7 @@ import {
   attachPending,
   executeSignal,
   hasPendingOrder,
+  isAccountOrderReject,
   isNoRemainingCancelError,
   pendingAgeMs,
   resolvePendingOrders,
@@ -1012,6 +1013,19 @@ async function tick() {
         )
       } catch (e) {
         log(`[${c.ticker}] 진입 주문 실패: ${e.message}`)
+        // 계좌 단위 영구 거부 (후보 BP) — 종목을 바꿔도 같은 답이 온다. E-6 래치를 재사용해 그날
+        // 신규 진입만 동결한다(해제는 재기동뿐 · 루프 머리의 entryFrozen break 가 같은 tick 의
+        // 나머지 후보도 멈춘다). 매도 경로는 이 래치를 보지 않는다.
+        if (isAccountOrderReject(e) && !entryFrozen) {
+          entryFrozen = true
+          log(`🚨 계좌 단위 주문 거부 — 당일 신규 매수 중단 (보유 감시는 계속): ${e.message}`)
+          notifySafe(
+            `🚨 KIS 가 계좌 단위로 주문을 거부했습니다 — 당일 신규 매수를 중단합니다\n` +
+              `사유: ${e.msg1 ?? e.message}${e.msgCd ? ` (${e.msgCd})` : ''}\n` +
+              `손절·익절 감시는 계속 돌지만 매도 주문도 같은 사유로 거부될 수 있습니다.\n` +
+              `KIS 계좌 상태(모의투자 신청·만료)와 .env 의 계좌번호를 확인한 뒤 데몬을 재기동하세요.`,
+          )
+        }
       }
     }
 

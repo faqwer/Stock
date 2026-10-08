@@ -320,6 +320,18 @@ export function isNoRemainingCancelError(e) {
 }
 
 /**
+ * 계좌 단위 **영구** 주문 거부 인식 (후보 BP). 2026-09-30 옛 모의 계좌 만료로 *"모의투자 주문이 불가한
+ * 계좌입니다."*(HTTP 200 · rt_cd≠0)가 왔고 데몬이 종목마다 1분 간격으로 재주문했다(약 40건).
+ * ⛔ 종목 단위 거부(호가·수량·종목 상태)와 섞지 마라 — 그건 그 종목만의 사정이다.
+ * ponytail: `msg_cd` 는 미측정이라 집합이 비어 있다 — 첫 관측 시 채운다(별도 커밋).
+ */
+const ACCOUNT_REJECT_MSG_CDS = new Set()
+export function isAccountOrderReject(e) {
+  if (e?.msgCd && ACCOUNT_REJECT_MSG_CDS.has(String(e.msgCd))) return true
+  return /주문이 불가한 계좌/.test(String(e?.msg1 ?? ''))
+}
+
+/**
  * 단계 1 — 체결 요약 판정 (§3.1). 순수 함수.
  * @param s { ordQty:O, ccldQty:C, ccldAmt:A } — 종목·방향·주문일 필터 합계
  * @param Q pendingOrder.qty (E-6 하향 뒤)
