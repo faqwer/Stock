@@ -459,7 +459,8 @@ export interface KeepAwakeStatus {
   wanted: boolean
   /** OS 되읽기 — 켰다고 믿지 않고 실제 상태를 보인다. */
   active: boolean
-  error: string | null
+  /** ⛔ `error` 로 이름 짓지 마라 — `isIpcError` 가 정상 응답을 오류로 읽는다(2026-10-08 실물에서 "확인 중…" 고착). */
+  blockerError: string | null
   windowStart: string
   activeHours: ActiveHoursCheck
   morningSuspend: { from: string; to: string } | null

@@ -1873,6 +1873,13 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     assert.match(code, /powerSaveBlocker\.isStarted\(/, '실제 상태 되읽기가 없다')
     assert.doesNotMatch(code, /['"]add['"]|powercfg/i, '레지스트리 쓰기·powercfg 가 생겼다')
     assert.doesNotMatch(code, /startDaemon|tickAutoStart|runPremarket|autoStartDeferredKey/, '매매·타이머 경로를 건드린다')
+    // 상태 응답에 `error` 키가 있으면 렌더러 `isIpcError`('error' in res)가 정상 응답을 오류로 읽어 "확인 중…" 에 고착된다
+    // (2026-10-08 mini_pc 실물). 응답 객체 리터럴·타입 양쪽에서 잰다.
+    const statusIface = src.slice(src.indexOf('export interface KeepAwakeStatus'), src.indexOf('export type KeepAwakeSetResponse'))
+    assert.doesNotMatch(statusIface, /^\s*error\??:/m, 'KeepAwakeStatus 에 error 필드가 있다 — isIpcError 가 정상 응답을 오류로 읽는다')
+    const dts = readFileSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'types', 'daemon.d.ts'), 'utf8')
+    const dIface = dts.slice(dts.indexOf('export interface KeepAwakeStatus'), dts.indexOf('export interface LoginItemReadResult'))
+    assert.doesNotMatch(dIface, /^\s*error\??:/m, '렌더러 KeepAwakeStatus 에 error 필드가 있다')
     // 기본값 켜짐 — 부재·손상은 켜짐
     const cfg = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'config.ts'), 'utf8')
     assert.match(cfg, /keepAwakeDisabled === true/, '끈 상태 판정이 `=== true` 가 아니다 — 부재가 꺼짐이 된다')

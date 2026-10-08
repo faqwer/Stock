@@ -191,7 +191,8 @@ export interface KeepAwakeStatus {
   wanted: boolean
   /** OS 되읽기(`isStarted`). */
   active: boolean
-  error: string | null
+  /** 적용 실패 사유. ⛔ 이름을 `error` 로 두지 마라 — 렌더러 `isIpcError`(`'error' in res`)가 정상 응답을 오류로 읽는다. */
+  blockerError: string | null
   windowStart: string
   activeHours: ActiveHoursCheck
   /** 오늘 아침 자동화 구간에 절전이 있었으면 그 구간(KST HH:MM). */
@@ -241,7 +242,7 @@ export async function registerKeepAwake(roots: Roots): Promise<void> {
       enabled,
       wanted: enabled && shouldKeepAwake(cal, now, readPostmarketMarker(roots.data)),
       active: blockerActive(),
-      error: blockerError,
+      blockerError,
       windowStart: `${String(Math.floor(KEEP_AWAKE_START_MIN / 60)).padStart(2, '0')}:${String(KEEP_AWAKE_START_MIN % 60).padStart(2, '0')}`,
       activeHours: await cachedActiveHours(),
       morningSuspend: morningSuspend?.date === isoDate ? { from: morningSuspend.from, to: morningSuspend.to } : null,

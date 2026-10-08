@@ -631,7 +631,7 @@ function KeepAwakeSection() {
           </button>
         </div>
       )}
-      {status?.error && <p className={styles.alert}>✕ 절전 방지 적용 실패 — {status.error}</p>}
+      {status?.blockerError && <p className={styles.alert}>✕ 절전 방지 적용 실패 — {status.blockerError}</p>}
       {actionError && <p className={styles.alert}>✕ {actionError}</p>}
       {status && (
         <p className={styles.sectionNote}>
