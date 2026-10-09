@@ -12,7 +12,7 @@
 
 모드는 `paper`(KIS 모의)이고 `live` 는 미승인이다.
 
-**아침 3단계가 무인으로 돈다** — 08:30 1단계 · 09:03 2단계 · 09:05 데몬 자동 START(지연 상한 09:20).
+**아침 3단계가 무인으로 돈다** — 08:00 1단계 · 08:55 데몬 자동 START · 09:03 2단계(데몬 가동 중 KIS 임대 guest · 지연 상한 09:20 · `BG-3`).
 `AUTO_TRIGGER_ENABLED = true`(`T6` · 2026-09-22 · `0a54ca6`)이고 ⛔ **끄는 것도 별도 커밋이다.**
 🚨 **단 GUI 가 떠 있을 때만이다 — 꺼져 있으면 아무것도 돌지 않는다**(타이머의 주인이 GUI 다).
 수동 버튼은 복구 경로로 남아 있다. **장후 정산도 자동이다**(거래일 15:50~22:00 창 · `Y-5`).
@@ -76,13 +76,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
-### 후보 `BZ` — **일일 손실 한도를 이번 보유 패스의 시세로도 판정** (루프 앞·뒤 2점 판정) (2026-10-09)
+### 후보 `BA` ③ — **2단계 정규장 세션 확인** (달력에 없는 임시공휴일에 계획 생성 차단) (2026-10-09)
 
-스펙은 [`archive/WORK-2026-10-09-bz-daily-loss-fresh-price.md`](archive/WORK-2026-10-09-bz-daily-loss-fresh-price.md) · 리뷰 차단 0.
-`maybeHoldingPass` 의 판정을 `tripDailyLossIfBreached` 로 빼서 종목 루프 앞(묵은 파일 값 · 예외 안전망)과 루프 뒤(루프가 덮은 신선 시세 · 새 트립일 때만 같은 패스 `runDailyLossExit`)에서 돈다. 새 시세 원천·KIS 호출 0. `G-BZ1`(소스 6축)·`G-BZ2`(값 단언) · 역주입 7종 exit 1. ⏳ 장중 실물 미확인(선택 항목).
+커밋 `932e2df` · 스펙 [`WORK-2026-10-09-ba-unlisted-holiday-guard.md`](WORK-2026-10-09-ba-unlisted-holiday-guard.md)(살아 있음 · `M2` 대기) · 리뷰 차단 0.
+휴장일 시세는 전 필드가 직전 거래일 값으로 동결돼 `quoteIsLive` 를 통과한다(10/9 실측 — 지수·종목 모두). 기준 종목 `005930` 일봉을 `from=to=오늘` 로 조회해 **오늘 날짜 행**이 있을 때만 계획을 만든다(`sessionBarVerdict` · 날짜 문자열 정확 일치 — 휴장일 응답은 빈 배열이 아니라 **직전 거래일 행 1건**이다). 조회 실패 = 차단(`SESSION_NOT_CONFIRMED`) · `build-plan`(시세 조회 직전)·`apply-plan`(마지막 게이트) 두 곳 · 손절·데몬·1단계 무변경 · KIS +2/일(사용자 승인). ⚠️ **10/12 `M2`(거래일에 오늘 행이 오는가)는 커밋 뒤로 밀렸다** — 실패면 그날 신규 진입 0.
 
-### 후보 `BP` — **계좌 단위 영구 주문 거부에 그날 신규 진입 동결** (종목마다 1분 재주문 제거) (2026-10-08)
+### 후보 `BQ` — **체결 조회 연속조회** (모의 15건/페이지 초과일) (2026-10-09)
 
-커밋 `20345db` · 백로그 후보 BP 절(별도 스펙 없음).
-`placeOrder` 거부 오류에 `msgCd`·`msg1` 을 싣고, 데몬 진입 주문 catch 가 `isAccountOrderReject`(msg_cd 집합 · 없으면 *"주문이 불가한 계좌"*)로 판정해 E-6 `entryFrozen` 래치 + 텔레그램 1건. 매도 경로 무접촉. ⏳ 재발일 `msg_cd` 실측 · 잔여 `BP-2`(매도 계좌 거부 재전송 · `INVALID_CHECK_ACNO`).
-
+커밋 `908080d` · 스펙 [`WORK-2026-10-09-bq-executions-pagination.md`](WORK-2026-10-09-bq-executions-pagination.md)(살아 있음 · 주문 16행 이상인 날 실물 대기).
+`getExecutions` 가 `tr_cont` 로 상한 5페이지까지 이어 받고, 잘린 날은 고아 취소 행을 제거해 잘린 목록이 거짓 확정을 만드는 경로를 닫았다.

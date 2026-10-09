@@ -1,6 +1,6 @@
 # WORK — 데몬·브리핑 자동 실행
 
-> **상위 설계:** [`SystemDesign.md`](SystemDesign.md) §4.2 (START/STOP 비대칭) · §7.1.2 (`live` 전환 관문) · [`CLAUDE.md`](../CLAUDE.md) 인간 관문
+> **상위 설계:** [`SystemDesign.md`](../SystemDesign.md) §4.2 (START/STOP 비대칭) · §7.1.2 (`live` 전환 관문) · [`CLAUDE.md`](../../CLAUDE.md) 인간 관문
 > **성격:** **확정 결정 변경** — "데몬 기동은 사용자 버튼으로만"을 연다. 리스크 스펙이라 planner → 구현 → 리뷰 순서를 지킨다.
 > **작성:** 2026-08-18 · **기획자:** trading-planner 역할
 > **상태:** **S1 완료 (2026-08-18)** — 리뷰 차단 0, 회귀 125건 통과, 드라이런 실측 전건 통과. U-1=ⓐ(항상 실거래) · U-2=ⓑ(놓침 배지)로 확정. · **S2 는 후보 `AG` 로 이관·종결**(2026-09-21 · §③-4 · `AG` `T6` 가 `0a54ca6` 로 커밋 · 남은 관측은 `AG` 스펙이 소유) · **S3 는 옵션** · **규모:** M
@@ -109,7 +109,7 @@ setInterval(TRIGGER_POLL_MS)  ← 20초 폴링
 
 > **`S2` 는 이 스펙의 범위가 아니다.** 선결 실측(§8-6)은 `AG` 의 `T0` 가 **4거래일로 닫았고**, 그 결과가
 > *"08:35·08:50 은 전일 종가"* 라서 **활성화가 XS 가 아니라 2단계 분리(M~L)** 가 됐다.
-> 소유자는 [`archive/WORK-2026-08-12-premarket-two-stage-trigger.md`](archive/WORK-2026-08-12-premarket-two-stage-trigger.md) 이고(2026-09-29 종결),
+> 소유자는 [`archive/WORK-2026-08-12-premarket-two-stage-trigger.md`](WORK-2026-08-12-premarket-two-stage-trigger.md) 이고(2026-09-29 종결),
 > 그 스펙의 `T3` 이 **이 스펙의 `AUTO_START_TIMES` 를 08:50 → 09:05 로, 지연 상한을 09:00 → 09:20 으로 옮겼다**
 > (두 상수는 함께 움직인다). ⛔ **`S2` 를 여기서 따로 착수하지 마라** · ⛔ **자동 START 시각을 08:50 로 되돌리지 마라**
 > (되돌리면 2단계가 매 거래일 `blocked` 로 끝나 신규 진입이 영구 0 이다).

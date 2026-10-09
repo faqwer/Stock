@@ -18,7 +18,7 @@
 **참조 문서:**
 
 - 백로그 원문 §319-366 ([`WORK-NEXT-backlog.md`](../WORK-NEXT-backlog.md))
-- 조사 노트 부록 A ([`T-4-market-thermometer-research.md`](../T-4-market-thermometer-research.md)) — 옵션 A/B/C 비교, C 채택
+- 조사 노트 부록 A ([`T-4-market-thermometer-research.md`](T-4-market-thermometer-research.md)) — 옵션 A/B/C 비교, C 채택
 - `ARCHITECTURE.md` §2(토큰 예산) · §4(상태 스키마)
 - `SystemDesign.md` §4(데이터 흐름)
 - 선례: T-1d 캔들 (`scripts/fetch-candles.mjs` · `engine/mirror/candles.mjs` · `supabase/migrations/0010_candles.sql` · `gui/main/candles.ts`)
