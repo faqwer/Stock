@@ -29,8 +29,9 @@ import { kstParts } from '../engine/calendar.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { limiterRole } from '../engine/kis/limiter.mjs'
-import { getPrice } from '../engine/kis/quote.mjs'
+import { getCandles, getPrice } from '../engine/kis/quote.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
+import { sessionBarVerdict } from '../engine/sessionWatch.mjs'
 import { isValidStopPrice, isValidTakeProfitPrice, priceIsSane } from '../engine/risk.mjs'
 import { matchesCandidate, strategyRules } from '../engine/strategyRules.mjs'
 import {
@@ -754,6 +755,7 @@ export const PLAN_SKIP_REASON = Object.freeze({
   REGIME_MAX_POSITIONS: '국면 포지션 상한',
   BUDGET_INVALID: '예산 이상',
   BUDGET_SHORT: '예산 잔액 부족',
+  SESSION_NOT_CONFIRMED: '정규장 미확인(휴장 의심·조회 실패)',
 })
 
 /**
@@ -785,6 +787,58 @@ export async function getPriceRetryOnce(
   } catch (e2) {
     throw new Error('재시도 후 ' + (e2?.message ?? String(e2)))
   }
+}
+
+export const SESSION_REF_TICKER = '005930'
+
+/**
+ * 오늘 정규장 세션 확인 (후보 `BA` R2) — 달력에 없는 임시공휴일에 **동결된 직전 거래일 시세**로
+ * 가격선이 그어지는 것을 막는다. 휴장일 `inquire-price` 는 전 필드가 동결이라 `quoteIsLive` 를
+ * 통과한다(AW §1.1). 판정 원천은 기준 종목 일봉 행의 **날짜 하나**다(`sessionBarVerdict`).
+ *
+ * 재시도는 분류 없이 1회 — `getCandles` 는 `transient` 를 달지 않는다. 대기는 BE-2 와 같은 값.
+ * 재실패는 `UNKNOWN` 이고 호출부는 **차단**한다(R5 · 휴장일 모의 서버는 타임아웃이 평상시라
+ * 통과로 접으면 바로 그날 가드가 0 이 된다 · 대가는 신규 진입 0 뿐 — 손절 감시 무영향).
+ * ⛔ 달력·시각·시가·거래량을 보지 마라(같은 축이거나 동결값이다). ⛔ 데몬 경로에 사본 금지.
+ * `deps` 는 게이트 주입용이다(기본값 = 실함수 · 가변 전역 setter 금지).
+ */
+export async function confirmSessionToday({
+  fetchCandles = getCandles,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  delayMs = QUOTE_RETRY_DELAY_MS,
+} = {}) {
+  const todayYmd = kstParts().isoDate.replaceAll('-', '')
+  const query = () => fetchCandles(SESSION_REF_TICKER, { period: 'D', from: todayYmd, to: todayYmd })
+  let bars
+  try {
+    bars = await query()
+  } catch (e1) {
+    console.log(`[session] ${SESSION_REF_TICKER} 일봉 조회 실패 — ${delayMs}ms 뒤 1회 재시도 (${e1?.message ?? e1})`)
+    await sleep(delayMs)
+    try {
+      bars = await query()
+    } catch (e2) {
+      return { verdict: 'UNKNOWN', todayYmd, error: String(e2?.message ?? e2).slice(0, 200) }
+    }
+  }
+  return {
+    verdict: sessionBarVerdict(bars, todayYmd),
+    todayYmd,
+    barDates: Array.isArray(bars) ? bars.map((b) => b?.date ?? null).slice(0, 5) : [],
+  }
+}
+
+/** 비-LIVE 사유 본문 (R3-2) — build-plan 제외 사유와 apply-plan 거부 사유가 같은 문장을 쓴다. */
+export function sessionNotConfirmedText(s) {
+  if (s?.verdict === 'STALE') {
+    const d = s.todayYmd
+    const iso = `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`
+    return (
+      `오늘(${iso}) 정규장 세션 미확인 — ${SESSION_REF_TICKER} 일봉에 오늘 봉 없음 ` +
+      `(최신 ${s.barDates?.[0] ?? '없음'}) · 달력에 없는 휴장일일 수 있다`
+    )
+  }
+  return `오늘 정규장 세션 확인 조회 실패 (${s?.error ?? '응답 형식 이상'})`
 }
 
 /**
@@ -1239,6 +1293,14 @@ async function main() {
   const priced = []
   const skipped = []
   const reasons = {} // AV — 사유 코드별 건수(`pushSkip` 이 센다 · 판정에는 쓰지 않는다)
+  // BA R3 — 오늘 정규장 세션 확인. **첫 시세 조회 직전에 한 번만** 묻는다(지연 판정) — 시세를 조회할
+  //   후보가 0건인 날은 KIS +0 이고, 코어·새틀라이트 두 루프가 같은 결과 하나를 본다(한 곳만 막으면
+  //   코어가 뚫린다). 비-LIVE(STALE·UNKNOWN 둘 다)면 남은 후보 전부 `SESSION_NOT_CONFIRMED` · 시세 조회 0.
+  let session = null
+  const sessionLive = async () => {
+    session ??= await confirmSessionToday()
+    return session.verdict === 'LIVE'
+  }
 
   // 7-C) 코어 후보 (③ §4.1~4.5) — 새틀라이트보다 **먼저** 담는다. 입력 순서가 곧 우선순위이고
   //      (`allocateCandidates`), 코어는 월 1회 확정되는 전략 배분이라 그날의 스크리너 후보에
@@ -1258,6 +1320,10 @@ async function main() {
       const ticker = String(s.ticker)
       if (held.has(ticker)) {
         pushSkip(skipped, reasons, 'HELD', `${ticker} 코어 보유 중`)
+        continue
+      }
+      if (!(await sessionLive())) {
+        pushSkip(skipped, reasons, 'SESSION_NOT_CONFIRMED', `${ticker} 코어 ${sessionNotConfirmedText(session)}`)
         continue
       }
       let q
@@ -1359,6 +1425,10 @@ async function main() {
     if (priced.length >= slots) break
     const ticker = String(c.ticker ?? '')
 
+    if (!(await sessionLive())) {
+      pushSkip(skipped, reasons, 'SESSION_NOT_CONFIRMED', `${ticker} ${sessionNotConfirmedText(session)}`)
+      continue
+    }
     let q
     try {
       q = await getPriceRetryOnce(ticker)

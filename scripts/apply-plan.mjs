@@ -28,7 +28,8 @@ import { loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // 잠근 정의와 갈라진다.
 // `getPriceRetryOnce`(BE-2) — 시세 획득만 일시 오류 1회 재시도한다. 정의는 build-plan 한 벌이다.
 // `getOrderableCashRetryOnce`(BS) — 현금 검증의 주문가능현금 조회도 같은 규약으로 1회 재시도한다.
-import { financialVerdict, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, screenStatus } from './build-plan.mjs'
+// `confirmSessionToday`(BA R4) — 오늘 정규장 세션 확인. 정의·사유 문장은 build-plan 한 벌이다.
+import { confirmSessionToday, financialVerdict, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, screenStatus, sessionNotConfirmedText } from './build-plan.mjs'
 import { markSnapshotConsumed } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
@@ -666,8 +667,14 @@ validateMonthlyTrigger(plan)
 // ---------- 가격 sanity (KIS 시세 대조) ----------
 
 if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
-  process.stderr.write(`가격 sanity + 상태·재무 게이트 (${plan.candidates.length}종목)...\n`)
-  for (let i = 0; i < plan.candidates.length; i++) {
+  // BA R4 — 달력에 없는 휴장일의 동결 시세는 아래 가드(quoteIsLive 포함)를 전부 통과한다. 사람·LLM
+  //   초안도 막는 마지막 게이트라 여기서 다시 확인한다. 비-LIVE(조회 실패 포함 · R5 fail-closed)면
+  //   계획 전체 거부 · 후보 루프를 돌지 않는다(시세 조회 0 · 계획 파일·consumedOnDate 무기록).
+  const session = await confirmSessionToday()
+  const sessionLive = session.verdict === 'LIVE'
+  if (!sessionLive) push('session', sessionNotConfirmedText(session))
+  else process.stderr.write(`가격 sanity + 상태·재무 게이트 (${plan.candidates.length}종목)...\n`)
+  for (let i = 0; sessionLive && i < plan.candidates.length; i++) {
     const c = plan.candidates[i]
     try {
       // BE-2 — 일시 오류(타임아웃·5xx)만 2초 뒤 1회 재시도. 아래 게이트는 하나도 완화하지 않는다.

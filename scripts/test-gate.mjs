@@ -12296,9 +12296,10 @@ const agQuoteSegments = (code) => {
  *   `{ __httpStatus }` 면 그 상태로 응답한다(일시 오류 모사). `quoteHits` 가 종목별 요청 수다 —
  *   재시도 단언은 출력이 아니라 **서버가 실제로 받은 요청 수**로 잰다(스텁 거짓 초록 방지).
  */
-const agStubKis = async (outputOf, { cashOf } = {}) => {
+const agStubKis = async (outputOf, { cashOf, candleOf } = {}) => {
   const quoteHits = new Map()
   let cashHits = 0
+  let candleHits = 0
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     const json = (body, status = 200) => {
@@ -12322,6 +12323,15 @@ const agStubKis = async (outputOf, { cashOf } = {}) => {
       if (o?.__httpStatus) return json({}, o.__httpStatus)
       return o ? json({ rt_cd: '0', output: o }) : json({ rt_cd: '1', msg1: '스텁 미등록 종목' })
     }
+    if (url.pathname.endsWith('/quotations/inquire-daily-itemchartprice')) {
+      // BA — 2단계 세션 확인(`confirmSessionToday`). `candleOf(n)` 은 n번째 일봉 요청의 output2 배열 ·
+      //   `{ __httpStatus }` 면 그 상태. 생략 시 **요청한 기준일 행 1건**(= 거래일 · 기존 호출부 무변경).
+      const n = ++candleHits
+      const o = candleOf?.(n, url)
+      if (o?.__httpStatus) return json({}, o.__httpStatus)
+      const d = url.searchParams.get('FID_INPUT_DATE_2')
+      return json({ rt_cd: '0', output2: o ?? [{ stck_bsop_date: d, stck_oprc: '1', stck_clpr: '1', acml_vol: '1' }] })
+    }
     res.writeHead(404)
     res.end('{}')
   })
@@ -12331,6 +12341,9 @@ const agStubKis = async (outputOf, { cashOf } = {}) => {
     quoteHits,
     get cashHits() {
       return cashHits
+    },
+    get candleHits() {
+      return candleHits
     },
     close: () => new Promise((r) => server.close(r)),
   }
@@ -12690,14 +12703,14 @@ const agApplyDraft = {
 
 // ★ STOCK_ROOT 를 임시 디렉터리로 돌린다 — 통과 케이스가 **실제** state/plan-<오늘>.json 을
 //   저장하고, 코어가 담긴 계획이면 cache/factors 의 consumedOnDate 까지 찍는다.
-const agRunApply = async (outputOf) => {
+const agRunApply = async (outputOf, { candleOf, extraArgs = [] } = {}) => {
   const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-ag-t2-apply-')))
-  const stub = await agStubKis(outputOf)
+  const stub = await agStubKis(outputOf, { candleOf })
   const draftPath = join(root, 'draft.json')
   writeFileSync(draftPath, JSON.stringify(agApplyDraft))
   try {
-    const r = await agRun([AG_APPLY, draftPath, '--no-cash-check'], agStubEnv(root, stub.url))
-    return { ...r, saved: existsSync(join(root, 'state', `plan-${agToday}.json`)), quoteHits: stub.quoteHits }
+    const r = await agRun([AG_APPLY, draftPath, '--no-cash-check', ...extraArgs], agStubEnv(root, stub.url))
+    return { ...r, saved: existsSync(join(root, 'state', `plan-${agToday}.json`)), quoteHits: stub.quoteHits, candleHits: stub.candleHits }
   } finally {
     await stub.close()
     rmSync(root, { recursive: true, force: true })
@@ -14589,13 +14602,13 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     return code.slice(s, s + m.index)
   }
 
-  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 23곳', () => {
+  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 25곳(BA +2)', () => {
     const pushes = [...avBuildCode.matchAll(/skipped\.push\(/g)].length
     assert.equal(pushes, 2, `build-plan 의 skipped.push( 가 ${pushes}건이다 — 사유 코드 없이 제외하는 지점이 생겼다`)
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 23, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점과 다르다`)
+    assert.equal(calls, 25, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -14609,7 +14622,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(assign, /pushSkip\(skipped, reasons, code,/, '비리터럴 호출이 assignByPriority 밖에 있다')
     const src = new Set([...lit, ...assignCodes])
     const keys = new Set(Object.keys(BP.PLAN_SKIP_REASON))
-    assert.equal(keys.size, 16, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 은 16개`)
+    assert.equal(keys.size, 17, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED`)
     for (const k of keys) assert.ok(src.has(k), `PLAN_SKIP_REASON.${k} 를 쓰는 지점이 없다(죽은 코드)`)
     for (const k of src) assert.ok(keys.has(k), `표에 없는 사유 코드 '${k}' 를 쓴다 — 집계에서 조용히 빠진다`)
     for (const [k, v] of Object.entries(BP.PLAN_SKIP_REASON)) {
@@ -22263,6 +22276,203 @@ console.log('RESULT ' + JSON.stringify(out))`,
     assert.deepEqual(BQ.orphanKept.ids, ['0000901', '0000002'], '상한 미도달 목록에서 고아 취소 행을 지웠다(BU 수렴 경로 변경)')
     const h = createHash('sha256').update(bqBody('export async function getBalance(')).digest('hex')
     assert.equal(h, '25bd7fea515a9536744301ae3a4afdfeb3ac2e92908c93e0a367088070f748e0', 'getBalance 본문이 바뀌었다(BQ D4 — 한 글자도 건드리지 않는다)')
+  })
+}
+// ---------------------------------------------------------------------------
+// 후보 BA ③ — 2단계 세션 날짜 확인 (G-BA1~G-BA4)
+//
+// 잠그는 것: 달력에 없는 휴장일에 **동결된 직전 거래일 시세**로 계획이 만들어지지 않는다.
+//   판정 원천은 기준 종목 일봉의 **오늘 날짜 행 존재(문자열 정확 일치)** 하나다.
+//   ★ M1 실측(2026-10-09 휴장): `from=to=20261009` 가 빈 배열이 아니라 **20261008 행 1건**을 돌려줬다
+//     — `bars.length > 0` 으로 줄이면 그 응답이 LIVE 가 된다. 픽스처에 그 원시 형태를 넣는다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 BA ③ — 2단계 정규장 세션 확인 (G-BA1~G-BA4)')
+{
+  const baSw = await import('../engine/sessionWatch.mjs')
+  const baBP = await import('./build-plan.mjs')
+  const baRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const baBuild = agStripComments(baRead('scripts', 'build-plan.mjs'))
+  const baApply = agStripComments(baRead('scripts', 'apply-plan.mjs'))
+  /** 함수 본문(선언 ~ 줄머리 `}`) — 경계는 진짜 줄바꿈(LF 정규화 후). 못 찾으면 실패. */
+  const baBody = (code, decl) => {
+    const s = code.indexOf(decl)
+    assert.ok(s >= 0, `${decl} 선언을 찾지 못했다`)
+    const e = code.indexOf('\n}\n', s)
+    assert.ok(e > s, `${decl} 본문 끝을 찾지 못했다 — 구분자가 어긋나면 검사 대상이 파일 전체가 된다`)
+    return code.slice(s, e)
+  }
+  const baTodayYmd = agToday.replaceAll('-', '')
+  // 오늘이 아닌 확실한 과거 거래일 1개(M1 원시 형태 재현용). 오늘이 마침 그날이면 하루 앞을 쓴다.
+  const baPrevYmd = baTodayYmd === '20261008' ? '20261007' : '20261008'
+
+  await check('G-BA1 sessionBarVerdict 값 · M1 휴장 실측 픽스처 STALE · confirmSessionToday 주입(재시도 1회·재실패 UNKNOWN·성공 LIVE/STALE) · import 0', async () => {
+    const v = baSw.sessionBarVerdict
+    assert.equal(v([{ date: '20261012' }], '20261012'), 'LIVE')
+    assert.equal(v([{ date: '20261008' }, { date: '20261012' }], '20261012'), 'LIVE')
+    assert.equal(v([], '20261012'), 'STALE', '빈 배열이 LIVE 다 — 행 존재로 판정한다')
+    assert.equal(v([{ date: '20261008' }], '20261009'), 'STALE', 'M1 휴장 실측 응답(직전 거래일 행 1건)이 LIVE 다 — 길이로 판정한다')
+    assert.equal(v([{ date: '20261013' }], '20261012'), 'STALE', '미래 날짜가 LIVE 다 — 정확 일치가 아니다(>=)')
+    for (const bad of [null, undefined, {}, 'x']) assert.equal(v(bad, '20261012'), 'UNKNOWN', `bars=${JSON.stringify(bad)} 가 UNKNOWN 이 아니다`)
+    for (const bad of ['2026-10-12', 20261012, '', undefined]) assert.equal(v([{ date: '20261012' }], bad), 'UNKNOWN', `today=${JSON.stringify(bad)} 가 UNKNOWN 이 아니다`)
+    assert.equal(v([{ date: 20261012 }], '20261012'), 'STALE', '숫자 날짜를 일치로 봤다 — Number 변환 금지')
+    assert.equal(v([null], '20261012'), 'STALE')
+    assert.equal(v([{ date: '2026101299' }], '20261012'), 'STALE', 'startsWith 판정이다')
+    const swSrc = baRead('engine', 'sessionWatch.mjs')
+    assert.equal((swSrc.match(/^\s*import\b/gm) ?? []).length, 0, 'sessionWatch.mjs 에 import 가 생겼다(순수 모듈)')
+
+    // ── 주입: 조회 형태 · 재시도 1회 · 대기값 · 재실패 UNKNOWN ──
+    const run = async (script) => {
+      const calls = []
+      const sleeps = []
+      let n = 0
+      const r = await baBP.confirmSessionToday({
+        fetchCandles: async (t, opt) => {
+          calls.push([t, opt])
+          const x = script[n++]
+          if (x instanceof Error) throw x
+          return x
+        },
+        sleep: async (ms) => sleeps.push(ms),
+      })
+      return { r, calls, sleeps }
+    }
+    const live = await run([[{ date: baTodayYmd }]])
+    assert.equal(live.r.verdict, 'LIVE', JSON.stringify(live.r))
+    assert.equal(live.calls.length, 1, `성공인데 ${live.calls.length}회 조회했다`)
+    assert.deepEqual(live.calls[0], ['005930', { period: 'D', from: baTodayYmd, to: baTodayYmd }], '조회 형태가 from=to=오늘(KST) 기준 종목 일봉이 아니다')
+    assert.equal(live.sleeps.length, 0)
+    const stale = await run([[{ date: baPrevYmd }]])
+    assert.equal(stale.r.verdict, 'STALE', 'M1 형태 응답이 STALE 이 아니다')
+    assert.equal(stale.calls.length, 1, 'STALE 을 재시도했다(조회 실패만 재시도한다)')
+    assert.equal(stale.r.barDates[0], baPrevYmd)
+    assert.ok(
+      baBP.sessionNotConfirmedText(stale.r).startsWith(`오늘(${agToday}) 정규장 세션 미확인 — 005930 일봉에 오늘 봉 없음 (최신 ${baPrevYmd})`),
+      baBP.sessionNotConfirmedText(stale.r),
+    )
+    const retryOk = await run([new Error('KIS 캔들 조회 실패: 타임아웃 15000ms'), [{ date: baTodayYmd }]])
+    assert.equal(retryOk.r.verdict, 'LIVE', '1회 실패 뒤 재시도 성공이 LIVE 가 아니다')
+    assert.equal(retryOk.calls.length, 2)
+    assert.deepEqual(retryOk.sleeps, [baBP.QUOTE_RETRY_DELAY_MS], '재시도 대기가 BE-2 상수가 아니다')
+    const fail2 = await run([new Error('e1'), new Error('x'.repeat(500))])
+    assert.equal(fail2.r.verdict, 'UNKNOWN', '재실패가 UNKNOWN 이 아니다')
+    assert.equal(fail2.calls.length, 2, `재실패에서 조회 ${fail2.calls.length}회 — 재시도는 1회다`)
+    assert.equal(fail2.r.error.length, 200, 'error 가 200자로 잘리지 않았다')
+    assert.ok(baBP.sessionNotConfirmedText(fail2.r).startsWith('오늘 정규장 세션 확인 조회 실패 ('))
+    const odd = await run([{ not: 'array' }])
+    assert.equal(odd.r.verdict, 'UNKNOWN', '배열이 아닌 응답이 UNKNOWN 이 아니다')
+  })
+
+  check('G-BA2 build-plan 배선(소스) — 첫 시세 조회 전 1회 · 두 루프 모두 SESSION_NOT_CONFIRMED skip · 본문 축 금지 · 기준 종목 1건', () => {
+    const body = baBody(baBuild, 'export async function confirmSessionToday(')
+    const outside = baBuild.replace(body, '')
+    const callIdx = [...outside.matchAll(/confirmSessionToday\(/g)].map((m) => m.index)
+    assert.equal(callIdx.length, 1, `build-plan 의 confirmSessionToday 호출이 ${callIdx.length}건이다(1회여야 한다)`)
+    const quoteIdx = [...outside.matchAll(/await getPriceRetryOnce\(ticker\)/g)].map((m) => m.index)
+    assert.equal(quoteIdx.length, 2, `시세 지점이 ${quoteIdx.length}곳이다(코어·새틀라이트 2곳)`)
+    for (const [n, qi] of quoteIdx.entries()) {
+      assert.ok(callIdx[0] < qi, `세션 확인 호출이 시세 지점 #${n + 1} 뒤에 있다 — 그 경로는 동결 시세로 계획을 만든다`)
+      const seg = outside.slice(outside.lastIndexOf('for (const ', qi), qi)
+      const gi = seg.indexOf('await sessionLive()')
+      assert.ok(gi > 0, `시세 지점 #${n + 1} 의 루프에 세션 가드가 없다 — 한 곳만 막으면 코어가 뚫린다`)
+      assert.match(seg.slice(gi), /pushSkip\(skipped, reasons, 'SESSION_NOT_CONFIRMED'[\s\S]*?continue/, `시세 지점 #${n + 1}: 비-LIVE 가 SESSION_NOT_CONFIRMED 로 skip 되지 않는다`)
+    }
+    const hs = outside.indexOf('const sessionLive = async () =>')
+    assert.ok(hs > 0 && hs < quoteIdx[0], '세션 판정 헬퍼가 첫 시세 지점 앞에 없다')
+    const helper = outside.slice(hs, quoteIdx[0])
+    assert.match(helper, /session \?\?= await confirmSessionToday\(\)/, '세션 확인이 1회 메모이즈가 아니다')
+    assert.match(helper, /return session\.verdict === 'LIVE'\n/, "통과 조건이 verdict === 'LIVE' 가 아니다 — UNKNOWN 을 통과로 접었다")
+    for (const [re, why] of [
+      [/isTradingDay|marketPhase/, '달력'],
+      [/quoteIsLive|\.open\b/, '시가'],
+      [/volume/, '거래량'],
+      [/\b\d{1,2}:\d{2}\b/, '시각 리터럴'],
+      [/new Date\(/, '로컬 시각'],
+    ]) assert.doesNotMatch(body, re, `confirmSessionToday 본문에 ${why} 축이 섞였다`)
+    assert.equal((body.match(/kstParts\(/g) ?? []).length, 1, 'confirmSessionToday 의 오늘 날짜가 kstParts 1건이 아니다')
+    assert.equal((body.match(/fetchCandles = getCandles\b/g) ?? []).length, 1, '기본 조회 함수가 getCandles 가 아니다')
+    assert.equal((body.match(/await query\(\)/g) ?? []).length, 2, '조회가 최초 + 재시도 정확히 2지점이 아니다')
+    assert.match(body, /sessionBarVerdict\(bars, todayYmd\)/, '판정이 sessionBarVerdict 가 아니다')
+    assert.equal((baBuild.match(/SESSION_REF_TICKER = '005930'/g) ?? []).length, 1, "SESSION_REF_TICKER = '005930' 이 1건이 아니다")
+    assert.match(baBuild, /^import \{[^}]*\bsessionBarVerdict\b[^}]*\} from '\.\.\/engine\/sessionWatch\.mjs'/m, 'sessionBarVerdict 를 sessionWatch 에서 import 하지 않는다')
+    assert.equal(baBP.PLAN_SKIP_REASON.SESSION_NOT_CONFIRMED, '정규장 미확인(휴장 의심·조회 실패)')
+  })
+
+  await check('G-BA2 주입 — 휴장 형태 일봉이면 코어·새틀라이트 시세 조회 0 · SESSION_NOT_CONFIRMED 단독 집계 · 2단계 exit 1 · 계획 미생성', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-ba2-'))
+    const live = (p) => ({ ...agDeadQuote(p), stck_oprc: String(p) })
+    const stub = await agStubKis((t) => (t === '005930' ? live(70_000) : t === '000660' ? live(60_000) : null), {
+      candleOf: () => [{ stck_bsop_date: baPrevYmd, stck_oprc: '269500', stck_clpr: '263000', acml_vol: '21259056' }],
+    })
+    try {
+      const stateDir = agCoreFixture(root, { core_pct: 40, satellite_pct: 60 })
+      const r = await agRun([AG_PREMARKET, '--stage', '2'], agStubEnv(root, stub.url))
+      assert.equal(stub.quoteHits.size, 0, `세션 미확인인데 시세를 조회했다: ${JSON.stringify([...stub.quoteHits])}`)
+      assert.equal(stub.candleHits, 1, `세션 확인이 ${stub.candleHits}회다(build-plan 1회 · STALE 은 재시도 없음)`)
+      const draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+      assert.equal(draft.screening.accepted, 0)
+      assert.ok(draft.screening.skipped >= 2, `제외 ${draft.screening.skipped}건 — 코어·새틀라이트 둘 다 skip 이어야 한다`)
+      assert.deepEqual(draft.screening.reasons, [{ code: 'SESSION_NOT_CONFIRMED', label: '정규장 미확인(휴장 의심·조회 실패)', count: draft.screening.skipped }], JSON.stringify(draft.screening))
+      assert.ok(r.out.includes('005930 코어 오늘('), `코어 경로 사유가 없다: ${r.out.slice(-1500)}`)
+      assert.equal(r.code, 1, `2단계가 exit 1 이 아니다 (${r.code}): ${r.out.slice(-1500)}`)
+      assert.equal(existsSync(join(stateDir, `plan-${agToday}.json`)), false, '계획 파일이 만들어졌다')
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BA3 apply-plan 배선(소스) — build-plan import · 사본 0 · sanity 블록 안 · 루프 전 · 비-LIVE push', () => {
+    assert.match(baApply, /^import \{[^}]*\bconfirmSessionToday\b[^}]*\} from '\.\/build-plan\.mjs'/m, 'apply-plan 이 confirmSessionToday 를 build-plan 에서 import 하지 않는다')
+    assert.doesNotMatch(baApply, /function confirmSessionToday|function sessionBarVerdict/, 'apply-plan 에 사본이 생겼다')
+    const calls = [...baApply.matchAll(/confirmSessionToday\(/g)].map((m) => m.index)
+    assert.equal(calls.length, 1, `apply-plan 호출 ${calls.length}건`)
+    const blk = baApply.indexOf('\nif (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {\n')
+    assert.ok(blk > 0, '가격 sanity 블록 조건이 바뀌었다')
+    const blkEnd = baApply.indexOf('\n}\n', blk + 1)
+    assert.ok(blk < calls[0] && calls[0] < blkEnd, '세션 확인이 가격 sanity 블록 밖이다 — --no-price-check 가 KIS 를 친다')
+    const qi = baApply.indexOf('getPriceRetryOnce(c.ticker)')
+    assert.ok(calls[0] < qi && qi < blkEnd, '세션 확인이 첫 시세 조회 뒤에 있다')
+    const mid = baApply.slice(calls[0], qi)
+    assert.match(mid, /const sessionLive = session\.verdict === 'LIVE'\n/, "통과 조건이 verdict === 'LIVE' 가 아니다")
+    assert.match(mid, /if \(!sessionLive\) push\('session', sessionNotConfirmedText\(session\)\)/, '비-LIVE 가 오류로 push 되지 않는다(경고로 접으면 계획이 저장된다)')
+    assert.match(mid, /for \(let i = 0; sessionLive && i < plan\.candidates\.length; i\+\+\)/, '비-LIVE 에도 후보 루프가 돈다(시세 조회 발생)')
+  })
+
+  await check('G-BA3 주입 — apply-plan: 휴장 형태 STALE·조회 재실패 UNKNOWN 은 exit 1·파일 미생성·시세 0 · LIVE 는 기존대로 · --no-price-check 는 조회 0', async () => {
+    const liveQ = (t) => (t === '005930' ? { ...agDeadQuote(68_600), stck_oprc: '68600', mang_issu_cls_code: 'Y' } : null)
+    const st = await agRunApply(liveQ, { candleOf: () => [{ stck_bsop_date: baPrevYmd }] })
+    assert.equal(st.code, 1, `STALE exit ${st.code}: ${st.out.slice(-1200)}`)
+    assert.equal(st.saved, false, 'STALE 인데 계획 파일이 저장됐다')
+    assert.ok(st.out.includes(`session: 오늘(${agToday}) 정규장 세션 미확인`), st.out.slice(-1200))
+    assert.equal(st.quoteHits.size, 0, 'STALE 인데 시세를 조회했다')
+    assert.equal(st.candleHits, 1)
+    const un = await agRunApply(liveQ, { candleOf: () => ({ __httpStatus: 503 }) })
+    assert.equal(un.code, 1, `UNKNOWN exit ${un.code}`)
+    assert.equal(un.saved, false)
+    assert.ok(un.out.includes('session: 오늘 정규장 세션 확인 조회 실패'), un.out.slice(-1200))
+    assert.equal(un.candleHits, 2, `조회 실패 재시도가 ${un.candleHits - 1}회다(1회여야 한다)`)
+    assert.equal(un.quoteHits.size, 0)
+    const ok = await agRunApply(liveQ)
+    assert.equal(ok.candleHits, 1)
+    assert.doesNotMatch(ok.out, /정규장 세션/, 'LIVE 인데 세션 사유가 나왔다')
+    assert.match(ok.out, /관리종목/, `LIVE 에서 기존 게이트에 도달하지 못했다: ${ok.out.slice(-1200)}`)
+    const skip = await agRunApply(liveQ, { candleOf: () => ({ __httpStatus: 503 }), extraArgs: ['--no-price-check'] })
+    assert.equal(skip.candleHits, 0, '--no-price-check 인데 세션 조회를 했다')
+    assert.equal(skip.code, 0, `--no-price-check 기존 동작이 바뀌었다 (exit ${skip.code}): ${skip.out.slice(-1200)}`)
+  })
+
+  check('G-BA4 범위 금지 — quoteIsLive 본문 · market-indicators 신선도·asOfDate · daemon/calendar/premarket/gui 무접촉', () => {
+    assert.match(baBody(baBuild, 'export function quoteIsLive('), /^export function quoteIsLive\(q\) \{\n  return q\?\.open > 0$/, 'quoteIsLive 본문이 바뀌었다(BA 를 안으로 합치지 마라)')
+    const mi = baRead('scripts', 'market-indicators.mjs')
+    assert.match(mi, /\nconst MAX_CANDLE_STALE_DAYS = 7\n/, 'MAX_CANDLE_STALE_DAYS 가 7 이 아니다(1단계는 막을 대상이 아니다)')
+    assert.ok(mi.includes("asOfDate: `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`"), 'asOfDate 가 kstParts 기반이 아니다')
+    const files = ['engine/daemon.mjs', 'engine/calendar.mjs', 'scripts/premarket.mjs', 'scripts/market-indicators.mjs', 'scripts/decide-regime.mjs']
+    for (const f of readdirSync(join(REPO_ROOT_PATH, 'gui', 'main'), { recursive: true })) if (/\.ts$/.test(String(f))) files.push(join('gui', 'main', String(f)))
+    for (const f of readdirSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src'), { recursive: true })) if (/\.tsx?$/.test(String(f))) files.push(join('gui', 'renderer', 'src', String(f)))
+    for (const f of files) {
+      assert.doesNotMatch(readFileSync(join(REPO_ROOT_PATH, f), 'utf8'), /sessionBarVerdict|confirmSessionToday/, `${f} 에 BA 판정이 들어갔다`)
+    }
+    assert.doesNotMatch(baRead('engine', 'calendar.mjs'), /fetch\(/, 'calendar.mjs 에 fetch 가 생겼다')
   })
 }
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

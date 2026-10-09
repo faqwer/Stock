@@ -90,3 +90,19 @@ export function createSessionWatch() {
     },
   }
 }
+
+/**
+ * 오늘 정규장 세션이 있었나 — 기준 종목 일봉에 **오늘 날짜 행**이 있는가 (후보 `BA` R1).
+ * 'LIVE' | 'STALE' | 'UNKNOWN'. ⛔ 순서 고정.
+ *
+ * 판정은 **날짜 문자열 정확 일치**다 — 휴장일 `from=to=오늘` 조회가 빈 배열이 아니라 **직전 거래일 행
+ * 1건**을 돌려줬다(2026-10-09 실측 M1). ⛔ `bars.length > 0` 으로 줄이지 마라(그 응답이 LIVE 가 된다) ·
+ * ⛔ `>=`·`Number()`·`startsWith` 금지. ⛔ 달력·시각·거래량·시가를 섞지 마라 — 달력이 원천이면 달력에
+ * 없는 휴장일을 못 잡는 같은 축이고, `quoteIsLive`(시가) 는 휴장일 동결값으로 통과한다(AW §1.1).
+ */
+export function sessionBarVerdict(bars, todayYmd) {
+  if (typeof todayYmd !== 'string' || !/^\d{8}$/.test(todayYmd)) return 'UNKNOWN'
+  if (!Array.isArray(bars)) return 'UNKNOWN'
+  if (bars.some((b) => b?.date === todayYmd)) return 'LIVE'
+  return 'STALE'
+}
