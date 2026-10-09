@@ -15,7 +15,7 @@
  */
 
 import { buy, sell } from './kis/order.mjs'
-import { getBalance, getExecutions, getExecutionSummary, getOrderableCash } from './kis/balance.mjs'
+import { getBalance, getExecutions, getExecutionSummary, getOrderableCash, MAX_CCLD_PAGES } from './kis/balance.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO } from './risk.mjs'
 import { appendJSONL, statePath } from './state.mjs'
 
@@ -581,6 +581,13 @@ export async function resolvePendingOrders(
   // ── 대체 확정 (BO R5). 잔고는 **사이클당 1회**만 부르고 대상 종목이 공유한다(§3.5 · rate 예산).
   //    조회 실패도 사이클 안에서는 재시도하지 않는다(null 캐시).
   const fallbackLog = [] // { ticker, msg } — daemon 이 로그로 남긴다
+  // 체결 조회가 페이지 상한에서 잘렸다(BQ R6) — 판정은 무변경이고 로그만 남긴다(상한 초과는 그날 지속이라 텔레그램 없음).
+  if (executions?.truncated) {
+    fallbackLog.push({
+      ticker: '-',
+      msg: `체결 조회 ${MAX_CCLD_PAGES}페이지 상한 — 오래된 행 미수집 · 고아 취소 행 ${executions.droppedOrphanCancels ?? 0}건 제외(대체 확정으로 감)`,
+    })
+  }
   let balancePromise = null
   const balanceOnce = () =>
     (balancePromise ??= Promise.resolve()

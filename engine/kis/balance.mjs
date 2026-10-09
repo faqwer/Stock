@@ -253,9 +253,12 @@ export async function getOrderableCash(
 
 /**
  * 일별 주문/체결 조회(inquire-daily-ccld) 원 요청. 상세(`getExecutions`)와 요약(`getExecutionSummary`)이
- * **같은 TR** 이라 요청·limiter·타임아웃을 한 곳에 둔다. 응답 JSON 을 그대로 돌려준다.
+ * **같은 TR** 이라 요청·limiter·타임아웃을 한 곳에 둔다. `{ j: 응답 JSON, next: 응답 헤더 tr_cont }` 를 돌려준다.
+ *
+ * `ctx` 는 연속조회 1페이지 분(후보 BQ) — 기본값이 최초 요청이다. limiter 는 **호출(=페이지)마다** 여기서
+ * 지난다 — 루프 쪽에서 한 번만 잡으면 연속조회분이 한도를 우회해 EGW00201 이 같은 tick 의 손절 시세를 밀어낸다.
  */
-async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, trading) {
+async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, trading, ctx = { fk: '', nk: '', trCont: '' }) {
   const token = await getToken(kis)
   await acquire()
   const trId = trading.isPaper ? 'VTTC8001R' : 'TTTC8001R'
@@ -273,8 +276,8 @@ async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, tra
     ODNO: '',
     INQR_DVSN_3: '00',
     INQR_DVSN_1: '',
-    CTX_AREA_FK100: '',
-    CTX_AREA_NK100: '',
+    CTX_AREA_FK100: ctx.fk,
+    CTX_AREA_NK100: ctx.nk,
   }
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
 
@@ -282,7 +285,7 @@ async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, tra
   let res
   try {
     res = await fetch(url, {
-      headers: commonHeaders(kis, token, trId),
+      headers: { ...commonHeaders(kis, token, trId), tr_cont: ctx.trCont },
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (e) {
@@ -298,8 +301,21 @@ async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, tra
   if (!res.ok || j?.rt_cd !== '0') {
     throw new Error(`KIS 체결 조회 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
   }
-  return j
+  return { j, next: String(res.headers.get('tr_cont') ?? '').trim().toUpperCase() }
 }
+
+/**
+ * 체결 조회 연속조회 페이지 상한 (후보 BQ · 2026-10-09 사용자 Q1 승인).
+ *
+ * 1회 응답은 모의 15건·실전 100건(KIS 공식 예제 `inquire_daily_ccld` 명시) → 5페이지 = 모의 75행.
+ * 데몬 자체 주문만으로는 닿지 않는다(닿으면 HTS 수동 주문이 섞인 날). `MAX_BALANCE_PAGES` 와 같은 값이다.
+ *
+ * ★ **잔고와 반대로 상한 초과에 throw 하지 않는다.** 상한 초과는 그날 내내 지속되는 상태라, 던지면
+ *   `resolvePendingOrders` 가 매 tick 실패해 미확정 매도의 180초 가드 해제가 영영 안 돈다(= 그 종목 손절
+ *   감시 하루 종일 꺼짐). 잘린 목록이 거짓 확정을 만드는 경로는 "취소 행만 보이고 원주문 행 미수집" 하나뿐이라
+ *   그 행(고아 취소 행)만 빼고 부분 반환한다 — 원주문 행이 없으면 executor 가 BO 대체 확정(요약·잔고)으로 간다.
+ */
+export const MAX_CCLD_PAGES = 5
 
 /**
  * 일별 주문/체결 조회. 미지정 시 오늘 하루.
@@ -307,19 +323,40 @@ async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, tra
  */
 export async function getExecutions(filter = {}, kis = kisConfig(), trading = tradingConfig()) {
   const today = new Date()
-  const j = await inquireDailyCcld(
-    {
-      from: filter.from ?? yyyymmdd(today),
-      to: filter.to ?? yyyymmdd(today),
-      side: { buy: '02', sell: '01' }[filter.side] ?? '00',
-      ticker: filter.ticker,
-      filledDvsn: { filled: '01', pending: '02' }[filter.filled] ?? '00',
-    },
-    kis,
-    trading,
-  )
+  const q = {
+    from: filter.from ?? yyyymmdd(today),
+    to: filter.to ?? yyyymmdd(today),
+    side: { buy: '02', sell: '01' }[filter.side] ?? '00',
+    ticker: filter.ticker,
+    filledDvsn: { filled: '01', pending: '02' }[filter.filled] ?? '00',
+  }
+  const rows = []
+  let ctx = { fk: '', nk: '', trCont: '' }
+  for (let page = 1; page <= MAX_CCLD_PAGES; page++) {
+    // 페이지 도중 실패(네트워크·타임아웃·rt_cd≠0)는 그대로 던진다 — 부분 반환하지 않는다(호출부가 다음 tick 재시도).
+    const { j, next } = await inquireDailyCcld(q, kis, trading, ctx)
+    // 2페이지 이상에서 output1 이 배열이 아니면 던진다. "행 없음" 으로 접으면 앞 페이지의 취소 행만 남고
+    // 원주문 행이 빠져, 상한 안에서도 부분체결 주문이 체결 0 으로 거짓 확정된다(BQ §1 ②).
+    if (page > 1 && !Array.isArray(j.output1)) {
+      throw new Error(`KIS 체결 조회 ${page}페이지에 output1 배열이 없다 (${JSON.stringify(j.output1)?.slice(0, 60)})`)
+    }
+    rows.push(...(j.output1 ?? []).map(toExecution))
+    if (next !== 'F' && next !== 'M') return rows
+    // 공백 패딩까지 그대로 되돌려준다(공식 예제가 응답값을 가공 없이 다음 요청에 넘긴다) — ⛔ trim 금지.
+    ctx = { fk: j.ctx_area_fk100 ?? '', nk: j.ctx_area_nk100 ?? '', trCont: 'N' }
+  }
 
-  return (j.output1 ?? []).map((r) => ({
+  // 상한 도달 — 오래된 행이 빠졌다. 원주문 행 없이 남은 취소 행만 뺀다(그 주문은 hasRow false → 대체 확정).
+  // ⛔ 상한 미도달 목록에는 적용하지 마라 — 전 페이지 목록의 고아 취소 행은 BU 수렴 경로일 수 있다.
+  const ids = new Set(rows.map((e) => e.orderId))
+  const kept = rows.filter((e) => !(e.canceled && e.orgOrderId && !ids.has(e.orgOrderId)))
+  kept.truncated = true
+  kept.droppedOrphanCancels = rows.length - kept.length
+  return kept
+}
+
+function toExecution(r) {
+  return {
     orderDate: r.ord_dt,
     orderId: r.odno,
     orgOrderId: r.orgn_odno,
@@ -334,7 +371,7 @@ export async function getExecutions(filter = {}, kis = kisConfig(), trading = tr
     filledAmount: num(r.tot_ccld_amt),
     orderTime: r.ord_tmd,
     canceled: r.cncl_yn === 'Y',
-  }))
+  }
 }
 
 /**
@@ -371,6 +408,7 @@ export async function getExecutionSummary({ ticker, side, date }, kis = kisConfi
   if (!/^\d{8}$/.test(String(date))) throw new Error(`체결 요약 조회 날짜 비정상: ${JSON.stringify(date)}`)
   const dvsn = { buy: '02', sell: '01' }[side]
   if (!dvsn) throw new Error(`체결 요약 조회 방향 비정상: ${JSON.stringify(side)}`)
-  const j = await inquireDailyCcld({ from: date, to: date, side: dvsn, ticker: String(ticker), filledDvsn: '00' }, kis, trading)
+  // 첫 페이지 1회만 — 요약(output2)은 페이징하지 않는다(BQ D3 · output2 가 전 페이지 합계인지 미측정).
+  const { j } = await inquireDailyCcld({ from: date, to: date, side: dvsn, ticker: String(ticker), filledDvsn: '00' }, kis, trading)
   return parseCcldSummary(j)
 }

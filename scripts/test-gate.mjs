@@ -21,6 +21,7 @@ import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
 import { join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -22074,4 +22075,194 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
   })
 }
 
+// ===========================================================================
+// 후보 BQ — 체결 조회(getExecutions) 연속조회 (G-BQ1 ~ G-BQ7)
+//   docs/WORK-2026-10-09-bq-executions-pagination.md §3
+//
+// 잠그는 것: 페이지마다 limiter · 연속 키 공백 패딩 그대로 · 상한 초과는 throw 대신 고아 취소 행만 빼고
+// 부분 반환(잘린 목록이 부분체결 주문을 체결 0 으로 거짓 확정하는 경로 차단) · 2페이지 이상 오류는 throw ·
+// 요약(getExecutionSummary)·잔고(getBalance) 무변경.
+// ===========================================================================
+{
+  console.log('\n후보 BQ — 체결 조회 연속조회')
+  const bqSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'kis', 'balance.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const bqBody = (sig) => {
+    const s = bqSrc.indexOf(sig)
+    assert.ok(s >= 0, `${sig} 를 찾지 못했다`)
+    const e = bqSrc.indexOf('\n}\n', s)
+    assert.ok(e > s, `${sig} 본문 끝을 찾지 못했다`)
+    return bqSrc.slice(s, e + 2)
+  }
+  // 자식 프로세스 — fetch·토큰 캐시 스텁(실 KIS 0건) · 임시 STOCK_ROOT(executor 가 trades.jsonl 을 쓸 수 있다).
+  const bqTmp = mkdtempSync(join(tmpdir(), 'bq-'))
+  let BQ = null
+  try {
+    const balUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'balance.mjs')).href
+    const exUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'executor.mjs')).href
+    const script = [
+      `const bal = await import(${JSON.stringify(balUrl)})`,
+      `const ex = await import(${JSON.stringify(exUrl)})`,
+      String.raw`let plan = []
+let calls = []
+globalThis.fetch = async (u, init = {}) => {
+  if (String(u).includes('/oauth2/tokenP')) return new Response(JSON.stringify({ access_token: 'tk', expires_in: 86400 }), { status: 200 })
+  const url = new URL(String(u))
+  calls.push({ t: Date.now(), params: Object.fromEntries(url.searchParams), trCont: init.headers?.tr_cont })
+  const p = plan.shift()
+  if (!p) throw new Error('스텁 응답 소진')
+  const body = { rt_cd: p.rt ?? '0', msg1: p.rt ? '스텁 오류' : '정상', ctx_area_fk100: p.fk ?? '', ctx_area_nk100: p.nk ?? '', output2: [{ tot_ord_qty: '10', tot_ccld_qty: '10', tot_ccld_amt: '10000' }] }
+  if (!p.noOutput1) body.output1 = p.rows ?? []
+  return new Response(JSON.stringify(body), { status: 200, headers: p.hdr === undefined ? {} : { tr_cont: p.hdr } })
+}
+const row = (odno, x = {}) => ({ ord_dt: '20261009', odno, orgn_odno: x.orgn ?? '', pdno: '005930', prdt_name: 'T', sll_buy_dvsn_cd: '02', ord_dvsn_name: '지정가', ord_qty: '10', ord_unpr: '1000', tot_ccld_qty: String(x.f ?? 0), avg_prvs: x.f ? '1000' : '0', tot_ccld_amt: String((x.f ?? 0) * 1000), ord_tmd: '090000', cncl_yn: x.c ? 'Y' : 'N' })
+const run = async (p, fn) => { plan = p; calls = []; let res = null, err = null; try { res = await fn() } catch (e) { err = e.message } return { res, err, calls, truncated: res?.truncated ?? null, dropped: res?.droppedOrphanCancels ?? null } }
+const ids = (r) => (r.res ?? []).map((e) => e.orderId)
+const gapsOf = (r) => r.calls.slice(1).map((c, i) => c.t - r.calls[i].t)
+const out = {}
+const F = { filled: 'all', from: '20261009', to: '20261009' }
+let r = await run([{ hdr: 'F', rows: [row('0000003'), row('0000002')], fk: 'FK1   ', nk: 'NK1   ' }, { hdr: 'E', rows: [row('0000001')] }], () => bal.getExecutions(F))
+out.two = { ids: ids(r), n: r.calls.length, err: r.err, ctx2: [r.calls[1]?.params.CTX_AREA_FK100, r.calls[1]?.params.CTX_AREA_NK100], tr: r.calls.map((c) => c.trCont), gaps: gapsOf(r), truncated: r.truncated }
+// 상한: 1페이지에 고아 취소 행(원주문 0000777 은 6페이지 = 미수집)과 원주문이 3페이지에 있는 취소 행 · 5페이지 전부 F
+const pages5 = [
+  { hdr: 'F', rows: [row('0000901', { orgn: '0000777', c: true }), row('0000902', { orgn: '0000100', c: true }), row('0000500')], fk: 'a', nk: 'a' },
+  { hdr: 'F', rows: [row('0000400')], fk: 'b', nk: 'b' },
+  { hdr: 'F', rows: [row('0000100', { f: 4 })], fk: 'c', nk: 'c' },
+  { hdr: 'F', rows: [row('0000300')], fk: 'd', nk: 'd' },
+  { hdr: 'F', rows: [row('0000200')], fk: 'e', nk: 'e' },
+  { hdr: 'E', rows: [row('0000777', { f: 4 })] },
+]
+r = await run(pages5, () => bal.getExecutions(F))
+out.cap = { ids: ids(r), n: r.calls.length, err: r.err, truncated: r.truncated, dropped: r.dropped, gaps: gapsOf(r) }
+// 연계 — 잘린 목록을 resolvePendingOrders 에 넣는다. 원주문 0000777 = 매수 10주(실제는 4주 부분체결 뒤 취소)
+const T0 = Date.parse('2026-10-09T01:00:00.000Z')
+const pos = () => ({ ticker: '005930', name: 'T', qty: 10, avgPrice: 1000, lastPrice: 1000, pendingOrder: { orderId: '0000777', orgNo: '00950', side: 'buy', qty: 10, price: 1000, market: false, reason: 'ENTRY', submittedAt: new Date(T0).toISOString(), attempts: 1, baseQty: 0 } })
+const U = { ordQty: 20, ccldQty: 5, ccldAmt: 5000 } // O≠Q → UNKNOWN
+const resolveWith = async (list) => {
+  const x = await ex.resolvePendingOrders([pos()], { now: T0 + 61_000, fetchExecutions: async () => list, fetchSummary: async () => U, fetchBalance: async () => ({ positions: [] }) })
+  return { kept: x.positions.filter((p) => p.ticker === '005930' && p.pendingOrder?.orderId === '0000777').length, removed: x.removed.length, resolved: x.resolved.length, fills: x.fills.length, warn: x.fallbackLog.filter((f) => f.msg.includes('페이지 상한')).map((f) => f.msg) }
+}
+out.link = await resolveWith(r.res ?? [])
+const orphan = { orderDate: '20261009', orderId: '0000901', orgOrderId: '0000777', ticker: '005930', name: 'T', side: 'buy', ordType: '지정가', orderQty: 10, orderPrice: 1000, filledQty: 0, avgFillPrice: 0, filledAmount: 0, orderTime: '090000', canceled: true }
+out.linkRaw = await resolveWith([...(r.res ?? []), orphan]) // 대조군 — 고아 취소 행이 남은 잘린 목록
+// 단일 페이지 회귀
+r = await run([{ hdr: 'E', rows: [row('0000001', { f: 3 })] }], () => bal.getExecutions(F))
+out.oneE = { n: r.calls.length, res: r.res, err: r.err, truncated: r.truncated, params: r.calls[0]?.params, tr: r.calls[0]?.trCont }
+r = await run([{ rows: [row('0000001')] }, { rows: [] }], () => bal.getExecutions(F))
+out.oneNone = { n: r.calls.length, err: r.err, ids: ids(r) }
+r = await run([{ hdr: 'F', rows: [], fk: 'x', nk: 'x' }, { hdr: 'E', rows: [] }], () => bal.getExecutionSummary({ ticker: '005930', side: 'buy', date: '20261009' }))
+out.sum = { n: r.calls.length, err: r.err, res: r.res, params: r.calls[0]?.params }
+// 2페이지 이상 오류 · 상한 미도달 고아 유지
+r = await run([{ hdr: 'F', rows: [row('0000002')], fk: 'x', nk: 'x' }, { hdr: 'E', rt: '1' }], () => bal.getExecutions(F))
+out.err2 = { err: r.err, res: r.res }
+r = await run([{ hdr: 'F', rows: [row('0000002')], fk: 'x', nk: 'x' }, { hdr: 'E', noOutput1: true }], () => bal.getExecutions(F))
+out.noOut2 = { err: r.err, res: r.res }
+r = await run([{ hdr: 'F', rows: [row('0000901', { orgn: '0000777', c: true })], fk: 'x', nk: 'x' }, { hdr: 'E', rows: [row('0000002')] }], () => bal.getExecutions(F))
+out.orphanKept = { ids: ids(r), truncated: r.truncated, err: r.err }
+console.log('RESULT ' + JSON.stringify(out))`,
+    ].join('\n')
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: REPO_ROOT_PATH,
+      env: {
+        ...process.env,
+        TEMP: bqTmp, TMP: bqTmp, TMPDIR: bqTmp,
+        STOCK_ROOT: bqTmp,
+        KIS_BASE_URL: 'https://bq-gate.invalid', // ★ 스텁 누락 시에도 실계좌에 닿지 않는다
+        KIS_APP_KEY: 'BQGATEKEY0000', KIS_APP_SECRET: 'BQGATESECRET0000',
+        KIS_CANO: '50000000', KIS_ACNT_PRDT_CD: '01', TRADING_MODE: 'paper',
+        KIS_RATE_LIMIT_PER_SEC: '20', // 간격 50ms — 페이지마다 limiter 를 지나는지 시각 차로 잰다
+        KIS_LIMITER_ROLE: '',
+        ORDER_UNCONFIRMED_MAX_SEC: '',
+      },
+      encoding: 'utf8',
+      timeout: 60_000,
+    })
+    const line = (r.stdout ?? '').split(/\r?\n/).find((l) => l.startsWith('RESULT '))
+    if (r.status === 0 && line) BQ = JSON.parse(line.slice(7))
+    else console.log(`  BQ 자식 실패 (exit ${r.status}):\n${r.stdout}${r.stderr}`)
+  } finally {
+    rmSync(bqTmp, { recursive: true, force: true })
+  }
+  const need = () => assert.ok(BQ, 'BQ 자식 프로세스가 결과를 내지 못했다')
+  const GAP_MIN = 45 // 50ms × 0.9
+
+  check('G-BQ1 연속조회 F→E 2페이지 — 반환 = 1·2페이지 합(순서 보존) · fetch 2회 · 루프 소스', () => {
+    need()
+    assert.equal(BQ.two.err, null, `throw: ${BQ.two.err}`)
+    assert.deepEqual(BQ.two.ids, ['0000003', '0000002', '0000001'], '2페이지 행이 빠졌거나 순서가 바뀌었다')
+    assert.equal(BQ.two.n, 2, `fetch ${BQ.two.n}회`)
+    assert.equal(BQ.two.truncated, null, '상한 미도달인데 truncated 가 붙었다')
+    assert.ok(bqBody('export async function getExecutions(').includes('for (let page = 1; page <= MAX_CCLD_PAGES; page++)'), 'getExecutions 에 MAX_CCLD_PAGES 페이지 루프가 없다')
+  })
+
+  check('G-BQ2 다음 요청 CTX_AREA_FK100/NK100 = 1페이지 본문 ctx_area_* 공백 패딩 그대로', () => {
+    need()
+    assert.deepEqual(BQ.two.ctx2, ['FK1   ', 'NK1   '], `연속 키가 가공됐다: ${JSON.stringify(BQ.two.ctx2)}`)
+  })
+
+  check("G-BQ3 요청 헤더 tr_cont — 1번째 '' · 2번째 'N'", () => {
+    need()
+    assert.deepEqual(BQ.two.tr, ['', 'N'], `tr_cont: ${JSON.stringify(BQ.two.tr)}`)
+  })
+
+  check('G-BQ4 페이지마다 limiter — fetch 간격 ≥ 45ms(20건/초) · inquireDailyCcld 안 getToken→acquire→fetch · getExecutions 직접 acquire 0', () => {
+    need()
+    const gaps = [...BQ.two.gaps, ...BQ.cap.gaps]
+    assert.equal(gaps.length, 5, `간격 표본 ${gaps.length}개`)
+    for (const g of gaps) assert.ok(g >= GAP_MIN, `페이지 간 fetch 간격 ${g}ms < ${GAP_MIN}ms — limiter 를 페이지마다 지나지 않는다: ${JSON.stringify(gaps)}`)
+    const body = bqBody('async function inquireDailyCcld(')
+    const a = body.indexOf('await getToken(kis)')
+    const b = body.indexOf('await acquire()')
+    const c = body.indexOf('await fetch(')
+    assert.ok(a > 0 && b > a && c > b, `inquireDailyCcld 순서가 getToken→acquire→fetch 가 아니다 (${a},${b},${c})`)
+    assert.ok(!bqBody('export async function getExecutions(').includes('acquire('), 'getExecutions 가 acquire 를 직접 부른다')
+  })
+
+  check('G-BQ5 상한 5페이지 — throw 없음 · fetch 5회 · truncated · 고아 취소 1건 제거 · 원주문 수집된 취소 유지 · 연계: 포지션 유지 + 경고 1건', () => {
+    need()
+    assert.equal(BQ.cap.err, null, `상한에서 throw: ${BQ.cap.err}`)
+    assert.equal(BQ.cap.n, 5, `fetch ${BQ.cap.n}회`)
+    assert.equal(BQ.cap.truncated, true, 'truncated 표식이 없다')
+    assert.equal(BQ.cap.dropped, 1, `droppedOrphanCancels=${BQ.cap.dropped}`)
+    assert.deepEqual(BQ.cap.ids, ['0000902', '0000500', '0000400', '0000100', '0000300', '0000200'], `반환 행: ${JSON.stringify(BQ.cap.ids)}`)
+    // 대조군이 공허하지 않다 — 고아 취소 행이 남으면 부분체결(4주) 매수가 체결 0 으로 닫혀 포지션이 사라진다
+    assert.equal(BQ.linkRaw.kept, 0, `대조군(고아 취소 행 포함)에서도 포지션이 남았다 — 픽스처가 결함을 재현하지 않는다: ${JSON.stringify(BQ.linkRaw)}`)
+    assert.equal(BQ.link.kept, 1, `잘린 목록이 매수 포지션을 닫았다(실보유 무감시): ${JSON.stringify(BQ.link)}`)
+    assert.equal(BQ.link.removed + BQ.link.resolved + BQ.link.fills, 0, `확정·제거가 일어났다: ${JSON.stringify(BQ.link)}`)
+    assert.equal(BQ.link.warn.length, 1, `상한 경고 ${BQ.link.warn.length}건`)
+    assert.match(BQ.link.warn[0], /체결 조회 5페이지 상한 — 오래된 행 미수집 · 고아 취소 행 1건 제외/)
+    const body = bqBody('export async function getExecutions(')
+    const loopRet = body.indexOf("if (next !== 'F' && next !== 'M') return rows")
+    const orphan = body.indexOf('!ids.has(e.orgOrderId)')
+    assert.ok(loopRet > 0 && orphan > loopRet && body.indexOf('kept.truncated = true') > orphan, '고아 제거가 상한 분기(루프 정상 반환 뒤) 밖에 있다')
+  })
+
+  check('G-BQ6 단일 페이지 회귀 — 헤더 E·부재 fetch 1회 · 결과·요청 파라미터 현행 동일 · 요약은 F 여도 1회', () => {
+    need()
+    const P = { CANO: '50000000', ACNT_PRDT_CD: '01', INQR_STRT_DT: '20261009', INQR_END_DT: '20261009', SLL_BUY_DVSN_CD: '00', INQR_DVSN: '00', PDNO: '', CCLD_DVSN: '00', ORD_GNO_BRNO: '', ODNO: '', INQR_DVSN_3: '00', INQR_DVSN_1: '', CTX_AREA_FK100: '', CTX_AREA_NK100: '' }
+    assert.equal(BQ.oneE.n, 1)
+    assert.equal(BQ.oneE.truncated, null)
+    assert.deepEqual(BQ.oneE.params, P, '첫 요청 파라미터가 바뀌었다')
+    assert.equal(BQ.oneE.tr, '')
+    assert.deepEqual(BQ.oneE.res, [{ orderDate: '20261009', orderId: '0000001', orgOrderId: '', ticker: '005930', name: 'T', side: 'buy', ordType: '지정가', orderQty: 10, orderPrice: 1000, filledQty: 3, avgFillPrice: 1000, filledAmount: 3000, orderTime: '090000', canceled: false }], '행 매핑이 바뀌었다')
+    assert.equal(BQ.oneNone.n, 1, `헤더 부재에서 fetch ${BQ.oneNone.n}회 — 모르는 값에 루프를 돌았다`)
+    assert.deepEqual(BQ.oneNone.ids, ['0000001'])
+    assert.equal(BQ.sum.err, null, `요약 throw: ${BQ.sum.err}`)
+    assert.equal(BQ.sum.n, 1, `요약이 연속조회를 했다(fetch ${BQ.sum.n}회)`)
+    assert.deepEqual(BQ.sum.res, { ordQty: 10, ccldQty: 10, ccldAmt: 10000 })
+    assert.deepEqual(BQ.sum.params, { ...P, SLL_BUY_DVSN_CD: '02', PDNO: '005930' }, '요약 요청 파라미터가 바뀌었다')
+    const body = bqBody('export async function getExecutionSummary(')
+    for (const k of ['MAX_CCLD_PAGES', 'for (', 'while']) assert.ok(!body.includes(k), `getExecutionSummary 에 ${k} 가 있다(요약은 1페이지)`)
+  })
+
+  check('G-BQ7 2페이지 이상 오류 throw · 상한 미도달 고아 취소 유지 · getBalance 본문 무변경', () => {
+    need()
+    assert.ok(BQ.err2.err && BQ.err2.res === null, `2페이지 rt_cd=1 이 throw 되지 않았다: ${JSON.stringify(BQ.err2)}`)
+    assert.ok(BQ.noOut2.err && BQ.noOut2.res === null, `2페이지 output1 부재가 "행 없음" 으로 접혔다: ${JSON.stringify(BQ.noOut2)}`)
+    assert.equal(BQ.orphanKept.err, null)
+    assert.equal(BQ.orphanKept.truncated, null, '상한 미도달인데 truncated')
+    assert.deepEqual(BQ.orphanKept.ids, ['0000901', '0000002'], '상한 미도달 목록에서 고아 취소 행을 지웠다(BU 수렴 경로 변경)')
+    const h = createHash('sha256').update(bqBody('export async function getBalance(')).digest('hex')
+    assert.equal(h, '25bd7fea515a9536744301ae3a4afdfeb3ac2e92908c93e0a367088070f748e0', 'getBalance 본문이 바뀌었다(BQ D4 — 한 글자도 건드리지 않는다)')
+  })
+}
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

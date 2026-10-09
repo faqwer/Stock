@@ -537,6 +537,8 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 
 `inquire-balance`는 한 번에 **실전 50건·모의 20건**까지만 돌려주고 나머지는 연속조회다. 규약(2026-08-04 실측 + KIS 공식 예제 `examples_llm/domestic_stock/inquire_balance`): 요청 헤더 `tr_cont`는 최초 공백·다음 페이지부터 `'N'`, 응답 헤더 `tr_cont`가 `'F'`/`'M'`이면 다음 페이지가 있고 `'D'`/`'E'`면 마지막이다(모의계좌 단일 페이지 실측값 `'E'`). 다음 요청의 `CTX_AREA_FK100`/`CTX_AREA_NK100`은 **응답 본문의 동명 필드**(100자 공백 패딩)를 그대로 되돌려준다. `getBalance`는 페이지마다 limiter를 지나고 **상한 5페이지를 넘으면 throw한다** — 잘린 목록으로 잔고 대조(§9-8)를 하면 다음 페이지의 종목이 유령 포지션으로 오분류된다.
 
+`inquire-daily-ccld`(체결 조회)는 한 번에 **실전 100건·모의 15건**이고 연속조회 규약은 잔고와 같다(공식 예제 `examples_llm/domestic_stock/inquire_daily_ccld`). `getExecutions`만 페이지마다 limiter를 지나며 연속조회하고, **상한 5페이지에 닿으면 throw하지 않고 부분 반환한다** — 원주문 행이 수집되지 않은 취소 행(고아)만 빼고 `truncated` 표식을 붙인다(취소 행만 보이면 부분체결 주문이 체결 0으로 거짓 확정되므로 · 원주문 행이 없으면 BO 대체 확정으로 간다 · 후보 `BQ`). 요약(`getExecutionSummary`)은 첫 페이지 1회다.
+
 `inquire-psbl-order`의 `output.ord_psbl_cash`는 **계좌 단위 값**이다(2026-07-29 실측: 종목·주문구분·주문단가를 바꿔도 동일). API가 `PDNO`를 요구하므로 계좌 단위 조회는 `PDNO=005930` · `ORD_DVSN=01` · `ORD_UNPR=0` 고정 규약을 쓴다. `max_buy_qty`는 종목·가격에 종속되므로 이 용도로 쓰지 않는다. 실패 응답에는 `output`이 통째로 없으므로 **필드 부재를 0으로 대체하면 안 된다**(모든 매수가 조용히 막힌다).
 
 주문 body 필수 필드:
