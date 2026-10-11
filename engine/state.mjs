@@ -166,6 +166,25 @@ export const MAX_POSITIONS_DEFAULT = { uptrend: 5, sideways: 3, correction: 2 }
 export const EXPOSURE_PCT_DEFAULT = 100
 
 /**
+ * `core_max_positions`(월간 보유 상한) 부재 승계값 = 허용 상한 (BY R1 · 판정 7).
+ *
+ * ⚠️ 원천은 `scripts/core-monthly.mjs::TOP_N` 이다. 거기서 import 하지 않는 이유는 순환이다
+ * (`core-monthly` → `seed-strategies` → 이 모듈). 사본 동치는 `G-BY1` 이 잰다.
+ */
+export const CORE_MAX_POSITIONS_DEFAULT = 10
+
+/**
+ * 포지션·후보의 자금 몫 (② §6.2 · G-12 · BY R3 에서 `build-plan` 으로부터 이동).
+ *
+ * **옛 포지션(`capitalBucket` 없음)은 단기 매매(satellite)다.** 자동 재분류하지 않는다 — 코어를
+ * 골라 낼 근거(팩터 스코어)가 없다. 이 한 줄이 "null 은 코어가 아니다" 의 유일한 정의이고
+ * `build-plan`(빈 슬롯·예약)·`risk.mjs::evaluateEntry`(보유 수 상한)가 같은 함수를 쓴다 — ⛔ 사본 금지.
+ */
+export function positionBucket(p) {
+  return p?.capitalBucket === 'core' ? 'core' : 'satellite'
+}
+
+/**
  * `state/settings.json` 로드 — 국면별 **전략 배열** shape (스펙 ④ §4).
  *
  * 두 가지를 여기서 한다.
@@ -214,6 +233,10 @@ export function loadSettings() {
         `${p}_exposure_pct`, settings[`${p}_exposure_pct`], EXPOSURE_PCT_DEFAULT, 0, 100,
       )
     }
+    // BY R1-3 — 월간 보유 상한. 같은 3지점 연쇄(부재 승계 · 손상 유지 · apply-plan 거부).
+    settings.core_max_positions = intOrKeep(
+      'core_max_positions', settings.core_max_positions, CORE_MAX_POSITIONS_DEFAULT, 1, CORE_MAX_POSITIONS_DEFAULT,
+    )
     return settings
   } catch {
     return null

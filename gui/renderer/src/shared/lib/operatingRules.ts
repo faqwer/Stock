@@ -34,8 +34,8 @@ const MAPPING_COLUMN: Partial<Record<RegimeKind, keyof Settings>> = {
 
 /**
  * `settings` 의 국면별 **동시보유 상한** 컬럼 이름 (`Z-8`). 전략 정원(`strategy.max_positions`)
- * 과 **다른 축이다** — 이쪽이 데몬의 진입을 실제로 막는 값이고(`risk.mjs`), 피제수는 계좌
- * 전체 보유 수다(코어 포함). **DOWNTREND 는 없다** — 그 국면은 신규 진입 자체를 하지 않는다.
+ * 과 **다른 축이다** — 이쪽이 데몬의 진입을 실제로 막는 값이고(`risk.mjs`), 피제수는 단기
+ * 매매 보유 수다(월간 보유 제외 · BY). **DOWNTREND 는 없다** — 그 국면은 신규 진입 자체를 하지 않는다.
  */
 const CAP_COLUMN: Partial<Record<RegimeKind, keyof Settings>> = {
   UPTREND: 'uptrend_max_positions',

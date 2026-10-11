@@ -606,7 +606,7 @@ let lastFallbackCause = null // 같은 원인의 fallback 로그 중복 억제 (
  * **후보별 전략 파라미터를 반환하지 않는다** — 손절·익절·수량은 계획 편성 시점에 후보에
  * embedded 로 확정됐고 tick 은 그 값만 소비한다(매 tick 재조회는 이중 진실 · §6.5).
  * 여기서 정하는 것은 `evaluateEntry` 의 두 게이트뿐이다: `allowNewEntry`(risk.mjs:319) ·
- * `maxPositions`(risk.mjs:320 · 동시보유 상한).
+ * `maxPositions`(국면 동시보유 상한 · 단기 매매 보유만) · `coreMaxPositions`(월간 보유 상한 · BY).
  *
  * 활성 전략이 하나도 없으면 fail-closed 로 접는다 — 두 필드를 **명시적으로** 0/false 로 덮는다.
  * `...base` 는 `paramsFor(실제 국면)` 이라 UPTREND 면 maxPositions=5 를 물려받는데, 그걸 안
@@ -647,13 +647,17 @@ function currentRegimeParams(regime) {
     } catch {
       base = paramsFor('DOWNTREND') // 알 수 없는 국면 문자열
     }
-    return { ...base, maxPositions: 0, allowNewEntry: false }
+    // BY R3 — 월간 보유 상한도 **명시적으로** 0 (`...base` 상속에 기대지 않는다 · ④ 7회차 Z6 와 같은 이유).
+    return { ...base, maxPositions: 0, coreMaxPositions: 0, allowNewEntry: false }
   }
 
   lastFallbackCause = null // 복구되면 리셋 — 재발 시 다시 한 번 찍힌다
   return {
     // 국면 동시보유 상한 — 원천은 settings.<regime>_max_positions (④ §6.3 · 전략 정원과 별개 축).
     maxPositions: r.regimeMaxPositions,
+    // BY R3 — 월간 보유 상한(원천 `settings.core_max_positions` · 손상은 원값 그대로 → evaluateEntry 가 fail-closed).
+    // 국면 최대 종목 수는 단기 매매 보유만 센다 — 두 상한이 따로 선다.
+    coreMaxPositions: settings.core_max_positions,
     // ⚠️ 이 OR 은 **국면 전체 정지** 축이다(전 전략이 false → 국면 진입 0). 전략별 정지는
     //    계획 편성(§7.2)과 후보 루프(§7.4b)가 따로 잡는다 — A(true)·B(false) 조합에서 이 값은
     //    true 라 B 를 못 막는다. 세 층은 역할이 다르므로 전부 남긴다.
@@ -928,10 +932,8 @@ async function tick() {
       // priceIsSane 뒤에 둔다: 동시호가의 전일 종가가 포착가로 굳으면 성과가 거짓이 된다.
       markWatchPrice(c.ticker, q.price)
       // 매도 체결 처리로 positions 배열이 교체될 수 있어 매번 최신 상태로 판정한다.
-      const portfolio = {
-        positionsCount: positionsData.positions.length,
-        holdings: positionsData.positions,
-      }
+      // 보유 수는 evaluateEntry 가 holdings 에서 몫별로 센다(BY R3 — 전체 보유 수를 넘기지 않는다).
+      const portfolio = { holdings: positionsData.positions }
       // ⚠️ 전략별 진입 정지 (스펙 ④ §7.4b · `order:`). 계획은 장전에 편성됐고 그 뒤 사용자가
       //    이 전략을 껐을 수 있다 — 위 `regimeParams.allowNewEntry` 는 국면 단위 OR 집계라
       //    다른 전략이 켜져 있으면 true 다. `strategies` 는 기동 시 1회 로드된 메모리 맵이라

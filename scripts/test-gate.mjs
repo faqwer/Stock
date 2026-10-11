@@ -282,7 +282,7 @@ const candidate = {
   strategyTag: 'TEST',
   entry: { mode: 'LIMIT_ON_DIP', splits: [{ price: 70000, pctOfBudget: 100 }] },
 }
-const portfolio = { positionsCount: 0, holdings: [] }
+const portfolio = { holdings: [] } // BY — 보유 수는 evaluateEntry 가 holdings 에서 몫별로 센다
 const params = { allowNewEntry: true, maxPositions: 5 }
 
 check('정상 후보는 시그널을 낸다', () => {
@@ -912,7 +912,7 @@ const entryCand = (over = {}) => ({
   entry: { mode: 'LIMIT_ON_DIP', minPrice: 68600, splits: [{ seq: 1, pctOfBudget: 100, price: 70000 }] },
   ...over,
 })
-const emptyPortfolio = { positionsCount: 0, holdings: [] }
+const emptyPortfolio = { holdings: [] }
 const upRegime = { allowNewEntry: true, maxPositions: 5 }
 
 check('★ 개장 갭하락이 minPrice 아래면 진입하지 않는다 (진입 즉시 손절 방지)', () => {
@@ -3048,6 +3048,7 @@ check('G-2 코어 잔액이 요구액보다 적으면 그 후보를 제외한다
     coreNewEntryCapKRW: 5_000_000,
     regimeSatelliteCapKRW: 0,
     regimeMaxPositions: 5,
+    coreMaxPositions: 10, // 후보 BY — 월간 보유 채택 수 상한(누락이면 코어 전부 제외 · fail-closed)
   })
   assert.deepEqual(
     r.accepted.map((c) => c.ticker),
@@ -4053,6 +4054,7 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
     coreExposureCapKRW: 40_000_000,
     regimeSatelliteCapKRW: 60_000_000,
     regimeMaxPositions: 3,
+    coreMaxPositions: 10, // 후보 BY R3 — 월간 보유 후보가 있으면 필수 스냅샷(룰 경로는 항상 싣는다)
     regimeExposurePct: 100, // ④ §8.3 — 필수 스냅샷. 100 = 상한 없음
     unsetFallback: false,
     coreReservedByHoldings: 0,
@@ -4158,6 +4160,54 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
   check('③ 코어 후보(익절선 없음)가 담긴 정상 계획은 통과한다 — 검증이 과하게 막지 않는다', () => {
     const r = runApply(forcedCorePlan())
     assert.equal(r.code, 0, `exit 0 이어야 한다: ${r.out}`)
+  })
+
+  // 후보 BY R3 — apply-plan 후보 수 상한은 몫별이다 (G-BY7 · STOCK_ROOT 는 runApply 가 임시로 돌린다).
+  check('G-BY7 apply-plan 후보 수 몫별 — 단기≤regimeMax · 월간≤coreMax · coreMaxPositions 범위·부재 규칙 · 종목당 20%', () => {
+    const cores = [coreCandidate(), coreCandidate({ ticker: '035420', name: 'NAVER', factorRank: 4 })]
+    const sats = [satCandidate(), satCandidate({ ticker: '051910', name: 'LG화학' })]
+    const two = { regimeMaxPositions: 2, coreMaxPositions: 2 }
+    // ⓐ 단기 2 + 월간 2 · 각 상한 2 → 통과 (합산 4 로 세면 여기서 빨강 — 역주입 대상)
+    const a = runApply(forcedCorePlan({ candidates: [...cores, ...sats] }, two))
+    assert.equal(a.code, 0, `ⓐ 몫별 상한 안인데 거부됐다: ${a.out}`)
+    // ⓑ 단기 3 > 2 → 거부
+    const b = runApply(forcedCorePlan({ candidates: [...cores, ...sats, satCandidate({ ticker: '035720', name: '카카오' })] }, two))
+    assert.equal(b.code, 1, `ⓑ 단기 매매 3건 > 상한 2 인데 exit ${b.code}: ${b.out}`)
+    assert.match(b.out, /국면 포지션 상한/)
+    // ⓒ 월간 3 > coreMax 2 → 거부
+    const c = runApply(forcedCorePlan({ candidates: [...cores, coreCandidate({ ticker: '005380', name: '현대차', factorRank: 5 }), ...sats] }, two))
+    assert.equal(c.code, 1, `ⓒ 월간 보유 3건 > 상한 2 인데 exit ${c.code}: ${c.out}`)
+    assert.match(c.out, /월간 보유 상한/)
+    // ⓓ coreMaxPositions 손상 → 거부(고치지 않는다)
+    for (const v of [0, 11, '5', 2.5]) {
+      const d = runApply(forcedCorePlan({}, { coreMaxPositions: v }))
+      assert.equal(d.code, 1, `ⓓ coreMaxPositions=${JSON.stringify(v)} 를 통과시켰다: ${d.out}`)
+      assert.match(d.out, /coreMaxPositions/)
+    }
+    // ⓔ 부재 + 월간 0건 → 통과(휴면 LLM 템플릿) · 부재 + 월간 1건 → 거부
+    const e0 = runApply(draft({ capitalPlan: capitalPlan({ coreMaxPositions: undefined }) }))
+    assert.equal(e0.code, 0, `ⓔ coreMaxPositions 부재 · 월간 0건인데 거부됐다: ${e0.out}`)
+    const e1 = runApply(forcedCorePlan({}, { coreMaxPositions: undefined }))
+    assert.equal(e1.code, 1, `ⓔ coreMaxPositions 부재 · 월간 1건인데 exit ${e1.code}`)
+    assert.match(e1.out, /coreMaxPositions 가 없다/)
+    // ⓕ corePct 30 · coreMax 1 → 종목당 = 30% > 20% → 계획 전체 거부(clamp 없음 · AC)
+    const f = runApply(
+      forcedCorePlan(
+        { candidates: [coreCandidate({ budgetKRW: 30_000_000 })] },
+        {
+          corePct: 30,
+          satellitePct: 70,
+          coreBudgetKRW: 30_000_000,
+          satelliteBudgetKRW: 70_000_000,
+          coreExposureCapKRW: 30_000_000,
+          regimeSatelliteCapKRW: 70_000_000,
+          coreNewEntryCapKRW: 30_000_000,
+          coreMaxPositions: 1,
+        },
+      ),
+    )
+    assert.equal(f.code, 1, `ⓕ 종목당 30% 를 통과시켰다: ${f.out}`)
+    assert.match(f.out, /종목당 상한/)
   })
 
   check('G-M9 재시도 창(1~5번째 거래일) 밖의 코어 후보는 거부된다 (§7.3 규칙 1 · 5회차 개정)', () => {
@@ -9688,6 +9738,7 @@ check('G-D44 ★★ 빈 배열 → 시끄러운 실패 (조용히 묻히면 원�
         correction_exposure_pct: 100,
         core_pct: 0,
         satellite_pct: 0,
+        core_max_positions: 10, // 후보 BY R1-4 — 완전 shape (없으면 시딩이 채운다)
         ...settingsOver,
       },
     },
@@ -10339,7 +10390,7 @@ await check('G-Z10 ★★ 미러가 국면 동시보유 상한을 싣는다 — 
   }
 })
 
-check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 + 전략 탭 용어 동형 (Z-8 §4-B·§4-C · 후보 AE · 소스 grep)', () => {
+check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 + 전략 탭 용어 동형 (Z-8 §4-B·§4-C · 후보 AE · 소스 grep) · G-BY11 카드 문구(단기 매매만 · 월간 보유 제외)', () => {
   // 추적 파일만 본다(빌드 산출물 배제 · `G-Z9`·`G-D5 ⓒ` 규약).
   const tracked = spawnSync('git', ['ls-files', 'frontend/src', 'gui/renderer/src'], {
     cwd: REPO_ROOT_PATH,
@@ -10360,10 +10411,11 @@ check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 + 전�
   }
 
   // ⓑ·ⓒ 카드 2벌 — 옛 라벨 0건 · 신규 문구 3종이 **각각 1건**(두 트리 바이트 동일).
+  // 후보 BY R6 — 국면 상한은 단기 매매 보유만 센다(월간 보유 제외 · G-BY11 이 이 갱신을 겸한다).
   const FOOTNOTE =
-    '전략 정원은 그 전략 하나에 배정되는 종목 수이고, 국면 동시보유 상한은 그 국면일 때 계좌 ' +
-    '전체의 보유 종목 수 상한입니다 — 정원의 합이 상한보다 커도 상한에 도달하면 신규 진입이 멈춥니다.'
-  const CAP_TITLE = '이 국면일 때 계좌 전체 보유 종목 수가 이 값에 도달하면 신규 진입이 멈춥니다 (코어 포함)'
+    '전략 정원은 그 전략 하나에 배정되는 종목 수이고, 국면 동시보유 상한은 그 국면일 때 단기 매매 ' +
+    '보유 종목 수의 상한입니다(월간 보유는 따로 셉니다) — 정원의 합이 상한보다 커도 상한에 도달하면 신규 진입이 멈춥니다.'
+  const CAP_TITLE = '이 국면일 때 단기 매매 보유 종목 수가 이 값에 도달하면 단기 매매 신규 진입이 멈춥니다 (월간 보유 제외)'
   const count = (body, needle) => body.split(needle).length - 1
   for (const rel of [
     'frontend/src/components/OperatingRulesCard.tsx',
@@ -10372,6 +10424,9 @@ check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 + 전�
     assert.ok(files.has(rel), `${rel} 이 추적 파일에 없다 — 경로가 바뀌었다`)
     const raw = readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
     assert.equal(count(raw, '최대 보유'), 0, `${rel}: 옛 라벨 "최대 보유" 가 남아 있다 — 전략 정원을 국면 상한처럼 말한다`)
+    // G-BY11 — 피제수가 단기 매매 보유로 바뀌었다. 옛 문구가 돌아오면 계획·데몬과 화면이 갈라진다.
+    assert.equal(count(raw, '코어 포함'), 0, `${rel}: "코어 포함" 이 남아 있다 — 국면 상한이 월간 보유까지 센다고 말한다 (BY)`)
+    assert.equal(count(raw, '(월간 보유 제외)'), 1, `${rel}: "(월간 보유 제외)" 가 1건이 아니다 (BY R6)`)
     assert.equal(count(raw, CAP_TITLE), 1, `${rel}: 상한 줄 title 이 1건이 아니다 (두 트리 바이트 동일이어야 한다)`)
     // JSX 본문은 줄바꿈+들여쓰기로 접히므로 **공백을 접어서** 센다.
     const flat = raw.replace(/\s+/g, ' ')
@@ -12613,7 +12668,7 @@ await check('G-BX1 코어 예산 0 → 코어 시세 조회 0건 · "예산 이�
   const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8').replace(/\r\n/g, '\n')
   assert.match(
     bp,
-    /\n  if \(monthly\.top\.length > 0 && capitalPlan\.coreBudgetKRW > 0\) \{\n/,
+    /\n  if \(monthly\.top\.length > 0 && capitalPlan\.coreBudgetKRW > 0 && coreSlots > 0 && perName !== null\) \{\n/,
     '코어 루프 진입 조건에 coreBudgetKRW > 0 이 없다 — 예산 0 이면 KIS 를 헛조회한다',
   )
   const cm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs'), 'utf8').replace(/\r\n/g, '\n')
@@ -14602,13 +14657,13 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     return code.slice(s, s + m.index)
   }
 
-  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 25곳(BA +2)', () => {
+  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 26곳(BA +2 · BY +1)', () => {
     const pushes = [...avBuildCode.matchAll(/skipped\.push\(/g)].length
     assert.equal(pushes, 2, `build-plan 의 skipped.push( 가 ${pushes}건이다 — 사유 코드 없이 제외하는 지점이 생겼다`)
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 25, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점과 다르다`)
+    assert.equal(calls, 26, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -14622,7 +14677,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(assign, /pushSkip\(skipped, reasons, code,/, '비리터럴 호출이 assignByPriority 밖에 있다')
     const src = new Set([...lit, ...assignCodes])
     const keys = new Set(Object.keys(BP.PLAN_SKIP_REASON))
-    assert.equal(keys.size, 17, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED`)
+    assert.equal(keys.size, 18, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS`)
     for (const k of keys) assert.ok(src.has(k), `PLAN_SKIP_REASON.${k} 를 쓰는 지점이 없다(죽은 코드)`)
     for (const k of src) assert.ok(keys.has(k), `표에 없는 사유 코드 '${k}' 를 쓴다 — 집계에서 조용히 빠진다`)
     for (const [k, v] of Object.entries(BP.PLAN_SKIP_REASON)) {
@@ -15732,7 +15787,9 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
   const au2D = await import('../engine/sync/decide.mjs')
   const au2Base = await import('../engine/sync/base.mjs')
   const au2Mirror = await import('../engine/mirror/index.mjs')
-  const SV = 19
+  // 후보 BY — 시드 settings 에 `core_max_positions` 가 있어 원격이 0027 미만이면 settings 묶음이 unsyncable 이다
+  // (R2-4 · 배포 첫날 수용). 이 블록은 **현행 원격**을 모사하므로 그 번호 이상이어야 한다.
+  const SV = au2Map.CORE_MAX_SCHEMA_VERSION
   const project = { settingsRow: au2Map.settingsRow, strategyRows: au2Map.strategyRows }
   const clone = (v) => structuredClone(v)
   const hashesOf = (settings, strategies) => ({
@@ -15768,6 +15825,8 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
         if (u.startsWith('/rest/v1/settings')) return json(200, st.remote.settings ? [st.remote.settings] : [])
         if (u.startsWith('/rest/v1/strategies')) return json(200, st.remote.strategies)
         if (u.startsWith('/rest/v1/positions')) return json(200, [])
+        // 후보 BY — SV 가 0023 이상이 되어 factor_snapshot 판독이 켜졌다(원격 행 없음 = 양쪽 없음).
+        if (u.startsWith('/rest/v1/factor_snapshot')) return json(200, [])
         if (u.startsWith('/rest/v1/regime')) {
           // 계획 뒤 · 커밋 전의 마지막 판독 — CAS 주입 지점(GUI 저장 흉내).
           st.onRegime?.()
@@ -16206,7 +16265,8 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
   const au3Map = await import('../engine/mirror/map.mjs')
   const au3D = await import('../engine/sync/decide.mjs')
   const au3Base = await import('../engine/sync/base.mjs')
-  const SV = 22
+  // 후보 BY — 현행 원격 모사(0027 이상 · AU-2 블록 주석과 같은 이유). doc 가드(22) 판정은 ⓘ 가 sv 를 따로 준다.
+  const SV = au3Map.CORE_MAX_SCHEMA_VERSION
   const clone = (v) => structuredClone(v)
   const SK = 'turtle-20d-breakout'
   // §1 #4 의 손실 필드를 **전부** 담은 로컬 포지션(stopLoss.pct·rolledOver·takeProfit[].filled·sellPctOfPosition·
@@ -16550,6 +16610,8 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
         if (u.startsWith('/rest/v1/strategies')) return json(200, st.remote.strategies)
         if (u.startsWith('/rest/v1/positions')) return json(200, st.remote.positions)
         if (u.startsWith('/rest/v1/regime')) return json(200, st.remote.regime ? [st.remote.regime] : [])
+        // 후보 BY — 현행 원격(0027 이상) 모사라 factor_snapshot 판독이 켜진다(원격 행 없음).
+        if (u.startsWith('/rest/v1/factor_snapshot')) return json(200, [])
         return json(404, { message: `stub: 모르는 GET ${u}` })
       }
       if (req.method === 'PATCH' && u.startsWith('/rest/v1/settings')) {
@@ -17212,7 +17274,8 @@ console.log('\n후보 AU-5 — 코어 편성 소비 표식 동기화 (G-AU5)')
   const au5D = await import('../engine/sync/decide.mjs')
   const au5Map = await import('../engine/mirror/map.mjs')
   const au5Base = await import('../engine/sync/base.mjs')
-  const SV = 23
+  // 후보 BY — 현행 원격 모사(0027 이상 · AU-2 블록 주석과 같은 이유). 0023 미적용 판정은 sv: 22 로 따로 준다.
+  const SV = au5Map.CORE_MAX_SCHEMA_VERSION
   const clone = (v) => structuredClone(v)
   // core-monthly 가 쓰는 모양 그대로(monthKey 는 N 기준 · asOfDate 는 실행일 — 둘이 다른 것이 정상).
   const F = (o = {}, cs = {}) => ({
@@ -17488,8 +17551,16 @@ console.log('\n후보 AU-5 — 코어 편성 소비 표식 동기화 (G-AU5)')
     assert.equal(r.factorGets, 0, '테이블 없는 원격에 factor_snapshot 을 질의했다 — 404 가 전 묶음 실패로 번진다')
     assert.equal(r.after, r.before)
     assert.deepEqual(r.writes, [])
+    // 후보 BY R2-4 — 0027 미만 원격은 settings 묶음이 unsyncable 이다(시드 core_max_positions 를 투영이 못 싣는다 ·
+    //   배포 첫날 수용). 그래서 exit 는 2 이고, 이 단언은 **{factor} 가 막지 않았다**는 것만 잰다.
     const none = await au5Run({ sv: 22 })
-    assert.equal(none.code, 0, `로컬 스냅샷 없음 · v22: exit ${none.code}\n${none.out}`)
+    assert.equal(none.code, 2, `로컬 스냅샷 없음 · v22: exit ${none.code}\n${none.out}`)
+    assert.match(none.out, /core_max_positions/, `v22 의 exit 2 사유가 settings 투영 손실(BY R2-4)이 아니다\n${none.out}`)
+    assert.doesNotMatch(none.out, /\{factor\} 무변경/, `로컬 스냅샷이 없는데 {factor} 가 막았다\n${none.out}`)
+    // 차단 사유는 settings 묶음 **하나뿐**이어야 한다 — 원래 exit 0 단언과 같은 강도(positions·regime·factor 무차단).
+    const blocked = none.stdout.split(/\r?\n/).filter((l) => l.startsWith('SYNC_BLOCKED'))
+    assert.deepEqual(blocked, ['SYNC_BLOCKED — {settings + strategies} 무변경 (unsyncable)'], `v22 차단 묶음이 settings 하나가 아니다: ${JSON.stringify(blocked)}\n${none.out}`)
+    assert.equal(none.factorGets, 0)
   })
 
   await check('G-AU5 spawn 실패 — 손상 로컬 스냅샷 → exit 1 · 원격 문서로 덮지 않음 · 원격 upsert 5xx → exit 1', async () => {
@@ -22473,6 +22544,312 @@ console.log('\n후보 BA ③ — 2단계 정규장 세션 확인 (G-BA1~G-BA4)')
       assert.doesNotMatch(readFileSync(join(REPO_ROOT_PATH, f), 'utf8'), /sessionBarVerdict|confirmSessionToday/, `${f} 에 BA 판정이 들어갔다`)
     }
     assert.doesNotMatch(baRead('engine', 'calendar.mjs'), /fetch\(/, 'calendar.mjs 에 fetch 가 생겼다')
+  })
+}
+// ---------------------------------------------------------------------------
+// 후보 BY-A — 보유 수 판정 몫별 분리 · 월간 보유 상한 · 빈 슬롯 원천 통일 (G-BY1~10 · G-BY17)
+//   G-BY7 은 ③ apply-plan 블록(코어 픽스처 재사용) · G-BY11 은 G-Z11 안에 있다.
+// ⚠️ 판정은 exit code 로만 · 함수 경계 구분자는 진짜 줄바꿈 · 소스는 CRLF 를 접고 잰다.
+// ⚠️ KIS·Supabase 실호출 0 — build-plan 통합은 루프백 스텁(agStubKis) + 임시 STOCK_ROOT 만 쓴다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 BY-A — 몫별 보유 수 · 월간 보유 상한 · 빈 슬롯 원천 (G-BY1~10 · G-BY17)')
+{
+  const byLf = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const byState = await import('../engine/state.mjs')
+  const byCore = await import('./core-monthly.mjs')
+  const byBP = await import('./build-plan.mjs')
+  const byMap = await import('../engine/mirror/map.mjs')
+  const byD = await import('../engine/sync/decide.mjs')
+  const clone2 = (v) => structuredClone(v)
+  /** `start` 부터 다음 최상위 `\n}\n` 까지 — 진짜 줄바꿈 구분자(Z-1 규약). -1 이면 던진다. */
+  const byFnBody = (code, start) => {
+    const s = code.indexOf(start)
+    assert.ok(s > 0, `함수 시작을 못 찾았다: ${start}`)
+    const e = code.indexOf('\n}\n', s)
+    assert.ok(e > s, `함수 끝을 못 찾았다: ${start} — 구분자가 어긋나면 검사 대상이 파일 전체가 된다`)
+    return code.slice(s, e)
+  }
+
+  check('G-BY1 상수 동치 — core-monthly TOP_N === state CORE_MAX_POSITIONS_DEFAULT === strategyFile.ts CORE_MAX_POSITIONS_LIMIT', () => {
+    assert.ok(Number.isInteger(byCore.TOP_N) && byCore.TOP_N > 0, `TOP_N 이 양의 정수가 아니다: ${byCore.TOP_N}`)
+    assert.equal(byState.CORE_MAX_POSITIONS_DEFAULT, byCore.TOP_N, '엔진 사본(부재 승계·시딩 값)이 TOP_N 과 갈라졌다')
+    const m = /\nexport const CORE_MAX_POSITIONS_LIMIT = (\d+)\n/.exec(byLf('gui', 'main', 'strategyFile.ts'))
+    assert.ok(m, 'gui/main/strategyFile.ts 에 CORE_MAX_POSITIONS_LIMIT 리터럴 선언이 없다')
+    assert.equal(Number(m[1]), byCore.TOP_N, 'GUI 저장 상한 사본이 TOP_N 과 갈라졌다')
+  })
+
+  // evaluateEntry 픽스처 — 다른 게이트(가격·수량)는 전부 통과하는 후보. `positionsCount` 를 **일부러** 싣는다:
+  // 옛 판정(`positionsCount >= maxPositions`)이 되살아나면 ⓐ 가 빨개진다(역주입 대상).
+  const byCand = (bucket) => ({
+    ticker: '999990',
+    budgetKRW: 10_000_000,
+    entry: { mode: 'LIMIT_ON_DIP', splits: [{ price: 70000, pctOfBudget: 100 }] },
+    ...(bucket === undefined ? {} : { capitalBucket: bucket }),
+  })
+  const byHold = (spec) =>
+    spec.map(([t, b]) => ({ ticker: t, capitalBucket: b }))
+  const byPf = (holdings) => ({ holdings, positionsCount: holdings.length })
+  const byParams = (maxPositions, coreMaxPositions) => ({ allowNewEntry: true, maxPositions, coreMaxPositions })
+
+  check('G-BY2 evaluateEntry 몫별 상한 — 단기는 maxPositions · 월간은 coreMaxPositions · capitalBucket 부재=단기 · 비정수 상한=진입 0', () => {
+    // ⓐ 보유 core 2 + sat 1 · maxPositions 2 · coreMax 3 → 단기·월간 둘 다 진입
+    const a = byPf(byHold([['100001', 'core'], ['100002', 'core'], ['100003', 'satellite']]))
+    assert.ok(evaluateEntry(byCand('satellite'), 70000, a, byParams(2, 3)), 'ⓐ 단기 보유 1 < 상한 2 인데 단기 진입을 막았다 — 월간 보유를 국면 상한에 세고 있다')
+    assert.ok(evaluateEntry(byCand('core'), 70000, a, byParams(2, 3)), 'ⓐ 월간 보유 2 < 상한 3 인데 월간 진입을 막았다')
+    // ⓑ sat 2 · maxPositions 2 → 단기 null · 월간(coreMax 1 · core 0) 진입
+    const b = byPf(byHold([['100003', 'satellite'], ['100004', null]]))
+    assert.equal(evaluateEntry(byCand('satellite'), 70000, b, byParams(2, 1)), null, 'ⓑ 단기 보유 2 = 상한 2 인데 진입했다')
+    assert.ok(evaluateEntry(byCand('core'), 70000, b, byParams(2, 1)), 'ⓑ 월간 보유 0 < 상한 1 인데 월간 진입을 막았다 — 단기 보유를 월간 상한에 세고 있다')
+    // ⓒ capitalBucket 부재 후보 = 단기 · null 보유 = 단기 (옛 포지션을 월간으로 재분류하지 않는다)
+    assert.equal(evaluateEntry(byCand(undefined), 70000, b, byParams(2, 10)), null, 'ⓒ 몫 부재 후보를 단기로 세지 않았다')
+    const coreOnly = byPf(byHold([['100001', 'core'], ['100002', 'core']]))
+    assert.ok(evaluateEntry(byCand(undefined), 70000, coreOnly, byParams(1, 2)), 'ⓒ 몫 부재 후보가 월간 보유 수로 판정됐다')
+    // ⓓ 비정수 상한 → null (fail-closed · 비교가 false 로 새면 상한이 풀린다)
+    for (const bad of ['3', NaN, undefined, 2.5, null]) {
+      assert.equal(evaluateEntry(byCand('satellite'), 70000, byPf([]), byParams(bad, 3)), null, `ⓓ maxPositions=${String(bad)} 인데 단기 진입했다`)
+      assert.equal(evaluateEntry(byCand('core'), 70000, byPf([]), byParams(3, bad)), null, `ⓓ coreMaxPositions=${String(bad)} 인데 월간 진입했다`)
+    }
+    // 소스 — 판정에 positionsCount 가 남아 있지 않다 · 몫은 state.mjs 의 positionBucket 한 벌
+    const body = byFnBody(byLf('engine', 'risk.mjs'), 'export function evaluateEntry(')
+    assert.doesNotMatch(body, /positionsCount/, 'evaluateEntry 가 positionsCount 를 읽는다 — 전체 보유 수 판정이 되살아났다')
+    assert.match(byLf('engine', 'risk.mjs'), /\nimport \{ positionBucket \} from '\.\/state\.mjs'\n/, 'risk.mjs 가 state.mjs 의 positionBucket 을 쓰지 않는다(사본 금지)')
+  })
+
+  check('G-BY3 데몬 배선(소스) — currentRegimeParams 두 return 모두 coreMaxPositions · 폴백 0 · portfolio 에 positionsCount 0건', () => {
+    const daemon = byLf('engine', 'daemon.mjs')
+    const body = byFnBody(daemon, '\nfunction currentRegimeParams(')
+    const returns = body.split('\n').filter((l) => /^\s+return \{/.test(l))
+    assert.equal(returns.length, 2, `currentRegimeParams 의 return 이 ${returns.length}곳이다 — 2곳(폴백·정상)이어야 한다`)
+    assert.match(body, /return \{ \.\.\.base, maxPositions: 0, coreMaxPositions: 0, allowNewEntry: false \}/, '폴백 return 에 coreMaxPositions: 0 이 명시되지 않았다(...base 상속 금지)')
+    const normal = body.slice(body.lastIndexOf('return {'))
+    assert.match(normal, /\n    coreMaxPositions: settings\.core_max_positions,\n/, '정상 return 에 coreMaxPositions 가 settings 원값으로 실리지 않는다')
+    assert.equal(daemon.split('positionsCount').length - 1, 0, 'daemon.mjs 에 positionsCount 가 남아 있다 — 전체 보유 수를 진입 판정에 넘긴다')
+    assert.ok(daemon.includes('const portfolio = { holdings: positionsData.positions }'), 'portfolio 조립이 holdings 단독이 아니다')
+  })
+
+  check('G-BY4 allocateCandidates 몫별 채택 상한 — CORE_MAX_POSITIONS / REGIME_MAX_POSITIONS 각 1 · coreMax 누락 → 월간 전부 제외', () => {
+    const c = (t, b) => ({ ticker: t, budgetKRW: 1_000_000, capitalBucket: b })
+    const list = [c('C1', 'core'), c('C2', 'core'), c('C3', 'core'), c('S1', 'satellite'), c('S2', 'satellite'), c('S3', 'satellite')]
+    const caps = { coreNewEntryCapKRW: 100_000_000, regimeSatelliteCapKRW: 100_000_000, regimeMaxPositions: 2 }
+    const r = allocateCandidates(list, { ...caps, coreMaxPositions: 2 })
+    assert.deepEqual(r.accepted.map((x) => x.ticker), ['C1', 'C2', 'S1', 'S2'], `몫별 채택이 아니다: ${r.accepted.map((x) => x.ticker)}`)
+    assert.deepEqual(r.reasons, { CORE_MAX_POSITIONS: 1, REGIME_MAX_POSITIONS: 1 }, `사유 집계: ${JSON.stringify(r.reasons)}`)
+    assert.equal(byBP.PLAN_SKIP_REASON.CORE_MAX_POSITIONS, '월간 보유 상한')
+    const keys = Object.keys(byBP.PLAN_SKIP_REASON)
+    assert.equal(keys.indexOf('CORE_MAX_POSITIONS'), keys.indexOf('REGIME_MAX_POSITIONS') + 1, 'CORE_MAX_POSITIONS 선언 위치가 REGIME_MAX_POSITIONS 바로 뒤가 아니다(동률 정렬 순서)')
+    const none = allocateCandidates(list, caps)
+    assert.deepEqual(none.accepted.map((x) => x.ticker), ['S1', 'S2'], 'coreMaxPositions 누락인데 월간 후보를 채택했다(fail-closed 아님)')
+    assert.equal(none.reasons.CORE_MAX_POSITIONS, 3)
+  })
+
+  check('G-BY5 corePerNameBudgetKRW — 코어 몫 ÷ 월간 보유 상한 · 손상 → null · build-plan 에 `/ TOP_N` 0건 · 7-C 가 호출', () => {
+    assert.equal(byBP.corePerNameBudgetKRW(1_000_000, 4), 250_000)
+    assert.equal(byBP.corePerNameBudgetKRW(1_000_001, 3), 333_333)
+    assert.equal(byBP.corePerNameBudgetKRW(1_000_000, 1), 1_000_000)
+    for (const bad of [0, 11, '5', 2.5, NaN, undefined, null, -1]) {
+      assert.equal(byBP.corePerNameBudgetKRW(1_000_000, bad), null, `상한 ${String(bad)} 에 null 이 아니다(0 나누기·NaN·세탁)`)
+    }
+    const bp = byLf('scripts', 'build-plan.mjs')
+    assert.doesNotMatch(bp, /\/ TOP_N\b/, 'build-plan 에 `/ TOP_N` 이 남아 있다 — 종목당 예산이 월간 보유 상한을 무시한다')
+    const main = byFnBody(bp, '\nasync function main(')
+    assert.ok(main.includes('corePerNameBudgetKRW(capitalPlan.coreBudgetKRW, capitalPlan.coreMaxPositions)'), '7-C 가 corePerNameBudgetKRW 를 스냅샷 값으로 부르지 않는다')
+    assert.match(main, /budgetKRW: perName,/, '코어 후보 예산이 perName 이 아니다')
+  })
+
+  check('G-BY6 freeSlots — 몫별 빈 슬롯 · coreMax 손상 → coreSlots 0', () => {
+    const h = byHold([['100001', 'core'], ['100002', 'satellite']])
+    const r = byBP.freeSlots({ regimeMaxPositions: 2, coreMaxPositions: 3, holdings: h })
+    assert.deepEqual([r.satSlots, r.coreSlots], [1, 2], `현행식(전체 보유 차감)이면 단기 0 이다: ${JSON.stringify(r)}`)
+    for (const bad of [0, 11, '5', 2.5, NaN, undefined]) {
+      assert.equal(byBP.freeSlots({ regimeMaxPositions: 2, coreMaxPositions: bad, holdings: h }).coreSlots, 0, `coreMax=${String(bad)} 인데 월간 빈 슬롯이 0 이 아니다`)
+    }
+    // 보유 > 상한이면 음수가 아니라 0 (남은 자리 수)
+    assert.equal(byBP.freeSlots({ regimeMaxPositions: 1, coreMaxPositions: 1, holdings: byHold([['1', null], ['2', null], ['3', 'core'], ['4', 'core']]) }).satSlots, 0)
+  })
+
+  check('G-BY17 빈 슬롯 원천(R3b) — settings 원값 · 손상 → 0(상수 대체 없음) · 0 은 유효 · main 에 params.maxPositions 0건', () => {
+    const sat5 = byHold([1, 2, 3, 4, 5].map((i) => [`20000${i}`, 'satellite']))
+    // ⓐ
+    assert.equal(byBP.freeSlots({ regimeMaxPositions: 7, coreMaxPositions: 10, holdings: sat5 }).satSlots, 2, 'ⓐ 상한 7 · 단기 5 → 2 가 아니다')
+    // ⓑ 손상 → 0 (5/3/2 로 메우면 "안전하게 고치면 완화" 함정)
+    for (const bad of [150, '5', 2.5, NaN, -1, undefined, null]) {
+      assert.equal(byBP.freeSlots({ regimeMaxPositions: bad, coreMaxPositions: 10, holdings: [] }).satSlots, 0, `ⓑ regimeMax=${String(bad)} 인데 단기 빈 슬롯이 0 이 아니다`)
+    }
+    // ⓒ 0 은 유효값 → 0
+    assert.equal(byBP.freeSlots({ regimeMaxPositions: 0, coreMaxPositions: 10, holdings: [] }).satSlots, 0)
+    assert.equal(byBP.freeSlots({ regimeMaxPositions: 100, coreMaxPositions: 10, holdings: [] }).satSlots, 100, '경계 100 을 손상으로 봤다')
+    // ⓓ 소스
+    const main = byFnBody(byLf('scripts', 'build-plan.mjs'), '\nasync function main(')
+    assert.equal(main.split('params.maxPositions').length - 1, 0, 'ⓓ build-plan main 이 regime.json params.maxPositions 를 읽는다 — 빈 슬롯 원천이 상수로 돌아갔다')
+    const call = main.indexOf('freeSlots({')
+    assert.ok(call > 0, 'ⓓ main 이 freeSlots 를 부르지 않는다')
+    const args = main.slice(call, main.indexOf('})', call))
+    assert.ok(args.includes('regimeMaxPositions: capitalPlan.regimeMaxPositions'), 'ⓓ freeSlots 인자가 capitalPlan 스냅샷이 아니다(판독 사본 금지)')
+    assert.ok(args.includes('coreMaxPositions: capitalPlan.coreMaxPositions'), 'ⓓ freeSlots 의 월간 상한이 capitalPlan 스냅샷이 아니다')
+  })
+
+  // ⓔ 통합 — regime.json 상수 5 · settings 상한 7 · 단기 보유 5 · 후보 3 → 초안 2건(옛 원천이면 0건).
+  await check('G-BY17 ⓔ 통합 — build-plan 스텁 실행: params.maxPositions 5 · settings 7 · 단기 보유 5 · 후보 3 → 초안 2건', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-by17-'))
+    const tickers = ['000660', '035420', '051910']
+    const liveQ = (p) => ({ ...agDeadQuote(p), stck_oprc: String(p) })
+    const stub = await agStubKis((t) => (tickers.includes(t) ? liveQ(60_000) : null))
+    try {
+      const stateDir = join(root, 'state')
+      mkdirSync(stateDir, { recursive: true })
+      writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime: 'UPTREND', params: { allowNewEntry: true, maxPositions: 5 } }))
+      writeFileSync(
+        join(stateDir, 'strategies.json'),
+        JSON.stringify({
+          updatedAt: new Date().toISOString(),
+          strategies: {
+            ...SEED_STRATEGIES,
+            // 규칙 없는 커스텀 키 — matchesCandidate fail-open 이라 지표 픽스처 없이 배정된다(G-AG11 과 같은 이유).
+            'gate-by-probe': {
+              strategy_key: 'gate-by-probe',
+              display_name: 'BY 프로브',
+              max_positions: 5,
+              position_size_pct: 8,
+              stop_loss_pct: -5,
+              take_profit_1_pct: 10, // R:R 2.0 — 1.5 미만이면 planCandidate 가 먼저 떨군다(측정 대상이 바뀐다)
+              take_profit_2_pct: 15,
+              trailing_stop_pct: 2,
+              max_daily_loss_pct: -5,
+              allow_new_entry: true,
+              allowed_regimes: ['UPTREND'],
+              active: true,
+            },
+          },
+        }),
+      )
+      writeFileSync(
+        join(stateDir, 'settings.json'),
+        JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, uptrend_strategy_keys: ['gate-by-probe'], uptrend_max_positions: 7 } }),
+      )
+      const held = [1, 2, 3, 4, 5].map((i) => ({ ticker: `30000${i}`, qty: 1, avgPrice: 10_000, capitalBucket: 'satellite' }))
+      writeFileSync(join(stateDir, 'positions.dryrun.json'), JSON.stringify({ updatedAt: new Date().toISOString(), positions: held }))
+      // 재무 D 게이트 캐시(원시 스냅샷 · schema 3) — KIS 재무 호출 0
+      mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
+      for (const t of tickers) {
+        writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
+      }
+      const candPath = join(root, 'cands.json')
+      writeFileSync(candPath, JSON.stringify({ candidates: tickers.map((t) => ({ ticker: t, name: t, market: 'KOSPI' })) }))
+      const r = await agRun([join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), '--candidates', candPath, '--dry-run'], agStubEnv(root, stub.url))
+      assert.equal(r.code, 0, `build-plan exit ${r.code}: ${r.out.slice(-1500)}`)
+      const draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+      assert.equal(draft.capitalPlan.regimeMaxPositions, 7, `스냅샷이 settings 원값이 아니다: ${draft.capitalPlan.regimeMaxPositions}`)
+      assert.equal(draft.capitalPlan.coreMaxPositions, 10, `월간 보유 상한 스냅샷이 10 이 아니다: ${draft.capitalPlan.coreMaxPositions}`)
+      assert.equal(draft.candidates.length, 2, `초안 후보가 ${draft.candidates.length}건이다 — 7 − 5 = 2 여야 한다: ${r.out.slice(-1500)}`)
+      // 빈 슬롯이 시세 조회를 자른다 — 세 번째 후보는 조회하지 않는다(guest 칸 절약)
+      assert.equal(stub.quoteHits.get('051910') ?? 0, 0, '빈 슬롯을 넘겨 시세를 조회했다')
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  // 시딩·판독은 statePath 가 모듈 로드 시점의 STOCK_ROOT 를 보므로 자식 프로세스로 잰다.
+  const byNode = (root, code) =>
+    spawnSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+  const byStateUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'state.mjs')).href
+  const bySeedUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs')).href
+  const bySettingsRoot = (over) => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-by8-')))
+    const s = { ...SEED_SETTINGS, ...over }
+    if (over.core_max_positions === undefined) delete s.core_max_positions
+    writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ updatedAt: 'T0', settings: s }))
+    return root
+  }
+
+  check('G-BY8 시딩·판독 — 부재 → 10 물질화 · 3 유지 · "x" 유지(고치지 않음) · loadSettings 부재 → 10 · 손상 → 원값 + stderr', () => {
+    const seeded = (over) => {
+      const root = bySettingsRoot(over)
+      try {
+        const r = byNode(root, `const m = await import(${JSON.stringify(bySeedUrl)}); m.ensureLocalSeed(() => {})`)
+        assert.equal(r.status, 0, r.stderr)
+        return JSON.parse(readFileSync(join(root, 'state', 'settings.json'), 'utf8')).settings.core_max_positions
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    assert.equal(seeded({}), 10, '부재인데 시딩이 10 을 물질화하지 않았다')
+    assert.equal(seeded({ core_max_positions: 3 }), 3, '사용자 값 3 을 덮었다')
+    assert.equal(seeded({ core_max_positions: 'x' }), 'x', '손상값을 시딩이 고쳤다(마지막 게이트가 거부해야 한다)')
+    assert.equal(byState.CORE_MAX_POSITIONS_DEFAULT, SEED_SETTINGS.core_max_positions, '신규 설치 시딩 값이 부재 승계 상수와 다르다')
+
+    const loaded = (over) => {
+      const root = bySettingsRoot(over)
+      try {
+        const r = byNode(root, `const m = await import(${JSON.stringify(byStateUrl)}); process.stdout.write(JSON.stringify({ v: m.loadSettings()?.core_max_positions ?? '__absent__' }))`)
+        assert.equal(r.status, 0, r.stderr)
+        return { v: JSON.parse(r.stdout).v, err: r.stderr }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    const absent = loaded({})
+    assert.equal(absent.v, 10, 'loadSettings 부재 승계가 10 이 아니다')
+    assert.doesNotMatch(absent.err, /core_max_positions/, '부재인데 손상 경고를 냈다')
+    assert.equal(loaded({ core_max_positions: 1 }).v, 1)
+    for (const bad of ['x', 0, 11, 2.5, '5']) {
+      const r = loaded({ core_max_positions: bad })
+      assert.deepEqual(r.v, bad, `손상 ${JSON.stringify(bad)} 를 고쳤다 — 3지점 연쇄가 무너진다`)
+      assert.match(r.err, /settings\.core_max_positions=/, `손상 ${JSON.stringify(bad)} 에 stderr 경고가 없다`)
+    }
+  })
+
+  check('G-BY9 미러·동기화 — v(N−1) 키 없음 · vN 값 그대로 · 손상 컬럼만 생략 · 15 는 싣는다 · ★ 시드 settings + vN 원격 → planConfig ok', () => {
+    const V = byMap.CORE_MAX_SCHEMA_VERSION
+    const S = clone2(SEED_SETTINGS)
+    assert.equal(Object.hasOwn(byMap.settingsRow(S, V - 1, SEED_STRATEGIES), 'core_max_positions'), false, '0027 미적용 DB 에 core_max_positions 를 싣는다 — PATCH 4xx 로 settings 가 영구 실패한다')
+    assert.equal(byMap.settingsRow(S, V, SEED_STRATEGIES).core_max_positions, 10)
+    const logs = []
+    for (const bad of [0, '5', 2.5, -3, null]) {
+      const row = byMap.settingsRow({ ...S, core_max_positions: bad }, V, SEED_STRATEGIES, (m) => logs.push(m))
+      assert.ok(row, `손상 ${JSON.stringify(bad)} 에 행 전체를 건너뛰었다 — 컬럼 단위 생략이어야 한다`)
+      assert.equal(Object.hasOwn(row, 'core_max_positions'), false, `손상 ${JSON.stringify(bad)} 를 실었다(clamp·대체 금지 · DB 가 거부한다)`)
+      assert.equal(row.core_pct, 0, 'core_pct 가 함께 사라졌다')
+      assert.equal(row.uptrend_max_positions, S.uptrend_max_positions, '다른 컬럼이 함께 사라졌다')
+    }
+    assert.ok(logs.length >= 5 && logs.every((m) => /core_max_positions 컬럼 생략/.test(m)), `생략 로그: ${logs.join(' | ')}`)
+    assert.equal(byMap.settingsRow({ ...S, core_max_positions: 15 }, V, SEED_STRATEGIES).core_max_positions, 15, '정책 상한 밖(15)을 미러가 거른다 — 동기화 왕복이 손실된다')
+    // ★ 시드 settings + vN 원격 행 → 투영 왕복 무손실(unsyncable 아님) · v(N−1) 은 R2-4 수용 거동
+    const project = { settingsRow: byMap.settingsRow, strategyRows: byMap.strategyRows }
+    const planAt = (v) =>
+      byD.planConfig(
+        {
+          schemaVersion: v,
+          local: { settings: clone2(S), strategies: clone2(SEED_STRATEGIES) },
+          remote: { settings: byMap.settingsRow(S, v, SEED_STRATEGIES), strategies: byMap.strategyRows(SEED_STRATEGIES) },
+          base: null,
+          adopt: null,
+          removedKeys: SEED_RETIRED_KEYS,
+        },
+        project,
+      )
+    const ok = planAt(V)
+    assert.equal(ok.status, 'ok', `★ 시드 settings 가 vN 에서 unsyncable 이다: ${JSON.stringify(ok.unsyncable)}`)
+    const old = planAt(V - 1)
+    assert.equal(old.status, 'unsyncable', 'R2-4 전제 — 0027 미만 원격은 settings 묶음 unsyncable 이어야 한다(첫날 수용 거동)')
+    assert.ok(old.unsyncable.some((m) => m.includes('core_max_positions')), `unsyncable 사유에 core_max_positions 가 없다: ${old.unsyncable}`)
+    // engine/sync/* 코드 변경 0 이 기대값 — 이 키를 이름으로 아는 동기화 코드가 없다(투영이 자동으로 무손실)
+    for (const f of readdirSync(join(REPO_ROOT_PATH, 'engine', 'sync'))) {
+      assert.doesNotMatch(byLf('engine', 'sync', f), /core_max_positions/, `engine/sync/${f} 가 core_max_positions 를 직접 다룬다 — 투영 사본이다`)
+    }
+  })
+
+  check('G-BY10 마이그레이션 — 번호 = CORE_MAX_SCHEMA_VERSION · add column int not null default 10 · CHECK >= 1 · 상한 CHECK 0건', () => {
+    const V = byMap.CORE_MAX_SCHEMA_VERSION
+    const dir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+    const files = readdirSync(dir).filter((f) => f.startsWith(String(V).padStart(4, '0') + '_'))
+    assert.equal(files.length, 1, `${V} 번 마이그레이션이 ${files.length}개다`)
+    const sql = readFileSync(join(dir, files[0]), 'utf8').replace(/\r\n/g, '\n')
+    const code = sql.split('\n').filter((l) => !/^\s*--/.test(l)).join('\n')
+    assert.match(code, new RegExp(`add column if not exists core_max_positions int not null default ${byState.CORE_MAX_POSITIONS_DEFAULT};`), 'add column 문이 스펙과 다르다(default = CORE_MAX_POSITIONS_DEFAULT)')
+    assert.match(code, /check \(core_max_positions >= 1\)/, '하한 CHECK 가 없다')
+    assert.doesNotMatch(code, /core_max_positions\s*(<|<=|between)/, '상한 CHECK 가 있다 — 정책 상한은 코드(TOP_N)가 소유한다')
+    assert.match(code, new RegExp(`insert into public\\.schema_version \\(version\\) values \\(${V}\\) on conflict do nothing;`), 'schema_version 기록이 번호와 다르다')
   })
 }
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

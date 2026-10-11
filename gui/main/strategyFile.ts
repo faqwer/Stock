@@ -153,6 +153,14 @@ const CORE_STRATEGY_KEY = 'core-monthly-factor'
  */
 export const MAX_POSITION_SIZE_PCT = 20
 
+/**
+ * 월간 보유 상한(`settings.core_max_positions`)의 GUI 저장 검증 상한 (후보 BY R1-2).
+ * 원천은 `scripts/core-monthly.mjs::TOP_N` 이다 — GUI 번들이 엔진 스크립트를 import 하지 않으므로
+ * 사본이고, `engine/state.mjs::CORE_MAX_POSITIONS_DEFAULT` 와 함께 `G-BY1` 이 동치를 잰다.
+ * 저장 경로(`validateCapital`)는 BY-B 가 붙인다.
+ */
+export const CORE_MAX_POSITIONS_LIMIT = 10
+
 /** 문자열 필드 화이트리스트(§③-1). 저장 시 이 목록의 키만 받는다. */
 const STRATEGY_STRING_FIELDS = ['strategy_key', 'display_name'] as const
 const STRATEGY_NUMBER_FIELDS = [

@@ -38,6 +38,7 @@ import {
   capitalPcts,
   loadSettings,
   loadStrategies,
+  positionBucket,
   positionsPath,
   readJSON,
   resolveActiveStrategies,
@@ -548,15 +549,39 @@ export function regimeMultiplierFor(regime) {
   return Number.isFinite(m) ? m : 0.5
 }
 
+// 몫의 정의는 `engine/state.mjs::positionBucket` 한 벌이다(BY R3 · 데몬·risk.mjs 와 공유). 재export 는 테스트 호환.
+export { positionBucket }
+
 /**
- * 포지션의 자금 몫 (§6.2 · G-12).
+ * 빈 슬롯 — 몫별로 따로 센다 (BY R3 · R3b · 순수 함수).
  *
- * **옛 포지션(`capitalBucket` 없음)은 새틀라이트다.** 자동 재분류하지 않는다 — ② 는 코어를
- * 골라 낼 근거(팩터 스코어)를 갖지 않는다. 이 한 줄이 "null 은 코어가 아니다" 의 유일한
- * 정의이고, ③ 이 코어 예외 분기를 만들 때 이 함수를 그대로 쓴다.
+ * 국면 동시보유 상한은 **단기 매매 보유만** 센다(월간 보유 제외) · 월간 보유는 `coreMaxPositions` 로 센다.
+ * 상한의 원천은 `settings.<regime>_max_positions` 를 실은 `capitalPlan` 스냅샷이다(R3b) —
+ * ⛔ `regime.json params.maxPositions`(옛 상수 5/3/2) 로 되돌리지 마라 · ⛔ 손상값을 상수로 대체하지 마라.
+ * 손상(비정수·범위 밖)은 **그 몫 0 슬롯**(신규 0 · 시세 조회 0 · 안전 방향)이고, 유한한 손상은
+ * apply-plan 이 계획 전체를 거부한다. 음수(보유 > 상한)는 0 이다 — 설정값이 아니라 남은 자리 수다.
  */
-export function positionBucket(p) {
-  return p?.capitalBucket === 'core' ? 'core' : 'satellite'
+export function freeSlots({ regimeMaxPositions, coreMaxPositions, holdings }) {
+  const list = Array.isArray(holdings) ? holdings : []
+  const coreHeld = list.filter((p) => positionBucket(p) === 'core').length
+  const satHeld = list.length - coreHeld
+  const regimeOk = Number.isInteger(regimeMaxPositions) && regimeMaxPositions >= 0 && regimeMaxPositions <= 100
+  const coreOk = Number.isInteger(coreMaxPositions) && coreMaxPositions >= 1 && coreMaxPositions <= TOP_N
+  return {
+    satSlots: Math.max(0, (regimeOk ? regimeMaxPositions : 0) - satHeld),
+    coreSlots: coreOk ? Math.max(0, coreMaxPositions - coreHeld) : 0,
+    satHeld,
+    coreHeld,
+  }
+}
+
+/**
+ * 월간 보유 종목당 예산 = 월간 보유 예산 ÷ 월간 보유 상한 (BY R4-1 · 판정 4).
+ * 상한이 `1~TOP_N` 정수가 아니면 `null` — 0 나누기·NaN 을 만들지 않고 코어 루프에 들어가지 않는다.
+ */
+export function corePerNameBudgetKRW(coreBudgetKRW, coreMaxPositions) {
+  if (!Number.isInteger(coreMaxPositions) || coreMaxPositions < 1 || coreMaxPositions > TOP_N) return null
+  return Math.floor(coreBudgetKRW / coreMaxPositions)
 }
 
 /** 코어 보유 시세의 1차 소스(`positions.lastPrice`)를 신선하다고 볼 기준 시각 (KST). */
@@ -675,6 +700,8 @@ export function computeCapitalPlan({
   unsetFallback,
   regimeMultiplier,
   regimeMaxPositions,
+  // BY R3 — 월간 보유 상한(`settings.core_max_positions` 원값). 세탁하지 않는다(regimeMaxPositions 와 같은 규약).
+  coreMaxPositions,
   // ④ §6.2 — 국면 노출 상한(%). **부재는 100 이다** = 상한 없음 = ④ 이전 동작. 마이그레이션이
   // 매매 정책을 바꾸지 않게 하는 자리이고(② §6.1 과 같은 방향), 손상값은 여기서 고치지 않는다.
   regimeExposurePct = 100,
@@ -719,6 +746,8 @@ export function computeCapitalPlan({
     // 다시 본다(§4.3 규약). **비수치는 0 으로 접는다** — 0 은 "진입 없음" 이라 안전 방향이고,
     // 유한한 손상값(150)은 그대로 실려 apply-plan 의 `intIn(0,100)` 이 계획을 거부한다.
     regimeMaxPositions: Number.isFinite(regimeMaxPositions) ? regimeMaxPositions : 0,
+    // BY R3 — 같은 규약: 비수치는 0(apply-plan 이 `intIn(1, TOP_N)` 으로 거부) · 유한한 손상은 그대로.
+    coreMaxPositions: Number.isFinite(coreMaxPositions) ? coreMaxPositions : 0,
     // ④ §6.2 — 편성 시점 **스냅샷**. apply-plan 은 이 값으로 산술 정합만 재계산하고 라이브
     // `settings` 를 다시 읽지 않는다(세 원천 확산 회피). 손상값도 그대로 실어 보낸다 —
     // 여기서 숫자로 세탁하면 `intIn(0,100)` 이 잡을 기회가 사라진다(§4.2 연쇄).
@@ -753,6 +782,7 @@ export const PLAN_SKIP_REASON = Object.freeze({
   PLAN_REJECTED: '가격선 산출 거부',
   HELD: '보유 중',
   REGIME_MAX_POSITIONS: '국면 포지션 상한',
+  CORE_MAX_POSITIONS: '월간 보유 상한',
   BUDGET_INVALID: '예산 이상',
   BUDGET_SHORT: '예산 잔액 부족',
   SESSION_NOT_CONFIRMED: '정규장 미확인(휴장 의심·조회 실패)',
@@ -907,17 +937,30 @@ export function summarizeSkipReasons(reasons) {
  * 코어가 먹은 몫을 빼고 남은 자리만 신규 편성에 쓴다(§11-B). 사이클 skip 이면 이 값이 0 이라
  * 코어 후보가 자동으로 전부 제외된다(§11-B-1-fc).
  */
-export function allocateCandidates(candidates, { coreNewEntryCapKRW, regimeSatelliteCapKRW, regimeMaxPositions }) {
+export function allocateCandidates(
+  candidates,
+  { coreNewEntryCapKRW, regimeSatelliteCapKRW, regimeMaxPositions, coreMaxPositions },
+) {
   let coreLeft = Number.isFinite(coreNewEntryCapKRW) ? coreNewEntryCapKRW : 0
   let satLeft = Number.isFinite(regimeSatelliteCapKRW) ? regimeSatelliteCapKRW : 0
+  // BY R3 — 채택 수도 몫별이다. 빈 슬롯이 이미 잘라 주지만 방어선으로 남긴다(R3b-3 · LLM 경로·순서 변경 대비).
+  // 비수치는 0 = 그 몫 전부 제외(fail-closed).
   const maxN = Number.isFinite(regimeMaxPositions) ? regimeMaxPositions : 0
+  const coreMaxN = Number.isFinite(coreMaxPositions) ? coreMaxPositions : 0
+  let satN = 0
+  let coreN = 0
   const accepted = []
   const skipped = []
   const reasons = {}
   for (const c of candidates ?? []) {
     const ticker = String(c?.ticker ?? '')
-    if (accepted.length >= maxN) {
+    const isCore = positionBucket(c) === 'core'
+    if (!isCore && satN >= maxN) {
       pushSkip(skipped, reasons, 'REGIME_MAX_POSITIONS', `${ticker} 국면 포지션 상한 ${maxN}건 초과 (우선순위 하위)`)
+      continue
+    }
+    if (isCore && coreN >= coreMaxN) {
+      pushSkip(skipped, reasons, 'CORE_MAX_POSITIONS', `${ticker} 월간 보유 상한 ${coreMaxN}건 초과 (우선순위 하위)`)
       continue
     }
     const need = Number(c?.budgetKRW)
@@ -925,7 +968,6 @@ export function allocateCandidates(candidates, { coreNewEntryCapKRW, regimeSatel
       pushSkip(skipped, reasons, 'BUDGET_INVALID', `${ticker} 예산 이상 (${c?.budgetKRW})`)
       continue
     }
-    const isCore = c?.capitalBucket === 'core'
     const left = isCore ? coreLeft : satLeft
     if (need > left) {
       pushSkip(skipped, reasons, 'BUDGET_SHORT',
@@ -934,8 +976,13 @@ export function allocateCandidates(candidates, { coreNewEntryCapKRW, regimeSatel
       )
       continue
     }
-    if (isCore) coreLeft -= need
-    else satLeft -= need
+    if (isCore) {
+      coreLeft -= need
+      coreN++
+    } else {
+      satLeft -= need
+      satN++
+    }
     accepted.push(c)
   }
   return { accepted, skipped, reasons }
@@ -1172,6 +1219,7 @@ async function main() {
       //    숫자로 만들면 `loadSettings` 가 손상값을 흘려보낸 결정이 무의미해지고
       //    `apply-plan` 의 `intIn(0,100)` 이 잡을 기회가 사라진다. 그대로 스냅샷에 싣는다.
       regimeMaxPositions: active.regimeMaxPositions,
+      coreMaxPositions: settings?.core_max_positions,
       regimeExposurePct: active.regimeExposurePct,
       coreReservedByHoldings: coreReserve.coreReservedByHoldings,
       coreCycleSkipped: coreReserve.coreCycleSkipped,
@@ -1246,10 +1294,19 @@ async function main() {
   const quotaWarn = effectiveQuotaWarning(activeStrategies, capitalPlan.regimeMaxPositions, regime)
   if (quotaWarn) process.stderr.write(quotaWarn + '\n')
 
-  // 6) 빈 슬롯
-  const slots = (params.maxPositions ?? 0) - holdings.length
-  if (!(slots > 0)) {
-    emptyPlan(`빈 슬롯 없음 (최대 ${params.maxPositions} / 보유 ${holdings.length})`)
+  // 6) 빈 슬롯 — 몫별 (BY R3 · R3b). 국면 상한의 원천은 `capitalPlan` 스냅샷(= settings 원값)이고
+  //    regime.json 의 옛 상수는 여기서 쓰지 않는다 — 같은 값이 allocateCandidates·apply-plan·데몬으로
+  //    간다. 두 몫이 다 막혔을 때만 끝낸다(월간 보유는 예산이 있어야 자리다).
+  const { satSlots, coreSlots, satHeld, coreHeld } = freeSlots({
+    regimeMaxPositions: capitalPlan.regimeMaxPositions,
+    coreMaxPositions: capitalPlan.coreMaxPositions,
+    holdings,
+  })
+  if (!(satSlots > 0) && !(capitalPlan.coreBudgetKRW > 0 && coreSlots > 0)) {
+    emptyPlan(
+      `빈 슬롯 없음 (단기 매매 상한 ${capitalPlan.regimeMaxPositions} / 보유 ${satHeld} · ` +
+        `월간 보유 상한 ${capitalPlan.coreMaxPositions} / 보유 ${coreHeld})`,
+    )
     return
   }
 
@@ -1283,7 +1340,7 @@ async function main() {
   process.stderr.write(
     `기준자산 ${baseEquityKRW.toLocaleString('ko-KR')}원 ` +
       `(주문가능 ${orderableCash.toLocaleString('ko-KR')} + 보유 ${holdingsValue.toLocaleString('ko-KR')}) · ` +
-      `빈 슬롯 ${slots} · 코어 ${capitalPlan.coreBudgetKRW.toLocaleString('ko-KR')} / ` +
+      `빈 슬롯 단기 ${satSlots} · 월간 ${coreSlots} · 코어 ${capitalPlan.coreBudgetKRW.toLocaleString('ko-KR')} / ` +
       `새틀라이트 ${capitalPlan.satelliteBudgetKRW.toLocaleString('ko-KR')}원` +
       `${capitalPlan.unsetFallback ? ' (미설정 — 전액 새틀라이트)' : ''}\n`,
   )
@@ -1309,14 +1366,16 @@ async function main() {
   //      이미 상한에서 빼 두었다(② §11-D-1).
   //      BX — 코어 예산 0(비율 미설정 · `SETTINGS_UNSET`)이면 `planCoreCandidate` 가 전부 버리는 게
   //      루프 전에 확정이다. 돌면 종목마다 KIS 헛조회(guest 칸) + "가격선 산출 거부" 집계만 남는다.
-  if (monthly.top.length > 0 && capitalPlan.coreBudgetKRW > 0) {
-    // §6.4 근거 — 코어 몫을 상위 N 으로 균등 분할한다. 상한(`coreNewEntryCapKRW`)은
-    // `allocateCandidates` 가 따로 자른다.
-    const perName = Math.floor(capitalPlan.coreBudgetKRW / TOP_N)
+  //      BY — 월간 보유 빈 슬롯이 0 이어도 들어가지 않는다(KIS 0건).
+  // BY R4-1 — 종목당 예산 = 코어 몫 ÷ 월간 보유 상한(판정 4). 상한이 손상이면 null → 루프에 들어가지 않는다.
+  // 상한(`coreNewEntryCapKRW`)은 `allocateCandidates` 가 따로 자른다.
+  const perName = corePerNameBudgetKRW(capitalPlan.coreBudgetKRW, capitalPlan.coreMaxPositions)
+  if (monthly.top.length > 0 && capitalPlan.coreBudgetKRW > 0 && coreSlots > 0 && perName !== null) {
     for (const s of monthly.top) {
       // 빈 슬롯을 넘겨 시세를 받아도 `allocateCandidates` 가 어차피 자른다 — 그만큼이
       // 데몬과 나눠 쓰는 KIS 예산(BG-2 임대 guest 칸)을 잡아먹는 호출이다(새틀라이트 루프와 같은 규칙).
-      if (priced.length >= slots) break
+      // 이 루프 앞에서 `priced` 는 비어 있다 — 길이가 곧 이 루프가 담은 코어 수다.
+      if (priced.length >= coreSlots) break
       const ticker = String(s.ticker)
       if (held.has(ticker)) {
         pushSkip(skipped, reasons, 'HELD', `${ticker} 코어 보유 중`)
@@ -1421,8 +1480,10 @@ async function main() {
   }
   const assignedSatellites = assignByPriority(satelliteInputs, activeStrategies, regime, skipped, reasons)
 
+  // BY R3 — 이 루프가 담은 **단기 매매 수**로 자른다(앞서 담긴 코어는 자기 몫이라 세지 않는다).
+  const coreCount = priced.length
   for (const c of assignedSatellites) {
-    if (priced.length >= slots) break
+    if (priced.length - coreCount >= satSlots) break
     const ticker = String(c.ticker ?? '')
 
     if (!(await sessionLive())) {
@@ -1521,6 +1582,7 @@ async function main() {
     coreNewEntryCapKRW: capitalPlan.coreNewEntryCapKRW,
     regimeSatelliteCapKRW: capitalPlan.regimeSatelliteCapKRW,
     regimeMaxPositions: capitalPlan.regimeMaxPositions,
+    coreMaxPositions: capitalPlan.coreMaxPositions,
   })
   const accepted = alloc.accepted
   skipped.push(...alloc.skipped)

@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url'
 
 import { statePath } from '../engine/paths.mjs'
 import {
+  CORE_MAX_POSITIONS_DEFAULT,
   EXPOSURE_PCT_DEFAULT,
   MAX_POSITIONS_DEFAULT,
   readJSON,
@@ -215,6 +216,10 @@ const SETTINGS_BASE = {
   // ★ Supabase 는 **단방향 미러**다 — DB 를 고쳐도 데몬은 이 파일만 읽는다.
   core_pct: 0,
   satellite_pct: 0,
+  // BY R1-4 — 월간 보유 상한. `fillMissing` 이 **부재일 때만** 물질화한다(손상값은 고치지 않는다 ·
+  // `loadSettings` 의 부재 승계와 같은 상수). 이 키가 미러 투영(`settingsRow`)과 짝이 안 맞으면
+  // 동기화가 settings 묶음을 unsyncable 로 본다 — 둘은 같은 커밋이다.
+  core_max_positions: CORE_MAX_POSITIONS_DEFAULT,
 }
 
 /**

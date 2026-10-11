@@ -30,7 +30,7 @@ import { loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // `getOrderableCashRetryOnce`(BS) — 현금 검증의 주문가능현금 조회도 같은 규약으로 1회 재시도한다.
 // `confirmSessionToday`(BA R4) — 오늘 정규장 세션 확인. 정의·사유 문장은 build-plan 한 벌이다.
 import { confirmSessionToday, financialVerdict, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, screenStatus, sessionNotConfirmedText } from './build-plan.mjs'
-import { markSnapshotConsumed } from './core-monthly.mjs'
+import { markSnapshotConsumed, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
 const args = process.argv.slice(2)
@@ -424,9 +424,22 @@ function validateCapitalPlan(pl) {
     }
   }
 
-  if (maxPosOk && Array.isArray(pl.candidates) && pl.candidates.length > cp.regimeMaxPositions) {
+  // BY R3 — 후보 수 상한은 **몫별**이다. 국면 상한은 단기 매매 후보만 세고, 월간 보유 후보는
+  // `coreMaxPositions` 로 센다(데몬 `evaluateEntry`·build-plan 빈 슬롯과 같은 규약 — 한쪽만 되돌리면
+  // 계획은 통과하는데 데몬이 거부한다).
+  // `coreMaxPositions` 는 **있으면** 1~TOP_N 정수 · **없으면** 월간 보유 후보가 있을 때만 거부한다 —
+  // 휴면 LLM 경로의 미설정 템플릿(코어 0건)을 깨지 않는다. 룰 경로는 항상 싣는다.
+  const cands = Array.isArray(pl.candidates) ? pl.candidates : []
+  const coreN = coreCandidates(pl).length
+  const satN = cands.length - coreN
+  if (maxPosOk && satN > cp.regimeMaxPositions) {
     // build-plan 은 절차 4 로 자르지만 LLM 경로는 그 알고리즘을 돌지 않는다.
-    push('candidates', `국면 포지션 상한 ${cp.regimeMaxPositions}건 초과: ${pl.candidates.length}건`)
+    push('candidates', `국면 포지션 상한 ${cp.regimeMaxPositions}건 초과: 단기 매매 후보 ${satN}건`)
+  }
+  if (cp.coreMaxPositions === undefined) {
+    if (coreN > 0) push(at('coreMaxPositions'), `월간 보유 후보가 있는데 coreMaxPositions 가 없다 (${coreN}건)`)
+  } else if (intIn('coreMaxPositions', 1, TOP_N) && coreN > cp.coreMaxPositions) {
+    push('candidates', `월간 보유 상한 ${cp.coreMaxPositions}건 초과: 월간 보유 후보 ${coreN}건`)
   }
 
   // 사이클 fail-closed 양방향 정합 (§11-B-1-fc)
@@ -515,8 +528,9 @@ function validateCapitalBucket(pl) {
   //   항상 false 라 조용히 통과한다(바로 위 `coreNewEntryCapKRW` 주석이 지불한 것과 같은 유형).
   //   ⛔ 분모를 `satelliteBudgetKRW` 로 바꾸지 마라 — `budgetKRW` 의 정의(`build-plan.mjs` 의
   //   `baseEquityKRW × positionSizePct / 100`)와 갈라져 같은 설정이 모드에 따라 다르게 판정된다.
-  //   ⛔ `capitalBucket` 으로 가리지 마라 — 코어는 `floor(coreBudgetKRW / TOP_N)` 이라 구조적으로
-  //   상한 아래이고(동작 변화 0), `TOP_N`·`corePct` 가 바뀌는 날 공짜로 잡힌다.
+  //   ⛔ `capitalBucket` 으로 가리지 마라 — 코어는 `floor(coreBudgetKRW / coreMaxPositions)` 라
+  //   `corePct ≤ 20 × coreMaxPositions` 이면 상한 아래이고(BY R4), 그 조합을 넘긴 손편집은
+  //   여기서 공짜로 잡힌다(계획 전체 거부 · clamp 하지 않는다).
   //   ⚠️ **여기에는 `KRW_TOL` 을 붙이지 않는다 — 아래 세 검사와 다른 축이다.** 그쪽은 floor 된
   //   값들의 **합계**라 1원 오차가 자연스럽지만, 이쪽은 단일 값을 **같은 산식**의 상한과 잰다
   //   (`budgetKRW` 도 `cap` 도 `floor(base × pct/100)` 이라 비중이 20 이면 정확히 같은 값이다).

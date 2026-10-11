@@ -6,6 +6,9 @@
  * 손절이 항상 익절보다 먼저. 갭으로 동시 조건 발생 시 손실 회피 우선.
  */
 
+// 몫의 정의는 한 벌이다(BY R3) — 순수 함수라 I/O 를 들여오지 않는다.
+import { positionBucket } from './state.mjs'
+
 /**
  * 매수 금액에 얹는 현금 여유분(수수료·호가 반올림). apply-plan의 예산 축소와
  * executor의 매수 게이트가 같은 값을 써야 하므로 여기 한 곳에만 둔다. .env로 노출하지 않는다.
@@ -320,12 +323,19 @@ export function dailyLossExitSignals(positions, excludeTickers = new Set()) {
  * 계획 후보 1건에 대한 진입 시그널.
  * @param candidate plan.candidates[i]
  * @param price 현재가
- * @param portfolio { positionsCount, holdings: [{ticker,...}] }
- * @param regimeParams state/regime.json.params
+ * @param portfolio { holdings: [{ticker, capitalBucket,...}] }
+ * @param regimeParams { allowNewEntry, maxPositions, coreMaxPositions } (daemon `currentRegimeParams`)
  */
 export function evaluateEntry(candidate, price, portfolio, regimeParams) {
   if (!regimeParams?.allowNewEntry) return null
-  if (portfolio.positionsCount >= regimeParams.maxPositions) return null
+  // BY R3 — 보유 수 상한은 **몫별**이다. 국면 최대 종목 수(`maxPositions`)는 단기 매매 보유만 세고,
+  // 월간 보유는 `coreMaxPositions` 로 따로 센다. `build-plan` 빈 슬롯·`allocateCandidates`·
+  // `apply-plan` 후보 수와 같은 규약이라 한 곳만 되돌리면 계획은 담는데 여기서 거부한다.
+  // 비정수 상한(손상·누락)은 진입 0 — fail-closed(비교가 false 로 새면 상한이 풀린다).
+  const bucket = positionBucket(candidate)
+  const cap = bucket === 'core' ? regimeParams.coreMaxPositions : regimeParams.maxPositions
+  const held = portfolio.holdings.filter((h) => positionBucket(h) === bucket).length
+  if (!Number.isInteger(cap) || held >= cap) return null
   if (portfolio.holdings.some((h) => h.ticker === candidate.ticker)) return null
   if (!Number.isFinite(price) || price <= 0) return null
 

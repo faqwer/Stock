@@ -61,6 +61,14 @@ export const MULTI_STRATEGY_SCHEMA_VERSION = 17
  */
 export const SYNC_DOC_SCHEMA_VERSION = 22
 
+/**
+ * `settings.core_max_positions`(월간 보유 상한)를 만든 마이그레이션 번호 (후보 BY · 0027).
+ *
+ * 미만인 DB 에는 그 컬럼이 없다 — 실으면 PATCH 가 4xx 로 영구 실패한다(settings 는 drain 맨 앞).
+ * 같은 형태의 가드이고 같은 이유다. 기본값 0("모른다")이면 키를 뺀다.
+ */
+export const CORE_MAX_SCHEMA_VERSION = 27
+
 // ---------------------------------------------------------------------------
 // positions
 // ---------------------------------------------------------------------------
@@ -506,6 +514,25 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
         continue
       }
       capCols[field] = v
+    }
+  }
+  // ★ BY R2 — 월간 보유 상한. 로컬 SSOT 에 시딩되는 키라 투영이 안 실으면 동기화가 settings 묶음을
+  //   매번 unsyncable 로 본다. 가드는 위와 같은 **컬럼 단위 생략**이고 판정 기준은 "DB 가 받아들이는가"
+  //   하나다(int4 · not null · `>= 1` CHECK) — 정책 상한(`TOP_N`)을 넘는 손편집(15)도 **싣는다**
+  //   (거부는 apply-plan 의 몫 · 그래야 왕복이 무손실이다). ⛔ clamp·기본값 대체 금지.
+  if (schemaVersion >= CORE_MAX_SCHEMA_VERSION) {
+    const v = settings.core_max_positions
+    let skip = null
+    if (!Number.isInteger(v)) skip = `정수가 아님 (${JSON.stringify(v)})`
+    else if (v < 1) skip = `1 미만 — 0027 CHECK 위반 (${v})`
+    else if (v > 2147483647) skip = `int4 범위 초과 (${v})`
+    if (skip) {
+      log?.(
+        `settings.core_max_positions 컬럼 생략 — ${skip} ` +
+          `(표시 축 · 매매 무관 · GUI 전략 탭에서 고치면 해소)`,
+      )
+    } else {
+      capCols.core_max_positions = v
     }
   }
 

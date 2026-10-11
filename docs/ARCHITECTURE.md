@@ -255,6 +255,8 @@ Stock/
 | CORRECTION | 2 | 8% | -2.5% | +3% | +6% | 1.875% | -5% | 신중 |
 | DOWNTREND | 0 | 0% | -2% | +2% | — | — | — | **금지** |
 
+**`params.maxPositions` 는 판정 원천이 아니다 — 원천은 `settings.<regime>_max_positions` 다 (후보 BY · R3b).** `build-plan` 빈 슬롯·`allocateCandidates`·`apply-plan` 후보 수·데몬 `evaluateEntry` 네 곳이 모두 그 값을 쓰고, 손상값은 상수(5/3/2)가 아니라 0(그 몫 신규 0)으로 본다. **국면 최대 종목 수는 단기 매매(`capitalBucket` satellite·null) 보유만 센다** — 월간 보유(`capitalBucket: core`)는 별도 상한 `settings.core_max_positions`(기본·상한 10 = `core-monthly.mjs::TOP_N`)로 센다. 몫의 정의는 `engine/state.mjs::positionBucket` 하나다.
+
 **★ 종목당 비중에는 상한 20% 가 걸려 있다 (후보 AC · 2026-09-13).** GUI 전략 편집(`gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT`)이 저장을 거부하고, 손편집·LLM 경로는 `scripts/apply-plan.mjs` 가 후보 예산(`budgetKRW > 기준자산 × 20%`)으로 잡아 **계획 전체를 exit 1** 로 거부한다. 어느 층도 값을 고치지 않는다(clamp 금지). 20 인 이유는 `max_positions` 최댓값 5 × 20% = 100% 이고 출하값(8~15)보다 엄격히 커서 동작 변화가 0 이기 때문이다. 포트폴리오 축(`regimeSatelliteCapKRW`·`exposure_pct`)은 **종목당 상한이 아니다** — `max_positions = 1` + 비중 100% 는 그 축을 전부 통과한다.
 
 DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DOWNTREND 전용 전략은 시딩하지 않으며(스키마 CHECK로 이중 차단, [`WORK-2026-08-17-stage-4-strategies.md`](archive/WORK-2026-08-17-stage-4-strategies.md) §③-3), 데몬은 국면 매핑 자체가 없어 자연 스킵한다. `trailingStopPct`는 시딩 시점에 `|stopLossPct| × 0.75`로 계산된 명시값이며 이후에는 컬럼 값이 유일한 진실이다(§③-2).
@@ -322,6 +324,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
     "coreNewEntryCapKRW": 4000000,
     "regimeMultiplier": 1,
     "regimeMaxPositions": 5,
+    "coreMaxPositions": 10,
     "regimeExposurePct": 100
   },
   "warnings": []
@@ -357,7 +360,8 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 | `coreReservedByHoldings` | 조건부 | `coreCycleSkipped=false`면 **0 이상 정수** · `true`면 **`null`**(값 확정 불가) |
 | `coreNewEntryCapKRW` | 필수 | 0 이상 · **정확히** `max(0, coreExposureCapKRW − coreReservedByHoldings)`(허용오차 없음) · 사이클 skip 이면 `0` |
 | `regimeMultiplier` | 필수 | 유한 **0~1** |
-| `regimeMaxPositions` | 필수 | **0~100 정수**. `candidates.length`가 이 값을 넘으면 계획 거부 — **상한 100 을 반드시 건다**(`>= 0`만 보면 손편집된 `150`이 통과해 동시보유 상한이 사실상 해제된다) |
+| `regimeMaxPositions` | 필수 | **0~100 정수**. **단기 매매(`capitalBucket: satellite`) 후보 수**가 이 값을 넘으면 계획 거부(월간 보유는 세지 않는다 · 후보 BY) — **상한 100 을 반드시 건다**(`>= 0`만 보면 손편집된 `150`이 통과해 동시보유 상한이 사실상 해제된다) |
+| `coreMaxPositions` | 조건부 | 월간 보유 상한(`settings.core_max_positions`) 스냅샷. **있으면 1~`TOP_N`(10) 정수** · 월간 보유 후보 수가 이 값을 넘으면 계획 거부 · **없으면 월간 보유 후보가 1건 이상일 때만 거부**(룰 경로는 항상 싣는다 · 후보 BY) |
 | `regimeExposurePct` | 필수 | **0~100 정수** |
 | `forcedRebalance` | **선택** | **소유자는 `validateMonthlyTrigger`**(`apply-plan.mjs:527~542`) — 이 행만 `validateCapitalPlan` 밖이다. boolean(없으면 `false`). `true`면 `CORE_FORCED_REBALANCE` 경고가 **정확히 1건**, `true`가 아니면 **0건**(양방향 정합). ⚠️ **`Y-6` 미해소** — 이 필드만 팩터 스냅샷과 대조되지 않아, LLM 경로가 붙이면 월경계 재시도 창을 우회해 임의 종목을 코어로 넣을 수 있다(오늘은 LLM 경로가 닫혀 미노출) |
 

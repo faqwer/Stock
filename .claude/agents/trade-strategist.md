@@ -92,7 +92,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 - `sellPctOfPosition` 합계가 100인가
 - `budgetKRW` 합계가 총자산의 국면 허용 범위를 넘지 않는가
 - **`budgetKRW` 합계 ≤ `capitalPlan.baseEquityKRW`** 이고, 새틀라이트 후보 합계 ≤ `capitalPlan.regimeSatelliteCapKRW` 인가 (스펙 ② 불변식 4)
-- **후보 수 ≤ `capitalPlan.regimeMaxPositions`** 인가
+- **단기 매매(`capitalBucket: satellite`) 후보 수 ≤ `capitalPlan.regimeMaxPositions`** 인가
 - 모든 후보에 `capitalBucket`·`strategyKey`가 있고, 최상위에 `capitalPlan`·`warnings`가 있는가
 - **`capitalPlan.regimeExposurePct`가 있고 0~100 정수인가** — 빠지면 계획 전체가 거부된다
 - **`capitalPlan.regimeSatelliteCapKRW`가 산식대로인가** — 하드코딩한 총자산이 남아 있지 않은가

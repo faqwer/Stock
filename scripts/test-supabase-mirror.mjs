@@ -553,6 +553,13 @@ const server = createServer((req, res) => {
         res.writeHead(400, { 'content-type': 'application/json' })
         return res.end('{"code":"23514","message":"new row for relation \\"settings\\" violates check constraint \\"uptrend_exposure_pct_range\\""}')
       }
+      // ★ 후보 BY — 0027 의 `core_max_positions` 제약(int4 · not null · `>= 1` CHECK)을 흉내낸다.
+      //   컬럼 단위 생략 가드가 빠지면 이 응답이 PATCH 를 400 으로 만든다(settings 는 drain 맨 앞).
+      const badCoreMax = rowsX.some((r) => 'core_max_positions' in r && !(Number.isInteger(r.core_max_positions) && r.core_max_positions >= 1))
+      if (badCoreMax) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"23514","message":"new row for relation \\"settings\\" violates check constraint \\"settings_core_max_positions_min\\""}')
+      }
     }
     if (req.method === 'POST' && req.url.startsWith('/rest/v1/settings')) {
       const rows = (() => { try { return JSON.parse(body) } catch { return [] } })()
@@ -1032,6 +1039,30 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   await new Promise((r) => setTimeout(r, 1200))
   ok('★★ 스텁 제약을 통과했다 — settings push 실패 로그 0건',
     !seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs') && /settings push 실패/.test(q.body)))
+  await mirror.stopMirror({ mode: 'paper', running: false })
+}
+
+// ── ★★ 후보 BY — core_max_positions 는 컬럼 단위 생략이다 (스텁이 0027 `>= 1` CHECK 를 흉내낸다)
+{
+  const from = seen.length
+  await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+  ok('BY 전제: 스텁 프로젝트가 0027 이상이다', LATEST >= map.CORE_MAX_SCHEMA_VERSION, `v${LATEST}`)
+  mirror.markSettings({ ...SEED_SETTINGS, core_max_positions: 0 }, SEED_STRATEGIES)
+  ok('BY 손상 픽스처 PATCH 가 나간다', await waitFor(() => seen.slice(from).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))))
+  const bad = JSON.parse(seen.slice(from).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).body)
+  ok('★★ BY 손상 core_max_positions(0)는 PATCH 본문에 없다 — 실으면 23514 로 settings 가 영구 실패한다', !('core_max_positions' in bad))
+  ok('★ BY 다른 컬럼은 그대로 실린다 (행 스킵 아님)', bad.core_pct === 0 && 'uptrend_max_positions' in bad)
+  await new Promise((r) => setTimeout(r, 1200))
+  ok('★★ BY 스텁 제약을 통과했다 — settings push 실패 로그 0건',
+    !seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs') && /settings push 실패/.test(q.body)))
+  await mirror.stopMirror({ mode: 'paper', running: false })
+
+  const from2 = seen.length
+  await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+  mirror.markSettings({ ...SEED_SETTINGS }, SEED_STRATEGIES)
+  ok('BY 정상 픽스처 PATCH 가 나간다', await waitFor(() => seen.slice(from2).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))))
+  const good = JSON.parse(seen.slice(from2).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).body)
+  eq('★ BY 시드 core_max_positions(10)는 PATCH 본문에 실린다 — 빠지면 동기화가 settings 를 unsyncable 로 본다', good.core_max_positions, 10)
   await mirror.stopMirror({ mode: 'paper', running: false })
 }
 
