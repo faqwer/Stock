@@ -157,9 +157,76 @@ export const MAX_POSITION_SIZE_PCT = 20
  * 월간 보유 상한(`settings.core_max_positions`)의 GUI 저장 검증 상한 (후보 BY R1-2).
  * 원천은 `scripts/core-monthly.mjs::TOP_N` 이다 — GUI 번들이 엔진 스크립트를 import 하지 않으므로
  * 사본이고, `engine/state.mjs::CORE_MAX_POSITIONS_DEFAULT` 와 함께 `G-BY1` 이 동치를 잰다.
- * 저장 경로(`validateCapital`)는 BY-B 가 붙인다.
  */
 export const CORE_MAX_POSITIONS_LIMIT = 10
+
+/**
+ * 월간 보유 비중 다이얼 잠금 (후보 BY R5-3 · 판정 8). `true` 면 `core_pct > 0` 저장을 거부한다 —
+ * 리밸런싱 탈락 매도(후보 `CA`)가 없으면 한 번 산 월간 보유 종목이 손절·일일 손실 청산 전까지
+ * 팔리지 않기 때문이다. **원천은 여기 한 곳**이고 렌더러는 `capital.locked`(IPC)로 받는다.
+ *
+ * ⛔ **해제는 `CA` 구현 커밋에서만** — `false` 로 바꾸고 `G-BY13` 의 단언과 잠금 문구를 함께 고친다.
+ * ⛔ 엔진 쪽 차단은 두지 않는다 — 판정 8 의 문면은 *저장 금지*이고 손편집은 기존 경로다.
+ */
+export const MONTHLY_DIAL_LOCKED = true
+
+/** 자금 배분 3키 — `settings.json` 안에서 이 파일이 쓰는 유일한 몫(`writeCapital`). */
+export interface Capital {
+  core_pct: number
+  satellite_pct: number
+  core_max_positions: number
+}
+
+export type CapitalCode = 'SHAPE' | 'SUM' | 'MAX_RANGE' | 'PER_NAME_CAP' | 'LOCKED'
+
+export type CapitalVerdict =
+  | { ok: true; value: Capital }
+  | { ok: false; code: CapitalCode; error: string }
+
+/**
+ * 자금 배분 검증 (후보 BY R5-1-2). **순서가 규칙의 일부다** — 첫 실패 하나만 낸다.
+ * 렌더러는 `strategies:capital-validate` 로 이 함수를 불러 빨강을 정한다(⛔ 렌더러 산식 사본).
+ *
+ * ⛔ **어떤 값도 고치지 않는다**(clamp·반올림·`Number()` 세탁 금지) — 거부만 한다. 합 ≠ 100 을
+ * 조용히 맞추면 사용자가 넣지 않은 비중으로 매매가 나간다(판정 3).
+ * 종목당 상한은 기존 `MAX_POSITION_SIZE_PCT` 를 쓴다(`G-AC2` 의 *"정확히 2벌"* — 새 선언 금지).
+ */
+export function validateCapital(
+  input: unknown,
+  { locked = MONTHLY_DIAL_LOCKED }: { locked?: boolean } = {},
+): CapitalVerdict {
+  const obj = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>
+  const c = obj.core_pct
+  const s = obj.satellite_pct
+  const m = obj.core_max_positions
+  const pct = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100
+  if (!pct(c) || !pct(s)) {
+    return { ok: false, code: 'SHAPE', error: '비중은 0~100 정수여야 합니다.' }
+  }
+  if (c + s !== 100) {
+    return { ok: false, code: 'SUM', error: `합이 100 이 아닙니다 (현재 ${c + s})` }
+  }
+  if (typeof m !== 'number' || !Number.isInteger(m) || m < 1 || m > CORE_MAX_POSITIONS_LIMIT) {
+    return { ok: false, code: 'MAX_RANGE', error: `월간 보유 상한은 1~${CORE_MAX_POSITIONS_LIMIT} 정수여야 합니다.` }
+  }
+  if (c > MAX_POSITION_SIZE_PCT * m) {
+    // 소수 1자리 내림 — 정수 연산으로 먼저 10배해 부동소수 오차(예: 0.1 단위 경계)를 피한다.
+    const perName = Math.floor((c * 10) / m) / 10
+    return {
+      ok: false,
+      code: 'PER_NAME_CAP',
+      error: `월간 보유 ${c}% ÷ ${m}종목 = 종목당 ${perName}% — 종목당 상한 ${MAX_POSITION_SIZE_PCT}% 를 넘습니다. 상한을 늘리거나 비중을 줄이세요.`,
+    }
+  }
+  if (locked && c > 0) {
+    return {
+      ok: false,
+      code: 'LOCKED',
+      error: '월간 보유 비중은 리밸런싱 탈락 매도(후보 CA)가 구현될 때까지 0% 만 저장할 수 있습니다.',
+    }
+  }
+  return { ok: true, value: { core_pct: c, satellite_pct: s, core_max_positions: m } }
+}
 
 /** 문자열 필드 화이트리스트(§③-1). 저장 시 이 목록의 키만 받는다. */
 const STRATEGY_STRING_FIELDS = ['strategy_key', 'display_name'] as const
@@ -238,7 +305,7 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
     if (strategy_key !== CORE_STRATEGY_KEY) {
       return {
         ok: false,
-        error: 'take_profit_2_pct: 새틀라이트 전략은 2차 익절(양수)이 필요합니다 — 없으면 그날 계획이 거부됩니다.',
+        error: 'take_profit_2_pct: 단기 매매 전략은 2차 익절(양수)이 필요합니다 — 없으면 그날 계획이 거부됩니다.',
       }
     }
     take_profit_2_pct = null
@@ -329,7 +396,7 @@ export function validateMapping(
       if (trimmed === CORE_STRATEGY_KEY) {
         return {
           ok: false,
-          error: `${regime}_strategy_keys: '${CORE_STRATEGY_KEY}' 는 ③ 이 소유하는 코어 전략입니다 — 새틀라이트 목록에 넣을 수 없습니다.`,
+          error: `${regime}_strategy_keys: '${CORE_STRATEGY_KEY}' 는 ③ 이 소유하는 월간 보유 전략입니다 — 단기 매매 목록에 넣을 수 없습니다.`,
         }
       }
       if (!strategies[trimmed]) {
@@ -414,6 +481,31 @@ export function writeMapping(dataRoot: string, mapping: Mapping): void {
   const next: SettingsFile = {
     updatedAt: new Date().toISOString(),
     settings: { ...current?.settings, ...mapping },
+  }
+  writeJsonAtomic(settingsPath(dataRoot), next)
+}
+
+/**
+ * 자금 배분 3키를 저장한다 (후보 BY R5-1-3). `writeMapping` 과 같은 **병합 쓰기** — 매핑 9필드·
+ * 배열·옛 단수 키는 그대로 남는다.
+ *
+ * **파일이 없거나 읽히지 않으면 실패한다** — `writeMapping` 과 다른 점이다. 읽기 실패(손상)인데
+ * 3키만 담은 새 파일로 덮으면 매핑이 통째로 사라져 그 날 국면 전략이 0 이 된다(신규 진입 정지).
+ * 시딩(`ensureLocalSeed`)이 선행이어야 한다.
+ */
+export function writeCapital(dataRoot: string, capital: Capital): void {
+  const current = readSettings(dataRoot)
+  if (!current) {
+    throw new Error('state/settings.json 이 없거나 읽을 수 없습니다. 데몬을 한 번이라도 기동해 시딩을 촉발하세요.')
+  }
+  const next: SettingsFile = {
+    updatedAt: new Date().toISOString(),
+    settings: {
+      ...current.settings,
+      core_pct: capital.core_pct,
+      satellite_pct: capital.satellite_pct,
+      core_max_positions: capital.core_max_positions,
+    } as Mapping,
   }
   writeJsonAtomic(settingsPath(dataRoot), next)
 }

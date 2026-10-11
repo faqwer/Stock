@@ -4,7 +4,7 @@ import type { PostmarketResponse, PostmarketStatus } from '../hooks/usePostmarke
 import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
 import type { SyncAdoptResponse, SyncStatus } from '../hooks/useSync'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
-import type { Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
+import type { Capital, CapitalVerdict, Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
 
 import type { Candle } from '../shared/types/candles'
 import type { Snapshot } from '../shared/types/snapshot'
@@ -112,6 +112,10 @@ declare global {
       read(): Promise<StrategiesState | IpcError>
       save(strategy: Strategy): Promise<{ ok: true; saved: string } | IpcError>
       saveMapping(mapping: Mapping): Promise<{ ok: true; saved: string } | IpcError>
+      /** 자금 배분 저장(후보 BY R5) — 가동 중 409 · 검증 실패 400(문구는 main `validateCapital`). */
+      saveCapital(capital: Capital): Promise<{ ok: true; saved: string } | IpcError>
+      /** 검증만 — 쓰기 없음 · 잠금 무관. 입력 변경마다 불러 빨강을 정한다. */
+      validateCapital(capital: unknown): Promise<CapitalVerdict | IpcError>
     }
     /**
      * 캔들 조회(T-1d 세션 3). **읽기 전용** — 파일 없으면 null(차트만 빔).

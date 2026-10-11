@@ -252,7 +252,7 @@ export function buildSummaryMessage(input: {
     `· 재배치: ${STEP_KO[marker.steps.rollover]}${rolloverNote ? ` — ${rolloverNote}` : ''}`,
   )
   // 발동일이 아니면 `exit 0` no-op 이다 — 성공과 구분하지 않는다(§4.4-4).
-  lines.push(`· 코어 편성: ${STEP_KO[marker.steps.core]}(해당 없는 날 포함)`)
+  lines.push(`· 월간 보유 편성: ${STEP_KO[marker.steps.core]}(해당 없는 날 포함)`)
   // 상세(무엇이 바뀌었나·무엇이 충돌했나)는 sync-state 가 스스로 1건 보낸다(R0-5) — 여기는 결과만.
   lines.push(
     `· 상태 동기화: ${STEP_KO[marker.steps.sync]}${

@@ -31,7 +31,7 @@ export interface Strategy {
 }
 
 /**
- * 국면 → 새틀라이트 전략 매핑 (④ §10.2).
+ * 국면 → 단기 매매 전략 매핑 (④ §10.2).
  *
  * **15회차 P7 2단계(종착) — 배열·상한 6필드가 required 로 승격됐다** — `StrategiesView.tsx`
  * (④ §10.3)가 국면별 편집 카드로 옮겨가면서 단수 키 드래프트를 걷어냈다. main 의
@@ -68,6 +68,36 @@ export interface StrategiesState {
    * "사용자 정의" 로 단정하면 거짓 표시가 된다. ⛔ 렌더러에 키를 하드코딩하지 마라.
    */
   builtinKeys: string[] | null
+  /** 자금 배분 다이얼 판독값 — main `strategies.ts::capitalState` 가 채운다(후보 BY R5-4). */
+  capital: CapitalState
+}
+
+/** 자금 배분 3키 — main `strategyFile.ts::Capital` 과 같은 shape. */
+export interface Capital {
+  core_pct: number
+  satellite_pct: number
+  core_max_positions: number
+}
+
+export type CapitalCode = 'SHAPE' | 'SUM' | 'MAX_RANGE' | 'PER_NAME_CAP' | 'LOCKED'
+
+/** main `validateCapital` 결과. ⛔ 렌더러에서 이 판정을 다시 계산하지 마라 — 규칙은 main 한 벌이다. */
+export type CapitalVerdict = { ok: true; value: Capital } | { ok: false; code: CapitalCode; error: string }
+
+export interface CapitalState {
+  /** 파일 원값 — 타입이 보장되지 않는다(손편집 `"30"`·`40.5` 도 그대로 온다). */
+  raw: { core_pct: unknown; satellite_pct: unknown; core_max_positions: unknown }
+  /** 두 비중이 정수면 원값 · 아니면 null(다이얼은 빈 원). `unset` 이면 0/100. */
+  display: { corePct: number; satellitePct: number } | null
+  verdict: { ok: true } | { ok: false; code: CapitalCode; error: string }
+  /** 두 비중이 모두 0 이거나 모두 부재 — 0/100 으로 보이고 빨강 아님(판정 6). */
+  unset: boolean
+  /** 잠금 중이면 `core_pct > 0` 저장이 `LOCKED` 로 거부된다(원천은 main `strategyFile.ts` 의 잠금 플래그 한 곳). */
+  locked: boolean
+  /** 월간 보유 상한 입력칸의 상한(`CORE_MAX_POSITIONS_LIMIT`). */
+  limit: number
+  /** 종목당 비중 상한 %(`MAX_POSITION_SIZE_PCT`) — 힌트 문구용. */
+  perNameCapPct: number
 }
 
 interface SaveResult {
@@ -88,6 +118,10 @@ export interface UseStrategies {
   reload: () => Promise<void>
   save: (strategy: Strategy) => Promise<boolean>
   saveMapping: (mapping: Omit<Mapping, 'id'>) => Promise<boolean>
+  /** 자금 배분 저장(후보 BY R5) — 성공 문구는 호출 화면이 정한다(`lastSave` 를 쓰지 않는다). */
+  saveCapital: (capital: Capital) => Promise<boolean>
+  /** 검증만 — 쓰기 없음. 실패(IPC 오류)는 null — 화면은 빨강으로 단정하지 않는다. */
+  validateCapital: (capital: unknown) => Promise<CapitalVerdict | null>
 }
 
 export function useStrategies(): UseStrategies {
@@ -167,5 +201,22 @@ export function useStrategies(): UseStrategies {
     [run],
   )
 
-  return { state, loadError, busy, actionError, lastSave, reload, save, saveMapping }
+  const saveCapital = useCallback(
+    async (capital: Capital) => {
+      setLastSave(null)
+      return run(() => window.strategies.saveCapital(capital))
+    },
+    [run],
+  )
+
+  const validateCapital = useCallback(async (capital: unknown): Promise<CapitalVerdict | null> => {
+    try {
+      const res = await window.strategies.validateCapital(capital)
+      return isIpcError(res) ? null : res
+    } catch {
+      return null
+    }
+  }, [])
+
+  return { state, loadError, busy, actionError, lastSave, reload, save, saveMapping, saveCapital, validateCapital }
 }

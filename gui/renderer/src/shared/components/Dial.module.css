@@ -1,0 +1,54 @@
+/*
+ * 시계 다이얼 (후보 BY R7). 색은 하드코딩하지 않는다 — 구간 색은 호출 화면이 테마 변수로 넘기고,
+ * 여기는 빈 배경·바늘·포커스 링만 테마 변수를 쓴다. rem 직접값(--space-* 없음).
+ */
+.dial {
+  width: 11rem;
+  height: 11rem;
+  flex: none;
+  touch-action: none;
+  user-select: none;
+  cursor: pointer;
+}
+
+.track {
+  fill: none;
+  stroke: var(--color-border);
+}
+
+.arc {
+  fill: none;
+}
+
+.noon {
+  stroke: var(--color-text-primary);
+  stroke-width: 1.5;
+}
+
+.hand {
+  cursor: grab;
+  outline: none;
+}
+
+.needle {
+  stroke: var(--color-text-primary);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+
+.hub {
+  fill: var(--color-text-primary);
+}
+
+.thumb {
+  fill: var(--color-surface-raised);
+  fill-opacity: 0.01;
+  stroke: var(--color-text-primary);
+  stroke-width: 2;
+}
+
+/* 포커스 링 — outline 은 SVG 요소에서 브라우저마다 달라 stroke 로 그린다. */
+.hand:focus-visible .thumb {
+  stroke: var(--color-accent);
+  stroke-width: 4;
+}

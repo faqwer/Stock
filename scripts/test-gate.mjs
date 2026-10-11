@@ -6269,7 +6269,7 @@ console.log('\n스펙 ④ — GUI 전략 저장 게이트 (G-N13 · G-N13b · G-
     )
     assert.equal(r.ok, false, '코어 상수가 새틀라이트 배열에 저장됐다 — stop_loss_pct=-8 로 태그된다')
     assert.match(r.error, /core-monthly-factor/)
-    assert.match(r.error, /새틀라이트/)
+    assert.match(r.error, /단기 매매/)
   })
 
   check('G-N23 (GUI) exposure_pct 는 Number.isInteger 계약이다 — 50.5 를 거부한다', () => {
@@ -22850,6 +22850,288 @@ console.log('\n후보 BY-A — 몫별 보유 수 · 월간 보유 상한 · 빈 
     assert.match(code, /check \(core_max_positions >= 1\)/, '하한 CHECK 가 없다')
     assert.doesNotMatch(code, /core_max_positions\s*(<|<=|between)/, '상한 CHECK 가 있다 — 정책 상한은 코드(TOP_N)가 소유한다')
     assert.match(code, new RegExp(`insert into public\\.schema_version \\(version\\) values \\(${V}\\) on conflict do nothing;`), 'schema_version 기록이 번호와 다르다')
+  })
+}
+// ---------------------------------------------------------------------------
+// 후보 BY-B — 자금 배분 다이얼 저장 경로 (G-BY12~14 · trading-engineer 몫)
+//   **컴파일 산출물**(`gui/dist/main`)을 본다 — 없거나 옛것이면 `npm --prefix gui run build:main`.
+//   ⚠️ 실제 `state/` 를 쓰지 않는다 — 전부 mkdtemp 루트.
+// ---------------------------------------------------------------------------
+console.log('\n후보 BY-B — 자금 배분 검증·잠금·병합 쓰기 (G-BY12~14)')
+{
+  const byReq = createRequire(import.meta.url)
+  const bySf = byReq(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategyFile.js'))
+  const bySt = byReq(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategies.js'))
+  const cap = (c, s, m) => ({ core_pct: c, satellite_pct: s, core_max_positions: m })
+  const unlocked = { locked: false }
+  const byRoot = (settings) => {
+    const root = mkdtempSync(join(tmpdir(), 'by-b-'))
+    mkdirSync(join(root, 'state'), { recursive: true })
+    if (settings !== undefined) {
+      writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ updatedAt: '2026-10-10T00:00:00.000Z', settings }))
+    }
+    return root
+  }
+  /** 파일 바이트 + mtime + state/ 디렉터리 목록 — 셋 다 같아야 "쓰기 0회" 다(tmp 잔재도 잡는다). */
+  const fingerprint = (root) => {
+    const f = join(root, 'state', 'settings.json')
+    return JSON.stringify({
+      bytes: existsSync(f) ? readFileSync(f, 'utf8') : null,
+      mtime: existsSync(f) ? statSync(f).mtimeMs : null,
+      ls: readdirSync(join(root, 'state')).sort(),
+    })
+  }
+  const MAPPING9 = {
+    uptrend_strategy_keys: ['turtle-20d-breakout', 'rsi2-pullback'],
+    sideways_strategy_keys: ['rsi2-pullback'],
+    correction_strategy_keys: ['bollinger-lower-reversion'],
+    uptrend_max_positions: 9,
+    sideways_max_positions: 6,
+    correction_max_positions: 2,
+    uptrend_exposure_pct: 100,
+    sideways_exposure_pct: 80,
+    correction_exposure_pct: 50,
+  }
+
+  check('G-BY12 validateCapital — R5-1-2 순서·code·문구 그대로 · 잠금 기본값 · 판독 상태(R5-4) · 거부 시 파일 쓰기 0회', () => {
+    const v = (c, s, m, o) => bySf.validateCapital(cap(c, s, m), o)
+    // ⓐ~ⓕ — 잠금 해제 주입
+    assert.deepEqual(v(20, 80, 1, unlocked), { ok: true, value: cap(20, 80, 1) }, 'ⓐ (20,80,1) 가 통과하지 않았다(종목당 20% 경계는 허용)')
+    assert.deepEqual(v(30, 70, 1, unlocked), {
+      ok: false,
+      code: 'PER_NAME_CAP',
+      error: '월간 보유 30% ÷ 1종목 = 종목당 30% — 종목당 상한 20% 를 넘습니다. 상한을 늘리거나 비중을 줄이세요.',
+    }, 'ⓑ (30,70,1)')
+    assert.equal(v(70, 30, 3, unlocked).error, '월간 보유 70% ÷ 3종목 = 종목당 23.3% — 종목당 상한 20% 를 넘습니다. 상한을 늘리거나 비중을 줄이세요.', 'ⓑ 소수 1자리 내림 표기')
+    assert.deepEqual(v(30, 50, 10, unlocked), { ok: false, code: 'SUM', error: '합이 100 이 아닙니다 (현재 80)' }, 'ⓒ (30,50,10)')
+    assert.deepEqual(v(0, 0, 10, unlocked), { ok: false, code: 'SUM', error: '합이 100 이 아닙니다 (현재 0)' }, 'ⓓ 0/0 은 저장하지 않는다(판독 표시만 0/100)')
+    for (const [c, s] of [[40.5, 59.5], ['30', 70], [101, -1], [null, 100], [undefined, 100]]) {
+      assert.deepEqual(v(c, s, 10, unlocked), { ok: false, code: 'SHAPE', error: '비중은 0~100 정수여야 합니다.' }, `ⓔ (${c},${s})`)
+    }
+    for (const bad of [0, 11, '5', 2.5, null, undefined]) {
+      assert.deepEqual(v(0, 100, bad, unlocked), { ok: false, code: 'MAX_RANGE', error: '월간 보유 상한은 1~10 정수여야 합니다.' }, `ⓕ max ${JSON.stringify(bad)}`)
+    }
+    assert.equal(bySf.validateCapital(null, unlocked).code, 'SHAPE', '입력이 객체가 아닌데 SHAPE 가 아니다')
+    // 순서 — 합 오류가 상한 오류보다 먼저 · 종목당 상한이 잠금보다 먼저
+    assert.equal(v(30, 50, 11, unlocked).code, 'SUM', '순서: SUM 이 MAX_RANGE 보다 먼저다')
+    assert.equal(v(30, 70, 1).code, 'PER_NAME_CAP', '순서: PER_NAME_CAP 이 LOCKED 보다 먼저다')
+    // 잠금 기본값(MONTHLY_DIAL_LOCKED)
+    assert.deepEqual(v(30, 70, 10), {
+      ok: false,
+      code: 'LOCKED',
+      error: '월간 보유 비중은 리밸런싱 탈락 매도(후보 CA)가 구현될 때까지 0% 만 저장할 수 있습니다.',
+    }, '잠금 기본값에서 (30,70,10) 이 LOCKED 가 아니다')
+    assert.deepEqual(v(0, 100, 10), { ok: true, value: cap(0, 100, 10) }, '잠금 중 (0,100,10) 이 거부됐다')
+    assert.equal(v(30, 70, 10, unlocked).ok, true, '잠금 해제 시 (30,70,10) 이 거부됐다')
+
+    // 판독 상태(R5-4) — 0/0·부재는 0/100 · 빨강 아님 · 부재 core_max_positions 는 10 승계 · 손상은 고치지 않는다
+    const st = bySt.capitalState
+    for (const s of [{ core_pct: 0, satellite_pct: 0 }, {}, null]) {
+      const r = st(s)
+      assert.equal(r.unset, true, `unset 판정 실패: ${JSON.stringify(s)}`)
+      assert.deepEqual(r.display, { corePct: 0, satellitePct: 100 })
+      assert.deepEqual(r.verdict, { ok: true }, '0/0 이 빨강이다(판정 6)')
+    }
+    const absentMax = st({ core_pct: 0, satellite_pct: 100 })
+    assert.equal(absentMax.unset, false)
+    assert.deepEqual(absentMax.verdict, { ok: true }, '부재 core_max_positions 를 10 으로 승계하지 않았다')
+    assert.equal(absentMax.raw.core_max_positions, undefined, 'raw 에 승계값을 심었다 — 원값이어야 한다')
+    assert.deepEqual(st({ core_pct: 0, satellite_pct: 100, core_max_positions: null }).verdict, { ok: true }, 'null core_max_positions 승계(loadSettings 와 같은 규약)')
+    const sum = st({ core_pct: 30, satellite_pct: 50, core_max_positions: 10 })
+    assert.deepEqual(sum.display, { corePct: 30, satellitePct: 50 }, '합 ≠ 100 을 조용히 맞췄다(판정 3)')
+    assert.equal(sum.verdict.code, 'SUM')
+    const shape = st({ core_pct: '30', satellite_pct: 70 })
+    assert.equal(shape.display, null)
+    assert.equal(shape.raw.core_pct, '30', 'raw 원값의 타입을 고쳤다')
+    assert.equal(shape.verdict.code, 'SHAPE')
+    assert.equal(st({ core_pct: 0, satellite_pct: 100, core_max_positions: 11 }).verdict.code, 'MAX_RANGE', '파일 초과값을 clamp 했다(판정 5)')
+    const lockedRead = st({ core_pct: 30, satellite_pct: 70, core_max_positions: 10 })
+    assert.equal(lockedRead.verdict.code, 'LOCKED', '손편집 0 초과가 LOCKED 경고 판독이 아니다(R7-5)')
+    assert.equal(lockedRead.locked, bySf.MONTHLY_DIAL_LOCKED)
+    assert.equal(lockedRead.limit, bySf.CORE_MAX_POSITIONS_LIMIT)
+    assert.equal(lockedRead.perNameCapPct, bySf.MAX_POSITION_SIZE_PCT)
+
+    // 저장 경로 — 거부(400·409) 시 파일 쓰기 0회 · 통과 시 3키 병합
+    const orig = { id: 1, ...MAPPING9, core_pct: 0, satellite_pct: 0 }
+    const root = byRoot(orig)
+    try {
+      const before = fingerprint(root)
+      for (const bad of [cap(30, 70, 10), cap(30, 50, 10), cap(0, 100, 11), cap(40.5, 59.5, 10), null]) {
+        const r = bySt.saveCapital({ data: root }, { capital: bad })
+        assert.equal(r.code, 400, `거부여야 한다: ${JSON.stringify(bad)} → ${JSON.stringify(r)}`)
+        assert.equal(fingerprint(root), before, `거부인데 파일을 건드렸다: ${JSON.stringify(bad)}`)
+      }
+      assert.equal(bySt.saveCapital({ data: root }, null).code, 400, 'payload null 이 400 이 아니다')
+      // 409 — 살아 있는 데몬 pid(자기 자신)를 심으면 유효한 값도 거부하고 쓰지 않는다
+      writeFileSync(join(root, 'state', 'daemon.pid'), String(process.pid))
+      const before409 = fingerprint(root)
+      const r409 = bySt.saveCapital({ data: root }, { capital: cap(0, 100, 10) })
+      assert.equal(r409.code, 409, `데몬 가동 중인데 409 가 아니다: ${JSON.stringify(r409)}`)
+      assert.equal(fingerprint(root), before409, '409 인데 파일을 건드렸다')
+      unlinkSync(join(root, 'state', 'daemon.pid'))
+      const okr = bySt.saveCapital({ data: root }, { capital: cap(0, 100, 7) })
+      assert.deepEqual(okr, { ok: true, saved: 'capital' }, JSON.stringify(okr))
+      const saved = JSON.parse(readFileSync(join(root, 'state', 'settings.json'), 'utf8')).settings
+      assert.deepEqual(saved, { ...orig, core_pct: 0, satellite_pct: 100, core_max_positions: 7 })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  // CA 커밋에서만 뒤집는다 — 이 단언도 그 커밋에서 함께 고친다.
+  check('G-BY13 잠금 — MONTHLY_DIAL_LOCKED = true 한 곳 · 렌더러 사본 0 · 잠금 문구가 플래그와 정합', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'strategyFile.ts'), 'utf8').replace(/\r\n/g, '\n')
+    const decl = [...src.matchAll(/\nexport const MONTHLY_DIAL_LOCKED = (true|false)\n/g)]
+    assert.equal(decl.length, 1, `MONTHLY_DIAL_LOCKED 선언이 ${decl.length}개다 — 한 곳이어야 한다`)
+    const locked = decl[0][1] === 'true'
+    assert.equal(locked, true, 'MONTHLY_DIAL_LOCKED 가 풀렸다 — 해제는 CA 구현 커밋에서만이다(판정 8)')
+    assert.equal(bySf.MONTHLY_DIAL_LOCKED, locked, '산출물이 소스와 다르다 — build:main 을 다시 돌려라')
+    // 렌더러 사본 금지 — 플래그는 IPC(capital.locked)로만 간다
+    const rendererHits = []
+    const walk = (d) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name)
+        if (e.isDirectory()) walk(p)
+        else if (/\.(ts|tsx)$/.test(e.name) && /MONTHLY_DIAL_LOCKED/.test(readFileSync(p, 'utf8'))) rendererHits.push(relative(REPO_ROOT_PATH, p))
+      }
+    }
+    walk(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src'))
+    assert.deepEqual(rendererHits, [], `렌더러에 잠금 플래그 사본: ${rendererHits}`)
+    // 잠금 문구 ↔ 플래그 정합(§5 — 플래그 false 인데 안내가 남으면 빨강 · true 인데 없으면 빨강).
+    // 4종: R5-1 LOCKED 에러(main) · R7-5 경고 줄 · R7-5 상시 안내(렌더러 StrategiesView — 단일 줄 상수라 부분문자열이 소스에 그대로 있다).
+    const LOCK_TEXTS = [
+      [['gui', 'main', 'strategyFile.ts'], '월간 보유 비중은 리밸런싱 탈락 매도(후보 CA)가 구현될 때까지 0% 만 저장할 수 있습니다.'],
+      [['gui', 'renderer', 'src', 'components', 'StrategiesView.tsx'], '리밸런싱 탈락 매도(후보 CA)가 아직 없어 한 번 산 종목이 손절(−8%)·일일 손실 청산 전까지 팔리지 않습니다.'],
+      [['gui', 'renderer', 'src', 'components', 'StrategiesView.tsx'], '월간 보유는 리밸런싱 탈락 매도(후보 CA)가 구현될 때까지 0% 로만 저장됩니다.'],
+      [['shared', 'glossary.json'], '지금은 다이얼 0%(꺼짐)로만 저장된다.'],
+    ]
+    for (const [path, text] of LOCK_TEXTS) {
+      const has = readFileSync(join(REPO_ROOT_PATH, ...path), 'utf8').includes(text)
+      assert.equal(has, locked, `${path.join('/')} 의 잠금 문구 존재(${has})가 플래그(${locked})와 어긋난다: ${text}`)
+    }
+    assert.equal(bySf.validateCapital(cap(10, 90, 10)).error, LOCK_TEXTS[0][1], 'LOCKED 문구가 소스 단언과 다르다')
+  })
+
+  check('G-BY14 병합 쓰기 — writeCapital 은 매핑 9필드·배열·단수 키 보존 · writeMapping 은 core_max_positions·core_pct 보존 · 부재·손상 파일은 실패하고 무접촉', () => {
+    const orig = {
+      id: 1,
+      ...MAPPING9,
+      uptrend_strategy_key: 'turtle-20d-breakout',
+      sideways_strategy_key: 'rsi2-pullback',
+      correction_strategy_key: 'bollinger-lower-reversion',
+      core_pct: 0,
+      satellite_pct: 0,
+      exposure_pct: 90,
+    }
+    const root = byRoot(orig)
+    try {
+      bySf.writeCapital(root, cap(10, 90, 4))
+      const a = JSON.parse(readFileSync(join(root, 'state', 'settings.json'), 'utf8'))
+      assert.deepEqual(a.settings, { ...orig, core_pct: 10, satellite_pct: 90, core_max_positions: 4 }, 'writeCapital 이 3키 밖을 바꿨다')
+      assert.notEqual(a.updatedAt, '2026-10-10T00:00:00.000Z', 'updatedAt 을 갱신하지 않았다')
+      assert.deepEqual(readdirSync(join(root, 'state')), ['settings.json'], 'tmp 잔재가 남았다(원자적 rename)')
+      // writeMapping 이 자금 배분 3키를 보존한다
+      const m = bySf.validateMapping({ ...MAPPING9, uptrend_strategy_keys: ['rsi2-pullback'] }, {
+        'turtle-20d-breakout': SEED_STRATEGIES['turtle-20d-breakout'],
+        'rsi2-pullback': SEED_STRATEGIES['rsi2-pullback'],
+        'bollinger-lower-reversion': SEED_STRATEGIES['bollinger-lower-reversion'],
+      })
+      assert.equal(m.ok, true, m.error)
+      bySf.writeMapping(root, m.value)
+      const b = JSON.parse(readFileSync(join(root, 'state', 'settings.json'), 'utf8')).settings
+      assert.equal(b.core_max_positions, 4, 'writeMapping 이 core_max_positions 를 지웠다')
+      assert.equal(b.core_pct, 10, 'writeMapping 이 core_pct 를 지웠다')
+      assert.equal(b.satellite_pct, 90)
+      assert.deepEqual(b.uptrend_strategy_keys, ['rsi2-pullback'])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // 부재 → 실패 · 파일을 만들지 않는다(시딩 선행)
+    const empty = byRoot(undefined)
+    try {
+      assert.throws(() => bySf.writeCapital(empty, cap(0, 100, 10)), /settings\.json/)
+      assert.deepEqual(readdirSync(join(empty, 'state')), [], '부재인데 파일을 만들었다 — 매핑 없는 settings 가 생긴다')
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
+    // 손상(파싱 불가) → 실패 · 원본 바이트 보존(3키만 담은 새 파일로 덮으면 매핑이 사라진다)
+    const broken = byRoot(undefined)
+    try {
+      writeFileSync(join(broken, 'state', 'settings.json'), '{"settings": {"uptrend_strategy_keys": [')
+      const before = fingerprint(broken)
+      assert.throws(() => bySf.writeCapital(broken, cap(0, 100, 10)))
+      assert.equal(fingerprint(broken), before, '손상 파일을 덮어썼다')
+    } finally {
+      rmSync(broken, { recursive: true, force: true })
+    }
+  })
+}
+// ---------------------------------------------------------------------------
+// 후보 BY-B — 다이얼 UI · 이름 교체 (G-BY15 · G-BY16 · dashboard-designer 몫 · 소스 grep)
+// ---------------------------------------------------------------------------
+console.log('\n후보 BY-B — 다이얼 부품 · 이름 교체 (G-BY15 · G-BY16)')
+{
+  // 주석을 걷어낸 본문 — 블록 주석(JSX 주석 포함)과 줄 주석을 지운다. 문자열 안의 '://' 는 건드리지 않는다.
+  const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const lsTsx = (dirs) => {
+    // 추적 + 미추적(무시 제외) — 새 파일이 커밋 전에도 스캔 대상이 되게 한다(`G-Z11` 은 추적만 봐서 신규 파일을 놓친다).
+    const r = spawnSync('git', ['ls-files', '-co', '--exclude-standard', ...dirs], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.equal(r.status, 0, 'git ls-files 실패')
+    return r.stdout.split(/\r?\n/).map((x) => x.trim()).filter((x) => /\.(ts|tsx)$/.test(x))
+  }
+
+  check('G-BY15 다이얼 — Dial.tsx 에 role=slider·aria-valuenow·키 6종 · role="slider" 는 Dial.tsx 에만 · StrategiesView 가 Dial 을 import', () => {
+    const dialRel = 'gui/renderer/src/shared/components/Dial.tsx'
+    const dial = readFileSync(join(REPO_ROOT_PATH, dialRel), 'utf8')
+    const body = stripComments(dial)
+    assert.match(body, /role="slider"/, 'Dial.tsx 에 role="slider" 가 없다')
+    for (const a of ['aria-valuenow', 'aria-valuemin', 'aria-valuemax', 'aria-valuetext', 'aria-label', 'tabIndex']) {
+      assert.ok(body.includes(a), `Dial.tsx 에 ${a} 가 없다`)
+    }
+    // 키 6종 = ←↓ · →↑ · PageDown · PageUp · Home · End (방향키는 한 쌍씩이라 8개 키 이름이다).
+    for (const k of ['ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End']) {
+      assert.ok(body.includes(`'${k}'`), `Dial.tsx 가 ${k} 키를 처리하지 않는다`)
+    }
+    assert.ok(body.includes('setPointerCapture'), 'Dial.tsx 가 pointer capture 를 쓰지 않는다')
+    // role="slider" 는 이 부품 하나에서만 — 사본이 다른 화면에 생기면 BY-2 가 둘로 갈라진다.
+    const hits = lsTsx(['gui/renderer/src']).filter((f) => /role=["']slider["']/.test(readFileSync(join(REPO_ROOT_PATH, f), 'utf8')))
+    assert.deepEqual(hits, [dialRel], `role="slider" 가 Dial.tsx 밖에도 있다: ${hits}`)
+    const sv = readFileSync(join(REPO_ROOT_PATH, 'gui/renderer/src/components/StrategiesView.tsx'), 'utf8')
+    assert.match(stripComments(sv), /import Dial from '\.\.\/shared\/components\/Dial'/, 'StrategiesView 가 Dial 을 import 하지 않는다')
+    assert.match(stripComments(sv), /<Dial\b/, 'StrategiesView 가 Dial 을 쓰지 않는다')
+  })
+
+  check('G-BY16 이름 — 렌더러·웹 .tsx 본문(주석 제외)에 새틀라이트·코어 0건 · 텔레그램 2곳 새 이름 · glossary 두 id + 옛 이름 aka', () => {
+    const files = lsTsx(['gui/renderer/src', 'frontend/src']).filter((f) => f.endsWith('.tsx'))
+    assert.ok(files.length > 20, `.tsx 가 ${files.length}건이다 — 스캔 범위가 무너졌다`)
+    const bad = []
+    for (const f of files) {
+      const body = stripComments(readFileSync(join(REPO_ROOT_PATH, f), 'utf8'))
+      for (const w of ['새틀라이트', '코어']) if (body.includes(w)) bad.push(`${f}: ${w}`)
+    }
+    assert.deepEqual(bad, [], `화면 문자열에 옛 이름이 남았다: ${bad.join(' | ')}`)
+    // 텔레그램 발송 2곳 — 해당 문자열 구간만 잰다(파일 전체에는 주석·로그 용어가 남아 있다 · 비범위).
+    const cm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs'), 'utf8')
+    const a = cm.indexOf('[자동매매] ')
+    const b = cm.indexOf('재시도합니다', a)
+    assert.ok(a >= 0 && b > a, 'core-monthly.mjs 실패 알림 구간을 찾지 못했다')
+    const notice = cm.slice(a, b)
+    assert.ok(notice.includes('월간 보유'), 'core-monthly.mjs 실패 알림에 "월간 보유" 가 없다')
+    assert.ok(!notice.includes('코어 편성'), 'core-monthly.mjs 실패 알림에 "코어 편성" 이 남았다')
+    const pm = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'postmarket.ts'), 'utf8')
+    const line = pm.split(/\r?\n/).find((l) => l.includes('STEP_KO[marker.steps.core]') && l.includes('lines.push'))
+    assert.ok(line, 'postmarket.ts 요약 줄(core 단계)을 찾지 못했다')
+    assert.ok(line.includes('월간 보유'), `postmarket.ts 요약 줄에 "월간 보유" 가 없다: ${line}`)
+    assert.ok(!line.includes('코어 편성'), `postmarket.ts 요약 줄에 "코어 편성" 이 남았다: ${line}`)
+    // glossary
+    const g = JSON.parse(readFileSync(join(REPO_ROOT_PATH, 'shared', 'glossary.json'), 'utf8'))
+    const grp = g.groups.find((x) => x.id === 'capital')
+    assert.ok(grp, 'glossary 에 capital 그룹이 없다')
+    const t = Object.fromEntries(grp.terms.map((x) => [x.id, x]))
+    assert.equal(t['short-term-trading']?.term, '단기 매매')
+    assert.ok(t['short-term-trading'].aka.includes('새틀라이트'), '단기 매매 aka 에 옛 이름이 없다')
+    assert.equal(t['monthly-holding']?.term, '월간 보유')
+    assert.ok(t['monthly-holding'].aka.includes('코어'), '월간 보유 aka 에 옛 이름이 없다')
   })
 }
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

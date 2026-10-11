@@ -39,6 +39,8 @@ export const CHANNELS = {
   strategiesRead: 'strategies:read',
   strategiesSave: 'strategies:save',
   strategiesMapping: 'strategies:mapping',
+  strategiesCapital: 'strategies:capital',
+  strategiesCapitalValidate: 'strategies:capital-validate',
   candlesRead: 'candles:read',
   marketPulseRead: 'market-pulse:read',
   operatingRulesRead: 'operating-rules:read',
@@ -258,6 +260,10 @@ export interface StrategiesApi {
   read(): Promise<unknown>
   save(strategy: unknown): Promise<unknown>
   saveMapping(mapping: unknown): Promise<unknown>
+  /** 자금 배분 저장(후보 BY R5) — 검증·잠금(`MONTHLY_DIAL_LOCKED`)·409 는 main 이 한다. */
+  saveCapital(capital: unknown): Promise<unknown>
+  /** 자금 배분 검증만(쓰기 없음) — 렌더러가 빨강을 정하는 유일한 근거(⛔ 렌더러 산식 사본). */
+  validateCapital(capital: unknown): Promise<unknown>
 }
 
 const daemon: DaemonApi = {
@@ -322,6 +328,8 @@ const strategies: StrategiesApi = {
   // 잘못된 값이 정상 요청으로 둔갑한다.
   save: (strategy) => ipcRenderer.invoke(CHANNELS.strategiesSave, { strategy }),
   saveMapping: (mapping) => ipcRenderer.invoke(CHANNELS.strategiesMapping, { mapping }),
+  saveCapital: (capital) => ipcRenderer.invoke(CHANNELS.strategiesCapital, { capital }),
+  validateCapital: (capital) => ipcRenderer.invoke(CHANNELS.strategiesCapitalValidate, { capital }),
 }
 
 const candles: CandlesApi = {

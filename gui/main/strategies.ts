@@ -6,18 +6,26 @@ import { ipcMain } from 'electron'
 import type { Roots } from './config'
 import { daemonRunning, guard, premarketRunning } from './daemonControl'
 import {
+  CORE_MAX_POSITIONS_LIMIT,
+  MAX_POSITION_SIZE_PCT,
+  MONTHLY_DIAL_LOCKED,
   readSettings,
   readStrategies,
+  validateCapital,
   validateMapping,
   validateStrategy,
+  writeCapital,
   writeMapping,
   writeStrategy,
+  type CapitalCode,
+  type CapitalVerdict,
   type Mapping,
   type Strategy,
 } from './strategyFile'
 
 /**
- * 전략 관리 UI 의 main 쪽 (IPC `strategies:read` / `strategies:save` / `strategies:mapping`).
+ * 전략 관리 UI 의 main 쪽 (IPC `strategies:read` / `strategies:save` / `strategies:mapping` /
+ * `strategies:capital` / `strategies:capital-validate`).
  * WORK-2026-08-17-stage-4-strategies §④ S3.
  *
  * **쓰기 단방향 · 화이트리스트 · 데몬 가동 중 잠금.** `settings.ts`(단계 0.5) 와 같은 규약이다:
@@ -38,11 +46,13 @@ import {
 
 const CHANNELS: Pick<
   typeof import('./preload').CHANNELS,
-  'strategiesRead' | 'strategiesSave' | 'strategiesMapping'
+  'strategiesRead' | 'strategiesSave' | 'strategiesMapping' | 'strategiesCapital' | 'strategiesCapitalValidate'
 > = {
   strategiesRead: 'strategies:read',
   strategiesSave: 'strategies:save',
   strategiesMapping: 'strategies:mapping',
+  strategiesCapital: 'strategies:capital',
+  strategiesCapitalValidate: 'strategies:capital-validate',
 }
 
 type IpcFail = { error: string; code: 400 | 409 | 500 }
@@ -91,6 +101,47 @@ export interface StrategiesState {
    *    모르는 것을 "사용자 정의" 로 단정하면 거짓 표시가 된다.
    */
   builtinKeys: string[] | null
+  /** 자금 배분 다이얼의 판독값 (후보 BY R5-4). 규칙은 main 한 벌 — 렌더러는 이 값만 그린다. */
+  capital: CapitalState
+}
+
+export interface CapitalState {
+  /** 파일 원값 — **타입을 고치지 않는다**(손편집 `"30"`·`40.5` 도 그대로 · 화면이 원문을 보인다). */
+  raw: { core_pct: unknown; satellite_pct: unknown; core_max_positions: unknown }
+  /** 두 비중이 정수면 원값(합 ≠ 100 이어도) · 아니면 null(다이얼은 빈 원). `unset` 이면 0/100. */
+  display: { corePct: number; satellitePct: number } | null
+  verdict: { ok: true } | { ok: false; code: CapitalCode; error: string }
+  /** 두 비중이 모두 0 이거나 모두 부재 — 0/100 으로 보이고 빨강이 아니다(판정 6). */
+  unset: boolean
+  locked: boolean
+  limit: number
+  perNameCapPct: number
+}
+
+/**
+ * 판독값 → 다이얼 상태 (R5-4). 부재 `core_max_positions` 는 `CORE_MAX_POSITIONS_LIMIT`(=10) 로 본다 —
+ * `engine/state.mjs::loadSettings` 의 부재(undefined·null) 승계와 같은 규약. 손상값은 그대로 검증에
+ * 넘겨 빨강이 되게 한다(⛔ 기본값 복귀).
+ */
+export function capitalState(settings: Record<string, unknown> | null | undefined): CapitalState {
+  const raw = {
+    core_pct: settings?.core_pct,
+    satellite_pct: settings?.satellite_pct,
+    core_max_positions: settings?.core_max_positions,
+  }
+  const base = { raw, locked: MONTHLY_DIAL_LOCKED, limit: CORE_MAX_POSITIONS_LIMIT, perNameCapPct: MAX_POSITION_SIZE_PCT }
+  const unset =
+    (raw.core_pct === 0 && raw.satellite_pct === 0) || (raw.core_pct === undefined && raw.satellite_pct === undefined)
+  if (unset) return { ...base, display: { corePct: 0, satellitePct: 100 }, verdict: { ok: true }, unset: true }
+  const display =
+    Number.isInteger(raw.core_pct) && Number.isInteger(raw.satellite_pct)
+      ? { corePct: raw.core_pct as number, satellitePct: raw.satellite_pct as number }
+      : null
+  const v: CapitalVerdict = validateCapital({
+    ...raw,
+    core_max_positions: raw.core_max_positions ?? CORE_MAX_POSITIONS_LIMIT,
+  })
+  return { ...base, display, verdict: v.ok ? { ok: true } : v, unset: false }
 }
 
 /**
@@ -132,6 +183,7 @@ function buildState(roots: Roots, builtinKeys: string[] | null): StrategiesState
     mapping: set?.settings ?? null,
     mappingUpdatedAt: set?.updatedAt ?? null,
     builtinKeys,
+    capital: capitalState(set?.settings as Record<string, unknown> | undefined),
   }
 }
 
@@ -207,6 +259,29 @@ function saveMapping(roots: Roots, payload: unknown): SaveResult | IpcFail {
 }
 
 // ---------------------------------------------------------------------------
+// 저장 — 자금 배분 (후보 BY R5)
+// ---------------------------------------------------------------------------
+
+/**
+ * 다이얼 저장. 매핑 저장과 **같은 잠금**(데몬은 부팅 시 settings 를 캐시한다) → `validateCapital`
+ * (잠금 기본값 = `MONTHLY_DIAL_LOCKED`) → 병합 쓰기. 거부면 파일을 건드리지 않는다.
+ */
+export function saveCapital(roots: Roots, payload: unknown): SaveResult | IpcFail {
+  const blocked = blockedNow(roots)
+  if (blocked) return blocked
+
+  const check = validateCapital((payload as { capital?: unknown } | null)?.capital)
+  if (!check.ok) return { error: check.error, code: 400 }
+
+  try {
+    writeCapital(roots.data, check.value)
+  } catch (e) {
+    return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
+  }
+  return { ok: true, saved: 'capital' }
+}
+
+// ---------------------------------------------------------------------------
 // 등록
 // ---------------------------------------------------------------------------
 
@@ -221,5 +296,12 @@ export async function registerStrategies(roots: Roots): Promise<void> {
   )
   ipcMain.handle(CHANNELS.strategiesMapping, (_e, payload: unknown) =>
     guard(() => saveMapping(roots, payload)),
+  )
+  ipcMain.handle(CHANNELS.strategiesCapital, (_e, payload: unknown) =>
+    guard(() => saveCapital(roots, payload)),
+  )
+  // 읽기 전용 검증 — 잠금(409)을 걸지 않는다. 가동 중에도 미리보기 빨강은 보여야 한다.
+  ipcMain.handle(CHANNELS.strategiesCapitalValidate, (_e, payload: unknown) =>
+    guard(() => validateCapital((payload as { capital?: unknown } | null)?.capital)),
   )
 }

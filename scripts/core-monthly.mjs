@@ -827,7 +827,7 @@ async function main() {
   try {
     const { sendText } = await import('../engine/notify/telegram.mjs')
     await sendText(
-      `[자동매매] 월간 코어 편성 실패 (${r.monthKey})\n` +
+      `[자동매매] 월간 보유 종목 선정 실패 (${r.monthKey})\n` +
         r.warnings.map((w) => `· ${w.code}: ${w.message}`).join('\n') +
         (r.forcedRebalance ? '\n\n⚠️ 강제 리밸런싱 요청을 소비했으나 편성이 실패했습니다 — 필요하면 다시 요청하십시오.' : '') +
         '\n\n다음 거래일 장후 정산이 자동으로 재시도합니다 (그 달 5번째 거래일까지).',
