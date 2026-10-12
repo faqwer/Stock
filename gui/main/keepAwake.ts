@@ -9,7 +9,7 @@ import { STAGE_TIMES } from './premarket'
 import { loadCalendar, type CalendarApi } from './schedule'
 
 /**
- * GUI 가 아침에 살아 있게 (후보 AY · [스펙](../../docs/WORK-2026-10-08-ay-keep-awake.md)).
+ * GUI 가 아침에 살아 있게 (후보 AY · [스펙](../../docs/archive/WORK-2026-10-08-ay-keep-awake.md)).
  *
  * 타이머의 주인이 GUI 다 — GUI 가 떠 있어도 PC 가 잠들면 08:00·08:55·09:03 이 발화하지 않는다.
  * 세 가지만 한다: ① 거래일 창 안에서 유휴 절전 방지 ② 아침 자동화 구간 절전 감지(알림·배지)

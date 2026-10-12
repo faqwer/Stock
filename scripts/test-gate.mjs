@@ -1833,7 +1833,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
     }
   })
 
-  // 후보 AY — 거래일 절전 방지 · 아침 절전 감지 · 사용 시간 점검 (스펙 WORK-2026-10-08-ay-keep-awake §4)
+  // 후보 AY — 거래일 절전 방지 · 아침 절전 감지 · 사용 시간 점검 (스펙 archive/WORK-2026-10-08-ay-keep-awake §4)
   await check('G-AY1 절전 방지 창·아침 절전 판정·사용 시간 분류 · 시각 리터럴 0 · 되읽기 · 레지스트리 쓰기 0', async () => {
     const ka = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'keepAwake.js'))
     const at = (iso) => new Date(iso)

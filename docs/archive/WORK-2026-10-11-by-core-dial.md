@@ -1,7 +1,7 @@
 # 스펙: 후보 BY — 단기 매매/월간 보유 이름 교체 · 비중 다이얼 · 월간 보유 상한 분리
 
-> **상태:** ✅ **구현·리뷰(각 차단 0)·커밋 완료** — `BY-A` `542f385` · `BY-B` `5d2c952`(2026-10-12) · mini_pc 배포·원격 v27 확인 · ⏳ 남은 실물은 백로그 🔬 ② `BY` 행 → 아카이브 · 🚨 리스크 로직 · 크기 M (`BY-A` S~M + `BY-B` M)
-> **근거:** [백로그 후보 BY 절](WORK-NEXT-backlog.md) — 2026-10-08 판정 5건 · 2026-10-11 판정 4건(아래 §0)은 **재추론 금지**.
+> **상태:** ✅ **종결 2026-10-12** — `BY-A` `542f385` · `BY-B` `5d2c952` · 리뷰 각 차단 0 · mini_pc 배포·원격 v27 · 실물 ⓐ·ⓑ 통과(§11) · 🚨 리스크 로직 · 크기 M (`BY-A` S~M + `BY-B` M)
+> **근거:** [백로그 후보 BY 절](../WORK-NEXT-backlog.md) — 2026-10-08 판정 5건 · 2026-10-11 판정 4건(아래 §0)은 **재추론 금지**.
 > **분리된 후보:** `CA`(월간 보유 리밸런싱 탈락 매도) — 이 스펙이 다이얼 잠금을 걸고 `CA` 커밋이 푼다(§5).
 > ⛔ `BY-2`(국면 전략 다이얼)와 이름이 겹치지 않게 커밋 단위는 **`BY-A`·`BY-B`** 로 부른다.
 
@@ -297,12 +297,14 @@
 
 ## 11. 검증 방법
 
-1. `node scripts/test-gate.mjs`(신규 `G-BY*` + 갱신 `G-Z11` 전부 ✅ · 역주입 각 1회 exit code 확인) · `node scripts/test-supabase-mirror.mjs` · `node scripts/test-operating-rules.mjs` · `node scripts/test-glossary.mjs` — 명령줄은 [`COMMANDS.md`](COMMANDS.md).
+1. `node scripts/test-gate.mjs`(신규 `G-BY*` + 갱신 `G-Z11` 전부 ✅ · 역주입 각 1회 exit code 확인) · `node scripts/test-supabase-mirror.mjs` · `node scripts/test-operating-rules.mjs` · `node scripts/test-glossary.mjs` — 명령줄은 [`COMMANDS.md`](../COMMANDS.md).
 2. `STOCK_ROOT=<임시> node --env-file=.env scripts/build-plan.mjs --candidates <픽스처> --dry-run` — 0/0 · 0/100 두 settings 로 **같은 `capitalPlan` 숫자**(unsetFallback 플래그·경고만 다름) · `coreMaxPositions: 10` 스냅샷.
 3. `node engine/daemon.mjs --dry-run` 장외 부팅 — 기동 로그 정상 · 미러 push 에 `core_max_positions` 1건 · `[mirror]` 생략 로그 0건.
 4. GUI(빌드 2종 통과 후 기존 Electron 종료 → 재실행): 0/0 파일 → 0%/100% 빨강 없음 · 30/50 손편집 → 원값 + 빨강 + 저장 시 *"합이 100 이 아닙니다 (현재 80)"* · 30/70 → 경고 줄 + 저장 `LOCKED` · 키보드만으로 시침 이동 · 상한 입력칸에 11 입력 불가.
 
 **실측 대장 행 초안(커밋 시 🔬 ② 에 추가):**
 | `BY-A` | 새 빌드 데몬 첫 부팅 뒤 원격 스키마 = 새 번호 · `settings.core_max_positions` = 10 · **다음 1단계 동기화 로그에 settings 묶음 `unsyncable` 없음**(첫날 08:00 1회는 R2-4 로 수용) | 이 스펙 R2-4 |
+
+> ✅ **ⓐ 통과 (2026-10-12 · mini_pc 장후 자동 패스 `sync-state --sync` 15:52)** — `■ settings (id=1) 같음 · 결정 agree` · strategies 9종 전부 같음 · `{settings + strategies}` 기준 있음 · 상태 ok · `unsyncable`·`conflict`·push 건너뜀 0건. 원격 스키마 v27 · `core_max_positions` 10(10/12 오전 확인분). ⓑ ✅ **통과 (2026-10-12 · 사용자 스크린샷)** — 다이얼을 10% 로 조작 → 월간 보유 10 · 단기 매매 90 연동 · *"월간 보유 비중은 리밸런싱 탈락 매도(후보 CA)가 구현될 때까지 0% 만 저장할 수 있습니다"* 빨강 경고(저장 잠금 · 저장 안 함). → **종결·아카이브**(🔒 다이얼 잠금 해제는 `CA` 커밋 안에서 · §5).
 
 > 투자 자문 아님. 모의투자 성과는 실거래를 보장하지 않는다.

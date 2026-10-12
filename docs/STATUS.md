@@ -78,7 +78,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 ### 후보 `BY` — **국면 상한은 단기 매매 보유만 · 월간 보유 상한 분리 · 자금 배분 다이얼 · 이름 교체** (2026-10-11~12)
 
-커밋 `542f385`(`BY-A` 엔진 · `0027` · schema v27) · `5d2c952`(`BY-B` GUI) · 스펙 [`WORK-2026-10-11-by-core-dial.md`](WORK-2026-10-11-by-core-dial.md)(살아 있음 · 🔬 ② `BY` 행) · 리뷰 각 차단 0 · test-gate 854.
+커밋 `542f385`(`BY-A` 엔진 · `0027` · schema v27) · `5d2c952`(`BY-B` GUI) · 스펙 [`archive/WORK-2026-10-11-by-core-dial.md`](archive/WORK-2026-10-11-by-core-dial.md)(종결 2026-10-12 · 실물 ⓐ·ⓑ 통과) · 리뷰 각 차단 0 · test-gate 854.
 국면 최대 종목 수가 월간 보유(`capitalBucket core`)를 세지 않고, 월간 보유 상한은 새 설정 `core_max_positions`(기본 10)이 소유한다. 2단계 빈 슬롯 원천이 `regime.json` 상수에서 `settings.<regime>_max_positions` 로 바뀌었다(손상 = 0). GUI 전략 탭에 자금 배분 다이얼이 생겼고 월간 보유 0% 초과 저장은 후보 `CA` 까지 잠겨 있다. 화면·텔레그램의 코어/새틀라이트는 월간 보유/단기 매매로 바뀌었다. 10/12 mini_pc 배포 · 원격 v27 확인.
 
 ### 후보 `BA` ③ — **2단계 정규장 세션 확인** (달력에 없는 임시공휴일에 계획 생성 차단) (2026-10-09)

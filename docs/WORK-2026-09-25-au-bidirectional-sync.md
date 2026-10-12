@@ -311,6 +311,7 @@ PC-A(현 개발 PC) · PC-B(두 번째 PC 또는 **다른 `STOCK_ROOT`** 로 흉
 - **`AU-2` 추가:** ⑤ 개발 리포(실측 불일치 상태) 첫 실행 → **아무것도 채택하지 않고** 차이 보고 + exit 2 · 사용자 답 뒤 `--adopt` 1회 → `agree`.
 - **`AU-5`:** ① A 에서 월초 장후 `core-monthly` → 장후 동기화(push) → B 동기화 → B `latest.json` 이 A 세대와 동일 · 그 뒤 B 장후 `core-monthly` 가 **발동하지 않음**(같은 달 스냅샷 보유) ② A 09:03 코어 승인(소비 찍힘) → A 장후 동기화 → B 동기화 → B 의 `consumedOnDate` = A 의 날짜 · B 다음 날 계획에 코어 0건 ③ B 가 미동기화 상태로 자기 스냅샷을 만든 뒤(세대가 더 큼) A 와 동기화 → **B 세대 채택 + 소비는 A 날짜** ④ A 에서 강제 리밸런싱 세대 생성 → 동기화 → B 의 옛 소비가 **지워짐**(생성일 이전).
 - **`AU-4`:** 거래일 1회 — 08:30 1단계 로그에 동기화 줄이 `market-indicators` 앞 · 1단계 완주 시각이 기존 대비 +90초 이내 · 09:03 2단계·09:05 자동 START 정상 · 장후 패스 4번째 스텝 기록.
+  - ✅ **통과 (2026-10-12 · mini_pc)** — 아침 절반: 동기화 줄이 `market-indicators` 앞 · 동기화 실패(Supabase 타임아웃)에도 1단계 계속 · 08:00:06→08:00:30 code 0 · 08:55 자동 START·09:03 2단계 정상. 장후 절반: 자동 패스(trigger `auto`) settle-day 15:50:13→15:52:20 · rollover-lines 15:52:21 · core-monthly 15:52:21 · **`sync-state --sync` 15:52:21.675→15:52:22.699 code 0**(`SYNC_DONE — 원격→로컬 0 · 로컬→원격 0 · 기준 갱신` · `sync-last.json` `unchanged` · conflicts 0) · `postmarket-run.json` 4스텝 ok. 무보유·무주문일.
 
 ---
 
