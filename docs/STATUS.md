@@ -76,13 +76,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
-### 후보 `BY` — **국면 상한은 단기 매매 보유만 · 월간 보유 상한 분리 · 자금 배분 다이얼 · 이름 교체** (2026-10-11~12)
+### 후보 `CA` — **월간 보유 리밸런싱 탈락 매도 · 다이얼 잠금 해제** (2026-10-12)
 
-커밋 `542f385`(`BY-A` 엔진 · `0027` · schema v27) · `5d2c952`(`BY-B` GUI) · 스펙 [`archive/WORK-2026-10-11-by-core-dial.md`](archive/WORK-2026-10-11-by-core-dial.md)(종결 2026-10-12 · 실물 ⓐ·ⓑ 통과) · 리뷰 각 차단 0 · test-gate 854.
-국면 최대 종목 수가 월간 보유(`capitalBucket core`)를 세지 않고, 월간 보유 상한은 새 설정 `core_max_positions`(기본 10)이 소유한다. 2단계 빈 슬롯 원천이 `regime.json` 상수에서 `settings.<regime>_max_positions` 로 바뀌었다(손상 = 0). GUI 전략 탭에 자금 배분 다이얼이 생겼고 월간 보유 0% 초과 저장은 후보 `CA` 까지 잠겨 있다. 화면·텔레그램의 코어/새틀라이트는 월간 보유/단기 매매로 바뀌었다. 10/12 mini_pc 배포 · 원격 v27 확인.
+커밋 `a0a52ca` · 스펙 [`WORK-2026-10-12-ca-core-rebalance-exit.md`](WORK-2026-10-12-ca-core-rebalance-exit.md)(살아 있음 · §11 실물 대기) · 사용자 판정 Q1~Q4 (A) · 리뷰 차단 0 · test-gate 874.
+장후 재배치가 새 팩터 스냅샷 상위 10 에서 빠진 월간 보유에 `eodExit NEXT_OPEN`(`CORE_REBALANCE_OUT`)을 예약한다 — 새 매도 경로·`REASON` 없음 · 기존 손절 예약은 덮지 않는다. 세대 판정은 포지션 `coreGen` + `factorGenCmp`(날짜 비교 0) · 세대 미상이면 팔지 않고 exit 2. 탈락 매도 대기일에는 `build-plan` 이 그날 월간 보유 편성 전체를 보류한다(`CORE_REBALANCE_PENDING`). `BY` 의 다이얼 잠금(`MONTHLY_DIAL_LOCKED`)을 이 커밋이 제거했다(`G-CA8`). ⏳ 드라이런 실물 · 11월 실물(종결 조건) · 12월 첫 실제 탈락.
 
-### 후보 `BA` ③ — **2단계 정규장 세션 확인** (달력에 없는 임시공휴일에 계획 생성 차단) (2026-10-09)
+### 2026-10-12 소형 묶음 — `CB`·`CD`·`CE`(미러) · `CC`·`CF`·`CG`(표시)
 
-커밋 `932e2df` · 스펙 [`WORK-2026-10-09-ba-unlisted-holiday-guard.md`](WORK-2026-10-09-ba-unlisted-holiday-guard.md)(살아 있음 · `M2` 대기) · 리뷰 차단 0.
-휴장일 시세는 전 필드가 직전 거래일 값으로 동결돼 `quoteIsLive` 를 통과한다(10/9 실측 — 지수·종목 모두). 기준 종목 `005930` 일봉을 `from=to=오늘` 로 조회해 **오늘 날짜 행**이 있을 때만 계획을 만든다(`sessionBarVerdict` · 날짜 문자열 정확 일치 — 휴장일 응답은 빈 배열이 아니라 **직전 거래일 행 1건**이다). 조회 실패 = 차단(`SESSION_NOT_CONFIRMED`) · `build-plan`(시세 조회 직전)·`apply-plan`(마지막 게이트) 두 곳 · 손절·데몬·1단계 무변경 · KIS +2/일(사용자 승인). ⚠️ **10/12 `M2`(거래일에 오늘 행이 오는가)는 커밋 뒤로 밀렸다** — 실패면 그날 신규 진입 0.
+`43f2484`(`CB` 부팅 미러 스키마 확인 일시 실패 60초 재시도 · ⏳ 장애일 실물) · `139a03e`(`CD` 드레인이 전송 중 새 값을 지우지 않게 · 아카이브) · `8f4cc51`(`CE` orders·fills `on_conflict=client_key`) · `86c6aee`(`CC` 월간 보유 표시명 · `0028` · ✅ 첫 부팅 실측 · ⏳ 10/13 아침) · `e89a5ee`(`CF` 카드 정원·비중 · 육안 통과) · `21a14c4`(`CG` 전역 `keep-all` · 육안 통과). 리뷰 전부 차단 0(`CC` 1 → 0). 원격 v28.
 
