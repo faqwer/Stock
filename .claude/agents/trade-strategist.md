@@ -67,7 +67,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 
      - **`regimeExposurePct`는 필수 필드다** — `apply-plan.mjs`가 `0~100 정수`로 검증하고, **빠지면 계획 전체가 거부된다.**
      - **`regimeSatelliteCapKRW`를 총자산으로 하드코딩하지 마라** — 위 산식과 어긋나면 `apply-plan.mjs`가 거부한다. `E = 100`일 때만 결과가 총자산과 같아진다.
-     이때 `warnings`는 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`)만 허용된다** — 새 코드를 지어내면 거부된다. 뒤 3종은 `build-plan.mjs`가 채우는 값이라 **네가 직접 만들 일은 없다.**
+     이때 `warnings`는 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`·`CORE_REBALANCE_PENDING`)만 허용된다** — 새 코드를 지어내면 거부된다. 뒤 4종은 `build-plan.mjs`가 채우는 값이라 **네가 직접 만들 일은 없다.**
 
 호가단위(국내, 2023-01 KRX 개편). **5만원 위는 시장이 갈린다** — KOSDAQ 기준으로 KOSPI 고가주를 계산하면 호가 비적합가가 되어 **KIS가 주문을 거부한다**:
 

@@ -79,7 +79,7 @@ export interface Capital {
   core_max_positions: number
 }
 
-export type CapitalCode = 'SHAPE' | 'SUM' | 'MAX_RANGE' | 'PER_NAME_CAP' | 'LOCKED'
+export type CapitalCode = 'SHAPE' | 'SUM' | 'MAX_RANGE' | 'PER_NAME_CAP'
 
 /** main `validateCapital` 결과. ⛔ 렌더러에서 이 판정을 다시 계산하지 마라 — 규칙은 main 한 벌이다. */
 export type CapitalVerdict = { ok: true; value: Capital } | { ok: false; code: CapitalCode; error: string }
@@ -92,8 +92,6 @@ export interface CapitalState {
   verdict: { ok: true } | { ok: false; code: CapitalCode; error: string }
   /** 두 비중이 모두 0 이거나 모두 부재 — 0/100 으로 보이고 빨강 아님(판정 6). */
   unset: boolean
-  /** 잠금 중이면 `core_pct > 0` 저장이 `LOCKED` 로 거부된다(원천은 main `strategyFile.ts` 의 잠금 플래그 한 곳). */
-  locked: boolean
   /** 월간 보유 상한 입력칸의 상한(`CORE_MAX_POSITIONS_LIMIT`). */
   limit: number
   /** 종목당 비중 상한 %(`MAX_POSITION_SIZE_PCT`) — 힌트 문구용. */

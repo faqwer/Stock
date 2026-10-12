@@ -371,7 +371,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 
 배열이 아니면 계획을 거부한다. 원소 shape은 `{ code, severity, message, at, tickers? }`.
 
-- **`code`는 화이트리스트다** — `CORE_CYCLE_SKIPPED` · `CORE_QUOTE_STALE` · `CORE_NEW_ENTRY_BLOCKED` · `SETTINGS_UNSET` · `CORE_MASTER_STALE` · `CORE_FACTOR_STALE` · `CORE_FORCED_REBALANCE`. 목록의 소유자는 `apply-plan.mjs::VALID_WARNING_CODES`이고 **새 code 는 스펙 개정 대상이다**(임의 추가는 계획 전체를 거부시킨다).
+- **`code`는 화이트리스트다** — `CORE_CYCLE_SKIPPED` · `CORE_QUOTE_STALE` · `CORE_NEW_ENTRY_BLOCKED` · `SETTINGS_UNSET` · `CORE_MASTER_STALE` · `CORE_FACTOR_STALE` · `CORE_FORCED_REBALANCE` · `CORE_REBALANCE_PENDING`(후보 CA — 월간 보유 탈락 매도 전 편성 보류). 목록의 소유자는 `apply-plan.mjs::VALID_WARNING_CODES`이고 **새 code 는 스펙 개정 대상이다**(임의 추가는 계획 전체를 거부시킨다).
 - `severity`: `block` · `warn` · `info`.
 - `message`: 비어 있지 않은 문자열.
 - `at`: **ISO 8601 UTC**(`2026-07-28T08:45:12Z` · `Z` 필수 · 파싱 가능해야 한다). 계획 안의 다른 시각 필드가 KST 오프셋인 것과 다르다.
@@ -433,6 +433,8 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 ```
 
 > **`lastPrice`·`lastPriceAt` 저장 주기 (후보 `BR`).** `lastPriceAt` 은 **그 종목의** 시세 관측 시각이다(파일 `updatedAt` 은 다른 종목 갱신으로도 전진한다). 데몬은 모든 쓰기를 `savePositions`(파일+미러 동반) 한 경로로 하고, 저장 시점은 셋이다 — ① 손절선·트레일링·주문·체결 등 **변경 시 즉시** · ② **가격만 바뀌었으면 ≤60초에 1회**(보유 패스 루프 밖 · 가격이 그대로면 쓰지 않는다 · `lastPriceAt` 이 오늘 것이 아니면 첫 패스에 채운다) · ③ **15:30~15:40 종가 패스 1회**(`CLOSED` · 실패 시 30초 간격 최대 3회 · 판정·주문 없음). 장후 `rollover-lines`·`settle-day` 는 이 `lastPrice` 를 종가로 쓰고, `lastPriceAt` 이 오늘 15:30 이전이면 **경고만** 낸다(동작 무변경 — 종가 패스가 못 돈 날을 드러낸다). ⚠️ 15:30 이후 `stck_prpr` = 당일 종가는 첫 거래일 실측 대상이다.
+
+> **`coreGen` (후보 CA · 월간 보유만).** 진입 시 데몬이 계획 `coreScoring` 의 `(monthKey, asOfDate)` 를 `{ "monthKey": "2026-11", "asOfDate": "2026-10-30" }` 로 심는다(새틀라이트·형식 위반은 `null`). **진입 당시 확정 · 이후 불변** — 리밸런싱 탈락 판정(`core-monthly.mjs::coreRebalanceVerdict`)의 세대이고, 새 팩터 스냅샷 세대와 `factorGenCmp` 로만 비교한다(날짜 비교 금지). 부재·형식 위반인 월간 보유는 탈락을 판정하지 못해 팔지 않고 장후 재배치가 `exit 2` 로 경보한다.
 
 ### 4.4 `state/trades.jsonl` — 매매 로그 (한 줄 = 한 이벤트)
 
@@ -706,6 +708,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 | 손실 -2% 이하 | 기존 손절선 유지 | **1차 익절을 낮춰 탈출 우선** |
 | 보유 5일 초과 & 수익 <+2% | 익일 시초가 청산 예약 | — |
 | 손절선 무효(코어 제외) | 익일 시초가 청산 예약 (`UNARMED_STOPLOSS` · 후보 F) | — |
+| 월간 보유 & 새 스냅샷 탈락 | 익일 시초가 청산 예약 (`CORE_REBALANCE_OUT` · 후보 CA — F 패스 뒤 별도 패스 · 기존 `eodExit` 을 덮지 않는다) | — |
 
 핵심 불변식 두 가지:
 
@@ -721,7 +724,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 - `positions.json`의 `rolledOverAt`이 오늘(KST)이면 **거부한다.** 계산만 보려면 `--preview`, 의도적 재실행이면 `--force`.
 - ⛔ **장후 자동 패스(후보 Y-5)는 `--force` 를 절대 쓰지 않는다.** 강제 재실행의 소유자는 **사람**(GUI 재배치 버튼)이고, 자동 경로가 `exit 1`(오늘 이미 완료)을 "재시도"로 접는 순간 `holdingDays`가 +1 된다. 자동 패스는 그 종료 코드를 **`already`(실패 아님)** 로 분류하고 넘어간다.
 - 이 가드는 단계 2.5 S5가 재배치를 **GUI 원클릭**으로 만들면서 필요해졌다. CLI만 있던 시절에는 명령을 두 번 타이핑해야 해서 자연히 드물었다.
-- **종료 코드는 셋이다:** `0` 정상 · `1` 실패(저장 안 됨) · **`2` 저장됨 + 손절 감시 경보(㈎ 무감시 포지션에 익일 청산을 예약했다 ㈏ 손절선 없는 포지션이 남았다=코어).** 2를 1과 뭉치면 호출부가 "실패"로 접고, 사용자가 다시 눌러 `holdingDays`를 또 올린다.
+- **종료 코드는 셋이다:** `0` 정상 · `1` 실패(저장 안 됨) · **`2` 저장됨 + 사람이 볼 것(㈎ 무감시 포지션에 익일 청산을 예약했다 ㈏ 손절선 없는 포지션이 남았다=코어 ㈐ 세대(`coreGen`)를 모르는 월간 보유가 있다 — 후보 CA).** 월간 보유 탈락 예약만으로는 `0` 이다(정상 운영 · 텔레그램 1건). 2를 1과 뭉치면 호출부가 "실패"로 접고, 사용자가 다시 눌러 `holdingDays`를 또 올린다.
 - **데몬 가동 중에는 돌리지 않는다.** 데몬이 틱마다 `positions.json`을 read-modify-write 하므로 재배치가 통째로 유실된다. GUI 버튼은 양방향으로 막지만 **CLI는 무방비다**(백로그 후보 E-1).
 
 ---

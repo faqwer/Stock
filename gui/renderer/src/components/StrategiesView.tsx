@@ -244,10 +244,6 @@ function capWarning(
 
 // ── 자금 배분 (후보 BY R7) ──
 // ⛔ 검증 산식 사본을 두지 않는다 — 빨강·저장 거부는 main 의 `validateCapital`(IPC) 결과로만 정한다(R5-5).
-// ⛔ 잠금 플래그 사본을 두지 않는다 — `capital.locked` 로 받는다(G-BY13).
-// 아래 두 문구는 잠금 중에만 의미가 있고, 해제 커밋(CA)에서 함께 지운다(G-BY13 이 존재를 플래그와 묶어 잰다).
-const CAPITAL_LOCK_NOTICE = '월간 보유는 리밸런싱 탈락 매도(후보 CA)가 구현될 때까지 0% 로만 저장됩니다.'
-const capitalLockWarn = (c: string) => `월간 보유 ${c}% 가 파일에 설정돼 있습니다 — 리밸런싱 탈락 매도(후보 CA)가 아직 없어 한 번 산 종목이 손절(−8%)·일일 손실 청산 전까지 팔리지 않습니다. 0% 로 저장하면 꺼집니다.`
 const CAPITAL_SAVED_TEXT = '저장했습니다 — 다음 장전 편성(2단계)과 다음 데몬 기동부터 쓰입니다.'
 
 type CapitalDraft = { core: string; max: string }
@@ -381,8 +377,8 @@ export default function StrategiesView({ strategies }: Props) {
     : capital.verdict
   const coreRed = !capVerdictNow.ok && ['SHAPE', 'SUM', 'PER_NAME_CAP'].includes(capVerdictNow.code ?? '')
   const maxRed = !capVerdictNow.ok && ['MAX_RANGE', 'PER_NAME_CAP'].includes(capVerdictNow.code ?? '')
-  // LOCKED 는 빨강이 아니다 — 저장은 main 이 거부한다(R7-5). 그 밖의 거부 사유는 버튼을 미리 막는다.
-  const capSaveBlocked = !capVerdictNow.ok && capVerdictNow.code !== 'LOCKED'
+  // 거부 사유가 있으면 버튼을 미리 막는다(최종 거부는 main 저장 경로가 한 번 더 한다).
+  const capSaveBlocked = !capVerdictNow.ok
 
   // 월간 보유 카드 (후보 CF) — 정원·비중은 전략 행의 자리표시값(0)이 아니라 **저장된** 자금 배분에서 온다.
   // ⛔ 드래프트를 쓰지 마라 — 저장 전 입력이 카드에 번지면 매매 중인 값처럼 보인다.
@@ -549,10 +545,6 @@ export default function StrategiesView({ strategies }: Props) {
             시작하고 나머지가 단기 매매(회색)입니다. 합은 항상 100 입니다.
           </p>
         </div>
-        {capital.locked && <p className={styles.sectionNote}>{CAPITAL_LOCK_NOTICE}</p>}
-        {capital.locked && capVerdictNow.code === 'LOCKED' && !capDraft && (
-          <p className={styles.warn}>▲ {capitalLockWarn(rawText(capital.raw.core_pct))}</p>
-        )}
         <div className={styles.capitalRow}>
           <Dial
             title="자금 배분 다이얼"

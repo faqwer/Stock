@@ -262,11 +262,13 @@ const VALID_WARNING_CODES = new Set([
   'CORE_QUOTE_STALE',
   'CORE_NEW_ENTRY_BLOCKED',
   'SETTINGS_UNSET',
-  // ③ 월간 트랙 (§4.3). **이 7종은 세 곳이 함께 갖는다** — 여기 · ③ §4.3 표 ·
+  // ③ 월간 트랙 (§4.3). **이 목록은 세 곳이 함께 갖는다** — 여기 · ③ §4.3 표 ·
   // `.claude/agents/trade-strategist.md` 의 프롬프트. 한 곳만 고치면 LLM 경로가 거부된다.
   'CORE_MASTER_STALE',
   'CORE_FACTOR_STALE',
   'CORE_FORCED_REBALANCE',
+  // 후보 CA R5 — 월간 보유 탈락 매도 전 편성 보류(build-plan 이 채운다 · 알림 축).
+  'CORE_REBALANCE_PENDING',
 ])
 const VALID_SEVERITIES = new Set(['block', 'warn', 'info'])
 const VALID_BUCKETS = new Set(['core', 'satellite'])
@@ -643,6 +645,11 @@ function validateMonthlyTrigger(pl) {
   }
   if (snap?.monthKey !== monthKey || snap?.monthKey !== cs.monthKey) {
     push('coreScoring.monthKey', `스냅샷(${snap?.monthKey})·계획(${cs.monthKey})·오늘(${monthKey}) 3자 불일치`)
+  }
+  // 후보 CA R6 — 데몬이 `plan.coreScoring` 을 포지션 세대(`coreGen`)로 굳힌다. 그 값이 스냅샷 세대와 같다는
+  // 것을 마지막 게이트가 보증한다(룰 경로는 항상 같다 · 휴면 LLM 경로 방어). 다르면 탈락 판정이 거짓이 된다.
+  if (cs.asOfDate !== snap?.coreScoring?.asOfDate) {
+    push('coreScoring.asOfDate', `스냅샷과 세대 불일치 — 계획 ${cs.asOfDate} · 스냅샷 ${snap?.coreScoring?.asOfDate}`)
   }
   // `null`(아직 미소비)이 **정상**이다 — 소비 표기는 이 스크립트가 검증을 통과한 뒤에
   // 찍는다(§7.3.2). 막는 것은 **어제 이전에 소비된 스냅샷의 재사용** 하나다.

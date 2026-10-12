@@ -160,16 +160,6 @@ export const MAX_POSITION_SIZE_PCT = 20
  */
 export const CORE_MAX_POSITIONS_LIMIT = 10
 
-/**
- * 월간 보유 비중 다이얼 잠금 (후보 BY R5-3 · 판정 8). `true` 면 `core_pct > 0` 저장을 거부한다 —
- * 리밸런싱 탈락 매도(후보 `CA`)가 없으면 한 번 산 월간 보유 종목이 손절·일일 손실 청산 전까지
- * 팔리지 않기 때문이다. **원천은 여기 한 곳**이고 렌더러는 `capital.locked`(IPC)로 받는다.
- *
- * ⛔ **해제는 `CA` 구현 커밋에서만** — `false` 로 바꾸고 `G-BY13` 의 단언과 잠금 문구를 함께 고친다.
- * ⛔ 엔진 쪽 차단은 두지 않는다 — 판정 8 의 문면은 *저장 금지*이고 손편집은 기존 경로다.
- */
-export const MONTHLY_DIAL_LOCKED = true
-
 /** 자금 배분 3키 — `settings.json` 안에서 이 파일이 쓰는 유일한 몫(`writeCapital`). */
 export interface Capital {
   core_pct: number
@@ -177,7 +167,7 @@ export interface Capital {
   core_max_positions: number
 }
 
-export type CapitalCode = 'SHAPE' | 'SUM' | 'MAX_RANGE' | 'PER_NAME_CAP' | 'LOCKED'
+export type CapitalCode = 'SHAPE' | 'SUM' | 'MAX_RANGE' | 'PER_NAME_CAP'
 
 export type CapitalVerdict =
   | { ok: true; value: Capital }
@@ -191,10 +181,7 @@ export type CapitalVerdict =
  * 조용히 맞추면 사용자가 넣지 않은 비중으로 매매가 나간다(판정 3).
  * 종목당 상한은 기존 `MAX_POSITION_SIZE_PCT` 를 쓴다(`G-AC2` 의 *"정확히 2벌"* — 새 선언 금지).
  */
-export function validateCapital(
-  input: unknown,
-  { locked = MONTHLY_DIAL_LOCKED }: { locked?: boolean } = {},
-): CapitalVerdict {
+export function validateCapital(input: unknown): CapitalVerdict {
   const obj = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>
   const c = obj.core_pct
   const s = obj.satellite_pct
@@ -216,13 +203,6 @@ export function validateCapital(
       ok: false,
       code: 'PER_NAME_CAP',
       error: `월간 보유 ${c}% ÷ ${m}종목 = 종목당 ${perName}% — 종목당 상한 ${MAX_POSITION_SIZE_PCT}% 를 넘습니다. 상한을 늘리거나 비중을 줄이세요.`,
-    }
-  }
-  if (locked && c > 0) {
-    return {
-      ok: false,
-      code: 'LOCKED',
-      error: '월간 보유 비중은 리밸런싱 탈락 매도(후보 CA)가 구현될 때까지 0% 만 저장할 수 있습니다.',
     }
   }
   return { ok: true, value: { core_pct: c, satellite_pct: s, core_max_positions: m } }

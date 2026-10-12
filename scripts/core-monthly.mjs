@@ -27,7 +27,8 @@ import { CORE_REFRESH_MAX_ORDINAL, kstParts, nextTradingDay, tradingDayOrdinalIn
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { archivePath, cachePath, logsPath } from '../engine/paths.mjs'
-import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { positionBucket, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { factorDocProblem, factorGenCmp } from '../engine/sync/decide.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { ensureLocalSeed } from './seed-strategies.mjs'
@@ -724,6 +725,44 @@ export function markSnapshotConsumed(asOfDate) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 후보 CA — 월간 보유 리밸런싱 탈락 판정 (③ §4.5 ㈎) · 순수 함수
+// ---------------------------------------------------------------------------
+
+/**
+ * 포지션 세대 `{ monthKey, asOfDate }` — 형식이 맞으면 그 둘만 담은 새 객체, 아니면 `null`.
+ * 데몬이 진입 시 계획 `coreScoring` 에서 심고(`newPos.coreGen`) 탈락 판정이 같은 함수로 읽는다 —
+ * 쓰는 쪽과 읽는 쪽의 형식 정의가 한 벌이어야 "심었는데 UNKNOWN" 이 생기지 않는다.
+ * ⛔ 지어내지 않는다 — 형식 위반은 `null`(코어면 탈락 판정이 `UNKNOWN` 으로 시끄럽게 남는다).
+ */
+export function coreGenOf(g) {
+  if (!g || typeof g !== 'object') return null
+  const { monthKey, asOfDate } = g
+  if (typeof monthKey !== 'string' || !/^\d{4}-\d{2}$/.test(monthKey)) return null
+  if (typeof asOfDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(asOfDate)) return null
+  return { monthKey, asOfDate }
+}
+
+/**
+ * 월간 보유 종목이 새 팩터 스냅샷에서 탈락했는가 (후보 CA R1). `'OUT' | 'KEEP' | 'UNKNOWN'`.
+ * 재배치(`rollover-lines` 탈락 예약)와 편성 보류 게이트(`build-plan`)가 **이 한 벌**을 쓴다.
+ *
+ * 원칙: 스냅샷을 모르면 팔지 않는다 · 세대를 모르면 팔지 않는다(`UNKNOWN` — 호출자가 시끄럽게 남긴다).
+ * ⛔ 세대 비교는 `factorGenCmp` 하나다 — 날짜 비교(`entryDate` 대 `asOfDate` 등)로 바꾸지 마라(AU-5 와 같은 결).
+ */
+export function coreRebalanceVerdict(pos, snap) {
+  if (positionBucket(pos) !== 'core') return 'KEEP'
+  if (factorDocProblem(snap) !== null || !Array.isArray(snap.scored)) return 'KEEP'
+  const gen = coreGenOf(pos.coreGen)
+  if (!gen) return 'UNKNOWN'
+  // 그 세대 또는 더 새 세대로 산 종목 — 로컬 스냅샷이 묵은 PC 에서 거짓 매도를 막는다.
+  if (factorGenCmp(snap, { monthKey: gen.monthKey, coreScoring: { asOfDate: gen.asOfDate } }) <= 0) return 'KEEP'
+  // 같은 달의 비강제 새 세대는 정상 경로에 없다(AU-5 이상 상태) — 팔지 않는다. 강제 리밸런싱 세대는 적용(Q4 (A)).
+  if (snap.monthKey === gen.monthKey && snap.forcedRebalance !== true) return 'KEEP'
+  // Q1 (A) — 새 스냅샷 상위(`scored` = TOP_N)에 있으면 잔류. 티커 타입이 갈려도 문자열로 비교한다.
+  if (snap.scored.some((s) => String(s?.ticker) === String(pos.ticker))) return 'KEEP'
+  return 'OUT'
+}
 
 // ---------------------------------------------------------------------------
 // §4.1~4.5 코어 후보 조립

@@ -260,7 +260,7 @@ export interface StrategiesApi {
   read(): Promise<unknown>
   save(strategy: unknown): Promise<unknown>
   saveMapping(mapping: unknown): Promise<unknown>
-  /** 자금 배분 저장(후보 BY R5) — 검증·잠금(`MONTHLY_DIAL_LOCKED`)·409 는 main 이 한다. */
+  /** 자금 배분 저장(후보 BY R5) — 검증·409 는 main 이 한다. */
   saveCapital(capital: unknown): Promise<unknown>
   /** 자금 배분 검증만(쓰기 없음) — 렌더러가 빨강을 정하는 유일한 근거(⛔ 렌더러 산식 사본). */
   validateCapital(capital: unknown): Promise<unknown>

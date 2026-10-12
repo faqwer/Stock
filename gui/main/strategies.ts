@@ -8,7 +8,6 @@ import { daemonRunning, guard, premarketRunning } from './daemonControl'
 import {
   CORE_MAX_POSITIONS_LIMIT,
   MAX_POSITION_SIZE_PCT,
-  MONTHLY_DIAL_LOCKED,
   readSettings,
   readStrategies,
   validateCapital,
@@ -113,7 +112,6 @@ export interface CapitalState {
   verdict: { ok: true } | { ok: false; code: CapitalCode; error: string }
   /** 두 비중이 모두 0 이거나 모두 부재 — 0/100 으로 보이고 빨강이 아니다(판정 6). */
   unset: boolean
-  locked: boolean
   limit: number
   perNameCapPct: number
 }
@@ -129,7 +127,7 @@ export function capitalState(settings: Record<string, unknown> | null | undefine
     satellite_pct: settings?.satellite_pct,
     core_max_positions: settings?.core_max_positions,
   }
-  const base = { raw, locked: MONTHLY_DIAL_LOCKED, limit: CORE_MAX_POSITIONS_LIMIT, perNameCapPct: MAX_POSITION_SIZE_PCT }
+  const base = { raw, limit: CORE_MAX_POSITIONS_LIMIT, perNameCapPct: MAX_POSITION_SIZE_PCT }
   const unset =
     (raw.core_pct === 0 && raw.satellite_pct === 0) || (raw.core_pct === undefined && raw.satellite_pct === undefined)
   if (unset) return { ...base, display: { corePct: 0, satellitePct: 100 }, verdict: { ok: true }, unset: true }
@@ -264,7 +262,7 @@ function saveMapping(roots: Roots, payload: unknown): SaveResult | IpcFail {
 
 /**
  * 다이얼 저장. 매핑 저장과 **같은 잠금**(데몬은 부팅 시 settings 를 캐시한다) → `validateCapital`
- * (잠금 기본값 = `MONTHLY_DIAL_LOCKED`) → 병합 쓰기. 거부면 파일을 건드리지 않는다.
+ * → 병합 쓰기. 거부면 파일을 건드리지 않는다.
  */
 export function saveCapital(roots: Roots, payload: unknown): SaveResult | IpcFail {
   const blocked = blockedNow(roots)

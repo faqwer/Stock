@@ -49,6 +49,7 @@ import {
 import {
   appendMonthlyTrackLog,
   CORE_STRATEGY_KEY,
+  coreRebalanceVerdict,
   loadCoreSnapshot,
   planCoreCandidate,
   TOP_N,
@@ -1324,6 +1325,32 @@ async function main() {
     // ③ §4.1 신설 필드. apply-plan 이 이 값 ↔ CORE_FORCED_REBALANCE warning 을 양방향으로 본다.
     capitalPlan.forcedRebalance = true
   }
+  // 6.6) 후보 CA R5 — 월간 보유 탈락 매도가 끝나기 전에는 그 세대의 신규 월간 보유 편성을 열지 않는다(Q2 (A)).
+  //      매도 전에 사면 ㈀ 탈락 보유가 자리·예산을 점유한 채 일부만 편성되고 ㈁ 그 계획이 소비를 찍어
+  //      **남은 자리가 그 달 내내 빈다.** 보류하면 코어 후보 0 → `coreScoring` 미기록 → apply-plan 이 소비를
+  //      찍지 않는다 → 다음 거래일 재시도(재시도 창 규약 그대로). 매수만 늦출 뿐 매도·손절 무접촉 ·
+  //      단기 매매 편성은 그대로 진행한다. 판정은 재배치와 같은 `coreRebalanceVerdict` 한 벌이고
+  //      비교 문서는 `loadCoreSnapshot` 결과로 만든다(⛔ 스냅샷 파일을 두 번째로 읽지 마라).
+  let coreRebalancePending = []
+  if (monthly.coreScoring) {
+    const S = {
+      monthKey: monthly.coreScoring.monthKey,
+      coreScoring: monthly.coreScoring,
+      scored: monthly.top,
+      forcedRebalance: monthly.forcedRebalance,
+    }
+    coreRebalancePending = holdings.filter((p) => coreRebalanceVerdict(p, S) === 'OUT')
+  }
+  if (coreRebalancePending.length > 0) {
+    warnings.push({
+      code: 'CORE_REBALANCE_PENDING',
+      severity: 'warn',
+      message:
+        '월간 보유 탈락 종목 매도가 끝나지 않아 오늘 신규 월간 보유 편성을 보류한다 — ' +
+        coreRebalancePending.map((p) => String(p.ticker)).join(', '),
+      at: nowIso,
+    })
+  }
 
   const raw = readJSON(candPath)
   if (!raw) {
@@ -1370,7 +1397,8 @@ async function main() {
   // BY R4-1 — 종목당 예산 = 코어 몫 ÷ 월간 보유 상한(판정 4). 상한이 손상이면 null → 루프에 들어가지 않는다.
   // 상한(`coreNewEntryCapKRW`)은 `allocateCandidates` 가 따로 자른다.
   const perName = corePerNameBudgetKRW(capitalPlan.coreBudgetKRW, capitalPlan.coreMaxPositions)
-  if (monthly.top.length > 0 && capitalPlan.coreBudgetKRW > 0 && coreSlots > 0 && perName !== null) {
+  // 후보 CA — 탈락 보유가 남은 날은 들어가지 않는다(위 6.6 · 코어 KIS 0건).
+  if (coreRebalancePending.length === 0 && monthly.top.length > 0 && capitalPlan.coreBudgetKRW > 0 && coreSlots > 0 && perName !== null) {
     for (const s of monthly.top) {
       // 빈 슬롯을 넘겨 시세를 받아도 `allocateCandidates` 가 어차피 자른다 — 그만큼이
       // 데몬과 나눠 쓰는 KIS 예산(BG-2 임대 guest 칸)을 잡아먹는 호출이다(새틀라이트 루프와 같은 규칙).

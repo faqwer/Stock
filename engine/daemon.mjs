@@ -89,6 +89,7 @@ import {
   writeJSON,
 } from './state.mjs'
 import { paramsFor } from '../scripts/decide-regime.mjs'
+import { coreGenOf } from '../scripts/core-monthly.mjs'
 import { ensureLocalSeed } from '../scripts/seed-strategies.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -1011,6 +1012,11 @@ async function tick() {
           // 팩터 순위 — 월중 배율 축소의 정렬 키(③ §9.3 `selectShrinkTargets`). 코어 후보에만
           // 있고, 없으면 지어내지 않고 null 로 둔다(=팩터 최하위로 취급된다).
           factorRank: Number.isInteger(c.factorRank) ? c.factorRank : null,
+          // 월간 보유 세대 (후보 CA R2) — 이 종목을 산 팩터 스냅샷의 (monthKey, asOfDate). 리밸런싱 탈락
+          // 판정(`coreRebalanceVerdict`)의 유일한 세대 원천이다. **진입 당시 확정 · 이후 불변**(capitalBucket 과
+          // 같은 규약 — rollover·동기화 어디서도 고치지 않는다). 새틀라이트·`plan.coreScoring` 형식 위반은
+          // 지어내지 않고 null(코어면 장후 재배치가 UNKNOWN 으로 시끄럽게 남긴다 · 팔지 않는다).
+          coreGen: c.capitalBucket === 'core' ? coreGenOf(plan?.coreScoring) : null,
           qty: sig.qty,
           avgPrice: sig.market ? q.price : sig.price,
           entryDate: kstDate(),
@@ -2167,6 +2173,8 @@ export function eodExitLabel(reason) {
   if (reason === 'MAX_HOLDING_DAYS') return '🔵 보유 상한 도달 청산'
   // 후보 F — 장후 재배치가 무감시 포지션에 건 시간 상한(최대 1거래일). 발동 메커니즘만 말한다.
   if (reason === 'UNARMED_STOPLOSS') return '🔴 손절선 미확정 청산'
+  // 후보 CA — 월간 보유가 새 팩터 스냅샷 상위에서 빠졌다(장후 재배치가 예약). REASON 은 EOD_LIQUIDATE 그대로(AB).
+  if (reason === 'CORE_REBALANCE_OUT') return '🔵 월간 보유 리밸런싱 탈락 청산'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
 }
 

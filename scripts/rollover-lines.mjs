@@ -16,6 +16,7 @@
  *   | 손실 -2% 이하          | 손절 유지, 1차 익절 낮춰 탈출 우선            |
  *   | 보유 5일 초과 & 수익 <2% | eodExit 플래그 설정 (익일 시초가 청산 예약)  |
  *   | 손절선 무효(코어 제외)  | eodExit=UNARMED_STOPLOSS 예약 — 무감시 상한 1거래일 (후보 F) |
+ *   | 월간 보유 & 새 스냅샷 탈락 | eodExit=CORE_REBALANCE_OUT 예약 (후보 CA) |
  *
  * 사용:
  *   node --env-file=.env scripts/rollover-lines.mjs [--dry-run] [--preview]
@@ -26,7 +27,8 @@
  *   --force    같은 날 재실행 금지를 푼다. 기본은 거부다 — 이 스크립트는 멱등이 아니라
  *              실행할 때마다 holdingDays가 +1이고, 그것이 익일 시초가 청산을 앞당긴다.
  *
- * 종료 코드: 0=정상 · 1=실패(저장 안 됨) · **2=저장됨 + 손절 감시 경보(예약 또는 잔여 무감시)**.
+ * 종료 코드: 0=정상 · 1=실패(저장 안 됨) · **2=저장됨 + 사람이 볼 것(무감시 예약 · 잔여 무감시 · 세대 미상 월간 보유)**.
+ * 월간 보유 탈락 예약(후보 CA)만으로는 2 가 아니다 — 정상 운영이다.
  * 2를 1과 뭉치면 호출부가 "실패"로 접고 사용자가 다시 눌러 holdingDays를 또 올린다.
  *
  * ⚠️ --dry-run은 2026-08-03에 의미가 바뀌었다. 이전에는 "저장 안 함"이었으나, 같은 플래그가
@@ -42,6 +44,7 @@ import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
 import { isStopLossArmed, isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
+import { coreRebalanceVerdict, factorsLatestPath } from './core-monthly.mjs'
 import { staleCloseTickers } from '../engine/summary.mjs'
 import {
   loadStrategies,
@@ -542,6 +545,43 @@ for (let i = 0; i < rolled.length; i++) {
   reserved.push(rolled[i])
 }
 
+// ---------- 후보 CA — 월간 보유 리밸런싱 탈락 예약 (③ §4.5 ㈎) ----------
+//
+// 새 팩터 스냅샷 상위에서 빠진 월간 보유를 기존 `eodExit: NEXT_OPEN` 메커니즘으로 익일 시가에 전량 매도한다
+// (⑤ 판정 ② — 새 매도 경로·새 REASON 없음 · 데몬이 EOD_LIQUIDATE 로 판다).
+// ⛔ `rollover()` 안쪽·앞쪽으로 옮기지 마라 — 앞에 두면 같은 종목의 `STOP_BELOW_CLOSE`(손절) 예약을 덮는다.
+// ⛔ 위 F 패스 루프에 합치지 마라 — F 는 코어 제외가 규칙이다(F 조항).
+// ⛔ 이미 `eodExit` 이 있으면 덮지 않는다(사후 감사 · F 와 같은 규칙) · `pendingOrder` 는 보지 않는다(데몬
+//    `hasPendingOrder` 가드가 pending 해소 뒤 발동시킨다) · 손절선 유무와 무관하다(매도 방향이라 보수적이다).
+// 판정은 `coreRebalanceVerdict` 한 벌(편성 보류 게이트와 같은 함수) · 세대 비교는 `factorGenCmp` 하나.
+// 스냅샷은 시장 사실이라 드라이런·실거래가 같은 파일을 읽고, 쓰는 것은 자기 파티션 파일뿐이다.
+// 멱등: 하루 1회는 위 `rolledOverAt` 가드 · 재실행해도 이미 `eodExit` 보유라 늘지 않는다 · 매도가 만료·거부로
+// 남으면 다음 장후에 다시 예약된다(복구 경로).
+let factorSnap = null
+try {
+  factorSnap = readJSON(factorsLatestPath())
+} catch (e) {
+  process.stderr.write(`⚠️ 팩터 스냅샷 판독 실패 — 월간 보유 탈락 판정을 건너뛴다: ${e.message}
+`)
+}
+const rebalanceOut = []
+const coreGenUnknown = []
+if (!factorSnap) {
+  console.log('팩터 스냅샷 없음 — 월간 보유 탈락 판정 건너뜀')
+} else {
+  for (let i = 0; i < rolled.length; i++) {
+    const p = rolled[i]
+    const v = coreRebalanceVerdict(p, factorSnap)
+    if (v === 'UNKNOWN') {
+      coreGenUnknown.push(p)
+      continue
+    }
+    if (p.eodExit || v !== 'OUT') continue
+    rolled[i] = { ...p, eodExit: { reason: 'CORE_REBALANCE_OUT', scheduledAt: 'NEXT_OPEN' } }
+    rebalanceOut.push(rolled[i])
+  }
+}
+
 const summary = rolled.map((p) => ({
   ticker: p.ticker,
   name: p.name,
@@ -602,6 +642,40 @@ if (reserved.length) {
   })
 }
 
+// 후보 CA — 탈락 예약 알림(정상 운영 · exit code 무영향). 미리보기는 위에서 이미 나갔다(알림 없음).
+// 알림 실패가 저장을 막지 않는다 — 저장은 위에서 끝났고 `notifyBlock` 은 best-effort 다.
+if (rebalanceOut.length) {
+  const gen = `${factorSnap.monthKey} · ${factorSnap.coreScoring?.asOfDate}`
+  console.log(
+    `
+🔵 월간 보유 리밸런싱 탈락 ${rebalanceOut.length}건 — 익일 시초가 매도 예약 (스냅샷 ${gen}):
+` +
+      rebalanceOut.map((p) => `  - ${p.ticker} ${p.name ?? ''} ${p.qty}주
+`).join(''),
+  )
+  await notifyBlock({
+    title: `${DRY_RUN ? '(드라이런) ' : ''}월간 보유 리밸런싱 탈락 ${rebalanceOut.length}건 — 익일 시초가 매도 예약`,
+    cause: rebalanceOut.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
+    guide: `새 팩터 스냅샷(${gen})의 상위 종목에서 빠졌다. 익일 첫 정규장 tick 에 전량 시장가 매도한다.`,
+    // 파티션별 마커 — 같은 날 드라이런이 먼저 돌아도 실거래 예약 알림이 생략되지 않는다(CA 리뷰 권고).
+    marker: `rollover-core-rebalance-out${DRY_RUN ? '-dryrun' : ''}`,
+  })
+}
+
+// 세대(`coreGen`)를 모르는 월간 보유 — 팔지 않는다(탈락인지 판정할 수 없다). 시끄럽게 남긴다(exit 2).
+// 원인은 옛 빌드 데몬이 산 포지션(coreGen 미기록)이거나 손편집이다.
+if (coreGenUnknown.length) {
+  process.stderr.write(
+    `
+⚠️ 세대(coreGen)를 모르는 월간 보유 ${coreGenUnknown.length}건 — 리밸런싱 탈락 여부를 판정하지 못해 예약하지 않았다:
+` +
+      coreGenUnknown.map((p) => `  - ${p.ticker} ${p.name ?? ''} (coreGen: ${JSON.stringify(p.coreGen ?? null)})
+`).join('') +
+      `→ 이 종목은 손절(−8%)·일일 손실 청산 전까지 팔리지 않는다. 포지션의 coreGen 을 확인한다.
+`,
+  )
+}
+
 if (unarmed.length) {
   process.stderr.write(
     `\n🚨 손절선 없이 남은 포지션 ${unarmed.length}건 — 이 종목들은 손절이 발동하지 않는다:\n` +
@@ -612,12 +686,13 @@ if (unarmed.length) {
   )
 }
 
-if (reserved.length || unarmed.length) {
+if (reserved.length || unarmed.length || coreGenUnknown.length) {
   // ★ **exit 1이 아니라 2다.** 1로 나가면 호출부(단계 2.5 S5의 GUI)가 "재배치 실패"로 접고,
   //   사용자는 저장이 안 된 줄 알고 **다시 누른다** — 그러면 위 멱등성 가드가 막아 주긴 하지만
   //   그 전에는 holdingDays가 또 올라갔다. "저장은 됐고 경보가 있다"는 세 번째 상태이므로
   //   코드도 세 번째 값이어야 한다. 0=정상 · 1=실패(저장 안 됨) · 2=저장됨+경보.
   //   후보 F 로 **의미가 넓어졌다**: 2 = 저장됨 + 손절 감시 경보(㈎ 예약을 걸었다 ㈏ 무감시가
   //   남았다=코어). 둘 다 "저장은 됐고 사람이 볼 것이 있다" 는 같은 상태다.
+  //   후보 CA — ㈐ 세대를 모르는 월간 보유도 같은 상태다(탈락 예약 자체는 정상 운영이라 여기 없다).
   process.exit(2)
 }
