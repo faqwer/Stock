@@ -409,6 +409,23 @@ const server = createServer((req, res) => {
       return res.end('{"code":"PGRST205","message":"Could not find the table"}')
     }
     if (mode === 'hang') return // 응답하지 않는다 → 타임아웃 검증
+    // 후보 `CB` — 2026-10-12 실물 응답 모양(PostgREST 스키마 캐시 장애) · 인증 실패(영구).
+    if (mode === 'pgrst002') {
+      res.writeHead(503, { 'content-type': 'application/json' })
+      return res.end('{"code":"PGRST002","message":"Could not query the database for the schema cache. Retrying."}')
+    }
+    if (mode === 'unauth') {
+      res.writeHead(401, { 'content-type': 'application/json' })
+      return res.end('{"message":"Invalid API key"}')
+    }
+    // 버전 조회만 300ms 늦게 성공한다 — 시도가 진행 중일 때 stopMirror 가 끼어드는 경합(G-CB1 ⓖ-2).
+    if (mode === 'slowok' && req.url.startsWith('/rest/v1/schema_version')) {
+      return setTimeout(() => {
+        stubDbVersion = 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('[{"version":1}]')
+      }, 300)
+    }
     if (positionsDeleteFail > 0 && req.method === 'DELETE' && req.url.startsWith('/rest/v1/positions')) {
       positionsDeleteFail -= 1
       res.writeHead(500, { 'content-type': 'application/json' })
@@ -1161,6 +1178,213 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   eq('G-BR6 upsert 3회(가격 저장마다 1회)', ups.length, 3)
   eq('G-BR6 마지막 upsert 행의 last_price = 마지막 값', lastRows.find((r) => r.ticker === T)?.last_price, 1020)
   await mirror.stopMirror({ mode: 'paper', running: false })
+}
+
+// ── ★★ 후보 `CB` G-CB1 — 부팅 스키마 확인의 일시 실패는 재시도 · 영구 실패는 현행 비활성 ─────────
+// 2026-10-12 mini_pc: PostgREST 장애(타임아웃 → 503 PGRST002) 중 부팅 → 미러가 그 세션 영구 비활성 →
+// Supabase 가 복구돼도 종일 push 0. **가로챈 요청**으로 잰다(모든 활성화 시험은 schemaRetryMs 200).
+{
+  const RETRY = 200
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  const boot = (over = {}) => mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {}, schemaRetryMs: RETRY, ...over })
+  const posts = (from, table) => seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith(`/rest/v1/${table}`))
+  const svGets = (from) => seen.slice(from).filter((q) => q.method === 'GET' && q.url.startsWith('/rest/v1/schema_version'))
+  /** 늦은 활성 래치를 기다려 소비한다 — 데몬도 래치가 선 뒤에야(= activate 완주 뒤) 재발행한다. */
+  async function waitLate() {
+    let first = false
+    await waitFor(() => (first = mirror.consumeLateMirrorActivation()))
+    return first
+  }
+  let marker = 60
+  async function drained(from) {
+    const d = `2026-11-${String(++marker - 60).padStart(2, '0')}`
+    mirror.markRegime({ asOfDate: d, regime: 'SIDEWAYS', confidence: 0.5 })
+    return waitFor(() => seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/regime') && q.body.includes(d)))
+  }
+
+  // ⓐ·ⓑ PGRST002 로 부팅 → 재시도 중 mark → 복구 → 늦은 활성
+  {
+    mode = 'pgrst002'
+    const from = seen.length
+    const bootAt = Date.now()
+    const r = await boot()
+    ok('★★ G-CB1 ⓐ 503 PGRST002 부팅 → {enabled:false, retrying:true}', r.enabled === false && r.retrying === true, JSON.stringify(r))
+    eq('G-CB1 ⓐ 재시도 중 mirrorStatus().enabled = false', mirror.mirrorStatus().enabled, false)
+    const T0 = '2026-10-12T00:10:00.000Z'
+    mirror.markHeartbeat({ tickAt: T0, hostId: 'H', isTradingDay: true })
+    mirror.markLog('warn', 'daemon', '공백 중 경보')
+    mirror.markTrades()
+    mirror.markPositions({ updatedAt: T0, positions: [{ ticker: '666666', qty: 1, avgPrice: 1000, stopLoss: { price: 900 }, takeProfit: [] }] })
+    await sleep(3 * RETRY)
+    ok('G-CB1 ⓐ 전제: 재시도가 돌았다 (schema_version GET ≥ 2)', svGets(from).length >= 2, `${svGets(from).length}건`)
+    eq('★★ G-CB1 ⓐ 실패 중 POST daemon_heartbeat·positions 0건', [posts(from, 'daemon_heartbeat').length, posts(from, 'positions').length], [0, 0])
+    const switchAt = Date.now()
+    mode = 'ok'
+    ok('G-CB1 ⓑ 복구 후 활성', await waitFor(() => mirror.mirrorStatus().enabled))
+    ok('★★ G-CB1 ⓑ consumeLateMirrorActivation 첫 호출 true', await waitLate())
+    eq('★ G-CB1 ⓑ 둘째 호출 false (늦은 활성 1회당 1번)', mirror.consumeLateMirrorActivation(), false)
+    ok('G-CB1 ⓑ 하트비트가 나간다', await waitFor(() => posts(from, 'daemon_heartbeat').length > 0))
+    const hb = JSON.parse(posts(from, 'daemon_heartbeat')[0].body)[0]
+    eq('★★ G-CB1 ⓑ 첫 하트비트 last_seen_at = 재시도 중 심은 tickAt (드레인 시각 아님)', hb.last_seen_at, T0)
+    eq('G-CB1 ⓑ host_id = 재시도 중 심은 값', hb.host_id, 'H')
+    eq('G-CB1 ⓑ running true', hb.running, true)
+    const st = Date.parse(hb.started_at)
+    ok('★★ G-CB1 ⓑ started_at = initMirror 호출 시각 (활성 시각보다 ≥200ms 이름)',
+      Math.abs(st - bootAt) < 1000 && st <= switchAt - RETRY, `started=${hb.started_at} boot=${new Date(bootAt).toISOString()} switch=${new Date(switchAt).toISOString()}`)
+    const logsHave = (t) => posts(from, 'daemon_logs').some((q) => q.body.includes(t))
+    ok('★ G-CB1 ⓑ 공백 중 markLog 가 올라간다', await waitFor(() => logsHave('공백 중 경보')))
+    ok('★ G-CB1 ⓑ "미러 지연 활성" 1건이 daemon_logs 로 간다 ([mirror] 로그는 원격에 안 간다)', await waitFor(() => logsHave('미러 지연 활성')))
+    ok('G-CB1 ⓑ 활성 시 서버 시각이 잡혔다 (R10 원천)', Number.isFinite(mirror.mirrorStatus().activatedServerMs) && Number.isFinite(mirror.mirrorStatus().activatedPerfMs))
+    await mirror.stopMirror({ mode: 'paper', running: false })
+  }
+
+  // ⓒ 타임아웃(무응답)도 일시다
+  {
+    const prevTimeout = process.env.MIRROR_TIMEOUT_MS
+    process.env.MIRROR_TIMEOUT_MS = '1000'
+    mode = 'hang'
+    const r = await boot()
+    ok('★★ G-CB1 ⓒ 타임아웃 부팅 → retrying (status null = 일시)', r.enabled === false && r.retrying === true, JSON.stringify(r))
+    mode = 'ok'
+    ok('G-CB1 ⓒ 복구 후 활성', await waitFor(() => mirror.mirrorStatus().enabled))
+    ok('G-CB1 ⓒ 늦은 활성 래치 1회', (await waitLate()) && mirror.consumeLateMirrorActivation() === false)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    if (prevTimeout === undefined) delete process.env.MIRROR_TIMEOUT_MS
+    else process.env.MIRROR_TIMEOUT_MS = prevTimeout
+  }
+
+  // ⓓ·ⓔ 영구 실패 — 반환 모양 무변경 · 재시도 0
+  for (const [label, m] of [['ⓓ 부트스트랩 미적용(404 PGRST205)', 'missing'], ['ⓔ 인증 실패(401)', 'unauth']]) {
+    mode = m
+    const r = await boot()
+    const from = seen.length
+    await sleep(3 * RETRY)
+    mode = 'ok'
+    if (m === 'missing') eq(`★★ G-CB1 ${label} → 현행 반환 그대로 (retrying 키 없음)`, r, { enabled: false, reason: '부트스트랩 미적용' })
+    else ok(`★★ G-CB1 ${label} → 영구 · retrying 키 없음`, r.enabled === false && !('retrying' in r) && /401/.test(r.reason ?? ''), JSON.stringify(r))
+    eq(`★★ G-CB1 ${label} → 3×간격 뒤 추가 요청 0건`, seen.length - from, 0)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+  }
+
+  // ⓕ 일시 2회 뒤 영구 → 확정 · 이후 요청 0 · 로그 버퍼 중단
+  {
+    mode = 'fail'
+    const lines = []
+    const from = seen.length
+    await boot({ log: (x) => lines.push(x) })
+    await waitFor(() => svGets(from).length >= 3)
+    mode = 'missing'
+    ok('G-CB1 ⓕ 영구로 확정된다 (현행 실패 로그)', await waitFor(() => lines.some((x) => x.includes('스키마 준비 실패 — 미러 비활성'))), lines.join(' | '))
+    mode = 'ok'
+    const after = seen.length
+    mirror.markLog('error', 'daemon', 'ⓕ 영구 확정 후 경보')
+    mirror.markHeartbeat({ tickAt: '2026-10-12T01:00:00.000Z' })
+    await sleep(3 * RETRY)
+    eq('★★ G-CB1 ⓕ 영구 확정 후 요청 0건', seen.length - after, 0)
+    eq('G-CB1 ⓕ 영구 확정 후 비활성', mirror.mirrorStatus().enabled, false)
+    // 버퍼에 남았다면 다음 활성의 첫 드레인이 그것을 올린다 — 그것으로 "쌓이지 않았다" 를 잰다.
+    const from2 = seen.length
+    await boot()
+    mirror.markLog('warn', 'daemon', 'ⓕ 표지')
+    ok('G-CB1 ⓕ 전제: 다음 세션 로그 드레인이 돌았다', await waitFor(() => posts(from2, 'daemon_logs').some((q) => q.body.includes('ⓕ 표지'))))
+    ok('★ G-CB1 ⓕ 영구 확정 후 markLog 는 쌓이지 않는다', !posts(from2, 'daemon_logs').some((q) => q.body.includes('ⓕ 영구 확정 후 경보')))
+    await mirror.stopMirror({ mode: 'paper', running: false })
+  }
+
+  // ⓖ 재시도 중 stopMirror → 복구돼도 요청 0 · 활성 0
+  {
+    mode = 'fail'
+    await boot()
+    await sleep(RETRY / 2)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    const from = seen.length
+    mode = 'ok'
+    await sleep(3 * RETRY)
+    eq('★★ G-CB1 ⓖ 재시도 중 stopMirror → 요청 0건', seen.length - from, 0)
+    eq('G-CB1 ⓖ 활성되지 않는다', mirror.mirrorStatus().enabled, false)
+    eq('G-CB1 ⓖ 늦은 활성 래치 없음', mirror.consumeLateMirrorActivation(), false)
+  }
+  // ⓖ-2 시도가 진행 중일 때 stopMirror — 그 시도가 성공해도 활성화·드레인 예약 없이 끝난다 (R3-b)
+  {
+    mode = 'fail'
+    const from0 = seen.length
+    await boot()
+    mode = 'slowok'
+    ok('G-CB1 ⓖ-2 전제: 재시도 GET 이 진행 중이다', await waitFor(() => svGets(from0).length >= 2))
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    const from = seen.length
+    await sleep(300 + 3 * RETRY)
+    mode = 'ok'
+    // 진행 중인 ensureSchema 는 자기 일(마이그레이션·캐시 대기)을 마친다 — R6-3 이 약속하는 것은 그 뒤
+    // **활성화 단계(게이트 판독·감시자·하트비트·로그 드레인)가 하나도 안 나간다** 는 것이다.
+    const ensureOwn = (q) => (q.method === 'POST' && q.url.startsWith('/rest/v1/rpc/exec_sql')) ||
+      (q.method === 'GET' && q.url.startsWith('/rest/v1/daemon_heartbeat?select=1&limit=1'))
+    eq('★★ G-CB1 ⓖ-2 진행 중 시도가 stop 뒤 성공해도 활성화 요청 0건 (ensureSchema 자기 요청 제외)',
+      seen.slice(from).filter((q) => !ensureOwn(q)).map((q) => `${q.method} ${q.url}`), [])
+    eq('G-CB1 ⓖ-2 활성되지 않는다', mirror.mirrorStatus().enabled, false)
+    eq('G-CB1 ⓖ-2 늦은 활성 래치 없음', mirror.consumeLateMirrorActivation(), false)
+  }
+
+  // ⓗ 실패 시도 1회 = GET schema_version 1건 · 그 밖의 경로 0
+  {
+    mode = 'fail'
+    const from = seen.length
+    await boot()
+    await sleep(2100)
+    const n = svGets(from).length
+    const expected = 1 + Math.floor(2100 / RETRY)
+    ok(`★★ G-CB1 ⓗ 2,100ms 동안 schema_version GET = ${expected}±1`, Math.abs(n - expected) <= 1, `${n}건`)
+    eq('★ G-CB1 ⓗ 그 밖의 경로 요청 0건', seen.slice(from).length - n, 0)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    mode = 'ok'
+  }
+
+  // ⓘ BT 집합 — 공백 중 청산된 Y 는 활성 뒤 지워진다 (정확히 1건)
+  {
+    const X = '444444'
+    const Y = '555555'
+    const P = (t) => ({ ticker: t, qty: 1, avgPrice: 1000, stopLoss: { price: 900 }, takeProfit: [] })
+    mode = 'fail'
+    const from = seen.length
+    await boot({ dryRun: false })
+    mirror.markPositions({ updatedAt: '2026-10-12T00:01:00.000Z', positions: [P(X), P(Y)] })
+    mirror.markPositions({ updatedAt: '2026-10-12T00:02:00.000Z', positions: [P(X)] })
+    mode = 'ok'
+    ok('G-CB1 ⓘ 전제: 늦은 활성', await waitLate())
+    mirror.markPositions({ updatedAt: '2026-10-12T00:03:00.000Z', positions: [P(X)] })
+    ok('G-CB1 ⓘ 전제: drain 이 positions 분기를 지났다', await drained(from))
+    const dels = seen.slice(from).filter((q) => q.method === 'DELETE' && q.url.startsWith('/rest/v1/positions'))
+      .map((q) => decodeURIComponent(q.url.slice('/rest/v1/positions?'.length)))
+    eq('★★ G-CB1 ⓘ 공백 중 청산된 Y 만 지운다 — DELETE 정확히 1건 = ownedTickerDeleteFilter([Y])',
+      dels, [decodeURIComponent(map.ownedTickerDeleteFilter([Y]))])
+    ok('G-CB1 ⓘ not.in 0건', dels.every((f) => !f.includes('not.in')))
+    await mirror.stopMirror({ mode: 'paper', running: false })
+  }
+
+  // ⓙ 늦은 활성에서도 R2-7 — 원격 판독(게이트)이 settings·strategies push 보다 먼저
+  {
+    mode = 'fail'
+    const from = seen.length
+    await boot()
+    await sleep(RETRY)
+    mode = 'ok'
+    ok('G-CB1 ⓙ 전제: 늦은 활성', await waitLate())
+    mirror.markStrategies(SEED_STRATEGIES)
+    mirror.markSettings(SEED_SETTINGS, SEED_STRATEGIES)
+    const isPush = (q) => (q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')) ||
+      (q.method === 'POST' && (q.url.startsWith('/rest/v1/settings') || q.url.startsWith('/rest/v1/strategies')))
+    const isGate = (q) => q.method === 'GET' && /^\/rest\/v1\/(settings|strategies)/.test(q.url)
+    ok('★ G-CB1 ⓙ settings·strategies push 가 나간다 (늦은 경로에서 게이트가 열린다)',
+      await waitFor(() => seen.slice(from).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')) &&
+        seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/strategies'))))
+    const tail = seen.slice(from)
+    const lastGate = tail.map(isGate).lastIndexOf(true)
+    const firstPush = tail.findIndex(isPush)
+    ok('★★ G-CB1 ⓙ 원격 select settings·strategies(게이트)가 push 보다 먼저 (AU-2 R2-7)',
+      lastGate >= 0 && firstPush > lastGate && tail.filter(isGate).length === 2, `gate=${lastGate} push=${firstPush}`)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+  }
+  mode = 'ok'
 }
 
 // 설정 자체가 없을 때

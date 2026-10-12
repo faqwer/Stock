@@ -46,6 +46,25 @@ const state = {
   expireDone: false, // 만료 패스 래치 — 기동당 1회(텔레그램 최대 1건). 프로세스 메모리라 재기동 시 초기화
 }
 
+/**
+ * 폴러의 기동 기준 시각 (후보 `CB` R10 · 2026-10-12 사용자 판정 Q1 ⓐ). 순수 · **던지지 않는다.**
+ *
+ * 1. 가드 SELECT 의 서버 시각이 있으면 그대로(AZ 현행 — 가드가 읽힌 날은 동작 변화 0).
+ * 2. 없으면(가드 `READ_FAILED` — 10/12 장애일) 미러가 붙은 순간의 **서버 시각**에서 부팅 이후의
+ *    **단조 경과**(`performance.now` 차)를 빼서 유도한다. 벽시계 비교도 고정 시간 창도 아니다(AZ 조항).
+ *    오차는 전부 **이른 쪽**이다 — 응답 수신 시각 기준 경과 · 초 내림 · `bootPerfMs` 가 가드 SELECT 앞.
+ *    그래서 기동 직후 눌린 STOP 을 잘못 버리지 않는다. ⛔ `Math.ceil` 금지(늦은 쪽으로 기운다).
+ * 3. 그 밖 → null(기준 없음 → 실행 · AZ 현행).
+ */
+export function deriveBootServerMs(args) {
+  const { guardServerMs, activatedServerMs, activatedPerfMs, bootPerfMs } = args ?? {}
+  if (Number.isFinite(guardServerMs)) return guardServerMs
+  if ([activatedServerMs, activatedPerfMs, bootPerfMs].every(Number.isFinite) && activatedPerfMs >= bootPerfMs) {
+    return Math.floor((activatedServerMs - (activatedPerfMs - bootPerfMs)) / 1000) * 1000
+  }
+  return null
+}
+
 /** 미러와 같은 접두어로 로그를 낸다 — daemon.mjs 의 markLog 게이트가 이 접두어를 걸러낸다. */
 function plog(msg) {
   state.log(`[commands] ${msg}`)

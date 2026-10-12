@@ -58,7 +58,10 @@ import { getBalance, getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as telegramConfigured, notifyBlock, sendText } from './notify/telegram.mjs'
 import { buyMessage, isolatedPendingMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
 import {
+  consumeLateMirrorActivation,
   initMirror,
+  MIRROR_SCHEMA_RETRY_MS,
+  mirrorStatus,
   markDailyRisk,
   markHeartbeat,
   markLog,
@@ -72,7 +75,7 @@ import {
   stopMirror,
 } from './mirror/index.mjs'
 import { readConfig } from './mirror/rest.mjs'
-import { startCommandPoller, stopCommandPoller } from './commands.mjs'
+import { deriveBootServerMs, startCommandPoller, stopCommandPoller } from './commands.mjs'
 import {
   loadSettings,
   loadStrategies,
@@ -189,6 +192,16 @@ const log = (msg) => {
   else if (msg.startsWith('⚠️')) markLog('warn', 'daemon', msg)
 }
 const notifySafe = (msg) => sendText(msg).catch(() => ({ ok: false }))
+
+// 후보 `CB` R9-5 — 미러 사유 텔레그램은 세션당 최대 2건(실패 1 · 복구 1). 평문 · URL·키·사유 원문 미적재.
+// 간격 숫자는 미러 상수에서 파생한다(리터럴을 두면 상수와 갈라진다).
+const MIRROR_RETRY_MSG = [
+  '⚠️ Supabase 미러 연결 실패 — 웹 화면·원격 STOP·클라우드 감시자가 이 데몬을 보지 못합니다',
+  `${MIRROR_SCHEMA_RETRY_MS / 1000}초마다 자동으로 다시 연결합니다 — 데몬을 다시 시작할 필요 없습니다`,
+  '매매·손절 감시는 정상입니다',
+].join('\n')
+const mirrorRecoveredMsg = (min) =>
+  `✅ Supabase 미러 연결 복구 — 웹 화면·원격 STOP·클라우드 감시자 재개 (부팅 후 ${min}분)`
 
 /**
  * 포지션 저장. **`positions.json` 쓰기는 반드시 여기를 지난다** — 미러 갱신을 호출부마다
@@ -2264,6 +2277,8 @@ async function main() {
   //   이 자리면 거부 시 로컬 상태 파일·원격 행·KIS 어느 것도 건드리지 않은 채 끝난다.
   // ⛔ 판독 실패·가드 예외를 거부로 바꾸지 마라 — 막는 사유는 OTHER_HOST_LIVE·LOST_RACE 둘뿐이다.
   const hostIdResult = readOrCreateHostId(hostIdPath())
+  // 후보 `CB` R10 — 늦게 켜진 원격 STOP 폴러의 기동 기준 유도점. 가드 SELECT **앞**이라 유도값이 이른 쪽으로 기운다.
+  const bootPerfMs = performance.now()
   const hostGuard = await guardRemoteDaemon({ hostIdResult, mode: MODE, dryRun: DRY_RUN })
   log(`원격 데몬 확인 — ${hostGuard.code}`)
   if (hostGuard.warn) {
@@ -2378,10 +2393,16 @@ async function main() {
   await reconcileWithBroker(startupPositions.positions ?? [])
 
   // ── Supabase 미러 (SystemDesign §12 단계 1). **매매의 전제가 아니다.**
-  // 미설정·부트스트랩 미적용·네트워크 장애 어느 경우에도 던지지 않고 조용히 비활성으로 간다.
+  // 어느 경우에도 던지지 않는다. 미설정·부트스트랩 미적용·인증 오류는 그 세션 비활성이고, 네트워크·
+  // 타임아웃·5xx 같은 일시 장애는 미러가 스스로 주기 재시도한다(후보 `CB` — 늦게 붙으면 아래 루프의
+  // 늦은 활성 블록이 버려진 push 를 재발행하고 원격 STOP 폴러를 켠다).
   // 여기가 감시 준비(잔고 대조·손절선 점검)보다 **뒤**인 이유: 클라우드 왕복이 개장 전 시간을
   // 먹더라도 손절 감시 준비가 먼저 끝나 있어야 한다.
   const mirrorResult = await initMirror({ dryRun: DRY_RUN, mode: MODE, log })
+  if (mirrorResult?.retrying) {
+    log('⚠️  Supabase 미러 연결 실패 — 주기 재시도 중 (웹·원격 STOP·감시자 공백 · 매매 무영향)')
+    notifySafe(MIRROR_RETRY_MSG)
+  }
   // 0008 v8 — 첫 하트비트에도 거래일 판정을 실어 보낸다. tick 이 markHeartbeat 로 채우지만
   // 첫 드레인(flushMs=2초)이 첫 tick 보다 먼저 도착할 수 있고, `phase===HOLIDAY|PRE_MARKET`
   // 에서는 tick 이 line 364 markHeartbeat 에 도달조차 못 한다 — 부팅 스탬프가 없으면 v8
@@ -2406,12 +2427,18 @@ async function main() {
   // ── 명령 큐 폴러 (WORK-2026-08-16 §④ S2). 미러가 활성일 때만 켠다 — Supabase 미설정이면
   // 원격 STOP INSERT 자체가 있을 수 없어 폴러도 없는 게 정합이다. 폴러가 세우는 shutdown
   // flag 는 tick 이 아니라 while 루프가 tick 완료 후 감지해 정상 종료 경로를 탄다(§③-4).
-  if (mirrorResult?.enabled) {
+  // 폴러 시작은 이 함수 하나 — 부팅(미러 활성)과 늦은 활성(`CB` R9) 두 경로가 공유한다. 래치로 세션당 1회.
+  // 기동 기준 시각(서버 시계 · 후보 AZ) — 이보다 먼저 요청된 명령은 이전 데몬을 향한 것이라 실행하지 않는다.
+  // 가드가 못 읽었으면 미러 활성 시각에서 유도한다(`CB` R10 · 오차는 이른 쪽).
+  let remoteStopStarted = false
+  const startRemoteStop = () => {
+    if (remoteStopStarted) return
+    remoteStopStarted = true
+    const { activatedServerMs, activatedPerfMs } = mirrorStatus()
     startCommandPoller({
       log,
       notify: notifySafe,
-      // 기동 기준 시각(서버 시계 · 후보 AZ) — 이보다 먼저 요청된 명령은 이전 데몬을 향한 것이라 실행하지 않는다.
-      bootServerMs: hostGuard.serverDateMs ?? null,
+      bootServerMs: deriveBootServerMs({ guardServerMs: hostGuard.serverDateMs, activatedServerMs, activatedPerfMs, bootPerfMs }),
       onStop: () => {
         // 두 번째 호출은 no-op(멱등). 같은 폴에 STOP 2건이 들어와도 알림·로그가 한 번만 나간다.
         if (shutdownRequested) return
@@ -2438,6 +2465,7 @@ async function main() {
       },
     })
   }
+  if (mirrorResult?.enabled) startRemoteStop()
 
   if (baseEquityKRW > 0) {
     log(
@@ -2473,6 +2501,45 @@ async function main() {
     }
     // BM R2 — tick 완료 뒤 1회. 기동 조회가 실패한 날만 일한다(그 외 즉시 반환). 던지지 않는다.
     await lateBaseEquityPass()
+
+    // 후보 `CB` R9-4 — 미러가 부팅 뒤 재시도로 늦게 켜졌다. 공백 중 버려진 push 를 tick 경계에서 1회
+    // 재발행하고 원격 STOP 폴러를 켠다(tick 도중이면 반쯤 갱신된 상태를 올린다). 하트비트·trades 플래그는
+    // 재시도 중에도 슬롯이 받았다. ⛔ 여기서 다른 PC 가드를 다시 부르지 마라(BB — 막는 것은 기동뿐).
+    if (!shutdownRequested && consumeLateMirrorActivation()) {
+      try {
+        if (strategies) markStrategies(strategies)
+        if (settings) markSettings(settings, strategies)
+        // 판독 실패·부재는 미지다 — 빈 목록으로 접으면 실거래 파티션에서 집합 안 티커를 지우는 DELETE 가 된다.
+        let latePos = null
+        try {
+          const p = readJSON(POSITIONS_FILE)
+          if (p && Array.isArray(p.positions)) latePos = p
+        } catch (e) {
+          log(`⚠️  미러 지연 활성 — positions 판독 실패(재발행 건너뜀): ${e.message}`)
+        }
+        if (latePos) markPositions(latePos)
+        // 메모 키 리셋 — markPlanAndRegime·markDailyRiskIfChanged 는 mark 전에 키를 전진시켜서,
+        // 미러가 꺼져 있던 동안 버려진 국면·계획·손익이 리셋 없이는 영영 안 나간다.
+        lastRegimeKey = null
+        lastPlanKey = null
+        lastDailyRiskKey = null
+        try {
+          markPlanAndRegime(readJSON(REGIME_FILE), loadTodayPlan())
+        } catch (e) {
+          log(`⚠️  미러 지연 활성 — 국면·계획 재발행 실패: ${e.message}`)
+        }
+        if (latePos) markDailyRiskIfChanged(latePos)
+        markTrades()
+      } catch (e) {
+        log(`⚠️  미러 지연 활성 — 재발행 일부 실패(매매 무관): ${e.message}`)
+      } finally {
+        // 재발행 실패와 무관하게 원격 STOP 은 산다.
+        startRemoteStop()
+        const min = Math.round((performance.now() - bootPerfMs) / 60000)
+        log(`Supabase 미러 지연 활성 — 부팅 후 ${min}분 · 원격 STOP 폴러 시작`)
+        notifySafe(mirrorRecoveredMsg(min))
+      }
+    }
 
     if (ONCE) {
       log('--once — 1틱 후 종료')

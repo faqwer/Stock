@@ -120,6 +120,16 @@ export class MirrorError extends Error {
   get isMissingSchema() {
     return this.status === 404 && /PGRST(205|202)|does not exist|Could not find/i.test(this.body)
   }
+
+  /**
+   * 기다리면 나아질 수 있는 실패인가 (후보 `CB` R1 — 분류의 소유자는 이 getter 하나).
+   * `status null` = 타임아웃·연결 실패(`request()` 가 그렇게 정규화한다). 4xx(408·429 제외)는
+   * 인증·설정·스키마 문제라 재시도해도 같다.
+   */
+  get isTransient() {
+    const s = this.status
+    return s === null || s >= 500 || s === 408 || s === 429
+  }
 }
 
 /** `GET /rest/v1/<table>?<query>` — `opts.onDate` 는 응답의 서버 시각(ms)을 받는다(후보 AZ). */

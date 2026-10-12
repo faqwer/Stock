@@ -8,6 +8,8 @@
  *   - 슬롯은 **코얼레싱**된다. 30분 오프라인 뒤 복귀해도 밀린 요청 900건이 아니라 최신 1건이다.
  *   - 모든 요청에 타임아웃이 걸린다. 무응답 서버가 루프를 영구 점유하지 못한다.
  *   - 어떤 실패도 호출부로 던지지 않는다. 로그만 남기고 다음 주기에 재시도한다.
+ *   - 부팅 때 스키마 확인이 **일시** 실패(네트워크·타임아웃·5xx·408·429)면 `MIRROR_SCHEMA_RETRY_MS`
+ *     마다 다시 붙는다(후보 `CB`). **영구** 실패(부트스트랩 미적용·인증 4xx)는 그 세션 비활성이다.
  *
  * `SUPABASE_URL`·`SUPABASE_SERVICE_ROLE_KEY`가 비어 있으면 **전부 무동작**이다. 그게 기본이다.
  */
@@ -42,6 +44,12 @@ const CURSOR_FILE = () => statePath('mirror-cursor.json')
 const TRADES_FILE = () => statePath('trades.jsonl')
 
 const LOG_QUEUE_MAX = 200
+
+/**
+ * 부팅 스키마 확인이 일시 실패했을 때의 재시도 간격 (후보 `CB` R4). 고정 · 백오프 없음 · 설정 플래그
+ * 없음. 실패한 시도 1회 = `GET schema_version` 1건이라 거래일 최악 ≤ 405건(정상 하트비트보다 적다).
+ */
+export const MIRROR_SCHEMA_RETRY_MS = 60_000
 
 const state = {
   cfg: null,
@@ -86,6 +94,19 @@ const state = {
   positionTickersSeen: new Set(),
   tradesDirty: false,
   logQueue: [],
+  // 후보 `CB` — 부팅 스키마 확인이 일시 실패해 재시도 중인가. 이 동안 `cfg` 는 null 이고
+  // `enabled` 는 false 다(드레인·stopMirror 의 활성 판정이 흔들리지 않게). R5 수용 규칙 참조.
+  retrying: false,
+  retryTimer: null,
+  retryAttempts: 0,
+  // 늦은 활성 1회당 정확히 1번 참을 돌려주는 래치 — 데몬이 재발행·폴러 시작에 쓴다(R7).
+  lateActivated: false,
+  // 데몬 부팅 시각(initMirror 호출 시각). 늦은 활성의 하트비트 `startedAt` 도 이 값이다.
+  startedAt: null,
+  // 활성화 시 버전 조회 응답의 서버 시각과 그 순간의 단조 시각 — 늦게 켜진 원격 STOP 폴러의
+  // 기동 기준 시각 유도 원천(`commands.mjs::deriveBootServerMs` · R10).
+  activatedServerMs: null,
+  activatedPerfMs: null,
 }
 
 /** 미러 자신의 로그. **daemon_logs로 보내지 않는다** — 오프라인일 때 무한 루프가 된다. */
@@ -98,17 +119,30 @@ function mlog(msg) {
 // ---------------------------------------------------------------------------
 
 /**
- * @returns {{ enabled: boolean, reason?: string, version?: number }}
+ * @returns {{ enabled: boolean, reason?: string, version?: number, retrying?: true }}
  *          **던지지 않는다.** 클라우드 문제로 데몬 기동이 막히면 안 된다(§3.1).
+ *          `retrying: true` = 스키마 확인이 일시 실패해 `MIRROR_SCHEMA_RETRY_MS` 마다 다시 붙는다(`CB`).
+ *          `schemaRetryMs` 는 시험용이다 — 데몬은 넘기지 않는다.
  */
-export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
+export async function initMirror({ dryRun, mode, log = () => {}, schemaRetryMs = MIRROR_SCHEMA_RETRY_MS } = {}) {
   state.log = log
   state.dryRun = !!dryRun
   state.stopped = false
   state.disabled = false
   // 후보 `BT` R1 — 세션 = 데몬 프로세스 1회. 지난 세션의 인지 집합을 들고 가면 이 세션이 모르는
-  // 원격 행을 지울 수 있다.
+  // 원격 행을 지울 수 있다. ⛔ `activate` 로 옮기지 마라(`CB` — 재시도가 공백 중 집합을 지운다).
   state.positionTickersSeen = new Set()
+  // 후보 `CB` — 세션 상태 초기화. 데몬은 1회 부르지만 싱글턴이라 시험이 여러 번 부른다.
+  if (state.retryTimer) clearTimeout(state.retryTimer)
+  state.retryTimer = null
+  state.retrying = false
+  state.retryAttempts = 0
+  state.lateActivated = false
+  state.activatedServerMs = state.activatedPerfMs = null
+  state.enabled = false
+  state.cfg = null
+  state.lastHeartbeatAt = 0
+  state.startedAt = new Date().toISOString()
 
   /** 이번 세션은 미러를 쓰지 않는다. 버퍼링해 둔 로그는 갈 곳이 없으므로 버린다. */
   const giveUp = (reason) => {
@@ -133,22 +167,60 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
   const hb = Number(process.env.MIRROR_HEARTBEAT_SEC ?? 30)
   state.flushMs = (Number.isFinite(flush) && flush >= 1 ? flush : 2) * 1000
   state.heartbeatMs = (Number.isFinite(hb) && hb >= 5 ? hb : 30) * 1000
-  state.cfg = cfg
 
-  const r = await ensureSchema(cfg, { log: mlog })
-  if (!r.ok) {
-    mlog(`스키마 준비 실패 — 미러 비활성: ${r.reason}`)
-    if (r.hint) for (const line of r.hint.split('\n')) mlog(line)
-    state.cfg = null
+  const r = await activate(cfg, mode, { late: false })
+  if (r.enabled) return r
+  if (r.stopped) return giveUp('종료 중')
+  if (r.transient !== true) {
+    logSchemaFailure(r)
     return giveUp(r.reason)
   }
+  // 후보 `CB` — 일시 실패는 세션 영구 비활성이 아니다(2026-10-12 PostgREST 장애 1회가 그날 웹·하트비트·
+  // 원격 STOP 을 0 으로 만들었다). `cfg` 는 여기서 읽은 것을 클로저로 쥔다 — ⛔ 재시도마다 다시 읽지 마라.
+  state.retrying = true
+  scheduleSchemaRetry(cfg, mode, schemaRetryMs)
+  mlog(`스키마 준비 실패 — ${MIRROR_SCHEMA_RETRY_MS / 1000}초마다 재시도 (매매 영향 없음): ${r.reason}`)
+  return { enabled: false, reason: r.reason, retrying: true }
+}
+
+/** 영구 실패 로그 2종(현행 문구) — 부팅과 재시도가 공유한다. */
+function logSchemaFailure(r) {
+  mlog(`스키마 준비 실패 — 미러 비활성: ${r.reason}`)
+  if (r.hint) for (const line of r.hint.split('\n')) mlog(line)
+}
+
+/**
+ * 후보 `CB` R3 — 부팅·재시도가 공유하는 **유일한** 활성화 시퀀스. **순서가 규칙이다**
+ * (`AU-2` R2-7: `configPushGate` 가 `markStrategies`·`markSettings` 보다 먼저 · `G-AU2 ⓘ` · `G-CB3`).
+ *
+ * `stopMirror` 와 경합하면(R6) 각 await 뒤에서 `{ stopped: true }` 로 끝난다 — 활성화·드레인 예약 없음.
+ *
+ * @returns {Promise<object>} 활성 `{ enabled: true, version }` · 경합 `{ stopped: true }` · 실패면 `ensureSchema` 결과 그대로
+ */
+async function activate(cfg, mode, { late }) {
+  let srv = null
+  let perf = null
+  const r = await ensureSchema(cfg, {
+    log: mlog,
+    onDate: (ms) => {
+      srv = ms
+      perf = performance.now()
+    },
+  })
+  if (state.stopped) return { stopped: true }
+  if (!r.ok) return r
+  state.cfg = cfg
   state.schemaVersion = r.version
+  state.activatedServerMs = Number.isFinite(srv) ? srv : null
+  state.activatedPerfMs = Number.isFinite(srv) ? perf : null
+  state.retrying = false
   state.enabled = true
 
   // `AU-2` R2-7 — settings·strategies push 게이트. **`markStrategies`·`markSettings` 보다 먼저**
-  // 원격을 읽어야 한다(데몬은 이 함수가 끝난 뒤 두 mark 를 부른다). 판독 실패는 push 를 건너뛸
-  // 뿐 미러·매매·기동에는 영향이 없다 — 표시 축이고, 던지면 손절 감시가 늦어진다.
+  // 원격을 읽어야 한다(데몬은 활성화 뒤에 두 mark 를 부른다 — 늦은 활성이면 재발행 블록이). 판독
+  // 실패는 push 를 건너뛸 뿐 미러·매매·기동에는 영향이 없다 — 표시 축이고, 던지면 손절 감시가 늦어진다.
   state.configPushAllowed = await configPushGate(cfg)
+  if (state.stopped) return { stopped: true }
 
   // 부분 실패 — 미러는 살았지만 최신 스키마가 아니다(§8.1). 삼키면 사용자는 Realtime 이
   // 안 걸린 줄도 모른 채 "화면이 늦게 갱신된다"만 겪는다. 로그와 경보 양쪽에 남긴다.
@@ -170,14 +242,71 @@ export async function initMirror({ dryRun, mode, log = () => {} } = {}) {
   // 경고를 삼키는 조건은 **"안 쓴다"(미설정) 하나뿐이다.** 잘못 설정한 경우(키가 짧음 등)는
   // 사용자가 켰다고 믿는 상태라 반드시 알려야 한다 — 조용히 접으면 안전 기능이 침묵한다.
   const w = await configureWatchdog(cfg, { log: mlog })
+  if (state.stopped) return { stopped: true }
   if (!w.configured && w.reason && !/미설정/.test(w.reason)) {
     markLog('warn', 'mirror', `감시자 설정 실패 — 하트비트 단절 경보가 나가지 않습니다: ${w.reason}`)
   }
 
-  mlog(`활성화 — 스키마 v${r.version} · 드레인 ${state.flushMs / 1000}초 · 하트비트 ${state.heartbeatMs / 1000}초`)
-  markHeartbeat({ mode, running: true, startedAt: new Date().toISOString(), pid: process.pid })
+  mlog(
+    `활성화 — 스키마 v${r.version} · 드레인 ${state.flushMs / 1000}초 · 하트비트 ${state.heartbeatMs / 1000}초` +
+      (late ? ` · 부팅 후 재시도 ${state.retryAttempts}회 뒤` : ''),
+  )
+  // ⛔ startedAt 을 활성화 시각으로 찍지 마라 — 늦은 활성이 데몬 시작 시각을 거짓으로 늦춘다(`CB`).
+  markHeartbeat({ mode, running: true, startedAt: state.startedAt, pid: process.pid })
   schedule()
+  if (late) {
+    state.lateActivated = true
+    // `[mirror]` 로그는 원격에 안 가므로 웹에서 보이게 1건을 따로 남긴다.
+    markLog(
+      'warn',
+      'mirror',
+      `미러 지연 활성 — 부팅 때 Supabase 스키마 확인 실패 · 재시도 ${state.retryAttempts}회 뒤 연결 · ` +
+        '그 사이 원격 기록(하트비트·포지션·명령) 없음 · 매매 무영향',
+    )
+  }
   return { enabled: true, version: r.version }
+}
+
+/**
+ * 후보 `CB` R4 — 재귀 `setTimeout` + `unref` (겹침 원리적 0 · 데몬 종료를 붙잡지 않는다). tick 밖
+ * 타이머라 매매를 기다리게 하지 않는다. **시도 횟수 상한 없음** — 세션이 상한이다(상한 뒤가 오늘의 결함).
+ */
+function scheduleSchemaRetry(cfg, mode, ms) {
+  state.retryTimer = setTimeout(() => void schemaRetry(cfg, mode, ms), ms)
+  state.retryTimer.unref?.()
+}
+
+async function schemaRetry(cfg, mode, ms) {
+  state.retryTimer = null
+  if (state.stopped || !state.retrying) return
+  state.retryAttempts += 1
+  let r
+  try {
+    r = await activate(cfg, mode, { late: true })
+  } catch (e) {
+    // 타이머 콜백의 거부는 프로세스를 죽인다(unhandled rejection) — 미러가 매매를 인질로 잡으면 안 된다.
+    mlog(`스키마 재시도 예외(무시): ${e?.message ?? e}`)
+    // `enabled = true` 뒤에서 던졌으면(예: 커서 쓰기 실패) schedule·늦은 활성 래치 없이 "켜짐" 으로
+    // 남는다 = 드레인 0 · 원격 STOP 폴러 0 이 조용히 지속된다(`CB` 가 없애려던 상태). 미활성으로 되돌려 재시도한다.
+    if (state.enabled && !state.lateActivated) {
+      state.enabled = false
+      state.retrying = true
+    }
+    if (!state.enabled && !state.stopped && state.retrying) scheduleSchemaRetry(cfg, mode, ms)
+    return
+  }
+  if (r.enabled || r.stopped) return
+  if (r.transient !== true) {
+    // 영구로 확정 — 부팅 영구 실패와 같은 상태로 접는다(이후 요청 0 · 로그 버퍼 중단).
+    logSchemaFailure(r)
+    state.retrying = false
+    state.disabled = true
+    state.logQueue.length = 0
+    state.slots.heartbeat = null
+    return
+  }
+  if (state.retryAttempts % 10 === 0) mlog(`스키마 재시도 ${state.retryAttempts}회째 실패 (계속): ${r.reason}`)
+  scheduleSchemaRetry(cfg, mode, ms)
 }
 
 /**
@@ -230,7 +359,15 @@ async function configPushGate(cfg) {
 
 /** 정상 종료 경로 전용. 마지막으로 남은 것을 밀어 올리고 `running=false`를 찍는다. */
 export async function stopMirror({ mode, running = false } = {}) {
-  if (!state.enabled) return
+  if (!state.enabled) {
+    // 후보 `CB` R6 — 재시도 중이면 타이머를 끊는다. 네트워크 0(미러가 켜진 적이 없다). 진행 중인
+    // 시도는 `activate` 의 `stopped` 검사로 활성화·드레인 예약 없이 끝난다.
+    state.stopped = true
+    if (state.retryTimer) clearTimeout(state.retryTimer)
+    state.retryTimer = null
+    state.retrying = false
+    return
+  }
   state.stopped = true
   if (state.timer) clearTimeout(state.timer)
   state.timer = null
@@ -249,7 +386,20 @@ export function mirrorStatus() {
     schemaVersion: state.schemaVersion,
     failStreak: state.failStreak,
     lastError: state.lastError,
+    // 후보 `CB` R10 — 늦게 켜진 원격 STOP 폴러의 기동 기준 시각 유도 원천. 활성 전 null.
+    activatedServerMs: state.activatedServerMs,
+    activatedPerfMs: state.activatedPerfMs,
   }
+}
+
+/**
+ * 후보 `CB` R7 — 미러가 부팅 뒤 재시도로 늦게 켜졌는가. **늦은 활성 1회당 정확히 1번 true** —
+ * 데몬이 이것을 보고 부팅 때 버려진 push 를 재발행하고 원격 STOP 폴러를 시작한다.
+ */
+export function consumeLateMirrorActivation() {
+  if (!state.lateActivated) return false
+  state.lateActivated = false
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -259,8 +409,12 @@ export function mirrorStatus() {
 // 있다가 2초 뒤에 읽으면 반쯤 갱신된 상태를 밀어 올리게 된다.
 // ---------------------------------------------------------------------------
 
-const guard = (fn) => {
-  if (!state.enabled) return
+/**
+ * `whileRetrying` — 후보 `CB` R5. 스키마 재시도 중에도 받아 둘 mark 인가. 매핑이 `schemaVersion`·
+ * `configPushAllowed` 에 의존하지 않는 것(하트비트 병합·trades 플래그·positions 인지 집합)만 받는다.
+ */
+const guard = (fn, whileRetrying = false) => {
+  if (!state.enabled && !(whileRetrying && state.retrying)) return
   try {
     fn()
   } catch (e) {
@@ -270,6 +424,13 @@ const guard = (fn) => {
 
 export function markPositions(positionsData) {
   guard(() => {
+    // 후보 `CB` R5 — 재시도 중에는 슬롯을 버리고 **인지 집합에만** 기록한다(매핑에 스키마 버전이 필요하다).
+    // 공백 중 청산된 종목이 집합에 없으면 활성 뒤 그 원격 행이 영영 안 지워진다(`BT` 집합의 정의 =
+    // "이 세션에 로컬에 가졌던 티커"). 티커 필터는 `positionRows` 그대로다.
+    if (!state.enabled) {
+      for (const r of positionRows(positionsData, state.dryRun)) state.positionTickersSeen.add(r.ticker)
+      return
+    }
     // 0015 미적용 DB 에 capital_bucket 을 실으면 이 슬롯이 안 비워져 그 뒤 drain 이 통째로
     // 멈춘다(v9 선례와 같은 축). 버전 판정은 map 이 갖고, 여기서는 값만 넘긴다.
     const rows = positionRows(positionsData, state.dryRun, state.schemaVersion)
@@ -278,7 +439,7 @@ export function markPositions(positionsData) {
     // 덮인 중간 payload 의 티커도 "이 세션이 가졌던 것" 에 들어가야 그 청산이 지워진다
     // (원격에 올라간 적 없는 티커의 DELETE 는 0행이라 무해).
     for (const r of rows) state.positionTickersSeen.add(r.ticker)
-  })
+  }, true)
 }
 
 export function markWatchlist(plan) {
@@ -327,13 +488,15 @@ export function markDailyRisk(snapshot) {
 export function markTrades() {
   guard(() => {
     state.tradesDirty = true
-  })
+  }, true) // `CB` R5 — 커서 기반이라 스키마 무관
 }
 
 export function markHeartbeat(patch) {
+  // `CB` R5 — 재시도 중에도 병합한다(매핑은 드레인 시점). ⛔ 빼지 마라: 늦은 활성 직후 `tickAt` 이
+  // 비어 map 이 드레인 시각으로 폴백하면 tick hang 이 살아 보인다(2026-08-25 결함).
   guard(() => {
     state.slots.heartbeat = { ...(state.slots.heartbeat ?? {}), ...patch }
-  })
+  }, true)
 }
 
 /**

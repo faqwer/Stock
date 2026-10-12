@@ -48,9 +48,9 @@ export const BOOTSTRAP_HINT =
 /**
  * 현재 스키마 버전. 대장 테이블이 없으면 null(= 부트스트랩 미적용).
  */
-async function currentVersion(cfg) {
+async function currentVersion(cfg, onDate) {
   try {
-    const rows = await select(cfg, 'schema_version', 'select=version&order=version.desc&limit=1')
+    const rows = await select(cfg, 'schema_version', 'select=version&order=version.desc&limit=1', { onDate })
     return Number(rows?.[0]?.version) || 0
   } catch (e) {
     if (e instanceof MirrorError && e.isMissingSchema) return null
@@ -90,11 +90,19 @@ async function waitForSchemaCache(
 }
 
 /**
+ * 비-`MirrorError`(예: 200 본문 JSON 파싱 실패)는 일시로 본다 (후보 `CB` R1-3) — 틀리면 대가가
+ * 60초당 GET 1건이고, 반대로 틀리면 그날 원격이 0이다.
+ */
+const transientOf = (e) => !(e instanceof MirrorError) || e.isTransient
+
+/**
  * 스키마를 최신으로 만든다.
  *
- * @returns {{ ok: boolean, version: number, applied: string[], reason?: string, hint?: string }}
- *          ok=false 면 미러를 이번 세션 동안 끈다. **던지지 않는다** — 클라우드 문제로
- *          데몬 기동이 막히면 안 된다(§3.1).
+ * @param {{ log?: (m: string) => void, onDate?: (ms: number) => void }} [opts]
+ *        `onDate` 는 **버전 조회 select 하나에만** 넘긴다(후보 `CB` R1-5 · 응답의 서버 시각).
+ * @returns {{ ok: boolean, version: number, applied: string[], reason?: string, hint?: string, transient?: boolean }}
+ *          ok=false 면 `transient` 가 실린다 — true 면 호출부가 재시도하고(`CB`), false 면 이번
+ *          세션 동안 미러를 끈다. **던지지 않는다** — 클라우드 문제로 데몬 기동이 막히면 안 된다(§3.1).
  *
  *          **부분 실패(version > 0)는 ok=true 다.** 부트스트랩된 스키마가 이미 있으면 미러는
  *          성립한다 — 포지션·하트비트·경보로그 push 가 원격 감시의 본체다. 나중 마이그레이션
@@ -102,15 +110,15 @@ async function waitForSchemaCache(
  *          본체를 인질로 잡는다. 실패는 `reason` 으로 올려 보내 호출부가 알리게 한다.
  *          반대로 version 0 은 부트스트랩 자체가 안 된 상태라 미러가 성립하지 않는다 → ok=false.
  */
-export async function ensureSchema(cfg, { log = () => {} } = {}) {
+export async function ensureSchema(cfg, { log = () => {}, onDate } = {}) {
   let version
   try {
-    version = await currentVersion(cfg)
+    version = await currentVersion(cfg, onDate)
   } catch (e) {
-    return { ok: false, version: 0, applied: [], reason: `스키마 버전 조회 실패: ${e.message}` }
+    return { ok: false, version: 0, applied: [], reason: `스키마 버전 조회 실패: ${e.message}`, transient: transientOf(e) }
   }
   if (version === null) {
-    return { ok: false, version: 0, applied: [], reason: '부트스트랩 미적용', hint: BOOTSTRAP_HINT }
+    return { ok: false, version: 0, applied: [], reason: '부트스트랩 미적용', hint: BOOTSTRAP_HINT, transient: false }
   }
 
   // ★ **마이그레이션 디렉터리가 통째로 없으면 알린다** (단계 2.5 S4). `loadMigrations`는
@@ -137,8 +145,8 @@ export async function ensureSchema(cfg, { log = () => {} } = {}) {
     } catch (e) {
       failure =
         e instanceof MirrorError && e.isMissingSchema
-          ? { reason: 'exec_sql 함수 없음 — 부트스트랩 미적용', hint: BOOTSTRAP_HINT }
-          : { reason: `마이그레이션 ${m.name} 실패: ${e.message}` }
+          ? { reason: 'exec_sql 함수 없음 — 부트스트랩 미적용', hint: BOOTSTRAP_HINT, transient: false }
+          : { reason: `마이그레이션 ${m.name} 실패: ${e.message}`, transient: transientOf(e) }
       // 밀린 마이그레이션은 순서가 의미를 가지므로 첫 실패에서 멈춘다.
       break
     }
@@ -173,6 +181,10 @@ export async function ensureSchema(cfg, { log = () => {} } = {}) {
   }
 
   // version 은 **마지막으로 성공한** 값이다(실패한 마이그레이션은 통째로 롤백된다).
-  if (failure) return { ok: version > 0, version, applied, ...failure }
+  // `transient` 는 ok=false 에만 싣는다(`CB` R1-2) — 부분 실패(ok=true)는 재시도 대상이 아니다.
+  if (failure) {
+    const { transient, ...rest } = failure
+    return version > 0 ? { ok: true, version, applied, ...rest } : { ok: false, version, applied, ...rest, transient }
+  }
   return { ok: true, version, applied }
 }

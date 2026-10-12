@@ -16048,8 +16048,10 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
     assert.ok(iLocal > 0 && iRemote > iLocal && iBase > iRemote, `쓰기 순서가 로컬 → 원격 → 기준이 아니다 (${iLocal}/${iRemote}/${iBase})`)
   })
 
-  check('G-AU2 ⓘ R2-7 데몬 게이트 배선 — initMirror 가 원격 판독 뒤 schedule · 두 mark 가 허용 플래그를 먼저 본다 · 채택 방향 null', () => {
-    const init = au2Idx.slice(au2Idx.indexOf('export async function initMirror'), au2Idx.indexOf('export async function stopMirror'))
+  check('G-AU2 ⓘ R2-7 데몬 게이트 배선 — activate(부팅·재시도 공유 · CB) 가 원격 판독 뒤 schedule · 두 mark 가 허용 플래그를 먼저 본다 · 채택 방향 null', () => {
+    const aAt = au2Idx.indexOf('async function activate(')
+    const init = au2Idx.slice(aAt, au2Idx.indexOf('\n}\n', aAt))
+    assert.ok(aAt > 0 && init.length > 100 && init.length < au2Idx.length / 4, 'activate 본문을 찾지 못했다')
     const iGate = init.indexOf('state.configPushAllowed = await configPushGate(cfg)')
     const iSchema = init.indexOf('state.schemaVersion = r.version')
     const iSched = init.indexOf('schedule()')
@@ -20671,7 +20673,15 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
     const init = btFn(idx, 'export async function initMirror(')
     assert.ok(/state\.positionTickersSeen = new Set\(\)/.test(init), 'initMirror 본문에서 positionTickersSeen 을 새 Set 으로 초기화하지 않는다')
     const mark = btFn(idx, 'export function markPositions(')
-    assert.ok(/guard\(/.test(mark) && mark.includes('state.positionTickersSeen.add('), 'markPositions(guard 안)가 인지 집합에 기록하지 않는다')
+    assert.ok(/guard\(/.test(mark) && /\}, true\)$/.test(mark.trimEnd()), 'markPositions 가 재시도 중 수용 guard(…, true) 가 아니다 (CB R5)')
+    const retryAt = mark.indexOf('if (!state.enabled) {')
+    const retryEnd = mark.indexOf('\n    }\n', retryAt)
+    assert.ok(retryAt > 0 && retryEnd > retryAt, 'markPositions 의 재시도 중 갈래(if (!state.enabled) {)를 찾지 못했다')
+    const retryBranch = mark.slice(retryAt, retryEnd)
+    assert.ok(retryBranch.includes('state.positionTickersSeen.add(') && retryBranch.includes('return'), '재시도 중 갈래가 인지 집합에만 기록하고 끝나지 않는다 (CB R5)')
+    assert.ok(!retryBranch.includes('state.slots.positions'), '재시도 중 갈래가 슬롯을 채운다 — 매핑에 스키마 버전이 필요하다 (CB R5)')
+    const active = mark.slice(retryEnd)
+    assert.ok(active.includes('state.slots.positions = {') && active.includes('state.positionTickersSeen.add('), '활성 갈래가 슬롯+인지 집합에 함께 기록하지 않는다')
     const sync = btStrip(btRead(['scripts', 'sync-state.mjs']))
     assert.equal((sync.match(/staleTickerFilter\(/g) ?? []).length, 1, 'sync-state 의 staleTickerFilter 사용(KIS 중재 경로)이 1건이 아니다')
   })
@@ -21851,7 +21861,7 @@ console.log('\n후보 AZ — 기동 전 원격 명령 폐기 (G-AZ1·3·4·5)')
     const callAt = d.indexOf('startCommandPoller({', main)
     assert.ok(main > 0 && callAt > main, 'main 안에 startCommandPoller 호출이 없다')
     assert.equal(d.split('startCommandPoller(').length - 1, 1, 'startCommandPoller 호출이 1곳이 아니다')
-    assert.ok(d.slice(callAt, callAt + 400).includes('bootServerMs: hostGuard.serverDateMs'), '데몬이 가드 서버 시각을 폴러에 넘기지 않는다')
+    assert.ok(d.slice(callAt, callAt + 400).includes('bootServerMs: deriveBootServerMs({ guardServerMs: hostGuard.serverDateMs'), '데몬이 가드 서버 시각을 (CB R10 유도 함수로) 폴러에 넘기지 않는다')
     const c = azRead('engine', 'commands.mjs')
     for (const bad of ['remove(', 'DELETE', 'parse_mode']) assert.equal(c.split(bad).length - 1, 0, `commands.mjs 에 ${bad}`)
     const dir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
@@ -21868,6 +21878,196 @@ console.log('\n후보 AZ — 기동 전 원격 명령 폐기 (G-AZ1·3·4·5)')
       "                    check (status in ('pending','claimed','done','failed')),",
       '0005 의 원래 CHECK 줄이 바뀌었다(옛 파일 무수정)',
     )
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 CB — 부팅 스키마 확인의 일시 실패는 60초 재시도 · 늦은 활성은 재발행 + 원격 STOP (G-CB2~6)
+// 행동(재시도·경합·BT 집합·하트비트 tickAt·R2-7 순서)은 스텁 서버가 있는 test-supabase-mirror 의 G-CB1 이 잰다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 CB — 미러 스키마 일시 실패 재시도 (G-CB2~6)')
+{
+  const cbRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const cbStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(못 찾으면 단언 실패 — 죽은 단언 방지). */
+  const cbFn = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `${head} 를 찾지 못했다`)
+    const b = src.indexOf('\n}\n', a)
+    assert.ok(b > a, `${head} 의 끝을 찾지 못했다`)
+    const body = src.slice(a, b)
+    assert.ok(body.length < src.length / 4, `${head} 본문 추출이 이상하다(${body.length}자 / 파일 ${src.length}자)`)
+    return body
+  }
+  const cbIdx = cbStrip(cbRead('engine', 'mirror', 'index.mjs'))
+  const cbDaemon = cbStrip(cbRead('engine', 'daemon.mjs'))
+  const cbRest = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'mirror', 'rest.mjs')).href)
+  const cbSchema = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'mirror', 'schema.mjs')).href)
+  const cbMirror = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'mirror', 'index.mjs')).href)
+  const cbCmd = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'commands.mjs')).href)
+
+  await check('G-CB2 분류 값 — isTransient null·5xx·408·429 참 · 400·401·403·404 거짓 · ensureSchema 결과에 transient', async () => {
+    for (const status of [null, 500, 503, 408, 429]) {
+      assert.equal(new cbRest.MirrorError('', { status }).isTransient, true, `status ${status} 가 일시가 아니다`)
+    }
+    for (const status of [400, 401, 403, 404]) {
+      assert.equal(new cbRest.MirrorError('', { status }).isTransient, false, `status ${status} 가 일시다 — 영구 실패를 영원히 재시도한다`)
+    }
+    const cfg = { url: 'https://cbgate.supabase.co', key: 'k'.repeat(40), timeoutMs: 1000 }
+    const realFetch = globalThis.fetch
+    const respond = (routes) => {
+      globalThis.fetch = async (url) => {
+        const path = new URL(url).pathname
+        const r = routes.find(([prefix]) => path.startsWith(prefix))
+        if (!r) return new Response(null, { status: 204 })
+        if (r[1] === 'throw') throw new TypeError('fetch failed')
+        return new Response(r[2], { status: r[1], headers: { 'content-type': 'application/json' } })
+      }
+    }
+    try {
+      respond([['/rest/v1/schema_version', 503, '{"code":"PGRST002","message":"Could not query the database for the schema cache. Retrying."}']])
+      const a = await cbSchema.ensureSchema(cfg)
+      assert.equal(a.ok, false)
+      assert.equal(a.transient, true, `503 PGRST002 가 일시가 아니다: ${JSON.stringify(a)}`)
+      respond([['/rest/v1/schema_version', 'throw']])
+      assert.equal((await cbSchema.ensureSchema(cfg)).transient, true, '연결 실패(status null)가 일시가 아니다')
+      respond([['/rest/v1/schema_version', 404, '{"code":"PGRST205","message":"Could not find the table"}']])
+      const b = await cbSchema.ensureSchema(cfg)
+      assert.equal(b.ok, false)
+      assert.equal(b.transient, false, '부트스트랩 미적용이 일시다')
+      assert.ok(b.hint, '부트스트랩 미적용에 hint 가 없다')
+      respond([['/rest/v1/schema_version', 401, '{"message":"Invalid API key"}']])
+      assert.equal((await cbSchema.ensureSchema(cfg)).transient, false, '401 이 일시다')
+      respond([['/rest/v1/schema_version', 200, '[]'], ['/rest/v1/rpc/exec_sql', 500, '{"message":"boom"}']])
+      const c = await cbSchema.ensureSchema(cfg)
+      assert.ok(c.ok === false && c.transient === true, `v0 마이그레이션 5xx 가 일시가 아니다: ${JSON.stringify(c)}`)
+      respond([['/rest/v1/schema_version', 200, '[]'], ['/rest/v1/rpc/exec_sql', 400, '{"message":"must be owner"}']])
+      assert.equal((await cbSchema.ensureSchema(cfg)).transient, false, 'v0 마이그레이션 4xx 가 일시다')
+      respond([['/rest/v1/schema_version', 200, '[{"version":1}]'], ['/rest/v1/rpc/exec_sql', 400, '{"message":"must be owner"}']])
+      const d = await cbSchema.ensureSchema(cfg)
+      assert.ok(d.ok === true && !Object.hasOwn(d, 'transient'), `부분 실패(ok:true)에 transient 가 실렸다: ${JSON.stringify(d)}`)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  check('G-CB3 활성화 단일 소유 — ensureSchema( 1건이 activate 안 · R3 순서 · startedAt = state.startedAt', () => {
+    assert.equal(cbIdx.split('ensureSchema(').length - 1, 1, 'index.mjs 의 ensureSchema( 호출이 1건이 아니다 — 부팅·재시도 순서가 갈라진다')
+    const act = cbFn(cbIdx, 'async function activate(')
+    assert.ok(act.includes('ensureSchema('), 'ensureSchema( 가 activate 본문 밖이다')
+    const order = ['ensureSchema(', 'state.stopped', 'state.schemaVersion = r.version', 'state.enabled = true', 'configPushGate(cfg)',
+      'initCursorIfMissing()', 'configureWatchdog(', 'markHeartbeat(', 'schedule()', 'lateActivated = true']
+    const at = order.map((k) => act.indexOf(k))
+    at.forEach((v, i) => assert.ok(v >= 0, `activate 에 ${order[i]} 가 없다`))
+    for (let i = 1; i < at.length; i++) assert.ok(at[i - 1] < at[i], `activate 순서 위반 — ${order[i - 1]} 가 ${order[i]} 보다 앞이어야 한다`)
+    const hb = act.slice(act.indexOf('markHeartbeat('), act.indexOf(')', act.indexOf('markHeartbeat(')))
+    assert.ok(hb.includes('startedAt: state.startedAt'), 'activate 의 markHeartbeat 가 부팅 시각(state.startedAt)을 싣지 않는다')
+    assert.equal(cbIdx.split('startedAt: new Date(').length - 1, 0, 'startedAt 에 new Date() 를 넣는다 — 늦은 활성이 데몬 시작 시각을 늦춘다')
+    const init = cbFn(cbIdx, 'export async function initMirror(')
+    assert.ok(init.includes('state.startedAt = new Date().toISOString()'), 'initMirror 가 부팅 시각을 잡지 않는다')
+  })
+
+  check('G-CB4 재시도 — 60_000 · unref · 인지 집합 초기화는 initMirror 에만 · 재시도에 readConfig 0 · 비활성 stopMirror 가 타이머 해제', () => {
+    assert.equal(cbMirror.MIRROR_SCHEMA_RETRY_MS, 60_000, 'MIRROR_SCHEMA_RETRY_MS 가 60초가 아니다')
+    const sched = cbFn(cbIdx, 'function scheduleSchemaRetry(')
+    assert.ok(/state\.retryTimer\.unref/.test(sched), '재시도 타이머에 unref 가 없다 — 데몬 종료를 붙잡는다')
+    const init = cbFn(cbIdx, 'export async function initMirror(')
+    const act = cbFn(cbIdx, 'async function activate(')
+    const retry = cbFn(cbIdx, 'async function schemaRetry(')
+    const seenInit = /state\.positionTickersSeen = new Set\(\)/g
+    assert.equal((init.match(seenInit) ?? []).length, 1, 'initMirror 본문의 positionTickersSeen 초기화가 1건이 아니다 (BT R1)')
+    for (const [name, body] of [['activate', act], ['schemaRetry', retry], ['scheduleSchemaRetry', sched]]) {
+      assert.equal((body.match(seenInit) ?? []).length, 0, `${name} 가 positionTickersSeen 을 리셋한다 — 공백 중 청산 티커의 원격 행이 남는다`)
+      assert.ok(!body.includes('readConfig('), `${name} 가 readConfig 를 다시 부른다 (R2-5 — 부팅 cfg 를 쥔다)`)
+    }
+    const stop = cbFn(cbIdx, 'export async function stopMirror(')
+    const offAt = stop.indexOf('if (!state.enabled) {')
+    const offEnd = stop.indexOf('return', offAt)
+    assert.ok(offAt > 0 && offEnd > offAt, 'stopMirror 의 비활성 갈래를 찾지 못했다')
+    const off = stop.slice(offAt, offEnd)
+    assert.ok(off.includes('clearTimeout(state.retryTimer)') && off.includes('state.stopped = true') && off.includes('state.retrying = false'),
+      'stopMirror 의 비활성 갈래가 재시도 타이머를 해제하지 않는다 (R6)')
+    assert.ok(!/drainOnce|markHeartbeat/.test(off), 'stopMirror 의 비활성 갈래가 네트워크를 쓴다')
+  })
+
+  check('G-CB5 데몬 배선 — initMirror 1곳 · bootPerfMs < 가드 · 늦은 블록 위치·메모 리셋·순서·finally · 문구', () => {
+    const main = cbDaemon.slice(cbDaemon.indexOf('async function main('), cbDaemon.indexOf('if (process.argv[1] === fileURLToPath'))
+    assert.ok(main.length > 1000, 'main() 구간을 찾지 못했다')
+    assert.equal(main.split('initMirror(').length - 1, 1, 'main 의 initMirror( 가 1건이 아니다')
+    const initCall = main.slice(main.indexOf('initMirror('), main.indexOf(')', main.indexOf('initMirror(')))
+    assert.ok(!initCall.includes('schemaRetryMs'), '데몬이 schemaRetryMs 를 넘긴다 — 시험용 인자다')
+    let calls = 0
+    const walk = (dir) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const f = join(dir, e.name)
+        if (e.isDirectory()) walk(f)
+        else if (e.name.endsWith('.mjs') && !e.name.startsWith('test-')) {
+          const code = cbStrip(readFileSync(f, 'utf8'))
+          calls += (code.match(/initMirror\(/g) ?? []).length - (code.match(/function initMirror\(/g) ?? []).length
+        }
+      }
+    }
+    walk(join(REPO_ROOT_PATH, 'engine'))
+    walk(join(REPO_ROOT_PATH, 'scripts'))
+    assert.equal(calls, 1, `initMirror( 호출이 리포 전역 ${calls}곳이다 (정확히 1곳)`)
+    const iBoot = main.indexOf('bootPerfMs = performance.now()')
+    assert.ok(iBoot > 0 && iBoot < main.indexOf('guardRemoteDaemon('), 'bootPerfMs 가 guardRemoteDaemon( 앞이 아니다 (R10 오차가 늦은 쪽으로 기운다)')
+    const iPass = main.indexOf('await lateBaseEquityPass()')
+    const lateAt = main.indexOf('consumeLateMirrorActivation()')
+    assert.ok(iPass > 0 && lateAt > iPass, 'consumeLateMirrorActivation() 이 lateBaseEquityPass() 뒤가 아니다')
+    const late = main.slice(lateAt, main.indexOf('if (ONCE)', lateAt))
+    assert.ok(late.length > 100, '늦은 활성 블록을 찾지 못했다')
+    const iPlan = late.indexOf('markPlanAndRegime(')
+    assert.ok(iPlan > 0, '늦은 블록에 markPlanAndRegime( 가 없다')
+    for (const k of ['lastRegimeKey = null', 'lastPlanKey = null', 'lastDailyRiskKey = null']) {
+      const i = late.indexOf(k)
+      assert.ok(i > 0 && i < iPlan, `늦은 블록에서 ${k} 가 markPlanAndRegime( 앞에 없다 — 공백 중 버려진 push 가 영영 안 나간다 (F4)`)
+    }
+    const iStr = late.indexOf('markStrategies(')
+    const iSet = late.indexOf('markSettings(')
+    assert.ok(iStr > 0 && iSet > iStr, '늦은 블록에서 markStrategies( < markSettings( 가 아니다')
+    for (const k of ['markPositions(', 'markDailyRiskIfChanged(', 'markTrades()']) assert.ok(late.includes(k), `늦은 블록에 ${k} 가 없다`)
+    assert.ok(!late.includes('?? { positions: [] }'), '늦은 블록이 판독 실패를 빈 목록으로 접는다 — 실거래면 집합 안 티커 DELETE')
+    assert.ok(!late.includes('guardRemoteDaemon('), '늦은 활성이 다른 PC 가드를 다시 부른다 (BB)')
+    const iFin = late.indexOf('finally {')
+    assert.ok(iFin > 0 && late.indexOf('startRemoteStop()') > iFin, 'startRemoteStop() 이 finally 안이 아니다 — 재발행 예외가 원격 STOP 을 막는다')
+    assert.ok(late.indexOf('notifySafe(mirrorRecoveredMsg(') > late.indexOf('startRemoteStop()'), '복구 알림이 폴러 시작 뒤가 아니다')
+    // 폴러 시작 함수 — 래치 · 호출 2곳(부팅 · 늦은 블록)
+    const srs = main.slice(main.indexOf('const startRemoteStop = () => {'))
+    assert.ok(/^const startRemoteStop = \(\) => \{\s*if \(remoteStopStarted\) return\s*remoteStopStarted = true/.test(srs), 'startRemoteStop 래치가 맨 앞에 없다')
+    assert.equal(main.split('startRemoteStop()').length - 1, 2, 'startRemoteStop() 호출이 2곳(부팅·늦은 블록)이 아니다')
+    assert.ok(/if \(mirrorResult\?\.enabled\) startRemoteStop\(\)/.test(main), '부팅 폴러 시작이 미러 활성 조건이 아니다')
+    assert.ok(/if \(mirrorResult\?\.retrying\) \{[^}]*notifySafe\(MIRROR_RETRY_MSG\)/.test(main), '부팅 재시도 알림 배선이 없다')
+    // 문구 — 정의 원문
+    const retryMsg = cbDaemon.slice(cbDaemon.indexOf('const MIRROR_RETRY_MSG = ['), cbDaemon.indexOf("].join('\\n')", cbDaemon.indexOf('const MIRROR_RETRY_MSG = [')))
+    const recMsg = cbDaemon.slice(cbDaemon.indexOf('const mirrorRecoveredMsg ='), cbDaemon.indexOf('\n\n', cbDaemon.indexOf('const mirrorRecoveredMsg =')))
+    assert.ok(retryMsg.length > 50 && recMsg.length > 30, '문구 정의를 찾지 못했다')
+    assert.ok(retryMsg.includes('${MIRROR_SCHEMA_RETRY_MS / 1000}초'), '재시도 간격이 상수에서 파생되지 않는다')
+    for (const [name, t] of [['MIRROR_RETRY_MSG', retryMsg], ['mirrorRecoveredMsg', recMsg]]) {
+      for (const bad of ['미설정', 'parse_mode', 'http']) assert.ok(!t.includes(bad), `${name} 에 ${bad}`)
+      assert.ok(!/\b60\b/.test(t), `${name} 에 숫자 60 리터럴`)
+    }
+  })
+
+  check('G-CB6 기준 유도 (Q1 ⓐ) — 가드 우선 · 서버 시각 − 단조 경과 · 초 내림 · 역행·결측 null · 이른 쪽', () => {
+    const f = cbCmd.deriveBootServerMs
+    assert.equal(typeof f, 'function', 'deriveBootServerMs 가 export 되지 않았다')
+    assert.equal(f({ guardServerMs: 1_700_000_000_123, activatedServerMs: 5, activatedPerfMs: 9, bootPerfMs: 1 }), 1_700_000_000_123, '가드 값이 있으면 그대로여야 한다 (AZ 현행)')
+    assert.equal(f({ guardServerMs: null, activatedServerMs: 1_000_500, activatedPerfMs: 5_000, bootPerfMs: 1_000 }), 996_000, '유도값이 초 내림이 아니다')
+    assert.equal(f({ guardServerMs: null, activatedServerMs: 1_000_500, activatedPerfMs: 999, bootPerfMs: 1_000 }), null, 'activatedPerfMs < bootPerfMs 인데 값을 낸다')
+    assert.equal(f({ guardServerMs: null, activatedServerMs: null, activatedPerfMs: 5_000, bootPerfMs: 1_000 }), null, '서버 시각 없이 값을 낸다 (로컬 시계 금지)')
+    assert.equal(f(undefined), null, '인자 없음에서 null 이 아니다')
+    assert.equal(f({ guardServerMs: NaN, activatedServerMs: NaN, activatedPerfMs: 1, bootPerfMs: 0 }), null)
+    let seed = 7
+    const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647
+    for (let i = 0; i < 500; i++) {
+      const srv = 1_700_000_000_000 + Math.floor(rnd() * 1e9)
+      const boot = rnd() * 1e6
+      const act = boot + rnd() * 3e7
+      const v = f({ guardServerMs: null, activatedServerMs: srv, activatedPerfMs: act, bootPerfMs: boot })
+      assert.ok(v <= srv - (act - boot), `유도값이 늦은 쪽으로 기운다 (${v} > ${srv - (act - boot)})`)
+      assert.equal(v % 1000, 0, '초 단위가 아니다')
+    }
   })
 }
 
@@ -21974,7 +22174,10 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
     assert.equal(d.split('writeJSON(POSITIONS_FILE').length - 1, 1, 'daemon 의 writeJSON(POSITIONS_FILE 이 1건이 아니다')
     const save = brFn(d, 'function savePositions(')
     assert.ok(save.includes('writeJSON(POSITIONS_FILE') && save.includes('markPositions('), 'savePositions 본문이 파일 쓰기·미러 갱신을 함께 하지 않는다')
-    assert.equal(d.split('markPositions(').length - 1, 2, 'daemon 의 markPositions( 호출이 2건(savePositions 본문 · 부팅)이 아니다')
+    assert.equal(d.split('markPositions(').length - 1, 3, 'daemon 의 markPositions( 호출이 3건(savePositions 본문 · 부팅 · CB 늦은 활성 재발행)이 아니다')
+    const lateAt = d.indexOf('consumeLateMirrorActivation()')
+    const lateEnd = d.indexOf('if (ONCE)', lateAt)
+    assert.ok(lateAt > 0 && lateEnd > lateAt && d.slice(lateAt, lateEnd).split('markPositions(').length - 1 === 1, '셋째 markPositions( 가 CB 늦은 활성 블록 안이 아니다')
     assert.ok(/markPositions\(startupPositions\)/.test(d), '부팅 markPositions 가 없다')
     const idx = brStrip(brRead('engine', 'mirror', 'index.mjs'))
     assert.equal(idx.split('state.slots.positions = {').length - 1, 1, 'mirror 의 positions 슬롯 대입이 1곳이 아니다')
