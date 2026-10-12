@@ -378,6 +378,19 @@ let selftestVersion = 0
 let stubDbVersion = 0
 /** 후보 BT G-BT1 ⓔ — 이 횟수만큼 `DELETE /rest/v1/positions` 를 500 으로 실패시킨다(재시도 검증). */
 let positionsDeleteFail = 0
+/** 후보 CD G-CD3 — 이 횟수만큼 `POST /rest/v1/orders` 를 500 으로 실패시킨다(플래그 복원 검증). */
+let ordersPostFail = 0
+/**
+ * 후보 CD — 일치하는 **첫 요청 1건**의 응답을 `release()` 까지 붙든다. 요청은 도착 즉시 `seen` 에
+ * 기록되므로 `hit` 로 "전송 중" 을 안다 — 그 사이 `mark*` 가 슬롯을 교체하는 경합을 결정적으로 만든다.
+ */
+let hold = null
+function holdNext(match) {
+  let release
+  const p = new Promise((r) => (release = r))
+  hold = { match, hit: false, p, release }
+  return hold
+}
 /** publication 정상 — 데몬이 지우지 않는 3종만, replica identity 기본값 */
 const SAFE_ROWS = [
   { table_name: 'daemon_heartbeat', replica_identity: 'default' },
@@ -400,6 +413,18 @@ const server = createServer((req, res) => {
   req.on('data', (c) => (body += c))
   req.on('end', () => {
     seen.push({ method: req.method, url: req.url, prefer: req.headers.prefer, auth: req.headers.authorization, body })
+    if (hold && !hold.hit && hold.match({ method: req.method, url: req.url, body })) {
+      // 응답 본문 송출(end)만 미룬다 — fetch 는 헤더가 와야 풀리므로 클라이언트 await 가 여기서 멈춘다.
+      hold.hit = true
+      const end = res.end.bind(res)
+      const p = hold.p
+      res.end = (...a) => (p.then(() => end(...a)), res)
+    }
+    if (ordersPostFail > 0 && req.method === 'POST' && req.url.startsWith('/rest/v1/orders')) {
+      ordersPostFail -= 1
+      res.writeHead(500, { 'content-type': 'application/json' })
+      return res.end('{"message":"boom"}')
+    }
     if (mode === 'fail') {
       res.writeHead(500, { 'content-type': 'application/json' })
       return res.end('{"message":"boom"}')
@@ -906,9 +931,16 @@ settingsPatchRows = [{ id: 1 }]
 }
 
 // ── 실패 격리: 슬롯을 비우지 않고 다음 주기에 재시도한다.
+// 후보 CD — 하트비트가 방금 나간 직후에 실패 모드로 들어간다. 하트비트는 드레인 맨 앞이라 실패 중 주기(5초)가
+// 돌아오면 매 드레인이 거기서 던져 regime 에 도달하지 못한다(20회 중 1회 재현). 하트비트 직후면 5초 창이 남는다.
+{
+  const hb0 = reqs('POST', 'daemon_heartbeat').length
+  ok('전제: 실패 격리 직전 하트비트가 나갔다', await waitFor(() => reqs('POST', 'daemon_heartbeat').length > hb0, 7000))
+}
+const regimeBeforeFail = reqs('POST', 'regime').length
 mode = 'fail'
 mirror.markRegime({ asOfDate: '2026-08-10', regime: 'UPTREND', confidence: 0.7 })
-ok('실패해도 재시도한다', await waitFor(() => reqs('POST', 'regime').length >= 2))
+ok('실패해도 재시도한다', await waitFor(() => reqs('POST', 'regime').length >= regimeBeforeFail + 2))
 ok('★ 실패가 누적돼도 던지지 않는다 (프로세스가 살아 있다)', mirror.mirrorStatus().failStreak > 0)
 mode = 'ok'
 await new Promise((r) => setTimeout(r, 1400)) // 성공 1회 → 슬롯이 비워진다
@@ -1013,8 +1045,10 @@ await mirror.stopMirror({ mode: 'paper', running: false })
     mirror.markRegime({ asOfDate: '2026-09-25', regime: 'SIDEWAYS', confidence: 0.5 })
     const drained = await waitFor(() => seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/regime')))
     const pushed = pushesSince(from)
-    const logs = seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs')).map((q) => q.body).join(' | ')
     await mirror.stopMirror({ mode: 'paper', running: false })
+    // 후보 CD — 로그는 stopMirror 의 마지막 드레인 **뒤에** 모은다. daemon_logs 는 regime 응답 뒤에 나가므로
+    // 표지(regime) 관측 직후에 모으면 폴링 간격 안에 못 들어온 1건을 놓친다(20회 중 1회 재현).
+    const logs = seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs')).map((q) => q.body).join(' | ')
     return { drained, pushed, logs, gets: seen.slice(from).filter((q) => q.method === 'GET' && /\/rest\/v1\/(settings|strategies)/.test(q.url)) }
   }
   const localRow = map.settingsRow(SEED_SETTINGS, LATEST, SEED_STRATEGIES)
@@ -1146,6 +1180,73 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   mirror.markPositions({ updatedAt: '2026-10-01T04:00:00.000Z', positions: [] })
   ok('G-BT1 ⓓ 전제: drain 이 지났다', await drained(fromD))
   eq('★ G-BT1 ⓓ 드라이런 파티션은 기존 동작(로컬이 진실) — 필터 = dry_run=eq.true', posDeletes(fromD).map(filterOf), ['dry_run=eq.true'])
+  await mirror.stopMirror({ mode: 'paper', running: false })
+}
+
+// ── ★★ 후보 CD G-CD1~3 — 드레인은 전송 중 들어온 새 값을 지우지 않는다 ─────────────────────
+// `mark*()` 는 동기라 drain 의 await 사이에 슬롯을 교체한다. 옛 코드는 응답 뒤 비교 없이 비워 그 새 값을
+// 잃었다(G-BT1 ⓔ 간헐 빨강의 본체). 스텁이 응답을 붙든 동안 mark 해 **가로챈 요청**으로 잰다.
+{
+  const sent = (from, method, table, needle) =>
+    seen.slice(from).some((q) => q.method === method && q.url.startsWith(`/rest/v1/${table}`) && !q.url.includes('captured_price') && q.body.includes(needle))
+  await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+
+  // G-CD1 — 슬롯 R1 (regime · positions · dailyRisk)
+  const P = (t) => ({ updatedAt: '2026-12-01T00:00:00.000Z', positions: [{ ticker: t, qty: 1, avgPrice: 1000, stopLoss: { price: 900 }, takeProfit: [] }] })
+  const R = (d) => ({ asOfDate: d, regime: 'SIDEWAYS', confidence: 0.5 })
+  const K = (d) => ({ tradeDate: d, baseEquityKRW: 1000000, realizedPnlKRW: 0 })
+  for (const [name, table, mark, v1, v2, needle2] of [
+    ['regime', 'regime', mirror.markRegime, R('2026-12-01'), R('2026-12-02'), '2026-12-02'],
+    ['positions', 'positions', mirror.markPositions, P('810001'), P('810002'), '810002'],
+    ['dailyRisk', 'daily_risk', mirror.markDailyRisk, K('2026-12-03'), K('2026-12-04'), '2026-12-04'],
+  ]) {
+    const from = seen.length
+    const h = holdNext((q) => q.method === 'POST' && q.url.startsWith(`/rest/v1/${table}`))
+    mark(v1)
+    ok(`G-CD1 전제: ${name} upsert 가 전송 중이다`, await waitFor(() => h.hit))
+    mark(v2)
+    h.release()
+    ok(`★★ G-CD1 ${name} — 전송 중 mark 한 새 값이 다음 드레인에 나간다 (보낸 것과 같을 때만 비운다)`,
+      await waitFor(() => sent(from, 'POST', table, needle2)))
+  }
+
+  // G-CD2 — watchPrices R2
+  {
+    const from = seen.length
+    const h = holdNext((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/watchlist') && !q.url.includes('captured_price'))
+    mirror.markWatchPrice('820001', 1000)
+    ok('G-CD2 전제: 최근가 patch 가 전송 중이다', await waitFor(() => h.hit))
+    mirror.markWatchPrice('820001', 1100)
+    h.release()
+    ok('★★ G-CD2 같은 티커 patch 중 mark 한 새 가격(1100)이 다음 드레인에 patch 된다',
+      await waitFor(() => sent(from, 'PATCH', 'watchlist', '"last_price":1100')))
+  }
+
+  // G-CD3 — tradesDirty R3
+  {
+    const file = join(ROOT, 'state', 'trades.jsonl')
+    const line = (id) => JSON.stringify({ ts: `${D}T05:00:00.000Z`, ticker: '830001', side: 'buy', qty: 1, price: 1000, market: false, reason: 'ENTRY', orderId: id, orgNo: '91', dryRun: true }) + '\n'
+    const append = (id) => writeFileSync(file, rf(file, 'utf8') + line(id), 'utf8')
+    const from = seen.length
+    const h = holdNext((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/orders') && q.body.includes('CDA'))
+    append('CDA')
+    mirror.markTrades()
+    ok('G-CD3 전제: orders insert 가 전송 중이다', await waitFor(() => h.hit))
+    append('CDB')
+    mirror.markTrades()
+    h.release()
+    ok('★★ G-CD3 insert 중 붙은 줄(CDB)이 다음 드레인에 나간다 (판독 전에 플래그를 내린다)',
+      await waitFor(() => sent(from, 'POST', 'orders', 'CDB')))
+
+    const fromF = seen.length
+    ordersPostFail = 1
+    append('CDC')
+    mirror.markTrades()
+    ok('★★ G-CD3 insert 실패 뒤 플래그가 남아 재시도한다 (CDC orders POST ≥ 2)',
+      await waitFor(() => seen.slice(fromF).filter((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/orders') && q.body.includes('CDC')).length >= 2))
+    ordersPostFail = 0
+  }
+  hold = null
   await mirror.stopMirror({ mode: 'paper', running: false })
 }
 

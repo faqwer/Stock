@@ -702,17 +702,25 @@ async function drainOnce() {
 
   // strategies·settings 가 positions 보다 먼저다 — positions.strategy_key FK 가 이 두 테이블을
   // 참조한다. 신규 프로젝트에서 positions 를 먼저 밀면 FK 위반으로 통째로 실패한다.
+  //
+  // 후보 `CD` R1 — 슬롯은 **보낸 것과 같을 때만** 비운다. `mark*()` 는 동기라 아래 await 사이에 새 객체로
+  // 슬롯을 교체할 수 있고, 무조건 `= null` 이면 그 새 값이 지워진다(regime·dailyRisk 는 데몬 메모 키 때문에
+  // 키가 바뀔 때까지 재전송이 없다). 모든 `mark*` 가 새 객체로 교체하므로 참조 비교로 충분하다.
+  // ⛔ 큐잉·버전 번호 금지 — 코얼레싱(최신 1건)이 설계다.
   if (state.slots.strategies) {
-    await upsert(cfg, 'strategies', state.slots.strategies.rows, 'strategy_key')
-    state.slots.strategies = null
+    const sent = state.slots.strategies
+    await upsert(cfg, 'strategies', sent.rows, 'strategy_key')
+    if (state.slots.strategies === sent) state.slots.strategies = null
   }
   if (state.slots.settings) {
-    await pushSettings(cfg, state.slots.settings)
-    state.slots.settings = null
+    const sent = state.slots.settings
+    await pushSettings(cfg, sent)
+    if (state.slots.settings === sent) state.slots.settings = null
   }
 
   if (state.slots.positions) {
-    const { rows, tickers } = state.slots.positions
+    const sent = state.slots.positions
+    const { rows, tickers } = sent
     // upsert가 먼저다. 지우기부터 하면 upsert 실패 시 미러가 빈 채로 남는다.
     await upsert(cfg, 'positions', rows, 'ticker,dry_run')
     if (state.dryRun) {
@@ -726,24 +734,27 @@ async function drainOnce() {
       const filter = ownedTickerDeleteFilter([...state.positionTickersSeen].filter((t) => !keep.has(t)))
       if (filter) await remove(cfg, 'positions', filter)
     }
-    state.slots.positions = null
+    if (state.slots.positions === sent) state.slots.positions = null
   }
 
   if (state.slots.watchlist) {
-    const { rows, tickers } = state.slots.watchlist
+    const sent = state.slots.watchlist
+    const { rows, tickers } = sent
     await upsert(cfg, 'watchlist', rows, 'ticker,dry_run')
     await remove(cfg, 'watchlist', staleTickerFilter(tickers, state.dryRun))
-    state.slots.watchlist = null
+    if (state.slots.watchlist === sent) state.slots.watchlist = null
   }
 
   if (state.slots.regime) {
-    await upsert(cfg, 'regime', [state.slots.regime], 'trade_date')
-    state.slots.regime = null
+    const sent = state.slots.regime
+    await upsert(cfg, 'regime', [sent], 'trade_date')
+    if (state.slots.regime === sent) state.slots.regime = null
   }
 
   if (state.slots.dailyRisk) {
-    await upsert(cfg, 'daily_risk', [state.slots.dailyRisk], 'trade_date,dry_run')
-    state.slots.dailyRisk = null
+    const sent = state.slots.dailyRisk
+    await upsert(cfg, 'daily_risk', [sent], 'trade_date,dry_run')
+    if (state.slots.dailyRisk === sent) state.slots.dailyRisk = null
   }
 
   if (state.tradesDirty) await pushTrades(cfg)
@@ -762,11 +773,13 @@ async function drainOnce() {
     const pending = state.slots.watchPrices
     if (!state.capturedTried) state.capturedTried = new Set()
 
-    for (const [ticker, { price, at }] of [...pending]) {
+    for (const [ticker, entry] of [...pending]) {
+      const { price, at } = entry
       const key = `ticker=eq.${encodeURIComponent(ticker)}&dry_run=is.${state.dryRun}`
       await patch(cfg, 'watchlist', key, { last_price: price, last_price_at: at }, 'return=minimal')
       // 성공한 것만 지운다 — 중간에 던지면 남은 티커는 다음 드레인이 다시 시도한다.
-      pending.delete(ticker)
+      // 후보 `CD` R2 — 보낸 항목 그대로일 때만. patch await 중 `markWatchPrice` 가 같은 티커에 넣은 최신가를 지우지 않는다.
+      if (pending.get(ticker) === entry) pending.delete(ticker)
 
       // 포착가는 비어 있을 때만 채운다. 조건을 DB 가 지키므로 재기동·중복에도 안전하다
       // (§2 불변식 1 — 포착가가 움직이면 "포착 후 성과" 가 무의미해진다).
@@ -866,24 +879,26 @@ function initCursorIfMissing() {
  * `client_key` UNIQUE + `ignore-duplicates`가 중복을 흡수한다.
  */
 async function pushTrades(cfg) {
-  const records = readTrades()
-  if (records === null) {
-    state.tradesDirty = false // 파일이 깨졌다 — 재시도해도 같다
-    return
-  }
-  const cursor = readCursor() ?? 0
-  if (cursor >= records.length) {
-    state.tradesDirty = false
-    return
-  }
-
-  const slice = records.slice(cursor)
-  const { orders, fills, skipped } = tradeRows(slice)
-  // orders가 먼저다. fills.ord_no가 가리킬 주문이 먼저 있어야 화면 조인이 비지 않는다.
-  await insertIgnoreDuplicates(cfg, 'orders', orders)
-  await insertIgnoreDuplicates(cfg, 'fills', fills)
-
-  writeCursor(records.length)
+  // 후보 `CD` R3 — 판독 **전에** 내린다. 아래 insert await 중 `markTrades` 가 다시 세운 신호를 끝에서
+  // 지우면 새 체결이 다음 `markTrades` 까지 원격에 안 간다. 파일 손상·커서 최신 갈래는 내린 채로 둔다.
   state.tradesDirty = false
+  let skipped = 0
+  try {
+    const records = readTrades()
+    if (records === null) return // 파일이 깨졌다 — 재시도해도 같다
+    const cursor = readCursor() ?? 0
+    if (cursor >= records.length) return
+
+    const rows = tradeRows(records.slice(cursor))
+    skipped = rows.skipped
+    // orders가 먼저다. fills.ord_no가 가리킬 주문이 먼저 있어야 화면 조인이 비지 않는다.
+    await insertIgnoreDuplicates(cfg, 'orders', rows.orders)
+    await insertIgnoreDuplicates(cfg, 'fills', rows.fills)
+    writeCursor(records.length)
+  } catch (e) {
+    // 어디서 던지든 옛 코드처럼 플래그를 남겨 다음 주기에 재시도한다(`failStreak` 는 run() 이 센다).
+    state.tradesDirty = true
+    throw e
+  }
   if (skipped > 0) mlog(`trades ${skipped}건은 키 결손·미지 이벤트라 미러에서 제외했다`)
 }

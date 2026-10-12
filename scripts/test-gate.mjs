@@ -23337,4 +23337,27 @@ console.log('\n후보 BY-B — 다이얼 부품 · 이름 교체 (G-BY15 · G-BY
     assert.ok(t['monthly-holding'].aka.includes('코어'), '월간 보유 aka 에 옛 이름이 없다')
   })
 }
+// ---------------------------------------------------------------------------
+// 후보 CD — 미러 드레인은 보낸 것과 같을 때만 슬롯을 비운다 (G-CD4 · 소스)
+// 행동(전송 중 mark 경합)은 스텁 서버가 있는 test-supabase-mirror 의 G-CD1~3 이 잰다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 CD — 미러 슬롯 비움 경합 (G-CD4)')
+check('G-CD4 drainOnce 본문에 무조건 state.slots.(strategies|settings|positions|watchlist|regime|dailyRisk) = null 0건', () => {
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'mirror', 'index.mjs'), 'utf8').replace(/\r\n/g, '\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const a = src.indexOf('async function drainOnce(')
+  assert.ok(a >= 0, 'drainOnce 를 찾지 못했다')
+  const b = src.indexOf('\n}\n', a) // 함수 경계 = 진짜 줄바꿈의 열 0 `}`
+  assert.ok(b > a, 'drainOnce 의 끝을 찾지 못했다')
+  const body = src.slice(a, b)
+  assert.ok(body.length < src.length / 4, `drainOnce 본문 추출이 이상하다(${body.length}자 / 파일 ${src.length}자)`)
+  for (const k of ['strategies', 'settings', 'positions', 'watchlist', 'regime', 'dailyRisk']) {
+    const clears = body.split('\n').filter((l) => l.includes(`state.slots.${k} = null`))
+    assert.ok(clears.length > 0, `drainOnce 에 ${k} 슬롯 비움이 없다(추출 확인)`)
+    for (const l of clears) {
+      assert.ok(l.includes(`if (state.slots.${k} === sent)`), `${k} 슬롯을 비교 없이 비운다 — 전송 중 mark 한 새 값이 지워진다(CD R1): ${l.trim()}`)
+    }
+  }
+  assert.ok(body.includes('if (pending.get(ticker) === entry) pending.delete(ticker)'), 'watchPrices 를 비교 없이 지운다(CD R2)')
+})
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

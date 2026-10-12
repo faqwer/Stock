@@ -233,7 +233,7 @@
 | **후보 CA** 월간 보유 **리밸런싱 탈락 매도** 미구현(③ §4.5 ㈎) — 한 번 산 월간 보유 종목이 −8% 손절·일일손실 청산까지 무기한 보유 | M 예상 | 등록 2026-10-11(`BY` 판정 ③ 분리) · 🚨 리스크 로직 · `trading-planner` 선행 · 🔒 **`BY` 다이얼 잠금의 해제 조건**(해제는 이 후보의 구현 커밋 안에서) — 아래 후보 CA 절 |
 | **후보 CB** 데몬 부팅 때 Supabase 스키마 확인 1회 실패 → **그 세션 내내 미러 비활성**(웹·하트비트·감시자·원격 STOP 하루 0) | S | 등록 2026-10-12(mini_pc 실발생 · PostgREST `PGRST002` 장애 08:00~09:19 · 프로젝트 재시작 + 데몬 재기동으로 복구) · 매매 무영향(손절 감시는 로컬) · 원격 가시성 축 · 📝 **스펙 작성 2026-10-12**(사용자 착수 결정 · 일시 실패 60초 재시도 · ⏳ 사용자 판정 Q1 = 늦은 STOP 폴러 기동 기준) · [스펙](WORK-2026-10-12-cb-mirror-schema-retry.md) — 아래 후보 CB 절 |
 | **후보 CC** 월간 보유 전략 카드 표시 — `display_name` 의 *"코어"* 잔존 · `take_profit_1_pct`·`trailing_stop_pct` 자리표시값 `0.01` 이 *"1익절 0.01% · 트레일 0.01%"* 로 보인다 | XS~S | 등록 2026-10-12(`BY-B` 배포 후 GUI 실관측) · 표시 축 — 아래 후보 CC 절 |
-| **후보 CD** 미러 드레인이 전송 완료 뒤 슬롯을 **비교 없이** 비워, 전송 중 들어온 새 mark 가 유실된다(국면·당일 손익은 메모 키 때문에 키가 바뀔 때까지 재전송 없음) | XS~S | 등록 2026-10-12(`CB` 리뷰 권고 · `G-BT1 ⓔ` flake 의 본체) · 표시 축 · 매매 무영향 — 아래 후보 CD 절 |
+| **후보 CE** 미러 `insertIgnoreDuplicates`(orders·fills·daemon_logs·signals)가 `on_conflict` 없이 `resolution=ignore-duplicates` 만 보낸다 — PostgREST 충돌 대상이 PK(`id`)면 `client_key` UNIQUE 중복이 흡수되지 않고 409 로 배치 전체 실패 → 그 드레인의 체결·로그·관심가가 영구 정지 가능 | XS 예상 | 등록 2026-10-12(`CD` 리뷰 참고 · 옛 코드부터 · 스텁이 흉내내지 않아 게이트로 못 잼) · ⚠️ **실측 선행**(PostgREST 동작 1회 확인) · 멱등 축 — 아래 후보 CE 절 |
 | **후보 BW** 장중 브리핑 도중 데몬이 죽으면 브리핑 종료까지 재START 불가(409 · 최대 ~18분) | 미정 | 등록 2026-10-07(`BG` Q6 사용자 판정으로 분리) — 아래 후보 BW 절 |
 | **후보 BJ** 1단계 캔들 웹 push | XS~S | 등록 2026-09-29(`BI` Q1 보류 확장) · **착수 조건: 사용자 요청** — 아래 후보 BJ 절 |
 | **후보 BS** 2단계 `build-plan` 주문가능현금 조회 **일시 장애 1회**로 그날 계획이 없다(신규 진입 0) | XS 상단 | 등록 2026-10-01(실발생) · `BE`·`BH` 사이의 재시도 구멍 · 📝 **[스펙](WORK-2026-10-07-bs-stage2-cash-retry.md) 작성 2026-10-07 · ✅ 커밋 2026-10-07 · ⏳ 장애일 실물 확인** — 아래 후보 BS 절 |
@@ -267,6 +267,7 @@
 
 | 후보 | 크기 | 상태 |
 |------|------|------|
+| ~~**후보 CD** 미러 드레인이 전송 중 들어온 새 값을 지운다~~ | XS | ✅ **종결 (2026-10-12)** — 보낸 것과 같을 때만 비운다(6슬롯·`watchPrices`·`tradesDirty`) · `G-CD1~4` · 리뷰 차단 0 · [스펙(아카이브)](archive/WORK-2026-10-12-cd-mirror-slot-clear-race.md) |
 | ~~**후보 AN** 감시자 v8 `09:15` 이 폐기된 08:50 에 묶여 있다~~ | XS | ✅ **종결 (2026-10-08 · `3b0eb17` · `0026`)** — 임계 09:25 를 `watchdog_not_started_hhmm()` 하나에 가두고 `G-AN1` 이 *지연 상한 + 5분* 을 잰다 · [스펙(아카이브)](archive/WORK-2026-09-22-an-ao-watchdog-and-banner.md) |
 | ~~**후보 BT** 포지션을 모르는 PC 의 데몬이 원격 실거래 포지션 행을 지운다~~ | S~M | ✅ **종결 (2026-10-06 · `59bc3ac`)** — 세션 인지 집합으로 실거래 삭제 한정 · 실물 §9-3·§9-4 통과 · 잔여 `BT-2`(GUI START 전 경고·지금 동기화 버튼 · 미착수) · [스펙(아카이브)](archive/WORK-2026-10-05-bt-positions-delete-guard.md) |
 | ~~**후보 BC** 자동 START 가 기동 직후 거부된 데몬을 "성공" 으로 알린다~~ | XS~S | ✅ **종결 (2026-09-30 · `92208fe`)** — 60초 생존 확인 뒤에만 성공 통지 · [스펙(아카이브)](archive/WORK-2026-09-30-bc-auto-start-boot-confirm.md) |
@@ -1952,12 +1953,12 @@ KOSPI/KOSDAQ 단독 온도계 구성) 후 사용자 판단: **"굳이 필요없�
 - **방향(기획자 판단):** 스키마 준비 실패를 세션 영구 비활성이 아니라 **유계 간격 재시도**로(예: N분마다 `ensureSchema` 재시도 · 성공 시 `configPushGate` 포함 정상 초기화 순서 그대로). ⚠️ 재시도는 tick 직렬 루프를 막지 않게(타임아웃 · 비동기) · ⛔ `BB` 순서 조항(가드는 `initMirror` 앞) · `AU-2` R2-7 게이트 순서 유지 · 비용: Supabase 호출 증가는 실패 중에만(제0원칙 영향 미미 — 기획자가 수치로 확인).
 - 담당: `trading-planner` → `trading-engineer` → `code-reviewer`.
 
-## 후보 CD — 미러 드레인이 **전송 중 들어온 새 값을 지운다** (크기 XS~S · 2026-10-12 `CB` 리뷰 권고 · 표시 축)
+## 후보 CE — 미러 append insert 의 **중복 흡수가 실제로 동작하는가** (크기 XS 예상 · 2026-10-12 `CD` 리뷰 참고 · 멱등 축)
 
-- **관측:** `engine/mirror/index.mjs::drainOnce` 가 `await upsert(slot)` 뒤 `state.slots.X = null` 을 **비교 없이** 한다 — 그 await 사이에 들어온 `mark*` 가 사라진다(개발자 계측: 진행 중 regime upsert 를 비우는 순간 2ms 앞서 들어온 `markRegime` 유실). `regime`·`dailyRisk` 는 데몬 메모 키 때문에 **키가 바뀔 때까지 다시 나가지 않는다** → 웹이 옛 값에 머문다. `positions` 도 같은 패턴(다음 mark 까지).
-- **증상:** `test-supabase-mirror` 의 `G-BT1 ⓔ 전제: 성공 뒤 drain 이 한 번 더 지났다` 가 간헐 빨강(HEAD 0/20 · `CB` 트리 4/30 · Fisher p≈0.14 — 리뷰어 판정: `CB` 무관).
-- **방향(리뷰어 권고):** 보낸 객체와 현재 슬롯이 **같을 때만**(`===`) 비운다. 다른 슬롯(heartbeat·watchPrices 등)도 같은 규약인지 함께 점검.
-- 담당: `trading-engineer` → `code-reviewer`.
+- **의문:** `engine/mirror/rest.mjs::insertIgnoreDuplicates` 는 `?on_conflict=` 없이 `Prefer: resolution=ignore-duplicates` 만 보낸다. PostgREST 가 이때 충돌 대상을 PK(`id bigserial`)로 잡는다면 `client_key` UNIQUE(`0001_init.sql` orders·fills) 위반은 흡수되지 않고 **23505/409 로 배치 전체가 실패**한다.
+- **영향(성립 시):** 재전송이 생기는 경로(orders 성공 뒤 fills 실패 · `writeCursor` 실패 · 재기동 커서 유실)에서 `pushTrades` 가 영구히 던지고, 같은 드레인에서 뒤에 오는 `daemon_logs`·`watchPrices` 도 멈춘다(하트비트는 맨 앞이라 웹·감시자는 초록). 매매 무영향.
+- **선행 실측:** 드라이런 파티션에서 같은 `client_key` 행을 두 번 POST 해 응답 코드 확인(⚠️ 넣은 행은 정리 · 드라이런 더미 규칙 — 사용자에게 먼저 알린다). 흡수되지 않으면 `?on_conflict=client_key`(테이블별 UNIQUE 열) 지정으로 고친다.
+- 담당: (실측) → `trading-engineer` → `code-reviewer`.
 
 ## 후보 CC — 월간 보유 전략 카드의 **이름·자리표시값 표시** (크기 XS~S · 2026-10-12 `BY-B` 배포 후 실관측 · 표시 축)
 
