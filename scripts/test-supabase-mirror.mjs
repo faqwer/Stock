@@ -644,9 +644,20 @@ ok('upsert는 on_conflict를 붙인다', seen.at(-1).url.includes('on_conflict=t
 ok('upsert는 merge-duplicates', seen.at(-1).prefer.includes('resolution=merge-duplicates'))
 ok('service_role 키를 Bearer로 보낸다', seen.at(-1).auth === 'Bearer SERVICEKEY')
 
-await rest.insertIgnoreDuplicates(cfg, 'orders', [{ client_key: 'a' }])
+await rest.insertIgnoreDuplicates(cfg, 'orders', [{ client_key: 'a' }], 'client_key')
 ok('★ append는 ignore-duplicates — 재전송이 이력을 부풀리지 않는다',
   seen.at(-1).prefer.includes('resolution=ignore-duplicates'))
+ok('G-CE1 ⓐ onConflict 를 넘기면 on_conflict 를 붙인다(충돌 대상 = client_key · PK 아님)',
+  seen.at(-1).url.endsWith('/rest/v1/orders?on_conflict=client_key'))
+await rest.insertIgnoreDuplicates(cfg, 'daemon_logs', [{ message: 'x' }])
+ok('G-CE1 ⓑ onConflict 생략이면 쿼리 없음(daemon_logs·signals)', seen.at(-1).url.endsWith('/rest/v1/daemon_logs'))
+{
+  // G-CE1 ⓒ 소스 — pushTrades 의 orders·fills 두 호출이 모두 'client_key' 를 넘긴다.
+  const src = (await import('node:fs')).readFileSync(new URL('../engine/mirror/index.mjs', import.meta.url), 'utf8')
+  const calls = src.match(/insertIgnoreDuplicates\(cfg, '(orders|fills)'[^)]*\)/g) ?? []
+  ok('G-CE1 ⓒ pushTrades orders·fills 호출 2건 전부 client_key',
+    calls.length === 2 && calls.every((c) => c.endsWith(", 'client_key')")))
+}
 
 eq('빈 배열은 요청조차 하지 않는다', await rest.upsert(cfg, 'positions', [], 'ticker'), null)
 

@@ -892,8 +892,9 @@ async function pushTrades(cfg) {
     const rows = tradeRows(records.slice(cursor))
     skipped = rows.skipped
     // orders가 먼저다. fills.ord_no가 가리킬 주문이 먼저 있어야 화면 조인이 비지 않는다.
-    await insertIgnoreDuplicates(cfg, 'orders', rows.orders)
-    await insertIgnoreDuplicates(cfg, 'fills', rows.fills)
+    // ⛔ `client_key` 를 빼지 마라(`CE`) — 생략하면 충돌 대상이 PK 라 중복 재전송이 409 로 영구 실패한다.
+    await insertIgnoreDuplicates(cfg, 'orders', rows.orders, 'client_key')
+    await insertIgnoreDuplicates(cfg, 'fills', rows.fills, 'client_key')
     writeCursor(records.length)
   } catch (e) {
     // 어디서 던지든 옛 코드처럼 플래그를 남겨 다음 주기에 재시도한다(`failStreak` 는 run() 이 센다).

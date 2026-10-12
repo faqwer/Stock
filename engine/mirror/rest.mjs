@@ -154,10 +154,16 @@ export function upsert(cfg, table, rows, onConflict) {
 /**
  * append 전용 insert. **중복은 조용히 버린다** — 재전송·재기동에도 이력이 불어나지 않게
  * 하는 멱등성 장치이며, UNIQUE(client_key)와 짝을 이룬다.
+ *
+ * ⛔ **`orders`·`fills` 는 `onConflict='client_key'` 를 반드시 넘긴다 (`CE`).** 생략하면 PostgREST 의
+ *   충돌 대상은 PK(`id bigserial`)라 `client_key` 중복이 흡수되지 않고 409 로 **배치 전체**가 실패한다
+ *   → 재전송 경로에서 `pushTrades` 가 영구히 던지고 같은 드레인의 로그·관심가도 멈춘다.
+ *   `signals` 는 PK 가 자연키라 생략이 맞고, `daemon_logs` 는 UNIQUE 가 없다.
  */
-export function insertIgnoreDuplicates(cfg, table, rows) {
+export function insertIgnoreDuplicates(cfg, table, rows, onConflict) {
   if (!rows?.length) return Promise.resolve(null)
-  return request(cfg, `/rest/v1/${table}`, {
+  const q = onConflict ? `?on_conflict=${encodeURIComponent(onConflict)}` : ''
+  return request(cfg, `/rest/v1/${table}${q}`, {
     method: 'POST',
     body: rows,
     prefer: 'resolution=ignore-duplicates,return=minimal',
