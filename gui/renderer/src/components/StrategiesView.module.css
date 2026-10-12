@@ -48,6 +48,9 @@
 }
 
 .sectionTitle {
+  /* 옆의 긴 안내문에 밀려 제목이 `월간 보유 전` / `략` 으로 꺾였다(후보 CG) — 제목은 줄지 않는다. */
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 0.9rem;
   font-weight: 700;
   color: var(--color-text-primary);

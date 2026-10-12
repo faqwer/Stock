@@ -124,7 +124,7 @@
   color: var(--tone-danger-fg);
   border: 1px solid var(--tone-danger-border);
   border-radius: var(--radius-sm);
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .warn {
@@ -139,7 +139,7 @@
 .note {
   font-size: 0.75rem;
   color: var(--color-text-muted);
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 /* ── 장후 명령 ────────────────────────────────────────── */
