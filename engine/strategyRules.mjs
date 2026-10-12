@@ -32,19 +32,27 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 // 평균회귀 2종(`bollinger-lower-reversion`·`rsi2-pullback`)에 걸지 마라 —
 // 상향 편향 필터를 걸면 그 전략의 후보풀이 통째로 사라진다(카탈로그 §2.0 경고 · G-D18).
 // ---------------------------------------------------------------------------
-const MOMENTUM_INDICATORS = ['ret63', 'ret126', 'ret250', 'prevClose', 'sma200', 'ma200Slope', 'high50w']
+export const MOMENTUM_INDICATORS = Object.freeze(['ret63', 'ret126', 'ret250', 'prevClose', 'sma200', 'ma200Slope', 'high50w'])
 
 /** 50주 신고가 근접 계수 (§7.9-6). 카탈로그 값 — 발명값이 아니다. */
 const HIGH50W_PROXIMITY = 0.85
 
+/**
+ * §7.9 6조건 — 이름별로 export 하는 이유: 분석 스크립트(`scripts/analysis/w-pool-study.mjs`)가
+ * 조건별 통과 수를 센다. 사본을 두면 조건이 갈라진다.
+ * ⚠️ 각 함수는 **`MOMENTUM_INDICATORS` 가 전부 유한일 때만** 의미가 있다(`null` 비교가 참이 될 수 있다).
+ */
+export const MOMENTUM_CONDITIONS = Object.freeze({
+  ret63: (ind) => ind.ret63 > 0,
+  ret126: (ind) => ind.ret126 > 0,
+  ret250: (ind) => ind.ret250 > 0,
+  aboveSma200: (ind) => ind.prevClose > ind.sma200,
+  ma200Rising: (ind) => ind.ma200Slope > 0,
+  nearHigh50w: (ind) => ind.prevClose >= ind.high50w * HIGH50W_PROXIMITY,
+})
+
 /** 6조건 전부 참이어야 true. 유한성은 `requiredIndicators` 가 앞에서 보장한다. */
-const momentumOk = (ind) =>
-  ind.ret63 > 0 &&
-  ind.ret126 > 0 &&
-  ind.ret250 > 0 &&
-  ind.prevClose > ind.sma200 &&
-  ind.ma200Slope > 0 &&
-  ind.prevClose >= ind.high50w * HIGH50W_PROXIMITY
+const momentumOk = (ind) => Object.values(MOMENTUM_CONDITIONS).every((f) => f(ind))
 
 /** 필요한 지표가 전부 유한 수치인가 (§5.3 fail-closed). 하나라도 없으면 false. */
 function hasAllIndicators(ind, keys) {

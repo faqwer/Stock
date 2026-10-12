@@ -36,6 +36,13 @@ node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종
 #   데몬·재배치가 살아 있으면 exit 1 (KIS limiter 는 프로세스 단위다).
 node --env-file=.env scripts/core-monthly.mjs
 
+# 분석 — 후보 W-1 KOSPI100 캐시 풀 재현 (test-gate 미등록 · cache/analysis/w-pool/ 에만 쓴다)
+#   수집은 KIS ~400건 · ~8분 · 1회성(§11 Q1 승인). 시작 거부: 07:30~09:20 · 평일 08:55 이후(장후 패스 완료 마커 + 10분 뒤만 허용) · 데몬 가동.
+#   수집 도중에도 매 종목 재확인 — 07:45 도달·데몬 기동 등이면 중단(받은 캐시는 남는다)
+node --env-file=.env scripts/analysis/w-pool-study.mjs              # 수집 + 표
+node scripts/analysis/w-pool-study.mjs --no-fetch                   # 재실행(KIS 0건)
+# ⚠️ 이 PC 에 오늘 장후 마커가 없으면(다른 PC 가 장후 패스를 돌린 날 · 평일 공휴일) 평일 15:40 이후는 종일 거부 — 00:00~07:29 또는 주말에 돌린다
+
 # 신호 채점 (포착 20거래일 뒤 성과 — 정산이 자동으로 부른다. KIS 신호당 1회)
 node --env-file=.env scripts/track-signals.mjs            # 대상이 없으면 KIS 0회로 끝난다
 node --env-file=.env scripts/track-signals.mjs --dry-run  # 드라이런 파티션

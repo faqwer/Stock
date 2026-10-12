@@ -412,7 +412,7 @@ export async function fetchCandles({ dryRun = false, date = null, tickers = null
  * ⚠️ `/^\d{6}$/` 필터는 §5.4 와 같은 규칙이다. KOSPI100 에는 영숫자 단축코드가 실재하고
  * (`0126Z0`), `getCandles` 가 그 형식을 거부한다.
  */
-function universeTickers() {
+export function universeTickers() {
   let parsed = null
   try {
     // core-monthly.mjs 를 import 하지 않는다 — 그쪽이 이 모듈을 이미 import 하고 있어
