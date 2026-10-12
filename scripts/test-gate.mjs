@@ -23486,5 +23486,44 @@ console.log('\n후보 CC — 월간 보유 표시명 (G-CC1~G-CC6)')
       assert.ok(!blk.includes(`coreStrategy.${f}`), `월간 보유 카드가 ${f} 를 읽는다`)
     assert.equal((blk.match(/^\s+없음\s*$/gm) ?? []).length, 3, '리터럴 "없음" 이 3건이 아니다')
   })
+
+  // G-CF1 — 월간 보유 카드의 정원·비중은 자리표시값(0)이 아니라 저장된 자금 배분(settings)에서 온다
+  check('G-CF1 월간 보유 카드·목록 행 — 정원·비중 필드 읽기 0건 · 저장값(capital) 파생 · 드래프트 미사용', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'StrategiesView.tsx'), 'utf8').replace(/\r\n/g, '\n')
+    const a = src.indexOf('{coreStrategy && (')
+    const b = src.indexOf('\n      </section>', a)
+    assert.ok(a > 0 && b > a, '월간 보유 카드 블록 경계를 찾지 못했다')
+    const blk = src.slice(a, b)
+    for (const f of ['max_positions', 'position_size_pct'])
+      assert.ok(!blk.includes(`coreStrategy.${f}`), `월간 보유 카드가 자리표시값 ${f} 를 읽는다`)
+    assert.ok(blk.includes('{coreMaxText}') && blk.includes('{corePerNameText}'), '카드가 저장값 파생을 그리지 않는다')
+    // 파생 선언은 파일 값(capital.raw·capital.display)만 본다 — 드래프트(capDraft·maxText·coreText)가 번지면 저장 전 값이 매매 중인 값처럼 보인다.
+    const d0 = src.indexOf('const fileCoreMax')
+    const d1 = src.indexOf('\n\n', d0)
+    assert.ok(d0 > 0 && d1 > d0, '파생 선언을 찾지 못했다')
+    const decl = src.slice(d0, d1)
+    assert.match(decl, /capital\.raw\.core_max_positions \?\? capital\.limit/, '부재 상한 승계가 capital.limit 이 아니다')
+    assert.match(decl, /capital\.raw\.core_pct/, '비중이 저장된 월간 보유 비중에서 오지 않는다')
+    // 엔진과 갈리는 손편집 경로 2축(리뷰 권고) — 상한 1~limit 밖은 손상 · 비중은 `capitalPcts` 술어(0~100 정수 · 합 ≤ 100).
+    assert.match(decl, /fileCoreMax <= capital\.limit/, '정원 상한 검사가 없다 — 엔진이 거부하는 상한을 정상값처럼 보인다')
+    assert.match(decl, /fileCorePct \+ fileSatPct <= 100/, '비중 합 술어가 없다 — 엔진 미설정 모드(코어 0%)를 정상 비중처럼 보인다')
+    assert.ok(decl.includes("typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100"), 'pctOk 가 엔진 capitalPcts 의 0~100 정수 검사와 다르다')
+    const declCode = decl.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
+    assert.ok(!declCode.includes('capital.display'), '비중을 capital.display 로 거른다 — 정수인지만 보는 판독값이다')
+    for (const t of ['capDraft', 'maxText', 'coreText', 'dialCore'])
+      assert.ok(!new RegExp(`\\b${t}\\b`).test(decl), `파생이 드래프트 ${t} 를 읽는다`)
+    // 전략 목록의 월간 보유 행도 같은 파생을 쓴다 — 자리표시 5필드는 전부 `isCore ?` 분기 뒤에서만 읽힌다.
+    const l0 = src.indexOf('{strategyList.map((s) => {')
+    const l1 = src.indexOf('\n          })}', l0)
+    assert.ok(l0 > 0 && l1 > l0, '전략 목록 블록 경계를 찾지 못했다')
+    const list = src.slice(l0, l1)
+    assert.ok(list.includes('const isCore = s.strategy_key === CORE_STRATEGY_KEY'), '목록에 월간 보유 판정이 없다')
+    assert.ok(list.includes('isCore ? coreMaxText') && list.includes('isCore ? corePerNameText'), '목록 월간 보유 행이 저장값 파생을 그리지 않는다')
+    for (const f of ['max_positions', 'position_size_pct', 'take_profit_1_pct', 'take_profit_2_pct', 'trailing_stop_pct', 'max_daily_loss_pct']) {
+      const lines = list.split('\n').filter((l) => l.includes(`s.${f}`))
+      assert.ok(lines.length > 0, `목록이 ${f} 를 읽지 않는다 — 경계가 틀렸다`)
+      for (const l of lines) assert.ok(/isCore \?/.test(l), `목록이 월간 보유 분기 없이 ${f} 를 찍는다: ${l.trim()}`)
+    }
+  })
 }
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

@@ -384,6 +384,30 @@ export default function StrategiesView({ strategies }: Props) {
   // LOCKED 는 빨강이 아니다 — 저장은 main 이 거부한다(R7-5). 그 밖의 거부 사유는 버튼을 미리 막는다.
   const capSaveBlocked = !capVerdictNow.ok && capVerdictNow.code !== 'LOCKED'
 
+  // 월간 보유 카드 (후보 CF) — 정원·비중은 전략 행의 자리표시값(0)이 아니라 **저장된** 자금 배분에서 온다.
+  // ⛔ 드래프트를 쓰지 마라 — 저장 전 입력이 카드에 번지면 매매 중인 값처럼 보인다.
+  // 부재 상한은 `capital.limit` 승계(main `capitalState` 와 같은 규약). 1~limit 밖은 엔진이 손상으로 보고
+  // 코어를 편성하지 않는다(`build-plan` 종목당 예산 null) — 원문을 `손상` 표기로 보이고 비중은 '—'.
+  const fileCoreMax = capital.raw.core_max_positions ?? capital.limit
+  const coreMaxN =
+    typeof fileCoreMax === 'number' && Number.isInteger(fileCoreMax) && fileCoreMax >= 1 && fileCoreMax <= capital.limit
+      ? fileCoreMax
+      : null
+  const coreMaxText = coreMaxN === null ? `손상 ${JSON.stringify(fileCoreMax)}` : `${coreMaxN}종`
+  // 비중은 엔진 `engine/state.mjs::capitalPcts` 술어를 따른다 — 두 값이 0~100 정수이고 합 ≤ 100 이 아니면
+  // 엔진은 미설정 모드(코어 0%)다. ⛔ `capital.display` 로 거르지 마라(정수인지만 본다 · 합 110 을 통과시킨다).
+  const fileCorePct = capital.raw.core_pct
+  const fileSatPct = capital.raw.satellite_pct
+  const pctOk = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100
+  const coreUnsetMode = !(pctOk(fileCorePct) && pctOk(fileSatPct) && fileCorePct + fileSatPct <= 100)
+  // 종목당 = 월간 보유 비중 ÷ 상한 · 소수 1자리 내림(main `validateCapital` 의 PER_NAME_CAP 문구와 같은 표기).
+  const corePerNameText =
+    coreMaxN === null
+      ? '—'
+      : coreUnsetMode
+        ? '0% (월간 보유 미설정)'
+        : `${Math.floor(((fileCorePct as number) * 10) / coreMaxN) / 10}% (${fileCorePct}% ÷ ${coreMaxN}종)`
+
   const editCapital = (patch: Partial<CapitalDraft>) => {
     setCapSaved(false)
     setCapAttempted(false)
@@ -639,11 +663,11 @@ export default function StrategiesView({ strategies }: Props) {
             <div className={styles.summary}>
               <span className={styles.summaryItem}>
                 <span className={styles.summaryLabel}>정원</span>
-                {coreStrategy.max_positions}종
+                {coreMaxText}
               </span>
               <span className={styles.summaryItem}>
                 <span className={styles.summaryLabel}>비중</span>
-                {coreStrategy.position_size_pct}%
+                {corePerNameText}
               </span>
               <span className={styles.summaryItem}>
                 <span className={styles.summaryLabel}>손절</span>
@@ -903,7 +927,11 @@ export default function StrategiesView({ strategies }: Props) {
           </p>
         )}
         <div className={styles.list}>
-          {strategyList.map((s) => (
+          {strategyList.map((s) => {
+            // 월간 보유 행의 정원·비중·익절·트레일은 자리표시값이다 — 위 월간 보유 카드와 같은 파생을 쓴다(후보 CF).
+            // 일한도도 엔진이 읽지 않는다 — `resolveActiveStrategies` 가 이 키를 빼고 활성 단기 전략 중 가장 엄격한 값을 쓴다.
+            const isCore = s.strategy_key === CORE_STRATEGY_KEY
+            return (
             <div key={s.strategy_key} className={styles.card}>
               <div className={styles.cardHead}>
                 <div>
@@ -944,11 +972,11 @@ export default function StrategiesView({ strategies }: Props) {
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>정원</span>
-                  {s.max_positions}종
+                  {isCore ? coreMaxText : `${s.max_positions}종`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>비중</span>
-                  {s.position_size_pct}%
+                  {isCore ? corePerNameText : `${s.position_size_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>손절</span>
@@ -956,19 +984,19 @@ export default function StrategiesView({ strategies }: Props) {
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>1익절</span>
-                  {s.take_profit_1_pct}%
+                  {isCore ? '없음' : `${s.take_profit_1_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>2익절</span>
-                  {s.take_profit_2_pct == null ? '—' : `${s.take_profit_2_pct}%`}
+                  {isCore ? '없음' : s.take_profit_2_pct == null ? '—' : `${s.take_profit_2_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>트레일</span>
-                  {s.trailing_stop_pct}%
+                  {isCore ? '없음' : `${s.trailing_stop_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>일한도</span>
-                  {s.max_daily_loss_pct}%
+                  {isCore ? '공통(활성 단기 전략 기준)' : `${s.max_daily_loss_pct}%`}
                 </span>
               </div>
               <div className={styles.cardActions}>
@@ -982,7 +1010,8 @@ export default function StrategiesView({ strategies }: Props) {
                 </button>
               </div>
             </div>
-          ))}
+            )
+          })}
         </div>
       </section>
 
