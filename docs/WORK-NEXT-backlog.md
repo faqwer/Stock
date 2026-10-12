@@ -46,7 +46,7 @@
 
 | 후보 | 무엇을 본다 | 정본 |
 |------|-------------|------|
-| `CC` | 새 빌드 데몬 첫 부팅 뒤 — 부팅 로그에 규칙 13 교체 note 1건(재부팅 시 0건) · 원격 `schema_version` 28 · DB `strategies.display_name`(core-monthly-factor) = `월간 보유 (월간 팩터)` · 그날 `sync-state` 에 settings·strategies `conflict` 없음 · GUI 월간 보유 카드 제목 새 이름 · 1익절·2익절·트레일 `없음`(육안) | [`CC`](WORK-2026-10-12-cc-core-strategy-display.md) |
+| `CC` | ✅ 첫 부팅(10/12 16:15 mini_pc 장후 START) — 교체 note 1건 · 원격 v28 · DB·로컬 이름 `월간 보유 (월간 팩터)` · push 건너뜀 0 · ✅ GUI 카드 육안 — **남은 것:** 10/13 08:55 부팅에 교체 note 0건 · 10/13 08:00 `sync-state` settings·strategies `conflict` 없음 | [`CC`](WORK-2026-10-12-cc-core-strategy-display.md) 실물 확인 기록 |
 
 **③ 보유가 있는 거래일**
 
