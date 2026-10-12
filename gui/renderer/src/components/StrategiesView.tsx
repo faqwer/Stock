@@ -651,15 +651,15 @@ export default function StrategiesView({ strategies }: Props) {
               </span>
               <span className={styles.summaryItem}>
                 <span className={styles.summaryLabel}>1익절</span>
-                {coreStrategy.take_profit_1_pct}%
+                없음
               </span>
               <span className={styles.summaryItem}>
                 <span className={styles.summaryLabel}>2익절</span>
-                {coreStrategy.take_profit_2_pct == null ? '—' : `${coreStrategy.take_profit_2_pct}%`}
+                없음
               </span>
               <span className={styles.summaryItem}>
                 <span className={styles.summaryLabel}>트레일</span>
-                {coreStrategy.trailing_stop_pct}%
+                없음
               </span>
             </div>
           </div>

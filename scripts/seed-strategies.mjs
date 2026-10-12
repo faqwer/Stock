@@ -30,16 +30,25 @@ import {
   writeJSON,
 } from '../engine/state.mjs'
 
+/**
+ * 후보 CC — 월간 보유 전략의 표시명. 옛 이름은 0017:123 시딩과 **바이트 동일**해야 한다
+ * (규칙 13 이 이 값과 엄격 일치할 때만 교체하고, `G-CC1` 이 0017 SQL 에서 파싱해 잰다).
+ * 새 이름에 `③`·*"GUI 편집 대상 아님"* 을 넣지 마라 — 그 안내는 전략 탭 배지가 소유하고, 이름은
+ * 보유 종목 목록에도 찍혀 거기서는 잡음이다(CC D1).
+ */
+export const CORE_DISPLAY_NAME_RETIRED = '월간 팩터 코어 (③ 소유 · GUI 편집 대상 아님)'
+export const CORE_DISPLAY_NAME = '월간 보유 (월간 팩터)'
+
 // §③-1 표. 마이그레이션 0006 시딩과 동일. `trailing_stop_pct` 는 시딩 시점 계산된 명시값.
 export const STRATEGIES = {
   // ③ 소유 상수 — GUI 편집 대상 아님. `apply-plan` §8.2 FK 검증이 코어 후보를 통과시키려면
   // 이 상수의 실체가 반드시 있어야 한다(없으면 코어 편성 전부 exit 1).
   // 값은 마이그레이션 0017 시딩과 정확히 일치해야 한다 — 갈라지면 로컬 SSOT 와 Supabase 미러가
-  // 다른 값을 갖는다. `take_profit_1_pct`·`trailing_stop_pct` 는 CHECK(>0) 통과용 극소 양수
+  // 다른 값을 갖는다. display_name 만 예외 — 0028 이 DB 를 이 값으로 옮긴다(CC). `take_profit_1_pct`·`trailing_stop_pct` 는 CHECK(>0) 통과용 극소 양수
   // (0006:48·50 · 코어는 embedded 값 우선이라 실질 미소비).
   'core-monthly-factor': {
     strategy_key: 'core-monthly-factor',
-    display_name: '월간 팩터 코어 (③ 소유 · GUI 편집 대상 아님)',
+    display_name: CORE_DISPLAY_NAME,
     max_positions: 0,
     position_size_pct: 0,
     stop_loss_pct: -8.0,
@@ -371,6 +380,26 @@ function dropRetiredStrategies(strategies) {
 }
 
 /**
+ * 후보 CC **규칙 13** — `core-monthly-factor` 의 표시명이 옛 이름과 **엄격 일치**할 때만 새 이름으로
+ * 바꾼다.
+ *
+ * 왜 필요한가: 상수만 바꾸면 `fillMissing` 은 이미 있는 키를 건드리지 않아 기존 설치에 도달하지
+ * 않는다. DB 쪽 짝은 마이그레이션 0028 이다(같은 조건부 UPDATE).
+ *
+ * ⛔ **리터럴 키 1개만 본다 — 맵 순회 금지.** 사용자 정의 전략의 이름이 우연히 옛 문자열과 같아도
+ *    무접촉이어야 한다(규칙 11 과 같은 결 · 술어 일반화는 사용자 데이터를 바꾼다).
+ * ⛔ trim·정규화 금지 — 사용자가 손으로 바꾼 이름은 그대로 둔다.
+ *
+ * @returns {boolean} 바꿨으면 true
+ */
+function renameRetiredCoreDisplayName(strategies) {
+  const s = strategies['core-monthly-factor']
+  if (!s || typeof s !== 'object' || s.display_name !== CORE_DISPLAY_NAME_RETIRED) return false
+  s.display_name = CORE_DISPLAY_NAME
+  return true
+}
+
+/**
  * ④ §4B.1 **규칙 12 (⑤ 11회차 신설)** — 단수 키 `<regime>_strategy_key` 의 값이 위 3키 중
  * 하나면 `SETTINGS_BASE` 의 같은 필드 값으로 **정정한다**.
  *
@@ -497,13 +526,13 @@ export function ensureLocalSeed(log = () => {}) {
   // 유일한 지점이다 — 이 함수는 미러 push(`daemon.mjs:1621`)보다 **앞**에 돈다.
   const a = ensureFile(stratPath, 'strategies', () => STRATEGIES, log, (cur) => {
     const dropped = dropRetiredStrategies(cur)
-    return {
-      removed: [],
-      notes:
-        dropped.length > 0
-          ? [`옛 기본 전략 ${dropped.length}종 삭제: ${dropped.join(', ')} (⑤ S6 · 마이그레이션 0018 3절과 짝)`]
-          : [],
-    }
+    const notes =
+      dropped.length > 0
+        ? [`옛 기본 전략 ${dropped.length}종 삭제: ${dropped.join(', ')} (⑤ S6 · 마이그레이션 0018 3절과 짝)`]
+        : []
+    // 규칙 13 — 규칙 11 뒤. note 는 `removed`(규칙 10 전용)에 섞지 않는다.
+    if (renameRetiredCoreDisplayName(cur)) notes.push('월간 보유 전략 표시명 교체: core-monthly-factor (CC · 0028 과 짝)')
+    return { removed: [], notes }
   })
   // 규칙 10(배열의 무효 참조 제거) + 규칙 12(단수 키 정정). 둘 다 settings 에만 준다.
   const b = ensureFile(

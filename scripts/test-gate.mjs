@@ -23360,4 +23360,131 @@ check('G-CD4 drainOnce 본문에 무조건 state.slots.(strategies|settings|posi
   }
   assert.ok(body.includes('if (pending.get(ticker) === entry) pending.delete(ticker)'), 'watchPrices 를 비교 없이 지운다(CD R2)')
 })
+// ---------------------------------------------------------------------------
+// 후보 CC — 월간 보유 전략 표시명 데이터 이행 (G-CC1~G-CC6)
+// 규칙 13 은 리터럴 1키 · 옛 문자열 엄격 일치일 때만 쓴다(사용자 정의 전략 무접촉).
+// ---------------------------------------------------------------------------
+console.log('\n후보 CC — 월간 보유 표시명 (G-CC1~G-CC6)')
+{
+  const ccSeed = await import(seedModUrl)
+  const migDir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+  const sql0017 = readFileSync(join(migDir, readdirSync(migDir).find((n) => n.startsWith('0017_'))), 'utf8')
+
+  check('G-CC1 상수 = 월간 보유 (월간 팩터) · 코어 0글자 · 옛 상수 = 0017 SQL 의 core-monthly-factor 행 이름', () => {
+    assert.equal(ccSeed.CORE_DISPLAY_NAME, '월간 보유 (월간 팩터)')
+    assert.ok(!ccSeed.CORE_DISPLAY_NAME.includes('코어'), '새 이름에 "코어" 가 있다')
+    assert.equal(SEED_STRATEGIES['core-monthly-factor'].display_name, ccSeed.CORE_DISPLAY_NAME, '시딩 상수가 새 이름을 쓰지 않는다')
+    const m = sql0017.match(/\('core-monthly-factor',\s*'([^']*)'/)
+    assert.ok(m, '0017 에서 core-monthly-factor 시딩 행을 찾지 못했다')
+    assert.equal(ccSeed.CORE_DISPLAY_NAME_RETIRED, m[1], '옛 상수가 0017 시딩 이름과 바이트 일치하지 않는다')
+  })
+
+  // 같은 루트에서 ensureLocalSeed 를 2회 — 2회째의 쓰기 0 을 파일 바이트·로그로 잰다.
+  // 빈 루트에서 시작한다 — strategies.json 만 테스트가 직접 쓴다(settings 는 시딩이 만든다).
+  const runSeedTwice = (strategies) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'cc-seed-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const f = join(dataRoot, 'state', 'strategies.json')
+    writeFileSync(f, JSON.stringify({ updatedAt: 'CC-0', strategies }, null, 2))
+    try {
+      const r = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { readFileSync } from 'node:fs'; const m = await import(${JSON.stringify(seedModUrl)}); ` +
+            `const f = ${JSON.stringify(f)}; ` +
+            'const l1 = []; m.ensureLocalSeed((x) => l1.push(x)); const s1 = readFileSync(f, "utf8"); ' +
+            'const l2 = []; m.ensureLocalSeed((x) => l2.push(x)); const s2 = readFileSync(f, "utf8"); ' +
+            'console.log(JSON.stringify({ l1, l2, s1, s2 }))',
+        ],
+        { env: { ...process.env, STOCK_ROOT: dataRoot }, encoding: 'utf8' },
+      )
+      assert.equal(r.status, 0, `시딩이 실패했다: ${r.stdout}${r.stderr}`)
+      return JSON.parse(String(r.stdout).trim())
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+  const NOTE = '월간 보유 전략 표시명 교체: core-monthly-factor'
+  const countNote = (logs) => logs.join('\n').split(NOTE).length - 1
+
+  check('G-CC2 ★ 규칙 13 — core 만 새 이름 · 나머지 필드 불변 · 사용자 정의 전략(같은 옛 문자열) 무접촉 · note 1건 · 2회째 쓰기 0', () => {
+    const core = { ...SEED_STRATEGIES['core-monthly-factor'], display_name: ccSeed.CORE_DISPLAY_NAME_RETIRED }
+    const userX = { ...SEED_STRATEGIES['turtle-20d-breakout'], strategy_key: 'user-x', display_name: ccSeed.CORE_DISPLAY_NAME_RETIRED }
+    const daily = SEED_STRATEGIES['turtle-20d-breakout']
+    const r = runSeedTwice({ 'core-monthly-factor': core, 'user-x': userX, 'turtle-20d-breakout': daily })
+    const st1 = JSON.parse(r.s1).strategies
+    assert.equal(st1['core-monthly-factor'].display_name, ccSeed.CORE_DISPLAY_NAME, 'core 이름이 바뀌지 않았다')
+    assert.deepEqual({ ...st1['core-monthly-factor'], display_name: null }, { ...core, display_name: null }, 'core 의 다른 필드가 바뀌었다')
+    assert.deepEqual(st1['user-x'], userX, '사용자 정의 전략이 바뀌었다 — 규칙 13 이 술어로 일반화됐다')
+    assert.deepEqual(st1['turtle-20d-breakout'], daily, '일간 전략이 바뀌었다')
+    assert.equal(countNote(r.l1), 1, `교체 note 가 1건이 아니다: ${r.l1.join(' | ')}`)
+    assert.equal(r.l2.length, 0, `2회째 실행이 무언가를 썼다: ${r.l2.join(' | ')}`)
+    assert.equal(r.s2, r.s1, '2회째 실행이 파일을 다시 썼다')
+  })
+
+  check('G-CC3 일치하지 않으면 무접촉 — 손으로 바꾼 이름 불변 · core 가 null 이어도 던지지 않는다', () => {
+    const mine = { ...SEED_STRATEGIES['core-monthly-factor'], display_name: '내 이름' }
+    const a = runSeedTwice({ 'core-monthly-factor': mine })
+    assert.equal(JSON.parse(a.s1).strategies['core-monthly-factor'].display_name, '내 이름', '사용자가 바꾼 이름을 덮었다')
+    assert.equal(countNote(a.l1), 0, '바꾸지 않았는데 교체 note 가 나왔다')
+    const b = runSeedTwice({ 'core-monthly-factor': null, 'turtle-20d-breakout': SEED_STRATEGIES['turtle-20d-breakout'] })
+    assert.equal(JSON.parse(b.s1).strategies['core-monthly-factor'], null, 'null core 를 건드렸다')
+    assert.equal(countNote(b.l1), 0, 'null core 에 교체 note 가 나왔다')
+  })
+
+  check('G-CC4 규칙 13 본문 — 리터럴 키 1건 · 엄격 비교 · 맵 순회 0건 · ensureLocalSeed 가 호출', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs'), 'utf8').replace(/\r\n/g, '\n')
+    const a = src.indexOf('function renameRetiredCoreDisplayName(')
+    assert.ok(a >= 0, '규칙 13 함수를 찾지 못했다')
+    const b = src.indexOf('\n}\n', a) // 함수 경계 = 진짜 줄바꿈의 열 0 `}`
+    assert.ok(b > a && b - a < 2000, `규칙 13 본문 추출이 이상하다(${b - a}자)`)
+    const body = src.slice(a, b)
+    assert.equal(body.split("'core-monthly-factor'").length - 1, 1, "'core-monthly-factor' 리터럴이 1건이 아니다")
+    assert.match(body, /(!==|===) CORE_DISPLAY_NAME_RETIRED/, '옛 이름 엄격 비교가 없다')
+    for (const w of ['Object.keys', 'Object.entries', 'for (']) assert.ok(!body.includes(w), `규칙 13 이 맵을 순회한다: ${w}`)
+    const e = src.indexOf('export function ensureLocalSeed(')
+    const eEnd = src.indexOf('\n}\n', e)
+    assert.ok(e >= 0 && eEnd > e, 'ensureLocalSeed 본문을 찾지 못했다')
+    assert.match(src.slice(e, eEnd), /renameRetiredCoreDisplayName\(/, 'ensureLocalSeed 가 규칙 13 을 부르지 않는다')
+  })
+
+  check('G-CC5 0028 — SET 은 display_name 하나 · where 에 키·옛 문자열 둘 다 · 문자열 = 상수 · 버전 28 · 최대 번호(공백 없음)', () => {
+    const names = readdirSync(migDir).filter((n) => /^\d{4}_.*\.sql$/.test(n)).sort()
+    const nums = names.map((n) => Number(n.slice(0, 4)))
+    nums.forEach((v, i) => assert.equal(v, i + 1, `마이그레이션 번호에 공백·중복이 있다: ${names[i]}`))
+    const f = names.find((n) => n.startsWith('0028_'))
+    assert.ok(f, '0028 마이그레이션이 없다')
+    assert.equal(nums.at(-1), 28, `0028 이 최대 번호가 아니다: ${names.at(-1)}`)
+    // ⛔ CR 을 단언하지 마라 — `*.sql` 은 `text=auto` 라 autocrlf PC 의 체크아웃이 CRLF 다(커밋 게이트가
+    //    PC 마다 빨개진다 · CC 리뷰 차단). LF 는 저장소(index) 기준이고 여기서는 정규화해 잰다.
+    const raw = readFileSync(join(migDir, f), 'utf8').replace(/\r\n/g, '\n')
+    assert.ok(raw.charCodeAt(0) !== 0xfeff, '0028 에 BOM 이 있다')
+    const body = raw.replace(/--.*$/gm, '')
+    const ups = body.match(/update\s+public\.strategies[\s\S]*?;/gi) ?? []
+    assert.equal(ups.length, 1, `UPDATE 가 1건이 아니다(${ups.length})`)
+    assert.equal((body.match(/\bupdate\b/gi) ?? []).length, 1, 'UPDATE 문이 하나 더 있다')
+    const u = ups[0]
+    const set = u.match(/\bset\s+([\s\S]*?)\s+where\b/i)
+    assert.ok(set, 'SET … WHERE 를 찾지 못했다')
+    assert.equal(set[1].trim(), `display_name = '${ccSeed.CORE_DISPLAY_NAME}'`, `SET 이 display_name 하나가 아니거나 새 이름과 다르다: ${set[1]}`)
+    const where = u.slice(u.search(/\bwhere\b/i))
+    assert.ok(where.includes("strategy_key = 'core-monthly-factor'"), 'where 에 키 조건이 없다')
+    assert.ok(where.includes(`display_name = '${ccSeed.CORE_DISPLAY_NAME_RETIRED}'`), 'where 에 옛 문자열 조건이 없다 — 손으로 바꾼 DB 값을 덮는다')
+    assert.match(body, /insert into public\.schema_version \(version\) values \(28\) on conflict do nothing/)
+  })
+
+  // G-CC6 — 월간 보유 카드는 쓰이지 않는 자리표시값(0.01)을 익절·트레일 값처럼 보이지 않는다
+  check('G-CC6 월간 보유 카드 — 1익절·2익절·트레일 필드 읽기 0건 · 리터럴 없음 3건', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'StrategiesView.tsx'), 'utf8').replace(/\r\n/g, '\n')
+    const a = src.indexOf('{coreStrategy && (')
+    const b = src.indexOf('\n      </section>', a)
+    assert.ok(a > 0 && b > a, '월간 보유 카드 블록 경계를 찾지 못했다')
+    const blk = src.slice(a, b)
+    for (const f of ['take_profit_1_pct', 'take_profit_2_pct', 'trailing_stop_pct'])
+      assert.ok(!blk.includes(`coreStrategy.${f}`), `월간 보유 카드가 ${f} 를 읽는다`)
+    assert.equal((blk.match(/^\s+없음\s*$/gm) ?? []).length, 3, '리터럴 "없음" 이 3건이 아니다')
+  })
+}
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
