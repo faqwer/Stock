@@ -76,12 +76,13 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `BY` — **국면 상한은 단기 매매 보유만 · 월간 보유 상한 분리 · 자금 배분 다이얼 · 이름 교체** (2026-10-11~12)
+
+커밋 `542f385`(`BY-A` 엔진 · `0027` · schema v27) · `5d2c952`(`BY-B` GUI) · 스펙 [`WORK-2026-10-11-by-core-dial.md`](WORK-2026-10-11-by-core-dial.md)(살아 있음 · 🔬 ② `BY` 행) · 리뷰 각 차단 0 · test-gate 854.
+국면 최대 종목 수가 월간 보유(`capitalBucket core`)를 세지 않고, 월간 보유 상한은 새 설정 `core_max_positions`(기본 10)이 소유한다. 2단계 빈 슬롯 원천이 `regime.json` 상수에서 `settings.<regime>_max_positions` 로 바뀌었다(손상 = 0). GUI 전략 탭에 자금 배분 다이얼이 생겼고 월간 보유 0% 초과 저장은 후보 `CA` 까지 잠겨 있다. 화면·텔레그램의 코어/새틀라이트는 월간 보유/단기 매매로 바뀌었다. 10/12 mini_pc 배포 · 원격 v27 확인.
+
 ### 후보 `BA` ③ — **2단계 정규장 세션 확인** (달력에 없는 임시공휴일에 계획 생성 차단) (2026-10-09)
 
 커밋 `932e2df` · 스펙 [`WORK-2026-10-09-ba-unlisted-holiday-guard.md`](WORK-2026-10-09-ba-unlisted-holiday-guard.md)(살아 있음 · `M2` 대기) · 리뷰 차단 0.
 휴장일 시세는 전 필드가 직전 거래일 값으로 동결돼 `quoteIsLive` 를 통과한다(10/9 실측 — 지수·종목 모두). 기준 종목 `005930` 일봉을 `from=to=오늘` 로 조회해 **오늘 날짜 행**이 있을 때만 계획을 만든다(`sessionBarVerdict` · 날짜 문자열 정확 일치 — 휴장일 응답은 빈 배열이 아니라 **직전 거래일 행 1건**이다). 조회 실패 = 차단(`SESSION_NOT_CONFIRMED`) · `build-plan`(시세 조회 직전)·`apply-plan`(마지막 게이트) 두 곳 · 손절·데몬·1단계 무변경 · KIS +2/일(사용자 승인). ⚠️ **10/12 `M2`(거래일에 오늘 행이 오는가)는 커밋 뒤로 밀렸다** — 실패면 그날 신규 진입 0.
 
-### 후보 `BQ` — **체결 조회 연속조회** (모의 15건/페이지 초과일) (2026-10-09)
-
-커밋 `908080d` · 스펙 [`WORK-2026-10-09-bq-executions-pagination.md`](WORK-2026-10-09-bq-executions-pagination.md)(살아 있음 · 주문 16행 이상인 날 실물 대기).
-`getExecutions` 가 `tr_cont` 로 상한 5페이지까지 이어 받고, 잘린 날은 고아 취소 행을 제거해 잘린 목록이 거짓 확정을 만드는 경로를 닫았다.
