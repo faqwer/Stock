@@ -190,19 +190,21 @@ const log = (msg) => {
   process.stdout.write(`${new Date().toISOString()} ${msg}\n`)
   if (msg.startsWith('[mirror]')) return
   if (msg.startsWith('🚨')) markLog('error', 'daemon', msg)
-  else if (msg.startsWith('⚠️')) markLog('warn', 'daemon', msg)
+  // 🚫(차단 — 신규 진입 동결 등)도 사람이 봐야 할 줄이다(후보 BK 가 일부 경보를 🚨 에서 🚫 로 옮겼다).
+  else if (msg.startsWith('⚠️') || msg.startsWith('🚫')) markLog('warn', 'daemon', msg)
 }
 const notifySafe = (msg) => sendText(msg).catch(() => ({ ok: false }))
+// 여러 줄 알림 본문을 로그 한 줄로 접는다 — 알림과 로그가 같은 문장을 쓰는 곳(BM·BN)에서 GUI 로그 꼬리가 흩어지지 않게.
+const oneLine = (msg) => msg.split('\n').filter(Boolean).join(' · ')
 
 // 후보 `CB` R9-5 — 미러 사유 텔레그램은 세션당 최대 2건(실패 1 · 복구 1). 평문 · URL·키·사유 원문 미적재.
 // 간격 숫자는 미러 상수에서 파생한다(리터럴을 두면 상수와 갈라진다).
 const MIRROR_RETRY_MSG = [
-  '⚠️ Supabase 미러 연결 실패 — 웹 화면·원격 STOP·클라우드 감시자가 이 데몬을 보지 못합니다',
-  `${MIRROR_SCHEMA_RETRY_MS / 1000}초마다 자동으로 다시 연결합니다 — 데몬을 다시 시작할 필요 없습니다`,
-  '매매·손절 감시는 정상입니다',
+  '⚠️ 웹 연결 끊김 — 매매·손절 감시는 정상',
+  '웹 화면·원격 STOP·클라우드 감시자(Supabase)가 이 데몬을 못 봅니다.',
+  `${MIRROR_SCHEMA_RETRY_MS / 1000}초마다 자동 재연결합니다(재시작 불필요).`,
 ].join('\n')
-const mirrorRecoveredMsg = (min) =>
-  `✅ Supabase 미러 연결 복구 — 웹 화면·원격 STOP·클라우드 감시자 재개 (부팅 후 ${min}분)`
+const mirrorRecoveredMsg = (min) => `✅ 웹 연결 복구 — 부팅 후 ${min}분\n웹 화면·원격 STOP·클라우드 감시자 재개`
 
 /**
  * 포지션 저장. **`positions.json` 쓰기는 반드시 여기를 지난다** — 미러 갱신을 호출부마다
@@ -354,11 +356,13 @@ let quoteFailNotified = false
  */
 const sessionWatch = createSessionWatch()
 function alertSessionSuspect(isoDate) {
-  const msg =
-    `⚠️ 달력 점검 — 오늘(${isoDate})은 달력상 개장일인데 정규장 시간에 조회한 ${CLOSED_SUSPECT_MIN_TICKERS}종목의 누적거래량이 ` +
-    `${VOLUME_CHANGE_INTERVAL_MS / 60000}분 이상 변하지 않았습니다. 임시공휴일·휴장일 누락일 수 있습니다. ` +
-    '매매 판정은 바뀌지 않습니다. 휴장이 맞다면 engine/calendar.mjs 의 HOLIDAYS 에 추가하십시오.'
-  log(`⚠️ [AW] ${msg}`)
+  const msg = [
+    '⚠️ 달력 점검 — 휴장일 누락 의심',
+    `오늘(${isoDate}) 정규장인데 ${CLOSED_SUSPECT_MIN_TICKERS}종목 누적거래량이 ${VOLUME_CHANGE_INTERVAL_MS / 60000}분 넘게 그대로입니다.`,
+    '→ 휴장이 맞다면 engine/calendar.mjs 의 HOLIDAYS 에 추가하세요',
+    '매매 판정은 바뀌지 않습니다.',
+  ].join('\n')
+  log(`⚠️ [AW] ${oneLine(msg)}`)
   notifySafe(msg)
 }
 
@@ -424,10 +428,11 @@ async function fetchPriceSafe(ticker, { countFailure = true } = {}) {
   if (quoteFailStreak >= QUOTE_FAIL_ALERT_STREAK && !quoteFailNotified) {
     quoteFailNotified = true
     log(`⚠️ 시세 조회 ${quoteFailStreak}회 연속 실패 — 손절·익절 감시가 값을 받지 못하고 있습니다`)
+    // 원 오류(reason)는 위 로그에만 — 본문은 사람 말(후보 BK §4.3).
     notifySafe(
-      `⚠️ 시세 조회 ${quoteFailStreak}회 연속 실패\n` +
-        `손절·익절 감시가 값을 받지 못하고 있습니다. 보유 포지션이 있다면 확인이 필요합니다.\n` +
-        `(마지막 오류: ${reason})`,
+      `🚨 시세 조회 ${quoteFailStreak}회 연속 실패\n` +
+        `손절·익절 감시가 값을 받지 못하고 있습니다.\n` +
+        `→ 보유 종목이 있다면 HTS 에서 직접 확인하세요`,
     )
   }
   return null
@@ -826,6 +831,7 @@ async function tick() {
               realizedPnlPct: s.realizedPnlPct,
               avgBuyPrice: s.avgBuyPrice,
               mode: MODE,
+              dryRun: DRY_RUN,
               ts: new Date(),
             }),
           )
@@ -839,7 +845,7 @@ async function tick() {
         // 미확정 **매수** 제거는 원장 상한을 미지로 되돌린다. 격리는 원장 무접촉(BO §3.6 · G-E6h ⑤).
         if (u.side === 'buy' && u.outcome === 'REMOVED') forgetHeldQty(heldQtyByTicker, u.ticker)
         try {
-          notifySafe(unconfirmedTimeoutMessage({ ...u, mode: MODE, ts: new Date() }))
+          notifySafe(unconfirmedTimeoutMessage({ ...u, mode: MODE, dryRun: DRY_RUN, ts: new Date() }))
         } catch (e) {
           log(`[${u.ticker}] 미확정 상한 알림 생성 실패: ${e.message}`)
         }
@@ -855,7 +861,7 @@ async function tick() {
               `사유=${d.reasonCode} 잔고=${d.brokerQty ?? '-'} baseQty=${d.baseQty ?? '-'} 점검=${d.checkCount}`,
           )
           try {
-            notifySafe(isolatedPendingMessage({ ...d, gaveUp, mode: MODE, ts: new Date() }))
+            notifySafe(isolatedPendingMessage({ ...d, gaveUp, mode: MODE, dryRun: DRY_RUN, ts: new Date() }))
           } catch (e) {
             log(`[${d.ticker}] 격리 알림 생성 실패: ${e.message}`)
           }
@@ -1075,6 +1081,7 @@ async function tick() {
             tp2: c.takeProfit?.[1],
             riskReward: c.riskReward,
             mode: MODE,
+            dryRun: DRY_RUN,
             ts: new Date(),
           }),
         )
@@ -1087,10 +1094,11 @@ async function tick() {
           entryFrozen = true
           log(`🚨 계좌 단위 주문 거부 — 당일 신규 매수 중단 (보유 감시는 계속): ${e.message}`)
           notifySafe(
-            `🚨 KIS 가 계좌 단위로 주문을 거부했습니다 — 당일 신규 매수를 중단합니다\n` +
-              `사유: ${e.msg1 ?? e.message}${e.msgCd ? ` (${e.msgCd})` : ''}\n` +
+            `🚫 계좌 주문 거부 — 당일 신규 매수 중단\n` +
               `손절·익절 감시는 계속 돌지만 매도 주문도 같은 사유로 거부될 수 있습니다.\n` +
-              `KIS 계좌 상태(모의투자 신청·만료)와 .env 의 계좌번호를 확인한 뒤 데몬을 재기동하세요.`,
+              `→ KIS 계좌 상태(모의투자 신청·만료)와 .env 의 계좌번호를 확인한 뒤 데몬을 재기동하세요\n` +
+              `KIS 응답: ${e.msg1 ?? '-'}` +
+              (e.msgCd ? `\n코드 ${e.msgCd}` : ''),
           )
         }
       }
@@ -1392,8 +1400,10 @@ async function runDailyLossExit(positionsData, nowSec) {
     const tickers = [...new Set([...outstanding.map((p) => p.ticker), ...givenUp])].join(', ')
     log(`⚠️ 일일손실 청산 미완료 — 미청산: ${tickers} (대기 ${outstanding.length} / 포기 ${givenUp.size})`)
     notifySafe(
-      `⚠️ 일일손실 청산 미완료\n미청산: ${tickers} (대기 ${outstanding.length} / 재시도포기 ${givenUp.size})\n` +
-        '손절·익절 감시는 계속됩니다. 수동 확인이 필요합니다.',
+      `🚨 일일손실 청산 미완료 — ${outstanding.length + givenUp.size}종목 남음\n` +
+        '손절·익절 감시는 계속되지만 청산되지 않은 잔량이 있습니다.\n' +
+        '→ HTS 에서 잔량을 확인하고 필요하면 수동으로 매도하세요\n' +
+        `미청산: ${tickers} (대기 ${outstanding.length} / 재시도 포기 ${givenUp.size})`,
     )
   }
   // 데드라인은 절차를 끝내지 않는다 — 사실을 알릴 뿐이다. 이후에도 재시도와 감시는 계속된다.
@@ -1408,9 +1418,11 @@ function handleEntrySkip(candidate, result) {
     log(`[${candidate.ticker}] 진입 스킵 — ${result.detail}`)
     if (!invalidAmountNotified.has(candidate.ticker)) {
       invalidAmountNotified.add(candidate.ticker)
+      // 원문(result.detail)은 위 로그에만 — 본문은 사람 말(후보 BK §4.3).
       notifySafe(
-        `⚠️ ${candidate.name}(${candidate.ticker}) 진입 불가 — 주문금액 산출 실패\n` +
-          `계획의 수량·가격을 확인하세요: ${result.detail}`,
+        `⚠️ 진입 불가 — ${candidate.name}(${candidate.ticker})\n` +
+          `주문금액을 산출하지 못했습니다(계획의 수량·가격 이상).\n` +
+          `→ 오늘 계획의 이 종목 수량·가격을 확인하세요`,
       )
     }
     return
@@ -1428,10 +1440,10 @@ function handleEntrySkip(candidate, result) {
       log(`🚨 미수 상태 감지 (주문가능현금 ${amount}원) — 당일 신규 매수 전면 중단 (보유 감시는 계속)`)
       // "신규 매수" 라고 쓴다 — "매매 중단" 으로 쓰면 손절까지 멈춘 것으로 오독된다.
       notifySafe(
-        `🚨 미수 상태 감지 — 당일 신규 매수를 전면 중단합니다\n` +
-          `주문가능현금 ${amount}원\n` +
-          `손절·익절 감시는 계속 돌아갑니다.\n` +
-          `HTS 에서 예수금·미수금을 확인하세요. D+2 까지 미납이면 반대매매가 나갑니다.`,
+        `🚨 미수 상태 감지 — 신규 매수 전면 중단\n` +
+          `손절·익절 감시는 계속 돌아갑니다. D+2 까지 미납이면 반대매매가 나갑니다.\n` +
+          `→ HTS 에서 예수금·미수금을 확인하세요\n` +
+          `주문가능현금 ${amount}원`,
       )
     }
     return
@@ -1445,7 +1457,7 @@ function handleEntrySkip(candidate, result) {
     if (!insufficientCashNotified.has(candidate.ticker)) {
       insufficientCashNotified.add(candidate.ticker)
       notifySafe(
-        `💸 ${candidate.name}(${candidate.ticker}) 진입 보류 — 주문가능현금 부족\n` +
+        `⚠️ 진입 보류(현금 부족) — ${candidate.name}(${candidate.ticker})\n` +
           `필요 ${Number(needed).toLocaleString('ko-KR')}원 / 가용 ${Number(orderableCash).toLocaleString('ko-KR')}원`,
       )
     }
@@ -1459,7 +1471,7 @@ function handleEntrySkip(candidate, result) {
   if (cashCheckFailStreak >= 3 && !entryFrozen) {
     entryFrozen = true
     log('⚠️ 주문가능현금 조회 3회 연속 실패 — 당일 신규 진입 동결 (보유 감시는 계속)')
-    notifySafe('⚠️ 주문가능현금 조회 3회 연속 실패 — 신규 진입 중단. 보유 감시는 계속됩니다.')
+    notifySafe('🚫 신규 진입 동결 — 현금 조회 3회 실패\n주문가능현금을 확인하지 못해 오늘 신규 진입을 멈춥니다. 보유 감시는 계속됩니다.')
   }
 }
 
@@ -1486,12 +1498,13 @@ async function executeSellSignal(sig, positionsData, ctx) {
       if (result.reason === 'NO_SELLABLE_QTY' && !noSellableQtyNotified.has(sig.ticker)) {
         noSellableQtyNotified.add(sig.ticker)
         notifySafe(
-          `⚠️ ${ctx.name ?? sig.ticker}(${sig.ticker}) 매도 미전송 — 기동 잔고 기준 보유 0주\n` +
-            `요청 ${sig.qty}주. positions.json 과 실잔고가 어긋났습니다(사유 ${sig.reason}).\n` +
-            `HTS 에서 보유 수량을 확인하세요.`,
+          `🚨 매도 미전송 — ${ctx.name ?? sig.ticker}(${sig.ticker})\n` +
+            `기동 잔고 기준 보유가 0주라 매도 주문 ${sig.qty}주를 보내지 않았습니다.\n` +
+            `→ HTS 에서 보유 수량을 확인하세요 — 보유 기록과 실잔고가 어긋났습니다\n` +
+            `코드 ${sig.reason}`,
         )
       }
-      noteSellFailure(sig.ticker)
+      noteSellFailure(sig.ticker, ctx.name)
       return false
     }
     // ★ **미확정 매도 pending 은 성공으로 처리한다** (WORK-2026-08-25-order-timeout §③-3-b).
@@ -1509,9 +1522,10 @@ async function executeSellSignal(sig, positionsData, ctx) {
       if (!sellClampNotified.has(sig.ticker)) {
         sellClampNotified.add(sig.ticker)
         notifySafe(
-          `⚠️ ${ctx.name ?? sig.ticker}(${sig.ticker}) 매도 수량을 ${result.clampedFrom}주 → ${sentQty}주 로 줄여 전송했습니다\n` +
-            `기동 시 잔고 대조 기준 보유가 계획보다 적습니다(사유 ${sig.reason}).\n` +
-            `HTS 에서 실제 보유 수량을 확인하세요.`,
+          `⚠️ 매도 수량 축소 — ${ctx.name ?? sig.ticker}(${sig.ticker})\n` +
+            `기동 잔고 기준 보유가 적어 ${result.clampedFrom}주 → ${sentQty}주 로 줄여 전송했습니다.\n` +
+            `→ HTS 에서 실제 보유 수량을 확인하세요\n` +
+            `코드 ${sig.reason}`,
         )
       }
     }
@@ -1551,13 +1565,14 @@ async function executeSellSignal(sig, positionsData, ctx) {
         avgBuyPrice: ctx.avgBuyPrice,
         pricingUnknown: ctx.pricingUnknown ?? false, // eodExit 시세 폴백이 avgPrice까지 간 경우
         mode: MODE,
+        dryRun: DRY_RUN,
         ts: new Date(),
       }),
     )
     return true
   } catch (e) {
     log(`[${sig.ticker}] 매도 주문 실패: ${e.message}`)
-    noteSellFailure(sig.ticker)
+    noteSellFailure(sig.ticker, ctx.name)
     return false
   }
 }
@@ -1590,7 +1605,7 @@ async function cancelStalePendings(positionsData) {
         pendingCancelAlerted.add(p.ticker)
         log(`⚠️ [${p.ticker}] 미체결 주문 취소 ${PENDING_CANCEL_MAX}회 실패 — 잔량이 감시 밖`)
         notifySafe(
-          `⚠️ ${p.name ?? p.ticker} 미체결 주문 취소 실패\n잔량 ${p.qty}주가 손절 감시 밖에 있습니다. 수동 확인이 필요합니다.`,
+          `🚨 미체결 주문 취소 실패 — ${p.name ?? p.ticker}\n잔량 ${p.qty}주가 손절 감시 밖에 있습니다.\n→ HTS 에서 미체결 주문을 직접 취소하세요`,
         )
       }
       continue
@@ -1607,9 +1622,9 @@ async function cancelStalePendings(positionsData) {
         pendingCancelAlerted.add(p.ticker)
         log(`⚠️ [${p.ticker}] 미체결 주문 취소 불가 — orgNo 없음(미확정에서 회수된 주문). 수동 확인 필요`)
         notifySafe(
-          `⚠️ ${p.name ?? p.ticker} 미체결 주문 취소 불가\n` +
-            `주문접수번호(orgNo) 가 없어 API 취소가 불가합니다 — HTS 에서 수동 취소하세요.\n` +
-            `잔량 ${p.qty}주가 손절 감시 밖에 있습니다.`,
+          `🚨 미체결 주문 취소 불가 — ${p.name ?? p.ticker}\n` +
+            `잔량 ${p.qty}주가 손절 감시 밖에 있습니다(주문번호를 몰라 자동 취소 불가).\n` +
+            `→ HTS 에서 미체결 주문을 직접 취소하세요`,
         )
       }
       continue
@@ -1661,7 +1676,7 @@ function isSellBlocked(ticker) {
 }
 
 /** 매도 전송 실패 1건 기록. 상한 도달 시 알리고, 쿨다운 동안 재전송을 억제한다(§9.6). */
-function noteSellFailure(ticker) {
+function noteSellFailure(ticker, name) {
   const n = (sellFailStreak.get(ticker)?.count ?? 0) + 1
   sellFailStreak.set(ticker, { count: n, lastAt: Date.now() })
   if (n >= SELL_FAIL_MAX && !sellFailAlerted.has(ticker)) {
@@ -1673,9 +1688,10 @@ function noteSellFailure(ticker) {
       `⚠️ [${ticker}] 매도 주문 ${SELL_FAIL_MAX}회 연속 실패 — 매도 조건이 유지되면 ${SELL_FAIL_COOLDOWN_SEC}초 뒤 재시도 · 일일손실 청산은 재시도 안 함`,
     )
     notifySafe(
-      `⚠️ ${ticker} 매도 주문 ${SELL_FAIL_MAX}회 연속 실패 (이 알림은 오늘 이 종목에 1회)\n` +
+      `⚠️ 매도 ${SELL_FAIL_MAX}회 연속 실패 — ${name ?? ticker}(${ticker})\n` +
         `매도 조건(손절·익절·트레일링·장 마감 청산)이 유지되면 ${SELL_FAIL_COOLDOWN_SEC}초 뒤 다시 시도합니다.\n` +
-        `일일손실 청산은 이 종목을 더 시도하지 않습니다 — HTS 에서 계좌·주문 상태를 확인하고 수동으로 매도하세요.`,
+        `→ HTS 에서 계좌·주문 상태를 확인하고 필요하면 수동으로 매도하세요\n` +
+        `일일손실 청산은 이 종목을 더 시도하지 않습니다. (이 알림은 오늘 이 종목에 1회)`,
     )
   }
 }
@@ -1700,11 +1716,12 @@ function warnIfStopLossUnarmed(position) {
   stopLossUnarmedAlerted.add(position.ticker)
   const raw = JSON.stringify(position.stopLoss ?? null)
   log(`🚨 [${position.ticker}] 손절선 무효(${raw}) — 이 포지션은 손절이 발동하지 않는다`)
+  // 손절선 원값(raw)은 위 로그에만 — 본문은 사람 말(후보 BK §4.3).
   notifySafe(
-    `🚨 ${position.name ?? position.ticker} 손절 감시 없음\n\n` +
-      `손절선 값: ${raw}\n보유 ${position.qty}주 · 평단 ${position.avgPrice?.toLocaleString('ko-KR') ?? '불명'}원\n\n` +
-      `이 종목은 가격이 떨어져도 자동 손절되지 않습니다. ` +
-      `state/regime.json의 국면 파라미터를 확인하고 손절선을 다시 설정하세요.`,
+    `🚨 손절 감시 없음 — ${position.name ?? position.ticker}(${position.ticker})\n` +
+      `손절선이 비어 있거나 잘못돼 가격이 떨어져도 자동 손절되지 않습니다.\n` +
+      `→ state/regime.json 의 국면 파라미터를 확인하고 손절선을 다시 설정하세요\n` +
+      `보유 ${position.qty}주 · 평단 ${position.avgPrice?.toLocaleString('ko-KR') ?? '불명'}원`,
   )
 }
 
@@ -1743,12 +1760,11 @@ async function reconcileWithBroker(filePositions) {
     // "대조 실패"와 "불일치 0건"은 다른 사건이다. 같은 문구로 알리면 사용자가 무감시를
     // "이상 없음"으로 오독한다. 재시도하지 않는다 — 기동 지연이 개장 전 시간을 먹는다.
     log(`🚨 잔고 대조 실패 — 무감시 실보유 여부를 확인할 수 없다: ${e.message}`)
+    // 원 예외(e.message)는 위 로그에만 — 본문은 사람 말(후보 BK §4.3).
     await notifySafe(
-      `🚨 잔고 대조 실패\n\n` +
-        `KIS 잔고를 조회하지 못해 파일(state/positions.json)과 실보유가 일치하는지 확인하지 못했습니다.\n` +
-        `사유: ${e.message}\n\n` +
-        `※ "불일치 없음"이 아니라 "확인 불가"입니다. 감시는 파일 기준으로 계속됩니다.\n` +
-        `→ HTS/MTS에서 실보유를 직접 확인하세요.`,
+      `🚨 잔고 대조 실패 — 무감시 보유 확인 불가\n` +
+        `KIS 잔고를 조회하지 못했습니다 — "불일치 없음"이 아니라 "확인 불가"입니다. 감시는 보유 기록 기준으로 계속됩니다.\n` +
+        `→ HTS/MTS 에서 실보유를 직접 확인하세요`,
     )
     return
   }
@@ -1793,11 +1809,9 @@ async function reconcileWithBroker(filePositions) {
     // 그 사실을 명시한다 — "조회 실패"로 알리면 운영자가 엉뚱한 곳(KIS 인증·계좌)을 본다.
     log(`⚠️ 잔고 대조 알림 생성 실패 — 조회·판정은 완료됐다(불일치 ${total}건). 위 상세 로그를 확인하라: ${e.message}`)
     await notifySafe(
-      `⚠️ 잔고 대조 알림 생성 실패\n\n` +
-        `잔고 조회와 대조는 완료됐고 불일치 ${total}건이 데몬 로그에 남았습니다. 알림 본문만 만들지 못했습니다.\n` +
-        `사유: ${e.message}\n\n` +
-        `※ 조회 실패가 아닙니다. 감시는 파일 기준으로 계속됩니다.\n` +
-        `→ 데몬 로그의 "잔고 대조 불일치" 줄을 확인하세요.`,
+      `⚠️ 잔고 대조 알림 생성 실패 — 불일치 ${total}건\n` +
+        `조회·대조는 완료됐고 알림 본문만 만들지 못했습니다(조회 실패 아님). 감시는 보유 기록 기준으로 계속됩니다.\n` +
+        `→ 데몬 로그의 "잔고 대조 불일치" 줄을 확인하세요`,
     )
   }
 }
@@ -1905,7 +1919,7 @@ export async function establishBaseEquity(positionsData, plan, ledger) {
     if (reason) {
       baseEquityGaveUp = true // lateBase 를 만들지 않는다 — 지연 재시도 없음
       const msg = baseEquityMessage('M3', { reason })
-      log(msg)
+      log(oneLine(msg))
       notifySafe(msg)
       return 0
     }
@@ -1976,15 +1990,28 @@ export function countTodayTradeRows(rows, today, dryRun) {
   return n
 }
 
-/** BM R4 — 텔레그램·로그 문구(M1 기동 실패 · M2 지연 확정 · M3 포기). 로그와 알림이 같은 문장을 쓴다. */
+/**
+ * BM R4 — 텔레그램·로그 문구(M1 기동 실패 · M2 지연 확정 · M3 포기). 로그와 알림이 같은 문장을 쓴다(로그는 `oneLine`).
+ * 후보 BK — 원 예외 문자열은 싣지 않는다(기동 실패 원문은 `establishBaseEquity` 의 로그가 갖는다) · M3 는 차단(🚫)이다.
+ */
 export function baseEquityMessage(kind, d) {
   if (kind === 'M1') {
-    return `⚠️ 기준 자산 미확정 — 주문가능현금 조회 실패(${d.error}). 일일 손실 한도 비활성 · 신규 진입 동결. ${LATE_BASE_FAST_MS / 1000}초 뒤부터 재시도합니다.`
+    return [
+      '⚠️ 기준 자산 미확정 — 신규 진입 동결',
+      '주문가능현금 조회 실패로 일일 손실 한도가 비활성입니다. 종목별 손절·익절은 계속 동작합니다.',
+      `${LATE_BASE_FAST_MS / 1000}초 뒤부터 재시도합니다.`,
+    ].join('\n')
   }
   if (kind === 'M2') {
-    return `✅ 기준 자산 확정(지연 ${d.attempt}회차) ${Math.round(d.base).toLocaleString('ko-KR')}원 — 일일 손실 한도 ${d.pct}% 활성 · 신규 진입 동결 해제`
+    return [
+      `✅ 기준 자산 확정(지연 ${d.attempt}회차) ${Math.round(d.base).toLocaleString('ko-KR')}원`,
+      `일일 손실 한도 ${d.pct}% 활성 · 신규 진입 동결 해제`,
+    ].join('\n')
   }
-  return `🚨 기준 자산 오늘 확정 불가 — ${d.reason}. 종일 일일 손실 한도 비활성 · 종일 신규 진입 동결. 종목별 손절·익절은 계속 동작합니다.`
+  return [
+    `🚫 기준 자산 오늘 확정 불가 — ${d.reason}`,
+    '종일 일일 손실 한도 비활성 · 종일 신규 진입 동결. 종목별 손절·익절은 계속 동작합니다.',
+  ].join('\n')
 }
 
 /**
@@ -2013,7 +2040,7 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
     if (step === 'GIVE_UP') {
       lateBase = null
       const msg = baseEquityMessage('M3', { reason: todayRows > 0 ? '오늘 주문 발생' : '정규장 종료' })
-      log(msg)
+      log(oneLine(msg))
       notifySafe(msg)
       return
     }
@@ -2038,7 +2065,7 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
     baseEquityKRW = base
     markDailyRiskIfChanged(positionsData)
     const msg = baseEquityMessage('M2', { attempt, base, pct: maxDailyLossPct })
-    log(msg)
+    log(oneLine(msg))
     notifySafe(msg)
   } catch (e) {
     // 상태 파일 판독 실패 등 — tick 마다 부르므로 같은 사유는 1회만 적는다.
@@ -2143,21 +2170,25 @@ export function readTradesLedger(today = kstDate()) {
   }
 }
 
-/** BN R5 — M4(동결) · M5(과거 손상). 절대 경로·깨진 줄 내용을 싣지 않는다. */
+/**
+ * BN R5 — M4(동결) · M5(과거 손상). 절대 경로·깨진 줄 내용을 싣지 않는다. 리포 상대 경로는 사람이 그 파일을
+ * 고쳐야 하므로 행동 줄(→)에만 둔다(후보 BK §4.3). M4 는 신규 진입 동결이라 차단(🚫)이다.
+ */
 export function tradesDamageMessage(kind, ledger) {
   const lines = (ns) => `${ns.slice(0, 5).join(', ')}번째 줄${ns.length > 5 ? ` 외 ${ns.length - 5}` : ''}`
   if (kind === 'M4') {
     const where = ledger.error ? `판독 불가(${ledger.error})` : lines(ledger.suspectLines)
-    return (
-      `🚨 거래 기록 손상 — state/trades.jsonl ${where}. 오늘 실현손익이 과소 복원되어 일일 손실 한도가 느슨할 수 있어 ` +
-      '종일 신규 진입을 동결합니다. 종목별 손절·익절은 계속 동작합니다. ' +
-      '원문은 그대로 두었습니다 — 그 줄을 고친 뒤 재기동하면 해제됩니다.'
-    )
+    return [
+      '🚫 거래 기록 손상 — 종일 신규 진입을 동결',
+      '오늘 실현손익이 과소 복원되어 일일 손실 한도가 느슨할 수 있습니다. 종목별 손절·익절은 계속 동작합니다.',
+      `→ state/trades.jsonl ${where} 을 고친 뒤 재기동하면 해제됩니다(원문은 그대로 두었습니다)`,
+    ].join('\n')
   }
-  return (
-    `⚠️ 과거 거래 기록 손상 — state/trades.jsonl ${lines(ledger.pastLines)}. 오늘 매매 영향 없음. ` +
-    '장후 정산·웹 체결 표시가 멈춥니다. 원문은 그대로 두었습니다 — 그 줄을 고쳐 주세요.'
-  )
+  return [
+    '⚠️ 과거 거래 기록 손상 — 오늘 매매 영향 없음',
+    '장후 정산·웹 체결 표시가 멈춥니다.',
+    `→ state/trades.jsonl ${lines(ledger.pastLines)} 을 고쳐 주세요(원문은 그대로 두었습니다)`,
+  ].join('\n')
 }
 
 function findName(positionsData, ticker) {
@@ -2291,6 +2322,8 @@ async function main() {
   const bootPerfMs = performance.now()
   const hostGuard = await guardRemoteDaemon({ hostIdResult, mode: MODE, dryRun: DRY_RUN })
   log(`원격 데몬 확인 — ${hostGuard.code}`)
+  // 진단 원문(detail · 사유 코드 + 마스킹된 예외)은 로그로만 — 텔레그램 본문에서 뺐다(후보 BK §4.3).
+  if (hostGuard.detail) log(`원격 데몬 확인 상세 — ${hostGuard.detail}`)
   if (hostGuard.warn) {
     await notifySafe(hostGuard.warn)
     log(hostGuard.warn.split('\n')[0])
@@ -2370,11 +2403,11 @@ async function main() {
     // E-6 래치 재사용 — 종일 동결 · 자동 해제 없음 · 재기동 시 재판정. 매도 경로는 이 래치를 보지 않는다.
     entryFrozen = true
     const msg = tradesDamageMessage('M4', ledger)
-    log(msg)
+    log(oneLine(msg))
     notifySafe(msg)
   } else if (ledger.pastLines.length > 0) {
     const msg = tradesDamageMessage('M5', ledger)
-    log(msg)
+    log(oneLine(msg))
     notifySafe(msg)
   }
   if (ledger.past.length > 0) {
@@ -2454,7 +2487,7 @@ async function main() {
         if (shutdownRequested) return
         shutdownRequested = true
         log('🛑 원격 STOP 수신 · 현재 tick 마감 후 종료')
-        notifySafe('🛑 원격 STOP 수신 — 현재 tick 마감 후 종료합니다.')
+        notifySafe('ℹ️ 원격 STOP 수신 — 감시 주기 마감 후 종료')
 
         // Fail-safe: flag 세워지고 SHUTDOWN_DEADLINE_SEC 안에 정상 종료가 안 되면 강제 종료.
         // 병리적 상황(외부 API 무응답 · limiter 데드락으로 tick 자체가 await 미해결) 대비다.
@@ -2465,7 +2498,9 @@ async function main() {
           log(`🚨 원격 STOP 후 ${SHUTDOWN_DEADLINE_SEC}초 초과 — 강제 종료`)
           // 텔레그램 전송을 기다리지 않는다 — hang 자체가 원인일 수 있다. best-effort.
           notifySafe(
-            `🚨 원격 STOP 후 ${SHUTDOWN_DEADLINE_SEC}초 안에 tick 이 끝나지 않아 강제 종료합니다.`,
+            `🚨 데몬 강제 종료 — 원격 STOP 후 ${SHUTDOWN_DEADLINE_SEC}초 초과\n` +
+              '감시 주기가 끝나지 않아 강제 종료했습니다. 지금 손절 감시가 없습니다.\n' +
+              '→ 필요하면 GUI 에서 START 하세요',
           )
           stopCommandPoller()
           process.exit(1)
@@ -2485,12 +2520,13 @@ async function main() {
     )
   } else if (lateBase) {
     // 조회 **실패**다 — 진짜 0 분기의 사유 문구는 여기서 거짓이라 쓰지 않는다(BM R4 M1).
-    const msg = baseEquityMessage('M1', { error: lateBase.error })
-    log(msg)
+    // 원 오류는 기동 조회 실패 로그(establishBaseEquity)가 이미 남겼다 — 본문에는 싣지 않는다(후보 BK).
+    const msg = baseEquityMessage('M1')
+    log(oneLine(msg))
     notifySafe(msg)
   } else if (!baseEquityGaveUp) {
     log('⚠️  기준 자산 0 — 일일 손실 한도 판정 비활성 · 신규 진입 동결 (계획·보유 없음)')
-    notifySafe('⚠️ 기준 자산 0 — 일일 손실 한도 판정이 비활성이고 신규 진입이 동결됩니다 (계획·보유 없음)')
+    notifySafe('🚫 기준 자산 0 — 신규 진입 동결\n계획·보유가 없어 일일 손실 한도 판정이 비활성이고 신규 진입이 동결됩니다.')
   }
 
   while (true) {

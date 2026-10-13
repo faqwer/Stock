@@ -209,25 +209,27 @@ export function expiredCommandsMessage({ rows, bootIso }) {
     .slice()
     .sort((a, b) => (Date.parse(a?.requested_at) || 0) - (Date.parse(b?.requested_at) || 0))
   const stops = list.filter((r) => String(r?.command ?? '').toUpperCase() === 'STOP').length
+  // 후보 BK §4.2 — 첫 줄은 무엇 · 2줄은 감시 영향 · 3줄은 행동. 기준 시각·목록은 상세로 뒤에 둔다.
   const lines = [
-    `⚠️ 데몬 기동 전에 요청된 원격 명령 ${list.length}건을 실행하지 않았습니다 (STOP ${stops}건) — 이전 데몬을 향한 요청입니다`,
+    `⚠️ 기동 전 원격 명령 ${list.length}건 무시 — STOP ${stops}건`,
+    '이전 데몬을 향한 요청이라 실행하지 않았습니다 — 데몬은 계속 가동합니다(손절 감시 유지).',
+    '→ 지금 멈추려면 STOP 을 다시 누르세요',
     `데몬 기동 기준(서버 시각): ${kst(bootIso)}`,
     ...list
       .slice(0, MAX_LISTED)
       .map((r) => `· ${String(r?.command ?? '?').toUpperCase()} · 요청 ${kst(r?.requested_at)} · ${r?.requested_from || '?'}`),
   ]
   if (list.length > MAX_LISTED) lines.push(`(… 외 ${list.length - MAX_LISTED}건)`)
-  lines.push('데몬은 계속 가동합니다 — 손절 감시 유지. 지금 멈추려면 STOP 을 다시 누르십시오.')
   return lines.join('\n')
 }
 
 /** 만료 기록 4xx 실패 텔레그램 (R7). */
 export function expireFailedMessage({ status, bootIso }) {
   return [
-    '⚠️ 데몬 기동 전에 요청된 원격 명령이 있으나 폐기 기록에 실패했습니다 — 실행하지 않았습니다',
-    `사유: HTTP ${status} (스키마 v25 미적용 가능성)`,
+    '⚠️ 기동 전 원격 명령 무시 — 폐기 기록 실패',
+    '실행하지 않았고 데몬은 계속 가동합니다. 원격 기록은 대기 상태로 남아 다음 기동에서 다시 폐기합니다.',
     `데몬 기동 기준(서버 시각): ${kst(bootIso)}`,
-    '원격 기록은 pending 으로 남고 다음 기동에서 다시 폐기를 시도합니다. 데몬은 계속 가동합니다.',
+    `원격 스키마가 최신이 아닐 수 있습니다 · 코드 HTTP ${status}`,
   ].join('\n')
 }
 

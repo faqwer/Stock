@@ -114,10 +114,23 @@ export function decideRemoteDaemon({ row, myHostId, nowMs }) {
 // ---------- 문구 ----------
 
 // ⛔ 이 문구들에 "미설정" 을 넣지 마라 — `initMirror` 류의 결과 분기가 원격 경고를 삼킨다.
-const WARN_HEAD = '⚠️ 다른 PC 데몬 확인 불가 — 기동은 계속합니다'
-const LEGACY_HEAD =
-  '⚠️ 원격 하트비트에 PC 식별자가 없습니다 — 구버전 데몬이 5분 안에 신호를 보냈습니다 · 기동은 계속합니다'
-const WARN_TAIL = '두 PC 에서 데몬이 동시에 떠 있지 않은지 확인하십시오.'
+const WARN_HEAD = '⚠️ 다른 PC 데몬 확인 불가 — 기동은 계속'
+const LEGACY_HEAD = '⚠️ 구버전 데몬 신호 감지 — 기동은 계속'
+const WARN_TAIL = '→ 두 PC 에서 데몬이 동시에 떠 있지 않은지 확인하세요'
+
+/**
+ * 경고 2줄 — **사유 코드별 고정 문구**(후보 BK §6 ⑩). 원 예외 문자열·요청 줄·로컬 경로는 본문에 싣지 않고
+ * 반환의 `detail` 로 데몬 로그에만 남긴다(§4.3). 표에 없는 코드는 일반 문구로 접는다(던지지 않는다).
+ */
+const WARN_WHY = {
+  READ_FAILED: '원격 하트비트를 읽지 못했습니다.',
+  HOSTID_UNREADABLE: '이 PC 의 식별 파일을 읽지 못했습니다.',
+  UNREADABLE: '원격 신호 시각을 판독하지 못했습니다.',
+  CONFIG_ERROR: 'Supabase 주소 형식이 올바르지 않습니다.',
+  CLAIM_FAILED: '원격 하트비트에 이 PC 의 기동을 기록하지 못했습니다.',
+  GUARD_ERROR: '확인 중 예기치 못한 오류가 났습니다.',
+  'CLAIMED:LEGACY_LIVE': '5분 안에 PC 식별자 없는 신호가 있었습니다.',
+}
 
 function summarize(err, cfg) {
   let s = String(err?.message ?? err ?? '')
@@ -126,9 +139,12 @@ function summarize(err, cfg) {
   return s.length > 120 ? `${s.slice(0, 119)}…` : s
 }
 
-function warnText(code, detail, head = WARN_HEAD) {
-  return [head, `사유: ${code}${detail ? ` · ${detail}` : ''}`, WARN_TAIL].join('\n')
+function warnText(code, head = WARN_HEAD) {
+  return [head, WARN_WHY[code] ?? '원격 상태를 확인하지 못했습니다.', WARN_TAIL, `코드 ${code}`].join('\n')
 }
+
+/** 로그 전용 진단값 — 사유 코드 + 마스킹된 원문(`summarize`). ⛔ 텔레그램 본문에 싣지 마라. */
+const detailOf = (code, raw) => `${code}${raw ? ` · ${raw}` : ''}`
 
 function kstTime(iso) {
   const d = new Date(iso)
@@ -139,16 +155,14 @@ function kstTime(iso) {
 const tail4 = (id) => (typeof id === 'string' && id ? `…${id.slice(-4)}` : '?')
 
 function refuseText(code, row, myHostId) {
-  const head =
-    code === 'LOST_RACE'
-      ? '🚫 데몬 기동 거부 — 같은 순간 다른 PC 의 데몬이 먼저 기동했습니다'
-      : '🚫 데몬 기동 거부 — 다른 PC 의 데몬이 가동 중입니다 (같은 계좌 이중 주문 방지)'
+  const head = code === 'LOST_RACE' ? '🚫 데몬 기동 거부 — 다른 PC 가 먼저 기동' : '🚫 데몬 기동 거부 — 다른 PC 가 가동 중'
+  // pid 는 본문에 싣지 않는다(사람이 쓸 일이 없다 · 후보 BK §4.3) — `detail` 로 데몬 로그에 남는다.
   return [
     head,
-    `원격: pid ${row?.pid ?? '?'} · 시작 ${kstTime(row?.started_at)} · 마지막 신호 ${kstTime(row?.last_seen_at)} · PC ${tail4(row?.host_id)}`,
-    `이 PC: ${tail4(myHostId)}`,
-    '이 PC 의 데몬은 뜨지 않았습니다 — 손절 감시는 다른 PC 의 데몬이 맡고 있습니다.',
-    '이 PC 로 옮기려면 다른 PC 의 데몬을 STOP 한 뒤 다시 START 하십시오.',
+    '손절 감시는 다른 PC 데몬이 맡고 있습니다(같은 계좌 이중 주문 방지).',
+    '→ 이 PC 로 옮기려면 다른 PC 를 STOP 한 뒤 START 하세요',
+    `원격 시작 ${kstTime(row?.started_at)} · 마지막 신호 ${kstTime(row?.last_seen_at)} · PC 식별 ${tail4(row?.host_id)} (이 PC ${tail4(myHostId)})`,
+    `코드 ${code}`,
   ].join('\n')
 }
 
@@ -164,7 +178,7 @@ export function claimFilter(myHostId, nowMs) {
 }
 
 /**
- * 반환 `{ action: 'START' | 'REFUSE', code, warn, refuse, serverDateMs }`. **던지지 않는다** — 가드 자체의
+ * 반환 `{ action: 'START' | 'REFUSE', code, warn, detail, refuse, serverDateMs }` — `detail` 은 로그 전용 진단값(후보 BK). **던지지 않는다** — 가드 자체의
  * 예기치 못한 예외는 `GUARD_ERROR`(통과)로 접는다. ⛔ 거부로 접지 마라: 가드의 결함이 매일
  * 아침 자동 START 데몬을 죽이는 것이 이 스펙이 만들 수 있는 최악의 회귀다.
  * 거부 경로는 원격에 쓰지 않는다(`OTHER_HOST_LIVE` 는 PATCH 0 · `LOST_RACE` 는 0행 PATCH 뒤 추가 요청 0).
@@ -182,11 +196,21 @@ export async function guardRemoteDaemon({
   // 가드 하트비트 SELECT 응답의 서버 시각 (후보 AZ) — 명령 폴러의 기동 기준 시각이 된다.
   // 반환 필드 하나일 뿐 판정·코드·경고·요청 수는 바꾸지 않는다. 미수집(null)은 경고·거부가 아니다.
   let serverDateMs = null
-  const start = (code, warn = null) => ({ action: 'START', code, warn, refuse: null, serverDateMs })
+  const start = (code) => ({ action: 'START', code, warn: null, detail: null, refuse: null, serverDateMs })
+  // 후보 BK §4.3 — 본문(warn)은 코드별 고정 문구 · 원문은 detail(데몬 로그 전용). 판정·코드·형태 무변경.
+  const warned = (code, raw, head) => ({ ...start(code), warn: warnText(code, head), detail: detailOf(code, raw) })
+  const refused = (code, row, myHostId) => ({
+    action: 'REFUSE',
+    code,
+    warn: null,
+    detail: detailOf(code, `원격 pid ${row?.pid ?? '?'}`),
+    refuse: refuseText(code, row, myHostId),
+    serverDateMs,
+  })
   try {
     const myHostId = hostIdResult?.id
     if (typeof myHostId !== 'string' || !myHostId) {
-      return start('HOSTID_UNREADABLE', warnText('HOSTID_UNREADABLE', summarize(hostIdResult?.error)))
+      return warned('HOSTID_UNREADABLE', summarize(hostIdResult?.error))
     }
 
     let cfg
@@ -194,7 +218,7 @@ export async function guardRemoteDaemon({
       cfg = d.readConfig(env)
     } catch {
       // readConfig 의 오류 문구는 URL 조각을 싣는다 — 원문을 옮기지 않는다.
-      return start('CONFIG_ERROR', warnText('CONFIG_ERROR', 'SUPABASE_URL 형식 오류'))
+      return warned('CONFIG_ERROR', 'SUPABASE_URL 형식 오류')
     }
     if (!cfg) return start('UNCONFIGURED')
 
@@ -202,17 +226,17 @@ export async function guardRemoteDaemon({
     try {
       rows = await d.select(cfg, 'daemon_heartbeat', HEARTBEAT_QUERY, { onDate: (ms) => { serverDateMs = ms } })
     } catch (e) {
-      return start('READ_FAILED', warnText('READ_FAILED', summarize(e, cfg)))
+      return warned('READ_FAILED', summarize(e, cfg))
     }
-    if (!Array.isArray(rows)) return start('READ_FAILED', warnText('READ_FAILED', '응답이 배열이 아님'))
+    if (!Array.isArray(rows)) return warned('READ_FAILED', '응답이 배열이 아님')
 
     const row = rows[0] ?? null
     const decision = decideRemoteDaemon({ row, myHostId, nowMs })
     if (decision.action === 'REFUSE') {
-      return { action: 'REFUSE', code: decision.code, warn: null, refuse: refuseText(decision.code, row, myHostId), serverDateMs }
+      return refused(decision.code, row, myHostId)
     }
     if (decision.action === 'PASS') {
-      return start(decision.code, decision.code === 'UNREADABLE' ? warnText('UNREADABLE', 'last_seen_at 판독 불가') : null)
+      return decision.code === 'UNREADABLE' ? warned('UNREADABLE', 'last_seen_at 판독 불가') : start(decision.code)
     }
 
     const nowIso = new Date(nowMs).toISOString()
@@ -230,15 +254,15 @@ export async function guardRemoteDaemon({
         dry_run: !!dryRun,
       })
     } catch (e) {
-      return start('CLAIM_FAILED', warnText('CLAIM_FAILED', summarize(e, cfg)))
+      return warned('CLAIM_FAILED', summarize(e, cfg))
     }
-    if (!Array.isArray(claimed)) return start('CLAIM_FAILED', warnText('CLAIM_FAILED', '응답이 배열이 아님'))
+    if (!Array.isArray(claimed)) return warned('CLAIM_FAILED', '응답이 배열이 아님')
     if (claimed.length === 0) {
-      return { action: 'REFUSE', code: 'LOST_RACE', warn: null, refuse: refuseText('LOST_RACE', row, myHostId), serverDateMs }
+      return refused('LOST_RACE', row, myHostId)
     }
     const code = `CLAIMED:${decision.code}`
-    return start(code, decision.code === 'LEGACY_LIVE' ? warnText(code, null, LEGACY_HEAD) : null)
+    return decision.code === 'LEGACY_LIVE' ? warned(code, null, LEGACY_HEAD) : start(code)
   } catch (e) {
-    return start('GUARD_ERROR', warnText('GUARD_ERROR', summarize(e)))
+    return warned('GUARD_ERROR', summarize(e))
   }
 }

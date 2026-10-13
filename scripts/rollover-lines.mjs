@@ -41,6 +41,7 @@
 import { acquireRolloverLock, runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { notifyBlock } from '../engine/notify/telegram.mjs'
+import { REGIME_KO } from '../engine/notify/templates.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
@@ -197,9 +198,9 @@ if (!strategies) {
   // 정작 저장하는 실행이 조용해진다.
   if (!PREVIEW) {
     await notifyBlock({
-      title: 'rollover 전략 조회 실패',
-      cause: 'state/strategies.json 을 읽을 수 없다 — 익일 손절·익절선을 국면 파라미터로 재배치했다',
-      guide: '전략 파일을 확인하고, 필요하면 데몬을 한 번 돌려 미러를 복제한 뒤 --force 로 재실행하라',
+      title: '손절·익절선 재배치 — 전략 조회 실패',
+      cause: '전략 기록을 읽지 못해 익일 손절·익절선을 국면 기본값으로 재배치했습니다.',
+      guide: 'state/strategies.json 을 확인한 뒤 GUI 의 재배치 버튼으로 다시 실행하세요',
       marker: 'rollover-strategies-fail',
     })
   }
@@ -705,9 +706,10 @@ if (reserved.length) {
     title: `손절선 미확정 ${reserved.length}건 — 익일 시초가 청산 예약`,
     cause: reserved.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
     guide:
-      '손절선을 확정하면 예약은 자동으로 무효가 된다(다시 비우면 예약이 되살아난다). ' +
-      '그대로 두면 익일 시초가에 전량 시장가 매도한다.',
+      '손절선을 확정하면 예약은 자동으로 무효가 됩니다(다시 비우면 예약이 되살아납니다). ' +
+      '그대로 두면 익일 시초가에 전량 시장가 매도합니다.',
     marker: 'rollover-unarmed-exit',
+    head: '⚠️', // 후보 BK Q5 — 차단이 아니라 예약 통지다(마커·하루 1회 규약 무변경)
   })
 }
 
@@ -723,9 +725,10 @@ if (rebalanceOut.length) {
 `).join(''),
   )
   await notifyBlock({
-    title: `${DRY_RUN ? '(드라이런) ' : ''}월간 보유 리밸런싱 탈락 ${rebalanceOut.length}건 — 익일 시초가 매도 예약`,
+    title: `월간 보유 탈락 ${rebalanceOut.length}건 — 익일 시초가 매도 예약${DRY_RUN ? ' (테스트)' : ''}`,
     cause: rebalanceOut.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
-    guide: `새 팩터 스냅샷(${gen})의 상위 종목에서 빠졌다. 익일 첫 정규장 tick 에 전량 시장가 매도한다.`,
+    guide: `새 팩터 스냅샷(${gen})의 상위 종목에서 빠진 리밸런싱 탈락입니다. 익일 첫 정규장 감시 주기에 전량 시장가 매도합니다.`,
+    head: '⚠️', // 후보 BK Q5 — 예약 통지
     // 파티션별 마커 — 같은 날 드라이런이 먼저 돌아도 실거래 예약 알림이 생략되지 않는다(CA 리뷰 권고).
     marker: `rollover-core-rebalance-out${DRY_RUN ? '-dryrun' : ''}`,
   })
@@ -744,12 +747,13 @@ if (shrinkReserved.length) {
 `).join(''),
   )
   await notifyBlock({
-    title: `${DRY_RUN ? '(드라이런) ' : ''}월간 보유 국면 축소 ${shrinkReserved.length}건 — 익일 시초가 매도 예약`,
+    title: `월간 보유 축소 ${shrinkReserved.length}건 — 익일 시초가 매도 예약${DRY_RUN ? ' (테스트)' : ''}`,
+    head: '⚠️', // 후보 BK Q5 — 예약 통지
     cause: shrinkReserved.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
     guide:
-      `국면 ${regimeName}(배율 ${mult})이 ${SHRINK_STREAK_DAYS}거래일 연속이다. 월간 보유 노출 ${krw(shrink.exposureKRW)}원이 ` +
-      `상한 ${krw(shrink.capKRW)}원의 ${SHRINK_TRIGGER_RATIO}배를 넘어 팩터 하위 종목부터 상한까지 정리한다. ` +
-      '익일 첫 정규장 tick 에 전량 시장가 매도한다. 국면이 회복돼도 예약은 그대로 발동한다.',
+      `${REGIME_KO[regimeName] ?? regimeName}(배율 ${mult})이 ${SHRINK_STREAK_DAYS}거래일 연속입니다. 월간 보유 노출 ${krw(shrink.exposureKRW)}원이 ` +
+      `상한 ${krw(shrink.capKRW)}원의 ${SHRINK_TRIGGER_RATIO}배를 넘어 팩터 하위 종목부터 상한까지 정리합니다. ` +
+      '익일 첫 정규장 감시 주기에 전량 시장가 매도합니다. 국면이 회복돼도 예약은 그대로 발동합니다.',
     marker: `rollover-core-shrink${DRY_RUN ? '-dryrun' : ''}`,
   })
   // ③ §9.2 계측 — **장후 예약 기록**이고 krw 는 종가 추정치다(매도가 만료돼 재예약되면 행이 하나 더 생긴다 · 과대 쪽 오차 수용).

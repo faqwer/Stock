@@ -40,6 +40,7 @@ import { CALL_GAP_MS, LIMITER_ROLE_ENV } from '../engine/kis/limiter.mjs'
 // 종료 코드 규약 상수만 받는다 — premarket 은 KIS API 를 부르지 않는다(G-AG7 이 이 한 줄만 허용한다).
 import { EXIT_TRANSIENT } from '../engine/kis/auth.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
+import { REGIME_KO } from '../engine/notify/templates.mjs'
 import { DATA_ROOT, REPO_ROOT } from '../engine/paths.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { SYNC_PARENT_TIMEOUT_MS } from '../engine/sync/base.mjs'
@@ -326,6 +327,9 @@ function emitResult(obj) {
   process.stdout.write(`${RESULT_MARKER} ${JSON.stringify(obj)}\n`)
 }
 
+/** 국면 원코드 → 사람 말. 모르는 값은 원문 그대로(추측으로 바꾸지 않는다). */
+const regimeKo = (r) => REGIME_KO[r] ?? r
+
 /** 알림은 best-effort다 — 전송 실패가 계획 결과를 바꾸지 않는다(§7 부수 규칙). */
 async function notify(lines) {
   try {
@@ -403,15 +407,14 @@ async function runStage1(today, ctx) {
         }
         writeJSON(stage1Path(today), screen)
 
+        // 후보 BK — 📊 정례 보고 · 국면은 사람 말(REGIME_KO 소유 · 원코드 미노출) · 시각 리터럴 없이 "개장 뒤 2단계".
         await notify([
-          `🧭 장전 브리핑 1단계 완료 — ${today}`,
+          `📊 장전 1단계 완료 — ${regimeKo(ctx.regime)} · 후보 ${screen.candidates.length}종목`,
+          regimeData.params?.allowNewEntry === true ? null : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`,
+          `가격선(진입·손절·익절)은 개장 뒤 2단계에서 정규장 체결가로 정합니다.`,
           attempt >= 2 ? `(KIS 일시 장애로 ${attempt}회 시도 후 완료)` : null,
           ``,
-          `국면: ${ctx.regime}${regimeData.params?.allowNewEntry === true ? '' : ' (신규 진입 금지)'}`,
-          `후보: ${screen.candidates.length}종목`,
-          ``,
-          `가격선(진입·손절·익절)은 2단계에서 확정됩니다 — 개장 뒤 정규장 체결가 기준입니다.`,
-          ``,
+          today.slice(5),
           `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
         ])
 
@@ -518,16 +521,15 @@ async function runStage2(today, ctx) {
   //    (매 tick 재적재 · P1). 그날 사용자에게 "GUI 가 띄운다" 고 말하면 거짓이다.
   const daemonUp = runningDaemonPid() > 0
   await notify([
-    `📋 장전 브리핑 2단계 완료 — ${today}`,
-    ``,
-    `국면: ${ctx.regime}${regimeData.params?.allowNewEntry === true ? '' : ' (신규 진입 금지)'}`,
-    `후보: ${plan.candidates.length}종목${screening?.skipped ? ` (제외 ${screening.skipped}건)` : ''}`,
-    `총 예산: ${totalBudgetKRW.toLocaleString('ko-KR')}원`,
-    ``,
+    `📊 장전 2단계 완료 — ${regimeKo(ctx.regime)} · 후보 ${plan.candidates.length}종목`,
+    regimeData.params?.allowNewEntry === true
+      ? `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원${screening?.skipped ? ` · 제외 ${screening.skipped}건` : ''}`
+      : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`,
     daemonUp
-      ? `계획을 확인하십시오. 가동 중인 데몬이 다음 tick 에 계획을 싣습니다.`
-      : `계획을 확인하십시오. 데몬 기동은 GUI가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`,
+      ? `→ 계획을 확인하세요. 가동 중인 데몬이 다음 점검 때 계획을 싣습니다.`
+      : `→ 계획을 확인하세요. 데몬 기동은 GUI 가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`,
     ``,
+    today.slice(5),
     `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
   ])
 
@@ -586,19 +588,20 @@ async function main(stage) {
   } catch (e) {
     const failedStage = e.stage ?? '알 수 없음'
     // 조용한 실패가 "오늘은 후보가 없었나 보다"로 읽히면 안 된다(§3.1).
+    // 후보 BK — 1줄 무엇(⚠️ · 감시 무영향) · 2줄 영향 · 원인/시도/사유 · 행동 · 꼬리(단계 · 국면 · 코드).
     await notify([
-      `⚠️ 장전 브리핑 실패 — ${ctx.stageNo ?? '?'}단계 · 단계: ${failedStage}`,
-      ``,
+      `⚠️ 장전 브리핑 실패 — ${ctx.stageNo ?? '?'}단계 · 신규 진입 0`,
+      `오늘 계획은 만들어지지 않았습니다. 보유 종목 손절 감시는 영향받지 않습니다.`,
       // BH R6-2 — 원인(사유 코드 라벨)·시도(재시도가 켜졌을 때). 상수 라벨·횟수·시각뿐이다.
       ...stage1FailureLines(e, ctx.retryUntilMs),
       // AV R6 — 텔레그램 사본만 경로를 치환한다. 원문은 stderr·PREMARKET_RESULT.reason 이 갖는다(로컬 진단).
       `사유: ${redactPaths(e.message, PATH_ROOTS)}`,
       // AV R5 — 전문의 위치만 말한다. ⛔ 로그 파일명·절대 경로를 싣지 마라(이름의 소유자는 GUI logSink).
-      `상세: GUI 로 실행했다면 데이터 폴더 logs/ 의 오늘 장전 브리핑 로그에 전문이 남습니다(명령줄 실행이면 그 터미널).`,
-      ctx.regime ? `국면: ${ctx.regime}` : null,
+      `→ 전문은 GUI 데이터 폴더 logs/ 의 오늘 장전 브리핑 로그에 있습니다(명령줄 실행이면 그 터미널)`,
       ``,
-      `오늘 계획은 만들어지지 않았습니다(신규 진입 0). 보유 종목 손절 감시는 영향받지 않습니다.`,
-      ``,
+      [`단계 ${failedStage}`, ctx.regime ? `국면 ${regimeKo(ctx.regime)}` : null, e.reasonCode ? `코드 ${e.reasonCode}` : null]
+        .filter(Boolean)
+        .join(' · '),
       `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
     ])
     emitResult({

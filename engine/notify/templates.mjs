@@ -20,7 +20,8 @@ const REASON_KO = {
   PLAN_ENTRY_2: '계획 진입 2차',
 }
 
-const REGIME_KO = {
+// 국면 원코드 → 사람 말. 소유자는 여기 하나다(후보 BK — premarket.mjs 가 import · ⛔ 사본 금지).
+export const REGIME_KO = {
   UPTREND: '상승장',
   SIDEWAYS: '횡보장',
   CORRECTION: '조정장',
@@ -45,8 +46,11 @@ function hhmmss(ts = new Date()) {
   const d = ts instanceof Date ? ts : new Date(ts)
   return d.toTimeString().slice(0, 8)
 }
-function modeTag(mode) {
-  return mode === 'live' ? '실전' : '모의투자'
+// 모드 어휘는 셋뿐이다(후보 BK §4.4 · 2026-10-13 사용자 판정) — 드라이런은 모드와 무관하게 주문이 안
+// 나가므로 먼저 가른다. `테스트` 는 텔레그램 표기 전용이다(코드·GUI·문서의 "드라이런" 은 그대로).
+function modeTag(mode, dryRun) {
+  if (dryRun === true) return '테스트'
+  return mode === 'live' ? '⚠️ 실투자' : '모의투자'
 }
 
 /**
@@ -62,22 +66,21 @@ export function buyMessage(p) {
   const regimeName = REGIME_KO[p.regime] ?? p.regime ?? '-'
   const conf = p.regimeConfidence != null ? ` (신뢰도 ${Math.round(p.regimeConfidence * 100)}%)` : ''
 
+  // 후보 BK §4.6 — 라벨·필드는 그대로 두고 순서만 바꾼다: 첫 줄 다음에 핵심 숫자(체결 금액·손절선) 1줄.
   const lines = [
     `🔵 매수 체결 — ${p.name ?? ''}(${p.ticker})`,
+    `${n(amount)}원 (${n(p.price)}원 × ${n(p.qty)}주)` + (p.stopLoss ? ` · 손절 ${n(p.stopLoss.price)}원` : ''),
     ``,
     `전략  ${p.strategyTag ?? '-'}`,
     `국면  ${regimeName}${conf}`,
     p.rationale ? `근거  ${p.rationale}` : null,
-    ``,
-    `체결  ${n(p.price)}원 × ${n(p.qty)}주 = ${n(amount)}원`,
     p.portfolioPct != null ? `비중  포트폴리오 ${pct(p.portfolioPct)}` : null,
-    ``,
     p.stopLoss ? `🛑 손절  ${n(p.stopLoss.price)}원 (${pctSigned(p.stopLoss.pct)})` : null,
     p.tp1 ? `🎯 익절1 ${n(p.tp1.price)}원 (${pctSigned(p.tp1.pct)}) — ${n(p.tp1.sellPct)}% 매도` : null,
     p.tp2 ? `🎯 익절2 ${n(p.tp2.price)}원 (${pctSigned(p.tp2.pct)}) — 잔량 매도` : null,
-    p.riskReward != null ? `R:R  ${p.riskReward}` : null,
+    p.riskReward != null ? `손익비  ${p.riskReward}` : null,
     ``,
-    `${hhmmss(p.ts)} · ${modeTag(p.mode)}`,
+    `${hhmmss(p.ts)} · ${modeTag(p.mode, p.dryRun)}`,
   ].filter((l) => l !== null)
 
   return trim(lines.join('\n'))
@@ -105,23 +108,23 @@ export function sellMessage(p) {
 
   // 시세 폴백이 avgPrice까지 내려가면 실현손익이 0원/0%로 계산돼 "무손실 청산"으로 오독된다.
   // 스펙(§3): 실현손익 라인의 숫자 표기를 대체해 오해 원천을 차단한다. daemon이 판별해 넘긴다.
-  const pnlLine = pricingUnknown
-    ? `실현손익  참고값 · 체결가 미확인 (실제 체결가 확인 필요)`
+  const pnl = pricingUnknown
+    ? `실현손익 참고값 · 체결가 미확인 (실제 체결가 확인 필요)`
     : p.realizedPnl != null
-      ? `실현손익  ${pnlSign}${n(p.realizedPnl)}원 (${pctSigned(p.realizedPnlPct)})`
+      ? `실현손익 ${pnlSign}${n(p.realizedPnl)}원 (${pctSigned(p.realizedPnlPct)})`
       : null
+  const summary = [pnl, p.holdingDays != null ? `보유 ${p.holdingDays}일` : null].filter((v) => v !== null).join(' · ')
 
+  // 후보 BK §4.6 — 순서만 바꾼다: 첫 줄 다음에 실현손익·보유일 1줄(라벨·손익 축 무변경 · AB).
   const lines = [
     `${reasonKo} — ${p.name ?? ''}(${p.ticker})`,
-    ``,
-    p.strategyTag ? `전략  ${p.strategyTag}` : null,
+    summary || null,
     ``,
     `체결  ${n(p.price)}원 × ${n(p.qty)}주 = ${n(amount)}원`,
     p.avgBuyPrice != null ? `평단  ${n(p.avgBuyPrice)}원` : null,
-    pnlLine,
-    p.holdingDays != null ? `보유  ${p.holdingDays}일` : null,
+    p.strategyTag ? `전략  ${p.strategyTag}` : null,
     ``,
-    `${hhmmss(p.ts)} · ${modeTag(p.mode)}`,
+    `${hhmmss(p.ts)} · ${modeTag(p.mode, p.dryRun)}`,
   ].filter((l) => l !== null)
 
   return trim(lines.join('\n'))
@@ -147,19 +150,23 @@ export function reconcileMessage(r, { mode, mirrorConfigured = false } = {}) {
           ``,
         ].join('\n')
       : null,
-    section('⚠️ 유령 포지션(파일에만)', r.phantom, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)}주`),
-    section('⚠️ 수량 초과(파일>잔고)', r.qtyOver, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)} / 잔고 ${n(p.brokerQty)}주`),
-    section('⚠️ 수량 부족(파일<잔고)', r.qtyUnder, (p) => `• ${p.name ?? ''}(${p.ticker}) 파일 ${n(p.fileQty)} / 잔고 ${n(p.brokerQty)}주`),
+    section('⚠️ 유령 포지션(보유 기록에만)', r.phantom, (p) => `• ${p.name ?? ''}(${p.ticker}) 기록 ${n(p.fileQty)}주`),
+    section('⚠️ 수량 초과(기록>잔고)', r.qtyOver, (p) => `• ${p.name ?? ''}(${p.ticker}) 기록 ${n(p.fileQty)} / 잔고 ${n(p.brokerQty)}주`),
+    section('⚠️ 수량 부족(기록<잔고)', r.qtyUnder, (p) => `• ${p.name ?? ''}(${p.ticker}) 기록 ${n(p.fileQty)} / 잔고 ${n(p.brokerQty)}주`),
   ].filter((b) => b !== null)
 
+  // 후보 BK §4.2 — 손절 감시 영향은 2줄 안에. 블록 순서(미추적 맨 앞)는 절단 규약이라 그대로다.
   const lines = [
     `🚨 기동 잔고 대조 — 불일치 ${total}건`,
+    r.untracked.length
+      ? `미추적 실보유는 손절 감시 밖입니다 — 나머지는 보유 기록 기준으로 감시를 계속합니다.`
+      : `손절 감시는 보유 기록 기준으로 계속됩니다.`,
+    `→ 장전 계획을 다시 만들거나 HTS 에서 직접 확인하세요`,
     ``,
     ...blocks,
     r.excludedCount ? `미체결로 대조 제외 ${r.excludedCount}건\n` : null,
     `자동 편입·삭제하지 않습니다 — 손절선을 알 수 없어 편입하면 무감시 포지션이 됩니다.`,
     r.untracked.length ? `미추적분은 일일 손실 한도 분모에도 빠져 있습니다.` : null,
-    `감시는 파일 기준으로 계속됩니다. → 장전 계획을 다시 만들거나 HTS에서 직접 확인하세요.`,
     ``,
     `${modeTag(mode)}`,
   ].filter((l) => l !== null)
@@ -201,32 +208,28 @@ export function unconfirmedTimeoutMessage(u) {
     // 후보 BO §3.4 — 미접수가 증명되지 않은 매수는 지우지 않는다(체결됐다면 실보유가 무추적이 된다).
     // 미확정은 orgNo 가 없어 API 취소가 불가하다 → 사람이 HTS 에서 취소·체결을 본다.
     const lines = [
-      `🚨 진입 주문 미확정 · 격리 — ${u.name ?? ''}(${u.ticker})`,
+      `🚨 진입 주문 격리 — ${u.name ?? ''}(${u.ticker})`,
+      `이 종목 손절 감시가 꺼져 있습니다 — 체결 여부를 KIS 값으로 확정하지 못했습니다.`,
+      `→ HTS 에서 주문 취소·체결 여부를 확인하세요`,
       ``,
       `주문  ${priceLabel} × ${n(u.qty)}주` + (amount != null ? ` = ${n(amount)}원 (매수)` : ' (매수)'),
-      `경과  ${elapsed} 미확정 · 사유 ${u.reasonCode ?? '-'}`,
-      ``,
-      `체결 여부를 KIS 값으로 확정하지 못했습니다.`,
-      `포지션·가드를 유지합니다 — 이 종목 손절 감시가 꺼져 있습니다.`,
-      `- HTS 에서 주문 취소 확인 · 체결 여부 확인.`,
-      `- 체결됐으면 데몬 재기동 전 pendingOrder 정리.`,
-      `${hhmmss(ts)} · ${modeTag(mode)}`,
+      `경과  ${elapsed} 미확정`,
+      `포지션·중복 주문 가드를 유지합니다.`,
+      `체결됐으면 데몬 재기동 전 보유 기록의 미확정 주문 표식을 정리하세요.`,
+      `${hhmmss(ts)} · ${modeTag(mode, u.dryRun)}` + (u.reasonCode ? ` · 코드 ${u.reasonCode}` : ''),
     ]
     return trim(lines.join('\n'))
   }
   if (u.side === 'buy') {
     const lines = [
       `⚠️ 진입 주문 미확정 — ${u.name ?? ''}(${u.ticker})`,
+      `KIS 응답이 유실됐을 수 있어 포지션 등록을 취소했습니다(중복 매수 방지).`,
+      `→ HTS 에서 접수 여부를 확인하세요 — 접수됐다면 수동 청산 후 데몬 재기동`,
       ``,
       `주문  ${priceLabel} × ${n(u.qty)}주` + (amount != null ? ` = ${n(amount)}원 (매수)` : ' (매수)'),
       `경과  ${elapsed} 미확정`,
-      ``,
-      `KIS 응답 유실 가능 — HTS 로 확인 필요.`,
-      `- 접수됐다면 수동 청산 후 데몬 재기동.`,
-      `- 접수 안 됐으면 조치 없음.`,
-      ``,
-      `포지션 등록 취소함(중복 매수 방지).`,
-      `${hhmmss(ts)} · ${modeTag(mode)}`,
+      `접수 안 됐으면 조치할 것이 없습니다.`,
+      `${hhmmss(ts)} · ${modeTag(mode, u.dryRun)}`,
     ]
     return trim(lines.join('\n'))
   }
@@ -234,15 +237,12 @@ export function unconfirmedTimeoutMessage(u) {
   const reasonKo = REASON_KO[u.reason] ?? u.reason ?? '매도'
   const lines = [
     `⚠️ 매도 주문 미확정 — ${u.name ?? ''}(${u.ticker})`,
+    `접수 여부를 모르지만 손절 감시를 재개합니다(조건이 여전히 참이면 새 주문이 나갑니다).`,
+    `→ HTS 에서 미체결 주문 유무를 확인하세요`,
     ``,
     `주문  ${reasonKo} · ${priceLabel} × ${n(u.qty)}주`,
     `경과  ${elapsed} 미확정`,
-    ``,
-    `접수 여부 불명. 손절 감시를 재개합니다`,
-    `(조건이 여전히 참이면 새 주문이 나갑니다).`,
-    ``,
-    `HTS 에서 미체결 주문 유무를 확인하세요.`,
-    `${hhmmss(ts)} · ${modeTag(mode)}`,
+    `${hhmmss(ts)} · ${modeTag(mode, u.dryRun)}`,
   ]
   return trim(lines.join('\n'))
 }
@@ -272,20 +272,19 @@ export function isolatedPendingMessage(d) {
   const sec = Math.max(0, Number(d.elapsedSec) || 0)
   const m = Math.floor(sec / 60)
   const lines = [
-    `🚨 체결 확정 불가 · 격리${d.gaveUp ? ' · 자동 점검 종료' : ''} — ${d.name ?? ''}(${d.ticker})`,
+    `🚨 체결 확정 불가 — ${d.name ?? ''}(${d.ticker})`,
+    `이 종목 손절 감시가 꺼져 있습니다(중복 주문 가드 유지)${d.gaveUp ? ' · 오늘 자동 점검 종료' : ''}.`,
+    `→ HTS 에서 체결·미체결을 확인하세요`,
     ``,
     `주문  ${d.side === 'buy' ? '매수' : '매도'} ${n(d.qty)}주 · 경과 ${m > 0 ? `${m}분 ${sec % 60}초` : `${sec}초`}`,
-    `사유  ${ISOLATION_REASON_KO[d.reasonCode] ?? '확인 불가'} (${d.reasonCode ?? '-'})`,
+    `사유  ${ISOLATION_REASON_KO[d.reasonCode] ?? '확인 불가'}`,
     `잔고 ${d.brokerQty ?? '-'}주 · 주문 전 보유 ${d.baseQty ?? '-'}주`,
-    ``,
-    `이 종목 손절 감시가 꺼져 있습니다(중복 주문 가드 유지).`,
     `이 주문이 남아 있는 동안 이 PC 의 포지션 동기화가 멈춥니다.`,
     d.gaveUp
       ? `오늘 자동 재점검을 멈췄습니다 — 다음 거래일 데몬 기동 직후 다시 결론을 시도합니다.`
       : `자동 재점검은 계속합니다(최대 약 50분).`,
-    `- HTS 에서 체결·미체결 확인.`,
-    ...(d.gaveUp ? [`그래도 남으면 수동 정리: ARCHITECTURE §6.2 "격리 해제".`] : []),
-    `${hhmmss(ts)} · ${modeTag(d.mode)}`,
+    ...(d.gaveUp ? [`그래도 남으면 ARCHITECTURE §6.2 "격리 해제" 절차로 수동 정리하세요.`] : []),
+    `${hhmmss(ts)} · ${modeTag(d.mode, d.dryRun)}` + (d.reasonCode ? ` · 코드 ${d.reasonCode}` : ''),
   ]
   return trim(lines.join('\n'))
 }

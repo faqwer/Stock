@@ -15004,6 +15004,7 @@ ${r.out.slice(-1500)}`)
         assert.ok(!body.includes(v), `텔레그램 본문에 경로 루트가 샜다 (${v})`)
       }
       assert.ok(body.includes('logs/'), '본문에 로그 위치 꼬리가 없다')
+      bkAssertBody(body, 'G-AV1 ⓙ 장전 실패') // 후보 BK — 등급 머리 · 첫 줄 ≤30 · 금지 요소 0
       const res = avResultOf(r.out)
       assert.ok(res, 'PREMARKET_RESULT 줄이 없다')
       assert.ok(res.reason.includes(root), `PREMARKET_RESULT.reason 이 원문 경로를 잃었다 — 치환이 GUI 진단까지 먹었다: ${res.reason}`)
@@ -16160,8 +16161,8 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
   await check('G-AU2 ⓙ 알림 0건 조건 — 무변경은 syncMessage null · alert 인자는 전부 syncMessage · agree spawn 은 exit 0 · 기준 생성 · 쓰기 0', async () => {
     assert.equal(au2D.syncMessage({}), null, '무변경인데 알림 본문이 있다')
     assert.equal(au2D.syncMessage({ pulls: 0, pushes: 0, blocked: 0, lines: ['x'] }), null, '변경 0 인데 줄만으로 알림이 나간다')
-    assert.match(au2D.syncMessage({ pulls: 2, pushes: 1 }) ?? '', /^🔄 상태 동기화 — 원격→로컬 2 · 로컬→원격 1 · 충돌 0$/)
-    assert.match(au2D.syncMessage({ failure: 'x' }) ?? '', /실패/)
+    assert.match(au2D.syncMessage({ pulls: 2, pushes: 1 }) ?? '', /^📊 상태 동기화 — 받음 2 · 보냄 1 · 충돌 0$/)
+    assert.match(au2D.syncMessage({ failure: 'x' }) ?? '', /^⚠️ 상태 동기화 실패\n원인: x\n/)
     assert.equal(arCount(au2Cli, /await alert\(/g), arCount(au2Cli, /await alert\(syncMessage\(/g), 'alert 에 syncMessage 를 거치지 않은 본문이 있다 — 무변경 0건 규칙 우회')
     assert.equal(arCount(au2Cli, /parse_mode/g), 0)
     const r = await au2Run({ local: L0, strategies: S0, remote: R0, base: null })
@@ -19235,10 +19236,13 @@ console.log('\n후보 BB — 다른 PC 데몬 기동 차단 (G-BB1)')
     for (const t of [other, lost]) {
       assert.ok(t.startsWith('🚫 데몬 기동 거부'), '거부 첫 줄이 🚫 가 아니다')
       assert.equal(t.split('자동 START 성공').length - 1, 0, '거부 문구에 옛 자동 START 성공 보정이 남았다(BC R3)')
-      assert.match(t, /원격: pid 4242 · 시작 \d\d:\d\d:\d\d · 마지막 신호 \d\d:\d\d:\d\d · PC …2222/)
-      assert.match(t, /이 PC: …1111/)
+      // 후보 BK — pid 는 본문 0건(로그 전용 detail) · PC 끝 4자리는 "PC 식별" 로 무엇인지 밝힌다.
+      assert.match(t, /원격 시작 \d\d:\d\d:\d\d · 마지막 신호 \d\d:\d\d:\d\d · PC 식별 …2222 \(이 PC …1111\)/)
+      assert.doesNotMatch(t, /\bpid\b|4242/, '거부 본문에 pid 가 실렸다')
+      assert.ok(t.split('\n')[1].includes('손절 감시는 다른 PC 데몬이 맡고 있습니다'), '2줄이 감시 주체를 말하지 않는다')
     }
-    assert.ok(lost.startsWith('🚫 데몬 기동 거부 — 같은 순간 다른 PC 의 데몬이 먼저 기동했습니다'))
+    assert.ok(lost.startsWith('🚫 데몬 기동 거부 — 다른 PC 가 먼저 기동\n'))
+    assert.ok(other.startsWith('🚫 데몬 기동 거부 — 다른 PC 가 가동 중\n'))
     // KST 표기 — started_at = NOW-60초 = 2026-10-05 09:04:00 KST
     assert.match(other, /시작 09:04:00/, 'KST 변환이 아니다')
     const warns = [
@@ -19426,9 +19430,11 @@ console.log('\n후보 BM — 기준 자산 지연 확정 (G-BM1~6)')
   check('G-BM5 문구 — 조회 실패 M1 에 "계획·보유 없음" 0 · main 의 실패 분기가 M1 을 쓴다 · M3 사유', () => {
     const m1 = bm.baseEquityMessage('M1', { error: 'KIS 주문가능현금 조회 실패: 타임아웃 8000ms' })
     assert.ok(!m1.includes('계획·보유 없음'), m1)
-    assert.ok(m1.startsWith('⚠️ 기준 자산 미확정 — 주문가능현금 조회 실패(KIS 주문가능현금 조회 실패: 타임아웃 8000ms)'), m1)
+    // 후보 BK — 원 예외 문자열은 본문 0건(기동 조회 실패 로그가 갖는다) · M3 는 차단(🚫).
+    assert.ok(m1.startsWith('⚠️ 기준 자산 미확정 — 신규 진입 동결\n주문가능현금 조회 실패'), m1)
+    assert.ok(!m1.includes('타임아웃'), `M1 본문에 원 예외 문자열이 실렸다: ${m1}`)
     assert.ok(m1.includes('신규 진입 동결') && m1.includes('61초 뒤부터 재시도'), m1)
-    assert.ok(bm.baseEquityMessage('M3', { reason: '정규장 종료' }).startsWith('🚨 기준 자산 오늘 확정 불가 — 정규장 종료.'))
+    assert.ok(bm.baseEquityMessage('M3', { reason: '정규장 종료' }).startsWith('🚫 기준 자산 오늘 확정 불가 — 정규장 종료\n'))
     const m = bmDaemon.slice(bmDaemon.indexOf('async function main('))
     const i = m.indexOf('} else if (lateBase) {')
     assert.ok(i >= 0, 'main 에 조회 실패 분기가 없다')
@@ -19499,7 +19505,7 @@ console.log('\n후보 BM — 기준 자산 지연 확정 (G-BM1~6)')
       assert.equal(r.b0, 0, '기준 자산이 0 이 아니다 — 진입 동결이 풀린다')
       assert.ok(!existsSync(join(root, 'state', 'daily-risk.json')), 'daily-risk 가 쓰였다')
       assert.equal(r.tg.length, 1, `텔레그램 ${r.tg.length}건 — M3 1건이어야 한다\n${r.tg.join('\n')}`)
-      assert.ok(r.tg[0].startsWith('🚨 기준 자산 오늘 확정 불가 — 오늘 주문 발생.'), r.tg[0])
+      assert.ok(r.tg[0].startsWith('🚫 기준 자산 오늘 확정 불가 — 오늘 주문 발생\n'), r.tg[0])
     } finally {
       await new Promise((r) => srv.close(r))
       rmSync(root, { recursive: true, force: true })
@@ -19749,7 +19755,7 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
       const r = await bnSpawn(root, code, { BN_TRADES: join(root, 'state', 'trades.jsonl') }, srv.address().port)
       assert.equal(r.b0, 0, '손상(오늘일 수 있음)인데 기준 자산을 확정했다')
       assert.equal(r.tg0, 1, `1차 텔레그램 ${r.tg0}건 — M3 1건이어야 한다`)
-      assert.ok(r.tg[0].startsWith('🚨 기준 자산 오늘 확정 불가 — 거래 기록 손상'), r.tg[0])
+      assert.ok(r.tg[0].startsWith('🚫 기준 자산 오늘 확정 불가 — 거래 기록 손상'), r.tg[0])
       assert.equal(r.b1, 1_000_000 + 70000 * 5, 'mtime 어제(과거 손상)인데 KIS 경로로 가지 않았다')
       assert.equal(psbl, 1, `주문가능현금 조회 ${psbl}회 — 손상 기동 0 + 과거 손상 기동 1 이어야 한다`)
       assert.equal(r.tg.length, 1)
@@ -19826,7 +19832,7 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
 
   check('G-BN7 문구 — M4/M5 필수 요소 · 절대 경로·줄 내용·"미설정" 0 · 5개 초과 "외 N"', () => {
     const m4 = bn.tradesDamageMessage('M4', { error: null, suspectLines: [3, 7, 9, 11, 12, 15, 20], pastLines: [] })
-    assert.ok(m4.startsWith('🚨') && m4.includes('state/trades.jsonl 3, 7, 9, 11, 12번째 줄 외 2'), m4)
+    assert.ok(m4.startsWith('🚫') && m4.includes('state/trades.jsonl 3, 7, 9, 11, 12번째 줄 외 2'), m4)
     for (const k of ['과소 복원', '일일 손실 한도가 느슨', '종일 신규 진입을 동결', '손절·익절은 계속', '원문은 그대로', '재기동하면 해제']) assert.ok(m4.includes(k), `M4 에 "${k}" 없음`)
     const m4e = bn.tradesDamageMessage('M4', { error: 'EBUSY', suspectLines: [], pastLines: [] })
     assert.ok(m4e.includes('판독 불가(EBUSY)'), m4e)
@@ -20659,6 +20665,7 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
       const iTry = body.findIndex((l) => l.startsWith('시도: 1회 (61초 간격 · 마감 '))
       const iWhy = body.findIndex((l) => l.startsWith('사유: '))
       assert.ok(iCause > 0 && iTry > iCause && iWhy > iTry, `원인→시도→사유 순서가 아니다:\n${fails[0]}`)
+      bkAssertBody(fails[0], 'G-BH7 장전 1단계 실패') // 후보 BK
     } finally {
       await stub.close()
       rmSync(root, { recursive: true, force: true })
@@ -21209,7 +21216,7 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
     // 규칙 33 — 완료 문구는 데몬 생존 1회 판독으로 갈린다(시각 리터럴 0).
     const s2 = bg2Body(code, 'async function runStage2(')
     assert.equal((s2.match(/runningDaemonPid\(\)/g) ?? []).length, 1, '2단계 완료 문구의 데몬 판독이 1회가 아니다')
-    assert.match(s2, /가동 중인 데몬이 다음 tick 에 계획을 싣습니다/, '규칙 33 문구가 없다')
+    assert.match(s2, /가동 중인 데몬이 다음 점검 때 계획을 싣습니다/, '규칙 33 문구가 없다')
   })
 
   await check('G-BG11 acquireBuildPlanLock — allowDaemon+데몬 → 획득 · 인자 없음+데몬 → throw(실프로세스) · 호출부 2곳 guest · core-monthly 인자 0 · 순환 import 0', async () => {
@@ -21743,15 +21750,18 @@ console.log('\n후보 AZ — 기동 전 원격 명령 폐기 (G-AZ1·3·4·5)')
     }))
     const msg = azCmd.expiredCommandsMessage({ rows, bootIso: iso })
     const lines = msg.split('\n')
-    assert.match(lines[0], /6건을 실행하지 않았습니다 \(STOP 5건\)/, lines[0])
-    assert.equal(lines[1], '데몬 기동 기준(서버 시각): 10-09 08:55:03')
+    // 후보 BK — 1줄 무엇(건수·STOP 건수) · 2줄 감시 영향 · 3줄 행동 · 4줄 기준 시각 · 이후 나열.
+    assert.match(lines[0], /^⚠️ 기동 전 원격 명령 6건 무시 — STOP 5건$/, lines[0])
+    assert.ok(lines[1].includes('실행하지 않았습니다') && lines[1].includes('손절 감시 유지'), lines[1])
+    assert.ok(lines[2].startsWith('→ ') && lines[2].includes('STOP'), lines[2])
+    assert.equal(lines[3], '데몬 기동 기준(서버 시각): 10-09 08:55:03')
     assert.equal(lines.filter((l) => l.startsWith('· ')).length, 5, '나열이 5줄이 아니다')
     assert.ok(lines.includes('(… 외 1건)'), '외 1건 줄이 없다')
-    assert.equal(lines[2], '· START · 요청 10-08 15:00:01 · web', `오름차순 정렬·KST 가 아니다: ${lines[2]}`)
+    assert.equal(lines[4], '· START · 요청 10-08 15:00:01 · web', `오름차순 정렬·KST 가 아니다: ${lines[4]}`)
     assert.ok(msg.includes('· STOP · 요청 10-08 15:00:05 · web'))
     assert.ok(!msg.includes('15:00:06'), '6번째(가장 늦은) 행이 나열됐다')
     const fmsg = azCmd.expireFailedMessage({ status: 400, bootIso: iso })
-    assert.ok(fmsg.includes('HTTP 400') && fmsg.includes('실행하지 않았습니다'), fmsg)
+    assert.ok(fmsg.includes('HTTP 400') && fmsg.includes('실행하지 않았고'), fmsg)
     for (const m of [msg, fmsg]) assert.doesNotMatch(m, /https?:|parse_mode|rest\/v1|requested_at=/i, '문구에 URL·필터가 실렸다')
     // 판독 불가 시각(외부 입력)은 던지지 않고 '?'
     assert.match(azCmd.expiredCommandsMessage({ rows: [{ command: 'STOP', requested_at: 'x' }], bootIso: 'y' }), /요청 \? · \?/)
@@ -21864,7 +21874,7 @@ console.log('\n후보 AZ — 기동 전 원격 명령 폐기 (G-AZ1·3·4·5)')
       assert.match(b.result, /\(AZ\)/)
       assert.equal(t.stops, 0, '묵은 STOP 이 실행됐다')
       assert.equal(t.notes.length, 1, `알림이 ${t.notes.length}건`)
-      assert.match(t.notes[0], /1건을 실행하지 않았습니다/)
+      assert.match(t.notes[0], /^⚠️ 기동 전 원격 명령 1건 무시 — STOP 1건\n/)
       assert.equal(rows[0].status, 'expired')
       assert.equal(rows[0].claimed_at, null)
       assert.equal(selects()[0].query, `${LEGACY_Q}&requested_at=gte.${encodeURIComponent(at(0))}`, 'SELECT 에 기준 gte 필터가 없다')
@@ -23397,7 +23407,7 @@ console.log('\n후보 BY-B — 다이얼 부품 · 이름 교체 (G-BY15 · G-BY
     assert.deepEqual(bad, [], `화면 문자열에 옛 이름이 남았다: ${bad.join(' | ')}`)
     // 텔레그램 발송 2곳 — 해당 문자열 구간만 잰다(파일 전체에는 주석·로그 용어가 남아 있다 · 비범위).
     const cm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs'), 'utf8')
-    const a = cm.indexOf('[자동매매] ')
+    const a = cm.indexOf('await sendText(') // 후보 BK — `[자동매매]` 접두가 사라져 발송 호출을 앵커로 쓴다
     const b = cm.indexOf('재시도합니다', a)
     assert.ok(a >= 0 && b > a, 'core-monthly.mjs 실패 알림 구간을 찾지 못했다')
     const notice = cm.slice(a, b)
@@ -24252,5 +24262,238 @@ console.log('\n후보 Y-2 — 월간 보유 국면 배율 축소 매도 (G-Y2a~G
       assert.equal(y2Log(root).length, 0, '드라이런이 계측 로그를 썼다(로그는 파티션이 없다)')
     })
   })
+}
+// ---------------------------------------------------------------------------
+// 후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 엔진 쪽 · G-BK4)
+// 등급 표의 소유자는 스펙 §4.1 이고 집행은 이 게이트다(공통 머리 헬퍼를 만들지 않았다 · §5).
+// ---------------------------------------------------------------------------
+console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-BK4)')
+{
+  const bkTpl = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'notify', 'templates.mjs')).href)
+  const bkDaemon = await import('../engine/daemon.mjs')
+  const bkHg = await import('../engine/hostGuard.mjs')
+  const bkCmd = await import('../engine/commands.mjs')
+  const bkDec = await import('../engine/sync/decide.mjs')
+  const bkSrc = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const ts = new Date('2026-10-13T00:03:11.000Z')
+
+  // ── G-BK1 값 — 대표 픽스처 전부: 첫 글자 ∈ 등급 7종(매매는 REASON_KO 이모지) · 첫 줄 ≤ 30자 · 금지 요소 0건
+  const fixtures = [
+    ['buy', bkTpl.buyMessage({ ticker: '005930', name: '삼성전자', price: 78500, qty: 19, strategyTag: '20일선 돌파', regime: 'UPTREND', regimeConfidence: 0.7, rationale: '돌파', portfolioPct: 9.9, stopLoss: { price: 75400, pct: -3.9 }, tp1: { price: 82400, pct: 5, sellPct: 50 }, tp2: { price: 86300, pct: 10 }, riskReward: 1.5, mode: 'paper', ts })],
+    ['sell', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', price: 71000, qty: 10, reason: 'STOP_LOSS', strategyTag: '20일선 돌파', realizedPnl: -30000, realizedPnlPct: -4.1, holdingDays: 3, avgBuyPrice: 74000, mode: 'paper', ts })],
+    ['sell-unknown', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', price: 74000, qty: 10, reason: 'EOD_LIQUIDATE', reasonLabel: '🔴 장전 손절선 하회 청산', pricingUnknown: true, mode: 'paper', ts })],
+    ['reconcile', bkTpl.reconcileMessage({ untracked: [{ ticker: '028050', name: '삼성E&A', qty: 10, avgPrice: 30000 }], phantom: [{ ticker: '000660', name: 'SK하이닉스', fileQty: 3 }], qtyOver: [], qtyUnder: [], excludedCount: 1 }, { mode: 'paper', mirrorConfigured: true })],
+    ...['ISOLATED', 'REMOVED'].map((o) => [`unconfirmed-buy-${o}`, bkTpl.unconfirmedTimeoutMessage({ ticker: '005930', name: '삼성전자', side: 'buy', outcome: o, qty: 19, price: 78500, unconfirmedSec: 185, reasonCode: 'OPEN', mode: 'paper', ts })]),
+    ['unconfirmed-sell', bkTpl.unconfirmedTimeoutMessage({ ticker: '005930', name: '삼성전자', side: 'sell', qty: 10, market: true, reason: 'STOP_LOSS', unconfirmedSec: 185, mode: 'paper', ts })],
+    ...[false, true].map((gaveUp) => [`isolated-${gaveUp}`, bkTpl.isolatedPendingMessage({ ticker: '003160', name: '일진디스플', side: 'buy', qty: 28, reasonCode: 'NOT_SEEN', brokerQty: 0, baseQty: 0, elapsedSec: 2739, gaveUp, mode: 'paper', ts })]),
+    ['M1', bkDaemon.baseEquityMessage('M1', { error: 'KIS 주문가능현금 조회 실패: 타임아웃 8000ms' })],
+    ['M2', bkDaemon.baseEquityMessage('M2', { attempt: 2, base: 1_700_000, pct: -5 })],
+    ['M3', bkDaemon.baseEquityMessage('M3', { reason: '오늘 주문 발생' })],
+    ['M4', bkDaemon.tradesDamageMessage('M4', { error: null, suspectLines: [3, 7], pastLines: [] })],
+    ['M5', bkDaemon.tradesDamageMessage('M5', { error: null, suspectLines: [], pastLines: [4] })],
+    ['expired', bkCmd.expiredCommandsMessage({ rows: [{ command: 'STOP', requested_at: '2026-10-12T06:00:00Z', requested_from: 'web' }], bootIso: '2026-10-12T23:55:03.000Z' })],
+    ['expireFailed', bkCmd.expireFailedMessage({ status: 400, bootIso: '2026-10-12T23:55:03.000Z' })],
+    ['sync', bkDec.syncMessage({ pulls: 12, pushes: 3, blocked: 1, lines: ['x'] })],
+    ['sync-fail', bkDec.syncMessage({ failure: 'KIS 잔고 중재 실패 — 전 묶음 무변경' })],
+  ]
+  // hostGuard — 사유마다 실제 가드를 돌린다(원문에 경로·요청 줄·fetch failed 를 심어 본문 누출을 잰다).
+  const ME = '11111111-1111-4111-8111-111111111111'
+  const OTHER = '22222222-2222-4222-8222-222222222222'
+  const NOW = Date.parse('2026-10-05T00:05:00.000Z')
+  const hbRow = (o = {}) => ({ id: 1, running: true, last_seen_at: new Date(NOW - 10_000).toISOString(), host_id: OTHER, pid: 4242, started_at: new Date(NOW - 60_000).toISOString(), ...o })
+  const READ_ERR = 'GET /rest/v1/daemon_heartbeat?select=*&id=eq.1 fetch failed'
+  const guard = (o = {}) =>
+    bkHg.guardRemoteDaemon({
+      hostIdResult: o.hostIdResult ?? { id: ME },
+      nowMs: NOW,
+      pid: 777,
+      mode: 'paper',
+      dryRun: false,
+      deps: {
+        readConfig: () => ({ url: 'https://bkgate.supabase.co', key: 'k'.repeat(40), timeoutMs: 1000 }),
+        select: async () => {
+          if (o.selectThrows) throw new Error(o.selectThrows)
+          return o.rows ?? [hbRow()]
+        },
+        patch: async () => {
+          if (o.patchThrows) throw new Error(o.patchThrows)
+          return o.patchRes ?? [{ id: 1 }]
+        },
+      },
+    })
+  const hgCases = {
+    READ_FAILED: await guard({ selectThrows: READ_ERR }),
+    HOSTID_UNREADABLE: await guard({ hostIdResult: { error: 'host-id 형식 오류 (C:\\Users\\gate\\AppData\\Local\\StockDaemonHost\\host-id)' } }),
+    UNREADABLE: await guard({ rows: [hbRow({ last_seen_at: 'bad' })] }),
+    LEGACY: await guard({ rows: [hbRow({ host_id: null })] }),
+    CLAIM_FAILED: await guard({ rows: [hbRow({ running: false })], patchThrows: 'PATCH /rest/v1/daemon_heartbeat fetch failed' }),
+    OTHER_HOST_LIVE: await guard(),
+    LOST_RACE: await guard({ rows: [hbRow({ running: false })], patchRes: [] }),
+  }
+  for (const [k, r] of Object.entries(hgCases)) fixtures.push([`hostGuard-${k}`, r.warn ?? r.refuse])
+
+  await check('G-BK1 값 — 빌더 출력 전부: 첫 글자 등급 7종 · 첫 줄 ≤30자 · 경로·URL·요청 줄·pid·fetch failed·tick 0건', async () => {
+    assert.ok(fixtures.length >= 24, `픽스처가 ${fixtures.length}건이다 — 범위가 무너졌다`)
+    for (const [name, body] of fixtures) bkAssertBody(body, name, { trade: /^(buy|sell)/.test(name) })
+  })
+
+  await check('G-BK1 ⓑ 모드 표기 — 모의투자 · ⚠️ 실투자 · 테스트(드라이런) · 옛 "실전" 0건', async () => {
+    const base = { ticker: '005930', name: '삼성전자', price: 71000, qty: 10, reason: 'STOP_LOSS', ts }
+    const tail = (m) => m.split('\n').at(-1)
+    assert.ok(tail(bkTpl.sellMessage({ ...base, mode: 'paper' })).endsWith(' · 모의투자'))
+    assert.ok(tail(bkTpl.sellMessage({ ...base, mode: 'live' })).endsWith(' · ⚠️ 실투자'))
+    for (const mode of ['paper', 'live']) {
+      const t = tail(bkTpl.buyMessage({ ...base, mode, dryRun: true }))
+      assert.ok(t.endsWith(' · 테스트'), `드라이런(${mode})이 테스트로 표기되지 않는다: ${t}`)
+    }
+    assert.ok(!bkSrc('engine', 'notify', 'templates.mjs').includes("'실전'"), 'templates 에 옛 모드 표기 "실전" 이 남았다')
+    // 데몬이 드라이런 여부를 매매 알림 빌더에 넘긴다(넘기지 않으면 드라이런 알림이 "모의투자" 로 나간다).
+    const d = bkSrc('engine', 'daemon.mjs')
+    const calls = d.match(/(?:buyMessage|sellMessage)\(\{[\s\S]*?\n\s*\}\),/g) ?? []
+    assert.equal(calls.length, 3, `매매 알림 빌더 호출이 ${calls.length}건이다(매수 1 · 매도 2)`)
+    for (const c of calls) assert.ok(c.includes('dryRun: DRY_RUN'), `매매 알림 호출에 dryRun 배선이 없다:\n${c.slice(0, 160)}`)
+    for (const fn of ['unconfirmedTimeoutMessage({', 'isolatedPendingMessage({']) {
+      const i = d.indexOf(`notifySafe(${fn}`)
+      assert.ok(i > 0 && d.slice(i, d.indexOf('\n', i)).includes('dryRun: DRY_RUN'), `${fn} 호출에 dryRun 배선이 없다`)
+    }
+  })
+
+  await check('G-BK1 ⓒ notifyBlock — 기본 머리 🚫 · head ⚠️ 는 예약 3종만 · 본문 실측(fetch 스텁 · 실발송 0)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-bk-nb-'))
+    const work = mkdtempSync(join(tmpdir(), 'gate-bk-nbstub-'))
+    try {
+      mkdirSync(join(root, 'state'), { recursive: true })
+      const sink = join(work, 'sent.jsonl')
+      const preload = join(work, 'fetch-stub.mjs')
+      writeFileSync(
+        preload,
+        "import { appendFileSync } from 'node:fs'\n" +
+          'globalThis.fetch = async (u, init) => {\n' +
+          '  appendFileSync(process.env.BK_TG_SINK, JSON.stringify(JSON.parse(init.body).text) + "\\n")\n' +
+          "  return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } })\n" +
+          '}\n',
+      )
+      const tg = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'notify', 'telegram.mjs')).href
+      const code =
+        `const m = await import(${JSON.stringify(tg)})\n` +
+        "await m.notifyBlock({ title: '손절·익절선 재배치 — 전략 조회 실패', cause: 'c', guide: 'g', marker: 'bk-a' })\n" +
+        "await m.notifyBlock({ title: '손절선 미확정 2건 — 익일 시초가 청산 예약', cause: 'c', marker: 'bk-b', head: '⚠️' })\n"
+      const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, '--input-type=module', '-e', code], {
+        env: { ...process.env, ...CONFIGURED_ENV, STOCK_ROOT: root, BK_TG_SINK: sink },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      assert.equal(r.status, 0, `exit ${r.status}: ${r.stderr}`)
+      const sent = readFileSync(sink, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      assert.equal(sent.length, 2, `본문이 ${sent.length}건이다`)
+      assert.ok(sent[0].startsWith('🚫 손절·익절선 재배치 — 전략 조회 실패\n원인: c\n조치: g'), sent[0])
+      assert.ok(sent[1].startsWith('⚠️ 손절선 미확정 2건 — 익일 시초가 청산 예약\n원인: c'), sent[1])
+      for (const b of sent) bkAssertBody(b, 'notifyBlock')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+      rmSync(work, { recursive: true, force: true })
+    }
+    // 소스 — head ⚠️ 는 재배치 예약 3종(무감시 청산 · 월간 탈락 · 국면 축소)뿐 · 전략 조회 실패는 기본(🚫)
+    const ro = bkSrc('scripts', 'rollover-lines.mjs')
+    const calls = ro.split('await notifyBlock({').slice(1).map((c) => c.slice(0, c.search(/\n\s*\}\)/)))
+    assert.equal(calls.length, 4, `rollover-lines 의 notifyBlock 이 ${calls.length}건이다`)
+    const warned = calls.filter((c) => c.includes("head: '⚠️'"))
+    assert.equal(warned.length, 3, `head ⚠️ 가 ${warned.length}건이다 — 예약 3종만이어야 한다`)
+    for (const m of ["'rollover-unarmed-exit'", 'rollover-core-rebalance-out', 'rollover-core-shrink']) {
+      assert.ok(warned.some((c) => c.includes(m)), `예약 알림(${m})이 ⚠️ 가 아니다`)
+    }
+    assert.ok(!ro.includes("'(드라이런) '"), '재배치 예약 제목에 옛 "(드라이런)" 표기가 남았다(텔레그램은 "테스트")')
+  })
+
+  // ── G-BK2 소스 — 인라인 발송(엔진 쪽)의 첫 리터럴 문자가 등급 7종 · `[자동매매]` 0건 · 금지 요소 0건
+  check('G-BK2 소스 — daemon notifySafe 리터럴 · premarket notify 배열 · core-monthly sendText 첫 글자 등급 · [자동매매] 0', () => {
+    const GRADES = ['🚨', '🚫', '⚠️', '✅', '📊', 'ℹ️']
+    const firstLit = (s) => {
+      const m = s.match(/^\s*(?:\[\s*)?[`'"]([\s\S]{0,4})/)
+      return m ? m[1] : null
+    }
+    const d = bkSrc('engine', 'daemon.mjs')
+    let literals = 0
+    for (let i = d.indexOf('notifySafe('); i >= 0; i = d.indexOf('notifySafe(', i + 1)) {
+      const head = firstLit(d.slice(i + 'notifySafe('.length))
+      if (head === null) continue // 변수·빌더 호출(G-BK1 이 값으로 잰다)
+      literals += 1
+      const lineEnd = d.indexOf('\n', i)
+      const oneLiner = d.slice(i, lineEnd).trimEnd().endsWith(')')
+      const close = oneLiner ? lineEnd : d.slice(i).search(/\n\s*\)/) + i
+      const seg = d.slice(i, close)
+      assert.ok(GRADES.some((g) => head.startsWith(g)), `notifySafe 리터럴 첫 글자가 등급이 아니다: ${seg.slice(0, 120)}`)
+      assert.doesNotMatch(seg, /\btick\b|\bpid\b|https?:|rest\/v1|fetch failed|e\.message|result\.detail|pendingOrder|orgNo|positions\.json/, `notifySafe 리터럴에 금지 요소:\n${seg}`)
+    }
+    assert.ok(literals >= 18, `notifySafe 리터럴이 ${literals}건이다 — 추출이 무너졌다`)
+    // 변수로 보내는 인라인 문구 3곳(미러 2 · 달력 점검)
+    for (const re of [/const MIRROR_RETRY_MSG = \[\n {2}'(.{2})/, /const mirrorRecoveredMsg = \(min\) => `(.{2})/, /const msg = \[\n {4}'(\S+) 달력 점검/]) {
+      const m = d.match(re)
+      assert.ok(m && GRADES.some((g) => m[1].startsWith(g[0])), `변수 문구 머리가 등급이 아니다: ${re}`)
+    }
+    // premarket — notify 배열 3개 첫 원소
+    const pmSrc = bkSrc('scripts', 'premarket.mjs')
+    const arrays = pmSrc.split('await notify([').slice(1)
+    assert.equal(arrays.length, 3, `premarket notify 배열이 ${arrays.length}건이다`)
+    for (const a of arrays) {
+      const h = firstLit(a)
+      assert.ok(h && GRADES.some((g) => h.startsWith(g)), `premarket 알림 첫 글자가 등급이 아니다: ${a.slice(0, 80)}`)
+      const body = a.slice(0, a.search(/\n\s*\]\)/))
+      assert.ok(body.length > 50, `premarket 알림 배열 끝을 찾지 못했다: ${a.slice(0, 80)}`)
+      assert.doesNotMatch(body, /\btick\b|\$\{ctx\.regime\}|\$\{today\}`/, `premarket 알림에 tick·국면 원코드·전체 날짜 머리: ${body.slice(0, 200)}`)
+    }
+    // core-monthly — 실패 알림
+    const cm = bkSrc('scripts', 'core-monthly.mjs')
+    const ci = cm.indexOf('await sendText(')
+    const ch = firstLit(cm.slice(ci + 'await sendText('.length))
+    assert.ok(ch && GRADES.some((g) => ch.startsWith(g)), 'core-monthly 실패 알림 첫 글자가 등급이 아니다')
+    assert.doesNotMatch(cm.slice(ci, cm.indexOf('\n    )', ci)), /\$\{w\.code\}:/, 'core-monthly 알림이 판정 코드를 줄마다 나열한다(꼬리 1줄만 · Q4)')
+    // [자동매매] 접두 — 엔진·스크립트 텔레그램 발송 파일 전부 0건(Q2)
+    for (const f of [['engine', 'daemon.mjs'], ['engine', 'hostGuard.mjs'], ['engine', 'commands.mjs'], ['engine', 'notify', 'templates.mjs'], ['engine', 'notify', 'telegram.mjs'], ['engine', 'sync', 'decide.mjs'], ['scripts', 'premarket.mjs'], ['scripts', 'rollover-lines.mjs'], ['scripts', 'core-monthly.mjs'], ['scripts', 'sync-state.mjs']]) {
+      assert.ok(!bkSrc(...f).includes('[자동매매]'), `${f.join('/')} 에 [자동매매] 접두가 남았다`)
+    }
+  })
+
+  // ── G-BK4 — hostGuard 진단 원문은 detail(로그)로만 · 판정 코드·형태 무변경 · 데몬이 detail 을 로그에 쓴다
+  check('G-BK4 hostGuard detail — warn 에 원문 0 · detail 에 원문 · 거부 detail 에 pid · 데몬 로그 배선', () => {
+    const rf = hgCases.READ_FAILED
+    assert.deepEqual([rf.action, rf.code], ['START', 'READ_FAILED'])
+    assert.ok(!rf.warn.includes('fetch failed') && !rf.warn.includes('rest/v1'), `warn 에 원 예외가 실렸다:\n${rf.warn}`)
+    assert.ok(rf.warn.split('\n')[1] === '원격 하트비트를 읽지 못했습니다.', `READ_FAILED 2줄이 고정 문구가 아니다:\n${rf.warn}`)
+    assert.ok(rf.warn.split('\n').at(-1) === '코드 READ_FAILED', 'READ_FAILED 꼬리 코드 줄이 없다')
+    assert.ok(rf.detail.startsWith('READ_FAILED · ') && rf.detail.includes('fetch failed'), `detail 에 원문이 없다: ${rf.detail}`)
+    assert.ok(!rf.detail.includes('k'.repeat(40)) && !rf.detail.includes('bkgate.supabase.co'), 'detail 에 키·URL')
+    const hid = hgCases.HOSTID_UNREADABLE
+    assert.ok(!/[A-Za-z]:\\/.test(hid.warn) && /[A-Za-z]:\\/.test(hid.detail), 'HOSTID 경로가 warn 에 있거나 detail 에 없다')
+    for (const k of ['OTHER_HOST_LIVE', 'LOST_RACE']) {
+      const r = hgCases[k]
+      assert.deepEqual([r.action, r.code, r.warn], ['REFUSE', k, null])
+      assert.ok(r.detail.includes('pid 4242') && !r.refuse.includes('4242'), `${k} pid 가 본문에 있거나 detail 에 없다`)
+    }
+    const ok = hgCases.LEGACY
+    assert.deepEqual([ok.action, ok.code], ['START', 'CLAIMED:LEGACY_LIVE'])
+    // 통과 경로의 detail 은 null(로그 1줄도 추가하지 않는다)
+    const d = bkSrc('engine', 'daemon.mjs')
+    const a = d.indexOf('const hostGuard = await guardRemoteDaemon(')
+    const b = d.indexOf("if (hostGuard.action === 'REFUSE')", a)
+    assert.ok(a > 0 && b > a, '가드 호출 구간을 찾지 못했다')
+    assert.match(d.slice(a, b), /if \(hostGuard\.detail\) log\(`원격 데몬 확인 상세 — \$\{hostGuard\.detail\}`\)/, '데몬이 detail 을 로그에 쓰지 않는다 — 진단값이 사라진다')
+  })
+}
+
+/**
+ * 후보 BK §4.1~4.3 — 알림 본문 하나의 형식 단언. 첫 줄 길이는 grapheme(이모지·한글 1자)로 잰다.
+ * 함수 선언이라 파일 어디서나(앞선 e2e 게이트 포함) 부를 수 있다.
+ */
+function bkAssertBody(body, name, { trade = false } = {}) {
+  assert.equal(typeof body, 'string', `${name}: 본문이 문자열이 아니다`)
+  const GRADES = ['🚨', '🚫', '⚠️', '✅', '📊', 'ℹ️', '🔵']
+  const TRADE = ['🔴', '🟢', '🟠', '🔵']
+  const first = body.split('\n')[0]
+  const ok = (trade ? [...GRADES, ...TRADE] : GRADES).some((g) => first.startsWith(g))
+  assert.ok(ok, `${name}: 첫 글자가 등급 이모지가 아니다: ${first}`)
+  const len = [...new Intl.Segmenter('ko', { granularity: 'grapheme' }).segment(first)].length
+  assert.ok(len <= 30, `${name}: 첫 줄이 ${len}자다(상한 30): ${first}`)
+  assert.doesNotMatch(body, /[A-Za-z]:\\|https?:|rest\/v1|\bpid\b|fetch failed|\btick\b|\[자동매매\]|pendingOrder|orgNo|R:R|실거래|더미/, `${name}: 금지 요소:\n${body}`)
 }
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

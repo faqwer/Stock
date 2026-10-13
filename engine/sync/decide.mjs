@@ -384,8 +384,10 @@ export function configHashes({ schemaVersion, settings, strategies }, { settings
  */
 export function syncMessage({ pulls = 0, pushes = 0, blocked = 0, failure = null, lines = [] }) {
   if (pulls === 0 && pushes === 0 && blocked === 0 && !failure) return null
-  const head = `🔄 상태 동기화 — 원격→로컬 ${pulls} · 로컬→원격 ${pushes} · 충돌 ${blocked}${failure ? ' · 실패' : ''}`
-  return [head, ...(failure ? [`실패: ${failure}`] : []), ...lines].join('\n')
+  // 후보 BK — 정례 보고는 📊 · 실패는 ⚠️(매매·감시는 계속). 첫 줄 30자 안에 들도록 방향을 받음/보냄으로 줄였다.
+  const counts = `받음 ${pulls} · 보냄 ${pushes} · 충돌 ${blocked}`
+  if (failure) return ['⚠️ 상태 동기화 실패', `원인: ${failure}`, counts, ...lines].join('\n')
+  return [`📊 상태 동기화 — ${counts}`, ...lines].join('\n')
 }
 
 // ---------------------------------------------------------------------------

@@ -974,11 +974,14 @@ async function main() {
   console.log(`⚠️ 이번 사이클의 코어 편성에 실패했다 (${r.monthKey}) — 다음 거래일 장후에 재시도한다.`)
   try {
     const { sendText } = await import('../engine/notify/telegram.mjs')
+    // 후보 BK — 머리는 등급 이모지(옛 대괄호 접두 제거 · Q2) · 판정 코드는 꼬리 한 줄로만(Q4).
+    const codes = [...new Set(r.warnings.map((w) => w.code).filter(Boolean))]
     await sendText(
-      `[자동매매] 월간 보유 종목 선정 실패 (${r.monthKey})\n` +
-        r.warnings.map((w) => `· ${w.code}: ${w.message}`).join('\n') +
-        (r.forcedRebalance ? '\n\n⚠️ 강제 리밸런싱 요청을 소비했으나 편성이 실패했습니다 — 필요하면 다시 요청하십시오.' : '') +
-        '\n\n다음 거래일 장후 정산이 자동으로 재시도합니다 (그 달 5번째 거래일까지).',
+      `⚠️ 월간 보유 종목 선정 실패 — ${r.monthKey}\n` +
+        '보유 종목 손절 감시는 영향받지 않습니다. 다음 거래일 장후 정산이 자동으로 재시도합니다 (그 달 5번째 거래일까지).\n' +
+        (r.forcedRebalance ? '→ 강제 리밸런싱 요청을 소비했으나 편성이 실패했습니다 — 필요하면 다시 요청하세요\n' : '') +
+        r.warnings.map((w) => `\n· ${w.message}`).join('') +
+        (codes.length ? `\n\n코드 ${codes.join(' · ')}` : ''),
     )
   } catch (e) {
     console.log(`   텔레그램 알림 실패 (편성 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)

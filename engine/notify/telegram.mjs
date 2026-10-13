@@ -112,15 +112,17 @@ export async function sendText(text) {
  *
  * @param {{title: string, cause: string, guide?: string, marker: string}} p
  *        `marker` 는 마커 파일 이름 조각이다(경보 축마다 다른 값 · 호출자가 소유).
+ *        `head` 는 첫 글자 등급(후보 BK Q5) — 기본 `🚫`(차단). 차단이 아니라 예약 통지인 호출자만
+ *        `⚠️` 를 넘긴다. 마커·하루 1회 규약은 머리와 무관하다.
  */
-export async function notifyBlock({ title, cause, guide, marker }) {
+export async function notifyBlock({ title, cause, guide, marker, head = '🚫' }) {
   try {
     const p = kstParts()
     const date = `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`
     const file = statePath(`notif-${marker}-${date}.json`)
     if (readJSON(file)) return { ok: false, skipped: true, reason: 'rate-limited-daily' }
     writeJSON(file, { marker, title, cause, at: new Date().toISOString() })
-    const body = `🚫 ${title}\n원인: ${cause}` + (guide ? `\n조치: ${guide}` : '')
+    const body = `${head} ${title}\n원인: ${cause}` + (guide ? `\n조치: ${guide}` : '')
     return await sendText(body)
   } catch (e) {
     const msg = mask(e instanceof Error ? e.message : String(e))
