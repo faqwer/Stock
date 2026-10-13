@@ -76,12 +76,13 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `CC` — **월간 보유 전략 표시명·카드 자리표시값** 종결 (2026-10-13)
+
+커밋 `86c6aee`(2026-10-12) · 스펙 [`archive/WORK-2026-10-12-cc-core-strategy-display.md`](archive/WORK-2026-10-12-cc-core-strategy-display.md) · 리뷰 차단 1 → 수정 → 0.
+`core-monthly-factor` 표시명을 `월간 보유 (월간 팩터)` 로 바꾸고(`ensureLocalSeed` 규칙 13 + 마이그레이션 `0028`) 카드 익절·트레일 칸을 `없음` 으로 표시한다. 실물: 10/12 mini_pc 첫 부팅 교체 note 1건·원격 v28 · 10/13 재부팅 3회 note 0건 · 10/13 장전 `sync-state` settings·strategies 9종 `같음`·conflict 0.
+
 ### 후보 `Y-2` — **월간 보유 국면 축소 매도 (지속 조건부)** (2026-10-13)
 
 커밋 `52a2116` · 스펙 [`archive/WORK-2026-10-13-y2-monthly-shrink-sell.md`](archive/WORK-2026-10-13-y2-monthly-shrink-sell.md) · 사용자 판정 Q1~Q7 · 리뷰 차단 0 · test-gate 880.
 ③ §9 의 미배선 축소 매도를 장후 재배치 CA 패스 뒤 별도 패스로 배선했다. 하락장(배율 < 1)이 **3거래일 연속**(원천 `premarket-stage1-<날짜>.json` · `isTradingDay`)이고 월간 보유 노출이 상한×1.2 를 넘으면 팩터 하위부터 종목 전량에 `eodExit NEXT_OPEN`(`CORE_REGIME_SHRINK`)을 예약해 상한까지 줄인다 — 새 매도 경로·`REASON`·데몬 판정 0 · 재매수 없음 · 이력·계획·비중 설정·시세 미지면 팔지 않는다. 사용자 의문(*"국면이 바뀐다고 월간 보유를 줄이나"*)에서 지속 조건이 나왔다. `REGIME_MULTIPLIER` 는 `engine/state.mjs` 로 옮겼다(순환 회피). ⏳ mini_pc 1단계 파일 연속성(E5) · 첫 발동 실물.
 
-### 후보 `CA` — **월간 보유 리밸런싱 탈락 매도 · 다이얼 잠금 해제** (2026-10-12)
-
-커밋 `a0a52ca` · 스펙 [`WORK-2026-10-12-ca-core-rebalance-exit.md`](WORK-2026-10-12-ca-core-rebalance-exit.md)(살아 있음 · §11 실물 대기) · 사용자 판정 Q1~Q4 (A) · 리뷰 차단 0 · test-gate 874.
-장후 재배치가 새 팩터 스냅샷 상위 10 에서 빠진 월간 보유에 `eodExit NEXT_OPEN`(`CORE_REBALANCE_OUT`)을 예약한다 — 새 매도 경로·`REASON` 없음 · 기존 손절 예약은 덮지 않는다. 세대 판정은 포지션 `coreGen` + `factorGenCmp`(날짜 비교 0) · 세대 미상이면 팔지 않고 exit 2. 탈락 매도 대기일에는 `build-plan` 이 그날 월간 보유 편성 전체를 보류한다(`CORE_REBALANCE_PENDING`). `BY` 의 다이얼 잠금(`MONTHLY_DIAL_LOCKED`)을 이 커밋이 제거했다(`G-CA8`). ⏳ 드라이런 실물 · 11월 실물(종결 조건) · 12월 첫 실제 탈락.
