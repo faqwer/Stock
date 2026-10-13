@@ -95,7 +95,7 @@
   ⓐ `budgetMs` 생략 · 1,000행 → upsert POST 2건 · `pushed 1000` · `error` 없음(현행 무변경)
   ⓑ 버전·validate 즉시 응답 · 첫 upsert 200ms 지연 · `budgetMs: 100` · 1,000행 → upsert POST **정확히 1건** · `pushed 500` · `error` 가 `/예산/`
   ⓒ 버전 select 200ms 지연 · `budgetMs: 100` → upsert POST **0건** · `pushed 0` · `error` `/예산/`
-  ⓓ upsert 가 PGRST205(404) 를 계속 반환 · `budgetMs: 100` → upsert POST 시도 수 **< 9**(재시도 상한까지 가지 않는다) · `error` 있음 · 반환 직후 대기 중 타이머 0(소요 < 100ms + 750ms × 1)
+  ⓓ upsert 가 PGRST205(404) 를 계속 반환 · `budgetMs: 100` → upsert POST 시도 수 **≤ 2**(첫 404 는 예산 안에 와서 sleep 1회는 구조상 불가피 · 재시도 상한까지 가지 않는다) · `error` 있음 · 반환 직후 대기 중 타이머 0(소요 < 100ms + 750ms × 2 · 리뷰 정정 2026-10-13)
   ⓔ `SUPABASE_URL=''` + `budgetMs` → `skipped` · fetch 호출 0건
   ⓕ 소스: `candles.mjs` 에 `performance.now` 1건 이상 · `Date.now` 0건 · `AbortController`/`abort(` 0건
 - **G-BJ2 ★ 소스 — `screen-candidates` 배선** (`main` 본문 = `async function main(` ~ 다음 `\n}\n`)
