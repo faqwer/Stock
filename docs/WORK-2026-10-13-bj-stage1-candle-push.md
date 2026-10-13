@@ -1,6 +1,6 @@
 # 스펙: 후보 `BJ` — 1단계 캔들 웹 push
 
-> 상태: **기획 확정 · 구현 대기** · 2026-10-13 · 원천: [백로그 후보 BJ](WORK-NEXT-backlog.md) · 판단 재료 [`BI` 스펙 §10 "보류된 확장"](archive/WORK-2026-09-29-bi-watch-candles-strategy-name.md)
+> 상태: **기획 확정 2026-10-13 · ✅ 구현·커밋 `df56c0b`(리뷰 차단 0 · `G-BJ1~3`)** · ⏳ 실물 확인(백로그 🔬 ② `BJ`) → 아카이브 · 원천: [백로그 후보 BJ](WORK-NEXT-backlog.md) · 판단 재료 [`BI` 스펙 §10 "보류된 확장"](archive/WORK-2026-09-29-bi-watch-candles-strategy-name.md)
 > ✅ **사용자 판정 2026-10-13: 착수 요청 + 제0원칙 승인**(Supabase upsert 증가 ≤ 15종목 × 251행/일 · KIS +0).
 > ⚠️ `BI` §10 의 *"⛔ 1단계에 `pushCandles`·미러 import 를 넣지 마라"* 는 **`BI` 범위의 금지**였고 이 스펙(사용자 승인)이 대체한다.
 > ⛔ 구현·리뷰·커밋이 끝나기 전에 `docs/archive/` 로 옮기지 마라(CLAUDE.md 2026-08-31 실패 사례).
