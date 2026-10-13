@@ -292,8 +292,12 @@ export function watchGapRisk(input: GateInput): boolean {
 let running = false
 let lastRunAt: string | null = null
 let lastResult: PremarketResponse | null = null
-/** 도는 실행의 `--stage` 인자(`null` = 전체 실행)와 시작 시각 — `runningStage` 의 원천이다(후보 BF). */
-let currentRun: { stage: StageNo | null; startedAtMs: number } | null = null
+/**
+ * 도는 실행의 `--stage` 인자(`null` = 전체 실행)와 시작 시각 — `runningStage` 의 원천이다(후보 BF).
+ * `sharesDaemon` 은 spawn 시점의 데몬 공존 판독값(소요 상한 ×`GUEST_SLOT_EVERY` 여부 · 후보 BW 규칙 1) —
+ * 실행이 끝날 때까지 바뀌지 않는다(데몬이 죽어도 상한은 이미 ×3 으로 잡혔다).
+ */
+let currentRun: { stage: StageNo | null; startedAtMs: number; sharesDaemon: boolean } | null = null
 /** 자동 트리거 중복 발화 방지 키(`YYYY-MM-DD HH:MM`). */
 let lastFired: string | null = null
 
@@ -492,8 +496,9 @@ export async function runPremarket(
       gateCode: gate.code ?? undefined,
     }
   }
+  // BW 규칙 1 — sharesDaemon 은 게이트·소요 상한과 같은 판독값이다. ⛔ 데몬 가동을 다시 재지 마라(BG-2 규칙 32).
   running = true
-  currentRun = { stage, startedAtMs: Date.now() }
+  currentRun = { stage, startedAtMs: Date.now(), sharesDaemon: input.daemonRunning }
   try {
     const now = new Date()
     // BH R5-3 — **자동 1단계일 때만** 재시도 마감 env 와 벽시계 kill 상한을 바꾼다.
@@ -716,7 +721,11 @@ export async function registerPremarket(roots: Roots): Promise<void> {
   const cal = await loadCalendar(roots.repo)
 
   // 브리핑이 도는 동안 데몬 기동을 막는다(역방향 가드). 이쪽 `running`이 유일한 출처다.
-  setPremarketProbe(() => running)
+  // BW 규칙 2 — 둘째 훅: 데몬과 함께 시작된 브리핑이면 수동 START 의 409·편성 락을 면제한다.
+  setPremarketProbe(
+    () => running,
+    () => running && currentRun?.sharesDaemon === true,
+  )
 
   ipcMain.handle(CHANNELS.premarketRun, () => runPremarket(roots, cal))
 
