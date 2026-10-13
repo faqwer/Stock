@@ -85,8 +85,26 @@ let lastGuiStartedDate: string | null = null
  * 값 import 대신 훅을 쓰는 이유는 순환 참조다 — `premarket.ts`가 이미 이 모듈을 import한다.
  */
 let premarketBusy: () => boolean = () => false
-export function setPremarketProbe(probe: () => boolean): void {
+/**
+ * `sharesDaemon` — 도는 브리핑이 **데몬과 공존하는 기준으로 spawn 됐는가**(후보 BW 규칙 2).
+ * 소요 상한이 ×`GUEST_SLOT_EVERY` 로 잡힌 실행이면 데몬이 다시 떠도 상한이 깨지지 않는다(BW §1 P4).
+ * 생략하면 `false` 로 **되돌린다**(fail-closed) — 옛 호출 `setPremarketProbe(() => true)` 는
+ * "공존 아님"으로 읽혀 현행 409 그대로다. setter 를 따로 두지 않은 이유: 브리핑이 가져오는
+ * 이름 집합을 늘리지 않는다(G-AG18 ⓔ).
+ */
+let premarketSharesDaemon: () => boolean = () => false
+export function setPremarketProbe(probe: () => boolean, sharesDaemon: () => boolean = () => false): void {
   premarketBusy = probe
+  premarketSharesDaemon = sharesDaemon
+}
+
+/**
+ * 수동 START 의 브리핑 판정(BW 규칙 3 · 순수). ⛔ `=== true` 를 truthy 로 느슨하게 하지 마라 —
+ * 훅이 이상한 값을 내면 면제가 아니라 현행 409 로 떨어져야 한다.
+ */
+export function premarketStartVerdict(s: { busy: unknown; sharesDaemon: unknown }): 'ALLOW' | 'BLOCK' {
+  if (s.busy !== true) return 'ALLOW'
+  return s.sharesDaemon === true ? 'ALLOW' : 'BLOCK'
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +401,25 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
 }
 
 /**
+ * 수동 START 용 차단 판정(BW 규칙 5). `checkStartBlocked` 본문은 파일만 보는 규약이라
+ * 건드리지 않고, 여기서 **편성 락 사유 하나만** 면제한다 — 데몬과 함께 시작된 브리핑의
+ * 편성 락은 guest(칸 공유) 자식이 쥔 것이라 데몬이 다시 떠도 KIS 한도가 깨지지 않는다(P5).
+ * ⛔ 다른 사유(재배치·모드·주소·필수 키·live)는 면제하지 않는다.
+ * ⛔ `tickAutoStart` 는 이 래퍼를 쓰지 않는다 — 자동 경로는 지연 사유 ⊇ 409 를 유지한다(규칙 6).
+ */
+function effectiveStartBlocked(dataRoot: string): { reason: string; detail: string } | null {
+  const b = checkStartBlocked(dataRoot)
+  if (
+    b?.reason === AUTO_START_DEFER_REASON &&
+    premarketBusy() === true &&
+    premarketStartVerdict({ busy: premarketBusy(), sharesDaemon: premarketSharesDaemon() }) === 'ALLOW'
+  ) {
+    return null
+  }
+  return b
+}
+
+/**
  * 달력 오판일(후보 AW) — 오늘 자동 START 를 1회 **무장**한다(BG-3 규칙 38). 반환: 무장했는가.
  *
  * 그날은 08:55 슬롯이 휴장 판정으로 발화하지 않았고(`dueTrigger` 는 소급하지 않는다) 개장 확인은
@@ -511,7 +548,7 @@ function buildStatus(roots: Roots, summarizePositions: SummarizeFn, cal: Calenda
     lastTickAt,
     heartbeatStale,
     pendingCount,
-    startBlocked: checkStartBlocked(roots.data),
+    startBlocked: effectiveStartBlocked(roots.data),
     lastExit,
     // positions === null은 "포지션 파일이 없다"는 명시 신호다(스펙 §C-3).
     // 클라이언트는 이때 오버레이 병합을 건너뛰고 스냅샷을 그대로 유지한다.
@@ -591,13 +628,15 @@ export function daemonRunning(dataRoot: string): boolean {
 // 기동 / 정지
 // ---------------------------------------------------------------------------
 function startDaemon(roots: Roots, dryRun: boolean) {
-  const blocked = checkStartBlocked(roots.data)
+  const blocked = effectiveStartBlocked(roots.data)
   if (blocked) return { error: `${blocked.reason} — ${blocked.detail}`, code: 409 }
 
-  if (premarketBusy()) {
+  // BW 규칙 4 — 데몬과 함께 시작된 브리핑(상한 ×GUEST_SLOT_EVERY)이면 기동해도 상한이 깨지지
+  // 않는다. 막는 대상은 국면·계획이 아니라(BG-2 규칙 31 · 원자적 쓰기) spawn 때 정한 소요 상한이다.
+  if (premarketStartVerdict({ busy: premarketBusy(), sharesDaemon: premarketSharesDaemon() }) === 'BLOCK') {
     return {
       error:
-        '장전 브리핑이 실행 중입니다 — 계획 파일이 아직 쓰이는 중이라 지금 기동하면 데몬이 반쪽 계획을 읽습니다. 완료 후 기동하십시오.',
+        '장전 브리핑이 데몬 없이 시작돼 소요 상한이 단독 속도 기준입니다 — 지금 기동하면 브리핑이 느려져 상한에 잘리고 오늘 계획이 만들어지지 않습니다. 브리핑이 끝나면 기동하십시오.',
       code: 409,
     }
   }
@@ -1006,6 +1045,10 @@ export function _resetAutoStartFiredForTest(): void {
   autoStartOutcome = null
   lastGuiStartedDate = null
 }
+
+/** 테스트가 수동 START·상태 조회 실경로를 부른다(BW G-BW2·3). 프로덕션은 IPC 경로만 쓴다. */
+export const _startDaemonForTest = startDaemon
+export const _buildStatusForTest = buildStatus
 
 /** 테스트가 기동 확인 창(BC R1)을 줄인다. 프로덕션은 부르지 않는다. */
 export function _setBootConfirmMsForTest(ms: number): void {

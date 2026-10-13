@@ -2053,6 +2053,160 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   })
 
   // -------------------------------------------------------------------------
+  // 후보 BW — 데몬과 함께 시작된 브리핑 도중의 수동 START 는 409·편성 락을 면제한다 (G-BW1~6)
+  //
+  // 잠그는 것: 면제는 "spawn 때 소요 상한을 공존 기준(×GUEST_SLOT_EVERY)으로 잡은 브리핑" 에만
+  // 적용되고(엄격 `=== true` · 훅 기본값 fail-closed), 편성 락 외 사유로 번지지 않으며,
+  // 자동 START 경로(지연 사유 ⊇ 409)는 바뀌지 않는다. 역주입(G-BW7)은 exit code 로 확인한다.
+  // -------------------------------------------------------------------------
+  /** 함수 본문 — 경계는 **진짜 줄바꿈** `\n}\n`(이스케이프하면 -1 이라 파일 전체를 잰다). */
+  const bwFnBody = (src, sig, label) => {
+    const a = src.indexOf(sig)
+    assert.ok(a >= 0, `${label} 에서 ${sig} 를 찾지 못했다`)
+    const b = src.indexOf('\n}\n', a)
+    assert.ok(b > a, `${label} 의 ${sig} 끝을 찾지 못했다 — 게이트가 파일 전체를 재고 있다`)
+    const body = src.slice(a, b)
+    assert.ok(body.length > 50 && body.length < src.length / 2, `${sig} 본문 추출이 이상하다: ${body.length}자`)
+    return body
+  }
+  const bwDcSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+  const bwPmSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'premarket.ts'), 'utf8')
+  const bwSummarize = () => ({ positions: [], totalUnrealizedPct: 0, positionsCount: 0 })
+  /** 브리핑 훅 두 개를 세우고 끝나면 기본값(꺼짐)으로 되돌린다. */
+  const bwWithHooks = async (busy, shares, fn) => {
+    // shares 가 undefined 면 **옛 1인자 호출 그대로** — 기본값(fail-closed)이 입력이다.
+    if (shares === undefined) daemonControl.setPremarketProbe(() => busy)
+    else daemonControl.setPremarketProbe(() => busy, () => shares)
+    try {
+      return await fn()
+    } finally {
+      daemonControl.setPremarketProbe(() => false)
+    }
+  }
+  const bwMakeRoot = (prefix) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), prefix))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeGateEnv(dataRoot)
+    return dataRoot
+  }
+
+  check('G-BW1 premarketStartVerdict 진리표 — 공존은 엄격 === true 만 면제', () => {
+    const v = daemonControl.premarketStartVerdict
+    assert.equal(typeof v, 'function', 'premarketStartVerdict 가 export 되지 않았다')
+    for (const sharesDaemon of [true, false, undefined, 'yes', 1]) {
+      assert.equal(v({ busy: false, sharesDaemon }), 'ALLOW', `busy=false · shares=${String(sharesDaemon)} → ALLOW 여야 한다`)
+    }
+    assert.equal(v({ busy: true, sharesDaemon: true }), 'ALLOW', '데몬과 함께 시작된 브리핑은 면제다')
+    for (const sharesDaemon of [false, undefined, 'yes', 1, null]) {
+      assert.equal(v({ busy: true, sharesDaemon }), 'BLOCK',
+        `busy=true · shares=${JSON.stringify(sharesDaemon)} → BLOCK 이어야 한다(truthy 면제 금지)`)
+    }
+  })
+
+  await check('G-BW2 startDaemon 실경로 — ⓐ 공존 훅 미등록이면 브리핑 409(반쪽 계획 0건) ⓑ 공존이면 409 를 지나 spawn 스텁 도달', async () => {
+    const dataRoot = bwMakeRoot('bw-start-')
+    const roots = { repo: process.cwd(), data: dataRoot }
+    try {
+      // ⓐ 공존 훅은 **세우지 않는다** — 기본값(fail-closed)이 이 케이스의 입력이다.
+      const a = await withNoSpawn(() => bwWithHooks(true, undefined, () => daemonControl._startDaemonForTest(roots, false)))
+      assert.equal(a?.code, 409, `공존 아닌 브리핑 중 START 가 409 가 아니다: ${JSON.stringify(a)}`)
+      assert.match(a.error, /장전 브리핑이 데몬 없이 시작돼/, `브리핑 409 문구가 아니다: ${a.error}`)
+      assert.doesNotMatch(a.error, /반쪽 계획/, `거짓 근거(반쪽 계획)가 남았다: ${a.error}`)
+      assert.doesNotMatch(a.error, /\d+\s*분/, `분 단위 리터럴이 들어갔다: ${a.error}`)
+      assert.doesNotMatch(a.error, /정지|STOP/, `정지 지시가 들어갔다: ${a.error}`)
+      assert.equal(existsSync(join(dataRoot, 'logs')), false, 'startDaemon 이 spawn 경로로 갔다 — logs/ 생성')
+
+      // ⓑ 공존 → 브리핑 409 를 지나 재배치 훅(spawn 안전벨트)에서 멈춰야 한다.
+      const b = await withNoSpawn(() => bwWithHooks(true, true, () => daemonControl._startDaemonForTest(roots, false)))
+      assert.equal(b?.code, 409, `안전벨트 409 가 아니다: ${JSON.stringify(b)}`)
+      assert.doesNotMatch(b.error, /장전 브리핑/, `공존 브리핑인데 브리핑 409 가 났다: ${b.error}`)
+      assert.match(b.error, /익일 라인 재배치가 실행 중입니다/, `spawn 스텁(재배치 훅)에 도달하지 않았다: ${b.error}`)
+      assert.equal(existsSync(join(dataRoot, 'logs')), false, 'spawn 했다 — 안전벨트가 안 걸렸다')
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-BW3 편성 락 래퍼 — ⓐ 공존 브리핑이면 면제 ⓑ 공존 아니면 현행 사유 ⓒ 재배치 사유는 면제하지 않는다', async () => {
+    const dataRoot = bwMakeRoot('bw-wrapper-')
+    const roots = { repo: process.cwd(), data: dataRoot }
+    const status = () => daemonControl._buildStatusForTest(roots, bwSummarize, cal)
+    try {
+      writeBuildPlanLock(dataRoot, new Date())
+      // ⓐ
+      const sa = await bwWithHooks(true, true, () => status().startBlocked)
+      assert.equal(sa, null, `공존 브리핑의 편성 락이 배너·버튼을 막는다: ${JSON.stringify(sa)}`)
+      const a = await withNoSpawn(() => bwWithHooks(true, true, () => daemonControl._startDaemonForTest(roots, false)))
+      assert.doesNotMatch(a?.error ?? '', /계획 편성 실행 중/, `공존 브리핑인데 편성 사유 409: ${a?.error}`)
+      assert.match(a?.error ?? '', /익일 라인 재배치가 실행 중입니다/, `spawn 스텁에 도달하지 않았다: ${a?.error}`)
+      // ⓑ 공존 아님(브리핑 중 · 브리핑 없음 둘 다) → 현행 그대로
+      const sb = await bwWithHooks(true, false, () => status().startBlocked)
+      assert.equal(sb?.reason, '계획 편성 실행 중', `공존 아닌 브리핑에서 편성 사유가 사라졌다: ${JSON.stringify(sb)}`)
+      const sb2 = await bwWithHooks(false, true, () => status().startBlocked)
+      assert.equal(sb2?.reason, '계획 편성 실행 중', `브리핑이 없는데 편성 사유가 면제됐다: ${JSON.stringify(sb2)}`)
+      const b = await withNoSpawn(() => bwWithHooks(true, false, () => daemonControl._startDaemonForTest(roots, false)))
+      assert.ok((b?.error ?? '').startsWith('계획 편성 실행 중'), `공존 아님 START 가 편성 사유 409 가 아니다: ${b?.error}`)
+      // ⓒ 재배치 락이 살아 있으면 공존 브리핑이어도 막는다(손절선 상향 유실 축)
+      writeFileSync(join(dataRoot, 'state', 'rollover.pid'), String(process.pid))
+      const sc = await bwWithHooks(true, true, () => status().startBlocked)
+      assert.equal(sc?.reason, '재배치 실행 중', `면제가 재배치 사유로 번졌다(배너): ${JSON.stringify(sc)}`)
+      const c = await withNoSpawn(() => bwWithHooks(true, true, () => daemonControl._startDaemonForTest(roots, false)))
+      assert.equal(c?.code, 409)
+      assert.ok((c?.error ?? '').startsWith('재배치 실행 중'), `면제가 재배치 사유로 번졌다(START): ${c?.error}`)
+      assert.equal(existsSync(join(dataRoot, 'logs')), false, 'spawn 경로로 갔다')
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-BW4 자동 START 경로 무변경 — 공존 브리핑 중 08:55 는 deferred · tickAutoStart 에 새 술어 0건', async () => {
+    const body = bwFnBody(bwDcSrc, 'export async function tickAutoStart(', 'daemonControl.ts')
+    assert.doesNotMatch(body, /effectiveStartBlocked|premarketStartVerdict|premarketSharesDaemon/,
+      'tickAutoStart 가 수동 START 면제 술어를 본다 — 지연 사유 ⊇ 409 가 깨진다(T3 슬롯 소비)')
+    assert.match(body, /checkStartBlocked\(/, 'tickAutoStart 가 checkStartBlocked 를 보지 않는다')
+    assert.match(body, /premarketRunning\(\)/, 'tickAutoStart 가 premarketRunning() 지연을 잃었다')
+
+    const dataRoot = bwMakeRoot('bw-auto-')
+    const roots = { repo: process.cwd(), data: dataRoot }
+    const calls = []
+    daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      const r = await withNoSpawn(() => bwWithHooks(true, true, () =>
+        atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal))))
+      assert.equal(r, 'deferred', `공존 브리핑 중 자동 START 가 지연이 아니다 (실제: ${r})`)
+      assert.equal(calls.length, 0, `지연은 조용하다 — 알림 ${calls.length}건`)
+      assert.equal(existsSync(join(dataRoot, 'logs')), false, '자동 경로가 브리핑 중 기동했다')
+    } finally {
+      daemonControl._setTelegramNotifierForTest(null)
+      daemonControl._resetAutoStartFiredForTest()
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BW5 공존 원천 단일 — runPremarket 의 sharesDaemon 은 input.daemonRunning · 데몬 재판독 0건', () => {
+    const body = bwFnBody(bwPmSrc, 'export async function runPremarket(', 'premarket.ts')
+    assert.match(body, /sharesDaemon:\s*input\.daemonRunning\b/,
+      'sharesDaemon 이 게이트·소요 상한과 같은 판독값(input.daemonRunning)이 아니다')
+    assert.equal((body.match(/daemonRunning\(/g) ?? []).length, 0,
+      'runPremarket 이 daemonRunning() 을 다시 잰다 — 게이트·상한과 판독이 갈린다(BG-2 규칙 32)')
+    assert.match(bwPmSrc, /setPremarketProbe\(\s*\(\) => running,\s*\(\) => running && currentRun\?\.sharesDaemon === true,?\s*\)/,
+      'registerPremarket 이 공존 훅을 등록하지 않는다(또는 엄격 비교가 아니다)')
+  })
+
+  check('G-BW6 checkStartBlocked 는 파일만 본다 — in-process 브리핑 플래그 0건', () => {
+    const body = bwFnBody(bwDcSrc, 'function checkStartBlocked(', 'daemonControl.ts')
+    assert.doesNotMatch(body, /premarketBusy|premarketRunning|premarketSharesDaemon/,
+      'checkStartBlocked 에 in-process 플래그가 섞였다 — 배너가 거짓을 말한다')
+    // 래퍼의 소비자는 두 곳뿐이다(buildStatus · startDaemon 첫 줄).
+    assert.equal((bwDcSrc.match(/effectiveStartBlocked\(roots\.data\)/g) ?? []).length, 2,
+      'effectiveStartBlocked 소비자가 buildStatus·startDaemon 두 곳이 아니다')
+    assert.match(bwFnBody(bwDcSrc, 'function startDaemon(', 'daemonControl.ts'),
+      /^function startDaemon\([^\n]*\n\s*const blocked = effectiveStartBlocked\(roots\.data\)/,
+      'startDaemon 첫 줄이 effectiveStartBlocked 가 아니다')
+  })
+
+  // -------------------------------------------------------------------------
   // 후보 AP — 자동 START 배지 상태는 main 이 판정하고 지연을 놓침으로 읽지 않는다 (G-AP1)
   //
   // 잠그는 것: `buildAutoStart` 의 5상태 · 판정 순서 · "오늘" = 키의 날짜 접두 · 놓침은 엄격 `>`.
@@ -13471,7 +13625,7 @@ check('G-BF1 도는 단계는 main 이 준다 — 아침 1단계 파일이 장�
   //    배선 — status 의 래퍼가 `running` 과 `currentRun` 을 그 함수에 넘긴다.
   assert.match(mainSrc, /return running \? runningStageFor\(currentRun, stage1DoneAt\) : null/, 'runningStageOf 가 runningStageFor 에 실행 상태를 넘기지 않는다')
   // ⓒ 실행 수명과 같이 산다 — 세울 때 함께 세우고 finally 에서 함께 지운다.
-  assert.match(mainSrc, /running = true\n\s*currentRun = \{ stage, startedAtMs: Date\.now\(\) \}/, 'currentRun 이 running 과 함께 세워지지 않는다')
+  assert.match(mainSrc, /running = true\n\s*currentRun = \{ stage, startedAtMs: Date\.now\(\), sharesDaemon: input\.daemonRunning \}/, 'currentRun 이 running 과 함께 세워지지 않는다')
   assert.match(mainSrc, /running = false\n\s*currentRun = null/, 'currentRun 이 finally 에서 지워지지 않는다')
   // ⓓ 렌더러는 main 의 값을 산출물 추정보다 **먼저** 본다.
   const from = t4Dc.indexOf('const stageStateOf =')

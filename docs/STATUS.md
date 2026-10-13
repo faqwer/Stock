@@ -76,13 +76,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `BW` — **장중 브리핑 도중 데몬 사망 시 재START 허용** (2026-10-13 · 종결)
+
+스펙 [`archive/WORK-2026-10-13-bw-briefing-restart-block.md`](archive/WORK-2026-10-13-bw-briefing-restart-block.md) · 판정 Q1~Q5 전부 권고안 · 리뷰 차단 0 · test-gate 905(실패 1 = O-3 컨테이너 환경) ·
+데몬과 함께 시작된 브리핑(spawn 시점 `sharesDaemon`) 도중의 **수동** START 는 브리핑 409·편성 락을 면제 · 재배치 락 등 다른 사유 무면제 · `tickAutoStart` 무변경 · `CLAUDE.md` `AG` 조항 문구 갱신(Q5).
+
 ### 후보 `W` 단계 `W-2` — **장후 유니버스 패스 자기치유** (2026-10-13 · 실물 확인 대기)
 
 커밋 `7d07a81`(faqwer/Stock#2) · 스펙 [`WORK-2026-09-28-w-candidate-pool.md`](WORK-2026-09-28-w-candidate-pool.md) §3 · 리뷰 차단 0 · test-gate 896(실패 1 = O-3 컨테이너 환경 · 변경 전 동일) · 역주입 3종.
 `fetchUniverseCandles` 가 KOSPI100 캐시 D 를 251봉으로 채우고 유지한다 — 251 미만은 `PERIOD_PLAN.D`(3회) · 이상은 경량 1회 + 겹침 검사(공백이면 재수집) · `want = max(기존, 251)`. KIS 최초 1회 장후 +~198건 · 이후 +0. mini_pc 배포 완료(HEAD `35b9451`) · ⏳ 10/14 장후 251봉 전수 확인 → `W-3`.
-
-### 후보 `BL` — **매수 체결 평단 가중평균** (2026-10-13)
-
-커밋 `de9a514` · 스펙 [`archive/WORK-2026-10-13-bl-buy-fill-weighted-avg.md`](archive/WORK-2026-10-13-bl-buy-fill-weighted-avg.md) · 리뷰 차단 0 · test-gate 887.
-`applyPendingFill` 이 매수 체결 때 평단을 체결평균 하나로 덮던 것을, 기보유가 있으면 `(기보유×기존 평단 + 체결×체결평균)/새 수량` 으로 바꿨다(반올림 없음). 기보유 0 은 기존 식 그대로(비트 동일) · 체결가 불명·0체결 취소·평단 손상은 불변. 오늘 진입 경로는 기보유 0 이라 동작 변화 없음 — 분할 매수 재개의 선결 해소.
-
