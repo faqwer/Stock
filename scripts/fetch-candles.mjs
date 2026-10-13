@@ -433,10 +433,16 @@ export function universeTickers() {
  * **보유 ∪ 당일 계획 후보**만 수집한다. 실측 3건이었고, 그래서 99종목 유니버스가 실제로는
  * 3종목이 되어 percentile 이 0/0.5/1 이 되고 **그 3건이 전부 상위 N 으로 실매수됐다.**
  *
- * 규약 (§6.1.1):
- *  - 대상 = 유니버스 − `candleTargets` (겹치면 **기존 전체 계획 D250/W/M 이 이긴다**)
- *  - 병합 `want = max(기존 D 길이, 100)` — ⚠️ 없으면 보유 종목의 250봉이 100봉으로 잘려
- *    프론트 120일선(화면 밖 119봉 필요)이 깨진다
+ * 규약 (§6.1.1 · 후보 W §3 자기치유 · `W-2`):
+ *  - 대상 = 유니버스 − `candleTargets` (겹치면 **기존 전체 계획 D251/W/M 이 이긴다**)
+ *  - 기존 D 가 `PERIOD_PLAN.D.want`(251) 미만이면 **`PERIOD_PLAN.D`(최대 3회)로 수집**한다.
+ *    ⛔ 경량 창(100)만 쓰면 KOSPI100 캐시가 영구 100봉이라 1단계 캐시 풀(`W-3`)의
+ *    `ret250`·`sma200` 이 `null` → 추세추종 전부 fail-closed(게이트 초록인 채 0건).
+ *  - 251 이상이면 경량 창 1회 + **겹침 검사** — 받은 첫 봉이 기존 마지막 봉보다 뒤면(공백 >100봉)
+ *    `PERIOD_PLAN.D` 로 다시 받는다. ⛔ 겹침 없이 병합하지 마라 — 날짜가 끊긴 251봉이 되어
+ *    `sma200`·`ret250` 이 **조용히 거짓**이 된다.
+ *  - 병합 `want = max(기존 D 길이, PERIOD_PLAN.D.want)` — ⛔ 줄이지 마라(보유 종목 250봉 보호 승계).
+ *    `UNIVERSE_D_PLAN` 상수는 불변(팩터 모멘텀 요건 63+1 · 경량 창의 정의다).
  *  - `periods` 스프레드 유지 — D-only 패스가 W·M 을 지우지 않는다
  *  - 개별 실패는 그 종목만 · 재시도 없음(다음 거래일 정산이 받는다) · **미러 push 없음**
  */
@@ -471,15 +477,28 @@ export async function fetchUniverseCandles({
   let ok = 0
   for (const t of targets) {
     try {
-      const got = await fetchSeries(t.ticker, 'D', getCandles, { plan: UNIVERSE_D_PLAN })
+      // 수집 계획 판단용 판독 — 병합은 아래에서 **다시 읽는다**(판독과 쓰기 사이에 KIS 대기가
+      // 끼면 그 사이 다른 경로의 쓰기를 덮는다 · 옛 순서의 lost update 창을 넓히지 않는다).
+      const planD = readCandleFile(t.ticker)?.periods?.D
+      const prevD = Array.isArray(planD) ? planD : []
+      let got
+      if (prevD.length < PERIOD_PLAN.D.want) {
+        got = await fetchSeries(t.ticker, 'D', getCandles)
+      } else {
+        got = await fetchSeries(t.ticker, 'D', getCandles, { plan: UNIVERSE_D_PLAN })
+        // 겹침 검사 — 첫 봉이 기존 마지막 봉 이하여야 이어 붙일 수 있다. 날짜는 YYYYMMDD 문자열.
+        if (got.length > 0 && !(String(got[0].date) <= String(prevD.at(-1)?.date ?? ''))) {
+          got = await fetchSeries(t.ticker, 'D', getCandles)
+        }
+      }
       if (got.length === 0) {
         failed.push(t.ticker)
         continue
       }
       const prev = readCandleFile(t.ticker)
       const periods = { ...(prev?.periods ?? {}) }
-      // ⚠️ 이 max 가 없으면 다른 경로로 250봉이 쌓인 파일을 100봉으로 자른다.
-      const want = Math.max(periods.D?.length ?? 0, UNIVERSE_D_PLAN.want)
+      // ⚠️ 이 max 가 없으면 다른 경로로 쌓인 긴 파일을 자른다.
+      const want = Math.max(periods.D?.length ?? 0, PERIOD_PLAN.D.want)
       periods.D = mergeSeries(periods.D, got, want)
       writeJSON(candleFilePath(t.ticker), {
         ticker: t.ticker,

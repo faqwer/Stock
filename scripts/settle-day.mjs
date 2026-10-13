@@ -350,10 +350,12 @@ if (args.includes('--no-candles')) {
   // 월간 코어가 3종목 유니버스에서 상위 10 을 뽑는다(리뷰 차단 B1 — percentile 이
   // 0/0.5/1 이 되어 그 3건이 전부 실매수됐다).
   //
-  // D 1회 · 100봉 · 99종목 = KIS 99회 · 실측 1.9분 (2026-08-31 사용자 승인 · 백로그 Y-1).
+  // 평소 D 1회 · 99종목 = KIS 99회 · 실측 1.9분 (2026-08-31 사용자 승인 · 백로그 Y-1).
+  // 후보 W §3 자기치유(`W-2` · 2026-10-13 승인): 251봉 미만·공백 종목만 3회 → 251봉 유지
+  // (1단계 캐시 풀 원천) · 최초 1회 약 +4분 · 이후 +0.
   // 위 본체와 같은 데몬 스킵 규약을 상속하고, 실패는 그 종목만 건너뛴다.
   try {
-    console.log('\n📉 유니버스 캔들 — KOSPI100 일봉 100개 (팩터 모멘텀 원천 · KIS 약 2분)')
+    console.log('\n📉 유니버스 캔들 — KOSPI100 일봉 251개 유지 (팩터 모멘텀·캐시 풀 원천 · KIS 약 2분 · 첫 자기치유 ~6분)')
     const { fetchUniverseCandles } = await import('./fetch-candles.mjs')
     const u = await fetchUniverseCandles({ dryRun: DRY_RUN, date: targetDate })
     if (u.skipped) console.log(`   생략: ${u.skipped}`)

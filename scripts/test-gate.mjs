@@ -3828,8 +3828,8 @@ check('G-M8 공휴일이 앞에 놓이면 그 다음 거래일이 첫 거래일�
   assert.equal(isTradingDay(new Date('2026-03-02T00:00:00Z')), false)
 })
 
-await check('③ §6.1.1 유니버스 경량 패스 — D 1회·100봉 · 기존 250봉을 자르지 않는다 (B1)', async () => {
-  // 규칙 2 — 종목당 KIS **1회**다. `PERIOD_PLAN`(D3+W1+M1)을 그대로 쓰면 99종목 495회가 된다.
+await check('③ §6.1.1 유니버스 경량 창 — D 1회·100봉 (B1)', async () => {
+  // 경량 창 자체는 종목당 KIS **1회**다. `PERIOD_PLAN`(D3+W1+M1)을 그대로 쓰면 99종목 495회가 된다.
   assert.deepEqual(UNIVERSE_D_PLAN, { want: 100, windowDays: 150, maxCalls: 1 })
   const calls = []
   const rows = Array.from({ length: 100 }, (_, i) => ({ date: String(20260101 + i), close: 100 + i }))
@@ -3838,49 +3838,57 @@ await check('③ §6.1.1 유니버스 경량 패스 — D 1회·100봉 · 기존
   assert.equal(calls[0].period, 'D')
   assert.equal(calls[0].adjusted, true)
   assert.equal(got.length, 100)
+})
 
-  // 규칙 4 — ⚠️ `want = max(기존 D 길이, 100)`. 이게 없으면 보유 종목의 250봉이 100봉으로
-  //          잘려 프론트 120일선(화면 밖 119봉 필요)이 깨진다.
-  //
-  // ★ **테스트가 want 를 다시 계산하지 않는다** (리뷰 2회차 커버리지 지적). 여기서 max 를
-  //   재현하면 구현이 `UNIVERSE_D_PLAN.want` 로 퇴행해도 통과한다 — 실제 `fetchUniverseCandles`
-  //   를 **돌려서** 저장된 파일의 길이를 본다. KIS 는 `getCandlesImpl` 로 주입한다.
-  const dataRoot = mkdtempSync(join(tmpdir(), 'uni-merge-'))
+await check('G-W6 유니버스 패스 자기치유 — 251 미만은 PERIOD_PLAN.D · 공백은 재수집 · 줄이지 않는다 (후보 W §3)', async () => {
+  // ★ **테스트가 want 를 다시 계산하지 않는다** (③ 리뷰 2회차 커버리지 지적). 실제
+  //   `fetchUniverseCandles` 를 **돌려서** 저장된 파일과 종목별 호출 수를 본다.
+  //   KIS 모의는 평일 달력에서 [from, to] 창의 **최근 100건**만 준다(실 KIS 한 창 상한).
+  //   그래서 겹침·공백·연속성이 픽스처 손계산이 아니라 창 계산에서 나온다.
+  const dataRoot = mkdtempSync(join(tmpdir(), 'uni-heal-'))
   const candleFile = (t) => join(dataRoot, 'state', 'candles', `${t}.json`)
   try {
     mkdirSync(join(dataRoot, 'state', 'candles'), { recursive: true })
     mkdirSync(join(dataRoot, 'cache', 'master'), { recursive: true })
+    const K = ['005930', '000660', '035420', '051910', '005380', '068270']
     writeFileSync(
       join(dataRoot, 'cache', 'master', 'kospi_code.parsed.json'),
       JSON.stringify({
         tickers: [
-          { ticker: '005930', name: '삼성전자', kospi100: true },
-          { ticker: '000660', name: 'SK하이닉스', kospi100: true },
+          ...K.map((ticker) => ({ ticker, name: `T${ticker}`, kospi100: true })),
           { ticker: '0126Z0', name: '영숫자단축코드', kospi100: true },
           { ticker: '999999', name: '비K100', kospi100: false },
         ],
       }),
     )
-    // 다른 경로(차트용 전체 계획)로 250봉 + W·M 이 쌓인 파일. 보유도 후보도 아니라
-    // 유니버스 패스의 대상이 된다 — 규칙 4 가 지키려는 바로 그 파일이다.
-    const prev = Array.from({ length: 250 }, (_, i) => ({ date: String(20250101 + i), close: i }))
-    writeFileSync(
-      candleFile('005930'),
-      JSON.stringify({ ticker: '005930', name: '삼성전자', periods: { D: prev, W: [{ date: '20250101', close: 1 }], M: [{ date: '20250101', close: 2 }] } }),
-    )
     const runner = join(dataRoot, 'run.mjs')
     const modUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'fetch-candles.mjs')).href
     writeFileSync(
       runner,
-      `import { fetchUniverseCandles } from ${JSON.stringify(modUrl)}
-` +
-        `const rows = Array.from({ length: 100 }, (_, i) => ({ date: String(20260101 + i), close: 100 + i }))
-` +
-        `let calls = 0
-` +
-        `const r = await fetchUniverseCandles({ log: () => {}, getCandlesImpl: async () => (calls++, rows) })
-` +
-        `console.log('RESULT ' + JSON.stringify({ ...r, calls }))
+      `import { writeFileSync } from 'node:fs'
+import { fetchUniverseCandles, todayKstDate, ymd, candleFilePath, PERIOD_PLAN } from ${JSON.stringify(modUrl)}
+const cal = []
+for (let d = new Date(Date.UTC(2022, 0, 3)); d <= todayKstDate(); d = new Date(d.getTime() + 86400000)) {
+  const w = d.getUTCDay()
+  if (w !== 0 && w !== 6) cal.push(ymd(d))
+}
+const bar = (date) => ({ date, close: Number(date.slice(2)) })
+// 끝 위치(뒤에서 몇 봉 전에 끝나는가)·길이로 기존 파일을 만든다.
+const seed = (t, len, endAgo, extra = {}) => writeFileSync(candleFilePath(t), JSON.stringify({
+  ticker: t, name: 'T' + t, periods: { D: cal.slice(cal.length - endAgo - len, cal.length - endAgo).map(bar), ...extra } }))
+seed('005930', 250, 1, { W: [{ date: '20250101', close: 1 }], M: [{ date: '20250101', close: 2 }] }) // 보유형 250봉
+// 000660 — 파일 없음
+seed('035420', PERIOD_PLAN.D.want, 10)   // 251봉 · 겹침 → 경량 1회
+seed('051910', PERIOD_PLAN.D.want, 150)  // 251봉 · 공백 >100봉 → 경량 1회 + 재수집
+seed('005380', 100, 1)                   // 옛 경량 패스가 만든 100봉
+seed('068270', 300, 5)                   // 251 초과 — 줄이지 않는다
+const calls = {}
+const getCandlesImpl = async (t, o) => {
+  calls[t] = (calls[t] ?? 0) + 1
+  return cal.filter((d) => d >= o.from && d <= o.to).slice(-100).map(bar)
+}
+const r = await fetchUniverseCandles({ log: () => {}, getCandlesImpl })
+console.log('RESULT ' + JSON.stringify({ ...r, calls, cal }))
 `,
     )
     const run = spawnSync(process.execPath, [runner], {
@@ -3891,17 +3899,30 @@ await check('③ §6.1.1 유니버스 경량 패스 — D 1회·100봉 · 기존
     const out = `${run.stdout ?? ''}${run.stderr ?? ''}`
     assert.equal(run.status, 0, out)
     const res = JSON.parse(out.match(/RESULT (.*)/)[1])
-    assert.deepEqual({ targets: res.targets, ok: res.ok, failed: res.failed }, { targets: 2, ok: 2, failed: [] }, out)
-    assert.equal(res.calls, 2, `종목당 KIS 1회여야 한다 (2종목 → ${res.calls}회)`)
+    assert.deepEqual({ targets: res.targets, ok: res.ok, failed: res.failed }, { targets: K.length, ok: K.length, failed: [] }, out)
+    const D = (t) => JSON.parse(readFileSync(candleFile(t), 'utf8')).periods.D.map((c) => c.date)
+    const latest = (n) => res.cal.slice(-n)
+    const W = PERIOD_PLAN.D.want
 
-    const merged = JSON.parse(readFileSync(candleFile('005930'), 'utf8'))
-    assert.equal(merged.periods.D.length, 250, '기존 250봉이 100봉으로 잘렸다 — 프론트 120일선이 깨진다')
-    // 주입 시리즈의 마지막 값과 같은 식으로 계산한다(픽스처 날짜는 정렬만 되면 된다).
-    assert.equal(merged.periods.D.at(-1).date, String(20260101 + 99), '새 봉이 병합되지 않았다')
-    assert.equal(merged.periods.W.length, 1, 'D-only 패스가 W 를 지웠다')
-    assert.equal(merged.periods.M.length, 1, 'D-only 패스가 M 을 지웠다')
-    // 기존 파일이 없는 종목은 100봉으로 새로 생긴다.
-    assert.equal(JSON.parse(readFileSync(candleFile('000660'), 'utf8')).periods.D.length, 100)
+    // 대조군 먼저 — 겹침이 있는 251봉 파일은 경량 창 1회로 끝나고 최신까지 이어진다.
+    assert.equal(res.calls['035420'], 1, `251봉+겹침은 KIS 1회여야 한다: ${res.calls['035420']}회`)
+    assert.deepEqual(D('035420'), latest(W), '251봉+겹침 병합 결과가 최신 251 연속 봉이 아니다')
+    // 251 미만(파일 없음·100봉·보유형 250봉)은 PERIOD_PLAN.D(최대 3회)로 받아 251 이 된다.
+    for (const t of ['000660', '005380', '005930']) {
+      assert.equal(res.calls[t], PERIOD_PLAN.D.maxCalls, `${t}: 251 미만은 PERIOD_PLAN.D ${PERIOD_PLAN.D.maxCalls}회여야 한다 (${res.calls[t]}회)`)
+      assert.deepEqual(D(t), latest(W), `${t}: 251 연속 봉으로 채워지지 않았다 — 1단계 캐시 풀의 ret250·sma200 이 null`)
+    }
+    // 공백이 경량 창(100)보다 길면 겹침이 없다 — 재수집해야 날짜가 끊기지 않는다.
+    assert.equal(res.calls['051910'], 1 + PERIOD_PLAN.D.maxCalls, `공백 파일은 경량 1회 + 재수집이어야 한다 (${res.calls['051910']}회)`)
+    assert.deepEqual(D('051910'), latest(W), '공백 파일이 날짜가 끊긴 채 병합됐다 — sma200·ret250 이 조용히 거짓')
+    // 251 초과 파일은 줄지 않는다 (want = max(기존, 251)).
+    assert.equal(res.calls['068270'], 1)
+    assert.equal(D('068270').length, 300, '긴 파일이 잘렸다')
+    assert.deepEqual(D('068270').slice(-W), latest(W))
+    // D-only 패스가 W·M 을 지우지 않는다.
+    const f = JSON.parse(readFileSync(candleFile('005930'), 'utf8'))
+    assert.equal(f.periods.W.length, 1, 'D-only 패스가 W 를 지웠다')
+    assert.equal(f.periods.M.length, 1, 'D-only 패스가 M 을 지웠다')
     // 매매 불가 영숫자 단축코드·비 KOSPI100 은 대상이 아니다(§5.4 와 같은 필터).
     assert.equal(existsSync(candleFile('0126Z0')), false)
     assert.equal(existsSync(candleFile('999999')), false)

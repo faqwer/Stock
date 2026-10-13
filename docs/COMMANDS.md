@@ -27,7 +27,8 @@ node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만
 # 캔들 수집 (일/주/월봉 — 보유+포착. 정산이 자동으로 부르므로 평소엔 직접 안 친다)
 node --env-file=.env scripts/fetch-candles.mjs                    # KIS 5회/종목 · 약 2분
 node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종목만, 로컬에만
-# 유니버스 캔들(KOSPI100 D봉 100개 · 팩터 모멘텀 원천)은 settle-day 안에서만 돈다 —
+# 유니버스 캔들(KOSPI100 D봉 251개 유지 · 팩터 모멘텀 + W-3 캐시 풀 원천)은 settle-day 안에서만 돈다 —
+#   251 미만·공백 종목만 3회 수집, 나머지는 1회(후보 W §3 자기치유 · 최초 1회 약 +4분) —
 # 별도 CLI 를 만들지 않았다(원천은 cache/master/kospi_code.parsed.json · 없으면 건너뛴다).
 
 # 월간 코어 편성 (스펙 ③ §7.2.A · 장후 · rollover-lines **다음**)
