@@ -249,6 +249,10 @@ export function attachPending(positions, ticker, pending) {
  * 체결이 qty에 반영되지 않으면 포지션이 "유령"으로 남아, 이미 판 수량으로 재매도가 나가거나
  * 청산 완료를 주문 전송 사실로 대신 판정하게 된다. 그 우회가 감시 구멍을 만들었다.
  *
+ * 2차 매수 pending 부착 계약(후보 BL 규칙 1 · 아직 그 경로는 없다): 기보유 포지션에 매수 pending 을 붙이는
+ * 경로는 `qty` 에 주문 수량을 **더하고**(qty = 기보유 + ordered) `avgPrice` 를 **건드리지 않는다**(기보유 평단
+ * 유지). 깨지면 아래 가중평균의 기보유 수량·평단이 둘 다 틀린다 — 그 경로를 여는 스펙이 이 계약과 게이트를 승계한다.
+ *
  * @param position pendingOrder를 가진 포지션 1건
  * @param fill { filledQty, avgFillPrice, canceled } — KIS 체결 조회의 **누적** 값
  * @returns { position, closed, appliedQty } — position === null 이면 보유 0(호출부가 배열에서 제거)
@@ -276,8 +280,23 @@ export function applyPendingFill(position, fill) {
 
   // 매도는 보유에서 뺀다. 매수는 주문 수량만큼 낙관적으로 기록해 둔 것을 실제 체결량으로 되돌린다
   // — 기보유분(분할 2차 매수)이 있으면 그건 건드리지 않는다.
-  const qty = isBuy ? Math.max(0, position.qty - ordered) + filled : Math.max(0, position.qty - filled)
+  const prevQty = Math.max(0, position.qty - ordered)
+  const qty = isBuy ? prevQty + filled : Math.max(0, position.qty - filled)
   if (qty === 0) return { position: null, closed: true, appliedQty: filled, realizedPnl }
+
+  // 매수 평단 (후보 BL). 기보유 0 은 옛 식 그대로 — 가중평균 식에 합치면 (0·old + f·a)/f 가 부동소수 오차로
+  // a 와 비트 단위로 달라진다. 기보유 > 0 이면 KIS `pchs_avg_pric`(총매입/보유)과 같은 정의로 가중평균한다.
+  // 0체결 취소·체결가 불명·기존 평단 손상이면 평단 불변 — 주문가·잔고 평단으로 메우거나 손상을 덮어 고치지 않는다
+  // (어긋남은 AU-3 동기화가 충돌로 드러낸다). 반올림 안 함(avgFill = A/Q 도 반올림하지 않는다 · 같은 규약).
+  const oldAvg = position.avgPrice
+  const fillOk = avgFill > 0 && Number.isFinite(avgFill)
+  const buyAvg = !isBuy
+    ? null
+    : prevQty === 0
+      ? (avgFill > 0 ? avgFill : null)
+      : filled > 0 && fillOk && Number.isFinite(oldAvg) && oldAvg > 0
+        ? (prevQty * oldAvg + filled * avgFill) / qty
+        : null
 
   return {
     // stopLoss·takeProfit·trailingStop·entryDate는 전부 가격 기준선이라 수량과 무관하다 — 유지한다.
@@ -285,7 +304,7 @@ export function applyPendingFill(position, fill) {
     position: {
       ...rest,
       qty,
-      ...(isBuy && avgFill > 0 ? { avgPrice: avgFill } : {}),
+      ...(buyAvg !== null ? { avgPrice: buyAvg } : {}),
     },
     closed: true,
     appliedQty: filled,

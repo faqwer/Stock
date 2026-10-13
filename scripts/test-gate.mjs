@@ -437,6 +437,66 @@ check('★ 2차 매수 부분체결 → 기보유 + 실제 체결분', () => {
   assert.equal(r.position.qty, 23) // 기보유 20 + 체결 3
 })
 
+// ── 후보 BL — 매수 체결 시 평단 가중평균 (docs/WORK-2026-10-13-bl-buy-fill-weighted-avg.md) ──
+console.log('\nG-BL1 매수 체결 평단 가중평균 (applyPendingFill)')
+const blHeld = (extra = {}) => ({ ...withPending('buy', 10), qty: 30, ...extra }) // 기보유 20 + 주문 10
+
+check('G-BL1 ⓐ 기보유 20 + 전량 체결 10 → 가중평균', () => {
+  const r = applyPendingFill(blHeld(), { filledQty: 10, avgFillPrice: 98000 })
+  assert.equal(r.position.qty, 30)
+  assert.equal(r.position.avgPrice, (20 * 100000 + 10 * 98000) / 30)
+})
+
+check('G-BL1 ⓑ 기보유 20 + 부분체결 3 취소 → 체결분만 가중', () => {
+  const r = applyPendingFill(blHeld(), { filledQty: 3, avgFillPrice: 98000, canceled: true })
+  assert.equal(r.position.qty, 23)
+  assert.equal(r.position.avgPrice, (20 * 100000 + 3 * 98000) / 23)
+})
+
+check('G-BL1 ⓒ 기보유 0 → 옛 식과 비트 동일 (가중평균 식이면 어긋나는 숫자 쌍)', () => {
+  // f=10·a=1000.002 는 (f*a)/f = 1000.0020000000001 ≠ a — 기보유 0 분기를 가중평균에 합치면 이 단언이 잡는다.
+  const f = 10
+  const a = 1000.002
+  assert.notEqual((f * a) / f, a)
+  const before = withPending('buy', f)
+  const r = applyPendingFill(before, { filledQty: f, avgFillPrice: a })
+  assert.equal(r.position.avgPrice, a)
+  const { pendingOrder, ...rest } = before
+  assert.deepStrictEqual(r, { position: { ...rest, qty: f, avgPrice: a }, closed: true, appliedQty: f, realizedPnl: 0 })
+})
+
+check('G-BL1 ⓓ 기보유 20 + 체결가 불명(없음·0·NaN·Infinity) → 평단 불변', () => {
+  for (const fill of [{ filledQty: 10 }, { filledQty: 10, avgFillPrice: 0 }, { filledQty: 10, avgFillPrice: NaN }, { filledQty: 10, avgFillPrice: Infinity }]) {
+    const r = applyPendingFill(blHeld(), fill)
+    assert.equal(r.position.qty, 30, JSON.stringify(fill))
+    assert.equal(r.position.avgPrice, 100000, String(fill.avgFillPrice))
+  }
+})
+
+check('G-BL1 ⓔ 기보유 20 + 0체결 취소 → 평단 불변 (체결가가 와도 쓰지 않는다)', () => {
+  const r = applyPendingFill(blHeld(), { filledQty: 0, avgFillPrice: 98000, canceled: true })
+  assert.equal(r.position.qty, 20)
+  assert.equal(r.position.avgPrice, 100000)
+})
+
+check('G-BL1 ⓕ 기보유 20 + 기존 평단 손상(0·"abc") → 손상값 그대로 (체결가로 덮지 않는다)', () => {
+  for (const bad of [0, 'abc']) {
+    const r = applyPendingFill(blHeld({ avgPrice: bad }), { filledQty: 10, avgFillPrice: 98000 })
+    assert.equal(r.position.avgPrice, bad)
+  }
+})
+
+check('G-BL2 applyPendingFill 소스 — 무조건 덮어쓰기 부재 · 가중평균 식 존재', () => {
+  const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'executor.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('export function applyPendingFill(')
+  assert.notEqual(start, -1, 'applyPendingFill 시작을 못 찾았다')
+  const end = src.indexOf('\n}\n', start)
+  assert.notEqual(end, -1, 'applyPendingFill 끝(줄바꿈 } 줄바꿈)을 못 찾았다')
+  const body = src.slice(start, end)
+  assert.doesNotMatch(body, /isBuy\s*&&\s*avgFill\s*>\s*0\s*\?\s*\{\s*avgPrice:\s*avgFill\s*\}/)
+  assert.match(body, /prevQty\s*\*\s*oldAvg\s*\+\s*filled\s*\*\s*avgFill/)
+})
+
 const noPending = [pos('005930')]
 const noPendingResult = await resolvePendingOrders(noPending, { dryRun: true })
 check('pending이 없으면 배열을 그대로 돌려준다 (IO 없음)', () => {
