@@ -23566,7 +23566,8 @@ console.log('\n후보 CC — 월간 보유 표시명 (G-CC1~G-CC6)')
     nums.forEach((v, i) => assert.equal(v, i + 1, `마이그레이션 번호에 공백·중복이 있다: ${names[i]}`))
     const f = names.find((n) => n.startsWith('0028_'))
     assert.ok(f, '0028 마이그레이션이 없다')
-    assert.equal(nums.at(-1), 28, `0028 이 최대 번호가 아니다: ${names.at(-1)}`)
+    // "최대 번호" 는 CC 커밋 시점의 성질이었다 — 뒤 마이그레이션(0029 BK-3~)이 오면 영구 빨강이라 연속성(위)만 남긴다.
+    assert.ok(nums.at(-1) >= 28, `최대 번호(${names.at(-1)})가 28 미만이다`)
     // ⛔ CR 을 단언하지 마라 — `*.sql` 은 `text=auto` 라 autocrlf PC 의 체크아웃이 CRLF 다(커밋 게이트가
     //    PC 마다 빨개진다 · CC 리뷰 차단). LF 는 저장소(index) 기준이고 여기서는 정규화해 잰다.
     const raw = readFileSync(join(migDir, f), 'utf8').replace(/\r\n/g, '\n')

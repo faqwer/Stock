@@ -2002,8 +2002,8 @@ ok('★★ 0024 는 v7 이 v8 보다 먼저 · 조건부 claim 2회 · fail-safe
   m0024Code.indexOf('데몬 응답 없음') < m0024Code.indexOf('데몬 미기동') &&
     (m0024Code.match(/where id = 1 and stale_alerted_at is null/gi) ?? []).length === 2 &&
     (m0024Code.match(/update public\.daemon_heartbeat set stale_alerted_at = null where id = 1/gi) ?? []).length >= 2)
-ok('★★ 0024 뒤 check_daemon_alive 재정의는 0026(후보 AN) 하나뿐이다 (정의가 늘면 소유자 확인)',
-  migrations.filter((m) => m.version > 24 && /function public\.check_daemon_alive/i.test(m.sql)).map((m) => m.version).join() === '26')
+ok('★★ 0024 뒤 check_daemon_alive 재정의는 0026(후보 AN)·0029(후보 BK-3) 둘뿐이다 (정의가 늘면 소유자 확인)',
+  migrations.filter((m) => m.version > 24 && /function public\.check_daemon_alive/i.test(m.sql)).map((m) => m.version).join() === '26,29')
 
 // ── 축 7: 0026(후보 AN) — check_daemon_alive() 의 새 소유자 · v8 하한을 watchdog_not_started_hhmm() 에서 파생
 const m0026 = migrations.find((m) => m.version === 26)?.sql ?? ''
@@ -2030,8 +2030,91 @@ ok('★★ 0026 은 EXECUTE 를 어느 롤에도 주지 않는다 · v7 이 v8 �
   /revoke all on function public\.check_daemon_alive\(\) from service_role/i.test(m0026Code) &&
     !/grant execute/i.test(m0026Code) &&
     m0026Code.indexOf('데몬 응답 없음') < m0026Code.indexOf('데몬 미기동'))
-ok('★★ 0026 이후 마이그레이션이 check_daemon_alive 를 다시 정의하지 않는다 (정의가 둘이 되면 소유자 확인)',
-  migrations.filter((m) => m.version > 26 && /function public\.check_daemon_alive/i.test(m.sql)).length === 0)
+ok('★★ 0026 뒤 check_daemon_alive 재정의는 0029(후보 BK-3) 하나뿐이다 (정의가 늘면 소유자 확인)',
+  migrations.filter((m) => m.version > 26 && /function public\.check_daemon_alive/i.test(m.sql)).map((m) => m.version).join() === '29')
+
+// ── 축 8: 0029(후보 BK-3) — check_daemon_alive() 의 새 소유자 · 발송 문구 2개만 바꿨다
+//
+// 비문구 diff 0 의 정의: 주석·schema_version 줄을 뺀 코드에서 두 `'text', format(` ~ `)),` 블록(발송 본문
+//   빌더)을 자리표시로 접으면 0026 과 **줄 배열이 바이트 동일**하다. 집합 비교가 아니라 순서까지 잰다 —
+//   v7 → v8 평가 순서·claim/되돌리기·임계·상한 중 무엇을 옮기거나 바꿔도 빨강이다.
+const m0029 = migrations.find((m) => m.version === 29)?.sql ?? ''
+const codeOf = (sql) => sql.replace(/\r\n/g, '\n').split('\n')
+  .filter((l) => !/^\s*--/.test(l) && !/insert into public\.schema_version/i.test(l))
+  .map((l) => l.replace(/\s+--.*$/, ''))
+const foldMsgs = (ls) => {
+  const out = []
+  const msgs = []
+  for (let i = 0; i < ls.length; i++) {
+    if (/'text', format\($/.test(ls[i].trim())) {
+      const j = ls.findIndex((l, k) => k > i && /\)\),$/.test(l.trim()))
+      if (j < 0) return { out: null, msgs }
+      msgs.push(ls.slice(i + 1, j + 1).join('\n'))
+      out.push('<MSG>')
+      i = j
+    } else out.push(ls[i])
+  }
+  return { out, msgs }
+}
+const f26 = foldMsgs(codeOf(m0026))
+const f29 = foldMsgs(codeOf(m0029))
+const firstDiff = (a, b) => {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) return `#${i}\n- ${a[i]}\n+ ${b[i]}`
+  return ''
+}
+ok('★ v29 마이그레이션이 로더에 인식된다 · schema_version 29', m0029.length > 0 && /values \(29\) on conflict do nothing/.test(m0029))
+ok('★★★ BK-3: 0026 → 0029 비문구 diff 0 (발송 본문 2블록을 접으면 줄 배열 동일 · 순서 포함)',
+  !!f26.out && !!f29.out && f26.msgs.length === 2 && f29.msgs.length === 2 && f26.out.join('\n') === f29.out.join('\n'),
+  f26.out && f29.out ? firstDiff(f26.out, f29.out) : '블록 경계를 찾지 못했다')
+ok('★★★ BK-3: 0029 의 v8 조건 = 임계 함수 하한 + 1530 상한 · 임계 함수 정의 1회 · EXECUTE 0 (0024·0026 승계)',
+  /v_th\s*:=\s*public\.watchdog_not_started_hhmm\(\);/.test(m0029) &&
+    /v_hhmm >= v_th\s*\n\s*and v_hhmm < 1530/.test(m0029.replace(/\r\n/g, '\n')) &&
+    (m0029.match(/create or replace function public\.watchdog_not_started_hhmm\(\)/gi) ?? []).length === 1 &&
+    !/grant execute/i.test(m0029))
+
+// 문구 — PG `format()` 의 %N$s 를 그대로 펼쳐 실제 본문을 만들고 형식을 잰다(BK §4.2 · Q2).
+//   인자 자리에는 대표값을 넣는다 — 줄 구조만 보는 단언이다(인자 식 자체는 아래 단언이 소스로 잰다).
+const fmtOf = (msg) => (msg.match(/^\s*'((?:[^']|'')*)',/) ?? [])[1]?.replace(/''/g, "'") ?? ''
+const render = (f, args) => f.replace(/%(\d+)\$s/g, (_, n) => String(args[Number(n) - 1]))
+const v7Txt = render(fmtOf(f29.msgs[0] ?? ''), [7, '\n', '10-13 10:05', '모의투자'])
+const v8Txt = render(fmtOf(f29.msgs[1] ?? ''), [3, '\n', '09:25', '10-13 09:25', '모의투자'])
+const msgShape = (txt, name) => {
+  const L = txt.split('\n')
+  return [
+    [L[0].startsWith(`🚨 데몬 ${name} — `), `1줄이 '🚨 데몬 ${name} — ' 로 시작하지 않는다`],
+    [[...L[0]].length <= 30, `1줄 ${[...L[0]].length}자 > 30`],
+    [!!L[1]?.includes('손절') && L[1].endsWith('(클라우드 감시자)'), '2줄 = 손절 영향 + 끝 (클라우드 감시자) 아님'],
+    [!!L[2]?.startsWith('→ '), '3줄이 → 행동이 아니다'],
+    [L[3] === '', '4줄이 빈 줄이 아니다'],
+    [/^\d\d-\d\d \d\d:\d\d · 모의투자$/.test(L[4] ?? ''), '꼬리가 MM-DD HH:MM · 모드 가 아니다'],
+    [L.length === 5, `줄 수 ${L.length} ≠ 5`],
+    [!/\[자동매매\]|https?:|미설정|parse_mode|%s|%\d/.test(txt), '[자동매매]·URL·미설정·parse_mode·미치환 자리 중 하나가 있다'],
+  ].filter(([c]) => !c).map(([, why]) => why)
+}
+const bad7 = msgShape(v7Txt, '응답 없음')
+const bad8 = msgShape(v8Txt, '미기동')
+ok('★★★ BK-3: v7 문구 형식 (🚨 · 30자 · 영향+(클라우드 감시자) · → · 꼬리)', bad7.length === 0, bad7.join(' · ') + '\n' + v7Txt)
+ok('★★★ BK-3: v8 문구 형식 (🚨 · 30자 · 영향+(클라우드 감시자) · → · 꼬리)', bad8.length === 0, bad8.join(' · ') + '\n' + v8Txt)
+// 인자 — 최대 자리 번호 = 인자 수(자리 누락·남는 인자 0) · 모드는 하트비트 mode(미지는 추측 대신 '모드 미확인') ·
+//   꼬리 시각은 v_now_kst(v8 판정과 같은 KST 벽시계) · v8 임계는 v_th 파생(리터럴 사본 0 · G-AN1).
+const argsOf = (msg) => {
+  const rest = msg.split('\n').slice(1).join(' ').replace(/\)\),\s*$/, '')
+  let depth = 0, n = 1
+  for (const ch of rest.replace(/'(?:[^']|'')*'/g, "''")) { if (ch === '(') depth++; else if (ch === ')') depth--; else if (ch === ',' && depth === 0) n++ }
+  return n
+}
+const maxSlot = (msg) => Math.max(...[...fmtOf(msg).matchAll(/%(\d+)\$s/g)].map((m) => Number(m[1])))
+const MODE_EXPR = "case (select h.mode from public.daemon_heartbeat h where h.id = 1) when 'live' then '⚠️ 실투자' when 'paper' then '모의투자' else '모드 미확인' end"
+ok('★★ BK-3: 자리 수 = 인자 수 (v7 4 · v8 5) · 모드 = 하트비트 mode · 시각 = v_now_kst · v8 임계 = v_th 파생',
+  f29.msgs.length === 2 &&
+    argsOf(f29.msgs[0]) === 4 && maxSlot(f29.msgs[0]) === 4 &&
+    argsOf(f29.msgs[1]) === 5 && maxSlot(f29.msgs[1]) === 5 &&
+    f29.msgs.every((m) => m.includes(MODE_EXPR) && m.includes("to_char(v_now_kst, 'MM-DD HH24:MI')")) &&
+    f29.msgs[1].includes("to_char(make_time(v_th / 100, v_th % 100, 0), 'HH24:MI')"),
+  f29.msgs.map((m) => `args=${argsOf(m)} slots=${maxSlot(m)}`).join(' · '))
+ok('★★ BK-3: 0029 에 [자동매매] 0 (주석 포함)', m0029.length > 0 && !m0029.includes('[자동매매]'))
+ok('★★ 0029 이후 마이그레이션이 check_daemon_alive 를 다시 정의하지 않는다 (정의가 둘이 되면 소유자 확인)',
+  migrations.filter((m) => m.version > 29 && /function public\.check_daemon_alive/i.test(m.sql)).length === 0)
 
 // ---------------------------------------------------------------------------
 console.log('\n[8] Realtime publication — DELETE 이벤트 유출 방지 (§10 · S1 리뷰 차단 2)')
