@@ -1619,6 +1619,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
         assert.equal(calls.length, 1, `텔레그램 알림이 정확히 1건 발송돼야 한다 (실제: ${calls.length})`)
         assert.match(calls[0], /차단/, `알림 문구에 "차단" 이 없다: ${calls[0]}`)
         assert.match(calls[0], /\.env 없음/, `알림에 게이트 사유가 실려야 한다: ${calls[0]}`)
+        bkAssertBody(calls[0], '자동 START 게이트 차단') // 후보 BK — detail(.env 경로)이 본문에 없다
       } finally {
         globalThis.Date = origDate
       }
@@ -1631,15 +1632,16 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   // 3) 성공/실패 문구 구분 — spawn 실패 경보가 게이트 차단 경보와 다른 문구를 쓴다.
   //    (spawn 자체를 mock 하기가 무거우므로 성공 경로가 아니라 blocked 문구의 차별성을
   //    다시 확인해, 두 실패 유형이 하나로 접히지 않는지 잠근다.)
-  check('★ blocked 알림에 "차단", spawn 실패 알림에 "spawn 실패" 가 각각 실린다 (문구 구분)', () => {
+  check('★ blocked 알림에 "차단", 실행 시작 실패 알림에 "실행 시작 실패" 가 각각 실린다 (문구 구분 · 후보 BK 어휘)', () => {
     const src = readFileSync(guiDaemonControlJs, 'utf8')
     assert.match(src, /차단/, 'blocked 알림에 "차단" 이 없다 — 실패 유형 구분 상실')
-    assert.match(src, /spawn 실패/, 'spawn 실패 알림에 "spawn 실패" 가 없다 — 실패 유형 구분 상실')
+    assert.match(src, /실행 시작 실패/, 'spawn 실패 알림에 "실행 시작 실패" 가 없다 — 실패 유형 구분 상실')
     // U-1: 자동 기동은 항상 실거래(--dry-run 없음). 문구에서도 dryRun 이 false 로 나가는지.
     assert.match(src, /startDaemon\(roots,\s*false\)/,
       '자동 START 는 startDaemon(roots, false) — 항상 실거래여야 한다(U-1)')
-    // live 자동 기동 시 문구 구분(스펙 §⑦ live: 관문).
-    assert.match(src, /실전\(LIVE\)/, '알림 문구에 "실전(LIVE)" 이 없다 — live 자동 기동을 인지시켜야 한다')
+    // live 자동 기동 시 문구 구분(스펙 §⑦ live: 관문 · 후보 BK §4.4 어휘 — 모의투자 / ⚠️ 실투자).
+    assert.match(src, /⚠️ 실투자/, '알림 문구에 "⚠️ 실투자" 가 없다 — live 자동 기동을 인지시켜야 한다')
+    assert.doesNotMatch(src, /실전\(LIVE\)|모의\(paper\)|드라이런: 아니오/, '자동 START 알림에 옛 모드 어휘가 남았다(후보 BK §4.4)')
   })
 
   // 4) idem — 같은 슬롯에 두 번 발화되지 않는다. GUI 재시작으로 모듈이 리로드되어도
@@ -1868,6 +1870,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       // ⚠️ /편성/ 로는 못 잡는다 — 옛 마지막 줄("편성을 끝내고…")이 **사유와 무관하게** 매칭돼
       //    지연 사유 삼항을 뒤집어도 초록이었다(T3 리뷰). 사유 문자열 자체로 좁힌다.
       assert.match(calls[0], /계획 편성 실행 중/, `상한 알림에 이 축의 지연 사유가 없다: ${calls[0]}`)
+      bkAssertBody(calls[0], '자동 START 지연 상한(편성)') // 후보 BK — 편성 락 pid 가 본문에 없다
       const after = await withNoSpawn(() => atFixedTime('2026-08-07T09:20:20+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(after, 'skipped', `확정 후에는 재시도하지 않는다 (실제: ${after})`)
       assert.equal(calls.length, 1, `재발송이 있었다: ${calls.length}건`)
@@ -2037,6 +2040,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
         `상한 도달 알림이 자동 기동을 약속한다 — 사용자를 무감시 공백에 세워 둔다: ${calls[0]}`)
       assert.match(calls[0], /수동 START/, `수동 START 가 필요하다는 안내가 없다: ${calls[0]}`)
       assert.match(calls[0], /손절 감시가 돌지 않습니다/, `지금 감시가 0 이라는 사실이 빠졌다: ${calls[0]}`)
+      bkAssertBody(calls[0], '자동 START 지연 상한(브리핑)')
       // 사유에 따라 **사용자가 찾을 대상**이 다르다(옛 고정 문구 "편성을 끝내고" = 엉뚱한 곳 안내).
       assert.match(calls[0], /장전 브리핑\(2단계\)이 끝나면/,
         `다음 할 일이 사유와 갈렸다 — 브리핑 지연인데 편성을 가리킨다: ${calls[0]}`)
@@ -2169,7 +2173,8 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       assert.equal(r, 'failed', `기동 직후 끝난 데몬을 ${r} 로 읽었다`)
       assert.equal(calls.length, 1, `알림 ${calls.length}건`)
       assert.match(calls[0], /기동 직후 종료/)
-      assert.match(calls[0], /종료 코드: 3/)
+      assert.match(calls[0], /종료 코드 3/)
+      bkAssertBody(calls[0], 'G-BC1 ⓐ 기동 직후 종료') // 후보 BK — 🚨 · 첫 줄 ≤30 · pid·경로 0
       assert.doesNotMatch(calls[0], /성공/, '실패 알림에 "성공" 이 섞였다')
       assert.doesNotMatch(calls[0], /daemon\.mjs|bc1-repo|[A-Za-z]:\\/, '알림에 경로가 실렸다')
       const s = apPhase('2026-08-07T08:56:00+09:00')
@@ -2184,7 +2189,9 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       assert.equal(r, 'started', `살아 있는 데몬을 ${r} 로 읽었다`)
       assert.equal(calls.length, 1, `알림 ${calls.length}건`)
       assert.match(calls[0], /자동 START 성공/)
-      assert.match(calls[0], /기동 확인: 2초 생존/)
+      assert.match(calls[0], /기동 확인 2초 생존/)
+      assert.match(calls[0], /^✅ /, '성공 알림의 등급이 ✅ 가 아니다')
+      bkAssertBody(calls[0], 'G-BC1 ⓑ 자동 START 성공') // 후보 BK — pid 는 로그로만
       assert.equal(apPhase('2026-08-07T08:56:00+09:00').phase, 'STARTED')
     })
   })
@@ -2349,6 +2356,8 @@ console.log('\n데몬 무응답 감시 (3분 임계 / 중복 방지 / 드라이�
     assert.equal(calls.length, 1, `알림이 정확히 1건이어야 한다 (실제: ${calls.length}건)`)
     assert.match(calls[0], /응답하지 않습니다/, `문구가 무응답을 말해야 한다: ${calls[0]}`)
     assert.match(calls[0], /손절/, `손절 감시 위험을 말해야 한다: ${calls[0]}`)
+    bkAssertBody(calls[0], 'GUI 무응답 감시') // 후보 BK — 🚨 · UTC ISO·pid 0
+    assert.doesNotMatch(calls[0], /\d{4}-\d{2}-\d{2}T\d{2}:/, `꼬리 시각이 UTC ISO 원값이다: ${calls[0]}`)
   })
 
   await check('★★ 중복 방지 — 같은 무응답 구간에서 두 번째 폴링은 알림을 내지 않는다', async () => {
@@ -11311,7 +11320,7 @@ const y5MakeRoot = ({ nowIso, heartbeat = { dryRun: false }, daemonAlive = false
   if (heartbeat) {
     writeFileSync(
       join(dataRoot, 'state', 'daemon-status.json'),
-      JSON.stringify({ lastTickAt: nowIso, dryRun: heartbeat.dryRun }),
+      JSON.stringify({ lastTickAt: nowIso, ...heartbeat }), // heartbeat = { dryRun[, mode] } — mode 는 G-BK3 만 준다
     )
   }
   const mk = (n) => Array.from({ length: n }, (_, i) => ({ ticker: String(100000 + i) }))
@@ -11431,6 +11440,8 @@ await check('G-Y5c 모드 추측 금지 — 하트비트 부재면 실행 0 · 2
     assert.equal(sent.length, 1, `미실행 알림은 정확히 1건 (실제: ${sent.length})`)
     assert.match(sent[0], /미실행/, `문구에 미실행이 없다: ${sent[0]}`)
     assert.match(sent[0], /기동 이력/, `사유가 실려야 한다: ${sent[0]}`)
+    bkAssertBody(sent[0], 'G-Y5 장후 미실행') // 후보 BK — 🚨
+    assert.match(sent[0], /^🚨 장후 정산 미실행/, `미실행 등급이 🚨 가 아니다: ${sent[0]}`)
     const m = y5Marker(roots)
     assert.deepEqual(m?.steps, { settle: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' }, `steps: ${JSON.stringify(m?.steps)}`)
     assert.equal(m?.dryRun, null, `미실행 마커의 dryRun 은 null 이어야 한다: ${JSON.stringify(m?.dryRun)}`)
@@ -11536,6 +11547,8 @@ await check('G-Y5h 실패가 뒤를 막지 않는다 + 결과 분류 4종 — fa
     // 알림은 패스당 1건이다(⛔ 단계마다 보내지 마라).
     assert.equal(sent.length, 1, `요약 알림이 ${sent.length}건이다 — 하루 1건이 이 패스의 계약이다`)
     assert.match(sent[0], /일부 실패/, `실패가 요약에 드러나야 한다: ${sent[0]}`)
+    bkAssertBody(sent[0], 'G-Y5 장후 일부 실패') // 후보 BK — ⚠️
+    assert.match(sent[0], /^⚠️ 장후 정산 일부 실패/, `일부 실패 등급이 ⚠️ 가 아니다: ${sent[0]}`)
   })
 })
 
@@ -13061,6 +13074,8 @@ await check('G-AG18 ⓐ 자동 경로 blocked → 알림 정확히 1건 · 사�
     //      유형이고, 게이트 문구(버튼용 안내)를 그대로 실으면 알림이 사용자를 엉뚱한 행동으로 안내한다.
     assert.doesNotMatch(m, /기동|정지|중지|멈추|기다|STOP/, `기동 약속·정지/대기 지시가 실렸다:\n${m}`)
     assert.doesNotMatch(m, /감시 대상 수를 확정할 수 없어/, `게이트 reason 이 그대로 실렸다:\n${m}`)
+    bkAssertBody(m, 'G-AG18 ⓐ 브리핑 차단') // 후보 BK — 🚫
+    assert.match(m, /^🚫 /, '브리핑 차단 알림의 등급이 🚫 가 아니다')
   })
 })
 
@@ -13137,6 +13152,7 @@ await check('G-AG18 ⓓ-1 마커 부재로 죽은 failed → 알림 정확히 1�
     assert.match(m, /1단계/, `스테이지 번호가 없다:\n${m}`)
     assert.doesNotMatch(m, /\?단계/, `스테이지 번호가 마커(r.stageNo)에서 왔다 — 이 경로에서는 항상 undefined 다:\n${m}`)
     assert.match(m, /결과를 남기지 못하고/, `사유 한 줄이 없다:\n${m}`)
+    bkAssertBody(m, 'G-AG18 ⓓ-1 브리핑 무마커 실패') // 후보 BK
     assert.match(m, /신규 진입은 0건/, `신규 진입 0 축이 없다:\n${m}`)
     assert.match(m, /손절 감시/, `보유 감시 축이 없다:\n${m}`)
     // 무인 알림에 행동 지시를 넣으면 사용자를 **무감시 공백으로 안내한다**(ⓐ 와 같은 축).
@@ -17965,6 +17981,7 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
       assert.equal(env, '2026-05-01')
       assert.equal(calls.notify.length, 1, `done 인데 알림이 ${calls.notify.length}건`)
       assert.ok(calls.notify[0].includes('달력 오판') && calls.notify[0].includes('100 → 150'), calls.notify[0])
+      bkAssertBody(calls.notify[0], 'G-AW1 달력 오판 경보') // 후보 BK — 첫 줄 ≤30 · 날짜·근거는 아래 줄
     })
     // 상한 초과(ⓑ) — 시계를 지연 상한 − 브리핑 상한 + 1분으로 둔다(BG-3 이후 TOO_LATE 의 유일한 경로).
     const lateMin = awDc.AUTO_START_DEFER_DEADLINE_MIN - awPm.PREMARKET_MAX_MINUTES + 1
@@ -17983,6 +18000,7 @@ console.log('\n후보 AW-1 — 달력 오판 확인 (G-AW1)')
       assert.equal(calls.notify.length, 2, 'blocked 후속 알림이 1건이 아니다')
       // BG-2 — 데몬 코드는 사라졌다. 남는 코드의 BLOCKED_CAUSE 문구가 실려야 한다(undefined 금지).
       assert.ok(calls.notify[1].includes('보유 포지션 파일을 읽지 못했습니다'), calls.notify[1])
+      bkAssertBody(calls.notify[1], 'G-AW1 달력 오판일 브리핑 후속') // 후보 BK
     })
     await awCase('2026-08-17', { stdout: awMarker('OPEN', '2026-08-17'), brief: { ok: false, result: 'failed', resultLineSeen: true } }, (_o, calls) => {
       assert.equal(calls.notify.length, 1, '마커 있는 failed 에 후속이 나갔다')
@@ -21599,7 +21617,7 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
       assert.equal(f, 'failed', `무장 키가 기동 경로(startDaemon)에 닿지 않았다: ${f}`)
       assert.equal(existsSync(join(data, 'logs')), false, '실제 데몬 spawn 이 시도됐다')
       // 알림 키가 무장 경로를 말해야 한다 — 발화하지 않은 슬롯 시각을 찍지 않는다.
-      assert.ok(notes.length === 1 && notes[0].includes(`(${iso} 달력 오판 확인 무장)`) && !notes[0].includes(bg3Dc.AUTO_START_TIMES[0]), `무장 경로 알림 키가 어긋났다: ${notes.join(' | ')}`)
+      assert.ok(notes.length === 1 && notes[0].includes(`${iso} 달력 오판 확인 무장`) && !notes[0].includes(bg3Dc.AUTO_START_TIMES[0]), `무장 경로 알림 키가 어긋났다: ${notes.join(' | ')}`)
 
       // TOO_LATE — 브리핑 0 · 무장 1 · 지연 사유가 없어 다음 폴링에 바로 기동 시도(보유 감시 회복).
       const isoLate = '2026-02-16'
@@ -24262,6 +24280,43 @@ console.log('\n후보 Y-2 — 월간 보유 국면 배율 축소 매도 (G-Y2a~G
       assert.equal(y2Log(root).length, 0, '드라이런이 계측 로그를 썼다(로그는 파티션이 없다)')
     })
   })
+
+  // 후보 BK (BK-1 리뷰 이월) — 드라이런 예약 알림의 모드 표기가 제목 끝이면 첫 줄이 31~33자라 **하필 그 표기가 접힌다**.
+  // 실제 재배치를 fetch 스텁으로 돌려 나간 본문을 잰다(실발송 0 · 텔레그램 외 네트워크는 거부).
+  check('G-BK1 ⓓ 재배치 예약 알림 실측(드라이런) — 첫 줄 ≤30 · 테스트 표기는 꼬리 줄 · 제목에 0', () => {
+    const work = mkdtempSync(join(tmpdir(), 'gate-bk-roll-'))
+    try {
+      const sink = join(work, 'sent.jsonl')
+      const preload = join(work, 'fetch-stub.mjs')
+      writeFileSync(
+        preload,
+        "import { appendFileSync } from 'node:fs'\n" +
+          'globalThis.fetch = async (u, init) => {\n' +
+          "  if (!String(u).includes('/sendMessage')) throw new Error('게이트: 텔레그램 외 네트워크 금지')\n" +
+          '  appendFileSync(process.env.BK_TG_SINK, JSON.stringify(JSON.parse(init.body).text) + "\\n")\n' +
+          "  return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { 'content-type': 'application/json' } })\n" +
+          '}\n',
+      )
+      y2With(y2Root({ dry: y2Fixture() }), (root) => {
+        const r = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs'), '--dry-run'], {
+          env: { ...process.env, ...CONFIGURED_ENV, STOCK_ROOT: root, BK_TG_SINK: sink },
+          encoding: 'utf8',
+          timeout: 30_000,
+        })
+        assert.equal(r.status, 0, `exit ${r.status}: ${r.stderr}`)
+      })
+      const sent = existsSync(sink) ? readFileSync(sink, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
+      const reserved = sent.filter((b) => /^⚠️ 월간 보유 (탈락|축소) /.test(b))
+      assert.ok(reserved.some((b) => b.startsWith('⚠️ 월간 보유 축소 ')), `축소 예약 알림이 나가지 않았다 — 픽스처가 무너졌다: ${sent.map((b) => b.split('\n')[0]).join(' | ')}`)
+      for (const b of reserved) {
+        bkAssertBody(b, `재배치 예약 ${b.split('\n')[0]}`)
+        assert.ok(!b.split('\n')[0].includes('테스트'), `제목에 모드 표기가 남았다: ${b.split('\n')[0]}`)
+        assert.equal(b.split('\n').at(-1), '테스트', `드라이런 예약 알림 꼬리 줄이 테스트가 아니다:\n${b}`)
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true })
+    }
+  })
 }
 // ---------------------------------------------------------------------------
 // 후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 엔진 쪽 · G-BK4)
@@ -24478,6 +24533,106 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
     const b = d.indexOf("if (hostGuard.action === 'REFUSE')", a)
     assert.ok(a > 0 && b > a, '가드 호출 구간을 찾지 못했다')
     assert.match(d.slice(a, b), /if \(hostGuard\.detail\) log\(`원격 데몬 확인 상세 — \$\{hostGuard\.detail\}`\)/, '데몬이 detail 을 로그에 쓰지 않는다 — 진단값이 사라진다')
+  })
+
+  // ── G-BK2 소스 (BK-2 · GUI main) — 모든 GUI 발송은 sendAutoStartNotification(또는 주입된 deps.notify)을 지난다.
+  //    리터럴 인자의 첫 글자가 등급 7종 · [자동매매] 0 · 원문 진단값(pid·detail·result.error·e.message·stderr) 0.
+  //    변수 인자(alertText·buildSummaryMessage)는 값 단언(G-AW1·G-Y5·G-BK3)이 잰다 — 여기서는 머리 리터럴만 본다.
+  check('G-BK2 소스 (GUI main) — 발송 리터럴 첫 글자 등급 · [자동매매] 0 · pid·detail·result.error·stderr 0', () => {
+    const GRADES = ['🚨', '🚫', '⚠️', '✅', '📊', 'ℹ️']
+    const firstLit = (x) => {
+      const m = x.match(/^\s*[`'"]([\s\S]{0,4})/)
+      return m ? m[1] : null
+    }
+    let literals = 0
+    for (const f of ['daemonControl.ts', 'premarket.ts', 'postmarket.ts', 'marketOpenProbe.ts', 'keepAwake.ts']) {
+      const src = bkSrc('gui', 'main', f)
+      assert.ok(!src.includes('[자동매매]'), `gui/main/${f} 에 [자동매매] 접두가 남았다(Q2)`)
+      for (const callee of ['sendAutoStartNotification(', 'deps.notify(']) {
+        for (let i = src.indexOf(callee); i >= 0; i = src.indexOf(callee, i + 1)) {
+          const after = src.slice(i + callee.length)
+          const arg = after.match(/^\s*roots,\s*/) // 정의(roots: Roots)·import·주석은 여기서 빠진다
+          if (!arg) continue
+          const head = firstLit(after.slice(arg[0].length))
+          if (head === null) continue
+          literals += 1
+          const end = after.search(/\n\s*\)/)
+          assert.ok(end > 0, `${f}: 발송 인자 끝을 찾지 못했다`)
+          const seg = after.slice(0, end)
+          assert.ok(GRADES.some((g) => head.startsWith(g)), `${f}: 발송 리터럴 첫 글자가 등급이 아니다: ${seg.slice(0, 120)}`)
+          assert.doesNotMatch(seg, /\bpid\b|\.detail\b|result\.error|e\.message|stderr|lastTickAt\}|\(\$\{key\}\)/, `${f}: 발송 인자에 원문 진단값:\n${seg}`)
+        }
+      }
+    }
+    // daemonControl 6(무응답·지연 상한·차단·실행 시작 실패·기동 직후 종료·성공) · premarket 2 · marketOpenProbe 1 · keepAwake 1
+    assert.equal(literals, 10, `GUI 발송 리터럴이 ${literals}건이다 — 추출이 무너졌거나 발송처가 늘었다`)
+    const mo = bkSrc('gui', 'main', 'marketOpenProbe.ts')
+    const at = mo.match(/function alertText\([\s\S]*?\n {2}return \(\n(?: {4}\/\/.*\n)* {4}`(.{2})/)
+    assert.ok(at && at[1].startsWith('🚨'), 'alertText 머리가 🚨 가 아니다')
+    const pm = bkSrc('gui', 'main', 'postmarket.ts')
+    for (const h of ['`🚨 장후 정산 미실행 — ', '`⚠️ 장후 정산 일부 실패 — ', '`📊 장후 정산 완료 — ']) {
+      assert.ok(pm.includes(h), `장후 요약 머리 리터럴이 없다: ${h}`)
+    }
+  })
+
+  // ── G-BK2 소스 (sync-state · BK-1 리뷰 이월) — 텔레그램 원인은 사람 말 분류만. 원 예외(safe(e)·e.message)·
+  //    실패 목록(failures — 원 예외를 싣는다)·원문 변수(msg·reason)는 콘솔·sync-last 로만 간다(§4.3).
+  check('G-BK2 소스 (sync-state) — alert 원인에 safe(e)·e.message·msg·reason·failures 0 · failEarly 는 고정 분류 문구', () => {
+    const ss = bkSrc('scripts', 'sync-state.mjs')
+    const calls = ss.split('\n').filter((l) => l.includes('alert(syncMessage('))
+    assert.equal(calls.length, 7, `alert(syncMessage( 호출이 ${calls.length}건이다`)
+    for (const l of calls) {
+      assert.doesNotMatch(l, /safe\(|e\.message|failure: (msg|reason)\b|lines: failures/, `텔레그램 원인에 원문이 실린다: ${l.trim()}`)
+    }
+    const fe = ss.match(/await failEarly\(.*\)/g) ?? []
+    assert.equal(fe.length, 2, `failEarly 호출이 ${fe.length}건이다`)
+    for (const l of fe) assert.match(l, /, '[^'`$]+'\)$/, `failEarly 둘째 인자(텔레그램 분류)가 고정 문구가 아니다: ${l}`)
+    assert.match(ss, /async function failEarly\(msg, label\) \{\n[\s\S]*?alert\(syncMessage\(\{ failure: label \}\)\)/, 'failEarly 가 label 을 텔레그램에 쓰지 않는다')
+  })
+
+  // ── G-BK3 (값 · 실경로) — 장후 요약의 모드 표기. 원천은 **오늘 하트비트의 mode** 하나다(dryRun 짝과 같은 판독 ·
+  //    2026-10-13 사용자 판정). 하트비트를 실제로 심고 패스를 끝까지 돌린다(배선까지 잰다).
+  //    누락·손상 케이스에는 일부러 paper `.env` 를 심는다 — .env 로 메우면(원천 둘 · 추측) 여기서 빨개진다.
+  //    ⛔ `실거래` 0건 — 드라이런의 반대말이라 모의투자 계좌가 실전으로 오독된다(§4.4).
+  await check('G-BK3 장후 요약 모드 — 하트비트 mode: paper=모의투자 · live=⚠️ 실투자 · 누락·손상=모드 미확인(.env 대체 0) · 드라이런=테스트 · 짝 null=반대 줄 0 · 실거래 0', async () => {
+    const iso = '2026-08-07T16:00:00+09:00'
+    const cases = [
+      ['paper', { dryRun: false, mode: 'paper' }, '모의투자', '테스트'],
+      ['live', { dryRun: false, mode: 'live' }, '⚠️ 실투자', '테스트'],
+      ['mode 누락', { dryRun: false }, '모드 미확인', '테스트'],
+      ['mode 손상', { dryRun: false, mode: 'PAPER ' }, '모드 미확인', '테스트'],
+      ['드라이런', { dryRun: true, mode: 'paper' }, '테스트', '모의투자'],
+    ]
+    for (const [label, heartbeat, mode, other] of cases) {
+      await y5with({ nowIso: iso, heartbeat }, async ({ roots, sent }) => {
+        writeFileSync(join(roots.data, '.env'), 'TRADING_MODE=paper\n') // 대체 원천 미끼
+        assert.equal(await y5Tick(roots, iso), 'done', `${label}: 패스가 끝나지 않았다`)
+        assert.equal(sent.length, 1, `${label}: 요약 ${sent.length}건`)
+        const m = sent[0]
+        assert.equal(m.split('\n')[0], `📊 장후 정산 완료 — ${mode}`, `${label}: 첫 줄`)
+        assert.ok(m.includes(`다른 기록(${other})에 1종목`), `${label}: 반대 파티션 표기:\n${m}`)
+        assert.ok(!m.includes('실거래'), `${label}: 실거래 표기가 남았다:\n${m}`)
+        bkAssertBody(m, `G-BK3 ${label}`)
+      })
+    }
+    // 소스 — 장후 요약이 .env 를 읽지 않는다(원천 하나).
+    const pmSrc = bkSrc('gui', 'main', 'postmarket.ts')
+    assert.doesNotMatch(pmSrc, /readEnvText|modeOf\(|readTradingMode/, 'postmarket.ts 가 .env 로 계좌 모드를 읽는다 — 원천은 하트비트 mode 하나다')
+    const marker = (dryRun) => ({ date: '2026-08-07', dryRun, steps: { settle: 'ok', rollover: 'ok', core: 'ok', sync: 'ok' }, trigger: 'auto' })
+    // 짝(dryRun) null — "반대" 를 모른다 → 반대 파티션 줄 0 (null 을 테스트로 적지 않는다)
+    const nul = postmarketMod.buildSummaryMessage({ marker: marker(null), settleDetail: '', rolloverNote: null, otherPartition: { count: 2 }, missedReason: null, tradingMode: 'paper' })
+    assert.ok(!nul.includes('다른 기록') && !nul.includes('테스트'), `dryRun null 인데 반대 파티션 줄·테스트가 적혔다:\n${nul}`)
+    const missed = postmarketMod.buildSummaryMessage({
+      marker: { ...marker(null), steps: { settle: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' } },
+      settleDetail: '',
+      rolloverNote: null,
+      otherPartition: null,
+      missedReason: '오늘 데몬 기동 이력이 없어 모드를 확정할 수 없습니다',
+      tradingMode: 'paper',
+    })
+    // 두 표기는 다른 사실이다 — 미확정 = 하트비트 부재(실행 안 함) · 미확인 = 실행했으나 mode 불명.
+    assert.ok(missed.split('\n').at(-1).endsWith('모드 미확정') && !missed.includes('모드 미확인'), `미실행 꼬리가 모드 미확정이 아니다:\n${missed}`)
+    bkAssertBody(missed, 'G-BK3 미실행')
   })
 }
 

@@ -123,7 +123,8 @@ try {
   const msg = `Supabase 설정 오류 — 동기화 불가: ${e.message}`
   console.error(`❌ ${msg}`)
   recordLast('failed', msg)
-  await alert(syncMessage({ failure: msg }))
+  // 후보 BK — 텔레그램 원인은 분류 문구만 · 원문은 위 로그·sync-last 가 소유한다.
+  await alert(syncMessage({ failure: 'Supabase 설정 오류 — 동기화 불가' }))
   process.exit(1)
 }
 if (!cfg) {
@@ -157,11 +158,14 @@ async function remoteRows(table, query) {
   return rows
 }
 
-/** 가드·판독 단계의 실패 — 아무것도 쓰지 않았다. */
-async function failEarly(msg) {
+/**
+ * 가드·판독 단계의 실패 — 아무것도 쓰지 않았다. `label` 은 텔레그램 원인(사람 말 분류 · 후보 BK §4.3) —
+ * `msg` 원문(경로·URL·예외)은 콘솔·sync-last 로만 간다.
+ */
+async function failEarly(msg, label) {
   console.error(`❌ ${msg}`)
   recordLast('failed', msg)
-  await alert(syncMessage({ failure: msg }))
+  await alert(syncMessage({ failure: label }))
   process.exit(1)
 }
 
@@ -176,7 +180,7 @@ try {
     process.exit(0)
   }
 } catch (e) {
-  await failEarly(`원격 하트비트 판독 실패 — 동기화 불가: ${safe(e)}`)
+  await failEarly(`원격 하트비트 판독 실패 — 동기화 불가: ${safe(e)}`, '원격 하트비트 판독 실패 — 동기화 불가')
 }
 
 let schemaVersion
@@ -186,7 +190,7 @@ try {
   // 투영(capital_bucket·배열 컬럼·doc)이 버전에 따라 갈린다 — 모르는 버전으로 투영하면 거짓 차이가 난다.
   if (!Number.isInteger(schemaVersion) || schemaVersion < 1) throw new Error(`스키마 버전이 정수가 아니다: ${show(schemaVersion)}`)
 } catch (e) {
-  await failEarly(`원격 스키마 버전 판독 실패 — 동기화 불가: ${safe(e)}`)
+  await failEarly(`원격 스키마 버전 판독 실패 — 동기화 불가: ${safe(e)}`, '원격 스키마 버전 판독 실패 — 동기화 불가')
 }
 
 // ── 판독: 로컬 원문 전부 → 원격 전부 ─────────────────────────────────────────
@@ -554,7 +558,8 @@ function recordLast(result, summary, { conflicts = [], adoptable = false } = {})
 if (failures.length > 0) {
   out(`\nSYNC_FAILED — ${failures.join(' · ')}`)
   recordLast('failed', `판독 실패 ${failures.length}건 — 전 묶음 무변경: ${failures.join(' · ')}`)
-  await alert(syncMessage({ failure: `판독 실패 ${failures.length}건 — 전 묶음 무변경`, lines: failures }))
+  // 후보 BK — 실패 줄(failures)은 원 예외를 싣는다 — 본문은 건수만 · 상세는 위 로그·sync-last.
+  await alert(syncMessage({ failure: `판독 실패 ${failures.length}건 — 전 묶음 무변경` }))
   process.exit(1)
 }
 
@@ -569,7 +574,7 @@ if (posPlan.status === 'need-broker') {
     const msg = `KIS 잔고 중재 실패 — 전 묶음 무변경: ${safe(e)}`
     out(`\nSYNC_FAILED — ${msg}`)
     recordLast('failed', msg)
-    await alert(syncMessage({ failure: msg }))
+    await alert(syncMessage({ failure: 'KIS 잔고 중재 실패 — 전 묶음 무변경' }))
     process.exit(1)
   }
 }
@@ -657,7 +662,7 @@ if (elapsedMs > COMMIT_BUDGET_MS) {
   const msg = `시간 예산 초과 — 경과 ${elapsedMs}ms > ${COMMIT_BUDGET_MS}ms(부모 상한 ${SYNC_PARENT_TIMEOUT_MS}ms) · 쓰기 전에 멈춘다 · 전 묶음 무변경`
   out(`\nSYNC_FAILED — ${msg}`)
   recordLast('failed', msg)
-  await alert(syncMessage({ failure: msg }))
+  await alert(syncMessage({ failure: '시간 예산 초과 — 쓰기 전에 멈춤 · 전 묶음 무변경' }))
   process.exit(1)
 }
 
@@ -759,7 +764,7 @@ try {
   out(`\nSYNC_FAILED — ${reason}`)
   for (const l of [...stopLines, ...factorFront, ...changeLines]) out(`  ${l}`)
   recordLast('failed', reason)
-  await alert(syncMessage({ pulls, pushes, failure: reason, lines: [...stopLines, ...factorFront, ...changeLines] }))
+  await alert(syncMessage({ pulls, pushes, failure: `쓰기 도중 실패${names.length > 0 ? ` — 로컬 ${names.length}개 파일은 이미 반영됨` : ''}`, lines: [...stopLines, ...factorFront, ...changeLines] }))
   process.exit(1)
 }
 

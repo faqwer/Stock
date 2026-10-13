@@ -173,12 +173,13 @@
 | `TRADING_MODE=paper` · 드라이런 아님 | `모의투자` |
 | `TRADING_MODE=live` · 드라이런 아님 | `⚠️ 실투자` |
 | 드라이런(모드 무관 — 주문이 나가지 않는다) | `테스트` |
-| 모드 미확정(G6 하트비트 부재) | `모드 미확정`(현행 유지) |
+| 모드 미확정(G6 하트비트 부재 — 실행 안 함) | `모드 미확정`(현행 유지) |
+| 실행은 했으나 계좌 모드를 확정할 수 없음(G6 — 하트비트 `mode` 누락·손상) | `모드 미확인` |
 
 - **`테스트` 는 텔레그램 표기 전용이다** — 코드 식별자(`dryRun`·`--dry-run`·`positions.dryrun.json`)·GUI 화면·문서의 `드라이런` 은 범위 밖이라 그대로다. 둘을 잇기 위해 `shared/glossary.json` 의 `드라이런` 항목 `aka` 에 `테스트` 를 더한다(BK-1).
 - ⛔ `실거래` 는 알림에서 0건이 된다(드라이런의 반대말로도 쓰지 않는다 — 그 자리는 `모의투자`/`⚠️ 실투자`).
 
-- G6(장후 정산): `dryRun === false` 이면 `.env` 를 읽어 paper/live 를 가른다 — **`daemonControl.ts` 의 기존 `readEnvText`·`modeOf` 를 재사용**(사본 금지 · 이미 G1 이 같은 목적에 쓴다). `.env` 판독 실패면 `모드 미확정` 이 아니라 **`드라이런 아님`** 으로 적는다(실행은 이미 끝났고 축은 드라이런 여부뿐이 확실하다 — 추측으로 `모의투자` 를 적지 않는다).
+- G6(장후 정산): 계좌 모드는 **그날 하트비트(`state/daemon-status.json`)의 `mode`** 에서 읽는다 — 장후 패스가 dryRun 짝을 읽는 바로 그 판독(`gui/main/rollover.ts::rolloverStatus` 의 `todayMode`)이다(2026-10-13 사용자 판정 · BK-2 리뷰 후 개정). ⛔ 정산 시각의 `.env` 로 대체하지 않는다(데몬이 실제로 돈 모드가 아닐 수 있고 같은 축에 원천이 둘이 된다). `mode` 가 없거나 paper/live 가 아니면 **`모드 미확인`** 으로 적는다(추측으로 `모의투자` 를 적지 않는다). `dryRun` 이 null 이면 반대 파티션 줄을 넣지 않는다.
 - G1(자동 START 성공): `모드: 모의(paper) · 드라이런: 아니오` → `모의투자`(자동 START 는 항상 드라이런 아님 · U-1).
 - `templates.mjs::modeTag` 는 `실전` → `⚠️ 실투자` 만 바꾼다(live 는 승인 전이라 지금 출력 변화 0).
 - ⛔ 콘솔 로그의 `실거래`(settle-day·rollover-lines·fetch-candles)는 범위 밖.
@@ -398,7 +399,7 @@ before                                                         after
 **새 게이트 (BK 소유):**
 - **G-BK1 (값)** — §3 의 순수 빌더 전부(templates 5종 · `baseEquityMessage` · `tradesDamageMessage` · `hostGuard` warn/refuse · `expiredCommandsMessage`·`expireFailedMessage` · `syncMessage` · `stage1FailureLines` 조립 · `buildSummaryMessage` · `notifyBlock` 본문)를 대표 픽스처로 불러 ① 첫 글자 ∈ 7종(§4.1) ② 첫 줄 길이 ≤ Q3 값 ③ 본문에 `/[A-Za-z]:\\|https?:|rest\/v1|\bpid\b|fetch failed|\btick\b/` 0건.
 - **G-BK2 (소스)** — 인라인 문구 발송처(`daemon.mjs` 의 `notifySafe(` 직후 템플릿 리터럴 · `daemonControl.ts`·`premarket.ts`·`postmarket.ts`·`marketOpenProbe.ts`·`keepAwake.ts`·`core-monthly.mjs` 의 발송 인자)에서 첫 리터럴 문자가 7종 중 하나 · `[자동매매]` 0건(Q2 채택 시).
-- **G-BK3 (값)** — G6 요약: `dryRun:false`+paper `.env` → `모의투자` · `dryRun:true` → `테스트` · 어느 경우에도 `실거래` 0건.
+- **G-BK3 (값)** — G6 요약: 하트비트 `dryRun:false`+`mode:paper` → `모의투자` · `mode:live` → `⚠️ 실투자` · `mode` 누락·손상 → `모드 미확인`(`.env` 가 paper 여도 대체 0) · `dryRun:true` → `테스트` · `dryRun` null → 반대 파티션 줄 0 · 어느 경우에도 `실거래` 0건.
 - **G-BK4 (값)** — `hostGuard` READ_FAILED: `warn` 에 원 예외 문자열 0 · `detail` 에 원문 존재 · 데몬이 `detail` 을 로그에 쓴다(소스).
 - **역주입 확인(필수):** 각 게이트에 결함을 주입해 **exit code 로** 빨개지는지 확인한다(`[자동매매]` 하나 되살리기 · 경로 하나 싣기 · `실거래` 되돌리기). 함수 경계 구분자는 진짜 줄바꿈(CLAUDE.md `Z-1`).
 

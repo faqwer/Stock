@@ -725,9 +725,12 @@ if (rebalanceOut.length) {
 `).join(''),
   )
   await notifyBlock({
-    title: `월간 보유 탈락 ${rebalanceOut.length}건 — 익일 시초가 매도 예약${DRY_RUN ? ' (테스트)' : ''}`,
+    // 후보 BK — 모드 표기(테스트)는 제목 끝이 아니라 꼬리 줄이다(제목 끝이면 30자를 넘겨 하필 그 표기가 접힌다).
+    title: `월간 보유 탈락 ${rebalanceOut.length}건 — 익일 시초가 매도 예약`,
     cause: rebalanceOut.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
-    guide: `새 팩터 스냅샷(${gen})의 상위 종목에서 빠진 리밸런싱 탈락입니다. 익일 첫 정규장 감시 주기에 전량 시장가 매도합니다.`,
+    guide:
+      `새 팩터 스냅샷(${gen})의 상위 종목에서 빠진 리밸런싱 탈락입니다. 익일 첫 정규장 감시 주기에 전량 시장가 매도합니다.` +
+      (DRY_RUN ? '\n\n테스트' : ''),
     head: '⚠️', // 후보 BK Q5 — 예약 통지
     // 파티션별 마커 — 같은 날 드라이런이 먼저 돌아도 실거래 예약 알림이 생략되지 않는다(CA 리뷰 권고).
     marker: `rollover-core-rebalance-out${DRY_RUN ? '-dryrun' : ''}`,
@@ -747,13 +750,14 @@ if (shrinkReserved.length) {
 `).join(''),
   )
   await notifyBlock({
-    title: `월간 보유 축소 ${shrinkReserved.length}건 — 익일 시초가 매도 예약${DRY_RUN ? ' (테스트)' : ''}`,
+    title: `월간 보유 축소 ${shrinkReserved.length}건 — 익일 시초가 매도 예약`, // 모드 표기는 꼬리 줄(위 탈락 알림과 같은 이유)
     head: '⚠️', // 후보 BK Q5 — 예약 통지
     cause: shrinkReserved.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
     guide:
       `${REGIME_KO[regimeName] ?? regimeName}(배율 ${mult})이 ${SHRINK_STREAK_DAYS}거래일 연속입니다. 월간 보유 노출 ${krw(shrink.exposureKRW)}원이 ` +
       `상한 ${krw(shrink.capKRW)}원의 ${SHRINK_TRIGGER_RATIO}배를 넘어 팩터 하위 종목부터 상한까지 정리합니다. ` +
-      '익일 첫 정규장 감시 주기에 전량 시장가 매도합니다. 국면이 회복돼도 예약은 그대로 발동합니다.',
+      '익일 첫 정규장 감시 주기에 전량 시장가 매도합니다. 국면이 회복돼도 예약은 그대로 발동합니다.' +
+      (DRY_RUN ? '\n\n테스트' : ''),
     marker: `rollover-core-shrink${DRY_RUN ? '-dryrun' : ''}`,
   })
   // ③ §9.2 계측 — **장후 예약 기록**이고 krw 는 종가 추정치다(매도가 만료돼 재예약되면 행이 하나 더 생긴다 · 과대 쪽 오차 수용).

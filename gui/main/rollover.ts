@@ -63,6 +63,8 @@ export interface RolloverResponse {
 export interface RolloverStatus {
   /** 오늘 데몬 기동의 드라이런 여부. null = 오늘 기동 이력 없음(짝을 알 수 없다). */
   todayDryRun: boolean | null
+  /** 오늘 데몬 기동의 계좌 모드(하트비트 `mode`). null = 오늘 기동 이력 없음 또는 paper/live 가 아님. 표시 전용. */
+  todayMode: 'paper' | 'live' | null
   /** 각 파티션의 보유 포지션 수. **둘 다 보여주는 것이 요점이다**(아래 참조). */
   counts: { real: number; dryrun: number }
   /** 각 파티션이 오늘 이미 재배치됐는지 — 스크립트의 멱등성 가드와 같은 판정. */
@@ -137,6 +139,12 @@ export function rolloverStatus(roots: Roots): RolloverStatus {
   return {
     todayDryRun:
       hb && isTodayKst(hb.lastTickAt ?? hb.startedAt) ? hb.dryRun === true : null,
+    // 후보 BK — 표시 전용(판정 입력 아님). dryRun 짝과 **같은 하트비트·같은 오늘 조건**에서 읽는다.
+    // ⛔ paper/live 가 아니면 null — `.env` 등 다른 원천으로 메우지 마라(추측 금지 · 원천 하나).
+    todayMode:
+      hb && isTodayKst(hb.lastTickAt ?? hb.startedAt) && (hb.mode === 'paper' || hb.mode === 'live')
+        ? hb.mode
+        : null,
     counts: { real: real.count, dryrun: dryrun.count },
     rolledToday: { real: real.rolledToday, dryrun: dryrun.rolledToday },
   }

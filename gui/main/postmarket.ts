@@ -6,7 +6,7 @@ import { ipcMain } from 'electron'
 import { run } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning, sendAutoStartNotification, setPostmarketProbe } from './daemonControl'
-import { BASE_URL_BY_MODE } from './envFile'
+import { BASE_URL_BY_MODE, type TradingMode } from './envFile'
 import { rolloverStatus, runRollover, type RolloverResponse } from './rollover'
 import { loadCalendar, type CalendarApi } from './schedule'
 
@@ -230,26 +230,52 @@ function readSnapshotLine(dataRoot: string, dryRun: boolean, isoDate: string): s
   }
 }
 
+/**
+ * 텔레그램 모드 어휘 3종(후보 BK §4.4 · `모의투자`/`⚠️ 실투자`/`테스트`). ⛔ `실거래` 를 되살리지 마라 —
+ * 드라이런 축의 반대말이라 모의투자 계좌가 실전으로 오독된다.
+ * `모드 미확정` = 하트비트 부재(실행 안 함 · Y-5) · `모드 미확인` = 실행은 했으나 하트비트 `mode` 가 paper/live 가 아님.
+ */
+function modeLabel(dryRun: boolean | null, tradingMode: TradingMode | null): string {
+  if (dryRun === null) return '모드 미확정'
+  if (dryRun) return '테스트'
+  return tradingMode === 'live' ? '⚠️ 실투자' : tradingMode === 'paper' ? '모의투자' : '모드 미확인'
+}
+
 export function buildSummaryMessage(input: {
   marker: PostmarketMarker
   settleDetail: string
   rolloverNote: string | null
-  otherPartition: { label: string; count: number } | null
+  otherPartition: { count: number } | null
   missedReason: string | null
+  /**
+   * 오늘 하트비트의 계좌 모드(`rolloverStatus().todayMode` — dryRun 짝과 같은 원천) · 드라이런 날에도 반대
+   * 파티션 표기에 쓴다. ⛔ 정산 시각의 `.env` 로 메우지 마라 — 데몬이 실제로 돈 모드가 아닐 수 있다.
+   */
+  tradingMode: TradingMode | null
 }): string {
-  const { marker, settleDetail, rolloverNote, otherPartition, missedReason } = input
+  const { marker, settleDetail, rolloverNote, otherPartition, missedReason, tradingMode } = input
   const values = [marker.steps.settle, marker.steps.rollover, marker.steps.core, marker.steps.sync]
-  const head = missedReason ? '미실행' : values.includes('failed') ? '일부 실패' : '완료'
-  const mode = marker.dryRun === null ? '모드 미확정' : marker.dryRun ? '드라이런' : '실거래'
-  const lines = [`[자동매매] 장후 정산 ${head} (${marker.date} · ${mode})`]
+  const day = marker.date.slice(5)
   if (missedReason) {
-    lines.push(`사유: ${missedReason}`)
-    lines.push('워크플로우 C 1~3 이 오늘 실행되지 않았습니다 — GUI 의 수동 버튼으로 실행하십시오.')
-    return lines.join('\n')
+    // 🚨 — 재배치가 빠지면 익일 손절선이 어제 값으로 남는다(Y-5 · 창이 존재하는 이유).
+    return [
+      `🚨 장후 정산 미실행 — ${day}`,
+      '재배치가 돌지 않아 익일 손절선이 어제 값으로 남습니다.',
+      `사유: ${missedReason}`,
+      '→ GUI 의 장후 정산 버튼으로 실행하세요',
+      '',
+      `${day} · ${modeLabel(marker.dryRun, tradingMode)}`,
+    ].join('\n')
   }
+  // 모드는 꼬리가 아니라 첫 줄에 둔다 — 정례 보고의 유일한 식별값이고 `모드 미확인`(6자)이어도 30자 안이다.
+  const lines = [
+    values.includes('failed')
+      ? `⚠️ 장후 정산 일부 실패 — ${modeLabel(marker.dryRun, tradingMode)}`
+      : `📊 장후 정산 완료 — ${modeLabel(marker.dryRun, tradingMode)}`,
+  ]
   lines.push(`· 정산: ${STEP_KO[marker.steps.settle]}${settleDetail}`)
   lines.push(
-    `· 재배치: ${STEP_KO[marker.steps.rollover]}${rolloverNote ? ` — ${rolloverNote}` : ''}`,
+    `· 손절·익절선 재배치: ${STEP_KO[marker.steps.rollover]}${rolloverNote ? ` — ${rolloverNote}` : ''}`,
   )
   // 발동일이 아니면 `exit 0` no-op 이다 — 성공과 구분하지 않는다(§4.4-4).
   lines.push(`· 월간 보유 편성: ${STEP_KO[marker.steps.core]}(해당 없는 날 포함)`)
@@ -259,12 +285,13 @@ export function buildSummaryMessage(input: {
       marker.steps.sync === 'alert' ? ' — 충돌 묶음 무변경(GUI 에서 확인)' : ''
     }`,
   )
-  if (otherPartition && otherPartition.count > 0) {
-    lines.push(
-      `⚠️ ${otherPartition.label} 파티션에 ${otherPartition.count}종목이 남아 있습니다 — GUI 에서 확인하십시오.`,
-    )
+  // 짝을 모르면(dryRun null) "반대" 도 모른다 — 줄을 넣지 않는다(null 을 테스트로 적지 않는다).
+  if (otherPartition && otherPartition.count > 0 && marker.dryRun !== null) {
+    // 반대 파티션 = 이 패스가 건드리지 않은 쪽(불변식 4) — 표기는 같은 모드 어휘로.
+    const other = modeLabel(!marker.dryRun, tradingMode)
+    lines.push(`⚠️ 다른 기록(${other})에 ${otherPartition.count}종목이 남아 있습니다 — GUI 에서 확인하세요.`)
   }
-  if (marker.trigger === 'manual') lines.push('(수동 실행)')
+  lines.push('', `${day}${marker.trigger === 'manual' ? ' · 수동 실행' : ''}`)
   return lines.join('\n')
 }
 
@@ -482,11 +509,10 @@ export async function runPostmarketPass(
       settleDetail:
         marker.steps.settle === 'ok' ? readSnapshotLine(roots.data, dryRun, marker.date) : '',
       rolloverNote,
-      otherPartition: {
-        label: dryRun ? '실거래' : '드라이런',
-        count: dryRun ? after.counts.real : after.counts.dryrun,
-      },
+      otherPartition: { count: dryRun ? after.counts.real : after.counts.dryrun },
       missedReason: null,
+      // 패스 진입 시 dryRun 짝을 확인한 바로 그 하트비트 판독의 mode(원천 하나 · .env 대체 없음).
+      tradingMode: before.todayMode,
     }),
   )
   console.log(
@@ -550,7 +576,7 @@ export async function tickPostmarket(
       : todayDryRun === null
         ? '오늘 데몬 기동 이력이 없어 모드를 확정할 수 없습니다'
         : // ⛔ 재지 않은 사실을 단정하지 마라 — 반복 `blocked` 로 여기 도달할 수도 있다.
-          '실행 조건이 창 안에서 충족되지 않았습니다 (사유 미상 — GUI 로그를 확인하십시오)'
+          '실행 조건이 창 안에서 충족되지 않았습니다 (사유 미상 — GUI 로그를 확인하세요)'
     // 래치는 **await 이전에** 세운다(동기 구간) — 발송이 길어져도 다음 폴링이 겹쳐 쏘지 않는다.
     const alreadyNotified = missedNotifiedDate === isoDate
     missedNotifiedDate = isoDate
@@ -563,6 +589,7 @@ export async function tickPostmarket(
           rolloverNote: null,
           otherPartition: null,
           missedReason: reason,
+          tradingMode: null, // 미실행 = 모드 미확정(dryRun null) — 계좌 모드를 읽을 이유가 없다
         }),
       )
       console.log(`[gui] 장후 정산 미실행 (${isoDate}) — ${reason}`)

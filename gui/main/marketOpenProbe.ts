@@ -195,13 +195,14 @@ function alertText(cal: ProbeCalendarApi, today: string, m: ProbeMarker, d: Wake
       : d === 'TOO_LATE'
         ? '브리핑 자동 실행 시각이 지나 브리핑은 하지 않습니다. 데몬 자동 START 는 오늘 1회 예약합니다 — 보유 종목 손절 감시용 · 결과는 이어지는 알림으로 옵니다(데몬이 이미 가동 중이면 알림 없음).'
         : '브리핑 자동 실행이 꺼져 있어 브리핑은 하지 않습니다. 데몬 자동 START 는 오늘 1회 예약합니다 — 보유 종목 손절 감시용 · 결과는 이어지는 알림으로 옵니다(데몬이 이미 가동 중이면 알림 없음).'
+  // 후보 BK — 첫 줄은 무엇만(날짜·근거는 아래로) · 리포 상대 경로는 행동 줄(→)에서만(§4.3).
   return (
-    `[자동매매] 🚨 달력 오판 — 오늘(${today})은 달력상 휴장일인데 장이 열렸습니다\n` +
-    `근거: ${ticker} 누적거래량 ${numText(m.volume1)} → ${numText(m.volume2)} (${minutes}분 사이 증가 · ${at} 판정)\n` +
-    `조치: 오늘 하루를 개장일로 취급합니다(자정에 자동 소멸 · GUI 밖 명령줄 실행에는 적용되지 않습니다).\n` +
+    `🚨 달력 오판 — 휴장일인데 장이 열렸습니다\n` +
+    `오늘(${today})을 개장일로 취급합니다(자정에 자동 소멸 · GUI 밖 명령줄 실행에는 적용되지 않습니다).\n` +
     `${action}\n` +
-    `engine/calendar.mjs 의 HOLIDAYS 에서 ${today} 를 지워야 합니다(다음 실행부터 달력이 바로잡힙니다).` +
-    (m.recorded === true ? '' : '\n⚠️ 판정 기록을 저장하지 못했습니다 — GUI 를 재시작하면 오늘의 개장 취급이 사라집니다.')
+    `→ engine/calendar.mjs 의 HOLIDAYS 에서 ${today} 를 지우세요(다음 실행부터 달력이 바로잡힙니다)` +
+    (m.recorded === true ? '' : '\n⚠️ 판정 기록을 저장하지 못했습니다 — GUI 를 재시작하면 오늘의 개장 취급이 사라집니다.') +
+    `\n\n근거 ${ticker} 누적거래량 ${numText(m.volume1)} → ${numText(m.volume2)} (${minutes}분 사이 증가 · ${at} 판정)`
   )
 }
 
@@ -303,8 +304,9 @@ export async function tickMarketOpenProbe(
       try {
         await deps.notify(
           roots,
-          `[자동매매] 달력 오판일 장전 브리핑 결과: ${cause}\n` +
-            `오늘 신규 진입은 0건일 수 있습니다. 보유 종목 손절 감시는 데몬 자동 START 결과를 따릅니다.`,
+          `⚠️ 달력 오판일 브리핑 이상 — 신규 진입 0 가능\n` +
+            `보유 종목 손절 감시는 데몬 자동 START 결과를 따릅니다.\n` +
+            `결과: ${cause}`,
         )
       } catch (e) {
         console.error('[gui] 달력 오판 후속 알림 발송 실패:', e instanceof Error ? e.message : e)

@@ -1084,14 +1084,17 @@ export async function tickHangWatch(
   hangAlerted = true
 
   const minutes = Math.floor(ageMs / 60_000)
-  console.log(`[gui] 데몬 무응답 ${minutes}분 — 텔레그램 발송`)
+  console.log(`[gui] 데몬 무응답 ${minutes}분 — 텔레그램 발송 (pid ${st.pid ?? '?'} · 마지막 tick ${st.lastTickAt})`)
+  // 후보 BK — 꼬리 시각은 KST(UTC ISO 원값 금지) · pid 는 위 로그로만 · 드라이런은 위에서 이미 빠졌다.
+  const last = cal.kstParts(new Date(lastTickAt))
+  const lastHm = `${String(last.hh).padStart(2, '0')}:${String(last.mm).padStart(2, '0')}`
+  const modeLabel = st.mode === 'live' ? '⚠️ 실투자' : st.mode === 'paper' ? '모의투자' : '모드 불명'
   await sendAutoStartNotification(
     roots,
-    `[자동매매] ⚠️ 데몬이 ${minutes}분째 응답하지 않습니다\n` +
-      `마지막 틱: ${st.lastTickAt}\n` +
-      `모드: ${st.mode ?? '불명'} · pid ${st.pid ?? '?'}\n\n` +
-      `손절·익절 감시가 멈춰 있을 수 있습니다. GUI 또는 웹에서 상태를 확인하고,\n` +
-      `필요하면 STOP 후 다시 START 하십시오.`,
+    `🚨 데몬이 ${minutes}분째 응답하지 않습니다\n` +
+      `손절·익절 감시가 멈춰 있을 수 있습니다.\n` +
+      `→ GUI 또는 웹에서 상태를 확인하고, 필요하면 STOP 후 다시 START 하세요\n\n` +
+      `마지막 신호 ${last.isoDate.slice(5)} ${lastHm} · ${modeLabel}`,
   )
   return 'alerted'
 }
@@ -1187,12 +1190,15 @@ export async function tickAutoStart(
       '장전 브리핑 2단계가 아직 실행 중입니다 — 자동 기동하지 않습니다. 수동 START 가 필요합니다.'
     const pending =
       deferReason === AUTO_START_PREMARKET_DEFER_REASON ? '장전 브리핑(2단계)' : '계획 편성'
+    // 후보 BK — detail 은 pid 가 섞일 수 있어(편성 락) 로그로만 남긴다. 본문은 사유 라벨.
+    console.log(`[gui] 데몬 자동 START ${key} 지연 상한 상세 — ${detail}`)
     await sendAutoStartNotification(
       roots,
-      `[자동매매] 데몬 자동 START 실패 (${key})\n` +
-        `사유: ${deferReason} — 데몬을 자동 기동하지 못했습니다 (${deadline} 상한 도달)\n` +
-        `상세: ${detail}\n\n` +
-        `${pending}이 끝나면 수동 START 하십시오 — 지금은 손절 감시가 돌지 않습니다.`,
+      `🚨 데몬 자동 START 실패 — 지연 상한 도달\n` +
+        `지금은 손절 감시가 돌지 않습니다 — 자동 기동하지 않습니다.\n` +
+        `→ ${pending}이 끝나면 수동 START 하세요\n\n` +
+        `사유: ${deferReason} (${deadline} 상한)\n` +
+        `${key}`,
     )
     return 'blocked'
   }
@@ -1200,13 +1206,15 @@ export async function tickAutoStart(
   if (blocked) {
     autoStartDeferredKey = null
     autoStartOutcome = { key, label: blocked.reason }
-    console.log(`[gui] 데몬 자동 START ${key} 게이트 차단 — ${blocked.reason}`)
+    // 후보 BK — detail 은 경로·pid 가 섞여(.env 경로 · 재배치 pid) 로그로만 남긴다. 본문은 사유 라벨.
+    console.log(`[gui] 데몬 자동 START ${key} 게이트 차단 — ${blocked.reason} · ${blocked.detail}`)
     await sendAutoStartNotification(
       roots,
-      `[자동매매] 데몬 자동 START 차단 (${key})\n` +
+      `🚨 데몬 자동 START 차단 — 기동 안 됨\n` +
+        `기동 조건이 막혀 이 PC 의 데몬이 뜨지 않았습니다.\n` +
+        `→ GUI 에서 사유를 해소한 뒤 수동 START 하세요\n\n` +
         `사유: ${blocked.reason}\n` +
-        `상세: ${blocked.detail}\n\n` +
-        `사람 개입이 필요합니다 — GUI 를 확인하십시오.`,
+        `${key}`,
     )
     return 'blocked'
   }
@@ -1217,11 +1225,13 @@ export async function tickAutoStart(
   if ('error' in result) {
     autoStartOutcome = { key, label: '기동 실패' } // ⛔ result.error 금지 — 경로·pid 가 섞인다
     console.log(`[gui] 데몬 자동 START ${key} spawn 실패 — ${result.error}`)
+    // 후보 BK — result.error 원문(경로·pid)은 위 로그가 소유한다.
     await sendAutoStartNotification(
       roots,
-      `[자동매매] 데몬 자동 START spawn 실패 (${key})\n` +
-        `사유: ${result.error}\n\n` +
-        `사람 개입이 필요합니다 — GUI 를 확인하십시오.`,
+      `🚨 데몬 자동 START 실패 — 실행 시작 실패\n` +
+        `이 PC 의 데몬이 뜨지 않았습니다.\n` +
+        `→ GUI 로그를 확인한 뒤 수동 START 하세요\n\n` +
+        `${key}`,
     )
     return 'failed'
   }
@@ -1250,10 +1260,10 @@ export async function tickAutoStart(
     // ⛔ 로그 꼬리·stderr·경로를 싣지 마라 — 사유 원문은 데몬이 보낸 직전 알림과 GUI 로그가 소유한다.
     await sendAutoStartNotification(
       roots,
-      `[자동매매] 데몬 자동 START 실패 — 기동 직후 종료 (${key})\n` +
-        `종료 코드: ${code ?? '알 수 없음'} · 기동 ${Math.round(autoStartBootConfirmMs / 1000)}초 안에 끝났습니다\n` +
-        `사유는 데몬이 보낸 직전 알림 또는 GUI 로그를 확인하십시오.\n\n` +
-        `지금은 손절 감시가 돌지 않습니다 — 원인을 해소한 뒤 수동 START 하십시오.`,
+      `🚨 데몬 자동 START 실패 — 기동 직후 종료\n` +
+        `지금은 손절 감시가 돌지 않습니다.\n` +
+        `→ 직전 데몬 알림 또는 GUI 로그의 사유를 해소한 뒤 수동 START 하세요\n\n` +
+        `종료 코드 ${code ?? '알 수 없음'} · 기동 ${Math.round(autoStartBootConfirmMs / 1000)}초 안에 종료 · ${key}`,
     )
     return 'failed'
   }
@@ -1270,12 +1280,14 @@ export async function tickAutoStart(
   } catch {
     /* 판독 실패는 알림 문구에서만 무시 — checkStartBlocked 를 이미 통과했다 */
   }
-  const modeLine = mode === 'live' ? '⚠️ 실전(LIVE)' : '모의(paper)'
+  // 후보 BK §4.4 — 자동 START 는 늘 드라이런 아님(U-1)이라 모드 어휘는 모의투자 / ⚠️ 실투자 둘뿐 · pid 는 로그로.
+  const modeLine = mode === 'live' ? '⚠️ 실투자' : '모의투자'
+  console.log(`[gui] 데몬 자동 START ${key} 성공 (pid ${result.pid})`)
   await sendAutoStartNotification(
     roots,
-    `[자동매매] 데몬 자동 START 성공 (${key})\n` +
-      `모드: ${modeLine} · 드라이런: 아니오\n` +
-      `pid: ${result.pid} · 기동 확인: ${Math.round(autoStartBootConfirmMs / 1000)}초 생존`,
+    `✅ 데몬 자동 START 성공 — 손절 감시 가동\n` +
+      `${modeLine} · 기동 확인 ${Math.round(autoStartBootConfirmMs / 1000)}초 생존\n` +
+      `${key}`,
   )
   return 'started'
 }

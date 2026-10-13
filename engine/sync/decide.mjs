@@ -386,7 +386,8 @@ export function syncMessage({ pulls = 0, pushes = 0, blocked = 0, failure = null
   if (pulls === 0 && pushes === 0 && blocked === 0 && !failure) return null
   // 후보 BK — 정례 보고는 📊 · 실패는 ⚠️(매매·감시는 계속). 첫 줄 30자 안에 들도록 방향을 받음/보냄으로 줄였다.
   const counts = `받음 ${pulls} · 보냄 ${pushes} · 충돌 ${blocked}`
-  if (failure) return ['⚠️ 상태 동기화 실패', `원인: ${failure}`, counts, ...lines].join('\n')
+  // failure 는 사람 말 분류만 받는다(후보 BK §4.3) — 원 예외·경로·URL 은 호출자(sync-state)가 로그·sync-last 로 남긴다.
+  if (failure) return ['⚠️ 상태 동기화 실패', `원인: ${failure}`, counts, '→ 상세는 GUI 제어 탭의 상태 동기화 배지에서 확인하세요', ...lines].join('\n')
   return [`📊 상태 동기화 — ${counts}`, ...lines].join('\n')
 }
 

@@ -228,9 +228,10 @@ export async function registerKeepAwake(roots: Roots): Promise<void> {
     morningSuspend = { date: cal.kstParts(resumeAt).isoDate, from: `${cal.kstParts(from).isoDate} ${hhmmKst(from, cal)}`, to: hhmmKst(resumeAt, cal) }
     void sendAutoStartNotification(
       roots,
-      `[자동매매] PC 가 아침 자동화 구간에 절전했습니다 (${day} 아침 · 절전 ${morningSuspend.from} → 복귀 ${morningSuspend.to})\n` +
+      `⚠️ PC 가 아침 자동화 구간에 절전했습니다\n` +
         `절전 중에는 장전 브리핑·데몬 자동 START 가 발화하지 않으며 소급 실행되지 않습니다.\n` +
-        `GUI 제어 탭에서 데몬·브리핑 상태를 확인하십시오.`,
+        `→ GUI 제어 탭에서 데몬·브리핑 상태를 확인하세요\n\n` +
+        `${day} 아침 · 절전 ${morningSuspend.from} → 복귀 ${morningSuspend.to}`,
     )
   })
 
