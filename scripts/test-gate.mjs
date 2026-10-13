@@ -18865,6 +18865,181 @@ check('G-BI6 역주입 — ①periods 스프레드 ②3분기 판독 ③버전 �
   })
 })
 
+// ---------------------------------------------------------------------------
+// 후보 BJ — 1단계 캔들 웹 push (docs/WORK-2026-10-13-bj-stage1-candle-push.md §7 · G-BJ1~3)
+//
+// ⚠️ `gbj1Case`·`gbj2Src` 는 **자기완결 함수**다 — G-BJ3 가 `gbiChild` 로 원본·역주입 사본에
+//    똑같이 돌린다(판정은 exit code 로만). 바깥 식별자를 참조하지 마라.
+// ---------------------------------------------------------------------------
+
+async function gbj1Case(mod, part, { assert }) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+  // 스텁 — 버전 select · validate rpc · candles upsert 만 흉내낸다. 버전은 모든 마이그레이션보다 커서
+  //   ensureSchema 가 적용할 것이 없다(예산 밖 경로를 타지 않는다).
+  let posts = 0
+  let fetches = 0
+  const opt = { versionDelay: 0, upsertDelay: 0, cacheMiss: false, ...{ b: { upsertDelay: 200 }, c: { versionDelay: 200 }, d: { cacheMiss: true } }[part] }
+  const json = (status, body) => new Response(body == null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  globalThis.fetch = async (url, init = {}) => {
+    fetches += 1
+    const u = String(url)
+    if (u.includes('/rest/v1/schema_version')) {
+      await sleep(opt.versionDelay)
+      return json(200, [{ version: 9999 }])
+    }
+    if (u.includes('/rest/v1/rpc/')) return json(204, null)
+    if (u.includes('/rest/v1/candles') && init.method === 'POST') {
+      posts += 1
+      if (opt.cacheMiss) return json(404, { code: 'PGRST205', message: 'Could not find the table' })
+      await sleep(opt.upsertDelay)
+      return json(201, null)
+    }
+    return json(500, { message: `stub 미지원 ${u}` })
+  }
+  process.env.SUPABASE_URL = part === 'e' ? '' : 'http://127.0.0.1:9'
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'k'.repeat(40)
+  const rows = (n) => Array.from({ length: n }, (_, i) => ({ ticker: '005930', period: 'D', date: String(20200101 + i), close: 1 }))
+  if (part === 'a') {
+    const r = await mod.pushCandles(rows(1000))
+    assert.equal(posts, 2, `ⓐ upsert POST ${posts}건 (기대 2)`)
+    assert.equal(r.pushed, 1000)
+    assert.equal(r.error, undefined, `ⓐ 예산 생략인데 error: ${r.error}`)
+  } else if (part === 'b') {
+    const r = await mod.pushCandles(rows(1000), { budgetMs: 100 })
+    assert.equal(posts, 1, `ⓑ upsert POST ${posts}건 (기대 1 — 청크 전 검사)`)
+    assert.equal(r.pushed, 500)
+    assert.match(r.error ?? '', /예산/)
+  } else if (part === 'c') {
+    const r = await mod.pushCandles(rows(1000), { budgetMs: 100 })
+    assert.equal(posts, 0, `ⓒ upsert POST ${posts}건 (기대 0 — ensureSchema 직후 검사)`)
+    assert.equal(r.pushed, 0)
+    assert.match(r.error ?? '', /예산/)
+  } else if (part === 'd') {
+    const t0 = performance.now()
+    const r = await mod.pushCandles(rows(10), { budgetMs: 100 })
+    const ms = performance.now() - t0
+    // sleep 전 검사가 살아 있으면 첫 실패(즉시) → sleep 1회 → 재시도 실패 → 예산 초과로 던진다 = 2회.
+    assert.ok(posts <= 2, `ⓓ 캐시 미스 재시도 ${posts}회 — sleep 전 예산 검사가 없다`)
+    assert.ok(ms < 100 + 750 * 2, `ⓓ 소요 ${Math.round(ms)}ms — sleep 이 2회 이상 돌았다`)
+    assert.ok(r.error, 'ⓓ error 가 없다')
+    assert.equal(r.pushed, 0)
+  } else if (part === 'e') {
+    const r = await mod.pushCandles(rows(10), { budgetMs: 100 })
+    assert.match(r.skipped ?? '', /미설정/, `ⓔ 미설정이 skipped 가 아니다: ${JSON.stringify(r)}`)
+    assert.equal(r.error, undefined)
+    assert.equal(fetches, 0, `ⓔ 미설정인데 fetch ${fetches}건`)
+  } else throw new Error(`알 수 없는 part ${part}`)
+}
+
+function gbj2Src(src, assert) {
+  // 함수 경계는 **진짜 줄바꿈** · CRLF 는 LF 로 접는다(gbi2Src 와 같은 결).
+  const s = src.replace(/\r\n/g, '\n')
+  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const S = strip(s)
+  const i0 = S.indexOf('async function main(')
+  const j0 = S.indexOf('\n}\n', i0)
+  assert.ok(i0 >= 0 && j0 > i0, 'main 본문 경계를 찾지 못했다')
+  const m = S.slice(i0, j0)
+  const count = (t, needle) => t.split(needle).length - 1
+  // ⓐ push 호출 1건 · 마지막 워밍 블록의 } catch 뒤 · 자기 try 안
+  assert.equal(count(m, 'pushCandles('), 1, 'ⓐ main 의 pushCandles( 가 1건이 아니다')
+  const iPush = m.indexOf('pushCandles(')
+  const iWarm = m.lastIndexOf('warmFundamentals(')
+  const iWarmCatch = m.indexOf('} catch', iWarm)
+  assert.ok(iWarm >= 0 && iWarmCatch > iWarm, 'ⓐ 워밍 블록을 찾지 못했다')
+  assert.ok(iPush > iWarmCatch, 'ⓐ push 가 재무 워밍 블록 뒤가 아니다')
+  const iTry = m.lastIndexOf('try {', iPush)
+  const iPushCatch = m.indexOf('} catch', iPush)
+  assert.ok(iTry > iWarmCatch && iPushCatch > iPush, 'ⓐ push 가 자기 try 안에 있지 않다')
+  // ⓑ 행 누적 — 캐시 try 안 · if (r.written) 블록 안 · 파일 전체에서 1건
+  const needle = "candleRows(c.ticker, 'D', sink.get(c.ticker))"
+  assert.equal(count(S, 'candleRows('), 1, 'ⓑ candleRows( 가 파일 전체에서 1건이 아니다')
+  const iRows = m.indexOf(needle)
+  const iCache = m.indexOf('cacheDailyCandles(')
+  const iCacheTry = m.lastIndexOf('try {', iCache)
+  const iCacheCatch = m.indexOf('} catch', iCache)
+  assert.ok(iRows > iCacheTry && iRows < iCacheCatch && iCacheTry >= 0, 'ⓑ 행 누적이 캐시 try 블록 안에 있지 않다')
+  const seg = m.slice(m.lastIndexOf('if (', iRows), iRows)
+  assert.ok(seg.startsWith('if (r.written) {') && !seg.includes('}'), `ⓑ 행 누적이 if (r.written) 블록 안이 아니다: ${seg.slice(0, 60)}`)
+  // ⓒ push 블록 — stdout·종료·throw·KIS 0 · budgetMs 1 · stderr 존재
+  const block = m.slice(iTry)
+  assert.doesNotMatch(block, /console\.log|process\.stdout|process\.exit|exitCode|throw|fetchSeries|getCandles|acquire\(/, 'ⓒ push 블록에 금지 요소')
+  assert.equal(count(block, 'budgetMs:'), 1, 'ⓒ budgetMs: 가 1건이 아니다')
+  assert.ok(block.includes('process.stderr.write'), 'ⓒ push 블록이 stderr 에 쓰지 않는다')
+  // ⓓ 동적 import 만
+  assert.doesNotMatch(S.replace(/await import\([^)]*\)/g, ''), /mirror\/candles\.mjs/, 'ⓓ mirror/candles.mjs 정적 import')
+  assert.equal(count(block, "await import('../engine/mirror/candles.mjs')"), 1, 'ⓓ push 블록 안 동적 import 가 1건이 아니다')
+  // ⓔ 예산 상수
+  assert.equal((S.match(/^const STAGE1_CANDLE_PUSH_BUDGET_MS = 30_000$/gm) ?? []).length, 1, 'ⓔ STAGE1_CANDLE_PUSH_BUDGET_MS = 30_000 정의가 1건이 아니다')
+}
+const gbj2Runner = (src) => `async (_mod, _part, { assert }) => (${gbj2Src.toString()})(${JSON.stringify(src)}, assert)`
+
+console.log('\n후보 BJ — 1단계 캔들 웹 push (G-BJ1~3)')
+
+const gbjCandlesSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'mirror', 'candles.mjs'), 'utf8').replace(/\r\n/g, '\n')
+
+check('G-BJ1 pushCandles 예산 — ⓐ생략=현행 ⓑ청크 전 ⓒensureSchema 직후 ⓓ재시도 sleep 전 ⓔ미설정 skipped ⓕ단조 시계·abort 0', () => {
+  for (const part of ['a', 'b', 'c', 'd', 'e']) {
+    const r = gbiChild(gbj1Case.toString(), 'engine/mirror/candles.mjs', part)
+    assert.equal(r.status, 0, `${part} 실패:\n${r.out}`)
+  }
+  assert.ok(/performance\.now\(\)/.test(gbjCandlesSrc), 'ⓕ performance.now 가 없다')
+  assert.doesNotMatch(gbjCandlesSrc, /Date\.now|AbortController|abort\(/, 'ⓕ Date.now·abort 금지')
+})
+
+check('G-BJ2 screen-candidates 배선 — ⓐ워밍 뒤 ⓑwritten 만 ⓒstdout·exit·KIS 0 ⓓ동적 import ⓔ예산 상수 ⓕcandleRows 값', () => {
+  gbj2Src(gbiScreenSrc, assert)
+  // ⓕ 값 — 251봉 → 251행 · 전부 D · dry_run 키 없음
+  const DAY = 86_400_000
+  const T = Date.UTC(2026, 8, 29)
+  const ymdOf = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '')
+  const bars = Array.from({ length: 251 }, (_, k) => {
+    const c = 1000 + k
+    return { date: ymdOf(T - (251 - k) * DAY), open: c, high: c + 1, low: c - 3, close: c, volume: 100000 }
+  })
+  const rows = GBI_MAP.candleRows('036540', 'D', bars)
+  assert.equal(rows.length, 251, `ⓕ ${rows.length}행 (기대 251)`)
+  assert.ok(rows.every((r) => r.period === 'D' && !('dry_run' in r)), 'ⓕ period ≠ D 또는 dry_run 키')
+})
+
+check('G-BJ3 역주입 — ①청크 전 검사 ②sleep 전 검사 ③워밍 앞 이동 ④written 조건 제거 ⑤console.log → 해당 게이트 빨강 (exit code 로만)', () => {
+  const chunkNeedle = '      if (overBudget()) return { pushed, error: overMsg(pushed) }'
+  const sleepNeedle = ' || overBudget()) throw e'
+  const m1 = gbjCandlesSrc.replace(new RegExp(`${chunkNeedle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n]*\\n`), '')
+  const m2 = gbjCandlesSrc.replace(sleepNeedle, ') throw e')
+  // ③ push 블록(주석 포함)을 잘라 워밍 블록 앞에 꽂는다.
+  const pushRe = /\n  \/\/ `BJ` — 포착 후보 D봉을[\s\S]*?\n  \} catch \(e\) \{\n    process\.stderr\.write\(`캔들 push 생략[^\n]*\n  \}\n/
+  const pushBlock = gbiScreenSrc.match(pushRe)?.[0] ?? ''
+  const warmAnchor = '  try {\n    const w = await warmFundamentals('
+  const m3 = gbiScreenSrc.replace(pushRe, '\n').replace(warmAnchor, `${pushBlock}${warmAnchor}`)
+  const rowsLine = "        pushRows.push(...candleRows(c.ticker, 'D', sink.get(c.ticker)))\n"
+  const callLine = '      const r = cacheDailyCandles(c.ticker, c.name, sink.get(c.ticker))\n'
+  const m4 = gbiScreenSrc.replace(rowsLine, '').replace(callLine, `${callLine}${rowsLine}`)
+  const m5 = gbiScreenSrc.replace('log: (m) => process.stderr.write(`  [mirror] ${m}\\n`),', 'log: (m) => console.log(m),')
+  // no-op 가드 — 치환이 빗나가면 사본 = 원본이라 "빨강 기대" 가 거짓 근거가 된다.
+  for (const [k, a, b] of [['①', m1, gbjCandlesSrc], ['②', m2, gbjCandlesSrc], ['③', m3, gbiScreenSrc], ['④', m4, gbiScreenSrc], ['⑤', m5, gbiScreenSrc]]) {
+    assert.notEqual(a, b, `${k} 치환 실패`)
+  }
+  assert.ok(pushBlock && gbiScreenSrc.includes(warmAnchor), '③ 치환 대상이 원본에 없다')
+  const cases = (srcs) => [
+    [gbj1Case.toString(), 'engine/mirror/candles.mjs', 'b', srcs[0]],
+    [gbj1Case.toString(), 'engine/mirror/candles.mjs', 'd', srcs[1]],
+    [gbj2Runner(srcs[2]), 'engine/mirror/map.mjs', '-', null],
+    [gbj2Runner(srcs[3]), 'engine/mirror/map.mjs', '-', null],
+    [gbj2Runner(srcs[4]), 'engine/mirror/map.mjs', '-', null],
+  ]
+  const labels = ['① 청크 전 검사 제거 → G-BJ1 ⓑ', '② sleep 전 검사 제거 → G-BJ1 ⓓ', '③ 워밍 앞 이동 → G-BJ2 ⓐ', '④ written 조건 제거 → G-BJ2 ⓑ', '⑤ console.log → G-BJ2 ⓒ']
+  // 대조군 — 원본 사본은 초록이어야 러너가 멀쩡하다는 근거가 선다.
+  cases([gbjCandlesSrc, gbjCandlesSrc, gbiScreenSrc, gbiScreenSrc, gbiScreenSrc]).forEach(([fn, rel, part, src], k) => {
+    const r = gbiChild(fn, rel, part, src)
+    assert.equal(r.status, 0, `대조군 ${labels[k]} 이 빨강이다 — 러너가 망가졌다:\n${r.out}`)
+  })
+  cases([m1, m2, m3, m4, m5]).forEach(([fn, rel, part, src], k) => {
+    const r = gbiChild(fn, rel, part, src)
+    assert.notEqual(r.status, 0, `${labels[k]} 사본에서 게이트가 초록이다 — 게이트가 죽었다`)
+  })
+})
+
 // 스펙 BI — 표시 2트리: 전략 이름 (`strategyDisplayName` · 포착 목록·상세 배지 · 보유 상세 배지 Q2)
 
 console.log('\n스펙 BI — 표시 2트리: 전략 이름 (G-BI5)')

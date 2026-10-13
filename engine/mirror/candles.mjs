@@ -40,13 +40,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
  * 그래서 "테이블이 아직 없다" 는 응답에만 짧게 기다렸다 다시 민다. 다른 실패는 그대로 던져
  * 호출부가 사유를 그대로 보고하게 한다.
  */
-async function upsertCandles(cfg, rows) {
+async function upsertCandles(cfg, rows, overBudget) {
   for (let i = 0; ; i++) {
     try {
       return await upsert(cfg, 'candles', rows, 'ticker,period,date')
     } catch (e) {
       const cacheMiss = e instanceof MirrorError && e.isMissingSchema
-      if (!cacheMiss || i >= SCHEMA_CACHE_RETRY.tries) throw e
+      // 예산 검사 ③(`BJ` A-3) — sleep **전**에 본다. 재시도 8회 × 750ms 가 예산을 넘기지 않게.
+      if (!cacheMiss || i >= SCHEMA_CACHE_RETRY.tries || overBudget()) throw e
       await sleep(SCHEMA_CACHE_RETRY.delayMs)
     }
   }
@@ -58,8 +59,16 @@ async function upsertCandles(cfg, rows) {
  *          `skipped` 는 "올릴 수 없는 상태"(미설정·구스키마), `error` 는 "올리다 실패".
  *          둘을 가르는 이유는 전자가 정상 상태이기 때문이다 — 미러를 안 쓰는 설치도 있다.
  */
-export async function pushCandles(rows, { log = () => {} } = {}) {
+export async function pushCandles(rows, { log = () => {}, budgetMs } = {}) {
   if (!rows?.length) return { pushed: 0 }
+
+  // 소요 예산(`BJ` 규칙 A · 선택). 1단계(`screen-candidates`)는 premarket 소요 상한에 kill 되면
+  // 그날 stage1 산출물이 사라지므로 표시용 push 가 무계로 늘면 안 된다. 생략 = 현행(무계).
+  // ★ 단조 시계 — 벽시계는 보정(NTP)이 예산을 늘리거나 줄인다.
+  // ⛔ 진행 중 요청을 끊지 않는다 — 검사는 await 사이에서만(초과 상한 = 요청 1건).
+  const t0 = performance.now()
+  const hasBudget = typeof budgetMs === 'number' && Number.isFinite(budgetMs) && budgetMs > 0
+  const overBudget = () => hasBudget && performance.now() - t0 > budgetMs
 
   let cfg
   try {
@@ -76,12 +85,17 @@ export async function pushCandles(rows, { log = () => {} } = {}) {
   if (r.version < CANDLES_MIN_SCHEMA_VERSION) {
     return { pushed: 0, skipped: `스키마 v${r.version} — candles 는 v${CANDLES_MIN_SCHEMA_VERSION} 부터` }
   }
+  // 예산 초과는 skipped 가 아니라 error 다 — 올릴 수 있었는데 다 못 올렸다.
+  // ensureSchema 내부(마이그레이션 적용)는 자르지 않는다 — 반쯤 적용된 DDL 을 만들 이유가 없다.
+  const overMsg = (pushed) => `예산 ${budgetMs}ms 초과 — ${pushed}/${rows.length}행`
+  if (overBudget()) return { pushed: 0, error: overMsg(0) } // 검사 ①
 
   let pushed = 0
   try {
     for (let i = 0; i < rows.length; i += CHUNK) {
+      if (overBudget()) return { pushed, error: overMsg(pushed) } // 검사 ② — 청크 전
       const chunk = rows.slice(i, i + CHUNK)
-      await upsertCandles(cfg, chunk)
+      await upsertCandles(cfg, chunk, overBudget)
       pushed += chunk.length
     }
   } catch (e) {

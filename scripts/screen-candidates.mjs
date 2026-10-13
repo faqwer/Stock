@@ -36,6 +36,7 @@ import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { cacheDailyCandles, fetchSeries, PERIOD_PLAN, todayKstDate } from './fetch-candles.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
+import { candleRows } from '../engine/mirror/map.mjs'
 import {
   atr,
   bbWidthRank126,
@@ -59,6 +60,10 @@ const flag = (name, def) => {
 const REGIME = (flag('regime', 'UPTREND') || 'UPTREND').toUpperCase()
 const LIMIT = Number(flag('limit', '15'))
 const MARKETS = (flag('markets', 'KOSPI,KOSDAQ') || 'KOSPI,KOSDAQ').split(',').map((s) => s.trim().toUpperCase())
+// `BJ` — 1단계 캔들 push 소요 예산. 이 프로세스는 premarket 이 종료까지 기다리는 임계 경로 위다
+//   (premarketTimeoutMs 600초 · 가동 중 ×3 에 kill 되면 stage1 산출물이 유실된다). 1단계 정상 소요
+//   6~8분 + 이 예산 30초 + 초과분 요청 1건(MIRROR_TIMEOUT_MS 8초) ≈ +38초 < 상한 여유.
+const STAGE1_CANDLE_PUSH_BUDGET_MS = 30_000
 const PER_MARKET_POOL = 30 // 각 시장에서 순위 API로 가져올 상위 N
 
 const MIN_PRICE = 3000 // 저가주 제외
@@ -499,14 +504,19 @@ async function main() {
   // `BI` — top 후보의 D봉을 GUI 상세 차트 캐시에 남긴다(이미 받은 봉 · KIS +0).
   //   ★ 산출물 확정 **뒤** · exit code 무관 — 표시용 캐시 실패가 그날 선발을 죽이면 안 된다.
   //   ⛔ pools 로 넓히지 마라(포착 후보는 top 의 부분집합) · ⛔ stdout 금지(premarket 이 파싱한다).
+  const pushRows = [] // `BJ` — 맨 끝 push 블록이 올린다
+  let written = 0
   try {
-    let written = 0
     let unchanged = 0
     let failed = 0
     for (const c of top) {
       const r = cacheDailyCandles(c.ticker, c.name, sink.get(c.ticker))
-      if (r.written) written += 1
-      else if (r.reason === 'unchanged') unchanged += 1
+      // `BJ` — 새로 쓴 종목만 웹에 올린다. 입력 봉(sink)이면 충분하다: mergedD 에만 있는 봉은
+      //   입력 창보다 오래된 봉 = 장후 정산이 이미 올린 봉이다. unchanged 는 이미 올라가 있다.
+      if (r.written) {
+        written += 1
+        pushRows.push(...candleRows(c.ticker, 'D', sink.get(c.ticker)))
+      } else if (r.reason === 'unchanged') unchanged += 1
       else failed += 1
     }
     process.stderr.write(`캔들 캐시 ${top.length}종목 — 기록 ${written} · 변화없음 ${unchanged} · 실패 ${failed}\n`)
@@ -522,6 +532,27 @@ async function main() {
     process.stderr.write(`재무 워밍 ${w.total}종목 — 히트 ${w.hit} · 수집 ${w.collected} · 실패 ${w.failed}\n`)
   } catch (e) {
     process.stderr.write(`재무 워밍 생략 (${e.message})\n`)
+  }
+
+  // `BJ` — 포착 후보 D봉을 웹(Supabase candles)에도 올린다. 표시용이라 **맨 끝**이다:
+  //   워밍(2단계가 쓰는 재무 캐시)보다 덜 중요한 쪽이 더 중요한 쪽을 늦추면 안 된다.
+  //   ⛔ stdout 금지(premarket 이 JSON 으로 파싱 — 한 줄이면 그날 1단계 실패) · exit code 무관.
+  //   동적 import — 게이트가 이 파일을 import 하는 것만으로 미러 모듈을 끌어오지 않게.
+  try {
+    if (pushRows.length === 0) {
+      process.stderr.write('캔들 push 대상 없음\n')
+    } else {
+      const { pushCandles } = await import('../engine/mirror/candles.mjs')
+      const p = await pushCandles(pushRows, {
+        log: (m) => process.stderr.write(`  [mirror] ${m}\n`),
+        budgetMs: STAGE1_CANDLE_PUSH_BUDGET_MS,
+      })
+      if (p.skipped) process.stderr.write(`캔들 push 생략 (${p.skipped})\n`)
+      else if (p.error) process.stderr.write(`캔들 push 실패 ${p.pushed}/${pushRows.length}행 (${p.error})\n`)
+      else process.stderr.write(`캔들 push ${p.pushed}행 (${written}종목)\n`)
+    }
+  } catch (e) {
+    process.stderr.write(`캔들 push 생략 (${e.message})\n`)
   }
 }
 
