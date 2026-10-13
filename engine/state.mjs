@@ -185,6 +185,22 @@ export function positionBucket(p) {
 }
 
 /**
+ * 국면 배율 (② §2.3 · ③ §9.1). **월간 보유 몫에만** 곱한다 — 새틀라이트는 국면 파라미터
+ * (`allowNewEntry`·`maxPositions`·`positionSizePct`)가 이미 조이므로 이중으로 걸지 않는다.
+ *
+ * 선언은 리포 전역 1벌이다(Y-2 R6). `build-plan` 이 상한을, `core-monthly` 의 축소 판정이
+ * "배율 <1 국면 집합" 을 이 표에서 읽는다 — `core-monthly` 를 `build-plan` 이 import 하므로
+ * 반대 방향 import 는 순환이라 여기(둘 다 이미 import 하는 곳)에 둔다. `build-plan` 은 재수출한다.
+ */
+export const REGIME_MULTIPLIER = { UPTREND: 1.0, SIDEWAYS: 1.0, CORRECTION: 1.0, DOWNTREND: 0.5 }
+
+/** 모르는 국면은 **가장 좁은 쪽**으로 접는다 — 상한을 넓히는 방향으로 추측하지 않는다. */
+export function regimeMultiplierFor(regime) {
+  const m = REGIME_MULTIPLIER[regime]
+  return Number.isFinite(m) ? m : 0.5
+}
+
+/**
  * `state/settings.json` 로드 — 국면별 **전략 배열** shape (스펙 ④ §4).
  *
  * 두 가지를 여기서 한다.

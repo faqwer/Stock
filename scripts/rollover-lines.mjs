@@ -17,6 +17,7 @@
  *   | 보유 5일 초과 & 수익 <2% | eodExit 플래그 설정 (익일 시초가 청산 예약)  |
  *   | 손절선 무효(코어 제외)  | eodExit=UNARMED_STOPLOSS 예약 — 무감시 상한 1거래일 (후보 F) |
  *   | 월간 보유 & 새 스냅샷 탈락 | eodExit=CORE_REBALANCE_OUT 예약 (후보 CA) |
+ *   | 월간 보유 & 배율<1 이 N거래일 연속 & 노출 > 상한×1.2 | eodExit=CORE_REGIME_SHRINK — 팩터 하위부터 종목 단위 (후보 Y-2) |
  *
  * 사용:
  *   node --env-file=.env scripts/rollover-lines.mjs [--dry-run] [--preview]
@@ -27,8 +28,9 @@
  *   --force    같은 날 재실행 금지를 푼다. 기본은 거부다 — 이 스크립트는 멱등이 아니라
  *              실행할 때마다 holdingDays가 +1이고, 그것이 익일 시초가 청산을 앞당긴다.
  *
- * 종료 코드: 0=정상 · 1=실패(저장 안 됨) · **2=저장됨 + 사람이 볼 것(무감시 예약 · 잔여 무감시 · 세대 미상 월간 보유)**.
- * 월간 보유 탈락 예약(후보 CA)만으로는 2 가 아니다 — 정상 운영이다.
+ * 종료 코드: 0=정상 · 1=실패(저장 안 됨) · **2=저장됨 + 사람이 볼 것(무감시 예약 · 잔여 무감시 · 세대 미상 월간 보유
+ *   · ㈑ 월간 보유 축소 판정 불가(시세 미상 · 국면 이력 미지))**.
+ * 월간 보유 탈락 예약(후보 CA)·국면 축소 예약(후보 Y-2)만으로는 2 가 아니다 — 정상 운영이다.
  * 2를 1과 뭉치면 호출부가 "실패"로 접고 사용자가 다시 눌러 holdingDays를 또 올린다.
  *
  * ⚠️ --dry-run은 2026-08-03에 의미가 바뀌었다. 이전에는 "저장 안 함"이었으나, 같은 플래그가
@@ -45,6 +47,13 @@ import { strategyRules } from '../engine/strategyRules.mjs'
 import { isStopLossArmed, isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
 import { coreRebalanceVerdict, factorsLatestPath } from './core-monthly.mjs'
+import {
+  appendMonthlyTrackLog,
+  coreShrinkPlan,
+  regimeShrinkStreak,
+  SHRINK_STREAK_DAYS,
+  SHRINK_TRIGGER_RATIO,
+} from './core-monthly.mjs'
 import { staleCloseTickers } from '../engine/summary.mjs'
 import {
   loadStrategies,
@@ -582,6 +591,66 @@ if (!factorSnap) {
   }
 }
 
+// ---------- 후보 Y-2 — 월간 보유 국면 배율 축소 예약 (③ §9) ----------
+//
+// 국면 배율 <1 이 N 거래일 연속이고 월간 보유 노출이 상한×1.2 를 넘으면 팩터 하위부터 종목 단위로 기존
+// `eodExit: NEXT_OPEN` 에 예약한다(새 매도 경로·새 REASON 없음 · 데몬이 EOD_LIQUIDATE 로 판다).
+// ⛔ CA 패스 **뒤**다 — 앞이면 CA 탈락 종목(스냅샷 밖 = 순위 null)을 축소가 먼저 집어 사유가 바뀐다.
+// ⛔ `rollover()` 안쪽·앞쪽·F·CA 루프에 합치지 마라 · ⛔ 데몬 tick 으로 옮기지 마라(판정은 하루 1회 · 여기 1곳).
+// ⚠️ 날짜는 `kstParts().isoDate`(YYYY-MM-DD) — 이 파일의 YYYYMMDD 헬퍼를 쓰면 계획·1단계 파일을 영원히 못 찾는다(E1).
+// 멱등: 상태 기반 · 새 기록 0. `--force` 재실행은 예약분이 eodExit 보유라 노출에서 빠져 UNDER_BAND 가 된다.
+// 계획·1단계 파일·스냅샷은 파티션이 없는 공유 파일이고, 쓰는 것은 자기 파티션 포지션 파일뿐이다.
+const shrinkToday = kstParts().isoDate
+let shrinkPlanDoc = null
+try {
+  shrinkPlanDoc = readJSON(statePath(`plan-${shrinkToday}.json`))
+} catch (e) {
+  process.stderr.write(`⚠️ 오늘 계획 판독 실패 — 월간 보유 축소 판정을 건너뛴다: ${e.message}
+`)
+}
+// 판독 예외·JSON 손상은 null(= 그날 미지)로 접는다 — 손상이 축소를 켜지 않는다.
+const readStage1Safe = (d) => {
+  try {
+    return readJSON(statePath(`premarket-stage1-${d}.json`))
+  } catch {
+    return null
+  }
+}
+const shrinkStreak = regimeShrinkStreak({
+  today: shrinkToday,
+  planRegime: shrinkPlanDoc?.regime,
+  n: SHRINK_STREAK_DAYS,
+  readStage1: readStage1Safe,
+})
+const shrink = coreShrinkPlan({ positions: rolled, capitalPlan: shrinkPlanDoc?.capitalPlan, snap: factorSnap, streak: shrinkStreak })
+const shrinkReserved = []
+// exit 2 사유(㈑) — 팔았을 수도 있는 날인데 판정할 수 없었다.
+const shrinkBlocked = shrink.status === 'HISTORY_UNKNOWN' || shrink.status === 'UNKNOWN_PRICE'
+if (shrink.status === 'RESERVE') {
+  for (let i = 0; i < rolled.length; i++) {
+    const p = rolled[i]
+    if (!shrink.targets.includes(p)) continue
+    if (p.eodExit) continue // 방어 — coreShrinkPlan 이 이미 뺐다(사유를 덮지 않는다)
+    rolled[i] = { ...p, eodExit: { reason: 'CORE_REGIME_SHRINK', scheduledAt: 'NEXT_OPEN' } }
+    shrinkReserved.push(rolled[i])
+  }
+} else if (shrink.status === 'HISTORY_UNKNOWN') {
+  process.stderr.write(
+    `⚠️ 국면 이력 미지(${shrink.streak?.missing ?? '날짜 미상'}) — 배율 <1 · 노출이 밴드를 넘었지만 ${SHRINK_STREAK_DAYS}거래일 연속을 확인할 수 없어 축소하지 않았다
+`,
+  )
+} else if (shrink.status === 'UNKNOWN_PRICE') {
+  process.stderr.write(
+    `⚠️ 시세(lastPrice)를 모르는 월간 보유 — 축소 판정을 하지 않았다: ${shrink.tickers.join(', ')}
+`,
+  )
+} else if (shrink.status === 'NOT_PERSISTENT') {
+  // ⛔ 텔레그램 금지 — DOWNTREND 첫날마다 울린다.
+  console.log(`배율 <1 · 노출 초과지만 연속 ${shrink.streak?.days ?? 0}/${SHRINK_STREAK_DAYS}거래일 — 축소 보류`)
+} else {
+  console.log(`월간 보유 국면 축소 판정: ${shrink.status} — 예약 없음`)
+}
+
 const summary = rolled.map((p) => ({
   ticker: p.ticker,
   name: p.name,
@@ -662,6 +731,39 @@ if (rebalanceOut.length) {
   })
 }
 
+// 후보 Y-2 — 축소 예약 알림·계측(정상 운영 · exit code 무영향). 저장 뒤라 크래시가 거짓 알림·기록을 남기지 않는다.
+if (shrinkReserved.length) {
+  const krw = (v) => Math.round(v).toLocaleString('ko-KR')
+  const regimeName = shrinkPlanDoc?.regime
+  const mult = shrinkPlanDoc?.capitalPlan?.regimeMultiplier
+  console.log(
+    `
+🔵 월간 보유 국면 축소 ${shrinkReserved.length}건 — 익일 시초가 매도 예약 (노출 ${krw(shrink.exposureKRW)}원 · 상한 ${krw(shrink.capKRW)}원):
+` +
+      shrinkReserved.map((p) => `  - ${p.ticker} ${p.name ?? ''} ${p.qty}주
+`).join(''),
+  )
+  await notifyBlock({
+    title: `${DRY_RUN ? '(드라이런) ' : ''}월간 보유 국면 축소 ${shrinkReserved.length}건 — 익일 시초가 매도 예약`,
+    cause: shrinkReserved.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(', '),
+    guide:
+      `국면 ${regimeName}(배율 ${mult})이 ${SHRINK_STREAK_DAYS}거래일 연속이다. 월간 보유 노출 ${krw(shrink.exposureKRW)}원이 ` +
+      `상한 ${krw(shrink.capKRW)}원의 ${SHRINK_TRIGGER_RATIO}배를 넘어 팩터 하위 종목부터 상한까지 정리한다. ` +
+      '익일 첫 정규장 tick 에 전량 시장가 매도한다. 국면이 회복돼도 예약은 그대로 발동한다.',
+    marker: `rollover-core-shrink${DRY_RUN ? '-dryrun' : ''}`,
+  })
+  // ③ §9.2 계측 — **장후 예약 기록**이고 krw 는 종가 추정치다(매도가 만료돼 재예약되면 행이 하나 더 생긴다 · 과대 쪽 오차 수용).
+  // 드라이런은 기록하지 않는다(로그는 파티션이 없다). 실패는 appendMonthlyTrackLog 가 삼킨다.
+  if (!DRY_RUN) {
+    for (const p of shrinkReserved) {
+      appendMonthlyTrackLog({
+        kind: 'trade',
+        trade: { ticker: p.ticker, side: 'SELL', qty: p.qty, krw: p.qty * p.lastPrice, reason: 'CORE_REGIME_SHRINK' },
+      })
+    }
+  }
+}
+
 // 세대(`coreGen`)를 모르는 월간 보유 — 팔지 않는다(탈락인지 판정할 수 없다). 시끄럽게 남긴다(exit 2).
 // 원인은 옛 빌드 데몬이 산 포지션(coreGen 미기록)이거나 손편집이다.
 if (coreGenUnknown.length) {
@@ -686,7 +788,7 @@ if (unarmed.length) {
   )
 }
 
-if (reserved.length || unarmed.length || coreGenUnknown.length) {
+if (reserved.length || unarmed.length || coreGenUnknown.length || shrinkBlocked) {
   // ★ **exit 1이 아니라 2다.** 1로 나가면 호출부(단계 2.5 S5의 GUI)가 "재배치 실패"로 접고,
   //   사용자는 저장이 안 된 줄 알고 **다시 누른다** — 그러면 위 멱등성 가드가 막아 주긴 하지만
   //   그 전에는 holdingDays가 또 올라갔다. "저장은 됐고 경보가 있다"는 세 번째 상태이므로
@@ -694,5 +796,6 @@ if (reserved.length || unarmed.length || coreGenUnknown.length) {
   //   후보 F 로 **의미가 넓어졌다**: 2 = 저장됨 + 손절 감시 경보(㈎ 예약을 걸었다 ㈏ 무감시가
   //   남았다=코어). 둘 다 "저장은 됐고 사람이 볼 것이 있다" 는 같은 상태다.
   //   후보 CA — ㈐ 세대를 모르는 월간 보유도 같은 상태다(탈락 예약 자체는 정상 운영이라 여기 없다).
+  //   후보 Y-2 — ㈑ 노출이 밴드를 넘었는데 시세·국면 이력을 몰라 축소를 판정하지 못했다(축소 예약은 정상 운영).
   process.exit(2)
 }

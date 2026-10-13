@@ -1009,7 +1009,7 @@ async function tick() {
           // 몫 비율이 바뀌어도 기존 포지션의 태그는 그대로다. 계획 후보의 값을 그대로 embed 하고,
           // 없으면 지어내지 않고 null 로 둔다 — null 은 새틀라이트로 취급된다(§6.2).
           capitalBucket: c.capitalBucket ?? null,
-          // 팩터 순위 — 월중 배율 축소의 정렬 키(③ §9.3 `selectShrinkTargets`). 코어 후보에만
+          // 팩터 순위 — 월간 보유 국면 축소의 정렬 키(③ §9.3 · 판정은 장후 재배치 1곳 · Y-2). 코어 후보에만
           // 있고, 없으면 지어내지 않고 null 로 둔다(=팩터 최하위로 취급된다).
           factorRank: Number.isInteger(c.factorRank) ? c.factorRank : null,
           // 월간 보유 세대 (후보 CA R2) — 이 종목을 산 팩터 스냅샷의 (monthKey, asOfDate). 리밸런싱 탈락
@@ -2175,6 +2175,8 @@ export function eodExitLabel(reason) {
   if (reason === 'UNARMED_STOPLOSS') return '🔴 손절선 미확정 청산'
   // 후보 CA — 월간 보유가 새 팩터 스냅샷 상위에서 빠졌다(장후 재배치가 예약). REASON 은 EOD_LIQUIDATE 그대로(AB).
   if (reason === 'CORE_REBALANCE_OUT') return '🔵 월간 보유 리밸런싱 탈락 청산'
+  // 후보 Y-2 — 국면 배율 <1 이 N거래일 연속이라 장후 재배치가 월간 보유를 상한까지 줄였다(REASON 무변경 · AB).
+  if (reason === 'CORE_REGIME_SHRINK') return '🔵 월간 보유 국면 축소 청산'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
 }
 

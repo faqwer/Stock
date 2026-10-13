@@ -41,6 +41,7 @@ import {
   positionBucket,
   positionsPath,
   readJSON,
+  regimeMultiplierFor,
   resolveActiveStrategies,
   statePath,
   strategyToParams,
@@ -535,20 +536,8 @@ export function applyDerivedLines(candidate, indicators, strategyKey, market, qu
 // `computeCoreReservedByHoldings` 만 시세 조회를 주입받고 나머지는 순수 함수다.
 // ---------------------------------------------------------------------------
 
-/**
- * 국면 배율 (§2.3 · §9-B 잠정표). **코어 몫에만** 곱한다 — 새틀라이트는 국면 파라미터
- * (`allowNewEntry`·`maxPositions`·`positionSizePct`)가 이미 조이므로 이중으로 걸지 않는다.
- *
- * ⚠️ 값의 확정은 ③(월간 트랙)의 몫이다. ② 는 형태만 잠근다 — 그리고 ② 마감 시점에는 코어
- * 후보 자체가 편성되지 않으므로 이 배율은 계획 파일에 기록만 되고 소비되지 않는다.
- */
-export const REGIME_MULTIPLIER = { UPTREND: 1.0, SIDEWAYS: 1.0, CORRECTION: 1.0, DOWNTREND: 0.5 }
-
-/** 모르는 국면은 **가장 좁은 쪽**으로 접는다 — 상한을 넓히는 방향으로 추측하지 않는다. */
-export function regimeMultiplierFor(regime) {
-  const m = REGIME_MULTIPLIER[regime]
-  return Number.isFinite(m) ? m : 0.5
-}
+// 국면 배율의 선언은 `engine/state.mjs` 1벌이다(Y-2 R6 · core-monthly 와의 순환 회피). 재수출은 기존 import 경로 호환.
+export { REGIME_MULTIPLIER, regimeMultiplierFor } from '../engine/state.mjs'
 
 // 몫의 정의는 `engine/state.mjs::positionBucket` 한 벌이다(BY R3 · 데몬·risk.mjs 와 공유). 재export 는 테스트 호환.
 export { positionBucket }

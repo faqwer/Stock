@@ -23,11 +23,11 @@ import { dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
-import { CORE_REFRESH_MAX_ORDINAL, kstParts, nextTradingDay, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
+import { CORE_REFRESH_MAX_ORDINAL, isTradingDay, kstParts, nextTradingDay, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { archivePath, cachePath, logsPath } from '../engine/paths.mjs'
-import { positionBucket, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { positionBucket, readJSON, REGIME_MULTIPLIER, statePath, writeJSON } from '../engine/state.mjs'
 import { factorDocProblem, factorGenCmp } from '../engine/sync/decide.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
@@ -306,6 +306,115 @@ export function selectShrinkTargets(corePositions, { exposureKRW, capKRW }) {
     over -= value
   }
   return targets
+}
+
+// ---------------------------------------------------------------------------
+// 후보 Y-2 — 월간 보유 국면 배율 축소 판정 (③ §9 · docs/WORK-2026-10-13-y2-monthly-shrink-sell.md R1)
+//   판정은 장후 재배치(`rollover-lines`) 1곳에서만 부른다 — ⛔ 데몬 tick 으로 옮기지 마라(P5).
+// ---------------------------------------------------------------------------
+
+/** 발동 밴드 — 노출이 상한의 이 배수를 넘을 때만 판다(Q3 (A)). 정리 목표는 밴드가 아니라 상한이다. */
+export const SHRINK_TRIGGER_RATIO = 1.2
+
+/** 지속 조건 — 배율 <1 국면이 이만큼 **거래일** 연속이어야 판다(Q6 (A)). 하루짜리 국면에 반응하지 않는다. */
+export const SHRINK_STREAK_DAYS = 3
+
+/**
+ * 배율 <1 국면이 `n` 거래일 연속인가 (R1-10 · 순수 함수 — 판독은 `readStage1(date)` 주입).
+ *
+ * 원천은 `premarket-stage1-<날짜>.json` 의 `regime` 이다(계획 파일은 2단계가 완주한 날만 있어 이력으로 불완전 · H2).
+ * 새 날짜부터 보고 **첫 결론에서 멈춘다** — 알려진 정상 국면이 연속을 끊으면 더 오래된 날의 미지는 결과를 바꾸지 못한다.
+ * ⛔ 거래일은 `isTradingDay` 로 센다(달력일 n일은 주말·연휴를 끼면 거짓 연속이다 · 휴장일 표 사본 금지).
+ * ⛔ 유효성은 `Object.hasOwn(REGIME_MULTIPLIER, regime)` — `regimeMultiplierFor` 는 모르는 문자열을 0.5 로 접어
+ *    **손상이 축소(매도)를 켠다**(H8).
+ *
+ * @returns `{ status:'UNKNOWN', missing, days }` · `{ status:'OK', persistent:false, brokenAt, days }` · `{ status:'OK', persistent:true, days:n }`
+ *          (`days` = 끊기거나 미지가 나기 전까지 센 배율 <1 연속 거래일 수)
+ */
+export function regimeShrinkStreak({ today, planRegime, n, readStage1 }) {
+  if (typeof today !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(today) || !Number.isInteger(n) || n < 1) {
+    return { status: 'UNKNOWN', missing: null, days: 0 }
+  }
+  const [y, m, d] = today.split('-').map(Number)
+  let days = 0
+  // 60일 상한 — 넘으면 HOLIDAYS 가 오염됐다는 뜻이다. 미지로 접는다(= 팔지 않는다).
+  for (let back = 0; days < n; back++) {
+    if (back > 60) return { status: 'UNKNOWN', missing: null, days }
+    // UTC 자정 = KST 09:00 이라 같은 날짜다(`nextTradingDay` 와 같은 규약).
+    const date = new Date(Date.UTC(y, m - 1, d - back))
+    if (!isTradingDay(date)) continue
+    const iso = kstParts(date).isoDate
+    let doc
+    try {
+      doc = readStage1(iso)
+    } catch {
+      doc = null
+    }
+    const valid =
+      doc !== null &&
+      typeof doc === 'object' &&
+      doc.asOfDate === iso &&
+      typeof doc.regime === 'string' &&
+      Object.hasOwn(REGIME_MULTIPLIER, doc.regime)
+    if (!valid) return { status: 'UNKNOWN', missing: iso, days }
+    // 1단계 뒤 국면을 손으로 다시 판정한 날 — 어느 쪽이 맞는지 모른다.
+    if (iso === today && doc.regime !== planRegime) return { status: 'UNKNOWN', missing: iso, days }
+    if (REGIME_MULTIPLIER[doc.regime] >= 1) return { status: 'OK', persistent: false, brokenAt: iso, days }
+    days++
+  }
+  return { status: 'OK', persistent: true, days: n }
+}
+
+/**
+ * 월간 보유 축소 판정 (R1 · 순수 함수). 순서대로 첫 결론을 반환한다 — **순서가 규칙의 일부다.**
+ *
+ * - 모르면 팔지 않는다: 계획(`NO_PLAN`) · 비중 설정(`unsetFallback` → `OFF`) · 시세(`UNKNOWN_PRICE`) · 국면 이력(`HISTORY_UNKNOWN`).
+ * - ⛔ 지속 판정(9)을 밴드 판정(8) 앞으로 옮기지 마라 — 이력 미지 경보(exit 2)가 DOWNTREND 날마다 헛경보가 된다.
+ * - 정리 목표는 `capKRW` 다(밴드 아님 · Q3 (A)). 다이얼 0% 면 상한 0 → 전량(Q5 (A)).
+ * - 순위는 **메모리 사본에만** 싣고, `targets` 는 입력 포지션 객체 그대로 돌려준다(⛔ 포지션 `factorRank` 덮어쓰기).
+ */
+export function coreShrinkPlan({ positions, capitalPlan, snap, streak }) {
+  const m = capitalPlan?.regimeMultiplier
+  const capKRW = capitalPlan?.coreExposureCapKRW
+  if (
+    capitalPlan === null ||
+    typeof capitalPlan !== 'object' ||
+    !Number.isFinite(m) ||
+    m < 0 ||
+    m > 1 ||
+    !Number.isFinite(capKRW) ||
+    capKRW < 0
+  ) {
+    return { status: 'NO_PLAN', targets: [] }
+  }
+  // 가격 상승으로 노출이 상한을 넘은 것은 축소 사유가 아니다 — 배율이 줄어든 날만 판다.
+  if (m >= 1) return { status: 'OFF', targets: [], capKRW }
+  if (capitalPlan.unsetFallback === true) return { status: 'OFF', targets: [], capKRW }
+
+  // 이미 eodExit(손절 STOP_BELOW_CLOSE·CA 탈락 등)이 걸린 보유는 내일 시가에 나가므로 노출에서도 대상에서도 뺀다.
+  const pool = (positions ?? []).filter((p) => positionBucket(p) === 'core' && !p.eodExit && p.qty > 0)
+  if (pool.length === 0) return { status: 'NONE', targets: [], capKRW }
+
+  // 운영규칙 1 — 시세를 추측하지 않는다. lastPriceAt 신선도로 판정을 바꾸지 않는다(BR).
+  const unknown = pool.filter((p) => !(Number.isFinite(p.lastPrice) && p.lastPrice > 0)).map((p) => p.ticker)
+  if (unknown.length) return { status: 'UNKNOWN_PRICE', targets: [], capKRW, tickers: unknown }
+
+  const exposureKRW = pool.reduce((s, p) => s + p.qty * p.lastPrice, 0)
+  if (exposureKRW <= capKRW * SHRINK_TRIGGER_RATIO) return { status: 'UNDER_BAND', targets: [], exposureKRW, capKRW }
+
+  if (streak?.status === 'UNKNOWN') return { status: 'HISTORY_UNKNOWN', targets: [], exposureKRW, capKRW, streak }
+  if (streak?.persistent !== true) return { status: 'NOT_PERSISTENT', targets: [], exposureKRW, capKRW, streak }
+
+  // R1-11 — 스냅샷이 유효하면 그 순위(없으면 null = 맨 먼저) · 모르면 진입 시 embed 값.
+  const snapOk = factorDocProblem(snap) === null && Array.isArray(snap.scored)
+  const snapRank = snapOk ? new Map(snap.scored.map((s) => [String(s?.ticker), s?.factorRank])) : null
+  const rankOf = (p) => {
+    const r = snapRank ? snapRank.get(String(p.ticker)) : p.factorRank
+    return Number.isInteger(r) ? r : null
+  }
+  const ranked = pool.map((p) => ({ ...p, factorRank: rankOf(p) }))
+  const targets = selectShrinkTargets(ranked, { exposureKRW, capKRW }).map((c) => pool[ranked.indexOf(c)])
+  return { status: 'RESERVE', targets, exposureKRW, capKRW }
 }
 
 // ---------------------------------------------------------------------------
