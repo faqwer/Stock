@@ -309,7 +309,7 @@ export function selectShrinkTargets(corePositions, { exposureKRW, capKRW }) {
 }
 
 // ---------------------------------------------------------------------------
-// 후보 Y-2 — 월간 보유 국면 배율 축소 판정 (③ §9 · docs/WORK-2026-10-13-y2-monthly-shrink-sell.md R1)
+// 후보 Y-2 — 월간 보유 국면 배율 축소 판정 (③ §9 · docs/archive/WORK-2026-10-13-y2-monthly-shrink-sell.md R1)
 //   판정은 장후 재배치(`rollover-lines`) 1곳에서만 부른다 — ⛔ 데몬 tick 으로 옮기지 마라(P5).
 // ---------------------------------------------------------------------------
 
