@@ -76,13 +76,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `CJ` — **기존 화면 `원` 리터럴 → `money()`** (2026-10-14 · 종결)
+
+웹·GUI `BoardDetail::rangeLabel` · GUI `DaemonControl` 의 로컬 `fmtKRW` 삭제 → 트리별 `format.ts::money()`(CI 규칙 10·11) · `G-CJ1` · 리뷰 차단 0 · 출력 동일(비유한값은 이제 `—`).
+
 ### 후보 `CI` — **손익 달력 탭 (웹 + GUI)** (2026-10-14 · 종결)
 
 커밋 `7a7960b`(탭) · `4502f00`(펼친 표 열 폭 고정) · 스펙 [`archive/WORK-2026-10-14-ci-pnl-calendar.md`](archive/WORK-2026-10-14-ci-pnl-calendar.md) · 리뷰 3회(1회차 `guess:` 조회 상한 2000 > PostgREST max_rows 1000 → 1000 · 최종 차단 0) · `G-CI0~10` · test-gate 917 · GUI 육안 통과.
 금액 정본은 `fills.pnl`(매도 · `dry_run=false`) · `daily_risk` 는 % 분모와 대조 점 신호로만 · 판독 실패를 0원으로 접지 않음 · `format.ts` 통화 파생(`BASE_CURRENCY`) · 엔진·미러·스키마 변경 0 · 기존 화면 `원` 리터럴 3곳은 후보 CJ.
-
-### 후보 `CH` — **GUI 운용 원칙 · 전략 관리 탭 분리** (2026-10-14 · 종결)
-
-커밋 `6d09053` · 규칙은 백로그 후보 CH 절(사용자 판정 Q1~Q3) · 리뷰 차단 0 · `G-CH1` · test-gate 906 · GUI 육안 통과.
-`운용 원칙`(OperatingRulesCard + 면책) → `전략 관리`(StrategiesView) 이웃 두 탭 — 2026-08-25 지시 6(한 탭 합치기)을 뒤집었다 · 웹 변경 없음.
 

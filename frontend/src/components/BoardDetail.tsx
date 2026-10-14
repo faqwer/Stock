@@ -16,7 +16,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { useDragScroll } from '../hooks/useDragScroll'
 import { useCandles } from '../hooks/useCandles'
 import type { Candle, Position, TrailingStop, WatchlistItem } from '../lib/types'
-import { krw, krwSigned, num, strategyDisplayName, timeLabel, type StrategyNameLookup } from '../lib/format'
+import { krw, krwSigned, money, num, strategyDisplayName, timeLabel, type StrategyNameLookup } from '../lib/format'
 import { CandleChart } from './CandleChart'
 import panels from './panels.module.css'
 import styles from './BoardDetail.module.css'
@@ -507,9 +507,9 @@ function trailingLabel(t: Position['trailing_stop']): string {
 
 function rangeLabel(min: number | null, max: number | null): string {
   if (min == null && max == null) return '—'
-  if (min != null && max != null) return `${num(min)} ~ ${num(max)}원`
-  if (max != null) return `≤ ${num(max)}원`
-  return `≥ ${num(min!)}원`
+  if (min != null && max != null) return `${num(min)} ~ ${money(max)}`
+  if (max != null) return `≤ ${money(max)}`
+  return `≥ ${money(min)}`
 }
 
 function sourceLabel(source: string): string {

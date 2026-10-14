@@ -23919,6 +23919,16 @@ console.log('\n후보 CI — 손익 달력 (G-CI1~G-CI9)')
     ciValue('CI2')
   })
 
+  check('G-CJ1 기존 화면 통화 리터럴 0건 — BoardDetail 2벌 · DaemonControl 은 format.ts money() 만', () => {
+    const re = /₩|\d원|\}원|원['"`<]/
+    for (const f of ['frontend/src/components/BoardDetail.tsx', 'gui/renderer/src/shared/components/BoardDetail.tsx', 'gui/renderer/src/components/DaemonControl.tsx']) {
+      const src = ciStrip(ciRead(f))
+      const m = src.match(re)
+      assert.ok(!m, `${f}: 통화 단위 리터럴이 남았다(${m && m[0]}) — format.ts money() 만 쓴다`)
+      assert.ok(/\bmoney\(/.test(src), `${f}: money() 를 쓰지 않는다`)
+    }
+  })
+
   check('G-CI3 색 변수 — css 2벌 up/down 변수만 · hex·rgb 0건 · GUI 에 --space 없음 · 값(toneOf)', () => {
     for (const f of [CI.webCss, CI.guiCss]) {
       const css = ciStrip(ciRead(f))

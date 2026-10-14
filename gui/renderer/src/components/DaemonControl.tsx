@@ -6,6 +6,7 @@ import type { UsePostmarket } from '../hooks/usePostmarket'
 import type { UsePremarket } from '../hooks/usePremarket'
 import type { UseRollover } from '../hooks/useRollover'
 import type { UseSync } from '../hooks/useSync'
+import { money } from '../shared/lib/format'
 import styles from './DaemonControl.module.css'
 
 /**
@@ -54,11 +55,6 @@ function fmtElapsed(startedAt: string | null, now: string): string {
 /** 마커의 `date`(KST ISO)와 비교할 오늘 날짜. main 의 `kstIsoDate`와 같은 판정이다. */
 function todayKst(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
-}
-
-/** 원화 — 천단위 구분 + `원`. **숫자일 때만 부른다**(0원과 미조회를 같은 칸에 담지 않는다). */
-function fmtKRW(v: number): string {
-  return `${Math.round(v).toLocaleString('ko-KR')}원`
 }
 
 /**
@@ -308,7 +304,7 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
       bits: bits([
         stage2Done ? '계획 확정' : null,
         typeof r2?.candidateCount === 'number' && `후보 ${r2.candidateCount}종목`,
-        typeof r2?.totalBudgetKRW === 'number' && `총 예산 ${fmtKRW(r2.totalBudgetKRW)}`,
+        typeof r2?.totalBudgetKRW === 'number' && `총 예산 ${money(r2.totalBudgetKRW)}`,
         r2 && !r2.ok && r2.stage ? `실패 지점 ${r2.stage}` : null,
       ]),
     },
