@@ -88,3 +88,11 @@
   font-size: 0.8125rem;
   color: var(--color-text-faint);
 }
+
+/* 시작 현금의 뜻 — 앱 예수금과 대조하는 오독을 막는다 */
+.footnote {
+  margin-top: 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--color-text-faint);
+}
