@@ -15,17 +15,10 @@
 | `SystemDesign.md` | 재설계(2026-08-10) 이후의 배포·데이터·UI **SSOT** |
 | `OVERVIEW.md` | 한 장 지도 — 하루 런타임 플로우·구성요소·트랙 현황 (판단 근거 없음) |
 | `ARCHITECTURE.md` | 엔진 내부 — 상태 스키마·KIS 연동·리스크 로직·텔레그램(후보 `AK` `f3a2a5f` 로 카카오에서 전환) |
-| `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S1 완료 · **S2 는 `AG` `T6` 로 이관·종결** · S3 옵션) |
-| `WORK-2026-09-22-an-ao-watchdog-and-banner.md` | 후보 `AN`(감시자 v8 미기동 임계 · 종결 2026-10-08 `3b0eb17` · `0026`) · `AO`(종결) 합본 |
-| `WORK-2026-09-23-ap-auto-start-badge-phase.md` | 후보 `AP` — 커밋 `1fccf38` · 지연이 나는 날 실물 확인 대기 |
-| `WORK-2026-09-25-au-bidirectional-sync.md` | 후보 `AU` — Supabase ↔ 로컬 양방향 동기화 (`AU-1`~`AU-5` 전부 커밋 · §9 실물 대기) |
-| `WORK-2026-09-30-bh-stage1-transient-retry.md` · `WORK-2026-09-30-bm-base-equity-retry.md` · `WORK-2026-09-30-bo-fill-confirm-fallback.md` | 후보 `BH` · `BM` · `BO` — 커밋 · 실물 확인 대기 |
-| `WORK-2026-09-28-w-candidate-pool.md` | 후보 `W` — 후보 풀 확장 (구현 0줄 · 사용자 판정 5건 대기) |
-| `WORK-2026-08-18-watchdog-not-started.md` | 감시자 v8 미기동 경보 (실측 4/6 대기) |
-| `WORK-2026-08-18-candidate-s-backstop.md` | 후보 S 예약주문 백스톱 — 🧊 **동결**(`live` 전환과 함께 깨운다) |
-| `T-4-market-thermometer-research.md` | 후보 T-4 조사 결과 — **진행하지 않기로 함**(재개 시 먼저 읽는다) |
+| `archive/T-4-market-thermometer-research.md` | 후보 T-4 조사 결과 — **진행하지 않기로 함**(재개 시 먼저 읽는다) |
 | `TradingStrategy.md` | 전략 규칙 원문 |
 | `WORK-NEXT-backlog.md` | 살아 있는 백로그 |
+| `WORK-*.md` | 살아 있는 스펙(진행 중 · 실물 확인 대기 · 재판단 대기) — **목록은 `docs/` 디렉터리와 백로그 🔬 실측 대장이 소유한다**(여기에 사본을 두지 않는다 · 2026-10-14 정리: 사본이 매번 낡았다) |
 
 > **`WORK-2026-08-06-rule-based-premarket.md`(장전 룰화)는 2026-09-21 에 여기로 왔다.** 세션 1~5 는 2026-08-06~08-10 에 끝났고, 마지막까지 남아 있던 **세션 6(문서 정리)은 후보 `AG` 의 `T5` 가 흡수했다**. ⛔ **그 문서의 §8-6·세션 4 결과에 남은 *"08:30 `stck_prpr` 미실측 · `new_mkop_cls_code` 로 동시호가를 거부하는 편이 안전하다"* 를 구현 지시로 읽지 마라** — 4거래일 실측이 기각했고(응답에 그 필드가 없다) 판별자는 **`stck_oprc > 0` 단독**이다. 정본은 [`WORK-2026-08-12-premarket-two-stage-trigger.md`](WORK-2026-08-12-premarket-two-stage-trigger.md) §2.4·§T0(**2026-09-29 종결 · 이 폴더로 왔다** — 관측 3거래일 결과는 그 머리말 · 규칙은 `CLAUDE.md` 머리말이 계속 소유한다). **살아 있는 결정 1건이 그 문서에 남아 있다** — §8-8(R:R 1.5 게이트를 그대로 둔다 · `shared/glossary.json` 이 근거로 인용한다).
 
