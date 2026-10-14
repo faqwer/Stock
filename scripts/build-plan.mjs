@@ -771,6 +771,7 @@ export const PLAN_SKIP_REASON = Object.freeze({
   ENTRY_REF_MISSING: '진입 기준가 없음',
   PLAN_REJECTED: '가격선 산출 거부',
   HELD: '보유 중',
+  CORE_SAME_PLAN: '같은 계획의 월간 보유 후보',
   REGIME_MAX_POSITIONS: '국면 포지션 상한',
   CORE_MAX_POSITIONS: '월간 보유 상한',
   BUDGET_INVALID: '예산 이상',
@@ -902,6 +903,33 @@ export async function getOrderableCashRetryOnce({
 export function pushSkip(skipped, reasons, code, text) {
   skipped.push(text)
   if (reasons && typeof reasons === 'object') reasons[code] = (reasons[code] ?? 0) + 1
+}
+
+/**
+ * 새틀라이트 입력 (④ §7.2 · 후보 W §8) — 보유 중 종목과 **같은 계획에 이미 월간 보유로 담긴 종목**을 뺀다.
+ *
+ * ★ 보유를 먼저 뺀다 — 이미 든 종목이 전략 정원을 먹으면 그만큼 오늘 살 수 있는 후보가 줄어든다.
+ * ★ **월간 보유 우선**(2026-10-14 사용자 판정). 같은 티커가 두 몫에 담기면 `apply-plan` 의 D-8 이
+ *   **계획 전체**를 exit 1 로 거부한다(코어 포함 · 그날 신규 진입 0). KOSPI100 캐시 풀(후보 W)이 코어
+ *   유니버스와 겹쳐 빈도가 오른다. 코어가 없는 날은 입력 그대로다.
+ * 입력 순서를 유지한다(순서 = 배정 우선순위).
+ */
+export function satelliteInputsOf(inputs, held, priced, skipped, reasons) {
+  const coreInPlan = new Set(priced.filter((c) => c?.capitalBucket === 'core').map((c) => String(c.ticker)))
+  const out = []
+  for (const c of inputs) {
+    const t = String(c?.ticker ?? '')
+    if (held.has(t)) {
+      pushSkip(skipped, reasons, 'HELD', `${t} 보유 중`)
+      continue
+    }
+    if (coreInPlan.has(t)) {
+      pushSkip(skipped, reasons, 'CORE_SAME_PLAN', `${t} 같은 계획의 월간 보유 후보`)
+      continue
+    }
+    out.push(c)
+  }
+  return out
 }
 
 /**
@@ -1486,15 +1514,8 @@ async function main() {
   // 7-E) 새틀라이트 전략 배정 (④ §7.2) — 입력 순서 = 배정 순서 · 전략별 정원 소진.
   //      ★ **보유 중 종목을 먼저 뺀다.** 이미 든 종목이 전략 정원을 먹으면 그만큼 오늘 살 수
   //        있는 후보가 줄어든다(배정은 됐지만 아래 루프가 곧바로 버리는 자리다).
-  const satelliteInputs = []
-  for (const c of inputs) {
-    const t = String(c?.ticker ?? '')
-    if (held.has(t)) {
-      pushSkip(skipped, reasons, 'HELD', `${t} 보유 중`)
-      continue
-    }
-    satelliteInputs.push(c)
-  }
+  //      ★ 같은 계획에 월간 보유로 담긴 종목도 뺀다(후보 W §8 · D-8 계획 전체 거부 방지).
+  const satelliteInputs = satelliteInputsOf(inputs, held, priced, skipped, reasons)
   const assignedSatellites = assignByPriority(satelliteInputs, activeStrategies, regime, skipped, reasons)
 
   // BY R3 — 이 루프가 담은 **단기 매매 수**로 자른다(앞서 담긴 코어는 자기 몫이라 세지 않는다).

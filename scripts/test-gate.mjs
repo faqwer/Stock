@@ -78,6 +78,7 @@ import {
   CASH_RETRY_DELAY_MS,
   MIN_MARKET_CAP_KRW,
   planCandidate,
+  PLAN_SKIP_REASON,
   applyDerivedLines,
   resolveEntryRef,
   positionBucket,
@@ -86,6 +87,7 @@ import {
   REGIME_MULTIPLIER as REGIME_MULTIPLIER_BP,
   regimeMultiplierFor,
   resolveMarket,
+  satelliteInputsOf,
   screenStatus,
   strategyEligible,
 } from './build-plan.mjs'
@@ -3645,6 +3647,41 @@ console.log('\n스펙 ② 자금 구조 — apply-plan 정합 검증 (spawn)')
     )
     assert.notEqual(r.code, 0, `거부해야 한다: ${r.out}`)
     assert.match(r.out, /D-8/)
+  })
+
+  check('G-W7 ★★ 같은 계획의 월간 보유 티커는 새틀라이트 입력에서 CORE_SAME_PLAN 으로 빠지고 D-8 이 통과한다 (후보 W §8)', () => {
+    const core = candidate({ capitalBucket: 'core', strategyKey: 'core-monthly-factor', budgetKRW: 1_000_000 })
+    const inputs = [{ ticker: '005930', name: '삼성전자' }, { ticker: '000660', name: 'SK하이닉스' }, { ticker: '035720', name: '카카오' }]
+    // ⓐ 값 — 코어와 겹친 티커만 빠지고 사유는 CORE_SAME_PLAN · 보유가 먼저 판정된다 · 순서 유지.
+    const skipped = []
+    const reasons = {}
+    const out = satelliteInputsOf(inputs, new Set(['035720']), [core], skipped, reasons)
+    assert.deepEqual(out.map((c) => c.ticker), ['000660'])
+    assert.deepEqual(reasons, { HELD: 1, CORE_SAME_PLAN: 1 })
+    assert.deepEqual(skipped, ['005930 같은 계획의 월간 보유 후보', '035720 보유 중'])
+    // 코어가 없는 날(또는 새틀라이트만 담긴 priced)은 입력 그대로 — 같은 객체 · 사유 0.
+    for (const priced of [[], [candidate({ ticker: '005930' })]]) {
+      const r = {}
+      const same = satelliteInputsOf(inputs, new Set(), priced, [], r)
+      assert.equal(same.length, inputs.length)
+      same.forEach((c, i) => assert.equal(c, inputs[i], '코어 없는 날 입력이 바뀌었다'))
+      assert.deepEqual(r, {})
+    }
+    // ⓑ apply-plan — 걸러진 입력의 계획에는 D-8 위반이 없고, 거르지 않은 계획에는 있다(대조군).
+    //   ⚠️ exit 0 은 재지 않는다 — 이 픽스처의 코어 후보는 coreScoring·재시도 창(날짜 의존) 검사에도
+    //   걸린다. 두 실행의 차이는 새틀라이트 목록뿐이라 D-8 줄의 유무가 이 분기의 효과다.
+    const sat = (t) => candidate({ ticker: t, name: t })
+    const ok = runApply(draft({ candidates: [core, ...out.map((c) => sat(c.ticker))] }))
+    assert.doesNotMatch(ok.out, /D-8/, `걸러진 계획이 D-8 로 거부된다: ${ok.out}`)
+    assert.match(ok.out, /검증 실패/, '대조 — apply-plan 출력이 검증 결과가 아니다(러너가 죽었다)')
+    const bad = runApply(draft({ candidates: [core, ...inputs.filter((c) => c.ticker !== '035720').map((c) => sat(c.ticker))] }))
+    assert.notEqual(bad.code, 0, `대조군 — 거르지 않으면 D-8 로 거부돼야 한다: ${bad.out}`)
+    assert.match(bad.out, /D-8/)
+    // ⓒ 배선 — main 의 배정 입력이 이 함수의 결과이고 코어 루프(priced) 뒤다.
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+    assert.match(src, /const satelliteInputs = satelliteInputsOf\(inputs, held, priced, skipped, reasons\)\n\s*const assignedSatellites = assignByPriority\(satelliteInputs,/)
+    assert.ok(src.indexOf('priced.push(r.candidate)') < src.indexOf('= satelliteInputsOf(inputs'), '코어 편성 앞에서 거른다 — 코어 티커를 모른다')
+    assert.equal(PLAN_SKIP_REASON.CORE_SAME_PLAN, '같은 계획의 월간 보유 후보')
   })
 
   check('G-11 Σ budgetKRW 가 상한을 넘으면 거부한다 (합계 축 · 종목당 상한과 분리)', () => {
@@ -11001,6 +11038,254 @@ check('G-E7c ★ scoreForRegime 은 유동성에 단조증가하고 단위 변�
   }
 })
 
+// ---------------------------------------------------------------------------
+// 후보 W — 1단계 KOSPI100 캐시 풀 · 부합 우선 분할 (G-W1~G-W5 · 스펙 §2·§4·§9)
+//
+// 캐시 풀은 `STOCK_ROOT` 아래 파일을 읽으므로(데이터 루트는 프로세스당 1회 계산) 자식 프로세스로
+// 돌린다. ⚠️ `wBars` 는 **자기완결 함수**다 — 러너에 `toString()` 으로 옮겨진다(바깥 식별자 금지).
+// ---------------------------------------------------------------------------
+console.log('\n후보 W — 1단계 캐시 풀 · 부합 분할 (G-W1~G-W5)')
+
+/** 평일 봉 `n`개 · 마지막이 `end`(YYYYMMDD) · 종가가 `slope` 로 복리 상승 · 오름차순. */
+function wBars(end, n, { base = 50000, slope = 0.002 } = {}) {
+  const out = []
+  let ms = Date.UTC(Number(end.slice(0, 4)), Number(end.slice(4, 6)) - 1, Number(end.slice(6, 8)))
+  while (out.length < n) {
+    const w = new Date(ms).getUTCDay()
+    if (w !== 0 && w !== 6) out.push(new Date(ms).toISOString().slice(0, 10).replace(/-/g, ''))
+    ms -= 86_400_000
+  }
+  return out.reverse().map((date, i) => {
+    const close = Math.round(base * (1 + slope) ** i)
+    return { date, open: close, high: Math.round(close * 1.01), low: Math.round(close * 0.98), close, volume: 100000 + i }
+  })
+}
+
+const W_REF = '20260925' // 금요일 — 거래량 풀이 받은 마지막 봉(refDate)
+const W_RUN_DAY = '20260928' // 월요일 — KST 실행일(BD: 받지 않아야 하는 날)
+const W_AFTER_CLOSE = '2026-09-25T07:00:00.000Z' // refDate 16:00 KST
+
+/** 임시 데이터 루트 — 마스터(KOSPI100) + 캔들 파일. `files[t]` 가 문자열이면 원문 그대로 쓴다. */
+function wRoot(tag, tickers, files = {}, extra = {}) {
+  const root = mkdtempSync(join(tmpdir(), `w-${tag}-`))
+  mkdirSync(join(root, 'state', 'candles'), { recursive: true })
+  mkdirSync(join(root, 'cache', 'master'), { recursive: true })
+  writeFileSync(
+    join(root, 'cache', 'master', 'kospi_code.parsed.json'),
+    JSON.stringify({ tickers: tickers.map((t) => ({ ticker: t, name: `우량${t}`, kospi100: true })) }),
+  )
+  for (const [t, f] of Object.entries(files)) {
+    writeFileSync(join(root, 'state', 'candles', `${t}.json`), typeof f === 'string' ? f : JSON.stringify(f))
+  }
+  for (const [rel, body] of Object.entries(extra)) writeFileSync(join(root, rel), body)
+  return root
+}
+const wFile = (t, D, updatedAt = W_AFTER_CLOSE) => ({ ticker: t, name: `우량${t}`, updatedAt, periods: { D } })
+
+/** 자식에서 `body` 를 돌리고 `RESULT` JSON 을 돌려준다. `S` = screen-candidates 모듈 · `wBars` 사용 가능. */
+function wRun(root, body) {
+  const runner = join(root, 'run.mjs')
+  const url = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs')).href
+  writeFileSync(
+    runner,
+    `import * as S from ${JSON.stringify(url)}\nconst wBars = ${wBars.toString()}\n` +
+      `const R = await (async () => {\n${body}\n})()\nconsole.log('RESULT ' + JSON.stringify(R))\n`,
+  )
+  const r = spawnSync(process.execPath, [runner], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 60_000 })
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+  assert.equal(r.status, 0, out)
+  const m = out.match(/RESULT (.*)/)
+  assert.ok(m, `RESULT 줄이 없다:\n${out}`)
+  return { res: JSON.parse(m[1]), out }
+}
+
+await check('G-W1 ★★ 캐시 판독 fail-closed — 5종 사유가 그 행만 제외 · 사유별 건수 · 겹침은 거래량 풀 우선', () => {
+  const D = wBars(W_REF, 260)
+  const root = wRoot('w1', ['000001', '000002', '000003', '000004', '000005', '000006', '000007'], {
+    '000001': wFile('000001', D), // 대조군 — 채택돼야 한다
+    // 000002 — 파일 없음
+    '000003': '{"ticker":"000003", "periods": {"D": [', // JSON 손상
+    '000004': wFile('000004', wBars('20260924', 260)), // 마지막 봉 ≠ refDate
+    '000005': wFile('000005', D, '2026-09-25T06:29:59.000Z'), // refDate 15:29:59 KST — 장중 수집
+    '000006': wFile('000006', wBars(W_REF, 260, { base: 1000, slope: 0 })), // 가격대 밖(MIN_PRICE 미만)
+    '000007': wFile('000007', D), // 거래량 풀과 겹침 — 제외지만 거부 사유가 아니다
+  })
+  try {
+    const { res } = wRun(root, `const r = S.readCachePool(${JSON.stringify(W_REF)}, new Set(['000007']))
+return { tickers: r.rows.map((x) => x.ticker), rejected: r.rejected, row: r.rows[0] }`)
+    // 대조군 먼저 — 정상 파일이 실제로 채택되지 않으면 아래 "제외" 단언이 공허하다.
+    assert.deepEqual(res.tickers, ['000001'], `채택 행이 대조군 1건이 아니다: ${JSON.stringify(res.tickers)}`)
+    assert.deepEqual(res.rejected, { missing: 1, unreadable: 1, notRefDate: 1, updatedBeforeClose: 1, outOfFilter: 1 })
+    // 캐시 행 필드 (§2-5) — 추정 유동성·가격을 싣지 않는다 · 후보 행에 poolSource 없음 (§4-7).
+    assert.equal(res.row.market, 'KOSPI')
+    assert.equal(res.row.price, null)
+    assert.equal(res.row.tradeValueRaw, null)
+    assert.equal(res.row.name, '우량000001')
+    assert.equal('poolSource' in res.row, false)
+    assert.equal(res.row.indicators.bars, PERIOD_PLAN.D.want, '거래량 풀과 같은 길이 규약(251)이 아니다')
+    assert.notEqual(res.row.indicators.ret250, null, 'ret250 이 null — 캐시 풀 추세추종이 전부 fail-closed')
+    // refDate 형식이 아니면(거래량 풀 0행 등) 캐시 풀 0행.
+    const { res: none } = wRun(root, `return S.readCachePool(null, new Set())`)
+    assert.deepEqual(none, { rows: [], rejected: {} })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+await check('G-W2 ★★ 캐시 경로는 date > refDate 봉을 소비하지 않는다 (BD 정합 · 실행일 부분 봉)', () => {
+  const D = wBars(W_REF, 260)
+  const refClose = D.at(-1).close
+  const partial = { date: W_RUN_DAY, open: 1, high: 999999, low: 1, close: 123456, volume: 7 }
+  const root = wRoot('w2', ['000001'], { '000001': wFile('000001', [...D, partial], '2026-09-28T01:00:00.000Z') })
+  try {
+    const { res } = wRun(root, `return S.readCachePool(${JSON.stringify(W_REF)}, new Set()).rows[0]?.indicators ?? null`)
+    assert.ok(res, '실행일 봉이 붙은 파일의 행이 채택되지 않았다 — 대조 불가')
+    assert.equal(res.asOf, W_REF, `asOf(${res.asOf}) 가 refDate 가 아니다 — 실행일 봉을 먹었다`)
+    assert.equal(res.prevClose, refClose, `prevClose(${res.prevClose}) ≠ refDate 종가(${refClose})`)
+    assert.notEqual(res.prevHigh, partial.high)
+    // 성질 단언 — refDate 까지 잘라 계산한 것과 같다.
+    assert.deepStrictEqual(res, JSON.parse(JSON.stringify(SCREEN.computeIndicators(D.slice(-PERIOD_PLAN.D.want), W_REF))))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// 거래량 풀 행 — 실경로(`rowFromCandles`)로 만든다. UPTREND 필터 통과 · 점수 서로 다름.
+const W_VOLUME_ROWS = `const vol = [['100001', 0.001, 1e11], ['100002', 0.003, 1e9], ['100003', 0.005, 1e10], ['100004', -0.004, 1e12]]
+  .map(([t, slope, tv]) => S.rowFromCandles({ ticker: t, name: '거래량' + t, market: 'KOSDAQ', price: null, tradeValueRaw: tv }, wBars(${JSON.stringify(W_REF)}, 260, { slope })))`
+
+await check('G-W3 ★★ 가산성 — 캐시 파일이 전부 없으면 candidates 가 캐시 경로 없는 결과·현행 정렬과 같다', () => {
+  const tickers = Array.from({ length: 5 }, (_, i) => String(200001 + i))
+  const root = wRoot('w3', tickers)
+  try {
+    const { res } = wRun(root, `${W_VOLUME_ROWS}
+const opt = { regime: 'UPTREND', limit: 3 }
+const legacy = S.filterByRegime(vol, 'UPTREND').sort((a, b) => S.scoreForRegime(b, 'UPTREND') - S.scoreForRegime(a, 'UPTREND')).slice(0, 3)
+return {
+  legacy,
+  noFiles: S.assembleCandidates(vol, opt),
+  noUniverse: S.assembleCandidates(vol, { ...opt, universe: [] }),
+  noFilesKeyed: S.assembleCandidates(vol, { ...opt, activeKeys: ['rsi2-pullback'] }),
+  noUniverseKeyed: S.assembleCandidates(vol, { ...opt, activeKeys: ['rsi2-pullback'], universe: [] }),
+}`)
+    assert.ok(res.legacy.length >= 2, `대조군 — 현행 정렬 결과가 ${res.legacy.length}건이라 비교가 공허하다`)
+    assert.deepStrictEqual(res.noFiles.top, res.legacy, '캐시 파일 0건인데 현행 결과와 다르다 — 가산성 위반')
+    assert.deepStrictEqual(res.noFiles.top, res.noUniverse.top)
+    assert.deepStrictEqual(res.noFilesKeyed.top, res.noUniverseKeyed.top, '부합 분할이 켜진 상태에서 캐시 0건 결과가 다르다')
+    assert.equal(res.noFiles.universeCache, 0)
+    assert.deepEqual(res.noFiles.universeCacheRejected, { missing: tickers.length })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  // 살아 있음 — 같은 입력에 채택 가능한 캐시 파일 1개를 넣으면 결과가 바뀐다(위 동치가 "캐시 경로가 죽어서" 가 아님).
+  const live = wRoot('w3live', tickers, { [tickers[0]]: wFile(tickers[0], wBars(W_REF, 260, { base: 3000, slope: 0.01 })) })
+  try {
+    const { res } = wRun(live, `${W_VOLUME_ROWS}
+return S.assembleCandidates(vol, { regime: 'UPTREND', limit: 3 })`)
+    assert.equal(res.universeCache, 1)
+    assert.ok(res.top.some((c) => c.ticker === tickers[0]), '채택된 캐시 행이 top 에 들지 않는다 — 대조군이 죽었다')
+  } finally {
+    rmSync(live, { recursive: true, force: true })
+  }
+})
+
+await check('G-W4 ★ KIS 호출 0 추가 — 캐시 풀 99행을 넣어도 호출 수가 거래량 풀 몫(행×3)과 같다', () => {
+  const tickers = Array.from({ length: 99 }, (_, i) => String(300001 + i))
+  const D = wBars(W_REF, 260)
+  const root = wRoot('w4', tickers, Object.fromEntries(tickers.map((t) => [t, wFile(t, D)])))
+  try {
+    const { res } = wRun(root, `let kis = 0
+let net = 0
+// KIS 모의 — 창 [from,to] 의 평일 봉 최근 100건(실 KIS 한 창 상한). 실행일 전일까지 요청된다(BD).
+const fetchFn = async (_t, { from, to }) => { kis += 1; return wBars(to, 400).filter((b) => b.date >= from).slice(-100) }
+const today = new Date(Date.UTC(2026, 8, 28))
+const vol = []
+for (const t of ['100001', '100002']) vol.push(await S.enrich({ ticker: t, name: 'V' + t, market: 'KOSPI', price: 50000, tradeValueRaw: 1e10 }, { fetchFn, today }))
+const kisAfterVolume = kis
+const realFetch = globalThis.fetch
+globalThis.fetch = async () => { net += 1; throw new Error('캐시 풀이 네트워크를 불렀다') }
+let a
+try { a = S.assembleCandidates(vol, { regime: 'UPTREND', limit: 15 }) } finally { globalThis.fetch = realFetch }
+return { kis, kisAfterVolume, net, universeCache: a.universeCache, refDate: vol[0].indicators.asOf }`)
+    assert.equal(res.refDate, W_REF, '모의 KIS 의 마지막 봉이 refDate 가 아니다 — 픽스처가 어긋났다')
+    assert.equal(res.universeCache, 99, `캐시 풀 99행이 채택되지 않았다(${res.universeCache}) — 대조 불가`)
+    assert.equal(res.kisAfterVolume, 2 * PERIOD_PLAN.D.maxCalls, '거래량 풀 몫이 행×3 이 아니다')
+    assert.equal(res.kis, res.kisAfterVolume, `캐시 풀이 KIS 를 불렀다 (${res.kis - res.kisAfterVolume}건)`)
+    assert.equal(res.net, 0, `캐시 풀이 네트워크를 불렀다 (${res.net}건)`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  // 배선 — main 은 순위 2회 + enrich 뒤에 assemble 만 더한다(KIS 를 부르는 경로가 새로 없다).
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const NL = String.fromCharCode(10)
+  for (const head of ['function readCachePool(', 'function assembleCandidates(', 'function rankCandidates(', 'function activeStrategyKeys(']) {
+    const i = src.indexOf(head)
+    const j = src.indexOf(NL + '}' + NL, i)
+    assert.ok(i >= 0 && j > i, `${head} 본문 경계를 찾지 못했다`)
+    assert.doesNotMatch(src.slice(i, j), /\b(fetch|acquire|getCandles|getToken|enrich|fetchSeries|fetchCandlesResilient)\(/, `${head} 가 KIS 경로를 부른다`)
+  }
+})
+
+await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · 그룹 내 점수 순 · 비부합 미삭제 · 판독 실패는 현행 순서', () => {
+  const ind = (match) => ({ rsi2: match ? 5 : 50, prevClose: 110, sma200: 100 })
+  const rows = [
+    { ticker: 'H', priceVsMA20Pct: 0, tradeValueRaw: 1e11, indicators: ind(false) }, // 비부합 · 점수 11
+    { ticker: 'L', priceVsMA20Pct: 2.5, tradeValueRaw: 1e8, indicators: ind(true) }, // 부합 · 5.5
+    { ticker: 'M', priceVsMA20Pct: 1, tradeValueRaw: 1e9, indicators: ind(true) }, // 부합 · 8
+    { ticker: 'N', priceVsMA20Pct: 1.5, tradeValueRaw: 1e10, indicators: ind(false) }, // 비부합 · 8.5
+  ]
+  const tk = (r) => r.ordered.map((c) => c.ticker)
+  const keyed = SCREEN.rankCandidates(rows.map((r) => ({ ...r })), 'SIDEWAYS', ['rsi2-pullback'])
+  assert.deepEqual(tk(keyed), ['M', 'L', 'H', 'N'])
+  assert.equal(keyed.matchedSize, 2)
+  assert.equal(keyed.filteredSize, 4)
+  const plain = SCREEN.rankCandidates(rows.map((r) => ({ ...r })), 'SIDEWAYS', null)
+  assert.deepEqual(tk(plain), ['H', 'N', 'M', 'L'], '활성 전략이 없을 때 현행(점수) 순서가 아니다')
+  assert.equal(plain.matchedSize, null)
+  assert.deepEqual(tk(SCREEN.rankCandidates(rows.map((r) => ({ ...r })), 'SIDEWAYS', [])), ['H', 'N', 'M', 'L'])
+  // 규칙 없는 전략(사용자 정의)은 fail-open true → 전 행 부합 → 현행 순서 (G-D13 승계).
+  assert.deepEqual(tk(SCREEN.rankCandidates(rows.map((r) => ({ ...r })), 'SIDEWAYS', ['user-custom-x'])), ['H', 'N', 'M', 'L'])
+
+  // 활성 전략 판독 — 로컬 파일만 · 손상·빈 배열이면 null(= 분할 생략) · 정상이면 키 목록.
+  const settings = (keys) =>
+    JSON.stringify({ settings: { uptrend_strategy_keys: keys, sideways_strategy_keys: keys, correction_strategy_keys: keys } })
+  const strategies = JSON.stringify({ strategies: { 'rsi2-pullback': { active: true, allowed_regimes: ['SIDEWAYS'] } } })
+  const cases = {
+    ok: { 'state/settings.json': settings(['rsi2-pullback']), 'state/strategies.json': strategies },
+    corrupt: { 'state/settings.json': '{"settings": ', 'state/strategies.json': strategies },
+    empty: { 'state/settings.json': settings([]), 'state/strategies.json': strategies },
+    absent: {},
+  }
+  for (const [name, extra] of Object.entries(cases)) {
+    const root = wRoot(`w5${name}`, [], {}, extra)
+    try {
+      const { res, out } = wRun(root, `return S.activeStrategyKeys('SIDEWAYS')`)
+      if (name === 'ok') assert.deepEqual(res, ['rsi2-pullback'], out)
+      else {
+        assert.equal(res, null, `${name}: 판독 실패·빈 목록이 null 이 아니다`)
+        assert.match(out, /부합 분할 생략/, `${name}: stderr 1줄이 없다`)
+      }
+      // ⛔ 판독이 파일을 만들지 않는다 (ensureLocalSeed 미호출).
+      if (name === 'absent') assert.equal(existsSync(join(root, 'state', 'settings.json')), false, '판독이 시딩을 했다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  // 소스 — 술어 사본·시딩 0건 · main 배선 · DOWNTREND 조기 반환이 캐시·전략 판독보다 앞.
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  assert.doesNotMatch(code, /momentumOk|MOMENTUM_CONDITIONS|strategyRules\s*\[|\{\s*strategyRules\s*\}|rsi2\s*<=/, '판정 술어 사본이 있다')
+  assert.doesNotMatch(code, /ensureLocalSeed/, 'ensureLocalSeed 를 부른다(시딩 소유자는 build-plan·core-monthly)')
+  assert.match(code, /activeKeys\.some\(\(k\) => matchesCandidate\(c, k\)\)/, '부합 판정이 matchesCandidate 가 아니다')
+  const iMain = code.indexOf('async function main(')
+  const iDown = code.indexOf("if (REGIME === 'DOWNTREND')", iMain)
+  const iLock = code.indexOf('acquireBuildPlanLock(', iMain)
+  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys: activeStrategyKeys(REGIME) })', iMain)
+  assert.ok(iMain >= 0 && iDown > iMain && iLock > iDown && iAsm > iLock, `main 배선 순서 위반 (DOWNTREND ${iDown} · 락 ${iLock} · 조립 ${iAsm})`)
+  assert.doesNotMatch(code.slice(iMain), /filterByRegime\(enriched/, 'main 이 조립을 우회해 거래량 풀만 거른다')
+})
+
 // ===========================================================================
 // E-6 — 3층 주문 가드 2건 (미수 동결 · 매도 수량)
 //   WORK-2026-09-14-e6-order-guards.md §9
@@ -15060,13 +15345,13 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     return code.slice(s, s + m.index)
   }
 
-  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 26곳(BA +2 · BY +1)', () => {
+  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 27곳(BA +2 · BY +1 · W +1)', () => {
     const pushes = [...avBuildCode.matchAll(/skipped\.push\(/g)].length
     assert.equal(pushes, 2, `build-plan 의 skipped.push( 가 ${pushes}건이다 — 사유 코드 없이 제외하는 지점이 생겼다`)
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 26, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점과 다르다`)
+    assert.equal(calls, 27, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -15080,7 +15365,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(assign, /pushSkip\(skipped, reasons, code,/, '비리터럴 호출이 assignByPriority 밖에 있다')
     const src = new Set([...lit, ...assignCodes])
     const keys = new Set(Object.keys(BP.PLAN_SKIP_REASON))
-    assert.equal(keys.size, 18, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS`)
+    assert.equal(keys.size, 19, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN`)
     for (const k of keys) assert.ok(src.has(k), `PLAN_SKIP_REASON.${k} 를 쓰는 지점이 없다(죽은 코드)`)
     for (const k of src) assert.ok(keys.has(k), `표에 없는 사유 코드 '${k}' 를 쓴다 — 집계에서 조용히 빠진다`)
     for (const [k, v] of Object.entries(BP.PLAN_SKIP_REASON)) {

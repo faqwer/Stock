@@ -5,6 +5,8 @@
  * KOSPI/KOSDAQ 거래량 상위 종목을 KIS 순위 API로 확보한 뒤 가격·모멘텀 필터를 적용해
  * 12~15개로 압축한다. LLM(stock-screener)에는 이 결과만 전달.
  * ⚠️ **유동성 하한은 없다 — pool 구성(거래량 상위 30/시장)이 그 자리다** (후보 E-7 · 2026-09-14).
+ *    후보 W(§2·§4): 그 풀에 **KOSPI100 캐시 풀**(장후 유니버스 패스가 채운 `state/candles/` · KIS 0)을
+ *    합치고, 15건 컷 앞에서 **오늘 활성 전략 부합** 행을 먼저 세운다(정렬만 · 삭제 없음).
  *
  * 사용:
  *   node --env-file=.env scripts/screen-candidates.mjs [--regime UPTREND] [--limit 15] [--markets KOSPI,KOSDAQ]
@@ -34,7 +36,9 @@ import { acquire, limiterRole } from '../engine/kis/limiter.mjs'
 import { getCandles, DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
-import { cacheDailyCandles, fetchSeries, PERIOD_PLAN, todayKstDate } from './fetch-candles.mjs'
+import { cacheDailyCandles, candleFilePath, fetchSeries, PERIOD_PLAN, todayKstDate, universeTickers } from './fetch-candles.mjs'
+import { loadSettings, loadStrategies, readJSON, resolveActiveStrategies } from '../engine/state.mjs'
+import { matchesCandidate } from '../engine/strategyRules.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { candleRows } from '../engine/mirror/map.mjs'
 import {
@@ -326,6 +330,15 @@ async function enrich(candidate, { fetchFn = getCandles, today = todayKstDate(),
   // `BI` — 받은 봉을 호출자에게 넘길 뿐이다. ⛔ 여기서 파일을 쓰지 마라(게이트가 이 함수를
   //   직접 불러 실제 state/candles/ 를 덮는다) · ⛔ 반환 객체에 봉을 싣지 마라(stage1 파일 비대).
   if (sink instanceof Map && candles.length > 0) sink.set(candidate.ticker, candles)
+  return rowFromCandles(candidate, candles)
+}
+
+/**
+ * 봉 획득 **뒤**의 계산 — 거래량 풀(`enrich`)과 KOSPI100 캐시 풀(`readCachePool`)이 같이 부른다
+ * (후보 W §2-6). ⛔ 경로별 사본을 만들지 마라 — 두 풀의 지표가 갈라지면 `matchesCandidate` 가
+ * 같은 종목을 풀에 따라 다르게 판정한다.
+ */
+function rowFromCandles(candidate, candles) {
   const closes = candles.map((c) => c.close).filter((v) => v != null)
   if (closes.length === 0) return null
   const asOf = candles.length ? candles[candles.length - 1].date : null
@@ -350,6 +363,132 @@ async function enrich(candidate, { fetchFn = getCandles, today = todayKstDate(),
       closes.length >= 21 ? Number((((closes[last] - closes[last - 20]) / closes[last - 20]) * 100).toFixed(2)) : null,
     // ⑤ S2 — §9.4 지표 블록. build-plan 이 통과만 시키고, S3 가 소비한다.
     indicators: computeIndicators(candles, asOf),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 후보 W §2 — KOSPI100 캐시 풀 (KIS 호출 0 · 파일만 읽는다)
+// ---------------------------------------------------------------------------
+
+/**
+ * 장후 유니버스 패스가 채운 `state/candles/<ticker>.json` 에서 캐시 풀 행을 만든다.
+ *
+ * ★ **가산적이다** — 어떤 실패도 **그 행 제외 + 사유 집계**로만 끝난다(던지지 않는다). 캐시가 전부
+ *   없으면 결과는 거래량 풀만의 결과와 같다(`G-W3`).
+ * ★ `refDate` 는 거래량 풀이 방금 KIS 에서 받은 마지막 봉 날짜다(달력 오판에 기대지 않는다). `BD` 에
+ *   의해 실행일 미만이고, 여기서 `date <= refDate` 만 취하므로 실행일 봉은 어느 경로로도 안 들어온다.
+ * ⚠️ `updatedAt` 은 **거부 전용**이다(장중 수동 수집의 부분 봉 차단) — 채택 근거는 마지막 봉 = refDate.
+ *
+ * @param {string|null} refDate `YYYYMMDD`
+ * @param {Set<string>} exclude 거래량 풀 티커 — 겹치면 거래량 풀 행이 이긴다(`tradeValueRaw` 보유)
+ * @returns {{ rows: object[], rejected: Record<string, number> }}
+ */
+function readCachePool(refDate, exclude, universe = universeTickers()) {
+  const rows = []
+  const rejected = {}
+  const reject = (why) => (rejected[why] = (rejected[why] ?? 0) + 1)
+  if (typeof refDate !== 'string' || !/^\d{8}$/.test(refDate)) return { rows, rejected }
+  // refDate 15:30 KST = 06:30 UTC
+  const closedAt = Date.UTC(Number(refDate.slice(0, 4)), Number(refDate.slice(4, 6)) - 1, Number(refDate.slice(6, 8)), 6, 30)
+  for (const t of universe) {
+    if (exclude.has(t.ticker)) continue
+    let file
+    try {
+      file = readJSON(candleFilePath(t.ticker))
+    } catch {
+      reject('unreadable') // ⛔ 빈 배열로 접지 마라 — 손상과 "봉 없음" 은 다른 사실이다
+      continue
+    }
+    if (!file || typeof file !== 'object') {
+      reject('missing')
+      continue
+    }
+    const D = Array.isArray(file.periods?.D) ? file.periods.D.filter((c) => String(c?.date) <= refDate) : []
+    if (String(D.at(-1)?.date) !== refDate) {
+      reject('notRefDate')
+      continue
+    }
+    if (!(Date.parse(file.updatedAt) >= closedAt)) {
+      reject('updatedBeforeClose')
+      continue
+    }
+    // 거래량 풀과 같은 길이 규약(251). 봉 수 미달은 제외하지 않는다 — 지표가 null 이 되어
+    // matchesCandidate 가 fail-closed 한다(현행 규약).
+    const candles = D.slice(-PERIOD_PLAN.D.want)
+    const close = candles.at(-1).close
+    const name = t.name ?? (typeof file.name === 'string' ? file.name : null)
+    // 거래량 풀이 순위 API 파라미터로 받는 것과 같은 하드필터 · ⛔ 유동성 절대 임계를 넣지 마라(§5 판정).
+    if (!(isFiniteNum(close) && close >= MIN_PRICE && close <= MAX_PRICE) || isProductLike(name)) {
+      reject('outOfFilter')
+      continue
+    }
+    // price:null → closes[last] 대체(isUsablePrice 경로) · tradeValueRaw:null — ⛔ close×volume 추정 금지(E-7).
+    // 손상 봉(형식이 깨진 원소)이 지표 계산에서 던져도 그 행만 빠진다 — 1단계를 죽이지 않는다(규칙 요약 2).
+    let row = null
+    try {
+      row = rowFromCandles({ ticker: t.ticker, name, market: 'KOSPI', price: null, tradeValueRaw: null }, candles)
+    } catch {
+      row = null
+    }
+    if (row) rows.push(row)
+    else reject('outOfFilter')
+  }
+  return { rows, rejected }
+}
+
+/**
+ * 오늘 국면의 활성 전략 키 — **로컬 파일 판독만**. 못 읽거나 비면 `null`(= 부합 분할 생략).
+ * ⛔ `ensureLocalSeed` 를 부르지 마라 — 시딩 소유자는 build-plan·core-monthly 의 락 안쪽이다(Z-2·Z-3).
+ * 여기서 fail-closed 하지 않는 이유: 빈 전략의 게이트는 build-plan 이 소유한다 · **정렬은 판정이 아니다.**
+ */
+function activeStrategyKeys(regime) {
+  const r = resolveActiveStrategies({ regime }, loadSettings(), loadStrategies())
+  if (r.list.length === 0) {
+    process.stderr.write(`활성 전략 판독 불가·없음 — 부합 분할 생략, 현행 순서 (${r.warnings.join(' · ') || regime})\n`)
+    return null
+  }
+  return r.list.map((x) => x.key)
+}
+
+/**
+ * 15건 컷 앞의 정렬 (후보 W §4) — 키 = (활성 전략 부합 desc, `scoreForRegime` desc).
+ * ★ 안정 분할이다: 점수 정렬 뒤 부합/비부합 두 묶음으로 가르기만 해서 그룹 안 순서는 점수 그대로다.
+ * ⛔ 비부합 행을 버리지 마라 — 정렬만 한다. ⛔ 술어 사본 금지 — 판정은 `matchesCandidate` 하나.
+ * `activeKeys` 가 없으면(판독 실패·빈 목록) 현행 순서 그대로 · `matchedSize: null`.
+ */
+function rankCandidates(rows, regime, activeKeys) {
+  const filtered = filterByRegime(rows, regime)
+  filtered.sort((a, b) => scoreForRegime(b, regime) - scoreForRegime(a, regime))
+  if (!activeKeys?.length) return { ordered: filtered, filteredSize: filtered.length, matchedSize: null }
+  const matched = []
+  const rest = []
+  for (const c of filtered) (activeKeys.some((k) => matchesCandidate(c, k)) ? matched : rest).push(c)
+  return { ordered: [...matched, ...rest], filteredSize: filtered.length, matchedSize: matched.length }
+}
+
+/**
+ * 거래량 풀 enrich 결과 → 캐시 풀 합집합 → 국면 필터 → 부합 분할 → 컷 (규칙 요약 1).
+ * KIS 를 부르지 않는다(`G-W4`) — 캐시 풀은 파일만 읽는다.
+ */
+function assembleCandidates(enriched, { regime, limit, activeKeys = null, universe } = {}) {
+  const refDate = enriched.reduce((m, r) => {
+    const d = r?.indicators?.asOf
+    return typeof d === 'string' && (m === null || d > m) ? d : m
+  }, null)
+  if (universe === undefined) {
+    universe = universeTickers()
+    if (universe.length === 0) process.stderr.write('KOSPI100 마스터 캐시 없음·판독 실패 — 캐시 풀 0행\n')
+  }
+  const cache = refDate
+    ? readCachePool(refDate, new Set(enriched.map((r) => r.ticker)), universe)
+    : { rows: [], rejected: {} }
+  const { ordered, filteredSize, matchedSize } = rankCandidates([...enriched, ...cache.rows], regime, activeKeys)
+  return {
+    top: ordered.slice(0, limit),
+    filteredSize,
+    matchedSize,
+    universeCache: cache.rows.length,
+    universeCacheRejected: cache.rejected,
   }
 }
 
@@ -410,8 +549,10 @@ export async function warmFundamentals(tickers, { fundamentalsOf = getFundamenta
 }
 
 function scoreForRegime(r, regime) {
-  // tradeValueRaw 는 단위 미확정이지만 **모든 행이 같은 단위**라 log10 항은 상수 이동 —
-  // 정렬 순서에 영향이 없다(G-E7c). ⛔ 임계 비교로 승격하지 마라.
+  // tradeValueRaw 는 단위 미확정이지만 **거래량 풀 행끼리는 같은 단위**라 log10 항은 상수 이동 —
+  // 그 안의 정렬 순서에 영향이 없다(G-E7c). ⛔ 임계 비교로 승격하지 마라.
+  // 캐시 풀 행(`W` §2)은 null → 0 이라 **같은 부합 그룹 안에서 거래량 풀 행 뒤에 선다** — 수용한 편향(`W` §4-5).
+  // ⛔ 추정값(close×volume)으로 메우지 마라(E-7).
   const trade = r.tradeValueRaw ?? 0
   const mom5 = r.change5DPct ?? 0
   const above20 = r.priceVsMA20Pct ?? 0
@@ -483,16 +624,22 @@ async function main() {
     const r = await enrich(c, { sink })
     if (r) enriched.push(r)
   }
-  const filtered = filterByRegime(enriched, REGIME)
-  filtered.sort((a, b) => scoreForRegime(b, REGIME) - scoreForRegime(a, REGIME))
-  const top = filtered.slice(0, LIMIT)
+  // 후보 W — 캐시 풀 합집합 · 부합 분할 (KIS 호출 0 · 실패는 그 행만 제외).
+  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys: activeStrategyKeys(REGIME) })
+  const top = a.top
+  process.stderr.write(
+    `KOSPI100 캐시 풀 채택 ${a.universeCache} · 제외 ${JSON.stringify(a.universeCacheRejected)} · 부합 ${a.matchedSize ?? '생략'}\n`,
+  )
 
   const out = {
     asOfDate: kstParts().isoDate,
     regime: REGIME,
     markets: MARKETS,
     poolSize: pools.length,
-    filteredSize: filtered.length,
+    filteredSize: a.filteredSize,
+    // 관측용(후보 W §4-7). ⛔ 후보 행에 poolSource 를 싣지 마라 — 계획으로 전파돼 apply-plan 스키마에 닿는다.
+    poolSizes: { volumeRank: pools.length, universeCache: a.universeCache, universeCacheRejected: a.universeCacheRejected },
+    matchedSize: a.matchedSize,
     filters: {
       minPriceKRW: MIN_PRICE,
       maxPriceKRW: MAX_PRICE,
@@ -509,7 +656,13 @@ async function main() {
   try {
     let unchanged = 0
     let failed = 0
+    let fromCache = 0
     for (const c of top) {
+      // 후보 W — 캐시 풀 행은 봉을 받지 않았다(파일이 원천) · 이번에 받은 거래량 풀 종목만 쓴다.
+      if (!sink.has(c.ticker)) {
+        fromCache += 1
+        continue
+      }
       const r = cacheDailyCandles(c.ticker, c.name, sink.get(c.ticker))
       // `BJ` — 새로 쓴 종목만 웹에 올린다. 입력 봉(sink)이면 충분하다: mergedD 에만 있는 봉은
       //   입력 창보다 오래된 봉 = 장후 정산이 이미 올린 봉이다. unchanged 는 이미 올라가 있다.
@@ -519,7 +672,7 @@ async function main() {
       } else if (r.reason === 'unchanged') unchanged += 1
       else failed += 1
     }
-    process.stderr.write(`캔들 캐시 ${top.length}종목 — 기록 ${written} · 변화없음 ${unchanged} · 실패 ${failed}\n`)
+    process.stderr.write(`캔들 캐시 ${top.length}종목 — 기록 ${written} · 변화없음 ${unchanged} · 실패 ${failed} · 캐시 풀 ${fromCache}\n`)
   } catch (e) {
     process.stderr.write(`캔들 캐시 생략 (${e.message})\n`)
   }
@@ -557,7 +710,18 @@ async function main() {
 }
 
 // ★ 테스트 지점 — computeIndicators 는 순수 함수라 게이트가 직접 부른다.
-export { computeIndicators, enrich, filterByRegime, scoreForRegime, fetchCandlesResilient }
+export {
+  activeStrategyKeys,
+  assembleCandidates,
+  computeIndicators,
+  enrich,
+  fetchCandlesResilient,
+  filterByRegime,
+  rankCandidates,
+  readCachePool,
+  rowFromCandles,
+  scoreForRegime,
+}
 
 // CLI 로 직접 실행할 때만 main() — test-gate 가 이 파일을 import 하는 순간 KIS 를 부르지 않게.
 import { pathToFileURL } from 'node:url'
