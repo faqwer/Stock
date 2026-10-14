@@ -39,6 +39,7 @@ import { kstParts } from '../engine/calendar.mjs'
 import { cacheDailyCandles, candleFilePath, fetchSeries, PERIOD_PLAN, todayKstDate, universeTickers } from './fetch-candles.mjs'
 import { loadSettings, loadStrategies, readJSON, resolveActiveStrategies } from '../engine/state.mjs'
 import { matchesCandidate } from '../engine/strategyRules.mjs'
+import { strategyEligible } from './build-plan.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { candleRows } from '../engine/mirror/map.mjs'
 import {
@@ -447,7 +448,15 @@ function activeStrategyKeys(regime) {
     process.stderr.write(`활성 전략 판독 불가·없음 — 부합 분할 생략, 현행 순서 (${r.warnings.join(' · ') || regime})\n`)
     return null
   }
-  return r.list.map((x) => x.key)
+  // 2단계가 배정하지 않는 전략(신규 진입 정지 · tp2 없음 등)은 부합으로 세지 않는다 —
+  // 세면 그 전략에만 맞는 행이 15건 컷 앞자리를 차지하고 2단계에서 버려진다(사용자 판정 2026-10-14).
+  // ⛔ 술어 사본 금지 — 적격성 소유자는 build-plan 의 `strategyEligible` 하나다.
+  const keys = r.list.filter((x) => strategyEligible(x.strategy, regime)).map((x) => x.key)
+  if (keys.length === 0) {
+    process.stderr.write(`배정 가능한 활성 전략 없음(신규 진입 정지 등) — 부합 분할 생략, 현행 순서 (${regime})\n`)
+    return null
+  }
+  return keys
 }
 
 /**

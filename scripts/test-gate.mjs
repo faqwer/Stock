@@ -11226,7 +11226,7 @@ return { kis, kisAfterVolume, net, universeCache: a.universeCache, refDate: vol[
   }
 })
 
-await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · 그룹 내 점수 순 · 비부합 미삭제 · 판독 실패는 현행 순서', () => {
+await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · 그룹 내 점수 순 · 비부합 미삭제 · 판독 실패는 현행 순서 · 신규 진입 정지 전략 제외', () => {
   const ind = (match) => ({ rsi2: match ? 5 : 50, prevClose: 110, sma200: 100 })
   const rows = [
     { ticker: 'H', priceVsMA20Pct: 0, tradeValueRaw: 1e11, indicators: ind(false) }, // 비부합 · 점수 11
@@ -11249,9 +11249,17 @@ await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · �
   // 활성 전략 판독 — 로컬 파일만 · 손상·빈 배열이면 null(= 분할 생략) · 정상이면 키 목록.
   const settings = (keys) =>
     JSON.stringify({ settings: { uptrend_strategy_keys: keys, sideways_strategy_keys: keys, correction_strategy_keys: keys } })
-  const strategies = JSON.stringify({ strategies: { 'rsi2-pullback': { active: true, allowed_regimes: ['SIDEWAYS'] } } })
+  const strat = (o = {}) => ({ active: true, allow_new_entry: true, allowed_regimes: ['SIDEWAYS'], take_profit_2_pct: 8, ...o })
+  const strategies = JSON.stringify({ strategies: { 'rsi2-pullback': strat() } })
+  // 신규 진입 정지 전략은 부합으로 세지 않는다 — 적격성 소유자 `strategyEligible`(사용자 판정 2026-10-14).
+  const mixed = JSON.stringify({
+    strategies: { 'rsi2-pullback': strat(), 'bollinger-lower-reversion': strat({ allow_new_entry: false }) },
+  })
+  const paused = JSON.stringify({ strategies: { 'rsi2-pullback': strat({ allow_new_entry: false }) } })
   const cases = {
     ok: { 'state/settings.json': settings(['rsi2-pullback']), 'state/strategies.json': strategies },
+    mixed: { 'state/settings.json': settings(['bollinger-lower-reversion', 'rsi2-pullback']), 'state/strategies.json': mixed },
+    paused: { 'state/settings.json': settings(['rsi2-pullback']), 'state/strategies.json': paused },
     corrupt: { 'state/settings.json': '{"settings": ', 'state/strategies.json': strategies },
     empty: { 'state/settings.json': settings([]), 'state/strategies.json': strategies },
     absent: {},
@@ -11260,7 +11268,7 @@ await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · �
     const root = wRoot(`w5${name}`, [], {}, extra)
     try {
       const { res, out } = wRun(root, `return S.activeStrategyKeys('SIDEWAYS')`)
-      if (name === 'ok') assert.deepEqual(res, ['rsi2-pullback'], out)
+      if (name === 'ok' || name === 'mixed') assert.deepEqual(res, ['rsi2-pullback'], `${name}: ${out}`)
       else {
         assert.equal(res, null, `${name}: 판독 실패·빈 목록이 null 이 아니다`)
         assert.match(out, /부합 분할 생략/, `${name}: stderr 1줄이 없다`)
@@ -11278,6 +11286,9 @@ await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · �
   assert.doesNotMatch(code, /momentumOk|MOMENTUM_CONDITIONS|strategyRules\s*\[|\{\s*strategyRules\s*\}|rsi2\s*<=/, '판정 술어 사본이 있다')
   assert.doesNotMatch(code, /ensureLocalSeed/, 'ensureLocalSeed 를 부른다(시딩 소유자는 build-plan·core-monthly)')
   assert.match(code, /activeKeys\.some\(\(k\) => matchesCandidate\(c, k\)\)/, '부합 판정이 matchesCandidate 가 아니다')
+  assert.match(code, /import \{ strategyEligible \} from '\.\/build-plan\.mjs'/, '적격성 판정을 build-plan 소유자에서 가져오지 않는다')
+  assert.match(code, /r\.list\.filter\(\(x\) => strategyEligible\(x\.strategy, regime\)\)/, '활성 전략을 strategyEligible 로 거르지 않는다')
+  assert.doesNotMatch(code, /allow_new_entry/, '신규 진입 정지 술어 사본이 있다(소유자는 strategyEligible)')
   const iMain = code.indexOf('async function main(')
   const iDown = code.indexOf("if (REGIME === 'DOWNTREND')", iMain)
   const iLock = code.indexOf('acquireBuildPlanLock(', iMain)
