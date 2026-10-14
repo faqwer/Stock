@@ -76,13 +76,13 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `BY-2` — **자금 배분 다이얼 파이 재디자인** (2026-10-14 · 종결)
+
+커밋 `cefbc99`(파이) · `92425f2`(손잡이·중심점 숨김 · 안쪽 라벨 경계 여유) · 스펙 [`archive/WORK-2026-10-14-by2-strategy-dial.md`](archive/WORK-2026-10-14-by2-strategy-dial.md) · 리뷰 3회(1회차 `bug:` 포인터 중심 → 수정 · 최종 차단 0) · GUI 육안 통과.
+국면별 전략 비중 다이얼은 **폐기**(판정 6 — 퍼센트 분할은 현금이 적을 때 전 전략 매매 0 위험 · 우선순위 선착순 단일 풀 유지). `Dial.tsx` 1벌을 파이로 — 조작·저장·합 100 동작 무변경.
+
 ### 후보 `BK` — **텔레그램 알림 가독성** (2026-10-14 · 종결)
 
 커밋 `52e05a5`(BK-1 엔진·스크립트) · `2094fd7`(BK-2 GUI main) · BK-3(감시자 SQL `0029`) · 스펙 [`archive/WORK-2026-10-13-bk-telegram-readability.md`](archive/WORK-2026-10-13-bk-telegram-readability.md) · 리뷰 차단 0.
 휴대폰 실물 통과(10/14 · 1단계·자동 START·2단계·장후 요약·원격 STOP) — 등급 이모지 1줄 · `[자동매매]` 0 · 모드 `모의투자`. 감시자 v7/v8 새 문구만 경보 시 확인(실측 대장 ⑤).
-
-### 후보 `BW` — **장중 브리핑 도중 데몬 사망 시 재START 허용** (2026-10-13 · 종결)
-
-스펙 [`archive/WORK-2026-10-13-bw-briefing-restart-block.md`](archive/WORK-2026-10-13-bw-briefing-restart-block.md) · 판정 Q1~Q5 전부 권고안 · 리뷰 차단 0 · test-gate 905(실패 1 = O-3 컨테이너 환경) ·
-데몬과 함께 시작된 브리핑(spawn 시점 `sharesDaemon`) 도중의 **수동** START 는 브리핑 409·편성 락을 면제 · 재배치 락 등 다른 사유 무면제 · `tickAutoStart` 무변경 · `CLAUDE.md` `AG` 조항 문구 갱신(Q5).
 
