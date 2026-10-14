@@ -78,7 +78,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 ### 후보 `CL` — **전략 정원을 보유 포함으로** (2026-10-14 · 커밋 · 실물 확인 대기)
 
-스펙 [`WORK-2026-10-14-cl-strategy-capacity-holdings.md`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) · 리뷰 1회 차단 0 · `G-CL1~6` · test-gate 937(O-3 환경 실패 1 기존) · 역주입 ①~⑪.
+커밋 `6d7c88a` · mini_pc 배포 19:45 · 스펙 [`WORK-2026-10-14-cl-strategy-capacity-holdings.md`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) · 리뷰 1회 차단 0 · `G-CL1~6` · test-gate 937(O-3 환경 실패 1 기존) · 역주입 ①~⑪.
 정원 = 그 전략 단기 매매 **동시 보유** 상한 — `build-plan` 배정 잔여 = 정원 − 보유 · 데몬 `evaluateEntry` 이중 방어(월간 보유 면제 · 맵 부재 생략) · 1단계 15건 컷은 정원 찬 전략 전용 행을 부합 묶음 **뒤로**(제외 0 · 판독 실패 = 재정렬 생략) · 귀속 불명 보유 = 모든 전략 +1 · 초과 보유는 팔지 않는다 · 판독·계수 원천 `engine/state.mjs` · ⚠️ **두 PC 같은 날 배포**(옛 빌드 데몬은 R4 를 모른다).
 
 ### 후보 `W-3` — **1단계 후보 풀에 KOSPI100 캐시 풀 + 부합 우선 분할** (2026-10-14 · 커밋 · 관측 대기)
