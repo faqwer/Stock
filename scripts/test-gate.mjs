@@ -23815,6 +23815,23 @@ console.log('\n후보 BY-B — 다이얼 부품 · 이름 교체 (G-BY15 · G-BY
     assert.equal(t['monthly-holding']?.term, '월간 보유')
     assert.ok(t['monthly-holding'].aka.includes('코어'), '월간 보유 aka 에 옛 이름이 없다')
   })
+
+  // 후보 CH — GUI `운용 원칙` · `전략 관리` 두 탭(순서 · 면책은 운용 원칙에만 · 2026-10-14 사용자 판정).
+  check('G-CH1 탭 분리 — GUI tabs 에 운용 원칙 → 전략 관리 이웃 · StrategiesView 는 전략 관리 탭 · Disclaimer 는 운용 원칙 탭에만', () => {
+    const app = stripComments(readFileSync(join(REPO_ROOT_PATH, 'gui/renderer/src/App.tsx'), 'utf8'))
+    const rules = app.indexOf("label: '운용 원칙',")
+    const strat = app.indexOf("label: '전략 관리',")
+    assert.ok(rules > 0 && strat > rules, '운용 원칙 → 전략 관리 순서의 두 탭이 없다')
+    assert.ok(!app.includes("'운용 원칙 · 전략 관리'"), '옛 합친 탭 라벨이 남아 있다')
+    const between = app.slice(rules, strat)
+    // 운용 원칙 label 뒤 ~ 전략 관리 label 사이의 key 는 전략 관리 자신의 key 하나뿐이어야 한다(이웃).
+    assert.equal((between.match(/key:\s*'/g) || []).length, 1, '두 탭 사이에 다른 탭이 끼어 있다')
+    assert.ok(between.includes('<Disclaimer'), '면책 문구가 운용 원칙 탭에 없다')
+    assert.ok(!between.includes('<StrategiesView'), 'StrategiesView 가 운용 원칙 탭에 남아 있다')
+    const stratTab = app.slice(strat, app.indexOf('\n    },', strat))
+    assert.ok(stratTab.includes('<StrategiesView'), '전략 관리 탭이 StrategiesView 를 그리지 않는다')
+    assert.ok(!stratTab.includes('<Disclaimer'), '면책 문구가 전략 관리 탭에도 있다')
+  })
 }
 // ---------------------------------------------------------------------------
 // 후보 CD — 미러 드레인은 보낸 것과 같을 때만 슬롯을 비운다 (G-CD4 · 소스)

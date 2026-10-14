@@ -287,10 +287,9 @@ export default function App() {
     },
     {
       key: 'rules',
-      // 전략 관리가 이 탭 안으로 들어왔다(2026-08-25 사용자 지시 6) — 헤더 버튼이 아니라
-      // 탭이다. "지금 쓰는 값"(운용 원칙 · Supabase)과 "다음 기동부터 쓸 값"(전략 관리 ·
-      // 로컬 파일)이 한 화면에 있는 편이 읽기 쉽다. **웹에는 없다** — 전략 편집은 GUI 전용.
-      label: '운용 원칙 · 전략 관리',
+      // "지금 쓰는 값"(운용 원칙 · Supabase). 전략 관리는 바로 다음 탭이다(후보 CH · 2026-10-14
+      // 사용자 판정 — 2026-08-25 지시 6 의 한 탭 합치기를 뒤집었다).
+      label: '운용 원칙',
       render: () => (
         <>
           <OperatingRulesCard
@@ -302,11 +301,16 @@ export default function App() {
             loading={rules.loading}
             loadError={rules.error}
           />
-          <StrategiesView strategies={strategiesHook} />
-          {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시). */}
+          {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시 · CH: 운용 원칙 탭에만). */}
           <Disclaimer text={data?.disclaimer ?? DISCLAIMER_FALLBACK} />
         </>
       ),
+    },
+    {
+      key: 'strategies',
+      // "다음 기동부터 쓸 값"(로컬 파일 · 편집). **웹에는 없다** — 전략 편집은 GUI 전용.
+      label: '전략 관리',
+      render: () => <StrategiesView strategies={strategiesHook} />,
     },
   ]
 
@@ -359,7 +363,7 @@ export default function App() {
                 </div>
               )}
               {/* 설정 재진입 경로는 상시 열려 있어야 한다(§7.1.5). 온보딩 중에는 이미 설정 화면이다. */}
-              {/* 전략 관리 버튼은 없앴다(사용자 지시 6) — `운용 원칙 · 전략 관리` 탭이 그 자리다.
+              {/* 전략 관리 버튼은 없앴다(사용자 지시 6) — `전략 관리` 탭이 그 자리다(CH).
                   설정만 헤더에 남는다: 온보딩이 강제로 여는 화면이라 탭 밖이어야 한다(§7.1.5). */}
               {!onboarding && (
                 <button

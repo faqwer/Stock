@@ -35,7 +35,7 @@ interface Props {
   strategies: UseStrategies
 }
 
-/* 후보 V 에서 `onClose` 가 사라졌다 — 이 화면은 `운용 원칙 · 전략 관리` 탭 안에 있고,
+/* 후보 V 에서 `onClose` 가 사라졌다 — 이 화면은 `전략 관리` 탭(CH)이고,
    탭에는 돌아갈 자리가 없다(전체화면 전환이 아니다). */
 
 const ALLOWED_REGIME_OPTIONS = ['UPTREND', 'SIDEWAYS', 'CORRECTION'] as const
