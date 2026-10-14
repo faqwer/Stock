@@ -3,7 +3,7 @@
  * 여기는 빈 배경·바늘·포커스 링만 테마 변수를 쓴다. rem 직접값(--space-* 없음).
  */
 .dial {
-  width: 18rem;
+  width: 21.6rem; /* viewBox 240×140 비율 */
   height: 12.6rem;
   max-width: 100%;
   flex: none;
@@ -41,31 +41,16 @@
   pointer-events: none;
 }
 
-.noon {
-  stroke: var(--color-text-primary);
-  stroke-width: 1.5;
-}
-
 .hand {
   cursor: grab;
   outline: none;
 }
 
-.needle {
-  stroke: var(--color-text-primary);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-}
-
-.hub {
-  fill: var(--color-text-primary);
-}
-
+/* 손잡이는 보이지 않는다(BY-2 판정 8) — 잡기 영역만 남긴다(fill-opacity 0 은 클릭을 못 받으므로 0.01). */
 .thumb {
   fill: var(--color-surface-raised);
   fill-opacity: 0.01;
-  stroke: var(--color-text-primary);
-  stroke-width: 2;
+  stroke: none;
 }
 
 /* 포커스 링 — outline 은 SVG 요소에서 브라우저마다 달라 stroke 로 그린다. */

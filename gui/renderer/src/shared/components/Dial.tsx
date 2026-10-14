@@ -16,6 +16,7 @@ import styles from './Dial.module.css'
  * 모양은 파이 차트다(BY-2 판정 7). 라벨 `이름 N%` 는 칸 안에 들어갈 때만 안에 쓰고, 안 들어가면 그 칸만
  * 바깥 지시선 라벨로 뺀다(같은 쪽 라벨이 겹치면 위에서부터 결정론적으로 민다 · 숨기지 않는다).
  * 0% 칸은 부채꼴 없이 다이얼 아래에 `이름 0%` 로 적는다. 조작(경계 손잡이·키보드·입력 제약)은 그대로다.
+ * 경계 손잡이는 보이지 않는다(판정 8) — 칸 경계 위 투명 잡기 영역 + 키보드 포커스 링만 있다.
  */
 
 export interface DialSegment {
@@ -35,14 +36,16 @@ interface Props {
   title: string
 }
 
-const W = 200
+const W = 240
 const H = 140
 const CX = W / 2
 const CY = 66
-const R = 46
+const R = 58
 const THUMB = 9
-const FONT = 7.5
+const FONT = 7
 const LABEL_GAP = 9 // 바깥 라벨 사이 최소 세로 간격
+const INSET = 4 // 안쪽 라벨 상자와 칸 경계선·원 둘레 사이 최소 여유
+const INSIDE_RADII = [0.6, 0.5, 0.7, 0.4] // 안쪽 라벨 반지름 후보(× R) — 앞에서부터 처음 맞는 자리
 
 /** 중심에서 `pct`(누적 %, 12시 기준 시계 방향) 방향 반지름 `r` 위의 점. */
 const pt = (pct: number, r: number): [number, number] => {
@@ -175,9 +178,34 @@ export default function Dial({ segments, onChange, title }: Props) {
   // 전 칸이 0(호출 화면이 값을 모를 때 넘기는 빈 원 0/0)이면 목록을 쓰지 않는다 — 모르는 값을 `0%` 로 단정하지 않는다.
   const zeros = shown.length > 0 ? geo.filter((g) => g.v === 0) : []
   const text = (g: (typeof geo)[number]) => `${g.s.label} ${values[g.k]}%`
-  // 안쪽 라벨은 이름·% 두 줄이다 — 호 길이(반지름 0.7R)가 이름 폭 이상일 때만 칸 안에 둔다.
-  const fitsInside = (g: (typeof geo)[number]) =>
-    g.v >= 8 && (2 * Math.PI * R * 0.7 * g.v) / 100 >= g.s.label.length * FONT * 1.05
+  // 안쪽 라벨은 이름·% 두 줄이다. 라벨 상자의 네 모서리가 칸 경계선(양쪽 반지름)과 원 둘레에서 모두 INSET 이상
+  // 떨어지는 반지름을 정해진 순서(INSIDE_RADII)로 찾고, 없으면 그 칸만 바깥 지시선 라벨로 뺀다(결정론).
+  const insidePos = (g: (typeof geo)[number]): [number, number] | null => {
+    const w = Math.max(g.s.label.length, String(values[g.k]).length + 1) * FONT * 1.05
+    const h = FONT * 2.4
+    const span = (g.v * 3.6 * Math.PI) / 180
+    for (const f of INSIDE_RADII) {
+      const [x, y] = pt(g.mid, R * f)
+      const ok = [-1, 1].every((sx) =>
+        [-1, 1].every((sy) => {
+          const dx = x + (sx * w) / 2 - CX
+          const dy = y + (sy * h) / 2 - CY
+          const r = Math.hypot(dx, dy)
+          if (r > R - INSET) return false
+          if (g.v >= 100) return true
+          // 모서리의 각(12시 기준 시계 방향 · rad)이 칸 안이고, 가까운 경계 반지름까지의 수직 거리가 INSET 이상.
+          const a = (Math.atan2(dx, -dy) + 2 * Math.PI) % (2 * Math.PI)
+          const rel = (a - (g.start * 3.6 * Math.PI) / 180 + 2 * Math.PI) % (2 * Math.PI)
+          if (rel > span) return false
+          const edge = Math.min(rel, span - rel)
+          return (edge >= Math.PI / 2 ? r : r * Math.sin(edge)) >= INSET
+        }),
+      )
+      if (ok) return [x, y]
+    }
+    return null
+  }
+  const fitsInside = (g: (typeof geo)[number]) => insidePos(g) !== null
 
   // 바깥 라벨 — 좌·우 쪽별로 y 순 정렬 뒤 위에서부터 최소 간격을 지키게 민다.
   const outside = shown
@@ -223,7 +251,7 @@ export default function Dial({ segments, onChange, title }: Props) {
       {shown
         .filter(fitsInside)
         .map((g) => {
-          const [x, y] = pt(g.mid, R * 0.7)
+          const [x, y] = insidePos(g) as [number, number]
           return (
             <text key={`in-${g.k}`} className={styles.inLabel} x={x} y={y} fill={g.s.fg ?? 'var(--color-text-primary)'} fontSize={FONT} textAnchor="middle">
               <tspan x={x} dy="-0.2em">{g.s.label}</tspan>
@@ -244,7 +272,6 @@ export default function Dial({ segments, onChange, title }: Props) {
           {zeros.map(text).join(' · ')}
         </text>
       )}
-      <line className={styles.noon} x1={CX} y1={CY - R - 4} x2={CX} y2={CY - R + 4} />
       {cum.slice(0, hands).map((c, k) => {
         const [x, y] = pt(Math.min(100, Math.max(0, c)), R)
         const max = (k + 1 < hands ? cum[k + 1] : 100) - (c - values[k])
@@ -264,8 +291,7 @@ export default function Dial({ segments, onChange, title }: Props) {
             aria-valuetext={valueText}
             onKeyDown={(e) => onKeyDown(e, k)}
           >
-            <line className={styles.needle} x1={CX} y1={CY} x2={x} y2={y} />
-            <circle className={styles.hub} cx={CX} cy={CY} r={2.5} />
+            {/* 손잡이는 보이지 않는다(판정 8) — 투명한 잡기 영역만 두고, 키보드 포커스일 때만 링을 그린다. */}
             <circle className={styles.thumb} cx={x} cy={y} r={THUMB} />
           </g>
         )
