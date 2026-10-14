@@ -273,6 +273,13 @@ function DayPanel({ cell }: { cell: DayCell }) {
       {b != null && (
         <div className={styles.tableWrap}>
           <table className={styles.table}>
+            <colgroup>
+              <col className={styles.colTime} />
+              <col className={styles.colTicker} />
+              <col className={styles.colQty} />
+              <col className={styles.colPrice} />
+              <col className={styles.colPnl} />
+            </colgroup>
             <thead>
               <tr>
                 <th scope="col">시각</th>

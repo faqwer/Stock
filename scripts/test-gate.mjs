@@ -23871,6 +23871,25 @@ console.log('\n후보 CI — 손익 달력 (G-CI1~G-CI9)')
     for (const [f, src] of [['frontend', a], ['gui/main', m]]) assert.match(src, /export const CAL_FILL_LIMIT = 1000\n/, `${f} CAL_FILL_LIMIT 이 1000 이 아니다`)
   })
 
+  // 펼친 표는 날짜마다 열 폭이 바뀌지 않는다 — 내용이 아니라 colgroup 이 폭을 정한다(사용자 피드백 2026-10-14).
+  check('G-CI10 고정 열 — 두 트리 PnlCalendar 표가 table-layout fixed + colgroup 5열(th 5개와 같은 수)', () => {
+    for (const [tsx, css] of [
+      ['frontend/src/components/PnlCalendar.tsx', 'frontend/src/components/PnlCalendar.module.css'],
+      ['gui/renderer/src/shared/components/PnlCalendar.tsx', 'gui/renderer/src/shared/components/PnlCalendar.module.css'],
+    ]) {
+      const c = ciStrip(readFileSync(join(REPO_ROOT_PATH, css), 'utf8'))
+      const tbl = c.slice(c.indexOf('.table {'), c.indexOf('}', c.indexOf('.table {')))
+      assert.match(tbl, /table-layout:\s*fixed/, `${css} .table 이 table-layout: fixed 가 아니다`)
+      const t = ciStrip(readFileSync(join(REPO_ROOT_PATH, tsx), 'utf8'))
+      const cg = t.slice(t.indexOf('<colgroup>'), t.indexOf('</colgroup>'))
+      assert.ok(cg.length > 0, `${tsx} 에 colgroup 이 없다`)
+      const cols = (cg.match(/<col\b/g) || []).length
+      const ths = (t.match(/<th scope="col"/g) || []).length
+      assert.equal(cols, 5, `${tsx} colgroup 열 수가 5 가 아니다`)
+      assert.equal(cols, ths, `${tsx} colgroup(${cols})과 th(${ths}) 수가 다르다`)
+    }
+  })
+
   check('G-CI1 실거래 고정 — 조회 3건 전부 dry_run false · dryRun 인자 0 · 값(스텁 필터)', () => {
     const web = ciStrip(ciRead(CI.webQuery))
     assert.equal((web.match(/\.eq\('dry_run', false\)/g) || []).length, 3, '웹 조회 3건 모두 .eq(dry_run, false) 여야 한다(fills 2 · daily_risk 1)')

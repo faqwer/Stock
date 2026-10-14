@@ -298,6 +298,10 @@
 
 .table {
   width: 100%;
+  /* 열 폭을 내용이 아니라 colgroup 이 정한다 — 날짜마다 표가 다르게 틀어지지 않게(CI 사용자 피드백 2026-10-14).
+     좁은 화면에서는 min-width 아래로 줄지 않고 표 안에서 가로로 스크롤한다. */
+  table-layout: fixed;
+  min-width: 28rem;
   border-collapse: collapse;
   font-size: 0.8125rem;
   white-space: nowrap;
@@ -346,3 +350,10 @@
   font-weight: 500;
   color: var(--color-text-muted);
 }
+
+/* 열 폭 — 시각 · 종목 · 수량 · 체결가 · 손익 (합 100%) */
+.colTime { width: 14%; }
+.colTicker { width: 22%; }
+.colQty { width: 14%; }
+.colPrice { width: 25%; }
+.colPnl { width: 25%; }
