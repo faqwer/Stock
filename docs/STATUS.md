@@ -76,9 +76,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
-### 후보 `CJ` — **기존 화면 `원` 리터럴 → `money()`** (2026-10-14 · 종결)
+### 후보 `W-3` — **1단계 후보 풀에 KOSPI100 캐시 풀 + 부합 우선 분할** (2026-10-14 · 커밋 · 관측 대기)
 
-웹·GUI `BoardDetail::rangeLabel` · GUI `DaemonControl` 의 로컬 `fmtKRW` 삭제 → 트리별 `format.ts::money()`(CI 규칙 10·11) · `G-CJ1` · 리뷰 차단 0 · 출력 동일(비유한값은 이제 `—`).
+커밋 `4e3895c` · `708e3ca` · 스펙 [`WORK-2026-09-28-w-candidate-pool.md`](WORK-2026-09-28-w-candidate-pool.md) · 착수 조건(W-2 장후 251봉 전수 확인 99/99) 충족 · 리뷰 2회 차단 0 · `G-W1~W7` · test-gate 932(O-3 환경 실패 1 기존).
+거래량 상위 풀 ∪ KOSPI100 캐시(장전 KIS +0 · 실패는 행 제외만 · 가산성) · 15건 컷 앞 활성 전략 부합 우선(적격성은 build-plan `strategyEligible` — 신규 진입 정지 전략 제외) · 같은 계획의 월간 보유 티커는 단기 매매에서 `CORE_SAME_PLAN` skip(사용자 판정 — 월간 보유 우선 · apply-plan D-8 전체 거부 방지) · CLAUDE.md E-7·S2 개정 · ⏳ 비-DOWNTREND 3거래일 관측(🔬 ②) · 함께 등록: 후보 `CK`(수수료·거래세 반영).
 
 ### 후보 `CI` — **손익 달력 탭 (웹 + GUI)** (2026-10-14 · 종결)
 
