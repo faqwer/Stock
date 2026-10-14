@@ -58,6 +58,10 @@
      accent(#60a5fa) 위에서 대비 2.5:1 로 WCAG AA(4.5:1)에 못 미친다 — 실측(2026-09-22). */
   --color-solid-fg: #ffffff;
 
+  /* 자금 배분 다이얼 칸 안 글자색 — 칸 색(--color-up · --color-text-faint) 위 대비 AA 4.5:1 짝 (BY-2 판정 7) */
+  --dial-core-fg: #ffffff;  /* #dc2626 위 4.8:1 */
+  --dial-sat-fg: #111827;   /* #9ca3af 위 7.1:1 */
+
   /* 의미 텍스트(리스트 라벨·불릿) */
   --color-success: #059669;
   --color-danger: #dc2626;
@@ -138,6 +142,9 @@
   /* 다크에서는 흰색 대신 짙은 배경색을 얹는다 — 파스텔 accent/up/down 위에서 7:1 안팎 */
   --color-solid-fg: #0f172a;
 
+  --dial-core-fg: #0f172a;  /* #f87171 위 6.4:1 */
+  --dial-sat-fg: #ffffff;   /* #64748b 위 4.8:1 */
+
   --color-success: #34d399;
   --color-danger: #f87171;
   --color-highlight: #60a5fa;
@@ -206,6 +213,9 @@
   --color-flat: #333333;
 
   --color-solid-fg: #ffffff;
+
+  --dial-core-fg: #ffffff;  /* #d32f2f 위 5.0:1 */
+  --dial-sat-fg: #000000;   /* #808080 위 5.3:1 */
 
   --color-success: #006100;
   --color-danger: #9c0006;

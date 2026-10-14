@@ -3,8 +3,9 @@
  * 여기는 빈 배경·바늘·포커스 링만 테마 변수를 쓴다. rem 직접값(--space-* 없음).
  */
 .dial {
-  width: 11rem;
-  height: 11rem;
+  width: 18rem;
+  height: 12.6rem;
+  max-width: 100%;
   flex: none;
   touch-action: none;
   user-select: none;
@@ -12,12 +13,32 @@
 }
 
 .track {
-  fill: none;
-  stroke: var(--color-border);
+  fill: var(--color-border);
 }
 
-.arc {
+/* 칸 사이 틈 = 배경색 테마 변수 stroke (리터럴 흰색 금지 — 다크 테마 흰 줄). */
+.wedge {
+  stroke: var(--color-bg);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.inLabel,
+.outLabel {
+  pointer-events: none;
+  font-weight: 600;
+  font-family: inherit;
+}
+
+.outLabel {
+  fill: var(--color-text-primary);
+}
+
+.leader {
   fill: none;
+  stroke: var(--color-text-secondary);
+  stroke-width: 0.75;
+  pointer-events: none;
 }
 
 .noon {
@@ -32,7 +53,7 @@
 
 .needle {
   stroke: var(--color-text-primary);
-  stroke-width: 2.5;
+  stroke-width: 1.5;
   stroke-linecap: round;
 }
 

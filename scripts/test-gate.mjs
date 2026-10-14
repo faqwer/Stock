@@ -23759,6 +23759,25 @@ console.log('\n후보 BY-B — 다이얼 부품 · 이름 교체 (G-BY15 · G-BY
     // role="slider" 는 이 부품 하나에서만 — 사본이 다른 화면에 생기면 BY-2 가 둘로 갈라진다.
     const hits = lsTsx(['gui/renderer/src']).filter((f) => /role=["']slider["']/.test(readFileSync(join(REPO_ROOT_PATH, f), 'utf8')))
     assert.deepEqual(hits, [dialRel], `role="slider" 가 Dial.tsx 밖에도 있다: ${hits}`)
+    // BY-2 판정 7 — 파이 모양: 흰색 리터럴 금지(틈은 배경 변수) · 칸 안 글자색 짝 변수가 3테마 각각에 정의돼 있다.
+    assert.ok(!/#fff\b|#ffffff\b|\bwhite\b/i.test(body), 'Dial.tsx 에 #fff·white 리터럴이 있다')
+    const css = stripComments(readFileSync(join(REPO_ROOT_PATH, 'gui/renderer/src/shared/components/Dial.module.css'), 'utf8'))
+    assert.ok(!/#fff\b|#ffffff\b|\bwhite\b/i.test(css), 'Dial.module.css 에 #fff·white 리터럴이 있다')
+    assert.match(css, /stroke:\s*var\(--color-bg\)/, '칸 사이 틈이 배경색 테마 변수가 아니다')
+    // 포인터 각도의 기준은 원 중심 (CX, CY) 이다 — 원 중심이 그림 상자 정중앙이 아니라(CY ≠ H/2) 상자 중앙 기준이면
+    // 손잡이를 잡기만 해도 값이 1~2 바뀐다(리뷰 차단 bug:). CTM 역변환 + CY 기준을 함께 잰다.
+    const ptr = body.slice(body.indexOf('const posFromPointer'), body.indexOf('const onPointerDown'))
+    assert.ok(ptr.length > 0, 'posFromPointer 를 못 찾았다')
+    assert.ok(ptr.includes('getScreenCTM') && ptr.includes('inverse()'), 'posFromPointer 가 CTM 역변환을 쓰지 않는다')
+    assert.ok(/-\s*CY\b/.test(ptr) && /-\s*CX\b/.test(ptr), 'posFromPointer 가 원 중심 (CX, CY) 기준이 아니다')
+    assert.ok(!/rect\.height\s*\/\s*2/.test(ptr), 'posFromPointer 가 상자 중앙(rect.height / 2)을 중심으로 쓴다')
+    const themeCss = readFileSync(join(REPO_ROOT_PATH, 'gui/renderer/src/shared/index.css'), 'utf8')
+    const blocks = [/^:root\s*\{[\s\S]*?^\}/m, /^\[data-theme='dark'\]\s*\{[\s\S]*?^\}/m, /^\[data-theme='excel'\]\s*\{[\s\S]*?^\}/m]
+    for (const re of blocks) {
+      const m = themeCss.match(re)
+      assert.ok(m, `테마 블록을 못 찾았다: ${re}`)
+      for (const v of ['--dial-core-fg', '--dial-sat-fg']) assert.ok(m[0].includes(`${v}:`), `${re} 에 ${v} 가 없다`)
+    }
     const sv = readFileSync(join(REPO_ROOT_PATH, 'gui/renderer/src/components/StrategiesView.tsx'), 'utf8')
     assert.match(stripComments(sv), /import Dial from '\.\.\/shared\/components\/Dial'/, 'StrategiesView 가 Dial 을 import 하지 않는다')
     assert.match(stripComments(sv), /<Dial\b/, 'StrategiesView 가 Dial 을 쓰지 않는다')

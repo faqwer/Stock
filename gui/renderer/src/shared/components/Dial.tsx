@@ -11,13 +11,19 @@ import styles from './Dial.module.css'
  *
  * ⛔ 이 부품은 검증을 하지 않는다 — 합이 100 이 아닌 값도 그대로 그린다(남는 부분은 빈 배경).
  *    빨강·저장 거부의 판정은 호출 화면이 main 의 검증 결과로 한다.
- * ⛔ 색을 고르지 않는다 — `color` 는 호출 화면이 테마 변수(`var(--…)`)로 넘긴다.
+ * ⛔ 색을 고르지 않는다 — `color`·`fg` 는 호출 화면이 테마 변수(`var(--…)`)로 넘긴다.
+ *
+ * 모양은 파이 차트다(BY-2 판정 7). 라벨 `이름 N%` 는 칸 안에 들어갈 때만 안에 쓰고, 안 들어가면 그 칸만
+ * 바깥 지시선 라벨로 뺀다(같은 쪽 라벨이 겹치면 위에서부터 결정론적으로 민다 · 숨기지 않는다).
+ * 0% 칸은 부채꼴 없이 다이얼 아래에 `이름 0%` 로 적는다. 조작(경계 손잡이·키보드·입력 제약)은 그대로다.
  */
 
 export interface DialSegment {
   value: number
   color: string
   label: string
+  /** 칸 안 글자색(테마 변수). 칸 색 `color` 와 대비 AA 인 짝이어야 한다. 생략하면 본문색. */
+  fg?: string
 }
 
 interface Props {
@@ -29,10 +35,20 @@ interface Props {
   title: string
 }
 
-const CX = 60
-const CY = 60
+const W = 200
+const H = 140
+const CX = W / 2
+const CY = 66
 const R = 46
-const STROKE = 14
+const THUMB = 9
+const FONT = 7.5
+const LABEL_GAP = 9 // 바깥 라벨 사이 최소 세로 간격
+
+/** 중심에서 `pct`(누적 %, 12시 기준 시계 방향) 방향 반지름 `r` 위의 점. */
+const pt = (pct: number, r: number): [number, number] => {
+  const rad = (pct * 3.6 * Math.PI) / 180
+  return [CX + r * Math.sin(rad), CY - r * Math.cos(rad)]
+}
 
 /** 시침 `i` 를 `pos`(누적 %)로 옮긴 새 값 배열. 이웃 시침 사이로 clamp 한다(입력 제약). */
 function moveHand(values: number[], i: number, pos: number): number[] {
@@ -63,10 +79,13 @@ export default function Dial({ segments, onChange, title }: Props) {
   }
 
   const posFromPointer = (e: React.PointerEvent, cur: number): number => {
-    const rect = svgRef.current?.getBoundingClientRect()
-    if (!rect) return cur
-    const dx = e.clientX - (rect.left + rect.width / 2)
-    const dy = e.clientY - (rect.top + rect.height / 2)
+    // 화면 좌표 → viewBox 좌표로 바꾼 뒤 원 중심 (CX, CY) 기준으로 잰다. 원 중심은 그림 상자의
+    // 정중앙이 아니고(CY ≠ H/2), 상자가 줄면 위아래 여백도 생기므로 CTM 역변환이 유일하게 맞는 기준이다.
+    const ctm = svgRef.current?.getScreenCTM()
+    if (!ctm) return cur
+    const p0 = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse())
+    const dx = p0.x - CX
+    const dy = p0.y - CY
     const deg = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360
     let p = Math.round(deg / 3.6)
     // 12시를 가로지르는 점프(0 ↔ 100)는 현재 위치에서 가까운 쪽으로 푼다.
@@ -143,13 +162,44 @@ export default function Dial({ segments, onChange, title }: Props) {
   }
 
   const valueText = segments.map((s, k) => `${s.label} ${values[k]}%`).join(' · ')
+
+  // 칸 기하 — 합이 100 을 넘어도 원을 한 바퀴 넘겨 그리지 않는다(남는 부분은 빈 배경).
   let offset = 0
+  const geo = segments.map((s, k) => {
+    const start = offset
+    const v = Math.max(0, Math.min(100 - start, values[k]))
+    offset += v
+    return { s, k, start, v, mid: start + v / 2 }
+  })
+  const shown = geo.filter((g) => g.v > 0)
+  // 전 칸이 0(호출 화면이 값을 모를 때 넘기는 빈 원 0/0)이면 목록을 쓰지 않는다 — 모르는 값을 `0%` 로 단정하지 않는다.
+  const zeros = shown.length > 0 ? geo.filter((g) => g.v === 0) : []
+  const text = (g: (typeof geo)[number]) => `${g.s.label} ${values[g.k]}%`
+  // 안쪽 라벨은 이름·% 두 줄이다 — 호 길이(반지름 0.7R)가 이름 폭 이상일 때만 칸 안에 둔다.
+  const fitsInside = (g: (typeof geo)[number]) =>
+    g.v >= 8 && (2 * Math.PI * R * 0.7 * g.v) / 100 >= g.s.label.length * FONT * 1.05
+
+  // 바깥 라벨 — 좌·우 쪽별로 y 순 정렬 뒤 위에서부터 최소 간격을 지키게 민다.
+  const outside = shown
+    .filter((g) => !fitsInside(g))
+    .map((g) => {
+      const [rx, ry] = pt(g.mid, R)
+      const [ex, ey] = pt(g.mid, R + 7)
+      return { g, rx, ry, ex, ey, ty: ey, right: ex >= CX }
+    })
+  for (const right of [true, false]) {
+    const side = outside.filter((o) => o.right === right).sort((a, b) => a.ey - b.ey || a.g.k - b.g.k)
+    side.forEach((o, n) => {
+      o.ty = Math.max(o.ty, n > 0 ? side[n - 1].ty + LABEL_GAP : 8)
+      o.ty = Math.min(o.ty, H - 18)
+    })
+  }
 
   return (
     <svg
       ref={svgRef}
       className={styles.dial}
-      viewBox="0 0 120 120"
+      viewBox={`0 0 ${W} ${H}`}
       role="group"
       aria-label={title}
       onPointerDown={onPointerDown}
@@ -157,33 +207,46 @@ export default function Dial({ segments, onChange, title }: Props) {
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
     >
-      <circle className={styles.track} cx={CX} cy={CY} r={R} strokeWidth={STROKE} />
-      {segments.map((s, k) => {
-        const start = offset
-        const v = Math.max(0, Math.min(100 - start, values[k])) // 합이 100 을 넘어도 원을 한 바퀴 넘겨 그리지 않는다
-        offset += v
-        if (v === 0) return null
-        return (
-          <circle
-            key={`arc-${k}`}
-            className={styles.arc}
-            cx={CX}
-            cy={CY}
-            r={R}
-            pathLength={100}
-            strokeWidth={STROKE}
-            stroke={s.color}
-            strokeDasharray={`${v} ${100 - v}`}
-            strokeDashoffset={-start}
-            transform={`rotate(-90 ${CX} ${CY})`}
+      <circle className={styles.track} cx={CX} cy={CY} r={R} />
+      {shown.map((g) =>
+        g.v >= 100 ? (
+          <circle key={`arc-${g.k}`} className={styles.wedge} cx={CX} cy={CY} r={R} fill={g.s.color} />
+        ) : (
+          <path
+            key={`arc-${g.k}`}
+            className={styles.wedge}
+            fill={g.s.color}
+            d={`M ${CX} ${CY} L ${pt(g.start, R)[0]} ${pt(g.start, R)[1]} A ${R} ${R} 0 ${g.v > 50 ? 1 : 0} 1 ${pt(g.start + g.v, R)[0]} ${pt(g.start + g.v, R)[1]} Z`}
           />
-        )
-      })}
-      <line className={styles.noon} x1={CX} y1={CY - R - STROKE / 2} x2={CX} y2={CY - R + STROKE / 2} />
+        ),
+      )}
+      {shown
+        .filter(fitsInside)
+        .map((g) => {
+          const [x, y] = pt(g.mid, R * 0.7)
+          return (
+            <text key={`in-${g.k}`} className={styles.inLabel} x={x} y={y} fill={g.s.fg ?? 'var(--color-text-primary)'} fontSize={FONT} textAnchor="middle">
+              <tspan x={x} dy="-0.2em">{g.s.label}</tspan>
+              <tspan x={x} dy="1.2em">{values[g.k]}%</tspan>
+            </text>
+          )
+        })}
+      {outside.map((o) => (
+        <g key={`out-${o.g.k}`}>
+          <polyline className={styles.leader} points={`${o.rx},${o.ry} ${o.ex},${o.ey} ${o.ex + (o.right ? 3 : -3)},${o.ty}`} />
+          <text className={styles.outLabel} x={o.ex + (o.right ? 5 : -5)} y={o.ty} fontSize={FONT} textAnchor={o.right ? 'start' : 'end'} dominantBaseline="middle">
+            {text(o.g)}
+          </text>
+        </g>
+      ))}
+      {zeros.length > 0 && (
+        <text className={styles.outLabel} x={CX} y={H - 6} fontSize={FONT} textAnchor="middle">
+          {zeros.map(text).join(' · ')}
+        </text>
+      )}
+      <line className={styles.noon} x1={CX} y1={CY - R - 4} x2={CX} y2={CY - R + 4} />
       {cum.slice(0, hands).map((c, k) => {
-        const rad = (Math.min(100, Math.max(0, c)) * 3.6 * Math.PI) / 180
-        const x = CX + R * Math.sin(rad)
-        const y = CY - R * Math.cos(rad)
+        const [x, y] = pt(Math.min(100, Math.max(0, c)), R)
         const max = (k + 1 < hands ? cum[k + 1] : 100) - (c - values[k])
         return (
           <g
@@ -202,8 +265,8 @@ export default function Dial({ segments, onChange, title }: Props) {
             onKeyDown={(e) => onKeyDown(e, k)}
           >
             <line className={styles.needle} x1={CX} y1={CY} x2={x} y2={y} />
-            <circle className={styles.hub} cx={CX} cy={CY} r={3} />
-            <circle className={styles.thumb} cx={x} cy={y} r={STROKE / 2 + 2} />
+            <circle className={styles.hub} cx={CX} cy={CY} r={2.5} />
+            <circle className={styles.thumb} cx={x} cy={y} r={THUMB} />
           </g>
         )
       })}
