@@ -76,13 +76,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `CL` — **전략 정원을 보유 포함으로** (2026-10-14 · 커밋 · 실물 확인 대기)
+
+스펙 [`WORK-2026-10-14-cl-strategy-capacity-holdings.md`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) · 리뷰 1회 차단 0 · `G-CL1~6` · test-gate 937(O-3 환경 실패 1 기존) · 역주입 ①~⑪.
+정원 = 그 전략 단기 매매 **동시 보유** 상한 — `build-plan` 배정 잔여 = 정원 − 보유 · 데몬 `evaluateEntry` 이중 방어(월간 보유 면제 · 맵 부재 생략) · 1단계 15건 컷은 정원 찬 전략 전용 행을 부합 묶음 **뒤로**(제외 0 · 판독 실패 = 재정렬 생략) · 귀속 불명 보유 = 모든 전략 +1 · 초과 보유는 팔지 않는다 · 판독·계수 원천 `engine/state.mjs` · ⚠️ **두 PC 같은 날 배포**(옛 빌드 데몬은 R4 를 모른다).
+
 ### 후보 `W-3` — **1단계 후보 풀에 KOSPI100 캐시 풀 + 부합 우선 분할** (2026-10-14 · 커밋 · 관측 대기)
 
 커밋 `4e3895c` · `708e3ca` · 스펙 [`WORK-2026-09-28-w-candidate-pool.md`](WORK-2026-09-28-w-candidate-pool.md) · 착수 조건(W-2 장후 251봉 전수 확인 99/99) 충족 · 리뷰 2회 차단 0 · `G-W1~W7` · test-gate 932(O-3 환경 실패 1 기존).
 거래량 상위 풀 ∪ KOSPI100 캐시(장전 KIS +0 · 실패는 행 제외만 · 가산성) · 15건 컷 앞 활성 전략 부합 우선(적격성은 build-plan `strategyEligible` — 신규 진입 정지 전략 제외) · 같은 계획의 월간 보유 티커는 단기 매매에서 `CORE_SAME_PLAN` skip(사용자 판정 — 월간 보유 우선 · apply-plan D-8 전체 거부 방지) · CLAUDE.md E-7·S2 개정 · ⏳ 비-DOWNTREND 3거래일 관측(🔬 ②) · 함께 등록: 후보 `CK`(수수료·거래세 반영).
-
-### 후보 `CI` — **손익 달력 탭 (웹 + GUI)** (2026-10-14 · 종결)
-
-커밋 `7a7960b`(탭) · `4502f00`(펼친 표 열 폭 고정) · 스펙 [`archive/WORK-2026-10-14-ci-pnl-calendar.md`](archive/WORK-2026-10-14-ci-pnl-calendar.md) · 리뷰 3회(1회차 `guess:` 조회 상한 2000 > PostgREST max_rows 1000 → 1000 · 최종 차단 0) · `G-CI0~10` · test-gate 917 · GUI 육안 통과.
-금액 정본은 `fills.pnl`(매도 · `dry_run=false`) · `daily_risk` 는 % 분모와 대조 점 신호로만 · 판독 실패를 0원으로 접지 않음 · `format.ts` 통화 파생(`BASE_CURRENCY`) · 엔진·미러·스키마 변경 0 · 기존 화면 `원` 리터럴 3곳은 후보 CJ.
-

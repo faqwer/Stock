@@ -436,6 +436,8 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 
 > **`lastPrice`·`lastPriceAt` 저장 주기 (후보 `BR`).** `lastPriceAt` 은 **그 종목의** 시세 관측 시각이다(파일 `updatedAt` 은 다른 종목 갱신으로도 전진한다). 데몬은 모든 쓰기를 `savePositions`(파일+미러 동반) 한 경로로 하고, 저장 시점은 셋이다 — ① 손절선·트레일링·주문·체결 등 **변경 시 즉시** · ② **가격만 바뀌었으면 ≤60초에 1회**(보유 패스 루프 밖 · 가격이 그대로면 쓰지 않는다 · `lastPriceAt` 이 오늘 것이 아니면 첫 패스에 채운다) · ③ **15:30~15:40 종가 패스 1회**(`CLOSED` · 실패 시 30초 간격 최대 3회 · 판정·주문 없음). 장후 `rollover-lines`·`settle-day` 는 이 `lastPrice` 를 종가로 쓰고, `lastPriceAt` 이 오늘 15:30 이전이면 **경고만** 낸다(동작 무변경 — 종가 패스가 못 돈 날을 드러낸다). ⚠️ 15:30 이후 `stck_prpr` = 당일 종가는 첫 거래일 실측 대상이다.
 
+> **`strategy_key` (후보 `CL` · snake_case — 계획 후보의 `strategyKey` 와 다른 필드다).** 진입 시 데몬이 계획 후보의 `strategyKey` 를 심는다 — **진입 당시 확정 · 이후 불변.** 전략 정원(`strategies.<key>.max_positions` = 그 전략 단기 매매 **동시 보유** 상한)의 보유 계수 원천이고, 계수·정원 판독은 `engine/state.mjs::strategyHeldCount`·`strategyCapacity` 하나씩이다(`build-plan` 배정 · 데몬 `evaluateEntry` · 1단계 정렬). 월간 보유는 세지 않는다. 귀속 불명(문자열 아님 · 전략 맵에 없는 키)은 **모든 전략에 +1** 로 센다. 정원은 매수 게이트일 뿐 — 초과 보유를 팔지 않는다.
+
 > **`coreGen` (후보 CA · 월간 보유만).** 진입 시 데몬이 계획 `coreScoring` 의 `(monthKey, asOfDate)` 를 `{ "monthKey": "2026-11", "asOfDate": "2026-10-30" }` 로 심는다(새틀라이트·형식 위반은 `null`). **진입 당시 확정 · 이후 불변** — 리밸런싱 탈락 판정(`core-monthly.mjs::coreRebalanceVerdict`)의 세대이고, 새 팩터 스냅샷 세대와 `factorGenCmp` 로만 비교한다(날짜 비교 금지). 부재·형식 위반인 월간 보유는 탈락을 판정하지 못해 팔지 않고 장후 재배치가 `exit 2` 로 경보한다.
 
 ### 4.4 `state/trades.jsonl` — 매매 로그 (한 줄 = 한 이벤트)

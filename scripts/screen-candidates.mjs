@@ -37,7 +37,15 @@ import { getCandles, DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
 import { cacheDailyCandles, candleFilePath, fetchSeries, PERIOD_PLAN, todayKstDate, universeTickers } from './fetch-candles.mjs'
-import { loadSettings, loadStrategies, readJSON, resolveActiveStrategies } from '../engine/state.mjs'
+import {
+  loadSettings,
+  loadStrategies,
+  positionsPath,
+  readJSON,
+  resolveActiveStrategies,
+  strategyCapacity,
+  strategyHeldCount,
+} from '../engine/state.mjs'
 import { matchesCandidate } from '../engine/strategyRules.mjs'
 import { strategyEligible } from './build-plan.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
@@ -460,26 +468,79 @@ function activeStrategyKeys(regime) {
 }
 
 /**
- * 15건 컷 앞의 정렬 (후보 W §4) — 키 = (활성 전략 부합 desc, `scoreForRegime` desc).
- * ★ 안정 분할이다: 점수 정렬 뒤 부합/비부합 두 묶음으로 가르기만 해서 그룹 안 순서는 점수 그대로다.
- * ⛔ 비부합 행을 버리지 마라 — 정렬만 한다. ⛔ 술어 사본 금지 — 판정은 `matchesCandidate` 하나.
- * `activeKeys` 가 없으면(판독 실패·빈 목록) 현행 순서 그대로 · `matchedSize: null`.
+ * 보유로 정원이 찬 활성 전략 키 (후보 `CL` R8-1) — **로컬 파일 판독만**(KIS 0 · 락 획득 0 ·
+ * ⛔ `ensureLocalSeed` 금지 — 이미 `main` 이 쥔 편성 락 안이다).
+ * 판독 실패는 `null`(= 재정렬 생략). ⛔ 실패를 빈 `Set`(= 보유 0 · 찬 전략 없음)으로 접지 마라.
+ * ⛔ 파티션은 `positionsPath(false)` 고정 — 1단계에는 드라이런 축이 없고 2단계 `build-plan` 이 읽는
+ *    파일과 같아야 정렬과 배정이 갈라지지 않는다(드라이런 파일 판독·합산 금지).
+ * 정원 손상·0 인 전략은 보유 0 이어도 찬 전략이다(2단계 잔여 0 과 같은 판정 · R5 동치).
  */
-function rankCandidates(rows, regime, activeKeys) {
+function capacityFullKeys(activeKeys) {
+  if (!activeKeys?.length) return null
+  const fail = (why) => {
+    process.stderr.write(`보유·전략 판독 불가 — 정원 재정렬 생략, 현행 순서 (${why})\n`)
+    return null
+  }
+  const strategies = loadStrategies()
+  if (!strategies || typeof strategies !== 'object') return fail('strategies.json')
+  let data
+  try {
+    data = readJSON(positionsPath(false))
+  } catch (e) {
+    return fail(`positions.json ${e.message}`)
+  }
+  if (!data || !Array.isArray(data.positions)) return fail('positions.json 부재·형식')
+  const holdings = data.positions
+  const full = new Set()
+  const notes = []
+  for (const k of activeKeys) {
+    const h = strategyHeldCount(holdings, k, strategies)
+    const cap = strategyCapacity(strategies[k]) ?? 0
+    if (h >= cap) {
+      full.add(k)
+      notes.push(`${k} 보유 ${h}/정원 ${cap}`)
+    }
+  }
+  if (notes.length > 0) process.stderr.write(`정원 찬 전략(보유 기준): ${notes.join(' · ')}\n`)
+  return full
+}
+
+/**
+ * 15건 컷 앞의 정렬 (후보 W §4 · `CL` R8-2) — 키 = (자리 있는 전략 부합 → 정원 찬 전략에만 부합 →
+ * 비부합, 그 안에서 `scoreForRegime` desc).
+ * ★ 안정 분할이다: 점수 정렬 뒤 묶음으로 가르기만 해서 그룹 안 순서는 점수 그대로다.
+ * ⛔ 어떤 행도 버리지 마라 — 정렬만 한다(정원 찬 전략 전용 행도 **뒤로** 민다 · 09:00 청산으로 자리가 날 수 있다).
+ * ⛔ 술어 사본 금지 — 판정은 `matchesCandidate` 하나.
+ * `activeKeys` 가 없으면(판독 실패·빈 목록) 현행 순서 그대로 · `matchedSize: null`.
+ * `fullKeys` 가 `null` 이면(옛 3인자 호출 · 보유 판독 실패) 정원 재정렬 생략 · `deprioritizedSize: null`.
+ */
+function rankCandidates(rows, regime, activeKeys, fullKeys = null) {
   const filtered = filterByRegime(rows, regime)
   filtered.sort((a, b) => scoreForRegime(b, regime) - scoreForRegime(a, regime))
-  if (!activeKeys?.length) return { ordered: filtered, filteredSize: filtered.length, matchedSize: null }
-  const matched = []
+  if (!activeKeys?.length) {
+    return { ordered: filtered, filteredSize: filtered.length, matchedSize: null, deprioritizedSize: null }
+  }
+  const open = []
+  const late = []
   const rest = []
-  for (const c of filtered) (activeKeys.some((k) => matchesCandidate(c, k)) ? matched : rest).push(c)
-  return { ordered: [...matched, ...rest], filteredSize: filtered.length, matchedSize: matched.length }
+  for (const c of filtered) {
+    if (!activeKeys.some((k) => matchesCandidate(c, k))) rest.push(c)
+    else if (fullKeys && !activeKeys.some((k) => !fullKeys.has(k) && matchesCandidate(c, k))) late.push(c)
+    else open.push(c)
+  }
+  return {
+    ordered: [...open, ...late, ...rest],
+    filteredSize: filtered.length,
+    matchedSize: open.length + late.length,
+    deprioritizedSize: fullKeys ? late.length : null,
+  }
 }
 
 /**
  * 거래량 풀 enrich 결과 → 캐시 풀 합집합 → 국면 필터 → 부합 분할 → 컷 (규칙 요약 1).
  * KIS 를 부르지 않는다(`G-W4`) — 캐시 풀은 파일만 읽는다.
  */
-function assembleCandidates(enriched, { regime, limit, activeKeys = null, universe } = {}) {
+function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKeys = null, universe } = {}) {
   const refDate = enriched.reduce((m, r) => {
     const d = r?.indicators?.asOf
     return typeof d === 'string' && (m === null || d > m) ? d : m
@@ -491,11 +552,17 @@ function assembleCandidates(enriched, { regime, limit, activeKeys = null, univer
   const cache = refDate
     ? readCachePool(refDate, new Set(enriched.map((r) => r.ticker)), universe)
     : { rows: [], rejected: {} }
-  const { ordered, filteredSize, matchedSize } = rankCandidates([...enriched, ...cache.rows], regime, activeKeys)
+  const { ordered, filteredSize, matchedSize, deprioritizedSize } = rankCandidates(
+    [...enriched, ...cache.rows],
+    regime,
+    activeKeys,
+    fullKeys,
+  )
   return {
     top: ordered.slice(0, limit),
     filteredSize,
     matchedSize,
+    deprioritizedSize,
     universeCache: cache.rows.length,
     universeCacheRejected: cache.rejected,
   }
@@ -634,10 +701,13 @@ async function main() {
     if (r) enriched.push(r)
   }
   // 후보 W — 캐시 풀 합집합 · 부합 분할 (KIS 호출 0 · 실패는 그 행만 제외).
-  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys: activeStrategyKeys(REGIME) })
+  // 후보 CL R8 — 보유로 정원이 찬 전략에만 맞는 행은 부합 묶음 맨 뒤로(제외 아님 · 로컬 파일 판독만).
+  const activeKeys = activeStrategyKeys(REGIME)
+  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys) })
   const top = a.top
   process.stderr.write(
-    `KOSPI100 캐시 풀 채택 ${a.universeCache} · 제외 ${JSON.stringify(a.universeCacheRejected)} · 부합 ${a.matchedSize ?? '생략'}\n`,
+    `KOSPI100 캐시 풀 채택 ${a.universeCache} · 제외 ${JSON.stringify(a.universeCacheRejected)} · 부합 ${a.matchedSize ?? '생략'}` +
+      ` · 정원 뒤로 ${a.deprioritizedSize ?? '생략'}\n`,
   )
 
   const out = {
@@ -649,6 +719,8 @@ async function main() {
     // 관측용(후보 W §4-7). ⛔ 후보 행에 poolSource 를 싣지 마라 — 계획으로 전파돼 apply-plan 스키마에 닿는다.
     poolSizes: { volumeRank: pools.length, universeCache: a.universeCache, universeCacheRejected: a.universeCacheRejected },
     matchedSize: a.matchedSize,
+    // 관측용(CL R8-5 · 컷 전 기준) — null = 재정렬 생략 · 0 = 판독 성공·뒤로 민 행 0. ⛔ 후보 행에 플래그 금지.
+    deprioritizedByCapacity: a.deprioritizedSize,
     filters: {
       minPriceKRW: MIN_PRICE,
       maxPriceKRW: MAX_PRICE,
@@ -722,6 +794,7 @@ async function main() {
 export {
   activeStrategyKeys,
   assembleCandidates,
+  capacityFullKeys,
   computeIndicators,
   enrich,
   fetchCandlesResilient,

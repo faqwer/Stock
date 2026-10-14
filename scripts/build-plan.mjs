@@ -36,6 +36,7 @@ import { isValidStopPrice, isValidTakeProfitPrice, priceIsSane } from '../engine
 import { matchesCandidate, strategyRules } from '../engine/strategyRules.mjs'
 import {
   capitalPcts,
+  isUnattributed,
   loadSettings,
   loadStrategies,
   positionBucket,
@@ -44,6 +45,8 @@ import {
   regimeMultiplierFor,
   resolveActiveStrategies,
   statePath,
+  strategyCapacity,
+  strategyHeldCount,
   strategyToParams,
   writeJSON,
 } from '../engine/state.mjs'
@@ -1052,10 +1055,16 @@ export function strategyEligible(strategy, regimeName) {
  * @param {string} regimeName 국면 문자열
  * @param {string[]} skipped 제외 사유 수집기(호출부의 배열을 그대로 쓴다)
  * @param {object} [reasons] 사유 코드별 건수(AV · 선택 — 기존 4인자 호출은 세지 않는다)
+ * @param {Map<string, number>} [heldByKey] 전략별 단기 매매 보유 수(CL R3 · `strategyHeldCount`).
+ *   부재는 옛 호출 호환(=보유 0)일 뿐이다 — **운영 호출부는 반드시 넘긴다**(`G-CL4`).
  */
-export function assignByPriority(satelliteCandidates, activeStrategies, regimeName, skipped, reasons) {
+export function assignByPriority(satelliteCandidates, activeStrategies, regimeName, skipped, reasons, heldByKey) {
   const list = Array.isArray(activeStrategies) ? activeStrategies : []
-  const left = new Map(list.map((x) => [x.key, Number(x.strategy?.max_positions) || 0]))
+  // CL R1·R3 — 정원 = 그 전략 **동시 보유** 상한이라 오늘 잔여 = 정원 − 보유. 손상 정원은 0 자리(fail-closed ·
+  //   ⛔ 숫자 세탁 금지 — 손편집 `"3"` 을 3 으로 받지 않는다). 판독·계수 원천은 `engine/state.mjs` 두 함수뿐이다.
+  const left = new Map(
+    list.map((x) => [x.key, Math.max(0, (strategyCapacity(x.strategy) ?? 0) - (heldByKey?.get(x.key) ?? 0))]),
+  )
   const assigned = []
   for (const c of satelliteCandidates ?? []) {
     let placed = null
@@ -1091,6 +1100,34 @@ export function assignByPriority(satelliteCandidates, activeStrategies, regimeNa
     assigned.push(c)
   }
   return assigned
+}
+
+/**
+ * 활성 전략별 단기 매매 보유 수 (CL R3-1·R3-4). stderr 진단만 낸다(계획 파일·텔레그램 아님).
+ * `strategies` 가 객체가 아니면 빈 맵 — 그때는 활성 전략도 0개다(`resolveActiveStrategies`).
+ */
+function strategyHeldByKey(holdings, activeStrategies, strategies) {
+  const map = new Map()
+  if (!strategies || typeof strategies !== 'object') return map
+  const list = Array.isArray(activeStrategies) ? activeStrategies : []
+  for (const x of list) {
+    const h = strategyHeldCount(holdings, x.key, strategies)
+    map.set(x.key, h)
+    if (h > 0) {
+      const cap = strategyCapacity(x.strategy) ?? 0
+      process.stderr.write(`전략 ${x.key} 정원 ${cap} · 보유 ${h} → 오늘 잔여 ${Math.max(0, cap - h)}\n`)
+    }
+  }
+  const unknown = (Array.isArray(holdings) ? holdings : []).filter(
+    (p) => positionBucket(p) === 'satellite' && isUnattributed(p, strategies),
+  )
+  if (unknown.length > 0) {
+    process.stderr.write(
+      `⚠️ 전략 귀속 불명 단기 보유 ${unknown.length}건(${unknown.map((p) => p?.ticker).join(',')}) — ` +
+        `모든 전략 정원에서 ${unknown.length}씩 차감\n`,
+    )
+  }
+  return map
 }
 
 /**
@@ -1515,8 +1552,10 @@ async function main() {
   //      ★ **보유 중 종목을 먼저 뺀다.** 이미 든 종목이 전략 정원을 먹으면 그만큼 오늘 살 수
   //        있는 후보가 줄어든다(배정은 됐지만 아래 루프가 곧바로 버리는 자리다).
   //      ★ 같은 계획에 월간 보유로 담긴 종목도 뺀다(후보 W §8 · D-8 계획 전체 거부 방지).
+  //      ★ CL R3 — 전략 정원은 **보유 포함**이다. 계수는 이 계획의 파티션(`positionsPath(dryRun)`) 보유만.
+  const heldByKey = strategyHeldByKey(holdings, activeStrategies, strategies)
   const satelliteInputs = satelliteInputsOf(inputs, held, priced, skipped, reasons)
-  const assignedSatellites = assignByPriority(satelliteInputs, activeStrategies, regime, skipped, reasons)
+  const assignedSatellites = assignByPriority(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey)
 
   // BY R3 — 이 루프가 담은 **단기 매매 수**로 자른다(앞서 담긴 코어는 자기 몫이라 세지 않는다).
   const coreCount = priced.length

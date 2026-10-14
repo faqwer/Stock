@@ -185,6 +185,40 @@ export function positionBucket(p) {
 }
 
 /**
+ * 전략 정원 판독 (후보 `CL` R1). `max_positions` 가 0 이상 정수일 때만 그 값 · 그 밖은 `null`.
+ * 소비자는 `null` 을 **0 자리**로 쓴다(fail-closed). ⛔ `Number(v) || 0` 세탁 금지 —
+ * 손편집 손상값(`"3"`·`1.5`)을 정원으로 받으면 사용자가 넣지 않은 값으로 매수가 나간다.
+ * 판독 원천은 이 함수 하나다(`build-plan`·`risk`·`screen-candidates` · ⛔ 사본 금지).
+ */
+export function strategyCapacity(strategy) {
+  const v = strategy?.max_positions
+  return Number.isInteger(v) && v >= 0 ? v : null
+}
+
+/**
+ * 전략 정원의 보유 계수 (후보 `CL` R2). 단기 매매 보유(`positionBucket === 'satellite'`)만 센다 —
+ * 월간 보유는 `core_max_positions` 가 소유한다. `pendingOrder`·`eodExit` 가 걸린 포지션도 센다
+ * (사라지기 전까지 보유다 · `freeSlots` 와 같은 규약).
+ * 포지션의 귀속 필드는 `strategy_key`(snake_case · 진입 당시 확정)다 — 계획 후보의 `strategyKey` 와 다르다.
+ * **귀속 불명**(문자열 아님 · 전략 맵에 없는 키)은 **모든 전략에 +1**(Q1 판정 · ⛔ 0 으로 접지 마라).
+ * `strategies` 는 객체여야 한다(호출자 책임). 드라이런 파티션은 호출자가 고른다 — ⛔ 합산 금지.
+ */
+export function strategyHeldCount(holdings, strategyKey, strategies) {
+  let n = 0
+  for (const p of Array.isArray(holdings) ? holdings : []) {
+    if (positionBucket(p) !== 'satellite') continue
+    if (isUnattributed(p, strategies) || p.strategy_key === strategyKey) n += 1
+  }
+  return n
+}
+
+/** 전략 귀속 불명 (CL R2-4) — `strategy_key` 가 문자열이 아니거나 전략 맵에 없는 키. 판정 원천 1벌. */
+export function isUnattributed(p, strategies) {
+  const k = p?.strategy_key
+  return typeof k !== 'string' || !Object.hasOwn(strategies, k)
+}
+
+/**
  * 국면 배율 (② §2.3 · ③ §9.1). **월간 보유 몫에만** 곱한다 — 새틀라이트는 국면 파라미터
  * (`allowNewEntry`·`maxPositions`·`positionSizePct`)가 이미 조이므로 이중으로 걸지 않는다.
  *

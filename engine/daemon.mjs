@@ -953,7 +953,8 @@ async function tick() {
       markWatchPrice(c.ticker, q.price)
       // 매도 체결 처리로 positions 배열이 교체될 수 있어 매번 최신 상태로 판정한다.
       // 보유 수는 evaluateEntry 가 holdings 에서 몫별로 센다(BY R3 — 전체 보유 수를 넘기지 않는다).
-      const portfolio = { holdings: positionsData.positions }
+      // `strategies` 는 전략 정원 검사용 기동 시 메모리 맵(CL R4 · I/O 0 · null 이면 검사 생략).
+      const portfolio = { holdings: positionsData.positions, strategies }
       // ⚠️ 전략별 진입 정지 (스펙 ④ §7.4b · `order:`). 계획은 장전에 편성됐고 그 뒤 사용자가
       //    이 전략을 껐을 수 있다 — 위 `regimeParams.allowNewEntry` 는 국면 단위 OR 집계라
       //    다른 전략이 켜져 있으면 true 다. `strategies` 는 기동 시 1회 로드된 메모리 맵이라

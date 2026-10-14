@@ -412,8 +412,8 @@ export interface OperatingRulesSettings {
   /**
    * 국면 **동시보유 상한** (`Z-8` · 0017 컬럼 · 미러가 v17+ 에서 push 한다).
    *
-   * 전략 정원(`Strategy.max_positions`)과 **다른 축이다** — 이쪽이 데몬의 진입을 실제로
-   * 막는 값이고 피제수는 단기 매매 보유 수다(월간 보유 제외 · BY). 미러가 손상값을 **컬럼 단위로
+   * 전략 정원(`Strategy.max_positions`)과 **다른 축이다** — 이쪽은 국면 단위로 단기 매매 보유 수를
+   * 세고(월간 보유 제외 · BY), 전략 정원은 그 전략의 단기 매매 보유 수를 센다 — 데몬은 둘 다로 진입을 막는다(CL). 미러가 손상값을 **컬럼 단위로
    * 생략**하므로 도착하지 않을 수 있다 → `null`.
    */
   uptrend_max_positions: number | null

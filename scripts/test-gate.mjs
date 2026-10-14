@@ -39,6 +39,8 @@ import {
   MAX_POSITIONS_DEFAULT,
   resolveActiveStrategies,
   resolveActiveStrategy,
+  strategyCapacity,
+  strategyHeldCount,
   strategyToParams,
 } from '../engine/state.mjs'
 import {
@@ -5988,7 +5990,7 @@ console.log('\n스펙 ④ — 전략 배정 순수 함수 (G-N7b · G-N11b~e · 
   check('G-N11b 코어 후보의 strategyKey 는 상수 검증만 한다 — 재배정 없음 · 아니면 throw', () => {
     const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
     // 새틀라이트 배정 대상에 코어 후보가 섞이지 않는다(별도 배열).
-    assert.match(src, /assignByPriority\(satelliteInputs, activeStrategies, regime, skipped, reasons\)/,
+    assert.match(src, /assignByPriority\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey\)/,
       '배정 입력이 새틀라이트 전용 배열이 아니다')
     // 상수가 아니면 편성을 중단한다(fail-closed).
     assert.match(src, /코어 후보 \$\{c\.ticker\} strategyKey 이상/, '코어 상수 검증 throw 가 없다')
@@ -9363,7 +9365,13 @@ check('G-D32 evaluateHolding 불변 — 전략별 청산은 가격 값이지 판
   const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'risk.mjs'), 'utf8')
   // ⚠️ 전략 테이블이 risk.mjs 에 들어오는 순간 판정 순서와 파라미터가 두 곳으로 갈린다.
   assert.doesNotMatch(src, /\bstrategyRules\b/, 'risk.mjs 가 전략 규칙을 참조한다')
-  assert.doesNotMatch(src, /\bstrategies\b/, 'risk.mjs 가 전략 테이블을 참조한다')
+  // 후보 CL R4 — 예외는 **진입** 게이트(`evaluateEntry`)의 전략 정원 검사 하나다(청산 판정과 무관).
+  //   그 본문과 주석을 뺀 나머지에서 전략 테이블 참조 0건 — 청산 판정에 들어오면 여기서 빨개진다.
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  const iE = code.indexOf('export function evaluateEntry(')
+  const jE = code.indexOf('\n}\n', iE)
+  assert.ok(iE >= 0 && jE > iE, 'evaluateEntry 본문 경계를 찾지 못했다')
+  assert.doesNotMatch(code.slice(0, iE) + code.slice(jE), /\bstrategies\b/, 'risk.mjs 가 전략 테이블을 참조한다(진입 정원 검사 밖)')
   assert.match(src, /export function evaluateHolding\(position, price\)/)
 })
 
@@ -10716,8 +10724,9 @@ check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 + 전�
   // ⓑ·ⓒ 카드 2벌 — 옛 라벨 0건 · 신규 문구 3종이 **각각 1건**(두 트리 바이트 동일).
   // 후보 BY R6 — 국면 상한은 단기 매매 보유만 센다(월간 보유 제외 · G-BY11 이 이 갱신을 겸한다).
   const FOOTNOTE =
-    '전략 정원은 그 전략 하나에 배정되는 종목 수이고, 국면 동시보유 상한은 그 국면일 때 단기 매매 ' +
-    '보유 종목 수의 상한입니다(월간 보유는 따로 셉니다) — 정원의 합이 상한보다 커도 상한에 도달하면 신규 진입이 멈춥니다.'
+    '전략 정원은 그 전략으로 동시에 보유하는 단기 매매 종목 수의 상한이고, 국면 동시보유 상한은 그 국면일 때 ' +
+    '단기 매매 보유 종목 수의 상한입니다(월간 보유는 따로 셉니다) — 정원이 찬 전략은 그 전략만, 국면 상한에 ' +
+    '도달하면 단기 매매 전체의 신규 진입이 멈춥니다.'
   const CAP_TITLE = '이 국면일 때 단기 매매 보유 종목 수가 이 값에 도달하면 단기 매매 신규 진입이 멈춥니다 (월간 보유 제외)'
   const count = (body, needle) => body.split(needle).length - 1
   for (const rel of [
@@ -10729,6 +10738,8 @@ check('G-Z11 ★ 표시층이 국면 동시보유 상한을 소비한다 + 전�
     assert.equal(count(raw, '최대 보유'), 0, `${rel}: 옛 라벨 "최대 보유" 가 남아 있다 — 전략 정원을 국면 상한처럼 말한다`)
     // G-BY11 — 피제수가 단기 매매 보유로 바뀌었다. 옛 문구가 돌아오면 계획·데몬과 화면이 갈라진다.
     assert.equal(count(raw, '코어 포함'), 0, `${rel}: "코어 포함" 이 남아 있다 — 국면 상한이 월간 보유까지 센다고 말한다 (BY)`)
+    // G-CL5 — 전략 정원은 보유 포함 상한이다(CL R7). 옛 "배정되는 종목 수" 가 돌아오면 화면이 거짓을 말한다.
+    assert.equal(count(raw.replace(/\s+/g, ' '), '배정되는 종목 수'), 0, `${rel}: 옛 각주 "배정되는 종목 수" 가 남아 있다 (CL R7)`)
     assert.equal(count(raw, '(월간 보유 제외)'), 1, `${rel}: "(월간 보유 제외)" 가 1건이 아니다 (BY R6)`)
     assert.equal(count(raw, CAP_TITLE), 1, `${rel}: 상한 줄 title 이 1건이 아니다 (두 트리 바이트 동일이어야 한다)`)
     // JSX 본문은 줄바꿈+들여쓰기로 접히므로 **공백을 접어서** 센다.
@@ -11218,7 +11229,7 @@ return { kis, kisAfterVolume, net, universeCache: a.universeCache, refDate: vol[
   // 배선 — main 은 순위 2회 + enrich 뒤에 assemble 만 더한다(KIS 를 부르는 경로가 새로 없다).
   const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8').replace(/\r\n/g, '\n')
   const NL = String.fromCharCode(10)
-  for (const head of ['function readCachePool(', 'function assembleCandidates(', 'function rankCandidates(', 'function activeStrategyKeys(']) {
+  for (const head of ['function readCachePool(', 'function assembleCandidates(', 'function rankCandidates(', 'function activeStrategyKeys(', 'function capacityFullKeys(']) {
     const i = src.indexOf(head)
     const j = src.indexOf(NL + '}' + NL, i)
     assert.ok(i >= 0 && j > i, `${head} 본문 경계를 찾지 못했다`)
@@ -11292,9 +11303,239 @@ await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · �
   const iMain = code.indexOf('async function main(')
   const iDown = code.indexOf("if (REGIME === 'DOWNTREND')", iMain)
   const iLock = code.indexOf('acquireBuildPlanLock(', iMain)
-  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys: activeStrategyKeys(REGIME) })', iMain)
+  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys) })', iMain)
+  assert.ok(code.indexOf('const activeKeys = activeStrategyKeys(REGIME)', iMain) > iLock, 'main 이 활성 전략 키를 락 뒤에서 판독하지 않는다')
   assert.ok(iMain >= 0 && iDown > iMain && iLock > iDown && iAsm > iLock, `main 배선 순서 위반 (DOWNTREND ${iDown} · 락 ${iLock} · 조립 ${iAsm})`)
   assert.doesNotMatch(code.slice(iMain), /filterByRegime\(enriched/, 'main 이 조립을 우회해 거래량 풀만 거른다')
+})
+
+// ===========================================================================
+// 후보 CL — 전략 정원을 보유 포함으로 지킨다 (G-CL1~G-CL6 · WORK-2026-10-14-cl-strategy-capacity-holdings.md)
+// ===========================================================================
+console.log('\n후보 CL — 전략 정원 보유 포함 (G-CL1~G-CL6)')
+
+const CL_K1 = 'rsi2-pullback'
+const CL_K2 = 'bollinger-lower-reversion'
+const clStrat = (o = {}) => ({ active: true, allow_new_entry: true, allowed_regimes: ['SIDEWAYS'], take_profit_2_pct: 8, max_positions: 3, ...o })
+/** 함수 본문 — 구분자는 진짜 줄바꿈(`sliceFnBody` 는 아래에서 선언돼 여기서 못 쓴다 · TDZ). */
+const clSlice = (src, header) => {
+  const i = src.indexOf(header)
+  assert.ok(i >= 0, `함수를 찾지 못했다: ${header}`)
+  const j = src.indexOf('\n}\n', i)
+  assert.ok(j > i, `함수 끝을 찾지 못했다: ${header}`)
+  return src.slice(i, j)
+}
+const clPos = (ticker, o = {}) => ({ ticker, qty: 1, avgPrice: 10000, capitalBucket: 'satellite', strategy_key: CL_K1, ...o })
+
+check('G-CL1 ★★ strategyCapacity 판독 · strategyHeldCount 계수 (월간 보유 제외 · pendingOrder 포함 · 귀속 불명 = 모든 전략 +1)', () => {
+  assert.equal(strategyCapacity({ max_positions: 3 }), 3)
+  assert.equal(strategyCapacity({ max_positions: 0 }), 0)
+  for (const bad of ['3', 1.5, -1, undefined, null, NaN]) {
+    assert.equal(strategyCapacity({ max_positions: bad }), null, `${String(bad)} 를 정원으로 받았다 — 세탁 금지`)
+  }
+  assert.equal(strategyCapacity(undefined), null)
+  const map = { [CL_K1]: clStrat(), [CL_K2]: clStrat() }
+  const holdings = [
+    clPos('A'),
+    clPos('B', { pendingOrder: { side: 'buy', qty: 1 } }), // 미확정 매수도 보유다
+    clPos('C', { strategy_key: CL_K2 }),
+    clPos('D', { capitalBucket: 'core', strategy_key: 'core-monthly-factor' }), // 월간 보유 — 세지 않는다
+    clPos('E', { capitalBucket: 'core', strategy_key: CL_K1 }), // 월간 보유 몫이면 키가 맞아도 세지 않는다
+  ]
+  assert.equal(strategyHeldCount(holdings, CL_K1, map), 2)
+  assert.equal(strategyHeldCount(holdings, CL_K2, map), 1)
+  // 귀속 불명 5종 — 모든 전략에 +1 (Q1 판정 · 0 으로 접지 않는다).
+  for (const k of [null, '', 7, '사람이 쓴 전략명', 'deleted-strategy']) {
+    const h = [...holdings, clPos('X', { strategy_key: k })]
+    assert.equal(strategyHeldCount(h, CL_K1, map), 3, `귀속 불명 ${JSON.stringify(k)} 이 ${CL_K1} 에 +1 이 아니다`)
+    assert.equal(strategyHeldCount(h, CL_K2, map), 2, `귀속 불명 ${JSON.stringify(k)} 이 ${CL_K2} 에 +1 이 아니다`)
+  }
+  const noKey = clPos('Y')
+  delete noKey.strategy_key
+  assert.equal(strategyHeldCount([noKey], CL_K2, map), 1, '필드 부재가 귀속 불명이 아니다')
+  assert.equal(strategyHeldCount(null, CL_K1, map), 0)
+})
+
+check('G-CL2 ★★ assignByPriority — 오늘 잔여 = 정원 − 보유 · 소진되면 다음 전략 · 손상 정원 0 · 6번째 인자 부재 = 현행', () => {
+  const ind = { rsi2: 5, prevClose: 110, sma200: 100, prevLow: 90, bbLower: 100 } // K1·K2 둘 다 부합
+  const cands = (n) => Array.from({ length: n }, (_, i) => ({ ticker: String(900000 + i), indicators: ind }))
+  const keysOf = (r) => r.map((c) => c.strategyKey)
+  const act = (cap1, cap2 = 3) => [
+    { key: CL_K1, strategy: clStrat({ max_positions: cap1 }) },
+    { key: CL_K2, strategy: clStrat({ max_positions: cap2 }) },
+  ]
+  // 정원 2 · 보유 2 → K1 배정 0 · K2 가 받는다.
+  assert.deepEqual(keysOf(assignByPriority(cands(2), act(2), 'SIDEWAYS', [], undefined, new Map([[CL_K1, 2]]))), [CL_K2, CL_K2])
+  // 정원 3 · 보유 1 → K1 2건 · 나머지는 K2.
+  assert.deepEqual(keysOf(assignByPriority(cands(3), act(3), 'SIDEWAYS', [], undefined, new Map([[CL_K1, 1]]))), [CL_K1, CL_K1, CL_K2])
+  // 보유가 정원을 넘어도 음수 잔여로 새지 않는다.
+  assert.deepEqual(keysOf(assignByPriority(cands(1), act(1), 'SIDEWAYS', [], undefined, new Map([[CL_K1, 5]]))), [CL_K2])
+  // 손상 정원 "3" → 0 자리(세탁 금지).
+  assert.deepEqual(keysOf(assignByPriority(cands(1), act('3'), 'SIDEWAYS', [])), [CL_K2])
+  // 6번째 인자 부재 = 보유 0 (옛 호출 호환).
+  assert.deepEqual(keysOf(assignByPriority(cands(3), act(2), 'SIDEWAYS', [])), [CL_K1, CL_K1, CL_K2])
+  // 전 전략이 찬 날 — 배정 0 · 기존 사유(STRATEGY_UNASSIGNED) · 새 코드 없음(R6).
+  const reasons = {}
+  const r = assignByPriority(cands(1), act(1, 1), 'SIDEWAYS', [], reasons, new Map([[CL_K1, 1], [CL_K2, 1]]))
+  assert.equal(r.length, 0)
+  assert.deepEqual(Object.keys(reasons), ['STRATEGY_UNASSIGNED'])
+})
+
+check('G-CL3 ★★ evaluateEntry 전략 정원 — 단기 후보만 · 월간 보유 면제 · 맵 부재는 생략 · 맵에 없는 키는 거부', () => {
+  const regimeP = { allowNewEntry: true, maxPositions: 10, coreMaxPositions: 10 }
+  const sat = { ...candidate, ticker: '111111', strategyKey: CL_K1 }
+  const map = { [CL_K1]: clStrat({ max_positions: 2 }), 'core-monthly-factor': { max_positions: 0 } }
+  const two = [clPos('A'), clPos('B')]
+  assert.equal(evaluateEntry(sat, 70000, { holdings: two, strategies: map }, regimeP), null, '보유=정원인데 진입한다')
+  assert.ok(evaluateEntry(sat, 70000, { holdings: two.slice(1), strategies: map }, regimeP), '보유<정원인데 거부한다(대조군)')
+  // 귀속 불명 보유도 센다 (Q1).
+  assert.equal(evaluateEntry(sat, 70000, { holdings: [clPos('A'), clPos('Z', { strategy_key: null })], strategies: map }, regimeP), null)
+  // 월간 보유 후보 — core-monthly-factor 정원 0(자리표시)이어도 진입한다 (F7).
+  const core = { ...candidate, ticker: '222222', capitalBucket: 'core', strategyKey: 'core-monthly-factor' }
+  assert.ok(evaluateEntry(core, 70000, { holdings: two, strategies: map }, regimeP), '월간 보유 진입이 전략 정원에 막혔다')
+  // strategies 로드 실패(null) → 검사 생략 = 현행.
+  assert.ok(evaluateEntry(sat, 70000, { holdings: two, strategies: null }, regimeP), '맵 부재인데 거부한다')
+  assert.ok(evaluateEntry(sat, 70000, { holdings: two }, regimeP), '옛 portfolio 형태인데 거부한다')
+  // 맵에 없는 키(기동 뒤 만든 전략) · 손상 정원 → 거부.
+  assert.equal(evaluateEntry({ ...sat, strategyKey: 'new-after-boot' }, 70000, { holdings: [], strategies: map }, regimeP), null)
+  assert.equal(evaluateEntry(sat, 70000, { holdings: [], strategies: { [CL_K1]: clStrat({ max_positions: '3' }) } }, regimeP), null)
+})
+
+check('G-CL4 ★ 배선 — build-plan 운영 호출부 6인자 · 세탁 0 · 데몬 portfolio 에 strategies · risk 검사가 satellite 조건 안', () => {
+  const strip = (t) => t.replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  const bp = strip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8'))
+  assert.match(
+    bp,
+    /const assignedSatellites = assignByPriority\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey\)/,
+    '운영 호출부가 보유 계수(6번째 인자)를 넘기지 않는다',
+  )
+  assert.match(bp, /const heldByKey = strategyHeldByKey\(holdings, activeStrategies, strategies\)/)
+  const body = clSlice(bp, 'export function assignByPriority(')
+  assert.doesNotMatch(body, /\|\|\s*0/, 'assignByPriority 에 || 0 세탁이 있다')
+  assert.match(body, /strategyCapacity\(x\.strategy\)/)
+  const dm = strip(readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8'))
+  assert.match(dm, /const portfolio = \{ holdings: positionsData\.positions, strategies \}/, '데몬 portfolio 에 strategies 가 없다')
+  const rk = strip(readFileSync(join(REPO_ROOT_PATH, 'engine', 'risk.mjs'), 'utf8'))
+  const ee = clSlice(rk, 'export function evaluateEntry(')
+  const iGuard = ee.indexOf("if (bucket === 'satellite' && portfolio.strategies")
+  const iHeld = ee.indexOf('strategyHeldCount(portfolio.holdings, candidate.strategyKey, portfolio.strategies) >= sCap')
+  assert.ok(iGuard >= 0 && iHeld > iGuard, '전략 정원 검사가 단기 매매 조건 안에 없다')
+  assert.equal(ee.split('strategyHeldCount(').length - 1, 1)
+  // 사본 금지 — 계수·판독은 state.mjs 두 함수뿐이다.
+  for (const [rel, t] of [['build-plan', bp], ['risk', rk]]) {
+    assert.doesNotMatch(t, /export function strategy(Capacity|HeldCount)\(/, `${rel}: 판독·계수 사본이 있다`)
+  }
+})
+
+await check('G-CL6 ★★ 1단계 뒤로 미루기 — 정원 찬 전략에만 맞는 행을 부합 묶음 맨 뒤로 · 제거 0 · 판독 실패는 재정렬 생략', () => {
+  const ind = (k1, k2) => ({ rsi2: k1 ? 5 : 50, prevClose: 110, sma200: 100, prevLow: k2 ? 90 : 105, bbLower: 100 })
+  const mk = () => [
+    { ticker: 'P', priceVsMA20Pct: 0, tradeValueRaw: 1e11, indicators: ind(false, true) }, // K2 만 · 11
+    { ticker: 'Q', priceVsMA20Pct: 0, tradeValueRaw: 1e10, indicators: ind(true, false) }, // K1 만 · 10
+    { ticker: 'R', priceVsMA20Pct: 0, tradeValueRaw: 1e9, indicators: ind(true, true) }, // 둘 다 · 9
+    { ticker: 'S', priceVsMA20Pct: 0, tradeValueRaw: 1e12, indicators: ind(false, false) }, // 비부합 · 12
+  ]
+  const keys = [CL_K1, CL_K2]
+  const tk = (r) => r.ordered.map((c) => c.ticker)
+  const base = SCREEN.rankCandidates(mk(), 'SIDEWAYS', keys)
+  assert.deepEqual(tk(base), ['P', 'Q', 'R', 'S'], '대조군 — 3인자 결과가 W 분할이 아니다')
+  // ⓐ fullKeys null = 3인자.
+  const a = SCREEN.rankCandidates(mk(), 'SIDEWAYS', keys, null)
+  assert.deepEqual(tk(a), tk(base))
+  assert.equal(a.matchedSize, base.matchedSize)
+  assert.equal(a.deprioritizedSize, null)
+  // ⓑ 빈 Set = 3인자 순서 · 0.
+  const b = SCREEN.rankCandidates(mk(), 'SIDEWAYS', keys, new Set())
+  assert.deepEqual(tk(b), tk(base))
+  assert.equal(b.deprioritizedSize, 0)
+  // ⓒ K2 가 찼다 → P 가 부합 묶음 맨 뒤 · 비부합 S 는 여전히 맨 뒤 · 제거 0.
+  const c = SCREEN.rankCandidates(mk(), 'SIDEWAYS', keys, new Set([CL_K2]))
+  assert.deepEqual(tk(c), ['Q', 'R', 'P', 'S'])
+  assert.equal(c.matchedSize, 3)
+  assert.equal(c.deprioritizedSize, 1)
+  assert.equal(c.filteredSize, 4)
+  // ⓓ 모든 활성 키가 찼다 → 3인자 순서 · deprioritizedSize = matchedSize.
+  const d = SCREEN.rankCandidates(mk(), 'SIDEWAYS', keys, new Set(keys))
+  assert.deepEqual(tk(d), tk(base))
+  assert.equal(d.deprioritizedSize, d.matchedSize)
+  // ⓔ 안정성 — 찬 전략 전용 행 2개는 점수 순 · 동점은 입력 순.
+  const e = SCREEN.rankCandidates(
+    [
+      { ticker: 'P1', priceVsMA20Pct: 0, tradeValueRaw: 1e10, indicators: ind(false, true) },
+      { ticker: 'P2', priceVsMA20Pct: 0, tradeValueRaw: 1e11, indicators: ind(false, true) },
+      { ticker: 'P3', priceVsMA20Pct: 0, tradeValueRaw: 1e10, indicators: ind(false, true) },
+      { ticker: 'Q1', priceVsMA20Pct: 0, tradeValueRaw: 1e8, indicators: ind(true, false) },
+    ],
+    'SIDEWAYS',
+    keys,
+    new Set([CL_K2]),
+  )
+  assert.deepEqual(tk(e), ['Q1', 'P2', 'P1', 'P3'])
+
+  // ⓕ capacityFullKeys 파일 케이스 — 임시 루트(실제 state/ 무접촉).
+  const stratFile = (o = {}) =>
+    JSON.stringify({ strategies: { [CL_K1]: clStrat({ max_positions: 1 }), [CL_K2]: clStrat({ max_positions: 1 }), ...o } })
+  const posFile = (list) => JSON.stringify({ positions: list })
+  const cases = {
+    absent: [{ 'state/strategies.json': stratFile() }, null],
+    corrupt: [{ 'state/strategies.json': stratFile(), 'state/positions.json': '{"positions": [' }, null],
+    notArray: [{ 'state/strategies.json': stratFile(), 'state/positions.json': JSON.stringify({ positions: {} }) }, null],
+    badStrategies: [{ 'state/strategies.json': '{"strategies": ', 'state/positions.json': posFile([]) }, null],
+    dryrunOnly: [{ 'state/strategies.json': stratFile(), 'state/positions.dryrun.json': posFile([clPos('A', { strategy_key: CL_K2 })]) }, null],
+    ok: [{ 'state/strategies.json': stratFile(), 'state/positions.json': posFile([clPos('A', { strategy_key: CL_K2 })]) }, [CL_K2]],
+    core: [{ 'state/strategies.json': stratFile(), 'state/positions.json': posFile([clPos('A', { strategy_key: CL_K2, capitalBucket: 'core' })]) }, []],
+    unknown: [{ 'state/strategies.json': stratFile(), 'state/positions.json': posFile([clPos('A', { strategy_key: null })]) }, [CL_K1, CL_K2]],
+    badCap: [{ 'state/strategies.json': stratFile({ [CL_K1]: clStrat({ max_positions: '3' }) }), 'state/positions.json': posFile([]) }, [CL_K1]],
+    // 실거래 파티션이 비어 있으면 드라이런 보유가 있어도 찬 전략 0 (합산 금지).
+    dryrunIgnored: [
+      { 'state/strategies.json': stratFile(), 'state/positions.json': posFile([]), 'state/positions.dryrun.json': posFile([clPos('A', { strategy_key: CL_K2 })]) },
+      [],
+    ],
+  }
+  for (const [name, [extra, want]] of Object.entries(cases)) {
+    const root = wRoot(`cl6${name}`, [], {}, extra)
+    try {
+      const before = readdirSync(join(root, 'state')).sort()
+      const { res, out } = wRun(root, `const r = S.capacityFullKeys(${JSON.stringify(keys)})
+return r === null ? null : [...r].sort()`)
+      if (want === null) {
+        assert.equal(res, null, `${name}: 판독 실패가 null 이 아니다 — 빈 Set 으로 접었다 (${JSON.stringify(res)})`)
+        assert.match(out, /정원 재정렬 생략/, `${name}: stderr 1줄이 없다`)
+      } else {
+        assert.deepEqual(res, [...want].sort(), `${name}: ${out}`)
+      }
+      assert.deepEqual(readdirSync(join(root, 'state')).sort(), before, `${name}: 판독이 state/ 에 파일을 만들었다(시딩)`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  {
+    const root = wRoot('cl6nokeys', [], {}, { 'state/strategies.json': stratFile(), 'state/positions.json': posFile([]) })
+    try {
+      assert.equal(wRun(root, `return S.capacityFullKeys(null)`).res, null)
+      assert.equal(wRun(root, `return S.capacityFullKeys([])`).res, null)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  // ⓖ 소스.
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  assert.match(code, /import \{[^}]*\bstrategyCapacity\b[^}]*\bstrategyHeldCount\b[^}]*\} from '\.\.\/engine\/state\.mjs'/, '판독·계수를 state.mjs 에서 가져오지 않는다')
+  for (const bad of ['max_positions', 'strategy_key', 'positions.dryrun', 'ensureLocalSeed', 'positionsPath(true)']) {
+    assert.equal(code.split(bad).length - 1, 0, `screen-candidates 코드에 ${bad} 가 있다`)
+  }
+  assert.equal(code.split('positionsPath(false)').length - 1, 1, 'positionsPath(false) 가 1건이 아니다')
+  assert.match(
+    code,
+    /assembleCandidates\(enriched, \{ regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys\(activeKeys\) \}\)/,
+    'main 이 fullKeys 를 넘기지 않는다',
+  )
+  assert.match(code, /deprioritizedByCapacity: a\.deprioritizedSize/)
+  const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const elig = clSlice(bp, 'export function strategyEligible(')
+  assert.doesNotMatch(elig, /strategyHeldCount|holdings|positions/, 'strategyEligible 에 보유 판정이 들어갔다 (1·2단계 공용 적격성 축)')
 })
 
 // ===========================================================================
@@ -23704,7 +23945,7 @@ console.log('\n후보 BY-A — 몫별 보유 수 · 월간 보유 상한 · 빈 
     // 소스 — 판정에 positionsCount 가 남아 있지 않다 · 몫은 state.mjs 의 positionBucket 한 벌
     const body = byFnBody(byLf('engine', 'risk.mjs'), 'export function evaluateEntry(')
     assert.doesNotMatch(body, /positionsCount/, 'evaluateEntry 가 positionsCount 를 읽는다 — 전체 보유 수 판정이 되살아났다')
-    assert.match(byLf('engine', 'risk.mjs'), /\nimport \{ positionBucket \} from '\.\/state\.mjs'\n/, 'risk.mjs 가 state.mjs 의 positionBucket 을 쓰지 않는다(사본 금지)')
+    assert.match(byLf('engine', 'risk.mjs'), /\nimport \{ positionBucket, strategyCapacity, strategyHeldCount \} from '\.\/state\.mjs'\n/, 'risk.mjs 가 state.mjs 의 positionBucket 을 쓰지 않는다(사본 금지)')
   })
 
   check('G-BY3 데몬 배선(소스) — currentRegimeParams 두 return 모두 coreMaxPositions · 폴백 0 · portfolio 에 positionsCount 0건', () => {
@@ -23716,7 +23957,8 @@ console.log('\n후보 BY-A — 몫별 보유 수 · 월간 보유 상한 · 빈 
     const normal = body.slice(body.lastIndexOf('return {'))
     assert.match(normal, /\n    coreMaxPositions: settings\.core_max_positions,\n/, '정상 return 에 coreMaxPositions 가 settings 원값으로 실리지 않는다')
     assert.equal(daemon.split('positionsCount').length - 1, 0, 'daemon.mjs 에 positionsCount 가 남아 있다 — 전체 보유 수를 진입 판정에 넘긴다')
-    assert.ok(daemon.includes('const portfolio = { holdings: positionsData.positions }'), 'portfolio 조립이 holdings 단독이 아니다')
+    // CL R4 — `strategies` 는 전략 정원 검사용 메모리 맵이다(보유 수가 아니다 · positionsCount 금지는 위가 잰다).
+    assert.ok(daemon.includes('const portfolio = { holdings: positionsData.positions, strategies }'), 'portfolio 조립이 holdings + strategies 가 아니다')
   })
 
   check('G-BY4 allocateCandidates 몫별 채택 상한 — CORE_MAX_POSITIONS / REGIME_MAX_POSITIONS 각 1 · coreMax 누락 → 월간 전부 제외', () => {
@@ -23800,7 +24042,9 @@ console.log('\n후보 BY-A — 몫별 보유 수 · 월간 보유 상한 · 빈 
             'gate-by-probe': {
               strategy_key: 'gate-by-probe',
               display_name: 'BY 프로브',
-              max_positions: 5,
+              // CL — 전략 정원은 보유 포함이다(귀속 불명 보유 5건 = 이 전략 +5). 국면 빈 슬롯(7 − 5)이 묶는
+              //   조건이 되도록 정원을 넉넉히 둔다(10 − 5 = 5 ≥ 2).
+              max_positions: 10,
               position_size_pct: 8,
               stop_loss_pct: -5,
               take_profit_1_pct: 10, // R:R 2.0 — 1.5 미만이면 planCandidate 가 먼저 떨군다(측정 대상이 바뀐다)

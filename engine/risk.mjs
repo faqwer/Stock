@@ -7,7 +7,7 @@
  */
 
 // 몫의 정의는 한 벌이다(BY R3) — 순수 함수라 I/O 를 들여오지 않는다.
-import { positionBucket } from './state.mjs'
+import { positionBucket, strategyCapacity, strategyHeldCount } from './state.mjs'
 
 /**
  * 매수 금액에 얹는 현금 여유분(수수료·호가 반올림). apply-plan의 예산 축소와
@@ -323,7 +323,7 @@ export function dailyLossExitSignals(positions, excludeTickers = new Set()) {
  * 계획 후보 1건에 대한 진입 시그널.
  * @param candidate plan.candidates[i]
  * @param price 현재가
- * @param portfolio { holdings: [{ticker, capitalBucket,...}] }
+ * @param portfolio { holdings: [{ticker, capitalBucket, strategy_key,...}], strategies?: 전략 맵 | null } (CL R4)
  * @param regimeParams { allowNewEntry, maxPositions, coreMaxPositions } (daemon `currentRegimeParams`)
  */
 export function evaluateEntry(candidate, price, portfolio, regimeParams) {
@@ -336,6 +336,15 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
   const cap = bucket === 'core' ? regimeParams.coreMaxPositions : regimeParams.maxPositions
   const held = portfolio.holdings.filter((h) => positionBucket(h) === bucket).length
   if (!Number.isInteger(cap) || held >= cap) return null
+  // 후보 `CL` R4 — 전략 정원(그 전략 단기 매매 보유 수 상한) 이중 방어. 계획 밖 경로(LLM·손편집 계획 ·
+  // 장중 정원 축소 후 재기동)를 막는다. ⛔ 월간 보유 후보에는 걸지 마라 — `core-monthly-factor` 정원은
+  // 자리표시 0 이라 걸면 월간 보유 진입이 전멸한다. `strategies` 맵을 모르면(로드 실패) 생략 —
+  // 데몬의 `allow_new_entry` 와 같은 규약(파일 손상 하나가 그날 진입을 통째로 없애지 않는다).
+  if (bucket === 'satellite' && portfolio.strategies && typeof portfolio.strategies === 'object') {
+    const sCap = strategyCapacity(portfolio.strategies[candidate.strategyKey])
+    if (sCap === null) return null
+    if (strategyHeldCount(portfolio.holdings, candidate.strategyKey, portfolio.strategies) >= sCap) return null
+  }
   if (portfolio.holdings.some((h) => h.ticker === candidate.ticker)) return null
   if (!Number.isFinite(price) || price <= 0) return null
 
