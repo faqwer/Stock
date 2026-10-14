@@ -47,7 +47,7 @@ export function DailyRiskCard({ state }: { state: PolledState<DailyRisk> }) {
           )}
           <div className={styles.metrics}>
             <Metric label="기준 자산" value={krw(data.base_equity_krw)} />
-            <Metric label="현금" value={krw(data.cash_krw)} note={data.cash_source ?? undefined} />
+            <Metric label="시작 현금" value={krw(data.cash_krw)} note={cashSourceNote(data.cash_source)} />
             <Metric
               label="실현 손익"
               value={krwSigned(data.realized_pnl)}
@@ -57,10 +57,24 @@ export function DailyRiskCard({ state }: { state: PolledState<DailyRisk> }) {
             <Metric label="일일 손실 한도" value={pct(data.max_daily_loss_pct)} />
             <Metric label="한도 도달" value={hit ? '예' : '아니오'} tone={hit ? 'down' : undefined} />
           </div>
+          <p className={styles.empty} style={{ marginTop: 'var(--space-3)' }}>
+            시작 현금은 손실 한도의 기준을 잡으려고 그날 주문가능현금을 한 번 조회해 고정한 값입니다 —
+            장중 체결은 반영되지 않습니다. 지금 잔고·예수금은 증권사 앱에서 확인하세요.
+          </p>
         </>
       )}
     </section>
   )
+}
+
+/**
+ * `cash_source` 꼬리표를 사람 말로 — 둘 다 KIS 주문가능현금이고 **조회 시점**만 다르다.
+ * 원시값(`kis`)을 그대로 붙이면 "KIS 의 현재 현금" 으로 읽혀 앱 예수금과 대조된다(2026-10-14 실제 질문).
+ */
+function cashSourceNote(source: string | null): string | undefined {
+  if (source === 'kis') return '데몬이 조회'
+  if (source === 'plan') return '계획 수립 시 조회'
+  return source ?? undefined
 }
 
 function Metric({
