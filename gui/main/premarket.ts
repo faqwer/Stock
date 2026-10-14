@@ -175,6 +175,11 @@ export interface PremarketStatus {
    * 상수가 움직이는 날(T6·후속) 화면이 거짓말을 하지 않는 유일한 방법이다.
    */
   stageTimes: readonly string[]
+  /**
+   * 오늘 계획의 `severity: 'block'` 경고(Y-7). 없음 `[]` · **읽기 실패·손상 `null`(미지)**.
+   * 판정(날짜·severity)은 main 소유 — 렌더러는 표시만 한다.
+   */
+  todayPlanBlocks: Array<{ code: string; message: string }> | null
 }
 
 // ---------------------------------------------------------------------------
@@ -308,6 +313,42 @@ let lastFired: string | null = null
 /** ⚠️ `now` 는 필수다 — 주입 시각을 무시하면 판정 시각과 계획 날짜가 갈린다. */
 function todayPlanPath(dataRoot: string, cal: CalendarApi, now: Date): string {
   return resolve(dataRoot, 'state', `plan-${cal.kstParts(now).isoDate}.json`)
+}
+
+/**
+ * 오늘 계획의 `severity: 'block'` 경고 (후보 Y-7 · 표시 전용).
+ * 없음(`ENOENT`) → `[]` · 그 밖의 읽기/파싱 실패·형식 이상 → **`null`(미지)** — ⛔ `[]` 로 접지 마라.
+ * 읽기 전용 · 게이트 입력 밖(AH 불변식 9). 술어는 `scripts/premarket.mjs::planBlockWarnings` 와 일치(G-Y7g).
+ */
+export function readTodayPlanBlocks(
+  dataRoot: string,
+  cal: CalendarApi,
+  now: Date,
+): Array<{ code: string; message: string }> | null {
+  let raw: string
+  try {
+    raw = readFileSync(todayPlanPath(dataRoot, cal, now), 'utf8')
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? [] : null
+  }
+  let plan: unknown
+  try {
+    plan = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  const warnings = (plan as { warnings?: unknown } | null)?.warnings
+  if (plan === null || typeof plan !== 'object' || !Array.isArray(warnings)) return null
+  const out: Array<{ code: string; message: string }> = []
+  for (const w of warnings) {
+    if (w !== null && typeof w === 'object' && (w as { severity?: unknown }).severity === 'block') {
+      const { code, message } = w as { code?: unknown; message?: unknown }
+      if (typeof code === 'string' && typeof message === 'string') {
+        out.push({ code: scrub(code), message: scrub(message) })
+      }
+    }
+  }
+  return out
 }
 
 /** 1단계 산출물. **존재·기록 시각만 본다** — 파싱은 `premarket.mjs --stage 2` 의 몫이다. */
@@ -761,6 +802,7 @@ export async function registerPremarket(roots: Roots): Promise<void> {
       watchGapRisk: watchGapRisk(input),
       // 시각의 원천은 상수 하나다 — 렌더러는 이 값을 **렌더링만** 한다(리터럴 사본 0건).
       stageTimes: STAGE_TIMES,
+      todayPlanBlocks: readTodayPlanBlocks(roots.data, cal, now),
     }
   })
 

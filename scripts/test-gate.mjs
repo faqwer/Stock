@@ -11943,7 +11943,23 @@ check('G-AH3 오늘 브리핑 완주 시 거부 — TODAY_PLAN · 계획 파일 
     assert.equal(ahCollect(roots, ahCal, ahNow).todayPlanExists, false, '계획이 없는데 true 다 — 복구 경로가 통째로 막힌다')
   })
   // 소스 ⓐ: premarket.ts 가 파일에서 읽는 것은 `regime.json` 뿐이다(계획은 존재 검사만).
-  const reads = ahTs.split('\n').filter((l) => l.includes('readFileSync('))
+  // Y-7: `readTodayPlanBlocks` 함수 본문(표시 전용 판독 · 게이트 입력 밖)만 **본문 경계로** 잘라 낸다 —
+  // ⛔ 주석 표식으로 제외하지 마라(표식 하나로 collectGateInput 안의 판독이 통과한다 · Y-7 리뷰).
+  const y7Start = ahTs.indexOf('export function readTodayPlanBlocks(')
+  assert.ok(y7Start > 0, 'readTodayPlanBlocks 선언이 없다 — 제외 경계를 잡을 수 없다')
+  const y7End = ahTs.indexOf('\n}\n', y7Start)
+  assert.ok(y7End > y7Start, 'readTodayPlanBlocks 본문 끝(진짜 줄바꿈 + })을 찾지 못했다')
+  const y7Body = ahTs.slice(y7Start, y7End)
+  assert.equal((y7Body.match(/readFileSync\(/g) ?? []).length, 1, 'readTodayPlanBlocks 안의 readFileSync 가 정확히 1건이 아니다')
+  assert.equal((y7Body.match(/todayPlanPath\(/g) ?? []).length, 1, 'readTodayPlanBlocks 안의 todayPlanPath 가 정확히 1건이 아니다')
+  const ahTsGateAxis = ahTs.slice(0, y7Start) + ahTs.slice(y7End)
+  assert.deepEqual(
+    ahTsGateAxis.match(/readTodayPlanBlocks\([^)]*\)/g) ?? [],
+    ['readTodayPlanBlocks(roots.data, cal, now)'],
+    'readTodayPlanBlocks 호출이 premarket:status 응답 1곳이 아니다 — 게이트 입력으로 새었나',
+  )
+  assert.ok(ahTsGateAxis.includes('todayPlanBlocks: readTodayPlanBlocks(roots.data, cal, now)'), 'readTodayPlanBlocks 호출 자리가 status 응답 필드가 아니다')
+  const reads = ahTsGateAxis.split('\n').filter((l) => l.includes('readFileSync('))
   assert.ok(reads.length > 0, 'readFileSync 가 0건이다 — 이 검사가 무력화됐다(국면 판독이 사라졌나)')
   assert.deepEqual(
     reads.filter((l) => !l.includes("'regime.json'")),
@@ -11952,7 +11968,7 @@ check('G-AH3 오늘 브리핑 완주 시 거부 — TODAY_PLAN · 계획 파일 
   )
   // 선언 1건은 호출이 아니다 — 빼고 센다(안 빼면 "1건 모자람"이 영구 빨강이 된다).
   assert.equal((ahTs.match(/function todayPlanPath\(/g) ?? []).length, 1, 'todayPlanPath 선언이 1개가 아니다')
-  const planPathCalls = (ahTs.match(/todayPlanPath\(/g) ?? []).length - 1
+  const planPathCalls = (ahTsGateAxis.match(/todayPlanPath\(/g) ?? []).length - 1
   assert.ok(planPathCalls >= 2, `todayPlanPath 호출이 ${planPathCalls}건이다 — 검사 전제가 깨졌다`)
   assert.equal(
     (ahTs.match(/existsSync\(todayPlanPath\(/g) ?? []).length,
@@ -12198,6 +12214,119 @@ check('G-AH10 C-2 술어(watchGapRisk) — 토요일 10:00 경고 없음 · 평�
   // 사유 문구의 소유자는 main 하나다(6코드 중 1개에만 맞는 폴백은 거짓말이 된다).
   assert.doesNotMatch(hk, /데몬 가동 중에는 실행할 수 없습니다/, 'blocked 폴백 문구가 남아 있다 — 사유 사본이다')
 })
+
+// ---------------------------------------------------------------------------
+// 후보 Y-7 GUI 몫 — G-Y7e ~ G-Y7h (docs/WORK-2026-10-14-y7-plan-block-warnings.md §6)
+// (G-Y7a~d 는 premarket.mjs 쪽 · trading-engineer 소유)
+// ---------------------------------------------------------------------------
+{
+  const y7Strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  /** 함수 경계 구분자는 진짜 줄바꿈이다(Z-1) — 못 찾으면 던진다(전체 파일을 재는 죽은 단언 방지). */
+  const y7Body = (src, startMarker) => {
+    const from = src.indexOf(startMarker)
+    assert.ok(from >= 0, `${startMarker} 를 찾지 못했다`)
+    const to = src.indexOf('\n}\n', from)
+    assert.ok(to > from, `${startMarker} 의 끝을 찾지 못했다`)
+    return src.slice(from, to)
+  }
+  const y7ReadBlocks = ahPremarket.readTodayPlanBlocks
+  const y7Root = (planBody) => {
+    const data = mkdtempSync(join(tmpdir(), 'y7-plan-'))
+    mkdirSync(join(data, 'state'), { recursive: true })
+    if (planBody !== null) writeFileSync(join(data, 'state', `plan-${kstParts(ahNow).isoDate}.json`), planBody)
+    return data
+  }
+  const y7With = (planBody, fn) => {
+    const data = y7Root(planBody)
+    try {
+      return fn(data)
+    } finally {
+      rmSync(data, { recursive: true, force: true })
+    }
+  }
+
+  check('G-Y7e main 판독 — 없음 [] · 깨진 JSON/비배열 null · 혼합은 block 만 · 어제 파일만 있으면 [] · 읽기 전용', () => {
+    assert.equal(typeof y7ReadBlocks, 'function', 'readTodayPlanBlocks 가 export 되지 않는다(빌드 필요: npm --prefix gui run build:main)')
+    const rd = (data) => y7ReadBlocks(data, ahCal, ahNow)
+    y7With(null, (d) => assert.deepEqual(rd(d), [], '파일 없음이 [] 가 아니다'))
+    y7With('{ 깨진', (d) => assert.equal(rd(d), null, '깨진 JSON 이 null(미지)이 아니다 — 미지를 접었다'))
+    y7With('[]', (d) => assert.equal(rd(d), null, '객체 아닌 계획이 null 이 아니다'))
+    y7With(JSON.stringify({ warnings: 'x' }), (d) => assert.equal(rd(d), null, 'warnings 비배열이 null 이 아니다'))
+    y7With(JSON.stringify({ candidates: [] }), (d) => assert.equal(rd(d), null, 'warnings 부재가 null 이 아니다'))
+    y7With(
+      JSON.stringify({
+        warnings: [
+          { code: 'A', severity: 'warn', message: 'w' },
+          { code: 'CORE_FACTOR_STALE', severity: 'block', message: '첫째' },
+          null,
+          { code: 'C', severity: 'info', message: 'i' },
+          { code: 'CORE_FACTOR_STALE', severity: 'block', message: '둘째' },
+          { code: 'D', severity: 'block', message: 3 },
+        ],
+      }),
+      (d) =>
+        assert.deepEqual(rd(d), [
+          { code: 'CORE_FACTOR_STALE', message: '첫째' },
+          { code: 'CORE_FACTOR_STALE', message: '둘째' },
+        ]),
+    )
+    // 어제 날짜 파일만 있음 → 오늘 파일 없음 = [].
+    const data = y7Root(null)
+    try {
+      writeFileSync(join(data, 'state', 'plan-2026-09-17.json'), JSON.stringify({ warnings: [{ code: 'X', severity: 'block', message: 'm' }] }))
+      assert.deepEqual(rd(data), [], '어제 계획의 경고가 오늘로 샜다')
+    } finally {
+      rmSync(data, { recursive: true, force: true })
+    }
+    const body = y7Strip(y7Body(ahTs, 'export function readTodayPlanBlocks('))
+    assert.match(body, /todayPlanPath\(/, 'todayPlanPath 를 쓰지 않는다(날짜 계산 사본)')
+    assert.match(body, /scrub\(/, 'scrub 이 없다')
+    assert.doesNotMatch(body, /writeFileSync|renameSync|unlinkSync|rmSync/, '판독이 파일을 건드린다')
+    assert.match(ahTs, /todayPlanBlocks: readTodayPlanBlocks\(roots\.data, cal, now\)/, 'premarket:status 가 필드를 안 싣는다')
+  })
+
+  check('G-Y7f 게이트 독립(AH) — 게이트 입력·판정 함수에 계획 경고 0 · todayPlanExists 는 existsSync', () => {
+    const code = y7Strip(ahTs)
+    const scopes = [
+      y7Body(code, 'export function evaluatePremarketGate('),
+      y7Body(code, 'export function collectGateInput('),
+      y7Body(code, 'export function watchGapRisk('),
+      y7Body(code, 'export interface GateInput'),
+    ]
+    for (const s of scopes) {
+      assert.doesNotMatch(s, /readTodayPlanBlocks|warnings|todayPlanBlocks/, `게이트 축에 계획 경고가 들어왔다: ${s.slice(0, 60)}`)
+    }
+    assert.match(scopes[1], /todayPlanExists:\s*existsSync\(/, 'todayPlanExists 가 존재 검사가 아니다(AH 불변식 9)')
+  })
+
+  check('G-Y7g 술어 사본 일치 — 두 사본 모두 severity === \'block\' 1회 · 다른 severity 리터럴 0', () => {
+    const tsBody = y7Strip(y7Body(ahTs, 'export function readTodayPlanBlocks('))
+    const mjsSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8')
+    const mjsBody = y7Strip(y7Body(mjsSrc, 'export function planBlockWarnings('))
+    for (const [name, b] of [['readTodayPlanBlocks', tsBody], ['planBlockWarnings', mjsBody]]) {
+      assert.equal((b.match(/severity\s*===\s*'block'/g) ?? []).length, 1, `${name}: severity === 'block' 이 정확히 1회가 아니다`)
+      assert.doesNotMatch(b, /'(warn|info)'/, `${name}: 다른 severity 리터럴이 있다(술어 확장)`)
+    }
+  })
+
+  check('G-Y7h 렌더러 표시 전용 — 배너가 todayPlanBlocks 만 보고 · severity/날짜 판정 0 · 타입 사본 존재', () => {
+    const rendererSrc = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src')
+    const files = readdirSync(rendererSrc, { recursive: true }).filter((f) => /\.tsx?$/.test(String(f)))
+    assert.ok(files.length > 0, 'gui/renderer/src 에 .ts(x) 가 없다 — 검사가 무력화됐다')
+    const hits = files.filter((f) => /severity/.test(readFileSync(join(rendererSrc, String(f)), 'utf8'))).map(String)
+    assert.deepEqual(hits, [], '렌더러가 경고 등급을 판정한다(main 소유)')
+    const app = y7Strip(readFileSync(join(rendererSrc, 'App.tsx'), 'utf8'))
+    assert.match(app, /todayPlanBlocks/, 'App.tsx 가 todayPlanBlocks 를 읽지 않는다')
+    const from = app.indexOf('banners={')
+    const to = app.indexOf('\n      />', from)
+    assert.ok(from > 0 && to > from, 'banners 블록 경계를 찾지 못했다')
+    const banners = app.slice(from, to)
+    assert.match(banners, /planBlocks/, 'banners 블록에 계획 경고 배너가 없다')
+    assert.doesNotMatch(banners, /kstParts|isTradingDay|new Date|Date\.now/, '배너 블록이 날짜·달력을 판정한다')
+    const hk = readFileSync(join(rendererSrc, 'hooks', 'usePremarket.ts'), 'utf8')
+    assert.match(hk, /todayPlanBlocks\??:/, '렌더러 타입 사본에 todayPlanBlocks 가 없다')
+  })
+}
 
 // ---------------------------------------------------------------------------
 // 후보 AG T1 — 장전 브리핑 2단계 분리 + 재무 캐시 워밍
@@ -15206,8 +15335,9 @@ ${r.out.slice(-1500)}`)
   })
 
   check('G-AV1 ⓚ 알림 배열 전수 — 경로 생성식·.message 는 redactPaths 인자 안에서만 · 루트 표 원천', () => {
-    const arrays = avSpans(avPmCode, 'notify([')
-    assert.equal(arrays.length, 3, `notify([ 가 ${arrays.length}건이다 — 배열이 늘면 이 게이트를 먼저 고쳐라`)
+    // Y-7 — 2단계 완료 문구는 순수 빌더 stage2DoneLines 의 return 배열 2개(평상 · block)로 옮겨졌다.
+    const arrays = [...avSpans(avPmCode, 'notify(['), ...avSpans(avFnBody(avPmCode, 'export function stage2DoneLines('), 'return [')]
+    assert.equal(arrays.length, 4, `알림 배열이 ${arrays.length}건이다 — 배열이 늘면 이 게이트를 먼저 고쳐라`)
     for (const a of arrays) {
       let outside = a
       for (const inner of avSpans(a, 'redactPaths(')) outside = outside.split(inner).join('()')
@@ -21584,7 +21714,9 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
     // 규칙 33 — 완료 문구는 데몬 생존 1회 판독으로 갈린다(시각 리터럴 0).
     const s2 = bg2Body(code, 'async function runStage2(')
     assert.equal((s2.match(/runningDaemonPid\(\)/g) ?? []).length, 1, '2단계 완료 문구의 데몬 판독이 1회가 아니다')
-    assert.match(s2, /가동 중인 데몬이 다음 점검 때 계획을 싣습니다/, '규칙 33 문구가 없다')
+    // Y-7 — 문구는 순수 빌더 `stage2DoneLines` 가 갖고 runStage2 는 판독값(daemonUp)을 넘긴다.
+    assert.match(s2, /\n\s+daemonUp,\n/, 'runStage2 가 데몬 판독값을 stage2DoneLines 에 넘기지 않는다')
+    assert.match(bg2Body(code, 'export function stage2DoneLines('), /가동 중인 데몬이 다음 점검 때 계획을 싣습니다/, '규칙 33 문구가 없다')
   })
 
   await check('G-BG11 acquireBuildPlanLock — allowDaemon+데몬 → 획득 · 인자 없음+데몬 → throw(실프로세스) · 호출부 2곳 guest · core-monthly 인자 0 · 순환 import 0', async () => {
@@ -24002,6 +24134,108 @@ console.log('\n후보 CI — 손익 달력 (G-CI1~G-CI9)')
   })
 }
 // ---------------------------------------------------------------------------
+// 후보 Y-7 텔레그램 몫 — G-Y7a ~ G-Y7d (docs/WORK-2026-10-14-y7-plan-block-warnings.md §6)
+// (G-Y7e~h 는 GUI 쪽 · 위 AH 절 뒤에 있다)
+// ---------------------------------------------------------------------------
+console.log('\n후보 Y-7 — 계획 block 경고 텔레그램 (G-Y7a~G-Y7d)')
+{
+  const y7pStrip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const y7pSrc = y7pStrip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8').replace(/\r\n/g, '\n'))
+  /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(Z-1 · 못 찾으면 던진다). */
+  const y7pBody = (head) => {
+    const a = y7pSrc.indexOf(head)
+    assert.ok(a >= 0, `${head} 를 찾지 못했다`)
+    const b = y7pSrc.indexOf('\n}\n', a)
+    assert.ok(b > a, `${head} 의 끝을 찾지 못했다`)
+    return y7pSrc.slice(a, b)
+  }
+  const y7Count = (s, needle) => s.split(needle).length - 1
+  const { planBlockWarnings: y7Pbw, stage2DoneLines: y7Lines, PATH_ROOTS: y7Roots } = PREMARKET_MOD
+  const y7W = (severity, code, message) => ({ code, severity, message, at: '2026-10-14T00:03:00.000Z' })
+  const y7Base = { regimeLabel: '상승장', candidateCount: 3, allowNewEntry: true, totalBudgetKRW: 1234567, skipped: 2, today: '2026-10-14' }
+
+  check('G-Y7a planBlockWarnings — block 만 순서 유지 · 손상 입력 전부 [] 또는 건너뜀 · 던지지 않음 · 같은 code 2건 → 2건', () => {
+    const plan = {
+      warnings: [
+        y7W('warn', 'CORE_QUOTE_STALE', 'w1'),
+        y7W('block', 'CORE_FACTOR_STALE', 'b1'),
+        y7W('info', 'X', 'i1'),
+        y7W('block', 'CORE_CYCLE_SKIPPED', 'b2'),
+        y7W('block', 'CORE_FACTOR_STALE', 'b3'),
+      ],
+    }
+    assert.deepEqual(y7Pbw(plan), [
+      { code: 'CORE_FACTOR_STALE', message: 'b1' },
+      { code: 'CORE_CYCLE_SKIPPED', message: 'b2' },
+      { code: 'CORE_FACTOR_STALE', message: 'b3' },
+    ])
+    for (const bad of [undefined, null, 0, 'x', [], {}, { warnings: null }, { warnings: {} }, { warnings: 'block' }, { warnings: 7 }]) {
+      assert.deepEqual(y7Pbw(bad), [], `손상 계획 ${JSON.stringify(bad)} → [] 가 아니다`)
+    }
+    const junk = { warnings: [null, 3, 'block', [], { severity: 'block' }, { severity: 'block', code: 'A', message: 5 }, { severity: 'block', code: 9, message: 'm' }, { severity: 'BLOCK', code: 'A', message: 'm' }, y7W('block', 'OK', 'm')] }
+    assert.deepEqual(y7Pbw(junk), [{ code: 'OK', message: 'm' }], '손상 원소를 건너뛰지 않았다')
+  })
+
+  check('G-Y7b stage2DoneLines — block 0건은 옛 문구 바이트 동일(4조합) · 1건은 ⚠️ 머리·본문·꼬리 코드 · code 중복은 꼬리 1회', () => {
+    const run = 'GUI 가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.'
+    // ⓐ 기대값 = Y-7 이전 runStage2 인라인 배열에서 옮긴 리터럴.
+    for (const daemonUp of [true, false]) {
+      for (const allowNewEntry of [true, false, undefined]) {
+        const want = [
+          `📊 장전 2단계 완료 — 상승장 · 후보 3종목`,
+          allowNewEntry === true ? `총 예산 1,234,567원 · 제외 2건` : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`,
+          daemonUp ? `→ 계획을 확인하세요. 가동 중인 데몬이 다음 점검 때 계획을 싣습니다.` : `→ 계획을 확인하세요. 데몬 기동은 ${run}`,
+          ``,
+          `10-14`,
+          `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
+        ]
+        assert.deepEqual(y7Lines({ ...y7Base, allowNewEntry, daemonUp, blocks: [] }), want, `blocks [] · daemonUp=${daemonUp} · allow=${allowNewEntry}`)
+      }
+    }
+    assert.equal(y7Lines({ ...y7Base, skipped: 0, daemonUp: true, blocks: [] })[1], `총 예산 1,234,567원`, '제외 0건 표기가 옛 문구와 다르다')
+    assert.equal(y7Lines({ ...y7Base, skipped: undefined, daemonUp: true, blocks: [] })[1], `총 예산 1,234,567원`, 'skipped 부재 표기가 옛 문구와 다르다')
+    // ⓑ block 1건
+    const one = y7Lines({ ...y7Base, daemonUp: false, blocks: [{ code: 'CORE_FACTOR_STALE', message: '월간 보유 스냅샷이 지난달 것입니다' }] })
+    assert.ok(one[0].startsWith('⚠️'), `머리가 ⚠️ 가 아니다: ${one[0]}`)
+    assert.ok(one[0].includes('경고 1건'), `머리에 건수가 없다: ${one[0]}`)
+    assert.ok(!one[0].includes('CORE_') && !one[1].includes('CORE_'), '1·2줄에 내부 code 가 있다(꼬리 줄에만 · BK Q4)')
+    assert.ok(one.includes('· 월간 보유 스냅샷이 지난달 것입니다'), '본문에 message 가 없다')
+    assert.equal(one.at(-2), '10-14 · 코드 CORE_FACTOR_STALE', `꼬리 줄이 다르다: ${one.at(-2)}`)
+    assert.equal(one.at(-1), '※ 정보 제공 목적이며 투자 자문이 아닙니다.', '면책이 마지막 줄이 아니다')
+    assert.ok(one.includes(`→ 계획을 확인하세요. 데몬 기동은 ${run}`) && one.includes('총 예산 1,234,567원 · 제외 2건'), '기존 예산·안내 줄이 빠졌다')
+    bkAssertBody(one.join('\n'), 'G-Y7b block 1건')
+    // ⓒ 같은 code 2건 → 본문 2줄 · 꼬리 code 1회
+    const two = y7Lines({ ...y7Base, daemonUp: true, blocks: [{ code: 'A_X', message: 'm1' }, { code: 'B_Y', message: 'm2' }, { code: 'A_X', message: 'm3' }] })
+    assert.ok(two[0].includes('경고 3건'), `건수가 3이 아니다: ${two[0]}`)
+    assert.equal(two.at(-2), '10-14 · 코드 A_X · B_Y', `꼬리 code 가 등장 순 고유가 아니다: ${two.at(-2)}`)
+    assert.deepEqual(two.filter((l) => l.startsWith('· ')), ['· m1', '· m2', '· m3'])
+    bkAssertBody(two.join('\n'), 'G-Y7b block 3건')
+  })
+
+  check('G-Y7c 발송 +0 — await notify( 3 · sendText( 1(notify 본문) · runStage2 에 stage2DoneLines(·planBlockWarnings( 각 1 · 빌더는 순수', () => {
+    assert.equal(y7Count(y7pSrc, 'await notify('), 3, 'premarket.mjs 의 notify 호출이 3건이 아니다 — 경고용 발송을 따로 만들지 마라(규칙 7)')
+    assert.equal(y7Count(y7pSrc, 'sendText('), 1, 'premarket.mjs 의 sendText( 가 1건이 아니다')
+    assert.equal(y7Count(y7pBody('async function notify('), 'sendText('), 1, 'sendText( 가 notify 본문 밖에 있다')
+    const s2 = y7pBody('async function runStage2(')
+    assert.equal(y7Count(s2, 'stage2DoneLines('), 1, 'runStage2 의 stage2DoneLines( 가 1회가 아니다')
+    assert.equal(y7Count(s2, 'planBlockWarnings('), 1, 'runStage2 의 planBlockWarnings( 가 1회가 아니다')
+    assert.ok(s2.indexOf('stage2DoneLines(') < s2.indexOf('emitResult('), '알림 구성이 emitResult 뒤다(규칙 10)')
+    for (const head of ['export function stage2DoneLines(', 'export function planBlockWarnings(']) {
+      assert.doesNotMatch(y7pBody(head), /notify\(|sendText\(|runningDaemonPid|readJSON|Date\b|kstParts|statePath/, `${head} 가 순수 함수가 아니다`)
+    }
+  })
+
+  check('G-Y7d 경로 비노출 — stage2DoneLines 에 redactPaths( · PATH_ROOTS 루트가 든 message → 결과에 그 경로 0', () => {
+    assert.ok(y7pBody('export function stage2DoneLines(').includes('redactPaths('), 'stage2DoneLines 가 redactPaths 를 거치지 않는다')
+    const roots = y7Roots.map((r) => r[0]).filter((p) => typeof p === 'string' && p.length > 1)
+    assert.ok(roots.length > 0, 'PATH_ROOTS 에 검사할 루트가 없다')
+    for (const root of roots) {
+      const body = y7Lines({ ...y7Base, daemonUp: true, blocks: [{ code: 'CORE_CYCLE_SKIPPED', message: `시세 실패: ${join(root, 'state', 'x.json')}` }] }).join('\n')
+      assert.ok(!body.includes(root), `결과에 루트 경로가 남았다(${root}):\n${body}`)
+    }
+  })
+}
+// ---------------------------------------------------------------------------
 // 후보 CD — 미러 드레인은 보낸 것과 같을 때만 슬롯을 비운다 (G-CD4 · 소스)
 // 행동(전송 중 mark 경합)은 스텁 서버가 있는 test-supabase-mirror 의 G-CD1~3 이 잰다.
 // ---------------------------------------------------------------------------
@@ -25041,10 +25275,11 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
       const m = d.match(re)
       assert.ok(m && GRADES.some((g) => m[1].startsWith(g[0])), `변수 문구 머리가 등급이 아니다: ${re}`)
     }
-    // premarket — notify 배열 3개 첫 원소
+    // premarket — 인라인 notify 배열 2개 첫 원소. 2단계 완료 문구는 Y-7 에서 `stage2DoneLines` 로 옮겨졌고
+    //   그 출력은 G-Y7b 가 bkAssertBody 로 값 단언한다(발송 3건 고정은 G-Y7c).
     const pmSrc = bkSrc('scripts', 'premarket.mjs')
     const arrays = pmSrc.split('await notify([').slice(1)
-    assert.equal(arrays.length, 3, `premarket notify 배열이 ${arrays.length}건이다`)
+    assert.equal(arrays.length, 2, `premarket notify 배열이 ${arrays.length}건이다`)
     for (const a of arrays) {
       const h = firstLit(a)
       assert.ok(h && GRADES.some((g) => h.startsWith(g)), `premarket 알림 첫 글자가 등급이 아니다: ${a.slice(0, 80)}`)

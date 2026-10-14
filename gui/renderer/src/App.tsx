@@ -115,6 +115,7 @@ export default function App() {
   // 빠뜨리면 저장은 main이 409로 막는데 화면만 열려 있는 것처럼 보인다.
   const daemonUp = daemon.status?.running ?? null
   const premarketUp = premarket.status?.running ?? null
+  const planBlocks = premarket.status?.todayPlanBlocks
   const reloadEnv = settings.reload
   const reloadStrategies = strategiesHook.reload
   useEffect(() => {
@@ -406,6 +407,23 @@ export default function App() {
               <div className={sharedStyles.dryRunBanner}>
                 ⚠️ <strong>보유 포지션</strong>은 <strong>드라이런</strong> 기록입니다 — 실보유가
                 아닙니다. 체결·주문·실현손익은 장후 실거래 스냅샷 기준입니다.
+              </div>
+            )}
+
+            {/* 계획 경고(Y-7) — 값만 표시한다(날짜·등급 판정은 main). 닫기 없음·행동 버튼 없음. */}
+            {planBlocks === null && (
+              <div className={sharedStyles.stateError}>
+                ⚠️ 오늘 계획 파일을 읽지 못해 계획 경고를 확인할 수 없습니다.
+              </div>
+            )}
+            {Array.isArray(planBlocks) && planBlocks.length > 0 && (
+              <div className={sharedStyles.stateError}>
+                ⚠️ 오늘 계획에 차단 경고 {planBlocks.length}건 — 보유 종목 손절 감시는 영향받지 않습니다.
+                {planBlocks.map((b, i) => (
+                  <div key={i} title={b.code}>
+                    · {b.message}
+                  </div>
+                ))}
               </div>
             )}
           </>

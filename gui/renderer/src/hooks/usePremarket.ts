@@ -109,6 +109,11 @@ export interface PremarketStatus {
   todayRegime: string | null
   /** 확인 대화 C-2의 술어. **시각·달력 판정은 main 소유다** — 화면은 문구만 합성한다. */
   watchGapRisk: boolean
+  /**
+   * 오늘 계획의 차단 경고(Y-7). 없음 `[]` · 읽기 실패 `null`(미지). 판정은 main 소유.
+   * 구 main 은 주지 않는다 → 부재(`undefined`)는 표시 없음으로 읽는다.
+   */
+  todayPlanBlocks?: Array<{ code: string; message: string }> | null
 }
 
 const POLL_MS = 15000

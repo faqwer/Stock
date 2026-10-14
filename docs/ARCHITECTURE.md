@@ -379,6 +379,8 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 
 `severity: 'block'`이라고 해서 `apply-plan`이 계획을 막지는 않는다 — 경고는 **사용자 알림 축**이고, 안전 축은 `build-plan`이 이미 후보를 0건으로 끝내는 것으로 닫는다. 여기서 거부하면 그날의 새틀라이트 편성까지 함께 잃는다.
 
+`block` 의 소비자(후보 Y-7 · code 가 아니라 severity 로 고른다): 2단계 완료 텔레그램(`premarket.mjs::stage2DoneLines` · 같은 1건에 싣는다 — 발송 +0) · GUI 배너(`premarket:status.todayPlanBlocks`).
+
 #### `candidates[].capitalBucket` — 예산 몫 (**필수**)
 
 `core` 또는 `satellite`. **누락을 통과시키지 않는다.** 빈 `takeProfit`은 **`core`에서만 허용**한다(코어는 월간 재편성이 청산을 대신한다). 같은 티커가 두 몫에 걸치면 노출이 이중 계상되므로 계획을 거부한다. 몫별 예산 합계는 `coreNewEntryCapKRW`·`regimeSatelliteCapKRW`, 그리고 그 합과 `baseEquityKRW`를 넘지 못한다.

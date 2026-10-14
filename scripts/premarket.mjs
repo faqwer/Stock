@@ -149,6 +149,59 @@ export function formatScreeningFailure(screening) {
 }
 
 /**
+ * 계획의 `severity: 'block'` 경고 (Y-7 §3.1·§3.2 규칙 4). **code 가 아니라 severity 로 고른다** —
+ * LLM 경로·미래 code 가 자동으로 포함된다. 사본은 `gui/main/premarket.ts::readTodayPlanBlocks`
+ * 하나뿐이고(계층 경계) `G-Y7g` 가 두 술어의 리터럴 일치를 잰다.
+ *
+ * **던지지 않는다.** 호출 위치가 계획 저장 뒤 · `emitResult` 앞이라, 여기서 던지면 `main` catch 가
+ * "2단계 실패" 로 접어 **계획이 이미 저장된 날 실패 알림**이 나간다(규칙 10). 그래서 비배열은 `[]`,
+ * 문자열이 아닌 code·message 는 건너뛴다(⛔ 기본 문구로 메우지 마라). 순서 유지 · 중복 제거 없음.
+ */
+export function planBlockWarnings(plan) {
+  const ws = plan !== null && typeof plan === 'object' ? plan.warnings : undefined
+  if (!Array.isArray(ws)) return []
+  return ws
+    .filter((w) => w !== null && typeof w === 'object' && w.severity === 'block')
+    .filter((w) => typeof w.code === 'string' && typeof w.message === 'string')
+    .map((w) => ({ code: w.code, message: w.message }))
+}
+
+const DISCLAIMER = `※ 정보 제공 목적이며 투자 자문이 아닙니다.`
+
+/**
+ * 2단계 완료 알림 줄 (Y-7 §3.2 규칙 5·6·9) — 순수 함수(데몬 판독·파일·시각은 인자로 받는다).
+ *
+ * `blocks` 가 비면 **옛 인라인 배열과 바이트 동일**이다(`G-Y7b` ⓐ). 있으면 같은 1건의 등급만 `⚠️` 로
+ * 바꾸고 경고 본문을 싣는다 — ⛔ 경고용 발송을 따로 만들지 마라(손절 경보와 같은 채널 · 중복 축이
+ * 생긴다 · `G-Y7c`). ⛔ 여기서 자르거나 줄 수를 제한하지 마라 — 4096자는 `sendText` 소유(AK).
+ * 내부 code 는 꼬리 줄에만(BK Q4). message 는 경로를 지운다(`G-Y7d`).
+ */
+export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks }) {
+  // 옛 `runStage2` 인라인 문구 그대로 — 수치·데몬 분기 의미는 그쪽 주석(규칙 33)이 소유한다.
+  const budget = allowNewEntry === true
+    ? `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원${skipped ? ` · 제외 ${skipped}건` : ''}`
+    : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`
+  const next = daemonUp
+    ? `→ 계획을 확인하세요. 가동 중인 데몬이 다음 점검 때 계획을 싣습니다.`
+    : `→ 계획을 확인하세요. 데몬 기동은 GUI 가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`
+  const bs = Array.isArray(blocks) ? blocks : []
+  if (bs.length === 0) {
+    return [`📊 장전 2단계 완료 — ${regimeLabel} · 후보 ${candidateCount}종목`, budget, next, ``, today.slice(5), DISCLAIMER]
+  }
+  return [
+    `⚠️ 장전 2단계 경고 ${bs.length}건 — ${regimeLabel} · 후보 ${candidateCount}종목`,
+    `계획의 일부 편성이 막혔습니다. 보유 종목 손절 감시는 영향받지 않습니다.`,
+    budget,
+    next,
+    ``,
+    ...bs.map((b) => `· ${redactPaths(b.message, PATH_ROOTS)}`),
+    ``,
+    `${today.slice(5)} · 코드 ${[...new Set(bs.map((b) => b.code))].join(' · ')}`,
+    DISCLAIMER,
+  ]
+}
+
+/**
  * 상태 동기화(`sync-state.mjs --sync` · AU R4-1)의 **합계** 상한. 안의 호출(원격 판독 ~7회 · KIS 잔고 1회 ·
  * 원격 쓰기 몇 건)은 각자 타임아웃(`httpTimeoutMs`·`MIRROR_TIMEOUT_MS`)으로 유계지만 합계는 아니다 —
  * 매달리면 08:30 경로가 밀려 09:03 2단계가 `stage1-missing` 이 되고 그날 신규 진입이 0이다.
@@ -520,18 +573,20 @@ async function runStage2(today, ctx) {
   // BG-2 규칙 33 — 데몬이 이미 떠 있으면(장중 복구·수동 조기 START) 그 데몬이 다음 tick 에 계획을 싣는다
   //    (매 tick 재적재 · P1). 그날 사용자에게 "GUI 가 띄운다" 고 말하면 거짓이다.
   const daemonUp = runningDaemonPid() > 0
-  await notify([
-    `📊 장전 2단계 완료 — ${regimeKo(ctx.regime)} · 후보 ${plan.candidates.length}종목`,
-    regimeData.params?.allowNewEntry === true
-      ? `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원${screening?.skipped ? ` · 제외 ${screening.skipped}건` : ''}`
-      : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`,
-    daemonUp
-      ? `→ 계획을 확인하세요. 가동 중인 데몬이 다음 점검 때 계획을 싣습니다.`
-      : `→ 계획을 확인하세요. 데몬 기동은 GUI 가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`,
-    ``,
-    today.slice(5),
-    `※ 정보 제공 목적이며 투자 자문이 아닙니다.`,
-  ])
+  // Y-7 — block 경고는 같은 1건에 싣는다(발송 +0 · 규칙 7). 인자 구성은 여기(계획 판독 뒤 · emitResult 앞)이고
+  //   두 함수는 던지지 않는다 — 던지면 계획이 저장된 날 "2단계 실패" 알림이 나간다(규칙 10).
+  await notify(
+    stage2DoneLines({
+      regimeLabel: regimeKo(ctx.regime),
+      candidateCount: plan.candidates.length,
+      allowNewEntry: regimeData.params?.allowNewEntry,
+      totalBudgetKRW,
+      skipped: screening?.skipped,
+      daemonUp,
+      today,
+      blocks: planBlockWarnings(plan),
+    }),
+  )
 
   emitResult({
     ok: true,
