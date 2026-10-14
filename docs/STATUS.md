@@ -76,12 +76,13 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `BK` — **텔레그램 알림 가독성** (2026-10-14 · 종결)
+
+커밋 `52e05a5`(BK-1 엔진·스크립트) · `2094fd7`(BK-2 GUI main) · BK-3(감시자 SQL `0029`) · 스펙 [`archive/WORK-2026-10-13-bk-telegram-readability.md`](archive/WORK-2026-10-13-bk-telegram-readability.md) · 리뷰 차단 0.
+휴대폰 실물 통과(10/14 · 1단계·자동 START·2단계·장후 요약·원격 STOP) — 등급 이모지 1줄 · `[자동매매]` 0 · 모드 `모의투자`. 감시자 v7/v8 새 문구만 경보 시 확인(실측 대장 ⑤).
+
 ### 후보 `BW` — **장중 브리핑 도중 데몬 사망 시 재START 허용** (2026-10-13 · 종결)
 
 스펙 [`archive/WORK-2026-10-13-bw-briefing-restart-block.md`](archive/WORK-2026-10-13-bw-briefing-restart-block.md) · 판정 Q1~Q5 전부 권고안 · 리뷰 차단 0 · test-gate 905(실패 1 = O-3 컨테이너 환경) ·
 데몬과 함께 시작된 브리핑(spawn 시점 `sharesDaemon`) 도중의 **수동** START 는 브리핑 409·편성 락을 면제 · 재배치 락 등 다른 사유 무면제 · `tickAutoStart` 무변경 · `CLAUDE.md` `AG` 조항 문구 갱신(Q5).
 
-### 후보 `W` 단계 `W-2` — **장후 유니버스 패스 자기치유** (2026-10-13 · 실물 확인 대기)
-
-커밋 `7d07a81`(faqwer/Stock#2) · 스펙 [`WORK-2026-09-28-w-candidate-pool.md`](WORK-2026-09-28-w-candidate-pool.md) §3 · 리뷰 차단 0 · test-gate 896(실패 1 = O-3 컨테이너 환경 · 변경 전 동일) · 역주입 3종.
-`fetchUniverseCandles` 가 KOSPI100 캐시 D 를 251봉으로 채우고 유지한다 — 251 미만은 `PERIOD_PLAN.D`(3회) · 이상은 경량 1회 + 겹침 검사(공백이면 재수집) · `want = max(기존, 251)`. KIS 최초 1회 장후 +~198건 · 이후 +0. mini_pc 배포 완료(HEAD `35b9451`) · ⏳ 10/14 장후 251봉 전수 확인 → `W-3`.
