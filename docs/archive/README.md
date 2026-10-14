@@ -15,12 +15,10 @@
 | `SystemDesign.md` | 재설계(2026-08-10) 이후의 배포·데이터·UI **SSOT** |
 | `OVERVIEW.md` | 한 장 지도 — 하루 런타임 플로우·구성요소·트랙 현황 (판단 근거 없음) |
 | `ARCHITECTURE.md` | 엔진 내부 — 상태 스키마·KIS 연동·리스크 로직·텔레그램(후보 `AK` `f3a2a5f` 로 카카오에서 전환) |
-| `WORK-2026-08-05-h-candidates.md` | 후보 H — 재판단 대상 |
 | `WORK-2026-08-18-auto-start.md` | 데몬 자동 START (S1 완료 · **S2 는 `AG` `T6` 로 이관·종결** · S3 옵션) |
 | `WORK-2026-09-22-an-ao-watchdog-and-banner.md` | 후보 `AN`(감시자 v8 미기동 임계 · 종결 2026-10-08 `3b0eb17` · `0026`) · `AO`(종결) 합본 |
 | `WORK-2026-09-23-ap-auto-start-badge-phase.md` | 후보 `AP` — 커밋 `1fccf38` · 지연이 나는 날 실물 확인 대기 |
 | `WORK-2026-09-25-au-bidirectional-sync.md` | 후보 `AU` — Supabase ↔ 로컬 양방향 동기화 (`AU-1`~`AU-5` 전부 커밋 · §9 실물 대기) |
-| `WORK-2026-09-25-aw-holiday-misjudge.md` | 후보 `AW` — 폐장일 오판 자가 확인 (`AW-1` `0a191f1` · `AW-2` `f691f23` · 실물 대기 · 10/5 첫 실발동) |
 | `WORK-2026-09-30-bh-stage1-transient-retry.md` · `WORK-2026-09-30-bm-base-equity-retry.md` · `WORK-2026-09-30-bo-fill-confirm-fallback.md` | 후보 `BH` · `BM` · `BO` — 커밋 · 실물 확인 대기 |
 | `WORK-2026-09-28-w-candidate-pool.md` | 후보 `W` — 후보 풀 확장 (구현 0줄 · 사용자 판정 5건 대기) |
 | `WORK-2026-08-18-watchdog-not-started.md` | 감시자 v8 미기동 경보 (실측 4/6 대기) |

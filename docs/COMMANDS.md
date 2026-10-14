@@ -44,7 +44,7 @@ node --env-file=.env scripts/analysis/w-pool-study.mjs              # 수집 + �
 node scripts/analysis/w-pool-study.mjs --no-fetch                   # 재실행(KIS 0건)
 # ⚠️ 이 PC 에 오늘 장후 마커가 없으면(다른 PC 가 장후 패스를 돌린 날 · 평일 공휴일) 평일 15:40 이후는 종일 거부 — 00:00~07:29 또는 주말에 돌린다
 
-# 신호 채점 (포착 20거래일 뒤 성과 — 정산이 자동으로 부른다. KIS 신호당 1회)
+# 신호 채점 (포착 20봉 성과 · 대상은 포착일 + 달력 35일 뒤 — 정산이 자동으로 부른다. KIS 신호당 1회)
 node --env-file=.env scripts/track-signals.mjs            # 대상이 없으면 KIS 0회로 끝난다
 node --env-file=.env scripts/track-signals.mjs --dry-run  # 드라이런 파티션
 
