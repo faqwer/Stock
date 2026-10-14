@@ -1,6 +1,6 @@
 # 스펙: 후보 CI — 손익 달력 탭 (날짜별 매도 실현 손익 · 웹 + GUI)
 
-> 상태: **스펙 확정** — §Q 1~5 **전부 ★ 권장안 수용(2026-10-14 사용자 판정)** · 구현 `dashboard-designer` · 2026-10-14 · 기획 `trading-planner`
+> 상태: **스펙 확정** — §Q 1~5 **전부 ★ 권장안 수용(2026-10-14 사용자 판정)** · ✅ **구현·리뷰(1회차 차단 `guess:` 조회 상한 2000 > PostgREST max_rows 1000 → 1000 으로 · 2회차 차단 0)·커밋** · ⏳ GUI 육안·월 합계 대조(백로그 🔬 ②) → 아카이브 · 2026-10-14
 > 근거 절: [백로그 후보 CI](WORK-NEXT-backlog.md) — 사용자 판정 Q1~Q5(2026-10-14)는 **재추론 금지**이고 이 스펙은 그 위에서만 정한다.
 > 표시 축 전용이다. 엔진·미러·스키마 변경 0.
 
@@ -106,7 +106,7 @@
 
 ### 4.1 조회 3건 (웹·GUI 동일 · 연도 단위)
 KST 연도 `Y` 의 UTC 경계: `lo = (Y-1)-12-31T15:00:00Z` · `hi = Y-12-31T15:00:00Z`.
-1. `fills?select=ticker,side,qty,price,avg_buy_price,pnl,filled_at&dry_run=is.false&side=eq.sell&qty=gt.0&filled_at=gte.<lo>&filled_at=lt.<hi>&order=filled_at.asc&limit=2000` — `CAL_FILL_LIMIT = 2000` · `rows.length >= 2000` 이면 `limitReached` → 배지 `이 해 매도가 2,000건 이상이라 일부가 빠졌을 수 있습니다`(⛔ 배열 길이 판정을 화면에 맡기지 마라 — `fillsQuery.ts:27-33` 규약). 실패 = 전체 실패.
+1. `fills?select=ticker,side,qty,price,avg_buy_price,pnl,filled_at&dry_run=is.false&side=eq.sell&qty=gt.0&filled_at=gte.<lo>&filled_at=lt.<hi>&order=filled_at.asc&limit=1000` — `CAL_FILL_LIMIT = 1000` · `rows.length >= 1000` 이면 `limitReached` → 배지 `이 해 매도가 1,000건 이상이라 일부가 빠졌을 수 있습니다`(⛔ 배열 길이 판정을 화면에 맡기지 마라 — `fillsQuery.ts:27-33` 규약). 실패 = 전체 실패.
 2. `daily_risk?select=trade_date,base_equity_krw,realized_pnl&dry_run=is.false&trade_date=gte.Y-01-01&trade_date=lte.Y-12-31` — 실패는 % ·대조만 끈다.
 3. `fills?select=filled_at&dry_run=is.false&side=eq.sell&qty=gt.0&order=filled_at.asc&limit=1` → `earliestYear` — 실패·0건은 연도 선택만 끈다.
 

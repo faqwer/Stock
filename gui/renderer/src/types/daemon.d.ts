@@ -155,6 +155,10 @@ declare global {
     fills: {
       read(dryRun: boolean): Promise<FillsResult>
     }
+    /** 손익 달력 조회 (후보 CI). **실거래 파티션 고정**이라 `dryRun` 인자가 없다. */
+    pnlCalendar: {
+      read(year: number): Promise<PnlCalendarResult>
+    }
     /**
      * 통합 보드 조회 (§5) — 보유·포착·오늘 주문.
      *
@@ -290,6 +294,35 @@ export interface FillsResult {
   /** orders 조인 실패 — 지표는 멀쩡하지만 사유·전략 컬럼이 빈다. */
   ordersJoinFailed: boolean
   error: string | null
+}
+
+/** `pnl-calendar:read` 반환 — gui/main/pnlCalendar.ts 와 정합. */
+export interface PnlCalendarResult {
+  year: number
+  /** null = 조회 실패. 빈 배열이 아니다. */
+  fills: CalFillRow[] | null
+  /** null = daily_risk 조회 실패(% · 대조를 끈다). */
+  risks: CalRiskRow[] | null
+  riskError: string | null
+  limitReached: boolean
+  earliestYear: number | null
+  error: string | null
+}
+
+export interface CalFillRow {
+  ticker: string
+  side: string
+  qty: number
+  price: number | null
+  avg_buy_price: number | null
+  pnl: number | null
+  filled_at: string
+}
+
+export interface CalRiskRow {
+  trade_date: string
+  base_equity_krw: unknown
+  realized_pnl: unknown
 }
 
 /** `daily-risk:read` 반환 — gui/main/dailyRisk.ts 와 정합. */

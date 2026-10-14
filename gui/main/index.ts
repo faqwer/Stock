@@ -15,6 +15,7 @@ import { registerOperatingRules } from './operatingRules'
 import { registerDailyRisk } from './dailyRisk'
 import { registerSignals } from './signals'
 import { registerFills } from './fills'
+import { registerPnlCalendar } from './pnlCalendar'
 import { registerBoard } from './board'
 import { daemonRunState, quitConfirmSpec, registerDaemonControl, stopDaemonForQuit } from './daemonControl'
 import { registerPremarket } from './premarket'
@@ -251,6 +252,8 @@ app.whenReady().then(async () => {
   registerDailyRisk(roots)
   registerSignals(roots)
   registerFills(roots)
+  // 손익 달력(후보 CI) — 읽기 전용 · 실거래 파티션 고정 · Supabase 만(KIS 무관).
+  registerPnlCalendar(roots)
   registerBoard(roots)
   // 후보 AR ⓐ R3 — 트레이 생성은 창을 만들기 직전. 실행 파일 아이콘을 그대로 쓴다(새
   // 리소스 0 · 설치본이 나중에 앱 아이콘을 얻으면 자동으로 따라간다).

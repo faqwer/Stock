@@ -8,21 +8,66 @@
  * 함께 쓰고 **규약(부호 글리프·null 표기)이 어긋나면 한 화면에서 마이너스 모양이 갈린다**.
  */
 
-const KRW = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 })
 const NUM = new Intl.NumberFormat('ko-KR')
 
 export const DASH = '—'
 
-/** 원화. 소수점은 버린다(주가·평가액 모두 원 단위로 본다). */
-export function krw(v: number | null | undefined): string {
-  return v == null ? DASH : `${KRW.format(v)}원`
+/**
+ * 통화 표시의 원천 — **트리당 이 파일 한 곳**(후보 CI 규칙 10·11). 매매 테이블에는 통화 컬럼이 없어
+ * 지금은 상수 하나다. 다국가가 들어오는 날 행 단위 원천은 그 스펙이 정한다 — 컬럼·플래그를 미리 만들지 않는다.
+ */
+export const BASE_CURRENCY = 'KRW'
+
+export interface MoneyOpts {
+  /** 칸용 축약(`12.3만원`). */
+  compact?: boolean
 }
 
-/** 부호를 붙인 원화 — 손익용. 0 은 부호 없이. 음수는 U+2212(−). */
-export function krwSigned(v: number | null | undefined): string {
-  if (v == null) return DASH
+const fmtCache = new Map<string, Intl.NumberFormat>()
+function moneyFmt(currency: string, compact: boolean): Intl.NumberFormat {
+  const key = `${currency}|${compact}`
+  let f = fmtCache.get(key)
+  if (!f) {
+    const base: Intl.NumberFormatOptions =
+      currency === BASE_CURRENCY ? { maximumFractionDigits: 0 } : { style: 'currency', currency }
+    f = new Intl.NumberFormat('ko-KR', compact ? { ...base, notation: 'compact', maximumFractionDigits: 1 } : base)
+    fmtCache.set(key, f)
+  }
+  return f
+}
+
+/** 통화 접미(원화만 단위 문자열을 붙인다 — 그 밖의 통화는 Intl 이 기호를 낸다). */
+const unitOf = (currency: string) => (currency === BASE_CURRENCY ? '원' : '')
+
+/** 금액. 소수점은 버린다(원화). 없거나 비유한값이면 `—`. */
+export function money(
+  v: number | null | undefined,
+  currency: string = BASE_CURRENCY,
+  opts?: MoneyOpts,
+): string {
+  if (v == null || !Number.isFinite(v)) return DASH
+  return `${moneyFmt(currency, opts?.compact === true).format(v)}${unitOf(currency)}`
+}
+
+/** 부호를 붙인 금액 — 손익용. 0은 부호 없이 · 음수는 U+2212. */
+export function moneySigned(
+  v: number | null | undefined,
+  currency: string = BASE_CURRENCY,
+  opts?: MoneyOpts,
+): string {
+  if (v == null || !Number.isFinite(v)) return DASH
   const sign = v > 0 ? '+' : v < 0 ? '−' : ''
-  return `${sign}${KRW.format(Math.abs(v))}원`
+  return `${sign}${moneyFmt(currency, opts?.compact === true).format(Math.abs(v))}${unitOf(currency)}`
+}
+
+/** 원화. 소수점은 버린다(주가·평가액 모두 원 단위로 본다). */
+export function krw(v: number | null | undefined): string {
+  return money(v)
+}
+
+/** 부호를 붙인 원화 — 손익용. 0은 부호 없이. */
+export function krwSigned(v: number | null | undefined): string {
+  return moneySigned(v)
 }
 
 export function num(v: number | null | undefined): string {

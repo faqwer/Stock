@@ -82,6 +82,9 @@ node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glos
 node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
 node scripts/test-track-record.mjs        # 74건. 선행: npm --prefix frontend install
                                           #   (esbuild로 .ts를 메모리에서 import — 빌드 산출물이 안 남는다)
+node scripts/test-pnl-calendar.mjs        # 31건(후보 CI · 웹·GUI 두 사본 값 단언 + 조회 필터). 선행: npm --prefix frontend install ·
+                                          #   npm --prefix gui run build:main (gui/dist/main/pnlCalendar.js 의 필터를 fetch 스텁으로 잰다)
+                                          #   `--only CI4` 로 ID 별 실행 — test-gate 의 G-CI* 가 이 형태로 부른다
 node scripts/test-candle-geometry.mjs     # 64건(32케이스 × 2사본). 선행: npm --prefix frontend install
                                           #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
 node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run build:main

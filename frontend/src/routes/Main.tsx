@@ -8,6 +8,7 @@ import { MarketPulseCard } from '../components/MarketPulseCard'
 import { OperatingRulesCard } from '../components/OperatingRulesCard'
 import { SafetyBanners } from '../components/SafetyBanners'
 import { SignalRadarCard } from '../components/SignalRadarCard'
+import { PnlCalendar } from '../components/PnlCalendar'
 import { PortfolioBoard } from '../components/PortfolioBoard'
 import { RegimeBadge } from '../components/RegimeBadge'
 import { StatusBar } from '../components/StatusBar'
@@ -42,7 +43,7 @@ interface Props {
 }
 
 /**
- * 메인 조회 화면 — **고정 헤더 + 6탭**(후보 V · 2026-08-25).
+ * 메인 조회 화면 — **고정 헤더 + 7탭**(후보 V · 2026-08-25).
  *
  * **이 화면의 목적은 "지금 뭐가 돌고 있고, 데몬이 살아있는가"다**(§1). 그래서 상태줄과
  * 배너가 `TabShell` 의 **고정 헤더**에 있고 — 어느 탭을 보고 있어도 사라지지 않는다 —
@@ -123,6 +124,13 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
       key: 'record',
       label: '전략 성과',
       render: () => <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />,
+    },
+    {
+      // 날짜별 매도 실현 손익 — 실거래 고정(드라이런 토글과 무관). 조회 훅은 **탭 안**에 있어
+      // 이 탭을 볼 때만 돈다(위 "폴러는 탭과 무관하게 전부 돈다" 관례의 예외 · 후보 CI).
+      key: 'calendar',
+      label: '손익 달력',
+      render: () => <PnlCalendar client={client} />,
     },
     {
       // 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다 — 둘을 나란히 봐야

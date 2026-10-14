@@ -23834,6 +23834,145 @@ console.log('\n후보 BY-B — 다이얼 부품 · 이름 교체 (G-BY15 · G-BY
   })
 }
 // ---------------------------------------------------------------------------
+// 후보 CI — 손익 달력 탭 (G-CI1~G-CI9 · 웹 + GUI)
+// 소스 grep 은 주석 제거 후 · 값 단언은 scripts/test-pnl-calendar.mjs 가 두 트리 사본에 같은 픽스처로 돈다
+// (ID 별 `--only` 로 부르고 판정은 exit code 하나 — 이름·출력 grep 금지).
+// ---------------------------------------------------------------------------
+console.log('\n후보 CI — 손익 달력 (G-CI1~G-CI9)')
+{
+  const ciRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').replace(/\r\n/g, '\n')
+  const ciStrip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const CI = {
+    webLib: 'frontend/src/lib/pnlCalendar.ts',
+    guiLib: 'gui/renderer/src/shared/lib/pnlCalendar.ts',
+    webQuery: 'frontend/src/lib/pnlCalendarQuery.ts',
+    guiMain: 'gui/main/pnlCalendar.ts',
+    webComp: 'frontend/src/components/PnlCalendar.tsx',
+    guiComp: 'gui/renderer/src/shared/components/PnlCalendar.tsx',
+    webCss: 'frontend/src/components/PnlCalendar.module.css',
+    guiCss: 'gui/renderer/src/shared/components/PnlCalendar.module.css',
+    webHook: 'frontend/src/hooks/usePnlCalendar.ts',
+    guiHook: 'gui/renderer/src/hooks/usePnlCalendar.ts',
+    webFmt: 'frontend/src/lib/format.ts',
+    guiFmt: 'gui/renderer/src/shared/lib/format.ts',
+  }
+  const ciValue = (id) => {
+    const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'test-pnl-calendar.mjs'), '--only', id], { encoding: 'utf8' })
+    assert.equal(r.status, 0, `test-pnl-calendar --only ${id} exit ${r.status}\n${(r.stderr || '').slice(0, 600)}`)
+  }
+
+  // 두 트리의 순수 집계 사본은 바이트 동일해야 한다(값 테스트는 둘 다 돌지만 동일성은 여기서 잠근다 · CI 리뷰 권고).
+  check('G-CI0 사본 동일 — frontend/src/lib/pnlCalendar.ts == gui/renderer/src/shared/lib/pnlCalendar.ts · 상한 = max_rows 기본 1000(3곳)', () => {
+    const a = readFileSync(join(REPO_ROOT_PATH, 'frontend/src/lib/pnlCalendar.ts'), 'utf8')
+    const b = readFileSync(join(REPO_ROOT_PATH, 'gui/renderer/src/shared/lib/pnlCalendar.ts'), 'utf8')
+    assert.equal(a, b, '두 트리 pnlCalendar.ts 사본이 다르다')
+    const m = readFileSync(join(REPO_ROOT_PATH, 'gui/main/pnlCalendar.ts'), 'utf8')
+    // 상한이 PostgREST 기본 max_rows(1000)를 넘으면 서버가 조용히 1000행에서 자르고 잘림 판정이 영영 안 걸린다(리뷰 차단 guess:).
+    for (const [f, src] of [['frontend', a], ['gui/main', m]]) assert.match(src, /export const CAL_FILL_LIMIT = 1000\n/, `${f} CAL_FILL_LIMIT 이 1000 이 아니다`)
+  })
+
+  check('G-CI1 실거래 고정 — 조회 3건 전부 dry_run false · dryRun 인자 0 · 값(스텁 필터)', () => {
+    const web = ciStrip(ciRead(CI.webQuery))
+    assert.equal((web.match(/\.eq\('dry_run', false\)/g) || []).length, 3, '웹 조회 3건 모두 .eq(dry_run, false) 여야 한다(fills 2 · daily_risk 1)')
+    const gui = ciStrip(ciRead(CI.guiMain))
+    assert.equal((gui.match(/dry_run=is\.false/g) || []).length, 3, 'GUI main 조회 3건 모두 dry_run=is.false 여야 한다')
+    assert.doesNotMatch(web, /dryRun/i, '웹 query 에 dryRun 인자가 있다')
+    assert.doesNotMatch(gui, /dryRun/i, 'GUI main 에 dryRun 인자가 있다')
+    const pre = ciStrip(ciRead('gui/main/preload.ts'))
+    const a = pre.indexOf('const pnlCalendar: PnlCalendarApi = {')
+    assert.ok(a > 0, 'preload 에 pnlCalendar 브리지가 없다')
+    const body = pre.slice(a, pre.indexOf('\n}\n', a))
+    assert.ok(body.includes('pnlCalendarRead') && !/dryRun/i.test(body), 'preload pnlCalendar 에 dryRun 이 섞였다')
+    ciValue('CI1')
+  })
+
+  check('G-CI2 통화 리터럴 1곳 — 트리별 format.ts 에 단위 1회 · 캘린더 4파일 0건 · 값', () => {
+    for (const f of [CI.webFmt, CI.guiFmt]) {
+      const src = ciStrip(ciRead(f))
+      assert.equal((src.match(/'원'/g) || []).length, 1, `${f}: 원 단위 리터럴이 정확히 1곳이 아니다`)
+      assert.ok(src.includes("BASE_CURRENCY = 'KRW'"), `${f}: BASE_CURRENCY 상수가 없다`)
+    }
+    const re = /₩|\d원|\}원|원['"`<]/
+    for (const f of [CI.webComp, CI.guiComp, CI.webLib, CI.guiLib]) {
+      const m = ciStrip(ciRead(f)).match(re)
+      assert.ok(!m, `${f}: 통화 단위 리터럴이 새어 나왔다(${m && m[0]}) — format.ts money() 만 쓴다`)
+    }
+    ciValue('CI2')
+  })
+
+  check('G-CI3 색 변수 — css 2벌 up/down 변수만 · hex·rgb 0건 · GUI 에 --space 없음 · 값(toneOf)', () => {
+    for (const f of [CI.webCss, CI.guiCss]) {
+      const css = ciStrip(ciRead(f))
+      assert.ok(css.includes('var(--color-up)') && css.includes('var(--color-down)'), `${f}: up/down 변수가 없다`)
+      assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/, `${f}: hex 색 리터럴`)
+      assert.doesNotMatch(css, /rgba?\(/, `${f}: rgb 색 리터럴`)
+    }
+    assert.doesNotMatch(ciStrip(ciRead(CI.guiCss)), /var\(--space-/, 'GUI css 에 --space-* 토큰을 썼다(GUI 에는 없다 → 간격 0)')
+    for (const f of [CI.webComp, CI.guiComp]) {
+      assert.doesNotMatch(ciStrip(ciRead(f)), /#[0-9a-fA-F]{6}\b|rgba?\(/, `${f}: 색 리터럴`)
+    }
+    ciValue('CI3')
+  })
+
+  check('G-CI4 집계 정의 — KST 경계 · 매수/qty0 제외 · 불명 처리 · 일 합 = 행 합 (값)', () => {
+    const src = ciStrip(ciRead(CI.webLib))
+    assert.ok(src.includes('kstDate(f.filled_at)'), 'groupByDay 가 kstDate 로 날짜를 만들지 않는다')
+    assert.doesNotMatch(src, /filled_at\.slice\(/, 'filled_at 을 slice 로 자른다 — UTC 날짜가 KST 와 하루 어긋난다')
+    ciValue('CI4')
+  })
+
+  check('G-CI5 % 분모 — 캘린더 소스에 `|| 0`·`?? 0` 0건 · 값(base 판독)', () => {
+    for (const f of [CI.webLib, CI.guiLib, CI.webQuery, CI.webComp, CI.guiComp, CI.guiMain]) {
+      const m = ciStrip(ciRead(f)).match(/\|\|\s*0\b|\?\?\s*0\b/)
+      assert.ok(!m, `${f}: 없는 값을 0 으로 접는 표현(${m && m[0]}) — 명시 분기로 쓴다`)
+    }
+    assert.ok(ciStrip(ciRead(CI.webLib)).includes('export function finitePositive('), 'finitePositive 판독 함수가 없다')
+    ciValue('CI5')
+  })
+
+  check('G-CI6 탭 배선 · GUI ⊇ 웹 — 두 tabs 에 calendar 1회 · 전략 성과 바로 다음 · 안전표시·면책 import 0 · 각주 바이트 동일', () => {
+    for (const f of ['frontend/src/routes/Main.tsx', 'gui/renderer/src/App.tsx']) {
+      const src = ciStrip(ciRead(f))
+      assert.equal((src.match(/key:\s*'calendar'/g) || []).length, 1, `${f}: key 'calendar' 가 정확히 1회가 아니다`)
+      const keys = [...src.slice(src.indexOf('const tabs: TabDef[]')).matchAll(/key:\s*'([a-z]+)'/g)].map((m) => m[1])
+      assert.equal(keys[keys.indexOf('record') + 1], 'calendar', `${f}: calendar 가 record(전략 성과) 바로 다음이 아니다: ${keys.join(',')}`)
+      assert.ok(src.includes("label: '손익 달력'"), `${f}: 탭 라벨이 손익 달력이 아니다`)
+    }
+    for (const f of [CI.webComp, CI.guiComp]) {
+      assert.doesNotMatch(ciStrip(ciRead(f)), /\b(StatusBar|SafetyBanners|Disclaimer)\b/, `${f}: 안전표시·면책을 달았다(TabShell/운용 원칙 탭 소유)`)
+    }
+    const NOTE = '손익은 (체결가 − 매수 평단) × 수량이며 수수료·거래세를 빼지 않은 값입니다 — 실계좌(모의 포함)에서는 이보다 낮습니다.'
+    for (const f of [CI.webComp, CI.guiComp, 'frontend/src/components/TrackRecordCard.tsx', 'gui/renderer/src/shared/components/TrackRecordCard.tsx']) {
+      assert.ok(ciRead(f).includes(NOTE), `${f}: 수수료·거래세 각주 문구가 전략 성과 탭과 바이트 동일하지 않다`)
+    }
+  })
+
+  check('G-CI7 실패 비접기 — fills 실패 data=null · daily_risk 실패 금액 유지·% 대조 null (값)', () => {
+    ciValue('CI7')
+  })
+
+  check('G-CI8 대조 판정 — 불일치 true · 일치 false · 부재/null null · 체결 0건+기록 true (값)', () => {
+    ciValue('CI8')
+  })
+
+  check('G-CI9 폴링·구독 — 주기 300초 이상 · Realtime 0 · 훅은 탭 컴포넌트 안에서만', () => {
+    for (const f of [CI.webHook, CI.guiHook]) {
+      const m = ciStrip(ciRead(f)).match(/CAL_POLL_MS\s*=\s*([0-9_]+)/)
+      assert.ok(m, `${f}: CAL_POLL_MS 상수가 없다`)
+      assert.ok(Number(m[1].replace(/_/g, '')) >= 300000, `${f}: 폴링 주기가 300초 미만이다(${m[1]})`)
+    }
+    for (const f of [CI.webHook, CI.guiHook, CI.webQuery, CI.guiMain, CI.webComp, CI.guiComp]) {
+      assert.doesNotMatch(ciStrip(ciRead(f)), /postgres_changes|\.channel\(/, `${f}: Realtime 구독이 있다`)
+    }
+    for (const f of ['frontend/src/routes/Main.tsx', 'gui/renderer/src/App.tsx']) {
+      assert.ok(!ciStrip(ciRead(f)).includes('usePnlCalendar'), `${f}: 달력 훅을 탭 밖에서 부른다 — 탭이 닫혀도 조회가 돈다`)
+    }
+    for (const f of [CI.webComp, CI.guiComp]) {
+      assert.ok(ciStrip(ciRead(f)).includes('usePnlCalendar('), `${f}: 달력 훅을 컴포넌트 안에서 부르지 않는다`)
+    }
+  })
+}
+// ---------------------------------------------------------------------------
 // 후보 CD — 미러 드레인은 보낸 것과 같을 때만 슬롯을 비운다 (G-CD4 · 소스)
 // 행동(전송 중 mark 경합)은 스텁 서버가 있는 test-supabase-mirror 의 G-CD1~3 이 잰다.
 // ---------------------------------------------------------------------------

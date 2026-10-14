@@ -6,6 +6,7 @@ import OperatingRulesCard from './shared/components/OperatingRulesCard'
 import DailyRiskCard from './shared/components/DailyRiskCard'
 import SignalRadarCard from './shared/components/SignalRadarCard'
 import { TabShell, type TabDef } from './shared/components/TabShell'
+import { PnlCalendar } from './shared/components/PnlCalendar'
 import { TrackRecordCard } from './shared/components/TrackRecordCard'
 import { PortfolioBoard } from './shared/components/PortfolioBoard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
@@ -271,6 +272,13 @@ export default function App() {
       key: 'record',
       label: '전략 성과',
       render: () => <TrackRecordCard key={riskDryRun ? 'dry' : 'live'} state={fillsState} />,
+    },
+    {
+      // 날짜별 매도 실현 손익(웹과 같은 화면 · 후보 CI). 실거래 고정 — `riskDryRun` 과 무관.
+      // 조회 훅은 탭 컴포넌트 안에 있어 이 탭을 볼 때만 돈다.
+      key: 'calendar',
+      label: '손익 달력',
+      render: () => <PnlCalendar />,
     },
     {
       // 산 종목의 성과가 아니라 **사지 않은 후보**의 성과다(웹과 같은 자리).

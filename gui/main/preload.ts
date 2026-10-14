@@ -47,6 +47,7 @@ export const CHANNELS = {
   dailyRiskRead: 'daily-risk:read',
   signalsRead: 'signals:read',
   fillsRead: 'fills:read',
+  pnlCalendarRead: 'pnl-calendar:read',
   positionsRead: 'positions:read',
   watchlistRead: 'watchlist:read',
   ordersRead: 'orders:read',
@@ -236,6 +237,11 @@ export interface FillsApi {
   read(dryRun: boolean): Promise<unknown>
 }
 
+/** 손익 달력 조회 (후보 CI) — 실거래 파티션 고정이라 `dryRun` 인자가 없다. **읽기 전용.** */
+export interface PnlCalendarApi {
+  read(year: number): Promise<unknown>
+}
+
 /**
  * 통합 보드 조회 (§5) — 보유·포착·오늘 주문. **읽기 전용.**
  *
@@ -356,6 +362,10 @@ const fills: FillsApi = {
   read: (dryRun) => ipcRenderer.invoke(CHANNELS.fillsRead, { dryRun }),
 }
 
+const pnlCalendar: PnlCalendarApi = {
+  read: (year) => ipcRenderer.invoke(CHANNELS.pnlCalendarRead, { year }),
+}
+
 const positions: BoardApi = {
   read: (dryRun) => ipcRenderer.invoke(CHANNELS.positionsRead, { dryRun }),
 }
@@ -384,6 +394,7 @@ contextBridge.exposeInMainWorld('operatingRules', operatingRules)
 contextBridge.exposeInMainWorld('dailyRisk', dailyRisk)
 contextBridge.exposeInMainWorld('signals', signals)
 contextBridge.exposeInMainWorld('fills', fills)
+contextBridge.exposeInMainWorld('pnlCalendar', pnlCalendar)
 contextBridge.exposeInMainWorld('positionsBoard', positions)
 contextBridge.exposeInMainWorld('watchlistBoard', watchlist)
 contextBridge.exposeInMainWorld('ordersBoard', orders)

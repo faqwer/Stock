@@ -52,7 +52,7 @@ function kstMonth(isoStr: string): string | null {
  * DB 는 웹에게 신뢰 경계라(수기 INSERT·다른 클라이언트) numeric 'NaN' 이 들어올 수 있다.
  * 가드가 없으면 그 1건이 전 지표를 NaN 으로 오염시킨다.
  */
-function hasUsablePnl(f: FillWithOrder): boolean {
+export function hasUsablePnl(f: Pick<FillWithOrder, 'pnl'>): boolean {
   return f.pnl != null && Number.isFinite(Number(f.pnl))
 }
 
@@ -69,14 +69,16 @@ function hasUsablePnl(f: FillWithOrder): boolean {
  * 실제로 세션 3 리뷰에서 표 쪽만 비유한값 가드가 빠져 있는 것이 발견됐다.
  * 취득원가가 없거나 0 이면 % 를 만들 수 없다(0 으로 채우지 않는다).
  */
-export function tradePctOf(f: FillWithOrder): number | null {
+export function tradePctOf(
+  f: Pick<FillWithOrder, 'pnl' | 'avg_buy_price' | 'qty'>,
+): number | null {
   if (!hasUsablePnl(f)) return null
   const base = Number(f.avg_buy_price ?? 0) * Number(f.qty)
   if (!Number.isFinite(base) || base <= 0) return null
   return (Number(f.pnl) / base) * 100
 }
 
-function isValidSell(f: FillWithOrder): boolean {
+export function isValidSell(f: Pick<FillWithOrder, 'side' | 'qty' | 'filled_at'>): boolean {
   return f.side === 'sell' && f.qty > 0 && kstDate(f.filled_at) !== null
 }
 
