@@ -76,12 +76,12 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `CM` — **08:55 자동 START 를 재배치 락·GUI 재배치·장후 정산 중이면 지연으로** (2026-10-18 · `aebc9e8` · 종결)
+
+수동 동기화·재배치가 락을 쥔 순간이나 GUI 재배치·장후 정산 실행 중에 08:55 자동 START 가 발화하면 차단·실패로 그날 슬롯을 소비하던 경로를 닫았다 — `tickAutoStart` 지연 사유에 셋을 더하고(09:20 상한·알림 공유 · 면제 술어 0) GUI 재배치 락 판독에 엔진과 같은 10분 나이 상한. `gui/main/daemonControl.ts` 하나 · 게이트 `G-CM1~4` · 리뷰 차단 0 · 실물 확인 대상 없음(재현이 수 ms 창). [스펙(아카이브)](archive/WORK-2026-10-18-cm-sync-lock-autostart-defer.md)
+
 ### 후보 `CL` — **전략 정원을 보유 포함으로** (2026-10-14 · 커밋 · 실물 확인 대기)
 
 커밋 `6d7c88a` · mini_pc 배포 19:45 · 스펙 [`WORK-2026-10-14-cl-strategy-capacity-holdings.md`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) · 리뷰 1회 차단 0 · `G-CL1~6` · test-gate 937(O-3 환경 실패 1 기존) · 역주입 ①~⑪.
 정원 = 그 전략 단기 매매 **동시 보유** 상한 — `build-plan` 배정 잔여 = 정원 − 보유 · 데몬 `evaluateEntry` 이중 방어(월간 보유 면제 · 맵 부재 생략) · 1단계 15건 컷은 정원 찬 전략 전용 행을 부합 묶음 **뒤로**(제외 0 · 판독 실패 = 재정렬 생략) · 귀속 불명 보유 = 모든 전략 +1 · 초과 보유는 팔지 않는다 · 판독·계수 원천 `engine/state.mjs` · ⚠️ **두 PC 같은 날 배포**(옛 빌드 데몬은 R4 를 모른다).
 
-### 후보 `W-3` — **1단계 후보 풀에 KOSPI100 캐시 풀 + 부합 우선 분할** (2026-10-14 · 커밋 · 관측 대기)
-
-커밋 `4e3895c` · `708e3ca` · 스펙 [`WORK-2026-09-28-w-candidate-pool.md`](WORK-2026-09-28-w-candidate-pool.md) · 착수 조건(W-2 장후 251봉 전수 확인 99/99) 충족 · 리뷰 2회 차단 0 · `G-W1~W7` · test-gate 932(O-3 환경 실패 1 기존).
-거래량 상위 풀 ∪ KOSPI100 캐시(장전 KIS +0 · 실패는 행 제외만 · 가산성) · 15건 컷 앞 활성 전략 부합 우선(적격성은 build-plan `strategyEligible` — 신규 진입 정지 전략 제외) · 같은 계획의 월간 보유 티커는 단기 매매에서 `CORE_SAME_PLAN` skip(사용자 판정 — 월간 보유 우선 · apply-plan D-8 전체 거부 방지) · CLAUDE.md E-7·S2 개정 · ⏳ 비-DOWNTREND 3거래일 관측(🔬 ②) · 함께 등록: 후보 `CK`(수수료·거래세 반영).
