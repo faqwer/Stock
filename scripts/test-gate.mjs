@@ -26219,6 +26219,100 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 BT-2 — GUI 정지 중 "원격에 이 PC 가 모르는 실거래 보유" 경고 + 지금 동기화 (G-BT2 ⓐ~ⓗ ·
+// docs/WORK-2026-10-18-bt2-gui-start-remote-positions-warning.md §7). 판정은 exit code 로만.
+// ⓐ·ⓑ 값 단언은 scripts/test-bt2.mjs, ⓔ 값 단언은 컴파일 산출물(gui/dist/main/sync.js — 선행 build:main).
+// ---------------------------------------------------------------------------
+console.log('\n후보 BT-2 — 원격 미지 보유 경고 · 지금 동기화 (G-BT2 ⓐ~ⓗ)')
+{
+  const btRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').replace(/\r\n/g, '\n')
+  const btStrip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const btCount = (src, re) => (src.match(re) || []).length
+  const btValue = (id) => {
+    const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'test-bt2.mjs'), '--only', id], { encoding: 'utf8' })
+    assert.equal(r.status, 0, `test-bt2 --only ${id} exit ${r.status}\n${(r.stderr || '').slice(0, 600)}`)
+  }
+  const BT = {
+    lib: 'gui/renderer/src/lib/unknownRemotePositions.ts',
+    comp: 'gui/renderer/src/components/DaemonControl.tsx',
+    app: 'gui/renderer/src/App.tsx',
+    sync: 'gui/main/sync.ts',
+    daemon: 'gui/main/daemonControl.ts',
+  }
+
+  check('G-BT2 ⓐ 차집합 값 — 원격 [A,B]·로컬 [A] → [B] · 로컬 null → 전부 · 정렬·중복 제거 · dry_run·빈 티커 무시', () => {
+    btValue('BT2a')
+  })
+
+  check('G-BT2 ⓑ 판정 불가 — 원격 null → null([] 아님)', () => {
+    btValue('BT2b')
+  })
+
+  check('G-BT2 ⓒ 표시 조건(소스) — 경고 판정에 !status.running · positionsSource === real · loading/error 가드 · App 이 riskDryRun 분기', () => {
+    const src = btStrip(btRead(BT.comp))
+    const at = src.indexOf('const unknownRemote =')
+    assert.ok(at >= 0, 'unknownRemote 판정을 찾지 못했다')
+    const end = src.indexOf('const unknownShown', at)
+    assert.ok(end > at, 'unknownShown 경계를 찾지 못했다 — 검사 범위가 파일 끝까지 늘어난다')
+    const blk = src.slice(at, end)
+    assert.ok(blk.includes('!status.running'), '!status.running 이 없다 — 가동 중 거짓 경고')
+    assert.ok(/positionsSource\s*===\s*'real'/.test(blk), "positionsSource === 'real' 이 없다")
+    assert.ok(blk.includes('!remotePositions.loading') && /remotePositions\.error\s*===\s*null/.test(blk), 'loading/error 가드가 없다')
+    assert.ok(/riskDryRun\s*\?\s*null\s*:\s*board\.positions/.test(btStrip(btRead(BT.app))), 'App 이 riskDryRun 분기로 prop 을 넘기지 않는다')
+  })
+
+  check('G-BT2 ⓓ START 무접촉(소스) — daemonControl.ts 에 BT-2 흔적 0 · START 두 버튼 disabled={!canStart} · start( 호출에 confirm 0', () => {
+    const dsrc = btStrip(btRead(BT.daemon))
+    for (const tok of ['unknownRemote', 'sync:now', 'runSyncNow', 'positions:read', 'selectRows']) {
+      assert.ok(!dsrc.includes(tok), `daemonControl.ts 에 ${tok} — START 경로가 BT-2 와 엮였다`)
+    }
+    const csrc = btStrip(btRead(BT.comp))
+    const startBtn = [...csrc.matchAll(/onClick=\{\(\) => start\([^)]*\)\}\s*\n\s*disabled=\{([^}]*)\}/g)]
+    assert.equal(startBtn.length, 2, `START 버튼 ${startBtn.length}개(2 여야 한다)`)
+    for (const m of startBtn) assert.equal(m[1], '!canStart', `START disabled 조건이 ${m[1]}`)
+    for (const line of csrc.split('\n')) {
+      if (/\bstart\(/.test(line)) assert.ok(!/confirm/.test(line), `start( 호출 줄에 confirm: ${line.trim()}`)
+    }
+    assert.equal(btCount(csrc, /canStart[^\n]*unknown|unknown[^\n]*canStart/g), 0, 'canStart 판정에 unknown 이 섞였다')
+  })
+
+  await check('G-BT2 ⓔ 버튼 인자(값) — buildSyncNowArgs deepEqual [--sync] · runSyncNow 인자 roots 1개 · --force 0 · sync-state.mjs 1곳', async () => {
+    const syncMod = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'sync.js'))
+    assert.deepEqual(syncMod.buildSyncNowArgs(), ['--sync'])
+    assert.equal(syncMod.runSyncNow.length, 1, 'runSyncNow 가 roots 외 인자를 받는다')
+    const ssrc = btRead(BT.sync)
+    assert.equal(btCount(btStrip(ssrc), /--force/g), 0, 'sync.ts 에 --force')
+    assert.equal(btCount(ssrc, /'sync-state\.mjs'/g), 1, "sync.ts 의 'sync-state.mjs' 가 1곳이 아니다")
+  })
+
+  check('G-BT2 ⓕ 실행부 공유(소스) — sync.ts 에 run( 1곳 · premarketRunning()/postmarketRunning() 각 1곳 · running 플래그 1개', () => {
+    const s = btStrip(btRead(BT.sync))
+    assert.equal(btCount(s, /\brun\(/g), 1, 'run( 호출이 1곳이 아니다 — 실행부 사본')
+    assert.equal(btCount(s, /premarketRunning\(\)/g), 1, 'premarketRunning() 이 1곳이 아니다')
+    assert.equal(btCount(s, /postmarketRunning\(\)/g), 1, 'postmarketRunning() 이 1곳이 아니다')
+    assert.equal(btCount(s, /\blet running\b/g), 1, 'running 플래그가 1개가 아니다')
+    assert.ok(/runSyncNow[\s\S]*?runSyncState\(/.test(s), 'runSyncNow 가 공유 실행부를 부르지 않는다')
+  })
+
+  check('G-BT2 ⓖ 문구 — 경고 블록에 미설정·기동하지·정지하 0 · 손절 감시 1 이상', () => {
+    const src = btRead(BT.comp)
+    const at = src.indexOf('{unknownShown && (')
+    assert.ok(at >= 0, '경고 블록을 찾지 못했다')
+    const end = src.indexOf('\n      )}', at)
+    assert.ok(end > at, '경고 블록 끝을 찾지 못했다')
+    const blk = src.slice(at, end)
+    for (const bad of ['미설정', '기동하지', '정지하']) assert.ok(!blk.includes(bad), `경고 문구에 "${bad}"`)
+    assert.ok(blk.includes('손절 감시'), '경고 문구에 "손절 감시"가 없다')
+  })
+
+  check('G-BT2 ⓗ 렌더러 순수성(소스) — 판정 함수에 window·ipc·Date·fetch 0 · `|| 0`·`?? 0` 0', () => {
+    const s = btStrip(btRead(BT.lib))
+    assert.equal(btCount(s, /\bwindow\b|\bipc|\bDate\b|\bfetch\b/gi), 0, '판정 함수가 환경을 읽는다')
+    assert.equal(btCount(s, /\|\|\s*0\b|\?\?\s*0\b/g), 0, '없는 값을 0 으로 접는 표현')
+  })
+}
+
 /**
  * 후보 BK §4.1~4.3 — 알림 본문 하나의 형식 단언. 첫 줄 길이는 grapheme(이모지·한글 1자)로 잰다.
  * 함수 선언이라 파일 어디서나(앞선 e2e 게이트 포함) 부를 수 있다.

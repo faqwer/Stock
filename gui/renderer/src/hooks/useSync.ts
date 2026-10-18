@@ -50,6 +50,8 @@ export interface UseSync {
   actionError: string | null
   lastOutput: string[] | null
   adopt(direction: 'remote' | 'local'): Promise<void>
+  /** `--sync` 단독 수동 실행(BT-2 R4). 방향을 고르지 않는다. */
+  syncNow(): Promise<void>
 }
 
 /** `usePremarket.ts` 와 같은 값 — 브리핑 1단계·장후 4단계 사이 간격보다 훨씬 짧으면 된다. */
@@ -89,14 +91,14 @@ export function useSync(): UseSync {
     }
   }, [refresh])
 
-  const adopt = useCallback(
-    async (direction: 'remote' | 'local') => {
+  const runAction = useCallback(
+    async (call: () => Promise<SyncAdoptResponse | IpcError>) => {
       if (busyRef.current) return
       busyRef.current = true
       setBusy(true)
       setActionError(null)
       try {
-        const res = await window.sync.adopt(direction)
+        const res = await call()
         if (isIpcError(res)) {
           setActionError(res.error)
           return
@@ -116,5 +118,11 @@ export function useSync(): UseSync {
     [refresh],
   )
 
-  return { status, busy, actionError, lastOutput, adopt }
+  const adopt = useCallback(
+    (direction: 'remote' | 'local') => runAction(() => window.sync.adopt(direction)),
+    [runAction],
+  )
+  const syncNow = useCallback(() => runAction(() => window.sync.now()), [runAction])
+
+  return { status, busy, actionError, lastOutput, adopt, syncNow }
 }

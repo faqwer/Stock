@@ -190,6 +190,7 @@ export default function App() {
             rollover={rollover}
             postmarket={postmarket}
             sync={sync}
+            remotePositions={riskDryRun ? null : board.positions}
           />
         </>
       ),

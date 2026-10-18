@@ -23,9 +23,10 @@ import { BASE_URL_BY_MODE } from './envFile'
  */
 
 // 채널명은 preload가 단일 출처다. 값 import는 금지(main이 preload를 실행하면 크래시).
-const CHANNELS: Pick<typeof import('./preload').CHANNELS, 'syncStatus' | 'syncAdopt'> = {
+const CHANNELS: Pick<typeof import('./preload').CHANNELS, 'syncStatus' | 'syncAdopt' | 'syncNow'> = {
   syncStatus: 'sync:status',
   syncAdopt: 'sync:adopt',
+  syncNow: 'sync:now',
 }
 
 /** 장전·장후 자동 스텝과 같은 합계 상한(R4-1·R4-2 의 `SYNC_STEP_TIMEOUT_MS`·`SYNC_TIMEOUT_MS`). */
@@ -99,11 +100,25 @@ export function buildAdoptArgs(direction: unknown): ['--sync', '--adopt', SyncAd
 
 let running = false
 
+/** 수동 "지금 동기화"(BT-2) 의 인자 — 고정 `['--sync']`. 렌더러 값은 받지 않는다. */
+export function buildSyncNowArgs(): ['--sync'] {
+  return ['--sync']
+}
+
 export async function runSyncAdopt(roots: Roots, direction: unknown): Promise<SyncAdoptResponse> {
   const tailArgs = buildAdoptArgs(direction)
   if (!tailArgs) {
     return { ok: false, result: 'failed', reason: "direction 은 'remote' 또는 'local' 이어야 합니다." }
   }
+  return runSyncState(roots, tailArgs, 'sync-adopt')
+}
+
+export function runSyncNow(roots: Roots): Promise<SyncAdoptResponse> {
+  return runSyncState(roots, buildSyncNowArgs(), 'sync-now')
+}
+
+/** adopt·now 가 공유하는 실행부 — 같은 `running` 플래그·같은 가드·같은 env. */
+async function runSyncState(roots: Roots, tailArgs: string[], logName: string): Promise<SyncAdoptResponse> {
   // 아래 세 가드는 전부 첫 await 이전에 동기적으로 돈다 — 사이에 다른 요청이 끼어들 틈이 없다.
   if (running) return { ok: false, result: 'busy', reason: '이미 실행 중입니다.' }
   // 장전 브리핑·장후 정산과 겹치면 이 spawn 이 같은 파일(settings·strategies·positions·regime)을
@@ -135,7 +150,7 @@ export async function runSyncAdopt(roots: Roots, direction: unknown): Promise<Sy
         TRADING_MODE: 'paper',
         KIS_BASE_URL: BASE_URL_BY_MODE.paper,
       },
-      { dataRoot: roots.data, name: 'sync-adopt' },
+      { dataRoot: roots.data, name: logName },
     )
     const output = tail(`${r.stdout}\n${r.stderr}`, OUTPUT_LINES)
     if (r.code === 0) {
@@ -160,4 +175,7 @@ export function registerSync(roots: Roots): void {
       return runSyncAdopt(roots, p.direction)
     },
   )
+
+  // 인자 0 — 렌더러가 무엇을 보내든 받지 않는다(BT-2).
+  ipcMain.handle(CHANNELS.syncNow, (): Promise<SyncAdoptResponse> => runSyncNow(roots))
 }

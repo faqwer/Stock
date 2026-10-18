@@ -26,6 +26,7 @@ export const CHANNELS = {
   postmarketStatus: 'postmarket:status',
   syncStatus: 'sync:status',
   syncAdopt: 'sync:adopt',
+  syncNow: 'sync:now',
   envRead: 'env:read',
   envSave: 'env:save',
   envMode: 'env:mode',
@@ -122,6 +123,8 @@ export interface PostmarketApi {
 export interface SyncApi {
   status(): Promise<unknown>
   adopt(direction: 'remote' | 'local'): Promise<unknown>
+  /** 인자 없는 `--sync` 단독 수동 실행(BT-2). */
+  now(): Promise<unknown>
 }
 
 /**
@@ -311,6 +314,7 @@ const sync: SyncApi = {
   status: () => ipcRenderer.invoke(CHANNELS.syncStatus),
   // 검증(방향이 'remote'|'local' 인지)은 main 이 한다 — 여기서 보정하면 잘못된 값이 정상 요청으로 둔갑한다.
   adopt: (direction) => ipcRenderer.invoke(CHANNELS.syncAdopt, { direction }),
+  now: () => ipcRenderer.invoke(CHANNELS.syncNow),
 }
 
 const env: EnvApi = {

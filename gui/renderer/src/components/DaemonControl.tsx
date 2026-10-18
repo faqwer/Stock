@@ -1,12 +1,15 @@
 import { useState } from 'react'
 
+import type { BoardState } from '../hooks/useBoard'
 import type { UseDaemon } from '../hooks/useDaemon'
 import { useKeepAwake } from '../hooks/useKeepAwake'
 import type { UsePostmarket } from '../hooks/usePostmarket'
 import type { UsePremarket } from '../hooks/usePremarket'
 import type { UseRollover } from '../hooks/useRollover'
 import type { UseSync } from '../hooks/useSync'
+import { unknownRemotePositions } from '../lib/unknownRemotePositions'
 import { money } from '../shared/lib/format'
+import type { PositionRow } from '../types/daemon'
 import styles from './DaemonControl.module.css'
 
 /**
@@ -35,6 +38,8 @@ interface Props {
   rollover: UseRollover
   postmarket: UsePostmarket
   sync: UseSync
+  /** 실거래 파티션의 원격 보유(보드 60초 판독 재사용). 드라이런 파티션이면 호출부가 `null` 을 넘긴다. */
+  remotePositions: BoardState<PositionRow> | null
 }
 
 function fmtClock(iso: string | null): string {
@@ -83,7 +88,7 @@ const PM_STEP_KO: Record<string, string> = {
   skipped: '미실행',
 }
 
-export default function DaemonControl({ daemon, premarket, rollover, postmarket, sync }: Props) {
+export default function DaemonControl({ daemon, premarket, rollover, postmarket, sync, remotePositions }: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
   const morningSuspend = useKeepAwake().status?.morningSuspend ?? null
   const [logOpen, setLogOpen] = useState(false)
@@ -189,6 +194,18 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
     }
     void sync.adopt(direction)
   }
+
+  // ── 원격에 이 PC 가 모르는 실거래 보유 (후보 BT-2 R1·R2) ──
+  // 표시 전용 — START(수동·자동) 의 가능 여부·disabled·확인창에 엮지 않는다(R5).
+  const unknownRemote =
+    !status.running &&
+    status.positionsSource === 'real' &&
+    remotePositions !== null &&
+    !remotePositions.loading &&
+    remotePositions.error === null
+      ? unknownRemotePositions(remotePositions.rows, status.positions)
+      : null
+  const unknownShown = unknownRemote !== null && unknownRemote.length > 0 ? unknownRemote : null
 
   const ro = rollover.status
   const roDryRun = ro?.todayDryRun ?? null
@@ -401,6 +418,27 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
         </button>
         {busy && <span className={styles.hint}>요청 처리 중…</span>}
       </div>
+
+      {unknownShown && (
+        <div className={styles.alert} role="alert">
+          <p>
+            ▲ 원격에 이 PC 가 모르는 실거래 보유가 있습니다 — {unknownShown.length}종목:{' '}
+            {unknownShown
+              .slice(0, 5)
+              .map((p) => (p.name ? `${p.ticker} ${p.name}` : p.ticker))
+              .join(', ')}
+            {unknownShown.length > 5 ? ` 외 ${unknownShown.length - 5}종목` : ''}
+          </p>
+          <p>
+            다른 PC 가 보유·관리하던 포지션일 수 있습니다. 이대로 기동하면 이 종목들은 이 PC 데몬의
+            손절 감시를 받지 않습니다.
+          </p>
+          <p>
+            → &quot;지금 동기화&quot; 를 누르면 KIS 잔고로 확인해 보유 중인 종목은 이 PC 로 가져오고,
+            보유하지 않는 종목은 원격에서 정리합니다.
+          </p>
+        </div>
+      )}
 
       {/* GUI가 정지시킬 수 없는 외부 데몬은 명령으로 안내한다(고아 데몬 관리). */}
       {status.owner === 'external' && status.pid != null && (
@@ -694,6 +732,19 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
           <span className={`${styles.badge} ${syncBadge.cls}`}>
             {syncBadge.mark} 상태 동기화: {syncBadge.text}
           </span>
+          <button
+            type="button"
+            className={styles.btn}
+            onClick={() => void sync.syncNow()}
+            disabled={sync.busy || status.running}
+            title={
+              status.running
+                ? '데몬 가동 중에는 동기화하지 않습니다 — 정지 뒤 누르십시오.'
+                : '원격과 이 PC 의 상태를 확인해 맞춥니다(충돌은 쓰지 않고 멈춥니다).'
+            }
+          >
+            지금 동기화
+          </button>
           {sync.busy && <span className={styles.hint}>실행 중…</span>}
         </div>
 

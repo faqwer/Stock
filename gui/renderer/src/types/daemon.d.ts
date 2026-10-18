@@ -67,6 +67,8 @@ declare global {
     sync: {
       status(): Promise<SyncStatus | IpcError>
       adopt(direction: 'remote' | 'local'): Promise<SyncAdoptResponse | IpcError>
+      /** `--sync` 단독 수동 실행(BT-2). 인자 없음. */
+      now(): Promise<SyncAdoptResponse | IpcError>
     }
     /**
      * 로컬 설정(§7.1). **시크릿 값은 이 표면으로 내려오지 않는다** — `set: true/false`뿐이다.
