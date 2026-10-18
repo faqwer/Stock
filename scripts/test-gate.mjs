@@ -1750,18 +1750,20 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   /**
    * ★ **spawn 방지 안전벨트.** 아래 케이스들은 게이트를 통과하는 `.env` 를 쓴다 — 지연이
    *   동작하지 않으면 `startDaemon` 이 **진짜 데몬을 띄운다**(구현 전 실행에서 실제로 관측했다).
-   *   재배치 훅을 켜 두면 `checkStartBlocked` 를 통과해도 spawn 직전에 멈춘다.
+   *   "기동 요청이 이미 진행 중" 409(`starting`)를 켜 두면 `checkStartBlocked` 를 통과해도
+   *   spawn 직전에 멈춘다 — 그 409 는 `startDaemon` 의 진행 중 작업 검사 **뒤**라 거기 닿으면
+   *   앞의 모든 409 를 통과했다는 뜻이다.
    *
-   *   ⚠️ **브리핑 훅을 쓰면 안 된다** — 후보 AG §2.7.1 이후 그 훅은 `tickAutoStart` 에서
-   *   **지연 사유**라, 안전벨트로 쓰면 아래 케이스들이 전부 `deferred` 로 접혀 초록인 채
-   *   죽는다(재배치 훅은 `startDaemon` 안에서만 보므로 판정을 가리지 않는다).
+   *   ⚠️ **브리핑·재배치·정산 훅을 쓰면 안 된다** — 후보 AG §2.7.1·CM 이후 그 훅들은
+   *   `tickAutoStart` 에서 **지연 사유**라, 안전벨트로 쓰면 아래 케이스들이 전부 `deferred` 로
+   *   접혀 초록인 채 죽는다(`starting` 은 `startDaemon` 안에서만 보므로 판정을 가리지 않는다).
    */
   const withNoSpawn = async (fn) => {
-    daemonControl.setRolloverProbe(() => true)
+    daemonControl._setStartingForTest(true)
     try {
       return await fn()
     } finally {
-      daemonControl.setRolloverProbe(() => false)
+      daemonControl._setStartingForTest(false)
     }
   }
 
@@ -1841,13 +1843,14 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
       // 편성이 끝나면(락 해제) 다음 폴링이 정상 경로로 간다. 여기서 'started' 를 요구하지
       // 않는 이유: 성공 경로는 **진짜 데몬을 spawn** 한다 — 테스트가 KIS 프로세스를 띄우면 안 된다.
-      // 대신 재배치 락으로 갈아 끼워 "지연이 풀리고 게이트가 다시 평가된다" 를 확인한다.
+      // 대신 즉시 차단 사유(.env 없음)로 갈아 끼워 "지연이 풀리고 게이트가 다시 평가된다" 를 확인한다
+      // (후보 CM 이후 재배치 락은 지연 사유라 이 자리에 못 쓴다).
       unlinkSync(join(dataRoot, 'state', 'build-plan.pid'))
-      writeFileSync(join(dataRoot, 'state', 'rollover.pid'), String(process.pid))
+      unlinkSync(join(dataRoot, '.env'))
       const resumed = await withNoSpawn(() => atFixedTime('2026-08-07T08:56:20+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(resumed, 'blocked', `락 해제 후 재평가되지 않았다 (실제: ${resumed})`)
       assert.equal(calls.length, 1, `다른 사유는 즉시 알린다 — 알림 ${calls.length}건`)
-      assert.match(calls[0], /재배치 실행 중/, `사유가 실려야 한다: ${calls[0]}`)
+      assert.match(calls[0], /\.env 없음/, `사유가 실려야 한다: ${calls[0]}`)
     } finally {
       daemonControl._setTelegramNotifierForTest(null)
       rmSync(dataRoot, { recursive: true, force: true })
@@ -1997,6 +2000,117 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
   })
 
   // -------------------------------------------------------------------------
+  // 후보 CM — 재배치 락(동기화·재배치)·GUI 재배치·GUI 정산 중 자동 START 는 차단이 아니라 지연
+  // (스펙 WORK-2026-10-18-cm-sync-lock-autostart-defer · 지연 사유 ⊇ startDaemon 409)
+  // -------------------------------------------------------------------------
+  /** 재배치 락. 나이 판정이 `Date.now()`(고정 시각) 기준이라 mtime 을 명시로 준다. */
+  const writeRolloverLock = (dataRoot, mtime) => {
+    const file = join(dataRoot, 'state', 'rollover.pid')
+    writeFileSync(file, String(process.pid))
+    utimesSync(file, mtime, mtime)
+  }
+  const cmRun = async (tag, fn) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), `cm-${tag}-`))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    writeGateEnv(dataRoot)
+    const calls = []
+    daemonControl._setTelegramNotifierForTest(async (m) => calls.push(m))
+    daemonControl._resetAutoStartFiredForTest()
+    try {
+      await fn({ repo: process.cwd(), data: dataRoot }, calls)
+    } finally {
+      daemonControl.setRolloverProbe(() => false)
+      daemonControl.setPostmarketProbe(() => false)
+      daemonControl.setPremarketProbe(() => false)
+      daemonControl._setTelegramNotifierForTest(null)
+      daemonControl._resetAutoStartFiredForTest()
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+  const cmTick = (roots, iso) => withNoSpawn(() => atFixedTime(iso, () => daemonControl.tickAutoStart(roots, cal)))
+
+  await check('G-CM1 재배치 락이 있으면 08:55 는 지연(알림 0) · 09:20 상한 알림 1건 · 락 해제 후 기동 경로 재진입', async () => {
+    await cmRun('lock', async (roots, calls) => {
+      // ⓐ
+      writeRolloverLock(roots.data, new Date(Date.parse('2026-08-07T08:54:59+09:00')))
+      const a = await cmTick(roots, '2026-08-07T08:55:00+09:00')
+      assert.equal(a, 'deferred', `재배치 락 중 자동 START 가 지연이 아니다 (실제: ${a}) — 슬롯 소비 = 그날 감시 0`)
+      assert.equal(calls.length, 0, `지연은 조용하다 — 알림 ${calls.length}건`)
+      assert.equal(existsSync(join(roots.data, 'logs')), false, '지연인데 spawn 경로로 갔다')
+      // ⓑ 락이 계속 살아 있다(touch) → 상한 도달
+      writeRolloverLock(roots.data, new Date(Date.parse('2026-08-07T09:19:00+09:00')))
+      const b = await cmTick(roots, '2026-08-07T09:20:00+09:00')
+      assert.equal(b, 'blocked', `09:20 상한에서 확정되지 않았다 (실제: ${b})`)
+      assert.equal(calls.length, 1, `상한 알림은 정확히 1건 (실제: ${calls.length})`)
+      assert.ok(calls[0].includes('재배치 실행 중'), `상한 알림에 지연 사유가 없다: ${calls[0]}`)
+      assert.ok(calls[0].includes('익일 라인 재배치 또는 상태 동기화'), `상한 알림의 찾을 대상 라벨이 없다: ${calls[0]}`)
+      assert.ok(!calls[0].includes(String(process.pid)), `상한 알림 본문에 pid 가 실렸다(BK): ${calls[0]}`)
+    })
+    await cmRun('resume', async (roots, calls) => {
+      // ⓒ 지연 → 락 해제 → 다음 틱(지연 키)이 startDaemon 스텁(starting 409 → failed)에 닿는다
+      writeRolloverLock(roots.data, new Date(Date.parse('2026-08-07T08:54:59+09:00')))
+      assert.equal(await cmTick(roots, '2026-08-07T08:55:00+09:00'), 'deferred')
+      unlinkSync(join(roots.data, 'state', 'rollover.pid'))
+      const c = await cmTick(roots, '2026-08-07T08:55:20+09:00')
+      assert.equal(c, 'failed', `락 해제 후 지연 키로 기동 경로에 재진입하지 않았다 (실제: ${c})`)
+      assert.equal(existsSync(join(roots.data, 'logs')), false, '실제 데몬 spawn 이 시도됐다')
+    })
+  })
+
+  await check('G-CM2 GUI 재배치(미리보기 포함)·GUI 장후 정산 훅 중 08:55 는 지연 (경로 C · Q2)', async () => {
+    await cmRun('rollover-probe', async (roots, calls) => {
+      daemonControl.setRolloverProbe(() => true)
+      const r = await cmTick(roots, '2026-08-07T08:55:00+09:00')
+      assert.equal(r, 'deferred', `GUI 재배치 중 자동 START 가 지연이 아니다 (실제: ${r}) — startDaemon 409 가 슬롯을 소비한다`)
+      assert.equal(calls.length, 0, `지연에 알림 ${calls.length}건`)
+    })
+    await cmRun('postmarket-probe', async (roots, calls) => {
+      daemonControl.setPostmarketProbe(() => true)
+      const r = await cmTick(roots, '2026-08-07T08:55:00+09:00')
+      assert.equal(r, 'deferred', `GUI 장후 정산 중 자동 START 가 지연이 아니다 (실제: ${r})`)
+      assert.equal(calls.length, 0, `지연에 알림 ${calls.length}건`)
+      const d = await cmTick(roots, '2026-08-07T09:20:00+09:00')
+      assert.equal(d, 'blocked', `정산 지연이 상한에서 확정되지 않았다 (실제: ${d})`)
+      assert.ok(calls.length === 1 && calls[0].includes('장후 정산 실행 중') && calls[0].includes('→ 장후 정산이'),
+        `정산 지연 상한 알림의 사유·라벨이 어긋났다: ${calls.join(' | ')}`)
+    })
+  })
+
+  await check('G-CM3 재배치 락 + 장전 브리핑 동시 → 지연 (①\' 회귀: 락 ms 창이 브리핑 지연을 차단으로 덮지 않는다)', async () => {
+    await cmRun('both', async (roots, calls) => {
+      writeRolloverLock(roots.data, new Date(Date.parse('2026-08-07T08:54:59+09:00')))
+      daemonControl.setPremarketProbe(() => true)
+      const r = await cmTick(roots, '2026-08-07T08:55:00+09:00')
+      assert.equal(r, 'deferred', `락 + 브리핑 동시에 지연이 아니다 (실제: ${r})`)
+      assert.equal(calls.length, 0, `지연에 알림 ${calls.length}건`)
+    })
+  })
+
+  await check('G-CM4 GUI 재배치 락 나이 상한 == 엔진(10분) · 11분 된 락은 START 를 막지 않는다', async () => {
+    const minutesOf = (path, label) => {
+      const m = readFileSync(path, 'utf8').match(/ROLLOVER_LOCK_MAX_AGE_MS\s*=\s*(\d+)\s*\*\s*60\s*\*\s*1000/)
+      assert.ok(m, `${label} 에 ROLLOVER_LOCK_MAX_AGE_MS 선언이 없다`)
+      return Number(m[1])
+    }
+    const engine = minutesOf(join(REPO_ROOT_PATH, 'engine', 'daemonPid.mjs'), 'engine/daemonPid.mjs')
+    const gui = minutesOf(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'gui/main/daemonControl.ts')
+    assert.equal(gui, engine, `GUI(${gui}분)와 엔진(${engine}분)의 재배치 락 상한이 갈라졌다`)
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
+    const start = src.indexOf('function liveRolloverPidFromFile(')
+    const body = src.slice(start, src.indexOf('\n}\n', start))
+    assert.ok(start >= 0 && /statSync\([^)]*\)\.mtimeMs\s*>\s*ROLLOVER_LOCK_MAX_AGE_MS/.test(body),
+      'liveRolloverPidFromFile 에 나이 판정이 없다 — stale 락(pid 재사용)이 GUI 만 막는다')
+    await cmRun('stale', async (roots, calls) => {
+      writeRolloverLock(roots.data, new Date(Date.parse('2026-08-07T08:44:00+09:00')))
+      const blocked = await atFixedTime('2026-08-07T08:55:00+09:00', () =>
+        daemonControl._buildStatusForTest(roots, () => null, cal).startBlocked)
+      assert.equal(blocked, null, `11분 된 재배치 락이 START 를 막는다: ${JSON.stringify(blocked)}`)
+      const r = await cmTick(roots, '2026-08-07T08:55:00+09:00')
+      assert.equal(r, 'failed', `stale 락이 자동 START 를 지연·차단했다 (실제: ${r})`)
+    })
+  })
+
+  // -------------------------------------------------------------------------
   // 후보 AG §2.7.1 — `premarketRunning()` 을 지연 사유로 승격 (G-AG16)
   //
   // 잠그는 것: **락이 풀린 구간**이다. 2단계는 `apply-plan` 으로 끝나는데 그 스크립트는
@@ -2124,7 +2238,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       const b = await withNoSpawn(() => bwWithHooks(true, true, () => daemonControl._startDaemonForTest(roots, false)))
       assert.equal(b?.code, 409, `안전벨트 409 가 아니다: ${JSON.stringify(b)}`)
       assert.doesNotMatch(b.error, /장전 브리핑/, `공존 브리핑인데 브리핑 409 가 났다: ${b.error}`)
-      assert.match(b.error, /익일 라인 재배치가 실행 중입니다/, `spawn 스텁(재배치 훅)에 도달하지 않았다: ${b.error}`)
+      assert.match(b.error, /기동 요청이 이미 진행 중입니다/, `spawn 스텁(starting)에 도달하지 않았다: ${b.error}`)
       assert.equal(existsSync(join(dataRoot, 'logs')), false, 'spawn 했다 — 안전벨트가 안 걸렸다')
     } finally {
       rmSync(dataRoot, { recursive: true, force: true })
@@ -2142,7 +2256,7 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
       assert.equal(sa, null, `공존 브리핑의 편성 락이 배너·버튼을 막는다: ${JSON.stringify(sa)}`)
       const a = await withNoSpawn(() => bwWithHooks(true, true, () => daemonControl._startDaemonForTest(roots, false)))
       assert.doesNotMatch(a?.error ?? '', /계획 편성 실행 중/, `공존 브리핑인데 편성 사유 409: ${a?.error}`)
-      assert.match(a?.error ?? '', /익일 라인 재배치가 실행 중입니다/, `spawn 스텁에 도달하지 않았다: ${a?.error}`)
+      assert.match(a?.error ?? '', /기동 요청이 이미 진행 중입니다/, `spawn 스텁에 도달하지 않았다: ${a?.error}`)
       // ⓑ 공존 아님(브리핑 중 · 브리핑 없음 둘 다) → 현행 그대로
       const sb = await bwWithHooks(true, false, () => status().startBlocked)
       assert.equal(sb?.reason, '계획 편성 실행 중', `공존 아닌 브리핑에서 편성 사유가 사라졌다: ${JSON.stringify(sb)}`)
@@ -2293,12 +2407,13 @@ if (existsSync(guiDaemonControlJs) && existsSync(guiScheduleJs)) {
 
   await check('G-AP1 ⓔ 게이트 차단은 NOT_STARTED — 사유는 짧은 라벨(상세·pid 없음)', async () => {
     await apRun('gate', async (roots) => {
-      writeFileSync(join(roots.data, 'state', 'rollover.pid'), String(process.pid))
+      // 상세에 경로가 섞이는 즉시 차단 사유 — 후보 CM 이후 재배치 락은 지연 사유라 .env 없음으로 잰다.
+      unlinkSync(join(roots.data, '.env'))
       const r = await withNoSpawn(() => atFixedTime('2026-08-07T08:55:00+09:00', () => daemonControl.tickAutoStart(roots, cal)))
       assert.equal(r, 'blocked', `전제: 차단이어야 한다 (실제: ${r})`)
       const s = apPhase('2026-08-07T08:55:30+09:00')
       assert.equal(s.phase, 'NOT_STARTED', `게이트 차단을 ${s.phase} 로 읽었다`)
-      assert.equal(s.notStartedReason, '재배치 실행 중', `사유=${s.notStartedReason}`)
+      assert.equal(s.notStartedReason, '.env 없음', `사유=${s.notStartedReason}`)
     })
   })
 
@@ -2690,7 +2805,9 @@ console.log('\n재배치 ↔ 데몬 기동 상호 배제 (rollover.pid)')
   check('★ GUI 기동 게이트도 파일 락을 본다 (rolloverBusy 훅이 못 보는 CLI 경로)', () => {
     const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'daemonControl.ts'), 'utf8')
     assert.match(src, /liveRolloverPidFromFile/, 'GUI 가 rollover.pid 를 보지 않는다')
-    assert.match(src, /reason: '재배치 실행 중'/, 'checkStartBlocked 가 사유를 내지 않는다 — 배너에 안 뜬다')
+    // 후보 CM — 사유 문자열은 지연 사유 상수와 한 벌이다(문구 불변 · 배너·수동 START 차단 동일).
+    assert.match(src, /AUTO_START_ROLLOVER_DEFER_REASON = '재배치 실행 중'/, '재배치 사유 상수가 없거나 문구가 바뀌었다')
+    assert.match(src, /reason: AUTO_START_ROLLOVER_DEFER_REASON/, 'checkStartBlocked 가 사유를 내지 않는다 — 배너에 안 뜬다')
   })
 
   check('★★ 살아 있는 남의 락은 덮지 않는다 — 덮으면 먼저 끝난 쪽이 남의 락을 지운다', () => {
@@ -22633,9 +22750,9 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
       const d = await bg3At(`${iso}T09:02:40+09:00`, () => bg3Dc.tickAutoStart(roots, cal))
       assert.equal(d, 'deferred', `무장된 자동 START 가 브리핑 중 지연되지 않았다: ${d}`)
       assert.equal(notes.length, 0, `지연에 알림 ${notes.length}건`)
-      // 브리핑 종료 → 기동 시도. spawn 은 재배치 훅이 startDaemon 안에서 막는다(409 → failed · 실프로세스 0).
+      // 브리핑 종료 → 기동 시도. spawn 은 starting 훅이 startDaemon 안에서 막는다(409 → failed · 실프로세스 0).
       bg3Dc.setPremarketProbe(() => false)
-      bg3Dc.setRolloverProbe(() => true)
+      bg3Dc._setStartingForTest(true)
       const f = await bg3At(`${iso}T09:05:00+09:00`, () => bg3Dc.tickAutoStart(roots, cal))
       assert.equal(f, 'failed', `무장 키가 기동 경로(startDaemon)에 닿지 않았다: ${f}`)
       assert.equal(existsSync(join(data, 'logs')), false, '실제 데몬 spawn 이 시도됐다')
@@ -22646,7 +22763,7 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
       const isoLate = '2026-02-16'
       assert.equal(bg3CalMod.isListedHoliday(new Date(`${isoLate}T12:00:00+09:00`)), true, '픽스처 날짜가 달력 휴장일이 아니다')
       bg3Dc._resetAutoStartFiredForTest()
-      bg3Dc.setRolloverProbe(() => false)
+      bg3Dc._setStartingForTest(false)
       const lateMin = bg3Dc.AUTO_START_DEFER_DEADLINE_MIN - ahPremarket.PREMARKET_MAX_MINUTES + 1
       const lateAt = new Date(`${isoLate}T09:00:00+09:00`)
       lateAt.setUTCMinutes(lateAt.getUTCMinutes() + (lateMin - 9 * 60))
@@ -22668,13 +22785,13 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
       assert.equal(outLate, 'open-too-late', `TOO_LATE 전제가 깨졌다: ${outLate}`)
       assert.equal(lateBriefs, 0, 'TOO_LATE 인데 브리핑이 돌았다')
       assert.equal(arms, 2, `TOO_LATE 에 무장하지 않았다(누적 ${arms}) — 그날 손절 감시 0`)
-      bg3Dc.setRolloverProbe(() => true)
+      bg3Dc._setStartingForTest(true)
       const lateStartAt = new Date(lateAt.getTime() + 20_000).toISOString()
       const fl = await bg3At(lateStartAt, () => bg3Dc.tickAutoStart(roots, cal))
       assert.equal(fl, 'failed', `TOO_LATE 무장 키가 기동 경로에 닿지 않았다: ${fl}`)
       assert.equal(existsSync(join(data, 'logs')), false, '실제 데몬 spawn 이 시도됐다')
     } finally {
-      bg3Dc.setRolloverProbe(() => false)
+      bg3Dc._setStartingForTest(false)
       bg3Dc.setPremarketProbe(() => false)
       bg3Dc._setTelegramNotifierForTest(null)
       bg3Dc._resetAutoStartFiredForTest()

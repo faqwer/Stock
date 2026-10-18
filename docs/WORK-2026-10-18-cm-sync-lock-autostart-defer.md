@@ -49,7 +49,7 @@
    6. 그 외 `null`
    - 2번이 `premarketRunning()` 과 동시에 참이면 2번이 이긴다 — **어느 쪽이든 지연**이므로 결과 동일(①' 해소).
    - 그 밖의 `blocked` 사유(.env·live·모드·필수 키)는 지금처럼 **즉시 차단**.
-3. 09:20 상한 도달 알림의 `pending` 라벨: 재배치 사유 → `'익일 라인 재배치 또는 상태 동기화'`(사용자가 찾을 대상이 둘이라 둘 다 적는다) · 정산 사유 → `'장후 정산'`. 기존 두 라벨 불변. 상한 도달 시 `detail` 은 `blocked?.detail ?? <사유별 고정 문구>`(in-process 사유는 `blocked` 가 null 이므로 사유별 고정 문구가 필요 — "자동 기동하지 않습니다. 수동 START 가 필요합니다." 결 유지).
+3. 09:20 상한 도달 알림의 `pending` 라벨: 재배치 사유 → `'익일 라인 재배치 또는 상태 동기화 작업'`(사용자가 찾을 대상이 둘이라 둘 다 적는다) · 정산 사유 → `'장후 정산'`. 기존 두 라벨 불변. 상한 도달 시 `detail` 은 `blocked?.detail ?? <사유별 고정 문구>`(in-process 사유는 `blocked` 가 null 이므로 사유별 고정 문구가 필요 — "자동 기동하지 않습니다. 수동 START 가 필요합니다." 결 유지).
 4. `liveRolloverPidFromFile` 에 엔진과 같은 **10분 나이 상한**을 둔다(`ROLLOVER_LOCK_MAX_AGE_MS = 10 * 60 * 1000` 사본 · `liveBuildPlanPidFromFile` 과 같은 형태 · `statSync` 실패 = null). 이유: 규칙 2 이후 stale 락(pid 재사용)이 08:55 즉시 차단 알림이 아니라 **09:20 상한 알림**으로 늦어진다 — 엔진이 이미 무시하는 락을 GUI 만 보며 25분을 버리지 않게 한다.
 5. `effectiveStartBlocked`·`checkStartBlocked` 본문의 판정 축은 건드리지 않는다(`rolloverBusy`·`postmarketBusy` 를 `checkStartBlocked` 에 넣지 않는다 — `G-BW6` 축: 파일만 본다).
 

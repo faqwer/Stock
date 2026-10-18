@@ -154,6 +154,21 @@ const AUTO_START_DEFER_REASON = '계획 편성 실행 중'
  */
 const AUTO_START_PREMARKET_DEFER_REASON = '장전 브리핑 실행 중'
 /**
+ * 세 번째·네 번째 지연 사유 (후보 CM). 재배치 락(`state/rollover.pid` — `rollover-lines` 와
+ * 상태 동기화의 포지션 쓰기가 공유)·GUI 재배치(미리보기 포함)·GUI 장후 정산은 전부 "끝나면
+ * 기동" 이 정답인 진행 중 작업이다 — 차단하면 슬롯이 소비돼 그날 감시가 0 이 된다.
+ * 진짜 재배치와 동기화를 구분하지 않는다(CM Q1 · 출처 태그·새 락 파일이 필요해진다).
+ * ⚠️ 재배치 사유 문자열은 `checkStartBlocked` 배너·수동 START 차단 문구와 **같은 값**이다.
+ */
+const AUTO_START_ROLLOVER_DEFER_REASON = '재배치 실행 중'
+const AUTO_START_POSTMARKET_DEFER_REASON = '장후 정산 실행 중'
+/**
+ * 재배치 락의 나이 상한 — **`engine/daemonPid.mjs`의 `ROLLOVER_LOCK_MAX_AGE_MS`와 같은 값(10분)
+ * 이어야 한다**(G-CM4 가 리터럴을 대조한다). 엔진이 이미 무시하는 stale 락(pid 재사용)을 GUI 만
+ * 보고 09:20 상한까지 자동 START 를 지연시키지 않게 한다(후보 CM 규칙 4).
+ */
+const ROLLOVER_LOCK_MAX_AGE_MS = 10 * 60 * 1000
+/**
  * 지연 상한 — KST 09:20 (후보 AG §2.7.2). 설정으로 노출하지 않는다(스펙 확정값).
  *
  * 🚨 **`AUTO_START_TIMES` 와 반드시 함께 움직인다.** 상한이 슬롯보다 앞이면 슬롯은
@@ -380,7 +395,7 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
   const cliRolloverPid = liveRolloverPidFromFile(dataRoot)
   if (cliRolloverPid) {
     return {
-      reason: '재배치 실행 중',
+      reason: AUTO_START_ROLLOVER_DEFER_REASON,
       detail: `익일 라인 재배치가 명령줄에서 실행 중입니다 (pid ${cliRolloverPid}). 지금 기동하면 데몬이 포지션 파일을 덮어써 손절선 상향이 유실됩니다.`,
     }
   }
@@ -584,9 +599,18 @@ function livePidFromFile(dataRoot: string): number | null {
  * 자리다. stale 은 살아 있지 않은 것으로 본다 — 크래시가 남긴 파일이 아침 기동을 막으면 안 된다.
  */
 function liveRolloverPidFromFile(dataRoot: string): number | null {
-  const raw = readFileSync_safe(resolve(dataRoot, 'state', 'rollover.pid'))
+  const file = resolve(dataRoot, 'state', 'rollover.pid')
+  const raw = readFileSync_safe(file)
   const filePid = raw ? Number(raw.trim()) : NaN
-  return pidAlive(filePid) ? filePid : null
+  if (!pidAlive(filePid)) return null
+  // 엔진(`runningRolloverPid`)과 같은 나이 상한 — Windows 타임아웃 kill 은 exit 훅을 안 돌려
+  // 파일이 남고, pid 가 재사용되면 GUI 만 영구히 막는다(후보 CM 규칙 4).
+  try {
+    if (Date.now() - statSync(file).mtimeMs > ROLLOVER_LOCK_MAX_AGE_MS) return null
+  } catch {
+    return null
+  }
+  return filePid
 }
 
 /**
@@ -1048,6 +1072,15 @@ export function _resetAutoStartFiredForTest(): void {
 
 /** 테스트가 수동 START·상태 조회 실경로를 부른다(BW G-BW2·3). 프로덕션은 IPC 경로만 쓴다. */
 export const _startDaemonForTest = startDaemon
+
+/**
+ * 테스트의 spawn 방지 안전벨트 — `startDaemon` 의 "기동 요청이 이미 진행 중" 409 를 켠다.
+ * 이 409 는 `tickAutoStart` 의 지연 사유가 아니라 판정을 가리지 않는다(후보 CM 이후 재배치·
+ * 정산 훅은 지연 사유라 안전벨트로 못 쓴다). 프로덕션은 부르지 않는다.
+ */
+export function _setStartingForTest(v: boolean): void {
+  starting = v
+}
 export const _buildStatusForTest = buildStatus
 
 /** 테스트가 기동 확인 창(BC R1)을 줄인다. 프로덕션은 부르지 않는다. */
@@ -1148,7 +1181,7 @@ export async function tickHangWatch(
  * 순서:
  *   1) `dueTrigger` 로 발화 여부 판정 (휴장일·중복·소급 없음)
  *   2) 이미 데몬이 가동 중이면 조용히 스킵(알림도 안 낸다 — 사용자가 수동으로 켠 상태)
- *   3) `checkStartBlocked` + `premarketRunning()` — 우회로 없음. 편성·브리핑 중이면 **지연**,
+ *   3) `checkStartBlocked` + 진행 중 작업 훅 — 우회로 없음. 편성·재배치·정산·브리핑 중이면 **지연**,
  *      그 외 차단 사유는 텔레그램으로 알린다
  *   4) `startDaemon(roots, dryRun=false)` — U-1 결정: 항상 실거래
  *   5) 성공/실패 알림 (모드·드라이런 여부·계획 유무·`live` 여부 문구 구분)
@@ -1204,12 +1237,21 @@ export async function tickAutoStart(
   //   ⚠️ 명령줄로 직접 돌린 `node scripts/premarket.mjs` 는 이 플래그를 세우지 않는다 —
   //   그 경로의 `apply-plan` 구간은 **수용된 잔여**다(⛔ 여기에 새 락을 만들지 마라:
   //   `premarket.mjs` 가 락을 쥐면 자식 `build-plan` 이 "이미 실행 중" 으로 죽는다).
+  //   ★ 후보 CM — 재배치 락(파일)·GUI 재배치·GUI 장후 정산도 지연이다(지연 사유 ⊇ startDaemon 409).
+  //   재배치 파일 사유가 브리핑보다 앞서도 결과는 같다(둘 다 지연) — 옛 순서는 브리핑 중 락 ms 창에
+  //   걸린 틱을 차단으로 끝냈다. ⛔ 여기에 수동 START 면제 술어를 넣지 마라(BW).
   const deferReason =
-    blocked?.reason === AUTO_START_DEFER_REASON
+    blocked?.reason === AUTO_START_DEFER_REASON || blocked?.reason === AUTO_START_ROLLOVER_DEFER_REASON
       ? blocked.reason
-      : !blocked && premarketRunning()
-        ? AUTO_START_PREMARKET_DEFER_REASON
-        : null
+      : blocked
+        ? null
+        : rolloverBusy()
+          ? AUTO_START_ROLLOVER_DEFER_REASON
+          : postmarketBusy()
+            ? AUTO_START_POSTMARKET_DEFER_REASON
+            : premarketRunning()
+              ? AUTO_START_PREMARKET_DEFER_REASON
+              : null
   if (deferReason) {
     const { hh, mm } = cal.kstParts(new Date())
     if (hh * 60 + mm < AUTO_START_DEFER_DEADLINE_MIN) {
@@ -1230,9 +1272,19 @@ export async function tickAutoStart(
     //   (브리핑 지연인데 "편성을 끝내고" 라고 하면 엉뚱한 곳을 보게 된다).
     const detail =
       blocked?.detail ??
-      '장전 브리핑 2단계가 아직 실행 중입니다 — 자동 기동하지 않습니다. 수동 START 가 필요합니다.'
+      (deferReason === AUTO_START_ROLLOVER_DEFER_REASON
+        ? '익일 라인 재배치가 아직 실행 중입니다 — 자동 기동하지 않습니다. 수동 START 가 필요합니다.'
+        : deferReason === AUTO_START_POSTMARKET_DEFER_REASON
+          ? '장후 정산이 아직 실행 중입니다 — 자동 기동하지 않습니다. 수동 START 가 필요합니다.'
+          : '장전 브리핑 2단계가 아직 실행 중입니다 — 자동 기동하지 않습니다. 수동 START 가 필요합니다.')
     const pending =
-      deferReason === AUTO_START_PREMARKET_DEFER_REASON ? '장전 브리핑(2단계)' : '계획 편성'
+      deferReason === AUTO_START_PREMARKET_DEFER_REASON
+        ? '장전 브리핑(2단계)'
+        : deferReason === AUTO_START_ROLLOVER_DEFER_REASON
+          ? '익일 라인 재배치 또는 상태 동기화 작업'
+          : deferReason === AUTO_START_POSTMARKET_DEFER_REASON
+            ? '장후 정산'
+            : '계획 편성'
     // 후보 BK — detail 은 pid 가 섞일 수 있어(편성 락) 로그로만 남긴다. 본문은 사유 라벨.
     console.log(`[gui] 데몬 자동 START ${key} 지연 상한 상세 — ${detail}`)
     await sendAutoStartNotification(
