@@ -4,7 +4,7 @@ import type { PostmarketResponse, PostmarketStatus } from '../hooks/usePostmarke
 import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
 import type { SyncAdoptResponse, SyncStatus } from '../hooks/useSync'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
-import type { Capital, CapitalVerdict, Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
+import type { Capital, CapitalVerdict, CommissionVerdict, Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
 
 import type { Candle } from '../shared/types/candles'
 import type { Snapshot } from '../shared/types/snapshot'
@@ -116,6 +116,10 @@ declare global {
       saveCapital(capital: Capital): Promise<{ ok: true; saved: string } | IpcError>
       /** 검증만 — 쓰기 없음 · 잠금 무관. 입력 변경마다 불러 빨강을 정한다. */
       validateCapital(capital: unknown): Promise<CapitalVerdict | IpcError>
+      /** 수수료율 저장(후보 CK · 표시 전용) — 잠금 없음 · 검증 실패 400(문구는 main `validateCommission`). */
+      saveCommission(raw: string): Promise<{ ok: true; saved: string } | IpcError>
+      /** 검증만 — 쓰기 없음. */
+      validateCommission(raw: string): Promise<CommissionVerdict | IpcError>
     }
     /**
      * 캔들 조회(T-1d 세션 3). **읽기 전용** — 파일 없으면 null(차트만 빔).
@@ -293,6 +297,8 @@ export interface FillsResult {
   limitReached: boolean
   /** orders 조인 실패 — 지표는 멀쩡하지만 사유·전략 컬럼이 빈다. */
   ordersJoinFailed: boolean
+  /** 로컬 settings `commission_pct` 원값(후보 CK) — 판정은 `shared/lib/tradeCosts.ts::readCommissionPct`. */
+  commissionPct: unknown
   error: string | null
 }
 
@@ -306,6 +312,8 @@ export interface PnlCalendarResult {
   riskError: string | null
   limitReached: boolean
   earliestYear: number | null
+  /** 로컬 settings `commission_pct` 원값(후보 CK) — 판정은 `shared/lib/tradeCosts.ts::readCommissionPct`. */
+  commissionPct: unknown
   error: string | null
 }
 

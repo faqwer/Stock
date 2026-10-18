@@ -6,14 +6,17 @@ import { ipcMain } from 'electron'
 import type { Roots } from './config'
 import { daemonRunning, guard, premarketRunning } from './daemonControl'
 import {
+  COMMISSION_PCT_DEFAULT,
   CORE_MAX_POSITIONS_LIMIT,
   MAX_POSITION_SIZE_PCT,
   readSettings,
   readStrategies,
   validateCapital,
+  validateCommission,
   validateMapping,
   validateStrategy,
   writeCapital,
+  writeCommission,
   writeMapping,
   writeStrategy,
   type CapitalCode,
@@ -24,7 +27,7 @@ import {
 
 /**
  * 전략 관리 UI 의 main 쪽 (IPC `strategies:read` / `strategies:save` / `strategies:mapping` /
- * `strategies:capital` / `strategies:capital-validate`).
+ * `strategies:capital` / `strategies:capital-validate` / `strategies:commission` / `strategies:commission-validate`).
  * WORK-2026-08-17-stage-4-strategies §④ S3.
  *
  * **쓰기 단방향 · 화이트리스트 · 데몬 가동 중 잠금.** `settings.ts`(단계 0.5) 와 같은 규약이다:
@@ -45,13 +48,21 @@ import {
 
 const CHANNELS: Pick<
   typeof import('./preload').CHANNELS,
-  'strategiesRead' | 'strategiesSave' | 'strategiesMapping' | 'strategiesCapital' | 'strategiesCapitalValidate'
+  | 'strategiesRead'
+  | 'strategiesSave'
+  | 'strategiesMapping'
+  | 'strategiesCapital'
+  | 'strategiesCapitalValidate'
+  | 'strategiesCommission'
+  | 'strategiesCommissionValidate'
 > = {
   strategiesRead: 'strategies:read',
   strategiesSave: 'strategies:save',
   strategiesMapping: 'strategies:mapping',
   strategiesCapital: 'strategies:capital',
   strategiesCapitalValidate: 'strategies:capital-validate',
+  strategiesCommission: 'strategies:commission',
+  strategiesCommissionValidate: 'strategies:commission-validate',
 }
 
 type IpcFail = { error: string; code: 400 | 409 | 500 }
@@ -102,6 +113,28 @@ export interface StrategiesState {
   builtinKeys: string[] | null
   /** 자금 배분 다이얼의 판독값 (후보 BY R5-4). 규칙은 main 한 벌 — 렌더러는 이 값만 그린다. */
   capital: CapitalState
+  /** 수수료율 카드의 판독값 (후보 CK §2.4) — 표시 전용 · 매매 무관. */
+  commission: CommissionState
+}
+
+export interface CommissionState {
+  /** 파일 원값 — **타입을 고치지 않는다**(손편집 `"0.014"`·`-1` 도 그대로 · 화면이 원문을 보인다). */
+  raw: unknown
+  /** 원값이 표시층이 쓰는 유한 숫자(0~1)인가(부재·손상이면 false → "확인 필요"). */
+  ok: boolean
+  /** 안내 문구용 기본값(`COMMISSION_PCT_DEFAULT`) — ⛔ 손상값 대신 보이지 마라. */
+  defaultPct: number
+}
+
+/**
+ * 판독값 → 수수료율 카드 상태. 판정은 표시층 `readCommissionPct` 와 같은 술어다(아래 주석).
+ */
+export function commissionState(settings: Record<string, unknown> | null | undefined): CommissionState {
+  const raw = settings?.commission_pct
+  // 표시층 `tradeCosts.ts::readCommissionPct` 와 같은 술어 — 달라지면 카드가 "계산에 안 쓰인다" 고 말하는
+  // 값을 달력은 쓴다(손편집 `1e-7`·소수 8자리). 저장 형식 검사(`validateCommission`)는 입력에만 쓴다.
+  const ok = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 1
+  return { raw, ok, defaultPct: COMMISSION_PCT_DEFAULT }
 }
 
 export interface CapitalState {
@@ -182,6 +215,7 @@ function buildState(roots: Roots, builtinKeys: string[] | null): StrategiesState
     mappingUpdatedAt: set?.updatedAt ?? null,
     builtinKeys,
     capital: capitalState(set?.settings as Record<string, unknown> | undefined),
+    commission: commissionState(set?.settings as Record<string, unknown> | undefined),
   }
 }
 
@@ -280,6 +314,26 @@ export function saveCapital(roots: Roots, payload: unknown): SaveResult | IpcFai
 }
 
 // ---------------------------------------------------------------------------
+// 저장 — 수수료율 (후보 CK §2.4)
+// ---------------------------------------------------------------------------
+
+/**
+ * 수수료율 저장. **잠금을 걸지 않는다** — 엔진 안에 이 값의 소비자가 0 이라(표시 전용) 데몬이 부팅 시
+ * 캐시한 settings 와 갈라져도 매매가 달라지지 않는다(스펙 §2.4 "데몬 가동 중 저장 허용").
+ * 거부면 파일을 건드리지 않는다.
+ */
+export function saveCommission(roots: Roots, payload: unknown): SaveResult | IpcFail {
+  const check = validateCommission((payload as { raw?: unknown } | null)?.raw)
+  if (!check.ok) return { error: check.error, code: 400 }
+  try {
+    writeCommission(roots.data, check.value)
+  } catch (e) {
+    return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
+  }
+  return { ok: true, saved: 'commission' }
+}
+
+// ---------------------------------------------------------------------------
 // 등록
 // ---------------------------------------------------------------------------
 
@@ -301,5 +355,11 @@ export async function registerStrategies(roots: Roots): Promise<void> {
   // 읽기 전용 검증 — 잠금(409)을 걸지 않는다. 가동 중에도 미리보기 빨강은 보여야 한다.
   ipcMain.handle(CHANNELS.strategiesCapitalValidate, (_e, payload: unknown) =>
     guard(() => validateCapital((payload as { capital?: unknown } | null)?.capital)),
+  )
+  ipcMain.handle(CHANNELS.strategiesCommission, (_e, payload: unknown) =>
+    guard(() => saveCommission(roots, payload)),
+  )
+  ipcMain.handle(CHANNELS.strategiesCommissionValidate, (_e, payload: unknown) =>
+    guard(() => validateCommission((payload as { raw?: unknown } | null)?.raw)),
   )
 }

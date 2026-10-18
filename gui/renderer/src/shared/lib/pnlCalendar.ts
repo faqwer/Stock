@@ -8,6 +8,7 @@
  * 두 트리(`frontend/src/lib` · `gui/renderer/src/shared/lib`)에 **바이트 동일 사본**으로 둔다.
  */
 
+import { sumNetPnl } from './tradeCosts'
 import { hasUsablePnl, isValidSell, kstDate, tradePctOf } from './trackRecord'
 
 /** 한 해 매도 조회 상한. 닿으면 화면이 경고 배지를 낸다(조회 계층이 `limitReached` 를 판정한다). */
@@ -37,6 +38,11 @@ export interface DayBucket {
   date: string
   /** 유효 pnl 합. **유효 pnl 이 0건이면 null**(0 이 아니다 — 불명 매도만 있는 날이 "무손익" 이 된다). */
   pnlSum: number | null
+  /**
+   * 추정 순손익 합(후보 CK · 표시 전용 · 중립 색). 유효 행 하나라도 `netPnlOf` 가 null 이면 null(부분 합 금지) ·
+   * `pnlSum` 이 null 이면 null. ⛔ 색·대조 판정에 쓰지 마라 — 판정 입력은 `pnlSum` 뿐이다(`AB`).
+   */
+  netSum: number | null
   usableCount: number
   /** pnl 이 null·비유한인 매도 건수 — 합계에서 빠진 수. */
   nullCount: number
@@ -50,8 +56,11 @@ export function toneOf(v: number | null | undefined): 'up' | 'down' | null {
   return v > 0 ? 'up' : v < 0 ? 'down' : null
 }
 
-/** 규칙 1~4·7: 매도 행 → KST 일 버킷. 입력은 이미 `dry_run=false` 로 조회된 배열이다(조회 계층 소유). */
-export function groupByDay(fills: readonly CalFill[]): Map<string, DayBucket> {
+/**
+ * 규칙 1~4·7: 매도 행 → KST 일 버킷. 입력은 이미 `dry_run=false` 로 조회된 배열이다(조회 계층 소유).
+ * `commissionPct` 는 `readCommissionPct` 를 통과한 값이다 — null 이면 순손익 전부 null(기본값으로 메우지 않는다).
+ */
+export function groupByDay(fills: readonly CalFill[], commissionPct: number | null = null): Map<string, DayBucket> {
   const days = new Map<string, DayBucket>()
   const sorted = fills
     .filter((f) => isValidSell(f))
@@ -61,7 +70,7 @@ export function groupByDay(fills: readonly CalFill[]): Map<string, DayBucket> {
     const date = kstDate(f.filled_at)
     if (date == null) continue
     let d = days.get(date)
-    if (!d) days.set(date, (d = { date, pnlSum: null, usableCount: 0, nullCount: 0, rows: [] }))
+    if (!d) days.set(date, (d = { date, pnlSum: null, netSum: null, usableCount: 0, nullCount: 0, rows: [] }))
     d.rows.push(f)
     if (hasUsablePnl(f)) {
       d.pnlSum = (d.pnlSum == null ? 0 : d.pnlSum) + Number(f.pnl)
@@ -70,6 +79,8 @@ export function groupByDay(fills: readonly CalFill[]): Map<string, DayBucket> {
       d.nullCount += 1
     }
   }
+  // 순손익은 버킷이 다 찬 뒤 한 번에 — 산식은 `tradeCosts.ts` 한 곳(규칙 5) · 유효 행이 없으면 null.
+  for (const d of days.values()) d.netSum = d.pnlSum == null ? null : sumNetPnl(d.rows, commissionPct)
   return days
 }
 
@@ -124,8 +135,12 @@ export interface DayCell {
  * 날짜 → 칸. **기록 있는 칸**(유효 매도 ≥1 또는 mismatch 참)만 담는다.
  * `risks` 가 null 이면 조회 실패 — % 와 대조 전부 null(금액은 유지).
  */
-export function buildCells(fills: readonly CalFill[], risks: readonly CalRisk[] | null): Map<string, DayCell> {
-  const days = groupByDay(fills)
+export function buildCells(
+  fills: readonly CalFill[],
+  risks: readonly CalRisk[] | null,
+  commissionPct: number | null = null,
+): Map<string, DayCell> {
+  const days = groupByDay(fills, commissionPct)
   const riskBy = new Map<string, CalRisk>()
   for (const r of risks ?? []) riskBy.set(r.trade_date, r)
   const cells = new Map<string, DayCell>()
@@ -151,6 +166,8 @@ export function buildCells(fills: readonly CalFill[], risks: readonly CalRisk[] 
 export interface MonthSummary {
   /** 그 달 유효 pnl 합 — 유효 pnl 이 하나도 없으면 null. */
   pnlSum: number | null
+  /** 그 달 추정 순손익 합 — `pnlSum` 이 있는 칸 중 하나라도 `netSum` 이 null 이면 null(부분 합 금지 · 후보 CK). */
+  netSum: number | null
   /** 그 달 매도 건수(불명 포함 · 월 % 는 정의가 없어 내지 않는다 — 일마다 분모가 다르다). */
   sellCount: number
 }
@@ -158,13 +175,18 @@ export interface MonthSummary {
 export function monthSummary(cells: ReadonlyMap<string, DayCell>, year: number, month: number): MonthSummary {
   const prefix = `${year}-${String(month).padStart(2, '0')}-`
   let pnlSum: number | null = null
+  let netSum: number | null = null
+  let netBroken = false
   let sellCount = 0
   for (const [date, c] of cells) {
     if (!date.startsWith(prefix) || c.bucket == null) continue
     sellCount += c.bucket.rows.length
-    if (c.bucket.pnlSum != null) pnlSum = (pnlSum == null ? 0 : pnlSum) + c.bucket.pnlSum
+    if (c.bucket.pnlSum == null) continue // 불명만 있는 칸은 총손익에도 없다 — 순손익도 건너뛴다
+    pnlSum = (pnlSum == null ? 0 : pnlSum) + c.bucket.pnlSum
+    if (c.bucket.netSum == null) netBroken = true
+    else netSum = (netSum == null ? 0 : netSum) + c.bucket.netSum
   }
-  return { pnlSum, sellCount }
+  return { pnlSum, netSum: netBroken ? null : netSum, sellCount }
 }
 
 /** 월 격자 — 일요일 시작. 달력 산술이라 타임존과 무관하다(UTC 로 계산). */

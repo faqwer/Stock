@@ -208,6 +208,40 @@ export function validateCapital(input: unknown): CapitalVerdict {
   return { ok: true, value: { core_pct: c, satellite_pct: s, core_max_positions: m } }
 }
 
+/**
+ * 수수료율 기본값(%) — 후보 CK. 원천은 `scripts/seed-strategies.mjs::COMMISSION_PCT_DEFAULT`(출처 주석은
+ * 그쪽) — GUI 번들이 엔진 스크립트를 import 하지 않으므로 사본이고, 0030 `default` 와 함께 `G-CK6` 이
+ * 3곳 동치를 잰다. 쓰임은 전략 탭 안내 문구뿐이다(⛔ 손상값을 이 값으로 바꿔 보이지 마라).
+ */
+export const COMMISSION_PCT_DEFAULT = 0.0140527
+
+export type CommissionCode = 'SHAPE' | 'RANGE'
+
+export type CommissionVerdict =
+  | { ok: true; value: number }
+  | { ok: false; code: CommissionCode; error: string }
+
+/** `0`·`0.0140527` 처럼 소수 7자리까지 · 부호·지수·공백 없음. */
+const COMMISSION_RE = /^\d+(\.\d{1,7})?$/
+
+/**
+ * 수수료율 입력 검증 (후보 CK §2.4) — **순서가 규칙의 일부다**(첫 실패 하나). 렌더러는
+ * `strategies:commission-validate` 로 이 함수를 불러 빨강을 정한다(⛔ 렌더러 사본).
+ *
+ * ⛔ clamp·반올림·자릿수 절사 금지 — 거부만 한다(8자리를 반올림해 받으면 사용자가 넣지 않은 요율이 된다).
+ * 표시 전용 값이다 — 매매·손절·손실 한도에는 영향이 없다.
+ */
+export function validateCommission(raw: unknown): CommissionVerdict {
+  if (typeof raw !== 'string' || !COMMISSION_RE.test(raw)) {
+    return { ok: false, code: 'SHAPE', error: '0~1 사이 숫자, 소수 7자리까지 입력하세요.' }
+  }
+  const v = Number(raw)
+  if (!Number.isFinite(v) || v < 0 || v > 1) {
+    return { ok: false, code: 'RANGE', error: '0% 이상 1% 이하여야 합니다.' }
+  }
+  return { ok: true, value: v }
+}
+
 /** 문자열 필드 화이트리스트(§③-1). 저장 시 이 목록의 키만 받는다. */
 const STRATEGY_STRING_FIELDS = ['strategy_key', 'display_name'] as const
 const STRATEGY_NUMBER_FIELDS = [
@@ -486,6 +520,24 @@ export function writeCapital(dataRoot: string, capital: Capital): void {
       satellite_pct: capital.satellite_pct,
       core_max_positions: capital.core_max_positions,
     } as Mapping,
+  }
+  writeJsonAtomic(settingsPath(dataRoot), next)
+}
+
+/**
+ * 수수료율 1키를 저장한다 (후보 CK §2.4). `writeCapital` 과 같은 **병합 쓰기** — 다른 키는 그대로다.
+ *
+ * **파일이 없거나 읽히지 않으면 실패한다** — 손상 파일을 1키짜리로 덮으면 매핑·자금 배분이 통째로
+ * 사라진다(그날 신규 진입 정지). 시딩(`ensureLocalSeed`)이 선행이어야 한다.
+ */
+export function writeCommission(dataRoot: string, value: number): void {
+  const current = readSettings(dataRoot)
+  if (!current) {
+    throw new Error('state/settings.json 이 없거나 읽을 수 없습니다. 데몬을 한 번이라도 기동해 시딩을 촉발하세요.')
+  }
+  const next: SettingsFile = {
+    updatedAt: new Date().toISOString(),
+    settings: { ...current.settings, commission_pct: value } as Mapping,
   }
   writeJsonAtomic(settingsPath(dataRoot), next)
 }

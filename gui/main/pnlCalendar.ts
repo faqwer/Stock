@@ -13,6 +13,7 @@
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
+import { readLocalCommissionPct } from './fills'
 import { selectRows } from './supabaseRead'
 
 /** 한 해 매도 조회 상한. 웹 `CAL_FILL_LIMIT` 과 같아야 한다. */
@@ -44,6 +45,11 @@ export interface PnlCalendarResult {
   riskError: string | null
   limitReached: boolean
   earliestYear: number | null
+  /**
+   * 로컬 `state/settings.json` 의 `commission_pct` **원값**(후보 CK · 표시 전용). 판정(`readCommissionPct`)은
+   * 렌더러 `shared/lib/tradeCosts.ts` 한 곳이 한다 — main 에 판독 사본을 두지 않는다. 파일 부재·판독 실패는 null.
+   */
+  commissionPct: unknown
   error: string | null
 }
 
@@ -57,7 +63,7 @@ const KST_YEAR = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year
 export async function readPnlCalendar(roots: Roots, year: unknown): Promise<PnlCalendarResult> {
   // 렌더러 입력은 믿지 않는다 — 정수 연도만 쿼리스트링에 들어간다.
   if (typeof year !== 'number' || !Number.isInteger(year) || year < 2000 || year > 2100) {
-    return { year: 0, fills: null, risks: null, riskError: null, limitReached: false, earliestYear: null, error: '연도가 올바르지 않습니다.' }
+    return { year: 0, fills: null, risks: null, riskError: null, limitReached: false, earliestYear: null, commissionPct: null, error: '연도가 올바르지 않습니다.' }
   }
   const { lo, hi } = yearBounds(year)
   const [fillsRes, riskRes, earliestRes] = await Promise.all([
@@ -79,7 +85,7 @@ export async function readPnlCalendar(roots: Roots, year: unknown): Promise<PnlC
   ])
 
   if (fillsRes.error) {
-    return { year, fills: null, risks: null, riskError: null, limitReached: false, earliestYear: null, error: fillsRes.error }
+    return { year, fills: null, risks: null, riskError: null, limitReached: false, earliestYear: null, commissionPct: null, error: fillsRes.error }
   }
   const fills = fillsRes.rows ?? []
 
@@ -97,6 +103,7 @@ export async function readPnlCalendar(roots: Roots, year: unknown): Promise<PnlC
     riskError: riskRes.error,
     limitReached: fills.length >= CAL_FILL_LIMIT,
     earliestYear,
+    commissionPct: readLocalCommissionPct(roots),
     error: null,
   }
 }

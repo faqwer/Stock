@@ -12,6 +12,7 @@ import {
   type StrategySelection,
   type TrackMetrics,
 } from '../lib/trackRecord'
+import { netTotals, rateLine, readCommissionPct } from '../lib/tradeCosts'
 import { TrackRecordChart } from './TrackRecordChart'
 import { TrackRecordStrategies } from './TrackRecordStrategies'
 import { TrackRecordMonthly } from './TrackRecordMonthly'
@@ -19,6 +20,9 @@ import { TrackRecordTable } from './TrackRecordTable'
 import { DASH, formatPnlPair, krwSigned, num } from '../lib/format'
 
 import styles from './TrackRecordCard.module.css'
+
+/** 수수료율을 모를 때의 요율 줄(후보 CK §2.5) — ⛔ 기본값으로 메우지 않는다. */
+const COMMISSION_UNSET = '수수료율 확인 필요 — GUI 전략 탭에서 설정하세요'
 
 /**
  * 전략 성과(Track Record) 카드 — "이 시스템이 돈을 벌고 있는가" 에 답한다.
@@ -61,6 +65,10 @@ export function TrackRecordCard({ state }: { state: FillsHookState }) {
   const recent = useMemo(() => computeMetrics(filterLast30Days(fills ?? [])), [fills])
 
   const m = all.metrics
+  // 순(추정) — 합계 줄 전용(후보 CK · Q1). 나머지 지표·색·승률은 총손익 그대로다(`AB`).
+  const commission = readCommissionPct(state.commissionPct)
+  const net = useMemo(() => netTotals(fills ?? [], commission), [fills, commission])
+  const netPair = formatPnlPair(net.totalNetKrw, net.totalNetPct)
   const hasTrades = m.tradeCount != null
   // 곡선은 filled_at 오름차순이라 첫 점이 가장 오래된 유효 거래다.
   // **`tradeDate` 를 쓰지 마라** — 그건 date 컬럼 전용이라 timestamptz 를 그대로 흘리고
@@ -117,6 +125,7 @@ export function TrackRecordCard({ state }: { state: FillsHookState }) {
               hint="기록 시작 이후"
               pair={formatPnlPair(m.totalPnlKrw, m.totalPnlPct)}
               tone={toneOf(m.totalPnlKrw)}
+              extra={`순(추정) ${netPair.line1}${netPair.line2 === DASH ? '' : ` (${netPair.line2})`}`}
             />
             <Cell label="거래 횟수" value={m.tradeCount == null ? DASH : `${num(m.tradeCount)}건`} />
             <Cell label="승률" value={m.winRate == null ? DASH : `${m.winRate.toFixed(1)}%`} />
@@ -149,12 +158,16 @@ export function TrackRecordCard({ state }: { state: FillsHookState }) {
             />
           </div>
 
-          {/* 손익 정의는 (체결가 − 평단) × 수량이고 수수료·거래세 모델이 리포에 없다(CLAUDE.md `AB`).
-              적어 두지 않으면 증권사 앱의 예수금 증가분과 대조해 차이를 결함으로 읽는다(2026-10-14 실제 질문). */}
+          {/* 손익 정의는 (체결가 − 평단) × 수량이고 매매 판정 축에는 비용 모델이 없다(CLAUDE.md `AB`). 순(추정)은
+              표시 전용 추정이다(후보 CK · `tradeCosts.ts`). 적어 두지 않으면 증권사 앱의 예수금 증가분과 대조해 차이를
+              결함으로 읽는다(2026-10-14 실제 질문). 요율 줄의 숫자는 값에서 렌더한다. */}
           {hasTrades && (
-            <p className={`${styles.note} ${styles.notice}`}>
-              손익은 (체결가 − 매수 평단) × 수량이며 수수료·거래세를 빼지 않은 값입니다 — 실계좌(모의 포함)에서는 이보다 낮습니다.
-            </p>
+            <>
+              <p className={`${styles.note} ${styles.notice}`}>
+                손익은 (체결가 − 매수 평단) × 수량입니다. 순(추정)은 여기서 수수료와 거래세·농특세를 요율로 추정해 뺀 값이며 실제 정산액과 다를 수 있습니다.
+              </p>
+              <p className={styles.note}>{commission == null ? COMMISSION_UNSET : rateLine(commission)}</p>
+            </>
           )}
 
           {/* pnl 이 없는 매도는 지표 어디에도 안 들어간다(§2 불변식 2). 몇 건이 빠졌는지는 알려야
@@ -313,12 +326,15 @@ function Cell({
   value,
   pair,
   tone,
+  extra,
 }: {
   label: string
   hint?: string
   value?: string
   pair?: { line1: string; line2: string }
   tone?: string
+  /** 셋째 줄 — 순(추정) 병기 전용(후보 CK). **중립 색**이다 — `tone` 을 입히지 않는다. */
+  extra?: string
 }) {
   const line1 = pair ? pair.line1 : (value ?? DASH)
   // 원+% 칸은 둘째 줄을 접지 않는다 — `avg_buy_price` 가 비어 % 만 못 만든 칸이 혼자 1줄이
@@ -333,6 +349,7 @@ function Cell({
       </span>
       <span className={`${styles.metricValue} ${tone ?? ''}`}>{line1}</span>
       {line2 && <span className={styles.sub}>{line2}</span>}
+      {extra && <span className={styles.sub}>{extra}</span>}
     </div>
   )
 }

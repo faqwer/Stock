@@ -17,6 +17,8 @@ export interface FillsHookState {
   fills: FillRow[] | null
   limitReached: boolean
   ordersJoinFailed: boolean
+  /** 로컬 settings `commission_pct` 원값(후보 CK · 표시 전용) — 판정은 `tradeCosts.ts::readCommissionPct`. */
+  commissionPct: unknown
   loading: boolean
   error: string | null
 }
@@ -26,6 +28,7 @@ export function useFills(dryRun: boolean): FillsHookState {
     fills: null,
     limitReached: false,
     ordersJoinFailed: false,
+    commissionPct: null,
     loading: true,
     error: null,
   })
@@ -33,7 +36,7 @@ export function useFills(dryRun: boolean): FillsHookState {
   const read = useCallback(async () => {
     const api = window.fills
     if (!api) {
-      setState({ fills: null, limitReached: false, ordersJoinFailed: false, loading: false, error: null })
+      setState({ fills: null, limitReached: false, ordersJoinFailed: false, commissionPct: null, loading: false, error: null })
       return
     }
     try {
@@ -46,6 +49,7 @@ export function useFills(dryRun: boolean): FillsHookState {
         fills: res.fills ?? [],
         limitReached: res.limitReached,
         ordersJoinFailed: res.ordersJoinFailed,
+        commissionPct: res.commissionPct,
         loading: false,
         error: null,
       })

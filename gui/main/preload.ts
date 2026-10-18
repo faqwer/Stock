@@ -41,6 +41,8 @@ export const CHANNELS = {
   strategiesMapping: 'strategies:mapping',
   strategiesCapital: 'strategies:capital',
   strategiesCapitalValidate: 'strategies:capital-validate',
+  strategiesCommission: 'strategies:commission',
+  strategiesCommissionValidate: 'strategies:commission-validate',
   candlesRead: 'candles:read',
   marketPulseRead: 'market-pulse:read',
   operatingRulesRead: 'operating-rules:read',
@@ -270,6 +272,10 @@ export interface StrategiesApi {
   saveCapital(capital: unknown): Promise<unknown>
   /** 자금 배분 검증만(쓰기 없음) — 렌더러가 빨강을 정하는 유일한 근거(⛔ 렌더러 산식 사본). */
   validateCapital(capital: unknown): Promise<unknown>
+  /** 수수료율 저장(후보 CK · 표시 전용) — 입력 원문(문자열)을 그대로 넘긴다 · 검증은 main 이 한다. */
+  saveCommission(raw: unknown): Promise<unknown>
+  /** 수수료율 검증만(쓰기 없음) — 렌더러가 빨강을 정하는 유일한 근거(⛔ 렌더러 사본). */
+  validateCommission(raw: unknown): Promise<unknown>
 }
 
 const daemon: DaemonApi = {
@@ -336,6 +342,8 @@ const strategies: StrategiesApi = {
   saveMapping: (mapping) => ipcRenderer.invoke(CHANNELS.strategiesMapping, { mapping }),
   saveCapital: (capital) => ipcRenderer.invoke(CHANNELS.strategiesCapital, { capital }),
   validateCapital: (capital) => ipcRenderer.invoke(CHANNELS.strategiesCapitalValidate, { capital }),
+  saveCommission: (raw) => ipcRenderer.invoke(CHANNELS.strategiesCommission, { raw }),
+  validateCommission: (raw) => ipcRenderer.invoke(CHANNELS.strategiesCommissionValidate, { raw }),
 }
 
 const candles: CandlesApi = {

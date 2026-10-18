@@ -376,6 +376,8 @@ let selftestVersion = 0
  * PGRST204 로 거부한다 — `Z-8` 교훈: map 반환값만 재면 DB 가 그 payload 를 받는지는 안 잰다.
  */
 let stubDbVersion = 0
+/** 후보 CK — 이 번호 이상의 마이그레이션 exec_sql 을 500 으로 실패시킨다(부분 적용 = 그 직전 버전에서 활성). */
+let execSqlFailFrom = Infinity
 /** 후보 BT G-BT1 ⓔ — 이 횟수만큼 `DELETE /rest/v1/positions` 를 500 으로 실패시킨다(재시도 검증). */
 let positionsDeleteFail = 0
 /** 후보 CD G-CD3 — 이 횟수만큼 `POST /rest/v1/orders` 를 500 으로 실패시킨다(플래그 복원 검증). */
@@ -556,6 +558,10 @@ const server = createServer((req, res) => {
     }
     if (req.method === 'POST' && req.url.startsWith('/rest/v1/rpc/exec_sql')) {
       const m = body.match(/schema_version[^;]*values \((\d+)\)/i)
+      if (m && Number(m[1]) >= execSqlFailFrom) {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        return res.end('{"message":"stub 강제 오류 (execSqlFailFrom)"}')
+      }
       if (m) stubDbVersion = Math.max(stubDbVersion, Number(m[1]))
     }
     if (req.method === 'POST' && (req.url.startsWith('/rest/v1/positions') || req.url.startsWith('/rest/v1/regime'))) {
@@ -601,6 +607,16 @@ const server = createServer((req, res) => {
       if (badCoreMax) {
         res.writeHead(400, { 'content-type': 'application/json' })
         return res.end('{"code":"23514","message":"new row for relation \\"settings\\" violates check constraint \\"settings_core_max_positions_min\\""}')
+      }
+      // ★ 후보 CK — 0030 의 `commission_pct`(float8 · not null · CHECK 없음)를 흉내낸다. 0030 미만 DB 에
+      //   실으면 PGRST204(컬럼 부재) · 숫자가 아니면 22P02. 스키마 가드·컬럼 단위 생략이 빠지면 400 이다.
+      if (rowsX.some((r) => 'commission_pct' in r) && stubDbVersion < 30) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"PGRST204","message":"Could not find the \'commission_pct\' column of \'settings\' in the schema cache"}')
+      }
+      if (rowsX.some((r) => 'commission_pct' in r && !(typeof r.commission_pct === 'number' && Number.isFinite(r.commission_pct)))) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"22P02","message":"invalid input syntax for type double precision"}')
       }
     }
     if (req.method === 'POST' && req.url.startsWith('/rest/v1/settings')) {
@@ -1126,6 +1142,54 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   const good = JSON.parse(seen.slice(from2).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).body)
   eq('★ BY 시드 core_max_positions(10)는 PATCH 본문에 실린다 — 빠지면 동기화가 settings 를 unsyncable 로 본다', good.core_max_positions, 10)
   await mirror.stopMirror({ mode: 'paper', running: false })
+}
+
+// ── ★★ 후보 CK — commission_pct 는 0030 이상에서만 · 숫자면 그대로(범위 밖 포함) · 비숫자는 컬럼 단위 생략
+//    스텁이 0030 컬럼(float8 · CHECK 없음)과 0030 미만의 컬럼 부재(PGRST204)를 흉내낸다.
+{
+  const ckPatch = async (settings, label) => {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    mirror.markSettings(settings, SEED_STRATEGIES)
+    ok(`CK ${label} PATCH 가 나간다`, await waitFor(() => seen.slice(from).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))))
+    const body = JSON.parse(seen.slice(from).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).body)
+    await new Promise((r) => setTimeout(r, 1200))
+    const failed = seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs') && /settings push 실패/.test(q.body))
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    return { body, failed }
+  }
+  ok('CK 전제: 스텁 프로젝트가 0030 이상이다', LATEST >= map.COMMISSION_SCHEMA_VERSION, `v${LATEST}`)
+  const seed = await ckPatch({ ...SEED_SETTINGS }, '시드')
+  eq('★ CK 시드 commission_pct(0.0140527)는 PATCH 본문에 그대로 실린다 — 빠지면 동기화가 settings 를 unsyncable 로 본다', seed.body.commission_pct, 0.0140527)
+  ok('★★ CK 스텁 제약을 통과했다 — settings push 실패 로그 0건 (시드)', !seed.failed)
+  const wide = await ckPatch({ ...SEED_SETTINGS, commission_pct: 5 }, '범위 밖')
+  eq('★ CK 범위 밖 유한값(5)도 그대로 싣는다 — clamp 하면 왕복이 손실된다', wide.body.commission_pct, 5)
+  const bad = await ckPatch({ ...SEED_SETTINGS, commission_pct: '0.014' }, '문자열')
+  ok('★★ CK 문자열 commission_pct 는 PATCH 본문에 없다 — 실으면 22P02 로 settings 가 영구 실패한다', !('commission_pct' in bad.body))
+  ok('★ CK 다른 컬럼은 그대로 실린다 (행 스킵 아님)', bad.body.core_max_positions === 10 && 'uptrend_max_positions' in bad.body)
+  ok('★★ CK 스텁 제약을 통과했다 — settings push 실패 로그 0건 (문자열)', !bad.failed)
+
+  // 0030 적용이 실패해 v29 에서 활성인 프로젝트 — 키를 아예 보내지 않는다(실으면 PGRST204 로 drain 맨 앞이 막힌다).
+  //   이 상태의 부팅 push 는 R2-4 게이트(시드 키를 투영이 못 실어 unsyncable)가 막을 수 있으므로, 행 투영을
+  //   `pushSettings` 로 직접 보내 **스텁 DB(v29)가 그 payload 를 받는지**를 잰다(`Z-8` 교훈).
+  execSqlFailFrom = 30
+  try {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    mirror.markSettings({ ...SEED_SETTINGS }, SEED_STRATEGIES)
+    await new Promise((r) => setTimeout(r, 1500))
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    eq('CK 전제: 0030 실패 → 스텁 DB 가 v29 에서 멈췄다', stubDbVersion, 29)
+    ok('★★ CK v29 부팅 경로의 settings PATCH 에 commission_pct 가 없다',
+      seen.slice(from).filter((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).every((q) => !('commission_pct' in JSON.parse(q.body))))
+    const row29 = map.settingsRow({ ...SEED_SETTINGS }, 29, SEED_STRATEGIES)
+    ok('★★ CK settingsRow(v29) 에 commission_pct 키가 없다', !('commission_pct' in row29))
+    eq('★★ CK v29 행 투영을 v29 DB 가 받는다 (pushSettings true)', await mirror.pushSettings(cfg, row29, 29), true)
+    eq('★ CK 역검증 — v30 행을 v29 DB 에 실으면 스텁이 거부한다 (pushSettings false · 스텁 제약이 살아 있다)',
+      await mirror.pushSettings(cfg, map.settingsRow({ ...SEED_SETTINGS }, 30, SEED_STRATEGIES), 29), false)
+  } finally {
+    execSqlFailFrom = Infinity
+  }
 }
 
 // ── ★★ 후보 BT G-BT1 ⓐ~ⓔ — 실거래 positions 삭제는 이 세션이 가졌던 티커만 ─────────────

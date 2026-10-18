@@ -14,6 +14,7 @@ import {
   type CalRisk,
   type DayCell,
 } from '../lib/pnlCalendar'
+import { rateLine, readCommissionPct } from '../lib/tradeCosts'
 import { hasUsablePnl } from '../lib/trackRecord'
 import styles from './PnlCalendar.module.css'
 
@@ -51,7 +52,12 @@ interface CalData {
   risks: CalRisk[] | null
   limitReached: boolean
   earliestYear: number | null
+  /** 수수료율 원값(후보 CK) — 판정은 `readCommissionPct` 한 곳. 모르면 순(추정) `—`. */
+  commissionPct: unknown
 }
+
+/** 수수료율을 모를 때의 요율 줄(후보 CK §2.5) — ⛔ 기본값으로 메우지 않는다. */
+const COMMISSION_UNSET = '수수료율 확인 필요 — GUI 전략 탭에서 설정하세요'
 
 const DOW = ['일', '월', '화', '수', '목', '금', '토']
 
@@ -87,7 +93,12 @@ function CalendarBody(props: {
     for (let y = thisYear; y >= earliest; y--) years.push(y)
   }
 
-  const cells = useMemo(() => (data ? buildCells(data.fills, data.risks) : null), [data])
+  // 순(추정) 전용 요율 — 색·대조 판정은 이 값을 보지 않는다(총손익 `pnlSum` 만 · `AB`).
+  const commission = data ? readCommissionPct(data.commissionPct) : null
+  const cells = useMemo(
+    () => (data ? buildCells(data.fills, data.risks, readCommissionPct(data.commissionPct)) : null),
+    [data],
+  )
   const summary = useMemo(() => (cells ? monthSummary(cells, year, month) : null), [cells, year, month])
   const { lead, days } = monthGrid(year, month)
   const openCell = open != null && cells ? (cells.get(open) ?? null) : null
@@ -173,6 +184,7 @@ function CalendarBody(props: {
                   {moneySigned(summary.pnlSum)}
                 </span>
                 <span className={styles.monthSumLabel}>· 매도 {num(summary.sellCount)}건</span>
+                <span className={styles.monthSumLabel}>· {netText(summary.netSum)}</span>
               </>
             ) : (
               <span className={styles.empty}>이 달 매도 기록이 없습니다.</span>
@@ -233,11 +245,15 @@ function CalendarBody(props: {
 
           {openCell != null && <DayPanel cell={openCell} />}
 
-          {/* 손익 정의 — 전략 성과 탭과 같은 문구다(`AB`). 증권사 앱의 예수금 증가분과 대조해 차이를 결함으로 읽지 않게 한다. */}
+          {/* 손익 정의 — 전략 성과 탭과 같은 문구다(`AB` · 후보 CK). 증권사 앱의 예수금 증가분과 대조해 차이를 결함으로 읽지 않게 한다.
+              요율 줄의 숫자는 값에서 렌더한다(문장에 박지 않는다). */}
           {summary.sellCount > 0 && (
-            <p className={`${styles.note} ${styles.foot}`}>
-              손익은 (체결가 − 매수 평단) × 수량이며 수수료·거래세를 빼지 않은 값입니다 — 실계좌(모의 포함)에서는 이보다 낮습니다.
-            </p>
+            <>
+              <p className={`${styles.note} ${styles.foot}`}>
+                손익은 (체결가 − 매수 평단) × 수량입니다. 순(추정)은 여기서 수수료와 거래세·농특세를 요율로 추정해 뺀 값이며 실제 정산액과 다를 수 있습니다.
+              </p>
+              <p className={styles.note}>{commission == null ? COMMISSION_UNSET : rateLine(commission)}</p>
+            </>
           )}
         </>
       )}
@@ -256,6 +272,8 @@ function DayPanel({ cell }: { cell: DayCell }) {
         <span className={styles.panelDate}>{cell.date}</span>
         <span className={`${styles.panelSum} ${toneClass(sum)}`}>{moneySigned(sum)}</span>
         <span className={`${styles.panelPct} ${toneClass(sum)}`}>{head.line2}</span>
+        {/* 순(추정)은 중립 색이다 — 색·승패는 총손익만 가른다(`AB`). */}
+        <span className={styles.panelPct}>{netText(b?.netSum ?? null)}</span>
       </div>
 
       {b != null && b.nullCount > 0 && (
@@ -320,4 +338,9 @@ function DayPanel({ cell }: { cell: DayCell }) {
       )}
     </div>
   )
+}
+
+/** 순(추정) 표기 — 없는 값은 `—`(0 이 아니다). */
+function netText(v: number | null): string {
+  return `순(추정) ${moneySigned(v)}`
 }

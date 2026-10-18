@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import type { Capital, CapitalVerdict, Mapping, Strategy, UseStrategies } from '../hooks/useStrategies'
+import type { Capital, CapitalVerdict, CommissionVerdict, Mapping, Strategy, UseStrategies } from '../hooks/useStrategies'
 import Dial from '../shared/components/Dial'
 import styles from './StrategiesView.module.css'
 
@@ -267,7 +267,19 @@ function capitalPayload(core: string, max: string) {
 }
 
 export default function StrategiesView({ strategies }: Props) {
-  const { state, loadError, busy, actionError, lastSave, save, saveMapping, saveCapital, validateCapital } = strategies
+  const {
+    state,
+    loadError,
+    busy,
+    actionError,
+    lastSave,
+    save,
+    saveMapping,
+    saveCapital,
+    validateCapital,
+    saveCommission,
+    validateCommission,
+  } = strategies
   const [editKey, setEditKey] = useState<string | null>(null)
   const [draft, setDraft] = useState<EditDraft | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
@@ -298,6 +310,24 @@ export default function StrategiesView({ strategies }: Props) {
       if (seq === capSeq.current) setCapVerdict(v)
     })
   }, [capDraft, validateCapital])
+
+  // 거래 비용(후보 CK · 표시 전용) — draft 가 null 이면 파일 원문을 그대로 보인다(손상값을 기본값으로 바꿔 보이지 않는다).
+  const [comDraft, setComDraft] = useState<string | null>(null)
+  const [comVerdict, setComVerdict] = useState<CommissionVerdict | null>(null)
+  const [comAttempted, setComAttempted] = useState(false)
+  const [comSaved, setComSaved] = useState(false)
+  const comSeq = useRef(0)
+
+  useEffect(() => {
+    if (comDraft === null) {
+      setComVerdict(null)
+      return
+    }
+    const seq = ++comSeq.current
+    void validateCommission(comDraft).then((v) => {
+      if (seq === comSeq.current) setComVerdict(v)
+    })
+  }, [comDraft, validateCommission])
 
   const strategyList = useMemo(() => {
     if (!state?.strategies) return []
@@ -403,6 +433,26 @@ export default function StrategiesView({ strategies }: Props) {
       : coreUnsetMode
         ? '0% (월간 보유 미설정)'
         : `${Math.floor(((fileCorePct as number) * 10) / coreMaxN) / 10}% (${fileCorePct}% ÷ ${coreMaxN}종)`
+
+  // ── 거래 비용 파생값 (후보 CK) ── 판정은 main(`validateCommission`) 결과로만 정한다.
+  const commission = state.commission
+  const comText = comDraft ?? rawText(commission.raw)
+  const comRed = comDraft !== null && comVerdict !== null && !comVerdict.ok
+  const comFileBad = comDraft === null && !commission.ok
+  const comSaveBlocked = comDraft === null || comVerdict === null || !comVerdict.ok
+
+  const submitCommission = async () => {
+    if (comDraft === null) return
+    setCapAttempted(false)
+    setComAttempted(true)
+    setComSaved(false)
+    const ok = await saveCommission(comDraft)
+    if (ok) {
+      setComDraft(null)
+      setComAttempted(false)
+      setComSaved(true)
+    }
+  }
 
   const editCapital = (patch: Partial<CapitalDraft>) => {
     setCapSaved(false)
@@ -622,6 +672,61 @@ export default function StrategiesView({ strategies }: Props) {
             자금 배분 저장
           </button>
           {locked && <span className={styles.sectionNote}>데몬·장전 브리핑 가동 중에는 저장할 수 없습니다.</span>}
+        </div>
+      </section>
+
+      {/* ── 거래 비용 (표시 전용 · 후보 CK) ── 엔진 소비자 0 이라 데몬 가동 중에도 저장한다. */}
+      <section className={styles.section}>
+        <div className={styles.head}>
+          <h3 className={styles.sectionTitle}>거래 비용 (표시 전용)</h3>
+          <p className={styles.sectionNote}>
+            기본값 {commission.defaultPct}% = 한국투자증권 뱅키스 온라인 표준 요율입니다. 본인 계좌의 요율로 바꾸세요.
+          </p>
+          <p className={styles.sectionNote}>
+            손익 달력·전략 성과의 순(추정) 표시에만 쓰이며 매매·손절·손실 한도에는 영향이 없습니다.
+          </p>
+        </div>
+        <div className={styles.capitalLegend}>
+          <label className={styles.label} htmlFor="commission-pct">
+            수수료율(%, 매수·매도 각각)
+          </label>
+          <input
+            id="commission-pct"
+            className={`${styles.input} ${styles.capitalInput} ${comRed || comFileBad ? styles.inputError : ''}`}
+            type="text"
+            inputMode="decimal"
+            value={comText}
+            aria-invalid={comRed || comFileBad}
+            onChange={(e) => {
+              setComSaved(false)
+              setComAttempted(false)
+              setComDraft(e.target.value)
+            }}
+          />
+        </div>
+        {comFileBad && (
+          <p className={styles.alert} role="status">
+            저장된 값 {commission.raw === undefined ? '(없음)' : JSON.stringify(commission.raw)} 은 확인 필요입니다 — 순(추정)
+            계산에 쓰이지 않습니다. 0~1 사이 숫자로 다시 저장하세요.
+          </p>
+        )}
+        {comRed && comVerdict && !comVerdict.ok && (
+          <p className={styles.alert} role="alert">
+            {comVerdict.error}
+          </p>
+        )}
+        {comAttempted && actionError && <p className={styles.alert}>{actionError}</p>}
+        {comSaved && <p className={styles.ok}>● 저장했습니다 — 손익 달력은 탭을 다시 열면, 전략 성과는 다음 조회(최대 5분) 때 반영됩니다.</p>}
+        <p className={styles.sectionNote}>웹 화면에는 다음 동기화 뒤에 반영됩니다.</p>
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnPrimary}`}
+            disabled={busy || comSaveBlocked}
+            onClick={() => void submitCommission()}
+          >
+            수수료율 저장
+          </button>
         </div>
       </section>
 

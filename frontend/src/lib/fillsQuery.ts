@@ -8,6 +8,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { readCommissionPct } from './tradeCosts'
 import type { FillWithOrder } from './types'
 
 /** `fills` 조회 상한(§1.7). 800건 도달 시 페이지네이션 스펙을 연다 — 재판단 트리거. */
@@ -33,6 +34,27 @@ export interface FillsSnapshot {
   limitReached: boolean
   /** `orders` 조인이 실패했는가. 지표는 멀쩡하지만 사유·전략 컬럼이 통째로 빈다. */
   ordersJoinFailed: boolean
+  /**
+   * `settings.commission_pct`(후보 CK · 표시 전용). **null = 모름**(0030 미적용 스키마·행 부재·비숫자·범위 밖·조회 실패)
+   * → 순(추정) 미표시. ⛔ 기본값으로 메우지 마라 — 웹에는 기본값 상수 자체가 없다(사용자가 GUI 에서 다른 값을
+   * 넣었는데 웹이 기본값으로 계산하면 고르지 않은 요율로 숫자를 사실처럼 편다).
+   */
+  commissionPct: number | null
+}
+
+/**
+ * 수수료율 별도 조회 (후보 CK §2.5). **fills 쿼리에 섞지 않는다** — 옛 스키마(0030 미적용)의 컬럼 부재 오류가
+ * fills 까지 실패시키면 총손익·건수가 통째로 사라진다. 이 조회의 실패는 **순손익만 끈다**(null).
+ * 던지지 않는다 — 호출부가 fills 결과와 함께 기다린다.
+ */
+export async function fetchCommissionPct(c: SupabaseClient): Promise<number | null> {
+  try {
+    const res = await c.from('settings').select('commission_pct').eq('id', 1).maybeSingle()
+    if (res.error || res.data == null) return null
+    return readCommissionPct((res.data as { commission_pct?: unknown }).commission_pct)
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -55,6 +77,8 @@ export async function fetchFills(
   c: SupabaseClient,
   dryRun: boolean,
 ): Promise<{ data: FillsSnapshot | null; error: { message: string } | null }> {
+  // 수수료율은 fills 와 나란히 띄운다(던지지 않는 promise — fills 가 실패해 일찍 끝나도 거부가 새지 않는다).
+  const commissionP = fetchCommissionPct(c)
   const fillsRes = await c
     .from('fills')
     .select('*')
@@ -101,5 +125,5 @@ export async function fetchFills(
     return { ...f, reason: meta?.reason ?? null, strategy_tag: meta?.strategy_tag ?? null }
   })
 
-  return { data: { fills: joined, limitReached, ordersJoinFailed }, error: null }
+  return { data: { fills: joined, limitReached, ordersJoinFailed, commissionPct: await commissionP }, error: null }
 }

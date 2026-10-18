@@ -331,7 +331,7 @@ settings (
 )
 ```
 
-> 현행 `settings` 는 위 초안보다 넓다(0015·0017·0027) — 자금 몫 `core_pct`·`satellite_pct` · 국면별 `<regime>_strategy_keys`·`<regime>_max_positions`(단기 매매 보유만 센다)·`<regime>_exposure_pct` · **월간 보유 상한 `core_max_positions`(기본·상한 10 · 후보 BY)**. 원천은 로컬 `state/settings.json` 이다.
+> 현행 `settings` 는 위 초안보다 넓다(0015·0017·0027·0030) — 자금 몫 `core_pct`·`satellite_pct` · 국면별 `<regime>_strategy_keys`·`<regime>_max_positions`(단기 매매 보유만 센다)·`<regime>_exposure_pct` · **월간 보유 상한 `core_max_positions`(기본·상한 10 · 후보 BY)** · **수수료율 `commission_pct`(%, 기본 0.0140527 · double precision · 표시 전용 — 손익 달력·전략 성과의 순(추정)에만 쓰고 엔진 소비자 0 · GUI 전략 탭에서 편집 · 후보 CK)**. 원천은 로컬 `state/settings.json` 이다.
 
 **`params`의 구체 스키마는 미결이다 (§11-1).** 손절%·익절1/2%·최대 종목 수·종목당 비중·국면별 진입 허용 등이 들어갈 자리이며, 값은 `ARCHITECTURE.md`의 기존 국면별 리스크 파라미터와 정합해야 한다. **임의로 값을 만들지 않는다.**
 

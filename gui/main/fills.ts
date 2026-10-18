@@ -23,6 +23,7 @@
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
+import { readSettings } from './strategyFile'
 import { selectRows } from './supabaseRead'
 
 /** `fills` 조회 상한. 웹 `FILL_LIMIT` 과 같아야 한다 — 표본이 다르면 두 화면의 지표가 어긋난다. */
@@ -61,7 +62,21 @@ export interface FillsResult {
   limitReached: boolean
   /** `orders` 조인이 실패했는가. 지표는 멀쩡하지만 사유·전략 컬럼이 통째로 빈다. */
   ordersJoinFailed: boolean
+  /**
+   * 로컬 `state/settings.json` 의 `commission_pct` **원값**(후보 CK · 표시 전용) — 판정은 렌더러 `tradeCosts.ts`
+   * 한 곳이다. 로컬을 읽는 이유: 사용자가 방금 GUI 에서 바꾼 값이 동기화를 기다리지 않고 보인다(§2.5).
+   */
+  commissionPct: unknown
   error: string | null
+}
+
+/**
+ * 로컬 수수료율 원값 — 파일 부재·판독 실패·키 부재는 null. ⛔ 기본값으로 메우지 않는다(손상값도 그대로 넘겨
+ * 렌더러가 null 로 판정한다 · "확인 필요").
+ */
+export function readLocalCommissionPct(roots: Roots): unknown {
+  const v = readSettings(roots.data)?.settings as Record<string, unknown> | undefined
+  return v?.commission_pct === undefined ? null : v.commission_pct
 }
 
 interface OrderMeta {
@@ -76,7 +91,7 @@ export async function readFills(roots: Roots, dryRun: boolean): Promise<FillsRes
     `select=*&dry_run=is.${dryRun}&order=filled_at.desc&limit=${FILL_LIMIT}`,
   )
   if (fillsRes.error) {
-    return { fills: null, limitReached: false, ordersJoinFailed: false, error: fillsRes.error }
+    return { fills: null, limitReached: false, ordersJoinFailed: false, commissionPct: null, error: fillsRes.error }
   }
 
   const fills = fillsRes.rows ?? []
@@ -115,7 +130,7 @@ export async function readFills(roots: Roots, dryRun: boolean): Promise<FillsRes
     return { ...f, reason: meta?.reason ?? null, strategy_tag: meta?.strategy_tag ?? null }
   })
 
-  return { fills: joined, limitReached, ordersJoinFailed, error: null }
+  return { fills: joined, limitReached, ordersJoinFailed, commissionPct: readLocalCommissionPct(roots), error: null }
 }
 
 /** `fills:read` 핸들러 등록. 인자: `{ dryRun }`. */

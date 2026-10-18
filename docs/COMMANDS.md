@@ -73,7 +73,7 @@ node scripts/seed-strategies.mjs
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요 · 건수는 2026-09-30 실측)
 node scripts/test-gate.mjs                # 860건(2026-10-12). 선행: npm --prefix gui run build:main
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
-node scripts/test-supabase-mirror.mjs     # 558건(2026-10-12) (약 17초 — selftest 자식 프로세스 3회 포함)
+node scripts/test-supabase-mirror.mjs     # 581건(2026-10-18) (약 17초 — selftest 자식 프로세스 3회 포함)
                                           #   [v12] signals 매핑 + [T-3 S2] 채점 순수 함수를 포함한다
 node scripts/test-operating-rules.mjs     # 28건. 선행 없음 — 운영규칙 파라미터 전개(⑤ 8전략 포함)
 node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main
@@ -82,7 +82,7 @@ node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glos
 node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
 node scripts/test-track-record.mjs        # 74건. 선행: npm --prefix frontend install
                                           #   (esbuild로 .ts를 메모리에서 import — 빌드 산출물이 안 남는다)
-node scripts/test-pnl-calendar.mjs        # 31건(후보 CI · 웹·GUI 두 사본 값 단언 + 조회 필터). 선행: npm --prefix frontend install ·
+node scripts/test-pnl-calendar.mjs        # 43건(후보 CI·CK · 웹·GUI 두 사본 값 단언 + 조회 필터). 선행: npm --prefix frontend install ·
                                           #   npm --prefix gui run build:main (gui/dist/main/pnlCalendar.js 의 필터를 fetch 스텁으로 잰다)
                                           #   `--only CI4` 로 ID 별 실행 — test-gate 의 G-CI* 가 이 형태로 부른다
 node scripts/test-candle-geometry.mjs     # 64건(32케이스 × 2사본). 선행: npm --prefix frontend install

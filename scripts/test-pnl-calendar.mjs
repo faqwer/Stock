@@ -80,6 +80,8 @@ const fill = (o = {}) => ({
 for (const tree of TREES) {
   const cal = await loadTs(`${tree.lib}/pnlCalendar.ts`)
   const fmt = await loadTs(`${tree.lib}/format.ts`)
+  const tc = await loadTs(`${tree.lib}/tradeCosts.ts`)
+  const tr = await loadTs(`${tree.lib}/trackRecord.ts`)
   const P = (s) => `[${tree.name}] ${s}`
 
   // ── G-CI2 통화 ─────────────────────────────────────────
@@ -177,8 +179,9 @@ for (const tree of TREES) {
       ],
       null,
     )
-    assert.deepEqual(cal.monthSummary(cells, 2026, 10), { pnlSum: 70, sellCount: 3 })
-    assert.deepEqual(cal.monthSummary(cells, 2026, 11), { pnlSum: null, sellCount: 0 })
+    // netSum: 수수료율을 넘기지 않았다(null) → 순(추정) 전부 null(기본값으로 메우지 않는다 · 후보 CK)
+    assert.deepEqual(cal.monthSummary(cells, 2026, 10), { pnlSum: 70, netSum: null, sellCount: 3 })
+    assert.deepEqual(cal.monthSummary(cells, 2026, 11), { pnlSum: null, netSum: null, sellCount: 0 })
     // 2026-10-01 = 목요일 → 일요일 시작 앞 빈칸 4 · 31일
     assert.deepEqual(cal.monthGrid(2026, 10), { lead: 4, days: 31 })
     assert.deepEqual(cal.monthGrid(2024, 2), { lead: 4, days: 29 })
@@ -257,6 +260,86 @@ for (const tree of TREES) {
     // mismatch 거짓·체결 0건 → 칸 없음
     assert.equal(cal.buildCells([], [risk(0)]).size, 0)
   })
+
+  // ── 후보 CK — 순손익(추정) ────────────────────────────
+  const C0 = 0.0140527
+  const near = (a, b, msg) => assert.ok(typeof a === 'number' && Math.abs(a - b) < 1e-9, `${msg}: ${a} ≠ ${b}`)
+
+  await t(P('CK1 netPnlOf 정확한 값 · null 전파 · KST 경계 · readCommissionPct'), () => {
+    // 10주 @10,000 · 평단 9,500 · pnl 5,000 · 2026-10-15
+    const f = fill({ qty: 10, price: 10000, avg_buy_price: 9500, pnl: 5000, filled_at: '2026-10-15T01:00:00Z' })
+    // 비용 = (95,000 + 100,000) × 0.0140527% + 100,000 × 0.20% = 27.402765 + 200
+    near(tc.netPnlOf(f, C0), 5000 - (195000 * C0) / 100 - 200, '고정 픽스처')
+    near(tc.netPnlOf(f, C0), 4772.597235, '고정 픽스처(리터럴)')
+    assert.equal(tc.netPnlOf(f, null), null, 'C=null')
+    assert.equal(tc.netPnlOf({ ...f, pnl: null }, C0), null, 'pnl=null')
+    assert.equal(tc.netPnlOf({ ...f, price: null }, C0), null, 'price=null')
+    assert.equal(tc.netPnlOf({ ...f, avg_buy_price: null }, C0), null, 'avg_buy_price=null')
+    assert.equal(tc.netPnlOf({ ...f, avg_buy_price: 0 }, C0), null, 'avg_buy_price=0')
+    assert.equal(tc.netPnlOf({ ...f, price: 0 }, C0), null, 'price=0')
+    assert.equal(tc.netPnlOf({ ...f, filled_at: '2025-12-31T14:59:59Z' }, C0), null, 'KST 2025-12-31 — 세율 구간 밖')
+    assert.equal(typeof tc.netPnlOf({ ...f, filled_at: '2025-12-31T15:00:00Z' }, C0), 'number', 'KST 2026-01-01 00:00 — 구간 안')
+    assert.equal(tc.netPnlOf({ ...f, filled_at: 'garbage' }, C0), null, '파싱 실패')
+    // C=0 이면 세금만 뺀다(0 은 null 이 아니다)
+    near(tc.netPnlOf(f, 0), 4800, 'C=0')
+    for (const bad of ['0.014', -0.1, 1.1, NaN, Infinity, null, undefined, {}, true]) {
+      assert.equal(tc.readCommissionPct(bad), null, `readCommissionPct(${String(bad)})`)
+    }
+    for (const okv of [0, 1, C0]) assert.equal(tc.readCommissionPct(okv), okv)
+  })
+
+  await t(P('CK2 세율 표 — from 형식·오름차순 · source 비지 않음'), () => {
+    const T = tc.SELL_TAX_TABLE
+    assert.ok(Array.isArray(T) && T.length > 0)
+    for (let i = 0; i < T.length; i++) {
+      assert.match(T[i].from, /^\d{4}-\d{2}-\d{2}$/, `from 형식: ${T[i].from}`)
+      assert.ok(typeof T[i].source === 'string' && T[i].source.trim().length > 0, `source 가 비었다: ${T[i].from}`)
+      assert.ok(Number.isFinite(T[i].pct) && T[i].pct >= 0, `pct: ${T[i].pct}`)
+      if (i > 0) assert.ok(T[i - 1].from < T[i].from, '적용일 오름차순이 아니다')
+    }
+    assert.equal(tc.rateLine(C0), `수수료 매수·매도 각 ${C0}% (설정값) · 거래세·농특세 매도 ${T.at(-1).pct}% (${T.at(-1).from}~)`)
+  })
+
+  await t(P('CK3 판정 입력은 총손익 — 총 +100 · 순 음수: 색 up · 승 1건 · 대조 false'), () => {
+    const f = fill({ qty: 1, price: 10000, avg_buy_price: 9900, pnl: 100, filled_at: '2026-10-15T01:00:00Z' })
+    const cells = cal.buildCells([f], [{ trade_date: '2026-10-15', base_equity_krw: 1e8, realized_pnl: 100 }], 1)
+    const c = cells.get('2026-10-15')
+    assert.ok(c.bucket.netSum < 0, `픽스처 전제 — 순이 음수여야 한다: ${c.bucket.netSum}`)
+    assert.equal(cal.toneOf(c.bucket.pnlSum), 'up', '색은 총손익으로 가른다')
+    assert.equal(c.mismatch, false, '대조는 총손익끼리만 비교한다')
+    assert.equal(cal.mismatch(c.bucket, { trade_date: '2026-10-15', base_equity_krw: 1e8, realized_pnl: 100 }), false)
+    const m = tr.computeMetrics([{ ...f, ord_no: null, reason: null, strategy_tag: null }]).metrics
+    assert.equal(m.winRate, 100, '승률은 총손익 기준(순이 음수여도 승)')
+    assert.equal(m.totalPnlKrw, 100, '누적 손익은 총손익 그대로')
+    const n = tc.netTotals([f], 1)
+    assert.ok(n.totalNetKrw < 0 && n.totalNetPct < 0, '순(추정) 합계는 별도 필드')
+  })
+
+  await t(P('CK4 부분 합 금지 — 하루 2행 중 1행 평단 null → netSum null · pnlSum 유지 · 월 전파'), () => {
+    const rows = [
+      fill({ filled_at: '2026-10-15T01:00:00Z', pnl: 1000 }),
+      fill({ filled_at: '2026-10-15T02:00:00Z', pnl: 500, avg_buy_price: null }),
+      fill({ filled_at: '2026-10-16T01:00:00Z', pnl: 300 }),
+    ]
+    const cells = cal.buildCells(rows, null, C0)
+    assert.equal(cells.get('2026-10-15').bucket.pnlSum, 1500, '총손익은 유지')
+    assert.equal(cells.get('2026-10-15').bucket.netSum, null, '부분 합을 냈다')
+    assert.equal(typeof cells.get('2026-10-16').bucket.netSum, 'number')
+    const ms = cal.monthSummary(cells, 2026, 10)
+    assert.equal(ms.pnlSum, 1800)
+    assert.equal(ms.netSum, null, '월 합계가 null 칸을 건너뛰고 부분 합을 냈다')
+    assert.equal(tc.netTotals(rows, C0).totalNetKrw, null, '전략 성과 합계가 부분 합을 냈다')
+    assert.equal(tc.sumNetPnl(rows, C0), null)
+    // 불명(pnl null)만 있는 칸은 월 순 합계에서 건너뛴다 — 총손익에도 없다
+    const cells2 = cal.buildCells([fill({ filled_at: '2026-10-16T01:00:00Z', pnl: 300 }), fill({ filled_at: '2026-10-17T01:00:00Z', pnl: null })], null, C0)
+    assert.equal(cells2.get('2026-10-17').bucket.netSum, null)
+    const ms2 = cal.monthSummary(cells2, 2026, 10)
+    assert.equal(ms2.pnlSum, 300)
+    near(ms2.netSum, cells2.get('2026-10-16').bucket.netSum, '불명 칸은 건너뛴다')
+    // 일 합 = 행별 netPnlOf 합 (불명 행은 합에서 빠지고 netSum 은 유지)
+    const cells3 = cal.buildCells([fill({ pnl: 1000 }), fill({ pnl: null, ticker: 'N' })], null, C0)
+    near(cells3.get('2026-10-13').bucket.netSum, tc.netPnlOf(fill({ pnl: 1000 }), C0), '불명 행은 순 합에서도 빠진다')
+  })
 }
 
 // ── G-CI1 · CI7 웹 조회 — 스텁 클라이언트가 받은 필터 ─────────────
@@ -264,7 +347,7 @@ for (const tree of TREES) {
   const q = await loadTs('frontend/src/lib/pnlCalendarQuery.ts')
 
   /** `.eq` `.gt` `.gte` `.lt` `.lte` 를 기록하는 최소 PostgREST 스텁. */
-  const stubClient = ({ fills = [], earliest = [], risk = [], fillsError = null, riskError = null, earliestError = null } = {}) => {
+  const stubClient = ({ fills = [], earliest = [], risk = [], fillsError = null, riskError = null, earliestError = null, settings = [{ commission_pct: 0.0140527 }], settingsError = null } = {}) => {
     const calls = []
     let fillsCall = 0
     const builder = (table, result) => {
@@ -275,6 +358,9 @@ for (const tree of TREES) {
       b.select = () => b
       b.order = () => b
       b.limit = (n) => (calls.push({ table, op: 'limit', val: n }), b)
+      b.select = (cols) => (calls.push({ table, op: 'select', val: cols }), b)
+      // maybeSingle — 0행 null · 1행 객체(PostgREST 와 같은 모양)
+      b.maybeSingle = () => ({ then: (res, rej) => Promise.resolve(result.error ? result : { data: result.data?.[0] ?? null, error: null }).then(res, rej) })
       return b
     }
     return {
@@ -287,6 +373,7 @@ for (const tree of TREES) {
             : builder('fills', { data: earliestError ? null : earliest, error: earliestError })
         }
         if (table === 'daily_risk') return builder('daily_risk', { data: riskError ? null : risk, error: riskError })
+        if (table === 'settings') return builder('settings', { data: settingsError ? null : settings, error: settingsError })
         throw new Error(`예상치 못한 테이블: ${table}`)
       },
     }
@@ -338,6 +425,53 @@ for (const tree of TREES) {
       assert.equal(data.earliestYear, null)
       assert.equal(data.fills.length, 1)
     }
+  })
+
+  // ── 후보 CK10 — 설정 쿼리 실패는 순(추정)만 끈다 · fills select 에 commission_pct 0건 ──
+  await t('[웹] CK10 settings 오류(42703 컬럼 부재) → fills 정상 · commissionPct=null', async () => {
+    const c = stubClient({ fills: [fill()], settingsError: { code: '42703', message: 'column settings.commission_pct does not exist' } })
+    const { data, error } = await q.fetchPnlCalendar(c, 2026)
+    assert.equal(error, null)
+    assert.equal(data.fills.length, 1)
+    assert.equal(data.commissionPct, null, '설정 실패를 기본값으로 메웠다')
+    const fsel = c.calls.filter((x) => x.table === 'fills' && x.op === 'select')
+    assert.ok(fsel.length === 2 && fsel.every((x) => !String(x.val).includes('commission_pct')), 'fills select 에 commission_pct 가 섞였다')
+  })
+
+  await t('[웹] CK10 settings 판독 — 숫자 그대로 · 행 부재·문자열·범위 밖 → null', async () => {
+    const at = async (settings) => (await q.fetchPnlCalendar(stubClient({ fills: [fill()], settings }), 2026)).data.commissionPct
+    assert.equal(await at([{ commission_pct: 0.0140527 }]), 0.0140527)
+    assert.equal(await at([{ commission_pct: 0.02 }]), 0.02)
+    assert.equal(await at([]), null, '행 부재')
+    assert.equal(await at([{ commission_pct: '0.014' }]), null, '문자열(numeric 응답)')
+    assert.equal(await at([{ commission_pct: 5 }]), null, '범위 밖')
+    assert.equal(await at([{}]), null, '컬럼 없음')
+  })
+
+  await t('[웹] CK10 전략 성과 fetchFills — settings 실패여도 fills 정상 · commissionPct=null', async () => {
+    const fq = await loadTs('frontend/src/lib/fillsQuery.ts')
+    const mk = (settingsRes) => {
+      const b = (result) => {
+        const o = { then: (res, rej) => Promise.resolve(result).then(res, rej) }
+        for (const op of ['select', 'eq', 'in', 'order', 'limit']) o[op] = () => o
+        o.maybeSingle = () => ({ then: (res, rej) => Promise.resolve(result).then(res, rej) })
+        return o
+      }
+      return {
+        from(table) {
+          if (table === 'fills') return b({ data: [fill({ ord_no: null })], error: null })
+          if (table === 'orders') return b({ data: [], error: null })
+          if (table === 'settings') return b(settingsRes)
+          throw new Error(`예상치 못한 테이블: ${table}`)
+        },
+      }
+    }
+    const bad = await fq.fetchFills(mk({ data: null, error: { code: '42703', message: 'x' } }), false)
+    assert.equal(bad.error, null)
+    assert.equal(bad.data.fills.length, 1)
+    assert.equal(bad.data.commissionPct, null)
+    const good = await fq.fetchFills(mk({ data: { commission_pct: 0.0140527 }, error: null }), false)
+    assert.equal(good.data.commissionPct, 0.0140527)
   })
 }
 
@@ -395,6 +529,19 @@ for (const tree of TREES) {
       assert.ok(d.includes('trade_date=gte.2026-01-01') && d.includes('trade_date=lte.2026-12-31'))
       assert.equal(r.earliestYear, 2025) // KST 2025-01-01
       assert.equal(r.limitReached, false)
+    })
+
+    await t('[GUI] CK10 로컬 수수료율 — 원값 그대로(판정은 렌더러) · 파일 부재 null · fills 실패면 null', async () => {
+      stubFetch({ fills: { rows: [fill()] }, daily_risk: { rows: [] }, earliest: { rows: [] } })
+      assert.equal((await mod.readPnlCalendar(roots, 2026)).commissionPct, null, '파일 부재인데 값을 지어냈다')
+      mkdirSync(join(tmp, 'state'), { recursive: true })
+      for (const v of [0.015, '0.014']) {
+        writeFileSync(join(tmp, 'state', 'settings.json'), JSON.stringify({ updatedAt: 'T', settings: { commission_pct: v } }))
+        assert.equal((await mod.readPnlCalendar(roots, 2026)).commissionPct, v)
+      }
+      stubFetch({ fills: { status: 500 }, daily_risk: { rows: [] }, earliest: { rows: [] } })
+      assert.equal((await mod.readPnlCalendar(roots, 2026)).commissionPct, null)
+      rmSync(join(tmp, 'state'), { recursive: true, force: true })
     })
 
     await t('[GUI] CI7 fills 실패 → fills=null · error≠null', async () => {

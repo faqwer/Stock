@@ -69,6 +69,14 @@ export const SYNC_DOC_SCHEMA_VERSION = 22
  */
 export const CORE_MAX_SCHEMA_VERSION = 27
 
+/**
+ * `settings.commission_pct`(표시 전용 수수료율)를 만든 마이그레이션 번호 (후보 CK · 0030).
+ *
+ * 미만인 DB 에는 그 컬럼이 없다 — 실으면 PATCH 가 PGRST204 로 영구 실패한다(settings 는 drain 맨 앞).
+ * `CORE_MAX_SCHEMA_VERSION` 과 같은 형태의 가드이고 같은 이유다.
+ */
+export const COMMISSION_SCHEMA_VERSION = 30
+
 // ---------------------------------------------------------------------------
 // positions
 // ---------------------------------------------------------------------------
@@ -533,6 +541,21 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
       )
     } else {
       capCols.core_max_positions = v
+    }
+  }
+  // ★ CK §2.3 — 수수료율(표시 전용 · 엔진 소비자 0). 로컬 SSOT 에 시딩되는 키라 투영이 안 실으면
+  //   동기화가 settings 묶음을 unsyncable 로 본다. 판정 기준은 "DB(float8 · CHECK 없음)가 받는가" 하나 —
+  //   범위 밖 유한값(5)도 **그대로 싣는다**(왕복 무손실 · 범위 정책은 GUI 저장 검증·표시층 판독 소유).
+  //   ⛔ clamp·기본값 대체 금지 — 사용자가 넣지 않은 요율이 웹에 사실처럼 뜬다.
+  if (schemaVersion >= COMMISSION_SCHEMA_VERSION) {
+    const v = settings.commission_pct
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      capCols.commission_pct = v
+    } else {
+      log?.(
+        `settings.commission_pct 컬럼 생략 — 유한한 숫자가 아님 (${JSON.stringify(v)}) ` +
+          `(표시 축 · 매매 무관 · GUI 전략 탭에서 고치면 해소)`,
+      )
     }
   }
 

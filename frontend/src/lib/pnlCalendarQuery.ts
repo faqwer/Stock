@@ -6,10 +6,11 @@
  * ★ **`dry_run=false` 고정이다 — 인자로 받지 않는다.** 웹의 `DryRunToggle` 과 무관하게 실거래 파티션만 본다.
  *   세 조회 모두에 건다(fills 2 · daily_risk 1).
  * ★ 실패의 방향이 다르다: `fills` 실패 = 전체 실패(빈 달·0원으로 접지 않는다) · `daily_risk` 실패 = % 와
- *   대조만 끈다 · 최초 연도 실패·0건 = 연도 선택만 끈다.
+ *   대조만 끈다 · 최초 연도 실패·0건 = 연도 선택만 끈다 · 수수료율(`settings`) 실패 = 순(추정)만 끈다(후보 CK).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { fetchCommissionPct } from './fillsQuery'
 import { CAL_FILL_LIMIT, yearBounds, yearOfIso, type CalFill, type CalRisk } from './pnlCalendar'
 
 /** `limitReached` 는 여기서 판정한다 — **배열 길이 판정을 화면에 맡기지 않는다**(`fillsQuery.ts` 규약). 상한은 `pnlCalendar.ts`. */
@@ -23,6 +24,8 @@ export interface PnlCalendarSnapshot {
   limitReached: boolean
   /** null = 조회 실패·기록 없음(연도 선택을 숨긴다). */
   earliestYear: number | null
+  /** `settings.commission_pct` 판독값(후보 CK). null = 모름 → 순(추정) 미표시 · ⛔ 기본값으로 메우지 않는다. */
+  commissionPct: number | null
 }
 
 export async function fetchPnlCalendar(
@@ -30,7 +33,7 @@ export async function fetchPnlCalendar(
   year: number,
 ): Promise<{ data: PnlCalendarSnapshot | null; error: { message: string } | null }> {
   const { lo, hi } = yearBounds(year)
-  const [fillsRes, riskRes, earliestRes] = await Promise.all([
+  const [fillsRes, riskRes, earliestRes, commissionPct] = await Promise.all([
     c
       .from('fills')
       .select('ticker,side,qty,price,avg_buy_price,pnl,filled_at')
@@ -55,6 +58,8 @@ export async function fetchPnlCalendar(
       .gt('qty', 0)
       .order('filled_at', { ascending: true })
       .limit(1),
+    // 별도 쿼리 — fills select 에 섞으면 0030 미적용 스키마의 컬럼 부재가 달력 전체를 실패시킨다.
+    fetchCommissionPct(c),
   ])
 
   if (fillsRes.error) return { data: null, error: fillsRes.error }
@@ -69,6 +74,7 @@ export async function fetchPnlCalendar(
       riskError: riskRes.error?.message ?? null,
       limitReached: fills.length >= CAL_FILL_LIMIT,
       earliestYear: earliest,
+      commissionPct,
     },
     error: null,
   }

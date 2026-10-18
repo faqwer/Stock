@@ -15,7 +15,6 @@
  */
 
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -31,11 +30,22 @@ try {
   process.exit(1)
 }
 
-/** `.ts` 를 타입만 벗겨 data URL 로 import 한다. 임시 파일도 빌드 산출물도 남기지 않는다. */
+/**
+ * `.ts` 를 번들(상대 import 포함)해 data URL 로 import 한다. 임시 파일도 빌드 산출물도 남기지 않는다.
+ * 번들인 이유: `fillsQuery.ts` 가 `tradeCosts.ts`(→ `trackRecord.ts`)를 런타임 import 한다(후보 CK) —
+ * data URL 은 상대 경로를 풀 수 없다(`test-pnl-calendar.mjs` 와 같은 방식).
+ */
 async function loadTs(rel) {
-  const src = readFileSync(join(ROOT, rel), 'utf8')
-  const { code } = esbuild.transformSync(src, { loader: 'ts', format: 'esm', target: 'es2022' })
-  const b64 = Buffer.from(code, 'utf8').toString('base64')
+  const out = esbuild.buildSync({
+    entryPoints: [join(ROOT, rel)],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    target: 'es2022',
+    platform: 'node',
+    logLevel: 'silent',
+  })
+  const b64 = Buffer.from(out.outputFiles[0].text, 'utf8').toString('base64')
   return import(`data:text/javascript;base64,${b64}`)
 }
 
@@ -248,6 +258,7 @@ function stubClient({ fills = [], orders = [], fillsError = null, ordersError = 
       select: () => b,
       order: () => b,
       limit: () => b,
+      maybeSingle: () => b,
       eq(col, val) {
         calls.push({ table, op: 'eq', col, val })
         return b
@@ -265,6 +276,8 @@ function stubClient({ fills = [], orders = [], fillsError = null, ordersError = 
     from(table) {
       if (table === 'fills') return builder('fills', { data: fillsError ? null : fills, error: fillsError })
       if (table === 'orders') return builder('orders', { data: ordersError ? null : orders, error: ordersError })
+      // 후보 CK — 수수료율 별도 조회(`fetchCommissionPct`). 행 없음 = 순(추정) 미표시 · 지표와 무관하다.
+      if (table === 'settings') return builder('settings', { data: null, error: null })
       throw new Error(`예상치 못한 테이블: ${table}`)
     },
   }

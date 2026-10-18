@@ -39,6 +39,20 @@ import {
 export const CORE_DISPLAY_NAME_RETIRED = '월간 팩터 코어 (③ 소유 · GUI 편집 대상 아님)'
 export const CORE_DISPLAY_NAME = '월간 보유 (월간 팩터)'
 
+/**
+ * 후보 CK — 수수료율 기본값(%, 매수·매도 각각). **표시 전용**이다 — 손익 달력·전략 성과의 순(추정)
+ * 계산에만 쓰이고 엔진 안에 소비자가 없다(`G-CK5`). 사용자가 GUI 전략 탭에서 본인 계좌 요율로 바꾼다.
+ *
+ * 출처: 한국투자증권 뱅키스 온라인 국내주식 표준 요율 — 이벤트 안내
+ *   https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=2432
+ *   · 정리글 https://lifenewsn24.com/
+ * ⚠️ 공식 수수료 안내는 "유관기관 제비용 별도 징수" — 이 값에 유관기관 제비용이 포함되는지 미확정.
+ *
+ * 사본은 `gui/main/strategyFile.ts::COMMISSION_PCT_DEFAULT` · 0030 `default` 리터럴 둘이고
+ * `G-CK6` 이 3곳 동치를 잰다. ⛔ 웹 트리에 두지 마라(웹은 값이 없으면 기본값으로 메우지 않는다).
+ */
+export const COMMISSION_PCT_DEFAULT = 0.0140527
+
 // §③-1 표. 마이그레이션 0006 시딩과 동일. `trailing_stop_pct` 는 시딩 시점 계산된 명시값.
 export const STRATEGIES = {
   // ③ 소유 상수 — GUI 편집 대상 아님. `apply-plan` §8.2 FK 검증이 코어 후보를 통과시키려면
@@ -229,6 +243,10 @@ const SETTINGS_BASE = {
   // `loadSettings` 의 부재 승계와 같은 상수). 이 키가 미러 투영(`settingsRow`)과 짝이 안 맞으면
   // 동기화가 settings 묶음을 unsyncable 로 본다 — 둘은 같은 커밋이다.
   core_max_positions: CORE_MAX_POSITIONS_DEFAULT,
+  // 후보 CK §2.3 — 표시 전용 수수료율. `fillMissing` 이 **부재일 때만** 물질화한다 — 존재하는 손상값
+  // (문자열·음수·1 초과)은 고치지 않는다(표시층이 null 로 보이고 미러는 컬럼을 생략한다). 미러 투영
+  // (`settingsRow`)·0030 과 같은 커밋이다(짝이 안 맞으면 동기화가 settings 를 unsyncable 로 본다).
+  commission_pct: COMMISSION_PCT_DEFAULT,
 }
 
 /**

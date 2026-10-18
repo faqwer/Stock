@@ -70,7 +70,21 @@ export interface StrategiesState {
   builtinKeys: string[] | null
   /** 자금 배분 다이얼 판독값 — main `strategies.ts::capitalState` 가 채운다(후보 BY R5-4). */
   capital: CapitalState
+  /** 수수료율 카드 판독값 — main `strategies.ts::commissionState` 가 채운다(후보 CK · 표시 전용). */
+  commission: CommissionState
 }
+
+export interface CommissionState {
+  /** 파일 원값 — 타입이 보장되지 않는다(손편집 `"0.014"` 도 그대로 온다 · 화면은 원문을 보인다). */
+  raw: unknown
+  /** 원값이 main `validateCommission` 을 통과하는 숫자인가. false 면 "확인 필요". */
+  ok: boolean
+  /** 안내 문구용 기본값 — ⛔ 손상값 대신 보이지 마라. */
+  defaultPct: number
+}
+
+/** main `validateCommission` 결과. ⛔ 렌더러에서 이 판정을 다시 계산하지 마라. */
+export type CommissionVerdict = { ok: true; value: number } | { ok: false; code: 'SHAPE' | 'RANGE'; error: string }
 
 /** 자금 배분 3키 — main `strategyFile.ts::Capital` 과 같은 shape. */
 export interface Capital {
@@ -120,6 +134,10 @@ export interface UseStrategies {
   saveCapital: (capital: Capital) => Promise<boolean>
   /** 검증만 — 쓰기 없음. 실패(IPC 오류)는 null — 화면은 빨강으로 단정하지 않는다. */
   validateCapital: (capital: unknown) => Promise<CapitalVerdict | null>
+  /** 수수료율 저장(후보 CK) — 데몬 가동 중에도 허용(엔진 소비자 0). */
+  saveCommission: (raw: string) => Promise<boolean>
+  /** 검증만 — IPC 오류는 null(빨강으로 단정하지 않는다). */
+  validateCommission: (raw: string) => Promise<CommissionVerdict | null>
 }
 
 export function useStrategies(): UseStrategies {
@@ -216,5 +234,35 @@ export function useStrategies(): UseStrategies {
     }
   }, [])
 
-  return { state, loadError, busy, actionError, lastSave, reload, save, saveMapping, saveCapital, validateCapital }
+  const saveCommission = useCallback(
+    async (raw: string) => {
+      setLastSave(null)
+      return run(() => window.strategies.saveCommission(raw))
+    },
+    [run],
+  )
+
+  const validateCommission = useCallback(async (raw: string): Promise<CommissionVerdict | null> => {
+    try {
+      const res = await window.strategies.validateCommission(raw)
+      return isIpcError(res) ? null : res
+    } catch {
+      return null
+    }
+  }, [])
+
+  return {
+    state,
+    loadError,
+    busy,
+    actionError,
+    lastSave,
+    reload,
+    save,
+    saveMapping,
+    saveCapital,
+    validateCapital,
+    saveCommission,
+    validateCommission,
+  }
 }

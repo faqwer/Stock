@@ -10050,6 +10050,7 @@ check('G-D44 ★★ 빈 배열 → 시끄러운 실패 (조용히 묻히면 원�
         core_pct: 0,
         satellite_pct: 0,
         core_max_positions: 10, // 후보 BY R1-4 — 완전 shape (없으면 시딩이 채운다)
+        commission_pct: 0.0140527, // 후보 CK §2.3 — 완전 shape (없으면 시딩이 채운다)
         ...settingsOver,
       },
     },
@@ -16731,7 +16732,8 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
   const au2Mirror = await import('../engine/mirror/index.mjs')
   // 후보 BY — 시드 settings 에 `core_max_positions` 가 있어 원격이 0027 미만이면 settings 묶음이 unsyncable 이다
   // (R2-4 · 배포 첫날 수용). 이 블록은 **현행 원격**을 모사하므로 그 번호 이상이어야 한다.
-  const SV = au2Map.CORE_MAX_SCHEMA_VERSION
+  // 후보 CK — 시드 settings 에 `commission_pct` 도 있다(0030). 현행 원격 = 투영이 시드 키를 전부 싣는 번호 이상.
+  const SV = au2Map.COMMISSION_SCHEMA_VERSION
   const project = { settingsRow: au2Map.settingsRow, strategyRows: au2Map.strategyRows }
   const clone = (v) => structuredClone(v)
   const hashesOf = (settings, strategies) => ({
@@ -17210,7 +17212,8 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
   const au3D = await import('../engine/sync/decide.mjs')
   const au3Base = await import('../engine/sync/base.mjs')
   // 후보 BY — 현행 원격 모사(0027 이상 · AU-2 블록 주석과 같은 이유). doc 가드(22) 판정은 ⓘ 가 sv 를 따로 준다.
-  const SV = au3Map.CORE_MAX_SCHEMA_VERSION
+  // 후보 CK — 시드 settings 에 `commission_pct` 도 있다(0030). 현행 원격 = 투영이 시드 키를 전부 싣는 번호 이상.
+  const SV = au3Map.COMMISSION_SCHEMA_VERSION
   const clone = (v) => structuredClone(v)
   const SK = 'turtle-20d-breakout'
   // §1 #4 의 손실 필드를 **전부** 담은 로컬 포지션(stopLoss.pct·rolledOver·takeProfit[].filled·sellPctOfPosition·
@@ -18219,7 +18222,8 @@ console.log('\n후보 AU-5 — 코어 편성 소비 표식 동기화 (G-AU5)')
   const au5Map = await import('../engine/mirror/map.mjs')
   const au5Base = await import('../engine/sync/base.mjs')
   // 후보 BY — 현행 원격 모사(0027 이상 · AU-2 블록 주석과 같은 이유). 0023 미적용 판정은 sv: 22 로 따로 준다.
-  const SV = au5Map.CORE_MAX_SCHEMA_VERSION
+  // 후보 CK — 시드 settings 에 `commission_pct` 도 있다(0030). 현행 원격 = 투영이 시드 키를 전부 싣는 번호 이상.
+  const SV = au5Map.COMMISSION_SCHEMA_VERSION
   const clone = (v) => structuredClone(v)
   // core-monthly 가 쓰는 모양 그대로(monthKey 는 N 기준 · asOfDate 는 실행일 — 둘이 다른 것이 정상).
   const F = (o = {}, cs = {}) => ({
@@ -24164,8 +24168,9 @@ console.log('\n후보 BY-A — 몫별 보유 수 · 월간 보유 상한 · 빈 
         },
         project,
       )
-    const ok = planAt(V)
-    assert.equal(ok.status, 'ok', `★ 시드 settings 가 vN 에서 unsyncable 이다: ${JSON.stringify(ok.unsyncable)}`)
+    // 후보 CK — 시드에 `commission_pct`(0030)도 있어 "현행 원격" 은 그 번호 이상이다(v27~29 원격은 CK 의 R2-4 수용 거동).
+    const ok = planAt(Math.max(V, byMap.COMMISSION_SCHEMA_VERSION))
+    assert.equal(ok.status, 'ok', `★ 시드 settings 가 현행 원격에서 unsyncable 이다: ${JSON.stringify(ok.unsyncable)}`)
     const old = planAt(V - 1)
     assert.equal(old.status, 'unsyncable', 'R2-4 전제 — 0027 미만 원격은 settings 묶음 unsyncable 이어야 한다(첫날 수용 거동)')
     assert.ok(old.unsyncable.some((m) => m.includes('core_max_positions')), `unsyncable 사유에 core_max_positions 가 없다: ${old.unsyncable}`)
@@ -24631,7 +24636,7 @@ console.log('\n후보 CI — 손익 달력 (G-CI1~G-CI9)')
     ciValue('CI5')
   })
 
-  check('G-CI6 탭 배선 · GUI ⊇ 웹 — 두 tabs 에 calendar 1회 · 전략 성과 바로 다음 · 안전표시·면책 import 0 · 각주 바이트 동일', () => {
+  check('G-CI6 탭 배선 · GUI ⊇ 웹 — 두 tabs 에 calendar 1회 · 전략 성과 바로 다음 · 안전표시·면책 import 0 · 순(추정) 각주 바이트 동일 · 옛 문장·모의 포함 0건', () => {
     for (const f of ['frontend/src/routes/Main.tsx', 'gui/renderer/src/App.tsx']) {
       const src = ciStrip(ciRead(f))
       assert.equal((src.match(/key:\s*'calendar'/g) || []).length, 1, `${f}: key 'calendar' 가 정확히 1회가 아니다`)
@@ -24642,9 +24647,13 @@ console.log('\n후보 CI — 손익 달력 (G-CI1~G-CI9)')
     for (const f of [CI.webComp, CI.guiComp]) {
       assert.doesNotMatch(ciStrip(ciRead(f)), /\b(StatusBar|SafetyBanners|Disclaimer)\b/, `${f}: 안전표시·면책을 달았다(TabShell/운용 원칙 탭 소유)`)
     }
-    const NOTE = '손익은 (체결가 − 매수 평단) × 수량이며 수수료·거래세를 빼지 않은 값입니다 — 실계좌(모의 포함)에서는 이보다 낮습니다.'
+    // 후보 CK — 각주는 순(추정) 정의로 바뀌었다. 옛 "빼지 않은 값" · 미검증 "모의 포함" 문구는 0건이어야 한다.
+    const NOTE = '손익은 (체결가 − 매수 평단) × 수량입니다. 순(추정)은 여기서 수수료와 거래세·농특세를 요율로 추정해 뺀 값이며 실제 정산액과 다를 수 있습니다.'
     for (const f of [CI.webComp, CI.guiComp, 'frontend/src/components/TrackRecordCard.tsx', 'gui/renderer/src/shared/components/TrackRecordCard.tsx']) {
-      assert.ok(ciRead(f).includes(NOTE), `${f}: 수수료·거래세 각주 문구가 전략 성과 탭과 바이트 동일하지 않다`)
+      const src = ciRead(f)
+      assert.equal(src.split(NOTE).length - 1, 1, `${f}: 순(추정) 각주 문구가 정확히 1회가 아니다(4파일 바이트 동일)`)
+      assert.ok(!src.includes('수수료·거래세를 빼지 않은 값입니다'), `${f}: 옛 각주 문장이 남았다`)
+      assert.ok(!src.includes('모의 포함'), `${f}: 미검증 "모의 포함" 문구가 남았다`)
     }
   })
 
@@ -24671,6 +24680,250 @@ console.log('\n후보 CI — 손익 달력 (G-CI1~G-CI9)')
     for (const f of [CI.webComp, CI.guiComp]) {
       assert.ok(ciStrip(ciRead(f)).includes('usePnlCalendar('), `${f}: 달력 훅을 컴포넌트 안에서 부르지 않는다`)
     }
+  })
+}
+// ---------------------------------------------------------------------------
+// 후보 CK — 순손익(추정) 표시 · 수수료율 설정 (G-CK1~G-CK11 · docs/WORK-2026-10-18-ck-net-pnl-costs.md §7)
+// 값 단언 중 표시층(CK1~4·CK10)은 scripts/test-pnl-calendar.mjs 가 두 트리 사본에 같은 픽스처로 돈다(`--only` ·
+// 판정은 exit code 하나). GUI 쓰기 경로(CK9)는 컴파일 산출물(`gui/dist/main`)을 본다 — 선행 build:main.
+// ⚠️ 실제 state/ 를 쓰지 않는다 — 전부 mkdtemp 루트.
+// ---------------------------------------------------------------------------
+console.log('\n후보 CK — 순손익(추정) · 수수료율 설정 (G-CK1~G-CK11)')
+{
+  const ckRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').replace(/\r\n/g, '\n')
+  const ckStrip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const ckValue = (id) => {
+    const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'test-pnl-calendar.mjs'), '--only', id], { encoding: 'utf8' })
+    assert.equal(r.status, 0, `test-pnl-calendar --only ${id} exit ${r.status}\n${(r.stderr || '').slice(0, 600)}`)
+  }
+  const CK = {
+    webCosts: 'frontend/src/lib/tradeCosts.ts',
+    guiCosts: 'gui/renderer/src/shared/lib/tradeCosts.ts',
+    comps: [
+      'frontend/src/components/PnlCalendar.tsx',
+      'gui/renderer/src/shared/components/PnlCalendar.tsx',
+      'frontend/src/components/TrackRecordCard.tsx',
+      'gui/renderer/src/shared/components/TrackRecordCard.tsx',
+    ],
+  }
+  const ckMap = await import('../engine/mirror/map.mjs')
+  const ckDecide = await import('../engine/sync/decide.mjs')
+  const ckSeed = await import('./seed-strategies.mjs')
+  const DEFAULT_LIT = '0.0140527'
+
+  check('G-CK1 netPnlOf — 고정 픽스처 정확값 · null 전파 · KST 경계 · readCommissionPct · 소스에 `|| 0`·`?? 0` 0건', () => {
+    for (const f of [CK.webCosts, CK.guiCosts]) {
+      const m = ckStrip(ckRead(f)).match(/\|\|\s*0\b|\?\?\s*0\b/)
+      assert.ok(!m, `${f}: 없는 값을 0 으로 접는 표현(${m && m[0]})`)
+    }
+    ckValue('CK1')
+  })
+
+  check('G-CK2 tradeCosts.ts 두 사본 sha256 동일 · 세율 표 from 오름차순·source 비지 않음 · 수수료 기본값 리터럴 0건', () => {
+    const h = (f) => createHash('sha256').update(readFileSync(join(REPO_ROOT_PATH, f))).digest('hex')
+    assert.equal(h(CK.webCosts), h(CK.guiCosts), '두 트리 tradeCosts.ts 사본이 다르다')
+    const src = ckRead(CK.webCosts)
+    assert.ok(!src.includes(DEFAULT_LIT), 'tradeCosts.ts 에 수수료 기본값 리터럴이 있다 — 원천은 설정이다')
+    // 표 원문의 source 가 빈 문자열이면 값 단언 전에 잡는다(문자열 연결로 쓰므로 빈 조각 검사)
+    assert.doesNotMatch(src, /source:\s*''/, 'SELL_TAX_TABLE source 가 비었다')
+    ckValue('CK2')
+  })
+
+  check('G-CK3 판정 입력은 총손익 — 색 함수 인자에 net 0건(4 컴포넌트) · mismatch 본문에 netSum 0건 · 값', () => {
+    for (const f of CK.comps) {
+      const m = ckStrip(ckRead(f)).match(/tone(?:Class|Of)\([^)]*net/i)
+      assert.ok(!m, `${f}: 색 판정에 순(추정)을 넣었다(${m && m[0]}) — 색·승패는 총손익만 가른다(AB)`)
+    }
+    for (const f of ['frontend/src/lib/pnlCalendar.ts', 'frontend/src/lib/trackRecord.ts']) {
+      const src = ckStrip(ckRead(f))
+      if (f.endsWith('pnlCalendar.ts')) {
+        const a = src.indexOf('export function mismatch(')
+        const b = src.indexOf('\n}\n', a)
+        assert.ok(a > 0 && b > a, 'mismatch 본문을 찾지 못했다')
+        assert.doesNotMatch(src.slice(a, b), /net/i, 'mismatch 가 순(추정)을 본다 — 대조는 총손익끼리만')
+      } else {
+        assert.doesNotMatch(src, /netPnlOf|tradeCosts|netSum/, 'trackRecord.ts 지표가 순(추정)을 쓴다 — 승률·손익비·MDD 는 총손익')
+      }
+    }
+    ckValue('CK3')
+  })
+
+  check('G-CK4 부분 합 금지 — 1행 평단 null → 일 netSum null · pnlSum 유지 · 월·전략 합계 전파 (값)', () => {
+    ckValue('CK4')
+  })
+
+  check('G-CK5 엔진 소비자 0 — engine/(map.mjs 제외)·settle-day·rollover-lines·build-plan·apply-plan 에 0건 · fills 키 · REASON_KO 키 스냅샷', () => {
+    const files = []
+    const walk = (dir) => {
+      for (const e of readdirSync(join(REPO_ROOT_PATH, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`
+        if (e.isDirectory()) walk(rel)
+        else if (/\.(mjs|js|ts)$/.test(e.name) && rel !== 'engine/mirror/map.mjs') files.push(rel)
+      }
+    }
+    walk('engine')
+    files.push('scripts/settle-day.mjs', 'scripts/rollover-lines.mjs', 'scripts/build-plan.mjs', 'scripts/apply-plan.mjs')
+    for (const f of files) {
+      const m = ckRead(f).match(/commission_pct|netPnlOf|tradeCosts/)
+      assert.ok(!m, `${f}: 엔진이 표시 전용 비용 모델(${m && m[0]})을 쓴다 — 소비자 0 이 불변식이다`)
+    }
+    const { fills } = ckMap.tradeRows([
+      { event: 'FILL_CONFIRMED', orderId: 'O1', ts: '2026-10-15T01:00:00Z', ticker: '005930', side: 'sell', filledQty: 1, avgFillPrice: 100, avgPrice: 90, remainingQty: 0, realizedPnl: 10, dryRun: false },
+    ])
+    assert.deepEqual(Object.keys(fills[0]).sort(), ['avg_buy_price', 'client_key', 'dry_run', 'filled_at', 'ord_no', 'pnl', 'price', 'qty', 'remaining_qty', 'side', 'ticker'], 'fills 행 키 집합이 바뀌었다')
+    const tpl = ckRead('engine/notify/templates.mjs')
+    const a = tpl.indexOf('const REASON_KO = {')
+    const body = tpl.slice(a, tpl.indexOf('\n}\n', a))
+    const keys = [...body.matchAll(/^\s+([A-Z0-9_]+):/gm)].map((x) => x[1]).sort()
+    assert.deepEqual(keys, ['DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2', 'REGIME_EXIT', 'STOP_LOSS', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'TRAILING_STOP'], 'REASON_KO 키 집합이 바뀌었다(AB)')
+  })
+
+  check('G-CK6 기본값 3곳 동치 — seed COMMISSION_PCT_DEFAULT = strategyFile.ts 사본 = 0030 default · 웹 트리에 리터럴 0건', () => {
+    const engineV = ckSeed.COMMISSION_PCT_DEFAULT
+    assert.equal(engineV, Number(DEFAULT_LIT), `엔진 상수가 스펙 기본값과 다르다: ${engineV}`)
+    const m = /\nexport const COMMISSION_PCT_DEFAULT = ([0-9.]+)\n/.exec(ckRead('gui/main/strategyFile.ts'))
+    assert.ok(m, 'gui/main/strategyFile.ts 에 COMMISSION_PCT_DEFAULT 리터럴 선언이 없다')
+    assert.equal(Number(m[1]), engineV, 'GUI 사본이 엔진 상수와 갈라졌다')
+    const V = ckMap.COMMISSION_SCHEMA_VERSION
+    const mig = readdirSync(join(REPO_ROOT_PATH, 'supabase', 'migrations')).find((f) => f.startsWith(String(V).padStart(4, '0') + '_'))
+    assert.ok(mig, `${V} 번 마이그레이션이 없다`)
+    const d = /commission_pct double precision not null default ([0-9.]+);/.exec(ckRead(`supabase/migrations/${mig}`))
+    assert.ok(d, '0030 default 리터럴을 찾지 못했다')
+    assert.equal(Number(d[1]), engineV, '0030 default 가 엔진 상수와 갈라졌다 — 배포 첫날 거짓 충돌')
+    const hits = []
+    const walk = (dir) => {
+      for (const e of readdirSync(join(REPO_ROOT_PATH, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`
+        if (e.isDirectory()) walk(rel)
+        else if (ckRead(rel).includes(DEFAULT_LIT)) hits.push(rel)
+      }
+    }
+    walk('frontend/src')
+    assert.deepEqual(hits, [], `웹 트리에 수수료 기본값 리터럴이 있다 — 웹은 값이 없으면 null 이다: ${hits}`)
+  })
+
+  check('G-CK7 투영 — v29 키 없음 · v30 값 그대로 · 범위 밖(5) 그대로 · 문자열 생략+로그 1건 · 시드 왕복 무손실', () => {
+    const V = ckMap.COMMISSION_SCHEMA_VERSION
+    assert.equal(V, 30)
+    const S = structuredClone(SEED_SETTINGS)
+    assert.equal(Object.hasOwn(ckMap.settingsRow(S, V - 1, SEED_STRATEGIES), 'commission_pct'), false, 'v29 DB 에 commission_pct 를 싣는다 — PGRST204 로 settings 가 영구 실패한다')
+    assert.equal(ckMap.settingsRow(S, V, SEED_STRATEGIES).commission_pct, 0.0140527)
+    assert.equal(ckMap.settingsRow({ ...S, commission_pct: 5 }, V, SEED_STRATEGIES).commission_pct, 5, '범위 밖 유한값을 clamp·대체했다 — 왕복이 손실된다')
+    assert.equal(ckMap.settingsRow({ ...S, commission_pct: 0 }, V, SEED_STRATEGIES).commission_pct, 0, '0 을 생략했다')
+    for (const bad of ['0.014', NaN, null, undefined]) {
+      const logs = []
+      const src = { ...S, commission_pct: bad }
+      if (bad === undefined) delete src.commission_pct
+      const row = ckMap.settingsRow(src, V, SEED_STRATEGIES, (msg) => logs.push(msg))
+      assert.ok(row && !Object.hasOwn(row, 'commission_pct'), `손상 ${String(bad)} 를 실었다`)
+      assert.equal(row.core_max_positions, 10, `손상 ${String(bad)} 에 다른 컬럼이 사라졌다(행 스킵 금지)`)
+      assert.equal(logs.filter((l) => /commission_pct 컬럼 생략/.test(l)).length, 1, `손상 ${String(bad)} 생략 로그가 1건이 아니다: ${logs}`)
+    }
+    const lSet = structuredClone(SEED_SETTINGS)
+    assert.deepEqual(ckDecide.roundTripLoss(lSet, ckMap.settingsRow(lSet, V, SEED_STRATEGIES)), [], '시드 settings 가 v30 투영에서 손실된다 — 동기화가 unsyncable 로 본다')
+  })
+
+  // 시딩은 statePath 가 모듈 로드 시점의 STOCK_ROOT 를 보므로 자식 프로세스로 잰다(G-BY8 과 같은 방식).
+  check('G-CK8 시딩 — 부재 → 0.0140527 물질화 · "abc"·-1·0.02 무접촉 · 채울 것 없으면 재기록 0', () => {
+    const seedUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs')).href
+    const run = (over, { absent = false } = {}) => {
+      const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-ck8-')))
+      try {
+        const s = { ...SEED_SETTINGS, ...over }
+        if (absent) delete s.commission_pct
+        const path = join(root, 'state', 'settings.json')
+        writeFileSync(path, JSON.stringify({ updatedAt: 'T0', settings: s }))
+        const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(seedUrl)}); m.ensureLocalSeed(() => {})`], {
+          env: { ...process.env, STOCK_ROOT: root },
+          encoding: 'utf8',
+          timeout: 30_000,
+        })
+        assert.equal(r.status, 0, r.stderr)
+        const after = JSON.parse(readFileSync(path, 'utf8'))
+        return { v: after.settings.commission_pct, has: Object.hasOwn(after.settings, 'commission_pct'), updatedAt: after.updatedAt }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    const absent = run({}, { absent: true })
+    assert.equal(absent.v, 0.0140527, '부재인데 시딩이 기본값을 물질화하지 않았다')
+    assert.notEqual(absent.updatedAt, 'T0', '물질화했는데 파일을 다시 쓰지 않았다')
+    for (const bad of ['abc', -1, 0.02]) {
+      const r = run({ commission_pct: bad })
+      assert.deepEqual(r.v, bad, `손상·사용자 값 ${JSON.stringify(bad)} 를 시딩이 고쳤다`)
+      assert.equal(r.updatedAt, 'T0', `${JSON.stringify(bad)}: 채울 것이 없는데 파일을 다시 썼다(G-N31)`)
+    }
+    assert.equal(run({}).updatedAt, 'T0', '시드 그대로인 파일을 다시 썼다(G-N31)')
+    assert.equal(ckSeed.SETTINGS.commission_pct, 0.0140527, '신규 설치 시딩에 commission_pct 가 없다')
+  })
+
+  check('G-CK9 GUI 검증·쓰기 — validateCommission 통과 3 · 거부 7(SHAPE/RANGE) · writeCommission 병합 · 파일 부재 throw', () => {
+    const req = createRequire(import.meta.url)
+    const sf = req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategyFile.js'))
+    for (const okv of ['0', '1', '0.0140527']) {
+      const v = sf.validateCommission(okv)
+      assert.ok(v.ok && v.value === Number(okv), `${okv} 가 통과하지 않았다: ${JSON.stringify(v)}`)
+    }
+    const bads = [['', 'SHAPE'], ['-0.1', 'SHAPE'], ['1.0000001', 'RANGE'], ['0.01405271', 'SHAPE'], ['1e-3', 'SHAPE'], [' 0.01', 'SHAPE'], ['abc', 'SHAPE'], [0.01, 'SHAPE']]
+    for (const [raw, code] of bads) {
+      const v = sf.validateCommission(raw)
+      assert.ok(!v.ok && v.code === code, `${JSON.stringify(raw)} → ${code} 여야 한다: ${JSON.stringify(v)}`)
+    }
+    const root = mkdtempSync(join(tmpdir(), 'gate-ck9-'))
+    try {
+      assert.throws(() => sf.writeCommission(root, 0.015), /settings\.json/, '파일 부재인데 1키짜리 파일을 만들었다')
+      mkdirSync(join(root, 'state'), { recursive: true })
+      const path = join(root, 'state', 'settings.json')
+      writeFileSync(path, '{ broken')
+      assert.throws(() => sf.writeCommission(root, 0.015), /settings\.json/, '손상 파일을 덮었다')
+      assert.equal(readFileSync(path, 'utf8'), '{ broken', '손상 파일이 바뀌었다')
+      writeFileSync(path, JSON.stringify({ updatedAt: 'T0', settings: { ...SEED_SETTINGS, core_pct: 30, satellite_pct: 70 } }))
+      sf.writeCommission(root, 0.015)
+      const after = JSON.parse(readFileSync(path, 'utf8')).settings
+      assert.equal(after.commission_pct, 0.015)
+      assert.equal(after.core_pct, 30, '다른 키가 사라졌다(병합 쓰기여야 한다)')
+      assert.deepEqual(after.uptrend_strategy_keys, SEED_SETTINGS.uptrend_strategy_keys, '매핑이 사라졌다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // 잠금 없음(엔진 소비자 0) · 렌더러에 검증 사본 0
+    const st = ckStrip(ckRead('gui/main/strategies.ts'))
+    const a = st.indexOf('export function saveCommission(')
+    const body = st.slice(a, st.indexOf('\n}\n', a))
+    assert.ok(a > 0 && !/blockedNow|lockReason/.test(body), 'saveCommission 에 데몬 잠금이 걸렸다 — 표시 전용이라 가동 중 저장 허용')
+    assert.doesNotMatch(ckStrip(ckRead('gui/renderer/src/components/StrategiesView.tsx')), /\\d\{1,7\}/, '렌더러에 수수료율 검증 사본이 있다 — main validateCommission 만')
+  })
+
+  check('G-CK10 웹 실패 비접기 — settings 오류 → fills 정상·commissionPct=null (값) · fills select 에 commission_pct 0건 (소스)', () => {
+    const web = [ckStrip(ckRead('frontend/src/lib/pnlCalendarQuery.ts')), ckStrip(ckRead('frontend/src/lib/fillsQuery.ts'))]
+    for (const src of web) {
+      for (const m of src.matchAll(/\.from\('fills'\)\s*\.select\('([^']*)'\)/g)) {
+        assert.ok(!m[1].includes('commission_pct'), `fills select 에 commission_pct 가 섞였다: ${m[1]}`)
+      }
+      assert.ok(src.includes("from('fills')"), 'fills 조회를 찾지 못했다')
+    }
+    for (const f of ['gui/main/pnlCalendar.ts', 'gui/main/fills.ts']) {
+      for (const m of ckStrip(ckRead(f)).matchAll(/select=([^&`']*)/g)) assert.ok(!m[1].includes('commission_pct'), `${f}: select 에 commission_pct`)
+    }
+    assert.ok(web[1].includes("from('settings').select('commission_pct')"), '웹 수수료율 별도 쿼리가 없다')
+    ckValue('CK10')
+  })
+
+  check('G-CK11 마이그레이션 — 번호 = 직전 최대+1 · double precision not null default · numeric·constraint·check 0건 · schema_version · notify', () => {
+    const V = ckMap.COMMISSION_SCHEMA_VERSION
+    const dir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+    const nums = readdirSync(dir).filter((f) => /^\d{4}_.*\.sql$/.test(f)).map((f) => Number(f.slice(0, 4))).sort((x, y) => x - y)
+    const idx = nums.indexOf(V)
+    assert.ok(idx > 0, `${V} 번 마이그레이션이 없다`)
+    assert.equal(V, nums[idx - 1] + 1, `번호가 직전 최대+1 이 아니다(${nums[idx - 1]} → ${V})`)
+    const files = readdirSync(dir).filter((f) => f.startsWith(String(V).padStart(4, '0') + '_'))
+    assert.equal(files.length, 1, `${V} 번 마이그레이션이 ${files.length}개다`)
+    const code = ckRead(`supabase/migrations/${files[0]}`).split('\n').filter((l) => !/^\s*--/.test(l)).join('\n').toLowerCase()
+    assert.match(code, /add column if not exists commission_pct double precision not null default [0-9.]+;/, 'add column 문이 스펙과 다르다')
+    assert.doesNotMatch(code, /\bnumeric\b/, 'numeric 타입 — PostgREST 가 문자열로 돌려줘 pull 이 손상값을 심는다')
+    assert.doesNotMatch(code, /\bconstraint\b|\bcheck\b/, 'CHECK 제약이 있다 — 범위 정책은 GUI·표시층 소유')
+    assert.match(code, new RegExp(`insert into public\\.schema_version \\(version\\) values \\(${V}\\) on conflict do nothing;`), 'schema_version 기록이 번호와 다르다')
+    assert.match(code, /notify pgrst, 'reload schema';/, 'notify pgrst 가 없다')
   })
 }
 // ---------------------------------------------------------------------------
