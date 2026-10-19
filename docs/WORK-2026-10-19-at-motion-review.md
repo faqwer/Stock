@@ -1,146 +1,220 @@
-# 검토: 후보 `AT` — 프론트 화면 애니메이션 (`prefers-reduced-motion` 기반 + 변화 하이라이트)
+# 스펙: 후보 `AT` — 화면 모션 (탭 전환 · 차트 그리기 · 시작 인트로) + `prefers-reduced-motion` 기반
 
-- **상태:** 📝 **검토 · 사용자 판정 대기** (2026-10-19). 구현 0줄 — 이 문서는 판정 재료다.
-- **출처:** 백로그 `## 후보 AT`(2026-09-23 등록, "고려") · 2026-10-19 사용자 검토 지시
-- **크기:** S (AT-1 XS + AT-2 XS~S)
-- **토큰/KIS/비용 영향:** LLM +0 · KIS +0 · 비용 0 (순수 CSS + 렌더러 상태. 제0원칙 대상 아님)
-- **전제(백로그에서 승계, 재논의 없음):** ⛔ 카운트업 금지 · ⛔ blink/1초 미만 반복 금지(WCAG 2.3.1) · ⛔ `StatusBar`·`SafetyBanners`·하트비트 배너 진입 애니메이션 금지 · ⛔ 애니메이션 라이브러리 금지 · 🚨 `prefers-reduced-motion` 을 먼저 세운다.
+- **상태:** 📝 **사용자 요청 반영 스펙 (2026-10-19) · 판정 대기.** 구현 0줄. 직전 판(2e01d3f)은 "검토 문서"였고, 이번 개정은 사용자 요청 3건을 **채택**으로 확정해 스펙으로 승격한다.
+- **출처:** 백로그 `## 후보 AT`(2026-09-23) · 2026-10-19 사용자 요청(아래 §0)
+- **크기:** **M** (AT-1 S + AT-2 XS + AT-3 M + AT-4 S · 단계별 별도 커밋)
+- **토큰/KIS/비용 영향:** LLM +0 · KIS +0 · 비용 0 · 의존성 0 (인라인 SVG + CSS `@keyframes` + 렌더러 상태. 제0원칙 대상 아님)
+- **전제(승계, 재논의 없음):** ⛔ 카운트업 금지 · ⛔ blink/초당 3회 초과 섬광 금지(WCAG 2.3.1) · ⛔ `StatusBar`·`SafetyBanners`·하트비트 배너·`live` 배지에 진입 애니메이션 금지 · ⛔ 애니메이션 라이브러리·외부 이미지/폰트/Lottie 금지 · 🚨 `prefers-reduced-motion` 을 먼저 세운다.
 
 ---
 
-## §1. 현황 실측 (2026-10-19, `grep` 전수)
+## §0. 사용자 결정 (2026-10-19) — 되돌리지 않는다
 
-### 1.1 `transition` / `animation` / `@keyframes`
+1. **화면 탭 전환 시 자연스러운 애니메이션.** (옛 판의 U8 "장식이라 배제"를 **뒤집는다**)
+2. **차트를 서서히 그려 주는 애니메이션 — 옵션 · 기본 꺼짐.**
+3. **GUI·웹 실행 시 인트로 애니메이션 후 화면이 서서히 페이드인.** 인트로는 **지구에서 개미들이 로켓을 타고 날아가며 확대되는** 연출.
 
-`@keyframes` **0건**, `animation` **0건** (두 트리 모두). `prefers-reduced-motion`·`prefers-` 미디어쿼리 **0건** (두 트리, `index.css` 포함) — 재확인 완료. `scroll-behavior: smooth`·`smooth` scroll 도 0건 (`TabShell` 의 `scrollTo(0,0)` 은 즉시 이동).
+옛 판의 U5(손절 근접 전이)·U3(체결 새 행)·U7·U1 하이라이트(`useChangeFlash`)는 이번에 요청되지 않았다 → **AT-5 보류**(사용자가 원하면 다음, §7). U4(현재가 갱신 하이라이트)·U10(막대 너비 보간)·U2·U11 은 **배제 유지**(카운트업 금지의 시각판 · 소음).
 
-| 트리 | 파일:줄 | 걸린 대상 | 속성 · 지속 |
+---
+
+## §1. 현황 실측 (2026-10-19)
+
+### 1.1 기존 모션
+`@keyframes` 0건 · `animation` 0건 · `prefers-reduced-motion` 0건 (두 트리). `transition` 은 색만 바꾸는 0.1~0.2초 hover/테마 전환 10곳(웹 5: `index.css:285` body · `PortfolioBoard.module.css:129` · `panels.module.css:241` · `BoardDetail.module.css:227` · `DaemonStopControl.module.css:20` / GUI 5: `shared/index.css:283` · `PortfolioBoard.module.css:129` · `BoardDetail.module.css:227` · `ThemeToggle.module.css:21` · `components/Settings.module.css:278`). 이동·크기 변화 없음.
+
+### 1.2 두 벌 구조 — 공유 파일이 없다
+웹 `frontend/src/**` 와 GUI `gui/renderer/src/shared/**` 는 **파일이 복제**돼 있다(공유 링크·워크스페이스 없음). 새 모션 코드는 **두 트리에 각각** 두고 게이트로 드리프트를 잰다. 웹 `index.css` 는 `--space-*` 가 있고 GUI `shared/index.css` 는 **없다**(rem 직접값). 3테마 블록: 웹 `index.css` 120·189·261행 / GUI `shared/index.css` 118·190·327행.
+
+### 1.3 `TabShell` — **비활성 탭을 언마운트한다** (실측 · 두 트리 파일 동일)
+`TabShell.tsx:94` `{override ?? current?.render()}` — `render()` 는 **선택된 탭 하나만** 호출한다(주석 7행: "선택되지 않은 탭의 트리를 만들지 않기 위해서"). 탭을 바꾸면 이전 트리는 **언마운트**, 새 트리가 마운트된다. 함의:
+- **퇴장(exit) 애니메이션은 불가**(옛 DOM 이 이미 사라진다 — 유지하려면 두 트리 동시 렌더가 필요해 훅·폴링이 이중이 된다). → **진입(enter) 애니메이션만** 한다.
+- 진입은 `.panelInner` 가 새로 마운트(또는 `key` 교체)될 때 **CSS `animation` 1회**로 충분하다. 상태·타이머 불필요.
+- 고정 헤더(`<header>`)와 탭 레일(`<nav>`)은 `.panel` 의 **형제**라 패널 애니메이션이 닿지 않는다(구조적 보장).
+- 기존 `useEffect([active]) → panelRef.scrollTo(0,0)` 은 그대로 둔다.
+
+### 1.4 차트 구현 — **직접 SVG, 라이브러리 없음** (실측)
+| 차트 | 위치(웹/GUI) | 구성 | 폴링과의 관계 |
 |---|---|---|---|
-| 웹 | `frontend/src/index.css:285` | `body` (테마 전환) | background-color·color 0.2s ease |
-| 웹 | `frontend/src/components/PortfolioBoard.module.css:129` | 종목 행(터치 타깃) hover | background 0.1s |
-| 웹 | `frontend/src/components/panels.module.css:241` | `.itemClickable` hover | background 0.12s |
-| 웹 | `frontend/src/components/BoardDetail.module.css:227` | `.periodBtn` | background·color 0.1s |
-| 웹 | `frontend/src/components/DaemonStopControl.module.css:20` | STOP 버튼 | opacity 0.12s |
-| GUI | `gui/renderer/src/shared/index.css:283` | `body` (테마 전환) | background-color·color 0.2s ease |
-| GUI | `gui/renderer/src/shared/components/PortfolioBoard.module.css:129` | 종목 행 | background 0.1s |
-| GUI | `gui/renderer/src/shared/components/BoardDetail.module.css:227` | `.periodBtn` | background·color 0.1s |
-| GUI | `gui/renderer/src/shared/components/ThemeToggle.module.css:21` | 테마 토글 버튼 | background·color 0.15s |
-| GUI | `gui/renderer/src/components/Settings.module.css:278` | 설정 배지 버튼 | background·color·border-color 0.12s |
+| `CandleChart` | `components/CandleChart.tsx` / `shared/components/CandleChart.tsx` | `<svg viewBox="0 0 600 200" preserveAspectRatio="none">` 안에 `<rect>`·`<line>`·`<path>`(이평선). **축 라벨·툴팁·눈금은 HTML overlay** | `BoardDetail` 이 `useCandles` 로 받음. 줌·팬 상태 `{count, offset}` |
+| `TrackRecordChart` | `components/TrackRecordChart.tsx` / `shared/components/TrackRecordChart.tsx` | `<svg>` `<polyline vectorEffect="non-scaling-stroke">` + 0선·MDD 선·마커 + 십자선 툴팁 | `TrackRecordCard` 안, 탭 진입 시 마운트 |
 
-판정: 전부 **색만 바꾸는 0.1~0.2초 hover/테마 전환**이다. 이동·크기·위치 변화가 없어 전정기관 위험은 사실상 0 이므로 **기존 transition 은 `reduce` 에서 꺼도 되고 둬도 된다**(§3). 유일하게 면적이 큰 것은 `body` 테마 전환(0.2s 전화면 색 변화)뿐이다.
+⚠️ **`stroke-dashoffset` 은 쓸 수 없다.** 두 차트 모두 `vector-effect: non-scaling-stroke` + `preserveAspectRatio="none"` 이라 **대시 길이가 화면 픽셀 기준**으로 계산돼, `getTotalLength()`(user unit)와 어긋난다(선이 덜 그려지거나 끊긴다). 또 `CandleChart` 의 본체는 선이 아니라 `<rect>` 다. → **clipPath 좌→우 reveal** 로 정한다(§5).
 
-### 1.2 3테마 구조
+### 1.5 설정 저장소 (실측)
+- 웹: 설정 화면이 **없다.** 테마는 `localStorage('stock-viewer:theme')` + `useTheme.ts`(try/catch) + 헤더의 `ThemeToggle`(`routes/Main.tsx:172`).
+- GUI: `SettingsView` 는 **`.env` 편집 화면**(`useSettings` — 시크릿 비반송)이라 UI 취향 값의 자리가 아니다. 테마는 렌더러 `localStorage('investment-report:theme')`(`shared/hooks/useTheme.ts`) + `App.tsx:388` 의 `ThemeToggle`.
+→ **UI 취향은 양쪽 다 `localStorage` + `ThemeToggle` 옆**이 기존 관례다. GUI 에 새 IPC·`.env` 키를 만들지 않는다.
 
-두 벌의 `index.css` 가 각각 `:root`(라이트) · `[data-theme='dark']` · `[data-theme='excel']` 토큰 블록을 가진다(웹 `frontend/src/index.css` 120·189·261행, GUI `gui/renderer/src/shared/index.css` 118·190·327행). 컴포넌트는 `var(--color-*)`·`var(--tone-*)` 만 참조한다. 관련 기존 토큰: `--color-up/--color-down`(빨강/파랑 관례), `--tone-{strong,buy,neutral,caution,danger}-{bg,fg,border}`, `--radius-*`(엑셀 테마에서 0).
-
-### 1.3 두 벌 구조 — 공통 위치가 없다 (중요)
-
-웹은 `frontend/src/components/*`, GUI 는 `gui/renderer/src/shared/components/*` 로 **파일이 복제**돼 있고 `diff` 결과 대부분이 다르다(`PortfolioBoard`·`BoardDetail`·`MarketPulseCard` 등 — 공유 심볼릭 링크·워크스페이스 없음). 즉 "공통 토큰/클래스 한 곳"은 **존재하지 않는다** — 두 `index.css` 에 같은 블록을 각각 넣고 `G-` 게이트(또는 테스트)로 드리프트를 잰다. 또 웹 `index.css` 는 `--space-*` 가 있고(104행) GUI `shared/index.css` 에는 **없다** → GUI 쪽 새 CSS 는 rem 직접값.
-
-### 1.4 데이터가 바뀌는 경로 (변화 감지의 입력)
-
-| 화면 | 웹 | GUI |
-|---|---|---|
-| 포지션·관심종목·국면·일일리스크 | `usePolled` **60초** (`usePositions`·`useWatchlist`·`useRegime`·`useDailyRisk`) | `useBoard`·`useDailyRisk`·`useMarketPulse` **60초** IPC 폴링 |
-| 체결 이력 | `useFills` **300초** | `useFills` **300초** |
-| 하트비트 | 30초 폴링 + Realtime 구독(`daemon_heartbeat`) | `useDaemon`·`useSnapshot` **5초** |
-
-→ **현재가는 약 60초 단위로 계단식으로 바뀐다**(`BR`). 체결은 5분 단위로 한꺼번에 도착한다. "실시간 틱 애니메이션"을 만들 데이터 자체가 없다 — 정당한 애니메이션은 **계단 변화가 도착한 순간에 1회 짚어 주는 것**뿐이다.
+### 1.6 진입점
+웹 `main.tsx` → `App.tsx` → `routes/Main.tsx`(`TabShell`) / `routes/Onboarding.tsx`(셸 밖). GUI `main.tsx` → `App.tsx`(`TabShell` + `override` 로 설정·온보딩). GUI 의 `START` 는 `DaemonControl`(제어 탭 본문 · `App.tsx:187`)에 있다 → **인트로가 본문을 덮으면 START 를 막을 수 있다**(§4.4 가 해소).
 
 ---
 
-## §2. 판정 ⓐ — 어디에 쓰는가
+## §2. 단계 분할
 
-### 2.1 감지 원칙 (공통)
-
-`usePolled` 는 갱신마다 새 객체를 주므로 참조 비교는 쓸 수 없다. **값 비교**를 한다.
-
-- 훅(`useChangeFlash(key, value)` 가칭)이 `useRef` 에 **직전 값**을 들고, 새 값이 직전과 **다르고 직전이 `undefined`(첫 값)가 아닐 때만** 플래시 신호를 낸다.
-- **거짓 하이라이트 방지 조건 4개** (전부 충족해야 한다):
-  1. **첫 로드 면제** — 직전 값 부재(`loading` 종료 후 첫 데이터)는 비교하지 않는다. `usePolled.loading` 이 이미 "첫 조회 전에만 true" 를 준다.
-  2. **파티션 전환 면제** — `dryRun` 토글 등 `deps` 가 바뀌면 직전 값을 버린다(`usePolled` 가 이미 이전 값을 즉시 버린다 · 같은 키에서만 비교).
-  3. **탭 전환 면제** — `TabShell` 이 탭을 언마운트하면 ref 가 사라져 재마운트 시 "첫 값"이 된다(면제됨). 마운트 유지형이면 `document.visibilityState`/숨김 중 도착한 변화는 **복귀 시 소급 재생하지 않는다**(복귀 후 새 폴링에서만 비교).
-  4. **데이터 없음 ↔ 값** 전이 면제 — `null → 값`·`값 → null`("데이터 없음")은 변화가 아니라 **가용성** 변화다. 숫자 → 숫자만 비교한다. (손익 0원과 미조회를 섞지 않는다는 표시 규칙의 연장.)
-- 한 번 재생은 `animation` 1회(1초 이상, 반복 0). 같은 요소에 연속 변화가 오면 클래스 토글 대신 `key` 재마운트가 아니라 **animation-name 교체**로 재시작한다.
-- 낡은 데이터(하트비트 stale)일 때는 플래시를 내지 않는다 — 낡은 값의 "갱신" 이 신선하다는 인상을 준다(`freshness` 규칙과 충돌).
-
-### 2.2 정당 용도 후보
-
-| # | 용도 | 변화 신호 | 판정 |
+| 단계 | 내용 | 크기 | 선행 |
 |---|---|---|---|
-| U1 | **포지션 행 추가** (신규 체결로 보유 시작) | `positions` 폴링 결과의 `ticker` 집합이 직전 대비 증가 | ✅ 권고(후보). 행 배경에 1.2초 연한 강조. 첫 로드 면제 필수 |
-| U2 | **포지션 행 삭제**(청산) | 집합 감소 — 그런데 **행이 사라진 뒤에는 짚을 대상이 없다** | ❌ 배제. 퇴장 애니메이션은 DOM 유지가 필요해 복잡도 대비 가치가 낮다. 대체: 체결 이력 U3 가 청산을 알린다 |
-| U3 | **체결 이력 새 행** (손절/익절1/트레일링) | `fills` 의 id 집합 증가(5분 폴링) | ✅ 권고. 새 행에 1회 강조. `reason` 이 손절이면 비모션 신호(§3)도 동시 |
-| U4 | **현재가 갱신 하이라이트** | 숫자 `lastPrice` 가 직전과 다름 | ⚠️ **조건부 비권고.** 60초마다 전 종목 대부분이 바뀌어 항상 번쩍인다 = 신호가 아니라 소음. 거래일 내내 반복되는 장식에 가깝고 "방향" 색을 쓰면 상승/하락 색(빨강/파랑)과 이익/손실 색이 겹쳐 오독 위험. 쓰려면 **숫자 셀 배경 옅은 페이드만, 방향색 금지** — AT-2 범위에서 제외 권고 |
-| U5 | **손절선 근접(2% 이내) 진입** | 거리 임계 `>2% → ≤2%` 로 **전이한 순간** | ✅ **가장 가치 있는 후보.** 이 화면의 핵심 기능이고, 값이 아니라 **상태 전이**라 소음이 없다. 1회 강조 + 정적 경고 표식은 그대로 유지. 하향 전이(2% 밖으로 회복)는 알리지 않는다 |
-| U6 | **손절 발동**(포지션이 손절 사유 체결과 함께 사라짐) | U3 의 `reason`=손절 | U3 에 흡수 |
-| U7 | **국면 전환** | `regime` 라벨이 직전과 다름 | ✅ 권고(저빈도). 배지 1회 강조. `DOWNTREND` 전이는 정적 신호가 더 중요 |
-| U8 | 탭 전환·카드 진입 페이드 | — | ❌ 장식. 정보 0 · 전환 때마다 읽기 지연. 배제 |
-| U9 | 테마 전환 크로스페이드(기존 0.2s) | — | 유지 가능(기존). `reduce` 에서만 끈다 |
-| U10 | 손익 막대/게이지 너비 transition | 너비 보간 | ❌ 배제. 값이 "흐르는" 것과 같은 오독(카운트업 금지의 시각판) — 막대는 지금 값으로 즉시 |
-| U11 | 로딩 스피너·스켈레톤 pulse | 반복 | ❌ 반복 모션. 필요하면 정적 "불러오는 중" 문구 |
+| **AT-1** | **기반(모션 0 추가).** ① 두 `index.css` 에 전역 `@media (prefers-reduced-motion: reduce)` 블록 + `--motion-*` 토큰 ② `motionPrefs`(localStorage 읽기/쓰기 · try/catch) + `MotionMenu`(토글 2개) 를 `ThemeToggle` 옆에 | S | — |
+| **AT-2** | **탭 전환 진입 애니메이션**(`TabShell` 패널 본문만) | XS | AT-1 |
+| **AT-3** | **시작 인트로**(SVG 일러스트 + 스토리보드 + 페이드인 + 건너뛰기 + 안전 연동) | M | AT-1 |
+| **AT-4** | **차트 그리기 옵션**(`CandleChart`·`TrackRecordChart` clipPath reveal · 기본 꺼짐) | S | AT-1 |
+| (AT-5 보류) | 변화 짚기 하이라이트 U5·U3·U7·U1(`useChangeFlash`) — 옛 판 §2~3 설계는 `git show 2e01d3f:docs/WORK-2026-10-19-at-motion-review.md` | — | 사용자 요청 시 |
 
-**배제 근거 요약:** 장식(U8·U11)은 정보가 없고, 보간(U10)·빈번 갱신(U4)은 "숫자가 흐른다"·"항상 반짝인다" 로 **지금 값이 진실**이라는 전제를 흐린다. 퇴장(U2)은 대상이 사라진다.
-
-### 2.3 권고 범위
-
-U5(손절 근접 전이) · U3(체결 새 행) · U7(국면 전환) 중 **U5 + U3** 를 AT-2 로. U1·U7 은 사용자 판정(Q3).
+순서 AT-1 → AT-2 → AT-4 → AT-3 권고(위험 낮은 것부터 · 인트로는 아트 검수가 길다). 커밋은 단계별 분리. **AT-1 단독 커밋 가능**(접근성 부채 해소 · 모션 추가 0).
 
 ---
 
-## §3. 판정 ⓑ — `prefers-reduced-motion: reduce` 에서 남는 것
+## §3. AT-1 — 기반
 
-원칙: **모션만 끄고 정보는 끄지 않는다.** 모든 하이라이트는 "모션 + 정적 신호" 쌍으로 설계하고, `reduce` 에서 모션만 제거한다.
+### 3.1 reduced-motion 전역 블록 (두 `index.css` 말미 · 테마 블록 뒤)
+```
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+```
+`0.01ms`(0 아님)는 `animationend`/`transitionend` 에 의존하는 코드 보호용 — 인트로 종료 판정을 `animationend` 에 걸면 `reduce` 에서도 즉시 종료 이벤트가 온다. 기존 10곳의 개별 수정은 없다. 단, **인트로·차트 reveal 은 이 블록에 기대지 않고 JS 에서도 `matchMedia('(prefers-reduced-motion: reduce)')` 로 렌더 자체를 막는다**(이중 방어 · §4.6 · §5.4).
 
-| 용도 | 모션(기본) | `reduce` 에서 남는 비모션 신호 |
-|---|---|---|
-| U5 손절 근접 | 행 배경 1.2s 페이드 | 행 **좌측 테두리 굵게**(`--tone-danger-border`) + `⚠` 아이콘 + 문구 "손절선 근접" — **이미 있는 정적 경고가 기본**이고 모션은 전이 순간 보조일 뿐. 색만으로 쓰지 않는다(색맹 대응) |
-| U3 체결 새 행 | 행 배경 1.2s 페이드 | 행에 **`신규` 칩** (`--tone-neutral-*`)을 같은 길이(다음 폴링 1회분)만 표시 — 칩 표시는 모션이 아니라 상태. 사라지는 시점이 곧 "확인함" |
-| U7 국면 전환 | 배지 1회 강조 | 배지 옆 `전환` 라벨 + 직전 국면 문구("이전: 횡보") 1회 폴링분 유지 |
-| 테마 전환 | body 0.2s | 즉시 전환(`transition: none`) |
-| hover | 0.1s | 즉시 전환(정보 없음) |
+### 3.2 토큰 (두 `:root`, 같은 값)
+`--motion-tab-ms: 160ms` · `--motion-tab-shift: 6px` · `--motion-ease: cubic-bezier(0.2, 0, 0, 1)`. 인트로 시간은 CSS 변수가 아니라 §4 스토리보드의 상수 한 곳(`INTRO_MS = 2000`)이 소유한다.
 
-구현 형태: 하이라이트 정적 신호는 **모션 유무와 무관하게 항상 렌더**한다(칩·테두리). `@media (prefers-reduced-motion: no-preference)` 안에서만 `animation` 을 선언하는 **모션 옵트인** 방식으로 쓴다 — `reduce` 를 "예외로 끄는" 것보다 안전하다(깜빡 누락 시 기본이 정적). 기존 `transition` 은 전역 한 줄 `@media (prefers-reduced-motion: reduce) { *,*::before,*::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important } }` 로 한 번에 정리할 수 있다(기존 10곳 개별 수정 불필요 · `0.01ms` 는 `transitionend` 계열 의존 코드 보호용).
+### 3.3 `motionPrefs` (두 트리 복제 · 웹 `frontend/src/lib/motionPrefs.ts` / GUI `gui/renderer/src/shared/lib/motionPrefs.ts`)
+- 키: 웹 `stock-viewer:intro` · `stock-viewer:chart-draw`, GUI `investment-report:intro` · `investment-report:chart-draw`(각 트리의 기존 테마 키 접두 관례 승계). 웹 `STORAGE_KEYS` 상수 한 곳에 추가하고 `index.html` 인라인 스크립트는 건드리지 않는다(이 값은 번들 로드 후에 읽어도 되는 값).
+- 값 규약: `intro` — 부재 또는 `'1'` = 켬(**기본 켬**, 사용자 요청) / `'0'` = 끔. `chart-draw` — `'1'` 만 켬(**기본 꺼짐**). 알 수 없는 값은 **기본값**으로 접는다(여기는 매매 축이 아니다).
+- 읽기/쓰기 모두 `try/catch`(사파리 프라이빗 모드·접근 불가 → 기본값/무저장). 예외를 던지지 않는다(GUI 렌더러에 ErrorBoundary 0건 — 렌더 중 throw = START 경로 상실).
+- 읽기는 **사용 시점**(인트로 마운트·reveal 시작)에 한다 — 컨텍스트·구독 불필요. 토글은 자기 `useState` 로 표시.
+- `prefersReducedMotion()` 헬퍼도 여기서 소유(`matchMedia` 부재 시 `false`가 아니라 **`true`로 접는다** — 모르면 움직이지 않는다).
 
-⚠️ 주의: 위 정적 신호가 현재 화면에 이미 있는지(손절 근접 경고 표식)는 AT-1 착수 시 `PortfolioBoard.tsx` 에서 확인한다. 없으면 AT-2 가 아니라 **별도 결함**이다(핵심 기능).
+### 3.4 `MotionMenu` (두 트리 · `ThemeToggle` 옆)
+`<details>` 기반 작은 메뉴 "화면 효과": 체크박스 2개 — **시작 인트로**(기본 켬) · **차트 그리기**(기본 끔). `reduce` 이면 두 항목을 비활성(disabled)하고 "시스템 설정(동작 줄이기)에 따라 꺼져 있음" 문구. 헤더 액션 줄의 기존 자리(`Main.tsx:172` / `App.tsx:388` 옆)에 두며 **안전 표시 요소가 아니다**(StatusBar·SafetyBanners 는 건드리지 않는다). 웹·GUI 동일 위치·동일 문구(GUI 는 웹 상위집합 — 이 항목은 양쪽 다 있어야 한다).
+
+### 3.5 검증
+DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`, GUI `npm --prefix gui run build:renderer`·`build:main`(웹 `npm run build` 금지).
 
 ---
 
-## §4. 판정 ⓒ — 두 벌 규약
+## §4. AT-3 — 시작 인트로
 
-- **GUI 는 웹의 상위집합**이므로 웹에 넣는 하이라이트는 GUI 에도 같은 모양으로 넣는다. 단 §1.3 대로 **공유 파일이 없다** → 같은 CSS 블록을 두 `index.css` (또는 각 컴포넌트 모듈)에 각각 둔다.
-- **전역 reduce 블록 위치:** `frontend/src/index.css` 와 `gui/renderer/src/shared/index.css` 말미 각 1개(테마 블록 뒤). 한 파일에만 있으면 GUI 가 빠지는 전례(테마 두 벌 드리프트)가 반복된다.
-- **토큰:** 지속시간·강조색을 토큰화한다 — `--motion-flash-ms: 1200ms`, `--motion-flash-bg: var(--tone-caution-bg)` 를 **두 `index.css` 의 `:root` 에 같은 값으로**. 3테마별 재정의 불필요(tone 토큰이 이미 테마별). 엑셀 테마는 `--radius` 0 이고 격자 룩이라 페이드가 어색하면 `[data-theme='excel']` 에서 `--motion-flash-ms: 0ms` 로 끌 수 있다(Q4).
-- **GUI `--space-*` 없음:** 하이라이트 CSS 에서 padding/gap 을 쓰면 rem 직접값. 새 칩(`신규`)은 GUI 용 모듈에 `0.1rem 0.4rem` 식으로. 웹은 `var(--space-*)`.
-- **변화 감지 훅:** `useChangeFlash` 는 두 트리에 복제(웹 `frontend/src/hooks/`, GUI `gui/renderer/src/shared/hooks/`). 로직 20줄 내외. 드리프트는 동일 단위 테스트/게이트 문구 grep 으로 잠근다.
-- **안전 표시 제외:** `StatusBar`·`SafetyBanners`·`HeartbeatBanner`(웹)/`DaemonStatusBar`(GUI)에는 어떤 `animation`/`transition` 도 추가하지 않는다. 게이트: 이 파일들의 CSS 에서 `animation` 0건 grep.
-- 렌더러 `ErrorBoundary` 0건이라(CLAUDE.md) 새 훅이 렌더에서 던지면 START 경로를 잃는다 → 훅은 **예외를 던지지 않게** 비교 전에 `Number.isFinite` 가드.
+### 4.1 원칙
+- **오버레이는 라이브 앱 위에 얹는다.** `App` 자식(훅·폴링·자동 START/브리핑 타이머)의 **마운트를 지연시키지 않는다** — 인트로는 순수 시각 레이어다. ⛔ "인트로 끝나면 앱 마운트" 금지(GUI 가 떠 있어야 08:00/08:55/09:03 자동화가 돈다 · 늦게 마운트하면 그만큼 타이머 시작이 밀린다).
+- **고정 헤더는 인트로가 덮지 않는다.** `TabShell` 에 `bodyOverlay?: ReactNode` prop 을 더해 `.body`(레일 + 패널) **안쪽**에 렌더한다(`.body` 에 `position: relative` 필요 — 착수 시 `TabShell.module.css` 실측). → `StatusBar`·`SafetyBanners`·`live` 배지·단절 경고·스키마 미달 배너는 **프레임 0 부터** 보이고 인트로 애니메이션의 영향권 밖이다.
+- 셸 밖 화면(웹 `Onboarding`)은 안전 표시가 없으므로 **전체 화면 모드**(`scope="screen"`)로 같은 인트로를 쓴다. GUI 온보딩은 `override` 라 셸 안이다(body 모드).
+- **앱 실행당 1회.** 웹: `sessionStorage('...:intro-shown')`(같은 탭의 새로고침에서는 재생하지 않음 · 새 탭/새 세션에서는 재생) + try/catch(실패하면 모듈 변수). GUI: 렌더러 모듈 변수(창을 새로 띄우면 재생). 로그아웃→재로그인 등 같은 세션 안 재마운트에서 재생하지 않는다.
+- **의존성·자산 0.** 인라인 SVG(JSX) + CSS Modules `@keyframes`. 지구·개미·로켓은 `<path>`/`<circle>`/`<ellipse>` 로 직접 그린다. 외부 이미지·폰트·Lottie 금지. 파일: 웹 `frontend/src/components/Intro.tsx` + `Intro.module.css` / GUI `gui/renderer/src/shared/components/Intro.tsx` + `Intro.module.css`(복제 · 게이트가 SVG 구조 마커 문자열 일치 확인).
+
+### 4.2 스토리보드 (총 2.0초 · 시계 `t`)
+배경은 **앱의 `--color-bg`**(테마 배경과 동일)다 — 인트로가 끝날 때 배경이 바뀌는 큰 휘도 점프가 없고, 사라지는 것은 "그림"뿐이다.
+
+| 구간 | 장면 |
+|---|---|
+| **0.00–0.30초 · 지구 등장** | 화면 하단 중앙에 큰 지구(원호의 윗부분만 보임 — 바다색 원, 대륙 실루엣 2~3개, 얇은 대기 테두리)가 아래에서 8% 올라오며 나타난다(opacity 0→1 + translateY). 지구 꼭대기 지평선 위에 서 있는 로켓(몸체·창·꼬리날개)과 그 옆의 개미 3마리(머리·가슴·배 실루엣, 더듬이)가 같이 드러난다. |
+| **0.30–0.75초 · 개미 탑승** | 개미 3마리가 좌에서 우로 미끄러지듯(걷기 다리 교번 없음 — 몸 전체 translateX 1회) 로켓 해치로 들어간다. 도착 순서마다 55ms 지연. 마지막 개미가 들어가면 로켓 창 안에 개미 얼굴 3점이 보인다(정적). |
+| **0.75–1.30초 · 이륙** | 로켓이 위로 가속(ease-in)하며 지평선을 떠난다. 배기 불꽃은 로켓 꼬리에 붙은 삼각형이 **scaleY 0.3→1** 로 **한 번 부드럽게 길어질 뿐**(밝기·색 변화 없음, 깜빡임 없음). 지구는 아래로 서서히 내려가며(translateY) 작아 보이기 시작한다. |
+| **1.00–1.70초 · 카메라 확대** | 장면 전체 그룹이 로켓 이동선을 향해 **scale 1→2.4**(transform-origin 로켓 위쪽) — "날아가며 확대되는" 느낌. 지구 곡률이 화면 아래로 빠지고 로켓이 화면 상단으로 올라간다. |
+| **1.20초 · 입력 개방** | 오버레이 `pointer-events:none` 으로 전환(§4.4). 이후는 순수 시각. |
+| **1.50–2.00초 · 페이드인** | 오버레이 전체 opacity 1→0(500ms, ease-out)로 **앱 화면이 서서히 드러난다**(사용자 요청). 로켓은 위로 빠져나가며 함께 사라진다. 2.00초에 오버레이 언마운트. |
+
+개미 3마리는 스프라이트 하나(`<symbol>`)를 `<use>` 로 3회 쓰고 색 변주 없음. 총 SVG 요소 약 40개 — 모바일에서도 가볍다.
+
+### 4.3 성능·섬광 안전
+- 애니메이션은 **`transform`·`opacity` 만**(컴포지터 전용). `filter`/`blur`/`box-shadow` 애니메이션 금지. `will-change` 는 로켓·지구·장면 그룹 3곳에만, 종료 시 오버레이째 제거.
+- **섬광 없음:** 반복 애니메이션 0건(`iteration-count: 1`) · 밝기 교번 0 · 불꽃은 단조 증가 · 배경 점프 0(위 §4.2). 초당 3회 초과 휘도 변화가 구조적으로 불가능하다. 게이트로 `infinite`·`alternate` 문자열 0건을 잰다.
+- **3테마:** 색은 전부 토큰 — 새 `--intro-*` 토큰을 두 `index.css` 의 3테마 블록에 각각 둔다: `--intro-earth`(바다) · `--intro-land`(대륙) · `--intro-rocket` · `--intro-rocket-accent` · `--intro-flame`(앰버 계열 — 기존 `--tone-caution-*` 를 가리켜도 된다) · `--intro-ant`. 컴포넌트에 hex 하드코딩 금지. 엑셀 테마는 그라데이션·둥근 모서리를 쓰지 않는 **평면 색**으로 같은 장면이 보인다(토큰 값만 다르다).
+- 빨강/파랑 상승·하락 의미색(`--color-up/down`)은 **쓰지 않는다**(바다 파랑이 "하락"으로 읽히는 일을 막는다 — 인트로 바다는 별도 `--intro-earth` 토큰).
+
+### 4.4 건너뛰기 · 입력 · START
+- 0~1.2초 동안 오버레이는 입력을 받는다: **클릭/터치/아무 키**(Esc·Enter·Space 포함) → 즉시 **150ms 페이드아웃**으로 종료. 이때 입력은 **소비**(아래 앱으로 통과시키지 않는다 — 건너뛰려던 클릭이 START/STOP 을 누르면 안 된다).
+- 1.2초 이후는 `pointer-events:none` — **START 등 모든 조작이 통과**한다. 따라서 **인트로가 조작을 막는 최대 시간은 1.2초**(건너뛰기로 더 짧아짐). 사용자 한도 2초 이내.
+- 오버레이 `aria-hidden="true"` · 포커스를 가져가지 않는다(키 캡처는 `window` keydown 리스너 1개, 종료 시 해제). 스크린 리더에는 존재하지 않는 것과 같다.
+- 이벤트 핸들러 존재는 게이트로 잰다(`G-AT3` ⓓ).
+
+### 4.5 안전 경고와의 공존
+1. **구조적 해소(본체):** 헤더 비가림(§4.1)이라 `live` 배지·단절·스키마 미달·낡은 데이터 경고는 인트로 중에도 그대로 보이고, 인트로 CSS 는 그 요소에 닿지 않는다.
+2. **즉시 종료(보강):** 인트로 중 `live` 모드이거나 안전 경고(단절·stale·스키마 미달·`SafetyBanners` 활성)가 한 건이라도 켜지면 인트로는 **150ms 페이드로 즉시 종료**한다. `Intro` 가 받는 `suppress: boolean` prop 의 원천은 `Main.tsx`/`App.tsx` 가 이미 계산하는 값들의 OR 이다(착수 시 변수명 실측 — 새 판정 로직 금지, 기존 불리언 재사용). 데이터 미도착(조회 전)은 경고가 아니다(켜지지 않음).
+3. **`live` 는 인트로 자체를 생략:** 마운트 시점에 `live` 가 확정돼 있으면(GUI: `useDaemon` 모드 / 웹: 하트비트 `mode`) 처음부터 렌더하지 않는다. 돈이 실제로 걸린 모드에서 장식을 틀지 않는다는 일관성(§Q3).
+
+### 4.6 reduced-motion
+`prefersReducedMotion()` 이면 **인트로를 렌더하지 않는다**(정지 프레임 0.3초도 두지 않음 — 가장 단순하고 안전하다). 페이드인도 없다.
+
+### 4.7 첫 페인트
+오버레이 표시 여부는 **첫 렌더에서 동기 결정**(`useState(() => shouldShowIntro())`)한다 — 앱이 먼저 보였다가 인트로가 덮는 깜빡임을 막는다. 결정 입력은 prefs·reduced·세션 플래그·live 여부뿐(비동기 데이터 대기 없음).
 
 ---
 
-## §5. 범위 권고
+## §5. AT-4 — 차트 그리기 (옵션 · 기본 꺼짐)
 
-| 단계 | 내용 | 크기 |
-|---|---|---|
-| **AT-1** | 두 `index.css` 에 전역 `prefers-reduced-motion: reduce` 블록(§3) + `--motion-*` 토큰 선언. 기존 transition 10곳은 손대지 않는다(전역 블록이 처리). 게이트 1건: 두 트리 모두 `prefers-reduced-motion` 존재 + 안전 표시 CSS 에 `animation` 0건. 모션 추가 **0** | XS (CSS ~15줄×2 + 게이트) |
-| **AT-2** | `useChangeFlash` 훅(두 트리) + U5(손절 근접 전이) + U3(체결 새 행) 하이라이트, 비모션 신호(칩·테두리)와 쌍. 첫 로드/파티션/탭/null 면제 4조건을 단위 테스트로 잠근다 | XS~S (훅 2 + CSS 2 + 테스트) |
-| (보류) | U1·U7 · U4 는 사용자 판정 후 | — |
+### 5.1 방식 — clipPath 좌→우 reveal (stroke-dashoffset 아님 · §1.4)
+- 데이터 레이어(`CandleChart`: 거래량·캔들·이평선 `<g>` / `TrackRecordChart`: 곡선 `<polyline>`)만 `<g clip-path="url(#reveal-<id>)">` 로 감싼다. `<clipPath><rect x=0 y=0 width=… height=전체>` 의 **width 를 `requestAnimationFrame` 으로 0→전체**(700ms, ease-out)로 올린다. rAF 가 `ref.current.setAttribute('width', …)` 를 직접 쓴다 — React 상태·재렌더 없음(차트는 이미 호버·줌으로 무겁다). 언마운트·키 변경 시 `cancelAnimationFrame`.
+- CSS 대안(`transform: scaleX` + `transform-box: fill-box`)은 `<clipPath>` 내부 변환의 Safari 편차가 있어 **택하지 않는다**(착수 시 Safari 실측으로 CSS 가 안전하면 교체 가능하나 기본은 rAF).
+- 성능: 프레임당 속성 1개 갱신 · 레이아웃 무영향 · 약 42프레임. 모바일 OK.
 
-순서: AT-1 단독으로 먼저 커밋(접근성 부채 해소 · 모션 추가 0 이라 위험 없음). AT-2 는 AT-1 뒤. 커밋은 단계별 분리.
+### 5.2 값이 틀려 보이지 않게
+- **즉시 표시(애니메이션 없음):** 축 눈금·날짜축·수평선 라벨(HTML overlay) · **손절선·익절선·평단/트리거 기준선**(SVG 안이지만 clipPath 밖 레이어) · 0선 · MDD 선/마커의 라벨 · 현재가/누적 수치 텍스트. 이것들이 "지금 값"의 진실이고 reveal 이 만지지 않는다.
+- **그려지는 것:** 캔들/거래량/이평선/곡선뿐. 왼쪽부터 드러나므로 아직 안 그려진 구간은 **빈 것**이지 0 이나 평평한 선이 아니다. y 스케일·축은 reveal 시작 전에 이미 최종값(스케일 변화 애니 없음).
+- **카운트업 금지 조항과의 관계:** 숫자·가격·퍼센트 텍스트는 **움직이지 않는다**(표시 값은 첫 프레임부터 최종값). 애니메이션되는 것은 이미 확정된 도형을 가린 마스크 하나의 폭이다 — "흐르는 숫자" 가 아니다. 막대/게이지 너비 보간(U10)은 **여전히 금지**.
+- 크로스헤어/툴팁은 reveal 중 비활성(`pointer` 핸들러 early return)해 "아직 안 그려진 봉의 값"을 읽는 일을 막는다(700ms).
 
-검증: GUI 를 건드리므로 `npm --prefix gui run build:renderer`·`build:main` 통과 필수, 웹은 `npx tsc --noEmit`(`npm run build` 금지). 시각 검증은 DevTools 의 "Emulate CSS prefers-reduced-motion" 로 양쪽을 본다.
+### 5.3 재생 조건 — 첫 표시·종목 전환만
+- `CandleChart` 에 `revealKey?: string` prop(= `BoardDetail` 이 넘기는 `ticker`)을 더한다. 내부 `useRef` 에 직전 키를 두고 **키가 바뀌고 `candles.length > 0` 일 때만** 재생. **60초 폴링으로 `candles` 배열이 갱신돼도 키는 같으므로 재생하지 않는다.** 기간(D/W/M)·줌/팬 변경도 재생하지 않는다(사용자가 반복 조작하는 축 — 매번 그리면 방해).
+- `TrackRecordChart`: **마운트당 1회**(데이터 도착 후 첫 유효 곡선에서). 폴링 갱신은 재마운트가 아니므로 재생 0. 탭을 나갔다 다시 들어오면(언마운트→마운트) 다시 그려진다 — "첫 표시"에 해당(§Q6 에서 확인).
+- 데이터 없음 / 점 1개(`single`) / 빈 곡선은 reveal 하지 않는다("데이터 없음" 표시는 즉시).
 
-## §6. 사용자 판정 질문
+### 5.4 옵션 · reduced-motion
+- `motionPrefs.chartDraw()` 가 `'1'` 일 때만 재생(**기본 꺼짐**). 꺼짐이면 `clip-path` 래퍼 자체를 만들지 않는다(기존 DOM 과 동일 → 회귀 위험 0).
+- `prefersReducedMotion()` 이면 옵션이 켜져 있어도 **무시하고 즉시 표시**. 토글은 disabled 로 표시(§3.4).
+- 토글은 `MotionMenu` 의 "차트 그리기"(웹·GUI 동일). 저장은 `localStorage`(try/catch) — 웹 `stock-viewer:chart-draw` / GUI `investment-report:chart-draw`.
 
-- **Q1.** AT-1(전역 reduce 기반만)을 모션 추가 없이 **단독 착수**할까? — **권고: 예.** 접근성 부채이고 위험이 0 에 가깝다. AT-2 는 보류해도 AT-1 은 의미가 있다.
-- **Q2.** AT-2 의 범위를 **U5(손절 근접 전이) + U3(체결 새 행)** 로 제한할까? — **권고: 예.** 둘 다 "전이/신규"라 소음이 없고 핵심 기능에 맞닿는다.
-- **Q3.** U7(국면 전환 배지)·U1(포지션 행 추가)을 AT-2 에 포함할까? — **권고: 이번에는 제외**(빈도가 낮아 효용이 작고 면제 조건이 늘어난다). 필요해지면 AT-3.
-- **Q4.** 엑셀 테마에서는 하이라이트 모션을 끌까(정적 신호만)? — **권고: 예**(`--motion-flash-ms: 0ms`). 격자 룩에서 부드러운 페이드가 이질적이다.
-- **Q5.** U4(현재가 갱신 하이라이트)를 **영구 비채택**으로 못박을까? — **권고: 예.** 60초마다 전 종목이 바뀌어 신호가 아니라 소음이며 방향색은 이익/손실 색과 충돌한다.
-- **Q6.** 하이라이트 재생 시간 **1.2초 1회**(반복 0)로 확정할까? — **권고: 예**(WCAG 2.3.1 여유 · 폴링 주기 대비 충분히 짧음).
+---
 
-## §7. 미확인(착수 시 실측)
+## §6. AT-2 — 탭 전환
 
-- 손절 근접(2%) 정적 경고 표식이 웹·GUI `PortfolioBoard` 에 지금 어떤 형태(색/아이콘/문구)로 있는지 — §3 의 "정적 신호 기본" 전제의 근거.
-- `TabShell` 이 비활성 탭을 언마운트하는지 숨김(`hidden`)으로 두는지 — 탭 전환 면제 조건 3의 구현 방식이 갈린다.
-- 체결 id 의 안정성(`fills` 키) — U3 의 "신규" 판정 키.
+- **방식:** 진입 애니메이션만(§1.3). `TabShell` 의 `.panelInner` 에 `key={override ? 'override' : current.key}` 를 주어 탭 변경 시 새 노드로 마운트 → CSS `@keyframes tabEnter { from { opacity: 0; transform: translateY(var(--motion-tab-shift)) } to { opacity: 1; transform: none } }` 를 `.panelInner` 에 `animation: tabEnter var(--motion-tab-ms) var(--motion-ease) backwards`(= **`both` 아님**: 종료 후 transform 이 남아 `position:fixed` 자손의 기준 박스를 바꾸는 부작용 방지).
+- **첫 마운트 면제:** 인트로·앱 최초 표시와 겹치지 않게 `prevActive` ref 로 **최초 렌더에는 클래스를 붙이지 않는다**(탭이 바뀐 렌더에서만 `styles.panelEnter`).
+- **크기:** 160ms · 이동 6px · 옵션 토글 없음(작아서 거슬리지 않음 — §Q5). 퇴장 없음.
+- **고정 헤더 제외:** 애니메이션은 `.panelInner` 한 요소에만 선언한다. `header`/`banners`/`rail` 셀렉터에 `animation` 0건(게이트).
+- **웹 하단 탭 레일(모바일):** 방향성 슬라이드(좌우) 대신 **수직 6px + 페이드**를 택한다 — 레일이 드래그 스크롤 가능한 탭 스트립이라 좌우 이동은 스와이프 제스처로 오해된다. `transform`/`opacity` 만 → 컴포지터 처리, 저사양 폰에서도 프레임 드롭 없음. `fill` 탭(보유·포착 보드: 내부 스크롤)에서도 `.panelInner` 가 높이를 채우므로 애니 중 레이아웃 변경이 없다.
+- **reduced-motion:** 전역 블록(§3.1)이 `animation-duration: 0.01ms` 로 사실상 즉시. 별도 분기 불필요.
+- **`override`(GUI 설정·전략 관리)** 진입도 같은 규칙(키 `'override'`).
+
+---
+
+## §7. 보류 · 배제
+
+- **AT-5 (보류, 사용자가 원하면 다음):** U5 손절 근접 전이 · U3 체결 새 행 · U7 국면 전환 · U1 포지션 행 추가 — `useChangeFlash` + 비모션 신호(칩·테두리) 쌍. 설계 원문은 `git show 2e01d3f:docs/WORK-2026-10-19-at-motion-review.md` §2~4. 이번 요청에 없다.
+- **배제 유지:** U4 현재가 갱신 하이라이트(60초마다 전 종목 → 소음) · U10 막대/게이지 너비 보간 · U2 퇴장 · U11 스피너 pulse.
+- **채택으로 전환:** 옛 U8(탭 진입 페이드) → AT-2.
+
+---
+
+## §8. 게이트 초안 (`test-gate` 등록 — 위치·명령은 `docs/COMMANDS.md`)
+
+규약: 소스 grep 과 값 단언을 함께 · 역주입으로 잡히는지 확인 · 실패 판정은 exit code.
+
+- **G-AT1** ⓐ 두 `index.css` 에 `prefers-reduced-motion: reduce` 블록 존재 · ⓑ 두 `index.css` 의 `--motion-*` 토큰 값 일치 · ⓒ `motionPrefs` 두 벌의 키 접두를 제외한 본문 일치 · ⓓ `prefersReducedMotion` 의 `matchMedia` 부재 시 `true` 반환 단언(값 테스트).
+- **G-AT2** ⓐ `StatusBar`·`SafetyBanners`·`HeartbeatBanner`(웹)/`DaemonStatusBar`(GUI)·`TabShell.module.css` 의 `.header`/`.banners`/`.rail` 규칙에 `animation`·`@keyframes` 0건 · ⓑ `tabEnter` 가 `.panelInner` 계열에만 선언 · ⓒ `animation` 선언에 `both`/`forwards` 0건(transform 잔존 방지).
+- **G-AT3** ⓐ `Intro.module.css` 에 `infinite`·`alternate` 0건 · ⓑ `@keyframes` 안에 `transform`·`opacity` 외 속성 0건 · ⓒ hex 리터럴 0건(`--intro-*` 토큰만) · ⓓ `Intro.tsx` 에 `keydown`·`pointerdown` 건너뛰기 핸들러 존재 + `pointer-events: none` 전환 존재 · ⓔ `INTRO_MS ≤ 2000` 단언 · ⓕ `App.tsx` 에서 `Intro` 가 `TabShell` 자식 마운트를 조건부로 감싸지 않음(`{introDone && <TabShell` 형태 0건 — 앱 마운트 지연 금지) · ⓖ 외부 `url(http`·`@import`·`<image`·`.png`·`.svg` 파일 import 0건.
+- **G-AT4** ⓐ `chart-draw` 기본값 단언(부재 → 꺼짐) · ⓑ `CandleChart`/`TrackRecordChart` 두 벌에 `revealKey` 또는 마운트 1회 가드 존재 · ⓒ `stroke-dashoffset`·`getTotalLength` 0건(non-scaling-stroke 와 충돌) · ⓓ `cancelAnimationFrame` 정리 존재.
+- **G-AT5(의존성)** 두 `package.json` 에 framer-motion·gsap·lottie·react-spring·animate.css 류 0건(이름 목록 grep).
+- **두 트리 동형:** 웹/GUI 파일 쌍 목록을 게이트가 열거해 한쪽만 있으면 실패(옛 `diff` 드리프트 전례).
+
+검증: 웹 `npx tsc --noEmit`, GUI `build:renderer`·`build:main`. 수동: 3테마 × reduce 켬/끔 × 인트로 건너뛰기 × 모바일 Safari 하단 레일.
+
+---
+
+## §9. 사용자 판정 질문 (권고안 포함)
+
+- **Q1. 인트로 길이 2.0초(조작 차단 최대 1.2초 · 이후 페이드 0.5초 통과)로 확정할까?** — 권고: 예. 더 길게 원하면 늘릴 수는 있으나 START 막힘 시간은 늘리지 않는다(입력 개방 1.2초 고정).
+- **Q2. 인트로를 고정 헤더 아래 본문 영역에만 깔까(권고) vs 화면 전체를 덮을까?** — 권고: **본문만.** 전체를 덮으면 `live` 배지·단절 경고가 인트로 동안 가려져 "늦게 나타나는 안전 표시"가 된다. 대가: 헤더 줄은 인트로 동안에도 보임(상단 얇은 띠).
+- **Q3. `live` 모드이거나 안전 경고가 켜지면 인트로 생략/즉시 종료할까?** — 권고: 예(§4.5). 아니라면 헤더 비가림(Q2)만으로 간다.
+- **Q4. 인트로를 끄는 옵션(`화면 효과` 메뉴)을 둘까? 웹은 새로고침마다가 아니라 세션당 1회로 할까?** — 권고: 둘 다 예. 매 새로고침 재생은 모바일 웹에서 피로를 만든다.
+- **Q5. 탭 전환(AT-2)은 옵션 없이 항상 켤까(reduce 제외)?** — 권고: 예(160ms·6px 로 미미함). 거슬리면 `MotionMenu` 에 항목 추가.
+- **Q6. `TrackRecordChart` 는 탭에 들어올 때마다(마운트마다) 그릴까, 세션 첫 1회만 그릴까?** — 권고: 마운트마다(옵션을 켠 사용자는 그리는 모습을 보려는 것). 소음이면 세션 1회로 좁힌다.
+- **Q7. 차트 그리기 700ms · 좌→우 clip reveal 로 확정할까?** — 권고: 예. (선 끝이 펜처럼 그려지는 `dashoffset` 느낌은 non-scaling-stroke 때문에 불가 — §1.4. 필요하면 차트의 stroke 방식을 바꾸는 별도 판정.)
+- **Q8. `MotionMenu` 위치를 양쪽 `ThemeToggle` 옆으로 둘까?** — 권고: 예(웹엔 설정 화면이 없고 GUI `SettingsView` 는 `.env` 전용이라 취향 값을 넣으면 책임이 섞인다).
+- **Q9. 인트로 일러스트(지구·개미 3마리·로켓) 아트 방향 — 단순 평면 실루엣(권고) vs 디테일 많은 그림?** — 권고: 평면 실루엣. 3테마·엑셀 테마 호환, SVG 용량·모바일 성능 모두 유리.
+- **Q10. AT-5(변화 하이라이트)는 이번 범위에서 보류 유지로 확정할까?** — 권고: 예.
