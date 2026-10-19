@@ -48,6 +48,7 @@ import {
   PRICE_H,
   MA_WINDOWS,
 } from '../lib/candleGeometry'
+import { chartDrawEnabled, useChartReveal, REVEAL_PAD, type RevealMemory } from '../lib/useChartReveal'
 import styles from './CandleChart.module.css'
 
 /** 기본으로 보여줄 봉 수 — 데이터가 이보다 적으면 있는 만큼만. */
@@ -96,6 +97,10 @@ export interface CandleChartProps {
   anchorPrice?: number | null
   /** 기준선 라벨. 예: `평단`, `트리거`. */
   anchorLabel?: string
+  /** 차트 그리기(AT-4) 재생 키 — 종목. 바뀌고 봉이 있을 때만 재생(폴링·기간·줌은 재생 안 함). */
+  revealKey?: string
+  /** 재생 기억(AT-4) — 탭 전환엔 언마운트되고 기간 전환엔 살아 있는 부모의 ref */
+  revealMemory?: RevealMemory
 }
 
 export function CandleChart({
@@ -107,6 +112,8 @@ export function CandleChart({
   takeProfit2,
   anchorPrice = null,
   anchorLabel = '평단',
+  revealKey = '',
+  revealMemory,
 }: CandleChartProps) {
   const baseCount = displayCount ?? DEFAULT_DISPLAY[period]
 
@@ -143,6 +150,8 @@ export function CandleChart({
   // 수정: Ctrl+휠이면 확대 계산·상태 변경과 **무관하게 항상 먼저** preventDefault().
   // Ctrl 없으면 페이지 스크롤을 통과시킨다 — 개정 6 요구 2(스크롤 체이닝)의 전제다.
   const chartWrapRef = useRef<HTMLDivElement>(null)
+  const reveal = useChartReveal(revealKey, candles.length > 0, CVB_W, revealMemory)
+  const draw = chartDrawEnabled()
 
   useEffect(() => {
     const el = chartWrapRef.current
@@ -264,6 +273,7 @@ export function CandleChart({
   /** 화면 좌표 → 크로스헤어가 가리킬 봉. 차트 밖이면 null. */
   function cursorAt(clientX: number, clientY: number, el: HTMLElement): number | null {
     const rect = el.getBoundingClientRect()
+    if (reveal.revealingRef.current) return null // 그리는 중(700ms)에는 아직 안 그려진 봉을 읽지 않는다
     if (rect.width === 0 || rect.height === 0) return null
     const inside =
       clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
@@ -451,6 +461,13 @@ export function CandleChart({
             vectorEffect="non-scaling-stroke"
           />
 
+          {/* 차트 그리기(AT-4): 데이터 레이어만 clipPath 로 감싼다. 그리드·손절/익절/기준선·라벨은 밖 — 즉시 표시. */}
+          {draw && (
+            <clipPath id={reveal.clipId}>
+              <rect ref={reveal.rectRef} x={-REVEAL_PAD} y={-REVEAL_PAD} width={CVB_W + REVEAL_PAD * 2} height={CVB_H + REVEAL_PAD * 2} />
+            </clipPath>
+          )}
+          <g clipPath={draw ? `url(#${reveal.clipId})` : undefined}>
           {/* ── 거래량 막대 (뒤쪽) ── */}
           {geo.volumes.map((v) => (
             <rect
@@ -504,6 +521,8 @@ export function CandleChart({
               />
             )
           })}
+
+          </g>
 
           {/* ── 손절/익절/기준 수평선 ──
               기준선(anchor)만 실선이다(개정 6 요구 3) — 손절·익절은 "앞으로의 선"이고

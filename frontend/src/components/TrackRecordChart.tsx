@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { CumulativePoint, MddRange } from '../lib/trackRecord'
 import { curveGeometry, nearestIndex, toPolylinePoints, VB_H, VB_W } from '../lib/chartGeometry'
+import { chartDrawEnabled, useChartReveal, REVEAL_PAD } from '../lib/useChartReveal'
 import { krwSigned } from '../lib/format'
 import { kstDate } from '../lib/trackRecord'
 import panels from './panels.module.css'
@@ -40,6 +41,10 @@ export function TrackRecordChart({
   // 다른 체결의 값이 그대로 남는다.
   useEffect(() => setHover(null), [curve])
 
+  // 차트 그리기(AT-4): 마운트당 1회(탭 진입마다) · 폴링 갱신은 재마운트가 아니라 재생 0. 점 1개·빈 곡선은 제외.
+  const reveal = useChartReveal('mount', points.length > 0 && !single, VB_W)
+  const draw = chartDrawEnabled() && !single
+
   if (points.length === 0) return null
 
   const last = curve[curve.length - 1].cumPnl
@@ -48,7 +53,7 @@ export function TrackRecordChart({
   /** 커서 x → 가장 가까운 체결. 이벤트 시점에 한 번 재는 것이라 ResizeObserver 가 아니다. */
   const track = (clientX: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect()
-    if (rect.width === 0) return
+    if (rect.width === 0 || reveal.revealingRef.current) return // 그리는 중에는 값을 읽지 않는다
     setHover(nearestIndex(points, ((clientX - rect.left) / rect.width) * VB_W))
   }
 
@@ -122,11 +127,20 @@ export function TrackRecordChart({
                 vectorEffect="non-scaling-stroke"
               />
             ) : (
-              <polyline
-                className={`${styles.curve} ${strokeClass}`}
-                points={toPolylinePoints(points)}
-                vectorEffect="non-scaling-stroke"
-              />
+              <>
+                {draw && (
+                  <clipPath id={reveal.clipId}>
+                    <rect ref={reveal.rectRef} x={-REVEAL_PAD} y={-REVEAL_PAD} width={VB_W + REVEAL_PAD * 2} height={VB_H + REVEAL_PAD * 2} />
+                  </clipPath>
+                )}
+                <g clipPath={draw ? `url(#${reveal.clipId})` : undefined}>
+                  <polyline
+                    className={`${styles.curve} ${strokeClass}`}
+                    points={toPolylinePoints(points)}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </g>
+              </>
             )}
 
             {peak && <circle className={styles.markerPeak} cx={peak.x} cy={peak.y} r={4} vectorEffect="non-scaling-stroke" />}

@@ -1,6 +1,6 @@
 # 스펙: 후보 `AT` — 화면 모션 (탭 전환 · 차트 그리기 · 시작 인트로) + `prefers-reduced-motion` 기반
 
-- **상태:** ✅ **사용자 판정 완료 (2026-10-19 · §9 Q1~Q10 + 추가 판정) · AT-1 구현·리뷰 차단 0·커밋 `ae5acf6` · AT-2 구현 완료(리뷰·커밋 대기 · G-AT1 ⓕ → G-AT2 ⓐ~ⓒ 대체) · AT-3~4 미착수.** 직전 판(2e01d3f)은 "검토 문서"였고, 이번 개정은 사용자 요청 3건을 **채택**으로 확정해 스펙으로 승격한다.
+- **상태:** ✅ **사용자 판정 완료 (2026-10-19 · §9 Q1~Q10 + 추가 판정) · AT-1 구현·리뷰 차단 0·커밋 `ae5acf6` · AT-2 커밋 `ceac44c` · AT-4 구현 완료(리뷰·커밋 대기 · G-AT4 ⓐ~ⓔ + G-AT5 · G-AT2 ⓒ 의 의존성 단언은 G-AT5 로 이관) · AT-3 미착수.** 직전 판(2e01d3f)은 "검토 문서"였고, 이번 개정은 사용자 요청 3건을 **채택**으로 확정해 스펙으로 승격한다.
 - **출처:** 백로그 `## 후보 AT`(2026-09-23) · 2026-10-19 사용자 요청(아래 §0)
 - **크기:** **M** (AT-1 S + AT-2 XS + AT-3 M + AT-4 S · 단계별 별도 커밋)
 - **토큰/KIS/비용 영향:** LLM +0 · KIS +0 · 비용 0 · 의존성 0 (인라인 SVG + CSS `@keyframes` + 렌더러 상태. 제0원칙 대상 아님)
@@ -167,12 +167,12 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 - 크로스헤어/툴팁은 reveal 중 비활성(`pointer` 핸들러 early return)해 "아직 안 그려진 봉의 값"을 읽는 일을 막는다(700ms).
 
 ### 5.3 재생 조건 — 첫 표시·종목 전환만
-- `CandleChart` 에 `revealKey?: string` prop(= `BoardDetail` 이 넘기는 `ticker`)을 더한다. 내부 `useRef` 에 직전 키를 두고 **키가 바뀌고 `candles.length > 0` 일 때만** 재생. **60초 폴링으로 `candles` 배열이 갱신돼도 키는 같으므로 재생하지 않는다.** 기간(D/W/M)·줌/팬 변경도 재생하지 않는다(사용자가 반복 조작하는 축 — 매번 그리면 방해).
+- `CandleChart` 에 `revealKey?: string` prop(= `BoardDetail` 이 넘기는 `ticker`)을 더한다. 직전 키는 **상세 패널(`PositionDetailPanel`/`WatchlistDetailPanel`)의 `useRef`** 가 갖고 `ChartBlock` → `CandleChart` → 훅으로 내려간다 — 기간 전환은 `useCandles` loading 으로 차트를 **재마운트**시키므로 차트 안 ref 는 리셋돼 쓸 수 없고(리뷰 차단), 모듈 수준 기억은 탭 복귀에도 남아 쓰지 않는다. **탭을 나갔다 같은 종목으로 돌아오면 패널이 언마운트됐으므로 다시 그린다(사용자 판정 2026-10-19).** **키가 바뀌고 `candles.length > 0` 일 때만** 재생. **60초 폴링으로 `candles` 배열이 갱신돼도 키는 같으므로 재생하지 않는다.** 기간(D/W/M)·줌/팬 변경도 재생하지 않는다(사용자가 반복 조작하는 축 — 매번 그리면 방해).
 - `TrackRecordChart`: **마운트당 1회**(데이터 도착 후 첫 유효 곡선에서). 폴링 갱신은 재마운트가 아니므로 재생 0. 탭을 나갔다 다시 들어오면(언마운트→마운트) 다시 그려진다 — "첫 표시"에 해당(§Q6 에서 확인).
 - 데이터 없음 / 점 1개(`single`) / 빈 곡선은 reveal 하지 않는다("데이터 없음" 표시는 즉시).
 
 ### 5.4 옵션 · reduced-motion
-- `motionPrefs.chartDraw()` 가 `'1'` 일 때만 재생(**기본 꺼짐**). 꺼짐이면 `clip-path` 래퍼 자체를 만들지 않는다(기존 DOM 과 동일 → 회귀 위험 0).
+- `motionPrefs.chartDraw()` 가 `'1'` 일 때만 재생(**기본 꺼짐**). 꺼짐이면 `clipPath` 를 만들지 않고 빈 `<g>` 만 남는다(렌더 동일 → 회귀 위험 0).
 - `prefersReducedMotion()` 이면 옵션이 켜져 있어도 **무시하고 즉시 표시**. 토글은 disabled 로 표시(§3.4).
 - 토글은 `MotionMenu` 의 "차트 그리기"(웹·GUI 동일). 저장은 `localStorage`(try/catch) — 웹 `stock-viewer:chart-draw` / GUI `investment-report:chart-draw`.
 
@@ -207,7 +207,8 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 - **G-AT2** ⓐ `StatusBar`·`SafetyBanners`·`HeartbeatBanner`(웹)/`DaemonStatusBar`(GUI)·`TabShell.module.css` 의 `.header`/`.banners`/`.rail` 규칙에 `animation`·`@keyframes` 0건 · ⓑ `tabEnter` 가 `.panelInner` 계열에만 선언 · ⓒ `animation` 선언에 `both`/`forwards` 0건(transform 잔존 방지).
 - **G-AT3** ⓐ `Intro.module.css` 에 `infinite`·`alternate` 0건 · ⓑ `@keyframes` 안에 `transform`·`opacity` 외 속성 0건 · ⓒ hex 리터럴 0건(`--intro-*` 토큰만) · ⓓ `Intro.tsx` 에 `keydown`·`pointerdown` 건너뛰기 핸들러 존재 + 입력 소비(`stopPropagation`/`preventDefault`) 존재 + ⛔ `pointer-events: none` 0건(전 구간 입력 소비) + 종료 시 언마운트 · ⓔ `INTRO_MS ≤ 2000` 단언 · ⓕ `App.tsx` 에서 `Intro` 가 `TabShell` 자식 마운트를 조건부로 감싸지 않음(`{introDone && <TabShell` 형태 0건 — 앱 마운트 지연 금지) · ⓖ 외부 `url(http`·`@import`·`<image`·`.png`·`.svg` 파일 import 0건.
 - **G-AT4** ⓐ `chart-draw` 기본값 단언(부재 → 꺼짐) · ⓑ `CandleChart`/`TrackRecordChart` 두 벌에 `revealKey` 또는 마운트 1회 가드 존재 · ⓒ `stroke-dashoffset`·`getTotalLength` 0건(non-scaling-stroke 와 충돌) · ⓓ `cancelAnimationFrame` 정리 존재.
-- **G-AT5(의존성)** 두 `package.json` 에 framer-motion·gsap·lottie·react-spring·animate.css 류 0건(이름 목록 grep).
+- **G-AT4 구현됨(ⓐ~ⓔ):** 훅 `useChartReveal.ts` 두 벌 바이트 동일 · `chartDrawEnabled()`(옵션 AND NOT reduce)가 clip 래퍼의 유일한 입구 · key 가드 · 손절/익절/기준선 clip 그룹 밖 · 그리는 중 크로스헤어 차단 · 값 단언(기본 꺼짐·reduce 무시). **CSS animation/@keyframes 를 쓰지 않으므로(rAF) G-AT2 ⓑ(.panelEnter 1건)는 갱신하지 않는다.**
+- **G-AT5(의존성 · 구현됨)** 두 `package.json` 에 framer-motion·gsap·lottie·react-spring·animate.css 류 0건(이름 목록 grep).
 - **두 트리 동형:** 웹/GUI 파일 쌍 목록을 게이트가 열거해 한쪽만 있으면 실패(옛 `diff` 드리프트 전례).
 
 검증: 웹 `npx tsc --noEmit`, GUI `build:renderer`·`build:main`. 수동: 3테마 × reduce 켬/끔 × 인트로 건너뛰기 × 모바일 Safari 하단 레일.

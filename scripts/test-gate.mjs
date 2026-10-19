@@ -26627,11 +26627,142 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     assert.ok(el[0].includes('styles.panelEnter') && el[0].includes('styles.panelInner'), 'panelEnter 는 key 와 같은 panelInner 요소 안')
   })
 
-  check('G-AT2 ⓒ 애니메이션 라이브러리 0건(두 package.json) · reduce 전역 블록이 animation-duration 을 즉시화', () => {
+  check('G-AT2 ⓒ reduce 전역 블록이 animation-duration 을 즉시화(두 index.css)', () => {
+    for (const f of [AT.cssWeb, AT.cssGui]) assert.match(atRead(f), /animation-duration:\s*0\.01ms\s*!important/)
+  })
+
+  check('G-AT4 ⓐ~ⓓ 차트 그리기 — 두 벌 동형 · 옵션 게이트 · 재생 키 · dashoffset 0 · rAF 정리 · CSS 모션 미사용', () => {
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const hookW = atRead('frontend/src/lib/useChartReveal.ts')
+    const hookG = atRead('gui/renderer/src/shared/lib/useChartReveal.ts')
+    assert.equal(hookW, hookG, 'useChartReveal 두 벌 동일')
+    const h = strip(hookW)
+    // ⓐ 기본 꺼짐 · reduce 무시: 옵션·reduce 판정이 래퍼 생성의 유일한 입구
+    assert.match(h, /return getChartDraw\(\) && !prefersReducedMotion\(\)/)
+    // ⓓ 정리
+    assert.ok(/requestAnimationFrame\(step\)/.test(h) && /cancelAnimationFrame\(raf\)/.test(h), 'rAF + cancelAnimationFrame')
+    assert.match(h, /mem\.current === key/, '같은 key 재생 금지(폴링)')
+    assert.ok(!/new Map|PERSISTED|persist/.test(h), '모듈 수준 기억 금지 — 기억은 호출부 부모 ref 가 소유(탭 복귀 = 재생)')
+    assert.match(h, /\[key, ready, fullW\]/, 'deps 는 key·ready 뿐(데이터 참조 금지)')
+    assert.match(h, /REVEAL_MS = 700/)
+    for (const root of ['frontend/src', 'gui/renderer/src/shared']) {
+      const candle = atRead(`${root}/components/CandleChart.tsx`)
+      const track = atRead(`${root}/components/TrackRecordChart.tsx`)
+      const detail = atRead(`${root}/components/BoardDetail.tsx`)
+      for (const [name, src] of [['CandleChart', candle], ['TrackRecordChart', track]]) {
+        const c = strip(src)
+        // ⓒ
+        assert.ok(!/stroke-?dashoffset|strokeDashoffset|getTotalLength/i.test(c), `${root} ${name}: dashoffset/getTotalLength`)
+        // ⓑ 래퍼는 draw 일 때만 · 리빌 훅 사용 · 그리는 중 값 읽기 차단
+        assert.match(c, /const draw = chartDrawEnabled\(\)/, `${root} ${name}: draw 게이트`)
+        assert.match(c, /clipPath=\{draw \? /, `${root} ${name}: 꺼짐이면 clip 래퍼 없음`)
+        assert.match(c, /\{draw && \(\s*<clipPath/, `${root} ${name}: clipPath 는 draw 일 때만`)
+        assert.match(c, /reveal\.revealingRef\.current/, `${root} ${name}: 그리는 중 크로스헤어 차단`)
+      }
+      assert.match(strip(candle), /useChartReveal\(revealKey, candles\.length > 0, CVB_W, revealMemory\)/, `${root} CandleChart: revealKey 로 재생`)
+      assert.match(strip(track), /useChartReveal\('mount', points\.length > 0 && !single, VB_W\)/, `${root} TrackRecordChart: 마운트 1회·single 제외`)
+      assert.equal((detail.match(/revealKey=\{(p|w)\.ticker\}/g) || []).length, 2, `${root} BoardDetail: 보유·포착 모두 종목 키`)
+      assert.match(detail, /revealKey=\{revealKey\}/)
+      // 재생 기억은 두 상세 패널(탭 전환 시 언마운트)이 소유하고 ChartBlock → CandleChart 로 내려간다
+      assert.equal((detail.match(/const revealMemory = useRef<string \| null>\(null\)/g) || []).length, 2, `${root} BoardDetail: 패널 2곳이 기억을 소유`)
+      assert.equal((detail.match(/revealMemory=\{revealMemory\}/g) || []).length, 3, `${root} BoardDetail: 패널 2 + ChartBlock→CandleChart 1`)
+      // 차트 CSS 에는 모션 선언 0건(rAF 전용) — G-AT2 ⓑ 가 전체 CSS 로 이미 잠그지만 여기서도 명시
+      for (const css of [`${root}/components/CandleChart.module.css`]) assert.ok(!/@keyframes|animation/.test(strip(atRead(css))), `${css}: 모션`)
+    }
+    // CandleChart: 손절·익절·기준선(hLines)은 clip 그룹 밖 — </g> 가 hLines 앞에 온다
+    for (const root of ['frontend/src', 'gui/renderer/src/shared']) {
+      const c = atRead(`${root}/components/CandleChart.tsx`)
+      const g0 = c.indexOf('<g clipPath={draw')
+      const g1 = c.search(/<\/g>\s*\{\/\* ── 손절\/익절\/기준 수평선/)
+      const hl = c.search(/geo\.hLines\.map\(\(h\) => \(\s*<line/)
+      assert.ok(g0 > 0 && g1 > g0 && hl > g1, `${root}: 손절·익절·기준선이 clip 그룹 밖이 아니다`)
+      assert.ok(c.indexOf('geo.volumes.map') > g0 && c.indexOf('geo.maLines.map') < g1, `${root}: 거래량·캔들·이평선은 clip 그룹 안`)
+    }
+  })
+
+  await check('G-AT4 ⓔ 값 단언 — 옵션 꺼짐/reduce 면 래퍼 비활성 · 같은 기억 객체면 재마운트해도 비재생 · 새 객체(탭 복귀)·다른 key 는 재생 · 크로스헤어 차단 해제(완료·cleanup)', async () => {
+    const { stripTypeScriptTypes } = await import('node:module')
+    const prefs = stripTypeScriptTypes(atRead(AT.prefsWeb))
+    const hook = stripTypeScriptTypes(atRead('frontend/src/lib/useChartReveal.ts').replace(/^import .*$/gm, ''))
+    const prelude = `
+const useId = () => ':r0:'
+const useRef = (v) => ({ current: v })
+const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
+`
+    const mod = await import('data:text/javascript;base64,' + Buffer.from(prelude + prefs + '\n' + hook + '\n// ' + Math.random()).toString('base64'))
+    const store = new Map()
+    let reduce = false
+    const rafs = []
+    let cancelled = 0
+    globalThis.window = { matchMedia: () => ({ matches: reduce }) }
+    globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) }
+    globalThis.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length }
+    globalThis.cancelAnimationFrame = () => { cancelled++ }
+    // 마운트 시뮬: 훅 호출(=새 refs) → rect 연결 → effect 실행 → cleanup 반환
+    const mount = (key, memory) => {
+      globalThis.__rx = {}
+      const h = mod.useChartReveal(key, true, 600, memory)
+      const rect = { w: null, setAttribute(n, v) { if (n === 'width') this.w = v } }
+      h.rectRef.current = rect
+      const cleanup = globalThis.__rx.effect()
+      return { h, rect, cleanup }
+    }
+    try {
+      assert.equal(mod.chartDrawEnabled(), false, '기본 꺼짐')
+      store.set('stock-viewer:chart-draw', '1')
+      assert.equal(mod.chartDrawEnabled(), true, '켜짐')
+      reduce = true
+      assert.equal(mod.chartDrawEnabled(), false, 'reduce 에서는 옵션이 켜져 있어도 무시')
+      reduce = false
+
+      // 완료 분기에서 크로스헤어 차단이 풀린다
+      const memory = { current: null }
+      let m = mount('A', memory)
+      assert.equal(m.h.revealingRef.current, true, '재생 중 차단')
+      assert.equal(m.rect.w, '0', '첫 프레임 전 폭 0')
+      const t0 = rafs.length
+      rafs.shift()(performance.now() + 5000)
+      assert.equal(m.h.revealingRef.current, false, '완료 시 차단 해제')
+      m.cleanup()
+      // 재마운트(기간 전환 모사) — 같은 기억 객체 · 같은 key 는 재생 0
+      const before = rafs.length
+      m = mount('A', memory)
+      assert.equal(rafs.length, before, '같은 기억 객체로 재마운트하면 같은 revealKey 는 재생하지 않는다')
+      assert.equal(m.h.revealingRef.current, false)
+      // 탭 복귀 모사(부모 언마운트 → 새 기억 객체) — 같은 key 도 다시 그린다(사용자 판정 2026-10-19)
+      const memory2 = { current: null }
+      m = mount('A', memory2)
+      assert.equal(m.h.revealingRef.current, true, '새 기억 객체면 같은 key 도 재생')
+      rafs.shift()(performance.now() + 5000)
+      m.cleanup()
+      // 다른 key(종목 전환)는 같은 기억 객체에서도 재생 — 중간에 cleanup 되면 차단이 풀리고 rAF 가 취소된다
+      m = mount('B', memory2)
+      assert.equal(m.h.revealingRef.current, true, '다른 key 는 재생')
+      const c0 = cancelled
+      m.cleanup()
+      assert.equal(m.h.revealingRef.current, false, 'cleanup 이 차단을 푼다')
+      assert.equal(cancelled, c0 + 1, 'cleanup 이 rAF 를 취소한다')
+      assert.equal(m.rect.w, String(616), 'cleanup 후 전체 폭으로 복원')
+      // 기억 객체 없음(곡선): 재마운트마다 재생(Q6 · 진입마다)
+      let n = mount('mount')
+      rafs.shift()(performance.now() + 5000)
+      n.cleanup()
+      const b2 = rafs.length
+      n = mount('mount')
+      assert.equal(rafs.length, b2 + 1, '기억 객체가 없으면 마운트마다 재생')
+    } finally {
+      delete globalThis.window
+      delete globalThis.localStorage
+      delete globalThis.requestAnimationFrame
+      delete globalThis.cancelAnimationFrame
+      delete globalThis.__rx
+    }
+  })
+
+  check('G-AT5 애니메이션 라이브러리 0건(두 package.json · 이름 목록)', () => {
     for (const f of ['frontend/package.json', 'gui/package.json']) {
       assert.ok(!/framer-motion|gsap|lottie|react-spring|animate\.css/i.test(atRead(f)), `${f}: 애니메이션 라이브러리`)
     }
-    for (const f of [AT.cssWeb, AT.cssGui]) assert.match(atRead(f), /animation-duration:\s*0\.01ms\s*!important/)
   })
 }
 

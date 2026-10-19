@@ -19,6 +19,7 @@ import type { Candle } from '../types/candles'
 import type { FillRow, OrderRow } from '../../types/daemon'
 import { krw, krwSigned, money, num, strategyDisplayName, timeLabel, type StrategyNameLookup } from '../lib/format'
 import { CandleChart } from './CandleChart'
+import type { RevealMemory } from '../lib/useChartReveal'
 
 import styles from './BoardDetail.module.css'
 
@@ -78,6 +79,8 @@ function PositionDetailPanel({
   // 일/주/월 전환 — 기본 일봉(§1.7). 종목 바뀌면 일봉으로 초기화(§1.7 "새 종목을 열면 다시 일봉으로").
   const [period, setPeriod] = useState<'D' | 'W' | 'M'>('D')
   useEffect(() => { setPeriod('D') }, [p.ticker])
+  // 차트 그리기(AT-4) 재생 기억 — 기간 전환엔 살아 있고 탭 전환엔 이 패널과 함께 사라진다.
+  const revealMemory = useRef<string | null>(null)
 
   const candles = useCandles(p.ticker, period)
 
@@ -239,6 +242,8 @@ function PositionDetailPanel({
           takeProfit2={p.take_profit_2}
           anchorPrice={p.avg_price}
           anchorLabel="평단"
+          revealKey={p.ticker}
+          revealMemory={revealMemory}
         />
 
         {p.trailing_stop != null && (
@@ -332,6 +337,7 @@ function WatchlistDetailPanel({
   // 일/주/월 전환 — 기본 일봉(§1.7). 종목 바뀌면 일봉으로 초기화.
   const [period, setPeriod] = useState<'D' | 'W' | 'M'>('D')
   useEffect(() => { setPeriod('D') }, [w.ticker])
+  const revealMemory = useRef<string | null>(null) // 차트 그리기(AT-4) 재생 기억
 
   const candles = useCandles(w.ticker, period)
 
@@ -448,6 +454,8 @@ function WatchlistDetailPanel({
         takeProfit2={w.take_profit_2}
         anchorPrice={w.trigger_price != null ? w.trigger_price : w.captured_price}
         anchorLabel={w.trigger_price != null ? '트리거' : '포착가'}
+        revealKey={w.ticker}
+        revealMemory={revealMemory}
       />
 
       {/* 포착 근거 */}
@@ -682,6 +690,10 @@ interface ChartBlockProps {
   /** 기준가 — 보유는 평단, 포착은 포착가 */
   anchorPrice: number | null
   anchorLabel: string
+  /** 차트 그리기(AT-4) 재생 키 — 종목 코드 */
+  revealKey: string
+  /** 재생 기억 — 이 패널(탭 전환 시 언마운트)이 소유 */
+  revealMemory: RevealMemory
 }
 
 function ChartBlock({
@@ -695,6 +707,8 @@ function ChartBlock({
   takeProfit2 = null,
   anchorPrice,
   anchorLabel,
+  revealKey,
+  revealMemory,
 }: ChartBlockProps) {
   return (
     <section className={styles.block}>
@@ -712,6 +726,8 @@ function ChartBlock({
       {!candlesLoading && !candlesError && (
         <CandleChart
           candles={candles ?? []}
+          revealKey={revealKey}
+          revealMemory={revealMemory}
           period={period}
           stopLoss={stopLoss}
           takeProfit1={takeProfit1}
