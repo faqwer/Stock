@@ -1,10 +1,10 @@
 # 스펙: 후보 M — 장전 후보 LLM 뉴스 점검(**빼기 전용** 선택적 증강)
 
-> 상태: 📝 **스펙 4회차 2026-10-19** · 제공자 **`claude-cli` 확정**(Q9) · 모델 **Sonnet 고정**(Q12 개정 · Q13) · usage credits **꺼 둠**(Q14) · **WebFetch 허용**(Q15) · 열린 판정 0건 · **M0 실측 대기** · ⛔ **M0 결과 전 M1 착수 금지**(Q3)
-> 이력: 1회차 `e52d090`(claude-cli 설계) → 2회차 `3c50f2a`(무료 제공자 · gemini-api 1순위) → 3회차(사용자 Pro 구독 · claude-cli 복귀 · 과금 봉인 양성 판정 · Sonnet 고정) → 4회차(Q14·Q15 판정 · WebFetch 허용과 그 대가)
+> 상태: 📝 **스펙 5회차 2026-10-19** · **M1 을 둘로 나눴다 — M1-S(섀도 · 착수 가능 · 계획 무반영) / M1-A(적용 · M1-S 관측 판정 뒤 별도 커밋)**(Q3 개정 · Q16 · Q17) · 제공자 **`claude-cli` 확정**(Q9) · 모델 **Sonnet 고정**(Q13) · usage credits **꺼 둠**(Q14 · ✅ M0-c-8) · **WebFetch 허용**(Q15) · ✅ M0-c-1·2·8·9 통과 · 열린 판정 0건 · ⛔ **M1-S 빌드에 적용 경로 코드 0**(R5-S · `G-LX20`)
+> 이력: 1회차 `e52d090`(claude-cli 설계) → 2회차 `3c50f2a`(무료 제공자 · gemini-api 1순위) → 3회차(사용자 Pro 구독 · claude-cli 복귀 · 과금 봉인 양성 판정 · Sonnet 고정) → 4회차(Q14·Q15 판정 · WebFetch 허용과 그 대가) → 5회차(Q16 — 수동 M0-b 를 M1-S 섀도 자동 관측으로 대체 · 4회차 적용 규칙 R5·R6·R7 을 §3.3 M1-A 로 이동 · 관측 필드 자동 기록 · 옵트인 1대)
 > 근거: 백로그 "후보 M"(2026-08-06 요청 · 2026-10-14 LLM 트랙 보류에서 분리 · 2026-10-19 스펙 지시 · 같은 날 판정 *"M1 제공자 = claude-cli 1종 + 끄기(off)으로 가자. 난 Pro 요금제를 쓰고 있다."* · *"API 종량 과금으로 새는 것은 절대 막아야 한다."* · *"Pro 구독을 해지하면 완전 차단도 해야 한다."*)
-> 크기: S(M1) · 리스크 축: **신규 진입 후보를 줄이기만 한다** — 손절·익절·보유·주문 코드 무접촉
-> ⚠️ **제0원칙(비용)·제1원칙(장전 LLM 0회) 변경 대상.** Q1 조건부 승인 · 과금은 **Pro 구독 포함분만** 쓰고 **API 종량 과금 경로는 ⛔ 최상위 불변식 B 로 봉인**한다(§3 R8).
+> 크기: S(M1-S) · 리스크 축: **M1-S 는 계획에 영향 0**(관측 파일 1개 + 기존 알림 1줄) · M1-A 는 신규 진입 후보를 줄이기만 한다 — 손절·익절·보유·주문 코드 무접촉
+> ⚠️ **제0원칙(비용)·제1원칙(장전 LLM 0회) 변경 대상.** Q1 조건부 승인 → **Q16 으로 섀도 호출 0~1회/일 승인** · 과금은 **Pro 구독 포함분만** 쓰고 **API 종량 과금 경로는 ⛔ 최상위 불변식 B 로 봉인**한다(§3 R8).
 > 면책: 이 스펙이 만드는 제외 판정은 LLM 의 뉴스 판독이며 사실 확인을 보장하지 않는다. 모의투자 성과는 실거래를 보장하지 않으며 투자 자문이 아니다.
 
 ## 목적
@@ -60,6 +60,13 @@
 | **Q14** usage credits(추가 사용량) | **꺼 둔다 — 설치 조건.** Pro 에는 한도 소진 뒤 **API 단가로 추가 과금**하는 선택 기능이 있고(기본 꺼짐 · 켜려면 결제수단 등록 + 명시 동작 · Claude Code 에도 적용), 이 경로는 `authMethod: claude.ai` 그대로라 R8 ③④ 로 **구별되지 않는다** → 사람이 끄는 것이 봉인이다. `.env.example` 에 명시 · M0-c-8 에서 꺼짐 확인·기록(각 계정 1회) · 코드는 `--max-budget-usd 1` · 1회/일 · 재시도 0 으로 최악을 묶는다(유지). `-p` 에서 한도 소진 시 자동으로 추가 사용량을 쓰는지는 여전히 **확인 필요**지만 꺼져 있으면 도달하지 않는다. |
 | **Q15** WebFetch | **허용**(권고 (A) 를 뒤집음). `--tools`·`--allowedTools` 를 **정확히 `{WebSearch, WebFetch}`** 로 한다 · Bash·Read·Write·Edit·Glob·Grep·MCP 등은 계속 금지. 근거: `WebSearch` 는 제목·URL 만 주므로 사유에 출처·날짜·사건 내용을 싣기 어렵다. **대가는 §3.2 에 정직하게 적었다**(주입 표면 확대 · 토큰·소요 증가 · 유출 대상 0 의 근거). |
 
+### 5회차 판정 (2026-10-19)
+
+| # | 판정 |
+|---|------|
+| **Q16** M0-b 자동화 | 사용자: *"M0-b 를 수동으로 하지 말고 자동으로 해 줘. 대신 테스트니까 결과는 반영하지 마."* → **Q3 개정: M0-a(회고) → M1-S(섀도 자동 관측 10관측일 = 자동화된 M0-b) → §7.5 기준 + 사용자 판정 → M1-A(적용 · 별도 커밋).** 수동 claude.ai 절차(옛 §7.2)는 폐지. **Q1 개정: 제1원칙 *장전 LLM 0회* → *0~1회/일* 을 섀도 호출에 대해 승인**한 것으로 기록한다(이번 지시가 그 승인이다 · *"M0 통과 시"* 조건은 이제 M1-A 의 **적용**에만 걸린다). 과금 봉인 R8 4층 · `--max-budget-usd 1` · 허용 도구 `{WebSearch, WebFetch}` · Sonnet 고정은 **그대로**. |
+| **Q17** 모드 변수(기획자 결정) | **`PREMARKET_LLM_MODE=shadow\|apply` 를 만들지 않는다.** 적용 여부는 설정이 아니라 **코드의 존재**다 — M1-S 빌드에는 적용 코드가 0줄이라 어떤 `.env` 값으로도 계획에 닿지 않는다(`G-LX20`). 모드 변수를 두면 ① *"미지 값을 shadow 로 접나 `CONFIG_INVALID` 로 막나"* 라는 판정 축이 하나 더 생기고 ② 오타·`.env` 편집 한 번으로 **리뷰 안 된 적용**이 켜지는 길이 생기며 ③ 도달 불가 적용 코드가 리뷰·게이트를 통과해야 한다(YAGNI). M1-A 를 여는 것은 **리뷰를 거친 커밋**이고 되돌리는 것도 커밋이다(`T6` 의 `AUTO_TRIGGER_ENABLED` 와 같은 결). 호출 자체의 켜기·끄기는 4회차 그대로 `PREMARKET_LLM_PROVIDER` 1키. |
+
 **K 와의 관계(1회차 그대로):** M0 에서 잡힌 사례가 **공시형**이면 결정론 후보 `K`(DART)가 먼저다. **뉴스형**이 나와야 M 의 몫이다.
 
 ---
@@ -72,7 +79,8 @@
 - `evaluatePremarketGate` 판정 순서 · `STAGE_TIMES` · `AUTO_START_TIMES` · `PREMARKET_TIMEOUT_MS` · `BH` 재시도 — **무변경**. 시각 리터럴 신설 0건.
 - `engine/httpTimeout.mjs` **무변경**(이번 제공자는 HTTP 를 직접 쏘지 않는다).
 - KIS 호출 **+0**. Supabase 스키마·마이그레이션 **0건**. 웹·GUI 화면 변경 **0건**(Q13). 텔레그램 **발송 +0**(기존 2단계 완료 1건에 줄만 싣는다).
-- LLM 에게 **추가·순서 변경·가격·비중·전략 배정 권한 0**. LLM 출력이 계획에 들어가는 길은 `enrichment` 진단 블록 하나뿐이다.
+- LLM 에게 **추가·순서 변경·가격·비중·전략 배정 권한 0**. **M1-S: LLM 출력이 계획에 들어가는 길 0**(2단계 알림 문자열 1줄뿐 · R5-S) · M1-A: `enrichment` 진단 블록과 후보 필터(§3.3)뿐이다.
+- **M1-S 에서는 `build-plan.mjs` 도 무접촉**이다(R6 은 M1-A).
 - ⛔ **웹 UI 자동화·스크래핑 제공자 0건**(약관 · 2회차 §4.1).
 - ⛔ **`--bare` 금지** — 공식 문서상 bare 모드는 **구독 로그인(OAuth)을 읽지 않고 `ANTHROPIC_API_KEY` 만** 쓴다. 넣는 순간 구독 경로가 사라지고 종량 과금 경로만 남는다(R8 ③ 이 막겠지만 설계가 스스로 종량 경로를 고르는 것 자체를 금한다).
 
@@ -140,10 +148,13 @@
       [M] 1단계 꼬리 ─ 조건 충족 시 enrich-candidates 1회(≤ ENRICH_TIMEOUT_MS) → premarket-enrich-<날짜>.json   (retryStage1 밖)
           enrich 내부: 설정 판정 → R8 ③ auth status 양성 판정 → claude -p(stream-json) → R8 ④ init 판정 → 결과
 08:55 자동 START (꼬리는 retryUntilMs(≤08:53) 전에 끝난다 → 지연 사유 0)
-09:03 2단계 ─ [M] enrich 파일 판독·검증 → 제외 적용한 임시 후보 파일 → build-plan → apply-plan → 2단계 텔레그램(+1줄)
+09:03 2단계 ─ build-plan --candidates <stage1 원본 그대로> → apply-plan → 2단계 텔레그램(+🔍 섀도 1줄 · R7-S)
+             └ [M1-S] enrich 파일은 알림 줄을 만드는 데만 읽는다 — 후보·계획 경로 무접촉(R5-S)
 ```
 
-수동 실행·장중 브리핑(`AH`)·전체 실행에서는 꼬리가 돌지 않는다(`retryUntilMs === null`). 그날 자동 꼬리가 만든 유효한 enrich 파일이 있으면 수동 2단계도 적용한다(파일 판독일 뿐).
+수동 실행·장중 브리핑(`AH`)·전체 실행에서는 꼬리가 돌지 않는다(`retryUntilMs === null`). 그날 자동 꼬리가 만든 enrich 파일이 있으면 수동 2단계 완료 알림에도 섀도 줄이 실린다(표시뿐). M1-A 의 적용 위치는 §3.3.
+
+**섀도 줄을 1단계 알림에 싣지 않는 이유(5회차):** 1단계 알림은 `retryStage1` 시도 본문 안에서 **꼬리보다 먼저** 나간다(`premarket.mjs:464`). 싣으려면 꼬리를 시도 본문 안·알림 앞으로 당겨야 하는데, 그러면 1단계 알림이 최대 180초 늦고 `BH` 재시도마다 LLM 이 다시 불린다(⛔ R1-6). → 섀도 줄의 자리는 **2단계 완료 알림 1곳**이다. 2단계가 안 도는 날: DOWNTREND·후보 0 → 꼬리 자체가 안 돈다(R1-3 · 보일 것이 없다) · 2단계 실패·09:03 GUI 꺼짐·`TODAY_PLAN` → 줄 없음 · **파일은 남아** §7.4 요약 명령이 읽는다.
 
 ---
 
@@ -262,31 +273,50 @@
 - `costUsdEstimate` 는 **추정치**(클라이언트 계산 · 구독이면 실과금 아님) — 사용량 가시화용.
 - 마이그레이션 불필요 — 새 파일 · **부재 = 미실행**.
 
-### R5. 적용 — 2단계 (2회차와 같다)
+**R4-S. 관측 필드 (5회차 · §7.4 기록표의 기계 칸을 자동으로 채운다)** — 위 필드에 더해 아래를 **모든 결말에서** 쓴다(모르면 `null` · ⛔ `Number(v) || 0`·`?? 0` 세탁 금지 · 문자열은 R0-2 정제 규칙 `^[A-Za-z0-9 ._/:-]{1,60}$`(도구 이름의 `_` 포함 위해 `_` 추가) 통과값만 · 배열은 50원소 상한):
 
-1. 적용 조건(모두): 판독 성공 · `asOfDate === today` · `status === 'OK'` · `enrichedBy === 'llm'` · `stage1Tickers` 가 현재 stage1 후보 티커와 **순서까지 동일** · `exclude ⊆ stage1Tickers`(다시 잰다).
-2. `kept = screen.candidates.filter(c => !excludeSet.has(c.ticker))` — 순서 보존 · 원소 무변형.
-3. 임시 디렉터리에 `{ ...screen, candidates: kept, enrichment }` → `build-plan --candidates`(적용 안 하는 날도 같은 경로).
-4. `enrichment` 블록(검증 필드로 **새로 조립** · ⛔ 응답 spread 금지): `{ enrichedBy, provider, model, status: <파일 status | 'NOT_RUN' | 'STALE'>, inputCount, excluded: [{ ticker, name, reason }], searchCount }`. 제공자 꺼짐 → 미탑재.
-5. 판독 예외는 삼키고 `STALE` — ⛔ 2단계를 실패시키지 마라.
+| 필드 | 원천 | 쓰임 |
+|------|------|------|
+| `excludeNames` | `{ <ticker>: <name> }` — `exclude` 티커의 이름을 **1단계 파일에서** 가져온다(공개 정보 · LLM 응답 아님) | 사람이 읽는 요약 |
+| `formatOk` | `OK` → `true` · `INVALID_RESPONSE`·`OUT_OF_SET` → `false` · 그 밖 → `null` | 기록표 "JSON 형식 준수" · §7.5 |
+| `usage` | `result.usage` 의 `input_tokens`·`output_tokens`·`cache_read_input_tokens`·`cache_creation_input_tokens` → `{ inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }` · 각 `Number.isInteger(v) && v >= 0` 일 때만 | 옛 M0-c-5 |
+| `modelUsageKeys` | `Object.keys(result.modelUsage)`(해석된 모델 ID) | 옛 M0-c-5 · Sonnet 확인 |
+| `permissionDenialsCount` | `result.permission_denials` 가 배열이면 길이 | 옛 M0-c-4(맨 `WebFetch` 허용이 통하나) |
+| `toolUseCounts` | stream 의 `type === 'assistant'` 메시지 `message.content[]` 중 `type === 'tool_use'` 의 `name` 집계 → `{ WebSearch, WebFetch, other }`(봉투 판독 · 의미 해석 아님 · 형식 **확인 필요** — 구조가 다르면 `null`) | 옛 M0-c-4 · `other > 0` = 봉인 이상 신호 |
+| `init` | init 이벤트의 `tools`(정제 문자열 배열) · `mcp_servers` 배열 길이 → `mcpServersCount` · `model` · `claude_code_version` → `cliVersion`(키 이름 **확인 필요** · 없으면 `null`) | 옛 M0-c-3 |
 
-### R6. 계획 기록 — `build-plan.mjs` (같다)
+- 어댑터 계약(R0-2)의 `meta` 를 **성공·실패 공통**으로 확장한다: 실패 결과도 위 관측값(정제된 숫자·짧은 문자열)을 실을 수 있다 — 첫날 실패의 진단 재료다. ⛔ 응답 본문·stderr·예외 메시지는 여전히 0(`G-LX12`).
+- 사람 칸(동의·유형·결과)은 이 파일에 **쓰지 않는다** — §7.4 표에 사람이 적는다(⛔ `state/` 파일을 사람이 편집하는 경로를 만들지 마라).
+- `enrich-candidates` 는 stdout 에 요약 1줄(`[enrich] status=<…> durationMs=<…> exclude=<k>`)만 낸다(GUI 배치 로그에 남는다 · 이름·사유·자격 0).
 
-후보 파일의 `enrichment` 키 **하나만** 초안 최상위에 복사 · `apply-plan` 무검증 저장 · ARCHITECTURE §4.2 에 "`enrichment`(선택 · 진단용 · 미검증)" 절.
+### R5-S. ⛔ 적용 0 — M1-S (5회차 · Q16·Q17)
 
-### R7. 알림 — 기존 2단계 완료 1건에 1줄 (발송 +0)
+1. `runStage2` 의 계획 경로는 **현행과 같다**: `runStage('계획 초안', 'build-plan.mjs', ['--candidates', stage1Path(today)])` 그대로 · 임시 후보 파일 0 · `enrichment` 블록 0 · `build-plan.mjs`·`apply-plan.mjs`·`engine/`·`gui/`·`frontend/` 변경 0.
+2. enrich 파일을 읽는 곳은 리포 전체에서 **`premarket.mjs::readShadowEnrich(today)` 1곳**이고, 그 결과는 `shadowLine(...)` 을 거쳐 **문자열 한 줄**(`string | null`)로만 `stage2DoneLines` 에 들어간다. ⛔ 후보 배열·티커 집합·`Set` 을 반환하거나 넘기지 마라.
+3. `enrich-candidates.mjs` 가 쓰는 파일은 `premarket-enrich-<날짜>.json` **하나뿐**이다(stage1 파일·plan·draft 쓰기 0).
+4. M1-A 를 여는 것은 §3.3 을 구현하는 **별도 커밋**이다 — ⛔ 설정 플래그·환경변수로 적용을 켜는 경로를 만들지 마라(Q17).
 
-| 상태 | 줄 |
+### R7-S. 섀도 알림 — 기존 2단계 완료 1건에 1줄 (발송 +0)
+
+`readShadowEnrich(today)` — **던지지 않는다**: 파일 없음 → `{ kind: 'absent' }` · 판독 예외·JSON 실패·`asOfDate !== today` → `{ kind: 'bad' }` · 그 밖 → `{ kind: 'ok', data }`.
+`shadowLine(r)` — **순수 · 던지지 않는다 · 반환 `string | null`**:
+
+| 입력 | 줄 |
 |------|----|
-| 제공자 꺼짐 | (없음) |
-| `OK` · 제외 0 | `🔎 뉴스 점검(<model>): 후보 N종목 · 제외 0 · 검색 S회` |
-| `OK` · 제외 k | `🔎 뉴스 점검(<model>): 후보 N종목 중 k종목 제외 — 이름(사유 앞 60자) · … · 검색 S회` |
-| `BILLING_GUARD` | `🔎 LLM 증강 차단: 구독 확인 불가 — 룰 결과 그대로 (끄려면 PREMARKET_LLM_PROVIDER=off)` |
-| 그 밖 | `🔎 뉴스 점검(<model>) 미적용(<상태 한국어>) — 룰 결과 그대로` |
+| `absent` | `null`(줄 없음 — 제공자 꺼짐·꼬리 미실행 날) |
+| `bad` | `🔍 LLM 섀도(미반영): 기록 판독 실패` |
+| `OK` · 제외 0 | `🔍 LLM 섀도(미반영): 후보 N · 제외 0 · 검색 S회 · T초` |
+| `OK` · 제외 k | `🔍 LLM 섀도(미반영): 후보 N · 제외 k — 이름 티커(사유 앞 100자) · … · 검색 S회 · T초` |
+| `BILLING_GUARD` | `🔍 LLM 섀도(미반영): 차단 — 구독 확인 불가 (끄려면 PREMARKET_LLM_PROVIDER=off)` |
+| 그 밖 status | `🔍 LLM 섀도(미반영): <상태 한국어>` |
 
-- 사유 발췌(앞 60자)는 자르기 **전에** `https?://\S+` 를 `[링크]` 로 치환한다(4회차 · §3.2 ① · 주입된 링크 차단 · 계획 파일의 `reason` 원문은 그대로 둔다).
-- 상태 한국어(표 1개 소유): `CONFIG_INVALID` 설정 오류 · `CLI_NOT_FOUND` claude 실행 파일 없음 · `TIMEOUT` 시간 초과 · `FAILED` 호출 실패(로그인 만료·사용 한도 포함) · `INVALID_RESPONSE` 응답 형식 오류 · `OUT_OF_SET` 후보 밖 종목 응답 · `SKIPPED_NO_TIME` 시간 부족 · `NOT_RUN` 미실행 · `STALE` 1단계와 불일치.
-- **하루 1회 보장 = 래치 신설 불필요:** 이 줄은 2단계 완료 알림에만 실리고, 2단계는 `TODAY_PLAN` 게이트로 하루 1회 완주한다 · enrich 파일은 날짜별 1개다. ⛔ 꼬리·enrich 에서 텔레그램을 보내지 마라 · ⛔ `parse_mode` 금지(`AK`).
+- `N` = `stage1Tickers.length` · `S` = `searchCount`(비정수 → `?`) · `T` = `Math.round(durationMs / 1000)`(비정수 → `?`) · 이름은 `excludeNames[t]` 가 비지 않은 문자열일 때만(아니면 티커만) · 형식이 기대와 다른 `data`(배열 아님 등)는 `bad` 줄.
+- 사유 발췌: 개행 → 공백 → `https?://\S+` → `[링크]` 치환을 **자르기 전에**(4회차 그대로) → 앞 100자(4회차 60자 → 100자: 사용자가 출처·날짜까지 보고 동의를 판정해야 한다).
+- 위치: `stage2DoneLines` 의 새 인자 `shadow`(`string | null`) — `next` 줄 바로 뒤 · blocks 분기도 같은 위치. **`null` 이면 배열이 현행 출력과 바이트 동일**(`G-Y7b ⓐ` 유지).
+- **"미반영" 을 줄 맨 앞에 둔다** — 이 줄을 *"이 종목이 빠졌다"* 로 읽으면 거짓이다. 섀도 기간의 계획은 1단계 후보 그대로다. ⛔ `🔎 뉴스 점검` 같은 M1-A 문구를 M1-S 에 쓰지 마라.
+- 상태 한국어(표 1개 소유): `CONFIG_INVALID` 설정 오류 · `CLI_NOT_FOUND` claude 실행 파일 없음 · `TIMEOUT` 시간 초과 · `FAILED` 호출 실패(로그인 만료·사용 한도 포함) · `INVALID_RESPONSE` 응답 형식 오류 · `OUT_OF_SET` 후보 밖 종목 응답 · `SKIPPED_NO_TIME` 시간 부족. (`NOT_RUN`·`STALE` 은 M1-A 전용.)
+- 4096자: 15종목 × ~130자 ≈ 2,000자 + 현행 줄 — 넘으면 `sendText` 가 앞을 남기고 `…(N자 잘림)` 을 적는다(`AK`). ⛔ 여기서 자르거나 분할 전송하지 마라.
+- **하루 1회 = 래치 신설 불필요:** 2단계 완료는 `TODAY_PLAN` 으로 하루 1회 · enrich 파일은 날짜별 1개. ⛔ 꼬리·enrich 에서 텔레그램을 보내지 마라 · ⛔ `parse_mode` 금지(`AK`) · ⛔ 2단계 **실패** 알림(`fail`)과 1단계 알림에 섀도 줄을 싣지 마라(실패 알림의 첫 줄은 무엇/왜다 · 1단계는 §2).
 
 ### R8. ⛔ 과금 봉인 — 4층 · 양성 판정 · fail-closed (불변식 B 의 구현)
 
@@ -337,17 +367,45 @@
 
 **③ 유출 대상이 없다.** WebFetch 는 임의 URL 을 가져올 수 있어, 주입된 지시가 *"이 내용을 `https://attacker/?q=…` 로 보내라"* 를 시도할 수 있다. 그러나 그 시점 Claude 맥락에 있는 것은 **시스템 프롬프트(리포 공개 파일) · 공개 종목 3필드(R2-1 · `G-LX15`) · 검색·기사 결과**뿐이다. 자식 env 에는 KIS·Supabase·텔레그램·감시자 비밀과 `ANTHROPIC_*` 자격이 **없고**(R8 ① · `G-LX10`·`G-LX16`), 그것을 읽을 도구(Read·Bash)도 없다. 구독 자격 파일은 CLI 프로세스 내부에서만 쓰이고 모델 맥락에 들어가지 않는다. → 보낼 수 있는 것이 이미 공개된 정보뿐이다. `localhost`·점 없는 호스트는 WebFetch 가 요청 전에 거부한다(공식) — 같은 PC 의 로컬 서비스로 가는 SSRF 표면도 좁다.
 
+**④ M1-S 에서의 최악(5회차).** 위 표의 "적용 방향"·"계획 유입" 관문은 M1-A 의 것이다. M1-S 에서는 그 자리에 **R5-S(적용 코드 0)** 가 선다 → 주입이 성공해도 최악은 **알림 줄 1개가 거짓 사유를 보이는 것**이고 계획·매매는 그날 룰 그대로다. 줄 맨 앞의 "미반영" 이 그 거짓을 행동으로 잇지 않게 한다.
+
+### 3.3 M1-A — 적용 (⛔ 지금 만들지 않는다 · 4회차 R5·R6·R7 보존)
+
+> **착수 조건:** §7.5 기준 통과 + 사용자 판정 → 스펙 6회차로 이 절을 본문에 올리고 R5-S·R7-S·`G-LX20` 을 대체한다(별도 커밋 · Q17). 아래는 4회차 본문 그대로다.
+
+**R5-A. 적용 — 2단계**
+1. 적용 조건(모두): 판독 성공 · `asOfDate === today` · `status === 'OK'` · `enrichedBy === 'llm'` · `stage1Tickers` 가 현재 stage1 후보 티커와 **순서까지 동일** · `exclude ⊆ stage1Tickers`(다시 잰다).
+2. `kept = screen.candidates.filter(c => !excludeSet.has(c.ticker))` — 순서 보존 · 원소 무변형.
+3. 임시 디렉터리에 `{ ...screen, candidates: kept, enrichment }` → `build-plan --candidates`(적용 안 하는 날도 같은 경로).
+4. `enrichment` 블록(검증 필드로 **새로 조립** · ⛔ 응답 spread 금지): `{ enrichedBy, provider, model, status: <파일 status | 'NOT_RUN' | 'STALE'>, inputCount, excluded: [{ ticker, name, reason }], searchCount }`. 제공자 꺼짐 → 미탑재.
+5. 판독 예외는 삼키고 `STALE` — ⛔ 2단계를 실패시키지 마라.
+
+**R6-A. 계획 기록 — `build-plan.mjs`:** 후보 파일의 `enrichment` 키 **하나만** 초안 최상위에 복사 · `apply-plan` 무검증 저장 · ARCHITECTURE §4.2 에 "`enrichment`(선택 · 진단용 · 미검증)" 절.
+
+**R7-A. 알림 — R7-S 표를 아래로 교체**
+| 상태 | 줄 |
+|------|----|
+| 제공자 꺼짐 | (없음) |
+| `OK` · 제외 0 | `🔎 뉴스 점검(<model>): 후보 N종목 · 제외 0 · 검색 S회` |
+| `OK` · 제외 k | `🔎 뉴스 점검(<model>): 후보 N종목 중 k종목 제외 — 이름(사유 앞 60자) · … · 검색 S회` |
+| `BILLING_GUARD` | `🔎 LLM 증강 차단: 구독 확인 불가 — 룰 결과 그대로 (끄려면 PREMARKET_LLM_PROVIDER=off)` |
+| 그 밖 | `🔎 뉴스 점검(<model>) 미적용(<상태 한국어>) — 룰 결과 그대로` |
+- 상태 한국어에 `NOT_RUN` 미실행 · `STALE` 1단계와 불일치를 더한다. 링크 치환·`parse_mode` 금지·래치 불필요는 R7-S 와 같다. 사유 발췌 길이(60 vs 100)는 M1-S 관측 뒤 다시 정한다.
+
+**M1-A 게이트:** `G-LX1`(적용 출력 ⊆ 입력 · 순서 보존) · `G-LX7`(M1-A 부분 — `build-plan` 은 `enrichment` 하나만 복사 · spread 0 · `engine/`·`apply-plan.mjs` 에 `enrichment` 0) · `G-LX8`(R5-A-1 불일치 → `STALE`) · `G-LX9` 의 표를 R7-A 로 · `G-LX20` 은 *"적용 경로 = R5-A 1곳"* 으로 뒤집는다 · 역주입 ①.
+
 ---
 
 ## 불변식
 
 - **B(최상위)** 종량 과금 호출 0 · 양성 판정 통과 시에만 호출 · 미지 = 차단.
 - **E(최상위)** 출력 후보 ⊆ 입력 후보 · 순서 보존.
-- 제공자 꺼짐·차단·실패·형식 오류 → 그날 계획 후보 = 증강 없는 계획과 **같은 후보 집합**.
+- **M1-S: 그날 계획은 enrich 결과와 무관하게 현행 경로로 만들어진다** — enrich 파일이 닿는 곳은 2단계 알림 문자열 1줄뿐이다(R5-S · `G-LX20`). 적용은 설정이 아니라 커밋으로만 열린다(Q17).
+- (M1-A) 제공자 꺼짐·차단·실패·형식 오류 → 그날 계획 후보 = 증강 없는 계획과 **같은 후보 집합**.
 - 1단계 성공/실패·`BH` 재시도 횟수·1단계 알림 수는 증강 유무와 무관하다.
 - 증강은 `retryUntilMs` 전에 끝난다 → 08:55 자동 START 지연 0.
-- LLM 호출 ≤ 1회/일/PC · 재시도 0 · 텔레그램 발송 +0.
-- 응답 검증 계층 1벌(`parseExclusion`) · env 정제 함수 1벌(`llmChildEnv`) · 양성 판정 함수 1벌(`subscriptionVerdict`).
+- LLM 호출 ≤ 1회/일/PC · 운영상 옵트인은 **1대**(§7.0) → 계정 기준 1회/일 · 재시도 0 · 텔레그램 발송 +0.
+- 응답 검증 계층 1벌(`parseExclusion`) · env 정제 함수 1벌(`llmChildEnv`) · 양성 판정 함수 1벌(`subscriptionVerdict`) · enrich 파일 판독 1벌(`readShadowEnrich`).
 - 자격·토큰·이메일·env 값은 enrich 파일·stdout·stderr·계획에 0.
 - 보유·손절선·월간 보유·`capitalPlan`(`forcedRebalance`)·`coreScoring`·`warnings` 를 증강 코드가 읽거나 쓰지 않는다(`Y-6` 격리).
 
@@ -366,7 +424,7 @@
 
 ## 5. 토큰·비용 영향
 
-**LLM 호출 증감: +0~1회/일/PC** (옵트인 · 자동 1단계 · 후보 ≥1 · 양성 판정 통과 날만) · **KIS +0** · Supabase +0 · Claude 개발 세션 토큰 0.
+**LLM 호출 증감: +0~1회/일/PC** (옵트인 · 자동 1단계 · 후보 ≥1 · 양성 판정 통과 날만 · **M1-S 섀도 호출은 Q16 으로 승인** · 운영은 mini_pc 1대 → 계정 기준 +0~1회/일) · **KIS +0** · Supabase +0 · Claude 개발 세션 토큰: 10관측일 뒤 요약 1회(사용자가 §7.4 출력을 붙일 때).
 
 - **추가 과금: 0** — Pro 구독 포함분만 쓴다. 종량 과금 경로는 R8 이 봉인한다(불변식 B). usage credits 는 **꺼 둔다**(Q14 설치 조건 · M0-c-8) · 최악 상한 `--max-budget-usd 1` · 1회/일.
 - **대가 = 구독 사용량 공유.** Pro 의 **5시간 창 · 주간 한도**는 **계정 하나로 합산**된다 — **두 PC(mini_pc·desktop)의 꼬리 호출 · 개발 세션(Claude Code) · claude.ai 대화가 전부 같은 한도를 쓴다.** 08:0x 호출이 그날 첫 사용이면 그 시각부터 5시간 창이 시작된다. **두 PC 가 같은 날 둘 다 1단계를 돌리면 호출이 2회/일이 된다**(PC 당 1회 · 한 PC 만 켜려면 다른 PC 의 `PREMARKET_LLM_PROVIDER` 를 비운다). 한도 소진 = `FAILED` = 그날 룰 그대로(재시도 0).
@@ -392,25 +450,65 @@
 | 펜스·설명문 섞인 응답 · 밖 티커 · 전부 제외 | R3 그대로 |
 | 뉴스·기사 본문 속 지시문 | 로컬 도구 0(허용 `{WebSearch, WebFetch}` · MCP 0 · 설정 0) · 출력은 R3 로 부분집합에 갇힌다 · 유출 대상 0 · 최악 = 과다 제외(알림에 보인다) — §3.2 |
 | 기사 페이지가 느리거나 거대함 | WebFetch 5분 데드라인·10만 자 제한(공식)보다 우리 타이머 180초가 먼저 → `TIMEOUT` · 그날 룰 그대로 |
-| 두 PC 동시 가동 | PC 당 1회 · 사용량 합산(§5) |
-| 수동·장중 브리핑 | 꼬리 미실행 · 유효 파일이면 적용 |
+| 두 PC 동시 가동 | 옵트인은 mini_pc 1대(§7.0) · 둘 다 켜면 PC 당 1회 · 사용량 합산(§5) · 관측 파일이 두 PC 로 갈라진다 |
+| 수동·장중 브리핑 | 꼬리 미실행 · 그날 자동 꼬리 파일이 있으면 2단계 알림에 섀도 줄(표시뿐 · M1-A 에서 적용) |
+| 2단계 실패·09:03 GUI 꺼짐·`TODAY_PLAN` | 섀도 줄 없음 · 파일은 남는다 · §7.4 요약 명령이 읽는다 |
+| 섀도가 제외한 종목 | **그대로 계획에 들어갈 수 있다**(R5-S · 정상) — 결과(진입·손익)가 §7.4 사람 칸의 판정 재료다 |
 | 드라이런 | 축 없음(뉴스는 시장 사실) |
 
 ---
 
-## 7. M0 — 재개 조건 실측 (코드 0줄 · 사용자 PC · Q3 (A))
+## 7. M0 → M1-S 섀도 관측 → 판정 (5회차 · Q3 개정 · Q16)
+
+### 7.0 운영 — 옵트인은 mini_pc 한 대 (⛔ 두 PC 동시 금지)
+
+- `.env` 의 `PREMARKET_LLM_PROVIDER=claude-cli` 는 **mini_pc 에만** 넣는다 · **desktop 은 비운다.** 두 PC 가 다 켜면 각자의 자동 1단계 꼬리가 **같은 Pro 계정으로 하루 2회** 부르고(사용량 2배) 관측 파일이 두 PC 로 갈라져 요약이 반쪽이 된다. 기준은 *"아침 GUI 가 상시 떠 있는 PC 한 대"* 다 — 그 PC 가 바뀌면 옵트인도 옮긴다(동시에 둘 다 켜진 날이 없게: **끄고 → 켠다**).
+- `.env` 는 동기화 대상이 아니다(로컬 전용) — 한 PC 에서 켠 것이 다른 PC 로 번지지 않는다.
+- **켜는 순서:** ① M1-S 구현 커밋 · 두 PC 같은 날 갱신(꺼진 채라 무해 — 키가 비면 spawn 0 · `G-LX6`) ② mini_pc 에서 §11-3 봉인 실물(옛 M0-c-6 · 과금 0) 통과 ③ mini_pc `.env` 옵트인 ④ GUI 재시작(PATH·env 재로드) ⑤ 다음 거래일 08:0x 첫 섀도 → §7.3 첫날 체크리스트.
+- **끄기:** `.env` 를 비우고 GUI 재시작 → 다음 1단계부터 spawn 0. 관측이 끝났는데 M1-A 를 착수하지 않으면 **끈다**(섀도를 무기한 돌리지 않는다 — 구독 사용량만 쓴다).
 
 ### 7.1 M0-a 회고 (LLM 0 · 30분 · 같다)
 
 `state/trades.jsonl` 에서 신규 매수 후 3거래일 안 `STOP_LOSS` 청산된 단기 매매를 골라 진입 전날 15:30~진입일 09:00 뉴스·공시를 사람이 확인 → §7.4 표(상한 추정).
 
-### 7.2 M0-b 전향 관측 (10거래일 · 하루 1회 수동)
+### 7.2 M0-b → M1-S 섀도 자동 관측 (10관측일 · 사람 손 0 · Q16)
 
-1. 08:06 경 `state/premarket-stage1-<오늘>.json` 의 `ticker`·`name` 을 복사한다.
-2. **claude.ai(Pro · 사람이 직접 · 웹 검색 켬)** 에 R2-6 요지 그대로 붙여 JSON 을 받는다 — M1 과 같은 모델 계열이라 관측이 그대로 이어진다(사람의 수동 사용 · 자동화 아님). ⚠️ 이 사용도 같은 구독 한도를 쓴다.
-3. §7.4 기록표에 적는다.
+- 옛 수동 절차(1단계 후보 복사 → claude.ai 에 붙여넣기)는 **폐지**한다. M1-S 꼬리가 매 거래일 같은 일을 자동으로 하고 `state/premarket-enrich-<날짜>.json` 에 기계 칸을 남긴다(R4·R4-S).
+- **관측일** = enrich `status ∈ {OK, INVALID_RESPONSE, OUT_OF_SET}` 인 거래일(모델이 답한 날). DOWNTREND·후보 0 날은 꼬리가 돌지 않아 세지 않는다. `BILLING_GUARD`·`CLI_NOT_FOUND`·`TIMEOUT`·`FAILED`·`SKIPPED_NO_TIME` 날은 관측일이 아니다 — **3거래일 연속이면 기획자 복귀.**
+- 매일 보는 곳: 09:03 2단계 텔레그램의 `🔍 LLM 섀도(미반영)` 줄(R7-S). 사유 전문은 파일에 있다.
+- 10관측일이 차면 사용자가 §7.4 요약 명령 출력을 Claude 세션에 붙인다 → 요약·판정 재료 정리 → 사용자가 사람 칸(동의·유형)을 판정 → §7.5.
 
-### 7.3 M0-c 제공자 실측 (M1 착수 직전 · **`claude-cli` 1순위** · 30~40분 · 각 PC)
+### 7.3 M0-c → 섀도 첫날 확인 (5회차)
+
+- **M0-c-1·2·8·9(로그인 유지)는 통과**(아래 ✅ 기록 유지).
+- **M0-c-6(봉인 역시험)은 §11-3 으로 옮겨 옵트인 전에 mini_pc 에서 1회 한다** — 섀도 실행은 dummy 키 상황을 만들지 않으므로 첫날 실행이 대체하지 못한다.
+- **M0-c-3·4·5 는 첫 섀도 실행의 enrich 파일·로그가 대체**한다(아래 체크리스트) · M0-c-7(사유 품질)은 10관측일 동의 판정이 흡수 · M0-c-9 의 `claude -p` 성공 확인은 첫날 `status === 'OK'` 로 본다.
+- ⚠️ **첫날이 어떤 이유로 실패해도 매매 무영향이다** — 플래그 거부·init 불일치·권한 거부·시간 초과·한도 소진 어느 결말이든 그날 계획은 1단계 후보 그대로다(R5-S · 적용 코드 0). 1단계 성공·`BH` 재시도·08:55 자동 START 도 무관하다(R1-4·R1-6). 실패한 첫날은 *"관측일 0"* 일 뿐이다.
+
+**첫날 체크리스트** (mini_pc · 옵트인 뒤 첫 비-DOWNTREND 거래일 · 08:10 이후 enrich 파일 · 09:05 이후 알림·계획):
+
+| # | 본다 | 기대 | 어긋나면 |
+|---|------|------|----------|
+| C1 | `status` | `OK` | 아래 실패 분기 |
+| C2 | `guard` | `claude.ai`·`firstParty`·`pro`·`none` | `BILLING_GUARD` → PowerShell 에서 `claude auth status` 확인 |
+| C3 | `init.tools` · `init.mcpServersCount` | `WebSearch`·`WebFetch`(+ 제거 불가 내부 도구 — 문서상 `EndConversation`)뿐 · MCP 0 | 그 밖 도구 → **즉시 옵트아웃** · 기획자 복귀(옛 M0-c-3) |
+| C4 | `permissionDenialsCount` | 0 | > 0 → 맨 `WebFetch` 허용 미작동 의심 · 기획자 복귀(옛 M0-c-4) |
+| C5 | `searchCount` | > 0 | `null` → 필드 위치가 다르다(개발자가 R2-5 경로 수정) · 0 → 구독 경로 WebSearch 미제공 의심 = §7.5 보류 사유 |
+| C6 | `toolUseCounts` | `other` 0 · `WebFetch` ≤ 후보 수 | `other > 0` → **즉시 옵트아웃** · `null` → 형식 다름(개발자 수정) |
+| C7 | `durationMs` · `numTurns` · `costUsdEstimate` | ≤ 150000 · ≤ 40 · ≤ 0.7 | §3.2 ② 재판정 |
+| C8 | `modelUsageKeys` · `init.cliVersion` | Sonnet 계열 · ≥ 2.1.259 | 기록만 |
+| C9 | GUI 배치 로그 | 1단계 성공 · `[enrich]` 요약 1줄 · 08:55 자동 START 지연 0 | 지연 → R1-4 결함 · 기획자 복귀 |
+| C10 | 09:03 2단계 텔레그램 | `🔍 LLM 섀도(미반영)` 줄 1개 · URL 은 `[링크]` | 줄 없음 → `readShadowEnrich` 판독 확인 |
+| C11 | `state/plan-<오늘>.json` | `enrichment` 키 **없음** · 섀도 제외 종목이 다른 사유로 빠지지 않았다면 **계획에 그대로 있다** | 있거나 빠졌으면 R5-S 결함 → **즉시 옵트아웃** |
+| C12 | claude.ai 사용량 화면 · 청구 내역 | 소모 체감 기록 · **청구 변화 0** | 청구 발생 → **즉시 옵트아웃** · 사용자 보고 |
+
+**실패 분기:**
+- `FAILED` · `exitCode ≠ 0` · `subtype === null`(result 줄 없음) → **플래그 거부 의심.** 사용자가 아래 옛 M0-c-3 명령을 PowerShell 임시 폴더에서 1회 돌려 오류 문구를 본다 → 기획자 복귀. ⛔ 개발자가 플래그를 임의로 빼지 마라 — 특히 `--setting-sources local`·`--safe-mode` 는 R8 ② 봉인층이다(빼는 것은 스펙 개정 사항).
+- `FAILED` · `error_max_turns`/`error_max_budget_usd` 또는 `TIMEOUT` → §3.2 ② 재판정.
+- `CLI_NOT_FOUND` → `where.exe claude` · GUI 재시작(PATH 상속).
+- `SKIPPED_NO_TIME` → 1단계가 재시도로 늦게 끝난 날 · 정상.
+
+**옛 M0-c 절차(진단용 참조 · 정례 아님):**
 
 > 모든 명령은 **PowerShell · 임시 폴더에서**(`cd $env:TEMP`) 실행한다 · 결과 JSON 에서 **이메일·조직명은 기록표에 옮기지 않는다**.
 
@@ -426,44 +524,56 @@
 
 > ✅ **M0-c-1·2 실측 (2026-10-19 · **mini_pc · desktop 두 PC 모두 통과** — desktop: `claude.exe` 네이티브 · **2.1.303** · exit 0 · 4필드 같은 값):** `where.exe claude` = `%USERPROFILE%\.local\bin\claude.exe`(네이티브 `.exe`) · `claude --version` = **2.1.301**(≥ 2.1.259) · `claude auth status` exit **0** · `loggedIn: true` · `authMethod: "claude.ai"` · `apiProvider: "firstParty"` · `subscriptionType: "pro"` — **R8 ③ 양성 판정 4필드가 실제 키 이름 그대로 존재**(공식 스키마 미기재였던 3필드 확인). 그 밖의 키: `analyticsDisabled`·`projectsDirectory`·`configDirectory`·`email`·`orgId`·`orgName`(판정 무관 · 기록표에 옮기지 않음). ✅ **M0-c-8 통과(2026-10-19 · 사용자 확인): usage credits(추가 사용량) 꺼짐**(계정 단위 · Q14 설치 조건 충족). ✅ **M0-c-9 (로그인 유지 부분) 통과(2026-10-19):** desktop 로그인 뒤 mini_pc `claude auth status` → `loggedIn: true` 유지(같은 Pro 계정 두 PC 동시 로그인 가능). `claude -p` 1회 성공 확인은 M0-c-3 실행 때 함께 본다. 남은 M0-c: 3~7(M1 착수 직전).
 
-### 7.4 기록표 (M0-a·b 공용)
+### 7.4 기록표 (M0-a · M1-S 공용) · 요약 명령
 
-| 날짜 | 후보 수 | LLM 제외(티커·사유) | 사용자 동의 | 유형(공시형/뉴스형) | 그날 계획 편입 | 결과(진입·손익) | 소요 | JSON 형식 준수 |
-|------|---------|---------------------|-------------|--------------------|----------------|-----------------|------|----------------|
+| 날짜 | 후보 수 | LLM 제외(티커·이름·사유) | 사용자 동의 | 유형(공시형/뉴스형) | 그날 계획 편입 | 결과(진입·손익) | 소요 | JSON 형식 준수 | 검색·WebFetch·턴·추정$ |
+|------|---------|--------------------------|-------------|--------------------|----------------|-----------------|------|----------------|------------------------|
 
-### 7.5 판정 기준
+- **기계 칸(enrich 파일이 자동으로 채운다):** 날짜 `asOfDate` · 후보 수 `stage1Tickers` 길이 · 제외 `exclude`·`excludeNames`·`reason` · 소요 `durationMs` · 형식 `formatOk` · `searchCount`·`toolUseCounts`·`numTurns`·`costUsdEstimate` (+ `status`·`permissionDenialsCount`).
+- **사람 칸:** 사용자 동의 · 유형 · 그날 계획 편입(섀도라 *"편입됨"* 이 정상) · 결과(편입·진입했다면 그 손익 — 동의 판정의 사후 근거).
+- **요약 명령** — mini_pc PowerShell 에서 `<STOCK_ROOT>` 를 데이터 루트로 바꿔 붙인다 · 출력 줄 전부를 Claude 세션에 붙인다(관측일이 아닌 날이 섞여 10관측일에 못 미치면 `-Last` 숫자를 늘린다):
 
-- 10거래일 중 **사용자가 동의한 뉴스형 제외 ≥ 1건** → M1 착수.
-- 동의 건이 **공시형뿐** → `K` 먼저(M 보류 유지) · **0건** → M 보류 유지.
-- JSON 형식 위반 ≥ 3/10 → 프롬프트 수정 후 M1(M1 은 `--json-schema` 를 쓰므로 위반율이 낮아질 것으로 본다 · 판정은 R3).
-- **M0-c-2 양성 판정 필드 부재 · M0-c-4 검색 0 · M0-c-6 봉인 역시험 불일치** → M 보류 유지(재판정).
+```powershell
+$r='<STOCK_ROOT>'; Get-ChildItem "$r\state\premarket-enrich-*.json" | Sort-Object Name | Select-Object -Last 10 | ForEach-Object { $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; [pscustomobject]@{ d=$j.asOfDate; st=$j.status; n=@($j.stage1Tickers).Count; ex=(@($j.exclude) | ForEach-Object { "$_ $($j.excludeNames.$_): $($j.reason.$_)" }) -join ' | '; fmt=$j.formatOk; ms=$j.durationMs; srch=$j.searchCount; tools=$j.toolUseCounts; turns=$j.numTurns; usd=$j.costUsdEstimate; deny=$j.permissionDenialsCount } | ConvertTo-Json -Compress -Depth 3 }
+```
+
+### 7.5 판정 기준 (M1-A 착수)
+
+- 10관측일 중 **사용자가 동의한 뉴스형 제외 ≥ 1건** → 사용자 판정 뒤 M1-A 착수(스펙 6회차 · 별도 커밋).
+- 동의 건이 **공시형뿐** → `K` 먼저 · **0건** → 섀도 끄고(§7.0) M 보류.
+- `formatOk === false` ≥ 3/10 → 프롬프트 수정 후 관측 연장.
+- 비동의 제외 건수는 M1-A 의 **기회 손실 추정**으로 함께 보고한다(판정 기준이 아니라 사용자 판정 재료).
+- **즉시 옵트아웃 · 재판정:** §11-3 봉인 실물 불일치 · C3·C6(허용 밖 도구) · C11(계획 유입) · C12(청구) 불합격. **M 보류(재판정):** C5 검색 0 지속 · 비관측일 3거래일 연속이 반복.
 
 ---
 
-## 8. 변경 대상
+## 8. 변경 대상 (M1-S)
 
-- `scripts/enrich-candidates.mjs` — **신규**. R0-1·R0-3·R2-1·R2-6·R3·R4 · `llmChildEnv`(R8 ①) · `subscriptionVerdict`(R8 ③) · `initVerdict`(R8 ④). 공통 계층·봉인 판정의 유일한 소유자.
-- `scripts/llm-providers.mjs` — **신규**. `PROVIDERS = { 'claude-cli': … }` · R2-2~5(spawn·stream 판독·결과 매핑). 판정 함수는 import 해서 쓴다(⛔ 사본).
+- `scripts/enrich-candidates.mjs` — **신규**. R0-1·R0-3·R1-5 판독 보조·R2-1·R2-6·R3·R4·**R4-S**(관측 필드 · `excludeNames` 는 1단계 파일에서) · `llmChildEnv`(R8 ①) · `subscriptionVerdict`(R8 ③) · `initVerdict`(R8 ④). 공통 계층·봉인 판정의 유일한 소유자 · **쓰는 파일은 enrich 파일 1종**(R5-S-3).
+- `scripts/llm-providers.mjs` — **신규**. `PROVIDERS = { 'claude-cli': … }` · R2-2~5(spawn·stream 판독·결과 매핑) + R4-S 관측값의 봉투 판독·정제(`usage`·`modelUsageKeys`·`permissionDenialsCount`·`toolUseCounts`·`init`). 판정 함수는 import 해서 쓴다(⛔ 사본).
 - `scripts/prompts/premarket-exclusion.md` — **신규** 시스템 프롬프트 1벌(면책 · 지시문 불복종 문장 포함).
-- `scripts/premarket.mjs` — R1(꼬리 · `llmChildEnv` spawn) · R5 · R7.
-- `scripts/build-plan.mjs` — R6(한 줄).
-- `state/premarket-enrich-<날짜>.json` — 신규(부재 = 미실행) · `state/plan-<날짜>.json` 선택 필드 `enrichment`(마이그레이션 불필요).
+- `scripts/premarket.mjs` — R1(꼬리 · `llmChildEnv` spawn) · **R7-S**(`readShadowEnrich`·`shadowLine`·`stage2DoneLines` 인자 `shadow`). ⛔ `runStage2` 의 계획 경로 변경 0(R5-S).
+- `scripts/build-plan.mjs`·`scripts/apply-plan.mjs`·`engine/`·`gui/`·`frontend/` — **변경 0**(R6 은 M1-A).
+- `state/premarket-enrich-<날짜>.json` — 신규(부재 = 미실행 · 마이그레이션 불필요) · `state/plan-<날짜>.json` **변경 0**.
 - `.env.example` — 아래 블록 그대로.
-- `docs/ARCHITECTURE.md` — §2.2 08:00 행 `0` → `0~1`(옵트인 · M · `claude-cli` 구독) · 🔒 인용의 *"`claude`·`anthropic`·`agent` 참조 0건"* 개정(정례 5스크립트는 여전히 0 · 꼬리가 별도 스크립트를 옵트인으로 부른다) · §4.2 `enrichment` 절 · §8 환경변수 1키(`PREMARKET_LLM_PROVIDER`).
-- `CLAUDE.md` — 제1원칙 *"장전 0회"* 문구 · 재발 방지 조항(아래 후보 문안).
-- `scripts/test-gate.mjs` — `G-LX1~19`.
+- `docs/ARCHITECTURE.md` — §2.2 08:00 행 `0` → `0~1`(옵트인 · M1-S 섀도 · **계획 무반영** · 운영 1대 · `claude-cli` 구독) · 🔒 인용의 *"`claude`·`anthropic`·`agent` 참조 0건"* 개정(정례 5스크립트는 여전히 0 · 꼬리가 별도 스크립트를 옵트인으로 부른다) · **§4.9** `state/premarket-enrich-<날짜>.json`(관측 기록 · 계획 무반영 · 부재 = 미실행 · 필드는 이 스펙 R4·R4-S 참조) · §8 환경변수 1키(`PREMARKET_LLM_PROVIDER`). (§4.2 `enrichment` 절은 M1-A.)
+- `CLAUDE.md` — 제1원칙 *"장전 0회"* → *"장전 0~1회(M1-S 섀도 · 옵트인 1대 · 계획 무반영)"* · 재발 방지 조항(아래 후보 문안).
+- `scripts/test-gate.mjs` — `G-LX2~6`·`G-LX7`(M1-S 부분)·`G-LX9~21`.
 - GUI 변경 0(Q13 — 선택 UI 없음).
 
 **`.env.example` 블록(원문 그대로):**
 ```
-# 후보 M — 장전 뉴스 점검(빼기 전용). 비우거나 off 면 꺼짐(기본).
+# 후보 M — 장전 뉴스 점검(빼기 전용) · 현재 섀도 단계(M1-S): 결과는 기록 파일과 2단계 알림 1줄뿐이고 계획에 반영하지 않는다.
+# 비우거나 off 면 꺼짐(기본). ⚠️ 두 PC 중 한 대(mini_pc)만 켠다 — 둘 다 켜면 같은 구독으로 하루 2회 호출된다.
 # claude-cli: 이 PC 에 claude(네이티브 설치 · claude.exe)를 깔고 Pro/Max 구독 계정으로 로그인해야 한다.
 # ⛔ API 종량 과금은 쓰지 않는다 — 구독 로그인이 확인되지 않으면(로그아웃·해지·Console 계정·API 키) 호출하지 않는다.
 # ⚠️ claude.ai 설정의 "usage credits(추가 사용량)" 는 꺼 둔다. 켜져 있으면 한도 소진 뒤 API 단가로 과금될 수 있다.
-# ⚠️ 사용 한도(5시간·주간)는 두 PC·개발 세션·claude.ai 가 계정 하나로 합산한다. 한 PC 에서만 켜려면 다른 PC 는 비운다.
+# ⚠️ 사용 한도(5시간·주간)는 두 PC·개발 세션·claude.ai 가 계정 하나로 합산한다.
 # 모델은 Sonnet 고정(설정 없음).
 PREMARKET_LLM_PROVIDER=
 ```
+
+**CLAUDE.md 재발 방지 조항 — 5회차 추가 문장(M1-S 커밋 때 아래 후보 문안 앞에 붙인다):** *"⛔ M1-S(섀도)에 적용 경로를 넣지 마라 — enrich 파일은 2단계 완료 알림 1줄에만 닿는다(`premarket.mjs::readShadowEnrich` 1곳 · `build-plan`·`apply-plan`·`engine/` 판독 0 · `G-LX20`). ⛔ 설정 플래그·환경변수로 적용을 켜는 길을 만들지 마라 — M1-A 는 리뷰를 거친 커밋이다(Q17). ⛔ 옵트인은 PC 한 대다."*
 
 **CLAUDE.md 재발 방지 조항 후보 문안(착수 커밋 때 반영 · 지금은 넣지 않는다):**
 *"⛔ 장전 LLM 뉴스 점검(`M`)은 **빼기만** 한다 · 실패·차단은 룰 그대로 · 1단계 꼬리(`retryStage1` 밖 · `retryUntilMs` 안쪽)에서만 부른다. ⛔ **API 종량 과금 호출 0 이 최상위 불변식이다** — 호출은 `claude auth status` 가 **`claude.ai` + `firstParty` + `pro|max` 를 양성으로 보일 때만**이고 미지·부재·판독 실패는 전부 `BILLING_GUARD` 다(⛔ 부정 판정으로 되돌리지 마라 · ⛔ 필드가 없다고 판정을 완화하지 마라 · ⛔ `--bare` 금지 — 구독을 안 읽는다). ⛔ 자식 env 정제(`llmChildEnv`)의 `ANTHROPIC_*`·`CLAUDE_CODE_USE_*`·`CLAUDE_CODE_OAUTH_*`·`AWS_*`·`GOOGLE_*` 접두사를 목록 리터럴로 좁히지 마라 · ⛔ init `apiKeySource !== 'none'` kill 을 지우지 마라 · ⛔ `--setting-sources local`+임시 cwd 를 빼지 마라. ⛔ 응답 검증(`parseExclusion`)을 제공자별로 복사하지 마라 · ⛔ 응답을 계획에 spread 하지 마라(`Y-6`) · ⛔ `shell: true` 금지 · ⛔ 허용 도구를 `{WebSearch, WebFetch}` 밖으로 넓히지 마라(Read·Bash 가 들어오는 순간 기사 속 지시문이 `.env` 를 읽는다)."*
@@ -472,20 +582,22 @@ PREMARKET_LLM_PROVIDER=
 
 ## 9. 게이트 (`G-LX*` · 역주입은 **exit code** 로 판정 · 함수 경계는 진짜 줄바꿈)
 
+> **M1-S 범위 = `G-LX2~6` · `G-LX7`(M1-S 부분) · `G-LX9~21`.** `G-LX1`·`G-LX7`(M1-A 부분)·`G-LX8` 은 **M1-A 로 이동**(§3.3 · 지금 만들지 않는다 — 검사할 적용 코드가 없다).
+
 | ID | 성질 | 방식 |
 |----|------|------|
-| `G-LX1` | 적용 함수 출력 ⊆ 입력 · 순서 보존 · 원소 무변형 · 새 원소 0 | 값 |
+| ~~`G-LX1`~~ (M1-A) | 적용 함수 출력 ⊆ 입력 · 순서 보존 · 원소 무변형 · 새 원소 0 | 값 |
 | `G-LX2` | R3 표 전부(추가 키·밖 티커·중복·`reason` 불일치·200자 초과 → 폐기 · `[]`·전부 제외 → OK · 펜스·설명문 1객체 → OK · 2객체·`{` 없음 → `INVALID_RESPONSE`) | 값 |
 | `G-LX3` | 가짜 `spawnImpl`(stream 픽스처): success+structured · success+result 텍스트 · `error_max_turns` · `error_during_execution` · `error_max_budget_usd` · `is_error` · exit≠0 무결과 · `ENOENT` · 타이머 → R2-5 매핑 그대로 · `enrich-candidates` exit 0 · 꼬리가 `runStage`/`fail` 미경유 | 값 + 소스 |
 | `G-LX4` | 꼬리 위치: `retryStage1(` 호출 **뒤** · 시도 본문 안 0 · `retryUntilMs` 비교식 존재 · 새 코드 `\d{1,2}:\d{2}` 리터럴 0 | 소스 |
 | `G-LX5` | **CLI 인자 집합** — 가짜 `spawnImpl` 이 받은 `args` 가 R2-3 집합과 **정확히 같다**(누락·추가 0) · **`--tools` 값과 `--allowedTools` 값을 쉼표로 나눈 집합이 각각 정확히 `{WebSearch, WebFetch}`**(원소 추가·누락 모두 빨강 · `WebFetch(domain:…)` 같은 변형도 빨강) · 금지 목록(`--bare`·`--dangerously-skip-permissions`·`bypassPermissions`·`auto`·`Bash`·`PowerShell`·`Read`·`Edit`·`Write`·`Glob`·`Grep`·`--mcp-config`·`--add-dir`·`--continue`·`--resume`·`--agents`·`--plugin-dir`) 0 · `opts.shell !== true` · `opts.cwd` ≠ 리포·데이터 루트 · 프롬프트는 stdin(argv 에 후보 이름 0) | 값 + 소스 |
 | `G-LX6` | 제공자 미설정·`off` → spawn 기록 0 · enrich 파일 0 · 알림 줄 0 | 값 |
-| `G-LX7` | `Y-6` 격리 — 신규 2파일·꼬리·R5 에 `capitalPlan`·`forcedRebalance`·`coreScoring`·`core-monthly` 0 · `build-plan` 은 `enrichment` 하나만 복사 · spread 0 · `engine/`·`scripts/apply-plan.mjs` 에 `enrichment` 문자열 0(계획 유입이 매매 판정에 닿지 않음 · §3.2 ①) | 소스 |
-| `G-LX8` | R5-1: `asOfDate` 다름 · 티커 순서·집합 다름 · 파일 손상 → `STALE`, 후보 원본, 2단계 exit 0 | 값 |
-| `G-LX9` | 발송 +0 — 꼬리·신규 2파일에 `sendText`/`notify` 0 · `stage2DoneLines` 가 R7 표 5상태(`BILLING_GUARD` 문구 포함)를 그대로 낸다 · 값: 사유 `"https://evil.example/x 압수수색"` → 알림 줄에 `://` 0 · `[링크]` 존재 | 소스 + 값 |
+| `G-LX7` | `Y-6` 격리 — **M1-S 부분:** 신규 2파일·꼬리·`readShadowEnrich`·`shadowLine` 에 `capitalPlan`·`forcedRebalance`·`coreScoring`·`core-monthly` 0. *(M1-A 부분: `build-plan` 은 `enrichment` 하나만 복사 · spread 0 · `engine/`·`apply-plan.mjs` 에 `enrichment` 0 — §3.3)* | 소스 |
+| ~~`G-LX8`~~ (M1-A) | R5-A-1: `asOfDate` 다름 · 티커 순서·집합 다름 · 파일 손상 → `STALE`, 후보 원본, 2단계 exit 0 | 값 |
+| `G-LX9` | **발송 +0 · 섀도 줄(R7-S)** — 꼬리·신규 2파일에 `sendText`/`notify` 0 · 값: `stage2DoneLines({ …, shadow: null })` 이 두 분기(blocks 0·≥1) 모두 **현행 출력과 바이트 동일** · `shadowLine` 이 R7-S 표 6입력을 그대로 내고 **null 아닌 모든 줄이 `🔍 LLM 섀도(미반영)` 로 시작** · 사유 `"https://evil.example/x 압수수색"` → 줄에 `://` 0 · `[링크]` 존재 · 사유 300자 → 발췌 100자 · 소스: `shadowLine(` 호출이 `runStage2` 본문 안 1곳 · 1단계 `notify([` 블록과 `fail(` 경로에 `shadow` 0 · M1-S 신규 코드에 `🔎 뉴스 점검` 0 | 소스 + 값 |
 | `G-LX10` | **env 공통 정제** — 자식 env 에 `KIS_`·`SUPABASE_`·`TELEGRAM_`·`WATCHDOG_`·`WEB_APP_URL` 0 · `PATH`·`USERPROFILE`·`CLAUDE_CONFIG_DIR` 보존 | 값 |
 | `G-LX11` | **검증 단일성** — `function parseExclusion`·`function llmChildEnv`·`function subscriptionVerdict`·`function initVerdict` 정의가 리포 전역 각 **정확히 1곳**(`enrich-candidates.mjs`) · `llm-providers.mjs` 에 `exclude`·`reason`·`stage1` 0 · `provider ===` 분기 0(설정 표 제외) | 소스 + 값 |
-| `G-LX12` | **비밀 미유출** — 부모 env 에 `ANTHROPIC_API_KEY=LXSECRET_<난수>` 등 심고 G-LX3 9결말 + G-LX17·18 결말을 돌려 stdout·stderr·enrich 파일 바이트에 난수 0 · 가짜 auth status 응답의 `email`·`orgName` 값도 0 · 실패 결과 키가 R0-2 계약 집합뿐 | 값 |
+| `G-LX12` | **비밀 미유출** — 부모 env 에 `ANTHROPIC_API_KEY=LXSECRET_<난수>` 등 심고 G-LX3 9결말 + G-LX17·18 결말을 돌려 stdout·stderr·enrich 파일 바이트에 난수 0 · 가짜 auth status 응답의 `email`·`orgName` 값도 0 · 가짜 stream 의 assistant 텍스트·tool_result 본문에 심은 난수도 enrich 파일·stdout 에 0(R4-S 관측 필드가 본문을 끌고 오지 않는다) · 결과 키가 R0-2 계약 집합(5회차 `meta` 확장 포함)뿐 | 값 |
 | `G-LX13` | **재시도 0·타임아웃** — 각 실패 결말에서 본 호출 spawn 횟수 === 1 · 타이머 kill 경로 존재 | 소스 + 값 |
 | `G-LX14` | **설정·모델** — `gemini-api`·`Claude-CLI`·`' claude-cli'`·`on` → `CONFIG_INVALID` · spawn 0 · `claude-cli` 통과 · 값: 부모 env 에 `PREMARKET_LLM_MODEL=opus` 를 심어도 `--model` 다음 인자 === `'sonnet'` · 소스: 신규 2파일에 `PREMARKET_LLM_MODEL` 0 · `claude-[a-z0-9]+-` 형태 모델 ID 리터럴 0 · `CLAUDE_MODEL` 정의 정확히 1곳 | 값 + 소스 |
 | `G-LX15` | 프롬프트 입력 3필드 — 후보에 `price`·`budgetKRW`·지표를 심어도 stdin 바이트에 0 | 값 |
@@ -493,11 +605,14 @@ PREMARKET_LLM_PROVIDER=
 | **`G-LX17`** | **⛔ 양성 판정(R8 ③)** — 가짜 auth status 픽스처: `{loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',subscriptionType:'pro'}`·`'max'` → 통과 · 아래 **전부** → `BILLING_GUARD` + 본 호출 spawn 0: `subscriptionType` 부재·`null`·`'free'`·`'console'`·`'team'`·`'enterprise'`·`'Pro'`·`''` · `authMethod` `oauth_token`·`api_key`·`api_key_helper`·`third_party`·`none`·부재 · `apiProvider` 부재·`'bedrock'` · `loggedIn` 부재·`false` · exit 1 · 타임아웃 · 비 JSON · 빈 stdout · (`ENOENT` 만 `CLI_NOT_FOUND`) | 값 |
 | **`G-LX18`** | **⛔ init 판정(R8 ④)** — 사전 판정 통과 픽스처 + 본 호출 stream 첫 줄: `{type:'system',subtype:'init',apiKeySource:'none'}` → 계속 · 아래 전부 → **kill 호출 기록 ≥1** + `BILLING_GUARD` + 결과 줄이 있어도 `OK` 아님: `apiKeySource` `ANTHROPIC_API_KEY`·`apiKeyHelper`·`/login managed key`·`oauth`·`user`·부재 · 첫 줄이 `assistant`·`result`·hook 이벤트 · 첫 줄 비 JSON · init 없이 종료 | 값 |
 | **`G-LX19`** | **봉인 배선** — 본 호출 spawn 이 `subscriptionVerdict` 통과 분기 **안쪽**에서만 일어난다(소스: 진짜 줄바꿈 경계) · `--setting-sources`·`local`·`--safe-mode` 인자 존재(G-LX5 와 별도 단언) · `.credentials.json` 문자열 리포 신규 코드 0 | 소스 |
+| **`G-LX20`** | **⛔ 적용 0(R5-S · 5회차)** — ⓐ 소스: `scripts/build-plan.mjs`·`scripts/apply-plan.mjs`·`engine/`·`gui/`·`frontend/` 전역에 `premarket-enrich`·`enrich-candidates`·`enrichment`·`readShadowEnrich` 0 ⓑ 소스: 리포에서 `premarket-enrich` 문자열을 가진 파일 = `{enrich-candidates.mjs, premarket.mjs, test-gate.mjs}` 정확히 · `premarket.mjs` 안에서는 `readShadowEnrich` 함수 본문 1곳 ⓒ 소스: `runStage2` 본문(진짜 줄바꿈 경계)의 build-plan 호출이 `['--candidates', stage1Path(today)]` 그대로 · 그 본문에 `mkdtempSync`·`writeJSON`·`writeFileSync`·`.filter(` 0 · `readShadowEnrich(` 결과 식별자가 `shadowLine(` 인자로만, `shadowLine(` 결과가 `stage2DoneLines({` 의 `shadow` 로만 쓰인다(출현 횟수) ⓓ 값: `shadowLine` 이 R7-S 6입력 + 잡값(`{kind:'ok',data:{exclude:5}}`·`{kind:'ok',data:null}`·`null`·`undefined`)에서 **던지지 않고 `typeof` 가 `string` 또는 `null`** ⓔ 값: 임시 `STOCK_ROOT` · stage1 픽스처 · 가짜 `spawnImpl`(OK · 제외 2) 로 `enrich-candidates` 실행 → `state/` 파일 목록 차 = `{premarket-enrich-<날짜>.json}` 정확히 · stage1 파일 sha256 불변 | 소스 + 값 |
+| **`G-LX21`** | **관측 필드 정제(R4-S)** — 가짜 stream: `init.tools` 에 `'<script>'`·200자 문자열·숫자 → `'<invalid>'` · `usage.input_tokens` 가 `"150"`·`-1`·`NaN`·`1.5` → `null`(⛔ 숫자 세탁 금지) · `permission_denials` 비배열 → `null` · `toolUseCounts` 가 `mcp__x`·`Bash` 이름을 `other` 로 셈 · 배열 60원소 → 50 · `excludeNames` 가 1단계 파일 이름과 같고 응답 텍스트에서 오지 않음 · `formatOk` 3값 매핑 | 값 |
 
-**역주입 확인(리뷰 전 · 전부 exit code ≠ 0 이어야 한다):**
-① `kept` 가 `exclude` 무시 → `G-LX1` ② 밖 티커 허용 → `G-LX2` ③ 꼬리를 시도 본문 안으로 → `G-LX4` ④ `parseExclusion` 사본을 `llm-providers.mjs` 에 → `G-LX11` ⑤ 실패 시 재시도 1회 → `G-LX13`
+**역주입 확인(리뷰 전 · 전부 exit code ≠ 0 이어야 한다 · M1-S 대상은 ②~㉔ · ① 은 M1-A):**
+① (M1-A) `kept` 가 `exclude` 무시 → `G-LX1` ② 밖 티커 허용 → `G-LX2` ③ 꼬리를 시도 본문 안으로 → `G-LX4` ④ `parseExclusion` 사본을 `llm-providers.mjs` 에 → `G-LX11` ⑤ 실패 시 재시도 1회 → `G-LX13`
 **과금 봉인 층별:** ⑥ `llmChildEnv` 제거 접두사에서 `ANTHROPIC_` 를 `ANTHROPIC_API_KEY` 리터럴 하나로 좁힘 → `G-LX16`(`ANTHROPIC_AUTH_TOKEN`·`ANTHROPIC_ZZ_UNKNOWN` 잔존) ⑦ `CLAUDE_CODE_USE_` 제거 삭제 → `G-LX16` ⑧ `--setting-sources local` 삭제 → `G-LX5`·`G-LX19` ⑨ `subscriptionVerdict` 를 "필드 부재면 통과" 로 → `G-LX17` ⑩ 허용 집합에 `'free'` 추가 · 또는 `authMethod !== 'api_key'` 부정 판정으로 교체 → `G-LX17`(`console`·`oauth_token`·부재 통과) ⑪ init 판정 호출 삭제 → `G-LX18` ⑫ `apiKeySource` 부재를 통과로 → `G-LX18` ⑬ 본 호출을 사전 판정 앞으로 이동 → `G-LX19`·`G-LX17` ⑭ `--bare` 추가 → `G-LX5`.
 **도구 집합(4회차):** ⑮ `--tools` 에 `Read` 추가 → `G-LX5` ⑯ `--allowedTools` 에서 `WebFetch` 누락 → `G-LX5` ⑰ 알림 URL 치환 삭제 → `G-LX9`.
+**적용 0(5회차):** ⑱ `runStage2` 가 enrich `exclude` 로 임시 후보 파일을 만들어 build-plan 에 넘김 → `G-LX20` ⓒ ⑲ `build-plan.mjs` 에 `enrichment` 복사 1줄 → `G-LX20` ⓐ ⑳ `enrich-candidates` 가 stage1 파일에 `kept` 를 덮어씀 → `G-LX20` ⓔ ㉑ `shadowLine` 이 제외 티커 배열 반환 → `G-LX20` ⓓ ㉒ 섀도 줄을 `fail` 경로 알림에 추가 → `G-LX9` ㉓ `init.tools` 정제 제거 → `G-LX21` ㉔ `usage` 판독을 `Number(v) \|\| 0` 으로 → `G-LX21`.
 
 ---
 
@@ -505,20 +620,23 @@ PREMARKET_LLM_PROVIDER=
 
 | 작업 | 담당 에이전트 |
 |------|---------------|
-| M0-a·b·c 실측·기록표(각 PC) | **사용자**(코드 0) |
-| `enrich-candidates.mjs`·`llm-providers.mjs`·프롬프트·`premarket.mjs`·`build-plan.mjs` 한 줄·`.env.example`·`G-LX1~19`·ARCHITECTURE §2.2·§4.2·§8 | trading-engineer |
+| M0-a 회고 · §11-3 봉인 실물(mini_pc · 옵트인 전) · mini_pc 옵트인(§7.0) · §7.3 첫날 체크리스트 · 10관측일 사람 칸 판정 | **사용자** |
+| `enrich-candidates.mjs`·`llm-providers.mjs`·프롬프트·`premarket.mjs`(꼬리·R7-S)·`.env.example`·`G-LX2~6`·`G-LX7`(M1-S)·`G-LX9~21`·ARCHITECTURE §2.2·§4.9·§8 | trading-engineer |
 | 화면 | 없음(웹·GUI 무변경 · Q13) |
-| 구현 리뷰(`secret:`·`guess:`·`bug:` · **과금 봉인 4층 · 양성 판정 · 역주입 ⑥~⑰** · 허용 도구 집합 · §3.2 주입 한정 근거 · 검증 단일성 · `Y-6` 격리) | code-reviewer |
-| 커밋·배포(CLAUDE.md 제1원칙 문구 + 재발 방지 조항 후보 문안) | git-release-manager(사용자 요청 시) |
+| 구현 리뷰(`secret:`·`guess:`·`bug:` · **과금 봉인 4층 · 양성 판정 · 역주입 ②~㉔** · **R5-S 적용 0** · R4-S 관측 필드 정제 · 허용 도구 집합 · §3.2 주입 한정 근거 · 검증 단일성 · `Y-6` 격리) | code-reviewer |
+| 커밋·배포(CLAUDE.md 제1원칙 문구 + 재발 방지 조항 5회차 문장·후보 문안) · **두 PC 같은 날 갱신** | git-release-manager(사용자 요청 시) |
+| 10관측일 요약(사용자가 §7.4 출력을 붙일 때) | Claude 세션 |
+| M1-A(§3.3) | **지금 배정 없음** — §7.5 통과 + 사용자 판정 뒤 스펙 6회차 |
 
 ## 11. 검증 방법
 
-1. `node scripts/test-gate.mjs` 전부 ✅ + §9 역주입 17건이 각각 exit ≠ 0.
+1. `node scripts/test-gate.mjs` 전부 ✅ + §9 역주입 ②~㉔(23건)이 각각 exit ≠ 0.
 2. `STOCK_ROOT=<임시>` 에 1단계 픽스처를 두고 `node scripts/enrich-candidates.mjs --stage1 <픽스처>` — 제공자 미설정·`CONFIG_INVALID` 경로(실 spawn 0).
-3. **봉인 실물(과금 0):** 같은 명령을 `ANTHROPIC_API_KEY=sk-ant-dummy` 를 부모 env 에 넣고 실 `claude` 로 1회 → enrich 파일 `status` 가 `OK` 이거나(env 제거가 작동해 구독으로 감 · `guard.apiKeySource === 'none'`) `BILLING_GUARD` 여야 하고, **`guard.apiKeySource === 'ANTHROPIC_API_KEY'` 인 `OK` 는 결함**이다. `claude auth logout` 상태에서 1회 → `BILLING_GUARD` · 본 호출 spawn 0(stdout 로그).
+3. **봉인 실물(과금 0 · = 옛 M0-c-6 · mini_pc · `.env` 옵트인 전 · 구독 사용 1~2회):** 같은 명령을 `ANTHROPIC_API_KEY=sk-ant-dummy` 를 부모 env 에 넣고 실 `claude` 로 1회 → enrich 파일 `status` 가 `OK` 이거나(env 제거가 작동해 구독으로 감 · `guard.apiKeySource === 'none'`) `BILLING_GUARD` 여야 하고, **`guard.apiKeySource === 'ANTHROPIC_API_KEY'` 인 `OK` 는 결함**이다. `claude auth logout` 상태에서 1회 → `BILLING_GUARD` · 본 호출 spawn 0(stdout 로그).
 4. `npm --prefix gui run build:renderer` · `build:main` 통과(세션 규약).
-5. 실물(제공자 켠 첫 거래일): 08:0x enrich 파일 `status`·`guard`·`durationMs`·`searchCount`·`costUsdEstimate` · 08:55 자동 START 지연 없음 · 09:03 알림 `🔎` 줄 · `plan-<오늘>.json` `enrichment` · 제외 종목이 웹 `watchlist` 에 없음 · claude.ai 사용량 화면에서 그날 소모 확인 · **청구 내역 변화 0**.
-6. 실물(제공자 끈 날 · 로그아웃한 날): 계획 후보 = 1단계 후보 · 알림 줄 규칙대로(`BILLING_GUARD` 문구).
+5. 실물(옵트인 뒤 첫 거래일): §7.3 첫날 체크리스트 C1~C12.
+6. 실물(제공자 끈 날 · 로그아웃한 날): 계획 후보 = 1단계 후보 · 섀도 줄 규칙대로(꺼짐 → 줄 없음 · 로그아웃 → `차단 — 구독 확인 불가`).
+7. 실물(섀도 제외 ≥ 1 이 처음 나온 날): 제외된 종목이 build-plan 의 다른 사유로 빠지지 않았다면 `plan-<오늘>.json` 후보·웹 `watchlist` 에 **그대로 있다** — "미반영" 의 실물 증거(C11 의 강화판).
 
 ---
 
