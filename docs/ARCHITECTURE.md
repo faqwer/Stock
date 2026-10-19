@@ -82,12 +82,13 @@ LLM은 **판단이 필요한 곳에만** 쓴다. 반복·계산·감시는 전�
 | 시각 | 에이전트 | 모델 | 호출 | 조건 |
 |------|----------|------|------|------|
 | 08:00 · 09:03 | **없음** — `scripts/premarket.mjs` 룰 파이프라인 | — | **0** | 매일. LLM을 부르지 않는다 |
+| 08:0x (1단계 꼬리) | **없음** — `scripts/enrich-candidates.mjs` → `claude` CLI(Pro/Max 구독 로그인) | Sonnet 고정 | **0~1** | **옵트인**(`PREMARKET_LLM_PROVIDER=claude-cli` · 기본 꺼짐 · 운영 1대) · 자동 1단계 · 후보 ≥1 · 구독 양성 판정 통과 날만. **M1-S 섀도 — 계획 무반영**(후보 `M` · [스펙](WORK-2026-10-19-m-llm-exclusion.md)) |
 | 15:40 | `trade-strategist` | Opus | 0~1 | **국면 변경 or 룰 처리 불가 포지션이 있을 때만** |
 | 사용자 요청 시 | `git-release-manager` | Haiku | 0~1 | **커밋·배포를 요청했을 때만**(운영규칙 6) |
 
 **정상 운영일 상한: 2회이고, 아무 일도 없는 날은 0회다.** 장중 추가 호출은 원칙적으로 0. 예외는 §2.3.
 
-> 🔒 **장전 LLM 0회는 룰화(2026-08-06 스펙 · [아카이브](archive/WORK-2026-08-06-rule-based-premarket.md))가 만든 상태이고, 2단계 분리(`AG`)가 그 파이프라인을 1단계/09:03 으로 나눴다(1단계는 BG-3 이후 08:00).** 정례 경로는 `market-indicators` → `decide-regime` → `screen-candidates` → `build-plan` → `apply-plan` **5개 Node 스크립트**이고 `claude`·`anthropic`·`agent` 참조가 0건이다.
+> 🔒 **장전 LLM 0회는 룰화(2026-08-06 스펙 · [아카이브](archive/WORK-2026-08-06-rule-based-premarket.md))가 만든 상태이고, 2단계 분리(`AG`)가 그 파이프라인을 1단계/09:03 으로 나눴다(1단계는 BG-3 이후 08:00).** 정례 경로는 `market-indicators` → `decide-regime` → `screen-candidates` → `build-plan` → `apply-plan` **5개 Node 스크립트**이고 `claude`·`anthropic`·`agent` 참조가 0건이다. 예외는 후보 `M` 의 1단계 꼬리 하나다 — 옵트인일 때만 별도 스크립트(`enrich-candidates.mjs`)를 부르고, M1-S 에서는 그 결과가 계획에 닿지 않는다(2단계 알림 1줄뿐 · 정례 5스크립트의 참조는 여전히 0).
 >
 > **에이전트 4개(`market-regime-analyst`·`stock-screener`·`fundamental-analyst`·`trade-strategist`)는 정의 파일만 남아 있고 정례 호출이 없다** — 룰이 판정을 거부했거나 테마·맥락 판단이 필요할 때 **사용자가 수동 호출하는 에스컬레이션 경로**다(§2.3). 그 산출물도 `apply-plan` 의 검증 게이트를 그대로 지난다. 정의 파일은 **존재만으로 토큰을 쓰지 않는다**(스폰 시에만 비용이 든다). ⛔ 이 표를 근거로 에이전트 정의를 지우지 마라.
 >
@@ -521,6 +522,10 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 
 마지막으로 로컬·원격이 일치했던 `settings`·`strategies` 투영의 해시(3방향 판정의 기준). **쓰기는 `scripts/sync-state.mjs` 의 동기화 성공 뒤 하나**, 판독은 `engine/sync/base.mjs` 하나(데몬 부팅 설정 push 게이트도 이것을 쓴다). 부재·판독 실패 = 기준 없음(첫 대면 절차). 상세 규칙은 [`AU` 스펙](WORK-2026-09-25-au-bidirectional-sync.md)이 소유한다.
 
+### 4.9 `state/premarket-enrich-YYYY-MM-DD.json` — 장전 LLM 섀도 관측 기록 (후보 `M` · M1-S)
+
+1단계 꼬리가 옵트인일 때 남기는 관측 기록(R4·R4-S). **계획에 반영하지 않는다** — 판독은 `scripts/premarket.mjs::readShadowEnrich` 1곳이고 2단계 완료 알림에 `🔍 LLM 섀도(미반영)` 1줄을 싣는 데만 쓴다(`build-plan`·`apply-plan`·`engine/` 판독 0 · `G-LX20`). 쓰기는 `scripts/enrich-candidates.mjs` 하나(원자적 · 모든 결말에서 1회). **부재 = 미실행**(제공자 꺼짐·수동 실행·DOWNTREND·후보 0). 필드는 [스펙](WORK-2026-10-19-m-llm-exclusion.md) R4·R4-S 가 소유한다 — 자격·이메일·응답 본문·stderr 는 어떤 필드에도 없다.
+
 ---
 
 ## §5. KIS Open API
@@ -838,6 +843,7 @@ R:R  1.5
 | `SUPABASE_ANON_KEY` | (선택) 웹이 쓰는 공개 키. RLS가 지킨다. **여기에 service_role 키를 넣으면 DB 전권이 브라우저로 나간다** — GUI는 거부하지만 손편집엔 방어가 없다 |
 | `MIRROR_FLUSH_SEC` / `MIRROR_HEARTBEAT_SEC` / `MIRROR_TIMEOUT_MS` | (선택) 미러 드레인·하트비트 주기, 요청 타임아웃 (기본 `2`/`30`/`8000`) |
 | `TICK_BUDGET_MS` | (선택) 관심 루프 1 tick 예산 (기본 120초 · 30~600초 clamp). 보유 감시·체결 조회·일일손실 청산은 예산 대상이 아니다 |
+| `PREMARKET_LLM_PROVIDER` | (선택) 후보 `M` 장전 LLM 섀도 점검. 비움·`off` = 꺼짐(기본) · 구현 값은 `claude-cli` 하나(그 밖 = `CONFIG_INVALID` · 호출 0). **두 PC 중 한 대만 켠다.** 호출은 `claude auth status` 가 Pro/Max 구독을 양성으로 보일 때만이고 API 종량 과금 경로는 봉인한다(§4.9 · 스펙 R8) |
 | `STOCK_MARKET_OPEN_OVERRIDE` | (`.env` 설정 대상 아님) GUI 가 `AW-1` 확인에서 `OPEN` 을 받으면 프로세스 env 에 오늘 날짜(`YYYY-MM-DD`)로 심는 값 — 그날 하루만 `isTradingDay` 가 개장으로 답한다(`engine/calendar.mjs::MARKET_OPEN_OVERRIDE_ENV` · §4.7) |
 
 ---

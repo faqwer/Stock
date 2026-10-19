@@ -30,7 +30,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -176,7 +176,7 @@ const DISCLAIMER = `※ 정보 제공 목적이며 투자 자문이 아닙니다
  * 생긴다 · `G-Y7c`). ⛔ 여기서 자르거나 줄 수를 제한하지 마라 — 4096자는 `sendText` 소유(AK).
  * 내부 code 는 꼬리 줄에만(BK Q4). message 는 경로를 지운다(`G-Y7d`).
  */
-export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks }) {
+export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks, shadow = null }) {
   // 옛 `runStage2` 인라인 문구 그대로 — 수치·데몬 분기 의미는 그쪽 주석(규칙 33)이 소유한다.
   const budget = allowNewEntry === true
     ? `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원${skipped ? ` · 제외 ${skipped}건` : ''}`
@@ -185,20 +185,143 @@ export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, to
     ? `→ 계획을 확인하세요. 가동 중인 데몬이 다음 점검 때 계획을 싣습니다.`
     : `→ 계획을 확인하세요. 데몬 기동은 GUI 가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`
   const bs = Array.isArray(blocks) ? blocks : []
+  // 후보 M R7-S — 섀도 줄은 `next` 바로 뒤 1줄. `null` 이면 배열이 옛 출력과 바이트 동일(G-Y7b ⓐ).
+  const sh = typeof shadow === 'string' ? [shadow] : []
   if (bs.length === 0) {
-    return [`📊 장전 2단계 완료 — ${regimeLabel} · 후보 ${candidateCount}종목`, budget, next, ``, today.slice(5), DISCLAIMER]
+    return [`📊 장전 2단계 완료 — ${regimeLabel} · 후보 ${candidateCount}종목`, budget, next, ...sh, ``, today.slice(5), DISCLAIMER]
   }
   return [
     `⚠️ 장전 2단계 경고 ${bs.length}건 — ${regimeLabel} · 후보 ${candidateCount}종목`,
     `계획의 일부 편성이 막혔습니다. 보유 종목 손절 감시는 영향받지 않습니다.`,
     budget,
     next,
+    ...sh,
     ``,
     ...bs.map((b) => `· ${redactPaths(b.message, PATH_ROOTS)}`),
     ``,
     `${today.slice(5)} · 코드 ${[...new Set(bs.map((b) => b.code))].join(' · ')}`,
     DISCLAIMER,
   ]
+}
+
+/**
+ * 후보 M R7-S — 그날 enrich 기록 판독. **리포에서 enrich 파일을 읽는 곳은 여기 1곳이다**(R5-S-2 · G-LX20).
+ * 던지지 않는다: 파일 없음 → `absent` · 판독·JSON 실패·`asOfDate !== today`·객체 아님 → `bad` · 그 밖 → `ok`.
+ * ⛔ 결과를 후보 배열·티커 집합으로 바꿔 계획 경로에 넘기지 마라 — M1-S 는 알림 1줄뿐이다(적용은 M1-A 커밋).
+ */
+export function readShadowEnrich(today) {
+  try {
+    const p = statePath(`premarket-enrich-${today}.json`)
+    if (!existsSync(p)) return { kind: 'absent' }
+    const data = JSON.parse(readFileSync(p, 'utf8'))
+    if (data === null || typeof data !== 'object' || Array.isArray(data) || data.asOfDate !== today) return { kind: 'bad' }
+    return { kind: 'ok', data }
+  } catch {
+    return { kind: 'bad' }
+  }
+}
+
+/** R7-S 상태 한국어 — 표 1개 소유. (`NOT_RUN`·`STALE` 은 M1-A 전용 · `OK`·`BILLING_GUARD` 는 별도 문구.) */
+const SHADOW_STATUS_KO = Object.freeze({
+  CONFIG_INVALID: '설정 오류',
+  CLI_NOT_FOUND: 'claude 실행 파일 없음',
+  TIMEOUT: '시간 초과',
+  FAILED: '호출 실패(로그인 만료·사용 한도 포함)',
+  INVALID_RESPONSE: '응답 형식 오류',
+  OUT_OF_SET: '후보 밖 종목 응답',
+  SKIPPED_NO_TIME: '시간 부족',
+})
+
+/**
+ * 사유 발췌 — 개행 → 공백 · 제어·제로폭·bidi 문자 제거(표시 순서를 뒤집어 사유·링크를 위장하지 못하게) · URL → `[링크]` 를 **자르기 전에**(잘린 URL 조각이 링크로 남지 않게) → 앞 100자.
+ * URL 은 `https?` 뿐 아니라 모든 `scheme://` 를 지운다(주입된 피싱 링크가 텔레그램에서 링크가 되지 않게).
+ * ponytail: scheme 없는 도메인(`evil.example/x`)은 텔레그램이 자동 링크할 수 있다 — 막으려면 도메인 패턴 치환을 더한다.
+ */
+const shadowExcerpt = (v) =>
+  [...String(v).replace(/\r?\n/g, ' ').replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+/g, '[링크]')].slice(0, 100).join('')
+
+/**
+ * R7-S 섀도 알림 줄 — **순수 · 던지지 않는다 · `string | null`**. null 아닌 모든 줄은 `🔍 LLM 섀도(미반영)` 로
+ * 시작한다 — "미반영" 이 맨 앞이어야 이 줄이 *"이 종목이 빠졌다"* 로 읽히지 않는다(섀도 기간 계획은 1단계 그대로).
+ * ⛔ M1-A 문구를 쓰지 마라 · ⛔ 후보·티커 배열을 반환하지 마라(G-LX20 ⓓ).
+ */
+export function shadowLine(r) {
+  const head = '🔍 LLM 섀도(미반영): '
+  try {
+    if (r?.kind === 'absent') return null
+    const d = r?.kind === 'ok' ? r.data : null
+    const bad = `${head}기록 판독 실패`
+    if (d === null || typeof d !== 'object' || Array.isArray(d) || !Array.isArray(d.stage1Tickers)) return bad
+    if (d.status === 'BILLING_GUARD') return `${head}차단 — 구독 확인 불가 (끄려면 PREMARKET_LLM_PROVIDER=off)`
+    if (d.status !== 'OK') return Object.hasOwn(SHADOW_STATUS_KO, d.status ?? '') ? `${head}${SHADOW_STATUS_KO[d.status]}` : bad
+    const ex = d.exclude
+    const reason = d.reason
+    if (!Array.isArray(ex) || !ex.every((t) => typeof t === 'string') || reason === null || typeof reason !== 'object') return bad
+    const n = d.stage1Tickers.length
+    const s = Number.isInteger(d.searchCount) ? d.searchCount : '?'
+    const t = Number.isInteger(d.durationMs) ? Math.round(d.durationMs / 1000) : '?'
+    const tailStr = `검색 ${s}회 · ${t}초`
+    if (ex.length === 0) return `${head}후보 ${n} · 제외 0 · ${tailStr}`
+    const names = d.excludeNames !== null && typeof d.excludeNames === 'object' ? d.excludeNames : {}
+    const items = ex.map((tk) => {
+      const nm = typeof names[tk] === 'string' && names[tk].trim() !== '' ? `${shadowExcerpt(names[tk])} ${tk}` : tk
+      return `${nm}(${shadowExcerpt(typeof reason[tk] === 'string' ? reason[tk] : '')})`
+    })
+    return `${head}후보 ${n} · 제외 ${ex.length} — ${items.join(' · ')} · ${tailStr}`
+  } catch {
+    return `${head}기록 판독 실패`
+  }
+}
+
+/**
+ * 후보 M R1 — 1단계 꼬리. `retryStage1` 이 **성공을 돌려준 뒤** 1회만 돈다(⛔ 시도 본문 안 금지 — 재시도마다
+ * LLM 이 다시 불리고 1단계 알림이 늦는다). **던지지 않는다 · 결과와 무관하게 1단계는 성공이다** — ⛔ `runStage`·
+ * `fail(` 로 부르지 마라. 텔레그램을 보내지 않는다(발송 +0 · 줄은 2단계 완료 알림이 싣는다).
+ * 끝나는 시각: R1-4 판정과 spawn 상한이 **같은 상수**(`ENRICH_TAIL_MAX_MS`)라 `retryUntilMs`(자동 1단계만 ·
+ * 2단계 시각 − 편성 상한 파생) 전에 반드시 끝난다 — 그래서 자동 START 를 지연시키지 않는다.
+ * enrich 모듈은 **여기서 동적으로** 읽는다 — 그 모듈의 로드 실패가 1·2단계를 죽이지 않게(실패는 아래 catch 가 삼킨다).
+ * ⛔ 시각 리터럴을 만들지 마라(원천은 GUI 의 `STAGE_TIMES`).
+ * @returns {Promise<string>} 결말 한 단어(테스트·로그용)
+ */
+export async function enrichTail(today, candidates, retryUntilMs, { env = process.env, now = Date.now, spawnSyncImpl = spawnSync } = {}) {
+  try {
+    const M = await import('./enrich-candidates.mjs')
+    const setting = M.providerSetting(env)
+    if (setting.kind === 'off') return 'off' // R1-1 — spawn 0 · 파일 0 · 로그 0
+    if (retryUntilMs === null) return 'manual' // R1-2 — 수동·CLI·장중 브리핑
+    if (!Array.isArray(candidates) || candidates.length === 0) return 'empty' // R1-3
+    const tickers = candidates.map((c) => c?.ticker)
+    if (setting.kind === 'invalid') {
+      // 설정 오류는 시간과 무관하게 그 사실을 남긴다(호출 0 · 그래야 알림이 "시간 부족" 으로 원인을 가리지 않는다).
+      M.recordWithoutCall(today, tickers, 'CONFIG_INVALID', env, now)
+      process.stdout.write('[enrich] status=CONFIG_INVALID durationMs=0 exclude=0\n')
+      return 'invalid'
+    }
+    // R1-5 — 1일 1회. R1-4 보다 먼저 잰다 — 늦게 다시 돈 1단계가 그날의 OK 기록을 SKIPPED 로 덮지 않게.
+    if (M.enrichDoneToday(readShadowEnrich(today), tickers)) return 'done'
+    if (now() + M.ENRICH_TAIL_MAX_MS > retryUntilMs) {
+      // R1-4 — 재시도로 늦게 끝난 날. 호출 없이 기록만(자동 START 보호).
+      M.recordWithoutCall(today, tickers, 'SKIPPED_NO_TIME', env, now)
+      process.stdout.write('[enrich] status=SKIPPED_NO_TIME durationMs=0 exclude=0\n')
+      return 'skipped'
+    }
+    process.stderr.write('\n▶ LLM 섀도 점검 — enrich-candidates.mjs (결과는 계획에 반영하지 않는다)\n')
+    const r = spawnSyncImpl(process.execPath, [join(REPO_ROOT, 'scripts', 'enrich-candidates.mjs'), '--stage1', stage1Path(today)], {
+      cwd: REPO_ROOT,
+      // R8 ① — 자식에게 KIS·Supabase·텔레그램·과금 자격을 넘기지 않는다(같은 함수가 claude 로도 한 번 더 거른다).
+      env: M.llmChildEnv(env),
+      stdio: ['ignore', 'inherit', 'inherit'],
+      windowsHide: true,
+      timeout: M.ENRICH_TAIL_MAX_MS,
+    })
+    if (r.error || r.status !== 0) {
+      process.stderr.write(`  LLM 섀도 점검 비정상 종료 (${r.error?.code ?? `코드 ${r.status ?? 'null'}`}) — 1단계 결과와 무관하다\n`)
+    }
+    return 'ran'
+  } catch (e) {
+    process.stderr.write(`  LLM 섀도 점검 예외 (${e?.code ?? e?.name ?? 'unknown'}) — 1단계 결과와 무관하다\n`)
+    return 'error'
+  }
 }
 
 /**
@@ -413,7 +536,7 @@ async function runStage1(today, ctx) {
 
   // 시도 본문 (BH R4-3). 재실행 무해 근거: market-indicators 는 읽기 전용 · regime.json 은 원자 덮어쓰기 ·
   // stage1 파일은 **성공한 시도에서만** 쓴다 · screen-candidates 락은 exit 해제 · 캐시는 멱등.
-  return retryStage1(
+  const screen = await retryStage1(
     async (attempt) => {
       // 실패한 앞 시도의 국면이 최종 실패 알림에 남지 않게 시도마다 비운다.
       ctx.regime = null
@@ -489,6 +612,9 @@ async function runStage1(today, ctx) {
     },
     { deadlineMs: ctx.retryUntilMs },
   )
+  // 후보 M R1 — 꼬리. 1단계 성공·알림·결과 줄이 전부 확정된 **뒤** 1회. 던지지 않는다.
+  await enrichTail(today, screen.candidates, ctx.retryUntilMs)
+  return screen
 }
 
 /**
@@ -575,6 +701,9 @@ async function runStage2(today, ctx) {
   const daemonUp = runningDaemonPid() > 0
   // Y-7 — block 경고는 같은 1건에 싣는다(발송 +0 · 규칙 7). 인자 구성은 여기(계획 판독 뒤 · emitResult 앞)이고
   //   두 함수는 던지지 않는다 — 던지면 계획이 저장된 날 "2단계 실패" 알림이 나간다(규칙 10).
+  // 후보 M R7-S — 섀도 기록은 알림 문자열 1줄로만 들어간다(계획 경로 무접촉 · G-LX20). 둘 다 던지지 않는다.
+  const shadowRead = readShadowEnrich(today)
+  const shadow = shadowLine(shadowRead)
   await notify(
     stage2DoneLines({
       regimeLabel: regimeKo(ctx.regime),
@@ -585,6 +714,7 @@ async function runStage2(today, ctx) {
       daemonUp,
       today,
       blocks: planBlockWarnings(plan),
+      shadow,
     }),
   )
 

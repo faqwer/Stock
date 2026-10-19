@@ -27021,4 +27021,801 @@ const getAnimSkip = () => globalThis.__skipOpt
   })
 }
 
+/**
+ * 후보 M · M1-S — 장전 LLM 뉴스 점검 섀도 (docs/WORK-2026-10-19-m-llm-exclusion.md §9 · G-LX2~6 · G-LX7(M1-S) · G-LX9~21).
+ * ⛔ 실제 claude CLI 를 부르지 않는다 — 어댑터는 가짜 spawn 으로만 돌고, 자식 프로세스는 PATH 를 빈 폴더로 둔다
+ *    (결함이 생겨도 실 CLI 에 닿지 않게 · 데이터 루트도 임시 폴더).
+ * 규약: 소스 grep(주석 제거) + 값 단언 · 함수 경계는 진짜 줄바꿈.
+ */
+console.log('\n후보 M · M1-S — 장전 LLM 섀도 (G-LX2~22)')
+{
+  const lxRoot = REPO_ROOT_PATH
+  const lxRead = (rel) => readFileSync(join(lxRoot, rel), 'utf8').replace(/\r\n/g, '\n')
+  const lxEnrichSrc = lxRead('scripts/enrich-candidates.mjs')
+  const lxProvSrc = lxRead('scripts/llm-providers.mjs')
+  const lxPmSrc = lxRead('scripts/premarket.mjs')
+  const lxEnrichCode = agStripComments(lxEnrichSrc)
+  const lxProvCode = agStripComments(lxProvSrc)
+  const lxPmCode = agStripComments(lxPmSrc)
+  /** 함수 본문 — 머리부터 다음 최상위 `\n}\n` 까지(진짜 줄바꿈). 못 찾으면 단언 실패(죽은 단언 방지). */
+  const lxBody = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `함수 머리를 찾지 못했다: ${head}`)
+    const b = src.indexOf('\n}\n', a)
+    assert.ok(b > a, `함수 끝을 찾지 못했다: ${head}`)
+    return src.slice(a, b + 2)
+  }
+  const lxCount = (s, needle) => s.split(needle).length - 1
+  const ENRICH = await import('./enrich-candidates.mjs')
+  const PROV = await import('./llm-providers.mjs')
+  const { stage2DoneLines: lxLines, shadowLine: lxShadow, enrichTail: lxTail, readShadowEnrich: lxReadShadow } = PREMARKET_MOD
+  const lxTmp = mkdtempSync(join(tmpdir(), 'gate-lx-'))
+  const lxEmptyPath = join(lxTmp, 'empty-path')
+  mkdirSync(lxEmptyPath)
+  // 가짜 spawn 모듈 — 게이트 본 프로세스와 자식 하네스가 같은 파일을 쓴다.
+  const lxFakeFile = join(lxTmp, 'lx-fake.mjs')
+  writeFileSync(
+    lxFakeFile,
+    `import { EventEmitter } from 'node:events'
+import { PassThrough, Writable } from 'node:stream'
+export function fakeSpawn(sc = {}) {
+  const calls = { spawn: [], kills: 0, signals: [] }
+  const impl = (cmd, args, opts) => {
+    const rec = { cmd, args, opts: { cwd: opts?.cwd, shell: opts?.shell, env: opts?.env, windowsHide: opts?.windowsHide }, stdin: '' }
+    calls.spawn.push(rec)
+    const ch = new EventEmitter()
+    ch.stdout = new PassThrough()
+    ch.stderr = new PassThrough()
+    ch.stdin = new Writable({ write(c, _e, cb) { rec.stdin += c.toString(); cb() } })
+    let closed = false
+    const close = (code, sig) => { if (closed) return; closed = true; ch.stdout.end(); ch.stderr.end(); setTimeout(() => ch.emit('close', code, sig), 5) }
+    ch.kill = (sig) => { calls.kills += 1; calls.signals.push(sig ?? 'SIGTERM'); if (!sc.ignoreKill) close(null, 'SIGTERM'); return true }
+    if (sc.enoent) { setImmediate(() => ch.emit('error', Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' }))); return ch }
+    ch.pid = 4242
+    setImmediate(() => {
+      ch.stderr.write('stderr ' + (sc.stderr ?? '') + '\\n')
+      for (const l of sc.lines ?? []) { if (closed) break; ch.stdout.write((typeof l === 'string' ? l : JSON.stringify(l)) + '\\n') }
+      if (!sc.hang) setTimeout(() => close(sc.code ?? 0, null), 5)
+    })
+    return ch
+  }
+  return { impl, calls }
+}
+export function fakeSpawnSync(auth = {}) {
+  const calls = []
+  const impl = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts: { cwd: opts?.cwd, shell: opts?.shell, env: opts?.env, timeout: opts?.timeout } })
+    if (auth.enoent) return { status: null, stdout: '', error: Object.assign(new Error('spawnSync claude ENOENT'), { code: 'ENOENT' }) }
+    if (auth.timeout) return { status: null, signal: 'SIGTERM', stdout: '', error: Object.assign(new Error('spawnSync claude ETIMEDOUT'), { code: 'ETIMEDOUT' }) }
+    return { status: auth.status ?? 0, stdout: typeof auth.stdout === 'string' ? auth.stdout : JSON.stringify(auth.json ?? {}) }
+  }
+  return { impl, calls }
+}
+`,
+  )
+  const { fakeSpawn, fakeSpawnSync } = await import(pathToFileURL(lxFakeFile).href)
+  // 자식 하네스 — 임시 STOCK_ROOT 에서 runEnrich 를 시나리오마다 돌리고 관측을 파일로 낸다.
+  const lxHarness = join(lxTmp, 'lx-harness.mjs')
+  writeFileSync(
+    lxHarness,
+    `import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+const { fakeSpawn, fakeSpawnSync } = await import(process.env.LX_FAKE_URL)
+const mod = await import(process.env.LX_ENRICH_URL)
+const scs = JSON.parse(readFileSync(process.env.LX_SCEN, 'utf8'))
+const out = []
+for (const sc of scs) {
+  const s = fakeSpawn(sc.main ?? {})
+  const y = fakeSpawnSync(sc.auth ?? {})
+  let n = 0
+  const T = 1_000_000
+  const nowMs = () => (n++ === 0 ? T : T + (sc.jump ?? 0))
+  const rec = await mod.runEnrich({ stage1File: sc.stage1File, env: sc.env, today: sc.today, spawnImpl: s.impl, spawnSyncImpl: y.impl, nowMs })
+  const p = mod.enrichPath(sc.today)
+  const bytes = existsSync(p) ? readFileSync(p, 'utf8') : null
+  out.push({ rec, bytes, spawn: s.calls.spawn, kills: s.calls.kills, sync: y.calls })
+  if (existsSync(p) && !sc.keep) rmSync(p)
+}
+writeFileSync(process.env.LX_OUT, JSON.stringify(out))
+`,
+  )
+  const lxToday = kstParts().isoDate
+  /** 임시 데이터 루트 + stage1 픽스처. */
+  const lxMkRoot = (cands) => {
+    const root = mkdtempSync(join(lxTmp, 'root-'))
+    mkdirSync(join(root, 'state'))
+    const f = join(root, 'state', `premarket-stage1-${lxToday}.json`)
+    writeFileSync(f, JSON.stringify({ asOfDate: lxToday, regime: 'UPTREND', candidates: cands }, null, 2))
+    return { root, stage1File: f }
+  }
+  const lxCands = [
+    { ticker: '005930', name: '삼성전자', market: 'KOSPI', price: 987654, budgetKRW: 876543, indicators: { rsi14: 55.5 }, sma20: 765432 },
+    { ticker: '000660', name: 'SK하이닉스', market: 'KOSPI', price: 123457 },
+    { ticker: '035420', name: 'NAVER', market: 'KOSPI' },
+  ]
+  /** 하네스 실행 — 자식 env 는 최소(PATH = 빈 폴더 · 자격 0). 시나리오의 `env` 가 runEnrich 의 부모 env 다. */
+  const lxRun = (root, scs) => {
+    const scen = join(root, 'scen.json')
+    const outF = join(root, 'out.json')
+    writeFileSync(scen, JSON.stringify(scs))
+    const r = spawnSync(process.execPath, [lxHarness], {
+      encoding: 'utf8',
+      env: {
+        PATH: lxEmptyPath,
+        STOCK_ROOT: root,
+        LX_FAKE_URL: pathToFileURL(lxFakeFile).href,
+        LX_ENRICH_URL: pathToFileURL(join(lxRoot, 'scripts', 'enrich-candidates.mjs')).href,
+        LX_SCEN: scen,
+        LX_OUT: outF,
+      },
+      timeout: 60_000,
+    })
+    assert.equal(r.status, 0, `하네스 실패: ${r.stderr}`)
+    return { out: JSON.parse(readFileSync(outF, 'utf8')), stdout: r.stdout, stderr: r.stderr }
+  }
+  const LX_AUTH_OK = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'pro' }
+  const LX_INIT = { type: 'system', subtype: 'init', apiKeySource: 'none', tools: ['WebSearch', 'WebFetch'], mcp_servers: [], model: 'sonnet-test', claude_code_version: '2.1.301' }
+  const lxResult = (o = {}) => ({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    structured_output: { exclude: [], reason: {} },
+    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 2, server_tool_use: { web_search_requests: 3 } },
+    modelUsage: { 'sonnet-resolved': {} },
+    permission_denials: [],
+    num_turns: 4,
+    total_cost_usd: 0.12,
+    ...o,
+  })
+  const lxAssist = (names, text = '') => ({ type: 'assistant', message: { content: [...names.map((name) => ({ type: 'tool_use', name, input: {} })), { type: 'text', text }] } })
+  const LX_SYS = join(lxRoot, 'scripts', 'prompts', 'premarket-exclusion.md')
+  const lxPrompt = { system: LX_SYS, user: '후보(JSON): [{"ticker":"005930","name":"삼성전자","market":"KOSPI"}]', schema: '{"type":"object"}' }
+  /** 어댑터 직접 호출(본 프로세스 · 파일 쓰기 없음). */
+  const lxAdapter = async ({ auth = { json: LX_AUTH_OK }, main = {}, timeoutMs = 10_000, env = { PATH: '/x' }, killGraceMs } = {}) => {
+    const s = fakeSpawn(main)
+    const y = fakeSpawnSync(auth)
+    const res = await PROV.PROVIDERS['claude-cli'](lxPrompt, { timeoutMs, model: PROV.CLAUDE_MODEL, spawnImpl: s.impl, spawnSyncImpl: y.impl, env, ...(killGraceMs ? { killGraceMs } : {}) })
+    return { res, spawn: s.calls.spawn, kills: s.calls.kills, signals: s.calls.signals, sync: y.calls }
+  }
+  const LX_OBS_KEYS = ['searchCount', 'costUsdEstimate', 'numTurns', 'usage', 'modelUsageKeys', 'permissionDenialsCount', 'toolUseCounts', 'init']
+
+  check('G-LX2 parseExclusion — R3 표(추가 키·밖 티커·중복·reason 불일치·200자 → 폐기 · []·전부 제외·펜스·설명문 → OK · 2객체·{ 없음 → INVALID)', () => {
+    const P = ENRICH.parseExclusion
+    const T = ['005930', '000660']
+    assert.deepEqual(P('{"exclude":[],"reason":{}}', T), { status: 'OK', exclude: [], reason: {} })
+    assert.deepEqual(P('{"exclude":["005930","000660"],"reason":{"005930":"a","000660":"b"}}', T).status, 'OK', '전부 제외는 OK(Q6)')
+    assert.deepEqual(P('```json\n{"exclude":["000660"],"reason":{"000660":"화재 (연합 10/19)"}}\n```', T), { status: 'OK', exclude: ['000660'], reason: { '000660': '화재 (연합 10/19)' } })
+    assert.equal(P('결과는 다음과 같다: {"exclude":[],"reason":{}} 이상.', T).status, 'OK', '설명문 섞인 1객체')
+    for (const [txt, want, why] of [
+      ['{"exclude":[],"reason":{},"x":1}', 'INVALID_RESPONSE', '추가 키'],
+      ['{"exclude":[]}', 'INVALID_RESPONSE', '키 부족'],
+      ['{"exclude":["999999"],"reason":{"999999":"a"}}', 'OUT_OF_SET', '밖 티커'],
+      ['{"exclude":["005930","005930"],"reason":{"005930":"a"}}', 'INVALID_RESPONSE', '중복'],
+      ['{"exclude":["005930"],"reason":{}}', 'INVALID_RESPONSE', 'reason 누락'],
+      ['{"exclude":["005930"],"reason":{"005930":"a","000660":"b"}}', 'INVALID_RESPONSE', 'reason 초과 키'],
+      ['{"exclude":["005930"],"reason":{"005930":"   "}}', 'INVALID_RESPONSE', '공백 사유'],
+      [`{"exclude":["005930"],"reason":{"005930":"${'가'.repeat(201)}"}}`, 'INVALID_RESPONSE', '201자'],
+      ['{"exclude":[5930],"reason":{}}', 'INVALID_RESPONSE', '숫자 티커'],
+      ['{"exclude":"005930","reason":{}}', 'INVALID_RESPONSE', '배열 아님'],
+      ['{"exclude":[],"reason":[]}', 'INVALID_RESPONSE', 'reason 배열'],
+      ['{"exclude":[],"reason":{}} {"exclude":[],"reason":{}}', 'INVALID_RESPONSE', '2객체'],
+      ['제외 없음', 'INVALID_RESPONSE', '{ 없음'],
+      ['', 'INVALID_RESPONSE', '빈 문자열'],
+      ['[{"exclude":[],"reason":{}}]', 'OK', '배열 안 1객체는 첫{~끝} 추출로 1객체'],
+    ]) {
+      assert.equal(P(txt, T).status, want, `${why}: ${txt.slice(0, 60)}`)
+    }
+    assert.equal(P(`{"exclude":["005930"],"reason":{"005930":"${'가'.repeat(200)}"}}`, T).status, 'OK', '200자는 통과')
+    assert.equal(P(null, T).status, 'INVALID_RESPONSE')
+  })
+
+  await check('G-LX3 어댑터 결과 매핑 9결말(R2-5) · enrich-candidates exit 0 · 꼬리는 runStage/fail 미경유', async () => {
+    const init = LX_INIT
+    const cases = [
+      ['success+structured', { lines: [init, lxResult({ structured_output: { exclude: ['005930'], reason: { '005930': 'r' } } })] }, (r) => r.res.ok === true && r.res.text === '{"exclude":["005930"],"reason":{"005930":"r"}}'],
+      ['success+result 텍스트', { lines: [init, lxResult({ structured_output: undefined, result: '{"exclude":[],"reason":{}}' })] }, (r) => r.res.ok === true && r.res.text === '{"exclude":[],"reason":{}}'],
+      ['error_max_turns', { lines: [init, lxResult({ subtype: 'error_max_turns', is_error: true })], code: 1 }, (r) => r.res.status === 'FAILED' && r.res.subtype === 'error_max_turns'],
+      ['error_during_execution', { lines: [init, lxResult({ subtype: 'error_during_execution', is_error: true })], code: 1 }, (r) => r.res.status === 'FAILED' && r.res.subtype === 'error_during_execution'],
+      ['error_max_budget_usd', { lines: [init, lxResult({ subtype: 'error_max_budget_usd', is_error: true })], code: 1 }, (r) => r.res.status === 'FAILED' && r.res.subtype === 'error_max_budget_usd'],
+      ['is_error', { lines: [init, lxResult({ is_error: true })] }, (r) => r.res.status === 'FAILED'],
+      ['exit≠0 무결과', { lines: [init], code: 1 }, (r) => r.res.status === 'FAILED' && r.res.exitCode === 1 && r.res.subtype === null],
+      ['ENOENT', { enoent: true }, (r) => r.res.status === 'CLI_NOT_FOUND'],
+      ['타이머', { lines: [init], hang: true }, (r) => r.res.status === 'TIMEOUT' && r.kills >= 1],
+    ]
+    for (const [name, main, ok] of cases) {
+      const r = await lxAdapter({ main, timeoutMs: name === '타이머' ? 60 : 10_000 })
+      assert.ok(ok(r), `${name}: ${JSON.stringify(r.res)}`)
+      assert.equal(r.spawn.length, 1, `${name}: 본 호출 spawn 이 1회가 아니다`)
+    }
+    // CLI exit 0 (설정 오류 결말 — 실 spawn 0)
+    const { root, stage1File } = lxMkRoot(lxCands)
+    const cli = spawnSync(process.execPath, [join(lxRoot, 'scripts', 'enrich-candidates.mjs'), '--stage1', stage1File], {
+      encoding: 'utf8',
+      env: { PATH: lxEmptyPath, STOCK_ROOT: root, PREMARKET_LLM_PROVIDER: 'gemini-api' },
+      timeout: 30_000,
+    })
+    assert.equal(cli.status, 0, `enrich-candidates exit ${cli.status}: ${cli.stderr}`)
+    assert.match(cli.stdout, /\[enrich\] status=CONFIG_INVALID durationMs=\d+ exclude=0/)
+    const tail = lxBody(lxPmCode, 'export async function enrichTail(')
+    assert.doesNotMatch(tail, /runStage\(|\bfail\(/, '꼬리가 runStage/fail 을 거친다(R1-6)')
+    assert.doesNotMatch(tail, /\bthrow\b/, '꼬리가 던진다')
+  })
+
+  check('G-LX4 꼬리 위치 — retryStage1( 뒤 · 시도 본문 안 0 · retryUntilMs 비교식 · 새 코드 시각 리터럴 0', () => {
+    const s1 = lxBody(lxPmCode, 'async function runStage1(')
+    const r = s1.indexOf('await retryStage1(')
+    const close = s1.indexOf('{ deadlineMs: ctx.retryUntilMs },')
+    const t = s1.indexOf('enrichTail(')
+    assert.ok(r > 0 && close > r, 'retryStage1 호출을 찾지 못했다')
+    assert.ok(t > close, '꼬리가 retryStage1 호출 뒤가 아니다')
+    assert.equal(lxCount(s1, 'await enrichTail('), 1, 'runStage1 의 꼬리 호출이 await 1회가 아니다')
+    assert.doesNotMatch(s1.slice(r, close), /enrichTail|enrich-candidates|llmChildEnv/, '꼬리가 retryStage1 시도 본문 안에 있다')
+    assert.equal(lxCount(lxPmCode, 'enrichTail('), 2, 'enrichTail( 이 정의+1호출이 아니다(다른 단계에 꼬리)')
+    const tail = lxBody(lxPmCode, 'export async function enrichTail(')
+    // 판정식과 spawn 상한이 같은 상수여야 "retryUntilMs 전에 끝난다" 가 참이다.
+    assert.match(tail, /now\(\) \+ M\.ENRICH_TAIL_MAX_MS > retryUntilMs/, 'R1-4 비교식이 ENRICH_TAIL_MAX_MS 가 아니다')
+    assert.match(tail, /timeout: M\.ENRICH_TAIL_MAX_MS,/, 'spawn 상한이 ENRICH_TAIL_MAX_MS 가 아니다')
+    assert.doesNotMatch(tail, /ENRICH_TIMEOUT_MS|\d+_000/, '꼬리에 별도 시간 상수')
+    assert.ok(ENRICH.ENRICH_TAIL_MAX_MS > ENRICH.ENRICH_TIMEOUT_MS, 'ENRICH_TAIL_MAX_MS 가 본 호출 상한보다 크지 않다')
+    // ⑥ — enrich 모듈은 꼬리 안 try 에서 동적 로드(정적 import 면 그 모듈 로드 실패가 1·2단계를 죽인다).
+    assert.doesNotMatch(lxPmCode, /^import [^\n]*(enrich-candidates|llm-providers)/m, 'premarket 이 enrich 모듈을 정적 import 한다')
+    const tryAt = tail.indexOf('try {')
+    const impAt = tail.indexOf("await import('./enrich-candidates.mjs')")
+    assert.ok(tryAt > 0 && impAt > tryAt && tail.indexOf('} catch (e) {') > impAt, '동적 import 가 꼬리 try 안이 아니다')
+    assert.match(tail, /retryUntilMs === null/, 'R1-2 가 없다')
+    for (const [name, code] of [
+      ['enrichTail', tail],
+      ['readShadowEnrich', lxBody(lxPmCode, 'export function readShadowEnrich(')],
+      ['shadowLine', lxBody(lxPmCode, 'export function shadowLine(')],
+      ['enrich-candidates.mjs', lxEnrichCode],
+      ['llm-providers.mjs', lxProvCode],
+    ]) {
+      assert.doesNotMatch(code, /\b\d{1,2}:\d{2}\b/, `${name} 에 시각 리터럴`)
+    }
+  })
+
+  await check('G-LX5 CLI 인자 집합 정확히 · 도구 {WebSearch, WebFetch} · 금지 목록 0 · shell 아님 · 임시 cwd · 프롬프트는 stdin', async () => {
+    const r = await lxAdapter({ main: { lines: [LX_INIT, lxResult()] } })
+    assert.equal(r.res.ok, true, JSON.stringify(r.res))
+    const { cmd, args, opts, stdin } = r.spawn[0]
+    assert.equal(cmd, 'claude')
+    const schema = args[args.indexOf('--json-schema') + 1]
+    const want = [
+      '-p', '--model', 'sonnet', '--system-prompt-file', LX_SYS, '--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch,WebFetch',
+      '--disallowedTools', 'mcp__*', '--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--strict-mcp-config',
+      '--setting-sources', 'local', '--safe-mode', '--no-session-persistence', '--output-format', 'stream-json', '--verbose',
+      '--json-schema', schema, '--max-turns', '40', '--max-budget-usd', '1',
+    ]
+    assert.deepEqual([...args].sort(), [...want].sort(), `인자 집합이 다르다:\n${JSON.stringify(args)}`)
+    assert.ok(existsSync(LX_SYS), '시스템 프롬프트 파일이 없다')
+    for (const flag of ['--tools', '--allowedTools']) {
+      assert.equal(lxCount(args.join('\u0000'), `${flag}\u0000`), 1, `${flag} 가 1회가 아니다`)
+      const v = args[args.indexOf(flag) + 1].split(',')
+      assert.deepEqual([...v].sort(), ['WebFetch', 'WebSearch'], `${flag} 값이 정확히 {WebSearch, WebFetch} 가 아니다: ${v}`)
+    }
+    const banned = ['--bare', '--dangerously-skip-permissions', 'bypassPermissions', 'auto', 'Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'Glob', 'Grep', '--mcp-config', '--add-dir', '--continue', '--resume', '--agents', '--plugin-dir']
+    const tokens = args.flatMap((a) => a.split(','))
+    for (const b of banned) assert.ok(!tokens.includes(b), `금지 인자: ${b}`)
+    assert.notEqual(opts.shell, true, 'shell: true')
+    for (const c of [opts.cwd, r.sync[0].opts.cwd]) {
+      assert.ok(typeof c === 'string' && c.startsWith(tmpdir()), `cwd 가 임시 폴더가 아니다: ${c}`)
+      assert.ok(!c.startsWith(lxRoot) || lxRoot.startsWith(tmpdir()), `cwd 가 리포 안: ${c}`)
+    }
+    assert.notEqual(r.sync[0].opts.shell, true, 'auth status shell: true')
+    assert.deepEqual(r.sync[0].args, ['auth', 'status'])
+    assert.ok(stdin.includes('삼성전자'), '프롬프트가 stdin 으로 가지 않았다')
+    assert.ok(!args.some((a) => a.includes('삼성전자')), 'argv 에 후보 이름')
+    assert.ok(!existsSync(opts.cwd), '임시 cwd 를 지우지 않았다')
+    assert.equal(schema, lxPrompt.schema, '스키마를 공통 계층에서 받은 그대로 넘기지 않는다')
+  })
+
+  await check('G-LX6 제공자 미설정·off → spawn 0 · 파일 0 · 줄 0', async () => {
+    for (const v of [undefined, '', 'off']) {
+      const y = fakeSpawnSync({ json: LX_AUTH_OK })
+      const env = { PATH: '/x', ...(v === undefined ? {} : { PREMARKET_LLM_PROVIDER: v }) }
+      assert.equal(await lxTail(lxToday, lxCands, Date.now() + 3_600_000, { env, spawnSyncImpl: y.impl }), 'off', `꼬리 ${v}`)
+      assert.equal(y.calls.length, 0, `꼬리가 spawn 했다(${v})`)
+      const { root, stage1File } = lxMkRoot(lxCands)
+      const before = readdirSync(join(root, 'state')).sort()
+      const cli = spawnSync(process.execPath, [join(lxRoot, 'scripts', 'enrich-candidates.mjs'), '--stage1', stage1File], {
+        encoding: 'utf8',
+        env: { PATH: lxEmptyPath, STOCK_ROOT: root, ...(v === undefined ? {} : { PREMARKET_LLM_PROVIDER: v }) },
+        timeout: 30_000,
+      })
+      assert.equal(cli.status, 0)
+      assert.deepEqual(readdirSync(join(root, 'state')).sort(), before, `꺼짐인데 파일이 생겼다(${v})`)
+    }
+    assert.equal(lxShadow({ kind: 'absent' }), null, '꺼짐(파일 부재)인데 줄이 있다')
+    assert.deepEqual(lxReadShadow('1999-01-01'), { kind: 'absent' })
+    // 꼬리 미실행 조건(R1-2·R1-3) — 켜져 있어도 spawn 0
+    const y = fakeSpawnSync({ json: LX_AUTH_OK })
+    const on = { PATH: '/x', PREMARKET_LLM_PROVIDER: 'claude-cli' }
+    assert.equal(await lxTail(lxToday, lxCands, null, { env: on, spawnSyncImpl: y.impl }), 'manual')
+    assert.equal(await lxTail(lxToday, [], Date.now() + 3_600_000, { env: on, spawnSyncImpl: y.impl }), 'empty')
+    assert.equal(y.calls.length, 0, '수동·후보 0 에서 spawn 했다')
+  })
+
+  check('G-LX7 Y-6 격리(M1-S) — 신규 2파일·꼬리·readShadowEnrich·shadowLine 에 capitalPlan·forcedRebalance·coreScoring·core-monthly 0', () => {
+    for (const [name, code] of [
+      ['enrich-candidates.mjs', lxEnrichSrc],
+      ['llm-providers.mjs', lxProvSrc],
+      ['enrichTail', lxBody(lxPmSrc, 'export async function enrichTail(')],
+      ['readShadowEnrich', lxBody(lxPmSrc, 'export function readShadowEnrich(')],
+      ['shadowLine', lxBody(lxPmSrc, 'export function shadowLine(')],
+    ]) {
+      assert.doesNotMatch(code, /capitalPlan|forcedRebalance|coreScoring|core-monthly/, `${name} 이 Y-6 격리 대상을 만진다`)
+    }
+  })
+
+  check('G-LX9 발송 +0 · 섀도 줄(R7-S) — shadow null 바이트 동일 · 6입력 표 · 접두 · URL 치환 · 100자 · 위치', () => {
+    for (const [name, code] of [
+      ['enrich-candidates.mjs', lxEnrichCode],
+      ['llm-providers.mjs', lxProvCode],
+      ['enrichTail', lxBody(lxPmCode, 'export async function enrichTail(')],
+    ]) {
+      assert.doesNotMatch(code, /sendText|notify\(|notify\/telegram/, `${name} 가 알림을 보낸다`)
+    }
+    const base = { regimeLabel: '상승장', candidateCount: 3, allowNewEntry: true, totalBudgetKRW: 1000, skipped: 0, daemonUp: false, today: '2026-10-20' }
+    for (const blocks of [[], [{ code: 'A_X', message: 'm' }]]) {
+      assert.deepEqual(lxLines({ ...base, blocks, shadow: null }), lxLines({ ...base, blocks }), `shadow null 이 출력을 바꿨다(blocks ${blocks.length})`)
+      const withS = lxLines({ ...base, blocks, shadow: '🔍 LLM 섀도(미반영): X' })
+      const plain = lxLines({ ...base, blocks })
+      const nextIdx = plain.findIndex((l) => l.startsWith('→ 계획을 확인하세요'))
+      assert.equal(withS[nextIdx + 1], '🔍 LLM 섀도(미반영): X', `섀도 줄이 next 바로 뒤가 아니다(blocks ${blocks.length})`)
+      assert.equal(withS.length, plain.length + 1)
+    }
+    const data = (o) => ({ kind: 'ok', data: { asOfDate: '2026-10-20', stage1Tickers: ['005930', '000660', '035420'], status: 'OK', exclude: [], reason: {}, excludeNames: {}, searchCount: 12, durationMs: 61210, ...o } })
+    const H = '🔍 LLM 섀도(미반영): '
+    assert.equal(lxShadow({ kind: 'absent' }), null)
+    assert.equal(lxShadow({ kind: 'bad' }), `${H}기록 판독 실패`)
+    assert.equal(lxShadow(data()), `${H}후보 3 · 제외 0 · 검색 12회 · 61초`)
+    assert.equal(
+      lxShadow(data({ exclude: ['000660'], reason: { '000660': '공장 화재 (연합뉴스 10/19)' }, excludeNames: { '000660': 'SK하이닉스' } })),
+      `${H}후보 3 · 제외 1 — SK하이닉스 000660(공장 화재 (연합뉴스 10/19)) · 검색 12회 · 61초`,
+    )
+    assert.equal(lxShadow(data({ status: 'BILLING_GUARD' })), `${H}차단 — 구독 확인 불가 (끄려면 PREMARKET_LLM_PROVIDER=off)`)
+    assert.equal(lxShadow(data({ status: 'TIMEOUT' })), `${H}시간 초과`)
+    for (const st of ['CONFIG_INVALID', 'CLI_NOT_FOUND', 'FAILED', 'INVALID_RESPONSE', 'OUT_OF_SET', 'SKIPPED_NO_TIME']) {
+      const l = lxShadow(data({ status: st }))
+      assert.ok(l.startsWith(H) && !l.includes('판독 실패'), `${st}: ${l}`)
+    }
+    assert.equal(lxShadow(data({ searchCount: null, durationMs: 'x' })), `${H}후보 3 · 제외 0 · 검색 ?회 · ?초`)
+    assert.equal(lxShadow(data({ exclude: ['000660'], reason: { '000660': 'r' }, excludeNames: {} })).includes('— 000660(r)'), true, '이름 없으면 티커만')
+    const url = lxShadow(data({ exclude: ['000660'], reason: { '000660': 'https://evil.example/x 압수수색 http://a.b/c ftp://z/y' } }))
+    assert.ok(!url.includes('://') && url.includes('[링크]') && url.includes('압수수색'), `URL 치환 실패: ${url}`)
+    const bidi = lxShadow(data({ exclude: ['000660'], reason: { '000660': 'a\u202Eb\u2066c\u200Bd\u0007e\u007Ff\uFEFFg' }, excludeNames: { '000660': 'S\u202EK' } }))
+    assert.ok(bidi.includes('SK 000660(abcdefg)'), `bidi·제로폭·제어 문자 미제거: ${JSON.stringify(bidi)}`)
+    const long = lxShadow(data({ exclude: ['000660'], reason: { '000660': '가'.repeat(300) } }))
+    assert.ok(long.includes(`(${'가'.repeat(100)})`) && !long.includes('가'.repeat(101)), '사유 발췌가 100자가 아니다')
+    for (const l of [lxShadow({ kind: 'bad' }), lxShadow(data()), url, long, lxShadow(data({ status: 'BILLING_GUARD' }))]) {
+      assert.ok(l.startsWith('🔍 LLM 섀도(미반영)'), `접두가 다르다: ${l}`)
+    }
+    bkAssertBody(lxLines({ ...base, blocks: [], shadow: url }).join('\n'), 'G-LX9 2단계 + 섀도')
+    // 소스 — 호출 1곳 · 1단계 알림·실패 경로에 섀도 0 · M1-A 문구 0
+    const s2 = lxBody(lxPmCode, 'async function runStage2(')
+    assert.equal(lxCount(s2, 'shadowLine('), 1, 'runStage2 의 shadowLine( 이 1회가 아니다')
+    assert.equal(lxCount(lxPmCode, 'shadowLine('), 2, 'shadowLine( 이 정의+1호출이 아니다')
+    assert.doesNotMatch(lxBody(lxPmCode, 'async function runStage1('), /shadow/i, '1단계에 섀도 줄')
+    assert.doesNotMatch(lxBody(lxPmCode, 'function fail('), /shadow/i, 'fail 에 섀도')
+    const mainCatch = lxBody(lxPmCode, 'async function main(')
+    assert.doesNotMatch(mainCatch.slice(mainCatch.indexOf('} catch (e) {')), /shadow/i, '실패 알림에 섀도 줄')
+    for (const code of [lxEnrichSrc, lxProvSrc, lxPmSrc]) assert.ok(!code.includes('🔎 뉴스 점검'), 'M1-A 문구가 M1-S 코드에')
+  })
+
+  check('G-LX10 env 공통 정제 — KIS_·SUPABASE_·TELEGRAM_·WATCHDOG_·WEB_APP_URL 0 · PATH·USERPROFILE·CLAUDE_CONFIG_DIR 보존', () => {
+    const out = ENRICH.llmChildEnv({
+      KIS_APP_KEY: 'k', KIS_BASE_URL: 'u', SUPABASE_SERVICE_ROLE_KEY: 's', TELEGRAM_BOT_TOKEN: 't', WATCHDOG_INVOKE_KEY: 'w', WEB_APP_URL: 'x',
+      kis_app_secret: 'lower', PATH: '/bin', USERPROFILE: 'C:/u', CLAUDE_CONFIG_DIR: 'C:/c', HTTPS_PROXY: 'p', PREMARKET_LLM_PROVIDER: 'claude-cli', STOCK_ROOT: '/r', ELECTRON_RUN_AS_NODE: '1',
+    })
+    assert.deepEqual(Object.keys(out).sort(), ['CLAUDE_CONFIG_DIR', 'ELECTRON_RUN_AS_NODE', 'HTTPS_PROXY', 'PATH', 'PREMARKET_LLM_PROVIDER', 'STOCK_ROOT', 'USERPROFILE'])
+  })
+
+  check('G-LX11 검증 단일성 — 4함수 정의 리포 전역 1곳 · llm-providers 에 exclude·reason·stage1·provider === 0', () => {
+    const files = []
+    const walk = (dir) => {
+      for (const e of readdirSync(join(lxRoot, dir), { withFileTypes: true })) {
+        if (['node_modules', 'dist', 'out', 'release', '.git'].includes(e.name)) continue
+        const rel = `${dir}/${e.name}`
+        if (e.isDirectory()) walk(rel)
+        else if (/\.(mjs|js|cjs|ts|tsx)$/.test(e.name)) files.push(rel)
+      }
+    }
+    for (const d of ['scripts', 'engine', 'gui/main', 'gui/renderer/src', 'frontend/src', 'supabase']) if (existsSync(join(lxRoot, d))) walk(d)
+    for (const fn of ['parseExclusion', 'llmChildEnv', 'subscriptionVerdict', 'initVerdict', 'readShadowEnrich']) {
+      const re = new RegExp(`function ${fn}\\(`)
+      const hits = files.filter((f) => f !== 'scripts/test-gate.mjs' && re.test(agStripComments(lxRead(f))))
+      const owner = fn === 'readShadowEnrich' ? 'scripts/premarket.mjs' : 'scripts/enrich-candidates.mjs'
+      assert.deepEqual(hits, [owner], `function ${fn}( 정의 위치: ${hits}`)
+    }
+    assert.doesNotMatch(lxProvSrc, /exclude|reason|stage1/i, 'llm-providers 가 응답 의미·후보를 안다')
+    assert.doesNotMatch(lxProvCode + lxEnrichCode, /provider\s*===/, 'provider 분기')
+    assert.equal(lxCount(lxEnrichCode, 'parseExclusion('), 2, 'parseExclusion 이 정의+1호출이 아니다')
+  })
+
+  await check('G-LX12 비밀 미유출 — env 자격·auth 이메일·조직·stream 본문 난수가 enrich 파일·stdout·stderr 에 0 · 결과 키 계약', async () => {
+    const rnd = createHash('sha256').update(String(Math.random())).digest('hex').slice(0, 12)
+    const S = `LXSECRET_${rnd}`
+    const env = { PREMARKET_LLM_PROVIDER: 'claude-cli', ANTHROPIC_API_KEY: S, KIS_APP_SECRET: S, TELEGRAM_BOT_TOKEN: S, SUPABASE_SERVICE_ROLE_KEY: S, PATH: lxEmptyPath }
+    const auth = { stdout: JSON.stringify({ ...LX_AUTH_OK, email: `${S}@mail.example`, orgName: `${S}org`, orgId: S }) }
+    const noisy = (extra) => [LX_INIT, lxAssist(['WebSearch'], `본문 ${S}`), { type: 'user', message: { content: [{ type: 'tool_result', content: `기사 ${S}` }] } }, ...extra]
+    const { root, stage1File } = lxMkRoot(lxCands)
+    const mk = (main, o = {}) => ({ stage1File, today: lxToday, env, auth, main: { stderr: S, ...main }, ...o })
+    const scs = [
+      mk({ lines: noisy([lxResult({ structured_output: { exclude: ['000660'], reason: { '000660': '화재 (연합 10/19)' } } })]) }),
+      mk({ lines: noisy([lxResult({ structured_output: undefined, result: `{"exclude":[],"reason":{}} ${S}` })]) }),
+      mk({ lines: noisy([lxResult({ subtype: 'error_max_turns', is_error: true, result: S })]), code: 1 }),
+      mk({ lines: noisy([lxResult({ subtype: 'error_during_execution', is_error: true, result: S })]), code: 1 }),
+      mk({ lines: noisy([lxResult({ subtype: 'error_max_budget_usd', is_error: true, result: S })]), code: 1 }),
+      mk({ lines: noisy([lxResult({ is_error: true, result: S })]) }),
+      mk({ lines: noisy([]), code: 1 }),
+      mk({ enoent: true }),
+      mk({ lines: noisy([]), hang: true }, { jump: ENRICH.ENRICH_TIMEOUT_MS - 80 }),
+      mk({ lines: [] }, { auth: { stdout: JSON.stringify({ ...LX_AUTH_OK, subscriptionType: 'free', email: `${S}@m.example` }) } }),
+      mk({ lines: [{ ...LX_INIT, apiKeySource: 'ANTHROPIC_API_KEY', note: S }, lxResult({ result: S })] }),
+      mk({ lines: noisy([lxResult({ structured_output: { exclude: ['999999'], reason: { 999999: S } } })]) }),
+      mk({ lines: noisy([lxResult({ structured_output: { exclude: ['000660'], reason: { '000660': S }, extra: S } })]) }),
+    ]
+    const { out, stdout, stderr } = lxRun(root, scs)
+    const want = ['OK', 'OK', 'FAILED', 'FAILED', 'FAILED', 'FAILED', 'FAILED', 'CLI_NOT_FOUND', 'TIMEOUT', 'BILLING_GUARD', 'BILLING_GUARD', 'OUT_OF_SET', 'INVALID_RESPONSE']
+    assert.deepEqual(out.map((o) => o.rec.status), want, '결말 상태가 다르다')
+    const KEYS = ['asOfDate', 'generatedAt', 'stage1Tickers', 'provider', 'model', 'enrichedBy', 'status', 'exitCode', 'subtype', 'guard', 'exclude', 'reason', 'excludeNames', 'formatOk', 'searchCount', 'numTurns', 'costUsdEstimate', 'durationMs', 'usage', 'modelUsageKeys', 'permissionDenialsCount', 'toolUseCounts', 'init'].sort()
+    for (const [i, o] of out.entries()) {
+      assert.ok(typeof o.bytes === 'string', `시나리오 ${i}: enrich 파일이 없다`)
+      assert.ok(!o.bytes.includes(rnd), `시나리오 ${i} (${o.rec.status}): enrich 파일에 비밀\n${o.bytes}`)
+      assert.deepEqual(Object.keys(JSON.parse(o.bytes)).sort(), KEYS, `시나리오 ${i}: 기록 키 집합`)
+    }
+    assert.ok(!stdout.includes(rnd) && !stderr.includes(rnd), `하네스 stdout/stderr 에 비밀:\n${stdout}\n${stderr}`)
+    // 어댑터 반환 키 계약(R0-2 · 5회차 meta 확장)
+    const ok = await lxAdapter({ main: { lines: [LX_INIT, lxResult()] } })
+    assert.deepEqual(Object.keys(ok.res).sort(), ['meta', 'ok', 'text'])
+    assert.deepEqual(Object.keys(ok.res.meta).sort(), [...LX_OBS_KEYS, 'guard'].sort())
+    const bad = await lxAdapter({ main: { lines: [LX_INIT], code: 1 } })
+    assert.deepEqual(Object.keys(bad.res).sort(), ['exitCode', 'guard', 'meta', 'ok', 'status', 'subtype'])
+    assert.deepEqual(Object.keys(bad.res.meta).sort(), [...LX_OBS_KEYS].sort())
+    assert.deepEqual(Object.keys(ok.res.meta.guard).sort(), ['apiKeySource', 'apiProvider', 'authMethod', 'subscriptionType'])
+  })
+
+  await check('G-LX13 재시도 0 · 타임아웃 — 실패 결말마다 본 호출 spawn 1회 · 타이머 kill 경로', async () => {
+    for (const main of [{ lines: [LX_INIT], code: 1 }, { lines: [LX_INIT, lxResult({ subtype: 'error_max_turns', is_error: true })], code: 1 }, { enoent: true }]) {
+      const r = await lxAdapter({ main })
+      assert.equal(r.spawn.length, 1, `재시도가 있다: ${JSON.stringify(r.res)}`)
+      assert.equal(r.sync.length, 1, 'auth status 가 1회가 아니다')
+    }
+    const t = await lxAdapter({ main: { lines: [LX_INIT], hang: true }, timeoutMs: 40 })
+    assert.equal(t.res.status, 'TIMEOUT')
+    assert.ok(t.kills >= 1, '타이머가 kill 하지 않았다')
+    assert.equal(t.spawn.length, 1)
+    // ④ kill 뒤 close 가 오지 않아도 유예 뒤 SIGKILL + 강제 종결 — 결과가 그대로 남는다.
+    // close 가 끝내 오지 않으면 강제 종결이 없는 것이다 — 매달림(최상위 await 미결 exit 13)이 아니라 이 단언으로 빨개진다.
+    const within = (p, what) => {
+      let t
+      return Promise.race([p, new Promise((_, rej) => (t = setTimeout(() => rej(new Error(`${what}: kill 뒤 강제 종결이 없다(2초 안에 끝나지 않음)`)), 2_000)))]).finally(() => clearTimeout(t))
+    }
+    const stuckT = await within(lxAdapter({ main: { lines: [LX_INIT], hang: true, ignoreKill: true }, timeoutMs: 40, killGraceMs: 60 }), '타이머')
+    assert.equal(stuckT.res.status, 'TIMEOUT', `죽지 않는 자식 + 타이머: ${JSON.stringify(stuckT.res)}`)
+    assert.ok(stuckT.signals.includes('SIGKILL'), 'SIGKILL 을 보내지 않았다')
+    const stuckB = await within(lxAdapter({ main: { lines: [{ ...LX_INIT, apiKeySource: 'apiKeyHelper' }], hang: true, ignoreKill: true }, killGraceMs: 60 }), 'init 불합격')
+    assert.equal(stuckB.res.status, 'BILLING_GUARD', `죽지 않는 자식 + init 불합격: ${JSON.stringify(stuckB.res)}`)
+    assert.ok(stuckB.signals.includes('SIGKILL'))
+    assert.equal(lxCount(lxProvCode, 'spawnImpl('), 1, '본 호출 spawn 지점이 1곳이 아니다')
+    assert.equal(lxCount(lxProvCode, 'spawnSyncImpl('), 1, 'auth status 지점이 1곳이 아니다')
+    assert.equal(lxCount(lxEnrichCode, 'PROVIDERS[setting.provider]('), 1, '어댑터 호출이 1곳이 아니다')
+    assert.match(lxProvCode, /setTimeout\(\(\) => \{\n\s+st\.timedOut = true\n\s+kill\(\)/, '타이머 kill 경로가 없다')
+    assert.doesNotMatch(lxProvCode + lxEnrichCode, /\bfor\s*\(.*attempt|retry/i, '재시도 루프')
+  })
+
+  await check('G-LX14 설정·모델 — 오타·미구현 → CONFIG_INVALID·spawn 0 · PREMARKET_LLM_MODEL 무시 · 모델 ID 리터럴 0 · CLAUDE_MODEL 1곳', async () => {
+    for (const v of ['gemini-api', 'Claude-CLI', ' claude-cli', 'claude-cli ', 'on', 'OFF', 'toString', '__proto__']) {
+      assert.equal(ENRICH.providerSetting({ PREMARKET_LLM_PROVIDER: v }).kind, 'invalid', `${JSON.stringify(v)} 가 invalid 가 아니다`)
+    }
+    assert.deepEqual(ENRICH.providerSetting({ PREMARKET_LLM_PROVIDER: 'claude-cli' }), { kind: 'ok', provider: 'claude-cli' })
+    const { root, stage1File } = lxMkRoot(lxCands)
+    const env = (v) => ({ PREMARKET_LLM_PROVIDER: v, PREMARKET_LLM_MODEL: 'opus', PATH: lxEmptyPath })
+    const { out } = lxRun(root, [
+      ...['gemini-api', 'Claude-CLI', ' claude-cli', 'on'].map((v) => ({ stage1File, today: lxToday, env: env(v), auth: { json: LX_AUTH_OK }, main: { lines: [LX_INIT, lxResult()] } })),
+      { stage1File, today: lxToday, env: env('claude-cli'), auth: { json: LX_AUTH_OK }, main: { lines: [LX_INIT, lxResult()] } },
+    ])
+    for (const o of out.slice(0, 4)) {
+      assert.equal(o.rec.status, 'CONFIG_INVALID')
+      assert.equal(o.spawn.length + o.sync.length, 0, 'CONFIG_INVALID 인데 spawn 했다')
+    }
+    const okRun = out[4]
+    assert.equal(okRun.rec.status, 'OK')
+    assert.equal(okRun.spawn[0].args[okRun.spawn[0].args.indexOf('--model') + 1], 'sonnet', '--model 이 sonnet 이 아니다')
+    assert.equal(okRun.rec.model, 'sonnet')
+    for (const code of [lxEnrichSrc, lxProvSrc]) {
+      assert.ok(!code.includes('PREMARKET_LLM_MODEL'), 'PREMARKET_LLM_MODEL 을 읽는다')
+      assert.doesNotMatch(code, /claude-[a-z0-9]+-/, '전체 모델 ID 리터럴')
+    }
+    assert.equal(lxCount(lxProvCode + lxEnrichCode + lxPmCode, 'CLAUDE_MODEL ='), 1, 'CLAUDE_MODEL 정의가 1곳이 아니다')
+  })
+
+  await check('G-LX15 프롬프트 입력 3필드 — 가격·예산·지표가 stdin 에 0', async () => {
+    const { root, stage1File } = lxMkRoot(lxCands)
+    const { out } = lxRun(root, [{ stage1File, today: lxToday, env: { PREMARKET_LLM_PROVIDER: 'claude-cli' }, auth: { json: LX_AUTH_OK }, main: { lines: [LX_INIT, lxResult()] } }])
+    const stdin = out[0].spawn[0].stdin
+    // 스키마 원천은 공통 계층 — 키 2개 필수(G-LX5 는 어댑터가 그대로 넘기는지를 잰다).
+    const a = out[0].spawn[0].args
+    assert.deepEqual(JSON.parse(a[a.indexOf('--json-schema') + 1]).required, ['exclude', 'reason'])
+    for (const c of lxCands) assert.ok(stdin.includes(c.ticker) && stdin.includes(c.name) && stdin.includes(c.market), `후보 ${c.ticker} 3필드가 없다`)
+    for (const bad of ['987654', '876543', '765432', '123457', 'price', 'budgetKRW', 'rsi14', 'sma20', 'indicators', '55.5']) {
+      assert.ok(!stdin.includes(bad), `stdin 에 ${bad}`)
+    }
+  })
+
+  await check('G-LX16 ⛔ 과금 env 제거(R8 ①) — auth status·본 호출·enrich spawn 모두 접두사 군 0', async () => {
+    const poison = Object.fromEntries(
+      ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_ZZ_UNKNOWN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ZZ', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_SIMPLE', 'AWS_BEARER_TOKEN_BEDROCK', 'AWS_ZZ', 'GOOGLE_APPLICATION_CREDENTIALS', 'CLOUD_ML_REGION', 'AZURE_ZZ', 'anthropic_api_key', 'CLAUDE_CODE_API_KEY_HELPER_TTL_MS', 'CLAUDE_CODE_CLIENT_KEY'].map((k) => [k, 'x']),
+    )
+    const keysOf = (e) => Object.keys(e ?? {}).map((k) => k.toUpperCase())
+    const dirty = (e) => keysOf(e).filter((k) => /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_|CLAUDE_CODE_CLIENT_|AWS_|GOOGLE_|GCLOUD_|CLOUDSDK_|AZURE_)/.test(k) || ['CLAUDE_CODE_SIMPLE', 'CLOUD_ML_REGION', 'CLAUDE_CODE_API_KEY_HELPER_TTL_MS'].includes(k))
+    const { root, stage1File } = lxMkRoot(lxCands)
+    const { out } = lxRun(root, [{ stage1File, today: lxToday, env: { PREMARKET_LLM_PROVIDER: 'claude-cli', CLAUDE_CONFIG_DIR: '/cfg', ...poison }, auth: { json: LX_AUTH_OK }, main: { lines: [LX_INIT, lxResult()] } }])
+    assert.equal(out[0].rec.status, 'OK')
+    assert.deepEqual(dirty(out[0].sync[0].opts.env), [], `auth status env: ${dirty(out[0].sync[0].opts.env)}`)
+    assert.deepEqual(dirty(out[0].spawn[0].opts.env), [], `본 호출 env: ${dirty(out[0].spawn[0].opts.env)}`)
+    assert.equal(out[0].spawn[0].opts.env.CLAUDE_CONFIG_DIR, '/cfg', 'CLAUDE_CONFIG_DIR 를 지웠다')
+    // premarket → enrich-candidates spawn
+    const y = fakeSpawnSync({})
+    const r = await lxTail('1999-01-02', lxCands, Date.now() + 3_600_000, { env: { PREMARKET_LLM_PROVIDER: 'claude-cli', PATH: '/x', KIS_APP_KEY: 'k', ...poison }, spawnSyncImpl: y.impl })
+    assert.equal(r, 'ran')
+    assert.equal(y.calls.length, 1)
+    assert.deepEqual(dirty(y.calls[0].opts.env), [], `enrich spawn env: ${dirty(y.calls[0].opts.env)}`)
+    assert.ok(!keysOf(y.calls[0].opts.env).includes('KIS_APP_KEY'), 'enrich spawn 에 KIS 자격')
+    assert.equal(y.calls[0].opts.timeout, ENRICH.ENRICH_TAIL_MAX_MS, 'enrich spawn 타임아웃')
+    assert.match(lxBody(lxPmCode, 'export async function enrichTail('), /env: M\.llmChildEnv\(env\)/, '꼬리 spawn 이 llmChildEnv 를 거치지 않는다')
+    assert.match(lxEnrichCode, /env: llmChildEnv\(env\)/, '어댑터 env 가 llmChildEnv 를 거치지 않는다')
+  })
+
+  await check('G-LX17 ⛔ 양성 판정(R8 ③) — pro·max 만 통과 · 그 밖 전부 BILLING_GUARD + 본 호출 spawn 0 · ENOENT 만 CLI_NOT_FOUND', async () => {
+    for (const st of ['pro', 'max']) {
+      const r = await lxAdapter({ auth: { json: { ...LX_AUTH_OK, subscriptionType: st } }, main: { lines: [LX_INIT, lxResult()] } })
+      assert.equal(r.res.ok, true, `${st} 가 통과하지 않는다`)
+      assert.equal(r.spawn.length, 1)
+    }
+    const omit = (k) => {
+      const o = { ...LX_AUTH_OK }
+      delete o[k]
+      return o
+    }
+    const blocked = [
+      { json: omit('subscriptionType') },
+      ...[null, 'free', 'console', 'team', 'enterprise', 'Pro', '', 'pro '].map((v) => ({ json: { ...LX_AUTH_OK, subscriptionType: v } })),
+      ...['oauth_token', 'api_key', 'api_key_helper', 'third_party', 'none'].map((v) => ({ json: { ...LX_AUTH_OK, authMethod: v } })),
+      { json: omit('authMethod') },
+      { json: omit('apiProvider') },
+      { json: { ...LX_AUTH_OK, apiProvider: 'bedrock' } },
+      { json: omit('loggedIn') },
+      { json: { ...LX_AUTH_OK, loggedIn: false } },
+      { json: { ...LX_AUTH_OK, loggedIn: 'true' } },
+      { json: LX_AUTH_OK, status: 1 },
+      { timeout: true },
+      { stdout: 'not json' },
+      { stdout: '' },
+      { stdout: JSON.stringify([LX_AUTH_OK]) },
+    ]
+    for (const auth of blocked) {
+      const r = await lxAdapter({ auth, main: { lines: [LX_INIT, lxResult()] } })
+      assert.equal(r.res.status, 'BILLING_GUARD', `통과했다: ${JSON.stringify(auth)}`)
+      assert.equal(r.spawn.length, 0, `차단인데 본 호출 spawn: ${JSON.stringify(auth)}`)
+    }
+    const nf = await lxAdapter({ auth: { enoent: true }, main: { lines: [LX_INIT, lxResult()] } })
+    assert.equal(nf.res.status, 'CLI_NOT_FOUND')
+    assert.equal(nf.spawn.length, 0)
+  })
+
+  await check('G-LX18 ⛔ init 판정(R8 ④) — apiKeySource none 만 계속 · 그 밖·첫 줄 비 init·비 JSON·init 없는 종료 → kill + BILLING_GUARD', async () => {
+    const okR = await lxAdapter({ main: { lines: [LX_INIT, lxResult()] } })
+    assert.equal(okR.res.ok, true)
+    assert.equal(okR.kills, 0, '정상인데 kill')
+    const omitSrc = { ...LX_INIT }
+    delete omitSrc.apiKeySource
+    const firsts = [
+      ...['ANTHROPIC_API_KEY', 'apiKeyHelper', '/login managed key', 'oauth', 'user', 'project', null, ''].map((v) => ({ ...LX_INIT, apiKeySource: v })),
+      omitSrc,
+      lxAssist([], 'hi'),
+      lxResult(),
+      { type: 'system', subtype: 'hook_started' },
+      'not json {',
+    ]
+    for (const first of firsts) {
+      const r = await lxAdapter({ main: { lines: [first, lxResult()] } })
+      assert.equal(r.res.status, 'BILLING_GUARD', `통과했다: ${JSON.stringify(first)}`)
+      assert.ok(r.kills >= 1, `kill 하지 않았다: ${JSON.stringify(first)}`)
+    }
+    const noInit = await lxAdapter({ main: { lines: [] } })
+    // 이미 끝난 프로세스라 kill 대상이 없다 — 판정만 잰다(스펙 G-LX18 의 kill ≥1 은 살아 있는 자식에 적용).
+    assert.equal(noInit.res.status, 'BILLING_GUARD', 'init 없는 정상 종료가 차단이 아니다')
+    assert.equal(ENRICH.initVerdict(JSON.stringify(LX_INIT)).ok, true)
+  })
+
+  check('G-LX19 봉인 배선 — 본 호출은 subscriptionVerdict 통과 분기 안쪽 · setting-sources local·safe-mode · .credentials.json 0', () => {
+    const body = lxBody(lxProvCode, 'async function claudeCli(')
+    const v = body.indexOf('const v = subscriptionVerdict(')
+    const gate = body.indexOf('if (!v.ok) return')
+    const run = body.indexOf('await runMain(')
+    assert.ok(v > 0 && gate > v && run > gate, '본 호출이 양성 판정 뒤가 아니다')
+    assert.equal(lxCount(lxProvCode, 'runMain('), 2, 'runMain( 이 정의+1호출이 아니다')
+    assert.equal(lxCount(lxProvCode, 'observe(null, null, null)'), 1, '빈 관측값 정의가 1곳이 아니다(⑦)')
+    assert.doesNotMatch(lxEnrichCode, /EMPTY_OBS = /, '공통 계층이 빈 관측값을 따로 정의한다(⑦)')
+    assert.ok(lxBody(lxProvCode, 'function runMain(').includes('spawnImpl('), 'spawnImpl 이 runMain 밖에 있다')
+    const args = PROV.claudeArgs('sonnet', '/p', '{}')
+    assert.equal(args[args.indexOf('--setting-sources') + 1], 'local')
+    assert.ok(args.includes('--safe-mode'))
+    for (const code of [lxEnrichSrc, lxProvSrc]) assert.ok(!code.includes('.credentials.json'), '자격 파일 참조')
+    // ③ finally 의 정리가 던지면 결과(BILLING_GUARD·TIMEOUT)가 FAILED 로 위장된다 — try 로 감싼다.
+    assert.match(body, /finally \{\s+try \{\s+if \(cwd\) rmSync\(/, 'finally 의 rmSync 가 try 밖이다')
+    assert.ok(!lxPmSrc.includes('.credentials.json'))
+  })
+
+  await check('G-LX20 ⛔ 적용 0(R5-S) — ⓐ 계획·엔진·화면 판독 0 ⓑ 문자열 소유 3파일 ⓒ runStage2 계획 경로 그대로 ⓓ shadowLine 반환형 ⓔ 쓰는 파일 1종', async () => {
+    const files = []
+    const walk = (dir) => {
+      if (!existsSync(join(lxRoot, dir))) return
+      for (const e of readdirSync(join(lxRoot, dir), { withFileTypes: true })) {
+        if (['node_modules', 'dist', 'out', 'release', '.git'].includes(e.name)) continue
+        const rel = `${dir}/${e.name}`
+        if (e.isDirectory()) walk(rel)
+        else if (/\.(mjs|js|cjs|ts|tsx|json|sql|yml)$/.test(e.name)) files.push(rel)
+      }
+    }
+    for (const d of ['scripts', 'engine', 'gui', 'frontend', 'supabase', 'shared']) walk(d)
+    // ⓐ
+    const applyZone = files.filter((f) => f === 'scripts/build-plan.mjs' || f === 'scripts/apply-plan.mjs' || /^(engine|gui|frontend)\//.test(f))
+    assert.ok(applyZone.includes('scripts/build-plan.mjs') && applyZone.some((f) => f.startsWith('engine/')), 'ⓐ 검사 대상이 비었다')
+    for (const f of applyZone) assert.doesNotMatch(lxRead(f), /premarket-enrich|enrich-candidates|enrichment|readShadowEnrich/, `ⓐ ${f} 가 enrich 를 안다`)
+    // ⓑ
+    const owners = files.filter((f) => lxRead(f).includes('premarket-enrich')).sort()
+    assert.deepEqual(owners, ['scripts/enrich-candidates.mjs', 'scripts/premarket.mjs', 'scripts/test-gate.mjs'], `ⓑ premarket-enrich 소유 파일: ${owners}`)
+    assert.equal(lxCount(lxPmCode, 'premarket-enrich'), 1, 'ⓑ premarket 안 premarket-enrich 가 1곳이 아니다')
+    assert.equal(lxCount(lxBody(lxPmCode, 'export function readShadowEnrich('), 'premarket-enrich'), 1, 'ⓑ readShadowEnrich 밖에서 enrich 파일을 안다')
+    // ⓒ
+    const s2 = lxBody(lxPmCode, 'async function runStage2(')
+    assert.ok(s2.includes(`runStage('계획 초안', 'build-plan.mjs', ['--candidates', stage1Path(today)])`), 'ⓒ build-plan 호출이 원본 stage1 이 아니다')
+    assert.doesNotMatch(s2, /mkdtempSync|writeJSON|writeFileSync|\.filter\(/, 'ⓒ runStage2 가 후보 파일을 만든다')
+    const rd = /const (\w+) = readShadowEnrich\(today\)/.exec(s2)
+    assert.ok(rd, 'ⓒ readShadowEnrich 결과 식별자를 찾지 못했다')
+    assert.equal(lxCount(s2, 'readShadowEnrich('), 1)
+    assert.equal(s2.match(new RegExp(`\\b${rd[1]}\\b`, 'g')).length, 2, `ⓒ ${rd[1]} 가 shadowLine 인자 밖에서 쓰인다`)
+    const sl = new RegExp(`const (\\w+) = shadowLine\\(${rd[1]}\\)`).exec(s2)
+    assert.ok(sl, 'ⓒ shadowLine( 인자가 판독 결과가 아니다')
+    assert.equal(s2.match(new RegExp(`\\b${sl[1]}\\b`, 'g')).length, 2, `ⓒ ${sl[1]} 가 두 번 넘게 쓰인다`)
+    const call = s2.slice(s2.indexOf('stage2DoneLines({'), s2.indexOf('}),', s2.indexOf('stage2DoneLines({')))
+    assert.match(call, new RegExp(`\\n\\s+${sl[1]},\\n`), 'ⓒ 섀도 줄이 stage2DoneLines 의 shadow 로 가지 않는다')
+    // ⓓ
+    const inputs = [
+      { kind: 'absent' }, { kind: 'bad' }, { kind: 'ok', data: { asOfDate: 'x', stage1Tickers: ['a'], status: 'OK', exclude: ['a'], reason: { a: 'r' }, excludeNames: { a: 'n' } } },
+      { kind: 'ok', data: { stage1Tickers: [], status: 'OK', exclude: [], reason: {} } }, { kind: 'ok', data: { stage1Tickers: [], status: 'BILLING_GUARD' } },
+      { kind: 'ok', data: { stage1Tickers: [], status: 'TIMEOUT' } }, { kind: 'ok', data: { exclude: 5 } }, { kind: 'ok', data: null }, null, undefined,
+      { kind: 'ok', data: { stage1Tickers: [], status: 'OK', exclude: [5], reason: {} } }, { kind: 'ok', data: { stage1Tickers: 'x', status: 'OK' } }, { kind: 'ok', data: { stage1Tickers: [], status: 'NOPE' } },
+      { kind: 'ok', data: { stage1Tickers: [], status: 'OK', exclude: ['a'], reason: { a: { toString: 1 } }, excludeNames: { a: 7 } } },
+    ]
+    for (const i of inputs) {
+      let v
+      assert.doesNotThrow(() => (v = lxShadow(i)), `ⓓ 던졌다: ${JSON.stringify(i)}`)
+      assert.ok(v === null || typeof v === 'string', `ⓓ 반환형: ${typeof v}`)
+    }
+    // ⓔ
+    const { root, stage1File } = lxMkRoot(lxCands)
+    const sha = (f) => createHash('sha256').update(readFileSync(f)).digest('hex')
+    const before = readdirSync(join(root, 'state')).sort()
+    const s0 = sha(stage1File)
+    const { out } = lxRun(root, [
+      {
+        stage1File,
+        today: lxToday,
+        keep: true,
+        env: { PREMARKET_LLM_PROVIDER: 'claude-cli' },
+        auth: { json: LX_AUTH_OK },
+        main: { lines: [LX_INIT, lxResult({ structured_output: { exclude: ['005930', '000660'], reason: { '005930': 'a (b 10/19)', '000660': 'c (d 10/19)' } } })] },
+      },
+    ])
+    assert.equal(out[0].rec.status, 'OK')
+    assert.deepEqual(out[0].rec.exclude, ['005930', '000660'])
+    const added = readdirSync(join(root, 'state')).filter((f) => !before.includes(f))
+    assert.deepEqual(added, [`premarket-enrich-${lxToday}.json`], `ⓔ 새 파일: ${added}`)
+    assert.equal(sha(stage1File), s0, 'ⓔ stage1 파일이 바뀌었다')
+    assert.deepEqual(readdirSync(join(root, 'state')).filter((f) => before.includes(f)).sort(), before, 'ⓔ 기존 파일이 사라졌다')
+  })
+
+  await check('G-LX21 관측 필드 정제(R4-S) — 문자열·숫자 세탁 금지 · 비배열 null · other 집계 · 50원소 · excludeNames 원천 · formatOk', async () => {
+    const weirdInit = { ...LX_INIT, tools: ['<script>', 'x'.repeat(200), 5, 'WebSearch', 'mcp__x', ...Array.from({ length: 60 }, (_, i) => `T${i}`)] }
+    const rawResult = JSON.stringify(lxResult({ usage: { input_tokens: '150', output_tokens: -1, cache_read_input_tokens: 1.5, cache_creation_input_tokens: 7 }, permission_denials: 'x' })).replace('"cache_creation_input_tokens":7', '"cache_creation_input_tokens":1e400')
+    const r = await lxAdapter({ main: { lines: [weirdInit, lxAssist(['WebSearch', 'WebSearch', 'WebFetch', 'mcp__x', 'Bash']), rawResult] } })
+    assert.equal(r.res.ok, true, JSON.stringify(r.res))
+    const m = r.res.meta
+    assert.deepEqual(m.init.tools.slice(0, 5), ['<invalid>', '<invalid>', '<invalid>', 'WebSearch', 'mcp__x'])
+    assert.equal(m.init.tools.length, 50, '배열 50원소 상한')
+    assert.deepEqual(m.usage, { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheCreationTokens: null }, '숫자 세탁')
+    assert.equal(m.permissionDenialsCount, null)
+    assert.deepEqual(m.toolUseCounts, { WebSearch: 2, WebFetch: 1, other: 2 })
+    assert.equal(m.init.mcpServersCount, 0)
+    assert.equal(m.init.cliVersion, '2.1.301')
+    const shape = await lxAdapter({ main: { lines: [LX_INIT, { type: 'assistant', message: { content: 'text' } }, lxResult()] } })
+    assert.equal(shape.res.meta.toolUseCounts, null, '형식이 다른 assistant 인데 집계했다')
+    // excludeNames 원천 = 1단계 파일 · formatOk 3값
+    const { root, stage1File } = lxMkRoot(lxCands)
+    const mk = (so) => ({ stage1File, today: lxToday, env: { PREMARKET_LLM_PROVIDER: 'claude-cli' }, auth: { json: LX_AUTH_OK }, main: { lines: [LX_INIT, lxAssist([], '000660 은 가짜이름전자다'), lxResult({ structured_output: so })] } })
+    const { out } = lxRun(root, [
+      mk({ exclude: ['000660'], reason: { '000660': '가짜이름전자 화재 (연합 10/19)' } }),
+      mk({ exclude: ['999999'], reason: { 999999: 'x' } }),
+      mk({ exclude: [], reason: {}, z: 1 }),
+      { ...mk({}), main: { lines: [LX_INIT], code: 1 } },
+    ])
+    assert.deepEqual(out[0].rec.excludeNames, { '000660': 'SK하이닉스' }, 'excludeNames 가 1단계 파일 이름이 아니다')
+    assert.deepEqual(out.map((o) => o.rec.formatOk), [true, false, false, null])
+    assert.deepEqual(out.map((o) => o.rec.enrichedBy), ['llm', null, null, null])
+    assert.deepEqual(out[1].rec.exclude, [], 'OK 아닌데 exclude')
+    assert.equal(out[0].rec.searchCount, 3)
+  })
+
+  await check('G-LX22 꼬리 R1-4·R1-5·설정 오류 — 시간 부족 SKIPPED · 하루 1회 done · OK 기록은 시간 부족에도 덮지 않음 · 경계 · CONFIG_INVALID 우선', async () => {
+    const root = mkdtempSync(join(lxTmp, 'tail-'))
+    mkdirSync(join(root, 'state'))
+    const tailHarness = join(lxTmp, 'lx-tail.mjs')
+    writeFileSync(
+      tailHarness,
+      `import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+const pm = await import(process.env.LX_PM_URL)
+const { fakeSpawnSync } = await import(process.env.LX_FAKE_URL)
+const scs = JSON.parse(readFileSync(process.env.LX_SCEN, 'utf8'))
+const p = process.env.LX_ENRICH_FILE
+const out = []
+for (const sc of scs) {
+  if (sc.seed) writeFileSync(p, JSON.stringify(sc.seed))
+  else if (existsSync(p)) rmSync(p)
+  const y = fakeSpawnSync({})
+  const T = 1_000_000
+  const r = await pm.enrichTail(sc.today, sc.cands, T + sc.budget, { env: sc.env, now: () => T, spawnSyncImpl: y.impl })
+  out.push({ r, spawn: y.calls.length, bytes: existsSync(p) ? readFileSync(p, 'utf8') : null })
+}
+writeFileSync(process.env.LX_OUT, JSON.stringify(out))
+`,
+    )
+    const CAP = ENRICH.ENRICH_TAIL_MAX_MS
+    const tickers = lxCands.map((c) => c.ticker)
+    const on = { PREMARKET_LLM_PROVIDER: 'claude-cli' }
+    const ok = { asOfDate: lxToday, status: 'OK', stage1Tickers: tickers, exclude: [], reason: {} }
+    const PLENTY = CAP + 3_600_000
+    const sc = (seed, budget, env = on) => ({ seed, budget, env, today: lxToday, cands: lxCands })
+    const scs = [
+      sc(null, PLENTY), //                                         0 기록 없음 · 여유 → ran
+      sc(null, 100_000), //                                        1 시간 부족 → skipped
+      sc(null, Math.floor((ENRICH.ENRICH_TIMEOUT_MS + CAP) / 2)), // 2 본 호출 상한 < 여유 < 꼬리 상한 → skipped
+      sc(null, CAP), //                                            3 경계(now + CAP === retryUntil) → ran
+      sc(null, CAP - 1), //                                        4 경계 1ms 부족 → skipped
+      sc(ok, PLENTY), //                                           5 오늘 OK · 같은 후보 → done
+      sc(ok, 100_000), //                                          6 오늘 OK + 시간 부족 → done · 덮지 않음
+      sc({ ...ok, stage1Tickers: [...tickers].reverse() }, PLENTY), // 7 후보 순서 다름 → ran
+      sc({ ...ok, status: 'FAILED' }, PLENTY), //                  8 오늘 실패 기록 → ran
+      sc({ ...ok, asOfDate: '1999-01-01' }, PLENTY), //            9 다른 날 기록 → ran
+      sc(null, 100_000, { PREMARKET_LLM_PROVIDER: 'gemini-api' }), // 10 설정 오류 + 시간 부족 → CONFIG_INVALID
+    ]
+    const scen = join(root, 'scen.json')
+    const outF = join(root, 'out.json')
+    writeFileSync(scen, JSON.stringify(scs))
+    const run = spawnSync(process.execPath, [tailHarness], {
+      encoding: 'utf8',
+      env: {
+        PATH: lxEmptyPath,
+        STOCK_ROOT: root,
+        LX_PM_URL: pathToFileURL(join(lxRoot, 'scripts', 'premarket.mjs')).href,
+        LX_FAKE_URL: pathToFileURL(lxFakeFile).href,
+        LX_ENRICH_FILE: join(root, 'state', `premarket-enrich-${lxToday}.json`),
+        LX_SCEN: scen,
+        LX_OUT: outF,
+      },
+      timeout: 60_000,
+    })
+    assert.equal(run.status, 0, `꼬리 하네스 실패: ${run.stderr}`)
+    const out = JSON.parse(readFileSync(outF, 'utf8'))
+    assert.deepEqual(out.map((o) => o.r), ['ran', 'skipped', 'skipped', 'ran', 'skipped', 'done', 'done', 'ran', 'ran', 'ran', 'invalid'], '꼬리 결말')
+    assert.deepEqual(out.map((o) => o.spawn), [1, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0], 'spawn 횟수')
+    for (const i of [1, 2, 4]) assert.equal(JSON.parse(out[i].bytes).status, 'SKIPPED_NO_TIME', `시나리오 ${i}: SKIPPED 기록이 없다`)
+    for (const i of [5, 6]) assert.deepEqual(JSON.parse(out[i].bytes), ok, `시나리오 ${i}: 오늘 OK 기록을 덮었다`)
+    assert.equal(JSON.parse(out[10].bytes).status, 'CONFIG_INVALID', '설정 오류가 시간 부족에 가려졌다')
+  })
+
+  rmSync(lxTmp, { recursive: true, force: true })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

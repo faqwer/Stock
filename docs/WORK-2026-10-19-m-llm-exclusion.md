@@ -1,6 +1,7 @@
 # 스펙: 후보 M — 장전 후보 LLM 뉴스 점검(**빼기 전용** 선택적 증강)
 
-> 상태: 📝 **스펙 5회차 2026-10-19** · **M1 을 둘로 나눴다 — M1-S(섀도 · 착수 가능 · 계획 무반영) / M1-A(적용 · M1-S 관측 판정 뒤 별도 커밋)**(Q3 개정 · Q16 · Q17) · 제공자 **`claude-cli` 확정**(Q9) · 모델 **Sonnet 고정**(Q13) · usage credits **꺼 둠**(Q14 · ✅ M0-c-8) · **WebFetch 허용**(Q15) · ✅ M0-c-1·2·8·9 통과 · 열린 판정 0건 · ⛔ **M1-S 빌드에 적용 경로 코드 0**(R5-S · `G-LX20`)
+> 상태: ✅ **M1-S 구현·리뷰(차단 0 · 재리뷰 차단 0)·커밋 2026-10-19 · 기본 꺼짐** — `scripts/enrich-candidates.mjs`·`scripts/llm-providers.mjs`·`scripts/prompts/premarket-exclusion.md` 신규 · `premarket.mjs` 꼬리·R7-S · 게이트 `G-LX2~7·9~22` 20건 · 역주입 ②~㉔(+⑩ 부정 판정 변형) 24건 + 리뷰 반영분 7건 전부 빨강 · 구현이 스펙과 다른 점은 §12 · 남은 것: 리뷰 → 커밋(CLAUDE.md 문구는 그때) → mini_pc §11-3 봉인 실물 → 옵트인 → §7.3 첫날 → §7.2 10관측일
+> 스펙: 📝 **5회차 2026-10-19** · **M1 을 둘로 나눴다 — M1-S(섀도 · 착수 가능 · 계획 무반영) / M1-A(적용 · M1-S 관측 판정 뒤 별도 커밋)**(Q3 개정 · Q16 · Q17) · 제공자 **`claude-cli` 확정**(Q9) · 모델 **Sonnet 고정**(Q13) · usage credits **꺼 둠**(Q14 · ✅ M0-c-8) · **WebFetch 허용**(Q15) · ✅ M0-c-1·2·8·9 통과 · 열린 판정 0건 · ⛔ **M1-S 빌드에 적용 경로 코드 0**(R5-S · `G-LX20`)
 > 이력: 1회차 `e52d090`(claude-cli 설계) → 2회차 `3c50f2a`(무료 제공자 · gemini-api 1순위) → 3회차(사용자 Pro 구독 · claude-cli 복귀 · 과금 봉인 양성 판정 · Sonnet 고정) → 4회차(Q14·Q15 판정 · WebFetch 허용과 그 대가) → 5회차(Q16 — 수동 M0-b 를 M1-S 섀도 자동 관측으로 대체 · 4회차 적용 규칙 R5·R6·R7 을 §3.3 M1-A 로 이동 · 관측 필드 자동 기록 · 옵트인 1대)
 > 근거: 백로그 "후보 M"(2026-08-06 요청 · 2026-10-14 LLM 트랙 보류에서 분리 · 2026-10-19 스펙 지시 · 같은 날 판정 *"M1 제공자 = claude-cli 1종 + 끄기(off)으로 가자. 난 Pro 요금제를 쓰고 있다."* · *"API 종량 과금으로 새는 것은 절대 막아야 한다."* · *"Pro 구독을 해지하면 완전 차단도 해야 한다."*)
 > 크기: S(M1-S) · 리스크 축: **M1-S 는 계획에 영향 0**(관측 파일 1개 + 기존 알림 1줄) · M1-A 는 신규 진입 후보를 줄이기만 한다 — 손절·익절·보유·주문 코드 무접촉
@@ -639,6 +640,20 @@ PREMARKET_LLM_PROVIDER=
 7. 실물(섀도 제외 ≥ 1 이 처음 나온 날): 제외된 종목이 build-plan 의 다른 사유로 빠지지 않았다면 `plan-<오늘>.json` 후보·웹 `watchlist` 에 **그대로 있다** — "미반영" 의 실물 증거(C11 의 강화판).
 
 ---
+
+## 12. 구현 기록 (M1-S · 2026-10-19 · trading-engineer)
+
+스펙과 다른 점(전부 안전 방향 또는 게이트 정합 — 리뷰가 판정한다):
+1. **정제 규칙 한 벌** — guard 에도 R4-S 규칙(`^[A-Za-z0-9 ._/:-]{1,60}$`)을 쓴다. R0-2 규칙(`_` 불허 · 40자)은 `oauth_token`·`api_key`·`ANTHROPIC_API_KEY` 를 `<invalid>` 로 지워 C2·§11-3 진단(`guard.apiKeySource === 'ANTHROPIC_API_KEY'` 판별)이 불가능해진다. 이메일(`@`)·쿼리(`?`·`=`)는 여전히 불통과.
+2. **`--json-schema` 스키마는 공통 계층(`enrich-candidates.mjs`) 소유** — 어댑터 계약 입력에 `schema` 를 더했다(`{ system, user, schema }`). R2-5 대로 어댑터에 두면 `G-LX11`(llm-providers 에 `exclude`·`reason` 0)과 충돌한다.
+3. **stream 이 한 줄도 없이 끝난 경우** — exit 0 → `BILLING_GUARD`(init 없는 종료 · fail-closed), exit ≠ 0 → `FAILED`(요청 전에 죽음 = §7.3 "플래그 거부 의심" 분기가 읽는다). 이미 끝난 프로세스라 kill 은 부르지 않는다(`G-LX18` 의 kill ≥1 은 살아 있는 자식에만 잰다).
+4. **R1-5 를 R1-4 보다 먼저 잰다** — 늦게 다시 돈 1단계가 그날의 `OK` 기록을 `SKIPPED_NO_TIME` 으로 덮지 않게.
+5. **알림 URL 치환은 `https?` 만이 아니라 모든 `scheme://`** 다(`ftp://` 등). scheme 없는 도메인(`evil.example/x`)은 치환하지 않는다(`// ponytail:` 주석 · 텔레그램 자동 링크 가능).
+6. **`llmChildEnv` 는 키를 대문자로 비교한다** — Windows env 는 이름의 대소문자를 가리지 않아 `anthropic_api_key` 도 같은 변수다. 접두사에 `CLAUDE_CODE_CLIENT_` 를 두어 `_CLIENT_CERT`·`_CLIENT_KEY`·`_CLIENT_KEY_PASSPHRASE` 를 함께 지운다.
+7. **`readShadowEnrich` 도 `G-LX11` 단일 정의 검사에 넣었다**(불변식 "enrich 파일 판독 1벌").
+8. `generatedAt` 은 UTC ISO(`toISOString`)다(예시의 `+09:00` 아님). 1단계 파일이 손상·후보 0·중복 티커면 호출 없이 `FAILED`.
+9. **리뷰 반영(2026-10-19 · 차단 0 · 비차단 4 + 권고 4)** — ① R1-4 판정과 enrich spawnSync 상한을 같은 상수 `ENRICH_TAIL_MAX_MS`(= `ENRICH_TIMEOUT_MS` + 15초)로 묶었다(스펙 R1-4 의 `ENRICH_TIMEOUT_MS` 판정은 15초가 샌다) ② `G-LX22` 신설 — R1-4·R1-5·경계·"오늘 OK 기록은 시간 부족에도 덮지 않음"·설정 오류 우선 ③ 어댑터 `finally` 의 임시 폴더 삭제를 try 로 감쌌다(던지면 BILLING_GUARD·TIMEOUT 이 FAILED 로 위장) ④ kill 뒤 3초 유예 → SIGKILL + close 없이 강제 종결 ⑤ 알림 발췌에서 제어·제로폭·bidi 문자 제거 ⑥ premarket 은 enrich 모듈을 정적 import 하지 않는다 — 꼬리 try 안에서 동적 import(로드 실패가 1·2단계를 죽이지 않는다 · 꼬리는 async) ⑦ 빈 관측값 정의 1곳(`llm-providers.mjs::EMPTY_OBS`) ⑧ 제공자 값 오류면 시간과 무관하게 `CONFIG_INVALID` 를 남긴다(꼬리가 호출 없이 기록 · `recordWithoutCall`). 역주입: 판정식·spawn 상한 각각 되돌림 → `G-LX4`(판정식은 `G-LX22` 도) · R1-5 삭제·순서 뒤집기 → `G-LX22` · rmSync try 제거 → `G-LX19` · 강제 종결 제거 → `G-LX13` · 정적 import 복원 → `G-LX4`.
+10. **검증 환경 한계** — 이 컨테이너의 `test-gate` 는 O-3(Windows 손자 프로세스) 1건이 항상 실패해 exit 1 이다. 역주입은 `G-LX` 블록만 떼어 낸 실행본의 exit code(기준 0 → 주입 1)와 실패 게이트 이름으로 판정했고, 전체 게이트 1건(⑥)으로 같은 결과를 확인했다.
 
 ## 부록 A — 1회차 claude-cli 설계와의 차이 (본문 복귀 기록)
 
