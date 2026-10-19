@@ -14,6 +14,7 @@ import { RegimeBadge } from '../components/RegimeBadge'
 import { StatusBar } from '../components/StatusBar'
 import { TabShell, type TabDef } from '../components/TabShell'
 import { TrackRecordCard } from '../components/TrackRecordCard'
+import { MotionMenu } from '../components/MotionMenu'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
@@ -170,6 +171,7 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
             <div className={styles.headerActions}>
               {email && <span className={styles.email}>{email}</span>}
               <ThemeToggle theme={theme} onCycle={onCycleTheme} />
+              <MotionMenu />
               <button type="button" className={styles.signOut} onClick={onSignOut}>
                 로그아웃
               </button>

@@ -72,6 +72,7 @@ node scripts/seed-strategies.mjs
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요 · 건수는 2026-09-30 실측)
 node scripts/test-gate.mjs                # 860건(2026-10-12). 선행: npm --prefix gui run build:main
+                                          #   Node 하한 22.13+/23.2+ (G-AT1 ⓓ 가 node:module.stripTypeScriptTypes 를 쓴다)
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
 node scripts/test-supabase-mirror.mjs     # 581건(2026-10-18) (약 17초 — selftest 자식 프로세스 3회 포함)
                                           #   [v12] signals 매핑 + [T-3 S2] 채점 순수 함수를 포함한다

@@ -11,6 +11,7 @@ import { TrackRecordCard } from './shared/components/TrackRecordCard'
 import { PortfolioBoard } from './shared/components/PortfolioBoard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
 import RegimeBadge from './shared/components/RegimeBadge'
+import { MotionMenu } from './shared/components/MotionMenu'
 import ThemeToggle from './shared/components/ThemeToggle'
 import { useTheme } from './shared/hooks/useTheme'
 // 레이아웃 CSS도 웹과 공유한다 — 카드·그리드·배지 마크업을 두 벌 유지하지 않는다.
@@ -386,6 +387,7 @@ export default function App() {
                 </button>
               )}
               <ThemeToggle theme={theme} onChange={setTheme} />
+              <MotionMenu />
             </div>
           </div>
 

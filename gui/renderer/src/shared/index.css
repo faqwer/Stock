@@ -112,6 +112,11 @@
   --ma-20:  #8b5cf6;   /* violet-500 */
   --ma-60:  #10b981;   /* emerald-500 */
   --ma-120: #94a3b8;   /* slate-400 — 가장 흐리게(장기) */
+
+  /* 모션 토큰(후보 AT · AT-1) — 두 index.css 가 같은 값을 갖는다(G-AT1 ⓑ). */
+  --motion-tab-ms: 160ms;
+  --motion-tab-shift: 6px;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
 }
 
 /* ── 다크 ─────────────────────────────────────────────── */
@@ -326,4 +331,16 @@ button {
 /* 엑셀 모드: 모노스페이스 숫자에 tabular 정렬 */
 [data-theme='excel'] {
   font-feature-settings: 'tnum' 1;
+}
+
+/* 후보 AT · AT-1 — OS '동작 줄이기'. 0 이 아니라 0.01ms: animationend/transitionend 에 기대는 코드 보호. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
 }

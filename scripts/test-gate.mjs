@@ -26445,4 +26445,148 @@ function bkAssertBody(body, name, { trade = false } = {}) {
   assert.ok(len <= 30, `${name}: 첫 줄이 ${len}자다(상한 30): ${first}`)
   assert.doesNotMatch(body, /[A-Za-z]:\\|https?:|rest\/v1|\bpid\b|fetch failed|\btick\b|\[자동매매\]|pendingOrder|orgNo|R:R|실거래|더미/, `${name}: 금지 요소:\n${body}`)
 }
+/**
+ * 후보 AT · AT-1 — 화면 모션 기반(reduced-motion 블록 · 모션 토큰 · motionPrefs · MotionMenu).
+ * 규약: 소스 grep + 값 단언을 함께. 죽은 단언 방지를 위해 추출 실패는 단언 실패다.
+ */
+{
+  const atRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').replace(/\r\n/g, '\n')
+  const AT = {
+    cssWeb: 'frontend/src/index.css',
+    cssGui: 'gui/renderer/src/shared/index.css',
+    prefsWeb: 'frontend/src/lib/motionPrefs.ts',
+    prefsGui: 'gui/renderer/src/shared/lib/motionPrefs.ts',
+    menuWeb: 'frontend/src/components/MotionMenu.tsx',
+    menuGui: 'gui/renderer/src/shared/components/MotionMenu.tsx',
+    menuCssWeb: 'frontend/src/components/MotionMenu.module.css',
+    menuCssGui: 'gui/renderer/src/shared/components/MotionMenu.module.css',
+  }
+  const atNoPrefix = (s) => s.replace(/^const PREFIX = .*$/m, '')
+
+  check('G-AT1 ⓐ 두 index.css 에 prefers-reduced-motion: reduce 전역 블록(duration 0.01ms)', () => {
+    for (const f of [AT.cssWeb, AT.cssGui]) {
+      const s = atRead(f)
+      const at = s.indexOf('@media (prefers-reduced-motion: reduce)')
+      assert.ok(at >= 0, `${f}: reduce 블록 없음`)
+      const open = s.indexOf('{', at)
+      let depth = 0
+      let end = -1
+      for (let i = open; i < s.length; i++) {
+        if (s[i] === '{') depth++
+        else if (s[i] === '}' && --depth === 0) { end = i; break }
+      }
+      assert.ok(open > 0 && end > open, `${f}: reduce 블록 경계를 찾지 못했다`)
+      const blk = s.slice(at, end)
+      assert.ok(blk.includes('*::before') && blk.includes('*::after'), `${f}: ::before/::after 셀렉터`)
+      assert.match(blk, /transition-duration:\s*0\.01ms\s*!important/, `${f}: transition-duration`)
+      assert.match(blk, /animation-duration:\s*0\.01ms\s*!important/, `${f}: animation-duration`)
+      assert.match(blk, /animation-delay:\s*0s\s*!important/, `${f}: animation-delay`)
+      assert.match(blk, /animation-iteration-count:\s*1\s*!important/, `${f}: iteration-count`)
+    }
+  })
+
+  check('G-AT1 ⓑ --motion-* 토큰 3종이 두 index.css 에서 같은 값', () => {
+    const grab = (f) => {
+      const m = {}
+      for (const x of atRead(f).matchAll(/^\s*(--motion-[a-z-]+):\s*([^;]+);/gm)) m[x[1]] = x[2].trim()
+      return m
+    }
+    const w = grab(AT.cssWeb)
+    const g = grab(AT.cssGui)
+    assert.deepEqual(Object.keys(w).sort(), ['--motion-ease', '--motion-tab-ms', '--motion-tab-shift'])
+    assert.deepEqual(w, g)
+  })
+
+  check('G-AT1 ⓒ motionPrefs 두 벌은 PREFIX 한 줄 외 동일 · 접두는 트리별 테마 키 관례', () => {
+    const w = atRead(AT.prefsWeb)
+    const g = atRead(AT.prefsGui)
+    assert.equal(atNoPrefix(w), atNoPrefix(g))
+    assert.match(w, /^const PREFIX = 'stock-viewer'$/m)
+    assert.match(g, /^const PREFIX = 'investment-report'$/m)
+    // 모든 localStorage 접근은 try 안 — 접근 수 == try 수 이상
+    for (const s of [w, g]) {
+      const acc = (s.match(/localStorage\./g) || []).length
+      const tries = (s.match(/\btry\s*\{/g) || []).length
+      assert.ok(acc >= 2 && tries >= acc, 'localStorage 접근이 try/catch 밖에 있다')
+    }
+  })
+
+  await check('G-AT1 ⓓ 값 단언 — matchMedia 부재 → reduce(true) · 초기값 파생 · 저장값 우선 · 손상값 · 차트 기본 꺼짐', async () => {
+    const { stripTypeScriptTypes } = await import('node:module')
+    const code = stripTypeScriptTypes(atRead(AT.prefsWeb))
+    const mod = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+    const store = new Map()
+    let reduce = false
+    let hasMM = true
+    let storageThrows = false
+    globalThis.window = {}
+    Object.defineProperty(globalThis.window, 'matchMedia', {
+      configurable: true,
+      get: () => (hasMM ? () => ({ matches: reduce }) : undefined),
+    })
+    globalThis.localStorage = {
+      getItem: (k) => { if (storageThrows) throw new Error('denied'); return store.has(k) ? store.get(k) : null },
+      setItem: (k, v) => { if (storageThrows) throw new Error('denied'); store.set(k, v) },
+    }
+    try {
+      hasMM = false
+      assert.equal(mod.prefersReducedMotion(), true, 'matchMedia 부재는 true')
+      hasMM = true
+      reduce = false
+      assert.equal(mod.getAnimSkip(), false, '무저장 · OS 일반 → 스킵 아님')
+      reduce = true
+      assert.equal(mod.getAnimSkip(), true, '무저장 · OS reduce → 스킵이 초기값')
+      mod.setAnimSkip(false)
+      assert.equal(mod.getAnimSkip(), false, '저장값이 OS 를 이긴다')
+      reduce = false
+      mod.setAnimSkip(true)
+      assert.equal(mod.getAnimSkip(), true)
+      store.set('stock-viewer:anim-skip', 'garbage')
+      reduce = true
+      assert.equal(mod.getAnimSkip(), true, '손상값은 초기값(OS 파생)')
+      assert.equal(mod.getChartDraw(), false, '차트 그리기 기본 꺼짐')
+      store.set('stock-viewer:chart-draw', 'yes')
+      assert.equal(mod.getChartDraw(), false, '손상값 = 꺼짐')
+      mod.setChartDraw(true)
+      assert.equal(mod.getChartDraw(), true)
+      storageThrows = true
+      assert.doesNotThrow(() => { mod.setAnimSkip(true); mod.setChartDraw(true); mod.getAnimSkip(); mod.getChartDraw() })
+      assert.equal(mod.getChartDraw(), false, '읽기 불가 → 기본 꺼짐')
+    } finally {
+      delete globalThis.window
+      delete globalThis.localStorage
+    }
+  })
+
+  check('G-AT1 ⓔ MotionMenu 두 벌 동일 · ThemeToggle 옆 배치(웹 Main · GUI App) · 항목 문구', () => {
+    assert.equal(atRead(AT.menuWeb), atRead(AT.menuGui))
+    assert.equal(atRead(AT.menuCssWeb), atRead(AT.menuCssGui))
+    const m = atRead(AT.menuWeb)
+    assert.ok(m.includes('애니메이션 스킵') && m.includes('차트 그리기'), '옵션 이름')
+    assert.ok(!/disabled/.test(m), 'reduce 로 항목을 잠그지 않는다(옵션이 유일한 판정 기준)')
+    assert.match(atRead('frontend/src/routes/Main.tsx'), /<ThemeToggle [^>]*\/>\s*<MotionMenu \/>/)
+    assert.match(atRead('gui/renderer/src/App.tsx'), /<ThemeToggle [^>]*\/>\s*<MotionMenu \/>/)
+  })
+
+  check('G-AT1 ⓕ AT-1 은 모션을 더하지 않는다 — @keyframes·animation 선언 0건(두 트리 CSS) · 새 의존성 0', () => {
+    const walk = (d, out = []) => {
+      for (const n of readdirSync(d)) {
+        if (n === 'node_modules' || n === 'dist') continue
+        const p = join(d, n)
+        statSync(p).isDirectory() ? walk(p, out) : p.endsWith('.css') && out.push(p)
+      }
+      return out
+    }
+    for (const root of ['frontend/src', 'gui/renderer/src']) {
+      for (const p of walk(join(REPO_ROOT_PATH, root))) {
+        const s = readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+        assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(s), `${p}: 모션 선언`)
+      }
+    }
+    for (const f of ['frontend/package.json', 'gui/package.json']) {
+      assert.ok(!/framer-motion|gsap|lottie|react-spring|animate\.css/i.test(atRead(f)), `${f}: 애니메이션 라이브러리`)
+    }
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

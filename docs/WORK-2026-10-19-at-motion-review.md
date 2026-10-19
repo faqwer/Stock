@@ -1,10 +1,20 @@
 # 스펙: 후보 `AT` — 화면 모션 (탭 전환 · 차트 그리기 · 시작 인트로) + `prefers-reduced-motion` 기반
 
-- **상태:** 📝 **사용자 요청 반영 스펙 (2026-10-19) · 판정 대기.** 구현 0줄. 직전 판(2e01d3f)은 "검토 문서"였고, 이번 개정은 사용자 요청 3건을 **채택**으로 확정해 스펙으로 승격한다.
+- **상태:** ✅ **사용자 판정 완료 (2026-10-19 · §9 Q1~Q10 + 추가 판정) · AT-1 구현(리뷰 대기) · AT-2~4 미착수.** 직전 판(2e01d3f)은 "검토 문서"였고, 이번 개정은 사용자 요청 3건을 **채택**으로 확정해 스펙으로 승격한다.
 - **출처:** 백로그 `## 후보 AT`(2026-09-23) · 2026-10-19 사용자 요청(아래 §0)
 - **크기:** **M** (AT-1 S + AT-2 XS + AT-3 M + AT-4 S · 단계별 별도 커밋)
 - **토큰/KIS/비용 영향:** LLM +0 · KIS +0 · 비용 0 · 의존성 0 (인라인 SVG + CSS `@keyframes` + 렌더러 상태. 제0원칙 대상 아님)
 - **전제(승계, 재논의 없음):** ⛔ 카운트업 금지 · ⛔ blink/초당 3회 초과 섬광 금지(WCAG 2.3.1) · ⛔ `StatusBar`·`SafetyBanners`·하트비트 배너·`live` 배지에 진입 애니메이션 금지 · ⛔ 애니메이션 라이브러리·외부 이미지/폰트/Lottie 금지 · 🚨 `prefers-reduced-motion` 을 먼저 세운다.
+
+---
+
+## §0.1 사용자 판정 (2026-10-19) — 되돌리지 않는다
+
+Q1 승인(인트로 2.0초) · Q2 **화면 전체** · Q3 **옵션 '애니메이션 스킵' 이 켜져 있을 때만 생략** · Q4 세션당 1회 · Q5 탭 전환 항상 · Q6 기록 곡선 진입마다 · Q7 승인(700ms clipPath) · Q8 승인(`MotionMenu` = `ThemeToggle` 옆) · Q9 평면 실루엣 · Q10 AT-5 보류. **추가 판정:** 인트로가 떠 있는 동안 **전 구간(0~2.0초)** 클릭·터치·키 = 즉시 건너뛰기, 그 입력은 소비된다(아래 버튼 통과 없음) — 사용자 원문 "1.2초가 지나면 인트로 위로 버튼을 누를 수 있습니다 — 이건 하지마 어쩌피 클릭이나 키입력으로 건너뛸 수 있으니".
+
+> **정직한 대가 (Q2·Q3 사용자 판정으로 채택):** 인트로 동안(최대 2.0초 · 클릭/키로 즉시 건너뛰기 가능) `live` 배지·단절 경고가 가려진다. 남는 안전장치: ① 건너뛰기 ② 앱 마운트 비지연(자동 START/브리핑 타이머 무영향) ③ 세션당 1회 ④ 종료 후 오버레이 DOM 제거(전 구간 입력 소비라 `pointer-events:none` 전환은 쓰지 않는다). `live`·안전 경고에 의한 자동 생략/종료는 **하지 않는다**(Q3).
+>
+> **해석 (Q3 ↔ OS `prefers-reduced-motion`):** 옵션이 유일한 판정 기준이다. 옵션 '애니메이션 스킵' 의 **초기값**만 OS 설정에서 파생한다(reduce 면 스킵이 초기값 · 저장값이 있으면 그것이 이김 · 손상값은 초기값). CSS 전역 reduce 블록(탭 전환·기존 transition 즉시화)은 그대로 둔다. 옵션 이름: '애니메이션 스킵'(인트로 생략) · '차트 그리기'(기본 끔). reduce 라고 `MotionMenu` 항목을 잠그지 않는다. 차트 그리기는 §5.4 대로 reduce 에서 무시(AT-4 에서 재확인).
 
 ---
 
@@ -84,14 +94,16 @@
 `--motion-tab-ms: 160ms` · `--motion-tab-shift: 6px` · `--motion-ease: cubic-bezier(0.2, 0, 0, 1)`. 인트로 시간은 CSS 변수가 아니라 §4 스토리보드의 상수 한 곳(`INTRO_MS = 2000`)이 소유한다.
 
 ### 3.3 `motionPrefs` (두 트리 복제 · 웹 `frontend/src/lib/motionPrefs.ts` / GUI `gui/renderer/src/shared/lib/motionPrefs.ts`)
-- 키: 웹 `stock-viewer:intro` · `stock-viewer:chart-draw`, GUI `investment-report:intro` · `investment-report:chart-draw`(각 트리의 기존 테마 키 접두 관례 승계). 웹 `STORAGE_KEYS` 상수 한 곳에 추가하고 `index.html` 인라인 스크립트는 건드리지 않는다(이 값은 번들 로드 후에 읽어도 되는 값).
-- 값 규약: `intro` — 부재 또는 `'1'` = 켬(**기본 켬**, 사용자 요청) / `'0'` = 끔. `chart-draw` — `'1'` 만 켬(**기본 꺼짐**). 알 수 없는 값은 **기본값**으로 접는다(여기는 매매 축이 아니다).
+- 키: 웹 `stock-viewer:anim-skip` · `stock-viewer:chart-draw`, GUI `investment-report:anim-skip` · `investment-report:chart-draw`(각 트리의 기존 테마 키 접두 관례 승계). 키는 각 트리 `motionPrefs.ts` 의 `PREFIX` 한 줄 + 키 상수가 소유한다(웹 `STORAGE_KEYS` 에는 넣지 않는다 — 구현 결정). `index.html` 인라인 스크립트는 건드리지 않는다(이 값은 번들 로드 후에 읽어도 되는 값).
+- 값 규약: `anim-skip` — `'1'` = 스킵 / `'0'` = 재생 / **부재·손상 = `prefersReducedMotion()`**(위 해석). `chart-draw` — `'1'` 만 켬(**기본 꺼짐**). 알 수 없는 값은 **기본값**으로 접는다(여기는 매매 축이 아니다).
 - 읽기/쓰기 모두 `try/catch`(사파리 프라이빗 모드·접근 불가 → 기본값/무저장). 예외를 던지지 않는다(GUI 렌더러에 ErrorBoundary 0건 — 렌더 중 throw = START 경로 상실).
 - 읽기는 **사용 시점**(인트로 마운트·reveal 시작)에 한다 — 컨텍스트·구독 불필요. 토글은 자기 `useState` 로 표시.
 - `prefersReducedMotion()` 헬퍼도 여기서 소유(`matchMedia` 부재 시 `false`가 아니라 **`true`로 접는다** — 모르면 움직이지 않는다).
 
 ### 3.4 `MotionMenu` (두 트리 · `ThemeToggle` 옆)
-`<details>` 기반 작은 메뉴 "화면 효과": 체크박스 2개 — **시작 인트로**(기본 켬) · **차트 그리기**(기본 끔). `reduce` 이면 두 항목을 비활성(disabled)하고 "시스템 설정(동작 줄이기)에 따라 꺼져 있음" 문구. 헤더 액션 줄의 기존 자리(`Main.tsx:172` / `App.tsx:388` 옆)에 두며 **안전 표시 요소가 아니다**(StatusBar·SafetyBanners 는 건드리지 않는다). 웹·GUI 동일 위치·동일 문구(GUI 는 웹 상위집합 — 이 항목은 양쪽 다 있어야 한다).
+`<details>` 기반 작은 메뉴 "효과": 체크박스 2개 — **애니메이션 스킵**(초기값 = OS reduce 여부) · **차트 그리기**(기본 끔). 항목을 잠그지 않는다(AT-1 구현). 헤더 액션 줄의 기존 자리(`Main.tsx:172` / `App.tsx:388` 옆)에 두며 **안전 표시 요소가 아니다**(StatusBar·SafetyBanners 는 건드리지 않는다). 웹·GUI 동일 위치·동일 문구(GUI 는 웹 상위집합 — 이 항목은 양쪽 다 있어야 한다).
+
+**[리뷰 반영]** 패널은 `position: fixed`(열 때 summary 의 `getBoundingClientRect` 로 좌표) — `TabShell` `.header` 가 `overflow-y:auto` 라 absolute 는 잘리거나 헤더를 스크롤시킨다. Escape·바깥 클릭·resize·scroll 로 닫는다. 두 벌 동일.
 
 ### 3.5 검증
 DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`, GUI `npm --prefix gui run build:renderer`·`build:main`(웹 `npm run build` 금지).
@@ -102,12 +114,11 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 
 ### 4.1 원칙
 - **오버레이는 라이브 앱 위에 얹는다.** `App` 자식(훅·폴링·자동 START/브리핑 타이머)의 **마운트를 지연시키지 않는다** — 인트로는 순수 시각 레이어다. ⛔ "인트로 끝나면 앱 마운트" 금지(GUI 가 떠 있어야 08:00/08:55/09:03 자동화가 돈다 · 늦게 마운트하면 그만큼 타이머 시작이 밀린다).
-- **고정 헤더는 인트로가 덮지 않는다.** `TabShell` 에 `bodyOverlay?: ReactNode` prop 을 더해 `.body`(레일 + 패널) **안쪽**에 렌더한다(`.body` 에 `position: relative` 필요 — 착수 시 `TabShell.module.css` 실측). → `StatusBar`·`SafetyBanners`·`live` 배지·단절 경고·스키마 미달 배너는 **프레임 0 부터** 보이고 인트로 애니메이션의 영향권 밖이다.
-- 셸 밖 화면(웹 `Onboarding`)은 안전 표시가 없으므로 **전체 화면 모드**(`scope="screen"`)로 같은 인트로를 쓴다. GUI 온보딩은 `override` 라 셸 안이다(body 모드).
+- **[Q2 사용자 판정으로 변경] 인트로는 화면 전체(헤더 포함)를 덮는다** — `position: fixed; inset: 0` 전체 화면 오버레이를 앱 루트(`App`)에 렌더한다. ~~`TabShell.bodyOverlay`~~ 는 만들지 않는다. 대가는 §0.1 에 남겼다(인트로 동안 `live` 배지·단절 경고 가려짐 · 최대 2.0초 · 건너뛰기 가능). 셸 밖 화면(웹 `Onboarding`)도 같은 오버레이다.
 - **앱 실행당 1회.** 웹: `sessionStorage('...:intro-shown')`(같은 탭의 새로고침에서는 재생하지 않음 · 새 탭/새 세션에서는 재생) + try/catch(실패하면 모듈 변수). GUI: 렌더러 모듈 변수(창을 새로 띄우면 재생). 로그아웃→재로그인 등 같은 세션 안 재마운트에서 재생하지 않는다.
 - **의존성·자산 0.** 인라인 SVG(JSX) + CSS Modules `@keyframes`. 지구·개미·로켓은 `<path>`/`<circle>`/`<ellipse>` 로 직접 그린다. 외부 이미지·폰트·Lottie 금지. 파일: 웹 `frontend/src/components/Intro.tsx` + `Intro.module.css` / GUI `gui/renderer/src/shared/components/Intro.tsx` + `Intro.module.css`(복제 · 게이트가 SVG 구조 마커 문자열 일치 확인).
 
-### 4.2 스토리보드 (총 2.0초 · 시계 `t`)
+### 4.2 스토리보드 (총 2.0초 · 시계 `t` · 전 구간 입력=건너뛰기)
 배경은 **앱의 `--color-bg`**(테마 배경과 동일)다 — 인트로가 끝날 때 배경이 바뀌는 큰 휘도 점프가 없고, 사라지는 것은 "그림"뿐이다.
 
 | 구간 | 장면 |
@@ -116,7 +127,6 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 | **0.30–0.75초 · 개미 탑승** | 개미 3마리가 좌에서 우로 미끄러지듯(걷기 다리 교번 없음 — 몸 전체 translateX 1회) 로켓 해치로 들어간다. 도착 순서마다 55ms 지연. 마지막 개미가 들어가면 로켓 창 안에 개미 얼굴 3점이 보인다(정적). |
 | **0.75–1.30초 · 이륙** | 로켓이 위로 가속(ease-in)하며 지평선을 떠난다. 배기 불꽃은 로켓 꼬리에 붙은 삼각형이 **scaleY 0.3→1** 로 **한 번 부드럽게 길어질 뿐**(밝기·색 변화 없음, 깜빡임 없음). 지구는 아래로 서서히 내려가며(translateY) 작아 보이기 시작한다. |
 | **1.00–1.70초 · 카메라 확대** | 장면 전체 그룹이 로켓 이동선을 향해 **scale 1→2.4**(transform-origin 로켓 위쪽) — "날아가며 확대되는" 느낌. 지구 곡률이 화면 아래로 빠지고 로켓이 화면 상단으로 올라간다. |
-| **1.20초 · 입력 개방** | 오버레이 `pointer-events:none` 으로 전환(§4.4). 이후는 순수 시각. |
 | **1.50–2.00초 · 페이드인** | 오버레이 전체 opacity 1→0(500ms, ease-out)로 **앱 화면이 서서히 드러난다**(사용자 요청). 로켓은 위로 빠져나가며 함께 사라진다. 2.00초에 오버레이 언마운트. |
 
 개미 3마리는 스프라이트 하나(`<symbol>`)를 `<use>` 로 3회 쓰고 색 변주 없음. 총 SVG 요소 약 40개 — 모바일에서도 가볍다.
@@ -128,21 +138,18 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 - 빨강/파랑 상승·하락 의미색(`--color-up/down`)은 **쓰지 않는다**(바다 파랑이 "하락"으로 읽히는 일을 막는다 — 인트로 바다는 별도 `--intro-earth` 토큰).
 
 ### 4.4 건너뛰기 · 입력 · START
-- 0~1.2초 동안 오버레이는 입력을 받는다: **클릭/터치/아무 키**(Esc·Enter·Space 포함) → 즉시 **150ms 페이드아웃**으로 종료. 이때 입력은 **소비**(아래 앱으로 통과시키지 않는다 — 건너뛰려던 클릭이 START/STOP 을 누르면 안 된다).
-- 1.2초 이후는 `pointer-events:none` — **START 등 모든 조작이 통과**한다. 따라서 **인트로가 조작을 막는 최대 시간은 1.2초**(건너뛰기로 더 짧아짐). 사용자 한도 2초 이내.
+- **[추가 판정] 전 구간(0~2.0초) 오버레이는 입력을 받는다:** **클릭/터치/아무 키**(Esc·Enter·Space 포함) → 즉시 **150ms 페이드아웃**으로 종료. 입력은 **소비**(아래 앱으로 통과시키지 않는다 — 건너뛰려던 클릭이 START/STOP 을 누르면 안 된다). ⛔ `pointer-events:none` 전환(1.2초 입력 개방)은 하지 않는다. 종료(자연·건너뛰기) 뒤 오버레이는 DOM 에서 제거. 따라서 인트로가 조작을 막는 최대 시간은 2.0초이고 건너뛰기로 더 짧아진다.
 - 오버레이 `aria-hidden="true"` · 포커스를 가져가지 않는다(키 캡처는 `window` keydown 리스너 1개, 종료 시 해제). 스크린 리더에는 존재하지 않는 것과 같다.
 - 이벤트 핸들러 존재는 게이트로 잰다(`G-AT3` ⓓ).
 
-### 4.5 안전 경고와의 공존
-1. **구조적 해소(본체):** 헤더 비가림(§4.1)이라 `live` 배지·단절·스키마 미달·낡은 데이터 경고는 인트로 중에도 그대로 보이고, 인트로 CSS 는 그 요소에 닿지 않는다.
-2. **즉시 종료(보강):** 인트로 중 `live` 모드이거나 안전 경고(단절·stale·스키마 미달·`SafetyBanners` 활성)가 한 건이라도 켜지면 인트로는 **150ms 페이드로 즉시 종료**한다. `Intro` 가 받는 `suppress: boolean` prop 의 원천은 `Main.tsx`/`App.tsx` 가 이미 계산하는 값들의 OR 이다(착수 시 변수명 실측 — 새 판정 로직 금지, 기존 불리언 재사용). 데이터 미도착(조회 전)은 경고가 아니다(켜지지 않음).
-3. **`live` 는 인트로 자체를 생략:** 마운트 시점에 `live` 가 확정돼 있으면(GUI: `useDaemon` 모드 / 웹: 하트비트 `mode`) 처음부터 렌더하지 않는다. 돈이 실제로 걸린 모드에서 장식을 틀지 않는다는 일관성(§Q3).
+### 4.5 안전 경고와의 공존 — [Q2·Q3 사용자 판정으로 개정]
+`live`·안전 경고에 의한 인트로 자동 생략/즉시 종료는 **하지 않는다**(Q3). 헤더도 덮는다(Q2). 남는 안전장치는 §0.1 목록(건너뛰기 · 앱 마운트 비지연 · 세션당 1회 · 종료 후 DOM 제거)이 전부다. 인트로 생략의 유일한 기준은 옵션 '애니메이션 스킵' 이다.
 
-### 4.6 reduced-motion
-`prefersReducedMotion()` 이면 **인트로를 렌더하지 않는다**(정지 프레임 0.3초도 두지 않음 — 가장 단순하고 안전하다). 페이드인도 없다.
+### 4.6 reduced-motion — [Q3 해석]
+인트로 생략은 옵션 '애니메이션 스킵' 하나로 판정한다. OS reduce 는 그 옵션의 **초기값**만 정한다(§0.1 해석). 스킵이면 인트로를 렌더하지 않는다(정지 프레임 없음).
 
 ### 4.7 첫 페인트
-오버레이 표시 여부는 **첫 렌더에서 동기 결정**(`useState(() => shouldShowIntro())`)한다 — 앱이 먼저 보였다가 인트로가 덮는 깜빡임을 막는다. 결정 입력은 prefs·reduced·세션 플래그·live 여부뿐(비동기 데이터 대기 없음).
+오버레이 표시 여부는 **첫 렌더에서 동기 결정**(`useState(() => shouldShowIntro())`)한다 — 앱이 먼저 보였다가 인트로가 덮는 깜빡임을 막는다. 결정 입력은 스킵 옵션·세션 플래그뿐(비동기 데이터 대기 없음).
 
 ---
 
@@ -175,6 +182,7 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 
 - **방식:** 진입 애니메이션만(§1.3). `TabShell` 의 `.panelInner` 에 `key={override ? 'override' : current.key}` 를 주어 탭 변경 시 새 노드로 마운트 → CSS `@keyframes tabEnter { from { opacity: 0; transform: translateY(var(--motion-tab-shift)) } to { opacity: 1; transform: none } }` 를 `.panelInner` 에 `animation: tabEnter var(--motion-tab-ms) var(--motion-ease) backwards`(= **`both` 아님**: 종료 후 transform 이 남아 `position:fixed` 자손의 기준 박스를 바꾸는 부작용 방지).
 - **첫 마운트 면제:** 인트로·앱 최초 표시와 겹치지 않게 `prevActive` ref 로 **최초 렌더에는 클래스를 붙이지 않는다**(탭이 바뀐 렌더에서만 `styles.panelEnter`).
+- **게이트 대체:** AT-1 의 G-AT1 ⓕ(두 트리 CSS 전역 `@keyframes`·`animation` 0건)는 AT-2 가 첫 애니메이션을 더하는 순간 깨진다 — **ⓕ → G-AT2 ⓑ 로 대체**한다(`tabEnter` 가 `.panelInner` 계열에만 선언). AT-2 착수 때 ⓕ 를 지운다.
 - **크기:** 160ms · 이동 6px · 옵션 토글 없음(작아서 거슬리지 않음 — §Q5). 퇴장 없음.
 - **고정 헤더 제외:** 애니메이션은 `.panelInner` 한 요소에만 선언한다. `header`/`banners`/`rail` 셀렉터에 `animation` 0건(게이트).
 - **웹 하단 탭 레일(모바일):** 방향성 슬라이드(좌우) 대신 **수직 6px + 페이드**를 택한다 — 레일이 드래그 스크롤 가능한 탭 스트립이라 좌우 이동은 스와이프 제스처로 오해된다. `transform`/`opacity` 만 → 컴포지터 처리, 저사양 폰에서도 프레임 드롭 없음. `fill` 탭(보유·포착 보드: 내부 스크롤)에서도 `.panelInner` 가 높이를 채우므로 애니 중 레이아웃 변경이 없다.
@@ -195,9 +203,9 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 
 규약: 소스 grep 과 값 단언을 함께 · 역주입으로 잡히는지 확인 · 실패 판정은 exit code.
 
-- **G-AT1** ⓐ 두 `index.css` 에 `prefers-reduced-motion: reduce` 블록 존재 · ⓑ 두 `index.css` 의 `--motion-*` 토큰 값 일치 · ⓒ `motionPrefs` 두 벌의 키 접두를 제외한 본문 일치 · ⓓ `prefersReducedMotion` 의 `matchMedia` 부재 시 `true` 반환 단언(값 테스트).
+- **G-AT1(구현됨 · ⓐ~ⓕ)** ⓐ 두 `index.css` 에 `prefers-reduced-motion: reduce` 블록 존재 · ⓑ 두 `index.css` 의 `--motion-*` 토큰 값 일치 · ⓒ `motionPrefs` 두 벌의 키 접두를 제외한 본문 일치 · ⓓ `prefersReducedMotion` 의 `matchMedia` 부재 시 `true` 반환 단언(값 테스트).
 - **G-AT2** ⓐ `StatusBar`·`SafetyBanners`·`HeartbeatBanner`(웹)/`DaemonStatusBar`(GUI)·`TabShell.module.css` 의 `.header`/`.banners`/`.rail` 규칙에 `animation`·`@keyframes` 0건 · ⓑ `tabEnter` 가 `.panelInner` 계열에만 선언 · ⓒ `animation` 선언에 `both`/`forwards` 0건(transform 잔존 방지).
-- **G-AT3** ⓐ `Intro.module.css` 에 `infinite`·`alternate` 0건 · ⓑ `@keyframes` 안에 `transform`·`opacity` 외 속성 0건 · ⓒ hex 리터럴 0건(`--intro-*` 토큰만) · ⓓ `Intro.tsx` 에 `keydown`·`pointerdown` 건너뛰기 핸들러 존재 + `pointer-events: none` 전환 존재 · ⓔ `INTRO_MS ≤ 2000` 단언 · ⓕ `App.tsx` 에서 `Intro` 가 `TabShell` 자식 마운트를 조건부로 감싸지 않음(`{introDone && <TabShell` 형태 0건 — 앱 마운트 지연 금지) · ⓖ 외부 `url(http`·`@import`·`<image`·`.png`·`.svg` 파일 import 0건.
+- **G-AT3** ⓐ `Intro.module.css` 에 `infinite`·`alternate` 0건 · ⓑ `@keyframes` 안에 `transform`·`opacity` 외 속성 0건 · ⓒ hex 리터럴 0건(`--intro-*` 토큰만) · ⓓ `Intro.tsx` 에 `keydown`·`pointerdown` 건너뛰기 핸들러 존재 + 입력 소비(`stopPropagation`/`preventDefault`) 존재 + ⛔ `pointer-events: none` 0건(전 구간 입력 소비) + 종료 시 언마운트 · ⓔ `INTRO_MS ≤ 2000` 단언 · ⓕ `App.tsx` 에서 `Intro` 가 `TabShell` 자식 마운트를 조건부로 감싸지 않음(`{introDone && <TabShell` 형태 0건 — 앱 마운트 지연 금지) · ⓖ 외부 `url(http`·`@import`·`<image`·`.png`·`.svg` 파일 import 0건.
 - **G-AT4** ⓐ `chart-draw` 기본값 단언(부재 → 꺼짐) · ⓑ `CandleChart`/`TrackRecordChart` 두 벌에 `revealKey` 또는 마운트 1회 가드 존재 · ⓒ `stroke-dashoffset`·`getTotalLength` 0건(non-scaling-stroke 와 충돌) · ⓓ `cancelAnimationFrame` 정리 존재.
 - **G-AT5(의존성)** 두 `package.json` 에 framer-motion·gsap·lottie·react-spring·animate.css 류 0건(이름 목록 grep).
 - **두 트리 동형:** 웹/GUI 파일 쌍 목록을 게이트가 열거해 한쪽만 있으면 실패(옛 `diff` 드리프트 전례).
@@ -208,13 +216,22 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 
 ## §9. 사용자 판정 질문 (권고안 포함)
 
-- **Q1. 인트로 길이 2.0초(조작 차단 최대 1.2초 · 이후 페이드 0.5초 통과)로 확정할까?** — 권고: 예. 더 길게 원하면 늘릴 수는 있으나 START 막힘 시간은 늘리지 않는다(입력 개방 1.2초 고정).
+- **Q1. 인트로 길이 2.0초로 확정할까?** — **판정: 승인(2.0초). 추가 판정으로 입력 개방(1.2초)은 폐기 — 전 구간 입력=건너뛰기·소비.**
 - **Q2. 인트로를 고정 헤더 아래 본문 영역에만 깔까(권고) vs 화면 전체를 덮을까?** — 권고: **본문만.** 전체를 덮으면 `live` 배지·단절 경고가 인트로 동안 가려져 "늦게 나타나는 안전 표시"가 된다. 대가: 헤더 줄은 인트로 동안에도 보임(상단 얇은 띠).
+  - **판정: 화면 전체**(권고 뒤집음 · §0.1)
 - **Q3. `live` 모드이거나 안전 경고가 켜지면 인트로 생략/즉시 종료할까?** — 권고: 예(§4.5). 아니라면 헤더 비가림(Q2)만으로 간다.
+  - **판정: 옵션 '애니메이션 스킵' 일 때만 생략**(§0.1)
 - **Q4. 인트로를 끄는 옵션(`화면 효과` 메뉴)을 둘까? 웹은 새로고침마다가 아니라 세션당 1회로 할까?** — 권고: 둘 다 예. 매 새로고침 재생은 모바일 웹에서 피로를 만든다.
+  - **판정: 세션당 1회**
 - **Q5. 탭 전환(AT-2)은 옵션 없이 항상 켤까(reduce 제외)?** — 권고: 예(160ms·6px 로 미미함). 거슬리면 `MotionMenu` 에 항목 추가.
+  - **판정: 항상**
 - **Q6. `TrackRecordChart` 는 탭에 들어올 때마다(마운트마다) 그릴까, 세션 첫 1회만 그릴까?** — 권고: 마운트마다(옵션을 켠 사용자는 그리는 모습을 보려는 것). 소음이면 세션 1회로 좁힌다.
+  - **판정: 진입마다**
 - **Q7. 차트 그리기 700ms · 좌→우 clip reveal 로 확정할까?** — 권고: 예. (선 끝이 펜처럼 그려지는 `dashoffset` 느낌은 non-scaling-stroke 때문에 불가 — §1.4. 필요하면 차트의 stroke 방식을 바꾸는 별도 판정.)
+  - **판정: 승인**
 - **Q8. `MotionMenu` 위치를 양쪽 `ThemeToggle` 옆으로 둘까?** — 권고: 예(웹엔 설정 화면이 없고 GUI `SettingsView` 는 `.env` 전용이라 취향 값을 넣으면 책임이 섞인다).
+  - **판정: 승인**
 - **Q9. 인트로 일러스트(지구·개미 3마리·로켓) 아트 방향 — 단순 평면 실루엣(권고) vs 디테일 많은 그림?** — 권고: 평면 실루엣. 3테마·엑셀 테마 호환, SVG 용량·모바일 성능 모두 유리.
+  - **판정: 평면 실루엣**
 - **Q10. AT-5(변화 하이라이트)는 이번 범위에서 보류 유지로 확정할까?** — 권고: 예.
+  - **판정: 권고대로(보류)**
