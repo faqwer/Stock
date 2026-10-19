@@ -36,7 +36,27 @@ interface FieldMeta {
   /** 입력칸 아래 한 줄 안내. 기본값이 있는 항목은 그 값을 여기 적는다. */
   hint?: string
   placeholder?: string
+  /** 있으면 입력칸 대신 선택형. 값이 목록 밖(손편집)이면 그대로 보여 준다. */
+  options?: { value: string; label: string }[]
 }
+
+/**
+ * 장전 LLM 뉴스 점검(M1-S 섀도 관측). 값 목록은 main `PREMARKET_LLM_PROVIDER_VALUES` 와 같아야 한다(`G-LX-GUI`).
+ * ⛔ 계획 적용을 켜는 항목이 아니다 — 관측 on/off 일 뿐이다.
+ */
+const LLM_FIELDS: FieldMeta[] = [
+  {
+    key: 'PREMARKET_LLM_PROVIDER',
+    label: '뉴스 점검 (관측 전용)',
+    secret: false,
+    required: false,
+    options: [
+      { value: 'off', label: '끔 (기본)' },
+      { value: 'claude-cli', label: 'Claude Pro 구독 (claude-cli)' },
+    ],
+    hint: '계획에는 반영되지 않는 관측 전용입니다 — 켜도 매매는 달라지지 않고 완료 알림에 1줄만 붙습니다. PC 한 대에서만 켜세요. 켜기 전에 과금 차단(구독 로그인, API 키 없음)을 확인하세요(스펙 §11-3). 저장하면 다음 장전 브리핑 시작 때부터 반영됩니다(GUI 재시작 불필요 · 브리핑·데몬이 도는 동안은 저장이 잠깁니다).',
+  },
+]
 
 const KIS_FIELDS: FieldMeta[] = [
   {
@@ -249,6 +269,24 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           {f.label}
         </label>
         <div className={styles.inputRow}>
+          {f.options ? (
+            <select
+              id={`env-${f.key}`}
+              className={styles.input}
+              disabled={locked}
+              value={value === '' ? f.options[0].value : value}
+              onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
+            >
+              {value !== '' && !f.options.some((o) => o.value === value) && (
+                <option value={value}>잘못된 값: {value} (엔진은 설정 오류로 봅니다)</option>
+              )}
+              {f.options.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          ) : (
           <input
             id={`env-${f.key}`}
             className={`${styles.input} ${isMissing && !draft[f.key] ? styles.inputMissing : ''}`}
@@ -263,6 +301,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
             value={value}
             onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
           />
+          )}
           {masked && (
             <span
               className={`${styles.fieldState} ${state?.set ? styles.fieldStateSet : ''}`}
@@ -460,6 +499,15 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
             확인해야 합니다. 모의투자 계좌에는 ①②가 적용되지 않습니다.
           </p>
         </details>
+      </section>
+
+      {/* ── 선택: 장전 뉴스 점검 (M1-S 섀도 관측) ── */}
+      <section className={styles.section}>
+        <div className={styles.sectionHead}>
+          <h3 className={styles.sectionTitle}>장전 뉴스 점검</h3>
+          <span className={styles.sectionNote}>선택 · 관측 전용</span>
+        </div>
+        {LLM_FIELDS.map(renderField)}
       </section>
 
       {/* ── 고급 ── */}

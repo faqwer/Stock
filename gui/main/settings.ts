@@ -107,6 +107,16 @@ const secretLike =
 const TELEGRAM_BOT_RE = /^\d{6,}:[A-Za-z0-9_-]{30,}$/
 const TELEGRAM_CHAT_RE = /^-?\d{5,}$/
 
+/**
+ * 장전 LLM 뉴스 점검(`M1-S` 섀도 관측)의 켜기/끄기 값 (`PREMARKET_LLM_PROVIDER`).
+ *
+ * 엔진 `providerSetting`(scripts 의 장전 뉴스 점검 모듈) 이 받는 값 = `off` + `llm-providers.mjs::PROVIDERS` 의 키.
+ * ⚠️ 2벌이다(⛔ `gui/main` 이 스크립트 모듈을 import 하지 마라 · 후보 `P`) — 게이트 `G-LX-GUI` 가 값 동일성을 잰다.
+ * ⛔ 이 키는 관측 on/off 일 뿐 **계획 적용과 무관**하다 — 적용을 켜는 값을 여기 더하지 마라(M1-A 는 리뷰를 거친 커밋).
+ * 빈 값(키 삭제) = 끔이라 `지우기`는 따로 허용된다. 대소문자·공백 정규화 금지(엔진도 안 한다).
+ */
+const PREMARKET_LLM_PROVIDER_VALUES = ['off', 'claude-cli']
+
 const posInt =
   (label: string) =>
   (v: string): string | null =>
@@ -192,6 +202,13 @@ const FIELDS: Record<string, FieldSpec> = {
       /^https:\/\/[^\s/#?]+(\/[^\s#?]*)?$/.test(v.trim())
         ? null
         : '웹 앱 주소: https://<프로젝트>.vercel.app 형식이어야 합니다 (? 나 # 은 넣지 마세요).',
+  },
+  PREMARKET_LLM_PROVIDER: {
+    secret: false,
+    validate: (v) =>
+      PREMARKET_LLM_PROVIDER_VALUES.includes(v)
+        ? null
+        : `장전 뉴스 점검: ${PREMARKET_LLM_PROVIDER_VALUES.join(' / ')} 중 하나여야 합니다.`,
   },
   POLL_HOLDING_SEC: { secret: false, validate: posInt('보유 폴링 주기') },
   POLL_WATCH_SEC: { secret: false, validate: posInt('관심 폴링 주기') },

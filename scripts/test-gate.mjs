@@ -15113,6 +15113,22 @@ check('G-TG6 ⓑ 값 단언 — 플레이스홀더·짧은 값은 떨어지고 �
   }
 })
 
+await check('G-LX-GUI 🚨 PREMARKET_LLM_PROVIDER 허용 값 — 엔진(off+PROVIDERS 키) ↔ gui/main/settings.ts ↔ SettingsView', async () => {
+  const LX_PROVIDERS_FOR_GUI = (await import('./llm-providers.mjs')).PROVIDERS
+  const ENRICH_FOR_GUI = await import('./enrich-candidates.mjs')
+  // 갈리면 GUI 가 통과시킨 값을 엔진이 CONFIG_INVALID 로 거부하거나, 엔진이 받는 값을 GUI 가 못 고른다.
+  const eng = ['off', ...Object.keys(LX_PROVIDERS_FOR_GUI)].sort()
+  const m = /const PREMARKET_LLM_PROVIDER_VALUES = \[([^\]\n]*)\]/.exec(TG3_SETTINGS_TS)
+  assert.ok(m, 'settings.ts 에 PREMARKET_LLM_PROVIDER_VALUES 가 없다')
+  const gui = [...m[1].matchAll(/'([^']*)'/g)].map((x) => x[1]).sort()
+  assert.deepEqual(gui, eng, 'GUI 허용 값과 엔진 providerSetting 허용 값이 갈렸다')
+  assert.ok(/PREMARKET_LLM_PROVIDER:\s*\{\s*secret: false,/.test(TG3_SETTINGS_TS), 'FIELDS 에 키가 없거나 secret 이다')
+  const opts = [...(/key: 'PREMARKET_LLM_PROVIDER'[\s\S]*?options: \[([\s\S]*?)\],\s*hint/.exec(TG3_SETTINGS_VIEW)?.[1] ?? '').matchAll(/value: '([^']*)'/g)].map((x) => x[1]).sort()
+  assert.deepEqual(opts, eng, 'SettingsView 선택지가 엔진 허용 값과 갈렸다')
+  // 값 단언 — 엔진 판정으로 GUI 목록 전부가 off/ok 여야 한다.
+  for (const v of gui) assert.notEqual(ENRICH_FOR_GUI.providerSetting({ PREMARKET_LLM_PROVIDER: v }).kind, 'invalid', v)
+})
+
 check('G-TG10 ⓐ 🚨 미설정 마커 2벌 동일 — telegram-test.mjs ↔ daemonControl.ts ↔ dist', () => {
   const cli = /const SKIPPED_MARKER = '([^']+)'/.exec(TG3_TELEGRAM_TEST)
   const gui = /const TELEGRAM_SKIPPED_MARKER = '([^']+)'/.exec(TG3_DAEMON_CONTROL_TS)
