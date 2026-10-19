@@ -76,12 +76,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `CB` — **부팅 때 미러 스키마 확인의 일시 실패를 60초 재시도로** (2026-10-19 · `43f2484` · 종결)
+
+10/19 mini_pc 자연 발생 장애(Supabase PostgREST 연결 풀 타임아웃 `PGRST003` → `503 PGRST002` · ~09:57 KST)에서 실물 확인을 마쳤다 — 08:55 기동 · 재시도 60초 · 09:58:14 61회째 지연 활성(v30) · 웹 `daemon_logs` 1건 · 복구 텔레그램 *"부팅 후 63분"* · 하트비트 신선 · `[commands]` 기준 시각 유도값(부팅보다 이른 쪽) · 오경보 0. 기록은 [스펙(아카이브)](archive/WORK-2026-10-12-cb-mirror-schema-retry.md) §9.1.
+
 ### 후보 `CM` — **08:55 자동 START 를 재배치 락·GUI 재배치·장후 정산 중이면 지연으로** (2026-10-18 · `aebc9e8` · 종결)
 
 수동 동기화·재배치가 락을 쥔 순간이나 GUI 재배치·장후 정산 실행 중에 08:55 자동 START 가 발화하면 차단·실패로 그날 슬롯을 소비하던 경로를 닫았다 — `tickAutoStart` 지연 사유에 셋을 더하고(09:20 상한·알림 공유 · 면제 술어 0) GUI 재배치 락 판독에 엔진과 같은 10분 나이 상한. `gui/main/daemonControl.ts` 하나 · 게이트 `G-CM1~4` · 리뷰 차단 0 · 실물 확인 대상 없음(재현이 수 ms 창). [스펙(아카이브)](archive/WORK-2026-10-18-cm-sync-lock-autostart-defer.md)
-
-### 후보 `CL` — **전략 정원을 보유 포함으로** (2026-10-14 · 커밋 · 실물 확인 대기)
-
-커밋 `6d7c88a` · mini_pc 배포 19:45 · 스펙 [`WORK-2026-10-14-cl-strategy-capacity-holdings.md`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) · 리뷰 1회 차단 0 · `G-CL1~6` · test-gate 937(O-3 환경 실패 1 기존) · 역주입 ①~⑪.
-정원 = 그 전략 단기 매매 **동시 보유** 상한 — `build-plan` 배정 잔여 = 정원 − 보유 · 데몬 `evaluateEntry` 이중 방어(월간 보유 면제 · 맵 부재 생략) · 1단계 15건 컷은 정원 찬 전략 전용 행을 부합 묶음 **뒤로**(제외 0 · 판독 실패 = 재정렬 생략) · 귀속 불명 보유 = 모든 전략 +1 · 초과 보유는 팔지 않는다 · 판독·계수 원천 `engine/state.mjs` · ⚠️ **두 PC 같은 날 배포**(옛 빌드 데몬은 R4 를 모른다).
-
