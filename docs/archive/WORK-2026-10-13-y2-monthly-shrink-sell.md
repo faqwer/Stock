@@ -268,7 +268,7 @@ D2 에 CORRECTION 으로 완화(H6 히스테리시스)되면 → D2 계획 배�
 | **E2** | `factorDocProblem` export? | ✅ `engine/sync/decide.mjs:783` `export function factorDocProblem` · `:795` `factorGenCmp` 도 export | 그대로 import |
 | ~~E3~~ | 스냅샷 `scored[].factorRank` | ✅ 상위 10건 · `factorRank` 있음 | — |
 | **E4** | `build-plan.mjs` import 부작용 | **CLI 는 가드 안**(`:1642` `import.meta.url` 비교 · 락 획득도 `main()` 안) · 최상위 import 는 KIS 모듈(`balance`·`quote`·`limiter`) — 호출 0 · 부수 효과는 limiter stderr 1줄(이미 `core-monthly` 전이 import 로 나는 것과 같다) · `apply-plan.mjs:32` 가 이미 라이브러리로 import 한 선례. **그러나 순환이 있다** — 판정 함수가 있는 `core-monthly.mjs` 를 `build-plan.mjs:49-56` 이 import 하므로, `core-monthly` 가 `build-plan` 을 import 하면 순환 | **이동 확정 (R6):** `REGIME_MULTIPLIER`·`regimeMultiplierFor` → `engine/state.mjs` · `build-plan` 은 재수출 |
-| **E5** | mini_pc `state/premarket-stage1-*.json` 이 거래일마다 있는가 | ⏳ **mini_pc 확인 필요**(이 PC 에서 불가). LHJ2-PC 는 9/22·23·28·29·30·10/1 만 있다(운영 PC 가 아님) | **구현 착수 조건 아님 — 첫 발동 전 확인 항목.** 공백이 잦으면 Q7 (A) 의 exit 2 가 DOWNTREND·노출 초과 날마다 날 수 있다 → 그때 기획자에게 되돌린다. 백로그 실측 대장에 등록 |
+| **E5** | mini_pc `state/premarket-stage1-*.json` 이 거래일마다 있는가 | ✅ **통과 2026-10-19(mini_pc 판독)** — 운영 호스트가 된 10/02 이후 거래일 10/02·06·07·08·12~16·19 전부 존재(공백 0 · `isTradingDay` 기준 · 10/05·10/09 휴장). 09/23~10/01 은 운영 이전이라 LHJ2-PC 에 있다(위). 이전 기록: LHJ2-PC 는 9/22·23·28·29·30·10/1 만 있다(운영 PC 가 아님) | **구현 착수 조건 아님 — 첫 발동 전 확인 항목.** 공백이 잦으면 Q7 (A) 의 exit 2 가 DOWNTREND·노출 초과 날마다 날 수 있다 → 그때 기획자에게 되돌린다. 백로그 실측 대장에 등록 |
 
 ## 11. 검증 방법 · 실물 확인
 
