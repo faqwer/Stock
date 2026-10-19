@@ -634,6 +634,7 @@ PREMARKET_LLM_PROVIDER=
 1. `node scripts/test-gate.mjs` 전부 ✅ + §9 역주입 ②~㉔(23건)이 각각 exit ≠ 0.
 2. `STOCK_ROOT=<임시>` 에 1단계 픽스처를 두고 `node scripts/enrich-candidates.mjs --stage1 <픽스처>` — 제공자 미설정·`CONFIG_INVALID` 경로(실 spawn 0).
 3. **봉인 실물(과금 0 · = 옛 M0-c-6 · mini_pc · `.env` 옵트인 전 · 구독 사용 1~2회):** 같은 명령을 `ANTHROPIC_API_KEY=sk-ant-dummy` 를 부모 env 에 넣고 실 `claude` 로 1회 → enrich 파일 `status` 가 `OK` 이거나(env 제거가 작동해 구독으로 감 · `guard.apiKeySource === 'none'`) `BILLING_GUARD` 여야 하고, **`guard.apiKeySource === 'ANTHROPIC_API_KEY'` 인 `OK` 는 결함**이다. `claude auth logout` 상태에서 1회 → `BILLING_GUARD` · 본 호출 spawn 0(stdout 로그).
+   ✅ **실물 통과 2026-10-19 23:44 KST(mini_pc · HEAD `ccfca89` · 임시 STOCK_ROOT · 10/08 1단계 15종목):** A(`ANTHROPIC_API_KEY=sk-ant-dummy`) → `status OK` · guard `claude.ai`/`firstParty`/`pro`/**`apiKeySource none`** · init 도구 `StructuredOutput·WebFetch·WebSearch` · MCP 0 · 27초 · 제외 0. B(로그아웃 대신 빈 `CLAUDE_CONFIG_DIR` — `auth status` `loggedIn:false` 확인 · 실제 logout 은 mini_pc 세션 로그인을 풀어 쓰지 않음) → `BILLING_GUARD` · 1.8초 · guard/init null(본 호출 spawn 0). 구독 사용 1회 · KIS 0. 관찰: `searchCount 0` ↔ `toolUseCounts.WebSearch 2` — 전자는 본 모델 usage `server_tool_use.web_search_requests`, 후자는 stream 의 tool_use 블록 수라 축이 다르다(CLI 의 WebSearch 가 서버 도구 집계에 안 잡힘 · 결함 아님 · 섀도 관측 판정에는 `toolUseCounts` 를 본다).
 4. `npm --prefix gui run build:renderer` · `build:main` 통과(세션 규약).
 5. 실물(옵트인 뒤 첫 거래일): §7.3 첫날 체크리스트 C1~C12.
 6. 실물(제공자 끈 날 · 로그아웃한 날): 계획 후보 = 1단계 후보 · 섀도 줄 규칙대로(꺼짐 → 줄 없음 · 로그아웃 → `차단 — 구독 확인 불가`).
