@@ -1,0 +1,273 @@
+/*
+ * 시작 인트로(후보 AT · AT-3) — 2.0초 · 전체 화면 오버레이 · 전 구간 입력 = 건너뛰기.
+ * 규칙(G-AT3): transform·opacity 만 애니메이션 · 반복/교번 0 · 색은 --intro-* 토큰뿐.
+ * 모든 애니메이션이 2000ms 전 구간을 덮는다(마지막 키프레임이 홀드) — 종료 상태 유지용 fill-mode 를 쓰지 않는다.
+ * .root 기본 opacity 는 0 이다: 애니메이션이 끝난 프레임에 오버레이가 불투명으로 되돌아가 깜빡이지 않게.
+ * 시간 상수의 소유자는 Intro.tsx 의 INTRO_MS 이고 여기 2000ms 는 그 값과 같아야 한다(게이트가 잰다).
+ */
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  background: var(--color-bg);
+  opacity: 0;
+  cursor: default;
+  user-select: none;
+  touch-action: none;
+  animation: introFade 2000ms linear 1;
+}
+
+.leaving {
+  transition: opacity 150ms ease-out;
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.stage {
+  will-change: opacity;
+  animation: introStage 2000ms linear 1;
+}
+
+.scene {
+  will-change: transform;
+  transform-box: view-box;
+  transform-origin: 285px 380px;
+  animation: introCamera 2000ms linear 1;
+}
+
+.earthG {
+  will-change: transform;
+  animation: introEarth 2000ms linear 1;
+}
+
+.rocketG {
+  will-change: transform;
+  animation: introRocket 2000ms linear 1;
+}
+
+.flame {
+  fill: var(--intro-flame);
+  transform-box: fill-box;
+  transform-origin: 50% 0%;
+  animation: introFlame 2000ms linear 1;
+}
+
+.faces {
+  animation: introFaces 2000ms linear 1;
+}
+
+.ant1 {
+  animation: introAnt 1700ms linear 300ms 1 backwards;
+}
+.ant2 {
+  animation: introAnt 1645ms linear 355ms 1 backwards;
+}
+.ant3 {
+  animation: introAnt 1590ms linear 410ms 1 backwards;
+}
+
+.earth {
+  fill: var(--intro-earth);
+}
+.atmo {
+  fill: none;
+  stroke: var(--intro-earth);
+  stroke-width: 3;
+  stroke-opacity: 0.35;
+}
+.land {
+  fill: var(--intro-land);
+}
+.rocket {
+  fill: var(--intro-rocket);
+}
+.accent {
+  fill: var(--intro-rocket-accent);
+}
+.ant {
+  fill: var(--intro-ant);
+  stroke: var(--intro-ant);
+}
+
+@keyframes introFade {
+  0% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes introStage {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes introCamera {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1);
+    animation-timing-function: ease-in-out;
+  }
+  85% {
+    transform: scale(2.4);
+  }
+  100% {
+    transform: scale(2.4);
+  }
+}
+
+@keyframes introEarth {
+  0% {
+    transform: translateY(40px);
+    animation-timing-function: ease-out;
+  }
+  15% {
+    transform: translateY(0);
+  }
+  37.5% {
+    transform: translateY(0);
+    animation-timing-function: ease-in-out;
+  }
+  65% {
+    transform: translateY(60px);
+  }
+  100% {
+    transform: translateY(90px);
+  }
+}
+
+@keyframes introRocket {
+  0% {
+    transform: translateY(0);
+  }
+  37.5% {
+    transform: translateY(0);
+    animation-timing-function: ease-in;
+  }
+  65% {
+    transform: translateY(-250px);
+  }
+  100% {
+    transform: translateY(-1000px);
+  }
+}
+
+@keyframes introFlame {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.3);
+  }
+  37.4% {
+    opacity: 0;
+    transform: scaleY(0.3);
+  }
+  37.5% {
+    opacity: 1;
+    transform: scaleY(0.3);
+  }
+  65% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes introFaces {
+  0% {
+    opacity: 0;
+  }
+  37.4% {
+    opacity: 0;
+  }
+  37.5% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes introAnt {
+  0% {
+    opacity: 1;
+    transform: translateX(0);
+    animation-timing-function: ease-in-out;
+  }
+  21% {
+    opacity: 1;
+    transform: translateX(var(--dx));
+  }
+  21.01% {
+    opacity: 0;
+    transform: translateX(var(--dx));
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(var(--dx));
+  }
+}
+
+/*
+ * OS 동작 줄이기 예외(사용자 판정 2026-10-19) — 인트로는 옵션 '애니메이션 스킵' 하나로만 생략한다.
+ * 옵션이 '재생'이면 OS reduce 여도 정상 속도로 재생해야 하는데 index.css 의 전역 reduce 블록
+ * (`*` · animation-duration 0.01ms !important)이 이기므로, 같은 !important 를 더 높은 명시도(.클래스)로
+ * 인트로 규칙에만 되돌려 선언한다(shorthand 가 duration·delay·iteration-count 를 함께 복원).
+ * 탭 전환·차트 그리기는 reduce 를 그대로 존중한다. 본문은 위 규칙과 같아야 한다(G-AT3 이 잰다).
+ */
+@media (prefers-reduced-motion: reduce) {
+  .root {
+    animation: introFade 2000ms linear 1 !important;
+  }
+  .leaving {
+    transition: opacity 150ms ease-out !important;
+  }
+  .stage {
+    animation: introStage 2000ms linear 1 !important;
+  }
+  .scene {
+    animation: introCamera 2000ms linear 1 !important;
+  }
+  .earthG {
+    animation: introEarth 2000ms linear 1 !important;
+  }
+  .rocketG {
+    animation: introRocket 2000ms linear 1 !important;
+  }
+  .flame {
+    animation: introFlame 2000ms linear 1 !important;
+  }
+  .faces {
+    animation: introFaces 2000ms linear 1 !important;
+  }
+  .ant1 {
+    animation: introAnt 1700ms linear 300ms 1 backwards !important;
+  }
+  .ant2 {
+    animation: introAnt 1645ms linear 355ms 1 backwards !important;
+  }
+  .ant3 {
+    animation: introAnt 1590ms linear 410ms 1 backwards !important;
+  }
+}

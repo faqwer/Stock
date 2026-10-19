@@ -26599,12 +26599,17 @@ function bkAssertBody(body, name, { trade = false } = {}) {
       return out
     }
     const shells = ['frontend/src/components/TabShell.module.css', 'gui/renderer/src/shared/components/TabShell.module.css']
+    // 시작 인트로(AT-3)는 스펙 §4 가 정한 예외 범위 — 정확히 이 두 경로뿐이다(내용은 G-AT3 이 잰다)
+    const introCss = ['frontend/src/components/Intro.module.css', 'gui/renderer/src/shared/components/Intro.module.css']
+    for (const f of [...shells, ...introCss]) assert.ok(existsSync(join(REPO_ROOT_PATH, f)), `${f}: 없음(죽은 단언 방지)`)
     for (const root of ['frontend/src', 'gui/renderer/src']) {
       for (const p of walk(join(REPO_ROOT_PATH, root))) {
+        const rel = relative(REPO_ROOT_PATH, p).split(sep).join('/')
         const s = strip(readFileSync(p, 'utf8'))
-        const isShell = shells.some((f) => p.endsWith(f.split('/').slice(-3).join('/')) && p.includes(root))
+        const isShell = shells.includes(rel)
         if (!isShell) {
-          assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(s), `${p}: TabShell 밖의 모션 선언`)
+          if (introCss.includes(rel)) continue
+          assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(s), `${rel}: TabShell·Intro 밖의 모션 선언`)
           continue
         }
         const decls = [...s.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /(^|[\s;{])animation(-name)?\s*:/.test(m[2]))
@@ -26743,6 +26748,27 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       assert.equal(m.h.revealingRef.current, false, 'cleanup 이 차단을 푼다')
       assert.equal(cancelled, c0 + 1, 'cleanup 이 rAF 를 취소한다')
       assert.equal(m.rect.w, String(616), 'cleanup 후 전체 폭으로 복원')
+      // StrictMode 순서(effect → cleanup → effect): 첫 실행이 완료 전에 정리돼도 두 번째가 다시 그린다
+      // (완료 때만 기억을 찍으므로 key 가드에 걸리지 않는다) — 개발 모드 이중 실행에서 reveal 이 죽지 않는 성질.
+      {
+        globalThis.__rx = {}
+        const memS = { current: null }
+        const hS = mod.useChartReveal('S', true, 600, memS)
+        const rectS = { w: null, setAttribute(n, v) { if (n === 'width') this.w = v } }
+        hS.rectRef.current = rectS
+        const cleanup1 = globalThis.__rx.effect()
+        const r0 = rafs.length
+        cleanup1()
+        assert.equal(hS.revealingRef.current, false, '첫 cleanup 이 차단을 푼다')
+        const cleanup2 = globalThis.__rx.effect()
+        assert.equal(rafs.length, r0 + 1, 'StrictMode 두 번째 effect 가 다시 그린다')
+        assert.equal(hS.revealingRef.current, true, '두 번째 effect 가 재생 중 차단')
+        assert.equal(rectS.w, '0', '두 번째 effect 가 폭 0 에서 시작')
+        assert.equal(memS.current, null, '완료 전에는 기억을 찍지 않는다(첫 effect 가 두 번째를 막지 않는다)')
+        rafs.pop()(performance.now() + 5000) // 가장 최근(두 번째 effect)의 프레임 — 첫 effect 의 것은 cancel 됐다
+        assert.equal(memS.current, 'S', '완료 시 기억')
+        cleanup2()
+      }
       // 기억 객체 없음(곡선): 재마운트마다 재생(Q6 · 진입마다)
       let n = mount('mount')
       rafs.shift()(performance.now() + 5000)
@@ -26756,6 +26782,235 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       delete globalThis.requestAnimationFrame
       delete globalThis.cancelAnimationFrame
       delete globalThis.__rx
+    }
+  })
+
+  check('G-AT3 ⓐ~ⓖ 시작 인트로 — CSS 안전(반복·교번·both/forwards·hex·pointer-events 0 · keyframes 는 transform/opacity) · 토큰 3테마 · 두 벌 동형 · 입력 소비 · 앱 마운트 비지연 · 외부 자산 0', () => {
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
+    const stripTs = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const W = { tsx: 'frontend/src/components/Intro.tsx', css: 'frontend/src/components/Intro.module.css', app: 'frontend/src/App.tsx', idx: AT.cssWeb }
+    const G = { tsx: 'gui/renderer/src/shared/components/Intro.tsx', css: 'gui/renderer/src/shared/components/Intro.module.css', app: 'gui/renderer/src/App.tsx', idx: AT.cssGui }
+    const norm = (s) => s.replace(/^const PREFIX = .*$/m, '').replace(/^const PERSIST_SESSION = .*$/m, '')
+    // 두 트리 동형 — CSS 바이트 동일 · TSX 는 PREFIX·PERSIST_SESSION 두 줄만 다르다 · SVG 마커 일치
+    assert.equal(atRead(W.css), atRead(G.css), 'Intro.module.css 두 벌 동일')
+    assert.equal(norm(atRead(W.tsx)), norm(atRead(G.tsx)), 'Intro.tsx 두 벌(PREFIX·PERSIST_SESSION 제외) 동일')
+    assert.match(atRead(W.tsx), /^const PERSIST_SESSION = true$/m, '웹: 세션 플래그를 sessionStorage 에 둔다')
+    assert.match(atRead(G.tsx), /^const PERSIST_SESSION = false$/m, 'GUI: 렌더러 모듈 변수만(창을 새로 띄우면 재생)')
+    for (const [root, t] of [['web', W], ['gui', G]]) {
+      const tsx = stripTs(atRead(t.tsx))
+      const css = strip(atRead(t.css))
+      // 마커: 지구·로켓·개미 3마리·symbol
+      for (const mk of ['data-intro="root"', 'data-intro="earth"', 'data-intro="rocket"', 'data-intro="ants"', '<symbol id="intro-ant"']) assert.ok(tsx.includes(mk), `${root}: SVG 마커 ${mk}`)
+      assert.equal((tsx.match(/href="#intro-ant"/g) || []).length, 3, `${root}: 개미 3마리`)
+      // ⓐ 반복·교번 · fill-mode both/forwards · pointer-events none
+      assert.ok(!/infinite|alternate/.test(css), `${root}: infinite/alternate`)
+      assert.ok(!/\b(both|forwards)\b/.test(css), `${root}: both/forwards 금지(종료 홀드는 키프레임이 한다)`)
+      assert.ok(!/pointer-events\s*:\s*none/.test(css), `${root}: pointer-events none 금지(전 구간 입력 소비)`)
+      for (const m of css.matchAll(/animation\s*:\s*([^;]+);/g)) assert.match(m[1], /\b2000ms\b|\b(1700|1645|1590)ms\b/, `${root}: animation 길이는 전 구간(2000ms 끝) — ${m[1]}`)
+      // ⓑ keyframes 속성은 transform·opacity(+animation-timing-function)뿐
+      const kf = [...css.matchAll(/@keyframes\s+(\w+)\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}/g)]
+      assert.ok(kf.length >= 6, `${root}: @keyframes 추출 실패(죽은 단언 방지)`)
+      for (const [, name, body] of kf) {
+        for (const d of body.matchAll(/\{([^{}]*)\}/g)) {
+          for (const decl of d[1].split(';').map((x) => x.trim()).filter(Boolean)) {
+            const prop = decl.split(':')[0].trim()
+            assert.ok(['transform', 'opacity', 'animation-timing-function'].includes(prop), `${root}: @keyframes ${name} 의 ${prop}`)
+          }
+        }
+      }
+      // ⓒ hex 0 · 색은 --intro-* 만
+      assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(css), `${root}: CSS hex 리터럴`)
+      assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(tsx.replace(/href="#intro-ant"/g, '')), `${root}: TSX hex 리터럴`)
+      assert.ok(!/--color-(up|down)/.test(css), `${root}: 상승/하락 의미색 금지`)
+      for (const v of new Set(css.match(/var\(--[\w-]+\)/g))) assert.ok(/--(intro-|color-bg|dx)/.test(v), `${root}: 허용되지 않은 토큰 ${v}`)
+      for (const tok of ['earth', 'land', 'rocket', 'rocket-accent', 'flame', 'ant']) assert.ok(css.includes(`var(--intro-${tok})`), `${root}: --intro-${tok} 사용`)
+      // 토큰은 index.css 3테마 블록 각각에 정의
+      const idx = atRead(t.idx)
+      for (const tok of ['earth', 'land', 'rocket', 'rocket-accent', 'flame', 'ant']) assert.equal((idx.match(new RegExp(`--intro-${tok}:`, 'g')) || []).length, 3, `${root}: --intro-${tok} 3테마`)
+      // ⓓ 입력 핸들러·소비·언마운트
+      assert.ok(/'keydown'/.test(tsx) && /'pointerdown'/.test(tsx), `${root}: keydown·pointerdown 건너뛰기`)
+      assert.ok((tsx.match(/e\.stopPropagation\(\)/g) || []).length === 2 && (tsx.match(/e\.preventDefault\(\)/g) || []).length === 2, `${root}: 키·포인터 두 핸들러 모두 입력 소비`)
+      assert.match(tsx, /addEventListener\(t, onKey, true\)/, `${root}: 캡처 단계 리스너`)
+      assert.match(tsx, /removeEventListener\(t, onKey, true\)/, `${root}: 정리`)
+      // 리스너별 추가·해제 짝 + 해제는 detach 안 · detach 는 effect cleanup(runIntro 반환) 경로에서 호출
+      for (const [list, h] of [['keyEvents', 'onKey'], ['pointerEvents', 'onPointer']]) {
+        assert.match(tsx, new RegExp(`for \\(const t of ${list}\\) window\\.addEventListener\\(t, ${h}, true\\)`), `${root}: ${h} 추가`)
+        const det = tsx.match(/const detach = \(\) => \{([\s\S]*?)\n  \}\n/)
+        assert.ok(det, `${root}: detach 추출(죽은 단언 방지)`)
+        assert.match(det[1], new RegExp(`for \\(const t of ${list}\\) window\\.removeEventListener\\(t, ${h}, true\\)`), `${root}: ${h} 해제는 detach 안`)
+      }
+      const ret = tsx.match(/return \(\) => \{\s*window\.clearTimeout\(timer\)[\s\S]*?\n  \}\n\}/)
+      assert.ok(ret && /detach\(\)/.test(ret[0]) && /window\.setTimeout\(detach,/.test(ret[0]), `${root}: cleanup 이 detach 를 부른다(건너뛴 경우 꼬리 타이머)`)
+      assert.match(tsx, /return runIntro\(rootRef\.current, \(\) => setShow\(false\)\)/, `${root}: effect 가 runIntro 의 cleanup 을 반환`)
+      assert.match(tsx, /if \(!show\) return null/, `${root}: 종료 시 언마운트`)
+      assert.ok(!/pointer-events|\.pointerEvents/i.test(tsx), `${root}: pointer-events 조작 금지`)
+      // 세션 1회 · 첫 렌더 동기 결정 · 표식은 effect(initializer 는 순수 — StrictMode 이중 호출)
+      assert.match(tsx, /useState\(shouldShowIntro\)/, `${root}: 첫 렌더 동기 결정`)
+      assert.match(tsx, /function shouldShowIntro\(\): boolean \{[^}]*!getAnimSkip\(\)[^}]*!shownBefore\(\)/, `${root}: 옵션·세션 플래그 판정`)
+      const sh = tsx.slice(tsx.indexOf('export function shouldShowIntro'), tsx.indexOf('function dx'))
+      assert.ok(!/markShown\(\)/.test(sh), `${root}: initializer 에서 표식 금지(StrictMode 두 번째 호출이 사라진다)`)
+      assert.match(tsx, /useEffect\(\(\) => \{\s*if \(!show\) return\s*markShown\(\)/, `${root}: 표식은 effect`)
+      assert.ok(!/live|safety|SafetyBanners|heartbeat/i.test(tsx.replace(/\blive\b(?=[^\n]*\/\/)/g, '')), `${root}: live·안전 경고로 생략 분기 금지(옵션이 유일한 기준)`)
+      // ⓕ 앱 마운트 비지연 — 구조로 잰다: Intro 는 props 도 자식도 없어(끝났다는 신호를 받을 수 없다) 화면을 게이트할 수 없고,
+      //    화면 요소는 조건 연산자 피연산자가 아니다. 이름(introDone 등) 대리 지표에 기대지 않는다.
+      const app = stripTs(atRead(t.app))
+      assert.equal((app.match(/<Intro\b/g) || []).length, 1, `${root}: App 에 <Intro 1건`)
+      assert.equal((app.match(/<Intro \/>/g) || []).length, 1, `${root}: <Intro /> 는 props·자식 없는 자기닫힘`)
+      assert.match(tsx, /export function Intro\(\)/, `${root}: Intro 는 props 를 받지 않는다`)
+      const shellTag = root === 'web' ? 'AppScreen' : 'TabShell'
+      assert.ok(app.includes(`<${shellTag}`), `${root}: ${shellTag} 존재(죽은 단언 방지)`)
+      assert.ok(!new RegExp(`(&&|\\?|:|\\|\\|)\\s*\\(?\\s*<${shellTag}\\b`).test(app), `${root}: ${shellTag} 조건부 마운트`)
+      assert.ok(!/<Intro>[\s\S]*<\/Intro>/.test(app), `${root}: Intro 가 화면을 감싼다`)
+      // reduce 예외(사용자 판정 2026-10-19): 인트로는 OS reduce 로 생략하지 않는다 · 전역 reduce 블록을 인트로 규칙에서만 되돌린다
+      assert.ok(!/prefersReducedMotion|matchMedia/.test(tsx), `${root}: Intro.tsx 가 OS reduce 로 생략 판정(옵션이 유일한 기준)`)
+      const media = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*)\}\s*$/)
+      assert.ok(media, `${root}: Intro.module.css 말미 reduce 예외 블록`)
+      const decl = (src) => {
+        const m = new Map()
+        for (const r of src.matchAll(/(\.\w+)\s*\{([^{}]*)\}/g)) {
+          for (const d of r[2].matchAll(/(?:^|;|\s)(animation|transition):\s*([^;]+?)\s*(?:!important)?\s*(?:;|$)/g)) m.set(r[1] + d[1], d[2])
+        }
+        return m
+      }
+      const base = decl(css.slice(0, css.indexOf('@media (prefers-reduced-motion')))
+      const ex = decl(media[1])
+      for (const sel of ['.root', '.stage', '.scene', '.earthG', '.rocketG', '.flame', '.faces', '.ant1', '.ant2', '.ant3']) assert.ok(base.has(sel + 'animation'), `${root}: ${sel} 기본 animation(죽은 단언 방지)`)
+      assert.equal(base.get('.leavingtransition'), 'opacity 150ms ease-out', `${root}: .leaving 기본 transition`)
+      for (const [k, v] of base) if (k.endsWith('animation') || k === '.leavingtransition') assert.equal(ex.get(k), v, `${root}: reduce 예외가 ${k} 를 같은 값으로 되돌리지 않는다`)
+      assert.equal((media[1].match(/!important/g) || []).length, base.size, `${root}: 예외 선언은 전부 !important(전역 블록의 !important 를 이기려면)`)
+      assert.ok(!/animation-duration|animation-delay/.test(media[1]), `${root}: 예외는 shorthand 로(전역 longhand 와 섞지 않는다)`)
+      assert.match(tsx, /setProperty\('animation', 'none', 'important'\)/, `${root}: 건너뛰기의 animation:none 은 important(예외 !important 규칙을 이긴다)`)
+    }
+    // 웹: AppScreen 은 항상 마운트(조건 없음)
+    const webApp = stripTs(atRead(W.app))
+    assert.match(webApp, /<>\s*<AppScreen initialNotice=\{initialNotice\} \/>\s*<Intro \/>\s*<\/>/, '웹 App: 화면과 Intro 는 형제 · 무조건 마운트')
+    assert.match(stripTs(atRead(G.app)), /<TabShell\s/, 'GUI: TabShell 은 조건 없이 렌더')
+    assert.ok(!/(&&|\?)\s*\(?\s*<TabShell\b/.test(stripTs(atRead(G.app))), 'GUI: TabShell 조건부 렌더 금지')
+    // ⓔ INTRO_MS ≤ 2000 · CSS 길이와 일치
+    const ms = Number(atRead(W.tsx).match(/export const INTRO_MS = (\d+)/)?.[1])
+    assert.ok(ms > 0 && ms <= 2000, `INTRO_MS=${ms}`)
+    assert.ok(atRead(W.css).includes(`animation: introFade ${ms}ms`), 'CSS 오버레이 길이 = INTRO_MS')
+    // ⓖ 외부 자산 0
+    for (const f of [W.tsx, W.css, G.tsx, G.css]) {
+      const c = stripTs(atRead(f))
+      assert.ok(!/url\(\s*['"]?http|@import|<image\b|\.png|\.svg['"]|\.jpe?g|\.webp|\.json['"]/i.test(c), `${f}: 외부 자산`)
+    }
+    // 인트로 CSS 밖은 모션 선언 0건은 G-AT2 ⓑ 가 이미 잰다(인트로·TabShell 만 허용)
+  })
+
+  await check('G-AT3 ⓗ 값 단언 — 타이머 발화→done · 건너뛰기→원 타이머 취소+150ms 타이머 · cleanup→리스너 0 · 건너뛴 뒤 꼬리(첫 click/상한) · 입력 소비 · 단축키 비소비 · 옵션만으로 판정(OS reduce 무시)', async () => {
+    const { stripTypeScriptTypes } = await import('node:module')
+    const full = atRead('frontend/src/components/Intro.tsx')
+    const src = full.slice(0, full.indexOf('export function Intro()')).replace(/^import .*$/gm, '')
+    const prelude = `
+const styles = { leaving: 'L' }
+const getAnimSkip = () => globalThis.__skipOpt
+`
+    const mod = await import('data:text/javascript;base64,' + Buffer.from(prelude + stripTypeScriptTypes(src) + '\n// ' + Math.random()).toString('base64'))
+    const listeners = new Map() // `${type}` → Set<handler> (캡처만 센다)
+    const timers = new Map()
+    let tid = 0
+    let now = 1000
+    const win = {
+      addEventListener: (t, h, cap) => { assert.equal(cap, true, '캡처 단계'); (listeners.get(t) ?? listeners.set(t, new Set()).get(t)).add(h) },
+      removeEventListener: (t, h, cap) => { assert.equal(cap, true); listeners.get(t)?.delete(h) },
+      setTimeout: (fn, ms) => { timers.set(++tid, { fn, ms }); return tid },
+      clearTimeout: (id) => { timers.delete(id) },
+    }
+    const count = () => [...listeners.values()].reduce((n, set) => n + set.size, 0)
+    const fire = (ms) => { const [id, t] = [...timers.entries()].find(([, x]) => x.ms === ms) ?? []; assert.ok(t, `${ms}ms 타이머 없음`); timers.delete(id); t.fn() }
+    const ev = (type, extra = {}) => ({ type, ctrlKey: false, metaKey: false, altKey: false, pd: 0, sp: 0, preventDefault() { this.pd++ }, stopPropagation() { this.sp++ }, ...extra })
+    const dispatch = (e) => { for (const h of [...(listeners.get(e.type) ?? [])]) h(e) }
+    const mkEl = () => ({ style: { props: {}, setProperty(k, v, p) { this.props[k] = [v, p] } }, classList: { added: [], add(c) { this.added.push(c) } }, offsetWidth: 0 })
+    const store = new Map()
+    const realNow = Date.now
+    globalThis.window = win
+    globalThis.getComputedStyle = () => ({ opacity: '0.4' })
+    globalThis.sessionStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) }
+    Date.now = () => now
+    try {
+      // 판정: 옵션만 — OS reduce 는 무관(getAnimSkip 가 초기값 파생을 소유)
+      globalThis.__skipOpt = false
+      globalThis.window.matchMedia = () => ({ matches: true })
+      assert.equal(mod.shouldShowIntro(), true, '옵션 재생이면 OS reduce 여도 표시')
+      globalThis.__skipOpt = true
+      assert.equal(mod.shouldShowIntro(), false, '옵션 스킵이면 생략')
+      globalThis.__skipOpt = false
+      store.set('stock-viewer:intro-shown', '1')
+      assert.equal(mod.shouldShowIntro(), false, '세션 1회')
+      store.clear()
+
+      // 자연 종료: 타이머 발화 → done · cleanup → 리스너 0
+      let done = 0
+      let el = mkEl()
+      let cleanup = mod.runIntro(el, () => done++)
+      assert.equal(timers.size, 1)
+      assert.equal([...timers.values()][0].ms, 2000, '인트로 타이머 = INTRO_MS')
+      assert.equal(count(), 7, '리스너 7종(키 2 + 포인터 5)')
+      fire(2000)
+      assert.equal(done, 1, '타이머 발화 → done(setShow(false))')
+      cleanup()
+      assert.equal(count(), 0, '건너뛰지 않은 cleanup 은 리스너를 전부 해제')
+      assert.equal(timers.size, 0)
+
+      // StrictMode 식 즉시 cleanup → 리스너 0·타이머 0
+      cleanup = mod.runIntro(mkEl(), () => done++)
+      cleanup()
+      assert.equal(count(), 0)
+      assert.equal(timers.size, 0, 'cleanup 이 타이머를 지운다')
+
+      // 입력 소비 · 단축키 비소비
+      done = 0
+      el = mkEl()
+      cleanup = mod.runIntro(el, () => done++)
+      const kc = ev('keydown', { ctrlKey: true })
+      dispatch(kc)
+      assert.equal(kc.pd + kc.sp, 0, 'Ctrl 조합은 소비하지 않는다')
+      assert.equal(timers.size, 1, 'Ctrl 조합은 건너뛰기도 아니다')
+      const ku = ev('keyup')
+      dispatch(ku)
+      assert.equal(ku.pd + ku.sp, 2, 'keyup 소비')
+      assert.equal(timers.size, 1, 'keyup 은 건너뛰기가 아니다')
+
+      // 건너뛰기: 원 타이머 취소 → 150ms 타이머 · opacity 고정 · important
+      const pd = ev('pointerdown')
+      dispatch(pd)
+      assert.equal(pd.pd + pd.sp, 2, 'pointerdown 소비')
+      assert.equal(timers.size, 1)
+      assert.equal([...timers.values()][0].ms, 150, '건너뛰기 → 150ms 타이머로 교체(원 2000ms 취소)')
+      assert.deepEqual(el.style.props.animation, ['none', 'important'])
+      assert.equal(el.style.opacity, '0')
+      assert.deepEqual(el.classList.added, ['L'])
+      dispatch(ev('keydown')) // 두 번째 건너뛰기 입력 — 타이머 중복 생성 없음
+      assert.equal(timers.size, 1)
+      fire(150)
+      assert.equal(done, 1, '150ms 후 done')
+      cleanup() // 언마운트 — 건너뛴 경우 리스너가 남는다(꼬리)
+      assert.ok(count() > 0, '건너뛴 뒤 cleanup 후에도 소비 리스너 유지(느린 탭의 click 누수 방지)')
+      const tail = [...timers.values()]
+      assert.equal(tail.length, 1)
+      assert.ok(tail[0].ms > 0 && tail[0].ms <= 500, `꼬리 상한 ≤ 500ms: ${tail[0].ms}`)
+      const ck = ev('click')
+      dispatch(ck)
+      assert.equal(ck.pd + ck.sp, 2, '꼬리의 첫 click 은 소비')
+      assert.equal(count(), 0, '첫 click 이후 해제')
+      assert.equal(timers.size, 0, '꼬리 타이머도 정리')
+
+      // 꼬리 상한: click 이 안 오면 타이머로 해제
+      done = 0
+      cleanup = mod.runIntro(mkEl(), () => done++)
+      dispatch(ev('keydown'))
+      fire(150)
+      cleanup()
+      assert.ok(count() > 0)
+      fire([...timers.values()][0].ms)
+      assert.equal(count(), 0, '꼬리 상한 타이머가 해제')
+    } finally {
+      Date.now = realNow
+      delete globalThis.window
+      delete globalThis.getComputedStyle
+      delete globalThis.sessionStorage
+      delete globalThis.__skipOpt
     }
   })
 

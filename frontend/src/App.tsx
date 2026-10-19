@@ -3,6 +3,7 @@ import { useSession } from './hooks/useSession'
 import { useTheme } from './hooks/useTheme'
 import { clearConnection, loadConnection, saveConnection, type Connection } from './lib/config'
 import { getSupabase, resetSupabase } from './lib/supabase'
+import { Intro } from './components/Intro'
 import { Main } from './routes/Main'
 import { Onboarding } from './routes/Onboarding'
 import styles from './App.module.css'
@@ -14,7 +15,20 @@ import styles from './App.module.css'
  * 이미 쓰고 있고, 경로 라우팅은 정적 배포에서 rewrite 설정을 요구한다. 조회 전용 화면 몇 개에
  * 그 둘 중 하나를 끌어들일 이유가 없다 — 상태로만 가른다(§6.2에서 designer 재량).
  */
+/**
+ * ★ 시작 인트로는 화면 **옆에** 얹는다 — 화면(훅·세션·폴링)은 처음부터 마운트되고 인트로는 시각 레이어일 뿐이다.
+ *   `{introDone && <화면/>}` 형태로 되돌리지 마라(G-AT3 ⓕ).
+ */
 export default function App({ initialNotice }: { initialNotice: string | null }) {
+  return (
+    <>
+      <AppScreen initialNotice={initialNotice} />
+      <Intro />
+    </>
+  )
+}
+
+function AppScreen({ initialNotice }: { initialNotice: string | null }) {
   const { theme, cycle } = useTheme()
   const [conn, setConn] = useState<Connection | null>(loadConnection)
   const [notice, setNotice] = useState<string | null>(initialNotice)

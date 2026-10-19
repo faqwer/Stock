@@ -11,6 +11,7 @@ import { TrackRecordCard } from './shared/components/TrackRecordCard'
 import { PortfolioBoard } from './shared/components/PortfolioBoard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
 import RegimeBadge from './shared/components/RegimeBadge'
+import { Intro } from './shared/components/Intro'
 import { MotionMenu } from './shared/components/MotionMenu'
 import ThemeToggle from './shared/components/ThemeToggle'
 import { useTheme } from './shared/hooks/useTheme'
@@ -438,6 +439,10 @@ export default function App() {
 
       {/* 용어 가이드(S8b). 사전은 번들에 인라인돼 있어 IPC도 네트워크도 타지 않는다. */}
       {glossaryOpen && <GlossaryDialog onClose={() => setGlossaryOpen(false)} />}
+
+      {/* 시작 인트로(AT-3) — TabShell 옆에 얹는 시각 레이어. 훅·자동 START/브리핑 타이머는 처음부터 돈다
+          (⛔ 인트로가 끝나야 셸을 마운트하는 형태 금지 · G-AT3 ⓕ). */}
+      <Intro />
     </>
   )
 }

@@ -67,6 +67,9 @@
   --tone-buy-bg: #d1fae5;    --tone-buy-fg: #065f46;    --tone-buy-border: #059669;
   --tone-neutral-bg: #f3f4f6;--tone-neutral-fg: #374151;--tone-neutral-border: #9ca3af;
   --tone-caution-bg: #fff7ed;--tone-caution-fg: #7c2d12;--tone-caution-border: #f97316;
+
+  /* 시작 인트로(AT-3) — 상승/하락 의미색을 쓰지 않는다 */
+  --intro-earth: #2f6f9f; --intro-land: #4f8f5a; --intro-rocket: #94a3b8; --intro-rocket-accent: #334155; --intro-flame: #f97316; --intro-ant: #111827;
   --tone-danger-bg: #fee2e2; --tone-danger-fg: #7f1d1d; --tone-danger-border: #dc2626;
 
   /* 보조: 지연배지/경고 */
@@ -159,6 +162,9 @@
   --tone-buy-bg: #064e3b;     --tone-buy-fg: #6ee7b7;    --tone-buy-border: #10b981;
   --tone-neutral-bg: #334155; --tone-neutral-fg: #cbd5e1;--tone-neutral-border: #64748b;
   --tone-caution-bg: #4a2c0f; --tone-caution-fg: #fdba74;--tone-caution-border: #f97316;
+
+  /* 시작 인트로(AT-3) — 상승/하락 의미색을 쓰지 않는다 */
+  --intro-earth: #1d4f7a; --intro-land: #3f7d4e; --intro-rocket: #cbd5e1; --intro-rocket-accent: #0f172a; --intro-flame: #fdba74; --intro-ant: #f1f5f9;
   --tone-danger-bg: #4c1d1d;  --tone-danger-fg: #fca5a5; --tone-danger-border: #ef4444;
 
   --color-warn-fg: #fcd34d;
@@ -228,6 +234,9 @@
   --tone-buy-bg: #c6efce;     --tone-buy-fg: #006100;    --tone-buy-border: #2e7d32;
   --tone-neutral-bg: #f2f2f2; --tone-neutral-fg: #3f3f3f;--tone-neutral-border: #c6c6c6;
   --tone-caution-bg: #ffeb9c; --tone-caution-fg: #9c6500;--tone-caution-border: #d6a300;
+
+  /* 시작 인트로(AT-3) — 상승/하락 의미색을 쓰지 않는다 */
+  --intro-earth: #9bc2e6; --intro-land: #c6efce; --intro-rocket: #d9d9d9; --intro-rocket-accent: #217346; --intro-flame: #d6a300; --intro-ant: #3f3f3f;
   --tone-danger-bg: #ffc7ce;  --tone-danger-fg: #9c0006; --tone-danger-border: #d32f2f;
 
   --color-warn-fg: #9c6500;

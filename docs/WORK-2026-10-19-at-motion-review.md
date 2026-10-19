@@ -1,6 +1,6 @@
 # 스펙: 후보 `AT` — 화면 모션 (탭 전환 · 차트 그리기 · 시작 인트로) + `prefers-reduced-motion` 기반
 
-- **상태:** ✅ **사용자 판정 완료 (2026-10-19 · §9 Q1~Q10 + 추가 판정) · AT-1 구현·리뷰 차단 0·커밋 `ae5acf6` · AT-2 커밋 `ceac44c` · AT-4 구현 완료(리뷰·커밋 대기 · G-AT4 ⓐ~ⓔ + G-AT5 · G-AT2 ⓒ 의 의존성 단언은 G-AT5 로 이관) · AT-3 미착수.** 직전 판(2e01d3f)은 "검토 문서"였고, 이번 개정은 사용자 요청 3건을 **채택**으로 확정해 스펙으로 승격한다.
+- **상태:** ✅ **사용자 판정 완료 (2026-10-19 · §9 Q1~Q10 + 추가 판정) · AT-1 구현·리뷰 차단 0·커밋 `ae5acf6` · AT-2 커밋 `ceac44c` · AT-4 커밋 `d9f8c31` (G-AT4 ⓐ~ⓔ + G-AT5) · AT-3 구현 완료(리뷰·커밋 대기 · G-AT3 ⓐ~ⓖ · G-AT4 ⓔ 에 StrictMode 순서 단언 추가 · G-AT2 ⓑ 는 Intro.module.css 한 파일을 예외 범위로 허용).** 직전 판(2e01d3f)은 "검토 문서"였고, 이번 개정은 사용자 요청 3건을 **채택**으로 확정해 스펙으로 승격한다.
 - **출처:** 백로그 `## 후보 AT`(2026-09-23) · 2026-10-19 사용자 요청(아래 §0)
 - **크기:** **M** (AT-1 S + AT-2 XS + AT-3 M + AT-4 S · 단계별 별도 커밋)
 - **토큰/KIS/비용 영향:** LLM +0 · KIS +0 · 비용 0 · 의존성 0 (인라인 SVG + CSS `@keyframes` + 렌더러 상태. 제0원칙 대상 아님)
@@ -14,7 +14,7 @@ Q1 승인(인트로 2.0초) · Q2 **화면 전체** · Q3 **옵션 '애니메이
 
 > **정직한 대가 (Q2·Q3 사용자 판정으로 채택):** 인트로 동안(최대 2.0초 · 클릭/키로 즉시 건너뛰기 가능) `live` 배지·단절 경고가 가려진다. 남는 안전장치: ① 건너뛰기 ② 앱 마운트 비지연(자동 START/브리핑 타이머 무영향) ③ 세션당 1회 ④ 종료 후 오버레이 DOM 제거(전 구간 입력 소비라 `pointer-events:none` 전환은 쓰지 않는다). `live`·안전 경고에 의한 자동 생략/종료는 **하지 않는다**(Q3).
 >
-> **해석 (Q3 ↔ OS `prefers-reduced-motion`):** 옵션이 유일한 판정 기준이다. 옵션 '애니메이션 스킵' 의 **초기값**만 OS 설정에서 파생한다(reduce 면 스킵이 초기값 · 저장값이 있으면 그것이 이김 · 손상값은 초기값). CSS 전역 reduce 블록(탭 전환·기존 transition 즉시화)은 그대로 둔다. 옵션 이름: '애니메이션 스킵'(인트로 생략) · '차트 그리기'(기본 끔). reduce 라고 `MotionMenu` 항목을 잠그지 않는다. 차트 그리기는 §5.4 대로 reduce 에서 무시(AT-4 에서 재확인).
+> **해석 (Q3 ↔ OS `prefers-reduced-motion`) — 사용자 판정 2026-10-19("GUI 의 애니메이션 스킵 기능으로만 쓰고 싶다"):** 인트로 표시 여부는 옵션 '애니메이션 스킵' **하나**로만 정한다. OS reduce 는 옵션의 **초기값**(저장값이 없을 때만 · 저장값이 있으면 그것이 이김 · 손상값은 초기값)으로만 들어간다. 옵션이 '재생'이면 **OS reduce 여도 정상 속도로 재생**한다 — 전역 reduce 블록(`animation-duration 0.01ms !important`)이 인트로에 적용되지 않게 `Intro.module.css` 말미에서 같은 `!important` shorthand 를 더 높은 명시도로 되돌린다(인트로 규칙 한정). 탭 전환·차트 그리기는 reduce 를 그대로 존중한다. 옵션 이름: '애니메이션 스킵'(인트로 생략) · '차트 그리기'(기본 끔). reduce 라고 `MotionMenu` 항목을 잠그지 않는다. 차트 그리기는 §5.4 대로 reduce 에서 무시.
 
 ---
 
@@ -145,8 +145,8 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 ### 4.5 안전 경고와의 공존 — [Q2·Q3 사용자 판정으로 개정]
 `live`·안전 경고에 의한 인트로 자동 생략/즉시 종료는 **하지 않는다**(Q3). 헤더도 덮는다(Q2). 남는 안전장치는 §0.1 목록(건너뛰기 · 앱 마운트 비지연 · 세션당 1회 · 종료 후 DOM 제거)이 전부다. 인트로 생략의 유일한 기준은 옵션 '애니메이션 스킵' 이다.
 
-### 4.6 reduced-motion — [Q3 해석]
-인트로 생략은 옵션 '애니메이션 스킵' 하나로 판정한다. OS reduce 는 그 옵션의 **초기값**만 정한다(§0.1 해석). 스킵이면 인트로를 렌더하지 않는다(정지 프레임 없음).
+### 4.6 reduced-motion — [사용자 판정 2026-10-19]
+인트로 생략은 옵션 '애니메이션 스킵' 하나로 판정한다(`Intro.tsx` 는 `matchMedia`·`prefersReducedMotion` 을 부르지 않는다). OS reduce 는 그 옵션의 **초기값**만 정한다(§0.1 해석). 스킵이면 렌더하지 않는다(정지 프레임 없음). 옵션이 '재생'이면 OS reduce 여도 재생하며, 이를 위해 `Intro.module.css` 의 reduce 예외 블록이 인트로 규칙(`.root`·`.stage`·… 10개 animation + `.leaving` transition)만 `!important` 로 되돌린다 · 건너뛰기의 `animation: none` 은 인라인 `important` 로 그 위에 선다 · 기본 opacity 0 과 예외는 한 쌍이다(예외가 깨져도 오버레이는 보이지 않는 채 JS 타이머(2.0초)로 제거 — 입력 소비도 그때 끝난다).
 
 ### 4.7 첫 페인트
 오버레이 표시 여부는 **첫 렌더에서 동기 결정**(`useState(() => shouldShowIntro())`)한다 — 앱이 먼저 보였다가 인트로가 덮는 깜빡임을 막는다. 결정 입력은 스킵 옵션·세션 플래그뿐(비동기 데이터 대기 없음).
@@ -208,6 +208,8 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 - **G-AT3** ⓐ `Intro.module.css` 에 `infinite`·`alternate` 0건 · ⓑ `@keyframes` 안에 `transform`·`opacity` 외 속성 0건 · ⓒ hex 리터럴 0건(`--intro-*` 토큰만) · ⓓ `Intro.tsx` 에 `keydown`·`pointerdown` 건너뛰기 핸들러 존재 + 입력 소비(`stopPropagation`/`preventDefault`) 존재 + ⛔ `pointer-events: none` 0건(전 구간 입력 소비) + 종료 시 언마운트 · ⓔ `INTRO_MS ≤ 2000` 단언 · ⓕ `App.tsx` 에서 `Intro` 가 `TabShell` 자식 마운트를 조건부로 감싸지 않음(`{introDone && <TabShell` 형태 0건 — 앱 마운트 지연 금지) · ⓖ 외부 `url(http`·`@import`·`<image`·`.png`·`.svg` 파일 import 0건.
 - **G-AT4** ⓐ `chart-draw` 기본값 단언(부재 → 꺼짐) · ⓑ `CandleChart`/`TrackRecordChart` 두 벌에 `revealKey` 또는 마운트 1회 가드 존재 · ⓒ `stroke-dashoffset`·`getTotalLength` 0건(non-scaling-stroke 와 충돌) · ⓓ `cancelAnimationFrame` 정리 존재.
 - **G-AT4 구현됨(ⓐ~ⓔ):** 훅 `useChartReveal.ts` 두 벌 바이트 동일 · `chartDrawEnabled()`(옵션 AND NOT reduce)가 clip 래퍼의 유일한 입구 · key 가드 · 손절/익절/기준선 clip 그룹 밖 · 그리는 중 크로스헤어 차단 · 값 단언(기본 꺼짐·reduce 무시). **CSS animation/@keyframes 를 쓰지 않으므로(rAF) G-AT2 ⓑ(.panelEnter 1건)는 갱신하지 않는다.**
+- **G-AT3 구현됨(ⓐ~ⓗ):** (ⓗ = `runIntro` 값 단언 — 가짜 window·타이머로 타이머 발화→done · 건너뛰기→150ms 교체 · cleanup→리스너 0 · 건너뛴 뒤 꼬리(첫 click/≤500ms) · 입력 소비 · 단축키 비소비 · 옵션만으로 판정. G-AT2 ⓑ 의 Intro 예외는 두 경로 정확 나열 · 경로는 `sep` 무관) `Intro.module.css` 두 벌 바이트 동일 · `Intro.tsx` 는 `PREFIX`·`PERSIST_SESSION` 두 줄만 다름(웹 true=sessionStorage · GUI false=모듈 변수) · SVG 마커·개미 3마리 · `infinite|alternate|both|forwards|pointer-events:none` 0 · `@keyframes` 속성은 transform·opacity(+`animation-timing-function`) · hex 0 · `--intro-*` 6종이 두 `index.css` 3테마에 각각 · 키·포인터 두 핸들러가 입력 소비(캡처 단계) · initializer 순수(표식은 effect — StrictMode 이중 호출) · `<Intro />` 는 화면의 형제(앱 마운트 비지연) · `INTRO_MS ≤ 2000` = CSS 오버레이 길이. **G-AT2 ⓑ 의 "전체 CSS 모션은 .panelEnter 1건" 은 TabShell 파일에 한정하고 `Intro.module.css` 만 예외로 둔다**(그 안은 G-AT3 이 잰다 · 안전 표시·헤더 CSS 모션 0 은 G-AT2 ⓐ 가 그대로 잠근다).
+- **구현 메모(AT-3):** 모든 애니메이션이 2000ms 끝까지 덮고 마지막 키프레임이 홀드한다(fill-mode 불필요 · 개미는 지연이라 `backwards` 만). `.root` 기본 opacity 0 — 애니메이션이 끝난 프레임에 불투명으로 되돌아가는 깜빡임 방지. 건너뛰기는 현재 opacity 를 읽어 인라인으로 고정한 뒤 150ms transition. Ctrl/⌘/Alt 조합 키는 소비하지 않는다(새로고침·창 닫기 보호). (OS reduce 이면 렌더하지 않던 보수적 적용은 사용자 판정으로 철회 — §4.6.) 건너뛴 뒤에도 첫 click(상한 500ms)까지 소비 리스너를 남긴다(느린 탭의 click 누수 방지).
 - **G-AT5(의존성 · 구현됨)** 두 `package.json` 에 framer-motion·gsap·lottie·react-spring·animate.css 류 0건(이름 목록 grep).
 - **두 트리 동형:** 웹/GUI 파일 쌍 목록을 게이트가 열거해 한쪽만 있으면 실패(옛 `diff` 드리프트 전례).
 
