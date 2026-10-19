@@ -26568,7 +26568,28 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     assert.match(atRead('gui/renderer/src/App.tsx'), /<ThemeToggle [^>]*\/>\s*<MotionMenu \/>/)
   })
 
-  check('G-AT1 ⓕ AT-1 은 모션을 더하지 않는다 — @keyframes·animation 선언 0건(두 트리 CSS) · 새 의존성 0', () => {
+  check('G-AT2 ⓐ 안전 표시·헤더·배너·레일 규칙에 animation 0건 · StatusBar/SafetyBanners/Heartbeat/DaemonStatusBar CSS 모션 0건', () => {
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
+    const ANIM = /@keyframes|(^|[\s;{])animation(-name)?\s*:/m
+    for (const f of ['frontend/src/components/TabShell.module.css', 'gui/renderer/src/shared/components/TabShell.module.css']) {
+      const s = strip(atRead(f))
+      for (const m of s.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (/\.(header|banners|rail|tab|tabActive)\b/.test(m[1])) assert.ok(!ANIM.test(m[2]), `${f}: ${m[1].trim()} 에 animation`)
+      }
+    }
+    // 웹에는 StatusBar·SafetyBanners·HeartbeatBanner 의 .module.css 가 없다(부재 명시) — GUI 실제 경로만 잰다.
+    const safetyCss = ['gui/renderer/src/components/DaemonStatusBar.module.css']
+    for (const f of safetyCss) {
+      assert.ok(existsSync(join(REPO_ROOT_PATH, f)), `${f}: 없음(죽은 단언 방지)`)
+      assert.ok(!ANIM.test(strip(atRead(f))), `${f}: 모션 선언`)
+    }
+    for (const n of ['StatusBar', 'SafetyBanners', 'HeartbeatBanner']) {
+      assert.ok(!existsSync(join(REPO_ROOT_PATH, `frontend/src/components/${n}.module.css`)), `웹 ${n}.module.css 가 생겼다 — 목록에 추가하라`)
+    }
+  })
+
+  check('G-AT2 ⓑ tabEnter 는 .panelEnter(panelInner 계열)에만 · 전체 CSS 의 모션 선언은 그것뿐 · both/forwards 0건 · 토큰 참조 · 두 벌 동형', () => {
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
     const walk = (d, out = []) => {
       for (const n of readdirSync(d)) {
         if (n === 'node_modules' || n === 'dist') continue
@@ -26577,15 +26598,40 @@ function bkAssertBody(body, name, { trade = false } = {}) {
       }
       return out
     }
+    const shells = ['frontend/src/components/TabShell.module.css', 'gui/renderer/src/shared/components/TabShell.module.css']
     for (const root of ['frontend/src', 'gui/renderer/src']) {
       for (const p of walk(join(REPO_ROOT_PATH, root))) {
-        const s = readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-        assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(s), `${p}: 모션 선언`)
+        const s = strip(readFileSync(p, 'utf8'))
+        const isShell = shells.some((f) => p.endsWith(f.split('/').slice(-3).join('/')) && p.includes(root))
+        if (!isShell) {
+          assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(s), `${p}: TabShell 밖의 모션 선언`)
+          continue
+        }
+        const decls = [...s.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /(^|[\s;{])animation(-name)?\s*:/.test(m[2]))
+        assert.equal(decls.length, 1, `${p}: animation 규칙은 .panelEnter 1건`)
+        assert.match(decls[0][1], /^\s*\.panelEnter\s*$/, `${p}: animation 은 .panelEnter 에만`)
+        assert.match(decls[0][2], /animation:\s*tabEnter var\(--motion-tab-ms\) var\(--motion-ease\) backwards\s*;/, `${p}: 토큰·backwards`)
+        assert.ok(!/\b(both|forwards)\b/.test(decls[0][2]), `${p}: both/forwards 금지`)
+        assert.equal((s.match(/@keyframes/g) || []).length, 1, `${p}: @keyframes 1건`)
+        assert.match(s, /@keyframes tabEnter\s*\{\s*from\s*\{\s*opacity:\s*0;\s*transform:\s*translateY\(var\(--motion-tab-shift\)\);\s*\}\s*to\s*\{\s*opacity:\s*1;\s*transform:\s*none;\s*\}\s*\}/, `${p}: keyframes 본문`)
       }
     }
+    // TSX: 최초 렌더 면제(prevKey null) + key 로 재마운트 + 클래스는 entering 일 때만 · 두 벌 동일
+    const ts = ['frontend/src/components/TabShell.tsx', 'gui/renderer/src/shared/components/TabShell.tsx'].map(atRead)
+    assert.equal(ts[0], ts[1], 'TabShell.tsx 두 벌 동일')
+    assert.match(ts[0], /if \(panelKey !== firstKey\.current\) switched\.current = true\s*\n\s*const entering = switched\.current/)
+    assert.ok(!/prevKey/.test(ts[0]), 'prevKey 비교 복귀 금지(진행 중 애니메이션 끊김)')
+    assert.equal((ts[0].match(/styles\.panelEnter/g) || []).length, 1, 'styles.panelEnter 는 1건')
+    const el = ts[0].match(/<div\s[^<>]*?key=\{panelKey\}[\s\S]*?>/)
+    assert.ok(el, 'key={panelKey} 요소')
+    assert.ok(el[0].includes('styles.panelEnter') && el[0].includes('styles.panelInner'), 'panelEnter 는 key 와 같은 panelInner 요소 안')
+  })
+
+  check('G-AT2 ⓒ 애니메이션 라이브러리 0건(두 package.json) · reduce 전역 블록이 animation-duration 을 즉시화', () => {
     for (const f of ['frontend/package.json', 'gui/package.json']) {
       assert.ok(!/framer-motion|gsap|lottie|react-spring|animate\.css/i.test(atRead(f)), `${f}: 애니메이션 라이브러리`)
     }
+    for (const f of [AT.cssWeb, AT.cssGui]) assert.match(atRead(f), /animation-duration:\s*0\.01ms\s*!important/)
   })
 }
 

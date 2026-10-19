@@ -51,6 +51,15 @@ export function TabShell({ header, banners, tabs, active, onChange, override }: 
 
   const current = tabs.find((t) => t.key === active) ?? tabs[0]
 
+  // 진입 애니메이션(AT-2) — 최초 표시(인트로와 겹침)는 면제하고, **첫 탭 전환 이후의 노드**에만
+  // 클래스를 붙인다. 클래스는 노드 생성 시점부터 있고(key 변경 = 새 노드 → 1회 재생) 이후 리렌더
+  // (1초 갱신 등)에서도 유지되므로 진행 중인 애니메이션이 끊기거나 재시작하지 않는다.
+  const panelKey = override != null ? 'override' : (current?.key ?? '')
+  const firstKey = useRef(panelKey)
+  const switched = useRef(false)
+  if (panelKey !== firstKey.current) switched.current = true
+  const entering = switched.current
+
   return (
     <div className={styles.shell}>
       <header className={styles.header}>
@@ -89,7 +98,8 @@ export function TabShell({ header, banners, tabs, active, onChange, override }: 
           tabIndex={0}
         >
           <div
-            className={`${styles.panelInner} ${override == null && current?.fill ? styles.panelFill : ''}`}
+            key={panelKey}
+            className={`${styles.panelInner} ${override == null && current?.fill ? styles.panelFill : ''} ${entering ? styles.panelEnter : ''}`}
           >
             {override ?? current?.render()}
           </div>

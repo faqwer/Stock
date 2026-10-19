@@ -107,6 +107,24 @@
   padding: 0.75rem;
 }
 
+/* 탭 전환 진입(AT-2) — 이 요소 하나에만 선언한다(헤더·배너·레일 제외).
+   ★ `backwards` 이지 `both` 가 아니다: 종료 후 transform 이 남으면 position:fixed 자손의
+     기준 박스가 바뀐다. reduced-motion 은 index.css 전역 블록이 즉시화한다. */
+@keyframes tabEnter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-tab-shift));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.panelEnter {
+  animation: tabEnter var(--motion-tab-ms) var(--motion-ease) backwards;
+}
+
 /* 내부에 자체 스크롤을 가진 화면(보유·포착 보드) — 패널 높이를 끝까지 쓴다.
    ★ **≥1024px 에서만 적용한다.** 보드가 내부 스크롤 구조를 갖는 것이 그 폭부터이고
      (`.section { flex:1 1 0 }` 이 같은 media 안에 있다), 그 아래에서는 자연 스택이다.
