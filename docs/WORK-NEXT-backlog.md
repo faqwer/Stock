@@ -50,6 +50,7 @@
 | `BJ` | ⚠️ **비-DOWNTREND 거래일만**(DOWNTREND 는 `screen-candidates` 가 push 블록 전에 반환 — 10/14 관측 불가) · 08:00 1단계 로그(stderr)에 `캔들 push N행 (k종목)` 한 줄 · 1단계 소요가 전일 대비 +수 초 이내 · 08:10 이후 웹에서 그날 포착 종목(장후 미수집) 상세 D봉 차트가 어제 봉까지 보임 · 그날 `premarket-stage1` 파일·2단계 정상 | [`BJ`](WORK-2026-10-13-bj-stage1-candle-push.md) §9 |
 | `CK` | ✅ ① GUI 카드·순(추정) 표시 확인(2026-10-18 사용자) · ✅ ② 일부(2026-10-19 mini_pc): 스키마 v30(09:58:14 늦은 미러 활성 때 0030 적용) · 웹 같은 요율(사용자) · Supabase `commission_pct` JSON 숫자 0.0140527 = 로컬 · 남은 것: 장후 `sync-state` settings 항목 충돌 아님 ③ **P1**(매도 체결 있던 날 장후 정산 뒤 22:00 전 · 잔고·체결 조회 각 1회 · 데몬과 겹치지 않게) — 모의 계좌 비용 차감 여부 → *무차감* 이면 각주 꼬리 1문장 후속 커밋 | [`CK`](WORK-2026-10-18-ck-net-pnl-costs.md) §1.4·§10-5·6 |
 | `CL` | ⚠️ **비-DOWNTREND 거래일만**(DOWNTREND 는 1단계가 정렬 전·2단계가 배정 전에 반환) · ① 1단계 `state/premarket-stage1-<날짜>.json` 의 `deprioritizedByCapacity` 가 `null` 이 아님 · 찬 전략이 있으면 stderr `정원 찬 전략(보유 기준)` 줄과 대조 ② 단기 보유가 있는 날 2단계 stderr `전략 <key> 정원 … 보유 … 잔여` 줄 ↔ 계획의 전략별 후보 수 ≤ 잔여 | [`CL`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) 검증 "실물" |
+| `M` M0 | **M0-b 10거래일 수동 관측**(08:06 이후 1단계 후보 → claude.ai Sonnet·웹 검색 → 기록표 §7.4) · M0-a 회고(3거래일 내 손절 건) · ✅ M0-c-1·2 통과(2026-10-19 · PC 1대) · 남은 M0-c-1·2(다른 PC)·M0-c-8(usage credits 꺼짐) · M0-c-3~7·9 는 M0-b 판정 통과 뒤 | [`M`](WORK-2026-10-19-m-llm-exclusion.md) §7 |
 
 **③ 보유가 있는 거래일**
 
