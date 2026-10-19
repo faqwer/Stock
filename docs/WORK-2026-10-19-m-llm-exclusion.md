@@ -424,7 +424,7 @@
 8. **usage credits(Q14):** claude.ai → 설정 → 사용량에서 **usage credits(추가 사용량) 꺼짐** 확인·기록.
 9. **두 PC 로그인 유지:** mini_pc·desktop 에 **같은 Pro 계정**으로 `claude` 로그인 → 나중에 로그인한 PC 쪽 뒤에 **먼저 로그인한 PC(mini_pc)** 에서 `claude auth status` 가 여전히 통과 조건을 만족하고 3번 명령(`claude -p`) 1회가 성공하는가.
 
-> ✅ **M0-c-1·2 실측 (2026-10-19 · 사용자 PC 1대 — 어느 PC 인지 미기재 · 다른 PC 는 같은 확인 필요):** `where.exe claude` = `%USERPROFILE%\.local\bin\claude.exe`(네이티브 `.exe`) · `claude --version` = **2.1.301**(≥ 2.1.259) · `claude auth status` exit **0** · `loggedIn: true` · `authMethod: "claude.ai"` · `apiProvider: "firstParty"` · `subscriptionType: "pro"` — **R8 ③ 양성 판정 4필드가 실제 키 이름 그대로 존재**(공식 스키마 미기재였던 3필드 확인). 그 밖의 키: `analyticsDisabled`·`projectsDirectory`·`configDirectory`·`email`·`orgId`·`orgName`(판정 무관 · 기록표에 옮기지 않음). 남은 M0-c: 3~9(M1 착수 직전) · 8 은 사용자 확인 대기.
+> ✅ **M0-c-1·2 실측 (2026-10-19 · **mini_pc** · desktop 은 같은 확인 필요):** `where.exe claude` = `%USERPROFILE%\.local\bin\claude.exe`(네이티브 `.exe`) · `claude --version` = **2.1.301**(≥ 2.1.259) · `claude auth status` exit **0** · `loggedIn: true` · `authMethod: "claude.ai"` · `apiProvider: "firstParty"` · `subscriptionType: "pro"` — **R8 ③ 양성 판정 4필드가 실제 키 이름 그대로 존재**(공식 스키마 미기재였던 3필드 확인). 그 밖의 키: `analyticsDisabled`·`projectsDirectory`·`configDirectory`·`email`·`orgId`·`orgName`(판정 무관 · 기록표에 옮기지 않음). 남은 M0-c: 3~9(M1 착수 직전) · 8 은 사용자 확인 대기.
 
 ### 7.4 기록표 (M0-a·b 공용)
 
