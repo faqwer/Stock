@@ -13,8 +13,8 @@
  *
  * ★ **읽기 전용이다.** `signals` 는 authenticated 에 SELECT 만 열려 있다(v12).
  *
- * **지금은 대체로 빈 화면이다** — 장전 브리핑 트랙이 보류라 신규 포착이 없다. 그 사실을 빈
- * 상태 문구가 말한다.
+ * **포착은 매 거래일 쌓인다** — 룰 계획(`premarket.mjs` 2단계)이 2026-09-22 부터 신호를 만든다. 채점은 포착일 +
+ * 달력 35일(`track-signals.mjs` `DUE_CALENDAR_DAYS`)이라 첫 채점 전까지는 채점 행이 비고, 그 사실을 빈 상태 문구가 말한다.
  */
 
 import { useState } from 'react'
