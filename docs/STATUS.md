@@ -76,9 +76,9 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
-### 후보 `Y-7` — **계획 block 경고를 텔레그램·GUI 배너로** (2026-10-19 종결 · `e8496ce`)
+### 후보 `CP` — **Supabase 테이블 권한 명시 GRANT (10-30 자동 부여 종료 대비)** (2026-10-20 · `d62ca12` · 종결)
 
-2단계 완료 텔레그램 안에 `⚠️` 경고 줄(발송 +0) + GUI 고정 헤더 배너(판독 실패 = 확인 불가) · 표시 축 전용 · 정상일 회귀 실물 확인(사용자 · 2단계 텔레그램 기존대로) · block 실발생일 대조는 발생 시. [스펙(아카이브)](archive/WORK-2026-10-14-y7-plan-block-warnings.md)
+Supabase 공지(2026-10-30 부터 `public` 새 테이블에 Data API 권한 자동 부여 중단)에 대비해 마이그레이션 `0033` 이 19개 테이블·bigserial 시퀀스 4개에 세 역할 GRANT 를 명시(현행과 동치 · 판정은 RLS) · 부트스트랩에 `schema_version` GRANT · `G-CP1` 이 앞으로의 새 테이블·시퀀스의 GRANT 누락을 잡는다. **운영 중인 설치는 무영향**(데몬 다음 기동 때 v33 no-op 적용) · 이미 부트스트랩을 돌린 설치는 다시 붙여넣을 필요 없다. 스펙: [`archive/WORK-2026-10-20-cp-supabase-explicit-grants.md`](archive/WORK-2026-10-20-cp-supabase-explicit-grants.md)
 
 ### 후보 `CB` — **부팅 때 미러 스키마 확인의 일시 실패를 60초 재시도로** (2026-10-19 · `43f2484` · 종결)
 
