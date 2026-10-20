@@ -42,7 +42,7 @@ import { EXIT_TRANSIENT } from '../engine/kis/auth.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
 import { REGIME_KO } from '../engine/notify/templates.mjs'
 import { DATA_ROOT, REPO_ROOT } from '../engine/paths.mjs'
-import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { DOWNTREND_MAX_POSITIONS, readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { SYNC_PARENT_TIMEOUT_MS } from '../engine/sync/base.mjs'
 
 /** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 **마지막** 줄을 결과로 읽는다. */
@@ -566,11 +566,12 @@ async function runStage1(today, ctx) {
         ctx.regime = regimeData.regime
         await sleep(STAGE_GAP_MS)
 
-        // 2) 후보. DOWNTREND면 screen-candidates가 KIS 호출 0건으로 빈 리스트를 낸다 —
-        //    "DOWNTREND면 건너뛴다"를 여기서 다시 판정하지 않는 이유다(규칙 두 벌 금지).
+        // 2) 후보. DOWNTREND면(하락장 전용 전략 비활성) screen-candidates가 KIS 호출 0건으로 빈 리스트를
+        //    낸다 — "DOWNTREND면 건너뛴다"를 여기서 다시 판정하지 않는 이유다(규칙 두 벌 금지 · CN R4).
+        //    `--indicators` — 지수 수익률(상대강도 기준 · CN R3-2)을 이미 받은 지표 파일에서 읽게 한다(KIS +0).
         const screen = parseStdout(
           '종목 선발',
-          runStage('종목 선발', 'screen-candidates.mjs', ['--regime', ctx.regime], { capture: true, coded: true }),
+          runStage('종목 선발', 'screen-candidates.mjs', ['--regime', ctx.regime, '--indicators', indPath], { capture: true, coded: true }),
         )
         // 2단계의 진입 조건(§2.3)이 이 파일의 `asOfDate`·`regime`을 본다. **쓰기 전에** 확인한다 —
         // 어긋난 파일을 남기면 09:03에 `stage1-missing`으로 뒤늦게 터지고 원인은 08:30에 있다.
@@ -586,7 +587,13 @@ async function runStage1(today, ctx) {
         // 후보 BK — 📊 정례 보고 · 국면은 사람 말(REGIME_KO 소유 · 원코드 미노출) · 시각 리터럴 없이 "개장 뒤 2단계".
         await notify([
           `📊 장전 1단계 완료 — ${regimeKo(ctx.regime)} · 후보 ${screen.candidates.length}종목`,
-          regimeData.params?.allowNewEntry === true ? null : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`,
+          // CN R13 — 판정 원천은 선발 출력(`reason` 유무)이다: DOWNTREND 에서 reason 이 없으면 하락장 전용
+          //  전략이 활성이라 선발이 돌았다는 뜻. 문구 생성자가 활성 여부를 다시 판정하지 않는다.
+          regimeData.params?.allowNewEntry === true
+            ? null
+            : ctx.regime === 'DOWNTREND' && !screen.reason
+              ? `하락장 — 하락장 전용 전략(상대강도 돌파)만 최대 ${DOWNTREND_MAX_POSITIONS}종목 · 다른 전략 신규 진입 0.`
+              : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`,
           `가격선(진입·손절·익절)은 개장 뒤 2단계에서 정규장 체결가로 정합니다.`,
           attempt >= 2 ? `(KIS 일시 장애로 ${attempt}회 시도 후 완료)` : null,
           ``,

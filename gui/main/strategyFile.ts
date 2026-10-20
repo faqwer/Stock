@@ -34,7 +34,7 @@ export interface Strategy {
   trailing_stop_pct: number
   max_daily_loss_pct: number
   allow_new_entry: boolean
-  /** DOWNTREND 는 §③-3 에 의해 절대 들어가지 않는다. */
+  /** DOWNTREND 는 §③-3 에 의해 들어가지 않는다 — 예외는 `DOWNTREND_STRATEGY_KEY` 하나(정확히 `['DOWNTREND']` · CN R11). */
   allowed_regimes: string[]
   active: boolean
 }
@@ -154,6 +154,16 @@ const CORE_STRATEGY_KEY = 'core-monthly-factor'
 export const MAX_POSITION_SIZE_PCT = 20
 
 /**
+ * 하락장 전용 전략 (후보 CN · 운영 규칙 3 의 유일한 예외 · 2026-10-20 사용자 승인).
+ * 원천은 `engine/state.mjs::DOWNTREND_STRATEGY_KEY`·`DOWNTREND_MAX_POSITIONS` 다 — GUI 번들은 엔진을
+ * import 하지 않으므로(`MAX_POSITION_SIZE_PCT` 와 같은 규약) 여기 1벌만 둔다. `G-CN10` 이 동치를 잰다.
+ * `allowed_regimes` 에 DOWNTREND 를 담을 수 있는 키는 **이것 하나**다(DB `0031` CHECK 와 이중 방어 P6).
+ * ⛔ 키 리터럴 밖으로 넓히지 마라 · ⛔ 정원 초과를 clamp 하지 마라(거부만 한다).
+ */
+export const DOWNTREND_STRATEGY_KEY = 'downtrend-rs-breakout'
+export const DOWNTREND_MAX_POSITIONS = 2
+
+/**
  * 월간 보유 상한(`settings.core_max_positions`)의 GUI 저장 검증 상한 (후보 BY R1-2).
  * 원천은 `scripts/core-monthly.mjs::TOP_N` 이다 — GUI 번들이 엔진 스크립트를 import 하지 않으므로
  * 사본이고, `engine/state.mjs::CORE_MAX_POSITIONS_DEFAULT` 와 함께 `G-BY1` 이 동치를 잰다.
@@ -256,7 +266,8 @@ const STRATEGY_NUMBER_FIELDS = [
 /**
  * 전략 1행을 검증·정규화한다. 실패면 사유. 성공이면 정규화된 객체.
  *
- * ⚠️ **DOWNTREND 를 `allowed_regimes` 에 절대 넣지 않는다**(E-3 · §③-3). 스키마 CHECK 와 이중.
+ * ⚠️ **DOWNTREND 를 `allowed_regimes` 에 넣지 않는다**(E-3 · §③-3). 스키마 CHECK 와 이중.
+ *    예외는 `DOWNTREND_STRATEGY_KEY` 하나 — 정확히 `['DOWNTREND']` · 정원 1~2(CN R11 · 0031 과 짝).
  * `take_profit_2_pct` 는 코어 전략에서만 nullable — 그 외 숫자는 유한한 실수여야 한다(④ 5회차 X3).
  */
 export function validateStrategy(input: unknown): { ok: true; value: Strategy } | { ok: false; error: string } {
@@ -345,13 +356,30 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
     }
     const trimmed = r.trim()
     // ★ E-3: DOWNTREND 는 저장 자체를 거부한다(§③-3). 스키마 CHECK 와 이중 방어.
-    if (trimmed === 'DOWNTREND') {
+    //   CN R11 — 예외는 하락장 전용 전략 키 하나뿐이다(아래에서 배열·정원을 따로 잰다).
+    if (trimmed === 'DOWNTREND' && strategy_key !== DOWNTREND_STRATEGY_KEY) {
       return {
         ok: false,
         error: 'allowed_regimes: DOWNTREND 는 넣을 수 없습니다 — 하락장에서는 신규 진입이 금지됩니다(§③-3).',
       }
     }
     regimes.push(trimmed)
+  }
+  // CN R11 — 하락장 전용 전략은 정확히 `['DOWNTREND']` · 정원 1~2 정수. 빼는 저장도 거부한다
+  //   (DOWNTREND 를 뺀 이 행은 어느 국면에서도 쓰이지 않는 죽은 행이다 — 끄려면 `active` 를 쓴다).
+  if (strategy_key === DOWNTREND_STRATEGY_KEY) {
+    if (regimes.length !== 1 || regimes[0] !== 'DOWNTREND') {
+      return {
+        ok: false,
+        error: `allowed_regimes: 하락장 전용 전략은 하락장(DOWNTREND)만 허용합니다 — 끄려면 사용 여부를 끄세요.`,
+      }
+    }
+    if (numbers.max_positions < 1 || numbers.max_positions > DOWNTREND_MAX_POSITIONS) {
+      return {
+        ok: false,
+        error: `max_positions: 하락장 전용 전략의 정원은 1~${DOWNTREND_MAX_POSITIONS} 정수여야 합니다 (입력 ${numbers.max_positions}).`,
+      }
+    }
   }
 
   return {

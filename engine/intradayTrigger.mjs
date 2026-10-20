@@ -1,5 +1,5 @@
 /**
- * 장중 트리거 해석기 (스펙 ⑤ §8.3 · S4) — **LW 전용 · 순수 함수 · KIS 호출 0 · 상태 0.**
+ * 장중 트리거 해석기 (스펙 ⑤ §8.3 · S4) — **LW 계열 전용 · 순수 함수 · KIS 호출 0 · 상태 0.**
  *
  * 계획 파일은 불변이다. 데몬이 **메모리 상 후보 객체**에서 트리거를 다시 재는 자리이고,
  * 그 이유는 LW 의 목표가만 **당일 시가**에 의존해 계획 단계(08:30)에 실제 값이 없기 때문이다.
@@ -12,9 +12,17 @@
  */
 
 import { LW_K } from './strategyRules.mjs'
+import { DOWNTREND_STRATEGY_KEY } from './state.mjs'
 
-/** §7.2 변동성 돌파 LW — 이 파일이 특별 취급하는 유일한 전략이다. */
+/** §7.2 변동성 돌파 LW. */
 export const LW_STRATEGY_KEY = 'volatility-breakout-lw'
+
+/**
+ * 이 파일이 특별 취급하는 **LW 계열** 전략 — 계획 목표가가 같은 식(`strategyRules` 의 LW 추정식)이라
+ * 장중 시가 기준 재산정도 같아야 한다(CN R8-3). 규칙 2~4 는 그대로다.
+ * (배열 + `includes` 다 — `new Set` 은 G-D31b 무상태 게이트가 금지한다)
+ */
+export const LW_TRIGGER_KEYS = Object.freeze([LW_STRATEGY_KEY, DOWNTREND_STRATEGY_KEY])
 
 /** 유한 양수인가. 문자열·`null`·0·NaN 은 전부 false — 조용한 변환을 만들지 않는다. */
 const pos = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0
@@ -30,8 +38,8 @@ const pos = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0
 export function resolveIntradayTrigger(candidate, quote, strategyKey) {
   const planned = candidate?.entry?.triggerPrice
 
-  // 규칙 1 — LW 가 아니면 no-op. `quote` 를 읽지 않는다(G-D25).
-  if (strategyKey !== LW_STRATEGY_KEY) {
+  // 규칙 1 — LW 계열이 아니면 no-op. `quote` 를 읽지 않는다(G-D25).
+  if (!LW_TRIGGER_KEYS.includes(strategyKey)) {
     return { triggerPrice: planned, skip: false, reason: null }
   }
 

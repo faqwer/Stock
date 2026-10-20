@@ -7,7 +7,7 @@
  *   · `matchesCandidate` → `build-plan.mjs::assignByPriority` (S3 · 배선 완료)
  *   · `triggerFrom`      → S4 (`build-plan` 의 `ref` 산출 · `engine/intradayTrigger.mjs`)
  *   · `deriveLines`      → S5 (`build-plan`·`rollover-lines` 의 청산선 사영)
- *   · `maxHoldingDays`   → S5 (`rollover-lines` 의 `eodExit` 예약 · LW 만 1)
+ *   · `maxHoldingDays`   → S5 (`rollover-lines` 의 `eodExit` 예약 · LW 계열 2종만 1)
  * **S3 시점에 호출되는 것은 `matchesCandidate` 하나다** — 나머지는 정의만 있고 호출부가 없다.
  *
  * ⚠️ **값을 바꾸려면 스펙 §7 표를 먼저 고친다** (세 곳 정합 규약: 코드 · §7 표 · `test-gate` 성공조건).
@@ -98,6 +98,12 @@ const defineRule = ({
  */
 export const LW_K = 0.5
 
+/** LW 계열 계획 목표가 추정식 — `volatility-breakout-lw`·`downtrend-rs-breakout` 공용(사본 금지). */
+const lwTriggerFrom = (ind) =>
+  fin(ind?.prevClose) && fin(ind?.prevHigh) && fin(ind?.prevLow)
+    ? ind.prevClose + (ind.prevHigh - ind.prevLow) * LW_K
+    : null
+
 /** RSI(2) 진입 임계 (§7.6). Connors 원전. **이하**이지 미만이 아니다. */
 const RSI2_ENTRY_MAX = 10
 
@@ -128,11 +134,24 @@ export const strategyRules = {
     test: (ind) => ind.prevHigh > ind.prevLow && momentumOk(ind),
     entryMode: 'BREAKOUT',
     // 계획 단계의 **추정치**다(시가를 전일 종가로 근사). 장중 실제 T 는 S4 가 q.open 으로 다시 잰다.
-    triggerFrom: (ind) =>
-      fin(ind?.prevClose) && fin(ind?.prevHigh) && fin(ind?.prevLow)
-        ? ind.prevClose + (ind.prevHigh - ind.prevLow) * LW_K
-        : null,
+    triggerFrom: lwTriggerFrom,
     // 원전 청산은 가격이 아니라 시간 축이다 → 청산선 파생 없음.
+    maxHoldingDays: 1,
+  }),
+
+  // CN R2 — 하락장 전용 상대강도 변동성 돌파. DOWNTREND 에서 진입 가능한 **유일한** 키다
+  // (`engine/state.mjs::DOWNTREND_STRATEGY_KEY` · 운영 규칙 3 예외).
+  // ⛔ `MOMENTUM_INDICATORS`·`momentumOk` 를 걸지 마라 — `ret250 > 0`·`sma200` 위는 하락장에서
+  //    대부분 거짓이라 후보가 구조적 0 이 된다. 임계는 전부 부호(0)뿐이다(근거 없는 수치 발명 금지).
+  // `rs20`·`rs60` = 종목 수익률 − 소속 시장 지수 수익률(`screen-candidates::computeIndicators`).
+  'downtrend-rs-breakout': defineRule({
+    requiredIndicators: ['rs20', 'rs60', 'prevClose', 'sma20', 'prevHigh', 'prevLow'],
+    test: (ind) => ind.rs20 > 0 && ind.rs60 > 0 && ind.prevClose > ind.sma20 && ind.prevHigh > ind.prevLow,
+    entryMode: 'BREAKOUT',
+    // LW 와 **같은 식**이다(Q6 · 장중 시가 상향도 같은 경로 — intradayTrigger LW_TRIGGER_KEYS).
+    triggerFrom: lwTriggerFrom,
+    // Q5 — 파생 없음(% 손절만) · Q4 — LW 원전 하루 보유(익일 시가 `eodExit NEXT_OPEN`).
+    // ⛔ 빼거나 새 시장가 매도 경로로 바꾸지 마라 · 당일 강제 청산을 붙이지 마라(2026-10-20 판정).
     maxHoldingDays: 1,
   }),
 

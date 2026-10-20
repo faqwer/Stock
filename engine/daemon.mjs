@@ -39,6 +39,7 @@ import {
   evaluateEodExit,
   evaluateHolding,
   isDailyLossBreached,
+  isSaneLossPct,
   isStopLossArmed,
   priceIsSane,
   reconcilePositions,
@@ -83,6 +84,8 @@ import {
   readJSON,
   readJSONLTolerant,
   resolveActiveStrategies,
+  DOWNTREND_STRATEGY_KEY,
+  DOWNTREND_MAX_POSITIONS,
   resolveActiveStrategy,
   statePath,
   terminateJSONLTail,
@@ -671,6 +674,17 @@ function currentRegimeParams(regime) {
   }
 
   lastFallbackCause = null // 복구되면 리셋 — 재발 시 다시 한 번 찍힌다
+  if (regime?.regime === 'DOWNTREND') {
+    // CN R8-1 — 하락장 예외. 목록은 resolveActiveStrategies 가 키 리터럴 1개로만 만든다(P1).
+    // `entryStrategyKeys` 는 **여기서만** 싣는다 — evaluateEntry 가 그 밖 후보를 거부한다(P5).
+    // 코어 신규 0 · 국면 상한은 상수(settings 무관).
+    return {
+      maxPositions: DOWNTREND_MAX_POSITIONS,
+      coreMaxPositions: 0,
+      allowNewEntry: r.list.some((x) => x.strategy.allow_new_entry),
+      entryStrategyKeys: [DOWNTREND_STRATEGY_KEY],
+    }
+  }
   return {
     // 국면 동시보유 상한 — 원천은 settings.<regime>_max_positions (④ §6.3 · 전략 정원과 별개 축).
     maxPositions: r.regimeMaxPositions,
@@ -2258,6 +2272,15 @@ export function computeDailyLossLimit({ regimeRaw, today, settings: st, strategi
       // 느슨한 전략을 배열 첫 자리에 두는 것만으로 엄격한 전략의 한도가 통째로 무시된다.
       strategyLossPct = strictestOf(active.list, 'max_daily_loss_pct')
       regimeSource = `strategy=${active.list.map((x) => x.key).join('+')}`
+      if (regimeRaw.regime === 'DOWNTREND') {
+        // CN R9 — 하락장 −2 바닥. 전략 행을 −5 로 편집해도(혹은 손상돼도) 국면 표 값보다 느슨해지지
+        // 않는다(더 엄격한 쪽 = 0 에 가까운 쪽 · strictestOf 방향). ⛔ 이 바닥을 빼지 마라.
+        // ★ 비교는 **정상 범위 값일 때만**이다 — −0.3 처럼 범위 밖(너무 엄격) 값을 그대로 넘기면
+        //   resolveDailyLossLimit 가 무효로 보고 env(−5)로 풀린다. 범위 밖은 바닥으로 접는다(완화가 아니라 −2).
+        const floor = paramsFor('DOWNTREND').maxDailyLossPct
+        strategyLossPct = isSaneLossPct(strategyLossPct) ? Math.max(strategyLossPct, floor) : floor
+        regimeSource += ` · DOWNTREND 바닥 ${floor}%`
+      }
     } else {
       // fallback: 전략 파일이 없거나 매핑에서 못 찾음. paramsFor 가 국면 기본을 준다.
       try {

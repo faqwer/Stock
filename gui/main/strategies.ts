@@ -43,7 +43,8 @@ import {
  * 이름을 바꾸려면 신규 전략을 추가하고 매핑을 옮긴 뒤 옛 전략을 `active: false` 로 감춘다.
  *
  * **DOWNTREND 이중 방어**(E-3): `validateStrategy` 가 `allowed_regimes` 에 `DOWNTREND` 가
- * 들어가는 저장을 400 으로 거부한다. 마이그레이션 v6 의 CHECK 제약이 짝이다.
+ * 들어가는 저장을 400 으로 거부한다. 마이그레이션 v6 의 CHECK 제약이 짝이다. 예외는 하락장 전용
+ * 전략 키 하나(정확히 `['DOWNTREND']` · 정원 1~2 · CN R11)이고 짝은 `0031` CHECK 다.
  */
 
 const CHANNELS: Pick<

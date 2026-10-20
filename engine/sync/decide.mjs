@@ -256,14 +256,20 @@ export function planConfig({ schemaVersion, local, remote, base = null, adopt = 
 
   // 전략 1개의 투영. 키와 값의 strategy_key 가 다르면 미러가 다른 키로 올리므로 투영 불가다.
   const projStrategy = (k, obj) => {
-    const [row] = strategyRows({ [k]: obj })
+    const [row] = strategyRows({ [k]: obj }, schemaVersion)
     return row && row.strategy_key === k ? row : null
   }
+  // CN R12 — 원격 스키마가 아직 표현하지 못하는 행(하락장 전용 전략 · v31 미만)은 **동기화 대상 밖**이다.
+  //   투영이 버전 때문에 생략한 것이지 손상이 아니므로 unsyncable 로 세지 않고(세면 묶음 전체가 막힌다),
+  //   push 하지도 않는다(23514). 로컬 값은 `nextMap = { ...lMap }` 이 그대로 보존한다.
+  const versionOmitted = (k, obj) =>
+    strategyRows({ [k]: obj }, schemaVersion).length === 0 && strategyRows({ [k]: obj }, Infinity).length > 0
   // 전략 컬럼 목록은 투영 자신에서 뽑는다 — 목록 사본을 두면 투영과 갈라진다.
   const cols = Object.keys(strategyRows({ p: { strategy_key: 'p' } })[0]).filter((c) => c !== 'updated_at')
 
   const lRows = {}
   for (const [k, obj] of Object.entries(lMap)) {
+    if (versionOmitted(k, obj)) continue
     const row = projStrategy(k, obj)
     const loss = row ? roundTripLoss(obj, row) : ['strategy_key']
     if (loss.length > 0) unsyncable.push(`로컬 전략 ${k} 가 투영 왕복에서 바뀐다 [${loss.join(', ')}] — 손상은 고치지 않는다(GUI 전략 탭에서 수정)`)
@@ -373,7 +379,7 @@ export function configPushBlocked(plan) {
 /** 기준 해시 (R0-9). 커밋 **뒤** 다시 읽은 로컬로 계산한다 — 다음 실행의 L 과 같은 식이다. */
 export function configHashes({ schemaVersion, settings, strategies }, { settingsRow, strategyRows }) {
   const hashes = {}
-  for (const row of strategyRows(strategies)) hashes[row.strategy_key] = canonicalHash(row)
+  for (const row of strategyRows(strategies, schemaVersion)) hashes[row.strategy_key] = canonicalHash(row)
   const row = settingsRow(settings, schemaVersion, strategies)
   return { settings: row ? canonicalHash(row) : null, strategies: hashes }
 }

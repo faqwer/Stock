@@ -254,13 +254,13 @@ Stock/
 | UPTREND | 5 | 15% | -4% | +6% | +12% | 3% | -5% | 허용 |
 | SIDEWAYS | 3 | 10% | -3% | +4% | +8% | 2.25% | -5% | 허용 |
 | CORRECTION | 2 | 8% | -2.5% | +3% | +6% | 1.875% | -5% | 신중 |
-| DOWNTREND | 0 | 0% | -2% | +2% | — | — | — | **금지** |
+| DOWNTREND | 0 | 0% | -2% | +2% | — | — | — | **금지**(예외 1개 · 아래) |
 
 **`params.maxPositions` 는 판정 원천이 아니다 — 원천은 `settings.<regime>_max_positions` 다 (후보 BY · R3b).** `build-plan` 빈 슬롯·`allocateCandidates`·`apply-plan` 후보 수·데몬 `evaluateEntry` 네 곳이 모두 그 값을 쓰고, 손상값은 상수(5/3/2)가 아니라 0(그 몫 신규 0)으로 본다. **국면 최대 종목 수는 단기 매매(`capitalBucket` satellite·null) 보유만 센다** — 월간 보유(`capitalBucket: core`)는 별도 상한 `settings.core_max_positions`(기본·상한 10 = `core-monthly.mjs::TOP_N`)로 센다. 몫의 정의는 `engine/state.mjs::positionBucket` 하나다.
 
 **★ 종목당 비중에는 상한 20% 가 걸려 있다 (후보 AC · 2026-09-13).** GUI 전략 편집(`gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT`)이 저장을 거부하고, 손편집·LLM 경로는 `scripts/apply-plan.mjs` 가 후보 예산(`budgetKRW > 기준자산 × 20%`)으로 잡아 **계획 전체를 exit 1** 로 거부한다. 어느 층도 값을 고치지 않는다(clamp 금지). 20 인 이유는 `max_positions` 최댓값 5 × 20% = 100% 이고 출하값(8~15)보다 엄격히 커서 동작 변화가 0 이기 때문이다. 포트폴리오 축(`regimeSatelliteCapKRW`·`exposure_pct`)은 **종목당 상한이 아니다** — `max_positions = 1` + 비중 100% 는 그 축을 전부 통과한다.
 
-DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DOWNTREND 전용 전략은 시딩하지 않으며(스키마 CHECK로 이중 차단, [`WORK-2026-08-17-stage-4-strategies.md`](archive/WORK-2026-08-17-stage-4-strategies.md) §③-3), 데몬은 국면 매핑 자체가 없어 자연 스킵한다. `trailingStopPct`는 시딩 시점에 `|stopLossPct| × 0.75`로 계산된 명시값이며 이후에는 컬럼 값이 유일한 진실이다(§③-2).
+DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 — 예외는 하락장 전용 전략 `downtrend-rs-breakout` 하나뿐이다(`CN` · 2026-10-20 사용자 승인 · 정원 ≤ 2 · 노출 ≤ 20% · 일일 손실 −2% 바닥 · 하루 보유 = 익일 시가 청산 · 기본 `active:false`). 국면 표(위 행 · `regime.json` `allowNewEntry:false`)는 그대로이고 예외는 **전략 축**에서 연다: `resolveActiveStrategies` 가 DOWNTREND 에서 키 리터럴 1개만 보고(settings 배열 없음 · 상한은 상수 `DOWNTREND_MAX_POSITIONS`·`DOWNTREND_EXPOSURE_PCT`), `apply-plan`·`evaluateEntry`(`entryStrategyKeys`)·GUI 저장 경계·`0031` CHECK 가 다른 키를 막는다. 그 전략이 꺼져 있으면 데몬은 국면 매핑이 없어 자연 스킵한다(현행). 상세: [`CN` 스펙](WORK-2026-10-20-cn-downtrend-rs-breakout.md). `trailingStopPct`는 시딩 시점에 `|stopLossPct| × 0.75`로 계산된 명시값이며 이후에는 컬럼 값이 유일한 진실이다(§③-2).
 
 ### 4.2 `state/plan-YYYY-MM-DD.json` — 당일 매매계획
 
@@ -701,7 +701,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 
 - 15:15 이후에는 신규 진입을 하지 않는다(동시호가 슬리피지 회피).
 - 데이트레이딩 강제 청산은 **하지 않는다** — 당일 미청산 포지션은 익일로 넘기고 §6.4로 라인을 재배치한다.
-- 단, `DOWNTREND` 국면이거나 일일 손실 한도를 넘겼으면 15:20에 전량 청산한다.
+- 일일 손실 한도를 넘기면 즉시 전량 청산한다(§6.1-5). **DOWNTREND 국면이라는 이유만으로 15:20 전량 청산하는 코드는 없다**(옛 문장은 드리프트였다 · `REASON.REGIME_EXIT` 는 선언만 있고 발신처 0 · `CN` §0) — ⛔ 새로 만들지 마라. 시간 청산은 `rollover-lines` 의 `eodExit`(익일 시가) 예약뿐이다.
 
 ### 6.4 익일 손절·익절선 재배치 (사용자 요구사항)
 

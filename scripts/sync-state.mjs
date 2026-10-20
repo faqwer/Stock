@@ -356,7 +356,7 @@ await section('settings (id=1)', async () => {
 await section('strategies', async () => {
   if (configReadError) throw new Error('원격 판독 실패(위와 같음)')
   if (!localStrategies) out('  로컬 strategies.json 없음')
-  const cmp = compareSets(strategyRows(localStrategies), remoteStrategies, 'strategy_key')
+  const cmp = compareSets(strategyRows(localStrategies, schemaVersion), remoteStrategies, 'strategy_key')
   for (const c of cmp) {
     count(c.status)
     const act = actionOf('strategy', c.key)
@@ -621,7 +621,7 @@ let pulls = 0
 let pushes = 0
 if (cfgOk) {
   const localSetRow = settingsRow(localSettings, schemaVersion, localStrategies)
-  const localStratRows = Object.fromEntries(strategyRows(localStrategies).map((r) => [r.strategy_key, r]))
+  const localStratRows = Object.fromEntries(strategyRows(localStrategies, schemaVersion).map((r) => [r.strategy_key, r]))
   const remoteStratRows = new Map(remoteStrategies.map((r) => [r.strategy_key, r]))
   for (const i of plan.items) {
     if (i.kind === 'settings' && i.action === 'pull') describe('settings', localSetRow, remoteSettings, '원격→로컬')

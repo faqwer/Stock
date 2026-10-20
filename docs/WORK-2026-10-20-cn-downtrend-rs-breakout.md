@@ -1,6 +1,6 @@
 # 스펙: 후보 CN — 하락장 전용 상대강도 변동성 돌파 (`downtrend-rs-breakout`)
 
-> **상태:** 📝 스펙 2회차 2026-10-20 · 🚨 **리스크 로직 · 확정 설계 변경**(운영 규칙 3 · ARCHITECTURE §4.1 C-3 · 0006 CHECK) · ✅ **판정 완료 Q1~Q10 (2026-10-20) — 구현 착수 가능**(CN-1 → CN-2 · CN-0 병행) · 크기 **M**(엔진·스크립트 약 200줄 + 게이트 + 마이그레이션 1 + 표시 문구 + 문서)
+> **상태:** 🔧 CN-1 구현 완료·리뷰 대기(2026-10-20 · §12) · 📝 스펙 2회차 2026-10-20 · 🚨 **리스크 로직 · 확정 설계 변경**(운영 규칙 3 · ARCHITECTURE §4.1 C-3 · 0006 CHECK) · ✅ **판정 완료 Q1~Q10 (2026-10-20) — 구현 착수 가능**(CN-1 → CN-2 · CN-0 병행) · 크기 **M**(엔진·스크립트 약 200줄 + 게이트 + 마이그레이션 1 + 표시 문구 + 문서)
 >
 > **사용자 요청(2026-10-20 원문):** *"하락장 상대강도 변동성 돌파로 스펙 잡아줘. 당일에 매도 안 해도 되니 익절·손절에서 매도하게 하자. 매수는 1~2종목."*
 >
@@ -157,7 +157,7 @@
 
 **R11 GUI 검증 (`strategyFile.ts::validateStrategy`).** `allowed_regimes` 에 `'DOWNTREND'` 가 있으면: 키가 `DOWNTREND_STRATEGY_KEY` 가 아니면 현행 거부 문구 그대로 · 이 키면 배열이 정확히 `['DOWNTREND']` 여야 하고 `max_positions` 는 1~2 정수(밖이면 거부 · ⛔ clamp 금지). 이 키에서 `DOWNTREND` 를 빼는 저장도 거부(`allowed_regimes` 빈 국면 = 죽은 행). 렌더러 선택지: 이 키 편집 시 DOWNTREND 고정 표시 · 다른 키는 현행대로 제외. 상수의 GUI 사본은 `strategyFile.ts` 1곳(`MAX_POSITION_SIZE_PCT` 와 같은 규약 · 엔진 import 불가 사유 주석).
 
-**R12 DB (`0031`).** `alter table strategies drop constraint no_downtrend_strategy; add constraint no_downtrend_strategy check ('DOWNTREND' <> all(allowed_regimes) or (strategy_key = 'downtrend-rs-breakout' and allowed_regimes = array['DOWNTREND']))` · `schema_version` 31. 기존 행은 전부 첫 항을 만족하므로 `ADD CONSTRAINT` 검사 통과(`AC` 의 영구 정지 위험 없음 — 이 행은 아직 원격에 없다). `engine/mirror/map.mjs::strategyRows(strategies, schemaVersion)`: `schemaVersion < 31` 이면 `allowed_regimes` 에 DOWNTREND 가 든 행을 **행 단위 생략**(새 행이라 생략의 대가 = 웹에 그 전략이 안 보임뿐). ⚠️ **확인 필요(엔지니어 착수 실측):** 현행 strategies push 가 CHECK 위반(23514 · 4xx)을 만나면 드레인이 멈추는가 — 멈춘다면 이 가드가 `settings`·`positions` 0건 사태(`Z-8` 유형)를 막는 본체다. `planConfig`·`configHashes` 가 같은 투영을 쓰므로 호출부 2곳에 버전을 함께 넘기고 `engine/sync/base.mjs` 투영 버전을 올린다.
+**R12 DB (`0031`).** `alter table strategies drop constraint no_downtrend_strategy; add constraint no_downtrend_strategy check ('DOWNTREND' <> all(allowed_regimes) or (strategy_key = 'downtrend-rs-breakout' and allowed_regimes = array['DOWNTREND']))` · `schema_version` 31. 기존 행은 전부 첫 항을 만족하므로 `ADD CONSTRAINT` 검사 통과(`AC` 의 영구 정지 위험 없음 — 이 행은 아직 원격에 없다). `engine/mirror/map.mjs::strategyRows(strategies, schemaVersion)`: `schemaVersion < 31` 이면 `allowed_regimes` 에 DOWNTREND 가 든 행을 **행 단위 생략**(새 행이라 생략의 대가 = 웹에 그 전략이 안 보임뿐). ⚠️ **확인 필요(엔지니어 착수 실측):** 현행 strategies push 가 CHECK 위반(23514 · 4xx)을 만나면 드레인이 멈추는가 — 멈춘다면 이 가드가 `settings`·`positions` 0건 사태(`Z-8` 유형)를 막는 본체다. `planConfig`·`configHashes` 가 같은 투영을 쓰므로 호출부 2곳에 버전을 함께 넘긴다 — `planConfig` 는 버전 때문에 생략된 로컬 행을 동기화 대상 밖으로 뺀다(unsyncable·push 아님 · 로컬 보존). `engine/sync/base.mjs` 투영 버전은 **올리지 않는다**(기존 행 투영·해시 불변 — 올리면 전 설치의 기준이 무효가 되어 대기 편집이 첫 대면 충돌로 바뀐다 · §12.2-1). 행 필터 술어는 `0031` CHECK 와 같다(손편집 위반 행은 어느 버전에서도 생략).
 
 **R13 표시·알림 문구.** 판정 원천은 문구 생성자가 아니라 **이미 있는 값**이다: 1단계 알림은 `screen` 출력(`reason` 유무)·2단계는 계획 후보 수 · 화면은 전략 맵의 이 키 `active` + 국면. 문안:
 - 1단계(활성): `하락장 — 하락장 전용 전략(상대강도 돌파)만 최대 2종목 · 다른 전략 신규 진입 0.` / (비활성): 현행 문구 유지.
@@ -268,6 +268,49 @@
 5. GUI: 전략 탭에서 이 키 켜기/끄기 · 다른 키에 DOWNTREND 넣기 거부 문구 · 웹 운용 원칙 카드 문구.
 6. 원격: 스키마 v31 적용 후 `strategies` 에 이 행 · v30 원격에서 드레인 정상(`settings`·`positions` 반영 지속).
 7. 실물 확인 항목은 백로그 🔬 대장에 `CN` 행으로 넘긴다(첫 DOWNTREND + 활성일).
+
+---
+
+## 12. 구현 기록 — CN-1 (2026-10-20 · trading-engineer · 리뷰 대기 · 커밋 전)
+
+**범위:** R1~R10 · R12 · 시딩 행 · `0031` · G-CN1~12 · 의도적 게이트 갱신 · CLAUDE.md 규칙 3·헤더 조항 · R11 은 **main 저장 경계만**(렌더러·R13 표시 문구는 CN-2) · 1단계 텔레그램 문구(R13 첫 항목)는 `premarket.mjs` 소관이라 여기서 했다. CN-3(문서·프롬프트)은 리뷰 1회차 뒤 반영했다(§12.2b).
+
+### 12.1 미러 실측 (R12 "확인 필요")
+- **결론: 멈춘다.** `engine/mirror/index.mjs::drainOnce` 의 strategies 슬롯은 `upsert` 예외를 삼키지 않는다(settings 의 `pushSettings` 만 4xx 를 삼킨다) → `run()` 이 `failStreak` 만 올리고 슬롯을 비우지 않아 **매 주기 strategies 에서 멈추고** 그 아래 settings·positions·trades 가 0건 · 하트비트는 앞서 나가 웹·감시자는 초록(`Z-8` 유형).
+- **재현:** `test-supabase-mirror` 스텁이 0006/0031 CHECK 를 흉내낸다. 가드(`strategyRows` 의 v31 미만 행 생략)를 역주입으로 지우면 v30 DB 에서 positions POST 0건 · `failStreak` 6 (6초) — 가드가 본체다.
+- 그래서 `strategyRows(strategies, schemaVersion = 0)` — **버전 부재 = 생략**(모르면 드레인을 멈출 수 있는 행을 보내지 않는다).
+
+### 12.2 스펙과 다른 점
+1. **`PROJECTION_VERSION` 을 올리지 않았다**(R12 원문 · 리뷰 후 R12 를 구현과 맞게 정정). 기존 행의 투영·해시는 바이트 단위로 같고(DOWNTREND 행만 버전에 따라 생략), 올리면 전 설치의 동기화 기준이 무효가 되어 **대기 중인 편집이 전부 첫 대면 충돌**로 바뀐다(부팅 push 차단 + 텔레그램). 대신 `planConfig` 가 **버전 때문에 생략된 로컬 행을 동기화 대상 밖으로** 뺀다(unsyncable 로 세면 v30 원격에서 settings·strategies 묶음 전체가 막힌다 · push 도 안 한다 · 로컬 보존). v31 이 되면 로컬 전용 키 → `push`(기준 무관). G-CN11 이 둘 다 잰다.
+2. **`validateMapping` 은 고치지 않았다.** 스펙 §1-2 는 *"기존 validateMapping·resolveActiveStrategies 의 국면 허용 검사가 막는다"* 고 적었지만 `validateMapping` 에는 국면 허용 검사가 **없다**(존재·코어·중복만). 이 키를 UPTREND 배열에 넣는 저장은 통과하고, 매매 경로는 `resolveActiveStrategies` 가 *"국면 미허용"* 경고와 함께 제외한다(G-CN1 끝 단언) · 렌더러 picker 는 `allowed_regimes.includes(regime)` 로 애초에 보여 주지 않는다. 저장 시점 차단이 필요하면 CN-2 범위로 판단한다.
+3. **R4 판정은 R1 목록 그대로**(`active`·`allowed_regimes`). `allow_new_entry:false` 인 활성 행이면 1단계는 돌고(KIS ≈+182) 2단계 `strategyEligible` 이 후보 0 으로 접는다 — Q7 의 *"이 전략이 활성인 날"* 범위 안이다.
+4. **rs 계산 위치.** `computeIndicators` 는 `ret20`·`ret60` 과 `rs20:null`·`rs60:null`(키만 · G-D60 키 집합)을 싣고, 지수 대비 차이는 `applyRelativeStrength` 가 **두 풀 합집합에 1회** 채운다(R3-5 · 경로별 사본 0). 지수 수익률 판독은 `loadIndexReturns(--indicators)` · 비유한·부재 → `null`.
+5. **`market-indicators.mjs` 에 CLI 진입점 가드**를 더했다(게이트가 `indexReturns` 를 import 할 때 KIS 를 부르지 않게). CLI 동작은 같다(exit code 규약 75/1 유지 · G-BH2 초록).
+6. **1단계 문구의 "2종목"** 은 리터럴이 아니라 `DOWNTREND_MAX_POSITIONS` 를 받아 쓴다.
+7. **positions FK 도 같은 가드를 받았다(스펙에 없음).** `positions.strategy_key` 는 0006 `positions_strategy_key_fk` 라, 원격 v31 미만(=`0031` 적용 실패)에서 이 전략 포지션이 생기면 23503 으로 positions upsert 가 던져 **같은 드레인 정지**가 난다. `positionRows` 가 그 경우에만 `strategy_key: null`(FK nullable · 원본은 `doc` 에 남는다 · `map.mjs` 는 키를 `state.mjs` 에서 import). watchlist 는 FK 가 없다(0020). G-CN11 이 잰다.
+8. **`intradayTrigger.mjs`** 는 `new Set` 대신 `Object.freeze([...])` + `includes`(G-D31b 무상태 게이트가 `new Set` 을 금지) · 키는 `state.mjs` 에서 import(사본 0).
+
+### 12.2b 리뷰 1회차 반영 (2026-10-20)
+- **차단 `money:` 해소** — R9 바닥 비교를 `isSaneLossPct`(risk.mjs export 재사용) 안으로. 범위 밖(−0.3·−0.1·−30·비수치)은 바닥 −2 로 접는다(옛 식은 −0.3 을 그대로 넘겨 env −5 로 풀렸다). G-CN9 값 단언 추가 · 옛 식 역주입 → 빨강.
+- 권고 ① `strategyRows` 술어를 `0031` CHECK 와 동일하게(v31 이상 · 이 키 · 정확히 `['DOWNTREND']` 만 · 손편집 위반 행은 어느 버전에서도 생략) · G-CN11 단언 · 옛 술어 역주입 → 빨강.
+- 권고 ② CLAUDE.md CN 조항에 상수 상한(Q8)·`isSaneLossPct` 순서 추가 · ③ CN-3 문서(ARCHITECTURE §4.1·§6.3 드리프트 정정 · SystemDesign §726 · TradingStrategy #2·§3.4 · 에이전트 3종) · ④ R12 문장을 구현과 맞게 정정.
+
+### 12.3 의도적으로 바뀐 기존 게이트
+| 게이트 | 변경 |
+|--------|------|
+| G-N5 | *"DOWNTREND → 빈 목록·무경고"* 를 *"하락장 전용 전략 부재·비활성일 때"* 로 조건부 + 비활성 행 단언 추가 |
+| G-D60 · G-D25 | 전략 수 8 → 9 · G-D25 는 `LW_TRIGGER_KEYS` 를 건너뛴다(G-CN8 이 잰다) |
+| G-D62 | `gInd` 가 실운영 경로(`computeIndicators → applyRelativeStrength` · 지수 0%)를 지난다 · 통과/실패 픽스처에 이 키 추가 |
+| G-W5 · G-CL6 · G-AH8 | `main` 배선 문자열(조기 반환 조건 · `assembleCandidates(..., indexReturns)`) 갱신 |
+| G-BY3 | `currentRegimeParams` return 2 → 3(하락장 예외 · 코어 0 명시 단언 추가) |
+| `test-supabase-mirror` | strategies POST 에 0006/0031 CHECK 스텁 + CN 절 12건 |
+| 그대로인 것 | G-D22(8행 · 0018 · DOWNTREND 0 — 이 키는 마이그레이션 시딩이 없다 · 시딩 값·유일성은 G-CN3) · G-N23(기존 키 + DOWNTREND 거부) · G-AG8(비활성 = 시드 상태라 현행 그대로 통과) · `test-supabase-mirror` 의 0006 CHECK 단언 · `test-operating-rules`·`test-glossary`(CN-2) · `rg DOWNTREND` 총 97건(gate 78 · mirror 8 · rules 9 · glossary 2) 중 위 표 외는 무변경 |
+
+### 12.4 검증
+- `node scripts/test-gate.mjs` — **1007건 통과 · 실패 1건(O-3 기존 FAIL 뿐)** · `test-supabase-mirror` 593/0 · `test-operating-rules`·`test-env-config`·`test-glossary`·`test-eodexit-settle`·`test-account-lock`·`test-cashfield`·`test-sell-message` 통과 · `test-command-queue` 44/4(배포 전과 같은 기존 4건) · `npm --prefix gui run build:main`·`build:renderer`(renderer tsc 포함) 통과.
+- G-CN 역주입 17종(exit code) 전부 빨강: positionRows 가드 · P1 분기 · REGIME_PREFIX+DOWNTREND · 모멘텀 조건 · P2 조기 반환 · 지수 오늘 봉 · P3 월간 우회 · P4 키 축 · P4 노출 축 · P4 블록 · P5 화이트리스트 · LW 계열 제외 · R9 바닥 · R12 미러 가드 · planConfig 생략 스킵 · `maxHoldingDays: null` · `strategyFile.ts` 키 한정(빌드 후). 전부 원복.
+- ⚠️ G-CN6 의 *코어*·*3건* 축은 기존 검사(코어 상한·`coreScoring`·국면 후보 수·예산 합계)도 함께 잡아 **단독 역주입으로는 격리되지 않는다**(이중 방어). 키·노출 축은 격리해 쟀다.
+- 드라이런 실물(§10-2)은 KIS·장중이 필요해 이번에 못 했다 — 오프라인 대역: G-CN4(1단계 · 스텁 KIS) · G-CN5(2단계 build-plan · 스텁 KIS · 임시 STOCK_ROOT) · G-CN6(apply-plan) · G-CN12(`rollover-lines --dry-run --preview`). 실물 확인은 백로그 🔬 대장(첫 DOWNTREND + 활성일).
 
 ---
 

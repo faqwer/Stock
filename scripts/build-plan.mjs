@@ -1333,14 +1333,19 @@ async function main() {
   }
 
   // 4) 신규 진입 금지 국면 — 계획 파일 자체는 만든다
-  if (regime === 'DOWNTREND' || params.allowNewEntry !== true) {
+  //    CN R6 (P3) — DOWNTREND 는 하락장 전용 전략이 활성(R1 목록 1개)일 때만 진행한다. 그때는
+  //    `params.allowNewEntry`(국면 표 · DOWNTREND 에서 계속 false)를 보지 않는다 — 예외는 국면 표가
+  //    아니라 전략 축에서 연다. 목록·상한(2)·노출(20)은 `resolveActiveStrategies` 가 이미 상수로 냈다.
+  //    비활성이면 현행과 같은 빈 계획(같은 문구) · 비-DOWNTREND 경로는 그대로다.
+  const downtrendException = regime === 'DOWNTREND' && activeStrategies.length > 0
+  if (!downtrendException && (regime === 'DOWNTREND' || params.allowNewEntry !== true)) {
     emptyPlan(`국면 ${regime} (allowNewEntry=${params.allowNewEntry})`)
     return
   }
 
   // 5) 활성 전략 키가 없으면 후보를 만들지 않는다 — `strategyKey` 는 필수 필드라(§7-B)
   //    채우지 못한 후보는 apply-plan 이 계획 **전체**를 거부한다. 여기서 0건으로 끝내는 편이
-  //    같은 결과에 더 조용하다. (DOWNTREND 는 매핑 자체가 없어 위 게이트에서 이미 끝난다.)
+  //    같은 결과에 더 조용하다. (DOWNTREND 비활성은 위 게이트에서 이미 끝난다.)
   if (activeStrategies.length === 0) {
     emptyPlan(`활성 전략 키 없음 (국면 ${regime}) — state/settings.json·strategies.json 확인`)
     return
@@ -1373,7 +1378,12 @@ async function main() {
   //        값과 당일 아침 값이 같다 — 최신성 요건이 걸리지 않는다.
   //      ★ **DOWNTREND·활성 전략·빈 슬롯 게이트 뒤에 그대로 둔다.** 진입이 없는 날에는
   //        `consumedOnDate` 를 찍지 않아야 국면이 풀린 날 그 달의 코어를 편성할 수 있다(§7.2.B).
-  const monthly = loadCoreSnapshot()
+  //      CN R6-2 ⓒ — DOWNTREND 예외일에는 월간 트랙에 **들어가지 않는다**(스냅샷 판독 0 · 코어 후보 0 ·
+  //      `coreScoring` 미기록 → apply-plan 이 `consumedOnDate` 를 찍지 않는다 — 위 ★ 의 근거 그대로).
+  //      ⛔ 이 분기를 지우지 마라 — 하락장 예외가 월간 보유 신규 편성으로 번진다.
+  const monthly = downtrendException
+    ? { top: [], warnings: [], forcedRebalance: false, coreScoring: null }
+    : loadCoreSnapshot()
   warnings.push(...monthly.warnings)
   if (monthly.forcedRebalance) {
     // ③ §4.1 신설 필드. apply-plan 이 이 값 ↔ CORE_FORCED_REBALANCE warning 을 양방향으로 본다.

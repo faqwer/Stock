@@ -243,7 +243,7 @@ export const DEFAULT_DAILY_LOSS_PCT = -5
 const MIN_SANE_LOSS_PCT = -20 // 이보다 느슨하면 한도로서 의미가 없다
 const MAX_SANE_LOSS_PCT = -0.5 // 이보다 엄격하면 스케일 오류로 본다
 
-function isSaneLossPct(v) {
+export function isSaneLossPct(v) {
   return Number.isFinite(v) && v <= MAX_SANE_LOSS_PCT && v >= MIN_SANE_LOSS_PCT
 }
 
@@ -328,6 +328,12 @@ export function dailyLossExitSignals(positions, excludeTickers = new Set()) {
  */
 export function evaluateEntry(candidate, price, portfolio, regimeParams) {
   if (!regimeParams?.allowNewEntry) return null
+  // CN R8-2 (P5) — 진입 가능 키 화이트리스트. DOWNTREND 에서만 `currentRegimeParams` 가 싣는다
+  // (비-DOWNTREND 는 키 자체가 없어 현행 그대로). 장중 국면이 DOWNTREND 로 바뀐 날 아침 계획의
+  // 다른 전략 후보가 진입하지 못하게 하는 이중 방어다 — ⛔ 지우지 마라.
+  if (Array.isArray(regimeParams.entryStrategyKeys) && !regimeParams.entryStrategyKeys.includes(candidate.strategyKey)) {
+    return null
+  }
   // BY R3 — 보유 수 상한은 **몫별**이다. 국면 최대 종목 수(`maxPositions`)는 단기 매매 보유만 세고,
   // 월간 보유는 `coreMaxPositions` 로 따로 센다. `build-plan` 빈 슬롯·`allocateCandidates`·
   // `apply-plan` 후보 수와 같은 규약이라 한 곳만 되돌리면 계획은 담는데 여기서 거부한다.

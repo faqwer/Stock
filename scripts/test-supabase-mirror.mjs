@@ -574,6 +574,19 @@ const server = createServer((req, res) => {
         return res.end('{"code":"PGRST204","message":"Could not find the \'doc\' column in the schema cache"}')
       }
     }
+    // ★★ 후보 CN — strategies `no_downtrend_strategy` CHECK 를 흉내낸다(0006 · 0031 이 키 한정으로 교체).
+    //    v31 미만 DB 는 DOWNTREND 를 담은 행을 전부 23514 로 거부하고, v31 이상은 하락장 전용 키 +
+    //    정확히 ['DOWNTREND'] 만 받는다. `Z-8` 교훈 — 투영 반환값이 아니라 DB 가 payload 를 받는지를 잰다.
+    if (req.method === 'POST' && req.url.startsWith('/rest/v1/strategies')) {
+      const rowsX = (() => { try { return JSON.parse(body) } catch { return [] } })()
+      const okRow = (r) => !(Array.isArray(r.allowed_regimes) && r.allowed_regimes.includes('DOWNTREND')) ||
+        (stubDbVersion >= 31 && r.strategy_key === 'downtrend-rs-breakout' &&
+          r.allowed_regimes.length === 1 && r.allowed_regimes[0] === 'DOWNTREND')
+      if (Array.isArray(rowsX) && !rowsX.every(okRow)) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"23514","message":"new row for relation \\"strategies\\" violates check constraint \\"no_downtrend_strategy\\""}')
+      }
+    }
     // ★★ 0017 의 `settings_strategy_keys_fk` BEFORE INSERT 트리거를 흉내낸다 (2026-09-13 §13).
     //    `POST ...?on_conflict=id` 는 `INSERT ... ON CONFLICT` 이고 Postgres 는 **충돌 판정보다
     //    먼저** 이 트리거를 돌린다 — NEW 는 제안된 INSERT 튜플이라, 배열 컬럼이 payload 에서
@@ -1190,6 +1203,55 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   } finally {
     execSqlFailFrom = Infinity
   }
+}
+
+// ── ★★ 후보 CN G-CN11 — 하락장 전용 전략 행은 원격 v31 이상에서만 · v30 에서도 드레인이 멈추지 않는다
+//    2026-10-20 코드 실측: strategies upsert 는 4xx 를 삼키지 않아(`drainOnce` 가 던짐 → 슬롯 미소거)
+//    CHECK 위반 행 하나가 매 주기 같은 자리에서 settings·positions 를 막는다. **가로챈 요청**과
+//    스텁 CHECK(0006/0031 흉내)로 잰다.
+{
+  const DT = 'downtrend-rs-breakout'
+  const ON = { ...SEED_STRATEGIES, [DT]: { ...SEED_STRATEGIES[DT], active: true } }
+  const stratPosts = (from) => seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/strategies'))
+  // ⓐ 0031 적용 실패 → 스텁 DB v30 에서 활성. 로컬엔 하락장 전용 전략이 있다.
+  execSqlFailFrom = 31
+  try {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    eq('CN 전제: 0031 실패 → 스텁 DB 가 v30 에서 멈췄다', stubDbVersion, 30)
+    mirror.markStrategies(ON)
+    mirror.markPositions({ updatedAt: '2026-10-20T03:00:00.000Z', positions: [POS.positions[0]] })
+    ok('★★ CN v30 — strategies 다음 슬롯(positions)이 올라간다 (드레인이 멈추지 않는다)',
+      await waitFor(() => seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/positions'))))
+    ok('★★ CN v30 — strategies POST 본문에 하락장 전용 행이 없다',
+      stratPosts(from).length > 0 && stratPosts(from).every((q) => !JSON.parse(q.body).some((r) => r.strategy_key === DT)))
+    eq('★ CN v30 — 실패 스트릭 0 (예외로 새지 않았다)', mirror.mirrorStatus().failStreak, 0)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    // 역검증 — v31 투영을 v30 DB 에 올리면 스텁이 거부한다(스텁 제약이 살아 있다 = 가드가 본체다).
+    const err = await rest.upsert(cfg, 'strategies', map.strategyRows(ON, 31), 'strategy_key').then(() => null, (e) => e)
+    ok('★ CN 역검증 — v31 투영을 v30 DB 에 올리면 23514 4xx (가드가 없으면 드레인이 여기서 멈춘다)',
+      err instanceof rest.MirrorError && err.status === 400, String(err?.message).slice(0, 120))
+  } finally {
+    execSqlFailFrom = Infinity
+  }
+  // ⓑ 정상(v31 이상) — 행이 실리고 DB 가 받는다.
+  {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    ok('CN 전제: 스텁 DB 가 v31 이상이다', stubDbVersion >= 31, `v${stubDbVersion}`)
+    mirror.markStrategies(ON)
+    ok('★★ CN v31 — strategies POST 본문에 하락장 전용 행이 실린다',
+      await waitFor(() => stratPosts(from).some((q) => JSON.parse(q.body).some((r) => r.strategy_key === DT))))
+    await new Promise((r) => setTimeout(r, 300))
+    eq('★ CN v31 — DB 가 받았다 (실패 스트릭 0)', mirror.mirrorStatus().failStreak, 0)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+  }
+  // ⓒ 투영 값 단언 · 기본값(버전 부재 = 0)은 싣지 않는다.
+  ok('★★ CN strategyRows(v30) 은 하락장 전용 행을 생략한다', !map.strategyRows(ON, 30).some((r) => r.strategy_key === DT))
+  ok('★★ CN strategyRows(v31) 은 하락장 전용 행을 싣는다', map.strategyRows(ON, 31).some((r) => r.strategy_key === DT))
+  ok('★ CN strategyRows(버전 부재) 는 생략한다 (모르면 드레인을 멈출 수 있는 행을 보내지 않는다)',
+    !map.strategyRows(ON).some((r) => r.strategy_key === DT))
+  eq('★ CN 다른 행 수는 버전과 무관하다', map.strategyRows(ON, 30).length, map.strategyRows(ON, 31).length - 1)
 }
 
 // ── ★★ 후보 BT G-BT1 ⓐ~ⓔ — 실거래 positions 삭제는 이 세션이 가졌던 티커만 ─────────────

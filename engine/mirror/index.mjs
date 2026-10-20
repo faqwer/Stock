@@ -506,7 +506,8 @@ export function markHeartbeat(patch) {
 export function markStrategies(strategies) {
   guard(() => {
     if (!state.configPushAllowed) return // R2-7 — 사유는 initMirror 가 이미 남겼다
-    const rows = strategyRows(strategies)
+    // CN R12 — 원격 v31 미만이면 하락장 전용 전략 행을 생략한다(23514 → 드레인 정지 방지).
+    const rows = strategyRows(strategies, state.schemaVersion)
     if (rows.length > 0) state.slots.strategies = { rows }
   })
 }

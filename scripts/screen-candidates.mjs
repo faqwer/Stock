@@ -10,12 +10,14 @@
  *
  * 사용:
  *   node --env-file=.env scripts/screen-candidates.mjs [--regime UPTREND] [--limit 15] [--markets KOSPI,KOSDAQ]
+ *     [--indicators <market-indicators 출력 JSON 경로>]   (CN R3 — 지수 수익률 · 없으면 rs* = null)
  *
  * 국면별 필터 강도:
  *   UPTREND    5일선 상회 + 5일 등락 상위
  *   SIDEWAYS   20일선 ±3% 근접
  *   CORRECTION 이평 근접 + 낙폭과대 (-5%~+2%)
- *   DOWNTREND  빈 리스트 (신규 진입 금지)
+ *   DOWNTREND  하락장 전용 전략(`downtrend-rs-breakout`)이 활성이면 상대강도(rs20·rs60) 순 ·
+ *              아니면 빈 리스트 (신규 진입 금지 · KIS 0 · CN R4)
  *
  * ⚠️ **⑤ S2 — 데몬 상호배제 (`ratelimit:` · G-D59).** KIS limiter 는 프로세스 in-memory 이고,
  *    이 스크립트가 도는 1단계 창에 GUI 가 데몬 자동 START 를 시도하면 합계 호출이
@@ -30,6 +32,7 @@
  *    `filterByRegime`·`scoreForRegime` 는 그대로 산다(정합성 · §11.S2 마지막 문단).
  */
 
+import { readFileSync } from 'node:fs'
 import { getToken, kisConfig, commonHeaders, exitCodeFor } from '../engine/kis/auth.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { acquire, limiterRole } from '../engine/kis/limiter.mjs'
@@ -73,6 +76,7 @@ const flag = (name, def) => {
 const REGIME = (flag('regime', 'UPTREND') || 'UPTREND').toUpperCase()
 const LIMIT = Number(flag('limit', '15'))
 const MARKETS = (flag('markets', 'KOSPI,KOSDAQ') || 'KOSPI,KOSDAQ').split(',').map((s) => s.trim().toUpperCase())
+const INDICATORS_PATH = flag('indicators', null)
 // `BJ` — 1단계 캔들 push 소요 예산. 이 프로세스는 premarket 이 종료까지 기다리는 임계 경로 위다
 //   (premarketTimeoutMs 600초 · 가동 중 ×3 에 kill 되면 stage1 산출물이 유실된다). 1단계 정상 소요
 //   6~8분 + 이 예산 30초 + 초과분 요청 1건(MIRROR_TIMEOUT_MS 8초) ≈ +38초 < 상한 여유.
@@ -278,6 +282,13 @@ function computeIndicators(candles, asOf) {
     // 공통 모멘텀 조건 §7.9
     high50w: high50w(candles),
     ma200Slope: ma200Slope(closes),
+    // CN R3-3 — 상대강도 원천(종목 쪽). `closes` 는 이미 실행일 봉이 빠졌다(`BD` 요청 범위).
+    ret20: periodReturn(closes, 20),
+    ret60: periodReturn(closes, 60),
+    // CN R3-4 — 지수 대비 초과 수익률. 지수 수익률은 이 함수의 입력이 아니라 `applyRelativeStrength`
+    //  가 두 풀(거래량·캐시) 합집합에 한 번 채운다 — 여기서는 키만 둔다(G-D60 키 집합 · 모르면 null).
+    rs20: null,
+    rs60: null,
     ret63: periodReturn(closes, 63),
     ret126: periodReturn(closes, 126),
     ret250: periodReturn(closes, 250),
@@ -373,6 +384,46 @@ function rowFromCandles(candidate, candles) {
     // ⑤ S2 — §9.4 지표 블록. build-plan 이 통과만 시키고, S3 가 소비한다.
     indicators: computeIndicators(candles, asOf),
   }
+}
+
+// ---------------------------------------------------------------------------
+// CN R3 — 상대강도 (지수 수익률은 market-indicators 가 이미 받은 일봉에서 · KIS +0)
+// ---------------------------------------------------------------------------
+
+/**
+ * `--indicators` 파일(= premarket 1단계의 market-indicators 출력)에서 시장별 지수 수익률을 읽는다.
+ * 인자 부재·판독 실패·형식 불일치 → 그 항목 `null`(→ rs `null` → R2 fail-closed).
+ * ⛔ 0 으로 접지 마라 — 지수 0% 는 "모름" 이 아니라 사실이다.
+ * @returns {{KOSPI: {ret20: number|null, ret60: number|null}, KOSDAQ: {ret20: number|null, ret60: number|null}}}
+ */
+function loadIndexReturns(path) {
+  const pick = (o) => ({ ret20: isFiniteNum(o?.ret20) ? o.ret20 : null, ret60: isFiniteNum(o?.ret60) ? o.ret60 : null })
+  let j = null
+  if (path) {
+    try {
+      j = JSON.parse(readFileSync(path, 'utf8'))
+    } catch (e) {
+      process.stderr.write(`지수 수익률 판독 실패 — rs20·rs60 = null (${e.message})\n`)
+    }
+  }
+  return { KOSPI: pick(j?.KOSPI), KOSDAQ: pick(j?.KOSDAQ) }
+}
+
+/**
+ * rs20 = ret20 − 지수 ret20 · rs60 같은 식 (CN R3-4). 단위는 비율(0.05 = 5%p).
+ * `row.market` 이 KOSPI/KOSDAQ 가 아니거나 어느 항이든 비유한 → `null`.
+ * 두 풀 합집합에 **한 번** 적용한다(R3-5 · 경로별 사본 금지). 새 행 객체를 낸다(입력 무변형).
+ */
+function applyRelativeStrength(rows, idx) {
+  const diff = (a, b) => (isFiniteNum(a) && isFiniteNum(b) ? a - b : null)
+  return rows.map((r) => {
+    if (!r?.indicators) return r
+    const m = r.market === 'KOSPI' || r.market === 'KOSDAQ' ? idx?.[r.market] : null
+    return {
+      ...r,
+      indicators: { ...r.indicators, rs20: diff(r.indicators.ret20, m?.ret20), rs60: diff(r.indicators.ret60, m?.ret60) },
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -540,7 +591,7 @@ function rankCandidates(rows, regime, activeKeys, fullKeys = null) {
  * 거래량 풀 enrich 결과 → 캐시 풀 합집합 → 국면 필터 → 부합 분할 → 컷 (규칙 요약 1).
  * KIS 를 부르지 않는다(`G-W4`) — 캐시 풀은 파일만 읽는다.
  */
-function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKeys = null, universe } = {}) {
+function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKeys = null, universe, indexReturns = null } = {}) {
   const refDate = enriched.reduce((m, r) => {
     const d = r?.indicators?.asOf
     return typeof d === 'string' && (m === null || d > m) ? d : m
@@ -553,7 +604,7 @@ function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKe
     ? readCachePool(refDate, new Set(enriched.map((r) => r.ticker)), universe)
     : { rows: [], rejected: {} }
   const { ordered, filteredSize, matchedSize, deprioritizedSize } = rankCandidates(
-    [...enriched, ...cache.rows],
+    applyRelativeStrength([...enriched, ...cache.rows], indexReturns),
     regime,
     activeKeys,
     fullKeys,
@@ -581,6 +632,9 @@ function filterByRegime(rows, regime) {
         return Math.abs(r.priceVsMA20Pct) <= 3
       case 'CORRECTION':
         return r.priceVsMA20Pct >= -5 && r.priceVsMA20Pct <= 2
+      case 'DOWNTREND':
+        // CN R5 — 상대강도를 모르는 행은 정렬 기준이 없다(전략 조건도 fail-closed 다).
+        return r.indicators?.rs20 != null && r.indicators?.rs60 != null
       default:
         return true
     }
@@ -634,6 +688,8 @@ function scoreForRegime(r, regime) {
   const above20 = r.priceVsMA20Pct ?? 0
   if (regime === 'UPTREND') return mom5 * 2 + above20 + Math.log10(trade + 1)
   if (regime === 'CORRECTION') return -Math.abs(above20) + Math.log10(trade + 1)
+  // CN R5 — 지수 대비 강한 순. filterByRegime 이 두 값의 존재를 이미 보장한다.
+  if (regime === 'DOWNTREND') return r.indicators.rs60 + r.indicators.rs20
   return -Math.abs(above20) + Math.log10(trade + 1) // SIDEWAYS
 }
 
@@ -643,7 +699,9 @@ async function main() {
   //    test-gate 가 `await import('./screen-candidates.mjs')` 를 하는 시점에 argv 에
   //    `--regime DOWNTREND` 가 흘러들면 top-level 분기는 게이트 프로세스를 통째로 죽인다.
   //    CLI 진입점 가드 뒤로 main() 만 옮긴 것으로는 부족하다 — 분기도 함께 안쪽으로.
-  if (REGIME === 'DOWNTREND') {
+  // CN R4 — 하락장 전용 전략이 활성일 때만 통과한다(P2). 판독은 로컬 파일만(락·KIS 전) ·
+  //  실패 = 목록 빔 = 현행 반환(⛔ 판독 실패를 "활성" 으로 접지 마라). settings 는 보지 않는다(R1).
+  if (REGIME === 'DOWNTREND' && resolveActiveStrategies({ regime: 'DOWNTREND' }, null, loadStrategies()).list.length === 0) {
     process.stdout.write(
       JSON.stringify(
         {
@@ -703,7 +761,9 @@ async function main() {
   // 후보 W — 캐시 풀 합집합 · 부합 분할 (KIS 호출 0 · 실패는 그 행만 제외).
   // 후보 CL R8 — 보유로 정원이 찬 전략에만 맞는 행은 부합 묶음 맨 뒤로(제외 아님 · 로컬 파일 판독만).
   const activeKeys = activeStrategyKeys(REGIME)
-  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys) })
+  // CN R3 — 지수 수익률(상대강도 기준)은 premarket 이 넘긴 지표 파일에서(KIS +0 · 판독 실패 = null).
+  const indexReturns = loadIndexReturns(INDICATORS_PATH)
+  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), indexReturns })
   const top = a.top
   process.stderr.write(
     `KOSPI100 캐시 풀 채택 ${a.universeCache} · 제외 ${JSON.stringify(a.universeCacheRejected)} · 부합 ${a.matchedSize ?? '생략'}` +
@@ -793,12 +853,14 @@ async function main() {
 // ★ 테스트 지점 — computeIndicators 는 순수 함수라 게이트가 직접 부른다.
 export {
   activeStrategyKeys,
+  applyRelativeStrength,
   assembleCandidates,
   capacityFullKeys,
   computeIndicators,
   enrich,
   fetchCandlesResilient,
   filterByRegime,
+  loadIndexReturns,
   rankCandidates,
   readCachePool,
   rowFromCandles,

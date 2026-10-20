@@ -38,7 +38,7 @@ node --env-file=.env scripts/market-indicators.mjs   # 국면 참고용 (또는 
 | `UPTREND` | 주도 테마 대형·중형주, 신고가 근접, 거래대금 상위 |
 | `SIDEWAYS` | 실적 뒷받침되는 개별 모멘텀, 박스권 하단 |
 | `CORRECTION` | 낙폭과대 우량주, 60일선 지지 확인된 종목 |
-| `DOWNTREND` | **선발하지 않는다.** 빈 리스트를 반환하고 사유를 남긴다 |
+| `DOWNTREND` | **원칙은 선발하지 않는다**(빈 리스트 + 사유). 예외: 하락장 전용 전략 `downtrend-rs-breakout` 이 켜져 있으면 지수 대비 강세(rs20·rs60 > 0) 종목만 그 전략 후보로 — 코드(`screen-candidates.mjs`)가 이긴다 |
 
 ### 즉시 제외
 

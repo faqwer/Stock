@@ -266,6 +266,7 @@ export interface BoardApi {
  *
  * **DOWNTREND 이중 방어**(§③-3): `allowed_regimes` 에 `DOWNTREND` 를 넣는 저장은 400 이다.
  * 마이그레이션 v6 의 CHECK 제약이 짝이다 — 스키마와 코드가 서로 다른 실수를 잡는다.
+ * 예외는 하락장 전용 전략 키 하나뿐이다(CN R11 · `0031` 이 CHECK 를 키 한정으로 바꿨다).
  */
 export interface StrategiesApi {
   read(): Promise<unknown>

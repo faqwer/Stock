@@ -130,7 +130,7 @@ import {
 } from '../engine/risk.mjs'
 import * as INDICATORS from '../engine/indicators.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
-import { LW_STRATEGY_KEY, resolveIntradayTrigger } from '../engine/intradayTrigger.mjs'
+import { LW_STRATEGY_KEY, LW_TRIGGER_KEYS, resolveIntradayTrigger } from '../engine/intradayTrigger.mjs'
 import {
   adLine,
   atr,
@@ -5561,9 +5561,15 @@ console.log('\n스펙 ④ — resolveActiveStrategies 순수 함수 (G-N1~G-N6 �
     assert.equal(r.list.length, 2)
   })
 
-  check('G-N5 ★★ DOWNTREND 는 자연 스킵이고 warning 이 0 건이다 (§6.1 경보 게이트의 전제)', () => {
+  check('G-N5 ★★ DOWNTREND 는 (하락장 전용 전략 부재·비활성이면) 자연 스킵이고 warning 이 0 건이다 (§6.1 경보 게이트의 전제)', () => {
     // 여기에 warning 을 더하면 G-N6d 의 게이트가 DOWNTREND 마다 알림을 쏜다.
+    // CN — 이제 조건부다: 하락장 전용 전략이 맵에 없거나 꺼져 있을 때. 켜진 경우는 G-CN1 이 잰다.
     const r = resolveActiveStrategies({ regime: 'DOWNTREND' }, nSettings(), nStrats())
+    const off = resolveActiveStrategies({ regime: 'DOWNTREND' }, nSettings(), {
+      ...nStrats(),
+      'downtrend-rs-breakout': { strategy_key: 'downtrend-rs-breakout', active: false, allowed_regimes: ['DOWNTREND'] },
+    })
+    assert.deepEqual([off.list.length, off.warnings.length, off.regimeMaxPositions], [0, 0, 0], '비활성 하락장 전용 전략은 현행과 같아야 한다')
     assert.equal(r.list.length, 0)
     assert.equal(r.warnings.length, 0, `DOWNTREND 에 경고가 붙었다: ${r.warnings.join(' · ')}`)
     assert.equal(r.regimeMaxPositions, 0)
@@ -8617,7 +8623,8 @@ check('G-D60 requiredIndicators ⊆ computeIndicators 키 집합 — 8전략 전
     [],
     `computeIndicators 가 싣지 않는 지표가 있다 (그 전략은 배정 영구 0건): ${missing.join(' · ')}`,
   )
-  assert.equal(Object.keys(strategyRules).length, 8, '8전략 전부가 검사 대상이어야 한다')
+  // CN — 하락장 전용 전략이 9번째다(rs20·rs60 은 computeIndicators 가 키를 싣고 applyRelativeStrength 가 채운다).
+  assert.equal(Object.keys(strategyRules).length, 9, '9전략 전부가 검사 대상이어야 한다')
   // §9.4.1 4필드가 실제로 K 에 있다 (S3.1 의 산출물)
   for (const k of ['prevVolume', 'volAvg20', 'sma5Prev', 'sma20Prev']) {
     assert.ok(K.has(k), `§9.4.1 4필드 누락: ${k}`)
@@ -8743,7 +8750,11 @@ const gFix = (closes, { tail = {}, each = () => ({}) } = {}) => {
 }
 
 /** ⓑ 후보의 지표는 **`computeIndicators` 반환 객체 그대로**다. ⛔ `dInd` 를 얹지 않는다. */
-const gInd = (candles) => SCREEN.computeIndicators(candles, '20260907')
+// CN R3 — 실운영 경로는 computeIndicators → applyRelativeStrength(두 풀 합집합에 1회)다. 지수 수익률 0(사실값)으로
+//  rs = 종목 수익률 그대로 — 하락장 전용 전략의 rs20·rs60 도 실운영 봉 수에서 유한해야 한다(G-D62 ⓒ).
+const G_IDX = { KOSPI: { ret20: 0, ret60: 0 }, KOSDAQ: { ret20: 0, ret60: 0 } }
+const gInd = (candles) =>
+  SCREEN.applyRelativeStrength([{ market: 'KOSPI', indicators: SCREEN.computeIndicators(candles, '20260907') }], G_IDX)[0].indicators
 const gMatch = (key, candles) =>
   strategyRules[key].matchesCandidate({ ticker: '000002', name: 'G-D62', indicators: gInd(candles) })
 
@@ -8807,11 +8818,13 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
     'golden-cross-align': cross,
     'bollinger-lower-reversion': lowRev,
     'rsi2-pullback': rsiPull,
+    // CN — 지수(0%) 대비 강세 · 종가 > 20일선 · 레인지 > 0
+    'downtrend-rs-breakout': up,
   }
   assert.deepEqual(
     Object.keys(passing).sort(),
     Object.keys(strategyRules).sort(),
-    '8전략 전부에 통과 픽스처가 있어야 한다',
+    '9전략 전부에 통과 픽스처가 있어야 한다',
   )
   for (const [key, c] of Object.entries(passing)) {
     assert.equal(gMatch(key, c), true, `${key} 가 실운영 봉 수(${D_WANT})에서 통과해야 한다`)
@@ -8839,6 +8852,8 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
     ['golden-cross-align', noJump],
     // 차이킨 — 종가가 저가 쪽에 붙어 분산(A/D 하락)
     ['chaikin-ad-line', gFix(gUp(D_WANT), { each: (i, n, c) => ({ high: c + 3, low: c - 1 }) })],
+    // CN — 하락 일변도라 지수(0%) 대비 약세(rs < 0) · 종가 < 20일선
+    ['downtrend-rs-breakout', gFix(Array.from({ length: D_WANT }, (_, i) => 100 + D_WANT - i))],
   ]
   for (const [key, c] of failing) {
     assert.equal(gMatch(key, c), false, `${key} — 조건 한 항을 깬 픽스처는 false 여야 한다`)
@@ -9369,9 +9384,9 @@ check('G-D25 트리거 해석기 no-op — LW 외 7전략은 quote 를 읽지 �
       },
     },
   )
-  assert.equal(Object.keys(strategyRules).length, 8, '8전략 전부가 검사 대상이어야 한다')
+  assert.equal(Object.keys(strategyRules).length, 9, '9전략 전부가 검사 대상이어야 한다')
   for (const key of Object.keys(strategyRules)) {
-    if (key === LW_STRATEGY_KEY) continue
+    if (LW_TRIGGER_KEYS.includes(key)) continue // CN R8-3 — LW 계열 2종(G-CN8 이 잰다)
     const t = resolveIntradayTrigger({ entry: { triggerPrice: 12_345, maxPrice: 20_000 } }, tripwire, key)
     assert.equal(t.triggerPrice, 12_345, `${key} 는 계획 트리거를 그대로 낸다`)
     assert.equal(t.skip, false, key)
@@ -11432,9 +11447,10 @@ await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · �
   assert.match(code, /r\.list\.filter\(\(x\) => strategyEligible\(x\.strategy, regime\)\)/, '활성 전략을 strategyEligible 로 거르지 않는다')
   assert.doesNotMatch(code, /allow_new_entry/, '신규 진입 정지 술어 사본이 있다(소유자는 strategyEligible)')
   const iMain = code.indexOf('async function main(')
-  const iDown = code.indexOf("if (REGIME === 'DOWNTREND')", iMain)
+  // CN R4 — DOWNTREND 조기 반환은 하락장 전용 전략 비활성일 때만이고, 여전히 락·KIS 앞이다.
+  const iDown = code.indexOf("if (REGIME === 'DOWNTREND' && resolveActiveStrategies(", iMain)
   const iLock = code.indexOf('acquireBuildPlanLock(', iMain)
-  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys) })', iMain)
+  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), indexReturns })', iMain)
   assert.ok(code.indexOf('const activeKeys = activeStrategyKeys(REGIME)', iMain) > iLock, 'main 이 활성 전략 키를 락 뒤에서 판독하지 않는다')
   assert.ok(iMain >= 0 && iDown > iMain && iLock > iDown && iAsm > iLock, `main 배선 순서 위반 (DOWNTREND ${iDown} · 락 ${iLock} · 조립 ${iAsm})`)
   assert.doesNotMatch(code.slice(iMain), /filterByRegime\(enriched/, 'main 이 조립을 우회해 거래량 풀만 거른다')
@@ -11660,7 +11676,7 @@ return r === null ? null : [...r].sort()`)
   assert.equal(code.split('positionsPath(false)').length - 1, 1, 'positionsPath(false) 가 1건이 아니다')
   assert.match(
     code,
-    /assembleCandidates\(enriched, \{ regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys\(activeKeys\) \}\)/,
+    /assembleCandidates\(enriched, \{ regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys\(activeKeys\), indexReturns \}\)/,
     'main 이 fullKeys 를 넘기지 않는다',
   )
   assert.match(code, /deprioritizedByCapacity: a\.deprioritizedSize/)
@@ -12801,8 +12817,9 @@ check('G-AH8 DOWNTREND 무예외 — 판정 입력에 국면이 없다 · 본문
   )
   assert.doesNotMatch(ahGateBody, /DOWNTREND/, '판정 함수가 국면을 본다 — 안내는 렌더러 소유다')
   const sc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
+  // CN R4 — 조기 반환은 하락장 전용 전략(키 리터럴 1개 · resolveActiveStrategies)이 비활성일 때만이다.
   assert.equal(
-    (sc.match(/if \(REGIME === 'DOWNTREND'\) \{/g) ?? []).length,
+    (sc.match(/if \(REGIME === 'DOWNTREND' && resolveActiveStrategies\(\{ regime: 'DOWNTREND' \}, null, loadStrategies\(\)\)\.list\.length === 0\) \{/g) ?? []).length,
     1,
     'screen-candidates 의 DOWNTREND 조기 반환이 사라졌다 — 운영규칙 3 의 소유자다',
   )
@@ -24102,7 +24119,9 @@ console.log('\n후보 BY-A — 몫별 보유 수 · 월간 보유 상한 · 빈 
     const daemon = byLf('engine', 'daemon.mjs')
     const body = byFnBody(daemon, '\nfunction currentRegimeParams(')
     const returns = body.split('\n').filter((l) => /^\s+return \{/.test(l))
-    assert.equal(returns.length, 2, `currentRegimeParams 의 return 이 ${returns.length}곳이다 — 2곳(폴백·정상)이어야 한다`)
+    // CN R8-1 — 하락장 예외 return 이 3번째다(코어 0 고정 · `entryStrategyKeys` 는 여기만 · G-CN7).
+    assert.equal(returns.length, 3, `currentRegimeParams 의 return 이 ${returns.length}곳이다 — 3곳(폴백·하락장 예외·정상)이어야 한다`)
+    assert.match(body, /if \(regime\?\.regime === 'DOWNTREND'\) \{\n[\s\S]*?return \{\n      maxPositions: DOWNTREND_MAX_POSITIONS,\n      coreMaxPositions: 0,/, '하락장 예외 return 에 코어 0 이 명시되지 않았다')
     assert.match(body, /return \{ \.\.\.base, maxPositions: 0, coreMaxPositions: 0, allowNewEntry: false \}/, '폴백 return 에 coreMaxPositions: 0 이 명시되지 않았다(...base 상속 금지)')
     const normal = body.slice(body.lastIndexOf('return {'))
     assert.match(normal, /\n    coreMaxPositions: settings\.core_max_positions,\n/, '정상 return 에 coreMaxPositions 가 settings 원값으로 실리지 않는다')
@@ -27845,6 +27864,428 @@ writeFileSync(process.env.LX_OUT, JSON.stringify(out))
   })
 
   rmSync(lxTmp, { recursive: true, force: true })
+}
+
+// ===========================================================================
+// 후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN12)
+//   docs/WORK-2026-10-20-cn-downtrend-rs-breakout.md §9 · 🚨 운영 규칙 3 예외(키 1개 · 정원 2 · 노출 20%)
+//
+// 잠그는 것: 예외가 키 리터럴 밖으로 번지지 않는다(6지점 P1~P6) · 비활성이면 현행과 같다 ·
+// 하락장 −2 바닥 · 하루 보유(익일 시가 · 기존 eodExit 경로) · 원격 v31 미만 미러 생략.
+// ===========================================================================
+console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN12)')
+{
+  const cnState = await import('../engine/state.mjs')
+  const cnRules = await import('../engine/strategyRules.mjs')
+  const cnDaemon = await import('../engine/daemon.mjs')
+  const cnMap = await import('../engine/mirror/map.mjs')
+  const cnMI = await import('./market-indicators.mjs')
+  const DT = cnState.DOWNTREND_STRATEGY_KEY
+  const cnLf = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const cnStrip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  const dtOn = (over = {}) => ({ ...SEED_STRATEGIES[DT], active: true, ...over })
+  const DTR = { regime: 'DOWNTREND' }
+
+  check('G-CN1 ★★ resolveActiveStrategies DOWNTREND — 키 활성 → 1개·cap 2·노출 20 / 부재·비활성·국면 불일치 → 빈 목록 warnings 0 / 사용자 키는 무시', () => {
+    assert.equal(DT, 'downtrend-rs-breakout')
+    assert.deepEqual([cnState.DOWNTREND_MAX_POSITIONS, cnState.DOWNTREND_EXPOSURE_PCT], [2, 20], '예외 상한이 승인 범위(2 · 20%)가 아니다')
+    const on = resolveActiveStrategies(DTR, SEED_SETTINGS, { ...SEED_STRATEGIES, [DT]: dtOn() })
+    assert.deepEqual(on.list.map((x) => x.key), [DT], '활성 하락장 전용 전략이 목록에 없다')
+    assert.deepEqual([on.warnings.length, on.regimeMaxPositions, on.regimeExposurePct], [0, 2, 20])
+    // settings 를 읽지 않는다(R1) — settings 가 없어도 같다.
+    assert.deepEqual(resolveActiveStrategies(DTR, null, { [DT]: dtOn() }).list.map((x) => x.key), [DT], 'settings 부재에 막혔다(설정 배열을 읽는다)')
+    const empties = [
+      ['시드 그대로(active:false)', SEED_STRATEGIES],
+      ['키 부재', { 'turtle-20d-breakout': SEED_STRATEGIES['turtle-20d-breakout'] }],
+      ['active:false', { [DT]: dtOn({ active: false }) }],
+      ["allowed_regimes ['DOWNTREND','UPTREND']", { [DT]: dtOn({ allowed_regimes: ['DOWNTREND', 'UPTREND'] }) }],
+      ["allowed_regimes ['UPTREND']", { [DT]: dtOn({ allowed_regimes: ['UPTREND'] }) }],
+      ['allowed_regimes 부재', { [DT]: dtOn({ allowed_regimes: undefined }) }],
+      ['strategies null', null],
+      ['사용자 키에 DOWNTREND', { 'my-dt': { ...dtOn(), strategy_key: 'my-dt' }, 'turtle-20d-breakout': { ...SEED_STRATEGIES['turtle-20d-breakout'], allowed_regimes: ['DOWNTREND'] } }],
+    ]
+    for (const [label, sg] of empties) {
+      const r = resolveActiveStrategies(DTR, SEED_SETTINGS, sg)
+      assert.deepEqual([r.list.length, r.warnings.length, r.regimeMaxPositions, r.regimeExposurePct], [0, 0, 0, 0], `${label} — 빈 목록·무경고·상한 0 이 아니다`)
+    }
+    // 다른 국면은 이 키를 담지 못한다(국면 허용 검사 · 배열에 넣어도 경고와 함께 제외).
+    const up = resolveActiveStrategies({ regime: 'UPTREND' }, { ...SEED_SETTINGS, uptrend_strategy_keys: [DT] }, { [DT]: dtOn() })
+    assert.equal(up.list.length, 0, '하락장 전용 전략이 UPTREND 에서 활성이 됐다')
+  })
+
+  check('G-CN2 REGIME_PREFIX 는 3키(DOWNTREND 없음) · loadSettings 는 downtrend_* 부재 파일에서 non-null · settings 에 downtrend_* 키 0', () => {
+    const src = cnStrip(cnLf('engine', 'state.mjs'))
+    const blk = src.slice(src.indexOf('const REGIME_PREFIX = {'), src.indexOf('}', src.indexOf('const REGIME_PREFIX = {')))
+    assert.deepEqual([...blk.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]), ['UPTREND', 'SIDEWAYS', 'CORRECTION'], 'REGIME_PREFIX 키 집합이 바뀌었다 — DOWNTREND 를 넣으면 loadSettings 가 전 국면을 null 로 만든다')
+    assert.ok(!Object.keys(SEED_SETTINGS).some((k) => k.startsWith('downtrend_')), 'settings 에 downtrend_* 키가 생겼다(Q8 — on/off 는 전략 행이 소유)')
+    const root = mkdtempSync(join(tmpdir(), 'gate-cn2-'))
+    try {
+      mkdirSync(join(root, 'state'), { recursive: true })
+      writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ settings: SEED_SETTINGS }))
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+        `const m = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'state.mjs')).href)}); process.stdout.write(JSON.stringify(m.loadSettings() !== null))`],
+      { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 20_000 })
+      assert.equal(r.stdout, 'true', `downtrend_* 부재 settings 를 loadSettings 가 null 로 접었다: ${r.stderr}`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-CN3 규칙 — 부호 경계(0 은 false) · 지표 null → false · 모멘텀 조건 미포함 · triggerFrom 은 LW 와 같은 함수(리터럴 0.5 사본 0) · 시딩 행 값', () => {
+    const rule = strategyRules[DT]
+    assert.ok(rule, '규칙이 없다(fail-open 으로 아무 종목이나 배정된다)')
+    const ind = { rs20: 0.01, rs60: 0.02, prevClose: 105, sma20: 100, prevHigh: 106, prevLow: 100 }
+    const m = (o) => rule.matchesCandidate({ indicators: { ...ind, ...o } })
+    assert.equal(m({}), true, '기준 픽스처가 통과하지 않는다')
+    for (const [k, v] of [['rs20', 0], ['rs60', 0], ['rs20', -0.01], ['rs60', -0.01]]) assert.equal(m({ [k]: v }), false, `${k}=${v} 가 통과했다(초과이지 이상이 아니다)`)
+    assert.equal(m({ prevClose: 100 }), false, '종가 = 20일선이 통과했다')
+    assert.equal(m({ prevHigh: 100 }), false, '레인지 0 이 통과했다')
+    for (const k of rule.requiredIndicators) assert.equal(m({ [k]: null }), false, `${k}=null 이 통과했다`)
+    assert.deepEqual([...rule.requiredIndicators], ['rs20', 'rs60', 'prevClose', 'sma20', 'prevHigh', 'prevLow'])
+    assert.ok(!cnRules.MOMENTUM_INDICATORS.some((k) => k !== 'prevClose' && rule.requiredIndicators.includes(k)), '모멘텀 조건 지표가 섞였다 — 하락장에서 후보 구조적 0')
+    assert.equal(rule.entryMode, 'BREAKOUT')
+    assert.equal(rule.triggerFrom, strategyRules['volatility-breakout-lw'].triggerFrom, 'LW 목표가 식의 사본이 생겼다(함수가 하나여야 한다)')
+    assert.equal(rule.triggerFrom({ prevClose: 100, prevHigh: 110, prevLow: 90 }), 100 + 20 * cnRules.LW_K)
+    assert.equal(rule.deriveLines, null, 'Q5 — 파생 없음이어야 한다')
+    assert.equal((cnStrip(cnLf('engine', 'strategyRules.mjs')).match(/\b0\.5\b/g) ?? []).length, 1, 'strategyRules 에 0.5 리터럴이 LW_K 정의 밖에 있다')
+    // 시딩 행 (Q2 LW 값 · Q3 10% · Q9 active:false · R11 정원 ≤ 2)
+    const s = SEED_STRATEGIES[DT]
+    assert.deepEqual(
+      [s.stop_loss_pct, s.take_profit_1_pct, s.take_profit_2_pct, s.trailing_stop_pct, s.max_daily_loss_pct, s.position_size_pct, s.max_positions, s.active, s.allow_new_entry],
+      [-4, 7, 14, 3, -2, 10, 2, false, true],
+      '시딩 행이 판정값(Q2·Q3·Q9)이 아니다',
+    )
+    assert.deepEqual(s.allowed_regimes, ['DOWNTREND'])
+    assert.ok(s.take_profit_1_pct >= Math.abs(s.stop_loss_pct) * 1.5, 'R:R 하한')
+    assert.deepEqual(Object.values(SEED_STRATEGIES).filter((x) => x.allowed_regimes.includes('DOWNTREND')).map((x) => x.strategy_key), [DT], 'DOWNTREND 를 담은 시딩 행이 이 키 하나가 아니다')
+  })
+
+  await check('G-CN4 ★★ screen-candidates DOWNTREND — 비활성: 락·KIS 0 · 현행 JSON / 활성: 락까지 간다 · rs 필드 · 지수 오늘 봉 제외 · --indicators 배선', async () => {
+    const run = async (strategies) => {
+      const root = mkdtempSync(join(tmpdir(), 'gate-cn4-'))
+      const stub = await agStubKis(() => null)
+      try {
+        mkdirSync(join(root, 'state'), { recursive: true })
+        writeFileSync(join(root, 'state', 'strategies.json'), JSON.stringify({ strategies }))
+        // 살아 있는 편성 락 — 조기 반환이 락 뒤로 밀리면 exit 1 (G-AG8 과 같은 성질 측정).
+        writeFileSync(join(root, 'state', 'build-plan.pid'), String(process.pid), { mode: 0o600 })
+        const r = await agRun([AG_SCREEN, '--regime', 'DOWNTREND'], agStubEnv(root, stub.url), 30_000)
+        return { ...r, hits: stub.quoteHits.size + stub.cashHits + stub.candleHits }
+      } finally {
+        await stub.close()
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    const off = await run(SEED_STRATEGIES) // 시드 = active:false
+    assert.equal(off.code, 0, `비활성인데 exit ${off.code}: ${off.out.slice(-800)}`)
+    const j = JSON.parse(off.out.slice(off.out.indexOf('{')))
+    assert.deepEqual(j, { asOfDate: agToday, regime: 'DOWNTREND', candidates: [], reason: 'DOWNTREND 국면 — 신규 진입 금지' }, '비활성 출력이 현행 JSON 과 다르다')
+    assert.equal(off.hits, 0, 'KIS 를 불렀다')
+    const corrupt = await run(null) // 판독 실패 = 목록 빔 = 현행 반환
+    assert.equal(corrupt.code, 0, `strategies 판독 실패를 활성으로 접었다: ${corrupt.out.slice(-800)}`)
+    const on = await run({ ...SEED_STRATEGIES, [DT]: dtOn() })
+    assert.equal(on.code, 1, `활성인데 락 앞에서 반환했다(exit ${on.code}): ${on.out.slice(-800)}`)
+    assert.match(on.out, /계획 편성이 이미 실행 중/, '활성 경로가 편성 락에 닿지 않았다')
+
+    // rs — 값 · 시장 불일치 · 비유한 · 입력 무변형 · 캐시 풀 행도 같은 경로
+    const SC = SCREEN
+    const idx = { KOSPI: { ret20: 0.01, ret60: -0.05 }, KOSDAQ: { ret20: null, ret60: 0.02 } }
+    const rowsIn = [
+      { ticker: '1', market: 'KOSPI', indicators: { ret20: 0.04, ret60: 0.01, rs20: null, rs60: null } },
+      { ticker: '2', market: 'KOSDAQ', indicators: { ret20: 0.04, ret60: 0.01, rs20: null, rs60: null } },
+      { ticker: '3', market: 'KONEX', indicators: { ret20: 0.04, ret60: 0.01, rs20: null, rs60: null } },
+      { ticker: '4', market: 'KOSPI', indicators: { ret20: null, ret60: '0.1', rs20: null, rs60: null } },
+    ]
+    const snap = JSON.stringify(rowsIn)
+    const out = SC.applyRelativeStrength(rowsIn, idx).map((r) => [r.indicators.rs20, r.indicators.rs60])
+    assert.ok(Math.abs(out[0][0] - 0.03) < 1e-12 && Math.abs(out[0][1] - 0.06) < 1e-12, `rs 값: ${JSON.stringify(out[0])}`)
+    assert.equal(out[1][0], null, 'KOSDAQ 지수 ret20 null 을 0 으로 접었다')
+    assert.ok(Math.abs(out[1][1] - -0.01) < 1e-12, `KOSDAQ rs60: ${out[1][1]}`)
+    assert.deepEqual(out.slice(2), [[null, null], [null, null]], '시장 불일치·비유한 항이 null 이 아니다')
+    assert.equal(JSON.stringify(rowsIn), snap, '입력 행을 변형했다')
+    assert.deepEqual(SC.applyRelativeStrength(rowsIn, null).map((r) => r.indicators.rs20), [null, null, null, null], '지수 부재를 0 으로 접었다')
+    const ind250 = SC.computeIndicators(makeCandles(Array.from({ length: PERIOD_PLAN.D.want }, (_, i) => 100 + i)), '20260907')
+    assert.ok(Number.isFinite(ind250.ret20) && Number.isFinite(ind250.ret60), 'computeIndicators 가 ret20·ret60 을 싣지 않는다')
+    assert.deepEqual([ind250.rs20, ind250.rs60], [null, null], 'computeIndicators 가 지수 없이 rs 를 지어냈다')
+    // 필터·점수
+    const row = (rs20, rs60, p = 1) => ({ priceVsMA20Pct: p, indicators: { rs20, rs60 } })
+    assert.deepEqual(SC.filterByRegime([row(0.1, 0.1), row(null, 0.1), row(0.1, null), row(0.1, 0.1, null)], 'DOWNTREND').length, 1, 'DOWNTREND 필터')
+    assert.ok(SC.scoreForRegime(row(0.05, 0.2), 'DOWNTREND') > SC.scoreForRegime(row(0.1, 0.1), 'DOWNTREND'), 'DOWNTREND 점수는 rs60 + rs20 이어야 한다')
+    // 지수 수익률 — 오늘 봉 제외 · 최신순 입력 · null 세탁 없음
+    const ymd = agToday.replaceAll('-', '')
+    const days = Array.from({ length: 70 }, (_, i) => ({ date: String(20260101 + i), close: 1000 + i })).reverse() // 최신순
+    const base = cnMI.indexReturns(days, ymd)
+    assert.ok(Math.abs(base.ret20 - (1069 / 1049 - 1)) < 1e-12 && Math.abs(base.ret60 - (1069 / 1009 - 1)) < 1e-12, `지수 수익률: ${JSON.stringify(base)}`)
+    assert.deepEqual(cnMI.indexReturns([{ date: ymd, close: 5000 }, ...days], ymd), base, '오늘 날짜 봉이 지수 수익률에 섞였다(BD 축)')
+    assert.deepEqual(cnMI.indexReturns(days.slice(0, 30), ymd), { ret20: base.ret20, ret60: null }, '봉 부족을 0 으로 접었다')
+    assert.equal(cnMI.indexReturns([{ ...days[0], close: null }, ...days.slice(1)], ymd).ret20, null, '결측 종가를 세탁했다')
+    // 판독 — 부재·손상·문자열 → null
+    assert.deepEqual(SC.loadIndexReturns(null), { KOSPI: { ret20: null, ret60: null }, KOSDAQ: { ret20: null, ret60: null } })
+    // 배선 — premarket 이 같은 지표 파일을 넘기고 main 이 판독해 조립에 싣는다.
+    assert.match(cnLf('scripts', 'premarket.mjs'), /runStage\('종목 선발', 'screen-candidates\.mjs', \['--regime', ctx\.regime, '--indicators', indPath\]/, 'premarket 이 --indicators 를 넘기지 않는다')
+    assert.match(cnStrip(cnLf('scripts', 'screen-candidates.mjs')), /const indexReturns = loadIndexReturns\(INDICATORS_PATH\)/)
+  })
+
+  // G-CN5·G-CN6 공용 — DOWNTREND 2단계 픽스처(스텁 KIS · 재무 캐시 · 코어 스냅샷까지 깐다).
+  const cnTickers = ['000660', '035420', '051910']
+  const cnInd = { rs20: 0.03, rs60: 0.05, prevClose: 60_000, sma20: 55_000, prevHigh: 61_000, prevLow: 59_000 }
+  const cnFixture = (root, dtStrategy) => {
+    const stateDir = join(root, 'state')
+    mkdirSync(stateDir, { recursive: true })
+    mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
+    mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
+    writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', params: paramsFor('DOWNTREND') }))
+    writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({
+      updatedAt: new Date().toISOString(),
+      strategies: {
+        ...SEED_STRATEGIES,
+        [DT]: dtStrategy,
+        // 다른 키 축 격리용 — 손편집으로 DOWNTREND 를 담은 행(GUI 는 막는다). FK 는 통과하므로 R7 키 축만 잡는다.
+        'gate-cn-other': { ...dtOn(), strategy_key: 'gate-cn-other', display_name: 'CN 다른 키' },
+      },
+    }))
+    // 코어 비율을 켠다 — 월간 트랙이 돌면 005930 코어 후보가 실린다(그래서 "들어가지 않는다" 가 측정된다).
+    writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, core_pct: 40, satellite_pct: 60 } }))
+    writeFileSync(join(root, 'cache', 'factors', 'latest.json'), JSON.stringify({
+      monthKey: agToday.slice(0, 7), consumedOnDate: null, forcedRebalance: true,
+      coreScoring: { monthKey: agToday.slice(0, 7) }, weights: {}, scored: [{ ticker: '005930', factorScore: 1, factorRank: 1 }],
+    }))
+    for (const t of [...cnTickers, '005930']) {
+      writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
+    }
+    const candPath = join(root, 'cands.json')
+    writeFileSync(candPath, JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', candidates: cnTickers.map((t) => ({ ticker: t, name: t, market: 'KOSPI', indicators: cnInd })) }))
+    return { stateDir, candPath }
+  }
+  const cnLive = (p) => ({ ...agDeadQuote(p), stck_oprc: String(p) })
+  const cnBuild = async (dtStrategy) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-cn5-'))
+    const stub = await agStubKis((t) => (t === '005930' ? cnLive(70_000) : cnTickers.includes(t) ? cnLive(60_000) : null))
+    const { stateDir, candPath } = cnFixture(root, dtStrategy)
+    const r = await agRun([join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), '--candidates', candPath, '--dry-run'], agStubEnv(root, stub.url))
+    await stub.close()
+    let draft = null
+    try {
+      draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+    } catch {
+      /* 아래 단언이 사유를 낸다 */
+    }
+    return { root, stateDir, r, draft, coreHits: stub.quoteHits.get('005930') ?? 0 }
+  }
+
+  let cnDraft = null
+  await check('G-CN5 ★★ build-plan DOWNTREND — 활성: 후보 전부 이 키·≤2 · 코어 0·시세 0 · coreScoring 미기록 · 상한 2·노출 20 · maxPrice = ceilToTick(ref×1.01) / 비활성: 현행 빈 계획', async () => {
+    const on = await cnBuild(dtOn())
+    try {
+      assert.equal(on.r.code, 0, `build-plan exit ${on.r.code}: ${on.r.out.slice(-1500)}`)
+      const d = on.draft
+      assert.ok(d, '초안이 없다')
+      assert.equal(d.candidates.length, 2, `후보 ${d.candidates.length}건 — 상한 2 여야 한다: ${on.r.out.slice(-1200)}`)
+      assert.ok(d.candidates.every((c) => c.strategyKey === DT && c.capitalBucket === 'satellite'), `다른 키·몫이 담겼다: ${JSON.stringify(d.candidates.map((c) => [c.strategyKey, c.capitalBucket]))}`)
+      assert.equal(on.coreHits, 0, '월간 트랙에 들어가 코어 후보 시세를 조회했다')
+      assert.equal(d.coreScoring, undefined, 'coreScoring 이 기록됐다 — apply-plan 이 그 달 코어를 소비 처리한다')
+      assert.notEqual(d.capitalPlan.forcedRebalance, true, '월간 스냅샷의 강제 리밸런싱이 하락장 계획에 실렸다')
+      assert.deepEqual([d.capitalPlan.regimeMaxPositions, d.capitalPlan.regimeExposurePct], [2, 20])
+      const ref = ceilToTick(61_000, 'KOSPI')
+      for (const c of d.candidates) {
+        assert.equal(c.entry.mode, 'BREAKOUT')
+        assert.equal(c.entry.triggerPrice, ref, 'LW 와 같은 BREAKOUT 기준가(ceilToTick 올림)가 아니다')
+        assert.equal(c.entry.maxPrice, ceilToTick(ref * 1.01, 'KOSPI'), 'maxPrice = ceilToTick(ref×1.01) 이 아니다')
+      }
+      cnDraft = { root: on.root, stateDir: on.stateDir, draft: d }
+    } catch (e) {
+      rmSync(on.root, { recursive: true, force: true })
+      throw e
+    }
+    const off = await cnBuild(SEED_STRATEGIES[DT])
+    try {
+      assert.equal(off.r.code, 0, off.r.out.slice(-800))
+      assert.deepEqual([off.draft.candidates.length, off.draft.buildNote], [0, '국면 DOWNTREND (allowNewEntry=false)'], '비활성 빈 계획이 현행과 다르다')
+      assert.equal(off.coreHits, 0)
+    } finally {
+      rmSync(off.root, { recursive: true, force: true })
+    }
+    // 소스 — 월간 트랙 우회는 예외 분기 하나에 묶여 있다.
+    assert.match(cnLf('scripts', 'build-plan.mjs'), /const monthly = downtrendException\n    \? \{ top: \[\], warnings: \[\], forcedRebalance: false, coreScoring: null \}\n    : loadCoreSnapshot\(\)/, '하락장 예외일 월간 트랙 우회가 사라졌다')
+  })
+
+  await check('G-CN6 ★★ apply-plan DOWNTREND 4축 — 다른 키·코어·3건·노출 21 각각 exit 1 / 정상 2건 exit 0', async () => {
+    assert.ok(cnDraft, 'G-CN5 초안이 없다 — 이 게이트는 재지 못한다')
+    const { root, stateDir, draft } = cnDraft
+    const applyJs = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs')
+    const runApply = (plan, label) => {
+      const f = join(root, `cn6-${label}.json`)
+      writeFileSync(f, JSON.stringify(plan))
+      const r = spawnSync(process.execPath, [applyJs, f, '--no-price-check', '--no-cash-check'], {
+        env: { ...agStubEnv(root, 'http://127.0.0.1:9'), STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000,
+      })
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }
+    }
+    try {
+      const clone = () => structuredClone(draft)
+      const p1 = clone()
+      p1.candidates[1].strategyKey = 'gate-cn-other'
+      const p2 = clone()
+      p2.candidates[1].capitalBucket = 'core'
+      const p3 = clone()
+      p3.candidates.push({ ...structuredClone(p3.candidates[0]), ticker: '051910', name: '051910' })
+      p3.capitalPlan.regimeMaxPositions = 3
+      const p4 = clone()
+      p4.capitalPlan.regimeExposurePct = 21
+      // 노출 축만 격리 — 산술 정합(regimeSatelliteCapKRW)은 21% 로 맞춰 둔다(다른 검사가 대신 잡지 않게).
+      const cp = p4.capitalPlan
+      cp.regimeSatelliteCapKRW = Math.min(cp.unsetFallback ? cp.baseEquityKRW : cp.satelliteBudgetKRW, Math.floor((cp.baseEquityKRW * 21) / 100))
+      for (const [label, plan] of [['다른 키', p1], ['코어', p2], ['3건', p3], ['노출 21', p4]]) {
+        const r = runApply(plan, label)
+        assert.equal(r.code, 1, `${label} 위반 계획이 통과했다 (exit ${r.code}): ${r.out.slice(-600)}`)
+      }
+      const ok = runApply(clone(), 'ok')
+      assert.equal(ok.code, 0, `정상 하락장 계획이 거부됐다: ${ok.out.slice(-1200)}`)
+      assert.ok(existsSync(join(stateDir, `plan-${agToday}.json`)), '정상 계획이 저장되지 않았다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-CN7 ★★ evaluateEntry entryStrategyKeys — 밖 후보 null · 안 후보 진입 · 비-DOWNTREND 반환에 키 부재(소스)', () => {
+    const cand = (strategyKey) => ({
+      ticker: '000660', strategyKey, capitalBucket: 'satellite', budgetKRW: 6_100_000,
+      entry: { mode: 'BREAKOUT', triggerPrice: 61_000, minPrice: 59_700, maxPrice: 61_700, splits: [{ price: 61_000, pctOfBudget: 100 }] },
+    })
+    const params = { allowNewEntry: true, maxPositions: 2, coreMaxPositions: 0, entryStrategyKeys: [DT] }
+    assert.notEqual(evaluateEntry(cand(DT), 61_000, { holdings: [] }, params), null, '하락장 전용 후보가 진입하지 못한다')
+    assert.equal(evaluateEntry(cand('volatility-breakout-lw'), 61_000, { holdings: [] }, params), null, '화이트리스트 밖 후보가 진입했다')
+    const { entryStrategyKeys: _drop, ...noKeys } = params
+    assert.notEqual(evaluateEntry(cand('volatility-breakout-lw'), 61_000, { holdings: [] }, noKeys), null, '키가 없으면 현행(무제한)이어야 한다')
+    assert.equal(evaluateEntry(cand(DT), 61_000, { holdings: [{ ticker: '1', capitalBucket: 'satellite' }, { ticker: '2' }] }, params), null, '보유 2건인데 3번째가 진입했다')
+    const body = cnStrip(cnLf('engine', 'daemon.mjs'))
+    const fn = body.slice(body.indexOf('\nfunction currentRegimeParams('), body.indexOf('\n}\n', body.indexOf('\nfunction currentRegimeParams(')))
+    assert.equal(fn.split('entryStrategyKeys').length - 1, 1, 'currentRegimeParams 의 entryStrategyKeys 가 1곳이 아니다')
+    const dIdx = fn.indexOf("if (regime?.regime === 'DOWNTREND') {")
+    assert.ok(dIdx > 0 && fn.indexOf('entryStrategyKeys') > dIdx && fn.indexOf('entryStrategyKeys') < fn.lastIndexOf('return {'), 'entryStrategyKeys 가 하락장 분기 밖에 있다 — 비-DOWNTREND 동작이 바뀐다')
+    const risk = cnStrip(cnLf('engine', 'risk.mjs'))
+    const ev = risk.slice(risk.indexOf('export function evaluateEntry('))
+    assert.ok(ev.indexOf('entryStrategyKeys') > ev.indexOf('regimeParams?.allowNewEntry') && ev.indexOf('entryStrategyKeys') < ev.indexOf('positionBucket(candidate)'), '화이트리스트 위치가 allowNewEntry 검사 바로 뒤가 아니다')
+  })
+
+  check('G-CN8 resolveIntradayTrigger — 이 키도 시가 기준 상향 · maxPrice 초과 skip · LW 계열 2키 · 키 원천 1벌', () => {
+    assert.deepEqual([...LW_TRIGGER_KEYS], [LW_STRATEGY_KEY, DT])
+    const c = (o = {}) => ({ entry: { mode: 'BREAKOUT', triggerPrice: 100, maxPrice: 100_000, ...o }, indicators: { prevHigh: 140, prevLow: 100 } })
+    assert.deepEqual(resolveIntradayTrigger(c(), { open: 100 }, DT), { triggerPrice: 120, skip: false, reason: null }, '시가 기준 상향이 아니다')
+    assert.equal(resolveIntradayTrigger(c({ triggerPrice: 130 }), { open: 100 }, DT).triggerPrice, 130, '내렸다')
+    assert.equal(resolveIntradayTrigger(c({ maxPrice: 110 }), { open: 100 }, DT).skip, true, 'maxPrice 초과를 건너뛰지 않았다')
+    assert.equal(resolveIntradayTrigger(c({ maxPrice: 110 }), { open: 100 }, DT).triggerPrice, 120, 'maxPrice 를 올려 맞췄다')
+    assert.deepEqual(resolveIntradayTrigger(c(), { open: 100 }, 'macd-cross'), { triggerPrice: 100, skip: false, reason: null }, 'LW 계열 밖 전략이 바뀌었다')
+    assert.match(cnLf('engine', 'intradayTrigger.mjs'), /import \{ DOWNTREND_STRATEGY_KEY \} from '\.\/state\.mjs'/, '키 리터럴 사본이 생겼다')
+  })
+
+  check('G-CN9 ★★ computeDailyLossLimit — DOWNTREND + 전략 −5 → −2 · 손상 → −2 · UPTREND 무변경 · 비활성은 현행 폴백', () => {
+    const today = agToday
+    const dt = (sg) => cnDaemon.computeDailyLossLimit({ regimeRaw: { regime: 'DOWNTREND', asOfDate: today }, today, settings: SEED_SETTINGS, strategies: sg, envPct: -5 })
+    assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: -5 }) }).pct, -2, '하락장 −2 바닥이 풀렸다')
+    assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: -1 }) }).pct, -1, '더 엄격한 전략값을 버렸다')
+    assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: 'x' }) }).pct, -2, '손상값이 바닥을 우회했다')
+    // 범위 밖(너무 엄격) 값 — 그대로 넘기면 resolveDailyLossLimit 가 무효로 보고 env −5 로 풀린다(리뷰 차단 money).
+    assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: -0.3 }) }).pct, -2, '−0.3 이 env −5 로 풀렸다')
+    assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: -0.1 }) }).pct, -2, '−0.1 이 env −5 로 풀렸다')
+    assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: -30 }) }).pct, -2, '−30 이 바닥을 우회했다')
+    assert.equal(dt(SEED_STRATEGIES).pct, -2, '비활성(현행 폴백 paramsFor) 값이 바뀌었다')
+    const up = cnDaemon.computeDailyLossLimit({
+      regimeRaw: { regime: 'UPTREND', asOfDate: today }, today,
+      settings: { ...SEED_SETTINGS, uptrend_strategy_keys: ['turtle-20d-breakout'] }, strategies: SEED_STRATEGIES, envPct: -5,
+    })
+    assert.equal(up.pct, -5, 'UPTREND 가 바뀌었다')
+  })
+
+  check('G-CN10 ★★ validateStrategy — 사용자 키 + DOWNTREND 거부 · 이 키 + [DOWNTREND,UPTREND] 거부 · 정원 3 거부(clamp 없음) · DOWNTREND 빼기 거부 · 상수 사본 동치', () => {
+    const sf = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategyFile.js'))
+    assert.deepEqual([sf.DOWNTREND_STRATEGY_KEY, sf.DOWNTREND_MAX_POSITIONS], [DT, cnState.DOWNTREND_MAX_POSITIONS], 'GUI 사본이 엔진 상수와 다르다')
+    const s = SEED_STRATEGIES[DT]
+    assert.equal(sf.validateStrategy({ ...s }).ok, true, '시딩 행이 저장되지 않는다(GUI 에서 켤 수 없다)')
+    assert.equal(sf.validateStrategy({ ...s, active: true, max_positions: 1 }).ok, true)
+    const bad = [
+      ['사용자 키 + DOWNTREND', { ...s, strategy_key: 'my-dt' }],
+      ['기존 키 + DOWNTREND', { ...SEED_STRATEGIES['turtle-20d-breakout'], allowed_regimes: ['UPTREND', 'DOWNTREND'] }],
+      ['이 키 + 두 국면', { ...s, allowed_regimes: ['DOWNTREND', 'UPTREND'] }],
+      ['이 키에서 DOWNTREND 빼기', { ...s, allowed_regimes: ['UPTREND'] }],
+      ['정원 3', { ...s, max_positions: 3 }],
+      ['정원 0', { ...s, max_positions: 0 }],
+    ]
+    for (const [label, input] of bad) {
+      const r = sf.validateStrategy(input)
+      assert.equal(r.ok, false, `${label} 가 저장됐다`)
+      assert.ok(r.error, `${label} 사유 없음`)
+    }
+  })
+
+  await check('G-CN11 ★★ 0031 키 한정 CHECK · strategyRows(v30) 생략 · (v31) 포함 · 미러 스텁이 CHECK 를 흉내낸다 · planConfig 는 버전 생략 행을 unsyncable 로 세지 않는다', async () => {
+    const sql = cnLf('supabase', 'migrations', '0031_downtrend_strategy_check.sql')
+    assert.match(sql, /drop constraint if exists no_downtrend_strategy/)
+    assert.match(sql, /'DOWNTREND' <> all\(allowed_regimes\)\n\s+or \(strategy_key = 'downtrend-rs-breakout' and allowed_regimes = array\['DOWNTREND'\]::text\[\]\)/, '0031 CHECK 가 키 한정이 아니다')
+    assert.match(sql, /values \(31\) on conflict do nothing/)
+    const migs = readdirSync(join(REPO_ROOT_PATH, 'supabase', 'migrations')).filter((f) => /^\d{4}_/.test(f)).sort()
+    assert.equal(migs.at(-1).slice(0, 4), '0031', '0031 이 최대 번호가 아니다(커밋 시점 최대+1)')
+    assert.equal(cnMap.DOWNTREND_STRATEGY_SCHEMA_VERSION, 31)
+    const map = { ...SEED_STRATEGIES, [DT]: dtOn() }
+    assert.ok(!cnMap.strategyRows(map, 30).some((r) => r.strategy_key === DT), 'v30 에 하락장 전용 행이 실린다 — 23514 로 드레인이 멈춘다')
+    assert.ok(cnMap.strategyRows(map, 31).some((r) => r.strategy_key === DT), 'v31 에 행이 없다')
+    assert.ok(!cnMap.strategyRows(map).some((r) => r.strategy_key === DT), '버전 부재에 실었다')
+    // 0031 CHECK 와 같은 술어 — 손편집 행(다른 키에 DOWNTREND · 이 키에 두 국면)은 v31 에서도 생략한다.
+    const hand = { ...map, 'my-dt': { ...dtOn(), strategy_key: 'my-dt' }, [DT]: dtOn({ allowed_regimes: ['DOWNTREND', 'UPTREND'] }) }
+    assert.deepEqual(cnMap.strategyRows(hand, 31).filter((r) => r.allowed_regimes.includes('DOWNTREND')).map((r) => r.strategy_key), [], 'CHECK 위반 손편집 행을 v31 에 싣는다 — 드레인이 멈춘다')
+    assert.match(cnLf('engine', 'mirror', 'index.mjs'), /const rows = strategyRows\(strategies, state\.schemaVersion\)/, 'markStrategies 가 버전을 넘기지 않는다')
+    // positions FK(0006 positions_strategy_key_fk) — v31 미만에 이 키로 올리면 23503 으로 드레인이 멈춘다 → null.
+    const pr = (v) => cnMap.positionRows({ positions: [{ ticker: '000660', strategy_key: DT }] }, false, v)[0].strategy_key
+    assert.deepEqual([pr(30), pr(31)], [null, DT], 'positionRows 가 v30 에 하락장 전용 키를 싣는다(FK 위반)')
+    assert.equal(cnMap.positionRows({ positions: [{ ticker: '000660', strategy_key: 'turtle-20d-breakout' }] }, false, 30)[0].strategy_key, 'turtle-20d-breakout', '다른 키까지 지웠다')
+    assert.match(cnLf('scripts', 'test-supabase-mirror.mjs'), /stubDbVersion >= 31 && r\.strategy_key === 'downtrend-rs-breakout'/, '미러 스텁이 0031 CHECK 를 흉내내지 않는다(Z-8 교훈)')
+    // planConfig — v30 원격에서 로컬의 하락장 전용 행은 동기화 대상 밖(unsyncable 아님 · push 아님 · 로컬 보존)
+    const { planConfig } = await import('../engine/sync/decide.mjs')
+    const plan = planConfig(
+      { schemaVersion: 30, local: { settings: SEED_SETTINGS, strategies: map }, remote: { settings: null, strategies: [] }, base: null, adopt: null, removedKeys: [] },
+      { settingsRow: cnMap.settingsRow, strategyRows: cnMap.strategyRows },
+    )
+    assert.equal(plan.status, 'ok', `v30 에서 묶음이 막혔다: ${JSON.stringify([plan.unsyncable, plan.conflicts])}`)
+    assert.ok(!plan.push.strategies.some((r) => r.strategy_key === DT), 'v30 에 하락장 전용 행을 push 하려 한다')
+    const plan31 = planConfig(
+      { schemaVersion: 31, local: { settings: SEED_SETTINGS, strategies: map }, remote: { settings: null, strategies: [] }, base: null, adopt: null, removedKeys: [] },
+      { settingsRow: cnMap.settingsRow, strategyRows: cnMap.strategyRows },
+    )
+    assert.ok(plan31.push.strategies.some((r) => r.strategy_key === DT), 'v31 에서 하락장 전용 행이 push 되지 않는다')
+  })
+
+  check('G-CN12 ★★ 하루 보유 — maxHoldingDays 1 · 진입일 장후 MAX_HOLDING_DAYS 익일 시가 예약 · 종가≤손절 STOP_BELOW_CLOSE 우선 · pendingOrder 예약 0 · EOD_LIQUIDATE 시장가 전량 · 새 REASON 0', () => {
+    assert.equal(strategyRules[DT].maxHoldingDays, 1, 'Q4 하루 보유가 빠졌다')
+    assert.deepEqual(Object.keys(REASON), ['STOP_LOSS', 'TRAILING_STOP', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'REGIME_EXIT', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2'], 'REASON 이 바뀌었다(AB)')
+    const sig = evaluateEodExit({ ticker: '111111', qty: 10, avgPrice: 61_000, strategy_key: DT, stopLoss: { price: 58_560, pct: -4 }, eodExit: { reason: 'MAX_HOLDING_DAYS', scheduledAt: 'NEXT_OPEN' } })
+    assert.deepEqual([sig?.reason, sig?.side, sig?.qty, sig?.market], [REASON.EOD_LIQUIDATE, 'sell', 10, true], `익일 시가 청산 시그널이 아니다: ${JSON.stringify(sig)}`)
+    const root = mkdtempSync(join(tmpdir(), 'gate-cn12-'))
+    try {
+      mkdirSync(join(root, 'state'), { recursive: true })
+      writeFileSync(join(root, 'state', 'regime.json'), JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'DOWNTREND', params: paramsFor('DOWNTREND') }))
+      writeFileSync(join(root, 'state', 'strategies.json'), JSON.stringify({ strategies: { ...SEED_STRATEGIES, [DT]: dtOn() } }))
+      const pos = (ticker, over = {}) => ({
+        ticker, name: ticker, market: 'KOSPI', qty: 10, avgPrice: 61_000, lastPrice: 61_500, holdingDays: 0,
+        strategy_key: DT, capitalBucket: 'satellite', stopLoss: { price: 58_560, pct: -4 },
+        takeProfit: [{ price: 65_300, pct: 7, sellPctOfPosition: 50 }, { price: 69_600, pct: 14, sellPctOfPosition: 50 }], ...over,
+      })
+      writeFileSync(join(root, 'state', 'positions.dryrun.json'), JSON.stringify({ updatedAt: new Date().toISOString(), positions: [
+        pos('111111'), pos('222222', { lastPrice: 58_000 }), pos('333333', { pendingOrder: { side: 'buy', qty: 5 } }),
+      ] }))
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs'), '--dry-run', '--preview'], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+      const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+      const block = (t) => {
+        const i = out.indexOf(`[${t}]`)
+        const j = out.indexOf('\n  [', i + 1)
+        return i < 0 ? '' : out.slice(i, j < 0 ? undefined : j)
+      }
+      assert.match(block('111111'), /eodExit=MAX_HOLDING_DAYS/, `진입일 장후에 익일 시가 예약이 없다: ${out.slice(-1500)}`)
+      assert.match(block('222222'), /eodExit=STOP_BELOW_CLOSE/, '종가 ≤ 손절선이 먼저가 아니다')
+      assert.doesNotMatch(block('333333'), /eodExit=/, '미체결 매수에 예약했다 — 산 즉시 판다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 }
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

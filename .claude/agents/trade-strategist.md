@@ -35,7 +35,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 ## 계산 순서
 
 1. **재무 게이트** — `tradeAllowed: false` 또는 `grade: "D"`인 종목을 먼저 버린다.
-2. **종목수 제한** — 국면 `maxPositions`에서 기존 보유 종목수를 뺀 만큼만 신규 배정. `DOWNTREND`면 신규 0.
+2. **종목수 제한** — 국면 `maxPositions`에서 기존 보유 종목수를 뺀 만큼만 신규 배정. `DOWNTREND`면 신규 0 — 예외는 하락장 전용 전략 `downtrend-rs-breakout`(켜져 있을 때 · 그 키·단기 몫·≤2건·노출 ≤20% 밖이면 `apply-plan` 이 계획 전체를 거부한다).
 3. **예산** — `budgetKRW = 총자산 × positionSizePct / 100`. conviction이 `LOW`면 비중을 절반으로.
    **★ 종목당 상한 20%** — `budgetKRW`가 **총자산의 20%를 넘는 후보는 만들지 않는다**(후보 AC). 합계 상한(`capitalPlan`의 새틀라이트·코어 상한)을 지켜도 이 상한은 별도로 검사되고, **넘으면 `apply-plan.mjs`가 계획 전체를 거부한다.** 넘는 종목은 **예산을 줄이지 말고 그 종목을 제외한다** — 비중은 전략 설정(`position_size_pct`)이 소유하므로 여기서 고치면 사용자가 정한 값과 갈라진다.
 4. **손절선** — `stopLoss.price = 기준가 × (1 + stopLossPct/100)`, 호가단위로 내림.

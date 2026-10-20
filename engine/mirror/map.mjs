@@ -10,6 +10,9 @@
  * 메우면 무감시가 숨는다.
  */
 
+// CN — 하락장 전용 전략 키(원천 1벌). state.mjs 는 IO 를 export 하지만 여기서는 상수만 쓴다(함수는 여전히 순수).
+import { DOWNTREND_STRATEGY_KEY } from '../state.mjs'
+
 /**
  * 수치 변환. **null·undefined·빈 문자열은 null로 남는다.**
  *
@@ -117,7 +120,10 @@ export function positionRow(p, dryRun, updatedAt, schemaVersion = 0) {
     // 는 positions 스키마에 별도 컬럼이 없어 미러 대상에서 뺀다 — 웹은 S3 에서 strategy_key 로
     // strategies.display_name 을 조회해 사람이 읽는 이름을 표시한다.
     // 옛 포지션(strategy_key 미기록) 은 null 로 간다 — FK 는 nullable 이라 허용된다.
-    strategy_key: str(p.strategy_key),
+    // CN R12 — 원격 v31 미만에는 하락장 전용 전략 행이 없다(`strategyRows` 가 생략) → 그 키로 올리면
+    //   23503 으로 positions upsert 가 던져 드레인이 멈춘다. 그 경우만 null(FK nullable · 원본은 `doc` 에 남는다).
+    strategy_key:
+      schemaVersion < DOWNTREND_STRATEGY_SCHEMA_VERSION && p.strategy_key === DOWNTREND_STRATEGY_KEY ? null : str(p.strategy_key),
     rationale: str(p.rationale),
     // 후보 AU-3 — 로컬 객체 전체(무손실). **JSON 왕복 사본**을 싣는다: 참조를 들고 있으면 드레인
     // 전에 데몬이 객체를 바꿔 반쯤 갱신된 문서가 올라가고(mark* 규약), undefined 필드는 jsonb 가
@@ -354,10 +360,36 @@ export function regimeRow(regime, schemaVersion = 0) {
 // S3 에서 GUI 편집이 붙으면 이 함수 소비처가 늘어난다.
 // ---------------------------------------------------------------------------
 
-export function strategyRows(strategies) {
+/**
+ * CN R12 — `0031` 이 strategies CHECK 를 키 한정으로 바꾼 버전. 그 미만 원격에 `allowed_regimes` 에
+ * DOWNTREND 가 든 행을 올리면 23514(4xx) 로 던지고, strategies upsert 는 예외를 삼키지 않아
+ * `drainOnce` 가 슬롯을 못 비운 채 매 주기 같은 자리에서 멈춘다 — settings·positions·trades 가 세션 내내
+ * 0건이고 하트비트는 앞서 나가 웹·감시자는 초록이다(`Z-8` 유형 · 2026-10-20 코드 실측 ·
+ * `test-supabase-mirror` 가 0006 CHECK 스텁으로 재현). 그래서 **행 단위로 생략**한다 — 새 행이라
+ * 생략의 대가는 웹에 그 전략이 안 보이는 것뿐이다. ⛔ 이 가드를 지우지 마라.
+ */
+export const DOWNTREND_STRATEGY_SCHEMA_VERSION = 31
+
+/**
+ * @param {object|null} strategies 로컬 전략 맵
+ * @param {number} schemaVersion 원격 스키마 버전. **부재 = 0**(모르면 DOWNTREND 행을 싣지 않는다 —
+ *        드레인을 멈출 수 있는 행을 추측으로 보내지 않는다).
+ */
+export function strategyRows(strategies, schemaVersion = 0) {
   if (!strategies || typeof strategies !== 'object') return []
   return Object.values(strategies)
     .filter((s) => s?.strategy_key)
+    // 술어는 0031 CHECK 와 **같다** — DOWNTREND 를 담은 행은 v31 이상 · 하락장 전용 키 · 정확히
+    // ['DOWNTREND'] 일 때만 싣는다. 손편집으로 다른 키에 DOWNTREND 를 담은 행은 어느 버전에서도 생략한다
+    // (실으면 v31 에서도 23514 로 드레인이 멈춘다).
+    .filter((s) => {
+      const ar = Array.isArray(s.allowed_regimes) ? s.allowed_regimes.map(String) : []
+      if (!ar.includes('DOWNTREND')) return true
+      return (
+        schemaVersion >= DOWNTREND_STRATEGY_SCHEMA_VERSION &&
+        s.strategy_key === DOWNTREND_STRATEGY_KEY && ar.length === 1
+      )
+    })
     .map((s) => ({
       strategy_key: String(s.strategy_key),
       display_name: str(s.display_name),

@@ -11,7 +11,7 @@
  * 검증 (docs/ARCHITECTURE.md §4.2, §9.4):
  *   - 스키마: 필수 필드 존재, 타입, 열거값
  *   - asOfDate = 오늘(KST)
- *   - DOWNTREND면 candidates.length === 0
+ *   - DOWNTREND면 candidates 0건 · 또는 하락장 전용 전략 1개·satellite·≤2건·상한≤2·노출≤20% (CN R7)
  *   - 각 candidate: splits 합=100%, stopLoss<price, tp 오름차순
  *   - --no-price-check가 아니면 KIS 시세로 sanity(가격이 현재가와 ±30% 이내) + 상태·재무
  *     게이트(§7.5). 재무 게이트는 정상 경로에서 build-plan 캐시가 히트해 KIS 0건.
@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs'
 import { CORE_REFRESH_MAX_ORDINAL, kstParts, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
-import { loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
+import { DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITIONS, DOWNTREND_STRATEGY_KEY, loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
 // 잠근 정의와 갈라진다.
 // `getPriceRetryOnce`(BE-2) — 시세 획득만 일시 오류 1회 재시도한다. 정의는 build-plan 한 벌이다.
@@ -72,8 +72,28 @@ if (!VALID_REGIMES.has(plan.regime)) push('regime', `열거값 밖: ${plan.regim
 if (typeof plan.cashKRW !== 'number' || plan.cashKRW < 0) push('cashKRW', `숫자·양수여야 함: ${plan.cashKRW}`)
 if (!Array.isArray(plan.candidates)) push('candidates', '배열이 아님')
 
+// CN R7 (P4) — DOWNTREND 계획은 하락장 전용 전략 1개 · 단기 매매 몫 · 후보 ≤ 2 · 상한 ≤ 2 · 노출 ≤ 20%.
+// 하나라도 어기면 계획 **전체**를 거부한다(clamp·자동 축소 금지 — 거부만 한다). 0건 계획은 현행대로 통과.
+// ⛔ 축을 줄이지 마라 — LLM·손편집 계획 경로의 마지막 방어다(운영 규칙 3 예외의 범위 = 이 4축).
 if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candidates.length > 0) {
-  push('candidates', 'DOWNTREND 국면에서는 신규 진입 금지 — candidates 비어야 함')
+  plan.candidates.forEach((c, i) => {
+    if (c?.strategyKey !== DOWNTREND_STRATEGY_KEY) {
+      push(`candidates[${i}].strategyKey`, `DOWNTREND 국면에서는 ${DOWNTREND_STRATEGY_KEY} 만 신규 진입 가능: ${c?.strategyKey}`)
+    }
+    if (c?.capitalBucket !== 'satellite') {
+      push(`candidates[${i}].capitalBucket`, `DOWNTREND 국면에서는 단기 매매 몫(satellite)만 가능: ${c?.capitalBucket}`)
+    }
+  })
+  if (plan.candidates.length > DOWNTREND_MAX_POSITIONS) {
+    push('candidates', `DOWNTREND 국면 후보 ${plan.candidates.length}건 — 상한 ${DOWNTREND_MAX_POSITIONS}건 초과`)
+  }
+  const cp = plan.capitalPlan
+  if (!(Number.isFinite(cp?.regimeMaxPositions) && cp.regimeMaxPositions <= DOWNTREND_MAX_POSITIONS)) {
+    push('capitalPlan.regimeMaxPositions', `DOWNTREND 상한은 ${DOWNTREND_MAX_POSITIONS} 이하여야 함: ${cp?.regimeMaxPositions}`)
+  }
+  if (!(Number.isFinite(cp?.regimeExposurePct) && cp.regimeExposurePct <= DOWNTREND_EXPOSURE_PCT)) {
+    push('capitalPlan.regimeExposurePct', `DOWNTREND 노출 상한은 ${DOWNTREND_EXPOSURE_PCT}% 이하여야 함: ${cp?.regimeExposurePct}`)
+  }
 }
 
 // ---------- candidate 별 검증 ----------
@@ -773,7 +793,7 @@ if (errors.length === 0) {
     plan.cashCheck = { skipped: true }
     process.stderr.write('⚠️ 예수금 검증 생략 — 실계좌 대조 없이 저장됨\n')
   } else if (!plan.candidates?.length) {
-    // DOWNTREND — 나갈 돈이 없으니 조회하지 않는다. cashKRW가 KIS 실측값이 아니므로 skipped로 표기한다.
+    // 후보 0건(DOWNTREND 비활성 등) — 나갈 돈이 없으니 조회하지 않는다. cashKRW가 KIS 실측값이 아니므로 skipped로 표기한다.
     plan.cashCheck = { requiredKRW: 0, skipped: true, reason: 'no-candidates' }
   } else if (plan.cashKRW < requiredKRW) {
     push('cashKRW', `예산 합계(${requiredKRW})보다 작음`) // 내부 불일치는 KIS 호출 전에 잡는다

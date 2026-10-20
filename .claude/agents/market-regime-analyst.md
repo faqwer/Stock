@@ -41,7 +41,7 @@ node --env-file=.env scripts/market-indicators.mjs
 
 `docs/ARCHITECTURE.md` **§4.1** 스키마 그대로 `state/regime.json`에 쓴다. 산문 설명을 붙이지 않는다.
 
-`params`는 §4.1의 국면별 기본값 표를 출발점으로 하되, 지표가 특별히 강하거나 약하면 조정할 수 있다. **단 표의 범위를 벗어나지 않는다.** `DOWNTREND`에서 `allowNewEntry: true`로 바꾸는 것은 어떤 경우에도 금지다.
+`params`는 §4.1의 국면별 기본값 표를 출발점으로 하되, 지표가 특별히 강하거나 약하면 조정할 수 있다. **단 표의 범위를 벗어나지 않는다.** `DOWNTREND`에서 `allowNewEntry: true`로 바꾸는 것은 어떤 경우에도 금지다(하락장 전용 전략 `downtrend-rs-breakout` 예외는 국면 표가 아니라 전략 축이 소유한다 — 국면 params 로 열지 마라).
 
 `evidence`는 **숫자가 들어간 사실 3~5개**만. "시장이 좋아 보인다" 같은 서술 금지.
 

@@ -201,6 +201,25 @@ export const STRATEGIES = {
     allowed_regimes: ['UPTREND', 'SIDEWAYS'],
     active: true,
   },
+  // CN — 하락장 전용 상대강도 변동성 돌파 (운영 규칙 3 의 유일한 예외 · 2026-10-20 사용자 판정).
+  // 청산 %는 LW 값 그대로(Q2) · 일일 손실 −2(엔진 바닥 R9 와 같은 값) · 10% × 정원 2 = 20%(Q3) ·
+  // **`active: false`**(Q9 — GUI 에서 켜야 시작 · `fillMissing` 은 부재만 물질화하므로 켠 값을 덮지 않는다).
+  // ⚠️ 이 행은 마이그레이션 시딩이 없다 — DB 에는 데몬 미러가 올린다(원격 v31 이상일 때만 · `strategyRows`).
+  //    `allowed_regimes` 는 정확히 `['DOWNTREND']` 다(0031 CHECK · GUI 저장 경계 · resolveActiveStrategies).
+  'downtrend-rs-breakout': {
+    strategy_key: 'downtrend-rs-breakout',
+    display_name: '하락장 상대강도 돌파 (하락장 전용 · k=0.5)',
+    max_positions: 2,
+    position_size_pct: 10,
+    stop_loss_pct: -4.0,
+    take_profit_1_pct: 7.0,
+    take_profit_2_pct: 14.0,
+    trailing_stop_pct: 3.0,
+    max_daily_loss_pct: -2.0,
+    allow_new_entry: true,
+    allowed_regimes: ['DOWNTREND'],
+    active: false,
+  },
 }
 
 /**

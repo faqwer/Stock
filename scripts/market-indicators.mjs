@@ -21,6 +21,8 @@ import { getToken, kisConfig, commonHeaders, exitCodeFor } from '../engine/kis/a
 import { acquire } from '../engine/kis/limiter.mjs'
 import { DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
+import { periodReturn } from '../engine/indicators.mjs'
+import { pathToFileURL } from 'node:url'
 
 const INDICES = [
   { key: 'KOSPI', code: '0001' },
@@ -158,7 +160,29 @@ function assertCandlesFresh(name, candles) {
   }
 }
 
-async function analyze(idx, kis, token) {
+/**
+ * 지수 20·60일 수익률 (CN R3-1 · 하락장 전용 전략의 상대강도 기준) — 순수 함수 · KIS +0.
+ * ★ **KST 실행일 봉을 먼저 버린다**(`BD` 와 같은 축) — 08:00 지수 일봉에 오늘 자리표시·부분 봉이
+ *   오면 종목 쪽(`screen-candidates` 는 실행일 봉을 받지 않는다)과 창이 하루 어긋난다.
+ * 입력은 최신순(KIS 응답 그대로) — 오름차순으로 뒤집어 `periodReturn` 에 넘긴다.
+ * 값을 못 내면 `null` — ⛔ 0 으로 세탁하지 마라(rs 가 거짓 양수/음수가 된다).
+ * @param {Array<{date: string, close: number|null}>} candles 최신순
+ * @param {string} todayYmd `YYYYMMDD` (KST)
+ */
+export function indexReturns(candles, todayYmd) {
+  const closes = (Array.isArray(candles) ? candles : [])
+    .filter((c) => c && String(c.date) !== todayYmd)
+    .map((c) => c.close)
+    .reverse()
+  // 결측 봉이 섞이면 창이 어긋난다 — 하나라도 비유한이면 그 수익률은 모른다.
+  const ret = (n) => {
+    const w = closes.slice(-(n + 1))
+    return w.length === n + 1 && w.every((v) => typeof v === 'number' && Number.isFinite(v)) ? periodReturn(w, n) : null
+  }
+  return { ret20: ret(20), ret60: ret(60) }
+}
+
+async function analyze(idx, kis, token, todayYmd) {
   const [price, candles] = [await getIndexPrice(idx.code, kis, token), await getIndexCandles(idx.code, kis, token)]
   assertCandlesFresh(idx.key, candles)
   const closes = candles.map((c) => c.close).filter((v) => v != null)
@@ -187,6 +211,7 @@ async function analyze(idx, kis, token) {
     aboveMA60Days,
     change5DPct: changes5d,
     sampleCandles: candles.length,
+    ...indexReturns(candles, todayYmd),
   }
 }
 
@@ -199,14 +224,18 @@ async function main() {
     asOfTime: `${String(p.hh).padStart(2, '0')}:${String(p.mm).padStart(2, '0')}`,
     source: 'kis',
   }
+  const todayYmd = out.asOfDate.replaceAll('-', '')
   for (const idx of INDICES) {
-    out[idx.key] = await analyze(idx, kis, token)
+    out[idx.key] = await analyze(idx, kis, token, todayYmd)
   }
   process.stdout.write(JSON.stringify(out, null, 2) + '\n')
 }
 
-main().catch((e) => {
-  process.stderr.write(`[market-indicators] ${e.message}\n`)
-  // 일시 장애면 75 — 부모(premarket)가 재시도 여부를 이 코드 하나로 안다(BH R2).
-  process.exit(exitCodeFor(e))
-})
+// CLI 진입점 가드 — 게이트가 `indexReturns` 를 import 할 때 KIS 를 부르지 않게(CN G-CN4).
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    process.stderr.write(`[market-indicators] ${e.message}\n`)
+    // 일시 장애면 75 — 부모(premarket)가 재시도 여부를 이 코드 하나로 안다(BH R2).
+    process.exit(exitCodeFor(e))
+  })
+}
