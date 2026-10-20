@@ -28,6 +28,10 @@ drop policy if exists schema_version_read on public.schema_version;
 create policy schema_version_read on public.schema_version
   for select to authenticated using (true);
 
+-- 데몬이 마이그레이션 루프 **전에** 이 표를 읽는다(service_role). 2026-10-30 부터 Supabase 가 새 테이블에
+-- Data API 권한을 자동 부여하지 않으므로 여기서 명시한다(후보 CP · 접근 판정은 위 RLS 그대로).
+grant select, insert, update, delete on public.schema_version to anon, authenticated, service_role;
+
 -- ---------------------------------------------------------------------------
 -- 2. 데몬 전용 DDL 통로
 -- ---------------------------------------------------------------------------

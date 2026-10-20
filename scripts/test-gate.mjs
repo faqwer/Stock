@@ -28306,9 +28306,10 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     assert.match(sql, /'DOWNTREND' <> all\(allowed_regimes\)\n\s+or \(strategy_key = 'downtrend-rs-breakout' and allowed_regimes = array\['DOWNTREND'\]::text\[\]\)/, '0031 CHECK 가 키 한정이 아니다')
     assert.match(sql, /values \(31\) on conflict do nothing/)
     const migs = readdirSync(join(REPO_ROOT_PATH, 'supabase', 'migrations')).filter((f) => /^\d{4}_/.test(f)).sort()
-    assert.equal(migs.at(-1).slice(0, 4), '0032', '0032 가 최대 번호가 아니다(커밋 시점 최대+1)')
+    // "최대 번호" 는 CN-4 커밋 시점의 성질이었다 — 뒤 마이그레이션(0033 CP~)이 오면 영구 빨강이라 G-CC5 처럼 하한만 남긴다.
+    assert.ok(Number(migs.at(-1).slice(0, 4)) >= 32, `최대 번호(${migs.at(-1)})가 32 미만이다`)
     // CN-4 R13 — 0032: text[] · nullable · default·검사 제약·트리거 0.
-    const sql32 = cnLf('supabase', 'migrations', migs.at(-1))
+    const sql32 = cnLf('supabase', 'migrations', migs.find((f) => f.startsWith('0032_')))
     const addLine = sql32.split('\n').find((l) => /add column if not exists downtrend_strategy_keys text\[\]/.test(l))
     assert.ok(addLine, '0032 에 downtrend_strategy_keys text[] 추가가 없다')
     assert.doesNotMatch(addLine, /default|not null/i, '0032 컬럼에 default·not null 이 붙었다(R11-5)')
@@ -28703,5 +28704,29 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
         '⑤ engine/strategyRules.mjs 규칙·engine/intradayTrigger.mjs 대상 여부 ⑥ scripts/seed-strategies.mjs 시딩 행 ⑦ CN-0 같은 공급량 실측')
   })
 }
+
+// ── 후보 CP — 2026-10-30 부터 Supabase 가 새 테이블에 Data API 권한을 자동 부여하지 않는다.
+//    만드는 테이블마다 같은 버전 이상 파일에 명시 GRANT 가 있어야 새 설치의 미러가 산다.
+check('G-CP1 ★ 모든 public 테이블·시퀀스에 명시 GRANT(같은 버전 이상) · default privileges·all tables/sequences 0건', () => {
+  const migDir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+  const files = [{ v: 0, name: '0000_bootstrap.sql', path: join(REPO_ROOT_PATH, 'supabase', '0000_bootstrap.sql') }]
+    .concat(readdirSync(migDir).filter((n) => /^\d{4}_.*\.sql$/.test(n)).map((n) => ({ v: Number(n.slice(0, 4)), name: n, path: join(migDir, n) })))
+    .map((f) => ({ ...f, code: readFileSync(f.path, 'utf8').replace(/--[^\n]*/g, '') }))
+  const GRANT = (t) => new RegExp(`grant select, insert, update, delete on public\\.${t} to anon, authenticated, service_role;`)
+  const SEQ_GRANT = /grant usage, select on sequence [^;]+ to anon, authenticated, service_role;/
+  let tables = 0
+  for (const f of files) {
+    for (const [, t] of f.code.matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?"?(\w+)/gi)) {
+      tables++
+      assert.ok(files.some((g) => g.v >= f.v && GRANT(t).test(g.code)), `${f.name} 의 public.${t} 에 GRANT 가 없다 — 10-30 이후 새 설치에서 permission denied`)
+    }
+    if (/\b(small|big)?serial\b|generated\s+(always|by default)\s+as\s+identity/i.test(f.code)) {
+      assert.ok(files.some((g) => g.v >= f.v && SEQ_GRANT.test(g.code)), `${f.name} 의 시퀀스에 GRANT 가 없다 — INSERT 가 permission denied`)
+    }
+    assert.ok(!/alter\s+default\s+privileges/i.test(f.code), `${f.name} 에 alter default privileges — 자동 부여를 되살리지 마라`)
+    assert.ok(!/on\s+all\s+(tables|sequences)\s+in\s+schema/i.test(f.code), `${f.name} 에 all tables/sequences in schema — 남의 객체까지 열거나 권한 없는 객체에서 롤백된다(명시 목록)`)
+  }
+  assert.ok(tables >= 19, `public 테이블 수가 ${tables} — 정규식이 create table 을 놓친다(죽은 단언 방지)`)
+})
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
