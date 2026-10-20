@@ -364,7 +364,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다. DO
 | `regimeMaxPositions` | 필수 | **0~100 정수**. **단기 매매(`capitalBucket: satellite`) 후보 수**가 이 값을 넘으면 계획 거부(월간 보유는 세지 않는다 · 후보 BY) — **상한 100 을 반드시 건다**(`>= 0`만 보면 손편집된 `150`이 통과해 동시보유 상한이 사실상 해제된다) |
 | `coreMaxPositions` | 조건부 | 월간 보유 상한(`settings.core_max_positions`) 스냅샷. **있으면 1~`TOP_N`(10) 정수** · 월간 보유 후보 수가 이 값을 넘으면 계획 거부 · **없으면 월간 보유 후보가 1건 이상일 때만 거부**(룰 경로는 항상 싣는다 · 후보 BY) |
 | `regimeExposurePct` | 필수 | **0~100 정수** |
-| `forcedRebalance` | **선택** | **소유자는 `validateMonthlyTrigger`**(`apply-plan.mjs:527~542`) — 이 행만 `validateCapitalPlan` 밖이다. boolean(없으면 `false`). `true`면 `CORE_FORCED_REBALANCE` 경고가 **정확히 1건**, `true`가 아니면 **0건**(양방향 정합). ⚠️ **`Y-6` 미해소** — 이 필드만 팩터 스냅샷과 대조되지 않아, LLM 경로가 붙이면 월경계 재시도 창을 우회해 임의 종목을 코어로 넣을 수 있다(오늘은 LLM 경로가 닫혀 미노출) |
+| `forcedRebalance` | **선택** | **소유자는 `validateMonthlyTrigger`**(`apply-plan.mjs::validateMonthlyTrigger`) — 이 행만 `validateCapitalPlan` 밖이다. boolean(없으면 `false`). `true`면 `CORE_FORCED_REBALANCE` 경고가 **정확히 1건**, `true`가 아니면 **0건**(양방향 정합). `true` 면 팩터 스냅샷의 `forcedRebalance` 도 `true` 여야 한다(`Y-6` · 2026-10-20 · `G-Y6` — 손으로 쓴 초안이 플래그만 붙여 재시도 창을 우회하는 길을 닫는다) |
 
 두 분기는 값까지 검증한다. **`unsetFallback = true`**면 `corePct + satellitePct = 0` · `coreBudgetKRW = 0` · `satelliteBudgetKRW = baseEquityKRW` · `coreExposureCapKRW = 0` · `regimeSatelliteCapKRW = min(baseEquityKRW, floor(base × regimeExposurePct/100))`(**이 다섯은 허용오차 없이 정확히 일치**해야 한다 — 미설정 분기는 `KRW_TOL`을 쓰지 않는다). **`coreCycleSkipped = true`**면 `coreReservedByHoldings = null` · `coreNewEntryCapKRW = 0` · `CORE_CYCLE_SKIPPED` 경고 1건(`severity: block`) · **코어 후보 0건**이다.
 

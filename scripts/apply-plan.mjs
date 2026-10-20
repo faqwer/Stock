@@ -651,6 +651,11 @@ function validateMonthlyTrigger(pl) {
   if (cs.asOfDate !== snap?.coreScoring?.asOfDate) {
     push('coreScoring.asOfDate', `스냅샷과 세대 불일치 — 계획 ${cs.asOfDate} · 스냅샷 ${snap?.coreScoring?.asOfDate}`)
   }
+  // 후보 Y-6 — 규칙 1 의 재시도 창 우회(`forced`)도 스냅샷과 맞춘다. 룰 경로는 build-plan 이
+  // `snap.forcedRebalance` 에서 파생해 항상 같다 · 손으로 쓴 초안이 플래그만 붙여 창 밖에 코어를 사는 길을 닫는다.
+  if (forced === true && snap?.forcedRebalance !== true) {
+    push('capitalPlan.forcedRebalance', '스냅샷에 강제 리밸런싱 요청이 없는데 계획이 재시도 창을 우회했다')
+  }
   // `null`(아직 미소비)이 **정상**이다 — 소비 표기는 이 스크립트가 검증을 통과한 뒤에
   // 찍는다(§7.3.2). 막는 것은 **어제 이전에 소비된 스냅샷의 재사용** 하나다.
   const consumedOnDate = snap?.consumedOnDate ?? null

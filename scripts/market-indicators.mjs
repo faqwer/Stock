@@ -86,7 +86,8 @@ async function getIndexPrice(code, kis, token) {
     high: num(o.bstp_nmix_hgpr),
     low: num(o.bstp_nmix_lwpr),
     volumeShares: num(o.acml_vol),
-    tradeValueKRW: num(o.acml_tr_pbmn),
+    // 후보 AF — 지수 API 의 단위는 미측정이다(E-7 의 원 단위 실측은 순위 API 다) · 이름이 단위를 단정하지 않는다.
+    tradeValueRaw: num(o.acml_tr_pbmn),
   }
 }
 

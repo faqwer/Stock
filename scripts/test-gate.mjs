@@ -4569,6 +4569,19 @@ console.log('\n스펙 ③ — apply-plan 트리거 게이트 · 코어 상한 (s
     assert.equal(r.code, 0, `exit 0 이어야 한다: ${r.out}`)
   })
 
+  // 후보 Y-6 — 재시도 창 우회 플래그도 스냅샷과 대조한다(손으로 쓴 초안이 플래그만 붙여 창 밖에 코어를 사는 길).
+  check('G-Y6 forcedRebalance=true 인데 스냅샷에 요청이 없으면 exit 1 · 스냅샷도 true 면 통과', () => {
+    const plan = forcedCorePlan()
+    const ok = runApply(plan)
+    assert.equal(ok.code, 0, `스냅샷도 강제인데 거부됐다 — 대조군이 깨졌다: ${ok.out}`)
+    const noReq = runApply(plan, { ...snapshotFor(plan), forcedRebalance: false })
+    assert.equal(noReq.code, 1, `스냅샷에 요청이 없는데 창 우회가 통과했다: ${noReq.out}`)
+    assert.match(noReq.out, /강제 리밸런싱 요청이 없는데/)
+    const absent = { ...snapshotFor(plan) }
+    delete absent.forcedRebalance
+    assert.equal(runApply(plan, absent).code, 1, '스냅샷 필드 부재(미지)가 통과했다 — 양성 판정이어야 한다')
+  })
+
   // 후보 CA R6 — 데몬이 plan.coreScoring 을 포지션 세대(coreGen)로 굳힌다. 그 값이 스냅샷 세대와 같아야 한다.
   check('G-CA6 apply-plan 세대 대조 — 코어 후보 + coreScoring.asOfDate ≠ 스냅샷 → exit 1 · 같으면 통과 · 코어 0건이면 미검사', () => {
     const plan = forcedCorePlan()

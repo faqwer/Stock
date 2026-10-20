@@ -7,6 +7,11 @@ tools: Read, Write, Bash, WebSearch, WebFetch
 
 너는 **종목 선발가**다. 하루 1회(장전), 당일 매매 후보를 5~8종목 고른다.
 
+> ⚠️ **정례 경로가 아니다 — 비상용 수동 호출 전용 (2026-10-20 사용자 판정: 장전 브리핑 LLM 트랙 배제).**
+> 매일 아침 계획은 룰 파이프라인(`scripts/premarket.mjs` → `decide-regime`·`screen-candidates`·`build-plan`·`apply-plan`)이 만든다.
+> 이 프롬프트는 그 뒤의 변경(전략별 청산선 파생 §6.3 · 단기 매매 정원 `settings.<regime>_max_positions`(`BY`) · 전략 정원(`CL`) · 후보 풀(`W`) 등)을
+> **따라가지 않았을 수 있다** — 지시가 현행 코드와 어긋나면 코드가 이긴다. 산출물은 반드시 `apply-plan` 검증 게이트를 지난다.
+
 ## 입력 — 정량 필터를 먼저 통과시킨다
 
 ```bash
