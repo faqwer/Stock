@@ -1,16 +1,20 @@
 # 스펙: 후보 CN — 하락장 전용 상대강도 변동성 돌파 (`downtrend-rs-breakout`)
 
-> **상태:** 📝 스펙 1회차 2026-10-20 · 🚨 **리스크 로직 · 확정 설계 변경**(운영 규칙 3 · ARCHITECTURE §4.1 C-3 · 0006 CHECK) · ✅ **Q1 승인 2026-10-20**(아래 판정 원문) · ⏳ **Q2~Q9 사용자 판정 대기 — 판정 전 구현 착수 불가** · 크기 **M**(엔진·스크립트 약 200줄 + 게이트 + 마이그레이션 1 + 표시 문구 + 문서)
+> **상태:** 📝 스펙 2회차 2026-10-20 · 🚨 **리스크 로직 · 확정 설계 변경**(운영 규칙 3 · ARCHITECTURE §4.1 C-3 · 0006 CHECK) · ✅ **판정 완료 Q1~Q10 (2026-10-20) — 구현 착수 가능**(CN-1 → CN-2 · CN-0 병행) · 크기 **M**(엔진·스크립트 약 200줄 + 게이트 + 마이그레이션 1 + 표시 문구 + 문서)
 >
 > **사용자 요청(2026-10-20 원문):** *"하락장 상대강도 변동성 돌파로 스펙 잡아줘. 당일에 매도 안 해도 되니 익절·손절에서 매도하게 하자. 매수는 1~2종목."*
 >
 > **Q1 판정(2026-10-20 · 사용자 원문 · ⛔ 재추론 금지):** *"규칙 3을 이 하락장 전용 전략만 예외로 열자."*
+>
+> **Q2~Q10 판정(2026-10-20 · 사용자 원문 · ⛔ 재추론 금지):** *"Q4에서 래리 윌리엄스식으로 하루만 보유하는것으로 해줘"* · *"너가 한 권장 LW식 값을 그대로 써볼까"* · *"나머지는 권고대로"* → Q2 = LW 값(−4 / +7 / +14 / 3) · Q4 = 하루 보유(`maxHoldingDays: 1`) · Q3·Q5·Q6·Q7·Q8·Q9·Q10 = ★ 권장안. 상세는 §6.
+>
+> ⚠️ **Q4 의 결과로 사용자 요청 원문의 "당일에 매도 안 해도 되니 익절·손절에서 매도" 는 "당일 강제 청산 없음 · 장중은 익절·손절 · 남으면 익일 시가 청산" 으로 확정됐다**(원문보다 판정이 우선 · 사용자에게 대가를 설명한 뒤의 판정 — §2 R10-4).
 
 ---
 
 ## 목적
 
-`DOWNTREND` 국면에서 **전략 키 하나(`downtrend-rs-breakout`)만** 지수 대비 강한 종목을 변동성 돌파로 최대 2종목 사고, 손절·익절선(+손절 상향 재배치)으로만 판다.
+`DOWNTREND` 국면에서 **전략 키 하나(`downtrend-rs-breakout`)만** 지수 대비 강한 종목을 변동성 돌파로 최대 2종목 사고, 장중엔 손절·익절선으로 · 남으면 익일 시가(래리 윌리엄스 원전 하루 보유)에 판다.
 
 ---
 
@@ -32,7 +36,7 @@
 | C12 | 표시·알림 | `premarket.mjs:589`(*"신규 진입 금지 국면입니다 — 오늘 신규 진입 0."*) · `gui/main/premarket.ts:440` 확인 대화 · `operatingRules.ts`(GUI·웹 2벌) · `OperatingRulesCard` · `StrategiesView.tsx:796` · `RegimeBadge`·`StatusBar`·`SignalRadarCard`·`GlossaryDialog`·`shared/glossary.json` | "진입 금지" | 활성 여부에 따라 문구 분기(R13) |
 | C13 | 문서·프롬프트 | ARCHITECTURE §4.1 표·`:263` · SystemDesign §726 · `docs/TradingStrategy.md` 제약 #2·§3.4 · `.claude/agents/{market-regime-analyst,stock-screener,trade-strategist}.md` | "금지" | 개정(§작업 CN-3) |
 
-**함께 발견한 문서 드리프트 (코드 변경 아님):** ARCHITECTURE §6.3 `:704` *"`DOWNTREND` 국면이거나 일일 손실 한도를 넘겼으면 15:20에 전량 청산한다"* — **DOWNTREND 15:20 청산 코드는 없다**(`REASON.REGIME_EXIT` 은 `risk.mjs:33`·`templates.mjs:18` 에 선언만 있고 발신처 0건 · 장마감 청산은 `eodExit` 예약뿐). 즉 사용자의 *"당일 매도 안 해도 된다"* 는 **현행 동작과 이미 같다.** 문장은 CN-3 에서 사실대로 고친다(⛔ 이 기회에 15:20 청산을 새로 만들지 마라 — 요청과 반대다).
+**함께 발견한 문서 드리프트 (코드 변경 아님):** ARCHITECTURE §6.3 `:704` *"`DOWNTREND` 국면이거나 일일 손실 한도를 넘겼으면 15:20에 전량 청산한다"* — **DOWNTREND 15:20 청산 코드는 없다**(`REASON.REGIME_EXIT` 은 `risk.mjs:33`·`templates.mjs:18` 에 선언만 있고 발신처 0건 · 장마감 청산은 `eodExit` 예약뿐). 즉 사용자의 *"당일 매도 안 해도 된다"* 는 **현행 동작과 이미 같다.** 문장은 CN-3 에서 사실대로 고친다(⛔ 이 기회에 15:20 청산을 새로 만들지 마라 — 요청과 반대다 · 하루 보유는 익일 시가 `eodExit` 로만 한다).
 
 **바뀌지 않는 것:** 다른 모든 전략의 DOWNTREND 진입 금지 · 월간 보유(코어)의 DOWNTREND 신규 0 · `Y-2` 축소 매도 · 손절 우선(§6.1) · 손절 상향만 · 현금 4층 · 15:15 진입 마감 · `quoteIsLive` · `BG-2` 임대.
 
@@ -95,7 +99,7 @@
 - `requiredIndicators: ['rs20', 'rs60', 'prevClose', 'sma20', 'prevHigh', 'prevLow']`
 - `test: rs20 > 0 && rs60 > 0 && prevClose > sma20 && prevHigh > prevLow`
 - `entryMode: 'BREAKOUT'` · `triggerFrom` = LW 와 **같은 식**(`prevClose + (prevHigh − prevLow) × LW_K` · 상수 재사용 · 사본 금지)
-- `deriveLines: null`(Q5 ★) · `maxHoldingDays: null`(Q4 — 시간 청산 없음)
+- `deriveLines: null`(Q5) · **`maxHoldingDays: 1`**(Q4 — LW 원전 하루 보유 · `volatility-breakout-lw` 와 같은 값 · `rollover-lines.mjs:350` 이 `strategyRules[pos.strategy_key]` 로 읽으므로 **rollover 코드 변경 0**)
 - ⛔ `MOMENTUM_INDICATORS`·`momentumOk` 를 걸지 마라 — `ret250 > 0`·`sma200` 위·`ma200Slope > 0` 은 하락장에서 대부분 거짓이라 후보가 구조적 0 이 된다(실측 필요 · CN-0 이 잰다).
 - 임계는 전부 **부호(0)** 뿐이다 — 근거 없는 수치를 발명하지 않는다.
 
@@ -136,11 +140,18 @@
 
 ### 청산
 
-**R10 청산 = 손절·익절·트레일링·일일손실·기존 eodExit 만.**
-1. 새 매도 경로 0 · 새 `REASON` 0(`AB`) · 당일 강제 청산 0(현행에도 없음 — §0 드리프트).
-2. `maxHoldingDays: null` → `MAX_HOLDING_DAYS` 예약 없음. LW 의 익일 시가 청산을 **물려받지 않는다**(사용자 요청).
-3. `rollover-lines` 는 다른 단기 매매와 같다: 층 1 = 진입 전략 행의 `stop_loss_pct`·`take_profit_1_pct` · L1·L2 재배치 · **상향만** · `STOP_BELOW_CLOSE` · `UNARMED_STOPLOSS`(F) · **`STALE_POSITION`(보유 5일 초과 & 수익 < 2% → 익일 시가 청산)은 그대로 적용**(Q4 ★ · 코드 무변경).
-4. 국면이 DOWNTREND 에서 풀린 뒤에도 보유분은 진입 당시 전략으로 관리된다(§5.2.1 · 현행).
+**R10 청산 = 장중 손절·트레일링·익절·일일손실 → 남으면 익일 시가 (LW 경로 그대로).**
+1. 새 매도 경로 0 · 새 `REASON` 0(`AB` · 익일 청산 체결은 기존 `EOD_LIQUIDATE` + `eodExit.reason` 라벨) · 당일 강제 청산 0(현행에도 없음 — §0 드리프트). ⛔ **새 시장가 매도 경로를 만들지 마라**(CLAUDE.md ⑤ 판정 ② — LW 원전 청산은 이미 `eodExit: NEXT_OPEN` 이다).
+2. **진입일(D):** 장중 §6.1 순서 그대로 — 손절(−4%) → 트레일링(1차 익절 뒤 활성 · 3%) → 2차 익절(+14%) → 1차 익절(+7% · 50%) → 일일손실. **장중에 먼저 닿은 쪽이 이긴다.** 15:15 이후 신규 진입 없음(§6.3).
+3. **D 장후 `rollover-lines`** (`rollover():317~375` 의 순서가 규칙이다 — 코드 무변경):
+   ⓐ 종가 ≤ 손절선 → `STOP_BELOW_CLOSE` 예약(먼저 · 같은 익일 시가).
+   ⓑ 아니면 `holdingDaysAfter = holdingDays + 1 = 1 ≥ maxHoldingDays(1)` → **`MAX_HOLDING_DAYS` 예약**(`eodExit: { scheduledAt: 'NEXT_OPEN' }`) 후 **즉시 return** — 그래서 **L1·L2 재배치·손절 상향은 이 전략에 사실상 돌지 않는다**(돌아도 하룻밤 뒤 시가에 팔 포지션이라 의미가 없다). 손절선은 진입 당시 값 그대로 다음 날 시가 전까지 서 있다.
+   ⓒ 예외: 장 마감 시 매수가 `pendingOrder` 로 남아 있으면 예약하지 않는다(`:347-349` · 산 즉시 파는 사고 방지) — 체결되면 다음 장후가 다시 본다.
+4. **D+1 첫 REGULAR tick:** `evaluateEodExit` 가 손절·익절보다 **먼저** 전량 시장가(`daemon.mjs:1201` · 현행 LW 와 동일). 갭상승으로 익절선 위에서 열려도 시가에 판다(원전 규칙).
+   **사용자에게 설명한 대가(2026-10-20 · 판정의 근거로 남긴다):** ㈀ 익일 시가가 갭하락하면 손절선(−4%)보다 **더 큰 손실**로 팔릴 수 있다(시가 시장가라 손절선이 하한이 아니다) · ㈁ +14% 2차 익절은 하루 안에 닿는 일이 드물어 사실상 1차 +7% 와 익일 시가 사이에서 끝난다 · ㈂ 손절 기준 계좌 위험은 종목당 비중 10% × 4% = **−0.4%**(2종목 −0.8%) — 갭하락은 이 값을 넘을 수 있다.
+5. **`STALE_POSITION`(보유 5일 초과 & 수익 < 2%) 과의 관계:** 정상 경로에서는 D 장후에 3-ⓑ 가 먼저 예약하므로 **도달하지 않는다.** 남는 역할은 **백스톱** 하나 — 장후 재배치가 며칠 못 돈 경우(GUI 꺼짐 · `Y-5` 창 15:50~22:00 미실행)에도 다음 재배치 첫날 3-ⓑ 가 예약하고(`holdingDaysAfter ≥ 1` 은 계속 참), 그 사이 손절·익절·일일손실은 데몬이 계속 감시한다. `STALE` 항은 무변경(⛔ 지우지 마라 — `rollover-lines.mjs:340` 조항).
+6. **일일 손실 한도 −2% 바닥(R9)과의 관계:** 2종목 × 10% 가 동시에 손절(−4%)이면 계좌 −0.8% 라 정상 경로에서는 트립하지 않는다. 트립은 두 종목이 동시에 약 −10% 수준(혹은 다른 보유와 합산)일 때이고, 그때는 전량 청산 + 당일 신규 중단이 하루 보유보다 먼저 집행된다. 익일 시가 매도는 일일손실 판정과 별개로 첫 tick 에 나가므로 둘이 겹쳐도 `pendingOrder` 가드가 중복 주문을 막는다(§6.2).
+7. 국면이 DOWNTREND 에서 풀린 뒤에도 보유분은 진입 당시 전략으로 관리된다(§5.2.1 · 현행) — 즉 익일 시가 청산은 국면과 무관하게 집행된다.
 
 ### 저장 경계
 
@@ -157,7 +168,7 @@
 
 ## 3. 불변식
 
-- 손절이 익절보다 먼저(§6.1) · 손절선 하향 금지 · 시간 청산은 `STALE_POSITION` 하나만.
+- 손절이 익절보다 먼저(§6.1) · 손절선 하향 금지 · 이 전략의 시간 청산은 `maxHoldingDays: 1`(익일 시가 · 기존 `eodExit` 경로) — `STALE_POSITION` 은 백스톱으로 남는다.
 - DOWNTREND 진입 가능 키는 정확히 1개 · 동시 보유 ≤ 2 · 노출 ≤ 20% · 코어 신규 0.
 - 이 전략의 일일 손실 한도는 −2% 보다 느슨해질 수 없다.
 - 이 전략이 꺼져 있으면 DOWNTREND 날 KIS·계획·데몬 동작이 **현행과 바이트 단위로 같다**(1단계 KIS 0 · 빈 계획 · 무경고).
@@ -177,25 +188,27 @@
 ## 5. 백테스트 가능성 (`L` 제약과의 관계)
 
 - **불가능한 것:** 실제 운영 경로 재현 — 거래량 상위 풀은 과거 순위를 주지 않는다(`L`). 장중 체결(시가 확정 후 목표가 도달 시각·호가)도 일봉으로는 모른다.
-- **가능한 것 (CN-0 · 분석 전용 · ⛔ `test-gate` 등록 금지 — `state/candles/` 는 환경 데이터):** `scripts/analysis/downtrend-rs-study.mjs` — KOSPI100 유니버스 D봉 251봉 × 지수 일봉 100봉(`market-indicators` 응답 형식으로 1회 저장) × 국면 이력(`premarket-stage1-<날짜>.json` 의 `regime`)으로 **DOWNTREND 날**마다 R2 부합 수·RS 상위 2종목·`high ≥ open + range×k` 진입 여부 · 이후 일봉으로 손절/익절 도달(같은 봉에서 둘 다 닿으면 **손절 먼저** — 보수 가정) · `STALE_POSITION` 반영.
+- **가능한 것 (CN-0 · 분석 전용 · ⛔ `test-gate` 등록 금지 — `state/candles/` 는 환경 데이터):** `scripts/analysis/downtrend-rs-study.mjs` — KOSPI100 유니버스 D봉 251봉 × 지수 일봉 100봉(`market-indicators` 응답 형식으로 1회 저장) × 국면 이력(`premarket-stage1-<날짜>.json` 의 `regime`)으로 **DOWNTREND 날**마다 R2 부합 수·RS 상위 2종목·`high ≥ open + range×k` 진입 여부 · 진입일 봉 안에서 손절(−4)/1차 익절(+7) 도달(같은 봉에서 둘 다 닿으면 **손절 먼저** — 보수 가정) · 둘 다 아니면 **D+1 시가 청산**(Q4 하루 보유) · 갭하락으로 −4% 를 넘긴 청산 빈도를 따로 센다(R10-4 ㈀ 의 실측).
 - **한계(인용 시 반드시 함께):** 생존 편향(현재 KOSPI100) · KOSDAQ·거래량 풀 부재 · DOWNTREND 표본 일수 적음(국면 이력 파일이 생긴 이후만) · 비용 미반영. ⛔ 결과를 성과 근거로 인용하지 마라 — **후보 공급량·발동 빈도 확인용**이다. 손절·익절 % 등 **모든 수치는 실측 근거 없음**이고 사용자 판정값이다.
 
 ---
 
-## 6. 사용자 판정 질문
+## 6. 사용자 판정 — ✅ 전부 완료 (2026-10-20 · ⛔ 재추론 금지)
 
-| Q | 질문 | 선택지 | ★ 권장 |
-|---|------|--------|--------|
-| **Q1** | 운영 규칙 3 예외 | — | ✅ **승인 2026-10-20**(원문 머리) |
-| **Q2** | 청산 % (전략 행 시딩값 · GUI 편집 가능) | (A) 손절 −3 / 1차 +4.5(50%) / 2차 +9 / 트레일링 2.25 (B) 국면 표 −2 / +3 / +6 / 1.5 (C) 직접 지정 | ★ **(A)** — R:R 하한 1.5(`G-D22`) 정확히 충족 · LW(−4/+7)보다 좁다. (B) 는 하락장 변동성에서 노이즈 손절 우려. **둘 다 실측 근거 없음** |
-| **Q3** | 종목당 비중·전략 정원 | (A) 10% × 정원 2 = 최대 20% (B) 10% × 1 (C) 15% × 2 | ★ **(A)** — 노출 상한 20% 상수와 일치 · 1종목만 원하면 GUI 에서 정원 1 |
-| **Q4** | 시간 청산 | (A) `STALE_POSITION`(5일 & <+2%) 유지 · LW 익일 청산은 미승계 (B) 시간 청산 전무 | ★ **(A)** — "손절·익절에서만" 의 문자 그대로는 (B) 지만, 하락장에서 횡보 보유가 무기한 자금을 묶는 것을 막는 유일한 시간 장치이고 코드 0줄 |
-| **Q5** | 손절선 파생 | (A) 없음 · % 손절만 (B) 전일 저가(`prevLow`)를 손절 후보로 파생(상향 방향만) | ★ **(A)** — 파생은 §6.3.1.1 5축 검증·L4 R:R 연쇄를 끌고 온다 · 근거 없음 |
-| **Q6** | 돌파 계수 k | (A) LW 와 같은 `LW_K = 0.5` 재사용 (B) 별도 상수(예: 0.6 — 하락장 거짓 돌파 보수) | ★ **(A)** — 상수 사본 금지 규약 · 다른 값은 CN-0 결과로 재판정 |
-| **Q7** | KIS 증가(제0원칙) — 활성 DOWNTREND 날 1단계 약 +182건 | 승인 / 거부(그럼 이 전략은 성립 불가) | ★ **승인** — 평일 상한 안 · 새 최댓값 아님 |
-| **Q8** | 켜고 끄는 자리 | (A) 전략 행 `active`·`allow_new_entry`(GUI 기존 토글) · `settings` 무변경 (B) `settings.downtrend_strategy_keys` 신설(다른 국면과 같은 매핑 UI) | ★ **(A)** — (B) 는 설정·미러 컬럼·0017 FK·`AU` 동기화·백필 5곳이 함께 바뀐다 · 전략이 하나뿐이라 매핑이 필요 없다 |
-| **Q9** | 배포 직후 기본 상태 | (A) `active: true`(다음 DOWNTREND 날부터 자동 진입) (B) `active: false`(GUI 에서 켜야 시작) | ★ **(B)** — 사용자가 화면에서 값을 확인하고 켜는 것이 "고르지 않은 전략으로 매매가 시작되지 않는다"(⑤ 규칙 10 의 결)와 맞고, 켜는 순간 R1 이 즉시 반영된다. 바로 돌리려면 (A) |
-| **Q10** | CN-0 분석을 착수 조건으로 둘지 | (A) 구현과 병행(차단 아님) (B) CN-0 결과 확인 후 구현 | ★ **(A)** — 모의 계좌 운영 자체가 실측이고 DOWNTREND 표본이 적어 CN-0 만으로 결론이 안 난다 |
+| Q | 질문 | 판정 | 근거·비고 |
+|---|------|------|-----------|
+| **Q1** | 운영 규칙 3 예외 | ✅ **승인** — *"규칙 3을 이 하락장 전용 전략만 예외로 열자."* | 범위는 §1 |
+| **Q2** | 청산 % (전략 행 시딩값 · GUI 편집 가능) | ✅ **LW 값 그대로** — 손절 **−4** / 1차 **+7**(50%) / 2차 **+14** / 트레일링 **3** · 일일 손실 `max_daily_loss_pct` **−2.0**(R9 바닥과 같은 값) — *"너가 한 권장 LW식 값을 그대로 써볼까"* | `seed-strategies.mjs:106-119` `volatility-breakout-lw` 와 동일(일일 손실만 −2). **R:R 하한 확인:** `G-D22` 는 `tp1 ≥ |stop| × 1.5` → 7 ≥ 4 × 1.5 = 6 ✅ · `tp2 > 0` ✅. 하루 보유라 +14 는 거의 닿지 않는다(R10-4 ㈁). 실측 근거 없음 |
+| **Q3** | 종목당 비중·전략 정원 | ✅ ★ **10% × 정원 2 = 최대 20%** | 노출 상한 상수 20 과 일치 · 1종목은 GUI 정원 1 |
+| **Q4** | 시간 청산 | ✅ **래리 윌리엄스식 하루 보유 — `maxHoldingDays: 1`** — *"Q4에서 래리 윌리엄스식으로 하루만 보유하는것으로 해줘"* | 익일 시가 `eodExit NEXT_OPEN`(기존 LW 경로) · 장중 SL/TP 우선 · `STALE` 은 백스톱 · 대가 설명 R10-4 |
+| **Q5** | 손절선 파생 | ✅ ★ 없음 · % 손절만 | |
+| **Q6** | 돌파 계수 k | ✅ ★ `LW_K = 0.5` 재사용 | 사본 금지 |
+| **Q7** | KIS 증가(**제0원칙**) | ✅ ★ **승인** — 이 전략이 활성인 DOWNTREND 거래일 1단계 약 **+182건**(+재무 워밍 0~90 · 2단계 ≤22) | 평일 수준 · 새 최댓값 아님 · 비활성이면 +0 |
+| **Q8** | 켜고 끄는 자리 | ✅ ★ 전략 행 `active`·`allow_new_entry`(GUI 기존 토글) · `settings` 무변경 | |
+| **Q9** | 배포 직후 기본 상태 | ✅ ★ **`active: false`** — GUI 에서 켜야 시작 | 시딩값 `active: false` · `ensureLocalSeed` 는 부재만 물질화하므로 사용자가 켠 값을 덮지 않는다 |
+| **Q10** | CN-0 분석 | ✅ ★ 구현과 병행 · 착수 조건 아님 | 분석은 하루 보유 규칙(D+1 시가 청산)으로 잰다 |
+
+"나머지는 권고대로" = Q3·Q5·Q6·Q7·Q8·Q9·Q10 ★.
 
 ---
 
@@ -208,7 +221,7 @@
 > 3. **`DOWNTREND`에서 신규 진입 금지 — 예외는 하락장 전용 전략 `downtrend-rs-breakout` 하나뿐이다 (`CN` · 2026-10-20 사용자 승인).** 그 전략만 · 단기 매매 몫만 · 동시 보유 ≤ 2(`DOWNTREND_MAX_POSITIONS`) · 노출 ≤ 20%(`DOWNTREND_EXPOSURE_PCT`) · 일일 손실 한도 −2% 보다 느슨해질 수 없다. 다른 전략·월간 보유·사용자 정의 전략은 DOWNTREND 진입 금지 그대로이고, 어떤 에이전트도 이 규칙을 우회하거나 예외를 넓히지 않는다(넓히는 변경은 사용자 승인 사항).
 
 헤더 재발 방지 조항 1줄(후보):
-> - ⛔ **DOWNTREND 예외를 키 리터럴 밖으로 넓히지 마라 (`CN`)** — 판정 지점은 `resolveActiveStrategies` DOWNTREND 분기 · `screen-candidates` 조기 반환 · `build-plan` · `apply-plan` 4축 · `evaluateEntry` `entryStrategyKeys` · `strategyFile.ts`·`0031` CHECK 여섯이고 하나만 풀어도 이중 방어가 깨진다 · ⛔ `REGIME_PREFIX` 에 DOWNTREND 를 넣지 마라(`loadSettings` 승계 루프가 전 국면을 null 로 만든다) · ⛔ DOWNTREND 일일 한도 −2 바닥을 빼지 마라 · ⛔ 이 전략에 `maxHoldingDays`·당일 청산을 붙이지 마라(사용자 판정).
+> - ⛔ **DOWNTREND 예외를 키 리터럴 밖으로 넓히지 마라 (`CN`)** — 판정 지점은 `resolveActiveStrategies` DOWNTREND 분기 · `screen-candidates` 조기 반환 · `build-plan` · `apply-plan` 4축 · `evaluateEntry` `entryStrategyKeys` · `strategyFile.ts`·`0031` CHECK 여섯이고 하나만 풀어도 이중 방어가 깨진다 · ⛔ `REGIME_PREFIX` 에 DOWNTREND 를 넣지 마라(`loadSettings` 승계 루프가 전 국면을 null 로 만든다) · ⛔ DOWNTREND 일일 한도 −2 바닥을 빼지 마라 · ⛔ 이 전략의 `maxHoldingDays: 1`(익일 시가 청산)을 빼거나 새 시장가 매도 경로로 바꾸지 마라 · ⛔ 당일 강제 청산을 붙이지 마라(2026-10-20 사용자 판정).
 
 ---
 
@@ -242,14 +255,14 @@
 | G-CN9 | `computeDailyLossLimit`: DOWNTREND + 전략 `-5` → `-2` · UPTREND 무변경 | 바닥 제거 → 빨강 |
 | G-CN10 | `validateStrategy`: 사용자 키 + DOWNTREND 거부 · 이 키 + `['DOWNTREND','UPTREND']` 거부 · 이 키 + `max_positions 3` 거부(clamp 없음) | |
 | G-CN11 | `0031` 문자열 grep(키 한정 CHECK) · `strategyRows(…, 30)` 이 이 행 생략 · `(…, 31)` 포함 · 스텁이 CHECK 흉내(`Z-8` 교훈 — 반환값만 재지 않는다) | |
-| G-CN12 | `rollover-lines`: 이 키 포지션에 `MAX_HOLDING_DAYS` 예약 0 · `STALE_POSITION` 은 발동 · 손절 상향만 | `maxHoldingDays:1` 주입 → 빨강 |
+| G-CN12 | 하루 보유: `strategyRules['downtrend-rs-breakout'].maxHoldingDays === 1` · `rollover-lines` 가 진입일(`holdingDays 0`) 포지션에 `eodExit {reason:'MAX_HOLDING_DAYS', scheduledAt:'NEXT_OPEN'}` 예약 · 종가 ≤ 손절선이면 `STOP_BELOW_CLOSE` 가 우선 · `pendingOrder` 매수면 예약 0 · `evaluateEodExit` 가 시장가 전량 시그널(reason `EOD_LIQUIDATE`) · 새 `REASON` 0 | `maxHoldingDays` 를 `null` 로 → 빨강 |
 
 ---
 
 ## 10. 검증 방법
 
 1. `node scripts/test-gate.mjs` 전부 ✅ + G-CN 역주입 각 1회(exit code).
-2. **드라이런 실물(DOWNTREND 날 · 전략 `active:true`):** 08:00 1단계 stage1 파일에 후보·`rs20`/`rs60` · 1단계 알림 새 문구 · 09:03 계획 후보 ≤ 2 · 전부 이 키 · `node --env-file=.env engine/daemon.mjs --dry-run` 로그에 다른 전략 후보 진입 0 · 트리거 상향 로그 · `positions.dryrun.json` 에 `strategy_key` · 장후 `rollover-lines --dry-run` 이 `MAX_HOLDING_DAYS` 를 심지 않음.
+2. **드라이런 실물(DOWNTREND 날 · 전략 `active:true`):** 08:00 1단계 stage1 파일에 후보·`rs20`/`rs60` · 1단계 알림 새 문구 · 09:03 계획 후보 ≤ 2 · 전부 이 키 · `node --env-file=.env engine/daemon.mjs --dry-run` 로그에 다른 전략 후보 진입 0 · 트리거 상향 로그 · `positions.dryrun.json` 에 `strategy_key` · 장후 `rollover-lines --dry-run` 이 그 포지션에 `MAX_HOLDING_DAYS` 익일 시가 예약을 심음 · 다음 거래일 첫 REGULAR tick 에 시장가 전량 매도 로그.
 3. **비활성 회귀:** `active:false` 인 DOWNTREND 날 1단계 KIS 0 · 빈 계획 · 텔레그램 현행 문구 — 현행과 동일.
 4. 비-DOWNTREND 날 계획·데몬 로그가 배포 전과 같은 형태(`entryStrategyKeys` 없음).
 5. GUI: 전략 탭에서 이 키 켜기/끄기 · 다른 키에 DOWNTREND 넣기 거부 문구 · 웹 운용 원칙 카드 문구.
