@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { Capital, CapitalVerdict, CommissionVerdict, Mapping, Strategy, UseStrategies } from '../hooks/useStrategies'
 import Dial from '../shared/components/Dial'
+import {
+  DOWNTREND_EXCEPTION_DAILY_LOSS_PCT,
+  DOWNTREND_EXCEPTION_EXPOSURE_PCT,
+  DOWNTREND_EXCEPTION_MAX_POSITIONS,
+} from '../shared/lib/operatingRules'
 import styles from './StrategiesView.module.css'
 
 /**
@@ -20,7 +25,10 @@ import styles from './StrategiesView.module.css'
  * 신규 추가는 이번 단계 UI 에서 지원하지 않는다(main 이 400 으로 거부).
  *
  * **DOWNTREND 금지**: `allowed_regimes` 편집칸에 DOWNTREND 가 들어가면 main 이 400 을 낸다
- * (§③-3 · CHECK 제약과 이중). 화면도 DOWNTREND 를 선택지에서 제외한다.
+ * (§③-3 · CHECK 제약과 이중). 화면도 DOWNTREND 를 선택지에서 제외한다. **예외는 하락장 전용 전략 1개**
+ * (`CN` R11) — 그 행은 허용 국면이 `DOWNTREND` 고정 표시이고 체크박스가 없다(저장 경계는 main 이 키로
+ * 한정한다 · 렌더러는 키를 모른다: `allowed_regimes` 에 DOWNTREND 가 든 행 = 그 전략).
+ * 국면별 매핑 선택기(`REGIMES` 는 3국면)는 `allowed_regimes.includes(국면)` 으로 거르므로 이 행은 **절대 제시되지 않는다**.
  *
  * **국면별 매핑 카드 (④ §10.3)** — 국면 하나당 **단기 매매 전략의 우선순위 배열** + 국면 동시보유 상한
  * (`max_positions`) + 국면 노출 상한(`exposure_pct`)을 함께 편집한다. 월간 보유(`core-monthly-factor`)는
@@ -793,7 +801,8 @@ export default function StrategiesView({ strategies }: Props) {
           <h3 className={styles.sectionTitle}>국면별 단기 매매 매핑</h3>
           <p className={styles.sectionNote}>
             국면마다 활성 단기 매매 전략의 우선순위 배열 · 국면 동시보유 상한 · 노출 상한(%)을 정합니다.
-            DOWNTREND 는 매핑이 없어 신규 진입이 자연 스킵됩니다. 목록 순서가 후보 배정 우선순위입니다
+            DOWNTREND 는 매핑이 없습니다 — 하락장에서는 허용 국면이 DOWNTREND 인 하락장 전용 전략 1개만
+            최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(그 전략을 끄면 신규 진입 0). 목록 순서가 후보 배정 우선순위입니다
             — 위쪽 전략이 정원을 먼저 채웁니다.
           </p>
         </div>
@@ -1044,6 +1053,9 @@ export default function StrategiesView({ strategies }: Props) {
                   {s.strategy_key === CORE_STRATEGY_KEY && (
                     <span className={`${styles.badge} ${styles.badgeCore}`}>월간 보유</span>
                   )}
+                  {s.allowed_regimes.includes('DOWNTREND') && (
+                    <span className={`${styles.badge} ${styles.badgeCore}`}>하락장 전용</span>
+                  )}
                   {/* 출처 배지 — `builtinKeys` 가 null 이면(목록을 못 읽음) 아예 숨긴다.
                       모르는 것을 "사용자 정의" 로 단정하면 거짓 표시가 된다. */}
                   {builtinSet !== null &&
@@ -1162,7 +1174,10 @@ export default function StrategiesView({ strategies }: Props) {
                 ['trailing_stop_pct', '트레일링(%)', '양수'],
                 ['max_daily_loss_pct', '일일 손실 한도(%)', '음수 (예: -5)'],
               ] as const
-            ).map(([key, label, hint]) => (
+            ).map(([key, label, baseHint]) => {
+              // 하락장 전용 전략의 정원은 1~2 만 저장된다(CN R11 · main 이 거부 · clamp 없음).
+              const hint = key === 'max_positions' && draft.allowed_regimes.includes('DOWNTREND') ? `정수 · 1~${DOWNTREND_EXCEPTION_MAX_POSITIONS}` : baseHint
+              return (
               <div className={styles.field} key={key}>
                 <label className={styles.label} htmlFor={`s-${key}`}>
                   {label}
@@ -1177,33 +1192,49 @@ export default function StrategiesView({ strategies }: Props) {
                 />
                 <p className={styles.hint}>{hint}</p>
               </div>
-            ))}
+              )
+            })}
 
             <div className={styles.field}>
               <span className={styles.label}>허용 국면</span>
-              <div className={styles.badgeRow}>
-                {ALLOWED_REGIME_OPTIONS.map((regime) => {
-                  const on = draft.allowed_regimes.includes(regime)
-                  return (
-                    <label key={regime} className={styles.checkbox}>
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={(e) => {
-                          const next = e.target.checked
-                            ? [...draft.allowed_regimes, regime]
-                            : draft.allowed_regimes.filter((r) => r !== regime)
-                          setDraft({ ...draft, allowed_regimes: next })
-                        }}
-                      />
-                      {regime}
-                    </label>
-                  )
-                })}
-              </div>
-              <p className={styles.hint}>
-                DOWNTREND 는 선택할 수 없습니다 — 하락장에서는 신규 진입이 금지됩니다(§③-3).
-              </p>
+              {draft.allowed_regimes.includes('DOWNTREND') ? (
+                <>
+                  <div className={styles.badgeRow}>
+                    <span className={`${styles.badge} ${styles.badgeCore}`}>DOWNTREND (고정)</span>
+                  </div>
+                  <p className={styles.hint}>
+                    하락장 전용 전략입니다 — 허용 국면은 DOWNTREND 하나로 고정이고 바꿀 수 없습니다. 하락장 동시 보유 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 ·
+                    노출 {DOWNTREND_EXCEPTION_EXPOSURE_PCT}% 이하 · 하루 보유(익일 시가 청산) · 일일 손실 한도 −{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}% 보다 느슨하게 저장되지 않습니다. 꺼려면 아래
+                    “활성” 을 해제하세요(그러면 하락장 신규 진입은 0).
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className={styles.badgeRow}>
+                    {ALLOWED_REGIME_OPTIONS.map((regime) => {
+                      const on = draft.allowed_regimes.includes(regime)
+                      return (
+                        <label key={regime} className={styles.checkbox}>
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                                ? [...draft.allowed_regimes, regime]
+                                : draft.allowed_regimes.filter((r) => r !== regime)
+                              setDraft({ ...draft, allowed_regimes: next })
+                            }}
+                          />
+                          {regime}
+                        </label>
+                      )
+                    })}
+                  </div>
+                  <p className={styles.hint}>
+                    DOWNTREND 는 선택할 수 없습니다 — 하락장 신규 진입은 하락장 전용 전략 1개만 허용됩니다(§③-3 · CN).
+                  </p>
+                </>
+              )}
             </div>
 
             <div className={styles.field}>

@@ -9,6 +9,7 @@ import type { UseRollover } from '../hooks/useRollover'
 import type { UseSync } from '../hooks/useSync'
 import { unknownRemotePositions } from '../lib/unknownRemotePositions'
 import { money } from '../shared/lib/format'
+import { DOWNTREND_EXCEPTION_MAX_POSITIONS } from '../shared/lib/operatingRules'
 import type { PositionRow } from '../types/daemon'
 import styles from './DaemonControl.module.css'
 
@@ -40,6 +41,11 @@ interface Props {
   sync: UseSync
   /** 실거래 파티션의 원격 보유(보드 60초 판독 재사용). 드라이런 파티션이면 호출부가 `null` 을 넘긴다. */
   remotePositions: BoardState<PositionRow> | null
+  /**
+   * 하락장 전용 전략(`CN`)이 로컬 전략 파일 상태 — `on` 켜짐 · `off` 꺼짐 · `none` 행 없음 · `null` 전략 파일을 못 읽음(모름).
+   * 판정은 호출부가 이미 받은 전략 행으로 한다 — 이 컴포넌트는 문구만 고른다(시각·달력 재판정 금지 · `AH`).
+   */
+  downtrendStrategy: 'on' | 'off' | 'none' | null
 }
 
 function fmtClock(iso: string | null): string {
@@ -88,7 +94,15 @@ const PM_STEP_KO: Record<string, string> = {
   skipped: '미실행',
 }
 
-export default function DaemonControl({ daemon, premarket, rollover, postmarket, sync, remotePositions }: Props) {
+export default function DaemonControl({
+  daemon,
+  premarket,
+  rollover,
+  postmarket,
+  sync,
+  remotePositions,
+  downtrendStrategy,
+}: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
   const morningSuspend = useKeepAwake().status?.morningSuspend ?? null
   const [logOpen, setLogOpen] = useState(false)
@@ -357,7 +371,16 @@ export default function DaemonControl({ daemon, premarket, rollover, postmarket,
       )
     }
     if (premarket.status?.todayRegime === 'DOWNTREND') {
-      lines.push('지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다.')
+      // ★ `CN` R13 — 하락장 전용 전략이 켜진 날에 "후보 0건" 은 거짓이다. 꺼진 날(=시드 기본 상태)은 현행 그대로.
+      lines.push(
+        downtrendStrategy === 'on'
+          ? `지금 국면은 DOWNTREND 입니다 — 하락장 전용 전략(상대강도 돌파)만 최대 ${DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입하고 다른 전략의 신규 진입은 0건입니다.`
+          : downtrendStrategy === 'off'
+            ? '지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다(하락장 전용 전략이 꺼져 있습니다).'
+            : downtrendStrategy === 'none'
+              ? '지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다(하락장 전용 전략 없음).'
+              : '지금 국면은 DOWNTREND 입니다 — 하락장 전용 전략이 켜져 있지 않으면 신규 진입 후보가 0건입니다(전략 설정을 읽지 못했습니다).',
+      )
     }
     if (lines.length > 0 && !window.confirm(`${lines.join('\n\n')}\n\n계속할까요?`)) {
       return

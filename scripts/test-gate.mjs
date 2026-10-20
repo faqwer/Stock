@@ -27867,13 +27867,13 @@ writeFileSync(process.env.LX_OUT, JSON.stringify(out))
 }
 
 // ===========================================================================
-// 후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN12)
+// 후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN13)
 //   docs/WORK-2026-10-20-cn-downtrend-rs-breakout.md §9 · 🚨 운영 규칙 3 예외(키 1개 · 정원 2 · 노출 20%)
 //
 // 잠그는 것: 예외가 키 리터럴 밖으로 번지지 않는다(6지점 P1~P6) · 비활성이면 현행과 같다 ·
 // 하락장 −2 바닥 · 하루 보유(익일 시가 · 기존 eodExit 경로) · 원격 v31 미만 미러 생략.
 // ===========================================================================
-console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN12)')
+console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN13)')
 {
   const cnState = await import('../engine/state.mjs')
   const cnRules = await import('../engine/strategyRules.mjs')
@@ -28285,6 +28285,63 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  check('G-CN13 ★ 표시층(CN-2 R11·R13) — 하락장 문구가 전략 행 active 로 갈린다 · 상수 사본 = 엔진 · 렌더러 키 리터럴 0 · 용어 사전 · 용어 동형 유지', () => {
+    const tracked = spawnSync('git', ['ls-files', 'frontend/src', 'gui/renderer/src'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.equal(tracked.status, 0, 'git ls-files 실패')
+    const files = new Set(tracked.stdout.split(/\r?\n/).map((x) => x.trim()).filter(Boolean))
+    const flat = (rel) => { assert.ok(files.has(rel), `${rel} 이 추적 파일에 없다`); return cnLf(rel).replace(/\s+/g, ' ') }
+    // ⓐ 순수 함수 2벌 — 표시용 상수 사본이 엔진과 같다 · 판정은 allowed_regimes 로(키 리터럴 0).
+    for (const rel of ['frontend/src/lib/operatingRules.ts', 'gui/renderer/src/shared/lib/operatingRules.ts']) {
+      const src = cnLf(rel)
+      const m = (name) => Number(new RegExp(`export const ${name} = (\\d+)`).exec(src)?.[1])
+      const mneg = (name) => Number(new RegExp(`export const ${name} = (-?\\d+)`).exec(src)?.[1])
+      assert.deepEqual([m('DOWNTREND_EXCEPTION_MAX_POSITIONS'), m('DOWNTREND_EXCEPTION_EXPOSURE_PCT'), mneg('DOWNTREND_EXCEPTION_DAILY_LOSS_PCT')], [cnState.DOWNTREND_MAX_POSITIONS, cnState.DOWNTREND_EXPOSURE_PCT, paramsFor('DOWNTREND').maxDailyLossPct], `${rel}: 표시 상수가 엔진과 다르다`)
+      assert.ok(src.includes("includes('DOWNTREND')"), `${rel}: 하락장 전용 전략을 allowed_regimes 로 찾지 않는다`)
+    }
+    // 키 리터럴은 추적 파일 **전체**에서 0건(Z-1 · CN) — 판별은 allowed_regimes 로 한다.
+    for (const rel of files) {
+      if (!/\.(ts|tsx)$/.test(rel)) continue
+      assert.equal(cnLf(rel).includes(DT), false, `${rel}: 전략 키 리터럴이 렌더러에 있다(Z-1 · CN)`)
+    }
+    // ⓑ 카드 2벌 — 같은 예외 문구 · 꺼짐 분기 · 용어 불변(G-Z11 이 개수를 잰다).
+    const EX = '하락장에서는 하락장 전용 전략 1개만 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(그 전략을 끄면 신규 진입 0).'
+    for (const rel of ['frontend/src/components/OperatingRulesCard.tsx', 'gui/renderer/src/shared/components/OperatingRulesCard.tsx']) {
+      const f = flat(rel)
+      assert.equal(f.split(EX).length - 1, 1, `${rel}: 하락장 예외 문구가 1건이 아니다`)
+      assert.ok(f.includes('ex?.active'), `${rel}: 예외 문구가 전략 active 로 갈리지 않는다`)
+      assert.ok(f.includes('하락장 전용 전략이 꺼져 있습니다'), `${rel}: 꺼짐 분기 문구가 없다`)
+      assert.ok(f.includes('신규 진입을 하지 않습니다. 보유 중인 종목의 손절·익절 감시만 계속됩니다.'), `${rel}: 비활성 현행 문구가 사라졌다`)
+      assert.ok(f.includes('하락장 전용 전략 상태를 확인할 수 없습니다(GUI 전략 관리 탭에서 확인)'), `${rel}: 행 없음 = 모름 문구가 없다(켜짐·꺼짐·모름 3상태)`)
+      assert.ok(f.includes('−{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}%'), `${rel}: 일일손실 바닥이 상수가 아니다`)
+    }
+    // ⓒ 확인 대화 — 활성이면 "0건" 단정이 사라진다 · 판정 재료는 prop(시각·달력 재판정 0).
+    const dc = flat('gui/renderer/src/components/DaemonControl.tsx')
+    for (const st of ['on', 'off', 'none']) assert.ok(dc.includes(`downtrendStrategy === '${st}'`), `C-3 확인 대화에 ${st} 분기가 없다(null=모름이 접히지 않아야 한다)`)
+    assert.ok(dc.includes('전략 설정을 읽지 못했습니다'), 'C-3 null(모름) 분기 문구가 없다')
+    assert.ok(dc.includes('다른 전략의 신규 진입은 0건입니다'), 'C-3 활성 문구가 없다')
+    assert.equal(dc.split('라 신규 진입 후보가 0건입니다').length - 1, 2, 'C-3 "0건" 단정은 꺼짐·없음 분기 2곳에만 있어야 한다(모름은 조건부 문구)')
+    const app = flat('gui/renderer/src/App.tsx')
+    assert.ok(app.includes('downtrendExceptionOf(Object.values(localStrategies))'), 'App 이 로컬 전략 행으로 켜짐을 판정하지 않는다')
+    assert.ok(app.includes("!localStrategies ? null : !dtRow ? 'none' : dtRow.active !== false ? 'on' : 'off'"), 'App 의 모름(null)·없음·켜짐(active !== false)·꺼짐 4상태 판정이 아니다')
+    // ⓓ 전략 탭 — DOWNTREND 전용 행은 허용 국면 고정 표시(체크박스 분기) · 옛 "금지" 단정 문구 0.
+    const sv = flat('gui/renderer/src/components/StrategiesView.tsx')
+    assert.ok(sv.includes("draft.allowed_regimes.includes('DOWNTREND') ? ("), '전략 탭 편집이 DOWNTREND 전용 행을 고정 표시로 분기하지 않는다')
+    assert.equal(sv.includes('하락장에서는 신규 진입이 금지됩니다'), false, '전략 탭에 옛 "하락장 신규 진입 금지" 단정이 남아 있다')
+    assert.equal(sv.includes('신규 진입이 자연 스킵됩니다'), false, '전략 탭 각주에 옛 "자연 스킵" 단정이 남아 있다')
+    assert.ok(sv.includes("const REGIMES = [ { key: 'uptrend', label: 'UPTREND' }, { key: 'sideways', label: 'SIDEWAYS' }, { key: 'correction', label: 'CORRECTION' }, ] as const"), '매핑 국면이 3개가 아니다 — 하락장 전용 전략이 선택기에 제시될 수 있다')
+    // ⓔ 용어 사전 — DOWNTREND 항목이 예외를 말하고 aka 를 유지한다.
+    const g = JSON.parse(cnLf('shared', 'glossary.json'))
+    const all = []
+    const walk = (o) => { if (Array.isArray(o)) o.forEach(walk); else if (o && typeof o === 'object') { if (o.id === 'downtrend') all.push(o); Object.values(o).forEach(walk) } }
+    walk(g)
+    assert.equal(all.length, 1, 'DOWNTREND 용어가 1건이 아니다')
+    assert.ok(/예외/.test(all[0].short) && /하락장 전용 전략/.test(all[0].body), 'DOWNTREND 용어가 하락장 전용 예외를 말하지 않는다')
+    assert.ok(Array.isArray(all[0].aka) && all[0].aka.includes('하락장'), 'DOWNTREND aka 가 사라졌다')
+    assert.equal(/15:20|전량 청산한다/.test(`${all[0].short}${all[0].body}`), false, 'DOWNTREND 용어에 코드에 없는 "15:20 전량 청산" 드리프트가 있다(사용자 판정: 당일 강제 청산 없음)')
+    const gl = `${all[0].short}${all[0].body}`
+    assert.ok(gl.includes(`최대 ${cnState.DOWNTREND_MAX_POSITIONS}종목 · 노출 ${cnState.DOWNTREND_EXPOSURE_PCT}%`), '용어 사전 하락장 상한 문구가 엔진 상수와 다르다')
   })
 }
 

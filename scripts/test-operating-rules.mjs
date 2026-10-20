@@ -129,6 +129,24 @@ check('A2 데이터가 아예 없어도 국면 4행 · 하락장은 여전히 no
   assert.equal(rows[3].body.kind, 'no-entry')
 })
 
+check('A2b ★ CN — 하락장 전용 전략 행(허용 국면 DOWNTREND)이 있으면 exception 으로 실리고 꺼짐 = 비활성 배지 / 없으면 null · 두 트리 동형', () => {
+  const dt = (over = {}) => strategy('downtrend-rs-breakout', { allowed_regimes: ['DOWNTREND'], max_positions: 2, ...over })
+  const on = of(run(SETTINGS, [...LIST, dt()], null, false), 'DOWNTREND')[0]
+  assert.equal(on.body.kind, 'no-entry')
+  assert.equal(on.body.exception?.strategy_key, 'downtrend-rs-breakout')
+  assert.equal(on.isDisabled, false)
+  const off = of(run(SETTINGS, [...LIST, dt({ active: false })], null, false), 'DOWNTREND')[0]
+  assert.equal(off.body.exception?.active, false, '꺼진 행도 "있다" 는 사실은 실린다')
+  assert.equal(off.isDisabled, true, '꺼진 하락장 전용 전략에 비활성 배지가 없다')
+  for (const list of [LIST, null]) {
+    const none = of(run(SETTINGS, list, null, false), 'DOWNTREND')[0]
+    assert.equal(none.body.exception, null, '행이 없는데 예외를 지어냈다')
+    assert.equal(none.isDisabled, false)
+  }
+  // 다른 국면 행은 하락장 행의 영향을 받지 않는다(하락장 행은 매핑 배열에 끼지 않는다).
+  assert.equal(of(run(SETTINGS, [...LIST, dt()], null, false), 'UPTREND').length, 3)
+})
+
 check('A3 ★★ 배열 순서가 그대로 보존된다 — 순서가 곧 우선순위다 (정렬·중복 제거 금지)', () => {
   const reversed = { ...SETTINGS, uptrend_strategy_keys: ['golden-cross-align', 'turtle-20d-breakout'] }
   const rows = of(run(reversed, LIST, null, false), 'UPTREND')

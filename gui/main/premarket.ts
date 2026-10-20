@@ -437,7 +437,7 @@ export function stage1RunTimeoutMs(cal: CalendarApi, now: Date, timeoutMs: numbe
 /**
  * 오늘자 국면 — `asOfDate` 가 오늘이 **아니면 `null`** 이다.
  *
- * 렌더러의 확인 대화 C-3(*"지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다"*)만 쓴다.
+ * 렌더러의 확인 대화 C-3(*"지금 국면은 DOWNTREND …"* — 하락장 전용 전략 켜짐 여부로 문구가 갈린다 · `CN` R13)만 쓴다.
  * 낡은 국면으로 결과를 예측하면 추측이 되므로(운영규칙 1) 미지는 미지로 넘긴다.
  * ⛔ 판정 함수에 넣지 마라 — 국면은 브리핑 1단계가 **새로 판정하는** 값이다(축 6).
  */

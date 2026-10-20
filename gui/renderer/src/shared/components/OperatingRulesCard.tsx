@@ -16,7 +16,14 @@
  *   행 머리에 들어가지 않는다. 여기서는 라벨 하나짜리 배지를 따로 둔다.
  */
 
-import { buildRuleRows, signedPct, type RuleRow } from '../lib/operatingRules'
+import {
+  buildRuleRows,
+  DOWNTREND_EXCEPTION_DAILY_LOSS_PCT,
+  DOWNTREND_EXCEPTION_EXPOSURE_PCT,
+  DOWNTREND_EXCEPTION_MAX_POSITIONS,
+  signedPct,
+  type RuleRow,
+} from '../lib/operatingRules'
 import type { OperatingRulesSettings, OperatingRulesStrategy } from '../../types/daemon'
 import styles from './OperatingRulesCard.module.css'
 
@@ -138,9 +145,31 @@ function RuleBodyView({ row }: { row: RuleRow }) {
 
   // 하락장은 매핑 자체가 없다(v6 C-3). "전략 없음" 으로 접지 않고 **무슨 일이 일어나는지**를 쓴다.
   if (body.kind === 'no-entry') {
+    const ex = body.exception
+    // ★ `CN` — 하락장은 **하락장 전용 전략 1개만** 예외다. 판정 재료는 받은 전략 행의 `active` 뿐이다
+    //   (시각·달력 재판정 금지 · `AH`). 꺼져 있거나 행이 없으면 현행 문구 그대로 — 거짓 약속을 하지 않는다.
+    if (ex?.active) {
+      return (
+        <>
+          <p className={styles.plain}>
+            하락장에서는 하락장 전용 전략 1개만 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(그 전략을 끄면
+            신규 진입 0). 노출 {DOWNTREND_EXCEPTION_EXPOSURE_PCT}% 이하 · 하루 보유(익일 시가 청산) · 일일 손실 한도
+            −{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}% 보다 느슨해질 수 없습니다. 다른 전략과 월간 보유는 신규 진입을 하지 않고, 보유 중인 종목의
+            손절·익절 감시는 계속됩니다.
+          </p>
+          <p className={styles.plain}>
+            <strong>{ex.display_name}</strong> <code className={styles.code}>{ex.strategy_key}</code>
+          </p>
+          <StrategyParams s={ex} />
+        </>
+      )
+    }
     return (
       <p className={styles.plain}>
         신규 진입을 하지 않습니다. 보유 중인 종목의 손절·익절 감시만 계속됩니다.
+        {ex
+          ? ' 하락장 전용 전략이 꺼져 있습니다.'
+          : ' 하락장 전용 전략 상태를 확인할 수 없습니다(GUI 전략 관리 탭에서 확인).'}
       </p>
     )
   }
@@ -156,7 +185,10 @@ function RuleBodyView({ row }: { row: RuleRow }) {
     )
   }
 
-  const s = body.strategy
+  return <StrategyParams s={body.strategy} />
+}
+
+function StrategyParams({ s }: { s: Extract<RuleRow['body'], { kind: 'strategy' }>['strategy'] }) {
   return (
     <div className={styles.params}>
       <Param label="전략 정원" value={`${s.max_positions}종목`} />
