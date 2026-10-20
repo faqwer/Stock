@@ -45,11 +45,12 @@ export type RuleBody =
   /** 매핑 컬럼이 비어 있다. */
   | { kind: 'unmapped' }
   /**
-   * DOWNTREND — 매핑 컬럼 자체가 없다(v6 C-3). 기본은 신규 진입 금지이고, **예외는 하락장 전용
-   * 전략 1개뿐이다**(`CN`). `exception` 은 `strategies` 에서 **그 전략의 행**(허용 국면에 DOWNTREND 가
-   * 든 행)을 찾은 값이다 — 없으면 `null`(행이 아직 안 올라왔거나 0031 미적용). `active` 는 카드가 본다.
+   * DOWNTREND — 상한·노출 컬럼은 없고(상수) **매핑 배열 `downtrend_strategy_keys` 하나**만 있다(`CN-4`).
+   * 기본은 신규 진입 금지이고 예외는 *하락장 허용 목록 ∩ 매핑* 이다. `state` 는 켜짐(`on`) · 꺼짐(`off` = `[]` 이거나
+   * 통과 0) · 허용 행 없음(`none`) · 모름(`null` = 컬럼 부재·`null`·손상·전략 판독 실패 — v32 미만 포함).
+   * `mapped` 는 *매핑 ∩ (행 allowed_regimes 에 DOWNTREND ∧ active !== false)* 를 **매핑 순서대로** 담는다.
    */
-  | { kind: 'no-entry'; exception: Strategy | null }
+  | { kind: 'no-entry'; state: DowntrendState; mapped: Strategy[] }
 
 export interface RuleRow {
   regime: RegimeKind
@@ -104,12 +105,11 @@ export function buildRuleRows(
     const regimeCap = regimeCapOf(settings, regime)
     const column = MAPPING_COLUMN[regime]
     if (!column) {
-      // ★ `CN` — 판정 재료는 **이미 받은 전략 행**(`allowed_regimes` · `active`)뿐이다. 시각·달력·국면을
-      //   렌더러가 다시 재지 않는다(`AH`). 키 리터럴도 쓰지 않는다 — 저장 경계(0031 · `strategyFile.ts`)가
-      //   DOWNTREND 를 이 전략 하나에만 허용한다.
-      const exception = downtrendExceptionOf(strategies)
+      // ★ `CN-4` — 원천은 **매핑 배열**이고(엔진 AND 와 같은 식 · `downtrendMappingOf`) 시각·달력·국면을
+      //   렌더러가 다시 재지 않는다(`AH`). 키 리터럴도 쓰지 않는다 — 저장 경계가 허용 목록을 소유한다.
+      const { state, mapped } = downtrendMappingOf(settings?.downtrend_strategy_keys, strategies)
       return withRegimeCap(
-        [row(regime, `${regime}:no-entry`, { kind: 'no-entry', exception }, false, exception != null && !exception.active, false)],
+        [row(regime, `${regime}:no-entry`, { kind: 'no-entry', state, mapped }, false, false, false)],
         regimeCap,
       )
     }
@@ -192,21 +192,38 @@ function regimeCapOf(settings: Settings | null, regime: RegimeKind): number | nu
 /**
  * 하락장 예외의 **표시용 상수** (`CN` · Q8). 원천은 `engine/state.mjs::DOWNTREND_MAX_POSITIONS`·
  * `DOWNTREND_EXPOSURE_PCT` 이고 설정이 아니라 상수다 — 웹은 엔진을 import 할 수 없어 사본을 갖는다
- * (`G-CN13` 이 값 일치를 잰다). ⛔ 값을 settings 에서 읽지 마라(`settings.downtrend_*` 는 없다).
+ * (`G-CN13` 이 값 일치를 잰다). ⛔ 값을 settings 에서 읽지 마라(상한·노출 설정 키는 없다(상수) · 매핑 배열만 있다).
  */
 export const DOWNTREND_EXCEPTION_MAX_POSITIONS = 2
 export const DOWNTREND_EXCEPTION_EXPOSURE_PCT = 20
 /** 일일 손실 한도 바닥(%) — 원천 `regime.mjs::paramsFor('DOWNTREND').maxDailyLossPct`(G-CN13 이 일치를 잰다). */
 export const DOWNTREND_EXCEPTION_DAILY_LOSS_PCT = -2
 
+export type DowntrendState = 'on' | 'off' | 'none' | null
+
 /**
- * 하락장 전용 전략의 행 — `allowed_regimes` 에 DOWNTREND 가 든 첫 행, 없으면 `null`.
- * 활성 여부는 호출자가 `active` 로 가른다(꺼진 행도 "있다" 는 사실은 화면이 말한다).
+ * 하락장 켜짐/꺼짐/모름 판정 (`CN-4` R12-5) — 운용 원칙 카드 2벌 · GUI C-3 확인 대화 · 전략 탭이 같은 식을 쓴다.
+ * 식 = *매핑 ∩ (행 `allowed_regimes` 에 DOWNTREND ∧ `active !== false`)* (엔진 `resolveActiveStrategies` AND 와 같다).
  *
- * ⛔ 키 리터럴 비교 금지 · ⛔ `active` 를 여기서 걸러 `null` 로 접지 마라 — "없음" 과 "꺼짐" 은 다른 상태다.
+ *  - `null`(모름): 매핑이 배열이 아니거나(부재 · 원격 `null` · v32 미만 · 손상) 전략 목록을 모른다.
+ *  - `none`: 전략 행 중 허용 국면에 DOWNTREND 가 든 행이 하나도 없다.
+ *  - `off`: 매핑이 `[]` 이거나 통과 원소가 0 — **정상 opt-out 이다**(경고 아님).
+ *  - `on`: 통과 원소 ≥ 1 · `mapped` 는 매핑 순서(= 우선순위).
+ *
+ * ⛔ 키 리터럴 비교 금지 · ⛔ 모름을 꺼짐으로 접지 마라 · ⛔ `active` 만으로 판정하지 마라(원천은 매핑).
  */
-export function downtrendExceptionOf<T extends { allowed_regimes?: readonly string[] | null }>(
-  strategies: readonly T[] | null | undefined,
-): T | null {
-  return (strategies ?? []).find((s) => (s.allowed_regimes ?? []).includes('DOWNTREND')) ?? null
+export function downtrendMappingOf<
+  T extends { strategy_key: string; allowed_regimes?: readonly string[] | null; active?: boolean | null },
+>(rawKeys: unknown, strategies: readonly T[] | null | undefined): { state: DowntrendState; mapped: T[] } {
+  if (!Array.isArray(rawKeys) || !strategies) return { state: null, mapped: [] }
+  const isDt = (s: T) => (s.allowed_regimes ?? []).includes('DOWNTREND')
+  if (!strategies.some(isDt)) return { state: 'none', mapped: [] }
+  const byKey = new Map(strategies.map((s) => [s.strategy_key, s]))
+  const mapped: T[] = []
+  for (const k of rawKeys) {
+    const s = byKey.get(String(k))
+    if (s && isDt(s) && s.active !== false && !mapped.includes(s)) mapped.push(s)
+  }
+  return { state: mapped.length > 0 ? 'on' : 'off', mapped }
 }
+

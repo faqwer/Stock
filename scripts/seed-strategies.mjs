@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { statePath } from '../engine/paths.mjs'
 import {
   CORE_MAX_POSITIONS_DEFAULT,
+  DOWNTREND_ELIGIBLE_KEYS,
   EXPOSURE_PCT_DEFAULT,
   MAX_POSITIONS_DEFAULT,
   readJSON,
@@ -308,7 +309,34 @@ function multiShapeDefaults(prev) {
  *    단수 키가 있어서 승계 분기를 타고 배열이 원소 1개로 접힌다. 여기는 승계할 사용자 편집이
  *    없는 **신규 설치 자리**이므로 §10.2 기본 배열(2~3전략)이 맞다.
  */
-export const SETTINGS = { ...SETTINGS_BASE, ...multiShapeDefaults({}) }
+export const SETTINGS = { ...SETTINGS_BASE, ...multiShapeDefaults({}), downtrend_strategy_keys: [] }
+
+/**
+ * `CN-4` §4.1 — 하락장 매핑(`downtrend_strategy_keys`)의 **부재 물질화 값**. 배포된 CN 의 켜짐/꺼짐을
+ * 그대로 옮긴다: 이번 부팅 **전부터** 있던 허용 목록 행이 `active === true` ∧ 정확히 `['DOWNTREND']`
+ * 이면 그 키, 아니면 `[]`(신규 설치의 기본 `[]` 과 시딩 행 `active:false` 가 거울로 맞는다).
+ *
+ *  - "이번 부팅 전부터 있던 행" = strategies 단계가 이번에 새로 만들거나 채우지 않은 행 — 시딩값을
+ *    사용자 의도로 읽지 않는다(결과는 같지만 판정을 시딩값에 기대지 않는다).
+ *  - **strategies 판독 실패(`a.value === null`)면 `{}`** = 이번 부팅엔 물질화하지 않는다. 의도를 모르는 채
+ *    `[]` 를 심으면 켜 둔 사용자의 설정이 조용히 꺼진다 — 다음 부팅에 다시 판정(그 사이 엔진은 부재 경고 ·
+ *    하락장 진입 0 = 안전 방향).
+ *  - ⛔ `active` 를 여기서 바꾸지 마라(§2.2 기각 ⓐ — 옛 빌드가 뒤집힌 `true` 를 켜짐으로 읽는다).
+ *  - ⛔ `multiShapeDefaults` 국면 루프에 넣지 마라(그 루프는 3국면 · 단수 키 승계 규약).
+ *
+ * @param {{ wrote: number, filled: string[], value: object|null }} a strategies 단계 결과
+ */
+function downtrendMappingDefault(a) {
+  if (!a.value || typeof a.value !== 'object') return {}
+  return {
+    downtrend_strategy_keys: DOWNTREND_ELIGIBLE_KEYS.filter((k) => {
+      const row = a.value[k]
+      const ar = row?.allowed_regimes
+      return a.wrote === 0 && !a.filled.includes(k) && row?.active === true &&
+        Array.isArray(ar) && ar.length === 1 && ar[0] === 'DOWNTREND'
+    }),
+  }
+}
 
 /**
  * `defaults` 중 `target` 에 **물리적으로 없는 키만** 채운다. 존재하는 키는 값이 무엇이든
@@ -370,8 +398,9 @@ function fillMissing(target, defaults) {
 function pruneInvalidStrategyKeys(settings, known) {
   const removed = []
   if (!known || typeof known !== 'object') return removed
-  for (const p of Object.keys(DEFAULT_STRATEGY_KEYS)) {
-    const field = `${p}_strategy_keys`
+  // CN-4 §4.1 — 하락장 매핑도 같은 규칙(맵에 없는 키 제거만). 허용 목록 밖 원소는 지우지 않는다
+  //   (손상은 고치지 않는다 · 엔진 P1 이 경고와 함께 제외).
+  for (const field of [...Object.keys(DEFAULT_STRATEGY_KEYS).map((p) => `${p}_strategy_keys`), 'downtrend_strategy_keys']) {
     const arr = settings[field]
     if (!Array.isArray(arr)) continue
     const kept = arr.filter((k) => Object.hasOwn(known, k))
@@ -572,10 +601,18 @@ export function ensureLocalSeed(log = () => {}) {
     return { removed: [], notes }
   })
   // 규칙 10(배열의 무효 참조 제거) + 규칙 12(단수 키 정정). 둘 다 settings 에만 준다.
+  // CN-4 §4.1 — 하락장 매핑 부재 물질화는 strategies 결과(`a`)가 정한다. 신규 설치 기본 `[]` 은
+  //   `SETTINGS` 에서 빼고 `downtrendMappingDefault(a)` 로만 넣는다(strategies 판독 실패면 넣지 않는다).
+  const { downtrend_strategy_keys: _dtSeed, ...settingsSeed } = SETTINGS
+  let dtMaterialized = null // 이번 실행에서 부재를 물질화한 값(로그용)
   const b = ensureFile(
     setPath,
     'settings',
-    (prev) => ({ ...SETTINGS, ...multiShapeDefaults(prev) }),
+    (prev) => {
+      const dt = downtrendMappingDefault(a)
+      if (prev.downtrend_strategy_keys === undefined && dt.downtrend_strategy_keys) dtMaterialized = dt.downtrend_strategy_keys
+      return { ...settingsSeed, ...multiShapeDefaults(prev), ...dt }
+    },
     log,
     (cur) => {
       // ⭐ 규칙 10 의 판정 기준은 **규칙 11 을 태운 뒤의 로컬 전략 맵**이다 (`a.value`).
@@ -589,6 +626,9 @@ export function ensureLocalSeed(log = () => {}) {
       }
       if (fixed.length > 0) {
         notes.push(`삭제된 전략을 가리키던 단수 키 ${fixed.length}건 정정: ${fixed.join(', ')} (표시 축 · 매매 무관)`)
+      }
+      if (dtMaterialized) {
+        notes.push(`(기존 하락장 전략 사용 여부 승계: ${dtMaterialized.length > 0 ? '켜짐' : '꺼짐'})`)
       }
       return { removed, notes }
     },

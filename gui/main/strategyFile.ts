@@ -34,7 +34,7 @@ export interface Strategy {
   trailing_stop_pct: number
   max_daily_loss_pct: number
   allow_new_entry: boolean
-  /** DOWNTREND 는 §③-3 에 의해 들어가지 않는다 — 예외는 `DOWNTREND_STRATEGY_KEY` 하나(정확히 `['DOWNTREND']` · CN R11). */
+  /** DOWNTREND 는 §③-3 에 의해 들어가지 않는다 — 예외는 `DOWNTREND_ELIGIBLE_KEYS` 원소(정확히 `['DOWNTREND']` · CN R11 · CN-4 R7). */
   allowed_regimes: string[]
   active: boolean
 }
@@ -59,6 +59,11 @@ export interface Mapping {
   uptrend_exposure_pct: number
   sideways_exposure_pct: number
   correction_exposure_pct: number
+  /**
+   * 하락장 매핑 (`CN-4`) — 허용 목록(`DOWNTREND_ELIGIBLE_KEYS`) 원소만 · 배열 순서 = 우선순위 · `[]` = 꺼짐(정상).
+   * **선택 필드**다: 입력에 없으면 출력에도 없고 `writeMapping` 병합이 파일의 현재 상태(부재 포함)를 보존한다(R8-1).
+   */
+  downtrend_strategy_keys?: string[]
 }
 
 export interface StrategiesFile {
@@ -154,13 +159,13 @@ const CORE_STRATEGY_KEY = 'core-monthly-factor'
 export const MAX_POSITION_SIZE_PCT = 20
 
 /**
- * 하락장 전용 전략 (후보 CN · 운영 규칙 3 의 유일한 예외 · 2026-10-20 사용자 승인).
- * 원천은 `engine/state.mjs::DOWNTREND_STRATEGY_KEY`·`DOWNTREND_MAX_POSITIONS` 다 — GUI 번들은 엔진을
- * import 하지 않으므로(`MAX_POSITION_SIZE_PCT` 와 같은 규약) 여기 1벌만 둔다. `G-CN10` 이 동치를 잰다.
- * `allowed_regimes` 에 DOWNTREND 를 담을 수 있는 키는 **이것 하나**다(DB `0031` CHECK 와 이중 방어 P6).
- * ⛔ 키 리터럴 밖으로 넓히지 마라 · ⛔ 정원 초과를 clamp 하지 마라(거부만 한다).
+ * 하락장 허용 목록 (후보 CN · CN-4 · 운영 규칙 3 의 예외 · 2026-10-20 사용자 승인).
+ * 원천은 `engine/state.mjs::DOWNTREND_ELIGIBLE_KEYS`·`DOWNTREND_MAX_POSITIONS` 다 — GUI 번들은 엔진을
+ * import 하지 않으므로(`MAX_POSITION_SIZE_PCT` 와 같은 규약) 여기 사본 1벌만 둔다. `G-CN10` 이 동치를 잰다.
+ * `allowed_regimes` 에 DOWNTREND 를 담을 수 있는 키·하락장 매핑에 들어갈 수 있는 키는 **이 목록의 원소뿐**이다
+ * (DB `0031` CHECK 와 이중 방어 P6). ⛔ 사용자 승인 없이 넓히지 마라(G-CN18) · ⛔ 정원 초과를 clamp 하지 마라.
  */
-export const DOWNTREND_STRATEGY_KEY = 'downtrend-rs-breakout'
+export const DOWNTREND_ELIGIBLE_KEYS: readonly string[] = Object.freeze(['downtrend-rs-breakout'])
 export const DOWNTREND_MAX_POSITIONS = 2
 
 /**
@@ -267,7 +272,7 @@ const STRATEGY_NUMBER_FIELDS = [
  * 전략 1행을 검증·정규화한다. 실패면 사유. 성공이면 정규화된 객체.
  *
  * ⚠️ **DOWNTREND 를 `allowed_regimes` 에 넣지 않는다**(E-3 · §③-3). 스키마 CHECK 와 이중.
- *    예외는 `DOWNTREND_STRATEGY_KEY` 하나 — 정확히 `['DOWNTREND']` · 정원 1~2(CN R11 · 0031 과 짝).
+ *    예외는 `DOWNTREND_ELIGIBLE_KEYS` 원소 — 정확히 `['DOWNTREND']` · 정원 1~2(CN R11 · CN-4 R7 · 0031 과 짝).
  * `take_profit_2_pct` 는 코어 전략에서만 nullable — 그 외 숫자는 유한한 실수여야 한다(④ 5회차 X3).
  */
 export function validateStrategy(input: unknown): { ok: true; value: Strategy } | { ok: false; error: string } {
@@ -357,7 +362,7 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
     const trimmed = r.trim()
     // ★ E-3: DOWNTREND 는 저장 자체를 거부한다(§③-3). 스키마 CHECK 와 이중 방어.
     //   CN R11 — 예외는 하락장 전용 전략 키 하나뿐이다(아래에서 배열·정원을 따로 잰다).
-    if (trimmed === 'DOWNTREND' && strategy_key !== DOWNTREND_STRATEGY_KEY) {
+    if (trimmed === 'DOWNTREND' && !DOWNTREND_ELIGIBLE_KEYS.includes(strategy_key)) {
       return {
         ok: false,
         error: 'allowed_regimes: DOWNTREND 는 넣을 수 없습니다 — 하락장에서는 신규 진입이 금지됩니다(§③-3).',
@@ -366,12 +371,12 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
     regimes.push(trimmed)
   }
   // CN R11 — 하락장 전용 전략은 정확히 `['DOWNTREND']` · 정원 1~2 정수. 빼는 저장도 거부한다
-  //   (DOWNTREND 를 뺀 이 행은 어느 국면에서도 쓰이지 않는 죽은 행이다 — 끄려면 `active` 를 쓴다).
-  if (strategy_key === DOWNTREND_STRATEGY_KEY) {
+  //   (DOWNTREND 를 뺀 이 행은 어느 국면에서도 쓰이지 않는 죽은 행이다 — 끄려면 하락장 매핑에서 뺀다 · CN-4).
+  if (DOWNTREND_ELIGIBLE_KEYS.includes(strategy_key)) {
     if (regimes.length !== 1 || regimes[0] !== 'DOWNTREND') {
       return {
         ok: false,
-        error: `allowed_regimes: 하락장 전용 전략은 하락장(DOWNTREND)만 허용합니다 — 끄려면 사용 여부를 끄세요.`,
+        error: `allowed_regimes: 하락장 전용 전략은 하락장(DOWNTREND)만 허용합니다 — 끄려면 국면별 매핑의 하락장 칸에서 빼세요.`,
       }
     }
     if (numbers.max_positions < 1 || numbers.max_positions > DOWNTREND_MAX_POSITIONS) {
@@ -444,6 +449,10 @@ export function validateMapping(
       if (!strategies[trimmed]) {
         return { ok: false, error: `${regime}_strategy_keys: '${trimmed}' 전략이 존재하지 않습니다.` }
       }
+      // CN-4 R8-3 — 하락장 허용 목록 키는 하락장 칸 전용이다(손편집 경로를 이 키들에 한해 닫는다).
+      if (DOWNTREND_ELIGIBLE_KEYS.includes(trimmed)) {
+        return { ok: false, error: `${regime}_strategy_keys: '${trimmed}' 는 하락장 전용 전략입니다 — 하락장 칸에만 넣을 수 있습니다.` }
+      }
       trimmedArr.push(trimmed)
     }
     if (new Set(trimmedArr).size !== trimmedArr.length) {
@@ -467,7 +476,59 @@ export function validateMapping(
     out[`${regime}_exposure_pct`] = expP
   }
 
+  // CN-4 R8 — 하락장 칸. **입력에 없으면 통과하고 출력에도 싣지 않는다**(파일 상태 보존 · 렌더러가 잠근 칸).
+  //   있으면: 배열 · `[]` 허용(정상 opt-out) · 허용 목록 원소 · 맵 존재 · 그 행 정확히 ['DOWNTREND'] · 중복 금지.
+  //   `active` 는 보지 않는다 — 저장(`writeMappingMirrored`)이 매핑에 맞춘다(R9).
+  if (Object.hasOwn(obj, 'downtrend_strategy_keys')) {
+    const arr = obj.downtrend_strategy_keys
+    if (!Array.isArray(arr)) {
+      return { ok: false, error: 'downtrend_strategy_keys: 배열이 필요합니다(비우면 하락장 신규 진입 0).' }
+    }
+    const dt: string[] = []
+    for (const k of arr) {
+      if (typeof k !== 'string' || k.trim() === '') {
+        return { ok: false, error: 'downtrend_strategy_keys: 비어 있지 않은 전략 키가 필요합니다.' }
+      }
+      const trimmed = k.trim()
+      if (!DOWNTREND_ELIGIBLE_KEYS.includes(trimmed)) {
+        return { ok: false, error: `downtrend_strategy_keys: '${trimmed}' 는 하락장 허용 목록에 없습니다.` }
+      }
+      const row = strategies[trimmed]
+      if (!row) {
+        return { ok: false, error: `downtrend_strategy_keys: '${trimmed}' 전략이 존재하지 않습니다.` }
+      }
+      const ar = row.allowed_regimes
+      if (!Array.isArray(ar) || ar.length !== 1 || ar[0] !== 'DOWNTREND') {
+        return { ok: false, error: `downtrend_strategy_keys: '${trimmed}' 의 허용 국면이 정확히 하락장(DOWNTREND)이 아닙니다.` }
+      }
+      dt.push(trimmed)
+    }
+    if (new Set(dt).size !== dt.length) {
+      return { ok: false, error: 'downtrend_strategy_keys: 중복된 전략 키가 있습니다.' }
+    }
+    out.downtrend_strategy_keys = dt
+  }
+
   return { ok: true, value: out }
+}
+
+/**
+ * 전략 편집 저장의 **허용 목록 키 행 `active` 규칙** (CN-4 R7-2 · 2026-10-20 리뷰 판정 ②).
+ * 켜는 자리는 하락장 매핑 하나다(`writeMappingMirrored` 가 거울을 쓴다):
+ *  - `active:false` 입력은 **그대로 반영**한다 — 엔진 AND(매핑 ∧ active)상 언제나 꺼짐이고 옛 빌드도 꺼짐이다.
+ *    ⛔ 끄기 요청을 조용히 버리지 마라(ok 인데 켜진 채 남으면 사용자 의사와 반대로 하락장 매수가 계속된다).
+ *  - false(또는 손상값) → true 는 **거부**한다 — 편집 저장이 켜면 옛 빌드 엔진이 매핑과 무관하게 켜진다.
+ *  - 이미 true → true 는 통과 · 행이 새로 생기는 경우(`prev` 없음)는 입력값 그대로 · 다른 키는 무접촉.
+ */
+export function guardDowntrendActive(
+  next: Strategy,
+  prev: Strategy | undefined,
+): { ok: true; value: Strategy } | { ok: false; error: string } {
+  if (!DOWNTREND_ELIGIBLE_KEYS.includes(next.strategy_key) || !prev) return { ok: true, value: next }
+  if (next.active === true && prev.active !== true) {
+    return { ok: false, error: '하락장 전략은 전략 관리의 하락장 매핑에서 켭니다.' }
+  }
+  return { ok: true, value: next }
 }
 
 // ---------------------------------------------------------------------------
@@ -525,6 +586,37 @@ export function writeMapping(dataRoot: string, mapping: Mapping): void {
     settings: { ...current?.settings, ...mapping },
   }
   writeJsonAtomic(settingsPath(dataRoot), next)
+}
+
+/**
+ * 매핑 저장 = **거울 쓰기** (CN-4 R9). 하락장 칸이 페이로드에 있으면 허용 목록 키마다 `active` 를 매핑 포함
+ * 여부에 맞춘다. **순서가 규칙이다** — 어느 지점에서 끊겨도 중간 상태가 엔진 AND(매핑 ∧ active)로 *꺼짐*이다:
+ *   ① 끄는 키(새 매핑에 없음 ∧ active !== false): **먼저** `active:false` → 그다음 매핑
+ *   ② 켜는 키(새 매핑에 있음): **먼저** 매핑 → 그다음 `active:true`(이미 true 면 생략)
+ * ⛔ 순서를 뒤집지 마라 — 켜기에서 `active:true` 를 먼저 쓰면 옛 빌드(active 로 판정)가 그 사이 켜진다.
+ * 하락장 칸이 없으면(R8-1) 거울 단계 전체를 건너뛴다. 쓰기 실패는 그대로 던진다(부분 상태는 꺼짐 쪽).
+ * 각 쓰기는 `writeJsonAtomic`(tmp → rename) — 파일 하나가 반쪽으로 남지 않는다.
+ */
+export function writeMappingMirrored(dataRoot: string, mapping: Mapping): void {
+  const dt = mapping.downtrend_strategy_keys
+  if (dt === undefined) {
+    writeMapping(dataRoot, mapping)
+    return
+  }
+  const before = readStrategies(dataRoot)
+  if (!before) {
+    throw new Error('state/strategies.json 이 없거나 읽을 수 없습니다 — 하락장 매핑의 사용 여부를 맞출 수 없습니다.')
+  }
+  for (const k of DOWNTREND_ELIGIBLE_KEYS) {
+    const row = before.strategies[k]
+    if (row && !dt.includes(k) && row.active !== false) writeStrategy(dataRoot, { ...row, active: false })
+  }
+  writeMapping(dataRoot, mapping)
+  for (const k of dt) {
+    const row = readStrategies(dataRoot)?.strategies[k]
+    if (!row) throw new Error(`하락장 매핑의 '${k}' 전략 행을 다시 읽지 못했습니다 — 사용 여부를 켜지 않았습니다(꺼짐으로 동작).`)
+    if (row.active !== true) writeStrategy(dataRoot, { ...row, active: true })
+  }
 }
 
 /**

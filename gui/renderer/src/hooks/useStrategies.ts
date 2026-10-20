@@ -52,6 +52,11 @@ export interface Mapping {
   uptrend_exposure_pct: number
   sideways_exposure_pct: number
   correction_exposure_pct: number
+  /**
+   * 하락장 매핑 (`CN-4`) — 허용 목록 원소만 · 순서 = 우선순위 · `[]` = 꺼짐(정상). **선택 필드**: 부재면 하락장 카드가
+   * 잠기고 저장 페이로드에서 빠진다(R8-1). 저장 시 main 의 `writeMappingMirrored` 가 그 행 `active` 를 거울로 맞춘다.
+   */
+  downtrend_strategy_keys?: string[]
 }
 
 export interface StrategiesState {

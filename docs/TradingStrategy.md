@@ -30,19 +30,19 @@
 | # | 제약 | 근거 |
 |---|---|---|
 | 1 | **현금 현물만.** 미수·신용·선물·옵션·ELW·CFD·공매도·레버리지/인버스 전면 금지 | CLAUDE.md 운영규칙 4 |
-| 2 | **`DOWNTREND` 신규 진입 금지 — 예외는 하락장 전용 전략 `downtrend-rs-breakout` 하나**(`CN` · 2026-10-20 사용자 승인 · 정원 ≤ 2 · 노출 ≤ 20%). 다른 전략은 우회하지 않는다 | 운영규칙 3 · **게이트로 강제** |
+| 2 | **`DOWNTREND` 신규 진입 금지 — 예외는 하락장 허용 목록(`DOWNTREND_ELIGIBLE_KEYS` · 현재 `downtrend-rs-breakout` 1개)에 있고 하락장 매핑에 넣은 전략뿐**(`CN` · `CN-4` · 2026-10-20 사용자 승인 · 합계 정원 ≤ 2 · 노출 ≤ 20%). 다른 전략은 우회하지 않는다 · 허용 목록 확장은 사용자 승인 사항 | 운영규칙 3 · **게이트로 강제** |
 | 3 | **손절 우선.** 손절 판정이 항상 익절보다 먼저. 손절선은 **상향만** 허용 | 운영규칙 2 · ARCHITECTURE §6.1 |
 | 4 | **가격 추측 금지.** 모든 가격은 KIS 조회값만 | 운영규칙 1 |
 | 5 | **ETF·ETN·우선주·스팩은 선발 단계에서 배제**된다 | `screen-candidates.mjs` `EXCLUDE_NAME_PATTERNS` |
 | 6 | **백테스트가 불가능하다** | 아래 §4-3 |
 
-**#2 의 게이트** — 예외 키 하나 밖의 하락장 전략을 실을 수 없는 이유다:
+**#2 의 게이트** — 허용 목록 ∩ 하락장 매핑 밖의 하락장 전략을 실을 수 없는 이유다:
 
 | 층 | 위치 | 동작 |
 |---|---|---|
-| 선발 | `screen-candidates.mjs` | `DOWNTREND` 면 하락장 전용 전략이 꺼져 있을 때 후보를 **빈 리스트로 반환** |
-| 판정 | `engine/risk.mjs` `evaluateEntry` | `allowNewEntry` 가 false 면 진입 신호 없음 · DOWNTREND 는 `entryStrategyKeys`(예외 키 1개) 밖 후보 거부 |
-| 계획 | `scripts/apply-plan.mjs` | DOWNTREND 계획은 예외 키·단기 몫·≤2건·노출 ≤20% 밖이면 **계획 전체 거부** |
+| 선발 | `screen-candidates.mjs` | `DOWNTREND` 면 하락장 매핑에 활성 전략이 없을 때 후보를 **빈 리스트로 반환** |
+| 판정 | `engine/risk.mjs` `evaluateEntry` | `allowNewEntry` 가 false 면 진입 신호 없음 · DOWNTREND 는 `entryStrategyKeys`(허용 목록 ∩ 하락장 매핑) 밖 후보 거부 |
+| 계획 | `scripts/apply-plan.mjs` | DOWNTREND 계획은 허용 목록 키·단기 몫·≤2건·노출 ≤20% 밖이면 **계획 전체 거부** |
 | DB | `strategies.no_downtrend_strategy` check(`0031`) | 예외 키 밖의 DOWNTREND 전략을 **저장조차 못 한다** |
 
 ---

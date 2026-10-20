@@ -25,10 +25,11 @@ import styles from './StrategiesView.module.css'
  * 신규 추가는 이번 단계 UI 에서 지원하지 않는다(main 이 400 으로 거부).
  *
  * **DOWNTREND 금지**: `allowed_regimes` 편집칸에 DOWNTREND 가 들어가면 main 이 400 을 낸다
- * (§③-3 · CHECK 제약과 이중). 화면도 DOWNTREND 를 선택지에서 제외한다. **예외는 하락장 전용 전략 1개**
+ * (§③-3 · CHECK 제약과 이중). 화면도 DOWNTREND 를 선택지에서 제외한다. **예외는 하락장 매핑의 전용 전략**
  * (`CN` R11) — 그 행은 허용 국면이 `DOWNTREND` 고정 표시이고 체크박스가 없다(저장 경계는 main 이 키로
  * 한정한다 · 렌더러는 키를 모른다: `allowed_regimes` 에 DOWNTREND 가 든 행 = 그 전략).
  * 국면별 매핑 선택기(`REGIMES` 는 3국면)는 `allowed_regimes.includes(국면)` 으로 거르므로 이 행은 **절대 제시되지 않는다**.
+ * 하락장은 `REGIMES` 밖의 **별도 하락장 카드**(`CN-4`)가 소유한다 — 켜기·끄기의 원천은 매핑 배열이고 행의 `active` 는 거울이다.
  *
  * **국면별 매핑 카드 (④ §10.3)** — 국면 하나당 **단기 매매 전략의 우선순위 배열** + 국면 동시보유 상한
  * (`max_positions`) + 국면 노출 상한(`exposure_pct`)을 함께 편집한다. 월간 보유(`core-monthly-factor`)는
@@ -49,6 +50,10 @@ interface Props {
 const ALLOWED_REGIME_OPTIONS = ['UPTREND', 'SIDEWAYS', 'CORRECTION'] as const
 
 const CORE_STRATEGY_KEY = 'core-monthly-factor'
+
+// ── 하락장 매핑 어긋남 경고 문구 (`CN-4` R12-4 · G-CN17 이 값을 잰다) ──
+const DT_MISMATCH_TEXT = '하락장 매핑과 사용 여부가 어긋납니다 — 저장하면 맞춰집니다(지금은 꺼짐으로 동작)'
+const DT_MISMATCH_OLD_BUILD_TEXT = '다른 PC·설치본이 옛 빌드면 켜져 있을 수 있습니다'
 
 const REGIMES = [
   { key: 'uptrend', label: 'UPTREND' },
@@ -164,6 +169,8 @@ type MappingDraft = {
   uptrend_exposure_pct: string
   sideways_exposure_pct: string
   correction_exposure_pct: string
+  /** 하락장 매핑 (`CN-4`). `null` = 저장된 설정에 키가 없다 → 카드 잠금 · 저장 페이로드에서 생략(R8-1). */
+  downtrend_strategy_keys: string[] | null
 }
 
 /**
@@ -195,6 +202,7 @@ function mappingDraftFrom(m: Mapping): MappingDraft {
     uptrend_exposure_pct: numText(m.uptrend_exposure_pct, ''),
     sideways_exposure_pct: numText(m.sideways_exposure_pct, ''),
     correction_exposure_pct: numText(m.correction_exposure_pct, ''),
+    downtrend_strategy_keys: Array.isArray(m.downtrend_strategy_keys) ? [...m.downtrend_strategy_keys] : null,
   }
 }
 
@@ -226,6 +234,8 @@ function parseMappingDraft(
     }
     out[expField] = expNum
   }
+  // 하락장 칸 — 빈 목록 허용(= 꺼짐 · 정상). 잠겨 있으면(null) 페이로드에 싣지 않는다(main 이 파일 상태를 보존).
+  if (draft.downtrend_strategy_keys !== null) out.downtrend_strategy_keys = draft.downtrend_strategy_keys
   return { ok: true, value: out as Omit<Mapping, 'id'> }
 }
 
@@ -293,6 +303,7 @@ export default function StrategiesView({ strategies }: Props) {
   const [draftError, setDraftError] = useState<string | null>(null)
   const [mappingDraft, setMappingDraft] = useState<MappingDraft | null>(null)
   const [mappingError, setMappingError] = useState<string | null>(null)
+  const [dtSelect, setDtSelect] = useState('')
   const [addSelect, setAddSelect] = useState<Record<RegimeKey, string>>({
     uptrend: '',
     sideways: '',
@@ -579,6 +590,36 @@ export default function StrategiesView({ strategies }: Props) {
     updateRegimeDraft({ [field]: next } as Partial<MappingDraft>)
   }
 
+  // ── 하락장 카드 (`CN-4`) — REGIMES 밖의 별도 블록. 후보 = 허용 국면에 DOWNTREND 가 든 행(`active` 로 거르지 않는다 ·
+  //   거울이라 꺼진 키가 꺼져 보이는 것이 정상). 순서는 ▲▼ 로 바꾼다. ──
+  const dtSaved: string[] | null =
+    state.mapping && Array.isArray(state.mapping.downtrend_strategy_keys) ? state.mapping.downtrend_strategy_keys : null
+  const dtKeys: string[] | null = mappingDraft ? mappingDraft.downtrend_strategy_keys : dtSaved
+  const dtPool = strategyList.filter((s) => s.allowed_regimes.includes('DOWNTREND') && s.strategy_key !== CORE_STRATEGY_KEY)
+  const dtEligible = dtPool.filter((s) => !(dtKeys ?? []).includes(s.strategy_key))
+  const dtWarn = dtKeys ? capWarning(dtKeys, state.strategies, DOWNTREND_EXCEPTION_MAX_POSITIONS) : null
+  // 어긋남은 **저장된** 상태로 잰다(편집 중 초안과 무관). 둘 다 엔진에서는 꺼짐이다(AND).
+  const dtMismatch = dtSaved
+    ? dtPool.filter((s) => dtSaved.includes(s.strategy_key) === (s.active === false))
+    : []
+  const dtMismatchOld = dtMismatch.some((s) => !dtSaved?.includes(s.strategy_key) && s.active !== false)
+  const setDtKeys = (next: string[]) => updateRegimeDraft({ downtrend_strategy_keys: next })
+  const addDowntrend = () => {
+    if (!dtSelect || !dtKeys || dtKeys.includes(dtSelect)) return
+    setDtKeys([...dtKeys, dtSelect])
+    setDtSelect('')
+  }
+  const removeDowntrend = (key: string) => {
+    if (dtKeys) setDtKeys(dtKeys.filter((k) => k !== key))
+  }
+  const moveDowntrend = (idx: number, to: number) => {
+    if (!dtKeys || to < 0 || to >= dtKeys.length) return
+    const next = [...dtKeys]
+    const [moved] = next.splice(idx, 1)
+    next.splice(to, 0, moved)
+    setDtKeys(next)
+  }
+
   return (
     <section className={styles.panel}>
       <div className={styles.head}>
@@ -801,8 +842,8 @@ export default function StrategiesView({ strategies }: Props) {
           <h3 className={styles.sectionTitle}>국면별 단기 매매 매핑</h3>
           <p className={styles.sectionNote}>
             국면마다 활성 단기 매매 전략의 우선순위 배열 · 국면 동시보유 상한 · 노출 상한(%)을 정합니다.
-            DOWNTREND 는 매핑이 없습니다 — 하락장에서는 허용 국면이 DOWNTREND 인 하락장 전용 전략 1개만
-            최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(그 전략을 끄면 신규 진입 0). 목록 순서가 후보 배정 우선순위입니다
+            하락장(DOWNTREND)은 아래 별도 카드의 매핑에 넣은 하락장 전용 전략만 합계
+            최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(매핑이 비면 신규 진입 0). 목록 순서가 후보 배정 우선순위입니다
             — 위쪽 전략이 정원을 먼저 채웁니다.
           </p>
         </div>
@@ -986,6 +1027,115 @@ export default function StrategiesView({ strategies }: Props) {
               })}
             </div>
 
+            {/* ── 하락장 카드 (`CN-4` R12-1) — `REGIMES` 에 넣지 않는다: 상한·노출은 상수(읽기 전용)이고 "최소 1개" 규칙이 없다. ── */}
+            <div className={styles.regimeGrid}>
+              <div className={styles.regimeCard}>
+                <div className={styles.regimeCardHead}>
+                  <span className={styles.regimeLabel}>DOWNTREND (하락장)</span>
+                </div>
+
+                {dtKeys === null ? (
+                  <p className={styles.warn}>
+                    ▲ 하락장 매핑이 아직 없습니다 — 데몬을 한 번 기동하면 하락장 매핑이 채워집니다(기존 사용 여부 보존).
+                    그 전에는 이 카드를 편집할 수 없고 저장해도 하락장 칸은 보내지 않습니다.
+                  </p>
+                ) : (
+                  <>
+                    <ol className={styles.priorityList}>
+                      {dtKeys.length === 0 && (
+                        <li className={styles.priorityEmpty}>비어 있음 — 하락장 신규 진입 0(정상)</li>
+                      )}
+                      {dtKeys.map((k, idx) => {
+                        const row = state.strategies?.[k]
+                        return (
+                          <li key={k} className={styles.priorityRow}>
+                            <span className={styles.priorityRank}>{idx + 1}</span>
+                            <span className={styles.priorityName}>
+                              {row ? row.display_name : k}
+                              <span className={styles.cardKey}>{k}</span>
+                            </span>
+                            {editingMapping && (
+                              <>
+                                <button
+                                  type="button"
+                                  className={`${styles.btn} ${styles.btnSmall}`}
+                                  disabled={busy || idx === 0}
+                                  aria-label="우선순위 올리기"
+                                  onClick={() => moveDowntrend(idx, idx - 1)}
+                                >
+                                  ▲
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`${styles.btn} ${styles.btnSmall}`}
+                                  disabled={busy || idx === dtKeys.length - 1}
+                                  aria-label="우선순위 내리기"
+                                  onClick={() => moveDowntrend(idx, idx + 1)}
+                                >
+                                  ▼
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`${styles.btn} ${styles.btnSmall}`}
+                                  disabled={busy}
+                                  onClick={() => removeDowntrend(k)}
+                                >
+                                  삭제
+                                </button>
+                              </>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ol>
+
+                    {editingMapping && (
+                      <div className={styles.addRow}>
+                        <select
+                          className={styles.select}
+                          disabled={busy || dtEligible.length === 0}
+                          value={dtSelect}
+                          onChange={(e) => setDtSelect(e.target.value)}
+                        >
+                          <option value="">{dtEligible.length === 0 ? '추가할 전략 없음' : '전략 선택…'}</option>
+                          {dtEligible.map((s) => (
+                            <option key={s.strategy_key} value={s.strategy_key}>
+                              {s.display_name} ({s.strategy_key})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnSmall}`}
+                          disabled={busy || !dtSelect}
+                          onClick={addDowntrend}
+                        >
+                          추가
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <p className={styles.hint}>
+                  합계 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 · 노출 {DOWNTREND_EXCEPTION_EXPOSURE_PCT}% · 일일 손실 한도
+                  −{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}% · 바꿀 수 없음. 켜기·끄기는 이 매핑에 넣고 빼는 것으로 합니다.
+                </p>
+
+                {dtWarn && (
+                  <p className={styles.warn}>
+                    ⚠️ 앞선 전략의 정원 합({dtWarn.sum})이 하락장 상한({dtWarn.cap}) 이상입니다 —{' '}
+                    <strong>{dtWarn.cutAfter}번째 이후 전략은 후보를 배정받아도 전부 잘립니다.</strong>
+                  </p>
+                )}
+                {dtMismatch.length > 0 && (
+                  <p className={styles.warn}>
+                    ⚠️ {DT_MISMATCH_TEXT}. {dtMismatchOld && `${DT_MISMATCH_OLD_BUILD_TEXT}.`}
+                  </p>
+                )}
+              </div>
+            </div>
+
             {mappingError && <p className={styles.alert}>{mappingError}</p>}
 
             <div className={styles.actions}>
@@ -1056,6 +1206,13 @@ export default function StrategiesView({ strategies }: Props) {
                   {s.allowed_regimes.includes('DOWNTREND') && (
                     <span className={`${styles.badge} ${styles.badgeCore}`}>하락장 전용</span>
                   )}
+                  {s.allowed_regimes.includes('DOWNTREND') && dtSaved && (
+                    <span
+                      className={`${styles.badge} ${dtSaved.includes(s.strategy_key) ? styles.badgeActive : styles.badgeInactive}`}
+                    >
+                      {dtSaved.includes(s.strategy_key) ? '하락장 매핑됨' : '하락장 미사용'}
+                    </span>
+                  )}
                   {/* 출처 배지 — `builtinKeys` 가 null 이면(목록을 못 읽음) 아예 숨긴다.
                       모르는 것을 "사용자 정의" 로 단정하면 거짓 표시가 된다. */}
                   {builtinSet !== null &&
@@ -1064,11 +1221,14 @@ export default function StrategiesView({ strategies }: Props) {
                     ) : (
                       <span className={`${styles.badge} ${styles.badgeCustom}`}>사용자 정의</span>
                     ))}
+                  {/* 하락장 행은 `active` 가 매핑의 거울이라 이 배지를 그리지 않는다(위 하락장 배지가 대신한다). */}
+                  {!(s.allowed_regimes.includes('DOWNTREND') && dtSaved) && (
                   <span
                     className={`${styles.badge} ${s.active ? styles.badgeActive : styles.badgeInactive}`}
                   >
                     {s.active ? '활성' : '비활성'}
                   </span>
+                  )}
                   {!s.allow_new_entry && (
                     <span className={`${styles.badge} ${styles.badgeEntryOff}`}>진입 잠금</span>
                   )}
@@ -1204,8 +1364,7 @@ export default function StrategiesView({ strategies }: Props) {
                   </div>
                   <p className={styles.hint}>
                     하락장 전용 전략입니다 — 허용 국면은 DOWNTREND 하나로 고정이고 바꿀 수 없습니다. 하락장 동시 보유 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 ·
-                    노출 {DOWNTREND_EXCEPTION_EXPOSURE_PCT}% 이하 · 하루 보유(익일 시가 청산) · 일일 손실 한도 −{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}% 보다 느슨하게 저장되지 않습니다. 꺼려면 아래
-                    “활성” 을 해제하세요(그러면 하락장 신규 진입은 0).
+                    노출 {DOWNTREND_EXCEPTION_EXPOSURE_PCT}% 이하 · 하루 보유(익일 시가 청산) · 일일 손실 한도 −{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}% 보다 느슨하게 저장되지 않습니다.
                   </p>
                 </>
               ) : (
@@ -1231,7 +1390,7 @@ export default function StrategiesView({ strategies }: Props) {
                     })}
                   </div>
                   <p className={styles.hint}>
-                    DOWNTREND 는 선택할 수 없습니다 — 하락장 신규 진입은 하락장 전용 전략 1개만 허용됩니다(§③-3 · CN).
+                    DOWNTREND 는 선택할 수 없습니다 — 하락장 신규 진입은 하락장 허용 목록의 전용 전략만 가능합니다(§③-3 · CN).
                   </p>
                 </>
               )}
@@ -1248,15 +1407,23 @@ export default function StrategiesView({ strategies }: Props) {
                   />
                   신규 진입 허용 (allow_new_entry)
                 </label>
+                {/* 하락장 행의 `active` 는 매핑의 거울이다(`CN-4` R12-2) — 편집 저장은 **끄기만** 반영한다(켜기 false→true 는 main 이 400:
+                    "하락장 전략은 전략 관리의 하락장 매핑에서 켭니다."). 그래서 저장된 값이 꺼짐이면 체크박스를 잠그고 이유를 보인다. */}
                 <label className={styles.checkbox}>
                   <input
                     type="checkbox"
                     checked={draft.active}
+                    disabled={draft.allowed_regimes.includes('DOWNTREND') && state.strategies?.[editKey]?.active !== true}
                     onChange={(e) => setDraft({ ...draft, active: e.target.checked })}
                   />
                   활성 (active)
                 </label>
               </div>
+              {draft.allowed_regimes.includes('DOWNTREND') && (
+                <p className={styles.hint}>
+                  하락장 전략은 전략 관리의 하락장 매핑에서 켭니다 — 여기서는 끄기만 가능합니다. 켜기·끄기는 '국면별 매핑'의 하락장 칸에서 합니다
+                </p>
+              )}
             </div>
 
             {draftError && <p className={styles.alert}>{draftError}</p>}

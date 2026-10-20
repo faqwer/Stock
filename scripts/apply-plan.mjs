@@ -23,7 +23,7 @@ import { readFileSync } from 'node:fs'
 import { CORE_REFRESH_MAX_ORDINAL, kstParts, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
-import { DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITIONS, DOWNTREND_STRATEGY_KEY, loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
+import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITIONS, loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
 // 잠근 정의와 갈라진다.
 // `getPriceRetryOnce`(BE-2) — 시세 획득만 일시 오류 1회 재시도한다. 정의는 build-plan 한 벌이다.
@@ -72,13 +72,15 @@ if (!VALID_REGIMES.has(plan.regime)) push('regime', `열거값 밖: ${plan.regim
 if (typeof plan.cashKRW !== 'number' || plan.cashKRW < 0) push('cashKRW', `숫자·양수여야 함: ${plan.cashKRW}`)
 if (!Array.isArray(plan.candidates)) push('candidates', '배열이 아님')
 
-// CN R7 (P4) — DOWNTREND 계획은 하락장 전용 전략 1개 · 단기 매매 몫 · 후보 ≤ 2 · 상한 ≤ 2 · 노출 ≤ 20%.
-// 하나라도 어기면 계획 **전체**를 거부한다(clamp·자동 축소 금지 — 거부만 한다). 0건 계획은 현행대로 통과.
+// CN R7 (P4) · CN-4 R6 — DOWNTREND 계획은 하락장 허용 목록의 전략 · 단기 매매 몫 · 후보 ≤ 2 · 상한 ≤ 2 ·
+// 노출 ≤ 20%. 하나라도 어기면 계획 **전체**를 거부한다(clamp·자동 축소 금지 — 거부만 한다). 0건 계획은 통과.
 // ⛔ 축을 줄이지 마라 — LLM·손편집 계획 경로의 마지막 방어다(운영 규칙 3 예외의 범위 = 이 4축).
+// ⛔ 하락장 매핑(settings)을 읽지 마라 — 다른 국면도 이 게이트는 매핑 소속을 재지 않고, 새 판독은 새 실패
+//    경로다. 매핑에서 뺀 키의 손편집 계획은 데몬 `entryStrategyKeys`(P5)가 막는다.
 if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candidates.length > 0) {
   plan.candidates.forEach((c, i) => {
-    if (c?.strategyKey !== DOWNTREND_STRATEGY_KEY) {
-      push(`candidates[${i}].strategyKey`, `DOWNTREND 국면에서는 ${DOWNTREND_STRATEGY_KEY} 만 신규 진입 가능: ${c?.strategyKey}`)
+    if (!DOWNTREND_ELIGIBLE_KEYS.includes(c?.strategyKey)) {
+      push(`candidates[${i}].strategyKey`, `DOWNTREND 국면에서는 하락장 허용 목록(${DOWNTREND_ELIGIBLE_KEYS.join(', ')})의 전략만 신규 진입 가능: ${c?.strategyKey}`)
     }
     if (c?.capitalBucket !== 'satellite') {
       push(`candidates[${i}].capitalBucket`, `DOWNTREND 국면에서는 단기 매매 몫(satellite)만 가능: ${c?.capitalBucket}`)

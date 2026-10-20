@@ -755,7 +755,10 @@ try {
 
   // ── 기준 (R0-9) — {settings + strategies} 커밋 **뒤에만**. 다시 읽은 로컬로 계산한다(다음 실행의 L 과 같은 식).
   if (cfgOk) {
-    const h = configHashes({ schemaVersion, settings: loadSettings(), strategies: loadStrategies() }, project)
+    // CN-4 R11-2ⓓ — 커밋 뒤에도 원격 하락장 매핑이 null 이면(이번에 그 컬럼을 올리지 않음) 제외 모양으로 잰다.
+    const remoteDowntrendNull = remoteSettings?.downtrend_strategy_keys == null &&
+      !Object.hasOwn(plan.push.settings ?? {}, 'downtrend_strategy_keys')
+    const h = configHashes({ schemaVersion, settings: loadSettings(), strategies: loadStrategies(), remoteDowntrendNull }, project)
     writeJSON(statePath(SYNC_BASE_FILE), { projectionVersion: PROJECTION_VERSION, settings: h.settings, strategies: h.strategies })
   }
 } catch (e) {

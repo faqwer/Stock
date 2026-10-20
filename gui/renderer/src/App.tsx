@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Disclaimer from './shared/components/Disclaimer'
 import MarketPulseCard from './shared/components/MarketPulseCard'
 import OperatingRulesCard from './shared/components/OperatingRulesCard'
-import { downtrendExceptionOf } from './shared/lib/operatingRules'
+import { downtrendMappingOf } from './shared/lib/operatingRules'
 import DailyRiskCard from './shared/components/DailyRiskCard'
 import SignalRadarCard from './shared/components/SignalRadarCard'
 import { TabShell, type TabDef } from './shared/components/TabShell'
@@ -90,18 +90,15 @@ export default function App() {
   const sync = useSync()
   const settings = useSettings()
   const strategiesHook = useStrategies()
-  // 하락장 전용 전략(CN)이 켜져 있는가 — **로컬 전략 파일**(브리핑이 읽는 원천)에서 이미 받은 행만 본다.
-  // `null` = 파일을 아직 못 읽음(모름) · `none` = 행 없음. 시각·달력·국면 재판정 없음(AH).
+  // 하락장 매핑(CN-4)이 켜져 있는가 — **로컬 파일**(브리핑이 읽는 원천) 두 개만 본다: `settings.json` 의 하락장 매핑과
+  // `strategies.json` 의 행. 판정 식은 엔진 AND 와 같다(`downtrendMappingOf` · 매핑 ∩ 허용 행 ∩ active !== false).
+  // `null` = 파일을 못 읽었거나 매핑 키 부재(모름 · 꺼짐 아님) · `none` = 허용 행 없음 · `off` = 매핑 `[]`/통과 0.
+  // 시각·달력·국면 재판정 없음(AH).
   const localStrategies = strategiesHook.state?.strategies
-  // 켜짐 판정은 엔진과 같다(`active !== false`). 행 없음(`none`)과 꺼짐(`off`)을 가른다.
-  const dtRow = localStrategies ? downtrendExceptionOf(Object.values(localStrategies)) : null
-  const downtrendStrategy: 'on' | 'off' | 'none' | null = !localStrategies
-    ? null
-    : !dtRow
-      ? 'none'
-      : dtRow.active !== false
-        ? 'on'
-        : 'off'
+  const downtrendStrategy: 'on' | 'off' | 'none' | null = downtrendMappingOf(
+    strategiesHook.state?.mapping?.downtrend_strategy_keys,
+    localStrategies ? Object.values(localStrategies) : null,
+  ).state
   // 운용 원칙 카드는 **Supabase** 를 읽는다 — 위 useStrategies(로컬 파일 · 편집용)와
   // 원천이 다르다. 로컬은 "다음 기동부터 적용될 값", 이쪽은 "지금 매매에 쓰이는 값".
   const rules = useOperatingRules()

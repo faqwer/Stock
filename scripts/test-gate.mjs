@@ -22,7 +22,7 @@ import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
-import { join, relative, sep } from 'node:path'
+import { basename, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
@@ -5561,11 +5561,11 @@ console.log('\n스펙 ④ — resolveActiveStrategies 순수 함수 (G-N1~G-N6 �
     assert.equal(r.list.length, 2)
   })
 
-  check('G-N5 ★★ DOWNTREND 는 (하락장 전용 전략 부재·비활성이면) 자연 스킵이고 warning 이 0 건이다 (§6.1 경보 게이트의 전제)', () => {
+  check('G-N5 ★★ DOWNTREND 는 (하락장 매핑 `[]` 이면) 자연 스킵이고 warning 이 0 건이다 (§6.1 경보 게이트의 전제)', () => {
     // 여기에 warning 을 더하면 G-N6d 의 게이트가 DOWNTREND 마다 알림을 쏜다.
-    // CN — 이제 조건부다: 하락장 전용 전략이 맵에 없거나 꺼져 있을 때. 켜진 경우는 G-CN1 이 잰다.
-    const r = resolveActiveStrategies({ regime: 'DOWNTREND' }, nSettings(), nStrats())
-    const off = resolveActiveStrategies({ regime: 'DOWNTREND' }, nSettings(), {
+    // CN-4 — 조건은 매핑 `[]`(정상 opt-out)이다. 부재·손상·배제 원소의 경고는 G-CN1 이 잰다.
+    const r = resolveActiveStrategies({ regime: 'DOWNTREND' }, nSettings({ downtrend_strategy_keys: [] }), nStrats())
+    const off = resolveActiveStrategies({ regime: 'DOWNTREND' }, nSettings({ downtrend_strategy_keys: [] }), {
       ...nStrats(),
       'downtrend-rs-breakout': { strategy_key: 'downtrend-rs-breakout', active: false, allowed_regimes: ['DOWNTREND'] },
     })
@@ -5752,6 +5752,7 @@ console.log('\n스펙 ④ — currentRegimeParams 경보 게이트 · strictestO
     correction_strategy_keys: ['a'],
     uptrend_max_positions: 4,
     uptrend_exposure_pct: 70,
+    downtrend_strategy_keys: [], // CN-4 — 하락장 매핑 `[]` = 정상 opt-out(무경고)
     ...over,
   })
   const validStrategies = (over = {}) => ({ a: nStrat('a'), ...over })
@@ -10196,6 +10197,7 @@ check('G-D44 ★★ 빈 배열 → 시끄러운 실패 (조용히 묻히면 원�
         satellite_pct: 0,
         core_max_positions: 10, // 후보 BY R1-4 — 완전 shape (없으면 시딩이 채운다)
         commission_pct: 0.0140527, // 후보 CK §2.3 — 완전 shape (없으면 시딩이 채운다)
+        downtrend_strategy_keys: [], // 후보 CN-4 §4.1 — 완전 shape (없으면 시딩이 채운다)
         ...settingsOver,
       },
     },
@@ -12817,9 +12819,9 @@ check('G-AH8 DOWNTREND 무예외 — 판정 입력에 국면이 없다 · 본문
   )
   assert.doesNotMatch(ahGateBody, /DOWNTREND/, '판정 함수가 국면을 본다 — 안내는 렌더러 소유다')
   const sc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
-  // CN R4 — 조기 반환은 하락장 전용 전략(키 리터럴 1개 · resolveActiveStrategies)이 비활성일 때만이다.
+  // CN R4 · CN-4 R3 — 조기 반환은 하락장 매핑(resolveActiveStrategies · settings 판독)이 비었을 때만이다.
   assert.equal(
-    (sc.match(/if \(REGIME === 'DOWNTREND' && resolveActiveStrategies\(\{ regime: 'DOWNTREND' \}, null, loadStrategies\(\)\)\.list\.length === 0\) \{/g) ?? []).length,
+    (sc.match(/if \(REGIME === 'DOWNTREND' && resolveActiveStrategies\(\{ regime: 'DOWNTREND' \}, loadSettings\(\), loadStrategies\(\)\)\.list\.length === 0\) \{/g) ?? []).length,
     1,
     'screen-candidates 의 DOWNTREND 조기 반환이 사라졌다 — 운영규칙 3 의 소유자다',
   )
@@ -24984,8 +24986,9 @@ console.log('\n후보 CK — 순손익(추정) · 수수료율 설정 (G-CK1~G-C
       assert.equal(row.core_max_positions, 10, `손상 ${String(bad)} 에 다른 컬럼이 사라졌다(행 스킵 금지)`)
       assert.equal(logs.filter((l) => /commission_pct 컬럼 생략/.test(l)).length, 1, `손상 ${String(bad)} 생략 로그가 1건이 아니다: ${logs}`)
     }
+    // CN-4 — 시드의 하락장 매핑은 v32 컬럼이라 왕복은 그 버전에서 잰다(v32 미만은 planConfig 가 제외 · G-CN16).
     const lSet = structuredClone(SEED_SETTINGS)
-    assert.deepEqual(ckDecide.roundTripLoss(lSet, ckMap.settingsRow(lSet, V, SEED_STRATEGIES)), [], '시드 settings 가 v30 투영에서 손실된다 — 동기화가 unsyncable 로 본다')
+    assert.deepEqual(ckDecide.roundTripLoss(lSet, ckMap.settingsRow(lSet, ckMap.DOWNTREND_MAPPING_SCHEMA_VERSION, SEED_STRATEGIES)), [], '시드 settings 가 현행 투영에서 손실된다 — 동기화가 unsyncable 로 본다')
   })
 
   // 시딩은 statePath 가 모듈 로드 시점의 STOCK_ROOT 를 보므로 자식 프로세스로 잰다(G-BY8 과 같은 방식).
@@ -27867,13 +27870,14 @@ writeFileSync(process.env.LX_OUT, JSON.stringify(out))
 }
 
 // ===========================================================================
-// 후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN13)
+// 후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN18)
 //   docs/WORK-2026-10-20-cn-downtrend-rs-breakout.md §9 · 🚨 운영 규칙 3 예외(키 1개 · 정원 2 · 노출 20%)
+//   CN-4(docs/WORK-2026-10-20-cn4-downtrend-mapping.md §10) — 허용 목록 ∩ 하락장 매핑 · active 는 매핑의 거울
 //
 // 잠그는 것: 예외가 키 리터럴 밖으로 번지지 않는다(6지점 P1~P6) · 비활성이면 현행과 같다 ·
 // 하락장 −2 바닥 · 하루 보유(익일 시가 · 기존 eodExit 경로) · 원격 v31 미만 미러 생략.
 // ===========================================================================
-console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN13)')
+console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN18)')
 {
   const cnState = await import('../engine/state.mjs')
   const cnRules = await import('../engine/strategyRules.mjs')
@@ -27885,50 +27889,83 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
   const cnStrip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
   const dtOn = (over = {}) => ({ ...SEED_STRATEGIES[DT], active: true, ...over })
   const DTR = { regime: 'DOWNTREND' }
-
-  check('G-CN1 ★★ resolveActiveStrategies DOWNTREND — 키 활성 → 1개·cap 2·노출 20 / 부재·비활성·국면 불일치 → 빈 목록 warnings 0 / 사용자 키는 무시', () => {
-    assert.equal(DT, 'downtrend-rs-breakout')
-    assert.deepEqual([cnState.DOWNTREND_MAX_POSITIONS, cnState.DOWNTREND_EXPOSURE_PCT], [2, 20], '예외 상한이 승인 범위(2 · 20%)가 아니다')
-    const on = resolveActiveStrategies(DTR, SEED_SETTINGS, { ...SEED_STRATEGIES, [DT]: dtOn() })
-    assert.deepEqual(on.list.map((x) => x.key), [DT], '활성 하락장 전용 전략이 목록에 없다')
-    assert.deepEqual([on.warnings.length, on.regimeMaxPositions, on.regimeExposurePct], [0, 2, 20])
-    // settings 를 읽지 않는다(R1) — settings 가 없어도 같다.
-    assert.deepEqual(resolveActiveStrategies(DTR, null, { [DT]: dtOn() }).list.map((x) => x.key), [DT], 'settings 부재에 막혔다(설정 배열을 읽는다)')
-    const empties = [
-      ['시드 그대로(active:false)', SEED_STRATEGIES],
-      ['키 부재', { 'turtle-20d-breakout': SEED_STRATEGIES['turtle-20d-breakout'] }],
-      ['active:false', { [DT]: dtOn({ active: false }) }],
-      ["allowed_regimes ['DOWNTREND','UPTREND']", { [DT]: dtOn({ allowed_regimes: ['DOWNTREND', 'UPTREND'] }) }],
-      ["allowed_regimes ['UPTREND']", { [DT]: dtOn({ allowed_regimes: ['UPTREND'] }) }],
-      ['allowed_regimes 부재', { [DT]: dtOn({ allowed_regimes: undefined }) }],
-      ['strategies null', null],
-      ['사용자 키에 DOWNTREND', { 'my-dt': { ...dtOn(), strategy_key: 'my-dt' }, 'turtle-20d-breakout': { ...SEED_STRATEGIES['turtle-20d-breakout'], allowed_regimes: ['DOWNTREND'] } }],
-    ]
-    for (const [label, sg] of empties) {
-      const r = resolveActiveStrategies(DTR, SEED_SETTINGS, sg)
-      assert.deepEqual([r.list.length, r.warnings.length, r.regimeMaxPositions, r.regimeExposurePct], [0, 0, 0, 0], `${label} — 빈 목록·무경고·상한 0 이 아니다`)
+  // G-CN10·G-CN15 는 빌드 산출물(gui/dist/main)을 잰다 — 소스가 더 새로우면 옛 코드를 재고 초록이 된다.
+  check('G-CN0 전제 — gui/dist/main 의 strategyFile.js·strategies.js 가 소스보다 오래되지 않았다(선행: npm --prefix gui run build:main)', () => {
+    for (const n of ['strategyFile', 'strategies']) {
+      const src = statSync(join(REPO_ROOT_PATH, 'gui', 'main', `${n}.ts`)).mtimeMs
+      const out = statSync(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', `${n}.js`)).mtimeMs
+      assert.ok(out >= src, `gui/dist/main/${n}.js 가 소스보다 오래됐다 — npm --prefix gui run build:main 을 먼저 돌려라`)
     }
+  })
+  // CN-4 — 하락장 매핑 픽스처. `NO_DT` = 키 부재(시딩 전 이행 상태).
+  const dtSet = (keys) => ({ ...SEED_SETTINGS, downtrend_strategy_keys: keys })
+  const { downtrend_strategy_keys: _cnSeedDt, ...NO_DT } = SEED_SETTINGS
+
+  check('G-CN1 ★★ resolveActiveStrategies DOWNTREND — 하락장 매핑 순회 · 허용 목록 ∩ 맵 ∩ active ∩ 정확히 [DOWNTREND] · `[]` 무경고 · 부재·손상·배제 경고 · 상한 상수', () => {
+    assert.equal(DT, 'downtrend-rs-breakout')
+    assert.deepEqual([...cnState.DOWNTREND_ELIGIBLE_KEYS], [DT], '허용 목록이 승인 범위(1개)가 아니다')
+    assert.ok(Object.isFrozen(cnState.DOWNTREND_ELIGIBLE_KEYS), '허용 목록이 동결돼 있지 않다')
+    assert.deepEqual([cnState.DOWNTREND_MAX_POSITIONS, cnState.DOWNTREND_EXPOSURE_PCT], [2, 20], '예외 상한이 승인 범위(2 · 20%)가 아니다')
+    const ON = { ...SEED_STRATEGIES, [DT]: dtOn() }
+    const on = resolveActiveStrategies(DTR, dtSet([DT]), ON)
+    assert.deepEqual(on.list.map((x) => x.key), [DT], '매핑된 활성 하락장 전략이 목록에 없다')
+    assert.deepEqual([on.warnings.length, on.regimeMaxPositions, on.regimeExposurePct], [0, 2, 20])
+    assert.equal(resolveActiveStrategies(DTR, dtSet([DT, DT]), ON).list.length, 1, '중복이 두 번 실렸다')
+    // `[]` = 정상 opt-out — 무경고(전략 맵이 손상이어도).
+    for (const sg of [ON, SEED_STRATEGIES, null]) {
+      const r = resolveActiveStrategies(DTR, dtSet([]), sg)
+      assert.deepEqual([r.list.length, r.warnings.length, r.regimeMaxPositions, r.regimeExposurePct], [0, 0, 0, 0], `[] 에 경고·목록이 생겼다 (strategies=${sg === null ? 'null' : 'map'})`)
+    }
+    // 경고 1건 · 빈 목록 · 상한 0 — 어느 하나라도 모르면 진입 0.
+    const warn1 = [
+      ['부재', NO_DT, ON, /downtrend_strategy_keys 없음/],
+      ['문자열', dtSet('x'), ON, /배열이 아님/],
+      ['null', dtSet(null), ON, /배열이 아님/],
+      ['객체', dtSet({}), ON, /배열이 아님/],
+      ['settings null', null, ON, /settings 없음/],
+      ['strategies null', dtSet([DT]), null, /strategies 없음/],
+      ['active:false', dtSet([DT]), { ...ON, [DT]: dtOn({ active: false }) }, /active:false/],
+      ["allowed_regimes ['DOWNTREND','UPTREND']", dtSet([DT]), { [DT]: dtOn({ allowed_regimes: ['DOWNTREND', 'UPTREND'] }) }, /allowed_regimes/],
+      ['allowed_regimes 부재', dtSet([DT]), { [DT]: dtOn({ allowed_regimes: undefined }) }, /allowed_regimes/],
+      ['맵에 없음', dtSet([DT]), { 'turtle-20d-breakout': SEED_STRATEGIES['turtle-20d-breakout'] }, /strategies 에 없음/],
+      ['허용 목록 밖(사용자 키 · DOWNTREND 행)', dtSet(['my-custom']), { ...ON, 'my-custom': { ...dtOn(), strategy_key: 'my-custom' } }, /허용 목록 밖/],
+      ['코어 키', dtSet(['core-monthly-factor']), ON, /허용 목록 밖/],
+    ]
+    for (const [label, st, sg, re] of warn1) {
+      const r = resolveActiveStrategies(DTR, st, sg)
+      assert.deepEqual([r.list.length, r.warnings.length, r.regimeMaxPositions, r.regimeExposurePct], [0, 1, 0, 0], `${label} — 빈 목록·경고 1·상한 0 이 아니다: ${JSON.stringify(r.warnings)}`)
+      assert.match(r.warnings[0], re, `${label} 경고 사유`)
+    }
+    // 섞인 매핑 — 허용 원소만 남고 배제 원소마다 경고 1건 · 순서 보존.
+    const mix = resolveActiveStrategies(DTR, dtSet(['my-custom', DT]), { ...ON, 'my-custom': { ...dtOn(), strategy_key: 'my-custom' } })
+    assert.deepEqual([mix.list.map((x) => x.key), mix.warnings.length, mix.regimeMaxPositions], [[DT], 1, 2])
     // 다른 국면은 이 키를 담지 못한다(국면 허용 검사 · 배열에 넣어도 경고와 함께 제외).
     const up = resolveActiveStrategies({ regime: 'UPTREND' }, { ...SEED_SETTINGS, uptrend_strategy_keys: [DT] }, { [DT]: dtOn() })
     assert.equal(up.list.length, 0, '하락장 전용 전략이 UPTREND 에서 활성이 됐다')
   })
 
-  check('G-CN2 REGIME_PREFIX 는 3키(DOWNTREND 없음) · loadSettings 는 downtrend_* 부재 파일에서 non-null · settings 에 downtrend_* 키 0', () => {
+  check('G-CN2 REGIME_PREFIX 는 3키(DOWNTREND 없음) · loadSettings 는 downtrend_strategy_keys 를 만들지도 고치지도 않는다 · settings 의 downtrend_* 는 매핑 배열 1개', () => {
     const src = cnStrip(cnLf('engine', 'state.mjs'))
     const blk = src.slice(src.indexOf('const REGIME_PREFIX = {'), src.indexOf('}', src.indexOf('const REGIME_PREFIX = {')))
     assert.deepEqual([...blk.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]), ['UPTREND', 'SIDEWAYS', 'CORRECTION'], 'REGIME_PREFIX 키 집합이 바뀌었다 — DOWNTREND 를 넣으면 loadSettings 가 전 국면을 null 로 만든다')
-    assert.ok(!Object.keys(SEED_SETTINGS).some((k) => k.startsWith('downtrend_')), 'settings 에 downtrend_* 키가 생겼다(Q8 — on/off 는 전략 행이 소유)')
-    const root = mkdtempSync(join(tmpdir(), 'gate-cn2-'))
-    try {
-      mkdirSync(join(root, 'state'), { recursive: true })
-      writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ settings: SEED_SETTINGS }))
-      const r = spawnSync(process.execPath, ['--input-type=module', '-e',
-        `const m = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'state.mjs')).href)}); process.stdout.write(JSON.stringify(m.loadSettings() !== null))`],
-      { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 20_000 })
-      assert.equal(r.stdout, 'true', `downtrend_* 부재 settings 를 loadSettings 가 null 로 접었다: ${r.stderr}`)
-    } finally {
-      rmSync(root, { recursive: true, force: true })
+    assert.deepEqual(Object.keys(SEED_SETTINGS).filter((k) => k.startsWith('downtrend_')), ['downtrend_strategy_keys'], 'settings 의 downtrend_* 가 매핑 배열 1개가 아니다(Q8 — 상한·노출은 상수)')
+    assert.deepEqual(SEED_SETTINGS.downtrend_strategy_keys, [], '신규 설치 하락장 매핑이 [] 가 아니다(시딩 행 active:false 와 거울)')
+    const loaded = (settings) => {
+      const root = mkdtempSync(join(tmpdir(), 'gate-cn2-'))
+      try {
+        mkdirSync(join(root, 'state'), { recursive: true })
+        writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ settings }))
+        const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+          `const m = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'state.mjs')).href)}); const s = m.loadSettings(); process.stdout.write(JSON.stringify(s === null ? 'NULL' : { has: Object.hasOwn(s, 'downtrend_strategy_keys'), v: s.downtrend_strategy_keys ?? null }))`],
+        { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 20_000 })
+        return JSON.parse(r.stdout || '"ERR"')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
     }
+    assert.deepEqual(loaded(NO_DT), { has: false, v: null }, '부재 settings 에 loadSettings 가 하락장 매핑을 지어냈다(또는 null 로 접었다)')
+    assert.deepEqual(loaded(dtSet('x')), { has: true, v: 'x' }, '손상값을 loadSettings 가 고쳤다')
+    assert.deepEqual(loaded(dtSet([DT])), { has: true, v: [DT] })
   })
 
   check('G-CN3 규칙 — 부호 경계(0 은 false) · 지표 null → false · 모멘텀 조건 미포함 · triggerFrom 은 LW 와 같은 함수(리터럴 0.5 사본 0) · 시딩 행 값', () => {
@@ -27961,12 +27998,13 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
   })
 
   await check('G-CN4 ★★ screen-candidates DOWNTREND — 비활성: 락·KIS 0 · 현행 JSON / 활성: 락까지 간다 · rs 필드 · 지수 오늘 봉 제외 · --indicators 배선', async () => {
-    const run = async (strategies) => {
+    const run = async (strategies, settings = dtSet([DT])) => {
       const root = mkdtempSync(join(tmpdir(), 'gate-cn4-'))
       const stub = await agStubKis(() => null)
       try {
         mkdirSync(join(root, 'state'), { recursive: true })
         writeFileSync(join(root, 'state', 'strategies.json'), JSON.stringify({ strategies }))
+        if (settings !== 'NO_FILE') writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ settings }))
         // 살아 있는 편성 락 — 조기 반환이 락 뒤로 밀리면 exit 1 (G-AG8 과 같은 성질 측정).
         writeFileSync(join(root, 'state', 'build-plan.pid'), String(process.pid), { mode: 0o600 })
         const r = await agRun([AG_SCREEN, '--regime', 'DOWNTREND'], agStubEnv(root, stub.url), 30_000)
@@ -27983,6 +28021,12 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     assert.equal(off.hits, 0, 'KIS 를 불렀다')
     const corrupt = await run(null) // 판독 실패 = 목록 빔 = 현행 반환
     assert.equal(corrupt.code, 0, `strategies 판독 실패를 활성으로 접었다: ${corrupt.out.slice(-800)}`)
+    // CN-4 R3 — 하락장 매핑 `[]`·부재·settings 판독 실패 → 활성 전략이 켜져 있어도 현행 반환(KIS 0).
+    for (const [label, st] of [['매핑 []', dtSet([])], ['매핑 부재', NO_DT], ['settings 파일 없음', 'NO_FILE']]) {
+      const r = await run({ ...SEED_STRATEGIES, [DT]: dtOn() }, st)
+      assert.equal(r.code, 0, `${label} 인데 선발이 돌았다(exit ${r.code}): ${r.out.slice(-600)}`)
+      assert.equal(r.hits, 0, `${label} 에서 KIS 를 불렀다`)
+    }
     const on = await run({ ...SEED_STRATEGIES, [DT]: dtOn() })
     assert.equal(on.code, 1, `활성인데 락 앞에서 반환했다(exit ${on.code}): ${on.out.slice(-800)}`)
     assert.match(on.out, /계획 편성이 이미 실행 중/, '활성 경로가 편성 락에 닿지 않았다')
@@ -28029,7 +28073,7 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
   // G-CN5·G-CN6 공용 — DOWNTREND 2단계 픽스처(스텁 KIS · 재무 캐시 · 코어 스냅샷까지 깐다).
   const cnTickers = ['000660', '035420', '051910']
   const cnInd = { rs20: 0.03, rs60: 0.05, prevClose: 60_000, sma20: 55_000, prevHigh: 61_000, prevLow: 59_000 }
-  const cnFixture = (root, dtStrategy) => {
+  const cnFixture = (root, dtStrategy, dtKeys = [DT]) => {
     const stateDir = join(root, 'state')
     mkdirSync(stateDir, { recursive: true })
     mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
@@ -28045,7 +28089,7 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
       },
     }))
     // 코어 비율을 켠다 — 월간 트랙이 돌면 005930 코어 후보가 실린다(그래서 "들어가지 않는다" 가 측정된다).
-    writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, core_pct: 40, satellite_pct: 60 } }))
+    writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...dtSet(dtKeys), core_pct: 40, satellite_pct: 60 } }))
     writeFileSync(join(root, 'cache', 'factors', 'latest.json'), JSON.stringify({
       monthKey: agToday.slice(0, 7), consumedOnDate: null, forcedRebalance: true,
       coreScoring: { monthKey: agToday.slice(0, 7) }, weights: {}, scored: [{ ticker: '005930', factorScore: 1, factorRank: 1 }],
@@ -28058,10 +28102,10 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     return { stateDir, candPath }
   }
   const cnLive = (p) => ({ ...agDeadQuote(p), stck_oprc: String(p) })
-  const cnBuild = async (dtStrategy) => {
+  const cnBuild = async (dtStrategy, dtKeys = [DT]) => {
     const root = mkdtempSync(join(tmpdir(), 'gate-cn5-'))
     const stub = await agStubKis((t) => (t === '005930' ? cnLive(70_000) : cnTickers.includes(t) ? cnLive(60_000) : null))
-    const { stateDir, candPath } = cnFixture(root, dtStrategy)
+    const { stateDir, candPath } = cnFixture(root, dtStrategy, dtKeys)
     const r = await agRun([join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), '--candidates', candPath, '--dry-run'], agStubEnv(root, stub.url))
     await stub.close()
     let draft = null
@@ -28081,7 +28125,7 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
       const d = on.draft
       assert.ok(d, '초안이 없다')
       assert.equal(d.candidates.length, 2, `후보 ${d.candidates.length}건 — 상한 2 여야 한다: ${on.r.out.slice(-1200)}`)
-      assert.ok(d.candidates.every((c) => c.strategyKey === DT && c.capitalBucket === 'satellite'), `다른 키·몫이 담겼다: ${JSON.stringify(d.candidates.map((c) => [c.strategyKey, c.capitalBucket]))}`)
+      assert.ok(d.candidates.every((c) => cnState.DOWNTREND_ELIGIBLE_KEYS.includes(c.strategyKey) && c.capitalBucket === 'satellite'), `허용 목록 밖 키·다른 몫이 담겼다: ${JSON.stringify(d.candidates.map((c) => [c.strategyKey, c.capitalBucket]))}`)
       assert.equal(on.coreHits, 0, '월간 트랙에 들어가 코어 후보 시세를 조회했다')
       assert.equal(d.coreScoring, undefined, 'coreScoring 이 기록됐다 — apply-plan 이 그 달 코어를 소비 처리한다')
       assert.notEqual(d.capitalPlan.forcedRebalance, true, '월간 스냅샷의 강제 리밸런싱이 하락장 계획에 실렸다')
@@ -28097,19 +28141,25 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
       rmSync(on.root, { recursive: true, force: true })
       throw e
     }
-    const off = await cnBuild(SEED_STRATEGIES[DT])
-    try {
-      assert.equal(off.r.code, 0, off.r.out.slice(-800))
-      assert.deepEqual([off.draft.candidates.length, off.draft.buildNote], [0, '국면 DOWNTREND (allowNewEntry=false)'], '비활성 빈 계획이 현행과 다르다')
-      assert.equal(off.coreHits, 0)
-    } finally {
-      rmSync(off.root, { recursive: true, force: true })
+    // CN-4 — 꺼짐 = 하락장 매핑 `[]`(전략 행이 켜져 있어도) · 어긋남(매핑 ∧ active:false)도 꺼짐.
+    for (const [label, row, keys] of [['매핑 []', dtOn(), []], ['매핑 ∧ active:false', SEED_STRATEGIES[DT], [DT]]]) {
+      const off = await cnBuild(row, keys)
+      try {
+        assert.equal(off.r.code, 0, off.r.out.slice(-800))
+        assert.deepEqual([off.draft.candidates.length, off.draft.buildNote], [0, '국면 DOWNTREND (allowNewEntry=false)'], `${label} 빈 계획이 현행과 다르다`)
+        assert.equal(off.coreHits, 0)
+      } finally {
+        rmSync(off.root, { recursive: true, force: true })
+      }
     }
     // 소스 — 월간 트랙 우회는 예외 분기 하나에 묶여 있다.
     assert.match(cnLf('scripts', 'build-plan.mjs'), /const monthly = downtrendException\n    \? \{ top: \[\], warnings: \[\], forcedRebalance: false, coreScoring: null \}\n    : loadCoreSnapshot\(\)/, '하락장 예외일 월간 트랙 우회가 사라졌다')
   })
 
-  await check('G-CN6 ★★ apply-plan DOWNTREND 4축 — 다른 키·코어·3건·노출 21 각각 exit 1 / 정상 2건 exit 0', async () => {
+  await check('G-CN6 ★★ apply-plan DOWNTREND 4축 — 허용 목록 밖 키·코어·3건·노출 21 각각 exit 1 / 정상 2건 exit 0 · 매핑 미판독', async () => {
+    const apSrc = cnStrip(cnLf('scripts', 'apply-plan.mjs'))
+    assert.match(apSrc, /if \(!DOWNTREND_ELIGIBLE_KEYS\.includes\(c\?\.strategyKey\)\) \{/, 'apply-plan 키 축이 허용 목록 판정이 아니다')
+    assert.doesNotMatch(apSrc, /\bloadSettings\b|downtrend_strategy_keys/, 'apply-plan 이 settings·하락장 매핑을 읽는다(R6 — 새 실패 경로)')
     assert.ok(cnDraft, 'G-CN5 초안이 없다 — 이 게이트는 재지 못한다')
     const { root, stateDir, draft } = cnDraft
     const applyJs = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs')
@@ -28161,6 +28211,20 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     const body = cnStrip(cnLf('engine', 'daemon.mjs'))
     const fn = body.slice(body.indexOf('\nfunction currentRegimeParams('), body.indexOf('\n}\n', body.indexOf('\nfunction currentRegimeParams(')))
     assert.equal(fn.split('entryStrategyKeys').length - 1, 1, 'currentRegimeParams 의 entryStrategyKeys 가 1곳이 아니다')
+    // CN-4 R5 — 화이트리스트 = P1 목록 키(리터럴 0).
+    assert.ok(fn.includes('entryStrategyKeys: r.list.map((x) => x.key)'), 'entryStrategyKeys 가 P1 목록이 아니다')
+    assert.equal(/entryStrategyKeys: \[DOWNTREND_STRATEGY_KEY\]/.test(body), false, 'entryStrategyKeys 키 리터럴이 되살아났다')
+    // 값 — 데몬 셈(실제 모듈)으로 매핑 [DT] → [DT] · 매핑 [] → fallback(키 없음 · 진입 0).
+    const shim = (keys) => runShim(
+      { 'strategies.json': { strategies: { ...SEED_STRATEGIES, [DT]: dtOn() } }, 'settings.json': { settings: dtSet(keys) } },
+      "out.push(m.currentRegimeParams({ regime: 'DOWNTREND' }))",
+    )
+    const onP = shim([DT])
+    assert.equal(onP.code, 0, onP.out)
+    assert.deepEqual([onP.results[0].entryStrategyKeys, onP.results[0].maxPositions, onP.results[0].coreMaxPositions], [[DT], 2, 0], `매핑 [DT] 반환: ${JSON.stringify(onP.results[0])}`)
+    const offP = shim([])
+    assert.equal(offP.code, 0, offP.out)
+    assert.deepEqual([offP.results[0].entryStrategyKeys, offP.results[0].maxPositions, offP.results[0].allowNewEntry, offP.marker], [undefined, 0, false, null], `매핑 [] 반환(무경고 fallback): ${JSON.stringify(offP.results[0])}`)
     const dIdx = fn.indexOf("if (regime?.regime === 'DOWNTREND') {")
     assert.ok(dIdx > 0 && fn.indexOf('entryStrategyKeys') > dIdx && fn.indexOf('entryStrategyKeys') < fn.lastIndexOf('return {'), 'entryStrategyKeys 가 하락장 분기 밖에 있다 — 비-DOWNTREND 동작이 바뀐다')
     const risk = cnStrip(cnLf('engine', 'risk.mjs'))
@@ -28181,7 +28245,7 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
 
   check('G-CN9 ★★ computeDailyLossLimit — DOWNTREND + 전략 −5 → −2 · 손상 → −2 · UPTREND 무변경 · 비활성은 현행 폴백', () => {
     const today = agToday
-    const dt = (sg) => cnDaemon.computeDailyLossLimit({ regimeRaw: { regime: 'DOWNTREND', asOfDate: today }, today, settings: SEED_SETTINGS, strategies: sg, envPct: -5 })
+    const dt = (sg) => cnDaemon.computeDailyLossLimit({ regimeRaw: { regime: 'DOWNTREND', asOfDate: today }, today, settings: dtSet([DT]), strategies: sg, envPct: -5 })
     assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: -5 }) }).pct, -2, '하락장 −2 바닥이 풀렸다')
     assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: -1 }) }).pct, -1, '더 엄격한 전략값을 버렸다')
     assert.equal(dt({ [DT]: dtOn({ max_daily_loss_pct: 'x' }) }).pct, -2, '손상값이 바닥을 우회했다')
@@ -28197,11 +28261,12 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     assert.equal(up.pct, -5, 'UPTREND 가 바뀌었다')
   })
 
-  check('G-CN10 ★★ validateStrategy — 사용자 키 + DOWNTREND 거부 · 이 키 + [DOWNTREND,UPTREND] 거부 · 정원 3 거부(clamp 없음) · DOWNTREND 빼기 거부 · 상수 사본 동치', () => {
+  check('G-CN10 ★★ validateStrategy — 허용 목록 사본 = 엔진 · 사용자 키 + DOWNTREND 거부 · 이 키 + [DOWNTREND,UPTREND] 거부 · 정원 3 거부(clamp 없음) · 허용 키 행 편집 저장은 끄기 반영·켜기 400', () => {
     const sf = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategyFile.js'))
-    assert.deepEqual([sf.DOWNTREND_STRATEGY_KEY, sf.DOWNTREND_MAX_POSITIONS], [DT, cnState.DOWNTREND_MAX_POSITIONS], 'GUI 사본이 엔진 상수와 다르다')
+    assert.deepEqual([[...sf.DOWNTREND_ELIGIBLE_KEYS], sf.DOWNTREND_MAX_POSITIONS], [[...cnState.DOWNTREND_ELIGIBLE_KEYS], cnState.DOWNTREND_MAX_POSITIONS], 'GUI 사본이 엔진 상수와 다르다')
+    assert.equal(sf.DOWNTREND_STRATEGY_KEY, undefined, 'GUI 에 옛 단일 키 상수가 남았다(사본이 둘이 된다)')
     const s = SEED_STRATEGIES[DT]
-    assert.equal(sf.validateStrategy({ ...s }).ok, true, '시딩 행이 저장되지 않는다(GUI 에서 켤 수 없다)')
+    assert.equal(sf.validateStrategy({ ...s }).ok, true, '시딩 행이 저장되지 않는다')
     assert.equal(sf.validateStrategy({ ...s, active: true, max_positions: 1 }).ok, true)
     const bad = [
       ['사용자 키 + DOWNTREND', { ...s, strategy_key: 'my-dt' }],
@@ -28216,6 +28281,23 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
       assert.equal(r.ok, false, `${label} 가 저장됐다`)
       assert.ok(r.error, `${label} 사유 없음`)
     }
+    // R7-2(리뷰 판정 ②) — 허용 키 행: 끄기 입력은 반영 · false(손상)→true 는 거부 · true→true 통과 · 새 행·다른 키 무접촉.
+    const g = (next, prev) => sf.guardDowntrendActive(next, prev)
+    const off = g({ ...s, active: false }, { ...s, active: true })
+    assert.deepEqual([off.ok, off.value?.active], [true, false], '편집창의 끄기 요청을 버렸다 — 매핑 [key] 면 하락장 매수가 계속된다')
+    const onTry = g({ ...s, active: true }, { ...s, active: false })
+    assert.equal(onTry.ok, false, '편집 저장이 하락장 전략을 켰다(매핑 우회 · 옛 빌드가 켜진다)')
+    assert.match(onTry.error, /하락장 매핑에서 켭니다/)
+    assert.equal(g({ ...s, active: true }, { ...s, active: 'yes' }).ok, false, '손상 active → true 를 통과시켰다')
+    assert.deepEqual([g({ ...s, active: true }, { ...s, active: true }).ok, g({ ...s, active: true }, { ...s, active: true }).value?.active], [true, true], '켜진 행의 다른 필드 편집이 막혔다')
+    assert.equal(g({ ...s, active: true }, undefined).value?.active, true, '새 행인데 입력값을 버렸다')
+    const t = SEED_STRATEGIES['turtle-20d-breakout']
+    assert.deepEqual([g({ ...t, active: true }, { ...t, active: false }).ok, g({ ...t, active: false }, { ...t, active: true }).value?.active], [true, false], '허용 목록 밖 키의 active 편집을 막았다')
+    const ipc = cnStrip(cnLf('gui', 'main', 'strategies.ts'))
+    assert.match(ipc, /const dt = guardDowntrendActive\(check\.value, current\.strategies\[check\.value\.strategy_key\]\)\n  if \(!dt\.ok\) return \{ error: dt\.error, code: 400 \}/, 'saveStrategy 가 하락장 active 규칙을 거치지 않는다')
+    assert.match(ipc, /writeStrategy\(roots\.data, dt\.value\)/, 'saveStrategy 가 규칙 결과가 아닌 값을 쓴다')
+    assert.match(ipc, /writeMappingMirrored\(roots\.data, check\.value\)/, 'saveMapping 이 거울 쓰기를 쓰지 않는다')
+    assert.doesNotMatch(ipc, /\bwriteMapping\(/, 'saveMapping 이 거울 없는 writeMapping 을 직접 부른다')
   })
 
   await check('G-CN11 ★★ 0031 키 한정 CHECK · strategyRows(v30) 생략 · (v31) 포함 · 미러 스텁이 CHECK 를 흉내낸다 · planConfig 는 버전 생략 행을 unsyncable 로 세지 않는다', async () => {
@@ -28224,7 +28306,24 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     assert.match(sql, /'DOWNTREND' <> all\(allowed_regimes\)\n\s+or \(strategy_key = 'downtrend-rs-breakout' and allowed_regimes = array\['DOWNTREND'\]::text\[\]\)/, '0031 CHECK 가 키 한정이 아니다')
     assert.match(sql, /values \(31\) on conflict do nothing/)
     const migs = readdirSync(join(REPO_ROOT_PATH, 'supabase', 'migrations')).filter((f) => /^\d{4}_/.test(f)).sort()
-    assert.equal(migs.at(-1).slice(0, 4), '0031', '0031 이 최대 번호가 아니다(커밋 시점 최대+1)')
+    assert.equal(migs.at(-1).slice(0, 4), '0032', '0032 가 최대 번호가 아니다(커밋 시점 최대+1)')
+    // CN-4 R13 — 0032: text[] · nullable · default·검사 제약·트리거 0.
+    const sql32 = cnLf('supabase', 'migrations', migs.at(-1))
+    const addLine = sql32.split('\n').find((l) => /add column if not exists downtrend_strategy_keys text\[\]/.test(l))
+    assert.ok(addLine, '0032 에 downtrend_strategy_keys text[] 추가가 없다')
+    assert.doesNotMatch(addLine, /default|not null/i, '0032 컬럼에 default·not null 이 붙었다(R11-5)')
+    assert.doesNotMatch(sql32, /check|trigger/i, '0032 에 검사 제약·트리거가 있다(R13 — drain 정지 경로)')
+    assert.match(sql32, /values \(32\) on conflict do nothing/)
+    assert.equal(cnMap.DOWNTREND_MAPPING_SCHEMA_VERSION, 32)
+    const S1 = dtSet([DT])
+    assert.equal(Object.hasOwn(cnMap.settingsRow(S1, 31, SEED_STRATEGIES), 'downtrend_strategy_keys'), false, 'v31 DB 에 하락장 매핑을 싣는다 — PGRST204 로 settings 가 영구 실패한다')
+    assert.deepEqual(cnMap.settingsRow(dtSet([]), 32, SEED_STRATEGIES).downtrend_strategy_keys, [], 'v32 [] 를 그대로 싣지 않는다')
+    assert.deepEqual(cnMap.settingsRow(dtSet(['zz', DT]), 32, SEED_STRATEGIES).downtrend_strategy_keys, ['zz', DT], 'v32 순서·원소를 바꿨다')
+    assert.equal(Object.hasOwn(cnMap.settingsRow(NO_DT, 32, SEED_STRATEGIES), 'downtrend_strategy_keys'), false, '부재를 지어냈다')
+    const xlogs = []
+    assert.equal(Object.hasOwn(cnMap.settingsRow(dtSet('x'), 32, SEED_STRATEGIES, (m) => xlogs.push(m)), 'downtrend_strategy_keys'), false, '손상을 실었다')
+    assert.equal(xlogs.filter((l) => /downtrend_strategy_keys 컬럼 생략/.test(l)).length, 1, '손상 생략 로그가 1건이 아니다')
+    assert.match(cnLf('scripts', 'test-supabase-mirror.mjs'), /'downtrend_strategy_keys' in r\) && stubDbVersion < 32/, '미러 스텁이 0032 컬럼 부재를 흉내내지 않는다(Z-8 교훈)')
     assert.equal(cnMap.DOWNTREND_STRATEGY_SCHEMA_VERSION, 31)
     const map = { ...SEED_STRATEGIES, [DT]: dtOn() }
     assert.ok(!cnMap.strategyRows(map, 30).some((r) => r.strategy_key === DT), 'v30 에 하락장 전용 행이 실린다 — 23514 로 드레인이 멈춘다')
@@ -28287,8 +28386,8 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     }
   })
 
-  check('G-CN13 ★ 표시층(CN-2 R11·R13) — 하락장 문구가 전략 행 active 로 갈린다 · 상수 사본 = 엔진 · 렌더러 키 리터럴 0 · 용어 사전 · 용어 동형 유지', () => {
-    const tracked = spawnSync('git', ['ls-files', 'frontend/src', 'gui/renderer/src'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+  check('G-CN13 ★ 표시층(CN-2 R11·R13 · CN-4b R12) — 하락장 문구가 하락장 매핑(settings.downtrend_strategy_keys)으로 갈린다 · 상수 사본 = 엔진 · 렌더러 키 리터럴 0 · 용어 사전 · 용어 동형 유지', () => {
+    const tracked = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'frontend/src', 'gui/renderer/src'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
     assert.equal(tracked.status, 0, 'git ls-files 실패')
     const files = new Set(tracked.stdout.split(/\r?\n/).map((x) => x.trim()).filter(Boolean))
     const flat = (rel) => { assert.ok(files.has(rel), `${rel} 이 추적 파일에 없다`); return cnLf(rel).replace(/\s+/g, ' ') }
@@ -28306,14 +28405,16 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
       assert.equal(cnLf(rel).includes(DT), false, `${rel}: 전략 키 리터럴이 렌더러에 있다(Z-1 · CN)`)
     }
     // ⓑ 카드 2벌 — 같은 예외 문구 · 꺼짐 분기 · 용어 불변(G-Z11 이 개수를 잰다).
-    const EX = '하락장에서는 하락장 전용 전략 1개만 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(그 전략을 끄면 신규 진입 0).'
+    const EX = '하락장에서는 하락장 매핑에 넣은 전략만 합계 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(매핑이 비면 신규 진입 0).'
     for (const rel of ['frontend/src/components/OperatingRulesCard.tsx', 'gui/renderer/src/shared/components/OperatingRulesCard.tsx']) {
       const f = flat(rel)
       assert.equal(f.split(EX).length - 1, 1, `${rel}: 하락장 예외 문구가 1건이 아니다`)
-      assert.ok(f.includes('ex?.active'), `${rel}: 예외 문구가 전략 active 로 갈리지 않는다`)
-      assert.ok(f.includes('하락장 전용 전략이 꺼져 있습니다'), `${rel}: 꺼짐 분기 문구가 없다`)
+      assert.ok(f.includes("body.state === 'on'") && f.includes("body.state === 'off'"), `${rel}: 예외 문구가 매핑 3상태(body.state)로 갈리지 않는다`)
+      assert.equal(f.includes('ex?.active'), false, `${rel}: 판정 원천이 전략 active 로 되돌아갔다(원천은 매핑 · CN-4)`)
+      assert.equal(f.includes('하락장 전용 전략 1개만'), false, `${rel}: 옛 "1개만" 문구가 남았다`)
+      assert.ok(f.includes('하락장 매핑이 비어 있습니다(꺼짐)'), `${rel}: 꺼짐 분기 문구가 없다`)
       assert.ok(f.includes('신규 진입을 하지 않습니다. 보유 중인 종목의 손절·익절 감시만 계속됩니다.'), `${rel}: 비활성 현행 문구가 사라졌다`)
-      assert.ok(f.includes('하락장 전용 전략 상태를 확인할 수 없습니다(GUI 전략 관리 탭에서 확인)'), `${rel}: 행 없음 = 모름 문구가 없다(켜짐·꺼짐·모름 3상태)`)
+      assert.ok(f.includes('하락장 매핑 상태를 확인할 수 없습니다(GUI 전략 관리 탭에서 확인)'), `${rel}: 모름 문구가 없다(켜짐·꺼짐·모름 3상태)`)
       assert.ok(f.includes('−{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}%'), `${rel}: 일일손실 바닥이 상수가 아니다`)
     }
     // ⓒ 확인 대화 — 활성이면 "0건" 단정이 사라진다 · 판정 재료는 prop(시각·달력 재판정 0).
@@ -28321,16 +28422,36 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     for (const st of ['on', 'off', 'none']) assert.ok(dc.includes(`downtrendStrategy === '${st}'`), `C-3 확인 대화에 ${st} 분기가 없다(null=모름이 접히지 않아야 한다)`)
     assert.ok(dc.includes('전략 설정을 읽지 못했습니다'), 'C-3 null(모름) 분기 문구가 없다')
     assert.ok(dc.includes('다른 전략의 신규 진입은 0건입니다'), 'C-3 활성 문구가 없다')
+    assert.equal(dc.includes('하락장 전용 전략(상대강도 돌파)만'), false, 'C-3 활성 문구에 옛 "전략 1개" 서술이 남았다')
     assert.equal(dc.split('라 신규 진입 후보가 0건입니다').length - 1, 2, 'C-3 "0건" 단정은 꺼짐·없음 분기 2곳에만 있어야 한다(모름은 조건부 문구)')
     const app = flat('gui/renderer/src/App.tsx')
-    assert.ok(app.includes('downtrendExceptionOf(Object.values(localStrategies))'), 'App 이 로컬 전략 행으로 켜짐을 판정하지 않는다')
-    assert.ok(app.includes("!localStrategies ? null : !dtRow ? 'none' : dtRow.active !== false ? 'on' : 'off'"), 'App 의 모름(null)·없음·켜짐(active !== false)·꺼짐 4상태 판정이 아니다')
+    assert.ok(app.includes('downtrendMappingOf( strategiesHook.state?.mapping?.downtrend_strategy_keys,'), 'App 이 로컬 매핑(settings.downtrend_strategy_keys)으로 하락장 상태를 판정하지 않는다')
+    assert.equal(app.includes('downtrendExceptionOf'), false, 'App 이 옛 active 기반 판정(downtrendExceptionOf)으로 되돌아갔다')
+    // 4상태 값 단언은 test-operating-rules A2b 가 순수 함수를 실물로 태워 소유한다(여기는 배선 grep 만).
     // ⓓ 전략 탭 — DOWNTREND 전용 행은 허용 국면 고정 표시(체크박스 분기) · 옛 "금지" 단정 문구 0.
     const sv = flat('gui/renderer/src/components/StrategiesView.tsx')
     assert.ok(sv.includes("draft.allowed_regimes.includes('DOWNTREND') ? ("), '전략 탭 편집이 DOWNTREND 전용 행을 고정 표시로 분기하지 않는다')
     assert.equal(sv.includes('하락장에서는 신규 진입이 금지됩니다'), false, '전략 탭에 옛 "하락장 신규 진입 금지" 단정이 남아 있다')
     assert.equal(sv.includes('신규 진입이 자연 스킵됩니다'), false, '전략 탭 각주에 옛 "자연 스킵" 단정이 남아 있다')
+    // CN-4b R12-1~4 — 하락장 카드는 REGIMES 밖의 별도 블록 · picker 는 active 로 거르지 않는다 · 편집창 하락장 행 active 는 끄기만(켜기는 잠금).
+    assert.ok(sv.includes("const dtPool = strategyList.filter((s) => s.allowed_regimes.includes('DOWNTREND') && s.strategy_key !== CORE_STRATEGY_KEY)"), '하락장 카드 후보가 allowed_regimes 로 거르지 않는다(active 로 거르면 꺼진 키가 사라진다)')
+    assert.equal(/dtPool\s*=[^\n]*active/.test(cnLf('gui/renderer/src/components/StrategiesView.tsx')), false, '하락장 카드 후보를 active 로 거른다')
+    assert.ok(sv.includes("disabled={draft.allowed_regimes.includes('DOWNTREND') && state.strategies?.[editKey]?.active !== true}"), '편집창이 꺼진 하락장 행의 active 체크박스를 잠그지 않는다(켜기는 main 400 · 끄기만 가능)')
+    assert.ok(sv.includes('하락장 전략은 전략 관리의 하락장 매핑에서 켭니다'), '편집창에 켜기 불가 사유(main 400 문구)가 없다')
+    assert.ok(sv.includes('비어 있음 — 하락장 신규 진입 0(정상)') && sv.includes('합계 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목'), '하락장 카드 빈 상태·읽기 전용 상한 표시가 없다')
+    assert.ok(sv.includes('out.downtrend_strategy_keys = draft.downtrend_strategy_keys') && sv.includes('draft.downtrend_strategy_keys !== null'), '잠긴 하락장 칸(null)이 페이로드에서 생략되지 않는다(R8-1)')
+    assert.ok(sv.includes("켜기·끄기는 '국면별 매핑'의 하락장 칸에서 합니다"), '편집창 안내가 없다')
+    assert.equal(sv.includes('하락장 전용 전략 1개'), false, '전략 탭에 옛 "1개" 서술이 남았다')
     assert.ok(sv.includes("const REGIMES = [ { key: 'uptrend', label: 'UPTREND' }, { key: 'sideways', label: 'SIDEWAYS' }, { key: 'correction', label: 'CORRECTION' }, ] as const"), '매핑 국면이 3개가 아니다 — 하락장 전용 전략이 선택기에 제시될 수 있다')
+    // 판정 순수 함수 실물 — 웹·GUI 사본이 같은 식이고 켜짐·꺼짐·모름·없음 4상태가 접히지 않는다.
+    {
+      for (const rel of ['frontend/src/lib/operatingRules.ts', 'gui/renderer/src/shared/lib/operatingRules.ts']) {
+        const src = cnLf(rel)
+        assert.ok(src.includes('export function downtrendMappingOf'), `${rel}: downtrendMappingOf 가 없다`)
+        assert.ok(/s\.active !== false/.test(src), `${rel}: active !== false 검사(엔진 AND)가 없다`)
+        assert.ok(/!Array\.isArray\(rawKeys\)/.test(src), `${rel}: 모름(배열 아님) 분기가 없다`)
+      }
+    }
     // ⓔ 용어 사전 — DOWNTREND 항목이 예외를 말하고 aka 를 유지한다.
     const g = JSON.parse(cnLf('shared', 'glossary.json'))
     const all = []
@@ -28342,6 +28463,244 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     assert.equal(/15:20|전량 청산한다/.test(`${all[0].short}${all[0].body}`), false, 'DOWNTREND 용어에 코드에 없는 "15:20 전량 청산" 드리프트가 있다(사용자 판정: 당일 강제 청산 없음)')
     const gl = `${all[0].short}${all[0].body}`
     assert.ok(gl.includes(`최대 ${cnState.DOWNTREND_MAX_POSITIONS}종목 · 노출 ${cnState.DOWNTREND_EXPOSURE_PCT}%`), '용어 사전 하락장 상한 문구가 엔진 상수와 다르다')
+  })
+
+  // ── CN-4 신규 (§10) ──────────────────────────────────────────────────────────
+  check('G-CN14 ★★ 시딩 이행 — 부재는 이번 부팅 전 active 를 승계 · [] 채우지 않음 · 규칙 10 · strategies 손상이면 물질화 0 · 2회차 쓰기 0 · active 바이트 불변', () => {
+    const seedUrl = pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs')).href
+    const run = ({ strategies, strategiesRaw, settings, twice = false }) => {
+      const root = mkdtempSync(join(tmpdir(), 'gate-cn14-'))
+      try {
+        const sp = join(root, 'state', 'strategies.json')
+        const tp = join(root, 'state', 'settings.json')
+        mkdirSync(join(root, 'state'), { recursive: true })
+        if (strategiesRaw !== undefined) writeFileSync(sp, strategiesRaw)
+        else if (strategies !== undefined) writeFileSync(sp, JSON.stringify({ updatedAt: 'S0', strategies }))
+        if (settings !== undefined) writeFileSync(tp, JSON.stringify({ updatedAt: 'T0', settings }))
+        const before = existsSync(sp) ? readFileSync(sp, 'utf8') : null
+        const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+          `const m = await import(${JSON.stringify(seedUrl)}); const logs = []; m.ensureLocalSeed((x) => logs.push(x));` +
+          (twice ? ` const { readFileSync } = await import('node:fs'); const mid = readFileSync(${JSON.stringify(tp)}, 'utf8'); const r2 = m.ensureLocalSeed((x) => logs.push('2:' + x)); process.stdout.write(JSON.stringify({ logs, r2, same: mid === readFileSync(${JSON.stringify(tp)}, 'utf8') }))` : ' process.stdout.write(JSON.stringify({ logs }))')],
+        { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+        assert.equal(r.status, 0, r.stderr)
+        const after = JSON.parse(readFileSync(tp, 'utf8'))
+        return { ...JSON.parse(r.stdout), s: after.settings, updatedAt: after.updatedAt, before, stratAfter: existsSync(sp) ? readFileSync(sp, 'utf8') : null }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    const ON = { ...SEED_STRATEGIES, [DT]: dtOn() }
+    const { [DT]: _pre, ...PRE_CN } = SEED_STRATEGIES
+    const has = (o) => Object.hasOwn(o, 'downtrend_strategy_keys')
+    // ⓐ 빈 루트 → [] · 시딩 행 active:false
+    const a = run({})
+    assert.deepEqual(a.s.downtrend_strategy_keys, [], 'ⓐ 신규 설치 매핑이 [] 가 아니다')
+    assert.equal(JSON.parse(a.stratAfter).strategies[DT].active, false, 'ⓐ 시딩 행이 켜졌다')
+    // ⓑ CN 이전 설치(행 없음) → 행 추가 active:false · [](이번에 채운 행은 의도가 아니다)
+    const b = run({ strategies: PRE_CN, settings: NO_DT })
+    assert.deepEqual([b.s.downtrend_strategy_keys, JSON.parse(b.stratAfter).strategies[DT].active], [[], false], 'ⓑ')
+    // ⓑ' strategies 파일 부재(이번 부팅에 새로 만든 행) — 판정은 시딩값이 아니라 a.wrote 로 한다.
+    //     시딩 상수의 active 를 true 로 흉내내도(자식에서 변형) [] 여야 한다(a.wrote===0 분기 역주입 대상).
+    {
+      const root = mkdtempSync(join(tmpdir(), 'gate-cn14w-'))
+      try {
+        mkdirSync(join(root, 'state'), { recursive: true })
+        const tp = join(root, 'state', 'settings.json')
+        writeFileSync(tp, JSON.stringify({ updatedAt: 'T0', settings: NO_DT }))
+        const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+          `const m = await import(${JSON.stringify(seedUrl)}); m.STRATEGIES[${JSON.stringify(DT)}].active = true; m.ensureLocalSeed(() => {})`],
+        { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+        assert.equal(r.status, 0, r.stderr)
+        assert.deepEqual(JSON.parse(readFileSync(tp, 'utf8')).settings.downtrend_strategy_keys, [], 'ⓑ\' 이번 부팅에 만든 행의 시딩값을 사용자 의도로 읽었다')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // ⓒ CN 설치 active:false → [] · strategies 바이트 불변
+    const c = run({ strategies: SEED_STRATEGIES, settings: NO_DT })
+    assert.deepEqual(c.s.downtrend_strategy_keys, [], 'ⓒ 꺼진 설치가 켜졌다')
+    assert.equal(c.stratAfter, c.before, 'ⓒ strategies 파일을 바꿨다')
+    assert.ok(c.logs.some((l) => /누락 키 \d+건 추가: .*downtrend_strategy_keys.*승계: 꺼짐/.test(l)), `ⓒ 승계 로그: ${JSON.stringify(c.logs)}`)
+    // ⓓ CN 설치 active:true → [DT] · active 불변
+    const d = run({ strategies: ON, settings: NO_DT })
+    assert.deepEqual(d.s.downtrend_strategy_keys, [DT], 'ⓓ 켜 둔 설치의 사용 여부가 승계되지 않았다')
+    assert.equal(d.stratAfter, d.before, 'ⓓ strategies 파일(active)을 바꿨다')
+    assert.ok(d.logs.some((l) => /승계: 켜짐/.test(l)), `ⓓ 승계 로그: ${JSON.stringify(d.logs)}`)
+    // ⓔ 기존 [] + active:true → [] 그대로(채우지 않음 · 파일 재기록 0)
+    const e = run({ strategies: ON, settings: dtSet([]) })
+    assert.deepEqual([e.s.downtrend_strategy_keys, e.updatedAt], [[], 'T0'], 'ⓔ [] 를 채웠다(기록된 opt-out 이 되살아난다)')
+    // ⓕ 맵에 없는 키 → 제거(규칙 10)
+    assert.deepEqual(run({ strategies: SEED_STRATEGIES, settings: dtSet(['ghost']) }).s.downtrend_strategy_keys, [], 'ⓕ 무효 참조가 남았다')
+    // ⓖ 맵에 있는 허용 밖 키 → 무접촉(손상은 고치지 않는다)
+    const g = run({ strategies: { ...SEED_STRATEGIES, 'my-custom': { ...dtOn(), strategy_key: 'my-custom' } }, settings: dtSet(['my-custom']) })
+    assert.deepEqual([g.s.downtrend_strategy_keys, g.updatedAt], [['my-custom'], 'T0'], 'ⓖ 허용 밖 원소를 고쳤다')
+    // ⓗ strategies 손상 → 이번 부팅엔 물질화하지 않는다(의도를 모른다)
+    const h = run({ strategiesRaw: '{bad', settings: NO_DT })
+    assert.equal(has(h.s), false, 'ⓗ strategies 손상인데 하락장 매핑을 물질화했다(켜 둔 설정이 조용히 꺼진다)')
+    assert.equal(h.stratAfter, '{bad', 'ⓗ 손상 strategies 를 건드렸다')
+    // ⓘ 손상값 무접촉
+    const i = run({ strategies: ON, settings: dtSet('x') })
+    assert.deepEqual([i.s.downtrend_strategy_keys, i.updatedAt], ['x', 'T0'], 'ⓘ 손상값을 고쳤다')
+    // ⓙ 2회차 쓰기 0
+    const j = run({ strategies: ON, settings: NO_DT, twice: true })
+    assert.deepEqual([j.s.downtrend_strategy_keys, j.same, j.r2.filled.length, j.r2.removed.length], [[DT], true, 0, 0], `ⓙ 2회차가 다시 썼다: ${JSON.stringify(j.r2)}`)
+  })
+
+  check('G-CN15 ★★ 매핑 저장 거울(R9) — 켜기 settings→strategies · 끄기 strategies→settings · 첫 쓰기 직후 P1 빈 목록 · 하락장 칸 없으면 strategies 쓰기 0 · validateMapping R8', () => {
+    const req = createRequire(import.meta.url)
+    const sf = req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategyFile.js'))
+    const fsCjs = req('node:fs')
+    const { [DT]: _pre15, ...PRE_CN_MAP } = SEED_STRATEGIES
+    const base9 = Object.fromEntries(Object.entries(SEED_SETTINGS).filter(([k]) => /^(uptrend|sideways|correction)_(strategy_keys|max_positions|exposure_pct)$/.test(k)))
+    const scenario = (strategies, settings, payload) => {
+      const root = mkdtempSync(join(tmpdir(), 'gate-cn15-'))
+      const order = []
+      let mid = null
+      const orig = fsCjs.renameSync
+      try {
+        mkdirSync(join(root, 'state'), { recursive: true })
+        writeFileSync(join(root, 'state', 'strategies.json'), JSON.stringify({ updatedAt: 'S0', strategies }))
+        writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ updatedAt: 'T0', settings }))
+        const v = sf.validateMapping(payload, strategies)
+        assert.ok(v.ok, `검증 실패: ${v.error}`)
+        fsCjs.renameSync = (from, to) => {
+          orig(from, to)
+          order.push(basename(String(to)))
+          if (order.length === 1) {
+            const st = JSON.parse(readFileSync(join(root, 'state', 'settings.json'), 'utf8')).settings
+            const sg = JSON.parse(readFileSync(join(root, 'state', 'strategies.json'), 'utf8')).strategies
+            mid = resolveActiveStrategies(DTR, st, sg).list.length
+          }
+        }
+        sf.writeMappingMirrored(root, v.value)
+        fsCjs.renameSync = orig
+        return {
+          order, mid,
+          st: JSON.parse(readFileSync(join(root, 'state', 'settings.json'), 'utf8')).settings,
+          sg: JSON.parse(readFileSync(join(root, 'state', 'strategies.json'), 'utf8')).strategies,
+        }
+      } finally {
+        fsCjs.renameSync = orig
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // 켜기 — 매핑 먼저 → active:true. 첫 쓰기 직후 = 매핑 ∧ active:false = 꺼짐.
+    const on = scenario(SEED_STRATEGIES, dtSet([]), { ...base9, downtrend_strategy_keys: [DT] })
+    assert.deepEqual(on.order, ['settings.json', 'strategies.json'], '켜기 쓰기 순서가 매핑 → active 가 아니다(옛 빌드가 그 사이 켜진다)')
+    assert.equal(on.mid, 0, '켜기 중간 상태가 켜짐이다')
+    assert.deepEqual([on.st.downtrend_strategy_keys, on.sg[DT].active], [[DT], true])
+    assert.deepEqual(resolveActiveStrategies(DTR, on.st, on.sg).list.map((x) => x.key), [DT], '켜기 최종 상태가 켜짐이 아니다')
+    assert.equal(on.st.core_max_positions, SEED_SETTINGS.core_max_positions, '매핑 저장이 다른 settings 키를 지웠다')
+    // 끄기 — active:false 먼저 → 매핑.
+    const off = scenario({ ...SEED_STRATEGIES, [DT]: dtOn() }, dtSet([DT]), { ...base9, downtrend_strategy_keys: [] })
+    assert.deepEqual(off.order, ['strategies.json', 'settings.json'], '끄기 쓰기 순서가 active → 매핑이 아니다')
+    assert.equal(off.mid, 0, '끄기 중간 상태가 켜짐이다')
+    assert.deepEqual([off.st.downtrend_strategy_keys, off.sg[DT].active], [[], false])
+    // 어긋남(미포함 ∧ active:true) 상태에서 [] 저장 → active:false 로 맞춘다.
+    const fix = scenario({ ...SEED_STRATEGIES, [DT]: dtOn() }, dtSet([]), { ...base9, downtrend_strategy_keys: [] })
+    assert.deepEqual([fix.order, fix.sg[DT].active], [['strategies.json', 'settings.json'], false], '어긋남을 맞추지 않았다')
+    // 하락장 칸 없음(R8-1) — strategies 쓰기 0 · 파일의 하락장 매핑(부재 포함) 보존.
+    const none = scenario({ ...SEED_STRATEGIES, [DT]: dtOn() }, NO_DT, { ...base9 })
+    assert.deepEqual(none.order, ['settings.json'], '하락장 칸이 없는데 strategies 를 썼다')
+    assert.equal(Object.hasOwn(none.st, 'downtrend_strategy_keys'), false, '부재를 지어냈다')
+    const keep = scenario(SEED_STRATEGIES, dtSet([DT]), { ...base9 })
+    assert.deepEqual(keep.st.downtrend_strategy_keys, [DT], '하락장 칸이 없는데 파일 매핑을 덮었다')
+    // validateMapping R8
+    const V = (dt, extra = {}, sg = SEED_STRATEGIES) => sf.validateMapping({ ...base9, ...extra, ...(dt === undefined ? {} : { downtrend_strategy_keys: dt }) }, sg)
+    const absent = V(undefined)
+    assert.ok(absent.ok && !Object.hasOwn(absent.value, 'downtrend_strategy_keys'), 'R8-1 부재가 통과·출력 미포함이 아니다')
+    assert.deepEqual(V([]).value?.downtrend_strategy_keys, [], 'R8-2 [] 가 통과하지 않는다')
+    assert.deepEqual(V([DT]).value?.downtrend_strategy_keys, [DT])
+    const rejects = [
+      ['문자열', V('x')],
+      ['허용 목록 밖(맵 있음 · DOWNTREND 행)', V(['my-custom'], {}, { ...SEED_STRATEGIES, 'my-custom': { ...dtOn(), strategy_key: 'my-custom' } })],
+      ['맵에 없음', V([DT], {}, PRE_CN_MAP)],
+      ['행이 정확히 [DOWNTREND] 아님', V([DT], {}, { ...SEED_STRATEGIES, [DT]: dtOn({ allowed_regimes: ['DOWNTREND', 'UPTREND'] }) })],
+      ['중복', V([DT, DT])],
+      ['빈 문자열', V([''])],
+      ['다른 국면 배열에 허용 키', V(undefined, { uptrend_strategy_keys: ['turtle-20d-breakout', DT] })],
+    ]
+    for (const [label, r] of rejects) assert.equal(r.ok, false, `R8 ${label} 가 통과했다`)
+  })
+
+  await check('G-CN16 ★★ 동기화(R11) — v31 제외 · v32 원격 null 은 push 승격·pull 보존 · 원격 배열은 3-way · referencedKeys · configHashes 제외 모양 · PROJECTION_VERSION 1', async () => {
+    const { planConfig, configHashes, referencedKeys, canonicalHash } = await import('../engine/sync/decide.mjs')
+    const { PROJECTION_VERSION } = await import('../engine/sync/base.mjs')
+    assert.equal(PROJECTION_VERSION, 1, 'PROJECTION_VERSION 을 올렸다 — 전 설치의 기준이 무효가 된다')
+    const proj = { settingsRow: cnMap.settingsRow, strategyRows: cnMap.strategyRows }
+    const MAP = { ...SEED_STRATEGIES, [DT]: dtOn() }
+    const plan = (v, local, rSet, base = null) => planConfig(
+      { schemaVersion: v, local: { settings: local, strategies: MAP }, remote: { settings: rSet, strategies: cnMap.strategyRows(MAP, v) }, base: base === null ? null : { settings: base, strategies: Object.fromEntries(cnMap.strategyRows(MAP, v).map((r) => [r.strategy_key, canonicalHash(r)])) }, adopt: null, removedKeys: [] },
+      proj,
+    )
+    const remoteOf = (local, v, over = {}) => ({ ...cnMap.settingsRow(local, v, MAP), ...over })
+    const sAct = (p) => p.items.find((i) => i.kind === 'settings')?.action
+    // ⓐ v31 + 로컬 [DT] — unsyncable 아님 · push 행에 컬럼 없음
+    const p31 = plan(31, dtSet([DT]), null)
+    assert.equal(p31.status, 'ok', `v31 에서 settings 가 막혔다: ${JSON.stringify([p31.unsyncable, p31.conflicts])}`)
+    assert.equal(Object.hasOwn(p31.push.settings, 'downtrend_strategy_keys'), false, 'v31 push 행에 하락장 매핑이 실렸다')
+    const p31b = plan(31, dtSet([DT]), remoteOf(dtSet([DT]), 31))
+    assert.deepEqual([p31b.status, sAct(p31b)], ['ok', 'agree'], 'v31 같은 원격이 agree 가 아니다')
+    // ⓑ v32 + 원격 null + 옛 모양 기준 — 로컬 [] · [DT] 모두 push(충돌 아님) · 첫 대면(기준 없음)도 push
+    for (const keys of [[], [DT]]) {
+      const local = dtSet(keys)
+      const rNull = remoteOf(local, 32, { downtrend_strategy_keys: null })
+      const oldBase = configHashes({ schemaVersion: 32, settings: local, strategies: MAP, remoteDowntrendNull: true }, proj).settings
+      for (const [label, b] of [['옛 기준', oldBase], ['기준 없음', null]]) {
+        const p = plan(32, local, rNull, b)
+        assert.deepEqual([p.status, sAct(p)], ['ok', 'push'], `v32 원격 null · ${label} · ${JSON.stringify(keys)}: ${JSON.stringify([p.status, sAct(p), p.conflicts])}`)
+        assert.deepEqual(p.push.settings.downtrend_strategy_keys, keys, 'push 행에 로컬 매핑이 없다')
+      }
+    }
+    // ⓒ v32 + 원격 null + 다른 컬럼이 원격에서 앞섬 → pull 이어도 로컬 매핑 보존(null 을 심지 않는다)
+    {
+      const local = dtSet([DT])
+      const b = configHashes({ schemaVersion: 32, settings: local, strategies: MAP, remoteDowntrendNull: true }, proj).settings
+      const p = plan(32, local, remoteOf(local, 32, { downtrend_strategy_keys: null, core_pct: 30, satellite_pct: 70 }), b)
+      assert.deepEqual([p.status, sAct(p)], ['ok', 'pull'], `원격 앞섬이 pull 이 아니다: ${JSON.stringify([p.status, sAct(p), p.unsyncable, p.conflicts])}`)
+      assert.deepEqual([p.next.settings.core_pct, p.next.settings.downtrend_strategy_keys], [30, [DT]], 'pull 이 로컬 하락장 매핑을 null 로 덮었다')
+    }
+    // ⓓ 원격 배열 ≠ 로컬 · 기준 = 로컬 → pull 로 원격 값 수용(3-way)
+    {
+      const local = dtSet([])
+      const b = configHashes({ schemaVersion: 32, settings: local, strategies: MAP }, proj).settings
+      const p = plan(32, local, remoteOf(local, 32, { downtrend_strategy_keys: [DT] }), b)
+      assert.deepEqual([p.status, sAct(p), p.next.settings?.downtrend_strategy_keys], ['ok', 'pull', [DT]], `원격 배열 수용: ${JSON.stringify([p.status, sAct(p), p.unsyncable, p.conflicts])}`)
+    }
+    // ⓔ referencedKeys — 하락장 원소 포함(원격 전용 전략 행 pull 의 근거)
+    assert.ok(referencedKeys(dtSet(['zz-x'])).includes('zz-x'), 'referencedKeys 가 하락장 매핑 원소를 세지 않는다')
+    // ⓕ configHashes — 원격 null·미push 면 제외 모양(전체 모양과 다르다 · 다음 실행 L 과 같은 모양)
+    const full = configHashes({ schemaVersion: 32, settings: dtSet([DT]), strategies: MAP }, proj).settings
+    const cut = configHashes({ schemaVersion: 32, settings: dtSet([DT]), strategies: MAP, remoteDowntrendNull: true }, proj).settings
+    assert.notEqual(full, cut, 'configHashes 가 제외 모양을 만들지 않는다')
+    const { downtrend_strategy_keys: _x, ...rowCut } = cnMap.settingsRow(dtSet([DT]), 32, MAP)
+    assert.equal(cut, canonicalHash(rowCut), 'configHashes 제외 모양이 행에서 컬럼만 뺀 것이 아니다')
+    assert.match(cnLf('scripts', 'sync-state.mjs'), /remoteDowntrendNull = remoteSettings\?\.downtrend_strategy_keys == null &&/, 'sync-state 가 기준 해시에 원격 null 여부를 넘기지 않는다')
+  })
+
+  check('G-CN17 어긋남 — (매핑 ∧ active:false)·(미포함 ∧ active:true) 둘 다 빈 목록 · 앞쪽만 경고 1', () => {
+    const a = resolveActiveStrategies(DTR, dtSet([DT]), { ...SEED_STRATEGIES, [DT]: dtOn({ active: false }) })
+    assert.deepEqual([a.list.length, a.warnings.length], [0, 1], '매핑 ∧ active:false 가 꺼짐·경고 1 이 아니다')
+    assert.match(a.warnings[0], /GUI 매핑을 다시 저장하면 맞춰진다/)
+    const b = resolveActiveStrategies(DTR, dtSet([]), { ...SEED_STRATEGIES, [DT]: dtOn() })
+    assert.deepEqual([b.list.length, b.warnings.length], [0, 0], '미포함 ∧ active:true 가 켜졌다(어긋남이 켜짐을 만들었다)')
+    // ⓘ GUI 경고 문구 2종(렌더러 · CN-4b R12-4) — 값 단언 + 문구 상수가 카드에서 쓰인다.
+    const svSrc = cnLf('gui/renderer/src/components/StrategiesView.tsx')
+    assert.ok(svSrc.includes("const DT_MISMATCH_TEXT = '하락장 매핑과 사용 여부가 어긋납니다 — 저장하면 맞춰집니다(지금은 꺼짐으로 동작)'"), '어긋남 경고 문구 1 이 다르다')
+    assert.ok(svSrc.includes("const DT_MISMATCH_OLD_BUILD_TEXT = '다른 PC·설치본이 옛 빌드면 켜져 있을 수 있습니다'"), '어긋남 경고 문구 2(옛 빌드) 가 다르다')
+    assert.ok(svSrc.includes('{DT_MISMATCH_TEXT}') && svSrc.includes('DT_MISMATCH_OLD_BUILD_TEXT}'), '어긋남 경고가 카드에서 쓰이지 않는다')
+    // 술어 — 어긋남 = (포함 ∧ active:false) ∨ (미포함 ∧ active≠false) · 옛 빌드 경고는 뒤쪽(미포함 ∧ 켜짐)만.
+    assert.ok(svSrc.includes('dtPool.filter((s) => dtSaved.includes(s.strategy_key) === (s.active === false))'), '어긋남 술어가 (포함 === active:false) 형태가 아니다')
+    assert.ok(svSrc.includes('const dtMismatchOld = dtMismatch.some((s) => !dtSaved?.includes(s.strategy_key) && s.active !== false)'), '옛 빌드 경고 술어가 (미포함 ∧ 켜짐) 이 아니다')
+  })
+
+  check('G-CN18 ★ 확장 트립와이어 — 허용 목록이 1개가 아니면 함께 바꿀 지점을 나열하며 실패한다', () => {
+    const n = cnState.DOWNTREND_ELIGIBLE_KEYS.length
+    assert.equal(n, 1,
+      `하락장 허용 목록이 ${n}개다 — 확장 커밋은 다음을 함께 바꾸고 이 기대값을 같은 커밋에서 올린다: ` +
+        '① 사용자 승인 기록(CLAUDE.md 운영 규칙 3) ② GUI 사본 gui/main/strategyFile.ts DOWNTREND_ELIGIBLE_KEYS ' +
+        '③ 새 strategies 검사 제약 마이그레이션(0031 의 키 리터럴) ④ engine/mirror/map.mjs strategyRows·positionRow 버전 술어(키별) ' +
+        '⑤ engine/strategyRules.mjs 규칙·engine/intradayTrigger.mjs 대상 여부 ⑥ scripts/seed-strategies.mjs 시딩 행 ⑦ CN-0 같은 공급량 실측')
   })
 }
 

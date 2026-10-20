@@ -1,6 +1,6 @@
 # 스펙: 후보 CN-4 — 하락장 매핑 (`settings.downtrend_strategy_keys`)
 
-> **상태:** 📝 스펙 확정 대기(Q0 비차단) · 선행 `CN-1` `2f7b066` · `CN-2` `e198bae` (mini_pc 배포 완료 · 데몬 중지) · 🚨 리스크 로직(운영 규칙 3 예외의 저장 원천 이동) · 크기 **M** · 상위 스펙 [`CN`](WORK-2026-10-20-cn-downtrend-rs-breakout.md)
+> **상태:** 🔧 CN-4a 구현 완료(미커밋 · 리뷰 대기 · §12) · CN-4b 구현 완료(미커밋 · §13) · Q0 = 진행 · 선행 `CN-1` `2f7b066` · `CN-2` `e198bae` (mini_pc 배포 완료 · 데몬 중지) · 🚨 리스크 로직(운영 규칙 3 예외의 저장 원천 이동) · 크기 **M** · 상위 스펙 [`CN`](WORK-2026-10-20-cn-downtrend-rs-breakout.md)
 >
 > **사용자 요청(2026-10-20 원문):** *"하락장일 때 여러 전략을 추가할 수도 있는데 매핑으로 해야 하지 않을까?"* → 오케스트레이터 제안 ①~④ 를 사용자가 *"CN-4 작업해"* 로 수용.
 > ① GUI 매핑에 하락장 칸(여러 전략 · 우선순위) ② 하락장 칸 후보 = 코드 허용 목록 `DOWNTREND_ELIGIBLE_KEYS`(현재 1개)만 — 확장은 운영 규칙 3 상 사용자 승인 커밋 ③ 합산 상한 불변(보유 합계 ≤ 2 · 노출 ≤ 20% · 일일손실 −2% 바닥) ④ 켜기/끄기는 매핑 포함 여부로 단일화(`active` 와 이중 원천 금지 — 관계 정의).
@@ -93,7 +93,7 @@
 
 **R7 `validateStrategy` (P6 · `gui/main/strategyFile.ts`).**
 1. `DOWNTREND` 를 담을 수 있는 키 = GUI 사본 `DOWNTREND_ELIGIBLE_KEYS` 의 원소(현행 리터럴 비교를 `includes` 로) · 정확히 `['DOWNTREND']` · 정원 1~2 — 문구·거부 규약 현행 유지(⛔ clamp).
-2. **허용 키 행의 `active` 는 전략 편집 저장이 바꾸지 않는다** — main 의 저장 핸들러가 기존 파일 값을 유지한다(입력값 무시 · 행이 새로 생기는 경우만 입력값 · 렌더러는 체크박스를 그리지 않는다). 쓰는 주체는 R9 하나다.
+2. **허용 키 행의 `active` — 편집 저장은 끄기만 반영한다** (2026-10-20 리뷰 차단 `live:` → 오케스트레이터 판정 ②). `active:false` 입력은 그대로 반영(AND 상 언제나 꺼짐 · 옛 빌드도 꺼짐) · false(손상 포함)→true 는 400 거부(*"하락장 전략은 전략 관리의 하락장 매핑에서 켭니다"*) · true→true·새 행·다른 키는 무접촉(`strategyFile.ts::guardDowntrendActive`). ⛔ 끄기 요청을 조용히 버리지 마라(ok 인데 켜진 채 남으면 매핑 [key] 에서 하락장 매수가 계속된다). 켜는 주체는 R9 하나다.
 
 **R8 `validateMapping` (P6).**
 1. 입력에 `downtrend_strategy_keys` 가 **없으면 통과하고 출력에도 싣지 않는다** — `writeMapping` 병합이 파일의 현재 상태(부재 포함)를 보존한다. 렌더러는 저장된 매핑에 이 키가 없으면 하락장 칸을 잠그고 페이로드에서 뺀다(R12-3).
@@ -272,6 +272,39 @@ notify pgrst, 'reload schema';
 3. **GUI:** 전략 탭 하락장 카드에서 추가·제거·순서 → 저장 → `settings.json` 배열과 `strategies.json` 의 그 행 `active` 가 함께 바뀜 · 편집창에 그 행 `active` 체크박스 없음 · 다른 국면 카드 picker 에 그 전략 없음 · 키 부재 파일에서 카드 잠금.
 4. **원격:** 0032 적용 전(v31) `sync-state` → settings `unsyncable` 아님 · 데몬 기동 후 v32 · settings 행 `downtrend_strategy_keys` 가 로컬과 같음 · 웹 운용 원칙 카드 3상태 전이(모름 → 꺼짐/켜짐).
 5. **드라이런(첫 DOWNTREND + 매핑 `[key]`일 · 백로그 🔬 `CN` 행에 합친다):** CN §10-2 항목 그대로 + 1단계 문구에 전략 이름 · 매핑 `[]` 날 CN 비활성 회귀(§10-3)와 동일.
+
+---
+
+## 12. 구현 기록 — CN-4a (trading-engineer · 2026-10-20 · 미커밋 · 리뷰 대기)
+
+**범위:** R1·R3·R5·R6·R7·R8·R9·R10·R11·R13·R14 · §4.1 · 게이트 G-CN1·2·4·5·6·7·10·11 갱신 + G-CN14~18 신규 · CLAUDE.md 규칙 3·헤더 CN 조항(§8 문안) · 문서(ARCHITECTURE §4.1 · SystemDesign settings 각주 · TradingStrategy 제약 #2 표 · CN 스펙 R1-3 각주). R4 실측: `build-plan` 의 `downtrendException` 은 `activeStrategies.length > 0` 만 보고 키 리터럴 0건 → 코드 무변경.
+
+**검증:** `test-gate` 1013건 ✅ · ❌ 1건 = O-3(기존) · 역주입 15종(G-CN1 ×3 · 2 · 4 · 6 · 7 · 11 · 14 ×3 · 15(쓰기 순서 · build:main 재빌드) · 16 ×2 · 18) 전부 exit 1 → 원복 · `test-supabase-mirror` 609 ✅ · `test-operating-rules` 29 ✅ · `test-glossary` ✅ · `test-env-config`·`test-account-lock`·`test-eodexit-settle` ✅ · `test-command-queue` 4건 ❌ 는 변경 전과 동일(기존) · `build:main`·`build:renderer`·gui `tsc --noEmit` ✅ · §11-2 이행 실물(임시 `STOCK_ROOT` · 시딩 CLI): `active:false` → `[]` · `active:true` → `["downtrend-rs-breakout"]` · strategies 바이트 불변 · 2회차 채움 0.
+
+**스펙과 다른 점 (리뷰 확인 요청):**
+1. **P1 — 순회 후 목록이 비면 상한 0**(`empty(warnings)`). R1-5 의 "목록 길이와 무관한 상수" 는 통과 원소가 있을 때만 적용했다 — 빈 목록이면 데몬은 어차피 fallback(상한 0)이고 다른 국면의 빈 반환과 같은 모양이다.
+2. **R9 끄는 키 조건을 `!after && active !== false` 하나로** — 스펙의 `before && !after` 중 `active` 가 이미 `false` 인 경우는 쓰기가 무변경이라 생략했다(결과 동일 · 쓰기 수만 줄었다).
+3. **R7-2 는 리뷰 판정 ②로 정정했다**(위 R7-2 본문) — 첫 구현(`keepMirroredActive` · 기존 값 유지)은 편집창의 끄기 요청을 조용히 버려 차단(`live:`)됐다. 현행 `guardDowntrendActive`: 끄기 반영 · false(손상 포함)→true 거부. 게이트 G-CN10 · 빌드 산출물 신선도 G-CN0.
+4. **R11-2ⓒ 승격은 로컬 투영에 컬럼이 실릴 때만** — 로컬이 부재·손상이면 올릴 값이 없어 승격하면 매 실행 헛 push 가 된다.
+5. **R11 의 v32 판정은 상수 대신 투영에 묻는다**(`settingsRow({id:1, downtrend_strategy_keys: []}, v)` 가 컬럼을 싣는가) — `decide.mjs` 는 `node:crypto` 외 import 0 규약(G-AU1 ⓓ)이라 버전 상수 사본을 두지 않았다.
+6. **R11-2ⓓ `configHashes` 에 인자 `remoteDowntrendNull` 추가** — `sync-state` 가 *원격 값 null ∧ 이번 push 행에 컬럼 없음* 으로 계산해 넘긴다.
+7. **R14 이름은 P1 목록의 `display_name`**(`premarket.mjs::downtrendNames` · 판독 실패면 이름 생략). 활성 판정 원천은 그대로 선발 출력(`reason`).
+8. **G-CN17 의 GUI 경고 문구 2종 값 단언은 CN-4b(렌더러) 몫으로 남겼다** — 이번 게이트는 엔진 축만.
+9. **목록 밖 게이트·픽스처 갱신**(의도적 · 새 키 반영): `G-N5`(조건 = 매핑 `[]`) · `G-N6d`·`G-D45c`·`G-CN9` 픽스처에 매핑 키 · `G-AH8` grep(둘째 인자 `loadSettings()`) · `G-CK7` 시드 왕복을 v32 에서 · `test-supabase-mirror` 의 "DOWNTREND 무경고" 단언을 `[]`(무경고)·부재(경고) 2건으로 · 미러 스텁에 0032 컬럼 흉내(PGRST204 · 22P02) + CN-4 블록.
+10. **부재 경고는 데몬 fallback 경보(`활성 전략 결정 실패` · 하루 1회 마커)로 나간다** — 안내 문구는 공용(*"GUI 전략 탭에서 국면별 전략을 선택하세요"*)이다. 정상 경로에선 데몬 부팅의 `ensureLocalSeed` 가 먼저 물질화하므로 strategies 판독 실패일 때만 닿는다.
+11. ⚠️ **CN-4a 단독 배포 금지 — CN-4b 와 같은 커밋·같은 날.** 4a 만 들어가면 렌더러가 하락장 칸을 보내지 않고(R8-1 · 거울 단계 생략) 편집창의 `active` 체크박스는 R7-2 로 **끄기만** 반영되고 켜기는 400 이라 **GUI 에서 하락장 전략을 켤 길이 없다**(끄기는 가능 · 엔진 동작은 이행된 매핑 그대로 · 안전 방향).
+
+`rg "DOWNTREND_STRATEGY_KEY|downtrend" scripts/test-*.mjs` 표(바뀌는 것·그대로인 것)는 리뷰 요청에 첨부한다.
+
+---
+
+## 13. 구현 기록 — CN-4b (dashboard-designer · 2026-10-20 · 미커밋 · 리뷰 대기)
+
+**범위:** R12 전부 — 전략 탭 하락장 카드(`REGIMES` 밖 별도 블록 · picker = 허용 국면에 DOWNTREND 든 행 · `active` 로 거르지 않음 · 빈 목록 허용 · ▲▼ 우선순위 · 상한 2·노출 20%·−2% 읽기 전용 · 키 부재면 잠금+페이로드 생략) · 어긋남 경고(G-CN17 문구 2종) · 운용 원칙 카드 2벌·C-3 판정 원천 `active` → 매핑(`downtrendMappingOf` 순수 함수 2벌 · 켜짐/꺼짐/없음/모름) · 웹 `Settings.downtrend_strategy_keys?` (부재·null = 모름) · 용어 사전 · G-CN13 갱신 · G-CN17 GUI 문구 단언 · `test-operating-rules` A2b 재작성.
+
+**스펙과 다른 점:** (1) 편집창 `active` 체크박스는 *제거*가 아니라 **끄기만 가능** — 4a 리뷰 수정(main: 하락장 행 false→true 는 400)에 맞춰 저장값이 꺼짐이면 잠그고 사유를 표시, 켜짐이면 해제 가능(끄기). (2) 우선순위는 드래그 대신 ▲▼ 버튼. (3) 하락장 행 목록 배지: 매핑이 있으면 `하락장 매핑됨/미사용`이 `활성/비활성`을 대신한다.
+
+**검증:** `test-gate` 1014 ✅ · ❌ 1건 = O-3(기존) · 역주입 2종(G-CN13: 웹 카드 판정을 `ex?.active` 로 복원 · G-CN17: GUI 경고 문구 변경) 각각 exit 1 확인 후 원복 · `test-operating-rules` 29 ✅ · `test-glossary` ✅ · `build:renderer`·`build:main`·gui/web `tsc --noEmit` ✅.
 
 ---
 

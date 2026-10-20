@@ -80,6 +80,15 @@ export const CORE_MAX_SCHEMA_VERSION = 27
  */
 export const COMMISSION_SCHEMA_VERSION = 30
 
+/**
+ * `settings.downtrend_strategy_keys`(하락장 매핑)를 만든 마이그레이션 번호 (후보 CN-4 · 0032).
+ *
+ * 미만인 DB 에는 그 컬럼이 없다 — 실으면 PATCH 가 PGRST204 로 영구 실패한다(settings 는 drain 맨 앞).
+ * `CORE_MAX_SCHEMA_VERSION` 과 같은 형태의 가드이고 같은 이유다. 0032 는 default·CHECK·FK 트리거가 없어
+ * 32 이상에서는 이 컬럼이 drain 을 멈출 경로가 없다.
+ */
+export const DOWNTREND_MAPPING_SCHEMA_VERSION = 32
+
 // ---------------------------------------------------------------------------
 // positions
 // ---------------------------------------------------------------------------
@@ -587,6 +596,22 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
       log?.(
         `settings.commission_pct 컬럼 생략 — 유한한 숫자가 아님 (${JSON.stringify(v)}) ` +
           `(표시 축 · 매매 무관 · GUI 전략 탭에서 고치면 해소)`,
+      )
+    }
+  }
+
+  // ★ CN-4 R10 — 하락장 매핑(표시 축 · 동기화 원천). 판정 기준은 "DB(text[] · nullable · 제약 0)가 받는가"
+  //   하나 — 원소가 전부 비어 있지 않은 문자열이면 **그대로**(`[]` 포함 · 허용 목록 밖 원소도 싣는다 =
+  //   왕복 무손실 · 판정은 엔진 P1 소유). 부재는 생략(지어내지 않는다) · 그 밖은 생략 + 로그.
+  //   ⛔ 원소 필터·정렬·중복 제거 금지(배열 순서 = 우선순위).
+  if (schemaVersion >= DOWNTREND_MAPPING_SCHEMA_VERSION && settings.downtrend_strategy_keys !== undefined) {
+    const v = settings.downtrend_strategy_keys
+    if (Array.isArray(v) && v.every((k) => typeof k === 'string' && k !== '')) {
+      capCols.downtrend_strategy_keys = v.map(String)
+    } else {
+      log?.(
+        `settings.downtrend_strategy_keys 컬럼 생략 — 문자열 배열이 아님 (${JSON.stringify(v)}) ` +
+          `(표시 축 · 매매 무관 · GUI 전략 탭 하락장 칸에서 다시 저장하면 해소)`,
       )
     }
   }

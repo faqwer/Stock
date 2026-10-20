@@ -335,13 +335,21 @@ const REGIME_PREFIX = {
 const CORE_STRATEGY_KEY = 'core-monthly-factor'
 
 /**
- * DOWNTREND 예외의 전부 (`CN` · 운영 규칙 3 · 2026-10-20 사용자 승인 Q1).
- * 하락장에서 신규 진입이 가능한 전략 키는 **이 리터럴 하나**다 — 사본을 만들지 마라
- * (GUI 는 엔진 import 가 불가해 `gui/main/strategyFile.ts` 에 1벌 · DB 는 `0031` CHECK).
+ * DOWNTREND 예외 (`CN` · `CN-4` · 운영 규칙 3 · 2026-10-20 사용자 승인 Q1).
+ * 하락장 전용 전략의 정체성 키 — 진입 가능 여부는 아래 허용 목록 ∩ 하락장 매핑이 정한다
+ * (GUI 는 엔진 import 가 불가해 `gui/main/strategyFile.ts` 에 사본 1벌 · DB 는 `0031` CHECK).
  * 상한 두 값은 **상수**다(설정 아님 · Q8) — 국면 표(`decide-regime` REGIME_TABLE.DOWNTREND)는
  * 불변이고 예외는 전략 축에서만 연다. 넓히는 변경은 사용자 재승인 사항이다.
  */
 export const DOWNTREND_STRATEGY_KEY = 'downtrend-rs-breakout'
+/**
+ * 하락장 **허용 목록** (`CN-4` · 운영 규칙 3) — 하락장 매핑(`settings.downtrend_strategy_keys`)에
+ * 들어가 진입할 수 있는 키는 이 목록의 원소뿐이다. 원본은 여기 1벌이고 GUI 사본은
+ * `gui/main/strategyFile.ts`(G-CN10 이 동치를 잰다) · DB 는 `0031` CHECK 리터럴이다.
+ * ⛔ 키를 더하는 것은 사용자 승인 커밋이다 — 함께 바꿀 지점은 G-CN18 이 나열한다.
+ * `DOWNTREND_STRATEGY_KEY` 는 그 전략의 정체성(트리거·시딩·DB 버전 술어)으로 남는다.
+ */
+export const DOWNTREND_ELIGIBLE_KEYS = Object.freeze([DOWNTREND_STRATEGY_KEY])
 export const DOWNTREND_MAX_POSITIONS = 2
 export const DOWNTREND_EXPOSURE_PCT = 20
 
@@ -351,7 +359,7 @@ export const DOWNTREND_EXPOSURE_PCT = 20
  * 국면 → `settings.<regime>_strategy_keys` 배열 → strategies 조회. 배열 순서가 곧 우선순위다
  * (사용자 GUI 편집 순서) — 재정렬하지 않는다. 배제된 key 마다 warning 1건을 남긴다(조용히 접지
  * 않는다). 국면 미판정은 매핑이 없어 자연 빈 목록이고 **경고 대상이 아니다.** DOWNTREND 는
- * 키 리터럴 1개만 보는 전용 분기다(`CN` R1 · 비활성·부재면 빈 목록 · 무경고).
+ * 하락장 매핑(`downtrend_strategy_keys`)을 허용 목록으로 거르는 전용 분기다(`CN-4` R1 · `[]` 는 무경고).
  *
  * @param {{regime?: string}|null} regimeData state/regime.json 로드 결과 **객체**(regime 필드만 본다)
  * @param {object|null} settings loadSettings() 반환값
@@ -363,17 +371,55 @@ export function resolveActiveStrategies(regimeData, settings, strategies) {
   const empty = (warnings) => ({ list: [], warnings, regimeMaxPositions: 0, regimeExposurePct: 0 })
   const regimeName = regimeData?.regime
   if (regimeName === 'DOWNTREND') {
-    // CN R1 — 설정 배열을 읽지 않고 **키 리터럴 1개만** 본다(P1). 부재·비활성·국면 불일치는
-    // opt-out 정상 상태라 **무경고**다(매일 울리면 경보 피로 · 손상 판정은 다른 국면이 소유).
+    // CN-4 R1 — 하락장 매핑 배열을 순회한다: 허용 목록 ∩ 맵 존재 ∩ active !== false ∩ allowed_regimes
+    // 정확히 ['DOWNTREND']. 상한·노출은 목록 길이와 무관한 상수다(합산 상한).
     // ⛔ REGIME_PREFIX 에 DOWNTREND 를 넣지 마라 — loadSettings 승계 루프가 null 을 낸다.
-    if (!strategies || typeof strategies !== 'object') return empty([])
-    const s = strategies[DOWNTREND_STRATEGY_KEY]
-    const ar = s?.allowed_regimes
-    if (!s || typeof s !== 'object' || s.active === false ||
-        !Array.isArray(ar) || ar.length !== 1 || ar[0] !== 'DOWNTREND') return empty([])
+    // ⛔ `[]` 에 경고를 붙이지 마라 — 사용자가 끈 정상 opt-out 이다(다른 국면의 `[]` 와 다르다 ·
+    //    매일 울리면 경보 피로). 부재·손상·배제 원소는 경고한다(모르는 채 조용히 0 이 되지 않게).
+    if (!settings || typeof settings !== 'object') {
+      return empty(['settings 없음 — DOWNTREND 활성 전략 결정 불가'])
+    }
+    const keys = settings.downtrend_strategy_keys
+    if (keys === undefined) return empty(['settings.downtrend_strategy_keys 없음 — 시딩 전 · 하락장 진입 0'])
+    if (!Array.isArray(keys)) {
+      return empty([`settings.downtrend_strategy_keys 가 배열이 아님 (${JSON.stringify(keys)}) — 하락장 진입 0`])
+    }
+    if (keys.length === 0) return empty([])
+    if (!strategies || typeof strategies !== 'object') {
+      return empty(['strategies 없음 — DOWNTREND 활성 전략 조회 불가'])
+    }
+    const list = []
+    const warnings = []
+    const seen = new Set()
+    for (const key of keys) {
+      if (seen.has(key)) continue
+      seen.add(key)
+      // 코어 키도 허용 목록 밖이라 여기서 잡힌다(별도 분기 불필요).
+      if (!DOWNTREND_ELIGIBLE_KEYS.includes(key)) {
+        warnings.push(`${key} 는 하락장 허용 목록 밖 — 제외`)
+        continue
+      }
+      const s = strategies[key]
+      if (!s || typeof s !== 'object') {
+        warnings.push(`strategy_key=${key} 가 strategies 에 없음 (DOWNTREND)`)
+        continue
+      }
+      // 매핑과 active 는 AND — 어긋남(손편집·옛 빌드 GUI·쓰기 중단)은 언제나 꺼짐 쪽이다(§2.2).
+      if (s.active === false) {
+        warnings.push(`${key} 매핑에는 있으나 사용 꺼짐(active:false) — 제외 · GUI 매핑을 다시 저장하면 맞춰진다`)
+        continue
+      }
+      const ar = s.allowed_regimes
+      if (!Array.isArray(ar) || ar.length !== 1 || ar[0] !== 'DOWNTREND') {
+        warnings.push(`strategy_key=${key} 의 allowed_regimes 가 정확히 ['DOWNTREND'] 가 아님 — 제외`)
+        continue
+      }
+      list.push({ strategy: s, key })
+    }
+    if (list.length === 0) return empty(warnings)
     return {
-      list: [{ strategy: s, key: DOWNTREND_STRATEGY_KEY }],
-      warnings: [],
+      list,
+      warnings,
       regimeMaxPositions: DOWNTREND_MAX_POSITIONS,
       regimeExposurePct: DOWNTREND_EXPOSURE_PCT,
     }

@@ -84,7 +84,6 @@ import {
   readJSON,
   readJSONLTolerant,
   resolveActiveStrategies,
-  DOWNTREND_STRATEGY_KEY,
   DOWNTREND_MAX_POSITIONS,
   resolveActiveStrategy,
   statePath,
@@ -675,14 +674,14 @@ function currentRegimeParams(regime) {
 
   lastFallbackCause = null // 복구되면 리셋 — 재발 시 다시 한 번 찍힌다
   if (regime?.regime === 'DOWNTREND') {
-    // CN R8-1 — 하락장 예외. 목록은 resolveActiveStrategies 가 키 리터럴 1개로만 만든다(P1).
-    // `entryStrategyKeys` 는 **여기서만** 싣는다 — evaluateEntry 가 그 밖 후보를 거부한다(P5).
-    // 코어 신규 0 · 국면 상한은 상수(settings 무관).
+    // CN R8-1 · CN-4 R5 — 하락장 예외. 목록은 resolveActiveStrategies 가 허용 목록 ∩ 하락장 매핑으로
+    // 만든다(P1). `entryStrategyKeys` 는 **여기서만** 싣는다 — evaluateEntry 가 그 밖 후보를 거부한다(P5 ·
+    // 매핑에서 뺀 키의 손편집 계획도 여기서 막힌다). 코어 신규 0 · 국면 상한은 상수(합산 · 목록 길이 무관).
     return {
       maxPositions: DOWNTREND_MAX_POSITIONS,
       coreMaxPositions: 0,
       allowNewEntry: r.list.some((x) => x.strategy.allow_new_entry),
-      entryStrategyKeys: [DOWNTREND_STRATEGY_KEY],
+      entryStrategyKeys: r.list.map((x) => x.key),
     }
   }
   return {

@@ -131,31 +131,35 @@ function RuleBodyView({ row }: { row: RuleRow }) {
 
   // 하락장은 매핑 자체가 없다(v6 C-3). "전략 없음"으로 접지 않고 **무슨 일이 일어나는지**를 쓴다.
   if (body.kind === 'no-entry') {
-    const ex = body.exception
-    // ★ `CN` — 하락장은 **하락장 전용 전략 1개만** 예외다. 판정 재료는 받은 전략 행의 `active` 뿐이다
-    //   (시각·달력 재판정 금지 · `AH`). 꺼져 있거나 행이 없으면 현행 문구 그대로 — 거짓 약속을 하지 않는다.
-    if (ex?.active) {
+    // ★ `CN-4` — 하락장은 **하락장 매핑에 넣은 전략만** 예외다(허용 목록 ∩ 매핑 ∩ active). 판정 재료는 받은
+    //   `settings.downtrend_strategy_keys` 와 전략 행뿐이다(시각·달력 재판정 금지 · `AH`). 켜짐·꺼짐·모름 3상태 —
+    //   컬럼이 없거나 `null`(v32 미만·데몬 미push)이면 **모름**이고 꺼짐으로 접지 않는다.
+    if (body.state === 'on') {
       return (
         <>
           <p className={styles.plain}>
-            하락장에서는 하락장 전용 전략 1개만 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(그 전략을 끄면
+            하락장에서는 하락장 매핑에 넣은 전략만 합계 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(매핑이 비면
             신규 진입 0). 노출 {DOWNTREND_EXCEPTION_EXPOSURE_PCT}% 이하 · 하루 보유(익일 시가 청산) · 일일 손실 한도
             −{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}% 보다 느슨해질 수 없습니다. 다른 전략과 월간 보유는 신규 진입을 하지 않고, 보유 중인 종목의
             손절·익절 감시는 계속됩니다.
           </p>
-          <p className={styles.plain}>
-            <strong>{ex.display_name}</strong> <code className={styles.code}>{ex.strategy_key}</code>
-          </p>
-          <StrategyParams s={ex} />
+          {body.mapped.map((m) => (
+            <div key={m.strategy_key}>
+              <p className={styles.plain}>
+                <strong>{m.display_name}</strong> <code className={styles.code}>{m.strategy_key}</code>
+              </p>
+              <StrategyParams s={m} />
+            </div>
+          ))}
         </>
       )
     }
     return (
       <p className={styles.plain}>
         신규 진입을 하지 않습니다. 보유 중인 종목의 손절·익절 감시만 계속됩니다.
-        {ex
-          ? ' 하락장 전용 전략이 꺼져 있습니다.'
-          : ' 하락장 전용 전략 상태를 확인할 수 없습니다(GUI 전략 관리 탭에서 확인).'}
+        {body.state === 'off'
+          ? ' 하락장 매핑이 비어 있습니다(꺼짐).'
+          : ' 하락장 매핑 상태를 확인할 수 없습니다(GUI 전략 관리 탭에서 확인).'}
       </p>
     )
   }

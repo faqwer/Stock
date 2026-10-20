@@ -221,7 +221,7 @@ export interface Strategy {
 /**
  * settings 테이블 row — 단일 행(`id = 1`).
  *
- * **DOWNTREND 컬럼이 없다**(v6 C-3). 하락장은 매핑 조회 자체를 하지 않고 신규 진입이
+ * **DOWNTREND 상한·노출 컬럼은 없다**(상수 · v6 C-3) — 하락장 매핑은 `downtrend_strategy_keys` 하나뿐이다(`CN-4`). 신규 진입이
  * 코드 게이트에서 막힌다 — 화면도 그 국면을 "전략 없음"이 아니라 "신규 진입 금지"로 쓴다.
  */
 export interface Settings {
@@ -247,6 +247,11 @@ export interface Settings {
   uptrend_max_positions: number | null
   sideways_max_positions: number | null
   correction_max_positions: number | null
+  /**
+   * 하락장 매핑 (`CN-4` · 0032/v32 · 허용 목록 원소만 · 순서 = 우선순위 · `[]` = 꺼짐(정상)).
+   * **선택·nullable** — 컬럼이 없거나(v32 미만) `null`(데몬이 아직 안 올림)이면 **모름**이다(꺼짐 아님).
+   */
+  downtrend_strategy_keys?: string[] | null
   updated_at: string
 }
 

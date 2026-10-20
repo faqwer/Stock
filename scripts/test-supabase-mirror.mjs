@@ -251,8 +251,11 @@ eq('CORRECTION → bollinger-lower-reversion',
   stateM.resolveActiveStrategy({ regime: 'CORRECTION' }, S_SETTINGS, S_STRATS).key, 'bollinger-lower-reversion')
 eq('★ DOWNTREND → null (C-3: 매핑 자체가 없다)',
   stateM.resolveActiveStrategy({ regime: 'DOWNTREND' }, S_SETTINGS, S_STRATS).key, null)
-eq('★ DOWNTREND 는 경고도 없다 (신규 진입 스킵의 자연 경로)',
-  stateM.resolveActiveStrategy({ regime: 'DOWNTREND' }, S_SETTINGS, S_STRATS).warning, null)
+// CN-4 — 하락장 매핑 `[]` 는 정상 opt-out 이라 무경고 · 부재(시딩 전)는 경고 1건.
+eq('★ DOWNTREND 매핑 [] 은 경고도 없다 (신규 진입 스킵의 자연 경로)',
+  stateM.resolveActiveStrategy({ regime: 'DOWNTREND' }, { ...S_SETTINGS, downtrend_strategy_keys: [] }, S_STRATS).warning, null)
+ok('★ DOWNTREND 매핑 부재는 경고가 있다 (시딩 전 · CN-4 §2.1)',
+  /downtrend_strategy_keys 없음/.test(stateM.resolveActiveStrategy({ regime: 'DOWNTREND' }, S_SETTINGS, S_STRATS).warning ?? ''))
 // 매핑된 키가 strategies 에 없음 → null + warning (fail-closed 원천)
 const missing = stateM.resolveActiveStrategy(
   { regime: 'UPTREND' }, S_SETTINGS,
@@ -630,6 +633,17 @@ const server = createServer((req, res) => {
       if (rowsX.some((r) => 'commission_pct' in r && !(typeof r.commission_pct === 'number' && Number.isFinite(r.commission_pct)))) {
         res.writeHead(400, { 'content-type': 'application/json' })
         return res.end('{"code":"22P02","message":"invalid input syntax for type double precision"}')
+      }
+      // ★ 후보 CN-4 — 0032 의 `downtrend_strategy_keys`(text[] · nullable · 제약 0)를 흉내낸다. 0032 미만 DB 에
+      //   실으면 PGRST204(컬럼 부재) · 문자열 배열이 아니면 22P02. 스키마 가드·컬럼 단위 생략이 빠지면 400 이다.
+      if (rowsX.some((r) => 'downtrend_strategy_keys' in r) && stubDbVersion < 32) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"PGRST204","message":"Could not find the \'downtrend_strategy_keys\' column of \'settings\' in the schema cache"}')
+      }
+      if (rowsX.some((r) => 'downtrend_strategy_keys' in r && r.downtrend_strategy_keys !== null &&
+        !(Array.isArray(r.downtrend_strategy_keys) && r.downtrend_strategy_keys.every((k) => typeof k === 'string')))) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"22P02","message":"malformed array literal"}')
       }
     }
     if (req.method === 'POST' && req.url.startsWith('/rest/v1/settings')) {
@@ -1252,6 +1266,53 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   ok('★ CN strategyRows(버전 부재) 는 생략한다 (모르면 드레인을 멈출 수 있는 행을 보내지 않는다)',
     !map.strategyRows(ON).some((r) => r.strategy_key === DT))
   eq('★ CN 다른 행 수는 버전과 무관하다', map.strategyRows(ON, 30).length, map.strategyRows(ON, 31).length - 1)
+}
+
+// ── ★★ 후보 CN-4 G-CN11 — 하락장 매핑 컬럼은 원격 v32 이상에서만 · v31 에서도 settings PATCH 가 받아진다
+//    스텁이 0032 컬럼(text[] · 제약 0)과 0032 미만의 컬럼 부재(PGRST204)를 흉내낸다(`Z-8` 교훈 — DB 가 payload 를 받는지).
+{
+  const DT = 'downtrend-rs-breakout'
+  const patches = (from) => seen.slice(from).filter((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))
+  const failedLog = (from) => seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs') && /settings push 실패/.test(q.body))
+  ok('CN-4 전제: 스텁 프로젝트가 0032 이상이다', LATEST >= map.DOWNTREND_MAPPING_SCHEMA_VERSION, `v${LATEST}`)
+  eq('CN-4 DOWNTREND_MAPPING_SCHEMA_VERSION 은 32', map.DOWNTREND_MAPPING_SCHEMA_VERSION, 32)
+  // ⓐ v32 — [key] 가 그대로(순서 보존) PATCH 본문에 실리고 DB 가 받는다.
+  {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    mirror.markSettings({ ...SEED_SETTINGS, downtrend_strategy_keys: [DT] }, SEED_STRATEGIES)
+    ok('CN-4 v32 PATCH 가 나간다', await waitFor(() => patches(from).length > 0))
+    eq('★★ CN-4 v32 PATCH 본문에 하락장 매핑이 그대로 실린다', JSON.parse(patches(from)[0].body).downtrend_strategy_keys, [DT])
+    await new Promise((r) => setTimeout(r, 1200))
+    ok('★★ CN-4 v32 스텁 제약 통과 — settings push 실패 로그 0건', !failedLog(from))
+    await mirror.stopMirror({ mode: 'paper', running: false })
+  }
+  // ⓑ 0032 적용 실패 → v31 에서 활성 — 컬럼을 아예 보내지 않는다(실으면 PGRST204 로 drain 맨 앞이 막힌다).
+  execSqlFailFrom = 32
+  try {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    eq('CN-4 전제: 0032 실패 → 스텁 DB 가 v31 에서 멈췄다', stubDbVersion, 31)
+    const row31 = map.settingsRow({ ...SEED_SETTINGS, downtrend_strategy_keys: [DT] }, 31, SEED_STRATEGIES)
+    ok('★★ CN-4 settingsRow(v31) 에 하락장 매핑 키가 없다', !('downtrend_strategy_keys' in row31))
+    eq('★★ CN-4 v31 행 투영을 v31 DB 가 받는다 (pushSettings true)', await mirror.pushSettings(cfg, row31, 31), true)
+    eq('★ CN-4 역검증 — v32 행을 v31 DB 에 실으면 스텁이 거부한다 (pushSettings false · 스텁 제약이 살아 있다)',
+      await mirror.pushSettings(cfg, map.settingsRow({ ...SEED_SETTINGS, downtrend_strategy_keys: [DT] }, 32, SEED_STRATEGIES), 31), false)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    ok('CN-4 v31 경로의 settings PATCH 중 성공분에 하락장 매핑이 없다',
+      patches(from).slice(0, 1).every((q) => !('downtrend_strategy_keys' in JSON.parse(q.body))))
+  } finally {
+    execSqlFailFrom = Infinity
+  }
+  // ⓒ 값 단언 — [] 그대로 · 부재 생략 · 손상 생략+로그 · 순서 보존 · 허용 밖 원소도 그대로(왕복 무손실).
+  const logs = []
+  const r = (v) => map.settingsRow(v === undefined ? { ...SEED_SETTINGS, downtrend_strategy_keys: undefined } : { ...SEED_SETTINGS, downtrend_strategy_keys: v }, 32, SEED_STRATEGIES, (m) => logs.push(m))
+  eq('★ CN-4 [] 그대로', r([]).downtrend_strategy_keys, [])
+  eq('★ CN-4 순서 보존 · 필터 없음', r(['b-x', DT]).downtrend_strategy_keys, ['b-x', DT])
+  ok('★ CN-4 부재 → 컬럼 없음 (지어내지 않는다)', !('downtrend_strategy_keys' in r(undefined)))
+  const before = logs.length
+  ok('★ CN-4 손상("x") → 컬럼 없음', !('downtrend_strategy_keys' in r('x')))
+  ok('★ CN-4 손상 → 로그 1줄', logs.length === before + 1 && /downtrend_strategy_keys 컬럼 생략/.test(logs.at(-1)))
 }
 
 // ── ★★ 후보 BT G-BT1 ⓐ~ⓔ — 실거래 positions 삭제는 이 세션이 가졌던 티커만 ─────────────

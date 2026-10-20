@@ -96,6 +96,7 @@
    ⓒ 그 밖 → `{ list: [{strategy: s, key}], warnings: [], regimeMaxPositions: DOWNTREND_MAX_POSITIONS, regimeExposurePct: DOWNTREND_EXPOSURE_PCT }`.
 2. ⛔ `REGIME_PREFIX` 에 DOWNTREND 를 넣지 마라 — `loadSettings:261-266` 의 승계 루프가 `downtrend_strategy_keys` 부재 파일에서 `null` 을 내 **전 국면 활성 전략 결정이 실패**한다.
 3. ⛔ `settings.downtrend_*` 키를 만들지 마라(Q8 ★) — 설정·미러·동기화·0017 FK 트리거 4곳이 함께 바뀐다. on/off 는 전략 `active`·`allow_new_entry` 가 이미 소유한다.
+   > ⚠️ **CN-4 로 대체됨(2026-10-20)** — R1-1 ⓑ·R1-3 의 on/off 원천은 하락장 매핑 `settings.downtrend_strategy_keys`(허용 목록 `DOWNTREND_ELIGIBLE_KEYS` ∩ 매핑 · `active` 는 거울 · 엔진은 AND)로 옮겨졌다. 상한·노출 설정 키(`downtrend_max_positions`·`_exposure_pct`)를 만들지 않는다는 절반은 유지. 상세는 [CN-4 스펙](WORK-2026-10-20-cn4-downtrend-mapping.md) R1·§4.1.
 
 **R2 진입 조건 (`strategyRules['downtrend-rs-breakout']`).**
 - `requiredIndicators: ['rs20', 'rs60', 'prevClose', 'sma20', 'prevHigh', 'prevLow']`

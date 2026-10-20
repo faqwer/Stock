@@ -371,15 +371,15 @@ export default function DaemonControl({
       )
     }
     if (premarket.status?.todayRegime === 'DOWNTREND') {
-      // ★ `CN` R13 — 하락장 전용 전략이 켜진 날에 "후보 0건" 은 거짓이다. 꺼진 날(=시드 기본 상태)은 현행 그대로.
+      // ★ `CN-4` — 하락장 매핑에 전략이 든 날에 "후보 0건" 은 거짓이다. 매핑이 빈 날(=시드 기본 상태)은 현행 그대로.
       lines.push(
         downtrendStrategy === 'on'
-          ? `지금 국면은 DOWNTREND 입니다 — 하락장 전용 전략(상대강도 돌파)만 최대 ${DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입하고 다른 전략의 신규 진입은 0건입니다.`
+          ? `지금 국면은 DOWNTREND 입니다 — 하락장 매핑에 넣은 전략만 합계 최대 ${DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입하고 다른 전략의 신규 진입은 0건입니다.`
           : downtrendStrategy === 'off'
-            ? '지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다(하락장 전용 전략이 꺼져 있습니다).'
+            ? '지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다(하락장 매핑이 비어 있습니다).'
             : downtrendStrategy === 'none'
               ? '지금 국면은 DOWNTREND 라 신규 진입 후보가 0건입니다(하락장 전용 전략 없음).'
-              : '지금 국면은 DOWNTREND 입니다 — 하락장 전용 전략이 켜져 있지 않으면 신규 진입 후보가 0건입니다(전략 설정을 읽지 못했습니다).',
+              : '지금 국면은 DOWNTREND 입니다 — 하락장 매핑이 비어 있으면 신규 진입 후보가 0건입니다(전략 설정을 읽지 못했습니다).',
       )
     }
     if (lines.length > 0 && !window.confirm(`${lines.join('\n\n')}\n\n계속할까요?`)) {

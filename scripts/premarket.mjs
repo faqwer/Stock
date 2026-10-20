@@ -42,7 +42,7 @@ import { EXIT_TRANSIENT } from '../engine/kis/auth.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
 import { REGIME_KO } from '../engine/notify/templates.mjs'
 import { DATA_ROOT, REPO_ROOT } from '../engine/paths.mjs'
-import { DOWNTREND_MAX_POSITIONS, readJSON, statePath, writeJSON } from '../engine/state.mjs'
+import { DOWNTREND_MAX_POSITIONS, loadSettings, loadStrategies, readJSON, resolveActiveStrategies, statePath, writeJSON } from '../engine/state.mjs'
 import { SYNC_PARENT_TIMEOUT_MS } from '../engine/sync/base.mjs'
 
 /** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 **마지막** 줄을 결과로 읽는다. */
@@ -526,6 +526,20 @@ async function notify(lines) {
  * 산출물은 `screen-candidates`의 stdout 그대로이고, 2단계가 그 파일을 `--candidates`로
  * 그대로 넘긴다(§2.2 · 인자 형식 변경 0).
  */
+/**
+ * 1단계 알림의 하락장 매핑 전략 이름 — `(이름1, 이름2)` 또는 `''`(CN-4 R14 · 표시 전용).
+ * 활성 판정의 원천은 선발 출력이다 — 여기는 이름만 읽고, 못 읽으면 이름을 생략한다(문구 실패가 알림을 막지 않는다).
+ */
+function downtrendNames() {
+  try {
+    const names = resolveActiveStrategies({ regime: 'DOWNTREND' }, loadSettings(), loadStrategies())
+      .list.map((x) => (typeof x.strategy.display_name === 'string' && x.strategy.display_name) || x.key)
+    return names.length > 0 ? `(${names.join(', ')})` : ''
+  } catch {
+    return ''
+  }
+}
+
 async function runStage1(today, ctx) {
   ctx.stageNo = 1
   // 0) 상태 동기화 (AU R4-1) — market-indicators **앞**. 결과와 무관하게 계속한다(runSyncStep 주석).
@@ -587,12 +601,13 @@ async function runStage1(today, ctx) {
         // 후보 BK — 📊 정례 보고 · 국면은 사람 말(REGIME_KO 소유 · 원코드 미노출) · 시각 리터럴 없이 "개장 뒤 2단계".
         await notify([
           `📊 장전 1단계 완료 — ${regimeKo(ctx.regime)} · 후보 ${screen.candidates.length}종목`,
-          // CN R13 — 판정 원천은 선발 출력(`reason` 유무)이다: DOWNTREND 에서 reason 이 없으면 하락장 전용
-          //  전략이 활성이라 선발이 돌았다는 뜻. 문구 생성자가 활성 여부를 다시 판정하지 않는다.
+          // CN R13 — 판정 원천은 선발 출력(`reason` 유무)이다: DOWNTREND 에서 reason 이 없으면 하락장 매핑에
+          //  활성 전략이 있어 선발이 돌았다는 뜻. 문구 생성자가 활성 여부를 다시 판정하지 않는다.
+          //  CN-4 R14 — 이름만 P1 목록에서 읽는다(키 리터럴 금지 · 판독 실패면 이름 생략).
           regimeData.params?.allowNewEntry === true
             ? null
             : ctx.regime === 'DOWNTREND' && !screen.reason
-              ? `하락장 — 하락장 전용 전략(상대강도 돌파)만 최대 ${DOWNTREND_MAX_POSITIONS}종목 · 다른 전략 신규 진입 0.`
+              ? `하락장 — 하락장 매핑 전략${downtrendNames()}만 합계 최대 ${DOWNTREND_MAX_POSITIONS}종목 · 다른 전략 신규 진입 0.`
               : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`,
           `가격선(진입·손절·익절)은 개장 뒤 2단계에서 정규장 체결가로 정합니다.`,
           attempt >= 2 ? `(KIS 일시 장애로 ${attempt}회 시도 후 완료)` : null,

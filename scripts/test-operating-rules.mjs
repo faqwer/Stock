@@ -129,22 +129,33 @@ check('A2 데이터가 아예 없어도 국면 4행 · 하락장은 여전히 no
   assert.equal(rows[3].body.kind, 'no-entry')
 })
 
-check('A2b ★ CN — 하락장 전용 전략 행(허용 국면 DOWNTREND)이 있으면 exception 으로 실리고 꺼짐 = 비활성 배지 / 없으면 null · 두 트리 동형', () => {
+check('A2b ★ CN-4 — 하락장은 매핑(settings.downtrend_strategy_keys) ∩ (허용 행 ∧ active !== false) 로 켜짐·꺼짐·모름 3상태 · 매핑 순서 보존 · 두 트리 동형', () => {
   const dt = (over = {}) => strategy('downtrend-rs-breakout', { allowed_regimes: ['DOWNTREND'], max_positions: 2, ...over })
-  const on = of(run(SETTINGS, [...LIST, dt()], null, false), 'DOWNTREND')[0]
+  const dtRow = (settings, list) => of(run(settings, list, null, false), 'DOWNTREND')[0]
+  const withMap = (v) => ({ ...SETTINGS, downtrend_strategy_keys: v })
+  // 켜짐 — 매핑에 있고 활성.
+  const on = dtRow(withMap(['downtrend-rs-breakout']), [...LIST, dt()])
   assert.equal(on.body.kind, 'no-entry')
-  assert.equal(on.body.exception?.strategy_key, 'downtrend-rs-breakout')
-  assert.equal(on.isDisabled, false)
-  const off = of(run(SETTINGS, [...LIST, dt({ active: false })], null, false), 'DOWNTREND')[0]
-  assert.equal(off.body.exception?.active, false, '꺼진 행도 "있다" 는 사실은 실린다')
-  assert.equal(off.isDisabled, true, '꺼진 하락장 전용 전략에 비활성 배지가 없다')
-  for (const list of [LIST, null]) {
-    const none = of(run(SETTINGS, list, null, false), 'DOWNTREND')[0]
-    assert.equal(none.body.exception, null, '행이 없는데 예외를 지어냈다')
-    assert.equal(none.isDisabled, false)
+  assert.equal(on.body.state, 'on')
+  assert.deepEqual(on.body.mapped.map((x) => x.strategy_key), ['downtrend-rs-breakout'])
+  // 꺼짐 — 빈 배열(정상 opt-out) · 매핑에 있으나 active:false(어긋남 = 꺼짐 쪽) · 매핑에 없고 active:true(원천은 매핑).
+  assert.equal(dtRow(withMap([]), [...LIST, dt()]).body.state, 'off', '[] 가 꺼짐이 아니다')
+  assert.equal(dtRow(withMap(['downtrend-rs-breakout']), [...LIST, dt({ active: false })]).body.state, 'off', '매핑 ∧ active:false 가 꺼짐이 아니다')
+  assert.equal(dtRow(withMap([]), [...LIST, dt({ active: true })]).body.state, 'off', 'active 만으로 켜졌다 — 원천은 매핑이다')
+  // 모름 — 컬럼 부재(v32 미만) · 원격 null · 손상 · 전략 목록 판독 실패. 꺼짐으로 접지 않는다.
+  for (const v of [undefined, null, 'x', {}]) {
+    assert.equal(dtRow(withMap(v), [...LIST, dt()]).body.state, null, `모름이 접혔다: ${JSON.stringify(v)}`)
   }
+  assert.equal(dtRow(null, [...LIST, dt()]).body.state, null)
+  assert.equal(dtRow(withMap(['downtrend-rs-breakout']), null).body.state, null)
+  // 허용 행 자체가 없다.
+  assert.equal(dtRow(withMap([]), LIST).body.state, 'none')
+  // 순서 보존 · 중복 1회 · 허용 밖 원소(다른 국면 전략) 제외.
+  const second = dt({ strategy_key: 'second-dt' })
+  const ordered = dtRow(withMap(['second-dt', 'downtrend-rs-breakout', 'second-dt', 'turtle-20d-breakout']), [...LIST, dt(), second])
+  assert.deepEqual(ordered.body.mapped.map((x) => x.strategy_key), ['second-dt', 'downtrend-rs-breakout'])
   // 다른 국면 행은 하락장 행의 영향을 받지 않는다(하락장 행은 매핑 배열에 끼지 않는다).
-  assert.equal(of(run(SETTINGS, [...LIST, dt()], null, false), 'UPTREND').length, 3)
+  assert.equal(of(run(withMap(['downtrend-rs-breakout']), [...LIST, dt()], null, false), 'UPTREND').length, 3)
 })
 
 check('A3 ★★ 배열 순서가 그대로 보존된다 — 순서가 곧 우선순위다 (정렬·중복 제거 금지)', () => {

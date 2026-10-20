@@ -429,6 +429,8 @@ export interface OperatingRulesSettings {
   uptrend_max_positions: number | null
   sideways_max_positions: number | null
   correction_max_positions: number | null
+  /** 하락장 매핑 (`CN-4` · v32) — 부재·`null` 은 **모름**(꺼짐 아님). */
+  downtrend_strategy_keys?: string[] | null
   updated_at: string | null
 }
 

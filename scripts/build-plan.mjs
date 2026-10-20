@@ -1333,7 +1333,7 @@ async function main() {
   }
 
   // 4) 신규 진입 금지 국면 — 계획 파일 자체는 만든다
-  //    CN R6 (P3) — DOWNTREND 는 하락장 전용 전략이 활성(R1 목록 1개)일 때만 진행한다. 그때는
+  //    CN R6 (P3) · CN-4 — DOWNTREND 는 하락장 매핑에 활성 전략이 있을 때(R1 목록 ≥ 1 · 허용 목록 ∩ 매핑)만 진행한다. 그때는
   //    `params.allowNewEntry`(국면 표 · DOWNTREND 에서 계속 false)를 보지 않는다 — 예외는 국면 표가
   //    아니라 전략 축에서 연다. 목록·상한(2)·노출(20)은 `resolveActiveStrategies` 가 이미 상수로 냈다.
   //    비활성이면 현행과 같은 빈 계획(같은 문구) · 비-DOWNTREND 경로는 그대로다.

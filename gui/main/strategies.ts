@@ -9,6 +9,7 @@ import {
   COMMISSION_PCT_DEFAULT,
   CORE_MAX_POSITIONS_LIMIT,
   MAX_POSITION_SIZE_PCT,
+  guardDowntrendActive,
   readSettings,
   readStrategies,
   validateCapital,
@@ -17,7 +18,7 @@ import {
   validateStrategy,
   writeCapital,
   writeCommission,
-  writeMapping,
+  writeMappingMirrored,
   writeStrategy,
   type CapitalCode,
   type CapitalVerdict,
@@ -43,8 +44,9 @@ import {
  * 이름을 바꾸려면 신규 전략을 추가하고 매핑을 옮긴 뒤 옛 전략을 `active: false` 로 감춘다.
  *
  * **DOWNTREND 이중 방어**(E-3): `validateStrategy` 가 `allowed_regimes` 에 `DOWNTREND` 가
- * 들어가는 저장을 400 으로 거부한다. 마이그레이션 v6 의 CHECK 제약이 짝이다. 예외는 하락장 전용
- * 전략 키 하나(정확히 `['DOWNTREND']` · 정원 1~2 · CN R11)이고 짝은 `0031` CHECK 다.
+ * 들어가는 저장을 400 으로 거부한다. 마이그레이션 v6 의 CHECK 제약이 짝이다. 예외는 하락장 허용
+ * 목록 키(정확히 `['DOWNTREND']` · 정원 1~2 · CN R11 · CN-4)이고 짝은 `0031` CHECK 다. 그 행의 켜기·끄기는
+ * 매핑 저장(하락장 칸)이 소유하고 `active` 는 그 거울이다(CN-4 R7·R9).
  */
 
 const CHANNELS: Pick<
@@ -255,8 +257,12 @@ function saveStrategy(roots: Roots, payload: unknown): SaveResult | IpcFail {
     }
   }
 
+  // CN-4 R7-2 — 하락장 허용 키 행: 끄기는 반영 · 켜기(false→true)는 거부(켜는 자리는 하락장 매핑 하나).
+  const dt = guardDowntrendActive(check.value, current.strategies[check.value.strategy_key])
+  if (!dt.ok) return { error: dt.error, code: 400 }
+
   try {
-    writeStrategy(roots.data, check.value)
+    writeStrategy(roots.data, dt.value)
   } catch (e) {
     return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
   }
@@ -284,7 +290,8 @@ function saveMapping(roots: Roots, payload: unknown): SaveResult | IpcFail {
   if (!check.ok) return { error: check.error, code: 400 }
 
   try {
-    writeMapping(roots.data, check.value)
+    // CN-4 R9 — 하락장 칸이 있으면 허용 키의 `active` 를 매핑에 맞춘다(끄기 = active 먼저 · 켜기 = 매핑 먼저).
+    writeMappingMirrored(roots.data, check.value)
   } catch (e) {
     return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
   }

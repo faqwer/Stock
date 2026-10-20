@@ -164,7 +164,7 @@ export function roundTripLoss(src, row) {
   return keys.filter((k) => canonicalHash({ v: src[k] }) !== canonicalHash({ v: row[k] }))
 }
 
-/** settings 가 가리키는 전략 키 전부(단수 3 + 배열 원소). */
+/** settings 가 가리키는 전략 키 전부(단수 3 + 배열 원소 + 하락장 매핑 원소 · CN-4 R11-1). */
 export function referencedKeys(settings) {
   const out = []
   for (const p of REGIMES) {
@@ -172,7 +172,27 @@ export function referencedKeys(settings) {
     const arr = settings?.[`${p}_strategy_keys`]
     if (Array.isArray(arr)) out.push(...arr)
   }
+  const dt = settings?.[DT_COL]
+  if (Array.isArray(dt)) out.push(...dt)
   return out
+}
+
+/**
+ * CN-4 R11 — 하락장 매핑 컬럼. 원격이 아직 **표현·보유하지 못한** 경우(v32 미만 = 투영이 컬럼을 못 싣는다 ·
+ * 원격 값 `null` = 0032 직후 아직 안 올림)엔 settings 의 왕복 손실·해시·pull 에서 이 키를 **제외**한다.
+ * 버전·미전송 때문에 빠진 것이지 손상이 아니다 — 세면 settings 묶음 전체가 unsyncable/첫 대면 충돌로 막힌다.
+ * ⛔ 이 제외를 지우지 마라. ⛔ `PROJECTION_VERSION` 을 올려 피하지 마라(전 설치의 기준이 무효가 된다).
+ * 투영 가능 여부는 투영 자신에게 묻는다(버전 상수 사본 금지 · 이 모듈은 map.mjs 를 import 하지 않는다).
+ */
+const DT_COL = 'downtrend_strategy_keys'
+const dtProjectable = (settingsRow, schemaVersion) => {
+  const probe = settingsRow({ id: 1, [DT_COL]: [] }, schemaVersion, null)
+  return !!probe && Object.hasOwn(probe, DT_COL)
+}
+const withoutDt = (obj) => {
+  if (!obj || typeof obj !== 'object' || !Object.hasOwn(obj, DT_COL)) return obj
+  const { [DT_COL]: _omit, ...rest } = obj
+  return rest
 }
 
 /**
@@ -276,7 +296,12 @@ export function planConfig({ schemaVersion, local, remote, base = null, adopt = 
     else lRows[k] = row
   }
   const lSetRow = settingsRow(lSet, schemaVersion, lMap)
-  const setLoss = lSetRow ? roundTripLoss(lSet, lSetRow) : ['(행 전체 — 단수 키가 전략 맵에 없다)']
+  // CN-4 R11-2 — 원격이 하락장 매핑을 아직 표현·보유하지 못하면 이 키를 비교·왕복·pull 에서 뺀다.
+  const rSet0 = remote?.settings ?? null
+  const dtRepresentable = dtProjectable(settingsRow, schemaVersion)
+  const omitDt = !dtRepresentable || (rSet0 !== null && typeof rSet0 === 'object' && rSet0[DT_COL] == null)
+  const cut = (o) => (omitDt ? withoutDt(o) : o)
+  const setLoss = lSetRow ? roundTripLoss(cut(lSet), cut(lSetRow)) : ['(행 전체 — 단수 키가 전략 맵에 없다)']
   if (setLoss.length > 0) unsyncable.push(`로컬 settings 가 투영 왕복에서 바뀐다 [${setLoss.join(', ')}] — 빈 배열·손상 값은 원격이 표현하지 못한다(GUI 전략 탭에서 고치면 해소)`)
 
   // 원격은 신뢰 경계다 — 키가 없거나 두 번 나오면 무엇과 대조했는지 모르는 계획이 된다.
@@ -292,15 +317,19 @@ export function planConfig({ schemaVersion, local, remote, base = null, adopt = 
   if (unsyncable.length > 0) return out()
 
   // ── settings
-  const lh = canonicalHash(lSetRow)
-  const rh = rSet ? canonicalHash(pick(rSet, Object.keys(lSetRow))) : null
+  const hashRow = cut(lSetRow)
+  const lh = canonicalHash(hashRow)
+  const rh = rSet ? canonicalHash(pick(rSet, Object.keys(hashRow))) : null
   let sAction = rSet ? decide3(lh, rh, base?.settings ?? null) : 'push'
   if (rSet) sAction = adoptOverride(sAction, adopt)
+  // CN-4 R11-2ⓒ — 원격이 컬럼을 표현할 수 있는데 값이 null(아직 안 올림)이면 agree 를 push 로 올린다
+  //   (전략 행 부재 → push 와 같은 R2-4 규약). 올릴 값이 있을 때만(로컬 투영에 컬럼이 실릴 때).
+  if (sAction === 'agree' && rSet && dtRepresentable && rSet[DT_COL] == null && Object.hasOwn(lSetRow, DT_COL)) sAction = 'push'
   items.push({ kind: 'settings', key: 'settings', action: sAction })
   const settingsPull = sAction === 'pull'
-  // 로컬에만 있는 키는 보존하고 원격 컬럼만 교체한다(R2-3).
+  // 로컬에만 있는 키는 보존하고 원격 컬럼만 교체한다(R2-3). 제외된 하락장 매핑은 원격에서 가져오지 않는다(R11-2ⓑ).
   const nextSettings = settingsPull
-    ? { ...lSet, ...pick(rSet, Object.keys(lSetRow).filter((c) => c !== 'updated_at')) }
+    ? { ...lSet, ...pick(rSet, Object.keys(hashRow).filter((c) => c !== 'updated_at')) }
     : lSet
 
   // ── strategies (키 단위)
@@ -340,8 +369,8 @@ export function planConfig({ schemaVersion, local, remote, base = null, adopt = 
   // 닫힘이 깨졌으면 왕복 검사는 건너뛴다 — 투영이 무효 원소 컬럼을 생략해 사유가 흐려진다.
   if (settingsPull && miss.length === 0) {
     const row = settingsRow(nextSettings, schemaVersion, nextMap)
-    const loss = row ? roundTripLoss(nextSettings, row) : ['(행 전체)']
-    if (loss.length > 0 || canonicalHash(row) !== rh) unsyncable.push(`원격 settings 가 투영 왕복에서 바뀐다 [${loss.join(', ')}] — 받지 않는다`)
+    const loss = row ? roundTripLoss(cut(nextSettings), cut(row)) : ['(행 전체)']
+    if (loss.length > 0 || canonicalHash(cut(row)) !== rh) unsyncable.push(`원격 settings 가 투영 왕복에서 바뀐다 [${loss.join(', ')}] — 받지 않는다`)
   }
   const order = writeOrder({
     settingsChanged: settingsPull,
@@ -376,12 +405,16 @@ export function configPushBlocked(plan) {
   return null
 }
 
-/** 기준 해시 (R0-9). 커밋 **뒤** 다시 읽은 로컬로 계산한다 — 다음 실행의 L 과 같은 식이다. */
-export function configHashes({ schemaVersion, settings, strategies }, { settingsRow, strategyRows }) {
+/**
+ * 기준 해시 (R0-9). 커밋 **뒤** 다시 읽은 로컬로 계산한다 — 다음 실행의 L 과 같은 식이다.
+ * `remoteDowntrendNull` — 커밋 뒤에도 원격 하락장 매핑이 `null` 이면(이번 실행이 그 컬럼을 올리지 않음)
+ * 제외 모양으로 잰다(CN-4 R11-2ⓓ · 다음 실행의 L 이 같은 모양이다).
+ */
+export function configHashes({ schemaVersion, settings, strategies, remoteDowntrendNull = false }, { settingsRow, strategyRows }) {
   const hashes = {}
   for (const row of strategyRows(strategies, schemaVersion)) hashes[row.strategy_key] = canonicalHash(row)
   const row = settingsRow(settings, schemaVersion, strategies)
-  return { settings: row ? canonicalHash(row) : null, strategies: hashes }
+  return { settings: row ? canonicalHash(remoteDowntrendNull ? withoutDt(row) : row) : null, strategies: hashes }
 }
 
 /**

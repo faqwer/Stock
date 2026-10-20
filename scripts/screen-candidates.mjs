@@ -16,7 +16,7 @@
  *   UPTREND    5일선 상회 + 5일 등락 상위
  *   SIDEWAYS   20일선 ±3% 근접
  *   CORRECTION 이평 근접 + 낙폭과대 (-5%~+2%)
- *   DOWNTREND  하락장 전용 전략(`downtrend-rs-breakout`)이 활성이면 상대강도(rs20·rs60) 순 ·
+ *   DOWNTREND  하락장 매핑(허용 목록 ∩ `settings.downtrend_strategy_keys`)에 활성 전략이 있으면 상대강도(rs20·rs60) 순 ·
  *              아니면 빈 리스트 (신규 진입 금지 · KIS 0 · CN R4)
  *
  * ⚠️ **⑤ S2 — 데몬 상호배제 (`ratelimit:` · G-D59).** KIS limiter 는 프로세스 in-memory 이고,
@@ -699,9 +699,10 @@ async function main() {
   //    test-gate 가 `await import('./screen-candidates.mjs')` 를 하는 시점에 argv 에
   //    `--regime DOWNTREND` 가 흘러들면 top-level 분기는 게이트 프로세스를 통째로 죽인다.
   //    CLI 진입점 가드 뒤로 main() 만 옮긴 것으로는 부족하다 — 분기도 함께 안쪽으로.
-  // CN R4 — 하락장 전용 전략이 활성일 때만 통과한다(P2). 판독은 로컬 파일만(락·KIS 전) ·
-  //  실패 = 목록 빔 = 현행 반환(⛔ 판독 실패를 "활성" 으로 접지 마라). settings 는 보지 않는다(R1).
-  if (REGIME === 'DOWNTREND' && resolveActiveStrategies({ regime: 'DOWNTREND' }, null, loadStrategies()).list.length === 0) {
+  // CN R4 · CN-4 R3 — 하락장 매핑에 활성 전략이 있을 때만 통과한다(P2). 판독은 로컬 파일만(락·KIS 전) ·
+  //  실패·부재·`[]` = 목록 빔 = 현행 반환(⛔ 판독 실패를 "활성" 으로 접지 마라 · ⛔ 시딩을 넣지 마라 —
+  //  락 안쪽 시딩은 build-plan·core-monthly 소유).
+  if (REGIME === 'DOWNTREND' && resolveActiveStrategies({ regime: 'DOWNTREND' }, loadSettings(), loadStrategies()).list.length === 0) {
     process.stdout.write(
       JSON.stringify(
         {
