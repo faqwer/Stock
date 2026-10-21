@@ -15765,13 +15765,13 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     return code.slice(s, s + m.index)
   }
 
-  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 27곳(BA +2 · BY +1 · W +1)', () => {
+  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 29곳(BA +2 · BY +1 · W +1 · CS +2)', () => {
     const pushes = [...avBuildCode.matchAll(/skipped\.push\(/g)].length
     assert.equal(pushes, 2, `build-plan 의 skipped.push( 가 ${pushes}건이다 — 사유 코드 없이 제외하는 지점이 생겼다`)
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 27, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점과 다르다`)
+    assert.equal(calls, 29, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -15785,7 +15785,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(assign, /pushSkip\(skipped, reasons, code,/, '비리터럴 호출이 assignByPriority 밖에 있다')
     const src = new Set([...lit, ...assignCodes])
     const keys = new Set(Object.keys(BP.PLAN_SKIP_REASON))
-    assert.equal(keys.size, 19, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN`)
+    assert.equal(keys.size, 20, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN + CS QUOTE_OUTSIDE_LINES`)
     for (const k of keys) assert.ok(src.has(k), `PLAN_SKIP_REASON.${k} 를 쓰는 지점이 없다(죽은 코드)`)
     for (const k of src) assert.ok(keys.has(k), `표에 없는 사유 코드 '${k}' 를 쓴다 — 집계에서 조용히 빠진다`)
     for (const [k, v] of Object.entries(BP.PLAN_SKIP_REASON)) {
@@ -28786,5 +28786,149 @@ check('G-CQ2 ★ 배선 — main 은 fillSatellites 로만 배정 · 일괄 배�
   assert.match(body, /assignByPriority\(\[input\], activeStrategies, regimeName, skipped, reasons, occupied\)/)
   assert.match(body, /new Map\(heldByKey \?\? \[\]\)/, '보유 맵을 사본 없이 고친다')
 })
+
+// ── 후보 CS — 현재가가 손절·익절선 밖인 후보는 build-plan 이 후보 단위로 뺀다 (2026-10-21 010580·396300 → 계획 전체 exit 1).
+console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · 후보 단위 제외 (G-CS1~G-CS4)')
+{
+  const csBP = await import('./build-plan.mjs')
+  const { quoteLineViolations } = csBP
+  // ⓔ 옛 apply-plan 인라인 문구 — **리터럴로 둔다**(술어 쪽 템플릿과 같은 원천을 쓰면 문구 변경을 못 잡는다).
+  const OLD_SL = (sl, p) => '손절가(' + sl + ') ≥ 현재가(' + p + ') — 진입 즉시 청산 위험'
+  const OLD_TP = (tp, p) => '1차 익절가(' + tp + ') ≤ 현재가(' + p + ') — 즉시 익절 발동'
+
+  check('G-CS1 ★★ quoteLineViolations — 관측 2건 · 경계(== 위반 · 1틱 안 0) · 빈 takeProfit · 순서 · 문구 완전 일치', () => {
+    const c = (sl, tp1) => ({ stopLoss: { price: sl }, takeProfit: tp1 === undefined ? [] : [{ price: tp1 }, { price: tp1 * 2 }] })
+    // ⓐ 관측 픽스처
+    assert.deepEqual(quoteLineViolations(c(3935, 4390), 3780), [{ field: 'stopLoss', text: OLD_SL(3935, 3780) }], '010580 형')
+    assert.deepEqual(quoteLineViolations(c(10280, 11460), 11520), [{ field: 'takeProfit[0]', text: OLD_TP(11460, 11520) }], '396300 형')
+    // ⓑ 경계 (KOSPI 2천~5천 호가 5원)
+    assert.equal(quoteLineViolations(c(3780, 4390), 3780).length, 1, '손절 == 현재가가 위반이 아니다 — 마지막 게이트가 완화됐다')
+    assert.equal(quoteLineViolations(c(3775, 4390), 3780).length, 0, '손절 1틱 아래가 위반이다')
+    assert.equal(quoteLineViolations(c(3500, 3780), 3780).length, 1, '1차 익절 == 현재가가 위반이 아니다')
+    assert.equal(quoteLineViolations(c(3500, 3785), 3780).length, 0, '1차 익절 1틱 위가 위반이다')
+    // ⓒ 코어 — takeProfit [] 은 익절 위반 0 (옛 비교 undefined <= p 는 false)
+    assert.deepEqual(quoteLineViolations(c(3500), 3780), [], '빈 takeProfit 이 위반으로 잡혔다')
+    assert.deepEqual(quoteLineViolations({}, 3780), [], '선 부재가 위반으로 잡혔다(옛 비교와 다르다)')
+    // ⓓ 둘 다 위반 → 2건 · 순서 손절 → 1차 익절
+    assert.deepEqual(quoteLineViolations(c(4000, 3700), 3780).map((v) => v.field), ['stopLoss', 'takeProfit[0]'])
+    // ⓔ 문구
+    assert.deepEqual(quoteLineViolations(c(4000, 3700), 3780).map((v) => v.text), [OLD_SL(4000, 3780), OLD_TP(3700, 3780)])
+    assert.equal(csBP.PLAN_SKIP_REASON.QUOTE_OUTSIDE_LINES, '현재가가 손절·익절선 밖')
+    const keys = Object.keys(csBP.PLAN_SKIP_REASON)
+    assert.equal(keys[keys.indexOf('PLAN_REJECTED') + 1], 'QUOTE_OUTSIDE_LINES', 'R6 — PLAN_REJECTED 바로 뒤가 아니다(동률 정렬 순서)')
+  })
+
+  // G-CS2 — 하락장 BREAKOUT 1전략(정원 2 · 국면 상한 2). ref = 60000 + (61000−59000)×0.5 = 61000
+  //   → SL floor(58560)=58500 · TP1 ceil(65270)=65300. ① 57000(< SL) ② 66000(> TP1) ③ 60000(정상).
+  const DT = 'downtrend-rs-breakout'
+  const csInd = { rs20: 0.03, rs60: 0.05, prevClose: 60_000, sma20: 55_000, prevHigh: 61_000, prevLow: 59_000 }
+  const csLive = (p) => ({ ...agDeadQuote(p), stck_oprc: String(p) })
+  const csPrices = { '000660': 57_000, '035420': 66_000, '051910': 60_000 }
+  const csFin = (root, tickers) => {
+    mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
+    for (const t of tickers) writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
+  }
+  const csRun = async (tickers) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-cs2-'))
+    const stub = await agStubKis((t) => (csPrices[t] ? csLive(csPrices[t]) : null))
+    try {
+      const stateDir = join(root, 'state')
+      mkdirSync(stateDir, { recursive: true })
+      writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', params: paramsFor('DOWNTREND') }))
+      writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({ updatedAt: new Date().toISOString(), strategies: { ...SEED_STRATEGIES, [DT]: { ...SEED_STRATEGIES[DT], active: true } } }))
+      writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, downtrend_strategy_keys: [DT] } }))
+      csFin(root, tickers)
+      const candPath = join(root, 'cands.json')
+      writeFileSync(candPath, JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', candidates: tickers.map((t) => ({ ticker: t, name: t, market: 'KOSPI', indicators: csInd })) }))
+      const b = await agRun([AG_BUILD, '--candidates', candPath, '--dry-run'], agStubEnv(root, stub.url))
+      const draftPath = join(stateDir, `plan-draft-${agToday}.json`)
+      assert.equal(b.code, 0, `build-plan exit ${b.code}: ${b.out.slice(-1500)}`)
+      const draft = JSON.parse(readFileSync(draftPath, 'utf8'))
+      const a = await agRun([AG_APPLY, draftPath, '--no-cash-check'], agStubEnv(root, stub.url))
+      return { b, a, draft, saved: existsSync(join(stateDir, `plan-${agToday}.json`)) }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  await check('G-CS2 ★★ e2e — 선 밖 후보 2건은 빠지고 정원을 먹지 않는다 · 정상 1건으로 apply-plan exit 0 · 대조군 동일', async () => {
+    const r = await csRun(['000660', '035420', '051910'])
+    const count = (code) => r.draft.screening.reasons.find((x) => x.code === code)?.count ?? 0
+    assert.deepEqual(r.draft.candidates.map((c) => c.ticker), ['051910'], `초안 후보가 [③] 이 아니다: ${JSON.stringify(r.draft.screening)} ${r.b.out.slice(-1200)}`)
+    assert.equal(count('QUOTE_OUTSIDE_LINES'), 2, `QUOTE_OUTSIDE_LINES 가 2건이 아니다: ${JSON.stringify(r.draft.screening)}`)
+    assert.equal(count('STRATEGY_UNASSIGNED'), 0, '탈락 후보가 정원을 소비했다(CQ 누수)')
+    assert.equal(r.draft.candidates[0].entry.triggerPrice, 61_000, '픽스처 전제(ref 61000)가 깨졌다')
+    assert.equal(r.a.code, 0, `같은 시세로 apply-plan 이 거부했다 (exit ${r.a.code}): ${r.a.out.slice(-1500)}`)
+    assert.ok(r.saved, '계획이 저장되지 않았다')
+    const ctl = await csRun(['051910'])
+    assert.deepEqual(ctl.draft.candidates, r.draft.candidates, '대조군(③ 단독)과 초안 후보가 다르다')
+    assert.equal(ctl.a.code, 0, `대조군 apply-plan exit ${ctl.a.code}`)
+  })
+
+  check('G-CS3 ★ 배선(소스) — 새틀라이트 파생 → CS → 재무 순서 · 코어 검사 위치 · apply-plan import·인라인 0 · 술어 밖 비교식 0', () => {
+    const s = agBuildCode.indexOf('fillSatellites(satelliteInputs')
+    const e = agBuildCode.indexOf('\n  priced.push(...satellites)', s)
+    assert.ok(s > 0 && e > s, 'fillSatellites 콜백 구간을 찾지 못했다')
+    const cb = agBuildCode.slice(s, e)
+    const iD = cb.indexOf('applyDerivedLines(r.candidate')
+    const iC = cb.indexOf('quoteLineViolations(dl.candidate, q.price)')
+    const iF = cb.indexOf('getFundamentals(ticker)')
+    assert.ok(iD > 0 && iC > iD && iF > iC, `ⓐ 순서가 파생(${iD}) < CS(${iC}) < 재무(${iF}) 가 아니다`)
+    assert.match(cb.slice(iC, iF), /pushSkip\(skipped, reasons, 'QUOTE_OUTSIDE_LINES'[\s\S]*?return null/, 'ⓐ CS 위반이 QUOTE_OUTSIDE_LINES skip + return null 이 아니다')
+    const cs = agBuildCode.indexOf('const r = planCoreCandidate(')
+    const ce = agBuildCode.indexOf('priced.push(r.candidate)', cs)
+    assert.ok(cs > 0 && ce > cs, 'ⓑ 코어 루프 구간을 찾지 못했다')
+    const core = agBuildCode.slice(cs, ce)
+    assert.ok(core.includes('quoteLineViolations(r.candidate, q.price)'), 'ⓑ 코어 루프에 CS 검사가 없다')
+    assert.match(core, /pushSkip\(skipped, reasons, 'QUOTE_OUTSIDE_LINES'[\s\S]*?continue/, 'ⓑ 코어 CS 위반이 skip + continue 가 아니다')
+    assert.match(agApplyCode, /import \{[^}]*\bquoteLineViolations\b[^}]*\} from '\.\/build-plan\.mjs'/, 'ⓒ apply-plan 이 술어를 build-plan 에서 import 하지 않는다')
+    assert.ok(agApplyCode.includes('quoteLineViolations(c, q.price)'), 'ⓒ apply-plan 이 술어를 부르지 않는다')
+    assert.doesNotMatch(agApplyCode, /stopLoss\?\.price >= q\.price|takeProfit\?\.\[0\]\?\.price <= q\.price|function quoteLineViolations/, 'ⓒ apply-plan 에 인라인 비교·사본이 남았다')
+    const fs = agBuildCode.indexOf('export function quoteLineViolations(')
+    const fe = agBuildCode.indexOf('\n}', fs)
+    assert.ok(fs > 0 && fe > fs, 'ⓓ 술어 본문을 찾지 못했다')
+    const outside = agBuildCode.slice(0, fs) + agBuildCode.slice(fe)
+    assert.doesNotMatch(outside, /stopLoss\?\.price >=|takeProfit\?\.\[0\]\?\.price <=/, 'ⓓ build-plan 에 술어 밖 비교식 사본이 있다')
+  })
+
+  // G-CS4 — 손 초안 2건(005930 위반 · 000660 정상). 위반 1건이 계획 **전체**를 거부해야 한다.
+  const csApplyHand = async (price005930) => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-cs4-')))
+    const prices = { '005930': price005930, '000660': 68_600 }
+    const stub = await agStubKis((t) => (prices[t] ? csLive(prices[t]) : null))
+    try {
+      csFin(root, Object.keys(prices))
+      const factors = join(root, 'cache', 'factors', 'latest.json')
+      mkdirSync(join(root, 'cache', 'factors'), { recursive: true })
+      writeFileSync(factors, JSON.stringify({ monthKey: agToday.slice(0, 7), consumedOnDate: null, scored: [] }))
+      const draft = structuredClone(agApplyDraft)
+      draft.candidates.push({ ...structuredClone(draft.candidates[0]), ticker: '000660', name: 'SK하이닉스' })
+      const draftPath = join(root, 'draft.json')
+      writeFileSync(draftPath, JSON.stringify(draft))
+      const r = await agRun([AG_APPLY, draftPath, '--no-cash-check'], agStubEnv(root, stub.url))
+      return { ...r, saved: existsSync(join(root, 'state', `plan-${agToday}.json`)), consumed: JSON.parse(readFileSync(factors, 'utf8')).consumedOnDate }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  await check('G-CS4 ★★ 마지막 게이트 불변 — 손 초안 SL == 현재가 · TP1 == 현재가 각각 exit 1 · 미저장 · 소비 무기록 / 대조군 exit 0', async () => {
+    const sl = await csApplyHand(63_000) // agApplyDraft 005930 손절가
+    assert.equal(sl.code, 1, `SL == 현재가 손 초안이 통과했다 (exit ${sl.code}): ${sl.out.slice(-1200)}`)
+    assert.ok(sl.out.includes(OLD_SL(63000, 63000)), `거부 사유 문구가 없다: ${sl.out.slice(-1200)}`)
+    assert.equal(sl.saved, false, '계획 파일이 저장됐다')
+    assert.equal(sl.consumed, null, 'consumedOnDate 가 찍혔다')
+    const tp = await csApplyHand(80_500) // agApplyDraft 005930 1차 익절가
+    assert.equal(tp.code, 1, `TP1 == 현재가 손 초안이 통과했다 (exit ${tp.code}): ${tp.out.slice(-1200)}`)
+    assert.ok(tp.out.includes(OLD_TP(80500, 80500)), `거부 사유 문구가 없다: ${tp.out.slice(-1200)}`)
+    assert.equal(tp.saved, false, '계획 파일이 저장됐다')
+    assert.equal(tp.consumed, null, 'consumedOnDate 가 찍혔다')
+    // 대조군 — 같은 초안이 정상 시세면 통과한다(위 exit 1 이 다른 검사 탓이 아님을 보인다).
+    const ok = await csApplyHand(68_600)
+    assert.equal(ok.code, 0, `대조군 손 초안이 거부됐다 (exit ${ok.code}): ${ok.out.slice(-1200)}`)
+  })
+}
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

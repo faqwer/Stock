@@ -29,7 +29,7 @@ import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITION
 // `getPriceRetryOnce`(BE-2) — 시세 획득만 일시 오류 1회 재시도한다. 정의는 build-plan 한 벌이다.
 // `getOrderableCashRetryOnce`(BS) — 현금 검증의 주문가능현금 조회도 같은 규약으로 1회 재시도한다.
 // `confirmSessionToday`(BA R4) — 오늘 정규장 세션 확인. 정의·사유 문장은 build-plan 한 벌이다.
-import { confirmSessionToday, financialVerdict, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, screenStatus, sessionNotConfirmedText } from './build-plan.mjs'
+import { confirmSessionToday, financialVerdict, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, quoteLineViolations, screenStatus, sessionNotConfirmedText } from './build-plan.mjs'
 import { markSnapshotConsumed, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
@@ -738,14 +738,10 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
         push(`candidates[${i}]`, `현재가 이상치 (price=${q.price}, prevClose=${q.previousClose})`)
         continue
       }
-      // 손절선이 현재가 위에 있으면 진입 즉시 청산됨 — CLAUDE.md 운영규칙 1
-      if (c.stopLoss?.price >= q.price) {
-        push(`candidates[${i}].stopLoss`, `손절가(${c.stopLoss.price}) ≥ 현재가(${q.price}) — 진입 즉시 청산 위험`)
-      }
-      // 1차 익절가가 현재가 이하면 즉시 익절
-      if (c.takeProfit?.[0]?.price <= q.price) {
-        push(`candidates[${i}].takeProfit[0]`, `1차 익절가(${c.takeProfit[0].price}) ≤ 현재가(${q.price}) — 즉시 익절 발동`)
-      }
+      // 손절선 ≥ 현재가(진입 즉시 청산 — CLAUDE.md 운영규칙 1) · 1차 익절가 ≤ 현재가(즉시 익절).
+      // CS R2 — 술어·문구의 소유자는 build-plan 의 quoteLineViolations 1벌이다(룰 경로는 후보 단위로
+      //   미리 뺀다). 여기서는 위반이 하나라도 있으면 계획 전체 거부 — continue 없이 다음 검사로 간다.
+      for (const v of quoteLineViolations(c, q.price)) push(`candidates[${i}].${v.field}`, v.text)
       // ±30% 이내
       const drift = Math.abs(c.entry?.splits?.[0]?.price - q.price) / q.price
       if (drift > 0.30) {

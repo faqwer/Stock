@@ -753,6 +753,28 @@ export function computeCapitalPlan({
 }
 
 /**
+ * 손절·1차 익절선 대 현재가 술어 (후보 CS R1) — `apply-plan` 가격 sanity 와 **한 벌**이다.
+ *
+ * build-plan 은 위반 후보만 빼고(`QUOTE_OUTSIDE_LINES`), apply-plan 은 위반이 하나라도 있으면
+ * 계획 전체를 거부한다(손 초안도 막는 마지막 게이트).
+ * ⛔ 조건식을 `Number.isFinite` 가드·`>`·`<` 로 다시 쓰지 마라 — 옛 apply-plan 인라인 비교
+ *    (옵셔널 체이닝 + 관계 연산 강제 변환 · 빈 `takeProfit` = 위반 아님)와 동치여야 마지막
+ *    게이트가 완화되지 않는다. 문구도 옛 apply-plan 문자열 그대로다(G-CS1 ⓔ).
+ *
+ * @returns {{ field: string, text: string }[]} 순서 고정: 손절 → 1차 익절
+ */
+export function quoteLineViolations(candidate, quotePrice) {
+  const out = []
+  if (candidate?.stopLoss?.price >= quotePrice) {
+    out.push({ field: 'stopLoss', text: `손절가(${candidate.stopLoss.price}) ≥ 현재가(${quotePrice}) — 진입 즉시 청산 위험` })
+  }
+  if (candidate?.takeProfit?.[0]?.price <= quotePrice) {
+    out.push({ field: 'takeProfit[0]', text: `1차 익절가(${candidate.takeProfit[0].price}) ≤ 현재가(${quotePrice}) — 즉시 익절 발동` })
+  }
+  return out
+}
+
+/**
  * 편성 제외 사유 코드 (AV R1) — **어느 게이트가 거부했는가** 하나의 축이다.
  *
  * ⛔ `trades.jsonl` 의 `REASON`(청산 발동 메커니즘 · 후보 AB)과 다른 열거형이다 — 섞으면 두 축의
@@ -773,6 +795,7 @@ export const PLAN_SKIP_REASON = Object.freeze({
   STATUS_EXCLUDED: '종목 상태·규모 배제',
   ENTRY_REF_MISSING: '진입 기준가 없음',
   PLAN_REJECTED: '가격선 산출 거부',
+  QUOTE_OUTSIDE_LINES: '현재가가 손절·익절선 밖',
   HELD: '보유 중',
   CORE_SAME_PLAN: '같은 계획의 월간 보유 후보',
   REGIME_MAX_POSITIONS: '국면 포지션 상한',
@@ -1564,6 +1587,13 @@ async function main() {
         pushSkip(skipped, reasons, 'PLAN_REJECTED', `${ticker} 코어 ${r.reason}`)
         continue
       }
+      // CS R4 — 코어 기준가는 전일 종가라 −8% 이상 갭하락 날 손절선이 현재가 위에 선다.
+      //   apply-plan 과 같은 술어로 이 후보만 뺀다(계획 전체 거부 → 그날 단기 매매까지 상실 방지).
+      const coreBad = quoteLineViolations(r.candidate, q.price)
+      if (coreBad.length > 0) {
+        pushSkip(skipped, reasons, 'QUOTE_OUTSIDE_LINES', `${ticker} 코어 ${coreBad.map((v) => v.text).join(' · ')}`)
+        continue
+      }
       priced.push(r.candidate)
     }
     // ★ **소비 표기(`consumedOnDate`)는 여기서 찍지 않는다** (③ §7.3.2 · 소유자는 apply-plan).
@@ -1660,6 +1690,22 @@ async function main() {
       return null
     }
 
+    // ⑤ S5 §6.3 — 전략별 청산선 파생을 사영한다. **후보를 죽이지 않는다** — 층이 실패하면
+    //   파생만 버리고 % 값으로 계속한다(G-D58). 채택 여부는 M-12 계측 대상이라 한 줄 남긴다.
+    //   CS R3 — 아래 CS 검사가 **최종 선**을 재야 하므로 재무 앞으로 옮겼다(순수 함수 · 재무 무입력 → 산출 동일).
+    const dl = applyDerivedLines(r.candidate, c.indicators, c.strategyKey, market, q.price)
+    process.stderr.write(
+      `   ${ticker} 청산선 ${dl.derived.length ? dl.derived.map((x) => `derived:${x}`).join(' ') : 'derived:none'}\n`,
+    )
+
+    // CS R3 — BREAKOUT 선은 triggerPrice 기준이라 현재가가 선 밖일 수 있다. apply-plan 과 같은
+    //   술어로 이 후보만 뺀다 — 후보 1건이 계획 전체를 거부시키지 않게. null 반환 = 정원 미소비(CQ).
+    const lineBad = quoteLineViolations(dl.candidate, q.price)
+    if (lineBad.length > 0) {
+      pushSkip(skipped, reasons, 'QUOTE_OUTSIDE_LINES', `${ticker} ${lineBad.map((v) => v.text).join(' · ')}`)
+      return null
+    }
+
     // 재무 D 게이트는 **마지막**에 본다. 캐시 미스면 KIS 6건이 드는데, 위 산술 게이트에서
     // 떨어질 종목에 그 비용을 쓸 이유가 없다.
     let fundamentals
@@ -1674,13 +1720,6 @@ async function main() {
       pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${dq}`)
       return null
     }
-
-    // ⑤ S5 §6.3 — 전략별 청산선 파생을 사영한다. **후보를 죽이지 않는다** — 층이 실패하면
-    //   파생만 버리고 % 값으로 계속한다(G-D58). 채택 여부는 M-12 계측 대상이라 한 줄 남긴다.
-    const dl = applyDerivedLines(r.candidate, c.indicators, c.strategyKey, market, q.price)
-    process.stderr.write(
-      `   ${ticker} 청산선 ${dl.derived.length ? dl.derived.map((x) => `derived:${x}`).join(' ') : 'derived:none'}\n`,
-    )
 
     // ⑤ S2 — screen-candidates 가 계산한 §9.4 지표 블록을 계획에 그대로 통과시킨다.
     //   apply-plan 은 이 블록을 검증하지 않는다(표시·감사용 · G-D12). 유일한 소비자는

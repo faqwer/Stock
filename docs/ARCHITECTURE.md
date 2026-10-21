@@ -342,7 +342,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 
 `gatedKRW`는 축소 계수의 분모다 — `MARKET_OPEN` 후보는 장중 게이트가 시장가 슬리피지 여유(`MARKET_SLIPPAGE`)를 얹어 현금을 요구하므로 여기에도 같은 여유를 반영한다. 반영하지 않으면 축소된 계획의 마지막 후보가 게이트에 걸려 진입 자체를 못 한다. 후보가 0건(DOWNTREND)이면 KIS를 호출하지 않으므로 `{ requiredKRW: 0, skipped: true, reason: "no-candidates" }`로 남긴다(`cashKRW`가 실측값이 아님을 명시).
 
-`screening`(선택 · **진단용 · `apply-plan` 미검증**): `build-plan.mjs`가 초안에 `{ inputs, accepted, skipped, reasons }`를 싣고 계획 파일에도 그대로 실린다. `reasons`는 거부한 게이트별 건수 `[{ code, label, count }]`(`count > 0`만 · 내림차순 · 동률은 `PLAN_SKIP_REASON` 선언 순서 · `Σcount === skipped`)이고, 유일한 소비자는 `premarket.mjs::formatScreeningFailure`(후보 전부 제외 시 실패 알림)다. `code`는 `trades.jsonl`의 `reason`과 **별개 열거형**이다(후보 AV).
+`screening`(선택 · **진단용 · `apply-plan` 미검증**): `build-plan.mjs`가 초안에 `{ inputs, accepted, skipped, reasons }`를 싣고 계획 파일에도 그대로 실린다. `reasons`는 거부한 게이트별 건수 `[{ code, label, count }]`(`count > 0`만 · 내림차순 · 동률은 `PLAN_SKIP_REASON` 선언 순서 · `Σcount === skipped`)이고, 유일한 소비자는 `premarket.mjs::formatScreeningFailure`(후보 전부 제외 시 실패 알림)다. `code`는 `trades.jsonl`의 `reason`과 **별개 열거형**이다(후보 AV). 룰 경로는 `apply-plan` 가격 sanity 와 같은 술어(`quoteLineViolations`)로 후보 단위 제외한다(`QUOTE_OUTSIDE_LINES` · `CS`) — 손으로 쓴 초안은 여전히 계획 전체 거부.
 
 #### `capitalPlan` — 자본 배분 스냅샷 (**필수**)
 
