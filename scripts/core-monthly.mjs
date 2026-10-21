@@ -900,7 +900,7 @@ export function planCoreCandidate({ ticker, name, market, ref, budgetKRW, factor
     return { ok: false, reason: `가격 창 역전 (손절 ${stopPrice} / 하한 ${minPrice} / 상한 ${maxPrice})` }
   }
   if (Math.floor(budgetKRW / maxPrice) < 1) {
-    return { ok: false, reason: `예산 ${budgetKRW}원으로 상한가(${maxPrice}원) 1주도 못 산다` }
+    return { ok: false, code: 'BUDGET_BELOW_ONE_SHARE', reason: `예산 ${budgetKRW}원으로 상한가(${maxPrice}원) 1주도 못 산다` }
   }
   return {
     ok: true,

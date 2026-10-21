@@ -268,6 +268,24 @@ export function resolveEntryRef(strategyKey, indicators, quotePrice, market, ope
 }
 
 /**
+ * 기준자산 = 주문가능현금 + Σ(qty × avgPrice) (후보 `CV` R5-1) — 1단계 예산 정렬(`screen-candidates`)과
+ * 2단계 계획이 **같은 함수**를 쓴다. ⛔ 사본 금지 — 두 단계의 분모가 갈라지면 1단계가 민 행과
+ * 2단계가 거부하는 행이 어긋난다. 변환은 옛 인라인 식 그대로다(이 스펙에서 의미를 바꾸지 않는다).
+ */
+export function baseEquityOf(orderableCash, holdings) {
+  return orderableCash + holdings.reduce((s, p) => s + (Number(p.qty) || 0) * (Number(p.avgPrice) || 0), 0)
+}
+
+/**
+ * 종목당 예산과 1주 매수 가능 여부 (후보 `CV` R5-1) — 예산 산식의 **유일한 원천**이다(`G-CV2`).
+ * 비용(수수료·세금)을 넣지 않는다(`CK`) · 비중을 clamp 하지 않는다(`AC` — 상한은 거부 게이트 소유).
+ */
+export function oneShareBudget(baseEquityKRW, positionSizePct, price) {
+  const budgetKRW = Math.floor((baseEquityKRW * positionSizePct) / 100)
+  return { budgetKRW, oneShare: Math.floor(budgetKRW / price) >= 1 }
+}
+
+/**
  * 기준가와 국면 파라미터로 계획 1건을 만든다. 네트워크·파일 접근 없음 — `test-gate`가
  * 경계값을 잠글 수 있도록 순수 함수로 둔다.
  *
@@ -351,10 +369,10 @@ export function planCandidate({
     return { ok: false, reason: `R:R ${riskReward.toFixed(2)} < ${MIN_RISK_REWARD}` }
   }
 
-  const budgetKRW = Math.floor((baseEquityKRW * positionSizePct) / 100)
+  const { budgetKRW, oneShare } = oneShareBudget(baseEquityKRW, positionSizePct, ref)
   if (!Number.isFinite(budgetKRW) || budgetKRW <= 0) return { ok: false, reason: `예산 이상 (${budgetKRW})` }
-  if (Math.floor(budgetKRW / ref) < 1) {
-    return { ok: false, reason: `예산 ${budgetKRW}원으로 1주(${ref}원)도 못 산다` }
+  if (!oneShare) {
+    return { ok: false, code: 'BUDGET_BELOW_ONE_SHARE', reason: `예산 ${budgetKRW}원으로 1주(${ref}원)도 못 산다` }
   }
 
   // 근거 문장은 지표에서 조립한다 — 문장을 지어내지 않는다. 이 두 값은 알림에 그대로 실린다.
@@ -808,6 +826,8 @@ export const PLAN_SKIP_REASON = Object.freeze({
   BUDGET_INVALID: '예산 이상',
   BUDGET_SHORT: '예산 잔액 부족',
   SESSION_NOT_CONFIRMED: '정규장 미확인(휴장 의심·조회 실패)',
+  // CV R5-2 — ⛔ 맨 끝에 둔다. 선언 순서 = 동률 정렬 순서이고 G-CS R6 이 PLAN_REJECTED 바로 뒤를 잠근다.
+  BUDGET_BELOW_ONE_SHARE: '예산으로 1주 불가',
 })
 
 /**
@@ -1306,8 +1326,8 @@ async function main() {
     process.stderr.write(`주문가능현금 조회 실패 — 계획을 만들지 않는다: ${e.message}\n`)
     process.exit(1)
   }
-  const holdingsValue = holdings.reduce((s, p) => s + (Number(p.qty) || 0) * (Number(p.avgPrice) || 0), 0)
-  const baseEquityKRW = orderableCash + holdingsValue
+  const baseEquityKRW = baseEquityOf(orderableCash, holdings)
+  const holdingsValue = baseEquityKRW - orderableCash // 아래 stderr 표시 전용
 
   // 3) 자금 구조 — 코어 예약(시가 기준) → 두 몫 → 상한 (§11-B · §2.2)
   const coreReserve = await computeCoreReservedByHoldings(positionsData)
@@ -1589,7 +1609,8 @@ async function main() {
         ceilTick: ceilToTick,
       })
       if (!r.ok) {
-        pushSkip(skipped, reasons, 'PLAN_REJECTED', `${ticker} 코어 ${r.reason}`)
+        // CV R5-4 — 1주 불가는 원인이 보이는 코드로(문구 불변). 그 밖 거부는 PLAN_REJECTED.
+        pushSkip(skipped, reasons, r.code ?? 'PLAN_REJECTED', `${ticker} 코어 ${r.reason}`)
         continue
       }
       // CS R4 — 코어 기준가는 전일 종가라 −8% 이상 갭하락 날 손절선이 현재가 위에 선다.
@@ -1693,7 +1714,7 @@ async function main() {
       entryMode,
     })
     if (!r.ok) {
-      pushSkip(skipped, reasons, 'PLAN_REJECTED', `${ticker} ${r.reason}`)
+      pushSkip(skipped, reasons, r.code ?? 'PLAN_REJECTED', `${ticker} ${r.reason}`)
       return null
     }
 

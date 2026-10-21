@@ -36,6 +36,7 @@ import { readFileSync } from 'node:fs'
 import { getToken, kisConfig, commonHeaders, exitCodeFor } from '../engine/kis/auth.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { acquire, limiterRole } from '../engine/kis/limiter.mjs'
+import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getCandles, DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { kstParts } from '../engine/calendar.mjs'
@@ -50,7 +51,7 @@ import {
   strategyHeldCount,
 } from '../engine/state.mjs'
 import { matchesCandidate } from '../engine/strategyRules.mjs'
-import { strategyEligible } from './build-plan.mjs'
+import { baseEquityOf, oneShareBudget, strategyEligible } from './build-plan.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { candleRows } from '../engine/mirror/map.mjs'
 import {
@@ -534,14 +535,8 @@ function capacityFullKeys(activeKeys) {
   }
   const strategies = loadStrategies()
   if (!strategies || typeof strategies !== 'object') return fail('strategies.json')
-  let data
-  try {
-    data = readJSON(positionsPath(false))
-  } catch (e) {
-    return fail(`positions.json ${e.message}`)
-  }
-  if (!data || !Array.isArray(data.positions)) return fail('positions.json 부재·형식')
-  const holdings = data.positions
+  const { holdings, why } = readLiveHoldings()
+  if (!holdings) return fail(why)
   const full = new Set()
   const notes = []
   for (const k of activeKeys) {
@@ -557,6 +552,41 @@ function capacityFullKeys(activeKeys) {
 }
 
 /**
+ * 실거래 파티션 보유 판독 — `CL`(정원)·`CV`(예산) 정렬이 공유한다(실패 의미가 같아야 한다 · CV R1-2).
+ * 부재·손상·비배열은 `{ why }` = 미지. ⛔ 빈 배열(= 보유 0)로 접지 마라 · ⛔ 파티션 `false` 고정.
+ */
+function readLiveHoldings() {
+  let data
+  try {
+    data = readJSON(positionsPath(false))
+  } catch (e) {
+    return { why: `positions.json ${e.message}` }
+  }
+  if (!data || !Array.isArray(data.positions)) return { why: 'positions.json 부재·형식' }
+  return { holdings: data.positions }
+}
+
+/**
+ * 1단계 예산 정렬의 기준자산 (후보 `CV` R1) — 주문가능현금은 호출자(`main`)가 락 안에서 1회 조회해 넘긴다.
+ * 보유 판독은 `capacityFullKeys` 와 같은 파일·같은 실패 의미(부재·손상·비배열 = 미지)다.
+ * 판독 실패·기준자산 비양수는 `null`(= 재정렬 생략 · 현행 순서). ⛔ 미지를 0·어제 값·추정으로 메우지 마라.
+ */
+function budgetContext(orderableCash) {
+  const fail = (why) => {
+    process.stderr.write(`기준자산 판독 불가 — 예산 재정렬 생략, 현행 순서 (${why})\n`)
+    return null
+  }
+  const strategies = loadStrategies()
+  if (!strategies || typeof strategies !== 'object') return fail('strategies.json')
+  const { holdings, why } = readLiveHoldings()
+  if (!holdings) return fail(why)
+  const baseEquityKRW = baseEquityOf(orderableCash, holdings)
+  if (!(isFiniteNum(baseEquityKRW) && baseEquityKRW > 0)) return fail(`기준자산 ${baseEquityKRW}`)
+  process.stderr.write(`예산 재정렬: 기준자산 ${baseEquityKRW}원\n`)
+  return { baseEquityKRW, strategies }
+}
+
+/**
  * 15건 컷 앞의 정렬 (후보 W §4 · `CL` R8-2) — 키 = (자리 있는 전략 부합 → 정원 찬 전략에만 부합 →
  * 비부합, 그 안에서 `scoreForRegime` desc).
  * ★ 안정 분할이다: 점수 정렬 뒤 묶음으로 가르기만 해서 그룹 안 순서는 점수 그대로다.
@@ -564,26 +594,42 @@ function capacityFullKeys(activeKeys) {
  * ⛔ 술어 사본 금지 — 판정은 `matchesCandidate` 하나.
  * `activeKeys` 가 없으면(판독 실패·빈 목록) 현행 순서 그대로 · `matchedSize: null`.
  * `fullKeys` 가 `null` 이면(옛 3인자 호출 · 보유 판독 실패) 정원 재정렬 생략 · `deprioritizedSize: null`.
+ * `CV` R3 — `budgetCtx` 가 있으면 부합 전략 **어느 것으로도** 1주를 못 사는 행(`poor`)을 정원 찬 행 뒤 ·
+ *   비부합 앞으로 민다(제외 아님 — 1단계 가격은 전일 종가라 2단계 기준가와 다르다 · 최종 판정은 `planCandidate`).
+ *   `null` 이면(옛 호출 · 기준자산 미지) 현행 순서 · `poorSize: null`.
  */
-function rankCandidates(rows, regime, activeKeys, fullKeys = null) {
+function rankCandidates(rows, regime, activeKeys, fullKeys = null, budgetCtx = null) {
   const filtered = filterByRegime(rows, regime)
   filtered.sort((a, b) => scoreForRegime(b, regime) - scoreForRegime(a, regime))
   if (!activeKeys?.length) {
-    return { ordered: filtered, filteredSize: filtered.length, matchedSize: null, deprioritizedSize: null }
+    return { ordered: filtered, filteredSize: filtered.length, matchedSize: null, deprioritizedSize: null, poorSize: null }
+  }
+  // CV R2 — 가격 미지는 순위를 흔들지 않는다(true). pct 손상 키는 "그 키로는 못 산다"(2단계 거부와 같은 결론) ·
+  //   ⛔ `Number(v) || 0` 세탁 · 20% clamp 금지(AC) · ⛔ 예산 산식 사본 금지(oneShareBudget 1벌).
+  const affordable = (c) => {
+    const p = c.indicators?.prevClose
+    if (!(isFiniteNum(p) && p > 0)) return true
+    return activeKeys.some((k) => {
+      const pct = budgetCtx.strategies[k]?.position_size_pct
+      return isFiniteNum(pct) && pct > 0 && matchesCandidate(c, k) && oneShareBudget(budgetCtx.baseEquityKRW, pct, p).oneShare
+    })
   }
   const open = []
   const late = []
+  const poor = []
   const rest = []
   for (const c of filtered) {
     if (!activeKeys.some((k) => matchesCandidate(c, k))) rest.push(c)
+    else if (budgetCtx && !affordable(c)) poor.push(c)
     else if (fullKeys && !activeKeys.some((k) => !fullKeys.has(k) && matchesCandidate(c, k))) late.push(c)
     else open.push(c)
   }
   return {
-    ordered: [...open, ...late, ...rest],
+    ordered: [...open, ...late, ...poor, ...rest],
     filteredSize: filtered.length,
-    matchedSize: open.length + late.length,
+    matchedSize: open.length + late.length + poor.length,
     deprioritizedSize: fullKeys ? late.length : null,
+    poorSize: budgetCtx ? poor.length : null,
   }
 }
 
@@ -591,7 +637,7 @@ function rankCandidates(rows, regime, activeKeys, fullKeys = null) {
  * 거래량 풀 enrich 결과 → 캐시 풀 합집합 → 국면 필터 → 부합 분할 → 컷 (규칙 요약 1).
  * KIS 를 부르지 않는다(`G-W4`) — 캐시 풀은 파일만 읽는다.
  */
-function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKeys = null, universe, indexReturns = null } = {}) {
+function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKeys = null, budgetCtx = null, universe, indexReturns = null } = {}) {
   const refDate = enriched.reduce((m, r) => {
     const d = r?.indicators?.asOf
     return typeof d === 'string' && (m === null || d > m) ? d : m
@@ -603,17 +649,19 @@ function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKe
   const cache = refDate
     ? readCachePool(refDate, new Set(enriched.map((r) => r.ticker)), universe)
     : { rows: [], rejected: {} }
-  const { ordered, filteredSize, matchedSize, deprioritizedSize } = rankCandidates(
+  const { ordered, filteredSize, matchedSize, deprioritizedSize, poorSize } = rankCandidates(
     applyRelativeStrength([...enriched, ...cache.rows], indexReturns),
     regime,
     activeKeys,
     fullKeys,
+    budgetCtx,
   )
   return {
     top: ordered.slice(0, limit),
     filteredSize,
     matchedSize,
     deprioritizedSize,
+    poorSize,
     universeCache: cache.rows.length,
     universeCacheRejected: cache.rejected,
   }
@@ -764,11 +812,20 @@ async function main() {
   const activeKeys = activeStrategyKeys(REGIME)
   // CN R3 — 지수 수익률(상대강도 기준)은 premarket 이 넘긴 지표 파일에서(KIS +0 · 판독 실패 = null).
   const indexReturns = loadIndexReturns(INDICATORS_PATH)
-  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), indexReturns })
+  // 후보 CV R1 — 1주도 못 사는 행을 뒤로 미는 기준자산. KIS +1건(편성 락 안 · limiter 경유 · 재시도 없음).
+  //   ⛔ 실패를 던지지 마라 — 정렬 보조 조회가 1단계 exit code(BH 75 재시도·실패 알림)를 바꾸면 안 된다.
+  let budgetCtx = null
+  try {
+    const { orderableCash } = await getOrderableCash()
+    budgetCtx = budgetContext(orderableCash)
+  } catch (e) {
+    process.stderr.write(`기준자산 판독 불가 — 예산 재정렬 생략, 현행 순서 (${e.message})\n`)
+  }
+  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), budgetCtx, indexReturns })
   const top = a.top
   process.stderr.write(
     `KOSPI100 캐시 풀 채택 ${a.universeCache} · 제외 ${JSON.stringify(a.universeCacheRejected)} · 부합 ${a.matchedSize ?? '생략'}` +
-      ` · 정원 뒤로 ${a.deprioritizedSize ?? '생략'}\n`,
+      ` · 정원 뒤로 ${a.deprioritizedSize ?? '생략'} · 예산 뒤로 ${a.poorSize ?? '생략'}\n`,
   )
 
   const out = {
@@ -782,6 +839,8 @@ async function main() {
     matchedSize: a.matchedSize,
     // 관측용(CL R8-5 · 컷 전 기준) — null = 재정렬 생략 · 0 = 판독 성공·뒤로 민 행 0. ⛔ 후보 행에 플래그 금지.
     deprioritizedByCapacity: a.deprioritizedSize,
+    // 관측용(CV R4) — null = 기준자산 미지로 재정렬 생략 · 0 = 판독 성공·뒤로 민 행 0. ⛔ 후보 행에 플래그 금지.
+    deprioritizedByBudget: a.poorSize,
     filters: {
       minPriceKRW: MIN_PRICE,
       maxPriceKRW: MAX_PRICE,

@@ -11448,14 +11448,14 @@ await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · �
   assert.doesNotMatch(code, /momentumOk|MOMENTUM_CONDITIONS|strategyRules\s*\[|\{\s*strategyRules\s*\}|rsi2\s*<=/, '판정 술어 사본이 있다')
   assert.doesNotMatch(code, /ensureLocalSeed/, 'ensureLocalSeed 를 부른다(시딩 소유자는 build-plan·core-monthly)')
   assert.match(code, /activeKeys\.some\(\(k\) => matchesCandidate\(c, k\)\)/, '부합 판정이 matchesCandidate 가 아니다')
-  assert.match(code, /import \{ strategyEligible \} from '\.\/build-plan\.mjs'/, '적격성 판정을 build-plan 소유자에서 가져오지 않는다')
+  assert.match(code, /import \{[^}]*\bstrategyEligible\b[^}]*\} from '\.\/build-plan\.mjs'/, '적격성 판정을 build-plan 소유자에서 가져오지 않는다')
   assert.match(code, /r\.list\.filter\(\(x\) => strategyEligible\(x\.strategy, regime\)\)/, '활성 전략을 strategyEligible 로 거르지 않는다')
   assert.doesNotMatch(code, /allow_new_entry/, '신규 진입 정지 술어 사본이 있다(소유자는 strategyEligible)')
   const iMain = code.indexOf('async function main(')
   // CN R4 — DOWNTREND 조기 반환은 하락장 전용 전략 비활성일 때만이고, 여전히 락·KIS 앞이다.
   const iDown = code.indexOf("if (REGIME === 'DOWNTREND' && resolveActiveStrategies(", iMain)
   const iLock = code.indexOf('acquireBuildPlanLock(', iMain)
-  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), indexReturns })', iMain)
+  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), budgetCtx, indexReturns })', iMain)
   assert.ok(code.indexOf('const activeKeys = activeStrategyKeys(REGIME)', iMain) > iLock, 'main 이 활성 전략 키를 락 뒤에서 판독하지 않는다')
   assert.ok(iMain >= 0 && iDown > iMain && iLock > iDown && iAsm > iLock, `main 배선 순서 위반 (DOWNTREND ${iDown} · 락 ${iLock} · 조립 ${iAsm})`)
   assert.doesNotMatch(code.slice(iMain), /filterByRegime\(enriched/, 'main 이 조립을 우회해 거래량 풀만 거른다')
@@ -11681,7 +11681,7 @@ return r === null ? null : [...r].sort()`)
   assert.equal(code.split('positionsPath(false)').length - 1, 1, 'positionsPath(false) 가 1건이 아니다')
   assert.match(
     code,
-    /assembleCandidates\(enriched, \{ regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys\(activeKeys\), indexReturns \}\)/,
+    /assembleCandidates\(enriched, \{ regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys\(activeKeys\), budgetCtx, indexReturns \}\)/,
     'main 이 fullKeys 를 넘기지 않는다',
   )
   assert.match(code, /deprioritizedByCapacity: a\.deprioritizedSize/)
@@ -15777,17 +15777,23 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
-    const lit = [...avBuildCode.matchAll(/\bpushSkip\(\s*skipped,\s*reasons,\s*'([A-Z_]+)'/g)].map((m) => m[1])
+    const lit = [...avBuildCode.matchAll(/\bpushSkip\(\s*skipped,\s*reasons,\s*(?:r\.code \?\? )?'([A-Z_]+)'/g)].map((m) => m[1])
+    // CV R5-3·4 — 거부 함수가 실은 코드(`{ ok: false, code: 'X' }`)도 소스 리터럴로 센다.
+    lit.push(...[...avBuildCode.matchAll(/\{ ok: false, code: '([A-Z_]+)'/g)].map((m) => m[1]))
+    // planCoreCandidate(core-monthly)의 코드도 `r.code ?? 'PLAN_REJECTED'` 로 같은 표에 집계된다.
+    const avCoreCode = agStripComments(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'core-monthly.mjs'), 'utf8'))
+    lit.push(...[...avCoreCode.matchAll(/\{ ok: false, code: '([A-Z_]+)'/g)].map((m) => m[1]))
     const assign = avFnBody(avBuildCode, 'export function assignByPriority(')
     const assignCodes = [...assign.matchAll(/'(STRATEGY_[A-Z_]+)'/g)].map((m) => m[1])
     assert.deepEqual([...new Set(assignCodes)].sort(), ['STRATEGY_CONDITION', 'STRATEGY_UNASSIGNED'], 'assignByPriority 의 두 코드가 다르다')
     // 리터럴이 아닌 호출은 assignByPriority 의 1건뿐이다(그 밖은 코드가 소스에서 안 보여 이 게이트를 우회한다).
-    const nonLit = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(\s*skipped,\s*reasons,(?!\s*')/g)].length
+    //   CV R5-4 의 `r.code ?? 'PLAN_REJECTED'` 2곳은 폴백 리터럴이 보이므로 위 lit 이 센다.
+    const nonLit = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(\s*skipped,\s*reasons,(?!\s*(?:r\.code \?\? )?')/g)].length
     assert.equal(nonLit, 1, `리터럴이 아닌 사유 코드 호출이 ${nonLit}건이다`)
     assert.match(assign, /pushSkip\(skipped, reasons, code,/, '비리터럴 호출이 assignByPriority 밖에 있다')
     const src = new Set([...lit, ...assignCodes])
     const keys = new Set(Object.keys(BP.PLAN_SKIP_REASON))
-    assert.equal(keys.size, 21, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN + CS QUOTE_OUTSIDE_LINES + CT INTRADAY_TRIGGER_SKIP`)
+    assert.equal(keys.size, 22, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN + CS QUOTE_OUTSIDE_LINES + CT INTRADAY_TRIGGER_SKIP + CV BUDGET_BELOW_ONE_SHARE`)
     for (const k of keys) assert.ok(src.has(k), `PLAN_SKIP_REASON.${k} 를 쓰는 지점이 없다(죽은 코드)`)
     for (const k of src) assert.ok(keys.has(k), `표에 없는 사유 코드 '${k}' 를 쓴다 — 집계에서 조용히 빠진다`)
     for (const [k, v] of Object.entries(BP.PLAN_SKIP_REASON)) {
@@ -29184,6 +29190,293 @@ console.log('\n후보 CU — LW 계열 계획 기준가 당일 시가 기준 · 
     assert.equal(cnt(it, /open \+/g), 0, 'ⓓ intradayTrigger 에 open + 식이 남았다(산식 사본)')
     assert.equal(cnt(sr, /lwTriggerFrom/g), 0, 'ⓔ 옛 lwTriggerFrom 이 남았다')
     assert.equal(cnt(sr, /prevClose \+/g), 0, 'ⓔ 전일 종가 추정식이 남았다')
+  })
+}
+
+// ── 후보 CV — 소액 계좌 대비: 1단계 15건 컷 앞 정렬에 "1주 매수 가능" 축 · 2단계 진단 코드 (WORK-2026-10-21-cv-small-account-affordability.md)
+console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-CV1~G-CV5)')
+{
+  const cvBP = await import('./build-plan.mjs')
+  const cvCM = await import('./core-monthly.mjs')
+  const CV_A = 'cv-custom-a' // 규칙 없는 키 = 부합 fail-open(G-D13) — 가격 축만 잰다
+  const CV_B = 'cv-custom-b'
+  const cvRow = (ticker, prevClose, trade) => ({ ticker, priceVsMA20Pct: 0, tradeValueRaw: trade, indicators: { prevClose } })
+  const cvCtx = (pcts, base = 100_000) => ({ baseEquityKRW: base, strategies: Object.fromEntries(Object.entries(pcts).map(([k, v]) => [k, { position_size_pct: v }])) })
+  const tk = (r) => r.ordered.map((c) => c.ticker)
+  /** 함수 본문 — 구분자는 진짜 줄바꿈(이스케이프하면 indexOf -1 로 파일 전체를 잰다). */
+  const cvFn = (src, header) => {
+    const i = src.indexOf(header)
+    assert.ok(i >= 0, `함수를 찾지 못했다: ${header}`)
+    const j = src.indexOf('\n}\n', i)
+    assert.ok(j > i, `함수 끝을 찾지 못했다: ${header}`)
+    return src.slice(i, j)
+  }
+
+  check('G-CV1 ★★ rankCandidates 예산 묶음 — 16위 저가 행이 1번 · 제거 0 · late 뒤 rest 앞 · null = 현행 · 미지 가격 · 하나라도 · 세탁·clamp 0', () => {
+    // ⓐⓑ 상위 15행 전부 12,001원 이상(예산 12,000원) · 16위 9,000원.
+    const rows = () => [
+      ...Array.from({ length: 15 }, (_, i) => cvRow(`R${String(i + 1).padStart(2, '0')}`, 12_001 + i * 1000, 1e12 - i * 1e10)),
+      cvRow('R16', 9_000, 1e8),
+    ]
+    const asm = (budgetCtx) => SCREEN.assembleCandidates(rows(), { regime: 'SIDEWAYS', limit: 15, activeKeys: [CV_A], budgetCtx, universe: [] })
+    const ctl = asm(null)
+    assert.ok(!ctl.top.some((c) => c.ticker === 'R16'), '대조군 — 예산 축 없이도 16위가 컷 안이다(픽스처 무의미)')
+    const a = asm(cvCtx({ [CV_A]: 12 }))
+    assert.equal(a.top[0]?.ticker, 'R16', `ⓐ 살 수 있는 16위가 1번이 아니다: ${a.top.map((c) => c.ticker)}`)
+    assert.equal(a.top.length, 15, 'ⓑ 15건 컷이 바뀌었다')
+    assert.equal(a.poorSize, 15)
+    const full = SCREEN.rankCandidates(rows(), 'SIDEWAYS', [CV_A], null, cvCtx({ [CV_A]: 12 }))
+    assert.equal(full.ordered.length, 16, 'ⓑ 버린 행이 있다')
+    assert.deepEqual(new Set(tk(full)), new Set(rows().map((r) => r.ticker)), 'ⓑ 행 집합이 바뀌었다')
+    // ⓒⓗ 분류 순서 — O(둘 다·삼) · L(정원 찬 K2 만·삼) · P(K1 만·못 삼 · 점수 최고) · S(비부합)
+    const ind = (k1, k2, pc) => ({ rsi2: k1 ? 5 : 50, prevClose: pc, sma200: pc * 0.9, prevLow: k2 ? pc * 0.8 : pc * 0.95, bbLower: pc * 0.9 })
+    const mix = () => [
+      { ticker: 'P', priceVsMA20Pct: 0, tradeValueRaw: 1e12, indicators: ind(true, false, 20_000) },
+      { ticker: 'S', priceVsMA20Pct: 0, tradeValueRaw: 9e11, indicators: ind(false, false, 100) },
+      { ticker: 'L', priceVsMA20Pct: 0, tradeValueRaw: 1e11, indicators: ind(false, true, 100) },
+      { ticker: 'O', priceVsMA20Pct: 0, tradeValueRaw: 1e10, indicators: ind(true, true, 100) },
+    ]
+    const keys = [CL_K1, CL_K2]
+    const ctx12 = cvCtx({ [CL_K1]: 12, [CL_K2]: 12 })
+    const c = SCREEN.rankCandidates(mix(), 'SIDEWAYS', keys, new Set([CL_K2]), ctx12)
+    assert.deepEqual(tk(c), ['O', 'L', 'P', 'S'], 'ⓒ poor 가 late 뒤·rest 앞이 아니다')
+    assert.equal(c.matchedSize, 3, 'ⓗ matchedSize ≠ open+late+poor')
+    assert.equal(c.deprioritizedSize, 1, 'ⓗ deprioritizedSize 에 poor 가 섞였다')
+    assert.equal(c.poorSize, 1)
+    // ⓓ budgetCtx null = 옛 호출(인자 생략)과 동일
+    for (const fk of [null, new Set([CL_K2])]) {
+      const old = SCREEN.rankCandidates(mix(), 'SIDEWAYS', keys, fk)
+      assert.deepEqual(SCREEN.rankCandidates(mix(), 'SIDEWAYS', keys, fk, null), old, 'ⓓ null 이 옛 호출과 다르다')
+      assert.equal(old.poorSize, null)
+    }
+    assert.deepEqual(asm(null), SCREEN.assembleCandidates(rows(), { regime: 'SIDEWAYS', limit: 15, activeKeys: [CV_A], universe: [] }), 'ⓓ assembleCandidates null ≠ 생략')
+    // ⓔ prevClose null·0·문자열 → 미지 → poor 아님(아주 작은 기준자산에서도)
+    for (const pc of [null, 0, '9000']) {
+      const e = SCREEN.rankCandidates([cvRow('N', pc, 1e9)], 'SIDEWAYS', [CV_A], null, cvCtx({ [CV_A]: 12 }, 1))
+      assert.equal(e.poorSize, 0, `ⓔ prevClose ${JSON.stringify(pc)} 행이 poor 다(미지로 순위를 흔들었다)`)
+    }
+    // ⓕ 부합 키 2개(8%·12%) · 10,000원 → 12% 로 산다 → poor 아님 · 대조군 8% 단독은 poor
+    assert.equal(SCREEN.rankCandidates([cvRow('F', 10_000, 1e9)], 'SIDEWAYS', [CV_A, CV_B], null, cvCtx({ [CV_A]: 8, [CV_B]: 12 })).poorSize, 0, 'ⓕ 하나라도 사면 poor 가 아니어야 한다')
+    assert.equal(SCREEN.rankCandidates([cvRow('F', 10_000, 1e9)], 'SIDEWAYS', [CV_A], null, cvCtx({ [CV_A]: 8 })).poorSize, 1, 'ⓕ 대조군 — 8% 단독은 못 산다')
+    // ⓖ 손상 pct — 문자열·NaN 은 못 삼 · 25 는 그대로(20% clamp 면 24,000원을 못 산다)
+    const g = (pct, price) => SCREEN.rankCandidates([cvRow('G', price, 1e9)], 'SIDEWAYS', [CV_A], null, cvCtx({ [CV_A]: pct })).poorSize
+    assert.equal(g('12', 10_000), 1, 'ⓖ pct "12"(문자열)를 수치로 세탁했다')
+    assert.equal(g(NaN, 10_000), 1, 'ⓖ pct NaN 으로 샀다')
+    assert.equal(g(undefined, 10_000), 1, 'ⓖ pct 부재로 샀다')
+    assert.equal(g(25, 24_000), 0, 'ⓖ pct 25 를 clamp 했다(AC)')
+  })
+
+  check('G-CV2 ★★ 산식 1벌 — 예산 식은 oneShareBudget 본문 1곳 · 1단계 import · planCandidate 1주 경계 · 기준자산 export 가 2단계 본문에서 쓰인다', () => {
+    const want = 'Math.floor((baseEquityKRW * positionSizePct) / 100)'
+    const hits = []
+    for (const dir of ['engine', 'scripts']) {
+      for (const rel of readdirSync(join(REPO_ROOT_PATH, dir), { recursive: true })) {
+        const f = String(rel).replace(/\\/g, '/')
+        if (!f.endsWith('.mjs') || /^test-/.test(f) || f.startsWith('analysis/')) continue
+        const code = agStripComments(readFileSync(join(REPO_ROOT_PATH, dir, f), 'utf8'))
+        for (let i = code.indexOf(want); i >= 0; i = code.indexOf(want, i + 1)) hits.push(`${dir}/${f}`)
+      }
+    }
+    assert.deepEqual(hits, ['scripts/build-plan.mjs'], `ⓐ 예산 산식이 1벌이 아니다: ${JSON.stringify(hits)}`)
+    const bp = agStripComments(readFileSync(AG_BUILD, 'utf8'))
+    assert.ok(cvFn(bp, 'export function oneShareBudget(').includes(want), 'ⓐ 산식이 oneShareBudget 본문 밖에 있다')
+    assert.ok(cvFn(bp, 'export function planCandidate(').includes('oneShareBudget(baseEquityKRW, positionSizePct, ref)'), 'ⓐ planCandidate 가 oneShareBudget 을 쓰지 않는다')
+    const sc = agStripComments(readFileSync(AG_SCREEN, 'utf8'))
+    assert.match(sc, /import \{[^}]*\boneShareBudget\b[^}]*\} from '\.\/build-plan\.mjs'/, 'ⓑ 1단계가 oneShareBudget 을 import 하지 않는다')
+    assert.match(sc, /import \{[^}]*\bbaseEquityOf\b[^}]*\} from '\.\/build-plan\.mjs'/, 'ⓑ 1단계가 baseEquityOf 를 import 하지 않는다')
+    // ⓒⓓ 경계 — 기준자산 100,000 · 12% = 12,000원
+    const pa = (ref) => planCandidate(planArgs({ ref, baseEquityKRW: 100_000, params: { ...upParams, positionSizePct: 12 } }))
+    const c = pa(12_001)
+    assert.equal(c.ok, false, 'ⓒ 12,001원을 12,000원으로 샀다')
+    assert.equal(c.code, 'BUDGET_BELOW_ONE_SHARE')
+    assert.match(c.reason, /1주/, 'ⓒ 문구가 바뀌었다')
+    const d = pa(12_000)
+    assert.equal(d.ok, true, `ⓓ 12,000원이 예산 검사에서 떨어졌다: ${d.reason}`)
+    assert.equal(d.candidate.budgetKRW, 12_000)
+    assert.deepEqual(cvBP.oneShareBudget(100_000, 12, 12_001), { budgetKRW: 12_000, oneShare: false })
+    assert.equal(cvBP.baseEquityOf(1000, [{ qty: 2, avgPrice: 300 }, { qty: '1', avgPrice: '50' }]), 1650, '기준자산 식이 옛 인라인 식과 다르다')
+    // ⓔ 2단계 본문이 export 를 쓴다 · 인라인 사본 0
+    assert.equal((bp.match(/const baseEquityKRW = baseEquityOf\(orderableCash, holdings\)/g) ?? []).length, 1, 'ⓔ 2단계 기준자산이 baseEquityOf 가 아니다')
+    assert.equal((bp.match(/holdings\.reduce\(/g) ?? []).length, 1, 'ⓔ 기준자산 합산 사본이 있다')
+    assert.ok(cvFn(bp, 'export function baseEquityOf(').includes('holdings.reduce('), 'ⓔ 합산이 baseEquityOf 밖에 있다')
+  })
+
+  // ── 1단계 스텁 하네스 — token · 거래량 순위 · 일봉 · 주문가능현금. 세 종목 A(50,000)·B(40,000)·C(9,000) ·
+  //    점수 A > B > C(거래대금) · 전략 1개(규칙 없는 키 · 12%). 소액 100,000원 → A·B 못 삼 → [C, A, B].
+  const CV_END = new Date(Date.parse(`${agToday}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10).replace(/-/g, '')
+  const CV_PX = { 100001: [50_000, 3e11], 100002: [40_000, 2e11], 100003: [9_000, 1e11] }
+  const CV_VR = '/uapi/domestic-stock/v1/quotations/volume-rank'
+  const CV_CH = '/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice'
+  const CV_CASH = '/uapi/domestic-stock/v1/trading/inquire-psbl-order'
+  const cvStage1 = async ({ cash, regime = 'SIDEWAYS', strategies, settings, positions = '{"positions": []}', env = {} }) => {
+    const hits = new Map()
+    const server = createServer((req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1')
+      hits.set(url.pathname, (hits.get(url.pathname) ?? 0) + 1)
+      const json = (body, status = 200) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(body))
+      }
+      if (url.pathname === '/oauth2/tokenP') return json({ access_token: 'gate-stub', expires_in: 86_400 })
+      if (url.pathname === CV_VR) {
+        return json({ rt_cd: '0', output: Object.entries(CV_PX).map(([t, [p, tv]]) => ({ mksc_shrn_iscd: t, hts_kor_isnm: `종목${t}`, stck_prpr: String(p), prdy_ctrt: '0', acml_vol: '1000', acml_tr_pbmn: String(tv) })) })
+      }
+      if (url.pathname === CV_CH) {
+        const [p] = CV_PX[url.searchParams.get('FID_INPUT_ISCD')] ?? []
+        const from = url.searchParams.get('FID_INPUT_DATE_1')
+        const to = url.searchParams.get('FID_INPUT_DATE_2')
+        const bars = p ? wBars(CV_END, 60, { base: p, slope: 0 }).filter((b) => b.date >= from && b.date <= to) : []
+        return json({ rt_cd: '0', output2: bars.reverse().map((b) => ({ stck_bsop_date: b.date, stck_oprc: String(b.open), stck_hgpr: String(b.high), stck_lwpr: String(b.low), stck_clpr: String(b.close), acml_vol: String(b.volume) })) })
+      }
+      if (url.pathname === CV_CASH) {
+        if (cash === 'hang') return // 무응답 — KIS_BALANCE_TIMEOUT_MS 에 걸린다
+        if (typeof cash === 'object') return json(cash.body, cash.status)
+        return json({ rt_cd: '0', output: { ord_psbl_cash: String(cash) } })
+      }
+      json({ rt_cd: '1', msg1: '스텁 미등록' }, 404)
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    const root = mkdtempSync(join(tmpdir(), 'gate-cv-'))
+    try {
+      mkdirSync(join(root, 'state'), { recursive: true })
+      mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
+      // 재무 캐시 히트 — 워밍이 KIS 를 부르지 않게(호출 수 단언의 잡음 제거).
+      for (const t of Object.keys(CV_PX)) writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
+      writeFileSync(join(root, 'state', 'strategies.json'), JSON.stringify({ strategies: strategies ?? { [CV_A]: { ...clStrat(), strategy_key: CV_A, position_size_pct: 12 } } }))
+      writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ settings: settings ?? { ...SEED_SETTINGS, sideways_strategy_keys: [CV_A] } }))
+      if (positions !== null) writeFileSync(join(root, 'state', 'positions.json'), positions)
+      const childEnv = { ...agStubEnv(root, `http://127.0.0.1:${server.address().port}`), SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '', ...env }
+      const r = await new Promise((resolve) => {
+        const child = spawn(process.execPath, [AG_SCREEN, '--regime', regime, '--markets', 'KOSPI'], { env: childEnv })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (d) => (stdout += d))
+        child.stderr.on('data', (d) => (stderr += d))
+        const timer = setTimeout(() => child.kill(), 90_000)
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          resolve({ code, stdout, stderr })
+        })
+      })
+      let json = null
+      try {
+        json = JSON.parse(r.stdout)
+      } catch {
+        json = null
+      }
+      return { ...r, json, cashHits: hits.get(CV_CASH) ?? 0, hits }
+    } finally {
+      server.closeAllConnections?.()
+      await new Promise((r) => server.close(r))
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  const [cvHang, cv4xx, cvSmall, cvBig, cvNoPos, cvBadPos] = await Promise.all([
+    cvStage1({ cash: 'hang', env: { KIS_BALANCE_TIMEOUT_MS: '1000' } }),
+    cvStage1({ cash: { status: 400, body: { rt_cd: '1', msg1: '스텁 4xx' } } }),
+    cvStage1({ cash: 100_000 }),
+    cvStage1({ cash: 100_000_000 }),
+    cvStage1({ cash: 100_000, positions: null }), // R1-4 — 보유 미지(부재)
+    cvStage1({ cash: 100_000, positions: '{"positions": [' }), // R1-4 — 보유 손상
+  ])
+  const cvTickers = (r) => r.json?.candidates?.map((c) => c.ticker)
+
+  await check('G-CV3 ★★ 1단계 통합 — 현금 조회 일시·4xx 실패는 exit 0(≠75) · 순서 현행 · null · stderr 1줄 / 정상은 정수 · 소스 위치는 락 뒤 try 안', () => {
+    const tail = (r) => `exit ${r.code}\n${r.stderr.slice(-1500)}`
+    assert.equal(cvBig.code, 0, `대조군(현금 충분) ${tail(cvBig)}`)
+    assert.deepEqual(cvTickers(cvBig), ['100001', '100002', '100003'], `대조군 순서가 점수 순이 아니다(픽스처 전제): ${tail(cvBig)}`)
+    assert.equal(cvBig.json.deprioritizedByBudget, 0, 'ⓒ 충분한 현금인데 밀린 행이 있다')
+    for (const [label, r] of [['ⓐ 타임아웃', cvHang], ['ⓑ 4xx', cv4xx], ['R1-4 보유 부재', cvNoPos], ['R1-4 보유 손상', cvBadPos]]) {
+      assert.equal(r.code, 0, `${label}: 정렬 보조 조회 실패가 1단계 exit code 를 바꿨다 — ${tail(r)}`)
+      assert.ok(r.json, `${label}: stdout 이 JSON 이 아니다 — ${tail(r)}`)
+      assert.deepEqual(cvTickers(r), cvTickers(cvBig), `${label}: 후보 순서가 현행과 다르다`)
+      assert.equal(r.json.deprioritizedByBudget, null, `${label}: 재정렬 생략이 null 이 아니다`)
+      assert.equal((r.stderr.match(/기준자산 판독 불가/g) ?? []).length, 1, `${label}: stderr 기준자산 판독 불가 1줄이 아니다\n${r.stderr}`)
+      assert.equal(r.cashHits, 1, `${label}: 현금 조회를 재시도했다(${r.cashHits})`)
+    }
+    // ⓒ 정상 소액 — 정수 · 실제로 재정렬된다(대조군과 다르다)
+    assert.equal(cvSmall.code, 0, tail(cvSmall))
+    assert.equal(cvSmall.json.deprioritizedByBudget, 2, `ⓒ 소액에서 밀린 행 수: ${cvSmall.json.deprioritizedByBudget}`)
+    assert.deepEqual(cvTickers(cvSmall), ['100003', '100001', '100002'], 'ⓒ 살 수 있는 종목이 앞으로 오지 않았다')
+    assert.match(cvSmall.stderr, /예산 재정렬: 기준자산 100000원/, 'ⓒ stderr 기준자산 줄이 없다')
+    assert.match(cvSmall.stderr, /예산 뒤로 2/, 'ⓒ 요약 줄에 예산 뒤로 N 이 없다')
+    assert.ok(cvSmall.json.candidates.every((c) => !('deprioritizedByBudget' in c) && !('affordable' in c)), 'R4-2 후보 행에 플래그가 실렸다')
+    // ⓓ 소스 — main 본문에서 락 뒤 · try 안 · 호출 1곳
+    const sc = agStripComments(readFileSync(AG_SCREEN, 'utf8'))
+    const main = cvFn(sc, 'async function main() {')
+    const iLock = main.indexOf('acquireBuildPlanLock(')
+    const iCash = main.indexOf('getOrderableCash(')
+    assert.ok(iLock > 0 && iCash > 0, `ⓓ main 에서 락(${iLock})·현금 조회(${iCash})를 찾지 못했다`)
+    assert.ok(iCash > iLock, 'ⓓ 현금 조회가 편성 락 앞이다')
+    assert.match(main, /try \{\s*const \{ orderableCash \} = await getOrderableCash\(\)/, 'ⓓ 현금 조회가 try 안이 아니다')
+    assert.equal((sc.match(/getOrderableCash\(/g) ?? []).length, 1, 'ⓓ 현금 조회가 1곳이 아니다')
+  })
+
+  await check('G-CV5 ★ KIS 호출 수 — 정상 실행 주문가능현금 1건 · 하락장 매핑 꺼진 DOWNTREND 조기 반환 0건', async () => {
+    assert.equal(cvSmall.cashHits, 1, `정상 실행 현금 조회 ${cvSmall.cashHits}건`)
+    assert.equal(cvBig.cashHits, 1, `정상 실행 현금 조회 ${cvBig.cashHits}건`)
+    const dt = await cvStage1({ cash: 100_000, regime: 'DOWNTREND', strategies: SEED_STRATEGIES, settings: { ...SEED_SETTINGS, downtrend_strategy_keys: [] } })
+    assert.equal(dt.code, 0, `DOWNTREND 조기 반환 exit ${dt.code}: ${dt.stderr.slice(-800)}`)
+    assert.equal(dt.json?.reason, 'DOWNTREND 국면 — 신규 진입 금지', '조기 반환 경로가 아니다(픽스처 전제)')
+    assert.equal(dt.cashHits, 0, `DOWNTREND 조기 반환에서 현금 조회 ${dt.cashHits}건`)
+    assert.equal([...dt.hits.values()].reduce((s, n) => s + n, 0), 0, 'DOWNTREND 조기 반환에서 KIS 를 불렀다')
+  })
+
+  // G-CV4 — 하락장 BREAKOUT 1전략(10%). ① 051910 ref 61,000 · ② 000660 ref 6,100(시가 6,000 + 200×0.5).
+  //   주문가능현금 600,000 → 예산 60,000 → ① 1주 불가 · ② 9주.
+  const cvLive = (p, open) => ({ ...agDeadQuote(p), stck_oprc: String(open) })
+  const cvQuotes = { '051910': cvLive(60_000, 60_000), '000660': cvLive(6_000, 6_000) }
+  const cvInd = {
+    '051910': { rs20: 0.03, rs60: 0.05, prevClose: 60_000, sma20: 55_000, prevHigh: 61_000, prevLow: 59_000 },
+    '000660': { rs20: 0.03, rs60: 0.05, prevClose: 6_000, sma20: 5_500, prevHigh: 6_100, prevLow: 5_900 },
+  }
+  await check('G-CV4 ★★ 사유 코드 — 맨 끝 · G-CS R6 유지 · 새틀라이트 1주 불가 e2e = 그 코드 1 · PLAN_REJECTED 0 · 코어 같은 코드 · R:R 미달은 코드 없음', async () => {
+    const keys = Object.keys(cvBP.PLAN_SKIP_REASON)
+    assert.equal(keys.at(-1), 'BUDGET_BELOW_ONE_SHARE', 'ⓐ 맨 끝이 아니다')
+    assert.equal(cvBP.PLAN_SKIP_REASON.BUDGET_BELOW_ONE_SHARE, '예산으로 1주 불가')
+    assert.equal(keys[keys.indexOf('PLAN_REJECTED') + 1], 'QUOTE_OUTSIDE_LINES', 'ⓑ G-CS R6 순서가 깨졌다')
+    // ⓒ e2e
+    const DT = 'downtrend-rs-breakout'
+    const root = mkdtempSync(join(tmpdir(), 'gate-cv4-'))
+    const stub = await agStubKis((t) => cvQuotes[t] ?? null, { cashOf: () => ({ __httpStatus: 200, body: { rt_cd: '0', output: { ord_psbl_cash: '600000' } } }) })
+    try {
+      const stateDir = join(root, 'state')
+      mkdirSync(stateDir, { recursive: true })
+      mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
+      for (const t of Object.keys(cvInd)) writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
+      writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', params: paramsFor('DOWNTREND') }))
+      writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({ updatedAt: new Date().toISOString(), strategies: { ...SEED_STRATEGIES, [DT]: { ...SEED_STRATEGIES[DT], active: true } } }))
+      writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, downtrend_strategy_keys: [DT] } }))
+      const candPath = join(root, 'cands.json')
+      writeFileSync(candPath, JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', candidates: Object.keys(cvInd).map((t) => ({ ticker: t, name: t, market: 'KOSPI', indicators: cvInd[t] })) }))
+      const b = await agRun([AG_BUILD, '--candidates', candPath, '--dry-run'], agStubEnv(root, stub.url))
+      assert.equal(b.code, 0, `build-plan exit ${b.code}: ${b.out.slice(-1500)}`)
+      const draft = JSON.parse(readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8'))
+      const count = (code) => draft.screening.reasons.find((x) => x.code === code)?.count ?? 0
+      assert.deepEqual(draft.candidates.map((c) => c.ticker), ['000660'], `초안 후보: ${JSON.stringify(draft.screening)} ${b.out.slice(-1200)}`)
+      assert.equal(count('BUDGET_BELOW_ONE_SHARE'), 1, `ⓒ BUDGET_BELOW_ONE_SHARE 가 1이 아니다: ${JSON.stringify(draft.screening)}`)
+      assert.equal(count('PLAN_REJECTED'), 0, `ⓒ 1주 불가가 PLAN_REJECTED 로 집계됐다: ${JSON.stringify(draft.screening)}`)
+      assert.match(b.out, /제외: 051910 예산 60000원으로 1주\(61000원\)도 못 산다/, 'ⓒ 제외 문구가 바뀌었다')
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+    // ⓓ 코어 — maxPrice 초과 1주 불가 → 같은 코드 · 그 밖 거부는 코드 없음
+    const core = (o) => cvCM.planCoreCandidate({ ticker: '005930', name: 'x', market: 'KOSPI', ref: 61_000, budgetKRW: 61_000, factorScore: 1, factorRank: 1, floorTick: floorToTick, ceilTick: ceilToTick, ...o })
+    const cd = core({})
+    assert.equal(cd.ok, false, 'ⓓ 상한가(maxPrice) 초과 예산으로 코어 후보가 통과했다')
+    assert.equal(cd.code, 'BUDGET_BELOW_ONE_SHARE')
+    assert.match(cd.reason, /1주도 못 산다/)
+    assert.equal(core({ budgetKRW: 10_000_000 }).ok, true, 'ⓓ 대조군 — 충분한 예산이 통과하지 않는다')
+    assert.equal(core({ ref: NaN }).code, undefined, 'ⓓ 다른 코어 거부에 코드가 붙었다')
+    // ⓔ R:R 미달은 코드 없음 → 호출부 폴백 PLAN_REJECTED
+    const rr = planCandidate(planArgs({ params: { ...upParams, takeProfit1Pct: 5.8 } }))
+    assert.equal(rr.ok, false)
+    assert.match(rr.reason, /R:R/)
+    assert.equal(rr.code, undefined, 'ⓔ R:R 거부에 코드가 붙었다')
+    const bp = agStripComments(readFileSync(AG_BUILD, 'utf8'))
+    assert.equal((bp.match(/pushSkip\(skipped, reasons, r\.code \?\? 'PLAN_REJECTED', /g) ?? []).length, 2, 'ⓔ 두 호출부가 r.code ?? PLAN_REJECTED 가 아니다')
   })
 }
 
