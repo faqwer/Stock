@@ -34,7 +34,7 @@ export const STORAGE_KEYS = {
  *
  * - 데몬: `engine/version.mjs`의 `DAEMON_VERSION`(semver 문자열)과 비교한다.
  * - 스키마: **6**이다. v6(strategies·settings + positions.strategy_key FK +
- *   daemon_heartbeat.active_strategy_key)는 웹 StatusBar 가 활성 전략 이름을 표시하는 데 쓴다
+ *   daemon_heartbeat.active_strategy_key)는 웹 운용 원칙 카드가 활성 전략을 표시하는 데 쓴다
  *   (단계 4 S3). v6 미달이면 배너 + 원격 STOP 비활성이 필요하다 —
  *   v5(daemon_commands)는 v6 안에 포함된다.
  */

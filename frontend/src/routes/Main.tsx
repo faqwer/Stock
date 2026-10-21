@@ -100,7 +100,10 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
           <div className={shell.grid}>
             <RegimeCard state={regime} />
             {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.6 배치 근거). */}
-            <MarketPulseCard client={client} />
+            {/* CR — 두 행을 차지해 국면·일일 리스크가 왼쪽 열에 이어 쌓인다(빈칸 제거). */}
+            <div className={shell.spanRows2}>
+              <MarketPulseCard client={client} />
+            </div>
             <DailyRiskCard state={risk} />
           </div>
         </>

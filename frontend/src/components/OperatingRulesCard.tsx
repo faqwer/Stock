@@ -15,7 +15,7 @@ import styles from './OperatingRulesCard.module.css'
 /**
  * 운용 원칙 — **국면별로 어떤 규칙으로 매매하는가**(T-2 스펙).
  *
- * 헤더의 `StrategyBadge` 는 활성 전략의 *이름*만 말한다. 손절을 몇 %에서 잡는지, 몇
+ * 헤더에는 활성 전략 배지가 없다(2026-10-21 제거). 손절을 몇 %에서 잡는지, 몇
  * 종목까지 사는지, 국면이 바뀌면 어디로 갈아타는지는 지금까지 PC 의 GUI 에서만 볼 수 있었다.
  *
  * ★ **읽기 전용이다.** `strategies`·`settings` 는 authenticated 에 SELECT 만 열려 있고

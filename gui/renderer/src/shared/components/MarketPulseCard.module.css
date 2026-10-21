@@ -65,7 +65,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  flex-wrap: wrap;
+  /* CR — 줄바꿈 금지: 이름 길이(KOSDAQ)에 따라 한 카드만 칩이 내려가 수치·스파크라인이
+     옆 칸과 어긋났다(2026-10-21). 좁으면 이름이 말줄임으로 줄고 칩은 줄지 않는다. */
+  flex-wrap: nowrap;
+  min-width: 0;
 }
 
 .cardName {
@@ -73,6 +76,10 @@
   font-weight: 700;
   color: var(--color-text-primary);
   letter-spacing: 0.01em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cardSub {
@@ -88,6 +95,7 @@
   font-size: 0.6875rem;
   font-weight: 600;
   white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid transparent;
   border-radius: 9999px;
 }

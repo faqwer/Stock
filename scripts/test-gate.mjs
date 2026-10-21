@@ -27872,7 +27872,7 @@ writeFileSync(process.env.LX_OUT, JSON.stringify(out))
 // ===========================================================================
 // 후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-CN1~G-CN18)
 //   docs/WORK-2026-10-20-cn-downtrend-rs-breakout.md §9 · 🚨 운영 규칙 3 예외(키 1개 · 정원 2 · 노출 20%)
-//   CN-4(docs/WORK-2026-10-20-cn4-downtrend-mapping.md §10) — 허용 목록 ∩ 하락장 매핑 · active 는 매핑의 거울
+//   CN-4(docs/archive/WORK-2026-10-20-cn4-downtrend-mapping.md §10) — 허용 목록 ∩ 하락장 매핑 · active 는 매핑의 거울
 //
 // 잠그는 것: 예외가 키 리터럴 밖으로 번지지 않는다(6지점 P1~P6) · 비활성이면 현행과 같다 ·
 // 하락장 −2 바닥 · 하루 보유(익일 시가 · 기존 eodExit 경로) · 원격 v31 미만 미러 생략.

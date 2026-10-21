@@ -78,7 +78,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 ### 후보 `BA` 종결 · 10-21 첫 하락장 실측 · 후보 `CQ` 등록 (2026-10-21 · 종결·정리)
 
-`BA`(임시공휴일 옛 시세 · `932e2df`) M2 통과로 종결·아카이브 — 10-21 mini_pc 2단계가 세션 확인 뒤 `STATUS_EXCLUDED` 까지 진행(`SESSION_NOT_CONFIRMED` 0). 같은 날 첫 하락장 관측에서 `CN` ①② 통과 · ③ 실패(계획 0) — 원인은 2단계가 뒤에서 제외될 후보에게 정원을 먼저 소진하는 구조 → **후보 `CQ`**(미착수 · 다음 착수 후보). 실측 대장 조건을 "비-DOWNTREND" 에서 "1단계 선발이 실제로 돈 날" 로 정정 · `W-3` 1/3 · `BJ` 로그 통과 · `CL` ① 통과 · `CN-4` 장중 tick 확인. 데몬 기동 매핑 요약에 DOWNTREND 추가. 스펙: [`archive/WORK-2026-10-09-ba-unlisted-holiday-guard.md`](archive/WORK-2026-10-09-ba-unlisted-holiday-guard.md)
+`BA`(임시공휴일 옛 시세 · `932e2df`) M2 통과로 종결·아카이브 — 10-21 mini_pc 2단계가 세션 확인 뒤 `STATUS_EXCLUDED` 까지 진행(`SESSION_NOT_CONFIRMED` 0). 같은 날 첫 하락장 관측에서 `CN` ①② 통과 · ③ 실패(계획 0) — 원인은 2단계가 뒤에서 제외될 후보에게 정원을 먼저 소진하는 구조 → **후보 `CQ`**(미착수 · 다음 착수 후보). 실측 대장 조건을 "비-DOWNTREND" 에서 "1단계 선발이 실제로 돈 날" 로 정정 · `W-3` 1/3 · `BJ` 로그 통과 · `CL` ① 통과 · `CN-4` 장중 tick 확인. 데몬 기동 매핑 요약에 DOWNTREND 추가. 이어서 `CN-4` 종결·아카이브(장중 tick 확인 · 하락장 진입 동작은 🔬 `CN` 행 소유) · `CR`(웹 넓은 화면 레이아웃) 수정 · 웹 헤더 전략 배지 제거(사용자 판정). 스펙: [`archive/WORK-2026-10-09-ba-unlisted-holiday-guard.md`](archive/WORK-2026-10-09-ba-unlisted-holiday-guard.md)
 
 ### 후보 `CP` — **Supabase 테이블 권한 명시 GRANT (10-30 자동 부여 종료 대비)** (2026-10-20 · `d62ca12` · 종결)
 

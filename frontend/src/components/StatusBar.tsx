@@ -12,6 +12,8 @@ import styles from './panels.module.css'
  *   전체 화면을 대체했다(리뷰 차단). 화면이 늘어날 때마다 같은 실수가 나지 않게 여기로 옮긴다.
  *
  * @param children 화면별 추가 컨트롤(예: 메인의 드라이런 토글). 없으면 배지 3개만.
+ *
+ * 활성 전략 배지는 두지 않는다(2026-10-21 사용자 판정 · GUI 헤더와 같게) — 전략은 운용 원칙 탭이 보여 준다.
  */
 export function StatusBar({
   hb,
@@ -27,7 +29,6 @@ export function StatusBar({
       <ModeBadge mode={hb?.mode ?? null} />
       <RunningBadge running={hb?.running ?? null} stale={freshness.state === 'stale'} />
       <HeartbeatBadge state={freshness.state} label={freshness.label} />
-      <StrategyBadge activeKey={hb?.active_strategy_key ?? null} stale={freshness.state === 'stale'} />
       {children}
     </div>
   )
@@ -65,30 +66,6 @@ function RunningBadge({ running, stale }: { running: boolean | null; stale: bool
     <span className={`${styles.badge} ${styles.toneStrong}`}>매매 루프 가동</span>
   ) : (
     <span className={`${styles.badge} ${styles.toneCaution}`}>매매 루프 정지</span>
-  )
-}
-
-/**
- * 활성 전략 배지 (§④ S3).
- *
- * 데몬 하트비트가 국면별 활성 매핑을 결정해 `active_strategy_key` 로 매 하트비트에 실어 보낸다
- * (§④ S2). 여기서는 그 값을 그대로 표시한다 — 이름을 발명하거나 국면에서 유도하지 않는다
- * (데몬이 무엇을 쓰고 있는지 진실은 하트비트 하나다).
- *
- * **매핑 실패 또는 하락장 매핑이 비었을 때 `null`**(§0 D-2 · C-3): 신규 진입이 자연 스킵되는 상태다.
- * DOWNTREND 라도 하락장 매핑에 활성 전략이 있으면 그 키가 온다(`CN-4` — 데몬 `resolveActiveStrategies` 첫 원소).
- * "전략 없음" 이라고 접지 않고 배지를 뺀다 — 하트비트가 계속 오면 배지도 계속 없다.
- *
- * **stale 이면 회색으로 접는다.** 낡은 하트비트의 전략 이름을 강조해 보이면 사용자가 "지금
- * 이 전략으로 매매 중" 이라고 오독한다 — RunningBadge 와 같은 규약(위험 방향).
- */
-function StrategyBadge({ activeKey, stale }: { activeKey: string | null; stale: boolean }) {
-  if (activeKey == null) return null
-  const tone = stale ? styles.toneNeutral : styles.toneStrong
-  return (
-    <span className={`${styles.badge} ${tone}`} title="데몬이 현재 매매에 쓰는 전략">
-      전략 {activeKey}
-    </span>
   )
 }
 
