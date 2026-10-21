@@ -15765,13 +15765,13 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     return code.slice(s, s + m.index)
   }
 
-  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 29곳(BA +2 · BY +1 · W +1 · CS +2)', () => {
+  check('G-AV1 ⓐ 우회 push 0건 — skipped.push( 는 pushSkip 본문 1 + alloc 병합 1 · pushSkip 호출 30곳(BA +2 · BY +1 · W +1 · CS +2 · CT +1)', () => {
     const pushes = [...avBuildCode.matchAll(/skipped\.push\(/g)].length
     assert.equal(pushes, 2, `build-plan 의 skipped.push( 가 ${pushes}건이다 — 사유 코드 없이 제외하는 지점이 생겼다`)
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 29, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점과 다르다`)
+    assert.equal(calls, 30, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -15785,7 +15785,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(assign, /pushSkip\(skipped, reasons, code,/, '비리터럴 호출이 assignByPriority 밖에 있다')
     const src = new Set([...lit, ...assignCodes])
     const keys = new Set(Object.keys(BP.PLAN_SKIP_REASON))
-    assert.equal(keys.size, 20, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN + CS QUOTE_OUTSIDE_LINES`)
+    assert.equal(keys.size, 21, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN + CS QUOTE_OUTSIDE_LINES + CT INTRADAY_TRIGGER_SKIP`)
     for (const k of keys) assert.ok(src.has(k), `PLAN_SKIP_REASON.${k} 를 쓰는 지점이 없다(죽은 코드)`)
     for (const k of src) assert.ok(keys.has(k), `표에 없는 사유 코드 '${k}' 를 쓴다 — 집계에서 조용히 빠진다`)
     for (const [k, v] of Object.entries(BP.PLAN_SKIP_REASON)) {
@@ -28942,6 +28942,115 @@ console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · �
     // 대조군 — 같은 초안이 정상 시세면 통과한다(위 exit 1 이 다른 검사 탓이 아님을 보인다).
     const ok = await csApplyHand(68_600)
     assert.equal(ok.code, 0, `대조군 손 초안이 거부됐다 (exit ${ok.code}): ${ok.out.slice(-1200)}`)
+  })
+}
+
+// ── 후보 CT — 데몬이 그날 버릴 LW 계열 후보는 build-plan 이 같은 함수·같은 시세로 후보 단위로 뺀다
+//    (2026-10-21 396300·425040 → 데몬 규칙 4 "유효 트리거가 maxPrice 초과" 로 진입 0 · 정원 2 소진).
+console.log('\n후보 CT — 2단계 장중 트리거 선판정 · 후보 단위 제외 · 계획 값 불변 (G-CT1~G-CT4)')
+{
+  const ctBP = await import('./build-plan.mjs')
+  // 시가·현재가·전일 종가를 따로 준다 — CS(현재가)와 CT(시가)가 다른 입력을 본다는 것이 이 하네스의 요점이다.
+  const ctLive = ({ open, price, prev }) => ({ ...agDeadQuote(price), stck_prdy_clpr: String(prev), stck_oprc: String(open) })
+  const ctFin = (root, tickers) => {
+    mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
+    for (const t of tickers) writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
+  }
+  const ctRun = async ({ regime, key, ind, quotes, tickers, apply = false }) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-ct-'))
+    const stub = await agStubKis((t) => (quotes[t] ? ctLive(quotes[t]) : null))
+    try {
+      const stateDir = join(root, 'state')
+      mkdirSync(stateDir, { recursive: true })
+      writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime, params: paramsFor(regime) }))
+      writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({ updatedAt: new Date().toISOString(), strategies: { ...SEED_STRATEGIES, [key]: { ...SEED_STRATEGIES[key], active: true } } }))
+      writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, [`${regime.toLowerCase()}_strategy_keys`]: [key] } }))
+      ctFin(root, tickers)
+      const candPath = join(root, 'cands.json')
+      writeFileSync(candPath, JSON.stringify({ asOfDate: agToday, regime, candidates: tickers.map((t) => ({ ticker: t, name: t, market: 'KOSPI', indicators: ind })) }))
+      const b = await agRun([AG_BUILD, '--candidates', candPath, '--dry-run'], agStubEnv(root, stub.url))
+      const draftPath = join(stateDir, `plan-draft-${agToday}.json`)
+      assert.equal(b.code, 0, `build-plan exit ${b.code}: ${b.out.slice(-1500)}`)
+      const draft = JSON.parse(readFileSync(draftPath, 'utf8'))
+      const count = (code) => draft.screening.reasons.find((x) => x.code === code)?.count ?? 0
+      const a = apply ? await agRun([AG_APPLY, draftPath, '--no-cash-check'], agStubEnv(root, stub.url)) : null
+      return { b, a, draft, count, saved: existsSync(join(stateDir, `plan-${agToday}.json`)) }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+
+  // G-CT1 — G-CS2 와 같은 하락장 픽스처. 추정 트리거 = 60000 + (61000−59000)×0.5 = 61000 ·
+  //   maxPrice = ceilToTick(61610) = 61700 · SL 58500 · TP1 65300.
+  //   ①② 시가 61000 → tReal 62000 > 61700 (현재가 61500 은 CS 통과) · ③④ 시가 60100 → tReal 61100 ≤ 61700.
+//   ③④ 의 tReal(61100) ≠ 추정 트리거(61000) 라야 "장중 값을 계획에 실었다" 가 값으로 드러난다.
+  const DT = 'downtrend-rs-breakout'
+  const ctDtInd = { rs20: 0.03, rs60: 0.05, prevClose: 60_000, sma20: 55_000, prevHigh: 61_000, prevLow: 59_000 }
+  const GAP = { open: 61_000, price: 61_500, prev: 60_000 }
+  const FLAT = { open: 60_100, price: 60_500, prev: 60_000 }
+  const ctQuotes = { '000660': GAP, '035420': GAP, '051910': FLAT, '005380': FLAT }
+
+  await check('G-CT1 ★★ e2e — 시가 갭상승 LW 후보 2건은 빠지고 다음 후보가 정원을 채운다 · 계획 값 불변 · 데몬 판정 일치 · apply-plan exit 0 · 대조군 동일', async () => {
+    const r = await ctRun({ regime: 'DOWNTREND', key: DT, ind: ctDtInd, quotes: ctQuotes, tickers: ['000660', '035420', '051910', '005380'], apply: true })
+    assert.deepEqual(r.draft.candidates.map((c) => c.ticker), ['051910', '005380'], `초안 후보가 [③, ④] 가 아니다: ${JSON.stringify(r.draft.screening)} ${r.b.out.slice(-1200)}`)
+    assert.equal(r.count('INTRADAY_TRIGGER_SKIP'), 2, `INTRADAY_TRIGGER_SKIP 이 2건이 아니다: ${JSON.stringify(r.draft.screening)}`)
+    assert.equal(r.count('STRATEGY_UNASSIGNED'), 0, '탈락 후보가 정원을 소비했다(CQ 누수)')
+    assert.equal(r.count('QUOTE_OUTSIDE_LINES'), 0, '픽스처 전제(①② 는 CS 통과)가 깨졌다')
+    for (const c of r.draft.candidates) {
+      assert.equal(c.entry.triggerPrice, 61_000, `${c.ticker} triggerPrice 가 바뀌었다(장중 값을 계획에 실었다): ${c.entry.triggerPrice}`)
+      assert.equal(c.entry.maxPrice, 61_700, `${c.ticker} maxPrice 가 바뀌었다: ${c.entry.maxPrice}`)
+      assert.equal(resolveIntradayTrigger(c, { open: FLAT.open }, c.strategyKey).skip, false, `${c.ticker} 데몬이 버릴 후보가 채택됐다`)
+    }
+    assert.equal(r.a.code, 0, `같은 시세로 apply-plan 이 거부했다 (exit ${r.a.code}): ${r.a.out.slice(-1500)}`)
+    assert.ok(r.saved, '계획이 저장되지 않았다')
+    const ctl = await ctRun({ regime: 'DOWNTREND', key: DT, ind: ctDtInd, quotes: ctQuotes, tickers: ['051910', '005380'] })
+    assert.deepEqual(ctl.draft.candidates, r.draft.candidates, '대조군(③④ 단독)과 초안 후보가 다르다')
+  })
+
+  // G-CT2 — UPTREND · dInd(prevClose 10000 · prevHigh 10100 · prevLow 9400). 같은 갭상승 시세(시가 10200).
+  //   ⓐ macd-cross: 트리거 prevHigh 10100 · maxPrice 10210 — LW 식이라면 10200+350 = 10550 > 10210 이지만 비-LW 라 no-op.
+  //   ⓑ volatility-breakout-lw: 추정 트리거 10350 · maxPrice ceilToTick(10453.5) = 10460 · tReal 10550 > 10460 → 제외.
+  const UPQ = { '000660': { open: 10_200, price: 10_300, prev: 10_000 } }
+  await check('G-CT2 ★★ no-op 축 — 비-LW BREAKOUT 은 갭상승에도 채택 · volatility-breakout-lw 는 INTRADAY_TRIGGER_SKIP', async () => {
+    const m = await ctRun({ regime: 'UPTREND', key: 'macd-cross', ind: dInd(), quotes: UPQ, tickers: ['000660'] })
+    assert.deepEqual(m.draft.candidates.map((c) => c.ticker), ['000660'], `ⓐ 비-LW 후보가 빠졌다: ${JSON.stringify(m.draft.screening)} ${m.b.out.slice(-1200)}`)
+    assert.equal(m.count('INTRADAY_TRIGGER_SKIP'), 0, 'ⓐ 비-LW 후보에 CT 사유가 붙었다')
+    assert.equal(m.draft.candidates[0].entry.maxPrice, 10_210, 'ⓐ 픽스처 전제(macd maxPrice 10210)가 깨졌다')
+    const l = await ctRun({ regime: 'UPTREND', key: 'volatility-breakout-lw', ind: dInd(), quotes: UPQ, tickers: ['000660'] })
+    assert.deepEqual(l.draft.candidates, [], `ⓑ LW 갭상승 후보가 채택됐다: ${JSON.stringify(l.draft.screening)} ${l.b.out.slice(-1200)}`)
+    assert.equal(l.count('INTRADAY_TRIGGER_SKIP'), 1, `ⓑ 사유가 INTRADAY_TRIGGER_SKIP 이 아니다: ${JSON.stringify(l.draft.screening)}`)
+    assert.match(l.b.out + JSON.stringify(l.draft.screening), /유효 트리거 10550 · 상한 10460/, 'ⓑ 픽스처 전제(tReal 10550 · maxPrice 10460)가 깨졌다')
+  })
+
+  check('G-CT3 ★ 배선(소스) — import 1벌 · 파생 → CS → CT → 재무 순서 · planned 단일 객체 · 사본 0 · apply-plan 0 · 장중 트리거 미적재', () => {
+    const imports = [...agBuildCode.matchAll(/import \{ resolveIntradayTrigger \} from '\.\.\/engine\/intradayTrigger\.mjs'/g)].length
+    assert.equal(imports, 1, `ⓐ resolveIntradayTrigger import 가 ${imports}건이다`)
+    const s = agBuildCode.indexOf('fillSatellites(satelliteInputs')
+    const e = agBuildCode.indexOf('\n  priced.push(...satellites)', s)
+    assert.ok(s > 0 && e > s, 'fillSatellites 콜백 구간을 찾지 못했다')
+    const cb = agBuildCode.slice(s, e)
+    const iD = cb.indexOf('applyDerivedLines(r.candidate')
+    const iC = cb.indexOf('quoteLineViolations(dl.candidate, q.price)')
+    const iT = cb.indexOf('resolveIntradayTrigger(planned, q, planned.strategyKey)')
+    const iF = cb.indexOf('getFundamentals(ticker)')
+    assert.ok(iD > 0 && iC > iD && iT > iC && iF > iT, `ⓑ 순서가 파생(${iD}) < CS(${iC}) < CT(${iT}) < 재무(${iF}) 가 아니다`)
+    assert.match(cb.slice(iT, iF), /pushSkip\(skipped, reasons, 'INTRADAY_TRIGGER_SKIP'[\s\S]*?return null/, 'ⓑ CT skip 이 INTRADAY_TRIGGER_SKIP + return null 이 아니다')
+    const defs = [...cb.matchAll(/const planned = (.*)\n/g)].map((m) => m[1].trim())
+    assert.deepEqual(defs, ['{ ...dl.candidate, indicators: c.indicators }'], `ⓒ planned 정의가 다르다: ${JSON.stringify(defs)}`)
+    assert.ok(cb.indexOf('const planned =') < iT, 'ⓒ planned 가 CT 검사 뒤에 정의됐다')
+    const rets = [...cb.matchAll(/\breturn ([^\n]*)/g)].map((m) => m[1].trim())
+    assert.equal(rets.at(-1), 'planned', `ⓒ 콜백의 마지막 반환이 planned 가 아니다: ${rets.at(-1)}`)
+    assert.doesNotMatch(agBuildCode, /\bLW_K\b|\bLW_TRIGGER_KEYS\b|q\.open \+/, 'ⓓ build-plan 에 장중 트리거 식·상수 사본이 있다')
+    assert.ok(!agApplyCode.includes('resolveIntradayTrigger'), 'ⓔ apply-plan 이 장중 트리거를 판정한다 — 위반 1건이 계획 전체 거부가 된다(R8)')
+    const noDetail = cb.replace(/pushSkip\(skipped, reasons, 'INTRADAY_TRIGGER_SKIP'[^\n]*\n/g, '')
+    assert.ok(!noDetail.includes('trig.triggerPrice'), 'ⓕ trig.triggerPrice 가 기록 밖에서 쓰인다 — 장중 값을 계획에 싣지 마라')
+  })
+
+  check('G-CT4 ★ 사유 코드 — 라벨 · QUOTE_OUTSIDE_LINES 바로 뒤', () => {
+    assert.equal(ctBP.PLAN_SKIP_REASON.INTRADAY_TRIGGER_SKIP, '장중 트리거 제외(시가 기준 유효 트리거 > 진입 상한 등)')
+    const keys = Object.keys(ctBP.PLAN_SKIP_REASON)
+    assert.equal(keys[keys.indexOf('QUOTE_OUTSIDE_LINES') + 1], 'INTRADAY_TRIGGER_SKIP', 'R9 — QUOTE_OUTSIDE_LINES 바로 뒤가 아니다(동률 정렬 순서)')
   })
 }
 

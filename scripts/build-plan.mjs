@@ -27,6 +27,7 @@ import { pathToFileURL } from 'node:url'
 
 import { kstParts } from '../engine/calendar.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
+import { resolveIntradayTrigger } from '../engine/intradayTrigger.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { limiterRole } from '../engine/kis/limiter.mjs'
 import { getCandles, getPrice } from '../engine/kis/quote.mjs'
@@ -796,6 +797,7 @@ export const PLAN_SKIP_REASON = Object.freeze({
   ENTRY_REF_MISSING: '진입 기준가 없음',
   PLAN_REJECTED: '가격선 산출 거부',
   QUOTE_OUTSIDE_LINES: '현재가가 손절·익절선 밖',
+  INTRADAY_TRIGGER_SKIP: '장중 트리거 제외(시가 기준 유효 트리거 > 진입 상한 등)',
   HELD: '보유 중',
   CORE_SAME_PLAN: '같은 계획의 월간 보유 후보',
   REGIME_MAX_POSITIONS: '국면 포지션 상한',
@@ -1706,6 +1708,17 @@ async function main() {
       return null
     }
 
+    // CT R2~R4 — 데몬이 그날 버릴 LW 후보를 여기서 뺀다. 2단계는 `quoteIsLive` 를 지난 시세라 데몬과
+    //   같은 `q.open` 을 이미 안다 → **데몬과 같은 객체·같은 함수**로 부르면 판정이 같다(사본 금지).
+    //   null 반환 = 정원 미소비(CQ). 계획 값은 바꾸지 않는다 — `trig.triggerPrice` 는 기록에만 쓴다.
+    //   CS 뒤(겹치면 계획 전체 거부 축의 사유로 기록) · 재무 앞(KIS 0 산술이 먼저).
+    const planned = { ...dl.candidate, indicators: c.indicators }
+    const trig = resolveIntradayTrigger(planned, q, planned.strategyKey)
+    if (trig.skip === true) {
+      pushSkip(skipped, reasons, 'INTRADAY_TRIGGER_SKIP', `${ticker} ${trig.reason} (시가 ${q.open} · 유효 트리거 ${trig.triggerPrice} · 상한 ${planned.entry?.maxPrice})`)
+      return null
+    }
+
     // 재무 D 게이트는 **마지막**에 본다. 캐시 미스면 KIS 6건이 드는데, 위 산술 게이트에서
     // 떨어질 종목에 그 비용을 쓸 이유가 없다.
     let fundamentals
@@ -1723,8 +1736,8 @@ async function main() {
 
     // ⑤ S2 — screen-candidates 가 계산한 §9.4 지표 블록을 계획에 그대로 통과시킨다.
     //   apply-plan 은 이 블록을 검증하지 않는다(표시·감사용 · G-D12). 유일한 소비자는
-    //   S3 의 matchesCandidate 와 §8.3 장중 트리거(prevHigh·prevLow)다.
-    return { ...dl.candidate, indicators: c.indicators }
+    //   S3 의 matchesCandidate 와 §8.3 장중 트리거(prevHigh·prevLow)다(위 CT 검사가 같은 객체를 쓴다).
+    return planned
   })
   priced.push(...satellites)
 

@@ -1,6 +1,6 @@
 # 후보 CT — 데몬이 그날 버릴 LW 계열 후보는 **build-plan 이 후보 단위로** 뺀다
 
-상태: 스펙 확정 · 미착수 · 등록 2026-10-21 · 크기 S · 🚨 리스크 로직(`build-plan` 2단계 검사 체인) · 진행 승인: 사용자 2026-10-21 *"진행해"* · 선행: `CQ`(`fillSatellites`) · `CS-1`(`35ae3ef` · `quoteLineViolations`) — 그 커밋 위에 얹는다
+상태: 구현·리뷰 통과(차단 0) · 커밋 · ⏳ 실물 확인 대기(다음 LW 계열 2단계에서 INTRADAY_TRIGGER_SKIP 제외 → 다음 후보 채택 · 데몬 maxPrice 초과 제외 0) · 등록 2026-10-21 · 크기 S · 🚨 리스크 로직(`build-plan` 2단계 검사 체인) · 진행 승인: 사용자 2026-10-21 *"진행해"* · 선행: `CQ`(`fillSatellites`) · `CS-1`(`35ae3ef` · `quoteLineViolations`) — 그 커밋 위에 얹는다
 
 ## 1. 관측 (2026-10-21 mini_pc · DOWNTREND · 하락장 매핑 `["downtrend-rs-breakout"]` · 보유 0)
 
