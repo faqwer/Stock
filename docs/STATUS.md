@@ -76,10 +76,11 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `CS-1`·`CT`·`CU` — **하락장 2단계 실패 3종 수정 · LW 계획 기준가를 당일 시가로** (2026-10-21 · `35ae3ef`·`6196996`·`83785af`)
+
+10-21 첫 하락장 매핑 운용일에 2단계가 세 번 실패했다(① CQ 정원 선소진 — 기존 `5e3123c` · ②③ 진입 창 밖 BREAKOUT 후보 1건이 `apply-plan` 가격 sanity 로 계획 전체 거부). `CS-1` — `build-plan` 이 같은 술어(`quoteLineViolations` 1벌 · `apply-plan` 은 import)로 후보 단위 제외 · 실물 확인 완료(11:45 · 010580 제외 → 계획 저장). 이어 데몬이 LW 계열 두 후보를 "유효 트리거 maxPrice 초과" 로 버려 진입 0 → `CT`(데몬 함수로 2단계 사전 제외) → `CU`(LW 계획 기준가 = `ceilToTick(시가 + 레인지×LW_K)` · `lwTriggerAtOpen` 1벌 · 추정치 폴백 금지 · 데몬 규칙 3·4·CT 는 안전망). `CT` 는 CU 로 실물 확인 대상 소멸 · CS·CT 아카이브 · CU 는 다음 LW 계열 2단계 실물 대기. 부수: 2단계 완료 알림이 매핑 켠 날 "신규 진입 금지" 라고 말하던 문구 수정(`4a2e495`) · `CS-2`(실패 알림에 apply-plan 사유) · `CO`(새 컬럼 마이그레이션 직후 settings PGRST204 유실) 백로그 · 2단계 시각 앞당기기는 `live` 소액 실측 목록으로.
+
 ### 후보 `BA` 종결 · 10-21 첫 하락장 실측 · 후보 `CQ` 등록 (2026-10-21 · 종결·정리)
 
 `BA`(임시공휴일 옛 시세 · `932e2df`) M2 통과로 종결·아카이브 — 10-21 mini_pc 2단계가 세션 확인 뒤 `STATUS_EXCLUDED` 까지 진행(`SESSION_NOT_CONFIRMED` 0). 같은 날 첫 하락장 관측에서 `CN` ①② 통과 · ③ 실패(계획 0) — 원인은 2단계가 뒤에서 제외될 후보에게 정원을 먼저 소진하는 구조 → **후보 `CQ`**(미착수 · 다음 착수 후보). 실측 대장 조건을 "비-DOWNTREND" 에서 "1단계 선발이 실제로 돈 날" 로 정정 · `W-3` 1/3 · `BJ` 로그 통과 · `CL` ① 통과 · `CN-4` 장중 tick 확인. 데몬 기동 매핑 요약에 DOWNTREND 추가. 이어서 `CN-4` 종결·아카이브(장중 tick 확인 · 하락장 진입 동작은 🔬 `CN` 행 소유) · `CR`(웹 넓은 화면 레이아웃) 수정 · 웹 헤더 전략 배지 제거(사용자 판정). 스펙: [`archive/WORK-2026-10-09-ba-unlisted-holiday-guard.md`](archive/WORK-2026-10-09-ba-unlisted-holiday-guard.md)
 
-### 후보 `CP` — **Supabase 테이블 권한 명시 GRANT (10-30 자동 부여 종료 대비)** (2026-10-20 · `d62ca12` · 종결)
-
-Supabase 공지(2026-10-30 부터 `public` 새 테이블에 Data API 권한 자동 부여 중단)에 대비해 마이그레이션 `0033` 이 19개 테이블·bigserial 시퀀스 4개에 세 역할 GRANT 를 명시(현행과 동치 · 판정은 RLS) · 부트스트랩에 `schema_version` GRANT · `G-CP1` 이 앞으로의 새 테이블·시퀀스의 GRANT 누락을 잡는다. **운영 중인 설치는 무영향**(데몬 다음 기동 때 v33 no-op 적용) · 이미 부트스트랩을 돌린 설치는 다시 붙여넣을 필요 없다. 스펙: [`archive/WORK-2026-10-20-cp-supabase-explicit-grants.md`](archive/WORK-2026-10-20-cp-supabase-explicit-grants.md)
