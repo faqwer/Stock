@@ -11,7 +11,7 @@
     "build:main": "tsc -p .",
     "build:renderer": "tsc -p renderer && vite build -c renderer/vite.config.ts",
     "build": "npm run build:main && npm run build:renderer",
-    "start": "npm run build && electron .",
+    "start": "npm run build && node scripts/console-utf8.cjs && electron .",
     "electron:build": "npm run build && electron-builder"
   },
   "devDependencies": {
