@@ -101,6 +101,7 @@
 ## 밟기 쉬운 함정 — 전부 실제로 밟았던 것들
 
 - **매 세션 `npm --prefix gui run build:renderer`·`build:main`이 통과해야 한다.** GUI는 매매 코드가 아니지만 **데몬을 기동하는 유일한 경로**다. `renderer/dist/`는 gitignore라 구버전이 남는다 — `electron .`이 뜬다고 빌드가 된 게 아니다
+- **Linux(클라우드 세션)에서 `test-gate` 의 O-3 "타임아웃 뒤에는 손자도 남지 않는다" 1건은 항상 ❌ 다 — 환경 차이이지 회귀가 아니다 (2026-10-21).** `gui/main/childProc.ts::run` 은 `spawn` 의 `timeout`(자식에게만 SIGTERM)에 기대고, 손자 동반 종료는 **Windows 실측 관측**이었다(운영 PC 는 Windows) — Linux 는 손자가 고아로 살아남는다. 그래서 기준선은 *"실패 = 그 1건뿐"* 이고 **다른 ❌ 가 하나라도 있으면 진짜 실패다.** ⛔ 이 케이스를 skip·플랫폼 분기로 지우지 마라(Windows 에서 Node·Electron 업그레이드 회귀를 잡는 불변식 잠금이다)
 - **GUI 재실행 전 기존 Electron을 죽여라.** 단일 인스턴스라 새 프로세스가 조용히 죽고 옛 창이 앞으로 나온다
 - **설치본과 리포가 같은 KIS 계좌를 쓴다 — 계좌 잠금 때문에 데몬은 둘 중 하나만 뜬다.** 개발 중 기동이 거부되면 이걸 먼저 의심하라
 - **`apply-plan.mjs` 를 검증 목적으로 돌릴 때는 `STOCK_ROOT` 를 임시 디렉터리로 돌린다** — 정상 케이스가 **실제 `state/plan-<오늘>.json` 을 저장한다**(2026-08-26에 밟았다). `--no-price-check --no-cash-check` 는 KIS 만 건너뛸 뿐 저장은 막지 않는다. **스펙 ③ 이후 부작용이 하나 더 있다** — 코어 후보가 담긴 계획이 통과하면 `cache/factors/latest.json` 의 `consumedOnDate` 도 함께 찍혀(§7.3.2) **그 달 코어가 소비 처리된다**
