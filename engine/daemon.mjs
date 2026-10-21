@@ -2376,7 +2376,8 @@ async function main() {
   if (!settings) log('⚠️  settings 로드 실패 — 국면별 활성 전략 결정 시 paramsFor() 로 fallback')
   if (strategies && settings) {
     // 부팅 시점 국면별 활성 매핑 요약. 사용자가 로그 첫 화면에서 "지금 어떤 전략으로 도나"를 본다.
-    const mapping = ['UPTREND', 'SIDEWAYS', 'CORRECTION']
+    // CN-4 — DOWNTREND 는 하락장 매핑(허용 목록 ∩ settings.downtrend_strategy_keys) · `[]`(꺼짐)은 (없음)으로 보인다.
+    const mapping = ['UPTREND', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND']
       .map((r) => {
         const { key } = resolveActiveStrategy({ regime: r }, settings, strategies)
         return `${r}=${key ?? '(없음)'}`

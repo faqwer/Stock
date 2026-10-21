@@ -76,11 +76,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `BA` 종결 · 10-21 첫 하락장 실측 · 후보 `CQ` 등록 (2026-10-21 · 종결·정리)
+
+`BA`(임시공휴일 옛 시세 · `932e2df`) M2 통과로 종결·아카이브 — 10-21 mini_pc 2단계가 세션 확인 뒤 `STATUS_EXCLUDED` 까지 진행(`SESSION_NOT_CONFIRMED` 0). 같은 날 첫 하락장 관측에서 `CN` ①② 통과 · ③ 실패(계획 0) — 원인은 2단계가 뒤에서 제외될 후보에게 정원을 먼저 소진하는 구조 → **후보 `CQ`**(미착수 · 다음 착수 후보). 실측 대장 조건을 "비-DOWNTREND" 에서 "1단계 선발이 실제로 돈 날" 로 정정 · `W-3` 1/3 · `BJ` 로그 통과 · `CL` ① 통과 · `CN-4` 장중 tick 확인. 데몬 기동 매핑 요약에 DOWNTREND 추가. 스펙: [`archive/WORK-2026-10-09-ba-unlisted-holiday-guard.md`](archive/WORK-2026-10-09-ba-unlisted-holiday-guard.md)
+
 ### 후보 `CP` — **Supabase 테이블 권한 명시 GRANT (10-30 자동 부여 종료 대비)** (2026-10-20 · `d62ca12` · 종결)
 
 Supabase 공지(2026-10-30 부터 `public` 새 테이블에 Data API 권한 자동 부여 중단)에 대비해 마이그레이션 `0033` 이 19개 테이블·bigserial 시퀀스 4개에 세 역할 GRANT 를 명시(현행과 동치 · 판정은 RLS) · 부트스트랩에 `schema_version` GRANT · `G-CP1` 이 앞으로의 새 테이블·시퀀스의 GRANT 누락을 잡는다. **운영 중인 설치는 무영향**(데몬 다음 기동 때 v33 no-op 적용) · 이미 부트스트랩을 돌린 설치는 다시 붙여넣을 필요 없다. 스펙: [`archive/WORK-2026-10-20-cp-supabase-explicit-grants.md`](archive/WORK-2026-10-20-cp-supabase-explicit-grants.md)
-
-### 후보 `CB` — **부팅 때 미러 스키마 확인의 일시 실패를 60초 재시도로** (2026-10-19 · `43f2484` · 종결)
-
-10/19 mini_pc 자연 발생 장애(Supabase PostgREST 연결 풀 타임아웃 `PGRST003` → `503 PGRST002` · ~09:57 KST)에서 실물 확인을 마쳤다 — 08:55 기동 · 재시도 60초 · 09:58:14 61회째 지연 활성(v30) · 웹 `daemon_logs` 1건 · 복구 텔레그램 *"부팅 후 63분"* · 하트비트 신선 · `[commands]` 기준 시각 유도값(부팅보다 이른 쪽) · 오경보 0. 기록은 [스펙(아카이브)](archive/WORK-2026-10-12-cb-mirror-schema-retry.md) §9.1.
-
