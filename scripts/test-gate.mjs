@@ -130,7 +130,7 @@ import {
   resolveDailyLossLimit,
 } from '../engine/risk.mjs'
 import * as INDICATORS from '../engine/indicators.mjs'
-import { strategyRules } from '../engine/strategyRules.mjs'
+import { lwTriggerAtOpen, strategyRules } from '../engine/strategyRules.mjs'
 import { LW_STRATEGY_KEY, LW_TRIGGER_KEYS, resolveIntradayTrigger } from '../engine/intradayTrigger.mjs'
 import {
   adLine,
@@ -9269,11 +9269,13 @@ check('G-D23 BREAKOUT 의 기준가 = triggerPrice — 모든 선이 ref 에서 
   // ⚠️ 호출부 배선 — 소스 grep 이 아니라 **순수 함수를 직접 부른다.** grep 은 우회 가능하다
   //    (리뷰 권고): `ref` 를 현재가로 둔 채 `triggerFrom` 을 호출만 하는 구현이 통과한다.
   //    8전략 전부에 대해 모드와 기준가 축을 값으로 확인한다.
+  //    CU — 당일 시가(`open`)를 넘긴다. LW 계열만 읽고 나머지는 무시한다.
+  const dOpen = 67_500
   for (const [key, rule] of Object.entries(strategyRules)) {
-    const got = resolveEntryRef(key, dEntryInd, 55_555, 'KOSPI')
+    const got = resolveEntryRef(key, dEntryInd, 55_555, 'KOSPI', dOpen)
     assert.equal(got.entryMode, rule.entryMode, `${key} 의 entryMode`)
     if (rule.entryMode === 'BREAKOUT') {
-      assert.equal(got.ref, ceilToTick(rule.triggerFrom(dEntryInd), 'KOSPI'), `${key} 는 돌파 레벨을 기준가로 쓴다`)
+      assert.equal(got.ref, ceilToTick(rule.triggerFrom(dEntryInd, dOpen), 'KOSPI'), `${key} 는 돌파 레벨을 기준가로 쓴다`)
       assert.notEqual(got.ref, 55_555, `${key} 가 현재가를 기준가로 남겼다 — R:R 이 거짓이 된다`)
     } else {
       assert.equal(got.ref, 55_555, `${key} 는 현재가 그대로다 (LIMIT_ON_DIP 회귀)`)
@@ -9298,7 +9300,7 @@ check('G-D23 BREAKOUT 의 기준가 = triggerPrice — 모든 선이 ref 에서 
   const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
   assert.match(
     bp,
-    /resolveEntryRef\(c\.strategyKey, c\.indicators, q\.price, market\)/,
+    /resolveEntryRef\(c\.strategyKey, c\.indicators, q\.price, market, q\.open\)/,
     '새틀라이트 호출부가 resolveEntryRef 를 쓰지 않는다 — 기준가가 현재가로 되돌아갔다',
   )
   assert.match(bp, /^\s*entryMode,$/m, 'planCandidate 에 entryMode 를 넘기지 않으면 항상 LIMIT_ON_DIP 이다')
@@ -9322,21 +9324,21 @@ check('G-D25b 데몬 배선 — 트리거 해석 → skip → 얕은 사본 → 
 
 check('G-D23b ★★ BREAKOUT 의 기준가는 호가단위에 정렬된다 (money: 비틱 주문가는 KIS 가 거부한다)', () => {
   // ⚠️ `triggerFrom` 산출값이 전부 호가에 맞는 것은 아니다. `bbUpper` 는 `middle + k·σ` 라 정수도
-  //    아니고, LW 추정치 `prevClose + range×0.5` 는 **반틱**이 나온다. 이 값이 그대로
+  //    아니고, LW 목표가 `open + range×0.5`(CU) 는 **반틱**이 나온다. 이 값이 그대로
   //    `entry.splits[0].price` → `ORD_UNPR` 로 나가므로, 정렬하지 않으면 트리거가 성립할 때마다
   //    주문이 거부되고 그 종목은 그날 **영구 미진입**이다(로그는 `진입 주문 실패` 뿐이다).
   const cases = [
     // 6만원대 KOSPI = 100원 호가. bbUpper 는 애초에 정수가 아니다.
     { key: 'bollinger-squeeze-breakout', market: 'KOSPI', ind: { bbUpper: 61_234.71827, bbMiddle: 60_000 } },
-    // 3만원대 KOSPI = 50원 호가. 레인지 50 → 추정치가 정확히 반틱(30,475)에 떨어진다.
-    { key: 'volatility-breakout-lw', market: 'KOSPI', ind: { prevClose: 30_450, prevHigh: 30_500, prevLow: 30_450 } },
+    // 3만원대 KOSPI = 50원 호가. 레인지 50 · 시가 30,450 → 목표가가 정확히 반틱(30,475)에 떨어진다.
+    { key: 'volatility-breakout-lw', market: 'KOSPI', open: 30_450, ind: { prevClose: 30_450, prevHigh: 30_500, prevLow: 30_450 } },
     // 5만원 이상 KOSDAQ = 100원 호가 (시장이 갈리는 구간).
     { key: 'bollinger-squeeze-breakout', market: 'KOSDAQ', ind: { bbUpper: 61_234.71827, bbMiddle: 60_000 } },
   ]
-  for (const { key, market, ind } of cases) {
-    const raw = strategyRules[key].triggerFrom(ind)
+  for (const { key, market, ind, open } of cases) {
+    const raw = strategyRules[key].triggerFrom(ind, open)
     assert.ok(Number.isFinite(raw))
-    const got = resolveEntryRef(key, ind, 50_000, market)
+    const got = resolveEntryRef(key, ind, 50_000, market, open)
     assert.ok(Number.isFinite(got.ref), `${key}·${market} 기준가가 유한해야 한다`)
     assert.equal(got.ref % tickSize(got.ref, market), 0, `${key}·${market} 기준가 ${got.ref} 가 호가에 맞지 않는다`)
     // ⛔ 올림이다 — 내리면 돌파가 확인되지 않은 자리에 지정가가 선다.
@@ -12741,7 +12743,7 @@ check('G-AH5 판정 순서 — ⓐ TODAY_PLAN 이 가장 앞 · ⓒ 미지가 �
   )
 })
 
-check('G-AH6 진입 창 무변경 — maxPrice 계수·resolveEntryRef 선언이 현행 그대로 (실측으로 닫힌 축)', () => {
+check('G-AH6 진입 창 무변경 — maxPrice 계수 현행 그대로 · resolveEntryRef 선언은 CU 5인자 (실측으로 닫힌 축)', () => {
   const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
   assert.equal(
     (bp.match(/const maxPrice = ceilToTick\(ref \* 1\.01, market\)/g) ?? []).length,
@@ -12749,9 +12751,9 @@ check('G-AH6 진입 창 무변경 — maxPrice 계수·resolveEntryRef 선언이
     'maxPrice 계수가 바뀌었다 — 진입 창은 AH 의 비범위다(N-4)',
   )
   assert.equal(
-    (bp.match(/export function resolveEntryRef\(strategyKey, indicators, quotePrice, market\)/g) ?? []).length,
+    (bp.match(/export function resolveEntryRef\(strategyKey, indicators, quotePrice, market, open\)/g) ?? []).length,
     1,
-    'resolveEntryRef 선언이 바뀌었다 — 기준가 축은 AH 의 비범위다(N-4)',
+    'resolveEntryRef 선언이 바뀌었다 — 기준가 축은 CU(LW 원천)만 열렸다(N-4)',
   )
 })
 
@@ -28001,7 +28003,9 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     assert.ok(!cnRules.MOMENTUM_INDICATORS.some((k) => k !== 'prevClose' && rule.requiredIndicators.includes(k)), '모멘텀 조건 지표가 섞였다 — 하락장에서 후보 구조적 0')
     assert.equal(rule.entryMode, 'BREAKOUT')
     assert.equal(rule.triggerFrom, strategyRules['volatility-breakout-lw'].triggerFrom, 'LW 목표가 식의 사본이 생겼다(함수가 하나여야 한다)')
-    assert.equal(rule.triggerFrom({ prevClose: 100, prevHigh: 110, prevLow: 90 }), 100 + 20 * cnRules.LW_K)
+    // CU — 당일 시가 기준(원전). 시가 미전달은 null(전일 종가 추정 폴백 금지).
+    assert.equal(rule.triggerFrom({ prevHigh: 110, prevLow: 90 }, 100), 100 + 20 * cnRules.LW_K)
+    assert.equal(rule.triggerFrom({ prevClose: 100, prevHigh: 110, prevLow: 90 }), null, '시가 없이 목표가를 지어냈다(추정식 폴백)')
     assert.equal(rule.deriveLines, null, 'Q5 — 파생 없음이어야 한다')
     assert.equal((cnStrip(cnLf('engine', 'strategyRules.mjs')).match(/\b0\.5\b/g) ?? []).length, 1, 'strategyRules 에 0.5 리터럴이 LW_K 정의 밖에 있다')
     // 시딩 행 (Q2 LW 값 · Q3 10% · Q9 active:false · R11 정원 ≤ 2)
@@ -28832,11 +28836,13 @@ console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · �
     assert.equal(keys[keys.indexOf('PLAN_REJECTED') + 1], 'QUOTE_OUTSIDE_LINES', 'R6 — PLAN_REJECTED 바로 뒤가 아니다(동률 정렬 순서)')
   })
 
-  // G-CS2 — 하락장 BREAKOUT 1전략(정원 2 · 국면 상한 2). ref = 60000 + (61000−59000)×0.5 = 61000
+  // G-CS2 — 하락장 BREAKOUT 1전략(정원 2 · 국면 상한 2). ref = 시가 60000 + (61000−59000)×0.5 = 61000
   //   → SL floor(58560)=58500 · TP1 ceil(65270)=65300. ① 57000(< SL) ② 66000(> TP1) ③ 60000(정상).
   const DT = 'downtrend-rs-breakout'
   const csInd = { rs20: 0.03, rs60: 0.05, prevClose: 60_000, sma20: 55_000, prevHigh: 61_000, prevLow: 59_000 }
-  const csLive = (p) => ({ ...agDeadQuote(p), stck_oprc: String(p) })
+  // CU — 시가는 전일 종가 60000 **고정**(현재가와 분리). LW 계열 ref 가 시가 기준이 되어, 시가 = 현재가면
+  //   ①② 의 ref 가 현재가를 따라 움직여 CS 위반이 사라진다(픽스처 의도 = *현재가가 선 밖*).
+  const csLive = (p) => ({ ...agDeadQuote(p), stck_oprc: '60000' })
   const csPrices = { '000660': 57_000, '035420': 66_000, '051910': 60_000 }
   const csFin = (root, tickers) => {
     mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
@@ -28947,7 +28953,7 @@ console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · �
 
 // ── 후보 CT — 데몬이 그날 버릴 LW 계열 후보는 build-plan 이 같은 함수·같은 시세로 후보 단위로 뺀다
 //    (2026-10-21 396300·425040 → 데몬 규칙 4 "유효 트리거가 maxPrice 초과" 로 진입 0 · 정원 2 소진).
-console.log('\n후보 CT — 2단계 장중 트리거 선판정 · 후보 단위 제외 · 계획 값 불변 (G-CT1~G-CT4)')
+console.log('\n후보 CT — 2단계 장중 트리거 선판정 · 후보 단위 제외 · 계획 값 불변 (G-CT2~G-CT4 · G-CT1 → G-CU4 이관)')
 {
   const ctBP = await import('./build-plan.mjs')
   // 시가·현재가·전일 종가를 따로 준다 — CS(현재가)와 CT(시가)가 다른 입력을 본다는 것이 이 하네스의 요점이다.
@@ -28981,46 +28987,53 @@ console.log('\n후보 CT — 2단계 장중 트리거 선판정 · 후보 단위
     }
   }
 
-  // G-CT1 — G-CS2 와 같은 하락장 픽스처. 추정 트리거 = 60000 + (61000−59000)×0.5 = 61000 ·
-  //   maxPrice = ceilToTick(61610) = 61700 · SL 58500 · TP1 65300.
-  //   ①② 시가 61000 → tReal 62000 > 61700 (현재가 61500 은 CS 통과) · ③④ 시가 60100 → tReal 61100 ≤ 61700.
-//   ③④ 의 tReal(61100) ≠ 추정 트리거(61000) 라야 "장중 값을 계획에 실었다" 가 값으로 드러난다.
+  // G-CT1 → **G-CU4 로 이관**(CU · 2026-10-21). 관측 시나리오(시가 갭상승 LW 후보)는 CU 이후 **채택이 정답**이다.
+  //   CT 검사는 룰 e2e 로 도달 불가(CU R8 — 같은 시가면 no-op)라 값 잠금은 G-D26~28·G-CN8, 배선 잠금은 G-CT3 이 소유한다.
+  //   하락장 픽스처: 전일 레인지 61000−59000 = 2000 · 목표가 = 시가 + 1000.
   const DT = 'downtrend-rs-breakout'
   const ctDtInd = { rs20: 0.03, rs60: 0.05, prevClose: 60_000, sma20: 55_000, prevHigh: 61_000, prevLow: 59_000 }
   const GAP = { open: 61_000, price: 61_500, prev: 60_000 }
-  const FLAT = { open: 60_100, price: 60_500, prev: 60_000 }
-  const ctQuotes = { '000660': GAP, '035420': GAP, '051910': FLAT, '005380': FLAT }
+  const GAPDOWN = { open: 59_000, price: 59_500, prev: 60_000 }
 
-  await check('G-CT1 ★★ e2e — 시가 갭상승 LW 후보 2건은 빠지고 다음 후보가 정원을 채운다 · 계획 값 불변 · 데몬 판정 일치 · apply-plan exit 0 · 대조군 동일', async () => {
-    const r = await ctRun({ regime: 'DOWNTREND', key: DT, ind: ctDtInd, quotes: ctQuotes, tickers: ['000660', '035420', '051910', '005380'], apply: true })
-    assert.deepEqual(r.draft.candidates.map((c) => c.ticker), ['051910', '005380'], `초안 후보가 [③, ④] 가 아니다: ${JSON.stringify(r.draft.screening)} ${r.b.out.slice(-1200)}`)
-    assert.equal(r.count('INTRADAY_TRIGGER_SKIP'), 2, `INTRADAY_TRIGGER_SKIP 이 2건이 아니다: ${JSON.stringify(r.draft.screening)}`)
-    assert.equal(r.count('STRATEGY_UNASSIGNED'), 0, '탈락 후보가 정원을 소비했다(CQ 누수)')
-    assert.equal(r.count('QUOTE_OUTSIDE_LINES'), 0, '픽스처 전제(①② 는 CS 통과)가 깨졌다')
+  // G-CU4 — 2026-10-21 관측(396300·425040 갭상승 → 진입 0)의 반전. ref = ceilToTick(61000 + 1000) = 62000 ·
+  //   maxPrice ceil(62620) = 62700 · SL floor(62000×0.96=59520) = 59500 · TP1 ceil(62000×1.07=66340) = 66400.
+  //   ⓑ 갭하락 ref = 59000 + 1000 = 60000(옛 추정 61000 보다 낮다 — 원전).
+  await check('G-CU4 ★★ e2e — 오늘 관측 반전: 시가 갭상승 LW 후보 2건 채택 · ref 62000 산식값 · CT·ENTRY_REF_MISSING 0 · apply-plan exit 0 / 갭하락 ref 60000 / 데몬 재판정 skip 0', async () => {
+    const r = await ctRun({ regime: 'DOWNTREND', key: DT, ind: ctDtInd, quotes: { '000660': GAP, '035420': GAP }, tickers: ['000660', '035420'], apply: true })
+    assert.deepEqual(r.draft.candidates.map((c) => c.ticker), ['000660', '035420'], `ⓐ 갭상승 후보가 채택되지 않았다: ${JSON.stringify(r.draft.screening)} ${r.b.out.slice(-1200)}`)
+    assert.equal(r.count('INTRADAY_TRIGGER_SKIP'), 0, 'ⓐ CT 가 발동했다 — 계획 ref 가 시가 기준이 아니다')
+    assert.equal(r.count('ENTRY_REF_MISSING'), 0, 'ⓐ 기준가 산출 불가 — 호출부가 q.open 을 넘기지 않는다')
     for (const c of r.draft.candidates) {
-      assert.equal(c.entry.triggerPrice, 61_000, `${c.ticker} triggerPrice 가 바뀌었다(장중 값을 계획에 실었다): ${c.entry.triggerPrice}`)
-      assert.equal(c.entry.maxPrice, 61_700, `${c.ticker} maxPrice 가 바뀌었다: ${c.entry.maxPrice}`)
-      assert.equal(resolveIntradayTrigger(c, { open: FLAT.open }, c.strategyKey).skip, false, `${c.ticker} 데몬이 버릴 후보가 채택됐다`)
+      assert.deepEqual(
+        [c.entry.triggerPrice, c.entry.splits[0].price, c.entry.maxPrice, c.stopLoss.price, c.takeProfit[0].price],
+        [62_000, 62_000, 62_700, 59_500, 66_400],
+        `ⓐ ${c.ticker} 계획 선이 ref 62000 산식값이 아니다`,
+      )
+      const t = resolveIntradayTrigger(c, { open: GAP.open }, c.strategyKey)
+      assert.deepEqual(t, { triggerPrice: 62_000, skip: false, reason: null }, `ⓒ ${c.ticker} 데몬 재판정이 no-op 이 아니다`)
     }
-    assert.equal(r.a.code, 0, `같은 시세로 apply-plan 이 거부했다 (exit ${r.a.code}): ${r.a.out.slice(-1500)}`)
-    assert.ok(r.saved, '계획이 저장되지 않았다')
-    const ctl = await ctRun({ regime: 'DOWNTREND', key: DT, ind: ctDtInd, quotes: ctQuotes, tickers: ['051910', '005380'] })
-    assert.deepEqual(ctl.draft.candidates, r.draft.candidates, '대조군(③④ 단독)과 초안 후보가 다르다')
+    assert.equal(r.a.code, 0, `ⓐ 같은 시세로 apply-plan 이 거부했다 (exit ${r.a.code}): ${r.a.out.slice(-1500)}`)
+    assert.ok(r.saved, 'ⓐ 계획이 저장되지 않았다')
+    const d = await ctRun({ regime: 'DOWNTREND', key: DT, ind: ctDtInd, quotes: { '051910': GAPDOWN }, tickers: ['051910'] })
+    assert.deepEqual(d.draft.candidates.map((c) => c.ticker), ['051910'], `ⓑ 갭하락 후보가 채택되지 않았다: ${JSON.stringify(d.draft.screening)} ${d.b.out.slice(-1200)}`)
+    const c = d.draft.candidates[0]
+    assert.equal(c.entry.triggerPrice, 60_000, `ⓑ 갭하락 ref 가 원전 목표가(60000)가 아니다: ${c.entry.triggerPrice}`)
+    assert.deepEqual(resolveIntradayTrigger(c, { open: GAPDOWN.open }, c.strategyKey), { triggerPrice: 60_000, skip: false, reason: null }, 'ⓒ 갭하락 데몬 재판정이 no-op 이 아니다')
   })
 
   // G-CT2 — UPTREND · dInd(prevClose 10000 · prevHigh 10100 · prevLow 9400). 같은 갭상승 시세(시가 10200).
   //   ⓐ macd-cross: 트리거 prevHigh 10100 · maxPrice 10210 — LW 식이라면 10200+350 = 10550 > 10210 이지만 비-LW 라 no-op.
-  //   ⓑ volatility-breakout-lw: 추정 트리거 10350 · maxPrice ceilToTick(10453.5) = 10460 · tReal 10550 > 10460 → 제외.
+  //   ⓑ volatility-breakout-lw(CU 반전): ref = ceilToTick(시가 10200 + 700×0.5) = 10550 → 채택 · 데몬 tReal 도 10550 → CT no-op.
   const UPQ = { '000660': { open: 10_200, price: 10_300, prev: 10_000 } }
-  await check('G-CT2 ★★ no-op 축 — 비-LW BREAKOUT 은 갭상승에도 채택 · volatility-breakout-lw 는 INTRADAY_TRIGGER_SKIP', async () => {
+  await check('G-CT2 ★★ no-op 축 — 비-LW BREAKOUT 은 갭상승에도 채택 · volatility-breakout-lw 도 시가 기준 ref 로 채택(CU)', async () => {
     const m = await ctRun({ regime: 'UPTREND', key: 'macd-cross', ind: dInd(), quotes: UPQ, tickers: ['000660'] })
     assert.deepEqual(m.draft.candidates.map((c) => c.ticker), ['000660'], `ⓐ 비-LW 후보가 빠졌다: ${JSON.stringify(m.draft.screening)} ${m.b.out.slice(-1200)}`)
     assert.equal(m.count('INTRADAY_TRIGGER_SKIP'), 0, 'ⓐ 비-LW 후보에 CT 사유가 붙었다')
     assert.equal(m.draft.candidates[0].entry.maxPrice, 10_210, 'ⓐ 픽스처 전제(macd maxPrice 10210)가 깨졌다')
     const l = await ctRun({ regime: 'UPTREND', key: 'volatility-breakout-lw', ind: dInd(), quotes: UPQ, tickers: ['000660'] })
-    assert.deepEqual(l.draft.candidates, [], `ⓑ LW 갭상승 후보가 채택됐다: ${JSON.stringify(l.draft.screening)} ${l.b.out.slice(-1200)}`)
-    assert.equal(l.count('INTRADAY_TRIGGER_SKIP'), 1, `ⓑ 사유가 INTRADAY_TRIGGER_SKIP 이 아니다: ${JSON.stringify(l.draft.screening)}`)
-    assert.match(l.b.out + JSON.stringify(l.draft.screening), /유효 트리거 10550 · 상한 10460/, 'ⓑ 픽스처 전제(tReal 10550 · maxPrice 10460)가 깨졌다')
+    assert.deepEqual(l.draft.candidates.map((c) => c.ticker), ['000660'], `ⓑ LW 갭상승 후보가 빠졌다(CU 이후 채택이 정답): ${JSON.stringify(l.draft.screening)} ${l.b.out.slice(-1200)}`)
+    assert.equal(l.draft.candidates[0].entry.triggerPrice, 10_550, `ⓑ LW ref 가 ceilToTick(10200 + 700×0.5) = 10550 이 아니다: ${l.draft.candidates[0].entry.triggerPrice}`)
+    assert.equal(l.count('INTRADAY_TRIGGER_SKIP'), 0, `ⓑ CU 이후 LW 후보에 CT 사유가 붙었다: ${JSON.stringify(l.draft.screening)}`)
   })
 
   check('G-CT3 ★ 배선(소스) — import 1벌 · 파생 → CS → CT → 재무 순서 · planned 단일 객체 · 사본 0 · apply-plan 0 · 장중 트리거 미적재', () => {
@@ -29051,6 +29064,126 @@ console.log('\n후보 CT — 2단계 장중 트리거 선판정 · 후보 단위
     assert.equal(ctBP.PLAN_SKIP_REASON.INTRADAY_TRIGGER_SKIP, '장중 트리거 제외(시가 기준 유효 트리거 > 진입 상한 등)')
     const keys = Object.keys(ctBP.PLAN_SKIP_REASON)
     assert.equal(keys[keys.indexOf('QUOTE_OUTSIDE_LINES') + 1], 'INTRADAY_TRIGGER_SKIP', 'R9 — QUOTE_OUTSIDE_LINES 바로 뒤가 아니다(동률 정렬 순서)')
+  })
+}
+
+// ── 후보 CU — LW 계열 계획 기준가 = 2단계 당일 시가 기준 원전 목표가 `ceilToTick(시가 + 전일 레인지×LW_K)`
+//    (2026-10-21 사용자 승인). 산식 1벌(`strategyRules::lwTriggerAtOpen`) · 시가 결측은 제외(추정식 폴백 금지).
+console.log('\n후보 CU — LW 계열 계획 기준가 당일 시가 기준 · 산식 1벌 · 폴백 금지 (G-CU1~G-CU5 · G-CU4 는 CT 하네스)')
+{
+  const LWK = ['volatility-breakout-lw', 'downtrend-rs-breakout']
+  const cuInd = { prevHigh: 61_000, prevLow: 59_000 }
+  const BAD = [0, -1, NaN, null, undefined, '61000']
+
+  check('G-CU1 ★★ 값 — lwTriggerAtOpen 산식 · 결측 null · LW 두 규칙이 같은 함수 · 시가 미전달 null', () => {
+    assert.equal(lwTriggerAtOpen(cuInd, 61_000), 62_000)
+    assert.equal(lwTriggerAtOpen(cuInd, 59_000), 60_000)
+    assert.equal(lwTriggerAtOpen(cuInd, 60_000), 61_000)
+    for (const v of BAD) {
+      assert.equal(lwTriggerAtOpen(cuInd, v), null, `open=${String(v)} 에서 목표가를 지어냈다`)
+      assert.equal(lwTriggerAtOpen({ ...cuInd, prevHigh: v }, 60_000), null, `prevHigh=${String(v)} 에서 목표가를 지어냈다`)
+      assert.equal(lwTriggerAtOpen({ ...cuInd, prevLow: v }, 60_000), null, `prevLow=${String(v)} 에서 목표가를 지어냈다`)
+    }
+    assert.equal(lwTriggerAtOpen(null, 60_000), null)
+    assert.equal(lwTriggerAtOpen(undefined, 60_000), null)
+    for (const k of LWK) {
+      assert.equal(strategyRules[k].triggerFrom, lwTriggerAtOpen, `${k} 의 triggerFrom 이 lwTriggerAtOpen 이 아니다(산식 사본)`)
+      assert.equal(strategyRules[k].triggerFrom({ ...cuInd, prevClose: 60_000 }), null, `${k} 가 시가 없이 목표가를 냈다(추정식 폴백)`)
+    }
+  })
+
+  // 픽스처 — {갭상승 · 갭하락 · 동일}(전일 종가 60000 · 6만원대 KOSPI 100원 호가) + 반틱(3만원대 50원 호가 · 레인지 50)
+  //   + 호가대 경계(tReal 49,975 → ref 50,000 · maxPrice 50,500).
+  const cuCases = [
+    { label: '갭상승', ind: cuInd, open: 61_000, want: 62_000 },
+    { label: '갭하락', ind: cuInd, open: 59_000, want: 60_000 },
+    { label: '동일', ind: cuInd, open: 60_000, want: 61_000 },
+    { label: '반틱', ind: { prevHigh: 30_500, prevLow: 30_450 }, open: 30_450, want: 30_500 },
+    { label: '호가대 경계', ind: { prevHigh: 50_050, prevLow: 50_000 }, open: 49_950, want: 50_000 },
+  ]
+
+  check('G-CU2 ★★ 값 — resolveEntryRef: LW = ceilToTick(시가 목표가) · 5번째 인자 누락 null · 비-LW 시가 비의존 · LIMIT_ON_DIP·규칙 없음 = 현재가', () => {
+    for (const k of LWK) {
+      for (const { label, ind, open, want } of cuCases) {
+        const raw = lwTriggerAtOpen(ind, open)
+        const got = resolveEntryRef(k, ind, 55_555, 'KOSPI', open)
+        assert.equal(got.entryMode, 'BREAKOUT')
+        assert.equal(got.ref, ceilToTick(raw, 'KOSPI'), `${k}·${label} ref 가 ceilToTick(시가 목표가) 가 아니다`)
+        assert.equal(got.ref, want, `${k}·${label} ref=${got.ref} (기대 ${want})`)
+        assert.ok(got.ref >= raw, `${k}·${label} 기준가가 목표가 아래로 내려갔다(올림이어야 한다)`)
+        assert.ok(got.ref - raw < tickSize(got.ref, 'KOSPI'), `${k}·${label} 한 틱 넘게 올렸다`)
+      }
+      const miss = resolveEntryRef(k, cuInd, 55_555, 'KOSPI')
+      assert.equal(miss.ref, null, `${k} 시가 없이 기준가를 냈다(추정식·현재가 폴백)`)
+      assert.match(miss.reason, /산출 불가/)
+    }
+    const nonLw = Object.entries(strategyRules).filter(([k, r]) => r.entryMode === 'BREAKOUT' && !LWK.includes(k)).map(([k]) => k)
+    assert.equal(nonLw.length, 5, `비-LW BREAKOUT 키가 5개가 아니다: ${nonLw}`)
+    for (const k of nonLw) {
+      const a = resolveEntryRef(k, dEntryInd, 55_555, 'KOSPI', 1)
+      const b = resolveEntryRef(k, dEntryInd, 55_555, 'KOSPI', 99_999)
+      assert.ok(Number.isFinite(a.ref), `${k} 기준가가 유한하지 않다`)
+      assert.deepEqual(a, b, `${k} 가 시가를 읽는다 — 비-LW 는 전일 캔들 기준이다`)
+    }
+    for (const [k, r] of Object.entries(strategyRules)) {
+      if (r.entryMode !== 'BREAKOUT') assert.equal(resolveEntryRef(k, dEntryInd, 55_555, 'KOSPI', 99_999).ref, 55_555, `${k}(LIMIT_ON_DIP) 기준가가 현재가가 아니다`)
+    }
+    assert.equal(resolveEntryRef('my-custom', {}, 55_555, 'KOSPI', 99_999).ref, 55_555, '규칙 없는 키 기준가가 현재가가 아니다')
+  })
+
+  check('G-CU3 ★★ 값 — 선 정합(모든 선이 같은 ref) · 데몬 재판정 no-op(트리거 불변 · skip 0)', () => {
+    const params = { ...upParams, takeProfit1Pct: 7 }
+    for (const k of LWK) {
+      for (const { label, ind, open } of cuCases) {
+        const { ref, entryMode } = resolveEntryRef(k, ind, 55_555, 'KOSPI', open)
+        const p = planCandidate(planArgs({ ref, market: 'KOSPI', entryMode, strategyKey: k, params }))
+        assert.equal(p.ok, true, `${k}·${label} ${p.reason}`)
+        const c = p.candidate
+        assert.equal(c.entry.triggerPrice, ref, `${k}·${label} triggerPrice ≠ ref`)
+        assert.equal(c.entry.splits[0].price, ref, `${k}·${label} 주문가 ≠ 트리거가(§8.2.1 ⓐ)`)
+        assert.equal(c.stopLoss.price, floorToTick(ref * (1 + params.stopLossPct / 100), 'KOSPI'), `${k}·${label} 손절`)
+        assert.equal(c.takeProfit[0].price, ceilToTick(ref * (1 + params.takeProfit1Pct / 100), 'KOSPI'), `${k}·${label} 1차 익절`)
+        assert.equal(c.entry.minPrice, floorToTick(ref * (1 + params.stopLossPct / 200), 'KOSPI'), `${k}·${label} minPrice`)
+        assert.equal(c.entry.maxPrice, ceilToTick(ref * 1.01, 'KOSPI'), `${k}·${label} maxPrice 가 ref×1.01 이 아니다`)
+        assert.equal(c.riskReward, Number(((c.takeProfit[0].price - ref) / (ref - c.stopLoss.price)).toFixed(2)), `${k}·${label} R:R`)
+        assert.deepEqual(
+          resolveIntradayTrigger({ ...c, indicators: ind }, { open }, k),
+          { triggerPrice: ref, skip: false, reason: null },
+          `${k}·${label} 같은 시가에서 데몬 재판정이 no-op 이 아니다`,
+        )
+        if (label === '호가대 경계') assert.deepEqual([ref, c.entry.maxPrice], [50_000, 50_500], '호가대 경계 픽스처 전제')
+      }
+    }
+  })
+
+  check('G-CU5 ★ 배선(소스 · 주석 제거) — 호출부 q.open · 선언 5인자 · 산식 1벌 · intradayTrigger 사본 0 · lwTriggerFrom 0', () => {
+    const bp = agStripComments(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8'))
+    const cnt = (src, re) => (src.match(re) ?? []).length
+    assert.equal(cnt(bp, /resolveEntryRef\(c\.strategyKey, c\.indicators, q\.price, market, q\.open\)/g), 1, 'ⓐ 호출부가 q.open 을 넘기지 않는다')
+    assert.equal(cnt(bp, /export function resolveEntryRef\(strategyKey, indicators, quotePrice, market, open\)/g), 1, 'ⓑ 선언이 5인자가 아니다')
+    assert.equal(cnt(bp, /rule\.triggerFrom\?\.\(indicators, open\)/g), 1, 'ⓑ 본문이 open 을 triggerFrom 에 넘기지 않는다')
+    // ⓒ 산식 1벌 — engine/·scripts/(test-gate·analysis 제외)
+    const formula = /\(\s*[\w?.]*prevHigh\s*-\s*[\w?.]*prevLow\s*\)\s*\*\s*LW_K/g
+    const hits = []
+    for (const dir of ['engine', 'scripts']) {
+      for (const rel of readdirSync(join(REPO_ROOT_PATH, dir), { recursive: true })) {
+        const f = String(rel).replace(/\\/g, '/')
+        if (!f.endsWith('.mjs') || f === 'test-gate.mjs' || f.startsWith('analysis/')) continue
+        const n = cnt(agStripComments(readFileSync(join(REPO_ROOT_PATH, dir, f), 'utf8')), formula)
+        for (let i = 0; i < n; i++) hits.push(`${dir}/${f}`)
+      }
+    }
+    assert.deepEqual(hits, ['engine/strategyRules.mjs'], `ⓒ LW 산식이 1벌이 아니다: ${JSON.stringify(hits)}`)
+    const sr = agStripComments(readFileSync(join(REPO_ROOT_PATH, 'engine', 'strategyRules.mjs'), 'utf8'))
+    const fs = sr.indexOf('export function lwTriggerAtOpen(')
+    const fe = sr.indexOf('\n}', fs)
+    assert.ok(fs > 0 && fe > fs && formula.test(sr.slice(fs, fe)), 'ⓒ 산식이 lwTriggerAtOpen 본문 안에 있지 않다')
+    const it = agStripComments(readFileSync(join(REPO_ROOT_PATH, 'engine', 'intradayTrigger.mjs'), 'utf8'))
+    assert.equal(cnt(it, /lwTriggerAtOpen\(/g), 1, 'ⓓ intradayTrigger 가 lwTriggerAtOpen 을 1번 부르지 않는다')
+    assert.equal(cnt(it, /\bLW_K\b/g), 0, 'ⓓ intradayTrigger 에 LW_K 가 남았다(산식 사본)')
+    assert.equal(cnt(it, /open \+/g), 0, 'ⓓ intradayTrigger 에 open + 식이 남았다(산식 사본)')
+    assert.equal(cnt(sr, /lwTriggerFrom/g), 0, 'ⓔ 옛 lwTriggerFrom 이 남았다')
+    assert.equal(cnt(sr, /prevClose \+/g), 0, 'ⓔ 전일 종가 추정식이 남았다')
   })
 }
 

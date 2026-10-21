@@ -1,6 +1,6 @@
 # 후보 CT — 데몬이 그날 버릴 LW 계열 후보는 **build-plan 이 후보 단위로** 뺀다
 
-상태: 구현·리뷰 통과(차단 0) · 커밋 · ⏳ 실물 확인 대기(다음 LW 계열 2단계에서 INTRADAY_TRIGGER_SKIP 제외 → 다음 후보 채택 · 데몬 maxPrice 초과 제외 0) · 등록 2026-10-21 · 크기 S · 🚨 리스크 로직(`build-plan` 2단계 검사 체인) · 진행 승인: 사용자 2026-10-21 *"진행해"* · 선행: `CQ`(`fillSatellites`) · `CS-1`(`35ae3ef` · `quoteLineViolations`) — 그 커밋 위에 얹는다
+상태: ✅ 종결 2026-10-21 — 구현·리뷰 통과·커밋 `6196996` · 실물 확인은 **대상 소멸**(CU 커밋으로 룰 경로 계획 트리거 = 당일 시가 기준이 되어 INTRADAY_TRIGGER_SKIP 이 구조적으로 나지 않는다 · 검사는 안전망으로 유지) · 옛 조건(다음 LW 계열 2단계에서 INTRADAY_TRIGGER_SKIP 제외 → 다음 후보 채택 · 데몬 maxPrice 초과 제외 0) · 등록 2026-10-21 · 크기 S · 🚨 리스크 로직(`build-plan` 2단계 검사 체인) · 진행 승인: 사용자 2026-10-21 *"진행해"* · 선행: `CQ`(`fillSatellites`) · `CS-1`(`35ae3ef` · `quoteLineViolations`) — 그 커밋 위에 얹는다
 
 ## 1. 관측 (2026-10-21 mini_pc · DOWNTREND · 하락장 매핑 `["downtrend-rs-breakout"]` · 보유 0)
 

@@ -394,7 +394,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 
 `build-plan.mjs`가 선발 단계의 지표 블록을 **통째로** 싣는다. **닫힌 필드 목록이 아니다**(열린 집합 · 지표가 늘면 그대로 늘어난다). `apply-plan`은 이 블록을 **검증하지 않는다** — 표시·감사용이기 때문이다. 다만 **소비가 보장된 필드가 있고, 그것들은 계획 밖에서 읽힌다**:
 
-- **장중 트리거** `engine/intradayTrigger.mjs` 가 `prevHigh`·`prevLow`를 읽어 LW 목표가(`open + (prevHigh − prevLow) × k`)를 재계산한다 — **장중 KIS 조회 0건**으로 돌기 위한 배선이다. 셋 중 하나라도 없으면 지어내지 않고 그날 그 종목을 제외한다. 2단계 `build-plan` 도 같은 함수·같은 시세로 skip 후보를 미리 뺀다(`INTRADAY_TRIGGER_SKIP` · `CT`) — 계획 값은 바꾸지 않고 데몬 호출은 안전망이다.
+- **장중 트리거** `engine/intradayTrigger.mjs` 가 `prevHigh`·`prevLow`를 읽어 LW 목표가(`open + (prevHigh − prevLow) × k`)를 재계산한다 — **장중 KIS 조회 0건**으로 돌기 위한 배선이다. 셋 중 하나라도 없으면 지어내지 않고 그날 그 종목을 제외한다. LW 계열의 계획 기준가는 2단계 `build-plan` 이 같은 산식(`strategyRules.mjs::lwTriggerAtOpen`)으로 당일 시가 기준 목표가를 잡는다(`CU`). 데몬 재판정과 `CT` 검사는 안전망이고 같은 시가에서 no-op 이다.
 - **전략 배정** `engine/strategyRules.mjs::matchesCandidate` 가 각 전략의 `requiredIndicators`를 읽는다 — `prevVolume`·`volAvg20`(**볼린저 스퀴즈 돌파** `bollinger-squeeze-breakout` · `strategyRules.mjs:137`) · `sma5Prev`·`sma20Prev`(**골든크로스** `golden-cross-align` · t-2 기준 · `:187`) 등. ⚠️ 이 넷은 "변동성 돌파"(`volatility-breakout-lw`)의 것이 아니다 — 그 전략이 읽는 것은 `prevHigh`·`prevLow` **와 공통 모멘텀 7필드**(`MOMENTUM_INDICATORS` · `:35`)로 모두 9개다(`:118`).
 
 즉 **검증되지 않는다는 것이 "안 쓰인다"는 뜻이 아니다.** 이 블록을 얇게 만들면 조용히 매매가 줄어든다(트리거 산출 불가 → 그날 제외 · 배정 조건 불충족 → 후보 0건).

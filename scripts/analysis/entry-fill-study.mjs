@@ -167,9 +167,10 @@ for (const f of files) {
     {
       lw.days++
       const rule = strategyRules[LW]
-      const trigger = rule.triggerFrom(ind)
+      // CU — LW 목표가는 당일 시가 기준이다(`today.open`). 안 넘기면 전부 null 이라 분석이 조용히 0건이 된다.
+      const trigger = rule.triggerFrom(ind, today.open)
       if (Number.isFinite(trigger) && trigger > 0) {
-        const er = resolveEntryRef(LW, ind, prevClose, market)
+        const er = resolveEntryRef(LW, ind, prevClose, market, today.open)
         const plan =
           er.ref === null
             ? { ok: false }
@@ -217,7 +218,7 @@ for (const f of files) {
             if (Number.isFinite(tReal) && today.high >= tReal) {
               lw.reached++
               lw.reachDayOpenToClose.push(((today.close - today.open) / today.open) * 100)
-              // 지정가는 T_plan 고정이다(§8.2.1) — 도달했으면 체결로 본다.
+              // 지정가 = 트리거가(§8.2.1 · CU 이후 계획 ref 가 시가 기준이라 T_plan = T_real 호가 올림) — 도달했으면 체결로 본다.
               lw.filled++
               for (const mode of ['same-day-close', 'next-open']) {
                 const r = simulateExit([today, ...after], tReal, mode)

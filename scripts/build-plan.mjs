@@ -239,14 +239,17 @@ const pct = (v) => (v > 0 ? `+${v}` : String(v))
  * (CLAUDE.md 확정 조항). `LIMIT_ON_DIP` 2전략과 **규칙 없는 키**(`default-*`·`core-monthly-factor`·
  * 사용자 정의)는 `quotePrice` 그대로다 — `matchesCandidate` 의 fail-safe 와 같은 축이다.
  *
+ * `open`(당일 시가 · 2단계 `q.open`)은 LW 계열 `triggerFrom` 만 읽는다(`CU` · 원전 목표가
+ * `시가 + 전일 레인지×K`). 안 넘기거나 결측이면 LW 는 `ref: null` — 추정식으로 폴백하지 않는다.
+ *
  * @returns {{ entryMode: string, ref: number|null, reason: string|null }} `ref === null` 이면 후보를 버린다
  */
-export function resolveEntryRef(strategyKey, indicators, quotePrice, market) {
+export function resolveEntryRef(strategyKey, indicators, quotePrice, market, open) {
   const rule = strategyRules[strategyKey]
   const entryMode = rule?.entryMode ?? 'LIMIT_ON_DIP'
   if (entryMode !== 'BREAKOUT') return { entryMode, ref: quotePrice, reason: null }
 
-  const trigger = rule.triggerFrom?.(indicators)
+  const trigger = rule.triggerFrom?.(indicators, open)
   // 지어내지 않는다 — 돌파 레벨을 모르면 그 종목은 오늘 안 산다(§5.3 fail-closed).
   // `assignByPriority` 가 이미 `requiredIndicators` 유한성을 봤으므로 정상 경로에서는 도달하지
   // 않지만, 그 두 집합이 갈라지는 순간을 조용히 넘기지 않기 위해 남긴다.
@@ -256,8 +259,8 @@ export function resolveEntryRef(strategyKey, indicators, quotePrice, market) {
 
   // ⚠️ **호가단위 정렬은 생략할 수 없다** (`money:`). `ref` 는 그대로 `entry.splits[0].price` 가
   //    되고 그 값이 `executor` 를 거쳐 KIS 의 `ORD_UNPR` 로 나간다. 그런데 `triggerFrom` 산출값이
-  //    전부 호가에 맞는 것은 아니다 — `bbUpper` 는 `middle + k·σ` 라 정수도 아니고, LW 추정치
-  //    `prevClose + range×0.5` 는 **반틱**이 나온다. 정렬하지 않으면 트리거가 성립할 때마다 주문이
+  //    전부 호가에 맞는 것은 아니다 — `bbUpper` 는 `middle + k·σ` 라 정수도 아니고, LW 목표가
+  //    `open + range×0.5` 는 **반틱**이 나온다. 정렬하지 않으면 트리거가 성립할 때마다 주문이
   //    거부되고(`pricing.mjs` 헤더) 그 종목은 그날 영구 미진입이다 — 로그도 `진입 주문 실패` 뿐이다.
   //    ⛔ **올림이다.** 내리면 돌파가 확인되지 않은 자리에 지정가가 선다.
   //    입력이 유한 양수이고 `tickSize >= 1` 이라 반환도 항상 유한 양수다 — 재검사하지 않는다.
@@ -282,7 +285,7 @@ export function planCandidate({
   strategyKey,
   capitalBucket = 'satellite',
   // ⑤ S4 §8.2 — 진입 모드. 기본값이 기존 동작이라 다른 호출부(코어·테스트)는 0줄 바뀐다.
-  // `BREAKOUT` 이면 `ref` 는 **전일 캔들에서 확정된 돌파 레벨**이고(호출부가 `triggerFrom` 으로
+  // `BREAKOUT` 이면 `ref` 는 **전일 캔들에서 확정된 돌파 레벨**이고(LW 계열은 2단계 당일 시가 기준 · CU)(호출부가 `triggerFrom` 으로
   // 만든다) 손절·익절·상한·R:R 이 전부 그 기준으로 계산된다 — 본문 산식은 한 줄도 바뀌지 않는다.
   entryMode = 'LIMIT_ON_DIP',
 }) {
@@ -1664,8 +1667,10 @@ async function main() {
 
     // ⑤ S4 §8.2 — 진입 모드와 기준가는 **배정된 전략**이 정한다 (`resolveEntryRef` 가 소유).
     //   호가단위가 여기서 갈리므로 시장을 먼저 확정한다 — 후보 파일의 라벨이 아니라 KIS 응답이다.
+    //   CU — LW 계열 기준가는 `q.open`(위 `quoteIsLive` 통과분) 기준 원전 목표가다. 시가를 모르면
+    //   `ENTRY_REF_MISSING` 으로 제외 — 추정식 폴백 금지(데몬이 같은 조건에서 그날 제외한다).
     const market = resolveMarket(q.status?.marketName)
-    const { entryMode, ref, reason: refReason } = resolveEntryRef(c.strategyKey, c.indicators, q.price, market)
+    const { entryMode, ref, reason: refReason } = resolveEntryRef(c.strategyKey, c.indicators, q.price, market, q.open)
     if (ref === null) {
       pushSkip(skipped, reasons, 'ENTRY_REF_MISSING', `${ticker} ${refReason}`)
       return null

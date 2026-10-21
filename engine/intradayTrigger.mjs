@@ -3,7 +3,8 @@
  *
  * 계획 파일은 불변이다. 데몬이 **메모리 상 후보 객체**에서 트리거를 다시 재는 자리이고,
  * 그 이유는 LW 의 목표가만 **당일 시가**에 의존해 계획 단계(08:30)에 실제 값이 없기 때문이다.
- * 2단계(09:03)는 시가를 알므로 `build-plan` 이 같은 함수로 미리 뺀다(`CT`) — 데몬 호출은 안전망.
+ * 2단계 `build-plan` 이 같은 산식(`strategyRules.mjs::lwTriggerAtOpen`)으로 `ref` 를 잡는다(`CU`) —
+ * 데몬 재판정·`CT` 검사는 안전망이고 같은 시가에서 no-op 이다.
  * 나머지 7전략은 `triggerFrom` 이 전일 캔들에서 확정하므로 여기서는 **아무것도 하지 않는다.**
  *
  * ⚠️ **시각 인자도 상태 인자도 없다** (G-D31b). `q.open` 은 하루 종일 불변이고 전일 레인지는
@@ -12,14 +13,14 @@
  *    (§2 비범위 1b · 2회차에 ORB 가 폐기됐다). 그 설계는 여기 상태를 요구하므로 게이트가 막는다.
  */
 
-import { LW_K } from './strategyRules.mjs'
+import { lwTriggerAtOpen } from './strategyRules.mjs'
 import { DOWNTREND_STRATEGY_KEY } from './state.mjs'
 
 /** §7.2 변동성 돌파 LW. */
 export const LW_STRATEGY_KEY = 'volatility-breakout-lw'
 
 /**
- * 이 파일이 특별 취급하는 **LW 계열** 전략 — 계획 목표가가 같은 식(`strategyRules` 의 LW 추정식)이라
+ * 이 파일이 특별 취급하는 **LW 계열** 전략 — 계획 목표가가 같은 식(`strategyRules::lwTriggerAtOpen`)이라
  * 장중 시가 기준 재산정도 같아야 한다(CN R8-3). 규칙 2~4 는 그대로다.
  * (배열 + `includes` 다 — `new Set` 은 G-D31b 무상태 게이트가 금지한다)
  */
@@ -59,14 +60,12 @@ export function resolveIntradayTrigger(candidate, quote, strategyKey) {
   }
 
   // 규칙 2 — 실제 목표가. `prevHigh`·`prevLow` 는 **계획에 실린 지표**에서 읽는다(장중 조회 0).
-  const open = quote?.open
-  const prevHigh = candidate?.indicators?.prevHigh
-  const prevLow = candidate?.indicators?.prevLow
-  if (!pos(open) || !pos(prevHigh) || !pos(prevLow)) {
+  // 산식은 `lwTriggerAtOpen` 1벌(CU) — 시가·지표 중 하나라도 모르면 `null`.
+  const tReal = lwTriggerAtOpen(candidate?.indicators, quote?.open)
+  if (tReal === null) {
     // 지어내지 않는다 — 셋 중 하나라도 모르면 그날 그 종목은 안 산다(§5.3 fail-closed).
     return { triggerPrice: planned, skip: true, reason: 'LW 목표가 산출 불가 — 그날 제외' }
   }
-  const tReal = open + (prevHigh - prevLow) * LW_K
 
   // 규칙 3 — **올리기만 한다.** 내리면 `T_real` 에 닿지 않은, 즉 **돌파가 성립하지 않은**
   // 자리에서 진입 신호가 난다. 그것은 LW 가 아니다. 반대 방향(계획값이 실제보다 높음)은

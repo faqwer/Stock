@@ -6,6 +6,7 @@
  * 소비자는 셋이고 **세션이 갈린다**:
  *   · `matchesCandidate` → `build-plan.mjs::assignByPriority` (S3 · 배선 완료)
  *   · `triggerFrom`      → S4 (`build-plan` 의 `ref` 산출 · `engine/intradayTrigger.mjs`)
+ *     계약은 `(ind, open)` — `open`(당일 시가)은 LW 계열만 읽고 나머지 규칙은 무시한다(`CU`).
  *   · `deriveLines`      → S5 (`build-plan`·`rollover-lines` 의 청산선 사영)
  *   · `maxHoldingDays`   → S5 (`rollover-lines` 의 `eodExit` 예약 · LW 계열 2종만 1)
  * **S3 시점에 호출되는 것은 `matchesCandidate` 하나다** — 나머지는 정의만 있고 호출부가 없다.
@@ -93,16 +94,26 @@ const defineRule = ({
 
 /**
  * LW 의 레인지 계수 (§7.2). Larry Williams 원전 통상값.
- * `engine/intradayTrigger.mjs` 가 장중 실제 목표가를 잴 때 **같은 상수**를 쓴다 —
- * ⛔ 사본을 만들지 마라(계획 추정치와 장중 실제치가 갈라진다).
+ * 소비자는 `lwTriggerAtOpen` 하나다(2단계 계획 · 장중 재판정 공용) —
+ * ⛔ 사본을 만들지 마라(계획 목표가와 장중 실제치가 갈라진다).
  */
 export const LW_K = 0.5
 
-/** LW 계열 계획 목표가 추정식 — `volatility-breakout-lw`·`downtrend-rs-breakout` 공용(사본 금지). */
-const lwTriggerFrom = (ind) =>
-  fin(ind?.prevClose) && fin(ind?.prevHigh) && fin(ind?.prevLow)
-    ? ind.prevClose + (ind.prevHigh - ind.prevLow) * LW_K
+/** 유한 양수인가 — `intradayTrigger.mjs` 의 `pos` 와 같은 의미(0·음수·문자열·NaN 은 false). */
+const pos = (v) => fin(v) && v > 0
+
+/**
+ * LW 계열 목표가 `당일 시가 + 전일 레인지 × LW_K` — 래리 윌리엄스 원전 공식 (`CU`).
+ * 2단계 `build-plan` 의 `ref` 와 데몬 `intradayTrigger` 의 `tReal` 이 **이 함수 하나**를 쓴다 —
+ * 같은 시가면 계획과 장중 재판정이 같은 값이 되어 데몬 규칙 3·4 가 no-op 이다.
+ * ⛔ 이 식을 다른 파일에 쓰지 마라 · 전일 종가 추정식으로 되돌리지 마라(시가 근사 = 가격 추측).
+ * 셋 중 하나라도 모르면 `null` — 지어내지 않는다(§5.3 fail-closed).
+ */
+export function lwTriggerAtOpen(ind, open) {
+  return pos(open) && pos(ind?.prevHigh) && pos(ind?.prevLow)
+    ? open + (ind.prevHigh - ind.prevLow) * LW_K
     : null
+}
 
 /** RSI(2) 진입 임계 (§7.6). Connors 원전. **이하**이지 미만이 아니다. */
 const RSI2_ENTRY_MAX = 10
@@ -133,8 +144,8 @@ export const strategyRules = {
     // 레인지 0 이면 목표가가 시가와 같아져 사실상 시가 매수가 된다 — 그 경로를 열지 않는다.
     test: (ind) => ind.prevHigh > ind.prevLow && momentumOk(ind),
     entryMode: 'BREAKOUT',
-    // 계획 단계의 **추정치**다(시가를 전일 종가로 근사). 장중 실제 T 는 S4 가 q.open 으로 다시 잰다.
-    triggerFrom: lwTriggerFrom,
+    // 2단계 당일 시가 기준 목표가(CU) — 장중 재판정(S4)도 같은 함수라 같은 시가면 no-op 이다.
+    triggerFrom: lwTriggerAtOpen,
     // 원전 청산은 가격이 아니라 시간 축이다 → 청산선 파생 없음.
     maxHoldingDays: 1,
   }),
@@ -148,8 +159,8 @@ export const strategyRules = {
     requiredIndicators: ['rs20', 'rs60', 'prevClose', 'sma20', 'prevHigh', 'prevLow'],
     test: (ind) => ind.rs20 > 0 && ind.rs60 > 0 && ind.prevClose > ind.sma20 && ind.prevHigh > ind.prevLow,
     entryMode: 'BREAKOUT',
-    // LW 와 **같은 식**이다(Q6 · 장중 시가 상향도 같은 경로 — intradayTrigger LW_TRIGGER_KEYS).
-    triggerFrom: lwTriggerFrom,
+    // LW 와 **같은 식**이다(Q6 · 2단계 당일 시가 기준(CU) · 장중 재판정도 같은 경로 — intradayTrigger LW_TRIGGER_KEYS).
+    triggerFrom: lwTriggerAtOpen,
     // Q5 — 파생 없음(% 손절만) · Q4 — LW 원전 하루 보유(익일 시가 `eodExit NEXT_OPEN`).
     // ⛔ 빼거나 새 시장가 매도 경로로 바꾸지 마라 · 당일 강제 청산을 붙이지 마라(2026-10-20 판정).
     maxHoldingDays: 1,

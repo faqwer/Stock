@@ -101,7 +101,7 @@
 **R2 진입 조건 (`strategyRules['downtrend-rs-breakout']`).**
 - `requiredIndicators: ['rs20', 'rs60', 'prevClose', 'sma20', 'prevHigh', 'prevLow']`
 - `test: rs20 > 0 && rs60 > 0 && prevClose > sma20 && prevHigh > prevLow`
-- `entryMode: 'BREAKOUT'` · `triggerFrom` = LW 와 **같은 식**(`prevClose + (prevHigh − prevLow) × LW_K` · 상수 재사용 · 사본 금지)
+- `entryMode: 'BREAKOUT'` · `triggerFrom` = LW 와 **같은 식**(`prevClose + (prevHigh − prevLow) × LW_K` · 상수 재사용 · 사본 금지) — ⚠️ 2026-10-21 `CU` 이후 LW 계열 공용 `lwTriggerAtOpen`(당일 시가 + 레인지 × LW_K)으로 바뀌었다
 - `deriveLines: null`(Q5) · **`maxHoldingDays: 1`**(Q4 — LW 원전 하루 보유 · `volatility-breakout-lw` 와 같은 값 · `rollover-lines.mjs:350` 이 `strategyRules[pos.strategy_key]` 로 읽으므로 **rollover 코드 변경 0**)
 - ⛔ `MOMENTUM_INDICATORS`·`momentumOk` 를 걸지 마라 — `ret250 > 0`·`sma200` 위·`ma200Slope > 0` 은 하락장에서 대부분 거짓이라 후보가 구조적 0 이 된다(실측 필요 · CN-0 이 잰다).
 - 임계는 전부 **부호(0)** 뿐이다 — 근거 없는 수치를 발명하지 않는다.
