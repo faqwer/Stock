@@ -25178,6 +25178,20 @@ console.log('\n후보 Y-7 — 계획 block 경고 텔레그램 (G-Y7a~G-Y7d)')
     bkAssertBody(two.join('\n'), 'G-Y7b block 3건')
   })
 
+  check('G-CN19 2단계 완료 알림 — 하락장 매핑 예외가 켜진 날 "신규 진입 금지" 를 말하지 않는다 · null 은 옛 문구', () => {
+    const base = { ...y7Base, regimeLabel: '하락장', allowNewEntry: false, daemonUp: true, blocks: [] }
+    const on = y7Lines({ ...base, downtrendNames: '(하락장 상대강도 돌파)' })
+    assert.equal(on[1], `하락장 — 하락장 매핑 전략(하락장 상대강도 돌파)만 합계 최대 2종목 · 총 예산 1,234,567원 · 제외 2건`, `켜진 날 문구가 다르다: ${on[1]}`)
+    assert.ok(!on.join('\n').includes('신규 진입 금지'), '켜진 날에 "신규 진입 금지" 가 남았다')
+    assert.equal(y7Lines({ ...base, downtrendNames: '' })[1].startsWith('하락장 — 하락장 매핑 전략만 합계 최대 2종목 · 총 예산'), true, '이름 판독 실패(빈 문자열) 문구가 다르다')
+    assert.equal(y7Lines({ ...base, downtrendNames: null })[1], `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`, 'null 이 옛 문구가 아니다')
+    assert.equal(y7Lines({ ...base, allowNewEntry: true, downtrendNames: '(x)' })[1], `총 예산 1,234,567원 · 제외 2건`, 'allowNewEntry 국면이 영향받았다')
+    // 배선 — runStage2 가 1단계 선발 출력(reason 부재)으로 판정해 넘긴다 · 판독 함수는 던지지 않는다.
+    const pm = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8')
+    assert.ok(pm.includes('stage1DowntrendOn(today) ? downtrendNames() : null'), 'runStage2 배선이 없다')
+    assert.match(pm, /function stage1DowntrendOn\(today\) \{\n  try \{[\s\S]*?\} catch \{\n    return false\n  \}\n\}/, 'stage1DowntrendOn 이 try/catch 로 감싸져 있지 않다')
+  })
+
   check('G-Y7c 발송 +0 — await notify( 3 · sendText( 1(notify 본문) · runStage2 에 stage2DoneLines(·planBlockWarnings( 각 1 · 빌더는 순수', () => {
     assert.equal(y7Count(y7pSrc, 'await notify('), 3, 'premarket.mjs 의 notify 호출이 3건이 아니다 — 경고용 발송을 따로 만들지 마라(규칙 7)')
     assert.equal(y7Count(y7pSrc, 'sendText('), 1, 'premarket.mjs 의 sendText( 가 1건이 아니다')

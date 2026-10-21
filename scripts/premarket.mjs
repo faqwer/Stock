@@ -176,11 +176,17 @@ const DISCLAIMER = `※ 정보 제공 목적이며 투자 자문이 아닙니다
  * 생긴다 · `G-Y7c`). ⛔ 여기서 자르거나 줄 수를 제한하지 마라 — 4096자는 `sendText` 소유(AK).
  * 내부 code 는 꼬리 줄에만(BK Q4). message 는 경로를 지운다(`G-Y7d`).
  */
-export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks, shadow = null }) {
+export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks, shadow = null, downtrendNames = null }) {
   // 옛 `runStage2` 인라인 문구 그대로 — 수치·데몬 분기 의미는 그쪽 주석(규칙 33)이 소유한다.
+  const money = `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원${skipped ? ` · 제외 ${skipped}건` : ''}`
+  // CN-4 — 하락장 매핑 예외가 켜진 날(`downtrendNames` 가 문자열)은 "신규 진입 금지" 가 거짓이다.
+  //   판정은 호출부(1단계 선발 출력 `reason` 부재 · CN R13 과 같은 원천)가 한다 — 여기서 재판정하지 않는다.
+  //   `null`(기본)이면 옛 문구 바이트 동일(G-Y7b ⓐ).
   const budget = allowNewEntry === true
-    ? `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원${skipped ? ` · 제외 ${skipped}건` : ''}`
-    : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`
+    ? money
+    : typeof downtrendNames === 'string'
+      ? `하락장 — 하락장 매핑 전략${downtrendNames}만 합계 최대 ${DOWNTREND_MAX_POSITIONS}종목 · ${money}`
+      : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`
   const next = daemonUp
     ? `→ 계획을 확인하세요. 가동 중인 데몬이 다음 점검 때 계획을 싣습니다.`
     : `→ 계획을 확인하세요. 데몬 기동은 GUI 가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`
@@ -540,6 +546,19 @@ function downtrendNames() {
   }
 }
 
+/**
+ * 2단계 알림용 — 오늘 1단계 선발 출력에 `reason` 이 없으면(= 하락장 매핑 예외로 선발이 돌았다) true (CN R13 과 같은 원천).
+ * ⛔ 던지지 않는다 — 알림 인자 구성이 던지면 계획이 저장된 날 "2단계 실패" 알림이 나간다(Y-7 규칙 10). 판독 실패는 옛 문구.
+ */
+function stage1DowntrendOn(today) {
+  try {
+    const screen = readJSON(stage1Path(today))
+    return !!screen && typeof screen === 'object' && !screen.reason
+  } catch {
+    return false
+  }
+}
+
 async function runStage1(today, ctx) {
   ctx.stageNo = 1
   // 0) 상태 동기화 (AU R4-1) — market-indicators **앞**. 결과와 무관하게 계속한다(runSyncStep 주석).
@@ -737,6 +756,8 @@ async function runStage2(today, ctx) {
       today,
       blocks: planBlockWarnings(plan),
       shadow,
+      // CN-4 — 1단계 알림(CN R13)과 같은 원천: DOWNTREND 에서 선발 출력에 `reason` 이 없으면 매핑 예외가 켜진 날.
+      downtrendNames: ctx.regime === 'DOWNTREND' && regimeData.params?.allowNewEntry !== true && stage1DowntrendOn(today) ? downtrendNames() : null,
     }),
   )
 
