@@ -1103,6 +1103,33 @@ export function assignByPriority(satelliteCandidates, activeStrategies, regimeNa
 }
 
 /**
+ * 새틀라이트 배정과 검사를 한 바퀴로 돈다 (후보 CQ R1·R4).
+ *
+ * 정원은 후보가 **검사를 통과한 뒤에만** 찬다 — 일괄 배정 뒤 검사하던 옛 순서는 상태·재무로 빠질 후보가
+ * 정원을 먼저 가져가 뒤 후보를 `STRATEGY_UNASSIGNED` 로 떨궜다(2026-10-21 하락장 정원 2 → 계획 0).
+ * 배정·사유 코드는 `assignByPriority` 가 그대로 소유한다(후보 1건씩 · 그 순간의 점유로).
+ * ⛔ 점유 차감을 `tryPlan` 앞으로 옮기지 마라(`G-CQ1` 역주입 대상) · ⛔ `slots`(국면 상한)와 정원을 합치지 마라.
+ *
+ * @param {Map<string, number>} [heldByKey] 전략별 보유 수(CL R3) — 점유의 초깃값(사본 · 원본 무접촉)
+ * @param {number} slots 단기 매매 빈 슬롯(`satSlots`)
+ * @param {(c: object) => Promise<object|null>} tryPlan 검사 본문 — 계획 후보 또는 `null`(탈락 · 사유는 스스로 남긴다)
+ */
+export async function fillSatellites(inputs, activeStrategies, regimeName, skipped, reasons, heldByKey, slots, tryPlan) {
+  const occupied = new Map(heldByKey ?? [])
+  const out = []
+  for (const input of inputs ?? []) {
+    if (out.length >= slots) break
+    const [c] = assignByPriority([input], activeStrategies, regimeName, skipped, reasons, occupied)
+    if (!c) continue
+    const planned = await tryPlan(c)
+    if (!planned) continue
+    out.push(planned)
+    occupied.set(c.strategyKey, (occupied.get(c.strategyKey) ?? 0) + 1)
+  }
+  return out
+}
+
+/**
  * 활성 전략별 단기 매매 보유 수 (CL R3-1·R3-4). stderr 진단만 낸다(계획 파일·텔레그램 아님).
  * `strategies` 가 객체가 아니면 빈 맵 — 그때는 활성 전략도 0개다(`resolveActiveStrategies`).
  */
@@ -1565,45 +1592,42 @@ async function main() {
   //      ★ CL R3 — 전략 정원은 **보유 포함**이다. 계수는 이 계획의 파티션(`positionsPath(dryRun)`) 보유만.
   const heldByKey = strategyHeldByKey(holdings, activeStrategies, strategies)
   const satelliteInputs = satelliteInputsOf(inputs, held, priced, skipped, reasons)
-  const assignedSatellites = assignByPriority(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey)
-
-  // BY R3 — 이 루프가 담은 **단기 매매 수**로 자른다(앞서 담긴 코어는 자기 몫이라 세지 않는다).
-  const coreCount = priced.length
-  for (const c of assignedSatellites) {
-    if (priced.length - coreCount >= satSlots) break
+  // CQ R1 — 배정과 검사를 한 바퀴로 돈다(`fillSatellites`). 정원은 아래 검사를 **통과한** 후보만 차지한다.
+  // BY R3 — 이 루프가 담는 **단기 매매 수**를 `satSlots` 로 자른다(앞서 담긴 코어는 자기 몫이라 세지 않는다).
+  const satellites = await fillSatellites(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots, async (c) => {
     const ticker = String(c.ticker ?? '')
 
     if (!(await sessionLive())) {
       pushSkip(skipped, reasons, 'SESSION_NOT_CONFIRMED', `${ticker} ${sessionNotConfirmedText(session)}`)
-      continue
+      return null
     }
     let q
     try {
       q = await getPriceRetryOnce(ticker)
     } catch (e) {
       pushSkip(skipped, reasons, 'QUOTE_FETCH_FAILED', `${ticker} 시세 조회 실패 (${e.message})`)
-      continue
+      return null
     }
     if (!Number.isFinite(q.price) || q.price <= 0) {
       pushSkip(skipped, reasons, 'PRICE_INVALID', `${ticker} 현재가 이상 (${q.price})`)
-      continue
+      return null
     }
     // AG §2.4 — 위와 같은 가드. 가격이 계획으로 흘러가는 지점이 둘이므로 둘 다 선다
     // (한 곳만 막으면 코어가 뚫린다).
     if (!quoteIsLive(q)) {
       pushSkip(skipped, reasons, 'QUOTE_NOT_LIVE', `${ticker} 시가 미형성 — 정규장 체결 전 시세 (open=${q.open})`)
-      continue
+      return null
     }
     if (!priceIsSane(q.price, q.previousClose)) {
       pushSkip(skipped, reasons, 'PRICE_INSANE', `${ticker} 가격 이상치 (price=${q.price}, prev=${q.previousClose})`)
-      continue
+      return null
     }
 
     // 상태·규모 게이트 — 같은 getPrice 응답에서 나오므로 KIS 추가 호출 0건
     const bad = screenStatus(q.status)
     if (bad) {
       pushSkip(skipped, reasons, 'STATUS_EXCLUDED', `${ticker} ${bad}`)
-      continue
+      return null
     }
 
     // ⑤ S4 §8.2 — 진입 모드와 기준가는 **배정된 전략**이 정한다 (`resolveEntryRef` 가 소유).
@@ -1612,7 +1636,7 @@ async function main() {
     const { entryMode, ref, reason: refReason } = resolveEntryRef(c.strategyKey, c.indicators, q.price, market)
     if (ref === null) {
       pushSkip(skipped, reasons, 'ENTRY_REF_MISSING', `${ticker} ${refReason}`)
-      continue
+      return null
     }
 
     const r = planCandidate({
@@ -1633,7 +1657,7 @@ async function main() {
     })
     if (!r.ok) {
       pushSkip(skipped, reasons, 'PLAN_REJECTED', `${ticker} ${r.reason}`)
-      continue
+      return null
     }
 
     // 재무 D 게이트는 **마지막**에 본다. 캐시 미스면 KIS 6건이 드는데, 위 산술 게이트에서
@@ -1643,12 +1667,12 @@ async function main() {
       fundamentals = await getFundamentals(ticker)
     } catch (e) {
       pushSkip(skipped, reasons, 'FUNDAMENTALS_FETCH_FAILED', `${ticker} 재무 수집 실패 (${e.message})`)
-      continue
+      return null
     }
     const dq = financialVerdict(fundamentals)
     if (dq) {
       pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${dq}`)
-      continue
+      return null
     }
 
     // ⑤ S5 §6.3 — 전략별 청산선 파생을 사영한다. **후보를 죽이지 않는다** — 층이 실패하면
@@ -1661,8 +1685,9 @@ async function main() {
     // ⑤ S2 — screen-candidates 가 계산한 §9.4 지표 블록을 계획에 그대로 통과시킨다.
     //   apply-plan 은 이 블록을 검증하지 않는다(표시·감사용 · G-D12). 유일한 소비자는
     //   S3 의 matchesCandidate 와 §8.3 장중 트리거(prevHigh·prevLow)다.
-    priced.push({ ...dl.candidate, indicators: c.indicators })
-  }
+    return { ...dl.candidate, indicators: c.indicators }
+  })
+  priced.push(...satellites)
 
   // 8) 예산 배정 (§3.5 절차 3·4 · §5-A) — 남은 몫에 못 미치는 후보는 통째로 제외한다.
   const alloc = allocateCandidates(priced, {

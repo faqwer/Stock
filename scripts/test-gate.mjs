@@ -74,6 +74,7 @@ import {
   computeCapitalPlan,
   computeCoreReservedByHoldings,
   effectiveQuotaWarning,
+  fillSatellites,
   financialVerdict,
   getOrderableCashRetryOnce,
   getPriceRetryOnce,
@@ -3798,7 +3799,7 @@ console.log('\n스펙 ② 자금 구조 — apply-plan 정합 검증 (spawn)')
     assert.match(bad.out, /D-8/)
     // ⓒ 배선 — main 의 배정 입력이 이 함수의 결과이고 코어 루프(priced) 뒤다.
     const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
-    assert.match(src, /const satelliteInputs = satelliteInputsOf\(inputs, held, priced, skipped, reasons\)\n\s*const assignedSatellites = assignByPriority\(satelliteInputs,/)
+    assert.match(src, /const satelliteInputs = satelliteInputsOf\(inputs, held, priced, skipped, reasons\)\n(?:\s*\/\/[^\n]*\n)*\s*const satellites = await fillSatellites\(satelliteInputs,/)
     assert.ok(src.indexOf('priced.push(r.candidate)') < src.indexOf('= satelliteInputsOf(inputs'), '코어 편성 앞에서 거른다 — 코어 티커를 모른다')
     assert.equal(PLAN_SKIP_REASON.CORE_SAME_PLAN, '같은 계획의 월간 보유 후보')
   })
@@ -6127,12 +6128,12 @@ console.log('\n스펙 ④ — 전략 배정 순수 함수 (G-N7b · G-N11b~e · 
   check('G-N11b 코어 후보의 strategyKey 는 상수 검증만 한다 — 재배정 없음 · 아니면 throw', () => {
     const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
     // 새틀라이트 배정 대상에 코어 후보가 섞이지 않는다(별도 배열).
-    assert.match(src, /assignByPriority\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey\)/,
+    assert.match(src, /fillSatellites\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots,/,
       '배정 입력이 새틀라이트 전용 배열이 아니다')
     // 상수가 아니면 편성을 중단한다(fail-closed).
     assert.match(src, /코어 후보 \$\{c\.ticker\} strategyKey 이상/, '코어 상수 검증 throw 가 없다')
     const guard = src.indexOf("c.capitalBucket === 'core' && c.strategyKey !== CORE_STRATEGY_KEY")
-    const assign = src.indexOf('assignByPriority(satelliteInputs')
+    const assign = src.indexOf('fillSatellites(satelliteInputs')
     assert.ok(guard > 0 && guard < assign, '상수 검증이 배정 뒤에 있다 — 재배정된 값을 검사하게 된다')
   })
 }
@@ -11555,7 +11556,7 @@ check('G-CL4 ★ 배선 — build-plan 운영 호출부 6인자 · 세탁 0 · �
   const bp = strip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8'))
   assert.match(
     bp,
-    /const assignedSatellites = assignByPriority\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey\)/,
+    /const satellites = await fillSatellites\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots,/,
     '운영 호출부가 보유 계수(6번째 인자)를 넘기지 않는다',
   )
   assert.match(bp, /const heldByKey = strategyHeldByKey\(holdings, activeStrategies, strategies\)/)
@@ -13605,7 +13606,8 @@ check('G-AG10 배선(소스) — 직접 호출 시세 지점마다 quoteIsLive �
     // AV(G-AV1 ⓒ) — 집계 요구를 **사유 코드까지** 잰다. `skipped.push(` 로 되돌리거나 다른 코드를
     //   달면(시가 미형성이 "가격 이상치" 로 세어진다) 실패 알림이 "시간 탓" 을 "살 게 없다" 로 읽힌다.
     assert.match(guard, /pushSkip\([^)]*'QUOTE_NOT_LIVE'/, `build-plan 시세 지점 #${n + 1}: 제외 사유가 QUOTE_NOT_LIVE 로 집계되지 않는다 — 조용한 탈락·오분류다`)
-    assert.match(guard, /continue/, `build-plan 시세 지점 #${n + 1}: 가드가 걸려도 그 후보가 계속 진행된다`)
+    // CQ — #1 코어 루프는 `continue` · #2 새틀라이트는 `fillSatellites` 클로저라 `return null`(main 에서 return 이면 계획이 조용히 끝난다).
+    assert.match(guard, n === 0 ? /continue/ : /return null/, `build-plan 시세 지점 #${n + 1}: 가드가 걸려도 그 후보가 계속 진행된다`)
   })
 
   // apply-plan: 정의는 **한 벌**이다. 사본이 생기면 게이트가 잠근 정의와 갈라진다.
@@ -23944,10 +23946,13 @@ console.log('\n후보 BA ③ — 2단계 정규장 세션 확인 (G-BA1~G-BA4)')
     assert.equal(quoteIdx.length, 2, `시세 지점이 ${quoteIdx.length}곳이다(코어·새틀라이트 2곳)`)
     for (const [n, qi] of quoteIdx.entries()) {
       assert.ok(callIdx[0] < qi, `세션 확인 호출이 시세 지점 #${n + 1} 뒤에 있다 — 그 경로는 동결 시세로 계획을 만든다`)
-      const seg = outside.slice(outside.lastIndexOf('for (const ', qi), qi)
+      // CQ — 새틀라이트 지점의 기준점은 `fillSatellites` 클로저 시작이다(그 앞의 `for` 는 코어 strategyKey 검사 루프).
+      const anchor = n === 0 ? outside.lastIndexOf('for (const ', qi) : outside.lastIndexOf('async (c) => {', qi)
+      assert.ok(anchor >= 0, `시세 지점 #${n + 1} 의 루프 기준점이 없다`)
+      const seg = outside.slice(anchor, qi)
       const gi = seg.indexOf('await sessionLive()')
       assert.ok(gi > 0, `시세 지점 #${n + 1} 의 루프에 세션 가드가 없다 — 한 곳만 막으면 코어가 뚫린다`)
-      assert.match(seg.slice(gi), /pushSkip\(skipped, reasons, 'SESSION_NOT_CONFIRMED'[\s\S]*?continue/, `시세 지점 #${n + 1}: 비-LIVE 가 SESSION_NOT_CONFIRMED 로 skip 되지 않는다`)
+      assert.match(seg.slice(gi), new RegExp("pushSkip\\(skipped, reasons, 'SESSION_NOT_CONFIRMED'[\\s\\S]*?" + (n === 0 ? 'continue' : 'return null')), `시세 지점 #${n + 1}: 비-LIVE 가 SESSION_NOT_CONFIRMED 로 skip 되지 않는다`)
     }
     const hs = outside.indexOf('const sessionLive = async () =>')
     assert.ok(hs > 0 && hs < quoteIdx[0], '세션 판정 헬퍼가 첫 시세 지점 앞에 없다')
@@ -28727,6 +28732,59 @@ check('G-CP1 ★ 모든 public 테이블·시퀀스에 명시 GRANT(같은 버�
     assert.ok(!/on\s+all\s+(tables|sequences)\s+in\s+schema/i.test(f.code), `${f.name} 에 all tables/sequences in schema — 남의 객체까지 열거나 권한 없는 객체에서 롤백된다(명시 목록)`)
   }
   assert.ok(tables >= 19, `public 테이블 수가 ${tables} — 정규식이 create table 을 놓친다(죽은 단언 방지)`)
+})
+
+// ── 후보 CQ — 새틀라이트 전략 정원은 **검사를 통과한 후보만** 차지한다 (2026-10-21 하락장 정원 2 → 계획 0).
+console.log('\n후보 CQ — 정원은 검사 통과 뒤에만 찬다 (G-CQ1~G-CQ2)')
+
+await check('G-CQ1 ★★ fillSatellites — 앞 후보가 검사로 빠지면 뒤 후보가 정원을 받는다 · 보유 승계 · 상한 · 찬 날 검사 0', async () => {
+  const ind = { rsi2: 5, prevClose: 110, sma200: 100, prevLow: 90, bbLower: 100 } // K1 부합
+  const cands = (n) => Array.from({ length: n }, (_, i) => ({ ticker: String(910000 + i), indicators: ind }))
+  const one = (cap) => [{ key: CL_K1, strategy: clStrat({ max_positions: cap }) }]
+  const run = async (inputs, list, held, slots, fail = new Set()) => {
+    const skipped = []
+    const reasons = {}
+    const tried = []
+    const out = await fillSatellites(inputs, list, 'SIDEWAYS', skipped, reasons, held, slots, async (c) => {
+      tried.push(c.ticker)
+      return fail.has(c.ticker) ? null : { ticker: c.ticker, strategyKey: c.strategyKey }
+    })
+    return { out: out.map((c) => c.ticker), tried, reasons }
+  }
+  // 10-21 재현 — 정원 2 · 1·2번 탈락 → 3·4번이 받는다 · 정원 소진 사유 0.
+  const c4 = cands(4)
+  const r = await run(c4, one(2), new Map(), 2, new Set([c4[0].ticker, c4[1].ticker]))
+  assert.deepEqual(r.out, [c4[2].ticker, c4[3].ticker], `탈락 후보가 정원을 가져갔다: ${JSON.stringify(r)}`)
+  assert.equal(r.reasons.STRATEGY_UNASSIGNED ?? 0, 0, '탈락이 정원을 소진시켰다')
+  // 대조군 — 전부 통과면 앞 2건 · 3번째부터 슬롯 상한으로 검사 0.
+  const ok = await run(cands(4), one(2), new Map(), 5)
+  assert.deepEqual(ok.out, ['910000', '910001'])
+  assert.equal(ok.tried.length, 2, '정원이 찬 뒤 검사(KIS)가 돌았다')
+  assert.equal(ok.reasons.STRATEGY_UNASSIGNED, 2, '정원 초과 후보의 기존 사유가 사라졌다')
+  // CL — 보유 1 이 정원을 먹는다 · 원본 맵 무접촉.
+  const held = new Map([[CL_K1, 1]])
+  const h = await run(cands(3), one(2), held, 5)
+  assert.deepEqual(h.out, ['910000'], '보유 계수가 승계되지 않는다')
+  assert.equal(held.get(CL_K1), 1, '호출부의 heldByKey 를 고쳤다')
+  // 국면 상한(slots) 이 정원보다 작으면 상한이 이긴다.
+  assert.deepEqual((await run(cands(4), one(3), new Map(), 1)).out, ['910000'])
+  // 전 전략이 찬 날 — 검사 호출 0 (KIS 0).
+  const full = await run(cands(3), one(1), new Map([[CL_K1, 1]]), 5)
+  assert.equal(full.tried.length, 0, '정원이 찬 날 시세 조회가 돈다')
+})
+
+check('G-CQ2 ★ 배선 — main 은 fillSatellites 로만 배정 · 일괄 배정 0 · 점유 차감은 tryPlan 통과 뒤', () => {
+  const strip = (t) => t.replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  const bp = strip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8'))
+  assert.doesNotMatch(bp, /assignByPriority\(satelliteInputs/, '일괄 배정이 되살아났다 — 탈락 후보가 정원을 먹는다')
+  assert.match(bp, /const satellites = await fillSatellites\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots, async \(c\) => \{/)
+  assert.match(bp, /\n {2}\}\)\n {2}priced\.push\(\.\.\.satellites\)\n/, '배정 결과가 priced 에 합쳐지지 않는다')
+  const body = clSlice(bp, 'export async function fillSatellites(')
+  const iTry = body.indexOf('await tryPlan(c)')
+  const iSet = body.indexOf('occupied.set(c.strategyKey')
+  assert.ok(iTry > 0 && iSet > iTry, '점유 차감이 검사 앞에 있다')
+  assert.match(body, /assignByPriority\(\[input\], activeStrategies, regimeName, skipped, reasons, occupied\)/)
+  assert.match(body, /new Map\(heldByKey \?\? \[\]\)/, '보유 맵을 사본 없이 고친다')
 })
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
