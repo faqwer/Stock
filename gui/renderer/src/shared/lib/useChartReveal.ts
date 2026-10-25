@@ -9,7 +9,7 @@
 import { useId, useLayoutEffect, useRef } from 'react'
 import { getChartDraw, prefersReducedMotion } from './motionPrefs'
 
-export const REVEAL_MS = 700
+export const REVEAL_MS = 3000
 /** 클립 사각형 여백(viewBox 단위) — 가장자리 선·마커 반쪽이 잘리지 않게 */
 export const REVEAL_PAD = 8
 

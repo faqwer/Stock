@@ -2,7 +2,7 @@
 
 > 상태: ✅ **구현·리뷰(차단 0)·커밋 완료 `329dee0` · ⏳ 실물 확인 대기 (2026-10-21)** — 실물 통과 후 `archive/` 로 옮긴다 · 사용자 판정 Q1~Q4 확정(아래 Q 절) · `G-CV1~5` ✅ · 역주입 6종 확인
 > 원천: 사용자 계획 — `live` 전환을 **소액(예수금 10만 원 수준)** 으로 시작 · ⚠️ **`live` 전환 자체는 승인 없음** — 이 스펙은 그 대비다.
-> 선례: [`CL`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) R8(1단계 *"빼지 말고 뒤로 미루기"*) · [`CQ`](WORK-2026-10-21-cq-satellite-quota-after-checks.md)(2단계 `fillSatellites`) · [`CU`](WORK-2026-10-21-cu-lw-open-based-plan.md)(LW 기준가 = 당일 시가)
+> 선례: [`CL`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) R8(1단계 *"빼지 말고 뒤로 미루기"*) · [`CQ`](archive/WORK-2026-10-21-cq-satellite-quota-after-checks.md)(2단계 `fillSatellites`) · [`CU`](WORK-2026-10-21-cu-lw-open-based-plan.md)(LW 기준가 = 당일 시가)
 > 🚨 리스크 로직 인접(진입 후보 순서) · 손실 방향 변화 0(진입 0 → 진입 가능 방향만)
 
 ## 스펙: 1단계 컷 앞 정렬에 "1주 매수 가능" 축을 더한다
@@ -23,7 +23,7 @@
 | F7 | 룰 전략은 전부 `BREAKOUT`·`LIMIT_ON_DIP` → 데몬 주문 수량 = `floor(budget / splits[0].price)` 이고 `splits[0].price = ref` 라 계획 통과 = 데몬 qty ≥ 1(`MARKET_OPEN` 은 코어뿐 · 코어는 `maxPrice` 로 이미 잰다) | `strategyRules.mjs` `entryMode` · `risk.mjs:379-381` · `core-monthly.mjs:902` |
 | F8 | `getOrderableCash` 는 `acquire()`(limiter · guest 칸 포함) + `KIS_BALANCE_TIMEOUT_MS` 타임아웃을 이미 갖는다 | `engine/kis/balance.mjs:190-210` |
 | F9 | `BH` 실패 시도 상한 7건의 근거 = *"캔들 루프 뒤 스텝은 일시 실패로 끝나지 않는다"* | `BH` 스펙 KIS 절 |
-| F10 | 현 모의 계좌(1억)에서 비중 8% = 800만 원 > 거래량 순위 상한 `MAX_PRICE` 100만 원 → **이 스펙의 정렬 변화는 현 계좌에서 구조적으로 0건** | `screen-candidates.mjs:87` |
+| F10 | 현 모의 계좌(1억)에서 비중 8% = 800만 원 > 거래량 순위 상한 `MAX_PRICE` 100만 원 → **이 스펙의 정렬 변화는 현 계좌에서 구조적으로 0건** · 🔄 **2026-10-25 정정: 모의 계좌가 1천만 원으로 바뀌었다(사용자)** — 비중 8% = 80만 원 < `MAX_PRICE` 100만 원이라 **주가 80만~100만 원 종목은 이제 실제로 뒤로 밀릴 수 있다**(구조적 0 아님 · 10-22·23 실측 `deprioritizedByBudget` 0 · 비중이 다른 전략은 그 비중으로 다시 계산) | `screen-candidates.mjs:87` |
 
 규모 예: 기준자산 100,000원 × 12% = 12,000원 → 12,000원 초과 종목은 1주도 못 산다. KOSPI100 캐시 풀(`W`)은 대부분 이 대역 밖이다.
 
@@ -111,7 +111,7 @@ KIS: **+1건/일**(1단계가 캔들 루프를 완주한 시도에서만 · 정�
 
 ### 검증 방법
 - `npm --prefix gui run build:main` → `node scripts/test-gate.mjs` — Linux 기준선 *"실패 = O-3 1건뿐"* + `G-CV1~5` ✅.
-- 🔬 실물(대장 ② 등록 · 현 모의 1억): 1단계가 실제로 돈 날 `state/premarket-stage1-<날짜>.json` 의 `deprioritizedByBudget === 0`(F10 — 동작 변화 0 확인) · stderr `예산 재정렬: 기준자산 …원` 이 GUI 표시 기준자산과 같은 자릿수 · 1단계 소요 +1초 이내.
+- 🔬 실물(대장 ② 등록 · 작성 시 모의 1억 → 2026-10-25 현재 1천만 원): 1단계가 실제로 돈 날 `state/premarket-stage1-<날짜>.json` 의 `deprioritizedByBudget === 0`(F10 — 동작 변화 0 확인) · stderr `예산 재정렬: 기준자산 …원` 이 GUI 표시 기준자산과 같은 자릿수 · 1단계 소요 +1초 이내.
 - `live` 소액 운용 효과(밀린 행 수 · 2단계 `예산으로 1주 불가` 건수)는 `live` 전환 스펙의 소액 실측 목록이 소유한다.
 
 ### 재발 방지 조항 후보 (커밋 시 `CLAUDE.md` 1줄)

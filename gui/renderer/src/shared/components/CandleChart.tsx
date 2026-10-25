@@ -277,7 +277,7 @@ export function CandleChart({
   /** 화면 좌표 → 크로스헤어가 가리킬 봉. 차트 밖이면 null. */
   function cursorAt(clientX: number, clientY: number, el: HTMLElement): number | null {
     const rect = el.getBoundingClientRect()
-    if (reveal.revealingRef.current) return null // 그리는 중(700ms)에는 아직 안 그려진 봉을 읽지 않는다
+    if (reveal.revealingRef.current) return null // 그리는 중(REVEAL_MS)에는 아직 안 그려진 봉을 읽지 않는다
     if (rect.width === 0 || rect.height === 0) return null
     const inside =
       clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom

@@ -26727,7 +26727,7 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     assert.match(h, /mem\.current === key/, '같은 key 재생 금지(폴링)')
     assert.ok(!/new Map|PERSISTED|persist/.test(h), '모듈 수준 기억 금지 — 기억은 호출부 부모 ref 가 소유(탭 복귀 = 재생)')
     assert.match(h, /\[key, ready, fullW\]/, 'deps 는 key·ready 뿐(데이터 참조 금지)')
-    assert.match(h, /REVEAL_MS = 700/)
+    assert.match(h, /REVEAL_MS = 3000/)
     for (const root of ['frontend/src', 'gui/renderer/src/shared']) {
       const candle = atRead(`${root}/components/CandleChart.tsx`)
       const track = atRead(`${root}/components/TrackRecordChart.tsx`)

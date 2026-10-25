@@ -10,7 +10,7 @@
 
 ## §0.1 사용자 판정 (2026-10-19) — 되돌리지 않는다
 
-Q1 승인(인트로 2.0초) · Q2 **화면 전체** · Q3 **옵션 '애니메이션 스킵' 이 켜져 있을 때만 생략** · Q4 세션당 1회 · Q5 탭 전환 항상 · Q6 기록 곡선 진입마다 · Q7 승인(700ms clipPath) · Q8 승인(`MotionMenu` = `ThemeToggle` 옆) · Q9 평면 실루엣 · Q10 AT-5 보류. **추가 판정:** 인트로가 떠 있는 동안 **전 구간(0~2.0초)** 클릭·터치·키 = 즉시 건너뛰기, 그 입력은 소비된다(아래 버튼 통과 없음) — 사용자 원문 "1.2초가 지나면 인트로 위로 버튼을 누를 수 있습니다 — 이건 하지마 어쩌피 클릭이나 키입력으로 건너뛸 수 있으니".
+Q1 승인(인트로 2.0초) · Q2 **화면 전체** · Q3 **옵션 '애니메이션 스킵' 이 켜져 있을 때만 생략** · Q4 세션당 1회 · Q5 탭 전환 항상 · Q6 기록 곡선 진입마다 · Q7 승인(700ms clipPath → **3000ms 로 개정 2026-10-25**) · Q8 승인(`MotionMenu` = `ThemeToggle` 옆) · Q9 평면 실루엣 · Q10 AT-5 보류. **추가 판정:** 인트로가 떠 있는 동안 **전 구간(0~2.0초)** 클릭·터치·키 = 즉시 건너뛰기, 그 입력은 소비된다(아래 버튼 통과 없음) — 사용자 원문 "1.2초가 지나면 인트로 위로 버튼을 누를 수 있습니다 — 이건 하지마 어쩌피 클릭이나 키입력으로 건너뛸 수 있으니".
 
 > **정직한 대가 (Q2·Q3 사용자 판정으로 채택):** 인트로 동안(최대 2.0초 · 클릭/키로 즉시 건너뛰기 가능) `live` 배지·단절 경고가 가려진다. 남는 안전장치: ① 건너뛰기 ② 앱 마운트 비지연(자동 START/브리핑 타이머 무영향) ③ 세션당 1회 ④ 종료 후 오버레이 DOM 제거(전 구간 입력 소비라 `pointer-events:none` 전환은 쓰지 않는다). `live`·안전 경고에 의한 자동 생략/종료는 **하지 않는다**(Q3).
 >
@@ -156,7 +156,7 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 ## §5. AT-4 — 차트 그리기 (옵션 · 기본 꺼짐)
 
 ### 5.1 방식 — clipPath 좌→우 reveal (stroke-dashoffset 아님 · §1.4)
-- 데이터 레이어(`CandleChart`: 거래량·캔들·이평선 `<g>` / `TrackRecordChart`: 곡선 `<polyline>`)만 `<g clip-path="url(#reveal-<id>)">` 로 감싼다. `<clipPath><rect x=0 y=0 width=… height=전체>` 의 **width 를 `requestAnimationFrame` 으로 0→전체**(700ms, ease-out)로 올린다. rAF 가 `ref.current.setAttribute('width', …)` 를 직접 쓴다 — React 상태·재렌더 없음(차트는 이미 호버·줌으로 무겁다). 언마운트·키 변경 시 `cancelAnimationFrame`.
+- 데이터 레이어(`CandleChart`: 거래량·캔들·이평선 `<g>` / `TrackRecordChart`: 곡선 `<polyline>`)만 `<g clip-path="url(#reveal-<id>)">` 로 감싼다. `<clipPath><rect x=0 y=0 width=… height=전체>` 의 **width 를 `requestAnimationFrame` 으로 0→전체**(**3000ms** · ease-out · 2026-10-25 사용자 판정으로 700ms 에서 늘림 — 실물에서 너무 빠름)로 올린다. rAF 가 `ref.current.setAttribute('width', …)` 를 직접 쓴다 — React 상태·재렌더 없음(차트는 이미 호버·줌으로 무겁다). 언마운트·키 변경 시 `cancelAnimationFrame`.
 - CSS 대안(`transform: scaleX` + `transform-box: fill-box`)은 `<clipPath>` 내부 변환의 Safari 편차가 있어 **택하지 않는다**(착수 시 Safari 실측으로 CSS 가 안전하면 교체 가능하나 기본은 rAF).
 - 성능: 프레임당 속성 1개 갱신 · 레이아웃 무영향 · 약 42프레임. 모바일 OK.
 
@@ -164,7 +164,7 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 - **즉시 표시(애니메이션 없음):** 축 눈금·날짜축·수평선 라벨(HTML overlay) · **손절선·익절선·평단/트리거 기준선**(SVG 안이지만 clipPath 밖 레이어) · 0선 · MDD 선/마커의 라벨 · 현재가/누적 수치 텍스트. 이것들이 "지금 값"의 진실이고 reveal 이 만지지 않는다.
 - **그려지는 것:** 캔들/거래량/이평선/곡선뿐. 왼쪽부터 드러나므로 아직 안 그려진 구간은 **빈 것**이지 0 이나 평평한 선이 아니다. y 스케일·축은 reveal 시작 전에 이미 최종값(스케일 변화 애니 없음).
 - **카운트업 금지 조항과의 관계:** 숫자·가격·퍼센트 텍스트는 **움직이지 않는다**(표시 값은 첫 프레임부터 최종값). 애니메이션되는 것은 이미 확정된 도형을 가린 마스크 하나의 폭이다 — "흐르는 숫자" 가 아니다. 막대/게이지 너비 보간(U10)은 **여전히 금지**.
-- 크로스헤어/툴팁은 reveal 중 비활성(`pointer` 핸들러 early return)해 "아직 안 그려진 봉의 값"을 읽는 일을 막는다(700ms).
+- 크로스헤어/툴팁은 reveal 중 비활성(`pointer` 핸들러 early return)해 "아직 안 그려진 봉의 값"을 읽는 일을 막는다(`REVEAL_MS` 동안 · 현재 3초).
 
 ### 5.3 재생 조건 — 첫 표시·종목 전환만
 - `CandleChart` 에 `revealKey?: string` prop(= `BoardDetail` 이 넘기는 `ticker`)을 더한다. 직전 키는 **상세 패널(`PositionDetailPanel`/`WatchlistDetailPanel`)의 `useRef`** 가 갖고 `ChartBlock` → `CandleChart` → 훅으로 내려간다 — 기간 전환은 `useCandles` loading 으로 차트를 **재마운트**시키므로 차트 안 ref 는 리셋돼 쓸 수 없고(리뷰 차단), 모듈 수준 기억은 탭 복귀에도 남아 쓰지 않는다. **탭을 나갔다 같은 종목으로 돌아오면 패널이 언마운트됐으므로 다시 그린다(사용자 판정 2026-10-19).** **키가 바뀌고 `candles.length > 0` 일 때만** 재생. **60초 폴링으로 `candles` 배열이 갱신돼도 키는 같으므로 재생하지 않는다.** 기간(D/W/M)·줌/팬 변경도 재생하지 않는다(사용자가 반복 조작하는 축 — 매번 그리면 방해).
@@ -230,7 +230,7 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
   - **판정: 항상**
 - **Q6. `TrackRecordChart` 는 탭에 들어올 때마다(마운트마다) 그릴까, 세션 첫 1회만 그릴까?** — 권고: 마운트마다(옵션을 켠 사용자는 그리는 모습을 보려는 것). 소음이면 세션 1회로 좁힌다.
   - **판정: 진입마다**
-- **Q7. 차트 그리기 700ms · 좌→우 clip reveal 로 확정할까?** — 권고: 예. (선 끝이 펜처럼 그려지는 `dashoffset` 느낌은 non-scaling-stroke 때문에 불가 — §1.4. 필요하면 차트의 stroke 방식을 바꾸는 별도 판정.)
+- **Q7. 차트 그리기 700ms · 좌→우 clip reveal 로 확정할까?** — 권고: 예. → 🔄 **2026-10-25 사용자 판정: 3초(3000ms)로 개정**(AT-4 실물 — 그리기는 정상이나 0.7초가 너무 빠름). (선 끝이 펜처럼 그려지는 `dashoffset` 느낌은 non-scaling-stroke 때문에 불가 — §1.4. 필요하면 차트의 stroke 방식을 바꾸는 별도 판정.)
   - **판정: 승인**
 - **Q8. `MotionMenu` 위치를 양쪽 `ThemeToggle` 옆으로 둘까?** — 권고: 예(웹엔 설정 화면이 없고 GUI `SettingsView` 는 `.env` 전용이라 취향 값을 넣으면 책임이 섞인다).
   - **판정: 승인**

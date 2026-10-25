@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 후보 W `W-1` — KOSPI100 캐시 풀의 후보 공급량 재현 (docs/WORK-2026-09-28-w-candidate-pool.md §7)
+ * 후보 W `W-1` — KOSPI100 캐시 풀의 후보 공급량 재현 (docs/archive/WORK-2026-09-28-w-candidate-pool.md §7)
  *
  *   node --env-file=.env scripts/analysis/w-pool-study.mjs              # KIS 수집(~400건 · ~8분) + 표
  *   node --env-file=.env scripts/analysis/w-pool-study.mjs --no-fetch   # KIS 0건 · 캐시만 판독
