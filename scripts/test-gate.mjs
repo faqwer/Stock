@@ -29399,7 +29399,7 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     assert.equal(cvSmall.code, 0, tail(cvSmall))
     assert.equal(cvSmall.json.deprioritizedByBudget, 2, `ⓒ 소액에서 밀린 행 수: ${cvSmall.json.deprioritizedByBudget}`)
     assert.deepEqual(cvTickers(cvSmall), ['100003', '100001', '100002'], 'ⓒ 살 수 있는 종목이 앞으로 오지 않았다')
-    assert.match(cvSmall.stderr, /예산 재정렬: 기준자산 100000원/, 'ⓒ stderr 기준자산 줄이 없다')
+    assert.match(cvSmall.stderr, /예산 재정렬: 기준자산 100,000원/, 'ⓒ stderr 기준자산 줄이 없다')
     assert.match(cvSmall.stderr, /예산 뒤로 2/, 'ⓒ 요약 줄에 예산 뒤로 N 이 없다')
     assert.ok(cvSmall.json.candidates.every((c) => !('deprioritizedByBudget' in c) && !('affordable' in c)), 'R4-2 후보 행에 플래그가 실렸다')
     // ⓓ 소스 — main 본문에서 락 뒤 · try 안 · 호출 1곳

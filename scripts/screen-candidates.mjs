@@ -582,7 +582,7 @@ function budgetContext(orderableCash) {
   if (!holdings) return fail(why)
   const baseEquityKRW = baseEquityOf(orderableCash, holdings)
   if (!(isFiniteNum(baseEquityKRW) && baseEquityKRW > 0)) return fail(`기준자산 ${baseEquityKRW}`)
-  process.stderr.write(`예산 재정렬: 기준자산 ${baseEquityKRW}원\n`)
+  process.stderr.write(`예산 재정렬: 기준자산 ${baseEquityKRW.toLocaleString('ko-KR')}원\n`)
   return { baseEquityKRW, strategies }
 }
 
