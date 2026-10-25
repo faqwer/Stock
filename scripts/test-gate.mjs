@@ -15408,6 +15408,33 @@ check('G-AO1 ★ 하트비트 배너의 assertive 영역이 나이를 담지 않
   assert.equal(nlBoyuCount, 2, `freshness.ts 의 소스형 '\\n보유 ' 가 ${nlBoyuCount}건이다 — 정확히 2건이어야 한다(선행 줄바꿈 보존)`)
 })
 
+// 후보 `CW` — 정상 종료(`running === false`)한 데몬의 낡은 하트비트는 "응답 없음" 경보가 아니다.
+// frontend TS 는 import 하지 않는다(`G-AO1` 과 같은 소스 판독 규약). 판정은 주석을 지운 코드로만 한다.
+check('G-CW1 ★★ 웹 하트비트 — 정상 종료(running===false)만 stopped · 미상은 stale 유지 · 배너·경보색은 stale 전용 (후보 CW)', () => {
+  const strip = (t) => t.replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const rd = (rel) => strip(readFileSync(join(REPO_ROOT_PATH, rel), 'utf8'))
+  const fr = rd('frontend/src/lib/freshness.ts')
+  // ⓐ 술어는 엄격 비교 하나 — `!running`·`== false`·`!== true` 로 넓히면 미상(null)이 정상 종료로 접힌다.
+  assert.match(fr, /if \(stale && running === false\) \{\s*return \{ state: 'stopped'/, 'ⓐ stopped 분기가 `stale && running === false` 가 아니다')
+  assert.equal((fr.match(/'stopped'/g) ?? []).length, 2, "ⓐ 'stopped' 는 타입 1 + 반환 1 이어야 한다")
+  assert.ok(!/!\s*running\b|running\s*==\s*false|running\s*!==?\s*true|running\s*\?\?/.test(fr), 'ⓐ running 판정이 엄격 비교 밖으로 넓혀졌다')
+  // ⓑ 순서 — stopped 분기가 stale 반환보다 앞(뒤면 도달 불가)
+  const iStop = fr.indexOf("state: 'stopped'")
+  const iStale = fr.indexOf("state: stale ? 'stale' : 'ok'")
+  assert.ok(iStop > 0 && iStale > iStop, 'ⓑ stopped 분기가 stale 반환 앞에 있지 않다(fail-closed: 못 찾아도 빨강)')
+  // ⓒ 배선 — Main 이 running 을 넘긴다(안 넘기면 stopped 영구 0 · 값 단언만으로는 못 잡는다)
+  const main = rd('frontend/src/routes/Main.tsx')
+  assert.match(main, /freshnessOf\(hb\?\.last_seen_at, now, hb\?\.running\)/, 'ⓒ Main 이 freshnessOf 에 running 을 넘기지 않는다')
+  assert.match(main, /stale=\{freshness\.state === 'stale' \|\| freshness\.state === 'stopped'\}/, 'ⓒ 운용 원칙 카드가 정상 종료 뒤에도 활성 전략을 강조한다(stopped 누락)')
+  // ⓓ 배너는 stale 에서만 — stopped 에 빨간 배너를 되살리지 마라
+  const banner = rd('frontend/src/components/HeartbeatBanner.tsx')
+  assert.match(banner, /if \(freshness\.state !== 'stale' \|\| freshness\.ageSec == null\) return null/, 'ⓓ 배너 표시 조건이 stale 전용이 아니다')
+  // ⓔ 경보색은 stale 하나 — stopped 는 중립 · 가동 배지는 stopped 에서 사실(정지)을 보인다
+  const sb = rd('frontend/src/components/StatusBar.tsx')
+  assert.match(sb, /state === 'ok' \? styles\.toneStrong : state === 'stale' \? styles\.toneDanger : styles\.toneNeutral/, 'ⓔ 하트비트 배지 톤 분기가 바뀌었다')
+  assert.match(sb, /stale=\{freshness\.state === 'stale'\}/, "ⓔ RunningBadge 의 불명 접기는 stale 에서만이어야 한다(stopped = '매매 루프 정지')")
+})
+
 // ---------------------------------------------------------------------------
 // 후보 AQ — GUI 배치의 자식 출력이 마스킹을 거쳐 파일에 보관된다 (G-AQ1)
 //

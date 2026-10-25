@@ -51,8 +51,9 @@ function ModeBadge({ mode }: { mode: string | null }) {
 /**
  * ★ **하트비트가 낡으면 이 값도 낡았다.**
  *
- * 데몬은 멈출 때 `running: false`를 남기지 못한다 — 마지막으로 쓴 행이 `가동 중`인 채로
- * 얼어붙는다. 그대로 초록 배지를 보이면 "응답 없음" 배너 바로 옆에서 "아직 돌고 있다"고
+ * 비정상 종료(크래시·정전·hang)는 `running: false`를 남기지 못한다 — 마지막으로 쓴 행이 `가동 중`인 채로
+ * 얼어붙는다. (정상 종료가 남긴 `false` 는 `freshnessOf` 가 `stopped` 로 가르고, 그때는 낡았어도
+ * `매매 루프 정지` 가 사실이므로 그대로 보인다 — 후보 `CW`.) 그대로 초록 배지를 보이면 "응답 없음" 배너 바로 옆에서 "아직 돌고 있다"고
  * 말하는 셈이고, 사용자는 더 안심되는 쪽을 믿기 쉽다.
  *
  * **틀리는 방향이 한쪽뿐이다** — 살아 있지 않으면 `false`를 쓸 수도 없으므로, stale일 때의
@@ -70,6 +71,7 @@ function RunningBadge({ running, stale }: { running: boolean | null; stale: bool
 }
 
 function HeartbeatBadge({ state, label }: { state: Freshness['state']; label: string }) {
+  // `stopped`(정상 종료)는 중립 — 경보색은 응답 없음(`stale`) 하나에만 쓴다(후보 `CW`).
   const tone =
     state === 'ok' ? styles.toneStrong : state === 'stale' ? styles.toneDanger : styles.toneNeutral
   return (

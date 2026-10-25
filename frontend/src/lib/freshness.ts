@@ -12,7 +12,12 @@
  */
 export const HEARTBEAT_STALE_SEC = 60
 
-export type HeartbeatState = 'ok' | 'stale' | 'unknown'
+/**
+ * `stopped` — 낡았지만 데몬이 **정상 종료 경로에서 `running: false` 를 남긴** 행(후보 `CW`).
+ * 15:40 자가 종료·원격 STOP 이 여기다(`engine/daemon.mjs` 루프 끝의 `stopMirror`). 응답 없음
+ * 경보 대상이 아니다 — 클라우드 감시자 v7 도 `running` 인 행만 본다(`0007`).
+ */
+export type HeartbeatState = 'ok' | 'stale' | 'stopped' | 'unknown'
 
 export interface Freshness {
   state: HeartbeatState
@@ -25,8 +30,14 @@ export interface Freshness {
 /**
  * @param lastSeenAt `daemon_heartbeat.last_seen_at` (ISO 8601). 행이 없으면 null.
  * @param now 테스트용 주입. 기본은 브라우저 시각.
+ * @param running `daemon_heartbeat.running`. **`false` 일 때만** 정상 종료로 본다 — 행이 없거나
+ *   값을 모르면(`null`·`undefined`) 기존대로 응답 없음이다(fail-closed · 후보 `CW`).
  */
-export function freshnessOf(lastSeenAt: string | null | undefined, now: number = Date.now()): Freshness {
+export function freshnessOf(
+  lastSeenAt: string | null | undefined,
+  now: number = Date.now(),
+  running?: boolean | null,
+): Freshness {
   if (!lastSeenAt) return { state: 'unknown', ageSec: null, label: '하트비트 없음' }
 
   const t = Date.parse(lastSeenAt)
@@ -48,6 +59,18 @@ export function freshnessOf(lastSeenAt: string | null | undefined, now: number =
   //   (`MIRROR_HEARTBEAT_SEC`는 데몬 `.env` 값이라 미러 행에 실려 오지 않는다) 30초를
   //   가정해야 하는데, 무엇보다 **데몬이 죽으면 카운트다운이 0에서 멈춰 "곧 갱신됨"처럼
   //   보인다.** 경보가 되는 것은 늘어나는 쪽뿐이다.
+  // ★ 후보 `CW` — 정상 종료(`running === false`)는 응답 없음이 아니다. 2026-08-12 원설계는
+  //   *"데몬은 멈출 때 running:false 를 남기지 못한다"* 를 전제로 낡은 행을 전부 경보로 접었는데,
+  //   지금은 정상 종료 경로가 남긴다(`stopMirror`) — 그래서 보유가 있는 날마다 15:41~다음 거래일
+  //   08:55 빨간 배너가 상시로 떠 진짜 경보를 무디게 했다(2026-10-25 일요일 "45시간" 실관측).
+  //   SIGINT·크래시·정전·hang 은 `running: true` 인 채 얼어붙으므로 여전히 `stale` 이다.
+  //   ⛔ `!running` 으로 넓히지 마라 — 미상(`null`)이 정상 종료로 접혀 경보가 사라진다.
+  //   ⚠️ 한계: 데몬이 **아예 안 뜬 날**(GUI 꺼짐·claim 전 기동 거부)도 직전 정상 종료 행 그대로라 중립이다.
+  //   미기동 경보는 감시자 v8(09:25~15:30 텔레그램)이 소유한다 — `WATCHDOG_INVOKE_KEY` 미설정이거나 직전
+  //   세션이 드라이런이면 v8 도 빠져 웹까지 침묵한다. ⛔ 그렇다고 렌더러에 장 시간 판정을 넣지 마라(`AH`).
+  if (stale && running === false) {
+    return { state: 'stopped', ageSec, label: `정상 종료 · ${ageLabel(ageSec)} 전` }
+  }
   return {
     state: stale ? 'stale' : 'ok',
     ageSec,

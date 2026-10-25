@@ -72,7 +72,8 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
   const signals = useSignals(client, dryRun)
 
   const hb = heartbeat.data
-  const freshness = freshnessOf(hb?.last_seen_at, now)
+  // `running` 을 함께 넘긴다 — 정상 종료(`false`)는 응답 없음 배너 대상이 아니다(후보 `CW`).
+  const freshness = freshnessOf(hb?.last_seen_at, now, hb?.running)
   const skew = versionSkewOf(hb)
   // §9.4 배너가 위험의 크기를 말할 수 있도록 보유 종목 수를 넘긴다. **미상과 0을 나눈다** —
   // 조회가 아직 못 돌아왔거나 실패하면 `null`이고, 그때 배너는 손절 경고 문장을 접지 않는다.
@@ -151,7 +152,7 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
           <OperatingRulesCard
             state={rules}
             activeStrategyKey={hb?.active_strategy_key ?? null}
-            stale={freshness.state === 'stale'}
+            stale={freshness.state === 'stale' || freshness.state === 'stopped'}
           />
           {/* 운영규칙 9 — **탭마다 반복하지 않고 여기 한 번만 둔다**(2026-08-25 사용자 지시).
               이 화면이 무엇을 근거로 무엇을 하는지 설명하는 탭이라 문구의 자리로도 맞다. */}

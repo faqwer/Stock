@@ -13,8 +13,9 @@ import styles from './DaemonStatusBar.module.css'
  * 시각까지 말하는 **조작용** 배지이고, 이쪽은 어느 탭에서나 따라다니는 **경고용** 최소 표시다.
  *
  * **모르는 것을 아는 것으로 접지 않는다**(웹과 같은 규약): `dryRun`·`mode` 가 `null` 이면
- * 불명이라고 쓰고, 하트비트가 낡으면 `running` 을 불명으로 접는다 — 데몬은 멈출 때
- * `running: false` 를 남기지 못하므로 낡은 `true` 는 거짓 안심이다(fail-closed).
+ * 불명이라고 쓰고, 하트비트가 낡으면 `running` 을 불명으로 접는다 — 비정상 종료·hang 은
+ * `running: false` 를 남기지 못하므로 낡은 `true` 는 거짓 안심이다(fail-closed). `heartbeatStale` 은
+ * pid 가 살아 있을 때만 켜지므로 정상 종료 뒤에는 이미 `매매 루프 정지` 다(웹은 후보 `CW` 로 맞췄다).
  */
 export default function DaemonStatusBar({ status }: { status: DaemonStatus | null }) {
   if (!status) {
