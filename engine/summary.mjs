@@ -13,6 +13,10 @@
  * 두 집계가 어긋난다. 장중 화면에서 그 값들은 장후 스냅샷 값을 그대로 둔다.
  */
 
+// ⛔ 말단 모듈만 import 한다 — risk.mjs·state.mjs·paths.mjs 를 끌면 GUI main 의 loadSummarize(창 뜨기 전)가
+//    `STOCK_ROOT` 불량에 던져 GUI 기동이 실패한다(BR-2 리뷰 · G-BR2-4).
+import { priceIsSane } from './priceSanity.mjs'
+
 // rationale은 LLM이 쓴 자연어다. 스냅샷은 공개 URL로 배포되는 파일이라 임의 길이·임의
 // 개행이 그대로 실리면 안 된다. 길이 제한을 쓰기 측에 두면 소비처가 늘어도 한 곳에서 잠긴다.
 // (XSS는 React 기본 이스케이프가 막는다 — 소비 측에서 dangerouslySetInnerHTML을 쓰지 않는다.)
@@ -76,29 +80,70 @@ export function summarizePositions(positions) {
 }
 
 /**
- * 장후 종가 신선도 경고 대상(후보 `BR` R3). `lastPriceAt` 이 부재·파싱 불가·KST 날짜 ≠ 오늘·
- * KST 시각 < 15:30 인 포지션의 티커 배열 — 그 `lastPrice` 는 종가가 아니라 장중 관측값이다.
- * 종가 패스(데몬 15:30~15:40)가 못 돈 날을 **시끄럽게** 만드는 것이 목적이고 판정·저장은
- * 바꾸지 않는다(⛔ 이걸 근거로 재배치를 건너뛰면 어제 손절선이 남는다).
- * 이 모듈은 순수해야 해서(위 머리말) calendar.mjs 를 끌어오지 않는다 — KST 는 DST 가 없어 +9h 로 충분하다.
- *
- * @param {Array<object>} positions
- * @param {string} today - KST 오늘 날짜(`YYYY-MM-DD` 또는 `YYYYMMDD`)
- * @returns {string[]}
+ * 오늘 D봉을 종가로 믿는 수집 시각 상한(KST HHMM · 후보 `BR-2` §1.2 V2 분기). 2026-10-26 실측(3/3 종목)에서
+ * 16:00 이후 수집한 오늘 D봉 close·거래량·저가가 15:50 수집값과 달랐다 — KRX 애프터마켓(16:00~20:00 ·
+ * 2026-09-14~) 체결이 반영된다. 그 뒤에 받은 봉은 종가가 아니다.
+ * ⛔ 환경변수·설정 플래그로 바꾸지 마라(늦추면 오염된 봉으로 손절선을 긋는다).
  */
-export function staleCloseTickers(positions, today) {
-  const todayKey = String(today).replaceAll('-', '')
-  const out = []
-  for (const p of positions ?? []) {
-    const t = typeof p?.lastPriceAt === 'string' ? Date.parse(p.lastPriceAt) : NaN
-    if (Number.isNaN(t)) {
-      out.push(p?.ticker)
-      continue
-    }
-    const kst = new Date(t + 9 * 3600_000).toISOString() // YYYY-MM-DDTHH:MM…(KST 벽시계)
-    const day = kst.slice(0, 10).replaceAll('-', '')
-    const hhmm = Number(kst.slice(11, 13)) * 100 + Number(kst.slice(14, 16))
-    if (day !== todayKey || hhmm < 1530) out.push(p?.ticker)
+export const CANDLE_CLOSE_TRUST_BEFORE_HHMM = 1600
+
+/**
+ * 오늘 D봉을 종가로 믿는 수집 시각 하한(KST HHMM · BR-2). 그 전에 받은 오늘 봉은 08:30 자리표시 봉·장중
+ * 부분 봉·종가 단일가(랜덤엔드 ~15:30:30) 미확정 값일 수 있다. 데몬 종가 패스 시작(`daemon.mjs`
+ * `CLOSING_PASS_START_HHMM`)과 같은 값이지만 축이 다르다(관측 시각 vs 캔들 수집 시각) — ⛔ 서로 import 하지 마라.
+ */
+export const CANDLE_CLOSE_TRUST_FROM_HHMM = 1535
+
+/**
+ * 장후 종가 판정(후보 `BR-2` R2) — 재배치(`rollover-lines`)와 정산 경고(`settle-day`)가 공유하는
+ * **유일한** 종가 판정이다(⛔ 사본 금지). 데몬 종가 패스의 `lastPrice` 는 관측값이고 2/2 표본에서
+ * 종가와 달랐다 — 그래서 오늘 D봉 `close`(KIS `stck_clpr` · settle-day 가 이미 받는다)를 주 원천으로
+ * 쓰고, 없으면 관측값으로 돌되 `source: 'OBSERVED'` 로 **시끄럽게** 만든다(호출부가 경고한다).
+ * 오늘 D봉이라도 캔들 파일 `updatedAt` 이 KST 오늘 [15:35, 16:00) 밖이면(부재·파싱 불가 포함) 미검증이다
+ * (15:35 전 = 미확정 · 16:00 이후 = V2 애프터마켓 오염).
+ * ⛔ 두 값을 평균·최댓값·최솟값으로 섞지 마라 · ⛔ 신선하지 않은 D봉이면 다른 날 봉의 close 를 쓰지 마라.
+ * 이 모듈은 순수해야 해서 calendar.mjs 를 끌어오지 않는다 — KST 는 DST 가 없어 +9h 로 충분하다.
+ *
+ * @param {object} pos - 포지션(`lastPrice`·`avgPrice`)
+ * @param {Array<object>|null} dailyBars - 캔들 파일의 `periods.D`(오래된 것부터) · 판독 실패·부재는 `null`
+ * @param {string} todayYmd - KST 오늘 `YYYYMMDD`
+ * @param {string|undefined} candleUpdatedAt - 캔들 파일의 `updatedAt`(ISO)
+ * @returns {{ price: number, source: 'CANDLE'|'OBSERVED', mismatch: boolean, observed: number,
+ *   reason: null|'NO_TODAY_BAR'|'COLLECTED_EARLY'|'COLLECTED_LATE' }} reason 은 OBSERVED 의 사유(경고 문구용)
+ */
+/** `closeOf` 의 OBSERVED 사유 → 경고 문구. rollover-lines·settle-day 가 공유한다(⛔ 호출부 사본 금지). */
+export const CLOSE_REASON_KO = Object.freeze({
+  NO_TODAY_BAR: '오늘 D봉 없음(--no-candles·수집 실패·데몬 생존일)',
+  COLLECTED_EARLY: '15:35 이전 수집 — 장중·단일가 전 값일 수 있음',
+  COLLECTED_LATE: '16:00 이후 수집 또는 수집 시각 불명 — 애프터마켓 반영 가능',
+})
+
+export function closeOf(pos, dailyBars, todayYmd, candleUpdatedAt) {
+  const observed = pos.lastPrice ?? pos.avgPrice
+  const n = Array.isArray(dailyBars) ? dailyBars.length : 0
+  const last = n >= 2 ? dailyBars[n - 1] : null
+  const prev = n >= 2 ? dailyBars[n - 2] : null
+  const close = last?.close
+  const prevClose = prev?.close
+  // 신선 = 마지막 봉이 오늘 · 오늘 close 와 앞 봉 close 가 유한 양수 · 앞 봉 대비 ±30% 이내.
+  // typeof 검사가 먼저다 — 문자열 "81700" 을 숫자로 세탁하지 않는다(손상은 미검증 경로).
+  const todayBar =
+    last !== null &&
+    String(last.date) === todayYmd &&
+    typeof close === 'number' && Number.isFinite(close) && close > 0 &&
+    typeof prevClose === 'number' && Number.isFinite(prevClose) && prevClose > 0 &&
+    priceIsSane(close, prevClose)
+  if (!todayBar) return { price: observed, source: 'OBSERVED', mismatch: false, observed, reason: 'NO_TODAY_BAR' }
+  const t = typeof candleUpdatedAt === 'string' ? Date.parse(candleUpdatedAt) : NaN
+  const kst = Number.isNaN(t) ? null : new Date(t + 9 * 3600_000).toISOString() // KST 벽시계
+  const sameDay = kst !== null && kst.slice(0, 10).replaceAll('-', '') === todayYmd
+  const hhmm = sameDay ? Number(kst.slice(11, 13)) * 100 + Number(kst.slice(14, 16)) : NaN
+  if (sameDay && hhmm < CANDLE_CLOSE_TRUST_FROM_HHMM) {
+    return { price: observed, source: 'OBSERVED', mismatch: false, observed, reason: 'COLLECTED_EARLY' }
   }
-  return out
+  // 날짜가 다르거나 · 부재·파싱 불가 · 16:00 이후 — 전부 미검증(NaN 비교는 거짓이라 !(… < …) 로 쓴다)
+  if (!(sameDay && hhmm < CANDLE_CLOSE_TRUST_BEFORE_HHMM)) {
+    return { price: observed, source: 'OBSERVED', mismatch: false, observed, reason: 'COLLECTED_LATE' }
+  }
+  return { price: close, source: 'CANDLE', mismatch: observed !== close, observed, reason: null }
 }

@@ -458,9 +458,13 @@ export function priceSaveDue({ changed, priceDirty, nowSec, lastPriceSaveSec: la
   return !changed && priceDirty && nowSec - last >= PRICE_SAVE_SEC
 }
 
-// 15:30~15:40 종가 1회 기록. 데몬의 마지막 보유 패스는 15:29:5x(POST_AUCTION)라 그 값은 15:20 직전
+// 15:35~15:40 종가 1회 기록. 데몬의 마지막 보유 패스는 15:29:5x(POST_AUCTION)라 그 값은 15:20 직전
 // 체결가다(AU-3 의 "15:20 관측값 < 종가"). 래치는 프로세스 단위 — 같은 날 재기동이면 다시 돌지만
 // 종가를 다시 쓰는 것이라 무해하다. 시도 상한 3회 · 30초 간격(KIS 최대 3N/일 · 2026-10-08 승인).
+// 시작이 15:35 인 이유(BR-2 R1): 15:30:0x 관측값이 2/2 표본에서 D봉 종가와 달랐다(종가 단일가
+// 마감 직후 미확정 추정). 5분 여유를 둔다 — ⛔ 시도 횟수·간격·연속 동일 확인을 더하지 마라(KIS 증가 · 제0원칙).
+// 이 값은 이제 표시·폴백용이다 — 장후 재배치의 종가 원천은 오늘 D봉(`engine/summary.mjs::closeOf`).
+export const CLOSING_PASS_START_HHMM = 1535
 // 데몬 종료 시각(KST HHMM). 메인 루프의 종료 판정과 종가 패스의 끝이 같은 값을 본다 — 갈라지면
 // 종가 패스가 종료 뒤로 밀리거나(무의미) 종료를 KIS 조회로 늦춘다.
 export const DAEMON_END_HHMM = 1540
@@ -468,12 +472,13 @@ const CLOSING_PASS_MAX_TRIES = 3
 const CLOSING_PASS_GAP_SEC = 30
 const closingPass = { done: false, attempts: 0, lastAttemptSec: 0 }
 
-// 시작·거래일 조건은 `phase === 'CLOSED'` 가 소유한다 — `marketPhase` 는 비거래일을 HOLIDAY 로,
+// 거래일 조건은 `phase === 'CLOSED'` 가 소유하고 시작 시각은 그 위의 하한(15:35)이다 — `marketPhase` 는 비거래일을 HOLIDAY 로,
 // 거래일 15:30 이후만 CLOSED 로 낸다(calendar.mjs::sessionPhaseByClock · 그 전 시각은 PRE_MARKET).
 // 끝 시각은 남긴다 — 15:40 이후 tick(종료 판정 직전)이나 늦은 수동 기동이 KIS 를 부르지 않게.
 export function closingPassDue({ phase, hhmm, done, attempts, nowSec, lastAttemptSec }) {
   return (
     phase === 'CLOSED' &&
+    hhmm >= CLOSING_PASS_START_HHMM &&
     hhmm < DAEMON_END_HHMM &&
     !done &&
     attempts < CLOSING_PASS_MAX_TRIES &&
@@ -1311,8 +1316,8 @@ async function maybeHoldingPass(positionsData, phase) {
 }
 
 /**
- * 종가 패스 (후보 BR R2). 15:30~15:40 `CLOSED` 에 보유 종목 시세를 읽어 `lastPrice` 로 남긴다 —
- * 장후 `rollover-lines`·`settle-day` 가 파일 `lastPrice` 를 종가로 쓰기 때문이다.
+ * 종가 패스 (후보 BR R2 · BR-2 R1). 15:35~15:40 `CLOSED` 에 보유 종목 시세를 읽어 `lastPrice` 로 남긴다 —
+ * `settle-day` 스냅샷·화면이 파일 `lastPrice` 를 쓰고, `rollover-lines` 는 오늘 D봉이 없을 때 폴백으로 쓴다.
  * ⛔ 판정·주문 0건 — pendingOrder 가 붙은 포지션도 가격만 갱신한다. 시세 경로는 `fetchPriceSafe`
  *    하나(연속 실패 경보 소유 · limiter 경유). 실패한 종목은 기존 값 유지(⛔ 지어내지 마라).
  * 종료 요청 중이면 KIS 로 종료를 늦추지 않는다(lateBaseEquityPass 와 같은 이유).

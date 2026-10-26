@@ -55,7 +55,7 @@ import {
   SHRINK_STREAK_DAYS,
   SHRINK_TRIGGER_RATIO,
 } from './core-monthly.mjs'
-import { staleCloseTickers } from '../engine/summary.mjs'
+import { CLOSE_REASON_KO, closeOf } from '../engine/summary.mjs'
 import {
   loadStrategies,
   positionsPath,
@@ -315,7 +315,7 @@ function derivedCandidatesFor(pos) {
 }
 
 function rollover(pos, strategyMap) {
-  const closingPrice = pos.lastPrice ?? pos.avgPrice
+  const closingPrice = closeByPos.get(pos).price
   const pnlPct = ((closingPrice - pos.avgPrice) / pos.avgPrice) * 100
   const changes = []
 
@@ -515,12 +515,29 @@ function rollover(pos, strategyMap) {
   return { ...pos, ...patch, rolloverChanges: changes.length ? changes : ['변경 없음'] }
 }
 
-// 후보 `BR` R3 — 종가 패스가 못 돈 날(데몬이 15:30 전에 멈춤 · 시세 3회 실패)을 시끄럽게 만든다.
+// 후보 `BR-2` R3 — 종가 원천 = 오늘 D봉 close(`closeOf`). 포지션마다 캔들 파일을 1회 읽어 판정을 고정하고
+// `rollover()` 가 그 결과의 price 를 쓴다(판정과 경고가 같은 판독을 본다).
+// `derivedCandidatesFor` 의 판독과 합치지 않는다 — 리스크 로직 diff 최소화(스펙 R3-1).
 // ⛔ 경고만 한다 — 이걸 근거로 재배치를 건너뛰거나 exit code 를 바꾸지 마라(어제 손절선이 남는 쪽이 더 나쁘다).
-const staleClose = staleCloseTickers(positionsData.positions, todayYmd())
-if (staleClose.length) {
-  process.stderr.write(`⚠️ 종가가 아닌 관측값으로 재배치한다 — ${staleClose.join(', ')} (lastPriceAt 이 오늘 15:30 이전)
-`)
+// ⛔ pos.lastPrice·lastPriceAt 을 고쳐 쓰지 마라 — 데몬의 관측값·관측 시각 짝이다(Q3).
+const closeByPos = new Map()
+for (const p of positionsData.positions) {
+  let candle = null
+  try {
+    candle = readJSON(candleFilePath(p.ticker))
+  } catch {
+    candle = null // 손상 = 부재와 같은 처리(derivedCandidatesFor 와 같은 축) — 관측값 + 경고로 간다
+  }
+  const c = closeOf(p, candle?.periods?.D ?? null, todayYmd(), candle?.updatedAt)
+  closeByPos.set(p, c)
+  if (c.source === 'OBSERVED') {
+    const t = typeof p.lastPriceAt === 'string' ? Date.parse(p.lastPriceAt) : NaN
+    const k = Number.isNaN(t) ? null : kstParts(new Date(t))
+    const at = k ? `${k.isoDate} ${String(k.hh).padStart(2, '0')}:${String(k.mm).padStart(2, '0')} KST` : '없음'
+    process.stderr.write(`⚠️ 종가 미검증 — 장중 관측값으로 재배치한다: ${p.ticker}(lastPriceAt ${at}) · ${CLOSE_REASON_KO[c.reason]}\n`)
+  } else if (c.mismatch) {
+    process.stderr.write(`ℹ️ 관측값 ≠ 종가 — 종가로 재배치한다: ${p.ticker} 관측 ${c.observed} · 종가 ${c.price}\n`)
+  }
 }
 
 const now = new Date().toISOString()

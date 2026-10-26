@@ -435,7 +435,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 }
 ```
 
-> **`lastPrice`·`lastPriceAt` 저장 주기 (후보 `BR`).** `lastPriceAt` 은 **그 종목의** 시세 관측 시각이다(파일 `updatedAt` 은 다른 종목 갱신으로도 전진한다). 데몬은 모든 쓰기를 `savePositions`(파일+미러 동반) 한 경로로 하고, 저장 시점은 셋이다 — ① 손절선·트레일링·주문·체결 등 **변경 시 즉시** · ② **가격만 바뀌었으면 ≤60초에 1회**(보유 패스 루프 밖 · 가격이 그대로면 쓰지 않는다 · `lastPriceAt` 이 오늘 것이 아니면 첫 패스에 채운다) · ③ **15:35~15:40 종가 패스 1회**(관측값 · 표시·폴백용 · `CLOSED` 이고 `CLOSING_PASS_START_HHMM` 이후 · 실패 시 30초 간격 최대 3회 · 판정·주문 없음 · 후보 `BR-2`). **장후 재배치의 종가는 오늘 D봉 `close`(없으면 `lastPrice` + 경고)다**(`engine/summary.mjs::closeOf`) — `settle-day` 스냅샷은 `lastPrice` 그대로이고 종가와 다르거나 D봉이 없으면 **경고만** 낸다.
+> **`lastPrice`·`lastPriceAt` 저장 주기 (후보 `BR`).** `lastPriceAt` 은 **그 종목의** 시세 관측 시각이다(파일 `updatedAt` 은 다른 종목 갱신으로도 전진한다). 데몬은 모든 쓰기를 `savePositions`(파일+미러 동반) 한 경로로 하고, 저장 시점은 셋이다 — ① 손절선·트레일링·주문·체결 등 **변경 시 즉시** · ② **가격만 바뀌었으면 ≤60초에 1회**(보유 패스 루프 밖 · 가격이 그대로면 쓰지 않는다 · `lastPriceAt` 이 오늘 것이 아니면 첫 패스에 채운다) · ③ **15:35~15:40 종가 패스 1회**(관측값 · 표시·폴백용 · `CLOSED` 이고 `CLOSING_PASS_START_HHMM` 이후 · 실패 시 30초 간격 최대 3회 · 판정·주문 없음 · 후보 `BR-2`). **장후 재배치의 종가는 오늘 D봉 `close`(캔들 파일 `updatedAt` 이 KST 오늘 15:35~16:00 일 때만 — 앞은 미확정 · 뒤는 애프터마켓 체결이 섞인다 · 아니면 `lastPrice` + 경고)다**(`engine/summary.mjs::closeOf`) — `settle-day` 스냅샷은 `lastPrice` 그대로이고 종가와 다르거나 D봉이 없으면 **경고만** 낸다.
 
 > **`strategy_key` (후보 `CL` · snake_case — 계획 후보의 `strategyKey` 와 다른 필드다).** 진입 시 데몬이 계획 후보의 `strategyKey` 를 심는다 — **진입 당시 확정 · 이후 불변.** 전략 정원(`strategies.<key>.max_positions` = 그 전략 단기 매매 **동시 보유** 상한)의 보유 계수 원천이고, 계수·정원 판독은 `engine/state.mjs::strategyHeldCount`·`strategyCapacity` 하나씩이다(`build-plan` 배정 · 데몬 `evaluateEntry` · 1단계 정렬). 월간 보유는 세지 않는다. 귀속 불명(문자열 아님 · 전략 맵에 없는 키)은 **모든 전략에 +1** 로 센다. 정원은 매수 게이트일 뿐 — 초과 보유를 팔지 않는다.
 
@@ -725,7 +725,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 - **손절선은 절대 아래로 내리지 않는다**(손실 확대 방지). 상향만 허용.
 - 종가가 이미 손절선 아래면 **익일 시초가 즉시 청산**을 예약한다.
 
-종가 = `engine/summary.mjs::closeOf`(BR-2) — 오늘 D봉 `close`, 없으면 데몬 관측값 `lastPrice` + 경고.
+종가 = `engine/summary.mjs::closeOf`(BR-2) — 오늘 15:35~16:00 에 수집된 오늘 D봉 `close`, 아니면 데몬 관측값 `lastPrice` + 경고.
 
 **LLM(`trade-strategist`)을 장후에 호출하는 경우는 둘뿐이다**: 국면이 바뀌었거나, 룰로 처리 불가한 포지션이 있을 때.
 

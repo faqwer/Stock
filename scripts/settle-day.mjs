@@ -25,7 +25,7 @@
 
 import { kstParts } from '../engine/calendar.mjs'
 import { positionsPath, readJSON, readJSONL, statePath, writeJSON } from '../engine/state.mjs'
-import { normalizeRationale, staleCloseTickers, summarizePositions } from '../engine/summary.mjs'
+import { CLOSE_REASON_KO, closeOf, normalizeRationale, summarizePositions } from '../engine/summary.mjs'
 
 function todayKstIso() {
   const p = kstParts()
@@ -264,11 +264,6 @@ const snapshot = {
 writeJSON(SNAPSHOT_FILE, snapshot) // mkdir → tmp → rename (§4.5)
 
 console.log(`✅ 스냅샷 저장: ${SNAPSHOT_FILE}`)
-// 후보 `BR` R3 — 미실현이 장중 관측값으로 계산됐음을 알린다(스냅샷 구조·동작 무변경).
-const staleClose = staleCloseTickers(positionsData.positions, todayKstIso())
-if (staleClose.length) {
-  console.log(`⚠️ 미실현은 종가 기준이 아니다 — ${staleClose.join(', ')} (lastPriceAt 이 오늘 15:30 이전)`)
-}
 // 조용한 정상은 조용한 오류와 구분되지 않는다. 드라이런 정산 후 대시보드에 옛 값이 그대로인
 // 것이 정상임을 실행 시점에 알려, "정산이 안 됐나"로 오독하지 않게 한다.
 if (DRY_RUN) console.log('   ↳ 드라이런 산출물이라 GUI 스냅샷 뷰(state/snapshot.json)에는 반영되지 않는다.')
@@ -387,4 +382,29 @@ if (args.includes('--no-candles')) {
     // 캔들과 같은 규약 — 표시용 수집 실패가 정산·rollover 를 막지 않는다.
     console.log(`   ⚠️ 신호 채점 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
   }
+}
+
+// ---------- 종가 대조 경고 (후보 BR-2 R4) ----------
+//
+// **캔들·유니버스·채점 블록 뒤**에 온다 — 오늘 D봉이 방금 수집됐어야 대조가 된다. `--no-candles` 분기
+// 밖이라 그날도 돈다(이전에 받은 캔들 파일로 판정 — 오늘 D봉이 없으면 "미검증" 경고). 스냅샷은 고치지 않는다
+// (Q2 · 표시 축 · 경고만). 캔들 파일은 읽기만 한다. 실패는 삼키고 1줄 — 정산은 이미 저장됐다(캔들 블록과 같은
+// 규약 · exit code 무변경). `candleFilePath` 는 동적 import 다 — 이 블록의 try 안에 두어 모듈 로드 실패도 경고 1줄로
+// 끝나게 한다(정적 import 면 정산 전체가 시작도 못 한다). --no-candles 날에도 이 import 는 일어난다(KIS 호출 0).
+try {
+  const { candleFilePath } = await import('./fetch-candles.mjs')
+  const today = todayKstIso().replaceAll('-', '')
+  for (const p of positionsData.positions ?? []) {
+    let candle = null
+    try {
+      candle = readJSON(candleFilePath(p.ticker))
+    } catch {
+      candle = null // 손상 = 부재 — 미검증 경고로 드러난다
+    }
+    const c = closeOf(p, candle?.periods?.D ?? null, today, candle?.updatedAt)
+    if (c.mismatch) console.log(`⚠️ 스냅샷 미실현은 종가 기준이 아니다 — ${p.ticker} 관측 ${c.observed} · 종가 ${c.price}`)
+    else if (c.source === 'OBSERVED') console.log(`⚠️ 스냅샷 미실현 종가 미검증 — ${p.ticker}(${CLOSE_REASON_KO[c.reason]})`)
+  }
+} catch (e) {
+  console.log(`   ⚠️ 종가 대조 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
 }

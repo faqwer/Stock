@@ -9749,12 +9749,18 @@ const dRollover = (over = {}, candles = dBars(dToday())) => {
       JSON.stringify({ updatedAt: new Date().toISOString(), positions: [pos] }),
     )
     if (candles) {
+      // BR-2 — 재배치 종가 원천은 오늘 D봉 close 다. 픽스처 전제 "lastPrice = 당일 종가" 를 봉에도 싣는다
+      //   (안 하면 lastPrice 로 손익을 고른 G-D54·G-D55·G-D56 픽스처가 전부 종가 100000 으로 접힌다).
+      //   마지막 봉이 오늘일 때만 — 어제 봉(stale) 픽스처의 close 는 판정에 쓰이지 않으니 건드리지 않는다.
+      if (String(candles.at(-1)?.date) === dToday()) candles = [...candles.slice(0, -1), { ...candles.at(-1), close: pos.lastPrice }]
       writeFileSync(
         join(root, 'state', 'candles', `${pos.ticker}.json`),
         JSON.stringify({
           ticker: pos.ticker,
           name: pos.name,
-          updatedAt: new Date().toISOString(),
+          // BR-2 — 종가 신뢰 창(KST 오늘 15:35~16:00) 안으로 고정한다. 픽스처 전제 "lastPrice = 당일 종가" 를
+          // 봉 close 와 함께 지킨다 — 실행 시각에 따라 원천이 갈리면 결과가 시각 의존이 된다.
+          updatedAt: new Date(`${kstParts().isoDate}T15:51:00+09:00`).toISOString(),
           periods: { D: candles },
         }),
       )
@@ -23484,7 +23490,8 @@ check('G-AN1 ★ 감시자 v8 미기동 임계 = 자동 START 지연 상한 + 5�
 })
 
 // ---------------------------------------------------------------------------
-// 후보 BR — 보유 종목 현재가 저장 스로틀 · 종가 패스 · 장후 종가 신선도 경고 (G-BR1~5·7 · G-BR6 은 test-supabase-mirror)
+// 후보 BR — 보유 종목 현재가 저장 스로틀 · 종가 패스 (G-BR1~5 · G-BR6 은 test-supabase-mirror)
+// 후보 BR-2 — 장후 종가 원천 = 오늘 D봉 close · 종가 패스 15:35 (G-BR4 갱신 · G-BR2-1~3 · 옛 G-BR7 대체)
 // ---------------------------------------------------------------------------
 console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
 {
@@ -23503,7 +23510,6 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
   const brDaemonSrc = brStrip(brRead('engine', 'daemon.mjs'))
   const brD = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href)
   const brSummary = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'summary.mjs')).href)
-  const brCal = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'calendar.mjs')).href)
 
   check('G-BR1 positions 쓰기·미러 경로는 savePositions 하나 — 가격 전용 경로 0', () => {
     const d = brDaemonSrc
@@ -23554,12 +23560,15 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
     assert.ok(/let priceDirty = false/.test(body.slice(0, forAt)), '패스 시작에 priceDirty = false 가 없다')
   })
 
-  check('G-BR4 closingPassDue — CLOSED · 종료 시각 전 · 3회 · 30초 간격 · 종료 판정과 같은 상수', () => {
+  check('G-BR4 closingPassDue — CLOSED · 15:35 하한(BR-2) · 종료 시각 전 · 3회 · 30초 간격 · 종료 판정과 같은 상수', () => {
     const f = brD.closingPassDue
     assert.equal(typeof f, 'function', 'closingPassDue 가 export 되지 않았다')
     assert.equal(brD.DAEMON_END_HHMM, 1540, '데몬 종료 시각이 15:40 이 아니다')
-    const ok = { phase: 'CLOSED', hhmm: 1530, done: false, attempts: 0, nowSec: 100_000, lastAttemptSec: 0 }
-    assert.equal(f(ok), true, '15:30 CLOSED 에 돌지 않는다')
+    assert.equal(brD.CLOSING_PASS_START_HHMM, 1535, '종가 패스 시작 하한이 15:35 가 아니다(BR-2 R1)')
+    const ok = { phase: 'CLOSED', hhmm: 1535, done: false, attempts: 0, nowSec: 100_000, lastAttemptSec: 0 }
+    assert.equal(f(ok), true, '15:35 CLOSED 에 돌지 않는다')
+    assert.equal(f({ ...ok, hhmm: 1534 }), false, '15:34 CLOSED 에 돈다 — 종가 미확정 구간(BR-2 R1 하한)')
+    assert.equal(f({ ...ok, hhmm: 1530 }), false, '15:30 CLOSED 에 돈다 — 종가 미확정 구간(BR-2 R1 하한)')
     assert.equal(f({ ...ok, hhmm: 1539 }), true, '15:39 CLOSED 에 돌지 않는다')
     assert.equal(f({ ...ok, hhmm: 1540 }), false, '15:40(종료 시각)에 돈다')
     assert.equal(f({ ...ok, hhmm: 2300 }), false, '늦은 수동 기동(23:00)에 돈다')
@@ -23598,32 +23607,157 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
     assert.ok(!/>= 1540/.test(main), '메인 루프에 1540 리터럴이 남았다')
   })
 
-  check('G-BR7 staleCloseTickers — 부재·파싱불가·15:30 전·어제 → 포함 · 오늘 15:31 → 제외 · 두 장후 스크립트 배선 · closingPrice 무변경', () => {
-    const f = brSummary.staleCloseTickers
-    assert.equal(typeof f, 'function', 'staleCloseTickers 가 export 되지 않았다')
-    const P = (ticker, lastPriceAt) => ({ ticker, lastPriceAt })
-    const got = f([
-      P('A', undefined), P('B', 'not-a-date'),
-      P('C', '2026-10-08T06:29:00.000Z'), // KST 15:29
-      P('D', '2026-10-08T06:31:00.000Z'), // KST 15:31
-      P('E', '2026-10-07T06:31:00.000Z'), // 어제 15:31
-      P('F', '2026-10-08T06:30:00.000Z'), // KST 15:30 경계 → 제외
-    ], '2026-10-08')
-    assert.deepEqual(got, ['A', 'B', 'C', 'E'])
-    assert.deepEqual(f([P('D', '2026-10-08T06:31:00.000Z')], '20261008'), [], 'YYYYMMDD 입력을 받지 못한다')
-    assert.deepEqual(f([], '2026-10-08'), [])
-    // R3 의 15:30 은 종가 패스가 시작될 수 있는 첫 시각(= CLOSED 경계)과 같아야 한다 — 그 원천은 calendar 다
-    assert.equal(brCal.sessionPhaseByClock(new Date('2026-10-08T06:30:00.000Z')), 'CLOSED', 'KST 15:30 이 CLOSED 가 아니다 — R3 임계 1530 을 다시 맞춰라')
-    assert.equal(brCal.sessionPhaseByClock(new Date('2026-10-08T06:29:00.000Z')), 'POST_AUCTION', 'KST 15:29 가 POST_AUCTION 이 아니다 — R3 임계 1530 을 다시 맞춰라')
+  check('G-BR2-1 closeOf — 오늘 D봉 + KST 15:35~16:00 수집이면 CANDLE · 아니면 관측값 OBSERVED · 섞지 않는다', () => {
+    const f = brSummary.closeOf
+    assert.equal(typeof f, 'function', 'closeOf 가 export 되지 않았다')
+    assert.equal(brSummary.CANDLE_CLOSE_TRUST_BEFORE_HHMM, 1600, '캔들 신뢰 수집 상한이 16:00 이 아니다(V2 · 애프터마켓 개장)')
+    assert.equal(brSummary.CANDLE_CLOSE_TRUST_FROM_HHMM, 1535, '캔들 신뢰 수집 하한이 15:35 가 아니다(종가 단일가 랜덤엔드 + 여유)')
+    assert.equal(brSummary.staleCloseTickers, undefined, 'staleCloseTickers 가 남았다 — 종가 판정 소유자는 closeOf 하나다')
+    const T = '20261026'
+    const U = '2026-10-26T06:51:00.000Z' // KST 15:51
+    const bars = (close, prev = 80_000, date = T) => [{ date: '20261023', close: prev }, { date, close }]
+    const P = { avgPrice: 80_000, lastPrice: 81_400 }
+    const cand = (price, observed) => ({ price, source: 'CANDLE', mismatch: observed !== price, observed, reason: null })
+    const obs = { price: 81_400, source: 'OBSERVED', mismatch: false, observed: 81_400, reason: 'NO_TODAY_BAR' }
+    const late = { ...obs, reason: 'COLLECTED_LATE' }
+    assert.deepEqual(f(P, bars(81_700), T, U), cand(81_700, 81_400))
+    assert.deepEqual(f({ ...P, lastPrice: 81_700 }, bars(81_700), T, U), cand(81_700, 81_700))
+    assert.deepEqual(f(P, bars(81_700, 80_000, '20261023'), T, U), obs, '어제 봉의 close 를 오늘 종가로 썼다')
+    assert.deepEqual(f(P, null, T, U), obs, 'null 캔들')
+    assert.deepEqual(f(P, [], T, U), obs, '빈 캔들')
+    for (const bad of [0, NaN, '81700', -1, Infinity, null]) {
+      assert.deepEqual(f(P, bars(bad), T, U), obs, `오늘 close ${String(bad)} 를 받아들였다`)
+      assert.deepEqual(f(P, bars(81_700, bad), T, U), obs, `앞 봉 close ${String(bad)} 인데 신선으로 봤다`)
+    }
+    assert.deepEqual(f(P, bars(112_000), T, U), obs, '앞 봉 대비 +40% 를 받아들였다(priceIsSane)')
+    assert.deepEqual(f(P, [{ date: T, close: 81_700 }], T, U), obs, '봉 1개(앞 봉 없음)를 신선으로 봤다')
+    assert.deepEqual(f(P, bars(81_700, 80_000, Number(T)), T, U), cand(81_700, 81_400), '숫자 date 를 못 읽는다')
+    // V2 분기 — 수집 시각(KST)이 오늘 16:00 전일 때만 CANDLE
+    assert.deepEqual(f(P, bars(81_700), T, '2026-10-26T06:59:59.000Z'), cand(81_700, 81_400), 'KST 15:59:59 수집을 거부했다')
+    assert.deepEqual(f(P, bars(81_700), T, '2026-10-26T06:35:00.000Z'), cand(81_700, 81_400), 'KST 15:35:00 수집을 거부했다')
+    const early = { ...obs, reason: 'COLLECTED_EARLY' }
+    assert.deepEqual(f(P, bars(81_700), T, '2026-10-26T06:34:59.000Z'), early, 'KST 15:34:59 수집(종가 미확정 가능)을 종가로 썼다')
+    assert.deepEqual(f(P, bars(81_700), T, '2026-10-25T23:30:00.000Z'), early, 'KST 08:30 수집(자리표시 봉)을 종가로 썼다')
+    assert.deepEqual(f(P, bars(81_700), T, '2026-10-26T07:00:00.000Z'), late, 'KST 16:00:00 수집(애프터마켓 반영 가능)을 종가로 썼다')
+    assert.deepEqual(f(P, bars(81_700), T, '2026-10-26T13:30:00.000Z'), late, 'KST 22:30 수집을 종가로 썼다')
+    assert.deepEqual(f(P, bars(81_700), T, '2026-10-25T06:51:00.000Z'), late, '어제 15:51 수집을 오늘 종가로 썼다')
+    assert.deepEqual(f(P, bars(81_700), T, '2026-10-26T15:30:00.000Z'), late, 'KST 내일 00:30(UTC 오늘) 수집을 오늘로 오판했다')
+    for (const u of [undefined, null, '', 'not-a-date', 1761461460000]) {
+      assert.deepEqual(f(P, bars(81_700), T, u), late, `수집 시각 ${String(u)} 를 신뢰했다`)
+    }
+    // lastPrice 부재 + D봉 없음 → avgPrice(현행 closingPrice 식 그대로)
+    assert.deepEqual(f({ avgPrice: 80_000 }, null, T, U), { price: 80_000, source: 'OBSERVED', mismatch: false, observed: 80_000, reason: 'NO_TODAY_BAR' })
+  })
+
+  check('G-BR2-2 rollover-lines 실행 — 종가 = 오늘 D봉 · STOP_BELOW_CLOSE · 국면 재계산 · D봉 없으면 관측값+경고 · lastPrice 불변', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rollover-br2-'))
+    try {
+      seedStrategiesFile(root)
+      writeFileSync(join(root, 'state', 'regime.json'), JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'UPTREND', params: upParams }))
+      const today = kstParts().isoDate.replaceAll('-', '')
+      const at = '2026-10-26T06:35:05.000Z'
+      const base = { market: 'KOSPI', qty: 10, avgPrice: 80_000, holdingDays: 1, capitalBucket: 'satellite', lastPriceAt: at, takeProfit: [{ price: 84_800, pct: 6, sellPctOfPosition: 100 }] }
+      const input = [
+        // A — 관측 77,500 은 손절선 위지만 종가 76,900 은 아래 → 예약돼야 한다
+        { ...base, ticker: '000100', name: 'A', lastPrice: 77_500, stopLoss: { price: 77_000, pct: -3.75 } },
+        // B — 관측 81,400 · 종가 81,700 (수익 0~6% 분기) → 종가 기준 재계산
+        { ...base, ticker: '005930', name: 'B', lastPrice: 81_400, stopLoss: { price: 75_000, pct: -6.25 } },
+        // C — D봉 없음 → 관측값 기준 + 경고
+        { ...base, ticker: '035420', name: 'C', lastPrice: 81_400, stopLoss: { price: 75_000, pct: -6.25 } },
+      ]
+      writeFileSync(join(root, 'state', 'positions.dryrun.json'), JSON.stringify({ updatedAt: new Date().toISOString(), positions: input }))
+      mkdirSync(join(root, 'state', 'candles'), { recursive: true })
+      // 수집 시각은 KST 오늘 15:51 로 고정한다 — 게이트를 16:00 이후에 돌려도 결과가 같아야 한다(V2 상한)
+      const updatedAt = new Date(`${kstParts().isoDate}T15:51:00+09:00`).toISOString()
+      const candle = (prev, close) => JSON.stringify({ updatedAt, periods: { D: [{ date: '20000101', close: prev }, { date: today, close }] } })
+      writeFileSync(join(root, 'state', 'candles', '000100.json'), candle(79_000, 76_900))
+      writeFileSync(join(root, 'state', 'candles', '005930.json'), candle(80_000, 81_700))
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs'), '--dry-run'], {
+        env: { ...process.env, STOCK_ROOT: root, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
+      const saved = JSON.parse(readFileSync(join(root, 'state', 'positions.dryrun.json'), 'utf8')).positions
+      const by = Object.fromEntries(saved.map((p) => [p.ticker, p]))
+      assert.equal(by['000100']?.eodExit?.reason, 'STOP_BELOW_CLOSE', `종가(D봉) ≤ 손절선인데 예약하지 않았다: ${JSON.stringify(by['000100']?.eodExit)} / ${out}`)
+      const pct = by['005930']?.stopLoss?.pct
+      assert.ok(Number.isFinite(pct) && pct < 0, `B 의 국면 손절% 를 읽지 못했다 — 픽스처 전제(수익 0~6% 분기): ${JSON.stringify(by['005930']?.stopLoss)} / ${out}`)
+      const want = floorToTick(81_700 * (1 + pct / 100), 'KOSPI')
+      assert.notEqual(want, floorToTick(81_400 * (1 + pct / 100), 'KOSPI'), '픽스처가 종가·관측값을 구분하지 못한다')
+      assert.equal(by['005930'].stopLoss.price, want, `B 의 손절선이 D봉 종가 기준이 아니다 / ${out}`)
+      assert.equal(by['035420']?.stopLoss?.price, floorToTick(81_400 * (1 + pct / 100), 'KOSPI'), `C(D봉 없음)가 관측값 기준이 아니다 / ${out}`)
+      assert.match(out, /종가 미검증[^\n]*035420/, `D봉 없는 C 에 경고가 없다 / ${out}`)
+      assert.match(out, /관측값 ≠ 종가[^\n]*005930/, `B 의 관측≠종가 정보 줄이 없다 / ${out}`)
+      assert.doesNotMatch(out, /종가 미검증[^\n]*(000100|005930)/, `D봉이 있는 종목에 미검증 경고가 났다 / ${out}`)
+      for (const p0 of input) {
+        const p = by[p0.ticker]
+        assert.ok(p.stopLoss.price >= p0.stopLoss.price, `${p0.ticker} 손절선이 내려갔다: ${p0.stopLoss.price} → ${p.stopLoss.price}`)
+        assert.equal(p.lastPrice, p0.lastPrice, `${p0.ticker} lastPrice 를 고쳐 썼다(Q3)`)
+        assert.equal(p.lastPriceAt, p0.lastPriceAt, `${p0.ticker} lastPriceAt 을 고쳐 썼다(Q3)`)
+      }
+      // 캔들 파일은 읽기만 한다
+      assert.equal(JSON.parse(readFileSync(join(root, 'state', 'candles', '005930.json'), 'utf8')).periods.D.length, 2, '캔들 파일이 바뀌었다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-BR2-3 배선 — rollover() closingPrice 원천 1줄 · staleCloseTickers 0 · settle-day 대조는 캔들 블록 뒤·분기 밖 · 캔들 쓰기 0', () => {
     const roll = brStrip(brRead('scripts', 'rollover-lines.mjs'))
     const settle = brStrip(brRead('scripts', 'settle-day.mjs'))
-    assert.ok(roll.includes('staleCloseTickers(positionsData.positions'), 'rollover-lines 가 staleCloseTickers 를 부르지 않는다')
-    assert.ok(roll.indexOf('staleCloseTickers(') < roll.indexOf('const rolled = positionsData.positions.map('), 'rollover-lines 경고가 재배치 계산 앞이 아니다')
-    assert.ok(settle.includes('staleCloseTickers(positionsData.positions'), 'settle-day 가 staleCloseTickers 를 부르지 않는다')
-    assert.equal(roll.split('const closingPrice = pos.lastPrice ?? pos.avgPrice').length - 1, 1, 'rollover-lines 의 closingPrice 원천이 바뀌었다(B안 기각)')
-    // 경고는 동작을 바꾸지 않는다 — exit·continue·return 이 경고 블록에 없다
-    const w = roll.slice(roll.indexOf('const staleClose ='), roll.indexOf('const rolled = positionsData.positions.map('))
-    assert.ok(w.length > 0 && !/process\.exit|return|continue/.test(w), 'R3 경고가 재배치 흐름을 바꾼다')
+    // rollover() 는 파일의 1/4 을 넘어 brFn 의 크기 검사를 못 지난다 — 같은 경계(열 0 `}`)로 직접 자른다
+    const ra = roll.indexOf('function rollover(pos, strategyMap) {')
+    const rb = roll.indexOf('\n}\n', ra)
+    assert.ok(ra > 0 && rb > ra && roll.slice(ra, rb).includes('return { ...pos, ...patch, rolloverChanges'), 'rollover() 본문을 찾지 못했다')
+    const body = roll.slice(ra, rb)
+    assert.equal(body.split('const closingPrice =').length - 1, 1, 'rollover() 의 closingPrice 대입이 1건이 아니다')
+    assert.ok(body.includes('const closingPrice = closeByPos.get(pos).price'), 'rollover() 의 closingPrice 원천이 closeOf 결과가 아니다')
+    assert.equal(body.split('pos.lastPrice ?? pos.avgPrice').length - 1, 0, 'rollover() 에 관측값 원천(pos.lastPrice ?? pos.avgPrice)이 남았다')
+    const rolledAt = roll.indexOf('const rolled = positionsData.positions.map(')
+    const coAt = roll.indexOf('const c = closeOf(p, candle?.periods?.D ?? null, todayYmd(), candle?.updatedAt)')
+    const setAt = roll.indexOf('closeByPos.set(p, c)')
+    assert.ok(coAt > 0 && setAt > coAt && setAt < rolledAt, 'closeByPos 가 재배치 계산 앞에서 closeOf 로 채워지지 않는다')
+    // 경고는 흐름을 바꾸지 않는다
+    const w = roll.slice(roll.indexOf('const closeByPos = new Map()'), rolledAt)
+    assert.ok(w.length > 0 && !/process\.exit|return|continue|lastPrice(At)?\s*=(?!=)/.test(w), '종가 경고 블록이 재배치 흐름·관측값을 바꾼다')
+    // settle-day — 대조는 스냅샷 저장·캔들·유니버스 뒤, --no-candles 분기 밖
+    assert.equal(settle.split('closeOf(').length - 1, 1, 'settle-day 의 closeOf( 호출이 1건이 아니다')
+    const co = settle.indexOf('closeOf(')
+    assert.ok(co > settle.indexOf('writeJSON(SNAPSHOT_FILE'), 'settle-day 종가 대조가 스냅샷 저장 앞이다')
+    assert.ok(settle.indexOf('fetchUniverseCandles(') > 0 && co > settle.indexOf('fetchUniverseCandles('), 'settle-day 종가 대조가 유니버스 캔들 수집 앞이다')
+    const ifAt = settle.indexOf("if (args.includes('--no-candles')) {")
+    const ifEnd = settle.indexOf('\n}\n', ifAt)
+    assert.ok(ifAt > 0 && ifEnd > ifAt && co > ifEnd, 'settle-day 종가 대조가 --no-candles 분기 안이다')
+    for (const [n, t] of [['rollover-lines', roll], ['settle-day', settle]]) {
+      assert.equal(t.split('writeJSON(candleFilePath').length - 1, 0, `${n} 가 캔들 파일을 쓴다`)
+    }
+    // 리포 코드 전역 staleCloseTickers 0건(게이트 자신 제외 · docs 는 역사 기록)
+    const hits = []
+    const walk = (dir) => {
+      for (const e of readdirSync(join(REPO_ROOT_PATH, dir), { withFileTypes: true })) {
+        const rel = join(dir, e.name)
+        if (e.isDirectory()) {
+          if (!['node_modules', 'dist', '.git'].includes(e.name)) walk(rel)
+        } else if (/\.(mjs|js|ts|tsx)$/.test(e.name) && rel !== join('scripts', 'test-gate.mjs')) {
+          if (readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').includes('staleCloseTickers')) hits.push(rel)
+        }
+      }
+    }
+    for (const d of ['engine', 'scripts', 'gui', 'frontend', 'supabase']) if (existsSync(join(REPO_ROOT_PATH, d))) walk(d)
+    assert.deepEqual(hits, [], `staleCloseTickers 가 남았다: ${hits.join(', ')}`)
+  })
+
+  check('G-BR2-4 summary.mjs 는 말단 모듈만 import — risk·state·paths 를 끌면 GUI 기동(loadSummarize)이 STOCK_ROOT 불량에 던진다', () => {
+    const imports = (t) => [...t.matchAll(/^\s*(?:import|export)\b[^'"\n]*?\bfrom\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]|\bimport\(\s*['"]([^'"]+)['"]/gm)].map((m) => m[1] ?? m[2] ?? m[3])
+    const sum = brStrip(brRead('engine', 'summary.mjs'))
+    assert.deepEqual(imports(sum), ['./priceSanity.mjs'], `summary.mjs 의 import 가 말단 모듈 하나가 아니다: ${imports(sum)}`)
+    const leaf = brStrip(brRead('engine', 'priceSanity.mjs'))
+    assert.deepEqual(imports(leaf), [], `priceSanity.mjs 가 말단이 아니다: ${imports(leaf)}`)
+    // ±30% 판정 소유자 1곳 — risk.mjs 는 re-export 만 한다
+    const risk = brStrip(brRead('engine', 'risk.mjs'))
+    assert.ok(risk.includes("export { priceIsSane } from './priceSanity.mjs'"), 'risk.mjs 가 priceIsSane 을 re-export 하지 않는다')
+    assert.equal((risk + sum).includes('function priceIsSane'), false, 'priceIsSane 본문 사본이 생겼다')
   })
 
   // -------------------------------------------------------------------------

@@ -421,9 +421,6 @@ function withTakeProfitFilled(position, idx) {
   return { takeProfit: tp }
 }
 
-/** 가격 sanity check (§9.4) — 전일종가 대비 ±30% 밖이면 이상치. */
-export function priceIsSane(price, previousClose) {
-  if (!Number.isFinite(price) || !Number.isFinite(previousClose) || previousClose <= 0) return false
-  const change = Math.abs(price - previousClose) / previousClose
-  return change <= 0.30
-}
+// 가격 sanity check (§9.4) — 본문은 말단 모듈 `priceSanity.mjs` 가 소유한다(BR-2 · summary.mjs 가 import 없이
+// 쓰기 위해). 기존 소비자(daemon·build-plan·apply-plan)는 이 re-export 를 그대로 쓴다.
+export { priceIsSane } from './priceSanity.mjs'
