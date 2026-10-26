@@ -78,7 +78,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 ### 후보 `BR-2` — **장후 재배치·정산 종가 원천을 오늘 D봉으로** (2026-10-26 · `85e64b2`)
 
-`BR` F11 기각(15:30 직후 관측값 ≠ 종가 2/2 · 랜덤엔드 · R3 경고 0) 후속. 재배치 `closingPrice` = `engine/summary.mjs::closeOf` — 오늘 D봉 close 를 **캔들 수집이 KST 15:35~16:00 일 때만** 쓰고 아니면 관측값 + 사유 경고(V2 실측: 16:00 이후 장후 체결이 D봉 오늘 close·현재가에 합산된다 3/3). 종가 패스 15:35(KIS ±0) · `rollover()` 본문 변경 1줄 · `priceIsSane` → `engine/priceSanity.mjs`(GUI 기동 경로 보호). 리뷰 차단 0 · 게이트 1050 · 역주입 7. ⏳ V4(익일 전일봉 복원 여부) · 보유일 실물.
+`BR` F11 기각(15:30 직후 관측값 ≠ 종가 2/2 · 랜덤엔드 · R3 경고 0) 후속. 재배치 `closingPrice` = `engine/summary.mjs::closeOf` — 오늘 D봉 close 를 **캔들 수집이 KST 15:35~16:00 일 때만** 쓰고 아니면 관측값 + 사유 경고(V2 실측: 16:00 이후 장후 체결이 D봉 오늘 close·현재가에 합산된다 3/3). 종가 패스 15:35(KIS ±0) · `rollover()` 본문 변경 1줄 · `priceIsSane` → `engine/priceSanity.mjs`(GUI 기동 경로 보호). 리뷰 차단 0 · 게이트 1050 · 역주입 7. ✅ V4: 익일 조회 전일봉 close 는 공식 종가로 복원(vol 만 장후분 포함) · ⏳ 보유일 실물.
 
 ### 실측 종결 — `BU`·`BO`·`CK` 아카이브 · `BR` F11 불일치 (2026-10-26)
 
