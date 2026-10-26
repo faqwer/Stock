@@ -29727,4 +29727,41 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
   })
 }
 
+/**
+ * GUI 현황 "오늘 실현" 의 원천 = 일일 리스크 오늘 행 (G-DA1 · 2026-10-26 사용자 판정).
+ * 스냅샷 `todayRealizedPnlPct` 는 장후 정산이 만든 그날 값이라 다음 날 종일 "오늘" 이름으로 남았다.
+ */
+{
+  console.log('\nGUI 현황 오늘 실현 — 일일 리스크 오늘 행 (G-DA1)')
+  const daRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').replace(/\r\n/g, '\n')
+
+  await check('G-DA1 오늘 실현 — 오늘 행의 realized_pnl(원) · 없거나 못 읽으면 — · 스냅샷 % 를 쓰지 않는다', async () => {
+    const req = (await import('node:module')).createRequire(import.meta.url)
+    const esbuild = req(join(REPO_ROOT_PATH, 'frontend', 'node_modules', 'esbuild'))
+    const out = esbuild.buildSync({
+      stdin: {
+        contents: "export { default } from './gui/renderer/src/shared/components/PortfolioSummary'; export { renderToStaticMarkup } from 'react-dom/server'; export { createElement } from 'react'",
+        resolveDir: REPO_ROOT_PATH, loader: 'ts',
+      },
+      bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent',
+      // react-dom/server 가 node 내장(stream)을 require 한다 — ESM 번들에 require 를 심는다.
+      banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr('/');" },
+      jsx: 'automatic', loader: { '.css': 'empty', '.module.css': 'empty' }, nodePaths: [join(REPO_ROOT_PATH, 'gui', 'node_modules')],
+    })
+    const m = await import('data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].text).toString('base64'))
+    const data = { positionsCount: 1, totalUnrealizedPct: 0, todayRealizedPnlPct: 7.77, todayTradeCount: 0, unpricedSellCount: 2 }
+    const html = (p) => m.renderToStaticMarkup(m.createElement(m.default, { data, ...p }))
+    const a = html({ todayRealizedKRW: 1600, noTodayRecord: false, snapshotToday: false })
+    assert.ok(a.includes('+1,600원'), `오늘 행 값이 보여야 한다: ${a}`)
+    assert.ok(!a.includes('7.77'), '스냅샷 % 가 남아 있다')
+    assert.ok(!a.includes('체결가 불명'), '어제 스냅샷의 배지를 오늘 값 옆에 붙였다')
+    const b = html({ todayRealizedKRW: null, noTodayRecord: true, snapshotToday: false })
+    assert.ok(b.includes('—') && b.includes('오늘 기록 없음') && !b.includes('0원'), `모름을 0 으로 접었다: ${b}`)
+    assert.ok(html({ todayRealizedKRW: 0, noTodayRecord: false, snapshotToday: true }).includes('체결가 불명 2건 제외'), '오늘 스냅샷의 배지는 남는다')
+    const app = daRead('gui/renderer/src/App.tsx')
+    assert.ok(/dailyRisk\.error == null \? dailyRisk\.row : null/.test(app), '조회 실패 시 마지막 값을 쓰면 안 된다')
+    assert.ok(/row\.trade_date === today/.test(app) && /todayRealizedKRW=\{riskToday\?\.realized_pnl \?\? null\}/.test(app), '오늘 행 판정 배선이 없다')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

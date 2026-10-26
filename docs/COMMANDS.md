@@ -71,7 +71,7 @@ node scripts/seed-strategies.mjs
 #   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요 · 건수는 2026-09-30 실측)
-node scripts/test-gate.mjs                # 1047건(2026-10-26 · G-CZ1~4 추가 · Linux 는 O-3 1건 ❌ 이 기준선). 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 1048건(2026-10-26 · G-DA1 추가 · Linux 는 O-3 1건 ❌ 이 기준선). 선행: npm --prefix gui run build:main
                                           #   Node 하한 22.13+/23.2+ (G-AT1 ⓓ 가 node:module.stripTypeScriptTypes 를 쓴다)
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
                                           #   ⚠️ Linux(클라우드 컨테이너)에서는 O-3 "손자도 남지 않는다" 1건이 항상 ❌ — 환경 차이(아래 CLAUDE.md 함정) · 그 1건만이면 기준선이다

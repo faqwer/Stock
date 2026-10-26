@@ -42,6 +42,7 @@ import { useSignals } from './hooks/useSignals'
 import { useFills } from './hooks/useFills'
 import { useBoard } from './hooks/useBoard'
 import { namesByTicker } from './shared/lib/strategyGroup'
+import { kstToday } from './shared/lib/format'
 import { useNow } from './hooks/useNow'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
@@ -245,7 +246,21 @@ export default function App() {
           {data && (
             <section className={sharedStyles.overview}>
               <RegimeBadge regime={data.regime} />
-              <PortfolioSummary data={data.portfolio} />
+              {/* 오늘 실현은 일일 리스크 오늘 행에서(웹 현황 요약 줄 OverviewStrip 과 같은 규약) — 스냅샷 값은 어제 것일 수 있다. */}
+              {(() => {
+                const today = kstToday()
+                const row = dailyRisk.error == null ? dailyRisk.row : null
+                const riskToday = row != null && row.trade_date === today ? row : null
+                return (
+                  <PortfolioSummary
+                    data={data.portfolio}
+                    todayRealizedKRW={riskToday?.realized_pnl ?? null}
+                    noTodayRecord={row != null && riskToday == null}
+                    // 배지는 스냅샷 건수다 — 같은 날·같은 파티션일 때만(다른 파티션 건수를 이 값 옆에 붙이지 않는다).
+                    snapshotToday={data.date === today && (data.dryRun ?? false) === riskDryRun}
+                  />
+                )
+              })()}
             </section>
           )}
 
