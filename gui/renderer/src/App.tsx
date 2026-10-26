@@ -27,7 +27,7 @@ import MobileQrDialog from './components/MobileQrDialog'
 // Electron 전용 클래스를 새로 만들지 않는다.
 import settingsStyles from './components/Settings.module.css'
 import SettingsView, { type SettingsSection } from './components/SettingsView'
-import StatusBadges from './components/StatusBadges'
+import StatusBadges, { blockChipKeyOf } from './components/StatusBadges'
 import StrategiesView from './components/StrategiesView'
 import { useDaemon } from './hooks/useDaemon'
 import { usePremarket } from './hooks/usePremarket'
@@ -195,8 +195,11 @@ export default function App() {
             onOpen={openSettings}
             onOpenQr={qrReady ? () => setQrOpen(true) : undefined}
             onOpenGlossary={() => setGlossaryOpen(true)}
+            // 후보 CZ R3 — 아래 패널의 차단 상자가 말하는 그 사유의 칩만 숨긴다(상자가 없으면 null · 다른 사유 칩은 남는다).
+            suppressKey={blockChipKeyOf(daemon.status?.startBlocked?.reason)}
           />
           <DaemonControl
+            onOpenSettings={openSettings}
             daemon={daemon}
             premarket={premarket}
             rollover={rollover}

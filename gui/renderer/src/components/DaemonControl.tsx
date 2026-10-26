@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import type { SettingsSection } from './SettingsView'
 
 import type { BoardState } from '../hooks/useBoard'
 import type { UseDaemon } from '../hooks/useDaemon'
@@ -46,6 +47,24 @@ interface Props {
    * 판정은 호출부가 이미 받은 전략 행으로 한다 — 이 컴포넌트는 문구만 고른다(시각·달력 재판정 금지 · `AH`).
    */
   downtrendStrategy: 'on' | 'off' | 'none' | null
+  /** 차단 상자의 "설정에서 고치기" — 설정 화면의 해당 구역을 연다(후보 CZ R1). 없으면 버튼을 내지 않는다. */
+  onOpenSettings?: (section: SettingsSection) => void
+}
+
+/**
+ * 기동 차단 사유 → 고칠 설정 구역(후보 CZ §2 · 1벌). 키는 main `checkStartBlocked` 의 `reason` 리터럴이다
+ * (G-CZ2 가 대조한다). **알려진 값만** 매핑한다 — 모르는 사유·지연 사유(재배치·편성 실행 중)는 버튼 없음.
+ */
+const BLOCK_SECTION: Record<string, SettingsSection> = {
+  '.env 판독 실패': 'kis',
+  '.env 없음': 'kis',
+  '필수 설정 누락': 'kis',
+  'TRADING_MODE=live': 'mode',
+  '모드·주소 불일치': 'mode',
+}
+
+function blockSectionOf(reason: string): SettingsSection | null {
+  return Object.prototype.hasOwnProperty.call(BLOCK_SECTION, reason) ? BLOCK_SECTION[reason] : null
 }
 
 function fmtClock(iso: string | null): string {
@@ -102,6 +121,7 @@ export default function DaemonControl({
   sync,
   remotePositions,
   downtrendStrategy,
+  onOpenSettings,
 }: Props) {
   const { status, busy, actionError, canStart, canStop, blockReason, start, stop } = daemon
   const morningSuspend = useKeepAwake().status?.morningSuspend ?? null
@@ -116,10 +136,14 @@ export default function DaemonControl({
   }
 
   const badge = (() => {
-    if (status.startBlocked) {
-      return { cls: styles.badgeError, mark: '✕', text: status.startBlocked.reason }
+    // 후보 CZ R2 — 배지는 상태만 말한다. 사유·본문·고칠 곳은 아래 차단 상자 1곳이 말한다(같은 사유 3중 표시 제거).
+    // 돌고 있는 데몬의 상태(하트비트·외부·가동 중)가 먼저다 — 차단은 "새로 기동할 수 없다" 는 말이라 정지일 때만 배지가 된다
+    // (CLI 로 뜬 데몬이 도는 중에 "기동 불가" 가 "가동 중" 을 가리면 안 된다 · 차단 상자는 그대로 아래에 뜬다).
+    if (!status.running) {
+      return status.startBlocked
+        ? { cls: styles.badgeError, mark: '✕', text: '기동 불가' }
+        : { cls: styles.badgeIdle, mark: '○', text: '데몬 정지' }
     }
-    if (!status.running) return { cls: styles.badgeIdle, mark: '○', text: '데몬 정지' }
     if (status.heartbeatStale) {
       return {
         cls: styles.badgeWarn,
@@ -472,7 +496,34 @@ export default function DaemonControl({
         </p>
       )}
 
-      {status.startBlocked && <p className={styles.alert}>{status.startBlocked.detail}</p>}
+      {/* 후보 CZ R1 — 기동 차단은 이 상자 하나가 말한다(사유 · 본문 · 고칠 곳). 판정·문구는 main 소유 그대로다.
+          상단 칩 줄(StatusBadges)은 이 상자가 그려질 때만 차단 칩을 숨긴다 — 조건은 같은 `startBlocked != null`. */}
+      {status.startBlocked && (
+        <div className={styles.alert} role="alert">
+          <p className={styles.alertTitle}>
+            {/* 설정으로 못 고치는 사유(재배치·편성 실행 중)이고 자동 START 가 대기 중이면 "기동 대기" 다 — 바로 아래 대기 배지가
+                "자동으로 기동합니다" 라고 말하는데 "기동 불가" 로 단정하면 두 표시가 엇갈린다(리뷰 권고). */}
+            {blockSectionOf(status.startBlocked.reason) == null && status.autoStart.phase === 'DEFERRED' ? (
+              <>
+                <span aria-hidden="true">⏸</span> 기동 대기 — {status.startBlocked.reason}
+              </>
+            ) : (
+              <>
+                <span aria-hidden="true">✕</span> 기동 불가 — {status.startBlocked.reason}
+              </>
+            )}
+          </p>
+          <p>{status.startBlocked.detail}</p>
+          {(() => {
+            const section = blockSectionOf(status.startBlocked.reason)
+            return section && onOpenSettings ? (
+              <button type="button" className={styles.alertAction} onClick={() => onOpenSettings(section)}>
+                설정에서 고치기 →
+              </button>
+            ) : null
+          })()}
+        </div>
+      )}
       {actionError && <p className={styles.alert}>{actionError}</p>}
 
       {/* ── 자동 START 상태 배지 (WORK-2026-08-18 U-2 · WORK-2026-09-23 AP) ──
@@ -487,27 +538,63 @@ export default function DaemonControl({
           필요하지 않습니다.
         </span>
       )}
-      {!status.running && status.autoStart.phase === 'NOT_STARTED' && (
-        <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
-          <span aria-hidden="true">▲</span> 오늘 데몬 자동 START({status.autoStart.triggerTime})가
-          기동하지 못했습니다 — {status.autoStart.notStartedReason}. 지금 손절 감시가 돌지
-          않습니다. 수동 START 가 필요합니다.
-        </span>
-      )}
-      {!status.running && status.autoStart.phase === 'MISSED' && (
-        <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
-          <span aria-hidden="true">▲</span> 오늘 데몬 자동 START({status.autoStart.triggerTime})를
-          놓쳤습니다 — 소급 실행되지 않습니다. 수동으로 기동하세요.
-        </span>
-      )}
-
-      {/* ── 아침 절전 배지 (후보 AY) — 판정은 main(`keepAwake.ts`) · 렌더러는 그리기만 한다. */}
-      {morningSuspend && (
-        <span className={`${styles.badge} ${styles.badgeWarn} ${styles.staleBadge}`}>
-          <span aria-hidden="true">▲</span> 오늘 아침 자동화 구간에 PC 가 절전했습니다({morningSuspend.from} →{' '}
-          {morningSuspend.to}) — 절전 중 발화하지 못한 브리핑·자동 START 는 소급 실행되지 않습니다.
-        </span>
-      )}
+      {/* ── 오늘 확인할 것 (후보 CZ R4) — 흩어져 있던 주황 문장 경고를 한 상자에 **심각도 순**으로 모은다:
+          ① 지금 손절 감시가 0 인 것(자동 START 미기동·놓침) → ② 오늘 계획 없음(참조 줄 — 본 경고와 실행 버튼은 장전 브리핑
+          구역에 그대로 있다 · Q3) → ③ 아침 절전. 문구는 원문 그대로다. 줄이 0 이면 상자를 그리지 않는다.
+          판정은 main(`buildAutoStart`·`keepAwake`)·훅 소유 — 렌더러는 그리기만 한다. */}
+      {(() => {
+        const lines: { key: string; node: ReactNode }[] = []
+        if (!status.running && status.autoStart.phase === 'NOT_STARTED') {
+          lines.push({
+            key: 'notStarted',
+            node: (
+              <>
+                오늘 데몬 자동 START({status.autoStart.triggerTime})가 기동하지 못했습니다 —{' '}
+                {status.autoStart.notStartedReason}. 지금 손절 감시가 돌지 않습니다. 수동 START 가 필요합니다.
+              </>
+            ),
+          })
+        }
+        if (!status.running && status.autoStart.phase === 'MISSED') {
+          lines.push({
+            key: 'missed',
+            node: (
+              <>
+                오늘 데몬 자동 START({status.autoStart.triggerTime})를 놓쳤습니다 — 소급 실행되지 않습니다. 수동으로
+                기동하세요.
+              </>
+            ),
+          })
+        }
+        if (pmStale) {
+          // 참조 줄이다(Q3) — 지시하지 않는다: 편성 마감 뒤에는 실행 버튼이 잠겨 있어 "실행하세요" 가 틀린 말이 된다.
+          lines.push({ key: 'plan', node: <>오늘 매매계획이 없습니다 — 아래 장전 브리핑 구역 참조.</> })
+        }
+        if (morningSuspend) {
+          lines.push({
+            key: 'suspend',
+            node: (
+              <>
+                오늘 아침 자동화 구간에 PC 가 절전했습니다({morningSuspend.from} → {morningSuspend.to}) — 절전 중 발화하지
+                못한 브리핑·자동 START 는 소급 실행되지 않습니다.
+              </>
+            ),
+          })
+        }
+        if (lines.length === 0) return null
+        return (
+          <div className={styles.todayBox} role="status">
+            <p className={styles.todayTitle}>
+              <span aria-hidden="true">▲</span> 오늘 확인할 것
+            </p>
+            <ul className={styles.todayList}>
+              {lines.map((l) => (
+                <li key={l.key}>{l.node}</li>
+              ))}
+            </ul>
+          </div>
+        )
+      })()}
 
       {status.lastExit && !status.running && (
         <p className={styles.note}>

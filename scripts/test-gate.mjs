@@ -29624,4 +29624,107 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
   })
 }
 
+/**
+ * 후보 CZ — GUI 제어 탭 경고 통합 (G-CZ1~G-CZ4). docs/WORK-2026-10-26-cz-gui-control-warnings.md §5.
+ */
+{
+  console.log('\n후보 CZ — GUI 제어 탭 경고 통합 (G-CZ1~G-CZ4)')
+  const czRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').replace(/\r\n/g, '\n')
+  const czStrip = (s) => s.replace(/\{\/\*[\s\S]*?\*\/\}/g, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const DC = 'gui/renderer/src/components/DaemonControl.tsx'
+  const SB = 'gui/renderer/src/components/StatusBadges.tsx'
+
+  await check('G-CZ1 ★★ 경고 보존 — 상자 사유의 차단 칩 하나만 숨긴다 · 다른 사유 칩·주황·회색은 남는다 · 상자 없으면 숨김 0', async () => {
+    const esbuild = (await import('node:module')).createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'frontend', 'node_modules', 'esbuild'))
+    const out = esbuild.buildSync({
+      entryPoints: [join(REPO_ROOT_PATH, SB)], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent',
+      jsx: 'automatic', loader: { '.css': 'empty', '.module.css': 'empty' }, nodePaths: [join(REPO_ROOT_PATH, 'gui', 'node_modules')],
+    })
+    const m = await import('data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].text).toString('base64'))
+    const base = { exists: true, readError: null, mode: 'paper', baseUrlMismatch: null, locked: false, lockReason: null, missingRequired: [], fields: {}, paths: { repo: '', data: '' } }
+    const keys = (env, o) => m.statusBadgeItems(env, o).map((it) => `${it.key}:${it.level}`)
+    const cases = [
+      { ...base, readError: 'EACCES' },
+      { ...base, missingRequired: ['KIS_APP_KEY'] },
+      { ...base, baseUrlMismatch: 'KIS_BASE_URL 없음' },
+      { ...base, mode: 'live' },
+      { ...base, readError: 'x', missingRequired: ['A'], baseUrlMismatch: 'y' },
+      base,
+    ]
+    for (const env of cases) {
+      const all = keys(env, {})
+      assert.deepEqual(keys(env, { suppressKey: null }), all, '상자가 없으면(null) 현행과 같아야 한다')
+      for (const k of ['readError', 'required', 'baseUrl', 'live']) {
+        assert.deepEqual(keys(env, { suppressKey: k }), all.filter((x) => x !== `${k}:blocked`), `${k} 칩 하나만 빠져야 한다`)
+      }
+    }
+    // ★ 다중 사유 — main 은 첫 사유만 준다. live 가 상자에 나와도 필수 키 누락 칩은 남는다(두 번째 사유를 잃지 않는다)
+    const multi = keys({ ...base, mode: 'live', missingRequired: ['KIS_APP_KEY'] }, { suppressKey: m.blockChipKeyOf('TRADING_MODE=live') })
+    assert.ok(multi.includes('required:blocked') && !multi.includes('live:blocked'), `다중 사유에서 다른 차단 칩이 사라졌다: ${multi}`)
+    assert.ok(multi.includes('telegram:warn'), '주황 칩이 사라졌다')
+    // 매핑 — 모르는 사유·지연 사유는 아무것도 숨기지 않는다
+    assert.equal(m.blockChipKeyOf('계획 편성 중'), null)
+    assert.equal(m.blockChipKeyOf(undefined), null)
+    assert.equal(m.blockChipKeyOf('constructor'), null, 'prototype 키 오판')
+    // 배선 — 상자가 말하는 사유에서 파생 1곳
+    const app = czRead('gui/renderer/src/App.tsx')
+    assert.equal((app.match(/suppressKey=\{blockChipKeyOf\(daemon\.status\?\.startBlocked\?\.reason\)\}/g) ?? []).length, 1, 'App 의 suppressKey 배선이 startBlocked.reason 파생 1곳이 아니다')
+    assert.equal((app.match(/suppressKey=/g) ?? []).length, 1, 'suppressKey 를 다른 값으로도 넘긴다')
+    const dc = czStrip(czRead(DC))
+    assert.match(dc, /\{status\.startBlocked && \(\s*<div className=\{styles\.alert\} role="alert">/, '차단 상자가 startBlocked 조건으로 그려지지 않는다')
+  })
+
+  check('G-CZ2 ★ 매핑 대조 — BLOCK_SECTION 키 ⊆ main checkStartBlocked reason 리터럴 · 지연 사유 미매핑 · hasOwn 판독', () => {
+    const dc = czRead(DC)
+    const blk = dc.slice(dc.indexOf('const BLOCK_SECTION'), dc.indexOf('\n}\n', dc.indexOf('const BLOCK_SECTION')))
+    const keys = [...blk.matchAll(/^\s*'([^']+)': '(kis|mode|telegram|supabase|data)',$/gm)].map((x) => x[1])
+    assert.ok(keys.length >= 5, `BLOCK_SECTION 키를 못 읽었다(${keys.length})`)
+    const main = czRead('gui/main/daemonControl.ts')
+    const fn = main.slice(main.indexOf('function checkStartBlocked'), main.indexOf('function effectiveStartBlocked'))
+    const reasons = new Set([...fn.matchAll(/reason: '([^']+)'/g)].map((x) => x[1]))
+    for (const k of keys) assert.ok(reasons.has(k), `BLOCK_SECTION 키 '${k}' 가 main 의 reason 리터럴에 없다 — 버튼이 조용히 사라진다`)
+    // 칩 매핑(StatusBadges BLOCK_CHIP_KEY)도 같은 리터럴 집합 — 어긋나면 칩이 안 숨어 3중 표시가 되살아난다
+    const sb = czRead(SB)
+    const cblk = sb.slice(sb.indexOf('export const BLOCK_CHIP_KEY'), sb.indexOf('\n}\n', sb.indexOf('export const BLOCK_CHIP_KEY')))
+    const ckeys = [...cblk.matchAll(/^\s*'([^']+)': '(readError|required|baseUrl|live)',$/gm)].map((x) => x[1])
+    assert.ok(ckeys.length >= 5, `BLOCK_CHIP_KEY 키를 못 읽었다(${ckeys.length})`)
+    for (const k of ckeys) assert.ok(reasons.has(k), `BLOCK_CHIP_KEY 키 '${k}' 가 main 의 reason 리터럴에 없다`)
+    assert.deepEqual([...ckeys].sort(), [...keys].sort(), '두 매핑(버튼 구역 · 칩)의 사유 집합이 다르다')
+    assert.doesNotMatch(blk, /DEFER_REASON/, '지연 사유(재배치·편성 실행 중)가 매핑됐다 — 기다리면 풀리는 사유다')
+    assert.match(dc, /Object\.prototype\.hasOwnProperty\.call\(BLOCK_SECTION, reason\)/, '매핑 판독이 hasOwn 이 아니다(prototype 키 오판)')
+  })
+
+  check('G-CZ3 소스 — 사유·본문은 상자 1곳 · 배지는 상태만 · 오늘 확인할 것 줄 순서 · DEFERRED 는 상자 밖', () => {
+    const dc = czStrip(czRead(DC))
+    // reason 은 상자 안에서만 읽는다(제목 2갈래 + 대기 판정 + 버튼 매핑) — 배지 구간에는 0
+    const badgeSrc = dc.slice(dc.indexOf('const badge = (() => {'), dc.indexOf('})()', dc.indexOf('const badge = (() => {')))
+    assert.ok(badgeSrc.length > 0 && !/startBlocked\.reason/.test(badgeSrc), '배지가 사유를 다시 싣는다')
+    const boxSrc = dc.slice(dc.indexOf('{status.startBlocked && ('), dc.indexOf('const lines: { key: string; node: ReactNode }[] = []'))
+    assert.equal((dc.match(/status\.startBlocked\.reason/g) ?? []).length, (boxSrc.match(/status\.startBlocked\.reason/g) ?? []).length, 'reason 을 상자 밖에서도 읽는다')
+    assert.match(boxSrc, /blockSectionOf\(status\.startBlocked\.reason\) == null && status\.autoStart\.phase === 'DEFERRED'/, '지연 사유 + 대기 중의 "기동 대기" 분기가 없다')
+    assert.equal((dc.match(/\{status\.startBlocked\.detail\}/g) ?? []).length, 1, 'detail 렌더가 1곳이 아니다')
+    assert.match(dc, /if \(!status\.running\) \{\s*return status\.startBlocked\s*\? \{ cls: styles\.badgeError, mark: '✕', text: '기동 불가' \}/, '배지: 정지일 때만 차단이 상태가 되고 문구는 기동 불가 하나여야 한다')
+    const box = dc.slice(dc.indexOf('const lines: { key: string; node: ReactNode }[] = []'), dc.indexOf('if (lines.length === 0) return null'))
+    assert.ok(box.length > 0, '오늘 확인할 것 구간을 못 찾았다')
+    const order = ["key: 'notStarted'", "key: 'missed'", "key: 'plan'", "key: 'suspend'"].map((k) => box.indexOf(k))
+    assert.ok(order.every((v) => v >= 0) && order.every((v, i) => i === 0 || v > order[i - 1]), `줄 순서가 심각도 순이 아니다: ${order}`)
+    assert.ok(!box.includes("'DEFERRED'"), 'DEFERRED(대기 · 상태)가 경고 상자에 들어갔다')
+    assert.ok(dc.indexOf("phase === 'DEFERRED'") < dc.indexOf('const lines: { key: string; node: ReactNode }[] = []'), 'DEFERRED 배지가 상자보다 뒤에 있다')
+    // 오늘 계획 없음 본 경고는 장전 브리핑 구역(실행 버튼 옆)에 남는다(Q3)
+    assert.match(dc, /\{pmStale && \(\s*<span className=\{`\$\{styles\.badge\} \$\{styles\.badgeWarn\} \$\{styles\.staleBadge\}`\}>/, '장전 브리핑 구역의 계획 없음 경고가 사라졌다')
+  })
+
+  check('G-CZ4 회귀 잠금 승계 — 텔레그램 문구 · CLI 명령 0 · 문장 원문 유지', () => {
+    assert.ok(czRead(SB).includes('알림 꺼짐 — 체결돼도 알려주지 않습니다'))
+    for (const rel of ['gui/renderer/src/App.tsx', DC]) {
+      const body = czStrip(czRead(rel))
+      assert.doesNotMatch(body, /settle-day\.mjs|rollover-lines\.mjs|node --env-file/, `${rel}: 렌더러에 CLI 명령 안내가 있다(DaemonControl 2026-09-22 조항)`)
+    }
+    const dc = czRead(DC)
+    for (const t of ['기동하지 못했습니다 —', '지금 손절 감시가 돌지 않습니다. 수동 START 가 필요합니다.', '소급 실행되지 않습니다. 수동으로', 'PC 가 절전했습니다', '소급 실행되지 않습니다.']) {
+      assert.ok(dc.includes(t), `문장 원문이 바뀌었다: ${t}`)
+    }
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

@@ -130,6 +130,57 @@
   overflow-wrap: anywhere;
 }
 
+/* 후보 CZ R1 — 차단 상자의 제목 줄·고칠 곳 버튼. */
+.alert p + p {
+  margin-top: 0.25rem;
+}
+
+.alertTitle {
+  font-weight: 700;
+}
+
+.alertAction {
+  margin-top: 0.5rem;
+  padding: 0.3rem 0.7rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--tone-danger-fg);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--tone-danger-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.alertAction:hover {
+  background: var(--color-surface-hover);
+}
+
+/* 후보 CZ R4 — 오늘 확인할 것(주황 상자 1개 · 줄은 심각도 순). */
+.todayBox {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+  background: var(--tone-caution-bg);
+  color: var(--tone-caution-fg);
+  border: 1px solid var(--tone-caution-border);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+
+.todayTitle {
+  font-weight: 700;
+}
+
+.todayList {
+  margin: 0.25rem 0 0;
+  padding-left: 1.1rem;
+  list-style: disc;
+}
+
+.todayList li + li {
+  margin-top: 0.2rem;
+}
+
 .warn {
   padding: 0.375rem 0.625rem;
   font-size: 0.75rem;

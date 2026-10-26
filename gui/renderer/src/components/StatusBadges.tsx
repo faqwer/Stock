@@ -43,9 +43,13 @@ interface Props {
    * 거리를 0으로 만든다.
    */
   onOpenGlossary: () => void
+  /**
+   * 숨길 차단 칩 key(후보 CZ R3) — `blockChipKeyOf(startBlocked?.reason)`. 차단 상자가 없으면 null.
+   */
+  suppressKey?: string | null
 }
 
-interface Item {
+export interface Item {
   key: string
   level: 'blocked' | 'warn' | 'neutral'
   mark: string
@@ -53,9 +57,32 @@ interface Item {
   section: SettingsSection
 }
 
-export default function StatusBadges({ env, onOpen, onOpenQr, onOpenGlossary }: Props) {
-  if (!env) return null
+/**
+ * 기동 차단 사유(main `checkStartBlocked` 의 `reason` 리터럴) → 같은 사실을 말하는 차단 칩 key (후보 CZ R3).
+ * main 은 **첫 사유 하나만** 돌려주므로 상자가 말하는 그 사유의 칩만 숨긴다 — 사유가 여럿이면 나머지 칩은 남는다
+ * (전부 숨기면 "어느 키가 빠졌는지" 같은 두 번째 사유가 첫 사유를 고칠 때까지 사라진다 · 리뷰 권고).
+ * `.env 없음` 은 env 판독상 필수 키 전부 누락으로 나온다. 모르는 사유는 아무 칩도 숨기지 않는다.
+ */
+export const BLOCK_CHIP_KEY: Record<string, string> = {
+  '.env 판독 실패': 'readError',
+  '.env 없음': 'required',
+  '필수 설정 누락': 'required',
+  '모드·주소 불일치': 'baseUrl',
+  'TRADING_MODE=live': 'live',
+}
 
+export function blockChipKeyOf(reason: string | null | undefined): string | null {
+  return reason != null && Object.prototype.hasOwnProperty.call(BLOCK_CHIP_KEY, reason) ? BLOCK_CHIP_KEY[reason] : null
+}
+
+/**
+ * 칩 목록 — 순수 함수(후보 CZ · 값 단언용 export).
+ *
+ * `suppressKey` 와 같은 key 의 **차단(빨강) 칩 하나만** 뺀다 — 제어 패널의 차단 상자(`DaemonControl` R1)가 그 사유를
+ * 사유·본문·고칠 곳과 함께 이미 말할 때다. 호출부는 `blockChipKeyOf(startBlocked?.reason)` 를 넘긴다 — 상자가 없으면
+ * null 이라 아무것도 숨기지 않는다(⛔ 상자 없이 칩만 숨기면 경고가 사라진다). 주황·회색 칩은 언제나 그대로다.
+ */
+export function statusBadgeItems(env: EnvState, opts: { suppressKey?: string | null } = {}): Item[] {
   const items: Item[] = []
 
   if (env.readError) {
@@ -139,6 +166,15 @@ export default function StatusBadges({ env, onOpen, onOpenQr, onOpenGlossary }: 
       })
     }
   }
+
+  const k = opts.suppressKey
+  return k ? items.filter((it) => !(it.level === 'blocked' && it.key === k)) : items
+}
+
+export default function StatusBadges({ env, onOpen, onOpenQr, onOpenGlossary, suppressKey = null }: Props) {
+  if (!env) return null
+
+  const items = statusBadgeItems(env, { suppressKey })
 
   const cls = { blocked: styles.badgeBlocked, warn: styles.badgeWarn, neutral: styles.badgeNeutral }
 
