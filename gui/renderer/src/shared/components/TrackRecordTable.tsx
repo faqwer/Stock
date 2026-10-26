@@ -1,5 +1,6 @@
 import type { FillRow as FillWithOrder } from '../../types/daemon'
 import { tradePctOf } from '../lib/trackRecord'
+import { plainTagDetail, strategyName, type StrategyNameRow } from '../lib/strategyGroup'
 import { DASH, formatPnlPair, krw, num, timeLabel } from '../lib/format'
 
 import styles from './TrackRecordCard.module.css'
@@ -7,7 +8,7 @@ import styles from './TrackRecordCard.module.css'
 /**
  * 체결 이력 표 — 최근 20건, `filled_at` 내림차순(§1.6 ③ · §1.10).
  *
- * **컬럼은 스펙이 잠갔다**: 시간·티커·수량·체결가·손익(원+%)·전략. 청산 사유(`reason`)는
+ * **컬럼은 스펙이 잠갔다**: 시간·종목(이름+티커 · 후보 CY)·수량·체결가·손익(원+%)·전략(이름+근거 · CY). 청산 사유(`reason`)는
  * 넣지 않는다 — 코드를 한글로 옮기는 매핑이 엔진 쪽에만 있어(`engine/notify/templates.mjs`
  * 의 `REASON_KO`) 두 프런트 어느 쪽에 써도 사본이 하나 더 생긴다. 사유를 표에 세우려면
  * 별건으로 다시 판단해야 한다.
@@ -15,7 +16,15 @@ import styles from './TrackRecordCard.module.css'
  * **가로 스크롤은 표만 한다.** 페이지 본문이 가로로 밀리면 모바일에서 다른 카드까지 흔들린다
  * (`PositionList` 와 같은 규약).
  */
-export function TrackRecordTable({ rows }: { rows: FillWithOrder[] }) {
+export function TrackRecordTable({
+  rows,
+  strategyNames,
+  names,
+}: {
+  rows: FillWithOrder[]
+  strategyNames?: StrategyNameRow[] | null
+  names?: Record<string, string> | null
+}) {
   return (
     <div className={styles.tableWrap}>
       <table className={styles.table}>
@@ -48,14 +57,31 @@ export function TrackRecordTable({ rows }: { rows: FillWithOrder[] }) {
             return (
               <tr key={r.id}>
                 <td className={styles.timeCell}>{timeLabel(r.filled_at)}</td>
-                <td className={styles.tickerCell}>{r.ticker}</td>
+                <td className={styles.tickerCell}>
+                  {/* 이름은 주문 기록(v34) → 같은 화면의 보조 사전 → 없으면 티커만. 지어내지 않는다. */}
+                  {(() => {
+                    const nm = r.name ?? names?.[r.ticker] ?? null
+                    return nm ? (
+                      <>
+                        {nm}
+                        <span className={styles.cellSub}>{r.ticker}</span>
+                      </>
+                    ) : (
+                      r.ticker
+                    )
+                  })()}
+                </td>
                 <td className={styles.numCol}>{num(r.qty)}</td>
                 <td className={styles.numCol}>{krw(r.price)}</td>
                 <td className={`${styles.numCol} ${tone}`}>
                   {pair.line1}
                   {pair.line2 !== DASH && <span className={styles.cellSub}>{pair.line2}</span>}
                 </td>
-                <td className={styles.strategyCell}>{r.strategy_tag ?? DASH}</td>
+                <td className={styles.strategyCell}>
+                  {/* 키가 없는 옛 주문은 "전략 기록 없음" — 국면·태그로 전략을 추측하지 않는다(CY §1.5). */}
+                  {r.strategy_key ? strategyName(r.strategy_key, strategyNames) : r.strategy_tag ? '전략 기록 없음' : DASH}
+                  {plainTagDetail(r.strategy_tag) && <span className={styles.cellSub}>{plainTagDetail(r.strategy_tag)}</span>}
+                </td>
               </tr>
             )
           })}

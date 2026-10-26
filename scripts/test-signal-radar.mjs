@@ -32,10 +32,18 @@ try {
   process.exit(1)
 }
 
+// 묶어서 싣는다(후보 CY) — signalRadar.ts 가 ./strategyGroup 을 import 한다. data: URL 은 상대 경로를 못 푼다.
 async function loadTs(rel) {
-  const src = readFileSync(join(ROOT, rel), 'utf8')
-  const { code } = esbuild.transformSync(src, { loader: 'ts', format: 'esm', target: 'es2022' })
-  const b64 = Buffer.from(code, 'utf8').toString('base64')
+  const out = esbuild.buildSync({
+    entryPoints: [join(ROOT, rel)],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    target: 'es2022',
+    platform: 'node',
+    logLevel: 'silent',
+  })
+  const b64 = Buffer.from(out.outputFiles[0].text, 'utf8').toString('base64')
   return import(`data:text/javascript;base64,${b64}`)
 }
 
@@ -50,7 +58,11 @@ const {
   sameSelection,
   selectionKey,
   ALL_SIGNALS,
+  filterByOutcome,
+  sortListed,
+  groupByDate,
 } = await loadTs('frontend/src/lib/signalRadar.ts')
+const { plainTagDetail, groupKeyOf, namesByTicker } = await loadTs('frontend/src/lib/strategyGroup.ts')
 
 // ---------------------------------------------------------------------------
 // 픽스처 — v12 signals 행 모양 그대로.
@@ -220,18 +232,18 @@ check('G2 원본 배열을 건드리지 않는다', () => {
 })
 
 // ── 전략별 갈래 (2026-08-24 사용자 요청) ──────────────────────
-check('H 갈래는 전체 → 태그 오름차순 → 미분류 순서로 고정', () => {
+check('H 갈래는 전체 → 국면(전략 기록 없음) 오름차순 → 미분류 순서로 고정', () => {
   const tabs = strategyTabs([
     sig({ ticker: 'A', strategy_tag: 'SIDEWAYS' }),
     sig({ ticker: 'B', strategy_tag: 'UPTREND' }),
     sig({ ticker: 'C', strategy_tag: null }),
   ])
-  assert.deepEqual(tabs.map((t) => t.label), ['전체', 'SIDEWAYS', 'UPTREND', '미분류'])
+  assert.deepEqual(tabs.map((t) => t.label), ['전체', '상승장 · 전략 기록 없음', '횡보장 · 전략 기록 없음', '미분류'])
 })
 
 check('H2 미분류 갈래는 태그 없는 신호가 있을 때만 생긴다', () => {
   const tabs = strategyTabs([sig({ strategy_tag: 'UPTREND' })])
-  assert.deepEqual(tabs.map((t) => t.label), ['전체', 'UPTREND'])
+  assert.deepEqual(tabs.map((t) => t.label), ['전체', '상승장 · 전략 기록 없음'])
 })
 
 check('H3 갈래마다 승률이 따로 나온다', () => {
@@ -241,8 +253,8 @@ check('H3 갈래마다 승률이 따로 나온다', () => {
     sig({ ticker: 'C', strategy_tag: 'CORRECTION', horizon_close: 45000 }), // -10
   ])
   const by = Object.fromEntries(tabs.map((t) => [t.label, t]))
-  near(by['UPTREND'].winRate, 100)
-  near(by['CORRECTION'].winRate, 0)
+  near(by['상승장 · 전략 기록 없음'].winRate, 100)
+  near(by['조정장 · 전략 기록 없음'].winRate, 0)
   near(by['전체'].winRate, 100 * (2 / 3))
 })
 
@@ -261,7 +273,7 @@ check('H5 선택으로 거른다 (미분류는 태그 없는 것만)', () => {
     sig({ ticker: 'B', strategy_tag: null }),
   ]
   assert.equal(filterBySelection(rows, ALL_SIGNALS).length, 2)
-  assert.equal(filterBySelection(rows, { kind: 'tag', tag: 'UPTREND' })[0].ticker, 'A')
+  assert.equal(filterBySelection(rows, { kind: 'tag', tag: 'regime:UPTREND' })[0].ticker, 'A')
   assert.equal(filterBySelection(rows, { kind: 'untagged' })[0].ticker, 'B')
 })
 
@@ -286,6 +298,72 @@ check('I ★ 목록에서 추적 중을 뺀다 (요약에는 남는다)', () => 
 check('I2 채점 불가는 목록에 남는다 (표본에서 빠진 이유를 보여야 한다)', () => {
   const rows = [sig({ ticker: 'C', tracking_status: 'failed', horizon_close: null })]
   assert.equal(listedSignals(rows).length, 1)
+})
+
+// ── 후보 CY — 전략 키 묶음 · 근거 풀어쓰기 · 필터·정렬·날짜 묶음 ──────
+const STRATS = [
+  { strategy_key: 'rsi2-pullback', display_name: 'RSI(2) 눌림목' },
+  { strategy_key: 'lw-volatility-breakout', display_name: '변동성 돌파' },
+]
+
+check('CY1 ★ 지표 숫자가 다른 태그도 같은 전략 키면 한 갈래 · 이름은 전략 목록에서', () => {
+  const tabs = strategyTabs([
+    sig({ ticker: 'A', strategy_key: 'rsi2-pullback', strategy_tag: 'UPTREND · 20일선 +2.1% · 5일 +1.5%' }),
+    sig({ ticker: 'B', strategy_key: 'rsi2-pullback', strategy_tag: 'UPTREND · 20일선 +4.8% · 5일 +3.2%' }),
+    sig({ ticker: 'C', strategy_key: 'lw-volatility-breakout', strategy_tag: 'SIDEWAYS · 20일선 −1.2%' }),
+    sig({ ticker: 'D', strategy_key: null, strategy_tag: 'UPTREND · 20일선 +6.0%' }),
+  ], STRATS)
+  // 전략끼리는 한국어 정렬(localeCompare ko — 한글이 라틴보다 앞) · 국면 묶음은 언제나 전략 뒤.
+  assert.deepEqual(tabs.map((t) => t.label), ['전체', '변동성 돌파', 'RSI(2) 눌림목', '상승장 · 전략 기록 없음'])
+  assert.equal(tabs.find((t) => t.label === 'RSI(2) 눌림목').count, 2)
+})
+
+check('CY2 이름을 못 찾으면 키 원문(알 수 없음으로 접지 않는다) · 키 > 국면 > 미분류', () => {
+  assert.equal(strategyTabs([sig({ strategy_key: 'user-x' })], STRATS)[1].label, 'user-x')
+  assert.equal(groupKeyOf({ strategy_key: 'k', strategy_tag: 'UPTREND' }), 'key:k')
+  assert.equal(groupKeyOf({ strategy_key: null, strategy_tag: 'UPTREND · 5일 +1%' }), 'regime:UPTREND')
+  assert.equal(groupKeyOf({ strategy_key: '', strategy_tag: null }), 'untagged')
+})
+
+check('CY3 근거 풀어쓰기 — 위/아래 · 최근 5일 · 국면 한국어 · 모르는 조각은 원문', () => {
+  assert.equal(plainTagDetail('UPTREND · 20일선 +2.1% · 5일 +1.5%'), '상승장 · 20일 평균선보다 2.1% 위 · 최근 5일 +1.5%')
+  assert.equal(plainTagDetail('SIDEWAYS · 20일선 −1.2% · 5일 -2.7%'), '횡보장 · 20일 평균선보다 1.2% 아래 · 최근 5일 −2.7%')
+  assert.equal(plainTagDetail('월간 코어 · 팩터 3위'), '월간 코어 · 팩터 3위')
+  assert.equal(plainTagDetail(null), null)
+})
+
+check('CY4 결과 필터 — null(판정 불가)은 어느 필터에도 넣지 않는다', () => {
+  const rows = [
+    sig({ ticker: 'A', hit_target: true, hit_stop: false, entered: false }),
+    sig({ ticker: 'B', hit_target: false, hit_stop: true, entered: null }),
+    sig({ ticker: 'C', hit_target: null, hit_stop: null, entered: true }),
+  ]
+  assert.deepEqual(filterByOutcome(rows, 'target').map((r) => r.ticker), ['A'])
+  assert.deepEqual(filterByOutcome(rows, 'stop').map((r) => r.ticker), ['B'])
+  assert.deepEqual(filterByOutcome(rows, 'notEntered').map((r) => r.ticker), ['A'])
+  assert.equal(filterByOutcome(rows, 'all').length, 3)
+})
+
+check('CY5 수익률 정렬 — 채점 불가는 맨 뒤 · 같은 값은 최신순 고정 · 날짜 묶음은 순서 보존', () => {
+  const rows = [
+    sig({ ticker: 'A', capture_date: '2026-07-01', horizon_close: 55000 }), // +10
+    sig({ ticker: 'B', capture_date: '2026-07-02', horizon_close: 45000 }), // -10
+    sig({ ticker: 'C', capture_date: '2026-07-02', tracking_status: 'failed', horizon_close: null }),
+    sig({ ticker: 'D', capture_date: '2026-07-03', horizon_close: 60000 }), // +20
+  ]
+  assert.deepEqual(sortListed(rows, 'returnDesc').map((r) => r.ticker), ['D', 'A', 'B', 'C'])
+  assert.deepEqual(sortListed(rows, 'returnAsc').map((r) => r.ticker), ['B', 'A', 'D', 'C'])
+  const g = groupByDate(sortListed(rows, 'recent'))
+  assert.deepEqual(g.map((x) => [x.date, x.signals.map((r) => r.ticker)]), [
+    ['2026-07-03', ['D']],
+    ['2026-07-02', ['B', 'C']],
+    ['2026-07-01', ['A']],
+  ])
+})
+
+check('CY6 종목명 보조 사전 — 앞 목록 우선 · 이름 없으면 넣지 않는다', () => {
+  const m = namesByTicker([{ ticker: 'A', name: '가' }, { ticker: 'B', name: null }], [{ ticker: 'A', name: '나' }, { ticker: 'B', name: '다' }])
+  assert.deepEqual(m, { A: '가', B: '다' })
 })
 
 console.log(`\n전건 통과 — ${n}건`)

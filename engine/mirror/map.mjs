@@ -221,7 +221,13 @@ export function watchlistRows(plan, dryRun, schemaVersion = 0) {
  * ★ **`entered`·채점 컬럼은 넣지 않는다.** 포착 시점에 알 수 없는 값이고, 여기서 false 로
  *   채우면 "진입 안 함" 이라고 단정하는 셈이다(§3 — 지어내지 않는다).
  */
-export function signalRow(candidate, meta, capturedPrice, dryRun) {
+/**
+ * `signals.strategy_key`·`orders.strategy_key`·`orders.name` 을 만든 마이그레이션 번호 (후보 `CY` · 표시 축).
+ * 미만 DB 에 이 키를 실으면 PostgREST 가 거부(PGRST204)하고 drain 이 멈춘다(v9·v20 선례) — 키 자체를 뺀다.
+ */
+export const STRATEGY_KEY_HISTORY_SCHEMA_VERSION = 34
+
+export function signalRow(candidate, meta, capturedPrice, dryRun, schemaVersion = 0) {
   const price = num(capturedPrice)
   const captureDate = str(meta?.captureDate)
   if (!candidate?.ticker || !captureDate || price == null || price <= 0) return null
@@ -233,6 +239,8 @@ export function signalRow(candidate, meta, capturedPrice, dryRun) {
     market: str(candidate.market),
     source: 'screener',
     strategy_tag: str(candidate.strategyTag),
+    // 전략 이름 표시의 원천(CY). strategy_tag 는 국면+지표 조각이라 이름이 아니다 — 둘 다 싣는다.
+    ...(schemaVersion >= STRATEGY_KEY_HISTORY_SCHEMA_VERSION ? { strategy_key: str(candidate.strategyKey) } : {}),
     rationale: str(candidate.rationale),
     regime: str(meta?.regime),
     captured_price: price,
@@ -277,7 +285,7 @@ export function clientKey(rec) {
  * 키를 만들 수 없는 레코드(orderId·ts 결손)는 **버린다.** 키 없이 넣으면 재시도마다
  * 중복 행이 쌓여 체결 이력과 손익 집계가 조용히 부풀어 오른다.
  */
-export function tradeRows(records) {
+export function tradeRows(records, schemaVersion = 0) {
   const orders = []
   const fills = []
   let skipped = 0
@@ -320,6 +328,8 @@ export function tradeRows(records) {
       org_no: str(r.orgNo),
       reason: str(r.reason),
       strategy_tag: str(r.strategyTag),
+      // CY — 전략 이름·종목명. 0034 이전에 쓴 레코드는 두 키가 없어 null 로 간다(소급 없음).
+      ...(schemaVersion >= STRATEGY_KEY_HISTORY_SCHEMA_VERSION ? { strategy_key: str(r.strategyKey), name: str(r.name) } : {}),
       dry_run: !!r.dryRun,
       placed_at: String(r.ts),
     })

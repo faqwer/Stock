@@ -389,6 +389,9 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
     price: entry.mode === 'MARKET_OPEN' ? null : split1.price,
     reason: REASON.PLAN_ENTRY_1,
     strategyTag: candidate.strategyTag,
+    // 기록 전용(후보 CY) — 주문 이력에 전략 이름·종목명을 남긴다. 판정에는 쓰지 않는다 · 없으면 null.
+    strategyKey: candidate.strategyKey ?? null,
+    name: candidate.name ?? null,
     // 시장가 주문은 price가 null이라 executor의 현금 게이트가 금액을 계산할 수 없다.
     // 판정 시점 현재가를 넘겨 게이트가 슬리피지 여유를 얹어 쓰게 한다. 매도에는 붙이지 않는다.
     refPrice: price,
@@ -407,6 +410,9 @@ function sell(position, qty, market, reason, price = null) {
     price: market ? null : price,
     reason,
     strategyTag: position.strategyTag,
+    // 기록 전용(후보 CY) — 진입 당시 전략(포지션의 snake `strategy_key` · §5.2.1)·종목명. 없으면 null.
+    strategyKey: position.strategy_key ?? null,
+    name: position.name ?? null,
   }
 }
 

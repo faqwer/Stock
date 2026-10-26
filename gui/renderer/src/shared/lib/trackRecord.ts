@@ -21,6 +21,7 @@
  */
 
 import type { FillRow as FillWithOrder } from '../../types/daemon'
+import { groupKeyOf, groupLabel, sortGroupKeys, UNTAGGED, type StrategyNameRow } from './strategyGroup'
 
 // ---------------------------------------------------------------------------
 // 헬퍼
@@ -366,7 +367,10 @@ export function recentSells(fills: FillWithOrder[], limit = 20): FillWithOrder[]
  * 지금 어느 전략을 보고 있는가.
  *
  * **배열 인덱스로 두지 마라**(§2 불변식 3) — 새 전략이 첫 거래를 내는 순간 목록이 바뀌어
- * 엉뚱한 카드가 선택된다. 태그 문자열이 정체성이다.
+ * 엉뚱한 카드가 선택된다. 묶음 키가 정체성이다.
+ *
+ * ★ `tag` 자리는 `strategy_tag` 원문이 아니라 **묶음 키**(`strategyGroup.ts::groupKeyOf` — 전략 키 > 국면)다
+ *   (후보 CY). 태그 원문은 지표 숫자가 종목마다 달라 거래 하나가 카드 하나가 됐다.
  */
 export type StrategySelection =
   | { kind: 'all' }
@@ -405,12 +409,12 @@ export function filterByStrategy(
   sel: StrategySelection,
 ): FillWithOrder[] {
   if (sel.kind === 'all') return fills
-  if (sel.kind === 'untagged') return fills.filter((f) => f.strategy_tag == null)
-  return fills.filter((f) => f.strategy_tag === sel.tag)
+  if (sel.kind === 'untagged') return fills.filter((f) => groupKeyOf(f) === UNTAGGED)
+  return fills.filter((f) => groupKeyOf(f) === sel.tag)
 }
 
 /**
- * 전략 카드 목록 — **전체 → 태그 오름차순 → 미분류** 고정 순서(§1.3 · §2 불변식 2).
+ * 전략 카드 목록 — **전체 → 전략(이름순) → 국면(전략 기록 없음) → 미분류** 고정 순서(§1.3 · §2 불변식 2 · CY).
  *
  * **성과순으로 정렬하지 않는다.** 5분 폴링마다 순위가 바뀌면 카드가 자리를 옮겨,
  * 방금 누른 카드를 다시 찾아야 한다. 비교는 카드에 적힌 숫자로 한다.
@@ -418,7 +422,10 @@ export function filterByStrategy(
  * 미분류 카드는 해당 거래가 **1건이라도 있을 때만** 낸다(`orders` 조인 실패·구버전 데이터).
  * 여기서 "거래" 는 지표에 쓰이는 유효 매도이므로, 매수만 있는 태그는 카드가 생기지 않는다.
  */
-export function summarizeStrategies(fills: FillWithOrder[]): StrategySummary[] {
+export function summarizeStrategies(
+  fills: FillWithOrder[],
+  strategies?: StrategyNameRow[] | null,
+): StrategySummary[] {
   const of = (sel: StrategySelection, label: string): StrategySummary => {
     const { metrics } = computeMetrics(filterByStrategy(fills, sel))
     return {
@@ -430,17 +437,16 @@ export function summarizeStrategies(fills: FillWithOrder[]): StrategySummary[] {
     }
   }
 
-  const tags = new Set<string>()
-  let hasUntagged = false
+  const keys: string[] = []
   for (const f of fills) {
     if (!isValidSell(f) || !hasUsablePnl(f)) continue
-    if (f.strategy_tag == null) hasUntagged = true
-    else tags.add(f.strategy_tag)
+    keys.push(groupKeyOf(f))
   }
 
   const rows = [of({ kind: 'all' }, '전체')]
-  for (const tag of [...tags].sort()) rows.push(of({ kind: 'tag', tag }, tag))
-  if (hasUntagged) rows.push(of({ kind: 'untagged' }, '미분류'))
+  for (const k of sortGroupKeys(keys, strategies)) {
+    rows.push(k === UNTAGGED ? of({ kind: 'untagged' }, groupLabel(k, strategies)) : of({ kind: 'tag', tag: k }, groupLabel(k, strategies)))
+  }
   return rows
 }
 

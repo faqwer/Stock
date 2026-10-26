@@ -298,18 +298,22 @@
 }
 
 .tickerCell {
-  font-family: var(--font-numeric);
   font-weight: 600;
 }
 
+/* 종목명 아래 티커는 숫자 글꼴(후보 CY — 칸이 이름+티커 2줄이 됐다). */
+.tickerCell .cellSub {
+  font-family: var(--font-numeric);
+}
+
 .strategyCell {
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
 }
 
 /* 손익 칸의 % — 표에서도 원+% 는 세로 2줄이다(§2 불변식 8). */
 .cellSub {
   display: block;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--color-text-muted);
 }

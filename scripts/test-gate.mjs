@@ -29514,4 +29514,114 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
   })
 }
 
+/**
+ * 후보 CY — 신호·주문 이력의 전략 키(+주문 종목명) · 신호 레이더·전략 성과 묶음 (G-CY1~G-CY5).
+ * docs/WORK-2026-10-26-cy-strategy-name-history.md §4.
+ */
+{
+  console.log('\n후보 CY — 신호·주문 전략 키 · 화면 묶음 (G-CY1~G-CY5)')
+  const cyRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').replace(/\r\n/g, '\n')
+  const cyStrip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+
+  await check('G-CY1 ★★ 미러 — v33 이면 orders·signals 에 strategy_key·name 키 0 · v34 면 값 그대로 · 없으면 null', async () => {
+    const m = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'mirror', 'map.mjs')).href)
+    assert.equal(m.STRATEGY_KEY_HISTORY_SCHEMA_VERSION, 34)
+    const rec = { ts: '2026-10-26T00:00:00Z', orderId: '1', ticker: '005930', side: 'buy', qty: 1, price: 1000, strategyTag: 'UPTREND · 20일선 +1%', strategyKey: 'rsi2-pullback', name: '삼성전자', dryRun: false }
+    const old = { ...rec, orderId: '2', strategyKey: undefined, name: undefined }
+    const v33 = m.tradeRows([rec], 33).orders[0]
+    assert.ok(!('strategy_key' in v33) && !('name' in v33), 'v33 DB 에 새 키를 실었다 — PGRST204 로 drain 이 멈춘다')
+    const v34 = m.tradeRows([rec, old], 34).orders
+    assert.equal(v34[0].strategy_key, 'rsi2-pullback')
+    assert.equal(v34[0].name, '삼성전자')
+    assert.equal(v34[1].strategy_key, null, '옛 레코드는 null(지어내지 않는다)')
+    assert.equal(v34[1].name, null)
+    assert.equal(m.tradeRows([rec]).orders[0].strategy_key, undefined, '기본 schemaVersion 0 은 키를 싣지 않는다')
+    const cand = { ticker: '005930', name: '삼성전자', strategyKey: 'rsi2-pullback', strategyTag: 'UPTREND', entry: {}, takeProfit: [] }
+    const meta = { captureDate: '2026-10-26', regime: 'UPTREND' }
+    assert.ok(!('strategy_key' in m.signalRow(cand, meta, 1000, false, 33)))
+    assert.equal(m.signalRow(cand, meta, 1000, false, 34).strategy_key, 'rsi2-pullback')
+    assert.equal(m.signalRow({ ...cand, strategyKey: undefined }, meta, 1000, false, 34).strategy_key, null)
+    // 배선 — 미러가 실제로 schemaVersion 을 넘긴다
+    const idx = cyRead('engine/mirror/index.mjs')
+    assert.match(idx, /tradeRows\(records\.slice\(cursor\), state\.schemaVersion\)/)
+    assert.match(idx, /signalRow\(candidate, state\.signalMeta, price, state\.dryRun, state\.schemaVersion\)/)
+    // 마이그레이션 — FK·not null·default·check 금지(0020 근거)
+    const sql = cyStrip(cyRead('supabase/migrations/0034_strategy_key_history.sql').replace(/^--.*$/gm, ''))
+    assert.match(sql, /alter table public\.signals\s+add column if not exists strategy_key text;/)
+    assert.match(sql, /alter table public\.orders\s+add column if not exists strategy_key text;/)
+    assert.match(sql, /alter table public\.orders\s+add column if not exists name text;/)
+    assert.doesNotMatch(sql, /references|not null|default|check\s*\(/i, '0034 에 FK·not null·default·check 가 생겼다')
+    assert.match(sql, /insert into public\.schema_version \(version\) values \(34\)/)
+  })
+
+  check('G-CY2 ★ 엔진 — 매수·매도 신호와 주문 레코드에 strategyKey·name (포지션은 snake strategy_key 원천)', () => {
+    const risk = cyStrip(cyRead('engine/risk.mjs'))
+    assert.match(risk, /strategyKey: candidate\.strategyKey \?\? null,\s*name: candidate\.name \?\? null,/, '매수 신호에 전략 키·이름이 없다')
+    assert.match(risk, /strategyKey: position\.strategy_key \?\? null,\s*name: position\.name \?\? null,/, '매도 신호가 포지션의 진입 당시 전략 키를 싣지 않는다')
+    assert.doesNotMatch(risk, /position\.strategyKey/, '포지션 필드는 snake strategy_key 다(camel 은 없는 필드 — 영구 null)')
+    const ex = cyStrip(cyRead('engine/executor.mjs'))
+    const n = (ex.match(/strategyKey: signal\.strategyKey \?\? null,\s*name: signal\.name \?\? null,/g) ?? []).length
+    assert.equal(n, 2, '주문 레코드·ORDER_TIMEOUT 레코드 두 곳에 strategyKey·name 이 있어야 한다')
+    // 값 — 판정 필드는 그대로이고 기록 필드만 붙는다(손절 · 일일손실 청산 두 매도 경로)
+    const pos = { ticker: '005930', name: '삼성전자', qty: 10, avgPrice: 100, strategy_key: 'rsi2-pullback', strategyTag: 'UPTREND', stopLoss: { price: 95 }, takeProfit: [] }
+    const sl = evaluateHolding(pos, 90).signal
+    assert.deepEqual(
+      { side: sl.side, qty: sl.qty, market: sl.market, price: sl.price, reason: sl.reason, strategyTag: sl.strategyTag, strategyKey: sl.strategyKey, name: sl.name },
+      { side: 'sell', qty: 10, market: true, price: null, reason: REASON.STOP_LOSS, strategyTag: 'UPTREND', strategyKey: 'rsi2-pullback', name: '삼성전자' },
+    )
+    const legacy = evaluateHolding({ ...pos, strategy_key: undefined, name: undefined }, 90).signal
+    assert.equal(legacy.strategyKey, null, '옛 포지션(키 없음)은 null — 지어내지 않는다')
+    assert.equal(legacy.name, null)
+    assert.equal(legacy.qty, 10, '기록 필드 부재가 판정을 바꾸지 않는다')
+    const dl = dailyLossExitSignals([pos])[0]
+    assert.equal(dl.strategyKey, 'rsi2-pullback')
+    assert.equal(dl.reason, REASON.DAILY_LOSS_LIQUIDATE)
+  })
+
+  await check('G-CY3 ★★ 묶음 — 키 > 국면 > 미분류 · 지표 숫자가 다른 태그도 한 갈래 · 순서 고정 · 풀어쓰기', async () => {
+    const esbuild = (await import('node:module')).createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'frontend', 'node_modules', 'esbuild'))
+    for (const root of ['frontend/src/lib', 'gui/renderer/src/shared/lib']) {
+      const out = esbuild.buildSync({ entryPoints: [join(REPO_ROOT_PATH, root, 'signalRadar.ts')], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent', external: ['../../types/daemon'] })
+      const mod = await import('data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].text).toString('base64'))
+      const base = { tracking_status: 'done', captured_price: 100, horizon_close: 110, capture_date: '2026-10-01', entered: false, hit_stop: false, hit_target: false }
+      const tabs = mod.strategyTabs([
+        { ...base, ticker: 'A', strategy_key: 'k1', strategy_tag: 'UPTREND · 20일선 +2.1%' },
+        { ...base, ticker: 'B', strategy_key: 'k1', strategy_tag: 'UPTREND · 20일선 +4.8%' },
+        { ...base, ticker: 'C', strategy_key: null, strategy_tag: 'SIDEWAYS · 20일선 −1.2%' },
+        { ...base, ticker: 'D', strategy_key: null, strategy_tag: 'UPTREND · 20일선 +6.0%' },
+        { ...base, ticker: 'E', strategy_key: null, strategy_tag: null },
+      ], [{ strategy_key: 'k1', display_name: '전략1' }])
+      assert.deepEqual(tabs.map((t) => [t.label, t.count]), [['전체', 5], ['전략1', 2], ['상승장 · 전략 기록 없음', 1], ['횡보장 · 전략 기록 없음', 1], ['미분류', 1]], `${root}: 묶음·순서`)
+    }
+    const sg = esbuild.buildSync({ entryPoints: [join(REPO_ROOT_PATH, 'frontend/src/lib/strategyGroup.ts')], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent' })
+    const g = await import('data:text/javascript;base64,' + Buffer.from(sg.outputFiles[0].text).toString('base64'))
+    assert.equal(g.plainTagDetail('UPTREND · 20일선 +2.1% · 5일 +1.5%'), '상승장 · 20일 평균선보다 2.1% 위 · 최근 5일 +1.5%')
+    assert.equal(g.plainTagDetail('CORRECTION · 20일선 -3.4%'), '조정장 · 20일 평균선보다 3.4% 아래')
+    assert.equal(g.plainTagDetail('알수없음 · 무엇 9%'), '알수없음 · 무엇 9%', '모르는 조각은 원문(버리지 않는다)')
+    assert.equal(g.groupLabel('key:없는키', []), '없는키', '이름을 못 찾으면 키 원문')
+  })
+
+  check('G-CY4 읽기 — 두 fills 조인이 orders 를 * 로 읽는다(컬럼 이름 나열 0 · v34 미만 DB 400 방지)', () => {
+    const web = cyStrip(cyRead('frontend/src/lib/fillsQuery.ts'))
+    const gui = cyStrip(cyRead('gui/main/fills.ts'))
+    assert.match(web, /\.from\('orders'\)\s*\.select\('\*'\)/, '웹 orders 조인이 * 가 아니다')
+    assert.match(gui, /'orders',\s*`select=\*&dry_run=/, 'GUI orders 조인이 * 가 아니다')
+    for (const [n, s] of [['web', web], ['gui', gui]]) assert.doesNotMatch(s, /select[=(']+\s*['`]?ord_no,/, `${n}: orders 컬럼을 이름으로 고른다`)
+    // 표가 실제로 이름·전략 키를 쓴다(배선)
+    for (const root of ['frontend/src', 'gui/renderer/src/shared']) {
+      const t = cyStrip(cyRead(`${root}/components/TrackRecordTable.tsx`))
+      assert.match(t, /r\.name \?\? names\?\.\[r\.ticker\] \?\? null/, `${root}: 종목명 원천 순서`)
+      assert.match(t, /r\.strategy_key \? strategyName\(r\.strategy_key, strategyNames\)/, `${root}: 전략 이름`)
+    }
+  })
+
+  check('G-CY5 두 트리 동형 — strategyGroup.ts · SignalRadarList(.tsx·.module.css) 바이트 동일', () => {
+    for (const rel of ['lib/strategyGroup.ts', 'components/SignalRadarList.tsx', 'components/SignalRadarList.module.css']) {
+      assert.equal(cyRead(`frontend/src/${rel}`), cyRead(`gui/renderer/src/shared/${rel}`), `${rel} 두 벌이 갈라졌다`)
+    }
+    // GUI CSS 컨벤션 — --space-* 토큰 금지(GUI 에 없어 0 으로 접힌다)
+    assert.doesNotMatch(cyRead('frontend/src/components/SignalRadarList.module.css'), /var\(--space-/)
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

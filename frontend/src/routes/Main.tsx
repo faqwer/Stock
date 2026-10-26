@@ -18,6 +18,7 @@ import { ThemeToggle } from '../components/ThemeToggle'
 import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
 import { useOperatingRules } from '../hooks/useOperatingRules'
+import { namesByTicker } from '../lib/strategyGroup'
 import { useNow } from '../hooks/useNow'
 import { usePositions } from '../hooks/usePositions'
 import { useFills } from '../hooks/useFills'
@@ -128,7 +129,14 @@ export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) 
     {
       key: 'record',
       label: '전략 성과',
-      render: () => <TrackRecordCard key={dryRun ? 'dry' : 'live'} state={fills} />,
+      render: () => (
+        <TrackRecordCard
+          key={dryRun ? 'dry' : 'live'}
+          state={fills}
+          strategyNames={rules.data?.strategies ?? null}
+          names={namesByTicker(positions.data, watchlist.data, signals.data)}
+        />
+      ),
     },
     {
       // 날짜별 매도 실현 손익 — 실거래 고정(드라이런 토글과 무관). 조회 훅은 **탭 안**에 있어
@@ -142,7 +150,7 @@ export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) 
       // "게이트가 좋은 종목을 걸러낸 건 아닌가" 를 판단할 수 있다(탭이 이웃한 이유).
       key: 'radar',
       label: '신호 레이더',
-      render: () => <SignalRadarCard state={signals} />,
+      render: () => <SignalRadarCard state={signals} strategies={rules.data?.strategies ?? null} />,
     },
     {
       key: 'rules',

@@ -29,6 +29,8 @@ export interface SignalRow {
   market: string | null
   source: string | null
   strategy_tag: string | null
+  /** 포착 전략 키(후보 CY · v34). 0034 이전 행·v34 미만 DB 는 null/undefined. */
+  strategy_key?: string | null
   rationale: string | null
   regime: string | null
   captured_price: number

@@ -808,7 +808,7 @@ async function drainOnce() {
         //   볼모로 잡으면 안 된다**(바로 위 포착가 블록과 같은 규약).
         if (state.schemaVersion >= 12 && Array.isArray(claimed) && claimed.length > 0) {
           const candidate = state.signalMeta?.byTicker?.get(ticker)
-          const row = candidate ? signalRow(candidate, state.signalMeta, price, state.dryRun) : null
+          const row = candidate ? signalRow(candidate, state.signalMeta, price, state.dryRun, state.schemaVersion) : null
           if (row) {
             try {
               await insertIgnoreDuplicates(cfg, 'signals', [row])
@@ -890,7 +890,7 @@ async function pushTrades(cfg) {
     const cursor = readCursor() ?? 0
     if (cursor >= records.length) return
 
-    const rows = tradeRows(records.slice(cursor))
+    const rows = tradeRows(records.slice(cursor), state.schemaVersion)
     skipped = rows.skipped
     // orders가 먼저다. fills.ord_no가 가리킬 주문이 먼저 있어야 화면 조인이 비지 않는다.
     // ⛔ `client_key` 를 빼지 마라(`CE`) — 생략하면 충돌 대상이 PK 라 중복 재전송이 409 로 영구 실패한다.

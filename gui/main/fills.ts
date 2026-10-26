@@ -49,6 +49,9 @@ export interface FillRow {
   /** 조인 결과. `orders` 를 못 읽었으면 null 이다. */
   reason: string | null
   strategy_tag: string | null
+  /** 조인 결과(후보 CY · v34). 0034 이전 주문·v34 미만 DB 는 null — 지어내지 않는다. */
+  strategy_key: string | null
+  name: string | null
 }
 
 export interface FillsResult {
@@ -82,6 +85,8 @@ export function readLocalCommissionPct(roots: Roots): unknown {
 interface OrderMeta {
   reason: string | null
   strategy_tag: string | null
+  strategy_key?: string | null
+  name?: string | null
 }
 
 export async function readFills(roots: Roots, dryRun: boolean): Promise<FillsResult> {
@@ -109,7 +114,8 @@ export async function readFills(roots: Roots, dryRun: boolean): Promise<FillsRes
     const res = await selectRows<{ ord_no: string | null; ticker: string } & OrderMeta>(
       roots.data,
       'orders',
-      `select=ord_no,reason,strategy_tag,ticker&dry_run=is.${dryRun}&ord_no=in.(${encodeURIComponent(list)})`,
+      // ★ `*` 다(후보 CY) — 컬럼을 이름으로 고르면 v34 미만 DB 에서 strategy_key·name 이 없어 400 → 조인 통째 실패.
+      `select=*&dry_run=is.${dryRun}&ord_no=in.(${encodeURIComponent(list)})`,
     )
     if (res.error || !res.rows) {
       ordersJoinFailed = true
@@ -121,13 +127,21 @@ export async function readFills(roots: Roots, dryRun: boolean): Promise<FillsRes
       orderMap.set(`${o.ord_no}|${o.ticker}`, {
         reason: o.reason ?? null,
         strategy_tag: o.strategy_tag ?? null,
+        strategy_key: o.strategy_key ?? null,
+        name: o.name ?? null,
       })
     }
   }
 
   const joined = fills.map((f) => {
     const meta = f.ord_no ? orderMap.get(`${f.ord_no}|${f.ticker}`) : undefined
-    return { ...f, reason: meta?.reason ?? null, strategy_tag: meta?.strategy_tag ?? null }
+    return {
+      ...f,
+      reason: meta?.reason ?? null,
+      strategy_tag: meta?.strategy_tag ?? null,
+      strategy_key: meta?.strategy_key ?? null,
+      name: meta?.name ?? null,
+    }
   })
 
   return { fills: joined, limitReached, ordersJoinFailed, commissionPct: readLocalCommissionPct(roots), error: null }

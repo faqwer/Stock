@@ -195,6 +195,8 @@ export async function executeSignal(signal, { dryRun = false, heldQty = null, ba
           market: !!signal.market,
           reason: signal.reason,
           strategyTag: signal.strategyTag ?? null,
+          strategyKey: signal.strategyKey ?? null,
+          name: signal.name ?? null,
           orderId: null,
           orgNo: null,
           dryRun,
@@ -216,6 +218,9 @@ export async function executeSignal(signal, { dryRun = false, heldQty = null, ba
     market: !!signal.market,
     reason: signal.reason,
     strategyTag: signal.strategyTag ?? null,
+    // 후보 CY — 미러가 orders.strategy_key·name 으로 싣는다(표시 전용 · 판정 무관).
+    strategyKey: signal.strategyKey ?? null,
+    name: signal.name ?? null,
     orderId: orderResult.orderId,
     orgNo: orderResult.orgNo,
     dryRun,

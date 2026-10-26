@@ -147,6 +147,9 @@ export interface Fill {
 export interface FillWithOrder extends Fill {
   reason: string | null
   strategy_tag: string | null
+  /** 조인 결과(후보 CY · v34). 0034 이전 주문·v34 미만 DB 는 null — 지어내지 않는다. */
+  strategy_key: string | null
+  name: string | null
 }
 
 export interface DailyRisk {
@@ -273,6 +276,8 @@ export interface Signal {
   market: string | null
   source: string | null
   strategy_tag: string | null
+  /** 포착 전략 키(후보 CY · v34). 0034 이전 행·v34 미만 DB 는 null/undefined — `!= null` 로 가른다. */
+  strategy_key?: string | null
   rationale: string | null
   regime: string | null
   /** 포착 당시 가격. 불변이고 항상 있다(스키마가 not null + 양수를 강제한다). */

@@ -71,7 +71,7 @@ node scripts/seed-strategies.mjs
 #   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요 · 건수는 2026-09-30 실측)
-node scripts/test-gate.mjs                # 1038건(2026-10-26 · G-AT1 ⓒ~ⓔ → 제거 잠금 1건 · Linux 는 O-3 1건 ❌ 이 기준선). 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 1043건(2026-10-26 · G-CY1~5 추가 · Linux 는 O-3 1건 ❌ 이 기준선). 선행: npm --prefix gui run build:main
                                           #   Node 하한 22.13+/23.2+ (G-AT1 ⓓ 가 node:module.stripTypeScriptTypes 를 쓴다)
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
                                           #   ⚠️ Linux(클라우드 컨테이너)에서는 O-3 "손자도 남지 않는다" 1건이 항상 ❌ — 환경 차이(아래 CLAUDE.md 함정) · 그 1건만이면 기준선이다
@@ -82,7 +82,7 @@ node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run 
                                           #   (QR payload 케이스가 gui/dist/main/qrOnboarding.js를 읽는다)
 node scripts/test-glossary.mjs            # 14건. 선행 없음 — shared/glossary.json을 직접 읽는다
 node scripts/test-account-lock.mjs        # 36건. 선행 없음 — 잠금 디렉터리를 주입해 tmpdir을 안 건드린다
-node scripts/test-track-record.mjs        # 74건. 선행: npm --prefix frontend install
+node scripts/test-track-record.mjs        # 75건. 선행: npm --prefix frontend install
                                           #   (esbuild로 .ts를 메모리에서 import — 빌드 산출물이 안 남는다)
 node scripts/test-pnl-calendar.mjs        # 43건(후보 CI·CK · 웹·GUI 두 사본 값 단언 + 조회 필터). 선행: npm --prefix frontend install ·
                                           #   npm --prefix gui run build:main (gui/dist/main/pnlCalendar.js 의 필터를 fetch 스텁으로 잰다)
@@ -91,7 +91,7 @@ node scripts/test-candle-geometry.mjs     # 64건(32케이스 × 2사본). 선�
                                           #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
 node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run build:main
                                           #   (gui/dist/main/candles.js 에서 readCandles 를 꺼내 path traversal 검증)
-node scripts/test-signal-radar.mjs        # 22건. 선행: npm --prefix frontend install
+node scripts/test-signal-radar.mjs        # 28건. 선행: npm --prefix frontend install
                                           #   (신호 레이더 집계 — 모르는 값을 0으로 접지 않는지)
 node scripts/test-command-queue.mjs       # 48건(⚠️ 2026-10-21 현재 4건 실패 — 데몬 진입 조건문 모양이 바뀌어 소스 grep 단언이 낡았다 · CV 이전 HEAD 에서도 동일 · 동작은 유지). 선행 없음 — 명령 큐 claim-then-execute 원자성 · STOP/START
 node scripts/test-eodexit-settle.mjs      # 12건. 선행 없음 — eodExit 판정 + settle-day 실현손익 재작성

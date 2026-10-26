@@ -93,14 +93,18 @@ export async function fetchFills(
 
   const ordNos = [...new Set(fills.map((f) => f.ord_no).filter((v): v is string => v != null))]
 
-  const orderMap = new Map<string, { reason: string | null; strategy_tag: string | null }>()
+  const orderMap = new Map<
+    string,
+    { reason: string | null; strategy_tag: string | null; strategy_key: string | null; name: string | null }
+  >()
   let ordersJoinFailed = false
 
   for (let i = 0; i < ordNos.length; i += ORD_CHUNK) {
     const chunk = ordNos.slice(i, i + ORD_CHUNK)
     const ordersRes = await c
       .from('orders')
-      .select('ord_no, reason, strategy_tag, ticker')
+      // ★ `*` 다(후보 CY) — 컬럼을 이름으로 고르면 v34 미만 DB 에서 strategy_key·name 이 없어 400 → 조인 통째 실패.
+      .select('*')
       .eq('dry_run', dryRun)
       .in('ord_no', chunk)
 
@@ -116,13 +120,21 @@ export async function fetchFills(
       orderMap.set(`${o.ord_no}|${o.ticker}`, {
         reason: o.reason ?? null,
         strategy_tag: o.strategy_tag ?? null,
+        strategy_key: o.strategy_key ?? null,
+        name: o.name ?? null,
       })
     }
   }
 
   const joined: FillWithOrder[] = fills.map((f) => {
     const meta = f.ord_no ? orderMap.get(`${f.ord_no}|${f.ticker}`) : undefined
-    return { ...f, reason: meta?.reason ?? null, strategy_tag: meta?.strategy_tag ?? null }
+    return {
+      ...f,
+      reason: meta?.reason ?? null,
+      strategy_tag: meta?.strategy_tag ?? null,
+      strategy_key: meta?.strategy_key ?? null,
+      name: meta?.name ?? null,
+    }
   })
 
   return { data: { fills: joined, limitReached, ordersJoinFailed, commissionPct: await commissionP }, error: null }

@@ -14,6 +14,7 @@ import {
   type TrackMetrics,
 } from '../lib/trackRecord'
 import { netTotals, rateLine, readCommissionPct } from '../lib/tradeCosts'
+import type { StrategyNameRow } from '../lib/strategyGroup'
 import { TrackRecordChart } from './TrackRecordChart'
 import { TrackRecordStrategies } from './TrackRecordStrategies'
 import { TrackRecordMonthly } from './TrackRecordMonthly'
@@ -39,14 +40,24 @@ const COMMISSION_UNSET = '수수료율 미동기화 — GUI 에서 설정 후 �
  * 세션 3, 월별 성과 표는 세션 4 가 이 카드 안에 붙인다 — 자리는 지금 잡아 둔다(§1.11:
  * 첫 매매 후 카드 높이가 갑자기 늘어나면 스크롤 위치 예측이 깨진다).
  */
-export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }) {
+export function TrackRecordCard({
+  state,
+  strategyNames,
+  names,
+}: {
+  state: PolledState<FillsSnapshot>
+  /** 전략 이름 원천(후보 CY) — 이미 로드된 운용 원칙의 전략 목록. 새 조회 없음. */
+  strategyNames?: StrategyNameRow[] | null
+  /** 티커 → 종목명 보조 사전 — 주문에 이름이 없는 옛 체결용(같은 화면이 이미 읽은 보유·포착·신호에서). */
+  names?: Record<string, string> | null
+}) {
   const { data, error, loading } = state
   const allFills = data?.fills
 
   // 전략 선택(T-1b §1.4). 저장하지 않는다 — 새로고침하면 전체로 돌아온다.
   // 드라이런 파티션 전환 시 초기화는 `Main` 이 key 로 재마운트해 처리한다(§2 불변식 4).
   const [selected, setSelected] = useState<StrategySelection>({ kind: 'all' })
-  const strategies = useMemo(() => summarizeStrategies(allFills ?? []), [allFills])
+  const strategies = useMemo(() => summarizeStrategies(allFills ?? [], strategyNames), [allFills, strategyNames])
 
   // 고른 전략이 목록에서 사라질 수 있다(폴링 사이에 데이터가 바뀌면). 그때 빈 화면을
   // 보여주는 대신 전체로 되돌린다 — 사용자가 아무것도 안 했는데 화면이 비면 고장으로 읽힌다.
@@ -219,7 +230,7 @@ export function TrackRecordCard({ state }: { state: PolledState<FillsSnapshot> }
               {rows.length > 0 && <span className={panels.cardMeta}>최근 {rows.length}건</span>}
             </div>
             {rows.length > 0 ? (
-              <TrackRecordTable rows={rows} />
+              <TrackRecordTable rows={rows} strategyNames={strategyNames} names={names} />
             ) : (
               <p className={panels.empty}>체결 이력이 없습니다.</p>
             )}

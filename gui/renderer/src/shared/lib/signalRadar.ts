@@ -1,4 +1,5 @@
 import type { SignalRow as Signal } from '../../types/daemon'
+import { groupKeyOf, groupLabel, sortGroupKeys, UNTAGGED, type GroupKey, type StrategyNameRow } from './strategyGroup'
 
 /**
  * 신호 레이더 집계 — **순수 함수** (GUI 판).
@@ -90,16 +91,16 @@ export function summarize(signals: Signal[]): RadarSummary {
  * **승률·평균은 전략마다 다르다** — 뭉쳐 놓으면 "어느 선발 규칙이 맞았나" 에 답할 수 없다
  * (T-1b 가 전략 성과에서 같은 이유로 전략 선택 줄을 붙였다).
  *
- * `strategy_tag` 는 계획이 붙인 사람이 읽는 태그이고(`positions.strategy_key` 와 다른
- * 네임스페이스다), 없을 수도 있다 — 그때는 **미분류로 따로 센다**. 전체에 섞어 버리면
- * 태그가 빠진 신호가 조용히 사라진다.
+ * 묶음은 `strategyGroup.ts::groupKeyOf` 하나가 정한다(후보 CY) — **전략 키 > 국면 > 미분류**.
+ * 옛날처럼 `strategy_tag` 원문으로 묶으면 지표 숫자가 종목마다 달라 종목 하나가 갈래 하나가 됐다.
+ * 선택의 `tag` 자리에는 태그 원문이 아니라 **묶음 키**가 들어간다.
  */
 
-export type SignalSelection = { kind: 'all' } | { kind: 'tag'; tag: string } | { kind: 'untagged' }
+export type SignalSelection = { kind: 'all' } | { kind: 'tag'; tag: GroupKey } | { kind: 'untagged' }
 
 export const ALL_SIGNALS: SignalSelection = { kind: 'all' }
 
-/** 선택을 비교·식별하는 문자열 키. 실제 태그와 충돌하지 않게 접두사를 붙인다. */
+/** 선택을 비교·식별하는 문자열 키. 실제 묶음 키와 충돌하지 않게 접두사를 붙인다. */
 export function selectionKey(sel: SignalSelection): string {
   return sel.kind === 'tag' ? `tag:${sel.tag}` : sel.kind
 }
@@ -110,8 +111,9 @@ export function sameSelection(a: SignalSelection, b: SignalSelection): boolean {
 
 export function matchesSelection(s: Signal, sel: SignalSelection): boolean {
   if (sel.kind === 'all') return true
-  if (sel.kind === 'untagged') return !s.strategy_tag
-  return s.strategy_tag === sel.tag
+  const k = groupKeyOf(s)
+  if (sel.kind === 'untagged') return k === UNTAGGED
+  return k === sel.tag
 }
 
 export function filterBySelection(signals: Signal[], sel: SignalSelection): Signal[] {
@@ -130,12 +132,12 @@ export interface StrategyTab {
 }
 
 /**
- * 전략 선택 줄에 놓을 갈래들.
+ * 전략 요약 표의 갈래들.
  *
- * **순서는 고정이다** — 전체 → 태그 오름차순 → 미분류(T-1b §2 불변식 2와 같은 규약).
- * 성과순으로 정렬하면 5분 폴링마다 칩이 자리를 옮겨 방금 누른 것을 다시 찾아야 한다.
+ * **순서는 고정이다** — 전체 → 전략(이름순) → 국면(전략 기록 없음) → 미분류(`sortGroupKeys`).
+ * 성과순으로 정렬하면 5분 폴링마다 줄이 자리를 옮겨 방금 누른 것을 다시 찾아야 한다.
  */
-export function strategyTabs(signals: Signal[]): StrategyTab[] {
+export function strategyTabs(signals: Signal[], strategies?: StrategyNameRow[] | null): StrategyTab[] {
   const list = signals ?? []
   const tabOf = (selection: SignalSelection, label: string): StrategyTab => {
     const rows = filterBySelection(list, selection)
@@ -150,10 +152,13 @@ export function strategyTabs(signals: Signal[]): StrategyTab[] {
     }
   }
 
-  const tags = [...new Set(list.map((s) => s.strategy_tag).filter((t): t is string => !!t))].sort()
-  const tabs = [tabOf(ALL_SIGNALS, '전체'), ...tags.map((t) => tabOf({ kind: 'tag', tag: t }, t))]
-  if (list.some((s) => !s.strategy_tag)) tabs.push(tabOf({ kind: 'untagged' }, '미분류'))
-  return tabs
+  const keys = sortGroupKeys(list.map(groupKeyOf), strategies)
+  return [
+    tabOf(ALL_SIGNALS, '전체'),
+    ...keys.map((k) =>
+      k === UNTAGGED ? tabOf({ kind: 'untagged' }, groupLabel(k, strategies)) : tabOf({ kind: 'tag', tag: k }, groupLabel(k, strategies)),
+    ),
+  ]
 }
 
 /**
@@ -180,4 +185,58 @@ export function sortSignals(signals: Signal[]): Signal[] {
     if (a.capture_date !== b.capture_date) return a.capture_date < b.capture_date ? 1 : -1
     return a.ticker.localeCompare(b.ticker)
   })
+}
+
+/* ── 목록 필터·정렬·날짜 묶음 (후보 CY §2.3) ─────────────────────
+ *
+ * 포착이 쌓이면 한 줄짜리 카드 더미가 읽히지 않았다. 결과로 거르고, 수익률로 줄 세우고,
+ * 최신순일 때는 날짜 머리줄로 묶는다. **집계(`summarize`)는 이 필터를 타지 않는다** — 요약 숫자는
+ * 고른 전략의 전체를 말하고, 필터는 목록을 좁히는 도구일 뿐이다.
+ */
+
+export type OutcomeFilter = 'all' | 'target' | 'stop' | 'notEntered'
+export type SignalSort = 'recent' | 'returnDesc' | 'returnAsc'
+
+/** 결과 필터. `hit_*`·`entered` 가 null(판정 불가)이면 해당 필터에 넣지 않는다 — 추측하지 않는다. */
+export function filterByOutcome(signals: Signal[], f: OutcomeFilter): Signal[] {
+  const list = signals ?? []
+  if (f === 'target') return list.filter((s) => s.hit_target === true)
+  if (f === 'stop') return list.filter((s) => s.hit_stop === true)
+  if (f === 'notEntered') return list.filter((s) => s.entered === false)
+  return list
+}
+
+/**
+ * 정렬. 수익률 정렬에서 채점 불가(수익률 null)는 **맨 뒤**다 — 0% 로 접어 가운데 끼우지 않는다.
+ * 같은 값이면 최신순 규칙(`sortSignals`)으로 고정한다(폴링마다 순서가 흔들리지 않게).
+ */
+export function sortListed(signals: Signal[], sort: SignalSort): Signal[] {
+  const base = sortSignals(signals)
+  if (sort === 'recent') return base
+  const dir = sort === 'returnDesc' ? -1 : 1
+  return base
+    .map((s, i) => ({ s, i, r: returnPct(s) }))
+    .sort((a, b) => {
+      if (a.r == null && b.r == null) return a.i - b.i
+      if (a.r == null) return 1
+      if (b.r == null) return -1
+      return a.r === b.r ? a.i - b.i : (a.r - b.r) * dir
+    })
+    .map((x) => x.s)
+}
+
+export interface DayGroup {
+  date: string
+  signals: Signal[]
+}
+
+/** 이미 정렬된 목록을 포착일로 잘라 묶는다(순서 보존). */
+export function groupByDate(signals: Signal[]): DayGroup[] {
+  const out: DayGroup[] = []
+  for (const s of signals ?? []) {
+    const last = out[out.length - 1]
+    if (last && last.date === s.capture_date) last.signals.push(s)
+    else out.push({ date: s.capture_date, signals: [s] })
+  }
+  return out
 }

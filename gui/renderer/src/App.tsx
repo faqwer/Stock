@@ -41,6 +41,7 @@ import { useDailyRisk } from './hooks/useDailyRisk'
 import { useSignals } from './hooks/useSignals'
 import { useFills } from './hooks/useFills'
 import { useBoard } from './hooks/useBoard'
+import { namesByTicker } from './shared/lib/strategyGroup'
 import { useNow } from './hooks/useNow'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
@@ -286,7 +287,14 @@ export default function App() {
       //   드라이런에서 고른 전략이 실거래 화면에 남으면 없는 전략을 고른 상태가 된다.
       key: 'record',
       label: '전략 성과',
-      render: () => <TrackRecordCard key={riskDryRun ? 'dry' : 'live'} state={fillsState} />,
+      render: () => (
+        <TrackRecordCard
+          key={riskDryRun ? 'dry' : 'live'}
+          state={fillsState}
+          strategyNames={rules.data?.strategies ?? null}
+          names={namesByTicker(board.positions.rows, board.watchlist.rows, signals.rows)}
+        />
+      ),
     },
     {
       // 날짜별 매도 실현 손익(웹과 같은 화면 · 후보 CI). 실거래 고정 — `riskDryRun` 과 무관.
@@ -305,6 +313,7 @@ export default function App() {
           loading={signals.loading}
           error={signals.error}
           dryRun={riskDryRun}
+          strategies={rules.data?.strategies ?? null}
         />
       ),
     },

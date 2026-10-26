@@ -631,10 +631,18 @@ t('I-27 입력 배열을 뒤집지 않는다 (같은 배열을 집계도 쓴다)
 // K. 전략별 성과 (T-1b §1.2~1.4)
 // ---------------------------------------------------------------------------
 
-const tagged = (tag, pnl, extra = {}) =>
-  fill({ strategy_tag: tag, pnl, ord_no: `O${Math.random()}`, ...extra })
+// 후보 CY — 카드 축은 strategy_key 다(태그 원문 아님). 태그에는 종목마다 다른 지표 숫자를 일부러 넣는다.
+let tagSeq = 0
+const tagged = (key, pnl, extra = {}) =>
+  fill({
+    strategy_key: key,
+    strategy_tag: key ? `UPTREND · 20일선 +${(tagSeq++ % 7) + 0.5}%` : null,
+    pnl,
+    ord_no: `O${Math.random()}`,
+    ...extra,
+  })
 
-t('K-37 카드는 전체 → 태그 오름차순 고정 (성과순 아님)', () => {
+t('K-37 카드는 전체 → 전략 이름순 고정 (성과순 아님)', () => {
   const rows = summarizeStrategies([
     tagged('zeta', 5000),
     tagged('alpha', 1000),
@@ -696,11 +704,23 @@ t('K-40 지표에 안 들어가는 체결은 카드도 만들지 않는다', () 
 t('K-41 filterByStrategy 가 올바른 부분집합을 낸다', () => {
   const fills = [tagged('a', 1000), tagged('b', 2000), tagged(null, 3000)]
   assert.equal(filterByStrategy(fills, { kind: 'all' }).length, 3)
-  assert.equal(filterByStrategy(fills, { kind: 'tag', tag: 'a' }).length, 1)
-  assert.equal(filterByStrategy(fills, { kind: 'tag', tag: '없는태그' }).length, 0)
+  assert.equal(filterByStrategy(fills, { kind: 'tag', tag: 'key:a' }).length, 1)
+  assert.equal(filterByStrategy(fills, { kind: 'tag', tag: 'key:없는키' }).length, 0)
   const un = filterByStrategy(fills, { kind: 'untagged' })
   assert.equal(un.length, 1)
   assert.equal(un[0].pnl, 3000)
+})
+
+t('K-44 ★ CY — 지표 숫자가 다른 태그도 한 카드로 묶인다(키 없는 옛 체결은 국면 · 전략 기록 없음)', () => {
+  const old = (tag, pnl) => fill({ strategy_tag: tag, pnl, ord_no: `O${Math.random()}` })
+  const rows = summarizeStrategies([
+    old('UPTREND · 20일선 +2.1% · 5일 +1.5%', 1000),
+    old('UPTREND · 20일선 +4.8% · 5일 +3.2%', 2000),
+    tagged('rsi2-pullback', 500),
+  ], [{ strategy_key: 'rsi2-pullback', display_name: 'RSI(2) 눌림목' }])
+  assert.deepEqual(rows.map((r) => r.label), ['전체', 'RSI(2) 눌림목', '상승장 · 전략 기록 없음'])
+  assert.equal(rows[2].totalPnlKrw, 3000)
+  assert.equal(rows[2].tradeCount, 2)
 })
 
 t('K-42 빈 입력 → 전체 카드 하나, 값은 전부 null', () => {
