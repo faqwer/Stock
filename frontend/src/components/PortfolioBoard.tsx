@@ -30,6 +30,7 @@ import type { PolledState } from '../hooks/usePolled'
 import { useDragScroll } from '../hooks/useDragScroll'
 import type { Position, WatchlistItem } from '../lib/types'
 import { strategyDisplayName, type StrategyNameLookup } from '../lib/format'
+import { shortStrategyName } from '../lib/strategyGroup'
 import { BoardDetail } from './BoardDetail'
 import panels from './panels.module.css'
 import styles from './PortfolioBoard.module.css'
@@ -226,7 +227,9 @@ export function PortfolioBoard({ positions, watchlist, now, client, strategies }
             {watchList.map((w) => {
               const wv = watchlistPct(w)
               const isSelected = selected?.type === 'watchlist' && selected.ticker === w.ticker
-              const stratName = strategyDisplayName(w.strategy_key, strategies)
+              // 목록 줄은 짧은 이름 · 원래 이름은 title(2026-10-26 — "변동성 돌파 (래리 윌…" 로 잘렸다). 상세 배지는 원래 이름 그대로.
+              const stratFull = strategyDisplayName(w.strategy_key, strategies)
+              const stratName = stratFull == null ? null : shortStrategyName(stratFull)
               return (
                 <div
                   key={w.ticker}
@@ -243,7 +246,7 @@ export function PortfolioBoard({ positions, watchlist, now, client, strategies }
                 >
                   <div className={styles.rowLeft}>
                     <span className={styles.rowName}>{w.name ?? w.ticker}</span>
-                    <span className={styles.rowSub}>
+                    <span className={styles.rowSub} title={stratFull ?? undefined}>
                       {w.ticker}{stratName != null ? ` · ${stratName}` : ''}
                     </span>
                   </div>

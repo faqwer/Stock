@@ -61,7 +61,11 @@ export function groupKeyOf(row: GroupSource): GroupKey {
 export function strategyName(key: string, strategies: StrategyNameRow[] | null | undefined, short = false): string {
   const found = strategies?.find((s) => s.strategy_key === key)?.display_name
   const name = found != null && found !== '' ? found : key
-  if (!short) return name
+  return short ? shortStrategyName(name) : name
+}
+
+/** 표시 이름의 끝 괄호 보충을 뗀다(`변동성 돌파 (래리 윌리엄스 · k=0.5)` → `변동성 돌파`). 괄호만 있으면 그대로. */
+export function shortStrategyName(name: string): string {
   const cut = name.replace(/\s*\([^()]*\)\s*$/, '')
   return cut !== '' ? cut : name
 }
