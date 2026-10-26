@@ -26139,6 +26139,11 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
   // ── G-BK1 값 — 대표 픽스처 전부: 첫 글자 ∈ 등급 7종(매매는 REASON_KO 이모지) · 첫 줄 ≤ 30자 · 금지 요소 0건
   const fixtures = [
     ['buy', bkTpl.buyMessage({ ticker: '005930', name: '삼성전자', price: 78500, qty: 19, strategyTag: '20일선 돌파', regime: 'UPTREND', regimeConfidence: 0.7, rationale: '돌파', portfolioPct: 9.9, stopLoss: { price: 75400, pct: -3.9 }, tp1: { price: 82400, pct: 5, sellPct: 50 }, tp2: { price: 86300, pct: 10 }, riskReward: 1.5, mode: 'paper', ts })],
+    // 후보 CX — 매수 체결 확정 3갈래(전량 · 부분 · 0주 취소) · 체결가 불명
+    ['buy-fill', bkTpl.buyFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 19, filledQty: 19, price: 78500, limitPrice: 78500, market: false, mode: 'paper', ts })],
+    ['buy-fill-partial', bkTpl.buyFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 19, filledQty: 7, price: 78500, limitPrice: 78500, market: false, mode: 'paper', ts })],
+    ['buy-fill-zero', bkTpl.buyFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 19, filledQty: 0, price: null, limitPrice: 78500, market: false, mode: 'paper', ts })],
+    ['buy-fill-unpriced', bkTpl.buyFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 19, filledQty: 19, price: null, limitPrice: 78500, market: false, mode: 'paper', ts })],
     ['sell', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', price: 71000, qty: 10, reason: 'STOP_LOSS', strategyTag: '20일선 돌파', realizedPnl: -30000, realizedPnlPct: -4.1, holdingDays: 3, avgBuyPrice: 74000, mode: 'paper', ts })],
     ['sell-unknown', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', price: 74000, qty: 10, reason: 'EOD_LIQUIDATE', reasonLabel: '🔴 장전 손절선 하회 청산', pricingUnknown: true, mode: 'paper', ts })],
     ['reconcile', bkTpl.reconcileMessage({ untracked: [{ ticker: '028050', name: '삼성E&A', qty: 10, avgPrice: 30000 }], phantom: [{ ticker: '000660', name: 'SK하이닉스', fileQty: 3 }], qtyOver: [], qtyUnder: [], excludedCount: 1 }, { mode: 'paper', mirrorConfigured: true })],
@@ -26211,7 +26216,7 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
     const calls = d.match(/(?:buyMessage|sellMessage)\(\{[\s\S]*?\n\s*\}\),/g) ?? []
     assert.equal(calls.length, 3, `매매 알림 빌더 호출이 ${calls.length}건이다(매수 1 · 매도 2)`)
     for (const c of calls) assert.ok(c.includes('dryRun: DRY_RUN'), `매매 알림 호출에 dryRun 배선이 없다:\n${c.slice(0, 160)}`)
-    for (const fn of ['unconfirmedTimeoutMessage({', 'isolatedPendingMessage({']) {
+    for (const fn of ['unconfirmedTimeoutMessage({', 'isolatedPendingMessage({', 'buyFillMessage({']) {
       const i = d.indexOf(`notifySafe(${fn}`)
       assert.ok(i > 0 && d.slice(i, d.indexOf('\n', i)).includes('dryRun: DRY_RUN'), `${fn} 호출에 dryRun 배선이 없다`)
     }
@@ -29504,6 +29509,84 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     assert.equal(rr.code, undefined, 'ⓔ R:R 거부에 코드가 붙었다')
     const bp = agStripComments(readFileSync(AG_BUILD, 'utf8'))
     assert.equal((bp.match(/pushSkip\(skipped, reasons, r\.code \?\? 'PLAN_REJECTED', /g) ?? []).length, 2, 'ⓔ 두 호출부가 r.code ?? PLAN_REJECTED 가 아니다')
+  })
+}
+
+/**
+ * 후보 CX — 매수 알림 두 통(주문 · 체결 확정). 2026-10-26 유한양행: 09:04 지정가가 90초 미체결로 취소돼
+ * 0주로 확정·제거됐는데 알림은 주문 시점의 "매수 체결" 1통뿐이라 09:36 재주문이 중복 매수로 읽혔다.
+ */
+{
+  console.log('\n후보 CX — 매수 주문/체결 알림 분리 (G-CX1)')
+  const cxTpl = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'notify', 'templates.mjs')).href)
+  const ts = new Date('2026-10-26T00:04:03.000Z')
+
+  await check('G-CX1 ⓐ 템플릿 — 주문 알림 제목은 "매수 주문"(체결 아님) · 체결 확정 3갈래 문구', async () => {
+    const order = cxTpl.buyMessage({ ticker: '000100', name: '유한양행', price: 84300, qty: 11, stopLoss: { price: 80900, pct: -4 }, mode: 'paper', ts })
+    assert.match(order.split('\n')[0], /^🔵 매수 주문 — 유한양행\(000100\)$/)
+    assert.doesNotMatch(order, /체결  |매수 체결/, '주문 알림에 체결 표기가 남았다')
+    const full = cxTpl.buyFillMessage({ ticker: '000100', name: '유한양행', orderedQty: 11, filledQty: 11, price: 84300, limitPrice: 84300, market: false, mode: 'paper', ts })
+    assert.match(full, /^🔵 매수 체결 — 유한양행\(000100\)\n체결  84,300원 × 11주 = 927,300원\n/)
+    assert.doesNotMatch(full, /부분 체결/)
+    const part = cxTpl.buyFillMessage({ ticker: '000100', name: '유한양행', orderedQty: 11, filledQty: 4, price: 84300, limitPrice: 84300, market: false, mode: 'paper', ts })
+    assert.match(part, /체결  84,300원 × 4주 = 337,200원\n부분 체결 4\/11주 — 잔량은 취소됐습니다/)
+    const zero = cxTpl.buyFillMessage({ ticker: '000100', name: '유한양행', orderedQty: 11, filledQty: 0, price: null, limitPrice: 84300, market: false, mode: 'paper', ts })
+    assert.match(zero, /^ℹ️ 매수 미체결 — 유한양행\(000100\)\n주문  84,300원 × 11주 — 체결 0주\n/)
+    assert.doesNotMatch(zero, /매수 체결/, '0주 취소가 체결로 읽힌다')
+    assert.ok(zero.split('\n').at(-1).endsWith(' · 모의투자'))
+    assert.ok(cxTpl.buyFillMessage({ ticker: '000100', orderedQty: 11, filledQty: 0, market: false, mode: 'paper', dryRun: true, ts }).endsWith(' · 테스트'))
+  })
+
+  await check('G-CX1 ⓑ resolvePendingOrders — 0주 취소·전량 체결 매수가 buyFillsToNotify 로 나온다 · 매도는 안 나온다', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gate-cx-'))
+    try {
+      mkdirSync(join(tmp, 'state'), { recursive: true })
+      const script = [
+        `const ex = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'executor.mjs')).href)})`,
+        `const T0 = Date.parse('2026-10-26T00:04:03.000Z')`,
+        `const po = (id, side, o = {}) => ({ orderId: id, orgNo: '00950', side, qty: 11, price: 84300, market: false, reason: side === 'buy' ? 'PLAN_ENTRY_1' : 'STOP_LOSS', submittedAt: new Date(T0).toISOString(), attempts: 1, baseQty: side === 'buy' ? 0 : 11, ...o })`,
+        `const P = (t, side, id) => ({ ticker: t, name: 'N' + t, qty: 11, avgPrice: 84300, lastPrice: 84300, pendingOrder: po(id, side) })`,
+        `const execs = [`,
+        `  { orderId: 'A', ticker: '000100', side: 'buy', orderQty: 11, filledQty: 0, avgFillPrice: 0, canceled: true },`,
+        `  { orderId: 'B', ticker: '005930', side: 'buy', orderQty: 11, filledQty: 11, avgFillPrice: 84300, canceled: false },`,
+        `  { orderId: 'C', ticker: '000660', side: 'sell', orderQty: 11, filledQty: 11, avgFillPrice: 85000, canceled: false },`,
+        `]`,
+        `const r = await ex.resolvePendingOrders([P('000100', 'buy', 'A'), P('005930', 'buy', 'B'), P('000660', 'sell', 'C')], { now: T0 + 30_000, fetchExecutions: async () => execs, fetchSummary: async () => { throw new Error('호출 금지') }, fetchBalance: async () => { throw new Error('호출 금지') } })`,
+        `const empty = await ex.resolvePendingOrders([{ ticker: '1', qty: 1 }], {})`,
+        `console.log('RESULT ' + JSON.stringify({ buys: r.buyFillsToNotify, removed: r.removed, kept: r.positions.map((p) => p.ticker), emptyHas: Array.isArray(empty.buyFillsToNotify) }))`,
+      ].join('\n')
+      const sp = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: REPO_ROOT_PATH,
+        env: { ...process.env, STOCK_ROOT: tmp, KIS_BASE_URL: 'https://cx-gate.invalid', TRADING_MODE: 'paper', ORDER_UNCONFIRMED_MAX_SEC: '' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      assert.equal(sp.status, 0, sp.stderr + sp.stdout)
+      const line = sp.stdout.split('\n').find((l) => l.startsWith('RESULT '))
+      assert.ok(line, `결과 줄 없음:\n${sp.stdout}\n${sp.stderr}`)
+      const out = JSON.parse(line.slice(7))
+      assert.deepEqual(out.buys, [
+        { ticker: '000100', name: 'N000100', orderedQty: 11, filledQty: 0, price: null, limitPrice: 84300, market: false },
+        { ticker: '005930', name: 'N005930', orderedQty: 11, filledQty: 11, price: 84300, limitPrice: 84300, market: false },
+      ])
+      assert.deepEqual(out.removed.sort(), ['000100', '000660'], '0주 매수·전량 매도는 제거된다(기존 동작)')
+      assert.deepEqual(out.kept, ['005930'])
+      assert.equal(out.emptyHas, true, '조기 반환에도 buyFillsToNotify 배열이 있어야 한다')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  check('G-CX1 ⓒ 데몬 배선 — resolve 블록이 buyFillsToNotify 를 buyFillMessage 로 보낸다 · 주문 시점 빌더는 buyMessage 1곳', () => {
+    const d = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8').replace(/\r\n/g, '\n')
+    const i = d.indexOf('for (const b of r.buyFillsToNotify ?? [])')
+    assert.ok(i > 0, 'buyFillsToNotify 순회가 없다')
+    const body = d.slice(i, d.indexOf('\n      }\n', i))
+    assert.match(body, /notifySafe\(buyFillMessage\(\{ \.\.\.b, mode: MODE, dryRun: DRY_RUN, ts: new Date\(\) \}\)\)/)
+    // resolve 결과 처리 블록 안이어야 한다(밖이면 r 이 다른 값이다)
+    const j = d.indexOf('const r = await resolvePendingOrders(positionsData.positions')
+    assert.ok(j > 0 && j < i && i < d.indexOf('for (const u of r.unconfirmedExpired ?? [])'), 'buyFillsToNotify 순회 위치가 resolve 블록 밖이다')
+    assert.equal((d.match(/\bbuyMessage\(\{/g) ?? []).length, 1, '주문 시점 buyMessage 호출이 1곳이 아니다')
   })
 }
 

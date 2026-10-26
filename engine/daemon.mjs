@@ -57,7 +57,7 @@ import {
 import { cancel } from './kis/order.mjs'
 import { getBalance, getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as telegramConfigured, notifyBlock, sendText } from './notify/telegram.mjs'
-import { buyMessage, isolatedPendingMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
+import { buyFillMessage, buyMessage, isolatedPendingMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
 import {
   consumeLateMirrorActivation,
   initMirror,
@@ -852,6 +852,14 @@ async function tick() {
           log(`[${s.ticker}] 미확정→확정 매도 알림 생성 실패: ${e.message}`)
         }
       }
+      // 매수 체결 확정 알림 (후보 CX) — 0주 취소도 알린다(주문 알림만 남으면 재주문이 중복 매수로 보인다).
+      for (const b of r.buyFillsToNotify ?? []) {
+        try {
+          notifySafe(buyFillMessage({ ...b, mode: MODE, dryRun: DRY_RUN, ts: new Date() }))
+        } catch (e) {
+          log(`[${b.ticker}] 매수 체결 알림 생성 실패: ${e.message}`)
+        }
+      }
       // 미확정 상한 도달 (§③-4 · BO §3.4). 매수는 미접수 증명이면 제거 · 아니면 격리(가드 유지) ·
       // 매도는 pendingOrder 만 제거.
       for (const u of r.unconfirmedExpired ?? []) {
@@ -1068,16 +1076,16 @@ async function tick() {
         savePositions(positionsData)
         markTrades()
         if (timedOut) {
-          // ★ 미확정 진입 — 접수 여부 불명. "매수 체결" 알림은 오독을 부르므로 여기서 보내지
-          //   않는다. 매칭 성공 시에도 여기서는 알리지 않는다 — 미확정 매수의 확정 알림은
-          //   §③-3-d 의 매도 반환 규약과 대칭이지만 매수는 스펙 대상이 아니라 조용히 넘긴다
-          //   (§②-2: "알림은 이 지점에서 보내지 않는다"). 사용자는 대시보드로 확인한다.
+          // ★ 미확정 진입 — 접수 여부 불명. "매수 주문" 알림은 오독을 부르므로 여기서 보내지
+          //   않는다(§②-2). 매칭돼 체결이 확정되면 `buyFillsToNotify` 가 "매수 체결" 을 알리고(후보 CX),
+          //   상한 만료는 `unconfirmedTimeoutMessage` 가 알린다.
           log(
             `[${c.ticker}] 진입 주문 타임아웃 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록`,
           )
           continue
         }
         log(`[${c.ticker}] 진입 주문 전송 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price})`)
+        // 주문 시점 알림 — 제목은 "매수 주문"이다(후보 CX). 체결은 resolve 사이클의 buyFillMessage 가 따로 알린다.
         notifySafe(
           buyMessage({
             ticker: c.ticker,

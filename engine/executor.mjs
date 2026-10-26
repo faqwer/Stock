@@ -249,7 +249,8 @@ export function attachPending(positions, ticker, pending) {
  * 체결이 qty에 반영되지 않으면 포지션이 "유령"으로 남아, 이미 판 수량으로 재매도가 나가거나
  * 청산 완료를 주문 전송 사실로 대신 판정하게 된다. 그 우회가 감시 구멍을 만들었다.
  *
- * 2차 매수 pending 부착 계약(후보 BL 규칙 1 · 아직 그 경로는 없다): 기보유 포지션에 매수 pending 을 붙이는
+ * 2차 매수 pending 부착 계약(후보 BL 규칙 1 · 아직 그 경로는 없다 · 그 경로를 여는 스펙은 `buyFillMessage` 의 0주 문구
+ * "보유에 넣지 않았습니다" 도 기보유 기준으로 함께 고친다 — 후보 CX 리뷰 권고): 기보유 포지션에 매수 pending 을 붙이는
  * 경로는 `qty` 에 주문 수량을 **더하고**(qty = 기보유 + ordered) `avgPrice` 를 **건드리지 않는다**(기보유 평단
  * 유지). 깨지면 아래 가중평균의 기보유 수량·평단이 둘 다 틀린다 — 그 경로를 여는 스펙이 이 계약과 게이트를 승계한다.
  *
@@ -474,10 +475,11 @@ function fallbackDue(po, now) {
  *
  * @returns {
  *   positions, resolved, removed, stillPending, realizedPnlKRW, unpricedSells,
- *   sellFillsToNotify, unconfirmedExpired, fills, matchLog, checked, isolated, isolatedGaveUp, fallbackLog
+ *   sellFillsToNotify, buyFillsToNotify, unconfirmedExpired, fills, matchLog, checked, isolated, isolatedGaveUp, fallbackLog
  * }
  *   `fills` — 확정 체결 [{ ticker, side, filledQty, baseQty }] (daemon 의 매도 수량 원장 갱신용)
  *   `sellFillsToNotify` — 미확정에서 매칭된 뒤 정상 확정된 매도 (daemon 이 텔레그램 발송)
+ *   `buyFillsToNotify` — 확정된 매수 전부(0주 취소 포함 · 후보 CX · daemon 이 텔레그램 발송)
  *   `unconfirmedExpired` — 상한 도달 항목 · `outcome`: REMOVED(매수 제거) | ISOLATED(매수 격리) | RELEASED(매도 가드 해제)
  *   `checked` — 이 사이클에 대체 점검한 종목(pendingOrder 의 점검 필드가 바뀌었다 → daemon 이 저장)
  *   `isolated`·`isolatedGaveUp` — 격리 알림 대상 (daemon 이 텔레그램 발송)
@@ -501,6 +503,7 @@ export async function resolvePendingOrders(
       realizedPnlKRW: 0,
       unpricedSells: [],
       sellFillsToNotify: [],
+      buyFillsToNotify: [],
       unconfirmedExpired: [],
       fills: [],
       matchLog: [],
@@ -683,6 +686,7 @@ export async function resolvePendingOrders(
   const stillPending = []
   const unpricedSells = []
   const sellFillsToNotify = []
+  const buyFillsToNotify = []
   const unconfirmedExpired = []
   const checked = []
   const isolated = []
@@ -852,6 +856,19 @@ export async function resolvePendingOrders(
           realizedPnl != null && p.avgPrice > 0 ? (realizedPnl / (p.avgPrice * appliedQty)) * 100 : null,
       })
     }
+    // 매수 체결 확정 알림 (후보 CX) — 주문 시점 알림은 "주문" 이고 체결(0주 취소 포함)은 여기서만 확정된다.
+    // 미확정 만료로 제거된 매수(위 `continue`)는 `unconfirmedExpired` 가 따로 알린다 — 여기 오지 않는다.
+    if (p.pendingOrder.side === 'buy') {
+      buyFillsToNotify.push({
+        ticker: p.ticker,
+        name: p.name,
+        orderedQty: p.pendingOrder.qty,
+        filledQty: appliedQty,
+        price: appliedQty > 0 && Number(fill.avgFillPrice) > 0 ? Number(fill.avgFillPrice) : null,
+        limitPrice: p.pendingOrder.price ?? null,
+        market: p.pendingOrder.market === true,
+      })
+    }
     if (position) next.push(position)
     else removed.push(p.ticker)
   }
@@ -863,6 +880,7 @@ export async function resolvePendingOrders(
     realizedPnlKRW,
     unpricedSells,
     sellFillsToNotify,
+    buyFillsToNotify,
     unconfirmedExpired,
     fills,
     matchLog, // 미확정 매칭 성공 항목 — daemon 이 로그로 남긴다

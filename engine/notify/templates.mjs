@@ -54,7 +54,9 @@ function modeTag(mode, dryRun) {
 }
 
 /**
- * 매수 체결 알림.
+ * 매수 **주문** 알림 — 주문 전송 시점에 나간다(체결 전 · 후보 CX).
+ * 체결 여부는 `buyFillMessage` 가 체결 확정 시점에 따로 알린다. 지정가가 90초 미체결로 취소되면 이 알림의
+ * 주문은 0주로 끝난다 — 그래서 제목이 "체결" 이면 안 된다(2026-10-26 유한양행 실측 · 중복 매수 오독).
  * @param p {
  *   ticker, name, price, qty, strategyTag, regime, regimeConfidence,
  *   rationale, portfolioPct, stopLoss:{price,pct}, tp1:{price,pct,sellPct},
@@ -68,8 +70,9 @@ export function buyMessage(p) {
 
   // 후보 BK §4.6 — 라벨·필드는 그대로 두고 순서만 바꾼다: 첫 줄 다음에 핵심 숫자(체결 금액·손절선) 1줄.
   const lines = [
-    `🔵 매수 체결 — ${p.name ?? ''}(${p.ticker})`,
+    `🔵 매수 주문 — ${p.name ?? ''}(${p.ticker})`,
     `${n(amount)}원 (${n(p.price)}원 × ${n(p.qty)}주)` + (p.stopLoss ? ` · 손절 ${n(p.stopLoss.price)}원` : ''),
+    `체결되면 따로 알립니다.`,
     ``,
     `전략  ${p.strategyTag ?? '-'}`,
     `국면  ${regimeName}${conf}`,
@@ -84,6 +87,42 @@ export function buyMessage(p) {
   ].filter((l) => l !== null)
 
   return trim(lines.join('\n'))
+}
+
+/**
+ * 매수 **체결 확정** 알림 (후보 CX). `resolvePendingOrders` 의 `buyFillsToNotify` 1건 = 1통.
+ * 체결 0주(미체결 취소)도 여기서 알린다 — 조용히 지우면 앞선 "매수 주문" 알림이 체결로 남고, 같은 계획의
+ * 재주문이 중복 매수로 보인다. 제목은 "매수 미체결" 로 짧게 둔다(첫 줄 30자 · 긴 종목명 여유).
+ * @param p { ticker, name, orderedQty, filledQty, price(체결평균 · 모르면 null), limitPrice, market, mode, dryRun, ts }
+ */
+export function buyFillMessage(p) {
+  const tail = `${hhmmss(p.ts)} · ${modeTag(p.mode, p.dryRun)}`
+  if (!(p.filledQty > 0)) {
+    const priceLabel = p.market ? '시장가' : `${n(p.limitPrice)}원`
+    return trim(
+      [
+        `ℹ️ 매수 미체결 — ${p.name ?? ''}(${p.ticker})`,
+        `주문  ${priceLabel} × ${n(p.orderedQty)}주 — 체결 0주`,
+        `보유에 넣지 않았습니다. 진입 조건이 다시 맞으면 같은 계획으로 다시 주문합니다.`,
+        ``,
+        tail,
+      ].join('\n'),
+    )
+  }
+  const amount = p.price != null ? p.price * p.filledQty : null
+  return trim(
+    [
+      `🔵 매수 체결 — ${p.name ?? ''}(${p.ticker})`,
+      p.price != null
+        ? `체결  ${n(p.price)}원 × ${n(p.filledQty)}주 = ${n(amount)}원`
+        : `체결  ${n(p.filledQty)}주 (체결가 미확인)`,
+      p.filledQty < p.orderedQty ? `부분 체결 ${n(p.filledQty)}/${n(p.orderedQty)}주 — 잔량은 취소됐습니다` : null,
+      ``,
+      tail,
+    ]
+      .filter((l) => l !== null)
+      .join('\n'),
+  )
 }
 
 /**
