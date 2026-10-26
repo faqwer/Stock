@@ -231,9 +231,10 @@ export default function App() {
             <div className={sharedStyles.stateError}>
               <div>스냅샷 로드 실패: {snapshot.message}</div>
               <div className={sharedStyles.hint}>
+                {/* ⛔ CLI 명령을 적지 마라(DaemonControl 의 2026-09-22 조항) — 복사된 명령은 드라이런 짝·동시 실행·
+                    데몬 생존 가드를 전부 우회한다. 명령은 docs/COMMANDS.md 가 소유한다. */}
                 거래일 장후에는 자동으로 만들어집니다. 오늘 데몬을 기동한 날은 <strong>제어</strong> 탭의{' '}
-                <strong>장후 정산 지금 실행</strong> 으로, 아니면{' '}
-                <code>node --env-file=.env scripts/settle-day.mjs</code> 로 직접 만들 수 있습니다.
+                <strong>장후 정산 지금 실행</strong> 으로 바로 만들 수 있습니다.
               </div>
             </div>
           )}
