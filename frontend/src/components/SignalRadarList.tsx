@@ -102,7 +102,9 @@ export function SignalRadarList({ signals, tabs, selected, onSelect, strategies,
             : '이 조건에 맞는 신호가 없습니다.'}
         </p>
       ) : (
-        <div className={styles.tableWrap}>
+        // 넓은 화면은 목록이 높이 상한 안에서 스크롤한다(머리줄 고정) — 포착이 쌓여도 카드가 끝없이 길어지지 않는다.
+        // 좁은 화면은 화면 스크롤 하나만 둔다(겹친 스크롤에 손가락이 갇힌다) — 끊어 보기는 "더 보기" 가 한다.
+        <div className={`${styles.tableWrap} ${styles.listScroll}`}>
           <table className={styles.list}>
             <thead>
               <tr>

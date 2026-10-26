@@ -255,6 +255,23 @@
   color: var(--color-text-muted);
 }
 
+/* ── 넓은 화면: 목록은 높이 상한 안에서 스크롤 · 머리줄 고정 ──
+   좁은 화면(아래 700px 블록)은 겹친 스크롤을 만들지 않는다 — 화면 스크롤 하나 + "더 보기". */
+@media (min-width: 701px) {
+  .listScroll {
+    max-height: min(70vh, 42rem);
+    overflow-y: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+  }
+
+  .listScroll .list thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+}
+
 /* ── 좁은 화면: 목록 표 → 카드 ──
    표 머리줄은 숨기고 한 행을 2열 격자로 다시 놓는다(종목 | 수익률 / 전략 / 가격·결과). */
 @media (max-width: 700px) {
