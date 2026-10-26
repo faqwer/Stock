@@ -318,7 +318,7 @@ export function applyPendingFill(position, fill) {
   }
 }
 
-// ---------- 상세 행 없는 체결 확정 (후보 BO · docs/WORK-2026-09-30-bo-fill-confirm-fallback.md) ----------
+// ---------- 상세 행 없는 체결 확정 (후보 BO · docs/archive/WORK-2026-09-30-bo-fill-confirm-fallback.md) ----------
 //
 // `output1` 에 주문번호 행이 없어도(2026-09-30 실측 · 체결 20분 뒤에도 0건) KIS 값 두 원천 — 체결 요약
 // `output2` · 잔고 증분 — 으로 체결을 확정한다. 둘 다 못 하면 **가드를 유지한 채 격리**한다.

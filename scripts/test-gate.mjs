@@ -21090,7 +21090,7 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
 
 // ===========================================================================
 // 후보 BO — 체결 조회 상세 행이 없을 때의 체결 확정 대체 경로 (G-BO1 ~ G-BO11)
-//   docs/WORK-2026-09-30-bo-fill-confirm-fallback.md §9
+//   docs/archive/WORK-2026-09-30-bo-fill-confirm-fallback.md §9
 //
 // 잠그는 것: 상세 행(output1)이 없어도 KIS 값(체결 요약 · 잔고 증분)으로만 확정한다 · 확정 못 하면
 // **가드를 유지한 채 격리**한다(⛔ 시간 경과로 pendingOrder 를 지우지 않는다 = 1회차 유령) ·
@@ -21344,7 +21344,7 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
 
   // -------------------------------------------------------------------------
   // 후보 BU — 우리 취소가 수락된 체결 0 주문의 확정 · 포기된 격리의 일자 경계 (G-BU1 ~ G-BU8)
-  //   docs/WORK-2026-10-06-bu-canceled-zero-isolation.md §9 · BO 의 boRun 하네스를 그대로 쓴다.
+  //   docs/archive/WORK-2026-10-06-bu-canceled-zero-isolation.md §9 · BO 의 boRun 하네스를 그대로 쓴다.
   // 잠그는 것: 체결 0 확정의 근거는 언제나 `C === 0 && H === B`(KIS 값)이고 시간은 신뢰 조건일 뿐이다 ·
   // 정착 ① 은 **취소 수락**(cancelAcceptedAt)만 증거로 친다 · 점검 상한은 점검일 기준이다.
   // -------------------------------------------------------------------------
@@ -24890,7 +24890,7 @@ console.log('\n후보 CI — 손익 달력 (G-CI1~G-CI9)')
   })
 }
 // ---------------------------------------------------------------------------
-// 후보 CK — 순손익(추정) 표시 · 수수료율 설정 (G-CK1~G-CK11 · docs/WORK-2026-10-18-ck-net-pnl-costs.md §7)
+// 후보 CK — 순손익(추정) 표시 · 수수료율 설정 (G-CK1~G-CK11 · docs/archive/WORK-2026-10-18-ck-net-pnl-costs.md §7)
 // 값 단언 중 표시층(CK1~4·CK10)은 scripts/test-pnl-calendar.mjs 가 두 트리 사본에 같은 픽스처로 돈다(`--only` ·
 // 판정은 exit code 하나). GUI 쓰기 경로(CK9)는 컴파일 산출물(`gui/dist/main`)을 본다 — 선행 build:main.
 // ⚠️ 실제 state/ 를 쓰지 않는다 — 전부 mkdtemp 루트.
