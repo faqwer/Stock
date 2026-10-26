@@ -48,7 +48,7 @@ import {
   PRICE_H,
   MA_WINDOWS,
 } from '../lib/candleGeometry'
-import { chartDrawEnabled, useChartReveal, REVEAL_PAD, type RevealMemory } from '../lib/useChartReveal'
+import { useChartReveal, REVEAL_PAD, type RevealMemory } from '../lib/useChartReveal'
 import styles from './CandleChart.module.css'
 
 /** 기본으로 보여줄 봉 수 — 데이터가 이보다 적으면 있는 만큼만. */
@@ -151,7 +151,6 @@ export function CandleChart({
   // Ctrl 없으면 페이지 스크롤을 통과시킨다 — 개정 6 요구 2(스크롤 체이닝)의 전제다.
   const chartWrapRef = useRef<HTMLDivElement>(null)
   const reveal = useChartReveal(revealKey, candles.length > 0, CVB_W, revealMemory)
-  const draw = chartDrawEnabled()
 
   useEffect(() => {
     const el = chartWrapRef.current
@@ -462,12 +461,10 @@ export function CandleChart({
           />
 
           {/* 차트 그리기(AT-4): 데이터 레이어만 clipPath 로 감싼다. 그리드·손절/익절/기준선·라벨은 밖 — 즉시 표시. */}
-          {draw && (
-            <clipPath id={reveal.clipId}>
-              <rect ref={reveal.rectRef} x={-REVEAL_PAD} y={-REVEAL_PAD} width={CVB_W + REVEAL_PAD * 2} height={CVB_H + REVEAL_PAD * 2} />
-            </clipPath>
-          )}
-          <g clipPath={draw ? `url(#${reveal.clipId})` : undefined}>
+          <clipPath id={reveal.clipId}>
+            <rect ref={reveal.rectRef} x={-REVEAL_PAD} y={-REVEAL_PAD} width={CVB_W + REVEAL_PAD * 2} height={CVB_H + REVEAL_PAD * 2} />
+          </clipPath>
+          <g clipPath={`url(#${reveal.clipId})`}>
           {/* ── 거래량 막대 (뒤쪽) ── */}
           {geo.volumes.map((v) => (
             <rect

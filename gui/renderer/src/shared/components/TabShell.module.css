@@ -80,6 +80,37 @@
   border-top: 1px solid var(--color-border);
 }
 
+/* 양 끝 페이드(2026-10-26) — 가려진 탭이 있는 쪽에만 `useRailFade` 가 data 속성을 붙인다.
+   sticky 의사 요소라 스크롤해도 가장자리에 붙어 있고, 음수 마진(폭 + 레일 gap)으로 자리를 차지하지 않는다
+   (양 끝 자식 auto 마진 가운데 정렬을 건드리지 않는다). 모션 선언 없음 — 켜고 끄기만 한다. */
+.rail::before,
+.rail::after {
+  content: '';
+  display: none;
+  position: sticky;
+  z-index: 1;
+  flex: 0 0 2rem;
+  margin-block: calc(-1 * 0.75rem);
+  pointer-events: none;
+}
+
+.rail::before {
+  left: calc(-1 * 0.75rem);
+  margin-inline-end: calc(-2rem - 0.5rem); /* flex 항목이라 gap 도 받는다 — 빼지 않으면 켜질 때 탭이 튄다 */
+  background: linear-gradient(to right, var(--color-surface), transparent);
+}
+
+.rail::after {
+  right: calc(-1 * 0.75rem);
+  margin-inline-start: calc(-2rem - 0.5rem);
+  background: linear-gradient(to left, var(--color-surface), transparent);
+}
+
+.rail[data-fade-start]::before,
+.rail[data-fade-end]::after {
+  display: block;
+}
+
 /* 가운데 정렬을 양 끝 자식의 auto 마진으로 만든다 — 넘치면 마진이 0 으로 눌려
    자연히 왼쪽부터가 되고, 시작 부분이 잘리지 않는다. */
 .rail > :first-child {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import styles from './TabShell.module.css'
 
 export interface TabDef {
@@ -43,6 +43,7 @@ interface Props {
 export function TabShell({ header, banners, tabs, active, onChange, override }: Props) {
   const panelRef = useRef<HTMLDivElement>(null)
   const railRef = useRailDrag<HTMLElement>(override == null)
+  useRailFade(railRef, override == null, tabs.length)
 
   // 탭을 바꾸면 새 화면은 맨 위에서 시작한다. 문서가 아니라 패널을 되감는다.
   useEffect(() => {
@@ -107,6 +108,36 @@ export function TabShell({ header, banners, tabs, active, onChange, override }: 
       </div>
     </div>
   )
+}
+
+/**
+ * 탭 레일 양 끝 그라데이션 페이드 — **가려진 탭이 있는 쪽에만** 켠다(2026-10-26 사용자 지시).
+ * 스크롤바를 감춰서 "옆에 탭이 더 있다" 는 신호가 없었다. 판정은 data 속성 두 개뿐이고
+ * 그리기는 CSS(`.rail[data-fade-start]::before` · `[data-fade-end]::after`)가 한다 — React 상태·재렌더 없음.
+ * 세로 레일(넓은 화면)은 가로로 넘치지 않아 두 속성이 붙지 않는다.
+ */
+function useRailFade(ref: RefObject<HTMLElement | null>, enabled: boolean, count: number) {
+  useEffect(() => {
+    const el = ref.current
+    if (!enabled || !el) return
+    const update = () => {
+      const rest = el.scrollWidth - el.clientWidth - el.scrollLeft
+      el.toggleAttribute('data-fade-start', el.scrollLeft > 1)
+      el.toggleAttribute('data-fade-end', rest > 1)
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('resize', update)
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
+    ro?.observe(el)
+    // 탭 수가 같아도 라벨 폭(문구·폰트 로드)이 바뀌면 넘침이 바뀐다 — 버튼도 본다.
+    for (const c of el.children) ro?.observe(c)
+    return () => {
+      el.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+      ro?.disconnect()
+    }
+  }, [ref, enabled, count])
 }
 
 const DRAG_THRESHOLD_PX = 5

@@ -26556,7 +26556,7 @@ function bkAssertBody(body, name, { trade = false } = {}) {
   assert.doesNotMatch(body, /[A-Za-z]:\\|https?:|rest\/v1|\bpid\b|fetch failed|\btick\b|\[자동매매\]|pendingOrder|orgNo|R:R|실거래|더미/, `${name}: 금지 요소:\n${body}`)
 }
 /**
- * 후보 AT · AT-1 — 화면 모션 기반(reduced-motion 블록 · 모션 토큰 · motionPrefs · MotionMenu).
+ * 후보 AT · AT-1 — 화면 모션 기반(reduced-motion 블록 · 모션 토큰). motionPrefs·MotionMenu 는 2026-10-26 사용자 판정으로 제거(항상 재생).
  * 규약: 소스 grep + 값 단언을 함께. 죽은 단언 방지를 위해 추출 실패는 단언 실패다.
  */
 {
@@ -26564,14 +26564,7 @@ function bkAssertBody(body, name, { trade = false } = {}) {
   const AT = {
     cssWeb: 'frontend/src/index.css',
     cssGui: 'gui/renderer/src/shared/index.css',
-    prefsWeb: 'frontend/src/lib/motionPrefs.ts',
-    prefsGui: 'gui/renderer/src/shared/lib/motionPrefs.ts',
-    menuWeb: 'frontend/src/components/MotionMenu.tsx',
-    menuGui: 'gui/renderer/src/shared/components/MotionMenu.tsx',
-    menuCssWeb: 'frontend/src/components/MotionMenu.module.css',
-    menuCssGui: 'gui/renderer/src/shared/components/MotionMenu.module.css',
   }
-  const atNoPrefix = (s) => s.replace(/^const PREFIX = .*$/m, '')
 
   check('G-AT1 ⓐ 두 index.css 에 prefers-reduced-motion: reduce 전역 블록(duration 0.01ms)', () => {
     for (const f of [AT.cssWeb, AT.cssGui]) {
@@ -26607,75 +26600,20 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     assert.deepEqual(w, g)
   })
 
-  check('G-AT1 ⓒ motionPrefs 두 벌은 PREFIX 한 줄 외 동일 · 접두는 트리별 테마 키 관례', () => {
-    const w = atRead(AT.prefsWeb)
-    const g = atRead(AT.prefsGui)
-    assert.equal(atNoPrefix(w), atNoPrefix(g))
-    assert.match(w, /^const PREFIX = 'stock-viewer'$/m)
-    assert.match(g, /^const PREFIX = 'investment-report'$/m)
-    // 모든 localStorage 접근은 try 안 — 접근 수 == try 수 이상
-    for (const s of [w, g]) {
-      const acc = (s.match(/localStorage\./g) || []).length
-      const tries = (s.match(/\btry\s*\{/g) || []).length
-      assert.ok(acc >= 2 && tries >= acc, 'localStorage 접근이 try/catch 밖에 있다')
+  check('G-AT1 ⓒ 효과 메뉴·모션 옵션 0건 — 파일 부재 · 두 트리 소스에 MotionMenu·motionPrefs·옵션 키 0건 (사용자 판정 2026-10-26 · 항상 재생)', () => {
+    for (const f of ['frontend/src/lib/motionPrefs.ts', 'gui/renderer/src/shared/lib/motionPrefs.ts', 'frontend/src/components/MotionMenu.tsx', 'gui/renderer/src/shared/components/MotionMenu.tsx', 'frontend/src/components/MotionMenu.module.css', 'gui/renderer/src/shared/components/MotionMenu.module.css']) {
+      assert.ok(!existsSync(join(REPO_ROOT_PATH, f)), `${f}: 제거된 파일이 되살아났다`)
     }
-  })
-
-  await check('G-AT1 ⓓ 값 단언 — matchMedia 부재 → reduce(true) · 초기값 파생 · 저장값 우선 · 손상값 · 차트 기본 꺼짐', async () => {
-    const { stripTypeScriptTypes } = await import('node:module')
-    const code = stripTypeScriptTypes(atRead(AT.prefsWeb))
-    const mod = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
-    const store = new Map()
-    let reduce = false
-    let hasMM = true
-    let storageThrows = false
-    globalThis.window = {}
-    Object.defineProperty(globalThis.window, 'matchMedia', {
-      configurable: true,
-      get: () => (hasMM ? () => ({ matches: reduce }) : undefined),
-    })
-    globalThis.localStorage = {
-      getItem: (k) => { if (storageThrows) throw new Error('denied'); return store.has(k) ? store.get(k) : null },
-      setItem: (k, v) => { if (storageThrows) throw new Error('denied'); store.set(k, v) },
+    const ls = spawnSync('git', ['ls-files', '-co', '--exclude-standard', 'frontend/src', 'gui/renderer/src'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.equal(ls.status, 0, 'git ls-files 실패')
+    const files = ls.stdout.split(/\r?\n/).map((x) => x.trim()).filter((x) => /\.(ts|tsx)$/.test(x))
+    assert.ok(files.length > 20, `스캔 대상이 ${files.length}건이다 — 범위가 무너졌다`)
+    const bad = []
+    for (const f of files) {
+      const body = atRead(f)
+      for (const w of ['MotionMenu', 'motionPrefs', 'anim-skip', 'chart-draw', 'getAnimSkip', 'getChartDraw', 'chartDrawEnabled']) if (body.includes(w)) bad.push(`${f}: ${w}`)
     }
-    try {
-      hasMM = false
-      assert.equal(mod.prefersReducedMotion(), true, 'matchMedia 부재는 true')
-      hasMM = true
-      reduce = false
-      assert.equal(mod.getAnimSkip(), false, '무저장 · OS 일반 → 스킵 아님')
-      reduce = true
-      assert.equal(mod.getAnimSkip(), true, '무저장 · OS reduce → 스킵이 초기값')
-      mod.setAnimSkip(false)
-      assert.equal(mod.getAnimSkip(), false, '저장값이 OS 를 이긴다')
-      reduce = false
-      mod.setAnimSkip(true)
-      assert.equal(mod.getAnimSkip(), true)
-      store.set('stock-viewer:anim-skip', 'garbage')
-      reduce = true
-      assert.equal(mod.getAnimSkip(), true, '손상값은 초기값(OS 파생)')
-      assert.equal(mod.getChartDraw(), false, '차트 그리기 기본 꺼짐')
-      store.set('stock-viewer:chart-draw', 'yes')
-      assert.equal(mod.getChartDraw(), false, '손상값 = 꺼짐')
-      mod.setChartDraw(true)
-      assert.equal(mod.getChartDraw(), true)
-      storageThrows = true
-      assert.doesNotThrow(() => { mod.setAnimSkip(true); mod.setChartDraw(true); mod.getAnimSkip(); mod.getChartDraw() })
-      assert.equal(mod.getChartDraw(), false, '읽기 불가 → 기본 꺼짐')
-    } finally {
-      delete globalThis.window
-      delete globalThis.localStorage
-    }
-  })
-
-  check('G-AT1 ⓔ MotionMenu 두 벌 동일 · ThemeToggle 옆 배치(웹 Main · GUI App) · 항목 문구', () => {
-    assert.equal(atRead(AT.menuWeb), atRead(AT.menuGui))
-    assert.equal(atRead(AT.menuCssWeb), atRead(AT.menuCssGui))
-    const m = atRead(AT.menuWeb)
-    assert.ok(m.includes('애니메이션 스킵') && m.includes('차트 그리기'), '옵션 이름')
-    assert.ok(!/disabled/.test(m), 'reduce 로 항목을 잠그지 않는다(옵션이 유일한 판정 기준)')
-    assert.match(atRead('frontend/src/routes/Main.tsx'), /<ThemeToggle [^>]*\/>\s*<MotionMenu \/>/)
-    assert.match(atRead('gui/renderer/src/App.tsx'), /<ThemeToggle [^>]*\/>\s*<MotionMenu \/>/)
+    assert.deepEqual(bad, [], `모션 옵션이 되살아났다: ${bad.join(' | ')}`)
   })
 
   check('G-AT2 ⓐ 안전 표시·헤더·배너·레일 규칙에 animation 0건 · StatusBar/SafetyBanners/Heartbeat/DaemonStatusBar CSS 모션 0건', () => {
@@ -26746,14 +26684,14 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     for (const f of [AT.cssWeb, AT.cssGui]) assert.match(atRead(f), /animation-duration:\s*0\.01ms\s*!important/)
   })
 
-  check('G-AT4 ⓐ~ⓓ 차트 그리기 — 두 벌 동형 · 옵션 게이트 · 재생 키 · dashoffset 0 · rAF 정리 · CSS 모션 미사용', () => {
+  check('G-AT4 ⓐ~ⓓ 차트 그리기 — 두 벌 동형 · 항상 재생 · 재생 키 · dashoffset 0 · rAF 정리 · CSS 모션 미사용', () => {
     const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
     const hookW = atRead('frontend/src/lib/useChartReveal.ts')
     const hookG = atRead('gui/renderer/src/shared/lib/useChartReveal.ts')
     assert.equal(hookW, hookG, 'useChartReveal 두 벌 동일')
     const h = strip(hookW)
-    // ⓐ 기본 꺼짐 · reduce 무시: 옵션·reduce 판정이 래퍼 생성의 유일한 입구
-    assert.match(h, /return getChartDraw\(\) && !prefersReducedMotion\(\)/)
+    // ⓐ 항상 재생(사용자 판정 2026-10-26) — 옵션·OS reduce 게이트가 없다
+    assert.ok(!/chartDrawEnabled|prefersReducedMotion|matchMedia|localStorage/.test(h), 'useChartReveal 에 재생 게이트가 되살아났다')
     // ⓓ 정리
     assert.ok(/requestAnimationFrame\(step\)/.test(h) && /cancelAnimationFrame\(raf\)/.test(h), 'rAF + cancelAnimationFrame')
     assert.match(h, /mem\.current === key/, '같은 key 재생 금지(폴링)')
@@ -26768,12 +26706,15 @@ function bkAssertBody(body, name, { trade = false } = {}) {
         const c = strip(src)
         // ⓒ
         assert.ok(!/stroke-?dashoffset|strokeDashoffset|getTotalLength/i.test(c), `${root} ${name}: dashoffset/getTotalLength`)
-        // ⓑ 래퍼는 draw 일 때만 · 리빌 훅 사용 · 그리는 중 값 읽기 차단
-        assert.match(c, /const draw = chartDrawEnabled\(\)/, `${root} ${name}: draw 게이트`)
-        assert.match(c, /clipPath=\{draw \? /, `${root} ${name}: 꺼짐이면 clip 래퍼 없음`)
-        assert.match(c, /\{draw && \(\s*<clipPath/, `${root} ${name}: clipPath 는 draw 일 때만`)
+        // ⓑ 리빌 훅 사용 · 그리는 중 값 읽기 차단
         assert.match(c, /reveal\.revealingRef\.current/, `${root} ${name}: 그리는 중 크로스헤어 차단`)
+        assert.ok(!/chartDrawEnabled/.test(c), `${root} ${name}: 재생 게이트가 되살아났다`)
       }
+      // 봉 차트는 항상 clip 래퍼 · 기록 곡선은 점 1개(single)만 제외
+      assert.match(strip(candle), /<clipPath id=\{reveal\.clipId\}>/, `${root} CandleChart: clipPath 상시`)
+      assert.match(strip(candle), /<g clipPath=\{`url\(#\$\{reveal\.clipId\}\)`\}>/, `${root} CandleChart: clip 그룹 상시`)
+      assert.match(strip(track), /const draw = !single\b/, `${root} TrackRecordChart: single 만 제외`)
+      assert.match(strip(track), /\{draw && \(\s*<clipPath/, `${root} TrackRecordChart: clipPath 는 draw 일 때만`)
       assert.match(strip(candle), /useChartReveal\(revealKey, candles\.length > 0, CVB_W, revealMemory\)/, `${root} CandleChart: revealKey 로 재생`)
       assert.match(strip(track), /useChartReveal\('mount', points\.length > 0 && !single, VB_W\)/, `${root} TrackRecordChart: 마운트 1회·single 제외`)
       assert.equal((detail.match(/revealKey=\{(p|w)\.ticker\}/g) || []).length, 2, `${root} BoardDetail: 보유·포착 모두 종목 키`)
@@ -26787,7 +26728,7 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     // CandleChart: 손절·익절·기준선(hLines)은 clip 그룹 밖 — </g> 가 hLines 앞에 온다
     for (const root of ['frontend/src', 'gui/renderer/src/shared']) {
       const c = atRead(`${root}/components/CandleChart.tsx`)
-      const g0 = c.indexOf('<g clipPath={draw')
+      const g0 = c.indexOf('<g clipPath={`url(')
       const g1 = c.search(/<\/g>\s*\{\/\* ── 손절\/익절\/기준 수평선/)
       const hl = c.search(/geo\.hLines\.map\(\(h\) => \(\s*<line/)
       assert.ok(g0 > 0 && g1 > g0 && hl > g1, `${root}: 손절·익절·기준선이 clip 그룹 밖이 아니다`)
@@ -26795,22 +26736,18 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     }
   })
 
-  await check('G-AT4 ⓔ 값 단언 — 옵션 꺼짐/reduce 면 래퍼 비활성 · 같은 기억 객체면 재마운트해도 비재생 · 새 객체(탭 복귀)·다른 key 는 재생 · 크로스헤어 차단 해제(완료·cleanup)', async () => {
+  await check('G-AT4 ⓔ 값 단언 — 같은 기억 객체면 재마운트해도 비재생 · 새 객체(탭 복귀)·다른 key 는 재생 · 크로스헤어 차단 해제(완료·cleanup)', async () => {
     const { stripTypeScriptTypes } = await import('node:module')
-    const prefs = stripTypeScriptTypes(atRead(AT.prefsWeb))
     const hook = stripTypeScriptTypes(atRead('frontend/src/lib/useChartReveal.ts').replace(/^import .*$/gm, ''))
     const prelude = `
 const useId = () => ':r0:'
 const useRef = (v) => ({ current: v })
 const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
 `
-    const mod = await import('data:text/javascript;base64,' + Buffer.from(prelude + prefs + '\n' + hook + '\n// ' + Math.random()).toString('base64'))
-    const store = new Map()
-    let reduce = false
+    const mod = await import('data:text/javascript;base64,' + Buffer.from(prelude + hook + '\n// ' + Math.random()).toString('base64'))
     const rafs = []
     let cancelled = 0
-    globalThis.window = { matchMedia: () => ({ matches: reduce }) }
-    globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) }
+    globalThis.window = {}
     globalThis.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length }
     globalThis.cancelAnimationFrame = () => { cancelled++ }
     // 마운트 시뮬: 훅 호출(=새 refs) → rect 연결 → effect 실행 → cleanup 반환
@@ -26823,13 +26760,6 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       return { h, rect, cleanup }
     }
     try {
-      assert.equal(mod.chartDrawEnabled(), false, '기본 꺼짐')
-      store.set('stock-viewer:chart-draw', '1')
-      assert.equal(mod.chartDrawEnabled(), true, '켜짐')
-      reduce = true
-      assert.equal(mod.chartDrawEnabled(), false, 'reduce 에서는 옵션이 켜져 있어도 무시')
-      reduce = false
-
       // 완료 분기에서 크로스헤어 차단이 풀린다
       const memory = { current: null }
       let m = mount('A', memory)
@@ -26888,7 +26818,6 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       assert.equal(rafs.length, b2 + 1, '기억 객체가 없으면 마운트마다 재생')
     } finally {
       delete globalThis.window
-      delete globalThis.localStorage
       delete globalThis.requestAnimationFrame
       delete globalThis.cancelAnimationFrame
       delete globalThis.__rx
@@ -26956,11 +26885,11 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       assert.ok(!/pointer-events|\.pointerEvents/i.test(tsx), `${root}: pointer-events 조작 금지`)
       // 세션 1회 · 첫 렌더 동기 결정 · 표식은 effect(initializer 는 순수 — StrictMode 이중 호출)
       assert.match(tsx, /useState\(shouldShowIntro\)/, `${root}: 첫 렌더 동기 결정`)
-      assert.match(tsx, /function shouldShowIntro\(\): boolean \{[^}]*!getAnimSkip\(\)[^}]*!shownBefore\(\)/, `${root}: 옵션·세션 플래그 판정`)
+      assert.match(tsx, /function shouldShowIntro\(\): boolean \{\s*return !shownBefore\(\)\s*\}/, `${root}: 세션 플래그 단독 판정(항상 재생 · 2026-10-26)`)
       const sh = tsx.slice(tsx.indexOf('export function shouldShowIntro'), tsx.indexOf('function dx'))
       assert.ok(!/markShown\(\)/.test(sh), `${root}: initializer 에서 표식 금지(StrictMode 두 번째 호출이 사라진다)`)
       assert.match(tsx, /useEffect\(\(\) => \{\s*if \(!show\) return\s*markShown\(\)/, `${root}: 표식은 effect`)
-      assert.ok(!/live|safety|SafetyBanners|heartbeat/i.test(tsx.replace(/\blive\b(?=[^\n]*\/\/)/g, '')), `${root}: live·안전 경고로 생략 분기 금지(옵션이 유일한 기준)`)
+      assert.ok(!/live|safety|SafetyBanners|heartbeat/i.test(tsx.replace(/\blive\b(?=[^\n]*\/\/)/g, '')), `${root}: live·안전 경고로 생략 분기 금지(세션 플래그가 유일한 기준)`)
       // ⓕ 앱 마운트 비지연 — 구조로 잰다: Intro 는 props 도 자식도 없어(끝났다는 신호를 받을 수 없다) 화면을 게이트할 수 없고,
       //    화면 요소는 조건 연산자 피연산자가 아니다. 이름(introDone 등) 대리 지표에 기대지 않는다.
       const app = stripTs(atRead(t.app))
@@ -26972,7 +26901,7 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       assert.ok(!new RegExp(`(&&|\\?|:|\\|\\|)\\s*\\(?\\s*<${shellTag}\\b`).test(app), `${root}: ${shellTag} 조건부 마운트`)
       assert.ok(!/<Intro>[\s\S]*<\/Intro>/.test(app), `${root}: Intro 가 화면을 감싼다`)
       // reduce 예외(사용자 판정 2026-10-19): 인트로는 OS reduce 로 생략하지 않는다 · 전역 reduce 블록을 인트로 규칙에서만 되돌린다
-      assert.ok(!/prefersReducedMotion|matchMedia/.test(tsx), `${root}: Intro.tsx 가 OS reduce 로 생략 판정(옵션이 유일한 기준)`)
+      assert.ok(!/prefersReducedMotion|matchMedia/.test(tsx), `${root}: Intro.tsx 가 OS reduce 로 생략 판정(세션 플래그가 유일한 기준)`)
       const media = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*)\}\s*$/)
       assert.ok(media, `${root}: Intro.module.css 말미 reduce 예외 블록`)
       const decl = (src) => {
@@ -27008,13 +26937,12 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
     // 인트로 CSS 밖은 모션 선언 0건은 G-AT2 ⓑ 가 이미 잰다(인트로·TabShell 만 허용)
   })
 
-  await check('G-AT3 ⓗ 값 단언 — 타이머 발화→done · 건너뛰기→원 타이머 취소+150ms 타이머 · cleanup→리스너 0 · 건너뛴 뒤 꼬리(첫 click/상한) · 입력 소비 · 단축키 비소비 · 옵션만으로 판정(OS reduce 무시)', async () => {
+  await check('G-AT3 ⓗ 값 단언 — 타이머 발화→done · 건너뛰기→원 타이머 취소+150ms 타이머 · cleanup→리스너 0 · 건너뛴 뒤 꼬리(첫 click/상한) · 입력 소비 · 단축키 비소비 · 세션 플래그만으로 판정(OS reduce 무시)', async () => {
     const { stripTypeScriptTypes } = await import('node:module')
     const full = atRead('frontend/src/components/Intro.tsx')
     const src = full.slice(0, full.indexOf('export function Intro()')).replace(/^import .*$/gm, '')
     const prelude = `
 const styles = { leaving: 'L' }
-const getAnimSkip = () => globalThis.__skipOpt
 `
     const mod = await import('data:text/javascript;base64,' + Buffer.from(prelude + stripTypeScriptTypes(src) + '\n// ' + Math.random()).toString('base64'))
     const listeners = new Map() // `${type}` → Set<handler> (캡처만 센다)
@@ -27039,13 +26967,9 @@ const getAnimSkip = () => globalThis.__skipOpt
     globalThis.sessionStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) }
     Date.now = () => now
     try {
-      // 판정: 옵션만 — OS reduce 는 무관(getAnimSkip 가 초기값 파생을 소유)
-      globalThis.__skipOpt = false
+      // 판정: 세션 플래그만 — OS reduce 는 무관(항상 재생 · 2026-10-26)
       globalThis.window.matchMedia = () => ({ matches: true })
-      assert.equal(mod.shouldShowIntro(), true, '옵션 재생이면 OS reduce 여도 표시')
-      globalThis.__skipOpt = true
-      assert.equal(mod.shouldShowIntro(), false, '옵션 스킵이면 생략')
-      globalThis.__skipOpt = false
+      assert.equal(mod.shouldShowIntro(), true, 'OS reduce 여도 표시')
       store.set('stock-viewer:intro-shown', '1')
       assert.equal(mod.shouldShowIntro(), false, '세션 1회')
       store.clear()

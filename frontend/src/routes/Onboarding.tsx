@@ -16,15 +16,15 @@ interface Props {
   notice: string | null
   onDismissNotice: () => void
   theme: Theme
-  onCycleTheme: () => void
+  onChangeTheme: (t: Theme) => void
 }
 
-export function Onboarding({ conn, onConnect, onReset, notice, onDismissNotice, theme, onCycleTheme }: Props) {
+export function Onboarding({ conn, onConnect, onReset, notice, onDismissNotice, theme, onChangeTheme }: Props) {
   return (
     <div className={styles.page}>
       <header className={styles.header}>
         <h1 className={styles.title}>{APP_NAME}</h1>
-        <ThemeToggle theme={theme} onCycle={onCycleTheme} />
+        <ThemeToggle theme={theme} onChange={onChangeTheme} />
       </header>
 
       {notice && (

@@ -38,6 +38,13 @@
   white-space: nowrap;
 }
 
+/* 손가락 조작 — 누를 자리를 44px 로(WCAG 2.5.5 권고). */
+@media (pointer: coarse) {
+  .signOut {
+    min-height: 2.75rem;
+  }
+}
+
 .signOut:hover {
   color: var(--color-text-secondary);
   border-color: var(--color-border-strong);

@@ -649,7 +649,7 @@ export default function StrategiesView({ strategies }: Props) {
             title="자금 배분 다이얼"
             segments={[
               { value: dialCore, color: 'var(--color-up)', fg: 'var(--dial-core-fg)', label: '월간 보유' },
-              { value: dialSat, color: 'var(--color-text-faint)', fg: 'var(--dial-sat-fg)', label: '단기 매매' },
+              { value: dialSat, color: 'var(--dial-sat)', fg: 'var(--dial-sat-fg)', label: '단기 매매' },
             ]}
             onChange={([x]) => editCapital({ core: String(x) })}
           />

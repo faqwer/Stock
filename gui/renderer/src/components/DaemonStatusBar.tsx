@@ -33,7 +33,7 @@ export default function DaemonStatusBar({ status }: { status: DaemonStatus | nul
       {/* ★ `live` 는 어느 화면에서도 사라지면 안 된다 — stale 이어도 그대로 둔다.
           모드는 재기동해도 거의 바뀌지 않는 값이고, 낡았다는 이유로 감추는 쪽이 훨씬 위험하다. */}
       {status.mode == null ? (
-        <span className={`${styles.badge} ${styles.neutral}`}>모드 불명</span>
+        <span className={`${styles.badge} ${styles.neutral}`} title="데몬이 떠 있지 않거나 하트비트를 신뢰할 수 없어 데몬의 거래 모드를 모릅니다 — 설정(.env)의 거래 모드와는 별개입니다.">데몬 모드 미확인</span>
       ) : status.mode === 'live' ? (
         <span className={`${styles.badge} ${styles.danger}`}>실거래 LIVE</span>
       ) : (

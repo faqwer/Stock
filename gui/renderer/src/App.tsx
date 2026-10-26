@@ -13,7 +13,6 @@ import { PortfolioBoard } from './shared/components/PortfolioBoard'
 import PortfolioSummary from './shared/components/PortfolioSummary'
 import RegimeBadge from './shared/components/RegimeBadge'
 import { Intro } from './shared/components/Intro'
-import { MotionMenu } from './shared/components/MotionMenu'
 import ThemeToggle from './shared/components/ThemeToggle'
 import { useTheme } from './shared/hooks/useTheme'
 // 레이아웃 CSS도 웹과 공유한다 — 카드·그리드·배지 마크업을 두 벌 유지하지 않는다.
@@ -221,8 +220,9 @@ export default function App() {
             <div className={sharedStyles.stateError}>
               <div>스냅샷 로드 실패: {snapshot.message}</div>
               <div className={sharedStyles.hint}>
-                <code>node --env-file=.env scripts/settle-day.mjs</code> 를 먼저 실행해 스냅샷을
-                생성하세요.
+                거래일 장후에는 자동으로 만들어집니다. 오늘 데몬을 기동한 날은 <strong>제어</strong> 탭의{' '}
+                <strong>장후 정산 지금 실행</strong> 으로, 아니면{' '}
+                <code>node --env-file=.env scripts/settle-day.mjs</code> 로 직접 만들 수 있습니다.
               </div>
             </div>
           )}
@@ -399,7 +399,6 @@ export default function App() {
                 </button>
               )}
               <ThemeToggle theme={theme} onChange={setTheme} />
-              <MotionMenu />
             </div>
           </div>
 

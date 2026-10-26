@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { CumulativePoint, MddRange } from '../lib/trackRecord'
 import { curveGeometry, nearestIndex, toPolylinePoints, VB_H, VB_W } from '../lib/chartGeometry'
-import { chartDrawEnabled, useChartReveal, REVEAL_PAD } from '../lib/useChartReveal'
+import { useChartReveal, REVEAL_PAD } from '../lib/useChartReveal'
 import { krwSigned } from '../lib/format'
 import { kstDate } from '../lib/trackRecord'
 import panels from './panels.module.css'
@@ -43,7 +43,7 @@ export function TrackRecordChart({
 
   // 차트 그리기(AT-4): 마운트당 1회(탭 진입마다) · 폴링 갱신은 재마운트가 아니라 재생 0. 점 1개·빈 곡선은 제외.
   const reveal = useChartReveal('mount', points.length > 0 && !single, VB_W)
-  const draw = chartDrawEnabled() && !single
+  const draw = !single
 
   if (points.length === 0) return null
 

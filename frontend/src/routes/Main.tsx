@@ -14,7 +14,6 @@ import { RegimeBadge } from '../components/RegimeBadge'
 import { StatusBar } from '../components/StatusBar'
 import { TabShell, type TabDef } from '../components/TabShell'
 import { TrackRecordCard } from '../components/TrackRecordCard'
-import { MotionMenu } from '../components/MotionMenu'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
@@ -40,7 +39,7 @@ interface Props {
   email: string | null
   onSignOut: () => void
   theme: Theme
-  onCycleTheme: () => void
+  onChangeTheme: (t: Theme) => void
 }
 
 /**
@@ -52,7 +51,7 @@ interface Props {
  *
  * 탭이 카드를 나눠 가지므로 세로 스택이 사라졌다. 로그도 전체 화면 전환이 아니라 탭 하나다.
  */
-export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
+export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) {
   // 기본은 실거래 뷰다(§3.3). 저장하지 않으므로 새로고침하면 여기로 돌아온다.
   const [dryRun, setDryRun] = useState(false)
   // 탭도 저장하지 않는다 — 드라이런 토글과 같은 규약. 탭을 옮겨도 토글은 유지된다(같은 화면).
@@ -96,8 +95,6 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
       label: '현황',
       render: () => (
         <>
-          {/* 원격 STOP — 넓은 화면에서도 전체 폭을 준다(§③-5). */}
-          <DaemonStopControl client={client} hb={hb} schemaSkew={skew.schema} />
           <div className={shell.grid}>
             <RegimeCard state={regime} />
             {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.6 배치 근거). */}
@@ -107,6 +104,9 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
             </div>
             <DailyRiskCard state={risk} />
           </div>
+          {/* 원격 STOP — 넓은 화면에서도 전체 폭을 준다(§③-5). 상태 카드 아래 — 화면의 첫 시선이 파괴적 동작이
+              아니라 현재 상태에 가게 한다(2026-10-26). */}
+          <DaemonStopControl client={client} hb={hb} schemaSkew={skew.schema} />
         </>
       ),
     },
@@ -174,8 +174,7 @@ export function Main({ client, email, onSignOut, theme, onCycleTheme }: Props) {
             <h1 className={styles.title}>{APP_NAME}</h1>
             <div className={styles.headerActions}>
               {email && <span className={styles.email}>{email}</span>}
-              <ThemeToggle theme={theme} onCycle={onCycleTheme} />
-              <MotionMenu />
+              <ThemeToggle theme={theme} onChange={onChangeTheme} />
               <button type="button" className={styles.signOut} onClick={onSignOut}>
                 로그아웃
               </button>

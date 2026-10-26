@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { STORAGE_KEYS } from '../lib/constants'
 
 /**
@@ -48,10 +48,5 @@ export function useTheme() {
     }
   }, [theme])
 
-  /** 다음 테마로. 토글 버튼 하나로 3테마를 도는 편이 모바일에서 손이 덜 간다. */
-  const cycle = useCallback(() => {
-    setTheme((t) => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length])
-  }, [])
-
-  return { theme, cycle }
+  return { theme, setTheme }
 }

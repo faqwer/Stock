@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { getAnimSkip } from '../lib/motionPrefs'
 import styles from './Intro.module.css'
 
 /**
@@ -8,7 +7,7 @@ import styles from './Intro.module.css'
  * ★ 앱 자식의 마운트를 지연시키지 않는다 — 이 컴포넌트는 앱 **옆에** 얹히고, 끝나도 앱은 이미 떠 있다
  *   (GUI 자동 START·브리핑 타이머가 인트로 길이만큼 늦어지면 안 된다).
  * ★ 전 구간(0~2.0초) 입력 = 건너뛰기, 그 입력은 소비한다(건너뛰려던 클릭이 START/STOP 을 누르지 않게).
- * ★ 생략의 유일한 기준은 옵션 '애니메이션 스킵'(+ 세션당 1회). 안전 경고·live 로 자동 생략하지 않는다(사용자 판정).
+ * ★ 생략 기준은 세션당 1회뿐이다 — 옵션·OS reduce·안전 경고·live 로 생략하지 않는다(사용자 판정 2026-10-26 · 효과 메뉴 제거).
  * 두 트리(frontend/src/components · gui/renderer/src/shared/components)가 PREFIX·PERSIST_SESSION 두 줄만 다른 복제본이다.
  */
 export const INTRO_MS = 2000
@@ -44,11 +43,10 @@ function markShown(): void {
 
 /**
  * 첫 렌더에서 동기로 결정한다(앱이 보였다가 덮이는 깜빡임 방지). 순수 — 표식은 effect 에서 찍는다(StrictMode 이중 호출).
- * 판정 입력은 옵션 '애니메이션 스킵'과 세션 플래그뿐이다 — OS reduce 는 옵션의 저장값이 없을 때의 초기값으로만
- * 들어간다(getAnimSkip). 옵션이 '재생'이면 OS reduce 여도 재생한다(사용자 판정 2026-10-19 · CSS 에서 전역 reduce 블록 예외).
+ * 판정 입력은 세션 플래그뿐이다 — 항상 재생한다(사용자 판정 2026-10-26). OS reduce 여도 재생한다(CSS 에서 전역 reduce 블록 예외).
  */
 export function shouldShowIntro(): boolean {
-  return !getAnimSkip() && !shownBefore()
+  return !shownBefore()
 }
 
 function dx(px: number): CSSProperties {

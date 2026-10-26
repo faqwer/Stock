@@ -1,13 +1,57 @@
-.root {
-  padding: 0.3rem 0.7rem;
-  font-size: 0.8125rem;
-  color: var(--color-text-secondary);
+/* GUI `gui/renderer/src/shared/components/ThemeToggle.module.css` 와 같은 모양(2026-10-26). */
+.toggle {
+  display: inline-flex;
+  flex: none;
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.3rem 0.7rem;
   cursor: pointer;
 }
 
-.root:hover {
+.btn:not(:last-child) {
+  border-right: 1px solid var(--color-border);
+}
+
+.btn:hover {
   background: var(--color-surface-hover);
+  color: var(--color-text-secondary);
+}
+
+.active,
+.active:hover {
+  background: var(--color-accent);
+  color: var(--color-solid-fg);
+}
+
+.icon {
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+@media (max-width: 768px) {
+  .label {
+    display: none;
+  }
+}
+
+/* 손가락 조작 — 누를 자리를 44px 로(WCAG 2.5.5 권고). 마우스 화면은 그대로 둔다. */
+@media (pointer: coarse) {
+  .btn {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
 }

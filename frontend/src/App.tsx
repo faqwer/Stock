@@ -29,7 +29,7 @@ export default function App({ initialNotice }: { initialNotice: string | null })
 }
 
 function AppScreen({ initialNotice }: { initialNotice: string | null }) {
-  const { theme, cycle } = useTheme()
+  const { theme, setTheme } = useTheme()
   const [conn, setConn] = useState<Connection | null>(loadConnection)
   const [notice, setNotice] = useState<string | null>(initialNotice)
   const { status, email, signOut } = useSession(conn)
@@ -76,7 +76,7 @@ function AppScreen({ initialNotice }: { initialNotice: string | null }) {
         notice={notice}
         onDismissNotice={dismissNotice}
         theme={theme}
-        onCycleTheme={cycle}
+        onChangeTheme={setTheme}
       />
     )
   }
@@ -87,7 +87,7 @@ function AppScreen({ initialNotice }: { initialNotice: string | null }) {
       email={email}
       onSignOut={() => void signOut()}
       theme={theme}
-      onCycleTheme={cycle}
+      onChangeTheme={setTheme}
     />
   )
 }

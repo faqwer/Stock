@@ -42,7 +42,7 @@ export function StatusBar({
  * 낡았다는 이유로 `live` 배지를 감추는 쪽이 훨씬 위험하다 — 두 값의 위험 방향이 반대다.
  */
 function ModeBadge({ mode }: { mode: string | null }) {
-  if (mode == null) return <span className={`${styles.badge} ${styles.toneNeutral}`}>모드 불명</span>
+  if (mode == null) return <span className={`${styles.badge} ${styles.toneNeutral}`} title="하트비트가 없거나 신뢰할 수 없어 데몬의 거래 모드를 모릅니다.">데몬 모드 미확인</span>
   if (mode === 'live') return <span className={`${styles.badge} ${styles.toneDanger}`}>실거래 LIVE</span>
   if (mode === 'paper') return <span className={`${styles.badge} ${styles.toneNeutral}`}>모의 paper</span>
   return <span className={`${styles.badge} ${styles.toneCaution}`}>{mode}</span>

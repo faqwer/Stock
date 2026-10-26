@@ -502,8 +502,8 @@
 }
 
 .swatchSat {
-  background: var(--color-text-faint);
-  border-color: var(--color-text-faint);
+  background: var(--dial-sat);
+  border-color: var(--dial-sat);
 }
 
 /* 색만으로 구분하지 않는다 — 빨강 입력칸 아래에는 항상 에러 문구가 붙는다. */

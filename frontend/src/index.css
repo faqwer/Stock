@@ -33,11 +33,11 @@
   --color-surface-raised: #ffffff;
   --color-surface-hover: #f3f4f6;
   --color-border: #e5e7eb;
-  --color-border-strong: #e5e7eb;
+  --color-border-strong: #d1d5db;
   --color-text-primary: #111827;
   --color-text-secondary: #374151;
   --color-text-muted: #6b7280;
-  --color-text-faint: #9ca3af;
+  --color-text-faint: #6b7280; /* 흰 배경 4.8:1 · surface 4.6:1 — 작은 글자 AA (2026-10-26 · 옛 #9ca3af 2.5:1). muted 와 같은 값이 된 것은 의도다(대비가 위계보다 먼저) */
   --color-accent: #2563eb;
   --color-accent-soft-bg: #eff6ff;
 
@@ -137,7 +137,7 @@
   --color-text-primary: #f1f5f9;
   --color-text-secondary: #cbd5e1;
   --color-text-muted: #94a3b8;
-  --color-text-faint: #64748b;
+  --color-text-faint: #8a99ad; /* surface #1e293b 5.0:1 (옛 #64748b 3.0:1) */
   --color-accent: #60a5fa;
   --color-accent-soft-bg: #1e3a8a;
 
@@ -210,7 +210,7 @@
   --color-text-primary: #1a1a1a;
   --color-text-secondary: #333333;
   --color-text-muted: #595959;
-  --color-text-faint: #808080;
+  --color-text-faint: #767676; /* 흰 배경 4.5:1 (옛 #808080 3.9:1) */
   --color-accent: #217346;
   --color-accent-soft-bg: #d8e8d3;
 
@@ -305,6 +305,11 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 p {
+  margin: 0;
+}
+
+/* 브라우저 기본 들여쓰기(40px)가 필드 값을 라벨 오른쪽으로 밀어 좁은 칸에서 날짜가 꺾였다(2026-10-26). */
+dd {
   margin: 0;
 }
 

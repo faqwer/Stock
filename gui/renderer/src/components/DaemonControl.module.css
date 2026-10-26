@@ -96,8 +96,11 @@
   background: var(--color-surface-hover);
   border-color: var(--color-border-strong);
 }
+/* 비활성은 색이 아니라 모양으로도 말한다 — 흐림만으로는 활성 버튼과 헷갈렸다(2026-10-26). */
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
+  border-style: dashed;
+  background: transparent;
   cursor: not-allowed;
 }
 
@@ -254,6 +257,9 @@
 /* 라벨과 같은 줄에 두지 않는다 — 배지를 제 줄에 둬 pushSection의 세로 gap이 여백으로 산다. */
 .staleBadge {
   align-self: flex-start; /* .pushSection이 column이라 stretch 기본값이면 배지가 가로로 늘어난다 */
+  /* 문장 길이 경고라 알약이 아니라 박스다 — 짧은 상태 라벨(.badge)과 모양을 가른다(2026-10-26). */
+  border-radius: var(--radius-sm);
+  font-weight: 500;
 }
 
 .pushResult {

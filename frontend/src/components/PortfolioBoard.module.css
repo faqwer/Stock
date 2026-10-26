@@ -136,13 +136,16 @@
   background: var(--color-surface-hover);
 }
 
+/* 선택은 중립 배경 + 강조 테두리·왼쪽 막대로 — 채움을 accent 로 하면 다크 테마에서 진파랑이
+   하락색(파랑) 등락률을 묻는다(2026-10-26). */
 .rowSelected {
-  background: var(--color-accent-soft-bg);
+  background: var(--color-surface-hover);
   border-color: var(--color-accent);
+  box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
 .rowSelected:hover {
-  background: var(--color-accent-soft-bg);
+  background: var(--color-surface-hover);
 }
 
 .rowName {

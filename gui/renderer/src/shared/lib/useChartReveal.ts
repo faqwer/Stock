@@ -4,19 +4,13 @@
  * 두 트리(frontend/src/lib · gui/renderer/src/shared/lib)가 바이트 동일한 복제본이다(G-AT4).
  *
  * 재생 조건: `key` 가 바뀌고 `ready` 일 때만(폴링으로 데이터가 갱신돼도 key 는 같아 재생 0).
- * 옵션 꺼짐·OS reduce 면 호출부가 clip 래퍼를 만들지 않아 rectRef 가 null → 아무것도 하지 않는다.
+ * 항상 재생한다(사용자 판정 2026-10-26 · 효과 메뉴 제거 — 옵션·OS reduce 로 끄지 않는다).
  */
 import { useId, useLayoutEffect, useRef } from 'react'
-import { getChartDraw, prefersReducedMotion } from './motionPrefs'
 
 export const REVEAL_MS = 3000
 /** 클립 사각형 여백(viewBox 단위) — 가장자리 선·마커 반쪽이 잘리지 않게 */
 export const REVEAL_PAD = 8
-
-/** 옵션이 켜져 있고 OS reduce 가 아닐 때만 clip 래퍼를 만든다(꺼짐 = 기존 DOM 과 동일). */
-export function chartDrawEnabled(): boolean {
-  return getChartDraw() && !prefersReducedMotion()
-}
 
 /** 재생 기억 — "마지막으로 그린 key". 호출부가 넘기면 그 객체가, 없으면 훅 안 ref 가 소유한다. */
 export interface RevealMemory {
