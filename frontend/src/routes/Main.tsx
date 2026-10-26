@@ -19,6 +19,7 @@ import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
 import { useOperatingRules } from '../hooks/useOperatingRules'
 import { namesByTicker } from '../lib/strategyGroup'
+import { OverviewStrip } from '../components/OverviewStrip'
 import { useNow } from '../hooks/useNow'
 import { usePositions } from '../hooks/usePositions'
 import { useFills } from '../hooks/useFills'
@@ -96,6 +97,8 @@ export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) 
       label: '현황',
       render: () => (
         <>
+          {/* 요약 숫자 줄 — 열자마자 "지금 계좌가 어떤가" (2026-10-26 · 새 조회 없음). */}
+          <OverviewStrip positions={positions} risk={risk} />
           <div className={shell.grid}>
             <RegimeCard state={regime} />
             {/* 국면 판정의 재료가 된 바깥 상황 — 국면 카드 옆(스펙 §3.6 배치 근거). */}

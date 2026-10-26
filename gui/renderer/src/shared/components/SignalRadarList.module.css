@@ -46,6 +46,28 @@
   white-space: nowrap;
 }
 
+/* 요약 지표 — 카드가 넘긴 지표 격자를 넓은 화면에서 4열 이상으로(2026-10-26 · 2열이면 칸 사이가 휑했다).
+   지표 격자 클래스는 트리마다 이름이 달라 자식 선택자로 잡는다. */
+.metricsWrap > * {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  margin: 0;
+}
+
+/* 좁은 화면 전용 접기 버튼 — 넓은 화면에서는 숨는다(아래 700px 블록에서만 보인다). */
+.sumToggle {
+  display: none;
+  margin-bottom: 0.4rem;
+  padding: 0.35rem 0.7rem;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
 /* ── 전략 요약 표 ── */
 .summary tbody tr:hover {
   background: var(--color-surface-hover);
@@ -335,6 +357,19 @@
     margin-left: 0;
   }
 
+  .sumToggle {
+    display: inline-block;
+  }
+
+  /* 접힌 상태 — 머리줄 + 고른 줄만 남긴다(숫자의 칸 이름·무엇을 보는지는 언제나 보인다). */
+  .summaryCollapsed tbody tr:not(.sumOn) {
+    display: none;
+  }
+
+  .metricsWrap > * {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   /* 요약 표는 표로 둔다 — 전략 이름 칸이 좁아 3~4줄로 꺾이지 않게 막대·여백을 줄인다. */
   .bar {
     display: none;
@@ -343,5 +378,15 @@
   .summary th,
   .summary td {
     padding: 0.45rem 0.4rem;
+  }
+}
+
+/* 손가락 조작 — 누를 자리를 44px 로(WCAG 2.5.5 권고 · 테마 버튼과 같은 규칙). 마우스 화면은 그대로. */
+@media (pointer: coarse) {
+  .segBtn,
+  .sort,
+  .more,
+  .sumToggle {
+    min-height: 2.75rem;
   }
 }

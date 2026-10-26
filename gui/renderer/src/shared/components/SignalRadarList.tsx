@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import {
   filterByOutcome,
   groupByDate,
@@ -67,7 +67,7 @@ export function SignalRadarList({ signals, tabs, selected, onSelect, strategies,
   return (
     <div className={styles.stack}>
       <SummaryTable tabs={tabs} selected={selected} onSelect={onSelect} />
-      {metrics}
+      {metrics && <div className={styles.metricsWrap}>{metrics}</div>}
 
       <div className={styles.toolbar}>
         <div className={styles.seg} role="group" aria-label="결과 필터">
@@ -110,7 +110,7 @@ export function SignalRadarList({ signals, tabs, selected, onSelect, strategies,
               <tr>
                 <th scope="col">종목</th>
                 <th scope="col">전략 · 근거</th>
-                <th scope="col" className={styles.num}>포착가 → 20일 뒤</th>
+                <th scope="col" className={styles.num}>포착가 → 20일 뒤 (원)</th>
                 <th scope="col" className={styles.num}>수익률</th>
                 <th scope="col">결과</th>
               </tr>
@@ -161,10 +161,17 @@ function SummaryTable({
   selected: SignalSelection
   onSelect: (next: SignalSelection) => void
 }) {
+  // 좁은 화면은 고른 줄만 보이고 "전략별 보기" 로 펼친다 — 표 전체가 첫 화면을 차지해 목록이 밀렸다(2026-10-26).
+  // 넓은 화면은 CSS 가 언제나 전부 보인다(버튼도 숨는다).
+  const [open, setOpen] = useState(false)
+  const tableId = useId()
   if (tabs.length <= 1) return null
   return (
     <div className={styles.tableWrap}>
-      <table className={styles.summary}>
+      <button type="button" className={styles.sumToggle} aria-expanded={open} aria-controls={tableId} onClick={() => setOpen((v) => !v)}>
+        {open ? '전략별 보기 접기 ▴' : `전략별 보기 (${tabs.length - 1}) ▾`}
+      </button>
+      <table id={tableId} className={`${styles.summary} ${open ? '' : styles.summaryCollapsed}`}>
         <thead>
           <tr>
             <th scope="col">전략</th>
@@ -179,7 +186,16 @@ function SummaryTable({
             return (
               <tr key={selectionKey(t.selection)} className={on ? styles.sumOn : undefined}>
                 <td>
-                  <button type="button" className={styles.sumBtn} aria-pressed={on} onClick={() => onSelect(t.selection)}>
+                  <button
+                    type="button"
+                    className={styles.sumBtn}
+                    aria-pressed={on}
+                    title={t.title}
+                    onClick={() => {
+                      onSelect(t.selection)
+                      setOpen(false)
+                    }}
+                  >
                     {t.label}
                   </button>
                 </td>
@@ -223,7 +239,11 @@ function Row({ s, strategies, showDate = false }: { s: Signal; strategies: Strat
       </td>
       <td className={styles.strat}>
         {/* 키가 없는 옛 행은 "전략 기록 없음" — 국면·태그로 전략을 추측하지 않는다(CY §1.5). */}
-        <span>{key != null && key !== '' ? strategyName(key, strategies) : '전략 기록 없음'}</span>
+        {key != null && key !== '' ? (
+          <span title={strategyName(key, strategies)}>{strategyName(key, strategies, true)}</span>
+        ) : (
+          <span>전략 기록 없음</span>
+        )}
         {detail && <small>{detail}</small>}
       </td>
       <td className={`${styles.num} ${styles.price}`}>

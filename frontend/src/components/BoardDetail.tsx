@@ -163,67 +163,70 @@ function PositionDetailPanel({
         </div>
 
         {/* 가격 */}
-        <section className={styles.block}>
-          <h3 className={styles.blockTitle}>가격</h3>
-          <dl className={styles.fields}>
-            <FieldRow label="평단가" value={krw(p.avg_price)} />
-            <FieldRow
-              label="현재가"
-              value={krw(p.last_price)}
-              hint={stalePrice ? `(${timeLabel(p.updated_at)})` : undefined}
-            />
-          </dl>
-        </section>
-
-        {/* 수량 */}
-        <section className={styles.block}>
-          <h3 className={styles.blockTitle}>수량</h3>
-          <dl className={styles.fields}>
-            <FieldRow label="보유 수량" value={`${num(p.qty)}주`} />
-            <FieldRow
-              label="평가금액"
-              value={
-                p.last_price != null
-                  ? krw(p.last_price * p.qty)
-                  : '—'
-              }
-            />
-          </dl>
-        </section>
-
-        {/* 라인 */}
-        <section className={styles.block}>
-          <h3 className={styles.blockTitle}>라인</h3>
-          <dl className={styles.fields}>
-            <FieldRow
-              label="손절선"
-              value={krw(p.stop_loss)}
-              tone={p.stop_loss == null ? 'down' : nearStopLoss ? 'down' : undefined}
-              warn={p.stop_loss == null || nearStopLoss}
-            />
-            <FieldRow label="익절선 1" value={krw(p.take_profit_1)} tone="up" />
-            <FieldRow label="익절선 2" value={krw(p.take_profit_2)} tone="up" />
-            {p.trailing_stop != null && (
+        {/* 가격·수량(예산)·라인·기타 — 넓은 화면은 여러 열로 나란히(2026-10-26 · 한 열이면 손절선·차트가 스크롤 아래로 밀렸다). */}
+        <div className={styles.blockGrid}>
+          <section className={styles.block}>
+            <h3 className={styles.blockTitle}>가격</h3>
+            <dl className={styles.fields}>
+              <FieldRow label="평단가" value={krw(p.avg_price)} />
               <FieldRow
-                label="트레일링"
-                value={trailingLabel(p.trailing_stop)}
+                label="현재가"
+                value={krw(p.last_price)}
+                hint={stalePrice ? `(${timeLabel(p.updated_at)})` : undefined}
               />
-            )}
-          </dl>
-        </section>
+            </dl>
+          </section>
 
-        {/* 기타 */}
-        <section className={styles.block}>
-          <h3 className={styles.blockTitle}>기타</h3>
-          <dl className={styles.fields}>
-            <FieldRow label="진입일" value={p.entry_date ?? '—'} />
-            <FieldRow
-              label="보유일"
-              value={p.holding_days != null ? `${p.holding_days}일` : '—'}
-            />
-            <FieldRow label="미체결" value={p.pending ? '있음' : '없음'} />
-          </dl>
-        </section>
+          {/* 수량 */}
+          <section className={styles.block}>
+            <h3 className={styles.blockTitle}>수량</h3>
+            <dl className={styles.fields}>
+              <FieldRow label="보유 수량" value={`${num(p.qty)}주`} />
+              <FieldRow
+                label="평가금액"
+                value={
+                  p.last_price != null
+                    ? krw(p.last_price * p.qty)
+                    : '—'
+                }
+              />
+            </dl>
+          </section>
+
+          {/* 라인 */}
+          <section className={styles.block}>
+            <h3 className={styles.blockTitle}>라인</h3>
+            <dl className={styles.fields}>
+              <FieldRow
+                label="손절선"
+                value={krw(p.stop_loss)}
+                tone={p.stop_loss == null ? 'down' : nearStopLoss ? 'down' : undefined}
+                warn={p.stop_loss == null || nearStopLoss}
+              />
+              <FieldRow label="익절선 1" value={krw(p.take_profit_1)} tone="up" />
+              <FieldRow label="익절선 2" value={krw(p.take_profit_2)} tone="up" />
+              {p.trailing_stop != null && (
+                <FieldRow
+                  label="트레일링"
+                  value={trailingLabel(p.trailing_stop)}
+                />
+              )}
+            </dl>
+          </section>
+
+          {/* 기타 */}
+          <section className={styles.block}>
+            <h3 className={styles.blockTitle}>기타</h3>
+            <dl className={styles.fields}>
+              <FieldRow label="진입일" value={p.entry_date ?? '—'} />
+              <FieldRow
+                label="보유일"
+                value={p.holding_days != null ? `${p.holding_days}일` : '—'}
+              />
+              <FieldRow label="미체결" value={p.pending ? '있음' : '없음'} />
+            </dl>
+          </section>
+        </div>
 
         {/* 캔들 차트 — 손절·익절·평단선이 차트 안에 다 있다(개정 6: 가격 게이지 폐기) */}
         <ChartBlock
@@ -386,52 +389,55 @@ function WatchlistDetailPanel({
       </div>
 
       {/* 가격 */}
-      <section className={styles.block}>
-        <h3 className={styles.blockTitle}>가격</h3>
-        <dl className={styles.fields}>
-          <FieldRow label="포착가" value={krw(w.captured_price)} />
-          {w.trigger_price != null && (
-            <FieldRow label="트리거가" value={krw(w.trigger_price)} />
-          )}
-          <FieldRow
-            label="현재가"
-            value={krw(w.last_price)}
-            hint={staleLast && w.last_price_at != null ? `(${timeLabel(w.last_price_at)})` : undefined}
-          />
-        </dl>
-      </section>
+      {/* 가격·수량(예산)·라인·기타 — 넓은 화면은 여러 열로 나란히(2026-10-26 · 한 열이면 손절선·차트가 스크롤 아래로 밀렸다). */}
+      <div className={styles.blockGrid}>
+        <section className={styles.block}>
+          <h3 className={styles.blockTitle}>가격</h3>
+          <dl className={styles.fields}>
+            <FieldRow label="포착가" value={krw(w.captured_price)} />
+            {w.trigger_price != null && (
+              <FieldRow label="트리거가" value={krw(w.trigger_price)} />
+            )}
+            <FieldRow
+              label="현재가"
+              value={krw(w.last_price)}
+              hint={staleLast && w.last_price_at != null ? `(${timeLabel(w.last_price_at)})` : undefined}
+            />
+          </dl>
+        </section>
 
-      {/* 수량/예산 */}
-      <section className={styles.block}>
-        <h3 className={styles.blockTitle}>예산</h3>
-        <dl className={styles.fields}>
-          <FieldRow label="예산" value={krw(w.budget_krw)} />
-          <FieldRow label="R:R" value={w.risk_reward != null ? w.risk_reward.toFixed(2) : '—'} />
-        </dl>
-      </section>
+        {/* 수량/예산 */}
+        <section className={styles.block}>
+          <h3 className={styles.blockTitle}>예산</h3>
+          <dl className={styles.fields}>
+            <FieldRow label="예산" value={krw(w.budget_krw)} />
+            <FieldRow label="R:R" value={w.risk_reward != null ? w.risk_reward.toFixed(2) : '—'} />
+          </dl>
+        </section>
 
-      {/* 라인 */}
-      <section className={styles.block}>
-        <h3 className={styles.blockTitle}>라인</h3>
-        <dl className={styles.fields}>
-          <FieldRow label="진입 범위" value={entryRange} />
-          <FieldRow label="손절선" value={krw(w.stop_loss)} tone="down" />
-          <FieldRow label="익절선 1" value={krw(w.take_profit_1)} tone="up" />
-          <FieldRow label="익절선 2" value={krw(w.take_profit_2)} tone="up" />
-        </dl>
-      </section>
+        {/* 라인 */}
+        <section className={styles.block}>
+          <h3 className={styles.blockTitle}>라인</h3>
+          <dl className={styles.fields}>
+            <FieldRow label="진입 범위" value={entryRange} />
+            <FieldRow label="손절선" value={krw(w.stop_loss)} tone="down" />
+            <FieldRow label="익절선 1" value={krw(w.take_profit_1)} tone="up" />
+            <FieldRow label="익절선 2" value={krw(w.take_profit_2)} tone="up" />
+          </dl>
+        </section>
 
-      {/* 기타 */}
-      <section className={styles.block}>
-        <h3 className={styles.blockTitle}>기타</h3>
-        <dl className={styles.fields}>
-          <FieldRow label="포착 시각" value={timeLabel(w.added_at)} />
-          {w.source && <FieldRow label="포착 경로" value={sourceLabel(w.source)} />}
-          {w.gate_status && (
-            <FieldRow label="게이트" value={w.gate_status} />
-          )}
-        </dl>
-      </section>
+        {/* 기타 */}
+        <section className={styles.block}>
+          <h3 className={styles.blockTitle}>기타</h3>
+          <dl className={styles.fields}>
+            <FieldRow label="포착 시각" value={timeLabel(w.added_at)} />
+            {w.source && <FieldRow label="포착 경로" value={sourceLabel(w.source)} />}
+            {w.gate_status && (
+              <FieldRow label="게이트" value={w.gate_status} />
+            )}
+          </dl>
+        </section>
+      </div>
 
       {/* 캔들 차트 — 손절·익절·기준선이 차트 안에 다 있다(개정 6: 가격 게이지 폐기).
           기준선은 **진입 트리거가**다 — GUI 상세와 같은 값을 그린다(v11).

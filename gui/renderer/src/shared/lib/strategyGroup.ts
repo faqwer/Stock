@@ -53,10 +53,17 @@ export function groupKeyOf(row: GroupSource): GroupKey {
   return r != null ? `regime:${r}` : UNTAGGED
 }
 
-/** 전략 키 → 표시 이름. 못 찾으면 키 원문(BI E-1 — "알 수 없음" 으로 접지 않는다). */
-export function strategyName(key: string, strategies: StrategyNameRow[] | null | undefined): string {
+/**
+ * 전략 키 → 표시 이름. 못 찾으면 키 원문(BI E-1 — "알 수 없음" 으로 접지 않는다).
+ * `short` 면 끝의 괄호 보충(`변동성 돌파 (래리 윌리엄스 · k=0.5)` → `변동성 돌파`)을 뗀다 — 표·목록 칸이 2줄로
+ * 꺾이지 않게(2026-10-26). 원래 이름은 호출부가 title 로 남긴다. 괄호만 있는 이름은 그대로 둔다.
+ */
+export function strategyName(key: string, strategies: StrategyNameRow[] | null | undefined, short = false): string {
   const found = strategies?.find((s) => s.strategy_key === key)?.display_name
-  return found != null && found !== '' ? found : key
+  const name = found != null && found !== '' ? found : key
+  if (!short) return name
+  const cut = name.replace(/\s*\([^()]*\)\s*$/, '')
+  return cut !== '' ? cut : name
 }
 
 /** 국면 조각 → 한국어(4종) · 그 밖은 원문. */
@@ -64,9 +71,14 @@ export function regimeLabel(regime: string): string {
   return REGIME_KO[regime] ?? regime
 }
 
+/** 묶음 키 → 원래 이름(짧게 줄이지 않은 라벨) — 화면 title 용. */
+export function groupTitle(key: GroupKey, strategies: StrategyNameRow[] | null | undefined): string {
+  return key.startsWith('key:') ? strategyName(key.slice(4), strategies) : groupLabel(key, strategies)
+}
+
 /** 묶음 키 → 화면 라벨. */
 export function groupLabel(key: GroupKey, strategies: StrategyNameRow[] | null | undefined): string {
-  if (key.startsWith('key:')) return strategyName(key.slice(4), strategies)
+  if (key.startsWith('key:')) return strategyName(key.slice(4), strategies, true)
   if (key.startsWith('regime:')) return `${regimeLabel(key.slice(7))} · 전략 기록 없음`
   return '미분류'
 }

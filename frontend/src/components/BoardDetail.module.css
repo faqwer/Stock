@@ -110,6 +110,14 @@
   letter-spacing: 0.04em;
 }
 
+/* 가격·수량·라인·기타 묶음 — 폭이 되면 여러 열로 나란히(17rem 이 한 블록의 최소 폭 · 좁으면 자연히 한 열). */
+.blockGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); /* 칸이 17rem 보다 좁아도 넘치지 않는다 */
+  gap: var(--space-4) var(--space-6);
+  align-items: start;
+}
+
 /* ── 필드 목록 (dl) ────────────────────────────────────── */
 .fields {
   display: grid;

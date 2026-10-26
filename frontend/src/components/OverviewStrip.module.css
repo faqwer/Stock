@@ -1,0 +1,39 @@
+/* 현황 요약 숫자 줄 (2026-10-26). 색·간격은 index.css 토큰 참조. */
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-6);
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-box);
+}
+
+.kpi {
+  display: flex;
+  flex-direction: column;
+  min-width: 7rem;
+}
+
+.label {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.value {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.sub {
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+}
+
+.alert {
+  margin-left: auto;
+}

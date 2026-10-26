@@ -51,6 +51,9 @@ export function SignalRadarCard({
 
   const signals = filterBySelection(all, active)
   const s = summarize(signals)
+  // 요약 표가 보이면(갈래 2개 이상) 고른 줄이 승률·미진입 평균을 이미 보여 준다 — 아래 지표에서 다시 쓰지 않는다
+  // (2026-10-26 · 모바일에서 같은 숫자 두 벌이 목록을 첫 화면 밖으로 밀었다).
+  const tableShown = tabs.length > 1
 
   return (
     <section className={panels.card}>
@@ -80,14 +83,16 @@ export function SignalRadarCard({
               <div className={panels.metrics}>
                 <Metric label="추적 중" value={`${s.tracking}건`} />
                 <Metric label="채점 완료" value={`${s.scored}건`} />
-                {/* ★ 이 카드의 핵심 — 스크리너만의 성적이다(산 종목이 섞이지 않는다). */}
-                <Metric
-                  label={`미진입 평균 · ${s.notEnteredCount}건`}
-                  value={signedPct(s.avgReturnNotEntered)}
-                  tone={toneOf(s.avgReturnNotEntered)}
-                />
+                {/* ★ 이 카드의 핵심 — 스크리너만의 성적이다(산 종목이 섞이지 않는다). 요약 표가 있으면 그 줄이 보여 준다. */}
+                {!tableShown && (
+                  <Metric
+                    label={`미진입 평균 · ${s.notEnteredCount}건`}
+                    value={signedPct(s.avgReturnNotEntered)}
+                    tone={toneOf(s.avgReturnNotEntered)}
+                  />
+                )}
                 <Metric label="전체 평균" value={signedPct(s.avgReturnPct)} tone={toneOf(s.avgReturnPct)} />
-                <Metric label="승률" value={s.winRate == null ? '—' : pct(s.winRate, 0)} />
+                {!tableShown && <Metric label="승률" value={s.winRate == null ? '—' : pct(s.winRate, 0)} />}
                 <Metric label="손절선 터치" value={s.hitStopRate == null ? '—' : pct(s.hitStopRate, 0)} />
                 <Metric label="익절선 도달" value={s.hitTargetRate == null ? '—' : pct(s.hitTargetRate, 0)} />
                 {s.failed > 0 && <Metric label="채점 불가" value={`${s.failed}건`} />}

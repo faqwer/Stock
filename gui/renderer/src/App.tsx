@@ -213,6 +213,16 @@ export default function App() {
       label: '현황',
       render: () => (
         <>
+          {/* 손절선 없는 보유 수(2026-10-26 · 웹 현황 요약 줄과 같은 경고 — GUI 는 웹의 상위집합). 판정은 stop_loss == null 그대로,
+              보유를 못 읽었으면(rows null) 내지 않는다 — 모름을 0 으로도, 경고로도 접지 않는다. */}
+          {(() => {
+            const n = (board.positions.rows ?? []).filter((p) => p.stop_loss == null).length
+            return n > 0 ? (
+              <div className={sharedStyles.stateError} role="status">
+                ⚠️ 손절선이 없는 보유 {n}종목 — 데몬이 손절·익절 판정을 건너뜁니다. 보유 · 포착 탭에서 확인하세요.
+              </div>
+            ) : null
+          })()}
           {snapshot.status === 'loading' && (
             <div className={sharedStyles.state}>스냅샷 불러오는 중...</div>
           )}

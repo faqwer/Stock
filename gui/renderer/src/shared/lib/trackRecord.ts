@@ -21,7 +21,7 @@
  */
 
 import type { FillRow as FillWithOrder } from '../../types/daemon'
-import { groupKeyOf, groupLabel, sortGroupKeys, UNTAGGED, type StrategyNameRow } from './strategyGroup'
+import { groupKeyOf, groupLabel, groupTitle, sortGroupKeys, UNTAGGED, type StrategyNameRow } from './strategyGroup'
 
 // ---------------------------------------------------------------------------
 // 헬퍼
@@ -380,8 +380,10 @@ export type StrategySelection =
 /** 전략 카드 한 장. */
 export interface StrategySummary {
   selection: StrategySelection
-  /** 카드에 찍는 이름. */
+  /** 카드에 찍는 이름(짧은 이름 · CY). */
   label: string
+  /** 원래 이름 — 카드 title. 괄호 보충만 다른 전략을 가른다. */
+  title: string
   totalPnlKrw: number | null
   totalPnlPct: number | null
   /** **거래 수를 반드시 함께 낸다**(§1.2) — 수익률만 보면 1건짜리 전략이 과대평가된다. */
@@ -426,11 +428,12 @@ export function summarizeStrategies(
   fills: FillWithOrder[],
   strategies?: StrategyNameRow[] | null,
 ): StrategySummary[] {
-  const of = (sel: StrategySelection, label: string): StrategySummary => {
+  const of = (sel: StrategySelection, label: string, title = label): StrategySummary => {
     const { metrics } = computeMetrics(filterByStrategy(fills, sel))
     return {
       selection: sel,
       label,
+      title,
       totalPnlKrw: metrics.totalPnlKrw,
       totalPnlPct: metrics.totalPnlPct,
       tradeCount: metrics.tradeCount,
@@ -445,7 +448,11 @@ export function summarizeStrategies(
 
   const rows = [of({ kind: 'all' }, '전체')]
   for (const k of sortGroupKeys(keys, strategies)) {
-    rows.push(k === UNTAGGED ? of({ kind: 'untagged' }, groupLabel(k, strategies)) : of({ kind: 'tag', tag: k }, groupLabel(k, strategies)))
+    rows.push(
+      k === UNTAGGED
+        ? of({ kind: 'untagged' }, groupLabel(k, strategies))
+        : of({ kind: 'tag', tag: k }, groupLabel(k, strategies), groupTitle(k, strategies)),
+    )
   }
   return rows
 }

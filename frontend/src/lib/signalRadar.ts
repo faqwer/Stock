@@ -1,5 +1,5 @@
 import type { Signal } from './types'
-import { groupKeyOf, groupLabel, sortGroupKeys, UNTAGGED, type GroupKey, type StrategyNameRow } from './strategyGroup'
+import { groupKeyOf, groupLabel, groupTitle, sortGroupKeys, UNTAGGED, type GroupKey, type StrategyNameRow } from './strategyGroup'
 
 /**
  * 신호 레이더 집계 — **순수 함수**(T-3 스펙 §5 · S3).
@@ -119,6 +119,8 @@ export function filterBySelection(signals: Signal[], sel: SignalSelection): Sign
 export interface StrategyTab {
   selection: SignalSelection
   label: string
+  /** 원래 이름(짧게 줄이지 않은 라벨) — 괄호 보충만 다른 전략을 title 로 가른다. */
+  title: string
   /** 그 전략의 신호 수(추적 중 포함). 표본이 몇 건인지 함께 보여야 승률을 읽을 수 있다. */
   count: number
   /** 채점된 신호 수. 승률·평균의 실제 분모다. */
@@ -135,12 +137,13 @@ export interface StrategyTab {
  */
 export function strategyTabs(signals: Signal[], strategies?: StrategyNameRow[] | null): StrategyTab[] {
   const list = signals ?? []
-  const tabOf = (selection: SignalSelection, label: string): StrategyTab => {
+  const tabOf = (selection: SignalSelection, label: string, title = label): StrategyTab => {
     const rows = filterBySelection(list, selection)
     const s = summarize(rows)
     return {
       selection,
       label,
+      title,
       count: rows.length,
       scored: s.scored,
       winRate: s.winRate,
@@ -152,7 +155,9 @@ export function strategyTabs(signals: Signal[], strategies?: StrategyNameRow[] |
   return [
     tabOf(ALL_SIGNALS, '전체'),
     ...keys.map((k) =>
-      k === UNTAGGED ? tabOf({ kind: 'untagged' }, groupLabel(k, strategies)) : tabOf({ kind: 'tag', tag: k }, groupLabel(k, strategies)),
+      k === UNTAGGED
+        ? tabOf({ kind: 'untagged' }, groupLabel(k, strategies))
+        : tabOf({ kind: 'tag', tag: k }, groupLabel(k, strategies), groupTitle(k, strategies)),
     ),
   ]
 }

@@ -79,7 +79,13 @@ export function TrackRecordTable({
                 </td>
                 <td className={styles.strategyCell}>
                   {/* 키가 없는 옛 주문은 "전략 기록 없음" — 국면·태그로 전략을 추측하지 않는다(CY §1.5). */}
-                  {r.strategy_key ? strategyName(r.strategy_key, strategyNames) : r.strategy_tag ? '전략 기록 없음' : DASH}
+                  {r.strategy_key ? (
+                    <span title={strategyName(r.strategy_key, strategyNames)}>{strategyName(r.strategy_key, strategyNames, true)}</span>
+                  ) : r.strategy_tag ? (
+                    '전략 기록 없음'
+                  ) : (
+                    DASH
+                  )}
                   {plainTagDetail(r.strategy_tag) && <span className={styles.cellSub}>{plainTagDetail(r.strategy_tag)}</span>}
                 </td>
               </tr>

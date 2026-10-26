@@ -461,6 +461,22 @@
   cursor: grab;
 }
 
+/* 가려진 카드가 있는 쪽만 흐리게(2026-10-26) — 판정은 TrackRecordStrategies 의 data 속성. 모션 없음. */
+.strategyRow[data-fade-end] {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 2.5rem), transparent);
+}
+
+.strategyRow[data-fade-start] {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 2.5rem), transparent);
+  mask-image: linear-gradient(to left, #000 calc(100% - 2.5rem), transparent);
+}
+
+.strategyRow[data-fade-start][data-fade-end] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 2.5rem, #000 calc(100% - 2.5rem), transparent);
+}
+
 .strategyRow::-webkit-scrollbar {
   display: none;
 }

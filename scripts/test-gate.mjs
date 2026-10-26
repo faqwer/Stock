@@ -29611,7 +29611,7 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     for (const root of ['frontend/src', 'gui/renderer/src/shared']) {
       const t = cyStrip(cyRead(`${root}/components/TrackRecordTable.tsx`))
       assert.match(t, /r\.name \?\? names\?\.\[r\.ticker\] \?\? null/, `${root}: 종목명 원천 순서`)
-      assert.match(t, /r\.strategy_key \? strategyName\(r\.strategy_key, strategyNames\)/, `${root}: 전략 이름`)
+      assert.match(t, /r\.strategy_key \? \(\s*<span title=\{strategyName\(r\.strategy_key, strategyNames\)\}>\{strategyName\(r\.strategy_key, strategyNames, true\)\}/, `${root}: 전략 이름(짧은 이름 + title 원래 이름)`)
     }
   })
 

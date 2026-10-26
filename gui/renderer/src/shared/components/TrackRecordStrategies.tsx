@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { StrategySelection, StrategySummary } from '../lib/trackRecord'
 import { sameSelection, selectionKey } from '../lib/trackRecord'
 import { formatPnlPair, num } from '../lib/format'
@@ -37,6 +37,28 @@ export function TrackRecordStrategies({
   const scroller = useRef<HTMLDivElement>(null)
   const drag = useRef({ active: false, startX: 0, startLeft: 0, moved: 0 })
   const [dragging, setDragging] = useState(false)
+
+  // 가장자리 페이드(2026-10-26) — 가려진 카드가 있는 쪽에만 data 속성을 붙이고 CSS mask 가 그린다.
+  // 스크롤바를 감춰서 "옆에 카드가 더 있다" 는 신호가 없었다(탭 레일 `useRailFade` 와 같은 판정).
+  const many = rows.length > 1
+  useEffect(() => {
+    const el = scroller.current
+    if (!many || !el) return
+    const update = () => {
+      el.toggleAttribute('data-fade-start', el.scrollLeft > 1)
+      el.toggleAttribute('data-fade-end', el.scrollWidth - el.clientWidth - el.scrollLeft > 1)
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    // 창 크기가 같아도 칸 폭·카드 내용이 바뀌면 넘침이 바뀐다 — 자신과 카드를 함께 본다.
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
+    ro?.observe(el)
+    for (const c of el.children) ro?.observe(c)
+    return () => {
+      el.removeEventListener('scroll', update)
+      ro?.disconnect()
+    }
+  }, [many, rows.length])
 
   // 전략이 하나뿐이면 "전체" 카드만 남는다 — 고를 것이 없으니 줄 자체를 내지 않는다.
   if (rows.length <= 1) return null
@@ -87,6 +109,7 @@ export function TrackRecordStrategies({
             type="button"
             className={`${styles.strategyCard} ${on ? styles.strategyCardOn : ''}`}
             aria-pressed={on}
+            title={r.title}
             onClick={() => {
               // 끌어서 민 것이면 선택이 아니다.
               if (drag.current.moved > DRAG_SLOP) return
