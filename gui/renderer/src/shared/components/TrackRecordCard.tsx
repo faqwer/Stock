@@ -45,6 +45,9 @@ const COMMISSION_UNSET = '수수료율 확인 필요 — GUI 전략 탭에서 �
  */
 const FILL_LIMIT = 1000
 
+/** 전체 선택 — 모듈 상수(렌더마다 새 객체면 아래 useMemo 가 매번 무효가 돼 체결 표 변화 짚기의 버전이 흔들린다 · AT-5). */
+const ALL_SELECTION: StrategySelection = { kind: 'all' }
+
 export function TrackRecordCard({
   state,
   strategyNames,
@@ -67,7 +70,7 @@ export function TrackRecordCard({
   // 고른 전략이 목록에서 사라질 수 있다(폴링 사이에 데이터가 바뀌면). 그때 빈 화면을
   // 보여주는 대신 전체로 되돌린다 — 사용자가 아무것도 안 했는데 화면이 비면 고장으로 읽힌다.
   const known = strategies.some((r) => sameSelection(r.selection, selected))
-  const active: StrategySelection = known ? selected : { kind: 'all' }
+  const active: StrategySelection = known ? selected : ALL_SELECTION
 
   const fills = useMemo(() => filterByStrategy(allFills ?? [], active), [allFills, active])
 
@@ -235,7 +238,12 @@ export function TrackRecordCard({
               {rows.length > 0 && <span className={styles.cardMeta}>최근 {rows.length}건</span>}
             </div>
             {rows.length > 0 ? (
-              <TrackRecordTable rows={rows} strategyNames={strategyNames} names={names} />
+              <TrackRecordTable
+                key={JSON.stringify(active)}
+                rows={rows}
+                strategyNames={strategyNames}
+                names={names}
+              />
             ) : (
               <p className={styles.empty}>체결 이력이 없습니다.</p>
             )}

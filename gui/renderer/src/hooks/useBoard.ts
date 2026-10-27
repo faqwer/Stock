@@ -73,6 +73,10 @@ export function useBoard(dryRun: boolean): BoardData {
   //   옛 파티션 응답이 새 값을 덮고 다음 폴링(60초)까지 남는다 — 드라이런 더미가 실거래
   //   화면에 앉아 있는 그 상황이다. 웹 `usePolled` 는 파티션 키로 같은 것을 막는다.
   const seq = useRef(0)
+  // ★ **렌더 시점 파티션 가드**(웹 `usePolled` 와 같은 규약 · AT-5 리뷰 차단). 아래 effect 의 초기화는 렌더 **뒤**에 돌아,
+  //   `dryRun` 이 바뀐 바로 그 렌더에는 옛 파티션 행이 그대로 나간다 — 새로 마운트된 화면이 그 행으로
+  //   변화 짚기 기준선을 잡으면 새 파티션 행이 전부 '새것' 이 된다. 읽은 파티션이 다르면 렌더에서 null 로 가린다.
+  const [loadedFor, setLoadedFor] = useState(dryRun)
 
   const read = useCallback(async () => {
     const mine = ++seq.current
@@ -92,11 +96,13 @@ export function useBoard(dryRun: boolean): BoardData {
     setPositions(initial)
     setWatchlist(initial)
     setTodayOrders(initial)
+    setLoadedFor(dryRun)
 
     void read()
     const id = window.setInterval(() => void read(), INTERVAL_MS)
     return () => window.clearInterval(id)
-  }, [read])
+  }, [read, dryRun])
 
+  if (loadedFor !== dryRun) return { positions: initial(), watchlist: initial(), todayOrders: initial() }
   return { positions, watchlist, todayOrders }
 }

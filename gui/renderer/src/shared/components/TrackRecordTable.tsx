@@ -4,6 +4,8 @@ import { plainTagDetail, strategyName, type StrategyNameRow } from '../lib/strat
 import { DASH, formatPnlPair, krw, num, timeLabel } from '../lib/format'
 
 import styles from './TrackRecordCard.module.css'
+import { useFreshKeys } from '../lib/changeFlash'
+import cf from './ChangeFlash.module.css'
 
 /**
  * 체결 이력 표 — 최근 20건, `filled_at` 내림차순(§1.6 ③ · §1.10).
@@ -25,6 +27,8 @@ export function TrackRecordTable({
   strategyNames?: StrategyNameRow[] | null
   names?: Record<string, string> | null
 }) {
+  // U3(AT-5) — 직전 갱신에 없던 체결 행을 1회 강조하고 `신규` 칩을 다음 갱신 1회분 붙인다. 첫 로드·탭 복귀는 면제.
+  const fresh = useFreshKeys(rows.map((r) => String(r.id)), rows)
   return (
     <div className={styles.tableWrap}>
       <table className={styles.table}>
@@ -53,9 +57,10 @@ export function TrackRecordTable({
             // % 는 집계와 같은 함수를 쓴다 — 수식을 여기 다시 쓰면 한쪽만 고쳐질 때 갈린다.
             const pair = formatPnlPair(pnl, tradePctOf(r))
             const tone = pnl == null || pnl === 0 ? '' : pnl > 0 ? styles.up : styles.down
+            const isNew = fresh.has(String(r.id))
 
             return (
-              <tr key={r.id}>
+              <tr key={r.id} className={isNew ? cf.flashNew : undefined}>
                 <td className={styles.timeCell}>{timeLabel(r.filled_at)}</td>
                 <td className={styles.tickerCell}>
                   {/* 이름은 주문 기록(v34) → 같은 화면의 보조 사전 → 없으면 티커만. 지어내지 않는다. */}
@@ -70,6 +75,7 @@ export function TrackRecordTable({
                       r.ticker
                     )
                   })()}
+                  {isNew && <span className={cf.chip}>신규</span>}
                 </td>
                 <td className={styles.numCol}>{num(r.qty)}</td>
                 <td className={styles.numCol}>{krw(r.price)}</td>

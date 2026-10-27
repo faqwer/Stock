@@ -19,6 +19,7 @@ import type { Candle } from '../types/candles'
 import type { FillRow, OrderRow } from '../../types/daemon'
 import { krw, krwSigned, money, num, strategyDisplayName, timeLabel, type StrategyNameLookup } from '../lib/format'
 import { CandleChart } from './CandleChart'
+import { isNearStopLoss, stopProximityPct } from '../lib/stopProximity'
 import type { RevealMemory } from '../lib/useChartReveal'
 
 import styles from './BoardDetail.module.css'
@@ -91,15 +92,9 @@ function PositionDetailPanel({
       ? ((p.last_price - p.avg_price) / p.avg_price) * 100
       : null
 
-  // 손절선 근접 여부 (2% 이내)
-  const stopLossProximityPct =
-    p.stop_loss != null && p.last_price != null && p.last_price > 0
-      ? ((p.last_price - p.stop_loss) / p.last_price) * 100
-      : null
-  const nearStopLoss =
-    stopLossProximityPct != null &&
-    stopLossProximityPct >= 0 &&
-    stopLossProximityPct <= 2
+  // 손절선 근접 여부 (2% 이내) — 판정은 보유 목록 칩·U5 강조와 같은 함수 1벌(lib/stopProximity)
+  const stopLossProximityPct = stopProximityPct(p)
+  const nearStopLoss = isNearStopLoss(p)
 
   const stalePrice =
     p.last_price != null && p.updated_at != null

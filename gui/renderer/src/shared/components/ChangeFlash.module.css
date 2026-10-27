@@ -1,0 +1,52 @@
+/*
+ * 변화 짚기(후보 AT-5 · U5·U3) — 1.2초 배경 1회 강조 + 정적 칩. 두 트리 바이트 동일(G-AT6 ⓐ).
+ * 규칙: 1회(반복·교번 0) · 배경색·투명도만(이동·크기 0) · 색만으로 알리지 않는다(칩이 같은 정보를 정적으로 싣는다).
+ * 끝 프레임은 두지 않는다 — 선택·hover 배경으로 자연스럽게 돌아간다(transparent 로 끝내면 1.2초 뒤 배경이 툭 바뀐다).
+ * OS 동작 줄이기면 전역 reduce 블록이 강조를 즉시 끝낸다 — 칩은 남는다(예외 블록을 두지 않는다 · 인트로와 다르다).
+ */
+.flashNew {
+  animation: changeFlashNew 1200ms ease-out 1;
+}
+
+.flashDanger {
+  animation: changeFlashDanger 1200ms ease-out 1;
+}
+
+.chip {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0 0.3rem;
+  font-size: 0.7rem;
+  line-height: 1.4;
+  white-space: nowrap;
+  vertical-align: middle;
+  border: 1px solid var(--tone-neutral-border);
+  border-radius: var(--radius-pill);
+  background: var(--tone-neutral-bg);
+  color: var(--tone-neutral-fg);
+}
+
+/* 보유 목록 행(세로 flex) 안 — 늘어나지 않고 이름·티커 아래 왼쪽에 붙는다 · 행 폭 ellipsis 에 잘리지 않게 rowSub 밖에 둔다 */
+.chipRow {
+  align-self: flex-start;
+  margin-left: 0;
+  margin-top: 0.15rem;
+}
+
+.chipDanger {
+  border-color: var(--tone-danger-border);
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
+}
+
+@keyframes changeFlashNew {
+  from {
+    background-color: var(--color-accent-soft-bg);
+  }
+}
+
+@keyframes changeFlashDanger {
+  from {
+    background-color: var(--tone-danger-bg);
+  }
+}

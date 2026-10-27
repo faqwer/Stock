@@ -121,6 +121,7 @@ export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) 
       fill: true,
       render: () => (
         <PortfolioBoard
+          key={dryRun ? 'dry' : 'live'}
           positions={positions}
           watchlist={watchlist}
           now={now}

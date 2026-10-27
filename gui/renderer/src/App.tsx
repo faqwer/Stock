@@ -301,6 +301,7 @@ export default function App() {
             </div>
           )}
           <PortfolioBoard
+            key={riskDryRun ? 'dry' : 'live'}
             positions={board.positions}
             watchlist={board.watchlist}
             now={nowMs}

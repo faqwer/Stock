@@ -26789,14 +26789,16 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     const shells = ['frontend/src/components/TabShell.module.css', 'gui/renderer/src/shared/components/TabShell.module.css']
     // 시작 인트로(AT-3)는 스펙 §4 가 정한 예외 범위 — 정확히 이 두 경로뿐이다(내용은 G-AT3 이 잰다)
     const introCss = ['frontend/src/components/Intro.module.css', 'gui/renderer/src/shared/components/Intro.module.css']
-    for (const f of [...shells, ...introCss]) assert.ok(existsSync(join(REPO_ROOT_PATH, f)), `${f}: 없음(죽은 단언 방지)`)
+    // 변화 짚기(AT-5 · U5·U3)도 정확히 이 두 경로뿐이다(내용은 G-AT6 이 잰다)
+    const flashCss = ['frontend/src/components/ChangeFlash.module.css', 'gui/renderer/src/shared/components/ChangeFlash.module.css']
+    for (const f of [...shells, ...introCss, ...flashCss]) assert.ok(existsSync(join(REPO_ROOT_PATH, f)), `${f}: 없음(죽은 단언 방지)`)
     for (const root of ['frontend/src', 'gui/renderer/src']) {
       for (const p of walk(join(REPO_ROOT_PATH, root))) {
         const rel = relative(REPO_ROOT_PATH, p).split(sep).join('/')
         const s = strip(readFileSync(p, 'utf8'))
         const isShell = shells.includes(rel)
         if (!isShell) {
-          if (introCss.includes(rel)) continue
+          if (introCss.includes(rel) || flashCss.includes(rel)) continue
           assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(s), `${rel}: TabShell·Intro 밖의 모션 선언`)
           continue
         }
@@ -27202,6 +27204,110 @@ const styles = { leaving: 'L' }
   check('G-AT5 애니메이션 라이브러리 0건(두 package.json · 이름 목록)', () => {
     for (const f of ['frontend/package.json', 'gui/package.json']) {
       assert.ok(!/framer-motion|gsap|lottie|react-spring|animate\.css/i.test(atRead(f)), `${f}: 애니메이션 라이브러리`)
+    }
+  })
+
+  // ── G-AT6 변화 짚기(AT-5 · U5 손절 근접 전이 · U3 체결 새 행 · 2026-10-27 사용자 지시 "U5·U3만")
+  const AT6 = {
+    pairs: [
+      ['frontend/src/lib/changeFlash.ts', 'gui/renderer/src/shared/lib/changeFlash.ts'],
+      ['frontend/src/lib/stopProximity.ts', 'gui/renderer/src/shared/lib/stopProximity.ts'],
+      ['frontend/src/components/ChangeFlash.module.css', 'gui/renderer/src/shared/components/ChangeFlash.module.css'],
+    ],
+    board: ['frontend/src/components/PortfolioBoard.tsx', 'gui/renderer/src/shared/components/PortfolioBoard.tsx'],
+    table: ['frontend/src/components/TrackRecordTable.tsx', 'gui/renderer/src/shared/components/TrackRecordTable.tsx'],
+    detail: ['frontend/src/components/BoardDetail.tsx', 'gui/renderer/src/shared/components/BoardDetail.tsx'],
+  }
+  check('G-AT6 ⓐ 두 벌 동일 · CSS 안전(1회 · 반복/교번/fill-mode 0 · keyframes 는 배경색만 · 토큰만) · 배선(보유 행 U5 · 체결 행 U3 · 상세 배너 같은 판정)', () => {
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
+    for (const [w, g] of AT6.pairs) assert.equal(atRead(w), atRead(g), `${w}: 두 벌이 다르다`)
+    const css = strip(atRead(AT6.pairs[2][0]))
+    assert.ok(!/infinite|alternate|\b(both|forwards|backwards)\b/.test(css), '반복·교번·fill-mode')
+    assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(css), 'hex 리터럴')
+    assert.ok(!/--color-(up|down)/.test(css), '상승/하락 의미색')
+    const anims = [...css.matchAll(/animation\s*:\s*([^;]+);/g)].map((m) => m[1].trim())
+    assert.deepEqual(anims, ['changeFlashNew 1200ms ease-out 1', 'changeFlashDanger 1200ms ease-out 1'], '강조는 1.2초 1회 두 종류뿐')
+    assert.ok(!/\bto\s*\{/.test(css), '끝 프레임 금지(배경이 툭 바뀐다 — from 만)')
+    const kf = [...css.matchAll(/@keyframes\s+(\w+)\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}/g)]
+    assert.equal(kf.length, 2, '@keyframes 추출 실패(죽은 단언 방지)')
+    for (const [, name, body] of kf) for (const d of body.matchAll(/\{([^{}]*)\}/g)) for (const decl of d[1].split(';').map((x) => x.trim()).filter(Boolean)) {
+      assert.equal(decl.split(':')[0].trim(), 'background-color', `@keyframes ${name}: 배경색 외 속성 ${decl}`)
+    }
+    for (const f of AT6.board) {
+      const s = atRead(f)
+      assert.match(s, /const nearTickers = posList\.filter\(isNearStopLoss\)\.map\(\(p\) => p\.ticker\)/, `${f}: 근접 판정 1벌`)
+      assert.match(s, /const nearFresh = useFreshKeys\(positions\.(data|rows) == null \? null : nearTickers, positions\.(data|rows)\)/, `${f}: 조회 전·실패는 null(면제) · 버전 = 폴링 결과`)
+      assert.match(s, /nearFresh\.has\(p\.ticker\) \? cf\.flashDanger : ''/, `${f}: 전이 순간만 강조`)
+      assert.match(s, /isNearStopLoss\(p\) && <span className=\{`\$\{cf\.chip\} \$\{cf\.chipDanger\} \$\{cf\.chipRow\}`\}>⚠ 손절 근접<\/span>/, `${f}: 정적 칩(색만으로 알리지 않는다)`)
+    }
+    for (const f of AT6.table) {
+      const s = atRead(f)
+      assert.match(s, /const fresh = useFreshKeys\(rows\.map\(\(r\) => String\(r\.id\)\), rows\)/, `${f}: 체결 id 로 판정 · 버전 = rows(useMemo)`)
+      assert.match(s, /const isNew = fresh\.has\(String\(r\.id\)\)/)
+      assert.match(s, /className=\{isNew \? cf\.flashNew : undefined\}/, `${f}: 새 행 강조`)
+      assert.match(s, /isNew && <span className=\{cf\.chip\}>신규<\/span>/, `${f}: 신규 칩`)
+    }
+    // 파티션(드라이런/실거래) 전환은 보유 목록을 다시 마운트해 기준을 새로 잡는다(리뷰 차단 2026-10-27 · 체결 표는 TrackRecordCard key).
+    // 재마운트만으로는 부족하다 — 바뀐 바로 그 렌더에 옛 파티션 행이 나가면 새 인스턴스가 그 행으로 기준을 잡는다.
+    // 웹은 usePolled 의 렌더 시점 가드가, GUI 는 useBoard·useFills 의 같은 가드가 막는다(2회차 리뷰 차단).
+    const gb = atRead('gui/renderer/src/hooks/useBoard.ts'), gf = atRead('gui/renderer/src/hooks/useFills.ts')
+    assert.match(gb, /if \(loadedFor !== dryRun\) return \{ positions: initial\(\), watchlist: initial\(\), todayOrders: initial\(\) \}/, 'GUI useBoard: 렌더 시점 파티션 가드')
+    assert.match(gb, /setLoadedFor\(dryRun\)/, 'GUI useBoard: 전환 시 파티션 기록')
+    assert.match(gf, /return loadedFor === dryRun \? state : INITIAL/, 'GUI useFills: 렌더 시점 파티션 가드')
+    assert.match(gf, /if \(mine !== seq\.current\) return\n\s+if \(res\.error\)/, 'GUI useFills: 늦은 옛 응답 버림')
+    assert.match(gf, /catch \(e\) \{\n\s+if \(mine !== seq\.current\) return/, 'GUI useFills: 늦은 옛 실패도 버림')
+    assert.match(gf, /seq\.current \+= 1\n\s+setState\(INITIAL\)\n\s+setLoadedFor\(dryRun\)/, 'GUI useFills: 전환 시 초기화')
+    // 전략 필터를 바꾸면 체결 표 기준선도 새로 잡는다(옛 체결이 '신규' 로 붙지 않게)
+    for (const f of ['frontend/src/components/TrackRecordCard.tsx', 'gui/renderer/src/shared/components/TrackRecordCard.tsx']) {
+      const c = atRead(f)
+      assert.match(c, /<TrackRecordTable\n\s+key=\{JSON\.stringify\(active\)\}/, `${f}: 체결 표 key = 전략 선택`)
+      assert.match(c, /const active: StrategySelection = known \? selected : ALL_SELECTION/, `${f}: 전체 선택은 모듈 상수(useMemo 안정)`)
+    }
+    assert.match(atRead('frontend/src/routes/Main.tsx'), /<PortfolioBoard\n\s+key=\{dryRun \? 'dry' : 'live'\}/, '웹: 보유 목록 파티션 key')
+    assert.match(atRead('gui/renderer/src/App.tsx'), /<PortfolioBoard\n\s+key=\{riskDryRun \? 'dry' : 'live'\}/, 'GUI: 보유 목록 파티션 key')
+    for (const f of AT6.detail) {
+      const s = atRead(f)
+      assert.match(s, /const nearStopLoss = isNearStopLoss\(p\)/, `${f}: 상세 배너도 같은 판정`)
+      assert.ok(!/stopLossProximityPct <= 2/.test(s), `${f}: 옛 인라인 판정 사본`)
+    }
+  })
+
+  await check('G-AT6 ⓑ 값 — freshKeys 기준선·새 키 · useFreshKeys 면제(첫 스냅샷·null 유지·같은 집합 재렌더·순서 무관) · 근접 판정 경계', async () => {
+    const { stripTypeScriptTypes } = await import('node:module')
+    const tmp = mkdtempSync(join(tmpdir(), 'gate-at6-'))
+    try {
+      // react 대신 인스턴스 하나를 흉내 내는 useRef — 호출 순서대로 같은 객체를 돌려준다
+      const hook = stripTypeScriptTypes(atRead(AT6.pairs[0][0]).replace(/^import .*$/m, ''))
+      writeFileSync(join(tmp, 'cf.mjs'), `let __refs = [], __i = 0\nexport function __render() { __i = 0 }\nfunction useRef(v) { if (__refs.length <= __i) __refs.push({ current: v }); return __refs[__i++] }\n${hook}`)
+      writeFileSync(join(tmp, 'sp.mjs'), stripTypeScriptTypes(atRead(AT6.pairs[1][0])))
+      const cf = await import(pathToFileURL(join(tmp, 'cf.mjs')).href)
+      const sp = await import(pathToFileURL(join(tmp, 'sp.mjs')).href)
+      const arr = (s) => [...s].sort()
+      assert.deepEqual(arr(cf.freshKeys(null, ['a'])), [], '기준선은 빈 집합')
+      assert.deepEqual(arr(cf.freshKeys(new Set(['a']), ['a', 'b'])), ['b'])
+      // 버전 = 폴링 결과 객체 참조(같은 내용이어도 새 응답이면 새 버전)
+      const R = (keys, v) => { cf.__render(); return arr(cf.useFreshKeys(keys, v)) }
+      const v1 = {}, v2 = {}, v3 = {}, v4 = {}, v5 = {}, v6 = {}, v7 = {}
+      assert.deepEqual(R(null, null), [], '첫 렌더 null')
+      assert.deepEqual(R(['a'], v1), [], '첫 스냅샷은 기준선(첫 로드·탭 복귀 면제)')
+      assert.deepEqual(R(['a', 'b'], v2), ['b'], '새 키')
+      assert.deepEqual(R(['b', 'a'], v2), ['b'], '같은 버전 재렌더(시계 등) — 결과 유지')
+      assert.deepEqual(R(null, null), ['b'], 'null 은 직전 결과 유지')
+      assert.deepEqual(R(['a', 'b'], v3), [], '다음 폴링(같은 내용) — 새 키 비움 = 신규 칩 1회분')
+      assert.deepEqual(R(['a', 'b', 'c'], v4), ['c'], '다음 갱신의 새 키')
+      assert.deepEqual(R(['c'], v5), [], '빠짐만 있으면 0')
+      assert.deepEqual(R(['c', 'a'], v6), ['a'], '빠졌다 다시 들어온 키는 다시 새것(U5 재진입)')
+      assert.deepEqual(R(null, null), ['a'], '조회 실패 null — 유지')
+      assert.deepEqual(R(['c', 'a'], v7), [], '실패 뒤 같은 집합 복구 — 다시 새것이 되지 않는다')
+      const P = (stop_loss, last_price) => ({ stop_loss, last_price })
+      assert.equal(sp.isNearStopLoss(P(98, 100)), true, '2.00% 경계 포함')
+      assert.equal(sp.isNearStopLoss(P(97.9, 100)), false, '2.1%')
+      assert.equal(sp.isNearStopLoss(P(101, 100)), false, '손절선 아래(발동 영역)는 근접 아님')
+      assert.equal(sp.isNearStopLoss(P(null, 100)), false)
+      assert.equal(sp.isNearStopLoss(P(98, null)), false)
+      assert.equal(sp.stopProximityPct(P(98, 0)), null, '현재가 0 은 모름')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
     }
   })
 }

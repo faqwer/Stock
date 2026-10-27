@@ -40,6 +40,9 @@ const COMMISSION_UNSET = '수수료율 미동기화 — GUI 에서 설정 후 �
  * 세션 3, 월별 성과 표는 세션 4 가 이 카드 안에 붙인다 — 자리는 지금 잡아 둔다(§1.11:
  * 첫 매매 후 카드 높이가 갑자기 늘어나면 스크롤 위치 예측이 깨진다).
  */
+/** 전체 선택 — 모듈 상수(렌더마다 새 객체면 아래 useMemo 가 매번 무효가 돼 체결 표 변화 짚기의 버전이 흔들린다 · AT-5). */
+const ALL_SELECTION: StrategySelection = { kind: 'all' }
+
 export function TrackRecordCard({
   state,
   strategyNames,
@@ -62,7 +65,7 @@ export function TrackRecordCard({
   // 고른 전략이 목록에서 사라질 수 있다(폴링 사이에 데이터가 바뀌면). 그때 빈 화면을
   // 보여주는 대신 전체로 되돌린다 — 사용자가 아무것도 안 했는데 화면이 비면 고장으로 읽힌다.
   const known = strategies.some((r) => sameSelection(r.selection, selected))
-  const active: StrategySelection = known ? selected : { kind: 'all' }
+  const active: StrategySelection = known ? selected : ALL_SELECTION
 
   const fills = useMemo(() => filterByStrategy(allFills ?? [], active), [allFills, active])
 
@@ -230,7 +233,12 @@ export function TrackRecordCard({
               {rows.length > 0 && <span className={panels.cardMeta}>최근 {rows.length}건</span>}
             </div>
             {rows.length > 0 ? (
-              <TrackRecordTable rows={rows} strategyNames={strategyNames} names={names} />
+              <TrackRecordTable
+                key={JSON.stringify(active)}
+                rows={rows}
+                strategyNames={strategyNames}
+                names={names}
+              />
             ) : (
               <p className={panels.empty}>체결 이력이 없습니다.</p>
             )}

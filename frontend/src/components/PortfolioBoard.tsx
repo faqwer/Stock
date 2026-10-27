@@ -32,6 +32,9 @@ import type { Position, WatchlistItem } from '../lib/types'
 import { strategyDisplayName, type StrategyNameLookup } from '../lib/format'
 import { shortStrategyName } from '../lib/strategyGroup'
 import { BoardDetail } from './BoardDetail'
+import { useFreshKeys } from '../lib/changeFlash'
+import { isNearStopLoss } from '../lib/stopProximity'
+import cf from './ChangeFlash.module.css'
 import panels from './panels.module.css'
 import styles from './PortfolioBoard.module.css'
 
@@ -112,6 +115,9 @@ interface Props {
 
 export function PortfolioBoard({ positions, watchlist, now, client, strategies }: Props) {
   const posList = positions.data == null ? [] : sortPositions(positions.data)
+  // U5(AT-5) — 손절선 2% 이내로 **들어온 순간**만 행을 1회 강조한다(머무는 동안은 정적 칩만). 첫 로드·탭 복귀·조회 실패는 면제.
+  const nearTickers = posList.filter(isNearStopLoss).map((p) => p.ticker)
+  const nearFresh = useFreshKeys(positions.data == null ? null : nearTickers, positions.data)
   const watchList = watchlist.data == null ? [] : sortWatchlist(watchlist.data)
 
   // 두 리스트 각각에 드래그 스크롤 — 마우스로 잡아 당길 수 있다.
@@ -182,7 +188,7 @@ export function PortfolioBoard({ positions, watchlist, now, client, strategies }
               return (
                 <div
                   key={p.ticker}
-                  className={`${styles.row} ${isSelected ? styles.rowSelected : ''}`}
+                  className={`${styles.row} ${isSelected ? styles.rowSelected : ''} ${nearFresh.has(p.ticker) ? cf.flashDanger : ''}`}
                   onClick={() => setSelected({ type: 'position', ticker: p.ticker })}
                   role="button"
                   tabIndex={0}
@@ -196,6 +202,7 @@ export function PortfolioBoard({ positions, watchlist, now, client, strategies }
                   <div className={styles.rowLeft}>
                     <span className={styles.rowName}>{p.name ?? p.ticker}</span>
                     <span className={styles.rowSub}>{p.ticker}</span>
+                    {isNearStopLoss(p) && <span className={`${cf.chip} ${cf.chipDanger} ${cf.chipRow}`}>⚠ 손절 근접</span>}
                   </div>
                   <PctLabel value={pv} />
                 </div>
