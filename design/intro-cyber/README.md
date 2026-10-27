@@ -38,3 +38,4 @@ node design/intro-cyber/generate.mjs design/intro-cyber --app .
 - 앱에서는 SVG 의 `#intro` 페이드 대신 오버레이 `.root` 의 `introFade`(1850→2000ms)가 같은 일을 한다.
 - 색 토큰 `--intro-globe·hud·line·bit·glow·cap·join` 은 두 `index.css` 3테마 블록에 있다(이 폴더 `preview.html` 값과 같다).
 - 게이트: `test-gate` 의 `G-AT3`.
+- ✅ **실물 2026-10-27** — mini_pc GUI(`2f707e7` 빌드)를 새로 띄울 때 새 인트로 재생 확인(사용자 육안).
