@@ -236,6 +236,7 @@ function PositionDetailPanel({
         {/* 캔들 차트 — 손절·익절·평단선이 차트 안에 다 있다(개정 6: 가격 게이지 폐기) */}
         <ChartBlock
           candles={candles.data}
+          candlesPeriod={candles.period}
           candlesLoading={candles.loading}
           candlesError={!!candles.error}
           period={period}
@@ -451,6 +452,7 @@ function WatchlistDetailPanel({
           v11 미적용 DB 는 키 자체가 없으므로 포착가로 접는다(`!= null` 로 가른다). */}
       <ChartBlock
         candles={candles.data}
+        candlesPeriod={candles.period}
         candlesLoading={candles.loading}
         candlesError={!!candles.error}
         period={period}
@@ -686,6 +688,8 @@ function MaAccumulatingBadge({ candles }: { candles: Candle[] | null }) {
  */
 interface ChartBlockProps {
   candles: Candle[] | null
+  /** `candles` 의 주기 — D/W/M 전환 중에는 버튼(`period`)과 다르다. 차트·배지는 이것으로 그린다. */
+  candlesPeriod: 'D' | 'W' | 'M' | null
   candlesLoading: boolean
   candlesError: boolean
   period: 'D' | 'W' | 'M'
@@ -704,6 +708,7 @@ interface ChartBlockProps {
 
 function ChartBlock({
   candles,
+  candlesPeriod,
   candlesLoading,
   candlesError,
   period,
@@ -716,25 +721,27 @@ function ChartBlock({
   revealKey,
   revealMemory,
 }: ChartBlockProps) {
+  const shownPeriod = candlesPeriod ?? period
   return (
     <section className={styles.block}>
       {/* 헤더: 차트 타이틀 + 배지 + 세그먼트 컨트롤 */}
       <div className={styles.chartHeader}>
         <h3 className={styles.blockTitle}>차트</h3>
-        {(period === 'W' || period === 'M') && (
+        {(shownPeriod === 'W' || shownPeriod === 'M') && (
           <MaAccumulatingBadge candles={candles} />
         )}
         <PeriodSegment period={period} onChange={onPeriodChange} />
       </div>
 
-      {candlesLoading && <p className={styles.chartLoading}>불러오는 중…</p>}
+      {candlesLoading && !candles?.length && <p className={styles.chartLoading}>불러오는 중…</p>}
       {candlesError && <p className={styles.chartError}>캔들 조회 실패</p>}
-      {!candlesLoading && !candlesError && (
+      {/* 주기 전환 중에는 이전 봉을 그대로 둔다(영역이 접혔다 펴지지 않게 · 언마운트가 없어 그리기도 재생되지 않는다) */}
+      {!candlesError && (candles?.length || !candlesLoading) && (
         <CandleChart
           candles={candles ?? []}
           revealKey={revealKey}
           revealMemory={revealMemory}
-          period={period}
+          period={shownPeriod}
           stopLoss={stopLoss}
           takeProfit1={takeProfit1}
           takeProfit2={takeProfit2}

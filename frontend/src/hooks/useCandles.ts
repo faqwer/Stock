@@ -4,6 +4,9 @@ import type { Candle } from '../lib/types'
 import { CANDLE_LIMIT } from '../lib/candleGeometry'
 
 export interface CandlesState {
+  /** `data` 가 어느 종목·주기의 봉인가 — 주기 전환 중에는 버튼 상태와 다르다(아래 setState 주석). */
+  ticker: string | null
+  period: 'D' | 'W' | 'M' | null
   data: Candle[] | null
   loading: boolean
   error: string | null
@@ -26,16 +29,22 @@ export function useCandles(
   ticker: string | null,
   period: 'D' | 'W' | 'M',
 ): CandlesState {
-  const [state, setState] = useState<CandlesState>({ data: null, loading: false, error: null })
+  const [state, setState] = useState<CandlesState>({ ticker: null, period: null, data: null, loading: false, error: null })
 
   useEffect(() => {
     if (!ticker) {
-      setState({ data: null, loading: false, error: null })
+      setState({ ticker: null, period: null, data: null, loading: false, error: null })
       return
     }
 
     let cancelled = false
-    setState({ data: null, loading: true, error: null })
+    // 같은 종목의 D/W/M 전환은 새 봉이 올 때까지 이전 봉을 둔다 — 비우면 차트가 "불러오는 중…" 한 줄로
+    // 접혔다가 다시 펴진다(2026-10-27 사용자 관측). 종목이 바뀌면 비운다(다른 종목 차트를 잠깐도 보이지 않게).
+    setState((s) =>
+      s.ticker === ticker
+        ? { ...s, loading: true, error: null }
+        : { ticker, period: null, data: null, loading: true, error: null },
+    )
 
     const limit = CANDLE_LIMIT[period]
 
@@ -52,21 +61,22 @@ export function useCandles(
           .limit(limit)
         if (cancelled) return
         if (error) {
-          setState({ data: null, loading: false, error: error.message })
+          setState({ ticker, period: null, data: null, loading: false, error: error.message })
           return
         }
         // DB 는 desc 로 읽었으니 오래된 것부터로 뒤집는다(차트 왼쪽 = 과거)
         const rows = (data ?? []).reverse() as Candle[]
-        setState({ data: rows, loading: false, error: null })
+        setState({ ticker, period, data: rows, loading: false, error: null })
       } catch (e: unknown) {
         if (cancelled) return
         const msg = e instanceof Error ? e.message : String(e)
-        setState({ data: null, loading: false, error: msg })
+        setState({ ticker, period: null, data: null, loading: false, error: msg })
       }
     })()
 
     return () => { cancelled = true }
   }, [client, ticker, period])
 
-  return state
+  // 종목이 바뀐 첫 렌더는 effect 가 비우기 전이라 state 가 이전 종목의 봉이다 — 반환에서 파생해 한 프레임도 섞지 않는다.
+  return state.ticker === ticker ? state : { ticker, period: null, data: null, loading: ticker != null, error: null }
 }

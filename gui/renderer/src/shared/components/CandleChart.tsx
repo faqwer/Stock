@@ -131,7 +131,8 @@ export function CandleChart({
   // 포인터를 따라다니면 아무 가격이나 가리키는 선이 된다(사용자 지적).
   const [cursor, setCursor] = useState<number | null>(null)
 
-  // period 전환 시 초기화 — 스펙: "useEffect([ticker, period])".
+  // period 전환 시 초기화 — 스펙: "useEffect([ticker, period])". period 는 버튼이 아니라 **봉의 주기**라
+  // 새 봉이 도착한 시점에 리셋된다(주기 전환 중 이전 봉을 유지 · 2026-10-27 · 재마운트 없음).
   // ticker 는 상위(BoardDetail·StockDetail)가 period 를 'D' 로 되돌려 간접 처리한다.
   // candles 참조를 의존에 걸면 폴링마다 리셋되므로 period 만 건다 — 배열 길이가
   // 달라져도 아래 정규화가 범위를 알아서 맞춘다.
