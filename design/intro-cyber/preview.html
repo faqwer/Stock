@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>인트로 미리보기</title>
+<style>
+  html,body{margin:0;height:100%}
+  body{display:grid;place-items:center;background:var(--bg)}
+  .intro svg{width:min(78vmin,460px);height:auto;overflow:visible;display:block}
+  [data-theme=light]{--bg:#ffffff;--intro-globe:#2563eb;--intro-hud:#0891b2;--intro-line:#059669;--intro-bit:#0891b2}
+  [data-theme=dark]{--bg:#0f172a;--intro-globe:#3b82f6;--intro-hud:#22d3ee;--intro-line:#34d399;--intro-bit:#22d3ee}
+  [data-theme=excel]{--bg:#ffffff;--intro-globe:#2f75b5;--intro-hud:#5b9bd5;--intro-line:#217346;--intro-bit:#595959;--intro-glow:none;--intro-cap:butt;--intro-join:miter}
+</style></head>
+<body><div class="intro" id="host"></div>
+<script>
+  // ?theme=light|dark|excel — SVG 를 인라인으로 넣어야 테마 변수가 SVG 안까지 닿는다(<img> 는 상속 안 됨)
+  const t = new URLSearchParams(location.search).get('theme') || 'dark'
+  document.documentElement.dataset.theme = t
+  fetch('intro-cyber.svg').then(r => r.text()).then(s => { document.getElementById('host').innerHTML = s; window.ready = true })
+</script></body></html>
