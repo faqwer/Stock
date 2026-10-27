@@ -76,11 +76,11 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `DA` — **매도 텔레그램을 "주문" 과 "체결 확정" 두 통으로** (2026-10-27)
+
+10-27 `000100` 시장가 청산 알림이 주문 시점 시세 81,700 을 *"체결"* 로 적고 손익을 추정(-28,600)했는데 실체결은 81,400 · -31,900 이었다(표시 결함 · 원장·정산 무관). `sellMessage` = 주문 알림(체결가·손익 없음 · 시장가/지정가 문구) · `sellFillMessage` 신설(전량·부분·0주·체결가 불명 · 미확정 매칭은 사유 줄) · `resolvePendingOrders` 가 확정된 매도 **전부**를 `sellFillsToNotify` 로 · eodExit 알림 전용 시세 조회 제거(KIS −1/청산). 매수 `CX` 와 같은 구조. 리뷰 차단 0 · `G-DA1` · `G-BZ1 ⓕ` 2→1 · ⏳ 첫 매도일 실물(🔬 ④).
+
 ### 후보 `AT-3` 개정 — **시작 인트로를 Cyber & Fintech 장면으로 교체** (2026-10-27 · `f4661bc`)
 
 로켓·개미 장면 → 홀로그램 지구본 · 데이터 입자(0·1 도형) → 우상향 차트 · 방패(2.0초 · 이동·크기·회전·투명도만 · 글자 0). `runIntro` 수명 로직은 불변. 장면 JSX·`Intro.module.css` 두 벌은 [`design/intro-cyber/generate.mjs`](../design/intro-cyber/README.md) `--app` 생성물(손편집 금지) · 토큰 `--intro-globe·hud·line·bit·glow·cap·join` 3테마(엑셀 평면) · 참고 영상·동작 표 같은 폴더. 리뷰 차단 0 · `G-AT3` 갱신 · 역주입 2.
-
-### 후보 `CN-4c` — **GUI 전략 탭 저장을 장후 정산·동기화 중에도 잠근다** (2026-10-27)
-
-`sync-state` CAS↔rename 수 ms 창에 GUI 저장이 끼면 매핑·active 가 어긋나던 경합(꺼짐 방향). `strategies.ts` 잠금을 데몬 판정과 `fileWriterReason()`(장전 브리핑·장후 정산 패스 전체·수동 동기화)으로 가르고, 수수료 저장은 데몬 잠금 없이(CK §2.4) `fileWriterReason()` 만 본다(리뷰 차단 — `writeCommission` 이 settings 전체 재작성). 동기화 훅은 `daemonControl.ts::setSyncProbe`(기존 훅 패턴). 명령줄 `sync-state` 는 CAS 유지. 리뷰 1회차 차단 1 → 0 · `G-CN4c1~2` · 역주입 2 · ✅ 장후 정산 중 잠금 사유 표시 실측(2026-10-27 · 사용자) → [아카이브](archive/WORK-2026-10-27-cn4c-gui-save-sync-lock.md).
 

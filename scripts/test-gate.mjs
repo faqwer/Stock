@@ -23803,8 +23803,8 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
     const notify = fn.indexOf('notifySafe(')
     assert.ok(latch > 0 && notify > latch, '래치(dailyLossTripped = true)가 notifySafe( 보다 앞이 아니다')
     for (const k of ['fetchPriceSafe', 'getPrice', 'TICK_BUDGET_MS']) assert.ok(!fn.includes(k), `판정 함수에 ${k} 가 있다(새 시세 원천·예산 금지)`)
-    // ⓕ 새 시세 원천 0 — eodExit · 종목 시세 2곳뿐
-    assert.equal(body.split('fetchPriceSafe(').length - 1, 2, 'maybeHoldingPass 의 fetchPriceSafe( 가 2회가 아니다')
+    // ⓕ 새 시세 원천 0 — 종목 시세 1곳뿐(eodExit 의 알림 전용 조회는 후보 DA 가 지웠다 · 2026-10-27 · 늘리지 마라)
+    assert.equal(body.split('fetchPriceSafe(').length - 1, 1, 'maybeHoldingPass 의 fetchPriceSafe( 가 1회가 아니다')
   })
 
   await check('G-BZ2 일일 손실 산식이 루프가 덮은 신선한 lastPrice 에 반응 · 매수 pending 수량 제외 유지(BO R10)', async () => {
@@ -26278,8 +26278,14 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
     ['buy-fill-partial', bkTpl.buyFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 19, filledQty: 7, price: 78500, limitPrice: 78500, market: false, mode: 'paper', ts })],
     ['buy-fill-zero', bkTpl.buyFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 19, filledQty: 0, price: null, limitPrice: 78500, market: false, mode: 'paper', ts })],
     ['buy-fill-unpriced', bkTpl.buyFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 19, filledQty: 19, price: null, limitPrice: 78500, market: false, mode: 'paper', ts })],
-    ['sell', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', price: 71000, qty: 10, reason: 'STOP_LOSS', strategyTag: '20일선 돌파', realizedPnl: -30000, realizedPnlPct: -4.1, holdingDays: 3, avgBuyPrice: 74000, mode: 'paper', ts })],
-    ['sell-unknown', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', price: 74000, qty: 10, reason: 'EOD_LIQUIDATE', reasonLabel: '🔴 장전 손절선 하회 청산', pricingUnknown: true, mode: 'paper', ts })],
+    // 후보 DA — 매도 주문(시장가 · 지정가 · 하위 사유 라벨) · 체결 확정 4갈래(전량 · 부분 · 0주 · 체결가 불명)
+    ['sell-order-market', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', qty: 10, market: true, reason: 'STOP_LOSS', strategyTag: '20일선 돌파', avgBuyPrice: 74000, mode: 'paper', ts })],
+    ['sell-order-limit', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', qty: 5, market: false, price: 79200, reason: 'TAKE_PROFIT_1', strategyTag: '20일선 돌파', avgBuyPrice: 74000, mode: 'paper', ts })],
+    ['sell-order-label', bkTpl.sellMessage({ ticker: '005930', name: '삼성전자', qty: 10, market: true, reason: 'EOD_LIQUIDATE', reasonLabel: '🔴 장전 손절선 하회 청산', mode: 'paper', ts })],
+    ['sell-fill', bkTpl.sellFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 10, filledQty: 10, price: 71000, market: true, realizedPnl: -30000, realizedPnlPct: -4.1, mode: 'paper', ts })],
+    ['sell-fill-partial', bkTpl.sellFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 10, filledQty: 4, price: 79200, limitPrice: 79200, market: false, realizedPnl: 20800, realizedPnlPct: 7, mode: 'paper', ts })],
+    ['sell-fill-zero', bkTpl.sellFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 5, filledQty: 0, price: null, limitPrice: 79200, market: false, realizedPnl: null, mode: 'paper', ts })],
+    ['sell-fill-unpriced', bkTpl.sellFillMessage({ ticker: '005930', name: '삼성전자', orderedQty: 10, filledQty: 10, price: null, market: true, realizedPnl: null, mode: 'paper', ts })],
     ['reconcile', bkTpl.reconcileMessage({ untracked: [{ ticker: '028050', name: '삼성E&A', qty: 10, avgPrice: 30000 }], phantom: [{ ticker: '000660', name: 'SK하이닉스', fileQty: 3 }], qtyOver: [], qtyUnder: [], excludedCount: 1 }, { mode: 'paper', mirrorConfigured: true })],
     ...['ISOLATED', 'REMOVED'].map((o) => [`unconfirmed-buy-${o}`, bkTpl.unconfirmedTimeoutMessage({ ticker: '005930', name: '삼성전자', side: 'buy', outcome: o, qty: 19, price: 78500, unconfirmedSec: 185, reasonCode: 'OPEN', mode: 'paper', ts })]),
     ['unconfirmed-sell', bkTpl.unconfirmedTimeoutMessage({ ticker: '005930', name: '삼성전자', side: 'sell', qty: 10, market: true, reason: 'STOP_LOSS', unconfirmedSec: 185, mode: 'paper', ts })],
@@ -26336,7 +26342,7 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
   })
 
   await check('G-BK1 ⓑ 모드 표기 — 모의투자 · ⚠️ 실투자 · 테스트(드라이런) · 옛 "실전" 0건', async () => {
-    const base = { ticker: '005930', name: '삼성전자', price: 71000, qty: 10, reason: 'STOP_LOSS', ts }
+    const base = { ticker: '005930', name: '삼성전자', price: 71000, qty: 10, market: true, reason: 'STOP_LOSS', ts }
     const tail = (m) => m.split('\n').at(-1)
     assert.ok(tail(bkTpl.sellMessage({ ...base, mode: 'paper' })).endsWith(' · 모의투자'))
     assert.ok(tail(bkTpl.sellMessage({ ...base, mode: 'live' })).endsWith(' · ⚠️ 실투자'))
@@ -26348,9 +26354,9 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
     // 데몬이 드라이런 여부를 매매 알림 빌더에 넘긴다(넘기지 않으면 드라이런 알림이 "모의투자" 로 나간다).
     const d = bkSrc('engine', 'daemon.mjs')
     const calls = d.match(/(?:buyMessage|sellMessage)\(\{[\s\S]*?\n\s*\}\),/g) ?? []
-    assert.equal(calls.length, 3, `매매 알림 빌더 호출이 ${calls.length}건이다(매수 1 · 매도 2)`)
+    assert.equal(calls.length, 2, `매매 주문 알림 빌더 호출이 ${calls.length}건이다(매수 1 · 매도 1 — 확정 알림은 아래 한 줄 호출 · 후보 DA)`)
     for (const c of calls) assert.ok(c.includes('dryRun: DRY_RUN'), `매매 알림 호출에 dryRun 배선이 없다:\n${c.slice(0, 160)}`)
-    for (const fn of ['unconfirmedTimeoutMessage({', 'isolatedPendingMessage({', 'buyFillMessage({']) {
+    for (const fn of ['unconfirmedTimeoutMessage({', 'isolatedPendingMessage({', 'buyFillMessage({', 'sellFillMessage({']) {
       const i = d.indexOf(`notifySafe(${fn}`)
       assert.ok(i > 0 && d.slice(i, d.indexOf('\n', i)).includes('dryRun: DRY_RUN'), `${fn} 호출에 dryRun 배선이 없다`)
     }
@@ -29752,6 +29758,99 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     const j = d.indexOf('const r = await resolvePendingOrders(positionsData.positions')
     assert.ok(j > 0 && j < i && i < d.indexOf('for (const u of r.unconfirmedExpired ?? [])'), 'buyFillsToNotify 순회 위치가 resolve 블록 밖이다')
     assert.equal((d.match(/\bbuyMessage\(\{/g) ?? []).length, 1, '주문 시점 buyMessage 호출이 1곳이 아니다')
+  })
+}
+
+/**
+ * 후보 DA — 매도 알림 두 통(주문 · 체결 확정). 2026-10-27 유한양행: 시장가 청산 알림이 주문 시점 시세 81,700 을
+ * "체결" 로 적고 실현손익을 추정(-28,600)했는데 실체결은 81,400 · -31,900 이었다.
+ */
+{
+  console.log('\n후보 DA — 매도 주문/체결 알림 분리 (G-DA1)')
+  const daTpl = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'notify', 'templates.mjs')).href)
+  const ts = new Date('2026-10-27T00:00:04.000Z')
+
+  await check('G-DA1 ⓐ 템플릿 — 주문 알림에 체결가·실현손익 0 · 시장가/지정가 문구 · 확정 4갈래', async () => {
+    const mk = daTpl.sellMessage({ ticker: '000100', name: '유한양행', qty: 11, market: true, price: null, reason: 'EOD_LIQUIDATE', reasonLabel: '🔵 보유 상한 도달 청산', avgBuyPrice: 84300, mode: 'paper', ts })
+    assert.match(mk, /^🔵 보유 상한 도달 청산 — 유한양행\(000100\)\n시장가 11주 매도 주문했습니다 · 체결되면 따로 알립니다\.\n/)
+    assert.doesNotMatch(mk, /체결  |실현손익|81,700/, '주문 알림에 체결가·손익 추정이 남았다')
+    const lim = daTpl.sellMessage({ ticker: '028050', name: '삼성E&A', qty: 8, market: false, price: 66700, reason: 'TAKE_PROFIT_1', mode: 'paper', ts })
+    assert.match(lim, /^🟢 1차 익절 — 삼성E&A\(028050\)\n66,700원 지정가 8주 매도 주문했습니다/)
+    const full = daTpl.sellFillMessage({ ticker: '000100', name: '유한양행', orderedQty: 11, filledQty: 11, price: 81400, market: true, realizedPnl: -31900, realizedPnlPct: -3.44, mode: 'paper', ts })
+    assert.match(full, /^🔵 매도 체결 — 유한양행\(000100\)\n실현손익 -31,900원 \(-3\.4%\)\n체결  81,400원 × 11주 = 895,400원\n/)
+    assert.doesNotMatch(full, /부분 체결/)
+    const part = daTpl.sellFillMessage({ ticker: '028050', name: '삼성E&A', orderedQty: 8, filledQty: 3, price: 66700, limitPrice: 66700, market: false, realizedPnl: 13200, realizedPnlPct: 7.06, mode: 'paper', ts })
+    assert.match(part, /체결  66,700원 × 3주 = 200,100원\n부분 체결 3\/8주 — 잔량은 보유로 남아 감시를 계속합니다/)
+    const zero = daTpl.sellFillMessage({ ticker: '028050', name: '삼성E&A', orderedQty: 8, filledQty: 0, price: null, limitPrice: 66700, market: false, realizedPnl: null, mode: 'paper', ts })
+    assert.match(zero, /^ℹ️ 매도 미체결 — 삼성E&A\(028050\)\n주문  66,700원 × 8주 — 체결 0주\n보유는 그대로이고/)
+    assert.doesNotMatch(zero, /매도 체결|실현손익/)
+    // 체결가 불명 — 손익 줄 없음 · 주문가로 메우지 않는다(realizedPnl 이 와도 가격이 없으면 싣지 않는다)
+    const unp = daTpl.sellFillMessage({ ticker: '000100', name: '유한양행', orderedQty: 11, filledQty: 11, price: null, market: true, realizedPnl: 0, realizedPnlPct: 0, mode: 'paper', ts })
+    assert.match(unp, /체결  11주 \(체결가 미확인/)
+    assert.doesNotMatch(unp, /실현손익 /)
+    assert.ok(daTpl.sellFillMessage({ ticker: '000100', orderedQty: 1, filledQty: 0, market: true, mode: 'paper', dryRun: true, ts }).endsWith(' · 테스트'))
+    // 미확정(POST 타임아웃) 매도 — 주문 알림이 없었으므로 확정 알림이 사유를 싣는다 · 정상 매도는 싣지 않는다
+    const unc = daTpl.sellFillMessage({ ticker: '000100', name: '유한양행', orderedQty: 11, filledQty: 11, price: 81400, market: true, unconfirmed: true, reason: 'STOP_LOSS', realizedPnl: -31900, realizedPnlPct: -3.44, mode: 'paper', ts })
+    assert.match(unc, /^🔵 매도 체결 — 유한양행\(000100\)\n사유  🔴 손절선 청산\n실현손익 /)
+    assert.doesNotMatch(full, /사유  /, '정상 매도 확정 알림에 사유 줄이 붙었다(주문 알림이 이미 말했다)')
+  })
+
+  await check('G-DA1 ⓑ resolvePendingOrders — 정상 매도(미확정 아님)의 전량·0주가 sellFillsToNotify 로 나온다 · 매수는 안 나온다', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gate-da-'))
+    try {
+      mkdirSync(join(tmp, 'state'), { recursive: true })
+      const script = [
+        `const ex = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'executor.mjs')).href)})`,
+        `const T0 = Date.parse('2026-10-27T00:00:04.000Z')`,
+        `const po = (id, side, o = {}) => ({ orderId: id, orgNo: '00950', side, qty: 11, price: null, market: true, reason: side === 'buy' ? 'PLAN_ENTRY_1' : 'EOD_LIQUIDATE', submittedAt: new Date(T0).toISOString(), attempts: 1, baseQty: side === 'buy' ? 0 : 11, ...o })`,
+        `const P = (t, side, id, o) => ({ ticker: t, name: 'N' + t, qty: 11, avgPrice: 84300, lastPrice: 81700, pendingOrder: po(id, side, o) })`,
+        `const execs = [`,
+        `  { orderId: 'S1', ticker: '000100', side: 'sell', orderQty: 11, filledQty: 11, avgFillPrice: 81400, canceled: false },`,
+        `  { orderId: 'S2', ticker: '028050', side: 'sell', orderQty: 11, filledQty: 0, avgFillPrice: 0, canceled: true },`,
+        `  { orderId: 'B1', ticker: '005930', side: 'buy', orderQty: 11, filledQty: 11, avgFillPrice: 84300, canceled: false },`,
+        `]`,
+        `const r = await ex.resolvePendingOrders([P('000100', 'sell', 'S1'), P('028050', 'sell', 'S2', { market: false, price: 66700 }), P('005930', 'buy', 'B1')], { now: T0 + 30_000, fetchExecutions: async () => execs, fetchSummary: async () => { throw new Error('호출 금지') }, fetchBalance: async () => { throw new Error('호출 금지') } })`,
+        `const empty = await ex.resolvePendingOrders([{ ticker: '1', qty: 1 }], {})`,
+        `console.log('RESULT ' + JSON.stringify({ sells: r.sellFillsToNotify, kept: r.positions.map((p) => [p.ticker, p.qty, !!p.pendingOrder]), emptyHas: Array.isArray(empty.sellFillsToNotify) }))`,
+      ].join('\n')
+      const sp = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: REPO_ROOT_PATH,
+        env: { ...process.env, STOCK_ROOT: tmp, KIS_BASE_URL: 'https://da-gate.invalid', TRADING_MODE: 'paper', ORDER_UNCONFIRMED_MAX_SEC: '' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      assert.equal(sp.status, 0, sp.stderr + sp.stdout)
+      const line = sp.stdout.split('\n').find((l) => l.startsWith('RESULT '))
+      assert.ok(line, `결과 줄 없음:\n${sp.stdout}\n${sp.stderr}`)
+      const out = JSON.parse(line.slice(7))
+      assert.equal(out.sells.length, 2, `매도 확정 알림이 ${out.sells.length}건이다 — 정상 매도도 나와야 한다`)
+      const [full, zero] = out.sells
+      assert.deepEqual(
+        { ...full, realizedPnlPct: Math.round(full.realizedPnlPct * 100) / 100 },
+        { ticker: '000100', name: 'N000100', orderedQty: 11, filledQty: 11, price: 81400, limitPrice: null, market: true, unconfirmed: false, reason: 'EOD_LIQUIDATE', realizedPnl: -31900, realizedPnlPct: -3.44 },
+        '전량 매도 — 실체결가·실현손익(주문 시점 시세 81,700 아님)',
+      )
+      assert.deepEqual(zero, { ticker: '028050', name: 'N028050', orderedQty: 11, filledQty: 0, price: null, limitPrice: 66700, market: false, unconfirmed: false, reason: 'EOD_LIQUIDATE', realizedPnl: null, realizedPnlPct: null })
+      assert.deepEqual(out.kept, [['028050', 11, false], ['005930', 11, false]], '0주 매도는 보유 유지 · 가드 해제(기존 동작)')
+      assert.equal(out.emptyHas, true, '조기 반환에도 sellFillsToNotify 배열이 있어야 한다')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  check('G-DA1 ⓒ 데몬 배선 — resolve 블록이 sellFillsToNotify 를 sellFillMessage 로 보낸다 · 주문 시점 sellMessage 1곳 · 알림용 시세·추정 손익 0', () => {
+    const d = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8').replace(/\r\n/g, '\n')
+    const i = d.indexOf('for (const s of r.sellFillsToNotify ?? [])')
+    assert.ok(i > 0, 'sellFillsToNotify 순회가 없다')
+    const body = d.slice(i, d.indexOf('\n      }\n', i))
+    assert.match(body, /notifySafe\(sellFillMessage\(\{ \.\.\.s, mode: MODE, dryRun: DRY_RUN, ts: new Date\(\) \}\)\)/)
+    const j = d.indexOf('const r = await resolvePendingOrders(positionsData.positions')
+    assert.ok(j > 0 && j < i && i < d.indexOf('for (const b of r.buyFillsToNotify ?? [])'), 'sellFillsToNotify 순회 위치가 resolve 블록 밖이다')
+    assert.equal((d.match(/\bsellMessage\(\{/g) ?? []).length, 1, '주문 시점 sellMessage 호출이 1곳이 아니다')
+    const fn = d.slice(d.indexOf('async function executeSellSignal('), d.indexOf('\n}\n', d.indexOf('async function executeSellSignal(')))
+    assert.ok(fn.length > 200, 'executeSellSignal 추출 실패(죽은 단언 방지)')
+    assert.ok(!/currentPrice|realizedPnl|pricingUnknown/.test(fn), 'executeSellSignal 이 주문 시점 손익 추정을 되살렸다')
+    assert.ok(!/pricingUnknown/.test(d), 'daemon 에 pricingUnknown 이 남았다')
   })
 }
 

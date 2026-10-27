@@ -126,40 +126,22 @@ export function buyFillMessage(p) {
 }
 
 /**
- * 매도 체결 알림.
- * @param p {
- *   ticker, name, price, qty, reason, strategyTag,
- *   realizedPnl, realizedPnlPct, holdingDays, avgBuyPrice, pricingUnknown, mode, ts
- * }
- *
- * pricingUnknown=true일 때는 시세 폴백이 avgPrice까지 내려간 상태다 — 이 경우 실현손익을
- * 계산해 봐야 0원/0%가 나와 무손실 청산으로 오독될 수 있으니, 숫자 대신 "체결가 미확인"
- * 배지를 노출한다. 판별은 daemon에서 계산해 넘긴다(여기는 순수 프리젠테이션).
+ * 매도 **주문** 알림 — 주문 전송 시점에 나간다(체결 전 · 후보 DA).
+ * 시장가는 체결가가 주문 뒤에 정해지므로 이 시점의 시세를 "체결" 로 적으면 거짓이 된다(2026-10-27 유한양행 실측:
+ * 알림 81,700원 · 실체결 81,400원). 체결가·실현손익은 `sellFillMessage` 가 체결 확정 시점에 따로 알린다.
+ * 첫 줄은 사유 라벨이다 — 손절 경보는 이 통이 즉시 나간다.
+ * @param p { ticker, name, qty, market, price(지정가 · 시장가면 무시), reason, reasonLabel, strategyTag, avgBuyPrice, mode, dryRun, ts }
  */
 export function sellMessage(p) {
   // reasonLabel이 있으면 그것으로 라벨을 대체한다 — EOD_LIQUIDATE는 하위 사유
   // (STOP_BELOW_CLOSE / STALE_POSITION)에 따라 문구가 달라져야 하는데, REASON_KO는
   // reason 코드 하나에 라벨 하나뿐이라 여기서만 우회한다. 다른 매도 경로는 종전과 동일.
   const reasonKo = p.reasonLabel ?? REASON_KO[p.reason] ?? p.reason ?? '매도'
-  const pricingUnknown = p.pricingUnknown === true
-  const amount = p.price != null && p.qty != null ? p.price * p.qty : null
-  const pnlSign = p.realizedPnl != null && p.realizedPnl >= 0 ? '+' : ''
-
-  // 시세 폴백이 avgPrice까지 내려가면 실현손익이 0원/0%로 계산돼 "무손실 청산"으로 오독된다.
-  // 스펙(§3): 실현손익 라인의 숫자 표기를 대체해 오해 원천을 차단한다. daemon이 판별해 넘긴다.
-  const pnl = pricingUnknown
-    ? `실현손익 참고값 · 체결가 미확인 (실제 체결가 확인 필요)`
-    : p.realizedPnl != null
-      ? `실현손익 ${pnlSign}${n(p.realizedPnl)}원 (${pctSigned(p.realizedPnlPct)})`
-      : null
-  const summary = [pnl, p.holdingDays != null ? `보유 ${p.holdingDays}일` : null].filter((v) => v !== null).join(' · ')
-
-  // 후보 BK §4.6 — 순서만 바꾼다: 첫 줄 다음에 실현손익·보유일 1줄(라벨·손익 축 무변경 · AB).
+  const how = p.market === true ? '시장가' : `${n(p.price)}원 지정가`
   const lines = [
     `${reasonKo} — ${p.name ?? ''}(${p.ticker})`,
-    summary || null,
+    `${how} ${n(p.qty)}주 매도 주문했습니다 · 체결되면 따로 알립니다.`,
     ``,
-    `체결  ${n(p.price)}원 × ${n(p.qty)}주 = ${n(amount)}원`,
     p.avgBuyPrice != null ? `평단  ${n(p.avgBuyPrice)}원` : null,
     p.strategyTag ? `전략  ${p.strategyTag}` : null,
     ``,
@@ -167,6 +149,50 @@ export function sellMessage(p) {
   ].filter((l) => l !== null)
 
   return trim(lines.join('\n'))
+}
+
+/**
+ * 매도 **체결 확정** 알림 (후보 DA). `resolvePendingOrders` 의 `sellFillsToNotify` 1건 = 1통.
+ * 체결가는 확정 체결의 평균가만 쓴다 — 모르면 "체결가 미확인" 이고 실현손익 줄을 싣지 않는다(주문가·시세로 메우지 않는다).
+ * 0주(미체결 취소)도 알린다 — 앞선 "매도 주문" 이 체결로 남지 않게.
+ * 미확정(POST 타임아웃) 매도는 주문 알림이 없었으므로 `unconfirmed` 면 사유 줄을 싣는다(eodExit 하위 사유는 코드 라벨로 접힌다).
+ * @param p { ticker, name, orderedQty, filledQty, price(체결평균 · 모르면 null), limitPrice, market, unconfirmed, reason, realizedPnl, realizedPnlPct, mode, dryRun, ts }
+ */
+export function sellFillMessage(p) {
+  const tail = `${hhmmss(p.ts)} · ${modeTag(p.mode, p.dryRun)}`
+  const why = p.unconfirmed === true && p.reason ? `사유  ${REASON_KO[p.reason] ?? p.reason}` : null
+  if (!(p.filledQty > 0)) {
+    const priceLabel = p.market ? '시장가' : `${n(p.limitPrice)}원`
+    return trim(
+      [
+        `ℹ️ 매도 미체결 — ${p.name ?? ''}(${p.ticker})`,
+        why,
+        `주문  ${priceLabel} × ${n(p.orderedQty)}주 — 체결 0주`,
+        `보유는 그대로이고 손절·익절 감시를 계속합니다.`,
+        ``,
+        tail,
+      ]
+        .filter((l) => l !== null)
+        .join('\n'),
+    )
+  }
+  const priced = p.price != null && p.realizedPnl != null
+  const pnlSign = p.realizedPnl >= 0 ? '+' : ''
+  return trim(
+    [
+      `🔵 매도 체결 — ${p.name ?? ''}(${p.ticker})`,
+      why,
+      priced ? `실현손익 ${pnlSign}${n(p.realizedPnl)}원 (${pctSigned(p.realizedPnlPct)})` : null,
+      p.price != null
+        ? `체결  ${n(p.price)}원 × ${n(p.filledQty)}주 = ${n(p.price * p.filledQty)}원`
+        : `체결  ${n(p.filledQty)}주 (체결가 미확인 — 실현손익은 장후 정산에서 확인)`,
+      p.filledQty < p.orderedQty ? `부분 체결 ${n(p.filledQty)}/${n(p.orderedQty)}주 — 잔량은 보유로 남아 감시를 계속합니다` : null,
+      ``,
+      tail,
+    ]
+      .filter((l) => l !== null)
+      .join('\n'),
+  )
 }
 
 /**

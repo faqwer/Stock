@@ -483,7 +483,7 @@ function fallbackDue(po, now) {
  *   sellFillsToNotify, buyFillsToNotify, unconfirmedExpired, fills, matchLog, checked, isolated, isolatedGaveUp, fallbackLog
  * }
  *   `fills` — 확정 체결 [{ ticker, side, filledQty, baseQty }] (daemon 의 매도 수량 원장 갱신용)
- *   `sellFillsToNotify` — 미확정에서 매칭된 뒤 정상 확정된 매도 (daemon 이 텔레그램 발송)
+ *   `sellFillsToNotify` — 확정된 매도 전부(0주 취소 · 미확정 매칭 후 확정 포함 · 후보 DA · daemon 이 텔레그램 발송)
  *   `buyFillsToNotify` — 확정된 매수 전부(0주 취소 포함 · 후보 CX · daemon 이 텔레그램 발송)
  *   `unconfirmedExpired` — 상한 도달 항목 · `outcome`: REMOVED(매수 제거) | ISOLATED(매수 격리) | RELEASED(매도 가드 해제)
  *   `checked` — 이 사이클에 대체 점검한 종목(pendingOrder 의 점검 필드가 바뀌었다 → daemon 이 저장)
@@ -844,21 +844,25 @@ export async function resolvePendingOrders(
       baseQty: Number.isInteger(p.pendingOrder.baseQty) ? p.pendingOrder.baseQty : null,
     })
     resolved.push(p.ticker)
-    // 매도 체결 알림 — 미확정에서 매칭된 매도는 executeSellSignal 시점에 알림을 못 보냈다(§③-3-d).
-    // 여기서 daemon 에 반환해 대신 발송한다. 정상 경로(orderId 를 처음부터 갖고 있던 매도)는
-    // `executeSellSignal` 이 이미 보냈으므로 unconfirmedReason 이 있는 것만 대상이다.
-    if (p.pendingOrder.side === 'sell' && p.pendingOrder.unconfirmedReason) {
+    // 매도 체결 확정 알림 (후보 DA) — 주문 시점 알림은 "주문" 이고 체결가·실현손익(0주 취소 포함)은 여기서만 확정된다.
+    // 미확정에서 매칭된 매도(§③-3-d)도 같은 길이다 — 주문 시점 알림이 없었을 뿐 확정 알림은 같다.
+    // 체결가는 확정 평균가만(주문가·시세로 메우지 않는다 — CX 규칙 2 승계).
+    if (p.pendingOrder.side === 'sell') {
+      const price = appliedQty > 0 && Number(fill.avgFillPrice) > 0 ? Number(fill.avgFillPrice) : null
       sellFillsToNotify.push({
         ticker: p.ticker,
         name: p.name,
-        qty: appliedQty,
-        price: fill.avgFillPrice ?? p.pendingOrder.price ?? null,
-        reason: p.pendingOrder.reason,
-        strategyTag: p.strategyTag ?? null,
-        avgBuyPrice: p.avgPrice,
-        realizedPnl,
+        orderedQty: p.pendingOrder.qty,
+        filledQty: appliedQty,
+        price,
+        limitPrice: p.pendingOrder.price ?? null,
+        market: p.pendingOrder.market === true,
+        // 미확정(POST 타임아웃) 매도는 주문 알림이 없었다 — 확정 알림이 사유를 대신 싣는다(손절이었는지 알 수 있게).
+        unconfirmed: Boolean(p.pendingOrder.unconfirmedReason),
+        reason: p.pendingOrder.reason ?? null,
+        realizedPnl: price != null ? realizedPnl : null,
         realizedPnlPct:
-          realizedPnl != null && p.avgPrice > 0 ? (realizedPnl / (p.avgPrice * appliedQty)) * 100 : null,
+          price != null && realizedPnl != null && p.avgPrice > 0 ? (realizedPnl / (p.avgPrice * appliedQty)) * 100 : null,
       })
     }
     // 매수 체결 확정 알림 (후보 CX) — 주문 시점 알림은 "주문" 이고 체결(0주 취소 포함)은 여기서만 확정된다.

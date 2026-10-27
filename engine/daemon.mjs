@@ -57,7 +57,7 @@ import {
 import { cancel } from './kis/order.mjs'
 import { getBalance, getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as telegramConfigured, notifyBlock, sendText } from './notify/telegram.mjs'
-import { buyFillMessage, buyMessage, isolatedPendingMessage, reconcileMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
+import { buyFillMessage, buyMessage, isolatedPendingMessage, reconcileMessage, sellFillMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
 import {
   consumeLateMirrorActivation,
   initMirror,
@@ -832,29 +832,13 @@ async function tick() {
       for (const t of r.unpricedSells) log(`[${t}] 체결가 불명 — 실현손익 집계 제외`)
       // 미확정 pending → orderId 회수 로그 (§③-3-c).
       for (const m of r.matchLog ?? []) log(`[${m.ticker}] 미확정 주문 매칭 성공 (orderId=${m.orderId})`)
-      // 미확정 → 정상 확정된 매도의 알림. 원래 executeSellSignal 시점에 나갔어야 하는데
-      // 미확정 경로에서는 그때 보내지 않았으므로 여기서 대신 낸다(§③-3-d). 예외가 다음 종목
-      // 알림을 막지 않게 개별로 감싼다.
+      // 매도 체결 확정 알림 (후보 DA) — 주문 시점 알림은 "주문" 이고 체결가·실현손익(0주 취소 포함)은 여기서만 확정된다.
+      // 미확정에서 매칭된 매도(§③-3-d)도 같은 길이다. 예외가 다음 종목 알림을 막지 않게 개별로 감싼다.
       for (const s of r.sellFillsToNotify ?? []) {
         try {
-          notifySafe(
-            sellMessage({
-              ticker: s.ticker,
-              name: s.name,
-              price: s.price,
-              qty: s.qty,
-              reason: s.reason,
-              strategyTag: s.strategyTag,
-              realizedPnl: s.realizedPnl,
-              realizedPnlPct: s.realizedPnlPct,
-              avgBuyPrice: s.avgBuyPrice,
-              mode: MODE,
-              dryRun: DRY_RUN,
-              ts: new Date(),
-            }),
-          )
+          notifySafe(sellFillMessage({ ...s, mode: MODE, dryRun: DRY_RUN, ts: new Date() }))
         } catch (e) {
-          log(`[${s.ticker}] 미확정→확정 매도 알림 생성 실패: ${e.message}`)
+          log(`[${s.ticker}] 매도 체결 확정 알림 생성 실패: ${e.message}`)
         }
       }
       // 매수 체결 확정 알림 (후보 CX) — 0주 취소도 알린다(주문 알림만 남으면 재주문이 중복 매수로 보인다).
@@ -1226,19 +1210,11 @@ async function maybeHoldingPass(positionsData, phase) {
     if (phase === 'REGULAR' && p.eodExit) {
       const sig = evaluateEodExit(p)
       if (sig) {
-        const q0 = await fetchPriceSafe(p.ticker)
-        // 폴백이 avgPrice까지 내려가면 실현손익이 0으로 계산돼 알림의 "+0원/+0.0%" 표기가
-        // 사용자에게 무손실 청산으로 오독된다. 판별을 여기서 계산해 알림 페이로드로 전달하고
-        // templates가 표기를 대체하게 한다. (WORK-2026-07-29-kakao-unpriced-sell)
-        // 0/음수 값은 priceIsSane 경로에서 별도로 걸러진다. 여기서는 순수 null 판별만 본다.
-        const pricingUnknown = q0?.price == null && p.lastPrice == null
-        const currentPrice = q0?.price ?? p.lastPrice ?? p.avgPrice
+        // 시장가 청산 — 주문 알림에 체결가·손익을 싣지 않으므로(후보 DA) 알림용 시세 조회도 하지 않는다.
         const sent = await executeSellSignal(sig, positionsData, {
           name: p.name,
-          currentPrice,
           avgBuyPrice: p.avgPrice,
           reasonLabel: eodExitLabel(p.eodExit.reason),
-          pricingUnknown,
         })
         // 전송 성공 시에만 eodExit 제거. 실패 시 유지해 다음 tick 재시도(스펙 불변식).
         if (sent) {
@@ -1279,7 +1255,6 @@ async function maybeHoldingPass(positionsData, phase) {
     if (signal) {
       await executeSellSignal(signal, positionsData, {
         name: p.name,
-        currentPrice: q.price,
         avgBuyPrice: p.avgPrice,
       })
       changed = true
@@ -1559,9 +1534,9 @@ async function executeSellSignal(sig, positionsData, ctx) {
     positionsData.positions = attachPending(positionsData.positions, sig.ticker, pending)
     markTrades() // executeSignal이 trades.jsonl에 주문 레코드를 append했다
     if (timedOut) {
-      // 매도 미확정 — 접수 여부 불명. 매도 체결 알림은 §③-3-d 규약에 따라 미확정에서 매칭돼
-      // 정상 확정된 시점(=resolvePendingOrders 반환의 sellFillsToNotify) 에 daemon 이 낸다.
-      // 여기서 "매도 체결" 알림을 보내면 미체결 상태에 알림이 나가 오독된다.
+      // 매도 미확정 — 접수 여부 불명이라 주문 알림을 보내지 않는다(접수 안 된 주문을 "주문했습니다" 로 알리지 않는다).
+      // 확정 알림은 공통 경로(resolvePendingOrders 의 sellFillsToNotify · 후보 DA)가 내고, 주문 알림이 없었으므로
+      // 그 통에 사유 줄을 싣는다(unconfirmed).
       log(
         `[${sig.ticker}] 매도 주문 타임아웃 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})`,
       )
@@ -1570,27 +1545,19 @@ async function executeSellSignal(sig, positionsData, ctx) {
     log(
       `[${sig.ticker}] 매도 주문 전송 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}`,
     )
-    const realizedPnl =
-      ctx.avgBuyPrice != null && ctx.currentPrice != null
-        ? (ctx.currentPrice - ctx.avgBuyPrice) * sentQty
-        : null
-    const realizedPnlPct =
-      ctx.avgBuyPrice != null && ctx.currentPrice != null
-        ? ((ctx.currentPrice - ctx.avgBuyPrice) / ctx.avgBuyPrice) * 100
-        : null
+    // 주문 시점 알림(후보 DA) — 체결가·실현손익은 모른다(시장가는 주문 뒤에 정해진다). 추정값을 싣지 않는다 —
+    // 확정 알림은 resolvePendingOrders 의 sellFillsToNotify 가 실체결가로 낸다(2026-10-27 81,700 표시 ↔ 81,400 체결).
     notifySafe(
       sellMessage({
         ticker: sig.ticker,
         name: ctx.name,
-        price: sig.market ? ctx.currentPrice : sig.price,
+        market: sig.market === true,
+        price: sig.price,
         qty: sentQty,
         reason: sig.reason,
         reasonLabel: ctx.reasonLabel, // eodExit 하위 사유 문구 우회
         strategyTag: sig.strategyTag,
-        realizedPnl,
-        realizedPnlPct,
         avgBuyPrice: ctx.avgBuyPrice,
-        pricingUnknown: ctx.pricingUnknown ?? false, // eodExit 시세 폴백이 avgPrice까지 간 경우
         mode: MODE,
         dryRun: DRY_RUN,
         ts: new Date(),

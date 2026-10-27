@@ -1,19 +1,17 @@
 #!/usr/bin/env node
 /**
- * sellMessage — pricingUnknown 분기 유닛 테스트. 네트워크 불필요.
+ * 매도 알림 두 통(후보 DA) 유닛 테스트. 네트워크 불필요.
  *
  *   node scripts/test-sell-message.mjs
  *
- * 지키는 불변식 (WORK-2026-07-29-kakao-unpriced-sell):
- *   - pricingUnknown=true → "체결가 미확인" 문자열 포함 + "+0원" 미노출
- *   - pricingUnknown=false/undefined → 기존 실현손익 표기 그대로 (회귀 없음)
- *   - pricingUnknown=true여도 realizedPnl 원본 필드는 페이로드에 그대로 전달되어야 함
- *     (표기만 대체 — 대시보드 등 다른 소비자는 원값을 본다)
+ * 지키는 불변식 (WORK-2026-07-29-kakao-unpriced-sell 승계 · 후보 DA):
+ *   - 주문 알림(sellMessage)에는 체결가·실현손익이 없다 — 주문 시점에는 모른다(시장가는 체결가가 주문 뒤에 정해진다).
+ *   - 체결 확정 알림(sellFillMessage)은 실체결가만 쓴다 — 체결가를 모르면 "체결가 미확인" 이고 "+0원" 같은
+ *     추정 손익을 싣지 않는다(옛 pricingUnknown 분기의 목적 — 무손실 청산 오독 — 을 이 경로가 승계한다).
  */
 
 import assert from 'node:assert/strict'
-
-import { sellMessage } from '../engine/notify/templates.mjs'
+import { sellFillMessage, sellMessage } from '../engine/notify/templates.mjs'
 
 let passed = 0
 const check = (name, fn) => {
@@ -27,83 +25,53 @@ const check = (name, fn) => {
   }
 }
 
-const base = {
+const ts = new Date('2026-07-29T05:00:00Z')
+const order = {
   ticker: '005930',
   name: '삼성전자',
-  price: 70000,
   qty: 10,
+  market: true,
   reason: 'EOD_LIQUIDATE',
   reasonLabel: '🔴 장전 손절선 하회 청산',
   strategyTag: 'TEST',
-  avgBuyPrice: 70000, // 폴백된 avgPrice가 currentPrice로 들어간 상황을 재현
+  avgBuyPrice: 70000,
   mode: 'paper',
-  ts: new Date('2026-07-29T05:00:00Z'),
+  ts,
 }
+const fill = { ticker: '005930', name: '삼성전자', orderedQty: 10, filledQty: 10, market: true, mode: 'paper', ts }
 
-console.log('sellMessage · pricingUnknown 분기')
+console.log('매도 알림 · 주문/체결 확정')
 
-check('pricingUnknown=true → "체결가 미확인" 포함, +0원 미노출', () => {
-  const msg = sellMessage({
-    ...base,
-    realizedPnl: 0, // avgPrice 폴백으로 계산된 값 — 이 숫자가 알림에 그대로 뜨면 오독
-    realizedPnlPct: 0,
-    pricingUnknown: true,
-  })
-  assert.ok(msg.includes('체결가 미확인'), `"체결가 미확인" 문자열이 없음: ${msg}`)
-  assert.ok(!msg.includes('+0원'), `"+0원" 표기가 남아있음: ${msg}`)
-  assert.ok(!msg.includes('+0.0%'), `"+0.0%" 표기가 남아있음: ${msg}`)
-  assert.ok(msg.includes('참고값'), `배지 문구가 없음: ${msg}`)
+check('주문 알림 — 사유 라벨·시장가 수량·평단·전략 · 체결가/실현손익 없음', () => {
+  const msg = sellMessage(order)
+  assert.ok(msg.startsWith('🔴 장전 손절선 하회 청산 — 삼성전자(005930)\n'), msg)
+  assert.ok(msg.includes('시장가 10주 매도 주문했습니다 · 체결되면 따로 알립니다.'), msg)
+  assert.ok(msg.includes('평단  70,000원') && msg.includes('전략  TEST'), msg)
+  assert.ok(!/체결  |실현손익|\+0원/.test(msg), `주문 알림에 체결가·손익이 있다: ${msg}`)
 })
 
-check('pricingUnknown=false → 기존 실현손익 표기 유지 (회귀 없음)', () => {
-  const msg = sellMessage({
-    ...base,
-    price: 71000,
-    avgBuyPrice: 70000,
-    realizedPnl: 10000,
-    realizedPnlPct: 1.43,
-    pricingUnknown: false,
-  })
-  assert.ok(msg.includes('+10,000원'), `실현손익 원 표기 누락: ${msg}`)
-  assert.ok(msg.includes('+1.4%'), `실현손익 % 표기 누락: ${msg}`)
-  assert.ok(!msg.includes('체결가 미확인'), `미확인 문구가 잘못 노출: ${msg}`)
+check('주문 알림 — 지정가는 가격을 주문가로 적는다', () => {
+  const msg = sellMessage({ ...order, market: false, price: 71000, reason: 'TAKE_PROFIT_1', reasonLabel: undefined })
+  assert.ok(msg.startsWith('🟢 1차 익절 — '), msg)
+  assert.ok(msg.includes('71,000원 지정가 10주 매도 주문했습니다'), msg)
 })
 
-check('pricingUnknown 미지정(undefined) → 기존 표기 그대로', () => {
-  const msg = sellMessage({
-    ...base,
-    price: 69000,
-    avgBuyPrice: 70000,
-    realizedPnl: -10000,
-    realizedPnlPct: -1.43,
-    // pricingUnknown 필드 없음 — 기존 호출부 호환
-  })
-  assert.ok(msg.includes('-10,000원'), `손실 표기 누락: ${msg}`)
-  assert.ok(!msg.includes('체결가 미확인'), `미확인 문구가 잘못 노출: ${msg}`)
+check('체결 확정 — 실체결가·실현손익', () => {
+  const msg = sellFillMessage({ ...fill, price: 69000, realizedPnl: -10000, realizedPnlPct: -1.43 })
+  assert.ok(msg.startsWith('🔵 매도 체결 — 삼성전자(005930)\n실현손익 -10,000원 (-1.4%)\n'), msg)
+  assert.ok(msg.includes('체결  69,000원 × 10주 = 690,000원'), msg)
 })
 
-check('pricingUnknown=true여도 다른 라인(전략/평단/체결)은 유지', () => {
-  const msg = sellMessage({
-    ...base,
-    realizedPnl: 0,
-    realizedPnlPct: 0,
-    pricingUnknown: true,
-  })
-  assert.ok(msg.includes('삼성전자(005930)'), `종목 라인 누락: ${msg}`)
-  assert.ok(msg.includes('전략'), `전략 라인 누락: ${msg}`)
-  assert.ok(msg.includes('평단'), `평단 라인 누락: ${msg}`)
-  assert.ok(msg.includes('장전 손절선 하회 청산'), `reasonLabel 누락: ${msg}`)
+check('체결가 미확인 → "체결가 미확인" · 손익 줄 없음(+0원 미노출)', () => {
+  const msg = sellFillMessage({ ...fill, price: null, realizedPnl: 0, realizedPnlPct: 0 })
+  assert.ok(msg.includes('체결가 미확인'), msg)
+  assert.ok(!msg.includes('+0원') && !msg.includes('실현손익 '), msg)
 })
 
-check('realizedPnl=null + pricingUnknown=true → 미확인 배지가 우선', () => {
-  // 시세 폴백 판별과 실현손익 산출은 서로 독립 — 둘 다 없을 때 배지가 나와야 오해 없음
-  const msg = sellMessage({
-    ...base,
-    realizedPnl: null,
-    realizedPnlPct: null,
-    pricingUnknown: true,
-  })
-  assert.ok(msg.includes('체결가 미확인'), `배지 누락: ${msg}`)
+check('0주 확정 → 매도 미체결 · 보유 유지 안내', () => {
+  const msg = sellFillMessage({ ...fill, filledQty: 0, price: null, market: false, limitPrice: 71000 })
+  assert.ok(msg.startsWith('ℹ️ 매도 미체결 — 삼성전자(005930)\n주문  71,000원 × 10주 — 체결 0주\n'), msg)
+  assert.ok(!msg.includes('매도 체결'), msg)
 })
 
 console.log(`\n총 ${passed}개 통과${process.exitCode ? ' (실패 있음)' : ''}`)
