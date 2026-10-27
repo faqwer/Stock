@@ -6,6 +6,7 @@ import { ipcMain } from 'electron'
 import { run, tail } from './childProc'
 import type { Roots } from './config'
 import { premarketRunning, postmarketRunning } from './daemonControl'
+import { setSyncProbe } from './daemonControl'
 import { BASE_URL_BY_MODE } from './envFile'
 
 /**
@@ -166,6 +167,8 @@ async function runSyncState(roots: Roots, tailArgs: string[], logName: string): 
 }
 
 export function registerSync(roots: Roots): void {
+  // 후보 CN-4c R2 — 전략 탭 저장 잠금이 이 실행 중 플래그를 본다.
+  setSyncProbe(() => running)
   ipcMain.handle(CHANNELS.syncStatus, (): SyncStatus => ({ last: readSyncLast(roots.data) }))
 
   ipcMain.handle(

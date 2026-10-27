@@ -29996,4 +29996,53 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
   })
 }
 
+// ── 후보 CN-4c — 전략 탭 저장은 장후 정산·상태 동기화 실행 중에도 잠긴다(sync-state CAS↔rename 창 경합)
+console.log('\n후보 CN-4c — GUI 전략 탭 저장 잠금에 장후 정산·동기화 (G-CN4c1~2)')
+{
+  const req = createRequire(import.meta.url)
+  const dc = req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'daemonControl.js'))
+  const st = req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategies.js'))
+  check('G-CN4c1 ★★ 값 — 장후 훅·동기화 훅 각각 저장 409(사유 문구) · 둘 다 false 면 잠금 사유 아님', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-cn4c-'))
+    const roots = { data: root, repo: REPO_ROOT_PATH }
+    try {
+      dc.setPostmarketProbe(() => true)
+      const a = st.saveCapital(roots, {})
+      assert.equal(a.code, 409, `장후 정산 중 저장이 통과했다: ${JSON.stringify(a)}`)
+      assert.match(a.error, /장후 정산/)
+      dc.setPostmarketProbe(() => false)
+      dc.setSyncProbe(() => true)
+      const b = st.saveCapital(roots, {})
+      assert.equal(b.code, 409, `동기화 중 저장이 통과했다: ${JSON.stringify(b)}`)
+      assert.match(b.error, /동기화/)
+      // 수수료 저장(CK §2.4 — 데몬 잠금 없음)도 파일 쓰기 경합은 막는다(리뷰 차단 · settings 전체 재작성).
+      const cm = st.saveCommission(roots, { raw: '0.015' })
+      assert.equal(cm.code, 409, `동기화 중 수수료 저장이 통과했다: ${JSON.stringify(cm)}`)
+      dc.setSyncProbe(() => false)
+      dc.setPostmarketProbe(() => true)
+      assert.equal(st.saveCommission(roots, { raw: '0.015' }).code, 409, '장후 정산 중 수수료 저장이 통과했다')
+      dc.setPostmarketProbe(() => false)
+      const c = st.saveCapital(roots, {})
+      assert.notEqual(c.code, 409, `잠금 훅이 꺼졌는데 409 다: ${JSON.stringify(c)}`)
+      assert.notEqual(st.saveCommission(roots, { raw: 'x' }).code, 409, '잠금 훅이 꺼졌는데 수수료 저장이 409 다')
+    } finally {
+      dc.setPostmarketProbe(() => false)
+      dc.setSyncProbe(() => false)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+  check('G-CN4c2 ★ 소스 — registerSync 가 훅 등록 · lockReason 이 두 술어 호출 · sync.ts 사본 판정 0', () => {
+    const sync = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'sync.ts'), 'utf8')
+    const strat = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'strategies.ts'), 'utf8')
+    const reg = sync.slice(sync.indexOf('export function registerSync('))
+    assert.match(reg.slice(0, 400), /setSyncProbe\(\(\) => running\)/, 'registerSync 가 동기화 훅을 등록하지 않는다')
+    assert.ok(!/export function syncRunning/.test(sync), 'sync.ts 에 syncRunning 사본이 있다')
+    const lr = strat.slice(strat.indexOf('function lockReason('), strat.indexOf('function blockedNow('))
+    assert.match(lr, /postmarketRunning\(\)/, 'lockReason 이 장후 정산을 보지 않는다')
+    assert.match(lr, /syncRunning\(\)/, 'lockReason 이 동기화를 보지 않는다')
+    const sc = strat.slice(strat.indexOf('export function saveCommission('))
+    assert.match(sc.slice(0, 300), /const busy = fileWriterReason\(\)\n\s+if \(busy\) return \{ error: busy, code: 409 \}/, 'saveCommission 이 파일 쓰기 경합 잠금을 보지 않는다')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

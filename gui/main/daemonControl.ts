@@ -244,6 +244,19 @@ export function postmarketRunning(): boolean {
   return postmarketBusy()
 }
 
+/**
+ * 수동 동기화("지금 동기화"·채택 · `sync.ts::runSyncState`)가 도는 중인가 (후보 CN-4c R2).
+ * `registerSync` 가 등록한다. 전략 탭 저장 잠금(`strategies.ts::lockReason`)이 본다 — 상태 동기화 스크립트의
+ * CAS 와 rename 사이 수 ms 창에 GUI 저장이 끼면 settings·strategies 가 어긋난다. ⛔ `sync.ts` 에 사본을 만들지 마라.
+ */
+let syncBusy: () => boolean = () => false
+export function setSyncProbe(probe: () => boolean): void {
+  syncBusy = probe
+}
+export function syncRunning(): boolean {
+  return syncBusy()
+}
+
 const HEARTBEAT_STALE_MS = 120_000 // 틱은 limiter 대기로 수십 초 걸린다. 오경보는 진짜 경보를 죽인다
 
 /**

@@ -76,11 +76,11 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `CN-4c` — **GUI 전략 탭 저장을 장후 정산·동기화 중에도 잠근다** (2026-10-27)
+
+`sync-state` CAS↔rename 수 ms 창에 GUI 저장이 끼면 매핑·active 가 어긋나던 경합(꺼짐 방향). `strategies.ts` 잠금을 데몬 판정과 `fileWriterReason()`(장전 브리핑·장후 정산 패스 전체·수동 동기화)으로 가르고, 수수료 저장은 데몬 잠금 없이(CK §2.4) `fileWriterReason()` 만 본다(리뷰 차단 — `writeCommission` 이 settings 전체 재작성). 동기화 훅은 `daemonControl.ts::setSyncProbe`(기존 훅 패턴). 명령줄 `sync-state` 는 CAS 유지. 리뷰 1회차 차단 1 → 0 · `G-CN4c1~2` · 역주입 2 · ⏳ 장후 정산 중 육안 1회(🔬 ②).
+
 ### 후보 `CO` — **새 컬럼 마이그레이션 직후 settings push 의 스키마 캐시 미스 재시도** (2026-10-27)
 
 `ensureSchema` 의 캐시 대기는 기존 테이블(`daemon_heartbeat`)만 재서 새 **컬럼**을 못 기다렸다(10-20 `0032` 적용 0.7초 뒤 `400 PGRST204` → 그 세션 원격 settings 옛 값). `MirrorError.isColumnCacheMiss`(400+PGRST204) 에만 `pushSettings` PATCH 를 `SCHEMA_CACHE_RETRY`(8×750ms) 상한 재시도 · 소진 시 현행 영구 4xx 삼키기(`Z-8`) · `isTransient` 불변. `sync-state` 예산 부등식 54 ≤ 60초 주석 반영. 리뷰 차단 0 · `G-CO1~4` · 역주입 2 · ⏳ 다음 새 컬럼 배포일 실물(🔬 ⑥).
-
-### 후보 `CS-2` — **2단계 `apply-plan` 거부 알림에 거부 사유 집계** (2026-10-27)
-
-`apply-plan` 의 `push` 에 사유 코드(구조 절 3개는 절 기본 코드 · KIS 대조 절은 지점별 명시 12종) · 실패 시 stdout 마커 `APPLY_PLAN_REJECT`(코드·라벨·건수만 · `writeSync(1)`) → `premarket` 2단계가 `계획 검증` 을 capture 로 돌려 stdout 을 재출력하고 텔레그램 `사유:` 를 *"계획 검증이 계획 전체를 거부했다 — 위반 N건: <라벨> <건수>"* 로 바꾼다(마커 없거나 손상이면 옛 문구 + 안내). 판정·exit code·stderr 불변 · 금액·티커 0. 리뷰 차단 0 · `G-RJ1~5` · 역주입 3 · ⏳ 거부가 저절로 나는 날 실물(🔬 ⑤).
 

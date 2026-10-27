@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { ipcMain } from 'electron'
 
 import type { Roots } from './config'
-import { daemonRunning, guard, premarketRunning } from './daemonControl'
+import { daemonRunning, guard, postmarketRunning, premarketRunning, syncRunning } from './daemonControl'
 import {
   COMMISSION_PCT_DEFAULT,
   CORE_MAX_POSITIONS_LIMIT,
@@ -78,8 +78,25 @@ function lockReason(roots: Roots): string | null {
   if (daemonRunning(roots.data)) {
     return '데몬이 가동 중입니다. 전략·매핑 변경은 정지 후에만 가능합니다 — 데몬은 부팅 시점의 파일을 읽어 캐시하므로, 지금 바꾸면 화면과 실동작이 갈라집니다. 저장 후 데몬을 재기동하세요.'
   }
+  return fileWriterReason()
+}
+
+/**
+ * 같은 파일(settings·strategies)을 읽고 쓰는 GUI 발 작업이 도는 중이면 사유 (후보 CN-4c R1) — 데몬 판정과 **다른 축**이다.
+ * 수수료 저장(CK §2.4 — 데몬 가동 중 허용)도 이것만은 본다: `writeCommission` 이 settings 전체를 다시 써서
+ * 동기화가 받아 온 묶음을 되돌릴 수 있다.
+ */
+function fileWriterReason(): string | null {
   if (premarketRunning()) {
     return '장전 브리핑이 실행 중입니다. 완료 후 변경하세요 — 파이프라인이 활성 전략의 파라미터를 읽는 중일 수 있습니다.'
+  }
+  // 후보 CN-4c R1·R3 — 장후 패스 전체(정산·재배치·월간 보유 편성·상태 동기화)와 수동 동기화는 settings·strategies 를
+  //   쓴다. 상태 동기화 스크립트의 CAS 와 rename 사이 수 ms 창에 저장이 끼면 매핑과 active 가 어긋난다.
+  if (postmarketRunning()) {
+    return '장후 정산이 실행 중입니다. 완료 후 변경하세요 — 정산·월간 보유 편성·상태 동기화가 전략 파일을 읽고 쓰는 중일 수 있습니다.'
+  }
+  if (syncRunning()) {
+    return '상태 동기화가 실행 중입니다. 완료 후 변경하세요 — 동기화가 설정·전략 파일을 쓰는 중일 수 있습니다.'
   }
   return null
 }
@@ -326,11 +343,14 @@ export function saveCapital(roots: Roots, payload: unknown): SaveResult | IpcFai
 // ---------------------------------------------------------------------------
 
 /**
- * 수수료율 저장. **잠금을 걸지 않는다** — 엔진 안에 이 값의 소비자가 0 이라(표시 전용) 데몬이 부팅 시
+ * 수수료율 저장. **데몬 잠금을 걸지 않는다** — 엔진 안에 이 값의 소비자가 0 이라(표시 전용) 데몬이 부팅 시
  * 캐시한 settings 와 갈라져도 매매가 달라지지 않는다(스펙 §2.4 "데몬 가동 중 저장 허용").
+ * 단 파일 쓰기 경합(브리핑·장후 정산·동기화)은 막는다(후보 CN-4c — settings 전체 재작성이 동기화 결과를 되돌린다).
  * 거부면 파일을 건드리지 않는다.
  */
 export function saveCommission(roots: Roots, payload: unknown): SaveResult | IpcFail {
+  const busy = fileWriterReason()
+  if (busy) return { error: busy, code: 409 }
   const check = validateCommission((payload as { raw?: unknown } | null)?.raw)
   if (!check.ok) return { error: check.error, code: 400 }
   try {
