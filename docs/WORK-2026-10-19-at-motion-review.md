@@ -118,26 +118,26 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 - **오버레이는 라이브 앱 위에 얹는다.** `App` 자식(훅·폴링·자동 START/브리핑 타이머)의 **마운트를 지연시키지 않는다** — 인트로는 순수 시각 레이어다. ⛔ "인트로 끝나면 앱 마운트" 금지(GUI 가 떠 있어야 08:00/08:55/09:03 자동화가 돈다 · 늦게 마운트하면 그만큼 타이머 시작이 밀린다).
 - **[Q2 사용자 판정으로 변경] 인트로는 화면 전체(헤더 포함)를 덮는다** — `position: fixed; inset: 0` 전체 화면 오버레이를 앱 루트(`App`)에 렌더한다. ~~`TabShell.bodyOverlay`~~ 는 만들지 않는다. 대가는 §0.1 에 남겼다(인트로 동안 `live` 배지·단절 경고 가려짐 · 최대 2.0초 · 건너뛰기 가능). 셸 밖 화면(웹 `Onboarding`)도 같은 오버레이다.
 - **앱 실행당 1회.** 웹: `sessionStorage('...:intro-shown')`(같은 탭의 새로고침에서는 재생하지 않음 · 새 탭/새 세션에서는 재생) + try/catch(실패하면 모듈 변수). GUI: 렌더러 모듈 변수(창을 새로 띄우면 재생). 로그아웃→재로그인 등 같은 세션 안 재마운트에서 재생하지 않는다.
-- **의존성·자산 0.** 인라인 SVG(JSX) + CSS Modules `@keyframes`. 지구·개미·로켓은 `<path>`/`<circle>`/`<ellipse>` 로 직접 그린다. 외부 이미지·폰트·Lottie 금지. 파일: 웹 `frontend/src/components/Intro.tsx` + `Intro.module.css` / GUI `gui/renderer/src/shared/components/Intro.tsx` + `Intro.module.css`(복제 · 게이트가 SVG 구조 마커 문자열 일치 확인).
+- **의존성·자산 0.** 인라인 SVG(JSX) + CSS Modules `@keyframes`. 장면 도형은 `<path>`/`<circle>`/`<ellipse>`/`<rect>` 로 직접 그린다(장면 JSX·CSS 는 [`design/intro-cyber/generate.mjs`](../design/intro-cyber/README.md) 생성물). 외부 이미지·폰트·Lottie 금지. 파일: 웹 `frontend/src/components/Intro.tsx` + `Intro.module.css` / GUI `gui/renderer/src/shared/components/Intro.tsx` + `Intro.module.css`(복제 · 게이트가 SVG 구조 마커 문자열 일치 확인).
 
 ### 4.2 스토리보드 (총 2.0초 · 시계 `t` · 전 구간 입력=건너뛰기)
 배경은 **앱의 `--color-bg`**(테마 배경과 동일)다 — 인트로가 끝날 때 배경이 바뀌는 큰 휘도 점프가 없고, 사라지는 것은 "그림"뿐이다.
 
+> ⚠️ **2026-10-27 개정 — 로켓·개미 장면은 Cyber & Fintech 장면으로 교체됐다.** 옛 스토리보드는 `git log` 가 갖는다. 그룹별 키프레임(기준점·시각·이동·크기·회전·투명도·cubic-bezier)의 정본은 [`design/intro-cyber/MOTION.md`](../design/intro-cyber/MOTION.md) 다.
+
 | 구간 | 장면 |
 |---|---|
-| **0.00–0.30초 · 지구 등장** | 화면 하단 중앙에 큰 지구(원호의 윗부분만 보임 — 바다색 원, 대륙 실루엣 2~3개, 얇은 대기 테두리)가 아래에서 8% 올라오며 나타난다(opacity 0→1 + translateY). 지구 꼭대기 지평선 위에 서 있는 로켓(몸체·창·꼬리날개)과 그 옆의 개미 3마리(머리·가슴·배 실루엣, 더듬이)가 같이 드러난다. |
-| **0.30–0.75초 · 개미 탑승** | 개미 3마리가 좌에서 우로 미끄러지듯(걷기 다리 교번 없음 — 몸 전체 translateX 1회) 로켓 해치로 들어간다. 도착 순서마다 55ms 지연. 마지막 개미가 들어가면 로켓 창 안에 개미 얼굴 3점이 보인다(정적). |
-| **0.75–1.30초 · 이륙** | 로켓이 위로 가속(ease-in)하며 지평선을 떠난다. 배기 불꽃은 로켓 꼬리에 붙은 삼각형이 **scaleY 0.3→1** 로 **한 번 부드럽게 길어질 뿐**(밝기·색 변화 없음, 깜빡임 없음). 지구는 아래로 서서히 내려가며(translateY) 작아 보이기 시작한다. |
-| **1.00–1.70초 · 카메라 확대** | 장면 전체 그룹이 로켓 이동선을 향해 **scale 1→2.4**(transform-origin 로켓 위쪽) — "날아가며 확대되는" 느낌. 지구 곡률이 화면 아래로 빠지고 로켓이 화면 상단으로 올라간다. |
-| **1.50–2.00초 · 페이드인** | 오버레이 전체 opacity 1→0(500ms, ease-out)로 **앱 화면이 서서히 드러난다**(사용자 요청). 로켓은 위로 빠져나가며 함께 사라진다. 2.00초에 오버레이 언마운트. |
-
-개미 3마리는 스프라이트 하나(`<symbol>`)를 `<use>` 로 3회 쓰고 색 변주 없음. 총 SVG 요소 약 40개 — 모바일에서도 가볍다.
+| **0.00–0.70초 · 지구본** | 홀로그램 지구본(외곽·위선·경선 4개)이 회전하며 커지고(scale 0.4→1 · rotate −30°→0) HUD 링이 함께 나타난다. 경선은 가로 크기(scaleX=\|cos 위상\|)만 변해 자전처럼 보인다(경로 변형 없음). |
+| **0.04–0.80초 · 데이터 입자** | 0(고리)·1(막대) 도형 24개가 사방에서 모여 차트 꼭짓점 8개를 만든다(글자 아님). |
+| **0.70–1.38초 · 차트** | 꼭짓점 사이 직선 7개가 시작점 기준 확대로 왼쪽부터 차례로 그려진다(우상향 · `stroke-dashoffset` 없음). |
+| **1.15–1.75초 · 방패 · 파동** | 지구본 앞 방패 윤곽("안전하게") · 도착점 파동 1회(섬광 아님). |
+| **1.85–2.00초 · 페이드인** | 오버레이 opacity 1→0(150ms)로 앱 화면이 드러난다. 2.00초에 언마운트. |
 
 ### 4.3 성능·섬광 안전
-- 애니메이션은 **`transform`·`opacity` 만**(컴포지터 전용). `filter`/`blur`/`box-shadow` 애니메이션 금지. `will-change` 는 로켓·지구·장면 그룹 3곳에만, 종료 시 오버레이째 제거.
-- **섬광 없음:** 반복 애니메이션 0건(`iteration-count: 1`) · 밝기 교번 0 · 불꽃은 단조 증가 · 배경 점프 0(위 §4.2). 초당 3회 초과 휘도 변화가 구조적으로 불가능하다. 게이트로 `infinite`·`alternate` 문자열 0건을 잰다.
-- **3테마:** 색은 전부 토큰 — 새 `--intro-*` 토큰을 두 `index.css` 의 3테마 블록에 각각 둔다: `--intro-earth`(바다) · `--intro-land`(대륙) · `--intro-rocket` · `--intro-rocket-accent` · `--intro-flame`(앰버 계열 — 기존 `--tone-caution-*` 를 가리켜도 된다) · `--intro-ant`. 컴포넌트에 hex 하드코딩 금지. 엑셀 테마는 그라데이션·둥근 모서리를 쓰지 않는 **평면 색**으로 같은 장면이 보인다(토큰 값만 다르다).
-- 빨강/파랑 상승·하락 의미색(`--color-up/down`)은 **쓰지 않는다**(바다 파랑이 "하락"으로 읽히는 일을 막는다 — 인트로 바다는 별도 `--intro-earth` 토큰).
+- 애니메이션은 **`transform`·`opacity` 만**(컴포지터 전용). `filter`/`blur`/`box-shadow` 애니메이션 금지. `will-change` 는 쓰지 않는다(그룹 49개 · 종료 시 오버레이째 제거).
+- **섬광 없음:** 반복 애니메이션 0건(`iteration-count: 1`) · 밝기 교번 0 · 파동은 1회 · 배경 점프 0(위 §4.2). 초당 3회 초과 휘도 변화가 구조적으로 불가능하다. 게이트로 `infinite`·`alternate` 문자열 0건을 잰다.
+- **3테마:** 색은 전부 토큰 — 두 `index.css` 3테마 블록의 `--intro-globe`(지구본) · `--intro-hud`(HUD·궤도·방패) · `--intro-line`(차트 · 에메랄드) · `--intro-bit`(입자) · `--intro-glow`·`--intro-cap`·`--intro-join`. 컴포넌트에 hex 하드코딩 금지. **엑셀은 평면** — `--intro-glow: none`(번짐 레이어 숨김) · `butt`·`miter`(각진 선 끝·이음).
+- 빨강/파랑 상승·하락 의미색(`--color-up/down`)은 **쓰지 않는다** — 빨강 0 · 파랑은 지구본(구조물)에만 · 방향을 가진 차트 라인은 에메랄드. 라이트 지구본 값도 `--color-down` 과 다른 hex 다.
 
 ### 4.4 건너뛰기 · 입력 · START
 - **[추가 판정] 전 구간(0~2.0초) 오버레이는 입력을 받는다:** **클릭/터치/아무 키**(Esc·Enter·Space 포함) → 즉시 **150ms 페이드아웃**으로 종료. 입력은 **소비**(아래 앱으로 통과시키지 않는다 — 건너뛰려던 클릭이 START/STOP 을 누르면 안 된다). ⛔ `pointer-events:none` 전환(1.2초 입력 개방)은 하지 않는다. 종료(자연·건너뛰기) 뒤 오버레이는 DOM 에서 제거. 따라서 인트로가 조작을 막는 최대 시간은 2.0초이고 건너뛰기로 더 짧아진다.
@@ -210,8 +210,8 @@ DevTools "Emulate CSS prefers-reduced-motion" 로 양쪽. 웹 `npx tsc --noEmit`
 - **G-AT3** ⓐ `Intro.module.css` 에 `infinite`·`alternate` 0건 · ⓑ `@keyframes` 안에 `transform`·`opacity` 외 속성 0건 · ⓒ hex 리터럴 0건(`--intro-*` 토큰만) · ⓓ `Intro.tsx` 에 `keydown`·`pointerdown` 건너뛰기 핸들러 존재 + 입력 소비(`stopPropagation`/`preventDefault`) 존재 + ⛔ `pointer-events: none` 0건(전 구간 입력 소비) + 종료 시 언마운트 · ⓔ `INTRO_MS ≤ 2000` 단언 · ⓕ `App.tsx` 에서 `Intro` 가 `TabShell` 자식 마운트를 조건부로 감싸지 않음(`{introDone && <TabShell` 형태 0건 — 앱 마운트 지연 금지) · ⓖ 외부 `url(http`·`@import`·`<image`·`.png`·`.svg` 파일 import 0건.
 - **G-AT4** ⓐ `chart-draw` 기본값 단언(부재 → 꺼짐) · ⓑ `CandleChart`/`TrackRecordChart` 두 벌에 `revealKey` 또는 마운트 1회 가드 존재 · ⓒ `stroke-dashoffset`·`getTotalLength` 0건(non-scaling-stroke 와 충돌) · ⓓ `cancelAnimationFrame` 정리 존재.
 - **G-AT4 구현됨(ⓐ~ⓔ):** 훅 `useChartReveal.ts` 두 벌 바이트 동일 · `chartDrawEnabled()`(옵션 AND NOT reduce)가 clip 래퍼의 유일한 입구 · key 가드 · 손절/익절/기준선 clip 그룹 밖 · 그리는 중 크로스헤어 차단 · 값 단언(기본 꺼짐·reduce 무시). **CSS animation/@keyframes 를 쓰지 않으므로(rAF) G-AT2 ⓑ(.panelEnter 1건)는 갱신하지 않는다.**
-- **G-AT3 구현됨(ⓐ~ⓗ):** (ⓗ = `runIntro` 값 단언 — 가짜 window·타이머로 타이머 발화→done · 건너뛰기→150ms 교체 · cleanup→리스너 0 · 건너뛴 뒤 꼬리(첫 click/≤500ms) · 입력 소비 · 단축키 비소비 · 옵션만으로 판정. G-AT2 ⓑ 의 Intro 예외는 두 경로 정확 나열 · 경로는 `sep` 무관) `Intro.module.css` 두 벌 바이트 동일 · `Intro.tsx` 는 `PREFIX`·`PERSIST_SESSION` 두 줄만 다름(웹 true=sessionStorage · GUI false=모듈 변수) · SVG 마커·개미 3마리 · `infinite|alternate|both|forwards|pointer-events:none` 0 · `@keyframes` 속성은 transform·opacity(+`animation-timing-function`) · hex 0 · `--intro-*` 6종이 두 `index.css` 3테마에 각각 · 키·포인터 두 핸들러가 입력 소비(캡처 단계) · initializer 순수(표식은 effect — StrictMode 이중 호출) · `<Intro />` 는 화면의 형제(앱 마운트 비지연) · `INTRO_MS ≤ 2000` = CSS 오버레이 길이. **G-AT2 ⓑ 의 "전체 CSS 모션은 .panelEnter 1건" 은 TabShell 파일에 한정하고 `Intro.module.css` 만 예외로 둔다**(그 안은 G-AT3 이 잰다 · 안전 표시·헤더 CSS 모션 0 은 G-AT2 ⓐ 가 그대로 잠근다).
-- **구현 메모(AT-3):** 모든 애니메이션이 2000ms 끝까지 덮고 마지막 키프레임이 홀드한다(fill-mode 불필요 · 개미는 지연이라 `backwards` 만). `.root` 기본 opacity 0 — 애니메이션이 끝난 프레임에 불투명으로 되돌아가는 깜빡임 방지. 건너뛰기는 현재 opacity 를 읽어 인라인으로 고정한 뒤 150ms transition. Ctrl/⌘/Alt 조합 키는 소비하지 않는다(새로고침·창 닫기 보호). (OS reduce 이면 렌더하지 않던 보수적 적용은 사용자 판정으로 철회 — §4.6.) 건너뛴 뒤에도 첫 click(상한 500ms)까지 소비 리스너를 남긴다(느린 탭의 click 누수 방지).
+- **G-AT3 구현됨(ⓐ~ⓗ):** (ⓗ = `runIntro` 값 단언 — 가짜 window·타이머로 타이머 발화→done · 건너뛰기→150ms 교체 · cleanup→리스너 0 · 건너뛴 뒤 꼬리(첫 click/≤500ms) · 입력 소비 · 단축키 비소비 · 옵션만으로 판정. G-AT2 ⓑ 의 Intro 예외는 두 경로 정확 나열 · 경로는 `sep` 무관) `Intro.module.css` 두 벌 바이트 동일 · `Intro.tsx` 는 `PREFIX`·`PERSIST_SESSION` 두 줄만 다름(웹 true=sessionStorage · GUI false=모듈 변수) · SVG 마커(지구본·방패·차트·입자) · 개수(선분 7·꼭짓점 8·입자 24) · 엑셀 평면 3축 · 글자·폰트 0 · `infinite|alternate|both|forwards|pointer-events:none` 0 · `@keyframes` 속성은 transform·opacity(+`animation-timing-function`) · hex 0 · `--intro-*` 6종이 두 `index.css` 3테마에 각각 · 키·포인터 두 핸들러가 입력 소비(캡처 단계) · initializer 순수(표식은 effect — StrictMode 이중 호출) · `<Intro />` 는 화면의 형제(앱 마운트 비지연) · `INTRO_MS ≤ 2000` = CSS 오버레이 길이. **G-AT2 ⓑ 의 "전체 CSS 모션은 .panelEnter 1건" 은 TabShell 파일에 한정하고 `Intro.module.css` 만 예외로 둔다**(그 안은 G-AT3 이 잰다 · 안전 표시·헤더 CSS 모션 0 은 G-AT2 ⓐ 가 그대로 잠근다).
+- **구현 메모(AT-3):** 모든 애니메이션이 2000ms 끝까지 덮고 마지막 키프레임이 홀드한다(fill-mode 불필요 · 지연 0 · 2026-10-27 개정 후 전 그룹 `2000ms linear 1`). `.root` 기본 opacity 0 — 애니메이션이 끝난 프레임에 불투명으로 되돌아가는 깜빡임 방지. 건너뛰기는 현재 opacity 를 읽어 인라인으로 고정한 뒤 150ms transition. Ctrl/⌘/Alt 조합 키는 소비하지 않는다(새로고침·창 닫기 보호). (OS reduce 이면 렌더하지 않던 보수적 적용은 사용자 판정으로 철회 — §4.6.) 건너뛴 뒤에도 첫 click(상한 500ms)까지 소비 리스너를 남긴다(느린 탭의 click 누수 방지).
 - **G-AT5(의존성 · 구현됨)** 두 `package.json` 에 framer-motion·gsap·lottie·react-spring·animate.css 류 0건(이름 목록 grep).
 - **두 트리 동형:** 웹/GUI 파일 쌍 목록을 게이트가 열거해 한쪽만 있으면 실패(옛 `diff` 드리프트 전례).
 
