@@ -166,6 +166,30 @@ export function planBlockWarnings(plan) {
     .map((w) => ({ code: w.code, message: w.message }))
 }
 
+/**
+ * 2단계 `계획 검증` 거부 문구 (CS-2 R4) — `apply-plan` 의 `APPLY_PLAN_REJECT` 마커(코드·라벨·건수)로 만든다.
+ * 마커 부재·손상·`Σ` 불일치면 원래 문구 + 안내(던지지 않는다 — AV R4 와 같은 결). 티커·금액은 마커에 없다.
+ */
+export function formatApplyRejection(stdout, fallback) {
+  const line = String(stdout ?? '').split('\n').find((l) => l.startsWith('APPLY_PLAN_REJECT '))
+  let j = null
+  try {
+    j = line ? JSON.parse(line.slice('APPLY_PLAN_REJECT '.length)) : null
+  } catch {
+    j = null
+  }
+  const rs = j?.reasons
+  const valid =
+    Number.isInteger(j?.total) &&
+    j.total > 0 &&
+    Array.isArray(rs) &&
+    rs.length > 0 &&
+    rs.every((r) => typeof r?.label === 'string' && r.label !== '' && Number.isInteger(r.count) && r.count > 0) &&
+    rs.reduce((sum, r) => sum + r.count, 0) === j.total
+  if (!valid) return `${fallback} (거부 사유 집계를 읽지 못했다)`
+  return `계획 검증이 계획 전체를 거부했다 — 위반 ${j.total}건: ${rs.map((r) => `${r.label} ${r.count}`).join(' · ')}`
+}
+
 const DISCLAIMER = `※ 정보 제공 목적이며 투자 자문이 아닙니다.`
 
 /**
@@ -482,13 +506,19 @@ function runStage(stage, script, args, { capture = false, coded = false } = {}) 
   })
   // 사유 코드는 1단계 경로에만 붙인다(`coded` · R6-1) — 2단계 알림은 AV 가 소유한다(무변경).
   const code = (c) => (coded ? c : undefined)
-  if (r.error) fail(stage, `실행 실패: ${r.error.message}`, code('STEP_FAILED'))
-  // 자식이 스스로 "일시 장애" 라고 말한 경우만 transient(R2-5) — 신호 종료·그 밖 비0 은 영구다.
-  if (r.status === EXIT_TRANSIENT) {
-    fail(stage, `KIS 일시 장애 (종료 코드 ${EXIT_TRANSIENT})`, code('KIS_TRANSIENT'), true)
-  }
-  if (r.status !== 0) {
-    fail(stage, `종료 코드 ${r.status ?? 'null'}${r.signal ? ` (신호 ${r.signal})` : ''}`, code('STEP_FAILED'))
+  try {
+    if (r.error) fail(stage, `실행 실패: ${r.error.message}`, code('STEP_FAILED'))
+    // 자식이 스스로 "일시 장애" 라고 말한 경우만 transient(R2-5) — 신호 종료·그 밖 비0 은 영구다.
+    if (r.status === EXIT_TRANSIENT) {
+      fail(stage, `KIS 일시 장애 (종료 코드 ${EXIT_TRANSIENT})`, code('KIS_TRANSIENT'), true)
+    }
+    if (r.status !== 0) {
+      fail(stage, `종료 코드 ${r.status ?? 'null'}${r.signal ? ` (신호 ${r.signal})` : ''}`, code('STEP_FAILED'))
+    }
+  } catch (e) {
+    // CS-2 R4 — capture 실행의 실패에도 자식 stdout 을 넘긴다(2단계 `계획 검증` 의 거부 집계 마커).
+    if (capture) e.stdout = r.stdout ?? ''
+    throw e
   }
   return r.stdout ?? ''
 }
@@ -723,7 +753,15 @@ async function runStage2(today, ctx) {
   await sleep(STAGE_GAP_MS)
 
   // 4) 검증 게이트. 초안이 state/plan-*.json이 되는 유일한 경로다.
-  runStage('계획 검증', 'apply-plan.mjs', [statePath(`plan-draft-${today}.json`)])
+  // CS-2 R4 — stdout 만 받아(거부 집계 마커) **그대로 다시 쓴다**(✅ 계획 저장 줄이 GUI 로그에 남게).
+  //   stderr 는 inherit 그대로 — ⛔ stderr 를 받아 파싱하지 마라(AV · 위반 문구가 금액을 품는다).
+  try {
+    process.stdout.write(runStage('계획 검증', 'apply-plan.mjs', [statePath(`plan-draft-${today}.json`)], { capture: true }))
+  } catch (e) {
+    process.stdout.write(e.stdout ?? '')
+    e.message = formatApplyRejection(e.stdout, e.message)
+    throw e
+  }
 
   const plan = readJSON(todayPlanFile(today))
   if (!plan || !Array.isArray(plan.candidates)) {

@@ -24181,7 +24181,7 @@ console.log('\n후보 BA ③ — 2단계 정규장 세션 확인 (G-BA1~G-BA4)')
     assert.ok(calls[0] < qi && qi < blkEnd, '세션 확인이 첫 시세 조회 뒤에 있다')
     const mid = baApply.slice(calls[0], qi)
     assert.match(mid, /const sessionLive = session\.verdict === 'LIVE'\n/, "통과 조건이 verdict === 'LIVE' 가 아니다")
-    assert.match(mid, /if \(!sessionLive\) push\('session', sessionNotConfirmedText\(session\)\)/, '비-LIVE 가 오류로 push 되지 않는다(경고로 접으면 계획이 저장된다)')
+    assert.match(mid, /if \(!sessionLive\) push\('session', sessionNotConfirmedText\(session\), 'SESSION_NOT_CONFIRMED'\)/, '비-LIVE 가 오류로 push 되지 않는다(경고로 접으면 계획이 저장된다)')
     assert.match(mid, /for \(let i = 0; sessionLive && i < plan\.candidates\.length; i\+\+\)/, '비-LIVE 에도 후보 루프가 돈다(시세 조회 발생)')
   })
 
@@ -29044,6 +29044,104 @@ console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · �
     // 대조군 — 같은 초안이 정상 시세면 통과한다(위 exit 1 이 다른 검사 탓이 아님을 보인다).
     const ok = await csApplyHand(68_600)
     assert.equal(ok.code, 0, `대조군 손 초안이 거부됐다 (exit ${ok.code}): ${ok.out.slice(-1200)}`)
+  })
+
+  // ── 후보 CS-2 — 2단계 apply-plan 거부 알림에 거부 사유 집계(코드·라벨·건수 · G-RJ1~5 · G-CS2 는 CS-1 의 e2e 다) ──
+  const cs2Marker = (out) => {
+    const line = out.split('\n').find((l) => l.startsWith('APPLY_PLAN_REJECT '))
+    return line ? { line, j: JSON.parse(line.slice('APPLY_PLAN_REJECT '.length)) } : null
+  }
+  const cs2ErrLines = (out) => out.split('\n').filter((l) => l.startsWith('  - ')).length
+  const { formatApplyRejection } = await import('./premarket.mjs')
+
+  check('G-RJ1 ★ formatApplyRejection — 유효 / 마커 부재 / JSON 손상 / Σ 불일치 / 원소 손상 · 티커·stderr 0 · 4096 미만', () => {
+    const ok = 'x\nAPPLY_PLAN_REJECT {"total":3,"reasons":[{"code":"QUOTE_OUTSIDE_LINES","label":"현재가가 손절·익절선 밖","count":2},{"code":"FINANCIAL","label":"재무 게이트","count":1}]}\n'
+    assert.equal(formatApplyRejection(ok, '종료 코드 1'), '계획 검증이 계획 전체를 거부했다 — 위반 3건: 현재가가 손절·익절선 밖 2 · 재무 게이트 1')
+    const fb = '종료 코드 1 (거부 사유 집계를 읽지 못했다)'
+    for (const bad of [
+      '',
+      undefined,
+      'APPLY_PLAN_REJECT {broken',
+      'APPLY_PLAN_REJECT {"total":4,"reasons":[{"code":"FINANCIAL","label":"재무 게이트","count":1}]}',
+      'APPLY_PLAN_REJECT {"total":1,"reasons":[{"code":"FINANCIAL","label":"","count":1}]}',
+      'APPLY_PLAN_REJECT {"total":0,"reasons":[]}',
+    ]) assert.equal(formatApplyRejection(bad, '종료 코드 1'), fb, `폴백이 아니다: ${bad}`)
+    const all = formatApplyRejection(ok, '종료 코드 1')
+    assert.ok(!/\b\d{6}\b/.test(all) && !all.includes('stderr') && all.length < 4096, all)
+  })
+
+  await check('G-RJ2 ★★ e2e — 구조 위반(KIS 없이)·선 밖(KIS 스텁) 모두 exit 1 + 마커 total = 위반 줄 수 · 코드 일치 · 마커에 티커·가격 0', async () => {
+    // ① 구조 위반 — asOfDate 불일치(PLAN_SCHEMA) + 손절가 ≥ 분할가(PLAN_CANDIDATE).
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-cs2b-')))
+    try {
+      const draft = structuredClone(agApplyDraft)
+      draft.asOfDate = '2000-01-01'
+      draft.candidates[0].stopLoss.price = draft.candidates[0].entry.splits[0].price + 1_000
+      const draftPath = join(root, 'draft.json')
+      writeFileSync(draftPath, JSON.stringify(draft))
+      const r = await agRun([AG_APPLY, draftPath, '--no-price-check', '--no-cash-check'], { ...process.env, STOCK_ROOT: root })
+      assert.equal(r.code, 1, `구조 위반 초안이 통과했다: ${r.out.slice(-1200)}`)
+      const m = cs2Marker(r.out)
+      assert.ok(m, `마커가 없다: ${r.out.slice(-1200)}`)
+      assert.equal(m.j.total, cs2ErrLines(r.out), 'total 이 stderr 위반 줄 수와 다르다')
+      assert.equal(m.j.reasons.reduce((s, x) => s + x.count, 0), m.j.total, 'Σcount ≠ total')
+      const codes = m.j.reasons.map((x) => x.code)
+      assert.ok(codes.includes('PLAN_SCHEMA') && codes.includes('PLAN_CANDIDATE'), `절 기본 코드가 아니다: ${m.line}`)
+      assert.ok(!m.line.includes('2000-01-01') && !m.line.includes(draft.candidates[0].ticker), `마커에 위반 문구가 샜다: ${m.line}`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // ② 선 밖 — SL == 현재가 손 초안(G-CS4 하네스) → QUOTE_OUTSIDE_LINES 1건.
+    const sl = await csApplyHand(63_000)
+    assert.equal(sl.code, 1)
+    const m2 = cs2Marker(sl.out)
+    assert.ok(m2, `마커가 없다: ${sl.out.slice(-1200)}`)
+    assert.equal(m2.j.total, cs2ErrLines(sl.out), 'total 이 stderr 위반 줄 수와 다르다')
+    assert.deepEqual(m2.j.reasons, [{ code: 'QUOTE_OUTSIDE_LINES', label: '현재가가 손절·익절선 밖', count: 1 }])
+    assert.ok(!/\b\d{5,}\b/.test(m2.line), `마커에 가격·티커가 샜다: ${m2.line}`)
+  })
+
+  check('G-RJ3 ★ 배선(소스) — 가격 sanity·예수금 절의 push 전부 명시 코드 · 코드는 REJECT_REASON 에 있음 · writeSync(1', () => {
+    const src = readFileSync(AG_APPLY, 'utf8').replace(/\r\n/g, '\n')
+    const keys = new Set([...src.slice(src.indexOf('const REJECT_REASON = {'), src.indexOf('\n}\n', src.indexOf('const REJECT_REASON = {'))).matchAll(/^\s+([A-Z_]+):/gm)].map((x) => x[1]))
+    assert.ok(keys.size === 15, `REJECT_REASON 키 수: ${keys.size}`)
+    const a = src.indexOf('// ---------- 가격 sanity')
+    const b = src.indexOf('// ---------- 결과')
+    assert.ok(a > 0 && b > a, '절 경계를 찾지 못했다')
+    // 여러 줄 호출을 한 줄로 접어 push( … ) 단위로 자른다 — 마지막 인자가 코드 리터럴이어야 한다.
+    const body = src.slice(a, b)
+    const calls = [...body.matchAll(/\bpush\(/g)].map((x) => {
+      let depth = 0
+      for (let i = x.index + 4; i < body.length; i++) {
+        if (body[i] === '(') depth++
+        else if (body[i] === ')' && --depth === 0) return body.slice(x.index, i + 1).replace(/\s+/g, ' ')
+      }
+      return ''
+    })
+    assert.ok(calls.length >= 12, `push 지점 수: ${calls.length}`)
+    for (const c of calls) {
+      const m = c.match(/,\s*'([A-Z_]+)',?\s*\)$/)
+      assert.ok(m && keys.has(m[1]), `코드 없는 push: ${c}`)
+    }
+    const res = src.slice(b)
+    assert.ok(/writeSync\(1, `APPLY_PLAN_REJECT /.test(res), '마커가 writeSync(1 로 나가지 않는다')
+    assert.ok(res.indexOf('writeSync(1') < res.indexOf('process.exit(1)'), '마커가 exit 뒤에 있다')
+  })
+
+  check('G-RJ4 ★ 배선(소스) — premarket 계획 검증은 capture · stdout 재출력 · catch 가 formatApplyRejection', () => {
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8').replace(/\r\n/g, '\n')
+    const i = src.indexOf("runStage('계획 검증', 'apply-plan.mjs'")
+    assert.ok(i > 0, '계획 검증 호출을 찾지 못했다')
+    const seg = src.slice(src.lastIndexOf('try {', i), src.indexOf('throw e', i))
+    assert.ok(/process\.stdout\.write\(runStage\('계획 검증'/.test(seg) && /\{ capture: true \}\)\)/.test(seg), `capture·재출력 배선이 없다: ${seg}`)
+    assert.ok(/process\.stdout\.write\(e\.stdout \?\? ''\)/.test(seg) && /e\.message = formatApplyRejection\(e\.stdout, e\.message\)/.test(seg), `실패 배선이 없다: ${seg}`)
+    assert.ok(/if \(capture\) e\.stdout = r\.stdout/.test(src), 'runStage 가 실패에 stdout 을 붙이지 않는다')
+  })
+
+  await check('G-RJ5 성공 무변경 — 정상 손 초안 exit 0 · 마커 0', async () => {
+    const ok = await csApplyHand(68_600)
+    assert.equal(ok.code, 0, ok.out.slice(-1200))
+    assert.ok(!ok.out.includes('APPLY_PLAN_REJECT'), '성공 경로에 마커가 있다')
   })
 }
 

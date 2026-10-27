@@ -18,7 +18,7 @@
  *   - --no-cash-check가 아니면 KIS 주문가능현금과 예산 합계 대조(부족률 10% 이내면 비례 축소)
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeSync } from 'node:fs'
 
 import { CORE_REFRESH_MAX_ORDINAL, kstParts, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
 import { cachePath } from '../engine/paths.mjs'
@@ -51,8 +51,34 @@ const VALID_ENTRY_MODES = new Set(['MARKET_OPEN', 'LIMIT_ON_DIP', 'BREAKOUT'])
 const VALID_CONVICTIONS = new Set(['HIGH', 'MEDIUM', 'LOW'])
 const VALID_GRADES = new Set(['A', 'B', 'C', 'D'])
 
+// CS-2 R2 — 거부 사유 코드. 선언 순서 = 동률 정렬 순서 · 라벨은 텔레그램·GUI 에 그대로 나간다(상수만).
+const REJECT_REASON = {
+  PLAN_SCHEMA: '계획 형식 오류',
+  PLAN_CANDIDATE: '후보 규칙 위반',
+  PLAN_CAPITAL: '자금 구조 위반',
+  SESSION_NOT_CONFIRMED: '정규장 세션 미확인',
+  QUOTE_FETCH_FAILED: '시세 조회 실패',
+  QUOTE_NOT_LIVE: '시가 미형성',
+  PRICE_INSANE: '현재가 이상치',
+  QUOTE_OUTSIDE_LINES: '현재가가 손절·익절선 밖',
+  PRICE_DRIFT: '진입가가 현재가와 30% 넘게 차이',
+  STATUS: '종목 상태 게이트',
+  FINANCIAL: '재무 게이트',
+  FINANCIAL_FETCH_FAILED: '재무 수집 실패',
+  CASH_SHORT: '주문가능현금 부족',
+  CASH_FETCH_FAILED: '주문가능현금 조회 실패',
+  SCALED_BELOW_ONE_SHARE: '현금 축소 뒤 1주도 매수 불가',
+}
+
 const errors = []
-const push = (path, msg) => errors.push(`${path}: ${msg}`)
+const errorCodes = []
+// CS-2 R1 — 구조 검사 절은 절 머리에서 바꾸는 기본 코드를 쓴다. KIS 대조 절(가격 sanity·예수금)은
+//   지점마다 코드를 명시한다(G-RJ3) — 기본값에 기대지 마라.
+let section = 'PLAN_SCHEMA'
+const push = (path, msg, code = section) => {
+  errors.push(`${path}: ${msg}`)
+  errorCodes.push(code)
+}
 
 let plan
 try {
@@ -99,6 +125,8 @@ if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candid
 }
 
 // ---------- candidate 별 검증 ----------
+
+section = 'PLAN_CANDIDATE'
 
 // ④ §8.2 — `strategyKey` FK 검증용. **로드 실패는 fail-closed** 다: strategies 없이 계획을
 // 통과시키면 어떤 전략으로 진입하는지 아무도 모르는 채로 장이 열린다(배정 자체가 성립하지
@@ -255,6 +283,8 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
 }
 
 // ---------- 자금 구조 정합 (스펙 ② §7-A·§7-B·§4.3-D) ----------
+
+section = 'PLAN_CAPITAL'
 //
 // **이 검증의 존재 이유는 LLM 경로다.** `trade-strategist` 는 `capitalPlan` 값을 임의로 채울 수
 // 있고, 산식과 어긋난 배분은 계획 총 예산이 기준자산을 넘는 계획을 만든다. 룰 경로
@@ -720,7 +750,7 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
   //   계획 전체 거부 · 후보 루프를 돌지 않는다(시세 조회 0 · 계획 파일·consumedOnDate 무기록).
   const session = await confirmSessionToday()
   const sessionLive = session.verdict === 'LIVE'
-  if (!sessionLive) push('session', sessionNotConfirmedText(session))
+  if (!sessionLive) push('session', sessionNotConfirmedText(session), 'SESSION_NOT_CONFIRMED')
   else process.stderr.write(`가격 sanity + 상태·재무 게이트 (${plan.candidates.length}종목)...\n`)
   for (let i = 0; sessionLive && i < plan.candidates.length; i++) {
     const c = plan.candidates[i]
@@ -731,21 +761,21 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
       // **어제 종가 기준**이다. build-plan 은 그 후보만 조용히 빼지만, 여기 오는 초안은
       // 사람이 만들었을 수 있으므로 **표면화한다** — draft 전체 거부(세션 3.5 불변식과 같은 방향).
       if (!quoteIsLive(q)) {
-        push(`candidates[${i}]`, `시가 미형성 — 오늘 정규장 체결 전 시세 (open=${q.open})`)
+        push(`candidates[${i}]`, `시가 미형성 — 오늘 정규장 체결 전 시세 (open=${q.open})`, 'QUOTE_NOT_LIVE')
         continue
       }
       if (!priceIsSane(q.price, q.previousClose)) {
-        push(`candidates[${i}]`, `현재가 이상치 (price=${q.price}, prevClose=${q.previousClose})`)
+        push(`candidates[${i}]`, `현재가 이상치 (price=${q.price}, prevClose=${q.previousClose})`, 'PRICE_INSANE')
         continue
       }
       // 손절선 ≥ 현재가(진입 즉시 청산 — CLAUDE.md 운영규칙 1) · 1차 익절가 ≤ 현재가(즉시 익절).
       // CS R2 — 술어·문구의 소유자는 build-plan 의 quoteLineViolations 1벌이다(룰 경로는 후보 단위로
       //   미리 뺀다). 여기서는 위반이 하나라도 있으면 계획 전체 거부 — continue 없이 다음 검사로 간다.
-      for (const v of quoteLineViolations(c, q.price)) push(`candidates[${i}].${v.field}`, v.text)
+      for (const v of quoteLineViolations(c, q.price)) push(`candidates[${i}].${v.field}`, v.text, 'QUOTE_OUTSIDE_LINES')
       // ±30% 이내
       const drift = Math.abs(c.entry?.splits?.[0]?.price - q.price) / q.price
       if (drift > 0.30) {
-        push(`candidates[${i}].entry.splits[0].price`, `현재가와 ${(drift * 100).toFixed(1)}% 편차`)
+        push(`candidates[${i}].entry.splits[0].price`, `현재가와 ${(drift * 100).toFixed(1)}% 편차`, 'PRICE_DRIFT')
       }
       // 상태 게이트 — 위에서 이미 부른 q.status를 그대로 넘긴다(KIS 추가 호출 0건).
       // 수동 draft에서 관리·정지·정리매매·유의·과열·시장경고·시가총액 미달을 잡는다.
@@ -753,19 +783,19 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
       // (본느 226340 실측: 6건 몰림), 어차피 draft 전체가 거부되므로 판정 반복은 무의미하다.
       const badStatus = screenStatus(q.status)
       if (badStatus) {
-        push(`candidates[${i}]`, `상태 게이트 — ${badStatus}`)
+        push(`candidates[${i}]`, `상태 게이트 — ${badStatus}`, 'STATUS')
         continue
       }
       // 재무 게이트 — 정상 경로는 build-plan이 방금 채운 캐시가 히트(KIS 0건).
       // 캐시 미스면 종목당 6건. 브리핑 경로는 limiter guest 칸(데몬 가동 중 · BG-2)으로 한도 안이고, 수동 CLI 는 exclusive 라 데몬 정지 상태에서 돌린다.
       try {
         const badFin = financialVerdict(await getFundamentals(c.ticker))
-        if (badFin) push(`candidates[${i}]`, `재무 게이트 — ${badFin}`)
+        if (badFin) push(`candidates[${i}]`, `재무 게이트 — ${badFin}`, 'FINANCIAL')
       } catch (e) {
-        push(`candidates[${i}]`, `재무 수집 실패: ${e.message}`)
+        push(`candidates[${i}]`, `재무 수집 실패: ${e.message}`, 'FINANCIAL_FETCH_FAILED')
       }
     } catch (e) {
-      push(`candidates[${i}]`, `시세 조회 실패: ${e.message}`)
+      push(`candidates[${i}]`, `시세 조회 실패: ${e.message}`, 'QUOTE_FETCH_FAILED')
     }
   }
 }
@@ -794,7 +824,7 @@ if (errors.length === 0) {
     // 후보 0건(DOWNTREND 비활성 등) — 나갈 돈이 없으니 조회하지 않는다. cashKRW가 KIS 실측값이 아니므로 skipped로 표기한다.
     plan.cashCheck = { requiredKRW: 0, skipped: true, reason: 'no-candidates' }
   } else if (plan.cashKRW < requiredKRW) {
-    push('cashKRW', `예산 합계(${requiredKRW})보다 작음`) // 내부 불일치는 KIS 호출 전에 잡는다
+    push('cashKRW', `예산 합계(${requiredKRW})보다 작음`, 'PLAN_CAPITAL') // 내부 불일치는 KIS 호출 전에 잡는다
   } else {
     try {
       const { orderableCash, checkedAt } = await getOrderableCashRetryOnce()
@@ -805,6 +835,7 @@ if (errors.length === 0) {
           'cashCheck',
           `주문가능현금(${orderableCash})이 필요액(${Math.ceil(gatedKRW)}, 예산 합계 ${requiredKRW})의 ` +
             `${(factor * 100).toFixed(1)}% — 부족률 10% 초과. trade-strategist를 실제 예수금 기준으로 재실행하세요.`,
+          'CASH_SHORT',
         )
       } else {
         if (factor < 1) {
@@ -815,7 +846,7 @@ if (errors.length === 0) {
           const c = plan.candidates[i]
           const s0 = c.entry.splits[0]
           if (Math.floor((c.budgetKRW * (s0.pctOfBudget / 100)) / s0.price) <= 0) {
-            push(`candidates[${i}].budgetKRW`, '축소 후 1주도 매수 불가')
+            push(`candidates[${i}].budgetKRW`, '축소 후 1주도 매수 불가', 'SCALED_BELOW_ONE_SHARE')
           }
         }
         plan.cashCheck = {
@@ -835,7 +866,7 @@ if (errors.length === 0) {
       }
     } catch (e) {
       // fail-closed: 추측으로 메우지 않는다
-      push('cashCheck', `주문가능현금 조회 실패: ${e.message}`)
+      push('cashCheck', `주문가능현금 조회 실패: ${e.message}`, 'CASH_FETCH_FAILED')
     }
   }
 }
@@ -845,6 +876,15 @@ if (errors.length === 0) {
 if (errors.length) {
   process.stderr.write('❌ 검증 실패:\n')
   for (const e of errors) process.stderr.write(`  - ${e}\n`)
+  // CS-2 R3 — 2단계 실패 알림용 집계 1줄(코드·라벨·건수만 · ⛔ 위반 문구·티커·금액 금지 — 문구가 금액을 품는다).
+  //   ⛔ `process.stdout.write` 로 바꾸지 마라 — 파이프가 비동기인 플랫폼에서 바로 뒤 exit 가 줄을 버린다.
+  const order = Object.keys(REJECT_REASON)
+  const counts = new Map()
+  for (const c of errorCodes) counts.set(c, counts.has(c) ? counts.get(c) + 1 : 1)
+  const reasons = [...counts]
+    .sort((a, b) => b[1] - a[1] || order.indexOf(a[0]) - order.indexOf(b[0]))
+    .map(([code, count]) => ({ code, label: REJECT_REASON[code] ?? code, count }))
+  writeSync(1, `APPLY_PLAN_REJECT ${JSON.stringify({ total: errors.length, reasons })}\n`)
   process.exit(1)
 }
 
