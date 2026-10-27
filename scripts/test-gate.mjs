@@ -26961,6 +26961,7 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
   check('G-AT3 ⓐ~ⓖ 시작 인트로 — CSS 안전(반복·교번·both/forwards·hex·pointer-events 0 · keyframes 는 transform/opacity) · 토큰 3테마 · 두 벌 동형 · 입력 소비 · 앱 마운트 비지연 · 외부 자산 0', () => {
     const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
     const stripTs = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const INTRO_TOKENS = ['globe', 'hud', 'line', 'bit', 'glow', 'cap', 'join']
     const W = { tsx: 'frontend/src/components/Intro.tsx', css: 'frontend/src/components/Intro.module.css', app: 'frontend/src/App.tsx', idx: AT.cssWeb }
     const G = { tsx: 'gui/renderer/src/shared/components/Intro.tsx', css: 'gui/renderer/src/shared/components/Intro.module.css', app: 'gui/renderer/src/App.tsx', idx: AT.cssGui }
     const norm = (s) => s.replace(/^const PREFIX = .*$/m, '').replace(/^const PERSIST_SESSION = .*$/m, '')
@@ -26972,14 +26973,17 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
     for (const [root, t] of [['web', W], ['gui', G]]) {
       const tsx = stripTs(atRead(t.tsx))
       const css = strip(atRead(t.css))
-      // 마커: 지구·로켓·개미 3마리·symbol
-      for (const mk of ['data-intro="root"', 'data-intro="earth"', 'data-intro="rocket"', 'data-intro="ants"', '<symbol id="intro-ant"']) assert.ok(tsx.includes(mk), `${root}: SVG 마커 ${mk}`)
-      assert.equal((tsx.match(/href="#intro-ant"/g) || []).length, 3, `${root}: 개미 3마리`)
+      // 마커: 지구본·방패·차트(선분 7 · 꼭짓점 8)·데이터 입자 24 (Cyber & Fintech 판 · 2026-10-27)
+      for (const mk of ['data-intro="root"', 'data-intro="globe"', 'data-intro="shield"', 'data-intro="chart"', 'data-intro="particles"']) assert.ok(tsx.includes(mk), `${root}: SVG 마커 ${mk}`)
+      for (const [re, n, what] of [[/className=\{styles\.gSeg\d+\}/g, 7, '선분'], [/className=\{styles\.gNode\d+\}/g, 8, '꼭짓점'], [/className=\{styles\.gP\d\d\}/g, 24, '데이터 입자']]) assert.equal((tsx.match(re) || []).length, n, `${root}: ${what} ${n}`)
+      // 생성 파일 표기만 잰다 — 생성기 재실행 결과와의 일치(두 벌을 똑같이 손편집한 드리프트)는 재지 않는다
+      assert.ok(css.length > 0 && atRead(t.css).includes('design/intro-cyber/generate.mjs'), `${root}: 생성기 출처 표기`)
+      assert.ok(!/<text\b|<tspan\b|<foreignObject\b|@font-face|font-family/.test(tsx + css), `${root}: 글자·폰트 0`)
       // ⓐ 반복·교번 · fill-mode both/forwards · pointer-events none
       assert.ok(!/infinite|alternate/.test(css), `${root}: infinite/alternate`)
       assert.ok(!/\b(both|forwards)\b/.test(css), `${root}: both/forwards 금지(종료 홀드는 키프레임이 한다)`)
       assert.ok(!/pointer-events\s*:\s*none/.test(css), `${root}: pointer-events none 금지(전 구간 입력 소비)`)
-      for (const m of css.matchAll(/animation\s*:\s*([^;]+);/g)) assert.match(m[1], /\b2000ms\b|\b(1700|1645|1590)ms\b/, `${root}: animation 길이는 전 구간(2000ms 끝) — ${m[1]}`)
+      for (const m of css.matchAll(/animation\s*:\s*([^;]+);/g)) assert.match(m[1], /^\w+ 2000ms linear 1( !important)?$/, `${root}: animation 은 전 구간 2000ms · 지연 0 · 1회 — ${m[1]}`)
       // ⓑ keyframes 속성은 transform·opacity(+animation-timing-function)뿐
       const kf = [...css.matchAll(/@keyframes\s+(\w+)\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}/g)]
       assert.ok(kf.length >= 6, `${root}: @keyframes 추출 실패(죽은 단언 방지)`)
@@ -26993,13 +26997,18 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       }
       // ⓒ hex 0 · 색은 --intro-* 만
       assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(css), `${root}: CSS hex 리터럴`)
-      assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(tsx.replace(/href="#intro-ant"/g, '')), `${root}: TSX hex 리터럴`)
+      assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(tsx), `${root}: TSX hex 리터럴`)
       assert.ok(!/--color-(up|down)/.test(css), `${root}: 상승/하락 의미색 금지`)
-      for (const v of new Set(css.match(/var\(--[\w-]+\)/g))) assert.ok(/--(intro-|color-bg|dx)/.test(v), `${root}: 허용되지 않은 토큰 ${v}`)
-      for (const tok of ['earth', 'land', 'rocket', 'rocket-accent', 'flame', 'ant']) assert.ok(css.includes(`var(--intro-${tok})`), `${root}: --intro-${tok} 사용`)
+      for (const v of new Set(css.match(/var\(--[\w-]+\)/g))) assert.ok(/--(intro-|color-bg)/.test(v), `${root}: 허용되지 않은 토큰 ${v}`)
+      for (const tok of INTRO_TOKENS) assert.ok(css.includes(`var(--intro-${tok})`), `${root}: --intro-${tok} 사용`)
       // 토큰은 index.css 3테마 블록 각각에 정의
       const idx = atRead(t.idx)
-      for (const tok of ['earth', 'land', 'rocket', 'rocket-accent', 'flame', 'ant']) assert.equal((idx.match(new RegExp(`--intro-${tok}:`, 'g')) || []).length, 3, `${root}: --intro-${tok} 3테마`)
+      for (const tok of INTRO_TOKENS) assert.equal((idx.match(new RegExp(`--intro-${tok}:`, 'g')) || []).length, 3, `${root}: --intro-${tok} 3테마`)
+      // 엑셀은 평면 — 번짐 레이어 숨김 · 각진 선 끝
+      const excel = idx.slice(idx.indexOf("[data-theme='excel']"))
+      assert.match(excel, /--intro-glow: none;/, `${root}: 엑셀 번짐 숨김`)
+      assert.match(excel, /--intro-cap: butt;/, `${root}: 엑셀 각진 선 끝`)
+      assert.match(excel, /--intro-join: miter;/, `${root}: 엑셀 각진 이음`)
       // ⓓ 입력 핸들러·소비·언마운트
       assert.ok(/'keydown'/.test(tsx) && /'pointerdown'/.test(tsx), `${root}: keydown·pointerdown 건너뛰기`)
       assert.ok((tsx.match(/e\.stopPropagation\(\)/g) || []).length === 2 && (tsx.match(/e\.preventDefault\(\)/g) || []).length === 2, `${root}: 키·포인터 두 핸들러 모두 입력 소비`)
@@ -27020,7 +27029,7 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       // 세션 1회 · 첫 렌더 동기 결정 · 표식은 effect(initializer 는 순수 — StrictMode 이중 호출)
       assert.match(tsx, /useState\(shouldShowIntro\)/, `${root}: 첫 렌더 동기 결정`)
       assert.match(tsx, /function shouldShowIntro\(\): boolean \{\s*return !shownBefore\(\)\s*\}/, `${root}: 세션 플래그 단독 판정(항상 재생 · 2026-10-26)`)
-      const sh = tsx.slice(tsx.indexOf('export function shouldShowIntro'), tsx.indexOf('function dx'))
+      const sh = tsx.slice(tsx.indexOf('export function shouldShowIntro'), tsx.indexOf('export function runIntro'))
       assert.ok(!/markShown\(\)/.test(sh), `${root}: initializer 에서 표식 금지(StrictMode 두 번째 호출이 사라진다)`)
       assert.match(tsx, /useEffect\(\(\) => \{\s*if \(!show\) return\s*markShown\(\)/, `${root}: 표식은 effect`)
       assert.ok(!/live|safety|SafetyBanners|heartbeat/i.test(tsx.replace(/\blive\b(?=[^\n]*\/\/)/g, '')), `${root}: live·안전 경고로 생략 분기 금지(세션 플래그가 유일한 기준)`)
@@ -27047,7 +27056,7 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       }
       const base = decl(css.slice(0, css.indexOf('@media (prefers-reduced-motion')))
       const ex = decl(media[1])
-      for (const sel of ['.root', '.stage', '.scene', '.earthG', '.rocketG', '.flame', '.faces', '.ant1', '.ant2', '.ant3']) assert.ok(base.has(sel + 'animation'), `${root}: ${sel} 기본 animation(죽은 단언 방지)`)
+      for (const sel of ['.root', '.gHud', '.gGlobe', '.gMer1', '.gOrbit', '.gShield', '.gSeg1', '.gNode8', '.gPulse', '.gP24']) assert.ok(base.has(sel + 'animation'), `${root}: ${sel} 기본 animation(죽은 단언 방지)`)
       assert.equal(base.get('.leavingtransition'), 'opacity 150ms ease-out', `${root}: .leaving 기본 transition`)
       for (const [k, v] of base) if (k.endsWith('animation') || k === '.leavingtransition') assert.equal(ex.get(k), v, `${root}: reduce 예외가 ${k} 를 같은 값으로 되돌리지 않는다`)
       assert.equal((media[1].match(/!important/g) || []).length, base.size, `${root}: 예외 선언은 전부 !important(전역 블록의 !important 를 이기려면)`)

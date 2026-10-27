@@ -19,18 +19,18 @@ const K = (t, o = {}) => ({ t, x: 0, y: 0, sx: 1, sy: 1, r: 0, o: 1, e: 'lin', .
 const add = (id, pivot, kf, desc) => groups.push({ id, pivot, kf, desc })
 
 // ── 장면 ──
-add('intro', [0, 0], [K(0), K(1800, { e: 'inout' }), K(2000, { o: 0 })], '전체 · 끝 200ms 페이드아웃(앱 0.15s 페이드인과 겹침)')
+add('intro', [0, 0], [K(0), K(1850, { e: 'out' }), K(2000, { o: 0 })], '전체 · 끝 150ms 페이드아웃 = 앱 0.15s 페이드인(앱에서는 오버레이 .root 가 맡는다)')
 add('hud', [0, 0], [K(0, { o: 0, sx: 0.85, sy: 0.85, r: -40, e: 'out' }), K(600, { o: 1, r: -10, e: 'lin' }), K(2000, { o: 1, r: 20 })], '바깥 HUD 링 · 등속 회전')
 add('globe', [0, 0], [K(0, { o: 0, sx: 0.4, sy: 0.4, r: -30, e: 'out' }), K(700, { o: 1, e: 'lin' }), K(2000)], '홀로그램 지구본 몸체(외곽·위선)')
 // 경선: scaleX = |cos(위상)| 를 200ms 간격으로 샘플링(경로 변형 없이 회전 착시)
 const MER = [12, 57, 102, 147]
 MER.forEach((ph, i) => {
   const kf = []
-  for (let t = 0; t <= 1800; t += 200) {
-    const deg = ph + (t / 1800) * 75
+  for (let t = 0; t <= 2000; t += 200) {
+    const deg = ph + (t / 2000) * 80
     kf.push(K(t, { sx: r2(Math.max(0.02, Math.abs(Math.cos((deg * Math.PI) / 180)))), o: 1 }))
   }
-  add(`mer-${i + 1}`, [0, 0], kf, `경선 ${i + 1} · 위상 ${ph}° → ${ph + 75}° · 가로 크기만 변해 자전처럼 보임 · #globe 안쪽 자식(등장 변환을 물려받음)`)
+  add(`mer-${i + 1}`, [0, 0], kf, `경선 ${i + 1} · 위상 ${ph}° → ${ph + 80}° · 가로 크기만 변해 자전처럼 보임 · #globe 안쪽 자식(등장 변환을 물려받음)`)
 })
 add('orbit', [0, 0], [K(0, { o: 0, sx: 0.2, sy: 0.2, r: -20 }), K(250, { o: 0, sx: 0.2, sy: 0.2, r: -20, e: 'out' }), K(900, { o: 1, r: -20, e: 'lin' }), K(2000, { o: 1, r: -14 })], '궤도 링(기울기 -20°) · 펼쳐진 뒤 미세 회전')
 
@@ -70,76 +70,99 @@ const last = P[P.length - 1]
 add('pulse', last, [K(0, { o: 0, sx: 0.6, sy: 0.6 }), K(1250, { o: 0, sx: 0.6, sy: 0.6, e: 'lin' }), K(1270, { o: 0.9, sx: 0.7, sy: 0.7, e: 'out' }), K(1750, { o: 0, sx: 2.8, sy: 2.8 }), K(2000, { o: 0, sx: 2.8, sy: 2.8 })], '도착점 파동 1회(섬광 아님 · 1회만)')
 add('shield', [0, 0], [K(0, { o: 0, sx: 0.9, sy: 0.9 }), K(1150, { o: 0, sx: 0.9, sy: 0.9, e: 'out' }), K(1550, { o: 1, e: 'lin' }), K(2000)], '지구본 앞 방패 윤곽 — "안전하게" 의 상징(글자 없음)')
 
-// ── 그림 ──
+// ── 그림 ── (mode 'svg' = 단독 SVG · 'jsx' = 앱 Intro.tsx 장면 — 같은 도형 1벌)
 const by = Object.fromEntries(groups.map((g) => [g.id, g]))
-const piv = (id, inner) => {
-  const [x, y] = by[id].pivot
-  return x || y ? `<g transform="translate(${x} ${y})"><g id="${id}">${inner}</g></g>` : `<g id="${id}">${inner}</g>`
-}
+const camel = (s) => s.replace(/-(\w)/g, (_, c) => c.toUpperCase())
+const animCls = (id) => 'g' + camel(id).replace(/^\w/, (c) => c.toUpperCase())
 const R = 112
 const ticks = Array.from({ length: 24 }, (_, i) => {
   const a = (i / 24) * Math.PI * 2, r1 = 168, rr = i % 6 === 0 ? 156 : 162
   return `M${r2(Math.cos(a) * r1)} ${r2(Math.sin(a) * r1)}L${r2(Math.cos(a) * rr)} ${r2(Math.sin(a) * rr)}`
 }).join('')
-const lats = [-70, -35, 0, 35, 70].map((y) => `<ellipse cx="0" cy="${y}" rx="${r2(Math.sqrt(R * R - y * y))}" ry="${r2(Math.sqrt(R * R - y * y) * 0.16)}"/>`).join('')
-const seg = (i) => {
-  const [x0, y0] = P[i], [x1, y1] = P[i + 1]
-  const d = `M0 0L${x1 - x0} ${y1 - y0}`
-  return piv(`seg-${i + 1}`, `<path class="glow c-line" d="${d}"/><path class="c-line s-line" d="${d}"/>`)
+function scene(mode) {
+  const C = (names) => mode === 'svg' ? `class="${names}"` : `className={${names.split(' ').length > 1 ? '`' + names.split(' ').map((n) => '${styles.' + camel(n) + '}').join(' ') + '`' : 'styles.' + camel(names)}}`
+  const piv = (id, inner, extra = '') => {
+    const [x, y] = by[id].pivot
+    const g = mode === 'svg' ? `<g id="${id}"${extra}>${inner}</g>` : `<g className={styles.${animCls(id)}}${extra}>${inner}</g>`
+    return x || y ? `<g transform="translate(${x} ${y})">${g}</g>` : g
+  }
+  const lats = [-70, -35, 0, 35, 70].map((y) => `<ellipse cx="0" cy="${y}" rx="${r2(Math.sqrt(R * R - y * y))}" ry="${r2(Math.sqrt(R * R - y * y) * 0.16)}" />`).join('')
+  const seg = (i) => {
+    const [x0, y0] = P[i], [x1, y1] = P[i + 1]
+    const d = `M0 0L${x1 - x0} ${y1 - y0}`
+    return piv(`seg-${i + 1}`, `<path ${C('glow c-line')} d="${d}" /><path ${C('s-line')} d="${d}" />`)
+  }
+  const node = (i) => piv(`node-${i + 1}`, `<circle ${C('glow f-line')} r="7" /><circle ${C('f-line')} r="3.6" />`)
+  const part = (p) => piv(p.id, p.kind === 'one' ? `<rect ${C('f-bit')} x="-1.5" y="-5" width="3" height="10" />` : `<ellipse ${C('s-bit')} rx="3.2" ry="4.6" />`)
+  const tag = (k) => (mode === 'svg' ? '' : ` data-intro="${k}"`)
+  return [
+    piv('hud', `<circle ${C('s-hud')} r="168" /><path ${C('s-hud')} d="${ticks}" /><circle ${C('s-hud s-hud-dots')} r="178" />`),
+    piv('globe', `<circle ${C('glow glow-globe')} r="${R}" /><circle ${C('s-globe')} r="${R}" /><g ${C('s-lat')}>${lats}</g><path ${C('s-lat')} d="M0 -${R}V${R}" />${MER.map((_, i) => piv(`mer-${i + 1}`, `<ellipse ${C('s-lat')} rx="${R}" ry="${R}" />`)).join('')}`, tag('globe')),
+    piv('orbit', `<ellipse ${C('s-orbit')} rx="158" ry="42" />`),
+    piv('shield', `<path ${C('s-shield')} d="M0 -46L34 -34V2C34 26 18 40 0 48C-18 40 -34 26 -34 2V-34Z" />`, tag('shield')),
+    mode === 'svg' ? '' : '<g data-intro="chart">',
+    ...P.slice(0, -1).map((_, i) => seg(i)),
+    ...P.map((_, i) => node(i)),
+    piv('pulse', `<circle ${C('s-pulse')} r="10" />`),
+    mode === 'svg' ? '' : '</g>\n<g data-intro="particles">',
+    ...particles.map(part),
+    mode === 'svg' ? '' : '</g>',
+  ].filter(Boolean)
 }
-const node = (i) => piv(`node-${i + 1}`, `<circle class="glow f-line" r="7"/><circle class="f-line" r="3.6"/>`)
-const part = (p) => piv(p.id, p.kind === 'one' ? `<rect class="f-bit" x="-1.5" y="-5" width="3" height="10"/>` : `<ellipse class="s-bit" rx="3.2" ry="4.6"/>`)
 
-const EZ = { ...EASE, lin: 'linear' }
-const css = groups.map((g) => {
+// 정적 도형 규칙(테마 토큰만) — 단독 SVG 는 var 폴백(다크)을 붙인다
+const FALL = { globe: '#3b82f6', hud: '#22d3ee', line: '#34d399', bit: '#22d3ee', glow: 'inline', cap: 'round', join: 'round' }
+const V = (k, svg) => (svg ? `var(--intro-${k},${FALL[k]})` : `var(--intro-${k})`)
+const shapeRules = (svg) => [
+  ['s-globe s-lat s-hud s-orbit s-line s-bit s-shield s-pulse glow', `fill:none;stroke-linecap:${V('cap', svg)};stroke-linejoin:${V('join', svg)}`],
+  ['s-globe', `stroke:${V('globe', svg)};stroke-width:1.6`],
+  ['glow-globe', `stroke:${V('globe', svg)};stroke-width:9;opacity:0.15`],
+  ['s-lat', `stroke:${V('globe', svg)};stroke-width:1;opacity:0.55`],
+  ['s-hud', `stroke:${V('hud', svg)};stroke-width:1.2;opacity:0.7`],
+  ['s-hud-dots', 'stroke-dasharray:2 10'],
+  ['s-orbit', `stroke:${V('hud', svg)};stroke-width:1.4;stroke-dasharray:6 7`],
+  ['s-pulse', `stroke:${V('line', svg)};stroke-width:2`],
+  ['s-line', `stroke:${V('line', svg)};stroke-width:3.4`],
+  ['c-line', `stroke:${V('line', svg)};stroke-width:10;opacity:0.22`],
+  ['f-line', `fill:${V('line', svg)}`],
+  ['f-bit', `fill:${V('bit', svg)}`],
+  ['s-bit', `stroke:${V('bit', svg)};stroke-width:1.6`],
+  ['s-shield', `stroke:${V('hud', svg)};stroke-width:1.6;opacity:0.85`],
+  ['glow', `display:${V('glow', svg)}`],
+]
+// glow 꼭짓점(f-line glow)만 투명도를 낮춘다
+const kfSteps = (g) => {
   const useT = g.kf.some((k) => k.x || k.y), useR = g.kf.some((k) => k.r), useS = g.kf.some((k) => k.sx !== 1 || k.sy !== 1)
   const useO = g.kf.some((k) => k.o !== 1)
-  const steps = g.kf.map((k) => {
-    const tf = [useT && `translate(${k.x}px,${k.y}px)`, useR && `rotate(${k.r}deg)`, useS && (k.sx === k.sy ? `scale(${k.sx})` : `scale(${k.sx},${k.sy})`)].filter(Boolean).join(' ')
-    const decl = [tf && `transform:${tf}`, useO && `opacity:${k.o}`, k.e !== 'lin' && `animation-timing-function:${EZ[k.e]}`].filter(Boolean).join(';')
-    return `${r2((k.t / T) * 100)}%{${decl}}`
-  }).join('')
-  return `@keyframes k-${g.id}{${steps}}#${g.id}{animation:k-${g.id} ${T}ms linear both}`
-}).join('\n')
+  return g.kf.map((k) => {
+    const tf = [useT && `translate(${k.x}px, ${k.y}px)`, useR && `rotate(${k.r}deg)`, useS && (k.sx === k.sy ? `scale(${k.sx})` : `scale(${k.sx}, ${k.sy})`)].filter(Boolean).join(' ')
+    const decl = [tf && `transform: ${tf}`, useO && `opacity: ${k.o}`, k.e !== 'lin' && `animation-timing-function: ${EZ[k.e]}`].filter(Boolean)
+    return [`${r2((k.t / T) * 100)}%`, decl]
+  })
+}
+const EZ = { ...EASE, lin: 'linear' }
+const css = groups.map((g) => `@keyframes k-${g.id}{${kfSteps(g).map(([p, d]) => `${p}{${d.join(';').replace(/: /g, ':').replace(/, /g, ',')}}`).join('')}}#${g.id}{animation:k-${g.id} ${T}ms linear both}`).join('\n')
 
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-200 -200 400 400" role="img" aria-label="시작 인트로">
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" role="img" aria-label="시작 인트로">
 <style>
 g{transform-origin:0 0}
-.s-globe,.s-lat,.s-hud,.s-orbit,.s-line,.s-bit,.s-shield,.glow{fill:none;stroke-linecap:var(--intro-cap,round);stroke-linejoin:var(--intro-join,round)}
-.s-globe{stroke:var(--intro-globe,#3b82f6);stroke-width:1.6}
-.s-lat{stroke:var(--intro-globe,#3b82f6);stroke-width:1;opacity:.55}
-.s-hud{stroke:var(--intro-hud,#22d3ee);stroke-width:1.2;opacity:.7}
-.s-orbit{stroke:var(--intro-hud,#22d3ee);stroke-width:1.4;stroke-dasharray:6 7}
-.s-line{stroke:var(--intro-line,#34d399);stroke-width:3.4}
-.c-line.glow{stroke:var(--intro-line,#34d399);stroke-width:10;opacity:.22}
-.f-line{fill:var(--intro-line,#34d399)}
+${shapeRules(true).map(([sel, d]) => `${sel.split(' ').map((n) => '.' + n).join(',')}{${d}}`).join('\n')}
 .f-line.glow{opacity:.25}
-.f-bit{fill:var(--intro-bit,#22d3ee)}
-.s-bit{stroke:var(--intro-bit,#22d3ee);stroke-width:1.6}
-.s-shield{stroke:var(--intro-hud,#22d3ee);stroke-width:1.6;opacity:.85}
-.glow{display:var(--intro-glow,inline)}
 ${css}
 </style>
-<g id="intro">
-${piv('hud', `<circle class="s-hud" r="168"/><path class="s-hud" d="${ticks}"/><circle class="s-hud" r="178" stroke-dasharray="2 10"/>`)}
-${piv('globe', `<circle class="glow s-globe" r="${R}" style="stroke-width:9;opacity:.15"/><circle class="s-globe" r="${R}"/><g class="s-lat" fill="none">${lats}</g><path class="s-lat" d="M0 -${R}V${R}"/>${MER.map((_, i) => piv(`mer-${i + 1}`, `<ellipse class="s-lat" rx="${R}" ry="${R}"/>`)).join('')}`)}
-${piv('orbit', `<ellipse class="s-orbit" rx="158" ry="42"/>`)}
-${piv('shield', `<path class="s-shield" d="M0 -46L34 -34V2C34 26 18 40 0 48C-18 40 -34 26 -34 2V-34Z"/>`)}
-${P.slice(0, -1).map((_, i) => seg(i)).join('\n')}
-${P.map((_, i) => node(i)).join('\n')}
-${piv('pulse', `<circle class="s-orbit" r="10" style="stroke:var(--intro-line,#34d399);stroke-dasharray:none;stroke-width:2"/>`)}
-${particles.map(part).join('\n')}
-</g>
+<g transform="translate(200 200)"><g id="intro">
+${scene('svg').join('\n')}
+</g></g>
 </svg>
 `
 writeFileSync(`${OUT}/intro-cyber.svg`, svg)
-writeFileSync(`${OUT}/keyframes.json`, JSON.stringify({ durationMs: T, viewBox: [-200, -200, 400, 400], easings: EASE, groups }, null, 1))
+writeFileSync(`${OUT}/keyframes.json`, JSON.stringify({ durationMs: T, viewBox: [0, 0, 400, 400], sceneOrigin: [200, 200], easings: EASE, groups }, null, 1))
 
 // ── 동작 표 ──
 const fmt = (k) => `| ${k.t} | ${k.x}, ${k.y} | ${k.sx === k.sy ? k.sx : `${k.sx} × ${k.sy}`} | ${k.r}° | ${k.o} | \`${EASE[k.e]}\` |`
 let md = `# 시작 인트로 — 동작 표 (Cyber & Fintech)
 
-- 길이 **${T}ms** · 1회 재생 · 반복 없음 · 배경 투명 · \`viewBox="-200 -200 400 400"\`(원점 = 화면 중앙)
+- 길이 **${T}ms** · 1회 재생 · 반복 없음 · 배경 투명 · \`viewBox="0 0 400 400"\` · 장면 전체가 \`<g transform="translate(200 200)">\` 안 → 아래 좌표의 원점(0,0) = 화면 중앙
 - 속성은 **이동(translate)·크기(scale)·회전(rotate)·투명도(opacity)** 4종뿐 — 블러·필터·경로 변형·stroke-dashoffset 없음
 - 변환 순서: \`translate(x,y) rotate(r) scale(sx,sy)\` · 단위 = viewBox 사용자 단위(CSS 에서는 px 로 그대로 씀)
 - **기준점(회전·확대 중심)**: 각 그룹은 \`<g transform="translate(px py)">\` 래퍼 안에 있고 그 안쪽 \`<g id>\` 가 애니메이션된다 → \`transform-origin: 0 0\` 이 곧 기준점. 기준점이 (0,0) 인 그룹은 래퍼가 없다
@@ -150,7 +173,7 @@ let md = `# 시작 인트로 — 동작 표 (Cyber & Fintech)
 
 | 변수 | 라이트 #ffffff | 다크 #0f172a | 엑셀 #ffffff | 쓰임 |
 |---|---|---|---|---|
-| \`--intro-globe\` | #2563eb | #3b82f6 | #2f75b5 | 지구본(구조물 · 방향 의미 없음) |
+| \`--intro-globe\` | #1d4ed8 | #3b82f6 | #2f75b5 | 지구본(구조물 · 방향 의미 없음) |
 | \`--intro-hud\` | #0891b2 | #22d3ee | #5b9bd5 | HUD 링 · 궤도 · 방패 |
 | \`--intro-line\` | #059669 | #34d399 | #217346 | 차트 라인 · 꼭짓점 · 파동 |
 | \`--intro-bit\` | #0891b2 | #22d3ee | #595959 | 데이터 입자(0·1) |
@@ -179,7 +202,7 @@ let md = `# 시작 인트로 — 동작 표 (Cyber & Fintech)
 | 700–1375 | 꼭짓점 사이 선분 7개가 왼쪽부터 차례로 그려진다(우상향 라인) |
 | 1150–1550 | 지구본 앞 방패 윤곽 — "안전하게" |
 | 1250–1750 | 도착점 파동 1회 |
-| 1800–2000 | 전체 페이드아웃 → 앱 0.15s 페이드인 |
+| 1850–2000 | 전체 페이드아웃 = 앱 0.15s 페이드인 |
 
 ## 그룹별 키프레임
 `
@@ -188,3 +211,104 @@ for (const g of groups) {
 }
 writeFileSync(`${OUT}/MOTION.md`, md)
 console.log('groups', groups.length)
+
+// ── 앱 반영(--app <리포 루트>) — 웹·GUI Intro 두 벌을 같은 데이터로 다시 쓴다 ──
+if (process.argv[3] === '--app') {
+  const { readFileSync } = await import('node:fs')
+  const REPO = process.argv[4]
+  const kname = (id) => 'intro' + camel(id).replace(/^\w/, (c) => c.toUpperCase())
+  const appGroups = groups.filter((g) => g.id !== 'intro') // 전체 페이드는 오버레이 .root(introFade)가 맡는다
+  const anim = (g) => `${kname(g.id)} ${T}ms linear 1`
+  const OUT_AT = 1850
+  const cssMod = `/*
+ * 시작 인트로(후보 AT · AT-3 · Cyber & Fintech 판) — 2.0초 · 전체 화면 오버레이 · 전 구간 입력 = 건너뛰기.
+ * ⚠️ 생성 파일이다 — 손으로 고치지 말고 design/intro-cyber/generate.mjs 를 고쳐 다시 만든다(두 트리 동일).
+ * 규칙(G-AT3): transform·opacity 만 애니메이션 · 반복/교번 0 · 색은 --intro-* 토큰뿐.
+ * 모든 애니메이션이 2000ms 전 구간을 덮는다(마지막 키프레임이 홀드) — 종료 상태 유지용 fill-mode 를 쓰지 않는다.
+ * .root 기본 opacity 는 0 이다: 애니메이션이 끝난 프레임에 오버레이가 불투명으로 되돌아가 깜빡이지 않게.
+ * 시간 상수의 소유자는 Intro.tsx 의 INTRO_MS 이고 여기 2000ms 는 그 값과 같아야 한다(게이트가 잰다).
+ * 기준점: 각 그룹은 translate 래퍼 안에 있고 transform-origin 0 0 이 곧 기준점이다(동작 표 design/intro-cyber/MOTION.md).
+ * viewBox 는 0 0 400 400 이고 장면은 translate(200 200) 안이다 — min 이 0 이 아니면 view-box 기준점 해석이 엔진마다 갈릴 수 있다.
+ */
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  background: var(--color-bg);
+  opacity: 0;
+  cursor: default;
+  user-select: none;
+  touch-action: none;
+  animation: introFade ${T}ms linear 1;
+}
+
+.leaving {
+  transition: opacity 150ms ease-out;
+}
+
+.svg {
+  display: block;
+  margin: auto;
+  width: min(78vmin, 460px);
+  height: auto;
+  overflow: visible;
+}
+
+.svg g {
+  transform-box: view-box;
+  transform-origin: 0 0;
+}
+
+${shapeRules(false).flatMap(([sel, d]) => sel.split(' ').map((n) => `.${camel(n)} {\n${d.split(';').map((x) => '  ' + x.replace(':', ': ') + ';').join('\n')}\n}\n`)).join('\n')}
+.fLine.glow {
+  opacity: 0.25;
+}
+
+${appGroups.map((g) => `.${animCls(g.id)} {\n  animation: ${anim(g)};\n}`).join('\n')}
+
+@keyframes introFade {
+  0% {
+    opacity: 1;
+  }
+  ${r2((OUT_AT / T) * 100)}% {
+    opacity: 1;
+    animation-timing-function: ease-out;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+${appGroups.map((g) => `
+@keyframes ${kname(g.id)} {
+${kfSteps(g).map(([p, d]) => `  ${p} {\n${d.map((x) => '    ' + x + ';').join('\n')}\n  }`).join('\n')}
+}`).join('\n')}
+
+/*
+ * 인트로는 OS 동작 줄이기와 무관하게 항상 재생한다(사용자 판정 2026-10-26). index.css 의 전역 reduce 블록
+ * (\`*\` · animation-duration 0.01ms !important)이 이기므로, 같은 !important 를 더 높은 명시도(.클래스)로
+ * 인트로 규칙에만 되돌려 선언한다(shorthand 가 duration·delay·iteration-count 를 함께 복원).
+ * 탭 전환은 reduce 를 그대로 존중한다. 본문은 위 규칙과 같아야 한다(G-AT3 이 잰다).
+ */
+@media (prefers-reduced-motion: reduce) {
+  .root {
+    animation: introFade ${T}ms linear 1 !important;
+  }
+  .leaving {
+    transition: opacity 150ms ease-out !important;
+  }
+${appGroups.map((g) => `  .${animCls(g.id)} {\n    animation: ${anim(g)} !important;\n  }`).join('\n')}
+}
+`
+  const jsx = scene('jsx').map((l) => '          ' + l).join('\n')
+  for (const tree of ['frontend/src/components', 'gui/renderer/src/shared/components']) {
+    writeFileSync(`${REPO}/${tree}/Intro.module.css`, cssMod)
+    const f = `${REPO}/${tree}/Intro.tsx`
+    let t = readFileSync(f, 'utf8')
+    const a = t.indexOf('      <svg className={styles.svg}'), b = t.indexOf('      </svg>', a)
+    if (a < 0 || b < 0) throw new Error(`${f}: svg 블록을 찾지 못했다`)
+    t = t.slice(0, a) + `      <svg className={styles.svg} viewBox="0 0 400 400" preserveAspectRatio="xMidYMid meet">\n        <g transform="translate(200 200)">\n${jsx}\n        </g>\n` + t.slice(b)
+    writeFileSync(f, t)
+  }
+  console.log('app updated')
+}

@@ -26,4 +26,15 @@
 
 이 폴더의 모든 파일은 이 세션에서 새로 그린 것이고 외부 이미지·폰트·라이브러리·스톡 소스를 하나도 쓰지 않았다(Chromium 은 영상 녹화에만 썼다). Anthropic 이용약관상 Claude 출력물에 대한 권리는 사용자에게 귀속되며, 상업적 사용과 수정을 제한하는 조건은 없다. 다만 **저작권 양도 계약서나 독점 이용 허락서를 발행하는 법적 주체 역할은 Claude 가 할 수 없다**. 또 AI 생성물은 관할에 따라 저작권 보호 자체가 제한될 수 있으니, 계약 문서가 꼭 필요하면 법률 검토를 받아야 한다.
 
-> 이 폴더는 디자인 납품물이다 — 웹·GUI `Intro.tsx` 두 벌의 교체(기존 AT-3 로켓 인트로)는 별도 작업이다.
+## 앱 반영 (2026-10-27 — 로켓 인트로 대체)
+
+웹·GUI 의 `Intro.tsx` 장면 JSX 와 `Intro.module.css` 두 벌은 **이 폴더의 생성기가 만든다** — 손으로 고치지 말고 `generate.mjs` 를 고친 뒤:
+
+```
+node design/intro-cyber/generate.mjs design/intro-cyber --app .
+```
+
+- 건너뛰기·입력 소비·세션 1회·앱 마운트 비지연 로직(`runIntro`)은 그대로다 — 바뀐 것은 장면뿐.
+- 앱에서는 SVG 의 `#intro` 페이드 대신 오버레이 `.root` 의 `introFade`(1850→2000ms)가 같은 일을 한다.
+- 색 토큰 `--intro-globe·hud·line·bit·glow·cap·join` 은 두 `index.css` 3테마 블록에 있다(이 폴더 `preview.html` 값과 같다).
+- 게이트: `test-gate` 의 `G-AT3`.
