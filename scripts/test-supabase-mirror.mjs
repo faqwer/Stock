@@ -385,6 +385,8 @@ let execSqlFailFrom = Infinity
 let positionsDeleteFail = 0
 /** 후보 CD G-CD3 — 이 횟수만큼 `POST /rest/v1/orders` 를 500 으로 실패시킨다(플래그 복원 검증). */
 let ordersPostFail = 0
+/** 후보 CO — 이 횟수만큼 settings PATCH 를 400 PGRST204(컬럼 캐시 미스)로 거부한다. */
+let settingsColumnMissLeft = 0
 /**
  * 후보 CD — 일치하는 **첫 요청 1건**의 응답을 `release()` 까지 붙든다. 요청은 도착 즉시 `seen` 에
  * 기록되므로 `hit` 로 "전송 중" 을 안다 — 그 사이 `mark*` 가 슬롯을 교체하는 경합을 결정적으로 만든다.
@@ -658,6 +660,11 @@ const server = createServer((req, res) => {
     // settings 는 PATCH 로 나간다 (2026-09-13 §13). PostgREST 는 representation 으로
     // **갱신된 행 배열**을 돌려주고, 미러는 그 길이로 "행이 존재하는가" 를 판정한다.
     if (req.method === 'PATCH' && req.url.startsWith('/rest/v1/settings')) {
+      if (settingsColumnMissLeft > 0) {
+        settingsColumnMissLeft -= 1
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"PGRST204","message":"Could not find the \'downtrend_strategy_keys\' column of \'settings\' in the schema cache"}')
+      }
       // 일시(5xx) / 영구(4xx) 경계를 재기 위한 강제 오류. 200 이면 정상 응답이다.
       if (settingsPatchStatus !== 200) {
         res.writeHead(settingsPatchStatus, { 'content-type': 'application/json' })
@@ -3064,6 +3071,46 @@ console.log('[X-src] Market Pulse — 수집 스크립트 · 미러 push · sett
     settleSrcAgain.indexOf('fetch-market-pulse.mjs') < settleSrcAgain.indexOf('fetch-candles.mjs'))
   ok('★ Market Pulse 실패가 정산을 죽이지 않는다 (try/catch 로 접힌다)',
     /fetch-market-pulse[\s\S]*?catch/.test(settleSrcAgain))
+}
+
+// ── 후보 CO — 새 컬럼 마이그레이션 직후 settings PATCH 의 스키마 캐시 미스(400 PGRST204)는 상한 있는 재시도
+//    `pushSettings` 를 직접 부른다. 상한 소진 뒤의 삼키기·daemon_logs 경고는 코드가 그대로이고 위 ⓕ(settings 4xx)가 양성으로 잰다.
+{
+  const patches = (from) => seen.slice(from).filter((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).length
+  const row = map.settingsRow({ ...SEED_SETTINGS }, LATEST, SEED_STRATEGIES)
+  // 이 시점 env 는 비어 있어 미러는 비활성이지만 `log` 콜백은 심긴다 — 상한 소진 뒤 catch 분기의 mlog 줄로
+  //   삼키기 경로 도달을 잰다(같은 분기의 daemon_logs 경고 전송은 위 ⓕ 가 활성 미러에서 양성으로 잰다).
+  const mlogs = []
+  await mirror.initMirror({ dryRun: true, mode: 'paper', log: (m) => mlogs.push(m) })
+  const swallowed = (from) => mlogs.slice(from).filter((m) => /settings push 실패\(영구/.test(m)).length
+  {
+    const from = seen.length
+    const m0 = mlogs.length
+    settingsColumnMissLeft = 2
+    eq('★★ G-CO1 캐시 미스 2회 뒤 받는다 — pushSettings true', await mirror.pushSettings(cfg, row, LATEST), true)
+    eq('★★ G-CO1 PATCH 3회(재시도 2)', patches(from), 3)
+    eq('★ G-CO1 삼키기 경로 0회 (실패 로그 없음)', swallowed(m0), 0)
+  }
+  {
+    const from = seen.length
+    const m0 = mlogs.length
+    settingsColumnMissLeft = 1000
+    eq('★★ G-CO2 계속 캐시 미스 → false (현행 영구 4xx 삼키기)', await mirror.pushSettings(cfg, row, LATEST), false)
+    eq('★★ G-CO2 PATCH 는 상한 tries+1 회', patches(from), schema.SCHEMA_CACHE_RETRY.tries + 1)
+    eq('★★ G-CO2 상한 소진 뒤 삼키기 경로 정확히 1회 (실패 로그 1건)', swallowed(m0), 1)
+    settingsColumnMissLeft = 0
+  }
+  {
+    const from = seen.length
+    eq('★ G-CO3 다른 400(22P02)은 재시도 0 — false', await mirror.pushSettings(cfg, { ...row, commission_pct: '0.014' }, LATEST), false)
+    eq('★ G-CO3 PATCH 1회', patches(from), 1)
+  }
+  await mirror.stopMirror({ mode: 'paper', running: false })
+  const E = (status, body) => new rest.MirrorError('', { status, body })
+  ok('★ G-CO4 isColumnCacheMiss — 400+PGRST204 참', E(400, '{"code":"PGRST204"}').isColumnCacheMiss === true)
+  ok('★ G-CO4 400 다른 코드·404 PGRST205·500 거짓',
+    [E(400, '{"code":"22P02"}'), E(404, '{"code":"PGRST205"}'), E(500, 'PGRST204')].every((e) => e.isColumnCacheMiss === false))
+  ok('★ G-CO4 isTransient(400 PGRST204) 는 거짓 유지 — 일시 오류로 접지 않는다', E(400, '{"code":"PGRST204"}').isTransient === false)
 }
 
 // ---------------------------------------------------------------------------

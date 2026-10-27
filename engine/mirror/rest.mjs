@@ -122,6 +122,15 @@ export class MirrorError extends Error {
   }
 
   /**
+   * "컬럼이 아직 스키마 캐시에 없다" (후보 `CO` R1) — 400 + PGRST204. 새 컬럼 마이그레이션 직후
+   * `notify pgrst` 가 비동기라 잠깐 이 응답이 난다. ⛔ `isTransient` 에 합치지 마라 — 컬럼이 진짜 없으면
+   * 무한 재시도가 된다. 소비자는 상한 있는 재시도(`SCHEMA_CACHE_RETRY`)로만 쓴다.
+   */
+  get isColumnCacheMiss() {
+    return this.status === 400 && /PGRST204/.test(this.body)
+  }
+
+  /**
    * 기다리면 나아질 수 있는 실패인가 (후보 `CB` R1 — 분류의 소유자는 이 getter 하나).
    * `status null` = 타임아웃·연결 실패(`request()` 가 그렇게 정규화한다). 4xx(408·429 제외)는
    * 인증·설정·스키마 문제라 재시도해도 같다.

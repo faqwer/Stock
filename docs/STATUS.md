@@ -76,11 +76,11 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
 
+### 후보 `CO` — **새 컬럼 마이그레이션 직후 settings push 의 스키마 캐시 미스 재시도** (2026-10-27)
+
+`ensureSchema` 의 캐시 대기는 기존 테이블(`daemon_heartbeat`)만 재서 새 **컬럼**을 못 기다렸다(10-20 `0032` 적용 0.7초 뒤 `400 PGRST204` → 그 세션 원격 settings 옛 값). `MirrorError.isColumnCacheMiss`(400+PGRST204) 에만 `pushSettings` PATCH 를 `SCHEMA_CACHE_RETRY`(8×750ms) 상한 재시도 · 소진 시 현행 영구 4xx 삼키기(`Z-8`) · `isTransient` 불변. `sync-state` 예산 부등식 54 ≤ 60초 주석 반영. 리뷰 차단 0 · `G-CO1~4` · 역주입 2 · ⏳ 다음 새 컬럼 배포일 실물(🔬 ⑥).
+
 ### 후보 `CS-2` — **2단계 `apply-plan` 거부 알림에 거부 사유 집계** (2026-10-27)
 
 `apply-plan` 의 `push` 에 사유 코드(구조 절 3개는 절 기본 코드 · KIS 대조 절은 지점별 명시 12종) · 실패 시 stdout 마커 `APPLY_PLAN_REJECT`(코드·라벨·건수만 · `writeSync(1)`) → `premarket` 2단계가 `계획 검증` 을 capture 로 돌려 stdout 을 재출력하고 텔레그램 `사유:` 를 *"계획 검증이 계획 전체를 거부했다 — 위반 N건: <라벨> <건수>"* 로 바꾼다(마커 없거나 손상이면 옛 문구 + 안내). 판정·exit code·stderr 불변 · 금액·티커 0. 리뷰 차단 0 · `G-RJ1~5` · 역주입 3 · ⏳ 거부가 저절로 나는 날 실물(🔬 ⑤).
-
-### 후보 `BR-2` — **장후 재배치·정산 종가 원천을 오늘 D봉으로** (2026-10-26 · `85e64b2`)
-
-`BR` F11 기각(15:30 직후 관측값 ≠ 종가 2/2 · 랜덤엔드 · R3 경고 0) 후속. 재배치 `closingPrice` = `engine/summary.mjs::closeOf` — 오늘 D봉 close 를 **캔들 수집이 KST 15:35~16:00 일 때만** 쓰고 아니면 관측값 + 사유 경고(V2 실측: 16:00 이후 장후 체결이 D봉 오늘 close·현재가에 합산된다 3/3). 종가 패스 15:35(KIS ±0) · `rollover()` 본문 변경 1줄 · `priceIsSane` → `engine/priceSanity.mjs`(GUI 기동 경로 보호). 리뷰 차단 0 · 게이트 1050 · 역주입 7. ✅ V4: 익일 조회 전일봉 close 는 공식 종가로 복원(vol 만 장후분 포함) · ⏳ 보유일 실물.
 

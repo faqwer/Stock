@@ -32,8 +32,8 @@ import {
   tradeRows,
   watchlistRows,
 } from './map.mjs'
-import { insertIgnoreDuplicates, patch, readConfig, remove, select, upsert } from './rest.mjs'
-import { ensureSchema } from './schema.mjs'
+import { insertIgnoreDuplicates, MirrorError, patch, readConfig, remove, select, upsert } from './rest.mjs'
+import { ensureSchema, SCHEMA_CACHE_RETRY } from './schema.mjs'
 import { configureWatchdog } from './watchdog.mjs'
 import { S6_REMOVED_STRATEGY_KEYS } from '../../scripts/seed-strategies.mjs'
 import { loadSettings, loadStrategies } from '../state.mjs'
@@ -628,7 +628,19 @@ export async function pushSettings(cfg, row, schemaVersion = state.schemaVersion
     NAKED_NOT_NULL_SETTINGS_COLS.every((c) => c in row)
 
   try {
-    const updated = await patch(cfg, 'settings', 'id=eq.1', row)
+    // 후보 `CO` R2 — 새 컬럼 마이그레이션 직후 스키마 캐시 미갱신(400 PGRST204)에만 상한 있는 재시도.
+    //   `ensureSchema` 의 캐시 대기는 기존 테이블만 재서 새 **컬럼**을 못 기다린다(2026-10-20 · 적용 0.7초 뒤 거부).
+    //   상한을 넘기면 아래 catch 의 영구 4xx 삼키기 그대로다(⛔ 일시 오류로 바꾸지 마라 — 컬럼이 진짜 없으면 무한 재시도).
+    let updated
+    for (let i = 0; ; i++) {
+      try {
+        updated = await patch(cfg, 'settings', 'id=eq.1', row)
+        break
+      } catch (e) {
+        if (!(e instanceof MirrorError && e.isColumnCacheMiss) || i >= SCHEMA_CACHE_RETRY.tries) throw e
+        await new Promise((r) => setTimeout(r, SCHEMA_CACHE_RETRY.delayMs))
+      }
+    }
     // representation 이라 갱신된 행이 돌아온다. 1행 이상이면 끝.
     if (Array.isArray(updated) && updated.length > 0) return true
 

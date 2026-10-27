@@ -21,8 +21,9 @@ export const SYNC_PARENT_TIMEOUT_MS = 90_000
  * `sync-state.mjs` 가 **첫 쓰기에 들어갈 수 있는** 경과 시간(프로세스 시작부터) 상한. 넘으면 아무것도 쓰지 않고 실패한다.
  * 쓰기 도중 부모 kill 이 떨어지면 로컬만 바뀌고 알림·배지가 없거나(불변식 5) 두 rename 사이에서 끊긴다(불변식 4).
  * 관계: 부모 90초 − 이 값 30초 = 60초 ≥ 커밋 최악(원격 쓰기 최대 6건 × `MIRROR_TIMEOUT_MS` 기본 8초 = 48초 + 로컬 rename ms).
+ *   + settings 1건의 스키마 캐시 미스 재시도 대기 ~6초(`CO` · `SCHEMA_CACHE_RETRY` 8×750ms · PGRST204 는 즉시 응답이라는 전제) = 54초.
  * `sync-last.json` 은 알림보다 먼저 쓰므로 kill 이 알림 도중이면 알림만 잃는다.
- * ponytail: `MIRROR_TIMEOUT_MS` 를 올리면 위 부등식이 깨진다(rest.mjs 에 상한 없음) — 그때는 이 값을 줄인다.
+ * ponytail: `MIRROR_TIMEOUT_MS`·`SCHEMA_CACHE_RETRY` 를 올리면 위 부등식이 깨진다(rest.mjs 에 상한 없음) — 그때는 이 값을 줄인다.
  */
 export const SYNC_COMMIT_BUDGET_MS = 30_000
 
