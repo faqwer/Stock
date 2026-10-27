@@ -207,3 +207,8 @@ LLM 호출 증감: **+0회/일**(룰 기반). KIS: **+0**(F5 — 정원이 찬 �
   - `G-BY17 ⓔ` — 픽스처 보유 5건이 `strategy_key` 없는 **귀속 불명**이라 이제 전략 정원에서 5가 빠진다(Q1 의도대로) → 국면 빈 슬롯이 묶는 조건이 되도록 프로브 전략 정원을 5 → 10.
 - 리뷰 권고 반영: 귀속 불명 판정을 `engine/state.mjs::isUnattributed` 1벌로(build-plan stderr 진단이 공유) · `strategyHeldByKey` 비공개.
 
+## 실측 기록 — 실측 대장에서 이관 (2026-10-27)
+
+> 대장 행에 쌓였던 관측 기록 원문이다. **남은 조건은 대장 행이 갖는다** — 여기는 기록이다.
+
+> | `CL` | ⚠️ **1단계 선발이 실제로 돈 날만**(stage1 파일에 `reason` 없음 · 하락장 매핑 켜진 DOWNTREND 포함 — 매핑 꺼지면 1단계가 정렬 전·2단계가 배정 전에 반환) · ① 1단계 `state/premarket-stage1-<날짜>.json` 의 `deprioritizedByCapacity` 가 `null` 이 아님 · 찬 전략이 있으면 stderr `정원 찬 전략(보유 기준)` 줄과 대조 ② **그 국면 활성 전략**의 보유가 있는 날(DOWNTREND 날은 `downtrend-rs-breakout` 보유) 2단계 stderr `전략 <key> 정원 … 보유 … 잔여` 줄 ↔ 계획의 전략별 후보 수 ≤ 잔여 · ✅ **① 통과 10-21**(mini_pc · `deprioritizedByCapacity: 0` · 찬 전략 줄 없음 = 보유 0 과 일치) · ⏳ ② 남음(보유 0 이라 미관측) · 10-27 mini_pc: ① 재확인(`deprioritizedByCapacity: 0` · 찬 전략 줄 없음) · ② 미관측(DOWNTREND · `000100` 09:01 청산 뒤 2단계 시점 보유 0) | [`CL`](WORK-2026-10-14-cl-strategy-capacity-holdings.md) 검증 "실물" |

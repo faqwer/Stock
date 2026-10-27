@@ -29856,7 +29856,7 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
 
 /**
  * 후보 CY — 신호·주문 이력의 전략 키(+주문 종목명) · 신호 레이더·전략 성과 묶음 (G-CY1~G-CY5).
- * docs/WORK-2026-10-26-cy-strategy-name-history.md §4.
+ * docs/archive/WORK-2026-10-26-cy-strategy-name-history.md §4.
  */
 {
   console.log('\n후보 CY — 신호·주문 전략 키 · 화면 묶음 (G-CY1~G-CY5)')

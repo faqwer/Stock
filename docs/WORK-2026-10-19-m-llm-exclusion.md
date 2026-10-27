@@ -672,3 +672,9 @@ PREMARKET_LLM_PROVIDER=
 ## 부록 C — `codex-cli`·`agy-cli` (2회차 그대로 · 보류)
 
 **공통:** 임시 `cwd` · 정제 env − 그 CLI 의 종량제 키 변수(`codex-cli` → `OPENAI_API_KEY`·`CODEX_API_KEY`) · `ENOENT` → `CLI_NOT_FOUND` · `shell: false`. **`codex-cli` 선결 확인 필요:** Free 포함 여부(문서 상충) · 셸 도구를 끄는 공식 수단 · Free 한도 · `--search`(live) 필요. **`agy-cli`:** 공식 headless 문서 미대조 · 데이터 수집 opt-out · 한도 미공개. 근거는 2회차(`3c50f2a`) §4.1.
+
+## 실측 기록 — 실측 대장에서 이관 (2026-10-27)
+
+> 대장 행에 쌓였던 관측 기록 원문이다. **남은 조건은 대장 행이 갖는다** — 여기는 기록이다.
+
+> | `M` M1-S | **M1-S 섀도 자동 관측 10관측일**(✅ 커밋 `fc08766`·`ccfca89`(설정창 선택) · ✅ §11-3 과금 봉인 실물 통과 2026-10-19(mini_pc · 가짜 API 키에도 apiKeySource none · 로그아웃 흉내에서 BILLING_GUARD·spawn 0) · ⏳ 옵트인(설정창 claude-cli · mini_pc 만) · 게이트 `G-LX2~22` 20건 · **계획 무반영** · 옵트인 **mini_pc 1대만** — desktop `.env` 는 비운다 · 매 거래일 08:0x 1단계 꼬리 → `state/premarket-enrich-<날짜>.json` · 09:03 2단계 텔레그램 `🔍 LLM 섀도(미반영)` 줄) · 순서: 구현 커밋·두 PC 갱신 → mini_pc §11-3 봉인 실물(옛 M0-c-6) → 옵트인 → 첫날 §7.3 체크리스트 C1~C12(옛 M0-c-3·4·5 대체) → 10관측일 뒤 §7.4 요약 명령 출력을 세션에 붙여 동의 판정(§7.5) · M0-a 회고(3거래일 내 손절 건) · ✅ M0-c-1·2·8·9 통과(2026-10-19) · **관측 1일차 10-21**(mini_pc · enrich `status OK` · claude-cli/sonnet · `subscriptionType pro` · `apiKeySource none` · exclude 0 · 18.6초 · ⚠️ `🔍` 줄은 2단계가 초안 단계에서 실패해 미발송 — `CQ`) · **2·3일차 10-22·23**(OK · claude-cli/sonnet · pro · `apiKeySource none` · exclude 0 · 22.6초·14.3초 · 2단계 성공) · **4일차 10-26**(텔레그램 `🔍 LLM 섀도(미반영): 후보 15 · 제외 0 · 검색 0회 · 26초` — ✅ **`🔍` 줄 발송 육안 통과**(사용자 텔레그램)) · **4/10** | [`M`](WORK-2026-10-19-m-llm-exclusion.md) §7 |
