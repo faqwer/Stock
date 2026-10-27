@@ -26858,7 +26858,9 @@ function bkAssertBody(body, name, { trade = false } = {}) {
       assert.match(strip(candle), /useChartReveal\(revealKey, candles\.length > 0, CVB_W, revealMemory\)/, `${root} CandleChart: revealKey 로 재생`)
       assert.match(strip(track), /useChartReveal\('mount', points\.length > 0 && !single, VB_W\)/, `${root} TrackRecordChart: 마운트 1회·single 제외`)
       assert.equal((detail.match(/revealKey=\{(p|w)\.ticker\}/g) || []).length, 2, `${root} BoardDetail: 보유·포착 모두 종목 키`)
-      assert.match(detail, /revealKey=\{revealKey\}/)
+      // 재생 키 = 종목 + 그려진 봉의 주기(D/W/M 전환마다 재생 · 2026-10-27 사용자 판정) — 버튼 period 가 아니라 shownPeriod
+      assert.match(detail, /revealKey=\{`\$\{revealKey\}:\$\{shownPeriod\}`\}/, `${root} BoardDetail: 재생 키에 그려진 봉의 주기`)
+      assert.match(detail, /const shownPeriod = candlesPeriod \?\? period/, `${root} BoardDetail: shownPeriod 는 봉의 주기 우선`)
       // 재생 기억은 두 상세 패널(탭 전환 시 언마운트)이 소유하고 ChartBlock → CandleChart 로 내려간다
       assert.equal((detail.match(/const revealMemory = useRef<string \| null>\(null\)/g) || []).length, 2, `${root} BoardDetail: 패널 2곳이 기억을 소유`)
       assert.equal((detail.match(/revealMemory=\{revealMemory\}/g) || []).length, 3, `${root} BoardDetail: 패널 2 + ChartBlock→CandleChart 1`)
@@ -26909,7 +26911,7 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       rafs.shift()(performance.now() + 5000)
       assert.equal(m.h.revealingRef.current, false, '완료 시 차단 해제')
       m.cleanup()
-      // 재마운트(기간 전환 모사) — 같은 기억 객체 · 같은 key 는 재생 0
+      // 재마운트(조회 실패·빈 응답 뒤 모사 — 기간 전환은 key 가 바뀌어 재생한다 · 2026-10-27) — 같은 기억 객체 · 같은 key 는 재생 0
       const before = rafs.length
       m = mount('A', memory)
       assert.equal(rafs.length, before, '같은 기억 객체로 재마운트하면 같은 revealKey 는 재생하지 않는다')

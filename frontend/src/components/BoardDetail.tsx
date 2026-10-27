@@ -652,11 +652,12 @@ function ChartBlock({
 
       {candlesLoading && !candles?.length && <p className={styles.chartLoading}>불러오는 중…</p>}
       {candlesError && <p className={styles.chartError}>캔들 조회 실패</p>}
-      {/* 주기 전환 중에는 이전 봉을 그대로 둔다(영역이 접혔다 펴지지 않게 · 언마운트가 없어 그리기도 재생되지 않는다) */}
+      {/* 주기 전환 중에는 이전 봉을 그대로 둔다(영역이 접혔다 펴지지 않게). 재생 키는 종목 + **그려진 봉의 주기** —
+          새 주기 봉이 도착하는 순간 그 봉으로 다시 그린다(2026-10-27 사용자 판정 · 기간 전환마다 재생) */}
       {!candlesError && (candles?.length || !candlesLoading) && (
         <CandleChart
           candles={candles ?? []}
-          revealKey={revealKey}
+          revealKey={`${revealKey}:${shownPeriod}`}
           revealMemory={revealMemory}
           period={shownPeriod}
           stopLoss={stopLoss}
