@@ -6,16 +6,17 @@ import styles from './Ambient.module.css'
  * 배경 효과(2026-10-28) — 시작 인트로의 마지막 장면을 이어받아 느리게 반복하는 배경. 라이트·다크 전용(엑셀은 CSS 가 숨긴다).
  * 장면 JSX 와 Ambient.module.css 는 design/intro-cyber/generate.mjs 가 인트로와 같은 데이터로 만든다(손으로 고치지 않는다).
  *
- * 단계: hold(인트로가 덮고 있다 · 장면은 인트로 마지막 자세 · 본문 0.8) → enter(인트로가 걷혔다 · 본문과 장면이 함께
- *   0.8 → 1.1 → 1 펌핑) → loop. 인트로가 없으면(같은 세션 재방문 등) 곧바로 loop 다.
+ * 단계: hold(인트로가 덮고 있다 · 장면은 인트로 마지막 자세 · 화면은 0.8·투명) → enter(인트로가 걷혔다 · 장면이 펌핑하고,
+ *   내려앉기 시작할 때 화면이 0.8·투명 → 1·불투명으로 들어온다) → loop. 인트로가 없으면(같은 세션 재방문 등) 곧바로 loop 다.
  * ★ 인트로를 기다리지 않는다 — 인트로의 끝은 DOM 에서 오버레이가 사라지는 것으로만 안다(Intro 는 props 를 받지 않는다 · G-AT3 ⓕ).
  *   화면 마운트·훅·타이머는 이 컴포넌트와 무관하게 처음부터 돈다.
- * ★ 입력을 받지 않는다(pointer-events none · 화면 뒤 z-index -1). 펌핑은 본문([data-shell-body])뿐 — 헤더의 안전 표시는 움직이지 않는다.
+ * ★ 입력을 받지 않는다(pointer-events none · 화면 뒤 z-index -1). 들어오기 대상은 셸 전체([data-shell] · 헤더 포함 — 2026-10-28 사용자 판정)이고
+ *   그 1회 진입 뒤에는 움직이지 않는다.
  * ★ 켜고 끄는 판단은 부르는 쪽이다 — 웹은 항상 마운트, GUI 는 설정 탭의 `배경 효과`(shared/lib/ambientPref)로 가른다(2026-10-28 사용자 판정).
  *   마운트돼 있는 동안 `<html data-ambient="on">` 이 index.css 의 블러 유리 카드 토큰을 켠다.
  * 두 트리(frontend/src/components · gui/renderer/src/shared/components)가 같은 파일이다.
  */
-export const AMBIENT_PUMP_MS = 900
+export const AMBIENT_ENTER_MS = 1095
 
 type Phase = 'hold' | 'enter' | 'loop'
 
@@ -49,11 +50,11 @@ export function Ambient() {
 
   useEffect(() => {
     if (phase !== 'enter') return
-    const t = window.setTimeout(() => setPhase('loop'), AMBIENT_PUMP_MS)
+    const t = window.setTimeout(() => setPhase('loop'), AMBIENT_ENTER_MS)
     return () => window.clearTimeout(t)
   }, [phase])
 
-  // 본문 펌핑은 <html data-ambient-phase> 로 건다(본문은 이 컴포넌트 밖이다). 끄면 속성도 지운다.
+  // 화면 들어오기는 <html data-ambient-phase> 로 건다(셸은 이 컴포넌트 밖이다). 끄면 속성도 지운다.
   useLayoutEffect(() => {
     document.documentElement.setAttribute('data-ambient-phase', phase)
     return () => document.documentElement.removeAttribute('data-ambient-phase')

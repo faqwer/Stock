@@ -62,14 +62,14 @@ export function TabShell({ header, banners, tabs, active, onChange, override }: 
   const entering = switched.current
 
   return (
-    <div className={styles.shell}>
+    // data-shell — 배경 효과(Ambient)가 인트로 뒤 1회 들어오기(0.8·투명 → 1·불투명)를 건다(헤더 포함 · 2026-10-28 사용자 판정).
+    <div className={styles.shell} data-shell="">
       <header className={styles.header}>
         {header}
         <div className={styles.banners}>{banners}</div>
       </header>
 
-      {/* data-shell-body — 배경 효과(Ambient)의 들어오기 펌핑 대상. 헤더(안전 표시)는 이 밖이라 움직이지 않는다. */}
-      <div className={styles.body} data-shell-body="">
+      <div className={styles.body}>
         {override == null && (
           <nav className={styles.rail} role="tablist" ref={railRef}>
             {tabs.map((t) => (

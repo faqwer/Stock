@@ -27092,7 +27092,7 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
     // 인트로 CSS 밖은 모션 선언 0건은 G-AT2 ⓑ 가 이미 잰다(인트로·TabShell 만 허용)
   })
 
-  check('G-AT7 배경 효과 — 두 벌 동형·생성 파일 · 반복 시작값 = 인트로 마지막 값(이어짐) · keyframes transform/opacity · 토큰만 · 입력 0 · 펌핑은 본문뿐 · 웹 항상/GUI 설정', () => {
+  check('G-AT7 배경 효과 — 두 벌 동형·생성 파일 · 반복 시작값 = 인트로 마지막 값(이어짐) · keyframes transform/opacity · 토큰만 · 입력 0 · 화면은 장면이 내려앉을 때 1회 진입 · 웹 항상/GUI 설정', () => {
     const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
     const stripTs = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
     const W = { tsx: 'frontend/src/components/Ambient.tsx', css: 'frontend/src/components/Ambient.module.css' }
@@ -27145,12 +27145,27 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
     // 입력 0 · 화면 뒤
     assert.match(rule('root'), /pointer-events:\s*none/, '.root pointer-events none')
     assert.match(rule('root'), /z-index:\s*-1/, '.root 는 화면 뒤')
-    // 펌핑은 본문뿐 — 전역 선택자는 html 속성 + [data-shell-body] 만(헤더·배너·레일 이름 0)
+    // 화면 진입 — 셸 전체(헤더 포함 · 2026-10-28 사용자 판정 · G-AT2 ⓐ 의 예외는 이 1회 진입뿐)
+    //   전역 선택자는 html 속성 + [data-shell] 만 · 진입은 1회(infinite 아님) · 장면이 1.1×S 에서 내려앉기 시작하는 순간에 시작
     const globals = [...css.matchAll(/:global\(([^)]*\)?)\)/g)].map((m) => m[1])
-    assert.ok(globals.some((g) => g === '[data-shell-body]'), '[data-shell-body] 펌핑(죽은 단언 방지)')
-    for (const g of globals) assert.ok(/^html\[|^\[data-shell-body\]$/.test(g), `허용되지 않은 전역 선택자 ${g}`)
-    assert.ok(!/header|banner|SafetyBanners|StatusBar|rail/i.test(globals.join(' ')), '헤더·배너 펌핑 금지')
-    for (const f of ['frontend/src/components/TabShell.tsx', 'gui/renderer/src/shared/components/TabShell.tsx']) assert.match(atRead(f), /<div className=\{styles\.body\} data-shell-body="">/, `${f}: 본문에만 data-shell-body`)
+    assert.ok(globals.some((g) => g === '[data-shell]'), '[data-shell] 진입(죽은 단언 방지)')
+    for (const g of globals) assert.ok(/^html\[|^\[data-shell\]$/.test(g), `허용되지 않은 전역 선택자 ${g}`)
+    assert.ok(!/banner|SafetyBanners|StatusBar/i.test(globals.join(' ')), '배너·상태 표시를 따로 움직이지 않는다')
+    for (const f of ['frontend/src/components/TabShell.tsx', 'gui/renderer/src/shared/components/TabShell.tsx']) {
+      assert.match(atRead(f), /<div className=\{styles\.shell\} data-shell="">/, `${f}: 셸 루트에 data-shell`)
+      assert.ok(!/data-shell-body/.test(atRead(f)), `${f}: 옛 본문 표식`)
+    }
+    const shellAnim = css.match(/:global\(\[data-shell\]\)\s*\{\s*animation:\s*ambientEnterShell (\d+)ms [^;]*? (\d+)ms 1 backwards;/)
+    assert.ok(shellAnim, '셸 진입 animation(지속·지연·1회·backwards) 추출 실패')
+    const [screenMs, screenDelay] = [Number(shellAnim[1]), Number(shellAnim[2])]
+    const stageAnim = css.match(/animation:\s*ambientPumpStage (\d+)ms/)
+    const stops = [...kfBody('ambientPumpStage').matchAll(/(\d+(?:\.\d+)?)% \{\s*transform:\s*scale\(([\d.]+)\)/g)].map((m) => [Number(m[1]), Number(m[2])])
+    const peak = stops.length ? stops.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : NaN
+    assert.ok(stageAnim && peak > 0 && peak < 100, '장면 펌핑 정점 추출 실패')
+    assert.equal(screenDelay, Math.round((Number(stageAnim[1]) * peak) / 100), '화면은 장면이 정점에서 내려앉기 시작할 때 들어온다')
+    assert.match(kfBody('ambientEnterShell'), /from\s*\{\s*transform:\s*scale\(0\.8\);\s*opacity:\s*0;\s*\}\s*to\s*\{\s*transform:\s*scale\(1\);\s*opacity:\s*1;/, '화면 진입 0.8·투명 → 1·불투명(펌핑 아님)')
+    const enterMs = Number(tsx.match(/export const AMBIENT_ENTER_MS = (\d+)/)?.[1])
+    assert.ok(enterMs >= screenDelay + screenMs, `enter 단계(${enterMs}ms)가 화면 진입(${screenDelay}+${screenMs}ms)보다 짧다 — loop 전환에 진입이 잘린다`)
     // 마운트 — 웹은 항상(설정 없음 · 2026-10-28 사용자 판정) · GUI 는 설정 탭 값
     assert.ok(!existsSync(join(REPO_ROOT_PATH, 'frontend/src/lib/ambientPref.ts')), '웹에 끄는 설정이 생겼다(웹은 항상 켜짐)')
     const main = stripTs(atRead('frontend/src/routes/Main.tsx'))

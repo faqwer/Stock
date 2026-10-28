@@ -331,15 +331,19 @@ ${appGroups.map((g) => `  .${animCls(g.id)} {\n    animation: ${anim(g)} !import
   // 경선: 인트로 마지막 위상(ph + 80°)에서 MER_V °/s 로 반 바퀴(|cos| 주기 180°)
   const MER_V = 15, merSec = 180 / MER_V
   const merKf = (ph0) => Array.from({ length: 21 }, (_, i) => `  ${i * 5}% {\n    transform: scaleX(${r2(Math.max(0.02, Math.abs(Math.cos(((ph0 + i * 9) * Math.PI) / 180))))});\n  }`).join('\n')
-  const STAGE_SCALE = 1.9, PUMP_MS = 900
+  // 장면은 1 → 1.1×S → S 로 펌핑(PUMP_MS) · 화면(헤더 포함 셸 전체)은 장면이 1.1×S 에서 S 로 내려앉기 시작할 때(PEAK) 0.8·투명 → 1·불투명으로 들어온다
+  const STAGE_SCALE = 1.9, PUMP_MS = 900, PEAK = 0.55, SCREEN_MS = 600
+  const SCREEN_DELAY = Math.round(PUMP_MS * PEAK), ENTER_MS = Math.max(PUMP_MS, SCREEN_DELAY + SCREEN_MS)
   const ambCss = `/*
  * 배경 효과(Ambient) — 시작 인트로 마지막 장면을 이어받는 반복 배경 · 라이트·다크 전용(엑셀 없음) · 헤더에서 끈다.
  * ⚠️ 생성 파일이다 — 손으로 고치지 말고 design/intro-cyber/generate.mjs 를 고쳐 다시 만든다(두 트리 동일).
  * 연속성: 장면은 인트로 오버레이(.svg)와 같은 크기·위치이고, 정지 자세(hold)는 인트로의 마지막 키프레임이다.
  *   반복 동작은 그 값에서 시작한다 — HUD ${hudR}°·${r2(hudV0)}°/s → ${HUD_V1}°/s · 궤도 ${orbR}°·${r2(orbV)}°/s · 경선 위상 ${MER.map((p) => p + 80).join('·')}° → ${MER_V}°/s.
- * 단계(data-phase): hold = 인트로가 덮고 있다(정지 자세 · 본문 0.8) → enter = 인트로가 걷혔다(본문·장면 함께 펌핑 ${PUMP_MS}ms) → loop.
+ * 단계(data-phase): hold = 인트로가 덮고 있다(정지 자세 · 화면 0.8·투명) → enter = 인트로가 걷혔다(장면 1 → ${r2(STAGE_SCALE * 1.1)} → ${STAGE_SCALE} 펌핑 ${PUMP_MS}ms ·
+ *   장면이 내려앉기 시작하는 ${SCREEN_DELAY}ms 에 화면이 0.8·투명 → 1·불투명 ${SCREEN_MS}ms) → loop(${ENTER_MS}ms 뒤).
  * 규칙(G-AT7): transform·opacity 만 애니메이션 · 색은 --intro-*·--ambient-* 토큰뿐 · 입력을 받지 않는다(pointer-events none).
- * 펌핑 대상은 본문([data-shell-body] = 레일+패널)뿐이다 — 헤더(안전 표시·배너)는 움직이지 않는다(G-AT2 ⓐ).
+ * 들어오기 대상은 셸 전체([data-shell] · 헤더 포함 — 2026-10-28 사용자 판정 · G-AT2 ⓐ 의 예외는 이 1회 진입뿐이다).
+ *   인트로가 처음 2초 동안 헤더를 이미 덮고 있어 안전 표시가 안 보이는 시간이 새로 생기지 않는다. 진입 뒤에는 움직이지 않는다.
  * OS 동작 줄이기는 index.css 전역 reduce 블록이 그대로 즉시화한다(인트로와 달리 예외 없음 → 정지 배경).
  */
 .root {
@@ -409,13 +413,14 @@ ${shapeRules(false).flatMap(([sel, d]) => sel.split(' ').map((n) => `.${camel(n)
 /* 정지 자세 = 인트로 마지막 키프레임(t=${T}) */
 ${appGroups.map((g) => [g, poseOf(fin(g.id))]).filter(([, d]) => d.length).map(([g, d]) => `.${animCls(g.id)} {\n${d.map((x) => '  ' + x + ';').join('\n')}\n}`).join('\n')}
 
-/* ── 들어오기: 인트로가 걷히는 순간 본문·장면이 함께 펌핑하고 색이 피어오른다 ── */
-:global(html[data-ambient-phase='hold']:not([data-theme='excel'])) :global([data-shell-body]) {
+/* ── 들어오기: 인트로가 걷히면 장면이 펌핑하고 색이 피어오른다 · 장면이 내려앉기 시작할 때 화면이 들어온다 ── */
+:global(html[data-ambient-phase='hold']:not([data-theme='excel'])) :global([data-shell]) {
   transform: scale(0.8);
+  opacity: 0;
 }
 
-:global(html[data-ambient-phase='enter']:not([data-theme='excel'])) :global([data-shell-body]) {
-  animation: ambientPumpBody ${PUMP_MS}ms linear 1;
+:global(html[data-ambient-phase='enter']:not([data-theme='excel'])) :global([data-shell]) {
+  animation: ambientEnterShell ${SCREEN_MS}ms cubic-bezier(0.16, 1, 0.3, 1) ${SCREEN_DELAY}ms 1 backwards;
 }
 
 .root[data-phase='enter'] .stage {
@@ -473,17 +478,14 @@ ${P.slice(0, -1).map((_, i) => `.root:not([data-phase='hold']) .gSeg${i + 1}`).c
 
 ${particles.map((p, i) => `.root:not([data-phase='hold']) .${animCls(p.id)} {\n  animation: ambientRise 7s ease-out ${r2(((i * 2.9) % 7) + 0.5)}s infinite backwards;\n}`).join('\n\n')}
 
-@keyframes ambientPumpBody {
-  0% {
+@keyframes ambientEnterShell {
+  from {
     transform: scale(0.8);
-    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    opacity: 0;
   }
-  55% {
-    transform: scale(1.1);
-    animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
-  }
-  100% {
+  to {
     transform: scale(1);
+    opacity: 1;
   }
 }
 
@@ -493,7 +495,7 @@ ${particles.map((p, i) => `.root:not([data-phase='hold']) .${animCls(p.id)} {\n 
     opacity: 1;
     animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
   }
-  55% {
+  ${r2(PEAK * 100)}% {
     transform: scale(${r2(STAGE_SCALE * 1.1)});
     animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
   }
@@ -606,7 +608,7 @@ ${merKf(ph + 80)}
     const a = t.indexOf('      <svg className={styles.svg}'), b = t.indexOf('      </svg>', a)
     if (a < 0 || b < 0) throw new Error(`${f}: svg 블록을 찾지 못했다`)
     t = t.slice(0, a) + `      <svg className={styles.svg} viewBox="0 0 400 400" preserveAspectRatio="xMidYMid meet">\n        <g transform="translate(200 200)">\n${jsx.replace(/ data-intro="[a-z]+"/g, '')}\n        </g>\n` + t.slice(b)
-    t = t.replace(/^export const AMBIENT_PUMP_MS = \d+$/m, `export const AMBIENT_PUMP_MS = ${PUMP_MS}`)
+    t = t.replace(/^export const AMBIENT_ENTER_MS = \d+$/m, `export const AMBIENT_ENTER_MS = ${ENTER_MS}`)
     writeFileSync(f, t)
   }
   console.log('app updated')
