@@ -26805,10 +26805,18 @@ function bkAssertBody(body, name, { trade = false } = {}) {
           if (introCss.includes(rel) || flashCss.includes(rel) || ambientCss.includes(rel)) continue
           // 유리 요소 자기 페이드(2026-10-28) — 조상 opacity 는 블러를 끊으므로 유리(backdrop-filter) 규칙만
           // `animation: var(--glass-fade, none)` 을 갖는다(값은 TabShell·Ambient 만 넣는다) · 전역 keyframes 는 index.css 의 glassIn·glassOut 뿐
+          // 예외 1건 — GUI 제어 탭 상단 칩 줄(`.badges` · 카드 밖 · 2026-10-28 사용자 보고 "인트로 뒤 혼자 먼저 보인다").
+          //   유리가 아니어도 되는 근거는 **그 안에 블러가 없다**는 것뿐이라, 같은 파일의 `.badge*` 규칙에 backdrop-filter 가 생기면 빨강이다.
+          const fadeOk = (sel) => rel === 'gui/renderer/src/components/Settings.module.css' && sel === '.badges'
+          if (rel === 'gui/renderer/src/components/Settings.module.css') {
+            for (const m of s.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+              if (/^\s*\.badge/.test(m[1])) assert.ok(!/backdrop-filter/.test(m[2]), `${rel}: ${m[1].trim()} — 칩에 블러가 생겼다(.badges 페이드가 그 블러를 끊는다)`)
+            }
+          }
           let rest = s
           for (const m of s.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
             if (!/animation:\s*var\(--glass-fade, none\);/.test(m[2])) continue
-            assert.match(m[2], /backdrop-filter:\s*var\(--card-blur\)/, `${rel}: ${m[1].trim()} — 유리가 아닌 규칙의 자기 페이드`)
+            if (!fadeOk(m[1].trim())) assert.match(m[2], /backdrop-filter:\s*var\(--card-blur\)/, `${rel}: ${m[1].trim()} — 유리가 아닌 규칙의 자기 페이드`)
             rest = rest.replace(m[0], m[0].replace(/animation:\s*var\(--glass-fade, none\);/, ''))
           }
           if ([AT.cssWeb, AT.cssGui].includes(rel)) {
