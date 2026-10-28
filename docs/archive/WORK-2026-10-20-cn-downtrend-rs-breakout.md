@@ -1,8 +1,8 @@
 # 스펙: 후보 CN — 하락장 전용 상대강도 변동성 돌파 (`downtrend-rs-breakout`)
 
-> **상태:** ✅ **CN-1 커밋 `2f7b066`(리뷰 차단 1 해소 후 재리뷰 차단 0) · CN-2 커밋 `e198bae`(리뷰 차단 1 해소) · CN-3 문서는 CN-1 에 포함** · ✅ mini_pc 배포(2026-10-20) · 🔬 **10-21 첫 하락장 관측: §10 ①② 통과 · ③ 실패(계획 후보 0 — 정원 2가 뒤에서 제외될 후보에 먼저 소진 · 후보 `CQ`)** · ⏳ `CQ` 뒤 ③~⑥ 재관측(백로그 대장 `CN` 행) → 아카이브 · (2026-10-28: ①②③⑤ 통과 · ④ 대상 소멸(`CU`) · **남은 것 ⑥ 하나**) · CN-0 분석(선택 · 병행) · 🚨 리스크 로직 · 확정 설계 변경(운영 규칙 3 · 2026-10-20 사용자 승인) · 판정 완료 Q1~Q10 · 크기 **M**
+> **상태:** ✅ **종결 2026-10-28** — §10 ①②③⑤ 실물 통과 · ④ 대상 소멸(`CU`) · ⑥ **발생 시 확인**으로 전환(사용자 판정 2026-10-28 — 로직은 `G-N5` 등 게이트가 덮는다 · 일부러 끄면 M1-S 관측이 멈춘다) · ✅ **CN-1 커밋 `2f7b066`(리뷰 차단 1 해소 후 재리뷰 차단 0) · CN-2 커밋 `e198bae`(리뷰 차단 1 해소) · CN-3 문서는 CN-1 에 포함** · ✅ mini_pc 배포(2026-10-20) · 🔬 **10-21 첫 하락장 관측: §10 ①② 통과 · ③ 실패(계획 후보 0 — 정원 2가 뒤에서 제외될 후보에 먼저 소진 · 후보 `CQ`)** · ⏳ `CQ` 뒤 ③~⑥ 재관측(백로그 대장 `CN` 행) → 아카이브 · (2026-10-28: ①②③⑤ 통과 · ④ 대상 소멸(`CU`) · **남은 것 ⑥ 하나**) · CN-0 분석(선택 · 병행) · 🚨 리스크 로직 · 확정 설계 변경(운영 규칙 3 · 2026-10-20 사용자 승인) · 판정 완료 Q1~Q10 · 크기 **M**
 >
-> 📝 **후속 `CN-4` 하락장 매핑** — 켜기/끄기·우선순위를 `settings.downtrend_strategy_keys` 로 옮긴다(허용 목록 ∩ 매핑 · 상한 상수 불변 · Q8 의 저장 위치만 변경): [§14](#14-후속--cn-4-하락장-매핑) · [스펙](archive/WORK-2026-10-20-cn4-downtrend-mapping.md)
+> 📝 **후속 `CN-4` 하락장 매핑** — 켜기/끄기·우선순위를 `settings.downtrend_strategy_keys` 로 옮긴다(허용 목록 ∩ 매핑 · 상한 상수 불변 · Q8 의 저장 위치만 변경): [§14](#14-후속--cn-4-하락장-매핑) · [스펙](WORK-2026-10-20-cn4-downtrend-mapping.md)
 >
 > **사용자 요청(2026-10-20 원문):** *"하락장 상대강도 변동성 돌파로 스펙 잡아줘. 당일에 매도 안 해도 되니 익절·손절에서 매도하게 하자. 매수는 1~2종목."*
 >
@@ -96,7 +96,7 @@
    ⓒ 그 밖 → `{ list: [{strategy: s, key}], warnings: [], regimeMaxPositions: DOWNTREND_MAX_POSITIONS, regimeExposurePct: DOWNTREND_EXPOSURE_PCT }`.
 2. ⛔ `REGIME_PREFIX` 에 DOWNTREND 를 넣지 마라 — `loadSettings:261-266` 의 승계 루프가 `downtrend_strategy_keys` 부재 파일에서 `null` 을 내 **전 국면 활성 전략 결정이 실패**한다.
 3. ⛔ `settings.downtrend_*` 키를 만들지 마라(Q8 ★) — 설정·미러·동기화·0017 FK 트리거 4곳이 함께 바뀐다. on/off 는 전략 `active`·`allow_new_entry` 가 이미 소유한다.
-   > ⚠️ **CN-4 로 대체됨(2026-10-20)** — R1-1 ⓑ·R1-3 의 on/off 원천은 하락장 매핑 `settings.downtrend_strategy_keys`(허용 목록 `DOWNTREND_ELIGIBLE_KEYS` ∩ 매핑 · `active` 는 거울 · 엔진은 AND)로 옮겨졌다. 상한·노출 설정 키(`downtrend_max_positions`·`_exposure_pct`)를 만들지 않는다는 절반은 유지. 상세는 [CN-4 스펙](archive/WORK-2026-10-20-cn4-downtrend-mapping.md) R1·§4.1.
+   > ⚠️ **CN-4 로 대체됨(2026-10-20)** — R1-1 ⓑ·R1-3 의 on/off 원천은 하락장 매핑 `settings.downtrend_strategy_keys`(허용 목록 `DOWNTREND_ELIGIBLE_KEYS` ∩ 매핑 · `active` 는 거울 · 엔진은 AND)로 옮겨졌다. 상한·노출 설정 키(`downtrend_max_positions`·`_exposure_pct`)를 만들지 않는다는 절반은 유지. 상세는 [CN-4 스펙](WORK-2026-10-20-cn4-downtrend-mapping.md) R1·§4.1.
 
 **R2 진입 조건 (`strategyRules['downtrend-rs-breakout']`).**
 - `requiredIndicators: ['rs20', 'rs60', 'prevClose', 'sma20', 'prevHigh', 'prevLow']`
@@ -350,7 +350,7 @@
 
 ## 14. 후속 — CN-4 하락장 매핑
 
-분량 때문에 별도 파일: [`WORK-2026-10-20-cn4-downtrend-mapping.md`](archive/WORK-2026-10-20-cn4-downtrend-mapping.md). 이 스펙에 닿는 변경만 요약한다(⛔ Q1~Q10 판정은 그대로):
+분량 때문에 별도 파일: [`WORK-2026-10-20-cn4-downtrend-mapping.md`](WORK-2026-10-20-cn4-downtrend-mapping.md). 이 스펙에 닿는 변경만 요약한다(⛔ Q1~Q10 판정은 그대로):
 - **R1-1 ⓑ·R1-3·Q8 의 "켜고 끄는 자리 = 전략 행 `active`"** → `settings.downtrend_strategy_keys`(하락장 매핑 · 허용 목록 `DOWNTREND_ELIGIBLE_KEYS` ∩ 매핑). `active` 는 매핑의 거울이 되고 엔진은 둘의 AND 로 판정한다. 상한·노출은 계속 상수(`settings.downtrend_max_positions`·`_exposure_pct` 는 만들지 않는다).
 - §1 판정 지점 P1~P6 이 "키 리터럴 1개" → "허용 목록 ∩ 매핑" 으로 바뀐다(CN-4 §1 표). `0031` CHECK 는 무변경 · 새 마이그레이션 `0032`(settings 컬럼 1개).
 - 이행은 배포된 이 스펙의 켜짐/꺼짐(`active`)을 그대로 매핑으로 옮긴다(CN-4 §4.1).
@@ -364,3 +364,4 @@
 
 - ✅ **④ 트리거 상향 로그 → 대상 소멸(`CU` · 사용자 판정 2026-10-28).** `CU` 이후 2단계 계획의 LW 계열 기준가가 `ceilToTick(당일 시가 + 전일 레인지×0.5)` 라, 데몬의 장중 재판정(`resolveIntradayTrigger`)이 같은 시가에서 같은 값을 낸다 → `engine/daemon.mjs` 의 *"장중 트리거 상향"* 줄(`cc !== c` 일 때만)은 구조적으로 나오지 않는다(`CT` 실물이 `CU` 로 닫힌 것과 같은 이유). 10-28 하락장 진입일 관측: `000100` 계획 trigger 81,200 그대로 진입(09:03·09:17 주문 미체결 0주 확정 → 09:32 재주문 → 09:34 12주 @81,200 체결) · 데몬 로그 "트리거"·"상향" 0건 · `INTRADAY_TRIGGER_SKIP` 0 · *maxPrice 초과* 0.
 - ⏳ 남은 것: ⑥ `active:false` DOWNTREND 날 현행과 동일.
+- ✅ **⑥ `active:false` DOWNTREND 날 → 발생 시 확인 (사용자 판정 2026-10-28).** 일부러 끄지 않는다 — 끄면 그날 1단계 후보 0 이라 `M` M1-S 섀도 관측이 멈추고 이 전략 표본도 끊긴다. 회귀 로직은 게이트(`G-N5` 비활성·부재 → 빈 목록·무경고)가 덮는다. 사용자가 실제로 매핑에서 뺀 하락장 날이 오면 1단계 KIS 0 · 빈 계획 · 현행 문구를 본다(백로그 대장 ⑤). → **CN 종결·아카이브.**
