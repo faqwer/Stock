@@ -263,8 +263,10 @@
   flex-wrap: wrap;
   gap: 0.5rem;
   align-items: center;
-  /* 헤더·데몬 제어 패널이 쓰는 24px 세로 리듬에 맞춘다 — 없으면 바로 아래 패널에 붙는다. */
-  margin-bottom: 24px;
+  /* 바로 아래 데몬 제어 패널과의 간격 — 24px 은 칩 한 줄에 비해 넓었다(2026-10-28 사용자 보고). */
+  margin-bottom: 0.75rem;
+  /* 카드 밖 칩이라 유리 요소처럼 앱 첫 진입·탭 전환 페이드를 직접 받는다 — 없으면 인트로 뒤 혼자 먼저 보인다. */
+  animation: var(--glass-fade, none);
 }
 
 .badge {
