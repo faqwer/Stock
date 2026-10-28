@@ -2,7 +2,7 @@
 
 > 상태: ✅ **구현·리뷰(차단 0)·커밋 완료 `329dee0` · ✅ 실물 통과 2026-10-27(mini_pc) → 종결** · 사용자 판정 Q1~Q4 확정(아래 Q 절) · `G-CV1~5` ✅ · 역주입 6종 확인
 > 원천: 사용자 계획 — `live` 전환을 **소액(예수금 10만 원 수준)** 으로 시작 · ⚠️ **`live` 전환 자체는 승인 없음** — 이 스펙은 그 대비다.
-> 선례: [`CL`](../WORK-2026-10-14-cl-strategy-capacity-holdings.md) R8(1단계 *"빼지 말고 뒤로 미루기"*) · [`CQ`](WORK-2026-10-21-cq-satellite-quota-after-checks.md)(2단계 `fillSatellites`) · [`CU`](../WORK-2026-10-21-cu-lw-open-based-plan.md)(LW 기준가 = 당일 시가)
+> 선례: [`CL`](../WORK-2026-10-14-cl-strategy-capacity-holdings.md) R8(1단계 *"빼지 말고 뒤로 미루기"*) · [`CQ`](WORK-2026-10-21-cq-satellite-quota-after-checks.md)(2단계 `fillSatellites`) · [`CU`](WORK-2026-10-21-cu-lw-open-based-plan.md)(LW 기준가 = 당일 시가)
 > 🚨 리스크 로직 인접(진입 후보 순서) · 손실 방향 변화 0(진입 0 → 진입 가능 방향만)
 
 ## 스펙: 1단계 컷 앞 정렬에 "1주 매수 가능" 축을 더한다
