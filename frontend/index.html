@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <!-- vite.config.ts의 base:'./'와 맞춘 상대경로 — 하위 경로 배포에서도 찾도록. -->
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <!-- 홈 화면 앱(크롬 설치)을 standalone 으로 연다 — manifest 가 없으면 크롬이 제목·주소 줄을 얹는다. -->
+    <link rel="manifest" href="./manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <title>자동매매 모니터</title>
