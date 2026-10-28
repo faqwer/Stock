@@ -5,12 +5,21 @@
  *
  * 재생 조건: `key` 가 바뀌고 `ready` 일 때만(폴링으로 데이터가 갱신돼도 key 는 같아 재생 0).
  * 항상 재생한다(사용자 판정 2026-10-26 · 효과 메뉴 제거 — 옵션·OS reduce 로 끄지 않는다).
+ * 화면이 들어오는 중이면 다 들어온 뒤에 시작한다(2026-10-28 사용자 판정) — 탭 전환 진입(TabShell 의 `data-entering`)·
+ * 앱 첫 진입(배경 효과의 `<html data-ambient-phase>` hold/enter). 그동안은 가려 둔다(폭 0).
  */
 import { useId, useLayoutEffect, useRef } from 'react'
 
 export const REVEAL_MS = 3000
 /** 클립 사각형 여백(viewBox 단위) — 가장자리 선·마커 반쪽이 잘리지 않게 */
 export const REVEAL_PAD = 8
+/** 진입 대기 상한 — 표식이 안 지워져도(animationend 유실 등) 차트가 끝내 안 그려지는 일이 없게 */
+export const ENTRY_WAIT_MAX_MS = 3000
+
+/** 화면이 들어오는 중인가 — 탭 진입 표식(가장 가까운 조상) 또는 앱 첫 진입 단계. */
+function entering(el: Element): boolean {
+  return el.closest('[data-entering]') != null || /^(hold|enter)$/.test(document.documentElement.getAttribute('data-ambient-phase') ?? '')
+}
 
 /** 재생 기억 — "마지막으로 그린 key". 호출부가 넘기면 그 객체가, 없으면 훅 안 ref 가 소유한다. */
 export interface RevealMemory {
@@ -37,8 +46,19 @@ export function useChartReveal(key: string, ready: boolean, vbW: number, memory?
     if (!ready || !rect || mem.current === key) return
     revealingRef.current = true
     rect.setAttribute('width', '0') // 첫 페인트 전에 가린다(전체가 번쩍였다 사라지는 것 방지)
-    const t0 = performance.now()
+    let t0 = 0
     let raf = 0
+    let started = false
+    let mo: MutationObserver | null = null
+    let wait = 0
+    const start = () => {
+      if (started) return
+      started = true
+      mo?.disconnect()
+      window.clearTimeout(wait)
+      t0 = performance.now()
+      raf = requestAnimationFrame(step)
+    }
     const step = (now: number) => {
       const p = Math.min(1, (now - t0) / REVEAL_MS)
       rect.setAttribute('width', String(fullW * (1 - (1 - p) * (1 - p) * (1 - p))))
@@ -49,8 +69,21 @@ export function useChartReveal(key: string, ready: boolean, vbW: number, memory?
         mem.current = key
       }
     }
-    raf = requestAnimationFrame(step)
+    if (entering(rect)) {
+      // 표식이 지워지는 순간(탭 진입 끝 · 배경 효과 loop)을 본다 — 폴링 없음
+      mo = new MutationObserver(() => {
+        if (!entering(rect)) start()
+      })
+      const host = rect.closest('[data-entering]')
+      if (host) mo.observe(host, { attributes: true, attributeFilter: ['data-entering'] })
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-ambient-phase'] })
+      wait = window.setTimeout(start, ENTRY_WAIT_MAX_MS)
+    } else {
+      start()
+    }
     return () => {
+      mo?.disconnect()
+      window.clearTimeout(wait)
       cancelAnimationFrame(raf)
       revealingRef.current = false
       rect.setAttribute('width', String(fullW))

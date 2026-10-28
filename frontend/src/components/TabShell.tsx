@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { Component, useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import styles from './TabShell.module.css'
 
 export interface TabDef {
@@ -55,6 +55,9 @@ export function TabShell({ header, banners, tabs, active, onChange, override }: 
   // 진입 애니메이션(AT-2) — 최초 표시(인트로와 겹침)는 면제하고, **첫 탭 전환 이후의 노드**에만
   // 클래스를 붙인다. 클래스는 노드 생성 시점부터 있고(key 변경 = 새 노드 → 1회 재생) 이후 리렌더
   // (1초 갱신 등)에서도 유지되므로 진행 중인 애니메이션이 끊기거나 재시작하지 않는다.
+  // `data-entering` 은 진입이 끝나면(animationend) DOM 에서 직접 지운다 — 차트 그리기(useChartReveal)가
+  // 이 표식이 사라질 때까지 기다린다(2026-10-28 사용자 판정: 화면 안 애니메이션은 화면이 다 나온 뒤).
+  // React 는 같은 값('')을 다시 쓰지 않으므로 지운 표식이 리렌더로 되살아나지 않는다.
   const panelKey = override != null ? 'override' : (current?.key ?? '')
   const firstKey = useRef(panelKey)
   const switched = useRef(false)
@@ -99,12 +102,19 @@ export function TabShell({ header, banners, tabs, active, onChange, override }: 
           // 가능한 자식이 없는 탭에서 특히. 패널 자신이 포커스를 받으면 방향키가 듣는다.
           tabIndex={0}
         >
-          <div
-            key={panelKey}
-            className={`${styles.panelInner} ${override == null && current?.fill ? styles.panelFill : ''} ${entering ? styles.panelEnter : ''}`}
-          >
-            {override ?? current?.render()}
-          </div>
+          <ExitSnapshot swapKey={panelKey} panelRef={panelRef}>
+            <div
+              key={panelKey}
+              className={`${styles.panelInner} ${override == null && current?.fill ? styles.panelFill : ''} ${entering ? styles.panelEnter : ''}`}
+              data-panel-inner=""
+              data-entering={entering ? '' : undefined}
+              onAnimationEnd={(e) => {
+                if (e.target === e.currentTarget) e.currentTarget.removeAttribute('data-entering')
+              }}
+            >
+              {override ?? current?.render()}
+            </div>
+          </ExitSnapshot>
         </div>
       </div>
     </div>
@@ -249,4 +259,58 @@ function useRailDrag<T extends HTMLElement>(enabled: boolean) {
   }, [enabled])
 
   return ref
+}
+
+interface ExitSnap {
+  clone: HTMLElement
+  top: number
+  height: number
+}
+
+/**
+ * 탭 전환의 사라지는 화면(2026-10-28 사용자 판정) — React 는 key 가 바뀌면 옛 화면을 바로 지우므로,
+ * 지우기 **직전**(getSnapshotBeforeUpdate · 클래스에만 있는 생명주기)에 옛 화면 DOM 을 복제해 두고
+ * 커밋 뒤 패널 위에 얹어 `.panelExit` 로 내보낸 다음 지운다.
+ * ★ 복제본은 그림일 뿐이다 — 컴포넌트를 다시 그리지 않으므로 조회·폴링·타이머가 새로 돌지 않는다.
+ *   입력·보조기술에서 빠진다(inert · aria-hidden · pointer-events none) · 문서 id 는 지운다(같은 id 가 둘이 되지 않게).
+ * ★ 스크롤 위치를 보존한다 — 패널은 새 탭에서 맨 위로 되감기므로 복제본을 옛 scrollTop 만큼 올려 붙인다.
+ */
+class ExitSnapshot extends Component<{ swapKey: string; panelRef: RefObject<HTMLDivElement | null>; children: ReactNode }> {
+  getSnapshotBeforeUpdate(prev: Readonly<{ swapKey: string }>): ExitSnap | null {
+    if (prev.swapKey === this.props.swapKey) return null
+    const panel = this.props.panelRef.current
+    const inner = panel?.querySelector<HTMLElement>(':scope > [data-panel-inner]')
+    if (!panel || !inner) return null
+    return { clone: inner.cloneNode(true) as HTMLElement, top: panel.scrollTop, height: panel.clientHeight }
+  }
+
+  componentDidUpdate(_p: unknown, _s: unknown, snap: ExitSnap | null) {
+    const panel = this.props.panelRef.current
+    if (!snap || !panel) return
+    const { clone } = snap
+    // 옛 화면이 아직 들어오는 중이었어도 복제본에서 진입을 다시 재생하지 않는다
+    clone.className = clone.className.replace(styles.panelEnter, '')
+    clone.removeAttribute('data-entering')
+    clone.removeAttribute('data-panel-inner')
+    // SVG 리소스(clipPath 등) id 는 남긴다 — 지우면 그 참조가 깨져 사라지는 동안 차트가 통째로 안 그려진다(원본은 커밋 때 이미 지워져 겹치지 않는다)
+    for (const n of clone.querySelectorAll('[id]:not(clipPath, linearGradient, radialGradient, pattern, mask, marker, filter)')) n.removeAttribute('id')
+    clone.style.marginTop = `${-snap.top}px`
+    const wrap = document.createElement('div')
+    wrap.className = styles.panelExit
+    wrap.style.height = `${snap.height}px`
+    wrap.setAttribute('aria-hidden', 'true')
+    wrap.setAttribute('inert', '')
+    wrap.append(clone)
+    panel.append(wrap)
+    const done = () => wrap.remove()
+    wrap.addEventListener('animationend', (e) => {
+      if (e.target === wrap) done()
+    })
+    // animationend 를 놓쳐도(탭이 숨겨진 사이 등) 복제본이 남지 않게
+    window.setTimeout(done, 1000)
+  }
+
+  render() {
+    return this.props.children
+  }
 }

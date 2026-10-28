@@ -26728,7 +26728,7 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     }
   })
 
-  check('G-AT1 ⓑ --motion-* 토큰 3종이 두 index.css 에서 같은 값', () => {
+  check('G-AT1 ⓑ --motion-* 토큰 4종이 두 index.css 에서 같은 값 · 탭 전환 사라짐 200ms · 나타남 300ms(2026-10-28 사용자 판정)', () => {
     const grab = (f) => {
       const m = {}
       for (const x of atRead(f).matchAll(/^\s*(--motion-[a-z-]+):\s*([^;]+);/gm)) m[x[1]] = x[2].trim()
@@ -26736,8 +26736,10 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     }
     const w = grab(AT.cssWeb)
     const g = grab(AT.cssGui)
-    assert.deepEqual(Object.keys(w).sort(), ['--motion-ease', '--motion-tab-ms', '--motion-tab-shift'])
+    assert.deepEqual(Object.keys(w).sort(), ['--motion-ease', '--motion-tab-exit-ms', '--motion-tab-ms', '--motion-tab-shift'])
     assert.deepEqual(w, g)
+    assert.equal(w['--motion-tab-exit-ms'], '200ms', '사라짐 0.2초')
+    assert.equal(w['--motion-tab-ms'], '300ms', '나타남 0.3초')
   })
 
   check('G-AT1 ⓒ 효과 메뉴·모션 옵션 0건 — 파일 부재 · 두 트리 소스에 MotionMenu·motionPrefs·옵션 키 0건 (사용자 판정 2026-10-26 · 항상 재생)', () => {
@@ -26776,7 +26778,7 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     }
   })
 
-  check('G-AT2 ⓑ tabEnter 는 .panelEnter(panelInner 계열)에만 · 전체 CSS 의 모션 선언은 그것뿐 · both/forwards 0건 · 토큰 참조 · 두 벌 동형', () => {
+  check('G-AT2 ⓑ 탭 전환은 .panelEnter(tabEnter · 사라짐 뒤 지연)·.panelExit(tabExit 복제본)에만 · 전체 CSS 의 모션 선언은 그것뿐 · forwards 는 복제본만 · 방향은 레일 위치 · 토큰 참조 · 두 벌 동형', () => {
     const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
     const walk = (d, out = []) => {
       for (const n of readdirSync(d)) {
@@ -26805,12 +26807,21 @@ function bkAssertBody(body, name, { trade = false } = {}) {
           continue
         }
         const decls = [...s.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /(^|[\s;{])animation(-name)?\s*:/.test(m[2]))
-        assert.equal(decls.length, 1, `${p}: animation 규칙은 .panelEnter 1건`)
-        assert.match(decls[0][1], /^\s*\.panelEnter\s*$/, `${p}: animation 은 .panelEnter 에만`)
-        assert.match(decls[0][2], /animation:\s*tabEnter var\(--motion-tab-ms\) var\(--motion-ease\) backwards\s*;/, `${p}: 토큰·backwards`)
-        assert.ok(!/\b(both|forwards)\b/.test(decls[0][2]), `${p}: both/forwards 금지`)
-        assert.equal((s.match(/@keyframes/g) || []).length, 1, `${p}: @keyframes 1건`)
-        assert.match(s, /@keyframes tabEnter\s*\{\s*from\s*\{\s*opacity:\s*0;\s*transform:\s*translateY\(var\(--motion-tab-shift\)\);\s*\}\s*to\s*\{\s*opacity:\s*1;\s*transform:\s*none;\s*\}\s*\}/, `${p}: keyframes 본문`)
+        assert.deepEqual(decls.map((d) => d[1].trim()).sort(), ['.panelEnter', '.panelExit'], `${p}: animation 규칙은 .panelEnter·.panelExit 2건`)
+        const body = (sel) => decls.find((d) => d[1].trim() === sel)[2]
+        // 나타남: 사라짐이 끝난 뒤(지연 = exit) · backwards(종료 후 transform 이 남지 않게 — position:fixed 기준 상자 보호)
+        assert.match(body('.panelEnter'), /animation:\s*tabEnter var\(--motion-tab-ms\) var\(--motion-ease\) var\(--motion-tab-exit-ms\) backwards\s*;/, `${p}: 진입 토큰·지연·backwards`)
+        assert.ok(!/\b(both|forwards)\b/.test(body('.panelEnter')), `${p}: 진입 both/forwards 금지`)
+        // 사라짐: 복제본만 forwards(끝 프레임 번쩍 방지 · 복제본은 animationend 에 지워진다) · 입력 0
+        assert.match(body('.panelExit'), /animation:\s*tabExit var\(--motion-tab-exit-ms\) cubic-bezier\(0\.4, 0, 1, 1\) forwards\s*;/, `${p}: 사라짐 토큰·가속 곡선·forwards`)
+        assert.match(body('.panelExit'), /pointer-events:\s*none/, `${p}: 복제본 입력 0`)
+        assert.equal((s.match(/@keyframes/g) || []).length, 2, `${p}: @keyframes 2건`)
+        assert.match(s, /@keyframes tabEnter\s*\{\s*from\s*\{\s*opacity:\s*0;\s*transform:\s*translate\(var\(--tab-dx\), var\(--tab-dy\)\);\s*\}\s*to\s*\{\s*opacity:\s*1;\s*transform:\s*none;\s*\}\s*\}/, `${p}: tabEnter 본문`)
+        assert.match(s, /@keyframes tabExit\s*\{\s*from\s*\{\s*opacity:\s*1;\s*transform:\s*none;\s*\}\s*to\s*\{\s*opacity:\s*0;\s*transform:\s*translate\(var\(--tab-dx\), var\(--tab-dy\)\);\s*\}\s*\}/, `${p}: tabExit 본문`)
+        // 방향(2026-10-28 사용자 판정): 아래 레일 = 세로(아래로 사라짐·아래에서 올라옴) · 옆 레일(≥1024px) = 가로(왼쪽으로 사라짐·왼쪽에서 들어옴)
+        assert.match(s, /^\.panel\s*\{[^}]*--tab-dx:\s*0px;\s*--tab-dy:\s*var\(--motion-tab-shift\);/m, `${p}: 아래 레일 세로`)
+        const wide = s.slice(s.indexOf('@media (min-width: 1024px) {\n  .body'))
+        assert.match(wide, /\.panel\s*\{[^}]*--tab-dx:\s*calc\(-1 \* var\(--motion-tab-shift\)\);\s*--tab-dy:\s*0px;/, `${p}: 옆 레일 가로`)
       }
     }
     // TSX: 최초 렌더 면제(prevKey null) + key 로 재마운트 + 클래스는 entering 일 때만 · 두 벌 동일
@@ -26818,10 +26829,26 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     assert.equal(ts[0], ts[1], 'TabShell.tsx 두 벌 동일')
     assert.match(ts[0], /if \(panelKey !== firstKey\.current\) switched\.current = true\s*\n\s*const entering = switched\.current/)
     assert.ok(!/prevKey/.test(ts[0]), 'prevKey 비교 복귀 금지(진행 중 애니메이션 끊김)')
-    assert.equal((ts[0].match(/styles\.panelEnter/g) || []).length, 1, 'styles.panelEnter 는 1건')
+    assert.equal((ts[0].match(/styles\.panelEnter/g) || []).length, 2, 'styles.panelEnter 는 진입 노드 1건 + 사라짐 복제본에서 지우기 1건')
     const el = ts[0].match(/<div\s[^<>]*?key=\{panelKey\}[\s\S]*?>/)
     assert.ok(el, 'key={panelKey} 요소')
     assert.ok(el[0].includes('styles.panelEnter') && el[0].includes('styles.panelInner'), 'panelEnter 는 key 와 같은 panelInner 요소 안')
+    // 사라짐: 지우기 직전 스냅샷(getSnapshotBeforeUpdate)으로 옛 DOM 을 복제 — 다시 그리지 않는다(조회·폴링 재실행 0)
+    assert.match(ts[0], /<ExitSnapshot swapKey=\{panelKey\} panelRef=\{panelRef\}>\s*<div\s+key=\{panelKey\}/, 'keyed panelInner 는 ExitSnapshot 바로 안')
+    assert.match(ts[0], /getSnapshotBeforeUpdate\([^)]*\)[^{]*\{\s*if \(prev\.swapKey === this\.props\.swapKey\) return null/, '탭이 바뀔 때만 스냅샷')
+    assert.match(ts[0], /cloneNode\(true\)/, 'DOM 복제(다시 렌더 아님)')
+    assert.match(ts[0], /wrap\.setAttribute\('inert', ''\)/, '복제본 입력·포커스 0')
+    assert.match(ts[0], /clone\.className = clone\.className\.replace\(styles\.panelEnter, ''\)/, '복제본에서 진입 재생 금지')
+    assert.match(ts[0], /window\.setTimeout\(done, \d+\)/, 'animationend 유실 대비 제거 타이머')
+    // 화면 안 애니메이션은 진입이 끝난 뒤 — data-entering 은 진입 노드에만 · animationend 에 DOM 에서 지운다
+    assert.match(el[0], /data-entering=\{entering \? '' : undefined\}/, '진입 표식')
+    assert.match(ts[0], /if \(e\.target === e\.currentTarget\) e\.currentTarget\.removeAttribute\('data-entering'\)/, '진입 끝에 표식 제거(자식 애니메이션 무시)')
+    for (const f of ['frontend/src/lib/useChartReveal.ts', 'gui/renderer/src/shared/lib/useChartReveal.ts']) {
+      const h = atRead(f)
+      assert.match(h, /el\.closest\('\[data-entering\]'\) != null/, `${f}: 탭 진입 중이면 대기`)
+      assert.match(h, /data-ambient-phase/, `${f}: 앱 첫 진입 중이면 대기`)
+      assert.match(h, /window\.setTimeout\(start, ENTRY_WAIT_MAX_MS\)/, `${f}: 대기 상한`)
+    }
   })
 
   check('G-AT2 ⓒ reduce 전역 블록이 animation-duration 을 즉시화(두 index.css)', () => {
@@ -26893,19 +26920,38 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
     const mod = await import('data:text/javascript;base64,' + Buffer.from(prelude + hook + '\n// ' + Math.random()).toString('base64'))
     const rafs = []
     let cancelled = 0
-    globalThis.window = {}
+    const timers = []
+    const observers = []
+    globalThis.window = { setTimeout: (cb) => { timers.push(cb); return timers.length }, clearTimeout: () => {} }
+    globalThis.document = { documentElement: { getAttribute: () => null } }
+    globalThis.MutationObserver = class { constructor(cb) { this.cb = cb; this.on = true; observers.push(this) } observe() {} disconnect() { this.on = false } }
     globalThis.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length }
     globalThis.cancelAnimationFrame = () => { cancelled++ }
-    // 마운트 시뮬: 훅 호출(=새 refs) → rect 연결 → effect 실행 → cleanup 반환
-    const mount = (key, memory) => {
+    // 마운트 시뮬: 훅 호출(=새 refs) → rect 연결 → effect 실행 → cleanup 반환 · host 가 있으면 탭 진입 중(data-entering 조상)
+    const mount = (key, memory, host = null) => {
       globalThis.__rx = {}
       const h = mod.useChartReveal(key, true, 600, memory)
-      const rect = { w: null, setAttribute(n, v) { if (n === 'width') this.w = v } }
+      const rect = { w: null, host, setAttribute(n, v) { if (n === 'width') this.w = v }, closest() { return this.host } }
       h.rectRef.current = rect
       const cleanup = globalThis.__rx.effect()
       return { h, rect, cleanup }
     }
     try {
+      // 화면이 들어오는 중이면 기다린다(2026-10-28 사용자 판정) — 폭 0 으로 가린 채 rAF 0 · 표식이 지워지면 그때 시작
+      {
+        const r0 = rafs.length
+        const w = mount('W', { current: null }, {})
+        assert.equal(w.rect.w, '0', '진입 중에도 가려 둔다')
+        assert.equal(rafs.length, r0, '진입 중에는 그리기를 시작하지 않는다')
+        assert.equal(timers.length > 0, true, '대기 상한 타이머')
+        w.rect.host = null
+        observers.at(-1).cb()
+        assert.equal(rafs.length, r0 + 1, '진입 표식이 지워지면 시작한다')
+        observers.at(-1).cb()
+        assert.equal(rafs.length, r0 + 1, '두 번 시작하지 않는다')
+        w.cleanup()
+        rafs.length = r0
+      }
       // 완료 분기에서 크로스헤어 차단이 풀린다
       const memory = { current: null }
       let m = mount('A', memory)
@@ -26940,7 +26986,7 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
         globalThis.__rx = {}
         const memS = { current: null }
         const hS = mod.useChartReveal('S', true, 600, memS)
-        const rectS = { w: null, setAttribute(n, v) { if (n === 'width') this.w = v } }
+        const rectS = { w: null, setAttribute(n, v) { if (n === 'width') this.w = v }, closest() { return null } }
         hS.rectRef.current = rectS
         const cleanup1 = globalThis.__rx.effect()
         const r0 = rafs.length
@@ -26964,6 +27010,8 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       assert.equal(rafs.length, b2 + 1, '기억 객체가 없으면 마운트마다 재생')
     } finally {
       delete globalThis.window
+      delete globalThis.document
+      delete globalThis.MutationObserver
       delete globalThis.requestAnimationFrame
       delete globalThis.cancelAnimationFrame
       delete globalThis.__rx

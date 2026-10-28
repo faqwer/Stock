@@ -132,9 +132,12 @@
   --ma-60:  #10b981;   /* emerald-500 */
   --ma-120: #94a3b8;   /* slate-400 — 가장 흐리게(장기) */
 
-  /* 모션 토큰(후보 AT · AT-1) — 두 index.css 가 같은 값을 갖는다(G-AT1 ⓑ). */
-  --motion-tab-ms: 160ms;
-  --motion-tab-shift: 6px;
+  /* 모션 토큰(후보 AT · AT-1) — 두 index.css 가 같은 값을 갖는다(G-AT1 ⓑ).
+     탭 전환(2026-10-28 사용자 판정): 옛 화면이 exit 동안 밀려나며 사라지고, 그다음 새 화면이 ms 동안 들어온다.
+     방향은 TabShell.module.css 가 레일 위치로 가른다(옆 레일 = 가로 · 아래 레일 = 세로). */
+  --motion-tab-ms: 300ms;
+  --motion-tab-exit-ms: 200ms;
+  --motion-tab-shift: 24px;
   --motion-ease: cubic-bezier(0.2, 0, 0, 1);
 }
 

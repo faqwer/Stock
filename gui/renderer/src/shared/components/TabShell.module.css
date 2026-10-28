@@ -127,6 +127,12 @@
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
+  /* 사라지는 화면 복제본(.panelExit)의 기준 상자 */
+  position: relative;
+  /* 탭 전환 방향(2026-10-28 사용자 판정) — 아래 레일: 옛 화면은 아래로 사라지고 새 화면은 아래에서 올라온다.
+     옆 레일은 아래 media 에서 가로로 바꾼다. 사라지는 끝점 = 들어오는 시작점이라 변수 한 쌍이다. */
+  --tab-dx: 0px;
+  --tab-dy: var(--motion-tab-shift);
 }
 
 /* ★ 폭 상한을 두지 않는다 — 카드가 **화면을 패딩만 남기고 꽉 채운다**(2026-08-25 사용자
@@ -139,13 +145,16 @@
   padding: 0.75rem;
 }
 
-/* 탭 전환 진입(AT-2) — 이 요소 하나에만 선언한다(헤더·배너·레일 제외).
-   ★ `backwards` 이지 `both` 가 아니다: 종료 후 transform 이 남으면 position:fixed 자손의
+/* 탭 전환(AT-2 · 2026-10-28 사용자 판정으로 방향·길이 변경) — 이 두 요소에만 선언한다(헤더·배너·레일 제외).
+   ① 사라짐: 옛 화면의 DOM 복제본(.panelExit · TabShell.tsx 의 ExitSnapshot)이 exit 동안 (--tab-dx, --tab-dy) 로 밀려나며 투명해진다.
+      forwards 는 여기만 — 끝나는 프레임에 원래 자리로 번쩍 돌아오지 않게(복제본은 animationend 에 지워진다).
+   ② 나타남: 새 화면이 사라짐이 끝난 뒤(지연 = exit) 그 자리에서 제자리로 들어온다.
+   ★ 진입은 `backwards` 이지 `both` 가 아니다: 종료 후 transform 이 남으면 position:fixed 자손의
      기준 박스가 바뀐다. reduced-motion 은 index.css 전역 블록이 즉시화한다. */
 @keyframes tabEnter {
   from {
     opacity: 0;
-    transform: translateY(var(--motion-tab-shift));
+    transform: translate(var(--tab-dx), var(--tab-dy));
   }
   to {
     opacity: 1;
@@ -153,8 +162,30 @@
   }
 }
 
+@keyframes tabExit {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translate(var(--tab-dx), var(--tab-dy));
+  }
+}
+
 .panelEnter {
-  animation: tabEnter var(--motion-tab-ms) var(--motion-ease) backwards;
+  animation: tabEnter var(--motion-tab-ms) var(--motion-ease) var(--motion-tab-exit-ms) backwards;
+}
+
+.panelExit {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  pointer-events: none;
+  /* 가속 곡선 — 감속(--motion-ease)이면 앞에서 거의 투명해져 새 화면 전까지 빈 화면이 보였다(녹화 확인) */
+  animation: tabExit var(--motion-tab-exit-ms) cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
 /* 내부에 자체 스크롤을 가진 화면(보유·포착 보드) — 패널 높이를 끝까지 쓴다.
@@ -263,6 +294,9 @@
   .panel {
     grid-row: auto;
     grid-column: 2;
+    /* 옆 레일: 옛 화면은 왼쪽으로 밀려나며 사라지고 새 화면은 왼쪽에서 오른쪽으로 들어온다 */
+    --tab-dx: calc(-1 * var(--motion-tab-shift));
+    --tab-dy: 0px;
   }
 }
 
