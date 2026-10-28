@@ -53,7 +53,7 @@
   --ambient-c1: rgba(96, 165, 250, 0.45); /* 번짐 중심이 카드 위를 지난다 — 0.55 는 muted 4.51:1(여유 없음) */
   --ambient-c2: rgba(34, 211, 238, 0.4);
   --ambient-c3: rgba(167, 139, 250, 0.35);
-  --ambient-scene-opacity: 0.4; /* 카드 뒤로 비치는 지구본 선이 글자 대비의 하한을 정한다(0.55 → muted 4.49:1) */
+  --ambient-scene-opacity: 0.55;
   --card-blur: none;
   /* 헤더·옆 레일 바탕 — 꺼짐은 없음(투명), 배경 효과 켜짐이면 카드와 같은 유리(그 위 글자 대비가 실측된 바탕) */
   --chrome-bg: none;
@@ -311,10 +311,22 @@
 /* ── 배경 효과가 켜졌을 때(Ambient 가 마운트돼 <html data-ambient="on">) — 라이트·다크만 블러 유리 카드 ──
    엑셀은 Ambient 가 숨고 이 블록도 걸리지 않는다. 경고·배지 토큰(--tone-*)은 건드리지 않는다(불투명 유지). */
 [data-ambient='on'][data-theme='light'] {
-  --color-surface-card: rgba(255, 255, 255, 0.86); /* 번짐·장면 위 가장 어두운 자리에서 muted ≥ 4.5:1 — 0.66 은 4.0 · 0.8 은 4.35 (2026-10-28 실측) */
+  --color-surface-card: rgba(255, 255, 255, 0.6);
   --color-border-card: rgba(255, 255, 255, 0.75);
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 10px 30px rgba(30, 41, 80, 0.1);
-  --card-blur: blur(22px) saturate(160%);
+  --card-blur: blur(26px) saturate(180%);
+  /* 카드를 0.6 으로 비우는 대신(뒤 장면이 흐리게 비친다 · 2026-10-28 사용자 요청) 글자·의미색을 한 단계 진하게 —
+     가장 어두운 카드 바탕(번짐 중심 · L 0.795 실측)에서 기본값은 muted 3.9 · 상승 3.9 · 하락 4.2:1 이었다.
+     진한 값: muted 6.1 · 상승 5.2 · 하락 5.4:1. 배지(--tone-*)는 자기 바탕이 불투명이라 그대로다. */
+  --color-text-muted: #4b5563;
+  --color-text-faint: #4b5563;
+  --color-accent: #1d4ed8;
+  --color-up: #b91c1c;
+  --color-down: #1d4ed8;
+  --color-danger: #b91c1c;
+  --color-highlight: #1d4ed8;
+  --color-success: #065f46;
+  --color-warn-fg: #92400e;
   --chrome-bg: var(--color-surface-card); /* 번짐 위 맨 글자가 라이트 레일 2.96:1 · 헤더 3.17:1 이었다 → 유리 바탕 + 활성 탭 그림자 제거로 최저 4.59:1(다크 5.5:1) · 2026-10-28 실측 */
   --page-glow: none;
 }
@@ -422,6 +434,28 @@ input[type='url'] {
 
 input::placeholder {
   color: var(--color-text-faint);
+}
+
+/* 유리 요소 페이드(2026-10-28) — 조상의 opacity < 1 은 backdrop-filter 의 기준(backdrop root)을 그 조상으로 바꿔
+   블러가 배경을 못 본다(전환 중 선명 → 끝나는 순간 블러가 켜지며 깜박였다 · 재현 실측). 그래서 화면(셸·탭 패널)은
+   이동만 하고, 유리 요소(카드·헤더·레일)가 `animation: var(--glass-fade, none)` 으로 스스로 페이드한다.
+   값을 넣는 곳은 TabShell.module.css(탭 전환)·Ambient.module.css(앱 첫 진입)뿐이다. 이름이 변수로 넘어가므로 전역이다. */
+@keyframes glassIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes glassOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
 }
 
 /* 후보 AT · AT-1 — OS '동작 줄이기'. 0 이 아니라 0.01ms: animationend/transitionend 에 기대는 코드 보호. */

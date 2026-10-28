@@ -341,6 +341,7 @@ ${appGroups.map((g) => `  .${animCls(g.id)} {\n    animation: ${anim(g)} !import
  *   반복 동작은 그 값에서 시작한다 — HUD ${hudR}°·${r2(hudV0)}°/s → ${HUD_V1}°/s · 궤도 ${orbR}°·${r2(orbV)}°/s · 경선 위상 ${MER.map((p) => p + 80).join('·')}° → ${MER_V}°/s.
  * 단계(data-phase): hold = 인트로가 덮고 있다(정지 자세 · 화면 0.8·투명) → enter = 인트로가 걷혔다(장면 1 → ${r2(STAGE_SCALE * 1.1)} → ${STAGE_SCALE} 펌핑 ${PUMP_MS}ms ·
  *   장면이 내려앉기 시작하는 ${SCREEN_DELAY}ms 에 화면이 0.8·투명 → 1·불투명 ${SCREEN_MS}ms) → loop(${ENTER_MS}ms 뒤).
+ *   크기는 셸이, 투명도는 유리 요소(카드·헤더·레일 · --glass-fade)가 맡는다 — 셸에 opacity 를 걸면 블러가 끊긴다.
  * 규칙(G-AT7): transform·opacity 만 애니메이션 · 색은 --intro-*·--ambient-* 토큰뿐 · 입력을 받지 않는다(pointer-events none).
  * 들어오기 대상은 셸 전체([data-shell] · 헤더 포함 — 2026-10-28 사용자 판정 · G-AT2 ⓐ 의 예외는 이 1회 진입뿐이다).
  *   ⚠️ 그 대가로 헤더의 안전 표시(live 배지·경고)가 인트로 뒤 약 ${ENTER_MS}ms 더 늦게 다 보인다(투명 ${SCREEN_DELAY}ms + 페이드 ${SCREEN_MS}ms).
@@ -424,6 +425,14 @@ ${appGroups.map((g) => [g, poseOf(fin(g.id))]).filter(([, d]) => d.length).map((
 :global(html[data-ambient-phase='enter']:not([data-theme='excel'])) :global([data-shell]) {
   pointer-events: none;
   animation: ambientEnterShell ${SCREEN_MS}ms cubic-bezier(0.16, 1, 0.3, 1) ${SCREEN_DELAY}ms 1 backwards;
+  /* 투명도는 셸이 아니라 유리 요소가 스스로 — 셸의 opacity 는 그 안 블러를 끊는다(전환 끝에 깜박임 · index.css glassIn 주석) */
+  --glass-fade: glassIn ${SCREEN_MS}ms cubic-bezier(0.16, 1, 0.3, 1) ${SCREEN_DELAY}ms 1 backwards;
+}
+
+/* 헤더·레일은 카드 밖의 유리라 같은 페이드를 직접 받는다(헤더 안 글자·배지는 헤더의 투명도를 따른다) */
+:global(html[data-ambient-phase='enter']:not([data-theme='excel'])) :global([data-shell]) > header,
+:global(html[data-ambient-phase='enter']:not([data-theme='excel'])) :global([data-shell]) nav {
+  animation: var(--glass-fade, none);
 }
 
 .root[data-phase='enter'] .stage {
@@ -484,11 +493,9 @@ ${particles.map((p, i) => `.root:not([data-phase='hold']) .${animCls(p.id)} {\n 
 @keyframes ambientEnterShell {
   from {
     transform: scale(0.8);
-    opacity: 0;
   }
   to {
     transform: scale(1);
-    opacity: 1;
   }
 }
 

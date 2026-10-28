@@ -11,6 +11,7 @@
   box-shadow: var(--shadow-card);
   backdrop-filter: var(--card-blur);
   -webkit-backdrop-filter: var(--card-blur);
+  animation: var(--glass-fade, none);
 }
 .label { font-size: 0.8rem; color: var(--color-text-muted); margin-bottom: 6px; }
 .value { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; font-family: var(--font-numeric); }

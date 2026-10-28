@@ -188,6 +188,37 @@
   animation: tabExit var(--motion-tab-exit-ms) cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
+/* 배경 효과가 켜졌을 때(<html data-ambient="on"> · 블러 유리 카드) — 컨테이너에 opacity 를 걸면 그 안 카드의 블러가
+   배경을 못 봐서 전환 중엔 배경이 선명하다가 끝나는 순간 흐려지며 깜박였다(2026-10-28 사용자 보고 · 재현 실측).
+   컨테이너는 이동만 하고, 투명도는 유리 요소가 --glass-fade(index.css 의 glassIn·glassOut)로 스스로 바꾼다. 시간·곡선은 위와 같다. */
+@keyframes tabSlideIn {
+  from {
+    transform: translate(var(--tab-dx), var(--tab-dy));
+  }
+  to {
+    transform: none;
+  }
+}
+
+@keyframes tabSlideOut {
+  from {
+    transform: none;
+  }
+  to {
+    transform: translate(var(--tab-dx), var(--tab-dy));
+  }
+}
+
+:global(html[data-ambient='on']) .panelEnter {
+  animation: tabSlideIn var(--motion-tab-ms) var(--motion-ease) var(--motion-tab-exit-ms) backwards;
+  --glass-fade: glassIn var(--motion-tab-ms) var(--motion-ease) var(--motion-tab-exit-ms) backwards;
+}
+
+:global(html[data-ambient='on']) .panelExit {
+  animation: tabSlideOut var(--motion-tab-exit-ms) cubic-bezier(0.4, 0, 1, 1) forwards;
+  --glass-fade: glassOut var(--motion-tab-exit-ms) cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
 /* 내부에 자체 스크롤을 가진 화면(보유·포착 보드) — 패널 높이를 끝까지 쓴다.
    ★ **≥1024px 에서만 적용한다.** 보드가 내부 스크롤 구조를 갖는 것이 그 폭부터이고
      (`.section { flex:1 1 0 }` 이 같은 media 안에 있다), 그 아래에서는 자연 스택이다.

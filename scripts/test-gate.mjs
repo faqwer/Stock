@@ -26803,11 +26803,27 @@ function bkAssertBody(body, name, { trade = false } = {}) {
         const isShell = shells.includes(rel)
         if (!isShell) {
           if (introCss.includes(rel) || flashCss.includes(rel) || ambientCss.includes(rel)) continue
-          assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(s), `${rel}: TabShell·Intro 밖의 모션 선언`)
+          // 유리 요소 자기 페이드(2026-10-28) — 조상 opacity 는 블러를 끊으므로 유리(backdrop-filter) 규칙만
+          // `animation: var(--glass-fade, none)` 을 갖는다(값은 TabShell·Ambient 만 넣는다) · 전역 keyframes 는 index.css 의 glassIn·glassOut 뿐
+          let rest = s
+          for (const m of s.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+            if (!/animation:\s*var\(--glass-fade, none\);/.test(m[2])) continue
+            assert.match(m[2], /backdrop-filter:\s*var\(--card-blur\)/, `${rel}: ${m[1].trim()} — 유리가 아닌 규칙의 자기 페이드`)
+            rest = rest.replace(m[0], m[0].replace(/animation:\s*var\(--glass-fade, none\);/, ''))
+          }
+          if ([AT.cssWeb, AT.cssGui].includes(rel)) {
+            assert.match(rest, /@keyframes glassIn\s*\{\s*from\s*\{\s*opacity:\s*0;\s*\}\s*to\s*\{\s*opacity:\s*1;\s*\}\s*\}/, `${rel}: glassIn`)
+            assert.match(rest, /@keyframes glassOut\s*\{\s*from\s*\{\s*opacity:\s*1;\s*\}\s*to\s*\{\s*opacity:\s*0;\s*\}\s*\}/, `${rel}: glassOut`)
+            rest = rest.replace(/@keyframes glass(In|Out)\s*\{(?:[^{}]*\{[^{}]*\})+\s*\}/g, '')
+          }
+          assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(rest), `${rel}: TabShell·Intro 밖의 모션 선언`)
+          // 블러 카드는 빠짐없이 자기 페이드를 갖는다 — 없으면 전환 때 그 카드만 툭 나타난다
+          for (const m of s.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/backdrop-filter:\s*var\(--card-blur\)/.test(m[2])) assert.match(m[2], /animation:\s*var\(--glass-fade, none\);/, `${rel}: ${m[1].trim()} — 블러 카드에 자기 페이드 없음`)
           continue
         }
         const decls = [...s.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /(^|[\s;{])animation(-name)?\s*:/.test(m[2]))
-        assert.deepEqual(decls.map((d) => d[1].trim()).sort(), ['.panelEnter', '.panelExit'], `${p}: animation 규칙은 .panelEnter·.panelExit 2건`)
+        const AMB_ON = ":global(html[data-ambient='on']) "
+        assert.deepEqual(decls.map((d) => d[1].trim()).sort(), ['.panelEnter', '.panelExit', AMB_ON + '.panelEnter', AMB_ON + '.panelExit'].sort(), `${p}: animation 규칙은 진입·사라짐 × (기본 · 배경 효과 켜짐)`)
         const body = (sel) => decls.find((d) => d[1].trim() === sel)[2]
         // 나타남: 사라짐이 끝난 뒤(지연 = exit) · backwards(종료 후 transform 이 남지 않게 — position:fixed 기준 상자 보호)
         assert.match(body('.panelEnter'), /animation:\s*tabEnter var\(--motion-tab-ms\) var\(--motion-ease\) var\(--motion-tab-exit-ms\) backwards\s*;/, `${p}: 진입 토큰·지연·backwards`)
@@ -26815,9 +26831,16 @@ function bkAssertBody(body, name, { trade = false } = {}) {
         // 사라짐: 복제본만 forwards(끝 프레임 번쩍 방지 · 복제본은 animationend 에 지워진다) · 입력 0
         assert.match(body('.panelExit'), /animation:\s*tabExit var\(--motion-tab-exit-ms\) cubic-bezier\(0\.4, 0, 1, 1\) forwards\s*;/, `${p}: 사라짐 토큰·가속 곡선·forwards`)
         assert.match(body('.panelExit'), /pointer-events:\s*none/, `${p}: 복제본 입력 0`)
-        assert.equal((s.match(/@keyframes/g) || []).length, 2, `${p}: @keyframes 2건`)
+        // 배경 효과 켜짐: 컨테이너는 이동만(투명도 0 — 조상 opacity 가 블러를 끊어 끝나는 순간 깜박였다 · 2026-10-28) · 투명도는 유리 요소가 --glass-fade 로
+        assert.match(body(AMB_ON + '.panelEnter'), /animation:\s*tabSlideIn var\(--motion-tab-ms\) var\(--motion-ease\) var\(--motion-tab-exit-ms\) backwards;\s*--glass-fade:\s*glassIn var\(--motion-tab-ms\) var\(--motion-ease\) var\(--motion-tab-exit-ms\) backwards;/, `${p}: 켜짐 진입 = 이동 + 같은 시간의 유리 페이드`)
+        assert.match(body(AMB_ON + '.panelExit'), /animation:\s*tabSlideOut var\(--motion-tab-exit-ms\) cubic-bezier\(0\.4, 0, 1, 1\) forwards;\s*--glass-fade:\s*glassOut var\(--motion-tab-exit-ms\) cubic-bezier\(0\.4, 0, 1, 1\) forwards;/, `${p}: 켜짐 사라짐 = 이동 + 같은 시간의 유리 페이드`)
+        assert.equal((s.match(/@keyframes/g) || []).length, 4, `${p}: @keyframes 4건`)
         assert.match(s, /@keyframes tabEnter\s*\{\s*from\s*\{\s*opacity:\s*0;\s*transform:\s*translate\(var\(--tab-dx\), var\(--tab-dy\)\);\s*\}\s*to\s*\{\s*opacity:\s*1;\s*transform:\s*none;\s*\}\s*\}/, `${p}: tabEnter 본문`)
         assert.match(s, /@keyframes tabExit\s*\{\s*from\s*\{\s*opacity:\s*1;\s*transform:\s*none;\s*\}\s*to\s*\{\s*opacity:\s*0;\s*transform:\s*translate\(var\(--tab-dx\), var\(--tab-dy\)\);\s*\}\s*\}/, `${p}: tabExit 본문`)
+        for (const k of ['tabSlideIn', 'tabSlideOut']) {
+          const kb = s.match(new RegExp(`@keyframes ${k}\\s*\\{((?:[^{}]*\\{[^{}]*\\})+)\\s*\\}`))
+          assert.ok(kb && /transform:/.test(kb[1]) && !/opacity/.test(kb[1]), `${p}: ${k} 는 이동만(opacity 금지)`)
+        }
         // 방향(2026-10-28 사용자 판정): 아래 레일 = 세로(아래로 사라짐·아래에서 올라옴) · 옆 레일(≥1024px) = 가로(왼쪽으로 사라짐·왼쪽에서 들어옴)
         assert.match(s, /^\.panel\s*\{[^}]*--tab-dx:\s*0px;\s*--tab-dy:\s*var\(--motion-tab-shift\);/m, `${p}: 아래 레일 세로`)
         const wide = s.slice(s.indexOf('@media (min-width: 1024px) {\n  .body'))
@@ -27240,7 +27263,11 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
     const peak = stops.length ? stops.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : NaN
     assert.ok(stageAnim && peak > 0 && peak < 100, '장면 펌핑 정점 추출 실패')
     assert.equal(screenDelay, Math.round((Number(stageAnim[1]) * peak) / 100), '화면은 장면이 정점에서 내려앉기 시작할 때 들어온다')
-    assert.match(kfBody('ambientEnterShell'), /from\s*\{\s*transform:\s*scale\(0\.8\);\s*opacity:\s*0;\s*\}\s*to\s*\{\s*transform:\s*scale\(1\);\s*opacity:\s*1;/, '화면 진입 0.8·투명 → 1·불투명(펌핑 아님)')
+    // 화면 진입 0.8·투명 → 1·불투명(펌핑 아님) — 크기는 셸, 투명도는 유리 요소(셸 opacity 는 블러를 끊는다 · 2026-10-28)
+    assert.match(kfBody('ambientEnterShell'), /from\s*\{\s*transform:\s*scale\(0\.8\);\s*\}\s*to\s*\{\s*transform:\s*scale\(1\);\s*\}/, '셸 진입은 크기만 0.8 → 1')
+    assert.ok(!/opacity/.test(kfBody('ambientEnterShell')), '셸 진입 keyframes 에 opacity 금지')
+    assert.match(css, new RegExp(`--glass-fade:\\s*glassIn ${screenMs}ms cubic-bezier\\(0\\.16, 1, 0\\.3, 1\\) ${screenDelay}ms 1 backwards;`), '유리 요소 페이드 = 셸 진입과 같은 시간·지연')
+    assert.match(css, /:global\(\[data-shell\]\) > header,\s*:global\(html\[data-ambient-phase='enter'\]:not\(\[data-theme='excel'\]\)\) :global\(\[data-shell\]\) nav\s*\{\s*animation:\s*var\(--glass-fade, none\);/, '헤더·레일도 진입 페이드')
     const enterMs = Number(tsx.match(/export const AMBIENT_ENTER_MS = (\d+)/)?.[1])
     assert.ok(enterMs >= screenDelay + screenMs, `enter 단계(${enterMs}ms)가 화면 진입(${screenDelay}+${screenMs}ms)보다 짧다 — loop 전환에 진입이 잘린다`)
     // 마운트 — 웹은 항상(설정 없음 · 2026-10-28 사용자 판정) · GUI 는 설정 탭 값

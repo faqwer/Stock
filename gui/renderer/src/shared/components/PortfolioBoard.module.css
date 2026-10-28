@@ -59,6 +59,7 @@
   box-shadow: var(--shadow-card);
   backdrop-filter: var(--card-blur);
   -webkit-backdrop-filter: var(--card-blur);
+  animation: var(--glass-fade, none);
 }
 
 @media (min-width: 1024px) {
@@ -223,6 +224,7 @@
   box-shadow: var(--shadow-card);
   backdrop-filter: var(--card-blur);
   -webkit-backdrop-filter: var(--card-blur);
+  animation: var(--glass-fade, none);
 }
 
 @media (min-width: 1024px) {

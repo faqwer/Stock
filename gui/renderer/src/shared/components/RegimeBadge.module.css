@@ -6,6 +6,7 @@
   box-shadow: var(--shadow-card);
   backdrop-filter: var(--card-blur);
   -webkit-backdrop-filter: var(--card-blur);
+  animation: var(--glass-fade, none);
 }
 .up { border-color: var(--tone-strong-border); background: var(--tone-strong-bg); color: var(--tone-strong-fg); }
 .side { border-color: var(--tone-neutral-border); background: var(--tone-neutral-bg); color: var(--tone-neutral-fg); }
