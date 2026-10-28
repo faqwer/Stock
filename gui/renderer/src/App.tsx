@@ -46,6 +46,8 @@ import { kstToday } from './shared/lib/format'
 import { useNow } from './hooks/useNow'
 // 스냅샷은 IPC로 읽는다 — fetch(정적 파일) 방식은 loadFile()로 연 빌드 산출물에서 404가 난다.
 import { useSnapshot } from './hooks/useSnapshot'
+import { Ambient } from './shared/components/Ambient'
+import { useAmbientPref } from './shared/lib/ambientPref'
 
 /** 스냅샷이 없을 때도 면책 문구는 사라지지 않는다(운영규칙 9). 원문은 `settle-day.mjs`와 같다. */
 const DISCLAIMER_FALLBACK = '본 정보는 자동매매 시스템의 스냅샷으로 투자 자문이 아닙니다.'
@@ -83,6 +85,7 @@ const DISCLAIMER_FALLBACK = '본 정보는 자동매매 시스템의 스냅샷�
  */
 export default function App() {
   const [theme, setTheme] = useTheme()
+  const [ambientOn] = useAmbientPref()
   const snapshot = useSnapshot()
   const daemon = useDaemon()
   const premarket = usePremarket()
@@ -492,6 +495,9 @@ export default function App() {
       {/* 시작 인트로(AT-3) — TabShell 옆에 얹는 시각 레이어. 훅·자동 START/브리핑 타이머는 처음부터 돈다
           (⛔ 인트로가 끝나야 셸을 마운트하는 형태 금지 · G-AT3 ⓕ). */}
       <Intro />
+
+      {/* 배경 효과 — 설정 탭에서 끈다(이 PC 의 화면 편의 · 매매와 무관) · 엑셀은 CSS 가 숨긴다 */}
+      {ambientOn && <Ambient />}
     </>
   )
 }

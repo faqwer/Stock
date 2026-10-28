@@ -26791,14 +26791,16 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     const introCss = ['frontend/src/components/Intro.module.css', 'gui/renderer/src/shared/components/Intro.module.css']
     // 변화 짚기(AT-5 · U5·U3)도 정확히 이 두 경로뿐이다(내용은 G-AT6 이 잰다)
     const flashCss = ['frontend/src/components/ChangeFlash.module.css', 'gui/renderer/src/shared/components/ChangeFlash.module.css']
-    for (const f of [...shells, ...introCss, ...flashCss]) assert.ok(existsSync(join(REPO_ROOT_PATH, f)), `${f}: 없음(죽은 단언 방지)`)
+    // 배경 효과(Ambient · 2026-10-28)도 정확히 이 두 경로뿐이다(내용은 G-AT7 이 잰다)
+    const ambientCss = ['frontend/src/components/Ambient.module.css', 'gui/renderer/src/shared/components/Ambient.module.css']
+    for (const f of [...shells, ...introCss, ...flashCss, ...ambientCss]) assert.ok(existsSync(join(REPO_ROOT_PATH, f)), `${f}: 없음(죽은 단언 방지)`)
     for (const root of ['frontend/src', 'gui/renderer/src']) {
       for (const p of walk(join(REPO_ROOT_PATH, root))) {
         const rel = relative(REPO_ROOT_PATH, p).split(sep).join('/')
         const s = strip(readFileSync(p, 'utf8'))
         const isShell = shells.includes(rel)
         if (!isShell) {
-          if (introCss.includes(rel) || flashCss.includes(rel)) continue
+          if (introCss.includes(rel) || flashCss.includes(rel) || ambientCss.includes(rel)) continue
           assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(s), `${rel}: TabShell·Intro 밖의 모션 선언`)
           continue
         }
@@ -27088,6 +27090,75 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       assert.ok(!/url\(\s*['"]?http|@import|<image\b|\.png|\.svg['"]|\.jpe?g|\.webp|\.json['"]/i.test(c), `${f}: 외부 자산`)
     }
     // 인트로 CSS 밖은 모션 선언 0건은 G-AT2 ⓑ 가 이미 잰다(인트로·TabShell 만 허용)
+  })
+
+  check('G-AT7 배경 효과 — 두 벌 동형·생성 파일 · 반복 시작값 = 인트로 마지막 값(이어짐) · keyframes transform/opacity · 토큰만 · 입력 0 · 펌핑은 본문뿐 · 웹 항상/GUI 설정', () => {
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
+    const stripTs = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const W = { tsx: 'frontend/src/components/Ambient.tsx', css: 'frontend/src/components/Ambient.module.css' }
+    const G = { tsx: 'gui/renderer/src/shared/components/Ambient.tsx', css: 'gui/renderer/src/shared/components/Ambient.module.css' }
+    assert.equal(atRead(W.css), atRead(G.css), 'Ambient.module.css 두 벌 동일')
+    assert.equal(atRead(W.tsx), atRead(G.tsx), 'Ambient.tsx 두 벌 동일')
+    assert.ok(atRead(W.css).includes('design/intro-cyber/generate.mjs'), '생성기 출처 표기')
+    const css = strip(atRead(W.css))
+    const tsx = stripTs(atRead(W.tsx))
+    // 같은 장면 1벌 — 인트로와 같은 도형 수 · 인트로 마커(data-intro=…)는 인트로에만(배경은 오버레이를 찾기만 한다)
+    for (const [re, n, what] of [[/className=\{styles\.gSeg\d+\}/g, 7, '선분'], [/className=\{styles\.gNode\d+\}/g, 8, '꼭짓점'], [/className=\{styles\.gP\d\d\}/g, 24, '데이터 입자'], [/className=\{styles\.gMer\d\}/g, 4, '경선']]) assert.equal((tsx.match(re) || []).length, n, `${what} ${n}`)
+    assert.ok(!/data-intro="(?!root")/.test(tsx), '배경이 인트로 마커를 갖는다(G-AT3 마커 판정 오염)')
+    assert.match(tsx, /document\.querySelector\('\[data-intro="root"\]'\)/, '인트로 끝은 오버레이 DOM 으로만 안다(Intro props 없음 · G-AT3 ⓕ)')
+    assert.ok(!/from '\.\/Ambient'/.test(stripTs(atRead('frontend/src/components/Intro.tsx'))), 'Intro 가 Ambient 를 안다')
+    // 이어짐 — 반복의 첫 값이 keyframes.json 의 마지막 값이다(손편집·데이터 변경 드리프트를 잡는다)
+    const kj = JSON.parse(atRead('design/intro-cyber/keyframes.json'))
+    const fin = (id) => { const g = kj.groups.find((x) => x.id === id); return g.kf[g.kf.length - 1] }
+    const kfBody = (name) => { const m = css.match(new RegExp(`@keyframes ${name}\\s*\\{([\\s\\S]*?)\\n\\}`)); assert.ok(m, `@keyframes ${name} 없음(죽은 단언 방지)`); return m[1] }
+    const firstRot = (name) => Number(kfBody(name).match(/(?:from|0%)\s*\{\s*transform:\s*rotate\((-?[\d.]+)deg\)/)?.[1])
+    assert.equal(firstRot('ambientHudLead'), fin('hud').r, 'HUD 반복 시작각 = 인트로 마지막 각')
+    assert.equal(firstRot('ambientOrbit'), fin('orbit').r, '궤도 반복 시작각 = 인트로 마지막 각')
+    for (let i = 1; i <= 4; i++) {
+      const sx = Number(kfBody(`ambientMer${i}`).match(/0%\s*\{\s*transform:\s*scaleX\(([\d.]+)\)/)?.[1])
+      assert.ok(Math.abs(sx - fin(`mer-${i}`).sx) <= 0.02, `경선 ${i} 반복 시작 폭 ${sx} ≠ 인트로 마지막 ${fin(`mer-${i}`).sx}`)
+    }
+    // 정지 자세(hold) = 인트로 마지막 자세
+    const rule = (sel) => css.match(new RegExp(`^\\.${sel}\\s*\\{([^{}]*)\\}`, 'm'))?.[1] ?? ''
+    assert.match(rule('gHud'), new RegExp(`transform:\\s*rotate\\(${fin('hud').r}deg\\)`), 'HUD 정지 자세')
+    assert.match(rule('gOrbit'), new RegExp(`transform:\\s*rotate\\(${fin('orbit').r}deg\\)`), '궤도 정지 자세')
+    assert.match(rule('gP01'), /opacity:\s*0/, '입자 정지 자세(인트로 끝에 사라져 있다)')
+    // keyframes 속성은 transform·opacity(+timing)뿐
+    const kf = [...css.matchAll(/@keyframes\s+(\w+)\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}/g)]
+    assert.ok(kf.length >= 10, '@keyframes 추출 실패(죽은 단언 방지)')
+    for (const [, name, body] of kf) for (const d of body.matchAll(/\{([^{}]*)\}/g)) for (const decl of d[1].split(';').map((x) => x.trim()).filter(Boolean)) {
+      assert.ok(['transform', 'opacity', 'animation-timing-function'].includes(decl.split(':')[0].trim()), `@keyframes ${name} 의 ${decl}`)
+    }
+    // 색은 토큰만 · 상승/하락 의미색 금지
+    assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(css) && !/#[0-9a-fA-F]{3,8}\b/.test(tsx), 'hex 리터럴')
+    assert.ok(!/--color-(up|down)/.test(css), '상승/하락 의미색')
+    for (const v of new Set(css.match(/var\(--[\w-]+\)/g))) assert.ok(/--(intro-|ambient-|color-bg|drift)/.test(v), `허용되지 않은 토큰 ${v}`)
+    for (const idx of [AT.cssWeb, AT.cssGui]) {
+      const s = strip(atRead(idx))
+      for (const t of ['--ambient-c1', '--ambient-c2', '--ambient-c3', '--ambient-scene-opacity']) assert.ok((s.match(new RegExp(`${t}:`, 'g')) || []).length >= 2, `${idx}: ${t} 라이트·다크`)
+      assert.match(s, /\[data-ambient='on'\]\[data-theme='light'\]\s*\{[^}]*--card-blur:/, `${idx}: 켜짐 라이트 블러`)
+      assert.match(s, /\[data-ambient='on'\]\[data-theme='dark'\]\s*\{[^}]*--card-blur:/, `${idx}: 켜짐 다크 블러`)
+      assert.ok(!/\[data-ambient='on'\]\[data-theme='excel'\]/.test(s), `${idx}: 엑셀 유리 금지`)
+      assert.ok(!/\[data-ambient='on'\][^{]*\{[^}]*--tone-/.test(s), `${idx}: 켜짐 블록이 경고 토큰(--tone-*)을 바꾼다`)
+    }
+    assert.match(css, /:global\(html\[data-theme='excel'\]\) \.root\s*\{\s*display:\s*none;/, '엑셀에서 숨김')
+    // 입력 0 · 화면 뒤
+    assert.match(rule('root'), /pointer-events:\s*none/, '.root pointer-events none')
+    assert.match(rule('root'), /z-index:\s*-1/, '.root 는 화면 뒤')
+    // 펌핑은 본문뿐 — 전역 선택자는 html 속성 + [data-shell-body] 만(헤더·배너·레일 이름 0)
+    const globals = [...css.matchAll(/:global\(([^)]*\)?)\)/g)].map((m) => m[1])
+    assert.ok(globals.some((g) => g === '[data-shell-body]'), '[data-shell-body] 펌핑(죽은 단언 방지)')
+    for (const g of globals) assert.ok(/^html\[|^\[data-shell-body\]$/.test(g), `허용되지 않은 전역 선택자 ${g}`)
+    assert.ok(!/header|banner|SafetyBanners|StatusBar|rail/i.test(globals.join(' ')), '헤더·배너 펌핑 금지')
+    for (const f of ['frontend/src/components/TabShell.tsx', 'gui/renderer/src/shared/components/TabShell.tsx']) assert.match(atRead(f), /<div className=\{styles\.body\} data-shell-body="">/, `${f}: 본문에만 data-shell-body`)
+    // 마운트 — 웹은 항상(설정 없음 · 2026-10-28 사용자 판정) · GUI 는 설정 탭 값
+    assert.ok(!existsSync(join(REPO_ROOT_PATH, 'frontend/src/lib/ambientPref.ts')), '웹에 끄는 설정이 생겼다(웹은 항상 켜짐)')
+    const main = stripTs(atRead('frontend/src/routes/Main.tsx'))
+    assert.equal((main.match(/<Ambient \/>/g) || []).length, 1, '웹 Main: <Ambient /> 1건')
+    assert.ok(!/(&&|\?)\s*\(?\s*<Ambient\b/.test(main), '웹 Main: 조건부 마운트 금지')
+    const gapp = stripTs(atRead('gui/renderer/src/App.tsx'))
+    assert.match(gapp, /\{ambientOn && <Ambient \/>\}/, 'GUI: 설정 값으로 마운트')
+    assert.match(stripTs(atRead('gui/renderer/src/components/SettingsView.tsx')), /useAmbientPref\(\)/, 'GUI 설정 탭에 배경 효과 항목')
   })
 
   await check('G-AT3 ⓗ 값 단언 — 타이머 발화→done · 건너뛰기→원 타이머 취소+150ms 타이머 · cleanup→리스너 0 · 건너뛴 뒤 꼬리(첫 click/상한) · 입력 소비 · 단축키 비소비 · 세션 플래그만으로 판정(OS reduce 무시)', async () => {

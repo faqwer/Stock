@@ -10,6 +10,8 @@
   border-radius: 0.75rem;
   margin-bottom: 1rem;
   box-shadow: var(--shadow-card);
+  backdrop-filter: var(--card-blur);
+  -webkit-backdrop-filter: var(--card-blur);
 }
 
 .panelHead {

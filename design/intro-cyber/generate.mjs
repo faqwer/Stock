@@ -310,5 +310,304 @@ ${appGroups.map((g) => `  .${animCls(g.id)} {\n    animation: ${anim(g)} !import
     t = t.slice(0, a) + `      <svg className={styles.svg} viewBox="0 0 400 400" preserveAspectRatio="xMidYMid meet">\n        <g transform="translate(200 200)">\n${jsx}\n        </g>\n` + t.slice(b)
     writeFileSync(f, t)
   }
+
+  // ── 배경 효과(Ambient) — 인트로 마지막 장면을 이어받는 반복 배경 · 같은 장면 1벌 · 시작값·속도는 위 데이터에서 ──
+  const fin = (id) => by[id].kf[by[id].kf.length - 1]
+  const prevOf = (id, key) => { const kf = by[id].kf; for (let i = kf.length - 2; i >= 0; i--) if (kf[i][key] !== fin(id)[key]) return kf[i]; return kf[0] }
+  const velDegPerSec = (id) => { const a = prevOf(id, 'r'), b = fin(id); return ((b.r - a.r) / (b.t - a.t)) * 1000 }
+  const poseOf = (k) => {
+    const tf = [(k.x || k.y) && `translate(${k.x}px, ${k.y}px)`, k.r && `rotate(${k.r}deg)`, (k.sx !== 1 || k.sy !== 1) && (k.sx === k.sy ? `scale(${k.sx})` : `scale(${k.sx}, ${k.sy})`)].filter(Boolean).join(' ')
+    return [tf && `transform: ${tf}`, k.o !== 1 && `opacity: ${k.o}`].filter(Boolean)
+  }
+  // HUD: 인트로 끝 속도 v0 를 이어받아 LEAD 초 동안 V1 등속으로 내려앉는다 — 3차 베지에의 시작·끝 기울기를 두 속도에 맞춘다
+  const HUD_V1 = 12, LEAD = 1.2
+  const hudV0 = velDegPerSec('hud'), hudR = fin('hud').r
+  const leadDeg = r2(((hudV0 + HUD_V1) / 2) * LEAD)
+  const s0 = (2 * hudV0) / (hudV0 + HUD_V1), s1 = (2 * HUD_V1) / (hudV0 + HUD_V1)
+  const hudEase = `cubic-bezier(0.3, ${r2(0.3 * s0)}, 0.7, ${r2(1 - 0.3 * s1)})`
+  // 궤도: 인트로 끝 속도 그대로 한 바퀴
+  const orbV = velDegPerSec('orbit'), orbR = fin('orbit').r
+  const orbSec = r2(360 / Math.abs(orbV))
+  // 경선: 인트로 마지막 위상(ph + 80°)에서 MER_V °/s 로 반 바퀴(|cos| 주기 180°)
+  const MER_V = 15, merSec = 180 / MER_V
+  const merKf = (ph0) => Array.from({ length: 21 }, (_, i) => `  ${i * 5}% {\n    transform: scaleX(${r2(Math.max(0.02, Math.abs(Math.cos(((ph0 + i * 9) * Math.PI) / 180))))});\n  }`).join('\n')
+  const STAGE_SCALE = 1.9, PUMP_MS = 900
+  const ambCss = `/*
+ * 배경 효과(Ambient) — 시작 인트로 마지막 장면을 이어받는 반복 배경 · 라이트·다크 전용(엑셀 없음) · 헤더에서 끈다.
+ * ⚠️ 생성 파일이다 — 손으로 고치지 말고 design/intro-cyber/generate.mjs 를 고쳐 다시 만든다(두 트리 동일).
+ * 연속성: 장면은 인트로 오버레이(.svg)와 같은 크기·위치이고, 정지 자세(hold)는 인트로의 마지막 키프레임이다.
+ *   반복 동작은 그 값에서 시작한다 — HUD ${hudR}°·${r2(hudV0)}°/s → ${HUD_V1}°/s · 궤도 ${orbR}°·${r2(orbV)}°/s · 경선 위상 ${MER.map((p) => p + 80).join('·')}° → ${MER_V}°/s.
+ * 단계(data-phase): hold = 인트로가 덮고 있다(정지 자세 · 본문 0.8) → enter = 인트로가 걷혔다(본문·장면 함께 펌핑 ${PUMP_MS}ms) → loop.
+ * 규칙(G-AT7): transform·opacity 만 애니메이션 · 색은 --intro-*·--ambient-* 토큰뿐 · 입력을 받지 않는다(pointer-events none).
+ * 펌핑 대상은 본문([data-shell-body] = 레일+패널)뿐이다 — 헤더(안전 표시·배너)는 움직이지 않는다(G-AT2 ⓐ).
+ * OS 동작 줄이기는 index.css 전역 reduce 블록이 그대로 즉시화한다(인트로와 달리 예외 없음 → 정지 배경).
+ */
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  display: flex;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--color-bg);
+}
+
+:global(html[data-theme='excel']) .root {
+  display: none;
+}
+
+.blob {
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.b1 {
+  left: -20vmax;
+  top: -25vmax;
+  background: radial-gradient(closest-side, var(--ambient-c1), transparent);
+}
+
+.b2 {
+  right: -25vmax;
+  bottom: -30vmax;
+  background: radial-gradient(closest-side, var(--ambient-c2), transparent);
+}
+
+.b3 {
+  left: 30vw;
+  top: 20vh;
+  width: 50vmax;
+  height: 50vmax;
+  background: radial-gradient(closest-side, var(--ambient-c3), transparent);
+}
+
+.stage {
+  margin: auto;
+  width: min(78vmin, 460px);
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.svg g {
+  transform-box: view-box;
+  transform-origin: 0 0;
+}
+
+${shapeRules(false).flatMap(([sel, d]) => sel.split(' ').map((n) => `.${camel(n)} {\n${d.split(';').map((x) => '  ' + x.replace(':', ': ') + ';').join('\n')}\n}\n`)).join('\n')}
+.fLine.glow {
+  opacity: 0.25;
+}
+
+/* 정지 자세 = 인트로 마지막 키프레임(t=${T}) */
+${appGroups.map((g) => [g, poseOf(fin(g.id))]).filter(([, d]) => d.length).map(([g, d]) => `.${animCls(g.id)} {\n${d.map((x) => '  ' + x + ';').join('\n')}\n}`).join('\n')}
+
+/* ── 들어오기: 인트로가 걷히는 순간 본문·장면이 함께 펌핑하고 색이 피어오른다 ── */
+:global(html[data-ambient-phase='hold']:not([data-theme='excel'])) :global([data-shell-body]) {
+  transform: scale(0.8);
+}
+
+:global(html[data-ambient-phase='enter']:not([data-theme='excel'])) :global([data-shell-body]) {
+  animation: ambientPumpBody ${PUMP_MS}ms linear 1;
+}
+
+.root[data-phase='enter'] .stage {
+  animation: ambientPumpStage ${PUMP_MS}ms linear 1 forwards;
+}
+
+.root[data-phase='loop'] .stage {
+  transform: scale(${STAGE_SCALE});
+  opacity: var(--ambient-scene-opacity);
+}
+
+.root[data-phase='enter'] .blob {
+  animation: ambientBloom 1600ms ease-out 1 forwards, var(--drift);
+}
+
+.root[data-phase='loop'] .blob {
+  opacity: 1;
+  animation: var(--drift);
+}
+
+.b1 {
+  --drift: ambientDrift1 22s ease-in-out infinite alternate;
+}
+
+.b2 {
+  --drift: ambientDrift2 26s ease-in-out infinite alternate;
+}
+
+.b3 {
+  --drift: ambientDrift3 30s ease-in-out infinite alternate;
+}
+
+/* ── 반복: enter·loop 에서 같은 선언이라 단계가 바뀌어도 이어진다 ── */
+.root:not([data-phase='hold']) .gHud {
+  animation: ambientHudLead ${LEAD * 1000}ms ${hudEase} 1, ambientHud 30s linear ${LEAD * 1000}ms infinite;
+}
+
+.root:not([data-phase='hold']) .gOrbit {
+  animation: ambientOrbit ${orbSec}s linear infinite;
+}
+
+${MER.map((_, i) => `.root:not([data-phase='hold']) .gMer${i + 1} {\n  animation: ambientMer${i + 1} ${merSec}s linear infinite;\n}`).join('\n\n')}
+
+.root:not([data-phase='hold']) .gShield {
+  animation: ambientBreathe 6s ease-in-out infinite;
+}
+
+${P.slice(0, -1).map((_, i) => `.root:not([data-phase='hold']) .gSeg${i + 1}`).concat(P.map((_, i) => `.root:not([data-phase='hold']) .gNode${i + 1}`)).join(',\n')} {
+  animation: ambientBreathe 5s ease-in-out 800ms infinite;
+}
+
+.root:not([data-phase='hold']) .gPulse {
+  animation: ambientPulse 4s ease-out 1000ms infinite;
+}
+
+${particles.map((p, i) => `.root:not([data-phase='hold']) .${animCls(p.id)} {\n  animation: ambientRise 7s ease-out ${r2(((i * 2.9) % 7) + 0.5)}s infinite backwards;\n}`).join('\n\n')}
+
+@keyframes ambientPumpBody {
+  0% {
+    transform: scale(0.8);
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  55% {
+    transform: scale(1.1);
+    animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ambientPumpStage {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  55% {
+    transform: scale(${r2(STAGE_SCALE * 1.1)});
+    animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+  }
+  100% {
+    transform: scale(${STAGE_SCALE});
+    opacity: var(--ambient-scene-opacity);
+  }
+}
+
+@keyframes ambientBloom {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ambientDrift1 {
+  to {
+    transform: translate(18vw, 14vh) scale(1.1);
+  }
+}
+
+@keyframes ambientDrift2 {
+  to {
+    transform: translate(-16vw, -12vh) scale(0.95);
+  }
+}
+
+@keyframes ambientDrift3 {
+  to {
+    transform: translate(-22vw, 10vh) scale(1.15);
+  }
+}
+
+@keyframes ambientHudLead {
+  from {
+    transform: rotate(${hudR}deg);
+  }
+  to {
+    transform: rotate(${r2(hudR + leadDeg)}deg);
+  }
+}
+
+@keyframes ambientHud {
+  from {
+    transform: rotate(${r2(hudR + leadDeg)}deg);
+  }
+  to {
+    transform: rotate(${r2(hudR + leadDeg + 360)}deg);
+  }
+}
+
+@keyframes ambientOrbit {
+  from {
+    transform: rotate(${orbR}deg);
+  }
+  to {
+    transform: rotate(${orbR + Math.sign(orbV) * 360}deg);
+  }
+}
+${MER.map((ph, i) => `
+@keyframes ambientMer${i + 1} {
+${merKf(ph + 80)}
+}`).join('\n')}
+
+@keyframes ambientBreathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.6;
+  }
+}
+
+@keyframes ambientPulse {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  6% {
+    opacity: 0.9;
+  }
+  45%,
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+@keyframes ambientRise {
+  0% {
+    transform: scale(0.2);
+    opacity: 0;
+  }
+  15% {
+    transform: translate(0px, -6px) scale(0.8);
+    opacity: 0.6;
+  }
+  60%,
+  100% {
+    transform: translate(5px, -42px) scale(0.8);
+    opacity: 0;
+  }
+}
+`
+  for (const tree of ['frontend/src/components', 'gui/renderer/src/shared/components']) {
+    writeFileSync(`${REPO}/${tree}/Ambient.module.css`, ambCss)
+    const f = `${REPO}/${tree}/Ambient.tsx`
+    let t = readFileSync(f, 'utf8')
+    const a = t.indexOf('      <svg className={styles.svg}'), b = t.indexOf('      </svg>', a)
+    if (a < 0 || b < 0) throw new Error(`${f}: svg 블록을 찾지 못했다`)
+    t = t.slice(0, a) + `      <svg className={styles.svg} viewBox="0 0 400 400" preserveAspectRatio="xMidYMid meet">\n        <g transform="translate(200 200)">\n${jsx.replace(/ data-intro="[a-z]+"/g, '')}\n        </g>\n` + t.slice(b)
+    t = t.replace(/^export const AMBIENT_PUMP_MS = \d+$/m, `export const AMBIENT_PUMP_MS = ${PUMP_MS}`)
+    writeFileSync(f, t)
+  }
   console.log('app updated')
 }

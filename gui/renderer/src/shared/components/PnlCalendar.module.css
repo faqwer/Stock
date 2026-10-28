@@ -11,6 +11,8 @@
   border-radius: var(--radius-card);
   min-width: 0;
   box-shadow: var(--shadow-card);
+  backdrop-filter: var(--card-blur);
+  -webkit-backdrop-filter: var(--card-blur);
 }
 
 .cardHead {

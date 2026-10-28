@@ -15,6 +15,7 @@ import { StatusBar } from '../components/StatusBar'
 import { TabShell, type TabDef } from '../components/TabShell'
 import { TrackRecordCard } from '../components/TrackRecordCard'
 import { ThemeToggle } from '../components/ThemeToggle'
+import { Ambient } from '../components/Ambient'
 import { useDailyRisk } from '../hooks/useDailyRisk'
 import { useHeartbeat } from '../hooks/useHeartbeat'
 import { useOperatingRules } from '../hooks/useOperatingRules'
@@ -176,6 +177,9 @@ export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) 
   ]
 
   return (
+    <>
+    {/* 배경 효과 — 웹은 항상 켜짐(2026-10-28 사용자 판정 · 끄는 설정은 GUI 에만) · 엑셀은 CSS 가 숨긴다 */}
+    <Ambient />
     <TabShell
       tabs={tabs}
       active={tab}
@@ -227,6 +231,7 @@ export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) 
         </>
       }
     />
+    </>
   )
 }
 

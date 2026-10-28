@@ -52,6 +52,13 @@
   /* 배경 빛 — 라이트는 없다(옅은 파랑이 레일 글자 대비를 4.5:1 아래로 끌어내렸다 · 시안 실측) */
   --page-glow: none;
 
+  /* 배경 효과(Ambient · 2026-10-28) — 색 번짐 3개 · 장면 투명도. 켜졌을 때의 카드 토큰은 아래 [data-ambient='on'] 블록 */
+  --ambient-c1: rgba(96, 165, 250, 0.45); /* 번짐 중심이 카드 위를 지난다 — 0.55 는 muted 4.51:1(여유 없음) */
+  --ambient-c2: rgba(34, 211, 238, 0.4);
+  --ambient-c3: rgba(167, 139, 250, 0.35);
+  --ambient-scene-opacity: 0.4; /* 카드 뒤로 비치는 지구본 선이 글자 대비의 하한을 정한다(0.55 → muted 4.49:1) */
+  --card-blur: none;
+
   --scrollbar-track: #f3f4f6;
   --scrollbar-thumb: #d1d5db;
   --scrollbar-thumb-hover: #9ca3af;
@@ -153,6 +160,10 @@
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 10px 30px rgba(0, 0, 0, 0.28);
   --page-glow: radial-gradient(60rem 40rem at 12% -10%, rgba(59, 130, 246, 0.16), transparent 60%),
     radial-gradient(50rem 36rem at 100% 110%, rgba(20, 184, 166, 0.1), transparent 60%);
+  --ambient-c1: rgba(37, 99, 235, 0.55);
+  --ambient-c2: rgba(8, 145, 178, 0.45);
+  --ambient-c3: rgba(79, 70, 229, 0.35);
+  --ambient-scene-opacity: 0.7; /* 0.9 는 카드 뒤 라인이 글자 대비를 깎았다 */
 
   --scrollbar-track: #1e293b;
   --scrollbar-thumb: #475569;
@@ -232,6 +243,7 @@
   --color-accent-soft-bg: #d8e8d3;
 
   /* 글라스 미적용 — 격자 룩 그대로 */
+  --card-blur: none;
   --color-surface-card: #ffffff;
   --color-border-card: var(--color-border);
   --shadow-card: none;
@@ -364,6 +376,24 @@ button {
 
 *::-webkit-scrollbar {
   display: none;
+}
+
+/* ── 배경 효과가 켜졌을 때(Ambient 가 마운트돼 <html data-ambient="on">) — 라이트·다크만 블러 유리 카드 ──
+   엑셀은 Ambient 가 숨고 이 블록도 걸리지 않는다. 경고·배지 토큰(--tone-*)은 건드리지 않는다(불투명 유지). */
+[data-ambient='on'][data-theme='light'] {
+  --color-surface-card: rgba(255, 255, 255, 0.86); /* 번짐·장면 위 가장 어두운 자리에서 muted ≥ 4.5:1 — 0.66 은 4.0 · 0.8 은 4.35 (2026-10-28 실측) */
+  --color-border-card: rgba(255, 255, 255, 0.75);
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 10px 30px rgba(30, 41, 80, 0.1);
+  --card-blur: blur(22px) saturate(160%);
+  --page-glow: none;
+}
+
+[data-ambient='on'][data-theme='dark'] {
+  --color-surface-card: rgba(15, 23, 42, 0.58); /* 카드 뒤 밝은 차트 라인 위에서 faint ≥ 4.5:1 — 0.42·장면 0.9 는 3.4 (2026-10-28 실측) */
+  --color-border-card: rgba(255, 255, 255, 0.1);
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.35);
+  --card-blur: blur(22px) saturate(160%);
+  --page-glow: none;
 }
 
 /* 엑셀 모드: 모노스페이스 숫자에 tabular 정렬 */

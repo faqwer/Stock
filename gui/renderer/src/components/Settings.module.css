@@ -20,6 +20,8 @@
   flex-direction: column;
   gap: 1.25rem;
   box-shadow: var(--shadow-card);
+  backdrop-filter: var(--card-blur);
+  -webkit-backdrop-filter: var(--card-blur);
 }
 
 .head {

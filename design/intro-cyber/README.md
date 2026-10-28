@@ -39,3 +39,12 @@ node design/intro-cyber/generate.mjs design/intro-cyber --app .
 - 색 토큰 `--intro-globe·hud·line·bit·glow·cap·join` 은 두 `index.css` 3테마 블록에 있다(이 폴더 `preview.html` 값과 같다).
 - 게이트: `test-gate` 의 `G-AT3`.
 - ✅ **실물 2026-10-27** — mini_pc GUI(`2f707e7` 빌드)를 새로 띄울 때 새 인트로 재생 확인(사용자 육안).
+
+## 배경 효과 (2026-10-28)
+
+같은 명령이 `Ambient.tsx` 장면 JSX 와 `Ambient.module.css` 두 벌도 다시 쓴다 — 인트로 마지막 장면을 이어받는 반복 배경이다.
+
+- 정지 자세(hold)는 `keyframes.json` 의 t=2000 값이고, 반복은 그 값에서 시작한다(HUD 는 끝 속도를 이어받아 감속 · 궤도는 같은 속도 · 경선은 마지막 위상에서).
+- 인트로 오버레이가 사라지는 순간 본문([data-shell-body])과 장면이 함께 0.8 → 1.1 → 1 펌핑한다. 헤더(안전 표시)는 움직이지 않는다.
+- 웹은 항상 켜짐, GUI 는 설정 탭 `배경 효과`로 끈다. 엑셀 테마에는 없다. 켜져 있으면 두 `index.css` 의 `[data-ambient='on']` 블록이 블러 유리 카드를 켠다(글자 대비 실측값은 그 블록 주석).
+- 게이트: `test-gate` 의 `G-AT7`(이어짐 값 단언 포함) · `G-AT2 ⓑ` 허용 목록.

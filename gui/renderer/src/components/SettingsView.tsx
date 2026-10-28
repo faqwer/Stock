@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { useKeepAwake } from '../hooks/useKeepAwake'
+import { useAmbientPref } from '../shared/lib/ambientPref'
 import type { UseSettings } from '../hooks/useSettings'
 import styles from './Settings.module.css'
 
@@ -197,6 +198,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
     settings
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [ambientOn, setAmbientOn] = useAmbientPref()
   // 섹션 엘리먼트를 한 ref 객체에 모은다. 섹션마다 useRef를 두면 매 렌더 새 객체가 만들어져
   // 아래 useEffect가 계속 다시 돌고 스크롤이 튄다.
   const sections = useRef<Partial<Record<SettingsSection, HTMLElement | null>>>({})
@@ -551,6 +553,24 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
         </div>
         <p className={styles.sectionNote}>
           위치를 바꿔도 파일은 옮기지 않습니다. 적용은 앱을 다시 시작한 뒤부터입니다.
+        </p>
+      </section>
+
+      {/* ── 화면: 배경 효과 (2026-10-28) — 이 PC 의 화면 편의 설정 · .env·데몬과 무관 · 즉시 적용 ── */}
+      <section className={styles.section}>
+        <h3 className={styles.sectionTitle}>배경 효과</h3>
+        <div className={styles.actions}>
+          <p className={styles.sectionNote}>
+            {ambientOn
+              ? '켜짐 — 인트로 장면이 배경에서 천천히 돌고 카드가 유리처럼 비칩니다(라이트·다크).'
+              : '꺼짐 — 정지 배경과 불투명 카드로 표시합니다.'}
+          </p>
+          <button type="button" className={styles.btn} onClick={() => setAmbientOn(!ambientOn)}>
+            {ambientOn ? '끄기' : '켜기'}
+          </button>
+        </div>
+        <p className={styles.sectionNote}>
+          장중 내내 켜 두는 창이라 PC 가 버거우면 끄세요. 매매·데몬에는 영향이 없습니다.
         </p>
       </section>
 

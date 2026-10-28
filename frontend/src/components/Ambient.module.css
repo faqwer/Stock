@@ -1,0 +1,887 @@
+/*
+ * 배경 효과(Ambient) — 시작 인트로 마지막 장면을 이어받는 반복 배경 · 라이트·다크 전용(엑셀 없음) · 헤더에서 끈다.
+ * ⚠️ 생성 파일이다 — 손으로 고치지 말고 design/intro-cyber/generate.mjs 를 고쳐 다시 만든다(두 트리 동일).
+ * 연속성: 장면은 인트로 오버레이(.svg)와 같은 크기·위치이고, 정지 자세(hold)는 인트로의 마지막 키프레임이다.
+ *   반복 동작은 그 값에서 시작한다 — HUD 20°·21.43°/s → 12°/s · 궤도 -14°·5.45°/s · 경선 위상 92·137·182·227° → 15°/s.
+ * 단계(data-phase): hold = 인트로가 덮고 있다(정지 자세 · 본문 0.8) → enter = 인트로가 걷혔다(본문·장면 함께 펌핑 900ms) → loop.
+ * 규칙(G-AT7): transform·opacity 만 애니메이션 · 색은 --intro-*·--ambient-* 토큰뿐 · 입력을 받지 않는다(pointer-events none).
+ * 펌핑 대상은 본문([data-shell-body] = 레일+패널)뿐이다 — 헤더(안전 표시·배너)는 움직이지 않는다(G-AT2 ⓐ).
+ * OS 동작 줄이기는 index.css 전역 reduce 블록이 그대로 즉시화한다(인트로와 달리 예외 없음 → 정지 배경).
+ */
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  display: flex;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--color-bg);
+}
+
+:global(html[data-theme='excel']) .root {
+  display: none;
+}
+
+.blob {
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.b1 {
+  left: -20vmax;
+  top: -25vmax;
+  background: radial-gradient(closest-side, var(--ambient-c1), transparent);
+}
+
+.b2 {
+  right: -25vmax;
+  bottom: -30vmax;
+  background: radial-gradient(closest-side, var(--ambient-c2), transparent);
+}
+
+.b3 {
+  left: 30vw;
+  top: 20vh;
+  width: 50vmax;
+  height: 50vmax;
+  background: radial-gradient(closest-side, var(--ambient-c3), transparent);
+}
+
+.stage {
+  margin: auto;
+  width: min(78vmin, 460px);
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.svg g {
+  transform-box: view-box;
+  transform-origin: 0 0;
+}
+
+.sGlobe {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.sLat {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.sHud {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.sOrbit {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.sLine {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.sBit {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.sShield {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.sPulse {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.glow {
+  fill: none;
+  stroke-linecap: var(--intro-cap);
+  stroke-linejoin: var(--intro-join);
+}
+
+.sGlobe {
+  stroke: var(--intro-globe);
+  stroke-width: 1.6;
+}
+
+.glowGlobe {
+  stroke: var(--intro-globe);
+  stroke-width: 9;
+  opacity: 0.15;
+}
+
+.sLat {
+  stroke: var(--intro-globe);
+  stroke-width: 1;
+  opacity: 0.55;
+}
+
+.sHud {
+  stroke: var(--intro-hud);
+  stroke-width: 1.2;
+  opacity: 0.7;
+}
+
+.sHudDots {
+  stroke-dasharray: 2 10;
+}
+
+.sOrbit {
+  stroke: var(--intro-hud);
+  stroke-width: 1.4;
+  stroke-dasharray: 6 7;
+}
+
+.sPulse {
+  stroke: var(--intro-line);
+  stroke-width: 2;
+}
+
+.sLine {
+  stroke: var(--intro-line);
+  stroke-width: 3.4;
+}
+
+.cLine {
+  stroke: var(--intro-line);
+  stroke-width: 10;
+  opacity: 0.22;
+}
+
+.fLine {
+  fill: var(--intro-line);
+}
+
+.fBit {
+  fill: var(--intro-bit);
+}
+
+.sBit {
+  stroke: var(--intro-bit);
+  stroke-width: 1.6;
+}
+
+.sShield {
+  stroke: var(--intro-hud);
+  stroke-width: 1.6;
+  opacity: 0.85;
+}
+
+.glow {
+  display: var(--intro-glow);
+}
+
+.fLine.glow {
+  opacity: 0.25;
+}
+
+/* 정지 자세 = 인트로 마지막 키프레임(t=2000) */
+.gHud {
+  transform: rotate(20deg);
+}
+.gMer1 {
+  transform: scale(0.03, 1);
+}
+.gMer2 {
+  transform: scale(0.73, 1);
+}
+.gMer4 {
+  transform: scale(0.68, 1);
+}
+.gOrbit {
+  transform: rotate(-14deg);
+}
+.gP01 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP02 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP03 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP04 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP05 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP06 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP07 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP08 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP09 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP10 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP11 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP12 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP13 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP14 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP15 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP16 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP17 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP18 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP19 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP20 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP21 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP22 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP23 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gP24 {
+  transform: scale(0.2);
+  opacity: 0;
+}
+.gPulse {
+  transform: scale(2.8);
+  opacity: 0;
+}
+
+/* ── 들어오기: 인트로가 걷히는 순간 본문·장면이 함께 펌핑하고 색이 피어오른다 ── */
+:global(html[data-ambient-phase='hold']:not([data-theme='excel'])) :global([data-shell-body]) {
+  transform: scale(0.8);
+}
+
+:global(html[data-ambient-phase='enter']:not([data-theme='excel'])) :global([data-shell-body]) {
+  animation: ambientPumpBody 900ms linear 1;
+}
+
+.root[data-phase='enter'] .stage {
+  animation: ambientPumpStage 900ms linear 1 forwards;
+}
+
+.root[data-phase='loop'] .stage {
+  transform: scale(1.9);
+  opacity: var(--ambient-scene-opacity);
+}
+
+.root[data-phase='enter'] .blob {
+  animation: ambientBloom 1600ms ease-out 1 forwards, var(--drift);
+}
+
+.root[data-phase='loop'] .blob {
+  opacity: 1;
+  animation: var(--drift);
+}
+
+.b1 {
+  --drift: ambientDrift1 22s ease-in-out infinite alternate;
+}
+
+.b2 {
+  --drift: ambientDrift2 26s ease-in-out infinite alternate;
+}
+
+.b3 {
+  --drift: ambientDrift3 30s ease-in-out infinite alternate;
+}
+
+/* ── 반복: enter·loop 에서 같은 선언이라 단계가 바뀌어도 이어진다 ── */
+.root:not([data-phase='hold']) .gHud {
+  animation: ambientHudLead 1200ms cubic-bezier(0.3, 0.38, 0.7, 0.78) 1, ambientHud 30s linear 1200ms infinite;
+}
+
+.root:not([data-phase='hold']) .gOrbit {
+  animation: ambientOrbit 66s linear infinite;
+}
+
+.root:not([data-phase='hold']) .gMer1 {
+  animation: ambientMer1 12s linear infinite;
+}
+
+.root:not([data-phase='hold']) .gMer2 {
+  animation: ambientMer2 12s linear infinite;
+}
+
+.root:not([data-phase='hold']) .gMer3 {
+  animation: ambientMer3 12s linear infinite;
+}
+
+.root:not([data-phase='hold']) .gMer4 {
+  animation: ambientMer4 12s linear infinite;
+}
+
+.root:not([data-phase='hold']) .gShield {
+  animation: ambientBreathe 6s ease-in-out infinite;
+}
+
+.root:not([data-phase='hold']) .gSeg1,
+.root:not([data-phase='hold']) .gSeg2,
+.root:not([data-phase='hold']) .gSeg3,
+.root:not([data-phase='hold']) .gSeg4,
+.root:not([data-phase='hold']) .gSeg5,
+.root:not([data-phase='hold']) .gSeg6,
+.root:not([data-phase='hold']) .gSeg7,
+.root:not([data-phase='hold']) .gNode1,
+.root:not([data-phase='hold']) .gNode2,
+.root:not([data-phase='hold']) .gNode3,
+.root:not([data-phase='hold']) .gNode4,
+.root:not([data-phase='hold']) .gNode5,
+.root:not([data-phase='hold']) .gNode6,
+.root:not([data-phase='hold']) .gNode7,
+.root:not([data-phase='hold']) .gNode8 {
+  animation: ambientBreathe 5s ease-in-out 800ms infinite;
+}
+
+.root:not([data-phase='hold']) .gPulse {
+  animation: ambientPulse 4s ease-out 1000ms infinite;
+}
+
+.root:not([data-phase='hold']) .gP01 {
+  animation: ambientRise 7s ease-out 0.5s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP02 {
+  animation: ambientRise 7s ease-out 3.4s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP03 {
+  animation: ambientRise 7s ease-out 6.3s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP04 {
+  animation: ambientRise 7s ease-out 2.2s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP05 {
+  animation: ambientRise 7s ease-out 5.1s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP06 {
+  animation: ambientRise 7s ease-out 1s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP07 {
+  animation: ambientRise 7s ease-out 3.9s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP08 {
+  animation: ambientRise 7s ease-out 6.8s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP09 {
+  animation: ambientRise 7s ease-out 2.7s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP10 {
+  animation: ambientRise 7s ease-out 5.6s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP11 {
+  animation: ambientRise 7s ease-out 1.5s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP12 {
+  animation: ambientRise 7s ease-out 4.4s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP13 {
+  animation: ambientRise 7s ease-out 7.3s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP14 {
+  animation: ambientRise 7s ease-out 3.2s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP15 {
+  animation: ambientRise 7s ease-out 6.1s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP16 {
+  animation: ambientRise 7s ease-out 2s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP17 {
+  animation: ambientRise 7s ease-out 4.9s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP18 {
+  animation: ambientRise 7s ease-out 0.8s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP19 {
+  animation: ambientRise 7s ease-out 3.7s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP20 {
+  animation: ambientRise 7s ease-out 6.6s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP21 {
+  animation: ambientRise 7s ease-out 2.5s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP22 {
+  animation: ambientRise 7s ease-out 5.4s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP23 {
+  animation: ambientRise 7s ease-out 1.3s infinite backwards;
+}
+
+.root:not([data-phase='hold']) .gP24 {
+  animation: ambientRise 7s ease-out 4.2s infinite backwards;
+}
+
+@keyframes ambientPumpBody {
+  0% {
+    transform: scale(0.8);
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  55% {
+    transform: scale(1.1);
+    animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ambientPumpStage {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  55% {
+    transform: scale(2.09);
+    animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: var(--ambient-scene-opacity);
+  }
+}
+
+@keyframes ambientBloom {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ambientDrift1 {
+  to {
+    transform: translate(18vw, 14vh) scale(1.1);
+  }
+}
+
+@keyframes ambientDrift2 {
+  to {
+    transform: translate(-16vw, -12vh) scale(0.95);
+  }
+}
+
+@keyframes ambientDrift3 {
+  to {
+    transform: translate(-22vw, 10vh) scale(1.15);
+  }
+}
+
+@keyframes ambientHudLead {
+  from {
+    transform: rotate(20deg);
+  }
+  to {
+    transform: rotate(40.06deg);
+  }
+}
+
+@keyframes ambientHud {
+  from {
+    transform: rotate(40.06deg);
+  }
+  to {
+    transform: rotate(400.06deg);
+  }
+}
+
+@keyframes ambientOrbit {
+  from {
+    transform: rotate(-14deg);
+  }
+  to {
+    transform: rotate(346deg);
+  }
+}
+
+@keyframes ambientMer1 {
+  0% {
+    transform: scaleX(0.03);
+  }
+  5% {
+    transform: scaleX(0.19);
+  }
+  10% {
+    transform: scaleX(0.34);
+  }
+  15% {
+    transform: scaleX(0.48);
+  }
+  20% {
+    transform: scaleX(0.62);
+  }
+  25% {
+    transform: scaleX(0.73);
+  }
+  30% {
+    transform: scaleX(0.83);
+  }
+  35% {
+    transform: scaleX(0.91);
+  }
+  40% {
+    transform: scaleX(0.96);
+  }
+  45% {
+    transform: scaleX(0.99);
+  }
+  50% {
+    transform: scaleX(1);
+  }
+  55% {
+    transform: scaleX(0.98);
+  }
+  60% {
+    transform: scaleX(0.94);
+  }
+  65% {
+    transform: scaleX(0.87);
+  }
+  70% {
+    transform: scaleX(0.79);
+  }
+  75% {
+    transform: scaleX(0.68);
+  }
+  80% {
+    transform: scaleX(0.56);
+  }
+  85% {
+    transform: scaleX(0.42);
+  }
+  90% {
+    transform: scaleX(0.28);
+  }
+  95% {
+    transform: scaleX(0.12);
+  }
+  100% {
+    transform: scaleX(0.03);
+  }
+}
+
+@keyframes ambientMer2 {
+  0% {
+    transform: scaleX(0.73);
+  }
+  5% {
+    transform: scaleX(0.83);
+  }
+  10% {
+    transform: scaleX(0.91);
+  }
+  15% {
+    transform: scaleX(0.96);
+  }
+  20% {
+    transform: scaleX(0.99);
+  }
+  25% {
+    transform: scaleX(1);
+  }
+  30% {
+    transform: scaleX(0.98);
+  }
+  35% {
+    transform: scaleX(0.94);
+  }
+  40% {
+    transform: scaleX(0.87);
+  }
+  45% {
+    transform: scaleX(0.79);
+  }
+  50% {
+    transform: scaleX(0.68);
+  }
+  55% {
+    transform: scaleX(0.56);
+  }
+  60% {
+    transform: scaleX(0.42);
+  }
+  65% {
+    transform: scaleX(0.28);
+  }
+  70% {
+    transform: scaleX(0.12);
+  }
+  75% {
+    transform: scaleX(0.03);
+  }
+  80% {
+    transform: scaleX(0.19);
+  }
+  85% {
+    transform: scaleX(0.34);
+  }
+  90% {
+    transform: scaleX(0.48);
+  }
+  95% {
+    transform: scaleX(0.62);
+  }
+  100% {
+    transform: scaleX(0.73);
+  }
+}
+
+@keyframes ambientMer3 {
+  0% {
+    transform: scaleX(1);
+  }
+  5% {
+    transform: scaleX(0.98);
+  }
+  10% {
+    transform: scaleX(0.94);
+  }
+  15% {
+    transform: scaleX(0.87);
+  }
+  20% {
+    transform: scaleX(0.79);
+  }
+  25% {
+    transform: scaleX(0.68);
+  }
+  30% {
+    transform: scaleX(0.56);
+  }
+  35% {
+    transform: scaleX(0.42);
+  }
+  40% {
+    transform: scaleX(0.28);
+  }
+  45% {
+    transform: scaleX(0.12);
+  }
+  50% {
+    transform: scaleX(0.03);
+  }
+  55% {
+    transform: scaleX(0.19);
+  }
+  60% {
+    transform: scaleX(0.34);
+  }
+  65% {
+    transform: scaleX(0.48);
+  }
+  70% {
+    transform: scaleX(0.62);
+  }
+  75% {
+    transform: scaleX(0.73);
+  }
+  80% {
+    transform: scaleX(0.83);
+  }
+  85% {
+    transform: scaleX(0.91);
+  }
+  90% {
+    transform: scaleX(0.96);
+  }
+  95% {
+    transform: scaleX(0.99);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes ambientMer4 {
+  0% {
+    transform: scaleX(0.68);
+  }
+  5% {
+    transform: scaleX(0.56);
+  }
+  10% {
+    transform: scaleX(0.42);
+  }
+  15% {
+    transform: scaleX(0.28);
+  }
+  20% {
+    transform: scaleX(0.12);
+  }
+  25% {
+    transform: scaleX(0.03);
+  }
+  30% {
+    transform: scaleX(0.19);
+  }
+  35% {
+    transform: scaleX(0.34);
+  }
+  40% {
+    transform: scaleX(0.48);
+  }
+  45% {
+    transform: scaleX(0.62);
+  }
+  50% {
+    transform: scaleX(0.73);
+  }
+  55% {
+    transform: scaleX(0.83);
+  }
+  60% {
+    transform: scaleX(0.91);
+  }
+  65% {
+    transform: scaleX(0.96);
+  }
+  70% {
+    transform: scaleX(0.99);
+  }
+  75% {
+    transform: scaleX(1);
+  }
+  80% {
+    transform: scaleX(0.98);
+  }
+  85% {
+    transform: scaleX(0.94);
+  }
+  90% {
+    transform: scaleX(0.87);
+  }
+  95% {
+    transform: scaleX(0.79);
+  }
+  100% {
+    transform: scaleX(0.68);
+  }
+}
+
+@keyframes ambientBreathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.6;
+  }
+}
+
+@keyframes ambientPulse {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  6% {
+    opacity: 0.9;
+  }
+  45%,
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+@keyframes ambientRise {
+  0% {
+    transform: scale(0.2);
+    opacity: 0;
+  }
+  15% {
+    transform: translate(0px, -6px) scale(0.8);
+    opacity: 0.6;
+  }
+  60%,
+  100% {
+    transform: translate(5px, -42px) scale(0.8);
+    opacity: 0;
+  }
+}

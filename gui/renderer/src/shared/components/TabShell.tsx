@@ -68,7 +68,8 @@ export function TabShell({ header, banners, tabs, active, onChange, override }: 
         <div className={styles.banners}>{banners}</div>
       </header>
 
-      <div className={styles.body}>
+      {/* data-shell-body — 배경 효과(Ambient)의 들어오기 펌핑 대상. 헤더(안전 표시)는 이 밖이라 움직이지 않는다. */}
+      <div className={styles.body} data-shell-body="">
         {override == null && (
           <nav className={styles.rail} role="tablist" ref={railRef}>
             {tabs.map((t) => (
