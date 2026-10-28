@@ -270,10 +270,11 @@ interface ExitSnap {
 /**
  * 탭 전환의 사라지는 화면(2026-10-28 사용자 판정) — React 는 key 가 바뀌면 옛 화면을 바로 지우므로,
  * 지우기 **직전**(getSnapshotBeforeUpdate · 클래스에만 있는 생명주기)에 옛 화면 DOM 을 복제해 두고
- * 커밋 뒤 패널 위에 얹어 `.panelExit` 로 내보낸 다음 지운다.
+ * 커밋 뒤 패널과 같은 자리에 얹어 `.panelExit` 로 내보낸 다음 지운다.
  * ★ 복제본은 그림일 뿐이다 — 컴포넌트를 다시 그리지 않으므로 조회·폴링·타이머가 새로 돌지 않는다.
  *   입력·보조기술에서 빠진다(inert · aria-hidden · pointer-events none) · 문서 id 는 지운다(같은 id 가 둘이 되지 않게).
- * ★ 스크롤 위치를 보존한다 — 패널은 새 탭에서 맨 위로 되감기므로 복제본을 옛 scrollTop 만큼 올려 붙인다.
+ * ★ 복제본은 스크롤 영역(패널) **밖**, 패널의 부모(.body)에 패널과 같은 상자로 얹는다 — 패널이 되감기든(탭 전환) 안 되감기든
+ *   (설정 화면 전환은 active 가 그대로라 되감지 않는다 · 2026-10-28 리뷰) 보이던 자리 그대로 사라진다. 옛 scrollTop 만큼 올려 붙인다.
  */
 class ExitSnapshot extends Component<{ swapKey: string; panelRef: RefObject<HTMLDivElement | null>; children: ReactNode }> {
   getSnapshotBeforeUpdate(prev: Readonly<{ swapKey: string }>): ExitSnap | null {
@@ -295,13 +296,18 @@ class ExitSnapshot extends Component<{ swapKey: string; panelRef: RefObject<HTML
     // SVG 리소스(clipPath 등) id 는 남긴다 — 지우면 그 참조가 깨져 사라지는 동안 차트가 통째로 안 그려진다(원본은 커밋 때 이미 지워져 겹치지 않는다)
     for (const n of clone.querySelectorAll('[id]:not(clipPath, linearGradient, radialGradient, pattern, mask, marker, filter)')) n.removeAttribute('id')
     clone.style.marginTop = `${-snap.top}px`
+    const host = panel.parentElement
+    if (!host) return
     const wrap = document.createElement('div')
     wrap.className = styles.panelExit
+    wrap.style.top = `${panel.offsetTop}px`
+    wrap.style.left = `${panel.offsetLeft}px`
+    wrap.style.width = `${panel.clientWidth}px`
     wrap.style.height = `${snap.height}px`
     wrap.setAttribute('aria-hidden', 'true')
     wrap.setAttribute('inert', '')
     wrap.append(clone)
-    panel.append(wrap)
+    host.append(wrap)
     const done = () => wrap.remove()
     wrap.addEventListener('animationend', (e) => {
       if (e.target === wrap) done()

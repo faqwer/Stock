@@ -16,9 +16,11 @@ export const REVEAL_PAD = 8
 /** 진입 대기 상한 — 표식이 안 지워져도(animationend 유실 등) 차트가 끝내 안 그려지는 일이 없게 */
 export const ENTRY_WAIT_MAX_MS = 3000
 
-/** 화면이 들어오는 중인가 — 탭 진입 표식(가장 가까운 조상) 또는 앱 첫 진입 단계. */
+/** 화면이 들어오는 중인가 — 탭 진입 표식(가장 가까운 조상) 또는 앱 첫 진입 단계(엑셀은 셸 진입이 없어 제외). */
 function entering(el: Element): boolean {
-  return el.closest('[data-entering]') != null || /^(hold|enter)$/.test(document.documentElement.getAttribute('data-ambient-phase') ?? '')
+  const root = document.documentElement
+  if (el.closest('[data-entering]') != null) return true
+  return /^(hold|enter)$/.test(root.getAttribute('data-ambient-phase') ?? '') && root.getAttribute('data-theme') !== 'excel'
 }
 
 /** 재생 기억 — "마지막으로 그린 key". 호출부가 넘기면 그 객체가, 없으면 훅 안 ref 가 소유한다. */

@@ -7,7 +7,8 @@
  *   장면이 내려앉기 시작하는 495ms 에 화면이 0.8·투명 → 1·불투명 600ms) → loop(1095ms 뒤).
  * 규칙(G-AT7): transform·opacity 만 애니메이션 · 색은 --intro-*·--ambient-* 토큰뿐 · 입력을 받지 않는다(pointer-events none).
  * 들어오기 대상은 셸 전체([data-shell] · 헤더 포함 — 2026-10-28 사용자 판정 · G-AT2 ⓐ 의 예외는 이 1회 진입뿐이다).
- *   인트로가 처음 2초 동안 헤더를 이미 덮고 있어 안전 표시가 안 보이는 시간이 새로 생기지 않는다. 진입 뒤에는 움직이지 않는다.
+ *   ⚠️ 그 대가로 헤더의 안전 표시(live 배지·경고)가 인트로 뒤 약 1095ms 더 늦게 다 보인다(투명 495ms + 페이드 600ms).
+ *   그동안 셸은 입력을 받지 않는다(pointer-events none) — 안 보이고 자리가 어긋난 버튼이 눌리지 않게. 진입 뒤에는 움직이지 않는다.
  * OS 동작 줄이기는 index.css 전역 reduce 블록이 그대로 즉시화한다(인트로와 달리 예외 없음 → 정지 배경).
  */
 .root {
@@ -320,9 +321,11 @@
 :global(html[data-ambient-phase='hold']:not([data-theme='excel'])) :global([data-shell]) {
   transform: scale(0.8);
   opacity: 0;
+  pointer-events: none;
 }
 
 :global(html[data-ambient-phase='enter']:not([data-theme='excel'])) :global([data-shell]) {
+  pointer-events: none;
   animation: ambientEnterShell 600ms cubic-bezier(0.16, 1, 0.3, 1) 495ms 1 backwards;
 }
 

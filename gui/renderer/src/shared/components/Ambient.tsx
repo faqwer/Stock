@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { INTRO_MS } from './Intro'
+import { markPhase, watchIntro, type AmbientPhase } from '../lib/ambientPhase'
 import styles from './Ambient.module.css'
 
 /**
@@ -18,10 +19,8 @@ import styles from './Ambient.module.css'
  */
 export const AMBIENT_ENTER_MS = 1095
 
-type Phase = 'hold' | 'enter' | 'loop'
-
 export function Ambient() {
-  const [phase, setPhase] = useState<Phase>('hold')
+  const [phase, setPhase] = useState<AmbientPhase>('hold')
 
   useLayoutEffect(() => {
     document.documentElement.setAttribute('data-ambient', 'on')
@@ -29,24 +28,7 @@ export function Ambient() {
   }, [])
 
   // 인트로 오버레이가 있으면 걷힐 때까지 hold — 없으면 첫 페인트 전에 loop 로(레이아웃 effect).
-  useLayoutEffect(() => {
-    const intro = document.querySelector('[data-intro="root"]')
-    if (!intro?.parentNode) {
-      setPhase('loop')
-      return
-    }
-    const enter = () => setPhase((p) => (p === 'hold' ? 'enter' : p))
-    const mo = new MutationObserver(() => {
-      if (!intro.isConnected) enter()
-    })
-    mo.observe(intro.parentNode, { childList: true })
-    // 관찰을 놓쳐도 화면이 0.8 에 남지 않게 — 인트로 길이 + 여유
-    const fallback = window.setTimeout(enter, INTRO_MS + 500)
-    return () => {
-      mo.disconnect()
-      window.clearTimeout(fallback)
-    }
-  }, [])
+  useLayoutEffect(() => watchIntro(setPhase, INTRO_MS), [])
 
   useEffect(() => {
     if (phase !== 'enter') return
@@ -55,10 +37,7 @@ export function Ambient() {
   }, [phase])
 
   // 화면 들어오기는 <html data-ambient-phase> 로 건다(셸은 이 컴포넌트 밖이다). 끄면 속성도 지운다.
-  useLayoutEffect(() => {
-    document.documentElement.setAttribute('data-ambient-phase', phase)
-    return () => document.documentElement.removeAttribute('data-ambient-phase')
-  }, [phase])
+  useLayoutEffect(() => markPhase(phase), [phase])
 
   return (
     <div className={styles.root} data-phase={phase} aria-hidden="true">

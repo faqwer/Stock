@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import type { Capital, CapitalVerdict, CommissionVerdict, Mapping, Strategy, UseStrategies } from '../hooks/useStrategies'
 import Dial from '../shared/components/Dial'
@@ -1291,8 +1292,9 @@ export default function StrategiesView({ strategies }: Props) {
         </p>
       )}
 
-      {/* ── 편집 다이얼로그 ── */}
-      {editKey && draft && (
+      {/* ── 편집 다이얼로그 ── body 로 띄운다: 이 section 은 배경 효과가 켜지면 backdrop-filter 를 가져
+          position:fixed 의 기준 상자가 되므로, 안에 두면 모달이 화면이 아니라 카드에 붙고 스크롤 영역에 잘린다(2026-10-28 리뷰). */}
+      {editKey && draft && createPortal(
         <div className={styles.modalBackdrop} role="dialog" aria-modal="true">
           <div className={styles.modal}>
             <div className={styles.modalHead}>
@@ -1442,7 +1444,8 @@ export default function StrategiesView({ strategies }: Props) {
               {busy && <span className={styles.sectionNote}>처리 중…</span>}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </section>
   )

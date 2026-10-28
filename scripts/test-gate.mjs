@@ -26839,7 +26839,17 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     assert.match(ts[0], /cloneNode\(true\)/, 'DOM 복제(다시 렌더 아님)')
     assert.match(ts[0], /wrap\.setAttribute\('inert', ''\)/, '복제본 입력·포커스 0')
     assert.match(ts[0], /clone\.className = clone\.className\.replace\(styles\.panelEnter, ''\)/, '복제본에서 진입 재생 금지')
-    assert.match(ts[0], /window\.setTimeout\(done, \d+\)/, 'animationend 유실 대비 제거 타이머')
+    {
+      const n = Number(ts[0].match(/window\.setTimeout\(done, (\d+)\)/)?.[1])
+      const tok = (k) => Number(atRead(AT.cssWeb).match(new RegExp(`${k}:\\s*(\\d+)ms`))?.[1])
+      const exitMs = tok('--motion-tab-exit-ms'), tabMs = tok('--motion-tab-ms')
+      assert.ok(exitMs > 0 && tabMs > 0, '탭 전환 토큰 추출(죽은 단언 방지)')
+      assert.ok(n >= exitMs + tabMs && n <= 1000, `복제본 제거 안전망 ${n}ms — 전환 전체(${exitMs}+${tabMs}ms) 이상 · 1초 이하여야 한다`)
+    }
+    // 복제본은 스크롤 영역 밖(패널의 부모)에 패널 상자로 — 설정 화면 전환처럼 되감기가 없어도 보이던 자리에서 사라진다
+    assert.match(ts[0], /const host = panel\.parentElement/, '복제본은 패널의 부모에')
+    assert.match(ts[0], /host\.append\(wrap\)/, '복제본을 패널 안에 넣지 않는다')
+    for (const k of ['offsetTop', 'offsetLeft', 'clientWidth']) assert.ok(ts[0].includes(`panel.${k}`), `복제본 상자 = 패널 상자(${k})`)
     // 화면 안 애니메이션은 진입이 끝난 뒤 — data-entering 은 진입 노드에만 · animationend 에 DOM 에서 지운다
     assert.match(el[0], /data-entering=\{entering \? '' : undefined\}/, '진입 표식')
     assert.match(ts[0], /if \(e\.target === e\.currentTarget\) e\.currentTarget\.removeAttribute\('data-entering'\)/, '진입 끝에 표식 제거(자식 애니메이션 무시)')
@@ -27153,7 +27163,26 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
     // 같은 장면 1벌 — 인트로와 같은 도형 수 · 인트로 마커(data-intro=…)는 인트로에만(배경은 오버레이를 찾기만 한다)
     for (const [re, n, what] of [[/className=\{styles\.gSeg\d+\}/g, 7, '선분'], [/className=\{styles\.gNode\d+\}/g, 8, '꼭짓점'], [/className=\{styles\.gP\d\d\}/g, 24, '데이터 입자'], [/className=\{styles\.gMer\d\}/g, 4, '경선']]) assert.equal((tsx.match(re) || []).length, n, `${what} ${n}`)
     assert.ok(!/data-intro="(?!root")/.test(tsx), '배경이 인트로 마커를 갖는다(G-AT3 마커 판정 오염)')
-    assert.match(tsx, /document\.querySelector\('\[data-intro="root"\]'\)/, '인트로 끝은 오버레이 DOM 으로만 안다(Intro props 없음 · G-AT3 ⓕ)')
+    assert.equal(atRead('frontend/src/lib/ambientPhase.ts'), atRead('gui/renderer/src/shared/lib/ambientPhase.ts'), 'ambientPhase.ts 두 벌 동일')
+    assert.match(stripTs(atRead('frontend/src/lib/ambientPhase.ts')), /document\.querySelector\('\[data-intro="root"\]'\)/, '인트로 끝은 오버레이 DOM 으로만 안다(Intro props 없음 · G-AT3 ⓕ)')
+    assert.match(tsx, /useLayoutEffect\(\(\) => watchIntro\(setPhase, INTRO_MS\), \[\]\)/, 'Ambient 가 인트로 감시(값은 G-AT7 ⓑ)')
+    assert.match(tsx, /useLayoutEffect\(\(\) => markPhase\(phase\), \[phase\]\)/, 'Ambient 가 단계 속성(정리 시 제거 · 값은 G-AT7 ⓑ)')
+    assert.match(css, /:global\(html\[data-ambient-phase='hold'\]:not\(\[data-theme='excel'\]\)\) :global\(\[data-shell\]\)\s*\{[^}]*pointer-events:\s*none/, 'hold 동안 셸 입력 0(안 보이는 버튼 클릭 방지)')
+    assert.match(css, /:global\(html\[data-ambient-phase='enter'\]:not\(\[data-theme='excel'\]\)\) :global\(\[data-shell\]\)\s*\{[^}]*pointer-events:\s*none/, 'enter 동안 셸 입력 0')
+    // backdrop-filter·transform 조상은 position:fixed 의 기준 상자가 된다 — 고정 요소는 알려진 목록뿐이고 셸 안의 것은 body 포털
+    {
+      const fixed = []
+      const walk = (d) => { for (const n of readdirSync(d)) { if (n === 'node_modules' || n === 'dist') continue; const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else if (p.endsWith('.css') && /position:\s*fixed/.test(strip(readFileSync(p, 'utf8')))) fixed.push(relative(REPO_ROOT_PATH, p).split(sep).join('/')) } }
+      for (const r of ['frontend/src', 'gui/renderer/src']) walk(join(REPO_ROOT_PATH, r))
+      assert.deepEqual(fixed.sort(), [
+        'frontend/src/components/Ambient.module.css', 'frontend/src/components/Intro.module.css',
+        'gui/renderer/src/components/GlossaryDialog.module.css', 'gui/renderer/src/components/MobileQrDialog.module.css', 'gui/renderer/src/components/StrategiesView.module.css',
+        'gui/renderer/src/shared/components/Ambient.module.css', 'gui/renderer/src/shared/components/Intro.module.css',
+      ].sort(), '새 position:fixed — 블러 카드·셸 진입(transform) 안이면 기준 상자가 틀어진다. 셸 밖 렌더 또는 body 포털을 확인하고 목록에 더하라')
+      assert.match(stripTs(atRead('gui/renderer/src/components/StrategiesView.tsx')), /\{editKey && draft && createPortal\(/, 'StrategiesView 편집 모달은 body 포털(블러 카드 안)')
+      const gapp2 = stripTs(atRead('gui/renderer/src/App.tsx'))
+      assert.ok(gapp2.indexOf('<MobileQrDialog') > gapp2.lastIndexOf('</TabShell>') && gapp2.indexOf('<GlossaryDialog') > gapp2.lastIndexOf('</TabShell>'), 'GUI 대화상자는 셸 밖에 렌더')
+    }
     assert.ok(!/from '\.\/Ambient'/.test(stripTs(atRead('frontend/src/components/Intro.tsx'))), 'Intro 가 Ambient 를 안다')
     // 이어짐 — 반복의 첫 값이 keyframes.json 의 마지막 값이다(손편집·데이터 변경 드리프트를 잡는다)
     const kj = JSON.parse(atRead('design/intro-cyber/keyframes.json'))
@@ -27203,7 +27232,7 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
       assert.match(atRead(f), /<div className=\{styles\.shell\} data-shell="">/, `${f}: 셸 루트에 data-shell`)
       assert.ok(!/data-shell-body/.test(atRead(f)), `${f}: 옛 본문 표식`)
     }
-    const shellAnim = css.match(/:global\(\[data-shell\]\)\s*\{\s*animation:\s*ambientEnterShell (\d+)ms [^;]*? (\d+)ms 1 backwards;/)
+    const shellAnim = css.match(/:global\(\[data-shell\]\)\s*\{[^}]*?animation:\s*ambientEnterShell (\d+)ms [^;]*? (\d+)ms 1 backwards;/)
     assert.ok(shellAnim, '셸 진입 animation(지속·지연·1회·backwards) 추출 실패')
     const [screenMs, screenDelay] = [Number(shellAnim[1]), Number(shellAnim[2])]
     const stageAnim = css.match(/animation:\s*ambientPumpStage (\d+)ms/)
@@ -27222,6 +27251,58 @@ const useLayoutEffect = (fn) => { globalThis.__rx.effect = fn }
     const gapp = stripTs(atRead('gui/renderer/src/App.tsx'))
     assert.match(gapp, /\{ambientOn && <Ambient \/>\}/, 'GUI: 설정 값으로 마운트')
     assert.match(stripTs(atRead('gui/renderer/src/components/SettingsView.tsx')), /useAmbientPref\(\)/, 'GUI 설정 탭에 배경 효과 항목')
+  })
+
+  await check('G-AT7 ⓑ 값 단언 — 인트로 없음 = 즉시 loop · 걷힘 관찰 = enter · 관찰 유실 = 상한 타이머로 enter · 정리 = 관찰·타이머 해제 · 단계 속성 정리 시 제거', async () => {
+    const { stripTypeScriptTypes } = await import('node:module')
+    const mod = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(atRead('frontend/src/lib/ambientPhase.ts')) + '\n// ' + Math.random()).toString('base64'))
+    const attrs = new Map()
+    let intro = null
+    const timers = []
+    const observers = []
+    globalThis.document = { querySelector: () => intro, documentElement: { setAttribute: (k, v) => attrs.set(k, v), removeAttribute: (k) => attrs.delete(k) } }
+    globalThis.MutationObserver = class { constructor(cb) { this.cb = cb; this.on = false; observers.push(this) } observe() { this.on = true } disconnect() { this.on = false } }
+    globalThis.window = { setTimeout: (cb, ms) => { timers.push({ cb, ms, live: true }); return timers.length }, clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].live = false } }
+    try {
+      let phase = 'hold'
+      const setPhase = (f) => { phase = f(phase) }
+      // 인트로 없음(같은 세션 재방문) → 곧바로 loop · 정리할 것 없음
+      intro = null
+      mod.watchIntro(setPhase, 2000)()
+      assert.equal(phase, 'loop', '인트로가 없으면 즉시 loop')
+      // 인트로 있음 → hold 유지 · 관찰 유실 시 상한 타이머(인트로 + 500ms)로 enter
+      phase = 'hold'
+      intro = { parentNode: {}, isConnected: true }
+      let stop = mod.watchIntro(setPhase, 2000)
+      assert.equal(phase, 'hold', '인트로가 덮고 있는 동안 hold')
+      assert.equal(timers.at(-1).ms, 2500, '안전망 = 인트로 길이 + 500ms')
+      timers.at(-1).cb()
+      assert.equal(phase, 'enter', '관찰을 놓쳐도 상한 뒤 enter(셸이 0.8·투명에 남지 않는다)')
+      stop()
+      assert.equal(observers.at(-1).on, false, '정리가 관찰을 끊는다')
+      assert.equal(timers.at(-1).live, false, '정리가 안전망 타이머를 지운다')
+      // 걷힘 관찰 → enter · 이미 enter/loop 면 되돌리지 않는다
+      phase = 'hold'
+      stop = mod.watchIntro(setPhase, 2000)
+      observers.at(-1).cb()
+      assert.equal(phase, 'hold', '아직 붙어 있으면 hold')
+      intro.isConnected = false
+      observers.at(-1).cb()
+      assert.equal(phase, 'enter', '오버레이가 사라지면 enter')
+      phase = 'loop'
+      observers.at(-1).cb()
+      assert.equal(phase, 'loop', 'loop 를 enter 로 되돌리지 않는다')
+      stop()
+      // 단계 속성 — 정리하면 지운다(끄기·언마운트 즉시 셸이 보인다)
+      const un = mod.markPhase('hold')
+      assert.equal(attrs.get('data-ambient-phase'), 'hold')
+      un()
+      assert.equal(attrs.has('data-ambient-phase'), false, '정리 시 data-ambient-phase 제거')
+    } finally {
+      delete globalThis.document
+      delete globalThis.MutationObserver
+      delete globalThis.window
+    }
   })
 
   await check('G-AT3 ⓗ 값 단언 — 타이머 발화→done · 건너뛰기→원 타이머 취소+150ms 타이머 · cleanup→리스너 0 · 건너뛴 뒤 꼬리(첫 click/상한) · 입력 소비 · 단축키 비소비 · 세션 플래그만으로 판정(OS reduce 무시)', async () => {

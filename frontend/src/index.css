@@ -55,6 +55,8 @@
   --ambient-c3: rgba(167, 139, 250, 0.35);
   --ambient-scene-opacity: 0.4; /* 카드 뒤로 비치는 지구본 선이 글자 대비의 하한을 정한다(0.55 → muted 4.49:1) */
   --card-blur: none;
+  /* 헤더·옆 레일 바탕 — 꺼짐은 없음(투명), 배경 효과 켜짐이면 카드와 같은 유리(그 위 글자 대비가 실측된 바탕) */
+  --chrome-bg: none;
 
   --scrollbar-track: #f3f4f6;
   --scrollbar-thumb: #d1d5db;
@@ -313,6 +315,7 @@
   --color-border-card: rgba(255, 255, 255, 0.75);
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 10px 30px rgba(30, 41, 80, 0.1);
   --card-blur: blur(22px) saturate(160%);
+  --chrome-bg: var(--color-surface-card); /* 번짐 위 맨 글자가 라이트 레일 2.96:1 · 헤더 3.17:1 이었다 → 유리 바탕 + 활성 탭 그림자 제거로 최저 4.59:1(다크 5.5:1) · 2026-10-28 실측 */
   --page-glow: none;
 }
 
@@ -321,6 +324,7 @@
   --color-border-card: rgba(255, 255, 255, 0.1);
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.35);
   --card-blur: blur(22px) saturate(160%);
+  --chrome-bg: var(--color-surface-card); /* 번짐 위 맨 글자가 라이트 레일 2.96:1 · 헤더 3.17:1 이었다 → 유리 바탕 + 활성 탭 그림자 제거로 최저 4.59:1(다크 5.5:1) · 2026-10-28 실측 */
   --page-glow: none;
 }
 
