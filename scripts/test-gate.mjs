@@ -26692,7 +26692,10 @@ console.log('\n후보 BT-2 — 원격 미지 보유 경고 · 지금 동기화 (
     const at = src.indexOf('{unknownShown && (')
     const end = src.indexOf('\n      )}', at)
     assert.ok(at >= 0 && end > at, '경고 블록을 찾지 못했다')
-    assert.ok(/staleLocalEntryDate\s*!==\s*null/.test(src.slice(at, end)), '경고 블록에 다른 진입일 갈래가 없다')
+    const blk = btStrip(src.slice(at, end))
+    assert.ok(/staleLocalEntryDate\s*!==\s*null/.test(blk), '경고 블록에 다른 진입일 갈래가 없다')
+    // 삭제 안내는 로컬이 옛 문서로 판정된 갈래에만 — 원격이 옛 문서일 때 맞는 문서를 지우게 하지 않는다(리뷰 차단)
+    assert.ok(/p\.localOlder\s*\?/.test(blk), '삭제 안내가 localOlder 판정에 묶여 있지 않다')
   })
 }
 

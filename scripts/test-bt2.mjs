@@ -80,6 +80,14 @@ await t('DBa 같은 티커·다른 진입일 → 경고 + 로컬 진입일 표�
   const out = f([row('028050', { entry_date: '2026-10-28' })], [local('028050', '2026-09-30')])
   assert.deepEqual(tickers(out), ['028050'])
   assert.equal(out[0].staleLocalEntryDate, '2026-09-30')
+  assert.equal(out[0].localOlder, true)
+})
+await t('DBa 반대 방향(원격이 옛 문서) → localOlder false — 로컬을 옛 문서라 부르지 않는다(리뷰 차단)', () => {
+  const out = f([row('028050', { entry_date: '2026-09-30' })], [local('028050', '2026-10-28')])
+  assert.equal(out[0].staleLocalEntryDate, '2026-10-28')
+  assert.equal(out[0].localOlder, false)
+  // 로컬 진입일이 원격 앞뒤로 섞이면 단정하지 않는다
+  assert.equal(f([row('A', { entry_date: 'd5' })], [local('A', 'd1'), local('A', 'd9')])[0].localOlder, false)
 })
 await t('DBa 같은 티커·같은 진입일 → 경고 없음', () => {
   assert.deepEqual(f([row('A', { entry_date: '2026-10-28' })], [local('A', '2026-10-28')]), [])
@@ -87,6 +95,7 @@ await t('DBa 같은 티커·같은 진입일 → 경고 없음', () => {
 await t('DBa 티커 자체를 모르면 staleLocalEntryDate null', () => {
   const out = f([row('B', { entry_date: '2026-10-28' })], [local('A', '2026-10-28')])
   assert.equal(out[0].staleLocalEntryDate, null)
+  assert.equal(out[0].localOlder, false)
 })
 await t('DBa 로컬 여러 진입일 중 하나가 일치 → 경고 없음 · 전부 불일치 → 정렬해 잇는다', () => {
   assert.deepEqual(f([row('A', { entry_date: 'd2' })], [local('A', 'd3'), local('A', 'd2')]), [])

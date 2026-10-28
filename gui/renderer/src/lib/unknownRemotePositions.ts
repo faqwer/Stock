@@ -4,7 +4,14 @@ import type { PositionRow } from '../types/daemon'
  * 경고 대상 원격 행. `staleLocalEntryDate` 는 **같은 티커를 이 PC 가 다른 진입일 문서로 갖고 있을 때만** 그 진입일
  * (여럿이면 ', ' 로 잇는다)이고, 티커 자체를 모르면 `null` 이다(후보 DB).
  */
-export type UnknownRemoteRow = PositionRow & { staleLocalEntryDate: string | null }
+export type UnknownRemoteRow = PositionRow & {
+  staleLocalEntryDate: string | null
+  /**
+   * 로컬 진입일이 **전부** 원격보다 이른가(`YYYY-MM-DD` 문자열 비교). `true` 일 때만 로컬 쪽을 옛 문서라 부를 수 있다 —
+   * 원격 행은 마지막에 push 한 PC 의 것이라 원격이 옛 문서일 수도 있다(리뷰 차단 2026-10-28). 티커를 모르면 `false`.
+   */
+  localOlder: boolean
+}
 
 /**
  * 원격 실거래 보유 중 이 PC 가 모르는 보유 (후보 BT-2 R1 · DB · 순수 함수 · 표시 전용).
@@ -35,13 +42,16 @@ export function unknownRemotePositions(
     if (seen.has(r.ticker)) continue
     const dates = local.get(r.ticker)
     let staleLocalEntryDate: string | null = null
+    let localOlder = false
     if (dates) {
       const remoteDate = typeof r.entry_date === 'string' && r.entry_date !== '' ? r.entry_date : null
       if (remoteDate === null || dates.has(null) || dates.has(remoteDate)) continue
-      staleLocalEntryDate = [...dates].sort().join(', ')
+      const sorted = [...dates].filter((d): d is string => d !== null).sort()
+      staleLocalEntryDate = sorted.join(', ')
+      localOlder = sorted.every((d) => d < remoteDate)
     }
     seen.add(r.ticker)
-    out.push({ ...r, staleLocalEntryDate })
+    out.push({ ...r, staleLocalEntryDate, localOlder })
   }
   return out.sort((a, b) => (a.ticker < b.ticker ? -1 : a.ticker > b.ticker ? 1 : 0))
 }
