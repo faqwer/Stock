@@ -74,5 +74,29 @@ await t('BT2b 원격 null → null([] 아님)', () => {
   assert.equal(f(null, null), null)
 })
 
+// 후보 DB — 동일성은 티커|진입일(sync-state idOf). 진입일을 모르면 티커로만(거짓 경고 금지).
+const local = (ticker, entryDate) => ({ ticker, entryDate })
+await t('DBa 같은 티커·다른 진입일 → 경고 + 로컬 진입일 표기(10-28 실관측 재현)', () => {
+  const out = f([row('028050', { entry_date: '2026-10-28' })], [local('028050', '2026-09-30')])
+  assert.deepEqual(tickers(out), ['028050'])
+  assert.equal(out[0].staleLocalEntryDate, '2026-09-30')
+})
+await t('DBa 같은 티커·같은 진입일 → 경고 없음', () => {
+  assert.deepEqual(f([row('A', { entry_date: '2026-10-28' })], [local('A', '2026-10-28')]), [])
+})
+await t('DBa 티커 자체를 모르면 staleLocalEntryDate null', () => {
+  const out = f([row('B', { entry_date: '2026-10-28' })], [local('A', '2026-10-28')])
+  assert.equal(out[0].staleLocalEntryDate, null)
+})
+await t('DBa 로컬 여러 진입일 중 하나가 일치 → 경고 없음 · 전부 불일치 → 정렬해 잇는다', () => {
+  assert.deepEqual(f([row('A', { entry_date: 'd2' })], [local('A', 'd3'), local('A', 'd2')]), [])
+  assert.equal(f([row('A', { entry_date: 'd9' })], [local('A', 'd3'), local('A', 'd1')])[0].staleLocalEntryDate, 'd1, d3')
+})
+await t('DBb 진입일 미지(원격 null·로컬 부재/빈 문자열) → 티커로만 잰다(경고 없음)', () => {
+  assert.deepEqual(f([row('A', { entry_date: null })], [local('A', '2026-09-30')]), [])
+  assert.deepEqual(f([row('A', { entry_date: '2026-10-28' })], [{ ticker: 'A' }]), [])
+  assert.deepEqual(f([row('A', { entry_date: '2026-10-28' })], [local('A', '')]), [])
+})
+
 console.log(`${pass}건 통과${fail ? ` · ${fail}건 실패` : ''}`)
 process.exit(fail || pass === 0 ? 1 : 0)

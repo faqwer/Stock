@@ -484,6 +484,18 @@ export default function DaemonControl({
             → &quot;지금 동기화&quot; 를 누르면 KIS 잔고로 확인해 보유 중인 종목은 이 PC 로 가져오고,
             보유하지 않는 종목은 원격에서 정리합니다.
           </p>
+          {/* 후보 DB — 같은 티커의 다른 진입일 문서가 이 PC 에 있다. 이 경우 동기화는 R3-7 로 멈추므로(자동 삭제 없음)
+              사람이 옛 문서를 정리해야 한다는 것을 따로 말한다. */}
+          {unknownShown
+            .filter((p) => p.staleLocalEntryDate !== null)
+            .map((p) => (
+              <p key={`stale-${p.ticker}`}>
+                ▲ {p.name ? `${p.ticker} ${p.name}` : p.ticker}: 이 PC 에는 진입일 {p.staleLocalEntryDate} 문서가 있고
+                원격 보유는 진입일 {p.entry_date} 입니다. 이대로 기동하면 이 PC 데몬은 옛 문서의 손절선으로 감시합니다.
+                옛 보유가 이미 정리됐다면 지금 동기화는 충돌로 멈춥니다 — KIS 에서 확인한 뒤 이 PC 의 옛 문서를
+                지우고 지금 동기화하세요.
+              </p>
+            ))}
         </div>
       )}
 
