@@ -59,8 +59,32 @@ export function DaemonStopControl({ client, hb, schemaSkew }: Props) {
 
   return (
     <section className={panels.card}>
-      <div className={panels.cardHead}>
+      {/* 버튼을 제목 줄에 둔다 — 평소에는 한 줄짜리 카드다(2026-10-28 · 큰 카드에 버튼 하나만 있었다).
+          진행·오류 배너와 안내는 그 아래에 그대로 붙는다. */}
+      <div className={`${panels.cardHead} ${styles.head}`}>
         <h2 className={panels.cardTitle}>원격 제어</h2>
+        <div className={styles.controls}>
+          <button
+            type="button"
+            className={styles.stopButton}
+            disabled={disabled}
+            title={disabledReason()}
+            onClick={handleClick}
+          >
+            데몬 중지
+          </button>
+
+          {/* "다시 시도" — timeout·error 상태에서만 노출 */}
+          {(cmd.stage === 'timeout' || cmd.stage === 'error') && (
+            <button
+              type="button"
+              className={styles.retryButton}
+              onClick={() => cmd.reset()}
+            >
+              다시 시도
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 진행 상태 배너 */}
@@ -98,28 +122,6 @@ export function DaemonStopControl({ client, hb, schemaSkew }: Props) {
         </div>
       )}
 
-      <div className={styles.controls}>
-        <button
-          type="button"
-          className={styles.stopButton}
-          disabled={disabled}
-          title={disabledReason()}
-          onClick={handleClick}
-        >
-          데몬 중지
-        </button>
-
-        {/* "다시 시도" — timeout·error 상태에서만 노출 */}
-        {(cmd.stage === 'timeout' || cmd.stage === 'error') && (
-          <button
-            type="button"
-            className={styles.retryButton}
-            onClick={() => cmd.reset()}
-          >
-            다시 시도
-          </button>
-        )}
-      </div>
 
       {/* 데몬 미가동 시 안내 */}
       {!isRunning && hb !== null && (

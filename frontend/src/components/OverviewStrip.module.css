@@ -5,9 +5,10 @@
   align-items: center;
   gap: var(--space-3) var(--space-6);
   padding: var(--space-3) var(--space-4);
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-card);
   border-radius: var(--radius-box);
+  box-shadow: var(--shadow-card);
 }
 
 .kpi {
@@ -26,7 +27,8 @@
   font-variant-numeric: tabular-nums;
   font-size: 1.25rem;
   font-weight: 700;
-  color: var(--color-text-primary);
+  /* 글자색을 여기 두지 않는다 — 같은 특이도의 panels.up/down 을 로드 순서로 덮어 손익이 검정으로 나왔다(2026-10-28).
+     기본색은 body 에서 상속받는다. */
 }
 
 .sub {

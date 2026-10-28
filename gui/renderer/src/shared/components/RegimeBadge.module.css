@@ -1,8 +1,9 @@
 .card {
   padding: 16px 20px;
   border-radius: 12px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-card);
+  background: var(--color-surface-card);
+  box-shadow: var(--shadow-card);
 }
 .up { border-color: var(--tone-strong-border); background: var(--tone-strong-bg); color: var(--tone-strong-fg); }
 .side { border-color: var(--tone-neutral-border); background: var(--tone-neutral-bg); color: var(--tone-neutral-fg); }

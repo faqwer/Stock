@@ -6,10 +6,11 @@
 /* ── 카드 ───────────────────────────────────────────────── */
 .card {
   padding: 1rem;
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-card);
   border-radius: var(--radius-card);
   min-width: 0;
+  box-shadow: var(--shadow-card);
 }
 
 .cardHead {

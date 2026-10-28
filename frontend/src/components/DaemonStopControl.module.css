@@ -1,11 +1,21 @@
 /* DaemonStopControl 전용 스타일 — 색은 전부 토큰 참조, 하드코딩 금지. */
 
+/* 제목 줄 = 제목 + 버튼. `section >` 로 특이도를 올린다 — panels.cardHead 와 같은 특이도면 로드 순서가
+   승패를 가른다(요약 줄 손익 색이 그렇게 깨졌다 · 2026-10-28). 배너가 없으면 카드 아래 여백을 남기지 않는다. */
+section > .head {
+  align-items: center;
+  margin-bottom: 0;
+}
+
+section > .head ~ * {
+  margin-top: var(--space-3);
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  margin-top: var(--space-3);
 }
 
 .stopButton {
