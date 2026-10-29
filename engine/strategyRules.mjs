@@ -1,7 +1,8 @@
 /**
  * 전략별 규칙 계층 (스펙 ⑤ §7 · S3) — **순수 상수 + 순수 함수. I/O 0건.**
  *
- * `strategy_key → { requiredIndicators, matchesCandidate, entryMode, triggerFrom, deriveLines, maxHoldingDays }`
+ * `strategy_key → { requiredIndicators, matchesCandidate, entryMode, triggerFrom, deriveLines, maxHoldingDays,
+ *                   entryCutoffHhmm, lossReentryBlock }`
  *
  * 소비자는 셋이고 **세션이 갈린다**:
  *   · `matchesCandidate` → `build-plan.mjs::assignByPriority` (S3 · 배선 완료)
@@ -9,6 +10,7 @@
  *     계약은 `(ind, open)` — `open`(당일 시가)은 LW 계열만 읽고 나머지 규칙은 무시한다(`CU`).
  *   · `deriveLines`      → S5 (`build-plan`·`rollover-lines` 의 청산선 사영)
  *   · `maxHoldingDays`   → S5 (`rollover-lines` 의 `eodExit` 예약 · LW 계열 2종만 1)
+ *   · `entryCutoffHhmm`·`lossReentryBlock` → `strategyEntryBlock`(이 파일)(데몬 관심 루프 · `DE` · 하락장 1종만)
  * **S3 시점에 호출되는 것은 `matchesCandidate` 하나다** — 나머지는 정의만 있고 호출부가 없다.
  *
  * ⚠️ **값을 바꾸려면 스펙 §7 표를 먼저 고친다** (세 곳 정합 규약: 코드 · §7 표 · `test-gate` 성공조건).
@@ -77,12 +79,18 @@ const defineRule = ({
   //    never-true 가 되어, **파생 축이 없는 전략도 캔들을 읽고 경고를 찍는다**(S5 리뷰 권고).
   deriveLines = null,
   maxHoldingDays = null,
+  // 후보 `DE` — 신규 진입 마감(KST `hhmm` · 이 시각 **이상**이면 진입하지 않는다) · 손실 청산 종목 재진입 차단.
+  // 판정은 `strategyEntryBlock`(이 파일) 하나다. 기본값은 "제한 없음"(현행 그대로).
+  entryCutoffHhmm = null,
+  lossReentryBlock = false,
 }) => ({
   requiredIndicators: Object.freeze(requiredIndicators),
   entryMode,
   triggerFrom,
   deriveLines,
   maxHoldingDays,
+  entryCutoffHhmm,
+  lossReentryBlock,
   // 인자는 후보 하나다 — 전략 행(파라미터)은 조건 판정에 쓰이지 않는다.
   // 손절·익절·정원은 DB 컬럼이 소유하고, 진입 조건은 이 파일이 소유한다(두 축을 섞지 않는다).
   matchesCandidate(candidate) {
@@ -164,6 +172,10 @@ export const strategyRules = {
     // Q5 — 파생 없음(% 손절만) · Q4 — LW 원전 하루 보유(익일 시가 `eodExit NEXT_OPEN`).
     // ⛔ 빼거나 새 시장가 매도 경로로 바꾸지 마라 · 당일 강제 청산을 붙이지 마라(2026-10-20 판정).
     maxHoldingDays: 1,
+    // DE (2026-10-29 사용자 판정) — 11:00 이후 신규 진입 없음(늦은 돌파는 장중 이익 없이 하룻밤 갭만 진다) ·
+    // 오늘·직전 거래일에 손실 청산한 종목은 다시 사지 않는다. ⛔ 완화는 사용자 승인 사항이다.
+    entryCutoffHhmm: 1100,
+    lossReentryBlock: true,
   }),
 
   // §7.4 볼린저 스퀴즈 돌파
@@ -263,6 +275,27 @@ export function matchesCandidate(candidate, strategy) {
   const rule = strategyRules[key]
   if (!rule) return true
   return rule.matchesCandidate(candidate)
+}
+
+/**
+ * 후보 `DE` — 전략별 진입 제한. 순수. 막으면 사유 문자열, 아니면 `null`.
+ * 규칙(`strategyRules[key].entryCutoffHhmm`·`lossReentryBlock`)이 없는 전략은 언제나 `null`(현행 그대로).
+ * `lossExitTickers` 를 모르면(`Set` 이 아니면) 그 규칙을 가진 전략은 막는다 — 모르는 상태로 다시 사지 않는다.
+ * @param {string} strategyKey
+ * @param {string} ticker
+ * @param {{ hhmm: number, lossExitTickers: Set<string>|null }} ctx  `hhmm` = KST 시·분(예 1100)
+ */
+export function strategyEntryBlock(strategyKey, ticker, { hhmm, lossExitTickers }) {
+  const rule = strategyRules[strategyKey]
+  if (!rule) return null
+  if (Number.isInteger(rule.entryCutoffHhmm) && !(hhmm < rule.entryCutoffHhmm)) {
+    return `진입 마감 ${String(rule.entryCutoffHhmm).padStart(4, '0').replace(/(\d\d)$/, ':$1')} 이후`
+  }
+  if (rule.lossReentryBlock) {
+    if (!(lossExitTickers instanceof Set)) return '손실 청산 이력 미지'
+    if (lossExitTickers.has(String(ticker))) return '오늘·직전 거래일 손실 청산 종목'
+  }
+  return null
 }
 
 // ⚠️ `maxHoldingDays` 접근자(`maxHoldingDaysFor`)는 두지 않는다 — 소비자는 S5 뿐이고,

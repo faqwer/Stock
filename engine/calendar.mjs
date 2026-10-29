@@ -173,6 +173,18 @@ export const isMonthlyTriggerDay = (date = new Date()) => tradingDayOrdinalInMon
 export const CORE_REFRESH_MAX_ORDINAL = 5
 
 /**
+ * `date` **직전의** 거래일 (후보 `DE` — 손실 청산 재진입 차단 창). `nextTradingDay` 와 같은 14일 상한 · 같은 이유로 던진다.
+ */
+export function previousTradingDay(date = new Date()) {
+  const p = kstParts(date)
+  for (let i = 1; i <= 14; i++) {
+    const d = new Date(Date.UTC(p.y, p.m - 1, p.d - i))
+    if (isTradingDay(d)) return d
+  }
+  throw new Error(`직전 거래일을 14일 안에서 찾지 못했다 (기준 ${p.isoDate}) — HOLIDAYS 표를 확인하라.`)
+}
+
+/**
  * `date` **다음의** 거래일 (스펙 ③ §7.1). 장후 편성이 "내일 기준" 으로 판정하는 데 쓴다.
  *
  * 최대 14일 앞까지만 본다 — 그보다 멀면 `HOLIDAYS` 가 오염됐다는 뜻이고, 조용히 엉뚱한

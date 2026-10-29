@@ -21259,7 +21259,7 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
       Object.assign(out, { qty: x.positions[0]?.qty, avg: x.positions[0]?.avgPrice, pending: !!x.positions[0]?.pendingOrder, fc: fc.length, by: fc[0]?.confirmedBy, fills: x.fills, ...calls })`)
     assert.deepEqual([r.qty, r.avg, r.pending], [166, 47850, false], JSON.stringify(r))
     assert.deepEqual([r.fc, r.by], [1, 'ccld-summary'])
-    assert.deepEqual(r.fills, [{ ticker: '028050', side: 'buy', filledQty: 166, baseQty: 0 }], 'fills 에 baseQty 가 없다(R9 원장 보정의 입력)')
+    assert.deepEqual(r.fills, [{ ticker: '028050', side: 'buy', filledQty: 166, baseQty: 0, realizedPnl: 0 }], 'fills 에 baseQty 가 없다(R9 원장 보정의 입력)')
     assert.deepEqual([r.sum, r.bal], [1, 0], '요약 FILLED 인데 잔고를 불렀다')
   })
 
@@ -21438,7 +21438,7 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
       out.ctl = { iso: c.isolated.length, pend: !!d.positions[0]?.pendingOrder }`)
     assert.deepEqual(r.a, { n: 1, pend: true, fc: 0, iso: 0 }, `정착 전에 닫았거나 격리 알림이 보류되지 않았다: ${JSON.stringify(r.a)}`)
     assert.deepEqual([r.b.n, r.b.removed, r.b.fc, r.b.iso], [0, ['003160'], [[0, 'balance-delta']], 0], `정착 뒤 체결 0 확정 실패: ${JSON.stringify(r.b)}`)
-    assert.deepEqual(r.b.fills, [{ ticker: '003160', side: 'buy', filledQty: 0, baseQty: 0 }])
+    assert.deepEqual(r.b.fills, [{ ticker: '003160', side: 'buy', filledQty: 0, baseQty: 0, realizedPnl: 0 }])
     assert.deepEqual(r.ctl, { iso: 1, pend: true }, `수락 기록 없는 주문이 보류·확정됐다(cancelRequestedAt·ⓐ 단독은 증거가 아니다): ${JSON.stringify(r.ctl)}`)
   })
 
@@ -21462,7 +21462,7 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
       Object.assign(out, { n: x.positions.length, pend: !!x.positions[0]?.pendingOrder, qty: x.positions[0]?.qty, pnl: x.realizedPnlKRW,
         fills: x.fills, fc: fcs().map((t) => [t.filledQty, t.confirmedBy]) })`)
     assert.deepEqual([r.n, r.pend, r.qty, r.pnl], [1, false, 50, 0], `매도 체결 0 이 확정되지 않았다(실보유 무감시 잔존): ${JSON.stringify(r)}`)
-    assert.deepEqual(r.fills, [{ ticker: '003160', side: 'sell', filledQty: 0, baseQty: 50 }])
+    assert.deepEqual(r.fills, [{ ticker: '003160', side: 'sell', filledQty: 0, baseQty: 50, realizedPnl: null }])
     assert.deepEqual(r.fc, [[0, 'balance-delta']])
   })
 
@@ -28529,12 +28529,12 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     assert.equal(rule.triggerFrom({ prevClose: 100, prevHigh: 110, prevLow: 90 }), null, '시가 없이 목표가를 지어냈다(추정식 폴백)')
     assert.equal(rule.deriveLines, null, 'Q5 — 파생 없음이어야 한다')
     assert.equal((cnStrip(cnLf('engine', 'strategyRules.mjs')).match(/\b0\.5\b/g) ?? []).length, 1, 'strategyRules 에 0.5 리터럴이 LW_K 정의 밖에 있다')
-    // 시딩 행 (Q2 LW 값 · Q3 10% · Q9 active:false · R11 정원 ≤ 2)
+    // 시딩 행 (Q2 LW 값 · Q3 → DE 5% · Q9 active:false · R11 정원 ≤ 2)
     const s = SEED_STRATEGIES[DT]
     assert.deepEqual(
       [s.stop_loss_pct, s.take_profit_1_pct, s.take_profit_2_pct, s.trailing_stop_pct, s.max_daily_loss_pct, s.position_size_pct, s.max_positions, s.active, s.allow_new_entry],
-      [-4, 7, 14, 3, -2, 10, 2, false, true],
-      '시딩 행이 판정값(Q2·Q3·Q9)이 아니다',
+      [-4, 7, 14, 3, -2, 5, 2, false, true],
+      '시딩 행이 판정값(Q2·Q3(DE 5%)·Q9)이 아니다',
     )
     assert.deepEqual(s.allowed_regimes, ['DOWNTREND'])
     assert.ok(s.take_profit_1_pct >= Math.abs(s.stop_loss_pct) * 1.5, 'R:R 하한')
@@ -30059,7 +30059,8 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
       mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
       for (const t of Object.keys(cvInd)) writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
       writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', params: paramsFor('DOWNTREND') }))
-      writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({ updatedAt: new Date().toISOString(), strategies: { ...SEED_STRATEGIES, [DT]: { ...SEED_STRATEGIES[DT], active: true } } }))
+      // 예산 60000원 픽스처는 10% 기준이다(DE 시딩 5% 와 무관 — 이 검사의 대상은 사유 코드다)
+      writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({ updatedAt: new Date().toISOString(), strategies: { ...SEED_STRATEGIES, [DT]: { ...SEED_STRATEGIES[DT], active: true, position_size_pct: 10 } } }))
       writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, downtrend_strategy_keys: [DT] } }))
       const candPath = join(root, 'cands.json')
       writeFileSync(candPath, JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', candidates: Object.keys(cvInd).map((t) => ({ ticker: t, name: t, market: 'KOSPI', indicators: cvInd[t] })) }))
@@ -30903,6 +30904,68 @@ globalThis.fetch = async (u, init) => {
     assert.equal((bpSrc.match(/'DISCLOSURE_EXCLUDED'/g) ?? []).length, 1, 'DISCLOSURE_EXCLUDED pushSkip 이 disclosureFlag 밖에도 있다')
   })
   rmSync(kdRoot, { recursive: true, force: true })
+}
+
+// ── 후보 DE — 하락장 전략 보수화(진입 마감 11:00 · 손실 청산 재진입 차단 · 시딩 5%) ──
+{
+  const deRisk = await import('../engine/risk.mjs')
+  const deDaemon = await import('../engine/daemon.mjs')
+  const deCal = await import('../engine/calendar.mjs')
+  const deRulesMod = await import('../engine/strategyRules.mjs')
+  const deRules = deRulesMod.strategyRules
+  const DT = 'downtrend-rs-breakout'
+  const deLf = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+
+  check('G-DE1 ★★ 값 — 진입 마감 경계(10:59 허용 · 11:00 차단) · 손실 청산 차단 · 미지 = 차단 · 규칙 없는 전략 무영향 · isLossExit 4축', () => {
+    assert.equal(deRules[DT].entryCutoffHhmm, 1100)
+    assert.equal(deRules[DT].lossReentryBlock, true)
+    const others = Object.entries(deRules).filter(([k, r]) => k !== DT && (r.entryCutoffHhmm !== null || r.lossReentryBlock !== false))
+    assert.deepEqual(others.map(([k]) => k), [], '하락장 전략 밖으로 DE 제한이 번졌다')
+    const B = (hhmm, set, key = DT, t = '000100') => deRulesMod.strategyEntryBlock(key, t, { hhmm, lossExitTickers: set })
+    assert.equal(B(1059, new Set()), null, '10:59 진입이 막혔다')
+    assert.match(B(1100, new Set()), /진입 마감 11:00/, '11:00 진입이 통과했다(이상이 마감이다)')
+    assert.match(B(1300, new Set()), /진입 마감/)
+    assert.match(B(930, new Set(['000100'])), /손실 청산/, '손실 청산 종목 재진입이 통과했다')
+    assert.equal(B(930, new Set(['028050'])), null)
+    assert.match(B(930, null), /미지/, '이력을 모르는데 진입했다')
+    for (const k of ['turtle-20d-breakout', 'volatility-breakout-lw', 'core-monthly-factor', 'user-custom-x']) {
+      assert.equal(B(1400, null, k), null, `${k} 가 DE 제한을 받았다`)
+    }
+    const L = deRisk.isLossExit
+    assert.equal(L({ side: 'sell', filledQty: 12, realizedPnl: -42000 }), true)
+    assert.equal(L({ side: 'sell', filledQty: 12, realizedPnl: null }), true, '체결가 미확인 매도를 손실 아님으로 봤다')
+    assert.equal(L({ side: 'sell', filledQty: 12, realizedPnl: 0 }), false)
+    assert.equal(L({ side: 'sell', filledQty: 12, realizedPnl: 1600 }), false)
+    assert.equal(L({ side: 'sell', filledQty: 0, realizedPnl: null }), false, '취소(0주)를 손실 청산으로 봤다')
+    assert.equal(L({ side: 'buy', filledQty: 11, realizedPnl: 0 }), false)
+    // 재생 — 파티션 · 날짜 창 · 날짜 미상 건너뜀
+    const rows = [
+      { event: 'FILL_CONFIRMED', ticker: '000100', side: 'sell', filledQty: 11, realizedPnl: -31900, dryRun: false, ts: '2026-10-27T00:01:00.000Z' },
+      { event: 'FILL_CONFIRMED', ticker: '028050', side: 'sell', filledQty: 16, realizedPnl: 11200, dryRun: false, ts: '2026-10-28T00:01:00.000Z' },
+      { event: 'FILL_CONFIRMED', ticker: '111111', side: 'sell', filledQty: 1, realizedPnl: -1, dryRun: true, ts: '2026-10-28T01:00:00.000Z' },
+      { event: 'FILL_CONFIRMED', ticker: '222222', side: 'sell', filledQty: 1, realizedPnl: -1, dryRun: false, ts: '2026-10-23T01:00:00.000Z' },
+      { event: 'FILL_CONFIRMED', ticker: '333333', side: 'sell', filledQty: 1, realizedPnl: -1, dryRun: false, ts: 'bad' },
+      { ticker: '444444', side: 'sell', qty: 1, reason: 'STOP_LOSS', ts: '2026-10-28T01:00:00.000Z' },
+    ]
+    assert.deepEqual([...deDaemon.lossExitTickersFrom(rows, ['2026-10-28', '2026-10-27'], false)], ['000100'])
+    assert.deepEqual([...deDaemon.lossExitTickersFrom(rows, ['2026-10-28', '2026-10-27'], true)], ['111111'])
+    // 직전 거래일 — 월요일 → 금요일 · 추석 연휴 건너뜀 없음 검증은 HOLIDAYS 소유
+    assert.equal(deCal.kstParts(deCal.previousTradingDay(new Date('2026-08-03T01:00:00Z'))).isoDate, '2026-07-31')
+    assert.equal(deCal.kstParts(deCal.previousTradingDay(new Date('2026-10-29T01:00:00Z'))).isoDate, '2026-10-28')
+  })
+
+  check('G-DE2 ★★ 배선 — 관심 루프가 evaluateEntry 앞에서 strategyEntryBlock · 확정 매도가 집합에 추가 · 기동 재생 · executor fills 에 realizedPnl', () => {
+    const d = deLf('engine', 'daemon.mjs')
+    const iBlock = d.indexOf('const entryBlock = strategyEntryBlock(c.strategyKey, c.ticker,')
+    const iEval = d.indexOf('const sig = evaluateEntry(cc, q.price, portfolio, regimeParams)')
+    assert.ok(iBlock > 0 && iEval > 0 && iBlock < iEval, '진입 제한 판정이 evaluateEntry 앞에 없다')
+    assert.match(d.slice(iBlock, iEval), /if \(entryBlock\) \{[\s\S]*?continue\n/, '차단 시 continue 가 없다')
+    assert.match(d, /for \(const f of r\.fills \?\? \[\]\) if \(lossExitTickers && isLossExit\(f\)\) lossExitTickers\.add\(String\(f\.ticker\)\)/, '장중 손실 청산이 집합에 안 들어간다')
+    assert.match(d, /lossExitTickers = lossExitTickersFrom\(ledger\.rows, \[bootToday, kstParts\(previousTradingDay\(\)\)\.isoDate\], DRY_RUN\)/, '기동 재생이 없다')
+    const e = deLf('engine', 'executor.mjs')
+    assert.match(e, /fills\.push\(\{[\s\S]*?realizedPnl,[\s\S]*?\}\)/, 'fills 에 realizedPnl 이 없다')
+    assert.equal((d.match(/strategyEntryBlock\(/g) ?? []).length, 1, '진입 제한 판정 사본이 생겼다')
+  })
 }
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

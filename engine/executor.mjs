@@ -842,6 +842,7 @@ export async function resolvePendingOrders(
       side: p.pendingOrder.side,
       filledQty: appliedQty,
       baseQty: Number.isInteger(p.pendingOrder.baseQty) ? p.pendingOrder.baseQty : null,
+      realizedPnl, // 후보 DE — 손실 청산 재진입 차단(`risk.mjs::isLossExit`)이 같은 값을 본다
     })
     resolved.push(p.ticker)
     // 매도 체결 확정 알림 (후보 DA) — 주문 시점 알림은 "주문" 이고 체결가·실현손익(0주 취소 포함)은 여기서만 확정된다.

@@ -320,6 +320,15 @@ export function dailyLossExitSignals(positions, excludeTickers = new Set()) {
 }
 
 /**
+ * 후보 `DE` — **손실 청산**인가. 체결된(`filledQty > 0`) 매도이고 실현손익이 0 이상으로 **확인되지 않은** 것.
+ * `realizedPnl` 이 `null`(체결가 미확인)이면 손실로 본다(⚠️ JS 에서 `null >= 0` 은 참이라 타입을 먼저 본다) — 모르면 다시 사지 않는다(진입을 줄이는 쪽).
+ * 원천은 `trades.jsonl` 의 `FILL_CONFIRMED` 행과 `resolvePendingOrders` 의 `fills` 둘이고 같은 필드를 쓴다.
+ */
+export function isLossExit(f) {
+  return f?.side === 'sell' && Number.isInteger(f.filledQty) && f.filledQty > 0 && !(typeof f.realizedPnl === 'number' && f.realizedPnl >= 0)
+}
+
+/**
  * 계획 후보 1건에 대한 진입 시그널.
  * @param candidate plan.candidates[i]
  * @param price 현재가

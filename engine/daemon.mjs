@@ -21,11 +21,12 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { acquireAccountLock } from './accountLock.mjs'
-import { canOpenNewPosition, isListedHoliday, isTradingDay, kstParts, marketPhase } from './calendar.mjs'
+import { canOpenNewPosition, isListedHoliday, isTradingDay, kstParts, marketPhase, previousTradingDay } from './calendar.mjs'
 import { runningRolloverPid } from './daemonPid.mjs'
 import { guardRemoteDaemon, hostIdPath, readOrCreateHostId } from './hostGuard.mjs'
 import { CLOSED_SUSPECT_MIN_TICKERS, VOLUME_CHANGE_INTERVAL_MS, createSessionWatch } from './sessionWatch.mjs'
 import { resolveIntradayTrigger } from './intradayTrigger.mjs'
+import { strategyEntryBlock } from './strategyRules.mjs'
 import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // 계좌 잠금 거부 메시지에 홀더의 데이터 루트를 싣는다 — 이 잠금이 존재하는 이유가
 // "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
@@ -36,6 +37,7 @@ import {
   DEFAULT_DAILY_LOSS_PCT,
   dailyLossExitSignals,
   evaluateEntry,
+  isLossExit,
   evaluateEodExit,
   evaluateHolding,
   isDailyLossBreached,
@@ -734,6 +736,10 @@ let lateBase = null // { attempts, lastAttemptMs, error }
 // BM — 기동 시 오늘 주문 행 때문에 KIS 확정을 포기했다(M3 는 이미 나갔다 · 기동 경고 중복 방지).
 let baseEquityGaveUp = false
 let realizedPnlToday = 0 // 당일 실현손익 누계(원)
+// 후보 DE — 오늘·직전 거래일 손실 청산 종목(티커 문자열). `null` = 모름(기동 판독 실패) → 그 규칙을 가진
+// 전략만 진입하지 않는다(`strategyEntryBlock`). 기동 1회 재생 + 장중 확정 매도로만 늘어난다(줄지 않는다 —
+// 자정을 넘겨 도는 데몬은 어제 것을 하루 더 들고 가는데, 그 방향은 진입을 줄이는 쪽이다).
+let lossExitTickers = null
 
 // 매도 주문 실패 스트릭 (§9.6). 손절·익절·청산 **모든** 매도 경로가 같은 상한을 받는다.
 const sellFailStreak = new Map() // ticker → { count, lastAt }
@@ -829,6 +835,7 @@ async function tick() {
       realizedPnlToday += r.realizedPnlKRW
       // 매도 수량 원장은 **확정 체결로만** 증감한다 (E-6 §4.2).
       for (const f of r.fills ?? []) applyFillToHeldQty(heldQtyByTicker, f)
+      for (const f of r.fills ?? []) if (lossExitTickers && isLossExit(f)) lossExitTickers.add(String(f.ticker))
       for (const t of r.unpricedSells) log(`[${t}] 체결가 불명 — 실현손익 집계 제외`)
       // 미확정 pending → orderId 회수 로그 (§③-3-c).
       for (const m of r.matchLog ?? []) log(`[${m.ticker}] 미확정 주문 매칭 성공 (orderId=${m.orderId})`)
@@ -971,6 +978,14 @@ async function tick() {
       //    비용 0. `?.` 는 필수다: 로드 실패(null)면 통과시킨다 — 정지 정보를 모르는 상태에서
       //    막으면 strategies.json 손상 하나가 그날 진입을 통째로 없앤다(그 방어는 §6.1 fallback).
       if (strategies?.[c.strategyKey]?.allow_new_entry === false) continue
+      // 후보 DE — 전략별 진입 마감·손실 청산 재진입 차단(규칙이 있는 전략만 · 하락장 1종). 시세는 위에서 이미
+      // 받았다(관심 표시 유지) — KIS 호출은 늘지도 줄지도 않는다.
+      const { hh: nowHh, mm: nowMm } = kstParts(new Date())
+      const entryBlock = strategyEntryBlock(c.strategyKey, c.ticker, { hhmm: nowHh * 100 + nowMm, lossExitTickers })
+      if (entryBlock) {
+        logTriggerOnce(`${c.ticker}|de|${entryBlock}`, `${c.ticker} 진입 제외 — ${entryBlock} (${c.strategyKey})`)
+        continue
+      }
 
       // ⭐ **장중 트리거 해석** (스펙 ⑤ §8.3 · `order:`). LW 만 목표가가 **당일 시가**에
       //   의존해 장전 계획 단계(`STAGE_TIMES`)에 실제 값이 없다 — 나머지 7전략은 no-op 이다.
@@ -2086,6 +2101,21 @@ export function restoreRealizedToday(rows, today = kstDate(), dryRun = DRY_RUN) 
 }
 
 /**
+ * 후보 DE — `days`(KST `YYYY-MM-DD` 목록)에 손실 청산(`isLossExit`)된 티커 집합. 기동 판독 1회분 행에서 재생한다.
+ * 파티션(`dryRun`)이 다른 행·날짜 미상 행은 건너뛴다(후자는 BN 동결이 따로 막는다).
+ */
+export function lossExitTickersFrom(rows, days, dryRun = DRY_RUN) {
+  const want = new Set(days)
+  const out = new Set()
+  for (const r of rows) {
+    if (r?.event !== 'FILL_CONFIRMED' || !!r.dryRun !== dryRun) continue
+    if (!want.has(tradeKstDay(r.ts))) continue
+    if (isLossExit(r)) out.add(String(r.ticker))
+  }
+  return out
+}
+
+/**
  * ts → KST `YYYY-MM-DD`, 판독 불가면 null. ts 는 UTC ISO 다 — slice(0,10) 으로 자르면
  * 08:50~09:00 KST 가 전일 UTC 로 잡혀 하루가 쪼개진다. Invalid Date 는 kstParts 가 RangeError 로
  * 던지므로 먼저 거른다. 문자열만 받는 이유: `new Date(null)` 은 1970 이 되어 날짜 미상 행이
@@ -2403,6 +2433,15 @@ async function main() {
   const ledger = readTradesLedger(bootToday)
   baseEquityKRW = await establishBaseEquity(startupPositions, loadTodayPlan(), ledger)
   realizedPnlToday = restoreRealizedToday(ledger.rows, bootToday)
+  // 후보 DE — 판독 실패면 `null` 로 둔다(그날은 아래 M4 동결이 신규 진입 전체를 이미 막는다).
+  if (!ledger.error) {
+    try {
+      lossExitTickers = lossExitTickersFrom(ledger.rows, [bootToday, kstParts(previousTradingDay()).isoDate], DRY_RUN)
+      if (lossExitTickers.size > 0) log(`손실 청산 재진입 차단 대상(오늘·직전 거래일): ${[...lossExitTickers].join(', ')}`)
+    } catch (e) {
+      log(`⚠️  손실 청산 이력 판정 실패 — 해당 규칙 전략은 오늘 진입하지 않는다: ${e.message}`)
+    }
+  }
   if (ledger.error || ledger.suspectLines.length > 0) {
     // E-6 래치 재사용 — 종일 동결 · 자동 해제 없음 · 재기동 시 재판정. 매도 경로는 이 래치를 보지 않는다.
     entryFrozen = true
