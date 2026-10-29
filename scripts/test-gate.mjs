@@ -30585,7 +30585,7 @@ console.log('\n후보 K — DART 공시 배제 (G-K1~G-K11)')
     assert.equal(KD.flagRows([row({ rcept_no: 'Z9', report_nm: '감자결정' }), row({ rcept_no: 'Z1' })], T).get('005930').reportName, '감자결정')
     // 철회(rm 철)도 배제 · rcept_no 중복은 1건
     assert.equal(KD.flagRows([row({ rm: '유철' })], T).size, 1, 'Q8 — 철회 공시를 배제하지 않는다')
-    // 패턴 표 — P1~P14 17개 · 보류 2개 부재
+    // 패턴 표 — P1~P14 + 2회차(P18 등) 19개 · 보류 2개 부재
     assert.equal(KD.EXCLUDE_PATTERNS.length, 19)
     // 2회차 — S-3 실측 문자열(2026-10-29 · 원문 그대로) 배제/비배제 고정
     const YES = ['[기재정정]회생절차개시결정', '횡령ㆍ배임혐의진행사항', '기타시장안내              (상장적격성 실질심사 사유발생 안내)',
