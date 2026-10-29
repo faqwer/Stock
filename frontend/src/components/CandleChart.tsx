@@ -42,7 +42,8 @@
  * 마커는 포인터를 받지 않는다 — 내용은 크로스헤어 툴팁이 그 봉을 가리킬 때 함께 읽는다.
  *
  * **개정 11 — 마커 등장 (2026-10-29 사용자 요구).** 차트를 그리는 동안(`revealingRef`)은 마커·포착을 숨기고,
- * 다 그려지면 마커가 시간순으로 하나씩 튀어나오고(0.8→1.1→1) 마지막 마커 뒤에 포착(점선·라벨·띠)이 서서히 나타난다.
+ * 다 그려지면(폭 97% · `DRAWN_RATIO`) 마커가 시간순으로 하나씩 튀어나오고(0.8→1.1→1) 마지막 마커 뒤에 잠깐 쉬었다가
+ * 포착(점선·라벨·띠)이 서서히 나타난다.
  * 차트 그리기와 같은 결로 **CSS 모션이 아니라 JS(Web Animations)** 다 — 차트 CSS 모션 0건(G-AT4). 리빌 훅은
  * 두 벌 바이트 동일 계약이라 손대지 않고 여기서 `revealingRef` 가 내려가기를 rAF 로 기다린다.
  * 재생은 차트를 새로 그릴 때뿐 — 폴링·줌·팬으로 다시 붙는 마커는 그대로 보인다.
@@ -80,10 +81,16 @@ const MA_VAR: Record<number, string> = {
  */
 const MIN_BARS = 10
 
-/** 마커 등장(개정 11) — 한 개가 튀어나오는 시간 · 다음 마커까지 간격 · 포착 페이드 시간 */
+/** 마커 등장(개정 11) — 한 개가 튀어나오는 시간 · 다음 마커까지 간격 · 마지막 마커 뒤 쉼 · 포착 페이드 시간 */
 const POP_MS = 360
 const POP_GAP_MS = 140
-const CAP_FADE_MS = 700
+const CAP_PAUSE_MS = 350
+const CAP_FADE_MS = 1200
+/**
+ * 그리기 폭이 이 비율에 닿으면 "다 그려졌다" 로 본다. 리빌은 3초 감속 곡선(1−(1−p)³)이라 97% 는 약 2.1초 —
+ * 끝(3초)까지 기다리면 화면은 이미 다 그려졌는데 마커가 1초 가까이 안 나와 어색했다(사용자 관측 2026-10-29).
+ */
+const DRAWN_RATIO = 0.97
 const POP_FRAMES: Keyframe[] = [
   { transform: 'scale(0.8)', opacity: 0 },
   { transform: 'scale(1.1)', opacity: 1, offset: 0.6 },
@@ -216,8 +223,9 @@ export function CandleChart({
     }
     setMarksShown(false)
     let raf = 0
+    const drawnWidth = (CVB_W + REVEAL_PAD * 2) * DRAWN_RATIO
     const wait = () => {
-      if (reveal.revealingRef.current) {
+      if (reveal.revealingRef.current && Number(reveal.rectRef.current?.getAttribute('width')) < drawnWidth) {
         raf = requestAnimationFrame(wait)
         return
       }
@@ -236,7 +244,7 @@ export function CandleChart({
     const anims = pops.map((p, i) =>
       p.animate(POP_FRAMES, { duration: POP_MS, delay: i * POP_GAP_MS, easing: 'ease-out', fill: 'backwards' }),
     )
-    const capDelay = pops.length > 0 ? (pops.length - 1) * POP_GAP_MS + POP_MS : 0
+    const capDelay = pops.length > 0 ? (pops.length - 1) * POP_GAP_MS + POP_MS + CAP_PAUSE_MS : 0
     // 시작(offset 0)만 준다 — 끝은 각 요소의 CSS 불투명도(띠 · 점선)여야 한다.
     // ⚠️ offset 을 빼면 단일 키프레임이 **끝**(offset 1)이 되어 페이드아웃이 된다.
     for (const c of el.querySelectorAll('[data-cap]')) {

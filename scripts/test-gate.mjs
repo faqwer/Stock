@@ -27009,13 +27009,14 @@ function bkAssertBody(body, name, { trade = false } = {}) {
       // 숨김 — 그리는 중(revealingRef)엔 hidden · 리빌 훅 layout effect 뒤라 첫 페인트 전에 가린다
       assert.match(c, /data-marks=\{marksShown \? undefined : 'hidden'\}/, `${root}: 마커 숨김 표식`)
       assert.match(c, /useLayoutEffect\(\(\) => \{\s*if \(!reveal\.revealingRef\.current\) \{\s*setMarksShown\(true\)/, `${root}: 안 그리면 바로 보인다`)
-      assert.match(c, /if \(reveal\.revealingRef\.current\) \{\s*raf = requestAnimationFrame\(wait\)/, `${root}: 그리기 끝을 rAF 로 기다린다`)
+      assert.match(c, /if \(reveal\.revealingRef\.current && Number\(reveal\.rectRef\.current\?\.getAttribute\('width'\)\) < drawnWidth\) \{\s*raf = requestAnimationFrame\(wait\)/, `${root}: 그리기(폭 DRAWN_RATIO)를 rAF 로 기다린다`)
+      assert.match(c, /const drawnWidth = \(CVB_W \+ REVEAL_PAD \* 2\) \* DRAWN_RATIO/, `${root}: 폭 기준은 리빌 클립 전체 폭`)
       assert.match(c, /return \(\) => cancelAnimationFrame\(raf\)\s*\}, \[revealKey, drawn\]\)/, `${root}: 대기 정리 · 재생 조건은 리빌 훅과 같은 축`)
       assert.ok(c.indexOf('useChartReveal(') < c.indexOf('useLayoutEffect(() => {'), `${root}: 리빌 훅이 먼저 선언돼야 revealingRef 가 이번 재생을 싣는다`)
       assert.match(css, /\.chartWrap\[data-marks='hidden'\] \[data-pop\],\s*\.chartWrap\[data-marks='hidden'\] \[data-cap\] \{\s*opacity: 0;/, `${root}: 숨김 CSS`)
       // 등장 — 마커는 간격을 두고 차례로 · 포착은 마지막 마커가 끝난 뒤 · 정리
       assert.match(c, /delay: i \* POP_GAP_MS/, `${root}: 마커 차례대로`)
-      assert.match(c, /const capDelay = pops\.length > 0 \? \(pops\.length - 1\) \* POP_GAP_MS \+ POP_MS : 0/, `${root}: 포착은 마지막 마커 뒤`)
+      assert.match(c, /const capDelay = pops\.length > 0 \? \(pops\.length - 1\) \* POP_GAP_MS \+ POP_MS \+ CAP_PAUSE_MS : 0/, `${root}: 포착은 마지막 마커 뒤(쉼 포함)`)
       // 단일 키프레임은 offset 0 이 있어야 페이드인이다(없으면 끝 키프레임 = 페이드아웃 · 실측으로 밟았다)
       assert.match(c, /animate\(\[\{ opacity: 0, offset: 0 \}\]/, `${root}: 포착 페이드인 시작 키프레임`)
       assert.match(c, /\{ transform: 'scale\(0\.8\)', opacity: 0 \},\s*\{ transform: 'scale\(1\.1\)', opacity: 1, offset: 0\.6 \},\s*\{ transform: 'scale\(1\)', opacity: 1 \}/, `${root}: 0.8→1.1→1`)
