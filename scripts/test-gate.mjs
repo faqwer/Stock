@@ -11267,6 +11267,27 @@ function wRun(root, body) {
   return { res: JSON.parse(m[1]), out }
 }
 
+await check('G-BJ4 ★ BJ-2 캐시 풀 봉 — Map 을 주면 채택 행만 251봉(refDate 까지) · 제외 행 없음 · 미제공 시 반환 모양 불변', () => {
+  const root = wRoot('bj4', ['000001', '000002', '000006'], {
+    '000001': wFile('000001', wBars(W_REF, 260)), // 채택
+    // 000002 — 파일 없음(제외)
+    '000006': wFile('000006', wBars(W_REF, 260, { base: 1000, slope: 0 })), // 가격대 밖(제외)
+  })
+  try {
+    const { res } = wRun(root, `const m = new Map()
+const r = S.readCachePool(${JSON.stringify(W_REF)}, new Set(), undefined, m)
+const plain = S.readCachePool(${JSON.stringify(W_REF)}, new Set())
+return { keys: [...m.keys()], n: m.get('000001')?.length ?? 0, last: m.get('000001')?.at(-1)?.date ?? null, rows: r.rows.map((x) => x.ticker), shape: Object.keys(plain).sort() }`)
+    assert.deepEqual(res.rows, ['000001'], '대조군 — 채택 행이 000001 하나가 아니다')
+    assert.deepEqual(res.keys, ['000001'], `Map 에 채택 행만 담겨야 한다: ${JSON.stringify(res.keys)}`)
+    assert.equal(res.n, PERIOD_PLAN.D.want, 'Map 봉 수가 251(거래량 풀과 같은 길이)이 아니다')
+    assert.equal(res.last, W_REF, 'Map 마지막 봉이 refDate 가 아니다(실행일 봉 유입 금지)')
+    assert.deepEqual(res.shape, ['rejected', 'rows'], 'Map 미제공 시 반환 모양이 바뀌었다')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 await check('G-W1 ★★ 캐시 판독 fail-closed — 5종 사유가 그 행만 제외 · 사유별 건수 · 겹침은 거래량 풀 우선', () => {
   const D = wBars(W_REF, 260)
   const root = wRoot('w1', ['000001', '000002', '000003', '000004', '000005', '000006', '000007'], {
@@ -19988,7 +20009,7 @@ function gbj2Src(src, assert) {
   assert.ok(iTry > iWarmCatch && iPushCatch > iPush, 'ⓐ push 가 자기 try 안에 있지 않다')
   // ⓑ 행 누적 — 캐시 try 안 · if (r.written) 블록 안 · 파일 전체에서 1건
   const needle = "candleRows(c.ticker, 'D', sink.get(c.ticker))"
-  assert.equal(count(S, 'candleRows('), 1, 'ⓑ candleRows( 가 파일 전체에서 1건이 아니다')
+  assert.equal(count(S, 'candleRows('), 2, 'ⓑ candleRows( 가 파일 전체에서 2건(거래량 풀 written · BJ-2 캐시 풀)이 아니다')
   const iRows = m.indexOf(needle)
   const iCache = m.indexOf('cacheDailyCandles(')
   const iCacheTry = m.lastIndexOf('try {', iCache)
@@ -19996,6 +20017,13 @@ function gbj2Src(src, assert) {
   assert.ok(iRows > iCacheTry && iRows < iCacheCatch && iCacheTry >= 0, 'ⓑ 행 누적이 캐시 try 블록 안에 있지 않다')
   const seg = m.slice(m.lastIndexOf('if (', iRows), iRows)
   assert.ok(seg.startsWith('if (r.written) {') && !seg.includes('}'), `ⓑ 행 누적이 if (r.written) 블록 안이 아니다: ${seg.slice(0, 60)}`)
+  // ⓑ' BJ-2 — 캐시 풀 행 누적은 `if (!sink.has(c.ticker)) {` 블록 안 · 그 블록의 continue 앞 · 원천은 assembleCandidates 의 poolBars
+  const iPool = m.indexOf("candleRows(c.ticker, 'D', bars)")
+  const iNoSink = m.lastIndexOf('if (!sink.has(c.ticker)) {', iPool)
+  assert.ok(iPool > iCacheTry && iPool < iCacheCatch && iNoSink > iCacheTry, "ⓑ' 캐시 풀 행 누적이 캐시 try 의 if (!sink.has(c.ticker)) 블록 안이 아니다")
+  assert.ok(m.indexOf('continue', iNoSink) > iPool && iPool < iCache, "ⓑ' 캐시 풀 행 누적이 continue 뒤이거나 cacheDailyCandles 뒤다")
+  assert.ok(m.includes('a.poolBars?.get(c.ticker)'), "ⓑ' 캐시 풀 봉 원천이 a.poolBars 가 아니다")
+  assert.ok(S.includes('readCachePool(refDate, new Set(enriched.map((r) => r.ticker)), universe, poolBars)') && /\n    poolBars,\n/.test(S), "ⓑ' assembleCandidates 가 poolBars 를 채워 반환하지 않는다")
   // ⓒ push 블록 — stdout·종료·throw·KIS 0 · budgetMs 1 · stderr 존재
   const block = m.slice(iTry)
   assert.doesNotMatch(block, /console\.log|process\.stdout|process\.exit|exitCode|throw|fetchSeries|getCandles|acquire\(/, 'ⓒ push 블록에 금지 요소')
@@ -20051,8 +20079,9 @@ check('G-BJ3 역주입 — ①청크 전 검사 ②sleep 전 검사 ③워밍 �
   const callLine = '      const r = cacheDailyCandles(c.ticker, c.name, sink.get(c.ticker))\n'
   const m4 = gbiScreenSrc.replace(rowsLine, '').replace(callLine, `${callLine}${rowsLine}`)
   const m5 = gbiScreenSrc.replace('log: (m) => process.stderr.write(`  [mirror] ${m}\\n`),', 'log: (m) => console.log(m),')
+  const m6 = gbiScreenSrc.replace("          pushRows.push(...candleRows(c.ticker, 'D', bars))\n", '')
   // no-op 가드 — 치환이 빗나가면 사본 = 원본이라 "빨강 기대" 가 거짓 근거가 된다.
-  for (const [k, a, b] of [['①', m1, gbjCandlesSrc], ['②', m2, gbjCandlesSrc], ['③', m3, gbiScreenSrc], ['④', m4, gbiScreenSrc], ['⑤', m5, gbiScreenSrc]]) {
+  for (const [k, a, b] of [['①', m1, gbjCandlesSrc], ['②', m2, gbjCandlesSrc], ['③', m3, gbiScreenSrc], ['④', m4, gbiScreenSrc], ['⑤', m5, gbiScreenSrc], ['⑥', m6, gbiScreenSrc]]) {
     assert.notEqual(a, b, `${k} 치환 실패`)
   }
   assert.ok(pushBlock && gbiScreenSrc.includes(warmAnchor), '③ 치환 대상이 원본에 없다')
@@ -20062,14 +20091,15 @@ check('G-BJ3 역주입 — ①청크 전 검사 ②sleep 전 검사 ③워밍 �
     [gbj2Runner(srcs[2]), 'engine/mirror/map.mjs', '-', null],
     [gbj2Runner(srcs[3]), 'engine/mirror/map.mjs', '-', null],
     [gbj2Runner(srcs[4]), 'engine/mirror/map.mjs', '-', null],
+    [gbj2Runner(srcs[5]), 'engine/mirror/map.mjs', '-', null],
   ]
-  const labels = ['① 청크 전 검사 제거 → G-BJ1 ⓑ', '② sleep 전 검사 제거 → G-BJ1 ⓓ', '③ 워밍 앞 이동 → G-BJ2 ⓐ', '④ written 조건 제거 → G-BJ2 ⓑ', '⑤ console.log → G-BJ2 ⓒ']
+  const labels = ['① 청크 전 검사 제거 → G-BJ1 ⓑ', '② sleep 전 검사 제거 → G-BJ1 ⓓ', '③ 워밍 앞 이동 → G-BJ2 ⓐ', '④ written 조건 제거 → G-BJ2 ⓑ', '⑤ console.log → G-BJ2 ⓒ', "⑥ BJ-2 캐시 풀 push 줄 제거 → G-BJ2 ⓑ'"]
   // 대조군 — 원본 사본은 초록이어야 러너가 멀쩡하다는 근거가 선다.
-  cases([gbjCandlesSrc, gbjCandlesSrc, gbiScreenSrc, gbiScreenSrc, gbiScreenSrc]).forEach(([fn, rel, part, src], k) => {
+  cases([gbjCandlesSrc, gbjCandlesSrc, gbiScreenSrc, gbiScreenSrc, gbiScreenSrc, gbiScreenSrc]).forEach(([fn, rel, part, src], k) => {
     const r = gbiChild(fn, rel, part, src)
     assert.equal(r.status, 0, `대조군 ${labels[k]} 이 빨강이다 — 러너가 망가졌다:\n${r.out}`)
   })
-  cases([m1, m2, m3, m4, m5]).forEach(([fn, rel, part, src], k) => {
+  cases([m1, m2, m3, m4, m5, m6]).forEach(([fn, rel, part, src], k) => {
     const r = gbiChild(fn, rel, part, src)
     assert.notEqual(r.status, 0, `${labels[k]} 사본에서 게이트가 초록이다 — 게이트가 죽었다`)
   })

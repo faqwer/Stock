@@ -442,9 +442,10 @@ function applyRelativeStrength(rows, idx) {
  *
  * @param {string|null} refDate `YYYYMMDD`
  * @param {Set<string>} exclude 거래량 풀 티커 — 겹치면 거래량 풀 행이 이긴다(`tradeValueRaw` 보유)
+ * @param {Map<string, object[]>|null} bars `BJ-2` — 주면 채택 행의 봉을 담는다(1단계 웹 push 원천 · 반환 모양 불변)
  * @returns {{ rows: object[], rejected: Record<string, number> }}
  */
-function readCachePool(refDate, exclude, universe = universeTickers()) {
+function readCachePool(refDate, exclude, universe = universeTickers(), bars = null) {
   const rows = []
   const rejected = {}
   const reject = (why) => (rejected[why] = (rejected[why] ?? 0) + 1)
@@ -491,8 +492,10 @@ function readCachePool(refDate, exclude, universe = universeTickers()) {
     } catch {
       row = null
     }
-    if (row) rows.push(row)
-    else reject('outOfFilter')
+    if (row) {
+      rows.push(row)
+      bars?.set(t.ticker, candles)
+    } else reject('outOfFilter')
   }
   return { rows, rejected }
 }
@@ -646,8 +649,9 @@ function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKe
     universe = universeTickers()
     if (universe.length === 0) process.stderr.write('KOSPI100 마스터 캐시 없음·판독 실패 — 캐시 풀 0행\n')
   }
+  const poolBars = new Map() // `BJ-2` — 캐시 풀 채택 행의 봉(1단계 웹 push)
   const cache = refDate
-    ? readCachePool(refDate, new Set(enriched.map((r) => r.ticker)), universe)
+    ? readCachePool(refDate, new Set(enriched.map((r) => r.ticker)), universe, poolBars)
     : { rows: [], rejected: {} }
   const { ordered, filteredSize, matchedSize, deprioritizedSize, poorSize } = rankCandidates(
     applyRelativeStrength([...enriched, ...cache.rows], indexReturns),
@@ -664,6 +668,7 @@ function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKe
     poorSize,
     universeCache: cache.rows.length,
     universeCacheRejected: cache.rejected,
+    poolBars,
   }
 }
 
@@ -854,6 +859,7 @@ async function main() {
   //   ⛔ pools 로 넓히지 마라(포착 후보는 top 의 부분집합) · ⛔ stdout 금지(premarket 이 파싱한다).
   const pushRows = [] // `BJ` — 맨 끝 push 블록이 올린다
   let written = 0
+  let pooled = 0 // `BJ-2` — 캐시 풀에서 올린 종목 수
   try {
     let unchanged = 0
     let failed = 0
@@ -862,6 +868,13 @@ async function main() {
       // 후보 W — 캐시 풀 행은 봉을 받지 않았다(파일이 원천) · 이번에 받은 거래량 풀 종목만 쓴다.
       if (!sink.has(c.ticker)) {
         fromCache += 1
+        // `BJ-2` — 캐시 풀 후보도 웹에 올린다. 장후 유니버스 패스는 로컬에만 쓰므로 Supabase 에 이 종목 행이
+        //   없을 수 있다(10-29 실측). 이미 읽은 봉이라 KIS·파일 재판독 0 · 로컬 캐시엔 쓰지 않는다.
+        const bars = a.poolBars?.get(c.ticker)
+        if (bars) {
+          pooled += 1
+          pushRows.push(...candleRows(c.ticker, 'D', bars))
+        }
         continue
       }
       const r = cacheDailyCandles(c.ticker, c.name, sink.get(c.ticker))
@@ -903,7 +916,7 @@ async function main() {
       })
       if (p.skipped) process.stderr.write(`캔들 push 생략 (${p.skipped})\n`)
       else if (p.error) process.stderr.write(`캔들 push 실패 ${p.pushed}/${pushRows.length}행 (${p.error})\n`)
-      else process.stderr.write(`캔들 push ${p.pushed}행 (${written}종목)\n`)
+      else process.stderr.write(`캔들 push ${p.pushed}행 (기록 ${written}종목 · 캐시 풀 ${pooled}종목)\n`)
     }
   } catch (e) {
     process.stderr.write(`캔들 push 생략 (${e.message})\n`)
