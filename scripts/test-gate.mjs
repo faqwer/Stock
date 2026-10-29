@@ -15808,7 +15808,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 32, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점 + K DISCLOSURE_EXCLUDED 2지점과 다르다`)
+    assert.equal(calls, 31, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점 + K DISCLOSURE_EXCLUDED 1지점(disclosureFlag 안 · 종목당 1회)과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -30752,7 +30752,7 @@ globalThis.fetch = async (u, init) => {
     const core = kdBuild.slice(kdBuild.indexOf('for (const s of monthly.top)'), kdBuild.indexOf('const satellites = await fillSatellites('))
     const iC = core.indexOf('disclosureFlag(')
     assert.ok(iC > 0 && iC < core.indexOf('sessionLive()') && iC < core.indexOf('getPriceRetryOnce('), '코어 루프 공시 판정이 sessionLive 앞이 아니다(Q4)')
-    assert.match(tp.slice(iD, iD + 300), /pushSkip\(skipped, reasons, 'DISCLOSURE_EXCLUDED', [^\n]*\)\n\s+return null/, '배제가 return null(정원 미소비)이 아니다')
+    assert.match(tp.slice(iD - 20, iD + 120), /if \(await disclosureFlag\([^\n]*\)\) return null/, '배제가 return null(정원 미소비)이 아니다')
     const f = kdRuns.flag
     assert.equal(f.b.code, 0, `build-plan exit ${f.b.code}: ${f.b.out.slice(-1500)}`)
     assert.deepEqual(acc(f), [kdT[1], kdT[2]], `배제 후보 자리를 뒤 후보가 받지 않았다: ${JSON.stringify(f.draft?.screening)} ${f.b.out.slice(-800)}`)
@@ -30853,6 +30853,13 @@ globalThis.fetch = async (u, init) => {
     assert.equal(KD.disclosureLine({ status: 'KEY_INVALID' }, []), '⚠️ 공시 점검 실패(OpenDART 키 확인 — 재동의·휴면 복구 5일) — 배제 없이 진행')
     for (const st of ['LIMIT', 'TIMEOUT', 'TRUNCATED', 'FAILED']) assert.match(KD.disclosureLine({ status: st }, []), /^⚠️ 공시 점검 실패\(.+\) — 배제 없이 진행$/)
     assert.equal(KD.disclosureLine({ status: 'NOPE' }, []), null)
+    // 배선 — runStage2 가 build-plan stdout 의 줄을 stage2DoneLines 에 넘긴다(순수 함수만 재면 이 한 줄이 빠져도 초록)
+    const pmSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8')
+    assert.match(pmSrc, /const disclosure = lineFromStdout\(buildOut\)/, 'runStage2 가 공시 줄을 읽지 않는다')
+    assert.match(pmSrc, /stage2DoneLines\(\{[\s\S]*?\bdisclosure,[\s\S]*?\}\)/, 'stage2DoneLines 호출에 disclosure 가 빠졌다')
+    // 중복 집계 — 코어·단기 양쪽에 있는 배제 종목도 제외 사유는 1건
+    const bpSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+    assert.equal((bpSrc.match(/'DISCLOSURE_EXCLUDED'/g) ?? []).length, 1, 'DISCLOSURE_EXCLUDED pushSkip 이 disclosureFlag 밖에도 있다')
   })
   rmSync(kdRoot, { recursive: true, force: true })
 }

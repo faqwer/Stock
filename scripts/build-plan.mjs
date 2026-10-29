@@ -1523,11 +1523,15 @@ async function main() {
   })
   let dart = null
   const dartExcluded = [] // R5-2 알림 줄 — 실제로 뺀 후보만
-  const disclosureFlag = async (ticker, name) => {
+  // skipped·reasons 는 아래에서 선언되지만 이 함수는 그 뒤에만 불린다.
+  const disclosureFlag = async (ticker, name, tag = '') => {
     dart ??= await dartP
     const f = dart.flagged.get(ticker)
-    // 코어에서 빠진 종목이 단기 매매 입력에도 있으면 두 번 판정된다 — 알림·건수는 종목당 1회.
-    if (f && !dartExcluded.some((e) => e.ticker === ticker)) dartExcluded.push({ ticker, name, reportName: f.reportName })
+    // 코어에서 빠진 종목이 단기 매매 입력에도 있으면 두 번 판정된다 — 알림·제외 건수는 종목당 1회.
+    if (f && !dartExcluded.some((e) => e.ticker === ticker)) {
+      dartExcluded.push({ ticker, name, reportName: f.reportName })
+      pushSkip(skipped, reasons, 'DISCLOSURE_EXCLUDED', `${ticker} ${tag}${f.reportName} (${f.rceptDt})`)
+    }
     return f ?? null
   }
 
@@ -1569,9 +1573,8 @@ async function main() {
         continue
       }
       // 후보 K R4-3 — 코어도 우회하지 않는다(Q4). 시세 조회 전이라 KIS 1건이 준다.
-      const coreDisc = await disclosureFlag(ticker, s.name)
+      const coreDisc = await disclosureFlag(ticker, s.name, '코어 ')
       if (coreDisc) {
-        pushSkip(skipped, reasons, 'DISCLOSURE_EXCLUDED', `${ticker} 코어 ${coreDisc.reportName} (${coreDisc.rceptDt})`)
         continue
       }
       if (!(await sessionLive())) {
@@ -1680,11 +1683,7 @@ async function main() {
     const ticker = String(c.ticker ?? '')
 
     // 후보 K R4-2 — 맨 앞(시세 조회 전). null 반환 = 정원 미소비(CQ) → 뒤 후보가 자리를 받는다.
-    const disc = await disclosureFlag(ticker, c.name)
-    if (disc) {
-      pushSkip(skipped, reasons, 'DISCLOSURE_EXCLUDED', `${ticker} ${disc.reportName} (${disc.rceptDt})`)
-      return null
-    }
+    if (await disclosureFlag(ticker, c.name)) return null
     if (!(await sessionLive())) {
       pushSkip(skipped, reasons, 'SESSION_NOT_CONFIRMED', `${ticker} ${sessionNotConfirmedText(session)}`)
       return null
