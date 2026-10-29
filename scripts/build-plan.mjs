@@ -59,6 +59,7 @@ import {
   planCoreCandidate,
   TOP_N,
 } from './core-monthly.mjs'
+import { DART_LINE_MARKER, disclosureLine, fetchDisclosureFlags, isDartFailure, statusMarker } from './dart-disclosures.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { ensureLocalSeed } from './seed-strategies.mjs'
 
@@ -826,6 +827,8 @@ export const PLAN_SKIP_REASON = Object.freeze({
   BUDGET_INVALID: '예산 이상',
   BUDGET_SHORT: '예산 잔액 부족',
   SESSION_NOT_CONFIRMED: '정규장 미확인(휴장 의심·조회 실패)',
+  // 후보 K R4-1 — 공시 보고서명 일치(빼기 전용 · fail-open). BUDGET_BELOW_ONE_SHARE 바로 앞.
+  DISCLOSURE_EXCLUDED: '공시 배제(DART)',
   // CV R5-2 — ⛔ 맨 끝에 둔다. 선언 순서 = 동률 정렬 순서이고 G-CS R6 이 PLAN_REJECTED 바로 뒤를 잠근다.
   BUDGET_BELOW_ONE_SHARE: '예산으로 1주 불가',
 })
@@ -1511,6 +1514,23 @@ async function main() {
       `${capitalPlan.unsetFallback ? ' (미설정 — 전액 새틀라이트)' : ''}\n`,
   )
 
+  // 6.9) 후보 K — 공시 조회를 **발사만** 하고 첫 판정 직전에 기다린다(R2 · 던지지 않는다 · KIS·limiter 무관).
+  //      대상은 코어·단기 매매 입력 합집합(Q4) — 시장 전체 날짜 조회라 티커 수가 호출 수를 바꾸지 않는다.
+  //      ponytail: 발사 시점이 후보 파일 판독 뒤라 앞선 KIS 작업(현금·코어 예약)과는 겹치지 않는다 — 필요하면 판독을 앞당긴다.
+  const dartP = fetchDisclosureFlags({
+    tickers: [...monthly.top.map((s) => String(s.ticker)), ...inputs.map((c) => String(c?.ticker ?? ''))],
+    today,
+  })
+  let dart = null
+  const dartExcluded = [] // R5-2 알림 줄 — 실제로 뺀 후보만
+  const disclosureFlag = async (ticker, name) => {
+    dart ??= await dartP
+    const f = dart.flagged.get(ticker)
+    // 코어에서 빠진 종목이 단기 매매 입력에도 있으면 두 번 판정된다 — 알림·건수는 종목당 1회.
+    if (f && !dartExcluded.some((e) => e.ticker === ticker)) dartExcluded.push({ ticker, name, reportName: f.reportName })
+    return f ?? null
+  }
+
   // 7) 입력 순서를 우선순위로 본다 — 재정렬하지 않는다
   const held = new Set(holdings.map((p) => String(p.ticker)))
   const priced = []
@@ -1546,6 +1566,12 @@ async function main() {
       const ticker = String(s.ticker)
       if (held.has(ticker)) {
         pushSkip(skipped, reasons, 'HELD', `${ticker} 코어 보유 중`)
+        continue
+      }
+      // 후보 K R4-3 — 코어도 우회하지 않는다(Q4). 시세 조회 전이라 KIS 1건이 준다.
+      const coreDisc = await disclosureFlag(ticker, s.name)
+      if (coreDisc) {
+        pushSkip(skipped, reasons, 'DISCLOSURE_EXCLUDED', `${ticker} 코어 ${coreDisc.reportName} (${coreDisc.rceptDt})`)
         continue
       }
       if (!(await sessionLive())) {
@@ -1653,6 +1679,12 @@ async function main() {
   const satellites = await fillSatellites(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots, async (c) => {
     const ticker = String(c.ticker ?? '')
 
+    // 후보 K R4-2 — 맨 앞(시세 조회 전). null 반환 = 정원 미소비(CQ) → 뒤 후보가 자리를 받는다.
+    const disc = await disclosureFlag(ticker, c.name)
+    if (disc) {
+      pushSkip(skipped, reasons, 'DISCLOSURE_EXCLUDED', `${ticker} ${disc.reportName} (${disc.rceptDt})`)
+      return null
+    }
     if (!(await sessionLive())) {
       pushSkip(skipped, reasons, 'SESSION_NOT_CONFIRMED', `${ticker} ${sessionNotConfirmedText(session)}`)
       return null
@@ -1778,6 +1810,13 @@ async function main() {
   skipped.push(...alloc.skipped)
   for (const [code, n] of Object.entries(alloc.reasons)) reasons[code] = (reasons[code] ?? 0) + n
 
+  // 후보 K R5 — 마커만 남긴다(URL·키 없음). 알림 줄은 stdout 마커로 premarket 에 넘긴다 —
+  //   ⛔ 보고서명 목록을 계획 파일에 싣지 마라(R4-4 · Y-6 결). 계획에는 `{ status, excluded }` 1필드뿐.
+  dart ??= await dartP
+  ;(isDartFailure(dart.status) ? process.stderr : process.stdout).write(`${statusMarker(dart)}\n`)
+  const dartLine = disclosureLine(dart, dartExcluded)
+  if (dartLine !== null) console.log(`${DART_LINE_MARKER}${dartLine}`)
+
   writeJSON(draftPath, {
     ...planShell(),
     // **후보 0건의 두 원인을 구분하기 위한 계수다.** "국면상 진입 금지라 애초에 후보가 없었다"와
@@ -1791,6 +1830,7 @@ async function main() {
       accepted: accepted.length,
       skipped: skipped.length,
       reasons: summarizeSkipReasons(reasons),
+      disclosure: { status: dart.status, excluded: dartExcluded.length },
     },
     candidates: accepted,
   })

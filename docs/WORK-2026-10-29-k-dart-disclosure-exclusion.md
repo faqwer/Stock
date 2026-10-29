@@ -284,3 +284,23 @@ S-3 이 불일치하면 **패턴 표를 고치는 스펙 2회차**로 돌아온�
 - 웹 검색(2026-10-29): [k-dart — Claude Market](https://www.claudemarket.ai/skills/nomadamas/k-skill/k-dart) · [korea-stock-mcp get-disclosure-list.ts](https://glama.ai/mcp/servers/@jjlabsio/korea-stock-mcp/blob/81fe2726c81d1ceb4da58abf17bbb2c46dae388f/src/dart/get-disclosure-list.ts) · [Apify Korea DART OpenDART actor](https://apify.com/nexgendata/korea-dart-opendart-filings) · [vibehackers k-dart](https://vibehackers.io/claude-code/skills/k-dart-nomadamas) · [opendart-mcp README](https://glama.ai/mcp/servers/@RealYoungk/opendart-mcp/blob/d27e615b11b2c1ba6d39ab806ecd6e1274eabacc/README.md)
 - 공식: `https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001` — **이 세션에서 접근 불가(네트워크 허용 목록 밖)** · 구현 전 대조 필요
 - 사용자: OpenDART 관리 화면 스크린샷(2026-10-29 · 일일허용건수 40,000 · 오늘 호출 0)
+
+---
+
+## §12 구현 기록 (2026-10-29 · trading-engineer · 미커밋 · 리뷰 대기)
+
+**변경 파일**
+- `scripts/dart-disclosures.mjs` **신규** — `fetchDisclosureFlags`(R2·R3 · 던지지 않음) · `flagRows`/`normalizeReportName`(순수) · `EXCLUDE_PATTERNS`(P1~P14 17문자열 · 상수 1곳) · `DART_MAX_PAGES` 60 · `DART_TOTAL_BUDGET_MS` 60초 · `DART_WINDOW_DAYS` 7 · `statusMarker`·`disclosureLine`·`lineFromStdout` · `--probe [--days N]`(R6).
+- `scripts/build-plan.mjs` — `PLAN_SKIP_REASON.DISCLOSURE_EXCLUDED`(`BUDGET_BELOW_ONE_SHARE` 바로 앞) · 후보 파일 판독 직후 조회 발사 · 첫 판정 직전 대기 · `tryPlan` 맨 앞 + 코어 루프 `sessionLive` 앞 판정 · `screening.disclosure = { status, excluded }` · 마커 출력.
+- `scripts/premarket.mjs` — `stage2DoneLines` 인자 `disclosure`(섀도 줄 뒤 1줄 · `null` 이면 옛 출력 동일) · `runStage2` 의 build-plan 실행을 stdout 캡처로(받아서 그대로 다시 쓴다). `runStage1` 무변경.
+- `scripts/test-gate.mjs` — `G-K1~G-K11` · 기존 단언 갱신 3건(`G-AV1 ⓐ` pushSkip 30→32 · `G-AV1 ⓑ` 22→23 · `G-LX20 ⓒ` build-plan 호출 리터럴에서 끝 `)` 제외 — 캡처 옵션이 붙었다 · 입력이 원본 stage1 인지는 그대로 잰다) · `agEnv`·`agStubEnv` 에 `DART_API_KEY: ''`(게이트가 실 DART 를 부르지 않게).
+- `.env.example`(`DART_API_KEY=` + 주석 · `DART_TIMEOUT_MS` 주석) · `docs/ARCHITECTURE.md` §8 1행·§10 1행 · `docs/COMMANDS.md` `--probe` 1줄. `CLAUDE.md` 재발 방지 1줄은 §8 대로 커밋 때.
+
+**스펙과 다르게 한 것**
+1. **알림 줄 전달 경로** — R5-2(종목명·보고서명 나열)와 R4-4·G-K11(계획에는 `{status, excluded}` 만)을 함께 지키려면 보고서명이 계획 파일 밖으로 가야 한다. build-plan 이 줄을 만들어 stdout 마커 `[dart-line] ` 1줄로 내고, premarket 이 build-plan stdout 을 캡처해(CS-2 R4 `계획 검증` 과 같은 규약 · stderr 파싱 아님) `lineFromStdout` 로 읽는다. 상태 마커 `[dart] status=…` 는 OK·UNCONFIGURED = stdout · 실패 = stderr(R5-1).
+2. **발사 시점** — 후보 파일 판독 뒤(티커가 필요)라 앞선 KIS 작업(현금·코어 예약)과는 겹치지 않는다(`// ponytail:` 주석). 총 예산 60초 ≪ 2단계 상한.
+3. 총 예산은 페이지 사이 검사 + 요청별 `AbortSignal.timeout(min(DART_TIMEOUT_MS, 남은 예산))` 으로 지킨다. 조회 중 `total_page` 가 늘면 따라가고(desc 밀림 · 누락 방지) 합계 상한 재검사.
+4. G-K4 에 소스 grep `throw` 0 을 더했다(R2-6 "던지지 않는다" 를 구조로 잠금 · 역주입 ③ 이 잡히는 근거).
+5. 알림 `보고서명 앞 20자` 는 머리표(`[기재정정]` 등) 포함 원문 기준. 외부 문자열은 제어·제로폭·bidi 문자를 지운 뒤 싣는다.
+
+**게이트 · 역주입** — `node scripts/test-gate.mjs`: **1077 ✅ / 1 ❌**(Linux O-3 기준선뿐) · `G-K1~11` 전부 ✅. 역주입 ①~⑨ 각각 복사본에서 실행 — 전부 O-3 외 ❌ 발생: ① G-K2·K3·K6 ② G-K5 ③ G-K4·K5·K6·K11 ④ G-K4·K5 ⑤ G-K8·G-CV4 ⑥ G-K7(·G-BD2) ⑦ G-K1 ⑧ G-K2·K10 ⑨ G-K6·K9·K11. (Linux 는 O-3 때문에 exit 가 항상 1 이라 판정은 "O-3 외 ❌ 건수" 로 했다.)

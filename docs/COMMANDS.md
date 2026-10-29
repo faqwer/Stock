@@ -55,6 +55,7 @@ node --env-file=.env scripts/supabase-selftest.mjs --read-only   # ↑ 마이그
 node --env-file=.env scripts/sync-state.mjs --check  # 로컬 state ↔ Supabase 판독 전용 대조(쓰기 0 · exit 0 같음/2 어긋남/1 실패)
 node --env-file=.env scripts/sync-state.mjs --sync   # settings·strategies·positions·regime 양방향 동기화(AU-2·AU-3 · 포지션은 KIS 잔고 1회 중재 · 첫 대면이면 exit 2 + 차이 보고 · 데몬 정지 상태에서)
                                                      #   첫 대면 채택은 사용자가 고른 방향만: --sync --adopt local|remote · 인자 없음 = 사용 오류(exit 1)
+node --env-file=.env scripts/dart-disclosures.mjs --probe [--days N]  # 후보 K OpenDART 실측(S-1~S-5) — 유형별 쪽수·소요 · 보고서명 고유값 · 패턴 일치 건수(URL·키 비출력 · 키 없음 exit 0 마커)
 node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확인용 더미(드라이런만) — 정리 SQL은 STATUS.md
 
 # 로그는 <STOCK_ROOT>/logs/ — daemon-<KST날짜>.log · GUI 배치 premarket|settle-day|core-monthly|rollover-<KST날짜>.log(마스킹 · 같은 날 재실행은 뒤에 붙는다 · 후보 AQ) · 날짜 붙은 로그는 GUI 기동 시 30일 넘은 것을 지운다 · telegram.log 는 누적

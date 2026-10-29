@@ -40,6 +40,7 @@ import { CALL_GAP_MS, LIMITER_ROLE_ENV } from '../engine/kis/limiter.mjs'
 // 종료 코드 규약 상수만 받는다 — premarket 은 KIS API 를 부르지 않는다(G-AG7 이 이 한 줄만 허용한다).
 import { EXIT_TRANSIENT } from '../engine/kis/auth.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
+import { lineFromStdout } from './dart-disclosures.mjs'
 import { REGIME_KO } from '../engine/notify/templates.mjs'
 import { DATA_ROOT, REPO_ROOT } from '../engine/paths.mjs'
 import { DOWNTREND_MAX_POSITIONS, loadSettings, loadStrategies, readJSON, resolveActiveStrategies, statePath, writeJSON } from '../engine/state.mjs'
@@ -200,7 +201,7 @@ const DISCLAIMER = `※ 정보 제공 목적이며 투자 자문이 아닙니다
  * 생긴다 · `G-Y7c`). ⛔ 여기서 자르거나 줄 수를 제한하지 마라 — 4096자는 `sendText` 소유(AK).
  * 내부 code 는 꼬리 줄에만(BK Q4). message 는 경로를 지운다(`G-Y7d`).
  */
-export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks, shadow = null, downtrendNames = null }) {
+export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks, shadow = null, downtrendNames = null, disclosure = null }) {
   // 옛 `runStage2` 인라인 문구 그대로 — 수치·데몬 분기 의미는 그쪽 주석(규칙 33)이 소유한다.
   const money = `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원${skipped ? ` · 제외 ${skipped}건` : ''}`
   // CN-4 — 하락장 매핑 예외가 켜진 날(`downtrendNames` 가 문자열)은 "신규 진입 금지" 가 거짓이다.
@@ -216,7 +217,8 @@ export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, to
     : `→ 계획을 확인하세요. 데몬 기동은 GUI 가 맡습니다 — 자동 기동 시각은 GUI 화면에 표시됩니다.`
   const bs = Array.isArray(blocks) ? blocks : []
   // 후보 M R7-S — 섀도 줄은 `next` 바로 뒤 1줄. `null` 이면 배열이 옛 출력과 바이트 동일(G-Y7b ⓐ).
-  const sh = typeof shadow === 'string' ? [shadow] : []
+  // 후보 K R5 — 공시 점검 줄은 섀도 줄 뒤 1줄. `null`(미설정·기본)이면 옛 출력과 바이트 동일.
+  const sh = [shadow, disclosure].filter((v) => typeof v === 'string')
   if (bs.length === 0) {
     return [`📊 장전 2단계 완료 — ${regimeLabel} · 후보 ${candidateCount}종목`, budget, next, ...sh, ``, today.slice(5), DISCLAIMER]
   }
@@ -738,7 +740,17 @@ async function runStage2(today, ctx) {
 
   // 3) 초안. 후보 0건·신규진입 금지 국면에도 빈 계획을 만든다(§2.1 규칙 2 — 데몬이
   //    baseEquity 산출에 쓴다).
-  runStage('계획 초안', 'build-plan.mjs', ['--candidates', stage1Path(today)])
+  // 후보 K R5 — stdout 을 받아 공시 점검 줄(마커)만 읽고 **그대로 다시 쓴다**(CS-2 R4 `계획 검증` 과 같은 규약).
+  //   ⛔ stderr 를 받아 파싱하지 마라(AV). 줄은 알림 문자열로만 간다(계획 경로 무접촉).
+  let buildOut
+  try {
+    buildOut = runStage('계획 초안', 'build-plan.mjs', ['--candidates', stage1Path(today)], { capture: true })
+  } catch (e) {
+    process.stdout.write(e.stdout ?? '')
+    throw e
+  }
+  process.stdout.write(buildOut)
+  const disclosure = lineFromStdout(buildOut)
 
   // 후보가 있었는데 **하나도 남지 않았다면** 정상이 아니다. 게이트가 제 일을 한 것일 수도,
   // 동시호가 시세가 전부 이상치로 잡힌 것일 수도 있는데(§8-6) 산출물은 똑같이 빈
@@ -794,6 +806,7 @@ async function runStage2(today, ctx) {
       today,
       blocks: planBlockWarnings(plan),
       shadow,
+      disclosure,
       // CN-4 — 1단계 알림(CN R13)과 같은 원천: DOWNTREND 에서 선발 출력에 `reason` 이 없으면 매핑 예외가 켜진 날.
       downtrendNames: ctx.regime === 'DOWNTREND' && regimeData.params?.allowNewEntry !== true && stage1DowntrendOn(today) ? downtrendNames() : null,
     }),

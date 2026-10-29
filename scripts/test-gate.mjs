@@ -13062,6 +13062,7 @@ const agEnv = (root) => ({
   TELEGRAM_CHAT_ID: '',
   KIS_APP_KEY: '',
   KIS_APP_SECRET: '',
+  DART_API_KEY: '', // 후보 K — 게이트가 실제 OpenDART 를 부르면 안 된다
 })
 
 /** state/ 전체의 내용 스냅샷. "파일 무변경" 은 mtime 이 아니라 **내용**으로 잰다. */
@@ -13517,6 +13518,7 @@ const agStubEnv = (root, baseUrl) => ({
   TRADING_MODE: 'paper',
   TELEGRAM_BOT_TOKEN: '',
   TELEGRAM_CHAT_ID: '',
+  DART_API_KEY: '', // 후보 K — 게이트가 실제 OpenDART 를 부르면 안 된다(켜는 실행은 G-K5 가 fetch 를 가로챈다)
 })
 
 const agRun = (args, env, timeoutMs = 90_000) =>
@@ -15806,7 +15808,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 30, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점과 다르다`)
+    assert.equal(calls, 32, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점 + K DISCLOSURE_EXCLUDED 2지점과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -15826,7 +15828,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(assign, /pushSkip\(skipped, reasons, code,/, '비리터럴 호출이 assignByPriority 밖에 있다')
     const src = new Set([...lit, ...assignCodes])
     const keys = new Set(Object.keys(BP.PLAN_SKIP_REASON))
-    assert.equal(keys.size, 22, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN + CS QUOTE_OUTSIDE_LINES + CT INTRADAY_TRIGGER_SKIP + CV BUDGET_BELOW_ONE_SHARE`)
+    assert.equal(keys.size, 23, `PLAN_SKIP_REASON 이 ${keys.size}개다 — 스펙 R1 16개 + BA SESSION_NOT_CONFIRMED + BY CORE_MAX_POSITIONS + W CORE_SAME_PLAN + CS QUOTE_OUTSIDE_LINES + CT INTRADAY_TRIGGER_SKIP + K DISCLOSURE_EXCLUDED + CV BUDGET_BELOW_ONE_SHARE`)
     for (const k of keys) assert.ok(src.has(k), `PLAN_SKIP_REASON.${k} 를 쓰는 지점이 없다(죽은 코드)`)
     for (const k of src) assert.ok(keys.has(k), `표에 없는 사유 코드 '${k}' 를 쓴다 — 집계에서 조용히 빠진다`)
     for (const [k, v] of Object.entries(BP.PLAN_SKIP_REASON)) {
@@ -28230,7 +28232,8 @@ writeFileSync(process.env.LX_OUT, JSON.stringify(out))
     assert.equal(lxCount(lxBody(lxPmCode, 'export function readShadowEnrich('), 'premarket-enrich'), 1, 'ⓑ readShadowEnrich 밖에서 enrich 파일을 안다')
     // ⓒ
     const s2 = lxBody(lxPmCode, 'async function runStage2(')
-    assert.ok(s2.includes(`runStage('계획 초안', 'build-plan.mjs', ['--candidates', stage1Path(today)])`), 'ⓒ build-plan 호출이 원본 stage1 이 아니다')
+    // 후보 K — stdout 캡처 옵션이 붙었다(공시 점검 줄 마커). 입력이 원본 stage1 인지만 잰다.
+    assert.ok(s2.includes(`runStage('계획 초안', 'build-plan.mjs', ['--candidates', stage1Path(today)]`), 'ⓒ build-plan 호출이 원본 stage1 이 아니다')
     assert.doesNotMatch(s2, /mkdtempSync|writeJSON|writeFileSync|\.filter\(/, 'ⓒ runStage2 가 후보 파일을 만든다')
     const rd = /const (\w+) = readShadowEnrich\(today\)/.exec(s2)
     assert.ok(rd, 'ⓒ readShadowEnrich 결과 식별자를 찾지 못했다')
@@ -30528,6 +30531,330 @@ console.log('\n후보 CN-4c — GUI 전략 탭 저장 잠금에 장후 정산·�
     const sc = strat.slice(strat.indexOf('export function saveCommission('))
     assert.match(sc.slice(0, 300), /const busy = fileWriterReason\(\)\n\s+if \(busy\) return \{ error: busy, code: 409 \}/, 'saveCommission 이 파일 쓰기 경합 잠금을 보지 않는다')
   })
+}
+
+// ── 후보 K — OpenDART 공시 기반 2단계 신규 진입 후보 배제 (빼기 전용 · fail-open · URL·키 비유출).
+//    네트워크 0 — 순수 함수는 `fetchImpl` 스텁, 프로세스 실행은 `--import` 프리로드가 opendart 호출만 가로챈다.
+console.log('\n후보 K — DART 공시 배제 (G-K1~G-K11)')
+{
+  const KD_PATH = join(REPO_ROOT_PATH, 'scripts', 'dart-disclosures.mjs')
+  const KD = await import(pathToFileURL(KD_PATH).href)
+  const kdBP = await import('./build-plan.mjs')
+  const kdPM = await import('./premarket.mjs')
+  const kdCode = agStripComments(readFileSync(KD_PATH, 'utf8'))
+  const kdBuild = agStripComments(readFileSync(AG_BUILD, 'utf8'))
+  const SENT = 'DART_SENTINEL_9f3c2a71b4e8d6055aa1'
+  const row = (o) => ({ stock_code: '005930', report_nm: '유상증자결정', rcept_no: '20261028000001', rcept_dt: '20261028', rm: '유', ...o })
+  /** pageOf(type, page, url) → 응답 body · Error 를 반환하면 던진다 · { __http } 면 그 상태 */
+  const kdFetch = (pageOf) => {
+    const calls = []
+    const fetchImpl = async (url, init) => {
+      calls.push({ url: String(url), type: url.searchParams.get('pblntf_ty'), page: Number(url.searchParams.get('page_no')), signal: init?.signal })
+      const b = pageOf(url.searchParams.get('pblntf_ty'), Number(url.searchParams.get('page_no')), String(url))
+      if (b instanceof Error) throw b
+      if (b?.__http) return { ok: false, status: b.__http, json: async () => ({}) }
+      return { ok: true, status: 200, json: async () => b }
+    }
+    return { calls, fetchImpl }
+  }
+  const ok1 = (list, total_page = 1) => ({ status: '000', total_count: list.length, total_page, list })
+  const run = (pageOf, tickers = ['005930', '000660']) => {
+    const f = kdFetch(pageOf)
+    return KD.fetchDisclosureFlags({ tickers, today: '2026-10-29', env: { DART_API_KEY: SENT }, fetchImpl: f.fetchImpl }).then((r) => ({ r, calls: f.calls }))
+  }
+
+  check('G-K1 ★★ 패턴 판정 — 머리표 제거 · 가운뎃점 변형 · 비후보·빈 stock_code 무시 · 보류 P16·P17 미배제 · 같은 티커 최신 1건 · 철회도 배제', () => {
+    const T = ['005930', '000660', '035420']
+    assert.equal(KD.normalizeReportName('[기재정정] 유상증자 결정'), '유상증자결정')
+    assert.equal(KD.normalizeReportName('[첨부정정][기재정정]횡령·배임혐의발생'), '횡령배임혐의발생')
+    const m = KD.flagRows([
+      row({ report_nm: '[기재정정]유상증자결정(제3자배정증자)', rcept_no: 'A1', rcept_dt: '20261027' }),
+      row({ report_nm: '감자결정', rcept_no: 'A2', rcept_dt: '20261028' }), // 같은 티커 최신
+      row({ stock_code: '000660', report_nm: '횡령ㆍ배임혐의발생', rcept_no: 'B1' }),
+      row({ stock_code: '035420', report_nm: '최대주주변경', rcept_no: 'C1' }), // P16 보류
+      row({ stock_code: '035420', report_nm: '전환가액의조정', rcept_no: 'C2' }), // P17 보류
+      row({ stock_code: '999999', report_nm: '유상증자결정', rcept_no: 'D1' }), // 비후보
+      row({ stock_code: '', report_nm: '유상증자결정', rcept_no: 'E1' }), // 비상장
+      row({ stock_code: null, report_nm: '유상증자결정', rcept_no: 'E2' }),
+      null, 5,
+    ], T)
+    assert.deepEqual([...m.keys()].sort(), ['000660', '005930'], `배제 집합: ${[...m.keys()]}`)
+    assert.equal(m.get('005930').reportName, '감자결정', '같은 티커 복수에서 최신 1건이 아니다')
+    assert.equal(m.get('005930').rceptDt, '20261028')
+    // 동률 rcept_dt → rcept_no 큰 쪽
+    assert.equal(KD.flagRows([row({ rcept_no: 'Z9', report_nm: '감자결정' }), row({ rcept_no: 'Z1' })], T).get('005930').reportName, '감자결정')
+    // 철회(rm 철)도 배제 · rcept_no 중복은 1건
+    assert.equal(KD.flagRows([row({ rm: '유철' })], T).size, 1, 'Q8 — 철회 공시를 배제하지 않는다')
+    // 패턴 표 — P1~P14 17개 · 보류 2개 부재
+    assert.equal(KD.EXCLUDE_PATTERNS.length, 17)
+    for (const p of ['최대주주변경', '전환가액의조정']) assert.ok(!KD.EXCLUDE_PATTERNS.some((x) => p.includes(x) || x.includes(p)), `보류 패턴 ${p} 가 활성이다`)
+  })
+
+  await check('G-K2 ★★ 상태 분류 R3 — 000/013 OK · 010/011/012/901 KEY_INVALID · 020 LIMIT · 800·HTTP 500·비배열 FAILED · abort TIMEOUT · 상한 초과 TRUNCATED(상한+1 쪽 미호출) · desc 정렬', async () => {
+    const ok = await run(() => ok1([row()]))
+    assert.equal(ok.r.status, 'OK')
+    assert.equal(ok.r.pages, 2, 'B·I 각 1쪽이 아니다')
+    assert.deepEqual(ok.calls.map((c) => c.type), ['B', 'I'])
+    for (const c of ok.calls) {
+      const u = new URL(c.url)
+      assert.equal(u.searchParams.get('sort_mth'), 'desc', 'D10 — desc 가 아니다(누락 위험)')
+      assert.equal(u.searchParams.get('sort'), 'date')
+      assert.equal(u.searchParams.get('page_count'), '100')
+      assert.equal(u.searchParams.get('bgn_de'), '20261022', 'Q5 — 7달력일 창이 아니다')
+      assert.equal(u.searchParams.get('end_de'), '20261029')
+      assert.equal(u.searchParams.has('corp_code'), false)
+      assert.ok(c.signal instanceof AbortSignal, '타임아웃 signal 이 없다')
+    }
+    assert.equal((await run(() => ({ status: '013', message: '조회된 데이타가 없습니다.' }))).r.status, 'OK', '013 은 0건이다')
+    for (const st of ['010', '011', '012', '901']) assert.equal((await run(() => ({ status: st }))).r.status, 'KEY_INVALID', st)
+    assert.equal((await run(() => ({ status: '020' }))).r.status, 'LIMIT')
+    for (const st of ['800', '900', '100', '101']) assert.equal((await run(() => ({ status: st }))).r.status, 'FAILED', st)
+    assert.equal((await run(() => ({ __http: 500 }))).r.status, 'FAILED')
+    assert.equal((await run(() => ({ status: '000', total_page: 1, list: 'x' }))).r.status, 'FAILED')
+    const abort = Object.assign(new Error('aborted'), { name: 'TimeoutError' })
+    assert.equal((await run(() => abort)).r.status, 'TIMEOUT')
+    assert.equal((await run(() => Object.assign(new Error('x'), { name: 'AbortError' }))).r.status, 'TIMEOUT')
+    // 총 예산 — 시계가 예산을 넘기면 다음 쪽을 부르지 않는다
+    let t = 0
+    const f = kdFetch(() => ok1([row()], 3))
+    const bud = await KD.fetchDisclosureFlags({ tickers: ['005930'], today: '2026-10-29', env: { DART_API_KEY: SENT }, fetchImpl: f.fetchImpl, now: () => (t += KD.DART_TOTAL_BUDGET_MS / 2) })
+    assert.equal(bud.status, 'TIMEOUT', `총 예산 초과가 TIMEOUT 이 아니다: ${bud.status}`)
+    assert.equal(bud.flagged.size, 0)
+    // 상한 — B 가 상한+1 쪽이면 1쪽만 부르고 TRUNCATED
+    const tr = await run(() => ok1([row()], KD.DART_MAX_PAGES + 1))
+    assert.equal(tr.r.status, 'TRUNCATED')
+    assert.equal(tr.calls.length, 1, `상한 초과인데 ${tr.calls.length}쪽을 불렀다`)
+    assert.equal(tr.r.flagged.size, 0, '부분 결과로 배제했다')
+    // 합계 — B 31 + I 30 > 60 → I 1쪽에서 멈춘다(B 31쪽 + I 1쪽 = 32호출)
+    const sum = await run((ty) => ok1([row()], ty === 'B' ? 31 : 30))
+    assert.equal(sum.r.status, 'TRUNCATED', '유형 합계 상한이 아니다')
+    assert.equal(sum.calls.length, 32)
+    // 직렬 — 동시 진행 호출이 1을 넘지 않는다
+    let inflight = 0
+    let peak = 0
+    const ser = await KD.fetchDisclosureFlags({
+      tickers: ['005930'], today: '2026-10-29', env: { DART_API_KEY: SENT },
+      fetchImpl: async () => { inflight++; peak = Math.max(peak, inflight); await new Promise((r) => setTimeout(r, 2)); inflight--; return { ok: true, json: async () => ok1([row()], 3) } },
+    })
+    assert.equal(ser.status, 'OK')
+    assert.equal(peak, 1, `페이지를 병렬로 불렀다(동시 ${peak})`)
+    // 잘못된 today → FAILED · 호출 0
+    const bad = kdFetch(() => ok1([]))
+    assert.equal((await KD.fetchDisclosureFlags({ tickers: ['005930'], today: '20261029', env: { DART_API_KEY: SENT }, fetchImpl: bad.fetchImpl })).status, 'FAILED')
+    assert.equal(bad.calls.length, 0)
+  })
+
+  await check('G-K3 ★★ 던지지 않음 · 실패 시 flagged 비움 — 1쪽 배제 행 + 2쪽 020 → 0 · 쓰레기 입력도 상태로', async () => {
+    const r = await run((ty, p) => (p === 1 ? ok1([row()], 2) : { status: '020' }))
+    assert.equal(r.r.status, 'LIMIT')
+    assert.equal(r.r.flagged.size, 0, '앞 쪽에서 찾은 배제를 실패 상태에서 썼다(R3-7)')
+    const r2 = await run((ty, p) => (p === 1 ? ok1([row()], 2) : new Error('boom')))
+    assert.equal(r2.r.status, 'FAILED')
+    assert.equal(r2.r.flagged.size, 0)
+    for (const args of [{ tickers: null }, { tickers: 5 }, { tickers: ['005930'], fetchImpl: null }, { tickers: ['005930'], fetchImpl: async () => { throw 'str' } }, { tickers: ['005930'], fetchImpl: async () => ({ ok: true, json: async () => { throw new SyntaxError('x') } }) }]) {
+      let v
+      await assert.doesNotReject(async () => (v = await KD.fetchDisclosureFlags({ today: '2026-10-29', env: { DART_API_KEY: SENT }, ...args })), `던졌다: ${JSON.stringify(args)}`)
+      assert.equal(v.status, 'FAILED', `쓰레기 입력 상태: ${v.status}`)
+      assert.equal(v.flagged.size, 0)
+    }
+    assert.equal(KD.disclosureLine({ status: 'OK' }, [{ get name() { throw new Error('x') } }]), null, 'disclosureLine 이 던졌다')
+    assert.equal(KD.lineFromStdout({ toString() { throw new Error('x') } }), null)
+  })
+
+  // 프로세스 실행용 프리로드 — opendart 호출만 가로챈다(KIS 스텁은 원래 fetch). 모드는 env GATE_DART_MODE.
+  const kdRoot = mkdtempSync(join(tmpdir(), 'gate-k-'))
+  const kdMock = join(kdRoot, 'dart-mock.mjs')
+  writeFileSync(kdMock, `
+const real = globalThis.fetch
+globalThis.fetch = async (u, init) => {
+  const s = String(u)
+  if (!s.startsWith('https://opendart.fss.or.kr/')) return real(u, init)
+  const mode = process.env.GATE_DART_MODE
+  if (mode === 'throw') throw new Error('fetch failed ' + s, { cause: new Error(s) })
+  const body = mode === 'fail' ? { status: '800', message: s }
+    : { status: '000', total_count: 1, total_page: 1, list: [{ stock_code: process.env.GATE_DART_TICKER, corp_name: 'x', report_nm: '[기재정정]유상증자결정', rcept_no: '20261028000001', rcept_dt: '20261028', rm: '유' }] }
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+}
+`)
+  const kdImport = ['--import', pathToFileURL(kdMock).href]
+
+  await check('G-K4 ★★ URL·키 비유출 — 센티넬 키 · URL 을 품은 예외 · stdout/stderr/반환/--probe/build-plan 출력·초안 0회 · 소스 grep', async () => {
+    const outs = []
+    const ow = process.stdout.write
+    const ew = process.stderr.write
+    const ol = console.log
+    const oe = console.error
+    process.stdout.write = (d, ...a) => { outs.push(String(d)); return true }
+    process.stderr.write = (d, ...a) => { outs.push(String(d)); return true }
+    console.log = (...a) => outs.push(a.join(' '))
+    console.error = (...a) => outs.push(a.join(' '))
+    let results = []
+    try {
+      for (const pageOf of [(t, p, url) => Object.assign(new Error(`fetch failed ${url}`), { cause: new Error(url) }), (t, p, url) => ({ status: '010', message: url }), () => ok1([row()])]) {
+        const { r } = await run(pageOf)
+        results.push(JSON.stringify({ ...r, flagged: [...r.flagged] }), KD.statusMarker(r), String(KD.disclosureLine(r, [])))
+      }
+    } finally {
+      process.stdout.write = ow
+      process.stderr.write = ew
+      console.log = ol
+      console.error = oe
+    }
+    for (const s of [...outs, ...results]) assert.ok(!s.includes(SENT), `센티넬 키가 샜다: ${s.slice(0, 200)}`)
+    // --probe — 예외 · 정상
+    for (const mode of ['throw', 'ok']) {
+      const p = await agRun([...kdImport, KD_PATH, '--probe'], { ...process.env, DART_API_KEY: SENT, GATE_DART_MODE: mode, GATE_DART_TICKER: '005930' })
+      assert.ok(!p.out.includes(SENT) && !p.out.includes('opendart.fss.or.kr/api'), `--probe(${mode}) 출력에 키·URL 이 샜다: ${p.out.slice(0, 400)}`)
+      assert.equal(p.code, mode === 'throw' ? 1 : 0, `--probe(${mode}) exit ${p.code}: ${p.out.slice(0, 400)}`)
+    }
+    // 소스 — e.message·e.cause 0 · URL 변수를 출력 함수에 넘기는 줄 0
+    assert.doesNotMatch(kdCode, /\.message\b|\.cause\b/, '모듈이 예외 메시지·cause 를 읽는다(URL 유출 경로)')
+    assert.doesNotMatch(kdCode, /(console\.\w+|process\.std(out|err)\.write)\([^\n]*\burl\b/, 'URL 을 출력 함수에 넘긴다')
+    assert.doesNotMatch(kdCode, /throw\b/, '모듈이 던진다(R2-6)')
+  })
+
+  // e2e 픽스처 — 하락장 BREAKOUT 1전략(정원 2 · 국면 상한 2) · 후보 3개 모두 통과 조건(G-CV4 와 같은 지표 규약).
+  const kdLive = (p) => ({ ...agDeadQuote(p), stck_oprc: String(p) })
+  const kdT = ['000660', '005380', '035420']
+  const kdInd = { rs20: 0.03, rs60: 0.05, prevClose: 6_000, sma20: 5_500, prevHigh: 6_100, prevLow: 5_900 }
+  const kdPlan = async ({ key, mode }) => {
+    const DT = 'downtrend-rs-breakout'
+    const root = mkdtempSync(join(tmpdir(), 'gate-k5-'))
+    const stub = await agStubKis((t) => (kdT.includes(t) ? kdLive(6_000) : null))
+    try {
+      const stateDir = join(root, 'state')
+      mkdirSync(stateDir, { recursive: true })
+      mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
+      for (const t of kdT) writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
+      writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', params: paramsFor('DOWNTREND') }))
+      writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({ updatedAt: new Date().toISOString(), strategies: { ...SEED_STRATEGIES, [DT]: { ...SEED_STRATEGIES[DT], active: true } } }))
+      writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, downtrend_strategy_keys: [DT] } }))
+      const candPath = join(root, 'cands.json')
+      writeFileSync(candPath, JSON.stringify({ asOfDate: agToday, regime: 'DOWNTREND', candidates: kdT.map((t, i) => ({ ticker: t, name: `종목${i}`, market: 'KOSPI', indicators: kdInd })) }))
+      const b = await agRun([...kdImport, AG_BUILD, '--candidates', candPath, '--dry-run'], { ...agStubEnv(root, stub.url), DART_API_KEY: key, GATE_DART_MODE: mode, GATE_DART_TICKER: kdT[0] })
+      const draftRaw = existsSync(join(stateDir, `plan-draft-${agToday}.json`)) ? readFileSync(join(stateDir, `plan-draft-${agToday}.json`), 'utf8') : 'null'
+      return { b, draftRaw, draft: JSON.parse(draftRaw), quoteHits: new Map(stub.quoteHits) }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const kdRuns = {}
+  for (const [name, key, mode] of [['off', '', 'ok'], ['flag', SENT, 'ok'], ['fail', SENT, 'fail'], ['throw', SENT, 'throw']]) kdRuns[name] = await kdPlan({ key, mode })
+  const acc = (x) => x.draft?.candidates?.map((c) => c.ticker)
+  const cnt = (x, code) => x.draft?.screening?.reasons?.find((r) => r.code === code)?.count ?? 0
+
+  await check('G-K5 ★★ build-plan 배선 — 판정이 tryPlan 맨 앞(시세 조회·세션 확인 앞) · 코어 루프 sessionLive 앞 · 배제 후보 자리를 뒤 후보가 받는다 · 시세 조회 0', async () => {
+    const tp = kdBuild.slice(kdBuild.indexOf('const satellites = await fillSatellites('), kdBuild.indexOf('priced.push(...satellites)'))
+    const iD = tp.indexOf('disclosureFlag(')
+    assert.ok(iD > 0, 'tryPlan 에 공시 판정이 없다')
+    assert.ok(iD < tp.indexOf('sessionLive()') && iD < tp.indexOf('getPriceRetryOnce('), '공시 판정이 세션 확인·시세 조회 뒤다')
+    const core = kdBuild.slice(kdBuild.indexOf('for (const s of monthly.top)'), kdBuild.indexOf('const satellites = await fillSatellites('))
+    const iC = core.indexOf('disclosureFlag(')
+    assert.ok(iC > 0 && iC < core.indexOf('sessionLive()') && iC < core.indexOf('getPriceRetryOnce('), '코어 루프 공시 판정이 sessionLive 앞이 아니다(Q4)')
+    assert.match(tp.slice(iD, iD + 300), /pushSkip\(skipped, reasons, 'DISCLOSURE_EXCLUDED', [^\n]*\)\n\s+return null/, '배제가 return null(정원 미소비)이 아니다')
+    const f = kdRuns.flag
+    assert.equal(f.b.code, 0, `build-plan exit ${f.b.code}: ${f.b.out.slice(-1500)}`)
+    assert.deepEqual(acc(f), [kdT[1], kdT[2]], `배제 후보 자리를 뒤 후보가 받지 않았다: ${JSON.stringify(f.draft?.screening)} ${f.b.out.slice(-800)}`)
+    assert.equal(cnt(f, 'DISCLOSURE_EXCLUDED'), 1)
+    assert.equal(f.quoteHits.get(kdT[0]) ?? 0, 0, '배제 종목의 시세를 조회했다')
+    assert.match(f.b.out, /제외: 000660 \[기재정정\]유상증자결정 \(20261028\)/)
+    assert.match(f.b.out, /\[dart-line\] 📑 공시 배제 1종목: 종목0\(\[기재정정\]유상증자결정\)/)
+    assert.ok(!f.b.out.includes(SENT) && !f.draftRaw.includes(SENT), 'build-plan 출력·초안에 키가 샜다')
+    assert.ok(!kdRuns.throw.b.out.includes(SENT) && !kdRuns.throw.b.out.includes('opendart.fss.or.kr/api'), 'build-plan 이 예외 URL 을 출력했다')
+  })
+
+  await check('G-K6 ★★ 실패·미설정 = 현행 계획 — FAILED·예외·UNCONFIGURED 채택 ≡ [앞 2건] · exit 0 · 경고 줄/마커', async () => {
+    for (const k of ['off', 'fail', 'throw']) {
+      const x = kdRuns[k]
+      assert.equal(x.b.code, 0, `${k} exit ${x.b.code}: ${x.b.out.slice(-1200)}`)
+      assert.deepEqual(acc(x), [kdT[0], kdT[1]], `${k} 채택이 현행과 다르다: ${JSON.stringify(x.draft?.screening)}`)
+      assert.equal(cnt(x, 'DISCLOSURE_EXCLUDED'), 0, `${k} 에서 배제했다`)
+    }
+    assert.match(kdRuns.fail.b.out, /\[dart\] status=FAILED pages=1/)
+    assert.match(kdRuns.fail.b.out, /\[dart-line\] ⚠️ 공시 점검 실패\(조회 실패\) — 배제 없이 진행/)
+    assert.match(kdRuns.throw.b.out, /\[dart\] status=FAILED/)
+  })
+
+  check('G-K7 ★★ 1단계·엔진·apply-plan 무접촉 — dart 0회', () => {
+    const pm = agStripComments(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8'))
+    const s1 = pm.slice(pm.indexOf('async function runStage1('), pm.indexOf('async function runStage2('))
+    assert.ok(s1.length > 100, 'runStage1 을 찾지 못했다')
+    assert.doesNotMatch(s1, /dart/i, 'runStage1 이 DART 를 안다')
+    for (const f of ['screen-candidates.mjs', 'decide-regime.mjs', 'market-indicators.mjs', 'apply-plan.mjs']) {
+      assert.doesNotMatch(readFileSync(join(REPO_ROOT_PATH, 'scripts', f), 'utf8'), /dart/i, `${f} 가 DART 를 안다`)
+    }
+    const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]))
+    for (const f of walk(join(REPO_ROOT_PATH, 'engine')).filter((f) => f.endsWith('.mjs'))) {
+      assert.doesNotMatch(readFileSync(f, 'utf8'), /dart/i, `${relative(REPO_ROOT_PATH, f)} 가 DART 를 안다`)
+    }
+    // 모듈 소유자 — 리포에서 dart-disclosures 를 import 하는 곳은 build-plan·premarket(알림 줄 판독)뿐
+    const users = walk(join(REPO_ROOT_PATH, 'scripts')).filter((f) => f.endsWith('.mjs') && !f.endsWith('test-gate.mjs') && readFileSync(f, 'utf8').includes("from './dart-disclosures.mjs'")).map((f) => basename(f)).sort()
+    assert.deepEqual(users, ['build-plan.mjs', 'premarket.mjs'], `dart-disclosures 소비자: ${users}`)
+    assert.match(pm, /import \{ lineFromStdout \} from '\.\/dart-disclosures\.mjs'/, 'premarket 이 알림 줄 판독 밖의 것을 가져온다')
+  })
+
+  check('G-K8 ★ 사유 열거형 — 23개 · DISCLOSURE_EXCLUDED 는 BUDGET_BELOW_ONE_SHARE 바로 앞 · 라벨', () => {
+    const keys = Object.keys(kdBP.PLAN_SKIP_REASON)
+    assert.equal(keys.length, 23)
+    assert.equal(keys.at(-1), 'BUDGET_BELOW_ONE_SHARE', 'BUDGET_BELOW_ONE_SHARE 가 맨 끝이 아니다')
+    assert.equal(keys.at(-2), 'DISCLOSURE_EXCLUDED', 'DISCLOSURE_EXCLUDED 가 BUDGET_BELOW_ONE_SHARE 바로 앞이 아니다')
+    assert.equal(kdBP.PLAN_SKIP_REASON.DISCLOSURE_EXCLUDED, '공시 배제(DART)')
+  })
+
+  await check('G-K9 ★★ 미설정 규약 — 키 없음/공백 → fetch 0 · 마커 · 알림 줄 null · 후보 0개 → 호출 0 · --probe exit 0 마커 · build-plan stdout 마커', async () => {
+    for (const env of [{}, { DART_API_KEY: '' }, { DART_API_KEY: '   ' }, { DART_API_KEY: 5 }]) {
+      const f = kdFetch(() => ok1([row()]))
+      const r = await KD.fetchDisclosureFlags({ tickers: ['005930'], today: '2026-10-29', env, fetchImpl: f.fetchImpl })
+      assert.equal(r.status, 'UNCONFIGURED', JSON.stringify(env))
+      assert.equal(f.calls.length, 0, `키 없이 fetch ${f.calls.length}회`)
+      assert.equal(KD.statusMarker(r), '[dart] status=UNCONFIGURED')
+      assert.equal(KD.disclosureLine(r, []), null, '미설정에 알림 줄이 생겼다')
+    }
+    const zero = kdFetch(() => ok1([]))
+    const z = await KD.fetchDisclosureFlags({ tickers: [], today: '2026-10-29', env: { DART_API_KEY: SENT }, fetchImpl: zero.fetchImpl })
+    assert.equal(z.status, 'OK')
+    assert.equal(zero.calls.length, 0, '후보 0개인데 호출했다')
+    const p = await agRun([KD_PATH, '--probe'], { ...process.env, DART_API_KEY: '' })
+    assert.equal(p.code, 0, `미설정 --probe exit ${p.code}`)
+    assert.match(p.out, /^\[dart\] status=UNCONFIGURED$/m)
+    assert.match(kdRuns.off.b.out, /^\[dart\] status=UNCONFIGURED$/m, 'build-plan 미설정 마커가 없다')
+    assert.doesNotMatch(kdRuns.off.b.out, /\[dart-line\]/, '미설정에 알림 줄 마커가 나갔다')
+  })
+
+  check('G-K10 ★ 타임아웃·직렬 배선 — httpTimeoutMs(DART_TIMEOUT_MS) · signal 전달 · Promise.all 0 · desc 리터럴', () => {
+    assert.match(kdCode, /httpTimeoutMs\('DART_TIMEOUT_MS', 8000\)/)
+    assert.match(kdCode, /fetchImpl\(url, \{ signal: AbortSignal\.timeout\(/, 'fetch 에 타임아웃 signal 이 없다')
+    assert.doesNotMatch(kdCode, /Promise\.(all|allSettled|any|race)\b/, '병렬 발사가 있다(D17 IP 차단)')
+    assert.match(kdCode, /sort_mth: 'desc'/)
+  })
+
+  check('G-K11 ★ 계획 오염 없음 — screening.disclosure 키 = {status, excluded} · 보고서명 0 · 알림 줄은 stage2DoneLines 섀도 뒤 1줄', () => {
+    const f = kdRuns.flag.draft
+    assert.deepEqual(Object.keys(f.screening.disclosure).sort(), ['excluded', 'status'])
+    assert.deepEqual(f.screening.disclosure, { status: 'OK', excluded: 1 })
+    assert.deepEqual(kdRuns.off.draft.screening.disclosure, { status: 'UNCONFIGURED', excluded: 0 })
+    assert.ok(!kdRuns.flag.draftRaw.includes('유상증자'), '초안에 보고서명이 실렸다(Y-6)')
+    // 알림 — null 이면 옛 출력과 동일 · 문자열이면 섀도 뒤
+    const base = { regimeLabel: '상승', candidateCount: 1, allowNewEntry: true, totalBudgetKRW: 1000, skipped: 0, daemonUp: false, today: '2026-10-29', blocks: [] }
+    assert.deepEqual(kdPM.stage2DoneLines({ ...base, disclosure: null }), kdPM.stage2DoneLines(base))
+    const l = kdPM.stage2DoneLines({ ...base, shadow: 'S', disclosure: '📑 공시 점검 0건' })
+    assert.equal(l[l.indexOf('S') + 1], '📑 공시 점검 0건', '공시 줄이 섀도 바로 뒤가 아니다')
+    const lb = kdPM.stage2DoneLines({ ...base, blocks: [{ code: 'X', message: 'm' }], disclosure: 'D' })
+    assert.ok(lb.includes('D'), 'block 경로에 공시 줄이 없다')
+    assert.equal(KD.lineFromStdout(kdRuns.flag.b.out), '📑 공시 배제 1종목: 종목0([기재정정]유상증자결정)')
+    assert.equal(KD.lineFromStdout('✅ 초안 저장\n'), null)
+    // R5-2 문구
+    assert.equal(KD.disclosureLine({ status: 'OK' }, []), '📑 공시 점검 0건')
+    const many = Array.from({ length: 7 }, (_, i) => ({ ticker: `00000${i}`, name: `N${i}`, reportName: '가'.repeat(30) }))
+    const ml = KD.disclosureLine({ status: 'OK' }, many)
+    assert.match(ml, /^📑 공시 배제 7종목: N0\(가{20}\) · /)
+    assert.match(ml, / 외 2$/)
+    assert.equal(KD.disclosureLine({ status: 'KEY_INVALID' }, []), '⚠️ 공시 점검 실패(OpenDART 키 확인 — 재동의·휴면 복구 5일) — 배제 없이 진행')
+    for (const st of ['LIMIT', 'TIMEOUT', 'TRUNCATED', 'FAILED']) assert.match(KD.disclosureLine({ status: st }, []), /^⚠️ 공시 점검 실패\(.+\) — 배제 없이 진행$/)
+    assert.equal(KD.disclosureLine({ status: 'NOPE' }, []), null)
+  })
+  rmSync(kdRoot, { recursive: true, force: true })
 }
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

@@ -880,6 +880,7 @@ pg_cron(1분) → check_daemon_alive()                     [0008 소유]
 | `MIRROR_FLUSH_SEC` / `MIRROR_HEARTBEAT_SEC` / `MIRROR_TIMEOUT_MS` | (선택) 미러 드레인·하트비트 주기, 요청 타임아웃 (기본 `2`/`30`/`8000`) |
 | `TICK_BUDGET_MS` | (선택) 관심 루프 1 tick 예산 (기본 120초 · 30~600초 clamp). 보유 감시·체결 조회·일일손실 청산은 예산 대상이 아니다 |
 | `PREMARKET_LLM_PROVIDER` | (선택) 후보 `M` 장전 LLM 섀도 점검. 비움·`off` = 꺼짐(기본) · 구현 값은 `claude-cli` 하나(그 밖 = `CONFIG_INVALID` · 호출 0). **두 PC 중 한 대만 켠다.** 호출은 `claude auth status` 가 Pro/Max 구독을 양성으로 보일 때만이고 API 종량 과금 경로는 봉인한다(§4.9 · 스펙 R8) |
+| `DART_API_KEY` / `DART_TIMEOUT_MS` | (선택) 후보 `K` — 2단계 `build-plan` 이 최근 7일 공시 보고서명(P1~P14)이 걸린 종목을 신규 진입 후보에서 뺀다. 비움 = 꺼짐(실패 아님 · exit code 불변). **키가 쿼리스트링에 실려 요청 URL 이 비밀이다** — URL·키를 로그·예외·알림에 싣지 않는다. 조회 실패는 배제 없이 진행(fail-open) + 알림 1줄. 1단계·`apply-plan`·`engine/` 무접촉 |
 | `STOCK_MARKET_OPEN_OVERRIDE` | (`.env` 설정 대상 아님) GUI 가 `AW-1` 확인에서 `OPEN` 을 받으면 프로세스 env 에 오늘 날짜(`YYYY-MM-DD`)로 심는 값 — 그날 하루만 `isTradingDay` 가 개장으로 답한다(`engine/calendar.mjs::MARKET_OPEN_OVERRIDE_ENV` · §4.7) |
 
 ---
@@ -903,6 +904,7 @@ pg_cron(1분) → check_daemon_alive()                     [0008 소유]
 - **KIS 재무비율 API** — 스크립트로 자동 수집 가능해 토큰이 들지 않는다. **1순위로 사용**.
 - **한국경제**(`markets.hankyung.com/stock/<code>/financial-summary`) — 컨센서스 포함. 미래 연도 수치는 추정치.
 - 회사 IR 자료 — 헤드라인은 회사 기준이라 긍정 편향 주의.
+- **OpenDART 공시검색**(`/api/list.json`) — 매매 경로에서는 **신규 진입 후보 배제 전용**(후보 `K` · 보고서명 일치 · 공시 본문·경중은 판단하지 않는다). 시장 전체 날짜 조회 + 응답 `stock_code` 필터 · 직렬 호출(분당 1,000회 초과 시 IP 1시간 차단).
 
 시차: 연간 확정 실적 1월 말, 사업보고서(상세 재무상태표) 3월. 회사 발표와 FnGuide가 충돌하면 둘 다 제시하고 기준 차이를 명시한다.
 
