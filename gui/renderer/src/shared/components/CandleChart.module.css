@@ -271,7 +271,8 @@
 }
 
 /* ── 매매 마커 (개정 10 · 2026-10-29) — 매수 ▲ 저가 아래 · 매도 ▼ 고가 위 · 포착 세로 점선 ──
-   색은 봉(빨강·파랑)과 겹치지 않는 형광색(--mark-*) · 테두리는 같은 색이 바깥으로 번지는 발광(3겹 그라데이션) */
+   색은 봉(빨강·파랑)과 겹치지 않는 형광색(--mark-*) · 매수·매도 글리프는 같은 색이 번지는 발광(3겹 그라데이션) ·
+   포착의 발광은 세로 점선에만(라벨·견본·띠는 발광 없음 · 사용자 지정) */
 .band {
   fill: var(--mark-capture);
   opacity: 0.16;
@@ -315,7 +316,6 @@
   color: var(--mark-on);
   background: var(--mark-capture);
   border-radius: 2px;
-  box-shadow: 0 0 4px var(--mark-capture), 0 0 8px var(--mark-capture);
   white-space: nowrap;
   pointer-events: none;
 }
@@ -328,4 +328,4 @@
 }
 .swatchBuy  { --glow: var(--mark-buy);     color: var(--mark-buy); }
 .swatchSell { --glow: var(--mark-sell);    color: var(--mark-sell); }
-.swatchCap  { --glow: var(--mark-capture); color: var(--mark-capture); }
+.swatchCap  { color: var(--mark-capture); text-shadow: none; }
