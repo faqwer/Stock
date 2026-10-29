@@ -29,7 +29,7 @@ export const DART_TOTAL_BUDGET_MS = 60_000
 const DART_PAGE_COUNT = 100 // D8 최대
 
 /**
- * §4 P1~P14 — **정규화된** 보고서명 부분 문자열. S-3 실측과 어긋나면 여기 1곳만 고친다.
+ * §4 P1~P14 + 2회차(S-3 실측 2026-10-29) — **정규화된** 보고서명 부분 문자열. 여기 1곳만 고친다.
  * ⛔ P16 `최대주주변경`·P17 `전환가액의조정` 은 보류(사용자 판정 Q6) — 넣지 마라. P15 는 제목으로 못 잡는다.
  */
 export const EXCLUDE_PATTERNS = Object.freeze([
@@ -38,16 +38,25 @@ export const EXCLUDE_PATTERNS = Object.freeze([
   '신주인수권부사채권발행결정', // P3
   '교환사채권발행결정', // P4
   '감자결정', // P5
-  '회생절차개시신청', '파산신청', // P6
+  '회생절차개시', '파산신청', // P6 — 2회차: 신청·결정 모두(실측 `회생절차개시결정`)
   '부도발생', '채권은행등의관리절차개시', // P7
   '해산사유발생', // P8
   '영업정지', // P9
-  '횡령배임혐의발생', '횡령배임사실확인', // P10
-  '상장폐지', // P11
+  '횡령배임', // P10 — 2회차: 발생·사실확인·진행사항 모두(실측 `횡령ㆍ배임혐의진행사항`)
+  '상장폐지', '상장적격성실질심사', '정리매매', // P11 — 2회차: 실질심사·정리매매(제목에 `상장폐지` 가 없다)
   '관리종목지정', // P12
   '매매거래정지', // P13
   '불성실공시법인지정', // P14
+  '회계처리기준위반', // P18(2회차) — 증선위 검찰고발·조회공시 요구
 ])
+
+/**
+ * 2회차 — 판정 전에 지우는 **해제·기각·해소** 문구. 지운 뒤 남은 글자에 다른 패턴이 있으면 그대로 배제한다
+ * (예: `주권매매거래정지해제(상장폐지에따른정리매매개시)` → `상장폐지`·`정리매매` 로 배제 유지).
+ */
+export const NEUTRAL_PHRASES = Object.freeze(['매매거래정지해제', '파산신청기각', '파산신청사유해소'])
+/** 2회차 — 상장사 본인이 아니라 자회사·종속회사 사건이면 배제하지 않는다. */
+export const SUBSIDIARY_MARKERS = Object.freeze(['자회사의주요경영사항', '종속회사의주요경영사항'])
 
 /** R3 상태 — 원천 1곳. `FAILURE` 는 배제를 비우고 경고 줄을 낸다. */
 export const DART_STATUS = Object.freeze({
@@ -81,6 +90,14 @@ export function normalizeReportName(s) {
   return String(s).replace(/^(\s*\[[^\]]*\])+/, '').replace(/[\sㆍ·.]/g, '')
 }
 
+/** 배제 판정 1곳(`flagRows`·`--probe` 공용) — 걸린 패턴 또는 `null`. */
+export function excludedBy(reportName) {
+  let norm = normalizeReportName(reportName)
+  if (SUBSIDIARY_MARKERS.some((m) => norm.includes(m))) return null
+  for (const n of NEUTRAL_PHRASES) norm = norm.split(n).join('')
+  return EXCLUDE_PATTERNS.find((p) => norm.includes(p)) ?? null
+}
+
 /**
  * R2-4·5 순수 판정 — 후보 티커의 행만 · `rcept_no` 중복 제거 · 패턴 포함 시 배제.
  * 같은 티커 여러 건은 가장 최근(`rcept_dt` 큰 · 동률 `rcept_no` 큰) 1건을 사유로. 철회(`rm` 철)도 배제(Q8).
@@ -95,8 +112,7 @@ export function flagRows(rows, tickers) {
     if (typeof tk !== 'string' || tk === '' || !set.has(tk) || typeof nm !== 'string' || typeof no !== 'string') continue
     if (seen.has(no)) continue
     seen.add(no)
-    const norm = normalizeReportName(nm)
-    if (!EXCLUDE_PATTERNS.some((p) => norm.includes(p))) continue
+    if (!excludedBy(nm)) continue
     const d = typeof dt === 'string' ? dt : ''
     const prev = best.get(tk)
     if (!prev || d > prev.rceptDt || (d === prev.rceptDt && no > prev.no)) best.set(tk, { reportName: clean(nm, 100), rceptDt: d, no })
@@ -238,7 +254,7 @@ async function probe(argv) {
   for (const t of s.perType) console.log(`  유형 ${t.type}: total_count=${t.totalCount} total_page=${t.totalPage}${t.ms === undefined ? '' : ` ${t.ms}ms`}`)
   if (s.status !== DART_STATUS.OK) return 1
   const names = [...new Set(s.rows.map((r) => (typeof r?.report_nm === 'string' ? clean(r.report_nm, 200) : null)).filter((v) => v !== null))].sort()
-  const hit = s.rows.filter((r) => typeof r?.report_nm === 'string' && EXCLUDE_PATTERNS.some((x) => normalizeReportName(r.report_nm).includes(x)))
+  const hit = s.rows.filter((r) => typeof r?.report_nm === 'string' && excludedBy(r.report_nm))
   console.log(`보고서명 고유값 ${names.length}개 (원문):`)
   for (const n of names) console.log(`  ${n}`)
   console.log(`패턴 일치 ${hit.length}건 (전 종목 · 중복 포함)`)

@@ -30586,7 +30586,18 @@ console.log('\n후보 K — DART 공시 배제 (G-K1~G-K11)')
     // 철회(rm 철)도 배제 · rcept_no 중복은 1건
     assert.equal(KD.flagRows([row({ rm: '유철' })], T).size, 1, 'Q8 — 철회 공시를 배제하지 않는다')
     // 패턴 표 — P1~P14 17개 · 보류 2개 부재
-    assert.equal(KD.EXCLUDE_PATTERNS.length, 17)
+    assert.equal(KD.EXCLUDE_PATTERNS.length, 19)
+    // 2회차 — S-3 실측 문자열(2026-10-29 · 원문 그대로) 배제/비배제 고정
+    const YES = ['[기재정정]회생절차개시결정', '횡령ㆍ배임혐의진행사항', '기타시장안내              (상장적격성 실질심사 사유발생 안내)',
+      '기타시장안내              (정리매매 보류 관련)', '회계처리기준위반행위로인한증권선물위원회의검찰고발등',
+      '주권매매거래정지해제              (상장폐지에 따른 정리매매 개시)', '주권매매거래정지기간변경', '주권매매거래정지              (투자자 보호)',
+      '기타주요경영사항              (제3자 배정 유상증자 결정 철회)', '[첨부정정]주요사항보고서(유상증자결정)', '불성실공시법인지정예고              (공시번복)']
+    const NO = ['주권매매거래정지해제              (액면병합 주권 변경상장)', '주권매매거래정지해제              (파산신청 사유 해소)', '파산신청기각',
+      '유상증자결정(자회사의 주요경영사항)         ', '감자결정(종속회사의주요경영사항)            ', '해산사유발생(종속회사의주요경영사항)        ',
+      '불성실공시법인미지정              (지정유예)', '증권발행결과(자율공시)              (제3자배정 유상증자)', '최대주주변경', '전환가액의조정']
+    for (const n of YES) assert.ok(KD.excludedBy(n), `배제여야 한다: ${n}`)
+    for (const n of NO) assert.equal(KD.excludedBy(n), null, `배제가 아니어야 한다: ${n}`)
+    assert.equal(KD.flagRows([row({ report_nm: '주권매매거래정지해제 (파산신청 사유 해소)' })], T).size, 0, 'flagRows 가 excludedBy 를 쓰지 않는다')
     for (const p of ['최대주주변경', '전환가액의조정']) assert.ok(!KD.EXCLUDE_PATTERNS.some((x) => p.includes(x) || x.includes(p)), `보류 패턴 ${p} 가 활성이다`)
   })
 
