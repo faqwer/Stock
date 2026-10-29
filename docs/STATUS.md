@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `DE` — 하락장 전략 보수화 (2026-10-29 · `8b0064f` · [스펙](WORK-2026-10-29-de-downtrend-conservative.md))
+
+mini_pc 실측(10-23~10-29 · 전부 DOWNTREND · `downtrend-rs-breakout` 5건 · −71,600원 모의) — 익절 +7% 도달 0 · 손실은 익일 시가 갭하락 2(#2 −3.44% · #5 −1.08%)·장중 손절 1(#4 −4.31%). 사용자 판정 *"ⓐⓑ하고 기본 세팅 비중을 5%로 낮추자"* → ⓐ 11:00 이후 신규 진입 없음 · ⓑ 오늘·직전 거래일 손실 청산 종목 재진입 차단(`realizedPnl: null` = 손실 · 이력 미지 = 그 전략 진입 0) · 시딩 비중 10 → 5. 판정 `strategyRules.mjs::strategyEntryBlock` 1곳(데몬 관심 루프 · `evaluateEntry` 앞 · KIS 증감 0 · `G-D32` 때문에 `risk.mjs` 밖). `G-DE1·2` · 역주입 확인 · `code-reviewer` 차단 0(의문 1 — 과거 손상 줄이 손실 청산 행이면 그 종목 차단이 빠짐 · 수용 · 스펙 R5). `test-gate` 1081건(Linux O-3 1건 기준선). ⚠️ 기존 설치는 GUI 전략 탭 비중을 사람이 5 로 고친다(시딩은 부재만). ⏳ 대장 ② `DE`.
+
 ### 실측 10-29 · 후보 `BJ-2` · `BH` 종결 (2026-10-29 · `46eab3e` · `5dcc0b4` · `5f494ac`)
 
 **`BH` 실물 통과 → 아카이브** — 10-29 08:00 자동 1단계가 KOSPI 거래량 순위 `EGW00201` 로 1회 실패 → 61초 뒤 재시도 성공(텔레그램 *"KIS 일시 장애로 2회 시도 후 완료"*). **`M` M1-S 비관측일** — `🔍 차단 — 구독 확인 불가`(과금 봉인 `BILLING_GUARD` 정상 · mini_pc `claude auth status` 확인 필요 · 6/10 유지). tick·시세 — 🧪5 0건 · 🧪6 1건(`018260` `EGW00201` 1회 · 경보 없음). **후보 `BJ-2`**(위 실측에서 발견) — 웹 포착 상세 `018260` *"캔들 데이터 없음"*: KOSPI100 캐시 풀 후보는 `BJ` push 대상 밖이고 장후 유니버스 패스도 Supabase 에 안 올린다 → 1단계가 이미 읽은 캐시 풀 봉(refDate 까지 251봉)을 함께 push(KIS 0 · 로컬 쓰기 0 · 표시 전용) · `G-BJ2 ⓑ'`·`G-BJ3 ⑥`·`G-BJ4` · `code-reviewer` 차단 0 · `test-gate` 1078건(Linux O-3 1건 기준선). ⏳ 대장 ② `BJ-2`·`K`.
-
-### 후보 `K` — DART 공시 기반 2단계 후보 배제 (2026-10-29 · `8e63525` 외 · [스펙](WORK-2026-10-29-k-dart-disclosure-exclusion.md))
-
-외부 스킬(`day-trader-skill`) 검토 → 백로그 `DC`(종목별 과거 재생 섀도)·`DD`(손실액 기준 수량 상한) 등록 · `K` 보류 해제(M1-S 6/10일 제외 0 · 검색 0회 = §7.5 보류 사유). OpenDART 개발가이드·약관·FAQ **원문 대조**(원칙적 무료 · 한도 초과 `020` 차단 · 분당 1,000회 → IP 1시간 차단 · 반영 15분 지연 · 휴면 5일). 사용자 판정 Q1~Q10 권고안. 구현: `scripts/dart-disclosures.mjs`(시장 전체 7일 창 · 직렬 · P1~P14 보고서명 일치 · 철회 포함 · fail-open) · `build-plan` `tryPlan`·코어 루프 맨 앞(정원 미소비) · 2단계 텔레그램 `📑` 1줄 · 키 `DART_API_KEY`(URL 비유출 `G-K4`) · `G-K1~11`. `code-reviewer` 차단 0 · 권고 2 반영(📑 배선 게이트 · 코어·단기 중복 집계). `test-gate` 1077건(Linux O-3 1건 기준선). ⏳ 대장 ② `K`(두 PC 키 · `--probe` S-1~S-5 · 첫 2단계 `📑` 줄).
