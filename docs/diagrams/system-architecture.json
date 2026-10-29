@@ -1,0 +1,266 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "자동매매 시스템 구성",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1080,
+      520
+    ]
+  },
+  "components": [
+    {
+      "id": "gui",
+      "type": "frontend",
+      "label": "GUI",
+      "sublabel": "Electron · 타이머 주인",
+      "pos": [
+        40,
+        170
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "premarket",
+      "type": "backend",
+      "label": "장전 브리핑",
+      "sublabel": "premarket.mjs",
+      "pos": [
+        290,
+        40
+      ],
+      "size": [
+        150,
+        64
+      ],
+      "tag": "08:00 · 09:03"
+    },
+    {
+      "id": "daemon",
+      "type": "backend",
+      "label": "매매 데몬",
+      "sublabel": "daemon.mjs",
+      "pos": [
+        290,
+        170
+      ],
+      "size": [
+        150,
+        64
+      ],
+      "tag": "08:55~15:40"
+    },
+    {
+      "id": "settle",
+      "type": "backend",
+      "label": "장후 정산",
+      "sublabel": "settle · rollover",
+      "pos": [
+        290,
+        300
+      ],
+      "size": [
+        150,
+        64
+      ],
+      "tag": "15:50~22:00"
+    },
+    {
+      "id": "telegram",
+      "type": "external",
+      "label": "Telegram",
+      "sublabel": "Bot API",
+      "pos": [
+        580,
+        40
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "kis",
+      "type": "external",
+      "label": "KIS 모의투자",
+      "sublabel": "시세 · 주문",
+      "pos": [
+        580,
+        170
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "supabase",
+      "type": "database",
+      "label": "Supabase",
+      "sublabel": "Postgres · RLS",
+      "pos": [
+        580,
+        300
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "watchdog",
+      "type": "security",
+      "label": "클라우드 감시자",
+      "sublabel": "pg_cron · v7/v8",
+      "pos": [
+        860,
+        300
+      ],
+      "size": [
+        150,
+        64
+      ]
+    },
+    {
+      "id": "web",
+      "type": "frontend",
+      "label": "웹 대시보드",
+      "sublabel": "Vercel · 읽기 전용",
+      "pos": [
+        580,
+        430
+      ],
+      "size": [
+        150,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "로컬 PC · .env 앱키",
+      "wraps": [
+        "gui",
+        "premarket",
+        "daemon",
+        "settle"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "사용자 Supabase",
+      "wraps": [
+        "supabase",
+        "watchdog"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "gui-start",
+      "from": "gui",
+      "to": "daemon",
+      "label": "자동 START",
+      "variant": "emphasis"
+    },
+    {
+      "id": "gui-premarket",
+      "from": "gui",
+      "to": "premarket",
+      "label": "트리거",
+      "fromSide": "top",
+      "toSide": "left"
+    },
+    {
+      "id": "gui-settle",
+      "from": "gui",
+      "to": "settle",
+      "label": "트리거",
+      "fromSide": "bottom",
+      "toSide": "left"
+    },
+    {
+      "id": "plan-load",
+      "from": "premarket",
+      "to": "daemon",
+      "label": "plan.json",
+      "variant": "dashed",
+      "labelAt": [
+        365,
+        137
+      ]
+    },
+    {
+      "id": "daemon-kis",
+      "from": "daemon",
+      "to": "kis",
+      "label": "손절·주문",
+      "variant": "emphasis",
+      "labelDx": 36
+    },
+    {
+      "id": "daemon-telegram",
+      "from": "daemon",
+      "to": "telegram",
+      "label": "체결 알림"
+    },
+    {
+      "id": "daemon-mirror",
+      "from": "daemon",
+      "to": "supabase",
+      "label": "미러 push"
+    },
+    {
+      "id": "web-read",
+      "from": "web",
+      "to": "supabase",
+      "label": "폴링 · STOP"
+    },
+    {
+      "id": "watchdog-read",
+      "from": "watchdog",
+      "to": "supabase",
+      "label": "하트비트"
+    },
+    {
+      "id": "watchdog-alert",
+      "from": "watchdog",
+      "to": "telegram",
+      "label": "단절 경보",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "right"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "아침 자동화",
+      "items": [
+        "08:00 1단계 → 08:55 데몬 START → 09:03 2단계",
+        "GUI 가 꺼져 있으면 아무것도 돌지 않는다"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "장중 집행",
+      "items": [
+        "보유 10초 · 관심 60초 폴링, LLM 0토큰",
+        "손절 판정이 익절보다 먼저"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "신뢰 경계",
+      "items": [
+        "KIS 앱키는 로컬 .env 밖으로 나가지 않음",
+        "START 는 GUI 만 · STOP 은 웹도 허용(RLS)"
+      ]
+    }
+  ]
+}
