@@ -39,6 +39,11 @@
  * `stopPropagation()` 으로는 못 막는다 — 그 훅은 **네이티브** 리스너라 root 에 위임된
  * React 합성 이벤트보다 **먼저** 실행되고, 5px 만 움직여도 `setPointerCapture` 를
  * 채가서 차트가 pointermove 를 잃는다.
+ *
+ * **개정 10 — 매매 마커 (2026-10-29 사용자 요구).** 체결한 봉에 ▲(매수)·▼(매도)를, 포착 차트에는
+ * 포착한 봉의 세로 점선과 진입 범위 띠를 그린다. 봉 매칭은 `lib/tradeMarkers` 가 소유한다.
+ * 삼각형은 SVG 에 그리면 `preserveAspectRatio="none"` 에 찌그러지므로 HTML overlay 다.
+ * 마커는 포인터를 받지 않는다 — 내용은 크로스헤어 툴팁이 그 봉을 가리킬 때 함께 읽는다.
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -53,6 +58,7 @@ import {
   MA_WINDOWS,
 } from '../lib/candleGeometry'
 import { useChartReveal, REVEAL_PAD, type RevealMemory } from '../lib/useChartReveal'
+import { tradeMarkers, type MarkerFill, type SideAgg } from '../lib/tradeMarkers'
 import styles from './CandleChart.module.css'
 
 /** 기본으로 보여줄 봉 수 — 데이터가 이보다 적으면 있는 만큼만. */
@@ -105,6 +111,18 @@ export interface CandleChartProps {
   revealKey?: string
   /** 재생 기억(AT-4) — 탭 전환엔 언마운트되고 기간 전환엔 살아 있는 부모의 ref */
   revealMemory?: RevealMemory
+  /** 매매 마커(개정 10) — 이 차트의 종목. 없으면 마커를 그리지 않는다. */
+  ticker?: string
+  /** 체결 이력. 다른 종목이 섞여 있어도 된다(`ticker` 로 거른다). */
+  fills?: MarkerFill[] | null
+  /**
+   * 포착 시각(ISO) — 포착 차트만. **최초 포착 시각이다** — 미러가 `added_at` 을 싣지 않아
+   * DB `default now()` 의 첫 삽입 시각이 upsert 에도 남는다(며칠 남은 종목은 첫날에 선다).
+   */
+  capturedAt?: string | null
+  /** 진입 범위(포착) — 양 끝이 다 있어야 띠를 그린다. */
+  entryMin?: number | null
+  entryMax?: number | null
 }
 
 export function CandleChart({
@@ -118,6 +136,11 @@ export function CandleChart({
   anchorLabel = '평단',
   revealKey = '',
   revealMemory,
+  ticker,
+  fills = null,
+  capturedAt = null,
+  entryMin = null,
+  entryMax = null,
 }: CandleChartProps) {
   const baseCount = displayCount ?? DEFAULT_DISPLAY[period]
 
@@ -194,6 +217,7 @@ export function CandleChart({
     takeProfit1,
     takeProfit2,
     { price: anchorPrice, label: anchorLabel },
+    { min: entryMin, max: entryMax },
   )
 
   if (geo.empty) {
@@ -218,6 +242,11 @@ export function CandleChart({
   const zoomed = count < Math.min(baseCount, total)
   const zoomFactor = Math.min(baseCount, total) / count
 
+  // 매매 마커(개정 10) — 보이는 봉에 떨어지는 것만
+  const markers = ticker ? tradeMarkers(geo.shown, period, fills, ticker, capturedAt) : []
+  const hasTrades = markers.some((m) => m.buy || m.sell)
+  const hasCaptured = markers.some((m) => m.captured)
+
   // 유효한 이평선(선을 그릴 수 있는 점 2개 이상)만 범례에 낸다(§2 불변식 2)
   const activeMaWindows = MA_WINDOWS[period].filter((w) => {
     const line = geo.maLines.find((m) => m.window === w)
@@ -228,7 +257,8 @@ export function CandleChart({
     `${period === 'D' ? '일봉' : period === 'W' ? '주봉' : '월봉'} 캔들 차트. ` +
     `${n}개 봉 표시(전체 ${total}개).` +
     (stopLoss != null ? ` 손절선 ${stopLoss}.` : '') +
-    (takeProfit1 != null ? ` 익절선1 ${takeProfit1}.` : '')
+    (takeProfit1 != null ? ` 익절선1 ${takeProfit1}.` : '') +
+    (hasTrades ? ` 매매 마커 ${markers.filter((m) => m.buy || m.sell).length}개 봉.` : '')
 
   // ── 날짜축 눈금 (개정 6 요구 6) ──────────────────────────
   // 보이는 봉이 곧 전부라 그 안에서 균등하게 고르면 된다.
@@ -243,6 +273,7 @@ export function CandleChart({
   const hover = hoverIdx != null ? geo.shown[hoverIdx] : null
   const hoverBar = hoverIdx != null ? geo.candles[hoverIdx] : null
   const hoverXPct = hoverIdx != null ? xPct(cx(hoverIdx)) : 0
+  const hoverMark = hoverIdx != null ? markers.find((m) => m.index === hoverIdx) ?? null : null
 
   // ── 보이는 구간 갱신 헬퍼 ─────────────────────────────────
 
@@ -415,6 +446,13 @@ export function CandleChart({
               {w}일
             </span>
           ))}
+          {hasTrades && (
+            <span className={styles.legendItem}>
+              <span className={styles.legendBuy}>▲</span>매수
+              <span className={styles.legendSell}>▼</span>매도
+            </span>
+          )}
+          {hasCaptured && <span className={styles.legendItem}><span className={styles.legendCap}>┆</span>포착</span>}
           <span className={styles.zoomBadge} aria-hidden="true">
             {n}봉{zoomed ? ` · ${zoomFactor.toFixed(1)}×` : ''}
           </span>
@@ -464,6 +502,17 @@ export function CandleChart({
             x2={CVB_W} y2={PRICE_H}
             vectorEffect="non-scaling-stroke"
           />
+
+          {/* ── 진입 범위 띠 (포착 · 개정 10) — 그리드 위, 캔들 아래 ── */}
+          {geo.band != null && (
+            <rect
+              className={styles.band}
+              x={0}
+              y={geo.band.top}
+              width={CVB_W}
+              height={Math.max(1, geo.band.bottom - geo.band.top)}
+            />
+          )}
 
           {/* 차트 그리기(AT-4): 데이터 레이어만 clipPath 로 감싼다. 그리드·손절/익절/기준선·라벨은 밖 — 즉시 표시. */}
           <clipPath id={reveal.clipId}>
@@ -542,6 +591,18 @@ export function CandleChart({
             />
           ))}
 
+          {/* ── 포착 봉 세로선 (개정 10) ── */}
+          {markers.filter((m) => m.captured).map((m) => (
+            <line
+              key={`cap-${m.index}`}
+              className={styles.capLine}
+              x1={cx(m.index)} y1={0}
+              x2={cx(m.index)} y2={PRICE_H}
+              strokeDasharray="2 3"
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+
           {/* ── 크로스헤어 (맨 앞 · 개정 6 요구 4) ── */}
           {hoverBar != null && (
             <g className={styles.crosshair} aria-hidden="true">
@@ -589,6 +650,24 @@ export function CandleChart({
           </span>
         ))}
 
+        {/* HTML overlay: 매매 마커 (개정 10) — 매수는 저가 아래 ▲, 매도는 고가 위 ▼ */}
+        {markers.map((m) => {
+          const bar = geo.candles[m.index]
+          if (!bar) return null
+          const left = `${xPct(cx(m.index))}%`
+          return (
+            <span key={`mk-${m.index}`} aria-hidden="true">
+              {m.buy && (
+                <span className={`${styles.marker} ${styles.markerBuy}`} style={{ left, top: yPct(bar.lowY) }}>▲</span>
+              )}
+              {m.sell && (
+                <span className={`${styles.marker} ${styles.markerSell}`} style={{ left, top: yPct(bar.highY) }}>▼</span>
+              )}
+              {m.captured && <span className={styles.capLabel} style={{ left }}>포착</span>}
+            </span>
+          )
+        })}
+
         {/* HTML overlay: 오른쪽 가격축 (개정 6 요구 5) */}
         <div className={styles.priceAxis} aria-hidden="true">
           {geo.priceTicks.map((t) => (
@@ -628,6 +707,13 @@ export function CandleChart({
               <span className={styles.tooltipKey}>종가</span>
               <span className={styles.tooltipVal}>{fmtNum(hover.close)}</span>
             </span>
+            {hoverMark?.buy && <TradeRow kind="매수" agg={hoverMark.buy} />}
+            {hoverMark?.sell && <TradeRow kind="매도" agg={hoverMark.sell} />}
+            {hoverMark?.captured && (
+              <span className={styles.tooltipRow}>
+                <span className={styles.tooltipCap}>최초 포착</span>
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -653,6 +739,20 @@ export function CandleChart({
         거래량 · Ctrl+휠로 줌{canPan ? ', 드래그로 이동' : ''}
       </div>
     </div>
+  )
+}
+
+/** 툴팁의 매매 행 — `매수 19주 @78,500`. 체결가를 모르면 수량만(지어내지 않는다). */
+function TradeRow({ kind, agg }: { kind: '매수' | '매도'; agg: SideAgg }) {
+  return (
+    <span className={styles.tooltipRow}>
+      <span className={kind === '매수' ? styles.tooltipBuy : styles.tooltipSell}>
+        {kind}{agg.count > 1 ? ` ${agg.count}건` : ''}
+      </span>
+      <span className={styles.tooltipVal}>
+        {fmtNum(agg.qty)}주{agg.avgPrice != null ? ` @${fmtNum(agg.avgPrice)}` : ''}
+      </span>
+    </span>
   )
 }
 

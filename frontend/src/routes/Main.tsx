@@ -128,6 +128,7 @@ export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) 
           now={now}
           client={client}
           strategies={rules.data?.strategies ?? null}
+          fills={fills.data?.fills ?? null}
         />
       ),
     },

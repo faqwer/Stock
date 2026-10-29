@@ -20,6 +20,7 @@ import { krw, krwSigned, money, num, strategyDisplayName, timeLabel, type Strate
 import { CandleChart } from './CandleChart'
 import { isNearStopLoss, stopProximityPct } from '../lib/stopProximity'
 import type { RevealMemory } from '../lib/useChartReveal'
+import type { MarkerFill } from '../lib/tradeMarkers'
 import panels from './panels.module.css'
 import styles from './BoardDetail.module.css'
 
@@ -33,6 +34,8 @@ interface PositionProps {
   client: SupabaseClient
   /** 전략 이름 원천(후보 `BI`) — 이미 로드된 `useOperatingRules` 결과. 새 쿼리 없음. */
   strategies: StrategyNameLookup[] | null
+  /** 차트 매매 마커 원천 — 메인이 이미 읽은 `useFills` 결과(같은 dry_run 파티션). 새 쿼리 없음. */
+  fills: MarkerFill[] | null
 }
 
 interface WatchlistProps {
@@ -41,6 +44,7 @@ interface WatchlistProps {
   now: number
   client: SupabaseClient
   strategies: StrategyNameLookup[] | null
+  fills: MarkerFill[] | null
 }
 
 type Props = PositionProps | WatchlistProps
@@ -48,11 +52,11 @@ type Props = PositionProps | WatchlistProps
 export function BoardDetail(props: Props) {
   if (props.type === 'position') {
     return (
-      <PositionDetailPanel p={props.item} now={props.now} client={props.client} strategies={props.strategies} />
+      <PositionDetailPanel p={props.item} now={props.now} client={props.client} strategies={props.strategies} fills={props.fills} />
     )
   }
   return (
-    <WatchlistDetailPanel w={props.item} now={props.now} client={props.client} strategies={props.strategies} />
+    <WatchlistDetailPanel w={props.item} now={props.now} client={props.client} strategies={props.strategies} fills={props.fills} />
   )
 }
 
@@ -63,11 +67,13 @@ function PositionDetailPanel({
   now,
   client,
   strategies,
+  fills,
 }: {
   p: Position
   now: number
   client: SupabaseClient
   strategies: StrategyNameLookup[] | null
+  fills: MarkerFill[] | null
 }) {
   // 우측 상세도 넘칠 때만 조용히 스크롤한다(≥1024px 에서 board 고정 높이) — 마우스로 잡아 당길 수 있게.
   const detailRef = useDragScroll<HTMLDivElement>()
@@ -238,6 +244,8 @@ function PositionDetailPanel({
           anchorLabel="평단"
           revealKey={p.ticker}
           revealMemory={revealMemory}
+          ticker={p.ticker}
+          fills={fills}
         />
 
         {p.trailing_stop != null && (
@@ -318,11 +326,13 @@ function WatchlistDetailPanel({
   now,
   client,
   strategies,
+  fills,
 }: {
   w: WatchlistItem
   now: number
   client: SupabaseClient
   strategies: StrategyNameLookup[] | null
+  fills: MarkerFill[] | null
 }) {
   const detailRef = useDragScroll<HTMLDivElement>()
 
@@ -452,6 +462,11 @@ function WatchlistDetailPanel({
         anchorLabel={w.trigger_price != null ? '트리거' : '포착가'}
         revealKey={w.ticker}
         revealMemory={revealMemory}
+        ticker={w.ticker}
+        fills={fills}
+        capturedAt={w.added_at}
+        entryMin={w.entry_min_price}
+        entryMax={w.entry_max_price}
       />
 
       {/* 포착 근거 */}
@@ -616,6 +631,13 @@ interface ChartBlockProps {
   revealKey: string
   /** 재생 기억 — 이 패널(탭 전환 시 언마운트)이 소유 */
   revealMemory: RevealMemory
+  /** 매매 마커(개정 10) — 이 종목. 체결 이력은 상위가 이미 읽은 것을 그대로 받는다(새 쿼리 없음). */
+  ticker: string
+  fills: MarkerFill[] | null
+  /** 포착 차트만 — 포착 시각·진입 범위 */
+  capturedAt?: string | null
+  entryMin?: number | null
+  entryMax?: number | null
 }
 
 function ChartBlock({
@@ -632,6 +654,11 @@ function ChartBlock({
   anchorLabel,
   revealKey,
   revealMemory,
+  ticker,
+  fills,
+  capturedAt = null,
+  entryMin = null,
+  entryMax = null,
 }: ChartBlockProps) {
   const shownPeriod = candlesPeriod ?? period
   return (
@@ -660,6 +687,11 @@ function ChartBlock({
           takeProfit2={takeProfit2}
           anchorPrice={anchorPrice}
           anchorLabel={anchorLabel}
+          ticker={ticker}
+          fills={fills}
+          capturedAt={capturedAt}
+          entryMin={entryMin}
+          entryMax={entryMax}
         />
       )}
     </section>

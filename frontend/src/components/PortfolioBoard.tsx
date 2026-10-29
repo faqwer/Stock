@@ -32,6 +32,7 @@ import type { Position, WatchlistItem } from '../lib/types'
 import { strategyDisplayName, type StrategyNameLookup } from '../lib/format'
 import { shortStrategyName } from '../lib/strategyGroup'
 import { BoardDetail } from './BoardDetail'
+import type { MarkerFill } from '../lib/tradeMarkers'
 import { useFreshKeys } from '../lib/changeFlash'
 import { isNearStopLoss } from '../lib/stopProximity'
 import cf from './ChangeFlash.module.css'
@@ -111,9 +112,11 @@ interface Props {
    * 새 쿼리를 만들지 않는다. 로드 실패·미로드는 `null`.
    */
   strategies: StrategyNameLookup[] | null
+  /** 차트 매매 마커 원천 — `Main` 이 이미 읽은 `useFills` 결과(같은 dry_run 파티션). 새 쿼리 없음. */
+  fills: MarkerFill[] | null
 }
 
-export function PortfolioBoard({ positions, watchlist, now, client, strategies }: Props) {
+export function PortfolioBoard({ positions, watchlist, now, client, strategies, fills }: Props) {
   const posList = positions.data == null ? [] : sortPositions(positions.data)
   // U5(AT-5) — 손절선 2% 이내로 **들어온 순간**만 행을 1회 강조한다(머무는 동안은 정적 칩만). 첫 로드·탭 복귀·조회 실패는 면제.
   const nearTickers = posList.filter(isNearStopLoss).map((p) => p.ticker)
@@ -282,6 +285,7 @@ export function PortfolioBoard({ positions, watchlist, now, client, strategies }
               now={now}
               client={client}
               strategies={strategies}
+              fills={fills}
             />
           )}
           {selected != null && selectedWatchlist != null && (
@@ -291,6 +295,7 @@ export function PortfolioBoard({ positions, watchlist, now, client, strategies }
               now={now}
               client={client}
               strategies={strategies}
+              fills={fills}
             />
           )}
         </div>

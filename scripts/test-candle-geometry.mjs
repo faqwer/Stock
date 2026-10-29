@@ -697,13 +697,103 @@ for (const [tag, mod] of [['', web], ['GUI: ', gui]]) {
   })
 }
 
+// ---------------------------------------------------------------------------
+// 매매 마커(개정 10 · 2026-10-29) — tradeMarkers 두 사본 + candleGeometry 진입 범위 띠
+// ---------------------------------------------------------------------------
+const webTm = await loadTs('frontend/src/lib/tradeMarkers.ts')
+const guiTm = await loadTs('gui/renderer/src/shared/lib/tradeMarkers.ts')
+const MARKER_CASES = 7
+
+for (const [tag, geoMod, tm] of [['', web, webTm], ['GUI: ', gui, guiTm]]) {
+  const fill = (o) => ({ ticker: '005930', side: 'buy', qty: 10, price: 10000, filled_at: '2026-10-28T01:00:00Z', ...o })
+  const day = (date) => candle({ date })
+
+  t(`${tag}kstDate: UTC 시각을 KST 날짜로 접는다 (09:00 KST 이전 체결이 전날로 가지 않는다)`, () => {
+    assert.equal(tm.kstDate('2026-10-28T23:30:00Z'), '20261029') // KST 10-29 08:30
+    assert.equal(tm.kstDate('2026-10-28T14:59:59Z'), '20261028') // KST 10-28 23:59
+    assert.equal(tm.kstDate('not-a-date'), null)
+    assert.equal(tm.kstDate(null), null)
+  })
+
+  t(`${tag}barKey: 주봉은 그 주 월요일 · 월봉은 연월 — 봉 날짜 규약(주 첫날/끝날)과 무관`, () => {
+    for (const d of ['20261026', '20261028', '20261030', '20261101']) {
+      assert.equal(tm.barKey(d, 'W'), '20261026', d)
+    }
+    assert.equal(tm.barKey('20261102', 'W'), '20261102')
+    assert.equal(tm.barKey('20261028', 'M'), '202610')
+    assert.equal(tm.barKey('20261028', 'D'), '20261028')
+    assert.equal(tm.barKey('2026-10-28', 'D'), null)
+  })
+
+  t(`${tag}tradeMarkers D: 같은 날 매수는 합산(수량가중 평균) · 다른 종목·봉 없는 날은 버린다`, () => {
+    const shown = [day('20261027'), day('20261028'), day('20261029')]
+    const ms = tm.tradeMarkers(shown, 'D', [
+      fill({ qty: 10, price: 10000 }),
+      fill({ qty: 30, price: 10400, filled_at: '2026-10-28T05:00:00Z' }),
+      fill({ side: 'sell', qty: 40, price: 11000, filled_at: '2026-10-29T03:00:00Z' }),
+      fill({ ticker: '000660' }),                                // 다른 종목
+      fill({ filled_at: '2026-10-30T01:00:00Z' }),               // 봉 없음(오늘 · 수집 전)
+      fill({ side: 'cancel' }),                                  // 매수·매도가 아니다
+    ], '005930')
+    assert.equal(ms.length, 2)
+    assert.equal(ms[0].index, 1)
+    assert.equal(ms[0].buy.qty, 40)
+    assert.equal(ms[0].buy.count, 2)
+    near(ms[0].buy.avgPrice, (10 * 10000 + 30 * 10400) / 40)
+    assert.equal(ms[0].sell, null)
+    assert.equal(ms[1].index, 2)
+    assert.equal(ms[1].sell.qty, 40)
+    assert.equal(ms[1].buy, null)
+  })
+
+  t(`${tag}tradeMarkers: 체결가 미상은 수량만 세고 평균가에서 뺀다 (지어내지 않는다)`, () => {
+    const shown = [day('20261028')]
+    const ms = tm.tradeMarkers(shown, 'D', [fill({ price: null, qty: 5 }), fill({ price: 10000, qty: 5 })], '005930')
+    assert.equal(ms[0].buy.qty, 10)
+    near(ms[0].buy.avgPrice, 10000)
+    const none = tm.tradeMarkers(shown, 'D', [fill({ price: null })], '005930')
+    assert.equal(none[0].buy.avgPrice, null)
+  })
+
+  t(`${tag}tradeMarkers W: 주 중간 체결이 금요일 날짜 주봉에도 월요일 날짜 주봉에도 붙는다`, () => {
+    const fri = tm.tradeMarkers([day('20261023'), day('20261030')], 'W', [fill({})], '005930')
+    assert.equal(fri.length, 1)
+    assert.equal(fri[0].index, 1)
+    const mon = tm.tradeMarkers([day('20261019'), day('20261026')], 'W', [fill({})], '005930')
+    assert.equal(mon[0].index, 1)
+    const mo = tm.tradeMarkers([day('20260901'), day('20261001')], 'M', [fill({})], '005930')
+    assert.equal(mo[0].index, 1)
+  })
+
+  t(`${tag}tradeMarkers: 포착 시각은 그 봉에 captured · null 이면 없음`, () => {
+    const shown = [day('20261027'), day('20261028')]
+    const ms = tm.tradeMarkers(shown, 'D', [], '005930', '2026-10-26T23:10:00Z') // KST 10-27 08:10
+    assert.equal(ms.length, 1)
+    assert.equal(ms[0].index, 0)
+    assert.equal(ms[0].captured, true)
+    assert.equal(ms[0].buy, null)
+    assert.equal(tm.tradeMarkers(shown, 'D', null, '005930', null).length, 0)
+  })
+
+  t(`${tag}entryBand: 진입 범위가 y축에 포함되고 위가 아래보다 작다 · 한쪽만 있으면 띠 없음`, () => {
+    const cs = [candle({ high: 11000, low: 9000 })]
+    const g = geoMod.candleGeometry(cs, 1, 'D', null, null, null, null, { min: 11500, max: 12000 })
+    assert.ok(g.band, '띠가 있어야 한다')
+    assert.ok(g.band.top < g.band.bottom, 'SVG y 반전 — 높은 가격이 위')
+    assert.equal(g.axisMaxPrice, 12000)
+    near(g.band.top, PAD, 0.02)
+    assert.equal(geoMod.candleGeometry(cs, 1, 'D', null, null, null, null, { min: 11500, max: null }).band, null)
+    assert.equal(geoMod.candleGeometry(cs, 1, 'D').band, null)
+  })
+}
+
 
 // ---------------------------------------------------------------------------
 // 결과
 // ---------------------------------------------------------------------------
 
 const total = pass + fail
-const perCopy = 23 + EXTRA_CASES
+const perCopy = 23 + EXTRA_CASES + MARKER_CASES
 const copies = 2
 console.log(`\n캔들 지오메트리 회귀: ${pass}/${total} 통과 (${perCopy}케이스 × ${copies}사본 = ${perCopy * copies} 예상)${fail > 0 ? ` — ${fail}건 실패` : ''}`)
 if (fail > 0) process.exit(1)

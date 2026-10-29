@@ -105,11 +105,19 @@ export interface AnchorInput {
   label: string
 }
 
+/** 진입 범위 띠 — 포착 차트의 `entry_min_price ~ entry_max_price` */
+export interface BandInput {
+  min: number | null | undefined
+  max: number | null | undefined
+}
+
 export interface CandleGeometry {
   candles: CandleRect[]
   volumes: VolumeBar[]
   maLines: MaLine[]
   hLines: HLine[]
+  /** 진입 범위 띠의 y(위·아래). 양 끝 중 하나라도 없으면 null — 한쪽만으로는 띠가 아니다. */
+  band: { top: number; bottom: number } | null
   /** 오른쪽 가격축 눈금 (가격 영역 안에 들어오는 것만) */
   priceTicks: PriceTick[]
   /** 실제로 그린 봉들 — 크로스헤어 툴팁이 인덱스로 되짚는다 */
@@ -140,6 +148,7 @@ function emptyGeometry(): CandleGeometry {
     volumes: [],
     maLines: [],
     hLines: [],
+    band: null,
     priceTicks: [],
     shown: [],
     slotW: 0,
@@ -161,6 +170,7 @@ function emptyGeometry(): CandleGeometry {
  * @param takeProfit1  익절선 1 가격
  * @param takeProfit2  익절선 2 가격
  * @param anchor  기준선(보유=평단 · 포착=포착가). null 이면 선 없음
+ * @param entryBand  진입 범위 띠(포착). 양 끝이 다 있어야 그린다 — y축 범위에 포함한다
  */
 export function candleGeometry(
   candles: Candle[],
@@ -170,6 +180,7 @@ export function candleGeometry(
   takeProfit1?: number | null,
   takeProfit2?: number | null,
   anchor?: AnchorInput | null,
+  entryBand?: BandInput | null,
 ): CandleGeometry {
   if (candles.length === 0) return emptyGeometry()
 
@@ -200,6 +211,13 @@ export function candleGeometry(
   if (anchorPrice != null) {
     minPrice = Math.min(minPrice, anchorPrice)
     maxPrice = Math.max(maxPrice, anchorPrice)
+  }
+  const bandLo = entryBand?.min
+  const bandHi = entryBand?.max
+  const hasBand = bandLo != null && bandHi != null && bandLo > 0 && bandHi >= bandLo
+  if (hasBand) {
+    minPrice = Math.min(minPrice, bandLo)
+    maxPrice = Math.max(maxPrice, bandHi)
   }
 
   const priceSpan = maxPrice - minPrice || 1  // 0으로 나누기 방지
@@ -320,6 +338,7 @@ export function candleGeometry(
     volumes: volumeBars,
     maLines,
     hLines,
+    band: hasBand ? { top: round(py(bandHi)), bottom: round(py(bandLo)) } : null,
     priceTicks,
     shown: show,
     slotW,
