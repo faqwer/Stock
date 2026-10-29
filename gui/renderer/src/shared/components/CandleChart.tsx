@@ -44,9 +44,15 @@
  * 포착한 봉의 세로 점선과 진입 범위 띠를 그린다. 봉 매칭은 `lib/tradeMarkers` 가 소유한다.
  * 삼각형은 SVG 에 그리면 `preserveAspectRatio="none"` 에 찌그러지므로 HTML overlay 다.
  * 마커는 포인터를 받지 않는다 — 내용은 크로스헤어 툴팁이 그 봉을 가리킬 때 함께 읽는다.
+ *
+ * **개정 11 — 마커 등장 (2026-10-29 사용자 요구).** 차트를 그리는 동안(`revealingRef`)은 마커·포착을 숨기고,
+ * 다 그려지면 마커가 시간순으로 하나씩 튀어나오고(0.8→1.1→1) 마지막 마커 뒤에 포착(점선·라벨·띠)이 서서히 나타난다.
+ * 차트 그리기와 같은 결로 **CSS 모션이 아니라 JS(Web Animations)** 다 — 차트 CSS 모션 0건(G-AT4). 리빌 훅은
+ * 두 벌 바이트 동일 계약이라 손대지 않고 여기서 `revealingRef` 가 내려가기를 rAF 로 기다린다.
+ * 재생은 차트를 새로 그릴 때뿐 — 폴링·줌·팬으로 다시 붙는 마커는 그대로 보인다.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Candle } from '../types/candles'
 import {
   candleGeometry,
@@ -77,6 +83,16 @@ const MA_VAR: Record<number, string> = {
  * 변동폭에 붙어 요동친다.
  */
 const MIN_BARS = 10
+
+/** 마커 등장(개정 11) — 한 개가 튀어나오는 시간 · 다음 마커까지 간격 · 포착 페이드 시간 */
+const POP_MS = 360
+const POP_GAP_MS = 140
+const CAP_FADE_MS = 700
+const POP_FRAMES: Keyframe[] = [
+  { transform: 'scale(0.8)', opacity: 0 },
+  { transform: 'scale(1.1)', opacity: 1, offset: 0.6 },
+  { transform: 'scale(1)', opacity: 1 },
+]
 
 /** 날짜축에 찍을 눈금 최대 개수 — 더 많으면 라벨이 겹친다 */
 const DATE_TICKS = 5
@@ -190,6 +206,48 @@ export function CandleChart({
     el.addEventListener('wheel', onNativeWheel, { passive: false })
     return () => el.removeEventListener('wheel', onNativeWheel)
   }, [])
+
+  // ── 마커 등장(개정 11) ────────────────────────────────────
+  // 리빌 훅의 layout effect 가 먼저 돌아(선언 순서) 이번에 그릴지가 `revealingRef` 에 이미 실려 있다.
+  // 안 그리면(같은 key · 봉 없음) 마커를 바로 보인다. 그리면 숨기고 끝나기를 기다린다 — 첫 페인트 전에 숨기려고 layout effect.
+  const [marksShown, setMarksShown] = useState(false)
+  const [introSeq, setIntroSeq] = useState(0)
+  const drawn = candles.length > 0
+  useLayoutEffect(() => {
+    if (!reveal.revealingRef.current) {
+      setMarksShown(true)
+      return
+    }
+    setMarksShown(false)
+    let raf = 0
+    const wait = () => {
+      if (reveal.revealingRef.current) {
+        raf = requestAnimationFrame(wait)
+        return
+      }
+      setMarksShown(true)
+      setIntroSeq((n) => n + 1)
+    }
+    raf = requestAnimationFrame(wait)
+    return () => cancelAnimationFrame(raf)
+  }, [revealKey, drawn]) // 리빌 훅의 재생 조건(key·ready)과 같은 축
+
+  // 다 그려진 뒤 1회 — 마커는 DOM 순서(= 시간순)로 하나씩, 포착은 마지막 마커가 끝난 뒤 서서히
+  useEffect(() => {
+    const el = chartWrapRef.current
+    if (introSeq === 0 || !el) return
+    const pops = Array.from(el.querySelectorAll<HTMLElement>('[data-pop]'))
+    const anims = pops.map((p, i) =>
+      p.animate(POP_FRAMES, { duration: POP_MS, delay: i * POP_GAP_MS, easing: 'ease-out', fill: 'backwards' }),
+    )
+    const capDelay = pops.length > 0 ? (pops.length - 1) * POP_GAP_MS + POP_MS : 0
+    // 시작(offset 0)만 준다 — 끝은 각 요소의 CSS 불투명도(띠 · 점선)여야 한다.
+    // ⚠️ offset 을 빼면 단일 키프레임이 **끝**(offset 1)이 되어 페이드아웃이 된다.
+    for (const c of el.querySelectorAll('[data-cap]')) {
+      anims.push(c.animate([{ opacity: 0, offset: 0 }], { duration: CAP_FADE_MS, delay: capDelay, easing: 'ease-in-out', fill: 'backwards' }))
+    }
+    return () => anims.forEach((a) => a.cancel())
+  }, [introSeq])
 
   if (candles.length === 0) {
     return (
@@ -466,6 +524,7 @@ export function CandleChart({
         ref={chartWrapRef}
         className={`${styles.chartWrap} ${canPan ? styles.pannable : ''}`}
         data-no-drag-scroll={canPan ? '' : undefined}
+        data-marks={marksShown ? undefined : 'hidden'}
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -508,6 +567,7 @@ export function CandleChart({
           {/* ── 진입 범위 띠 (포착 · 개정 10) — 그리드 위, 캔들 아래 ── */}
           {geo.band != null && (
             <rect
+              data-cap=""
               className={styles.band}
               x={0}
               y={geo.band.top}
@@ -597,6 +657,7 @@ export function CandleChart({
           {markers.filter((m) => m.captured).map((m) => (
             <line
               key={`cap-${m.index}`}
+              data-cap=""
               className={styles.capLine}
               x1={cx(m.index)} y1={0}
               x2={cx(m.index)} y2={PRICE_H}
@@ -659,13 +720,18 @@ export function CandleChart({
           const left = `${xPct(cx(m.index))}%`
           return (
             <span key={`mk-${m.index}`} aria-hidden="true">
+              {/* 위치(translate)는 바깥 · 튀어나옴(scale)은 안쪽 — 한 요소에 두면 등장 애니가 위치를 덮어쓴다 */}
               {m.buy && (
-                <span className={`${styles.marker} ${styles.markerBuy}`} style={{ left, top: yPct(bar.lowY) }}>▲</span>
+                <span className={`${styles.marker} ${styles.markerBuy}`} style={{ left, top: yPct(bar.lowY) }}>
+                  <span className={styles.pop} data-pop="">▲</span>
+                </span>
               )}
               {m.sell && (
-                <span className={`${styles.marker} ${styles.markerSell}`} style={{ left, top: yPct(bar.highY) }}>▼</span>
+                <span className={`${styles.marker} ${styles.markerSell}`} style={{ left, top: yPct(bar.highY) }}>
+                  <span className={styles.pop} data-pop="">▼</span>
+                </span>
               )}
-              {m.captured && <span className={styles.capLabel} style={{ left }}>포착</span>}
+              {m.captured && <span className={styles.capLabel} style={{ left }} data-cap="">포착</span>}
             </span>
           )
         })}

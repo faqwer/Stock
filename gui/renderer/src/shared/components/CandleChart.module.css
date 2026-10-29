@@ -329,3 +329,13 @@
 .swatchBuy  { --glow: var(--mark-buy);     color: var(--mark-buy); }
 .swatchSell { --glow: var(--mark-sell);    color: var(--mark-sell); }
 .swatchCap  { color: var(--mark-capture); text-shadow: none; }
+
+/* 마커 등장(개정 11) — 차트를 그리는 동안 숨김(움직임은 CandleChart.tsx 의 Web Animations · CSS 모션 없음) */
+.pop {
+  display: inline-block;
+}
+
+.chartWrap[data-marks='hidden'] [data-pop],
+.chartWrap[data-marks='hidden'] [data-cap] {
+  opacity: 0;
+}

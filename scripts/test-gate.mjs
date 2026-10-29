@@ -27001,6 +27001,31 @@ function bkAssertBody(body, name, { trade = false } = {}) {
     }
   })
 
+  check('G-AT4 ⓕ 매매 마커 등장(2026-10-29 사용자 요구) — 그리는 중 숨김 · 다 그린 뒤 시간순 튀어나옴 · 포착은 마지막 마커 뒤 페이드인 · JS 전용 · 두 벌 동형', () => {
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    for (const root of ['frontend/src', 'gui/renderer/src/shared']) {
+      const c = strip(atRead(`${root}/components/CandleChart.tsx`))
+      const css = strip(atRead(`${root}/components/CandleChart.module.css`))
+      // 숨김 — 그리는 중(revealingRef)엔 hidden · 리빌 훅 layout effect 뒤라 첫 페인트 전에 가린다
+      assert.match(c, /data-marks=\{marksShown \? undefined : 'hidden'\}/, `${root}: 마커 숨김 표식`)
+      assert.match(c, /useLayoutEffect\(\(\) => \{\s*if \(!reveal\.revealingRef\.current\) \{\s*setMarksShown\(true\)/, `${root}: 안 그리면 바로 보인다`)
+      assert.match(c, /if \(reveal\.revealingRef\.current\) \{\s*raf = requestAnimationFrame\(wait\)/, `${root}: 그리기 끝을 rAF 로 기다린다`)
+      assert.match(c, /return \(\) => cancelAnimationFrame\(raf\)\s*\}, \[revealKey, drawn\]\)/, `${root}: 대기 정리 · 재생 조건은 리빌 훅과 같은 축`)
+      assert.ok(c.indexOf('useChartReveal(') < c.indexOf('useLayoutEffect(() => {'), `${root}: 리빌 훅이 먼저 선언돼야 revealingRef 가 이번 재생을 싣는다`)
+      assert.match(css, /\.chartWrap\[data-marks='hidden'\] \[data-pop\],\s*\.chartWrap\[data-marks='hidden'\] \[data-cap\] \{\s*opacity: 0;/, `${root}: 숨김 CSS`)
+      // 등장 — 마커는 간격을 두고 차례로 · 포착은 마지막 마커가 끝난 뒤 · 정리
+      assert.match(c, /delay: i \* POP_GAP_MS/, `${root}: 마커 차례대로`)
+      assert.match(c, /const capDelay = pops\.length > 0 \? \(pops\.length - 1\) \* POP_GAP_MS \+ POP_MS : 0/, `${root}: 포착은 마지막 마커 뒤`)
+      // 단일 키프레임은 offset 0 이 있어야 페이드인이다(없으면 끝 키프레임 = 페이드아웃 · 실측으로 밟았다)
+      assert.match(c, /animate\(\[\{ opacity: 0, offset: 0 \}\]/, `${root}: 포착 페이드인 시작 키프레임`)
+      assert.match(c, /\{ transform: 'scale\(0\.8\)', opacity: 0 \},\s*\{ transform: 'scale\(1\.1\)', opacity: 1, offset: 0\.6 \},\s*\{ transform: 'scale\(1\)', opacity: 1 \}/, `${root}: 0.8→1.1→1`)
+      assert.match(c, /return \(\) => anims\.forEach\(\(a\) => a\.cancel\(\)\)/, `${root}: 애니 정리`)
+      // 위치(translate)와 튀어나옴(scale)을 다른 요소에 — 한 요소면 등장 애니가 위치를 덮어쓴다
+      assert.equal((c.match(/<span className=\{styles\.pop\} data-pop="">/g) || []).length, 2, `${root}: 매수·매도 안쪽 요소만 튀어나온다`)
+      assert.equal((c.match(/data-cap=""/g) || []).length, 3, `${root}: 포착 3요소(띠·점선·라벨)`)
+    }
+  })
+
   await check('G-AT4 ⓔ 값 단언 — 같은 기억 객체면 재마운트해도 비재생 · 새 객체(탭 복귀)·다른 key 는 재생 · 크로스헤어 차단 해제(완료·cleanup)', async () => {
     const { stripTypeScriptTypes } = await import('node:module')
     const hook = stripTypeScriptTypes(atRead('frontend/src/lib/useChartReveal.ts').replace(/^import .*$/gm, ''))
