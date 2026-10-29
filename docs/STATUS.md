@@ -75,10 +75,11 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 차트 매매 마커 (2026-10-29 · `67c868e` · `81a63c2` · `f8d634c` · `74c5a7b` · `e4c6b5c` · [스펙](archive/WORK-2026-10-29-chart-trade-markers.md))
+
+보유·포착 상세 캔들 차트(웹·GUI 두 벌)에 매매 근거 표시 — 체결 봉에 매수 ▲(`#FF8000`)·매도 ▼(`#00EEFF`) · 툴팁 `매수 N주 @평균가` · 포착 차트는 최초 포착 봉 세로 점선 + 진입 범위 띠(포착 색 라이트·엑셀 마젠타 `#FF1FCE` · 다크 노랑 · 발광은 점선에만). 봉 매칭 `lib/tradeMarkers.ts`(KST · W=그 주 월요일 · 봉 없으면 마커 없음). 차트를 다 그린 뒤(클립 폭 97%) 마커가 시간순으로 튀어나오고(0.8→1.1→1) 포착이 0.35초 쉼 뒤 1.2초 페이드 — JS(Web Animations) · 차트 CSS 모션 0건 유지 · 리빌 훅 무변경. 새 쿼리·KIS 호출·`engine/` 변경 0. `test-candle-geometry` 78건 · `G-AT4 ⓕ` · 역주입 확인 · `code-reviewer` 차단 0 · `test-gate` 1082건(Linux O-3 1건 기준선). 웹 배포 반영 확인 · GUI 는 설치본 재빌드 필요.
+
 ### 후보 `DE` — 하락장 전략 보수화 (2026-10-29 · `8b0064f` · [스펙](WORK-2026-10-29-de-downtrend-conservative.md))
 
 mini_pc 실측(10-23~10-29 · 전부 DOWNTREND · `downtrend-rs-breakout` 5건 · −71,600원 모의) — 익절 +7% 도달 0 · 손실은 익일 시가 갭하락 2(#2 −3.44% · #5 −1.08%)·장중 손절 1(#4 −4.31%). 사용자 판정 *"ⓐⓑ하고 기본 세팅 비중을 5%로 낮추자"* → ⓐ 11:00 이후 신규 진입 없음 · ⓑ 오늘·직전 거래일 손실 청산 종목 재진입 차단(`realizedPnl: null` = 손실 · 이력 미지 = 그 전략 진입 0) · 시딩 비중 10 → 5. 판정 `strategyRules.mjs::strategyEntryBlock` 1곳(데몬 관심 루프 · `evaluateEntry` 앞 · KIS 증감 0 · `G-D32` 때문에 `risk.mjs` 밖). `G-DE1·2` · 역주입 확인 · `code-reviewer` 차단 0(의문 1 — 과거 손상 줄이 손실 청산 행이면 그 종목 차단이 빠짐 · 수용 · 스펙 R5). `test-gate` 1081건(Linux O-3 1건 기준선). ⚠️ 기존 설치는 GUI 전략 탭 비중을 사람이 5 로 고친다(시딩은 부재만). ⏳ 대장 ② `DE`.
 
-### 실측 10-29 · 후보 `BJ-2` · `BH` 종결 (2026-10-29 · `46eab3e` · `5dcc0b4` · `5f494ac`)
-
-**`BH` 실물 통과 → 아카이브** — 10-29 08:00 자동 1단계가 KOSPI 거래량 순위 `EGW00201` 로 1회 실패 → 61초 뒤 재시도 성공(텔레그램 *"KIS 일시 장애로 2회 시도 후 완료"*). **`M` M1-S 비관측일** — `🔍 차단 — 구독 확인 불가`(과금 봉인 `BILLING_GUARD` 정상 · mini_pc `claude auth status` 확인 필요 · 6/10 유지). tick·시세 — 🧪5 0건 · 🧪6 1건(`018260` `EGW00201` 1회 · 경보 없음). **후보 `BJ-2`**(위 실측에서 발견) — 웹 포착 상세 `018260` *"캔들 데이터 없음"*: KOSPI100 캐시 풀 후보는 `BJ` push 대상 밖이고 장후 유니버스 패스도 Supabase 에 안 올린다 → 1단계가 이미 읽은 캐시 풀 봉(refDate 까지 251봉)을 함께 push(KIS 0 · 로컬 쓰기 0 · 표시 전용) · `G-BJ2 ⓑ'`·`G-BJ3 ⑥`·`G-BJ4` · `code-reviewer` 차단 0 · `test-gate` 1078건(Linux O-3 1건 기준선). ⏳ 대장 ② `BJ-2`·`K`.
