@@ -271,32 +271,37 @@
   border-radius: var(--radius-box);
 }
 
-/* ── 매매 마커 (개정 10 · 2026-10-29) — 매수 ▲ 저가 아래 · 매도 ▼ 고가 위 · 포착 세로 점선 ── */
+/* ── 매매 마커 (개정 10 · 2026-10-29) — 매수 ▲ 저가 아래 · 매도 ▼ 고가 위 · 포착 세로 점선 ──
+   색은 봉(빨강·파랑)과 겹치지 않는 형광색(--mark-*) · 테두리는 같은 색이 바깥으로 번지는 발광(3겹 그라데이션) */
 .band {
-  fill: var(--color-accent);
-  opacity: 0.12;
+  fill: var(--mark-capture);
+  opacity: 0.16;
 }
 
 .capLine {
-  stroke: var(--color-accent);
-  stroke-width: 1;
-  opacity: 0.7;
+  stroke: var(--mark-capture);
+  stroke-width: 1.5;
+  opacity: 0.95;
+  filter: drop-shadow(0 0 2px var(--mark-capture)) drop-shadow(0 0 4px var(--mark-capture));
 }
 
 .marker {
   position: absolute;
-  font-size: 0.6rem;
+  font-size: 0.75rem;
   line-height: 1;
   pointer-events: none;
+  text-shadow: 0 0 2px var(--glow), 0 0 5px var(--glow), 0 0 10px var(--glow);
 }
 
 .markerBuy {
-  color: var(--color-up);
+  --glow: var(--mark-buy);
+  color: var(--mark-buy);
   transform: translate(-50%, 2px);
 }
 
 .markerSell {
-  color: var(--color-down);
+  --glow: var(--mark-sell);
+  color: var(--mark-sell);
   transform: translate(-50%, calc(-100% - 2px));
 }
 
@@ -304,20 +309,24 @@
   position: absolute;
   top: 0;
   transform: translateX(-50%);
-  padding: 0 0.2rem;
+  padding: 0 0.25rem;
   font-size: 0.55rem;
+  font-weight: 600;
   line-height: 1.3;
-  color: var(--color-accent);
-  background: var(--color-surface-raised);
+  color: var(--mark-on);
+  background: var(--mark-capture);
   border-radius: 2px;
+  box-shadow: 0 0 4px var(--mark-capture), 0 0 8px var(--mark-capture);
   white-space: nowrap;
   pointer-events: none;
 }
 
-.legendBuy  { color: var(--color-up); font-size: 0.55rem; margin-right: 0.1rem; }
-.legendSell { color: var(--color-down); font-size: 0.55rem; margin: 0 0.1rem 0 0.35rem; }
-.legendCap  { color: var(--color-accent); margin-right: 0.1rem; }
-
-.tooltipBuy  { color: var(--color-up); }
-.tooltipSell { color: var(--color-down); }
-.tooltipCap  { color: var(--color-accent); }
+/* 범례·툴팁의 색 견본 — 글자는 기본색이고 견본 글리프만 마커색(형광색 글자는 밝은 배경에서 안 읽힌다) */
+.swatch {
+  font-size: 0.6rem;
+  margin-right: 0.15rem;
+  text-shadow: 0 0 2px var(--glow), 0 0 5px var(--glow), 0 0 10px var(--glow);
+}
+.swatchBuy  { --glow: var(--mark-buy);     color: var(--mark-buy); }
+.swatchSell { --glow: var(--mark-sell);    color: var(--mark-sell); }
+.swatchCap  { --glow: var(--mark-capture); color: var(--mark-capture); }

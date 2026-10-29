@@ -447,12 +447,14 @@ export function CandleChart({
             </span>
           ))}
           {hasTrades && (
-            <span className={styles.legendItem}>
-              <span className={styles.legendBuy}>▲</span>매수
-              <span className={styles.legendSell}>▼</span>매도
-            </span>
+            <>
+              <span className={styles.legendItem}><span className={`${styles.swatch} ${styles.swatchBuy}`}>▲</span>매수</span>
+              <span className={styles.legendItem}><span className={`${styles.swatch} ${styles.swatchSell}`}>▼</span>매도</span>
+            </>
           )}
-          {hasCaptured && <span className={styles.legendItem}><span className={styles.legendCap}>┆</span>포착</span>}
+          {hasCaptured && (
+            <span className={styles.legendItem}><span className={`${styles.swatch} ${styles.swatchCap}`}>■</span>포착</span>
+          )}
           <span className={styles.zoomBadge} aria-hidden="true">
             {n}봉{zoomed ? ` · ${zoomFactor.toFixed(1)}×` : ''}
           </span>
@@ -711,7 +713,9 @@ export function CandleChart({
             {hoverMark?.sell && <TradeRow kind="매도" agg={hoverMark.sell} />}
             {hoverMark?.captured && (
               <span className={styles.tooltipRow}>
-                <span className={styles.tooltipCap}>최초 포착</span>
+                <span className={styles.tooltipKey}>
+                  <span className={`${styles.swatch} ${styles.swatchCap}`}>■</span>최초 포착
+                </span>
               </span>
             )}
           </div>
@@ -746,7 +750,10 @@ export function CandleChart({
 function TradeRow({ kind, agg }: { kind: '매수' | '매도'; agg: SideAgg }) {
   return (
     <span className={styles.tooltipRow}>
-      <span className={kind === '매수' ? styles.tooltipBuy : styles.tooltipSell}>
+      <span className={styles.tooltipKey}>
+        <span className={`${styles.swatch} ${kind === '매수' ? styles.swatchBuy : styles.swatchSell}`}>
+          {kind === '매수' ? '▲' : '▼'}
+        </span>
         {kind}{agg.count > 1 ? ` ${agg.count}건` : ''}
       </span>
       <span className={styles.tooltipVal}>
