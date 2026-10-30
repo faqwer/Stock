@@ -526,6 +526,10 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 
 1단계 꼬리가 옵트인일 때 남기는 관측 기록(R4·R4-S). **계획에 반영하지 않는다** — 판독은 `scripts/premarket.mjs::readShadowEnrich` 1곳이고 2단계 완료 알림에 `🔍 LLM 섀도(미반영)` 1줄을 싣는 데만 쓴다(`build-plan`·`apply-plan`·`engine/` 판독 0 · `G-LX20`). 쓰기는 `scripts/enrich-candidates.mjs` 하나(원자적 · 모든 결말에서 1회). **부재 = 미실행**(제공자 꺼짐·수동 실행·DOWNTREND·후보 0). 필드는 [스펙](WORK-2026-10-19-m-llm-exclusion.md) R4·R4-S 가 소유한다 — 자격·이메일·응답 본문·stderr 는 어떤 필드에도 없다.
 
+### 4.10 `state/sector-map.json` — 섹터 지도 (후보 `DH` · 표시 전용)
+
+GUI "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 띠(`schema: 1` · 단일 파일 · 매일 덮어씀 · 이력 없음 · 드라이런 축 없음). **쓰기는 `scripts/sector-map.mjs::runSectorMap` 하나**(`settle-day.mjs` 끝 블록 · 원자적 `writeJSON`) · 판독은 `gui/main/sectorMap.ts` 하나. **매매 경로(`engine/`·`build-plan`·`apply-plan` 등)는 0줄 읽는다**(`G-DH1`). 분류 = 종목마스터(`cache/master/kospi_code.mst.zip` · 읽기만) 중분류 우선·대분류 폴백 + KOSPI200 섹터(R0-1 승인 이름표) · 칸 크기 = 상장주수(천주)×1000×D 마지막 종가 · 등락률 = `closeOf` 가 `CANDLE` 일 때만(아니면 `null`+`closeReason`). 생략 규칙: 정산일≠오늘·휴장일·마스터 없음·포함 종목 0 → 파일 무접촉. 필드·경고 코드 닫힌 집합은 [스펙](WORK-2026-10-30-sector-heatmap.md) §4 C 가 소유한다.
+
 ---
 
 ## §5. KIS Open API
@@ -549,6 +553,7 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 | 잔고 조회 | `/uapi/domestic-stock/v1/trading/inquire-balance` | `VTTC8434R` | `TTTC8434R` |
 | 주문 체결 조회 | `/uapi/domestic-stock/v1/trading/inquire-daily-ccld` | `VTTC8001R` | `TTTC8001R` |
 | 매수가능(주문가능현금) 조회 | `/uapi/domestic-stock/v1/trading/inquire-psbl-order` | `VTTC8908R` | `TTTC8908R` |
+| 업종별 지수 시세(섹터 지도 띠 · 장후 1건/일 · `DH`) | `/uapi/domestic-stock/v1/quotations/inquire-index-category-price` | `FHPUP02140000` | 동일 |
 
 `inquire-balance`는 한 번에 **실전 50건·모의 20건**까지만 돌려주고 나머지는 연속조회다. 규약(2026-08-04 실측 + KIS 공식 예제 `examples_llm/domestic_stock/inquire_balance`): 요청 헤더 `tr_cont`는 최초 공백·다음 페이지부터 `'N'`, 응답 헤더 `tr_cont`가 `'F'`/`'M'`이면 다음 페이지가 있고 `'D'`/`'E'`면 마지막이다(모의계좌 단일 페이지 실측값 `'E'`). 다음 요청의 `CTX_AREA_FK100`/`CTX_AREA_NK100`은 **응답 본문의 동명 필드**(100자 공백 패딩)를 그대로 되돌려준다. `getBalance`는 페이지마다 limiter를 지나고 **상한 5페이지를 넘으면 throw한다** — 잘린 목록으로 잔고 대조(§9-8)를 하면 다음 페이지의 종목이 유령 포지션으로 오분류된다.
 

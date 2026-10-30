@@ -408,3 +408,15 @@ try {
 } catch (e) {
   console.log(`   ⚠️ 종가 대조 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
 }
+
+// ---------- 섹터 지도 (후보 DH · 표시 전용) ----------
+//
+// **종가 대조 뒤 · `--no-candles` 분기 밖**(스펙 §4 A1) — 유니버스 캔들이 방금 갱신됐어야 등락률이 서고, 장후 자동 패스·
+// 수동 정산·명령줄이 모두 이 자리를 지난다. KIS 는 업종 띠 1건뿐이고 데몬 생존·15:40 전·마스터/종목 0 이면 0건.
+// 실패는 경고 1줄 — 정산은 이미 저장됐다(exit code 불변). ⛔ 이 블록에서 위 변수를 바꾸거나 early return 하지 마라.
+try {
+  const { runSectorMap } = await import('./sector-map.mjs')
+  await runSectorMap({ targetDate })
+} catch (e) {
+  console.log(`   ⚠️ 섹터 지도 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
+}

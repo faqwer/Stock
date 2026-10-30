@@ -6,6 +6,7 @@ import OperatingRulesCard from './shared/components/OperatingRulesCard'
 import { downtrendMappingOf } from './shared/lib/operatingRules'
 import DailyRiskCard from './shared/components/DailyRiskCard'
 import SignalRadarCard from './shared/components/SignalRadarCard'
+import SectorHeatmap from './shared/components/SectorHeatmap'
 import { TabShell, type TabDef } from './shared/components/TabShell'
 import { PnlCalendar } from './shared/components/PnlCalendar'
 import { TrackRecordCard } from './shared/components/TrackRecordCard'
@@ -349,6 +350,12 @@ export default function App() {
           strategies={rules.data?.strategies ?? null}
         />
       ),
+    },
+    {
+      // KOSPI100 업종별 트리맵 + 업종 지수 띠(후보 DH) — 장후 종가 기준 표시 전용. GUI 단독(웹은 후속 후보).
+      key: 'sector',
+      label: '섹터',
+      render: () => <SectorHeatmap disclaimer={data?.disclaimer ?? DISCLAIMER_FALLBACK} />,
     },
     {
       key: 'rules',

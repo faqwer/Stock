@@ -88,6 +88,8 @@ node scripts/test-track-record.mjs        # 75건. 선행: npm --prefix frontend
 node scripts/test-pnl-calendar.mjs        # 43건(후보 CI·CK · 웹·GUI 두 사본 값 단언 + 조회 필터). 선행: npm --prefix frontend install ·
                                           #   npm --prefix gui run build:main (gui/dist/main/pnlCalendar.js 의 필터를 fetch 스텁으로 잰다)
                                           #   `--only CI4` 로 ID 별 실행 — test-gate 의 G-CI* 가 이 형태로 부른다
+node scripts/test-sector-heatmap.mjs      # 6건(후보 DH · G-DH10~13 · GUI 섹터 탭 값·소스 단언). 선행: npm --prefix frontend install (esbuild)
+                                          #   `--only DH11` 로 ID 별 실행(test-gate 가 이 형태로 부른다)
 node scripts/test-candle-geometry.mjs     # 78건(39케이스 × 2사본). 선행: npm --prefix frontend install
                                           #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
 node scripts/test-candles-ipc.mjs         # 42건. 선행: npm --prefix gui run build:main

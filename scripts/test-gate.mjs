@@ -31000,4 +31000,348 @@ globalThis.fetch = async (u, init) => {
   })
 }
 
+// ── 후보 DH — 섹터 지도 산출(엔진·스크립트 쪽 · G-DH1~DH9) ──
+{
+  const dh = await import('./sector-map.mjs')
+  const dhRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const dhStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const dhSrc = dhStrip(dhRead('scripts', 'sector-map.mjs'))
+
+  // 격리 스캐너 — 별도 프로세스로 돌려 **exit code** 로 판정한다(Z-1 · 역주입도 같은 경로).
+  const DH_ISOLATION_SCAN = `
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+const root = process.argv[1]
+const TARGETS = ['build-plan', 'apply-plan', 'premarket', 'screen-candidates', 'decide-regime', 'market-indicators', 'rollover-lines', 'core-monthly'].map((n) => join('scripts', n + '.mjs'))
+const files = []
+const walk = (dir) => {
+  if (!existsSync(join(root, dir))) return
+  for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
+    const rel = join(dir, e.name)
+    if (e.isDirectory()) { if (!['node_modules', 'dist', '.git'].includes(e.name)) walk(rel) }
+    else if (/\\.(mjs|js|ts|tsx)$/.test(e.name)) files.push(rel)
+  }
+}
+for (const d of ['engine', 'scripts', 'gui', 'frontend']) walk(d)
+const bad = []
+for (const f of files) {
+  const t = readFileSync(join(root, f), 'utf8')
+  const target = f.startsWith('engine') || TARGETS.includes(f)
+  if (target && /sector-map|sectorMap/.test(t)) bad.push('판독: ' + f)
+  const isTest = /^scripts[\\\\/]test-[^\\\\/]+\\.mjs$/.test(f)
+  if (!isTest && f !== join('scripts', 'settle-day.mjs') && /(?:from\\s*|import\\s*\\(\\s*)['"][^'"]*sector-map\\.mjs['"]/.test(t)) bad.push('import: ' + f)
+}
+if (!files.includes(join('scripts', 'build-plan.mjs'))) bad.push('대상 파일을 못 찾았다(스캔 경로 오류)')
+if (bad.length) { console.error(bad.join('\\n')); process.exit(1) }
+`
+  const dhScan = (root) => spawnSync(process.execPath, ['--input-type=module', '-e', DH_ISOLATION_SCAN, root], { encoding: 'utf8', timeout: 30_000 })
+
+  check('G-DH1 ★★ 매매 경로 격리 — engine/·판정 스크립트 8종의 sector-map 판독 0 · import 는 settle-day 하나 · 역주입 2건이 exit≠0', () => {
+    const ok = dhScan(REPO_ROOT_PATH)
+    assert.equal(ok.status, 0, `리포가 격리 스캔을 통과하지 못했다: ${ok.stderr}`)
+    const root = mkdtempSync(join(tmpdir(), 'dh-iso-'))
+    try {
+      mkdirSync(join(root, 'scripts'), { recursive: true })
+      mkdirSync(join(root, 'engine'), { recursive: true })
+      for (const n of ['build-plan', 'settle-day', 'fetch-candles']) writeFileSync(join(root, 'scripts', `${n}.mjs`), dhRead('scripts', `${n}.mjs`))
+      writeFileSync(join(root, 'engine', 'risk.mjs'), dhRead('engine', 'risk.mjs'))
+      assert.equal(dhScan(root).status, 0, '깨끗한 사본이 스캔에 걸렸다(역주입 대조군 실패)')
+      // ⓐ build-plan 에 판독 1줄
+      writeFileSync(join(root, 'scripts', 'build-plan.mjs'), dhRead('scripts', 'build-plan.mjs') + "\nconst sm = readJSON(statePath('sector-map.json'))\n")
+      const a = dhScan(root)
+      assert.notEqual(a.status, 0, 'build-plan 의 sector-map 판독을 잡지 못했다')
+      writeFileSync(join(root, 'scripts', 'build-plan.mjs'), dhRead('scripts', 'build-plan.mjs'))
+      // ⓑ 대상 밖 파일의 import
+      writeFileSync(join(root, 'scripts', 'fetch-candles.mjs'), "import { runSectorMap } from './sector-map.mjs'\n" + dhRead('scripts', 'fetch-candles.mjs'))
+      assert.notEqual(dhScan(root).status, 0, 'settle-day 밖의 sector-map import 를 잡지 못했다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  check('G-DH2 krxSectorCode — 중분류 우선 · 대분류 폴백 · 0000/공백/비숫자 = null', () => {
+    assert.equal(dh.krxSectorCode('0027', '0013'), '0013')
+    assert.equal(dh.krxSectorCode('0021', '0000'), '0021')
+    assert.equal(dh.krxSectorCode('0021', '    '), '0021')
+    assert.equal(dh.krxSectorCode('0000', '0000'), null)
+    assert.equal(dh.krxSectorCode('abcd', '0000'), null)
+    assert.equal(dh.krxSectorCode(undefined, undefined), null)
+    // R0-1 승인 이름표 11종 그대로 · 동결
+    assert.ok(Object.isFrozen(dh.K200_SECTOR_NAME))
+    assert.deepEqual(Object.keys(dh.K200_SECTOR_NAME).sort(), ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B'])
+    assert.equal(dh.K200_SECTOR_NAME['5'], '정보기술')
+    assert.equal(dh.K200_SECTOR_NAME.B, '커뮤니케이션서비스')
+  })
+
+  check('G-DH3 ★ 등락률은 closeOf 를 탄다 — 15:45 수집 = 값 · 16:10 = null+COLLECTED_LATE · 오늘 봉 없음 = null · 판정 리터럴 0', () => {
+    const m = { ticker: '005930', name: 'M', krx: '0013', k200: '5', sharesK: 1000 }
+    const D = [{ date: '20261028', close: 60_000 }, { date: '20261029', close: 61_200 }]
+    const at = (hhmm) => new Date(`2026-10-29T${hhmm}:00+09:00`).toISOString()
+    const a = dh.stockRow(m, { name: '삼성전자', updatedAt: at('15:45'), periods: { D } }, '20261029')
+    assert.equal(a.changePct, 2)
+    assert.equal(a.close, 61_200)
+    assert.equal(a.closeReason, null)
+    assert.equal(a.marketCapKRW, 1000 * 1000 * 61_200, '시총 = 상장주수(천주)×1000×종가')
+    assert.equal(a.name, '삼성전자')
+    const b = dh.stockRow(m, { updatedAt: at('16:10'), periods: { D } }, '20261029')
+    assert.equal(b.changePct, null)
+    assert.equal(b.close, null)
+    assert.equal(b.closeReason, 'COLLECTED_LATE')
+    assert.equal(b.marketCapKRW, a.marketCapKRW, '크기는 종가 판정을 요구하지 않는다')
+    const c = dh.stockRow(m, { updatedAt: at('15:45'), periods: { D: D.slice(0, 1).concat({ date: '20261027', close: 61_000 }) } }, '20261029')
+    assert.equal(c.changePct, null)
+    assert.equal(c.closeReason, 'NO_TODAY_BAR')
+    assert.equal(dhSrc.split('closeOf(').length - 1, 1, 'closeOf( 호출이 1건이 아니다')
+    for (const lit of ['1535', '1600', 'CANDLE_CLOSE_TRUST', 'priceIsSane']) assert.ok(!dhSrc.includes(lit), `종가 판정 리터럴 사본: ${lit}`)
+  })
+
+  check('G-DH4 업종 띠 정규화 — 22업종 필터 · 부호 불일치 = null+건수 · 비수치 = null · 이름은 필터 전 전체 행', () => {
+    const rows = [
+      { bstp_cls_code: '0001', hts_kor_isnm: '종합', prdy_vrss_sign: '5', bstp_nmix_prdy_ctrt: '-1.00', acml_tr_pbmn: '1' },
+      { bstp_cls_code: '0013', hts_kor_isnm: '전기·전자', prdy_vrss_sign: '5', bstp_nmix_prdy_ctrt: '-7.03', acml_tr_pbmn: '1234567' },
+      { bstp_cls_code: '0021', hts_kor_isnm: '금융', prdy_vrss_sign: '2', bstp_nmix_prdy_ctrt: '0.5', acml_tr_pbmn: '1' },
+      { bstp_cls_code: '0027', hts_kor_isnm: '제조', prdy_vrss_sign: '2', bstp_nmix_prdy_ctrt: '0.5', acml_tr_pbmn: '1' },
+      { bstp_cls_code: '0031', hts_kor_isnm: '밖', prdy_vrss_sign: '2', bstp_nmix_prdy_ctrt: '0.5', acml_tr_pbmn: '1' },
+      { bstp_cls_code: '0005', hts_kor_isnm: '음식료', prdy_vrss_sign: '5', bstp_nmix_prdy_ctrt: '0.80', acml_tr_pbmn: '10' },
+      { bstp_cls_code: '0008', hts_kor_isnm: '화학', prdy_vrss_sign: '2', bstp_nmix_prdy_ctrt: '-0.10', acml_tr_pbmn: 'x' },
+      { bstp_cls_code: '0030', hts_kor_isnm: '일반서비스', prdy_vrss_sign: '2', bstp_nmix_prdy_ctrt: 'abc', acml_tr_pbmn: '-5' },
+      { bstp_cls_code: '0009', prdy_vrss_sign: '3', bstp_nmix_prdy_ctrt: '0.00', acml_tr_pbmn: '0' },
+      null,
+    ]
+    const r = dh.normalizeBand(rows)
+    assert.deepEqual(r.band.map((b) => b.code), ['0005', '0008', '0009', '0013', '0030'])
+    const by = Object.fromEntries(r.band.map((b) => [b.code, b]))
+    assert.equal(by['0013'].changePct, -7.03)
+    assert.equal(by['0013'].tradeValueMillionKRW, 1234567)
+    assert.equal(by['0005'].changePct, null, '하락 부호인데 양수를 그대로 실었다')
+    assert.equal(by['0008'].changePct, null, '상승 부호인데 음수를 그대로 실었다')
+    assert.equal(r.signMismatch, 2)
+    assert.equal(by['0030'].changePct, null)
+    assert.equal(by['0030'].tradeValueMillionKRW, null, '음수 거래대금을 실었다')
+    assert.equal(by['0008'].tradeValueMillionKRW, null)
+    assert.equal(by['0009'].changePct, 0)
+    assert.equal(r.names.get('0021'), '금융', '이름 원천은 필터 전 전체 행이다(B6 ①)')
+    assert.equal(r.names.get('0027'), '제조')
+  })
+
+  // 픽스처 — 마스터 zip(stored) · 캔들. 이름은 ASCII(euc-kr 인코더가 없다 · 디코더에는 ASCII 가 그대로다).
+  const dhMstRow = (t, name, big, mid, k200, shares, k100 = 'Y') => {
+    const p2 = Array(227).fill(' ')
+    const put = (at, s) => { for (let i = 0; i < s.length; i++) p2[at + i] = s[i] }
+    put(0, 'ST'); put(3, big); put(7, mid); p2[18] = k200; p2[19] = k100
+    put(113, String(shares).padStart(15, '0'))
+    return t.padEnd(9) + 'KR7000000000' + name.padEnd(40) + p2.join('')
+  }
+  const dhZip = (text) => {
+    const body = Buffer.from(text, 'latin1')
+    const name = Buffer.from('kospi_code.mst')
+    const h = Buffer.alloc(30)
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt32LE(body.length, 18); h.writeUInt32LE(body.length, 22); h.writeUInt16LE(name.length, 26)
+    return Buffer.concat([h, name, body])
+  }
+  const DH_DAY = '2026-10-29' // 목요일 거래일 — 실행 날짜와 무관하게 결정론
+  const dhRoot = ({ master = true, candles = true, prev = null } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'dh-run-'))
+    mkdirSync(join(root, 'state', 'candles'), { recursive: true })
+    if (master) {
+      mkdirSync(join(root, 'cache', 'master'), { recursive: true })
+      writeFileSync(join(root, 'cache', 'master', 'kospi_code.mst.zip'), dhZip([
+        dhMstRow('005930', 'SAMSUNG', '0027', '0013', '5', 5919638),
+        dhMstRow('105560', 'KB', '0021', '0000', '6', 393500),
+        dhMstRow('0126Z0', 'EPIS', '0027', '0000', '5', 1000),
+        dhMstRow('000001', 'NOSHARE', '0027', '0013', '5', 0),
+        dhMstRow('000002', 'NOT100', '0027', '0013', '5', 10, 'N'),
+      ].join('\n') + '\n'))
+    }
+    if (candles) {
+      const upd = new Date(`${DH_DAY}T15:45:00+09:00`).toISOString()
+      const c = (prevClose, close, date = '20261029') => JSON.stringify({ updatedAt: upd, periods: { D: [{ date: '20261028', close: prevClose }, { date, close }] } })
+      writeFileSync(join(root, 'state', 'candles', '005930.json'), c(60_000, 61_200))
+      writeFileSync(join(root, 'state', 'candles', '105560.json'), c(80_000, 81_000, '20261027'))
+      writeFileSync(join(root, 'state', 'candles', '000001.json'), c(1, 1)) // 상장주수 0 → 제외
+    }
+    if (prev !== null) writeFileSync(join(root, 'state', 'sector-map.json'), prev)
+    return root
+  }
+  const DH_RUN = `
+const { runSectorMap } = await import(process.env.DH_MOD)
+const o = JSON.parse(process.env.DH_SCEN)
+let calls = 0
+const seen = []
+const fetchImpl = async (url, init) => {
+  calls++
+  seen.push({ url: String(url), signal: init?.signal instanceof AbortSignal, tr: init?.headers?.tr_id })
+  if (o.fetch === 'fail') return { status: 500, json: async () => ({}) }
+  return { status: 200, json: async () => ({ rt_cd: '0', output2: o.rows ?? [] }) }
+}
+const r = await runSectorMap({ targetDate: o.targetDate, now: new Date(o.now), fetchImpl, daemonPid: () => o.daemon ?? null,
+  getAuth: async () => ({ baseUrl: 'https://kis.invalid', headers: { tr_id: 'FHPUP02140000', appkey: 'SECRET_APPKEY_X' } }), log: () => {} })
+console.log('@@' + JSON.stringify({ calls, seen, r }))
+`
+  const dhRun = (root, scen) => {
+    const p = spawnSync(process.execPath, ['--input-type=module', '-e', DH_RUN], {
+      env: { ...process.env, STOCK_ROOT: root, DH_MOD: pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'sector-map.mjs')).href, DH_SCEN: JSON.stringify({ targetDate: DH_DAY, ...scen }) },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    const line = (p.stdout ?? '').split('\n').find((l) => l.startsWith('@@'))
+    assert.ok(line, `자식 실행 실패(exit ${p.status}): ${p.stderr}`)
+    return JSON.parse(line.slice(2))
+  }
+  const AFTER = `${DH_DAY}T16:00:00+09:00`
+  const dhFile = (root) => join(root, 'state', 'sector-map.json')
+  const codes = (r) => (r.r.warnings ?? []).map((w) => w.code)
+
+  check('G-DH5 ★★ KIS 게이팅 — 데몬 생존·마스터 없음·정산일≠오늘·15:40 전 = fetch 0 · 대조군(16:00·데몬 없음) = 1건', () => {
+    const PREV = '{"schema":1,"keep":true}'
+    // ① 데몬 생존 → fetch 0 · 띠 null · 경고
+    let root = dhRoot()
+    try {
+      const r = dhRun(root, { now: AFTER, daemon: 4242 })
+      assert.equal(r.calls, 0, '데몬 생존인데 KIS 를 불렀다')
+      assert.ok(codes(r).includes('BAND_SKIPPED_DAEMON'))
+      assert.equal(JSON.parse(readFileSync(dhFile(root), 'utf8')).band, null)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+    // ② 마스터 없음 → fetch 0 · 파일 무접촉
+    root = dhRoot({ master: false, prev: PREV })
+    try {
+      const r = dhRun(root, { now: AFTER })
+      assert.equal(r.calls, 0)
+      assert.equal(r.r.skipped, 'MASTER_MISSING')
+      assert.equal(readFileSync(dhFile(root), 'utf8'), PREV, '마스터 없음인데 파일을 건드렸다')
+      assert.ok(!existsSync(join(root, 'cache', 'master')), 'cache/master 를 만들었다')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+    // ③ 정산일 ≠ 오늘 → 파일 무접촉 · fetch 0
+    root = dhRoot({ prev: PREV })
+    try {
+      const r = dhRun(root, { now: AFTER, targetDate: '2026-10-28' })
+      assert.equal(r.calls, 0)
+      assert.equal(r.r.skipped, 'DATE')
+      assert.equal(readFileSync(dhFile(root), 'utf8'), PREV, '과거일 정산이 파일을 덮었다')
+      // 휴장일(토요일)도 같은 생략
+      const s = dhRun(root, { now: '2026-10-31T16:00:00+09:00', targetDate: '2026-10-31' })
+      assert.equal(s.r.skipped, 'DATE')
+      assert.equal(readFileSync(dhFile(root), 'utf8'), PREV)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+    // ④ 15:40 전 → fetch 0 · 경고 · 파일은 쓴다(띠 null)
+    root = dhRoot()
+    try {
+      const r = dhRun(root, { now: `${DH_DAY}T15:39:00+09:00` })
+      assert.equal(r.calls, 0, '15:40 전에 업종 지수를 불렀다')
+      assert.ok(codes(r).includes('BAND_TOO_EARLY'))
+    } finally { rmSync(root, { recursive: true, force: true }) }
+    // ⑤ 대조군 — 주입 경로가 실제로 살아 있다(아니면 ①~④ 의 0 이 공허하다)
+    root = dhRoot({ prev: JSON.stringify({ schema: 1, krxSectors: [{ code: '0021', name: '금융업(직전)' }] }) })
+    try {
+      const rows = [
+        { bstp_cls_code: '0013', hts_kor_isnm: '전기·전자', prdy_vrss_sign: '5', bstp_nmix_prdy_ctrt: '-0.42', acml_tr_pbmn: '100' },
+        { bstp_cls_code: '0005', hts_kor_isnm: '음식료', prdy_vrss_sign: '5', bstp_nmix_prdy_ctrt: '0.42', acml_tr_pbmn: '1' },
+      ]
+      const r = dhRun(root, { now: `${DH_DAY}T15:40:00+09:00`, rows })
+      assert.equal(r.calls, 1, '대조군에서 KIS 를 정확히 1번 부르지 않았다')
+      assert.ok(r.seen[0].signal, 'KIS fetch 에 타임아웃 signal 이 없다')
+      assert.match(r.seen[0].url, /inquire-index-category-price/)
+      assert.equal(r.seen[0].tr, 'FHPUP02140000')
+      const doc = JSON.parse(readFileSync(dhFile(root), 'utf8'))
+      assert.equal(doc.schema, 1)
+      assert.equal(doc.asOfDate, DH_DAY)
+      assert.deepEqual(doc.band.map((b) => [b.code, b.name, b.changePct]), [['0005', '음식료', null], ['0013', '전기·전자', -0.42]])
+      assert.ok(codes(r).includes('BAND_SIGN_MISMATCH'))
+      assert.equal(doc.krxSectors.find((s) => s.code === '0013').name, '전기·전자', '업종 이름 ① 오늘 응답')
+      assert.equal(doc.krxSectors.find((s) => s.code === '0021').name, '금융업(직전)', '업종 이름 ② 직전 파일')
+      assert.deepEqual(doc.k200Sectors, [{ code: '5', name: '정보기술' }, { code: '6', name: '금융' }])
+      assert.ok(typeof doc.source.bandAt === 'string')
+      // 실패 경로 — 띠 null · 사유는 HTTP 상태까지 · URL·앱키 0
+      const f = dhRun(root, { now: AFTER, fetch: 'fail' })
+      const fd = JSON.parse(readFileSync(dhFile(root), 'utf8'))
+      assert.equal(fd.band, null)
+      assert.equal(fd.source.bandAt, null)
+      const fw = fd.warnings.find((w) => w.code === 'BAND_FAILED')
+      assert.match(fw?.message ?? '', /HTTP 500/)
+      assert.ok(!/kis\.invalid|SECRET_APPKEY|uapi/.test(JSON.stringify(fd)), '실패 사유에 URL·앱키가 실렸다')
+      assert.equal(f.calls, 1, '재시도가 생겼다')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  check('G-DH6 ★ 종목 0 = 기존 파일 바이트 불변·KIS 0 · 크기 없는 종목은 stocks 에 없다 · 비숫자 티커는 경고 1건', () => {
+    const PREV = '{"schema":1,"old":1}'
+    let root = dhRoot({ candles: false, prev: PREV })
+    try {
+      const r = dhRun(root, { now: AFTER })
+      assert.equal(r.r.skipped, 'NO_STOCKS')
+      assert.equal(r.calls, 0, '종목 0 인데 KIS 를 불렀다')
+      assert.equal(readFileSync(dhFile(root), 'utf8'), PREV, '종목 0 인데 옛 파일을 덮었다')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+    root = dhRoot()
+    try {
+      dhRun(root, { now: `${DH_DAY}T15:39:00+09:00` })
+      const doc = JSON.parse(readFileSync(dhFile(root), 'utf8'))
+      assert.deepEqual(doc.stocks.map((s) => s.ticker), ['005930', '105560'], '크기 없는 종목·KOSPI100 밖·비숫자 티커가 섞였다')
+      const by = Object.fromEntries(doc.stocks.map((s) => [s.ticker, s]))
+      assert.equal(by['005930'].marketCapKRW, 5919638 * 1000 * 61_200)
+      assert.equal(by['005930'].changePct, 2)
+      assert.equal(by['105560'].changePct, null, '오늘 봉 없는 종목에 등락률을 메웠다')
+      assert.equal(by['105560'].closeReason, 'NO_TODAY_BAR')
+      assert.equal(by['105560'].krx, '0021')
+      const w = Object.fromEntries(doc.warnings.map((x) => [x.code, x]))
+      assert.equal(w.NO_SIZE?.count, 1)
+      assert.equal(w.TICKER_FORMAT?.count, 1)
+      assert.match(w.TICKER_FORMAT.message, /0126Z0/)
+      assert.equal(w.CLOSE_UNVERIFIED?.count, 1)
+      const CLOSED = ['MASTER_OLD', 'TICKER_FORMAT', 'NO_SIZE', 'CLOSE_UNVERIFIED', 'BAND_SKIPPED_DAEMON', 'BAND_TOO_EARLY', 'BAND_FAILED', 'BAND_SIGN_MISMATCH']
+      assert.deepEqual(doc.warnings.filter((x) => !CLOSED.includes(x.code)), [], '닫힌 집합 밖 경고 코드')
+      assert.deepEqual(readdirSync(join(root, 'state')).filter((n) => n.endsWith('.tmp') || n.includes('dryrun')), [], '임시·드라이런 파일이 남았다')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  check('G-DH7 KIS 배선 — acquire() 뒤 fetchImpl(…AbortSignal.timeout(httpTimeoutMs(…)) · 맨 fetch( 0', () => {
+    const iAcq = dhSrc.indexOf('await acquire()')
+    const iTo = dhSrc.indexOf('AbortSignal.timeout(httpTimeoutMs(')
+    assert.ok(iAcq > 0 && iTo > iAcq, 'limiter acquire 가 KIS fetch 앞에 없다')
+    assert.equal(dhSrc.split('AbortSignal.timeout(').length - 1, 1)
+    assert.equal(dhSrc.split('fetchImpl(url').length - 1, 1)
+    assert.equal((dhSrc.match(/(?<![\w.])fetch\(/g) ?? []).length, 0, '주입을 거치지 않는 fetch( 가 있다')
+  })
+
+  check('G-DH8 settle-day 배선 — sector-map 동적 import 1건 · 종가 대조 뒤 · --no-candles 분기 밖 · try/catch 안', () => {
+    const s = dhStrip(dhRead('scripts', 'settle-day.mjs'))
+    const imp = "await import('./sector-map.mjs')"
+    assert.equal(s.split('sector-map.mjs').length - 1, 1, 'sector-map import 가 1건이 아니다')
+    const i = s.indexOf(imp)
+    // 마지막 closeOf( — 앞쪽에 호출이 더 생겨도 "종가 대조 뒤" 를 정확히 잰다(리뷰 권고)
+    const co = s.lastIndexOf('closeOf(')
+    const ifAt = s.indexOf("if (args.includes('--no-candles')) {")
+    const ifEnd = ifAt >= 0 ? s.indexOf('\n}\n', ifAt) : -1
+    assert.ok(i >= 0 && co >= 0 && ifAt >= 0 && ifEnd >= 0, '배선 지점을 찾지 못했다')
+    assert.ok(i > co, '섹터 지도가 종가 대조 앞이다')
+    assert.ok(i > ifEnd, '섹터 지도가 --no-candles 분기 안이다')
+    const tryAt = s.lastIndexOf('\ntry {\n', i)
+    const catchAt = s.indexOf('\n} catch (e) {\n', i)
+    assert.ok(tryAt > co && tryAt < i && !s.slice(tryAt + 1, i).includes('\n}'), 'import 가 자기 try 블록 안이 아니다')
+    assert.ok(catchAt > i && !s.slice(i, catchAt).includes('\n}\n'), 'try 뒤 catch 가 없다')
+    assert.ok(!/process\.exit|return\b/.test(s.slice(tryAt, s.indexOf('\n}\n', catchAt + 2) + 3)), '섹터 지도 블록이 흐름을 바꾼다')
+  })
+
+  check('G-DH9 cache/master 쓰기·다운로드 0 · MASTER_PART2_LEN 공유 · core-monthly 의 227 리터럴 0', () => {
+    for (const lit of ['MASTER_URL', 'downloadMasterFile', 'writeFileSync', 'renameSync', 'mkdirSync', 'copyFileSync', 'appendFileSync']) {
+      assert.ok(!dhSrc.includes(lit), `sector-map.mjs 에 ${lit}`)
+    }
+    assert.equal(dhSrc.split('writeJSON(').length - 1, 1, 'writeJSON 호출이 1건이 아니다')
+    assert.ok(dhSrc.includes('writeJSON(outPath, doc)') && dhSrc.includes("const outPath = statePath('sector-map.json')"), '쓰기 대상이 state/sector-map.json 이 아니다')
+    assert.ok(dhSrc.includes('MASTER_PART2_LEN'), 'MASTER_PART2_LEN 을 쓰지 않는다')
+    assert.ok(!/\b227\b/.test(dhSrc), 'sector-map.mjs 에 227 리터럴 사본')
+    const cm = dhStrip(dhRead('scripts', 'core-monthly.mjs'))
+    assert.ok(cm.includes('export const MASTER_PART2_LEN = 227'))
+    assert.ok(!/slice\(-227\)|[<>-]\s*227\b/.test(cm), 'core-monthly 에 227 리터럴이 남았다')
+  })
+}
+
+// ── 후보 DH — GUI 쪽 게이트(G-DH10~DH13) — 값·소스 단언은 scripts/test-sector-heatmap.mjs 가 갖는다 · 판정은 exit code
+for (const id of ['DH10', 'DH11', 'DH12', 'DH13']) {
+  check(`G-${id} 섹터 히트맵 GUI (test-sector-heatmap --only ${id})`, () => {
+    const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'test-sector-heatmap.mjs'), '--only', id], { encoding: 'utf8' })
+    assert.equal(r.status, 0, `test-sector-heatmap --only ${id} exit ${r.status}\n${(r.stderr || r.stdout || '').slice(0, 600)}`)
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

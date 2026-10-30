@@ -128,16 +128,19 @@ export function unzipFirstEntry(zip) {
  *
  * @returns 성공이면 파싱 결과, 자기검증 실패면 `null` (호출자가 fail-closed 를 실행한다)
  */
+/** part2(행 끝 고정폭 블록) 길이 — 위 주석의 227. 섹터 지도(후보 DH)가 같은 값을 import 한다(사본 방지). */
+export const MASTER_PART2_LEN = 227
+
 export function parseMasterFile(buf, { sourceUrl = MASTER_URL, sourceMTime = null, warnings = [] } = {}) {
   const text = new TextDecoder('euc-kr').decode(buf)
-  const rows = text.split(/\r?\n/).filter((l) => l.length > 227)
+  const rows = text.split(/\r?\n/).filter((l) => l.length > MASTER_PART2_LEN)
   const tickers = []
   let kospi100Count = 0
   let kospi50Count = 0
   let kospi200SectorCount = 0
   for (const row of rows) {
-    const p2 = row.slice(-227)
-    const p1 = row.slice(0, row.length - 227)
+    const p2 = row.slice(-MASTER_PART2_LEN)
+    const p1 = row.slice(0, row.length - MASTER_PART2_LEN)
     const ticker = p1.slice(0, 9).trim()
     const kospi100 = p2[19] === 'Y'
     const kospi50 = p2[20] === 'Y'

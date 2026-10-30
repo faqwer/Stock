@@ -138,6 +138,10 @@ declare global {
     marketPulse: {
       read(): Promise<MarketPulseFile | null>
     }
+    /** 섹터 히트맵 조회 (후보 DH). **읽기 전용 · 인자 없음.** 파일 없음·schema 불일치면 null. */
+    sectorMap: {
+      read(): Promise<SectorMapFile | null>
+    }
     /**
      * 운용 원칙 조회 (GUI↔웹 동등화 §3). **읽기 전용 · 인자 없음.**
      * 로컬 파일이 아니라 Supabase 를 읽는다 — "지금 매매에 쓰이는 값" 이라야 웹 카드와
@@ -524,4 +528,38 @@ export interface LoginItemReadResult {
   state: LoginItemState
   /** 되읽기 실패 사유. `state: 'unknown'` 이 아니면 null. */
   reason: string | null
+}
+
+/** `state/sector-map.json` shape (`schema: 1`) — scripts/sector-map.mjs 저장 형태(스펙 DH §4 C). */
+export interface SectorMapStock {
+  ticker: string
+  name: string
+  /** KOSPI200 섹터 코드(`1`~`9`·`A`·`B`·그 밖은 미분류). */
+  k200: string
+  /** KRX 지수업종 코드. null = 미분류. */
+  krx: string | null
+  marketCapKRW: number
+  close: number | null
+  /** 종가 검증을 통과했을 때만 숫자. 아니면 null(회색). */
+  changePct: number | null
+  closeReason: string | null
+}
+
+export interface SectorMapBandRow {
+  code: string
+  name: string
+  changePct: number | null
+  tradeValueMillionKRW: number | null
+}
+
+export interface SectorMapFile {
+  schema: 1
+  asOfDate: string
+  generatedAt: string
+  source: { masterMTime: string | null; bandAt: string | null }
+  k200Sectors: Array<{ code: string; name: string }>
+  krxSectors: Array<{ code: string; name: string }>
+  stocks: SectorMapStock[]
+  band: SectorMapBandRow[] | null
+  warnings: Array<{ code: string; count: number; message: string }>
 }

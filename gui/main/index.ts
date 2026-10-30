@@ -11,6 +11,7 @@ import {
 } from './config'
 import { registerCandles } from './candles'
 import { registerMarketPulse } from './marketPulse'
+import { registerSectorMap } from './sectorMap'
 import { registerOperatingRules } from './operatingRules'
 import { registerDailyRisk } from './dailyRisk'
 import { registerSignals } from './signals'
@@ -248,6 +249,8 @@ app.whenReady().then(async () => {
   registerCandles(roots)
   // Market Pulse 조회(후보 X) — 읽기 전용. 파일 없으면 null(카드만 빔).
   registerMarketPulse(roots)
+  // 섹터 히트맵(후보 DH) — 읽기 전용 · 인자 없음 · 파일 없으면 null.
+  registerSectorMap(roots)
   registerOperatingRules(roots)
   registerDailyRisk(roots)
   registerSignals(roots)

@@ -46,6 +46,7 @@ export const CHANNELS = {
   strategiesCommissionValidate: 'strategies:commission-validate',
   candlesRead: 'candles:read',
   marketPulseRead: 'market-pulse:read',
+  sectorMapRead: 'sector-map:read',
   operatingRulesRead: 'operating-rules:read',
   dailyRiskRead: 'daily-risk:read',
   signalsRead: 'signals:read',
@@ -212,6 +213,14 @@ export interface MarketPulseApi {
 }
 
 /**
+ * 섹터 히트맵 조회 (후보 DH). **읽기 전용 · 인자 없음.** `state/sector-map.json` 을 통째로 반환한다.
+ * 파일 없음·파싱 실패·schema 불일치면 `null`.
+ */
+export interface SectorMapApi {
+  read(): Promise<unknown>
+}
+
+/**
  * 운용 원칙 조회 (WORK-2026-08-25 §3). **읽기 전용 · 인자 없음.**
  *
  * 로컬 파일이 아니라 **Supabase** 를 읽는다 — 이 카드가 말해야 하는 것은 "지금 매매에 쓰이는
@@ -359,6 +368,10 @@ const marketPulse: MarketPulseApi = {
   read: () => ipcRenderer.invoke(CHANNELS.marketPulseRead),
 }
 
+const sectorMap: SectorMapApi = {
+  read: () => ipcRenderer.invoke(CHANNELS.sectorMapRead),
+}
+
 const operatingRules: OperatingRulesApi = {
   read: () => ipcRenderer.invoke(CHANNELS.operatingRulesRead),
 }
@@ -403,6 +416,7 @@ contextBridge.exposeInMainWorld('qr', qr)
 contextBridge.exposeInMainWorld('strategies', strategies)
 contextBridge.exposeInMainWorld('candles', candles)
 contextBridge.exposeInMainWorld('marketPulse', marketPulse)
+contextBridge.exposeInMainWorld('sectorMap', sectorMap)
 contextBridge.exposeInMainWorld('operatingRules', operatingRules)
 contextBridge.exposeInMainWorld('dailyRisk', dailyRisk)
 contextBridge.exposeInMainWorld('signals', signals)
