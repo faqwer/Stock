@@ -53,6 +53,7 @@
 
 15:40  데몬 종료 → 장후 정산 (GUI 가 거래일 15:50~22:00 창에 자동 실행 · Y-5)
        ① settle-day.mjs   정산 + 스냅샷 + 캔들 수집(보유·포착 ~2분 + 유니버스 ~2분 · W-2 최초 1회 ~6분)
+                          + 끝에 섹터 지도(state/sector-map.json · GUI 섹터 탭 · 표시 전용 · KIS 1건 · DH)
        ② rollover-lines.mjs  익일 손절·익절선 재배치 (하루 1회 · 멱등 아님)
        ③ core-monthly.mjs   월간 코어 편성 — 발동 조건은 스스로 판정(아니면 즉시 no-op)
        ④ sync-state --sync  자동 패스 끝의 상태 동기화 (AU-4)

@@ -75,11 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 후보 `DF` · 10-30 실측 정리 — 섀도 `검색 N회` 원천 정정 (2026-10-30 · `bf146bd` · `bbd5c3a`)
+### 후보 `DH` — 섹터 히트맵 탭 (2026-10-30 · `6f45619`~`b7bc7ea` · [스펙](WORK-2026-10-30-sector-heatmap.md))
 
-mini_pc enrich 8파일 전수 — M1-S 가 OK 7관측일 **매일 검색했지만**(`toolUseCounts.WebSearch` 1~4) `searchCount`(서버 집계 `server_tool_use.web_search_requests`)는 CLI 검색을 세지 않아 전부 0 → 텔레그램 `검색 0회` 오표시 · `M` C5 *"검색 0 지속"* 보류 사유와 `K` §0 전제가 그 숫자를 오독했다. ⓐ M 스펙 C3·C5·C6 정정(C5 = `toolUseCounts.WebSearch` · C6 = `other ≤ 1` + `init.tools` 정확히 `{StructuredOutput, WebFetch, WebSearch}` — `other` 1 = `--json-schema` 최종 응답) · `K` §0 정정 메모 ⓑ `DF`: `premarket.mjs::shadowLine` 의 `S` = `toolUseCounts.WebSearch`(⛔ `searchCount` 폴백 없음) · G-LX9 단언 갱신 · 역주입 확인 · `code-reviewer` 차단 0 · `test-gate` 1082건(Linux O-3 1건 기준선). 표시 전용. 같은 날 실측: `K` 첫 `📑` 줄 · `BJ-2` 로그 축(m=7) · `DE` 재진입 차단 통과 · BJ/BJ-2 육안 대상은 계획 후보(`watchlist`)뿐으로 정정. ⏳ 대장 ② `DF`(mini_pc 갱신 뒤 첫 OK 관측일).
+GUI **섹터** 탭 신설 — KOSPI100 을 K200 섹터 11종(KRX 공식 이름 · 사용자 승인) 카드로 나눈 트리맵(칸 크기 = 상장주수×종가 · 색 = 종가 등락률 · 빨강 상승/파랑 하락 · ±3%) + 흐르는 얇은 KOSPI 업종 지수 띠 22칸 · 섹터 클릭 시 KRX 업종(중분류→대분류) 화면으로 줌 · 우상단 아이콘 버튼/Esc 로 복귀. 산출 `scripts/sector-map.mjs` 가 `settle-day` 끝(try/catch · 정산·exit code·Y-5 무영향)에서 `state/sector-map.json` 을 쓴다. 분류·상장주수는 core-monthly 가 받아 둔 KIS 종목 마스터(오프셋 R0-2 실측 · 상장주수 천주) · 등락률은 `closeOf` 재사용 · 업종 띠 KIS `FHPUP02140000` **1건/일**(제0원칙 사용자 승인 · 데몬 가동/15:40 전/휴장일이면 0건). 매매 경로 판독 0(G-DH1 격리 게이트). G-DH1~14 · 역주입 확인 · `code-reviewer` 차단 0(2회) · `test-gate` 1095건(Linux O-3 1건 기준선) · main 반영. 첫 실데이터(10-30 16:09 재정산)는 16시 이후 재수집이라 종목 칸 전부 회색(BR-2 · 정상). ⏳ 대장 ② `DH`(첫 장후 자동 패스일 색 칠해진 지도) 확인 뒤 스펙 아카이브.
 
-### 차트 매매 마커 (2026-10-29 · `67c868e` · `81a63c2` · `f8d634c` · `74c5a7b` · `e4c6b5c` · [스펙](archive/WORK-2026-10-29-chart-trade-markers.md))
+### 후보 `DG` — 섹터 자금 흐름 검증 → 수급 기각 · 가격 강도 보류 (2026-10-30 · `cc92551`·`b7b5721`·`5d1ac66`·`fd63791` · 코드 변경 0)
 
-보유·포착 상세 캔들 차트(웹·GUI 두 벌)에 매매 근거 표시 — 체결 봉에 매수 ▲(`#FF8000`)·매도 ▼(`#00EEFF`) · 툴팁 `매수 N주 @평균가` · 포착 차트는 최초 포착 봉 세로 점선 + 진입 범위 띠(포착 색 라이트·엑셀 마젠타 `#FF1FCE` · 다크 노랑 · 발광은 점선에만). 봉 매칭 `lib/tradeMarkers.ts`(KST · W=그 주 월요일 · 봉 없으면 마커 없음). 차트를 다 그린 뒤(클립 폭 97%) 마커가 시간순으로 튀어나오고(0.8→1.1→1) 포착이 0.35초 쉼 뒤 1.2초 페이드 — JS(Web Animations) · 차트 CSS 모션 0건 유지 · 리빌 훅 무변경. 새 쿼리·KIS 호출·`engine/` 변경 0. `test-candle-geometry` 78건 · `G-AT4 ⓕ` · 역주입 확인 · `code-reviewer` 차단 0 · `test-gate` 1082건(Linux O-3 1건 기준선). 웹 배포 반영 확인 · GUI 는 설치본 재빌드 필요.
-
+사용자 질문 *"돈이 들어오는/빠지는 섹터를 적용할 수 있나"* — mini_pc 모의 계좌 실측 2회로 `FHPTJ04040000`(시장별 투자자 일별)이 업종당 1회에 **300거래일**(지수 시가·종가 + 외국인·기관 순매수 · 백만원)을 준다는 것을 확인하고, KOSPI 22업종 과거 검증(`scripts/analysis/sector-flow-study.mjs` · t+1 시가→t+H 종가 · 파라미터 사전 고정 · 합성 데이터로 검출력 확인)을 돌렸다. 수급을 더해도 가격 신호보다 나아지지 않았고(L5 수급은 역방향) 20일 가격 강도만 약하게 일관 → 수급 축 기각 · 가격 강도 보류 · 재개 조건은 백로그 `DG` 절(국면 전환 뒤 같은 파라미터 재검증). 매매 코드 변경 0. 실측 중 mini_pc 데몬을 보유 0건 확인 뒤 2회 STOP·재기동(공백 2분 33초·1분 5초).

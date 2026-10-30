@@ -31,6 +31,10 @@ node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종
 #   251 미만·공백 종목만 3회 수집, 나머지는 1회(후보 W §3 자기치유 · 최초 1회 약 +4분) —
 # 별도 CLI 를 만들지 않았다(원천은 cache/master/kospi_code.parsed.json · 없으면 건너뛴다).
 
+# 섹터 지도(후보 DH · GUI 섹터 탭 원천 · state/sector-map.json) — settle-day 끝에서 자동으로 돈다. 지도만 다시 만들 때:
+node --env-file=.env scripts/sector-map.mjs   # 오늘 거래일 · 15:40 이후 · 데몬 꺼짐일 때만 KIS 1건(업종 띠) · 캔들을 다시 받지 않는다
+#   ⚠️ 등락률은 캔들 수집이 15:35~16:00 이었을 때만 칠해진다(BR-2) — 16시 이후 settle-day 를 다시 돌리면 그날 종목 칸은 회색이다
+
 # 월간 코어 편성 (스펙 ③ §7.2.A · 장후 · rollover-lines **다음**)
 #   발동 조건을 스스로 판정한다 — 매 거래일 걸어도 되고, 아니면 즉시 no-op 으로 끝난다.
 #   발동일에는 마스터 조달 + 재무 수집(99종목 · 실측 34.6분) + 팩터 + 스냅샷 저장이 돈다.
@@ -88,7 +92,7 @@ node scripts/test-track-record.mjs        # 75건. 선행: npm --prefix frontend
 node scripts/test-pnl-calendar.mjs        # 43건(후보 CI·CK · 웹·GUI 두 사본 값 단언 + 조회 필터). 선행: npm --prefix frontend install ·
                                           #   npm --prefix gui run build:main (gui/dist/main/pnlCalendar.js 의 필터를 fetch 스텁으로 잰다)
                                           #   `--only CI4` 로 ID 별 실행 — test-gate 의 G-CI* 가 이 형태로 부른다
-node scripts/test-sector-heatmap.mjs      # 6건(후보 DH · G-DH10~13 · GUI 섹터 탭 값·소스 단언). 선행: npm --prefix frontend install (esbuild)
+node scripts/test-sector-heatmap.mjs      # 7건(후보 DH · G-DH10~14 · GUI 섹터 탭 값·소스 단언). 선행: npm --prefix frontend install (esbuild)
                                           #   `--only DH11` 로 ID 별 실행(test-gate 가 이 형태로 부른다)
 node scripts/test-candle-geometry.mjs     # 78건(39케이스 × 2사본). 선행: npm --prefix frontend install
                                           #   (frontend/gui 두 트리의 candleGeometry 사본을 같은 케이스로 잠근다)
