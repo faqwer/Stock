@@ -6,6 +6,7 @@
  *     node --env-file=.env scripts/analysis/sector-flow-probe.mjs
  *     node --env-file=.env scripts/analysis/sector-flow-probe.mjs --date 20261029
  *     node scripts/analysis/sector-flow-probe.mjs --summary       # KIS 호출 0건 · 마지막 덤프 재출력
+ *     node scripts/analysis/sector-flow-probe.mjs --analyze [파일] # KIS 호출 0건 · 날짜·단위·업종 판독
  *
  * 묻는 것은 세 가지다.
  *  ① 이 계좌(모의/실전)에서 **응답이 오는가** — KIS 공식 예제(open-trading-api `examples_llm`)는
@@ -19,7 +20,7 @@
  *  1. **매매 경로가 아니다.** engine/·build-plan·daemon 어디서도 import 되지 않는다.
  *  2. **`test-gate` 에 등록하지 않는다** — 살아 있는 시장을 읽는 스크립트다.
  *  3. **`state/` 를 건드리지 않는다.** 산출물은 `cache/sector-flow/` 뿐이다(gitignore 대상).
- *  4. **주문을 내지 않는다.** 조회(GET) 8회 + 토큰뿐이다(0.8건/초 → 약 10초).
+ *  4. **주문을 내지 않는다.** 조회(GET) 11회 + 토큰뿐이다(0.8건/초 → 약 14초).
  *  5. 유지보수 의무 없음 — 실측이 끝나면 지워도 된다.
  * ──────────────────────────────────────────────────────────────────────────
  *
@@ -88,6 +89,14 @@ const probes = (date) => [
     { FID_COND_MRKT_DIV_CODE: 'J', FID_INPUT_ISCD: '005930', FID_INPUT_DATE_1: date, FID_ORG_ADJ_PRC: '', FID_ETC_CLS_CODE: '' }],
   ['외국인·기관 매매종목 집계 (KOSPI 금액 순매수상위)', 'foreign-institution-total', 'FHPTJ04400000',
     { FID_COND_MRKT_DIV_CODE: 'V', FID_COND_SCR_DIV_CODE: '16449', FID_INPUT_ISCD: '0001', FID_DIV_CLS_CODE: '1', FID_RANK_SORT_CLS_CODE: '0', FID_ETC_CLS_CODE: '0' }],
+  // ── 2회차(2026-10-30) — KOSDAQ 업종. 1회차의 1001/Q 업종 시세가 KOSPI 업종·테마지수를 섞어 돌려줬다.
+  //    투자자 일별 API 에 KOSDAQ 코드를 직접 넣어 본다(1033·1032 는 1회차 응답에서 관측된 1xxx 코드).
+  ['시장별 투자자 일별 (KOSDAQ 1001)', 'inquire-investor-daily-by-market', 'FHPTJ04040000',
+    { FID_COND_MRKT_DIV_CODE: 'U', FID_INPUT_ISCD: '1001', FID_INPUT_DATE_1: date, FID_INPUT_ISCD_1: 'KSQ', FID_INPUT_DATE_2: date, FID_INPUT_ISCD_2: '1001' }],
+  ['시장별 투자자 일별 (KOSDAQ IT서비스 1033)', 'inquire-investor-daily-by-market', 'FHPTJ04040000',
+    { FID_COND_MRKT_DIV_CODE: 'U', FID_INPUT_ISCD: '1033', FID_INPUT_DATE_1: date, FID_INPUT_ISCD_1: 'KSQ', FID_INPUT_DATE_2: date, FID_INPUT_ISCD_2: '1033' }],
+  ['업종별 시세 (KOSDAQ · 시장구분 K 대조)', 'inquire-index-category-price', 'FHPUP02140000',
+    { FID_COND_MRKT_DIV_CODE: 'U', FID_INPUT_ISCD: '1001', FID_COND_SCR_DIV_CODE: '20214', FID_MRKT_CLS_CODE: 'K', FID_BLNG_CLS_CODE: '0' }],
 ]
 
 /** output·output1·output2 중 행이 있는 것을 배열로. 단건 객체도 1행으로 센다. */
@@ -164,5 +173,59 @@ async function probe() {
   console.log(`  원문: ${file}\n`)
 }
 
+/**
+ * 원문 판독 (KIS 0건) — 투자자 일별 300행의 날짜 범위·연속성 · 대금 단위 대조 · 업종 행 전체 키 · KOSDAQ 코드.
+ * ⚠️ 빠진 평일은 **휴장일 후보**일 뿐이다 — 공휴일 표와 대조하는 것은 사람 몫이다(calendar.mjs 의
+ *    휴장일 표가 300거래일 전까지 덮는다는 보장이 없어 여기서 판정하지 않는다).
+ */
+function analyze(dump) {
+  console.log(`\n🔎 원문 판독 · ${dump.stampKST} · ${dump.isVts ? '모의' : '실전'} · 기준일 ${dump.date}\n`)
+  const ok = (r) => r.httpStatus === 200 && r.rt_cd === '0'
+  const iso = (s) => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`
+  for (const r of dump.results.filter((x) => x.trId === 'FHPTJ04040000' && ok(x))) {
+    const dates = (r.body.output ?? []).map((x) => x.stck_bsop_date).filter((d) => /^\d{8}$/.test(d ?? ''))
+    const uniq = [...new Set(dates)].sort()
+    const missing = []
+    for (let t = Date.parse(iso(uniq[0])); t <= Date.parse(iso(uniq.at(-1))); t += 86_400_000) {
+      const d = new Date(t)
+      const key = d.toISOString().slice(0, 10).replaceAll('-', '')
+      if (d.getUTCDay() % 6 !== 0 && !uniq.includes(key)) missing.push(key)
+    }
+    const desc = dates.every((d, i) => i === 0 || d < dates[i - 1])
+    console.log(`📅 ${r.label}: ${dates.length}행 · ${uniq[0]} ~ ${uniq.at(-1)} · 중복 ${dates.length - uniq.length} · 최신순 정렬 ${desc ? '예' : '아니오'}`)
+    console.log(`   빠진 평일 ${missing.length}일(휴장일 후보): ${missing.join(' ')}`)
+    const top = r.body.output[0] ?? {}
+    console.log(`   첫 행: 지수 ${top.bstp_nmix_prpr} (${top.bstp_nmix_prdy_ctrt}%) · 외국인 ${top.frgn_ntby_tr_pbmn} · 기관 ${top.orgn_ntby_tr_pbmn} · 개인 ${top.prsn_ntby_tr_pbmn}`)
+  }
+
+  const cat = dump.results.find((x) => x.trId === 'FHPUP02140000' && x.body?.output1 && ok(x))
+  const tm = dump.results.find((x) => x.trId === 'FHPTJ04030000' && ok(x))
+  console.log('\n💰 대금 단위 대조 (같은 자릿수면 같은 단위)')
+  if (cat) {
+    const o1 = Array.isArray(cat.body.output1) ? cat.body.output1[0] : cat.body.output1
+    console.log(`   업종 시세 output1 acml_tr_pbmn = ${o1?.acml_tr_pbmn} · prdy_tr_pbmn = ${o1?.prdy_tr_pbmn}`)
+    console.log(`   output1 키: ${Object.keys(o1 ?? {}).join(',')}`)
+  }
+  if (tm) {
+    const o = Array.isArray(tm.body.output) ? tm.body.output[0] : tm.body.output
+    const sum = (side) => ['frgn', 'prsn', 'orgn'].reduce((a, k) => a + Number(o?.[`${k}_${side}_tr_pbmn`] ?? 0), 0)
+    console.log(`   투자자 시간대 (외국인+개인+기관) 매도 대금 합 = ${sum('seln')} · 매수 대금 합 = ${sum('shnu')}`)
+  }
+
+  const kospi = dump.results.find((x) => x.label.startsWith('업종별 시세 (KOSPI') && ok(x))
+  const row = (kospi?.body.output2 ?? []).find((x) => x.bstp_cls_code === '0013')
+  console.log(`\n🏭 KOSPI 0013 업종 행 전체: ${JSON.stringify(row ?? null)}`)
+
+  for (const r of dump.results.filter((x) => x.label.startsWith('업종별 시세 (KOSDAQ') && ok(x))) {
+    const ks = (r.body.output2 ?? []).filter((x) => /^1\d{3}$/.test(x.bstp_cls_code ?? ''))
+    console.log(`\n📈 ${r.label}: 1xxx 코드 ${ks.length}개 / 전체 ${(r.body.output2 ?? []).length}행 — ${ks.map((x) => `${x.bstp_cls_code}:${x.hts_kor_isnm}`).join(' · ')}`)
+  }
+  console.log()
+}
+
 if (process.argv.includes('--summary')) summarize(latestDump())
-else await probe()
+else if (process.argv.includes('--analyze')) {
+  // 인자로 파일을 주면 그것을, 아니면 마지막 덤프를 읽는다.
+  const f = arg('--analyze')
+  analyze(f && !f.startsWith('--') ? JSON.parse(readFileSync(f, 'utf8')) : latestDump())
+} else await probe()
