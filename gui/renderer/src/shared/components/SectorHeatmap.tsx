@@ -293,9 +293,20 @@ export default function SectorHeatmap() {
               ref={backRef}
               className={styles.backOverlay}
               aria-label="전체 섹터로 돌아가기"
+              title={`${k200Name(activeSel)} → 전체 섹터`}
               onClick={goAll}
             >
-              ← {k200Name(activeSel)}
+              {/* 되돌아가기(U자 왼쪽 화살표) 아이콘 하나만 — 색은 currentColor = 테마 토큰(2026-10-30 사용자 요청 4차) */}
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+                <path
+                  d="M9 5 3.5 10.5 9 16M4 10.5h10.5a5 5 0 0 1 0 10H12"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </button>
           )}
           <div
