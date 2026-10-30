@@ -159,16 +159,39 @@ await t('G-DH13 weightedChangePct — 시총가중 · null 은 분자·분모 �
   assert.notEqual(wrong([S(300, 2), S(100, null)]), 2)
 })
 
-await t('G-DH13 배선 — Escape · 전체 경로 줄 · 섹터 영역 role=button·tabIndex·Enter/Space·aria-label', () => {
+await t('G-DH13 배선 — Escape · 오버레이 돌아가기 버튼(경로 줄 없음) · 섹터 영역 role=button·tabIndex·Enter/Space·aria-label', () => {
   const c = src(TSX)
-  assert.match(c, /e\.key === 'Escape'/)
-  assert.match(c, /aria-label="섹터 경로"/)
-  assert.ok(c.includes('>전체</button>') && c.includes('← 전체'), '전체 링크·← 전체 버튼')
+  assert.match(c, /e\.key !== 'Escape'/)
+  assert.ok(c.includes('aria-modal') && c.includes('e.defaultPrevented'), 'Esc 는 다른 모달·처리된 이벤트면 무시')
+  assert.match(c, /aria-label="전체 섹터로 돌아가기"/, '오버레이 돌아가기 버튼')
+  assert.match(c, /className=\{styles\.backOverlay\}/)
+  assert.ok(!/pathRow|aria-label="섹터 경로"/.test(c), '경로 줄이 되살아났다')
+  assert.match(c, /\[aria-modal="true"\], dialog\[open\]'\)\) return\s*goAll\(\)/, 'Esc → 전체')
+  assert.match(c, /data-sector=\{g\.key\}/, '복귀 후 포커스 대상')
   assert.match(c, /role="button"/)
   assert.match(c, /tabIndex=\{0\}/)
   assert.ok(/e\.key === 'Enter' \|\| e\.key === ' '/.test(c))
   assert.match(c, /섹터 자세히 보기/)
   assert.ok(!/kstToday\(\).*isTradingDay|isTradingDay|marketPhase/.test(c), '렌더러에 거래일·국면 판정 금지')
+})
+
+await t('G-DH14 2차 요청 — 범례·머리 줄·출처·경고·면책 제거 · 마키 복제본 aria-hidden · reduce 처리 · 호버 규칙 · 마스크', () => {
+  const c = src(TSX)
+  const css = src(CSS)
+  for (const bad of ['styles.legend', 'styles.swatch', 'styles.hint', 'styles.cardTitle', 'Disclaimer', 'styles.source', 'data.warnings?.map'])
+    assert.ok(!c.includes(bad), `tsx 에 ${bad}`)
+  assert.match(c, /aria-hidden=\{dup \? 'true' : undefined\}/, '마키 복제본 aria-hidden')
+  assert.match(css, /prefers-reduced-motion: reduce\)\s*\{[^]*?\.bandTrack[^]*?animation:\s*none/, 'reduce 에서 마키·줌 animation: none')
+  assert.ok(!/\.card\b/.test(css) && !c.includes('styles.card'), '바깥 카드 상자 없음(3차)')
+  assert.ok(!/backdrop-filter|glass-fade/.test(css), '블러·유리 페이드 없음')
+  assert.ok(!/focus-within/.test(css), '정지 선택자 focus-within(영영 참이 안 된다)')
+  assert.ok(!/\.bandWrap\s*\{[^}]*(border|box-shadow)/.test(css), '업종 띠 카드 상자 금지')
+  assert.match(css, /\.group\s*\{[^}]*border-radius:\s*var\(--radius-card\)/, '섹터 카드 둥근 모서리')
+  assert.equal((css.match(/^\.groupBtn\s*\{/gm) || []).length, 1, '.groupBtn 블록 1개')
+  assert.match(css, /\.groupBtn:hover\s*\{[^}]*filter:\s*brightness/, '섹터 영역 호버')
+  assert.match(css, /\.mapDrill \.inner > \.heat:hover\s*\{[^}]*filter:\s*brightness/, '종목 칸 호버(섹터 화면)')
+  assert.ok(/-webkit-mask-image: linear-gradient/.test(css) && /\bmask-image: linear-gradient/.test(css), '양끝 마스크')
+  assert.ok(!/backdrop-filter/.test(css.slice(css.indexOf('.backOverlay'), css.indexOf('.backOverlay') + 600)), '오버레이 버튼에 블러 금지(G-AT2 자기 페이드 규칙)')
 })
 
 if (ONLY && pass + fail === 0) {

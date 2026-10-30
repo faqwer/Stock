@@ -26875,6 +26875,49 @@ function bkAssertBody(body, name, { trade = false } = {}) {
             assert.match(rest, /@keyframes glassOut\s*\{\s*from\s*\{\s*opacity:\s*1;\s*\}\s*to\s*\{\s*opacity:\s*0;\s*\}\s*\}/, `${rel}: glassOut`)
             rest = rest.replace(/@keyframes glass(In|Out)\s*\{(?:[^{}]*\{[^{}]*\})+\s*\}/g, '')
           }
+          // 예외 — 섹터 탭(2026-10-30 사용자 요청 · 후보 DH · 섹터 탭 한정): 이 파일 하나의 keyframes 3종·animation 규칙 4곳뿐.
+          //   트리맵 줌(transform·opacity)·업종 띠 마키(transform) · reduce 블록은 전부 `animation: none` — 다른 파일로 번지지 않는다(아래 else 가 그대로 잡는다).
+          if (rel === 'gui/renderer/src/shared/components/SectorHeatmap.module.css') {
+            // 키프레임은 허용 목록 — 각 프레임의 선언 속성이 허용 집합의 부분집합이고 비어 있지 않다(min-width·inset 등은 빨강)
+            const KF = { sectorZoomIn: ['opacity', 'transform'], sectorZoomOut: ['opacity', 'transform'], sectorMarquee: ['transform'] }
+            for (const [k, allow] of Object.entries(KF)) {
+              const m = rest.match(new RegExp(`@keyframes ${k}\\s*\\{((?:[^{}]*\\{[^{}]*\\})+)\\s*\\}`))
+              assert.ok(m, `${rel}: ${k}`)
+              const props = [...m[1].matchAll(/\{([^{}]*)\}/g)].flatMap((f) => f[1].split(';').map((d) => d.split(':')[0].trim()).filter(Boolean))
+              assert.ok(props.length > 0, `${rel}: ${k} 선언 0건(죽은 단언 방지)`)
+              assert.ok(props.every((x) => allow.includes(x)), `${rel}: ${k} 허용 속성 ${allow.join('·')} 밖: ${props.filter((x) => !allow.includes(x)).join(',')}`)
+              rest = rest.replace(m[0], '')
+            }
+            // longhand(animation-*) 는 호버 정지 1건뿐 — 그 밖의 longhand 는 빨강
+            {
+              const LH = []
+              for (const m of rest.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+                for (const d of m[2].matchAll(/(^|[\s;])(animation-[a-z-]+)\s*:\s*([^;]*);/g)) {
+                  LH.push(`${m[1].trim().replace(/\s+/g, ' ')} | ${d[2]}: ${d[3].trim()}`)
+                  rest = rest.replace(d[0], d[1])
+                }
+              }
+              assert.deepEqual(LH, ['.band:hover .bandTrack | animation-play-state: paused'], `${rel}: 허용 밖 animation longhand`)
+            }
+            const RULES = [
+              ['.zoomIn', /animation:\s*sectorZoomIn var\(--motion-tab-ms\) var\(--motion-ease\);/],
+              ['.zoomOut', /animation:\s*sectorZoomOut var\(--motion-tab-ms\) var\(--motion-ease\);/],
+              ['.bandTrack', /animation:\s*sectorMarquee var\(--marquee-s, 50s\) linear infinite;/],
+              ['.zoomIn, .zoomOut, .bandTrack', /animation:\s*none;/],
+            ]
+            const seen = []
+            for (const m of rest.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+              if (!/(^|[\s;{])animation(-name)?\s*:/.test(m[2])) continue
+              const sel = m[1].trim().replace(/\s+/g, ' ')
+              const r = RULES.find((x) => x[0] === sel)
+              assert.ok(r && r[1].test(m[2]), `${rel}: 허용되지 않은 animation 규칙 ${sel}`)
+              seen.push(sel)
+              rest = rest.replace(m[0], m[0].replace(/animation:[^;]*;/, ''))
+            }
+            assert.deepEqual(seen.sort(), RULES.map((x) => x[0]).sort(), `${rel}: 섹터 탭 animation 규칙 4곳(줌 2 · 마키 1 · reduce 1)`)
+          } else {
+            assert.ok(!/sectorMarquee|sectorZoom/.test(s), `${rel}: 섹터 탭 모션 이름이 다른 파일로 번졌다`)
+          }
           assert.ok(!/@keyframes|(^|[\s;{])animation(-name)?\s*:/m.test(rest), `${rel}: TabShell·Intro 밖의 모션 선언`)
           // 블러 카드는 빠짐없이 자기 페이드를 갖는다 — 없으면 전환 때 그 카드만 툭 나타난다
           for (const m of s.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/backdrop-filter:\s*var\(--card-blur\)/.test(m[2])) assert.match(m[2], /animation:\s*var\(--glass-fade, none\);/, `${rel}: ${m[1].trim()} — 블러 카드에 자기 페이드 없음`)
@@ -31336,8 +31379,8 @@ console.log('@@' + JSON.stringify({ calls, seen, r }))
   })
 }
 
-// ── 후보 DH — GUI 쪽 게이트(G-DH10~DH13) — 값·소스 단언은 scripts/test-sector-heatmap.mjs 가 갖는다 · 판정은 exit code
-for (const id of ['DH10', 'DH11', 'DH12', 'DH13']) {
+// ── 후보 DH — GUI 쪽 게이트(G-DH10~DH14) — 값·소스 단언은 scripts/test-sector-heatmap.mjs 가 갖는다 · 판정은 exit code
+for (const id of ['DH10', 'DH11', 'DH12', 'DH13', 'DH14']) {
   check(`G-${id} 섹터 히트맵 GUI (test-sector-heatmap --only ${id})`, () => {
     const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'test-sector-heatmap.mjs'), '--only', id], { encoding: 'utf8' })
     assert.equal(r.status, 0, `test-sector-heatmap --only ${id} exit ${r.status}\n${(r.stderr || r.stdout || '').slice(0, 600)}`)

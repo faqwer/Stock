@@ -118,6 +118,8 @@ export function layoutGroups(
   rect: Rect,
   headPx: number,
   pad = 2,
+  /** 카드 사이 간격 px — 각 사각형을 gap/2 만큼 안쪽으로 줄인다(면적 왜곡은 gap 크기만큼만). 0 이면 붙는다. */
+  gap = 0,
 ): GroupBox[] {
   const buckets = new Map<string, SectorMapStock[]>()
   for (const s of stocks) {
@@ -132,7 +134,9 @@ export function layoutGroups(
     weight: list.reduce((a, s) => a + s.marketCapKRW, 0),
     data: list.sort(byCap),
   }))
-  return squarify(items, rect).map((p) => {
+  return squarify(items, rect).map((q) => {
+    const g2 = Math.min(gap / 2, q.w / 4, q.h / 4)
+    const p = { ...q, x: q.x + g2, y: q.y + g2, w: q.w - g2 * 2, h: q.h - g2 * 2 }
     const list = p.item.data as SectorMapStock[]
     const showHead = p.h >= headPx + 16 && p.w >= 48
     const headH = showHead ? headPx : 0

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSectorMap } from '../../hooks/useSectorMap'
 import {
-  HEATMAP_SCALE_PCT,
   NONE_KEY,
   capText,
   closeReasonText,
@@ -15,7 +14,6 @@ import {
 } from '../lib/sectorHeatmap'
 import { kstToday } from '../lib/format'
 import type { SectorMapFile, SectorMapStock } from '../../types/daemon'
-import Disclaimer from './Disclaimer'
 import styles from './SectorHeatmap.module.css'
 
 /** 섹터 머리 띠 높이 1.25rem · 종목 칸에 글자를 넣는 최소 크기 4.5rem × 2.2rem (스펙 §5 G7). */
@@ -23,6 +21,9 @@ const HEAD_REM = 1.25
 const LABEL_MIN_W_REM = 4.5
 const LABEL_MIN_H_REM = 2.2
 const UNCLASSIFIED = '미분류'
+/** 섹터·업종 카드 사이 간격 0.4rem · 카드 안 여백 3px (2026-10-30 사용자 요청 3차). */
+const GAP_REM = 0.4
+const CARD_PAD_PX = 3
 
 const toneClass: Record<HeatTone, string> = {
   up: styles.toneUp,
@@ -44,11 +45,28 @@ function heatStyle(pct: number | null) {
  * 기준일이 오늘이 아니면 배지만 켠다.
  * 드릴다운: 전체(K200 섹터 11종 안에 종목 칸) → 섹터 클릭 → KRX 업종 소묶음 → 종목 칸. 상태는 로컬(저장 안 함).
  */
-export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
+export default function SectorHeatmap() {
   const { data, loading, error } = useSectorMap()
   const [sel, setSel] = useState<string | null>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const roRef = useRef<ResizeObserver | null>(null)
+  // 드릴다운 줌 전환(2026-10-30 사용자 요청 · 섹터 탭 한정) — 방향과 확대 중심(클릭한 섹터 중심, 지도 좌표 px).
+  const [zoom, setZoom] = useState<{ dir: 'in' | 'out'; ox: number; oy: number } | null>(null)
+  const originRef = useRef({ ox: 0, oy: 0 })
+  const backRef = useRef<HTMLButtonElement | null>(null)
+  const frameRef = useRef<HTMLDivElement | null>(null)
+  const returnFocusKey = useRef<string | null>(null)
+  const selRef = useRef<string | null>(null)
+  const goAll = useCallback(() => {
+    returnFocusKey.current = selRef.current
+    setZoom({ dir: 'out', ...originRef.current })
+    setSel(null)
+  }, [])
+  const goSector = (g: GroupBox) => {
+    originRef.current = { ox: g.x + g.w / 2, oy: g.y + g.h / 2 }
+    setZoom({ dir: 'in', ...originRef.current })
+    setSel(g.key)
+  }
 
   // 컨테이너 크기 — 폭·높이 모두 CSS(`max(28rem, 60vh)`)가 정하고 여기서는 읽기만 한다.
   const mapRef = useCallback((el: HTMLDivElement | null) => {
@@ -76,19 +94,39 @@ export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
   // 재판독 뒤 선택 섹터가 데이터에서 사라지면 전체 화면으로 되돌린다.
   const selValid = sel != null && !!data?.stocks.some((s) => s.k200 === sel && s.marketCapKRW > 0)
   const activeSel = selValid ? sel : null
+  selRef.current = activeSel
   useEffect(() => {
-    if (sel != null && !selValid && data) setSel(null)
+    if (sel != null && !selValid && data) {
+      setZoom(null)
+      setSel(null)
+    }
   }, [sel, selValid, data])
+
+  // 섹터 화면에 들어가면 돌아가기 버튼으로 포커스(키보드 사용자).
+  useEffect(() => {
+    if (activeSel != null) backRef.current?.focus({ preventScroll: true })
+  }, [activeSel])
+
+  // 전체로 돌아온 뒤 진입했던 섹터 카드로 포커스(키보드 사용자 · 포커스가 body 로 떨어지지 않게).
+  useEffect(() => {
+    if (activeSel != null || returnFocusKey.current == null) return
+    const key = returnFocusKey.current
+    returnFocusKey.current = null
+    const el = Array.from(frameRef.current?.querySelectorAll<HTMLElement>('[data-sector]') ?? []).find((n) => n.dataset.sector === key)
+    el?.focus({ preventScroll: true })
+  }, [activeSel])
 
   // Esc = 전체로.
   useEffect(() => {
     if (activeSel == null) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSel(null)
+      // 설정 등 다른 모달이 떠 있거나 이미 처리된 Esc 는 무시한다.
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('[aria-modal="true"], dialog[open]')) return
+      goAll()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [activeSel])
+  }, [activeSel, goAll])
 
   const rem = useMemo(() => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16, [])
 
@@ -96,8 +134,9 @@ export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
     if (!data || size.w <= 0 || size.h <= 0) return []
     const rect = { x: 0, y: 0, w: size.w, h: size.h }
     const headPx = HEAD_REM * rem
+    const gapPx = GAP_REM * rem
     if (activeSel == null) {
-      return layoutGroups(data.stocks, (s) => s.k200, k200Name, rect, headPx)
+      return layoutGroups(data.stocks, (s) => s.k200, k200Name, rect, headPx, CARD_PAD_PX, gapPx)
     }
     return layoutGroups(
       data.stocks.filter((s) => s.k200 === activeSel),
@@ -105,6 +144,8 @@ export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
       krxName,
       rect,
       headPx,
+      CARD_PAD_PX,
+      gapPx,
     )
   }, [data, size, activeSel, rem, k200Name, krxName])
 
@@ -168,14 +209,15 @@ export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
         key={g.key}
         className={`${styles.group} ${styles.groupBtn}`}
         style={pos}
+        data-sector={g.key}
         role="button"
         tabIndex={0}
         aria-label={`${g.label} 섹터 자세히 보기`}
-        onClick={() => setSel(g.key)}
+        onClick={() => goSector(g)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
-            setSel(g.key)
+            goSector(g)
           }
         }}
       >
@@ -186,7 +228,7 @@ export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
 
   if (!data) {
     return (
-      <section className={styles.card}>
+      <section className={styles.emptyBlock}>
         <div className={styles.empty}>
           {loading
             ? '불러오는 중...'
@@ -194,7 +236,6 @@ export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
               ? `섹터 지도를 읽지 못했습니다: ${error}`
               : '섹터 지도가 아직 없습니다 — 장후 정산이 끝나면 생깁니다'}
         </div>
-        <Disclaimer text={disclaimer} />
       </section>
     )
   }
@@ -213,21 +254,26 @@ export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
       </div>
 
       {/* ② 업종 띠 */}
-      <div className={styles.card}>
-        <div className={styles.cardTitle}>KOSPI 업종 지수 (등락률 순)</div>
+      <div className={styles.bandWrap}>
         {band && band.length > 0 ? (
-          <div className={styles.band}>
-            {band.map((r) => {
-              const h = heatStyle(r.changePct)
-              const tv =
-                r.tradeValueMillionKRW != null ? ` · 거래대금 ${capText(r.tradeValueMillionKRW * 1e6)}` : ''
-              return (
-                <div key={r.code} className={`${h.className} ${styles.bandCell}`} style={h.style} title={`${r.name} ${pctText(r.changePct)}${tv}`}>
-                  <span className={styles.cName}>{r.name}</span>
-                  <span className={styles.cPct}>{pctText(r.changePct)}</span>
+          <div className={styles.band} role="region" aria-label="KOSPI 업종 지수 (등락률 순)">
+            <div className={styles.bandTrack} style={{ '--marquee-s': `${Math.min(60, Math.max(40, band.length * 1.5))}s` } as React.CSSProperties}>
+              {[false, true].map((dup) => (
+                <div key={dup ? 'b' : 'a'} className={styles.bandSet} aria-hidden={dup ? 'true' : undefined}>
+                  {band.map((r) => {
+                    const h = heatStyle(r.changePct)
+                    const tv =
+                      r.tradeValueMillionKRW != null ? ` · 거래대금 ${capText(r.tradeValueMillionKRW * 1e6)}` : ''
+                    return (
+                      <div key={r.code} className={`${h.className} ${styles.bandCell}`} style={h.style} title={`${r.name} ${pctText(r.changePct)}${tv}`}>
+                        <span className={styles.cName}>{r.name}</span>
+                        <span className={styles.cPct}>{pctText(r.changePct)}</span>
+                      </div>
+                    )
+                  })}
                 </div>
-              )
-            })}
+              ))}
+            </div>
           </div>
         ) : (
           <div className={styles.empty}>
@@ -237,62 +283,31 @@ export default function SectorHeatmap({ disclaimer }: { disclaimer: string }) {
       </div>
 
       {/* ③ 트리맵 */}
-      <div className={styles.card}>
-        <div className={styles.pathRow}>
-          <nav className={styles.path} aria-label="섹터 경로">
-            {activeSel == null ? (
-              <span className={styles.pathHere}>전체</span>
-            ) : (
-              <>
-                <button type="button" className={styles.pathLink} onClick={() => setSel(null)}>전체</button>
-                <span aria-hidden="true"> › </span>
-                <span className={styles.pathHere}>{k200Name(activeSel)}</span>
-              </>
-            )}
-          </nav>
-          {activeSel != null ? (
-            <button type="button" className={styles.backBtn} onClick={() => setSel(null)}>← 전체</button>
-          ) : (
-            <span className={styles.hint}>섹터를 누르면 업종별로 펼쳐집니다</span>
+      {!hasMap ? (
+        <div className={`${styles.empty} ${styles.emptyBlock}`}>표시할 종목이 없습니다</div>
+      ) : (
+        <div className={styles.mapFrame} ref={frameRef}>
+          {activeSel != null && (
+            <button
+              type="button"
+              ref={backRef}
+              className={styles.backOverlay}
+              aria-label="전체 섹터로 돌아가기"
+              onClick={goAll}
+            >
+              ← {k200Name(activeSel)}
+            </button>
           )}
-        </div>
-        {!hasMap ? (
-          <div className={styles.empty}>표시할 종목이 없습니다</div>
-        ) : (
-          <div className={styles.map} ref={mapRef}>
+          <div
+            key={activeSel ?? 'all'}
+            className={`${styles.map} ${activeSel != null ? styles.mapDrill : ''} ${zoom ? (zoom.dir === 'in' ? styles.zoomIn : styles.zoomOut) : ''}`}
+            style={zoom ? ({ '--zox': `${zoom.ox}px`, '--zoy': `${zoom.oy}px` } as React.CSSProperties) : undefined}
+            ref={mapRef}
+          >
             {groups.map(renderGroup)}
           </div>
-        )}
-        {activeSel != null && <div className={styles.hint}>업종 묶음 안의 종목 칸은 눌러도 동작하지 않습니다 — 마우스를 올리면 설명이 뜹니다</div>}
-
-        {/* ④ 범례 */}
-        <div className={styles.legend} aria-label={`범례: 등락률 -${HEATMAP_SCALE_PCT}% 에서 +${HEATMAP_SCALE_PCT}%`}>
-          {[-3, -2, -1, 0, 1, 2, 3].map((v) => {
-            const h = heatStyle(v)
-            return (
-              <span key={v} className={`${h.className} ${styles.swatch}`} style={h.style}>
-                {v > 0 ? `+${v}` : v}%
-              </span>
-            )
-          })}
-          <span className={`${styles.heat} ${styles.toneNone} ${styles.swatch}`}>종가 미검증</span>
-          <span className={styles.hint}>±{HEATMAP_SCALE_PCT}% 초과는 같은 색 · 빨강 상승 · 파랑 하락</span>
         </div>
-      </div>
-
-      {/* ⑤ 출처·경고 */}
-      <div className={styles.source}>
-        <div>
-          분류: KRX 지수업종·KOSPI200 섹터(KIS 종목마스터 원문 그대로 · 마스터 기준 {data.source?.masterMTime?.slice(0, 10) ?? '미상'}) ·
-          등락률: 일봉 종가 · 칸 크기: 상장주수×종가 · 업종 띠: KIS 업종지수 · 투자 자문 아님
-        </div>
-        {data.warnings?.map((w) => (
-          <div key={w.code} className={styles.warn}>⚠️ {w.message}</div>
-        ))}
-      </div>
-
-      {/* ⑥ 면책 */}
-      <Disclaimer text={disclaimer} />
+      )}
     </section>
   )
 }

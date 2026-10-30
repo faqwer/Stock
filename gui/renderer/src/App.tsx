@@ -355,7 +355,7 @@ export default function App() {
       // KOSPI100 업종별 트리맵 + 업종 지수 띠(후보 DH) — 장후 종가 기준 표시 전용. GUI 단독(웹은 후속 후보).
       key: 'sector',
       label: '섹터',
-      render: () => <SectorHeatmap disclaimer={data?.disclaimer ?? DISCLAIMER_FALLBACK} />,
+      render: () => <SectorHeatmap />,
     },
     {
       key: 'rules',
