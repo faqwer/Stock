@@ -492,10 +492,10 @@
 |---|------|------|----------|
 | C1 | `status` | `OK` | 아래 실패 분기 |
 | C2 | `guard` | `claude.ai`·`firstParty`·`pro`·`none` | `BILLING_GUARD` → PowerShell 에서 `claude auth status` 확인 |
-| C3 | `init.tools` · `init.mcpServersCount` | `WebSearch`·`WebFetch`(+ 제거 불가 내부 도구 — 문서상 `EndConversation`)뿐 · MCP 0 | 그 밖 도구 → **즉시 옵트아웃** · 기획자 복귀(옛 M0-c-3) |
+| C3 | `init.tools` · `init.mcpServersCount` | `WebSearch`·`WebFetch`(+ 제거 불가 내부 도구 — 문서상 `EndConversation` · **실측 `StructuredOutput`** = `--json-schema` 가 붙이는 최종 응답 도구 · 우리가 허용한 도구가 아니고 로컬 접근 0 · 10-19 R6-S 실물부터 매일 관측)뿐 · MCP 0 | 그 밖 도구 → **즉시 옵트아웃** · 기획자 복귀(옛 M0-c-3) |
 | C4 | `permissionDenialsCount` | 0 | > 0 → 맨 `WebFetch` 허용 미작동 의심 · 기획자 복귀(옛 M0-c-4) |
-| C5 | `searchCount` | > 0 | `null` → 필드 위치가 다르다(개발자가 R2-5 경로 수정) · 0 → 구독 경로 WebSearch 미제공 의심 = §7.5 보류 사유 |
-| C6 | `toolUseCounts` | `other` 0 · `WebFetch` ≤ 후보 수 | `other > 0` → **즉시 옵트아웃** · `null` → 형식 다름(개발자 수정) |
+| C5 | `toolUseCounts.WebSearch` (정정 2026-10-30 — 옛 기준 `searchCount`) | > 0 | 0 → 검색 없이 답함 = §7.5 보류 사유 · ⚠️ `searchCount`(`usage.server_tool_use.web_search_requests`)는 **축이 다르다** — CLI 의 WebSearch 는 이 집계에 안 잡혀 OK 7관측일 전부 0 이었다(같은 날 `WebSearch` 1~4 · mini_pc 10-30 전수) · ⛔ `searchCount` 로 C5 를 판정하지 마라 |
+| C6 | `toolUseCounts` | `other` ≤ 1 **이고** `init.tools` 가 정확히 `{StructuredOutput, WebFetch, WebSearch}` · `WebFetch` ≤ 후보 수 (정정 2026-10-30 — 옛 기준 `other` 0) | CLI 는 `init.tools` 밖 도구를 부를 수 없으므로 이 조건에서 `other` 는 `StructuredOutput`(최종 응답 1회)뿐이다 · `other ≥ 2` 또는 `init.tools` 에 그 밖 도구 → **즉시 옵트아웃** · `null` → 형식 다름(개발자 수정) |
 | C7 | `durationMs` · `numTurns` · `costUsdEstimate` | ≤ 150000 · ≤ 40 · ≤ 0.7 | §3.2 ② 재판정 |
 | C8 | `modelUsageKeys` · `init.cliVersion` | Sonnet 계열 · ≥ 2.1.259 | 기록만 |
 | C9 | GUI 배치 로그 | 1단계 성공 · `[enrich]` 요약 1줄 · 08:55 자동 START 지연 0 | 지연 → R1-4 결함 · 기획자 복귀 |
@@ -544,7 +544,7 @@ $r='<STOCK_ROOT>'; Get-ChildItem "$r\state\premarket-enrich-*.json" | Sort-Objec
 - 동의 건이 **공시형뿐** → `K` 먼저 · **0건** → 섀도 끄고(§7.0) M 보류.
 - `formatOk === false` ≥ 3/10 → 프롬프트 수정 후 관측 연장.
 - 비동의 제외 건수는 M1-A 의 **기회 손실 추정**으로 함께 보고한다(판정 기준이 아니라 사용자 판정 재료).
-- **즉시 옵트아웃 · 재판정:** §11-3 봉인 실물 불일치 · C3·C6(허용 밖 도구) · C11(계획 유입) · C12(청구) 불합격. **M 보류(재판정):** C5 검색 0 지속 · 비관측일 3거래일 연속이 반복.
+- **즉시 옵트아웃 · 재판정:** §11-3 봉인 실물 불일치 · C3·C6(허용 밖 도구) · C11(계획 유입) · C12(청구) 불합격. **M 보류(재판정):** C5 검색 0 지속(`toolUseCounts.WebSearch` 기준 — `searchCount` 아님) · 비관측일 3거래일 연속이 반복.
 
 ---
 
