@@ -76,6 +76,59 @@ function tally(stocks, key, names) {
   return [...m.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c}${names.get(c) ? ':' + names.get(c) : ''}(${n})`)
 }
 
+/**
+ * 섹터 히트맵 스펙(`DH`) §3 R0-1·R0-2·R0-4.
+ *
+ * part2 오프셋은 KIS 공식 `kis_kospi_code_mst.py` field_specs 누적합(합계 227 = 줄바꿈 제외 part2 길이와
+ * 일치 · 2026-10-30 계산): 기준가 [41,50) · 상장주수 [113,128) · 시가총액 [212,221).
+ * ⛔ 단위(상장주수 천주 여부 · 시가총액 억원 여부)는 **여기 출력으로만** 판정한다 — 추정 금지.
+ */
+function r0(rows, names) {
+  const k100 = rows
+    .filter((l) => l.length > 227)
+    .map((row) => {
+      const p1 = row.slice(0, row.length - 227)
+      const p2 = row.slice(-227)
+      return {
+        ticker: p1.slice(0, 9).trim(),
+        name: p1.slice(21).trim(),
+        big: p2.slice(3, 7),
+        mid: p2.slice(7, 11),
+        k200: p2[18],
+        k100: p2[19] === 'Y',
+        base: Number(p2.slice(41, 50)),
+        shares: Number(p2.slice(113, 128)),
+        cap: Number(p2.slice(212, 221)),
+      }
+    })
+    .filter((s) => s.k100)
+
+  console.log('\n🧾 R0-1 KOSPI200 섹터 코드별 KOSPI100 종목 (이름표 승인용)')
+  for (const code of ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B']) {
+    const xs = k100.filter((s) => s.k200 === code)
+    if (xs.length) console.log(`   [${code}] ${xs.length}종: ${xs.map((s) => s.name).join(' · ')}`)
+  }
+  const odd = k100.filter((s) => !/^[0-9AB]$/.test(s.k200))
+  if (odd.length) console.log(`   ⚠️ 예상 밖 코드: ${odd.map((s) => `${s.name}=${JSON.stringify(s.k200)}`).join(' · ')}`)
+
+  console.log('\n📐 R0-2 상장주수 × 기준가 대 시가총액 칸 (비 = 상장주수×기준가×k ÷ (시가총액×1e8))')
+  console.log(`   샘플 원문: ${k100.slice(0, 3).map((s) => `${s.name} 기준가=${s.base} 상장주수=${s.shares} 시가총액=${s.cap}`).join(' | ')}`)
+  for (const k of [1, 1000]) {
+    const ratios = k100.filter((s) => s.base > 0 && s.shares > 0 && s.cap > 0).map((s) => (s.shares * s.base * k) / (s.cap * 1e8))
+    const sorted = [...ratios].sort((a, b) => a - b)
+    const med = sorted[Math.floor(sorted.length / 2)]
+    const within = ratios.filter((r) => Math.abs(r - 1) <= 0.03).length
+    console.log(`   k=${k}: 유효 ${ratios.length}/${k100.length} · 중앙값 ${med?.toFixed(4)} · ±3% 이내 ${within}종 → ${med >= 0.98 && med <= 1.02 && within >= 95 ? '✅ 통과' : '❌'}`)
+  }
+
+  const six = k100.filter((s) => /^\d{6}$/.test(s.ticker))
+  const sector = (s) => (/^\d{4}$/.test(s.mid) && s.mid !== '0000' ? s.mid : /^\d{4}$/.test(s.big) && s.big !== '0000' ? s.big : null)
+  const buckets = new Map()
+  for (const s of k100) buckets.set(sector(s), (buckets.get(sector(s)) ?? 0) + 1)
+  console.log(`\n📏 R0-4 KOSPI100 ${k100.length}종 · 6자리 티커 ${six.length} · 중분류 0000 ${k100.filter((s) => s.mid === '0000').length} · 분류 후 업종 ${[...buckets.keys()].filter(Boolean).length}개 · 미분류 ${buckets.get(null) ?? 0}`)
+  console.log(`   ${[...buckets.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c ?? '미분류'}:${names.get(c) ?? '?'}(${n})`).join(' ')}`)
+}
+
 async function main() {
   mkdirSync(OUT_DIR, { recursive: true })
   const offline = process.argv.includes('--offline')
@@ -106,6 +159,8 @@ async function main() {
       console.log(`   · ${s.ticker} ${s.name} — 대 ${s.big}:${names.get(s.big) ?? '?'} · 중 ${s.mid}:${names.get(s.mid) ?? '?'} · 소 ${s.small}:${names.get(s.small) ?? '?'}${s.k200Sector != null ? ` · K200섹터 ${s.k200Sector}` : ''}`)
     }
   }
+
+  r0(lines(zips.kospi_code), names)
 
   // ── 테마: 구조 [코드 3 · 이름 40 · 종목 6 · filler 3] — 이름이 한글이라 끝에서 자른다
   const th = lines(zips.theme_code)
