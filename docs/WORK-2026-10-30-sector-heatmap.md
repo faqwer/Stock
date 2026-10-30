@@ -171,13 +171,18 @@ G3. **탭:** `App.tsx` `tabs` 에 `{ key: 'sector', label: '섹터' }` — `rada
 G4. **배치(위→아래):** ① 기준일 줄 ② 업종 띠 ③ 트리맵 ④ 범례 ⑤ 출처·경고 ⑥ `Disclaimer`(운영규칙 9).
 G5. **기준일 줄:** `기준일 YYYY-MM-DD (장후 종가)`. `asOfDate !== kstToday()`(`shared/lib/format.ts`) 이면 배지 `오늘 자료 아님`. ⛔ 거래일·장 국면 판정을 렌더러에 넣지 마라(AH 조항 — 렌더러 달력 판정 금지). 데이터 `null` 이면 본문 대신 `섹터 지도가 아직 없습니다 — 장후 정산이 끝나면 생깁니다` 1줄.
 G6. **업종 띠:** `band` 를 `changePct` 내림차순(null 은 끝 · 동률은 코드 오름차순)으로 **균등 폭** 칸(CSS grid `repeat(auto-fill, minmax(5.5rem, 1fr))`). 칸 = 업종명 + 등락률(`+0.42%`). 색 = G8. `title` 툴팁에 거래대금(조·억 표기). `band === null` → 띠 자리에 `업종 지수 없음 — <경고 메시지>` 1줄.
-G7. **트리맵(2단):**
-   - 큰 묶음 = K200 섹터(`stocks[].k200` · 이름은 `k200Sectors`) · 작은 묶음 = KRX 업종(`krx` · null 은 `미분류`) · 칸 = 종목.
+G7. **트리맵 — 두 화면(드릴다운 · 2026-10-30 사용자 요청 *"대분류 영역을 클릭시 중분류로 된 화면으로 · 다시 대분류로 돌아갈 수도"*):**
+   - **전체 화면(기본):** 큰 묶음 = K200 섹터 11종(`stocks[].k200` · 이름은 `k200Sectors`) · 그 안에 **종목 칸을 바로** 배치(KRX 업종 소묶음 없음 — 칸이 작아지는 것을 막는다). 섹터 머리 띠 = `섹터명 · 시총가중 등락률`.
+   - **섹터 화면(드릴다운):** 전체 화면에서 **섹터 영역(머리 띠·안쪽 종목 칸 어디든) 클릭** → 그 섹터가 트리맵 영역 전체를 차지하고, 안쪽을 KRX 업종(`krx` · null 은 `미분류`) 소묶음 → 종목 칸으로 다시 배치. 소묶음 머리 띠 = `업종명 · 시총가중 등락률`.
+   - **돌아가기:** 트리맵 위 경로 줄 `전체 › <섹터명>` — `전체` 클릭 · `← 전체` 버튼 · `Esc` 키 셋 다 전체 화면으로. 전체 화면에서는 경로 줄이 `전체` 만 보인다.
+   - 상태는 렌더러 로컬(`useState` 의 선택 섹터 코드 · 저장 안 함). 60초 재판독 뒤 선택 섹터가 데이터에 없으면 전체 화면으로 되돌린다. 업종 띠(G6)는 두 화면 모두 그대로 보인다(드릴다운 대상 아님).
+   - 접근성: 섹터 영역은 `role="button"` · `tabIndex=0` · `Enter`/`Space` 로도 진입 · `aria-label="<섹터명> 섹터 자세히 보기"`.
+   - 시총가중 등락률 = 순수 함수 `weightedChangePct(stocks)` = Σ(`marketCapKRW`·`changePct`) ÷ Σ`marketCapKRW` (**`changePct` null 종목은 분자·분모 모두 제외** · 남는 종목 0이면 `null` → 머리 띠에 `—`). 화면 계산 · 산출물 스키마 변경 없음.
    - 가중치 = `marketCapKRW`. 묶음 가중치 = 자식 합. 각 단계 입력은 가중치 내림차순(동률은 코드/티커 오름차순)으로 정렬 — 결정론.
    - 배치 = **squarified**(Bruls·Huizing·van Wijk 2000) 순수 함수 `squarify(items, rect)` 를 단계마다 재귀 적용. 컨테이너 폭은 `ResizeObserver` · 높이 `max(28rem, 60vh)`. 큰 묶음 머리에 이름 띠(높이 1.25rem)를 떼고 안쪽을 배치.
    - **의존성 추가 0** — 사다리 3~6번: `gui/package.json` 에 차트·트리맵 라이브러리가 없고 squarify 는 수십 줄짜리 순수 함수다.
    - 칸 표시: 폭 ≥ 4.5rem **이고** 높이 ≥ 2.2rem 이면 종목명 + 등락률, 아니면 글자 없음. 모든 칸에 `title` 툴팁: `이름(티커) · K200 섹터 · KRX 업종 · 등락률 · 시총 N조 M억원` (등락률 null 이면 `종가 미검증(<CLOSE_REASON 사유>)` — 사유 문구는 `closeReason` 코드별 짧은 한국어 3종을 화면이 갖는다 · ⛔ 엔진 `CLOSE_REASON_KO` 를 렌더러로 import 하지 마라(번들 경계)).
-   - 칸 클릭 동작: **없음**(v1 · Q3).
+   - **종목 칸** 클릭 동작: 전체 화면에서는 위 섹터 진입(섹터 영역의 일부) · 섹터 화면에서는 **없음**(v1 · Q3 — 툴팁만).
 G8. **색 척도(고정):** `HEATMAP_SCALE_PCT = 3`. `changePct === null` → 중립 회색(`--color-flat` 저채도 혼합). `changePct === 0` → 중립. 그 밖은 `t = min(|changePct|, 3) / 3`, 기준색 = 양수 `--color-up` · 음수 `--color-down`, 배경 = `color-mix(in srgb, 기준색 (20% + 80%·t), var(--color-surface))`. 글자색 대비 4.5:1 은 3테마(라이트·다크·그 밖 테마 토큰 블록 전부)에서 디자이너가 확인한다. ⛔ 초록 계열·hex 리터럴 금지(토큰만).
 G9. **범례·출처:** 범례 = `−3%` ~ `0` ~ `+3%` 막대(3% 초과는 같은 색). 출처 줄(고정 문구): *"분류: KRX 지수업종·KOSPI200 섹터(KIS 종목마스터 원문 그대로 · 마스터 기준 <masterMTime 날짜>) · 등락률: 일봉 종가 · 칸 크기: 상장주수×종가 · 업종 띠: KIS 업종지수 · 투자 자문 아님"*. 경고는 `warnings[].message` 를 그대로 나열.
 G10. CSS 는 rem 직접 값 — ⛔ `--space-*` 토큰 없음(GUI 함정). 모바일 대응 불필요(GUI).
@@ -220,6 +225,7 @@ G10. CSS 는 rem 직접 값 — ⛔ `--space-*` 토큰 없음(GUI 함정). 모�
 | G-DH9 | `cache/master` 쓰기 0 · 다운로드 0: `sector-map.mjs` 에 `MASTER_URL`·`downloadMasterFile`·`cache/master` 쓰기 호출 0 · `MASTER_PART2_LEN` 사용 · `core-monthly.mjs` 의 `slice(-227)`/`> 227` 리터럴 0 | grep |
 | G-DH10 | GUI main 읽기 전용: `gui/main/sectorMap.ts` 에 `writeFileSync`·`renameSync`·`mkdirSync`·`kis` 0 · 채널 `sector-map:read` 인자 0 (후보 P 게이트가 이미 `gui/main` 전역 KIS 를 잰다) | grep |
 | G-DH11 | `squarify` 값: 면적 합 = 컨테이너 면적(±1e-6) · 전 사각형이 경계 안 · 쌍별 겹침 0 · 같은 입력 → 같은 출력 · 가중치 ≤0/비유한 항목 제외 | 값(`scripts/test-pnl-calendar.mjs` 의 TS 값 테스트 패턴 승계) |
+| G-DH13 | 드릴다운: `weightedChangePct` 값 — 시총가중 평균 · `changePct` null 종목은 분자·분모 모두 제외(역주입: 분모에만 넣으면 단언이 빨개지는지) · 전부 null → `null` · 빈 배열 → `null`. 배선 grep — `SectorHeatmap` 에 `Escape` 처리 · `전체` 경로 줄 · 섹터 영역 `role="button"` | 값 + grep |
 | G-DH12 | 색 규칙: `SectorHeatmap.module.css`·`sectorHeatmap.ts` 에 `--color-up`·`--color-down` 사용 · hex 색 리터럴 0 · `--space-` 0 · `HEATMAP_SCALE_PCT = 3` | grep |
 
 게이트 판정은 **exit code** 로만 한다(`Z-1` 조항). async 테스트는 `await check(...)`.
@@ -232,7 +238,7 @@ G10. CSS 는 rem 직접 값 — ⛔ `--space-*` 토큰 없음(GUI 함정). 모�
 |------|---------------|
 | R0-1~R0-4 실측(probe 출력 추가 · 결과 §10 기록 · R0-1 표를 사용자 승인으로 가져오기) | trading-engineer |
 | `scripts/sector-map.mjs` · settle-day 호출 블록 · `MASTER_PART2_LEN` · ARCHITECTURE §4.10/§5.2 · G-DH1~DH9 | trading-engineer |
-| `gui/main/sectorMap.ts`·preload·index · 훅 · `treemap.ts`·`sectorHeatmap.ts` · `SectorHeatmap` · 탭 등록 · 3테마 대비 확인 · G-DH10~DH12 | dashboard-designer |
+| `gui/main/sectorMap.ts`·preload·index · 훅 · `treemap.ts`·`sectorHeatmap.ts` · `SectorHeatmap` · 탭 등록 · 드릴다운(G7) · 3테마 대비 확인 · G-DH10~DH13 | dashboard-designer |
 | 구현 리뷰(`atomic:`·`ratelimit:`·`guess:`·`bug:` 축 중심 · 매매 경로 격리 역주입 확인) | code-reviewer |
 | 커밋·배포(사용자 요청 시) · 커밋 때 실측 대장 ② 에 `DH` 행 추가(§9.1) | git-release-manager |
 
