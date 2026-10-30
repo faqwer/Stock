@@ -290,7 +290,9 @@ export function shadowLine(r) {
     const reason = d.reason
     if (!Array.isArray(ex) || !ex.every((t) => typeof t === 'string') || reason === null || typeof reason !== 'object') return bad
     const n = d.stage1Tickers.length
-    const s = Number.isInteger(d.searchCount) ? d.searchCount : '?'
+    // 검색 수 = stream 의 WebSearch 도구 호출(`DF`) — ⛔ `searchCount` 로 되돌리지 마라(서버 집계라 CLI 검색은 늘 0 · M C5)
+    const tc = d.toolUseCounts
+    const s = tc !== null && typeof tc === 'object' && Number.isInteger(tc.WebSearch) && tc.WebSearch >= 0 ? tc.WebSearch : '?'
     const t = Number.isInteger(d.durationMs) ? Math.round(d.durationMs / 1000) : '?'
     const tailStr = `검색 ${s}회 · ${t}초`
     if (ex.length === 0) return `${head}후보 ${n} · 제외 0 · ${tailStr}`

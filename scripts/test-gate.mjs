@@ -27981,7 +27981,7 @@ writeFileSync(process.env.LX_OUT, JSON.stringify(out))
       assert.equal(withS[nextIdx + 1], '🔍 LLM 섀도(미반영): X', `섀도 줄이 next 바로 뒤가 아니다(blocks ${blocks.length})`)
       assert.equal(withS.length, plain.length + 1)
     }
-    const data = (o) => ({ kind: 'ok', data: { asOfDate: '2026-10-20', stage1Tickers: ['005930', '000660', '035420'], status: 'OK', exclude: [], reason: {}, excludeNames: {}, searchCount: 12, durationMs: 61210, ...o } })
+    const data = (o) => ({ kind: 'ok', data: { asOfDate: '2026-10-20', stage1Tickers: ['005930', '000660', '035420'], status: 'OK', exclude: [], reason: {}, excludeNames: {}, searchCount: 0, toolUseCounts: { WebSearch: 12, WebFetch: 0, other: 1 }, durationMs: 61210, ...o } })
     const H = '🔍 LLM 섀도(미반영): '
     assert.equal(lxShadow({ kind: 'absent' }), null)
     assert.equal(lxShadow({ kind: 'bad' }), `${H}기록 판독 실패`)
@@ -27996,7 +27996,13 @@ writeFileSync(process.env.LX_OUT, JSON.stringify(out))
       const l = lxShadow(data({ status: st }))
       assert.ok(l.startsWith(H) && !l.includes('판독 실패'), `${st}: ${l}`)
     }
-    assert.equal(lxShadow(data({ searchCount: null, durationMs: 'x' })), `${H}후보 3 · 제외 0 · 검색 ?회 · ?초`)
+    assert.equal(lxShadow(data({ toolUseCounts: null, durationMs: 'x' })), `${H}후보 3 · 제외 0 · 검색 ?회 · ?초`)
+    // DF — 검색 수 원천은 toolUseCounts.WebSearch 하나(searchCount 는 축이 다르다 · 폴백 금지)
+    assert.equal(lxShadow(data({ searchCount: 7, toolUseCounts: null })), `${H}후보 3 · 제외 0 · 검색 ?회 · 61초`, 'DF: searchCount 로 폴백했다')
+    for (const bad of [{ WebSearch: '4' }, { WebSearch: -1 }, { WebSearch: 1.5 }, [4], 'x']) {
+      assert.equal(lxShadow(data({ toolUseCounts: bad })), `${H}후보 3 · 제외 0 · 검색 ?회 · 61초`, `DF: 비정상 toolUseCounts ${JSON.stringify(bad)}`)
+    }
+    assert.equal(lxShadow(data({ toolUseCounts: { WebSearch: 0, WebFetch: 0, other: 1 } })), `${H}후보 3 · 제외 0 · 검색 0회 · 61초`)
     assert.equal(lxShadow(data({ exclude: ['000660'], reason: { '000660': 'r' }, excludeNames: {} })).includes('— 000660(r)'), true, '이름 없으면 티커만')
     const url = lxShadow(data({ exclude: ['000660'], reason: { '000660': 'https://evil.example/x 압수수색 http://a.b/c ftp://z/y' } }))
     assert.ok(!url.includes('://') && url.includes('[링크]') && url.includes('압수수색'), `URL 치환 실패: ${url}`)

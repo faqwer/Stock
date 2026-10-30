@@ -311,7 +311,7 @@
 | `BILLING_GUARD` | `🔍 LLM 섀도(미반영): 차단 — 구독 확인 불가 (끄려면 PREMARKET_LLM_PROVIDER=off)` |
 | 그 밖 status | `🔍 LLM 섀도(미반영): <상태 한국어>` |
 
-- `N` = `stage1Tickers.length` · `S` = `searchCount`(비정수 → `?`) · `T` = `Math.round(durationMs / 1000)`(비정수 → `?`) · 이름은 `excludeNames[t]` 가 비지 않은 문자열일 때만(아니면 티커만) · 형식이 기대와 다른 `data`(배열 아님 등)는 `bad` 줄.
+- `N` = `stage1Tickers.length` · `S` = `toolUseCounts.WebSearch`(음 아닌 정수가 아니면 → `?` · ⛔ `searchCount` 폴백 금지 — 정정 2026-10-30 `DF` · C5) · `T` = `Math.round(durationMs / 1000)`(비정수 → `?`) · 이름은 `excludeNames[t]` 가 비지 않은 문자열일 때만(아니면 티커만) · 형식이 기대와 다른 `data`(배열 아님 등)는 `bad` 줄.
 - 사유 발췌: 개행 → 공백 → `https?://\S+` → `[링크]` 치환을 **자르기 전에**(4회차 그대로) → 앞 100자(4회차 60자 → 100자: 사용자가 출처·날짜까지 보고 동의를 판정해야 한다).
 - 위치: `stage2DoneLines` 의 새 인자 `shadow`(`string | null`) — `next` 줄 바로 뒤 · blocks 분기도 같은 위치. **`null` 이면 배열이 현행 출력과 바이트 동일**(`G-Y7b ⓐ` 유지).
 - **"미반영" 을 줄 맨 앞에 둔다** — 이 줄을 *"이 종목이 빠졌다"* 로 읽으면 거짓이다. 섀도 기간의 계획은 1단계 후보 그대로다. ⛔ `🔎 뉴스 점검` 같은 M1-A 문구를 M1-S 에 쓰지 마라.
