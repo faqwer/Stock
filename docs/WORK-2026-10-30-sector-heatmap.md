@@ -193,8 +193,10 @@ G10. CSS 는 rem 직접 값 — ⛔ `--space-*` 토큰 없음(GUI 함정). 모�
 ## §6. 불변식
 
 1. **매매 경로 격리:** `engine/**` · `scripts/{build-plan,apply-plan,premarket,screen-candidates,decide-regime,market-indicators,rollover-lines,core-monthly}.mjs` 는 `sector-map` 문자열·`state/sector-map.json` 판독 **0**. `sector-map.mjs` 를 import 하는 리포 파일은 `settle-day.mjs` **하나**.
+   > ⓘ `DI` 가 개정 — [`DI` 스펙](WORK-2026-11-01-di-web-sector-tab.md) §7 불변식 1(`engine/` 허용 파일 3개 · 웹 전파).
 2. **실패는 정산을 막지 않는다:** settle-day exit code·스냅샷·캔들·유니버스·채점·종가 대조 결과 불변. 지도 실패 = 그날 지도 없음(옛 파일 + `오늘 자료 아님` 배지) + 로그 경고.
 3. **KIS 는 하루 최대 1건**(업종 띠) · 데몬 생존 시 0건 · 마스터/종목 0 이면 0건(테스트 격리 — 임시 데이터 루트에서 settle-day 를 돌리는 기존 게이트가 네트워크를 타지 않는다).
+   > ⓘ `DI` 가 개정 — [`DI` 스펙](WORK-2026-11-01-di-web-sector-tab.md) §7 불변식 2(장후 ≤ 1건 불변 + 장중 ≤ 10건/일 · guest 임대).
 4. **종가 판정은 `closeOf` 하나** — 사본 0.
 5. **`cache/master/` 쓰기 0** · 마스터 다운로드 0.
 6. **`gui/main` 의 KIS 접촉 0 · state 쓰기 0.**

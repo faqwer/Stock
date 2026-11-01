@@ -93,6 +93,7 @@ LLM은 **판단이 필요한 곳에만** 쓴다. 반복·계산·감시는 전�
 > **에이전트 4개(`market-regime-analyst`·`stock-screener`·`fundamental-analyst`·`trade-strategist`)는 정의 파일만 남아 있고 정례 호출이 없다** — 룰이 판정을 거부했거나 테마·맥락 판단이 필요할 때 **사용자가 수동 호출하는 에스컬레이션 경로**다(§2.3). 그 산출물도 `apply-plan` 의 검증 게이트를 그대로 지난다. 정의 파일은 **존재만으로 토큰을 쓰지 않는다**(스폰 시에만 비용이 든다). ⛔ 이 표를 근거로 에이전트 정의를 지우지 마라.
 >
 > ⚠️ **이 스펙의 실제 제약은 LLM 이 아니라 KIS 초당 호출 한도(§5.3)다.** 장전 룰 파이프라인은 하루 **약 205~295건**을 쓴다(1단계 약 183건(예산 정렬용 주문가능현금 1건 포함 · `CV`) + 재무 워밍 0~90건 + 2단계 ≤22건(일시 오류 재시도 시 실패 종목당 +1 · 정규장 세션 확인 `build-plan`·`apply-plan` 각 1건 — 조회 실패 재시도 시 각 +1 · 시세 조회 후보 0건이면 0 · `BA`) · 주문가능현금 일시 오류 시 `build-plan`·`apply-plan` 각 +1). **KIS 일시 장애일에만** 자동 1단계가 61초 간격으로 마감(2단계 발화 − 1회 편성 상한)까지 재시도해 **최악 +154건/일**(실패 시도 1회 ≤ 7건 × 22회 · `BH` · 정상일 +0)이다.
+> 장중 표시용 섹터 지도(`DI` · §4.10)는 **≤ 10건/일**(2장 × (멀티종목 시세 ⌈대상/30⌉회 + 업종 띠 1회) · 대상 99 기준 · 전부 guest 임대 · 재시도 0 · 2026-11-01 제0원칙 승인 U1 — 호출 수를 늘리는 변경은 별도 승인).
 
 > **이 표는 예산 대상 호출만 담는다.** 개발 5역할(`trading-planner`·`trading-engineer`·`code-reviewer`·`dashboard-designer`·`git-release-manager`)이 개발 세션에서 쓰는 호출은 장전·장중 예산 합계에 들지 않는다 — `git-release-manager` 는 **장후 커밋·배포 호출만** 예산 대상이라 위 표에 있다(운영규칙 6 이 그것을 사용자 요청 시로 묶는다). **모델의 소유자는 `.claude/agents/<이름>.md` frontmatter 의 `model:` 하나다** — 이 문서에서 모델 값을 담는 곳은 **위 표의 `모델` 칸뿐이고**(예산 산정에 단가가 필요하다), 그 밖에는 사본을 만들지 마라(드리프트 원천이 된다).
 
@@ -528,7 +529,8 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 
 ### 4.10 `state/sector-map.json` — 섹터 지도 (후보 `DH` · 표시 전용)
 
-GUI "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 띠(`schema: 1` · 단일 파일 · 매일 덮어씀 · 이력 없음 · 드라이런 축 없음). **쓰기는 `scripts/sector-map.mjs::runSectorMap` 하나**(`settle-day.mjs` 끝 블록 · 원자적 `writeJSON`) · 판독은 `gui/main/sectorMap.ts` 하나. **매매 경로(`engine/`·`build-plan`·`apply-plan` 등)는 0줄 읽는다**(`G-DH1`). 분류 = 종목마스터(`cache/master/kospi_code.mst.zip` · 읽기만) 중분류 우선·대분류 폴백 + KOSPI200 섹터(R0-1 승인 이름표) · 칸 크기 = 상장주수(천주)×1000×D 마지막 종가 · 등락률 = `closeOf` 가 `CANDLE` 일 때만(아니면 `null`+`closeReason`). 생략 규칙: 정산일≠오늘·휴장일·마스터 없음·포함 종목 0 → 파일 무접촉. 필드·경고 코드 닫힌 집합은 [스펙](WORK-2026-10-30-sector-heatmap.md) §4 C 가 소유한다.
+GUI "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 띠(`schema: 1` · 단일 파일 · 매일 덮어씀 · 이력 없음 · 드라이런 축 없음). **쓰기 주체는 2곳 · 같은 파일 한 장 덮어쓰기** — 장후 `scripts/sector-map.mjs::runSectorMap`(`settle-day.mjs` 끝 블록 · `phase: 'CLOSE'`)과 장중 `runSectorMapIntraday`(`--intraday EARLY|JUST_CLOSED` · GUI 장중 슬롯(`DI-3`)이 KIS 임대 guest 로 spawn · `DI`). 원자적 `writeJSON` 1지점(`writeSectorDoc`) · 판독은 `gui/main/sectorMap.ts` 하나. **매매 경로(`engine/`·`build-plan`·`apply-plan` 등)는 0줄 읽는다**(`G-DH1`). 분류 = 종목마스터(`cache/master/kospi_code.mst.zip` · 읽기만) 중분류 우선·대분류 폴백 + KOSPI200 섹터(R0-1 승인 이름표) · 칸 크기 = 상장주수(천주)×1000×D 마지막 종가 · 등락률 = `closeOf` 가 `CANDLE` 일 때만(아니면 `null`+`closeReason`). 생략 규칙: 정산일≠오늘·휴장일·마스터 없음·포함 종목 0 → 파일 무접촉. 필드·경고 코드 닫힌 집합은 [스펙](WORK-2026-10-30-sector-heatmap.md) §4 C 가 소유한다.
+**장중 2장(`DI` · [스펙](WORK-2026-11-01-di-web-sector-tab.md) §4) — `schema: 1` 유지 · 필드 추가만:** `phase`(`EARLY` | `JUST_CLOSED` | `CLOSE` · 부재 = `CLOSE`) · `priceAt`(장중 2장만 · 시세 조회 시각 ISO) · `closeReason` 에 `NOT_LIVE`(시가 미형성 — `quoteIsLive` 승계 `inter2_oprc > 0`) · 경고 코드 `NOT_LIVE`. 장중 칸 크기 = 상장주수×현재가 · 등락률 = (현재가 − 전일 종가)/전일 종가 · 장중 `close` 는 그 시각 관측 현재가다(필드 이름은 호환용 — ⛔ `JUST_CLOSED` 값을 "종가" 로 부르지 마라 · U6). 허용 구간 = `EARLY` 는 정규장(`isRegularSession`) · `JUST_CLOSED` 는 `CLOSED` ∧ `DAEMON_END_HHMM` 전 — 밖·guest 아님·묶음 검증 실패(행 수·티커 순서·HTTP·`rt_cd`·타임아웃)·전 종목 미라이브 = KIS 를 더 부르지 않고 **파일 무접촉**(직전 지도 유지 · 알림 0).
 
 ---
 
@@ -553,7 +555,8 @@ GUI "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 띠(`
 | 잔고 조회 | `/uapi/domestic-stock/v1/trading/inquire-balance` | `VTTC8434R` | `TTTC8434R` |
 | 주문 체결 조회 | `/uapi/domestic-stock/v1/trading/inquire-daily-ccld` | `VTTC8001R` | `TTTC8001R` |
 | 매수가능(주문가능현금) 조회 | `/uapi/domestic-stock/v1/trading/inquire-psbl-order` | `VTTC8908R` | `TTTC8908R` |
-| 업종별 지수 시세(섹터 지도 띠 · 장후 1건/일 · `DH`) | `/uapi/domestic-stock/v1/quotations/inquire-index-category-price` | `FHPUP02140000` | 동일 |
+| 업종별 지수 시세(섹터 지도 띠 · 장후 1건/일 · `DH` + 장중 2건/일 · `DI`) | `/uapi/domestic-stock/v1/quotations/inquire-index-category-price` | `FHPUP02140000` | 동일 |
+| 관심종목(멀티종목) 시세(섹터 지도 장중 · 1회 ≤ 30종목 · 연속조회 없음 · `DI`) | `/uapi/domestic-stock/v1/quotations/intstock-multprice` | `FHKST11300006` | 동일 |
 
 `inquire-balance`는 한 번에 **실전 50건·모의 20건**까지만 돌려주고 나머지는 연속조회다. 규약(2026-08-04 실측 + KIS 공식 예제 `examples_llm/domestic_stock/inquire_balance`): 요청 헤더 `tr_cont`는 최초 공백·다음 페이지부터 `'N'`, 응답 헤더 `tr_cont`가 `'F'`/`'M'`이면 다음 페이지가 있고 `'D'`/`'E'`면 마지막이다(모의계좌 단일 페이지 실측값 `'E'`). 다음 요청의 `CTX_AREA_FK100`/`CTX_AREA_NK100`은 **응답 본문의 동명 필드**(100자 공백 패딩)를 그대로 되돌려준다. `getBalance`는 페이지마다 limiter를 지나고 **상한 5페이지를 넘으면 throw한다** — 잘린 목록으로 잔고 대조(§9-8)를 하면 다음 페이지의 종목이 유령 포지션으로 오분류된다.
 
