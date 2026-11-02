@@ -3,11 +3,14 @@ import { useSectorMap } from '../../hooks/useSectorMap'
 import {
   NONE_KEY,
   capText,
-  closeReasonText,
   heatOf,
   layoutGroups,
+  kstHHMM,
   pctText,
+  phaseLabel,
+  phaseOf,
   sortBand,
+  unverifiedText,
   type GroupBox,
   type HeatTone,
   type StockCell,
@@ -40,7 +43,7 @@ function heatStyle(pct: number | null) {
 /**
  * 섹터 탭 — KOSPI100 업종별 트리맵(칸 크기 = 시가총액 · 색 = 당일 등락률) + KOSPI 업종 지수 띠 (후보 DH).
  *
- * 표시 전용이다 — 매매 판정 축은 이 데이터를 읽지 않는다. 장후 하루 1회 종가 기준(`state/sector-map.json`).
+ * 표시 전용이다 — 매매 판정 축은 이 데이터를 읽지 않는다. 하루 3장(장 초반 · 장 마감 직후 · 장후 종가 · `state/sector-map.json` · 후보 DI) — 시점은 문서의 `phase` 가 말한다.
  * 안전 표시는 `TabShell` 고정 헤더가 소유한다 — 여기에 달지 않는다. 거래일·장 국면 판정도 두지 않는다(AH):
  * 기준일이 오늘이 아니면 배지만 켠다.
  * 드릴다운: 전체(K200 섹터 11종 안에 종목 칸) → 섹터 클릭 → KRX 업종 소묶음 → 종목 칸. 상태는 로컬(저장 안 함).
@@ -150,6 +153,8 @@ export default function SectorHeatmap() {
   }, [data, size, activeSel, rem, k200Name, krxName])
 
   const band = useMemo(() => (data?.band ? sortBand(data.band) : null), [data])
+  // 후보 DI W1 — 시점은 문서가 소유한다(⛔ 시각으로 추론하지 마라).
+  const phase = phaseOf(data)
   const hasMap = !!data && data.stocks.some((s) => s.marketCapKRW > 0)
 
   const tip = (s: SectorMapStock) =>
@@ -157,7 +162,7 @@ export default function SectorHeatmap() {
       `${s.name}(${s.ticker})`,
       k200Name(s.k200),
       s.krx ? krxName(s.krx) : UNCLASSIFIED,
-      s.changePct == null ? `종가 미검증(${closeReasonText(s.closeReason)})` : pctText(s.changePct),
+      s.changePct == null ? unverifiedText(phase, s.closeReason) : pctText(s.changePct),
       `시총 ${capText(s.marketCapKRW)}`,
     ].join(' · ')
 
@@ -234,7 +239,7 @@ export default function SectorHeatmap() {
             ? '불러오는 중...'
             : error
               ? `섹터 지도를 읽지 못했습니다: ${error}`
-              : '섹터 지도가 아직 없습니다 — 장후 정산이 끝나면 생깁니다'}
+              : '섹터 지도가 아직 없습니다 — 장 초반 또는 장후 정산이 끝나면 생깁니다'}
         </div>
       </section>
     )
@@ -245,9 +250,13 @@ export default function SectorHeatmap() {
     <section className={styles.wrap}>
       {/* ① 기준일 줄 */}
       <div className={styles.asOf}>
-        <span>기준일 {data.asOfDate} (장후 종가)</span>
+        <span>
+          기준일 {data.asOfDate} · {phaseLabel(phase, kstHHMM(data.priceAt))}
+        </span>
+        {/* 한 번 읽은 뒤 갱신이 실패하면 옛 지도를 그대로 두고 실패만 알린다(조용히 옛 값이 남지 않게). */}
+        {error && <span className={styles.empty}>갱신 실패: {error}</span>}
         {stale && (
-          <span className={styles.staleBadge} title="이 지도는 오늘 장후 정산 결과가 아닙니다">
+          <span className={styles.staleBadge} title="이 지도는 오늘 자료가 아닙니다">
             오늘 자료 아님
           </span>
         )}
@@ -326,5 +335,5 @@ export default function SectorHeatmap() {
 /** 업종 띠가 없는 이유 — 산출물 경고 중 BAND_* 의 메시지를 그대로 쓴다. */
 function bandWhy(data: SectorMapFile): string {
   const w = (data.warnings ?? []).filter((x) => x.code.startsWith('BAND_'))
-  return w.length > 0 ? w.map((x) => x.message).join(' · ') : '이번 정산에서 받지 못했습니다'
+  return w.length > 0 ? w.map((x) => x.message).join(' · ') : '이번 지도에서 받지 못했습니다'
 }

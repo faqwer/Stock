@@ -26877,7 +26877,8 @@ function bkAssertBody(body, name, { trade = false } = {}) {
           }
           // 예외 — 섹터 탭(2026-10-30 사용자 요청 · 후보 DH · 섹터 탭 한정): 이 파일 하나의 keyframes 3종·animation 규칙 4곳뿐.
           //   트리맵 줌(transform·opacity)·업종 띠 마키(transform) · reduce 블록은 전부 `animation: none` — 다른 파일로 번지지 않는다(아래 else 가 그대로 잡는다).
-          if (rel === 'gui/renderer/src/shared/components/SectorHeatmap.module.css') {
+          //   후보 DI W4 — 웹 섹터 탭 사본(`frontend/src/components/SectorHeatmap.module.css`)도 같은 화면이라 같은 허용을 받는다(정확히 2파일 · 규칙 동일).
+          if (rel === 'gui/renderer/src/shared/components/SectorHeatmap.module.css' || rel === 'frontend/src/components/SectorHeatmap.module.css') {
             // 키프레임은 허용 목록 — 각 프레임의 선언 속성이 허용 집합의 부분집합이고 비어 있지 않다(min-width·inset 등은 빨강)
             const KF = { sectorZoomIn: ['opacity', 'transform'], sectorZoomOut: ['opacity', 'transform'], sectorMarquee: ['transform'] }
             for (const [k, allow] of Object.entries(KF)) {
@@ -31936,6 +31937,53 @@ console.log('\n후보 DI-3 — 섹터 지도 장중 트리거 (G-DI13 · G-DI16 
     assert.equal(di3.parseSectorResult('SECTOR_MAP_RESULT {bad'), null)
   })
 }
+
+// ── 후보 DI-4 — 화면(GUI 시점 표시 · 웹 섹터 탭) · 값은 scripts/test-sector-heatmap-parity.mjs(두 사본 동치) · 판정은 exit code
+console.log('\n후보 DI-4 — 섹터 화면 (G-DI14 · G-DI15 · G-DI18 라벨 · G-DI8 렌더러)')
+for (const [id, label] of [['DI14', 'G-DI14 ★ 두 사본 동치(squarify·weightedChangePct·phaseOf·phaseLabel·closeReasonText)'], ['DI8', 'G-DI8 (렌더러) phaseOf — 부재·모르는 값 = CLOSE'], ['DI18', 'G-DI18 ★ (라벨) JUST_CLOSED 라벨 "종가" 0 · CLOSE = 장후 종가']]) {
+  check(`${label} (test-sector-heatmap-parity --only ${id})`, () => {
+    const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'test-sector-heatmap-parity.mjs'), '--only', id], { encoding: 'utf8', timeout: 60_000 })
+    assert.equal(r.status, 0, `exit ${r.status}: ${(r.stderr || r.stdout).slice(0, 600)}`)
+  })
+}
+check('G-DI15 ★ 웹 섹터 탭 — radar 바로 뒤 · 훅이 탭 컴포넌트 안 · sector_map 쓰기·구독 0 · data-no-drag-scroll · 60vh→60dvh · 호버는 (hover: hover) 안 · 토큰 색 · hex 0 · reduce 정지 · 고정 요소 0', () => {
+  const rd = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const main = strip(rd('frontend', 'src', 'routes', 'Main.tsx'))
+  const keys = [...main.matchAll(/\bkey: '([a-z]+)'/g)].map((m) => m[1])
+  const ri = keys.indexOf('radar')
+  assert.ok(ri >= 0 && keys[ri + 1] === 'sector', `tabs 순서: ${keys.join(',')}`)
+  assert.match(main, /key: 'sector',\s*label: '섹터',\s*render: \(\) => <SectorHeatmap client=\{client\} \/>/, '섹터 탭 정의가 다르다')
+  assert.ok(!/useSectorMap\(/.test(main), 'Main.tsx 가 섹터 훅을 부른다(탭 밖 폴링)')
+  const tsx = strip(rd('frontend', 'src', 'components', 'SectorHeatmap.tsx'))
+  assert.match(tsx, /const \{ data, loading, error \} = useSectorMap\(client\)/, '훅이 탭 컴포넌트 안에 없다')
+  assert.equal((tsx.match(/data-no-drag-scroll/g) ?? []).length, 2, '트리맵·마키 루트에 data-no-drag-scroll 이 없다')
+  assert.match(tsx, /phaseLabel\(phase, kstHHMM\(data\.priceAt\)\)/, '기준 줄이 phaseLabel 을 쓰지 않는다')
+  assert.match(tsx, /unverifiedText\(phase, s\.closeReason\)/, '회색 칸 툴팁이 시점별 문구를 쓰지 않는다')
+  const hook = strip(rd('frontend', 'src', 'hooks', 'useSectorMap.ts'))
+  assert.match(hook, /c\.from\('sector_map'\)\.select\('doc'\)\.eq\('id', 1\)\.maybeSingle\(\)/)
+  assert.match(hook, /SECTOR_POLL_MS = 60_000/)
+  for (const f of [hook, tsx]) assert.doesNotMatch(f, /channel\(|postgres_changes|\.insert\(|\.update\(|\.upsert\(|\.delete\(/, '섹터 경로에 구독·쓰기')
+  const css = rd('frontend', 'src', 'components', 'SectorHeatmap.module.css')
+  const cs = strip(css)
+  assert.match(cs, /height: max\(28rem, 60vh\);\s*height: max\(28rem, 60dvh\);/, 'vh 폴백 뒤 dvh 가 아니다')
+  assert.doesNotMatch(cs, /#[0-9a-fA-F]{3,8}\b/, 'hex 색')
+  assert.match(cs, /var\(--color-up\)/)
+  assert.match(cs, /var\(--color-down\)/)
+  assert.doesNotMatch(cs, /position:\s*fixed/, '고정 요소(safe-area 미동반)')
+  // 호버 규칙은 전부 (hover: hover) 블록 안 — 블록을 걷어낸 나머지에 :hover 0
+  const outside = cs.replace(/@media \(hover: hover\) \{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '')
+  assert.ok(cs.includes('@media (hover: hover)'), '(hover: hover) 블록이 없다')
+  assert.doesNotMatch(outside, /:hover/, '(hover: hover) 밖에 호버 규칙')
+  assert.match(cs, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?animation: none;/, 'reduce 시 정지가 없다')
+  // GUI ⊇ 웹 — GUI 에도 같은 섹터 탭이 있다(DH)
+  assert.ok(existsSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'shared', 'components', 'SectorHeatmap.tsx')))
+  const gtsx = strip(rd('gui', 'renderer', 'src', 'shared', 'components', 'SectorHeatmap.tsx'))
+  assert.match(gtsx, /phaseLabel\(phase, kstHHMM\(data\.priceAt\)\)/, 'GUI 기준 줄이 시점 라벨을 쓰지 않는다(GUI ⊇ 웹)')
+  assert.match(gtsx, /unverifiedText\(phase, s\.closeReason\)/)
+  // W1 — 렌더러가 시점을 시각으로 추론하지 않는다(시점 = 문서 phase · 날짜 비교는 기존 kstToday 배지뿐)
+  for (const [name, f] of [['웹', tsx], ['GUI', gtsx]]) assert.doesNotMatch(f, /new Date\(|getHours|getMinutes|kstNow|Date\.now\(/, `${name} SectorHeatmap.tsx 가 시각을 읽는다(시점 추론 금지)`)
+})
 
 // ── 후보 DH — GUI 쪽 게이트(G-DH10~DH14) — 값·소스 단언은 scripts/test-sector-heatmap.mjs 가 갖는다 · 판정은 exit code
 for (const id of ['DH10', 'DH11', 'DH12', 'DH13', 'DH14']) {

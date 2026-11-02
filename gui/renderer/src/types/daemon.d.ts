@@ -554,6 +554,10 @@ export interface SectorMapBandRow {
 
 export interface SectorMapFile {
   schema: 1
+  /** 후보 DI — 시점. 부재 = 'CLOSE'(DI 이전 파일 · 화면은 `phaseOf` 로만 읽는다). */
+  phase?: 'EARLY' | 'JUST_CLOSED' | 'CLOSE'
+  /** 장중 2장만 — 첫 시세 호출 직전 시각(ISO). */
+  priceAt?: string
   asOfDate: string
   generatedAt: string
   source: { masterMTime: string | null; bandAt: string | null }

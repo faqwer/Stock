@@ -63,9 +63,42 @@ const CLOSE_REASON_KO: Record<string, string> = {
   NO_TODAY_BAR: '오늘 봉 없음',
   COLLECTED_EARLY: '장 마감 전 수집',
   COLLECTED_LATE: '16:00 이후 수집',
+  NOT_LIVE: '시가 미형성',
 }
 export function closeReasonText(code: string | null): string {
   return (code != null && CLOSE_REASON_KO[code]) || '사유 불명'
+}
+
+// ── 시점 (후보 DI · 스펙 §6 W1·W2) ───────────────────────
+// ⛔ 시점을 시각으로 추론하지 마라 — 문서의 `phase` 가 소유한다. ⛔ 장중 2장 문구에 공식 마감 가격을 뜻하는 낱말 0(U6).
+// ⚠️ 웹 사본 `frontend/src/lib/sectorHeatmap.ts` 와 같은 시그니처·같은 출력(`test-sector-heatmap-parity` 가 잠근다).
+
+export type SectorPhase = 'EARLY' | 'JUST_CLOSED' | 'CLOSE'
+
+/** 문서의 시점 — 닫힌 집합 밖·부재(DI 이전 파일)는 `CLOSE`. */
+export function phaseOf(doc: { phase?: unknown } | null | undefined): SectorPhase {
+  const p = doc?.phase
+  return p === 'EARLY' || p === 'JUST_CLOSED' || p === 'CLOSE' ? p : 'CLOSE'
+}
+
+/** ISO 시각 → KST `HH:MM`(형식 변환일 뿐 달력 판정 아님). 해석 불가 → null. */
+export function kstHHMM(iso: string | null | undefined): string | null {
+  if (typeof iso !== 'string' || iso === '') return null
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return null
+  return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d)
+}
+
+/** 기준 줄의 시점 라벨. `hhmm` 은 `priceAt` 의 KST 표기(없으면 시각 생략). */
+export function phaseLabel(phase: SectorPhase, hhmm: string | null): string {
+  if (phase === 'EARLY') return hhmm ? `장 초반 ${hhmm}` : '장 초반'
+  if (phase === 'JUST_CLOSED') return hhmm ? `장 마감 직후(${hhmm} 관측)` : '장 마감 직후(관측)'
+  return '장후 종가'
+}
+
+/** 회색 칸 툴팁 — 장중 2장은 `시세 미확인(사유)` · 장후는 기존 `종가 미검증(사유)`. */
+export function unverifiedText(phase: SectorPhase, code: string | null): string {
+  return `${phase === 'CLOSE' ? '종가 미검증' : '시세 미확인'}(${closeReasonText(code)})`
 }
 
 /** 업종 띠 정렬 — 등락률 내림차순 · null 은 끝 · 동률은 코드 오름차순. */

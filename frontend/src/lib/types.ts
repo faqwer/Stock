@@ -298,3 +298,44 @@ export interface Signal {
   entered: boolean | null
   outcome_at: string | null
 }
+
+/**
+ * 섹터 지도 (후보 DI · `sector_map.doc` · `0035`) — `state/sector-map.json` 문서 그대로(`schema: 1`).
+ * GUI 사본 `gui/renderer/src/types/daemon.d.ts::SectorMapFile` 과 같은 모양. 표시 전용.
+ */
+export interface SectorMapStock {
+  ticker: string
+  name: string
+  /** KOSPI200 섹터 코드(`1`~`9`·`A`·`B`·그 밖은 미분류). */
+  k200: string
+  /** KRX 지수업종 코드. null = 미분류. */
+  krx: string | null
+  marketCapKRW: number
+  close: number | null
+  /** 검증을 통과했을 때만 숫자. 아니면 null(회색). */
+  changePct: number | null
+  closeReason: string | null
+}
+
+export interface SectorMapBandRow {
+  code: string
+  name: string
+  changePct: number | null
+  tradeValueMillionKRW: number | null
+}
+
+export interface SectorMapFile {
+  schema: 1
+  /** 시점. 부재 = 'CLOSE'(화면은 `phaseOf` 로만 읽는다). */
+  phase?: 'EARLY' | 'JUST_CLOSED' | 'CLOSE'
+  /** 장중 2장만 — 첫 시세 호출 직전 시각(ISO). */
+  priceAt?: string
+  asOfDate: string
+  generatedAt: string
+  source: { masterMTime: string | null; bandAt: string | null }
+  k200Sectors: Array<{ code: string; name: string }>
+  krxSectors: Array<{ code: string; name: string }>
+  stocks: SectorMapStock[]
+  band: SectorMapBandRow[] | null
+  warnings: Array<{ code: string; count: number; message: string }>
+}

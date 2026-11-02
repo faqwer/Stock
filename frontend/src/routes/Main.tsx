@@ -9,6 +9,7 @@ import { OperatingRulesCard } from '../components/OperatingRulesCard'
 import { SafetyBanners } from '../components/SafetyBanners'
 import { SignalRadarCard } from '../components/SignalRadarCard'
 import { PnlCalendar } from '../components/PnlCalendar'
+import { SectorHeatmap } from '../components/SectorHeatmap'
 import { PortfolioBoard } from '../components/PortfolioBoard'
 import { RegimeBadge } from '../components/RegimeBadge'
 import { StatusBar } from '../components/StatusBar'
@@ -157,6 +158,13 @@ export function Main({ client, email, onSignOut, theme, onChangeTheme }: Props) 
       key: 'radar',
       label: '신호 레이더',
       render: () => <SignalRadarCard state={signals} strategies={rules.data?.strategies ?? null} />,
+    },
+    {
+      // 후보 DI — KOSPI100 섹터 지도(장 초반 · 장 마감 직후 · 장후 · 표시 전용). 조회 훅은 **탭 안**이라 이 탭을 볼 때만
+      // 60초 폴링한다(PnlCalendar 선례 · Realtime 없음). GUI 섹터 탭과 같은 화면(GUI ⊇ 웹).
+      key: 'sector',
+      label: '섹터',
+      render: () => <SectorHeatmap client={client} />,
     },
     {
       key: 'rules',
