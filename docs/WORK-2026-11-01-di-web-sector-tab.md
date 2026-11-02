@@ -1,6 +1,6 @@
 # 스펙: 웹 섹터 탭 + 하루 3장 지도 (후보 `DI`)
 
-> 상태: **✅ 판정 완료 2026-11-01(§3 Q1~Q3·Q5~Q9 전부 권고 ⓐ · 사용자 *"권고대로"* · Q4 해소) · ✅ DI-1 구현·리뷰(차단 0)·커밋 · ⏳ DI-2 → DI-3(착수 전 H4/G-BG7 확정) · DI-4**
+> 상태: **✅ 판정 완료 2026-11-01(§3 Q1~Q3·Q5~Q9 전부 권고 ⓐ · 사용자 *"권고대로"* · Q4 해소) · ✅ DI-1 구현·리뷰(차단 0)·커밋 · ✅ DI-2 구현·리뷰(차단 0 · 권고 5 반영)·커밋(2026-11-02 · 마이그레이션 `0035` · 두 PC 같은 날 배포) · ⏳ DI-3(착수 전 H4/G-BG7 확정) · DI-4**
 > 계기: 사용자 지시 *"web 에서도 섹터 탭 추가"*(2026-10-30) + 확장 *"하루 3장 지도"*(2026-10-30) · 착수 지시 *"승인 · 스펙 작성해"*(2026-11-01) · 2회차 판정 *"13:00 장중 지도를 장 마감 직후 · 데몬 종료 직전 지도로 교체"*(2026-11-01)
 > 입력 정본: 백로그 [`DI`](WORK-NEXT-backlog.md) 절(데이터 경로 판정 ⓓ · 1·2차 실측 · 원인 확인 · 부수 관측) · 형식 선례: [`DH` 스펙](WORK-2026-10-30-sector-heatmap.md)
 > 실측 프로브: `scripts/analysis/market-cap-probe.mjs`(기각 근거) · `scripts/analysis/multprice-probe.mjs`(채택 근거)
@@ -309,6 +309,7 @@ W6. **순수 함수 두 사본:** `treemap.ts`(`squarify`) · `sectorHeatmap.ts`
 | DI-2 | §5 마이그레이션 · 미러 · 데몬(E·F·G · 종료 직전 확인 포함) · SystemDesign 1행 · G-DI9~12 · G-DI17 · `G-DH1` 개정 · **DI-1 리뷰 권고: `DAEMON_END_HHMM` 리터럴을 `engine/calendar.mjs` 로 이동 · `daemon.mjs` 는 import·재export**(리터럴 이동만 · settle-day/장중 자식이 daemon 그래프를 끌지 않게 · `sector-map.mjs` 의 동적 import 2곳을 calendar 정적 import 로 교체 · 그 문자열을 grep 하는 기존 게이트 확인) | trading-engineer |
 | DI-3 | §6 H 트리거 ① ②·상호 배제(`sectorIntraday.ts`·`premarket.ts` getter/가드·`index.ts`) · G-DI13 · G-DI16 · G-DI18(GUI main 쪽) · **DI-1 이연분: G-DI4 의 `sectorIntraday.ts` 리터럴 대조** · ⚠️ **착수 전 기획 확정: H4 `'KIS_LIMITER_ROLE'` TS 사본 대 기존 `G-BG7`(리터럴은 `limiter.mjs` 하나) 충돌** — DI-1 리뷰 권고 = G-BG7 허용 목록을 정확히 2개(`engine/kis/limiter.mjs`·`gui/main/sectorIntraday.ts`)로 · `deepEqual` 형태와 `test-*` 제외 유지 · G-DI4 가 TS 값 = `LIMITER_ROLE_ENV` 대조(G-BG14 선례) | trading-engineer |
 | DI-4 | §6 W — GUI 렌더러 시점 표시·툴팁 · 웹 사본·훅·컴포넌트·탭·모바일 · 3테마 대비 · G-DI14~15 · G-DI18(라벨 값) · **DI-1 이연분: G-DI8 의 렌더러 `phaseOf`** | dashboard-designer |
+| DI-2 기록 | ✅ 2026-11-02 · 리뷰 차단 0 · 권고 반영: ① 테이블 캐시 미반영 404(PGRST205)는 `SCHEMA_CACHE_RETRY.tries` 회까지 슬롯 유지(다음 드레인 재전송 · sleep 0 · 0035 를 막 적용한 날의 정상 상태) ② 종료 드레인 4xx 경고는 원격 미전송(수용 · 주석) ③ G-DI10 소스 단언(블록 위치·맨 끝·schemaVersion 배선) 추가 ④ 일시 실패 로그 스로틀(1회·10회마다) ⑤ `w-pool-study` 주석 정정. ⓘ `DAEMON_END_HHMM` 리터럴 소유 = `engine/calendar.mjs`(daemon.mjs 재export). 역주입 확인: G-DI9(CB mtime 리셋 제거) · G-DI10(rethrow · 캐시 미스 분기 제거) · G-DI17(④ 를 stopMirror 뒤로) 전부 빨강 | — |
 | 리뷰 | 단계마다. **DI-2 는 `engine/` 변경(종료 경로 포함)이라 차단 등급 전부**(`race:` CB 리셋·코얼레싱·종료 드레인 · `atomic:` · `ratelimit:` · `secret:` URL 노출 · `bug:` 드레인 볼모·종료 지연) · DI-1·3 은 `ratelimit:`·`guess:`(종가 오표기)·`race:`(임대 상호 배제) 중심 | code-reviewer |
 | 커밋 | 사용자 요청 시 · 커밋 때 실측 대장 ② 에 `DI` 행(§9) 추가 · DI-2 커밋은 **두 PC 같은 날 배포**(데몬이 마이그레이션을 적용한다) | git-release-manager |
 

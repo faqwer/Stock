@@ -82,7 +82,7 @@ node scripts/test-gate.mjs                # 1082건(2026-10-29 · G-AT4 ⓕ 추�
                                           #   Node 하한 22.13+/23.2+ (G-AT1 ⓓ 가 node:module.stripTypeScriptTypes 를 쓴다)
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
                                           #   ⚠️ Linux(클라우드 컨테이너)에서는 O-3 "손자도 남지 않는다" 1건이 항상 ❌ — 환경 차이(아래 CLAUDE.md 함정) · 그 1건만이면 기준선이다
-node scripts/test-supabase-mirror.mjs     # 620건(2026-10-27 · G-CO1~4) (약 17초 — selftest 자식 프로세스 3회 포함)
+node scripts/test-supabase-mirror.mjs     # 653건(2026-11-02 · G-DI10) (약 17초 — selftest 자식 프로세스 3회 포함)
                                           #   [v12] signals 매핑 + [T-3 S2] 채점 순수 함수를 포함한다
 node scripts/test-operating-rules.mjs     # 28건. 선행 없음 — 운영규칙 파라미터 전개(⑤ 8전략 포함)
 node scripts/test-env-config.mjs          # 79건. 선행: npm --prefix gui run build:main

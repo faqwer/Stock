@@ -385,6 +385,8 @@ let execSqlFailFrom = Infinity
 let positionsDeleteFail = 0
 /** 후보 CD G-CD3 — 이 횟수만큼 `POST /rest/v1/orders` 를 500 으로 실패시킨다(플래그 복원 검증). */
 let ordersPostFail = 0
+/** 후보 DI-2 G-DI10 — `POST /rest/v1/sector_map` 응답 코드(200 이 아니면 그 코드로 실패 · 남은 횟수). */
+let sectorMapFail = { status: 200, left: 0 }
 /** 후보 CO — 이 횟수만큼 settings PATCH 를 400 PGRST204(컬럼 캐시 미스)로 거부한다. */
 let settingsColumnMissLeft = 0
 /**
@@ -577,6 +579,25 @@ const server = createServer((req, res) => {
       if ((newCol && stubDbVersion < 22) || badType) {
         res.writeHead(400, { 'content-type': 'application/json' })
         return res.end('{"code":"PGRST204","message":"Could not find the \'doc\' column in the schema cache"}')
+      }
+    }
+    // ★★ 후보 DI-2 — `0035` sector_map 을 흉내낸다. v35 미만이면 테이블이 없다(404 PGRST205) · 행 모양이
+    //    `id = 1` CHECK · `doc jsonb not null` · `updated_at not null` 을 어기면 400. 강제 실패 노브는 그 뒤.
+    if (req.method === 'POST' && req.url.startsWith('/rest/v1/sector_map')) {
+      if (stubDbVersion < 35) {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        return res.end('{"code":"PGRST205","message":"Could not find the table \'public.sector_map\'"}')
+      }
+      const rowsX = (() => { try { return JSON.parse(body) } catch { return null } })()
+      const okRow = (r) => r && r.id === 1 && r.doc && typeof r.doc === 'object' && !Array.isArray(r.doc) && typeof r.updated_at === 'string'
+      if (!Array.isArray(rowsX) || rowsX.length !== 1 || !okRow(rowsX[0])) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{"code":"23514","message":"sector_map row shape"}')
+      }
+      if (sectorMapFail.left > 0) {
+        sectorMapFail.left -= 1
+        res.writeHead(sectorMapFail.status, { 'content-type': 'application/json' })
+        return res.end(sectorMapFail.body ?? '{"message":"stub sector_map 강제 오류"}')
       }
     }
     // ★★ 후보 CN — strategies `no_downtrend_strategy` CHECK 를 흉내낸다(0006 · 0031 이 키 한정으로 교체).
@@ -3111,6 +3132,113 @@ console.log('[X-src] Market Pulse — 수집 스크립트 · 미러 push · sett
   ok('★ G-CO4 400 다른 코드·404 PGRST205·500 거짓',
     [E(400, '{"code":"22P02"}'), E(404, '{"code":"PGRST205"}'), E(500, 'PGRST204')].every((e) => e.isColumnCacheMiss === false))
   ok('★ G-CO4 isTransient(400 PGRST204) 는 거짓 유지 — 일시 오류로 접지 않는다', E(400, '{"code":"PGRST204"}').isTransient === false)
+}
+
+// ── ★★ 후보 DI-2 G-DI10 — 섹터 지도는 드레인 맨 끝 · 표시용 실패가 자금 데이터·종료 하트비트를 볼모로 잡지 않는다
+//    docs/WORK-2026-11-01-di-web-sector-tab.md §5 F · 스텁이 0035 테이블 부재·행 CHECK 를 흉내낸다(Z-8 교훈).
+{
+  const SM = (g, phase = 'EARLY') => ({ schema: 1, asOfDate: '2026-11-02', generatedAt: g, phase, stocks: [{ ticker: '005930' }] })
+  const posts = (from, table) => seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith(`/rest/v1/${table}`))
+  const logsWith = (from, needle) => seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_logs') && q.body.includes(needle)).length
+  const R = (d) => ({ asOfDate: d, regime: 'SIDEWAYS', confidence: 0.5 })
+  const P = (t) => ({ updatedAt: '2026-11-02T00:00:00.000Z', positions: [{ ticker: t, qty: 1, avgPrice: 1000, stopLoss: { price: 900 }, takeProfit: [] }] })
+  eq('G-DI10 sectorMapRow — v34 = null (404 를 만들지 않는다)', map.sectorMapRow(SM('a'), 34), null)
+  eq('G-DI10 sectorMapRow — 배열·null 문서 = null', [map.sectorMapRow([], 35), map.sectorMapRow(null, 35)], [null, null])
+  {
+    const r = map.sectorMapRow(SM('a'), 35)
+    ok('G-DI10 sectorMapRow — v35 = { id: 1, doc(통째), updated_at }', r && r.id === 1 && r.doc.generatedAt === 'a' && typeof r.updated_at === 'string' && Object.keys(r).length === 3)
+  }
+  const prevMode = mode
+  mode = 'ok'
+  process.env.SUPABASE_URL = `http://127.0.0.1:${port}`
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'SERVICEKEY'
+  eq('G-DI10 전제: 미러 활성', (await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })).enabled, true)
+  ok('G-DI10 전제: 스텁 DB 가 0035 이상이다', stubDbVersion >= 35, `stubDbVersion=${stubDbVersion}`)
+  // ⓐ 정상 — 코얼레싱(최신 1건) · DB 가 받는다
+  {
+    const from = seen.length
+    mirror.markSectorMap(SM('g1'))
+    mirror.markSectorMap(SM('g2'))
+    ok('G-DI10 ⓐ sector_map upsert 가 나간다', await waitFor(() => posts(from, 'sector_map').length > 0))
+    await new Promise((r) => setTimeout(r, 2600))
+    const p = posts(from, 'sector_map')
+    eq('★ G-DI10 ⓐ 코얼레싱 — 두 번 찍어도 1건 · 최신 값', [p.length, JSON.parse(p[0].body)[0].doc.generatedAt], [1, 'g2'])
+    ok('G-DI10 ⓐ on_conflict=id', p[0].url.includes('on_conflict=id'))
+  }
+  // ⓑ 4xx(영구) — 같은 드레인의 positions·regime 이 나가고 · 슬롯 폐기(재전송 0) · daemon_logs 경고 1건
+  {
+    const from = seen.length
+    sectorMapFail = { status: 400, left: 1 }
+    mirror.markPositions(P('820001'))
+    mirror.markRegime(R('2026-11-21'))
+    mirror.markSectorMap(SM('g3'))
+    ok('G-DI10 ⓑ 전제: sector_map 이 4xx 를 받았다', await waitFor(() => posts(from, 'sector_map').length > 0))
+    ok('★★ G-DI10 ⓑ 같은 드레인의 positions·regime 이 나갔다(볼모 0)',
+      posts(from, 'positions').some((q) => q.body.includes('820001')) && posts(from, 'regime').some((q) => q.body.includes('2026-11-21')))
+    ok('★ G-DI10 ⓑ daemon_logs 경고 1건', await waitFor(() => logsWith(from, '섹터 지도 push 실패') === 1), `n=${logsWith(from, '섹터 지도 push 실패')}`)
+    await new Promise((r) => setTimeout(r, 4500))
+    eq('★★ G-DI10 ⓑ 4xx 는 슬롯 폐기 — 다음 드레인에 재전송 0', posts(from, 'sector_map').length, 1)
+  }
+  // ⓒ 일시 실패(503) — 슬롯 유지 → 다음 드레인이 재전송해 받는다 · 경고 0
+  {
+    const from = seen.length
+    sectorMapFail = { status: 503, left: 1 }
+    mirror.markSectorMap(SM('g4'))
+    ok('★★ G-DI10 ⓒ transient 는 슬롯 유지 — 재전송으로 성공', await waitFor(() => posts(from, 'sector_map').length >= 2, 8000), `n=${posts(from, 'sector_map').length}`)
+    eq('G-DI10 ⓒ 재전송 본문 = 같은 지도', JSON.parse(posts(from, 'sector_map')[1].body)[0].doc.generatedAt, 'g4')
+    eq('G-DI10 ⓒ transient 는 daemon_logs 경고 0', logsWith(from, '섹터 지도 push 실패'), 0)
+  }
+  // ⓔ 테이블 캐시 미반영 404(0035 를 막 적용한 날) — 슬롯 유지 → 다음 드레인이 받는다 · 경고 0
+  {
+    const from = seen.length
+    sectorMapFail = { status: 404, left: 2, body: '{"code":"PGRST205","message":"Could not find the table \'public.sector_map\'"}' }
+    mirror.markSectorMap(SM('g6'))
+    ok('★★ G-DI10 ⓔ PGRST205 캐시 미스는 슬롯 유지 — 재전송으로 성공', await waitFor(() => posts(from, 'sector_map').length >= 3, 10000), `n=${posts(from, 'sector_map').length}`)
+    await new Promise((r) => setTimeout(r, 2600))
+    eq('G-DI10 ⓔ 성공 뒤 추가 전송 0', posts(from, 'sector_map').length, 3)
+    eq('G-DI10 ⓔ 캐시 미스는 daemon_logs 경고 0', logsWith(from, '섹터 지도 push 실패'), 0)
+  }
+  // ⓕ 소스 — drainOnce 안에서 sector_map 블록이 포착가(watchPrices) 블록 뒤 · 맨 끝 · schemaVersion 게이트는 map 이 소유
+  {
+    const src = readSrc(new URL('../engine/mirror/index.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+    const d0 = src.indexOf('async function drainOnce()')
+    const d1 = src.indexOf('\n}\n', d0)
+    const body = d0 >= 0 && d1 > d0 ? src.slice(d0, d1) : ''
+    const iW = body.indexOf('state.slots.watchPrices?.size')
+    const iS = body.indexOf('await pushSectorMap(cfg)')
+    ok('★★ G-DI10 ⓕ sector_map 전송(pushSectorMap)이 watchPrices 블록 뒤', body.length > 0 && iW > 0 && iS > iW, `iW=${iW} iS=${iS}`)
+    ok('★ G-DI10 ⓕ drainOnce 의 마지막 문장 = await pushSectorMap(cfg) (맨 끝)', iS > 0 && /^await pushSectorMap\(cfg\)\s*$/.test(body.slice(iS)))
+    eq('G-DI10 ⓕ sector_map 직접 전송은 pushSectorMap 1곳', (src.match(/'sector_map'/g) ?? []).length, 1)
+    const ps0 = src.indexOf('async function pushSectorMap(cfg)')
+    const ps = ps0 >= 0 ? src.slice(ps0, src.indexOf('\n}\n', ps0)) : ''
+    ok('★★ G-DI10 ⓕ pushSectorMap 은 다시 던지지 않는다(throw 0 · try/catch)', ps.includes("upsert(cfg, 'sector_map'") && !/\bthrow\b/.test(ps.replace(/\/\/.*$/gm, '')) && ps.includes('} catch (e) {'))
+    // orders·fills 는 pushTrades(cfg) 가 보낸다
+    for (const n of ["'positions'", "'daily_risk'", "'daemon_heartbeat'", 'pushTrades(cfg)', "'daemon_logs'"])
+      ok(`G-DI10 ⓕ ${n} 가 sector_map 앞`, body.indexOf(n) > 0 && body.indexOf(n) < iS)
+    const mk = src.slice(src.indexOf('export function markSectorMap('), src.indexOf('\n}\n', src.indexOf('export function markSectorMap(')))
+    ok('G-DI10 ⓕ markSectorMap 이 schemaVersion 을 sectorMapRow 에 넘긴다', mk.includes('sectorMapRow(doc, state.schemaVersion)'))
+  }
+  // ⓓ 종료 드레인 — sector_map 4xx 여도 positions 와 종료 하트비트(running:false)가 나가고 stopMirror 는 던지지 않는다
+  {
+    const from = seen.length
+    sectorMapFail = { status: 400, left: 1 }
+    mirror.markPositions(P('820002'))
+    mirror.markSectorMap(SM('g5', 'JUST_CLOSED'))
+    let threw = false
+    try { await mirror.stopMirror({ mode: 'paper', running: false }) } catch { threw = true }
+    ok('★★ G-DI10 ⓓ stopMirror 가 던지지 않는다', !threw)
+    ok('★★ G-DI10 ⓓ 종료 하트비트 running:false 가 나갔다',
+      seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/daemon_heartbeat') && /"running":false/.test(q.body)))
+    ok('★ G-DI10 ⓓ 같은 종료 드레인의 positions 가 나갔다', posts(from, 'positions').some((q) => q.body.includes('820002')))
+    ok('G-DI10 ⓓ 종료 드레인에 sector_map 시도 1건', posts(from, 'sector_map').length === 1)
+    const hbAt = seen.slice(from).findIndex((q) => q.url.startsWith('/rest/v1/daemon_heartbeat'))
+    const smAt = seen.slice(from).findIndex((q) => q.url.startsWith('/rest/v1/sector_map'))
+    ok('G-DI10 ⓓ sector_map 이 하트비트보다 뒤', hbAt >= 0 && smAt > hbAt)
+  }
+  sectorMapFail = { status: 200, left: 0 }
+  delete process.env.SUPABASE_URL
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY
+  mode = prevMode
 }
 
 // ---------------------------------------------------------------------------

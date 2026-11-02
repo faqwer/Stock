@@ -114,6 +114,11 @@ export function sessionPhaseByClock(date = new Date()) {
   return 'CLOSED'
 }
 
+// 데몬 정상 종료 시각(KST HHMM). 메인 루프의 종료 판정과 종가 패스의 끝이 같은 값을 본다 — 갈라지면
+// 종가 패스가 종료 뒤로 밀리거나(무의미) 종료를 KIS 조회로 늦춘다. 리터럴의 소유자는 여기 하나다 —
+// `engine/daemon.mjs` 는 재export 만 한다(후보 `DI-2` · settle-day·장중 섹터 자식이 데몬 그래프를 끌지 않게).
+export const DAEMON_END_HHMM = 1540
+
 /** 'HOLIDAY' | 'PRE_MARKET' | 'PRE_AUCTION' | 'REGULAR' | 'POST_AUCTION' | 'CLOSED' */
 export function marketPhase(date = new Date()) {
   return isTradingDay(date) ? sessionPhaseByClock(date) : 'HOLIDAY'

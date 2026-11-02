@@ -39,7 +39,7 @@ const err = (m) => process.stderr.write(`${m}\n`)
 //
 // 시각의 원천은 TS(`gui/main/premarket.ts::STAGE_TIMES[0]` 08:00 · `daemonControl.ts::AUTO_START_TIMES`
 // 08:55 · 자동 START 지연 상한 09:20 · `postmarket.ts` 15:50~22:00)라 .mjs 가 import 할 수 없고,
-// `engine/daemon.mjs::DAEMON_END_HHMM`(15:40)은 데몬 모듈 그래프 전체를 끌고 와 여기서는 리터럴로 둔다.
+// 15:40(데몬 종료)은 이 분석 스크립트의 실측 당시 리터럴로 남긴다 — 현행 원천은 `engine/calendar.mjs::DAEMON_END_HHMM`(DI-2 이후 import 가능 · 분석 도구라 미이행).
 // 장중 창을 "거래일" 이 아니라 **평일**로 거는 이유: 달력 오판일(`AW`)에도 다른 PC 데몬이 같은 앱키로
 // 돌 수 있다 — 분석 도구는 기다리는 쪽이 싸다.
 // ⛔ 우회 플래그를 만들지 마라(지시 · 같은 앱키의 limiter 는 프로세스 간 공유가 안 된다).

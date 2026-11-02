@@ -20,7 +20,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-import { isRegularSession, isTradingDay, kstParts, marketPhase } from '../engine/calendar.mjs'
+import { DAEMON_END_HHMM, isRegularSession, isTradingDay, kstParts, marketPhase } from '../engine/calendar.mjs'
 import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { httpTimeoutMs } from '../engine/httpTimeout.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
@@ -371,8 +371,7 @@ export async function runSectorMap({
   let band = null
   let bandAt = null
   let bandNames = new Map()
-  // 업종 띠는 장후 값이어야 한다(날짜 인자 없는 API = 호출 시점 값). 경계 = 데몬 정상 종료 시각 — 소유자는 daemon.mjs(⛔ 사본 금지 · DI G-DI7).
-  const { DAEMON_END_HHMM } = await import('../engine/daemon.mjs')
+  // 업종 띠는 장후 값이어야 한다(날짜 인자 없는 API = 호출 시점 값). 경계 = 데몬 정상 종료 시각 — 소유자는 calendar.mjs(⛔ 사본 금지 · DI G-DI7).
   const pid = daemonPid()
   if (pid) {
     warn('BAND_SKIPPED_DAEMON', 1, `데몬 실행 중(pid ${pid}) — 업종 지수 조회 생략(손절 감시 시세 보호)`)
@@ -421,9 +420,8 @@ export async function runSectorMapIntraday({ phase, now = new Date(), fetchImpl 
     return result('BAD_PHASE')
   }
 
-  // A2 — 시점별 허용 구간. 종료 시각은 데몬이 소유한다(⛔ 사본 금지 · 동적 import = 장후 경로에 데몬 그래프를 싣지 않는다).
+  // A2 — 시점별 허용 구간. 종료 시각의 소유자는 calendar.mjs 다(⛔ 사본 금지 · DI-2 — 데몬 그래프를 싣지 않는다).
   // JUST_CLOSED 는 `CLOSED`(거래일 · 정규장 마감 뒤)만 — 동시호가(POST_AUCTION) 값과 데몬 종료 뒤 시간외 값(U5)을 막는다.
-  const { DAEMON_END_HHMM } = await import('../engine/daemon.mjs')
   const kp = kstParts(now)
   const ph = marketPhase(now)
   const allowed = okPhase === 'EARLY' ? isRegularSession(now) : ph === 'CLOSED' && kp.hh * 100 + kp.mm < DAEMON_END_HHMM

@@ -21,7 +21,7 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { acquireAccountLock } from './accountLock.mjs'
-import { canOpenNewPosition, isListedHoliday, isTradingDay, kstParts, marketPhase, previousTradingDay } from './calendar.mjs'
+import { DAEMON_END_HHMM, canOpenNewPosition, isListedHoliday, isTradingDay, kstParts, marketPhase, previousTradingDay } from './calendar.mjs'
 import { runningRolloverPid } from './daemonPid.mjs'
 import { guardRemoteDaemon, hostIdPath, readOrCreateHostId } from './hostGuard.mjs'
 import { CLOSED_SUSPECT_MIN_TICKERS, VOLUME_CHANGE_INTERVAL_MS, createSessionWatch } from './sessionWatch.mjs'
@@ -70,6 +70,7 @@ import {
   markLog,
   markPositions,
   markRegime,
+  markSectorMap,
   markSettings,
   markStrategies,
   markTrades,
@@ -179,6 +180,8 @@ const TRADES_DAMAGE_FILE = statePath('trades-damage.json')
 // 두 모드는 애초에 동시 실행이 불가능하고(E-2), 하나여야 "마지막 세션이 어느 쪽이었나"를
 // 장후에 알 수 있다.
 const DAEMON_STATUS_FILE = statePath('daemon-status.json')
+// 후보 DI-2 — 섹터 지도(표시 전용). 데몬은 읽어서 미러로 넘기기만 한다(어떤 판정에도 입력되지 않는다 · DI §7 불변식 1).
+const SECTOR_MAP_FILE = statePath('sector-map.json')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -467,9 +470,8 @@ export function priceSaveDue({ changed, priceDirty, nowSec, lastPriceSaveSec: la
 // 마감 직후 미확정 추정). 5분 여유를 둔다 — ⛔ 시도 횟수·간격·연속 동일 확인을 더하지 마라(KIS 증가 · 제0원칙).
 // 이 값은 이제 표시·폴백용이다 — 장후 재배치의 종가 원천은 오늘 D봉(`engine/summary.mjs::closeOf`).
 export const CLOSING_PASS_START_HHMM = 1535
-// 데몬 종료 시각(KST HHMM). 메인 루프의 종료 판정과 종가 패스의 끝이 같은 값을 본다 — 갈라지면
-// 종가 패스가 종료 뒤로 밀리거나(무의미) 종료를 KIS 조회로 늦춘다.
-export const DAEMON_END_HHMM = 1540
+// 데몬 종료 시각(KST HHMM) — 리터럴의 소유자는 `engine/calendar.mjs` 다(DI-2). 기존 소비자를 위해 재export 한다.
+export { DAEMON_END_HHMM }
 const CLOSING_PASS_MAX_TRIES = 3
 const CLOSING_PASS_GAP_SEC = 30
 const closingPass = { done: false, attempts: 0, lastAttemptSec: 0 }
@@ -823,6 +825,8 @@ async function tick() {
   markHeartbeat({ activeStrategyKey, isTradingDay: isTradingDay() })
   // 장중에 장전 브리핑을 뒤늦게 돌리는 경우가 있다 — 기동 시 1회만 밀면 그 계획이 웹에 안 뜬다.
   markPlanAndRegime(regime, plan)
+  // 후보 DI-2 — 섹터 지도는 CLOSED(15:30~)에서도 여기 도달한다(② 장 마감 직후 지도가 보통 이 줄로 오른다).
+  markSectorMapIfChanged()
 
   // 1) 미체결 주문 체결 확인 (30s)
   if (now - lastResolveTick >= RESOLVE_PENDING_SEC && positionsData.positions.some(hasPendingOrder)) {
@@ -1848,6 +1852,59 @@ function markPlanAndRegime(regime, plan) {
   }
 }
 
+// 후보 DI-2 — 섹터 지도 "변경 시 재발행"(U2). mtime 이 같으면 파일을 읽지도 않는다 · 키가 같으면 보내지 않는다.
+// ⚠️ `CB` 늦은 활성 재발행은 키 **와** mtime 둘 다 지운다 — 키만 지우면 mtime 단락이 재발행을 막는다(E4).
+let lastSectorMapKey = null
+let lastSectorMapMtimeMs = null
+
+/**
+ * 동기 · 네트워크 0 · **어떤 실패도 던지지 않는다**(E2). 문서는 `markSectorMap` 인자로만 쓴다(E5).
+ * `deps` 는 게이트 주입용(G-DI9) — 운영 경로는 기본값 하나다.
+ */
+export function markSectorMapIfChanged({
+  stat = () => statSync(SECTOR_MAP_FILE),
+  read = () => readJSON(SECTOR_MAP_FILE),
+  mark = markSectorMap,
+  logLine = log,
+} = {}) {
+  try {
+    let mtimeMs
+    try {
+      mtimeMs = stat().mtimeMs
+    } catch {
+      return // 부재 포함 — 로그 0
+    }
+    if (mtimeMs === lastSectorMapMtimeMs) return
+    lastSectorMapMtimeMs = mtimeMs
+    let doc
+    try {
+      doc = read()
+    } catch (e) {
+      logLine(`섹터 지도 판독 실패(웹 전파 건너뜀 · 매매 무관): ${e?.name ?? 'Error'}`)
+      return
+    }
+    if (
+      !doc ||
+      typeof doc !== 'object' ||
+      doc.schema !== 1 ||
+      typeof doc.asOfDate !== 'string' ||
+      typeof doc.generatedAt !== 'string' ||
+      !Array.isArray(doc.stocks)
+    ) {
+      logLine('섹터 지도 형식 불일치(웹 전파 건너뜀 · 매매 무관)')
+      return
+    }
+    const key = `${doc.asOfDate}|${doc.generatedAt}|${doc.phase ?? 'CLOSE'}`
+    if (key === lastSectorMapKey) return
+    lastSectorMapKey = key
+    mark(doc)
+  } catch (e) {
+    try {
+      logLine(`섹터 지도 재발행 실패(무시 · 매매 무관): ${e?.message ?? String(e)}`)
+    } catch {}
+  }
+}
+
 function markDailyRiskIfChanged(positionsData) {
   const today = kstDate()
   const entriesCount = (positionsData?.positions ?? []).filter((p) => p.entryDate === today).length
@@ -2505,6 +2562,7 @@ async function main() {
   if (settings) markSettings(settings, strategies)
   markPositions(startupPositions)
   markPlanAndRegime(regimeRaw, loadTodayPlan())
+  markSectorMapIfChanged()
   markDailyRiskIfChanged(startupPositions)
   // 장중 재기동이면 커서 뒤에 오늘치 체결이 남아 있다. 여기서 한 번 밀지 않으면 다음 매매
   // 이벤트가 날 때까지 웹에 안 뜬다 — 조용한 오후에는 그게 장 마감까지다.
@@ -2612,11 +2670,15 @@ async function main() {
         lastRegimeKey = null
         lastPlanKey = null
         lastDailyRiskKey = null
+        // DI-2 E4 — 키와 mtime 둘 다. mtime 만 남으면 같은 파일이라 읽지도 않고 지나간다.
+        lastSectorMapKey = null
+        lastSectorMapMtimeMs = null
         try {
           markPlanAndRegime(readJSON(REGIME_FILE), loadTodayPlan())
         } catch (e) {
           log(`⚠️  미러 지연 활성 — 국면·계획 재발행 실패: ${e.message}`)
         }
+        markSectorMapIfChanged()
         if (latePos) markDailyRiskIfChanged(latePos)
         markTrades()
       } catch (e) {
@@ -2659,6 +2721,10 @@ async function main() {
   }
   // 정상 종료 경로에서만 `running=false`를 남긴다. SIGINT·크래시·정전은 남길 수 없으므로
   // 웹의 생사 판정은 `last_seen_at` 신선도가 담당한다(§9.1).
+  // 후보 DI-2 E3 ④ — 종료 직전 확인 1회(원격 STOP·15:40 두 break 가 모두 지난다). 마지막 tick 뒤에 쓰인 지도가
+  // stopMirror 의 마지막 드레인으로 나간다. 동기·무네트워크 · 던지지 않는다 — ⛔ 새 대기·재시도·별도 드레인 금지 ·
+  // ⛔ stopMirror 뒤로 옮기지 마라(드레인이 이미 끝나 있다).
+  markSectorMapIfChanged()
   await stopMirror({ mode: MODE, running: false })
   process.exit(0)
 }

@@ -23,6 +23,7 @@ import {
   MULTI_STRATEGY_SCHEMA_VERSION,
   positionRows,
   regimeRow,
+  sectorMapRow,
   settingsRow,
   signalMeta,
   signalRow,
@@ -84,10 +85,14 @@ const state = {
     heartbeat: null, // 최신 payload(시각은 전송 시점에 찍는다)
     strategies: null, // { rows } — 부팅 시 1회 + S3 편집 시(현재 미구현)
     settings: null, // 단일 행
+    sectorMap: null, // 단일 행 { id: 1, doc, updated_at } — 후보 DI-2 · 최신 1건 코얼레싱
   },
   // `AU-2` R2-7 — 이번 세션에 settings·strategies 를 push 해도 되는가. `initMirror` 가 원격을
   // 읽고 정한다. 기본 false 다: 게이트가 돌지 않았으면(미러 비활성) 어차피 guard 가 막는다.
   configPushAllowed: false,
+  // 후보 DI-2 — sector_map 드레인 블록의 실패 계수. `missingSchema` = 테이블 캐시 미반영 404 연속 횟수(상한
+  // `SCHEMA_CACHE_RETRY.tries` 까지 슬롯 유지) · `transient` = 일시 실패 연속 횟수(로그 스로틀). 성공 시 0.
+  sectorMapFails: { missingSchema: 0, transient: 0 },
   // 후보 `BT` R1 — 이 데몬 세션에서 `markPositions` 로 한 번이라도 로컬에 있었던 티커(단조 · 빼지 않는다).
   // 실거래 파티션의 positions 삭제는 이 집합 안에서만 한다 — 이 PC 가 모르는 원격 행은 다른 PC 의
   // 손절선 원천이다. `initMirror` 가 새 Set 으로 초기화한다.
@@ -132,6 +137,7 @@ export async function initMirror({ dryRun, mode, log = () => {}, schemaRetryMs =
   // 후보 `BT` R1 — 세션 = 데몬 프로세스 1회. 지난 세션의 인지 집합을 들고 가면 이 세션이 모르는
   // 원격 행을 지울 수 있다. ⛔ `activate` 로 옮기지 마라(`CB` — 재시도가 공백 중 집합을 지운다).
   state.positionTickersSeen = new Set()
+  state.sectorMapFails = { missingSchema: 0, transient: 0 }
   // 후보 `CB` — 세션 상태 초기화. 데몬은 1회 부르지만 싱글턴이라 시험이 여러 번 부른다.
   if (state.retryTimer) clearTimeout(state.retryTimer)
   state.retryTimer = null
@@ -474,6 +480,17 @@ export function markRegime(regime) {
   guard(() => {
     const row = regimeRow(regime, state.schemaVersion)
     if (row) state.slots.regime = row
+  })
+}
+
+/**
+ * 후보 DI-2 — 섹터 지도 문서 1장(표시 전용). 최신 1건만 남긴다(코얼레싱). `0035` 미만이면 행이 null 이라 버린다.
+ * 호출부(데몬)가 변경 시에만 부른다 — 여기는 매핑만.
+ */
+export function markSectorMap(doc) {
+  guard(() => {
+    const row = sectorMapRow(doc, state.schemaVersion)
+    if (row) state.slots.sectorMap = row
   })
 }
 
@@ -833,6 +850,43 @@ async function drainOnce() {
     }
 
     if (pending.size === 0) state.slots.watchPrices = null
+  }
+
+  // 후보 DI-2 — 섹터 지도(표시 전용) · ★ 포착가 블록보다도 뒤 · **맨 끝** · 던지지 않는다(아래 pushSectorMap). ⛔ 앞으로 옮기지 마라(G-DI10).
+  await pushSectorMap(cfg)
+}
+
+async function pushSectorMap(cfg) {
+  // 후보 DI-2 — 섹터 지도(표시 전용). ★ **포착가 블록보다도 뒤 · 맨 끝이다.** 앞에 두면 이 블록의 실패가
+  //   positions·orders·fills·daily_risk·종료 하트비트를 볼모로 잡는다. 그래서 **어떤 실패도 다시 던지지 않는다**:
+  //   일시 실패(`isTransient`)면 슬롯을 남겨 다음 드레인이 다시 보내고(종료 드레인이면 그날은 유실 · 다음 부팅이 갱신),
+  //   그 밖(4xx 등 영구)이면 슬롯을 버리고 `daemon_logs` 에 1건 남긴다(`[mirror]` 로그는 원격에 안 간다).
+  //   예외: 테이블 캐시 미반영 404(PGRST205)는 `0035` 를 이 부팅이 막 적용한 날의 정상 상태다(`ensureSchema` 는
+  //   `daemon_heartbeat` 로만 캐시를 기다린다 · `market-pulse.mjs`·`candles.mjs` 선례) — 상한
+  //   `SCHEMA_CACHE_RETRY.tries` 회까지는 슬롯을 남겨 **다음 드레인**이 다시 보낸다(⛔ 여기서 sleep 금지 — 종료 드레인을 늦춘다).
+  //   ⚠️ 종료 드레인의 4xx 경고는 `daemon_logs` 블록이 이미 지난 뒤라 원격에 가지 않는다(수용 · 로컬 mlog 는 남는다).
+  //   ⛔ throw 금지 · ⛔ 이 블록을 앞으로 옮기지 마라(G-DI10).
+  if (!state.slots.sectorMap) return
+  const sent = state.slots.sectorMap
+  const fails = state.sectorMapFails
+  try {
+    await upsert(cfg, 'sector_map', [sent], 'id')
+    // 후보 `CD` R1 — 보낸 것과 같을 때만 비운다. await 중 들어온 새 지도를 지우지 않는다.
+    if (state.slots.sectorMap === sent) state.slots.sectorMap = null
+    fails.missingSchema = fails.transient = 0
+  } catch (e) {
+    const cacheMiss = e instanceof MirrorError && e.isMissingSchema && fails.missingSchema < SCHEMA_CACHE_RETRY.tries
+    if (cacheMiss) {
+      fails.missingSchema += 1
+      mlog(`sector_map 테이블 캐시 미반영 — 다음 드레인에 재시도(${fails.missingSchema}/${SCHEMA_CACHE_RETRY.tries})`)
+    } else if (e instanceof MirrorError && e.isTransient) {
+      fails.transient += 1
+      if (fails.transient === 1 || fails.transient % 10 === 0) mlog(`sector_map push 일시 실패(${fails.transient}회 연속) — 다음 드레인에 재시도: ${e.message}`)
+    } else {
+      fails.missingSchema = fails.transient = 0
+      if (state.slots.sectorMap === sent) state.slots.sectorMap = null
+      markLog('warn', 'mirror', `섹터 지도 push 실패 — 웹 섹터 탭이 옛 지도에 머문다: ${e?.message ?? String(e)}`)
+    }
   }
 }
 

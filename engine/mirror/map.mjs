@@ -372,6 +372,23 @@ export function regimeRow(regime, schemaVersion = 0) {
 }
 
 // ---------------------------------------------------------------------------
+// sector_map (후보 DI-2 · 0035)
+// ---------------------------------------------------------------------------
+
+/** `0035` 가 `sector_map` 을 만든 버전. 그 미만 원격에는 싣지 않는다(404 를 만들지 않는다). */
+export const SECTOR_MAP_SCHEMA_VERSION = 35
+
+/**
+ * 섹터 지도 문서 1장 → 단일 행(`id = 1`). 문서는 통째로 jsonb 에 싣는다 — 화면이 문서 1장을 읽는다(Q6).
+ * 드라이런 축 없음(시장 사실 · `regimeRow` 와 같다). 형태 검사는 데몬 `markSectorMapIfChanged` 가 소유한다.
+ */
+export function sectorMapRow(doc, schemaVersion = 0) {
+  if (schemaVersion < SECTOR_MAP_SCHEMA_VERSION) return null
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null
+  return { id: 1, doc, updated_at: new Date().toISOString() }
+}
+
+// ---------------------------------------------------------------------------
 // strategies · settings (§④ S2)
 //
 // 로컬 SSOT (`state/strategies.json`·`state/settings.json`) 를 Supabase 미러 컬럼 shape 로

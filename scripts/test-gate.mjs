@@ -31067,10 +31067,12 @@ const walk = (dir) => {
 }
 for (const d of ['engine', 'scripts', 'gui', 'frontend']) walk(d)
 const bad = []
+// DI §7 불변식 1 — engine/ 에서 섹터 지도 문자열을 가질 수 있는 파일은 이 3개뿐(데몬 재발행 · 미러 매핑·드레인).
+const ENGINE_ALLOW = ['daemon.mjs', join('mirror', 'map.mjs'), join('mirror', 'index.mjs')].map((n) => join('engine', n))
 for (const f of files) {
   const t = readFileSync(join(root, f), 'utf8')
-  const target = f.startsWith('engine') || TARGETS.includes(f)
-  if (target && /sector-map|sectorMap/.test(t)) bad.push('판독: ' + f)
+  const target = (f.startsWith('engine') && !ENGINE_ALLOW.includes(f)) || TARGETS.includes(f)
+  if (target && /sector-map|sectorMap|sector_map/.test(t)) bad.push('판독: ' + f)
   const isTest = /^scripts[\\\\/]test-[^\\\\/]+\\.mjs$/.test(f)
   if (!isTest && f !== join('scripts', 'settle-day.mjs') && /(?:from\\s*|import\\s*\\(\\s*)['"][^'"]*sector-map\\.mjs['"]/.test(t)) bad.push('import: ' + f)
 }
@@ -31079,7 +31081,7 @@ if (bad.length) { console.error(bad.join('\\n')); process.exit(1) }
 `
   const dhScan = (root) => spawnSync(process.execPath, ['--input-type=module', '-e', DH_ISOLATION_SCAN, root], { encoding: 'utf8', timeout: 30_000 })
 
-  check('G-DH1 ★★ 매매 경로 격리 — engine/·판정 스크립트 8종의 sector-map 판독 0 · import 는 settle-day 하나 · 역주입 2건이 exit≠0', () => {
+  check('G-DH1 ★★ 매매 경로 격리(DI 개정) — engine/(허용 3파일 밖)·판정 스크립트 8종의 sector-map 판독 0 · import 는 settle-day 하나 · 역주입 3건이 exit≠0', () => {
     const ok = dhScan(REPO_ROOT_PATH)
     assert.equal(ok.status, 0, `리포가 격리 스캔을 통과하지 못했다: ${ok.stderr}`)
     const root = mkdtempSync(join(tmpdir(), 'dh-iso-'))
@@ -31097,6 +31099,10 @@ if (bad.length) { console.error(bad.join('\\n')); process.exit(1) }
       // ⓑ 대상 밖 파일의 import
       writeFileSync(join(root, 'scripts', 'fetch-candles.mjs'), "import { runSectorMap } from './sector-map.mjs'\n" + dhRead('scripts', 'fetch-candles.mjs'))
       assert.notEqual(dhScan(root).status, 0, 'settle-day 밖의 sector-map import 를 잡지 못했다')
+      writeFileSync(join(root, 'scripts', 'fetch-candles.mjs'), dhRead('scripts', 'fetch-candles.mjs'))
+      // ⓒ (DI-2) engine/risk.mjs 에 판독 1줄 — 허용 3파일 밖 engine/ 은 여전히 0
+      writeFileSync(join(root, 'engine', 'risk.mjs'), dhRead('engine', 'risk.mjs') + "\nconst sm = readJSON(statePath('sector-map.json'))\n")
+      assert.notEqual(dhScan(root).status, 0, 'engine/risk.mjs 의 sector-map 판독을 잡지 못했다')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -31640,8 +31646,11 @@ console.log('@@' + JSON.stringify(out))
       assert.equal(JSON.parse(readFileSync(join(root, 'state', 'sector-map.json'), 'utf8')).phase, 'JUST_CLOSED')
     } finally { rmSync(root, { recursive: true, force: true }) }
     assert.ok(!/\b1540\b/.test(dhSrc), 'sector-map.mjs 에 1540 리터럴 사본')
-    assert.ok(diBody(dhSrc, DI_INTRADAY_SIG).includes("const { DAEMON_END_HHMM } = await import('../engine/daemon.mjs')"), 'DAEMON_END_HHMM 을 데몬에서 가져오지 않는다')
-    assert.ok(diBody(dhSrc, 'export async function runSectorMap(').includes("await import('../engine/daemon.mjs')"), '장후 띠 경계가 DAEMON_END_HHMM 파생이 아니다')
+    // DI-2 — 소유자가 calendar.mjs 로 옮겨 갔다: 정적 import · 데몬 그래프 import 0
+    assert.match(dhSrc, /^import \{ DAEMON_END_HHMM, [^}]*\} from '\.\.\/engine\/calendar\.mjs'$/m, 'DAEMON_END_HHMM 을 calendar.mjs 에서 가져오지 않는다')
+    assert.ok(!dhSrc.includes('engine/daemon.mjs'), 'sector-map.mjs 가 데몬 모듈을 끌어온다(DI-2 리터럴 이동)')
+    assert.ok(diBody(dhSrc, DI_INTRADAY_SIG).includes('< DAEMON_END_HHMM'), '장중 허용 구간이 DAEMON_END_HHMM 파생이 아니다')
+    assert.ok(diBody(dhSrc, 'export async function runSectorMap(').includes('< DAEMON_END_HHMM'), '장후 띠 경계가 DAEMON_END_HHMM 파생이 아니다')
   })
 
   check('G-DI8 장후 문서 = phase CLOSE · priceAt 없음 · DH 게이팅(BAND_TOO_EARLY·BAND_SKIPPED_DAEMON) 장후 경로 그대로', () => {
@@ -31672,6 +31681,146 @@ console.log('@@' + JSON.stringify(out))
       const b = diBody(dhRaw, sig).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
       assert.ok(!/['`][^'`\n]*종가[^'`\n]*['`]/.test(b), `${sig} 의 문자열에 "종가"`)
     }
+  })
+}
+
+// ── 후보 DI-2 — 섹터 지도 웹 전파(데몬 · 미러 · 마이그레이션 · G-DI9~12 · G-DI17) · docs/WORK-2026-11-01-di-web-sector-tab.md §5·§7·§8.1
+//    드레인 동작(G-DI10 값 · 4xx/transient/종료 드레인 볼모 0)은 스텁 서버가 있는 scripts/test-supabase-mirror.mjs 가 잰다.
+console.log('\n후보 DI-2 — 섹터 지도 웹 전파 (G-DI9~DI12 · G-DI17)')
+{
+  const di2Read = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const di2Strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  // 함수 본문 — 경계는 진짜 줄바꿈(Z-1 · 이스케이프하면 indexOf 가 -1 이라 파일 전체가 검사 대상이 된다)
+  const di2Body = (src, sig) => {
+    const i = src.indexOf(sig)
+    assert.ok(i >= 0, `함수를 찾지 못했다: ${sig}`)
+    const e = src.indexOf('\n}\n', i)
+    assert.ok(e > i, `함수 끝을 찾지 못했다: ${sig}`)
+    return src.slice(i, e)
+  }
+  const daemonSrc = di2Strip(di2Read('engine', 'daemon.mjs'))
+  const diD = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href)
+  const MARK_SIG = 'export function markSectorMapIfChanged('
+  const CALL = 'markSectorMapIfChanged()'
+
+  check('G-DI9 ★★ 데몬 재발행 — 같은 mtime = 판독 0 · 키 변경 = mark 1 · 같은 키(다른 mtime) = 0 · 손상·부재 = 던지지 않음 · 호출 정확히 4곳 · CB 리셋 키+mtime', () => {
+    const f = diD.markSectorMapIfChanged
+    assert.equal(typeof f, 'function', 'markSectorMapIfChanged 가 export 되지 않았다')
+    // 모듈 메모는 프로세스 수명이라 이 시험 고유의 mtime·generatedAt 을 쓴다
+    const u = `di9-${process.pid}-${Date.now()}`
+    let mt = Date.now() * 1000 + 0.5
+    let reads = 0
+    const marks = []
+    const logs = []
+    const doc = (g, phase) => ({ schema: 1, asOfDate: '2026-11-02', generatedAt: `${u}-${g}`, ...(phase === undefined ? {} : { phase }), stocks: [] })
+    const run = (mtimeMs, d, o = {}) => f({
+      stat: () => { if (o.statThrow) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return { mtimeMs } },
+      read: () => { reads++; if (o.readThrow) throw new SyntaxError('Unexpected token'); return d },
+      mark: (x) => { if (o.markThrow) throw new Error('mark boom'); marks.push(x) },
+      logLine: (l) => logs.push(l),
+    })
+    assert.doesNotThrow(() => run(0, null, { statThrow: true }))
+    assert.deepEqual([reads, marks.length, logs.length], [0, 0, 0], '부재(stat 실패)인데 읽거나 로그를 남겼다')
+    const A = doc('a', 'EARLY')
+    run(++mt, A)
+    assert.deepEqual([reads, marks.length], [1, 1], '새 지도가 mark 되지 않았다')
+    assert.equal(marks[0], A, 'mark 인자가 판독 문서 그대로가 아니다')
+    run(mt, A)
+    assert.equal(reads, 1, '★ 같은 mtime 인데 파일을 다시 읽었다')
+    run(++mt, A)
+    assert.deepEqual([reads, marks.length], [2, 1], '같은 키(다른 mtime)인데 다시 mark 했다')
+    run(++mt, doc('a', 'JUST_CLOSED'))
+    assert.equal(marks.length, 2, 'phase 가 키에 없다 — 같은 generatedAt 의 다른 시점을 못 올린다')
+    run(++mt, doc('c', 'CLOSE'))
+    run(++mt, doc('c'))
+    assert.equal(marks.length, 3, '부재 phase = CLOSE 로 키를 만들지 않는다(같은 지도 재전송)')
+    const r0 = reads
+    assert.doesNotThrow(() => run(++mt, null, { readThrow: true }))
+    run(mt, null, { readThrow: true })
+    assert.equal(reads, r0 + 1, '판독 실패한 같은 mtime 을 다시 읽는다')
+    for (const bad of [{ ...doc('d'), schema: 2 }, { ...doc('d'), stocks: {} }, { ...doc('d'), asOfDate: 20261102 }, { ...doc('d'), generatedAt: null }, [], 'x'])
+      assert.doesNotThrow(() => run(++mt, bad))
+    assert.equal(marks.length, 3, '손상 문서를 mark 했다')
+    assert.doesNotThrow(() => run(++mt, doc('e'), { markThrow: true }), 'mark 예외가 새어 나왔다')
+    assert.ok(logs.length >= 7 && logs.every((l) => !l.includes(u)), `로그 수·본문 이상(문서 내용을 싣지 마라): ${logs.length}`)
+    // 배선 — 호출 정확히 4곳(부팅 · tick · CB 늦은 활성 · 종료 직전)
+    assert.equal(daemonSrc.split(CALL).length - 1, 4, `${CALL} 호출이 4곳이 아니다`)
+    assert.match(daemonSrc, /markPlanAndRegime\(regimeRaw, loadTodayPlan\(\)\)\n {2}markSectorMapIfChanged\(\)\n/, '① 부팅 호출이 부팅 push 줄 바로 뒤가 아니다')
+    assert.match(daemonSrc, /\n {2}markPlanAndRegime\(regime, plan\)\n\s*markSectorMapIfChanged\(\)\n/, '② tick 호출이 markPlanAndRegime(regime, plan) 바로 뒤가 아니다')
+    const lateAt = daemonSrc.indexOf('if (!shutdownRequested && consumeLateMirrorActivation()) {')
+    const late = daemonSrc.slice(lateAt, daemonSrc.indexOf('startRemoteStop()', lateAt))
+    assert.ok(lateAt > 0 && late.length > 200, '늦은 활성 블록을 찾지 못했다')
+    for (const line of ['lastSectorMapKey = null', 'lastSectorMapMtimeMs = null', CALL])
+      assert.ok(late.includes(line), `★ 늦은 활성 블록에 ${line} 이 없다(E4 — 키만 지우면 mtime 단락이 재발행을 막는다)`)
+    assert.ok(late.indexOf('lastSectorMapMtimeMs = null') < late.indexOf(CALL), 'mtime 리셋이 재발행 호출 뒤다')
+    const body = di2Body(daemonSrc, MARK_SIG)
+    assert.ok(/^\s*try \{/m.test(body.slice(body.indexOf(') {') + 3, body.indexOf(') {') + 30)), '함수 전체 try 가 아니다')
+    assert.ok(body.includes('if (mtimeMs === lastSectorMapMtimeMs) return\n    lastSectorMapMtimeMs = mtimeMs'), 'mtime 단락이 판독보다 앞이 아니다')
+  })
+
+  check('G-DI11 ★ 데몬의 섹터 지도 문서 용도 = mark 인자뿐(E5) · 직접 판독 경로 1개 · 판정·하트비트 0', () => {
+    const body = di2Body(daemonSrc, MARK_SIG)
+    const uses = body.match(/\bdoc\b[^\n]*/g) ?? []
+    const allowed = [/^doc = read\(\)$/, /^doc \|\|$/, /^doc !== 'object' \|\|$/, /^doc\.schema !== 1 \|\|$/, /^doc\.asOfDate !== 'string' \|\|$/, /^doc\.generatedAt !== 'string' \|\|$/, /^doc\.stocks\)$/, /^doc\.asOfDate\}\|\$\{doc\.generatedAt\}\|\$\{doc\.phase \?\? 'CLOSE'\}`$/, /^doc\)$/, /^doc$/]
+    for (const u of uses) assert.ok(allowed.some((r) => r.test(u.trim())), `문서의 허용 밖 용도: ${u}`)
+    assert.ok(body.includes('mark(doc)') && body.includes('mark = markSectorMap,'), '문서가 markSectorMap 으로 가지 않는다')
+    assert.equal(daemonSrc.split('SECTOR_MAP_FILE').length - 1, 3, 'SECTOR_MAP_FILE 이 선언·stat·read 밖에서 쓰인다')
+    assert.ok(!/markSectorMap\(/.test(daemonSrc), 'markSectorMap 을 재발행 함수 밖에서 직접 부른다')
+    const outside = daemonSrc.replace(body, '')
+    assert.ok(!/sector-map\.json|sectorMap\b|sector_map/.test(outside.replace("const SECTOR_MAP_FILE = statePath('sector-map.json')", '')), '재발행 함수 밖에서 섹터 지도를 다룬다')
+    assert.ok(!/await|fetch\(/.test(body), '★ markSectorMapIfChanged 에 await·fetch — 동기·무네트워크여야 한다')
+  })
+
+  check('G-DI12 ★ 마이그레이션 0035 — 번호 연속(최대) · create if not exists · RLS · select-authenticated · GRANT · publication·replica identity·trigger·default 0 · schema_version · 최소 버전 6', () => {
+    const dir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+    const nums = readdirSync(dir).filter((n) => /^\d{4}_.*\.sql$/.test(n)).map((n) => Number(n.slice(0, 4))).sort((a, b) => a - b)
+    nums.forEach((n, i) => assert.equal(n, i + 1, `마이그레이션 번호에 빈 번호·중복 — ${nums.join(',')}`))
+    const f = readdirSync(dir).find((n) => /^\d{4}_sector_map\.sql$/.test(n))
+    assert.ok(f, 'sector_map 마이그레이션이 없다')
+    const N = Number(f.slice(0, 4))
+    assert.equal(N, nums.at(-1), 'sector_map 이 최대 번호가 아니다(커밋 시점 최대+1)')
+    const sql = di2Read('supabase', 'migrations', f).replace(/--[^\n]*/g, '')
+    assert.match(sql, /create table if not exists public\.sector_map \(\s*id\s+smallint primary key check \(id = 1\),\s*doc\s+jsonb not null,\s*updated_at timestamptz not null\s*\);/)
+    assert.match(sql, /alter table public\.sector_map enable row level security;/)
+    assert.match(sql, /drop policy if exists sector_map_read on public\.sector_map;\s*create policy sector_map_read on public\.sector_map\s+for select to authenticated using \(true\);/)
+    assert.equal((sql.match(/create policy/g) ?? []).length, 1, '쓰기 정책이 있다(서비스 롤만 쓴다)')
+    assert.match(sql, /grant select, insert, update, delete on public\.sector_map to anon, authenticated, service_role;/)
+    for (const bad of [/publication/i, /replica identity/i, /trigger/i, /\bdefault\b/i, /references/i]) assert.doesNotMatch(sql, bad, `금지 구문: ${bad}`)
+    assert.match(sql, new RegExp(`insert into public\\.schema_version \\(version\\) values \\(${N}\\) on conflict do nothing;`))
+    assert.match(sql, /notify pgrst, 'reload schema';/)
+    const map = di2Read('engine', 'mirror', 'map.mjs')
+    assert.match(map, new RegExp(`export const SECTOR_MAP_SCHEMA_VERSION = ${N}\\n`), '미러 스키마 게이트가 마이그레이션 번호와 다르다')
+    const env = readdirSync(join(REPO_ROOT_PATH, 'frontend')).filter((n) => n.startsWith('.env'))
+    for (const e of env) {
+      const v = di2Read('frontend', e).match(/^VITE_APP_MIN_SCHEMA_VERSION=(.*)$/m)
+      if (v) assert.equal(v[1].trim(), '6', `${e} 의 최소 스키마 버전이 6 이 아니다`)
+    }
+    assert.ok(!/sector_map/.test(di2Read('supabase', '0000_bootstrap.sql')), 'bootstrap 에 sector_map — 마이그레이션 1곳이어야 한다')
+  })
+
+  check('G-DI17 ★★ 종료 직전 확인(E3 ④) — while 루프 뒤 · stopMirror 바로 앞 1회 · 사이 await 0 · 두 break 와 stopMirror 사이 다른 종료 경로 0', () => {
+    const main = di2Body(daemonSrc, 'async function main(')
+    assert.match(main,
+      /await sleep\(Math\.max\(0, TICK_SEC \* 1000 - \(Date\.now\(\) - tickStart\)\)\)\n {2}\}\n\s*markSectorMapIfChanged\(\)\n {2}await stopMirror\(\{ mode: MODE, running: false \}\)\n/,
+      '★ 종료 직전 확인이 메인 루프 뒤 · stopMirror 바로 앞이 아니다')
+    assert.equal(main.split('await stopMirror(').length - 1, 1, 'main 의 stopMirror 호출이 1곳이 아니다')
+    const iStop = main.indexOf('await stopMirror(')
+    const iRemote = main.indexOf("log('원격 STOP flag 감지 — 정상 종료 경로')")
+    const iEnd = main.indexOf("log('15:40 도달 — 데몬 종료')")
+    assert.ok(iRemote > 0 && iEnd > iRemote && iStop > iEnd, '두 break 를 찾지 못했다')
+    const tail = main.slice(iRemote, iStop)
+    assert.ok(!/process\.exit|\breturn\b|throw /.test(tail), '두 break 와 stopMirror 사이에 다른 종료 경로가 있다')
+    assert.equal(tail.split(CALL).length - 1, 1, '종료 구간의 확인 호출이 1회가 아니다')
+    assert.ok(!/await/.test(main.slice(main.indexOf(CALL, iEnd), iStop)), '확인 호출과 stopMirror 사이에 대기가 있다')
+  })
+
+  await check('G-DI2-cal DAEMON_END_HHMM 소유자 = calendar.mjs(리터럴 1곳) · daemon.mjs 는 재export · 값 1540', async () => {
+    const cal = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'calendar.mjs')).href)
+    assert.equal(cal.DAEMON_END_HHMM, 1540)
+    assert.equal(diD.DAEMON_END_HHMM, cal.DAEMON_END_HHMM, 'daemon.mjs 재export 값이 다르다')
+    assert.match(di2Read('engine', 'calendar.mjs'), /^export const DAEMON_END_HHMM = 1540$/m)
+    assert.ok(!/DAEMON_END_HHMM = /.test(daemonSrc), 'daemon.mjs 에 DAEMON_END_HHMM 정의 사본')
+    assert.match(daemonSrc, /^export \{ DAEMON_END_HHMM \}$/m, 'daemon.mjs 가 재export 하지 않는다')
   })
 }
 
