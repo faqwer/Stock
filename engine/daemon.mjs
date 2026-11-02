@@ -623,6 +623,15 @@ export function baseQtyOf(map, ticker, side, positions) {
 // 자연스럽게 폴백한다 — S1 이전에 열린 포지션이나 GUI UI 도입 전 사용자에게 매매가 끊기지
 // 않게 한다. fallback 은 로그로 사실을 남긴다(조용히 접지 않는다).
 let strategies = null // strategy_key → strategy (snake_case)
+
+/**
+ * 알림 표시용 전략 이름(후보 DJ · 웹 칩과 같은 `display_name`). **표시 전용** — 판정은 이 값을 읽지 않는다.
+ * 키·맵·이름을 모르면 null(알림은 종전 `전략 <진입 근거 요약>` 으로 돌아간다 · 지어내지 않는다).
+ */
+function strategyDisplayName(key) {
+  const name = key != null ? strategies?.[key]?.display_name : null
+  return typeof name === 'string' && name.trim() !== '' ? name.trim() : null
+}
 let settings = null // { uptrend_strategy_keys: [...], <regime>_max_positions, <regime>_exposure_pct, ... }
 let activeStrategyKey = null // 현재 국면의 활성 전략 key (하트비트가 이 값을 옮긴다)
 
@@ -1101,6 +1110,7 @@ async function tick() {
             price: sig.market ? q.price : sig.price,
             qty: sig.qty,
             strategyTag: c.strategyTag,
+            strategyName: strategyDisplayName(c.strategyKey),
             regime: regime.regime,
             regimeConfidence: regime.confidence,
             rationale: c.rationale,
@@ -1576,6 +1586,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
         reason: sig.reason,
         reasonLabel: ctx.reasonLabel, // eodExit 하위 사유 문구 우회
         strategyTag: sig.strategyTag,
+        strategyName: strategyDisplayName(sig.strategyKey),
         avgBuyPrice: ctx.avgBuyPrice,
         mode: MODE,
         dryRun: DRY_RUN,

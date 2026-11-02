@@ -28,8 +28,23 @@ export const REGIME_KO = {
   DOWNTREND: '하락장',
 }
 
+// 원·주 표기 — **원 단위 반올림**(표시 전용). KIS 평균 체결가(`avg_prvs`)는 소수가 올 수 있다(2026-11-02 HMM
+// 23,748.75원 = 474,975원 ÷ 20주 · 모의). 판정·저장 값은 그대로이고 이 함수만 반올림한다.
 function n(v) {
-  return v == null ? '-' : Number(v).toLocaleString('ko-KR')
+  if (v == null) return '-'
+  const r = Math.round(Number(v))
+  return (Object.is(r, -0) ? 0 : r).toLocaleString('ko-KR') // -0.3 → "0"(⛔ `|| 0` 금지 — NaN 을 0 으로 세탁한다)
+}
+// 체결가 라벨 — 평균가가 정수가 아니면 `평균 ` 을 붙인다(반올림한 단가 × 수량 ≠ 금액이 될 수 있어서).
+function fillPriceText(price) {
+  const p = Number(price)
+  // 정수 판정은 오차 허용 — 엔진 나눗셈의 부동소수 꼬리(81400.00000000001)에 `평균` 이 붙지 않게.
+  return `${Math.abs(p - Math.round(p)) < 1e-6 ? '' : '평균 '}${n(price)}원`
+}
+// 전략 줄 — 표시 이름이 있으면 `전략 <이름>` + `신호 <진입 근거 요약>`, 없으면 종전대로 `전략 <요약>`(후보 DJ).
+function strategyLines(strategyName, strategyTag) {
+  if (strategyName) return [`전략  ${strategyName}`, strategyTag ? `신호  ${strategyTag}` : null]
+  return [strategyTag ? `전략  ${strategyTag}` : null]
 }
 function pct(v, digits = 1) {
   return v == null ? '-' : `${Number(v).toFixed(digits)}%`
@@ -58,7 +73,7 @@ function modeTag(mode, dryRun) {
  * 체결 여부는 `buyFillMessage` 가 체결 확정 시점에 따로 알린다. 지정가가 90초 미체결로 취소되면 이 알림의
  * 주문은 0주로 끝난다 — 그래서 제목이 "체결" 이면 안 된다(2026-10-26 유한양행 실측 · 중복 매수 오독).
  * @param p {
- *   ticker, name, price, qty, strategyTag, regime, regimeConfidence,
+ *   ticker, name, price, qty, strategyTag, strategyName(전략 표시 이름 · 모르면 생략), regime, regimeConfidence,
  *   rationale, portfolioPct, stopLoss:{price,pct}, tp1:{price,pct,sellPct},
  *   tp2:{price,pct}, riskReward, mode, ts
  * }
@@ -74,7 +89,7 @@ export function buyMessage(p) {
     `${n(amount)}원 (${n(p.price)}원 × ${n(p.qty)}주)` + (p.stopLoss ? ` · 손절 ${n(p.stopLoss.price)}원` : ''),
     `체결되면 따로 알립니다.`,
     ``,
-    `전략  ${p.strategyTag ?? '-'}`,
+    ...(p.strategyName ? strategyLines(p.strategyName, p.strategyTag) : [`전략  ${p.strategyTag ?? '-'}`]),
     `국면  ${regimeName}${conf}`,
     p.rationale ? `근거  ${p.rationale}` : null,
     p.portfolioPct != null ? `비중  포트폴리오 ${pct(p.portfolioPct)}` : null,
@@ -114,7 +129,7 @@ export function buyFillMessage(p) {
     [
       `🔵 매수 체결 — ${p.name ?? ''}(${p.ticker})`,
       p.price != null
-        ? `체결  ${n(p.price)}원 × ${n(p.filledQty)}주 = ${n(amount)}원`
+        ? `체결  ${fillPriceText(p.price)} × ${n(p.filledQty)}주 = ${n(amount)}원`
         : `체결  ${n(p.filledQty)}주 (체결가 미확인)`,
       p.filledQty < p.orderedQty ? `부분 체결 ${n(p.filledQty)}/${n(p.orderedQty)}주 — 잔량은 취소됐습니다` : null,
       ``,
@@ -130,7 +145,7 @@ export function buyFillMessage(p) {
  * 시장가는 체결가가 주문 뒤에 정해지므로 이 시점의 시세를 "체결" 로 적으면 거짓이 된다(2026-10-27 유한양행 실측:
  * 알림 81,700원 · 실체결 81,400원). 체결가·실현손익은 `sellFillMessage` 가 체결 확정 시점에 따로 알린다.
  * 첫 줄은 사유 라벨이다 — 손절 경보는 이 통이 즉시 나간다.
- * @param p { ticker, name, qty, market, price(지정가 · 시장가면 무시), reason, reasonLabel, strategyTag, avgBuyPrice, mode, dryRun, ts }
+ * @param p { ticker, name, qty, market, price(지정가 · 시장가면 무시), reason, reasonLabel, strategyTag, strategyName(전략 표시 이름 · 모르면 생략), avgBuyPrice, mode, dryRun, ts }
  */
 export function sellMessage(p) {
   // reasonLabel이 있으면 그것으로 라벨을 대체한다 — EOD_LIQUIDATE는 하위 사유
@@ -143,7 +158,7 @@ export function sellMessage(p) {
     `${how} ${n(p.qty)}주 매도 주문했습니다 · 체결되면 따로 알립니다.`,
     ``,
     p.avgBuyPrice != null ? `평단  ${n(p.avgBuyPrice)}원` : null,
-    p.strategyTag ? `전략  ${p.strategyTag}` : null,
+    ...strategyLines(p.strategyName, p.strategyTag),
     ``,
     `${hhmmss(p.ts)} · ${modeTag(p.mode, p.dryRun)}`,
   ].filter((l) => l !== null)
@@ -184,7 +199,7 @@ export function sellFillMessage(p) {
       why,
       priced ? `실현손익 ${pnlSign}${n(p.realizedPnl)}원 (${pctSigned(p.realizedPnlPct)})` : null,
       p.price != null
-        ? `체결  ${n(p.price)}원 × ${n(p.filledQty)}주 = ${n(p.price * p.filledQty)}원`
+        ? `체결  ${fillPriceText(p.price)} × ${n(p.filledQty)}주 = ${n(p.price * p.filledQty)}원`
         : `체결  ${n(p.filledQty)}주 (체결가 미확인 — 실현손익은 장후 정산에서 확인)`,
       p.filledQty < p.orderedQty ? `부분 체결 ${n(p.filledQty)}/${n(p.orderedQty)}주 — 잔량은 보유로 남아 감시를 계속합니다` : null,
       ``,

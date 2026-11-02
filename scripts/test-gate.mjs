@@ -31985,6 +31985,48 @@ check('G-DI15 ★ 웹 섹터 탭 — radar 바로 뒤 · 훅이 탭 컴포넌트
   for (const [name, f] of [['웹', tsx], ['GUI', gtsx]]) assert.doesNotMatch(f, /new Date\(|getHours|getMinutes|kstNow|Date\.now\(/, `${name} SectorHeatmap.tsx 가 시각을 읽는다(시점 추론 금지)`)
 })
 
+// ── 후보 DJ — 알림 표시 정리(2026-11-02 사용자 지시): 체결가 원 단위 반올림 · 매수·매도 알림에 전략 표시 이름
+console.log('\n후보 DJ — 알림 체결가 반올림 · 전략 이름 (G-DJ1 · G-DJ2)')
+{
+  const dj = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'notify', 'templates.mjs')).href)
+  const ts = new Date('2026-11-02T00:10:20Z')
+  check('G-DJ1 ★ 체결가 — 소수 평균가는 `평균 N원`(원 단위 반올림) · 정수 체결가는 종전 그대로 · 금액은 미반올림 단가×수량을 반올림', () => {
+    const f = dj.buyFillMessage({ ticker: '011200', name: 'HMM', orderedQty: 20, filledQty: 20, price: 23748.75, mode: 'paper', ts })
+    assert.ok(f.includes('체결  평균 23,749원 × 20주 = 474,975원'), f)
+    assert.ok(!/\d\.\d/.test(f.split('\n')[1]), `체결 줄에 소수: ${f}`)
+    const g = dj.buyFillMessage({ ticker: '033780', name: 'KT&G', orderedQty: 2, filledQty: 2, price: 198500, mode: 'paper', ts })
+    assert.ok(g.includes('체결  198,500원 × 2주 = 397,000원'), `정수 체결가 문구가 바뀌었다: ${g}`)
+    const sf = dj.sellFillMessage({ ticker: '011200', name: 'HMM', orderedQty: 20, filledQty: 20, price: 24010.5, realizedPnl: 5235.5, realizedPnlPct: 1.1, mode: 'paper', ts })
+    assert.ok(sf.includes('체결  평균 24,011원 × 20주 = 480,210원') && sf.includes('실현손익 +5,236원'), sf)
+    const sm = dj.sellMessage({ ticker: '011200', name: 'HMM', qty: 20, market: true, reason: 'STOP_LOSS', avgBuyPrice: 23748.75, mode: 'paper', ts })
+    assert.ok(sm.includes('평단  23,749원'), sm)
+    // 부동소수 꼬리는 정수로 본다 · −0 은 "0"
+    const fp = dj.buyFillMessage({ ticker: '005930', name: 'S', orderedQty: 3, filledQty: 3, price: 81400.00000000001, mode: 'paper', ts })
+    assert.ok(fp.includes('체결  81,400원 × 3주'), fp)
+    const z = dj.sellFillMessage({ ticker: '005930', name: 'S', orderedQty: 1, filledQty: 1, price: 1000, realizedPnl: -0.3, realizedPnlPct: 0, mode: 'paper', ts })
+    assert.ok(z.includes('실현손익 0원') && !z.includes('-0원'), z)
+  })
+  check('G-DJ2 ★ 전략 줄 — 이름이 있으면 `전략 <이름>` + `신호 <요약>` · 없으면 종전 `전략 <요약>` · 데몬 2곳이 display_name 을 넘긴다 · 판정 축 무접촉', () => {
+    const tag = 'DOWNTREND · 20일선 +3.77% · 5일 +2.87%'
+    const nm = '하락장 상대강도 돌파 (하락장 전용 · k=0.5)'
+    const b = dj.buyMessage({ ticker: '011200', name: 'HMM', price: 23750, qty: 20, strategyTag: tag, strategyName: nm, regime: 'DOWNTREND', mode: 'paper', ts })
+    assert.ok(b.includes(`전략  ${nm}\n신호  ${tag}\n국면  하락장`), b)
+    const b0 = dj.buyMessage({ ticker: '011200', name: 'HMM', price: 23750, qty: 20, strategyTag: tag, regime: 'DOWNTREND', mode: 'paper', ts })
+    assert.ok(b0.includes(`전략  ${tag}\n국면`) && !b0.includes('신호  '), `이름 없을 때 종전 문구가 아니다: ${b0}`)
+    const s = dj.sellMessage({ ticker: '011200', name: 'HMM', qty: 20, market: true, reason: 'STOP_LOSS', strategyTag: tag, strategyName: nm, mode: 'paper', ts })
+    assert.ok(s.includes(`전략  ${nm}\n신호  ${tag}`), s)
+    const s0 = dj.sellMessage({ ticker: '011200', name: 'HMM', qty: 20, market: true, reason: 'STOP_LOSS', strategyTag: tag, mode: 'paper', ts })
+    assert.ok(s0.includes(`전략  ${tag}`) && !s0.includes('신호  '), s0)
+    const d = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+    assert.equal((d.match(/strategyName: strategyDisplayName\(/g) ?? []).length, 2, '매수·매도 알림 2곳이 전략 이름을 넘기지 않는다')
+    assert.match(d, /strategyName: strategyDisplayName\(c\.strategyKey\),/)
+    assert.match(d, /strategyName: strategyDisplayName\(sig\.strategyKey\),/)
+    const fn = d.slice(d.indexOf('function strategyDisplayName('), d.indexOf('\n}\n', d.indexOf('function strategyDisplayName(')))
+    assert.ok(fn.includes('strategies?.[key]?.display_name'), '이름 원천이 display_name 이 아니다')
+    assert.equal((d.match(/strategyDisplayName\(/g) ?? []).length, 3, 'strategyDisplayName 이 알림 밖(판정 축)에서 쓰인다')
+  })
+}
+
 // ── 후보 DH — GUI 쪽 게이트(G-DH10~DH14) — 값·소스 단언은 scripts/test-sector-heatmap.mjs 가 갖는다 · 판정은 exit code
 for (const id of ['DH10', 'DH11', 'DH12', 'DH13', 'DH14']) {
   check(`G-${id} 섹터 히트맵 GUI (test-sector-heatmap --only ${id})`, () => {
