@@ -20,6 +20,7 @@ import { registerPnlCalendar } from './pnlCalendar'
 import { registerBoard } from './board'
 import { daemonRunState, quitConfirmSpec, registerDaemonControl, stopDaemonForQuit } from './daemonControl'
 import { registerPremarket } from './premarket'
+import { registerSectorIntraday } from './sectorIntraday'
 import { registerMarketOpenProbe } from './marketOpenProbe'
 import { registerPostmarket } from './postmarket'
 import { registerKeepAwake } from './keepAwake'
@@ -216,6 +217,13 @@ app.whenReady().then(async () => {
   // 켜졌다(T6 · premarket.ts의 AUTO_TRIGGER_ENABLED = true). 데몬 자동 START 는 여기가
   // 아니라 daemonControl.ts 가 소유한다 — 아침 순서를 한 플래그에 묶지 않는다.
   await registerPremarket(roots)
+  // 섹터 지도 장중 2장(후보 DI-3 · 장 초반 = 2단계 슬롯 뒤 · 장 마감 직후 15:31~15:37) — guest spawn · 알림 0 · 표시 전용.
+  //   브리핑 등록 **뒤**다(브리핑의 busy 가드 주입을 덮지 않는다). 실패를 격리한다 — 표시 기능이 GUI(= 데몬 기동 경로)를 끄면 안 된다.
+  try {
+    await registerSectorIntraday(roots)
+  } catch (e) {
+    console.error('[gui] 섹터 지도 장중 트리거 등록 실패(표시 전용 · 매매 무관):', e instanceof Error ? e.message : e)
+  }
   // 익일 라인 재배치(§6.4 · 단계 2.5 S5). 설치본에서 사용자가 `STOCK_ROOT`를 직접 걸다
   // 빠뜨리면 코드 루트의 빈 state/를 재배치하고 실보유 손절선은 그대로 남는다 — GUI가 spawn을
   // 소유해 그 실수를 없앤다. 데몬 가동 중에는 거부한다(같은 파일 동시 쓰기).
