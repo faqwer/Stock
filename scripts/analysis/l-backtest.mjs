@@ -6,7 +6,7 @@
  *     node scripts/analysis/l-backtest.mjs --run --load-from 20231101 [--from …] [--to …] [--h 5] [--tag x]  # 호출 0 · 캐시로 재현·집계
  *       ⚠️ --load-from·--to 로 **원천 구간을 잘라라** — 떨어진 두 기간을 한 번에 읽으면 종목 시계열이 공백을 건너 이어 붙는다
  *
- * 무엇을 재나 (스펙 docs/WORK-2026-11-03-l-selection-backtest.md):
+ * 무엇을 재나 (스펙 docs/archive/WORK-2026-11-03-l-selection-backtest.md):
  *   거래일 t 마다 운영 1단계를 **같은 함수로** 재현한다 —
  *     풀 = t-1 KRX 거래량 상위 30/시장(보통주 6자리 · 상품명 제외 · 가격 3,000~1,000,000 = DM 규칙)
  *     국면 = t-1 까지 KOSPI·KOSDAQ 지수 종가로 `decideRegime`(히스테리시스 포함)
