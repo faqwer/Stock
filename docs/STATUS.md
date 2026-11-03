@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `DK` — 섹터 지도 원천 KRX 교체 · 하루 1장 전 거래일 지도 (2026-11-03 · `2c3ce4d`·`0e8538e`·`241ed77` · [스펙](WORK-2026-11-03-dk-krx-sector-map.md))
+
+`DI` 장중 2장(KIS 멀티종목 시세 + 업종 띠)과 `DH` 장후 15:50 지도를 지우고 **KRX Open API 전 거래일 지도 하루 1장**으로 바꿨다(사용자 판정 *"KRX 1장만 (어제 지도)"*). DK-1 `scripts/sector-map.mjs::runSectorMapKrx` — `sto/stk_bydd_trd`·`idx/kospi_dd_trd` 각 1건 · 인증키 헤더 `AUTH_KEY` 로만 · 두 응답이 다 있어야 쓴다(0행 = 미게시 · `BAS_DD` 불일치 = 폐기) · 값(종가·등락률·시가총액·업종 지수)은 KRX 그대로 · 소속·업종 코드·K200 섹터는 KIS 종목마스터(KRX Open API 에 업종분류·구성종목 서비스 없음 — 공식 목록 31종 확인) · 업종 띠 `KRX_SECTORS` 24칸(KRX 이름 정확 일치 · 금융·제조 포함) · settle-day 블록 제거. DK-2 `gui/main/sectorDaily.ts` — `STAGE_TIMES[0]` 부터 10분 간격 · 하루 ≤ 12회 · 최종 결과면 그날 끝 · KIS env 0 · `sectorIntraday.ts`·브리핑 `busy` 섹터 항 제거 · G-BG7 limiter 1파일 복귀. DK-3 두 화면 — `기준일 · 전 거래일 종가 기준 · 한국거래소 통계정보`(약관 §10③) · 오래됨 배지 없음(사용자 판정) · 옛 KIS 문서는 현행 표기. KIS −~11건/일 · KRX 최악 ≈13건/일 · 엔진·미러·마이그레이션 diff 0. 게이트 G-DK1~11(역주입 확인 · DH/DI 산출·트리거 게이트는 스펙 §8.2 대로 개정). DK-0 실측(필드·형식·지수 이름·단위·401)은 스펙 §1.3. ⏳ 배포(DK-1~3 한 묶음 · 두 PC + 웹 같은 날) → 실측 대장 ② `DK`.
+
 ### 후보 `DJ` — 텔레그램 체결가·전략 표시 정리 (2026-11-02 · `93ca101` · 스펙 없음)
 
 11-02 아침 HMM 체결 알림과 웹 화면 대조에서 나온 표시 결함 2건. ① 체결가가 KIS `avg_prvs` 소수(`23,748.75원`)로 찍히던 것을 `templates.mjs::n` 원 단위 반올림으로 고쳤다(−0 → 0 · ⛔ `|| 0` 금지 · 소수 평균가는 `체결  평균 N원 × q주 = 금액`). ② 매수·매도 주문 알림의 `전략` 줄을 웹 칩과 같은 `display_name` 으로 바꾸고 진입 근거는 `신호` 줄로 뺐다(이름을 모르면 종전 문구). 표시 전용 · 저장·판정 값 무변경 · 게이트 `G-DJ1`·`G-DJ2`(역주입 확인) · 리뷰 차단 0. ⏳ 다음 매매일 텔레그램 육안.
-
-### 후보 `DI` — 웹 섹터 탭 + 하루 3장 지도 (2026-11-01~02 · `c8efe68`·`302f43b`·`1c14054`·`dcfd73e` · [스펙](WORK-2026-11-01-di-web-sector-tab.md))
-
-섹터 지도를 **하루 3장**(① 장 초반 = 09:03 2단계 슬롯 뒤 · ② 장 마감 직후 15:31~15:37 · ③ 장후 종가 = 기존 `DH`)으로 갱신하고 **웹에도 `섹터` 탭**을 뒀다. 장중 2장은 `scripts/sector-map.mjs --intraday` 가 관심종목(멀티종목) 시세 `FHKST11300006`(30종목/회 · 실측 통과)로 만들고, GUI `gui/main/sectorIntraday.ts` 가 KIS 임대 guest 로 spawn 한다(알림 0 · 데몬 무접촉 · 늦게 켠 날 소급 없음 · 장중 KIS +~10건/일 = 제0원칙 승인). 웹 전파는 데몬의 "변경 시 재발행"(`markSectorMapIfChanged` · 부팅·tick·늦은 활성·**종료 직전** 4곳) → 미러 드레인 맨 끝 `sector_map`(`0035` · 단일 행 jsonb · 실패 삼킴) → 웹 60초 폴링(Realtime 0). ② 는 공식 종가가 아니라 라벨이 `장 마감 직후(15:3x 관측)` 다(U6). `DAEMON_END_HHMM` 소유가 `engine/calendar.mjs` 로 옮겨 갔다. 리뷰 4회(차단 1 = DI-3 자정 오발화 → 수정) · 역주입 확인 · `test-gate` 1118(Linux O-3 1건 기준선) · main 반영. ⚠️ 두 PC 같은 날 배포(`0035`). ⏳ 대장 ② `DI` 실물 확인 뒤 스펙 아카이브.
