@@ -41,6 +41,9 @@ node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY) · 대
 #   데몬·재배치가 살아 있으면 exit 1 (KIS limiter 는 프로세스 단위다).
 node --env-file=.env scripts/core-monthly.mjs
 
+# 분석 — 후보 L 선행 실측(KRX 과거 거래량 풀 복원 가능성 · test-gate 미등록 · KIS 0 · state/ 쓰기 0 · 산출 cache/l-pool-probe/ 만 · ⛔ 커밋 금지)
+node --env-file=.env scripts/analysis/l-pool-probe.mjs              # 이력 깊이 · 생존 편향 · 수정주가 대조 · 1단계 풀 재현율 (KRX ≈150회 · 재실행은 응답 캐시)
+node scripts/analysis/l-pool-probe.mjs --summary                    # 호출 0 · 마지막 결과
 # 분석 — 후보 W-1 KOSPI100 캐시 풀 재현 (test-gate 미등록 · cache/analysis/w-pool/ 에만 쓴다)
 #   수집은 KIS ~400건 · ~8분 · 1회성(§11 Q1 승인). 시작 거부: 07:30~09:20 · 평일 08:55 이후(장후 패스 완료 마커 + 10분 뒤만 허용) · 데몬 가동.
 #   수집 도중에도 매 종목 재확인 — 07:45 도달·데몬 기동 등이면 중단(받은 캐시는 남는다)
