@@ -117,7 +117,7 @@
 
 | Q | 질문 | 권고 | 근거 |
 |---|------|------|------|
-| **Q1** | 발화 주체·시각 | **ⓐ GUI 자체 폴링 모듈(`sectorDaily.ts`) · 시작 = `STAGE_TIMES[0]`(1단계 시각 · 새 리터럴 0) · 결과가 "아직 없음·일시 실패" 면 `SECTOR_KRX_RETRY_MS`(10분) 뒤 재시도 · 최종 결과면 그날 끝** | 게시가 07:40~08:21 사이(관측 1일)라 고정 1회는 빈 응답을 맞을 수 있다. ⓑ 1단계 꼬리는 08:00~08:06 에 끝나 게시 전일 확률이 높고, 재시도를 넣으면 `BH` 마감·kill 예산(09:03 전 종료)을 잡아먹는다. ⓒ 데몬 안은 표시 기능이 메인 루프에 외부 fetch 를 싣는다(직렬 루프 · 손절 감시 지연 위험). KRX 는 KIS limiter 밖이라 1단계·데몬과 겹쳐도 경쟁 0 — 임대·`busy`·지연 사유 모두 불필요 |
+| **Q1** | 발화 주체·시각 | **ⓐ GUI 자체 폴링 모듈(`sectorDaily.ts`) · 시작 = `STAGE_TIMES[0]`(1단계 시각 · 새 리터럴 0) · 결과가 "아직 없음·일시 실패" 면 `SECTOR_KRX_RETRY_MS`(10분) 뒤 재시도 · 최종 결과면 그날 끝 · **하루 시도 상한 `SECTOR_KRX_MAX_ATTEMPTS` = 12회**(그날 첫 시도부터 셈 · 다 쓰면 그날 중단 · 사용자 판정 2026-11-03 — 게시 관측 08:21 · 하루 종일 재시도할 이유 없음)** | 게시가 07:40~08:21 사이(관측 1일)라 고정 1회는 빈 응답을 맞을 수 있다. ⓑ 1단계 꼬리는 08:00~08:06 에 끝나 게시 전일 확률이 높고, 재시도를 넣으면 `BH` 마감·kill 예산(09:03 전 종료)을 잡아먹는다. ⓒ 데몬 안은 표시 기능이 메인 루프에 외부 fetch 를 싣는다(직렬 루프 · 손절 감시 지연 위험). KRX 는 KIS limiter 밖이라 1단계·데몬과 겹쳐도 경쟁 0 — 임대·`busy`·지연 사유 모두 불필요 |
 | **Q2** | 실행 요일 | **ⓐ 매일(휴장일·주말 포함)** — 대상일 = KST 오늘 **이전** 마지막 거래일(`previousTradingDay`) · 이미 그 날짜의 KRX 지도가 있으면 KRX 0건 | 거래일만 돌리면 금요일 자료가 **월요일 아침**에야 지도가 되어 주말 내내 목요일 지도를 본다. 매일 돌려도 대상일 지도가 있으면 0건이라 추가 호출은 토요일 아침 1~2회뿐. ⚠️ 데몬이 없는 주말엔 웹 반영이 월요일 08:55 부팅 push(수용 · GUI 는 즉시) |
 | **Q3** | GUI 를 늦게 켠 날 | **ⓐ 켜는 즉시(시작 시각 이후면) 시도** | *"늦게 켠 날은 소급하지 않는다"* 는 매매·브리핑 경로 조항이다 — 그 축의 위험(늦은 시세로 계획)은 여기 없다. 대상일이 고정(전 거래일 확정값)이라 언제 만들어도 같은 지도다 · 멱등 |
 | **Q4** | 기준 줄 상태 문구 · 오래됨 배지 | **ⓐ (판정 2026-11-03 · 2상태로 단순화)** 생산자가 `staleAfter` 를 싣고 화면은 문자열 비교만 — `오늘 ≤ staleAfter` → **`전 거래일 종가 기준`**(사용자 지정 문구) · `오늘 > staleAfter` → `종가 기준` + 배지 `최신 자료 아님` · `staleAfter` = `nextTradingDay(asOfDate)` 의 다음 날 · 필드 없는 옛 문서는 현행 규칙(`asOfDate ≠ 오늘` → 배지) | 현행 `asOfDate !== kstToday()` 는 전 거래일 지도에서 **매일 켜진다**(거짓 경고가 진짜 경고를 죽인다). 사용자 판정: 다음 거래일 자료는 **그다음 날 개장 전**(관측 08:21)에 교체되므로 문구를 하루 내내 `전 거래일` 로 둔다. ⚠️ 수용한 잔여(기록): 교체 전 새벽~게시 시각, 그리고 그날 GUI 가 꺼져 있었거나 KRX 게시가 늦은 날은 하루 동안 한 거래일 앞선 지도에 이 문구가 붙고, 배지는 그다음 날부터 선다. 달력 판정은 생산자(`engine/calendar.mjs`)만 · 화면은 날짜 문자열 비교만 |
@@ -188,9 +188,10 @@ H2. **순수 함수 `decideSectorDaily(cal, now, st)`** → `'fire' | null`, 전
    - `st.running` 거짓 · `st.doneDate !== 오늘(KST)`
    - KST 분 ≥ `STAGE_TIMES[0]` 의 분 환산(`premarket.ts` import · ⛔ `08:00`·`0800`·`480` 리터럴 금지)
    - `st.lastAttemptMs === null` 또는 `now − st.lastAttemptMs ≥ SECTOR_KRX_RETRY_MS`(= 10분 · 간격 상수이지 시각 리터럴이 아니다)
+   - `st.attempts < SECTOR_KRX_MAX_ATTEMPTS`(= 12 · 오늘 시도 수 · 횟수 상한이라 시각 리터럴이 생기지 않는다 · 늦게 켠 날은 첫 시도에 끝난다) — 상한에 닿으면 그날 `null`(로그 1줄 `오늘 시도 상한 12회 — 내일 다시`)
    - 요일 제한 없음(Q2) · 늦게 켠 날도 즉시(Q3).
 H3. **spawn:** `childProc.ts::run` 으로 `node --env-file=<data>/.env scripts/sector-map.mjs` · env `{ ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data }` · kill 상한 `SECTOR_DAILY_TIMEOUT_MS`(60초 · KRX 2건 × 15초 + 마스터 판독). ⛔ `KIS_LIMITER_ROLE`·`TRADING_MODE`·`KIS_BASE_URL` 을 넣지 마라(KIS 경로가 아니다 · `G-BG7` 허용 목록이 limiter 1파일로 돌아간다).
-H4. **결과 처리:** 시도 직전 `lastAttemptMs = now`(실행이 길어도 다음 폴링이 겹쳐 쏘지 않는다) · `running` 은 첫 await 이전에 동기적으로 세운다. 결과 줄 `written === true` 또는 사유 ∈ 최종 집합 → `doneDate = 오늘`. 결과 줄 없음·깨짐·재시도 사유 → 다음 간격에 재시도. 날짜가 바뀌면 자연히 다시 열린다(상태는 `doneDate` 비교뿐).
+H4. **결과 처리:** 시도 직전 `lastAttemptMs = now` · `attempts += 1`(실행이 길어도 다음 폴링이 겹쳐 쏘지 않는다) · `running` 은 첫 await 이전에 동기적으로 세운다. 결과 줄 `written === true` 또는 사유 ∈ 최종 집합 → `doneDate = 오늘`. 결과 줄 없음·깨짐·재시도 사유 → 다음 간격에 재시도. 날짜가 바뀌면 `attempts = 0` 으로 다시 연다(상태 = `doneDate`·`attemptsDate`·`attempts` · 날짜 비교로 리셋).
 H5. 결과는 콘솔 로그 1줄(`[gui] 섹터 지도(KRX) → <작성|사유> · 기준일 … · 종목 n`)뿐 — **텔레그램 0건.** 사유 `NOT_PUBLISHED` 는 아침마다 몇 줄 나는 정상이다.
 H6. ⛔ 데몬을 켜거나 끄지 않는다 · ⛔ 자동 START 지연 사유·브리핑 `busy` 사유가 아니다 · ⛔ `evaluatePremarketGate` 무접촉(`AH`).
 H7. 웹 반영: 파일이 08:55 부팅 전에 생기면 부팅 push(① 줄), 뒤에 생기면 다음 tick(② 줄) — 데몬 `markSectorMapIfChanged` 그대로(엔진 diff 0).
@@ -210,7 +211,7 @@ W6. 그 밖 화면 구성·모바일 축·모션은 DH/DI 그대로. ⛔ 웹 쓰
 
 1. **매매 경로 격리(DH 1 · DI 1 개정):** `sector-map.mjs` 를 **import 하는 파일 0**(GUI 는 spawn · settle-day 블록 제거). `engine/` 의 허용 3파일(daemon·mirror map·index)은 불변 · 그 밖 0.
 2. **KIS 0:** 섹터 지도 경로의 KIS 호출 = **0건/일**(DH 장후 1 · DI 장중 ~10 반납). `sector-map.mjs`·`sectorDaily.ts` 에 KIS·limiter·guest 흔적 0.
-3. **KRX ≤ 2건/성공 · 빈 응답 1건/시도** · 시도 간격 ≥ 10분 · 대상일 지도가 있으면 0건. 정상일 ≈ 2~5건(게시 전 시도 포함).
+3. **KRX ≤ 2건/성공 · 빈 응답 1건/시도** · 시도 간격 ≥ 10분 · **하루 시도 ≤ 12회(KRX ≤ 13건/일)** · 대상일 지도가 있으면 0건. 정상일 ≈ 2~5건(게시 전 시도 포함).
 4. **실패는 아무것도 막지 않는다:** 1단계·브리핑·START·정산·데몬·미러 불변 · 실패 = 직전 지도 유지.
 5. **원천 무변형·무혼합:** 종가·등락률·시가총액은 KRX 값 그대로 · 마스터는 소속·분류만 · KIS 값 0 · 부분 응답이면 그 회차 전체 폐기.
 6. **키 비노출:** 헤더만 · URL·로그·예외·결과 줄·파일에 키·응답 본문 0.
@@ -222,7 +223,7 @@ W6. 그 밖 화면 구성·모바일 축·모션은 DH/DI 그대로. ⛔ 웹 쓰
 
 ## §7. 토큰·비용 영향 (제0원칙)
 
-- **LLM +0.** **KIS −~11건/일**(DI 승인분 반납 + DH 장후 띠 1). **KRX +2~5건/일**(무료 · 한도 10,000의 0.05% · 게시 지연일 최악 ≈ 96건/일 = 1%). Supabase 변화 0(같은 단일 행 · 하루 upsert 1회로 감소). Vercel 0 · 유료 의존성 0.
+- **LLM +0.** **KIS −~11건/일**(DI 승인분 반납 + DH 장후 띠 1). **KRX +2~5건/일**(무료 · 한도 10,000의 0.05% · 하루 시도 상한 12회라 최악 ≈ 13건/일 · 게시 지연·미등재 임시공휴일 포함). Supabase 변화 0(같은 단일 행 · 하루 upsert 1회로 감소). Vercel 0 · 유료 의존성 0.
 - ⇒ 비용 증가 없음(감소) — 별도 승인 불요로 판단하나, KRX 는 새 외부 의존이라 판정(§3) 때 함께 확인한다.
 
 ---
@@ -241,7 +242,7 @@ W6. 그 밖 화면 구성·모바일 축·모션은 DH/DI 그대로. ⛔ 웹 쓰
 | G-DK6 | 업종 목록: `KRX_SECTORS` 24항목·frozen · 코드 유일 · `금융`·`제조` 포함 · 정확 일치만(이름에 공백 하나 더한 행 → 그 칸 생략 + `BAND_MISSING`) · `includes(`·정규화 매칭 0 · `krxSectors` 이름이 표 밖 코드 → `업종 <코드>`(직전 파일 이름 무시) · `K200_SECTOR_NAME` 11개 = 픽스처의 `코스피 200 <섹터>` 이름 · 거래대금 원→백만원 · 빈 값 → null · `krxNum('1,234.5')` = 1234.5 · `krxNum('12,34')` = null | 값 + grep · **역주입:** B7 에 직전 파일 이름 승계 복원 → 빨강 |
 | G-DK7 | KIS 0: `sector-map.mjs`·`sectorDaily.ts` 에 `engine/kis`·`acquire(`·`getToken`·`limiter`·`KIS_LIMITER_ROLE`·`FHKST11300006`·`FHPUP02140000`·`intstock-multprice` 0 · `settle-day.mjs` 에 `sector-map` 0 · `--intraday`·`runSectorMapIntraday` 리포 전역 0(`scripts/analysis/` 제외) · 새 fetch 에 `AbortSignal.timeout(httpTimeoutMs('KRX_TIMEOUT_MS'` | grep(함수 경계 = 진짜 줄바꿈) |
 | G-DK8 | 격리(불변식 1): `sector-map.mjs` import 0(리포 전역 · `test-*` 제외) · `engine/` 허용 3파일 불변 | grep(`G-DH1` 개정) · **역주입:** settle-day 에 동적 import 1줄 → 빨강 |
-| G-DK9 | GUI 트리거: 시작 시각 1분 전 0 · 시각 정각 fire · 직후 재시도 간격 안 0 · 간격 뒤 fire · 최종 사유(4종 + `KEY_REJECTED`)·작성 → 그날 0 · 다음 날 다시 fire · 재시도 사유·결과 줄 없음 → 간격 뒤 fire · 주말 fire(Q2) · 모듈에 `08:`·`0800`·`480` 리터럴 0 · `STAGE_TIMES` import · 알림 호출 0 · `premarket.ts` `setInterval` 여전히 1개 · `runPremarket` 첫 가드 = `running` 단독 | 값(주입 `cal`·`now`·상태) + grep · **역주입:** 간격 조건 제거 → 빨강 |
+| G-DK9 | GUI 트리거: 시작 시각 1분 전 0 · 시각 정각 fire · 직후 재시도 간격 안 0 · 간격 뒤 fire · 최종 사유(4종 + `KEY_REJECTED`)·작성 → 그날 0 · **12번째 시도 뒤(전부 재시도 사유) 그날 0 · 다음 날 시도 수 리셋 후 fire** · 다음 날 다시 fire · 재시도 사유·결과 줄 없음 → 간격 뒤 fire · 주말 fire(Q2) · 모듈에 `08:`·`0800`·`480` 리터럴 0 · `STAGE_TIMES` import · 알림 호출 0 · `premarket.ts` `setInterval` 여전히 1개 · `runPremarket` 첫 가드 = `running` 단독 | 값(주입 `cal`·`now`·상태) + grep · **역주입:** ① 간격 조건 제거 ② 상한 조건 제거 → 각각 빨강 |
 | G-DK10 | 화면 두 사본 동치: `providerOf`·`staleOf`(staleAfter 11-04 에서 11-03·11-04 → false(`전 거래일 종가 기준`) · 11-05 → true(배지) / 필드 없음: 현행 규칙)·상태 문구·`closeReasonText('KRX_NO_VALUE')` · 두 `SectorHeatmap.tsx` 에 `한국거래소 통계정보` 각 1회 이상 · KRX 아닌 문서 렌더 경로에 출처·`전 거래일` 문구 0 · 렌더러 `isTradingDay`·`HOLIDAYS`·`getDay(` 0 | 값(parity) + grep · **역주입:** 웹 사본만 `>` 를 `>=` 로 → 빨강 |
 | G-DK11 | 생산자 `staleAfter` 값: 금요일 자료 → 다음 주 화요일 · 연휴 직전 거래일 자료 → 연휴 뒤 첫 거래일 다음 날 | 값 |
 | G-DK12 | 산출 파일 외 쓰기 0: `sector-map.mjs` 의 쓰기 호출이 `writeSectorDoc` 1곳뿐 · `cache/` 쓰기 0 | grep |
