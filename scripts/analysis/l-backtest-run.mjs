@@ -205,7 +205,7 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
       daily.push({ day: t, regime, diff: avg(dayTop) - avg(dayPool) })
     }
     // 후속 분석(진입·청산 변형 · l-entry-exit.mjs)이 같은 선발을 재사용한다 — 선발 로직 사본 0
-    onDay?.({ t, regime, series, enriched, topSet, matchedSet })
+    onDay?.({ t, regime, series, enriched, top, topSet, matchedSet, activeKeys })
     rows.push({ day: t, regime, pool: pool.length, enriched: enriched.length, filtered: ranked.filteredSize, matched: matchedN, top: top.length })
   }
 
