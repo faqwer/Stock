@@ -3,7 +3,8 @@
  * 후보 `L` — 1단계 선발 규칙 백테스트 (KRX 일별매매정보 · `DM` 이후 규칙) (2026-11-03)
  *
  *     node --env-file=.env scripts/analysis/l-backtest.mjs --fetch --from 20231101 --to 20261102   # KRX 백필(평일 × 4서비스 · 캐시 있으면 건너뜀)
- *     node scripts/analysis/l-backtest.mjs --run [--from 20241101] [--h 5]                          # 호출 0 · 캐시로 재현·집계
+ *     node scripts/analysis/l-backtest.mjs --run --load-from 20231101 [--from …] [--to …] [--h 5] [--tag x]  # 호출 0 · 캐시로 재현·집계
+ *       ⚠️ --load-from·--to 로 **원천 구간을 잘라라** — 떨어진 두 기간을 한 번에 읽으면 종목 시계열이 공백을 건너 이어 붙는다
  *
  * 무엇을 재나 (스펙 docs/WORK-2026-11-03-l-selection-backtest.md):
  *   거래일 t 마다 운영 1단계를 **같은 함수로** 재현한다 —
@@ -106,7 +107,7 @@ async function backfill(from, to, key) {
   let done = 0
   let failed = 0
   const fails = {}
-  const CONC = 2
+  const CONC = Math.max(1, Math.min(4, Number(flag('conc', '2')) || 2))
   let i = 0
   await Promise.all(
     Array.from({ length: CONC }, async () => {
@@ -142,7 +143,7 @@ if (args.includes('--fetch')) {
   await backfill(flag('from', '20231101'), flag('to', ymd(new Date())), key)
 } else if (args.includes('--run')) {
   const { run } = await import('./l-backtest-run.mjs')
-  await run({ rawDir: RAW_DIR, outDir: OUT_DIR, from: flag('from', null), to: flag('to', null), H: Number(flag('h', '5')) })
+  await run({ rawDir: RAW_DIR, outDir: OUT_DIR, from: flag('from', null), to: flag('to', null), loadFrom: flag('load-from', null), H: Number(flag('h', '5')), tag: flag('tag', '') })
 } else {
   log('사용: --fetch --from YYYYMMDD --to YYYYMMDD | --run [--from YYYYMMDD] [--h N]')
 }

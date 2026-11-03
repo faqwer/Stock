@@ -26,9 +26,11 @@ const HOLD_MAX = 10 // 손절·익절 선착 판정 창(거래일)
 const log = (s) => process.stdout.write(`${s}\n`)
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
-function load(rawDir) {
+function load(rawDir, loadFrom, loadTo) {
   const files = readdirSync(rawDir)
-  const days = [...new Set(files.filter((f) => f.startsWith('KOSPI-')).map((f) => f.slice(6, 14)))].sort()
+  const days = [...new Set(files.filter((f) => f.startsWith('KOSPI-')).map((f) => f.slice(6, 14)))]
+    .filter((d) => (!loadFrom || d >= loadFrom) && (!loadTo || d <= loadTo))
+    .sort()
   const read = (f) => {
     try {
       return JSON.parse(readFileSync(join(rawDir, f), 'utf8'))
@@ -120,8 +122,10 @@ function stats(xs) {
   return { n, mean: m, median: s[Math.floor(n / 2)], win: xs.filter((x) => x > 0).length / n, t: n > 1 ? m / (sd / Math.sqrt(n)) : null }
 }
 
-export async function run({ rawDir, outDir, from, to, H }) {
-  const { tradingDays, series, byDay, idx } = load(rawDir)
+export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '' }) {
+  // 성과 창(최대 10거래일)이 평가 끝 뒤로 나가므로 원천 끝은 `to` 보다 넉넉히(+30일) 읽는다
+  const loadTo = to ? new Date(Date.UTC(+to.slice(0, 4), +to.slice(4, 6) - 1, +to.slice(6, 8) + 30)).toISOString().slice(0, 10).replaceAll('-', '') : null
+  const { tradingDays, series, byDay, idx } = load(rawDir, loadFrom, loadTo)
   log(`거래일 ${tradingDays.length} (${tradingDays[0]}~${tradingDays.at(-1)}) · 종목 ${series.size}`)
   const WANT = PERIOD_PLAN.D.want
   const groups = { top: [], matched: [], unmatchedTop: [], filtered: [], pool: [] } // 행 단위
@@ -216,7 +220,7 @@ export async function run({ rawDir, outDir, from, to, H }) {
   }
   const result = {
     generatedAt: new Date().toISOString(),
-    params: { H, HOLD_MAX, LIMIT, PER_MARKET_POOL, JUMP, from, to, settings: 'seed(출하 기본)' },
+    params: { H, HOLD_MAX, LIMIT, PER_MARKET_POOL, JUMP, from, to, loadFrom, loadTo, settings: 'seed(출하 기본)' },
     days: rows.length,
     regimeDays,
     overall: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, summarize(v)])),
@@ -227,7 +231,7 @@ export async function run({ rawDir, outDir, from, to, H }) {
     funnel: stats(rows.map((r) => r.matched)),
     avgCounts: Object.fromEntries(['pool', 'enriched', 'filtered', 'matched', 'top'].map((k) => [k, rows.reduce((a, r) => a + r[k], 0) / Math.max(1, rows.length)])),
   }
-  writeFileSync(join(outDir, `result-h${H}.json`), JSON.stringify(result, null, 2))
+  writeFileSync(join(outDir, `result${tag ? `-${tag}` : ''}-h${H}.json`), JSON.stringify(result, null, 2))
   const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
   log(`\n평가일 ${result.days} · 국면 ${JSON.stringify(regimeDays)} · 하루 평균 ${JSON.stringify(Object.fromEntries(Object.entries(result.avgCounts).map(([k, v]) => [k, v.toFixed(1)])))}`)
   log(`\n[전체] H=${H} 수익률(시가→종가) · 손절/익절 선착(창 ${HOLD_MAX}일)`)
