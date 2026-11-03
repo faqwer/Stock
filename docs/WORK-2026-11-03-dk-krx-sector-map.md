@@ -1,6 +1,6 @@
 # 스펙: 섹터 지도 원천 KRX 교체 · 하루 1장(아침 · 전 거래일 지도) (후보 `DK`)
 
-> 상태: **📝 1회차 2026-11-03 · ✅ 사용자 판정 2026-11-03 — Q1~Q8 권고 ⓐ("권고대로") + Q4 문구 개정(`staleAfter` 까지 `전 거래일 종가 기준` · 2상태)** · ⏳ 다음 = DK-0(§1.3 필드 확인) → DK-1
+> 상태: **✅ DK-0 2026-11-03(§1.3 · 코드 짝짓기만 DK-1 로 이월)** · **📝 1회차 2026-11-03 · ✅ 사용자 판정 2026-11-03 — Q1~Q8 권고 ⓐ("권고대로") + Q4 문구 개정(`staleAfter` 까지 `전 거래일 종가 기준` · 2상태)** · ⏳ 다음 = DK-0(§1.3 필드 확인) → DK-1
 > 계기: 사용자 판정 *"섹터는 KRX로 교체하고 장초반에 한번으로 하자"* → 확인 질문(KRX Open API 는 T-1 까지만)에 **"KRX 1장만 (어제 지도)"** (2026-11-02)
 > 입력 정본: 백로그 [`DK`](WORK-NEXT-backlog.md) 절(1차·2차·B·C 실측 · 게시 시각 관측 · ⑤ 약관) · 선행 스펙: [`DH`](WORK-2026-10-30-sector-heatmap.md)(장후 지도 · 화면) · [`DI`](WORK-2026-11-01-di-web-sector-tab.md)(장중 2장 · 웹 전파)
 > 실측 프로브: `scripts/analysis/krx-probe.mjs`(⛔ 덤프 커밋 금지 · 약관 §11②)
@@ -52,18 +52,19 @@
 - **유지(엔진):** `engine/daemon.mjs::markSectorMapIfChanged` 와 호출 4곳 · `CB` 메모 리셋 2개 · `engine/mirror/*` `sector_map` 블록 · `0035` — **엔진 diff 0**. 종료 직전 확인(DI E3 ④)은 아침 지도에서는 거의 쓸 일이 없지만 무해하고, 지우면 `engine/` 리뷰만 늘어난다(YAGNI 의 반대 방향 · 유지).
 - **유지(표시):** `phaseOf`·`phaseLabel`·`unverifiedText`(전환기에 남은 `EARLY`·`JUST_CLOSED` 문서를 정확히 표기 · 두 사본 diff 0). `engine/calendar.mjs::DAEMON_END_HHMM` 소유 이동(DI-2)도 그대로.
 
-### 1.3 DK-0 — 착수 직전 확인 (KRX 2회 · 사람/mini_pc · ⛔ 행 데이터 커밋 금지)
+### 1.3 DK-0 — 필드 형식 확인 (✅ 2026-11-03 09:1x KST · 이 클라우드 세션 · KRX 6회 · 대상 2026-11-02 · ⛔ 행 데이터 커밋 금지)
 
-프로브 덤프는 요약(필드 목록·이름 목록·대조 통계)만 담아 아래를 판정할 수 없다. 구현 전에 `krx-probe.mjs` 에 **`--fields` 모드**(최근 거래일 `stk_bydd_trd`·`kospi_dd_trd` 각 1회 · 각 응답의 키 목록 + **첫 3행의 값 형식만**(숫자 문자열의 쉼표·소수 자릿수·빈 값 표기) + `kospi_dd_trd` 의 `IDX_NM` 전체 목록)를 더해 1회 돌리고, **이 절 아래 표에 결과를 적는다**(값이 아니라 형식·이름만). 구현은 이 표만 근거로 한다(⛔ 커뮤니티 래퍼의 필드명 추정 금지).
+`krx-probe.mjs --fields`(KRX 3회 — `stk_bydd_trd`·`kospi_dd_trd` 각 1 + 틀린 키 1 · 값은 형식 서명(숫자→9)으로만 출력)와 전 행 형식 서명 조회 2회로 쟀다(최초 1회는 Node fetch 가 프록시를 안 타 네트워크 실패 — 클라우드 세션은 `NODE_USE_ENV_PROXY=1 NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt` 필요 · 운영 PC 무관). **구현은 이 표만 근거로 한다**(⛔ 커뮤니티 래퍼의 필드명 추정 금지).
 
 | 확인 항목 | 결과 | 쓰는 곳 |
 |-----------|------|---------|
-| ⓐ `stk_bydd_trd` 키 목록 · `TDD_CLSPRC`·`FLUC_RT`·`MKTCAP`·`ISU_CD`·`ISU_NM`·`BAS_DD` 실재 | — | B5 |
-| ⓑ 숫자 칸 형식(쉼표 유무 · 음수 표기 · 빈 값 `''`/`'-'`) | — | B5 판독기 |
-| ⓒ `kospi_dd_trd` 키 목록 · 등락률 칸 이름 · **지수 코드 칸 유무** | — | B6 |
-| ⓓ 업종 22칸의 **정확한 `IDX_NM` 문자열**(현행 띠 코드 0005~0030 − 0021 − 0027 순) + `0021`·`0027` 에 해당하는 이름(이름 표 전용) | — | `KRX_BAND_INDEX` 표 |
-| ⓔ 지수 `ACC_TRDVAL` 단위 — 같은 날짜의 현행 KIS 띠 `tradeValueMillionKRW`(로컬 `state/sector-map.json` 의 `band`) 와 업종 3개 대조 | — | B6 (확인 안 되면 `null`) |
+| ⓐ `stk_bydd_trd` 키 | **15키 실재:** `BAS_DD`·`ISU_CD`·`ISU_NM`·`MKT_NM`·`SECT_TP_NM`·`TDD_CLSPRC`·`CMPPREVDD_PRC`·`FLUC_RT`·`TDD_OPNPRC`·`TDD_HGPRC`·`TDD_LWPRC`·`ACC_TRDVOL`·`ACC_TRDVAL`·`MKTCAP`·`LIST_SHRS` · 939행 · `BAS_DD` 불일치 0 · `ISU_CD` 에 영숫자 코드 섞임(`9K`·`9Z9` 형 — 6자리 숫자 티커만 대조하므로 무해) · `SECT_TP_NM` 939/939 `''` · **등락률 정합 939/939**(`FLUC_RT` ≈ `CMPPREVDD_PRC`/(종가−`CMPPREVDD_PRC`)×100 ±0.011) | B5 |
+| ⓑ 숫자 형식 | **종목:** 전 칸 쉼표 없음 · 음수 `-` 접두(`CMPPREVDD_PRC`·`FLUC_RT`) · 소수는 `FLUC_RT` 만 · 빈 값 0건. **지수:** `CMPPREVDD_IDX` 에서 **쉼표 천 단위가 관측**(`9,9.9` 형) · 음수 `-` · 빈 값 `''`(가격 칸 1행 · `ACC_TRDVOL`/`ACC_TRDVAL`/`MKTCAP` 2행) · `'-'` 표기 0. ⇒ `krxNum` = `^-?\d{1,3}(,\d{3})*(\.\d+)?$` 또는 `^-?\d+(\.\d+)?$` 만 받아 쉼표 제거 · `''`·그 밖 → `null` | B5·B6 판독기 |
+| ⓒ `kospi_dd_trd` 키 | **12키:** `BAS_DD`·`IDX_CLSS`(텍스트 · 분류명)·`IDX_NM`·`CLSPRC_IDX`·`CMPPREVDD_IDX`·`FLUC_RT`·`OPNPRC_IDX`·`HGPRC_IDX`·`LWPRC_IDX`·`ACC_TRDVOL`·`ACC_TRDVAL`·`MKTCAP` · 54행 · **지수 코드 칸 없음**(→ 이름 정확 일치가 유일한 연결) · 등락률 칸 = `FLUC_RT` | B6 |
+| ⓓ 업종 이름 | **KRX 측 확정** — 업종 24개 `IDX_NM`: `음식료·담배` `섬유·의류` `종이·목재` `화학` `제약` `비금속` `금속` `기계·장비` `전기전자` `의료·정밀기기` `운송장비·부품` `유통` `전기·가스` `건설` `운송·창고` `통신` `금융` `증권` `보험` `일반서비스` `제조` `오락·문화` `IT 서비스` `부동산` → `금융`·`제조`(상위 집계)를 뺀 **22개 = 현행 띠 22칸**. ⏳ **남은 것: 코드 짝짓기** — KRX 응답에 코드가 없어 현행 띠 코드(0005~0030)와의 짝은 KIS 쪽 이름(mini_pc `state/sector-map.json` 의 `band[].code/name`·`krxSectors`)을 읽어 정한다(**API 호출 0 · DK-1 첫 작업** · ⛔ 코드 번호를 기억·추정으로 채우지 마라). 덤으로 `코스피 200 <섹터>` 11종이 K200 섹터 이름(R0-1)과 같은 이름으로 실재(이 스펙 범위 밖 · 후속 후보 메모) | `KRX_BAND_INDEX` 표 |
+| ⓔ 지수 거래대금 단위 | **원** — `코스피` 지수 `ACC_TRDVAL` ÷ 종목 `ACC_TRDVAL` 합 = **0.99992** ⇒ `tradeValueMillionKRW = krxNum(ACC_TRDVAL) / 1e6` | B6 |
 
+| ⓕ 틀린 키 | **HTTP 401** · 본문 키 `respMsg`·`respCode`(`OutBlock_1` 없음) ⇒ `KEY_REJECTED` = 401(403 은 미관측 — 함께 둔다) | B9 |
 > ⛔ ⓓ 이름 표는 **리포에 들어가는 유일한 KRX 유래 문자열**이다 — 지수 이름(공개 명칭)만 · 값 0.
 
 ---
@@ -131,10 +132,10 @@ B5. **종목 행(순수 함수 `krxStockRow(m, r)`):** KOSPI100 마스터 행 `m
    - 이름: `ISU_NM`(DK-0 ⓐ 확인 칸) → 없으면 마스터 이름.
    - 출력 행 모양은 현행 그대로(`ticker`·`name`·`k200`·`krx`·`marketCapKRW`·`close`·`changePct`·`closeReason`) — 옛 GUI·웹이 그대로 그린다.
    - 포함 종목 0 → `NO_STOCKS`(최종 · 파일 무접촉).
-B6. **업종 띠(순수 함수 `krxBand(rows)`):** 고정 표 `KRX_BAND_INDEX`(DK-0 ⓓ · `Object.freeze` · 22항목 `{ code, idxName }` · 코드 = 현행 띠 코드 0005~0030 − 0021 − 0027 — 정렬·`krxSectors` 이름 축 호환용)의 각 항목을 `IDX_NM === idxName` **정확 일치**로 찾는다(⛔ 포함 관계·정규화 매칭 금지 — 실측의 포함 매칭은 대응 확인용이었다). 없으면 그 칸 생략 + 경고 `BAND_MISSING`(건수·이름). 행 = `{ code, name: idxName, changePct: krxNum(<DK-0 ⓒ 등락률 칸>), tradeValueMillionKRW }` — 거래대금은 DK-0 ⓔ 에서 단위가 확인됐을 때만 환산값, 아니면 `null`(⛔ 단위 추정 금지).
+B6. **업종 띠(순수 함수 `krxBand(rows)`):** 고정 표 `KRX_BAND_INDEX`(DK-0 ⓓ · `Object.freeze` · 22항목 `{ code, idxName }` · 코드 = 현행 띠 코드 0005~0030 − 0021 − 0027 — 정렬·`krxSectors` 이름 축 호환용)의 각 항목을 `IDX_NM === idxName` **정확 일치**로 찾는다(⛔ 포함 관계·정규화 매칭 금지 — 실측의 포함 매칭은 대응 확인용이었다). 없으면 그 칸 생략 + 경고 `BAND_MISSING`(건수·이름). 행 = `{ code, name: idxName, changePct: krxNum(<DK-0 ⓒ 등락률 칸>), tradeValueMillionKRW }` — 거래대금 = `krxNum(ACC_TRDVAL) / 1e6`(DK-0 ⓔ 원 단위 확인) · 빈 값이면 `null`.
 B7. **업종 이름(`krxSectors`):** 마스터 `krx` 코드 → `KRX_BAND_NAME`(표 22항목 + DK-0 ⓓ 의 `0021`·`0027` 이름) → 직전 파일 이름 → `업종 <코드>`(DH B6 순서 승계 · 응답 이름 맵 대신 고정 표).
 B8. **쓰기:** `writeSectorDoc` 1곳(원자적) · §4 C 스키마.
-B9. **결과:** 썼으면 exit 0, 그 밖 1. stdout 마지막 줄 `SECTOR_MAP_RESULT {"written":bool,"reason":<null|사유>,"asOfDate":"YYYY-MM-DD"|null,"stocks":n}`. 사유 닫힌 집합: 최종 = `ALREADY`·`NO_KEY`·`MASTER_MISSING`·`NO_STOCKS` · 재시도 = `NOT_PUBLISHED`·`FETCH_FAILED`·`BAD_RESPONSE`·`ERROR`. **KRX 가 거부한 인증(HTTP 401·403 — DK-0 에서 실제 상태 코드를 못 봤으면 둘 다)** 은 `KEY_REJECTED`(최종 · 후보 `DL` 연결점 · 로그 1줄).
+B9. **결과:** 썼으면 exit 0, 그 밖 1. stdout 마지막 줄 `SECTOR_MAP_RESULT {"written":bool,"reason":<null|사유>,"asOfDate":"YYYY-MM-DD"|null,"stocks":n}`. 사유 닫힌 집합: 최종 = `ALREADY`·`NO_KEY`·`MASTER_MISSING`·`NO_STOCKS` · 재시도 = `NOT_PUBLISHED`·`FETCH_FAILED`·`BAD_RESPONSE`·`ERROR`. **KRX 가 거부한 인증(HTTP 401 관측 · 403 함께)** 은 `KEY_REJECTED`(최종 · 후보 `DL` 연결점 · 로그 1줄).
 
 ### C. 스키마 (`schema: 1` 유지 · 옛 GUI 의 `sectorMap.ts::shapeOk` 통과 모양)
 
@@ -215,7 +216,7 @@ W6. 그 밖 화면 구성·모바일 축·모션은 DH/DI 그대로. ⛔ 웹 쓰
 | G-DK3 | all-or-nothing: 지수 0행·HTTP 500·타임아웃·비 JSON 각각 → 파일 바이트 불변 + 재시도 사유 | 값 |
 | G-DK4 | 키 비노출: 주입 키 `KRX-SECRET-XYZ` 가 요청 URL·포착된 로그 전부·결과 줄·산출 파일에 0회 · 헤더 `AUTH_KEY` 로만 전달 · 오류 본문에 키를 메아리치는 스텁에서도 0 | 값 · **역주입:** 쿼리 `AUTH_KEY` 로 → 빨강 |
 | G-DK5 | 값 무변형: `changePct` = `FLUC_RT` 판독값 그대로(재계산·반올림 0) · `marketCapKRW` = `MKTCAP` · 소스에 `sharesK`×가격 산식 0 · `krxNum('')`·`('-')`·`(null)` = null · 하나라도 null → 회색 `KRX_NO_VALUE` · KRX 에 없는 티커 → 제외 + `NOT_IN_KRX` | 값 + grep · **역주입:** `changePct` 를 종가 두 개로 재계산 → 빨강 |
-| G-DK6 | 업종 띠: `KRX_BAND_INDEX` 22항목·frozen · 정확 일치만(이름에 공백 하나 더한 행 → 그 칸 생략 + `BAND_MISSING`) · `includes(`·정규화 매칭 0 · 단위 미확인이면 `tradeValueMillionKRW` 전부 null | 값 + grep |
+| G-DK6 | 업종 띠: `KRX_BAND_INDEX` 22항목·frozen · 정확 일치만(이름에 공백 하나 더한 행 → 그 칸 생략 + `BAND_MISSING`) · `includes(`·정규화 매칭 0 · `금융`·`제조` 는 띠 칸 아님 · 거래대금 원→백만원 환산 · 빈 값 → null · `krxNum('1,234.5')` = 1234.5 · `krxNum('12,34')` = null | 값 + grep |
 | G-DK7 | KIS 0: `sector-map.mjs`·`sectorDaily.ts` 에 `engine/kis`·`acquire(`·`getToken`·`limiter`·`KIS_LIMITER_ROLE`·`FHKST11300006`·`FHPUP02140000`·`intstock-multprice` 0 · `settle-day.mjs` 에 `sector-map` 0 · `--intraday`·`runSectorMapIntraday` 리포 전역 0(`scripts/analysis/` 제외) · 새 fetch 에 `AbortSignal.timeout(httpTimeoutMs('KRX_TIMEOUT_MS'` | grep(함수 경계 = 진짜 줄바꿈) |
 | G-DK8 | 격리(불변식 1): `sector-map.mjs` import 0(리포 전역 · `test-*` 제외) · `engine/` 허용 3파일 불변 | grep(`G-DH1` 개정) · **역주입:** settle-day 에 동적 import 1줄 → 빨강 |
 | G-DK9 | GUI 트리거: 시작 시각 1분 전 0 · 시각 정각 fire · 직후 재시도 간격 안 0 · 간격 뒤 fire · 최종 사유(4종 + `KEY_REJECTED`)·작성 → 그날 0 · 다음 날 다시 fire · 재시도 사유·결과 줄 없음 → 간격 뒤 fire · 주말 fire(Q2) · 모듈에 `08:`·`0800`·`480` 리터럴 0 · `STAGE_TIMES` import · 알림 호출 0 · `premarket.ts` `setInterval` 여전히 1개 · `runPremarket` 첫 가드 = `running` 단독 | 값(주입 `cal`·`now`·상태) + grep · **역주입:** 간격 조건 제거 → 빨강 |
@@ -258,8 +259,8 @@ W6. 그 밖 화면 구성·모바일 축·모션은 DH/DI 그대로. ⛔ 웹 쓰
 
 | 단계 | 작업 | 담당 에이전트 |
 |------|------|---------------|
-| DK-0 | `krx-probe.mjs --fields`(KRX 2회 · mini_pc 또는 키 있는 세션) → §1.3 표 채움 · 이 결과 전 DK-1 착수 금지 | trading-engineer + 사용자 실행 |
-| DK-1 | §4 산출 전면 교체 · settle-day 블록 제거 · G-DK1~8·11·12 · DH/DI 산출 게이트 개정(§8.2) · ARCHITECTURE·COMMANDS·OVERVIEW · DH/DI 스펙 각주 | trading-engineer |
+| DK-0 | ✅ 2026-11-03 — §1.3 표(코드 짝짓기만 DK-1 첫 작업으로 이월) | — |
+| DK-1 | **첫 작업: mini_pc `state/sector-map.json` 판독으로 `KRX_BAND_INDEX` 코드 짝 확정(§1.3 ⓓ · API 0)** · §4 산출 전면 교체 · settle-day 블록 제거 · G-DK1~8·11·12 · DH/DI 산출 게이트 개정(§8.2) · ARCHITECTURE·COMMANDS·OVERVIEW · DH/DI 스펙 각주 | trading-engineer |
 | DK-2 | §5 H 트리거 · `sectorIntraday.ts` 삭제 · `premarket.ts` 정리 · `index.ts` · G-DK9 · G-BG7 복귀 · G-DI13/16 개정 | trading-engineer |
 | DK-3 | §5 W 두 사본 · 두 화면 · G-DK10 · parity 케이스 | dashboard-designer |
 | 리뷰 | 단계마다. 차단 중심 = `secret:`(키 비노출 — URL·본문) · `guess:`(값 재계산·단위 추정·포함 매칭) · `bug:`(all-or-nothing · 최종/재시도 분류 · 배지 오경보) · `race:`(GUI 중복 발화) | code-reviewer |

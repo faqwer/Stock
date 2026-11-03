@@ -4,7 +4,8 @@
  *
  *     node --env-file=.env scripts/analysis/krx-probe.mjs                 # 실측 전체(조회 ≈ 12회)
  *     node --env-file=.env scripts/analysis/krx-probe.mjs --poll          # ① 게시 시각: 10분 간격으로 "직전 거래일 이후 첫 미게시 거래일" 데이터가 생길 때까지
- *     node scripts/analysis/krx-probe.mjs --summary                       # 호출 0건 · 마지막 덤프 재출력
+ *     node --env-file=.env scripts/analysis/krx-probe.mjs --fields        # DK-0: 필드 키·값 형식(숫자→9)·지수 이름·단위/등락률 정합·틀린 키 상태(KRX 3회 · 값 출력 0)
+ *     node scripts/analysis/krx-probe.mjs --summary                      # 호출 0건 · 마지막 덤프 재출력
  *
  * 무엇을 재나(백로그 DK 절 "착수 전 실측" 번호와 같다):
  *  ① T-1 게시 시각 — `--poll` 이 담당한다. 오늘(거래일)이면 오늘 날짜, 아니면 다음 거래일을 대상으로 10분마다 1회 조회해
@@ -338,6 +339,54 @@ async function runPoll(key) {
   return { probedAt: new Date().toISOString(), poll: seen, authMode }
 }
 
+// ── DK-0 필드 형식 확인 (스펙 docs/WORK-2026-11-03-dk-krx-sector-map.md §1.3) ──
+// KRX 3회(종목 1 · 지수 1 · 틀린 키 1). ⛔ 값은 출력하지 않는다 — 숫자는 형식 서명(숫자→9)으로만,
+// 이름은 지수 IDX_NM(공개 명칭)만. 단위·등락률은 KRX 응답끼리의 내부 정합으로만 잰다(로컬 state 불필요).
+const shapeOf = (v) => (v === null || v === undefined ? String(v) : typeof v !== 'string' ? `<${typeof v}>` : v === '' ? "''" : /^[\d,.\-+\s]+$/.test(v) ? v.replace(/\d/g, '9') : '<text>')
+
+async function runFields(key) {
+  const target = ymd(previousTradingDay(new Date()))
+  const out = { target: iso(target) }
+  const stk = await call('sto/stk_bydd_trd', target, key)
+  const idx = await call('idx/kospi_dd_trd', target, key)
+  const shapes = (rows) => {
+    const m = {}
+    for (const r of (rows ?? []).slice(0, 3)) for (const [k, v] of Object.entries(r)) (m[k] ??= new Set()).add(shapeOf(v))
+    return Object.fromEntries(Object.entries(m).map(([k, s]) => [k, [...s]]))
+  }
+  // 빈 값 표기 전수(어떤 키에 '' · '-' 가 나오는가)
+  const blanks = (rows) => {
+    const m = {}
+    for (const r of rows ?? []) for (const [k, v] of Object.entries(r)) if (v === '' || v === '-') m[k] = (m[k] ?? 0) + 1
+    return m
+  }
+  out.stk = { status: stk.status, rows: stk.rows?.length ?? null, keys: stk.rows?.[0] ? Object.keys(stk.rows[0]) : null, shapes: shapes(stk.rows), blanks: blanks(stk.rows) }
+  out.idx = { status: idx.status, rows: idx.rows?.length ?? null, keys: idx.rows?.[0] ? Object.keys(idx.rows[0]) : null, shapes: shapes(idx.rows), blanks: blanks(idx.rows) }
+  out.idx.names = (idx.rows ?? []).map((r) => String(pick(r, F.idxName) ?? ''))
+  // BAS_DD 일치
+  out.basDdMismatch = { stk: (stk.rows ?? []).filter((r) => r.BAS_DD !== target).length, idx: (idx.rows ?? []).filter((r) => r.BAS_DD !== target).length }
+  // ⓐ 등락률 정합: FLUC_RT ≈ CMPPREVDD_PRC / (종가 − CMPPREVDD_PRC) × 100
+  if (stk.rows?.length) {
+    let n = 0, ok = 0
+    for (const r of stk.rows) {
+      const c = num(r.TDD_CLSPRC), d = num(r.CMPPREVDD_PRC), f = num(r.FLUC_RT)
+      if (c === null || d === null || f === null || c - d <= 0) continue
+      n++
+      if (Math.abs((d / (c - d)) * 100 - f) <= 0.011) ok++
+    }
+    out.flucCheck = { compared: n, within0011: ok }
+  }
+  // ⓔ 지수 거래대금 단위: '코스피' 지수 ACC_TRDVAL ÷ 종목 ACC_TRDVAL 합(원) — 1 근처 = 원 · 1e-6 근처 = 백만원
+  const kospiRow = (idx.rows ?? []).find((r) => String(pick(r, F.idxName) ?? '').trim() === '코스피')
+  const stkSum = (stk.rows ?? []).reduce((a, r) => a + (num(r.ACC_TRDVAL) ?? 0), 0)
+  out.idxTradeValUnit = kospiRow ? { kospiIdxKeysHasTrdval: Object.hasOwn(kospiRow, 'ACC_TRDVAL'), ratio: num(kospiRow.ACC_TRDVAL) && stkSum ? Number((num(kospiRow.ACC_TRDVAL) / stkSum).toExponential(4)) : null } : { error: "'코스피' 행 없음 — names 목록 참고" }
+  // 틀린 키의 응답 상태(B9 KEY_REJECTED)
+  const bad = await once('sto/stk_bydd_trd', target, 'header', 'dk0-invalid-key')
+  out.badKey = { status: bad.status, rows: bad.rows?.length ?? null, error: bad.error ?? null, topKeys: bad.topKeys }
+  console.log(JSON.stringify(out, null, 2))
+  return { probedAt: new Date().toISOString(), fields: out }
+}
+
 // ── main ────────────────────────────────────────────────────────────────
 function lastDump() {
   if (!existsSync(OUT_DIR)) return null
@@ -356,10 +405,11 @@ if (!key) {
   console.error(`${KEY_ENV} 미설정 — .env 에 KRX Open API 인증키를 넣는다(KRX 호출 0건).`)
   process.exit(1)
 }
-const dump = args.includes('--poll') ? await runPoll(key) : await runAll(key)
+const mode = args.includes('--poll') ? 'poll' : args.includes('--fields') ? 'fields' : 'probe'
+const dump = mode === 'poll' ? await runPoll(key) : mode === 'fields' ? await runFields(key) : await runAll(key)
 dump.calls = calls
 mkdirSync(OUT_DIR, { recursive: true })
 const p = kstParts(new Date())
-const out = join(OUT_DIR, `krx-${args.includes('--poll') ? 'poll' : 'probe'}-${p.isoDate.replaceAll('-', '')}-${pad(p.hh)}${pad(p.mm)}.json`)
+const out = join(OUT_DIR, `krx-${mode}-${p.isoDate.replaceAll('-', '')}-${pad(p.hh)}${pad(p.mm)}.json`)
 writeFileSync(out, JSON.stringify(dump, null, 2))
 console.log(`\n덤프: ${out} · KRX 호출 ${calls}회 · ⛔ 원천 재배포 금지 — 커밋·업로드하지 마라`)
