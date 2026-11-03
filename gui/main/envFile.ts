@@ -264,11 +264,14 @@ export function paperCoherenceUpdates(text: string | null): Record<string, strin
 //    판독은 GUI main 의 `keyExpiry.ts`(배너·알림)·`settings.ts`(저장) 뿐이다.
 // ⛔ 만료일은 사용자가 적은 값이 유일한 원천이다(U1) — KIS 접근 토큰의 24시간 만료와 혼동하지 마라.
 
-/** 만료일을 받는 키 3종. `impact` 는 만료 시 멈추는 것(배너·알림 문구 · 키 값 0). */
+/**
+ * 만료일을 받는 키 2종. `impact` 는 만료 시 멈추는 것(배너·알림 문구 · 키 값 0).
+ * ⛔ DART 는 넣지 마라(2026-11-03 사용자 판정) — OpenDART 화면에 만료일이 없고 유효기간 규정도 공식 확인이 안 된다.
+ *    키가 죽으면 2단계 알림의 `📑` 경고 줄이 이미 알린다(`K`).
+ */
 export const KEY_EXPIRY_FIELDS = [
   { key: 'KIS_APP_KEY', expiresKey: 'KIS_APP_KEY_EXPIRES', label: 'KIS 앱키', site: 'KIS 개발자센터', impact: '손절 감시·주문이 멈춥니다' },
   { key: 'KRX_API_KEY', expiresKey: 'KRX_API_KEY_EXPIRES', label: 'KRX 인증키', site: 'KRX Open API', impact: '섹터 지도가 멈춥니다' },
-  { key: 'DART_API_KEY', expiresKey: 'DART_API_KEY_EXPIRES', label: 'DART 인증키', site: 'OpenDART', impact: '공시 배제가 생략됩니다' },
 ] as const
 
 export type KeyExpiryField = (typeof KEY_EXPIRY_FIELDS)[number]

@@ -193,7 +193,7 @@ declare global {
 
 /** 인증키 만료 항목 (후보 DL · main `keyExpiry.ts::KeyExpiryItem` 과 같은 모양). `none` 은 오지 않는다. */
 export interface KeyExpiryItem {
-  key: 'KIS_APP_KEY' | 'KRX_API_KEY' | 'DART_API_KEY'
+  key: 'KIS_APP_KEY' | 'KRX_API_KEY'
   label: string
   expiry: string | null
   level: 'soon' | 'urgent' | 'expired' | 'invalid'

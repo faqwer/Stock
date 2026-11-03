@@ -149,9 +149,8 @@ const DATA_KEY_FIELDS: FieldMeta[] = [
     label: 'DART 인증키',
     secret: true,
     required: false,
-    hint: 'OpenDART(opendart.fss.or.kr)에서 발급. 비우면 장전 공시 배제가 꺼집니다(계획은 그대로 만들어집니다).',
+    hint: 'OpenDART(opendart.fss.or.kr)에서 발급. 비우면 장전 공시 배제가 꺼집니다(계획은 그대로 만들어집니다). 화면에 만료일이 없어 만료일 칸은 두지 않습니다 — 키가 거부되면 장전 2단계 알림에 경고 줄이 붙습니다.',
   },
-  expiryField('DART_API_KEY', 'DART 인증키'),
 ]
 
 /** 단계 1 — Supabase 미러 (SystemDesign §5·§6). 없어도 매매는 그대로 동작한다. */

@@ -890,7 +890,6 @@ pg_cron(1분) → check_daemon_alive()                     [0008 소유]
 | `KRX_API_KEY` / `KRX_TIMEOUT_MS` | (선택) 후보 `DK` — 섹터 지도(전 거래일 · 표시 전용)의 KRX Open API 인증키(각자 발급 · 양도·공유 금지 · 1년 유효 · 키당 10,000회/일 · 서비스별 이용 승인 필요). **헤더 `AUTH_KEY` 로만** 보낸다 — URL·키·응답 본문을 로그·파일에 싣지 않는다. 비움 = 섹터 지도 없음(`NO_KEY` · 실패 아님) · 401·403 = `KEY_REJECTED`. 매매 경로 무접촉 |
 | `KIS_APP_KEY_EXPIRES` | (선택) 후보 `DL` — KIS 앱키 만료일 `YYYY-MM-DD`(사용자가 개발자센터 화면 날짜를 적는다 · 접근 토큰 24시간 만료와 무관). GUI 배너 + 텔레그램(D-30·D-7·D-1·당일 각 1회 · 래치 `state/key-expiry-alerts.json`). **표시·알림 전용** — START·장전·데몬·`engine/`·`scripts/` 판독 0. 비움 = 경고 없음 · 설정에서 키를 바꿔 저장하며 만료일을 안 적으면 비워진다 |
 | `KRX_API_KEY_EXPIRES` | (선택) 후보 `DL` — KRX 인증키 만료일(발급일+1년 · 연장 시 갱신). 위와 같은 규칙 |
-| `DART_API_KEY_EXPIRES` | (선택) 후보 `DL` — OpenDART 인증키 만료(재동의) 예정일. 위와 같은 규칙 |
 | `STOCK_MARKET_OPEN_OVERRIDE` | (`.env` 설정 대상 아님) GUI 가 `AW-1` 확인에서 `OPEN` 을 받으면 프로세스 env 에 오늘 날짜(`YYYY-MM-DD`)로 심는 값 — 그날 하루만 `isTradingDay` 가 개장으로 답한다(`engine/calendar.mjs::MARKET_OPEN_OVERRIDE_ENV` · §4.7) |
 
 ---

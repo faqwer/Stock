@@ -31863,7 +31863,8 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
     }
     // 정렬 — 가장 심한 것부터(B1)
     const st = dlMod.keyExpiryStateFrom('KIS_APP_KEY_EXPIRES=2026-11-20\nKRX_API_KEY_EXPIRES=2026-11-01\nDART_API_KEY_EXPIRES=2026-11-05\n', '2026-11-03')
-    assert.deepEqual(st.items.map((i) => `${i.key}:${i.level}`), ['KRX_API_KEY:expired', 'DART_API_KEY:urgent', 'KIS_APP_KEY:soon'])
+    // DART 는 만료 대상이 아니다(2026-11-03 사용자 판정) — 손편집으로 남은 값은 무시된다
+    assert.deepEqual(st.items.map((i) => `${i.key}:${i.level}`), ['KRX_API_KEY:expired', 'KIS_APP_KEY:soon'])
     assert.equal(st.today, '2026-11-03')
     // 역주입 대상 — 래치 비교(이 줄을 지우면 위 "같은 날 재평가" 단언이 빨개진다 · 2026-11-03 확인)
     const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'keyExpiry.ts'), 'utf8')
@@ -31917,9 +31918,10 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
     assert.ok(app.slice(b0, b1).includes('<KeyExpiryBanner items={keyExpiry} />'), '만료 배너가 TabShell 고정 헤더(banners)에 없다')
     assert.equal((app.match(/<KeyExpiryBanner/g) ?? []).length, 1, '만료 배너가 고정 헤더 밖에도 달렸다')
     const sv = rr('components', 'SettingsView.tsx')
-    for (const k of ['KIS_APP_KEY', 'KRX_API_KEY', 'DART_API_KEY']) {
+    for (const k of ['KIS_APP_KEY', 'KRX_API_KEY']) {
       assert.ok(sv.includes(`expiryField('${k}',`), `${k} 만료일 칸이 없다(D1)`)
     }
+    assert.ok(!sv.includes("expiryField('DART_API_KEY'"), 'DART 만료일 칸이 되살아났다(2026-11-03 사용자 판정 — 만료일 표시 없음)')
     assert.match(sv, /key: 'KRX_API_KEY',\n\s*label: 'KRX 인증키',\n\s*secret: true,/, 'KRX 키 칸이 시크릿이 아니다(main FieldSpec 과 짝)')
     assert.match(sv, /key: 'DART_API_KEY',\n\s*label: 'DART 인증키',\n\s*secret: true,/, 'DART 키 칸이 시크릿이 아니다')
     assert.match(sv, /f\.expiryFor \? 'date' : 'text'/, '만료일 칸이 날짜 입력이 아니다')
