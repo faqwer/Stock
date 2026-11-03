@@ -1,6 +1,6 @@
 # 스펙: 섹터 지도 원천 KRX 교체 · 하루 1장(아침 · 전 거래일 지도) (후보 `DK`)
 
-> 상태: **✅ DK-0 2026-11-03(§1.3 · 업종 목록 §1.3.1 = KRX 기준 24칸) · ✅ DK-1 구현·리뷰(차단 0 · 권고 3 반영)·커밋 2026-11-03 · ✅ DK-2 구현·리뷰(차단 0 · 권고 3 반영 — fire 경로 배선 grep·`08:` 리터럴·H2 문구)·커밋 2026-11-03** · ⏳ DK-3(DK-1~3 한 배포 묶음 — 배포 전) · **📝 1회차 2026-11-03 · ✅ 사용자 판정 2026-11-03 — Q1~Q8 권고 ⓐ("권고대로") + Q4 문구 개정(`staleAfter` 까지 `전 거래일 종가 기준` · 2상태)** · ⏳ 다음 = DK-0(§1.3 필드 확인) → DK-1
+> 상태: **📝 1회차 2026-11-03 · ✅ 판정 2026-11-03(Q1~Q8 권고 ⓐ · Q1 하루 시도 상한 12회 · Q4 최종 = KRX 문서 기준 줄 언제나 `전 거래일 종가 기준` · 오래됨 배지·`staleAfter` 없음 · 업종 띠 KRX 기준 24칸) · ✅ DK-0 · ✅ DK-1 · ✅ DK-2 · ✅ DK-3 — 전부 구현·리뷰(차단 0)·커밋 2026-11-03** · ⏳ **배포(DK-1~3 한 묶음 · 두 PC 같은 날 · 웹 Vercel 같은 날 · 사용자 요청 시) → 실물 확인 §9 → 아카이브**
 > 계기: 사용자 판정 *"섹터는 KRX로 교체하고 장초반에 한번으로 하자"* → 확인 질문(KRX Open API 는 T-1 까지만)에 **"KRX 1장만 (어제 지도)"** (2026-11-02)
 > 입력 정본: 백로그 [`DK`](WORK-NEXT-backlog.md) 절(1차·2차·B·C 실측 · 게시 시각 관측 · ⑤ 약관) · 선행 스펙: [`DH`](WORK-2026-10-30-sector-heatmap.md)(장후 지도 · 화면) · [`DI`](WORK-2026-11-01-di-web-sector-tab.md)(장중 2장 · 웹 전파)
 > 실측 프로브: `scripts/analysis/krx-probe.mjs`(⛔ 덤프 커밋 금지 · 약관 §11②)
@@ -102,7 +102,7 @@
 | `gui/main/sectorDaily.ts` | **신규.** 아침 1장 트리거(§5 H) | trading-engineer |
 | `gui/main/premarket.ts` · `gui/main/index.ts` | §1.2 제거 · 등록 1줄 교체 | trading-engineer |
 | `gui/main/sectorMap.ts` | 머리 주석의 쓰기 주체 문구만(GUI 아침 트리거) | trading-engineer |
-| `gui/renderer/src/shared/lib/sectorHeatmap.ts` · `SectorHeatmap.tsx` | `staleOf`·`providerOf`·출처 표기·빈 화면 문구·`closeReasonText` 1항목(§5 W) | dashboard-designer |
+| `gui/renderer/src/shared/lib/sectorHeatmap.ts` · `SectorHeatmap.tsx` | `providerOf`·`asOfLabel`·`showStaleBadge`·`unverifiedLabel`·출처 표기·빈 화면 문구·`closeReasonText` 1항목(§5 W) | dashboard-designer |
 | `frontend/src/lib/sectorHeatmap.ts` · `frontend/src/components/SectorHeatmap.tsx` | 같은 변경(사본 · 원문 동일 규약) | dashboard-designer |
 | `scripts/test-gate.mjs` · `scripts/test-sector-heatmap.mjs` · `scripts/test-sector-heatmap-parity.mjs` | §8.1 · DH/DI 게이트 개정표 | 각 단계 담당 |
 | `docs/ARCHITECTURE.md` | §4.10 쓰기 주체·필드 · §5.2 섹터 지도용 KIS 행 제거(`FHKST11300006`·`FHPUP02140000` — 다른 사용처가 없을 때만) · §2.2 KIS 장중 건수 · 외부 API 절에 KRX 1행 | trading-engineer |
@@ -120,7 +120,7 @@
 | **Q1** | 발화 주체·시각 | **ⓐ GUI 자체 폴링 모듈(`sectorDaily.ts`) · 시작 = `STAGE_TIMES[0]`(1단계 시각 · 새 리터럴 0) · 결과가 "아직 없음·일시 실패" 면 `SECTOR_KRX_RETRY_MS`(10분) 뒤 재시도 · 최종 결과면 그날 끝 · **하루 시도 상한 `SECTOR_KRX_MAX_ATTEMPTS` = 12회**(그날 첫 시도부터 셈 · 다 쓰면 그날 중단 · 사용자 판정 2026-11-03 — 게시 관측 08:21 · 하루 종일 재시도할 이유 없음)** | 게시가 07:40~08:21 사이(관측 1일)라 고정 1회는 빈 응답을 맞을 수 있다. ⓑ 1단계 꼬리는 08:00~08:06 에 끝나 게시 전일 확률이 높고, 재시도를 넣으면 `BH` 마감·kill 예산(09:03 전 종료)을 잡아먹는다. ⓒ 데몬 안은 표시 기능이 메인 루프에 외부 fetch 를 싣는다(직렬 루프 · 손절 감시 지연 위험). KRX 는 KIS limiter 밖이라 1단계·데몬과 겹쳐도 경쟁 0 — 임대·`busy`·지연 사유 모두 불필요 |
 | **Q2** | 실행 요일 | **ⓐ 매일(휴장일·주말 포함)** — 대상일 = KST 오늘 **이전** 마지막 거래일(`previousTradingDay`) · 이미 그 날짜의 KRX 지도가 있으면 KRX 0건 | 거래일만 돌리면 금요일 자료가 **월요일 아침**에야 지도가 되어 주말 내내 목요일 지도를 본다. 매일 돌려도 대상일 지도가 있으면 0건이라 추가 호출은 토요일 아침 1~2회뿐. ⚠️ 데몬이 없는 주말엔 웹 반영이 월요일 08:55 부팅 push(수용 · GUI 는 즉시) |
 | **Q3** | GUI 를 늦게 켠 날 | **ⓐ 켜는 즉시(시작 시각 이후면) 시도** | *"늦게 켠 날은 소급하지 않는다"* 는 매매·브리핑 경로 조항이다 — 그 축의 위험(늦은 시세로 계획)은 여기 없다. 대상일이 고정(전 거래일 확정값)이라 언제 만들어도 같은 지도다 · 멱등 |
-| **Q4** | 기준 줄 상태 문구 · 오래됨 배지 | **ⓐ (판정 2026-11-03 · 2상태로 단순화)** 생산자가 `staleAfter` 를 싣고 화면은 문자열 비교만 — `오늘 ≤ staleAfter` → **`전 거래일 종가 기준`**(사용자 지정 문구) · `오늘 > staleAfter` → `종가 기준` + 배지 `최신 자료 아님` · `staleAfter` = `nextTradingDay(asOfDate)` 의 다음 날 · 필드 없는 옛 문서는 현행 규칙(`asOfDate ≠ 오늘` → 배지) | 현행 `asOfDate !== kstToday()` 는 전 거래일 지도에서 **매일 켜진다**(거짓 경고가 진짜 경고를 죽인다). 사용자 판정: 다음 거래일 자료는 **그다음 날 개장 전**(관측 08:21)에 교체되므로 문구를 하루 내내 `전 거래일` 로 둔다. ⚠️ 수용한 잔여(기록): 교체 전 새벽~게시 시각, 그리고 그날 GUI 가 꺼져 있었거나 KRX 게시가 늦은 날은 하루 동안 한 거래일 앞선 지도에 이 문구가 붙고, 배지는 그다음 날부터 선다. 달력 판정은 생산자(`engine/calendar.mjs`)만 · 화면은 날짜 문자열 비교만 |
+| **Q4** | 기준 줄 상태 문구 · 오래됨 배지 | **ⓐ (판정 2026-11-03 · 최종)** KRX 문서의 기준 줄은 **언제나 `전 거래일 종가 기준`** · **오래됨 배지 없음**(사용자 *"최신 자료 아님은 빼고 전 거래일 종가 기준을 넣으라고"*) · 생산자 `staleAfter` 필드 없음 · 옛 문서(KIS 시절)는 현행 그대로(`phaseLabel` · `asOfDate ≠ 오늘` → `오늘 자료 아님` 배지) | 현행 `asOfDate !== kstToday()` 는 전 거래일 지도에서 **매일 켜진다**(거짓 경고). 다음 거래일 자료는 개장 전(관측 08:21)에 교체된다. ⚠️ 수용한 잔여(기록): 지도가 멈춘 날(키 만료·게시 중단·GUI 꺼짐)을 화면이 따로 알리지 않는다 — 기준일 날짜가 유일한 단서다(키 만료 경고는 후보 `DL`). 화면은 거래일 판정 0 |
 | **Q5** | KRX 키가 없는 설치(다른 복제 사용자 · 키 만료) | **ⓐ 지도 없음 수용 · 폴백 없음** — 빈 화면 문구가 *".env 의 KRX_API_KEY 가 있어야 생깁니다"* 를 말한다 · 결과 `NO_KEY` 는 그날 최종(로그 1줄) | 약관상 키는 각자 발급(§7⑤ 양도 금지 · §11② 제3자 제공 금지) — 남의 지도를 나눠 줄 길이 없다. KIS 폴백은 U1·U3(원천 혼합) 위반. 키 만료 경고는 후보 `DL` 이 맡는다 |
 | **Q6** | 칸 크기 원천 | **ⓐ KRX `MKTCAP` 그대로** | 마스터 상장주수 × KRX 종가는 두 원천을 섞은 값이다(U3 · 약관 §6③). 실측 비 중앙 1.0042 라 화면 차이도 없다. 마스터는 **소속(KOSPI100)·분류(K200 섹터)** 축만 맡는다 |
 | **Q7** | KRX 응답 보관 | **ⓐ 저장하지 않는다** — 산출물은 `state/sector-map.json` 1개(KOSPI100 소속 종목의 표시 칸 + 업종 24칸)뿐 | 원천 939행을 남길 이유가 화면에 없다. 약관 §11③(계약 종료 뒤 사용 불가) 때 지울 것도 이 파일 하나다. `L`(과거 거래량)의 캐시는 그 스펙에서 따로 판정 |
@@ -166,7 +166,6 @@ B9. **결과:** 썼으면 exit 0, 그 밖 1. stdout 마지막 줄 `SECTOR_MAP_RE
   "schema": 1,
   "phase": "CLOSE",                       // 옛 화면이 '장후 종가' 로 그린다(거래소 확정 종가라 참이다)
   "asOfDate": "2026-11-02",               // = 대상일(전 거래일) — ⛔ 만든 날이 아니다
-  "staleAfter": "2026-11-04",             // Q4 · nextTradingDay(asOfDate) 의 다음 날 — 이 날까지 `전 거래일 종가 기준` · 뒤엔 배지
   "generatedAt": "2026-11-03T00:21:40.000Z",
   "source": { "provider": "KRX", "masterMTime": "…", "bandAt": "<지수 응답 시각 ISO>" },
   "k200Sectors": [], "krxSectors": [], "stocks": [], "band": [], "warnings": []
@@ -199,10 +198,10 @@ H7. 웹 반영: 파일이 08:55 부팅 전에 생기면 부팅 push(① 줄), �
 ### W. 화면 (GUI · 웹 공통 · 순수 함수 두 사본 + parity)
 
 W1. **`providerOf(doc)`** = `doc.source?.provider === 'KRX' ? 'KRX' : null`.
-W2. **기준 줄:** `providerOf === 'KRX'` 이면 `기준일 YYYY-MM-DD · <상태 문구> · 한국거래소 통계정보` — 상태 문구는 W3 `staleOf` 로 고른다(거짓 → `전 거래일 종가 기준` · 참 → `종가 기준` + 배지). **출처 문구 정확히 `한국거래소 통계정보`**(약관 §10③ · U3). 그 밖(전환기 옛 문서)은 현행 `phaseLabel` 그대로(⛔ 옛 KIS 문서에 거래소 출처·`전 거래일` 문구를 붙이지 마라 — 출처 오표기).
-W3. **`staleOf(doc, todayIso)`**(Q4) = `typeof doc.staleAfter === 'string'` 이면 `todayIso > doc.staleAfter`, 아니면(옛 문서) `doc.asOfDate !== todayIso`(현행). 배지 문구 `최신 자료 아님` · title `더 새 거래일 자료가 게시됐을 시각이 지났습니다`. ⛔ `전 거래일` 문구를 배지 상태·옛 문서에서 쓰지 마라 · ⛔ 렌더러에서 거래일 판정(휴장일 표·요일 계산·날짜 더하기) 0 — 문자열 비교만.
+W2. **기준 줄:** `asOfLabel(doc)` — `providerOf === 'KRX'` 이면 `전 거래일 종가 기준 · 한국거래소 통계정보` → 화면 `기준일 YYYY-MM-DD · 전 거래일 종가 기준 · 한국거래소 통계정보`. **출처 문구 정확히 `한국거래소 통계정보`**(상수 `KRX_ATTRIBUTION` · 약관 §10③ · U3). 그 밖(전환기 옛 문서)은 현행 `phaseLabel` 그대로(⛔ 옛 KIS 문서에 거래소 출처·`전 거래일` 문구를 붙이지 마라 — 출처 오표기).
+W3. **`showStaleBadge(doc, todayIso)`**(Q4) — KRX 문서 = 언제나 `false`(배지 없음) · 옛 문서 = 현행(`asOfDate !== todayIso` → `오늘 자료 아님`). ⛔ `최신 자료 아님` 배지를 만들지 마라 · ⛔ 렌더러에서 거래일 판정(휴장일 표·요일 계산·날짜 더하기) 0.
 W4. **빈 화면 문구:** `섹터 지도가 아직 없습니다 — 매일 아침 한국거래소 자료가 게시되면 만들어집니다(.env 의 KRX_API_KEY 필요)`. ⛔ "장 초반"·"장후 정산" 문구 제거(G-DI 문구 게이트 개정 동반).
-W5. `closeReasonText` 에 `KRX_NO_VALUE: '거래소 값 없음'` · KRX 문서의 회색 칸 툴팁 접두는 `값 없음(…)`(`unverifiedText` 에 provider 축을 더하지 말고 W2 처럼 호출부가 provider 로 고른다 — 두 사본 같은 규칙).
+W5. `closeReasonText` 에 `KRX_NO_VALUE: '거래소 값 없음'` · 회색 칸 툴팁 = `unverifiedLabel(doc, code)` — KRX 문서 `값 없음(…)` · 옛 문서 `unverifiedText`(두 사본 같은 규칙).
 W6. 그 밖 화면 구성·모바일 축·모션은 DH/DI 그대로. ⛔ 웹 쓰기·구독 0 · 최소 스키마 버전 6 불변.
 
 ---
@@ -243,8 +242,8 @@ W6. 그 밖 화면 구성·모바일 축·모션은 DH/DI 그대로. ⛔ 웹 쓰
 | G-DK7 | KIS 0: `sector-map.mjs`·`sectorDaily.ts` 에 `engine/kis`·`acquire(`·`getToken`·`limiter`·`KIS_LIMITER_ROLE`·`FHKST11300006`·`FHPUP02140000`·`intstock-multprice` 0 · `settle-day.mjs` 에 `sector-map` 0 · `--intraday`·`runSectorMapIntraday` 리포 전역 0(`scripts/analysis/` 제외) · 새 fetch 에 `AbortSignal.timeout(httpTimeoutMs('KRX_TIMEOUT_MS'` | grep(함수 경계 = 진짜 줄바꿈) |
 | G-DK8 | 격리(불변식 1): `sector-map.mjs` import 0(리포 전역 · `test-*` 제외) · `engine/` 허용 3파일 불변 | grep(`G-DH1` 개정) · **역주입:** settle-day 에 동적 import 1줄 → 빨강 |
 | G-DK9 | GUI 트리거: 시작 시각 1분 전 0 · 시각 정각 fire · 직후 재시도 간격 안 0 · 간격 뒤 fire · 최종 사유(4종 + `KEY_REJECTED`)·작성 → 그날 0 · **12번째 시도 뒤(전부 재시도 사유) 그날 0 · 다음 날 시도 수 리셋 후 fire** · 다음 날 다시 fire · 재시도 사유·결과 줄 없음 → 간격 뒤 fire · 주말 fire(Q2) · 모듈에 `08:`·`0800`·`480` 리터럴 0 · `STAGE_TIMES` import · 알림 호출 0 · `premarket.ts` `setInterval` 여전히 1개 · `runPremarket` 첫 가드 = `running` 단독 | 값(주입 `cal`·`now`·상태) + grep · **역주입:** ① 간격 조건 제거 ② 상한 조건 제거 → 각각 빨강 |
-| G-DK10 | 화면 두 사본 동치: `providerOf`·`staleOf`(staleAfter 11-04 에서 11-03·11-04 → false(`전 거래일 종가 기준`) · 11-05 → true(배지) / 필드 없음: 현행 규칙)·상태 문구·`closeReasonText('KRX_NO_VALUE')` · 두 `SectorHeatmap.tsx` 에 `한국거래소 통계정보` 각 1회 이상 · KRX 아닌 문서 렌더 경로에 출처·`전 거래일` 문구 0 · 렌더러 `isTradingDay`·`HOLIDAYS`·`getDay(` 0 | 값(parity) + grep · **역주입:** 웹 사본만 `>` 를 `>=` 로 → 빨강 |
-| G-DK11 | 생산자 `staleAfter` 값: 금요일 자료 → 다음 주 화요일 · 연휴 직전 거래일 자료 → 연휴 뒤 첫 거래일 다음 날 | 값 |
+| G-DK10 | 화면 두 사본 동치(parity `--only DK10`): `KRX_ATTRIBUTION` = `한국거래소 통계정보` · `providerOf` · `asOfLabel`(KRX = `전 거래일 종가 기준 · 한국거래소 통계정보` · 옛 문서 = `phaseLabel` 그대로 · 출처·`전 거래일` 0) · `showStaleBadge`(KRX = 어떤 날짜에도 false · 옛 = 기준일 ≠ 오늘) · `unverifiedLabel` · `closeReasonText('KRX_NO_VALUE')` + 두 `SectorHeatmap.tsx` 배선 grep(기준 줄·배지·툴팁이 위 함수 · `phaseLabel(`·`unverifiedText(`·직접 날짜 비교·`최신 자료 아님`·거래일 판정 0 · 빈 화면 문구) | 값(parity) + grep · **역주입:** 웹 사본만 KRX 배지 true → 빨강 |
+| G-DK11 | 오래됨 경계 필드 없음: `sector-map.mjs` 에 `staleAfter`·`nextTradingDay` 0 · 문서에 `staleAfter` 없음 | grep + 값 |
 | G-DK12 | 산출 파일 외 쓰기 0: `sector-map.mjs` 의 쓰기 호출이 `writeSectorDoc` 1곳뿐 · `cache/` 쓰기 0 | grep |
 
 ### 8.2 기존 게이트 개정표 (⛔ 지워서 초록 만들지 마라 — 새 성질로 바꾼다)
@@ -270,7 +269,7 @@ W6. 그 밖 화면 구성·모바일 축·모션은 DH/DI 그대로. ⛔ 웹 쓰
 배포 뒤 첫 거래일(GUI 08:00 전 기동):
 
 1. GUI 로그 `[gui] 섹터 지도(KRX) → …` 가 08:00 이후 `NOT_PUBLISHED` 0~n줄 → `작성` 1줄 · **작성 시각 기록**(게시 시각 관측 2일차~ · §10.1).
-2. GUI 섹터 탭: 기준일 = 전 거래일 · `전 거래일 종가 기준 · 한국거래소 통계정보` · 배지 없음 · 회색 칸 0 근처 · 종목 수 ≈ 99.
+2. GUI 섹터 탭: 기준일 = 전 거래일 · `전 거래일 종가 기준 · 한국거래소 통계정보` · 배지 없음(어느 날에도) · 회색 칸 0 근처 · 종목 수 ≈ 99.
 3. 웹 섹터 탭: 데몬 부팅(08:55) 또는 그 뒤 tick 이후 같은 문서 · 출처 문구 · Supabase `sector_map.doc.source.provider = 'KRX'`.
 4. 표본 5종목 종가·등락률을 HTS(전일 종가) 와 육안 대조.
 5. 그날 15:50 장후 자동 패스 로그에 섹터 지도 줄 **0** · 데몬 로그 장중에 섹터 guest 임대 줄 **0**.

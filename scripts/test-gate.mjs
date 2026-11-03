@@ -31417,14 +31417,12 @@ console.log('@@' + JSON.stringify(out))
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
-  check('G-DK11 생산자 staleAfter — 금요일 자료 → 다음 주 화 · 연휴 직전 거래일 → 연휴 뒤 첫 거래일 다음 날 · 문서에 실린다', () => {
-    assert.equal(dh.staleAfterOf('2026-10-30'), '2026-11-03')
-    assert.equal(dh.staleAfterOf('2026-11-02'), '2026-11-04')
-    assert.equal(dh.staleAfterOf('2026-09-23'), '2026-09-29')
+  check('G-DK11 ★ 오래됨 경계 필드 없음 — staleAfter·nextTradingDay 0(2026-11-03 판정: 배지 없음 · 기준 줄은 언제나 전 거래일 종가 기준)', () => {
+    assert.ok(!/staleAfter|nextTradingDay/.test(dhSrc), '쓰지 않는 오래됨 경계가 남았다')
     const root = dkRoot()
     try {
       dkRun(root, [{ now: DK_NOW, ...OK }])
-      assert.equal(JSON.parse(readFileSync(dkFile(root), 'utf8')).staleAfter, '2026-11-04')
+      assert.ok(!('staleAfter' in JSON.parse(readFileSync(dkFile(root), 'utf8'))), '문서에 staleAfter 가 실렸다')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 }
@@ -31660,12 +31658,25 @@ console.log('\n후보 DK-2 — 섹터 지도 아침 트리거 (G-DK9)')
 }
 
 console.log('\n후보 DI-4 — 섹터 화면 (G-DI14 · G-DI15 · G-DI18 라벨 · G-DI8 렌더러)')
-for (const [id, label] of [['DI14', 'G-DI14 ★ 두 사본 동치(squarify·weightedChangePct·phaseOf·phaseLabel·closeReasonText)'], ['DI8', 'G-DI8 (렌더러) phaseOf — 부재·모르는 값 = CLOSE'], ['DI18', 'G-DI18 ★ (라벨) JUST_CLOSED 라벨 "종가" 0 · CLOSE = 장후 종가']]) {
+for (const [id, label] of [['DK10', 'G-DK10 ★ (원천) KRX 문서 = 전 거래일 종가 기준 · 한국거래소 통계정보 · 배지 없음 · 옛 문서 = 현행'], ['DI14', 'G-DI14 ★ 두 사본 동치(squarify·weightedChangePct·phaseOf·phaseLabel·closeReasonText)'], ['DI8', 'G-DI8 (렌더러) phaseOf — 부재·모르는 값 = CLOSE'], ['DI18', 'G-DI18 ★ (라벨) JUST_CLOSED 라벨 "종가" 0 · CLOSE = 장후 종가']]) {
   check(`${label} (test-sector-heatmap-parity --only ${id})`, () => {
     const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'test-sector-heatmap-parity.mjs'), '--only', id], { encoding: 'utf8', timeout: 60_000 })
     assert.equal(r.status, 0, `exit ${r.status}: ${(r.stderr || r.stdout).slice(0, 600)}`)
   })
 }
+check('G-DK10 ★ 두 화면 배선 — 기준 줄 asOfLabel · 배지 showStaleBadge · 회색 칸 unverifiedLabel · 옛 라벨·배지 직접 판정 0 · 빈 화면 문구 KRX · 렌더러 거래일 판정 0', () => {
+  const rd = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  for (const f of [['gui', 'renderer', 'src', 'shared', 'components', 'SectorHeatmap.tsx'], ['frontend', 'src', 'components', 'SectorHeatmap.tsx']]) {
+    const t = strip(rd(...f))
+    const name = f.join('/')
+    assert.ok(t.includes('기준일 {data.asOfDate} · {asOfLabel(data)}'), `${name}: 기준 줄이 asOfLabel 이 아니다`)
+    assert.ok(t.includes('const stale = showStaleBadge(data, kstToday())'), `${name}: 배지가 showStaleBadge 가 아니다`)
+    assert.ok(t.includes('unverifiedLabel(data, s.closeReason)'), `${name}: 회색 칸 툴팁이 unverifiedLabel 이 아니다`)
+    for (const bad of ['phaseLabel(', 'unverifiedText(', 'data.asOfDate !== kstToday()', '최신 자료 아님', '장 초반 또는 장후 정산', 'isTradingDay', 'HOLIDAYS', 'getDay(']) assert.ok(!t.includes(bad), `${name}: ${bad}`)
+    assert.ok(/한국거래소 자료가 게시되면/.test(t), `${name}: 빈 화면 문구가 KRX 기준이 아니다`)
+  }
+})
 check('G-DI15 ★ 웹 섹터 탭 — radar 바로 뒤 · 훅이 탭 컴포넌트 안 · sector_map 쓰기·구독 0 · data-no-drag-scroll · 60vh→60dvh · 호버는 (hover: hover) 안 · 토큰 색 · hex 0 · reduce 정지 · 고정 요소 0', () => {
   const rd = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
   const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
@@ -31678,8 +31689,9 @@ check('G-DI15 ★ 웹 섹터 탭 — radar 바로 뒤 · 훅이 탭 컴포넌트
   const tsx = strip(rd('frontend', 'src', 'components', 'SectorHeatmap.tsx'))
   assert.match(tsx, /const \{ data, loading, error \} = useSectorMap\(client\)/, '훅이 탭 컴포넌트 안에 없다')
   assert.equal((tsx.match(/data-no-drag-scroll/g) ?? []).length, 2, '트리맵·마키 루트에 data-no-drag-scroll 이 없다')
-  assert.match(tsx, /phaseLabel\(phase, kstHHMM\(data\.priceAt\)\)/, '기준 줄이 phaseLabel 을 쓰지 않는다')
-  assert.match(tsx, /unverifiedText\(phase, s\.closeReason\)/, '회색 칸 툴팁이 시점별 문구를 쓰지 않는다')
+  // DK-3 개정 — 시점 라벨·회색 칸 문구는 원천(KRX/옛 문서)을 함께 보는 asOfLabel·unverifiedLabel 이 소유한다(phaseLabel·unverifiedText 는 그 안에서 쓴다 · G-DK10).
+  assert.ok(tsx.includes('{asOfLabel(data)}'), '기준 줄이 asOfLabel 을 쓰지 않는다')
+  assert.ok(tsx.includes('unverifiedLabel(data, s.closeReason)'), '회색 칸 툴팁이 원천·시점별 문구를 쓰지 않는다')
   const hook = strip(rd('frontend', 'src', 'hooks', 'useSectorMap.ts'))
   assert.match(hook, /c\.from\('sector_map'\)\.select\('doc'\)\.eq\('id', 1\)\.maybeSingle\(\)/)
   assert.match(hook, /SECTOR_POLL_MS = 60_000/)
@@ -31699,8 +31711,8 @@ check('G-DI15 ★ 웹 섹터 탭 — radar 바로 뒤 · 훅이 탭 컴포넌트
   // GUI ⊇ 웹 — GUI 에도 같은 섹터 탭이 있다(DH)
   assert.ok(existsSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'shared', 'components', 'SectorHeatmap.tsx')))
   const gtsx = strip(rd('gui', 'renderer', 'src', 'shared', 'components', 'SectorHeatmap.tsx'))
-  assert.match(gtsx, /phaseLabel\(phase, kstHHMM\(data\.priceAt\)\)/, 'GUI 기준 줄이 시점 라벨을 쓰지 않는다(GUI ⊇ 웹)')
-  assert.match(gtsx, /unverifiedText\(phase, s\.closeReason\)/)
+  assert.ok(gtsx.includes('{asOfLabel(data)}'), 'GUI 기준 줄이 원천·시점 라벨을 쓰지 않는다(GUI ⊇ 웹)')
+  assert.ok(gtsx.includes('unverifiedLabel(data, s.closeReason)'))
   // W1 — 렌더러가 시점을 시각으로 추론하지 않는다(시점 = 문서 phase · 날짜 비교는 기존 kstToday 배지뿐)
   for (const [name, f] of [['웹', tsx], ['GUI', gtsx]]) assert.doesNotMatch(f, /new Date\(|getHours|getMinutes|kstNow|Date\.now\(/, `${name} SectorHeatmap.tsx 가 시각을 읽는다(시점 추론 금지)`)
 })

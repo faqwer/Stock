@@ -64,6 +64,7 @@ const CLOSE_REASON_KO: Record<string, string> = {
   COLLECTED_EARLY: '장 마감 전 수집',
   COLLECTED_LATE: '16:00 이후 수집',
   NOT_LIVE: '시가 미형성',
+  KRX_NO_VALUE: '거래소 값 없음',
 }
 export function closeReasonText(code: string | null): string {
   return (code != null && CLOSE_REASON_KO[code]) || '사유 불명'
@@ -99,6 +100,36 @@ export function phaseLabel(phase: SectorPhase, hhmm: string | null): string {
 /** 회색 칸 툴팁 — 장중 2장은 `시세 미확인(사유)` · 장후는 기존 `종가 미검증(사유)`. */
 export function unverifiedText(phase: SectorPhase, code: string | null): string {
   return `${phase === 'CLOSE' ? '종가 미검증' : '시세 미확인'}(${closeReasonText(code)})`
+}
+
+// ── 원천 (후보 DK · 스펙 §5 W) ───────────────────────────
+// KRX 문서(`source.provider === 'KRX'`)는 전 거래일 지도다 — 기준 줄은 언제나 `전 거래일 종가 기준`이고 오래됨 배지가 없다
+// (2026-11-03 사용자 판정). ⛔ 옛 문서(KIS 시절)에 거래소 출처·`전 거래일` 문구를 붙이지 마라(출처 오표기).
+
+/** 화면 출처 표기 — KRX OPEN API 약관 §10③ 의무 문구. ⛔ 바꾸지 마라. */
+export const KRX_ATTRIBUTION = '한국거래소 통계정보'
+
+/** 문서 원천 — KRX 면 'KRX', 그 밖(부재 포함)은 null. */
+export function providerOf(doc: { source?: { provider?: unknown } | null } | null | undefined): 'KRX' | null {
+  return doc?.source?.provider === 'KRX' ? 'KRX' : null
+}
+
+/** 기준 줄 라벨 — KRX 문서 = `전 거래일 종가 기준 · 한국거래소 통계정보` · 옛 문서 = 시점 라벨(`phaseLabel`). */
+export function asOfLabel(doc: { phase?: unknown; priceAt?: string | null; source?: { provider?: unknown } | null } | null | undefined): string {
+  if (providerOf(doc) === 'KRX') return `전 거래일 종가 기준 · ${KRX_ATTRIBUTION}`
+  return phaseLabel(phaseOf(doc), kstHHMM(doc?.priceAt))
+}
+
+/** `오늘 자료 아님` 배지 — KRX 문서는 띄우지 않는다(기준일이 언제나 전 거래일) · 옛 문서만 현행 규칙(기준일 ≠ 오늘). */
+export function showStaleBadge(doc: { asOfDate?: unknown; source?: { provider?: unknown } | null } | null | undefined, todayIso: string): boolean {
+  if (providerOf(doc) === 'KRX') return false
+  return doc?.asOfDate !== todayIso
+}
+
+/** 회색 칸 툴팁 — KRX 문서 = `값 없음(사유)` · 옛 문서 = `unverifiedText`. */
+export function unverifiedLabel(doc: { phase?: unknown; source?: { provider?: unknown } | null } | null | undefined, code: string | null): string {
+  if (providerOf(doc) === 'KRX') return `값 없음(${closeReasonText(code)})`
+  return unverifiedText(phaseOf(doc), code)
 }
 
 /** 업종 띠 정렬 — 등락률 내림차순 · null 은 끝 · 동률은 코드 오름차순. */

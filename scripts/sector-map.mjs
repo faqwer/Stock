@@ -18,7 +18,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-import { kstParts, nextTradingDay, previousTradingDay } from '../engine/calendar.mjs'
+import { kstParts, previousTradingDay } from '../engine/calendar.mjs'
 import { httpTimeoutMs } from '../engine/httpTimeout.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { MASTER_PART2_LEN, masterZipPath, unzipFirstEntry } from './core-monthly.mjs'
@@ -164,21 +164,6 @@ export function krxBand(rows) {
   return { band, missing }
 }
 
-/** YYYY-MM-DD 다음 달력일(UTC 정오 기준 — 달력 판정 아님 · 날짜 산술). */
-const nextCalendarDay = (iso) => {
-  const d = new Date(`${iso}T12:00:00Z`)
-  d.setUTCDate(d.getUTCDate() + 1)
-  return d.toISOString().slice(0, 10)
-}
-
-/**
- * 오래됨 경계(Q4) — 이 날까지 화면은 `전 거래일 종가 기준` · 뒤엔 배지. = nextTradingDay(asOfDate) 의 다음 날(1일 유예).
- * 달력 판정은 여기(생산자)만 한다 — 화면은 문자열 비교만.
- */
-export function staleAfterOf(asOfDate) {
-  return nextCalendarDay(kstParts(nextTradingDay(new Date(`${asOfDate}T12:00:00+09:00`))).isoDate)
-}
-
 /**
  * KRX GET 1건(B1). 재시도 없음. 인증키는 헤더로만. 실패 사유는 e.name·HTTP 상태까지 —
  * ⛔ URL·헤더·응답 본문을 싣지 않는다(본문이 키를 메아리칠 수 있다).
@@ -240,7 +225,6 @@ function writeSectorDoc({ now, asOfDate, masterMTime, bandAt, stocks, band, warn
     schema: 1,
     phase: 'CLOSE',
     asOfDate,
-    staleAfter: staleAfterOf(asOfDate),
     generatedAt: now.toISOString(),
     source: { provider: 'KRX', masterMTime: masterMTime.toISOString(), bandAt },
     k200Sectors: uniq(stocks.map((s) => s.k200)).map((code) => ({ code, name: Object.hasOwn(K200_SECTOR_NAME, code) ? K200_SECTOR_NAME[code] : UNCLASSIFIED })),

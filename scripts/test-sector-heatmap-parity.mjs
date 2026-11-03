@@ -157,6 +157,26 @@ await t('G-DI18 ★ (라벨) JUST_CLOSED 라벨에 "종가" 0 · "장 마감 직
   assert.ok(!both((c) => c.lib.unverifiedText, 'JUST_CLOSED', null).includes('종가'), '장중 회색 칸 툴팁에 "종가"')
 })
 
+await t('G-DK10 ★ (원천) providerOf · asOfLabel · showStaleBadge · unverifiedLabel · KRX_NO_VALUE — KRX 문서 = 전 거래일 종가 기준 · 한국거래소 통계정보 · 배지 없음 · 옛 문서 = 현행 · 두 사본 같은 출력', () => {
+  const KRX = { asOfDate: '2026-11-02', phase: 'CLOSE', source: { provider: 'KRX' } }
+  const OLD = { asOfDate: '2026-11-02', phase: 'JUST_CLOSED', priceAt: '2026-11-02T06:32:00Z', source: { masterMTime: null } }
+  assert.equal(both((c) => () => c.lib.KRX_ATTRIBUTION), '한국거래소 통계정보', '약관 §10③ 출처 문구가 바뀌었다')
+  assert.equal(both((c) => c.lib.providerOf, KRX), 'KRX')
+  for (const d of [OLD, {}, null, undefined, { source: { provider: 'krx' } }, { source: null }]) assert.equal(both((c) => c.lib.providerOf, d), null)
+  assert.equal(both((c) => c.lib.asOfLabel, KRX), '전 거래일 종가 기준 · 한국거래소 통계정보')
+  assert.equal(both((c) => c.lib.asOfLabel, OLD), '장 마감 직후(15:32 관측)', '옛 문서 라벨이 바뀌었다')
+  assert.equal(both((c) => c.lib.asOfLabel, { asOfDate: '2026-11-02' }), '장후 종가')
+  assert.ok(!both((c) => c.lib.asOfLabel, OLD).includes('한국거래소') && !both((c) => c.lib.asOfLabel, OLD).includes('전 거래일'), '옛 문서에 거래소 출처·전 거래일 문구')
+  // 배지 — KRX 는 어떤 날짜에도 false(최신 자료 아님 배지 없음 · 2026-11-03 판정) · 옛 문서는 기준일 ≠ 오늘
+  for (const today of ['2026-11-02', '2026-11-03', '2026-11-10']) assert.equal(both((c) => c.lib.showStaleBadge, KRX, today), false, `KRX 문서에 배지(${today})`)
+  assert.equal(both((c) => c.lib.showStaleBadge, OLD, '2026-11-02'), false)
+  assert.equal(both((c) => c.lib.showStaleBadge, OLD, '2026-11-03'), true)
+  assert.equal(both((c) => c.lib.closeReasonText, 'KRX_NO_VALUE'), '거래소 값 없음')
+  assert.equal(both((c) => c.lib.unverifiedLabel, KRX, 'KRX_NO_VALUE'), '값 없음(거래소 값 없음)')
+  assert.equal(both((c) => c.lib.unverifiedLabel, OLD, 'NOT_LIVE'), '시세 미확인(시가 미형성)')
+  assert.equal(both((c) => c.lib.unverifiedLabel, { asOfDate: 'x' }, 'COLLECTED_LATE'), '종가 미검증(16:00 이후 수집)')
+})
+
 if (ONLY && pass + fail === 0) {
   console.error(`--only ${ONLY}: 돈 테스트가 0건 — ID 오타`)
   process.exit(1)

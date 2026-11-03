@@ -6,12 +6,11 @@ import {
   capText,
   heatOf,
   layoutGroups,
-  kstHHMM,
+  asOfLabel,
   pctText,
-  phaseLabel,
-  phaseOf,
+  showStaleBadge,
   sortBand,
-  unverifiedText,
+  unverifiedLabel,
   type GroupBox,
   type HeatTone,
   type StockCell,
@@ -46,9 +45,9 @@ function heatStyle(pct: number | null) {
  * + 모바일 축(터치 = 섹터 진입 · 섹터 화면 종목 칸 동작 없음 · 호버는 마우스 장치만 · 높이 dvh).
  *
  * 표시 전용이다 — 매매 판정 축은 이 데이터를 읽지 않는다. 원천은 Supabase `sector_map`(데몬이 변경 시 올린다).
- * 시점(장 초반 · 장 마감 직후 · 장후)은 문서의 `phase` 가 말한다 — ⛔ 시각으로 추론하지 마라.
+ * 원천·시점은 문서(`source.provider`·`phase`)가 말한다 — ⛔ 시각으로 추론하지 마라(KRX 전 거래일 지도 · 후보 DK).
  * 안전 표시는 `TabShell` 고정 헤더가 소유한다 — 여기에 달지 않는다. 거래일·장 국면 판정도 두지 않는다(AH):
- * 기준일이 오늘이 아니면 배지만 켠다.
+ * KRX 문서는 `전 거래일 종가 기준 · 한국거래소 통계정보`(배지 없음) · 옛 문서만 기준일이 오늘이 아니면 배지.
  * 드릴다운: 전체(K200 섹터 11종 안에 종목 칸) → 섹터 클릭 → KRX 업종 소묶음 → 종목 칸. 상태는 로컬(저장 안 함).
  */
 export function SectorHeatmap({ client }: { client: SupabaseClient }) {
@@ -157,8 +156,6 @@ export function SectorHeatmap({ client }: { client: SupabaseClient }) {
   }, [data, size, activeSel, rem, k200Name, krxName])
 
   const band = useMemo(() => (data?.band ? sortBand(data.band) : null), [data])
-  // 후보 DI W1 — 시점은 문서가 소유한다(⛔ 시각으로 추론하지 마라).
-  const phase = phaseOf(data)
   const hasMap = !!data && data.stocks.some((s) => s.marketCapKRW > 0)
 
   const tip = (s: SectorMapStock) =>
@@ -166,7 +163,7 @@ export function SectorHeatmap({ client }: { client: SupabaseClient }) {
       `${s.name}(${s.ticker})`,
       k200Name(s.k200),
       s.krx ? krxName(s.krx) : UNCLASSIFIED,
-      s.changePct == null ? unverifiedText(phase, s.closeReason) : pctText(s.changePct),
+      s.changePct == null ? unverifiedLabel(data, s.closeReason) : pctText(s.changePct),
       `시총 ${capText(s.marketCapKRW)}`,
     ].join(' · ')
 
@@ -243,19 +240,20 @@ export function SectorHeatmap({ client }: { client: SupabaseClient }) {
             ? '불러오는 중...'
             : error
               ? `섹터 지도를 읽지 못했습니다: ${error}`
-              : '섹터 지도가 아직 없습니다 — 데몬이 다음에 올리면 생깁니다'}
+              : '섹터 지도가 아직 없습니다 — 매일 아침 한국거래소 자료가 게시되면 데몬이 올립니다'}
         </div>
       </section>
     )
   }
 
-  const stale = data.asOfDate !== kstToday()
+  // 후보 DK — KRX 문서는 언제나 전 거래일 지도라 배지를 띄우지 않는다(옛 문서만 현행 규칙 · 시점·원천은 문서가 소유한다).
+  const stale = showStaleBadge(data, kstToday())
   return (
     <section className={styles.wrap}>
       {/* ① 기준일 줄 */}
       <div className={styles.asOf}>
         <span>
-          기준일 {data.asOfDate} · {phaseLabel(phase, kstHHMM(data.priceAt))}
+          기준일 {data.asOfDate} · {asOfLabel(data)}
         </span>
         {/* 한 번 읽은 뒤 갱신이 실패하면 옛 지도를 그대로 두고 실패만 알린다(조용히 옛 값이 남지 않게). */}
         {error && <span className={styles.empty}>갱신 실패: {error}</span>}

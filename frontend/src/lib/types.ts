@@ -332,7 +332,8 @@ export interface SectorMapFile {
   priceAt?: string
   asOfDate: string
   generatedAt: string
-  source: { masterMTime: string | null; bandAt: string | null }
+  /** 후보 DK — `provider: 'KRX'` = KRX 전 거래일 지도(부재 = KIS 시절 옛 문서). */
+  source: { provider?: string; masterMTime: string | null; bandAt: string | null }
   k200Sectors: Array<{ code: string; name: string }>
   krxSectors: Array<{ code: string; name: string }>
   stocks: SectorMapStock[]
