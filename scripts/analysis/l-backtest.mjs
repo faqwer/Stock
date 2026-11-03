@@ -1,0 +1,149 @@
+#!/usr/bin/env node
+/**
+ * 후보 `L` — 1단계 선발 규칙 백테스트 (KRX 일별매매정보 · `DM` 이후 규칙) (2026-11-03)
+ *
+ *     node --env-file=.env scripts/analysis/l-backtest.mjs --fetch --from 20231101 --to 20261102   # KRX 백필(평일 × 4서비스 · 캐시 있으면 건너뜀)
+ *     node scripts/analysis/l-backtest.mjs --run [--from 20241101] [--h 5]                          # 호출 0 · 캐시로 재현·집계
+ *
+ * 무엇을 재나 (스펙 docs/WORK-2026-11-03-l-selection-backtest.md):
+ *   거래일 t 마다 운영 1단계를 **같은 함수로** 재현한다 —
+ *     풀 = t-1 KRX 거래량 상위 30/시장(보통주 6자리 · 상품명 제외 · 가격 3,000~1,000,000 = DM 규칙)
+ *     국면 = t-1 까지 KOSPI·KOSDAQ 지수 종가로 `decideRegime`(히스테리시스 포함)
+ *     지표·필터·점수·부합 분할·15건 컷 = `screen-candidates.mjs` 의 `rowFromCandles`·`rankCandidates` 그대로
+ *     활성 전략 = 출하 기본(`seed-strategies.mjs::SETTINGS`·`STRATEGIES`) — 사용자 설정이 아니다
+ *   그리고 t 시가 진입 가정의 전방 성과를 센다 — 선발 15건 · 부합 묶음 · 풀 전체(대조군) · 지수.
+ *   ① 수익률: t 시가 → t+H-1 종가 ② 국면 손절·익절(1차) 선착: t 시가 진입 · 일봉 · 같은 봉에 둘 다 닿으면 손절(보수).
+ *
+ * 알려진 한계(결과와 함께 적는다):
+ *   - KOSPI100 캐시 풀은 **넣지 않는다** — 과거 구성 원천이 없어 현재 구성을 쓰면 생존 편향.
+ *   - 전략별 진입 트리거(BREAKOUT 지정가 등)·2단계 가격 창·재무 D 게이트·공시 배제·정원·예산은 재현하지 않는다(1단계 선발만).
+ *   - KRX 는 비수정주가 — 창 안에 일간 ±31% 초과 변동(권리 이벤트 추정)이 있는 종목·날은 버린다.
+ *   - 비용(수수료·세금·슬리피지) 미반영 — 대조군과의 **차이**만 본다. ⛔ 절대 성과로 인용하지 마라.
+ *
+ * ── 이 파일의 계약 (l-pool-probe.mjs 와 같은 결) ─────────────────────────────
+ *  1. 매매 경로가 아니다(import 0) · 2. `test-gate` 미등록 · 3. `state/` 쓰기 0 — 산출물은 `cache/l-backtest/` 뿐
+ *  4. KIS 0 · 5. 인증키는 헤더 `AUTH_KEY` 로만 · 예외는 `e.name` 만 · 6. ⛔ 원천·캐시 커밋·업로드 금지(약관 §11②) — 문서엔 집계만
+ * ──────────────────────────────────────────────────────────────────────────
+ * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
+ */
+
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { httpTimeoutMs } from '../../engine/httpTimeout.mjs'
+import { cachePath } from '../../engine/paths.mjs'
+
+const BASE = 'https://data-dbg.krx.co.kr/svc/apis'
+const TIMEOUT_MS = httpTimeoutMs('KRX_TIMEOUT_MS', 15_000)
+const OUT_DIR = cachePath('l-backtest')
+const RAW_DIR = join(OUT_DIR, 'raw')
+const SVC = {
+  KOSPI: 'sto/stk_bydd_trd',
+  KOSDAQ: 'sto/ksq_bydd_trd',
+  IDX_KOSPI: 'idx/kospi_dd_trd',
+  IDX_KOSDAQ: 'idx/kosdaq_dd_trd',
+}
+const IDX_NAME = { IDX_KOSPI: '코스피', IDX_KOSDAQ: '코스닥' }
+const log = (s) => process.stdout.write(`${s}\n`)
+const num = (v) => {
+  if (v === undefined || v === null || v === '' || v === '-') return null
+  const n = Number(String(v).replaceAll(',', ''))
+  return Number.isFinite(n) ? n : null
+}
+const ymd = (d) => d.toISOString().slice(0, 10).replaceAll('-', '')
+const rawFile = (svc, day) => join(RAW_DIR, `${svc}-${day}.json`)
+
+// ── 백필 ────────────────────────────────────────────────────────────────
+/** 하루·서비스 1건. 저장은 압축 행(종목 [코드,이름,시,고,저,종,거래량,거래대금] · 지수 {close}). 0행 = 휴장 → `[]` 저장. */
+async function fetchOne(svc, day, key) {
+  const url = new URL(`${BASE}/${SVC[svc]}`)
+  url.searchParams.set('basDd', day)
+  let res
+  try {
+    res = await fetch(url, { headers: { Accept: 'application/json', AUTH_KEY: key }, signal: AbortSignal.timeout(TIMEOUT_MS) })
+  } catch (e) {
+    return { ok: false, why: e?.name ?? 'Error' } // ⛔ e.message 금지(URL·키 유출 경로 차단)
+  }
+  let body = null
+  try {
+    body = JSON.parse(await res.text())
+  } catch {
+    body = null
+  }
+  if (!res.ok || !Array.isArray(body?.OutBlock_1)) return { ok: false, why: `HTTP ${res.status}` }
+  const rows = body.OutBlock_1
+  if (rows.some((r) => r.BAS_DD && r.BAS_DD !== day)) return { ok: false, why: 'BAS_DD 불일치' }
+  let out
+  if (svc.startsWith('IDX_')) {
+    const r = rows.find((x) => x.IDX_NM === IDX_NAME[svc])
+    out = rows.length === 0 ? [] : r ? { close: num(r.CLSPRC_IDX) } : null
+    if (out === null) return { ok: false, why: `지수 이름 없음(${IDX_NAME[svc]})` }
+  } else {
+    out = rows.map((r) => [
+      String(r.ISU_CD ?? ''),
+      String(r.ISU_NM ?? ''),
+      num(r.TDD_OPNPRC),
+      num(r.TDD_HGPRC),
+      num(r.TDD_LWPRC),
+      num(r.TDD_CLSPRC),
+      num(r.ACC_TRDVOL),
+      num(r.ACC_TRDVAL),
+    ])
+  }
+  writeFileSync(rawFile(svc, day), JSON.stringify(out))
+  return { ok: true, n: Array.isArray(out) ? out.length : 1 }
+}
+
+async function backfill(from, to, key) {
+  mkdirSync(RAW_DIR, { recursive: true })
+  const jobs = []
+  for (let d = new Date(`${from.slice(0, 4)}-${from.slice(4, 6)}-${from.slice(6)}T00:00:00Z`); ymd(d) <= to; d.setUTCDate(d.getUTCDate() + 1)) {
+    const w = d.getUTCDay()
+    if (w === 0 || w === 6) continue
+    for (const svc of Object.keys(SVC)) if (!existsSync(rawFile(svc, ymd(d)))) jobs.push([svc, ymd(d)])
+  }
+  log(`백필 대상 ${jobs.length}건 (${from}~${to} · 캐시 제외)`)
+  let done = 0
+  let failed = 0
+  const fails = {}
+  const CONC = 2
+  let i = 0
+  await Promise.all(
+    Array.from({ length: CONC }, async () => {
+      while (i < jobs.length) {
+        const [svc, day] = jobs[i++]
+        let r = await fetchOne(svc, day, key)
+        if (!r.ok) r = await fetchOne(svc, day, key) // 1회 재시도
+        if (r.ok) done++
+        else {
+          failed++
+          fails[r.why] = (fails[r.why] ?? 0) + 1
+        }
+        if ((done + failed) % 100 === 0) log(`  ${done + failed}/${jobs.length} · 실패 ${failed}`)
+      }
+    }),
+  )
+  log(`백필 끝 — 성공 ${done} · 실패 ${failed} ${JSON.stringify(fails)}`)
+}
+
+// ── CLI ─────────────────────────────────────────────────────────────────
+const args = process.argv.slice(2)
+const flag = (n, def) => {
+  const i = args.indexOf(`--${n}`)
+  return i >= 0 && args[i + 1] ? args[i + 1] : def
+}
+
+if (args.includes('--fetch')) {
+  const key = process.env.KRX_API_KEY
+  if (!key) {
+    log('KRX_API_KEY 없음 — .env 확인')
+    process.exit(1)
+  }
+  await backfill(flag('from', '20231101'), flag('to', ymd(new Date())), key)
+} else if (args.includes('--run')) {
+  const { run } = await import('./l-backtest-run.mjs')
+  await run({ rawDir: RAW_DIR, outDir: OUT_DIR, from: flag('from', null), to: flag('to', null), H: Number(flag('h', '5')) })
+} else {
+  log('사용: --fetch --from YYYYMMDD --to YYYYMMDD | --run [--from YYYYMMDD] [--h N]')
+}
+

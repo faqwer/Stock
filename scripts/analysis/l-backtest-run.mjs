@@ -1,0 +1,238 @@
+/**
+ * 후보 `L` — 재현·집계 (호출 0 · `l-backtest.mjs --run` 이 부른다). 계약·한계는 l-backtest.mjs 머리 주석.
+ * 면책: 분석 도구이며 투자 자문이 아니다.
+ */
+
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { resolveActiveStrategies } from '../../engine/state.mjs'
+import { strategyEligible } from '../build-plan.mjs'
+import { decideRegime, paramsFor } from '../decide-regime.mjs'
+import { PERIOD_PLAN } from '../fetch-candles.mjs'
+import { applyRelativeStrength, rankCandidates, rowFromCandles } from '../screen-candidates.mjs'
+import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
+
+// DM 풀 규칙 — screen-candidates.mjs 와 같은 값(⚠️ 사본 · 그쪽 상수는 export 되지 않는다)
+const PER_MARKET_POOL = 30
+const MIN_PRICE = 3000
+const MAX_PRICE = 1_000_000
+const LIMIT = 15
+const EXCLUDE = [/KODEX/i, /TIGER/i, /ARIRANG/i, /KINDEX/i, /SOL /i, /HANARO/i, /KOSEF/i, /KBSTAR/i, /인버스/, /레버리지/, /선물/, /채권/, /스팩/, /우$/, /2우B$/, /3우B$/]
+const isProductLike = (n) => EXCLUDE.some((r) => r.test(n ?? ''))
+const JUMP = 0.31 // 일간 ±31% 초과 = 권리 이벤트 추정(가격제한폭 30%)
+const HOLD_MAX = 10 // 손절·익절 선착 판정 창(거래일)
+const log = (s) => process.stdout.write(`${s}\n`)
+const fin = (v) => typeof v === 'number' && Number.isFinite(v)
+
+function load(rawDir) {
+  const files = readdirSync(rawDir)
+  const days = [...new Set(files.filter((f) => f.startsWith('KOSPI-')).map((f) => f.slice(6, 14)))].sort()
+  const read = (f) => {
+    try {
+      return JSON.parse(readFileSync(join(rawDir, f), 'utf8'))
+    } catch {
+      return null
+    }
+  }
+  const tradingDays = []
+  const series = new Map() // ticker → { name, market, bars: [] }
+  const byDay = new Map() // day → { KOSPI: rows, KOSDAQ: rows }
+  const idx = { KOSPI: [], KOSDAQ: [] } // [{date, close}]
+  for (const d of days) {
+    const k = read(`KOSPI-${d}.json`)
+    const q = read(`KOSDAQ-${d}.json`)
+    const ik = read(`IDX_KOSPI-${d}.json`)
+    const iq = read(`IDX_KOSDAQ-${d}.json`)
+    if (!Array.isArray(k) || k.length === 0 || !Array.isArray(q) || q.length === 0 || !fin(ik?.close) || !fin(iq?.close)) continue
+    tradingDays.push(d)
+    byDay.set(d, { KOSPI: k, KOSDAQ: q })
+    idx.KOSPI.push({ date: d, close: ik.close })
+    idx.KOSDAQ.push({ date: d, close: iq.close })
+    for (const [market, rows] of [['KOSPI', k], ['KOSDAQ', q]]) {
+      for (const [t, name, o, h, l, c, v] of rows) {
+        if (!/^\d{6}$/.test(t) || !fin(c) || c <= 0) continue
+        let s = series.get(t)
+        if (!s) series.set(t, (s = { name, market, bars: [], at: new Map() }))
+        s.at.set(d, s.bars.length)
+        s.bars.push({ date: d, open: o, high: h, low: l, close: c, volume: v })
+      }
+    }
+  }
+  return { tradingDays, series, byDay, idx }
+}
+
+/** market-indicators::analyze 와 같은 산식(최신순 종가 · current = 직전 종가 · 08:00 장 전). */
+function indexIndicators(closesAsc) {
+  const closes = [...closesAsc].reverse().slice(0, 100) // KIS 지수 일봉 1회 ≈ 100봉
+  const sma = (v, p) => (v.length < p ? null : v.slice(0, p).reduce((a, b) => a + b, 0) / p)
+  const daysAbove = (p) => {
+    let n = 0
+    for (let i = 0; i + p <= closes.length; i++) {
+      if (closes[i] > sma(closes.slice(i), p)) n++
+      else break
+    }
+    return n
+  }
+  const cur = closes[0]
+  const m20 = sma(closes, 20)
+  const m60 = sma(closes, 60)
+  const pct = (m) => (m ? Number((((cur - m) / m) * 100).toFixed(2)) : null)
+  return { priceVsMA20Pct: pct(m20), priceVsMA60Pct: pct(m60), aboveMA20Days: daysAbove(20), aboveMA60Days: daysAbove(60), sampleCandles: closes.length }
+}
+
+const hasJump = (bars) => bars.some((b, i) => i > 0 && Math.abs(b.close / bars[i - 1].close - 1) > JUMP)
+
+/** t 시가 진입 성과 — retH: t+H-1 종가 · exit: 국면 손절/1차 익절 선착(같은 봉 = 손절) · 창 HOLD_MAX. null = 데이터 부족·권리 이벤트. */
+function outcome(s, ti, H, p) {
+  const fwd = s.bars.slice(ti, ti + Math.max(H, HOLD_MAX))
+  if (fwd.length < Math.max(H, HOLD_MAX)) return null
+  const entry = fwd[0].open
+  if (!fin(entry) || entry <= 0) return null
+  if (hasJump([s.bars[ti - 1], ...fwd])) return null
+  const retH = fwd[H - 1].close / entry - 1
+  const sl = entry * (1 + p.stopLossPct / 100)
+  const tp = entry * (1 + p.takeProfit1Pct / 100)
+  let exit = 'NONE'
+  let exitRet = fwd[HOLD_MAX - 1].close / entry - 1
+  for (const b of fwd.slice(0, HOLD_MAX)) {
+    if (b.low <= sl) {
+      exit = 'STOP'
+      exitRet = Math.min(b.open, sl) / entry - 1 // 갭하락이면 시가 체결
+      break
+    }
+    if (b.high >= tp) {
+      exit = 'TAKE'
+      exitRet = Math.max(b.open, tp) / entry - 1
+      break
+    }
+  }
+  return { retH, exit, exitRet }
+}
+
+function stats(xs) {
+  const n = xs.length
+  if (!n) return { n: 0 }
+  const m = xs.reduce((a, b) => a + b, 0) / n
+  const sd = Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / Math.max(1, n - 1))
+  const s = [...xs].sort((a, b) => a - b)
+  return { n, mean: m, median: s[Math.floor(n / 2)], win: xs.filter((x) => x > 0).length / n, t: n > 1 ? m / (sd / Math.sqrt(n)) : null }
+}
+
+export async function run({ rawDir, outDir, from, to, H }) {
+  const { tradingDays, series, byDay, idx } = load(rawDir)
+  log(`거래일 ${tradingDays.length} (${tradingDays[0]}~${tradingDays.at(-1)}) · 종목 ${series.size}`)
+  const WANT = PERIOD_PLAN.D.want
+  const groups = { top: [], matched: [], unmatchedTop: [], filtered: [], pool: [] } // 행 단위
+  const daily = [] // 일 단위 평균 차(top − pool)
+  const regimeDays = {}
+  let prevRegime = null
+  const rows = []
+  for (let di = 1; di < tradingDays.length; di++) {
+    const t = tradingDays[di]
+    const y = tradingDays[di - 1]
+    // 국면 — t-1 까지의 지수 종가(장 전 08:00 과 같은 정보)
+    const ind = {}
+    for (const m of ['KOSPI', 'KOSDAQ']) ind[m] = indexIndicators(idx[m].slice(0, di).map((x) => x.close))
+    const r = decideRegime(ind, prevRegime)
+    if (!r.ok) continue
+    const regime = r.regime
+    prevRegime = regime
+    if ((from && t < from) || (to && t > to)) continue
+    regimeDays[regime] = (regimeDays[regime] ?? 0) + 1
+    const act = resolveActiveStrategies({ regime }, SETTINGS, STRATEGIES)
+    const activeKeys = act.list.filter((x) => strategyEligible(x.strategy, regime)).map((x) => x.key)
+    if (regime === 'DOWNTREND' && activeKeys.length === 0) continue // 출하 기본: 하락장 매핑 [] = 선발 없음
+    const p = paramsFor(regime === 'DOWNTREND' ? 'CORRECTION' : regime)
+    // 풀 — t-1 KRX 거래량 상위 30/시장
+    const pool = []
+    for (const m of ['KOSPI', 'KOSDAQ']) {
+      const top = byDay
+        .get(y)
+        [m].filter(([tk, name, , , , c, v]) => /^\d{6}$/.test(tk) && !isProductLike(name) && fin(c) && c >= MIN_PRICE && c <= MAX_PRICE && fin(v) && v > 0)
+        .sort((a, b) => b[6] - a[6])
+        .slice(0, PER_MARKET_POOL)
+      for (const [tk, name, , , , c, v, val] of top) pool.push({ ticker: tk, name, market: m, price: c, volumeShares: v, tradeValueRaw: val })
+    }
+    const enriched = []
+    for (const c of pool) {
+      const s = series.get(c.ticker)
+      const yi = s?.at.get(y)
+      if (yi === undefined) continue
+      const candles = s.bars.slice(Math.max(0, yi + 1 - WANT), yi + 1)
+      if (hasJump(candles)) continue
+      const row = rowFromCandles(c, candles)
+      if (row) enriched.push(row)
+    }
+    const ranked = rankCandidates(applyRelativeStrength(enriched, null), regime, activeKeys.length ? activeKeys : null, null, null)
+    const top = ranked.ordered.slice(0, LIMIT)
+    const matchedN = ranked.matchedSize ?? 0
+    const matchedSet = new Set(ranked.ordered.slice(0, matchedN).map((x) => x.ticker))
+    const topSet = new Set(top.map((x) => x.ticker))
+    const filteredSet = new Set(ranked.ordered.map((x) => x.ticker))
+    const res = (tk) => {
+      const s = series.get(tk)
+      const ti = s?.at.get(t)
+      return ti === undefined || ti < 1 ? null : outcome(s, ti, H, p)
+    }
+    const dayTop = []
+    const dayPool = []
+    for (const c of enriched) {
+      const o = res(c.ticker)
+      if (!o) continue
+      const rec = { day: t, regime, ...o }
+      groups.pool.push(rec)
+      dayPool.push(o.retH)
+      if (filteredSet.has(c.ticker)) groups.filtered.push(rec)
+      if (topSet.has(c.ticker)) {
+        groups.top.push(rec)
+        dayTop.push(o.retH)
+        if (matchedSet.has(c.ticker)) groups.matched.push(rec)
+        else groups.unmatchedTop.push(rec)
+      }
+    }
+    if (dayTop.length && dayPool.length) {
+      const avg = (a) => a.reduce((x, z) => x + z, 0) / a.length
+      daily.push({ day: t, regime, diff: avg(dayTop) - avg(dayPool) })
+    }
+    rows.push({ day: t, regime, pool: pool.length, enriched: enriched.length, filtered: ranked.filteredSize, matched: matchedN, top: top.length })
+  }
+
+  const summarize = (recs) => {
+    const ret = stats(recs.map((x) => x.retH))
+    const ex = stats(recs.map((x) => x.exitRet))
+    const c = (k) => recs.filter((x) => x.exit === k).length / Math.max(1, recs.length)
+    return { n: recs.length, retH: ret, exit: { ...ex, stop: c('STOP'), take: c('TAKE'), none: c('NONE') } }
+  }
+  const by = (recs, key) => {
+    const out = {}
+    for (const r of recs) (out[key(r)] ??= []).push(r)
+    return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, summarize(v)]))
+  }
+  const result = {
+    generatedAt: new Date().toISOString(),
+    params: { H, HOLD_MAX, LIMIT, PER_MARKET_POOL, JUMP, from, to, settings: 'seed(출하 기본)' },
+    days: rows.length,
+    regimeDays,
+    overall: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, summarize(v)])),
+    byRegime: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, by(v, (r) => r.regime)])),
+    byYear: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, by(v, (r) => r.day.slice(0, 4))])),
+    dailyDiffTopVsPool: { all: stats(daily.map((d) => d.diff)), ...Object.fromEntries(Object.entries(daily.reduce((o, d) => ((o[d.regime] ??= []).push(d.diff), o), {})).map(([k, v]) => [k, stats(v)])) },
+    funnel: stats(rows.map((r) => r.matched)),
+    avgCounts: Object.fromEntries(['pool', 'enriched', 'filtered', 'matched', 'top'].map((k) => [k, rows.reduce((a, r) => a + r[k], 0) / Math.max(1, rows.length)])),
+  }
+  writeFileSync(join(outDir, `result-h${H}.json`), JSON.stringify(result, null, 2))
+  const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
+  log(`\n평가일 ${result.days} · 국면 ${JSON.stringify(regimeDays)} · 하루 평균 ${JSON.stringify(Object.fromEntries(Object.entries(result.avgCounts).map(([k, v]) => [k, v.toFixed(1)])))}`)
+  log(`\n[전체] H=${H} 수익률(시가→종가) · 손절/익절 선착(창 ${HOLD_MAX}일)`)
+  for (const [k, g] of Object.entries(result.overall)) {
+    log(`  ${k.padEnd(13)} n=${String(g.n).padStart(6)}  평균 ${pc(g.retH.mean)}  중앙 ${pc(g.retH.median)}  승률 ${pc(g.retH.win)}  | 청산 평균 ${pc(g.exit.mean)}  손절 ${pc(g.exit.stop)} 익절 ${pc(g.exit.take)} 미도달 ${pc(g.exit.none)}`)
+  }
+  for (const [reg, g] of Object.entries(result.byRegime.top)) {
+    const pool = result.byRegime.pool[reg]
+    log(`  [${reg}] top 평균 ${pc(g.retH.mean)} (n=${g.n}) · pool 평균 ${pc(pool?.retH.mean)} (n=${pool?.n}) · top 손절 ${pc(g.exit.stop)} 익절 ${pc(g.exit.take)}`)
+  }
+  const dd = result.dailyDiffTopVsPool.all
+  log(`\n일별 (top − pool) 평균 ${pc(dd.mean)} · t=${dd.t?.toFixed(2)} · n=${dd.n} (⚠️ H>1 이면 창이 겹쳐 t 는 과대)`)
+  return result
+}
