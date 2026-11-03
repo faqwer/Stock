@@ -28,6 +28,8 @@ const RAW_DIR = join(OUT_DIR, 'raw')
 const PERIODS = [
   { tag: 'p2016', loadFrom: '20150101', from: '20160101', to: '20191231' },
   { tag: 'p2023', loadFrom: '20231101', from: null, to: null },
+  // 5회차(스펙 §9 · 사전 고정) — turtle 단독 재현 기간. 원천은 2019 예열 + 2023-11 성과 창까지 이어진다
+  { tag: 'p2020', loadFrom: '20190101', from: '20200101', to: '20231031' },
 ]
 const WIN = 10 // 보유 창(거래일) — 끝나면 종가 청산(운영 rollover·STALE 규칙 미재현)
 const JUMP = 0.31
@@ -137,7 +139,9 @@ const stat = (rs) => {
 }
 const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
 const out = {}
-for (const P of PERIODS) {
+// --only <tag> — 한 기간만(5회차는 p2020 만 새로 돈다 · 기존 두 기간 결과는 이미 기록됨)
+const ONLY = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null
+for (const P of PERIODS.filter((x) => !ONLY || x.tag === ONLY)) {
   const { trades, funnel } = await evalPeriod(P)
   const by = (f) => Object.fromEntries(Object.entries(trades.reduce((o, x) => ((o[f(x)] ??= []).push(x.r), o), {})).map(([k, v]) => [k, stat(v)]))
   out[P.tag] = { funnel, all: stat(trades.map((x) => x.r)), byStrategy: by((x) => x.key), byRegime: by((x) => x.regime), byYear: by((x) => x.day.slice(0, 4)) }
@@ -147,4 +151,4 @@ for (const P of PERIODS) {
   for (const [k, g] of Object.entries(o.byStrategy)) console.log(`  ${k.padEnd(28)} n=${String(g.n).padStart(5)} 평균 ${pc(g.mean)} 순 ${pc(g.net)} 승률 ${pc(g.win)} t=${g.t?.toFixed(2)}`)
   for (const [k, g] of Object.entries(o.byYear)) console.log(`  ${k} n=${g.n} 평균 ${pc(g.mean)} 순 ${pc(g.net)}`)
 }
-writeFileSync(join(OUT_DIR, DAY0_CLOSE ? 'plan-replay-day0close.json' : 'plan-replay.json'), JSON.stringify({ generatedAt: new Date().toISOString(), COST, WIN, out }, null, 2))
+writeFileSync(join(OUT_DIR, `plan-replay${ONLY ? `-${ONLY}` : ''}${DAY0_CLOSE ? '-day0close' : ''}.json`), JSON.stringify({ generatedAt: new Date().toISOString(), COST, WIN, out }, null, 2))

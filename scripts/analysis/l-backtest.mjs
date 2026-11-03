@@ -103,7 +103,10 @@ async function backfill(from, to, key) {
     if (w === 0 || w === 6) continue
     for (const svc of Object.keys(SVC)) if (!existsSync(rawFile(svc, ymd(d)))) jobs.push([svc, ymd(d)])
   }
-  log(`백필 대상 ${jobs.length}건 (${from}~${to} · 캐시 제외)`)
+  // KRX 인증키 한도 10,000회/일(약관 §8④) — 하루 몫을 넘기지 않게 이번 실행의 상한을 둔다(남은 건 다음 실행이 캐시를 건너뛰고 잇는다)
+  const max = Number(flag('max', '0'))
+  if (max > 0 && jobs.length > max) jobs.length = max
+  log(`백필 대상 ${jobs.length}건 (${from}~${to} · 캐시 제외${max > 0 ? ` · 상한 ${max}` : ''})`)
   let done = 0
   let failed = 0
   const fails = {}
