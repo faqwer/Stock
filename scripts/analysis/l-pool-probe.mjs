@@ -18,6 +18,8 @@
  *     직전 거래일 KRX 데이터를 현행 풀 규칙(시장별 · 보통주 6자리 · 상품명 제외 · 가격 3,000~1,000,000 · 거래량 내림차순)으로
  *     정렬했을 때 몇 위인가. 상위 30 포함률이 높으면 KRX 로 과거 풀을 복원할 수 있다는 뜻이다.
  *     ⚠️ 1단계 파일에는 원시 풀이 아니라 최종 후보만 남는다 — 포함률(재현율의 하한 관측)만 잰다 · KOSPI100 안 종목은 출처가 갈려 제외.
+ *  ④-b 원인 가르기 — 같은 후보 행에 남은 KIS 순위 응답 값(`volumeShares`=acml_vol · `price`=stck_prpr)을 KRX 전일·전전일 거래량,
+ *     전일 종가와 비교한다. 전일과 같으면 KIS 가 전일 값을 **다른 기준**으로 정렬한 것 · 0·아주 작으면 **장 전 거래량**으로 정렬한 것(2026-11-03 ④ 28% 후속).
  *  ⑤ 약관 — 코드로 못 잰다. 끝에 확인 목록만 출력한다.
  *  + 거래대금 단위는 `DK` 실측에서 이미 **원**으로 확정됐다(DK 스펙 §1.1) — 다시 재지 않는다.
  *
@@ -296,6 +298,48 @@ async function runAll(key, days) {
       else if (pool.misses.length < 30) pool.misses.push({ stage1: asOf, krxDay: iso(krxDay), ticker: t, name: c?.name ?? null, market: mk, rank })
     }
   }
+  // ④-b 원인 가르기 — 1단계 후보 행에 남은 KIS 순위 응답 값(volumeShares = acml_vol · price = stck_prpr)을
+  //   KRX 전일·전전일 거래량, 전일 종가와 비교한다. 같으면 "전일 값으로 다른 기준 정렬" · 0·아주 작으면 "장 전 거래량 정렬".
+  const vb = { withField: 0, zero: 0, eqPrev: 0, eqPrev2: 0, small: 0, other: 0, priceEqPrevClose: 0, priceSeen: 0, ratios: [], samples: [] }
+  for (const f of stage1) {
+    const doc = readJSONSafe(statePath(f))
+    const asOf = String(doc?.asOfDate ?? f.match(/\d{4}-\d{2}-\d{2}/)[0])
+    const prevDay = previousTradingDay(dateOf(asOf.replaceAll('-', '')))
+    const d1 = ymdOf(prevDay)
+    const d2 = ymdOf(previousTradingDay(prevDay))
+    for (const c of Array.isArray(doc?.candidates) ? doc.candidates : []) {
+      const t = String(c?.ticker ?? '')
+      if (!/^\d{6}$/.test(t) || k100.has(t)) continue
+      const mk = c?.market === 'KOSDAQ' ? 'KOSDAQ' : 'KOSPI'
+      if (!live.includes(mk)) continue
+      const row1 = ((await fetchDay(mk, d1, key)).rows ?? []).find((r) => codeOf(r) === t)
+      const row2 = ((await fetchDay(mk, d2, key)).rows ?? []).find((r) => codeOf(r) === t)
+      const kv = typeof c?.volumeShares === 'number' ? c.volumeShares : null
+      const v1 = num(row1?.ACC_TRDVOL)
+      const v2 = num(row2?.ACC_TRDVOL)
+      if (typeof c?.price === 'number' && num(row1?.TDD_CLSPRC) !== null) {
+        vb.priceSeen++
+        if (c.price === num(row1.TDD_CLSPRC)) vb.priceEqPrevClose++
+      }
+      if (kv === null) continue
+      vb.withField++
+      const near = (a, b) => b > 0 && Math.abs(a / b - 1) <= 0.02
+      if (kv === 0) vb.zero++
+      else if (v1 !== null && near(kv, v1)) vb.eqPrev++
+      else if (v2 !== null && near(kv, v2)) vb.eqPrev2++
+      else if (v1 !== null && v1 > 0 && kv / v1 < 0.1) vb.small++
+      else vb.other++
+      if (v1 > 0) vb.ratios.push(kv / v1)
+      if (vb.samples.length < 12) vb.samples.push({ stage1: asOf, ticker: t, name: c?.name ?? null, kisVol: kv, krxPrevVol: v1, krxPrev2Vol: v2, kisPrice: c?.price ?? null, krxPrevClose: num(row1?.TDD_CLSPRC) })
+    }
+  }
+  const rs = vb.ratios.sort((a, b) => a - b)
+  const rq = (p) => (rs.length ? Math.round(rs[Math.min(rs.length - 1, Math.floor(p * rs.length))] * 1000) / 1000 : null)
+  R.volumeBasis = { ...vb, ratios: undefined, ratioP10: rq(0.1), ratioP50: rq(0.5), ratioP90: rq(0.9) }
+  log(`④-b 원인 — 후보 행 volumeShares 있음 ${vb.withField}건: 0 ${vb.zero} · 전일 KRX 거래량과 같음(±2%) ${vb.eqPrev} · 전전일과 같음 ${vb.eqPrev2} · 전일의 10% 미만 ${vb.small} · 그 밖 ${vb.other} · KIS÷KRX전일 비율 10%/50%/90% = ${R.volumeBasis.ratioP10}/${R.volumeBasis.ratioP50}/${R.volumeBasis.ratioP90} · 후보 price = KRX 전일 종가 ${vb.priceEqPrevClose}/${vb.priceSeen}`)
+  for (const s of vb.samples.slice(0, 8)) log(`   표본 ${s.stage1} ${s.ticker} ${s.name ?? ''} KIS거래량 ${s.kisVol} · KRX 전일 ${s.krxPrevVol} · 전전일 ${s.krxPrev2Vol} · KIS가격 ${s.kisPrice} · KRX 전일종가 ${s.krxPrevClose}`)
+  if (vb.withField === 0) log('   ⚠️ 1단계 후보 행에 volumeShares 가 없다 — 원인 판정 불가(후보 행 필드가 정리되는 경로일 수 있다)')
+
   const sorted = pool.ranks.filter((x) => x !== null).sort((a, b) => a - b)
   const q = (p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : null)
   R.poolReplay = { ...pool, ranks: undefined, notRanked: pool.ranks.filter((x) => x === null).length, rankP50: q(0.5), rankP90: q(0.9), rankMax: sorted.at(-1) ?? null }
