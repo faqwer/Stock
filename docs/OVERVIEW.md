@@ -26,6 +26,7 @@
        ※ KIS 일시 장애면 마감까지 61초 간격 재시도 · 시도 중 알림 0 (BH)
        → state/regime.json · state/premarket-stage1-YYYY-MM-DD.json
        ※ 가격선을 만들지 않는 단계다 — 그래서 시세가 죽어 있어도 안전하다
+       ※ 거래량 풀 = 전 거래일 장후 스냅샷(settle-day 가 씀) · 없으면 KOSPI100 캐시 풀만 (DM)
        ※ LLM 에이전트 4개(regime·screener·fundamental·strategist)는 정례 호출 0회 ·
          에스컬레이션 전용이다 [LLM 트랙은 배제 — 아래 §5]
 
@@ -56,6 +57,7 @@
 
 15:40  데몬 종료 → 장후 정산 (GUI 가 거래일 15:50~22:00 창에 자동 실행 · Y-5)
        ① settle-day.mjs   정산 + 스냅샷 + 캔들 수집(보유·포착 ~2분 + 유니버스 ~2분 · W-2 최초 1회 ~6분)
+                          + 거래량 풀 스냅샷(KIS 2회 · 다음 날 1단계 원천 · DM)
        ② rollover-lines.mjs  익일 손절·익절선 재배치 (하루 1회 · 멱등 아님)
        ③ core-monthly.mjs   월간 코어 편성 — 발동 조건은 스스로 판정(아니면 즉시 no-op)
        ④ sync-state --sync  자동 패스 끝의 상태 동기화 (AU-4)

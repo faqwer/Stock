@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `DM` — 1단계 거래량 풀 = 전 거래일 장후 스냅샷 (2026-11-03 · `51a4dbe`·`7bea212` · [스펙](WORK-2026-11-03-dm-stage1-volume-pool.md))
+
+장 전 KIS 거래량 순위는 **당일 누적 거래량(0 동률)** 순이라 1단계 풀이 거래량 상위가 아니었다(DM-0·L ④ 실측 · 재현 28%). 1단계(`screen-candidates`)는 이제 `volume-rank` 를 부르지 않고, 장후 `settle-day` 캔들 블록(데몬 생존 시 생략 · 유니버스 앞)이 `writeVolumePoolSnapshot` 으로 `cache/volume-pool/latest.json` 을 쓴다(전 행 거래량 양수 · 비증가 · 두 시장 all-or-nothing · 08:30~15:30 미작성). 1단계는 `sessionDate === 직전 거래일` 만 채택하고, 없거나 낡으면 KOSPI100 캐시 풀만(`fallbackRefDate` · exit code 불변 · 텔레그램 1줄). KIS 증감 0. 게이트 `G-DM1~7` + 기존 4건 새 배선 · 역주입 확인 · 리뷰 차단 0(권고 2·4 반영 · 1 점수 편향 확대는 관측 항목). ⏳ 배포·실물 확인(스펙 §9) → 아카이브 → 고친 규칙으로 후보 `L`.
+
 ### 후보 `DL` — 인증키 만료 임박·만료 경고 (2026-11-03 · `94ca43f`·`eb4d765`·`4f1b5dc`·`86a7b40` · [스펙](archive/WORK-2026-11-03-dl-key-expiry-warning.md))
 
 KIS 앱키·KRX 인증키의 **만료일을 설정 화면에서 선택 입력**(`.env` `<키>_EXPIRES`)하면 GUI 고정 헤더 배너(D-30 주의 · D-7 긴급 · 당일·지남 만료 · 형식 오류)와 텔레그램(D-30·D-7·D-1·당일 각 1회 · 래치 `state/key-expiry-alerts.json` · 몰아 보내기 0 · 만료 뒤 0)으로 알린다. **표시·알림 전용** — START·장전·데몬·`engine/`·`scripts/` 판독 0(G-DL5). 키를 바꿔 저장하며 만료일을 안 적으면 옛 만료일을 같은 쓰기에서 비운다(Q3). 설정 화면에 KRX·DART 키 칸이 생겼고 두 키가 자식 출력 마스킹 대상에 들어갔다. 설정 저장 직후에도 바로 평가한다(실물에서 1시간 침묵이 드러나 `4f1b5dc`). DART 는 화면에 만료일이 없어 만료 대상에서 뺐다(사용자 판정 · `86a7b40`). 게이트 G-DL1~6 · **실물 확인 완료**(2026-11-03).
-
-### 후보 `DK` — 섹터 지도 원천 KRX 교체 · 하루 1장 전 거래일 지도 (2026-11-03 · `2c3ce4d`·`0e8538e`·`241ed77` · [스펙](WORK-2026-11-03-dk-krx-sector-map.md))
-
-`DI` 장중 2장(KIS 멀티종목 시세 + 업종 띠)과 `DH` 장후 15:50 지도를 지우고 **KRX Open API 전 거래일 지도 하루 1장**으로 바꿨다(사용자 판정 *"KRX 1장만 (어제 지도)"*). DK-1 `scripts/sector-map.mjs::runSectorMapKrx` — `sto/stk_bydd_trd`·`idx/kospi_dd_trd` 각 1건 · 인증키 헤더 `AUTH_KEY` 로만 · 두 응답이 다 있어야 쓴다(0행 = 미게시 · `BAS_DD` 불일치 = 폐기) · 값(종가·등락률·시가총액·업종 지수)은 KRX 그대로 · 소속·업종 코드·K200 섹터는 KIS 종목마스터(KRX Open API 에 업종분류·구성종목 서비스 없음 — 공식 목록 31종 확인) · 업종 띠 `KRX_SECTORS` 24칸(KRX 이름 정확 일치 · 금융·제조 포함) · settle-day 블록 제거. DK-2 `gui/main/sectorDaily.ts` — `STAGE_TIMES[0]` 부터 10분 간격 · 하루 ≤ 12회 · 최종 결과면 그날 끝 · KIS env 0 · `sectorIntraday.ts`·브리핑 `busy` 섹터 항 제거 · G-BG7 limiter 1파일 복귀. DK-3 두 화면 — `기준일 · 전 거래일 종가 기준 · 한국거래소 통계정보`(약관 §10③) · 오래됨 배지 없음(사용자 판정) · 옛 KIS 문서는 현행 표기. KIS −~11건/일 · KRX 최악 ≈13건/일 · 엔진·미러·마이그레이션 diff 0. 게이트 G-DK1~11(역주입 확인 · DH/DI 산출·트리거 게이트는 스펙 §8.2 대로 개정). DK-0 실측(필드·형식·지수 이름·단위·401)은 스펙 §1.3. ⏳ 배포(DK-1~3 한 묶음 · 두 PC + 웹 같은 날) → 실측 대장 ② `DK`.
