@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `L` — 1단계 선발 규칙 백테스트 (2026-11-03 · 분석 도구 · 매매 경로 변경 0 · [스펙·결과](WORK-2026-11-03-l-selection-backtest.md))
+
+`scripts/analysis/l-backtest.mjs`(KRX 일별매매정보 백필 · 헤더 인증 · 캐시는 `cache/l-backtest/` 로컬만) + `l-backtest-run.mjs`(운영 `decideRegime`·`rowFromCandles`·`rankCandidates` 를 그대로 불러 DM 규칙 1단계를 재현 · 출하 기본 전략 · t 시가 진입 · 비용 0). 1회차(2023-11~2026-11) 일별 선발 − 풀 +0.20%p(t 2.22) → **2회차(2016~2019 · 사전 고정) +0.03%p(t 0.44) — 재현 실패**. 두 기간 공통: 풀 자체 t 시가→종가 ≈ −0.5% · 국면 손절 선착 60~65% · DOWNTREND 국면일 53~60%. ⏳ 후속 판정 대기. ⛔ 성과로 인용 금지.
+
 ### 후보 `DM` — 1단계 거래량 풀 = 전 거래일 장후 스냅샷 (2026-11-03 · `51a4dbe`·`7bea212` · [스펙](WORK-2026-11-03-dm-stage1-volume-pool.md))
 
 장 전 KIS 거래량 순위는 **당일 누적 거래량(0 동률)** 순이라 1단계 풀이 거래량 상위가 아니었다(DM-0·L ④ 실측 · 재현 28%). 1단계(`screen-candidates`)는 이제 `volume-rank` 를 부르지 않고, 장후 `settle-day` 캔들 블록(데몬 생존 시 생략 · 유니버스 앞)이 `writeVolumePoolSnapshot` 으로 `cache/volume-pool/latest.json` 을 쓴다(전 행 거래량 양수 · 비증가 · 두 시장 all-or-nothing · 08:30~15:30 미작성). 1단계는 `sessionDate === 직전 거래일` 만 채택하고, 없거나 낡으면 KOSPI100 캐시 풀만(`fallbackRefDate` · exit code 불변 · 텔레그램 1줄). KIS 증감 0. 게이트 `G-DM1~7` + 기존 4건 새 배선 · 역주입 확인 · 리뷰 차단 0(권고 2·4 반영 · 1 점수 편향 확대는 관측 항목). ⏳ 배포·실물 확인(스펙 §9) → 아카이브 → 고친 규칙으로 후보 `L`.
-
-### 후보 `DL` — 인증키 만료 임박·만료 경고 (2026-11-03 · `94ca43f`·`eb4d765`·`4f1b5dc`·`86a7b40` · [스펙](archive/WORK-2026-11-03-dl-key-expiry-warning.md))
-
-KIS 앱키·KRX 인증키의 **만료일을 설정 화면에서 선택 입력**(`.env` `<키>_EXPIRES`)하면 GUI 고정 헤더 배너(D-30 주의 · D-7 긴급 · 당일·지남 만료 · 형식 오류)와 텔레그램(D-30·D-7·D-1·당일 각 1회 · 래치 `state/key-expiry-alerts.json` · 몰아 보내기 0 · 만료 뒤 0)으로 알린다. **표시·알림 전용** — START·장전·데몬·`engine/`·`scripts/` 판독 0(G-DL5). 키를 바꿔 저장하며 만료일을 안 적으면 옛 만료일을 같은 쓰기에서 비운다(Q3). 설정 화면에 KRX·DART 키 칸이 생겼고 두 키가 자식 출력 마스킹 대상에 들어갔다. 설정 저장 직후에도 바로 평가한다(실물에서 1시간 침묵이 드러나 `4f1b5dc`). DART 는 화면에 만료일이 없어 만료 대상에서 뺐다(사용자 판정 · `86a7b40`). 게이트 G-DL1~6 · **실물 확인 완료**(2026-11-03).
