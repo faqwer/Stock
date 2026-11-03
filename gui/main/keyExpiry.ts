@@ -234,13 +234,19 @@ export async function evaluateKeyExpiryAlerts(
 // 등록
 // ---------------------------------------------------------------------------
 
+/**
+ * 지금 한 회차 평가한다(기동 직후 · 1시간 주기 · **설정 저장 직후**). 실패는 삼킨다 — 표시 전용이다.
+ * 저장 직후 부르는 이유: 사용자는 만료일을 적은 그 자리에서 알림을 기대한다 — 주기만 있으면 최대 1시간 침묵이다
+ * (2026-11-03 실물 확인에서 "텔레그램이 안 왔다" 로 드러났다). 중복은 래치가 막는다.
+ */
+export function checkKeyExpiryNow(roots: Roots): void {
+  void evaluateKeyExpiryAlerts(roots, kstDate(), (m) => sendAutoStartNotification(roots, m)).catch((e) =>
+    console.error('[gui] 인증키 만료 알림 평가 실패(표시 전용 · 매매 무관):', e instanceof Error ? e.message : e),
+  )
+}
+
 export function registerKeyExpiry(roots: Roots): void {
   ipcMain.handle('key-expiry:read', (): KeyExpiryState => readKeyExpiry(roots))
-  const tick = (): void => {
-    void evaluateKeyExpiryAlerts(roots, kstDate(), (m) => sendAutoStartNotification(roots, m)).catch((e) =>
-      console.error('[gui] 인증키 만료 알림 평가 실패(표시 전용 · 매매 무관):', e instanceof Error ? e.message : e),
-    )
-  }
-  tick()
-  setInterval(tick, KEY_EXPIRY_CHECK_MS).unref()
+  checkKeyExpiryNow(roots)
+  setInterval(() => checkKeyExpiryNow(roots), KEY_EXPIRY_CHECK_MS).unref()
 }

@@ -23,6 +23,7 @@ import {
   writeEnvKeys,
 } from './envFile'
 import { loadMaskTargets } from './childProc'
+import { checkKeyExpiryNow } from './keyExpiry'
 import { logDir } from './logSink'
 import { buildQrPayload } from './qrOnboarding'
 
@@ -431,6 +432,8 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
   // 앱키가 바뀌면 마스킹 대상도 바뀐다. 갱신하지 않으면 새 키가 자식 프로세스의 출력에
   // 그대로 실려 화면·로그로 나간다(childProc.ts의 scrub 전제).
   loadMaskTargets(roots.data)
+  // 후보 DL — 키·만료일이 바뀐 저장이면 그 자리에서 만료 알림을 평가한다(주기 1시간을 기다리지 않는다 · 중복은 래치가 막는다).
+  if (KEY_EXPIRY_FIELDS.some((f) => f.key in clean || f.expiresKey in clean)) checkKeyExpiryNow(roots)
 
   return {
     ok: true,

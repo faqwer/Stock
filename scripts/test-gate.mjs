@@ -31891,6 +31891,14 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
     const reads = k.match(/valueOf\([^)]*\)/g) ?? []
     assert.ok(reads.length >= 1 && reads.every((r) => r.includes('f.expiresKey')), `keyExpiry.ts 가 만료일 밖의 값을 읽는다: ${reads}`)
     assert.doesNotMatch(k, /valuesOf\(|process\.env/, 'keyExpiry.ts 가 다른 경로로 .env 값을 읽는다')
+    // 저장 직후 평가(2026-11-03 실물 — 저장 뒤 최대 1시간 침묵이 "알림이 안 온다" 로 보였다) — 쓰기 성공 뒤에만 부른다
+    const st = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'settings.ts'), 'utf8')
+    const save = st.slice(st.indexOf('function saveEnv('), st.indexOf('\n}\n', st.indexOf('function saveEnv(')))
+    assert.ok(save.length > 200 && save.length < st.length, 'saveEnv 경계를 못 찾았다')
+    const wAt = save.indexOf('writeEnvKeys(roots.data')
+    const cAt = save.indexOf('checkKeyExpiryNow(roots)')
+    assert.ok(wAt > 0 && cAt > wAt, '설정 저장 직후 만료 평가가 없거나 쓰기보다 앞선다')
+    assert.ok(save.slice(wAt, cAt).includes("return { error: `저장 실패"), '저장 실패 반환보다 앞에서 평가한다')
   })
 
   check('G-DL6 ★ 렌더러 — 배너·훅 날짜 계산 0 · 고정 헤더(banners) 배선 · 닫기 0 · 설정 칸(Q2·D1) · premarket.ts setInterval 1개 유지', () => {
