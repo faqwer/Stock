@@ -7,6 +7,7 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { resolveActiveStrategies } from '../../engine/state.mjs'
+import { matchesCandidate } from '../../engine/strategyRules.mjs'
 import { strategyEligible } from '../build-plan.mjs'
 import { decideRegime, paramsFor } from '../decide-regime.mjs'
 import { PERIOD_PLAN } from '../fetch-candles.mjs'
@@ -124,6 +125,7 @@ export async function run({ rawDir, outDir, from, to, H }) {
   log(`거래일 ${tradingDays.length} (${tradingDays[0]}~${tradingDays.at(-1)}) · 종목 ${series.size}`)
   const WANT = PERIOD_PLAN.D.want
   const groups = { top: [], matched: [], unmatchedTop: [], filtered: [], pool: [] } // 행 단위
+  const byStrategy = {} // 전략 키 → 부합 행(필터 통과 전체 · 컷 무관) — 2단계는 부합 행만 배정한다
   const daily = [] // 일 단위 평균 차(top − pool)
   const regimeDays = {}
   let prevRegime = null
@@ -183,7 +185,10 @@ export async function run({ rawDir, outDir, from, to, H }) {
       const rec = { day: t, regime, ...o }
       groups.pool.push(rec)
       dayPool.push(o.retH)
-      if (filteredSet.has(c.ticker)) groups.filtered.push(rec)
+      if (filteredSet.has(c.ticker)) {
+        groups.filtered.push(rec)
+        for (const k of activeKeys) if (matchesCandidate(c, k)) (byStrategy[`${regime}:${k}`] ??= []).push(rec)
+      }
       if (topSet.has(c.ticker)) {
         groups.top.push(rec)
         dayTop.push(o.retH)
@@ -215,6 +220,7 @@ export async function run({ rawDir, outDir, from, to, H }) {
     days: rows.length,
     regimeDays,
     overall: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, summarize(v)])),
+    byStrategy: Object.fromEntries(Object.entries(byStrategy).map(([k, v]) => [k, summarize(v)])),
     byRegime: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, by(v, (r) => r.regime)])),
     byYear: Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, by(v, (r) => r.day.slice(0, 4))])),
     dailyDiffTopVsPool: { all: stats(daily.map((d) => d.diff)), ...Object.fromEntries(Object.entries(daily.reduce((o, d) => ((o[d.regime] ??= []).push(d.diff), o), {})).map(([k, v]) => [k, stats(v)])) },
@@ -232,6 +238,8 @@ export async function run({ rawDir, outDir, from, to, H }) {
     const pool = result.byRegime.pool[reg]
     log(`  [${reg}] top 평균 ${pc(g.retH.mean)} (n=${g.n}) · pool 평균 ${pc(pool?.retH.mean)} (n=${pool?.n}) · top 손절 ${pc(g.exit.stop)} 익절 ${pc(g.exit.take)}`)
   }
+  log('\n[전략별 부합 행 — 국면 필터 통과 · 컷 무관]')
+  for (const [k, g] of Object.entries(result.byStrategy)) log(`  ${k.padEnd(40)} n=${String(g.n).padStart(5)}  평균 ${pc(g.retH.mean)}  승률 ${pc(g.retH.win)}  손절 ${pc(g.exit.stop)} 익절 ${pc(g.exit.take)}`)
   const dd = result.dailyDiffTopVsPool.all
   log(`\n일별 (top − pool) 평균 ${pc(dd.mean)} · t=${dd.t?.toFixed(2)} · n=${dd.n} (⚠️ H>1 이면 창이 겹쳐 t 는 과대)`)
   return result
