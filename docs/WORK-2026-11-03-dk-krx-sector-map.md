@@ -1,6 +1,6 @@
 # 스펙: 섹터 지도 원천 KRX 교체 · 하루 1장(아침 · 전 거래일 지도) (후보 `DK`)
 
-> 상태: **✅ DK-0 2026-11-03(§1.3 · 업종 목록 §1.3.1 = KRX 기준 24칸)** · **📝 1회차 2026-11-03 · ✅ 사용자 판정 2026-11-03 — Q1~Q8 권고 ⓐ("권고대로") + Q4 문구 개정(`staleAfter` 까지 `전 거래일 종가 기준` · 2상태)** · ⏳ 다음 = DK-0(§1.3 필드 확인) → DK-1
+> 상태: **✅ DK-0 2026-11-03(§1.3 · 업종 목록 §1.3.1 = KRX 기준 24칸) · ✅ DK-1 구현·리뷰(차단 0 · 권고 3 반영)·커밋 2026-11-03** · ⏳ DK-2·DK-3(DK-1~3 한 배포 묶음 — 배포 전) · **📝 1회차 2026-11-03 · ✅ 사용자 판정 2026-11-03 — Q1~Q8 권고 ⓐ("권고대로") + Q4 문구 개정(`staleAfter` 까지 `전 거래일 종가 기준` · 2상태)** · ⏳ 다음 = DK-0(§1.3 필드 확인) → DK-1
 > 계기: 사용자 판정 *"섹터는 KRX로 교체하고 장초반에 한번으로 하자"* → 확인 질문(KRX Open API 는 T-1 까지만)에 **"KRX 1장만 (어제 지도)"** (2026-11-02)
 > 입력 정본: 백로그 [`DK`](WORK-NEXT-backlog.md) 절(1차·2차·B·C 실측 · 게시 시각 관측 · ⑤ 약관) · 선행 스펙: [`DH`](WORK-2026-10-30-sector-heatmap.md)(장후 지도 · 화면) · [`DI`](WORK-2026-11-01-di-web-sector-tab.md)(장중 2장 · 웹 전파)
 > 실측 프로브: `scripts/analysis/krx-probe.mjs`(⛔ 덤프 커밋 금지 · 약관 §11②)
@@ -139,7 +139,7 @@ A1. **대상일** `target = previousTradingDay(now)`(KST 오늘 이전 마지막
 A2. **키:** `process.env.KRX_API_KEY` 가 비면 결과 `NO_KEY`(최종) · KRX 0건. ⛔ 키 값을 로그·결과·예외·파일 어디에도 싣지 않는다(존재 여부만).
 A3. **이미 있음:** 기존 `state/sector-map.json` 이 `source.provider === 'KRX'` **이고** `asOfDate === target` 이면 결과 `ALREADY`(최종) · KRX 0건 · 파일 무접촉. 손상·부재·KIS 시절 문서는 "없음".
 A4. **마스터:** DH B1 그대로(`readMaster` · `MASTER_MISSING` 이면 최종 · `MASTER_OLD`·`TICKER_FORMAT` 경고). KOSPI100 행 0 → `NO_STOCKS`(최종).
-A5. ⛔ KIS 를 부르지 않는다 — `engine/kis/**` import 0 · `acquire`·`getToken`·`limiter` 0. ⛔ `runningDaemonPid`·편성 락으로 거부하지 않는다(KRX 는 데몬과 경쟁하지 않는다).
+A5. ⛔ KIS 를 부르지 않는다 — `sector-map.mjs` 소스에 `engine/kis/**` import 0 · `acquire`·`getToken`·`limiter` 0(G-DK7). ⓘ `core-monthly.mjs`(마스터 경로·압축 해제 재사용 · §1.2)를 거친 **전이 로드**는 DH 때부터 있던 상태로 수용한다 — limiter 모듈 로드(stderr 1줄)뿐 KIS 호출 0(DK-1 리뷰 권고 기록 · 분리는 필요해지면 별도). ⛔ `runningDaemonPid`·편성 락으로 거부하지 않는다(KRX 는 데몬과 경쟁하지 않는다).
 
 ### B. 판독 순서 (⛔ 바꾸지 마라)
 

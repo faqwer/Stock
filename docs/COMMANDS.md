@@ -31,9 +31,9 @@ node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종
 #   251 미만·공백 종목만 3회 수집, 나머지는 1회(후보 W §3 자기치유 · 최초 1회 약 +4분) —
 # 별도 CLI 를 만들지 않았다(원천은 cache/master/kospi_code.parsed.json · 없으면 건너뛴다).
 
-# 섹터 지도(후보 DH · GUI 섹터 탭 원천 · state/sector-map.json) — settle-day 끝에서 자동으로 돈다. 지도만 다시 만들 때:
-node --env-file=.env scripts/sector-map.mjs   # 오늘 거래일 · 15:40 이후 · 데몬 꺼짐일 때만 KIS 1건(업종 띠) · 캔들을 다시 받지 않는다
-#   ⚠️ 등락률은 캔들 수집이 15:35~16:00 이었을 때만 칠해진다(BR-2) — 16시 이후 settle-day 를 다시 돌리면 그날 종목 칸은 회색이다
+# 섹터 지도(후보 DK · GUI·웹 섹터 탭 원천 · state/sector-map.json) — 전 거래일 지도 하루 1장 · KRX Open API · KIS 0건.
+#   GUI 아침 트리거가 돌린다(1단계 시각부터 · 미게시면 10분 뒤 재시도). 수동 복구:
+node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY) · 대상일 지도가 이미 있으면 0건(ALREADY) · 인자 없음
 
 # 월간 코어 편성 (스펙 ③ §7.2.A · 장후 · rollover-lines **다음**)
 #   발동 조건을 스스로 판정한다 — 매 거래일 걸어도 되고, 아니면 즉시 no-op 으로 끝난다.

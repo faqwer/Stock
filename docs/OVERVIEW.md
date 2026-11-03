@@ -29,6 +29,9 @@
        ※ LLM 에이전트 4개(regime·screener·fundamental·strategist)는 정례 호출 0회 ·
          에스컬레이션 전용이다 [LLM 트랙은 배제 — 아래 §5]
 
+08:00~ 섹터 지도   전 거래일 지도 1장(KRX Open API · KIS 0건 · 표시 전용 · DK) — GUI 가 1단계 시각부터
+       돌리고 KRX 미게시(관측 07:40~08:21)면 10분 뒤 재시도 · 웹은 데몬 재발행 → sector_map 으로 본다
+
 08:55  데몬 START   GUI 가 떠 있으면 자동 (checkStartBlocked 게이트 통과 시) · 웹 START 는 불가
        ※ 1단계가 도는 중이면 차단이 아니라 지연(20초 재시도 · 상한 09:20) (BG-3)
        ※ 08:55~09:00 은 PRE_AUCTION — 부팅만 끝내고 정규장 첫 분부터 손절 감시
@@ -53,9 +56,6 @@
 
 15:40  데몬 종료 → 장후 정산 (GUI 가 거래일 15:50~22:00 창에 자동 실행 · Y-5)
        ① settle-day.mjs   정산 + 스냅샷 + 캔들 수집(보유·포착 ~2분 + 유니버스 ~2분 · W-2 최초 1회 ~6분)
-                          + 끝에 섹터 지도 ③ 장후 종가(state/sector-map.json · GUI·웹 섹터 탭 · 표시 전용 · KIS 1건 · DH)
-                          ※ 장중 ① 장 초반(2단계 슬롯 뒤)·② 장 마감 직후(15:31~15:37)는 GUI 가 guest 로 따로 만든다(DI ·
-                            웹은 데몬 재발행 → sector_map 으로 본다)
        ② rollover-lines.mjs  익일 손절·익절선 재배치 (하루 1회 · 멱등 아님)
        ③ core-monthly.mjs   월간 코어 편성 — 발동 조건은 스스로 판정(아니면 즉시 no-op)
        ④ sync-state --sync  자동 패스 끝의 상태 동기화 (AU-4)
