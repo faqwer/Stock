@@ -33,6 +33,8 @@ const WIN = 10 // 보유 창(거래일) — 끝나면 종가 청산(운영 rollo
 const JUMP = 0.31
 const COST = 0.0025
 const BASE_EQUITY = 1e10 // 예산 게이트를 끄는 값(1주 불가 제외 없음)
+// 사후 민감도(판정에 쓰지 않는다 · 스펙 §8.4): --day0-close 면 진입 봉의 손절을 저가 대신 종가로 판정(돌파 전 저가 제외)
+const DAY0_CLOSE = process.argv.includes('--day0-close')
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /** 진입 체결 근사(§8.1) — 체결가는 언제나 계획 지정가(splits[0].price · 보수: 더 싼 체결 가정 없음).
@@ -65,7 +67,7 @@ function exitOf(c, bars, fill, key) {
     if (maxHold !== null && i >= maxHold) { sell(left, b.open); break } // 익일 시가 청산(eodExit NEXT_OPEN)
     const level = peak === null ? S : Math.max(S, peak * (1 - trail))
     if (i > 0 && b.open <= level) { sell(left, b.open); break }
-    if (b.low <= level) { sell(left, level); break } // 같은 봉 = 손절 먼저(보수)
+    if ((i === 0 && DAY0_CLOSE ? b.close : b.low) <= level) { sell(left, i === 0 && DAY0_CLOSE ? b.close : level); break } // 같은 봉 = 손절 먼저(보수)
     if (peak === null && b.high >= T1) { sell(0.5, i > 0 ? Math.max(b.open, T1) : T1); peak = T1 }
     if (peak !== null && b.high >= T2) { sell(left, i > 0 ? Math.max(b.open, T2) : T2); break }
     if (peak !== null) peak = Math.max(peak, b.high)
@@ -145,4 +147,4 @@ for (const P of PERIODS) {
   for (const [k, g] of Object.entries(o.byStrategy)) console.log(`  ${k.padEnd(28)} n=${String(g.n).padStart(5)} 평균 ${pc(g.mean)} 순 ${pc(g.net)} 승률 ${pc(g.win)} t=${g.t?.toFixed(2)}`)
   for (const [k, g] of Object.entries(o.byYear)) console.log(`  ${k} n=${g.n} 평균 ${pc(g.mean)} 순 ${pc(g.net)}`)
 }
-writeFileSync(join(OUT_DIR, 'plan-replay.json'), JSON.stringify({ generatedAt: new Date().toISOString(), COST, WIN, out }, null, 2))
+writeFileSync(join(OUT_DIR, DAY0_CLOSE ? 'plan-replay-day0close.json' : 'plan-replay.json'), JSON.stringify({ generatedAt: new Date().toISOString(), COST, WIN, out }, null, 2))
