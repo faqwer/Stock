@@ -31768,7 +31768,7 @@ for (const id of ['DH10', 'DH11', 'DH12', 'DH13', 'DH14']) {
 }
 
 // ── 후보 DL — 인증키 만료 경고(표시·알림 전용) · G-DL3 래치 · G-DL5 격리 — G-DL1·2·4 는 test-env-config 가 갖는다
-console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격리 · test-env-config G-DL1/2/4)')
+console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격리 · G-DL6 렌더러 · test-env-config G-DL1/2/4)')
 {
   const dlMod = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'keyExpiry.js'))
   const dlDay = (base, n) => new Date(Date.parse(`${base}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
@@ -31891,6 +31891,38 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
     const reads = k.match(/valueOf\([^)]*\)/g) ?? []
     assert.ok(reads.length >= 1 && reads.every((r) => r.includes('f.expiresKey')), `keyExpiry.ts 가 만료일 밖의 값을 읽는다: ${reads}`)
     assert.doesNotMatch(k, /valuesOf\(|process\.env/, 'keyExpiry.ts 가 다른 경로로 .env 값을 읽는다')
+  })
+
+  check('G-DL6 ★ 렌더러 — 배너·훅 날짜 계산 0 · 고정 헤더(banners) 배선 · 닫기 0 · 설정 칸(Q2·D1) · premarket.ts setInterval 1개 유지', () => {
+    const rr = (...p) => readFileSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', ...p), 'utf8')
+    const banner = rr('components', 'KeyExpiryBanner.tsx')
+    const hook = rr('hooks', 'useKeyExpiry.ts')
+    for (const [n, f] of [['KeyExpiryBanner.tsx', banner], ['useKeyExpiry.ts', hook]]) {
+      assert.doesNotMatch(f, /new Date\(|Date\.now\(|Date\.parse\(|getDate\(|daysLeft\s*[<>=]/, `${n} 가 날짜를 계산한다(B4)`)
+    }
+    assert.ok(banner.includes('{it.message}'), '배너가 main 문구를 그대로 쓰지 않는다')
+    assert.doesNotMatch(banner, /onClose|onClick|<button/, '배너에 닫기가 있다(B3)') // ⚠️ 낱말 `닫기` 는 주석에 있다(거짓 양성)
+    const app = rr('App.tsx')
+    const b0 = app.indexOf('banners={')
+    const b1 = app.indexOf('\n      />', b0)
+    assert.ok(b0 > 0 && b1 > b0, 'banners 블록 경계를 못 찾았다')
+    assert.ok(app.slice(b0, b1).includes('<KeyExpiryBanner items={keyExpiry} />'), '만료 배너가 TabShell 고정 헤더(banners)에 없다')
+    assert.equal((app.match(/<KeyExpiryBanner/g) ?? []).length, 1, '만료 배너가 고정 헤더 밖에도 달렸다')
+    const sv = rr('components', 'SettingsView.tsx')
+    for (const k of ['KIS_APP_KEY', 'KRX_API_KEY', 'DART_API_KEY']) {
+      assert.ok(sv.includes(`expiryField('${k}',`), `${k} 만료일 칸이 없다(D1)`)
+    }
+    assert.match(sv, /key: 'KRX_API_KEY',\n\s*label: 'KRX 인증키',\n\s*secret: true,/, 'KRX 키 칸이 시크릿이 아니다(main FieldSpec 과 짝)')
+    assert.match(sv, /key: 'DART_API_KEY',\n\s*label: 'DART 인증키',\n\s*secret: true,/, 'DART 키 칸이 시크릿이 아니다')
+    assert.match(sv, /f\.expiryFor \? 'date' : 'text'/, '만료일 칸이 날짜 입력이 아니다')
+    assert.ok(sv.includes('비워 두면 경고하지 않습니다.'), 'D1 안내 문구가 없다')
+    // 리뷰 차단(2026-11-03) — 키를 고치는 중이면 만료일 칸은 저장된 값을 보여 주지 않고, 그 칸의 초안은 같은 값이라도 보낸다
+    //   (안 그러면 화면엔 날짜가 보이는데 main Q3 가 그 만료일을 지운다).
+    assert.match(sv, /const editingKeyFor = \(f: FieldMeta\)/, '키 편집 중 만료일 판정이 없다')
+    assert.match(sv, /editingKeyFor\(f\) \? '' : \(state\?\.value/, '키 편집 중에도 만료일 칸이 저장값을 보여 준다')
+    assert.match(sv, /if \(meta\?\.expiryFor && draft\[meta\.expiryFor\]\?\.trim\(\)\) return true/, '키 편집 중 같은 만료일 초안이 dirtyKeys 에서 빠진다')
+    const pm = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'premarket.ts'), 'utf8')
+    assert.equal((pm.match(/setInterval\(/g) ?? []).length, 1, 'premarket.ts 의 setInterval 개수가 바뀌었다(G-AH7 · 만료 타이머는 keyExpiry.ts 소유)')
   })
 }
 

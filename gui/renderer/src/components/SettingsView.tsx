@@ -39,7 +39,25 @@ interface FieldMeta {
   placeholder?: string
   /** 있으면 입력칸 대신 선택형. 값이 목록 밖(손편집)이면 그대로 보여 준다. */
   options?: { value: string; label: string }[]
+  /**
+   * 후보 DL — 이 칸이 어느 키의 **만료일**인지(날짜 입력 · 비시크릿 · 선택).
+   * Q3 판정(키를 바꾸고 만료일을 안 적으면 비운다)은 main 이 한다 — 여기는 안내만 한다(D2).
+   */
+  expiryFor?: string
 }
+
+/** D1 — 만료일 칸 공통 안내. */
+const EXPIRY_HINT = '개발자센터 화면에 보이는 만료일. 비워 두면 경고하지 않습니다.'
+
+/** 키 칸 바로 아래 붙는 만료일 칸(D1). 값은 화면에 보인다(D3 — 비밀이 아니다). */
+const expiryField = (key: string, label: string): FieldMeta => ({
+  key: `${key}_EXPIRES`,
+  label: `${label} 만료일(선택)`,
+  secret: false,
+  required: false,
+  expiryFor: key,
+  hint: EXPIRY_HINT,
+})
 
 /**
  * 장전 LLM 뉴스 점검(M1-S 섀도 관측). 값 목록은 main `PREMARKET_LLM_PROVIDER_VALUES` 와 같아야 한다(`G-LX-GUI`).
@@ -67,6 +85,7 @@ const KIS_FIELDS: FieldMeta[] = [
     required: true,
     hint: 'KIS 개발자센터에서 발급. 모의투자용과 실전용이 다릅니다.',
   },
+  expiryField('KIS_APP_KEY', '앱키'),
   { key: 'KIS_APP_SECRET', label: '앱시크릿', secret: true, required: true },
   {
     key: 'KIS_CANO',
@@ -110,6 +129,29 @@ const TELEGRAM_FIELDS: FieldMeta[] = [
     placeholder: '123456789',
     hint: '봇에게 아무 메시지나 1건 보낸 뒤 확인합니다(봇은 먼저 말을 걸 수 없습니다). 그룹 채팅은 앞에 - 가 붙습니다.',
   },
+]
+
+/**
+ * 후보 DL(Q2) — 외부 데이터 인증키. 둘 다 선택이고 비우면 그 기능만 꺼진다(매매 무관).
+ * `secret: true` 는 main `FieldSpec` 과 짝이다(값을 되돌려주지 않는다 · 입력은 password).
+ */
+const DATA_KEY_FIELDS: FieldMeta[] = [
+  {
+    key: 'KRX_API_KEY',
+    label: 'KRX 인증키',
+    secret: true,
+    required: false,
+    hint: 'KRX Open API(openapi.krx.co.kr)에서 발급 · 서비스별 이용 신청이 따로 필요합니다. 비우면 섹터 지도가 꺼집니다. 발급일부터 1년 유효합니다.',
+  },
+  expiryField('KRX_API_KEY', 'KRX 인증키'),
+  {
+    key: 'DART_API_KEY',
+    label: 'DART 인증키',
+    secret: true,
+    required: false,
+    hint: 'OpenDART(opendart.fss.or.kr)에서 발급. 비우면 장전 공시 배제가 꺼집니다(계획은 그대로 만들어집니다).',
+  },
+  expiryField('DART_API_KEY', 'DART 인증키'),
 ]
 
 /** 단계 1 — Supabase 미러 (SystemDesign §5·§6). 없어도 매매는 그대로 동작한다. */
@@ -234,9 +276,17 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
 
   const locked = env.locked
   const missing = new Set(env.missingRequired)
+  // 후보 DL — 만료일 칸 메타(키 → 그 칸). Q3 와 짝을 맞추는 데 쓴다.
+  const fieldMeta = new Map(
+    [...KIS_FIELDS, ...DATA_KEY_FIELDS].map((f): [string, FieldMeta] => [f.key, f]),
+  )
   const dirtyKeys = Object.keys(draft).filter((k) => {
     const v = draft[k].trim()
     if (v === '') return false
+    // 리뷰 차단(DL-2) — 키를 바꾸는 저장에서는 만료일 초안을 **같은 값이라도** 보낸다. 빠지면 main 의 Q3 가
+    // "만료일 없이 키만 바뀜" 으로 보고 그 만료일을 지운다(화면에 보이던 날짜와 저장 결과가 갈린다).
+    const meta = fieldMeta.get(k)
+    if (meta?.expiryFor && draft[meta.expiryFor]?.trim()) return true
     // 값이 보이는 항목은 실제로 달라졌을 때만 보낸다. 같은 값을 다시 쓰는 것은 무해하지만,
     // "저장됨" 목록에 안 바꾼 항목이 뜨면 사용자가 자기가 뭘 했는지 헷갈린다.
     return env.fields[k]?.value !== v
@@ -254,12 +304,16 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
     await save({ [key]: null })
   }
 
+  /** 이 만료일 칸의 키를 지금 새로 입력하는 중인가(D2 — 그 경우 옛 만료일은 새 키의 것이 아니다). */
+  const editingKeyFor = (f: FieldMeta): boolean => !!f.expiryFor && !!draft[f.expiryFor]?.trim()
+
   const renderField = (f: FieldMeta) => {
     const state = env.fields[f.key]
     const isMissing = missing.has(f.key)
     // 값이 화면으로 안 내려오는 칸(시크릿 + hidden)은 표시 방식이 같다 — 빈 칸 + 등록 여부 배지.
     const masked = f.secret || !!f.hidden
-    const value = draft[f.key] ?? (masked ? '' : (state?.value ?? ''))
+    // 키를 고치는 중이면 만료일 칸은 저장된 (옛 키의) 값을 보여 주지 않는다 — 보이는 그대로 저장된다.
+    const value = draft[f.key] ?? (masked ? '' : editingKeyFor(f) ? '' : (state?.value ?? ''))
     return (
       <div className={styles.field} key={f.key}>
         <label className={styles.label} htmlFor={`env-${f.key}`}>
@@ -292,7 +346,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           <input
             id={`env-${f.key}`}
             className={`${styles.input} ${isMissing && !draft[f.key] ? styles.inputMissing : ''}`}
-            type={f.secret ? 'password' : 'text'}
+            type={f.secret ? 'password' : f.expiryFor ? 'date' : 'text'}
             // 브라우저 자동완성이 시크릿 칸에 엉뚱한 값을 채우지 않게 한다.
             autoComplete="off"
             spellCheck={false}
@@ -324,7 +378,18 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
             </button>
           )}
         </div>
-        {f.hint && <p className={styles.hint}>{f.hint}</p>}
+        {f.expiryFor && state?.invalid && (
+          <p className={`${styles.warn} ${styles.fieldWarn}`}>▲ 저장된 만료일의 형식이 맞지 않습니다 — 날짜를 다시 고르거나 지우세요.</p>
+        )}
+        {editingKeyFor(f) && !draft[f.key]?.trim() && state?.set ? (
+          // D2·Q3 — 키를 고치는 중이면 새 키의 만료일을 안내한다(판정은 main · 여기는 안내만).
+          // 시크릿이라 렌더러는 새 키가 옛 키와 같은지 모른다 — 그래서 조건부 문구다.
+          <p className={`${styles.warn} ${styles.fieldWarn}`}>▲ 새 키의 만료일(선택) — 비워 두고 저장하면, 키가 바뀐 경우 기존 만료일은 지워집니다.</p>
+        ) : editingKeyFor(f) ? (
+          <p className={styles.hint}>새 키의 만료일(선택). {EXPIRY_HINT}</p>
+        ) : (
+          f.hint && <p className={styles.hint}>{f.hint}</p>
+        )}
       </div>
     )
   }
@@ -403,6 +468,19 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
         <p className={styles.sectionNote}>
           봇 토큰은 <strong>만료되지 않습니다</strong> — 주기적으로 재발급할 필요가 없습니다.
         </p>
+      </section>
+
+      {/* ── 선택: 외부 데이터 인증키 (후보 DL · Q2) ── */}
+      <section className={styles.section}>
+        <div className={styles.sectionHead}>
+          <h3 className={styles.sectionTitle}>외부 데이터 인증키</h3>
+          <span className={styles.sectionNote}>선택</span>
+        </div>
+        <p className={styles.sectionNote}>
+          섹터 지도(KRX)와 장전 공시 배제(DART)에 쓰는 키입니다. 비워 두면 그 기능만 꺼지고 매매는 그대로
+          동작합니다. 만료일을 적어 두면 만료 30일 전부터 화면 위쪽과 텔레그램으로 알려 줍니다.
+        </p>
+        {DATA_KEY_FIELDS.map(renderField)}
       </section>
 
       {/* ── 선택: Supabase 미러 (단계 1) ── */}

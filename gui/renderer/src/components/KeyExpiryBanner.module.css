@@ -1,0 +1,18 @@
+/* 인증키 만료 배너(후보 DL) — dryRunBanner 와 같은 크기의 한 줄 띠. GUI 는 rem·px 직접 값이 컨벤션(--space-* 없음). */
+.row {
+  padding: 10px 16px;
+  border-radius: var(--radius-box);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  border: 1px solid;
+}
+.soon {
+  background: var(--tone-caution-bg);
+  color: var(--color-warn-fg);
+  border-color: var(--color-warn-border);
+}
+.danger {
+  background: var(--tone-danger-bg);
+  color: var(--tone-danger-fg);
+  border-color: var(--tone-danger-border);
+}

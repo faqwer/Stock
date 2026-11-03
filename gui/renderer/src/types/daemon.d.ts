@@ -142,6 +142,10 @@ declare global {
     sectorMap: {
       read(): Promise<SectorMapFile | null>
     }
+    /** 인증키 만료 상태 (후보 DL). **읽기 전용 · 인자 없음.** 오늘 날짜·문구까지 main 이 만든다. */
+    keyExpiry: {
+      read(): Promise<KeyExpiryState>
+    }
     /**
      * 운용 원칙 조회 (GUI↔웹 동등화 §3). **읽기 전용 · 인자 없음.**
      * 로컬 파일이 아니라 Supabase 를 읽는다 — "지금 매매에 쓰이는 값" 이라야 웹 카드와
@@ -185,6 +189,23 @@ declare global {
       read(dryRun: boolean): Promise<RowsResult<OrderRow>>
     }
   }
+}
+
+/** 인증키 만료 항목 (후보 DL · main `keyExpiry.ts::KeyExpiryItem` 과 같은 모양). `none` 은 오지 않는다. */
+export interface KeyExpiryItem {
+  key: 'KIS_APP_KEY' | 'KRX_API_KEY' | 'DART_API_KEY'
+  label: string
+  expiry: string | null
+  level: 'soon' | 'urgent' | 'expired' | 'invalid'
+  daysLeft: number | null
+  /** 배너 1줄 — main 이 만든다(키 값 0). */
+  message: string
+}
+
+export interface KeyExpiryState {
+  today: string
+  readError: boolean
+  items: KeyExpiryItem[]
 }
 
 /** 보드 IPC 공통 반환 — gui/main/board.ts 와 정합. */

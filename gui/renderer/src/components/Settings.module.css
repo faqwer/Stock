@@ -127,6 +127,11 @@
   background: var(--tone-danger-bg);
 }
 
+/* 후보 DL — 필드 안 경고(만료일 Q3 안내·손상 경고)는 입력칸 열에 붙인다(라벨 열 12rem 에 끼면 세로로 늘어진다). */
+.fieldWarn {
+  grid-column: 2;
+}
+
 .hint {
   grid-column: 2;
   font-size: 0.75rem;

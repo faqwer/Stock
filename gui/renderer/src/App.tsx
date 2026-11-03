@@ -36,6 +36,8 @@ import { usePostmarket } from './hooks/usePostmarket'
 import { useRollover } from './hooks/useRollover'
 import { useSync } from './hooks/useSync'
 import { useSettings } from './hooks/useSettings'
+import { useKeyExpiry } from './hooks/useKeyExpiry'
+import { KeyExpiryBanner } from './components/KeyExpiryBanner'
 import { useStrategies } from './hooks/useStrategies'
 import { useOperatingRules } from './hooks/useOperatingRules'
 import { useDailyRisk } from './hooks/useDailyRisk'
@@ -94,6 +96,8 @@ export default function App() {
   const postmarket = usePostmarket()
   const sync = useSync()
   const settings = useSettings()
+  // 후보 DL — 인증키 만료 배너. 설정을 다시 읽을 때(저장 직후) 함께 다시 읽는다.
+  const keyExpiry = useKeyExpiry(settings.env)
   const strategiesHook = useStrategies()
   // 하락장 매핑(CN-4)이 켜져 있는가 — **로컬 파일**(브리핑이 읽는 원천) 두 개만 본다: `settings.json` 의 하락장 매핑과
   // `strategies.json` 의 행. 판정 식은 엔진 AND 와 같다(`downtrendMappingOf` · 매핑 ∩ 허용 행 ∩ active !== false).
@@ -462,6 +466,9 @@ export default function App() {
             {settings.loadError && (
               <div className={sharedStyles.stateError}>{settings.loadError}</div>
             )}
+
+            {/* 인증키 만료(DL) — 표시 전용 · 닫기 없음 · 문구는 main 이 만든다. */}
+            <KeyExpiryBanner items={keyExpiry} />
 
             {/* 드라이런 포지션을 실거래 체결내역 옆에 아무 표시 없이 얹으면 가짜 보유를
                 실보유로 오독한다. 불변식 — 경고 없이 렌더되면 안 된다.
