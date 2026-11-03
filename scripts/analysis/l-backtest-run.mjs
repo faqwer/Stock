@@ -122,7 +122,7 @@ function stats(xs) {
   return { n, mean: m, median: s[Math.floor(n / 2)], win: xs.filter((x) => x > 0).length / n, t: n > 1 ? m / (sd / Math.sqrt(n)) : null }
 }
 
-export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '' }) {
+export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false }) {
   // 성과 창(최대 10거래일)이 평가 끝 뒤로 나가므로 원천 끝은 `to` 보다 넉넉히(+30일) 읽는다
   const loadTo = to ? new Date(Date.UTC(+to.slice(0, 4), +to.slice(4, 6) - 1, +to.slice(6, 8) + 30)).toISOString().slice(0, 10).replaceAll('-', '') : null
   const { tradingDays, series, byDay, idx } = load(rawDir, loadFrom, loadTo)
@@ -204,6 +204,8 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
       const avg = (a) => a.reduce((x, z) => x + z, 0) / a.length
       daily.push({ day: t, regime, diff: avg(dayTop) - avg(dayPool) })
     }
+    // 후속 분석(진입·청산 변형 · l-entry-exit.mjs)이 같은 선발을 재사용한다 — 선발 로직 사본 0
+    onDay?.({ t, regime, series, enriched, topSet, matchedSet })
     rows.push({ day: t, regime, pool: pool.length, enriched: enriched.length, filtered: ranked.filteredSize, matched: matchedN, top: top.length })
   }
 
@@ -232,6 +234,7 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
     avgCounts: Object.fromEntries(['pool', 'enriched', 'filtered', 'matched', 'top'].map((k) => [k, rows.reduce((a, r) => a + r[k], 0) / Math.max(1, rows.length)])),
   }
   writeFileSync(join(outDir, `result${tag ? `-${tag}` : ''}-h${H}.json`), JSON.stringify(result, null, 2))
+  if (quiet) return result
   const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
   log(`\n평가일 ${result.days} · 국면 ${JSON.stringify(regimeDays)} · 하루 평균 ${JSON.stringify(Object.fromEntries(Object.entries(result.avgCounts).map(([k, v]) => [k, v.toFixed(1)])))}`)
   log(`\n[전체] H=${H} 수익률(시가→종가) · 손절/익절 선착(창 ${HOLD_MAX}일)`)
