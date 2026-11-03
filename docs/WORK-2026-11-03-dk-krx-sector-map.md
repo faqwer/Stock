@@ -1,6 +1,6 @@
 # 스펙: 섹터 지도 원천 KRX 교체 · 하루 1장(아침 · 전 거래일 지도) (후보 `DK`)
 
-> 상태: **✅ DK-0 2026-11-03(§1.3 · 업종 목록 §1.3.1 = KRX 기준 24칸) · ✅ DK-1 구현·리뷰(차단 0 · 권고 3 반영)·커밋 2026-11-03** · ⏳ DK-2·DK-3(DK-1~3 한 배포 묶음 — 배포 전) · **📝 1회차 2026-11-03 · ✅ 사용자 판정 2026-11-03 — Q1~Q8 권고 ⓐ("권고대로") + Q4 문구 개정(`staleAfter` 까지 `전 거래일 종가 기준` · 2상태)** · ⏳ 다음 = DK-0(§1.3 필드 확인) → DK-1
+> 상태: **✅ DK-0 2026-11-03(§1.3 · 업종 목록 §1.3.1 = KRX 기준 24칸) · ✅ DK-1 구현·리뷰(차단 0 · 권고 3 반영)·커밋 2026-11-03 · ✅ DK-2 구현·리뷰(차단 0 · 권고 3 반영 — fire 경로 배선 grep·`08:` 리터럴·H2 문구)·커밋 2026-11-03** · ⏳ DK-3(DK-1~3 한 배포 묶음 — 배포 전) · **📝 1회차 2026-11-03 · ✅ 사용자 판정 2026-11-03 — Q1~Q8 권고 ⓐ("권고대로") + Q4 문구 개정(`staleAfter` 까지 `전 거래일 종가 기준` · 2상태)** · ⏳ 다음 = DK-0(§1.3 필드 확인) → DK-1
 > 계기: 사용자 판정 *"섹터는 KRX로 교체하고 장초반에 한번으로 하자"* → 확인 질문(KRX Open API 는 T-1 까지만)에 **"KRX 1장만 (어제 지도)"** (2026-11-02)
 > 입력 정본: 백로그 [`DK`](WORK-NEXT-backlog.md) 절(1차·2차·B·C 실측 · 게시 시각 관측 · ⑤ 약관) · 선행 스펙: [`DH`](WORK-2026-10-30-sector-heatmap.md)(장후 지도 · 화면) · [`DI`](WORK-2026-11-01-di-web-sector-tab.md)(장중 2장 · 웹 전파)
 > 실측 프로브: `scripts/analysis/krx-probe.mjs`(⛔ 덤프 커밋 금지 · 약관 §11②)
@@ -184,7 +184,7 @@ B9. **결과:** 썼으면 exit 0, 그 밖 1. stdout 마지막 줄 `SECTOR_MAP_RE
 ### H. 아침 트리거 (`gui/main/sectorDaily.ts`)
 
 H1. 자체 `setInterval` 60초(⛔ `premarket.ts` 에 타이머를 더하지 마라 — `G-AH7`) + 등록 직후 1회. GUI 가 꺼져 있으면 안 돈다.
-H2. **순수 함수 `decideSectorDaily(cal, now, st)`** → `'fire' | null`, 전부 참일 때 `fire`:
+H2. **순수 함수 `decideSectorDaily(cal, now, st)`** → `'fire' | 'cap' | null`(`cap` = 오늘 상한 도달 → 호출부가 로그 1줄 뒤 그날 끝), 전부 참일 때 `fire`:
    - `st.running` 거짓 · `st.doneDate !== 오늘(KST)`
    - KST 분 ≥ `STAGE_TIMES[0]` 의 분 환산(`premarket.ts` import · ⛔ `08:00`·`0800`·`480` 리터럴 금지)
    - `st.lastAttemptMs === null` 또는 `now − st.lastAttemptMs ≥ SECTOR_KRX_RETRY_MS`(= 10분 · 간격 상수이지 시각 리터럴이 아니다)

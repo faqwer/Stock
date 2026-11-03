@@ -58,14 +58,6 @@ const TRIGGER_POLL_MS = 20_000
 export const STAGE_TIMES = ['08:00', '09:03'] as const
 export type StageNo = 1 | 2
 
-/**
- * 후보 DI-3 H2 — 2단계 guest 실행이 끝났어야 할 상한(KST 분 · 0시 기준). 2단계 시각 + 브리핑 소요 상한 ×
- * guest 배수(데몬 공존 시 상한 · BG-2 규칙 32) = 09:33. 섹터 장중 ① 은 이 안에서만 발화한다 — 그 뒤면 오늘 생략.
- * ⛔ 리터럴 사본을 만들지 마라(두 원천 상수에서 파생).
- */
-export const STAGE2_GUEST_END_MIN =
-  Number(STAGE_TIMES[1].slice(0, 2)) * 60 + Number(STAGE_TIMES[1].slice(3)) + PREMARKET_MAX_MINUTES * GUEST_SLOT_EVERY
-
 /** 자동 트리거 시각(거래일만 · 소급 실행 없음). `dueTrigger` 가 두 슬롯을 각각 1회 발화한다. */
 const AUTO_TRIGGER_TIMES: readonly string[] = STAGE_TIMES
 
@@ -314,26 +306,6 @@ let currentRun: { stage: StageNo | null; startedAtMs: number; sharesDaemon: bool
 /** 자동 트리거 중복 발화 방지 키(`YYYY-MM-DD HH:MM`). */
 let lastFired: string | null = null
 
-/**
- * 후보 DI-3 — 읽기 전용 판독 2종(섹터 장중 트리거 `sectorIntraday.ts` 가 쓴다 · ⛔ 쓰기 setter 를 만들지 마라).
- * ① 오늘 2단계 자동 슬롯이 **소비**됐는가(발화 기록 = `${오늘} ${STAGE_TIMES[1]}` · 결과 무관 · GUI 를 그 뒤에 켰으면 거짓).
- * ② 브리핑이 지금 도는가(`running` 그대로).
- */
-export function stage2SlotConsumedToday(cal: CalendarApi, now: Date): boolean {
-  return lastFired === `${cal.kstParts(now).isoDate} ${STAGE_TIMES[1]}`
-}
-export function premarketRunningNow(): boolean {
-  return running
-}
-
-/**
- * 후보 DI-3 H6 — 섹터 장중 실행 중인가(주입 · 순환 import 회피 · `setPremarketProbe` 선례). 두 guest 가 겹치면
- * 나중 쪽이 임대 예외로 던지므로 섹터가 도는 동안 브리핑은 기존 `busy` 로 빠진다(새 결과·게이트 코드 0 · `AH` 불변).
- */
-let sectorIntradayRunning: () => boolean = () => false
-export function setSectorIntradayProbe(probe: () => boolean): void {
-  sectorIntradayRunning = probe
-}
 
 // ---------------------------------------------------------------------------
 // 실행
@@ -552,7 +524,7 @@ export async function runPremarket(
   stage: StageNo | null = null,
 ): Promise<PremarketResponse> {
   // 두 가드 모두 첫 await 이전에 동기적으로 돈다 — 사이에 다른 요청이 끼어들 틈이 없다.
-  if (running || sectorIntradayRunning()) return { ok: false, result: 'busy' }
+  if (running) return { ok: false, result: 'busy' }
   // ★ **실행 직전에 다시 판정한다**(§5.2). 상태 조회와 클릭 사이에 데몬이 뜨거나 14:00 이
   //   지날 수 있고, 렌더러의 비활성만 믿으면 그 조건이 회귀하는 순간 그대로 통과한다(F-17).
   // BG-2 규칙 32 — 판정 입력을 **한 번** 모은다. 게이트와 소요 상한이 같은 사실(데몬 가동)을 본다.

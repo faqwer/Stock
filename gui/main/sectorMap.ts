@@ -4,7 +4,7 @@
  * `dataRoot/state/sector-map.json` 을 통째로 읽어 반환한다. 파일이 없거나 파싱 실패·`schema !== 1` 이면
  * `null` — 표시용 지도라 없으면 탭 본문 자리만 빈다(`marketPulse.ts` 와 같은 꼴).
  *
- * **읽기 전용.** 파일은 장후 `scripts/sector-map.mjs`(settle-day 끝)가 쓰고 여기는 읽기만 한다.
+ * **읽기 전용.** 파일은 `scripts/sector-map.mjs`(KRX 전 거래일 지도 · GUI 아침 트리거 `sectorDaily.ts` 가 spawn · `DK`)가 쓰고 여기는 읽기만 한다.
  * **인자가 없다** — 파일 하나 고정이라 렌더러가 지정할 수 있는 경로·값이 없다.
  * **하트비트·미러·KIS 를 건드리지 않는다**(데몬 생존 거짓 신호 · limiter 공유 불가 — 후보 P).
  * **드라이런 파일 분기 없음** — 시장 사실이라 파티션이 갈리지 않는다.

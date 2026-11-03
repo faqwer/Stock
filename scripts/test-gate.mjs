@@ -22369,11 +22369,11 @@ console.log('\n미러 실거래 positions 삭제 = 세션 인지 집합 한정 (
     assert.equal(pm.slice(0, env).replace(/\/\/.*$/gm, '').replace('async function main(stage) {', '').trim(), '', 'guest env 가 main 첫 문장이 아니다')
     for (const k of ['runStage1(', 'runStage2(', 'runningDaemonPid(']) assert.ok(pm.indexOf(k) > env, `${k} 가 guest env 보다 앞이다`)
     assert.equal((p.match(/LIMITER_ROLE_ENV\]/g) ?? []).length, 1, 'premarket 이 역할 env 를 두 곳 이상에서 만진다')
-    // env 이름 리터럴은 limiter(원천) + DI-3 섹터 장중 트리거의 계층 경계 사본(G-DI4 가 값 대조) 정확히 2파일 · 그 밖 gui 0건.
+    // env 이름 리터럴은 limiter(원천) 1파일뿐 — DK-2 가 섹터 장중 트리거(DI-3 사본)를 지워 1파일로 복귀했다.
     const hits = spawnSync('git', ['grep', '--untracked', '-l', 'KIS_LIMITER_ROLE', '--', 'engine', 'scripts', 'gui'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
     assert.ok(hits.status === 0 || hits.status === 1, `git grep 실패: ${hits.stderr}`)
     const files = hits.stdout.split('\n').filter(Boolean).filter((f) => !/\/test-[^/]*$/.test(f))
-    assert.deepEqual(files, ['engine/kis/limiter.mjs', 'gui/main/sectorIntraday.ts'], `KIS_LIMITER_ROLE 리터럴이 허용 2파일 밖에 있다: ${files.join(', ')}`)
+    assert.deepEqual(files, ['engine/kis/limiter.mjs'], `KIS_LIMITER_ROLE 리터럴이 limiter 밖에 있다: ${files.join(', ')}`)
   })
 
   check('G-BG8 보유 우선 구조 보존 — tick 안 maybeHoldingPass 가 관심 루프 앞 1회 + 루프 안 fetchPriceSafe 앞 1회', () => {
@@ -31569,120 +31569,96 @@ console.log('\n후보 DI-2 — 섹터 지도 웹 전파 (G-DI9~DI12 · G-DI17)')
   })
 }
 
-// ── 후보 DI-3 — 섹터 지도 장중 GUI 트리거(G-DI13 · G-DI16 · G-DI18 GUI 쪽 · G-DI4 TS 사본 대조) · 스펙 §6 H
-console.log('\n후보 DI-3 — 섹터 지도 장중 트리거 (G-DI13 · G-DI16 · G-DI18 · G-DI4 대조)')
+// ── 후보 DK-2 — 섹터 지도 아침 GUI 트리거(G-DK9 · DI-3 장중 트리거 게이트 G-DI13·G-DI16·G-DI4·G-DI18(GUI) 개정) · DK 스펙 §5 H
+console.log('\n후보 DK-2 — 섹터 지도 아침 트리거 (G-DK9)')
 {
-  const di3Js = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'sectorIntraday.js')
-  check('gui/dist/main/sectorIntraday.js 존재 (없으면 npm --prefix gui run build:main)', () => assert.ok(existsSync(di3Js), `${di3Js} 없음`))
-  const di3 = existsSync(di3Js) ? createRequire(import.meta.url)(di3Js) : {}
-  const di3Pm = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'premarket.js'))
+  const dk9Js = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'sectorDaily.js')
+  check('gui/dist/main/sectorDaily.js 존재 (없으면 npm --prefix gui run build:main)', () => assert.ok(existsSync(dk9Js), `${dk9Js} 없음`))
+  const dk9 = existsSync(dk9Js) ? createRequire(import.meta.url)(dk9Js) : {}
   const calMod = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'calendar.mjs')).href)
-  const limMod = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'limiter.mjs')).href)
-  const di3Cal = { isTradingDay: calMod.isTradingDay, kstParts: calMod.kstParts, sessionPhaseByClock: calMod.sessionPhaseByClock }
-  const di3TsRaw = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'sectorIntraday.ts'), 'utf8').replace(/\r\n/g, '\n')
-  const di3Ts = di3TsRaw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
-  const DAY = '2026-11-02' // 월 · 거래일
-  const SAT = '2026-10-31'
-  const at = (hms, day = DAY) => new Date(`${day}T${hms.length === 5 ? `${hms}:00` : hms}+09:00`)
-  const base = (o = {}) => ({ stage2Consumed: true, premarketRunning: false, sectorRunning: false, handled: { EARLY: null, JUST_CLOSED: null }, ...o })
-  const dec = (hms, o = {}, day = DAY) => di3.decideSectorIntraday(di3Cal, at(hms, day), base(o))
-  const fire = (phase) => ({ phase, action: 'fire' })
-  const skip = (phase) => ({ phase, action: 'skip' })
+  const smMod = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'sector-map.mjs')).href)
+  const dk9Cal = { isTradingDay: calMod.isTradingDay, kstParts: calMod.kstParts, sessionPhaseByClock: calMod.sessionPhaseByClock }
+  const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const dk9TsRaw = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'sectorDaily.ts'), 'utf8').replace(/\r\n/g, '\n')
+  const dk9Ts = strip(dk9TsRaw)
+  const pmTs = strip(readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'premarket.ts'), 'utf8').replace(/\r\n/g, '\n'))
+  const at = (hm, day = '2026-11-03') => new Date(`${day}T${hm}:00+09:00`)
+  const st = (o = {}) => ({ running: false, doneDate: null, attemptsDate: null, attempts: 0, lastAttemptMs: null, ...o })
 
-  await check('G-DI13 ★★ ① EARLY — 2단계 슬롯 소비 뒤 · 브리핑·섹터 미실행 · 상한 09:33 파생 · 09:40 기동일 0 · 하루 1회 · 섹터 실행 중 브리핑 busy · 알림 0 · 타이머 1개 · 13:00 0', async () => {
-    assert.equal(typeof di3.decideSectorIntraday, 'function', 'decideSectorIntraday 가 export 되지 않았다(빌드 필요)')
-    assert.equal(di3Pm.STAGE2_GUEST_END_MIN, 9 * 60 + 3 + di3Pm.PREMARKET_MAX_MINUTES * limMod.GUEST_SLOT_EVERY, '① 상한이 2단계 시각 + 소요 상한 × guest 배수가 아니다')
-    assert.equal(di3Pm.STAGE2_GUEST_END_MIN, 9 * 60 + 33)
-    assert.equal(dec('09:10', { stage2Consumed: false }), null, '★ 2단계 슬롯 미소비인데 발화')
-    assert.equal(dec('08:00', { stage2Consumed: false }), null)
-    assert.equal(dec('09:10', { premarketRunning: true }), null, '브리핑 실행 중인데 발화(임대 충돌 → 2단계 실패)')
-    assert.equal(dec('09:10', { sectorRunning: true }), null)
-    assert.deepEqual(dec('09:03:20'), fire('EARLY'))
-    assert.deepEqual(dec('09:32:59'), fire('EARLY'))
-    assert.deepEqual(dec('09:33'), skip('EARLY'), '09:33 이후인데 생략이 아니다')
-    assert.deepEqual(dec('09:40', { stage2Consumed: false }), skip('EARLY'), 'GUI 를 09:40 에 켠 날 발화 가능')
-    assert.equal(dec('09:10', { handled: { EARLY: DAY, JUST_CLOSED: null } }), null, '하루 2회')
-    assert.deepEqual(dec('09:10', { handled: { EARLY: '2026-10-30', JUST_CLOSED: null } }), fire('EARLY'), '어제 기록이 오늘을 막는다')
-    assert.equal(dec('09:10', {}, SAT), null, '휴장일 발화')
-    assert.equal(dec('13:00', { handled: { EARLY: DAY, JUST_CLOSED: null } }), null, '13:00 에 무엇인가 발화한다(1회차안 폐기)')
-    // 술어 원천 — 2단계 슬롯 키 = `${오늘} ${STAGE_TIMES[1]}` · 초기(발화 전) 거짓 · 브리핑 실행 판독
-    assert.equal(di3Pm.stage2SlotConsumedToday(di3Cal, at('09:10')), false)
-    assert.equal(di3Pm.premarketRunningNow(), false)
-    const pmTs = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'premarket.ts'), 'utf8')
-    assert.match(pmTs, /return lastFired === `\$\{cal\.kstParts\(now\)\.isoDate\} \$\{STAGE_TIMES\[1\]\}`/, '2단계 소비 술어가 발화 기록 키가 아니다')
-    assert.match(di3Ts, /stage2Consumed: stage2SlotConsumedToday\(cal, now\),\n\s*premarketRunning: premarketRunningNow\(\),/, 'tick 이 premarket 판독을 쓰지 않는다')
-    // H6 ⓑ — 섹터 실행 중 runPremarket = 기존 busy(게이트 도달 전 · 새 결과 0)
-    di3Pm.setSectorIntradayProbe(() => true)
+  await check('G-DK9 ★★ 아침 트리거 — 시작 = STAGE_TIMES[0] · 10분 간격 · 하루 ≤ 12회 · 최종 결과면 그날 끝 · 다음 날 리셋 · 주말 발화 · 리터럴·알림·KIS env 0 · 장중 트리거 잔재 0', async () => {
+    const dec = dk9.decideSectorDaily
+    assert.equal(typeof dec, 'function', 'decideSectorDaily 가 export 되지 않았다(빌드 필요)')
+    assert.equal(dk9.SECTOR_KRX_MAX_ATTEMPTS, 12)
+    assert.equal(dk9.SECTOR_KRX_RETRY_MS, 600_000)
+    // 시작 시각
+    assert.equal(dec(dk9Cal, at('07:59'), st()), null, '1단계 시각 전에 발화')
+    assert.equal(dec(dk9Cal, at('08:00'), st()), 'fire')
+    assert.equal(dec(dk9Cal, at('14:00'), st()), 'fire', '늦게 켠 날 즉시 시도(Q3)')
+    assert.equal(dec(dk9Cal, at('09:00', '2026-10-31'), st()), 'fire', '토요일에도 돈다(Q2)')
+    // 간격
+    const t0 = at('08:00').getTime()
+    const s1 = st({ attemptsDate: '2026-11-03', attempts: 1, lastAttemptMs: t0 })
+    assert.equal(dec(dk9Cal, at('08:09'), s1), null, '재시도 간격 안에서 발화')
+    assert.equal(dec(dk9Cal, at('08:10'), s1), 'fire')
+    // 상한 — 12번째 시도 뒤 그날 cap · 어제 센 시도는 오늘 0 으로
+    const s12 = st({ attemptsDate: '2026-11-03', attempts: 12, lastAttemptMs: at('09:50').getTime() })
+    assert.equal(dec(dk9Cal, at('10:30'), s12), 'cap', '12회 뒤에도 시도한다')
+    assert.equal(dec(dk9Cal, at('08:00', '2026-11-04'), { ...s12 }), 'fire', '다음 날 시도 수가 리셋되지 않았다')
+    assert.equal(dec(dk9Cal, at('09:55'), st({ attemptsDate: '2026-11-03', attempts: 11, lastAttemptMs: at('09:40').getTime() })), 'fire', '11회째 뒤 12번째가 막혔다')
+    // 최종 · 실행 중
+    assert.equal(dec(dk9Cal, at('10:00'), st({ doneDate: '2026-11-03' })), null, '최종 결과 뒤 다시 시도')
+    assert.equal(dec(dk9Cal, at('08:00', '2026-11-04'), st({ doneDate: '2026-11-03' })), 'fire')
+    assert.equal(dec(dk9Cal, at('10:00'), st({ running: true })), null, '실행 중 중복 발화')
+    // 결과 분류 — 사본 = 스크립트 원천
+    assert.deepEqual([...dk9.FINAL_REASONS].sort(), [...smMod.FINAL_REASONS].sort(), '최종 사유 사본이 스크립트와 다르다')
+    for (const r of smMod.FINAL_REASONS) assert.equal(dk9.isFinalResult({ written: false, reason: r }), true, r)
+    for (const r of smMod.RETRY_REASONS) assert.equal(dk9.isFinalResult({ written: false, reason: r }), false, r)
+    assert.equal(dk9.isFinalResult({ written: true, reason: null }), true)
+    assert.equal(dk9.isFinalResult(null), false, '결과 줄 없음 = 재시도')
+    assert.equal(dk9.parseSectorResult('x\nSECTOR_MAP_RESULT {"written":true,"reason":null}\n').written, true)
+    assert.equal(dk9.parseSectorResult('SECTOR_MAP_RESULT {bad'), null)
+    // cap 경로(spawn 없음) — 그날 끝 + 로그 1줄
+    const sc = st({ attemptsDate: '2026-11-03', attempts: 12, lastAttemptMs: 0 })
+    const logs = []
+    const orig = console.log
+    console.log = (...a) => logs.push(a.join(' '))
     try {
-      const r = await di3Pm.runPremarket({ data: '/nonexistent-di3', repo: REPO_ROOT_PATH }, di3Cal)
-      assert.deepEqual(r, { ok: false, result: 'busy' }, `섹터 실행 중 브리핑이 busy 가 아니다: ${JSON.stringify(r)}`)
-    } finally {
-      di3Pm.setSectorIntradayProbe(() => false)
+      assert.equal(await dk9.tickSectorDaily({ data: '/nonexistent', repo: REPO_ROOT_PATH }, dk9Cal, at('10:30'), sc), 'cap')
+    } finally { console.log = orig }
+    assert.equal(sc.doneDate, '2026-11-03')
+    assert.equal(sc.attempts, 12, 'cap 이 시도 수를 늘렸다')
+    assert.ok(logs.some((l) => /상한 12회/.test(l)), 'cap 로그가 없다')
+    // 소스 — 리터럴·알림·KIS env·장중 잔재
+    for (const lit of ['08:', '0800', '480', '09:50', 'KIS_LIMITER_ROLE', 'TRADING_MODE', 'KIS_BASE_URL', 'sendText', 'notify', 'telegram', '--intraday']) assert.ok(!dk9Ts.includes(lit), `sectorDaily.ts 에 ${lit}`)
+    assert.ok(dk9Ts.includes("import { STAGE_TIMES } from './premarket'") && dk9Ts.includes('hhmmMin(STAGE_TIMES[0])'), '시작이 STAGE_TIMES[0] 파생이 아니다')
+    assert.equal((dk9Ts.match(/setInterval\(/g) ?? []).length, 1)
+    // fire 경로 배선(리뷰 권고) — 함수 경계 = 진짜 줄바꿈 · running·시도 기록이 await run( 앞 · 최종 결과면 그날 끝
+    const tStart = dk9Ts.indexOf('export async function tickSectorDaily(')
+    const tEnd = dk9Ts.indexOf('\n}\n', tStart)
+    assert.ok(tStart >= 0 && tEnd > tStart, 'tickSectorDaily 본문을 찾지 못했다')
+    const tb = dk9Ts.slice(tStart, tEnd)
+    const iRun = tb.indexOf('await run(')
+    assert.ok(iRun > 0, 'await run( 이 없다')
+    for (const line of ['st.running = true', 'st.attempts += 1', 'st.lastAttemptMs = now.getTime()']) {
+      const i = tb.indexOf(line)
+      assert.ok(i > 0 && i < iRun, `${line} 이 await run( 앞에 없다`)
     }
-    assert.match(pmTs, /if \(running \|\| sectorIntradayRunning\(\)\) return \{ ok: false, result: 'busy' \}/, 'runPremarket 첫 가드가 섹터 실행을 보지 않는다')
-    assert.match(di3Ts, /setSectorIntradayProbe\(sectorIntradayRunning\)/, '등록이 busy 가드를 주입하지 않는다')
-    // 알림·데몬 조작 0 · 타이머 · premarket 타이머 1개 유지(G-AH7)
-    assert.doesNotMatch(di3Ts, /sendAutoStartNotification|telegram|notify|startDaemon|stopDaemon|daemonControl/, '섹터 트리거가 알림·데몬 조작을 한다')
-    assert.equal((di3Ts.match(/setInterval\(/g) ?? []).length, 1, 'sectorIntraday.ts 타이머가 1개가 아니다')
-    assert.equal((pmTs.match(/setInterval\(/g) ?? []).length, 1, 'premarket.ts 에 타이머가 추가됐다')
-    assert.ok(!di3TsRaw.includes('13:00'), 'sectorIntraday.ts 에 13:00')
-    // 발화 기록을 실행보다 먼저(H1)
-    const tk = di3Ts.slice(di3Ts.indexOf('export async function tickSectorIntraday('))
-    assert.ok(tk.indexOf('handled[d.phase] = ') > 0 && tk.indexOf('handled[d.phase] = ') < tk.indexOf('await runSectorIntraday('), '발화 기록이 실행 뒤다')
-    const idx = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'index.ts'), 'utf8')
-    assert.ok(idx.indexOf('await registerPremarket(roots)') > 0 && idx.indexOf('await registerSectorIntraday(roots)') > idx.indexOf('await registerPremarket(roots)'), '등록이 브리핑 등록 뒤가 아니다')
-  })
-
-  check('G-DI16 ★★ ② JUST_CLOSED — CLOSED 경계 + 1분 ~ 데몬 종료 − 3분 · 15:29:50/15:30:30 0 · 15:31·15:36:59 발화 · 15:37 생략 · 15:38 기동일 0 · 리터럴 0 · TS 사본 = calendar 값', () => {
-    const H = { EARLY: DAY, JUST_CLOSED: null }
-    assert.equal(dec('15:29:50', { handled: H }), null)
-    assert.equal(dec('15:30:30', { handled: H }), null, '★ CLOSED 경계 + LAG 전인데 발화(LAG 미적용)')
-    assert.deepEqual(dec('15:31:00', { handled: H }), fire('JUST_CLOSED'))
-    assert.deepEqual(dec('15:36:59', { handled: H }), fire('JUST_CLOSED'))
-    assert.deepEqual(dec('15:37:00', { handled: H }), skip('JUST_CLOSED'))
-    assert.deepEqual(dec('15:38', { handled: H }), skip('JUST_CLOSED'), 'GUI 를 15:38 에 켠 날 발화 가능')
-    assert.equal(dec('15:32', { handled: H, sectorRunning: true }), null)
-    assert.deepEqual(dec('15:32', { handled: H, premarketRunning: true, stage2Consumed: false }), fire('JUST_CLOSED'), '② 에 브리핑·2단계 사유가 섞였다')
-    assert.equal(dec('15:32', { handled: { EARLY: DAY, JUST_CLOSED: DAY } }), null, '하루 2회')
-    assert.equal(dec('15:32', { handled: H }, SAT), null, '휴장일 발화')
-    assert.equal(dec('14:00', { handled: H }), null)
-    // ★ 자정 경계 — now − LAG 가 전날 23:59(CLOSED)여도 지금이 CLOSED 가 아니면 0(그날 ② 소비 금지 · DI-3 리뷰 차단)
-    //   (자정의 실제 상태 — 2단계 소비 기록은 전날 키라 거짓 · ① 은 아직 미처리)
-    for (const t of ['00:00:00', '00:00:30', '00:00:59']) {
-      assert.equal(dec(t, { stage2Consumed: false, handled: { EARLY: null, JUST_CLOSED: '2026-10-30' } }), null, `★ ${t} 에 무엇인가 발화한다(자정 오발화)`)
-      assert.equal(dec(t, { handled: { EARLY: DAY, JUST_CLOSED: '2026-10-30' } }), null, `★ ${t} 에 ② 가 발화한다(자정 오발화)`)
-    }
-    assert.equal(dec('23:59:30', { handled: { EARLY: DAY, JUST_CLOSED: DAY } }), null)
-    assert.equal(di3.SECTOR_CLOSE_LAG_MS, 60_000)
-    assert.equal(di3.SECTOR_CLOSE_PUSH_MARGIN_MIN, 3)
-    assert.equal(di3.DAEMON_END_HHMM, calMod.DAEMON_END_HHMM, `TS 사본 ${di3.DAEMON_END_HHMM} ≠ engine/calendar.mjs ${calMod.DAEMON_END_HHMM}`)
-    assert.match(di3TsRaw, /\nexport const DAEMON_END_HHMM = (\d+)\n/)
-    assert.equal(Number(/\nexport const DAEMON_END_HHMM = (\d+)\n/.exec(di3TsRaw)[1]), calMod.DAEMON_END_HHMM, 'TS 리터럴 ≠ calendar 값')
-    for (const lit of ['1530', '15:30', '15:31', '15:37', '09:33', '0933']) assert.ok(!di3TsRaw.includes(lit), `sectorIntraday.ts 에 시각 리터럴 ${lit}`)
-    assert.match(di3Ts, /cal\.sessionPhaseByClock\(now\) === 'CLOSED' &&\n\s*cal\.sessionPhaseByClock\(new Date\(now\.getTime\(\) - SECTOR_CLOSE_LAG_MS\)\) === 'CLOSED'/, '② 시작이 (지금 CLOSED ∧ 달력 경계 + LAG) 파생이 아니다')
-  })
-
-  check('G-DI4 (DI-3 이연분) sectorIntraday.ts 역할 env 리터럴 = limiter LIMITER_ROLE_ENV · spawn env 값 guest · paper 고정 · 타임아웃 상수', () => {
-    assert.equal(di3.LIMITER_ROLE_ENV, limMod.LIMITER_ROLE_ENV, `TS 사본 ${di3.LIMITER_ROLE_ENV} ≠ limiter ${limMod.LIMITER_ROLE_ENV}`)
-    const rs = di3Ts.slice(di3Ts.indexOf('export async function runSectorIntraday('), di3Ts.indexOf('export async function tickSectorIntraday('))
-    assert.ok(rs.length > 200, 'runSectorIntraday 본문 추출 실패')
-    assert.match(rs, /\[LIMITER_ROLE_ENV\]: 'guest',/, 'spawn env 에 guest 가 없다')
-    assert.match(rs, /TRADING_MODE: 'paper',\n\s*KIS_BASE_URL: BASE_URL_BY_MODE\.paper,/, '모드·주소를 paper 로 못 박지 않는다')
-    assert.match(rs, /'--intraday', phase\]/)
-    assert.match(rs, /SECTOR_INTRADAY_TIMEOUT_MS,/, '벽시계 kill 상한이 상수가 아니다')
-    assert.equal(di3.SECTOR_INTRADAY_TIMEOUT_MS, 120_000)
-    assert.ok(rs.indexOf('if (running) return') < rs.indexOf('running = true') && rs.indexOf('running = true') < rs.indexOf('await run('), '동시 실행 가드가 첫 await 앞이 아니다')
-  })
-
-  check('G-DI18 ★ (GUI main 쪽) sectorIntraday.ts 에 "종가" 0 — U6', () => {
-    assert.ok(di3TsRaw.length > 2000, '파일 판독이 비었다')
-    assert.ok(!di3TsRaw.includes('종가'), 'sectorIntraday.ts 에 "종가"')
-    assert.equal(di3.parseSectorResult('x\nSECTOR_MAP_RESULT {"written":true,"reason":null}\n').written, true)
-    assert.equal(di3.parseSectorResult('SECTOR_MAP_RESULT {bad'), null)
+    assert.ok(!tb.slice(tb.indexOf('st.running = true'), iRun).replace('await run(', '').includes('await'), 'running 과 spawn 사이에 await')
+    assert.ok(tb.indexOf('if (isFinalResult(s)) st.doneDate = today') > iRun, '최종 결과에 그날을 닫지 않는다')
+    assert.ok(tb.includes('st.running = false') && tb.indexOf('finally') < tb.indexOf('st.running = false'), 'running 을 finally 에서 내리지 않는다')
+    assert.equal((pmTs.match(/setInterval\(/g) ?? []).length, 1, 'premarket.ts 타이머가 1개가 아니다(G-AH7)')
+    assert.ok(/\n  if \(running\) return \{ ok: false, result: 'busy' \}/.test(pmTs), 'runPremarket 첫 가드가 running 단독이 아니다')
+    for (const gone of ['sectorIntradayRunning', 'setSectorIntradayProbe', 'stage2SlotConsumedToday', 'premarketRunningNow', 'STAGE2_GUEST_END_MIN']) assert.ok(!pmTs.includes(gone), `premarket.ts 에 DI-3 잔재 ${gone}`)
+    assert.ok(!existsSync(join(REPO_ROOT_PATH, 'gui', 'main', 'sectorIntraday.ts')), 'sectorIntraday.ts 가 남았다')
+    const idx = strip(readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'index.ts'), 'utf8'))
+    assert.ok(idx.includes('await registerSectorDaily(roots)') && !idx.includes('sectorIntraday'), 'index.ts 등록이 교체되지 않았다')
+    // 리포 전역 — 장중 모드 흔적 0(분석 스크립트·문서·테스트 제외)
+    const g = spawnSync('git', ['grep', '--untracked', '-l', '-e', '--intraday', '-e', 'runSectorMapIntraday', '-e', 'sectorIntraday', '--', 'engine', 'scripts', 'gui/main', 'gui/renderer/src', 'frontend/src'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    const left = g.stdout.split('\n').filter(Boolean).filter((f) => !/\/test-[^/]*$|^scripts\/analysis\//.test(f))
+    assert.deepEqual(left, [], `장중 트리거 잔재: ${left.join(', ')}`)
   })
 }
 
-// ── 후보 DI-4 — 화면(GUI 시점 표시 · 웹 섹터 탭) · 값은 scripts/test-sector-heatmap-parity.mjs(두 사본 동치) · 판정은 exit code
 console.log('\n후보 DI-4 — 섹터 화면 (G-DI14 · G-DI15 · G-DI18 라벨 · G-DI8 렌더러)')
 for (const [id, label] of [['DI14', 'G-DI14 ★ 두 사본 동치(squarify·weightedChangePct·phaseOf·phaseLabel·closeReasonText)'], ['DI8', 'G-DI8 (렌더러) phaseOf — 부재·모르는 값 = CLOSE'], ['DI18', 'G-DI18 ★ (라벨) JUST_CLOSED 라벨 "종가" 0 · CLOSE = 장후 종가']]) {
   check(`${label} (test-sector-heatmap-parity --only ${id})`, () => {
