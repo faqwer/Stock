@@ -31,6 +31,7 @@ import {
   isTradingDay,
   kstParts,
   nextTradingDay,
+  previousTradingDay,
   tradingDayOrdinalInMonth,
 } from '../engine/calendar.mjs'
 import {
@@ -11415,6 +11416,157 @@ return { kis, kisAfterVolume, net, universeCache: a.universeCache, refDate: vol[
   }
 })
 
+// ---------------------------------------------------------------------------
+// 후보 `DM` — 1단계 거래량 풀 = 장후 스냅샷 (스펙 docs/WORK-2026-11-03-dm-stage1-volume-pool.md §7)
+// ---------------------------------------------------------------------------
+const DM_FRI_CLOSE = new Date('2026-10-30T16:00:00+09:00') // 금요일 장후 — 대상 세션 2026-10-30
+const DM_MON_0800 = new Date('2026-11-02T08:00:00+09:00') // 월요일 1단계 — 직전 거래일 2026-10-30
+const dmRow = (t, v, market = 'KOSPI') => ({ ticker: t, name: `N${t}`, market, price: 10000, changePct: 1, volumeShares: v, tradeValueRaw: v * 10000 })
+const dmRows = (market, base) => [dmRow(`${base}1`, 900, market), dmRow(`${base}2`, 500, market), dmRow(`${base}3`, 500, market)]
+const dmDoc = (over = {}) => ({ schema: 1, sessionDate: '2026-10-30', fetchedAt: DM_FRI_CLOSE.toISOString(), markets: { KOSPI: dmRows('KOSPI', '10000'), KOSDAQ: dmRows('KOSDAQ', '20000') }, ...over })
+
+check('G-DM1 ★★ 1단계 main 은 volume-rank 를 부르지 않는다 — readVolumePool 1건 · volumeRank(·getToken( 0건 (소스)', () => {
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const NL = String.fromCharCode(10)
+  const i = src.indexOf('async function main(')
+  const j = src.indexOf(NL + '}' + NL, i)
+  assert.ok(i >= 0 && j > i, 'main 본문 경계를 찾지 못했다')
+  const body = src.slice(i, j).split(NL).filter((l) => !/^\s*\/\//.test(l)).join(NL)
+  assert.doesNotMatch(body, /\bvolumeRank\(/, 'main 이 volumeRank 를 부른다 — 장 전 응답은 거래량 0 순이다(DM)')
+  assert.doesNotMatch(body, /\bgetToken\(/, 'main 이 토큰을 받는다 — 거래량 풀 경로가 KIS 로 되살아났다')
+  assert.equal(body.split('readVolumePool(').length - 1, 1, 'main 의 readVolumePool 호출이 1건이 아니다')
+  assert.match(body, /fallbackRefDate/, 'main 이 assembleCandidates 에 fallbackRefDate 를 넘기지 않는다(R7)')
+})
+
+check('G-DM2 ★★ readVolumePool — 정상·없음·손상·schema·날짜·시장 누락·0 거래량 7케이스', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-dm2-'))
+  const p = join(dir, 'latest.json')
+  const put = (v) => writeFileSync(p, typeof v === 'string' ? v : JSON.stringify(v))
+  const rd = () => SCREEN.readVolumePool(DM_MON_0800, { path: p })
+  try {
+    let r = rd()
+    assert.deepEqual([r.rows.length, r.reason], [0, 'MISSING'], '파일 없음')
+    put(dmDoc())
+    r = rd()
+    assert.equal(r.reason, null, `정상(금→월) 거부: ${r.reason}`)
+    assert.equal(r.sessionDate, '2026-10-30')
+    assert.deepEqual(r.rows.map((x) => x.ticker), ['100001', '100002', '100003', '200001', '200002', '200003'])
+    put('{"schema":1,')
+    assert.equal(rd().reason, 'CORRUPT', 'JSON 손상')
+    put(dmDoc({ schema: 2 }))
+    assert.equal(rd().reason, 'CORRUPT', 'schema 불일치')
+    put(dmDoc({ sessionDate: '2026-10-29' }))
+    r = rd()
+    assert.deepEqual([r.rows.length, r.reason], [0, 'STALE'], '하루 낡은 스냅샷')
+    put(dmDoc({ markets: { KOSPI: dmRows('KOSPI', '10000') } }))
+    assert.equal(rd().reason, 'CORRUPT', 'KOSDAQ 누락')
+    put(dmDoc({ markets: { KOSPI: [dmRow('100001', 900), dmRow('100002', 0)], KOSDAQ: dmRows('KOSDAQ', '20000') } }))
+    assert.equal(rd().reason, 'CORRUPT', '거래량 0 행')
+    // --markets 부분집합은 그 시장만 본다
+    put(dmDoc({ markets: { KOSPI: dmRows('KOSPI', '10000') } }))
+    assert.equal(SCREEN.readVolumePool(DM_MON_0800, { path: p, markets: ['KOSPI'] }).reason, null, 'KOSPI 만 요청인데 거부')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check('G-DM3 ★★ writeVolumePoolSnapshot — 정상 작성 · 위반 4종은 미작성(all-or-nothing · 기존 파일 불변) · 왕복 판독', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-dm3-'))
+  const p = join(dir, 'vp', 'latest.json')
+  const wr = (byMarket) =>
+    SCREEN.writeVolumePoolSnapshot({
+      now: DM_FRI_CLOSE,
+      path: p,
+      fetchRank: async (m) => {
+        const v = byMarket[m]
+        if (v instanceof Error) throw v
+        return v
+      },
+    })
+  try {
+    let r = await wr({ KOSPI: dmRows('KOSPI', '10000'), KOSDAQ: dmRows('KOSDAQ', '20000') })
+    assert.equal(r.written, true, `정상 미작성: ${r.reason}`)
+    assert.deepEqual(r.counts, { KOSPI: 3, KOSDAQ: 3 })
+    const saved = readFileSync(p, 'utf8')
+    assert.equal(JSON.parse(saved).sessionDate, '2026-10-30')
+    assert.equal(SCREEN.readVolumePool(DM_MON_0800, { path: p }).reason, null, '왕복 — 쓴 파일을 다음 거래일 1단계가 거부한다')
+    const bad = {
+      ZERO_VOLUME: { KOSPI: dmRows('KOSPI', '10000'), KOSDAQ: [dmRow('200001', 0, 'KOSDAQ')] },
+      NOT_SORTED: { KOSPI: [dmRow('100001', 1), dmRow('100002', 2)], KOSDAQ: dmRows('KOSDAQ', '20000') },
+      EMPTY: { KOSPI: dmRows('KOSPI', '10000'), KOSDAQ: [] },
+      FETCH_FAILED: { KOSPI: dmRows('KOSPI', '10000'), KOSDAQ: new Error('boom') },
+    }
+    for (const [why, input] of Object.entries(bad)) {
+      r = await wr(input)
+      assert.equal(r.written, false, `${why} 인데 작성했다`)
+      assert.ok(String(r.reason).startsWith(why), `${why} 사유가 아니다: ${r.reason}`)
+      assert.equal(readFileSync(p, 'utf8'), saved, `${why} — 기존 파일이 바뀌었다(all-or-nothing 위반)`)
+    }
+    // 장중 실행은 KIS 를 부르지도 않는다
+    let called = 0
+    r = await SCREEN.writeVolumePoolSnapshot({ now: new Date('2026-10-30T10:00:00+09:00'), path: p, fetchRank: async () => { called += 1; return [] } })
+    assert.deepEqual([r.written, r.reason, called], [false, 'SESSION_OPEN', 0], '장중 실행')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+check('G-DM4 ★ volumePoolSessionDate — 동시호가~장중 null · 15:30 이후 오늘 · 장 전·주말 직전 거래일', () => {
+  const at = (s) => SCREEN.volumePoolSessionDate(new Date(s))
+  assert.equal(at('2026-10-30T10:00:00+09:00'), null, '금 10:00(장중)')
+  assert.equal(at('2026-10-30T15:29:00+09:00'), null, '금 15:29(종가 단일가)')
+  assert.equal(at('2026-10-30T15:30:00+09:00'), '2026-10-30', '금 15:30')
+  assert.equal(at('2026-10-30T22:00:00+09:00'), '2026-10-30', '금 22:00')
+  assert.equal(at('2026-10-31T10:00:00+09:00'), '2026-10-30', '토 10:00')
+  assert.equal(at('2026-11-02T07:00:00+09:00'), '2026-10-30', '월 07:00')
+  assert.equal(at('2026-11-02T08:29:00+09:00'), '2026-10-30', '월 08:29')
+  assert.equal(at('2026-11-02T08:45:00+09:00'), null, '월 08:45(동시호가 — 장전 체결분이 섞일 수 있다)')
+  // 연휴 — 2026-09-25(금 · 추석)는 휴장 → 9-28(월) 장 전의 직전 거래일은 9-24 이전 거래일
+  assert.equal(at('2026-09-28T07:00:00+09:00'), kstParts(previousTradingDay(new Date('2026-09-28T07:00:00+09:00'))).isoDate)
+})
+
+await check('G-DM5 ★★ 거래량 풀 0 이면 fallbackRefDate 로 캐시 풀이 산다 (R7 · 미공급 대조군 0행)', () => {
+  const tickers = ['000001', '000002']
+  const root = wRoot('dm5', tickers, Object.fromEntries(tickers.map((t) => [t, wFile(t, wBars(W_REF, 260, { base: 3000, slope: 0.01 }))])))
+  try {
+    const { res } = wRun(root, `return {
+  withFallback: S.assembleCandidates([], { regime: 'UPTREND', limit: 15, fallbackRefDate: ${JSON.stringify(W_REF)} }).universeCache,
+  without: S.assembleCandidates([], { regime: 'UPTREND', limit: 15 }).universeCache,
+}`)
+    assert.equal(res.without, 0, '대조군 — fallbackRefDate 없이 캐시 풀이 0 이 아니다')
+    assert.equal(res.withFallback, 2, `fallbackRefDate 로 캐시 풀이 살지 않는다 (${res.withFallback})`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('G-DM6 ★ settle-day 스냅샷 블록 — --no-candles 분기 안 · 데몬 생존 판정 뒤 · 유니버스 캔들 앞 (소스)', () => {
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'settle-day.mjs'), 'utf8')
+  const noCandles = src.indexOf("if (args.includes('--no-candles')) {")
+  const elseAt = src.indexOf('} else {', noCandles)
+  const pidAt = src.indexOf('runningDaemonPid()', elseAt)
+  const snapAt = src.indexOf('writeVolumePoolSnapshot()', elseAt)
+  const uniAt = src.indexOf('fetchUniverseCandles(', elseAt)
+  assert.ok(noCandles > 0 && elseAt > noCandles, '--no-candles 분기를 찾지 못했다')
+  assert.ok(pidAt > elseAt && snapAt > pidAt, `데몬 판정(${pidAt}) 뒤에 스냅샷(${snapAt})이 아니다`)
+  assert.ok(uniAt > snapAt, `스냅샷(${snapAt})이 유니버스 캔들(${uniAt}) 앞이 아니다`)
+  assert.equal(src.split('writeVolumePoolSnapshot(').length - 1, 1, '스냅샷 호출이 1건이 아니다')
+})
+
+await check('G-DM7 ★ 1단계 텔레그램 — 사유 있으면 1줄 · 없으면 0줄 · 완료 알림에 배선 (값 + 소스)', async () => {
+  const pm = await import('./premarket.mjs')
+  for (const why of ['MISSING', 'STALE', 'CORRUPT']) {
+    const line = pm.volumePoolLine({ volumePool: { sessionDate: null, reason: why } })
+    assert.match(line ?? '', /^⚠️ 거래량 상위 풀 없음\(.+\) — 오늘 후보는 KOSPI100 에서만$/, `${why}: ${line}`)
+    assert.ok(!line.includes(why), `${why}: 사유 코드가 사람 말로 바뀌지 않았다`)
+  }
+  assert.equal(pm.volumePoolLine({ volumePool: { sessionDate: '2026-10-30', reason: null } }), null, '정상일에 줄이 생긴다')
+  assert.equal(pm.volumePoolLine({}), null, '옛 출력(volumePool 없음)에 줄이 생긴다')
+  const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'premarket.mjs'), 'utf8')
+  const i = src.indexOf('`📊 장전 1단계 완료')
+  assert.ok(i > 0 && src.indexOf('volumePoolLine(screen)', i) > i && src.indexOf('volumePoolLine(screen)', i) - i < 1500, '1단계 완료 알림에 volumePoolLine 이 없다')
+})
+
 await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · 그룹 내 점수 순 · 비부합 미삭제 · 판독 실패는 현행 순서 · 신규 진입 정지 전략 제외', () => {
   const ind = (match) => ({ rsi2: match ? 5 : 50, prevClose: 110, sma200: 100 })
   const rows = [
@@ -11482,7 +11634,7 @@ await check('G-W5 ★★ 부합 분할 — 낮은 점수 부합 행이 앞 · �
   // CN R4 — DOWNTREND 조기 반환은 하락장 전용 전략 비활성일 때만이고, 여전히 락·KIS 앞이다.
   const iDown = code.indexOf("if (REGIME === 'DOWNTREND' && resolveActiveStrategies(", iMain)
   const iLock = code.indexOf('acquireBuildPlanLock(', iMain)
-  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), budgetCtx, indexReturns })', iMain)
+  const iAsm = code.indexOf('assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), budgetCtx, indexReturns, fallbackRefDate })', iMain)
   assert.ok(code.indexOf('const activeKeys = activeStrategyKeys(REGIME)', iMain) > iLock, 'main 이 활성 전략 키를 락 뒤에서 판독하지 않는다')
   assert.ok(iMain >= 0 && iDown > iMain && iLock > iDown && iAsm > iLock, `main 배선 순서 위반 (DOWNTREND ${iDown} · 락 ${iLock} · 조립 ${iAsm})`)
   assert.doesNotMatch(code.slice(iMain), /filterByRegime\(enriched/, 'main 이 조립을 우회해 거래량 풀만 거른다')
@@ -11708,7 +11860,7 @@ return r === null ? null : [...r].sort()`)
   assert.equal(code.split('positionsPath(false)').length - 1, 1, 'positionsPath(false) 가 1건이 아니다')
   assert.match(
     code,
-    /assembleCandidates\(enriched, \{ regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys\(activeKeys\), budgetCtx, indexReturns \}\)/,
+    /assembleCandidates\(enriched, \{ regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys\(activeKeys\), budgetCtx, indexReturns, fallbackRefDate \}\)/,
     'main 이 fullKeys 를 넘기지 않는다',
   )
   assert.match(code, /deprioritizedByCapacity: a\.deprioritizedSize/)
@@ -21626,7 +21778,7 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
     }
   })
 
-  await check('G-BH2 자식 종료 코드 — 지수 503/rt_cd/무응답 → 75 · 토큰 403(비-133)·지수 4xx → 1 · 순위 503/rt_cd → 75 · 무응답은 유한 시간', async () => {
+  await check('G-BH2 자식 종료 코드 — 지수 503/rt_cd/무응답 → 75 · 토큰 403(비-133)·지수 4xx → 1 · 1단계 선발은 순위 API 를 부르지 않는다(DM) · 무응답은 유한 시간', async () => {
     const IDX = '/uapi/domestic-stock/v1/quotations/inquire-index-price'
     const VR = '/uapi/domestic-stock/v1/quotations/volume-rank'
     const mi = (idx, tok = TOKEN_OK, env) =>
@@ -21646,21 +21798,20 @@ console.log('\n장전 1단계 KIS 일시 장애 재시도 (BH)')
     assert.equal(e.code, 75, `ⓔ 지수 rt_cd '1' → exit ${e.code} (Q1=A 일시): ${e.out.slice(-600)}`)
     const f = await mi({ status: 200, body: 'not json' })
     assert.equal(f.code, 1, `ⓔ-2 지수 200 비-JSON → exit ${f.code} (영구): ${f.out.slice(-600)}`)
-    const sc = (vr) =>
-      bhRunChild('screen-candidates.mjs', ['--regime', 'UPTREND'], (p) => (p === '/oauth2/tokenP' ? TOKEN_OK : p === VR ? vr : { status: 404 }))
-    const c = await sc({ status: 503, body: 'busy' })
-    assert.equal(c.code, 75, `ⓒ 순위 503 → exit ${c.code}: ${c.out.slice(-600)}`)
-    const c2 = await sc({ status: 200, body: { rt_cd: '1', msg1: '조회 처리 중 오류' } })
-    assert.equal(c2.code, 75, `ⓔ 순위 rt_cd '1' → exit ${c2.code}: ${c2.out.slice(-600)}`)
-    // 200 인데 JSON 아님(빈 본문 포함) = 영구 — 두 조회가 같은 분류다(BH R1 표)
+    // 200 인데 JSON 아님(빈 본문 포함) = 영구(BH R1 표)
     for (const body of ['', 'not json']) {
       const m = await mi({ status: 200, body })
       assert.equal(m.code, 1, `ⓔ-3 지수 200 본문 ${JSON.stringify(body)} → exit ${m.code} (영구여야 한다): ${m.out.slice(-600)}`)
-      const s = await sc({ status: 200, body })
-      assert.equal(s.code, 1, `ⓔ-3 순위 200 본문 ${JSON.stringify(body)} → exit ${s.code} (영구여야 한다): ${s.out.slice(-600)}`)
     }
-    const c3 = await sc({ status: 403, body: 'no' })
-    assert.equal(c3.code, 1, `ⓒ-2 순위 403 → exit ${c3.code}: ${c3.out.slice(-600)}`)
+    // ⓒ 후보 DM — 1단계 선발은 순위 API 를 부르지 않는다(장후 스냅샷만 읽는다). 순위가 503 이어도
+    //   요청 0회 · 스냅샷이 없으니 캐시 풀만으로 exit 0. 순위 오류 분류는 장후 생산자(writeVolumePoolSnapshot)가
+    //   결과로만 삼킨다 — 1단계 exit code(75 재시도)와 무관하다.
+    const c = await bhRunChild('screen-candidates.mjs', ['--regime', 'UPTREND'], (p) =>
+      p === '/oauth2/tokenP' ? TOKEN_OK : p === VR ? { status: 503, body: 'busy' } : { status: 404 },
+    )
+    assert.equal(c.hits.get(VR) ?? 0, 0, `ⓒ 1단계가 순위 API 를 ${c.hits.get(VR)}회 불렀다 — 장 전 응답은 거래량 0 순이다(DM)`)
+    assert.equal(c.code, 0, `ⓒ 스냅샷 없는 1단계 → exit ${c.code}: ${c.out.slice(-600)}`)
+    assert.match(c.out, /거래량 풀 없음 \(MISSING\)/, 'ⓒ 스냅샷 부재 사유 줄이 없다')
   })
 
   await check('G-BH3 retryStage1 값 — 일시→성공 2회·61초 1회 · 영구 1회 · 마감에서 멈춤(attempts) · 마감 없음 1회 · 간격 ≥ 60초', async () => {
@@ -30034,6 +30185,16 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
       writeFileSync(join(root, 'state', 'strategies.json'), JSON.stringify({ strategies: strategies ?? { [CV_A]: { ...clStrat(), strategy_key: CV_A, position_size_pct: 12 } } }))
       writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ settings: settings ?? { ...SEED_SETTINGS, sideways_strategy_keys: [CV_A] } }))
       if (positions !== null) writeFileSync(join(root, 'state', 'positions.json'), positions)
+      // 후보 DM — 거래량 풀은 장후 스냅샷이다(1단계는 순위 API 를 부르지 않는다). 직전 거래일 세션으로 심는다.
+      mkdirSync(join(root, 'cache', 'volume-pool'), { recursive: true })
+      writeFileSync(
+        join(root, 'cache', 'volume-pool', 'latest.json'),
+        JSON.stringify({
+          schema: 1,
+          sessionDate: kstParts(previousTradingDay(new Date())).isoDate,
+          markets: { KOSPI: Object.entries(CV_PX).map(([t, [p, tv]]) => ({ ticker: t, name: `종목${t}`, market: 'KOSPI', price: p, changePct: 0, volumeShares: 1000, tradeValueRaw: tv })) },
+        }),
+      )
       const childEnv = { ...agStubEnv(root, `http://127.0.0.1:${server.address().port}`), SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '', ...env }
       const r = await new Promise((resolve) => {
         const child = spawn(process.execPath, [AG_SCREEN, '--regime', regime, '--markets', 'KOSPI'], { env: childEnv })
@@ -30076,6 +30237,8 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     assert.equal(cvBig.code, 0, `대조군(현금 충분) ${tail(cvBig)}`)
     assert.deepEqual(cvTickers(cvBig), ['100001', '100002', '100003'], `대조군 순서가 점수 순이 아니다(픽스처 전제): ${tail(cvBig)}`)
     assert.equal(cvBig.json.deprioritizedByBudget, 0, 'ⓒ 충분한 현금인데 밀린 행이 있다')
+    assert.equal(cvBig.hits.get(CV_VR) ?? 0, 0, 'DM — 1단계가 순위 API 를 불렀다(거래량 풀은 장후 스냅샷)')
+    assert.equal(cvBig.json.volumePool?.reason, null, `DM — 심은 스냅샷을 채택하지 않았다: ${JSON.stringify(cvBig.json.volumePool)}`)
     for (const [label, r] of [['ⓐ 타임아웃', cvHang], ['ⓑ 4xx', cv4xx], ['R1-4 보유 부재', cvNoPos], ['R1-4 보유 손상', cvBadPos]]) {
       assert.equal(r.code, 0, `${label}: 정렬 보조 조회 실패가 1단계 exit code 를 바꿨다 — ${tail(r)}`)
       assert.ok(r.json, `${label}: stdout 이 JSON 이 아니다 — ${tail(r)}`)

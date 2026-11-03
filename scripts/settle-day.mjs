@@ -339,6 +339,28 @@ if (args.includes('--no-candles')) {
     console.log(`   ⚠️ 캔들 수집 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
   }
 
+  // ---------- 거래량 풀 스냅샷 (후보 DM · 다음 거래일 1단계의 거래량 풀) ----------
+  //
+  // 장 마감 뒤 KIS 거래량 순위(당일 누적 거래량 순) = 다음 날 아침의 "전 거래일 거래량 상위" 다.
+  // 장 전 응답은 거래량 0 이라 순서가 무의미해서(DM-0 실측) 1단계는 이 파일만 읽는다.
+  // KIS 2회 · 유니버스 캔들 **앞**(2회짜리를 ~2분 수집 뒤로 미루지 않는다) · 위 캔들과 같은 규약:
+  // 데몬이 살아 있으면 생략(limiter 는 프로세스 단위) · 실패는 삼킨다(다음 날 1단계는 KOSPI100 캐시 풀만).
+  // 드라이런 축 없음 — 시장 사실이다(팩터 스냅샷과 같은 결).
+  try {
+    const { runningDaemonPid } = await import('../engine/daemonPid.mjs')
+    const pid = runningDaemonPid()
+    if (pid) {
+      console.log(`\n📊 거래량 풀 스냅샷 생략: 데몬 실행 중 (pid ${pid})`)
+    } else {
+      const { writeVolumePoolSnapshot } = await import('./screen-candidates.mjs')
+      const v = await writeVolumePoolSnapshot()
+      if (v.written) console.log(`\n📊 거래량 풀 스냅샷 — ${v.sessionDate} · KOSPI ${v.counts.KOSPI} · KOSDAQ ${v.counts.KOSDAQ}`)
+      else console.log(`\n📊 거래량 풀 스냅샷 생략: ${v.reason}${v.sessionDate ? ` (대상 ${v.sessionDate})` : ''}`)
+    }
+  } catch (e) {
+    console.log(`\n   ⚠️ 거래량 풀 스냅샷 실패 (정산 결과에는 영향 없음): ${e instanceof Error ? e.message : String(e)}`)
+  }
+
   // ---------- 유니버스 캔들 (스펙 ③ §6.1.1 · B1) ----------
   //
   // 팩터 모멘텀의 **원천 조달**이다. 위 본체는 보유 ∪ 포착만 받으므로, 이게 없으면

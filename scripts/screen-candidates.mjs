@@ -5,6 +5,9 @@
  * KOSPI/KOSDAQ 거래량 상위 종목을 KIS 순위 API로 확보한 뒤 가격·모멘텀 필터를 적용해
  * 12~15개로 압축한다. LLM(stock-screener)에는 이 결과만 전달.
  * ⚠️ **유동성 하한은 없다 — pool 구성(거래량 상위 30/시장)이 그 자리다** (후보 E-7 · 2026-09-14).
+ *    그 30 은 **전 거래일 거래량 상위**다 — 장 전 KIS 순위 응답은 당일 누적 거래량(0) 순이라 무의미해서,
+ *    장후 정산이 남긴 스냅샷(`cache/volume-pool/latest.json`)을 읽는다(후보 `DM`). ⛔ 1단계에서
+ *    `volume-rank` 를 부르지 마라 · ⛔ 없는·낡은 스냅샷을 장 전 KIS 호출로 메우지 마라(그날은 캐시 풀만).
  *    후보 W(§2·§4): 그 풀에 **KOSPI100 캐시 풀**(장후 유니버스 패스가 채운 `state/candles/` · KIS 0)을
  *    합치고, 15건 컷 앞에서 **오늘 활성 전략 부합** 행을 먼저 세운다(정렬만 · 삭제 없음).
  *
@@ -39,13 +42,15 @@ import { acquire, limiterRole } from '../engine/kis/limiter.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
 import { getCandles, DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
-import { kstParts } from '../engine/calendar.mjs'
+import { isTradingDay, kstParts, previousTradingDay, sessionPhaseByClock } from '../engine/calendar.mjs'
+import { cachePath } from '../engine/paths.mjs'
 import { cacheDailyCandles, candleFilePath, fetchSeries, PERIOD_PLAN, todayKstDate, universeTickers } from './fetch-candles.mjs'
 import {
   loadSettings,
   loadStrategies,
   positionsPath,
   readJSON,
+  writeJSON,
   resolveActiveStrategies,
   strategyCapacity,
   strategyHeldCount,
@@ -179,6 +184,118 @@ async function volumeRank(marketKey, kis, token) {
       //    ⛔ 임계 비교를 넣지 마라 — 단위·08:30 시간 의미 실측이 선결이고 소유자는 후보 W 다.
       tradeValueRaw: num(r.acml_tr_pbmn),
     }))
+}
+
+// ---------------------------------------------------------------------------
+// 후보 `DM` — 거래량 풀 장후 스냅샷 (생산 = settle-day · 소비 = 다음 거래일 1단계)
+// ---------------------------------------------------------------------------
+
+export const VOLUME_POOL_SCHEMA = 1
+export const volumePoolPath = () => cachePath('volume-pool', 'latest.json')
+
+/**
+ * 스냅샷의 대상 세션일(`YYYY-MM-DD`) — 거래일 15:30 이후면 오늘 · 거래일 08:30~15:30 이면 `null`(부분 거래량 ·
+ * 쓰지 않는다) · 그 밖(장 전·휴장일)이면 직전 거래일. 경계는 `sessionPhaseByClock` 소유(새 시각 리터럴 0).
+ */
+export function volumePoolSessionDate(now = new Date()) {
+  if (isTradingDay(now)) {
+    const ph = sessionPhaseByClock(now)
+    if (ph === 'CLOSED') return kstParts(now).isoDate
+    // 동시호가(08:30~)부터 장 마감 전까지는 당일 체결분이 섞일 수 있어 쓰지 않는다(리뷰 권고 — 장전 거래량이
+    //   0 이 아닌 날이 있다 · AG 09-15 관측). 미작성은 "후보가 줄어드는 쪽" 이다.
+    if (ph === 'PRE_AUCTION' || ph === 'REGULAR' || ph === 'POST_AUCTION') return null
+  }
+  return kstParts(previousTradingDay(now)).isoDate
+}
+
+/**
+ * 한 시장의 행이 "마감된 세션의 거래량 순위" 인가 — 성질 검사(DM R3). 통과면 `null`, 아니면 사유.
+ * ③ 전 행 거래량 유한 양수(리셋 뒤 0 · 장 전 응답 거부) ④ 응답 순서대로 비증가(정렬 기준 확인).
+ * ⛔ ③④ 를 빼지 마라 — 날짜 추정이 틀린 실행(새벽 수동 실행 등)을 막는 것은 이 검사다.
+ */
+export function volumePoolRowsInvalid(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return 'EMPTY'
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    if (!r || typeof r !== 'object' || typeof r.ticker !== 'string' || !/^\d{6}$/.test(r.ticker)) return 'BAD_ROW'
+    if (!isFiniteNum(r.volumeShares) || r.volumeShares <= 0) return 'ZERO_VOLUME'
+    if (i > 0 && r.volumeShares > rows[i - 1].volumeShares) return 'NOT_SORTED'
+  }
+  return null
+}
+
+/**
+ * 장후 스냅샷 작성 (DM R1~R4) — `settle-day` 캔들 블록이 부른다. **던지지 않는다**(정산 규약 · 결과로만 보고).
+ * 두 시장 all-or-nothing — 하나라도 실패·검증 위반이면 파일을 건드리지 않는다.
+ * ⛔ 락을 잡지 마라(장후는 데몬이 없고, 데몬 생존 판정은 호출부 `settle-day` 의 규약이다).
+ * @param {{ now?: Date, markets?: string[], fetchRank?: (market: string) => Promise<object[]>, path?: string }} [o]
+ * @returns {Promise<{ written: boolean, sessionDate: string|null, counts?: Record<string, number>, reason?: string }>}
+ */
+export async function writeVolumePoolSnapshot({ now = new Date(), markets = ['KOSPI', 'KOSDAQ'], fetchRank = null, path = volumePoolPath() } = {}) {
+  const sessionDate = volumePoolSessionDate(now)
+  if (sessionDate === null) return { written: false, sessionDate, reason: 'SESSION_OPEN' }
+  let rank = fetchRank
+  if (!rank) {
+    let auth = null
+    rank = async (m) => {
+      if (!auth) {
+        const kis = kisConfig()
+        auth = { kis, token: await getToken(kis) }
+      }
+      return volumeRank(m, auth.kis, auth.token)
+    }
+  }
+  const out = {}
+  for (const m of markets) {
+    let rows
+    try {
+      rows = await rank(m)
+    } catch (e) {
+      return { written: false, sessionDate, reason: `FETCH_FAILED[${m}]: ${e instanceof Error ? e.message : String(e)}` }
+    }
+    const bad = volumePoolRowsInvalid(rows)
+    if (bad) return { written: false, sessionDate, reason: `${bad}[${m}]` }
+    out[m] = rows
+  }
+  try {
+    writeJSON(path, { schema: VOLUME_POOL_SCHEMA, sessionDate, fetchedAt: now.toISOString(), markets: out })
+  } catch (e) {
+    return { written: false, sessionDate, reason: `WRITE_FAILED: ${e instanceof Error ? e.message : String(e)}` }
+  }
+  return { written: true, sessionDate, counts: Object.fromEntries(markets.map((m) => [m, out[m].length])) }
+}
+
+/**
+ * 1단계의 거래량 풀 판독 (DM R5·R6). **던지지 않는다** — 실패는 `rows: []` + 사유(그날은 캐시 풀만).
+ * 채택 = 판독 성공 · schema 일치 · `sessionDate === 직전 거래일(today)` · 요청 시장 전부가 검증 통과.
+ * ⛔ 실패를 exit code 로 바꾸지 마라(파일은 기다려도 안 생긴다 · BH 재시도 사유 아님).
+ * @returns {{ rows: object[], sessionDate: string|null, reason: 'MISSING'|'STALE'|'CORRUPT'|null }}
+ */
+export function readVolumePool(today = new Date(), { markets = ['KOSPI', 'KOSDAQ'], path = volumePoolPath() } = {}) {
+  let doc
+  try {
+    doc = readJSON(path)
+  } catch {
+    return { rows: [], sessionDate: null, reason: 'CORRUPT' }
+  }
+  if (doc === null) return { rows: [], sessionDate: null, reason: 'MISSING' }
+  if (!doc || typeof doc !== 'object' || doc.schema !== VOLUME_POOL_SCHEMA || typeof doc.sessionDate !== 'string') {
+    return { rows: [], sessionDate: null, reason: 'CORRUPT' }
+  }
+  let want
+  try {
+    want = kstParts(previousTradingDay(today)).isoDate
+  } catch {
+    return { rows: [], sessionDate: doc.sessionDate, reason: 'STALE' }
+  }
+  if (doc.sessionDate !== want) return { rows: [], sessionDate: doc.sessionDate, reason: 'STALE' }
+  const rows = []
+  for (const m of markets) {
+    const mr = doc.markets?.[m]
+    if (volumePoolRowsInvalid(mr) || mr.some((r) => r.market !== m)) return { rows: [], sessionDate: doc.sessionDate, reason: 'CORRUPT' }
+    rows.push(...mr)
+  }
+  return { rows, sessionDate: doc.sessionDate, reason: null }
 }
 
 // ---------------------------------------------------------------------------
@@ -436,8 +553,9 @@ function applyRelativeStrength(rows, idx) {
  *
  * ★ **가산적이다** — 어떤 실패도 **그 행 제외 + 사유 집계**로만 끝난다(던지지 않는다). 캐시가 전부
  *   없으면 결과는 거래량 풀만의 결과와 같다(`G-W3`).
- * ★ `refDate` 는 거래량 풀이 방금 KIS 에서 받은 마지막 봉 날짜다(달력 오판에 기대지 않는다). `BD` 에
- *   의해 실행일 미만이고, 여기서 `date <= refDate` 만 취하므로 실행일 봉은 어느 경로로도 안 들어온다.
+ * ★ `refDate` 는 거래량 풀이 방금 KIS 에서 받은 마지막 봉 날짜다(달력 오판에 기대지 않는다). 단 거래량
+ *   풀이 빈 날(`DM` 스냅샷 없음)은 달력의 직전 거래일이다 — 달력이 틀린 날(`AW`)엔 봉 날짜와 어긋나 캐시 풀 0
+ *   (후보가 줄어드는 쪽 · 수용). `BD` 에 의해 실행일 미만이고, 여기서 `date <= refDate` 만 취하므로 실행일 봉은 어느 경로로도 안 들어온다.
  * ⚠️ `updatedAt` 은 **거부 전용**이다(장중 수동 수집의 부분 봉 차단) — 채택 근거는 마지막 봉 = refDate.
  *
  * @param {string|null} refDate `YYYYMMDD`
@@ -640,11 +758,13 @@ function rankCandidates(rows, regime, activeKeys, fullKeys = null, budgetCtx = n
  * 거래량 풀 enrich 결과 → 캐시 풀 합집합 → 국면 필터 → 부합 분할 → 컷 (규칙 요약 1).
  * KIS 를 부르지 않는다(`G-W4`) — 캐시 풀은 파일만 읽는다.
  */
-function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKeys = null, budgetCtx = null, universe, indexReturns = null } = {}) {
+function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKeys = null, budgetCtx = null, universe, indexReturns = null, fallbackRefDate = null } = {}) {
+  // DM R7 — 거래량 풀 행이 기준일을 못 줄 때(스냅샷 없는 날)만 달력 값(직전 거래일 `YYYYMMDD`)을 쓴다.
+  //   빠지면 그날 캐시 풀까지 0 이다. 거래량 풀 유래 값이 있으면 그것이 이긴다(정상일 동작 불변).
   const refDate = enriched.reduce((m, r) => {
     const d = r?.indicators?.asOf
     return typeof d === 'string' && (m === null || d > m) ? d : m
-  }, null)
+  }, null) ?? fallbackRefDate
   if (universe === undefined) {
     universe = universeTickers()
     if (universe.length === 0) process.stderr.write('KOSPI100 마스터 캐시 없음·판독 실패 — 캐시 풀 0행\n')
@@ -675,7 +795,7 @@ function assembleCandidates(enriched, { regime, limit, activeKeys = null, fullKe
 function filterByRegime(rows, regime) {
   return rows.filter((r) => {
     if (r.priceVsMA20Pct == null) return false
-    // ⚠️ **유동성 하한은 없다** (후보 E-7 · 2026-09-14). pool 이 거래량 상위 30/시장이라
+    // ⚠️ **유동성 하한은 없다** (후보 E-7 · 2026-09-14). pool 이 전 거래일 거래량 상위 30/시장(`DM` 장후 스냅샷)이라
     //    구조가 대신한다. ⛔ `tradeValueRaw` 로 컷을 넣지 마라 — 단위 미확정(위 volumeRank 주석) ·
     //    `G-E7b` 가 이 불변을 잰다. 절대 임계 도입은 후보 W 소유.
     switch (regime) {
@@ -786,13 +906,14 @@ async function main() {
     process.exit(1)
   }
 
-  const kis = kisConfig()
-  const token = await getToken(kis)
-
-  const pools = []
-  for (const m of MARKETS) {
-    process.stderr.write(`[${m}] 거래량 상위 조회...\n`)
-    pools.push(...(await volumeRank(m, kis, token)))
+  // 후보 `DM` — 거래량 풀 = 장후 스냅샷(전 거래일 거래량 상위). ⛔ 여기서 volume-rank 를 부르지 마라(폴백 포함).
+  const runDay = new Date()
+  const vp = readVolumePool(runDay, { markets: MARKETS })
+  const pools = vp.rows
+  if (vp.reason) {
+    process.stderr.write(`거래량 풀 없음 (${vp.reason}${vp.sessionDate ? ` · 스냅샷 ${vp.sessionDate}` : ''}) — 오늘은 KOSPI100 캐시 풀만\n`)
+  } else {
+    process.stderr.write(`거래량 풀 — 장후 스냅샷 ${vp.sessionDate} · ${pools.length}종목\n`)
   }
   // 종목당 3회 · 0.8건/초 → 60종목 이면 약 225초.
   process.stderr.write(
@@ -826,7 +947,8 @@ async function main() {
   } catch (e) {
     process.stderr.write(`기준자산 판독 불가 — 예산 재정렬 생략, 현행 순서 (${e.message})\n`)
   }
-  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), budgetCtx, indexReturns })
+  const fallbackRefDate = kstParts(previousTradingDay(runDay)).isoDate.replaceAll('-', '')
+  const a = assembleCandidates(enriched, { regime: REGIME, limit: LIMIT, activeKeys, fullKeys: capacityFullKeys(activeKeys), budgetCtx, indexReturns, fallbackRefDate })
   const top = a.top
   process.stderr.write(
     `KOSPI100 캐시 풀 채택 ${a.universeCache} · 제외 ${JSON.stringify(a.universeCacheRejected)} · 부합 ${a.matchedSize ?? '생략'}` +
@@ -841,6 +963,8 @@ async function main() {
     filteredSize: a.filteredSize,
     // 관측용(후보 W §4-7). ⛔ 후보 행에 poolSource 를 싣지 마라 — 계획으로 전파돼 apply-plan 스키마에 닿는다.
     poolSizes: { volumeRank: pools.length, universeCache: a.universeCache, universeCacheRejected: a.universeCacheRejected },
+    // 관측용(DM R6) — reason 이 있으면 그날 거래량 풀 0. ⛔ 후보 행에 싣지 마라.
+    volumePool: { sessionDate: vp.sessionDate, reason: vp.reason },
     matchedSize: a.matchedSize,
     // 관측용(CL R8-5 · 컷 전 기준) — null = 재정렬 생략 · 0 = 판독 성공·뒤로 민 행 0. ⛔ 후보 행에 플래그 금지.
     deprioritizedByCapacity: a.deprioritizedSize,
@@ -936,6 +1060,7 @@ export {
   loadIndexReturns,
   rankCandidates,
   readCachePool,
+  volumeRank,
   rowFromCandles,
   scoreForRegime,
 }

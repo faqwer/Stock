@@ -581,6 +581,21 @@ function downtrendNames() {
 }
 
 /**
+ * 후보 `DM` R8 — 거래량 풀이 빈 날 1줄(정상일 0줄). 사유 원천은 선발 출력 `volumePool.reason` 이고
+ * 표기의 소유자는 이 상수 하나다(premarket 은 선발 모듈을 import 하지 않는다 — KIS 경로를 끌어오지 않게 · G-AG).
+ */
+export const VOLUME_POOL_REASON_LINE = {
+  MISSING: '장후 스냅샷 없음',
+  STALE: '장후 스냅샷이 전 거래일 것이 아님',
+  CORRUPT: '장후 스냅샷 손상',
+}
+export function volumePoolLine(screen) {
+  const r = screen?.volumePool?.reason
+  if (!r) return null
+  return `⚠️ 거래량 상위 풀 없음(${VOLUME_POOL_REASON_LINE[r] ?? r}) — 오늘 후보는 KOSPI100 에서만`
+}
+
+/**
  * 2단계 알림용 — 오늘 1단계 선발 출력에 `reason` 이 없으면(= 하락장 매핑 예외로 선발이 돌았다) true (CN R13 과 같은 원천).
  * ⛔ 던지지 않는다 — 알림 인자 구성이 던지면 계획이 저장된 날 "2단계 실패" 알림이 나간다(Y-7 규칙 10). 판독 실패는 옛 문구.
  */
@@ -663,6 +678,7 @@ async function runStage1(today, ctx) {
               ? `하락장 — 하락장 매핑 전략${downtrendNames()}만 합계 최대 ${DOWNTREND_MAX_POSITIONS}종목 · 다른 전략 신규 진입 0.`
               : `신규 진입 금지 국면입니다 — 오늘 신규 진입 0.`,
           `가격선(진입·손절·익절)은 개장 뒤 2단계에서 정규장 체결가로 정합니다.`,
+          volumePoolLine(screen),
           attempt >= 2 ? `(KIS 일시 장애로 ${attempt}회 시도 후 완료)` : null,
           ``,
           today.slice(5),
