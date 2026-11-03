@@ -390,5 +390,74 @@ ok(
   '★★ .env의 service_role 키는 payload에 실리지 않는다',
 )
 
+// ---------------------------------------------------------------------------
+// 후보 DL — 인증키 만료일 (G-DL1 · G-DL2 · G-DL4) — 표시·알림 전용
+// ---------------------------------------------------------------------------
+console.log('\n후보 DL — 인증키 만료일 판독·경계·저장 정리')
+
+// G-DL1 — 엄격 형식 + 실재 날짜. 손상은 고치지 않고 INVALID 로 드러낸다(A3).
+ok(e.parseExpiry('2027-11-02') === '2027-11-02', 'G-DL1 정상 날짜는 그대로')
+ok(e.parseExpiry('') === null && e.parseExpiry(null) === null && e.parseExpiry(undefined) === null, 'G-DL1 빈 값·부재 → null(경고 없음)')
+for (const bad of ['2027-02-30', '2027/11/02', ' 2027-11-02', '20271102', '2027-13-01', '2027-11-02 ', '2027-1-2']) {
+  ok(e.parseExpiry(bad) === 'INVALID', `G-DL1 ${JSON.stringify(bad)} → INVALID`, String(e.parseExpiry(bad)))
+}
+ok(e.parseExpiry('2028-02-29') === '2028-02-29', 'G-DL1 윤일은 실재 날짜')
+
+// G-DL2 — 문턱 경계(오늘 2026-11-03 기준 · 달력일 · 월 경계 포함).
+const today = '2026-11-03'
+const plus = (n) => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
+for (const [n, level] of [[31, 'none'], [30, 'soon'], [8, 'soon'], [7, 'urgent'], [1, 'urgent'], [0, 'expired'], [-5, 'expired']]) {
+  const s = e.expiryStatus(plus(n), today)
+  ok(s.level === level && s.daysLeft === n, `G-DL2 D${n >= 0 ? '-' : '+'}${Math.abs(n)} → ${level}`, JSON.stringify(s))
+}
+ok(e.expiryStatus('INVALID', today).level === 'invalid', 'G-DL2 INVALID → invalid')
+ok(e.expiryStatus(null, today).level === 'none', 'G-DL2 null → none')
+ok(e.EXPIRY_SOON_DAYS === 30 && e.EXPIRY_URGENT_DAYS === 7, 'G-DL2 문턱 상수 30·7(Q4)')
+
+// G-DL4 — Q3: 키를 바꾼 저장에서 만료일을 같이 안 적으면 비운다 · 키 불변이면 그대로 · 형식 오류 거부.
+const dlEnv = 'KIS_APP_KEY=OLDKEY_12345678\nKIS_APP_KEY_EXPIRES=2027-01-01\nKRX_API_KEY_EXPIRES=2027-11-02\n'
+ok(
+  JSON.stringify(e.expiryClearUpdates(dlEnv, { KIS_APP_KEY: 'NEWKEY_12345678' })) === JSON.stringify({ KIS_APP_KEY_EXPIRES: null }),
+  'G-DL4 키 변경 + 만료일 미입력 → 그 만료일 비움(다른 키 만료일 무접촉)',
+  JSON.stringify(e.expiryClearUpdates(dlEnv, { KIS_APP_KEY: 'NEWKEY_12345678' })),
+)
+ok(
+  Object.keys(e.expiryClearUpdates(dlEnv, { KIS_APP_KEY: 'NEWKEY_12345678', KIS_APP_KEY_EXPIRES: '2027-12-31' })).length === 0,
+  'G-DL4 키 변경 + 새 만료일 → 정리 0(그 값이 저장된다)',
+)
+ok(Object.keys(e.expiryClearUpdates(dlEnv, { KIS_APP_KEY: 'OLDKEY_12345678' })).length === 0, 'G-DL4 같은 키 재입력 → 만료일 불변')
+ok(Object.keys(e.expiryClearUpdates(dlEnv, { KIS_CANO: '12345678' })).length === 0, 'G-DL4 키 무관 저장 → 만료일 불변')
+ok(
+  JSON.stringify(e.expiryClearUpdates(`${dlEnv}KRX_API_KEY=KRXKEY_12345678\n`, { KRX_API_KEY: null })) === JSON.stringify({ KRX_API_KEY_EXPIRES: null }),
+  'G-DL4 키 삭제 → 그 만료일도 비움',
+)
+ok(Object.keys(e.expiryClearUpdates(dlEnv, { KRX_API_KEY: null })).length === 0, 'G-DL4 없는 키 삭제 → 바뀜 아님(만료일 불변)')
+ok(Object.keys(e.expiryClearUpdates('KIS_APP_KEY=OLDKEY_12345678\n', { KIS_APP_KEY: 'NEWKEY_12345678' })).length === 0, 'G-DL4 만료일이 원래 없으면 정리 0')
+ok(e.expiryReason('KIS 앱키', '2027-02-30') !== null && e.expiryReason('KIS 앱키', '2027-11-02') === null, 'G-DL4 형식 오류 → 저장 거부 사유 · 정상 → 통과')
+ok(!String(e.expiryReason('KIS 앱키', 'SECRET_LIKE_VALUE')).includes('SECRET_LIKE_VALUE'), 'G-DL4 거부 사유에 값 0')
+{
+  // 실파일 왕복 — settings.saveEnv 와 같은 순서(정리분을 같은 쓰기에 얹는다)로 쓴 결과를 잰다.
+  const root = tmpRoot()
+  writeFileSync(join(root, '.env'), dlEnv)
+  const before = e.readEnvText(root)
+  const clean = { KIS_APP_KEY: 'NEWKEY_12345678' }
+  e.writeEnvKeys(root, { ...clean, ...e.expiryClearUpdates(before, clean) })
+  const after = e.readEnvText(root)
+  ok(
+    e.valueOf(after, 'KIS_APP_KEY_EXPIRES') === null && e.valueOf(after, 'KRX_API_KEY_EXPIRES') === '2027-11-02' && e.valueOf(after, 'KIS_APP_KEY') === 'NEWKEY_12345678',
+    'G-DL4 저장 결과 — 바꾼 키의 만료일만 빈 값',
+    after,
+  )
+}
+{
+  // 배선 — settings.ts 가 같은 쓰기에 정리분을 얹고 만료일 필드 검증기가 expiryReason 이다.
+  const st = readFileSync(resolve(repoRoot, 'gui', 'main', 'settings.ts'), 'utf8')
+  const save = st.slice(st.indexOf('function saveEnv('), st.indexOf('\n}\n', st.indexOf('function saveEnv(')))
+  ok(save.length > 200 && /expiryClearUpdates\(before, clean\)/.test(save), 'G-DL4 saveEnv 가 expiryClearUpdates 를 부른다')
+  ok(/writeEnvKeys\(roots\.data, \{\s*\.\.\.clean,\s*\.\.\.Object\.fromEntries\(expiryCleared/.test(save), 'G-DL4 정리분이 같은 writeEnvKeys 에 얹힌다')
+  ok(/f\.expiresKey,\s*\{ secret: false, validate: \(v\) => expiryReason\(f\.label, v\) \}/.test(st), 'G-DL4 만료일 필드 = 비시크릿 + expiryReason 검증')
+  ok(/KRX_API_KEY: \{ secret: true,/.test(st) && /DART_API_KEY: \{ secret: true,/.test(st), 'G-DL4(Q2) KRX·DART 키 칸 = 시크릿')
+}
+
 console.log(fail === 0 ? '\n전부 통과' : `\n${fail}건 실패`)
 process.exit(fail === 0 ? 0 : 1)

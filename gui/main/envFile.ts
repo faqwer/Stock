@@ -257,6 +257,94 @@ export function paperCoherenceUpdates(text: string | null): Record<string, strin
 }
 
 // ---------------------------------------------------------------------------
+// 인증키 만료일 (후보 DL · 스펙 §4 A · 표시·알림 전용)
+// ---------------------------------------------------------------------------
+//
+// ⛔ **어떤 실행 경로도 이 값을 읽지 않는다**(START·장전·데몬·스크립트 — 스펙 §5-1 · G-DL5).
+//    판독은 GUI main 의 `keyExpiry.ts`(배너·알림)·`settings.ts`(저장) 뿐이다.
+// ⛔ 만료일은 사용자가 적은 값이 유일한 원천이다(U1) — KIS 접근 토큰의 24시간 만료와 혼동하지 마라.
+
+/** 만료일을 받는 키 3종. `impact` 는 만료 시 멈추는 것(배너·알림 문구 · 키 값 0). */
+export const KEY_EXPIRY_FIELDS = [
+  { key: 'KIS_APP_KEY', expiresKey: 'KIS_APP_KEY_EXPIRES', label: 'KIS 앱키', site: 'KIS 개발자센터', impact: '손절 감시·주문이 멈춥니다' },
+  { key: 'KRX_API_KEY', expiresKey: 'KRX_API_KEY_EXPIRES', label: 'KRX 인증키', site: 'KRX Open API', impact: '섹터 지도가 멈춥니다' },
+  { key: 'DART_API_KEY', expiresKey: 'DART_API_KEY_EXPIRES', label: 'DART 인증키', site: 'OpenDART', impact: '공시 배제가 생략됩니다' },
+] as const
+
+export type KeyExpiryField = (typeof KEY_EXPIRY_FIELDS)[number]
+
+/** 문턱(Q4) — 상수다(⛔ 설정으로 빼지 마라 · 스펙 §2 만들지 않는 것). */
+export const EXPIRY_SOON_DAYS = 30
+export const EXPIRY_URGENT_DAYS = 7
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * A1 — 엄격 `YYYY-MM-DD` + 실재 날짜(UTC 왕복 일치)면 그 문자열 · 빈 값·부재 → `null`(= 경고 없음) ·
+ * 그 밖 → `'INVALID'`. ⛔ 손상을 고치지 마라(공백 제거·구분자 치환 금지 — A3).
+ */
+export function parseExpiry(v: string | null | undefined): string | null | 'INVALID' {
+  if (v === null || v === undefined || v === '') return null
+  if (!ISO_DATE_RE.test(v)) return 'INVALID'
+  const d = new Date(`${v}T00:00:00Z`)
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === v ? v : 'INVALID'
+}
+
+export type ExpiryLevel = 'none' | 'soon' | 'urgent' | 'expired' | 'invalid'
+
+/** 두 KST 날짜 문자열의 달력일 차(b − a). 둘 다 `parseExpiry` 를 통과한 값이어야 한다. */
+function dayDiff(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000)
+}
+
+/**
+ * A2 — `daysLeft` = 만료일 − 오늘(KST 날짜 문자열 · 달력일). `null` → none · `≤ 0` → expired ·
+ * `≤ 7` → urgent · `≤ 30` → soon · 그 밖 none · `'INVALID'` → invalid.
+ */
+export function expiryStatus(
+  expiry: string | null | 'INVALID',
+  todayIso: string,
+): { level: ExpiryLevel; daysLeft: number | null } {
+  if (expiry === null) return { level: 'none', daysLeft: null }
+  if (expiry === 'INVALID') return { level: 'invalid', daysLeft: null }
+  const daysLeft = dayDiff(todayIso, expiry)
+  if (daysLeft <= 0) return { level: 'expired', daysLeft }
+  if (daysLeft <= EXPIRY_URGENT_DAYS) return { level: 'urgent', daysLeft }
+  if (daysLeft <= EXPIRY_SOON_DAYS) return { level: 'soon', daysLeft }
+  return { level: 'none', daysLeft }
+}
+
+/** 설정 저장 검증기(A3 — 형식 오류는 저장 거부). 통과면 null. 사유에 값을 싣지 않는다. */
+export function expiryReason(label: string, v: string): string | null {
+  return parseExpiry(v) === v ? null : `${label} 만료일: YYYY-MM-DD 형식의 실제 날짜여야 합니다 (예: 2027-11-02).`
+}
+
+/**
+ * D2·Q3 — 키 값이 **바뀐** 저장에서 같은 저장에 그 키의 만료일이 없으면 만료일을 비우는 갱신분.
+ * 옛 키의 만료일이 남으면 새 키에 거짓 경고가 선다(거짓 경고가 진짜 경고를 죽인다).
+ *
+ * - "바뀜" = 갱신분에 그 키가 있고 값이 현재 `.env` 의 유효값과 다르다(삭제 `null` 포함).
+ * - 같은 값을 다시 넣은 저장은 바뀜이 아니다(만료일 불변).
+ * - 현재 만료일이 이미 없으면 지울 것이 없다(빈 갱신 — 무의미한 쓰기 0).
+ *
+ * @param text 저장 직전 `.env` 원문(없으면 null)
+ * @param updates 검증을 마친 갱신분
+ */
+export function expiryClearUpdates(
+  text: string | null,
+  updates: Record<string, string | null>,
+): Record<string, null> {
+  const out: Record<string, null> = {}
+  for (const f of KEY_EXPIRY_FIELDS) {
+    if (!(f.key in updates) || f.expiresKey in updates) continue
+    const before = text === null ? null : valueOf(text, f.key)
+    if (updates[f.key] === before) continue
+    if (text !== null && valuesOf(text, f.expiresKey).length > 0) out[f.expiresKey] = null
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
 // 쓰기
 // ---------------------------------------------------------------------------
 

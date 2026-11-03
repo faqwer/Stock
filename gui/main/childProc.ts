@@ -29,15 +29,23 @@ const TAIL_LINE_MAX = 300
 const maskTargets: string[] = []
 
 /**
- * 값으로 가리는 비밀 4종(후보 AQ 규칙 8). `.env` 경로와 `process.env` 경로가 **같은 목록**을
+ * 값으로 가리는 비밀(후보 AQ 규칙 8 · DL 이 KRX·DART 를 더해 6종). `.env` 경로와 `process.env` 경로가 **같은 목록**을
  * 본다 — 두 벌이면 한쪽만 늘어난다.
  * ⛔ `SUPABASE_ANON_KEY` 는 넣지 마라(공개값 · 웹 번들에 들어간다 · 가리면 진단만 어려워진다).
  * ⛔ 토큰 "형태" 를 정규식으로 추정해 지우지 마라 — 오탐이 진단 문구를 뭉개고 실패해도 아무도 모른다.
  */
-const MASK_KEYS = ['KIS_APP_KEY', 'KIS_APP_SECRET', 'TELEGRAM_BOT_TOKEN', 'SUPABASE_SERVICE_ROLE_KEY']
+const MASK_KEYS = [
+  'KIS_APP_KEY',
+  'KIS_APP_SECRET',
+  'TELEGRAM_BOT_TOKEN',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  // 후보 DL(Q2) — 설정 화면이 이 두 키도 받게 되면서 더했다. DART 키는 쿼리스트링(`crtfc_key`)에 실린다(`K`).
+  'KRX_API_KEY',
+  'DART_API_KEY',
+]
 
 /**
- * 값 대조로 가린 자리의 라벨. **어느 키였는지 말하지 않는다** — 4종이 한 목록이라 키별 라벨은 봇 토큰에
+ * 값 대조로 가린 자리의 라벨. **어느 키였는지 말하지 않는다** — 한 목록이라 키별 라벨은 봇 토큰에
  * `KIS 키` 가 붙는 식의 오해만 만든다. **공백·`/`·`@` 를 넣지 마라** — 값 대조 뒤에 도는 URL 규칙
  * `//[^/\s@]+@` 가 `//user:<라벨>@` 를 못 잡아 `user` 가 평문으로 남는다.
  */

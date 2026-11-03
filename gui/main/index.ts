@@ -12,6 +12,7 @@ import {
 import { registerCandles } from './candles'
 import { registerMarketPulse } from './marketPulse'
 import { registerSectorMap } from './sectorMap'
+import { registerKeyExpiry } from './keyExpiry'
 import { registerOperatingRules } from './operatingRules'
 import { registerDailyRisk } from './dailyRisk'
 import { registerSignals } from './signals'
@@ -245,6 +246,13 @@ app.whenReady().then(async () => {
   registerSync(roots)
   // 로컬 설정 UI(§7.1) — `.env` 편집·거래 모드·데이터 폴더. 시크릿 값은 렌더러로 나가지 않는다.
   registerSettings(roots)
+  // 인증키 만료 경고(후보 DL) — 표시·알림 전용(어떤 게이트도 막지 않는다). 판독 IPC + 하루 1회 텔레그램 래치.
+  //   매매와 무관한 기능이라 실패를 격리한다 — 여기서 던지면 GUI(= 데몬 기동의 유일한 경로)가 꺼진다.
+  try {
+    registerKeyExpiry(roots)
+  } catch (e) {
+    console.error('[gui] 인증키 만료 경고 등록 실패(표시 전용 · 매매 무관):', e instanceof Error ? e.message : e)
+  }
   // PC 로그인 시 GUI 자동 실행(후보 AS-1 · 설정 화면 토글). 설치본 전용 · 기본 꺼짐 ·
   // 원천은 OS(Run 키) 하나뿐이라 roots 를 받지 않는다.
   registerLoginItem()

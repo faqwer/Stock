@@ -9,6 +9,9 @@ import {
   BASE_URL_BY_MODE,
   baseUrlMismatch,
   declaresLive,
+  expiryClearUpdates,
+  expiryReason,
+  KEY_EXPIRY_FIELDS,
   missingRequired,
   modeOf,
   paperCoherenceUpdates,
@@ -210,6 +213,17 @@ const FIELDS: Record<string, FieldSpec> = {
         ? null
         : `장전 뉴스 점검: ${PREMARKET_LLM_PROVIDER_VALUES.join(' / ')} 중 하나여야 합니다.`,
   },
+  // 후보 DL(Q2) — KRX·DART 인증키. 선택(비움 = 그 기능 꺼짐) · 시크릿(값을 되돌려주지 않는다).
+  //   소비자는 `scripts/sector-map.mjs`(KRX · 섹터 지도)·`scripts/dart-disclosures.mjs`(DART · 공시 배제)다.
+  KRX_API_KEY: { secret: true, validate: secretLike('KRX 인증키') },
+  DART_API_KEY: { secret: true, validate: secretLike('DART 인증키') },
+  // 후보 DL(Q1) — 인증키 만료일(선택 · 비시크릿 · 표시·알림 전용). 키 목록의 원천은 `KEY_EXPIRY_FIELDS` 하나.
+  ...Object.fromEntries(
+    KEY_EXPIRY_FIELDS.map((f): [string, FieldSpec] => [
+      f.expiresKey,
+      { secret: false, validate: (v) => expiryReason(f.label, v) },
+    ]),
+  ),
   POLL_HOLDING_SEC: { secret: false, validate: posInt('보유 폴링 주기') },
   POLL_WATCH_SEC: { secret: false, validate: posInt('관심 폴링 주기') },
   KIS_RATE_LIMIT_PER_SEC: {
@@ -396,11 +410,19 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
   if (Object.keys(clean).length === 0) return { error: '변경할 항목이 없습니다.', code: 400 }
 
   let derived: Record<string, string>
+  let expiryCleared: string[] = []
   try {
     // 모드·주소를 **같은 쓰기에** 얹는다. 나눠 쓰면 그 사이에 어긋난 파일이 남고,
     // 아예 안 쓰면 신규 설치가 KIS_BASE_URL 없이 기동 차단에 걸린다.
-    derived = paperCoherenceUpdates(readEnvText(roots.data))
-    writeEnvKeys(roots.data, { ...clean, ...derived })
+    const before = readEnvText(roots.data)
+    derived = paperCoherenceUpdates(before)
+    // 후보 DL(Q3 · D2) — 키를 바꿨는데 만료일을 같이 적지 않았으면 옛 만료일을 **같은 쓰기에서** 비운다.
+    expiryCleared = Object.keys(expiryClearUpdates(before, clean))
+    writeEnvKeys(roots.data, {
+      ...clean,
+      ...Object.fromEntries(expiryCleared.map((k) => [k, null])),
+      ...derived,
+    })
   } catch (e) {
     // 예외 메시지에 값이 실리지 않게 한다 — formatValue·fs 오류 모두 키 이름까지만 말한다.
     return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
@@ -413,7 +435,7 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
   return {
     ok: true,
     saved: [...Object.keys(clean).filter((k) => clean[k] !== null), ...Object.keys(derived)],
-    cleared: Object.keys(clean).filter((k) => clean[k] === null),
+    cleared: [...Object.keys(clean).filter((k) => clean[k] === null), ...expiryCleared],
     warnings,
   }
 }

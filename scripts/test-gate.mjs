@@ -31767,4 +31767,131 @@ for (const id of ['DH10', 'DH11', 'DH12', 'DH13', 'DH14']) {
   })
 }
 
+// ── 후보 DL — 인증키 만료 경고(표시·알림 전용) · G-DL3 래치 · G-DL5 격리 — G-DL1·2·4 는 test-env-config 가 갖는다
+console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격리 · test-env-config G-DL1/2/4)')
+{
+  const dlMod = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'keyExpiry.js'))
+  const dlDay = (base, n) => new Date(Date.parse(`${base}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
+  const SECRET = 'SECRETAPPKEY_ZZ9QX'
+  /** 임시 데이터 루트 + .env. 보낸 본문을 모은다(실발송 0). */
+  const dlRoot = (expiry) => {
+    const data = mkdtempSync(join(tmpdir(), 'dl-key-expiry-'))
+    writeFileSync(join(data, '.env'), `KIS_APP_KEY=${SECRET}\nKIS_APP_KEY_EXPIRES=${expiry}\n`)
+    return { repo: REPO_ROOT_PATH, data }
+  }
+  const dlEval = async (roots, today) => {
+    const sent = []
+    const r = await dlMod.evaluateKeyExpiryAlerts(roots, today, async (m) => { sent.push(m) })
+    assert.deepEqual(r, sent)
+    return sent
+  }
+
+  await check('G-DL3 ★ 텔레그램 래치 — 문턱마다 1건 · 같은 날 재평가 0 · 몰아 보내기 0 · 만료 뒤 0 · 만료일 바뀜 = 무효 · 래치 쓰기 실패해도 발송 · 키 값 0', async () => {
+    dlMod._resetKeyExpiryMemoryForTest()
+    const E = '2026-12-31'
+    const roots = dlRoot(E)
+    try {
+      const a = await dlEval(roots, dlDay(E, -25))
+      assert.equal(a.length, 1, `D-25 에 ${a.length}건`)
+      assert.match(a[0], /^⚠️ KIS 앱키 만료 25일 전\n/)
+      bkAssertBody(a[0], 'G-DL3 D30')
+      assert.ok(!a[0].includes(SECRET), '본문에 키 값이 실렸다')
+      assert.ok(a[0].includes('손절 감시·주문이 멈춥니다'), 'KIS 문구에 대가가 없다(B1)')
+      assert.equal((await dlEval(roots, dlDay(E, -25))).length, 0, '같은 날 재평가가 다시 보냈다')
+      // 파일 래치만으로도 막힌다(프로세스 재시작 = 메모리 초기화)
+      dlMod._resetKeyExpiryMemoryForTest()
+      assert.equal((await dlEval(roots, dlDay(E, -20))).length, 0, 'D30 이 다시 나갔다(파일 래치 무시)')
+      const b = await dlEval(roots, dlDay(E, -6))
+      assert.equal(b.length, 1)
+      assert.match(b[0], /^🚨 KIS 앱키 만료 6일 전\n/)
+      assert.equal((await dlEval(roots, dlDay(E, -2))).length, 0, 'D7 구간에서 다시 보냈다')
+      const c = await dlEval(roots, dlDay(E, -1))
+      assert.ok(c.length === 1 && c[0].startsWith('🚨 KIS 앱키 만료 1일 전'), `D-1: ${c}`)
+      const d = await dlEval(roots, E)
+      assert.ok(d.length === 1 && d[0].startsWith('🚨 KIS 앱키 만료됨\n'), `D-0: ${d}`)
+      bkAssertBody(d[0], 'G-DL3 D0')
+      assert.equal((await dlEval(roots, dlDay(E, 1))).length, 0, '만료 뒤에 보냈다(C5)')
+      assert.equal((await dlEval(roots, dlDay(E, 30))).length, 0, '만료 뒤에 보냈다(C5)')
+      const latch = JSON.parse(readFileSync(dlMod.keyExpiryLatchPath(roots.data), 'utf8'))
+      assert.deepEqual(latch, { KIS_APP_KEY: { expiry: E, sent: 'D0' } })
+      // 만료일 바뀜 → 래치 무효(새 만료일로 다시 센다)
+      const E2 = '2027-12-31'
+      writeFileSync(join(roots.data, '.env'), `KIS_APP_KEY=${SECRET}\nKIS_APP_KEY_EXPIRES=${E2}\n`)
+      const f = await dlEval(roots, dlDay(E2, -30))
+      assert.ok(f.length === 1 && f[0].startsWith('⚠️ KIS 앱키 만료 30일 전'), `만료일 바뀐 뒤 D30: ${f}`)
+    } finally {
+      rmSync(roots.data, { recursive: true, force: true })
+    }
+
+    // 몰아 보내기 0 — D-30 을 건너 D-3 에 처음 켜면 D7 1건만
+    dlMod._resetKeyExpiryMemoryForTest()
+    const r2 = dlRoot(E)
+    try {
+      const g = await dlEval(r2, dlDay(E, -3))
+      assert.equal(g.length, 1, `밀린 문턱을 몰아 보냈다: ${g.length}건`)
+      assert.match(g[0], /^🚨 KIS 앱키 만료 3일 전/)
+      assert.equal((await dlEval(r2, dlDay(E, -2))).length, 0)
+    } finally {
+      rmSync(r2.data, { recursive: true, force: true })
+    }
+
+    // 래치 쓰기 실패 주입(경로를 디렉터리로 막는다) → 발송은 한다 · 같은 프로세스 중복은 메모리 래치가 막는다
+    dlMod._resetKeyExpiryMemoryForTest()
+    const r3 = dlRoot(E)
+    try {
+      mkdirSync(dlMod.keyExpiryLatchPath(r3.data), { recursive: true })
+      const h = await dlEval(r3, dlDay(E, -10))
+      assert.equal(h.length, 1, '래치 쓰기 실패로 발송이 사라졌다(C3)')
+      assert.ok(statSync(dlMod.keyExpiryLatchPath(r3.data)).isDirectory(), '실패 주입이 먹지 않았다 — 픽스처 전제가 깨졌다')
+      assert.equal((await dlEval(r3, dlDay(E, -10))).length, 0, '같은 프로세스에서 다시 보냈다(메모리 래치 부재)')
+    } finally {
+      rmSync(r3.data, { recursive: true, force: true })
+    }
+
+    // invalid·none·만료일 없음 → 0 · 배너 상태는 invalid 를 드러낸다(값 0)
+    dlMod._resetKeyExpiryMemoryForTest()
+    for (const bad of ['2027-02-30', '']) {
+      const r4 = dlRoot(bad)
+      try {
+        assert.equal((await dlEval(r4, '2027-02-20')).length, 0, `만료일 ${JSON.stringify(bad)} 에 발송`)
+        const st = dlMod.readKeyExpiry(r4, '2027-02-20')
+        if (bad) assert.ok(st.items.length === 1 && st.items[0].level === 'invalid' && !st.items[0].message.includes(bad), JSON.stringify(st))
+        else assert.equal(st.items.length, 0)
+      } finally {
+        rmSync(r4.data, { recursive: true, force: true })
+      }
+    }
+    // 정렬 — 가장 심한 것부터(B1)
+    const st = dlMod.keyExpiryStateFrom('KIS_APP_KEY_EXPIRES=2026-11-20\nKRX_API_KEY_EXPIRES=2026-11-01\nDART_API_KEY_EXPIRES=2026-11-05\n', '2026-11-03')
+    assert.deepEqual(st.items.map((i) => `${i.key}:${i.level}`), ['KRX_API_KEY:expired', 'DART_API_KEY:urgent', 'KIS_APP_KEY:soon'])
+    assert.equal(st.today, '2026-11-03')
+    // 역주입 대상 — 래치 비교(이 줄을 지우면 위 "같은 날 재평가" 단언이 빨개진다 · 2026-11-03 확인)
+    const src = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'keyExpiry.ts'), 'utf8')
+    assert.match(src, /if \(RANK\[th\] <= done\) continue/, '래치 비교가 사라졌다')
+  })
+
+  check('G-DL5 ★ 격리 — engine/·scripts/(테스트 제외) _EXPIRES 0 · premarket·daemonControl 판독 0 · 문구 조립에 키 값 판독 0', () => {
+    const hits = []
+    const walk = (dir) => {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, ent.name)
+        if (ent.isDirectory()) { if (ent.name !== 'node_modules') walk(p); continue }
+        if (!/\.(mjs|js|ts)$/.test(ent.name) || /^test-/.test(ent.name)) continue
+        if (/_EXPIRES\b/.test(readFileSync(p, 'utf8'))) hits.push(p)
+      }
+    }
+    walk(join(REPO_ROOT_PATH, 'engine'))
+    walk(join(REPO_ROOT_PATH, 'scripts'))
+    assert.deepEqual(hits, [], `실행 경로가 만료일을 읽는다: ${hits.join(', ')}`)
+    for (const f of ['premarket.ts', 'daemonControl.ts', 'postmarket.ts']) {
+      const s = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', f), 'utf8')
+      assert.doesNotMatch(s, /_EXPIRES|keyExpiry|expiryStatus|parseExpiry/, `gui/main/${f} 가 만료일을 읽는다(게이트 승격 금지)`)
+    }
+    const k = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'keyExpiry.ts'), 'utf8')
+    const reads = k.match(/valueOf\([^)]*\)/g) ?? []
+    assert.ok(reads.length >= 1 && reads.every((r) => r.includes('f.expiresKey')), `keyExpiry.ts 가 만료일 밖의 값을 읽는다: ${reads}`)
+    assert.doesNotMatch(k, /valuesOf\(|process\.env/, 'keyExpiry.ts 가 다른 경로로 .env 값을 읽는다')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

@@ -47,6 +47,7 @@ export const CHANNELS = {
   candlesRead: 'candles:read',
   marketPulseRead: 'market-pulse:read',
   sectorMapRead: 'sector-map:read',
+  keyExpiryRead: 'key-expiry:read',
   operatingRulesRead: 'operating-rules:read',
   dailyRiskRead: 'daily-risk:read',
   signalsRead: 'signals:read',
@@ -221,6 +222,14 @@ export interface SectorMapApi {
 }
 
 /**
+ * 인증키 만료 상태 조회 (후보 DL · 스펙 §4 B4). **읽기 전용 · 인자 없음.** 오늘 날짜(KST)와 배너 문구까지
+ * main 이 만든다 — 렌더러는 날짜 계산 0. 표시·알림 전용이라 어떤 게이트도 이 값을 읽지 않는다.
+ */
+export interface KeyExpiryApi {
+  read(): Promise<unknown>
+}
+
+/**
  * 운용 원칙 조회 (WORK-2026-08-25 §3). **읽기 전용 · 인자 없음.**
  *
  * 로컬 파일이 아니라 **Supabase** 를 읽는다 — 이 카드가 말해야 하는 것은 "지금 매매에 쓰이는
@@ -372,6 +381,10 @@ const sectorMap: SectorMapApi = {
   read: () => ipcRenderer.invoke(CHANNELS.sectorMapRead),
 }
 
+const keyExpiry: KeyExpiryApi = {
+  read: () => ipcRenderer.invoke(CHANNELS.keyExpiryRead),
+}
+
 const operatingRules: OperatingRulesApi = {
   read: () => ipcRenderer.invoke(CHANNELS.operatingRulesRead),
 }
@@ -417,6 +430,7 @@ contextBridge.exposeInMainWorld('strategies', strategies)
 contextBridge.exposeInMainWorld('candles', candles)
 contextBridge.exposeInMainWorld('marketPulse', marketPulse)
 contextBridge.exposeInMainWorld('sectorMap', sectorMap)
+contextBridge.exposeInMainWorld('keyExpiry', keyExpiry)
 contextBridge.exposeInMainWorld('operatingRules', operatingRules)
 contextBridge.exposeInMainWorld('dailyRisk', dailyRisk)
 contextBridge.exposeInMainWorld('signals', signals)
