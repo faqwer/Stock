@@ -75,11 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `DN` — DN-0a 계좌 시뮬레이터 · DN-1 H4 국면 판정 (2026-11-04 · `b25c5ad`·`2fb939a` · 분석 도구 · 매매 경로 변경 0 · [계획](WORK-2026-11-04-dn-strategy-redesign-plan.md) · [H4(아카이브)](archive/WORK-2026-11-04-dn1-h4-regime.md))
+
+`scripts/analysis/dn-account-sim.mjs`(보유 이어가기 · 정원·현금 · 비용 0.25/0.35 · rollover 사본) 기준선: 출하 기본은 **평균 노출 4~5%** · 보수 가정 세 기간 −13/−37/−25% · 낙관 ±0 근처. H4: 국면 라벨의 지수 전방 수익률 예측력 확인 안 됨 · 게이트 변형 3개(KOSPI 단독·낙관 채택·게이트 끔) 전부 기준선보다 나쁨 — **게이트는 노출 제한으로 작동 · 본체 문제는 진입 전략 기대값**. 다음: DN-1 H2→H3→H1 · DN-0b(2010~14 봉인 백필) 진행 중.
+
 ### 후보 `L` 6회차 — 국면 × 전략 매트릭스 (2026-11-04 · `d553772`·`ae3916d` · ✅ 종결 · 매매 경로 변경 0 · [스펙·결과](archive/WORK-2026-11-04-l6-strategy-matrix.md))
 
 GUI 가 고를 수 있는 13조합(전략 × `allowed_regimes`)을 단독 설정으로 세 기간 × 두 가정 재현(`scripts/analysis/l-matrix.mjs` · 호출 0). **6칸 모두 순 플러스 = 상승장 `turtle-20d-breakout` 1개**(+0.81/+0.23/+0.06% · 약함) · `downtrend-rs-breakout` 세 기간 두 가정 모두 음수(보수 −2.5~−2.7% · t −12~−14) · LW·chaikin(상승장) 보수 음수 · `bollinger-squeeze-breakout` 체결 6건(풀과 조건이 구조적으로 어긋남) · 횡보·조정장 전부 n<100. 도구 보강: 1단계 재현에 지수 수익률(rs) 공급 · 4회차 결과 불변 확인. **후속 = 후보 `DN`(전략 재설계 · [작업계획](WORK-2026-11-04-dn-strategy-redesign-plan.md))**.
-
-### 후보 `L` — 1단계 선발 규칙 백테스트 (2026-11-03~04 · ✅ 종결 · 분석 도구 · 매매 경로 변경 0 · [스펙·결과](archive/WORK-2026-11-03-l-selection-backtest.md))
-
-`scripts/analysis/l-backtest.mjs`(KRX 일별매매정보 백필 · 헤더 인증 · 캐시는 `cache/l-backtest/` 로컬만) + `l-backtest-run.mjs`(운영 `decideRegime`·`rowFromCandles`·`rankCandidates` 를 그대로 불러 DM 규칙 1단계를 재현 · 출하 기본 전략 · t 시가 진입 · 비용 0). 1회차(2023-11~2026-11) 일별 선발 − 풀 +0.20%p(t 2.22) → **2회차(2016~2019 · 사전 고정) +0.03%p(t 0.44) — 재현 실패**. 두 기간 공통: 풀 자체 t 시가→종가 ≈ −0.5% · 국면 손절 선착 60~65% · DOWNTREND 국면일 53~60%. 3회차(`l-entry-exit.mjs` · 사전 고정 `999ba89` · 진입 4 × 청산 7): 두 기간 모두 순이익인 조합 0/28 · 공통 신호는 종가 진입·갭 상한(+0.2~0.4%p · 순 음수). 4회차(`l-plan-replay.mjs` · 사전 고정 `00a2644` · 운영 2단계 함수로 계획 재현 + 일봉 진입·청산 근사): 계획 경로 순 −0.37% / −0.35% · LW 손익은 일봉 가정에 좌우돼 판정 불가(분봉 필요). 5회차(2020~2023-10 · 사전 고정 `76801d2`): `turtle-20d-breakout` 순 +0.22% / +0.53%(n 204) — 세 기간 × 두 가정 모두 플러스이나 유의성 약함. **✅ 종결 2026-11-04**(사용자 판정 — 변경 근거 없음 · 기록만). ⛔ 성과로 인용 금지.
-
