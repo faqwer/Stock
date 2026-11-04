@@ -35,6 +35,13 @@ function load(rawDir, loadFrom, loadTo) {
   return loadMemo.data
 }
 
+/** 기간 원천(메모 공유) — DN-0a 계좌 시뮬레이터가 run() 과 **같은 시계열 객체**를 받는다(사본 0). */
+export function loadPeriod({ rawDir, loadFrom = null, to = null }) {
+  // 성과 창(최대 10거래일)이 평가 끝 뒤로 나가므로 원천 끝은 `to` 보다 넉넉히(+30일) 읽는다
+  const loadTo = to ? new Date(Date.UTC(+to.slice(0, 4), +to.slice(4, 6) - 1, +to.slice(6, 8) + 30)).toISOString().slice(0, 10).replaceAll('-', '') : null
+  return { ...load(rawDir, loadFrom, loadTo), loadTo }
+}
+
 function loadRaw(rawDir, loadFrom, loadTo) {
   const files = readdirSync(rawDir)
   const days = [...new Set(files.filter((f) => f.startsWith('KOSPI-')).map((f) => f.slice(6, 14)))]
@@ -133,9 +140,7 @@ function stats(xs) {
 
 // settings·strategies — 6회차(국면×전략 매트릭스)가 조합 하나만 켠 사본을 넘긴다. 기본 = 출하 기본(1~5회차 그대로).
 export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false, settings = SETTINGS, strategies = STRATEGIES }) {
-  // 성과 창(최대 10거래일)이 평가 끝 뒤로 나가므로 원천 끝은 `to` 보다 넉넉히(+30일) 읽는다
-  const loadTo = to ? new Date(Date.UTC(+to.slice(0, 4), +to.slice(4, 6) - 1, +to.slice(6, 8) + 30)).toISOString().slice(0, 10).replaceAll('-', '') : null
-  const { tradingDays, series, byDay, idx } = load(rawDir, loadFrom, loadTo)
+  const { tradingDays, series, byDay, idx, loadTo } = loadPeriod({ rawDir, loadFrom, to })
   log(`거래일 ${tradingDays.length} (${tradingDays[0]}~${tradingDays.at(-1)}) · 종목 ${series.size}`)
   const WANT = PERIOD_PLAN.D.want
   const groups = { top: [], matched: [], unmatchedTop: [], filtered: [], pool: [] } // 행 단위

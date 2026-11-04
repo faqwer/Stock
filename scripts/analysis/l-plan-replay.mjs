@@ -43,7 +43,7 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 /** 진입 체결 근사(§8.1) — 체결가는 언제나 계획 지정가(splits[0].price · 보수: 더 싼 체결 가정 없음).
  *  LIMIT_ON_DIP: t 중 [minPrice, ref] 구간을 지났다 = 저가 ≤ ref 이고 고가 ≥ minPrice.
  *  BREAKOUT: 유효 트리거에 닿았고(고가 ≥ trig) 지정가까지 내려왔다(저가 ≤ ref) — trig = ref 면 '닿음' 하나다. */
-function fillOf(c, bar, trig) {
+export function fillOf(c, bar, trig) {
   const e = c.entry
   const ref = e.splits[0].price
   if (e.mode === 'LIMIT_ON_DIP') return bar.low <= ref && bar.high >= e.minPrice ? ref : null
@@ -79,6 +79,39 @@ function exitOf(c, bars, fill, key, day0Close = DAY0_CLOSE) {
   return pnl
 }
 
+/**
+ * 하루치 2단계 계획(운영 함수 그대로 · §8.1) — 4회차·6회차·DN-0a 계좌 시뮬레이터가 공유한다(사본 0).
+ * heldByKey(전략별 보유 수)·slots(빈 슬롯)·exclude(보유 티커)·baseEquity 는 계좌 시뮬레이터만 넘긴다 —
+ * 기본값이 4회차 그대로(보유 0 · 국면 상한 전체 · 예산 게이트 끔)다.
+ */
+export async function planDay({ t, regime, series, top, settings = SETTINGS, strategies = STRATEGIES, heldByKey = new Map(), slots = null, exclude = null, baseEquity = BASE_EQUITY }) {
+  const resolved = resolveActiveStrategies({ regime }, settings, strategies)
+  const act = resolved.list
+  // DOWNTREND 상한은 settings 가 아니라 상수(`DOWNTREND_MAX_POSITIONS` · resolveActiveStrategies 가 낸다)
+  const cap = regime === 'DOWNTREND' ? resolved.regimeMaxPositions : settings[`${regime.toLowerCase()}_max_positions`]
+  const skipped = []
+  const reasons = {}
+  const inputs = top.filter((c) => !exclude?.has(c.ticker)).map((c) => ({ ...c }))
+  const planned = await fillSatellites(inputs, act, regime, skipped, reasons, heldByKey, slots ?? cap, async (c) => {
+    const s = series.get(c.ticker)
+    const ti = s?.at.get(t)
+    if (ti === undefined || ti < 1) return null
+    const bar = s.bars[ti]
+    if (!fin(bar.open) || bar.open <= 0) return null
+    const q = { price: bar.open, open: bar.open }
+    const { entryMode, ref } = resolveEntryRef(c.strategyKey, c.indicators, q.price, c.market, q.open)
+    if (ref === null) return null
+    const r = planCandidate({ ticker: c.ticker, name: c.name, market: c.market, ref, params: strategyToParams(strategies[c.strategyKey]), baseEquityKRW: baseEquity, regime, strategyKey: c.strategyKey, entryMode })
+    if (!r.ok) return null
+    const dl = applyDerivedLines(r.candidate, c.indicators, c.strategyKey, c.market, q.price)
+    if (quoteLineViolations(dl.candidate, q.price).length) return null
+    const trig = resolveIntradayTrigger({ ...dl.candidate, indicators: c.indicators }, q, c.strategyKey)
+    if (trig.skip) return null
+    return { ...dl.candidate, _ti: ti, _series: s, _trig: trig.triggerPrice }
+  })
+  return { planned, reasons, cap }
+}
+
 // settings·strategies — 6회차 매트릭스가 조합 하나만 켠 사본을 넘긴다(기본 = 출하 기본 · 1~5회차 그대로).
 // 거래마다 r(진입 봉 저가 = 보수) 과 rc(진입 봉 종가 = 낙관) 을 함께 남긴다 — 한 번 돌아 두 가정을 다 얻는다.
 export async function evalPeriod(P, { settings = SETTINGS, strategies = STRATEGIES } = {}) {
@@ -94,31 +127,8 @@ export async function evalPeriod(P, { settings = SETTINGS, strategies = STRATEGI
     },
   })
   for (const { t, regime, series, top } of pending) {
-    const resolved = resolveActiveStrategies({ regime }, settings, strategies)
-    const act = resolved.list
-    // DOWNTREND 상한은 settings 가 아니라 상수(`DOWNTREND_MAX_POSITIONS` · resolveActiveStrategies 가 낸다)
-    const slots = regime === 'DOWNTREND' ? resolved.regimeMaxPositions : settings[`${regime.toLowerCase()}_max_positions`]
-    const skipped = []
-    const reasons = {}
-    const inputs = top.map((c) => ({ ...c }))
-    funnel.picks += inputs.length
-    const planned = await fillSatellites(inputs, act, regime, skipped, reasons, new Map(), slots, async (c) => {
-      const s = series.get(c.ticker)
-      const ti = s?.at.get(t)
-      if (ti === undefined || ti < 1) return null
-      const bar = s.bars[ti]
-      if (!fin(bar.open) || bar.open <= 0) return null
-      const q = { price: bar.open, open: bar.open }
-      const { entryMode, ref } = resolveEntryRef(c.strategyKey, c.indicators, q.price, c.market, q.open)
-      if (ref === null) return null
-      const r = planCandidate({ ticker: c.ticker, name: c.name, market: c.market, ref, params: strategyToParams(strategies[c.strategyKey]), baseEquityKRW: BASE_EQUITY, regime, strategyKey: c.strategyKey, entryMode })
-      if (!r.ok) return null
-      const dl = applyDerivedLines(r.candidate, c.indicators, c.strategyKey, c.market, q.price)
-      if (quoteLineViolations(dl.candidate, q.price).length) return null
-      const trig = resolveIntradayTrigger({ ...dl.candidate, indicators: c.indicators }, q, c.strategyKey)
-      if (trig.skip) return null
-      return { ...dl.candidate, _ti: ti, _series: s, _trig: trig.triggerPrice }
-    })
+    funnel.picks += top.length
+    const { planned, reasons } = await planDay({ t, regime, series, top, settings, strategies })
     for (const [k, v] of Object.entries(reasons)) funnel.skipped[k] = (funnel.skipped[k] ?? 0) + (v?.count ?? v ?? 0)
     funnel.planned += planned.length
     for (const c of planned) {
