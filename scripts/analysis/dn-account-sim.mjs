@@ -45,7 +45,7 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /**
  * 한 설정으로 한 기간을 돈다. picksByDay = 날짜 → { regime, series, top } (선발은 설정이 같으면 재사용 · preparePeriod).
- * mode = { day0Close, cost, stale, rollover }
+ * mode = { day0Close, cost, stale, rollover, exitTransform? }
  */
 export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES }) {
   let cash = START_EQUITY
@@ -125,7 +125,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         heldByKey, slots: Math.max(0, (capOf ?? Infinity) - positions.length), exclude: new Set(positions.map((p) => p.ticker)), baseEquity: equity,
       })
       const room = Math.max(0, cap - positions.length) // DOWNTREND 상한(상수)은 planDay 가 낸 cap 으로 다시 자른다
-      for (const c of planned.slice(0, room)) {
+      // mode.exitTransform — DN-1 H2 V4(ATR 청산선) 처럼 계획 뒤 청산선만 덮어쓰는 변형. null 이면 운영 계획 그대로.
+      for (const c of planned.slice(0, room).map((x) => (mode.exitTransform ? mode.exitTransform(x) : x)).filter(Boolean)) {
         const b = c._series.bars[c._ti]
         const fill = fillOf(c, b, c._trig)
         if (fill === null) continue

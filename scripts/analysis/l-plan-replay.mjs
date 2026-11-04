@@ -107,7 +107,7 @@ export async function planDay({ t, regime, series, top, settings = SETTINGS, str
     if (quoteLineViolations(dl.candidate, q.price).length) return null
     const trig = resolveIntradayTrigger({ ...dl.candidate, indicators: c.indicators }, q, c.strategyKey)
     if (trig.skip) return null
-    return { ...dl.candidate, _ti: ti, _series: s, _trig: trig.triggerPrice }
+    return { ...dl.candidate, _ti: ti, _series: s, _trig: trig.triggerPrice, _ind: c.indicators }
   })
   return { planned, reasons, cap }
 }
