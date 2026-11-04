@@ -44,6 +44,7 @@ node --env-file=.env scripts/core-monthly.mjs
 # 분석 — 후보 DM-0 장 전 거래량 순위 응답 정렬 기준(test-gate 미등록 · KIS 2회 · 데몬 가동 중 거부 · 거래일 07:45~07:55 · 산출 cache/vr-order/)
 node --env-file=.env scripts/analysis/vr-order-probe.mjs            # 응답 30행 덤프 + 칸별 정렬 판정 (+ KRX 대조 — 미게시면 생략)
 node --env-file=.env scripts/analysis/vr-order-probe.mjs --krx      # 08:21 KRX 게시 뒤 마지막 덤프를 KRX 전일 거래량 순위와 대조(KIS 0)
+# ⚠️ KRX 백테스트 원천(cache/l-backtest/raw·raw-ext)의 정본 보관처는 mini_pc StockData/krx-cache/ — 받으면 옮기고, 새 세션은 거기서 가져온 뒤 시작(⛔ git·공유 금지 · docs/WORK-2026-11-04-dn-strategy-redesign-plan.md §13)
 # 분석 — 후보 L 선행 실측(KRX 과거 거래량 풀 복원 가능성 · test-gate 미등록 · KIS 0 · state/ 쓰기 0 · 산출 cache/l-pool-probe/ 만 · ⛔ 커밋 금지)
 node --env-file=.env scripts/analysis/l-pool-probe.mjs              # 이력 깊이 · 생존 편향 · 수정주가 대조 · 1단계 풀 재현율 (KRX ≈150회 · 재실행은 응답 캐시)
 node scripts/analysis/l-pool-probe.mjs --summary                    # 호출 0 · 마지막 결과
