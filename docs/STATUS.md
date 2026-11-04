@@ -75,9 +75,9 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 후보 `DN` — DN-0a 계좌 시뮬레이터 · DN-1 H4 국면 판정 (2026-11-04 · `b25c5ad`·`2fb939a` · 분석 도구 · 매매 경로 변경 0 · [계획](WORK-2026-11-04-dn-strategy-redesign-plan.md) · [H4(아카이브)](archive/WORK-2026-11-04-dn1-h4-regime.md))
+### 후보 `DN` — DN-0a 계좌 시뮬레이터 · DN-1 H4 국면 판정 · H2 청산 구조 (2026-11-04 · `b25c5ad`·`2fb939a`·`9c3be68` · 분석 도구 · 매매 경로 변경 0 · [계획](WORK-2026-11-04-dn-strategy-redesign-plan.md) · [H4](archive/WORK-2026-11-04-dn1-h4-regime.md) · [H2](archive/WORK-2026-11-04-dn1-h2-exit-structure.md))
 
-`scripts/analysis/dn-account-sim.mjs`(보유 이어가기 · 정원·현금 · 비용 0.25/0.35 · rollover 사본) 기준선: 출하 기본은 **평균 노출 4~5%** · 보수 가정 세 기간 −13/−37/−25% · 낙관 ±0 근처. H4: 국면 라벨의 지수 전방 수익률 예측력 확인 안 됨 · 게이트 변형 3개(KOSPI 단독·낙관 채택·게이트 끔) 전부 기준선보다 나쁨 — **게이트는 노출 제한으로 작동 · 본체 문제는 진입 전략 기대값**. 다음: DN-1 H2→H3→H1 · DN-0b(2010~14 봉인 백필) 진행 중.
+`scripts/analysis/dn-account-sim.mjs`(보유 이어가기 · 정원·현금 · 비용 0.25/0.35 · rollover 사본) 기준선: 출하 기본은 **평균 노출 4~5%** · 보수 가정 세 기간 −13/−37/−25% · 낙관 ±0 근처. H4: 국면 라벨의 지수 전방 수익률 예측력 확인 안 됨 · 게이트 변형 3개(KOSPI 단독·낙관 채택·게이트 끔) 전부 기준선보다 나쁨 — **게이트는 노출 제한으로 작동 · 본체 문제는 진입 전략 기대값**. H2: 청산 변형 4개 전부 거래당 플러스 아님 · ATR 청산이 보수/낙관 차이를 없애고 LW 손실(t −5~−9)이 손절폭 산물임을 보임(ATR 에서 t≈0) — 진입 기대값 ≈ 0 · 비용이 넘는다. 다음: DN-1 H3·H1(ATR 청산 바닥) · DN-0b 백필 마무리.
 
 ### 후보 `L` 6회차 — 국면 × 전략 매트릭스 (2026-11-04 · `d553772`·`ae3916d` · ✅ 종결 · 매매 경로 변경 0 · [스펙·결과](archive/WORK-2026-11-04-l6-strategy-matrix.md))
 
