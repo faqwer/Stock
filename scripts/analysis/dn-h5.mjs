@@ -23,6 +23,7 @@ const PERIODS = [
   { tag: 'p2020', loadFrom: '20190101', from: '20200101', to: '20231031' },
   { tag: 'p2023', loadFrom: '20221101', from: '20231101', to: null },
 ]
+export const dbg = []
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /** t-1(y) 기준 종목군 — 시장별 20일 평균 거래대금 상위 n. */
@@ -67,15 +68,18 @@ function simulate(data, P, variant, cost) {
     }
     return h.avg
   }
+  let curDay = null
   const sellAll = (tk, px) => {
     const h = hold.get(tk)
     cash += h.qty * px - h.qty * h.avg * cost
     trades.push((px - h.avg) / h.avg - cost)
+    if (process.env.H5_DEBUG) dbg.push({ tk, name: h.s.name, in: h.day, out: curDay, avg: h.avg, px, r: (px - h.avg) / h.avg })
     hold.delete(tk)
   }
   let lastKey = null
   const days = tradingDays.map((d, di) => ({ d, di })).filter(({ d, di }) => di >= 1 && d >= P.from && (!P.to || d <= P.to))
   for (const { d: t, di } of days) {
+    curDay = t
     const y = tradingDays[di - 1]
     // 권리 이벤트 — 전일 종가 청산
     for (const [tk, h] of [...hold]) {
@@ -114,7 +118,7 @@ function simulate(data, P, variant, cost) {
         const qty = Math.floor(per / px)
         if (qty < 1 || qty * px > cash) continue
         cash -= qty * px
-        hold.set(tk, { s, qty, avg: px })
+        hold.set(tk, { s, qty, avg: px, day: t })
       }
     }
     const inv = [...hold.values()].reduce((a, h) => a + h.qty * lastClose(h, di), 0)
