@@ -16,12 +16,12 @@ import { applyRelativeStrength, rankCandidates, rowFromCandles } from '../screen
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
 
 // DM 풀 규칙 — screen-candidates.mjs 와 같은 값(⚠️ 사본 · 그쪽 상수는 export 되지 않는다)
-const PER_MARKET_POOL = 30
-const MIN_PRICE = 3000
-const MAX_PRICE = 1_000_000
+export const PER_MARKET_POOL = 30
+export const MIN_PRICE = 3000
+export const MAX_PRICE = 1_000_000
 const LIMIT = 15
 const EXCLUDE = [/KODEX/i, /TIGER/i, /ARIRANG/i, /KINDEX/i, /SOL /i, /HANARO/i, /KOSEF/i, /KBSTAR/i, /인버스/, /레버리지/, /선물/, /채권/, /스팩/, /우$/, /2우B$/, /3우B$/]
-const isProductLike = (n) => EXCLUDE.some((r) => r.test(n ?? ''))
+export const isProductLike = (n) => EXCLUDE.some((r) => r.test(n ?? ''))
 const JUMP = 0.31 // 일간 ±31% 초과 = 권리 이벤트 추정(가격제한폭 30%)
 const HOLD_MAX = 10 // 손절·익절 선착 판정 창(거래일)
 const log = (s) => process.stdout.write(`${s}\n`)
@@ -100,7 +100,7 @@ export function indexIndicators(closesAsc) {
   return { priceVsMA20Pct: pct(m20), priceVsMA60Pct: pct(m60), aboveMA20Days: daysAbove(20), aboveMA60Days: daysAbove(60), sampleCandles: closes.length }
 }
 
-const hasJump = (bars) => bars.some((b, i) => i > 0 && Math.abs(b.close / bars[i - 1].close - 1) > JUMP)
+export const hasJump = (bars) => bars.some((b, i) => i > 0 && Math.abs(b.close / bars[i - 1].close - 1) > JUMP)
 
 /** t 시가 진입 성과 — retH: t+H-1 종가 · exit: 국면 손절/1차 익절 선착(같은 봉 = 손절) · 창 HOLD_MAX. null = 데이터 부족·권리 이벤트. */
 function outcome(s, ti, H, p) {

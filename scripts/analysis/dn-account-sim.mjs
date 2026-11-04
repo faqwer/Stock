@@ -45,7 +45,7 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /**
  * 한 설정으로 한 기간을 돈다. picksByDay = 날짜 → { regime, series, top } (선발은 설정이 같으면 재사용 · preparePeriod).
- * mode = { day0Close, cost, stale, rollover, exitTransform? }
+ * mode = { day0Close, cost, stale, rollover, exitTransform?, eodRule? }
  */
 export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES }) {
   let cash = START_EQUITY
@@ -168,6 +168,12 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const pnlPct = ((close - p.avg) / p.avg) * 100
       if (p.stop && close <= p.stop) {
         p.pendingExit = 'STOP_BELOW_CLOSE'
+        continue
+      }
+      // mode.eodRule — DN-1 H3 처럼 장후 판정으로 익일 시가 청산을 거는 변형(운영 `eodExit NEXT_OPEN` 장치와 같은 결)
+      const why = mode.eodRule?.(p, i)
+      if (why) {
+        p.pendingExit = why
         continue
       }
       const maxHold = strategyRules[p.key]?.maxHoldingDays ?? null
