@@ -10,6 +10,7 @@ import { resolveActiveStrategies } from '../../engine/state.mjs'
 import { matchesCandidate } from '../../engine/strategyRules.mjs'
 import { strategyEligible } from '../build-plan.mjs'
 import { decideRegime, paramsFor } from '../decide-regime.mjs'
+import { indexReturns } from '../market-indicators.mjs'
 import { PERIOD_PLAN } from '../fetch-candles.mjs'
 import { applyRelativeStrength, rankCandidates, rowFromCandles } from '../screen-candidates.mjs'
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
@@ -26,7 +27,15 @@ const HOLD_MAX = 10 // 손절·익절 선착 판정 창(거래일)
 const log = (s) => process.stdout.write(`${s}\n`)
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
+// 6회차(매트릭스)는 같은 기간을 조합마다 다시 돈다 — 마지막 1건만 기억한다(기간이 바뀌면 버린다 · 메모리 1벌)
+let loadMemo = null
 function load(rawDir, loadFrom, loadTo) {
+  const key = `${rawDir}|${loadFrom}|${loadTo}`
+  if (loadMemo?.key !== key) loadMemo = { key, data: loadRaw(rawDir, loadFrom, loadTo) }
+  return loadMemo.data
+}
+
+function loadRaw(rawDir, loadFrom, loadTo) {
   const files = readdirSync(rawDir)
   const days = [...new Set(files.filter((f) => f.startsWith('KOSPI-')).map((f) => f.slice(6, 14)))]
     .filter((d) => (!loadFrom || d >= loadFrom) && (!loadTo || d <= loadTo))
@@ -122,7 +131,8 @@ function stats(xs) {
   return { n, mean: m, median: s[Math.floor(n / 2)], win: xs.filter((x) => x > 0).length / n, t: n > 1 ? m / (sd / Math.sqrt(n)) : null }
 }
 
-export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false }) {
+// settings·strategies — 6회차(국면×전략 매트릭스)가 조합 하나만 켠 사본을 넘긴다. 기본 = 출하 기본(1~5회차 그대로).
+export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false, settings = SETTINGS, strategies = STRATEGIES }) {
   // 성과 창(최대 10거래일)이 평가 끝 뒤로 나가므로 원천 끝은 `to` 보다 넉넉히(+30일) 읽는다
   const loadTo = to ? new Date(Date.UTC(+to.slice(0, 4), +to.slice(4, 6) - 1, +to.slice(6, 8) + 30)).toISOString().slice(0, 10).replaceAll('-', '') : null
   const { tradingDays, series, byDay, idx } = load(rawDir, loadFrom, loadTo)
@@ -146,7 +156,7 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
     prevRegime = regime
     if ((from && t < from) || (to && t > to)) continue
     regimeDays[regime] = (regimeDays[regime] ?? 0) + 1
-    const act = resolveActiveStrategies({ regime }, SETTINGS, STRATEGIES)
+    const act = resolveActiveStrategies({ regime }, settings, strategies)
     const activeKeys = act.list.filter((x) => strategyEligible(x.strategy, regime)).map((x) => x.key)
     if (regime === 'DOWNTREND' && activeKeys.length === 0) continue // 출하 기본: 하락장 매핑 [] = 선발 없음
     const p = paramsFor(regime === 'DOWNTREND' ? 'CORRECTION' : regime)
@@ -170,7 +180,11 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
       const row = rowFromCandles(c, candles)
       if (row) enriched.push(row)
     }
-    const ranked = rankCandidates(applyRelativeStrength(enriched, null), regime, activeKeys.length ? activeKeys : null, null, null)
+    // 지수 수익률(rs20·rs60 원천) — t-1 까지의 지수 종가 · 운영 `market-indicators::indexReturns` 그대로(최신순 입력).
+    // 6회차 전에는 null 이었다 — rs 는 DOWNTREND 필터·점수·`downtrend-rs-breakout` 만 쓰므로 1~5회차 결과는 불변이다.
+    const idxRet = {}
+    for (const m of ['KOSPI', 'KOSDAQ']) idxRet[m] = indexReturns(idx[m].slice(Math.max(0, di - 70), di).reverse(), t)
+    const ranked = rankCandidates(applyRelativeStrength(enriched, idxRet), regime, activeKeys.length ? activeKeys : null, null, null)
     const top = ranked.ordered.slice(0, LIMIT)
     const matchedN = ranked.matchedSize ?? 0
     const matchedSet = new Set(ranked.ordered.slice(0, matchedN).map((x) => x.ticker))

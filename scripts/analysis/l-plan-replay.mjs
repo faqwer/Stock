@@ -14,6 +14,7 @@
 
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { cachePath } from '../../engine/paths.mjs'
 import { resolveIntradayTrigger } from '../../engine/intradayTrigger.mjs'
@@ -51,7 +52,7 @@ function fillOf(c, bar, trig) {
 }
 
 /** 청산 근사(§8.1) — 손절 우선 · tp1 50% → 트레일링 · tp2 50% · LW(maxHoldingDays 1) 익일 시가 · 창 끝 종가. */
-function exitOf(c, bars, fill, key) {
+function exitOf(c, bars, fill, key, day0Close = DAY0_CLOSE) {
   const S = c.stopLoss.price
   const T1 = c.takeProfit[0].price
   const T2 = c.takeProfit[1].price
@@ -69,7 +70,7 @@ function exitOf(c, bars, fill, key) {
     if (maxHold !== null && i >= maxHold) { sell(left, b.open); break } // 익일 시가 청산(eodExit NEXT_OPEN)
     const level = peak === null ? S : Math.max(S, peak * (1 - trail))
     if (i > 0 && b.open <= level) { sell(left, b.open); break }
-    if ((i === 0 && DAY0_CLOSE ? b.close : b.low) <= level) { sell(left, i === 0 && DAY0_CLOSE ? b.close : level); break } // 같은 봉 = 손절 먼저(보수)
+    if ((i === 0 && day0Close ? b.close : b.low) <= level) { sell(left, i === 0 && day0Close ? b.close : level); break } // 같은 봉 = 손절 먼저(보수)
     if (peak === null && b.high >= T1) { sell(0.5, i > 0 ? Math.max(b.open, T1) : T1); peak = T1 }
     if (peak !== null && b.high >= T2) { sell(left, i > 0 ? Math.max(b.open, T2) : T2); break }
     if (peak !== null) peak = Math.max(peak, b.high)
@@ -78,12 +79,14 @@ function exitOf(c, bars, fill, key) {
   return pnl
 }
 
-async function evalPeriod(P) {
+// settings·strategies — 6회차 매트릭스가 조합 하나만 켠 사본을 넘긴다(기본 = 출하 기본 · 1~5회차 그대로).
+// 거래마다 r(진입 봉 저가 = 보수) 과 rc(진입 봉 종가 = 낙관) 을 함께 남긴다 — 한 번 돌아 두 가정을 다 얻는다.
+export async function evalPeriod(P, { settings = SETTINGS, strategies = STRATEGIES } = {}) {
   const trades = []
   const funnel = { days: 0, picks: 0, planned: 0, skipped: {}, filled: 0 }
   const pending = []
   await run({
-    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `pr-${P.tag}`, quiet: true,
+    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `pr-${P.tag}`, quiet: true, settings, strategies,
     onDay: ({ t, regime, series, top, activeKeys }) => {
       if (!activeKeys?.length) return
       funnel.days++
@@ -91,8 +94,10 @@ async function evalPeriod(P) {
     },
   })
   for (const { t, regime, series, top } of pending) {
-    const act = resolveActiveStrategies({ regime }, SETTINGS, STRATEGIES).list
-    const slots = SETTINGS[`${regime.toLowerCase()}_max_positions`]
+    const resolved = resolveActiveStrategies({ regime }, settings, strategies)
+    const act = resolved.list
+    // DOWNTREND 상한은 settings 가 아니라 상수(`DOWNTREND_MAX_POSITIONS` · resolveActiveStrategies 가 낸다)
+    const slots = regime === 'DOWNTREND' ? resolved.regimeMaxPositions : settings[`${regime.toLowerCase()}_max_positions`]
     const skipped = []
     const reasons = {}
     const inputs = top.map((c) => ({ ...c }))
@@ -106,7 +111,7 @@ async function evalPeriod(P) {
       const q = { price: bar.open, open: bar.open }
       const { entryMode, ref } = resolveEntryRef(c.strategyKey, c.indicators, q.price, c.market, q.open)
       if (ref === null) return null
-      const r = planCandidate({ ticker: c.ticker, name: c.name, market: c.market, ref, params: strategyToParams(STRATEGIES[c.strategyKey]), baseEquityKRW: BASE_EQUITY, regime, strategyKey: c.strategyKey, entryMode })
+      const r = planCandidate({ ticker: c.ticker, name: c.name, market: c.market, ref, params: strategyToParams(strategies[c.strategyKey]), baseEquityKRW: BASE_EQUITY, regime, strategyKey: c.strategyKey, entryMode })
       if (!r.ok) return null
       const dl = applyDerivedLines(r.candidate, c.indicators, c.strategyKey, c.market, q.price)
       if (quoteLineViolations(dl.candidate, q.price).length) return null
@@ -123,13 +128,14 @@ async function evalPeriod(P) {
       const fill = fillOf(c, b[c._ti], c._trig)
       if (fill === null) continue
       funnel.filled++
-      trades.push({ day: t, regime, key: c.strategyKey, r: exitOf(c, b.slice(c._ti, c._ti + WIN), fill, c.strategyKey) })
+      const fwd = b.slice(c._ti, c._ti + WIN)
+      trades.push({ day: t, regime, key: c.strategyKey, r: exitOf(c, fwd, fill, c.strategyKey), rc: exitOf(c, fwd, fill, c.strategyKey, true) })
     }
   }
   return { trades, funnel }
 }
 
-const stat = (rs) => {
+export const stat = (rs) => {
   const n = rs.length
   if (!n) return { n }
   const m = rs.reduce((a, b) => a + b, 0) / n
@@ -138,10 +144,12 @@ const stat = (rs) => {
   return { n, mean: m, net: m - COST, median: s[Math.floor(n / 2)], win: rs.filter((x) => x > 0).length / n, t: sd ? m / (sd / Math.sqrt(n)) : null }
 }
 const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
+export { PERIODS, COST }
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
 const out = {}
 // --only <tag> — 한 기간만(5회차는 p2020 만 새로 돈다 · 기존 두 기간 결과는 이미 기록됨)
 const ONLY = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null
-for (const P of PERIODS.filter((x) => !ONLY || x.tag === ONLY)) {
+for (const P of isMain ? PERIODS.filter((x) => !ONLY || x.tag === ONLY) : []) {
   const { trades, funnel } = await evalPeriod(P)
   const by = (f) => Object.fromEntries(Object.entries(trades.reduce((o, x) => ((o[f(x)] ??= []).push(x.r), o), {})).map(([k, v]) => [k, stat(v)]))
   out[P.tag] = { funnel, all: stat(trades.map((x) => x.r)), byStrategy: by((x) => x.key), byRegime: by((x) => x.regime), byYear: by((x) => x.day.slice(0, 4)) }
@@ -151,4 +159,4 @@ for (const P of PERIODS.filter((x) => !ONLY || x.tag === ONLY)) {
   for (const [k, g] of Object.entries(o.byStrategy)) console.log(`  ${k.padEnd(28)} n=${String(g.n).padStart(5)} 평균 ${pc(g.mean)} 순 ${pc(g.net)} 승률 ${pc(g.win)} t=${g.t?.toFixed(2)}`)
   for (const [k, g] of Object.entries(o.byYear)) console.log(`  ${k} n=${g.n} 평균 ${pc(g.mean)} 순 ${pc(g.net)}`)
 }
-writeFileSync(join(OUT_DIR, `plan-replay${ONLY ? `-${ONLY}` : ''}${DAY0_CLOSE ? '-day0close' : ''}.json`), JSON.stringify({ generatedAt: new Date().toISOString(), COST, WIN, out }, null, 2))
+if (isMain) writeFileSync(join(OUT_DIR, `plan-replay${ONLY ? `-${ONLY}` : ''}${DAY0_CLOSE ? '-day0close' : ''}.json`), JSON.stringify({ generatedAt: new Date().toISOString(), COST, WIN, out }, null, 2))
