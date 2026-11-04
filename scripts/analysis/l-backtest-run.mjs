@@ -82,7 +82,7 @@ function loadRaw(rawDir, loadFrom, loadTo) {
 }
 
 /** market-indicators::analyze 와 같은 산식(최신순 종가 · current = 직전 종가 · 08:00 장 전). */
-function indexIndicators(closesAsc) {
+export function indexIndicators(closesAsc) {
   const closes = [...closesAsc].reverse().slice(0, 100) // KIS 지수 일봉 1회 ≈ 100봉
   const sma = (v, p) => (v.length < p ? null : v.slice(0, p).reduce((a, b) => a + b, 0) / p)
   const daysAbove = (p) => {
@@ -139,7 +139,29 @@ function stats(xs) {
 }
 
 // settings·strategies — 6회차(국면×전략 매트릭스)가 조합 하나만 켠 사본을 넘긴다. 기본 = 출하 기본(1~5회차 그대로).
-export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false, settings = SETTINGS, strategies = STRATEGIES }) {
+// DN-1 H4 — 국면 산출 변형(스펙 docs/WORK-2026-11-04-dn1-h4-regime.md). 'default' = 운영 그대로(1~6회차 불변).
+const ORDER = ['DOWNTREND', 'CORRECTION', 'SIDEWAYS', 'UPTREND'] // decide-regime.mjs::CONSERVATIVE_ORDER 와 같은 순서(⚠️ 사본 · export 안 됨)
+export function regimeFor(mode, ind, st) {
+  if (mode === 'always-up') return { ok: true, regime: 'UPTREND' }
+  if (mode === 'kospi') {
+    const r = decideRegime({ KOSPI: ind.KOSPI, KOSDAQ: ind.KOSPI }, st.prev ?? null)
+    if (r.ok) st.prev = r.regime
+    return r
+  }
+  if (mode === 'optimistic') {
+    const k = decideRegime({ KOSPI: ind.KOSPI, KOSDAQ: ind.KOSPI }, st.prevK ?? null)
+    const q = decideRegime({ KOSPI: ind.KOSDAQ, KOSDAQ: ind.KOSDAQ }, st.prevQ ?? null)
+    if (!k.ok || !q.ok) return k.ok ? q : k
+    st.prevK = k.regime
+    st.prevQ = q.regime
+    return { ok: true, regime: ORDER.indexOf(k.regime) >= ORDER.indexOf(q.regime) ? k.regime : q.regime }
+  }
+  const r = decideRegime(ind, st.prev ?? null)
+  if (r.ok) st.prev = r.regime
+  return r
+}
+
+export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false, settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default' }) {
   const { tradingDays, series, byDay, idx, loadTo } = loadPeriod({ rawDir, loadFrom, to })
   log(`거래일 ${tradingDays.length} (${tradingDays[0]}~${tradingDays.at(-1)}) · 종목 ${series.size}`)
   const WANT = PERIOD_PLAN.D.want
@@ -147,7 +169,7 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
   const byStrategy = {} // 전략 키 → 부합 행(필터 통과 전체 · 컷 무관) — 2단계는 부합 행만 배정한다
   const daily = [] // 일 단위 평균 차(top − pool)
   const regimeDays = {}
-  let prevRegime = null
+  const regimeState = {} // 히스테리시스 이전 국면(변형별 · regimeFor 가 갱신)
   const rows = []
   for (let di = 1; di < tradingDays.length; di++) {
     const t = tradingDays[di]
@@ -155,10 +177,9 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
     // 국면 — t-1 까지의 지수 종가(장 전 08:00 과 같은 정보)
     const ind = {}
     for (const m of ['KOSPI', 'KOSDAQ']) ind[m] = indexIndicators(idx[m].slice(0, di).map((x) => x.close))
-    const r = decideRegime(ind, prevRegime)
+    const r = regimeFor(regimeMode, ind, regimeState)
     if (!r.ok) continue
     const regime = r.regime
-    prevRegime = regime
     if ((from && t < from) || (to && t > to)) continue
     regimeDays[regime] = (regimeDays[regime] ?? 0) + 1
     const act = resolveActiveStrategies({ regime }, settings, strategies)

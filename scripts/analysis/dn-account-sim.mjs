@@ -259,11 +259,11 @@ function summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, ev
 }
 
 /** 기간 하나의 원천 + 선발(설정 고정 · run() 그대로)을 모은다 — 같은 설정의 여러 mode 가 재사용한다. */
-export async function preparePeriod(P, { settings = SETTINGS, strategies = STRATEGIES } = {}) {
+export async function preparePeriod(P, { settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default' } = {}) {
   const data = loadPeriod({ rawDir: RAW_DIR, loadFrom: P.loadFrom, to: P.to })
   const picksByDay = new Map()
   await run({
-    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `dn-${P.tag}`, quiet: true, settings, strategies,
+    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `dn-${P.tag}-${regimeMode}`, quiet: true, settings, strategies, regimeMode,
     onDay: ({ t, regime, series, top, activeKeys }) => {
       if (activeKeys?.length) picksByDay.set(t, { regime, series, top })
     },
