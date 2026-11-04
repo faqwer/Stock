@@ -11,12 +11,12 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { cachePath } from '../../engine/paths.mjs'
 import { STRATEGIES } from '../seed-strategies.mjs'
+import { BT_DIR } from './bt-paths.mjs'
 import { atrExit, preparePeriod, simulate } from './dn-account-sim.mjs'
 import { PERIODS } from './l-plan-replay.mjs'
 
-const OUT_DIR = cachePath('l-backtest')
+const OUT_DIR = BT_DIR
 const scaled = (k) =>
   Object.fromEntries(
     Object.entries(STRATEGIES).map(([key, s]) => [

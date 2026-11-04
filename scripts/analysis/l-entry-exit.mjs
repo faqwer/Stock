@@ -13,12 +13,12 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { cachePath } from '../../engine/paths.mjs'
 import { paramsFor } from '../decide-regime.mjs'
+import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { run } from './l-backtest-run.mjs'
 
-const OUT_DIR = cachePath('l-backtest')
-const RAW_DIR = join(OUT_DIR, 'raw')
+const OUT_DIR = BT_DIR
+const RAW_DIR = BT_RAW
 const PERIODS = [
   { tag: 'p2016', loadFrom: '20150101', from: '20160101', to: '20191231' },
   { tag: 'p2023', loadFrom: '20231101', from: null, to: null },

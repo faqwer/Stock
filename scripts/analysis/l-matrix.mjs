@@ -15,8 +15,8 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { cachePath } from '../../engine/paths.mjs'
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
+import { BT_DIR } from './bt-paths.mjs'
 import { COST, PERIODS, evalPeriod, stat } from './l-plan-replay.mjs'
 
 const REGIMES = ['UPTREND', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND']
@@ -55,6 +55,6 @@ for (const [id, byP] of Object.entries(out.combos)) {
   byP.verdict = !enough ? 'N_SHORT' : plus ? 'CONSISTENT_PLUS' : 'NOT_REPRODUCED'
 }
 out.generatedAt = new Date().toISOString()
-writeFileSync(join(cachePath('l-backtest'), 'matrix.json'), JSON.stringify(out, null, 2))
+writeFileSync(join(BT_DIR, 'matrix.json'), JSON.stringify(out, null, 2))
 console.log('\n[판정]')
 for (const [id, byP] of Object.entries(out.combos)) console.log(`  ${id.padEnd(40)} ${byP.verdict}`)

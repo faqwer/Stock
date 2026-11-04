@@ -12,13 +12,13 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { cachePath } from '../../engine/paths.mjs'
+import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { preparePeriod, simulate } from './dn-account-sim.mjs'
 import { indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
 import { PERIODS } from './l-plan-replay.mjs'
 
-const OUT_DIR = cachePath('l-backtest')
-const RAW_DIR = join(OUT_DIR, 'raw')
+const OUT_DIR = BT_DIR
+const RAW_DIR = BT_RAW
 const VARIANTS = [
   { id: 'B', mode: 'default', label: '기준선' },
   { id: 'V1', mode: 'kospi', label: 'KOSPI 단독' },

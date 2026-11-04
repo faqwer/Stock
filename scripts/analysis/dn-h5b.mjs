@@ -11,13 +11,13 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { cachePath } from '../../engine/paths.mjs'
+import { BT_DIR, BT_RAW, BT_EXT } from './bt-paths.mjs'
 import { MIN_PRICE, isProductLike } from './l-backtest-run.mjs'
 import { configure, runAll } from './dn-h5.mjs'
 
-const OUT_DIR = cachePath('l-backtest')
-const EXT_DIR = join(OUT_DIR, 'raw-ext')
-const RAW_DIR = join(OUT_DIR, 'raw')
+const OUT_DIR = BT_DIR
+const EXT_DIR = BT_EXT
+const RAW_DIR = BT_RAW
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 const read = (p) => {
   try {

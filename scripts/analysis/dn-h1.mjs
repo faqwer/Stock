@@ -11,11 +11,11 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { cachePath } from '../../engine/paths.mjs'
+import { BT_DIR } from './bt-paths.mjs'
 import { atrExit, preparePeriod, simulate } from './dn-account-sim.mjs'
 import { PERIODS } from './l-plan-replay.mjs'
 
-const OUT_DIR = cachePath('l-backtest')
+const OUT_DIR = BT_DIR
 const VARIANTS = [
   { id: 'B', liquidN: null, atr: false },
   { id: 'V1', liquidN: 100, atr: false },

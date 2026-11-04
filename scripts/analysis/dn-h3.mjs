@@ -12,18 +12,18 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { cachePath } from '../../engine/paths.mjs'
 import { floorToTick } from '../../engine/pricing.mjs'
 import { matchesCandidate } from '../../engine/strategyRules.mjs'
 import { PERIOD_PLAN } from '../fetch-candles.mjs'
 import { rowFromCandles } from '../screen-candidates.mjs'
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
+import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { preparePeriod, simulate } from './dn-account-sim.mjs'
 import { MAX_PRICE, MIN_PRICE, PER_MARKET_POOL, hasJump, indexIndicators, isProductLike, loadPeriod, regimeFor } from './l-backtest-run.mjs'
 import { PERIODS } from './l-plan-replay.mjs'
 
-const OUT_DIR = cachePath('l-backtest')
-const RAW_DIR = join(OUT_DIR, 'raw')
+const OUT_DIR = BT_DIR
+const RAW_DIR = BT_RAW
 const KEY = 'rsi2-pullback'
 const LIMIT = 15
 const LIQUID_N = 100

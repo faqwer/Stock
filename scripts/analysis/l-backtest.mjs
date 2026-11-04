@@ -27,20 +27,20 @@
  * ──────────────────────────────────────────────────────────────────────────
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
  */
+import { BT_DIR, BT_RAW, BT_EXT } from './bt-paths.mjs'
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { httpTimeoutMs } from '../../engine/httpTimeout.mjs'
-import { cachePath } from '../../engine/paths.mjs'
 
 const BASE = 'https://data-dbg.krx.co.kr/svc/apis'
 const TIMEOUT_MS = httpTimeoutMs('KRX_TIMEOUT_MS', 15_000)
-const OUT_DIR = cachePath('l-backtest')
-const RAW_DIR = join(OUT_DIR, 'raw')
+const OUT_DIR = BT_DIR
+const RAW_DIR = BT_RAW
 // DN-1 H5b — `--ext`: 주식 2서비스만 · 추가 필드(시가총액·상장주식수·등락률·대비) · 별도 폴더(기존 raw 는 1~6회차·DN-1 재현용으로 불변)
 const EXT = process.argv.includes('--ext')
-const EXT_DIR = join(OUT_DIR, 'raw-ext')
+const EXT_DIR = BT_EXT
 const SVC = {
   KOSPI: 'sto/stk_bydd_trd',
   KOSDAQ: 'sto/ksq_bydd_trd',

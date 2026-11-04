@@ -26,16 +26,16 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { cachePath } from '../../engine/paths.mjs'
 import { ceilToTick, floorToTick } from '../../engine/pricing.mjs'
 import { strategyToParams } from '../../engine/state.mjs'
 import { strategyRules } from '../../engine/strategyRules.mjs'
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
+import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { loadPeriod, run } from './l-backtest-run.mjs'
 import { PERIODS, fillOf, planDay } from './l-plan-replay.mjs'
 
-const OUT_DIR = cachePath('l-backtest')
-const RAW_DIR = join(OUT_DIR, 'raw')
+const OUT_DIR = BT_DIR
+const RAW_DIR = BT_RAW
 const START_EQUITY = 100_000_000
 const JUMP = 0.31
 const argv = process.argv.slice(2)

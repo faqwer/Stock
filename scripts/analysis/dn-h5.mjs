@@ -12,11 +12,11 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { cachePath } from '../../engine/paths.mjs'
+import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { MIN_PRICE, avgValue20, hasJump, isProductLike, loadPeriod } from './l-backtest-run.mjs'
 
-const OUT_DIR = cachePath('l-backtest')
-const RAW_DIR = join(OUT_DIR, 'raw')
+const OUT_DIR = BT_DIR
+const RAW_DIR = BT_RAW
 const START = 100_000_000
 const JUMP = 0.31
 export const PERIODS = [
