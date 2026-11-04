@@ -10,6 +10,7 @@
 
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { cachePath } from '../../engine/paths.mjs'
 import { MIN_PRICE, avgValue20, hasJump, isProductLike, loadPeriod } from './l-backtest-run.mjs'
@@ -18,16 +19,22 @@ const OUT_DIR = cachePath('l-backtest')
 const RAW_DIR = join(OUT_DIR, 'raw')
 const START = 100_000_000
 const JUMP = 0.31
-const PERIODS = [
+export const PERIODS = [
   { tag: 'p2016', loadFrom: '20150101', from: '20160101', to: '20191231' },
   { tag: 'p2020', loadFrom: '20190101', from: '20200101', to: '20231031' },
   { tag: 'p2023', loadFrom: '20221101', from: '20231101', to: null },
 ]
 export const dbg = []
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
+// H5b — 데이터 정합성 설정(종목군·분수 주식). 기본값 = H5 그대로.
+const CFG = { universe: valueUniverse, fractional: false }
+export function configure(cfg) {
+  Object.assign(CFG, cfg)
+}
+const universe = (...a) => CFG.universe(...a)
 
-/** t-1(y) 기준 종목군 — 시장별 20일 평균 거래대금 상위 n. */
-function universe(byDay, series, y, markets, n) {
+/** t-1(y) 기준 종목군 — 시장별 20일 평균 거래대금 상위 n(H5). H5b 는 configure() 로 시가총액 종목군을 넣는다. */
+function valueUniverse(byDay, series, y, markets, n) {
   const out = []
   for (const m of markets) {
     const ok = byDay.get(y)[m].filter(([tk, name, , , , c, v]) => /^\d{6}$/.test(tk) && !isProductLike(name) && fin(c) && c >= MIN_PRICE && fin(v) && v > 0)
@@ -115,8 +122,9 @@ function simulate(data, P, variant, cost) {
         const s = series.get(tk)
         const px = openOf(s)
         if (!px) continue
-        const qty = Math.floor(per / px)
-        if (qty < 1 || qty * px > cash) continue
+        // H5b 분수 근사 — 슬롯 몫(현금 한도 안)만큼 산다 · H5 = 정수 주식 · 현금 부족 = 건너뜀
+        const qty = CFG.fractional ? Math.min(per, cash) / px : Math.floor(per / px)
+        if (CFG.fractional ? qty * px < 1 : qty < 1 || qty * px > cash) continue
         cash -= qty * px
         hold.set(tk, { s, qty, avg: px, day: t })
       }
@@ -204,9 +212,10 @@ const VARIANTS = {
 }
 
 const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
+export function runAll(load, outName) {
 const out = { generatedAt: null, runs: {} }
 for (const P of PERIODS) {
-  const data = loadPeriod({ rawDir: RAW_DIR, loadFrom: P.loadFrom, to: P.to })
+  const data = load(P)
   for (const [id, V] of Object.entries(VARIANTS)) {
     for (const cost of [0.0025, 0.0035]) {
       const r = simulate(data, P, V, cost)
@@ -224,5 +233,11 @@ for (const id of ['M1', 'M2', 'M3', 'M4']) {
   out.verdict[id] = pass ? 'PASS' : better ? 'RELATIVE' : 'NOT_REPRODUCED'
 }
 out.generatedAt = new Date().toISOString()
-writeFileSync(join(OUT_DIR, 'dn-h5.json'), JSON.stringify(out, null, 2))
+writeFileSync(join(OUT_DIR, outName), JSON.stringify(out, null, 2))
 console.log('\n[판정]', JSON.stringify(out.verdict))
+return out
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runAll((P) => loadPeriod({ rawDir: RAW_DIR, loadFrom: P.loadFrom, to: P.to }), 'dn-h5.json')
+}

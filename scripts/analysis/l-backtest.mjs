@@ -28,7 +28,7 @@
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
  */
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { httpTimeoutMs } from '../../engine/httpTimeout.mjs'
@@ -38,6 +38,9 @@ const BASE = 'https://data-dbg.krx.co.kr/svc/apis'
 const TIMEOUT_MS = httpTimeoutMs('KRX_TIMEOUT_MS', 15_000)
 const OUT_DIR = cachePath('l-backtest')
 const RAW_DIR = join(OUT_DIR, 'raw')
+// DN-1 H5b — `--ext`: 주식 2서비스만 · 추가 필드(시가총액·상장주식수·등락률·대비) · 별도 폴더(기존 raw 는 1~6회차·DN-1 재현용으로 불변)
+const EXT = process.argv.includes('--ext')
+const EXT_DIR = join(OUT_DIR, 'raw-ext')
 const SVC = {
   KOSPI: 'sto/stk_bydd_trd',
   KOSDAQ: 'sto/ksq_bydd_trd',
@@ -52,7 +55,8 @@ const num = (v) => {
   return Number.isFinite(n) ? n : null
 }
 const ymd = (d) => d.toISOString().slice(0, 10).replaceAll('-', '')
-const rawFile = (svc, day) => join(RAW_DIR, `${svc}-${day}.json`)
+const rawFile = (svc, day) => join(EXT ? EXT_DIR : RAW_DIR, `${svc}-${day}.json`)
+const oldRaw = (svc, day) => join(RAW_DIR, `${svc}-${day}.json`)
 
 // ── 백필 ────────────────────────────────────────────────────────────────
 /** 하루·서비스 1건. 저장은 압축 행(종목 [코드,이름,시,고,저,종,거래량,거래대금] · 지수 {close}). 0행 = 휴장 → `[]` 저장. */
@@ -89,6 +93,8 @@ async function fetchOne(svc, day, key) {
       num(r.TDD_CLSPRC),
       num(r.ACC_TRDVOL),
       num(r.ACC_TRDVAL),
+      // --ext: [8] 시가총액 [9] 상장주식수 [10] 등락률(%) [11] 대비 — 등락률·대비는 KRX 기준가(권리락·분할 반영) 대비라 수정 수익률의 원천
+      ...(EXT ? [num(r.MKTCAP), num(r.LIST_SHRS), num(r.FLUC_RT), num(r.CMPPREVDD_PRC)] : []),
     ])
   }
   writeFileSync(rawFile(svc, day), JSON.stringify(out))
@@ -96,11 +102,18 @@ async function fetchOne(svc, day, key) {
 }
 
 async function backfill(from, to, key) {
-  mkdirSync(RAW_DIR, { recursive: true })
+  mkdirSync(EXT ? EXT_DIR : RAW_DIR, { recursive: true })
   const jobs = []
   for (let d = new Date(`${from.slice(0, 4)}-${from.slice(4, 6)}-${from.slice(6)}T00:00:00Z`); ymd(d) <= to; d.setUTCDate(d.getUTCDate() + 1)) {
     const w = d.getUTCDay()
     if (w === 0 || w === 6) continue
+    if (EXT) {
+      // 휴장일은 기존 raw 가 이미 안다(0행 파일) — 한도 절약. 기존 raw 가 없는 날은 받아 본다.
+      const o = oldRaw('KOSPI', ymd(d))
+      if (existsSync(o) && readFileSync(o, 'utf8') === '[]') continue
+      for (const svc of ['KOSPI', 'KOSDAQ']) if (!existsSync(rawFile(svc, ymd(d)))) jobs.push([svc, ymd(d)])
+      continue
+    }
     for (const svc of Object.keys(SVC)) if (!existsSync(rawFile(svc, ymd(d)))) jobs.push([svc, ymd(d)])
   }
   // KRX 인증키 한도 10,000회/일(약관 §8④) — 하루 몫을 넘기지 않게 이번 실행의 상한을 둔다(남은 건 다음 실행이 캐시를 건너뛰고 잇는다)
