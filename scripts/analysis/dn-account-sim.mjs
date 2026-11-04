@@ -265,12 +265,26 @@ function summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, ev
   }
 }
 
+/** ATR20 청산선(DN-1 H2 V4 · H1 V3·V4 공유) — ATR·기준가를 모르면 그 후보를 버린다(지어내지 않는다). */
+export function atrExit(c) {
+  const ref = c.entry?.splits?.[0]?.price
+  const a = c._ind?.atr20
+  if (!(ref > 0) || !(a > 0)) return null
+  const stop = floorToTick(ref - 2 * a, c.market)
+  if (!(stop > 0) || stop >= ref) return null
+  return {
+    ...c,
+    stopLoss: { ...c.stopLoss, price: stop },
+    takeProfit: [{ ...c.takeProfit[0], price: ceilToTick(ref + 3 * a, c.market) }, { ...c.takeProfit[1], price: ceilToTick(ref + 6 * a, c.market) }],
+    trailingStop: { ...c.trailingStop, trailPct: ((1.5 * a) / ref) * 100 },
+  }
+}
 /** 기간 하나의 원천 + 선발(설정 고정 · run() 그대로)을 모은다 — 같은 설정의 여러 mode 가 재사용한다. */
-export async function preparePeriod(P, { settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default' } = {}) {
+export async function preparePeriod(P, { settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default', liquidN = null } = {}) {
   const data = loadPeriod({ rawDir: RAW_DIR, loadFrom: P.loadFrom, to: P.to })
   const picksByDay = new Map()
   await run({
-    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `dn-${P.tag}-${regimeMode}`, quiet: true, settings, strategies, regimeMode,
+    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `dn-${P.tag}-${regimeMode}${liquidN ? `-liq${liquidN}` : ''}`, quiet: true, settings, strategies, regimeMode, liquidN,
     onDay: ({ t, regime, series, top, activeKeys }) => {
       if (activeKeys?.length) picksByDay.set(t, { regime, series, top })
     },

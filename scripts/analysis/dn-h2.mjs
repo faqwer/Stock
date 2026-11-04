@@ -12,9 +12,8 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { cachePath } from '../../engine/paths.mjs'
-import { ceilToTick, floorToTick } from '../../engine/pricing.mjs'
 import { STRATEGIES } from '../seed-strategies.mjs'
-import { preparePeriod, simulate } from './dn-account-sim.mjs'
+import { atrExit, preparePeriod, simulate } from './dn-account-sim.mjs'
 import { PERIODS } from './l-plan-replay.mjs'
 
 const OUT_DIR = cachePath('l-backtest')
@@ -27,20 +26,6 @@ const scaled = (k) =>
         : { ...s, stop_loss_pct: s.stop_loss_pct * k, take_profit_1_pct: s.take_profit_1_pct * k, take_profit_2_pct: s.take_profit_2_pct * k, trailing_stop_pct: s.trailing_stop_pct * k },
     ]),
   )
-/** V4 — 기준가 기준 ATR20 청산선. ATR·기준가를 모르면 그 후보를 버린다(지어내지 않는다). */
-function atrExit(c) {
-  const ref = c.entry?.splits?.[0]?.price
-  const a = c._ind?.atr20
-  if (!(ref > 0) || !(a > 0)) return null
-  const stop = floorToTick(ref - 2 * a, c.market)
-  if (!(stop > 0) || stop >= ref) return null
-  return {
-    ...c,
-    stopLoss: { ...c.stopLoss, price: stop },
-    takeProfit: [{ ...c.takeProfit[0], price: ceilToTick(ref + 3 * a, c.market) }, { ...c.takeProfit[1], price: ceilToTick(ref + 6 * a, c.market) }],
-    trailingStop: { ...c.trailingStop, trailPct: ((1.5 * a) / ref) * 100 },
-  }
-}
 const VARIANTS = [
   { id: 'B', strategies: STRATEGIES, stale: true },
   { id: 'V1', strategies: scaled(2), stale: true },

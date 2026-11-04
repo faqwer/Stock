@@ -100,6 +100,15 @@ export function indexIndicators(closesAsc) {
   return { priceVsMA20Pct: pct(m20), priceVsMA60Pct: pct(m60), aboveMA20Days: daysAbove(20), aboveMA60Days: daysAbove(60), sampleCandles: closes.length }
 }
 
+/** t-1(y) 까지 20봉 평균 거래대금(종가×거래량 근사). 20봉 미만·시계열 없음 = -1. */
+export function avgValue20(s, y) {
+  const yi = s?.at.get(y)
+  if (yi === undefined || yi < 19) return -1
+  let sum = 0
+  for (let k = yi - 19; k <= yi; k++) sum += s.bars[k].close * s.bars[k].volume
+  return sum / 20
+}
+
 export const hasJump = (bars) => bars.some((b, i) => i > 0 && Math.abs(b.close / bars[i - 1].close - 1) > JUMP)
 
 /** t 시가 진입 성과 — retH: t+H-1 종가 · exit: 국면 손절/1차 익절 선착(같은 봉 = 손절) · 창 HOLD_MAX. null = 데이터 부족·권리 이벤트. */
@@ -161,7 +170,7 @@ export function regimeFor(mode, ind, st) {
   return r
 }
 
-export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false, settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default' }) {
+export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false, settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default', liquidN = null }) {
   const { tradingDays, series, byDay, idx, loadTo } = loadPeriod({ rawDir, loadFrom, to })
   log(`거래일 ${tradingDays.length} (${tradingDays[0]}~${tradingDays.at(-1)}) · 종목 ${series.size}`)
   const WANT = PERIOD_PLAN.D.want
@@ -189,11 +198,18 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
     // 풀 — t-1 KRX 거래량 상위 30/시장
     const pool = []
     for (const m of ['KOSPI', 'KOSDAQ']) {
-      const top = byDay
+      const ok = byDay
         .get(y)
         [m].filter(([tk, name, , , , c, v]) => /^\d{6}$/.test(tk) && !isProductLike(name) && fin(c) && c >= MIN_PRICE && c <= MAX_PRICE && fin(v) && v > 0)
-        .sort((a, b) => b[6] - a[6])
-        .slice(0, PER_MARKET_POOL)
+      // DN-1 H1 — liquidN 이면 t-1 까지 20거래일 평균 거래대금(종가×거래량 근사) 상위 N. null = 현행(DM 규칙 · 1~6회차 불변)
+      const top = liquidN
+        ? ok
+            .map((row) => [row, avgValue20(series.get(row[0]), y)])
+            .filter((x) => x[1] > 0)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, liquidN)
+            .map((x) => x[0])
+        : ok.sort((a, b) => b[6] - a[6]).slice(0, PER_MARKET_POOL)
       for (const [tk, name, , , , c, v, val] of top) pool.push({ ticker: tk, name, market: m, price: c, volumeShares: v, tradeValueRaw: val })
     }
     const enriched = []
