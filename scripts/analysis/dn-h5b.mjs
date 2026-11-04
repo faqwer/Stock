@@ -70,7 +70,7 @@ export function loadExt(P) {
 }
 
 /** t-1(y) 시가총액 상위 n(시장별) — 이름 필터 · 원가격 ≥ 3,000. */
-function mcapUniverse(byDay, series, y, markets, n) {
+export function mcapUniverse(byDay, series, y, markets, n) {
   const out = []
   for (const m of markets) {
     const ok = byDay.get(y)[m].filter(([tk, name, , , , c, v, , mc]) => /^\d{6}$/.test(tk) && !isProductLike(name) && fin(c) && c >= MIN_PRICE && fin(v) && v > 0 && fin(mc) && mc > 0)
