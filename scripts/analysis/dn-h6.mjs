@@ -11,6 +11,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { REGIME_MULTIPLIER } from '../../engine/state.mjs'
 import { BT_DIR } from './bt-paths.mjs'
@@ -148,6 +149,11 @@ function simulate(d, P, V, cost) {
   }
 }
 
+export { simulate }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main()
+
+function main() {
 const VARIANTS = { C1: { n: 10, mode: 'full' }, C2: { n: 30, mode: 'full' }, C3: { n: 30, mode: 'regime' }, C4: { n: 30, mode: 'ma200' } }
 const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
 let B = null
@@ -178,3 +184,4 @@ for (const id of Object.keys(VARIANTS)) {
 out.generatedAt = new Date().toISOString()
 writeFileSync(join(BT_DIR, 'dn-h6.json'), JSON.stringify(out, null, 2))
 console.log('\n[판정]', JSON.stringify(out.verdict))
+}
