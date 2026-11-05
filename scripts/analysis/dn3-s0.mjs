@@ -27,7 +27,7 @@ const SHRINK_MULT = 0.5
 const SHRINK_TRIGGER = 1.2
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
-function simulate(d, P, lvl, cost, { start = 100_000_000, integer = false } = {}) {
+function simulate(d, P, lvl, cost, { start = 100_000_000, integer = false, full = false } = {}) {
   const { tradingDays, series, byDay, idx } = d
   const regimeAt = new Map()
   const st = {}
@@ -104,9 +104,10 @@ function simulate(d, P, lvl, cost, { start = 100_000_000, integer = false } = {}
         shrinks++
       }
     }
-    // ② 월초 재조정
-    if (ordinal === 1) {
-      if (lvl === 0) {
+    // ② 월초 재조정 — full(Part A-2): 재조정일 = A0(1일차) 또는 1~5거래일 첫 비-DOWNTREND 날(lvl≥2)
+    const fullDay = full && !bought && (lvl < 2 ? ordinal === 1 : ordinal <= ORD_MAX && regimeAt.get(t) && regimeAt.get(t) !== 'DOWNTREND')
+    if ((ordinal === 1 && lvl === 0) || fullDay) {
+      {
         // H6 C2 와 같은 전 종목 재조정
         let value = cash
         for (const h of hold.values()) value += h.qty * (openOf(h.s) ?? lastClose(h.s, di - 1) ?? 0)
@@ -119,20 +120,27 @@ function simulate(d, P, lvl, cost, { start = 100_000_000, integer = false } = {}
           const cur = (hold.get(tk)?.qty ?? 0) * o
           const delta = value * (snap.get(tk) ?? 0) - cur
           if (delta < 0) sell(tk, -delta / o, o)
-          else if (delta > 0) buys.push([tk, s, o, delta])
+          else if (delta > 0) {
+            if (full && lvl >= 3 && stoppedThisMonth.has(tk)) continue
+            const pc = lastClose(s, di - 1)
+            if (full && lvl >= 2 && pc && Math.abs(o / pc - 1) > GAP) continue
+            buys.push([tk, s, o, delta])
+          }
         }
         const need = buys.reduce((a, b) => a + b[3] * (1 + cost / 2), 0)
         const k = need > cash ? cash / need : 1
         for (const [tk, s, o, delta] of buys) {
           const amt = delta * k
-          const h = hold.get(tk) ?? { s, qty: 0, entry: o, stop: null }
+          const h = hold.get(tk) ?? { s, qty: 0, entry: o, stop: full && lvl >= 3 ? o * (1 + STOP) : null, day: t }
           h.qty += amt / o
           hold.set(tk, h)
           cash -= amt * (1 + cost / 2)
           traded += amt
         }
         bought = true
-      } else {
+      }
+    } else if (ordinal === 1 && !full) {
+      {
         for (const tk of [...hold.keys()]) {
           if (snap.has(tk)) continue
           const o = openOf(hold.get(tk).s)
@@ -141,7 +149,7 @@ function simulate(d, P, lvl, cost, { start = 100_000_000, integer = false } = {}
       }
     }
     // ③ 편입분 매수(A1: 첫 거래일 · A2+: 1~5거래일 첫 비-DOWNTREND 날 1회)
-    const buyDay = lvl === 1 ? ordinal === 1 : lvl >= 2 && ordinal <= ORD_MAX && regimeAt.get(t) && regimeAt.get(t) !== 'DOWNTREND'
+    const buyDay = full ? false : lvl === 1 ? ordinal === 1 : lvl >= 2 && ordinal <= ORD_MAX && regimeAt.get(t) && regimeAt.get(t) !== 'DOWNTREND'
     if (lvl >= 1 && !bought && buyDay) {
       bought = true
       const eq = equityPrev()
@@ -212,21 +220,23 @@ try {
 } catch {
   B = null
 }
-const LEVELS = [0, 1, 2, 3, 4]
+const FULL = process.argv.includes('--full')
+const LEVELS = FULL ? [2, 3, 4] : [0, 1, 2, 3, 4]
+const TAG = FULL ? 'F' : 'A'
 const out = { generatedAt: null, runs: {} }
 for (const P of PERIODS) {
   const d = loadExt(P)
   for (const lvl of LEVELS) {
     for (const cost of [0.0025, 0.0035]) {
-      const r = simulate(d, P, lvl, cost)
-      const key = `${P.tag}|A${lvl}|${(cost * 100).toFixed(2)}`
+      const r = simulate(d, P, lvl, cost, { full: FULL })
+      const key = `${P.tag}|${TAG}${lvl}|${(cost * 100).toFixed(2)}`
       out.runs[key] = r
       console.log(`[${key}] 총 ${pc(r.total)} · 연 ${pc(r.cagr)} · MDD ${pc(r.mdd)} · 노출 ${pc(r.exposure)} · 회전 ${r.turnover.toFixed(2)} · 손절 ${r.stops} · 축소 ${r.shrinks} · 매수0 ${r.noBuyMonths}/${r.months}달 · KOSPI ${pc(r.kospi)} (MDD ${pc(r.kospiMdd)}) · B ${pc(B?.[`${P.tag}|보수|0.35`]?.total)}`)
     }
   }
   for (const start of [30_000_000, 100_000_000]) {
-    const r = simulate(d, P, 4, 0.0035, { start, integer: true })
-    const key = `${P.tag}|A4-int-${start / 1e6}M|0.35`
+    const r = simulate(d, P, 4, 0.0035, { start, integer: true, full: FULL })
+    const key = `${P.tag}|${TAG}4-int-${start / 1e6}M|0.35`
     out.runs[key] = r
     console.log(`[${key}] 총 ${pc(r.total)} · MDD ${pc(r.mdd)} · 노출 ${pc(r.exposure)}`)
   }
@@ -236,9 +246,16 @@ const track = (id) => PERIODS.every((P) => {
   const b = B?.[`${P.tag}|보수|0.35`]
   return b && v.total >= v.kospi - 0.1 && v.mdd >= v.kospiMdd - 0.05 && v.total > b.total
 })
-out.verdict = Object.fromEntries(LEVELS.map((l) => [`A${l}`, track(`A${l}`)]))
-out.verdict.OPS_TRACK = out.verdict.A4
-out.verdict.firstBreak = LEVELS.slice(1).find((l) => !out.verdict[`A${l}`]) ?? null
+out.verdict = Object.fromEntries(LEVELS.map((l) => [`${TAG}${l}`, track(`${TAG}${l}`)]))
+out.verdict.OPS_TRACK = out.verdict[`${TAG}4`]
+out.verdict.firstBreak = (FULL ? LEVELS : LEVELS.slice(1)).find((l) => !out.verdict[`${TAG}${l}`]) ?? null
+if (FULL) {
+  out.verdict.RISK_CUT_F4_vs_F2 = PERIODS.every((P) => {
+    const f4 = out.runs[`${P.tag}|F4|0.35`]
+    const f2 = out.runs[`${P.tag}|F2|0.35`]
+    return f4.mdd >= f2.mdd + 0.03 && f4.total >= f2.total - 0.15
+  })
+}
 out.generatedAt = new Date().toISOString()
-writeFileSync(join(BT_DIR, 'dn3-s0.json'), JSON.stringify(out, null, 2))
+writeFileSync(join(BT_DIR, FULL ? 'dn3-s0-full.json' : 'dn3-s0.json'), JSON.stringify(out, null, 2))
 console.log('\n[판정]', JSON.stringify(out.verdict))
