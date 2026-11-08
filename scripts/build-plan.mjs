@@ -51,10 +51,10 @@ import {
   strategyToParams,
   writeJSON,
 } from '../engine/state.mjs'
+import { coreTargetQty, coreTargetWeights } from '../engine/coreIndex.mjs'
 import {
   appendMonthlyTrackLog,
   CORE_STRATEGY_KEY,
-  coreRebalanceVerdict,
   loadCoreSnapshot,
   planCoreCandidate,
   TOP_N,
@@ -591,15 +591,6 @@ export function freeSlots({ regimeMaxPositions, coreMaxPositions, holdings }) {
   }
 }
 
-/**
- * 월간 보유 종목당 예산 = 월간 보유 예산 ÷ 월간 보유 상한 (BY R4-1 · 판정 4).
- * 상한이 `1~TOP_N` 정수가 아니면 `null` — 0 나누기·NaN 을 만들지 않고 코어 루프에 들어가지 않는다.
- */
-export function corePerNameBudgetKRW(coreBudgetKRW, coreMaxPositions) {
-  if (!Number.isInteger(coreMaxPositions) || coreMaxPositions < 1 || coreMaxPositions > TOP_N) return null
-  return Math.floor(coreBudgetKRW / coreMaxPositions)
-}
-
 /** 코어 보유 시세의 1차 소스(`positions.lastPrice`)를 신선하다고 볼 기준 시각 (KST). */
 export const CORE_QUOTE_FRESH_FROM_KST = '08:30'
 
@@ -824,6 +815,9 @@ export const PLAN_SKIP_REASON = Object.freeze({
   CORE_SAME_PLAN: '같은 계획의 월간 보유 후보',
   REGIME_MAX_POSITIONS: '국면 포지션 상한',
   CORE_MAX_POSITIONS: '월간 보유 상한',
+  // DN-3 C-2 — 월간 보유 재조정. 생략(목표 산출 불가·같은 종목 다중 포지션·수량 손상·미체결 주문 중) · 진입 창 밖(전일 종가 ±5%).
+  CORE_REBALANCE_SKIP: '월간 보유 재조정 생략',
+  CORE_GAP: '월간 보유 진입 창 밖(전일 종가 ±5%)',
   BUDGET_INVALID: '예산 이상',
   BUDGET_SHORT: '예산 잔액 부족',
   SESSION_NOT_CONFIRMED: '정규장 미확인(휴장 의심·조회 실패)',
@@ -1440,11 +1434,13 @@ async function main() {
     coreMaxPositions: capitalPlan.coreMaxPositions,
     holdings,
   })
-  if (!(satSlots > 0) && !(capitalPlan.coreBudgetKRW > 0 && coreSlots > 0)) {
-    emptyPlan(
-      `빈 슬롯 없음 (단기 매매 상한 ${capitalPlan.regimeMaxPositions} / 보유 ${satHeld} · ` +
-        `월간 보유 상한 ${capitalPlan.coreMaxPositions} / 보유 ${coreHeld})`,
-    )
+  // DN-3 C-2 — 월간 보유 재조정은 빈 슬롯이 아니라 스냅샷이 연다(목표 밖 보유를 팔고 목표 비중으로 맞춘다 ·
+  //   보유가 상한을 채워도 돈다). 그래서 단기 매매 슬롯이 0 이면 스냅샷을 본 뒤에 끝낸다(아래 6.6).
+  const slotsFullText =
+    `빈 슬롯 없음 (단기 매매 상한 ${capitalPlan.regimeMaxPositions} / 보유 ${satHeld} · ` +
+    `월간 보유 상한 ${capitalPlan.coreMaxPositions} / 보유 ${coreHeld})`
+  if (!(satSlots > 0) && !(capitalPlan.coreBudgetKRW > 0)) {
+    emptyPlan(slotsFullText)
     return
   }
 
@@ -1467,31 +1463,11 @@ async function main() {
     // ③ §4.1 신설 필드. apply-plan 이 이 값 ↔ CORE_FORCED_REBALANCE warning 을 양방향으로 본다.
     capitalPlan.forcedRebalance = true
   }
-  // 6.6) 후보 CA R5 — 월간 보유 탈락 매도가 끝나기 전에는 그 세대의 신규 월간 보유 편성을 열지 않는다(Q2 (A)).
-  //      매도 전에 사면 ㈀ 탈락 보유가 자리·예산을 점유한 채 일부만 편성되고 ㈁ 그 계획이 소비를 찍어
-  //      **남은 자리가 그 달 내내 빈다.** 보류하면 코어 후보 0 → `coreScoring` 미기록 → apply-plan 이 소비를
-  //      찍지 않는다 → 다음 거래일 재시도(재시도 창 규약 그대로). 매수만 늦출 뿐 매도·손절 무접촉 ·
-  //      단기 매매 편성은 그대로 진행한다. 판정은 재배치와 같은 `coreRebalanceVerdict` 한 벌이고
-  //      비교 문서는 `loadCoreSnapshot` 결과로 만든다(⛔ 스냅샷 파일을 두 번째로 읽지 마라).
-  let coreRebalancePending = []
-  if (monthly.coreScoring) {
-    const S = {
-      monthKey: monthly.coreScoring.monthKey,
-      coreScoring: monthly.coreScoring,
-      scored: monthly.top,
-      forcedRebalance: monthly.forcedRebalance,
-    }
-    coreRebalancePending = holdings.filter((p) => coreRebalanceVerdict(p, S) === 'OUT')
-  }
-  if (coreRebalancePending.length > 0) {
-    warnings.push({
-      code: 'CORE_REBALANCE_PENDING',
-      severity: 'warn',
-      message:
-        '월간 보유 탈락 종목 매도가 끝나지 않아 오늘 신규 월간 보유 편성을 보류한다 — ' +
-        coreRebalancePending.map((p) => String(p.ticker)).join(', '),
-      at: nowIso,
-    })
+  // 6.6) 후보 CA R5 의 편성 보류(탈락 보유가 남은 날 신규 월간 보유를 열지 않는다)는 DN-3 C-2 가 흡수했다 —
+  //      재조정이 같은 계획에서 탈락분을 목표 0주로 팔고, 데몬이 **매도 체결 확인 뒤에만** 매수한다(`coreSellsOutstanding`).
+  if (!(satSlots > 0) && monthly.top.length === 0) {
+    emptyPlan(slotsFullText)
+    return
   }
 
   const raw = readJSON(candPath)
@@ -1549,34 +1525,55 @@ async function main() {
     return session.verdict === 'LIVE'
   }
 
-  // 7-C) 코어 후보 (③ §4.1~4.5) — 새틀라이트보다 **먼저** 담는다. 입력 순서가 곧 우선순위이고
-  //      (`allocateCandidates`), 코어는 월 1회 확정되는 전략 배분이라 그날의 스크리너 후보에
-  //      자리를 내주면 배분 자체가 성립하지 않는다.
-  //      **이미 보유 중인 코어는 후보 대상이 아니다** — 그 몫은 `coreReservedByHoldings` 가
-  //      이미 상한에서 빼 두었다(② §11-D-1).
-  //      BX — 코어 예산 0(비율 미설정 · `SETTINGS_UNSET`)이면 `planCoreCandidate` 가 전부 버리는 게
-  //      루프 전에 확정이다. 돌면 종목마다 KIS 헛조회(guest 칸) + "가격선 산출 거부" 집계만 남는다.
-  //      BY — 월간 보유 빈 슬롯이 0 이어도 들어가지 않는다(KIS 0건).
-  // BY R4-1 — 종목당 예산 = 코어 몫 ÷ 월간 보유 상한(판정 4). 상한이 손상이면 null → 루프에 들어가지 않는다.
-  // 상한(`coreNewEntryCapKRW`)은 `allocateCandidates` 가 따로 자른다.
-  const perName = corePerNameBudgetKRW(capitalPlan.coreBudgetKRW, capitalPlan.coreMaxPositions)
-  // 후보 CA — 탈락 보유가 남은 날은 들어가지 않는다(위 6.6 · 코어 KIS 0건).
-  if (coreRebalancePending.length === 0 && monthly.top.length > 0 && capitalPlan.coreBudgetKRW > 0 && coreSlots > 0 && perName !== null) {
-    for (const s of monthly.top) {
-      // 빈 슬롯을 넘겨 시세를 받아도 `allocateCandidates` 가 어차피 자른다 — 그만큼이
-      // 데몬과 나눠 쓰는 KIS 예산(BG-2 임대 guest 칸)을 잡아먹는 호출이다(새틀라이트 루프와 같은 규칙).
-      // 이 루프 앞에서 `priced` 는 비어 있다 — 길이가 곧 이 루프가 담은 코어 수다.
-      if (priced.length >= coreSlots) break
-      const ticker = String(s.ticker)
-      if (held.has(ticker)) {
-        pushSkip(skipped, reasons, 'HELD', `${ticker} 코어 보유 중`)
+  // 7-C) 월간 보유 재조정 (DN-3 C-2 · ③ §4.1~4.5) — 새틀라이트보다 **먼저** 담는다(입력 순서 = 우선순위).
+  //      스냅샷이 열린 날(1~5번째 거래일 중 첫 비-하락장 · `loadCoreSnapshot` 이 판정) **전 종목**을 목표 비중으로 맞춘다:
+  //      목표 = 시총 상위 N(`settings.core_max_positions`) · 시총가중 · 종목당 20% 상한(`coreTargetWeights` 1벌) ·
+  //      목표 수량 = floor(코어 상한 × 비중 ÷ 당일 시가). 보유 > 목표 → 매도(전량·부분 · 데몬이 `coreRebalance.items` 로 판다) ·
+  //      보유 < 목표 → 매수 후보(`rebalance` 수량 · 데몬이 매도 체결 확인 뒤에만 산다). 목표 밖 보유(옛 팩터 종목 포함)는 목표 0주다.
+  //      - 기준가 = **당일 시가**(`quoteIsLive` 통과 시세만 · 모르면 그 종목은 그 달 거래 없음 — 폴백 금지).
+  //      - 매수 쪽만 게이트를 지난다(공시 K · 상태 · 진입 창 ±5% · 재무 D · CS) — 걸리면 보유는 그대로(목표 = 보유), 신규는 제외.
+  //        매도는 게이트를 보지 않는다(팔 수 있었던 것을 못 팔게 하지 않는다).
+  //      - 1주 미만(목표 0주)인 목표 종목: 보유가 없으면 제외 + 사유 · 보유가 있으면 0주로 매도(수량 조정으로 메우지 않는다).
+  //      - 코어 사이클 skip(보유 시세 실패)·상한 0·상한 손상이면 들어가지 않는다(fail-closed · 코어 0건).
+  //      ★ 소비 표기는 여기서 찍지 않는다(③ §7.3.2 · 소유자는 apply-plan) — `coreScoring` 은 시세가 확정된 항목이 1건 이상일 때만 싣는다.
+  const coreItems = []
+  let coreHeldUnpriced = []
+  const coreTargets = coreTargetWeights(monthly.top, capitalPlan.coreMaxPositions)
+  if (monthly.top.length > 0 && coreTargets === null) {
+    pushSkip(skipped, reasons, 'CORE_REBALANCE_SKIP', `월간 보유 목표 산출 불가 — 상한 ${capitalPlan.coreMaxPositions} · 스냅샷 순위·시총 손상`)
+  }
+  if (coreTargets !== null && capitalPlan.coreExposureCapKRW > 0 && !capitalPlan.coreCycleSkipped) {
+    if (Number.isInteger(capitalPlan.coreMaxPositions) && capitalPlan.coreMaxPositions < TOP_N) {
+      process.stderr.write(`ℹ️ 월간 보유 상한 ${capitalPlan.coreMaxPositions} — 시총 상위 ${capitalPlan.coreMaxPositions}종목만 목표로 잡는다(전체 ${TOP_N} · GUI 전략 탭)\n`)
+    }
+    const coreHoldings = holdings.filter((p) => positionBucket(p) === 'core')
+    const targetBy = new Map(coreTargets.map((t) => [t.ticker, t]))
+    const names = [...new Set([...coreTargets.map((t) => t.ticker), ...coreHoldings.map((p) => String(p.ticker))])]
+    for (const ticker of names) {
+      const t = targetBy.get(ticker) ?? null
+      const mine = coreHoldings.filter((p) => String(p.ticker) === ticker)
+      const h = mine[0] ?? null
+      // 이름은 표시 전용 — 스냅샷(KRX)·보유 기록 둘 다 없으면 티커(apply-plan 이 이름 누락을 계획 전체 거부한다 · 지어낸 이름 금지).
+      const name = t?.name || h?.name || ticker
+      if (mine.length > 1) {
+        pushSkip(skipped, reasons, 'CORE_REBALANCE_SKIP', `${ticker} 월간 보유 포지션 ${mine.length}건 — 재조정 생략(보유 기록 확인)`)
         continue
       }
-      // 후보 K R4-3 — 코어도 우회하지 않는다(Q4). 시세 조회 전이라 KIS 1건이 준다.
-      const coreDisc = await disclosureFlag(ticker, s.name, '코어 ')
-      if (coreDisc) {
+      if (h && !(Number.isInteger(h.qty) && h.qty > 0)) {
+        pushSkip(skipped, reasons, 'CORE_REBALANCE_SKIP', `${ticker} 월간 보유 수량 이상 (${h.qty}) — 재조정 생략`)
         continue
       }
+      if (h?.pendingOrder) {
+        pushSkip(skipped, reasons, 'CORE_REBALANCE_SKIP', `${ticker} 미체결 주문 중 — 이번 달 재조정 생략`)
+        continue
+      }
+      if (!h && held.has(ticker)) {
+        // D-8 — 같은 종목이 두 몫에 있으면 노출이 이중 계상된다(apply-plan 이 계획 전체를 거부하는 조합).
+        pushSkip(skipped, reasons, 'HELD', `${ticker} 단기 매매로 보유 중 — 월간 보유 편입 생략`)
+        continue
+      }
+      // 후보 K R4-3 — 신규 편입은 시세 조회 전에 본다(KIS 1건 절약 · 맨 앞). 보유 종목은 매수 방향일 때만 아래에서 본다(매도를 막지 않는다).
+      if (!h && (await disclosureFlag(ticker, name, '코어 '))) continue
       if (!(await sessionLive())) {
         pushSkip(skipped, reasons, 'SESSION_NOT_CONFIRMED', `${ticker} 코어 ${sessionNotConfirmedText(session)}`)
         continue
@@ -1588,15 +1585,7 @@ async function main() {
         pushSkip(skipped, reasons, 'QUOTE_FETCH_FAILED', `${ticker} 코어 시세 조회 실패 (${e.message})`)
         continue
       }
-      // §4.4 — `MARKET_OPEN` 의 기준가는 **전일 종가**다. 08:30 동시호가의 현재가를 기준으로
-      // 창을 잡으면 그 흔들림이 그대로 상·하한이 된다(CLAUDE.md 기준가 규약).
-      const ref = Number(q.previousClose)
-      if (!Number.isFinite(ref) || ref <= 0) {
-        pushSkip(skipped, reasons, 'PREV_CLOSE_MISSING', `${ticker} 전일 종가 없음 (${q.previousClose})`)
-        continue
-      }
-      // AG §2.4 — 오늘 정규장 체결이 있는 시세만 계획으로 흘려보낸다. 동시호가·지연개장·
-      // 거래정지·VI 에서는 시가가 0이고, 그때의 현재가는 **어제 종가**다(§0.3).
+      // AG §2.4 — 오늘 정규장 체결이 있는 시세만 계획으로 흘려보낸다. 시가가 곧 재조정 기준가다.
       if (!quoteIsLive(q)) {
         pushSkip(skipped, reasons, 'QUOTE_NOT_LIVE', `${ticker} 코어 시가 미형성 — 정규장 체결 전 시세 (open=${q.open})`)
         continue
@@ -1605,58 +1594,127 @@ async function main() {
         pushSkip(skipped, reasons, 'PRICE_INSANE', `${ticker} 코어 가격 이상치 (price=${q.price}, prev=${q.previousClose})`)
         continue
       }
-      // 상태·규모 게이트는 코어도 우회하지 않는다 — 거래정지·관리종목을 월 단위로 들고
-      // 있으면 손절 지정가가 체결되지 않는다. 같은 getPrice 응답이라 KIS 추가 호출 0건.
-      const bad = screenStatus(q.status)
-      if (bad) {
-        pushSkip(skipped, reasons, 'STATUS_EXCLUDED', `${ticker} ${bad}`)
+      const refPrice = Number(q.open)
+      const weight = t ? t.weight : 0
+      const baseQty = h ? h.qty : 0
+      const targetQty = coreTargetQty(capitalPlan.coreExposureCapKRW, weight, refPrice)
+      if (targetQty === null) {
+        pushSkip(skipped, reasons, 'CORE_REBALANCE_SKIP', `${ticker} 목표 수량 산출 불가 (비중 ${weight} · 시가 ${refPrice})`)
         continue
       }
-      // 재무 D 게이트도 우회하지 않는다(운영 규칙 · 워크플로우 A 3단계). 팩터 계산에서 이미
-      // 수집했으므로 캐시 히트 — KIS 호출 0건이다.
-      let fundamentals
-      try {
-        fundamentals = await getFundamentals(ticker)
-      } catch (e) {
-        pushSkip(skipped, reasons, 'FUNDAMENTALS_FETCH_FAILED', `${ticker} 코어 재무 수집 실패 (${e.message})`)
+      if (!h && targetQty < 1) {
+        pushSkip(skipped, reasons, 'BUDGET_BELOW_ONE_SHARE', `${ticker} 코어 목표 ${Math.floor(capitalPlan.coreExposureCapKRW * weight)}원으로 시가(${refPrice}원) 1주도 못 산다`)
         continue
       }
-      const dq = financialVerdict(fundamentals)
-      if (dq) {
-        pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${dq}`)
-        continue
+      const item = { ticker, name, weight, rank: t?.rank ?? null, refPrice, baseQty, targetQty }
+      if (targetQty > baseQty) {
+        // 매수 방향 게이트 — 하나라도 걸리면 보유는 그대로(목표 = 보유 · `buyBlocked`), 신규는 제외.
+        const block = async () => {
+          if (h && (await disclosureFlag(ticker, name, '코어 '))) return 'DART'
+          const bad = screenStatus(q.status)
+          if (bad) {
+            pushSkip(skipped, reasons, 'STATUS_EXCLUDED', `${ticker} ${bad}`)
+            return 'STATUS_EXCLUDED'
+          }
+          const prev = Number(q.previousClose)
+          if (!Number.isFinite(prev) || prev <= 0) {
+            pushSkip(skipped, reasons, 'PREV_CLOSE_MISSING', `${ticker} 전일 종가 없음 (${q.previousClose})`)
+            return 'PREV_CLOSE_MISSING'
+          }
+          const r = planCoreCandidate({
+            ticker,
+            name,
+            market: resolveMarket(q.status?.marketName),
+            ref: prev,
+            refPrice,
+            baseQty,
+            targetQty,
+            weight,
+            rank: t.rank,
+            floorTick: floorToTick,
+            ceilTick: ceilToTick,
+          })
+          if (!r.ok) {
+            pushSkip(skipped, reasons, r.code ?? 'PLAN_REJECTED', `${ticker} 코어 ${r.reason}`)
+            return r.code ?? 'PLAN_REJECTED'
+          }
+          // CS R4 — apply-plan 과 같은 술어로 이 후보만 뺀다(계획 전체 거부 → 그날 단기 매매까지 상실 방지).
+          const coreBad = quoteLineViolations(r.candidate, q.price)
+          if (coreBad.length > 0) {
+            pushSkip(skipped, reasons, 'QUOTE_OUTSIDE_LINES', `${ticker} 코어 ${coreBad.map((v) => v.text).join(' · ')}`)
+            return 'QUOTE_OUTSIDE_LINES'
+          }
+          // 재무 D 게이트는 마지막(장후 core-monthly 가 선발 종목을 워밍해 둔다 — 정상 경로는 캐시 히트 · KIS 0건).
+          let fundamentals
+          try {
+            fundamentals = await getFundamentals(ticker)
+          } catch (e) {
+            pushSkip(skipped, reasons, 'FUNDAMENTALS_FETCH_FAILED', `${ticker} 코어 재무 수집 실패 (${e.message})`)
+            return 'FUNDAMENTALS_FETCH_FAILED'
+          }
+          const dq = financialVerdict(fundamentals)
+          if (dq) {
+            pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${dq}`)
+            return 'FINANCIAL'
+          }
+          priced.push(r.candidate)
+          return null
+        }
+        const blocked = await block()
+        if (blocked) {
+          if (!h) continue
+          item.targetQty = baseQty
+          item.buyBlocked = blocked
+        }
       }
-      const r = planCoreCandidate({
-        ticker,
-        name: s.name,
-        market: resolveMarket(q.status?.marketName),
-        ref,
-        budgetKRW: perName,
-        factorScore: s.factorScore,
-        factorRank: s.factorRank,
-        floorTick: floorToTick,
-        ceilTick: ceilToTick,
-      })
-      if (!r.ok) {
-        // CV R5-4 — 1주 불가는 원인이 보이는 코드로(문구 불변). 그 밖 거부는 PLAN_REJECTED.
-        pushSkip(skipped, reasons, r.code ?? 'PLAN_REJECTED', `${ticker} 코어 ${r.reason}`)
-        continue
-      }
-      // CS R4 — 코어 기준가는 전일 종가라 −8% 이상 갭하락 날 손절선이 현재가 위에 선다.
-      //   apply-plan 과 같은 술어로 이 후보만 뺀다(계획 전체 거부 → 그날 단기 매매까지 상실 방지).
-      const coreBad = quoteLineViolations(r.candidate, q.price)
-      if (coreBad.length > 0) {
-        pushSkip(skipped, reasons, 'QUOTE_OUTSIDE_LINES', `${ticker} 코어 ${coreBad.map((v) => v.text).join(' · ')}`)
-        continue
-      }
-      priced.push(r.candidate)
+      coreItems.push(item)
     }
-    // ★ **소비 표기(`consumedOnDate`)는 여기서 찍지 않는다** (③ §7.3.2 · 소유자는 apply-plan).
-    //   편성 시점에 찍으면 apply-plan 이 이 계획을 **코어와 무관한 사유**(장전 갭 · 시세 조회
-    //   실패 · 현금 부족)로 거부했을 때 소비가 되돌아오지 않고, 다음 날은 §7.2.B (c) 로
-    //   떨어져 코어 0건 · warning 0건이 된다 — 그 달 코어가 **조용히** 빠진다.
-    //   build-plan 은 스냅샷을 **읽기만** 한다.
-    if (priced.length > 0) coreScoring = monthly.coreScoring
+    // DN-3 리뷰 권고 4 — 재조정 목록에 못 든 월간 보유(시세 실패·시가 미형성·주문 중·수량 손상·다중 포지션)도 재조정 뒤
+    //   노출에 남는다. 값은 보유 기록의 관측가(`lastPrice` · 데몬이 KIS 에서 받은 값)로만 센다 — 모르면 null(추측 금지).
+    //   그 노출 때문에 상한을 넘는 **매수**는 담지 않는다(비중 작은 것부터 · 같으면 순위 뒤부터) · 하나라도 값을 모르면 매수 전부 보류.
+    //   매도는 그대로다. apply-plan 이 `coreRebalance.heldUnpriced` 를 노출 검증에 더한다.
+    const inItems = new Set(coreItems.map((x) => x.ticker))
+    coreHeldUnpriced = coreHoldings
+      .filter((p) => !inItems.has(String(p.ticker)))
+      .map((p) => ({
+        ticker: String(p.ticker),
+        qty: p.qty,
+        valueKRW: Number.isInteger(p.qty) && p.qty > 0 && Number.isFinite(p.lastPrice) && p.lastPrice > 0 ? Math.round(p.qty * p.lastPrice) : null,
+      }))
+    if (coreHeldUnpriced.length > 0) {
+      const unknown = coreHeldUnpriced.some((x) => x.valueKRW === null)
+      const outKRW = coreHeldUnpriced.reduce((a, x) => a + (x.valueKRW ?? 0), 0)
+      const afterKRW = () => coreItems.reduce((a, x) => a + x.targetQty * x.refPrice, 0) + outKRW
+      const buys = coreItems
+        .filter((x) => x.targetQty > x.baseQty)
+        .sort((a, b) => a.weight - b.weight || (b.rank ?? 0) - (a.rank ?? 0))
+      const dropped = []
+      // 매수를 전부 빼도 상한을 넘으면(목록 밖 보유가 크다) 매수 0 으로 끝낸다 — 매도·현상유지는 그대로 담는다.
+      //   apply-plan 은 매수 0건 계획에 노출 상한을 재지 않는다(노출을 늘리지 않으므로 · G-DN12b).
+      for (const x of buys) {
+        if (!unknown && afterKRW() <= capitalPlan.coreExposureCapKRW) break
+        const i = priced.findIndex((c) => c.capitalBucket === 'core' && String(c.ticker) === x.ticker)
+        if (i >= 0) priced.splice(i, 1)
+        if (x.baseQty > 0) {
+          x.targetQty = x.baseQty
+          x.buyBlocked = 'CORE_CAP_UNPRICED'
+        } else coreItems.splice(coreItems.indexOf(x), 1)
+        dropped.push(x.ticker)
+        pushSkip(skipped, reasons, 'CORE_REBALANCE_SKIP', `${x.ticker} 코어 매수 보류 — 재조정 목록 밖 보유의 노출로 상한 초과${unknown ? '(값 미상)' : ''}`)
+      }
+      if (dropped.length > 0) {
+        warnings.push({
+          code: 'CORE_NEW_ENTRY_BLOCKED',
+          severity: 'warn',
+          message:
+            `월간 보유 재조정 매수 ${dropped.length}건 보류 — 시세를 확정하지 못한 보유(${coreHeldUnpriced.map((x) => x.ticker).join(', ')})의 ` +
+            `노출${unknown ? '을 알 수 없어' : ' 때문에 상한을 넘어'} 신규·추가 매수를 담지 않았다: ${dropped.join(', ')}`,
+          at: nowIso,
+        })
+      }
+    }
+    // ★ 소비 표기(`consumedOnDate`)는 여기서 찍지 않는다 (③ §7.3.2 · 소유자는 apply-plan).
+    if (coreItems.length > 0) coreScoring = monthly.coreScoring
   }
 
   // 7-D) 코어 후보의 `strategyKey` 는 ③ 이 심는다 (④ §1.5·§7.3). ④ 는 **재배정하지 않고
@@ -1800,7 +1858,9 @@ async function main() {
 
   // 8) 예산 배정 (§3.5 절차 3·4 · §5-A) — 남은 몫에 못 미치는 후보는 통째로 제외한다.
   const alloc = allocateCandidates(priced, {
-    coreNewEntryCapKRW: capitalPlan.coreNewEntryCapKRW,
+    // DN-3 C-2 — 재조정일의 코어 매수는 같은 계획의 매도가 비우는 자리까지 쓴다. 목표 합계가 이미 상한 이하라
+    //   (Σ floor(상한 × 비중) ≤ 상한 · apply-plan 이 다시 잰다) 매수 합계의 상한은 노출 상한 자체다.
+    coreNewEntryCapKRW: coreItems.length > 0 ? capitalPlan.coreExposureCapKRW : capitalPlan.coreNewEntryCapKRW,
     regimeSatelliteCapKRW: capitalPlan.regimeSatelliteCapKRW,
     regimeMaxPositions: capitalPlan.regimeMaxPositions,
     coreMaxPositions: capitalPlan.coreMaxPositions,
@@ -1832,6 +1892,9 @@ async function main() {
       disclosure: { status: dart.status, excluded: dartExcluded.length },
     },
     candidates: accepted,
+    // DN-3 C-2 — 재조정 전 종목(시세 확정분). 데몬은 `targetQty < baseQty` 를 매도로, 매수는 위 후보의 `rebalance` 로 집행한다.
+    //   `heldUnpriced` — 목록 밖 월간 보유의 관측 노출(재조정 후 노출 검증용 · 매매 없음).
+    ...(coreItems.length > 0 ? { coreRebalance: { items: coreItems, heldUnpriced: coreHeldUnpriced } } : {}),
   })
 
   for (const s of skipped) process.stderr.write(`  제외: ${s}\n`)

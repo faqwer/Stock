@@ -570,6 +570,57 @@ function ensureFile(path, field, defaultsFor, log, migrate = null) {
 }
 
 /**
+ * DN-3 — `core_max_positions` 의미 교체 이행 (사용자 지시 2026-11-05 · 1회).
+ * 옛 의미 = 동일비중 종목 상한(기본·최대 10) · 새 의미 = **시총 상위 N(기본 30)**. 저장값이 **정확히 옛 기본 10** 이면
+ * 30 으로 한 번 올린다 — 10 은 옛 시딩이 물리적으로 심은 값이자 옛 최댓값이라 "가능한 만큼" 이라는 의도와 같다.
+ * 10 이 아닌 값은 사용자 선택이라 건드리지 않는다.
+ *
+ * 표식은 **별도 파일**(`state/seed-migrations.json`)이다 — ⛔ settings.json 안(키·봉투)에 두지 마라:
+ *   ㈀ settings 키는 미러 투영(`settingsRow`)과 짝이 안 맞으면 동기화가 settings 묶음을 unsyncable 로 막는다(AU R2-4)
+ *   ㈁ GUI 저장(`writeMapping`·`writeCapital`)은 `{ updatedAt, settings }` 로 다시 써서 봉투 키를 지운다 → 사용자가 10 으로
+ *      내린 값을 다음 부팅에 또 올린다.
+ * 멱등: 표식이 있으면 무접촉 · 표식 파일·settings 를 못 읽으면 아무것도 쓰지 않는다(다음 실행에서 다시 본다).
+ * 동기화(AU): 올린 값은 다른 설정 변경과 같은 로컬 편집이다 — 기준(base)이 10 이면 push · 다른 PC 의 새 빌드는 pull 또는
+ *   스스로 이행해 agree. ⚠️ 옛 빌드 데몬은 부팅 때 로컬 10 을 미러로 밀어 원격을 되돌릴 수 있다 — 두 PC 는 같은 날 갱신한다.
+ */
+export const CORE_MAX_LEGACY_DEFAULT = 10
+export const SEED_MIGRATION_CORE_MAX = 'dn3CoreMaxPositions30'
+export const seedMigrationsPath = () => statePath('seed-migrations.json')
+
+export function migrateCoreMaxPositions(log = () => {}) {
+  const migPath = seedMigrationsPath()
+  const setPath = statePath('settings.json')
+  let mig
+  try {
+    mig = readJSON(migPath) ?? {}
+  } catch (e) {
+    log(`⚠️  ${migPath} 읽기 실패 — 월간 보유 상한 이행을 건너뛴다 (${e.message})`)
+    return { changed: false, marked: false }
+  }
+  if (!mig || typeof mig !== 'object' || Array.isArray(mig)) {
+    log(`⚠️  ${migPath} 가 객체가 아니다 — 월간 보유 상한 이행을 건너뛴다`)
+    return { changed: false, marked: false }
+  }
+  if (mig[SEED_MIGRATION_CORE_MAX]) return { changed: false, marked: false }
+  let data
+  try {
+    data = readJSON(setPath)
+  } catch {
+    return { changed: false, marked: false } // ensureLocalSeed 가 이미 읽기 실패를 알렸다
+  }
+  const cur = data?.settings
+  if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return { changed: false, marked: false }
+  const from = Object.hasOwn(cur, 'core_max_positions') ? cur.core_max_positions : null
+  const changed = from === CORE_MAX_LEGACY_DEFAULT
+  if (changed) {
+    writeJSON(setPath, { ...data, updatedAt: new Date().toISOString(), settings: { ...cur, core_max_positions: CORE_MAX_POSITIONS_DEFAULT } })
+    log(`월간 보유 상한 이행 — core_max_positions ${CORE_MAX_LEGACY_DEFAULT} → ${CORE_MAX_POSITIONS_DEFAULT} (DN-3 · 의미: 시총 상위 N · 1회)`)
+  }
+  writeJSON(migPath, { ...mig, [SEED_MIGRATION_CORE_MAX]: { at: new Date().toISOString(), from, to: changed ? CORE_MAX_POSITIONS_DEFAULT : from } })
+  return { changed, marked: true }
+}
+
+/**
  * 로컬 SSOT 파일을 시딩하고 **누락 키를 채운다**.
  *
  * **사용자가 편집한 값은 절대 뭉개지 않는다** — 존재하는 키는 그대로 두고 없는 키만 채운다.
@@ -634,6 +685,15 @@ export function ensureLocalSeed(log = () => {}) {
       return { removed, notes }
     },
   )
+
+  // DN-3 — 의미가 바뀐 월간 보유 상한의 1회 이행(위 함수 주석). settings 보강 **뒤**(부재는 이미 30 으로 물질화됐다).
+  //   이행 실패(표식·settings 쓰기 예외)는 로그만 남기고 다음 실행에서 재시도한다 — 매매 판정 무해이고, 던지면 데몬 부팅이
+  //   exit 1(그날 손절 감시 0)이 된다(재리뷰 권고 2). ⛔ 위 시딩 쓰기 실패 규약은 바꾸지 않는다(그쪽은 그대로 던진다).
+  try {
+    migrateCoreMaxPositions(log)
+  } catch (e) {
+    log(`⚠️  월간 보유 상한 이행 실패 — 다음 실행에서 다시 시도한다 (${e instanceof Error ? e.message : String(e)})`)
+  }
 
   return {
     wrote: a.wrote + b.wrote,

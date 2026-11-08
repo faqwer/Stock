@@ -26,6 +26,11 @@ interface FieldMeta {
   secret: boolean
   required: boolean
   /**
+   * 필수 **표시**만인 칸(DN-3 KRX 키) — 지우기 버튼을 남긴다. 기동 게이트 필수(`envFile.REQUIRED_KEYS` · main 이 비우기를 400 으로
+   * 거부)는 이 플래그가 없다. ⛔ KRX 를 REQUIRED_KEYS 에 넣지 마라(AJ/AK).
+   */
+  clearable?: boolean
+  /**
    * 시크릿은 아니지만 값을 화면에 되돌리지 않는 칸(main의 `FieldSpec.hidden`과 짝).
    * 등록됨/미등록만 표시한다 — main이 값을 null로 내려보내므로 여기서 채울 값 자체가 없다.
    *
@@ -132,7 +137,9 @@ const TELEGRAM_FIELDS: FieldMeta[] = [
 ]
 
 /**
- * 후보 DL(Q2) — 외부 데이터 인증키. 둘 다 선택이고 비우면 그 기능만 꺼진다(매매 무관).
+ * 후보 DL(Q2) — 외부 데이터 인증키. **KRX 는 필수 표시**(DN-3 — 월간 보유 시가총액 선발이 의존 · 비우면 그 달 월간 보유
+ * 편성 실패) · DART 는 선택. ⚠️ 필수는 **표시만**이다 — `envFile.REQUIRED_KEYS`(데몬 기동 게이트)에 넣지 마라(AJ/AK 승계:
+ * 키 하나가 그날 손절 감시를 0 으로 만들면 안 된다).
  * `secret: true` 는 main `FieldSpec` 과 짝이다(값을 되돌려주지 않는다 · 입력은 password).
  */
 const DATA_KEY_FIELDS: FieldMeta[] = [
@@ -140,8 +147,9 @@ const DATA_KEY_FIELDS: FieldMeta[] = [
     key: 'KRX_API_KEY',
     label: 'KRX 인증키',
     secret: true,
-    required: false,
-    hint: 'KRX Open API(openapi.krx.co.kr)에서 발급 · 서비스별 이용 신청이 따로 필요합니다. 비우면 섹터 지도가 꺼집니다. 발급일부터 1년 유효합니다.',
+    required: true,
+    clearable: true,
+    hint: '필수 — 월간 보유 시가총액 · 섹터 지도. KRX Open API(openapi.krx.co.kr)에서 발급 · 서비스별 이용 신청이 따로 필요합니다. 비우면 그 달 월간 보유 편성이 실패하고(텔레그램 알림) 섹터 지도가 꺼집니다 — 데몬 기동·손절 감시는 그대로입니다. 발급일부터 1년 유효합니다.',
   },
   expiryField('KRX_API_KEY', 'KRX 인증키'),
   {
@@ -366,7 +374,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
               {state?.set ? '등록됨' : '미등록'}
             </span>
           )}
-          {!f.required && state?.set && (
+          {(!f.required || f.clearable) && state?.set && (
             <button
               type="button"
               className={`${styles.btn} ${styles.btnGhost}`}
@@ -473,11 +481,11 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
       <section className={styles.section}>
         <div className={styles.sectionHead}>
           <h3 className={styles.sectionTitle}>외부 데이터 인증키</h3>
-          <span className={styles.sectionNote}>선택</span>
+          <span className={styles.sectionNote}>KRX 필수 · DART 선택</span>
         </div>
         <p className={styles.sectionNote}>
-          섹터 지도(KRX)와 장전 공시 배제(DART)에 쓰는 키입니다. 비워 두면 그 기능만 꺼지고 매매는 그대로
-          동작합니다. 만료일을 적어 두면 만료 30일 전부터 화면 위쪽과 텔레그램으로 알려 줍니다.
+          월간 보유 시가총액 선발·섹터 지도(KRX · 필수)와 장전 공시 배제(DART · 선택)에 쓰는 키입니다. KRX 키가 없으면 월간
+          보유 편성이 실패하고 섹터 지도가 꺼집니다 — 데몬 기동과 손절 감시는 키와 무관하게 그대로 동작합니다. 만료일을 적어 두면 만료 30일 전부터 화면 위쪽과 텔레그램으로 알려 줍니다.
         </p>
         {DATA_KEY_FIELDS.map(renderField)}
       </section>

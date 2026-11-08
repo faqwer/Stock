@@ -169,11 +169,15 @@ export const DOWNTREND_ELIGIBLE_KEYS: readonly string[] = Object.freeze(['downtr
 export const DOWNTREND_MAX_POSITIONS = 2
 
 /**
- * 월간 보유 상한(`settings.core_max_positions`)의 GUI 저장 검증 상한 (후보 BY R1-2).
+ * 월간 보유 상한(`settings.core_max_positions`)의 GUI 저장 검증 상한 (후보 BY R1-2 · DN-3 C-1 에서 10 → 30).
+ * 의미는 **시총 상위 N 의 N** 이다(목표 = 상위 N · 시총가중 · 종목당 코어 예산의 20%).
  * 원천은 `scripts/core-monthly.mjs::TOP_N` 이다 — GUI 번들이 엔진 스크립트를 import 하지 않으므로
  * 사본이고, `engine/state.mjs::CORE_MAX_POSITIONS_DEFAULT` 와 함께 `G-BY1` 이 동치를 잰다.
  */
-export const CORE_MAX_POSITIONS_LIMIT = 10
+export const CORE_MAX_POSITIONS_LIMIT = 30
+
+/** 월간 보유 종목당 비중 상한(코어 예산 대비 %). 원천 `engine/coreIndex.mjs::CORE_WEIGHT_CAP`(0.2) — GUI 번들 사본(G-DN 동치). */
+export const CORE_WEIGHT_CAP_PCT = 20
 
 /** 자금 배분 3키 — `settings.json` 안에서 이 파일이 쓰는 유일한 몫(`writeCapital`). */
 export interface Capital {
@@ -211,13 +215,14 @@ export function validateCapital(input: unknown): CapitalVerdict {
   if (typeof m !== 'number' || !Number.isInteger(m) || m < 1 || m > CORE_MAX_POSITIONS_LIMIT) {
     return { ok: false, code: 'MAX_RANGE', error: `월간 보유 상한은 1~${CORE_MAX_POSITIONS_LIMIT} 정수여야 합니다.` }
   }
-  if (c > MAX_POSITION_SIZE_PCT * m) {
-    // 소수 1자리 내림 — 정수 연산으로 먼저 10배해 부동소수 오차(예: 0.1 단위 경계)를 피한다.
-    const perName = Math.floor((c * 10) / m) / 10
+  // DN-3 — 종목당 최대 = 월간 보유 비중 × 코어 대비 상한 20%(엔진 `engine/coreIndex.mjs::CORE_WEIGHT_CAP` 사본 ·
+  //   시총가중이라 종목 수와 무관). 정수 연산(× 20 ÷ 100)으로 잰다. 비중이 0~100 이면 닿지 않는 방어선이다.
+  if (c * CORE_WEIGHT_CAP_PCT > MAX_POSITION_SIZE_PCT * 100) {
+    const perName = Math.floor((c * CORE_WEIGHT_CAP_PCT) / 10) / 10
     return {
       ok: false,
       code: 'PER_NAME_CAP',
-      error: `월간 보유 ${c}% ÷ ${m}종목 = 종목당 ${perName}% — 종목당 상한 ${MAX_POSITION_SIZE_PCT}% 를 넘습니다. 상한을 늘리거나 비중을 줄이세요.`,
+      error: `월간 보유 ${c}% × 종목당 ${CORE_WEIGHT_CAP_PCT}% = 종목당 최대 ${perName}% — 계좌 대비 종목당 상한 ${MAX_POSITION_SIZE_PCT}% 를 넘습니다. 비중을 줄이세요.`,
     }
   }
   return { ok: true, value: { core_pct: c, satellite_pct: s, core_max_positions: m } }

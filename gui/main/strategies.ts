@@ -170,7 +170,7 @@ export interface CapitalState {
 }
 
 /**
- * 판독값 → 다이얼 상태 (R5-4). 부재 `core_max_positions` 는 `CORE_MAX_POSITIONS_LIMIT`(=10) 로 본다 —
+ * 판독값 → 다이얼 상태 (R5-4). 부재 `core_max_positions` 는 `CORE_MAX_POSITIONS_LIMIT`(=30 · DN-3 시총 상위 N) 로 본다 —
  * `engine/state.mjs::loadSettings` 의 부재(undefined·null) 승계와 같은 규약. 손상값은 그대로 검증에
  * 넘겨 빨강이 되게 한다(⛔ 기본값 복귀).
  */

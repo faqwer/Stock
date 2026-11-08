@@ -446,13 +446,14 @@ export default function StrategiesView({ strategies }: Props) {
   const fileSatPct = capital.raw.satellite_pct
   const pctOk = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100
   const coreUnsetMode = !(pctOk(fileCorePct) && pctOk(fileSatPct) && fileCorePct + fileSatPct <= 100)
-  // 종목당 = 월간 보유 비중 ÷ 상한 · 소수 1자리 내림(main `validateCapital` 의 PER_NAME_CAP 문구와 같은 표기).
+  // DN-3 — 시총가중 · 종목당 상한 = 월간 보유 비중 × 20%(엔진 `engine/coreIndex.mjs::CORE_WEIGHT_CAP`) · 소수 1자리 내림.
+  //   정수 연산으로 먼저 10배해 부동소수 오차를 피한다(× 0.2 = × 2 ÷ 10).
   const corePerNameText =
     coreMaxN === null
       ? '—'
       : coreUnsetMode
         ? '0% (월간 보유 미설정)'
-        : `${Math.floor(((fileCorePct as number) * 10) / coreMaxN) / 10}% (${fileCorePct}% ÷ ${coreMaxN}종)`
+        : `시총가중 · 종목당 최대 ${Math.floor((fileCorePct as number) * 2) / 10}% (${fileCorePct}% × 20%)`
 
   // ── 거래 비용 파생값 (후보 CK) ── 판정은 main(`validateCommission`) 결과로만 정한다.
   const commission = state.commission
@@ -682,7 +683,7 @@ export default function StrategiesView({ strategies }: Props) {
             <div className={styles.capitalLegend}>
               <span className={styles.swatch} aria-hidden="true" />
               <label className={styles.label} htmlFor="cap-max">
-                월간 보유 상한(종목 수)
+                월간 보유 — 시총 상위 N (기본 {capital.limit})
               </label>
               <input
                 id="cap-max"
@@ -699,8 +700,8 @@ export default function StrategiesView({ strategies }: Props) {
               />
             </div>
             <p className={styles.sectionNote}>
-              종목당 예산 = 월간 보유 예산 ÷ 이 값 · 기본 {capital.limit} · 종목당 {capital.perNameCapPct}% 를 넘는
-              조합은 저장되지 않습니다.
+              KOSPI 시가총액 상위 N 종목을 시총 비중으로 담습니다(종목당 최대 월간 보유 예산의 20% · 기본 {capital.limit}).
+              계좌 대비 종목당 {capital.perNameCapPct}% 를 넘는 조합은 저장되지 않습니다.
             </p>
           </div>
         </div>
@@ -785,8 +786,9 @@ export default function StrategiesView({ strategies }: Props) {
         <div className={styles.head}>
           <h3 className={styles.sectionTitle}>월간 보유 전략</h3>
           <p className={styles.sectionNote}>
-            모든 국면(UPTREND · SIDEWAYS · CORRECTION) 공통으로 편성되는 월간 보유 전략(월간 팩터)입니다. 이
-            화면에서 편집할 수 없습니다 — 단기 매매 배열에 추가해도 저장 시 거부됩니다.
+            모든 국면(UPTREND · SIDEWAYS · CORRECTION) 공통으로 편성되는 월간 보유 전략입니다 — KOSPI 시가총액 상위
+            종목(정원 수만큼)을 시총 비중으로 담고(종목당 최대 20%) 매월 1~5번째 거래일 중 첫 비-하락장 날에 전 종목을
+            목표 비중으로 다시 맞춥니다. 이 화면에서 편집할 수 없습니다 — 단기 매매 배열에 추가해도 저장 시 거부됩니다.
           </p>
         </div>
         {!coreStrategy && (
@@ -804,7 +806,7 @@ export default function StrategiesView({ strategies }: Props) {
                 </h4>
               </div>
               <div className={styles.badgeRow}>
-                <span className={`${styles.badge} ${styles.badgeCore}`}>월간 보유(③ 월간 팩터) · GUI 편집 대상 아님</span>
+                <span className={`${styles.badge} ${styles.badgeCore}`}>월간 보유(KOSPI 시총가중) · GUI 편집 대상 아님</span>
               </div>
             </div>
             <div className={styles.summary}>

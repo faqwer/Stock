@@ -30,7 +30,8 @@ import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITION
 // `getOrderableCashRetryOnce`(BS) — 현금 검증의 주문가능현금 조회도 같은 규약으로 1회 재시도한다.
 // `confirmSessionToday`(BA R4) — 오늘 정규장 세션 확인. 정의·사유 문장은 build-plan 한 벌이다.
 import { confirmSessionToday, financialVerdict, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, quoteLineViolations, screenStatus, sessionNotConfirmedText } from './build-plan.mjs'
-import { markSnapshotConsumed, TOP_N } from './core-monthly.mjs'
+import { CORE_WEIGHT_CAP, CORE_WEIGHT_EPS, coreSellItems, coreTargetBudgetKRW, coreTargetWeights } from '../engine/coreIndex.mjs'
+import { FACTOR_SET_VERSION, markSnapshotConsumed, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 
 const args = process.argv.slice(2)
@@ -122,6 +123,11 @@ if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candid
   if (!(Number.isFinite(cp?.regimeExposurePct) && cp.regimeExposurePct <= DOWNTREND_EXPOSURE_PCT)) {
     push('capitalPlan.regimeExposurePct', `DOWNTREND 노출 상한은 ${DOWNTREND_EXPOSURE_PCT}% 이하여야 함: ${cp?.regimeExposurePct}`)
   }
+}
+
+// DN-3 C-2 — 하락장 날은 월간 보유 재조정일이 아니다(운영규칙 3 · 재조정일 = 1~5번째 거래일 중 첫 비-하락장 날).
+if (plan.regime === 'DOWNTREND' && plan.coreRebalance !== undefined) {
+  push('coreRebalance', 'DOWNTREND 국면 계획에 월간 보유 재조정이 있다 — 재조정은 비-하락장 날에만 한다')
 }
 
 // ---------- candidate 별 검증 ----------
@@ -319,8 +325,7 @@ const VALID_WARNING_CODES = new Set([
   'CORE_MASTER_STALE',
   'CORE_FACTOR_STALE',
   'CORE_FORCED_REBALANCE',
-  // 후보 CA R5 — 월간 보유 탈락 매도 전 편성 보류(build-plan 이 채운다 · 알림 축).
-  'CORE_REBALANCE_PENDING',
+  // (옛 CA R5 의 CORE_REBALANCE_PENDING 은 DN-3 C-2 재조정이 편성 보류를 흡수하며 만드는 곳이 없어 뺐다.)
 ])
 const VALID_SEVERITIES = new Set(['block', 'warn', 'info'])
 const VALID_BUCKETS = new Set(['core', 'satellite'])
@@ -329,6 +334,11 @@ const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/
 const warningsOf = (pl) => (Array.isArray(pl.warnings) ? pl.warnings : [])
 const coreCandidates = (pl) =>
   (Array.isArray(pl.candidates) ? pl.candidates : []).filter((c) => c?.capitalBucket === 'core')
+// DN-3 C-2 — 재조정 전 종목 목록(형식 검사는 `validateCoreRebalance`). 배열이 아니면 빈 목록 — 존재 여부 판정에만 쓴다.
+const rebalanceItems = (pl) => (Array.isArray(pl.coreRebalance?.items) ? pl.coreRebalance.items : [])
+/** 재조정 매도 예상 대금(시가 × 매도 수량) — 같은 계획의 매수가 쓰는 현금의 원천. 형식이 어긋난 항목은 0(지어내지 않는다). */
+const coreSellProceedsKRW = (pl) =>
+  coreSellItems(pl).reduce((a, it) => a + (Number.isFinite(it.refPrice) && it.refPrice > 0 ? (it.baseQty - it.targetQty) * it.refPrice : 0), 0)
 
 function validateWarnings(pl) {
   if (!Array.isArray(pl.warnings)) {
@@ -602,14 +612,17 @@ function validateCapitalBucket(pl) {
   //   기보유 코어를 포함한 **전체** 노출 상한이라, 그것으로 신규 예산만 재면 `기보유 + 신규`
   //   가 상한을 넘는 계획이 통과한다(이중 계상). 룰 경로(`allocateCandidates`)는 이미 좁은
   //   값으로 자르고 있었고, 벌어진 것은 **LLM 경로**뿐이었다.
-  if (coreSum > cp.coreNewEntryCapKRW + KRW_TOL) {
-    push('candidates', `코어 예산 합계(${coreSum})가 신규 코어 상한(${cp.coreNewEntryCapKRW})을 넘음`)
+  //   DN-3 C-2 — 재조정 계획은 같은 계획의 매도가 비우는 자리까지 산다. 그래서 매수 합계의 기준이 **노출 상한 자체**다 —
+  //   재조정 **후** 노출(Σ 목표 수량 × 시가)이 상한 이하인지는 `validateCoreRebalance` 가 따로 잰다(둘 다 거부만 한다).
+  const coreCap = rebalanceItems(pl).length > 0 ? cp.coreExposureCapKRW : cp.coreNewEntryCapKRW
+  if (coreSum > coreCap + KRW_TOL) {
+    push('candidates', `코어 예산 합계(${coreSum})가 ${rebalanceItems(pl).length > 0 ? '코어 노출' : '신규 코어'} 상한(${coreCap})을 넘음`)
   }
   if (satSum > cp.regimeSatelliteCapKRW + KRW_TOL) {
     push('candidates', `새틀라이트 예산 합계(${satSum})가 새틀라이트 상한(${cp.regimeSatelliteCapKRW})을 넘음`)
   }
   // 위 둘과 같은 기준으로 통일한다 — 두 기준이 섞이면 어느 쪽이 참인지 다음 사람이 헤맨다.
-  if (coreSum + satSum > cp.coreNewEntryCapKRW + cp.regimeSatelliteCapKRW + KRW_TOL) {
+  if (coreSum + satSum > coreCap + cp.regimeSatelliteCapKRW + KRW_TOL) {
     push('candidates', `총 예산(${coreSum + satSum})이 두 상한의 합을 넘음`)
   }
   // 부등식 체인의 마지막 고리 (불변식 4)
@@ -647,7 +660,9 @@ function validateMonthlyTrigger(pl) {
   }
 
   const cores = coreCandidates(pl)
-  if (cores.length === 0) return // 규칙 3 — coreScoring 은 코어 후보가 없으면 선택 필드다
+  // 규칙 3 — coreScoring 은 코어 후보가 없으면 선택 필드다. DN-3 C-2 — 매도만 있는 재조정 계획도 코어 계획이다.
+  const nItems = rebalanceItems(pl).length
+  if (cores.length === 0 && nItems === 0 && pl.coreRebalance === undefined) return
 
   // 규칙 1 (재시도 창 · 5회차 B6) — asOfDate 는 위에서 오늘(KST)로 강제됐다.
   //
@@ -659,7 +674,7 @@ function validateMonthlyTrigger(pl) {
   if (!(ordinal >= 1 && ordinal <= CORE_REFRESH_MAX_ORDINAL) && forced !== true) {
     push(
       'candidates',
-      `그 달의 ${ordinal || '거래일이 아닌'}번째 거래일인데 코어 후보가 ${cores.length}건 담겼다 — ` +
+      `그 달의 ${ordinal || '거래일이 아닌'}번째 거래일인데 코어 후보 ${cores.length}건 · 재조정 ${nItems}건이 담겼다 — ` +
         `신규 코어 편성은 1~${CORE_REFRESH_MAX_ORDINAL}번째 거래일(재시도 창)에만 한다 ` +
         '(강제 리밸런싱은 capitalPlan.forcedRebalance=true 로 표기한다)',
     )
@@ -733,6 +748,113 @@ function validateMonthlyTrigger(pl) {
       if (!Number.isFinite(c.factorScore) || c.factorScore < 0 || c.factorScore > 1) {
         push(`candidates[${c.ticker}].factorScore`, `0~1 이어야 함: ${c.factorScore}`)
       }
+    }
+  }
+  validateCoreRebalance(pl, snap)
+}
+
+/**
+ * DN-3 C-2 — 월간 보유 전 종목 재조정 검증. **거부만 한다**(clamp·수량 조정 금지 · `AC` 와 같은 결).
+ *
+ * 비중은 스냅샷(장후 KRX · LLM 이 만들 수 없는 파일)에서 `coreTargetWeights` 로 **다시 낸 값과 비트 단위로 같아야** 한다 —
+ * build-plan 이 쓴 함수와 같은 함수다(사본 금지). 그 위에 축을 따로 잰다: 종목당 비중 ≤ 20%(코어 예산 대비) ·
+ * 비중 합 ≤ 1 · 목표 금액 ≤ 기준자산의 20%(`MAX_POSITION_SIZE_PCT` · ⛔ `KRW_TOL` 없음 — 단일 값을 같은 산식의 상한과 잰다) ·
+ * 재조정 후 노출 ≤ 코어 노출 상한 · 목표 수량 = floor(상한 × 비중 ÷ 시가)(매수가 게이트에 막힌 보유는 보유 그대로) ·
+ * 매수 후보(`rebalance`)와 목록의 수량·예산 일치.
+ * ⚠️ 상한 필드가 유한할 때만 판정한다 — NaN 이면 `>` 비교가 항상 false 라 조용히 통과한다(`caps` 가드와 같은 이유).
+ */
+function validateCoreRebalance(pl, snap) {
+  const cp = pl.capitalPlan
+  const cores = coreCandidates(pl)
+  if (snap?.coreScoring?.factorSetVersion !== FACTOR_SET_VERSION || pl.coreScoring?.factorSetVersion !== FACTOR_SET_VERSION) {
+    push(
+      'coreScoring.factorSetVersion',
+      `시총 스냅샷 형식(v${FACTOR_SET_VERSION})이 아니다 — 스냅샷 v${snap?.coreScoring?.factorSetVersion} · 계획 v${pl.coreScoring?.factorSetVersion}`,
+    )
+    return
+  }
+  const items = pl.coreRebalance?.items
+  if (!Array.isArray(items) || items.length === 0) {
+    push('coreRebalance.items', '월간 보유 계획에는 재조정 목록이 필수다(1건 이상)')
+    return
+  }
+  if (cp?.coreCycleSkipped === true) push('coreRebalance', '코어 사이클 skip 인데 재조정 목록이 있다 — 월간 보유 편성 금지')
+  const cap = cp?.coreExposureCapKRW
+  if (!Number.isFinite(cap) || !Number.isFinite(cp?.baseEquityKRW)) {
+    push('capitalPlan', '코어 노출 상한·기준자산이 없어 재조정 목록을 검증할 수 없다 — 계획을 거부한다')
+    return
+  }
+  const targets = coreTargetWeights(snap.scored, cp.coreMaxPositions)
+  if (!targets) {
+    push('coreRebalance', `스냅샷에서 목표 비중을 다시 낼 수 없다 (상한 ${cp.coreMaxPositions} · 스냅샷 순위·시총 손상)`)
+    return
+  }
+  const expW = new Map(targets.map((t) => [t.ticker, t.weight]))
+  const perNameCapKRW = Math.floor((cp.baseEquityKRW * MAX_POSITION_SIZE_PCT) / 100)
+  const seen = new Map()
+  let wSum = 0
+  let after = 0
+  items.forEach((it, i) => {
+    const at = (f) => `coreRebalance.items[${i}].${f}`
+    const t = String(it?.ticker ?? '')
+    if (!/^\d{6}$/.test(t)) return push(at('ticker'), `6자리 숫자여야 함: ${it?.ticker}`)
+    if (seen.has(t)) return push(at('ticker'), `중복 종목: ${t}`)
+    seen.set(t, it)
+    if (!Number.isInteger(it.baseQty) || it.baseQty < 0) return push(at('baseQty'), `0 이상 정수여야 함: ${it.baseQty}`)
+    if (!Number.isInteger(it.targetQty) || it.targetQty < 0) return push(at('targetQty'), `0 이상 정수여야 함: ${it.targetQty}`)
+    if (!(Number.isFinite(it.refPrice) && it.refPrice > 0)) return push(at('refPrice'), `양수여야 함(당일 시가): ${it.refPrice}`)
+    if (!Number.isFinite(it.weight) || it.weight < 0) return push(at('weight'), `0 이상이어야 함: ${it.weight}`)
+    if (it.weight > CORE_WEIGHT_CAP + CORE_WEIGHT_EPS) {
+      return push(at('weight'), `종목당 비중 ${it.weight} 이 상한 ${CORE_WEIGHT_CAP}(코어 예산 대비)을 넘음`)
+    }
+    wSum += it.weight
+    const w = expW.has(t) ? expW.get(t) : 0 // 목표 밖(보유만) = 비중 0
+    if (it.weight !== w) push(at('weight'), `스냅샷에서 다시 낸 비중 ${w} 과 다름: ${it.weight}`)
+    if (w === 0 && it.baseQty === 0) push(at('ticker'), `목표에도 보유에도 없는 종목: ${t}`)
+    const value = it.targetQty * it.refPrice
+    after += value
+    if (value > perNameCapKRW) {
+      push(at('targetQty'), `${t} 목표 금액(${value})이 종목당 상한(${perNameCapKRW} = 기준자산의 ${MAX_POSITION_SIZE_PCT}%)을 넘음`)
+    }
+    const want = Math.floor(coreTargetBudgetKRW(cap, it.weight) / it.refPrice)
+    const blockedHold = typeof it.buyBlocked === 'string' && it.targetQty === it.baseQty && it.baseQty < want
+    if (it.targetQty !== want && !blockedHold) {
+      push(at('targetQty'), `목표 수량 ${want}주(상한 ${cap} × 비중 ÷ 시가 ${it.refPrice})와 다름: ${it.targetQty}`)
+    }
+  })
+  // 리뷰 권고 4 — 목록 밖 월간 보유(시세 미확정)의 관측 노출도 재조정 후 노출에 더한다. 값을 모르는 보유가 있으면
+  //   상한 이하를 증명할 수 없으므로 월간 보유 매수가 담긴 계획을 거부한다(매도만 있는 계획은 통과).
+  const out = pl.coreRebalance?.heldUnpriced ?? []
+  if (!Array.isArray(out)) {
+    push('coreRebalance.heldUnpriced', '배열이어야 함')
+  } else {
+    let unknownOut = false
+    out.forEach((h, i) => {
+      const at = (f) => `coreRebalance.heldUnpriced[${i}].${f}`
+      if (!/^\d{6}$/.test(String(h?.ticker ?? ''))) return push(at('ticker'), `6자리 숫자여야 함: ${h?.ticker}`)
+      if (seen.has(String(h.ticker))) return push(at('ticker'), `재조정 목록과 겹친다: ${h.ticker}`)
+      if (h.valueKRW === null) unknownOut = true
+      else if (!Number.isInteger(h.valueKRW) || h.valueKRW < 0) return push(at('valueKRW'), `0 이상 정수 또는 null 이어야 함: ${h.valueKRW}`)
+      else after += h.valueKRW
+    })
+    if (unknownOut && cores.length > 0) push('coreRebalance.heldUnpriced', `노출을 모르는 월간 보유가 있는데 매수 후보가 ${cores.length}건 담겼다 — 상한 이하를 증명할 수 없다`)
+  }
+  if (wSum > 1 + CORE_WEIGHT_EPS * items.length) push('coreRebalance', `비중 합 ${wSum} 이 1 을 넘음`)
+  // 재조정 후 노출 상한은 **월간 보유 매수가 1건 이상일 때만** 잰다 — 매도·현상유지만 있는 계획은 노출을 늘리지 않는다.
+  //   매수 0건에 재면 관측가가 있는 목록 밖 보유(거래정지 등) 하나가 계획 전체(단기 매매 포함)를 거부시키고 소비도 못 찍어
+  //   재조정 창 내내 반복된다(재리뷰 차단 2026-11-05 · G-DN12b).
+  if (cores.length > 0 && after > cap + KRW_TOL) push('coreRebalance', `재조정 후 노출(${after})이 코어 노출 상한(${cap})을 넘음`)
+  for (const c of cores) {
+    const r = c.rebalance
+    const it = seen.get(String(c.ticker))
+    if (!r || !it) {
+      push(`candidates[${c.ticker}].rebalance`, '재조정 목록과 짝이 없는 월간 보유 매수 후보 — 옛 형식(예산 기반) 월간 보유 후보는 받지 않는다')
+      continue
+    }
+    if (r.baseQty !== it.baseQty || r.targetQty !== it.targetQty || !(r.targetQty > r.baseQty)) {
+      push(`candidates[${c.ticker}].rebalance`, `재조정 목록과 수량 불일치 (후보 ${r.baseQty}→${r.targetQty} · 목록 ${it.baseQty}→${it.targetQty})`)
+    } else if (c.budgetKRW !== (r.targetQty - r.baseQty) * it.refPrice) {
+      push(`candidates[${c.ticker}].budgetKRW`, `매수 수량 × 시가 ${(r.targetQty - r.baseQty) * it.refPrice} 와 다름: ${c.budgetKRW}`)
     }
   }
 }
@@ -809,20 +931,27 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
 let cashLogLine = null
 
 if (errors.length === 0) {
-  const requiredKRW = (plan.candidates ?? []).reduce((s, c) => s + c.budgetKRW, 0)
+  // DN-3 C-2 — 재조정 매수는 같은 계획의 재조정 매도 대금으로 산다(데몬은 매도 체결 확인 뒤에만 매수 · 매수마다
+  //   `ord_psbl_cash` 게이트). 그래서 필요액은 **매도 대금을 뺀 순액**이다 — 빼지 않으면 전액 투자된 계좌의 재조정이
+  //   매달 CASH_SHORT 로 계획 전체(단기 매매 포함)를 잃는다. 순액은 단기 매매 몫 아래로 내려가지 않는다(매도 대금은 코어 매수만 덮는다).
+  const sellKRW = coreSellProceedsKRW(plan)
+  const sumOf = (pred, slip) =>
+    (plan.candidates ?? [])
+      .filter(pred)
+      .reduce((s, c) => s + c.budgetKRW * (slip && c.entry?.mode === 'MARKET_OPEN' ? 1 + MARKET_SLIPPAGE_RATIO : 1), 0)
+  const isRb = (c) => c.rebalance !== undefined
+  const requiredKRW = sumOf((c) => !isRb(c), false) + Math.max(0, sumOf(isRb, false) - sellKRW)
   // 장중 게이트(executor)는 시장가 진입에 슬리피지 여유를 얹어 현금을 요구한다. 축소 계수가
   // 이를 모르면 factor<1인 계획의 마지막 후보가 게이트에 걸려 통째로 진입 불가가 된다.
-  const gatedKRW = (plan.candidates ?? []).reduce(
-    (s, c) => s + c.budgetKRW * (c.entry?.mode === 'MARKET_OPEN' ? 1 + MARKET_SLIPPAGE_RATIO : 1),
-    0,
-  )
+  const gatedKRW = sumOf((c) => !isRb(c), true) + Math.max(0, sumOf(isRb, true) - sellKRW)
 
   if (skipCashCheck) {
     plan.cashCheck = { skipped: true }
     process.stderr.write('⚠️ 예수금 검증 생략 — 실계좌 대조 없이 저장됨\n')
-  } else if (!plan.candidates?.length) {
+  } else if (!plan.candidates?.length || !(gatedKRW > 0)) {
     // 후보 0건(DOWNTREND 비활성 등) — 나갈 돈이 없으니 조회하지 않는다. cashKRW가 KIS 실측값이 아니므로 skipped로 표기한다.
-    plan.cashCheck = { requiredKRW: 0, skipped: true, reason: 'no-candidates' }
+    // DN-3 C-2 — 후보는 있지만 재조정 매도 대금이 매수를 전부 덮는 날도 조회하지 않는다(매수마다 데몬 현금 게이트가 본다).
+    plan.cashCheck = { requiredKRW: 0, skipped: true, reason: plan.candidates?.length ? 'covered-by-core-sells' : 'no-candidates' }
   } else if (plan.cashKRW < requiredKRW) {
     push('cashKRW', `예산 합계(${requiredKRW})보다 작음`, 'PLAN_CAPITAL') // 내부 불일치는 KIS 호출 전에 잡는다
   } else {
@@ -838,12 +967,15 @@ if (errors.length === 0) {
           'CASH_SHORT',
         )
       } else {
+        // 재조정 매수(`rebalance`)는 축소하지 않는다 — 데몬은 예산이 아니라 계획 수량으로 사고, 현금이 모자라면
+        //   매수마다의 현금 게이트가 그 주문만 막는다(수량을 몰래 줄이지 않는다 · 운영규칙 4).
         if (factor < 1) {
-          for (const c of plan.candidates) c.budgetKRW = Math.floor(c.budgetKRW * factor)
+          for (const c of plan.candidates) if (!isRb(c)) c.budgetKRW = Math.floor(c.budgetKRW * factor)
         }
         // 축소가 1주도 못 사는 예산을 만들면 계획 자체가 무의미하다
         for (let i = 0; i < plan.candidates.length; i++) {
           const c = plan.candidates[i]
+          if (isRb(c)) continue
           const s0 = c.entry.splits[0]
           if (Math.floor((c.budgetKRW * (s0.pctOfBudget / 100)) / s0.price) <= 0) {
             push(`candidates[${i}].budgetKRW`, '축소 후 1주도 매수 불가', 'SCALED_BELOW_ONE_SHARE')
@@ -897,7 +1029,8 @@ if (errors.length) {
 //     저장 성공 → 표기 실패 = 다음 날 코어를 **다시** 편성한다 = 한 달에 두 번 매수 (money)
 //   안전한 쪽으로 순서를 고정한다.
 // ★ 코어 후보가 실제로 담겼을 때만 찍는다 — 0건인 날 찍으면 §7.5 재시도 창이 통째로 닫힌다.
-if (coreCandidates(plan).length > 0) {
+// DN-3 C-2 — 재조정 목록이 있는 계획(매도만 있어도)도 그 달 재조정이다 — 찍지 않으면 다음 날 새 시가로 다시 재조정한다.
+if (coreCandidates(plan).length > 0 || rebalanceItems(plan).length > 0) {
   const err = markSnapshotConsumed(todayIso)
   // 표기 실패가 저장을 막지는 않는다(이미 검증을 통과한 계획이다). 대신 위험한 방향이므로
   // 조용히 넘기지 않는다.

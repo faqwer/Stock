@@ -33,6 +33,8 @@ export const REASON = Object.freeze({
   REGIME_EXIT: 'REGIME_EXIT',
   PLAN_ENTRY_1: 'PLAN_ENTRY_1',
   PLAN_ENTRY_2: 'PLAN_ENTRY_2',
+  // DN-3 C-2 — 월간 보유 전 종목 재조정 **매도**(전량·부분). 발동 메커니즘 축이다(AB — 손익 축 아님).
+  CORE_REBALANCE: 'CORE_REBALANCE',
 })
 
 /**
@@ -348,9 +350,27 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
   // `apply-plan` 후보 수와 같은 규약이라 한 곳만 되돌리면 계획은 담는데 여기서 거부한다.
   // 비정수 상한(손상·누락)은 진입 0 — fail-closed(비교가 false 로 새면 상한이 풀린다).
   const bucket = positionBucket(candidate)
+  // DN-3 C-2 — 월간 보유 재조정 매수(신규·추가). 수량은 계획의 `목표 − 계획 당시 보유` 다(예산으로 다시 나누지 않는다).
+  //   ★ 멱등: **지금 보유 수량이 계획 당시 보유와 같을 때만** 산다. 주문이 나가면 포지션 수량이 목표로 바뀌어(낙관 반영)
+  //     같은 tick·다음 tick·재기동 어디서 다시 불려도 이 조건이 거짓이다 = 이중 매수 없음. 체결 0주 취소면 보유가
+  //     계획 당시로 돌아와 다시 살 수 있다(신규 진입과 같은 규약). 부분 체결이면 보유가 그 사이 값이라 다시 사지 않는다.
+  //   주문 대기 중·단기 매매 보유·같은 티커 다중 포지션이면 사지 않는다. 형식이 어긋나면 null(외부 입력 · 지어내지 않는다).
+  const rb = candidate.rebalance
+  let rebalanceQty = null
+  if (rb !== undefined) {
+    if (bucket !== 'core') return null
+    if (!rb || !Number.isInteger(rb.baseQty) || rb.baseQty < 0 || !Number.isInteger(rb.targetQty) || rb.targetQty <= rb.baseQty) return null
+    const same = portfolio.holdings.filter((h) => h.ticker === candidate.ticker)
+    if (same.length > 1) return null
+    const h = same[0]
+    if (h && (positionBucket(h) !== 'core' || h.pendingOrder)) return null
+    if ((h ? h.qty : 0) !== rb.baseQty) return null
+    rebalanceQty = rb.targetQty - rb.baseQty
+  }
   const cap = bucket === 'core' ? regimeParams.coreMaxPositions : regimeParams.maxPositions
   const held = portfolio.holdings.filter((h) => positionBucket(h) === bucket).length
-  if (!Number.isInteger(cap) || held >= cap) return null
+  // 추가 매수는 보유 종목 수를 늘리지 않는다 — 상한 검사는 새 종목(보유 0)일 때만이다. 상한 손상은 그래도 진입 0(fail-closed).
+  if (!Number.isInteger(cap) || (held >= cap && !(rebalanceQty !== null && rb.baseQty > 0))) return null
   // 후보 `CL` R4 — 전략 정원(그 전략 단기 매매 보유 수 상한) 이중 방어. 계획 밖 경로(LLM·손편집 계획 ·
   // 장중 정원 축소 후 재기동)를 막는다. ⛔ 월간 보유 후보에는 걸지 마라 — `core-monthly-factor` 정원은
   // 자리표시 0 이라 걸면 월간 보유 진입이 전멸한다. `strategies` 맵을 모르면(로드 실패) 생략 —
@@ -360,7 +380,7 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
     if (sCap === null) return null
     if (strategyHeldCount(portfolio.holdings, candidate.strategyKey, portfolio.strategies) >= sCap) return null
   }
-  if (portfolio.holdings.some((h) => h.ticker === candidate.ticker)) return null
+  if (rebalanceQty === null && portfolio.holdings.some((h) => h.ticker === candidate.ticker)) return null
   if (!Number.isFinite(price) || price <= 0) return null
 
   const entry = candidate.entry
@@ -386,7 +406,7 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
   if (!triggered) return null
 
   const orderPrice = entry.mode === 'MARKET_OPEN' ? price : split1.price
-  const qty = Math.floor((candidate.budgetKRW * (split1.pctOfBudget / 100)) / orderPrice)
+  const qty = rebalanceQty ?? Math.floor((candidate.budgetKRW * (split1.pctOfBudget / 100)) / orderPrice)
   if (!(qty > 0)) return null // NaN도 걸러낸다 (qty <= 0 은 NaN을 통과시킨다)
 
   return {
@@ -405,6 +425,24 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
     // 판정 시점 현재가를 넘겨 게이트가 슬리피지 여유를 얹어 쓰게 한다. 매도에는 붙이지 않는다.
     refPrice: price,
   }
+}
+
+/**
+ * DN-3 C-2 — 월간 보유 재조정 **매도**(전량·부분) 시그널. 계획 `coreRebalance.items` 의 매도 항목 1건과 포지션 1건.
+ * 수량 = 지금 보유 − 목표(시장가). 기존 매도 실행 경로(`executeSellSignal` → `executeSignal` 의 `hldg_qty` 상한·
+ * pendingOrder·체결 조회)를 그대로 지난다 — 새 주문 유형이 아니다.
+ *
+ * ★ 멱등: 매도가 체결되면 보유 = 목표라 다시 거짓이고, 주문 중에는 호출부가 `hasPendingOrder` 로 건너뛴다.
+ * ★ **지금 보유가 계획 당시보다 많으면 팔지 않는다** — 계획이 모르는 수량을 계획 수량으로 팔면 판정 근거가 없다.
+ * 손절·트레일링·익절이 먼저다(호출부가 `evaluateHolding` 시그널이 없을 때만 부른다 · §6.1 손절 우선).
+ * @returns 시그널 또는 null
+ */
+export function evaluateCoreRebalanceSell(position, item) {
+  if (!item || positionBucket(position) !== 'core') return null
+  if (!Number.isInteger(item.baseQty) || !Number.isInteger(item.targetQty) || item.targetQty < 0 || item.targetQty >= item.baseQty) return null
+  const qty = position?.qty
+  if (!Number.isInteger(qty) || qty <= item.targetQty || qty > item.baseQty) return null
+  return sell(position, qty - item.targetQty, true, REASON.CORE_REBALANCE)
 }
 
 // ---------- helpers ----------

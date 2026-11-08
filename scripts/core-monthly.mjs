@@ -1,20 +1,22 @@
 /**
- * 월간 트랙 — 유니버스 조달 · 팩터 스코어링 · 월경계 편성 (스펙 ③)
- *   docs/archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md §5·§6·§7·§9·§10
+ * 월간 트랙 — 유니버스 조달 · 시총 선발 · 월경계 편성 (스펙 ③ · DN-3 C-1)
+ *   docs/archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md §5·§7·§9·§10
+ *   docs/WORK-2026-11-05-dn3-index-core-spec.md Part C-1 — 선발이 팩터 5축(KIS 재무 ≈ 35분)에서
+ *   **KRX 시가총액 상위 30 · 시총가중 · 종목당 20% 상한**으로 바뀌었다(스냅샷 v2 · `FACTOR_SET_VERSION`).
  *
  * **두 단계로 갈린다 (5회차 · §7.2).**
  *   단계 A — **장후** `node --env-file=.env scripts/core-monthly.mjs` (이 파일의 CLI).
- *            마스터 조달 + 재무 수집(실측 34.6분) + 팩터 + 스냅샷 저장 + 아카이빙.
+ *            마스터 조달(섹터 지도·유니버스 캔들용) + KRX 1건(시총) + 선발 30종목 재무 캐시 워밍(미스만 KIS)
+ *            + 스냅샷 저장 + 아카이빙.
  *   단계 B — **장전** `build-plan.mjs` 가 `loadCoreSnapshot()` 으로 **읽기만** 한다 (KIS 0회).
  * 무거운 KIS 축이 장전에 있으면 데몬 자동 START(`AUTO_START_TIMES`)와 겹쳐 개장 직후 손절 감시 시세가
  * `EGW00201` 로 밀린다(리뷰 차단 B4). 나머지는 전부 순수 함수라 test-gate 가 잠근다.
  *
  * 설계 불변식:
- *  - **자기검증 없이는 편성하지 않는다** (§5.3). KIS 종목마스터는 REST 포털 밖이라 버전
- *    관리가 없다 — 포맷이 바뀌면 파싱은 조용히 성공하고 팩터 점수만 근거를 잃는다.
- *  - **결측 축은 0 으로 치환하지 않는다** (§6.1). 근거 없는 값이 순위를 왜곡한다.
- *  - **시세를 새로 조회하지 않는다** (§6.5 · ② §11-D-3). 모멘텀은 캔들 캐시만 쓰고,
- *    코어 노출액은 build-plan 이 계산한 `capitalPlan.coreReservedByHoldings` 를 읽는다.
+ *  - **부분 결과로 편성하지 않는다** (DN-3 C-1). KRX 키 미설정·HTTP 오류·타임아웃·0행·부분 응답은 전부
+ *    스냅샷 미생성 + 텔레그램 1건 + 다음 장후 재시도다. 시총 결측 행은 0 으로 접지 않고 뺀다.
+ *  - **KIS 시세를 조회하지 않는다** (§6.5 · ② §11-D-3). 시총·종가는 KRX 값 그대로다.
+ *  - ⛔ KRX 요청 URL·인증키·응답 본문을 로그·예외·파일에 싣지 않는다(`K`·`AK` 와 같은 결 · 실패 사유는 `e.name`·HTTP 상태만).
  *  - 마스터 파일 다운로드는 KIS 도메인이 아니라 **limiter 예산을 쓰지 않는다** (§5.1).
  */
 
@@ -23,14 +25,16 @@ import { dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
-import { CORE_REFRESH_MAX_ORDINAL, isTradingDay, kstParts, nextTradingDay, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
+import { CORE_REFRESH_MAX_ORDINAL, isTradingDay, kstParts, nextTradingDay, previousTradingDay, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
+import { CORE_INDEX_TOP_N, cappedWeights } from '../engine/coreIndex.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { archivePath, cachePath, logsPath } from '../engine/paths.mjs'
+import { isProductLike, MIN_PRICE } from '../engine/universe.mjs'
 import { positionBucket, readJSON, REGIME_MULTIPLIER, statePath, writeJSON } from '../engine/state.mjs'
-import { factorDocProblem, factorGenCmp } from '../engine/sync/decide.mjs'
-import { candleFilePath } from './fetch-candles.mjs'
+import { factorDocProblem } from '../engine/sync/decide.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
+import { KRX_KEY_ENV, KRX_KOSPI_STOCK_PATH, krxGet, krxNum } from '../engine/krx.mjs'
 import { ensureLocalSeed } from './seed-strategies.mjs'
 
 // ---------------------------------------------------------------------------
@@ -43,26 +47,27 @@ export const MASTER_URL = 'https://new.real.download.dws.co.kr/common/master/kos
 /** §2.3 — ③ 마감 시점 코어는 단일 로직이다. ④ 가 이 자리를 다전략으로 연다. */
 export const CORE_STRATEGY_KEY = 'core-monthly-factor'
 
-/** §6.2 — 팩터 스코어링 스키마 버전. 가중치·축이 바뀌면 올린다(아카이브 해석의 앵커). */
-export const FACTOR_SET_VERSION = 1
+/**
+ * 스냅샷 스키마 버전 — 선발 규칙이 바뀌면 올린다(아카이브 해석의 앵커).
+ * 1 = 팩터 5축(③) · **2 = KRX 시총 상위 30 · 시총가중 · 종목당 20% 상한(DN-3 C-1)**. `scored[]` 에 `rank`·`mktcap`·`weight`.
+ * v1 스냅샷은 비중이 없어 재조정할 수 없다 — `loadCoreSnapshot` 이 코어 0건 + 경고로 끝낸다(그 달 재조정 없음).
+ */
+export const FACTOR_SET_VERSION = 2
 
-/** §5.4 D-2 — 유니버스 초기값. KOSPI200 확장은 ④ 의 GUI 와 함께. */
-export const UNIVERSE = 'KOSPI100'
+/** 선발 방법 표기(`coreScoring.method`). */
+export const CORE_SCORING_METHOD = 'MCAP30_CAPW20'
 
-/** §6.4 D-13 — 팩터 상위 N. */
-export const TOP_N = 10
+/** 유니버스 — KRX 유가증권(KOSPI) 일별매매 전 종목(이름·가격 필터 뒤). */
+export const UNIVERSE = 'KOSPI'
 
-/** §6.2 — 5축 가중치 (합 1.0). */
-export const FACTOR_WEIGHTS = Object.freeze({
-  value: 0.2,
-  profitability: 0.25,
-  growth: 0.2,
-  stability: 0.15,
-  momentum: 0.2,
-})
+/** 시총 상위 N (사용자 판정 Q1). 원천은 `engine/coreIndex.mjs::CORE_INDEX_TOP_N` 1벌 — 기존 import 경로 호환. */
+export const TOP_N = CORE_INDEX_TOP_N
 
-/** §6.1 — 모멘텀 축의 창. 약 3개월. */
-export const MOMENTUM_LOOKBACK = 63
+/**
+ * KRX 응답 행 수 하한 — 이보다 적으면 **부분 응답**으로 보고 편성하지 않는다(상위 30 이 잘린 목록에서 나오면 근거가 거짓이다).
+ * 실측 939행(2026-11-03 `stk_bydd_trd` · DK 백로그). ponytail: 상장 종목 수가 크게 줄면 이 값을 내린다.
+ */
+export const KRX_MIN_ROWS = 700
 
 /** §5.5 — 이전 마스터 파일을 계속 써도 되는 나이 상한 (U-1 실측 후 확정). */
 export const MASTER_MAX_AGE_MS = 15 * 24 * 60 * 60 * 1000
@@ -73,17 +78,6 @@ export const GAP_UP_PCT = 0.05
 
 /** §4.5 — 코어 손절폭. 월 단위 보유가 목표라 일간의 -2.5~-4% 를 그대로 쓸 수 없다. */
 export const CORE_STOP_LOSS_PCT = -8
-
-/**
- * §6.6 — 채점 커버리지 fail-closed 임계 (B2 · ⚠️ money). **AND 조건이다.**
- *
- * 비율 0.70: percentile rank 는 **유니버스 안 순위**를 뜻한다. 30% 넘게 빠지면 "KOSPI100
- *   상위 10%" 라는 진술 자체가 거짓이 된다.
- * 절대 30: 비율만 두면 유니버스가 작아질 때 무의미해진다. `TOP_N = 10` 이 채점 집합의
- *   1/3 을 넘지 않게 하는 하한 — 그보다 작으면 "상위 N 선발" 이 아니라 "남은 것 전부" 다.
- */
-export const COVERAGE_MIN_RATIO = 0.7
-export const COVERAGE_MIN_SCORED = 30
 
 export const masterZipPath = () => cachePath('master', 'kospi_code.mst.zip')
 export const masterParsedPath = () => cachePath('master', 'kospi_code.parsed.json')
@@ -158,13 +152,13 @@ export function parseMasterFile(buf, { sourceUrl = MASTER_URL, sourceMTime = nul
     })
   }
 
-  // D-3 자기검증. 포맷이 바뀌면 여기서 멈춘다 — 근거 없는 팩터 점수를 만드는 것보다 낫다.
+  // D-3 자기검증. 포맷이 바뀌면 여기서 멈춘다 — 섹터 지도·유니버스 캔들이 근거 없는 소속을 쓰는 것보다 낫다.
   if (kospi100Count !== 100 || kospi50Count !== 50) {
     warnings.push(
       warn(
         'CORE_MASTER_STALE',
         'warn',
-        `마스터 파일 자기검증 실패 (K100=${kospi100Count}, K50=${kospi50Count}) — 신규 코어 편성을 건너뛴다`,
+        `마스터 파일 자기검증 실패 (K100=${kospi100Count}, K50=${kospi50Count}) — 마스터 캐시를 갱신하지 않는다`,
       ),
     )
     return null
@@ -201,78 +195,48 @@ export async function downloadMasterFile({ fetchImpl = fetch, url = MASTER_URL }
 }
 
 // ---------------------------------------------------------------------------
-// §6 팩터 스코어링 — 순수 함수 (결정론 필수)
+// DN-3 C-1 시총 선발 — 순수 함수 (결정론 필수)
 // ---------------------------------------------------------------------------
 
-/** 최근 `lookback` 거래일 수익률(%). 봉이 모자라면 `null` — 지어내지 않는다. */
-export function momentumPct(dailyCandles, lookback = MOMENTUM_LOOKBACK) {
-  const rows = Array.isArray(dailyCandles) ? dailyCandles : []
-  if (rows.length < lookback + 1) return null
-  const last = Number(rows[rows.length - 1]?.close)
-  const base = Number(rows[rows.length - 1 - lookback]?.close)
-  if (!Number.isFinite(last) || !Number.isFinite(base) || base <= 0) return null
-  return ((last - base) / base) * 100
-}
-
 /**
- * 결측을 숫자로 접지 않는다. **`Number(null)` 은 0 이다** — 그대로 쓰면 ROE 미공시 종목이
- * "ROE 0%" 로 순위에 들어가 근거 없는 점수를 받는다(§6.1 이 금지하는 바로 그 치환).
- */
-const numOrNaN = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v))
-
-/** 종목 1건의 5축 원값. 하나라도 결측이면 `null` (§6.1 — 유니버스에서 제외). */
-export function factorAxes(fundamentals, dailyCandles) {
-  const per = numOrNaN(fundamentals?.valuation?.per)
-  const roe = numOrNaN(fundamentals?.profitability?.roe)
-  const growth = numOrNaN(fundamentals?.profitability?.revenueGrowthPct)
-  const debt = numOrNaN(fundamentals?.stability?.debtRatioPct)
-  const mom = momentumPct(dailyCandles)
-  // 역수 축은 분모가 양수일 때만 성립한다. per ≤ 0 (적자) · 부채비율 ≤ 0 은 순위를 뒤집는다.
-  if (!(per > 0) || !Number.isFinite(roe) || !Number.isFinite(growth) || !(debt > 0) || !Number.isFinite(mom)) {
-    return null
-  }
-  return { value: 1 / per, profitability: roe, growth, stability: 1 / debt, momentum: mom }
-}
-
-/**
- * §6.2 정규화(percentile rank) + 가중합 · §6.3 결정론.
+ * KRX 유가증권 일별매매(`sto/stk_bydd_trd`) 행 → 시총 상위 `n` 스냅샷 행. **부분 결과를 만들지 않는다.**
  *
- * z-score 를 쓰지 않는 이유: 이상치 하나가 다른 축의 신호를 통째로 덮는다. percentile rank 는
- * 유니버스 안 순위만 반영해 결정론적이다.
+ * 필터는 1단계 풀과 같은 규칙 1벌(`engine/universe.mjs::isProductLike`·`MIN_PRICE` · 6자리 숫자 코드) +
+ * 거래량 > 0 + 시총 > 0. 값은 KRX 그대로(`krxNum` · ⛔ `|| 0` 세탁 금지 — 결측 행은 빠진다).
+ * 동률은 티커 오름차순(같은 입력 = 같은 순위).
  *
- * @param entries `[{ ticker, axes }]` — `axes` 가 null 인 원소는 호출자가 이미 걸렀다
- * @returns 점수 내림차순 · 동점은 **티커 오름차순** (tie-breaker · §6.3)
+ * @returns `{ ok: true, scored, universeSize }` | `{ ok: false, reason, detail }`
+ *   reason ∈ `NOT_PUBLISHED`(0행) · `PARTIAL`(행 수 하한 미달) · `BAD_RESPONSE`(기준일 불일치·중복 티커) · `TOO_FEW`(적격 < n)
  */
-export function computeFactorScores(entries) {
-  const rows = (entries ?? []).filter((e) => e?.axes && /^\d{6}$/.test(String(e.ticker ?? '')))
-  const n = rows.length
-  if (n === 0) return []
-
-  const axisNames = Object.keys(FACTOR_WEIGHTS)
-  const rankByAxis = {}
-  for (const axis of axisNames) {
-    // 오름차순 정렬 후 위치가 곧 percentile — 값이 클수록 좋은 축으로 통일돼 있다(§6.1 표).
-    // 동점은 티커 오름차순으로 갈라 같은 입력이 항상 같은 순위를 낸다.
-    const sorted = [...rows].sort((a, b) => a.axes[axis] - b.axes[axis] || (a.ticker < b.ticker ? -1 : 1))
-    const m = new Map()
-    sorted.forEach((r, i) => m.set(r.ticker, n === 1 ? 1 : i / (n - 1)))
-    rankByAxis[axis] = m
+export function selectMcapTop(rows, basDd, n = TOP_N) {
+  if (!Array.isArray(rows) || rows.length === 0) return { ok: false, reason: 'NOT_PUBLISHED', detail: `기준일 ${basDd} 자료 0행` }
+  if (rows.length < KRX_MIN_ROWS) return { ok: false, reason: 'PARTIAL', detail: `응답 ${rows.length}행 < 하한 ${KRX_MIN_ROWS}행` }
+  if (rows.some((r) => r?.BAS_DD !== basDd)) return { ok: false, reason: 'BAD_RESPONSE', detail: '응답 행 기준일 불일치' }
+  const seen = new Set()
+  const eligible = []
+  for (const r of rows) {
+    const ticker = typeof r?.ISU_CD === 'string' ? r.ISU_CD : ''
+    if (seen.has(ticker)) return { ok: false, reason: 'BAD_RESPONSE', detail: `중복 종목코드 ${ticker}` }
+    seen.add(ticker)
+    const name = typeof r.ISU_NM === 'string' ? r.ISU_NM : ''
+    const close = krxNum(r.TDD_CLSPRC)
+    const volume = krxNum(r.ACC_TRDVOL)
+    const mktcap = krxNum(r.MKTCAP)
+    if (!/^\d{6}$/.test(ticker) || isProductLike(name)) continue
+    if (!(close >= MIN_PRICE) || !(volume > 0) || !(mktcap > 0)) continue
+    eligible.push({ ticker, name, close, mktcap })
   }
-
-  const scored = rows.map((r) => {
-    const ranks = {}
-    let score = 0
-    for (const axis of axisNames) {
-      const pr = rankByAxis[axis].get(r.ticker)
-      ranks[axis] = Number(pr.toFixed(6))
-      score += FACTOR_WEIGHTS[axis] * pr
-    }
-    // 부동소수 오차 대비 — 저장 시 소수점 6자리 (§6.3).
-    return { ticker: r.ticker, name: r.name ?? null, factorScore: Number(score.toFixed(6)), ranks }
-  })
-
-  scored.sort((a, b) => b.factorScore - a.factorScore || (a.ticker < b.ticker ? -1 : 1))
-  return scored.map((s, i) => ({ ...s, factorRank: i + 1 }))
+  if (eligible.length < n) return { ok: false, reason: 'TOO_FEW', detail: `적격 ${eligible.length}종목 < ${n}` }
+  eligible.sort((a, b) => b.mktcap - a.mktcap || (a.ticker < b.ticker ? -1 : 1))
+  const top = eligible.slice(0, n)
+  const w = cappedWeights(top.map((r) => r.mktcap))
+  return {
+    ok: true,
+    universeSize: eligible.length,
+    // `factorRank`·`factorScore` 는 v1 소비자(Y-2 축소 정렬 · 데몬 포지션 `factorRank` · apply-plan 형식 검사) 호환 별칭이다 —
+    // 순위 = 시총 순위 · 점수 = 비중(0~0.2). 판정의 원천은 `rank`·`mktcap`(비중은 build-plan·apply-plan 이 같은 함수로 다시 낸다).
+    scored: top.map((r, i) => ({ ticker: r.ticker, name: r.name, rank: i + 1, mktcap: r.mktcap, weight: w[i], close: r.close, factorRank: i + 1, factorScore: w[i] })),
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -551,22 +515,25 @@ function readFactorSnapshot() {
 }
 
 /**
- * §7.2.A **단계 A — 장후 코어 스냅샷 편성.** 무거운 KIS 축(마스터 + 재무 34.6분 + 팩터)이
- * 전부 여기 있다. 진입점은 이 파일의 CLI(`node scripts/core-monthly.mjs`)다.
+ * §7.2.A **단계 A — 장후 코어 스냅샷 편성.** 마스터(섹터 지도·유니버스 캔들 원천) + KRX 시총 1건 + 선발 종목 재무 캐시 워밍.
  *
  * **pid lock 은 호출자가 잡는다** (절차 1 · §0.4) — 락을 두 곳에서 잡으면 소유자가 갈린다.
  * 긴 구간에서는 넘겨받은 `touch()` 를 부른다(§0.4.1 · 60초 throttle).
  *
  * **`monthKey` 는 `N`(다음 거래일) 기준이다** — 7/31 장후에 만든 스냅샷의 monthKey 는
  * `2026-08` 이고 `coreScoring.asOfDate` 는 실행일(7-31)이다. 둘이 다른 것이 정상이다.
+ * **시총 기준일은 실행일 직전 거래일이다** — KRX 일별 자료는 다음 날 아침에 게시된다(DK 실측 08:21 · 섹터 지도와 같은 규약).
+ *
+ * 재무 캐시 워밍(미스만 KIS 6건/종목 · 최대 30종목): 2단계(09:03 · 데몬 가동 중 guest 칸)의 재무 D 게이트가
+ * 캐시 히트로 끝나게 한다. 워밍 실패는 편성을 막지 않는다 — 그 종목은 2단계 게이트가 다시 묻거나 뺀다.
  *
  * @returns `{ due, ok, monthKey, coreScoring, top, warnings, forcedRebalance }`
  */
 export async function maybeMonthlyCoreRefresh({
   now = new Date(),
   fetchImpl = fetch,
+  env = process.env,
   fundamentalsOf = getFundamentals,
-  candlesOf = (t) => readJSON(candleFilePath(t)),
   touch = () => {},
   log = () => {},
 } = {}) {
@@ -591,8 +558,6 @@ export async function maybeMonthlyCoreRefresh({
       `발동 조건 미충족 — 다음 거래일 ${kstParts(target).isoDate}(${monthKey} ${ordinal}번째) · ` +
         `스냅샷 ${latest?.monthKey ?? '없음'}`,
     )
-    // `coreScoring` 은 null 이다 — 단계 A 의 소비자(CLI)는 due·ok·warnings·monthKey 만 본다.
-    // 스냅샷을 읽는 것은 단계 B(`loadCoreSnapshot`)의 몫이다(5회차 분리).
     return { due: false, ok: false, monthKey, coreScoring: null, top: [], warnings, forcedRebalance }
   }
   if (forcedRebalance) {
@@ -635,98 +600,65 @@ export async function maybeMonthlyCoreRefresh({
         parsed = null
       }
     }
-    if (!parsed) {
-      // 경로 (b) — 신규 편성 없이 리턴. `block` 은 **알림 축**이지 apply-plan 게이트가 아니다(§4.3 C6).
-      warnings.push(
-        warn('CORE_MASTER_STALE', 'block', `유니버스를 조달하지 못해 이번 사이클의 신규 코어 편성을 건너뛴다 (${monthKey})`),
-      )
-      return failed()
-    }
-    log('마스터 파일 이전 스냅샷으로 편성을 계속한다 (15일 이내)')
+    // DN-3 — 선발은 KRX 시총이라 마스터가 없어도 편성한다. 마스터는 섹터 지도·유니버스 캔들(KOSPI100)의 원천이라
+    //   조달 실패는 경고로만 남긴다(그쪽은 직전 파일을 계속 쓴다 · 15일 넘으면 그쪽이 낡음을 알린다).
+    if (!parsed) warnings.push(warn('CORE_MASTER_STALE', 'warn', `종목마스터를 갱신하지 못했다 — 섹터 지도·유니버스 캔들은 직전 파일을 쓴다 (${monthKey})`))
+    else log('마스터 파일 이전 스냅샷을 유지한다 (15일 이내)')
   }
 
-  // 절차 5 — 유니버스 선정 (§5.4).
-  //
-  // ⚠️ **6자리 숫자가 아닌 단축코드는 뺀다.** KOSPI100 에 실제로 영숫자 코드가 섞여 있다
-  // (2026-08-31 실측: `0126Z0` 삼성에피스홀딩스). 이 코드는 `getFundamentals`·`getPrice`·
-  // `apply-plan` 이 전부 `/^\d{6}$/` 로 거부하므로 **이 시스템이 매매할 수 없는 종목**이다 —
-  // 여기서 빼지 않으면 매달 재무 수집이 던지고 계획이 통째로 거부된다.
-  // 자기검증(K100===100)은 **파싱**의 계약이고, 아래 `universe.length` 는 **매매 가능한**
-  // 유니버스라 둘이 달라질 수 있다.
-  const universe = parsed.tickers.filter((t) => t.kospi100 && /^\d{6}$/.test(t.ticker))
-  const dropped = parsed.kospi100Count - universe.length
-  log(
-    `${UNIVERSE} ${universe.length}종목${dropped ? ` (영숫자 단축코드 ${dropped}건 제외)` : ''} · ` +
-      '재무 스냅샷 확보 시작 (캐시 미스만 KIS 6건/종목)',
-  )
-
-  // 절차 6~7 — 재무 확보 + 팩터 축. 개별 실패는 그 종목만 제외한다(§6.1).
-  const entries = []
-  for (const t of universe) {
-    let f
-    try {
-      f = await fundamentalsOf(t.ticker)
-    } catch {
-      f = null
-    }
-    // ★ **매 종목 직후 touch** (§0.4.1 지점 1 · 필수). 종목당 21.0초라 여기가 유일한
-    //   장구간이다 — 갱신이 없으면 정상 실행이 스스로를 stale 로 만든다(B5).
-    touch()
-    if (!f || f.incomplete) continue
-    let candles = null
-    try {
-      candles = candlesOf(t.ticker)?.periods?.D ?? null
-    } catch {
-      candles = null
-    }
-    const axes = factorAxes(f, candles)
-    if (!axes) continue
-    entries.push({ ticker: t.ticker, name: t.name, axes })
-  }
-
-  const scored = computeFactorScores(entries)
-
-  // 절차 8 — 채점 커버리지 fail-closed (§6.6 · B2 · ⚠️ money).
-  //
-  // ★ **`universeSize` 와 `scoredCount` 는 다른 값이다.** 전에는 99 만 기록하면서 실제로는
-  //   3종목을 채점했고, 계획·아카이브·apply-plan 이 전부 "99종목에서 뽑았다" 고 말했다 —
-  //   증거 위조다. 원천이 대량으로 비면 percentile 이 "상위 10%" 를 뜻하지 않는다.
-  const scoredCount = scored.length
-  const universeSize = universe.length
-  const ratio = universeSize > 0 ? scoredCount / universeSize : 0
-  if (!(ratio >= COVERAGE_MIN_RATIO) || scoredCount < COVERAGE_MIN_SCORED) {
-    warnings.push(
-      warn(
-        'CORE_FACTOR_STALE',
-        'block',
-        `채점 커버리지 미달 — 유효 ${scoredCount}/${universeSize}종목 (${ratio.toFixed(3)}) · ` +
-          `임계 ${COVERAGE_MIN_RATIO} 이상 AND ${COVERAGE_MIN_SCORED}종목 이상. 이번 달 코어 편성 0건 (${monthKey})`,
-      ),
-    )
-    // 스냅샷을 쓰지 않는다(이전 달 것이 그대로 남는다) · 아카이빙도 하지 않는다 —
-    // 부실한 달의 스냅샷을 미래 백테스트가 사실로 읽으면 안 된다(§6.6-4 · §10.1).
-    log(`채점 커버리지 미달 ${scoredCount}/${universeSize} — 스냅샷·아카이브를 갱신하지 않는다`)
+  // 절차 5 — KRX 시총 1건 (DN-3 C-1). 키는 존재 여부만 본다 — 값은 어디에도 싣지 않는다.
+  const key = typeof env?.[KRX_KEY_ENV] === 'string' ? env[KRX_KEY_ENV].trim() : ''
+  if (!key) {
+    warnings.push(warn('CORE_FACTOR_STALE', 'block', `${KRX_KEY_ENV} 미설정 — 시총 선발 불가 · 이번 사이클 코어 편성 0건 (${monthKey})`))
     return failed()
   }
+  const asOf = kstParts(previousTradingDay(now)).isoDate
+  const basDd = asOf.replaceAll('-', '')
+  const res = await krxGet(fetchImpl, key, KRX_KOSPI_STOCK_PATH, basDd)
+  touch()
+  if (!res.ok) {
+    warnings.push(warn('CORE_FACTOR_STALE', 'block', `KRX 시총 조회 실패(${res.reason} · ${res.detail}) — 이번 사이클 코어 편성 0건 (${monthKey})`))
+    return failed()
+  }
+  const sel = selectMcapTop(res.rows, basDd)
+  if (!sel.ok) {
+    // 스냅샷·아카이브를 쓰지 않는다(이전 달 것이 그대로 남는다) — 부분 결과로 편성하지 않는다.
+    warnings.push(warn('CORE_FACTOR_STALE', 'block', `KRX 시총 자료 이상(${sel.reason} · ${sel.detail}) — 이번 사이클 코어 편성 0건 (${monthKey})`))
+    return failed()
+  }
+  const top = sel.scored
+  log(`시총 선발 완료 — 기준일 ${asOf} · 적격 ${sel.universeSize}종목 중 상위 ${top.length}`)
 
-  // 절차 9 — 상위 N + 원자적 저장 (`writeJSON` 이 tmp → rename).
-  const top = scored.slice(0, TOP_N)
-  log(`팩터 계산 완료 — 유효 ${scoredCount}/${universeSize}종목 · 상위 ${top.length}종목`)
+  // 절차 6 — 재무 캐시 워밍. 종목마다 touch(§0.4.1 지점 1 — 캐시 미스면 종목당 수 초).
+  let warmFailed = 0
+  for (const s of top) {
+    try {
+      const f = await fundamentalsOf(s.ticker)
+      if (!f || f.incomplete) warmFailed += 1
+    } catch {
+      warmFailed += 1
+    }
+    touch()
+  }
+  if (warmFailed) log(`재무 캐시 워밍 미완 ${warmFailed}/${top.length}종목 — 2단계 재무 게이트가 다시 묻거나 뺀다`)
 
+  // 절차 7 — 원자적 저장 (`writeJSON` 이 tmp → rename).
   const coreScoring = {
-    asOfDate: kstParts(now).isoDate, // 스코어를 **확정한 날** (실행일 · §4.1)
+    asOfDate: kstParts(now).isoDate, // 스냅샷을 **확정한 날** (실행일 · §4.1)
     universe: UNIVERSE,
-    universeSize,
-    scoredCount,
+    universeSize: sel.universeSize,
+    scoredCount: top.length,
     factorSetVersion: FACTOR_SET_VERSION,
+    method: CORE_SCORING_METHOD,
+    mcapAsOfDate: asOf,
     topN: TOP_N,
     monthKey,
   }
-  const snapshot = { monthKey, coreScoring, weights: FACTOR_WEIGHTS, scored: top, forcedRebalance, consumedOnDate: null }
+  const snapshot = { monthKey, coreScoring, scored: top, forcedRebalance, consumedOnDate: null }
   writeJSON(factorsLatestPath(), snapshot)
 
-  // 절차 10 — 아카이빙. 실패해도 편성은 계속한다(§10.2).
-  const archiveErr = archiveMonthly({ monthKey, factors: snapshot, universeTickers: universe.map((t) => t.ticker) })
+  // 절차 8 — 아카이빙. 실패해도 편성은 계속한다(§10.2).
+  const archiveErr = archiveMonthly({ monthKey, factors: snapshot, universeTickers: top.map((t) => t.ticker) })
   if (archiveErr) {
     warnings.push(warn('CORE_MASTER_STALE', 'warn', `월별 아카이빙 실패 (${monthKey}) — ${archiveErr}`))
   }
@@ -778,6 +710,21 @@ export function loadCoreSnapshot({ now = new Date() } = {}) {
 
   const consumed = snap.consumedOnDate ?? null
   if (consumed !== null && consumed !== today) return empty // (c) 월중 정상 — 조용하다
+
+  // DN-3 C-1 — v1(팩터) 스냅샷은 비중이 없어 전 종목 재조정을 만들 수 없다. 조용히 옛 규칙으로 사지 않는다 —
+  //   코어 0건 + 경고 · 소비 표기 없음 · 그 달은 재조정 없이 지나가고 다음 달 장후가 v2 를 만든다(발동 조건은 monthKey 불일치).
+  //   보유 중인 옛 팩터 종목은 다음 재조정일에 목표 밖이면 매도된다(build-plan 재조정 · 손절·국면 축소는 그대로 산다).
+  if (snap.coreScoring?.factorSetVersion !== FACTOR_SET_VERSION) {
+    warnings.push(
+      warn(
+        'CORE_FACTOR_STALE',
+        'warn',
+        `이번 달(${monthKey}) 스냅샷이 옛 형식(v${snap.coreScoring?.factorSetVersion ?? '?'} · 팩터)이라 시총 재조정을 하지 않는다 — ` +
+          `다음 달 장후에 시총 스냅샷(v${FACTOR_SET_VERSION})이 만들어진다`,
+      ),
+    )
+    return empty
+  }
 
   // 강제 리밸런싱은 **월중 어느 날이든** 허용된다 (§7.4 · apply-plan 규칙 1 과 같은 조건).
   // 아래 재시도 창 게이트보다 먼저 읽어야 한다 — 뒤에 두면 사용자가 월중에 요청한 재편성이
@@ -838,14 +785,13 @@ export function markSnapshotConsumed(asOfDate) {
 }
 
 // ---------------------------------------------------------------------------
-// 후보 CA — 월간 보유 리밸런싱 탈락 판정 (③ §4.5 ㈎) · 순수 함수
+// 포지션 세대 (후보 CA R2) — 탈락 판정(`coreRebalanceVerdict`)은 DN-3 C-2 의 전 종목 재조정이 흡수했다
+// (build-plan 이 목표 밖 보유를 목표 0주로 판다). 세대는 감사·표시용으로 계속 심는다.
 // ---------------------------------------------------------------------------
 
 /**
  * 포지션 세대 `{ monthKey, asOfDate }` — 형식이 맞으면 그 둘만 담은 새 객체, 아니면 `null`.
- * 데몬이 진입 시 계획 `coreScoring` 에서 심고(`newPos.coreGen`) 탈락 판정이 같은 함수로 읽는다 —
- * 쓰는 쪽과 읽는 쪽의 형식 정의가 한 벌이어야 "심었는데 UNKNOWN" 이 생기지 않는다.
- * ⛔ 지어내지 않는다 — 형식 위반은 `null`(코어면 탈락 판정이 `UNKNOWN` 으로 시끄럽게 남는다).
+ * 데몬이 진입 시 계획 `coreScoring` 에서 심는다(`newPos.coreGen`). ⛔ 지어내지 않는다 — 형식 위반은 `null`.
  */
 export function coreGenOf(g) {
   if (!g || typeof g !== 'object') return null
@@ -855,43 +801,29 @@ export function coreGenOf(g) {
   return { monthKey, asOfDate }
 }
 
-/**
- * 월간 보유 종목이 새 팩터 스냅샷에서 탈락했는가 (후보 CA R1). `'OUT' | 'KEEP' | 'UNKNOWN'`.
- * 재배치(`rollover-lines` 탈락 예약)와 편성 보류 게이트(`build-plan`)가 **이 한 벌**을 쓴다.
- *
- * 원칙: 스냅샷을 모르면 팔지 않는다 · 세대를 모르면 팔지 않는다(`UNKNOWN` — 호출자가 시끄럽게 남긴다).
- * ⛔ 세대 비교는 `factorGenCmp` 하나다 — 날짜 비교(`entryDate` 대 `asOfDate` 등)로 바꾸지 마라(AU-5 와 같은 결).
- */
-export function coreRebalanceVerdict(pos, snap) {
-  if (positionBucket(pos) !== 'core') return 'KEEP'
-  if (factorDocProblem(snap) !== null || !Array.isArray(snap.scored)) return 'KEEP'
-  const gen = coreGenOf(pos.coreGen)
-  if (!gen) return 'UNKNOWN'
-  // 그 세대 또는 더 새 세대로 산 종목 — 로컬 스냅샷이 묵은 PC 에서 거짓 매도를 막는다.
-  if (factorGenCmp(snap, { monthKey: gen.monthKey, coreScoring: { asOfDate: gen.asOfDate } }) <= 0) return 'KEEP'
-  // 같은 달의 비강제 새 세대는 정상 경로에 없다(AU-5 이상 상태) — 팔지 않는다. 강제 리밸런싱 세대는 적용(Q4 (A)).
-  if (snap.monthKey === gen.monthKey && snap.forcedRebalance !== true) return 'KEEP'
-  // Q1 (A) — 새 스냅샷 상위(`scored` = TOP_N)에 있으면 잔류. 티커 타입이 갈려도 문자열로 비교한다.
-  if (snap.scored.some((s) => String(s?.ticker) === String(pos.ticker))) return 'KEEP'
-  return 'OUT'
-}
-
 // ---------------------------------------------------------------------------
 // §4.1~4.5 코어 후보 조립
 // ---------------------------------------------------------------------------
 
 /**
- * 코어 후보 1건 (§4.2·§4.4·§4.5). `planCandidate` 와 달리 국면 익절폭을 쓰지 않는다 —
- * 코어의 청산 신호는 **월간 리밸런싱 탈락**이고 익절선을 두지 않는다(§4.5).
+ * 월간 보유 **재조정 매수** 후보 1건 (DN-3 C-2 · ③ §4.2·§4.4·§4.5). 신규(`baseQty` 0)·추가(`baseQty` > 0) 둘 다.
+ * `planCandidate` 와 달리 국면 익절폭을 쓰지 않는다 — 코어의 청산은 월간 재조정이 낸다(§4.5).
  *
- * ⚠️ **기준가는 전일 종가다** (§4.4). `MARKET_OPEN` 은 시가에 사므로 현재가를 기준으로
- * 창을 잡으면 08:30 동시호가의 흔들림이 그대로 상·하한이 된다.
+ * - 진입 창: **전일 종가 ±5%**(`GAP_DOWN_PCT`·`GAP_UP_PCT` · §4.4) — 당일 시가가 창 밖이면 그 종목 매수를 건너뛴다(`CORE_GAP`).
+ *   데몬도 같은 창을 체결 직전 시세로 다시 본다(`evaluateEntry`).
+ * - 수량: **목표 − 계획 당시 보유**(정수 · 당일 시가 기준으로 build-plan 이 낸 값). 예산은 그 수량 × 시가(표시·현금 검증용) —
+ *   데몬은 예산이 아니라 `rebalance` 수량으로 산다(⛔ 수량을 예산으로 다시 나누지 않는다 · 1주 미만 보정 없음).
+ * - 손절: 현행 규약 그대로 전일 종가 −8%(C-3 전까지). **추가 매수는 이 손절선을 쓰지 않는다** — 데몬이 기존 포지션의
+ *   손절선을 그대로 둔다(평단 기준 재산정 없음 · 상향만 허용 규약과 충돌 없음).
  *
- * @returns `{ ok: true, candidate }` 또는 `{ ok: false, reason }`
+ * @returns `{ ok: true, candidate }` 또는 `{ ok: false, code?, reason }`
  */
-export function planCoreCandidate({ ticker, name, market, ref, budgetKRW, factorScore, factorRank, floorTick, ceilTick }) {
+export function planCoreCandidate({ ticker, name, market, ref, refPrice, baseQty, targetQty, weight, rank, floorTick, ceilTick }) {
   if (!Number.isFinite(ref) || ref <= 0) return { ok: false, reason: `전일 종가 이상 (${ref})` }
-  if (!Number.isFinite(budgetKRW) || budgetKRW <= 0) return { ok: false, reason: `예산 이상 (${budgetKRW})` }
+  if (!Number.isFinite(refPrice) || refPrice <= 0) return { ok: false, reason: `당일 시가 이상 (${refPrice})` }
+  if (!Number.isInteger(baseQty) || baseQty < 0 || !Number.isInteger(targetQty) || targetQty <= baseQty) {
+    return { ok: false, reason: `재조정 수량 이상 (보유 ${baseQty} → 목표 ${targetQty})` }
+  }
   const minPrice = floorTick(ref * (1 - GAP_DOWN_PCT), market)
   const maxPrice = ceilTick(ref * (1 + GAP_UP_PCT), market)
   const stopPrice = floorTick(ref * (1 + CORE_STOP_LOSS_PCT / 100), market)
@@ -902,9 +834,11 @@ export function planCoreCandidate({ ticker, name, market, ref, budgetKRW, factor
   if (!(stopPrice < minPrice && minPrice < maxPrice)) {
     return { ok: false, reason: `가격 창 역전 (손절 ${stopPrice} / 하한 ${minPrice} / 상한 ${maxPrice})` }
   }
-  if (Math.floor(budgetKRW / maxPrice) < 1) {
-    return { ok: false, code: 'BUDGET_BELOW_ONE_SHARE', reason: `예산 ${budgetKRW}원으로 상한가(${maxPrice}원) 1주도 못 산다` }
+  if (refPrice < minPrice || refPrice > maxPrice) {
+    return { ok: false, code: 'CORE_GAP', reason: `당일 시가 ${refPrice}원이 진입 창(${minPrice}~${maxPrice}원 · 전일 종가 ±5%) 밖` }
   }
+  const qty = targetQty - baseQty
+  const pct = (weight * 100).toFixed(2)
   return {
     ok: true,
     candidate: {
@@ -913,23 +847,28 @@ export function planCoreCandidate({ ticker, name, market, ref, budgetKRW, factor
       market,
       capitalBucket: 'core',
       strategyKey: CORE_STRATEGY_KEY,
-      factorScore,
-      factorRank,
+      // v1 형식 호환 별칭(apply-plan 형식 검사 · 데몬 포지션 `factorRank`) — 순위 = 시총 순위 · 점수 = 비중.
+      factorScore: weight,
+      factorRank: rank,
+      weight,
       conviction: 'MEDIUM',
-      strategyTag: `월간 코어 · 팩터 ${factorRank}위`,
+      strategyTag: `월간 보유 · 시총 ${rank}위 · 비중 ${pct}%${baseQty > 0 ? ' · 추가 매수' : ''}`,
       financialGrade: null,
       entry: {
         mode: 'MARKET_OPEN',
         minPrice,
         maxPrice,
-        splits: [{ seq: 1, pctOfBudget: 100, price: ref }],
+        splits: [{ seq: 1, pctOfBudget: 100, price: refPrice }],
       },
-      budgetKRW,
+      budgetKRW: qty * refPrice,
+      rebalance: { baseQty, targetQty },
       stopLoss: { price: stopPrice, pct: CORE_STOP_LOSS_PCT },
-      // §4.5 — 익절선 없음. 청산은 월간 리밸런싱 탈락이 낸다. 빈 배열이 그 사실의 표기이고,
+      // §4.5 — 익절선 없음. 청산은 월간 재조정이 낸다. 빈 배열이 그 사실의 표기이고,
       // `evaluateHolding` 은 `takeProfit?.[0]` 이라 손절만 남는다.
       takeProfit: [],
-      rationale: `월간 코어 · 팩터 종합 ${factorScore} (${factorRank}위) · 손절 ${CORE_STOP_LOSS_PCT}% · 청산은 월간 리밸런싱`,
+      rationale:
+        `월간 보유 · KOSPI 시총 ${rank}위 · 목표 비중 ${pct}% · ${baseQty > 0 ? `보유 ${baseQty}주 → ` : ''}목표 ${targetQty}주 · ` +
+        `손절 ${CORE_STOP_LOSS_PCT}% · 청산은 월간 재조정`,
     },
   }
 }
@@ -945,7 +884,7 @@ export function planCoreCandidate({ ticker, name, market, ref, budgetKRW, factor
 
 async function main() {
   // 절차 1 — pid lock. 장중에 누가 손으로 돌리면 여기서 exit 1 이다(데몬 존재 확인) —
-  // 594회 KIS 소비가 손절 감시 시세를 밀어내는 경로를 원천 차단한다(§7.4 장중 경합).
+  // 재무 워밍의 KIS 소비(미스면 최대 30종목 × 6건)가 손절 감시 시세를 밀어내는 경로를 원천 차단한다(§7.4 장중 경합).
   let lock
   try {
     lock = acquireBuildPlanLock()
@@ -968,7 +907,7 @@ async function main() {
     return
   }
   if (r.ok) {
-    console.log(`✅ 팩터 스냅샷 저장 (${r.monthKey}) — 상위 ${r.top.length}종목 · 다음 거래일 장전에 소비된다.`)
+    console.log(`✅ 시총 스냅샷 저장 (${r.monthKey}) — 상위 ${r.top.length}종목 · 다음 재조정일(1~5번째 거래일 중 첫 비-하락장) 2단계에서 소비된다.`)
     return
   }
 

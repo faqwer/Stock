@@ -48,6 +48,8 @@ process.env.STOCK_ROOT = ROOT
 
 const { STRATEGIES: SEED_STRATEGIES, SETTINGS: SEED_SETTINGS } = await import('./seed-strategies.mjs')
 const map = await import('../engine/mirror/map.mjs')
+// DN-3 C-1 — 월간 보유 상한 기본값의 원천(10 → 30). 리터럴로 적으면 기본값이 바뀌는 날 단언이 거짓이 된다.
+const { CORE_MAX_POSITIONS_DEFAULT } = await import('../engine/state.mjs')
 const rest = await import('../engine/mirror/rest.mjs')
 
 // ===========================================================================
@@ -1195,7 +1197,7 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   mirror.markSettings({ ...SEED_SETTINGS }, SEED_STRATEGIES)
   ok('BY 정상 픽스처 PATCH 가 나간다', await waitFor(() => seen.slice(from2).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))))
   const good = JSON.parse(seen.slice(from2).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).body)
-  eq('★ BY 시드 core_max_positions(10)는 PATCH 본문에 실린다 — 빠지면 동기화가 settings 를 unsyncable 로 본다', good.core_max_positions, 10)
+  eq(`★ BY 시드 core_max_positions(${CORE_MAX_POSITIONS_DEFAULT})는 PATCH 본문에 실린다 — 빠지면 동기화가 settings 를 unsyncable 로 본다`, good.core_max_positions, CORE_MAX_POSITIONS_DEFAULT)
   await mirror.stopMirror({ mode: 'paper', running: false })
 }
 
@@ -1221,7 +1223,7 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   eq('★ CK 범위 밖 유한값(5)도 그대로 싣는다 — clamp 하면 왕복이 손실된다', wide.body.commission_pct, 5)
   const bad = await ckPatch({ ...SEED_SETTINGS, commission_pct: '0.014' }, '문자열')
   ok('★★ CK 문자열 commission_pct 는 PATCH 본문에 없다 — 실으면 22P02 로 settings 가 영구 실패한다', !('commission_pct' in bad.body))
-  ok('★ CK 다른 컬럼은 그대로 실린다 (행 스킵 아님)', bad.body.core_max_positions === 10 && 'uptrend_max_positions' in bad.body)
+  ok('★ CK 다른 컬럼은 그대로 실린다 (행 스킵 아님)', bad.body.core_max_positions === CORE_MAX_POSITIONS_DEFAULT && 'uptrend_max_positions' in bad.body)
   ok('★★ CK 스텁 제약을 통과했다 — settings push 실패 로그 0건 (문자열)', !bad.failed)
 
   // 0030 적용이 실패해 v29 에서 활성인 프로젝트 — 키를 아예 보내지 않는다(실으면 PGRST204 로 drain 맨 앞이 막힌다).

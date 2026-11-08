@@ -33,11 +33,11 @@ node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종
 
 # 섹터 지도(후보 DK · GUI·웹 섹터 탭 원천 · state/sector-map.json) — 전 거래일 지도 하루 1장 · KRX Open API · KIS 0건.
 #   GUI 아침 트리거가 돌린다(1단계 시각부터 · 미게시면 10분 뒤 재시도). 수동 복구:
-node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY) · 대상일 지도가 이미 있으면 0건(ALREADY) · 인자 없음
+node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY · 필수 — 월간 보유 시가총액 · 섹터 지도) · 대상일 지도가 이미 있으면 0건(ALREADY) · 인자 없음
 
 # 월간 코어 편성 (스펙 ③ §7.2.A · 장후 · rollover-lines **다음**)
 #   발동 조건을 스스로 판정한다 — 매 거래일 걸어도 되고, 아니면 즉시 no-op 으로 끝난다.
-#   발동일에는 마스터 조달 + 재무 수집(99종목 · 실측 34.6분) + 팩터 + 스냅샷 저장이 돈다.
+#   발동일에는 마스터 조달 + KRX 시총 1건(키 KRX_API_KEY 필수 · DN-3) + 선발 30종목 재무 캐시 워밍(미스만 KIS) + 스냅샷 저장이 돈다.
 #   데몬·재배치가 살아 있으면 exit 1 (KIS limiter 는 프로세스 단위다).
 node --env-file=.env scripts/core-monthly.mjs
 
@@ -85,7 +85,7 @@ node scripts/seed-strategies.mjs
 #   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요 · 건수는 2026-09-30 실측)
-node scripts/test-gate.mjs                # 1123건(2026-11-03 · G-DM1~7 추가 · Linux 는 O-3 1건 ❌ 이 기준선). 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 1132건(2026-11-05 · DN-3 C-1·C-2 · Linux 는 O-3 1건 ❌ 이 기준선). 선행: npm --prefix gui run build:main
                                           #   Node 하한 22.13+/23.2+ (G-AT1 ⓓ 가 node:module.stripTypeScriptTypes 를 쓴다)
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
                                           #   ⚠️ Linux(클라우드 컨테이너)에서는 O-3 "손자도 남지 않는다" 1건이 항상 ❌ — 환경 차이(아래 CLAUDE.md 함정) · 그 1건만이면 기준선이다

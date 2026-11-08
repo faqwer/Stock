@@ -254,8 +254,8 @@ export function attachPending(positions, ticker, pending) {
  * 체결이 qty에 반영되지 않으면 포지션이 "유령"으로 남아, 이미 판 수량으로 재매도가 나가거나
  * 청산 완료를 주문 전송 사실로 대신 판정하게 된다. 그 우회가 감시 구멍을 만들었다.
  *
- * 2차 매수 pending 부착 계약(후보 BL 규칙 1 · 아직 그 경로는 없다 · 그 경로를 여는 스펙은 `buyFillMessage` 의 0주 문구
- * "보유에 넣지 않았습니다" 도 기보유 기준으로 함께 고친다 — 후보 CX 리뷰 권고): 기보유 포지션에 매수 pending 을 붙이는
+ * 2차 매수 pending 부착 계약(후보 BL 규칙 1 · **DN-3 C-2 월간 보유 추가 매수가 이 경로를 연다** — `buyFillMessage` 의 0주
+ * 문구는 `prevQty` 로 기보유 기준이 됐다 · 미확정 미접수는 REVERTED): 기보유 포지션에 매수 pending 을 붙이는
  * 경로는 `qty` 에 주문 수량을 **더하고**(qty = 기보유 + ordered) `avgPrice` 를 **건드리지 않는다**(기보유 평단
  * 유지). 깨지면 아래 가중평균의 기보유 수량·평단이 둘 다 틀린다 — 그 경로를 여는 스펙이 이 계약과 게이트를 승계한다.
  *
@@ -485,7 +485,8 @@ function fallbackDue(po, now) {
  *   `fills` — 확정 체결 [{ ticker, side, filledQty, baseQty }] (daemon 의 매도 수량 원장 갱신용)
  *   `sellFillsToNotify` — 확정된 매도 전부(0주 취소 · 미확정 매칭 후 확정 포함 · 후보 DA · daemon 이 텔레그램 발송)
  *   `buyFillsToNotify` — 확정된 매수 전부(0주 취소 포함 · 후보 CX · daemon 이 텔레그램 발송)
- *   `unconfirmedExpired` — 상한 도달 항목 · `outcome`: REMOVED(매수 제거) | ISOLATED(매수 격리) | RELEASED(매도 가드 해제)
+ *   `unconfirmedExpired` — 상한 도달 항목 · `outcome`: REMOVED(매수 제거) | REVERTED(추가 매수 · 수량을 주문 전으로) |
+ *     ISOLATED(매수 격리) | RELEASED(매도 가드 해제)
  *   `checked` — 이 사이클에 대체 점검한 종목(pendingOrder 의 점검 필드가 바뀌었다 → daemon 이 저장)
  *   `isolated`·`isolatedGaveUp` — 격리 알림 대상 (daemon 이 텔레그램 발송)
  */
@@ -745,9 +746,18 @@ export async function resolvePendingOrders(
           confirmedBy = r.by
         } else {
           const isBuy = po.side === 'buy'
+          // 추가 매수(DN-3 C-2 · BL 계약: qty = 기보유 + 주문)의 기보유분. 0 이면 신규 진입이다.
+          const prevQty = isBuy ? Math.max(0, p.qty - po.qty) : 0
           // 매수 제거는 **미접수 증명(NOT_ACCEPTED)** 일 때만 — 모르면 지우지 않는다(F6).
-          // 매도는 기존 동작(pendingOrder 제거 · 손절 감시 부활 · 실보유 주식에 대한 기존 설계).
-          const outcome = isBuy ? (dryRun || r.notAccepted ? 'REMOVED' : 'ISOLATED') : 'RELEASED'
+          // ★ 추가 매수면 포지션을 지우지 않고 수량만 주문 전으로 되돌린다(REVERTED) — 기보유분은 실보유다
+          //   (지우면 그 보유가 무추적 = 손절 감시 0). 매도는 기존 동작(pendingOrder 제거 · 손절 감시 부활).
+          const outcome = isBuy
+            ? dryRun || r.notAccepted
+              ? prevQty > 0
+                ? 'REVERTED'
+                : 'REMOVED'
+              : 'ISOLATED'
+            : 'RELEASED'
           const detail = {
             ticker: p.ticker,
             name: p.name,
@@ -759,6 +769,7 @@ export async function resolvePendingOrders(
             unconfirmedSec: Math.round(ageSec),
             outcome,
             reasonCode: r.notAccepted ? 'NOT_ACCEPTED' : (r.reason ?? null),
+            ...(outcome === 'REVERTED' ? { prevQty } : {}),
           }
           appendJSONL(statePath('trades.jsonl'), {
             ts: new Date().toISOString(),
@@ -780,6 +791,10 @@ export async function resolvePendingOrders(
             po.isolatedAlertedAt = new Date(now).toISOString()
             stillPending.push(p.ticker)
             next.push(p)
+          } else if (outcome === 'REVERTED') {
+            // 평단·손절선은 주문 전 그대로다(BL 계약 — 추가 매수 pending 은 평단을 건드리지 않았다).
+            const { pendingOrder, ...rest } = p
+            next.push({ ...rest, qty: prevQty })
           } else {
             const { pendingOrder, ...rest } = p
             next.push(rest)
@@ -872,6 +887,8 @@ export async function resolvePendingOrders(
       buyFillsToNotify.push({
         ticker: p.ticker,
         name: p.name,
+        // 추가 매수(DN-3 C-2)의 기보유분 — 0주 체결 문구가 "보유에 넣지 않았다" 로 거짓말하지 않게 한다.
+        prevQty: Math.max(0, p.qty - p.pendingOrder.qty),
         orderedQty: p.pendingOrder.qty,
         filledQty: appliedQty,
         price: appliedQty > 0 && Number(fill.avgFillPrice) > 0 ? Number(fill.avgFillPrice) : null,

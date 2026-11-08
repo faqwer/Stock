@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { cappedWeights } from '../../engine/coreIndex.mjs'
 import { REGIME_MULTIPLIER } from '../../engine/state.mjs'
 import { BT_DIR } from './bt-paths.mjs'
 import { loadExt, mcapUniverse } from './dn-h5b.mjs'
@@ -20,26 +21,10 @@ import { PERIODS } from './dn-h5.mjs'
 import { indexIndicators, regimeFor } from './l-backtest-run.mjs'
 
 const START = 100_000_000
-const CAP = 0.2
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
-/** 시총 비례 + 종목당 상한(초과분을 남은 종목에 비례 재배분 · 반복). */
-export function cappedWeights(mcaps, cap = CAP) {
-  const n = mcaps.length
-  if (!n) return []
-  if (n * cap < 1) return mcaps.map(() => 1 / n) // 상한으로 100% 를 못 채우면 동일비중(10종목 이상이라 도달하지 않음)
-  const w = new Array(n).fill(0)
-  const fixed = new Array(n).fill(false)
-  for (let iter = 0; iter < n; iter++) {
-    const freeSum = mcaps.reduce((a, m, i) => a + (fixed[i] ? 0 : m), 0)
-    const left = 1 - w.reduce((a, x, i) => a + (fixed[i] ? x : 0), 0)
-    let changed = false
-    for (let i = 0; i < n; i++) if (!fixed[i]) w[i] = (left * mcaps[i]) / freeSum
-    for (let i = 0; i < n; i++) if (!fixed[i] && w[i] > cap + 1e-12) { w[i] = cap; fixed[i] = true; changed = true }
-    if (!changed) break
-  }
-  return w
-}
+// 20% 상한 재배분의 소유자는 엔진 모듈 1벌이다(DN-3 C-1 · 운영 스냅샷·계획 검증과 같은 함수). 기존 import 경로(dn3-s0) 호환 재수출.
+export { cappedWeights }
 
 function simulate(d, P, V, cost) {
   const { tradingDays, series, byDay, idx } = d

@@ -44,6 +44,7 @@ import { getCandles, DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { isTradingDay, kstParts, previousTradingDay, sessionPhaseByClock } from '../engine/calendar.mjs'
 import { cachePath } from '../engine/paths.mjs'
+import { isProductLike, MIN_PRICE } from '../engine/universe.mjs'
 import { cacheDailyCandles, candleFilePath, fetchSeries, PERIOD_PLAN, todayKstDate, universeTickers } from './fetch-candles.mjs'
 import {
   loadSettings,
@@ -89,13 +90,8 @@ const INDICATORS_PATH = flag('indicators', null)
 const STAGE1_CANDLE_PUSH_BUDGET_MS = 30_000
 const PER_MARKET_POOL = 30 // 각 시장에서 순위 API로 가져올 상위 N
 
-const MIN_PRICE = 3000 // 저가주 제외
 const MAX_PRICE = 1_000_000 // 초고가주 제외
-const EXCLUDE_NAME_PATTERNS = [
-  /KODEX/i, /TIGER/i, /ARIRANG/i, /KINDEX/i, /SOL /i, /HANARO/i, /KOSEF/i, /KBSTAR/i,
-  /인버스/, /레버리지/, /선물/, /채권/, /스팩/, /우$/, /2우B$/, /3우B$/,
-]
-const isProductLike = (name) => EXCLUDE_NAME_PATTERNS.some((r) => r.test(name ?? ''))
+// 이름·최저가 필터의 소유자는 `engine/universe.mjs` 1벌이다(월간 보유 시총 선발과 공유 · ⛔ 사본 금지).
 
 function num(v) {
   if (v === null || v === undefined || v === '') return null

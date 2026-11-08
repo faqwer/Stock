@@ -167,11 +167,13 @@ export const EXPOSURE_PCT_DEFAULT = 100
 
 /**
  * `core_max_positions`(월간 보유 상한) 부재 승계값 = 허용 상한 (BY R1 · 판정 7).
+ * DN-3 C-1 부터 의미는 **시총 상위 N 의 N** 이다(목표 = 상위 N · 시총가중 · 종목당 20%) — 기본·상한 30.
+ * 이미 저장된 값(옛 기본 10 포함)은 고치지 않는다 — 그 값이 N 이 된다(상위 10 · 비중 재배분). 30 으로 올리는 것은 GUI 전략 탭.
  *
- * ⚠️ 원천은 `scripts/core-monthly.mjs::TOP_N` 이다. 거기서 import 하지 않는 이유는 순환이다
- * (`core-monthly` → `seed-strategies` → 이 모듈). 사본 동치는 `G-BY1` 이 잰다.
+ * ⚠️ 원천은 `engine/coreIndex.mjs::CORE_INDEX_TOP_N`(= `core-monthly.mjs::TOP_N`)이다. 거기서 import 하지 않는 이유는
+ * 순환이다(`coreIndex` → 이 모듈). 사본 동치는 `G-BY1` 이 잰다.
  */
-export const CORE_MAX_POSITIONS_DEFAULT = 10
+export const CORE_MAX_POSITIONS_DEFAULT = 30
 
 /**
  * 포지션·후보의 자금 몫 (② §6.2 · G-12 · BY R3 에서 `build-plan` 으로부터 이동).

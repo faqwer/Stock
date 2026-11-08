@@ -45,7 +45,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 7. **R:R 검산** — `(1차익절 - 기준가) / (기준가 - 손절선)`. **1.5 미만이면 그 종목을 버린다.** 기대값이 안 맞는 거래는 하지 않는다.
 8. **수량** — `floor(budgetKRW / 진입가)`. 0주면 제외.
 9. **자금 구조 (스펙 ②)** — 계획 최상위에 **`capitalPlan`과 `warnings`가 필수**이고, 각 후보에 **`capitalBucket`과 `strategyKey`가 필수**다. 빠뜨리면 `apply-plan.mjs`가 계획 **전체를 거부**한다.
-   - `candidates[i].capitalBucket` — **네가 직접 만든 후보는 전부 `"satellite"` 다.** 월간 코어(`"core"`)는 `scripts/build-plan.mjs` 만 편성한다 — 초안에 코어 후보가 있으면 **그 원소를 값 그대로 복사**하고(숫자 하나도 고치지 않는다), 최상위 `coreScoring` 블록도 함께 옮긴다. **코어 후보를 네가 새로 만들지 않는다** — 팩터 점수와 월경계 트리거를 네가 계산할 수 없고, `apply-plan.mjs`가 트리거일이 아닌 날의 코어 후보를 거부한다.
+   - `candidates[i].capitalBucket` — **네가 직접 만든 후보는 전부 `"satellite"` 다.** 월간 보유(`"core"`)는 `scripts/build-plan.mjs` 만 편성한다(DN-3 — KOSPI 시총 상위 N · 시총가중 · 전 종목 재조정). 초안에 코어 후보·`coreRebalance` 가 있으면 **그 원소와 최상위 `coreScoring`·`coreRebalance` 블록을 값 그대로 복사**한다(숫자 하나도 고치지 않는다). **코어 후보를 네가 새로 만들거나 고치지 않는다** — 코어 후보는 `rebalance`(계획 당시 보유→목표 수량)와 `coreRebalance.items` 의 짝이 필수이고 `apply-plan.mjs` 가 비중·목표 수량을 시총 스냅샷에서 다시 계산해 대조한다. **옛 형식(예산 기반) 코어 후보나 어긋난 값이 하나라도 있으면 계획 전체가 거부된다.**
    - `candidates[i].strategyKey` — **`state/settings.json`의 국면 배열 `<regime>_strategy_keys`(예: `uptrend_strategy_keys`)를 쓴다. 배열 순서가 곧 우선순위다.** 옛 단수 컬럼(`uptrend_strategy_key`)은 폐기 유예 중이니 **배열이 있으면 배열이 이긴다**(배열이 없을 때만 단수 값을 원소 1개짜리 배열로 본다).
      - **배정 규칙 — 종목 하나씩, 배열 순서대로, 전략별 정원만큼:**
        1. 후보를 **입력 순서 그대로** 훑는다. 재정렬하지 않는다.
@@ -72,7 +72,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 
      - **`regimeExposurePct`는 필수 필드다** — `apply-plan.mjs`가 `0~100 정수`로 검증하고, **빠지면 계획 전체가 거부된다.**
      - **`regimeSatelliteCapKRW`를 총자산으로 하드코딩하지 마라** — 위 산식과 어긋나면 `apply-plan.mjs`가 거부한다. `E = 100`일 때만 결과가 총자산과 같아진다.
-     이때 `warnings`는 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`·`CORE_REBALANCE_PENDING`)만 허용된다** — 새 코드를 지어내면 거부된다. 뒤 4종은 `build-plan.mjs`가 채우는 값이라 **네가 직접 만들 일은 없다.**
+     이때 `warnings`는 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`)만 허용된다** — 새 코드를 지어내면 거부된다. 뒤 3종은 `build-plan.mjs`가 채우는 값이라 **네가 직접 만들 일은 없다.**
 
 호가단위(국내, 2023-01 KRX 개편). **5만원 위는 시장이 갈린다** — KOSDAQ 기준으로 KOSPI 고가주를 계산하면 호가 비적합가가 되어 **KIS가 주문을 거부한다**:
 

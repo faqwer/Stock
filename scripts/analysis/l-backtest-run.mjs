@@ -15,13 +15,12 @@ import { PERIOD_PLAN } from '../fetch-candles.mjs'
 import { applyRelativeStrength, rankCandidates, rowFromCandles } from '../screen-candidates.mjs'
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
 
-// DM 풀 규칙 — screen-candidates.mjs 와 같은 값(⚠️ 사본 · 그쪽 상수는 export 되지 않는다)
+// DM 풀 규칙 — 이름·최저가 필터는 엔진 1벌(`engine/universe.mjs`)을 재수출한다(동작 동일). 나머지는 screen-candidates 와 같은 값.
+import { isProductLike, MIN_PRICE } from '../../engine/universe.mjs'
+export { isProductLike, MIN_PRICE }
 export const PER_MARKET_POOL = 30
-export const MIN_PRICE = 3000
 export const MAX_PRICE = 1_000_000
 const LIMIT = 15
-const EXCLUDE = [/KODEX/i, /TIGER/i, /ARIRANG/i, /KINDEX/i, /SOL /i, /HANARO/i, /KOSEF/i, /KBSTAR/i, /인버스/, /레버리지/, /선물/, /채권/, /스팩/, /우$/, /2우B$/, /3우B$/]
-export const isProductLike = (n) => EXCLUDE.some((r) => r.test(n ?? ''))
 const JUMP = 0.31 // 일간 ±31% 초과 = 권리 이벤트 추정(가격제한폭 30%)
 const HOLD_MAX = 10 // 손절·익절 선착 판정 창(거래일)
 const log = (s) => process.stdout.write(`${s}\n`)

@@ -820,7 +820,7 @@ const MONTH_KEY = /^\d{4}-\d{2}$/
 
 /**
  * 스냅샷 문서 모양 — 위반이면 사유 문자열. 세대 키·소비 표식을 사전식으로 비교하므로 형식이 곧 정합성이다.
- * export 는 `core-monthly.mjs::coreRebalanceVerdict`(후보 CA) 재사용용 — ⛔ 세대 정의의 사본을 만들지 마라.
+ * export 는 `core-monthly.mjs::coreShrinkPlan`(Y-2 순위 원천 판정) 재사용용 — ⛔ 세대 정의의 사본을 만들지 마라.
  */
 export function factorDocProblem(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) return '문서가 객체가 아니다'

@@ -18,6 +18,7 @@ const REASON_KO = {
   REGIME_EXIT: '🟠 국면 전환 청산',
   PLAN_ENTRY_1: '계획 진입 1차',
   PLAN_ENTRY_2: '계획 진입 2차',
+  CORE_REBALANCE: '🔁 월간 보유 재조정',
 }
 
 // 국면 원코드 → 사람 말. 소유자는 여기 하나다(후보 BK — premarket.mjs 가 import · ⛔ 사본 금지).
@@ -118,7 +119,10 @@ export function buyFillMessage(p) {
       [
         `ℹ️ 매수 미체결 — ${p.name ?? ''}(${p.ticker})`,
         `주문  ${priceLabel} × ${n(p.orderedQty)}주 — 체결 0주`,
-        `보유에 넣지 않았습니다. 진입 조건이 다시 맞으면 같은 계획으로 다시 주문합니다.`,
+        // DN-3 C-2 — 추가 매수(기보유 > 0)는 기존 보유가 그대로다(후보 CX 리뷰 권고 · BL 계약 승계).
+        p.prevQty > 0
+          ? `추가 매수분은 체결되지 않았습니다 — 기존 보유 ${n(p.prevQty)}주는 그대로입니다. 조건이 다시 맞으면 같은 계획으로 다시 주문합니다.`
+          : `보유에 넣지 않았습니다. 진입 조건이 다시 맞으면 같은 계획으로 다시 주문합니다.`,
         ``,
         tail,
       ].join('\n'),
@@ -297,6 +301,19 @@ export function unconfirmedTimeoutMessage(u) {
       `포지션·중복 주문 가드를 유지합니다.`,
       `체결됐으면 데몬 재기동 전 보유 기록의 미확정 주문 표식을 정리하세요.`,
       `${hhmmss(ts)} · ${modeTag(mode, u.dryRun)}` + (u.reasonCode ? ` · 코드 ${u.reasonCode}` : ''),
+    ]
+    return trim(lines.join('\n'))
+  }
+  if (u.side === 'buy' && u.outcome === 'REVERTED') {
+    // DN-3 C-2 — 추가 매수 미접수 증명: 포지션은 지우지 않고 수량을 주문 전으로 되돌렸다(기존 보유는 실보유다).
+    const lines = [
+      `⚠️ 추가 매수 주문 미확정 — ${u.name ?? ''}(${u.ticker})`,
+      `KIS 에 접수되지 않은 것으로 확인돼 보유 수량을 주문 전(${n(u.prevQty)}주)으로 되돌렸습니다(중복 매수 방지).`,
+      `→ HTS 에서 접수 여부를 확인하세요 — 접수됐다면 보유 기록과 실잔고가 어긋납니다`,
+      ``,
+      `주문  ${priceLabel} × ${n(u.qty)}주` + (amount != null ? ` = ${n(amount)}원 (매수)` : ' (매수)'),
+      `경과  ${elapsed} 미확정`,
+      `${hhmmss(ts)} · ${modeTag(mode, u.dryRun)}`,
     ]
     return trim(lines.join('\n'))
   }

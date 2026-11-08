@@ -19,7 +19,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 import { kstParts, previousTradingDay } from '../engine/calendar.mjs'
-import { httpTimeoutMs } from '../engine/httpTimeout.mjs'
+import { KRX_KEY_ENV, KRX_KOSPI_STOCK_PATH, krxGet, krxNum } from '../engine/krx.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { MASTER_PART2_LEN, masterZipPath, unzipFirstEntry } from './core-monthly.mjs'
 
@@ -62,9 +62,9 @@ const SECTOR_NAME_BY_CODE = new Map(KRX_SECTORS.map((s) => [s.code, s.idxName]))
 const TICKER_RE = /^\d{6}$/
 const MASTER_OLD_DAYS = 45
 
-const KRX_BASE = 'https://data-dbg.krx.co.kr/svc/apis'
-const KRX_KEY_ENV = 'KRX_API_KEY'
-const STOCK_PATH = 'sto/stk_bydd_trd'
+// KRX GET·숫자 판독의 소유자는 `engine/krx.mjs` 1벌이다(월간 보유 시총 선발과 공유 · 매매 경로가 이 파일을 import 하지 않게 — DK 격리).
+const STOCK_PATH = KRX_KOSPI_STOCK_PATH
+export { krxGet, krxNum }
 const INDEX_PATH = 'idx/kospi_dd_trd'
 
 /** 결과 사유 — 최종(그날 다시 시도해도 같다) / 재시도(GUI 가 간격 뒤 다시 부른다). */
@@ -102,18 +102,6 @@ export function parseSectorMaster(text) {
     rows.push({ ticker, name, krx: krxSectorCode(p2.slice(3, 7), p2.slice(7, 11)), k200: p2[18] })
   }
   return { rows, skipped }
-}
-
-/**
- * KRX 숫자 판독(1벌 · DK-0 ⓑ 형식만). 쉼표 천 단위(지수 칸에서 관측) 또는 쉼표 없는 숫자만 받는다.
- * ⛔ `Number('')` = 0 · `|| 0` 세탁 금지 — 그 밖·빈 값·비문자열은 null.
- */
-export function krxNum(v) {
-  if (typeof v !== 'string') return null
-  const t = v.trim()
-  if (!/^-?\d{1,3}(,\d{3})*(\.\d+)?$/.test(t) && !/^-?\d+(\.\d+)?$/.test(t)) return null
-  const n = Number(t.replaceAll(',', ''))
-  return Number.isFinite(n) ? n : null
 }
 
 /**
@@ -162,32 +150,6 @@ export function krxBand(rows) {
     band.push({ code: s.code, name: s.idxName, changePct: krxNum(r.FLUC_RT), tradeValueMillionKRW: tv === null ? null : tv / 1e6 })
   }
   return { band, missing }
-}
-
-/**
- * KRX GET 1건(B1). 재시도 없음. 인증키는 헤더로만. 실패 사유는 e.name·HTTP 상태까지 —
- * ⛔ URL·헤더·응답 본문을 싣지 않는다(본문이 키를 메아리칠 수 있다).
- * @returns {Promise<{ ok: true, rows: Array } | { ok: false, reason: string, detail: string }>}
- */
-async function krxGet(fetchImpl, key, path, basDd) {
-  const url = new URL(`${KRX_BASE}/${path}`)
-  url.searchParams.set('basDd', basDd)
-  let res
-  try {
-    res = await fetchImpl(url, { headers: { AUTH_KEY: key, Accept: 'application/json' }, signal: AbortSignal.timeout(httpTimeoutMs('KRX_TIMEOUT_MS', 15_000)) })
-  } catch (e) {
-    return { ok: false, reason: 'FETCH_FAILED', detail: `요청 실패(${e?.name ?? 'Error'})` }
-  }
-  if (res?.status === 401 || res?.status === 403) return { ok: false, reason: 'KEY_REJECTED', detail: `HTTP ${res.status}` }
-  if (res?.status !== 200) return { ok: false, reason: 'FETCH_FAILED', detail: `HTTP ${res?.status}` }
-  let j
-  try {
-    j = await res.json()
-  } catch (e) {
-    return { ok: false, reason: 'BAD_RESPONSE', detail: `JSON 아님(${e?.name ?? 'Error'})` }
-  }
-  if (!Array.isArray(j?.OutBlock_1)) return { ok: false, reason: 'BAD_RESPONSE', detail: 'OutBlock_1 이 배열이 아니다' }
-  return { ok: true, rows: j.OutBlock_1 }
 }
 
 /**

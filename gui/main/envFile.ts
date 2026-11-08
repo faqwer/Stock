@@ -271,7 +271,7 @@ export function paperCoherenceUpdates(text: string | null): Record<string, strin
  */
 export const KEY_EXPIRY_FIELDS = [
   { key: 'KIS_APP_KEY', expiresKey: 'KIS_APP_KEY_EXPIRES', label: 'KIS 앱키', site: 'KIS 개발자센터', impact: '손절 감시·주문이 멈춥니다' },
-  { key: 'KRX_API_KEY', expiresKey: 'KRX_API_KEY_EXPIRES', label: 'KRX 인증키', site: 'KRX Open API', impact: '섹터 지도가 멈춥니다' },
+  { key: 'KRX_API_KEY', expiresKey: 'KRX_API_KEY_EXPIRES', label: 'KRX 인증키', site: 'KRX Open API', impact: '월간 보유 편성·섹터 지도가 멈춥니다' },
 ] as const
 
 export type KeyExpiryField = (typeof KEY_EXPIRY_FIELDS)[number]
