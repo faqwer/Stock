@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### 후보 `DN` DN-5 — 단기 몫 새 스윙 가설 8변형 (2026-11-08 · 사전 고정 `e4be87b` · 도구 `9776a28` · [스펙·결과(아카이브)](archive/WORK-2026-11-08-dn5-swing-hypotheses.md))
+
+업종 상대강도(S1×3)·대형주 RSI2 되돌림(S2×2)·52주 신고가 추세(S3×3) — 세 기간·비용 0.35%p 기준 **전부 NOT_REPRODUCED**(추세형은 2016~19 손실 · 되돌림은 2020~23 손실). 매매 경로 변경 0 · 다음 = 단기 몫 판정(사용자).
+
 ### 후보 `DN` DN-3 C-3 — 월간 보유 손절 −8%·국면 축소(Y-2) 제거 (2026-11-08 · `f1d1217` · 작업 브랜치 · ⚠️ main 미반영 · [스펙](WORK-2026-11-05-dn3-index-core-spec.md))
 
 운영규칙 2 의 월간 보유 예외 — 판정 원천 `engine/risk.mjs::stopLossExempt` · 재배치가 옛 −8% 선을 지운다 · `apply-plan` 코어 `stopLoss: null` 만 · 동기화는 월간 보유 손절 병합 0 + 자금 몫 불변 가드 · Y-2 경로 삭제 · 화면 경고에서 월간 보유 제외. 리뷰 4회(차단 3 해소 · 최종 0) · test-gate 1129(O-3 기준선만 ❌). ⚠️ 열린 판정: 옛 빌드 `STOP_BELOW_CLOSE` 예약 잔여 발동 여부.
-
-### 후보 `DN` DN-3 C-1·C-2 — 월간 보유를 지수형으로 (2026-11-05~08 · `ea01126` · 작업 브랜치 · ⚠️ main 미반영 · [스펙·인계](WORK-2026-11-05-dn3-index-core-spec.md))
-
-월간 보유 = KRX 시총 상위 N(`core_max_positions` 기본 30 · 옛 기본 10 은 1회 이행) · 시총가중 · 코어 대비 종목당 20%(`engine/coreIndex.mjs`) · 재조정일(1~5거래일 첫 비-하락장) 2단계 전 종목 목표 수량 · 데몬 매도 먼저 → 체결 확인 → 매수 · 재조정 매수 멱등 · 추가 매수 미접수 `REVERTED` · RELEASED 재조정 매도 그날 재발주 금지(부팅 복원) · CA 장후 탈락 예약 제거 · 스냅샷 v2 · `KRX_API_KEY` 필수 표시(기동 게이트 아님). 리뷰 3회 · 최종 차단 0 · test-gate 1131(O-3 외 ❌ 0) · mirror 653/0. 남은 것: C-3(코어 손절·Y-2 제거) · 배포(두 PC 같은 날) · DN-4 모의 관찰.
