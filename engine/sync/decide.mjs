@@ -666,8 +666,19 @@ export function planPositions({ schemaVersion, local, remote, broker = null }) {
       // R3-4 — holdingDays 큰 쪽의 문서 전체 · 동률은 로컬. ⛔ updatedAt·lastPriceAt 으로 고르지 않는다.
       const remoteWins = r.holdingDays > l.holdingDays
       const [win, lose] = remoteWins ? [r, l] : [l, r]
+      // DN-3 C-3 재리뷰 차단 — 자금 몫은 진입 당시 확정 · 이후 불변(② 불변식 3)이고, C-3 이후 몫 하나가 손절을 끄는 스위치다.
+      //   두 문서의 월간 보유 여부가 다르면 받지 않는다(원격 문서 하나가 단기 매매 손절선을 지우는 경로 차단 · R3-6 결 · 가드 강화).
+      if ((l.capitalBucket === 'core') !== (r.capitalBucket === 'core')) {
+        conflicts.push(`🚫 ${id}: 자금 몫 불변 위반 — 로컬 ${JSON.stringify(l.capitalBucket ?? null)} ≠ 원격 ${JSON.stringify(r.capitalBucket ?? null)} · 포지션 묶음 무변경 (DN-3 C-3)`)
+        continue
+      }
       const own = stopOf(win)
-      const merged = mergeStop(own, stopOf(lose))
+      // DN-3 C-3 — 월간 보유는 손절 예외라 **병합하지 않는다**(택한 문서의 값 그대로 · 위 가드로 양쪽 다 월간 보유일 때만 도달). 재배치가 지운 옛 −8% 선을
+      //   원격 사본이 되살리면 매일 지움↔되살림이 돌고, 종가가 옛 선 아래인 날은 R3-6 충돌로 묶음 전체(단기 매매 포함)가 멈춘다.
+      //   ⛔ 원격 문서가 이긴 경우의 가드(remoteDocTrigger)는 그대로다 — 원격발 문서 가드 완화 아님 · 단기 매매 병합 불변.
+      //   ⚠️ 술어는 `engine/risk.mjs::stopLossExempt` 와 같은 식이다 — 이 모듈은 I/O 0 · import node:crypto 하나(G-AU1 ⓓ)라
+      //      risk.mjs(→ state.mjs fs)를 들여오지 못한다. 동치는 G-DN22 가 잰다(⛔ 식을 넓히지 마라).
+      const merged = win.capitalBucket === 'core' ? own : mergeStop(own, stopOf(lose))
       let doc = win
       if (merged !== own) {
         // R3-6 — 진 쪽 값으로 **올라간** 손절선이 현재가 이상이면 받는 순간 시장가 청산이다. 막는다.
@@ -726,7 +737,10 @@ export function planPositions({ schemaVersion, local, remote, broker = null }) {
   if (conflicts.length > 0) return res()
 
   // 불변식 1 (§4-1) — 결과에 남은 로컬 포지션의 손절선이 내려가거나 사라지면 계획 자체가 결함이다(쓰지 않고 던진다).
+  //   범위는 **단기 매매 몫**이다(DN-3 C-3 · 운영규칙 2 의 월간 보유 예외) — 월간 보유는 손절선이 없는 것이 정상이라, 배포 전 옛 −8% 선이
+  //   남은 PC 가 다른 PC 의 새 문서(null · 더 큰 holdingDays)를 받을 때 던지면 그 PC 의 동기화가 영영 막힌다. 술어는 위 병합 예외와 같은 식.
   for (const [id, d] of result) {
+    if (d.capitalBucket === 'core' && L.get(id)?.capitalBucket === 'core') continue
     const before = L.has(id) ? stopOf(L.get(id)) : null
     const after = stopOf(d)
     if (before !== null && !(after !== null && after >= before)) throw new Error(`불변식 1 위반: ${id} 손절선 ${before} → ${after}`)
@@ -820,7 +834,7 @@ const MONTH_KEY = /^\d{4}-\d{2}$/
 
 /**
  * 스냅샷 문서 모양 — 위반이면 사유 문자열. 세대 키·소비 표식을 사전식으로 비교하므로 형식이 곧 정합성이다.
- * export 는 `core-monthly.mjs::coreShrinkPlan`(Y-2 순위 원천 판정) 재사용용 — ⛔ 세대 정의의 사본을 만들지 마라.
+ * export 는 재사용용(옛 소비자 `coreShrinkPlan` 은 DN-3 C-3 에서 제거) — ⛔ 세대 정의의 사본을 만들지 마라.
  */
 export function factorDocProblem(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) return '문서가 객체가 아니다'

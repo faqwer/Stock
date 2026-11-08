@@ -80,6 +80,18 @@ export function isStopLossArmed(position) {
 }
 
 /**
+ * 손절선을 두지 않는 몫인가 — **월간 보유(`capitalBucket: 'core'`)만 참이다** (DN-3 C-3 · 운영규칙 2 의 월간 보유 예외 ·
+ * 2026-11-05 사용자 승인 Q4 ⓒ · docs/WORK-2026-11-05-dn3-index-core-spec.md). 월간 보유의 청산은 월간 재조정·일일 손실 한도
+ * 둘뿐이고 손절선 부재가 **정상 상태**다 — 무감시 경보·`UNARMED_STOPLOSS` 예약·손절 판정이 이 술어 하나를 본다.
+ *
+ * ⛔ 몫 판정은 `positionBucket` 1벌이다(`capitalBucket` 이 null·옛 값이면 단기 매매 몫 = **손절 필수** 그대로).
+ * ⛔ 이 예외를 단기 매매 몫·사용자 정의 전략·다른 축(전략 키·국면)으로 넓히지 마라 — 넓히는 것은 사용자 승인 사항이다(`G-DN17`).
+ */
+export function stopLossExempt(position) {
+  return positionBucket(position) === 'core'
+}
+
+/**
  * 파일 포지션 ↔ KIS 실잔고 대조. **순수 함수 — I/O·네트워크·부작용 0.**
  *
  * `isStopLossArmed`와 같은 성격이라 여기 둔다: 가격 판정이 아니라 "이 포지션이 감시받고
@@ -188,8 +200,8 @@ export function isValidTakeProfitPrice(newTp, refPrice) {
 export function evaluateHolding(position, price) {
   if (!Number.isFinite(price) || price <= 0) return { signal: null, patch: null }
 
-  // 1) 전량 손절 (최우선)
-  if (position.stopLoss?.price && price <= position.stopLoss.price) {
+  // 1) 전량 손절 (최우선) — 월간 보유는 손절 예외다(DN-3 C-3 · 배포 전 −8% 손절선이 남은 옛 포지션도 발동하지 않는다).
+  if (!stopLossExempt(position) && position.stopLoss?.price && price <= position.stopLoss.price) {
     return { signal: sell(position, position.qty, true, REASON.STOP_LOSS), patch: null }
   }
 

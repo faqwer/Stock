@@ -239,9 +239,18 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   }
 
   // stopLoss
+  //
+  // ★ **월간 보유(`capitalBucket: 'core'`)는 손절선이 없어야 한다 — `null` 만 받는다** (DN-3 C-3 · 운영규칙 2 의 월간 보유 예외 ·
+  //   2026-11-05 사용자 승인 Q4 ⓒ). 청산은 월간 재조정·일일 손실 한도 둘뿐이다. `undefined`(채우지 않음)·손절선 객체는 거부한다 —
+  //   LLM 경로가 −8% 를 되살리는 문을 닫는다. ⛔ **단기 매매 몫의 손절 필수 검사는 한 줄도 완화하지 않는다**(`capitalBucket` 이
+  //   null·옛 값·오타면 아래 필수 검사 그대로 · `G-DN17` 역주입).
   const sl = c.stopLoss
-  if (!sl || typeof sl.price !== 'number' || sl.price <= 0) push(at('stopLoss.price'), '양의 숫자여야 함')
-  if (!sl || typeof sl.pct !== 'number' || sl.pct >= 0) push(at('stopLoss.pct'), '음수여야 함(예: -4)')
+  if (c.capitalBucket === 'core') {
+    if (sl !== null) push(at('stopLoss'), `월간 보유는 null 이어야 함 — 손절 없음(DN-3 C-3): ${JSON.stringify(sl ?? '누락')}`)
+  } else {
+    if (!sl || typeof sl.price !== 'number' || sl.price <= 0) push(at('stopLoss.price'), '양의 숫자여야 함')
+    if (!sl || typeof sl.pct !== 'number' || sl.pct >= 0) push(at('stopLoss.pct'), '음수여야 함(예: -4)')
+  }
 
   // takeProfit
   //
@@ -249,7 +258,7 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   //   탈락이지 익절선이 아니다 — 없는 익절선을 지어내면 그 값이 손절·R:R 과 함께 계획에
   //   실려 거짓이 된다. **배열 자체의 누락은 코어도 거부한다**: `undefined` 는 "폭이 없다"
   //   가 아니라 "채우지 않았다" 이고, 두 상태를 같게 보면 LLM 경로의 누락이 조용히 통과한다.
-  //   `evaluateHolding`·`rollover-lines` 는 `takeProfit?.[0]` 이라 빈 배열에서 손절만 남는다.
+  //   `evaluateHolding`·`rollover-lines` 는 `takeProfit?.[0]` 이라 빈 배열이 안전하다(DN-3 C-3 이후 코어는 손절도 없다).
   const tp = c.takeProfit
   const coreNoTakeProfit = c.capitalBucket === 'core' && Array.isArray(tp) && tp.length === 0
   if (!Array.isArray(tp) || (tp.length < 1 && !coreNoTakeProfit)) {

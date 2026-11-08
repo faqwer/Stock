@@ -45,6 +45,7 @@ import {
   isDailyLossBreached,
   isSaneLossPct,
   isStopLossArmed,
+  stopLossExempt,
   priceIsSane,
   reconcilePositions,
   resolveDailyLossLimit,
@@ -1070,7 +1071,7 @@ async function tick() {
           // 몫 비율이 바뀌어도 기존 포지션의 태그는 그대로다. 계획 후보의 값을 그대로 embed 하고,
           // 없으면 지어내지 않고 null 로 둔다 — null 은 새틀라이트로 취급된다(§6.2).
           capitalBucket: c.capitalBucket ?? null,
-          // 팩터 순위 — 월간 보유 국면 축소의 정렬 키(③ §9.3 · 판정은 장후 재배치 1곳 · Y-2). 코어 후보에만
+          // 팩터 순위 — 표시·감사용(DN-3 C-3 이후 국면 축소 정렬 키 소비자는 없다). 코어 후보에만
           // 있고, 없으면 지어내지 않고 null 로 둔다(=팩터 최하위로 취급된다).
           factorRank: Number.isInteger(c.factorRank) ? c.factorRank : null,
           // 월간 보유 세대 (후보 CA R2) — 이 종목을 산 스냅샷의 (monthKey, asOfDate). 탈락 판정은 DN-3 C-2 재조정이
@@ -1139,7 +1140,8 @@ async function tick() {
             regimeConfidence: regime.confidence,
             rationale: c.rationale,
             // 추가 매수는 기존 포지션의 손절선을 그대로 쓴다(위 addTo 주석) — 알림도 실제 감시 선을 싣는다.
-            stopLoss: addTo >= 0 ? positionsData.positions[addTo].stopLoss : c.stopLoss,
+            //   월간 보유는 손절 예외라(DN-3 C-3) 배포 전 옛 선이 남아 있어도 싣지 않는다(데몬이 그 선으로 팔지 않는다).
+            stopLoss: stopLossExempt(c) ? null : addTo >= 0 ? positionsData.positions[addTo].stopLoss : c.stopLoss,
             tp1: c.takeProfit?.[0]
               ? { ...c.takeProfit[0], sellPct: c.takeProfit[0].sellPctOfPosition }
               : null,
@@ -1779,11 +1781,11 @@ function noteSellFailure(ticker, name) {
  * 틱마다 쏘면 알림이 마비되므로 종목당 1회만. **데몬은** 자동 청산하지 않는다 — 손절선을 모르는
  * 상태에서 장중에 임의 청산하는 것은 새 리스크다. 사용자가 판단하도록 알리는 데서 멈춘다(§2.3).
  * 다만 **무한정 방치되지도 않는다**: 무감시 지속 시간의 상한(최대 1거래일)은 장후 재배치가
- * `eodExit: UNARMED_STOPLOSS` 예약으로 건다(후보 F · §6.4). 코어는 그 대상이 아니라
- * 이 경보를 계속 받는다.
+ * `eodExit: UNARMED_STOPLOSS` 예약으로 건다(후보 F · §6.4).
+ * 월간 보유는 손절 예외라(DN-3 C-3 · `stopLossExempt`) 손절선 부재가 정상 상태다 — 경보하지 않는다.
  */
 function warnIfStopLossUnarmed(position) {
-  if (isStopLossArmed(position)) return
+  if (stopLossExempt(position) || isStopLossArmed(position)) return
   if (stopLossUnarmedAlerted.has(position.ticker)) return
   stopLossUnarmedAlerted.add(position.ticker)
   const raw = JSON.stringify(position.stopLoss ?? null)
@@ -2361,7 +2363,7 @@ export function eodExitLabel(reason) {
   if (reason === 'UNARMED_STOPLOSS') return '🔴 손절선 미확정 청산'
   // 후보 CA — 월간 보유가 새 팩터 스냅샷 상위에서 빠졌다(장후 재배치가 예약). REASON 은 EOD_LIQUIDATE 그대로(AB).
   if (reason === 'CORE_REBALANCE_OUT') return '🔵 월간 보유 리밸런싱 탈락 청산'
-  // 후보 Y-2 — 국면 배율 <1 이 N거래일 연속이라 장후 재배치가 월간 보유를 상한까지 줄였다(REASON 무변경 · AB).
+  // 후보 Y-2 — 국면 배율 축소(DN-3 C-3 에서 제거 · 새 예약 0). 배포 전 옛 빌드가 심은 예약 잔여의 라벨로만 남는다(REASON 무변경 · AB).
   if (reason === 'CORE_REGIME_SHRINK') return '🔵 월간 보유 국면 축소 청산'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
 }
@@ -2577,8 +2579,13 @@ async function main() {
   //   (⛔ 기동 거부 금지 · 손절·익절 무관 · 재조정 매도는 급하지 않으나 판독 불가 날은 다시 낼 수 있다).
   if (ledger.error) log('⚠️  trades.jsonl 판독 실패 — 오늘 RELEASED 된 재조정 매도를 복원하지 못했다(그 매도가 다시 나갈 수 있다)')
   else {
-    for (const t of coreSellReleasedFrom(ledger.rows, bootToday, DRY_RUN)) coreSellReleased.add(t)
-    if (coreSellReleased.size > 0) log(`오늘 재조정 매도 생략(미확정 RELEASED 복원): ${[...coreSellReleased].join(', ')}`)
+    // DN-3 C-3 함께 — 바로 위 `lossExitTickersFrom` 과 같은 결로 감싼다(지금은 던질 경로 없음 · 판정 예외가 기동을 막지 않는다).
+    try {
+      for (const t of coreSellReleasedFrom(ledger.rows, bootToday, DRY_RUN)) coreSellReleased.add(t)
+      if (coreSellReleased.size > 0) log(`오늘 재조정 매도 생략(미확정 RELEASED 복원): ${[...coreSellReleased].join(', ')}`)
+    } catch (e) {
+      log(`⚠️  RELEASED 재조정 매도 복원 실패 — 그 매도가 다시 나갈 수 있다: ${e.message}`)
+    }
   }
   if (ledger.error || ledger.suspectLines.length > 0) {
     // E-6 래치 재사용 — 종일 동결 · 자동 해제 없음 · 재기동 시 재판정. 매도 경로는 이 래치를 보지 않는다.

@@ -820,7 +820,8 @@ export default function StrategiesView({ strategies }: Props) {
               </span>
               <span className={styles.summaryItem}>
                 <span className={styles.summaryLabel}>손절</span>
-                {coreStrategy.stop_loss_pct}%
+                {/* DN-3 C-3 — 월간 보유는 손절선이 없다(운영규칙 2 의 월간 보유 예외). 전략 행의 stop_loss_pct 는 DB CHECK 자리표시자다. */}
+                없음 · 월간 재조정
               </span>
               <span className={styles.summaryItem}>
                 <span className={styles.summaryLabel}>1익절</span>

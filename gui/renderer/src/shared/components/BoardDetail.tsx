@@ -19,7 +19,7 @@ import type { Candle } from '../types/candles'
 import type { FillRow, OrderRow } from '../../types/daemon'
 import { krw, krwSigned, money, num, strategyDisplayName, timeLabel, type StrategyNameLookup } from '../lib/format'
 import { CandleChart } from './CandleChart'
-import { isNearStopLoss, stopProximityPct } from '../lib/stopProximity'
+import { isNearStopLoss, isStopLossExempt, isStopLossMissing, stopProximityPct } from '../lib/stopProximity'
 import type { RevealMemory } from '../lib/useChartReveal'
 import type { MarkerFill } from '../lib/tradeMarkers'
 
@@ -124,8 +124,8 @@ function PositionDetailPanel({
           </div>
         </header>
 
-        {/* 경고 배너: 손절선 없음 */}
-        {p.stop_loss == null && (
+        {/* 경고 배너: 손절선 없음 — 월간 보유는 손절 예외라 정상 상태다(DN-3 C-3) */}
+        {isStopLossMissing(p) && (
           <div className={`${styles.banner} ${styles.bannerDanger}`} role="alert">
             <span className={styles.bannerTitle}>손절선이 설정돼 있지 않습니다</span>
             {' '}— 데몬이 손절·익절 판정을 건너뜁니다.
@@ -200,9 +200,9 @@ function PositionDetailPanel({
             <dl className={styles.fields}>
               <FieldRow
                 label="손절선"
-                value={krw(p.stop_loss)}
-                tone={p.stop_loss == null ? 'down' : nearStopLoss ? 'down' : undefined}
-                warn={p.stop_loss == null || nearStopLoss}
+                value={isStopLossExempt(p) ? '월간 재조정 · 손절 없음' : krw(p.stop_loss)}
+                tone={isStopLossMissing(p) || nearStopLoss ? 'down' : undefined}
+                warn={isStopLossMissing(p) || nearStopLoss}
               />
               <FieldRow label="익절선 1" value={krw(p.take_profit_1)} tone="up" />
               <FieldRow label="익절선 2" value={krw(p.take_profit_2)} tone="up" />
@@ -237,7 +237,7 @@ function PositionDetailPanel({
           candlesError={!!candles.error}
           period={period}
           onPeriodChange={setPeriod}
-          stopLoss={p.stop_loss}
+          stopLoss={isStopLossExempt(p) ? null : p.stop_loss}
           takeProfit1={p.take_profit_1}
           takeProfit2={p.take_profit_2}
           anchorPrice={p.avg_price}

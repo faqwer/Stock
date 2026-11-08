@@ -234,7 +234,9 @@ export interface PositionRow {
   last_price: number | null
   entry_date: string | null
   holding_days: number | null
-  /** null = 손절 감시 없음. **화면이 크게 알려야 한다.** */
+  /** 자금 몫(0015 · v15 미만 원격엔 키 없음). `'core'` = 월간 보유 — 손절 예외라 `stop_loss` null 이 정상이다(DN-3 C-3). */
+  capital_bucket?: 'core' | 'satellite' | null
+  /** null = 손절 감시 없음. **화면이 크게 알려야 한다** — 월간 보유는 예외(`isStopLossMissing`). */
   stop_loss: number | null
   take_profit_1: number | null
   take_profit_2: number | null

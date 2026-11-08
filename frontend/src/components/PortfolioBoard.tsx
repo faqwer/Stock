@@ -34,7 +34,7 @@ import { shortStrategyName } from '../lib/strategyGroup'
 import { BoardDetail } from './BoardDetail'
 import type { MarkerFill } from '../lib/tradeMarkers'
 import { useFreshKeys } from '../lib/changeFlash'
-import { isNearStopLoss } from '../lib/stopProximity'
+import { isNearStopLoss, isStopLossMissing } from '../lib/stopProximity'
 import cf from './ChangeFlash.module.css'
 import panels from './panels.module.css'
 import styles from './PortfolioBoard.module.css'
@@ -207,7 +207,7 @@ export function PortfolioBoard({ positions, watchlist, now, client, strategies, 
                     <span className={styles.rowSub}>{p.ticker}</span>
                     {isNearStopLoss(p) && <span className={`${cf.chip} ${cf.chipDanger} ${cf.chipRow}`}>⚠ 손절 근접</span>}
                     {/* 손절 감시가 없는 보유 — 상세를 열어야만 보이던 경고를 목록에서 바로 보인다(0001_init.sql:56 "화면이 크게 알려야 한다"). */}
-                    {p.stop_loss == null && <span className={`${cf.chip} ${cf.chipDanger} ${cf.chipRow}`}>⚠ 손절선 없음</span>}
+                    {isStopLossMissing(p) && <span className={`${cf.chip} ${cf.chipDanger} ${cf.chipRow}`}>⚠ 손절선 없음</span>}
                   </div>
                   <PctLabel value={pv} />
                 </div>

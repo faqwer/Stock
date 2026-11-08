@@ -25,14 +25,13 @@ import { dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
-import { CORE_REFRESH_MAX_ORDINAL, isTradingDay, kstParts, nextTradingDay, previousTradingDay, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
+import { CORE_REFRESH_MAX_ORDINAL, kstParts, nextTradingDay, previousTradingDay, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
 import { CORE_INDEX_TOP_N, cappedWeights } from '../engine/coreIndex.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { archivePath, cachePath, logsPath } from '../engine/paths.mjs'
 import { isProductLike, MIN_PRICE } from '../engine/universe.mjs'
-import { positionBucket, readJSON, REGIME_MULTIPLIER, statePath, writeJSON } from '../engine/state.mjs'
-import { factorDocProblem } from '../engine/sync/decide.mjs'
+import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { KRX_KEY_ENV, KRX_KOSPI_STOCK_PATH, krxGet, krxNum } from '../engine/krx.mjs'
 import { ensureLocalSeed } from './seed-strategies.mjs'
@@ -76,8 +75,9 @@ export const MASTER_MAX_AGE_MS = 15 * 24 * 60 * 60 * 1000
 export const GAP_DOWN_PCT = 0.05
 export const GAP_UP_PCT = 0.05
 
-/** §4.5 — 코어 손절폭. 월 단위 보유가 목표라 일간의 -2.5~-4% 를 그대로 쓸 수 없다. */
-export const CORE_STOP_LOSS_PCT = -8
+// §4.5 의 코어 손절 −8%(`CORE_STOP_LOSS_PCT`)는 DN-3 C-3 에서 제거했다 — 운영규칙 2 의 **월간 보유 예외**(2026-11-05 사용자 승인 Q4 ⓒ).
+// 월간 보유 후보·포지션은 `stopLoss: null` 이 정상 상태이고 판정 원천은 `engine/risk.mjs::stopLossExempt` 1곳이다.
+// ⛔ 코어 손절폭 상수를 되살리지 마라(`G-DN17`).
 
 export const masterZipPath = () => cachePath('master', 'kospi_code.mst.zip')
 export const masterParsedPath = () => cachePath('master', 'kospi_code.parsed.json')
@@ -233,156 +233,18 @@ export function selectMcapTop(rows, basDd, n = TOP_N) {
   return {
     ok: true,
     universeSize: eligible.length,
-    // `factorRank`·`factorScore` 는 v1 소비자(Y-2 축소 정렬 · 데몬 포지션 `factorRank` · apply-plan 형식 검사) 호환 별칭이다 —
+    // `factorRank`·`factorScore` 는 v1 소비자(데몬 포지션 `factorRank` · apply-plan 형식 검사) 호환 별칭이다 —
     // 순위 = 시총 순위 · 점수 = 비중(0~0.2). 판정의 원천은 `rank`·`mktcap`(비중은 build-plan·apply-plan 이 같은 함수로 다시 낸다).
     scored: top.map((r, i) => ({ ticker: r.ticker, name: r.name, rank: i + 1, mktcap: r.mktcap, weight: w[i], close: r.close, factorRank: i + 1, factorScore: w[i] })),
   }
 }
 
 // ---------------------------------------------------------------------------
-// §9.3 월중 배율 축소 대상 선정 — 순수 함수
+// 후보 Y-2(월간 보유 국면 배율 축소 · `CORE_REGIME_SHRINK`) — DN-3 C-3 에서 제거했다(2026-11-05 사용자 판정 Q5 ⓑ ·
+// docs/WORK-2026-11-05-dn3-index-core-spec.md Part A H6 C3 — 국면 배율은 낙폭을 재현성 있게 줄이지 못하고 수익만 깎았다).
+// ⛔ 축소 판정·대상 선정·`SHRINK_*` 상수를 되살리지 마라 — 월간 보유의 매도 경로는 재조정(build-plan 7-C)·일일 손실 한도 둘뿐이다
+//    (`G-DN18` 이 *"축소 매도가 발생하지 않는다"* 로 잠근다). 배포 전 옛 빌드가 심은 `CORE_REGIME_SHRINK` 예약은 그대로 발동한다.
 // ---------------------------------------------------------------------------
-
-/**
- * 코어 노출이 상한을 넘었을 때 **어느 종목부터 정리하는가** (§9.3 · D-9).
- *
- * 팩터 **하위 순** — 상위 순으로 편성한 논리와 대칭이다. 손실 큰 순은 손절(-8%)과 이중
- * 매도가 되고, 균등 비례는 전 종목에 주문이 나가 회전율을 올린다(둘 다 §9.3 에서 기각).
- *
- * **`factorRank` 를 모르는 포지션이 가장 먼저다.** 이번 달 상위 N 에 없다는 뜻이고, 그것이
- * 곧 "팩터 최하위" 다 — 모르는 것을 상위로 접으면 신호가 강한 종목이 먼저 팔린다.
- *
- * ⚠️ **이 함수는 대상만 고른다. 주문을 내지 않는다** — 데몬 배선은 ③ 범위 밖이다(보고 참조).
- */
-export function selectShrinkTargets(corePositions, { exposureKRW, capKRW }) {
-  if (!Number.isFinite(exposureKRW) || !Number.isFinite(capKRW)) return []
-  let over = exposureKRW - capKRW
-  if (!(over > 0)) return []
-  const ordered = [...(corePositions ?? [])].sort((a, b) => {
-    const ra = Number.isFinite(a?.factorRank) ? a.factorRank : Infinity
-    const rb = Number.isFinite(b?.factorRank) ? b.factorRank : Infinity
-    if (ra !== rb) return rb - ra // 순위 숫자가 클수록(=하위일수록) 먼저
-    return String(a?.ticker) < String(b?.ticker) ? -1 : 1
-  })
-  const targets = []
-  for (const p of ordered) {
-    if (!(over > 0)) break
-    const value = (Number(p?.qty) || 0) * (Number(p?.lastPrice) || 0)
-    if (!(value > 0)) continue
-    targets.push(p)
-    over -= value
-  }
-  return targets
-}
-
-// ---------------------------------------------------------------------------
-// 후보 Y-2 — 월간 보유 국면 배율 축소 판정 (③ §9 · docs/archive/WORK-2026-10-13-y2-monthly-shrink-sell.md R1)
-//   판정은 장후 재배치(`rollover-lines`) 1곳에서만 부른다 — ⛔ 데몬 tick 으로 옮기지 마라(P5).
-// ---------------------------------------------------------------------------
-
-/** 발동 밴드 — 노출이 상한의 이 배수를 넘을 때만 판다(Q3 (A)). 정리 목표는 밴드가 아니라 상한이다. */
-export const SHRINK_TRIGGER_RATIO = 1.2
-
-/** 지속 조건 — 배율 <1 국면이 이만큼 **거래일** 연속이어야 판다(Q6 (A)). 하루짜리 국면에 반응하지 않는다. */
-export const SHRINK_STREAK_DAYS = 3
-
-/**
- * 배율 <1 국면이 `n` 거래일 연속인가 (R1-10 · 순수 함수 — 판독은 `readStage1(date)` 주입).
- *
- * 원천은 `premarket-stage1-<날짜>.json` 의 `regime` 이다(계획 파일은 2단계가 완주한 날만 있어 이력으로 불완전 · H2).
- * 새 날짜부터 보고 **첫 결론에서 멈춘다** — 알려진 정상 국면이 연속을 끊으면 더 오래된 날의 미지는 결과를 바꾸지 못한다.
- * ⛔ 거래일은 `isTradingDay` 로 센다(달력일 n일은 주말·연휴를 끼면 거짓 연속이다 · 휴장일 표 사본 금지).
- * ⛔ 유효성은 `Object.hasOwn(REGIME_MULTIPLIER, regime)` — `regimeMultiplierFor` 는 모르는 문자열을 0.5 로 접어
- *    **손상이 축소(매도)를 켠다**(H8).
- *
- * @returns `{ status:'UNKNOWN', missing, days }` · `{ status:'OK', persistent:false, brokenAt, days }` · `{ status:'OK', persistent:true, days:n }`
- *          (`days` = 끊기거나 미지가 나기 전까지 센 배율 <1 연속 거래일 수)
- */
-export function regimeShrinkStreak({ today, planRegime, n, readStage1 }) {
-  if (typeof today !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(today) || !Number.isInteger(n) || n < 1) {
-    return { status: 'UNKNOWN', missing: null, days: 0 }
-  }
-  const [y, m, d] = today.split('-').map(Number)
-  let days = 0
-  // 60일 상한 — 넘으면 HOLIDAYS 가 오염됐다는 뜻이다. 미지로 접는다(= 팔지 않는다).
-  for (let back = 0; days < n; back++) {
-    if (back > 60) return { status: 'UNKNOWN', missing: null, days }
-    // UTC 자정 = KST 09:00 이라 같은 날짜다(`nextTradingDay` 와 같은 규약).
-    const date = new Date(Date.UTC(y, m - 1, d - back))
-    if (!isTradingDay(date)) continue
-    const iso = kstParts(date).isoDate
-    let doc
-    try {
-      doc = readStage1(iso)
-    } catch {
-      doc = null
-    }
-    const valid =
-      doc !== null &&
-      typeof doc === 'object' &&
-      doc.asOfDate === iso &&
-      typeof doc.regime === 'string' &&
-      Object.hasOwn(REGIME_MULTIPLIER, doc.regime)
-    if (!valid) return { status: 'UNKNOWN', missing: iso, days }
-    // 1단계 뒤 국면을 손으로 다시 판정한 날 — 어느 쪽이 맞는지 모른다.
-    if (iso === today && doc.regime !== planRegime) return { status: 'UNKNOWN', missing: iso, days }
-    if (REGIME_MULTIPLIER[doc.regime] >= 1) return { status: 'OK', persistent: false, brokenAt: iso, days }
-    days++
-  }
-  return { status: 'OK', persistent: true, days: n }
-}
-
-/**
- * 월간 보유 축소 판정 (R1 · 순수 함수). 순서대로 첫 결론을 반환한다 — **순서가 규칙의 일부다.**
- *
- * - 모르면 팔지 않는다: 계획(`NO_PLAN`) · 비중 설정(`unsetFallback` → `OFF`) · 시세(`UNKNOWN_PRICE`) · 국면 이력(`HISTORY_UNKNOWN`).
- * - ⛔ 지속 판정(9)을 밴드 판정(8) 앞으로 옮기지 마라 — 이력 미지 경보(exit 2)가 DOWNTREND 날마다 헛경보가 된다.
- * - 정리 목표는 `capKRW` 다(밴드 아님 · Q3 (A)). 다이얼 0% 면 상한 0 → 전량(Q5 (A)).
- * - 순위는 **메모리 사본에만** 싣고, `targets` 는 입력 포지션 객체 그대로 돌려준다(⛔ 포지션 `factorRank` 덮어쓰기).
- */
-export function coreShrinkPlan({ positions, capitalPlan, snap, streak }) {
-  const m = capitalPlan?.regimeMultiplier
-  const capKRW = capitalPlan?.coreExposureCapKRW
-  if (
-    capitalPlan === null ||
-    typeof capitalPlan !== 'object' ||
-    !Number.isFinite(m) ||
-    m < 0 ||
-    m > 1 ||
-    !Number.isFinite(capKRW) ||
-    capKRW < 0
-  ) {
-    return { status: 'NO_PLAN', targets: [] }
-  }
-  // 가격 상승으로 노출이 상한을 넘은 것은 축소 사유가 아니다 — 배율이 줄어든 날만 판다.
-  if (m >= 1) return { status: 'OFF', targets: [], capKRW }
-  if (capitalPlan.unsetFallback === true) return { status: 'OFF', targets: [], capKRW }
-
-  // 이미 eodExit(손절 STOP_BELOW_CLOSE·CA 탈락 등)이 걸린 보유는 내일 시가에 나가므로 노출에서도 대상에서도 뺀다.
-  const pool = (positions ?? []).filter((p) => positionBucket(p) === 'core' && !p.eodExit && p.qty > 0)
-  if (pool.length === 0) return { status: 'NONE', targets: [], capKRW }
-
-  // 운영규칙 1 — 시세를 추측하지 않는다. lastPriceAt 신선도로 판정을 바꾸지 않는다(BR).
-  const unknown = pool.filter((p) => !(Number.isFinite(p.lastPrice) && p.lastPrice > 0)).map((p) => p.ticker)
-  if (unknown.length) return { status: 'UNKNOWN_PRICE', targets: [], capKRW, tickers: unknown }
-
-  const exposureKRW = pool.reduce((s, p) => s + p.qty * p.lastPrice, 0)
-  if (exposureKRW <= capKRW * SHRINK_TRIGGER_RATIO) return { status: 'UNDER_BAND', targets: [], exposureKRW, capKRW }
-
-  if (streak?.status === 'UNKNOWN') return { status: 'HISTORY_UNKNOWN', targets: [], exposureKRW, capKRW, streak }
-  if (streak?.persistent !== true) return { status: 'NOT_PERSISTENT', targets: [], exposureKRW, capKRW, streak }
-
-  // R1-11 — 스냅샷이 유효하면 그 순위(없으면 null = 맨 먼저) · 모르면 진입 시 embed 값.
-  const snapOk = factorDocProblem(snap) === null && Array.isArray(snap.scored)
-  const snapRank = snapOk ? new Map(snap.scored.map((s) => [String(s?.ticker), s?.factorRank])) : null
-  const rankOf = (p) => {
-    const r = snapRank ? snapRank.get(String(p.ticker)) : p.factorRank
-    return Number.isInteger(r) ? r : null
-  }
-  const ranked = pool.map((p) => ({ ...p, factorRank: rankOf(p) }))
-  const targets = selectShrinkTargets(ranked, { exposureKRW, capKRW }).map((c) => pool[ranked.indexOf(c)])
-  return { status: 'RESERVE', targets, exposureKRW, capKRW }
-}
 
 // ---------------------------------------------------------------------------
 // §9.2 계측 로그 — 왕복 상한 없이 배율을 켰으므로(D-9) 실측이 유일한 판단 근거다
@@ -713,7 +575,7 @@ export function loadCoreSnapshot({ now = new Date() } = {}) {
 
   // DN-3 C-1 — v1(팩터) 스냅샷은 비중이 없어 전 종목 재조정을 만들 수 없다. 조용히 옛 규칙으로 사지 않는다 —
   //   코어 0건 + 경고 · 소비 표기 없음 · 그 달은 재조정 없이 지나가고 다음 달 장후가 v2 를 만든다(발동 조건은 monthKey 불일치).
-  //   보유 중인 옛 팩터 종목은 다음 재조정일에 목표 밖이면 매도된다(build-plan 재조정 · 손절·국면 축소는 그대로 산다).
+  //   보유 중인 옛 팩터 종목은 다음 재조정일에 목표 밖이면 매도된다(build-plan 재조정 · 월간 보유는 손절·국면 축소 없음 — DN-3 C-3).
   if (snap.coreScoring?.factorSetVersion !== FACTOR_SET_VERSION) {
     warnings.push(
       warn(
@@ -813,8 +675,8 @@ export function coreGenOf(g) {
  *   데몬도 같은 창을 체결 직전 시세로 다시 본다(`evaluateEntry`).
  * - 수량: **목표 − 계획 당시 보유**(정수 · 당일 시가 기준으로 build-plan 이 낸 값). 예산은 그 수량 × 시가(표시·현금 검증용) —
  *   데몬은 예산이 아니라 `rebalance` 수량으로 산다(⛔ 수량을 예산으로 다시 나누지 않는다 · 1주 미만 보정 없음).
- * - 손절: 현행 규약 그대로 전일 종가 −8%(C-3 전까지). **추가 매수는 이 손절선을 쓰지 않는다** — 데몬이 기존 포지션의
- *   손절선을 그대로 둔다(평단 기준 재산정 없음 · 상향만 허용 규약과 충돌 없음).
+ * - 손절: **없음**(`stopLoss: null` · DN-3 C-3 · 운영규칙 2 의 월간 보유 예외). 청산은 월간 재조정·일일 손실 한도 둘뿐이다.
+ *   ⛔ 손절선을 지어내지 마라 — `apply-plan` 이 코어 후보의 손절선 객체를 거부한다.
  *
  * @returns `{ ok: true, candidate }` 또는 `{ ok: false, code?, reason }`
  */
@@ -826,13 +688,11 @@ export function planCoreCandidate({ ticker, name, market, ref, refPrice, baseQty
   }
   const minPrice = floorTick(ref * (1 - GAP_DOWN_PCT), market)
   const maxPrice = ceilTick(ref * (1 + GAP_UP_PCT), market)
-  const stopPrice = floorTick(ref * (1 + CORE_STOP_LOSS_PCT / 100), market)
-  if (![minPrice, maxPrice, stopPrice].every(Number.isFinite)) {
+  if (![minPrice, maxPrice].every(Number.isFinite)) {
     return { ok: false, reason: '가격 계산이 유한하지 않음' }
   }
-  // 손절선이 진입 하한 위에 놓이면 갭하락 진입 즉시 청산된다 — apply-plan 이 거부하는 조합이다.
-  if (!(stopPrice < minPrice && minPrice < maxPrice)) {
-    return { ok: false, reason: `가격 창 역전 (손절 ${stopPrice} / 하한 ${minPrice} / 상한 ${maxPrice})` }
+  if (!(minPrice > 0 && minPrice < maxPrice)) {
+    return { ok: false, reason: `가격 창 역전 (하한 ${minPrice} / 상한 ${maxPrice})` }
   }
   if (refPrice < minPrice || refPrice > maxPrice) {
     return { ok: false, code: 'CORE_GAP', reason: `당일 시가 ${refPrice}원이 진입 창(${minPrice}~${maxPrice}원 · 전일 종가 ±5%) 밖` }
@@ -862,13 +722,13 @@ export function planCoreCandidate({ ticker, name, market, ref, refPrice, baseQty
       },
       budgetKRW: qty * refPrice,
       rebalance: { baseQty, targetQty },
-      stopLoss: { price: stopPrice, pct: CORE_STOP_LOSS_PCT },
-      // §4.5 — 익절선 없음. 청산은 월간 재조정이 낸다. 빈 배열이 그 사실의 표기이고,
-      // `evaluateHolding` 은 `takeProfit?.[0]` 이라 손절만 남는다.
+      // DN-3 C-3 — 손절선 없음(`null` 이 그 사실의 표기 · `undefined` 는 "채우지 않음" 이라 apply-plan 이 거부한다).
+      stopLoss: null,
+      // §4.5 — 익절선 없음. 청산은 월간 재조정이 낸다. 빈 배열이 그 사실의 표기다.
       takeProfit: [],
       rationale:
         `월간 보유 · KOSPI 시총 ${rank}위 · 목표 비중 ${pct}% · ${baseQty > 0 ? `보유 ${baseQty}주 → ` : ''}목표 ${targetQty}주 · ` +
-        `손절 ${CORE_STOP_LOSS_PCT}% · 청산은 월간 재조정`,
+        '손절 없음 · 청산은 월간 재조정',
     },
   }
 }
