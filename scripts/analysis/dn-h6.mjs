@@ -131,6 +131,7 @@ function simulate(d, P, V, cost) {
     days: curve.length, total: end / START - 1, cagr: (end / START) ** (1 / years) - 1, mdd: mddOf(curve.map((c) => c.eq)),
     exposure: expoSum / curve.length, turnover: traded / ((START + end) / 2) / years,
     kospi: kSeries.at(-1) / k0 - 1, kospiMdd: mddOf([k0, ...kSeries]),
+    curve, // DN-5 상관(참고) 용 — 일간 평가액
   }
 }
 
@@ -154,7 +155,8 @@ for (const P of PERIODS) {
     for (const cost of [0.0025, 0.0035]) {
       const r = simulate(d, P, V, cost)
       const key = `${P.tag}|${id}|${(cost * 100).toFixed(2)}`
-      out.runs[key] = r
+      const { curve, ...summary } = r
+      out.runs[key] = summary
       console.log(`[${key}] 총 ${pc(r.total)} · 연 ${pc(r.cagr)} · MDD ${pc(r.mdd)} · 노출 ${pc(r.exposure)} · 회전율 ${r.turnover.toFixed(2)}/년 · KOSPI ${pc(r.kospi)} (MDD ${pc(r.kospiMdd)}) · B ${pc(B?.[`${P.tag}|보수|0.35`]?.total)}`)
     }
   }
