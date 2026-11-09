@@ -4,7 +4,7 @@
  *
  *     node --env-file=.env scripts/analysis/dn6-leader-pead.mjs --collect-dart [--from YYYYMM] [--to YYYYMM] [--max-calls N]
  *         # DART 공시 목록 수집(무료 · 장후만 · 월별 파일 · 이어받기) → <backtest-data>/dart/I002/YYYYMM.json
- *     node --max-old-space-size=8192 scripts/analysis/dn6-leader-pead.mjs --master <kospi_code.mst>
+ *     node --max-old-space-size=8192 scripts/analysis/dn6-leader-pead.mjs [--master <kospi_code.mst 또는 .zip>]   # 생략 = cache/master/kospi_code.mst.zip
  *         # 호출 0 · 세 기간 × 4변형 × 비용 2 → <backtest-data>/dn6-leader-pead.json
  *     node --max-old-space-size=8192 scripts/analysis/dn6-leader-pead.mjs --master <kospi_code.mst> --unseal --only L1,P2
  *         # D6-3 봉인 2011~15 · 사용자가 고른 PASS 변형 ≤ 2 · 단 1회(dn6-seal.json 이 있으면 거부)
@@ -22,6 +22,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { kstParts } from '../../engine/calendar.mjs'
+import { cachePath } from '../../engine/paths.mjs'
 import { BT_DIR } from './bt-paths.mjs'
 import { eventsOf, fatal, isPrelimEarnings, makeClient, scan } from './dn6-dart-probe.mjs'
 import { loadSectors, sectorMembers, sectorReturns, sectorStrength, simulate, topByMcap, VARIANTS as V5 } from './dn5-swing.mjs'
@@ -252,7 +253,9 @@ function corr(a, b) {
 
 async function run(argv) {
   const mi = argv.indexOf('--master')
-  if (mi < 0 || !argv[mi + 1]) throw new Error('--master <kospi_code.mst> 가 필요하다(L 의 업종 원천)')
+  // 생략 시 core-monthly 가 매월 받아 두는 마스터 zip(읽기만 · 쓰지 않는다)
+  const masterPath = mi >= 0 && argv[mi + 1] && !argv[mi + 1].startsWith('--') ? argv[mi + 1] : cachePath('master', 'kospi_code.mst.zip')
+  if (!existsSync(masterPath)) throw new Error(`KOSPI 마스터가 없다: ${masterPath} — --master <kospi_code.mst 또는 .zip> 로 지정한다(L 의 업종 원천)`)
   const unseal = argv.includes('--unseal')
   const oi = argv.indexOf('--only')
   const only = oi >= 0 ? String(argv[oi + 1] ?? '').split(',').filter(Boolean) : null
@@ -265,8 +268,8 @@ async function run(argv) {
   const ids = only ?? Object.keys(VARIANTS)
 
   await selftest()
-  const sectors = await loadSectors(argv[mi + 1])
-  console.log(`[업종] 마스터 ${sectors.size}종목`)
+  const sectors = await loadSectors(masterPath)
+  console.log(`[업종] 마스터 ${sectors.size}종목 (${masterPath})`)
   const { loadExt } = await import('./dn-h5b.mjs')
   const { simulate: simulateC2 } = await import('./dn-h6.mjs')
   const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')

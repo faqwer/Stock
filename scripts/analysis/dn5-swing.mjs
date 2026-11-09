@@ -68,9 +68,11 @@ const weekKey = (ymd) => {
 
 /** KIS KOSPI 마스터 → ticker → 업종 코드(중분류 우선 · 규칙 원천 `scripts/sectorCode.mjs` 1벌 — ⛔ sector-map.mjs import 금지 · G-DK8). */
 export async function loadSectors(path) {
-  const { MASTER_PART2_LEN } = await import('../core-monthly.mjs')
+  const { MASTER_PART2_LEN, unzipFirstEntry } = await import('../core-monthly.mjs')
   const { krxSectorCode } = await import('../sectorCode.mjs')
-  const text = new TextDecoder('euc-kr').decode(readFileSync(path))
+  const raw = readFileSync(path)
+  // `.mst` 원본 또는 core-monthly 가 받아 두는 `cache/master/kospi_code.mst.zip`(읽기만)
+  const text = new TextDecoder('euc-kr').decode(/\.zip$/i.test(path) ? unzipFirstEntry(raw) : raw)
   const m = new Map()
   for (const row of text.split(/\r?\n/)) {
     if (row.length <= MASTER_PART2_LEN) continue
