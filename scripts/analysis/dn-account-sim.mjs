@@ -69,7 +69,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     p.qty -= q
   }
   const closeOut = (p, day, why) => {
-    trades.push({ day: p.entryDay, exitDay: day, key: p.key, ret: p.realized / p.cost0, why, amb: p.amb ?? null })
+    trades.push({ day: p.entryDay, exitDay: day, key: p.key, regime: p.regime, ret: p.realized / p.cost0, why, amb: p.amb ?? null })
   }
   const evalDays = tradingDays.map((d, di) => ({ d, di })).filter(({ d }) => (!from || d >= from) && (!to || d <= to))
   for (const { d: t, di } of evalDays) {
@@ -144,7 +144,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         const p = {
           ticker: c.ticker, key: c.strategyKey, market: c.market, s: c._series, qty, avg: fill,
           stop: c.stopLoss.price, T1: c.takeProfit[0].price, T2: c.takeProfit[1].price, trail: c.trailingStop.trailPct / 100,
-          tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t,
+          tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime: pk.regime,
         }
         // 진입 봉 — 손절은 저가(보수) 또는 종가(낙관) · 익절은 지정가
         // 일봉 모호성 — 진입 봉 저가가 손절선 이하인데 종가는 위: 저가가 진입 전인지 후인지 모른다
@@ -273,6 +273,7 @@ function summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, ev
     jumpExits,
     skippedCash,
     bench,
+    tradeList: trades,
   }
 }
 

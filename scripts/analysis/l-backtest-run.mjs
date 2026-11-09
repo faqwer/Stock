@@ -166,6 +166,8 @@ export function regimeFor(mode, ind, st) {
   }
   const r = decideRegime(ind, st.prev ?? null)
   if (r.ok) st.prev = r.regime
+  // 가상 변형(분석 전용) — 하락장 판정일을 조정장으로 취급해 신규 진입을 허용한다(히스테리시스는 실제 국면으로 이어 간다)
+  if (mode === 'down-as-correction' && r.ok && r.regime === 'DOWNTREND') return { ...r, regime: 'CORRECTION' }
   return r
 }
 
