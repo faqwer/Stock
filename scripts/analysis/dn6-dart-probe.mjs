@@ -110,7 +110,7 @@ export function makeClient({ key, fetchImpl = globalThis.fetch, maxCalls, sleep 
 }
 
 /** 창 전체를 직렬로 읽는다 — `{ status, rows, pages, totalCount }`. 키 오류·한도는 즉시 중단 신호로 올린다. */
-async function scan(client, params) {
+export async function scan(client, params) {
   const rows = []
   let totalPage = 1
   let totalCount = null
@@ -130,7 +130,7 @@ async function scan(client, params) {
   return { status: 'OK', rows, pages, totalCount }
 }
 
-const fatal = (s) => KEY_CODES.has(s) || s === '020' || s === 'BUDGET'
+export const fatal = (s) => KEY_CODES.has(s) || s === '020' || s === 'BUDGET'
 const season = (y) => ({ bgn_de: `${y}0715`, end_de: `${y}0814` })
 
 function summarize(s) {

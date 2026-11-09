@@ -85,8 +85,8 @@ export async function loadSectors(path) {
 
 // ── 시뮬레이터 ──────────────────────────────────────────────────────────────
 
-/** 그날 시가총액 상위 n(시장 합산) — 이름 필터 · 원가격 ≥ 3,000 · 거래량 > 0(H5b 와 같은 필터). */
-function topByMcap(day, markets, n) {
+/** 그날 시가총액 상위 n(시장 합산) — 이름 필터 · 원가격 ≥ 3,000 · 거래량 > 0(H5b 와 같은 필터). DN-6 공유. */
+export function topByMcap(day, markets, n) {
   const rows = []
   for (const m of markets) {
     for (const r of day[m]) {
@@ -97,7 +97,65 @@ function topByMcap(day, markets, n) {
   return rows.sort((a, b) => b[8] - a[8]).slice(0, n).map((r) => ({ tk: r[0], mcap: r[8] }))
 }
 
-export function simulate(d, P, V, cost, sectors = null) {
+/** S1 업종 일간 수익률 — t → Map(sector → r) · 그날 종목군 = 전일 KOSPI 시총 상위 200 · 전일 시총 가중 (DN-6 LEAD_ON 공유). */
+export function sectorReturns(d, sectors) {
+  const { tradingDays, series, byDay } = d
+  const barOf = (s, t) => {
+    const i = s?.at.get(t)
+    return i === undefined ? null : s.bars[i]
+  }
+  const secRet = new Map()
+  for (let di = 1; di < tradingDays.length; di++) {
+    const t = tradingDays[di]
+    const y = tradingDays[di - 1]
+    const acc = new Map()
+    for (const { tk, mcap } of topByMcap(byDay.get(y), ['KOSPI'], 200)) {
+      const sec = sectors.get(tk)
+      if (!sec) continue
+      const s = series.get(tk)
+      const b = barOf(s, t)
+      const p = barOf(s, y)
+      if (!b || !p || !(p.close > 0)) continue
+      const a = acc.get(sec) ?? { w: 0, wr: 0 }
+      a.w += mcap
+      a.wr += mcap * (b.close / p.close - 1)
+      acc.set(sec, a)
+    }
+    secRet.set(t, new Map([...acc].map(([k, a]) => [k, a.wr / a.w])))
+  }
+  return secRet
+}
+
+/** 종목군 → 업종별 구성 종목 (DN-6 공유). */
+export function sectorMembers(U, sectors) {
+  const members = new Map()
+  for (const x of U) members.set(sectors.get(x.tk), [...(members.get(sectors.get(x.tk)) ?? []), x.tk])
+  return members
+}
+
+/** 업종 강도 — 구성 3종목 이상 · `win` 거래일 수익률 연결 수준(lvl) · 창이 다 차지 않은 업종 제외 · 정렬 안 함 (DN-6 공유). */
+export function sectorStrength(secRet, members, tradingDays, di, win) {
+  const strength = []
+  for (const [sec, tks] of members) {
+    if (tks.length < 3) continue
+    let lvl = 1
+    let n = 0
+    for (let k = di; k > di - win && k >= 1; k--) {
+      const r = secRet.get(tradingDays[k])?.get(sec)
+      if (fin(r)) lvl *= 1 + r
+      n++
+    }
+    if (n === win) strength.push({ sec, lvl })
+  }
+  return strength
+}
+
+/**
+ * `ext`(DN-6 · 생략 시 DN-5 동작 그대로):
+ *   `leadOn: Map<t, boolean>` — t 종가 판정 · `true` 가 아닌 날은 신규 진입 0(보유·청산 불변)
+ *   `signals: Map<t, ticker[]>` — `V.kind === 'P'` 의 t 종가 신호(체결 t+1 시가) · 종목군 = t 시총 상위 200 · 시총 큰 순
+ */
+export function simulate(d, P, V, cost, sectors = null, ext = {}) {
   const { tradingDays, series, byDay, idx } = d
   const regimeAt = new Map()
   const st = {}
@@ -123,27 +181,7 @@ export function simulate(d, P, V, cost, sectors = null) {
   const atrAt = (s, t) => atr(hist(s, t, 21), 20)
 
   // S1 — 업종 일간 수익률(그날 종목군 = 전일 KOSPI 시총 상위 200 · 전일 시총 가중) 연결
-  const secRet = new Map() // t → Map(sector → r)
-  if (V.kind === 'S1') {
-    for (let di = 1; di < tradingDays.length; di++) {
-      const t = tradingDays[di]
-      const y = tradingDays[di - 1]
-      const acc = new Map()
-      for (const { tk, mcap } of topByMcap(byDay.get(y), ['KOSPI'], 200)) {
-        const sec = sectors.get(tk)
-        if (!sec) continue
-        const s = series.get(tk)
-        const b = barOf(s, t)
-        const p = barOf(s, y)
-        if (!b || !p || !(p.close > 0)) continue
-        const a = acc.get(sec) ?? { w: 0, wr: 0 }
-        a.w += mcap
-        a.wr += mcap * (b.close / p.close - 1)
-        acc.set(sec, a)
-      }
-      secRet.set(t, new Map([...acc].map(([k, a]) => [k, a.wr / a.w])))
-    }
-  }
+  const secRet = V.kind === 'S1' ? sectorReturns(d, sectors) : new Map() // t → Map(sector → r)
 
   let cash = START
   const pos = new Map() // tk → { s, qty, basis, stop, entryDi, hiClose, sector }
@@ -203,7 +241,7 @@ export function simulate(d, P, V, cost, sectors = null) {
     }
     // ④ 종가 — 청산·진입 신호
     const nextT = tradingDays[di + 1] ?? null
-    const entryOk = nextT !== null && regimeAt.get(nextT) && regimeAt.get(nextT) !== 'DOWNTREND'
+    const entryOk = nextT !== null && regimeAt.get(nextT) && regimeAt.get(nextT) !== 'DOWNTREND' && (!ext.leadOn || ext.leadOn.get(t) === true)
     const weekly = nextT !== null && weekKey(nextT) !== weekKey(t)
     for (const [tk, p] of pos) {
       const b = barOf(p.s, t)
@@ -257,22 +295,20 @@ export function simulate(d, P, V, cost, sectors = null) {
       const keep = new Set(top.map((x) => x.tk))
       for (const tk of pos.keys()) if (!keep.has(tk)) pendingSell.add(tk)
       if (entryOk) for (const x of top) if (!pos.has(x.tk)) cands.push({ tk: x.tk, s: x.s, atr: atrAt(x.s, t) })
+    } else if (V.kind === 'P') {
+      const sig = entryOk ? ext.signals?.get(t) : null
+      if (sig?.length) {
+        const want = new Set(sig)
+        for (const { tk } of topByMcap(byDay.get(t), ['KOSPI', 'KOSDAQ'], 200)) {
+          if (!want.has(tk)) continue
+          const s = series.get(tk)
+          cands.push({ tk, s, atr: atrAt(s, t) })
+        }
+      }
     } else if (V.kind === 'S1' && weekly) {
       const U = topByMcap(byDay.get(t), ['KOSPI'], 200).filter((x) => sectors.has(x.tk))
-      const members = new Map()
-      for (const x of U) members.set(sectors.get(x.tk), [...(members.get(sectors.get(x.tk)) ?? []), x.tk])
-      const strength = []
-      for (const [sec, tks] of members) {
-        if (tks.length < 3) continue
-        let lvl = 1
-        let n = 0
-        for (let k = di; k > di - V.win && k >= 1; k--) {
-          const r = secRet.get(tradingDays[k])?.get(sec)
-          if (fin(r)) lvl *= 1 + r
-          n++
-        }
-        if (n === V.win) strength.push({ sec, lvl })
-      }
+      const members = sectorMembers(U, sectors)
+      const strength = sectorStrength(secRet, members, tradingDays, di, V.win)
       strength.sort((a, b) => b.lvl - a.lvl || (a.sec < b.sec ? -1 : 1))
       const topSec = strength.slice(0, 3).map((x) => x.sec)
       for (const [tk, p] of pos) if (!topSec.includes(p.sector)) pendingSell.add(tk)
