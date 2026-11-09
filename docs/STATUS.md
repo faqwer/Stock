@@ -79,6 +79,6 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 업종 상대강도(S1×3)·대형주 RSI2 되돌림(S2×2)·52주 신고가 추세(S3×3) — 세 기간·비용 0.35%p 기준 **전부 NOT_REPRODUCED**(추세형은 2016~19 손실 · 되돌림은 2020~23 손실). 매매 경로 변경 0 · 단기 몫 판정 = **유지**(사용자 · DN-4 관찰에서 재판정).
 
-### 후보 `DN` DN-3 C-3 — 월간 보유 손절 −8%·국면 축소(Y-2) 제거 (2026-11-08 · `f1d1217` · 작업 브랜치 · ⚠️ main 미반영 · [스펙](WORK-2026-11-05-dn3-index-core-spec.md))
+### 후보 `DN` DN-3 C-3 — 월간 보유 손절 −8%·국면 축소(Y-2) 제거 (2026-11-08 · `f1d1217` · main 반영 = 배포(2026-11-09 확인) · [스펙](WORK-2026-11-05-dn3-index-core-spec.md))
 
 운영규칙 2 의 월간 보유 예외 — 판정 원천 `engine/risk.mjs::stopLossExempt` · 재배치가 옛 −8% 선을 지운다 · `apply-plan` 코어 `stopLoss: null` 만 · 동기화는 월간 보유 손절 병합 0 + 자금 몫 불변 가드 · Y-2 경로 삭제 · 화면 경고에서 월간 보유 제외. 리뷰 4회(차단 3 해소 · 최종 0) · test-gate 1129(O-3 기준선만 ❌). ⚠️ 열린 판정: 옛 빌드 `STOP_BELOW_CLOSE` 예약 잔여 발동 여부.
