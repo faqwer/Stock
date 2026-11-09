@@ -85,8 +85,14 @@ async function fetchDay(kis, token, ticker, day) {
   const byT = new Map()
   let calls = 0
   for (const hour of HOURS) {
-    const r = await fetchChunk(kis, token, ticker, day, hour)
+    let r = await fetchChunk(kis, token, ticker, day, hour)
     calls++
+    // EGW00201(초당 건수 초과)는 일시 오류 — 2·4·8초 쉬고 다시(최대 3회). 그래도 실패면 파일을 안 쓰므로 재실행이 다시 받는다.
+    for (let a = 1; !r.ok && /EGW00201/.test(r.err) && a <= 3; a++) {
+      await new Promise((res) => setTimeout(res, 1000 * 2 ** a))
+      r = await fetchChunk(kis, token, ticker, day, hour)
+      calls++
+    }
     if (!r.ok) return { bars: null, calls, err: r.err }
     for (const b of r.bars) byT.set(b[0], b)
     if (r.bars.length === 0) break // 그 날짜 봉이 없다(휴장·조회 범위 밖) — 더 이른 시각도 없다
