@@ -47,6 +47,13 @@ export const SEAL = Object.freeze({ tag: 'p2011', loadFrom: '20100101', from: '2
 
 const DART_DIR = join(BT_DIR, 'dart', 'I002')
 
+/** 기준선 B(DN-0a · 출하 기본 · 보수 · 비용 0.35%p) — DN-5 판정과 같은 값. `dn-account.json` 이 없을 때만 쓴다. */
+export const B_FIXED = Object.freeze({
+  'p2016|보수|0.35': { total: -0.1643866406249994, mdd: -0.20041708280471981 },
+  'p2020|보수|0.35': { total: -0.4044856805875, mdd: -0.42952984783581016 },
+  'p2023|보수|0.35': { total: -0.2729942378249991, mdd: -0.2874833648201095 },
+})
+
 // ── §4.1 LEAD_ON ────────────────────────────────────────────────────────────
 
 /** 모집단 표준편차(n ≥ 2) · 아니면 null. */
@@ -274,10 +281,11 @@ async function run(argv) {
   const { simulate: simulateC2 } = await import('./dn-h6.mjs')
   const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
   // 기준선 B(DN-0a) — 보관 규칙(§13) 이전 산출물은 cache/l-backtest/ 에 남아 있을 수 있다
+  // 파일이 없으면 DN-5 가 판정에 쓴 DN-0a 산출물(2026-11-04T03:05:08Z)의 값 그대로(B_FIXED) — 지금 다시 돌리면
+  // 그 뒤 바뀐 운영 코드가 섞여 DN-5 와 다른 기준선이 될 수 있다.
   const bFile = [join(BT_DIR, 'dn-account.json'), cachePath('l-backtest', 'dn-account.json')].find((f) => existsSync(f))
-  if (!bFile) throw new Error(`기준선 B 파일(dn-account.json)이 없다 — ${BT_DIR} 또는 cache/l-backtest/ 에 두거나 dn-account-sim.mjs 로 다시 만든다`)
-  const B = JSON.parse(readFileSync(bFile, 'utf8')).runs
-  console.log(`[기준선 B] ${bFile} · ${PERIODS.map((P) => `${P.tag} ${pc(B[`${P.tag}|보수|0.35`]?.total)}`).join(' · ')} (DN-5 기록: −16.44% · −40.45% · −27.30%)`)
+  const B = bFile ? JSON.parse(readFileSync(bFile, 'utf8')).runs : B_FIXED
+  console.log(`[기준선 B] ${bFile ?? '내장값 B_FIXED(DN-0a 2026-11-04T03:05:08Z)'} · ${PERIODS.map((P) => `${P.tag} ${pc(B[`${P.tag}|보수|0.35`]?.total)}`).join(' · ')} (DN-5 기록: −16.44% · −40.45% · −27.30%)`)
   const out = { generatedAt: null, spec: 'DN-6 사전 고정 2557d3d·51b26a2', unseal, runs: {}, lead: {}, pead: {} }
   const needP = ids.some((id) => VARIANTS[id].kind === 'P')
   const needL = ids.some((id) => VARIANTS[id].lead)
