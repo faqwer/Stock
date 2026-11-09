@@ -47,8 +47,8 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
  * 한 설정으로 한 기간을 돈다. picksByDay = 날짜 → { regime, series, top } (선발은 설정이 같으면 재사용 · preparePeriod).
  * mode = { day0Close, cost, stale, rollover, exitTransform?, eodRule? }
  */
-export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES }) {
-  let cash = START_EQUITY
+export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES, startEquity = START_EQUITY }) {
+  let cash = startEquity
   const positions = [] // { ticker, key, market, s, qty, avg, stop, T1, T2, trail, tp1Filled, active, peak, holdingDays, pendingExit, realized, cost0, entryDay }
   const trades = []
   const curve = []
@@ -213,7 +213,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     sell(p, p.qty, lastClose(p, lastDi))
     closeOut(p, evalDays.at(-1)?.d, 'END')
   }
-  return summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, evalDays })
+  return summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, evalDays, startEquity })
 }
 
 function stat(xs) {
@@ -224,10 +224,11 @@ function stat(xs) {
   return { n, mean: m, win: xs.filter((x) => x > 0).length / n, t: sd ? m / (sd / Math.sqrt(n)) : null }
 }
 
-function summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, evalDays }) {
+function summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, evalDays, startEquity }) {
   if (!curve.length) return { days: 0 }
   const end = curve.at(-1).equity
   const years = curve.length / 252
+  const START_EQUITY = startEquity
   let peak = -Infinity
   let mdd = 0
   for (const c of curve) {
