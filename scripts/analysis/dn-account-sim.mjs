@@ -31,6 +31,7 @@ import { strategyToParams } from '../../engine/state.mjs'
 import { strategyRules } from '../../engine/strategyRules.mjs'
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
 import { BT_DIR, BT_RAW } from './bt-paths.mjs'
+import { minuteFill, walkMinutes } from './minute-bars.mjs'
 import { loadPeriod, run } from './l-backtest-run.mjs'
 import { PERIODS, fillOf, planDay } from './l-plan-replay.mjs'
 
@@ -54,6 +55,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
   const curve = []
   let jumpExits = 0
   let skippedCash = 0
+  const minuteStats = { day0: 0, day0Daily: 0, day0NoFill: 0, hold: 0 }
   const lastClose = (p, di) => {
     for (let k = di; k >= 0; k--) {
       const i = p.s.at.get(tradingDays[k])
@@ -69,7 +71,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     p.qty -= q
   }
   const closeOut = (p, day, why) => {
-    trades.push({ day: p.entryDay, exitDay: day, key: p.key, regime: p.regime, ret: p.realized / p.cost0, why, amb: p.amb ?? null, ambDay: p.ambDay ?? (p.amb ? p.entryDay : null), ticker: p.ticker })
+    trades.push({ day: p.entryDay, exitDay: day, key: p.key, regime: p.regime, ret: p.realized / p.cost0, why, amb: p.amb ?? null, ambDay: p.ambDay ?? (p.amb ? p.entryDay : null), ticker: p.ticker, minuteDay0: !!p.minuteDay0 })
   }
   const evalDays = tradingDays.map((d, di) => ({ d, di })).filter(({ d }) => (!from || d >= from) && (!to || d <= to))
   for (const { d: t, di } of evalDays) {
@@ -96,6 +98,14 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const i = p.s.at.get(t)
       if (i === undefined) continue
       const b = p.s.bars[i]
+      // 분봉이 있으면 장중 순서를 분 단위로 판정한다(mode.minute · 없으면 아래 일봉 근사)
+      const mb = mode.minute?.(p.ticker, t, b)
+      if (mb) {
+        minuteStats.hold++
+        walkMinutes(p, mb, 0, (q, px) => sell(p, q, px))
+        if (p.qty <= 0) closeOut(p, t, 'INTRADAY')
+        continue
+      }
       const level = p.active ? Math.max(p.stop, p.peak * (1 - p.trail)) : p.stop
       if (b.open <= level) sell(p, p.qty, b.open)
       else if (b.low <= level) {
@@ -132,8 +142,19 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       // mode.exitTransform — DN-1 H2 V4(ATR 청산선) 처럼 계획 뒤 청산선만 덮어쓰는 변형. null 이면 운영 계획 그대로.
       for (const c of planned.slice(0, room).map((x) => (mode.exitTransform ? mode.exitTransform(x) : x)).filter(Boolean)) {
         const b = c._series.bars[c._ti]
-        const fill = fillOf(c, b, c._trig)
+        let fill = fillOf(c, b, c._trig)
         if (fill === null) continue
+        const mb = mode.minute?.(c.ticker, t, b)
+        let mk = null
+        if (mb) {
+          const mf = minuteFill(c, mb, c._trig)
+          if (!mf) {
+            minuteStats.day0NoFill++ // 일봉으론 체결 · 분봉으론 09:03 이후 진입 창을 안 지났다
+            continue
+          }
+          fill = mf.fill
+          mk = mf.k
+        }
         const qty = Math.floor(c.budgetKRW / fill)
         if (qty < 1) continue
         if (qty * fill > cash) {
@@ -146,6 +167,15 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           stop: c.stopLoss.price, T1: c.takeProfit[0].price, T2: c.takeProfit[1].price, trail: c.trailingStop.trailPct / 100,
           tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime: pk.regime,
         }
+        if (mb) {
+          minuteStats.day0++
+          p.minuteDay0 = true
+          walkMinutes(p, mb, mk + 1, (q, px) => sell(p, q, px))
+          if (p.qty <= 0) closeOut(p, t, 'DAY0')
+          else positions.push(p)
+          continue
+        }
+        minuteStats.day0Daily++
         // 진입 봉 — 손절은 저가(보수) 또는 종가(낙관) · 익절은 지정가
         // 일봉 모호성 — 진입 봉 저가가 손절선 이하인데 종가는 위: 저가가 진입 전인지 후인지 모른다
         if (b.low <= p.stop && b.close > p.stop) p.amb = 'DAY0_LOW'
@@ -219,7 +249,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     sell(p, p.qty, lastClose(p, lastDi))
     closeOut(p, evalDays.at(-1)?.d, 'END')
   }
-  return summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, evalDays, startEquity })
+  return { ...summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, evalDays, startEquity }), minuteStats }
 }
 
 function stat(xs) {
