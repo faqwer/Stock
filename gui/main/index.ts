@@ -24,6 +24,7 @@ import { registerPremarket } from './premarket'
 import { registerSectorDaily } from './sectorDaily'
 import { registerMarketOpenProbe } from './marketOpenProbe'
 import { registerPostmarket } from './postmarket'
+import { registerBacktestCollect } from './backtestCollect'
 import { registerKeepAwake } from './keepAwake'
 import { registerRollover } from './rollover'
 import { registerSync } from './sync'
@@ -233,6 +234,12 @@ app.whenReady().then(async () => {
   // `core-monthly` 를 **한 번** 순차 실행한다. ⚠️ await — 달력을 등록 시 1회 읽는다.
   // 데몬이 살아 있으면 실행하지 않고 기다린다(STOP 권한 없음).
   await registerPostmarket(roots)
+  // 백테스트 원천 수집(분봉·일봉 · 2026-11-09). 장후 패스가 끝난 뒤 하루 1회 · 매매 무관이라 실패를 격리한다.
+  try {
+    await registerBacktestCollect(roots)
+  } catch (e) {
+    console.error('[gui] 백테스트 원천 수집 등록 실패(분석 전용 · 매매 무관):', e instanceof Error ? e.message : e)
+  }
   // 거래일 절전 방지 · 아침 절전 감지 · 사용 시간 점검(후보 AY). 매매·타이머를 바꾸지 않는다 —
   // 기록·배지·알림뿐이다. ⚠️ await — 달력을 등록 시 1회 읽는다.
   //   매매와 무관한 기능이라 실패를 격리한다 — 여기서 던지면 GUI(= 데몬 기동의 유일한 경로)가 꺼진다.

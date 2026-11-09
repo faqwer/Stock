@@ -20,6 +20,13 @@ import { isProductLike, MIN_PRICE } from '../../engine/universe.mjs'
 export { isProductLike, MIN_PRICE }
 export const PER_MARKET_POOL = 30
 export const MAX_PRICE = 1_000_000
+/** 한 시장의 하루 KRX 행 → 거래량 상위 30(DM 풀 규칙) · 장후 수집기와 run() 이 같은 함수를 쓴다(사본 0). */
+export function volumePoolRows(rows) {
+  return rows
+    .filter(([tk, name, , , , c, v]) => /^\d{6}$/.test(tk) && !isProductLike(name) && fin(c) && c >= MIN_PRICE && c <= MAX_PRICE && fin(v) && v > 0)
+    .sort((a, b) => b[6] - a[6])
+    .slice(0, PER_MARKET_POOL)
+}
 const LIMIT = 15
 const JUMP = 0.31 // 일간 ±31% 초과 = 권리 이벤트 추정(가격제한폭 30%)
 const HOLD_MAX = 10 // 손절·익절 선착 판정 창(거래일)
@@ -210,7 +217,7 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
             .sort((a, b) => b[1] - a[1])
             .slice(0, liquidN)
             .map((x) => x[0])
-        : ok.sort((a, b) => b[6] - a[6]).slice(0, PER_MARKET_POOL)
+        : volumePoolRows(ok)
       for (const [tk, name, , , , c, v, val] of top) pool.push({ ticker: tk, name, market: m, price: c, volumeShares: v, tradeValueRaw: val })
     }
     const enriched = []

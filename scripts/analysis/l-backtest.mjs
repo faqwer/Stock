@@ -31,6 +31,7 @@ import { BT_DIR, BT_RAW, BT_EXT } from './bt-paths.mjs'
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { httpTimeoutMs } from '../../engine/httpTimeout.mjs'
 
@@ -59,8 +60,10 @@ const rawFile = (svc, day) => join(EXT ? EXT_DIR : RAW_DIR, `${svc}-${day}.json`
 const oldRaw = (svc, day) => join(RAW_DIR, `${svc}-${day}.json`)
 
 // ── 백필 ────────────────────────────────────────────────────────────────
-/** 하루·서비스 1건. 저장은 압축 행(종목 [코드,이름,시,고,저,종,거래량,거래대금] · 지수 {close}). 0행 = 휴장 → `[]` 저장. */
-async function fetchOne(svc, day, key) {
+/** 하루·서비스 1건. 저장은 압축 행(종목 [코드,이름,시,고,저,종,거래량,거래대금] · 지수 {close}). 0행 = 휴장 → `[]` 저장.
+ *  refuseEmpty — 거래일로 알려진 날의 0행은 **미공개**일 수 있다(KRX 는 익일 공개) → 쓰지 않고 실패로 돌려준다
+ *  (`[]` 를 남기면 휴장으로 영구 캐시돼 다시 받지 않는다 · 장후 수집기 `collect-backtest-data.mjs` 가 켠다). */
+export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
   const url = new URL(`${BASE}/${SVC[svc]}`)
   url.searchParams.set('basDd', day)
   let res
@@ -78,6 +81,7 @@ async function fetchOne(svc, day, key) {
   if (!res.ok || !Array.isArray(body?.OutBlock_1)) return { ok: false, why: `HTTP ${res.status}` }
   const rows = body.OutBlock_1
   if (rows.some((r) => r.BAS_DD && r.BAS_DD !== day)) return { ok: false, why: 'BAS_DD 불일치' }
+  if (refuseEmpty && rows.length === 0) return { ok: false, why: '0행(미공개)' }
   let out
   if (svc.startsWith('IDX_')) {
     const r = rows.find((x) => x.IDX_NM === IDX_NAME[svc])
@@ -97,6 +101,7 @@ async function fetchOne(svc, day, key) {
       ...(EXT ? [num(r.MKTCAP), num(r.LIST_SHRS), num(r.FLUC_RT), num(r.CMPPREVDD_PRC)] : []),
     ])
   }
+  mkdirSync(EXT ? EXT_DIR : RAW_DIR, { recursive: true })
   writeFileSync(rawFile(svc, day), JSON.stringify(out))
   return { ok: true, n: Array.isArray(out) ? out.length : 1 }
 }
@@ -150,7 +155,10 @@ const flag = (n, def) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : def
 }
 
-if (args.includes('--fetch')) {
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+if (!isMain) {
+  // import 전용(장후 수집기가 fetchOne 만 쓴다) — CLI 없음
+} else if (args.includes('--fetch')) {
   const key = process.env.KRX_API_KEY
   if (!key) {
     log('KRX_API_KEY 없음 — .env 확인')

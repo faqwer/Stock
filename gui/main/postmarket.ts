@@ -173,6 +173,9 @@ const defaultRunner: PostmarketStepRunner = {
 
 let runner: PostmarketStepRunner = defaultRunner
 
+/** 패스 실행 중인가 — 백테스트 원천 수집(`backtestCollect.ts`)이 겹치지 않으려고 읽는다(읽기 전용). */
+export const postmarketRunning = (): boolean => running
+
 /** 게이트가 실제 spawn 없이 단계 결과를 주입한다. 프로덕션 경로는 null 로 되돌린다. */
 export function _setStepRunnerForTest(r: PostmarketStepRunner | null): void {
   runner = r ?? defaultRunner
