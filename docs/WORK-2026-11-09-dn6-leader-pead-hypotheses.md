@@ -90,7 +90,7 @@
 | 단계 | 내용 | 비용 |
 |---|---|---|
 | D6-0 | 이 초안 확정(사용자 · §6) → **사전 고정 커밋**(결과 열람 전) | 0 |
-| D6-P0 | DART 탐침(§8) → 결과를 이 문서에 기록 · ❌ 면 P 는 실행하지 않고 L 만 간다 | DART 무료 |
+| D6-P0 | DART 탐침(§8) → 결과를 이 문서에 기록 · ❌ 면 P 는 실행하지 않고 L 만 간다 · 도구 `scripts/analysis/dn6-dart-probe.mjs`(`--selftest` 호출 0 · 실행 `node --env-file=.env scripts/analysis/dn6-dart-probe.mjs` · 장후 · 기본 상한 1,500회 · 산출 `<backtest-data>/dart/p0-probe.json`) | DART 무료 |
 | D6-1 | `scripts/analysis/dn6-leader-pead.mjs`(호출 0 · `test-gate` 미등록 · `state/` 무접촉) — DN-5 시뮬레이터 재사용 · `--selftest`(체결 시점·`LEAD_ON` 예열·EAR 창·`d+2` 진입) 를 **결과 열람 전** 통과 기록 · 공시 목록은 `backtest-data/dart/` 에 캐시(⛔ 커밋 금지) | 0 · mini_pc |
 | D6-2 | 세 기간 실행 → 결과표·판정 기록 | 0 |
 | D6-3 | PASS 시 봉인 단 1회(Q1) | KRX 무료 |
