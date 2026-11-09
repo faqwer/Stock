@@ -69,7 +69,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     p.qty -= q
   }
   const closeOut = (p, day, why) => {
-    trades.push({ day: p.entryDay, exitDay: day, key: p.key, ret: p.realized / p.cost0, why })
+    trades.push({ day: p.entryDay, exitDay: day, key: p.key, ret: p.realized / p.cost0, why, amb: p.amb ?? null })
   }
   const evalDays = tradingDays.map((d, di) => ({ d, di })).filter(({ d }) => (!from || d >= from) && (!to || d <= to))
   for (const { d: t, di } of evalDays) {
@@ -98,7 +98,11 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const b = p.s.bars[i]
       const level = p.active ? Math.max(p.stop, p.peak * (1 - p.trail)) : p.stop
       if (b.open <= level) sell(p, p.qty, b.open)
-      else if (b.low <= level) sell(p, p.qty, level)
+      else if (b.low <= level) {
+        // 일봉 모호성 — 같은 봉에 익절선에도 닿았다면 어느 쪽이 먼저였는지 모른다(여기선 손절 우선 가정)
+        if (b.high >= (p.tp1Filled ? p.T2 : p.T1)) p.amb ??= 'SAME_BAR'
+        sell(p, p.qty, level)
+      }
       else {
         if (!p.tp1Filled && b.high >= p.T1) {
           sell(p, p.qty > 1 ? Math.floor(p.qty / 2) : p.qty, Math.max(b.open, p.T1))
@@ -143,6 +147,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t,
         }
         // 진입 봉 — 손절은 저가(보수) 또는 종가(낙관) · 익절은 지정가
+        // 일봉 모호성 — 진입 봉 저가가 손절선 이하인데 종가는 위: 저가가 진입 전인지 후인지 모른다
+        if (b.low <= p.stop && b.close > p.stop) p.amb = 'DAY0_LOW'
         const lowSeen = mode.day0Close ? b.close : b.low
         if (lowSeen <= p.stop) sell(p, p.qty, mode.day0Close ? b.close : p.stop)
         else {
@@ -258,6 +264,10 @@ function summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, ev
     exposure: curve.reduce((a, c) => a + c.invested / c.equity, 0) / curve.length,
     trades: stat(trades.map((x) => x.ret)),
     byStrategy: by((x) => x.key),
+    ambiguity: Object.fromEntries(Object.entries(trades.reduce((o, x) => ((o[x.key] ??= []).push(x), o), {})).map(([k, v]) => {
+      const clean = v.filter((x) => !x.amb)
+      return [k, { n: v.length, day0Low: v.filter((x) => x.amb === 'DAY0_LOW').length, sameBar: v.filter((x) => x.amb === 'SAME_BAR').length, clean: stat(clean.map((x) => x.ret)), ambWins: v.filter((x) => x.amb && x.ret > 0).length }]
+    })),
     byExit: Object.fromEntries(Object.entries(trades.reduce((o, x) => ((o[x.why] = (o[x.why] ?? 0) + 1), o), {}))),
     byYear: Object.fromEntries(Object.entries(byYear).map(([y, v]) => [y, v.end / v.start - 1])),
     jumpExits,
