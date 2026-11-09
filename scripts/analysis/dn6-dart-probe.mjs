@@ -48,20 +48,29 @@ export function normalizeName(s) {
 export function isPrelimEarnings(name) {
   return typeof name === 'string' && normalizeName(name).includes('영업(잠정)실적')
 }
-/** §4.2 정정 제외 — 머리표에 `정정` 이 있으면 정정 공시. */
-export function isCorrection(name) {
-  const m = String(name).match(/^(\s*\[[^\]]*\])+/)
-  return m !== null && m[0].includes('정정')
+/**
+ * §4.2 제외 사유(2026-11-09 사용자 확정 · P0 ④ 뒤 사전 고정) — 'HEADER' | 'SUBSIDIARY' | 'MONTHLY' | null.
+ * ① 머리표 `[...]` 가 하나라도 있으면(정정·첨부추가 등 수정본) ② `(자회사의주요경영사항)` ③ `(월별)` · 공백 제거 뒤 판정.
+ */
+export function excludedReason(name) {
+  const s = String(name)
+  if (/^\s*\[/.test(s)) return 'HEADER'
+  const norm = s.replace(/\s/g, '')
+  if (norm.includes('(자회사의주요경영사항)')) return 'SUBSIDIARY'
+  if (norm.includes('(월별)')) return 'MONTHLY'
+  return null
 }
-/** 같은 종목 같은 접수일 중복은 1건 · 정정 제외 · `stock_code` 없는 행은 따로 센다. */
+/** 같은 종목 같은 접수일 중복은 1건 · §4.2 제외(`corrections` = 제외 합계 · `excluded` = 사유별) · `stock_code` 없는 행은 따로 센다. */
 export function eventsOf(rows) {
   const seen = new Set()
   const events = []
+  const excluded = { HEADER: 0, SUBSIDIARY: 0, MONTHLY: 0 }
   let corrections = 0
   let noCode = 0
   for (const r of rows) {
     if (!r || !isPrelimEarnings(r.report_nm)) continue
-    if (isCorrection(r.report_nm)) { corrections++; continue }
+    const why = excludedReason(r.report_nm)
+    if (why) { excluded[why]++; corrections++; continue }
     const code = typeof r.stock_code === 'string' ? r.stock_code.trim() : ''
     if (!/^\d{6}$/.test(code)) { noCode++; continue }
     const k = `${code}|${r.rcept_dt}`
@@ -69,7 +78,7 @@ export function eventsOf(rows) {
     seen.add(k)
     events.push({ code, date: String(r.rcept_dt), cls: String(r.corp_cls ?? '') })
   }
-  return { events, corrections, noCode }
+  return { events, corrections, excluded, noCode }
 }
 
 // ── 호출 (직렬 · 비유출) ─────────────────────────────────────────────────────
@@ -125,7 +134,7 @@ const fatal = (s) => KEY_CODES.has(s) || s === '020' || s === 'BUDGET'
 const season = (y) => ({ bgn_de: `${y}0715`, end_de: `${y}0814` })
 
 function summarize(s) {
-  const { events, corrections, noCode } = eventsOf(s.rows)
+  const { events, corrections, excluded, noCode } = eventsOf(s.rows)
   const matched = s.rows.filter((r) => r && isPrelimEarnings(r.report_nm))
   const names = {}
   for (const r of matched) { const n = clean(r.report_nm, 80); names[n] = (names[n] ?? 0) + 1 }
@@ -134,7 +143,7 @@ function summarize(s) {
   return {
     status: s.status, pages: s.pages, totalCount: s.totalCount,
     matchedRows: matched.length, events: events.length, uniqueCodes: new Set(events.map((e) => e.code)).size,
-    corrections, noCode, byCls, names,
+    corrections, excluded, noCode, byCls, names,
   }
 }
 
@@ -177,7 +186,7 @@ async function probe(maxCalls) {
   for (const y of SEASON_YEARS) {
     const s = y === VERIFY_YEAR ? (detailOk ? det : all) : summarize(await scan(client, { ...season(y), ...params }))
     out.seasons.push({ year: y, ...s })
-    console.log(`③ ${y} 시즌(7/15~8/14): status=${s.status} 쪽 ${s.pages} · 이벤트 ${s.events}(고유 종목 ${s.uniqueCodes}) · 정정 ${s.corrections} · 코드 결측 ${s.noCode} · 시장 ${JSON.stringify(s.byCls)}`)
+    console.log(`③ ${y} 시즌(7/15~8/14): status=${s.status} 쪽 ${s.pages} · 이벤트 ${s.events}(고유 종목 ${s.uniqueCodes}) · 제외 ${s.corrections} ${JSON.stringify(s.excluded)} · 코드 결측 ${s.noCode} · 시장 ${JSON.stringify(s.byCls)}`)
     if (fatal(s.status)) return finish(out, client, BT_DIR, stop(s.status))
   }
   // 전체 수집 추정 — 시즌 1개월 쪽수 × 12개월(상한 추정 · 비시즌 달은 더 적다) × 연수
@@ -213,10 +222,13 @@ async function selftest() {
   assert.equal(isPrelimEarnings('[기재정정]영업(잠정)실적(공정공시)'), true)
   assert.equal(isPrelimEarnings('영업 (잠정) 실적 (공정공시)'), true)
   assert.equal(isPrelimEarnings('매출액또는손익구조30%(대규모법인은15%)이상변동'), false)
-  assert.equal(isCorrection('[기재정정]영업(잠정)실적(공정공시)'), true)
-  assert.equal(isCorrection('[첨부정정][기재정정]영업(잠정)실적'), true)
-  assert.equal(isCorrection('[발행조건확정]영업(잠정)실적'), false)
-  assert.equal(isCorrection('영업(잠정)실적(정정)'), false) // 머리표만 본다
+  assert.equal(excludedReason('[기재정정]영업(잠정)실적(공정공시)'), 'HEADER')
+  assert.equal(excludedReason('[첨부추가]연결재무제표기준영업(잠정)실적(공정공시)'), 'HEADER') // 정정 문구가 없어도 머리표면 제외
+  assert.equal(excludedReason('  [첨부정정]영업(잠정)실적'), 'HEADER')
+  assert.equal(excludedReason('영업(잠정)실적(공정공시)(자회사의 주요경영사항)'), 'SUBSIDIARY')
+  assert.equal(excludedReason('연결재무제표기준영업(잠정)실적(공정공시)(월별)'), 'MONTHLY')
+  assert.equal(excludedReason('연결재무제표기준영업(잠정)실적(공정공시)              '), null) // 2025 공백 패딩
+  assert.equal(excludedReason('영업(잠정)실적(정정)'), null) // 머리표만 본다
   const ev = eventsOf([
     { report_nm: '영업(잠정)실적(공정공시)', stock_code: '005930', rcept_dt: '20250731', corp_cls: 'Y' },
     { report_nm: '연결재무제표기준영업(잠정)실적(공정공시)', stock_code: '005930', rcept_dt: '20250731', corp_cls: 'Y' }, // 같은 날 중복
@@ -224,10 +236,14 @@ async function selftest() {
     { report_nm: '영업(잠정)실적(공정공시)', stock_code: ' ', rcept_dt: '20250801', corp_cls: 'E' }, // 코드 결측
     { report_nm: '영업(잠정)실적(공정공시)', stock_code: '035720', rcept_dt: '20250806', corp_cls: 'Y' },
     { report_nm: '주요사항보고서(유상증자결정)', stock_code: '111111', rcept_dt: '20250806', corp_cls: 'K' },
+    { report_nm: '[첨부추가]영업(잠정)실적(공정공시)', stock_code: '035720', rcept_dt: '20250807', corp_cls: 'Y' }, // 다른 날 수정본 → 중복 이벤트 아님
+    { report_nm: '영업(잠정)실적(공정공시)(자회사의 주요경영사항)', stock_code: '222222', rcept_dt: '20250807', corp_cls: 'Y' },
+    { report_nm: '영업(잠정)실적(공정공시)(월별)', stock_code: '333333', rcept_dt: '20250807', corp_cls: 'Y' },
     null,
   ])
   assert.equal(ev.events.length, 2)
-  assert.equal(ev.corrections, 1)
+  assert.equal(ev.corrections, 4)
+  assert.deepEqual(ev.excluded, { HEADER: 2, SUBSIDIARY: 1, MONTHLY: 1 })
   assert.equal(ev.noCode, 1)
 
   // 비유출 — 예외 메시지에 키가 들어 있어도 결과에 남지 않는다 · 직렬 간격 · 예산
@@ -255,7 +271,7 @@ async function selftest() {
   const badKey = makeClient({ key: KEY, maxCalls: 10, sleep: async () => {}, fetchImpl: async () => ({ ok: true, json: async () => ({ status: '010' }) }) })
   const bk = await scan(badKey, {})
   assert.equal(bk.status, '010'); assert.ok(fatal(bk.status))
-  console.log('[selftest] 이벤트·정정·중복·비유출·직렬 간격·예산·쪽 따라가기 규칙 통과')
+  console.log('[selftest] 이벤트·제외 3사유·중복·비유출·직렬 간격·예산·쪽 따라가기 규칙 통과')
   return 0
 }
 
