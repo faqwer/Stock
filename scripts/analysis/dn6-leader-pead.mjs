@@ -273,7 +273,11 @@ async function run(argv) {
   const { loadExt } = await import('./dn-h5b.mjs')
   const { simulate: simulateC2 } = await import('./dn-h6.mjs')
   const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
-  const B = JSON.parse(readFileSync(join(BT_DIR, 'dn-account.json'), 'utf8')).runs
+  // 기준선 B(DN-0a) — 보관 규칙(§13) 이전 산출물은 cache/l-backtest/ 에 남아 있을 수 있다
+  const bFile = [join(BT_DIR, 'dn-account.json'), cachePath('l-backtest', 'dn-account.json')].find((f) => existsSync(f))
+  if (!bFile) throw new Error(`기준선 B 파일(dn-account.json)이 없다 — ${BT_DIR} 또는 cache/l-backtest/ 에 두거나 dn-account-sim.mjs 로 다시 만든다`)
+  const B = JSON.parse(readFileSync(bFile, 'utf8')).runs
+  console.log(`[기준선 B] ${bFile} · ${PERIODS.map((P) => `${P.tag} ${pc(B[`${P.tag}|보수|0.35`]?.total)}`).join(' · ')} (DN-5 기록: −16.44% · −40.45% · −27.30%)`)
   const out = { generatedAt: null, spec: 'DN-6 사전 고정 2557d3d·51b26a2', unseal, runs: {}, lead: {}, pead: {} }
   const needP = ids.some((id) => VARIANTS[id].kind === 'P')
   const needL = ids.some((id) => VARIANTS[id].lead)
