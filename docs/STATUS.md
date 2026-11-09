@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### 후보 `DN` DN-5 — 단기 몫 새 스윙 가설 8변형 (2026-11-08 · 사전 고정 `e4be87b` · 도구 `9776a28` · [스펙·결과(아카이브)](archive/WORK-2026-11-08-dn5-swing-hypotheses.md))
+### `G-DK8` 복구 — 업종 코드 규칙을 순수 모듈로 (2026-11-09 · `5e4189c` · main 반영)
 
-업종 상대강도(S1×3)·대형주 RSI2 되돌림(S2×2)·52주 신고가 추세(S3×3) — 세 기간·비용 0.35%p 기준 **전부 NOT_REPRODUCED**(추세형은 2016~19 손실 · 되돌림은 2020~23 손실). 매매 경로 변경 0 · 단기 몫 판정 = **유지**(사용자 · DN-4 관찰에서 재판정).
+`9776a28`(DN-5 분석 도구)이 `krxSectorCode` 하나 때문에 `sector-map.mjs` 를 import 해 DK 불변식 1(`G-DK8`)이 빨강이었다. `scripts/sectorCode.mjs`(import 0) 1벌로 옮기고 `sector-map.mjs` 는 재내보내기 · 게이트 완화 0 · `G-DK8b` 신설(정의 1벌 · 매매 판정 경로 import 0). 리뷰 차단 0 · test-gate 1131(O-3 기준선만 ❌).
 
-### 후보 `DN` DN-3 C-3 — 월간 보유 손절 −8%·국면 축소(Y-2) 제거 (2026-11-08 · `f1d1217` · main 반영 = 배포(2026-11-09 확인) · [스펙](WORK-2026-11-05-dn3-index-core-spec.md))
+### 후보 `DO` — `KRX_API_KEY` 가 비면 GUI 고정 헤더 배너 (2026-11-09 · `29dee53` · main 반영 · [스펙(아카이브)](archive/WORK-2026-11-09-do-krx-key-missing-banner.md))
 
-운영규칙 2 의 월간 보유 예외 — 판정 원천 `engine/risk.mjs::stopLossExempt` · 재배치가 옛 −8% 선을 지운다 · `apply-plan` 코어 `stopLoss: null` 만 · 동기화는 월간 보유 손절 병합 0 + 자금 몫 불변 가드 · Y-2 경로 삭제 · 화면 경고에서 월간 보유 제외. 리뷰 4회(차단 3 해소 · 최종 0) · test-gate 1129(O-3 기준선만 ❌). ⚠️ 열린 판정: 옛 빌드 `STOP_BELOW_CLOSE` 예약 잔여 발동 여부.
+DN-3 이후 매매 입력 키가 된 KRX 키의 부재를 `DL` 만료 배너에 `missing` 1줄로 띄운다(🚨 · 표시 전용 · 텔레그램 0 · `REQUIRED_KEYS` 승격 0 · 판정 `envFile.ts::isSet` 불리언만). `G-DO1`(역주입 확인) · 리뷰 차단 0 · 실물 확인 통과 → 종결.

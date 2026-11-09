@@ -272,7 +272,7 @@ D2 에 CORRECTION 으로 완화(H6 히스테리시스)되면 → D2 계획 배�
 
 ## 11. 검증 방법 · 실물 확인
 
-1. `node scripts/test-gate.mjs`(신규 `G-Y2*` · 기존 전부 ✅ · 역주입 각 1회 exit code) · `test-supabase-mirror` — 명령줄은 [`COMMANDS.md`](COMMANDS.md).
+1. `node scripts/test-gate.mjs`(신규 `G-Y2*` · 기존 전부 ✅ · 역주입 각 1회 exit code) · `test-supabase-mirror` — 명령줄은 [`COMMANDS.md`](../COMMANDS.md).
 2. 임시 루트에서 `node scripts/rollover-lines.mjs --preview --dry-run` — DOWNTREND 계획 + 1단계 파일 3개(주말 포함) + 코어 10건 픽스처.
 3. **실물:** 첫 **N 거래일 연속 DOWNTREND + 월간 보유 보유 중** 에만 가능 → 종결 시 백로그 실측 대장으로(관측: D_N 장후 텔레그램 1건 → D_N+1 09:00 `🔵 월간 보유 국면 축소 청산` → 그날 장후 `UNDER_BAND`).
 4. **종결 요건:** 구현·리뷰·커밋 + 1·2 통과.
