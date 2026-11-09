@@ -14,7 +14,9 @@
  *
  * ── 계약 ────────────────────────────────────────────────────────────────
  *  1. **매매 경로가 아니다** — 판정·주문·state 쓰기 0(state/ 는 읽기만) · 실패해도 exit 0(분석 원천일 뿐 장후 정산을 흔들지 않는다)
- *  2. **데몬이 살아 있으면 KIS 를 부르지 않는다** — 시작 시·10건마다 확인, 뜨면 즉시 멈춘다(limiter 가 프로세스 단위라 손절 감시가 밀린다)
+ *  2. **데몬이 살아 있으면 KIS 를 부르지 않는다** — 매 건 확인, 뜨면 즉시 멈춘다(limiter 가 프로세스 단위라 손절 감시가 밀린다).
+ *     장후 패스가 도는 중(오늘 마커 finishedAt null)에도 멈춘다(settle-day 캔들 수집과 한도를 나눠 쓴다) ·
+ *     거래일 07:30~15:40 에는 KIS 단계를 거부한다(수동 CLI 가 아침 브리핑·08:55 자동 START 와 겹치지 않게)
  *  3. 이미 받은 파일은 건너뛴다(재실행 = 이어 받기) · 0봉도 기록(조회 범위 밖 · 재시도 무의미)
  *  4. 키는 헤더로만 · 로그에 URL 금지(KRX `fetchOne`·KIS `kis-minute.mjs` 가 소유)
  *  5. ⛔ 수집물 커밋 금지(백테스트 폴더는 gitignore · KRX 약관 §11②)
@@ -23,7 +25,7 @@
  * 면책: 분석 도구이며 투자 자문이 아니다.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { isTradingDay, kstParts, previousTradingDay } from '../engine/calendar.mjs'
@@ -47,6 +49,11 @@ const KRX_SVC = ['KOSPI', 'KOSDAQ', 'IDX_KOSPI', 'IDX_KOSDAQ']
 const toDate = (iso) => new Date(`${iso}T00:00:00Z`)
 const isoOf = (d) => kstParts(d).isoDate
 const compact = (iso) => iso.replaceAll('-', '')
+/** tmp → rename — 끊긴 반쪽 파일을 이어 받기(existsSync)가 영구히 건너뛰지 않게. */
+const writeAtomic = (f, text) => {
+  writeFileSync(`${f}.tmp`, text)
+  renameSync(`${f}.tmp`, f)
+}
 const readJSONOr = (f, def = null) => {
   try {
     return JSON.parse(readFileSync(f, 'utf8'))
@@ -96,7 +103,9 @@ try {
   else {
     for (const iso of [today, ...prevSessions(today, KRX_DAYS - 1)]) {
       for (const svc of KRX_SVC) {
-        if (existsSync(join(BT_RAW, `${svc}-${compact(iso)}.json`))) continue
+        const f = join(BT_RAW, `${svc}-${compact(iso)}.json`)
+        // 거래일인데 `[]` 인 기존 파일 = 옛 `l-backtest --fetch` 가 당일 미공개를 휴장으로 남긴 것 → 다시 받는다
+        if (existsSync(f) && !(isTradingDay(toDate(iso)) && readFileSync(f, 'utf8') === '[]')) continue
         let r = await fetchOne(svc, compact(iso), krxKey, { refuseEmpty: true })
         if (!r.ok && r.why !== '0행(미공개)') r = await fetchOne(svc, compact(iso), krxKey, { refuseEmpty: true })
         if (r.ok) summary.krx.ok++
@@ -147,7 +156,7 @@ try {
     // 과거 날짜는 그날 남긴 목록을 우선한다(그날의 보유·계획이 들어 있다) — 없으면 같은 규칙으로 다시 만든다
     const saved = iso === today ? null : readJSONOr(manifest)
     const { tickers, missingPools } = saved?.tickers ? { tickers: saved.tickers, missingPools: saved.missingPools ?? [] } : targetsFor(iso)
-    if (!saved) writeFileSync(manifest, JSON.stringify({ day: iso, builtAt: new Date().toISOString(), poolDays: POOL_DAYS, missingPools, count: tickers.length, tickers }))
+    if (!saved) writeAtomic(manifest, JSON.stringify({ day: iso, builtAt: new Date().toISOString(), poolDays: POOL_DAYS, missingPools, count: tickers.length, tickers }))
     if (iso === today) {
       summary.targets = tickers.length
       log(`[collect] ${iso} 분봉 대상 ${tickers.length}종목${missingPools.length ? ` · 일봉 없는 풀 날짜 ${missingPools.join(',')}(거래량 스냅샷으로 대체)` : ''}`)
@@ -157,6 +166,17 @@ try {
   if (!queue.length) finish(`COLLECT_DONE 분봉 새로 받을 것 없음 · KRX ${JSON.stringify(summary.krx)}`)
 
   // ── 3. KIS 분봉 ──────────────────────────────────────────────────────────
+  const nowP = kstParts()
+  const nowMin = nowP.hh * 60 + nowP.mm
+  if (isTradingDay(new Date()) && nowMin >= 7 * 60 + 30 && nowMin < 15 * 60 + 40) {
+    summary.stopped = 'market-hours'
+    finish(`COLLECT_SKIPPED 거래일 07:30~15:40 — 브리핑·데몬과 KIS 한도를 나눠 쓰지 않는다(분봉 ${queue.length}건 미수집)`)
+  }
+  /** 장후 패스가 도는 중인가 — 오늘 마커가 있고 finishedAt 이 null. 판독 실패 = 아님(마커는 GUI 소유). */
+  const passRunning = () => {
+    const m = readJSONOr(statePath('postmarket-run.json'))
+    return m?.date === kstParts().isoDate && m.finishedAt === null
+  }
   if (runningDaemonPid()) {
     summary.stopped = 'daemon'
     finish(`COLLECT_SKIPPED 데몬 가동 중 — 분봉 ${queue.length}건 미수집(다음 실행이 이어 받는다)`)
@@ -170,8 +190,12 @@ try {
       summary.stopped = 'max-calls'
       break
     }
-    if (i % 10 === 0 && runningDaemonPid()) {
+    if (runningDaemonPid()) {
       summary.stopped = 'daemon'
+      break
+    }
+    if (passRunning()) {
+      summary.stopped = 'postmarket-pass'
       break
     }
     const { ticker, iso } = queue[i]
@@ -188,7 +212,7 @@ try {
     }
     consecutiveFail = 0
     mkdirSync(join(BT_MINUTE, ticker), { recursive: true })
-    writeFileSync(join(BT_MINUTE, ticker, `${compact(iso)}.json`), JSON.stringify({ ticker, day: compact(iso), tr: TR_ID, fetchedAt: new Date().toISOString(), fields: ['hhmmss', 'open', 'high', 'low', 'close', 'volume'], bars: r.bars }))
+    writeAtomic(join(BT_MINUTE, ticker, `${compact(iso)}.json`), JSON.stringify({ ticker, day: compact(iso), tr: TR_ID, fetchedAt: new Date().toISOString(), fields: ['hhmmss', 'open', 'high', 'low', 'close', 'volume'], bars: r.bars }))
     if (r.bars.length) summary.minute.ok++
     else summary.minute.empty++
   }

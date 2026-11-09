@@ -24,7 +24,7 @@ node --env-file=.env scripts/rollover-lines.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만, 저장 안 함
 # core-monthly 는 드라이런 축이 없다 — 팩터 스냅샷은 시장 사실이라 파티션이 갈리지 않는다
 # 백테스트 원천(KRX 일봉 누락분 + KIS 1분봉 · 분석 전용) — GUI 가 장후 패스 뒤 하루 1회 자동 실행. 수동·복구용:
-node --env-file=.env scripts/collect-backtest-data.mjs              # 데몬 가동 중 KIS 0 · 이어 받기 · --date YYYY-MM-DD · --max-calls N
+node --env-file=.env scripts/collect-backtest-data.mjs              # 데몬·장후 패스 중 KIS 0 · 거래일 07:30~15:40 거부 · 이어 받기 · --date YYYY-MM-DD · --max-calls N
 
 # 캔들 수집 (일/주/월봉 — 보유+포착. 정산이 자동으로 부르므로 평소엔 직접 안 친다)
 node --env-file=.env scripts/fetch-candles.mjs                    # KIS 5회/종목 · 약 2분

@@ -29,7 +29,7 @@
  */
 import { BT_DIR, BT_RAW, BT_EXT } from './bt-paths.mjs'
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -102,7 +102,8 @@ export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
     ])
   }
   mkdirSync(EXT ? EXT_DIR : RAW_DIR, { recursive: true })
-  writeFileSync(rawFile(svc, day), JSON.stringify(out))
+  writeFileSync(`${rawFile(svc, day)}.tmp`, JSON.stringify(out))
+  renameSync(`${rawFile(svc, day)}.tmp`, rawFile(svc, day)) // 반쪽 파일이 캐시로 굳지 않게
   return { ok: true, n: Array.isArray(out) ? out.length : 1 }
 }
 
