@@ -15,9 +15,9 @@
  * ── 계약 ────────────────────────────────────────────────────────────────
  *  1. 매매 경로가 아니다(엔진은 KIS 인증·limiter 만 import) · `test-gate` 미등록
  *  2. **데몬이 살아 있으면 돌지 않는다** — limiter 는 프로세스 단위라 겹치면 손절 감시 시세가 EGW00201 로 밀린다
- *  3. 쓰기는 `cache/minute/` 뿐(state/ 무접촉) · 이미 받은 파일은 건너뛴다(중단 후 재실행 = 이어 받기)
+ *  3. 쓰기는 백테스트 폴더의 `minute/` 뿐(`bt-paths.mjs` · state/ 무접촉) · 이미 받은 파일은 건너뛴다(중단 후 재실행 = 이어 받기)
  *  4. 요청 URL·헤더를 로그에 싣지 않는다(앱키) — 실패는 rt_cd·msg_cd·msg1 만 적는다
- *  5. ⛔ 수집물 커밋·업로드 금지(`cache/` 는 gitignore)
+ *  5. ⛔ 수집물 커밋 금지(백테스트 폴더는 gitignore)
  * ──────────────────────────────────────────────────────────────────────────
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
  */
@@ -30,12 +30,12 @@ import { runningDaemonPid } from '../../engine/daemonPid.mjs'
 import { httpTimeoutMs } from '../../engine/httpTimeout.mjs'
 import { commonHeaders, getToken, kisConfig } from '../../engine/kis/auth.mjs'
 import { acquire } from '../../engine/kis/limiter.mjs'
-import { cachePath } from '../../engine/paths.mjs'
+import { BT_MINUTE } from './bt-paths.mjs'
 
 const TR_ID = 'FHKST03010230'
 const HOURS = ['153000', '133000', '113000', '093000']
 const TIMEOUT_MS = httpTimeoutMs('KIS_QUOTE_TIMEOUT_MS', 15_000)
-const OUT = cachePath('minute')
+const OUT = BT_MINUTE
 const argv = process.argv.slice(2)
 const flag = (k) => argv.includes(`--${k}`)
 const opt = (k) => (argv.includes(`--${k}`) ? argv[argv.indexOf(`--${k}`) + 1] : null)

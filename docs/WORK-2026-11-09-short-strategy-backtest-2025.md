@@ -104,7 +104,7 @@ turtle·macd·golden 은 상승장 밖에서 신호가 거의 없다(0~3건). sq
 목적: 진입일 순서·같은 봉 순서를 1분봉으로 확정해 §3 의 범위를 한 값으로 좁힌다(특히 chaikin·macd). 남는 오차: 체결 슬리피지·대기열 · 1분 안의 순서 · 데몬 폴링 주기와의 차이.
 
 - 대상: `scripts/analysis/minute-targets-2025.json` — 이번 모든 구성(기본·A·B 매핑 · 전략 단독 · 전략×국면 · 하락장 가상)의 **진입일 ∪ 모호일** = **940건**(종목 298 · 모호일 281). 종목·날짜만 담고 시세 값은 없다.
-- 수집: `scripts/analysis/minute-fetch.mjs` — KIS `inquire-time-dailychartprice`(FHKST03010230) · 하루 ≤ 4호출(120봉 × 4) · limiter 0.8건/초 · **데몬 가동 중 거부** · `cache/minute/<종목>/<날짜>.json` · 이어 받기.
+- 수집: `scripts/analysis/minute-fetch.mjs` — KIS `inquire-time-dailychartprice`(FHKST03010230) · 하루 ≤ 4호출(120봉 × 4) · limiter 0.8건/초 · **데몬 가동 중 거부** · 백테스트 폴더(`bt-paths.mjs` — 운영 PC `backtest-data/` · 클라우드 `cache/l-backtest/`)의 `minute/<종목>/<날짜>.json` · 이어 받기.
   1. `node --env-file=.env scripts/analysis/minute-fetch.mjs --probe` — **먼저.** 호출 10건 · 모의투자 지원 여부와 조회 깊이를 실측한다(⚠️ 둘 다 미실측).
   2. `… --ambiguous-only` — 모호일 281건 · 호출 ≤ 1,124 · 약 25분.
   3. `…`(옵션 없음) — 나머지까지 940건 · 호출 ≤ 3,760 · 약 80분.
