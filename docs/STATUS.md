@@ -79,6 +79,6 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 `9776a28`(DN-5 분석 도구)이 `krxSectorCode` 하나 때문에 `sector-map.mjs` 를 import 해 DK 불변식 1(`G-DK8`)이 빨강이었다. `scripts/sectorCode.mjs`(import 0) 1벌로 옮기고 `sector-map.mjs` 는 재내보내기 · 게이트 완화 0 · `G-DK8b` 신설(정의 1벌 · 매매 판정 경로 import 0). 리뷰 차단 0 · test-gate 1131(O-3 기준선만 ❌).
 
-### 후보 `DO` — `KRX_API_KEY` 가 비면 GUI 고정 헤더 배너 (2026-11-09 · `29dee53` · main 반영 · [스펙(아카이브)](archive/WORK-2026-11-09-do-krx-key-missing-banner.md))
+### `DN` DN-6 — 주도주 장세 필터 · 잠정실적 드리프트 (2026-11-09 · 사전 고정 `2557d3d`·`51b26a2` · 도구 `95d6112` · [스펙·결과(아카이브)](archive/WORK-2026-11-09-dn6-leader-pead-hypotheses.md))
 
-DN-3 이후 매매 입력 키가 된 KRX 키의 부재를 `DL` 만료 배너에 `missing` 1줄로 띄운다(🚨 · 표시 전용 · 텔레그램 0 · `REQUIRED_KEYS` 승격 0 · 판정 `envFile.ts::isSet` 불리언만). `G-DO1`(역주입 확인) · 리뷰 차단 0 · 실물 확인 통과 → 종결.
+연구 전용(매매 경로 변경 0). DART 과거 공시 탐침 통과(2010 까지 조회 · `I002`) → L1·L2·P1·P2 세 기간 실행 → **4개 전부 NOT_REPRODUCED · 봉인 2011~15 미사용**. 도구 `scripts/analysis/dn6-dart-probe.mjs`·`dn6-leader-pead.mjs`(DN-5 `simulate` 공유 · 리팩터 전후 결과 동일 확인). DN 누적 31변형 우위 근거 없음.
