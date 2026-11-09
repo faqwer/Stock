@@ -32307,7 +32307,8 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
   /** 임시 데이터 루트 + .env. 보낸 본문을 모은다(실발송 0). */
   const dlRoot = (expiry) => {
     const data = mkdtempSync(join(tmpdir(), 'dl-key-expiry-'))
-    writeFileSync(join(data, '.env'), `KIS_APP_KEY=${SECRET}\nKIS_APP_KEY_EXPIRES=${expiry}\n`)
+    // KRX 키를 둔다 — 없으면 후보 DO 의 `missing` 항목이 섞여 DL 단언 범위가 흐려진다(DO 는 G-DO1 이 잰다).
+    writeFileSync(join(data, '.env'), `KIS_APP_KEY=${SECRET}\nKIS_APP_KEY_EXPIRES=${expiry}\nKRX_API_KEY=KRXSECRET_QQ7\n`)
     return { repo: REPO_ROOT_PATH, data }
   }
   const dlEval = async (roots, today) => {
@@ -32393,7 +32394,7 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
       }
     }
     // 정렬 — 가장 심한 것부터(B1)
-    const st = dlMod.keyExpiryStateFrom('KIS_APP_KEY_EXPIRES=2026-11-20\nKRX_API_KEY_EXPIRES=2026-11-01\nDART_API_KEY_EXPIRES=2026-11-05\n', '2026-11-03')
+    const st = dlMod.keyExpiryStateFrom('KIS_APP_KEY_EXPIRES=2026-11-20\nKRX_API_KEY=x\nKRX_API_KEY_EXPIRES=2026-11-01\nDART_API_KEY_EXPIRES=2026-11-05\n', '2026-11-03')
     // DART 는 만료 대상이 아니다(2026-11-03 사용자 판정) — 손편집으로 남은 값은 무시된다
     assert.deepEqual(st.items.map((i) => `${i.key}:${i.level}`), ['KRX_API_KEY:expired', 'KIS_APP_KEY:soon'])
     assert.equal(st.today, '2026-11-03')
@@ -32464,6 +32465,50 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
     assert.match(sv, /if \(meta\?\.expiryFor && draft\[meta\.expiryFor\]\?\.trim\(\)\) return true/, '키 편집 중 같은 만료일 초안이 dirtyKeys 에서 빠진다')
     const pm = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'premarket.ts'), 'utf8')
     assert.equal((pm.match(/setInterval\(/g) ?? []).length, 1, 'premarket.ts 의 setInterval 개수가 바뀌었다(G-AH7 · 만료 타이머는 keyExpiry.ts 소유)')
+  })
+
+  // ── 후보 DO — KRX_API_KEY 가 비면 고정 헤더 배너(표시 전용 · 텔레그램 0) · 스펙 docs/WORK-2026-11-09-do-krx-key-missing-banner.md §3
+  await check('G-DO1 ★ KRX 키 없음 배너 — missing 1건 · 키 있으면 0 · 만료 항목 대체 · KIS 대상 아님 · 정렬 · 발송 0 · 키 값 판독 0', async () => {
+    const T = '2026-11-09'
+    const krxOf = (st) => st.items.filter((i) => i.key === 'KRX_API_KEY')
+    // ⓐ 없음·빈 값·파일 없음 → missing 1건 · 키 값 0
+    for (const [n, text] of [['미선언', `KIS_APP_KEY=${SECRET}\n`], ['빈 값', `KIS_APP_KEY=${SECRET}\nKRX_API_KEY=\n`], ['.env 없음', null]]) {
+      const k = krxOf(dlMod.keyExpiryStateFrom(text, T))
+      assert.ok(k.length === 1 && k[0].level === 'missing' && k[0].expiry === null && k[0].daysLeft === null, `${n}: ${JSON.stringify(k)}`)
+      assert.equal(k[0].message, 'KRX 인증키 없음 — 월간 보유 편성·섹터 지도가 멈춥니다. 설정에서 KRX 인증키를 적으세요')
+      assert.ok(!k[0].message.includes(SECRET), `${n}: 문구에 키 값`)
+    }
+    // ⓑ 있음 → missing 0(만료일 없으면 항목 0)
+    assert.deepEqual(krxOf(dlMod.keyExpiryStateFrom(`KRX_API_KEY=KRXSECRET_QQ7\n`, T)), [])
+    // ⓒ 없음 + 만료일 → missing 1건뿐(만료 항목 대체)
+    const c = krxOf(dlMod.keyExpiryStateFrom(`KRX_API_KEY_EXPIRES=2026-11-01\n`, T))
+    assert.deepEqual(c.map((i) => i.level), ['missing'])
+    // ⓓ KIS 키 없음 → KIS missing 0(REQUIRED_KEYS 가 이미 막는다)
+    assert.ok(dlMod.keyExpiryStateFrom(`KRX_API_KEY=x\n`, T).items.every((i) => i.key !== 'KIS_APP_KEY'), 'KIS 가 missing 대상이 됐다')
+    // ⓔ 정렬 — expired → missing → 나머지
+    const e = dlMod.keyExpiryStateFrom(`KIS_APP_KEY_EXPIRES=2026-11-01\n`, T)
+    assert.deepEqual(e.items.map((i) => `${i.key}:${i.level}`), ['KIS_APP_KEY:expired', 'KRX_API_KEY:missing'])
+    const e2 = dlMod.keyExpiryStateFrom(`KIS_APP_KEY_EXPIRES=2026-11-20\n`, T)
+    assert.deepEqual(e2.items.map((i) => `${i.key}:${i.level}`), ['KRX_API_KEY:missing', 'KIS_APP_KEY:soon'])
+    // ⓕ 텔레그램 0 — KIS 만료 문턱 없는 날 KRX missing 만 있으면 발송 0
+    dlMod._resetKeyExpiryMemoryForTest()
+    const data = mkdtempSync(join(tmpdir(), 'do-krx-missing-'))
+    try {
+      writeFileSync(join(data, '.env'), `KIS_APP_KEY=${SECRET}\n`)
+      const roots = { repo: REPO_ROOT_PATH, data }
+      assert.equal(dlMod.readKeyExpiry(roots, T).items.length, 1, '픽스처 전제 — missing 1건이어야 한다')
+      assert.deepEqual(await dlEval(roots, T), [], 'missing 이 텔레그램으로 나갔다(DO 규칙 5)')
+    } finally {
+      rmSync(data, { recursive: true, force: true })
+    }
+    // ⓖ 소스 — f.key 는 isSet(불리언)으로만 · valueOf(…f.key…) 0 · isSet 반환 불리언
+    const k = readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'keyExpiry.ts'), 'utf8')
+    assert.doesNotMatch(k, /valueOf\([^)]*f\.key/, 'keyExpiry.ts 가 키 값을 읽는다')
+    assert.match(k, /!isSet\(text, f\.key\)/, 'missing 판정이 isSet 이 아니다')
+    const envMod = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'envFile.js'))
+    assert.equal(envMod.isSet('KRX_API_KEY=abc\n', 'KRX_API_KEY'), true)
+    assert.equal(envMod.isSet('KRX_API_KEY=\n', 'KRX_API_KEY'), false)
+    assert.deepEqual(envMod.REQUIRED_KEYS.includes('KRX_API_KEY'), false, 'KRX 키가 기동 필수로 승격됐다(DN 조항)')
   })
 }
 

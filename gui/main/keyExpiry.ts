@@ -20,6 +20,7 @@ import type { Roots } from './config'
 import { sendAutoStartNotification } from './daemonControl'
 import {
   expiryStatus,
+  isSet,
   KEY_EXPIRY_FIELDS,
   parseExpiry,
   readEnvText,
@@ -49,7 +50,8 @@ export interface KeyExpiryItem {
   key: KeyExpiryField['key']
   label: string
   expiry: string | null
-  level: Exclude<ExpiryLevel, 'none'>
+  /** `missing` = 키 자체가 비었다(후보 DO · `warnIfMissing` 키만 · 텔레그램 0). */
+  level: Exclude<ExpiryLevel, 'none'> | 'missing'
   daysLeft: number | null
   /** 배너 1줄(B1). 키 값 0. */
   message: string
@@ -64,12 +66,12 @@ export interface KeyExpiryState {
   items: KeyExpiryItem[]
 }
 
-const SEVERITY: Record<KeyExpiryItem['level'], number> = { expired: 0, invalid: 1, urgent: 2, soon: 3 }
+const SEVERITY: Record<KeyExpiryItem['level'], number> = { expired: 0, missing: 1, invalid: 2, urgent: 3, soon: 4 }
 
 /** B1 문구. 키 값·URL 0 — 이름과 날짜뿐(B2). */
 export function expiryMessage(
   f: KeyExpiryField,
-  level: KeyExpiryItem['level'],
+  level: Exclude<KeyExpiryItem['level'], 'missing'>,
   daysLeft: number | null,
   expiry: string | null,
 ): string {
@@ -81,10 +83,21 @@ export function expiryMessage(
   return `${f.label} 만료 ${daysLeft}일 전(${expiry}) — ${renew}${kis}`
 }
 
+/** 후보 DO 문구 — 키 값 0(이름뿐). */
+export function missingMessage(f: KeyExpiryField): string {
+  return `${f.label} 없음 — ${f.impact}. 설정에서 ${f.label}를 적으세요`
+}
+
 /** `.env` 원문(없으면 null)에서 상태를 만든다 — 순수 함수. */
 export function keyExpiryStateFrom(text: string | null, todayIso: string): KeyExpiryState {
   const items: KeyExpiryItem[] = []
   for (const f of KEY_EXPIRY_FIELDS) {
+    // 후보 DO — 키 자체가 없으면 그 키는 `missing` 1건뿐(없는 키의 만료일은 무의미 · 규칙 4).
+    //   ⛔ 여기서 키 값을 읽지 마라 — `isSet` 은 불리언만 준다(G-DO1 ⓖ · G-DL5).
+    if (f.warnIfMissing && (text === null || !isSet(text, f.key))) {
+      items.push({ key: f.key, label: f.label, expiry: null, level: 'missing', daysLeft: null, message: missingMessage(f) })
+      continue
+    }
     const expiry = parseExpiry(text === null ? null : valueOf(text, f.expiresKey))
     const { level, daysLeft } = expiryStatus(expiry, todayIso)
     if (level === 'none') continue
@@ -194,8 +207,8 @@ export async function evaluateKeyExpiryAlerts(
   const latch = readLatch(roots.data)
   const due: { f: KeyExpiryField; item: KeyExpiryItem; th: ExpiryThreshold; expiry: string }[] = []
   for (const item of state.items) {
-    // invalid·만료 뒤는 여기서 빠진다(C5). expiry 가 null 인 항목은 invalid 뿐이다.
-    if (item.expiry === null) continue
+    // invalid·missing·만료 뒤는 여기서 빠진다(C5 · DO 규칙 5 — 키 없음은 장후 편성 실패 알림이 이미 있다).
+    if (item.expiry === null || item.level === 'missing') continue
     const th = thresholdFor(item.daysLeft)
     if (th === null) continue
     const mem = memoryLatch.get(`${roots.data}\0${item.key}`)

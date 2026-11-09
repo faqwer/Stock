@@ -196,7 +196,8 @@ export interface KeyExpiryItem {
   key: 'KIS_APP_KEY' | 'KRX_API_KEY'
   label: string
   expiry: string | null
-  level: 'soon' | 'urgent' | 'expired' | 'invalid'
+  /** `missing` = 키 자체가 비었다(후보 DO · KRX 만 · 🚨). */
+  level: 'soon' | 'urgent' | 'expired' | 'invalid' | 'missing'
   daysLeft: number | null
   /** 배너 1줄 — main 이 만든다(키 값 0). */
   message: string

@@ -105,6 +105,14 @@ export function missingRequired(text: string): string[] {
   return REQUIRED_KEYS.filter((k) => valueOf(text, k) === null)
 }
 
+/**
+ * 유효값이 있는가 — **불리언만** 돌려준다(후보 DO). 값이 호출부로 나오면 안 되는 경로(배너 문구 조립)가 쓴다.
+ * 판정은 `valueOf` 와 같다(미선언·빈 값 = 없음).
+ */
+export function isSet(text: string, key: string): boolean {
+  return valueOf(text, key) !== null
+}
+
 /** 표시용 유효값. 중복이면 마지막 선언을 쓴다. 미선언·빈 값은 null. */
 export function valueOf(text: string, key: string): string | null {
   const all = valuesOf(text, key).filter((v) => v !== '')
@@ -269,9 +277,13 @@ export function paperCoherenceUpdates(text: string | null): Record<string, strin
  * ⛔ DART 는 넣지 마라(2026-11-03 사용자 판정) — OpenDART 화면에 만료일이 없고 유효기간 규정도 공식 확인이 안 된다.
  *    키가 죽으면 2단계 알림의 `📑` 경고 줄이 이미 알린다(`K`).
  */
+/*
+ * `warnIfMissing` — 키 자체가 비면 배너(후보 DO · 표시 전용). KIS 는 `REQUIRED_KEYS` 라 START 사전검사가 이미 막는다.
+ * ⛔ 이 표식을 기동 게이트로 승격하지 마라(`KRX_API_KEY` 는 `REQUIRED_KEYS` 밖 — CLAUDE.md `DN`).
+ */
 export const KEY_EXPIRY_FIELDS = [
-  { key: 'KIS_APP_KEY', expiresKey: 'KIS_APP_KEY_EXPIRES', label: 'KIS 앱키', site: 'KIS 개발자센터', impact: '손절 감시·주문이 멈춥니다' },
-  { key: 'KRX_API_KEY', expiresKey: 'KRX_API_KEY_EXPIRES', label: 'KRX 인증키', site: 'KRX Open API', impact: '월간 보유 편성·섹터 지도가 멈춥니다' },
+  { key: 'KIS_APP_KEY', expiresKey: 'KIS_APP_KEY_EXPIRES', label: 'KIS 앱키', site: 'KIS 개발자센터', impact: '손절 감시·주문이 멈춥니다', warnIfMissing: false },
+  { key: 'KRX_API_KEY', expiresKey: 'KRX_API_KEY_EXPIRES', label: 'KRX 인증키', site: 'KRX Open API', impact: '월간 보유 편성·섹터 지도가 멈춥니다', warnIfMissing: true },
 ] as const
 
 export type KeyExpiryField = (typeof KEY_EXPIRY_FIELDS)[number]
