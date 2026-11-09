@@ -535,7 +535,7 @@
 - **요약 명령** — mini_pc PowerShell 에서 `<STOCK_ROOT>` 를 데이터 루트로 바꿔 붙인다 · 출력 줄 전부를 Claude 세션에 붙인다(관측일이 아닌 날이 섞여 10관측일에 못 미치면 `-Last` 숫자를 늘린다):
 
 ```powershell
-$r='<STOCK_ROOT>'; Get-ChildItem "$r\state\premarket-enrich-*.json" | Sort-Object Name | Select-Object -Last 10 | ForEach-Object { $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; [pscustomobject]@{ d=$j.asOfDate; st=$j.status; n=@($j.stage1Tickers).Count; ex=(@($j.exclude) | ForEach-Object { "$_ $($j.excludeNames.$_): $($j.reason.$_)" }) -join ' | '; fmt=$j.formatOk; ms=$j.durationMs; srch=$j.searchCount; tools=$j.toolUseCounts; turns=$j.numTurns; usd=$j.costUsdEstimate; deny=$j.permissionDenialsCount } | ConvertTo-Json -Compress -Depth 3 }
+$r='<STOCK_ROOT>'; Get-ChildItem "$r\state\premarket-enrich-*.json" | Sort-Object Name | Select-Object -Last 10 | ForEach-Object { $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; [pscustomobject]@{ d=$j.asOfDate; st=$j.status; n=@($j.stage1Tickers).Count; ex=(@($j.exclude) | ForEach-Object { "$_ $($j.excludeNames.$_): $($j.reason.$_)" }) -join ' | '; fmt=$j.formatOk; ms=$j.durationMs; srch=$j.toolUseCounts.WebSearch; tools=$j.toolUseCounts; turns=$j.numTurns; usd=$j.costUsdEstimate; deny=$j.permissionDenialsCount } | ConvertTo-Json -Compress -Depth 3 }
 ```
 
 ### 7.5 판정 기준 (M1-A 착수)
