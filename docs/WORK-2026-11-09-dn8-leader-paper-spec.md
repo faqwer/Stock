@@ -1,6 +1,6 @@
 # 스펙: DN-8 — 주도주 L1 모의 편성 (결정론 스펙)
 
-> 상태: **기획 완료 · 사용자 판정 대기 3건(Q9·Q10·Q11 · §2)** — 판정 전 **구현 착수 금지**(워크플로 D). 판정이 나면 §2 갈래 조항을 확정본으로 접고 `trading-engineer` 에 넘긴다.
+> 상태: **사용자 판정 완료 — 구현 대기**(2026-11-09 · Q9 ⓐ · Q10 ⓐ · Q11 승인 · §2) · 다음 = `trading-engineer` 구현 → `code-reviewer` → mini_pc parity(§9.3) → 사용자 승인 → 모의 관찰.
 > 요구사항: [DN-8 요구사항](WORK-2026-11-09-dn8-leader-paper.md)(Q1~Q8 확정) · 근거: [DN-6(아카이브)](archive/WORK-2026-11-09-dn6-leader-pead-hypotheses.md) §4·§7-1 · [DN-7(아카이브)](archive/WORK-2026-11-09-dn7-leader-seal.md) §4-1 · [DN-5(아카이브)](archive/WORK-2026-11-08-dn5-swing-hypotheses.md) §4-1(체결·주간 판정 정의).
 > 범위: `TRADING_MODE=paper` 전용 · `live` 무관(운영규칙 5) · ⚠️ **이 편성은 근거가 아니라 전방 검증이다**(DN-7 §1 정직성 선언). 투자 자문 아님 · 모의 성과는 실거래를 보장하지 않는다.
 
@@ -10,14 +10,14 @@
 
 | # | 원 문서 전제 | 실측 | 영향 |
 |---|---|---|---|
-| P1 | 장후 패스(15:50~22:00)가 **그 주 마지막 거래일 종가**로 판정 파일을 쓴다(§3 "신호 시점") | ❌ KRX 일별매매는 **익일 07:40~08:21 게시**(관측 1일 · `docs/ARCHITECTURE.md:922` · 백로그 DK ①: 11-02 자료가 당일 18:31·익일 07:40 까지 0행). 금요일 장후에는 **목요일 자료까지만** 있다 · `core-monthly` 도 같은 이유로 "실행일 직전 거래일" 을 쓴다 | 신호일을 하루 당기거나(ⓐ) 경로를 바꿔야 한다 → **Q10** |
+| P1 | 장후 패스(15:50~22:00)가 **그 주 마지막 거래일 종가**로 판정 파일을 쓴다(§3 "신호 시점") | ❌ KRX 일별매매는 **익일 07:40~08:21 게시**(관측 1일 · `docs/ARCHITECTURE.md:922` · 백로그 DK ①: 11-02 자료가 당일 18:31·익일 07:40 까지 0행). 금요일 장후에는 **목요일 자료까지만** 있다 · `core-monthly` 도 같은 이유로 "실행일 직전 거래일" 을 쓴다 | 신호일을 직전 거래일로 당긴다 → **Q10 ⓐ 확정** |
 | P2 | KOSDAQ 서비스 경로 **확인 필요** | ✅ `sto/ksq_bydd_trd` — `scripts/analysis/l-backtest.mjs:47` 이 백테스트 원천 전체를 이 경로로 받았다(DN-5·6·7 의 KOSDAQ 행이 전부 여기서 왔다) | `engine/krx.mjs` 에 상수 1개 추가로 끝 |
 | P3 | 초기 백필 ~510호출 | ❌ `LEAD_ON` 은 63일 업종 수익률 × 직전 252개 `D` 라 KOSPI **316 거래일**이 필요하다(`D` 는 63+1 스냅샷 · 중앙값은 252개 · `dn6-leader-pead.mjs:72-91`). 두 시장 같은 창이면 **632호출**(1회 · 하루 한도 10,000 안 · 무료) | 수치만 정정 · 비용 판단 불변 |
-| P4 | KIS 호출 증가 0 | ❌ 편입일 2단계가 L1 후보마다 시세를 묻는다 — `build-plan` 시세 ≤5 + `apply-plan` 가격 sanity ≤5(`apply-plan.mjs:890`) + 재무 캐시 미스 시 종목당 6(≤30) = **주 1회 최대 +40건** · 데몬 가동 중 KIS 임대(guest) 안 | 제0원칙 승인 대상 → **Q11** |
+| P4 | KIS 호출 증가 0 | ❌ 편입일 2단계가 L1 후보마다 시세를 묻는다 — `build-plan` 시세 ≤5 + `apply-plan` 가격 sanity ≤5(`apply-plan.mjs:890`) + 재무 캐시 미스 시 종목당 6(≤30) = **주 1회 최대 +40건** · 데몬 가동 중 KIS 임대(guest) 안 | 제0원칙 승인 대상 → **Q11 승인** |
 | P5 | 업종 원천 `scripts/sectorCode.mjs` 1벌을 쓴다 | ⚠️ 그 모듈 헤더와 `G-DK8b`(`test-gate.mjs:31644`)가 **매매 판정 경로의 import 를 금지**한다("섹터는 표시 전용 축") | 계약 개정 필요 — 소비자 1곳(R3 스크립트)만 화이트리스트(R12-3 · 기획자 결정 D3) |
-| P6 | 익절 필수는 `apply-plan.mjs:265` | ✅ 그리고 **둘 더** 있다: `riskReward > 0` 필수(`:295`) · 단기 몫 계획 함수 `planCandidate` 가 tp1·tp2·트레일링·R:R ≥ 1.5 를 요구(`build-plan.mjs:329-371`) · `strategyEligible` 이 `take_profit_2_pct > 0` 요구(`:1084`) · 계약 3곳 동시 보유(`apply-plan` · `trade-strategist` 프롬프트 · ARCHITECTURE §4.2) | L1 은 `planCandidate` 를 쓰지 않는 전용 함수로 간다(R7-4·R7-5) · Q9 갈래별 조항 §2 |
+| P6 | 익절 필수는 `apply-plan.mjs:265` | ✅ 그리고 **둘 더** 있다: `riskReward > 0` 필수(`:295`) · 단기 몫 계획 함수 `planCandidate` 가 tp1·tp2·트레일링·R:R ≥ 1.5 를 요구(`build-plan.mjs:329-371`) · `strategyEligible` 이 `take_profit_2_pct > 0` 요구(`:1084`) · 계약 3곳 동시 보유(`apply-plan` · `trade-strategist` 프롬프트 · ARCHITECTURE §4.2) | L1 은 `planCandidate` 를 쓰지 않는 전용 함수로 간다(R7-4·R7-5) · 다섯 지점의 L1 처리는 §2.1 Q9 확정 조항 |
 | P7 | 규칙 없는 전략 키는 후보 조건 없음 | ✅ `matchesCandidate` fail-open(`strategyRules.mjs:273` · `G-D13`) — L1 키를 규칙 없이 두면 **1단계 후보 전부가 L1 에 배정**되고, 1단계 정렬(`screen-candidates.mjs:731-741`)도 오염된다 | L1 규칙 1건을 둔다(R7-1) |
-| P8 | rollover 의 손절 상향만 면제하면 된다(Q8) | ⚠️ rollover 는 손실 구간에서 **1차 익절을 다시 쓴다**(`rollover-lines.mjs:420-447` — 국면 익절% 재계산 · −2% 이하 "탈출가 평단+2%"). 익절이 있는 갈래(Q9 ⓑ·ⓒ)면 L1 익절이 평단 근처로 끌려 내려온다 | L1 분기는 **라인 재배치 전부**를 건너뛴다(R6) |
+| P8 | rollover 의 손절 상향만 면제하면 된다(Q8) | ⚠️ rollover 는 손실 구간에서 **1차 익절을 다시 쓴다**(`rollover-lines.mjs:420-447` — 국면 익절% 재계산 · −2% 이하 "탈출가 평단+2%"). Q9 ⓐ 로 L1 은 익절이 없어 지금은 no-op 이지만, 익절이 실수로 실리면 평단 근처로 끌려 내려온다 | L1 분기는 **라인 재배치 전부**를 건너뛴다(R6 · 방어) |
 | P9 | 체결가 − 2×ATR | ✅ 백테스트 손절 = **시가** − 2×ATR(20 · 신호일 t 기준)(`dn5-swing.mjs:229`) · 시가 = 그날 체결가 | 운영 기준가 = 당일 시가(`CU` 결)라 손절선이 백테스트와 **같은 값**이 된다(R7-5) |
 
 ---
@@ -28,27 +28,31 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
 
 ---
 
-## 2. 판정 — 사용자 대기 3건 · 기획자 결정
+## 2. 판정 — 사용자 판정(확정) · 기획자 결정
 
-### 2.1 사용자 판정 대기
+### 2.1 사용자 판정 (2026-11-09 확정)
 
-**Q9 — 필수 익절(`takeProfit`)을 어떻게 두나** (요구사항 §7 · ⚠️ 예외 확장이라 사용자 판정)
+**Q9 — ⓐ 익절 없음** (사용자 *"ⓐ 익절 없음으로 진행해줘"* · ⚠️ 예외 확장 — 사용자 승인 사항으로 승인됨)
 
-| 갈래 | 내용 | 이 스펙에서 달라지는 조항 |
-|---|---|---|
-| ⓐ (권고) | L1 키 · 단기 몫 후보에 한해 **빈 `takeProfit: []` · `riskReward` 생략 · 트레일링 없음** 을 허용한다. 손절선 필수는 그대로 | R7-5 ⓐ · R8-1 · R8-2 · R10 placeholder ⓐ · §8 표시 ⓐ · R13 계약 3곳 · G-L1-9 |
-| ⓑ | 익절 1단(100%) = 기준가 × (1 + X%) — X 는 **사용자가 지정**(기획자가 만들면 근거 없는 수치 발명) · R:R ≥ 1.5 | R7-5 ⓑ · R8-2(대조 항목에 익절 추가) · R10 `take_profit_1_pct = X` · §8 표시 ⓑ · R8-1·R13 익절 문장·G-L1-9 불필요 |
-| ⓒ | 교체 전에 닿을 익절 | 검증된 L1 이 아니다 → DN-6 형식 재측정(세 기간 · 봉인 소비됨) 선행 · **이 스펙 보류** |
+L1 키(`LEADER_L1_KEY`) ∧ 단기 몫(`capitalBucket === 'satellite'`) 후보에 한해 **빈 `takeProfit: []` · `riskReward` 없음 · 트레일링 없음**을 허용한다. 손절선 필수는 그대로이고, `apply-plan` 의 판정 파일 대조(R8-2)를 통과한 후보만 예외를 얻는다. 익절 필수를 강제하는 다섯 지점의 L1 처리(확정):
 
-**Q10 — 신호 종가일 (P1 때문에 새로 생김 · ⚠️ DN-6 사전 고정 규칙의 신호일 변경이라 사용자 판정)**
+| 지점 | L1 처리 |
+|---|---|
+| `apply-plan.mjs:265` 익절 최소 1개 | R8-1 — 빈 배열 허용 술어를 `noTakeProfitAllowed(c)` 로 넓힌다(코어 ∨ L1·단기 몫). 배열 **누락**은 거부 그대로 |
+| `apply-plan.mjs:295` `riskReward > 0` 필수 | R8-1 — 같은 술어로 면제 |
+| `build-plan.mjs::planCandidate` 익절 2단·트레일링·R:R ≥ 1.5 | L1 은 `planCandidate` 를 **부르지 않는다** — 전용 `planLeaderCandidate`(R7-5)가 익절·트레일링·R:R 없이 만든다. `planCandidate` 본문 0줄 변경 |
+| `build-plan.mjs::strategyEligible` `take_profit_2_pct > 0` | 코드 0줄 변경 — L1 행의 자리표시값(`0.02`)이 통과시킨다(R10 · 값은 판정에 쓰이지 않는다) |
+| 계약 3곳(코드 · `trade-strategist` 프롬프트 · ARCHITECTURE §4.2) | R13 — 세 곳을 같은 커밋에서 "빈 `takeProfit` 은 core 와 L1 단기 몫 후보만" 으로 고친다 |
 
-| 갈래 | 판정 종가일 J | 내용 | 이 스펙에서 달라지는 조항 |
-|---|---|---|---|
-| ⓐ (권고) | 주 마지막 거래일 F 의 **직전 거래일** | F 장후 패스가 J 자료로 판정 → 교체 매도 = 다음 거래일 시가(기존 `eodExit`) · 편입 = 다음 거래일 2단계. 신호만 1거래일 이르다 | 본문 그대로 |
-| ⓑ | F | 다음 거래일 **2단계 09:03 머리**에서 KRX(F) 2호출로 판정 · 교체 매도를 계획이 싣고 데몬이 장중에 판다(DN-3 재조정 매도와 같은 형태의 **새 단기 몫 매도 경로**) · 매수는 매도 체결 확인 뒤. KRX 게시 시각 실측 1일(08:21)뿐 · 미게시면 그 주 통째 생략 | R3-1·R5·R6-2 재작성 · 매도 경로 신설 → **스펙 재기획** |
-| ⓒ | F | F 장후에 KRX(J) + **KIS 현재가로 F 종가 보충**(종목군·업종 구성 ~300종목) | R2·R3 에 KIS 단계 추가 · **KIS +~300건/주**(장후 · 데몬 정지 뒤) = 제0원칙 추가 승인 |
+**Q9 의 대가 (사용자가 설명을 듣고 수용한 위험 — 지우지 마라).** 사용자는 *"주도주에서 벗어나면 꺾인 뒤 팔아 손해로 이어지지 않나"* 를 물었고, 아래 설명을 들은 뒤 ⓐ 를 택했다.
+- 이익 실현은 익절선이 아니라 **주간 교체 매도**(상위 5 밖 → 다음 거래일 시가)가 맡는다. 그래서 오른 종목도 **꺾여서 순위 밖으로 밀린 뒤에야** 판다 — 고점 대비 되돌림만큼 이익을 반납하고, 진입가 아래로 꺾였으면 **손실로 끝난다.**
+- 백테스트 승률은 **32~49%** 다(봉인 2011~15 는 32.5%). 거래 대다수가 고정 손절(진입가 − 2×ATR) 또는 교체 매도로 끝나고, 수익은 소수의 큰 상승 거래에서 나온다. 박스권(2016~19 · 2011~15)에서는 계좌가 잃었다(−12.4% · −17.1%).
+- 손실 상한은 종목당 **2×ATR(20) × 비중 10%** 로 묶인다(손절 필수 유지) · 판정 사이(최대 1주) 손절선은 움직이지 않는다(Q8).
+- 이 위험을 관찰로 잰다 — 중단 기준(R11: L1 배정 자금 −15% · 3개월 연속 월간 손실)은 자동 중단 없이 텔레그램 1건 후 사용자 판정이다.
 
-**Q11 — KIS 호출 증가 승인 (P4 · 제0원칙)** — L1 편입일(주 1회) 2단계 최대 +40건(시세 ≤10 · 재무 캐시 미스 ≤30) · 데몬 가동 중 임대(guest) 칸 안 · 그 밖의 날 +0. 거부하면 L1 은 편입 불가(시세 없이는 기준가가 없다 — 운영규칙 1).
+**Q10 — ⓐ 직전 거래일 종가로 판정** (P1 · DN-6 사전 고정 규칙의 신호일을 바꾸는 운영 적응 — 사용자 승인됨). 판정 종가일 J = 주 마지막 거래일 F 의 직전 거래일. F 장후 패스가 J 자료로 판정 → 교체 매도 = 다음 거래일 시가(기존 `eodExit`) · 편입 = 다음 거래일 2단계. 백테스트보다 신호가 1거래일 이르고, 그 효과는 측정하지 않았다(원하면 세 기간 1회 재측정 · 호출 0 · 별도 판정).
+
+**Q11 — KIS 호출 증가 승인 (제0원칙 승인 기록 · 2026-11-09).** L1 편입일(주 1회) 2단계 **최대 +40건**(시세 ≤10 · 재무 캐시 미스 ≤30) · 데몬 가동 중 KIS 임대(guest) 칸 안 · 그 밖의 날 +0. 이 상한을 넘기는 변경(재시도 확대·편입일 추가·종목 수 증가)은 다시 승인 대상이다.
 
 ### 2.2 기획자 결정 (근거 · 사용자 판정 불필요)
 
@@ -77,7 +81,7 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
 | `scripts/sectorCode.mjs` | `masterSectorMap(text)` 순수 함수 추가(마스터 본문 → `Map<ticker, code>` · `dn5-swing.mjs::loadSectors` 본문을 옮긴 것 · dn5 는 그것을 부른다) · 헤더 계약 개정(R12-3) |
 | `scripts/rollover-lines.mjs` | L1 분기 1곳(R6) |
 | `scripts/build-plan.mjs` | L1 입력 흐름 · `tryPlan` L1 갈래(R7) |
-| `scripts/apply-plan.mjs` | L1 대조(R8-2) · Q9ⓐ 면 익절·R:R 예외(R8-1) |
+| `scripts/apply-plan.mjs` | L1 대조(R8-2) · L1 빈 익절·R:R 면제(R8-1 · Q9 ⓐ) |
 | `engine/strategyRules.mjs` | L1 규칙 1건(R7-1) |
 | `engine/daemon.mjs` | `eodExitLabel` 1줄(R9) |
 | `scripts/seed-strategies.mjs` | `STRATEGIES` 에 L1 행(R10) — 기본 매핑 불변 |
@@ -123,7 +127,7 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
 ### R3. 주간 판정
 
 1. **판정일 F** = 오늘(KST)이 거래일이고 `weekKey(nextTradingDay(F)) ≠ weekKey(F)`(주 = 월~일 · 키 = 그 주 월요일 날짜 · `dn5-swing.mjs:61` 정의). 판정일이 아니면 수집만 하고 끝(줄 없음 · R11 감시는 돈다).
-2. **기준일 J** = Q10ⓐ: `previousTradingDay(F)`(R2-5 의 휴장 `[]` 은 건너뛴 KRX 거래일 수열 기준) · **체결일 E** = `nextTradingDay(F)`.
+2. **기준일 J** = `previousTradingDay(F)`(Q10 ⓐ 확정)(R2-5 의 휴장 `[]` 은 건너뛴 KRX 거래일 수열 기준) · **체결일 E** = `nextTradingDay(F)`.
 3. 거래일 수열 `days` = J 를 끝으로 하는 비어 있지 않은 스냅샷 316일(두 시장 모두 있어야 한 날 · 하나라도 없으면 판정 불가).
 4. **수정 연결(종목별)** — 수열 순서대로 그 종목 행(6자리 숫자 티커 · 종가 > 0)만 봉으로 쓴다. 일간 수익률 r = `CMPPREVDD` 가 유한하고 `종가 − CMPPREVDD > 0` 이면 `종가 ÷ (종가 − CMPPREVDD) − 1`, 아니면 `FLUC_RT` 유한이면 `FLUC_RT/100`, 둘 다 없으면 0(건수를 센다). **후방 고정**: J 의 수정 종가 = J 원 종가, 과거 봉은 누적 수익률로 역산 · 시·고·저는 그 봉의 (수정 종가 ÷ 원 종가) 배율을 곱한다(`dn-h5b.mjs:56-64` 와 배율만 다르고 비율·ATR/가격은 같다).
 5. **종목군 U(J)** = J 행 중 `!isProductLike(name)` · 원 종가 ≥ `MIN_PRICE`(3,000) · 거래량 > 0 · 시총 > 0 인 두 시장 행을 시총 내림차순 상위 200(`engine/universe.mjs` · `dn5-swing.mjs::topByMcap` 과 같은 필터).
@@ -186,14 +190,13 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
    - `ref = open` · `stop = floorToTick(ref − 2×atr20)` · `minPrice = floorToTick(ref − 1×atr20)` · `maxPrice = ceilToTick(ref × 1.01)` · 요구 `0 < stop < minPrice ≤ ref < maxPrice`.
    - 예산 = `oneShareBudget(baseEquityKRW, positionSizePct, maxPrice)`(⛔ 산식 사본 금지 · 가격은 지정가).
    - 산출: `capitalBucket: 'satellite'` · `strategyKey: LEADER_L1_KEY` · `conviction: 'MEDIUM'` · `financialGrade: null` · `entry: { mode: 'LIMIT_ON_DIP', minPrice, maxPrice, splits: [{ seq: 1, pctOfBudget: 100, price: maxPrice }] }` · `stopLoss: { price: stop, pct: round2((stop − ref)/ref×100) }` · `leader: { rank, ratio, atr20, closeJ, basisDate, ref }` · `strategyTag: '<국면> · 주도주 L1 <rank>위 · 52주고가비 <ratio×100 소수1>%'` · `rationale: '주도주 L1(DN-6) · 52주 고가 근접 <rank>위 · LEAD_ON · 손절 2×ATR(20) 고정 <pct>% · <익절 문구>'`.
-   - **Q9ⓐ**: `takeProfit: []` · `trailingStop`·`riskReward` 키 없음 · 익절 문구 `익절 없음(주간 교체)`.
-   - **Q9ⓑ**: `tp = ceilToTick(ref × (1 + X/100))`(X = 전략 행 `take_profit_1_pct`) · `takeProfit: [{ seq:1, price: tp, pct: X, sellPctOfPosition: 100 }]` · `riskReward = (tp − ref)/(ref − stop)` ≥ 1.5 아니면 거부 · `maxPrice < tp` 아니면 거부 · 트레일링 없음.
+   - 익절·트레일링·R:R(Q9 ⓐ 확정): `takeProfit: []` · `trailingStop`·`riskReward` 키를 **두지 않는다** · 익절 문구 `익절 없음(주간 교체)`. ⛔ 익절·트레일링을 지어 넣지 마라 · ⛔ `planCandidate` 를 거쳐 만들지 마라(익절 2단·R:R ≥ 1.5 가 L1 을 전부 거부한다).
 6. 정원·슬롯은 기존 그대로: 전략 정원 = `strategyCapacity(L1 행)`·`strategyHeldCount`(⛔ 사본 금지 · D8) · 국면 단기 슬롯 = `freeSlots` · 예산 = `allocateCandidates`. DOWNTREND 는 기존 게이트가 막는다(L1 은 허용 목록 밖 · `allowed_regimes` 3국면).
 
 ### R8. 마지막 게이트 (`apply-plan.mjs`)
 
-1. **Q9ⓐ 일 때만** — 빈 익절 허용 술어를 `coreNoTakeProfit` 에서 `noTakeProfitAllowed(c)` = (`capitalBucket === 'core'` ∧ `takeProfit` 빈 배열) ∨ (`capitalBucket === 'satellite'` ∧ `strategyKey === LEADER_L1_KEY` ∧ `takeProfit` 빈 배열) 로 넓히고, `riskReward` 면제에 같은 술어를 쓴다. 배열 **누락**은 여전히 거부 · 손절 필수 검사는 한 줄도 바꾸지 않는다. ⛔ 다른 키·몫 미상(`null`)으로 넓히지 마라.
-2. **L1 대조**(Q9 갈래 무관) — `strategyKey === LEADER_L1_KEY` 인 후보가 하나라도 있으면 `cache/leader-l1/judgment-<plan.asOfDate>.json` 을 읽어(판독 실패 = 계획 전체 거부) 후보마다: `effectiveDate === asOfDate` · `leadOn === true` · `ticker ∈ top` · `leader.rank`·`leader.atr20` 이 파일 값과 같다 · `capitalBucket === 'satellite'` · `entry.mode === 'LIMIT_ON_DIP'` · `splits.length === 1 ∧ splits[0].price === maxPrice` · `stopLoss.price`·`minPrice`·`maxPrice` 가 `leader.ref`(당일 시가)·`leader.atr20` 으로 R7-5 식을 다시 낸 값과 비트 일치(`ref` 자체는 KIS 시가라 대조하지 않는다 — 기존 가격 sanity 가 잰다) · Q9ⓐ 면 `takeProfit` 이 `[]` 이고 `trailingStop` 이 없다 / Q9ⓑ 면 `takeProfit` 이 R7-5ⓑ 식과 일치. 하나라도 어기면 **계획 전체 exit 1**(기존 손 초안 거부와 같은 축).
+1. **빈 익절 예외(Q9 ⓐ 확정)** — 빈 익절 허용 술어를 `coreNoTakeProfit` 에서 `noTakeProfitAllowed(c)` = (`capitalBucket === 'core'` ∧ `takeProfit` 빈 배열) ∨ (`capitalBucket === 'satellite'` ∧ `strategyKey === LEADER_L1_KEY` ∧ `takeProfit` 빈 배열) 로 넓히고, `riskReward` 면제에 같은 술어를 쓴다. 배열 **누락**은 여전히 거부 · 손절 필수 검사는 한 줄도 바꾸지 않는다. ⛔ 다른 키·몫 미상(`null`)으로 넓히지 마라.
+2. **L1 대조** — `strategyKey === LEADER_L1_KEY` 인 후보가 하나라도 있으면 `cache/leader-l1/judgment-<plan.asOfDate>.json` 을 읽어(판독 실패 = 계획 전체 거부) 후보마다: `effectiveDate === asOfDate` · `leadOn === true` · `ticker ∈ top` · `leader.rank`·`leader.atr20` 이 파일 값과 같다 · `capitalBucket === 'satellite'` · `entry.mode === 'LIMIT_ON_DIP'` · `splits.length === 1 ∧ splits[0].price === maxPrice` · `stopLoss.price`·`minPrice`·`maxPrice` 가 `leader.ref`(당일 시가)·`leader.atr20` 으로 R7-5 식을 다시 낸 값과 비트 일치(`ref` 자체는 KIS 시가라 대조하지 않는다 — 기존 가격 sanity 가 잰다) · `takeProfit` 이 정확히 `[]` 이고 `trailingStop`·`riskReward` 가 없다. 하나라도 어기면 **계획 전체 exit 1**(기존 손 초안 거부와 같은 축).
 3. 그 밖의 기존 검사(FK·국면 허용·AC 20%·후보 수·가격 sanity·`quoteLineViolations`·재무)는 L1 에도 그대로.
 
 ### R9. 데몬
@@ -208,13 +211,13 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
   strategy_key: 'leader-52w-weekly',
   display_name: '주도주 52주 고가 근접 (주간 교체 · L1)',
   max_positions: 3, position_size_pct: 10,          // Q4
-  stop_loss_pct: -99, take_profit_1_pct: <ⓐ 0.01 | ⓑ X>, take_profit_2_pct: <ⓐ 0.02 | ⓑ X×2>,
+  stop_loss_pct: -99, take_profit_1_pct: 0.01, take_profit_2_pct: 0.02,
   trailing_stop_pct: 0.01, max_daily_loss_pct: -5.0,
   allow_new_entry: true, allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'], active: true,
 }
 ```
 
-- 이 행의 손절·익절·트레일링 %는 **판정에 쓰이지 않는다**(L1 선은 `planLeaderCandidate` 가 ATR 로 만든다 · 데몬은 embedded 값만 본다). 값은 DB CHECK(`0006`: 손절 < 0 · 익절1 > 0 · 트레일링 > 0)·GUI `validateStrategy`·`strategyEligible`(tp2 > 0)를 통과하고, **잘못 소비돼도 무해한 방향**으로 고른 것이다(−99% 는 rollover 가 잘못 써도 상향이 일어나지 않고 `planCandidate` 가 잘못 써도 R:R 로 후보를 버린다). Q9ⓑ 의 X 만 실제로 쓰인다.
+- 이 행의 손절·익절·트레일링 %는 **판정에 쓰이지 않는다**(L1 선은 `planLeaderCandidate` 가 ATR 로 만든다 · 데몬은 embedded 값만 본다). 값은 DB CHECK(`0006`: 손절 < 0 · 익절1 > 0 · 트레일링 > 0)·GUI `validateStrategy`·`strategyEligible`(tp2 > 0)를 통과하고, **잘못 소비돼도 무해한 방향**으로 고른 것이다(−99% 는 rollover 가 잘못 써도 상향이 일어나지 않고 `planCandidate` 가 잘못 써도 R:R 로 후보를 버린다). `take_profit_2_pct = 0.02` 는 `strategyEligible`·GUI 의 2차 익절 필수 검사를 코드 변경 없이 통과시키는 자리표시다(Q9 ⓐ 확정 조항) — ⛔ null 로 바꾸지 마라(L1 이 배정 0 이 된다).
 - ⛔ 출하 기본 매핑(`DEFAULT_STRATEGY_KEYS`)에 넣지 마라 — 사용자가 GUI 매핑에서 3국면에 넣는다(Q2). ⛔ 빈 매핑을 이 키로 채우지 마라.
 - 반영 경로: `ensureLocalSeed` 의 누락 키 채움(파일 있는 설치) · 미러 `strategyRows`(사용자 정의 전략과 같은 경로 · 마이그레이션 0).
 
@@ -237,8 +240,8 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
 
 ### R13. 문서 (구현 커밋에 함께)
 
-- `ARCHITECTURE.md`: §4.2 `capitalBucket` 절의 "빈 `takeProfit` 은 core 에서만" 을 Q9 갈래대로 · 신규 §4.11(`cache/krx-daily/` · `cache/leader-l1/` · `state/leader-l1-alerts.json`) · §6.4 표에 "주도주 L1(`isLeaderL1Position`) — 종가 ≤ 손절 다음 · 교체 예약 또는 무변경" 1행 · §10 KRX 줄에 L1 매매 입력 추가(옛 "섹터 지도 전용" 문구는 DN-3 부터 이미 거짓 — 함께 고친다).
-- `.claude/agents/trade-strategist.md`: Q9ⓐ 면 빈 익절 예외 문장 동기화(계약 3곳 · 한 곳만 고치면 LLM 경로가 거부된다).
+- `ARCHITECTURE.md`: §4.2 `capitalBucket` 절의 "빈 `takeProfit` 은 core 에서만" → "core 와 L1 단기 몫 후보(`apply-plan` 판정 파일 대조 통과분)만" (Q9 ⓐ) · 신규 §4.11(`cache/krx-daily/` · `cache/leader-l1/` · `state/leader-l1-alerts.json`) · §6.4 표에 "주도주 L1(`isLeaderL1Position`) — 종가 ≤ 손절 다음 · 교체 예약 또는 무변경" 1행 · §10 KRX 줄에 L1 매매 입력 추가(옛 "섹터 지도 전용" 문구는 DN-3 부터 이미 거짓 — 함께 고친다).
+- `.claude/agents/trade-strategist.md`: 빈 익절 예외 문장을 위와 같은 문구로 동기화(계약 3곳 · 한 곳만 고치면 LLM 경로가 거부된다).
 - `docs/COMMANDS.md`: 장후 수동 순서 `settle-day → leader-l1 → rollover-lines → core-monthly` · 첫 백필 안내.
 - `CLAUDE.md` 재발 방지 조항 1줄(`DN-8`): L1 분기 위치(STOP_BELOW_CLOSE 뒤·보유일 앞) · 손절 예외 아님 · L1 입력 별도 흐름 · `apply-plan` 대조 · 신호일 규칙.
 
@@ -254,13 +257,13 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
 6. 가격 원천 = KRX(판정)·KIS(기준가·가드) — 지어낸 가격 0(운영규칙 1) · 호가 정렬 = 손절·하한 내림 · 상한·지정가 올림(`G-D23b`).
 7. 종목당 20%(`AC`) · 현금 현물(운영규칙 4) · 정원 판독 1벌(`CL`) · 국면 상한에 코어 미계수(`BY`) · 임대 없는 KIS 0(`BG-2` — 장후 L1 스크립트는 KIS 0).
 8. `KRX_API_KEY` 미설정·KRX 장애·마스터 부재는 **신규 편입만** 멈춘다 — 기동·손절·교체 매도 경로·1단계를 막지 않는다.
-9. 빈 익절 예외(Q9ⓐ)는 `LEADER_L1_KEY` ∧ 단기 몫 ∧ 판정 파일 대조 통과 후보뿐.
+9. 빈 익절 예외(Q9 ⓐ)는 `LEADER_L1_KEY` ∧ 단기 몫 ∧ 판정 파일 대조 통과 후보뿐.
 
 ## 6. 토큰·비용 영향
 
 - LLM: **+0회/일**(전부 룰).
 - KRX(무료): 첫 실행 632호출 1회 · 이후 거래일당 2호출(하루 한도 10,000 안 · 기존 `core-monthly`·섹터 지도·백테스트 수집과 합쳐도 여유).
-- KIS: 편입일(주 1회) 최대 +40건(Q11) · 그 밖 +0.
+- KIS: 편입일(주 1회) 최대 +40건(Q11 · 2026-11-09 제0원칙 승인) · 그 밖 +0.
 - 유료 인프라·DB·Vercel 변경 0.
 
 ## 7. 마이그레이션 · 배포
@@ -274,7 +277,7 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
 | 작업 | 담당 |
 |---|---|
 | R1~R4·R6~R10·R11·R12 엔진·스크립트 · `gui/main/postmarket.ts`(R5) · 게이트 | `trading-engineer` |
-| 전략 탭 L1 표시(손절 `2×ATR(20) 고정` · 익절 Q9 갈래 문구 · 트레일링 `없음` · 편집기에서 L1 의 % 4필드 숨김) — `StrategiesView.tsx` 행·편집기 · `OperatingRulesCard` 2벌(GUI·웹) · 키 리터럴 사본은 `DOWNTREND_ELIGIBLE_KEYS` 사본 관례 + 게이트 동치 · 요약 텔레그램 줄은 R5 | `dashboard-designer` |
+| 전략 탭 L1 표시(손절 `2×ATR(20) 고정` · 익절 `없음 · 주간 교체` · 트레일링 `없음` · 편집기에서 L1 의 % 4필드 숨김) — `StrategiesView.tsx` 행·편집기 · `OperatingRulesCard` 2벌(GUI·웹) · 키 리터럴 사본은 `DOWNTREND_ELIGIBLE_KEYS` 사본 관례 + 게이트 동치 · 요약 텔레그램 줄은 R5 | `dashboard-designer` |
 | parity 대조(§9.3 · mini_pc · 배포 전 필수) | `trading-engineer` |
 | 리뷰(`stoploss:`·`order:`·`money:`·`guess:`·`secret:` 중점) | `code-reviewer` |
 | 커밋·배포(사용자 요청 시) | `git-release-manager` |
@@ -289,11 +292,11 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
 | G-L1-2 | `LEAD_ON` — 모집단 표준편차 · 구성 3 미만 업종 제외 · 업종 2 미만 = 없음 · 직전 252개 전부 있을 때만 · `≥` 중앙값(짝수 평균) | `≥`→`>` · 252개 중 1개 결측 허용 |
 | G-L1-3 | 판정일·J·E(연휴 주 · 금요일 휴장 주 · 달력 밖 KRX 휴장 `[]`) · 오늘 자료 미요청 | J = F 로 바꾸기 |
 | G-L1-4 | 원천 미완(315/316 · 두 시장 중 하나 결측 · BAS_DD 불일치 · 행 수 하한 미달)이면 판정 파일 미작성 | 부분 원천 허용 |
-| G-L1-5 | rollover L1 분기: +7% 포지션 손절 불변 · 0~6% 불변 · −3% 익절 불변(Q9ⓑ 픽스처) · 보유 9일 수익 0% 에 `STALE_POSITION` 없음 · 상위 5 밖 → `L1_ROTATION_OUT` · 종가 ≤ 손절이면 `STOP_BELOW_CLOSE` 우선 · 판정 파일 없음 → 무변경 · 손절선 null 이면 F 가 `UNARMED_STOPLOSS` · 코어·타 전략 포지션 결과 불변 · 소스 순서(코어 → STOP_BELOW_CLOSE → L1 → `staleDue`) | L1 분기를 STOP_BELOW_CLOSE 앞으로 · L1 키를 다른 키로 |
+| G-L1-5 | rollover L1 분기: +7% 포지션 손절 불변 · 0~6% 불변 · −3% 익절 불변(익절이 실린 방어 픽스처) · 보유 9일 수익 0% 에 `STALE_POSITION` 없음 · 상위 5 밖 → `L1_ROTATION_OUT` · 종가 ≤ 손절이면 `STOP_BELOW_CLOSE` 우선 · 판정 파일 없음 → 무변경 · 손절선 null 이면 F 가 `UNARMED_STOPLOSS` · 코어·타 전략 포지션 결과 불변 · 소스 순서(코어 → STOP_BELOW_CLOSE → L1 → `staleDue`) | L1 분기를 STOP_BELOW_CLOSE 앞으로 · L1 키를 다른 키로 |
 | G-L1-6 | `stopLossExempt` 원문 불변 · L1 포지션에 false | 술어에 L1 추가 |
 | G-L1-7 | build-plan: L1 입력은 `effectiveDate === 오늘 ∧ leadOn` 일 때만 · 1단계 후보는 L1 에 배정 0(규칙) · L1 입력은 규칙 없는 사용자 정의 전략이 앞에 있어도 그 전략에 배정 0 · D7 순서 · 정원 3·슬롯 공유 · R7-5 가격선 값(KOSPI·KOSDAQ 호가) · D10 가드 · 공시 맨 앞 | L1 입력을 한 목록으로 합치기 · 규칙 삭제 |
 | G-L1-8 | apply-plan R8-2 대조: 판정 밖 티커 · `leadOn` 거짓 · 손절 1틱 다름 · 날짜 다름 → exit 1 / 정상 → 통과(`STOCK_ROOT` 임시) | 대조 생략 |
-| G-L1-9 | (Q9ⓐ) 빈 익절: L1 단기 → 통과 · 다른 단기 키 빈 익절 → exit 1 · `capitalBucket: null` + L1 키 → exit 1 · 배열 누락 → exit 1 · 손절 누락 → exit 1 | 술어를 키 무관으로 |
+| G-L1-9 | 빈 익절(Q9 ⓐ): L1 단기 → 통과 · 다른 단기 키 빈 익절 → exit 1 · `capitalBucket: null` + L1 키 → exit 1 · 배열 누락 → exit 1 · 손절 누락 → exit 1 | 술어를 키 무관으로 |
 | G-L1-10 | `eodExitLabel` 새 라벨 · `REASON` 키 집합 불변 | — |
 | G-L1-11 | KRX: 헤더 키 · URL·본문 비기록(예외 문자열에 키·`basDd` 없음) · 타임아웃(`httpTimeoutMs`) · `sto/ksq_bydd_trd` 상수 1벌 | URL 을 예외에 싣기 |
 | G-L1-12 | `G-DK8b` 개정 — 매매 경로 `sectorCode` 소비자 = `scripts/leader-l1.mjs` 정확히 1 · `engine/` 0 | engine 에서 import |
@@ -312,11 +315,11 @@ DN-6 L1(52주 고가 근접 상위 5 · 주간 교체 · `LEAD_ON` 일 때만 �
 
 ### 9.3 parity (mini_pc · 1회 · 호출 0 · `scripts/analysis/dn8-l1-parity.mjs`)
 
-백테스트 `raw-ext`(같은 12필드 형식 · D1)를 운영 함수에 그대로 넣어, p2020·p2023 의 **모든 주간 판정일 t** 에서 ① 상위 5(순서 포함) ② `LEAD_ON(t)` 를 참조값(`dn6-leader-pead.mjs::leadOnSeries` · 순위는 `dn5-swing.mjs:287-299` 식)과 대조한다(판정 함수는 기준일을 인자로 받으므로 Q10 갈래와 무관). 합격 = 불일치 0, 또는 불일치 전부가 "316일 창 안 봉 수 < 252(장기 거래정지)" · "`|D − 중앙값|` < 1e-12" 로 설명되고 건수를 이 스펙에 기록. 설명 안 되는 불일치 1건이면 **배포 차단**.
+백테스트 `raw-ext`(같은 12필드 형식 · D1)를 운영 함수에 그대로 넣어, p2020·p2023 의 **모든 주간 판정일 t** 에서 ① 상위 5(순서 포함) ② `LEAD_ON(t)` 를 참조값(`dn6-leader-pead.mjs::leadOnSeries` · 순위는 `dn5-swing.mjs:287-299` 식)과 대조한다(판정 함수는 기준일을 인자로 받으므로 parity 는 t 그대로 잰다 — 운영 J = F 직전 거래일은 R3-2 가 고른다). 합격 = 불일치 0, 또는 불일치 전부가 "316일 창 안 봉 수 < 252(장기 거래정지)" · "`|D − 중앙값|` < 1e-12" 로 설명되고 건수를 이 스펙에 기록. 설명 안 되는 불일치 1건이면 **배포 차단**.
 
 ## 10. 비범위
 
-- Q9ⓒ(새 익절 전략) · Q10ⓑ(장중 교체 매도 경로) — 고르면 스펙 재기획.
+- 익절선·트레일링(Q9 ⓐ) · 금요일 종가 판정·장중 교체 매도 경로(Q10 ⓐ).
 - 미체결 다음 날 재시도 · 주중 빈자리 채우기 · 정원 해제 경합 해소(D5·D8).
 - L2·P1·P2 · 파라미터 변경(52주·5·2×ATR·63/252) · UPTREND 전용 변형.
 - DN-4 관찰 지표 집계 도구(승률·보유일·슬리피지·미체결·`LEAD_ON` 비율은 기존 `trades.jsonl`·계획 파일·판정 파일에서 사람이 월별로 읽는다).
