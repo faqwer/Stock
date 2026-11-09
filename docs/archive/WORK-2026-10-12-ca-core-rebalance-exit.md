@@ -1,9 +1,10 @@
 # 스펙: 후보 CA — 월간 보유 리밸런싱 탈락 매도 (③ §4.5 ㈎) · `BY` 다이얼 잠금 해제
 
-> ⚠️ **DN-3 가 흡수했다 (2026-11-05 · [DN-3 스펙](WORK-2026-11-05-dn3-index-core-spec.md) C-2).** 장후 탈락 예약(`CORE_REBALANCE_OUT`)·`coreRebalanceVerdict`·편성 보류(`CORE_REBALANCE_PENDING`)는 삭제됐고, 목표 밖 월간 보유는 재조정일 2단계에서 목표 0주로 매도된다(매도 먼저 → 체결 확인 → 매수). 아래 본문은 이력이다 — ⛔ 탈락 예약을 되살리지 마라. 배포 전 심긴 예약은 그대로 발동한다(G-DN3).
+> ⚠️ **DN-3 가 흡수했다 (2026-11-05 · [DN-3 스펙](../WORK-2026-11-05-dn3-index-core-spec.md) C-2).** 장후 탈락 예약(`CORE_REBALANCE_OUT`)·`coreRebalanceVerdict`·편성 보류(`CORE_REBALANCE_PENDING`)는 삭제됐고, 목표 밖 월간 보유는 재조정일 2단계에서 목표 0주로 매도된다(매도 먼저 → 체결 확인 → 매수). 아래 본문은 이력이다 — ⛔ 탈락 예약을 되살리지 마라. 배포 전 심긴 예약은 그대로 발동한다(G-DN3).
 
-> **상태:** 📝 스펙 작성 2026-10-12 · 🚨 리스크 로직 · 크기 **M** · **사용자 판정 완료 2026-10-12 — Q1~Q4 전부 (A)(§9)** · ✅ **커밋 `a0a52ca`(2026-10-12 · 리뷰 차단 0 · `G-CA1~8`)** · ✅ §11-3 드라이런 실물 통과 2026-10-16 · 다음: §11 실물 4~5(백로그 🔬 ⑥) → 종결 요건 §11-6
-> **근거:** [백로그 후보 CA 절](WORK-NEXT-backlog.md) 정할 것 1~6(7번 표시명은 `CC` 가 가져가 종결) · [③ 아카이브](archive/WORK-2026-08-30-strategy-engine-03-monthly-track.md) §4.5·§4.5.1·§7.2·§7.3·§7.3.2·§7.4·§7.5 · [`BY` 아카이브](archive/WORK-2026-10-11-by-core-dial.md) §0 판정 8·9·10 · §4.2 · §5
+> **상태:** 📝 스펙 작성 2026-10-12 · 🚨 리스크 로직 · 크기 **M** · **사용자 판정 완료 2026-10-12 — Q1~Q4 전부 (A)(§9)** · ✅ **커밋 `a0a52ca`(2026-10-12 · 리뷰 차단 0 · `G-CA1~8`)** · ✅ §11-3 드라이런 실물 통과 2026-10-16 · ✅ **종결 2026-11-09 — §11-4·5 실물은 대상 소멸**(11-02~06 전부 DOWNTREND 로 11월 소비 0 · DN-3 C-1·C-2 `ea01126` 가 탈락 판정·편성 보류·장후 예약을 전 종목 재조정으로 흡수 · 두 PC 배포는 11/30 장후 전 · 사용자 판정 2026-11-09 · §11-6)
+> ⚠️ **이 스펙의 장치는 현행 코드에 없다** — `coreRebalanceVerdict`·`CORE_REBALANCE_PENDING`·`rollover-lines` 탈락 예약 패스는 DN-3 C-2 에서 지워졌고 남은 것은 옛 빌드 잔여 예약용 라벨(`engine/daemon.mjs` `CORE_REBALANCE_OUT`)뿐이다. 현행 정본은 [DN-3 스펙](../WORK-2026-11-05-dn3-index-core-spec.md) C-1·C-2.
+> **근거:** [백로그 후보 CA 절](../WORK-NEXT-backlog.md) 정할 것 1~6(7번 표시명은 `CC` 가 가져가 종결) · [③ 아카이브](WORK-2026-08-30-strategy-engine-03-monthly-track.md) §4.5·§4.5.1·§7.2·§7.3·§7.3.2·§7.4·§7.5 · [`BY` 아카이브](WORK-2026-10-11-by-core-dial.md) §0 판정 8·9·10 · §4.2 · §5
 > ⛔ 승인만으로 다이얼 잠금을 풀지 마라 — 해제는 **이 스펙의 구현 커밋 안에서**(`BY` §5 · 워크플로우 D 5번).
 
 ---
@@ -216,7 +217,7 @@ T 장후: rollover(기존 세대라 탈락 0) → core-monthly 가 새 세대 �
 
 ## 11. 검증 방법 · 실물 확인
 
-1. `node scripts/test-gate.mjs`(신규 `G-CA*` · 기존 전부 ✅ · 역주입 각 1회 exit code) · `test-supabase-mirror` · `test-glossary` · `npm --prefix gui run build:renderer`·`build:main` — 명령줄은 [`COMMANDS.md`](COMMANDS.md).
+1. `node scripts/test-gate.mjs`(신규 `G-CA*` · 기존 전부 ✅ · 역주입 각 1회 exit code) · `test-supabase-mirror` · `test-glossary` · `npm --prefix gui run build:renderer`·`build:main` — 명령줄은 [`COMMANDS.md`](../COMMANDS.md).
 2. `node scripts/rollover-lines.mjs --preview --dry-run` 을 임시 루트(코어 탈락 1 · 잔류 1 · STOP_BELOW_CLOSE 1 픽스처)에서 돌려 예약 목록 확인.
 3. **드라이런 실물(배포 뒤 아무 거래일):** `positions.dryrun.json` 에 옛 세대 `coreGen` · 스냅샷 밖 티커 코어 1건을 심고 → 장후 `rollover-lines --dry-run` 예약·텔레그램 1건 → 다음 거래일 드라이런 데몬 09:00 첫 REGULAR tick 매도 알림 라벨 `🔵 월간 보유 리밸런싱 탈락 청산` 확인 → ⚠️ 끝나면 Supabase 드라이런 파티션 더미 정리(`STATUS.md` SQL).
    ✅ **실물 통과 2026-10-16(mini_pc · 간소화 절차 — 예약 생성은 `G-CA2` 가 소유 · `eodExit` 을 심은 픽스처로 장중 드라이런 데몬):** 첫 REGULAR tick 09:05:36 텔레그램 `🔵 월간 보유 리밸런싱 탈락 청산` · 테스트 표기 수신 · `trades.jsonl` 에 `EOD_LIQUIDATE` 매도 + `FILL_CONFIRMED`(`dryRun:true` — `settle-day` 가 `!!t.dryRun === DRY_RUN` 으로 거르므로 실거래 정산 무영향) · `positions.dryrun.json` 09:05:41 `[]`. 원상복구: 실거래 데몬 재기동(하트비트 paper/`dry_run=false`) · 드라이런 파일 삭제 · Supabase 드라이런 `orders`·`fills` 각 1행 사용자가 삭제. 부수 관찰 2건 — 결함 아님: ① 픽스처에 손절선이 비어 `🚨 손절 감시 없음` 동반(픽스처 산물) ② 알림 가격 213,000(현재가) ≠ 기록 체결가 210,000 — 드라이런 체결 가정이 `pendingOrder.price ?? lastPrice ?? avgPrice`(`executor.mjs` 드라이런 `fillOf`)라 `lastPrice` 없는 픽스처는 평단으로 떨어진다(드라이런 전용 · 실거래는 KIS 체결 조회값). 1차 시도(10/15)는 권한 거부로 미완이었다.
@@ -225,8 +226,11 @@ T 장후: rollover(기존 세대라 탈락 0) → core-monthly 가 새 세대 �
    ✅ 스냅샷: `latest.json`(10-30 15:58) `monthKey "2026-11"` · `coreScoring.asOfDate "2026-10-30"`(universe KOSPI100 99 · scored 85 · topN 10) · `scored` 10종목(402340·326030·000660·005930·138040·036570·003230·021240·039490·071050) · `forcedRebalance false` · 로그 `logs/core-monthly-2026-10-30.log` 7행 `✅ 팩터 스냅샷 저장 (2026-11) — 상위 10종목` → 두 번째 실행은 `발동 조건 미충족` no-op(code 0 · 멱등 정상) · 실패 문자열 0.
    ⏸ 소비: 10-30·11-02 국면 모두 `DOWNTREND`(1단계 파일 2개) → `build-plan` CN R6-2 ⓒ 분기(`downtrendException` → 월간 트랙 미진입)로 `plan-2026-11-02.json` 에 `coreScoring` 없음 · 월간 보유 후보 0(단기 매매 2건 011200·033780 `downtrend-rs-breakout`) · `consumedOnDate null` · core 보유 0 · `CORE_REBALANCE_PENDING`·`CORE_FACTOR_STALE`·`CORE_CYCLE_SKIPPED` 0건(계획·초안) · `capitalPlan` `corePct 10 · coreBudgetKRW 995711 · coreMaxPositions 10 · coreCycleSkipped false`. **설계 의도대로다**(§7.2.B — 진입 없는 날 소비를 찍지 않아 국면이 풀린 날 편성).
    → **판정일 = 국면이 DOWNTREND 를 벗어난 첫 거래일**(재시도 창 11-02~11-06 · 5거래일). ⚠️ 11-06 까지 전부 DOWNTREND 면 11-09 이후 `CORE_FACTOR_STALE`(block) 로 그 달 월간 보유 0건 — 회복은 강제 리밸런싱(§7.4)뿐이고 그 경우 4 는 12월로 다시 이월된다(5 의 탈락 대상도 0).
+   🔒 **판정 2026-11-09 — 대상 소멸(사용자 확인):** 11-04~11-06 도 전부 DOWNTREND → 11월 월간 보유 편성 0건(11-09 부터 `CORE_FACTOR_STALE`). 12월로 이월하면 그 편성은 DN-3 C-1·C-2 의 전 종목 재조정 경로(11/30 장후 전 두 PC 배포)로 돌아 이 절의 대상(CA 세대 운반·예약 0건)을 다시 관측할 수 없다. 남는 실측(월간 보유 첫 편성·`consumedOnDate`)은 DN-3 배포 확인과 DN-4 관찰이 소유한다.
 5. **12월 실물(첫 실제 탈락):** 11/30 장후 `2026-12` 스냅샷 → 12/1 09:03 탈락 보유 있으면 `CORE_REBALANCE_PENDING` → 12/1 장후 예약 → 12/2 09:00 매도 → 12/2 09:03 편성. ⚠️ **확인 필요:** KIS 모의계좌에서 **당일 시장가 매도 체결 대금이 `ord_psbl_cash` 에 즉시 반영되는가** — 반영이 늦으면 그날 `apply-plan` 현금 검사가 계획 전체를 거부할 수 있다(신규 진입 0 · 손실 무관). 첫 발생일 실측으로 판정하고, 문제면 별도 후보로 올린다.
+   🔒 **판정 2026-11-09 — 대상 소멸:** DN-3 를 11/30 장후 전에 두 PC 에 배포하므로(사용자 판정) 11/30 장후 탈락 예약·12/2 탈락 매도 경로가 존재하지 않는다(11월 보유 0 이라 옛 빌드라도 탈락 대상 0). ⚠️ **`ord_psbl_cash` 반영 시점 질문은 살아 있다** — DN-3 C-2 는 같은 날 *매도 → 체결 확인 → 매수* 라 더 직접 걸린다 → 백로그 🔬 ⑥ `DN-3` 첫 재조정일 행으로 옮겼다.
 6. **종결 요건:** 구현·리뷰·커밋 + 11월 실물 4(다이얼을 켠 경우) — 12월 항목 5 는 종결 시 백로그 실측 항목으로 옮긴다.
+   ✅ **종결 2026-11-09** — 구현·리뷰·커밋(`a0a52ca`) · §11-3 실물 ✅ · 4·5 대상 소멸(위) · 5 의 `ord_psbl_cash` 질문은 백로그 ⑥ DN-3 행으로 이관.
 
 ---
 
