@@ -69,7 +69,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     p.qty -= q
   }
   const closeOut = (p, day, why) => {
-    trades.push({ day: p.entryDay, exitDay: day, key: p.key, regime: p.regime, ret: p.realized / p.cost0, why, amb: p.amb ?? null })
+    trades.push({ day: p.entryDay, exitDay: day, key: p.key, regime: p.regime, ret: p.realized / p.cost0, why, amb: p.amb ?? null, ambDay: p.ambDay ?? (p.amb ? p.entryDay : null), ticker: p.ticker })
   }
   const evalDays = tradingDays.map((d, di) => ({ d, di })).filter(({ d }) => (!from || d >= from) && (!to || d <= to))
   for (const { d: t, di } of evalDays) {
@@ -100,7 +100,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       if (b.open <= level) sell(p, p.qty, b.open)
       else if (b.low <= level) {
         // 일봉 모호성 — 같은 봉에 익절선에도 닿았다면 어느 쪽이 먼저였는지 모른다(여기선 손절 우선 가정)
-        if (b.high >= (p.tp1Filled ? p.T2 : p.T1)) p.amb ??= 'SAME_BAR'
+        if (b.high >= (p.tp1Filled ? p.T2 : p.T1)) (p.amb ??= 'SAME_BAR'), (p.ambDay ??= t)
         sell(p, p.qty, level)
       }
       else {
