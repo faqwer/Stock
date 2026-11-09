@@ -66,10 +66,10 @@ const weekKey = (ymd) => {
 
 // ── 업종 원천 ───────────────────────────────────────────────────────────────
 
-/** KIS KOSPI 마스터 → ticker → 업종 코드(중분류 우선 · sector-map.mjs::krxSectorCode 와 같은 규칙). */
+/** KIS KOSPI 마스터 → ticker → 업종 코드(중분류 우선 · 규칙 원천 `scripts/sectorCode.mjs` 1벌 — ⛔ sector-map.mjs import 금지 · G-DK8). */
 export async function loadSectors(path) {
   const { MASTER_PART2_LEN } = await import('../core-monthly.mjs')
-  const { krxSectorCode } = await import('../sector-map.mjs')
+  const { krxSectorCode } = await import('../sectorCode.mjs')
   const text = new TextDecoder('euc-kr').decode(readFileSync(path))
   const m = new Map()
   for (const row of text.split(/\r?\n/)) {

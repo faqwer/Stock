@@ -31641,6 +31641,25 @@ if (bad.length) { console.error(bad.join('\\n')); process.exit(1) }
     }
   })
 
+  check('G-DK8b 업종 코드 규칙 1벌 — krxSectorCode 정의는 scripts/sectorCode.mjs 하나 · 매매 판정 경로(engine/·판정 스크립트 8종) import 0 · sector-map 은 재내보내기', () => {
+    const defs = []
+    const walk = (dir) => {
+      for (const e of readdirSync(join(REPO_ROOT_PATH, dir), { withFileTypes: true })) {
+        const rel = join(dir, e.name)
+        if (e.isDirectory()) { if (!['node_modules', 'dist'].includes(e.name)) walk(rel); continue }
+        if (!/\.(mjs|js|ts|tsx)$/.test(e.name) || /^test-/.test(e.name)) continue
+        const t = readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
+        // 이름을 바꾼 사본은 정규식으로 못 잡는다(한계) — 같은 이름의 선언·대입·속성 정의만 잰다.
+        if (/function\s+krxSectorCode\b|\bkrxSectorCode\s*[=:]/.test(t)) defs.push(rel)
+        const trade = rel.startsWith('engine') || ['build-plan', 'apply-plan', 'premarket', 'screen-candidates', 'decide-regime', 'market-indicators', 'rollover-lines', 'core-monthly'].some((n) => rel === join('scripts', `${n}.mjs`))
+        if (trade && /sectorCode\.mjs/.test(t)) defs.push(`매매 경로 import: ${rel}`)
+      }
+    }
+    for (const d of ['engine', 'scripts', 'gui', 'frontend']) walk(d)
+    assert.deepEqual(defs, [join('scripts', 'sectorCode.mjs')], `업종 코드 규칙 사본·매매 경로 유입: ${defs.join(', ')}`)
+    assert.match(dhRead('scripts', 'sector-map.mjs'), /import \{ krxSectorCode \} from '\.\/sectorCode\.mjs'/, 'sector-map 이 원천을 import 하지 않는다')
+  })
+
   check('G-DH2 krxSectorCode — 중분류 우선 · 대분류 폴백 · 0000/공백/비숫자 = null · K200 이름표 11종 동결', () => {
     assert.equal(dh.krxSectorCode('0027', '0013'), '0013')
     assert.equal(dh.krxSectorCode('0021', '0000'), '0021')

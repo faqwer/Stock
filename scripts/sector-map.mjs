@@ -22,6 +22,7 @@ import { kstParts, previousTradingDay } from '../engine/calendar.mjs'
 import { KRX_KEY_ENV, KRX_KOSPI_STOCK_PATH, krxGet, krxNum } from '../engine/krx.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { MASTER_PART2_LEN, masterZipPath, unzipFirstEntry } from './core-monthly.mjs'
+import { krxSectorCode } from './sectorCode.mjs'
 
 /**
  * KOSPI200 섹터 코드(마스터 part2 `[18]`) → 이름. 2026-10-30 사용자 승인 · R0-1 (KRX KOSPI200 섹터지수 11종 공식 이름 —
@@ -71,15 +72,8 @@ const INDEX_PATH = 'idx/kospi_dd_trd'
 export const FINAL_REASONS = Object.freeze(['ALREADY', 'NO_KEY', 'KEY_REJECTED', 'MASTER_MISSING', 'NO_STOCKS'])
 export const RETRY_REASONS = Object.freeze(['NOT_PUBLISHED', 'FETCH_FAILED', 'BAD_RESPONSE', 'ERROR'])
 
-/**
- * 분류. 중분류는 제조업에만 채워진다 — 있으면 중분류, 없으면 대분류, 둘 다 없거나 형식 밖이면 null(=미분류).
- */
-export function krxSectorCode(big, mid) {
-  const ok = (v) => typeof v === 'string' && /^\d{4}$/.test(v) && v !== '0000'
-  if (ok(mid)) return mid
-  if (ok(big)) return big
-  return null
-}
+// 분류 규칙의 원천은 `sectorCode.mjs` 1벌(분석 도구가 이 CLI 를 import 하지 않게 — G-DK8). 기존 소비자를 위해 재내보낸다.
+export { krxSectorCode }
 
 /**
  * 마스터 텍스트 → KOSPI100 행. 6자리 숫자가 아닌 KOSPI100 티커는 `skipped` 로만 돌려준다.
