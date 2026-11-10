@@ -33652,7 +33652,7 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
     assert.equal('unalignedPrice' in g, false)
     // 적합한 진입가 — 키 없음 · 정렬 불가 진입가 — 진입 없음
     // 정렬가 창 재검사(리뷰 권고 1) — 트리거 ≠ split 계획에서 돌파 올림이 maxPrice 를 넘으면 진입 없음.
-    assert.equal(R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 49_000, maxPrice: 50_050, splits: [{ price: 50_020, pctOfBudget: 100 }] }), 49_500, { holdings: [] }, rp), null, '정렬가 50,100 > maxPrice 50,050 인데 진입했다')
+    assert.equal(R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 49_000, minPrice: 48_000, maxPrice: 50_050, splits: [{ price: 50_020, pctOfBudget: 100 }] }), 49_500, { holdings: [] }, rp), null, '정렬가 50,100 > maxPrice 50,050 인데 진입했다')
     // 정례 계획 형태(trigger == split)는 진입 그대로
     assert.equal(R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 50_020, maxPrice: 50_150, splits: [{ price: 50_020, pctOfBudget: 100 }] }), 50_100, { holdings: [] }, rp)?.price, 50_100, '정례 계획 형태의 돌파 진입이 막혔다')
     // 눌림 내림이 minPrice 아래 — 현재가가 격자 위면 도달 불가라 격자 밖 현재가로 방어선만 잰다.
@@ -33731,6 +33731,32 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
       }
     }
     assert.ok(tpN >= 7 * 50 && boN >= 7 * 50 && dipN >= 7 * 50, `표본 부족 tp=${tpN} bo=${boN} dip=${dipN}`)
+    // I4 진입 창 — split1 ≠ trigger(격자 밖 split 포함) 무작위 계획 형태. 창 경계를 정렬가 근처에 둬서 R3-4 가드가
+    // 실제로 발동하게 한다(정례 형태만 재면 가드가 한 번도 안 돈다). 발동 건수는 입력만으로 계산한다(정렬가가 창 밖인데 시그널 없음).
+    let winSig = 0, maxFire = 0, minFire = 0
+    for (const [lo, hi] of bands) {
+      for (let i = 0; i < 80; i++) {
+        const p = P.floorToTick(lo + rnd() * (hi - lo))
+        const tk = P.tickSize(p)
+        const dip = rnd() < 0.4
+        const trigger = p - Math.floor(rnd() * 3) * tk - rnd() * tk
+        const split = dip ? p + rnd() * 4 * tk : p + (rnd() * 8 - 4) * tk
+        const minPrice = p - rnd() * 4 * tk
+        const maxPrice = p + rnd() * 4 * tk
+        if (!(trigger > 0 && split > 0 && minPrice > 0)) continue
+        const entry = dip
+          ? { mode: 'LIMIT_ON_DIP', minPrice, maxPrice, splits: [{ price: split, pctOfBudget: 100 }] }
+          : { mode: 'BREAKOUT', triggerPrice: trigger, minPrice, maxPrice, splits: [{ price: split, pctOfBudget: 100 }] }
+        const sig = R.evaluateEntry({ ticker: '900003', market: 'KOSDAQ', capitalBucket: 'satellite', budgetKRW: 1e12, entry }, p, { holdings: [] }, rp)
+        const aligned = dip ? P.floorToTick(split) : P.ceilToTick(split)
+        if (sig) {
+          assert.ok(sig.price >= minPrice && sig.price <= maxPrice, `I4 위반 — ${entry.mode} 지정가 ${sig.price} 가 창 [${minPrice}, ${maxPrice}] 밖(split=${split} trigger=${trigger} 현재가=${p})`)
+          winSig++
+        } else if (aligned > maxPrice) maxFire++
+        else if (aligned < minPrice) minFire++
+      }
+    }
+    assert.ok(winSig > 0 && maxFire > 0 && minFire > 0, `진입 창 표본이 가드를 재지 못한다 — 시그널 ${winSig} · 상한 발동 ${maxFire} · 하한 발동 ${minFire}`)
   }
 
   const riskPath = join(REPO_ROOT_PATH, 'engine', 'risk.mjs')
@@ -33857,7 +33883,9 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
       ['ⓔ 돌파 올림 → 내림', ": ceilToTick(split1.price, candidate.market)\n", ": floorToTick(split1.price, candidate.market)\n", dp1],
       ['ⓕ 수량을 정렬 전 split1.price 로 계산', "(split1.pctOfBudget / 100)) / orderPrice)", "(split1.pctOfBudget / 100)) / split1.price)", dp1],
       ['ⓖ1 정렬가 maxPrice 재검사 제거', '    if (Number.isFinite(entry.maxPrice) && orderPrice > entry.maxPrice) return null\n', '', dp1],
+      ['ⓖ1 정렬가 maxPrice 재검사 제거 (G-DP2 I4)', '    if (Number.isFinite(entry.maxPrice) && orderPrice > entry.maxPrice) return null\n', '', dp2],
       ['ⓖ2 정렬가 minPrice 재검사 제거', '    if (Number.isFinite(entry.minPrice) && orderPrice < entry.minPrice) return null\n', '', dp1],
+      ['ⓖ2 정렬가 minPrice 재검사 제거 (G-DP2 I4)', '    if (Number.isFinite(entry.minPrice) && orderPrice < entry.minPrice) return null\n', '', dp2],
     ]
     for (const [label, from, to, fn] of mutants) {
       assert.equal(riskSrc.split(from).length, 2, `역주입 "${label}" 앵커를 찾지 못했거나 유일하지 않다(engine/risk.mjs)`)
