@@ -40,6 +40,7 @@
 | `PRICE_INSANE` | 현재가 이상치 |
 | `QUOTE_OUTSIDE_LINES` | 현재가가 손절·익절선 밖 |
 | `PRICE_DRIFT` | 진입가가 현재가와 30% 넘게 차이 |
+| `LEADER_REF_MISMATCH` | 주도주 기준가가 당일 시가와 다름 (DN-8 R8-3 · 2026-11-10 추가) |
 | `STATUS` | 종목 상태 게이트 |
 | `FINANCIAL` | 재무 게이트 |
 | `FINANCIAL_FETCH_FAILED` | 재무 수집 실패 |

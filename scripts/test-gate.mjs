@@ -30288,7 +30288,7 @@ console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · �
   check('G-RJ3 ★ 배선(소스) — 가격 sanity·예수금 절의 push 전부 명시 코드 · 코드는 REJECT_REASON 에 있음 · writeSync(1', () => {
     const src = readFileSync(AG_APPLY, 'utf8').replace(/\r\n/g, '\n')
     const keys = new Set([...src.slice(src.indexOf('const REJECT_REASON = {'), src.indexOf('\n}\n', src.indexOf('const REJECT_REASON = {'))).matchAll(/^\s+([A-Z_]+):/gm)].map((x) => x[1]))
-    assert.ok(keys.size === 15, `REJECT_REASON 키 수: ${keys.size}`)
+    assert.ok(keys.size === 16, `REJECT_REASON 키 수: ${keys.size}`)
     const a = src.indexOf('// ---------- 가격 sanity')
     const b = src.indexOf('// ---------- 결과')
     assert.ok(a > 0 && b > a, '절 경계를 찾지 못했다')
@@ -32718,7 +32718,7 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
 // 자식 프로세스로 돌리고 **exit code ≠ 0** 을 단언한다(대조군 = 고치지 않은 사본 exit 0 · 러너가 망가지면 대조군이 잡는다).
 // 시나리오형(재배치·마지막 게이트·수집)은 같은 판정 함수가 변이 결과에서 던지는지를 잰다.
 // ---------------------------------------------------------------------------
-console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 게이트 · 장후 패스 (G-L1-1 ~ G-L1-15)')
+console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 게이트 · 장후 패스 (G-L1-1 ~ G-L1-15 · G-L1-17)')
 {
   const L1M = await import('../engine/leaderL1.mjs')
   const L1S = await import('./leader-l1.mjs')
@@ -33339,6 +33339,56 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     const m = l1Mutant(applyRel, [["  return empty && (c.capitalBucket === 'core' || (c.capitalBucket === 'satellite' && c.strategyKey === LEADER_L1_KEY))", "  return empty && (c.capitalBucket === 'core' || c.capitalBucket === 'satellite')"]])
     try {
       assert.throws(() => l1AssertEmptyTp(m.file), '역주입 "술어를 키 무관으로" 를 잡지 못했다')
+    } finally {
+      rmSync(m.dir, { recursive: true, force: true })
+    }
+  })
+
+  // ── G-L1-17 R8-3 기준가 대조 ──
+  function l1PropRef({ assert, M }) {
+    const c = (ref) => ({ strategyKey: M.LEADER_L1_KEY, leader: { rank: 1, ref } })
+    const q = { open: 60_000, price: 60_500 }
+    assert.equal(M.leaderRefViolation(c(60_000), q), null, 'ref === open 인데 위반')
+    for (const [label, cand] of [['1원 위', c(60_001)], ['1원 아래', c(59_999)], ['문자열', c('60000')], ['null', c(null)], ['ref 누락', { leader: { rank: 1 } }], ['leader 누락', {}]]) {
+      const v = M.leaderRefViolation(cand, q)
+      assert.equal(typeof v, 'string', `${label}: 위반이 아니다`)
+      assert.match(v, /^주도주 L1 기준가 ≠ 당일 시가 \(ref=.* · open=60000\)$/, `${label}: 문구`)
+    }
+    assert.equal(typeof M.leaderRefViolation({ leader: {} }, {}), 'string', '둘 다 누락을 통과로 접었다')
+  }
+  function l1PropRefWiring({ assert }) {
+    // APPLY·readFileSync 는 자식 러너가 extra 로 주입한다(대상 파일 = 원본 또는 변이 사본).
+    const src = readFileSync(APPLY, 'utf8').replace(/\r\n/g, '\n')
+    const a = src.indexOf('// ---------- 가격 sanity')
+    const b = src.indexOf('// ---------- 예수금', a)
+    assert.ok(a > 0 && b > a, '가격 sanity 블록 앵커를 찾지 못했다')
+    const blk = src.slice(a, b)
+    assert.equal((blk.match(/leaderRefViolation\(/g) ?? []).length, 1, 'leaderRefViolation( 호출은 블록 안 정확히 1회')
+    assert.equal((src.match(/leaderRefViolation\(/g) ?? []).length, 1, '블록 밖 호출이 있다')
+    assert.equal((blk.match(/getPriceRetryOnce\(/g) ?? []).length, 1, 'getPriceRetryOnce( 호출 수가 바뀌었다(KIS +0 잠금)')
+    const at = ['if (!quoteIsLive(q)) {', 'if (c.strategyKey === LEADER_L1_KEY) {', 'leaderRefViolation(c, q)', 'if (!priceIsSane(q.price, q.previousClose)) {'].map((x) => blk.indexOf(x))
+    assert.ok(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1])), `순서(quoteIsLive → L1 조건 → 호출 → priceIsSane): ${at}`)
+    assert.ok(!blk.slice(at[1], at[2]).includes('}'), 'L1 조건 블록 밖에서 호출한다')
+    assert.ok(blk.slice(at[2], at[3]).includes("push(`candidates[${i}].leader.ref`, v, 'LEADER_REF_MISMATCH')"), '위반 push·사유 코드가 다르다')
+  }
+
+  check('G-L1-17 R8-3 기준가 대조 — ref === open → null · 1원 · 문자열 · null · 누락 → 위반 · 배선(가격 sanity 블록 · quoteIsLive 뒤 · priceIsSane 앞 · L1 조건 아래 1회 · getPriceRetryOnce 1 · LEADER_REF_MISMATCH) (역주입: return null · 호출 줄 삭제 · == · 허용오차)', () => {
+    l1PropRef({ assert, M: L1M })
+    const fnSig = 'export function leaderRefViolation(c, q) {\n'
+    const cmp = 'c?.leader?.ref === q.open) return null'
+    l1Inject(l1PropRef, 'engine/leaderL1.mjs', [
+      ['ⓐ return null', [[fnSig, `${fnSig}  return null\n`]]],
+      ['ⓒ == 로 완화', [[cmp, 'c?.leader?.ref == q.open) return null']]],
+      ['ⓒ 허용오차 1원', [[cmp, 'Math.abs(c?.leader?.ref - q.open) <= 1) return null']]],
+    ])
+    const applyRel = 'scripts/apply-plan.mjs'
+    const wiring = (file) => l1Prop(l1PropRefWiring, l1Url('engine/leaderL1.mjs'), `import { readFileSync } from 'node:fs'\nconst APPLY = ${JSON.stringify(file)}`)
+    const ctl = wiring(join(REPO_ROOT_PATH, applyRel))
+    assert.equal(ctl.status, 0, `배선 검사 실패:\n${ctl.out.slice(-1500)}`)
+    const m = l1Mutant(applyRel, [['        const v = leaderRefViolation(c, q)\n', '']])
+    try {
+      const r = wiring(m.file)
+      assert.notEqual(r.status, 0, `역주입 "ⓑ 호출 줄 삭제" 를 잡지 못했다(exit ${r.status})`)
     } finally {
       rmSync(m.dir, { recursive: true, force: true })
     }

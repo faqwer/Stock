@@ -406,7 +406,7 @@ export function planLeaderCandidate({ ticker, name, market, open, previousClose,
 
 /**
  * R8-2 — L1 후보 1건을 판정 파일과 대조한다(위반 문구 목록 · 빈 배열 = 통과). 문서는 `checkJudgment` 를 지난 것.
- * 손 초안이 키만 달아 빈 익절·고정 손절 예외를 얻는 길을 닫는다(D9 · `Y-6` 결). `ref` 자체는 KIS 시가라 대조하지 않는다.
+ * 손 초안이 키만 달아 빈 익절·고정 손절 예외를 얻는 길을 닫는다(D9 · `Y-6` 결). `ref` 자체의 KIS 대조는 `leaderRefViolation`(R8-3).
  */
 export function leaderCandidateViolations(c, doc, asOfDate) {
   const out = []
@@ -439,6 +439,18 @@ export function leaderCandidateViolations(c, doc, asOfDate) {
   if (e?.minPrice !== want.minPrice) out.push(`entry.minPrice ${e?.minPrice} ≠ 재산출 ${want.minPrice}`)
   if (e?.maxPrice !== want.maxPrice) out.push(`entry.maxPrice ${e?.maxPrice} ≠ 재산출 ${want.maxPrice}`)
   return out
+}
+
+/**
+ * R8-3 — L1 기준가(`leader.ref`)가 KIS 당일 시가(`q.open`)와 같은지(null = 통과 · 아니면 위반 문구).
+ * R8-2 는 손절·하한·상한을 `ref` 로 다시 내 대조할 뿐이라, 지어낸 `ref` 와 그 `ref` 로 낸 선은 서로 맞는다 —
+ * 그래서 `ref` 자체를 시가와 잰다. 정확 일치: 시가는 단일가로 한 번 정해지면 그날 바뀌지 않고 build-plan 이
+ * 같은 조회의 `q.open` 을 그대로 `ref` 에 넣는다(R7-5). ⛔ 허용오차·`==`·Number() 세탁 금지(가격 추측 금지).
+ */
+export function leaderRefViolation(c, q) {
+  // typeof 가드 — 둘 다 누락(undefined === undefined)을 통과로 접지 않는다.
+  if (typeof q?.open === 'number' && c?.leader?.ref === q.open) return null
+  return `주도주 L1 기준가 ≠ 당일 시가 (ref=${c?.leader?.ref} · open=${q?.open})`
 }
 
 // ---------------------------------------------------------------------------
