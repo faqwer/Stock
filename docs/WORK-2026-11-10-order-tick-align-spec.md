@@ -1,0 +1,171 @@
+# 스펙: DP — 데몬 지정가 주문 직전 호가 재정렬 (결정론 스펙)
+
+> 상태: **사용자 판정 완료 — 구현 대기**(2026-11-10 · Q1~Q5 확정 · §2) · 다음 = `trading-engineer` 구현 → `code-reviewer` → 두 PC 같은 날 배포.
+> 후보 ID: **`DP`**(가칭 — 백로그 등록 시 확정 · `DO` 는 KRX 키 배너가 썼다).
+> 선행: `783a011` — `engine/pricing.mjs::tickSize` 를 2023-01-25 KRX 통일 표로 교정(KOSDAQ 20만+ 500원 · 50만+ 1,000원).
+> 범위: `engine/risk.mjs` 순수 함수 2곳 + 게이트. 상태 스키마 변경 없음 · 마이그레이션 없음 · KIS 호출 증가 0 · LLM 0. `paper`·`live` 공통 코드지만 `live` 전환 승인과 무관(운영규칙 5). 투자 자문 아님.
+
+---
+
+## 0. 실측으로 확인한 전제 (요청 배경과 다른 것 포함)
+
+| # | 배경의 전제 | 코드 실측 | 영향 |
+|---|---|---|---|
+| P1 | 지정가 전송 직전 정렬 0회 | ✅ `risk.mjs:226·236`(익절 `tp.price` 그대로) · `:420·430`(진입 `split1.price` 그대로) → `executor.mjs:140-145` `args.price = signal.price` → `kis/order.mjs:71` `ORD_UNPR: String(price)`. `engine/` 의 `pricing.mjs` import 는 `leaderL1.mjs:15` 하나 | 정렬 지점 신설 필요 |
+| P2 | 지정가 = 익절·진입뿐 | ✅ `sell()` 헬퍼(`risk.mjs:462`)를 `market:false` 로 부르는 곳은 익절 2곳뿐 · 손절·트레일링·일일손실·EOD·재조정 매도는 `market:true`. `executeSignal` 호출부는 `daemon.mjs:1047`(진입)·`:1571`(매도) 둘뿐 · `scripts/`·`gui/main` 의 주문 경로 0 | 정렬 대상 = 신호 3종(익절 1·2차 · 진입 지정가) |
+| P3 | **비적합 익절가 3회 거부 → `isSellBlocked` 가 손절까지 억제** | ⚠️ **부분적으로만 참.** 익절 시그널은 `patch`(`filled:true`)를 **주문 전에** 저장한다(`daemon.mjs:1319-1330` — patch 적용 후 `executeSellSignal`). 거부돼도 그 단계는 소비돼 재시도되지 않는다 → **익절 거부만으로는 포지션당 최대 2회**(1차·2차)만 스트릭에 쌓인다. 스트릭은 성공 시에만 지워지고 시간 감쇠가 없으므로(`:1594`·`:1752`) **그 뒤 손절 시장가가 일시 장애로 1회만 실패해도 3회 → 60초 억제**다(익절 거부가 없었다면 3회 실패가 필요). 손절을 **직접** 막지는 않고 **억제 문턱을 3 → 1 로 낮춘다** | 위험은 실재하나 1차 위험이 아니다 |
+| P4 | (배경에 없음) | ❗ **진짜 1차 피해는 익절의 조용한 소멸이다.** 1차 익절 거부 시 `filled:true` + 트레일링 **활성화**(`risk.mjs:235`)까지 저장 → 실제로는 1주도 안 팔았는데 포지션은 "1차 익절 완료" 상태로 남는다. 2차도 같다 → 익절선 0 · 텔레그램 0(경보는 3회째부터 · `daemon.mjs:1755`) | 이 스펙이 원인(비적합가)을 제거한다 · 선반영 구조 자체는 비범위 → 후보 `DQ`(§2 Q5) |
+| P5 | (배경에 없음) | ❗ **진입 거부는 상한 없이 반복된다.** 진입 `catch`(`daemon.mjs:1154-1170`)는 계좌 단위 거부만 래치하고, 포지션을 만들지 않으므로 트리거가 유지되는 동안 **관심 tick(약 60초)마다 같은 비적합가로 재주문**한다 — 백로그 `BP` 의 *"약 40건"* 과 같은 패턴. 매수라 손실 위험은 없고 KIS 주문 호출을 태운다 | 정렬이 이 루프의 원인도 지운다 → KIS 호출은 오히려 **감소** |
+| P6 | 재배치가 익절을 일부만 재정렬 | ✅ `rollover-lines.mjs:471-497·524-` — **1차 익절만**, 그것도 미체결·유효 분기에서만 `ceilToTick` 으로 다시 쓴다. **2차 익절은 재배치가 한 번도 쓰지 않는다** → 옛 빌드가 만든 KOSDAQ 20만+ 포지션의 2차 익절은 **영원히 옛 100원 단위**로 남는다 | 저장값 교정에 기대지 말고 전송 시점 정렬이 필요하다 |
+| P7 | `market` 미상 처리 필요 | ✅ **대상 소멸.** `783a011` 이후 `tickSize` 는 `market` 인자를 판정에 쓰지 않는다(`pricing.mjs:19-20`). 시장 미상·오라벨이 정렬값을 바꾸지 않는다 | 미상 분기 불필요 |
+| P8 | `apply-plan` 호가 미검사 | ✅ `scripts/apply-plan.mjs` 에 호가 판정 0건. 단 정례 계획은 `build-plan.mjs:270·348-354` 가 이미 전부 정렬해 낸다(같은 날 같은 빌드면 비적합가가 생기지 않는다) | 비적합 계획의 원천 = 옛 빌드·LLM 수동 계획·손편집뿐 → §2 Q3 |
+| P9 | KIS 가 비적합가를 거부한다 | ⚠️ **미실측** — `pricing.mjs:15` 주석의 서술. 이 스펙은 거부·자동보정 어느 쪽이든 무해하다(정렬된 가격은 둘 다에서 같은 결과) — 전제가 틀려도 스펙이 틀리지 않는다 | 실측 선행 불필요 |
+| P10 | 미확정 매칭 | ❗ `executor.mjs:581` — 타임아웃 pending 의 KIS 체결 매칭이 **`e.orderPrice !== po.price` 면 실패**한다. `po.price` = `signal.price`(`:178`). 즉 **신호의 가격 = KIS 로 나간 가격**이 깨지면 미확정 주문이 매칭되지 않아 180초 상한까지 그 종목 손절이 멈춘다 | 정렬 위치 결정의 핵심 근거(§2 Q1) |
+
+실보유 영향 건수(옛 빌드가 만든 KOSDAQ 20만+ 보유)는 이 환경에 `state/` 가 없어 **측정 불가** — 운영 PC 에서 배포 전 확인(§7-1).
+
+---
+
+## 1. 목적
+
+데몬이 KIS 로 보내는 지정가(익절·진입)를 `engine/pricing.mjs` 1벌로 호가 단위에 맞춰, 비적합가 거부로 인한 익절 소멸·진입 재주문 루프·매도 실패 스트릭 선적재를 없앤다.
+
+---
+
+## 2. 확정 조항 (2026-11-10 사용자 판정 · Q1~Q5 전부 ⓐ) — ⛔ 재추론 금지
+
+**Q1 — 정렬 위치 = 신호 생성부.** `risk.mjs` 의 `sell()` 헬퍼와 `evaluateEntry` 의 `orderPrice` 에서 정렬한다. 근거: 신호 `price` 가 처음부터 정렬값이라 수량 산정·현금 게이트·`trades.jsonl`·pending·미확정 매칭(P10)·낙관 `avgPrice`·텔레그램이 전부 같은 값이 된다. ⛔ `executor.mjs`·`kis/order.mjs` 에서 정렬하지 마라 — `order.mjs` 에서 정렬하면 `pending.price ≠ KIS orderPrice` 로 미확정 매칭이 실패해 그 종목 손절이 최대 180초 멈춘다. `risk.mjs` → `pricing.mjs` 는 순수 → 순수 import 라 `risk.mjs:4` 계약을 깨지 않는다.
+
+**Q2 — 방향 = 트리거 보장 방향: 익절 매도 올림 · `BREAKOUT` 매수 올림 · `LIMIT_ON_DIP` 매수 내림.** 근거: 시장 현재가는 언제나 호가 격자 위에 있어 `현재가 ≥ tp ⇒ 현재가 ≥ ceil(tp)` · `현재가 ≥ trigger ⇒ 현재가 ≥ ceil(split)` · `현재가 ≤ split ⇒ 현재가 ≤ floor(split)` — 세 경우 모두 정렬가가 즉시 체결 가능하고 불리한 가격이 0이다(G-DP2 가 잰다). 돌파 올림은 ⑤ §8.2 "진입 기준가는 올림"과 같은 결이다. 밴드 경계는 상위 밴드 단위의 배수라 경계를 넘는 정렬도 적합가다(`783a011` 게이트).
+
+**Q3 — `apply-plan` 에 호가 검사를 넣지 않는다.** 근거: 데몬 정렬이 전송 지점의 소유자이고, 정례 계획은 `build-plan` 이 이미 정렬한다(P8). 거부로 두면 L4 규약상 계획 전체 exit 1 = 결정론적으로 고칠 수 있는 결함에 그날 신규 진입 전부를 지불한다. 손절선 비적합은 시장가라 무해.
+
+**Q4 — 전송값만 정렬 · 저장값 무접촉.** 근거: 트리거 비교 `현재가 ≥ tp.price` 는 격자 성질로 `현재가 ≥ ceil(tp)` 와 동치라 저장값이 비적합이어도 판정이 같다. ⛔ 데몬에 익절선 쓰기 경로를 만들지 마라(라인 변경 소유자는 재배치 하나). 표시 익절가가 주문가와 최대 1틱 다를 수 있음은 수용(텔레그램 주문 알림은 실제 전송가를 싣는다).
+
+**Q5 — 익절 `filled` 선반영(P4)은 비범위 → 백로그 후보 `DQ`.** 근거: 되돌림은 익절 재시도를 만들고 재시도는 매도 실패 스트릭을 다시 채워 손절 억제 문턱(P3)을 건드린다 — 따로 설계할 트레이드오프다. `msg_cd` 미실측(백로그 `BP` 와 같은 선결). 이 스펙은 거부 원인 중 비적합 호가만 제거한다.
+
+---
+
+## 3. 변경 대상
+
+- `engine/risk.mjs` — `import { ceilToTick, floorToTick } from './pricing.mjs'` · `sell()` 헬퍼의 지정가 정렬 · `evaluateEntry` 의 `orderPrice` 정렬 · 신호에 기록 전용 필드 1개.
+- `engine/daemon.mjs` — 주문 전송 로그 2곳(`:1128`·`:1624`)에 정렬 전 가격 병기(값이 다를 때만). **판정·제어 흐름 변경 0.**
+- `scripts/test-gate.mjs` — G-DP1~G-DP5.
+- 무변경: `engine/executor.mjs` · `engine/kis/order.mjs` · `engine/pricing.mjs` · `scripts/apply-plan.mjs` · `scripts/rollover-lines.mjs` · `state/*` 스키마 · 미러 · GUI · 웹.
+
+---
+
+## 4. 규칙 (§2 확정 조항 Q1~Q4 의 구현)
+
+**R1 — 원천.** 호가 단위·올림·내림은 `engine/pricing.mjs` 의 `tickSize`·`ceilToTick`·`floorToTick` 만 쓴다. ⛔ `risk.mjs`·`executor.mjs`·`order.mjs` 에 호가 표·밴드 리터럴 사본 금지. `market` 인자는 포지션·후보의 `market` 을 그대로 넘긴다(판정 무관 · 시그니처 유지).
+
+**R2 — 익절 매도(`sell()` 헬퍼, `market === false`).**
+1. `aligned = ceilToTick(price, position.market)`.
+2. `aligned` 가 유한한 양수가 아니면 → `sell()` 은 `null` 을 반환한다.
+3. `evaluateHolding` 의 익절 분기(2차·1차)는 `sell()` 이 `null` 이면 **시그널과 patch 모두 `null`** 로 다음 분기로 진행한다(=그 익절 단계를 소비하지 않는다 · 트레일링 활성화도 하지 않는다).
+4. 시그널 `price = aligned`.
+5. `market === true` 경로(손절·트레일링·일일손실·EOD·재조정)는 **무접촉** — `price: null` 그대로 · 정렬 함수 호출 0.
+
+**R3 — 진입 매수(`evaluateEntry`, `mode !== 'MARKET_OPEN'`).** 트리거 판정(`:414-418`)은 **원래 값**(`split1.price`·`triggerPrice`)으로 현행 그대로 한 뒤:
+1. `BREAKOUT` → `orderPrice = ceilToTick(split1.price, candidate.market)`.
+2. `LIMIT_ON_DIP` → `orderPrice = floorToTick(split1.price, candidate.market)`.
+3. `orderPrice` 가 유한한 양수가 아니면 → `null`(진입 없음).
+4. `orderPrice` 에 `maxPrice`·`minPrice` 재검사를 **두지 않는다** — 현재가가 격자 위라 돌파는 `ceil(split) ≤ 현재가 ≤ maxPrice`, 눌림은 `minPrice ≤ 현재가 ≤ floor(split)` 가 기존 검사(`:405·412`)에서 이미 성립한다(도달 불가 분기 · YAGNI). I4 는 G-DP2 가 성질로 잰다.
+5. 수량은 **정렬된** `orderPrice` 로 계산한다(`:421` — 재조정 매수 `rebalanceQty` 는 현행 그대로 수량 불변).
+6. 시그널 `price = orderPrice`. `MARKET_OPEN` 은 무접촉(`price: null` · `refPrice` 현행).
+
+**R4 — 기록.** 정렬값 ≠ 원래 값이면 시그널에 기록 전용 `unalignedPrice: <원래 값>` 를 싣는다(같으면 키 없음). 판정·`executor`·`trades.jsonl` 스키마는 이 필드를 읽지 않는다. 데몬은 주문 전송 로그 1줄에 `(호가 정렬 <원래>→<정렬>)` 를 덧붙인다 — **주문 1건당 1줄**이라 폭주가 없다. ⛔ 텔레그램 신규 발송 금지(손절 경보와 같은 채널 · 기존 주문 알림이 이미 실제 전송가를 싣는다).
+
+**R5 — 저장값 무접촉.** 데몬은 `stopLoss`·`takeProfit[].price`·`entry.*` 를 정렬 목적으로 쓰지 않는다. 포지션 신규 생성 시 `avgPrice`(낙관값)는 `sig.price`(=정렬값)를 현행대로 쓴다 — 전송가와 같다.
+
+**R6 — 우선순위 불변.** `evaluateHolding` 의 판정 순서 손절 → 트레일링 → 2차 익절 → 1차 익절(§6.1)을 바꾸지 않는다. R2-3 의 `null` 진행은 익절 분기 **안**의 일이라 손절·트레일링보다 뒤다.
+
+---
+
+## 5. 불변식
+
+- I1 손절·트레일링·일일손실·EOD·재조정 매도는 시장가 그대로 — 이 스펙은 그 경로에 0줄이다.
+- I2 KIS 로 나가는 지정가 = 신호 `price` = pending `price` = `trades.jsonl` `price` (P10 미확정 매칭 보존).
+- I3 익절 지정가 ≤ 트리거 시점 현재가 · 돌파 매수 지정가 ≤ 현재가 · 눌림 매수 지정가 ≥ 현재가(=즉시 체결 가능 · §2 Q2 성질).
+- I4 눌림 매수 지정가 ≤ 계획 `split1.price` · 모든 매수 지정가 ≤ `maxPrice`(유한할 때).
+- I5 정렬 불가(비유한·비양수) 익절은 단계를 소비하지 않는다 — 매도 실패 스트릭에 0 기여.
+- I6 호가 원천은 `pricing.mjs` 1벌.
+
+---
+
+## 6. 게이트 (exit code 판정 · 값 단언 + 소스 grep 병행)
+
+**G-DP1 값.** 픽스처 KOSDAQ 포지션(평단 205,000 · 손절 198,000 · 익절1 213,400 · 익절2 221,300 — 옛 100원 단위):
+- ⓐ 현재가 213,500 → `TAKE_PROFIT_1` · `price === 213_500` · `unalignedPrice === 213_400`.
+- ⓑ 현재가 221,500(익절1 filled) → `TAKE_PROFIT_2` · `price === 221_500`.
+- ⓒ 이미 적합한 값(KOSPI 익절 83,200 · 현재가 83,200) → `price === 83_200` · `unalignedPrice` 키 없음.
+- ⓓ 익절가 `0`·`NaN` · 현재가 > 손절 → `{ signal: null, patch: null }`(트레일링 미활성). 같은 포지션 현재가 ≤ 손절 → `STOP_LOSS` · `market === true` · `price === null`.
+- ⓔ 진입 `BREAKOUT` split·trigger 213,400 · maxPrice 215,600 · 현재가 213,500 → `price === 213_500` · `qty === floor(budget/213_500)`.
+- ⓕ 진입 `LIMIT_ON_DIP` split 213,400 · 현재가 213,000 → `price === 213_000`.
+- ⓖ `MARKET_OPEN` → `price === null` · `refPrice === 현재가`(현행).
+
+**G-DP2 성질.** 7개 밴드 전체에서 결정론적 표본(밴드당 경계 ±1틱·중앙·무작위 고정 시드 ≥ 50)으로:
+- 익절: 트리거된 모든 경우 `price % tickSize(price) === 0` && `price <= 현재가`.
+- 돌파: `price % tickSize(price) === 0` && `price <= 현재가` && `price >= split1.price` && `price <= maxPrice`.
+- 눌림: `price % tickSize(price) === 0` && `price >= 현재가` && `price <= split1.price` && `price >= minPrice`.
+(현재가 표본은 격자 위 값만 — `pricing.mjs` 로 생성.)
+
+**G-DP3 배선 grep.**
+- `engine/risk.mjs` 에 `from './pricing.mjs'` 1건 · `ceilToTick(` 이 `sell(` 본문과 `evaluateEntry` 본문에 각 ≥1(함수 경계는 진짜 줄바꿈 구분자로 자른다 — CLAUDE.md 게이트 규약).
+- `engine/executor.mjs`·`engine/kis/order.mjs` 에 `tickSize`·`ceilToTick`·`floorToTick`·`pricing.mjs` **0건**(정렬 소유자 1곳 · §2 Q1 의 금지 조항 잠금).
+- `engine/risk.mjs` 에 밴드 리터럴(`200000`·`200_000`·`500000`·`500_000`) 0건(R1 사본 금지).
+
+**G-DP4 I2 일치.** 정렬이 일어난 진입·익절 시그널을 `executeSignal(sig, { dryRun: true })` 에 넣어 `pending.price === sig.price` 및 반환 `trade.price === sig.price`(드라이런 trades 는 임시 `STOCK_ROOT`).
+
+**G-DP5 역주입(subprocess · exit code ≠ 0 이어야 통과).** `risk.mjs` 사본을 임시 디렉터리에 두고(같은 디렉터리에 `pricing.mjs`·`state.mjs` 등 의존 사본) 다음을 각각 주입해 G-DP1·G-DP2 단언 스크립트가 **실패**하는지 확인:
+- ⓐ `sell()` 의 정렬 제거(원래 `price` 반환) → G-DP1ⓐ 실패.
+- ⓑ 익절 `ceilToTick` → `floorToTick` → G-DP1ⓐ 의 `213_500` 단언 실패(성질 `price <= 현재가` 는 내림도 통과하므로 값 단언이 잡는다).
+- ⓒ `LIMIT_ON_DIP` 를 `ceilToTick` 으로 → G-DP2 `price <= split1.price` 실패.
+- ⓓ R2-3 의 `null` 진행 제거(무효 익절가로 patch 반환) → G-DP1ⓓ 실패.
+각 주입은 앵커 문자열 존재를 먼저 단언한다(앵커 미발견 = 게이트 실패 · `G-D62` 유형 방지).
+
+**기존 게이트 영향.** 비적합 픽스처로 `sig.price === split1.price`·`=== tp.price` 를 단언하던 곳이 있으면 **픽스처를 적합가로 고친다** — ⛔ 단언을 완화하지 않는다. Linux O-3 1건 외 ❌ 0이 기준선.
+
+---
+
+## 7. 배포·검증
+
+1. 운영 PC 에서 배포 전 확인(읽기 전용): `state/positions.json` 의 보유 중 `takeProfit[].price % tickSize(price) !== 0` 인 건수 — 0이면 이 스펙은 예방, ≥1이면 그 종목은 배포 당일부터 정렬가로 익절된다(§0 P6 의 2차 익절 포함).
+2. 검증: `node scripts/test-gate.mjs`(선행 빌드는 `docs/COMMANDS.md`) · `node --env-file=.env engine/daemon.mjs --dry-run` 장중 1회 — 정렬 발생 시 로그 `(호가 정렬 …→…)` 와 `trades`·pending 가격 일치 확인.
+3. **두 PC 같은 날 배포 · 장후(15:40 이후) ~ 익일 08:55 전.** 옛 빌드 데몬은 계속 비적합가를 보낸다(설치본·개발 리포 둘 다 이 빌드여야 한다 — 계좌 잠금상 데몬은 하나지만 어느 쪽이 뜰지 모른다).
+4. 스키마·마이그레이션·`ensureLocalSeed` 백필 없음(키 집합 불변).
+
+---
+
+## 8. 토큰·비용 영향
+
+- LLM 호출: **+0회/일**(순수 산술).
+- KIS 호출: **+0** — 정렬은 메모리 연산이고 시세·주문 횟수를 늘리지 않는다. 오히려 비적합 진입가의 관심 tick 재주문 루프(P5)가 사라져 **감소**.
+- 인프라·의존성 추가 0. 제0원칙 승인 대상 아님.
+
+---
+
+## 9. 배정
+
+| 작업 | 담당 에이전트 |
+|------|---------------|
+| R1~R6 구현 · G-DP1~5 · 기존 게이트 픽스처 정리 · 드라이런 | trading-engineer |
+| 구현 리뷰(`order:`·`stoploss:`·`money:` 축 · I2 일치) | code-reviewer |
+| 커밋·배포(사용자 요청 시 · 두 PC 같은 날) | git-release-manager |
+| 대시보드 | 해당 없음(§2 Q4 — 표시 변경 0) |
+
+---
+
+## 10. 비범위
+
+- 익절 `filled` 선반영 · 전송 실패 시 되돌림(§2 Q5 → 백로그 후보 `DQ`).
+- 매도 실패 스트릭의 거부 사유 구분·시간 감쇠(`msg_cd` 미실측 · 백로그 `BP` 와 같은 선결).
+- 저장된 익절·손절가의 교정(§2 Q4) · 재배치의 2차 익절 재정렬.
+- `apply-plan` 호가 검사(§2 Q3).
+- 진입 거부 재주문 루프의 일반 상한(종목 단위 거부 래치) — 원인 하나(비적합가)만 제거한다.
+- KIS 의 비적합가 응답 실측(P9 — 결과와 무관).
+- 손절선 정렬(시장가라 무해).
+
+---
+
+> 면책: 이 문서는 모의투자 시스템의 기술 스펙이며 투자 자문이 아니다. 모의 성과는 실거래를 보장하지 않는다.
