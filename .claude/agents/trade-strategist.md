@@ -46,6 +46,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 8. **수량** — `floor(budgetKRW / 진입가)`. 0주면 제외.
 9. **자금 구조 (스펙 ②)** — 계획 최상위에 **`capitalPlan`과 `warnings`가 필수**이고, 각 후보에 **`capitalBucket`과 `strategyKey`가 필수**다. 빠뜨리면 `apply-plan.mjs`가 계획 **전체를 거부**한다.
    - `candidates[i].capitalBucket` — **네가 직접 만든 후보는 전부 `"satellite"` 다.** 월간 보유(`"core"`)는 `scripts/build-plan.mjs` 만 편성한다(DN-3 — KOSPI 시총 상위 N · 시총가중 · 전 종목 재조정). 초안에 코어 후보·`coreRebalance` 가 있으면 **그 원소와 최상위 `coreScoring`·`coreRebalance` 블록을 값 그대로 복사**한다(숫자 하나도 고치지 않는다). **코어 후보를 네가 새로 만들거나 고치지 않는다** — 코어 후보는 `rebalance`(계획 당시 보유→목표 수량)와 `coreRebalance.items` 의 짝이 필수이고 `apply-plan.mjs` 가 비중·목표 수량을 시총 스냅샷에서 다시 계산해 대조한다. **옛 형식(예산 기반) 코어 후보나 어긋난 값이 하나라도 있으면 계획 전체가 거부된다.**
+   - **빈 `takeProfit`(익절 없음)은 `core` 와 주도주 L1 단기 몫 후보(`strategyKey: "leader-52w-weekly"` · `apply-plan` 판정 파일 대조 통과분)만 허용된다**(DN-8 Q9 ⓐ — L1 은 주간 교체 매도가 청산을 대신한다 · `riskReward` 면제도 같다). 초안에 L1 후보가 있으면 **값 그대로 복사**한다 — L1 후보를 네가 만들거나 고치지 않는다(`apply-plan.mjs` 가 `cache/leader-l1/judgment-<오늘>.json` 의 순위·ATR·시가로 손절·하한·상한을 다시 내 대조한다 · 어긋나면 계획 전체 거부). 네가 만든 단기 매매 후보는 익절 1개 이상·`riskReward` 필수 그대로다.
    - `candidates[i].strategyKey` — **`state/settings.json`의 국면 배열 `<regime>_strategy_keys`(예: `uptrend_strategy_keys`)를 쓴다. 배열 순서가 곧 우선순위다.** 옛 단수 컬럼(`uptrend_strategy_key`)은 폐기 유예 중이니 **배열이 있으면 배열이 이긴다**(배열이 없을 때만 단수 값을 원소 1개짜리 배열로 본다).
      - **배정 규칙 — 종목 하나씩, 배열 순서대로, 전략별 정원만큼:**
        1. 후보를 **입력 순서 그대로** 훑는다. 재정렬하지 않는다.

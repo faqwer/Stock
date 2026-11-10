@@ -62,6 +62,8 @@ import {
 import { DART_LINE_MARKER, disclosureLine, fetchDisclosureFlags, isDartFailure, statusMarker } from './dart-disclosures.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { ensureLocalSeed } from './seed-strategies.mjs'
+import { LEADER_L1_KEY, leaderInputsFrom, planLeaderCandidate } from '../engine/leaderL1.mjs'
+import { cachePath } from '../engine/paths.mjs'
 
 // ---------------------------------------------------------------------------
 // 배제 게이트 (WORK-2026-08-06 §2.3) — 좋은 종목을 고르는 게 아니라 위험을 뺀다
@@ -1175,6 +1177,32 @@ export async function fillSatellites(inputs, activeStrategies, regimeName, skipp
 }
 
 /**
+ * DN-8 R7-3 — 단기 매매 두 입력 흐름. 주도주 L1 입력(판정 파일)은 **L1 항목만**, 1단계 입력은 **L1 을 뺀 목록**으로 돈다.
+ * ⛔ 한 목록으로 합치지 마라 — 규칙 없는 사용자 정의 전략(fail-open · `G-D13`)이 앞에 있으면 L1 종목을 가져간다.
+ * 순서(D7) = 매핑 배열에서 L1 이 첫 원소면 L1 먼저, 아니면 나중(끝에 붙이면 기존 전략 동작 0 변화).
+ * 두 번째 흐름의 슬롯 = `slots − 첫 흐름 채택 수`(국면 단기 슬롯 공유) · 전략 정원은 각 흐름이 `strategyCapacity` 로 따로 소진한다.
+ * 두 번째 흐름은 첫 흐름이 담은 티커를 뺀다(같은 종목이 두 후보로 예산을 이중으로 받지 않게 · 기록은 `STRATEGY_UNASSIGNED`).
+ */
+export async function fillSatelliteFlows({ leaderInputs, stage1Inputs, activeStrategies, regimeName, skipped, reasons, heldByKey, slots, tryPlan }) {
+  const list = Array.isArray(activeStrategies) ? activeStrategies : []
+  const l1 = [list.filter((x) => x.key === LEADER_L1_KEY), leaderInputs ?? []]
+  const rest = [list.filter((x) => x.key !== LEADER_L1_KEY), stage1Inputs ?? []]
+  const flows = list[0]?.key === LEADER_L1_KEY ? [l1, rest] : [rest, l1]
+  const out = []
+  for (const [strategiesOfFlow, inputs] of flows) {
+    if (inputs.length === 0) continue
+    const fresh = []
+    for (const c of inputs) {
+      if (out.some((o) => String(o.ticker) === String(c?.ticker))) {
+        pushSkip(skipped, reasons, 'STRATEGY_UNASSIGNED', `${c?.ticker ?? ''} 같은 계획에 다른 전략 후보로 이미 담김`)
+      } else fresh.push(c)
+    }
+    out.push(...(await fillSatellites(fresh, strategiesOfFlow, regimeName, skipped, reasons, heldByKey, slots - out.length, tryPlan)))
+  }
+  return out
+}
+
+/**
  * 활성 전략별 단기 매매 보유 수 (CL R3-1·R3-4). stderr 진단만 낸다(계획 파일·텔레그램 아님).
  * `strategies` 가 객체가 아니면 빈 맵 — 그때는 활성 전략도 0개다(`resolveActiveStrategies`).
  */
@@ -1735,9 +1763,24 @@ async function main() {
   //      ★ CL R3 — 전략 정원은 **보유 포함**이다. 계수는 이 계획의 파티션(`positionsPath(dryRun)`) 보유만.
   const heldByKey = strategyHeldByKey(holdings, activeStrategies, strategies)
   const satelliteInputs = satelliteInputsOf(inputs, held, priced, skipped, reasons)
+  // DN-8 R7-2 — 주도주 L1 입력(판정 파일 · 활성 전략에 L1 이 있을 때만). 없음·손상·LEAD_ON 거짓 = 입력 0 + stderr 1줄(계획을 막지 않는다).
+  let leaderRaw = []
+  if (activeStrategies.some((x) => x.key === LEADER_L1_KEY)) {
+    let r
+    try {
+      const doc = readJSON(cachePath('leader-l1', `judgment-${today}.json`))
+      r = doc === null ? { inputs: [], reason: '오늘 체결 판정 파일 없음(판정일 다음 거래일만 편입)' } : leaderInputsFrom(doc, today)
+    } catch (e) {
+      r = { inputs: [], reason: `판정 파일 판독 실패 (${e.name})` }
+    }
+    if (r.reason) process.stderr.write(`ℹ️ 주도주 L1 입력 0 — ${r.reason}\n`)
+    leaderRaw = r.inputs
+  }
+  const leaderInputs = satelliteInputsOf(leaderRaw, held, priced, skipped, reasons)
   // CQ R1 — 배정과 검사를 한 바퀴로 돈다(`fillSatellites`). 정원은 아래 검사를 **통과한** 후보만 차지한다.
   // BY R3 — 이 루프가 담는 **단기 매매 수**를 `satSlots` 로 자른다(앞서 담긴 코어는 자기 몫이라 세지 않는다).
-  const satellites = await fillSatellites(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots, async (c) => {
+  // DN-8 R7-3 — L1 입력과 1단계 입력은 별도 흐름이다(`fillSatelliteFlows` · 슬롯 공유 · D7 순서).
+  const satellites = await fillSatelliteFlows({ leaderInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan: async (c) => {
     const ticker = String(c.ticker ?? '')
 
     // 후보 K R4-2 — 맨 앞(시세 조회 전). null 반환 = 정원 미소비(CQ) → 뒤 후보가 자리를 받는다.
@@ -1780,6 +1823,52 @@ async function main() {
     //   CU — LW 계열 기준가는 `q.open`(위 `quoteIsLive` 통과분) 기준 원전 목표가다. 시가를 모르면
     //   `ENTRY_REF_MISSING` 으로 제외 — 추정식 폴백 금지(데몬이 같은 조건에서 그날 제외한다).
     const market = resolveMarket(q.status?.marketName)
+
+    // DN-8 R7-4 — 주도주 L1 갈래. 위 공시·세션·시세·시가·이상치·상태 게이트는 그대로 지났다. 여기서부터
+    //   `resolveEntryRef`·`planCandidate`·`applyDerivedLines`·`resolveIntradayTrigger` 대신 `planLeaderCandidate`(기준가 = 당일 시가 ·
+    //   2×ATR 고정 손절 · 익절 없음 Q9 ⓐ) → CS 선 검사 → 재무 D. null 반환 = 정원 미소비(CQ).
+    if (c.strategyKey === LEADER_L1_KEY) {
+      const ind = c.indicators ?? {}
+      const r = planLeaderCandidate({
+        ticker,
+        name: c.name,
+        market,
+        open: q.open,
+        previousClose: q.previousClose,
+        atr20: ind.atr20,
+        closeJ: ind.closeJ,
+        rank: ind.leaderRank,
+        ratio: ind.highRatio,
+        basisDate: c.basisDate,
+        baseEquityKRW,
+        positionSizePct: strategyToParams(strategies?.[LEADER_L1_KEY])?.positionSizePct,
+        regime,
+        oneShareBudget,
+      })
+      if (!r.ok) {
+        pushSkip(skipped, reasons, r.code ?? 'PLAN_REJECTED', `${ticker} 주도주 L1 ${r.reason}`)
+        return null
+      }
+      const l1Bad = quoteLineViolations(r.candidate, q.price)
+      if (l1Bad.length > 0) {
+        pushSkip(skipped, reasons, 'QUOTE_OUTSIDE_LINES', `${ticker} ${l1Bad.map((v) => v.text).join(' · ')}`)
+        return null
+      }
+      let l1Fund
+      try {
+        l1Fund = await getFundamentals(ticker)
+      } catch (e) {
+        pushSkip(skipped, reasons, 'FUNDAMENTALS_FETCH_FAILED', `${ticker} 재무 수집 실패 (${e.message})`)
+        return null
+      }
+      const l1Dq = financialVerdict(l1Fund)
+      if (l1Dq) {
+        pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${l1Dq}`)
+        return null
+      }
+      return { ...r.candidate, indicators: c.indicators }
+    }
+
     const { entryMode, ref, reason: refReason } = resolveEntryRef(c.strategyKey, c.indicators, q.price, market, q.open)
     if (ref === null) {
       pushSkip(skipped, reasons, 'ENTRY_REF_MISSING', `${ticker} ${refReason}`)
@@ -1853,7 +1942,7 @@ async function main() {
     //   apply-plan 은 이 블록을 검증하지 않는다(표시·감사용 · G-D12). 유일한 소비자는
     //   S3 의 matchesCandidate 와 §8.3 장중 트리거(prevHigh·prevLow)다(위 CT 검사가 같은 객체를 쓴다).
     return planned
-  })
+  } })
   priced.push(...satellites)
 
   // 8) 예산 배정 (§3.5 절차 3·4 · §5-A) — 남은 몫에 못 미치는 후보는 통째로 제외한다.

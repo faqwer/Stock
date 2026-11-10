@@ -15,6 +15,7 @@ import { loadCalendar, type CalendarApi } from './schedule'
  *
  * 워크플로우 C 의 1~3 번(`settle-day` → `rollover-lines` → `core-monthly`)을 거래일 장후에
  * **한 번** 순차 실행하고, 끝에 상태 동기화(`sync-state --sync` · 후보 AU R4-2)를 붙인다.
+ * 정산과 재배치 사이에 주도주 L1 판정(`leader-l1.mjs` · DN-8 R5)이 돈다 — 재배치가 그 판정 파일을 읽는다.
  * 4 번(장후 LLM)은 자동화 대상이 아니다 — 엔진이 스스로 에이전트를 부르지 않는다(제1원칙 §2.3).
  *
  * ── 왜 GUI 타이머인가 (판정 1) ───────────────────────────────────────────────
@@ -67,6 +68,13 @@ export const SETTLE_TIMEOUT_MS = 900_000
  */
 export const CORE_TIMEOUT_MS = 3_600_000
 /**
+ * 주도주 L1(DN-8 R5-2) 상한 — 첫 백필 632 호출(KRX)을 덮는다. 스크립트 내부 수집 상한 25분보다 길게 둔다
+ * (⛔ 짧게 두면 `run()` 이 수집 도중 자식을 죽이고 `failed` — 받은 스냅샷은 남아 다음 패스가 잇는다).
+ */
+export const LEADER_TIMEOUT_MS = 1_800_000
+/** 주도주 L1 결과 줄 접두(stdout) — 원천은 `scripts/leader-l1.mjs::LEADER_LINE_MARKER`(ESM 이라 import 불가 · 리터럴 사본). */
+export const LEADER_LINE_PREFIX = 'LEADER_L1_LINE '
+/**
  * 상태 동기화 합계 상한 — 원천은 `engine/sync/base.mjs::SYNC_PARENT_TIMEOUT_MS`(CJS 라 import 불가 · 리터럴 사본 ·
  * `G-AU4 ⓙ` 가 같은 값인지 잰다). sync-state 는 첫 쓰기 전에 자기 예산(`SYNC_COMMIT_BUDGET_MS`)을 보고 넘으면
  * 쓰지 않고 멈춘다 — 이 kill 이 쓰기 도중에 떨어지지 않게 하는 짝이다. 넘기면 `run()` 이 죽이고 `failed`.
@@ -86,6 +94,8 @@ export type StepResult = 'ok' | 'alert' | 'already' | 'failed' | 'skipped'
 
 export interface PostmarketSteps {
   settle: StepResult
+  /** 주도주 L1 판정(DN-8 R5-3). 옛 마커(필드 없음)는 `skipped` 로 읽는다(`readPostmarketMarker`). */
+  leader: StepResult
   rollover: StepResult
   core: StepResult
   /** 상태 동기화(AU R4-2). `alert` = exit 2(충돌 묶음만 무변경) · `skipped` = 미설정 등 미실행. */
@@ -117,7 +127,11 @@ export function readPostmarketMarker(dataRoot: string): PostmarketMarker | null 
     const parsed: unknown = JSON.parse(readFileSync(markerPath(dataRoot), 'utf8'))
     if (!parsed || typeof parsed !== 'object') return null
     const m = parsed as Partial<PostmarketMarker>
-    return typeof m.date === 'string' ? (m as PostmarketMarker) : null
+    if (typeof m.date !== 'string') return null
+    // DN-8 R5-3 — 옛 빌드 마커에는 `leader` 가 없다 → 미실행으로 읽는다(⛔ 성공으로 메우지 마라).
+    const steps = { ...(m.steps as Partial<PostmarketSteps> | undefined) }
+    if (steps.leader === undefined) steps.leader = 'skipped'
+    return { ...(m as PostmarketMarker), steps: steps as PostmarketSteps }
   } catch {
     return null
   }
@@ -136,7 +150,7 @@ function writeMarker(dataRoot: string, marker: PostmarketMarker): void {
 // 단계 실행기 (주입 가능 — 게이트가 35분짜리 실측 단계를 돌 수 없다)
 // ---------------------------------------------------------------------------
 export interface PostmarketStepRunner {
-  /** `settle-day`·`core-monthly`·`sync-state` spawn. 기본 구현은 `childProc.run`. */
+  /** `settle-day`·`leader-l1`·`core-monthly`·`sync-state` spawn. 기본 구현은 `childProc.run`. */
   exec(
     roots: Roots,
     args: string[],
@@ -248,6 +262,8 @@ function modeLabel(dryRun: boolean | null, tradingMode: TradingMode | null): str
 export function buildSummaryMessage(input: {
   marker: PostmarketMarker
   settleDetail: string
+  /** DN-8 R5-4 — `leader-l1` stdout 의 `LEADER_L1_LINE ` 접두 줄 본문(없으면 빈 배열 · 줄 생략). */
+  leaderLines?: string[]
   rolloverNote: string | null
   otherPartition: { count: number } | null
   missedReason: string | null
@@ -258,7 +274,7 @@ export function buildSummaryMessage(input: {
   tradingMode: TradingMode | null
 }): string {
   const { marker, settleDetail, rolloverNote, otherPartition, missedReason, tradingMode } = input
-  const values = [marker.steps.settle, marker.steps.rollover, marker.steps.core, marker.steps.sync]
+  const values = [marker.steps.settle, marker.steps.leader, marker.steps.rollover, marker.steps.core, marker.steps.sync]
   const day = marker.date.slice(5)
   if (missedReason) {
     // 🚨 — 재배치가 빠지면 익일 손절선이 어제 값으로 남는다(Y-5 · 창이 존재하는 이유).
@@ -278,6 +294,9 @@ export function buildSummaryMessage(input: {
       : `📊 장후 정산 완료 — ${modeLabel(marker.dryRun, tradingMode)}`,
   ]
   lines.push(`· 정산: ${STEP_KO[marker.steps.settle]}${settleDetail}`)
+  // DN-8 R5-4 — 판정·수집·중단 기준 줄은 스크립트가 쓴 본문 그대로(발송 +0 · 줄이 없으면 생략). 단계 실패는 줄 없이도 보인다.
+  for (const l of input.leaderLines ?? []) lines.push(`· 주도주 L1: ${l}`)
+  if (marker.steps.leader === 'failed') lines.push(`· 주도주 L1: ${STEP_KO.failed}`)
   lines.push(
     `· 손절·익절선 재배치: ${STEP_KO[marker.steps.rollover]}${rolloverNote ? ` — ${rolloverNote}` : ''}`,
   )
@@ -395,7 +414,7 @@ export async function runPostmarketPass(
     dryRun,
     startedAt: new Date().toISOString(),
     finishedAt: null,
-    steps: { settle: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' },
+    steps: { settle: 'skipped', leader: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' },
     trigger,
   }
   // ★ **마커를 첫 단계 시작 전에 남긴다**(불변식 6). 패스 도중 GUI 가 죽었을 때 재기동이
@@ -415,6 +434,7 @@ export async function runPostmarketPass(
 
   const envFile = `--env-file=${resolve(roots.data, '.env')}`
   let rolloverNote: string | null = null
+  let leaderLines: string[] = []
   try {
     // ── 단계 1 · 정산  ⛔ `--no-candles` 금지(캔들이 이 패스의 존재 이유 절반이다)
     try {
@@ -432,6 +452,26 @@ export async function runPostmarketPass(
     } catch (e) {
       console.error('[gui] 장후 정산 1/3 예외:', e instanceof Error ? e.message : e)
       marker.steps.settle = 'failed'
+    }
+
+    // ── 단계 1.5 · 주도주 L1 판정 (DN-8 R5) — ⛔ 재배치 뒤로 옮기지 마라(교체 예약이 이 판정 파일을 읽는다).
+    //   인자는 `--env-file` 뿐(드라이런 축 없음 — 판정은 시장 사실) · KIS 0 · 실패는 뒤 단계를 막지 않는다.
+    try {
+      const r = await runner.exec(
+        roots,
+        [envFile, resolve(roots.repo, 'scripts', 'leader-l1.mjs')],
+        LEADER_TIMEOUT_MS,
+        'leader-l1',
+      )
+      marker.steps.leader = r.code === 0 ? 'ok' : 'failed'
+      leaderLines = r.stdout
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith(LEADER_LINE_PREFIX))
+        .map((l) => l.slice(LEADER_LINE_PREFIX.length).trim())
+        .filter((l) => l !== '')
+    } catch (e) {
+      console.error('[gui] 장후 정산 주도주 L1 예외:', e instanceof Error ? e.message : e)
+      marker.steps.leader = 'failed'
     }
 
     // ── 단계 2 · 재배치
@@ -512,6 +552,7 @@ export async function runPostmarketPass(
       marker,
       settleDetail:
         marker.steps.settle === 'ok' ? readSnapshotLine(roots.data, dryRun, marker.date) : '',
+      leaderLines,
       rolloverNote,
       otherPartition: { count: dryRun ? after.counts.real : after.counts.dryrun },
       missedReason: null,
@@ -520,7 +561,7 @@ export async function runPostmarketPass(
     }),
   )
   console.log(
-    `[gui] 장후 정산 ${marker.trigger} → 정산 ${marker.steps.settle} · 재배치 ${marker.steps.rollover} · 코어 ${marker.steps.core} · 동기화 ${marker.steps.sync}`,
+    `[gui] 장후 정산 ${marker.trigger} → 정산 ${marker.steps.settle} · 주도주 L1 ${marker.steps.leader} · 재배치 ${marker.steps.rollover} · 코어 ${marker.steps.core} · 동기화 ${marker.steps.sync}`,
   )
   return { ok: true, result: 'done' }
 }
@@ -565,7 +606,7 @@ export async function tickPostmarket(
       dryRun: null,
       startedAt: at,
       finishedAt: at,
-      steps: { settle: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' },
+      steps: { settle: 'skipped', leader: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' },
       trigger: 'auto',
     }
     try {

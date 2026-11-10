@@ -140,6 +140,7 @@ import {
 import * as INDICATORS from '../engine/indicators.mjs'
 import { buyFillMessage, unconfirmedTimeoutMessage } from '../engine/notify/templates.mjs'
 import { lwTriggerAtOpen, strategyRules } from '../engine/strategyRules.mjs'
+import { LEADER_L1_KEY } from '../engine/leaderL1.mjs'
 import { LW_STRATEGY_KEY, LW_TRIGGER_KEYS, resolveIntradayTrigger } from '../engine/intradayTrigger.mjs'
 import {
   adLine,
@@ -3808,7 +3809,10 @@ console.log('\n스펙 ② 자금 구조 — apply-plan 정합 검증 (spawn)')
     assert.match(bad.out, /D-8/)
     // ⓒ 배선 — main 의 배정 입력이 이 함수의 결과이고 코어 루프(priced) 뒤다.
     const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
-    assert.match(src, /const satelliteInputs = satelliteInputsOf\(inputs, held, priced, skipped, reasons\)\n(?:\s*\/\/[^\n]*\n)*\s*const satellites = await fillSatellites\(satelliteInputs,/)
+    assert.match(src, /const satelliteInputs = satelliteInputsOf\(inputs, held, priced, skipped, reasons\)\n/)
+    // DN-8 R7-3 — L1 입력도 같은 함수를 지나고(보유·같은 계획 월간 보유 제외), 두 흐름이 그 결과만 받는다.
+    assert.match(src, /const leaderInputs = satelliteInputsOf\(leaderRaw, held, priced, skipped, reasons\)\n/)
+    assert.match(src, /const satellites = await fillSatelliteFlows\(\{ leaderInputs, stage1Inputs: satelliteInputs,/)
     assert.ok(src.indexOf('priced.push(r.candidate)') < src.indexOf('= satelliteInputsOf(inputs'), '코어 편성 앞에서 거른다 — 코어 티커를 모른다')
     assert.equal(PLAN_SKIP_REASON.CORE_SAME_PLAN, '같은 계획의 월간 보유 후보')
   })
@@ -4324,6 +4328,42 @@ check('G-M32 HOLIDAYS 연간 갱신 강제 (§7.1.1 · P6)', () => {
     new RegExp(`'${p.y + 1}-`),
     `engine/calendar.mjs 의 HOLIDAYS 에 ${p.y + 1}년 항목이 없다 — 다음 해 1월 코어 편성이 오판된다`,
   )
+})
+
+check('G-M32b 2027 휴장일 값 — 신정·설 연휴·대체공휴일·연말 비거래일 · 평일 대조군 거래일 · 연말 다음 거래일 · 역주입(2027 항목 삭제)', () => {
+  // 2026-11-10 사용자 승인 — 2027 선등록(KRX 공고 전). G-M32 는 12/15 이후에만 재므로 값 단언을 따로 둔다.
+  const prop = ({ assert, cal }) => {
+    const at = (iso) => new Date(`${iso}T10:00:00+09:00`)
+    for (const d of ['2027-01-01', '2027-02-08', '2027-02-09', '2027-03-01', '2027-05-05', '2027-05-13', '2027-08-16', '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-04', '2027-10-11', '2027-12-27', '2027-12-31']) {
+      assert.equal(cal.isTradingDay(at(d)), false, `${d} 가 거래일로 판정됐다`)
+    }
+    for (const d of ['2027-01-04', '2027-02-05', '2027-02-10', '2027-09-13', '2027-09-17', '2027-12-30']) {
+      assert.equal(cal.isTradingDay(at(d)), true, `${d}(평일 대조군) 가 휴장으로 판정됐다`)
+    }
+    const iso = (x) => cal.kstParts(x).isoDate
+    assert.equal(iso(cal.nextTradingDay(at('2026-12-30'))), '2027-01-04', '2026 연말 다음 거래일')
+    assert.equal(iso(cal.previousTradingDay(at('2027-02-10'))), '2027-02-05', '설 연휴 직전 거래일')
+  }
+  prop({ assert, cal: { isTradingDay, kstParts, nextTradingDay, previousTradingDay } })
+  const dir = mkdtempSync(join(tmpdir(), 'gate-m32b-'))
+  try {
+    const run = (src) => {
+      writeFileSync(join(dir, 'calendar.mjs'), src)
+      writeFileSync(join(dir, 'run.mjs'), `import assert from 'node:assert/strict'\nimport * as cal from './calendar.mjs'\nconst prop = ${prop.toString()}\nprop({ assert, cal })\n`)
+      return spawnSync(process.execPath, [join(dir, 'run.mjs')], { encoding: 'utf8', timeout: 30_000 }).status
+    }
+    const orig = readFileSync(join(REPO_ROOT_PATH, 'engine', 'calendar.mjs'), 'utf8')
+    assert.equal(run(orig), 0, '역주입 대조군(원본 사본)이 초록이 아니다')
+    for (const [label, mut] of [
+      ['2027 항목 전부 삭제', orig.replace(/^ {2}'2027-[^\n]*\n/gm, '')],
+      ['설 대체공휴일 삭제', orig.replace(/^ {2}'2027-02-09'[^\n]*\n/m, '')],
+    ]) {
+      assert.notEqual(mut, orig, `역주입 "${label}" 지점을 찾지 못했다`)
+      assert.notEqual(run(mut), 0, `역주입 "${label}" 을 잡지 못했다`)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 check('G-M4~G-M6 코어 진입 창이 §4.4 대로 계산되고 손절선은 없다 (DN-3 C-2 재조정 매수 형태 · C-3 손절 제거)', () => {
@@ -6202,12 +6242,13 @@ console.log('\n스펙 ④ — 전략 배정 순수 함수 (G-N7b · G-N11b~e · 
   check('G-N11b 코어 후보의 strategyKey 는 상수 검증만 한다 — 재배정 없음 · 아니면 throw', () => {
     const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
     // 새틀라이트 배정 대상에 코어 후보가 섞이지 않는다(별도 배열).
-    assert.match(src, /fillSatellites\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots,/,
+    //   DN-8 R7-3 — 두 흐름(L1·1단계) 모두 `satelliteInputsOf` 결과만 받는다.
+    assert.match(src, /fillSatelliteFlows\(\{ leaderInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots,/,
       '배정 입력이 새틀라이트 전용 배열이 아니다')
     // 상수가 아니면 편성을 중단한다(fail-closed).
     assert.match(src, /코어 후보 \$\{c\.ticker\} strategyKey 이상/, '코어 상수 검증 throw 가 없다')
     const guard = src.indexOf("c.capitalBucket === 'core' && c.strategyKey !== CORE_STRATEGY_KEY")
-    const assign = src.indexOf('fillSatellites(satelliteInputs')
+    const assign = src.indexOf('await fillSatelliteFlows({')
     assert.ok(guard > 0 && guard < assign, '상수 검증이 배정 뒤에 있다 — 재배정된 값을 검사하게 된다')
   })
 }
@@ -8692,7 +8733,10 @@ check('G-D60 requiredIndicators ⊆ computeIndicators 키 집합 — 8전략 전
   )
   const K = new Set(Object.keys(ind))
   const missing = []
+  // DN-8 — 주도주 L1 의 지표(`leaderRank`)는 1단계가 아니라 판정 파일 입력이다(R7-1 · 1단계 후보 L1 배정 0 이 의도 · G-L1-7 이 잰다).
+  //   ⛔ 제외는 그 키 1개뿐이다 — 다른 전략을 여기 더하면 배정 영구 0건이 초록인 채로 숨는다.
   for (const [key, rule] of Object.entries(strategyRules)) {
+    if (key === LEADER_L1_KEY) continue
     for (const k of rule.requiredIndicators) if (!K.has(k)) missing.push(`${key} → ${k}`)
   }
   assert.deepEqual(
@@ -8701,7 +8745,8 @@ check('G-D60 requiredIndicators ⊆ computeIndicators 키 집합 — 8전략 전
     `computeIndicators 가 싣지 않는 지표가 있다 (그 전략은 배정 영구 0건): ${missing.join(' · ')}`,
   )
   // CN — 하락장 전용 전략이 9번째다(rs20·rs60 은 computeIndicators 가 키를 싣고 applyRelativeStrength 가 채운다).
-  assert.equal(Object.keys(strategyRules).length, 9, '9전략 전부가 검사 대상이어야 한다')
+  // DN-8 — 10번째 주도주 L1 은 판정 파일 입력이라 위 검사에서 뺐다(1단계 지표 전략은 그대로 9).
+  assert.equal(Object.keys(strategyRules).length, 10, '10전략(1단계 지표 9 + 주도주 L1)이어야 한다')
   // §9.4.1 4필드가 실제로 K 에 있다 (S3.1 의 산출물)
   for (const k of ['prevVolume', 'volAvg20', 'sma5Prev', 'sma20Prev']) {
     assert.ok(K.has(k), `§9.4.1 4필드 누락: ${k}`)
@@ -8871,6 +8916,7 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
   //    하나라도 유한하지 않으면 그 전략은 실운영에서 배정 영구 0건이다.
   const notFinite = []
   for (const [key, rule] of Object.entries(strategyRules)) {
+    if (key === LEADER_L1_KEY) continue // DN-8 — 판정 파일 입력(1단계 지표 아님 · G-D60 과 같은 제외 1건)
     for (const k of rule.requiredIndicators) {
       const v = indUp[k]
       if (!(typeof v === 'number' && Number.isFinite(v))) notFinite.push(`${key} → ${k} = ${String(v)}`)
@@ -8900,8 +8946,8 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
   }
   assert.deepEqual(
     Object.keys(passing).sort(),
-    Object.keys(strategyRules).sort(),
-    '9전략 전부에 통과 픽스처가 있어야 한다',
+    Object.keys(strategyRules).filter((k) => k !== LEADER_L1_KEY).sort(),
+    '1단계 지표 9전략 전부에 통과 픽스처가 있어야 한다',
   )
   for (const [key, c] of Object.entries(passing)) {
     assert.equal(gMatch(key, c), true, `${key} 가 실운영 봉 수(${D_WANT})에서 통과해야 한다`)
@@ -8946,7 +8992,8 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
   for (let n = 1; n <= D_WANT && nStar === null; n += 1) {
     const ind = gInd(gFix(gUp(n)))
     let ok = true
-    for (const rule of Object.values(strategyRules)) {
+    for (const [key, rule] of Object.entries(strategyRules)) {
+      if (key === LEADER_L1_KEY) continue // DN-8 — 판정 파일 입력(ⓒ 와 같은 제외 1건)
       for (const k of rule.requiredIndicators) {
         const v = ind[k]
         if (!(typeof v === 'number' && Number.isFinite(v))) {
@@ -9463,7 +9510,8 @@ check('G-D25 트리거 해석기 no-op — LW 외 7전략은 quote 를 읽지 �
       },
     },
   )
-  assert.equal(Object.keys(strategyRules).length, 9, '9전략 전부가 검사 대상이어야 한다')
+  // DN-8 — 주도주 L1 규칙(LIMIT_ON_DIP · 트리거 없음)이 더해져 10. L1 도 같은 no-op 이다.
+  assert.equal(Object.keys(strategyRules).length, 10, '10전략 전부가 검사 대상이어야 한다')
   for (const key of Object.keys(strategyRules)) {
     if (LW_TRIGGER_KEYS.includes(key)) continue // CN R8-3 — LW 계열 2종(G-CN8 이 잰다)
     const t = resolveIntradayTrigger({ entry: { triggerPrice: 12_345, maxPrice: 20_000 } }, tripwire, key)
@@ -11814,10 +11862,16 @@ check('G-CL3 ★★ evaluateEntry 전략 정원 — 단기 후보만 · 월간 �
 check('G-CL4 ★ 배선 — build-plan 운영 호출부 6인자 · 세탁 0 · 데몬 portfolio 에 strategies · risk 검사가 satellite 조건 안', () => {
   const strip = (t) => t.replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
   const bp = strip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8'))
+  // DN-8 R7-3 — 운영 호출부는 두 흐름(`fillSatelliteFlows`)이고 각 흐름이 보유 계수(6번째 인자)를 그대로 넘긴다.
   assert.match(
     bp,
-    /const satellites = await fillSatellites\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots,/,
+    /const satellites = await fillSatelliteFlows\(\{ leaderInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots,/,
     '운영 호출부가 보유 계수(6번째 인자)를 넘기지 않는다',
+  )
+  assert.match(
+    clSlice(bp, 'export async function fillSatelliteFlows('),
+    /await fillSatellites\(fresh, strategiesOfFlow, regimeName, skipped, reasons, heldByKey, slots - out\.length, tryPlan\)/,
+    '흐름 함수가 보유 계수(6번째 인자)·남은 슬롯을 넘기지 않는다',
   )
   assert.match(bp, /const heldByKey = strategyHeldByKey\(holdings, activeStrategies, strategies\)/)
   const body = clSlice(bp, 'export function assignByPriority(')
@@ -12458,7 +12512,7 @@ const y5MakeRoot = ({ nowIso, heartbeat = { dryRun: false }, daemonAlive = false
 }
 
 /** 주입 실행기 — 인자·순서·구간을 기록한다(실제 spawn 없음). */
-const y5MakeRunner = ({ settleCode = 0, coreCode = 0, syncCode = 0, syncStdout = '', rolloverRes = { ok: true, result: 'done' }, delayMs = 0 } = {}) => {
+const y5MakeRunner = ({ settleCode = 0, leaderCode = 0, leaderStdout = '', coreCode = 0, syncCode = 0, syncStdout = '', rolloverRes = { ok: true, result: 'done' }, delayMs = 0 } = {}) => {
   const calls = []
   const stamp = async (rec) => {
     calls.push(rec)
@@ -12471,10 +12525,11 @@ const y5MakeRunner = ({ settleCode = 0, coreCode = 0, syncCode = 0, syncStdout =
     runner: {
       async exec(_roots, args, timeoutMs) {
         const has = (n) => args.some((a) => String(a).includes(n))
-        const name = has('settle-day') ? 'settle' : has('sync-state') ? 'sync' : 'core'
+        // DN-8 R5 — 주도주 L1 단계(leader-l1)를 따로 가른다(아니면 'core' 로 접혀 순서 단언이 거짓이 된다).
+        const name = has('settle-day') ? 'settle' : has('sync-state') ? 'sync' : has('leader-l1') ? 'leader' : 'core'
         await stamp({ name, args, timeoutMs, enter: y5seq++, exit: -1 })
-        const code = { settle: settleCode, core: coreCode, sync: syncCode }[name]
-        return { code, stdout: name === 'sync' ? syncStdout : '', stderr: '' }
+        const code = { settle: settleCode, leader: leaderCode, core: coreCode, sync: syncCode }[name]
+        return { code, stdout: name === 'sync' ? syncStdout : name === 'leader' ? leaderStdout : '', stderr: '' }
       },
       async rollover(_roots, opts) {
         await stamp({ name: 'rollover', opts, enter: y5seq++, exit: -1 })
@@ -12527,8 +12582,8 @@ await check('G-Y5a 창 판정 5축 — 15:49 미발화 · 15:50 발화 · 18:30 
       assert.equal(r, want, `${iso} → ${r} (기대 ${want})`)
       assert.equal(
         calls.length,
-        want === 'done' ? 4 : 0,
-        `${iso} 의 단계 실행 횟수가 ${calls.length}건이다 (기대 ${want === 'done' ? 4 : 0})`,
+        want === 'done' ? 5 : 0, // DN-8 — 주도주 L1 단계 +1
+        `${iso} 의 단계 실행 횟수가 ${calls.length}건이다 (기대 ${want === 'done' ? 5 : 0})`,
       )
     })
   }
@@ -12566,7 +12621,7 @@ await check('G-Y5c 모드 추측 금지 — 하트비트 부재면 실행 0 · 2
     bkAssertBody(sent[0], 'G-Y5 장후 미실행') // 후보 BK — 🚨
     assert.match(sent[0], /^🚨 장후 정산 미실행/, `미실행 등급이 🚨 가 아니다: ${sent[0]}`)
     const m = y5Marker(roots)
-    assert.deepEqual(m?.steps, { settle: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' }, `steps: ${JSON.stringify(m?.steps)}`)
+    assert.deepEqual(m?.steps, { settle: 'skipped', leader: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' }, `steps: ${JSON.stringify(m?.steps)}`)
     assert.equal(m?.dryRun, null, `미실행 마커의 dryRun 은 null 이어야 한다: ${JSON.stringify(m?.dryRun)}`)
   })
 })
@@ -12575,14 +12630,14 @@ await check('G-Y5d 패스 1일 1회 — 같은 날 3회 tick 에 1세트 · 마�
   const iso = '2026-08-07T16:00:00+09:00'
   await y5with({ nowIso: iso }, async ({ roots, calls }) => {
     for (let i = 0; i < 3; i += 1) await y5Tick(roots, iso)
-    assert.equal(calls.length, 4, `같은 날 3회 tick 에 1세트(4단계)만 돌아야 한다 — 실제 ${calls.length}건 (KIS ~180회 재소비 + 알림 중복)`)
+    assert.equal(calls.length, 5, `같은 날 3회 tick 에 1세트(5단계 · DN-8 주도주 L1 포함)만 돌아야 한다 — 실제 ${calls.length}건 (KIS ~180회 재소비 + 알림 중복)`)
     // 날짜가 바뀌면 자동 해제된다(마커의 소비 판정은 `date` 하나다).
     const f = join(roots.data, 'state', 'postmarket-run.json')
     const m = JSON.parse(readFileSync(f, 'utf8'))
     m.date = '2026-08-06'
     writeFileSync(f, JSON.stringify(m))
     await y5Tick(roots, iso)
-    assert.equal(calls.length, 8, `날짜 해제 후 다시 1세트가 돌아야 한다 — 실제 누적 ${calls.length}건`)
+    assert.equal(calls.length, 10, `날짜 해제 후 다시 1세트가 돌아야 한다 — 실제 누적 ${calls.length}건`)
   })
 })
 
@@ -12631,7 +12686,7 @@ await check('G-Y5g 직렬 실행 — settle → rollover → core 순서 · 구�
   // 지연을 넣어야 병렬화가 실제로 겹침으로 드러난다(즉시 반환이면 우연히 직렬로 보인다).
   await y5with({ nowIso: iso, delayMs: 15 }, async ({ roots, calls }) => {
     await y5Tick(roots, iso)
-    assert.deepEqual(calls.map((c) => c.name), ['settle', 'rollover', 'core', 'sync'], `단계 순서가 워크플로우 C(+AU R4-2 동기화)와 다르다: ${calls.map((c) => c.name).join('→')}`)
+    assert.deepEqual(calls.map((c) => c.name), ['settle', 'leader', 'rollover', 'core', 'sync'], `단계 순서가 워크플로우 C(+DN-8 주도주 L1 · +AU R4-2 동기화)와 다르다: ${calls.map((c) => c.name).join('→')}`)
     for (let i = 0; i + 1 < calls.length; i += 1) {
       // 프로세스별 limiter — 겹치면 합산 호출이 한도를 넘어 EGW00201 이 난다.
       assert.ok(
@@ -12648,7 +12703,7 @@ await check('G-Y5h 실패가 뒤를 막지 않는다 + 결과 분류 4종 — fa
   //    손절선이 어제 값에 머문다(운영규칙 2 역행).
   await y5with({ nowIso: iso, settleCode: 1 }, async ({ roots, calls }) => {
     await y5Tick(roots, iso)
-    assert.deepEqual(calls.map((c) => c.name), ['settle', 'rollover', 'core', 'sync'], `앞 단계 실패가 뒤를 막았다: ${calls.map((c) => c.name).join('→')}`)
+    assert.deepEqual(calls.map((c) => c.name), ['settle', 'leader', 'rollover', 'core', 'sync'], `앞 단계 실패가 뒤를 막았다: ${calls.map((c) => c.name).join('→')}`)
     assert.equal(y5Marker(roots)?.steps.settle, 'failed')
   })
   // ⓑ exit 2 = 저장됨 + 손절 감시 경보. **성공이다** — 실패로 접으면 사용자가 다시 누르고
@@ -16063,7 +16118,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 38, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점 + K DISCLOSURE_EXCLUDED 1지점(disclosureFlag 안 · 종목당 1회) + DN-3 재조정 루프 +7(코어 루프 11 → 18 · CORE_REBALANCE_SKIP 6 · BUDGET_BELOW_ONE_SHARE 1)과 다르다`)
+    assert.equal(calls, 43, `pushSkip 호출이 ${calls}곳이다 — 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점 + K DISCLOSURE_EXCLUDED 1지점(disclosureFlag 안 · 종목당 1회) + DN-3 재조정 루프 +7(코어 루프 11 → 18 · CORE_REBALANCE_SKIP 6 · BUDGET_BELOW_ONE_SHARE 1) + DN-8 +5(흐름 간 중복 STRATEGY_UNASSIGNED 1 · L1 갈래 PLAN_REJECTED·QUOTE_OUTSIDE_LINES·FUNDAMENTALS_FETCH_FAILED·FINANCIAL 4)과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -18465,7 +18520,7 @@ console.log('\n후보 AU-4 — 배선 (G-AU4)')
           const label = `dryRun=${dryRun} ${JSON.stringify(opt)}`
           assert.equal(await y5Tick(roots, iso), 'done', `${label}: 패스가 끝나지 않았다`)
           const m = y5Marker(roots)
-          assert.deepEqual(m?.steps, { settle: 'ok', rollover: 'ok', core: 'ok', sync: want }, `${label}: steps ${JSON.stringify(m?.steps)}`)
+          assert.deepEqual(m?.steps, { settle: 'ok', leader: 'ok', rollover: 'ok', core: 'ok', sync: want }, `${label}: steps ${JSON.stringify(m?.steps)}`)
           assert.ok(m?.finishedAt, `${label}: 동기화 결과가 마커 완료를 막았다`)
           assert.equal(sent.length, 1, `${label}: 요약 알림 ${sent.length}건 — 하루 1건`)
           assert.match(sent[0], new RegExp(`장후 정산 ${head} `), `${label}: 요약 머리: ${sent[0].split('\n')[0]}`)
@@ -29902,8 +29957,10 @@ check('G-CQ2 ★ 배선 — main 은 fillSatellites 로만 배정 · 일괄 배�
   const strip = (t) => t.replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
   const bp = strip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8'))
   assert.doesNotMatch(bp, /assignByPriority\(satelliteInputs/, '일괄 배정이 되살아났다 — 탈락 후보가 정원을 먹는다')
-  assert.match(bp, /const satellites = await fillSatellites\(satelliteInputs, activeStrategies, regime, skipped, reasons, heldByKey, satSlots, async \(c\) => \{/)
-  assert.match(bp, /\n {2}\}\)\n {2}priced\.push\(\.\.\.satellites\)\n/, '배정 결과가 priced 에 합쳐지지 않는다')
+  // DN-8 R7-3 — 운영 배정은 두 흐름(`fillSatelliteFlows`)이고 흐름마다 `fillSatellites` 를 부른다(아래 본문 단언 그대로).
+  assert.match(bp, /const satellites = await fillSatelliteFlows\(\{ leaderInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan: async \(c\) => \{/)
+  assert.match(bp, /\n {2}\} \}\)\n {2}priced\.push\(\.\.\.satellites\)\n/, '배정 결과가 priced 에 합쳐지지 않는다')
+  assert.doesNotMatch(clSlice(bp, 'export async function fillSatelliteFlows('), /assignByPriority\(/, '흐름 함수가 일괄 배정한다')
   const body = clSlice(bp, 'export async function fillSatellites(')
   const iTry = body.indexOf('await tryPlan(c)')
   const iSet = body.indexOf('occupied.set(c.strategyKey')
@@ -29994,10 +30051,12 @@ console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · �
   })
 
   check('G-CS3 ★ 배선(소스) — 새틀라이트 파생 → CS → 재무 순서 · 코어 검사 위치 · apply-plan import·인라인 0 · 술어 밖 비교식 0', () => {
-    const s = agBuildCode.indexOf('fillSatellites(satelliteInputs')
+    const s = agBuildCode.indexOf('fillSatelliteFlows({ leaderInputs, stage1Inputs: satelliteInputs')
     const e = agBuildCode.indexOf('\n  priced.push(...satellites)', s)
     assert.ok(s > 0 && e > s, 'fillSatellites 콜백 구간을 찾지 못했다')
-    const cb = agBuildCode.slice(s, e)
+    // DN-8 — 콜백 앞쪽의 주도주 L1 갈래(조기 반환 · G-L1-7 이 순서를 잰다)를 지나 일반 경로만 잰다.
+    const cbAll = agBuildCode.slice(s, e)
+    const cb = cbAll.slice(cbAll.indexOf('resolveEntryRef(c.strategyKey'))
     const iD = cb.indexOf('applyDerivedLines(r.candidate')
     const iC = cb.indexOf('quoteLineViolations(dl.candidate, q.price)')
     const iF = cb.indexOf('getFundamentals(ticker)')
@@ -30246,10 +30305,13 @@ console.log('\n후보 CT — 2단계 장중 트리거 선판정 · 후보 단위
   check('G-CT3 ★ 배선(소스) — import 1벌 · 파생 → CS → CT → 재무 순서 · planned 단일 객체 · 사본 0 · apply-plan 0 · 장중 트리거 미적재', () => {
     const imports = [...agBuildCode.matchAll(/import \{ resolveIntradayTrigger \} from '\.\.\/engine\/intradayTrigger\.mjs'/g)].length
     assert.equal(imports, 1, `ⓐ resolveIntradayTrigger import 가 ${imports}건이다`)
-    const s = agBuildCode.indexOf('fillSatellites(satelliteInputs')
+    const s = agBuildCode.indexOf('fillSatelliteFlows({ leaderInputs, stage1Inputs: satelliteInputs')
     const e = agBuildCode.indexOf('\n  priced.push(...satellites)', s)
     assert.ok(s > 0 && e > s, 'fillSatellites 콜백 구간을 찾지 못했다')
-    const cb = agBuildCode.slice(s, e)
+    // DN-8 — 주도주 L1 갈래(조기 반환 · 장중 트리거 미사용 · G-L1-7)를 지나 일반 경로만 잰다.
+    const cbAll = agBuildCode.slice(s, e)
+    const cb = cbAll.slice(cbAll.indexOf('resolveEntryRef(c.strategyKey'))
+    assert.ok(!cbAll.slice(0, cbAll.indexOf('resolveEntryRef(c.strategyKey')).includes('resolveIntradayTrigger'), 'ⓑ L1 갈래가 장중 트리거를 부른다')
     const iD = cb.indexOf('applyDerivedLines(r.candidate')
     const iC = cb.indexOf('quoteLineViolations(dl.candidate, q.price)')
     const iT = cb.indexOf('resolveIntradayTrigger(planned, q, planned.strategyKey)')
@@ -30690,7 +30752,8 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     assert.match(rr.reason, /R:R/)
     assert.equal(rr.code, undefined, 'ⓔ R:R 거부에 코드가 붙었다')
     const bp = agStripComments(readFileSync(AG_BUILD, 'utf8'))
-    assert.equal((bp.match(/pushSkip\(skipped, reasons, r\.code \?\? 'PLAN_REJECTED', /g) ?? []).length, 2, 'ⓔ 두 호출부가 r.code ?? PLAN_REJECTED 가 아니다')
+    // DN-8 — 주도주 L1 갈래(`planLeaderCandidate` 의 BUDGET_BELOW_ONE_SHARE)가 셋째 호출부다.
+    assert.equal((bp.match(/pushSkip\(skipped, reasons, r\.code \?\? 'PLAN_REJECTED', /g) ?? []).length, 3, 'ⓔ 세 호출부가 r.code ?? PLAN_REJECTED 가 아니다')
   })
 }
 
@@ -31387,12 +31450,12 @@ globalThis.fetch = async (u, init) => {
   const cnt = (x, code) => x.draft?.screening?.reasons?.find((r) => r.code === code)?.count ?? 0
 
   await check('G-K5 ★★ build-plan 배선 — 판정이 tryPlan 맨 앞(시세 조회·세션 확인 앞) · 코어 루프 sessionLive 앞 · 배제 후보 자리를 뒤 후보가 받는다 · 시세 조회 0', async () => {
-    const tp = kdBuild.slice(kdBuild.indexOf('const satellites = await fillSatellites('), kdBuild.indexOf('priced.push(...satellites)'))
+    const tp = kdBuild.slice(kdBuild.indexOf('const satellites = await fillSatelliteFlows('), kdBuild.indexOf('priced.push(...satellites)'))
     const iD = tp.indexOf('disclosureFlag(')
     assert.ok(iD > 0, 'tryPlan 에 공시 판정이 없다')
     assert.ok(iD < tp.indexOf('sessionLive()') && iD < tp.indexOf('getPriceRetryOnce('), '공시 판정이 세션 확인·시세 조회 뒤다')
     // DN-3 C-2 — 재조정 루프. 신규 편입의 공시 판정은 세션 확인·시세 조회 앞(맨 앞 · Q4) · 보유 종목은 매수 방향일 때만(매도 무접촉).
-    const core = kdBuild.slice(kdBuild.indexOf('    for (const ticker of names) {'), kdBuild.indexOf('const satellites = await fillSatellites('))
+    const core = kdBuild.slice(kdBuild.indexOf('    for (const ticker of names) {'), kdBuild.indexOf('const satellites = await fillSatelliteFlows('))
     const iC = core.indexOf("if (!h && (await disclosureFlag(ticker, name, '코어 '))) continue")
     assert.ok(iC > 0 && iC < core.indexOf('sessionLive()') && iC < core.indexOf('getPriceRetryOnce('), '코어 루프 공시 판정이 sessionLive 앞이 아니다(Q4)')
     const iH = core.indexOf("if (h && (await disclosureFlag(ticker, name, '코어 '))) return")
@@ -31641,6 +31704,9 @@ if (bad.length) { console.error(bad.join('\\n')); process.exit(1) }
     }
   })
 
+  // DN-8 — `leader-l1` 을 매매 경로 목록에 더하고(판정 스크립트 9종) 예외는 그 파일 1건(R12-1).
+  const DK8B_TRADE_SCRIPTS = ['build-plan', 'apply-plan', 'premarket', 'screen-candidates', 'decide-regime', 'market-indicators', 'rollover-lines', 'core-monthly', 'leader-l1']
+  const DK8B_TRADE_ALLOW = [join('scripts', 'leader-l1.mjs')]
   check('G-DK8b 업종 코드 규칙 1벌 — krxSectorCode 정의는 scripts/sectorCode.mjs 하나 · 매매 판정 경로(engine/·판정 스크립트 8종) import 0 · sector-map 은 재내보내기', () => {
     const defs = []
     const walk = (dir) => {
@@ -31651,8 +31717,9 @@ if (bad.length) { console.error(bad.join('\\n')); process.exit(1) }
         const t = readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
         // 이름을 바꾼 사본은 정규식으로 못 잡는다(한계) — 같은 이름의 선언·대입·속성 정의만 잰다.
         if (/function\s+krxSectorCode\b|\bkrxSectorCode\s*[=:]/.test(t)) defs.push(rel)
-        const trade = rel.startsWith('engine') || ['build-plan', 'apply-plan', 'premarket', 'screen-candidates', 'decide-regime', 'market-indicators', 'rollover-lines', 'core-monthly'].some((n) => rel === join('scripts', `${n}.mjs`))
-        if (trade && /sectorCode\.mjs/.test(t)) defs.push(`매매 경로 import: ${rel}`)
+        const trade = rel.startsWith('engine') || DK8B_TRADE_SCRIPTS.some((n) => rel === join('scripts', `${n}.mjs`))
+        // DN-8 R12 — 매매 판정 소비자는 주도주 L1 스크립트 1곳만 연다(목록 리터럴 1건 · `G-L1-12` 가 정확히 1 · engine/ 0 을 잰다).
+        if (trade && /sectorCode\.mjs/.test(t) && !DK8B_TRADE_ALLOW.includes(rel)) defs.push(`매매 경로 import: ${rel}`)
       }
     }
     for (const d of ['engine', 'scripts', 'gui', 'frontend']) walk(d)
@@ -32528,6 +32595,888 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
     assert.equal(envMod.isSet('KRX_API_KEY=abc\n', 'KRX_API_KEY'), true)
     assert.equal(envMod.isSet('KRX_API_KEY=\n', 'KRX_API_KEY'), false)
     assert.deepEqual(envMod.REQUIRED_KEYS.includes('KRX_API_KEY'), false, 'KRX 키가 기동 필수로 승격됐다(DN 조항)')
+  })
+}
+
+// ---------------------------------------------------------------------------
+// DN-8 주도주 L1 (G-L1-1 ~ G-L1-15 · 스펙 docs/WORK-2026-11-09-dn8-leader-paper-spec.md §9.1)
+//
+// 역주입은 게이트 안에 있다 — 대상 파일을 임시 사본으로 고쳐(import 는 리포 절대 URL 로 바꾼다) 같은 성질 검사를
+// 자식 프로세스로 돌리고 **exit code ≠ 0** 을 단언한다(대조군 = 고치지 않은 사본 exit 0 · 러너가 망가지면 대조군이 잡는다).
+// 시나리오형(재배치·마지막 게이트·수집)은 같은 판정 함수가 변이 결과에서 던지는지를 잰다.
+// ---------------------------------------------------------------------------
+console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 게이트 · 장후 패스 (G-L1-1 ~ G-L1-15)')
+{
+  const L1M = await import('../engine/leaderL1.mjs')
+  const L1S = await import('./leader-l1.mjs')
+  const L1BP = await import('./build-plan.mjs')
+  const { matchesCandidate } = await import('../engine/strategyRules.mjs')
+  const l1Src = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const l1Url = (rel) => pathToFileURL(join(REPO_ROOT_PATH, rel)).href
+
+  /** 대상 파일 임시 사본 — `edits` 를 적용하고 상대 import 를 리포 절대 URL 로 바꾼다. 지점을 못 찾으면 실패(죽은 역주입 방지). */
+  const l1Mutant = (rel, edits = []) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-l1-mut-'))
+    let t = l1Src(rel)
+    for (const [a, b] of edits) {
+      assert.ok(t.includes(a), `역주입 지점을 찾지 못했다(${rel}): ${a.slice(0, 80)}`)
+      t = t.replace(a, b)
+    }
+    const base = pathToFileURL(join(REPO_ROOT_PATH, rel, '..') + '/').href
+    t = t.replace(/from '(\.\.?\/[^']+)'/g, (_, p) => `from '${new URL(p, base).href}'`)
+    t = t.replace(/import\('(\.\.?\/[^']+)'\)/g, (_, p) => `import('${new URL(p, base).href}')`)
+    const file = join(dir, basename(rel))
+    writeFileSync(file, t)
+    return { dir, file, url: pathToFileURL(file).href }
+  }
+  /** 성질 검사 함수(자기완결 · 인자 { assert, M })를 자식에서 모듈 `url` 로 돌린 exit code. */
+  const l1Prop = (fn, url, extra = '') => {
+    const dir = mkdtempSync(join(tmpdir(), 'gate-l1-prop-'))
+    try {
+      const runner = join(dir, 'run.mjs')
+      writeFileSync(
+        runner,
+        `import assert from 'node:assert/strict'\nimport * as M from ${JSON.stringify(url)}\n${extra}\nconst prop = ${fn.toString()}\nawait prop({ assert, M })\n`,
+      )
+      const r = spawnSync(process.execPath, [runner], { env: { ...process.env, STOCK_ROOT: dir }, encoding: 'utf8', timeout: 60_000 })
+      return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  /** 대조군 exit 0 + 변이마다 exit ≠ 0. */
+  const l1Inject = (fn, rel, mutations, extra = '') => {
+    const ctl = l1Mutant(rel)
+    try {
+      const c = l1Prop(fn, ctl.url, extra)
+      assert.equal(c.status, 0, `역주입 대조군(원본 사본)이 초록이 아니다 — 러너가 망가졌다:\n${c.out.slice(-1500)}`)
+    } finally {
+      rmSync(ctl.dir, { recursive: true, force: true })
+    }
+    for (const [label, edits] of mutations) {
+      const m = l1Mutant(rel, edits)
+      try {
+        const r = l1Prop(fn, m.url, extra)
+        assert.notEqual(r.status, 0, `역주입 "${label}" 을 잡지 못했다(exit ${r.status})`)
+      } finally {
+        rmSync(m.dir, { recursive: true, force: true })
+      }
+    }
+  }
+
+  // ── G-L1-1 성질(자기완결) ──
+  async function l1PropRank({ assert, M }) {
+    // ⓐ 수정 연결 — 대비 → 등락률 → 0%(계수) · 후방 고정(마지막 봉 = 원 종가)
+    const row = (tk, c, fluc, cmp) => [tk, 'x', c, c, c, c, 1000, c * 1000, 1e12, 1e6, fluc, cmp]
+    const s4 = [
+      { date: '20250101', KOSPI: [row('000010', 100, null, null)], KOSDAQ: [] },
+      { date: '20250102', KOSPI: [row('000010', 52, null, 2)], KOSDAQ: [] }, // 기준가 50(2:1 분할) → +4%
+      { date: '20250103', KOSPI: [row('000010', 55, 10, null)], KOSDAQ: [] }, // 대비 없음 → 등락률 +10%
+      { date: '20250106', KOSPI: [row('000010', 60, null, null)], KOSDAQ: [] }, // 둘 다 없음 → 0% · 계수
+    ]
+    const { series, missingBase } = M.adjustedSeries(s4)
+    const bars = series.get('000010').bars
+    assert.equal(missingBase, 2, '기준가 미상 계수(첫 봉 포함 · dn-h5b 와 같다)')
+    const near = (a, b, m) => assert.ok(Math.abs(a - b) < 1e-9, `${m}: ${a} ≠ ${b}`)
+    const k = series.get('000010').toJ
+    near(bars.at(-1).close * k, 60, '후방 고정 — 마지막 수정 종가 × toJ = 원 종가')
+    near(bars[2].close * k, 60, '0% 연결')
+    near(bars[1].close * k, 60 / 1.1, '등락률 연결')
+    near(bars[0].close * k, 60 / 1.1 / 1.04, '대비 연결(분할 반영)')
+    near(bars[0].open, bars[0].close, '시가도 같은 배율')
+    assert.deepEqual(bars.map((b) => b.close), [100, 104, 104 * 1.1, 104 * 1.1], '앞방향 연결이 dn-h5b 연산 순서와 다르다(parity)')
+    // ⓑ 순위 — ratio 내림차순 · 같으면 티커 오름차순 · 252봉 미만 제외 · 종목군 필터 4종(이름·3,000원·거래량·시총)
+    const N = M.SNAPSHOT_DAYS
+    const dates = Array.from({ length: N }, (_, i) => new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10).replaceAll('-', ''))
+    const peak = (end) => (i) => (i <= 200 ? 10000 + 50 * i : 20000 - ((20000 - 20000 * end) * (i - 200)) / (N - 1 - 200))
+    const up = (i) => 10000 + 10 * i
+    const spec = [
+      ['000020', '나', 'KOSPI', up],
+      ['000010', '가', 'KOSPI', up],
+      ['000030', '다', 'KOSPI', peak(0.95)],
+      ['000040', '라', 'KOSPI', peak(0.9)],
+      ['000050', '마', 'KOSPI', peak(0.8)],
+      ['000060', '바', 'KOSPI', peak(0.7)],
+      ['000070', '사', 'KOSPI', up, (i) => i >= N - 251],
+      ['000080', 'KODEX 200', 'KOSPI', up],
+      ['000090', '저가', 'KOSPI', (i) => 2000 + 3 * i],
+      ['000100', '무거래', 'KOSPI', up, null, { vol: 0 }],
+      ['000110', '무시총', 'KOSPI', up, null, { mcap: 0 }],
+      ['100010', '코', 'KOSDAQ', peak(0.85)],
+    ]
+    const days = dates.map((date, i) => {
+      const d = { date, KOSPI: [], KOSDAQ: [] }
+      for (const [tk, name, m, f, live, o = {}] of spec) {
+        if (live && !live(i)) continue
+        const c = f(i)
+        const prev = i > 0 && (!live || live(i - 1)) ? f(i - 1) : null
+        const J = i === N - 1
+        d[m].push([tk, name, c, c, c, c, J && o.vol === 0 ? 0 : 1000, c * 1000, J && o.mcap === 0 ? 0 : 1e12 - Number(tk), 1e6, null, prev === null ? 0 : c - prev])
+      }
+      return d
+    })
+    const r = M.judgeL1({ days, sectors: null })
+    assert.equal(r.ok, true, r.reason)
+    assert.deepEqual(r.top.map((x) => x.ticker), ['000010', '000020', '000030', '000040', '100010'], `순위: ${r.top.map((x) => x.ticker)}`)
+    assert.deepEqual(r.top.map((x) => x.rank), [1, 2, 3, 4, 5])
+    near(r.top[2].ratio, 0.95, 'ratio = 수정종가(J) ÷ 252봉 최고')
+    assert.equal(r.top[0].closeJ, up(N - 1), 'closeJ = J 원 종가')
+    near(r.top[0].atr20, 10, 'ATR(20) = 마지막 21봉')
+    assert.equal(r.top[4].market, 'KOSDAQ')
+    assert.equal(r.universeSize, 8, '종목군 필터 4종')
+    assert.equal(r.basisDate, dates.at(-1))
+    assert.equal(r.leadOn, false)
+    assert.equal(r.lead.reason, 'MASTER_UNAVAILABLE', '업종 맵 없음 = LEAD_ON 거짓(신규 0)')
+    // ⓒ 부분 원천 판정 금지 — 315일 · 한 시장 빈 날
+    assert.equal(M.judgeL1({ days: days.slice(1), sectors: null }).ok, false, '315일로 판정했다')
+    const hole = days.map((d, i) => (i === 100 ? { ...d, KOSDAQ: [] } : d))
+    assert.equal(M.judgeL1({ days: hole, sectors: null }).ok, false, '한 시장이 빈 날로 판정했다')
+  }
+
+  await check('G-L1-1 수정 연결(대비 → 등락률 → 0% 계수) · 후방 고정 · 순위(ratio desc · 티커 asc · 252봉 미만 제외 · 종목군 필터 4종) · 부분 원천 거부 (역주입: 동률 뒤집기 · 252→251)', async () => {
+    await l1PropRank({ assert, M: L1M })
+    l1Inject(l1PropRank, 'engine/leaderL1.mjs', [
+      ['동률 정렬 뒤집기', [['ranked.sort((a, b) => b.ratio - a.ratio || (a.tk < b.tk ? -1 : 1))', 'ranked.sort((a, b) => b.ratio - a.ratio || (a.tk < b.tk ? 1 : -1))']]],
+      ['252→251', [['if (i === undefined || i + 1 < HIGH_WIN) continue', 'if (i === undefined || i + 1 < HIGH_WIN - 1) continue']]],
+    ])
+  })
+
+  async function l1PropLead({ assert, M }) {
+    assert.equal(M.popStd([1, 3]), 1, '모집단 표준편차(표본 아님)')
+    assert.equal(M.popStd([5]), null, '업종 2 미만 = 없음')
+    assert.equal(M.median([4, 1, 3, 2]), 2.5, '짝수 = 가운데 둘 평균')
+    const base = Array.from({ length: 252 }, (_, i) => i + 1) // 중앙값 126.5
+    const on = (D) => M.leadOnFromD(D).at(-1)
+    assert.equal(on([...base, 126.5]), true, '중앙값과 같으면 참(≥)')
+    assert.equal(on([...base, 126.4]), false)
+    assert.equal(on([...base.slice(1), 126.5]), false, '직전 252개가 다 차지 않았다(예열)')
+    const holey = [...base]
+    holey[100] = null
+    assert.equal(on([...holey, 1000]), false, '252개 중 1개 결측이면 거짓')
+    assert.equal(on([null, ...base, 1000]), true)
+    // 업종 규칙 — 구성 3 미만 업종 제외 · 63일 연결 · 시총 가중 · D(t) 모집단 표준편차
+    const N = 65
+    const dates = Array.from({ length: N }, (_, i) => new Date(Date.UTC(2025, 0, 1 + i)).toISOString().slice(0, 10).replaceAll('-', ''))
+    const g = { S1: 1.01, S2: 1, S3: 1.05 }
+    const mem = [['000010', 'S1'], ['000020', 'S1'], ['000030', 'S1'], ['000040', 'S2'], ['000050', 'S2'], ['000060', 'S2'], ['000070', 'S3'], ['000080', 'S3']]
+    const days = dates.map((date, i) => ({
+      date,
+      KOSDAQ: [],
+      KOSPI: mem.map(([tk, sec], k) => {
+        const c = 10000 * g[sec] ** i
+        return [tk, 'x', c, c, c, c, 1000, c, 1e12 - k, 1e6, null, i ? c - 10000 * g[sec] ** (i - 1) : 0]
+      }),
+    }))
+    const { series } = M.adjustedSeries(days)
+    const D = M.leadOnSeriesOf(days, series, new Map(mem)).D
+    const a = 1.01 ** 63 - 1
+    assert.ok(Math.abs(D.at(-1) - a / 2) < 1e-9, `D(t) = popStd([S1, S2]) — S3(2종목) 제외: ${D.at(-1)} vs ${a / 2}`)
+    assert.equal(D[1], null, '63일 창이 다 차지 않은 날은 없음')
+    const only = M.leadOnSeriesOf(days, series, new Map(mem.slice(0, 3))).D
+    assert.equal(only.at(-1), null, '업종 1개 = 없음')
+  }
+
+  await check('G-L1-2 LEAD_ON — 모집단 표준편차 · 구성 3 미만 업종 제외 · 업종 2 미만 = 없음 · 직전 252개 전부 있을 때만 · ≥ 중앙값(짝수 평균) (역주입: ≥→> · 결측 1개 허용)', async () => {
+    await l1PropLead({ assert, M: L1M })
+    l1Inject(l1PropLead, 'engine/leaderL1.mjs', [
+      ['≥→>', [['return prev.every(fin) && x >= median(prev)', 'return prev.every(fin) && x > median(prev)']]],
+      ['252개 중 1개 결측 허용', [['return prev.every(fin) && x >= median(prev)', 'return prev.filter(fin).length >= look - 1 && x >= median(prev.filter(fin))']]],
+    ])
+  })
+
+  async function l1PropSchedule({ assert, M }) {
+    const at = (iso) => M.judgmentSchedule(new Date(`${iso}T18:00:00+09:00`))
+    assert.deepEqual(at('2026-11-13'), { judgeDay: true, F: '2026-11-13', J: '2026-11-12', E: '2026-11-16' }, '평주 금요일')
+    assert.equal(at('2026-11-12').judgeDay, false, '주중')
+    assert.equal(at('2026-11-14').judgeDay, false, '토요일')
+    assert.deepEqual(at('2026-12-24'), { judgeDay: true, F: '2026-12-24', J: '2026-12-23', E: '2026-12-28' }, '금요일 휴장 주(성탄)')
+    assert.deepEqual(at('2026-09-23'), { judgeDay: true, F: '2026-09-23', J: '2026-09-22', E: '2026-09-28' }, '연휴 주(추석 목·금)')
+    assert.deepEqual(at('2026-10-08'), { judgeDay: true, F: '2026-10-08', J: '2026-10-07', E: '2026-10-12' }, '월·금 휴장 주')
+    assert.equal(M.weekKey('2026-11-09'), M.weekKey('2026-11-15'))
+    assert.notEqual(M.weekKey('2026-11-08'), M.weekKey('2026-11-09'), '주 = 월~일')
+  }
+
+  await check('G-L1-3 판정일·J·E — 평주 · 금요일 휴장 주 · 연휴 주 · 주중·주말 미판정 (역주입: J = F) · 오늘 자료 미요청·달력 밖 휴장은 G-L1-4', async () => {
+    await l1PropSchedule({ assert, M: L1M })
+    l1Inject(l1PropSchedule, 'engine/leaderL1.mjs', [['J = F', [['J: kstParts(previousTradingDay(now)).isoDate, E }', 'J: F, E }']]]])
+  })
+
+  // ── G-L1-4 수집 하네스 — 임시 STOCK_ROOT · 주입 fetch · 판정일 2026-11-13(금) 18:00 · 대기 0 ──
+  const L1_NOW = '2026-11-13T18:00:00+09:00'
+  const l1Ymd = (d) => kstParts(d).isoDate.replaceAll('-', '')
+  /** 2026-11-12(J)부터 거꾸로 거래일 317개(한 날을 휴장으로 바꿔도 창이 찬다) — 최근 → 오래된. */
+  const l1Window = (() => {
+    const out = []
+    let d = new Date(L1_NOW)
+    for (let i = 0; i < 317; i++) {
+      d = previousTradingDay(d)
+      out.push(l1Ymd(d))
+    }
+    return out
+  })()
+  const l1UniverseRows = (ymd, i) => {
+    // i = 오래된 쪽부터의 인덱스 — 종목별 결정론 경로(5종목 이상 · 두 시장)
+    const mk = (tk, name, c, prev) => [tk, name, c, c, c, c, 1000, c * 1000, 1e13 - Number(tk), 1e6, null, prev === null ? 0 : c - prev]
+    const f = (k) => (j) => 10000 + (k + 1) * 10 * j
+    const kospi = [0, 1, 2, 3, 4, 5].map((k) => mk(`20000${k}`, `코스피${k}`, f(k)(i), i ? f(k)(i - 1) : null))
+    const kosdaq = [0, 1].map((k) => mk(`30000${k}`, `코스닥${k}`, f(k + 6)(i), i ? f(k + 6)(i - 1) : null))
+    return { KOSPI: kospi, KOSDAQ: kosdaq }
+  }
+  const l1Root = ({ drop = [], dropMarket = null, holidayCached = null } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-l1-col-'))
+    mkdirSync(join(root, 'state'), { recursive: true })
+    const dir = join(root, 'cache', 'krx-daily')
+    mkdirSync(dir, { recursive: true })
+    const oldestFirst = [...l1Window].reverse()
+    oldestFirst.forEach((ymd, i) => {
+      const rows = l1UniverseRows(ymd, i)
+      for (const m of ['KOSPI', 'KOSDAQ']) {
+        if (drop.includes(ymd) && (dropMarket === null || dropMarket === m)) continue
+        writeFileSync(join(dir, `${m}-${ymd}.json`), JSON.stringify(ymd === holidayCached ? [] : rows[m]))
+      }
+    })
+    return root
+  }
+  /** KRX 응답 행(문자열 필드) — `n` 행 · 기준일 `bas`. 앞 행은 그날 종목군, 나머지는 필러(상품 이름 → 종목군 밖). */
+  const l1KrxRows = (market, ymd, n, bas = ymd) => {
+    const i = [...l1Window].reverse().indexOf(ymd)
+    const real = i >= 0 ? l1UniverseRows(ymd, i)[market] : []
+    const out = real.map((r) => ({ BAS_DD: bas, ISU_CD: r[0], ISU_NM: r[1], TDD_OPNPRC: String(r[2]), TDD_HGPRC: String(r[3]), TDD_LWPRC: String(r[4]), TDD_CLSPRC: String(r[5]), ACC_TRDVOL: String(r[6]), ACC_TRDVAL: String(r[7]), MKTCAP: String(r[8]), LIST_SHRS: String(r[9]), FLUC_RT: '', CMPPREVDD_PRC: String(r[11]) }))
+    for (let k = out.length; k < n; k++) out.push({ BAS_DD: bas, ISU_CD: String(900000 + k), ISU_NM: `KODEX 필러${k}`, TDD_OPNPRC: '1000', TDD_HGPRC: '1000', TDD_LWPRC: '1000', TDD_CLSPRC: '1000', ACC_TRDVOL: '1', ACC_TRDVAL: '1000', MKTCAP: '1000', LIST_SHRS: '1', FLUC_RT: '0.00', CMPPREVDD_PRC: '0' })
+    return n === 0 ? [] : out
+  }
+  /** 자식에서 `runLeaderL1` 을 돈다 — stub 모드: fail(HTTP 500) · ok · badBas · partial · empty. */
+  const l1Collect = (root, { mode = 'fail', leaderUrl = l1Url('scripts/leader-l1.mjs'), extraEnv = {} } = {}) => {
+    const runner = join(root, 'run-l1.mjs')
+    const helpers = `const l1Window = ${JSON.stringify(l1Window)}\nconst l1UniverseRows = ${l1UniverseRows.toString()}\nconst l1KrxRows = ${l1KrxRows.toString()}\n`
+    writeFileSync(
+      runner,
+      `import { runLeaderL1 } from ${JSON.stringify(leaderUrl)}\n${helpers}` +
+        `const mode = ${JSON.stringify(mode)}\nconst seen = []\n` +
+        'const fetchImpl = async (url, init) => {\n' +
+        '  const u = new URL(url)\n' +
+        "  const d = u.searchParams.get('basDd')\n" +
+        "  const m = u.pathname.endsWith('ksq_bydd_trd') ? 'KOSDAQ' : 'KOSPI'\n" +
+        "  seen.push({ d, m, auth: init?.headers?.AUTH_KEY ?? null, timeout: init?.signal instanceof AbortSignal })\n" +
+        "  if (mode === 'fail') return new Response('x', { status: 500 })\n" +
+        "  const n = mode === 'partial' ? 10 : mode === 'empty' ? 0 : m === 'KOSPI' ? 700 : 1373\n" +
+        "  const rows = l1KrxRows(m, d, n, mode === 'badBas' ? '20000101' : d)\n" +
+        "  return new Response(JSON.stringify({ OutBlock_1: rows }), { status: 200, headers: { 'content-type': 'application/json' } })\n" +
+        '}\n' +
+        `const r = await runLeaderL1({ now: new Date(${JSON.stringify(L1_NOW)}), fetchImpl, key: 'GATEKEY', sleep: async () => {}, clock: () => 0 })\n` +
+        'process.stdout.write(JSON.stringify({ lines: r.lines, seen }))\n',
+    )
+    const r = spawnSync(process.execPath, [runner], { env: { ...process.env, STOCK_ROOT: root, ...extraEnv }, encoding: 'utf8', timeout: 60_000 })
+    let parsed = null
+    try {
+      parsed = JSON.parse(r.stdout)
+    } catch {
+      parsed = null
+    }
+    const jf = join(root, 'cache', 'leader-l1', 'judgment-2026-11-16.json')
+    return { status: r.status, err: r.stderr ?? '', ...(parsed ?? { lines: null, seen: null }), judgment: existsSync(jf) ? readFileSync(jf, 'utf8') : null }
+  }
+  const l1With = (opts, fn) => {
+    const root = l1Root(opts)
+    try {
+      return fn(root)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const MID = l1Window[100]
+  /** 부분 원천이면 판정 파일 미작성 + ⏳ 315/316 줄(같은 판정 함수가 변이 결과에서 던지는지를 잰다). */
+  const l1AssertPartial = (r, label) => {
+    assert.equal(r.status, 0, `${label}: exit ${r.status} ${r.err.slice(-800)}`)
+    assert.equal(r.judgment, null, `${label}: 부분 원천으로 판정 파일을 썼다`)
+    assert.deepEqual(r.lines, [`⏳ 주도주 L1 — 원천 수집 중 315/${L1M.SNAPSHOT_DAYS} · 이번 판정 생략`], `${label}: ${JSON.stringify(r.lines)}`)
+  }
+
+  check('G-L1-4 원천 미완(315/316 · 한 시장 결측 · BAS_DD 불일치 · 행 수 하한 미달 · 직전 거래일 0행)이면 판정 파일 미작성 · 완전하면 1개 · 재실행 동일 바이트 · 휴장 [] 건너뜀 · 오늘 자료 미요청 (역주입: 부분 원천 허용)', () => {
+    // 완전 — 호출 0 · 판정 파일 1개 · 재실행 동일 바이트
+    l1With({}, (root) => {
+      const a = l1Collect(root)
+      assert.equal(a.status, 0, a.err)
+      assert.deepEqual(a.seen, [], '캐시가 다 있는데 KRX 를 불렀다')
+      assert.ok(a.judgment, `완전한 원천인데 판정 파일이 없다: ${JSON.stringify(a.lines)}`)
+      const doc = JSON.parse(a.judgment)
+      assert.equal(doc.basisDate, '2026-11-12')
+      assert.equal(doc.effectiveDate, '2026-11-16')
+      assert.equal(doc.judgedOn, '2026-11-13')
+      assert.equal(doc.top.length, 5)
+      assert.equal(L1M.checkJudgment(doc, '2026-11-16').doc, doc, '판정 파일이 자기 형식 검사를 통과하지 않는다')
+      assert.match(a.lines[0], /^🔵 주도주 L1 판정 — 기준 11-12 종가 · 11-16 체결 · LEAD_ON 꺼짐\(MASTER_UNAVAILABLE/)
+      const b = l1Collect(root)
+      assert.equal(b.judgment, a.judgment, '재실행이 다른 바이트를 썼다(결정론)')
+    })
+    // 315/316 — 한 날 두 시장 결측 + 조회 실패
+    l1With({ drop: [MID] }, (root) => {
+      const r = l1Collect(root)
+      l1AssertPartial(r, '315/316')
+      assert.ok(r.seen.some((x) => x.d === MID), '빈 날을 받으려 하지 않았다(갭 채우기)')
+      assert.ok(r.seen.every((x) => x.d !== '20261113'), '오늘(KST) 자료를 요청했다')
+      assert.ok(r.seen.every((x) => x.auth === 'GATEKEY' && x.timeout), '키가 헤더가 아니거나 타임아웃이 없다')
+      assert.equal(r.seen.filter((x) => x.d === MID).length, 4, 'FETCH_FAILED 1회 재시도(두 시장 × 2)가 아니다')
+    })
+    // 한 시장 결측
+    l1With({ drop: [MID], dropMarket: 'KOSDAQ' }, (root) => l1AssertPartial(l1Collect(root), '한 시장 결측'))
+    // BAS_DD 불일치 · 행 수 하한 미달 — 응답은 왔지만 저장하지 않는다
+    for (const mode of ['badBas', 'partial']) {
+      l1With({ drop: [MID] }, (root) => {
+        l1AssertPartial(l1Collect(root, { mode }), mode)
+        assert.equal(existsSync(join(root, 'cache', 'krx-daily', `KOSPI-${MID}.json`)), false, `${mode}: 거부한 응답을 저장했다`)
+      })
+    }
+    // 직전 거래일(J) 0행 = 미게시 — 휴장으로 저장하지 않는다
+    l1With({ drop: [l1Window[0]] }, (root) => {
+      l1AssertPartial(l1Collect(root, { mode: 'empty' }), 'J 0행')
+      assert.equal(existsSync(join(root, 'cache', 'krx-daily', `KOSPI-${l1Window[0]}.json`)), false, '미게시 0행을 휴장 []으로 저장했다')
+    })
+    // 받으면 채운다 — 정상 응답(행 수 하한 이상)이면 저장 · 판정 파일 1개
+    l1With({ drop: [MID] }, (root) => {
+      const r = l1Collect(root, { mode: 'ok' })
+      assert.ok(r.judgment, `받은 원천으로 판정하지 않았다: ${JSON.stringify(r.lines)}`)
+      const saved = JSON.parse(readFileSync(join(root, 'cache', 'krx-daily', `KOSDAQ-${MID}.json`), 'utf8'))
+      assert.equal(saved.length, 1373)
+      assert.deepEqual(saved[0].length, 12, '저장 행이 12필드가 아니다')
+      assert.equal(saved[0][10], null, '빈 등락률을 0 으로 세탁했다(krxNum)')
+    })
+    // 과거 날 0행(두 시장) = 달력 밖 KRX 휴장 — [] 저장 · 그날을 건너뛰고 한 날 더 거슬러 창을 채운다
+    l1With({ drop: [MID] }, (root) => {
+      const r = l1Collect(root, { mode: 'empty' })
+      assert.ok(r.judgment, `휴장 [] 을 건너뛰지 못했다: ${JSON.stringify(r.lines)}`)
+      assert.equal(readFileSync(join(root, 'cache', 'krx-daily', `KOSPI-${MID}.json`), 'utf8'), '[]', '휴장을 [] 로 남기지 않았다')
+      const doc = JSON.parse(r.judgment)
+      assert.equal(doc.basisDate, '2026-11-12')
+    })
+    // 캐시된 휴장 [] 도 같은 규칙
+    l1With({ holidayCached: MID }, (root) => assert.ok(l1Collect(root).judgment, '캐시된 휴장 [] 을 건너뛰지 못했다'))
+    // 역주입 — 부분 원천 허용(수집 미완 분기를 끈다)
+    const m = l1Mutant('scripts/leader-l1.mjs', [['      if (!col.complete) {', '      if (false) {']])
+    try {
+      l1With({ drop: [MID] }, (root) => {
+        const r = l1Collect(root, { leaderUrl: m.url })
+        assert.throws(() => l1AssertPartial(r, '변이'), '역주입 "부분 원천 허용" 을 잡지 못했다')
+      })
+    } finally {
+      rmSync(m.dir, { recursive: true, force: true })
+    }
+  })
+
+  // ── G-L1-5 재배치 하네스 ──
+  const l1Next = kstParts(nextTradingDay()).isoDate
+  const l1Pos = (ticker, o = {}) => ({ ticker, name: `n${ticker}`, market: 'KOSPI', qty: 10, avgPrice: 10_000, lastPrice: 10_000, holdingDays: 1, capitalBucket: 'satellite', strategy_key: LEADER_L1_KEY, stopLoss: { price: 9_000, pct: -10 }, takeProfit: [], ...o })
+  const l1Positions = () => [
+    l1Pos('200001', { lastPrice: 10_700 }),
+    l1Pos('200002', { lastPrice: 10_300 }),
+    l1Pos('200003', { lastPrice: 9_700, takeProfit: [{ seq: 1, price: 12_000, pct: 20, sellPctOfPosition: 100 }] }),
+    l1Pos('200004', { lastPrice: 10_000, holdingDays: 9 }),
+    l1Pos('200005', { lastPrice: 10_500 }),
+    l1Pos('200006', { lastPrice: 8_900 }),
+    l1Pos('200007', { stopLoss: null }),
+    l1Pos('200008', { lastPrice: 10_500, pendingOrder: { side: 'buy', qty: 1, orderId: 'P1' } }),
+    l1Pos('300001', { lastPrice: 10_700, strategy_key: 'rsi2-pullback' }),
+    l1Pos('400001', { capitalBucket: 'core', strategy_key: 'core-monthly-factor' }),
+  ]
+  const l1Judgment = (effectiveDate, tickers, o = {}) => ({
+    version: 1, rule: 'DN6_L1', judgedOn: '2026-11-13', basisDate: '2026-11-12', effectiveDate, leadOn: true,
+    lead: { D: 0.1, median: 0.09, sectors: 10, reason: null },
+    top: tickers.map((t, i) => ({ rank: i + 1, ticker: t, name: `n${t}`, market: 'KOSPI', ratio: 0.99 - i * 0.01, closeJ: 59_500, atr20: 1_234.5 })),
+    universeSize: 200, missingBase: 0, generatedAt: '2026-11-13T09:00:00.000Z', ...o,
+  })
+  const l1RollRun = (rollFile, { judgment = true } = {}) => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-l1-roll-')))
+    try {
+      writeFileSync(join(root, 'state', 'regime.json'), JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'UPTREND', params: { stopLossPct: -4, takeProfit1Pct: 6 } }))
+      writeFileSync(join(root, 'state', 'positions.json'), JSON.stringify({ updatedAt: '2026-01-01T00:00:00.000Z', positions: l1Positions() }))
+      if (judgment) {
+        mkdirSync(join(root, 'cache', 'leader-l1'), { recursive: true })
+        writeFileSync(join(root, 'cache', 'leader-l1', `judgment-${l1Next}.json`), JSON.stringify(l1Judgment(l1Next, ['200001', '200002', '200003', '200004', '200007'])))
+      }
+      const r = spawnSync(process.execPath, [rollFile], { env: { ...process.env, STOCK_ROOT: root, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '' }, encoding: 'utf8', timeout: 30_000 })
+      const saved = existsSync(join(root, 'state', 'positions.json')) ? JSON.parse(readFileSync(join(root, 'state', 'positions.json'), 'utf8')).positions : []
+      return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, by: (t) => saved.find((p) => p.ticker === t) }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const l1AssertRoll = (r) => {
+    assert.equal(r.status, 2, `exit ${r.status}(무감시 L1 1건 → F 예약 = 2): ${r.out.slice(-1500)}`)
+    for (const t of ['200001', '200002', '200004']) {
+      assert.deepEqual(r.by(t).stopLoss, { price: 9_000, pct: -10 }, `${t} 손절선이 움직였다(고정 손절 · Q8)`)
+      assert.equal(r.by(t).eodExit, undefined, `${t} 에 청산이 예약됐다: ${JSON.stringify(r.by(t).eodExit)}`)
+      assert.equal(r.by(t).trailingStop, undefined, `${t} 트레일링이 생겼다`)
+    }
+    assert.deepEqual(r.by('200003').takeProfit, [{ seq: 1, price: 12_000, pct: 20, sellPctOfPosition: 100 }], '손실 구간 익절 재계산·탈출가가 L1 에 닿았다(P8)')
+    assert.deepEqual(r.by('200005').eodExit, { reason: 'L1_ROTATION_OUT', scheduledAt: 'NEXT_OPEN' }, '상위 5 밖 교체 예약이 없다')
+    assert.deepEqual(r.by('200006').eodExit, { reason: 'STOP_BELOW_CLOSE', scheduledAt: 'NEXT_OPEN' }, '종가 ≤ 손절이 교체 예약보다 앞서지 않는다(손절 우선)')
+    assert.deepEqual(r.by('200007').eodExit, { reason: 'UNARMED_STOPLOSS', scheduledAt: 'NEXT_OPEN' }, '손절선 없는 L1 에 후보 F 예약이 없다')
+    assert.equal(r.by('200008').eodExit, undefined, '주문 대기 중인 L1 에 교체 예약을 걸었다')
+    assert.equal(r.by('300001').stopLoss.price, 10_000, '다른 단기 전략의 본전 상향이 바뀌었다')
+    assert.equal(r.by('400001').stopLoss, null, '월간 보유 처리 결과가 바뀌었다')
+    for (const p of ['200001', '200005', '400001']) assert.equal(r.by(p).holdingDays, 2, `${p} holdingDays +1 누락`)
+  }
+
+  check('G-L1-5 재배치 L1 분기 — 손절 고정(+7%·0~6%) · 익절 불변(−3%) · STALE 없음 · 상위 5 밖 = L1_ROTATION_OUT · STOP_BELOW_CLOSE 우선 · 판정 파일 없음 = 무변경 · 손절선 null = F · 타 전략·코어 불변 · 소스 순서 (역주입: L1 분기를 STOP_BELOW_CLOSE 앞으로 · 키 바꾸기)', () => {
+    const rollRel = 'scripts/rollover-lines.mjs'
+    l1AssertRoll(l1RollRun(join(REPO_ROOT_PATH, rollRel)))
+    const none = l1RollRun(join(REPO_ROOT_PATH, rollRel), { judgment: false })
+    assert.equal(none.by('200005').eodExit, undefined, '판정 파일 없음인데 교체 예약을 걸었다')
+    assert.deepEqual(none.by('200005').stopLoss, { price: 9_000, pct: -10 })
+    assert.deepEqual(none.by('200006').eodExit, { reason: 'STOP_BELOW_CLOSE', scheduledAt: 'NEXT_OPEN' })
+    // 소스 순서 — 코어 → STOP_BELOW_CLOSE → L1 → 보유일 룰
+    const roll = l1Src(rollRel)
+    const iCore = roll.indexOf('  if (stopLossExempt(pos)) {\n')
+    const iStop = roll.indexOf('  // 종가가 손절선 이하면 익일 시초가 청산 예약 (불변식 2)\n')
+    const iL1 = roll.indexOf('  if (isLeaderL1Position(pos)) {\n')
+    const iStale = roll.indexOf('  const staleDue = ')
+    assert.ok(iCore > 0 && iStop > iCore && iL1 > iStop && iStale > iL1, `소스 순서: 코어 ${iCore} · 손절 ${iStop} · L1 ${iL1} · 보유일 ${iStale}`)
+    // 역주입
+    const blkStart = roll.indexOf('  // ★ DN-8 주도주 L1 — **고정 손절')
+    const blkEnd = roll.indexOf("    return { ...pos, rolloverChanges: ['주도주 L1 — 고정 손절 · 라인 재배치 없음'] }\n  }\n") + "    return { ...pos, rolloverChanges: ['주도주 L1 — 고정 손절 · 라인 재배치 없음'] }\n  }\n".length
+    assert.ok(blkStart > 0 && blkEnd > blkStart, 'L1 분기 구간을 찾지 못했다')
+    const blk = roll.slice(blkStart, blkEnd)
+    for (const [label, edits] of [
+      ['L1 분기를 STOP_BELOW_CLOSE 앞으로', [[blk, ''], ['  // 종가가 손절선 이하면 익일 시초가 청산 예약 (불변식 2)\n', `${blk}  // 종가가 손절선 이하면 익일 시초가 청산 예약 (불변식 2)\n`]]],
+      ['L1 키를 다른 키로', [['  if (isLeaderL1Position(pos)) {\n', "  if (isLeaderL1Position({ ...pos, strategy_key: 'other-key' })) {\n"]]],
+    ]) {
+      const m = l1Mutant(rollRel, edits)
+      try {
+        assert.throws(() => l1AssertRoll(l1RollRun(m.file)), `역주입 "${label}" 을 잡지 못했다`)
+      } finally {
+        rmSync(m.dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  check('G-L1-6 stopLossExempt 원문 불변 · L1 포지션은 손절 예외 아님 · 술어 분리', () => {
+    const risk = l1Src('engine', 'risk.mjs')
+    assert.ok(risk.includes("export function stopLossExempt(position) {\n  return positionBucket(position) === 'core'\n}"), 'stopLossExempt 원문이 바뀌었다')
+    const p = l1Pos('200001')
+    assert.equal(stopLossExempt(p), false, 'L1 포지션이 손절 예외가 됐다')
+    assert.equal(evaluateHolding(p, 8_900).signal?.reason, REASON.STOP_LOSS, 'L1 장중 손절이 꺼졌다')
+    assert.equal(L1M.isLeaderL1Position(p), true)
+    for (const o of [{ capitalBucket: 'core' }, { strategy_key: 'rsi2-pullback' }, { strategy_key: null }]) assert.equal(L1M.isLeaderL1Position({ ...p, ...o }), false, JSON.stringify(o))
+    assert.equal(L1M.isLeaderL1Position({ ...p, capitalBucket: null }), true, '몫 미상(옛 포지션)은 단기 매매다(positionBucket 1벌)')
+    assert.doesNotMatch(l1Src('engine', 'leaderL1.mjs'), /stopLossExempt\(|from '\.\/risk\.mjs'/, 'L1 술어가 손절 예외 술어를 쓴다')
+  })
+
+  // ── G-L1-7 계획 편성 ──
+  async function l1PropFlows({ assert, M }) {
+    const L1 = 'leader-52w-weekly'
+    const row = (key, cap) => ({ strategy_key: key, max_positions: cap, position_size_pct: 10, stop_loss_pct: -4, take_profit_1_pct: 7, take_profit_2_pct: 14, trailing_stop_pct: 3, max_daily_loss_pct: -5, allow_new_entry: true, allowed_regimes: ['SIDEWAYS'], active: true })
+    const custom = { key: 'my-custom', strategy: row('my-custom', 5) }
+    const l1 = { key: L1, strategy: row(L1, 3) }
+    const lead = ['500001', '500002', '500003', '500004', '500005'].map((t, i) => ({ ticker: t, indicators: { leaderRank: i + 1 } }))
+    const s1 = ['600001', '600002'].map((t) => ({ ticker: t, indicators: {} }))
+    const run = async (list, slots, leaderInputs = lead, stage1Inputs = s1) => {
+      const skipped = []
+      const out = await M.fillSatelliteFlows({ leaderInputs: structuredClone(leaderInputs), stage1Inputs: structuredClone(stage1Inputs), activeStrategies: list, regimeName: 'SIDEWAYS', skipped, reasons: {}, heldByKey: new Map(), slots, tryPlan: async (c) => ({ ticker: c.ticker, strategyKey: c.strategyKey }) })
+      return { out: out.map((c) => `${c.ticker}:${c.strategyKey}`), skipped }
+    }
+    // 규칙 없는 사용자 정의 전략이 앞에 있어도 L1 입력은 L1 에만 · 1단계 입력은 L1 에 0 · D7(나중) · 정원 3
+    const a = await run([custom, l1], 10)
+    assert.deepEqual(a.out, ['600001:my-custom', '600002:my-custom', `500001:${L1}`, `500002:${L1}`, `500003:${L1}`], `L1 나중: ${a.out}`)
+    // D7(먼저) · 슬롯 공유(4 = L1 3 + 1단계 1)
+    const b = await run([l1, custom], 4)
+    assert.deepEqual(b.out, [`500001:${L1}`, `500002:${L1}`, `500003:${L1}`, '600001:my-custom'], `L1 먼저: ${b.out}`)
+    // L1 이 활성 목록에 없으면 L1 입력 배정 0(기존 동작)
+    const c = await run([custom], 10)
+    assert.deepEqual(c.out, ['600001:my-custom', '600002:my-custom'], `L1 비활성인데 L1 입력이 다른 전략에 갔다: ${c.out}`)
+    // 흐름 간 같은 티커 — 둘째 흐름이 뺀다
+    const d = await run([l1, custom], 10, lead, [{ ticker: '500001', indicators: {} }, ...s1])
+    assert.equal(d.out.filter((x) => x.startsWith('500001:')).length, 1, `같은 종목이 두 후보로 담겼다: ${d.out}`)
+    assert.ok(d.skipped.some((x) => x.includes('500001 같은 계획에 다른 전략 후보로 이미 담김')))
+  }
+
+  await check('G-L1-7 build-plan — L1 입력은 effectiveDate === 오늘 ∧ leadOn 일 때만 · 1단계 후보 L1 배정 0(규칙) · 규칙 없는 전략이 앞에 있어도 L1 입력 배정 0 · D7 순서 · 정원 3·슬롯 공유 · R7-5 가격선(KOSPI·KOSDAQ 호가) · D10 가드 · 공시 맨 앞 (역주입: 한 목록으로 합치기 · 규칙 삭제)', async () => {
+    // ⓐ 입력 조건
+    const today = '2026-11-16'
+    const doc = l1Judgment(today, ['500001', '500002', '500003', '500004', '500005'])
+    const ok = L1M.leaderInputsFrom(doc, today)
+    assert.equal(ok.reason, null)
+    assert.deepEqual(ok.inputs.map((x) => [x.ticker, x.indicators.leaderRank]), [['500001', 1], ['500002', 2], ['500003', 3], ['500004', 4], ['500005', 5]])
+    assert.deepEqual(ok.inputs[0].indicators, { leaderRank: 1, highRatio: 0.99, atr20: 1_234.5, closeJ: 59_500 })
+    assert.equal(L1M.leaderInputsFrom(doc, '2026-11-17').inputs.length, 0, '체결일이 아닌 날 입력이 생겼다')
+    assert.equal(L1M.leaderInputsFrom({ ...doc, leadOn: false }, today).inputs.length, 0, 'LEAD_ON 거짓인데 입력이 생겼다')
+    assert.equal(L1M.leaderInputsFrom({ ...doc, top: doc.top.slice(0, 4) }, today).inputs.length, 0, '형식 위반(상위 4)을 받았다')
+    assert.equal(L1M.leaderInputsFrom({ ...doc, top: doc.top.map((x, i) => (i ? x : { ...x, atr20: -1 })) }, today).inputs.length, 0)
+    // ⓑ 규칙 — 1단계 지표만 있는 후보는 L1 부적격 · 순위 1~5 정수만
+    const ind = { prevClose: 1, sma200: 1, ret63: 1 }
+    assert.equal(matchesCandidate({ indicators: ind }, LEADER_L1_KEY), false, '1단계 후보가 L1 에 맞는다(fail-open)')
+    for (const [v, want] of [[1, true], [5, true], [6, false], [0, false], ['3', false], [2.5, false]]) assert.equal(matchesCandidate({ indicators: { leaderRank: v } }, LEADER_L1_KEY), want, `leaderRank ${v}`)
+    // ⓒ 흐름 — 값 + 역주입
+    await l1PropFlows({ assert, M: L1BP })
+    l1Inject(l1PropFlows, 'scripts/build-plan.mjs', [['한 목록으로 합치기', [['const l1 = [list.filter((x) => x.key === LEADER_L1_KEY), leaderInputs ?? []]', 'const l1 = [list, leaderInputs ?? []]']]]])
+    // 규칙 삭제 — fail-open 으로 1단계 후보가 L1 에 맞게 된다
+    const ruleProp = async ({ assert, M }) => assert.equal(M.matchesCandidate({ indicators: { prevClose: 1 } }, 'leader-52w-weekly'), false)
+    l1Inject(ruleProp, 'engine/strategyRules.mjs', [['규칙 삭제', [['  [LEADER_L1_KEY]: defineRule({', '  __removed__: defineRule({']]]])
+    // ⓓ R7-5 가격선 — 손절·하한 내림 · 상한 올림 · 호가(KOSPI 500 · KOSDAQ 100 @ 21만원대)
+    const plan = (o) => L1M.planLeaderCandidate({ ticker: '005930', name: 'x', market: 'KOSPI', open: 60_000, previousClose: 59_000, atr20: 1_234.5, closeJ: 59_500, rank: 1, ratio: 0.98, basisDate: '2026-11-12', baseEquityKRW: 100_000_000, positionSizePct: 10, regime: 'SIDEWAYS', oneShareBudget: L1BP.oneShareBudget, ...o })
+    const k = plan({})
+    assert.equal(k.ok, true, k.reason)
+    assert.deepEqual([k.candidate.stopLoss.price, k.candidate.entry.minPrice, k.candidate.entry.maxPrice], [57_500, 58_700, 60_600])
+    assert.deepEqual(k.candidate.entry.splits, [{ seq: 1, pctOfBudget: 100, price: 60_600 }])
+    assert.equal(k.candidate.entry.mode, 'LIMIT_ON_DIP')
+    assert.deepEqual(k.candidate.takeProfit, [], '익절을 지어 넣었다(Q9 ⓐ)')
+    assert.equal('trailingStop' in k.candidate || 'riskReward' in k.candidate, false, '트레일링·R:R 키가 있다')
+    assert.equal(k.candidate.budgetKRW, 10_000_000)
+    assert.equal(k.candidate.capitalBucket, 'satellite')
+    assert.deepEqual(k.candidate.leader, { rank: 1, ratio: 0.98, atr20: 1_234.5, closeJ: 59_500, basisDate: '2026-11-12', ref: 60_000 })
+    assert.equal(k.candidate.stopLoss.pct, -4.17)
+    const hi = (market) => plan({ market, open: 210_000, previousClose: 209_000, closeJ: 209_500, atr20: 3_333 }).candidate
+    assert.deepEqual([hi('KOSPI').stopLoss.price, hi('KOSPI').entry.minPrice, hi('KOSPI').entry.maxPrice], [203_000, 206_500, 212_500], 'KOSPI 호가')
+    assert.deepEqual([hi('KOSDAQ').stopLoss.price, hi('KOSDAQ').entry.minPrice, hi('KOSDAQ').entry.maxPrice], [203_300, 206_600, 212_100], 'KOSDAQ 호가')
+    // ⓔ D10 · 거부 사유
+    assert.equal(plan({ previousClose: 76_755 }).ok, true, '괴리 29% 는 허용(30% 초과만 거부)')
+    assert.equal(plan({ previousClose: 77_945 }).ok, false, 'D10 — 괴리 31% 상장 이벤트 의심 후보를 받았다')
+    assert.equal(plan({ previousClose: 41_055 }).ok, false, 'D10 — 괴리 −31%')
+    assert.equal(plan({ atr20: null }).ok, false)
+    assert.equal(plan({ open: 0 }).ok, false)
+    assert.equal(plan({ atr20: 40_000 }).ok, false, '손절이 0 이하인 선을 받았다')
+    assert.equal(plan({ baseEquityKRW: 300_000 }).code, 'BUDGET_BELOW_ONE_SHARE')
+    // ⓕ 소스 — 공시 맨 앞 · 게이트 순서 · L1 갈래 순서 · 입력은 satelliteInputsOf
+    const bp = l1Src('scripts', 'build-plan.mjs')
+    const s = bp.indexOf('const satellites = await fillSatelliteFlows(')
+    const cb = bp.slice(s, bp.indexOf('\n  priced.push(...satellites)', s))
+    const order = ['disclosureFlag(ticker, c.name)', 'sessionLive()', 'getPriceRetryOnce(ticker)', 'quoteIsLive(q)', 'priceIsSane(q.price, q.previousClose)', 'screenStatus(q.status)', 'if (c.strategyKey === LEADER_L1_KEY) {', 'planLeaderCandidate({', 'quoteLineViolations(r.candidate, q.price)', 'getFundamentals(ticker)', 'resolveEntryRef(c.strategyKey']
+    const at = order.map((x) => cb.indexOf(x))
+    assert.ok(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1])), `tryPlan 순서: ${JSON.stringify(order.map((x, i) => [x, at[i]]))}`)
+    assert.match(bp, /const leaderInputs = satelliteInputsOf\(leaderRaw, held, priced, skipped, reasons\)/)
+    assert.match(bp, /readJSON\(cachePath\('leader-l1', `judgment-\$\{today\}\.json`\)\)/, '판정 파일 경로가 체결일(오늘)이 아니다')
+    assert.ok(bp.indexOf('if (activeStrategies.some((x) => x.key === LEADER_L1_KEY)) {') > 0, 'L1 입력이 활성 전략 조건 밖에서 읽힌다')
+  })
+
+  // ── G-L1-8 · G-L1-9 마지막 게이트 하네스 ──
+  const l1Today = kstParts().isoDate
+  const l1Cand = (o = {}) => ({
+    ...L1M.planLeaderCandidate({ ticker: '005930', name: '삼성전자', market: 'KOSPI', open: 60_000, previousClose: 59_000, atr20: 1_234.5, closeJ: 59_500, rank: 1, ratio: 0.98, basisDate: '2026-11-12', baseEquityKRW: 100_000_000, positionSizePct: 10, regime: 'SIDEWAYS', oneShareBudget: L1BP.oneShareBudget }).candidate,
+    ...o,
+  })
+  const l1Plan = (cands) => ({
+    asOfDate: l1Today, regime: 'SIDEWAYS', cashKRW: 100_000_000, warnings: [], candidates: cands,
+    capitalPlan: { baseEquityKRW: 100_000_000, corePct: 40, satellitePct: 60, coreBudgetKRW: 40_000_000, satelliteBudgetKRW: 60_000_000, regimeMultiplier: 1.0, coreExposureCapKRW: 40_000_000, regimeSatelliteCapKRW: 60_000_000, regimeMaxPositions: 3, regimeExposurePct: 100, unsetFallback: false, coreReservedByHoldings: 0, coreNewEntryCapKRW: 40_000_000, coreCycleSkipped: false },
+  })
+  const l1Apply = (plan, { judgment = l1Judgment(l1Today, ['005930', '000660', '035420', '051910', '005380']), applyFile = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs') } = {}) => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-l1-apply-')))
+    try {
+      if (judgment) {
+        mkdirSync(join(root, 'cache', 'leader-l1'), { recursive: true })
+        writeFileSync(join(root, 'cache', 'leader-l1', `judgment-${l1Today}.json`), JSON.stringify(judgment))
+      }
+      writeFileSync(join(root, 'draft.json'), JSON.stringify(plan))
+      const r = spawnSync(process.execPath, [applyFile, join(root, 'draft.json'), '--no-price-check', '--no-cash-check'], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, saved: existsSync(join(root, 'state', `plan-${l1Today}.json`)) }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const l1AssertCross = (applyFile) => {
+    const ok = l1Apply(l1Plan([l1Cand()]), { applyFile })
+    assert.equal(ok.code, 0, `정상 L1 후보가 거부됐다: ${ok.out.slice(-1500)}`)
+    assert.ok(ok.saved)
+    const bad = [
+      ['판정 밖 티커', l1Plan([l1Cand()]), { judgment: l1Judgment(l1Today, ['000660', '035420', '051910', '005380', '000270']) }],
+      ['leadOn 거짓', l1Plan([l1Cand()]), { judgment: l1Judgment(l1Today, ['005930', '000660', '035420', '051910', '005380'], { leadOn: false }) }],
+      ['손절 1틱 다름', l1Plan([l1Cand({ stopLoss: { price: 57_400, pct: -4.33 } })]), {}],
+      ['상한 1틱 다름', l1Plan([l1Cand({ entry: { mode: 'LIMIT_ON_DIP', minPrice: 58_700, maxPrice: 60_700, splits: [{ seq: 1, pctOfBudget: 100, price: 60_700 }] } })]), {}],
+      ['순위 다름', l1Plan([l1Cand({ leader: { ...l1Cand().leader, rank: 2 } })]), {}],
+      ['날짜 다름(effectiveDate)', l1Plan([l1Cand()]), { judgment: l1Judgment('2026-01-02', ['005930', '000660', '035420', '051910', '005380']) }],
+      ['판정 파일 없음', l1Plan([l1Cand()]), { judgment: null }],
+    ]
+    for (const [label, plan, opt] of bad) {
+      const r = l1Apply(plan, { applyFile, ...opt })
+      assert.equal(r.code, 1, `${label}: exit ${r.code} — 계획 전체 거부가 아니다: ${r.out.slice(-800)}`)
+      assert.equal(r.saved, false, `${label}: 거부한 계획을 저장했다`)
+    }
+  }
+
+  check('G-L1-8 apply-plan R8-2 대조 — 판정 밖 티커 · leadOn 거짓 · 손절·상한 1틱 · 순위 · 날짜 다름 · 파일 없음 → exit 1 / 정상 → 통과(STOCK_ROOT 임시) (역주입: 대조 생략)', () => {
+    l1AssertCross(join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'))
+    const m = l1Mutant('scripts/apply-plan.mjs', [['if (leaderCands.length > 0) {', 'if (false) {']])
+    try {
+      assert.throws(() => l1AssertCross(m.file), '역주입 "대조 생략" 을 잡지 못했다')
+    } finally {
+      rmSync(m.dir, { recursive: true, force: true })
+    }
+  })
+
+  const l1AssertEmptyTp = (applyFile) => {
+    assert.equal(l1Apply(l1Plan([l1Cand()]), { applyFile }).code, 0, 'L1 단기 몫 빈 익절이 거부됐다')
+    const other = { ...l1Cand({ strategyKey: 'rsi2-pullback', ticker: '000660' }) }
+    delete other.leader
+    for (const [label, c] of [
+      ['다른 단기 키 빈 익절', other],
+      ['capitalBucket null + L1 키', l1Cand({ capitalBucket: null })],
+      ['takeProfit 누락', l1Cand({ takeProfit: undefined })],
+      ['stopLoss 누락', l1Cand({ stopLoss: undefined })],
+    ]) {
+      const r = l1Apply(l1Plan([c]), { applyFile })
+      assert.equal(r.code, 1, `${label}: exit ${r.code}: ${r.out.slice(-600)}`)
+    }
+  }
+
+  check('G-L1-9 빈 익절(Q9 ⓐ) — L1 단기 → 통과 · 다른 단기 키 · 몫 미상 + L1 · 배열 누락 · 손절 누락 → exit 1 · 술어 1벌 (역주입: 술어를 키 무관으로)', () => {
+    const applyRel = 'scripts/apply-plan.mjs'
+    l1AssertEmptyTp(join(REPO_ROOT_PATH, applyRel))
+    const ap = l1Src(applyRel)
+    assert.ok(ap.includes("  return empty && (c.capitalBucket === 'core' || (c.capitalBucket === 'satellite' && c.strategyKey === LEADER_L1_KEY))\n"), '면제 술어가 바뀌었다')
+    assert.equal((ap.match(/noTakeProfitAllowed\(/g) ?? []).length, 2, '술어 선언 1 + 호출 1(takeProfit·riskReward 가 같은 값을 본다)')
+    assert.ok(ap.includes('  if (!noTakeProfit && (typeof c.riskReward !== \'number\' || c.riskReward <= 0)) {'), 'riskReward 면제가 같은 술어가 아니다')
+    const m = l1Mutant(applyRel, [["  return empty && (c.capitalBucket === 'core' || (c.capitalBucket === 'satellite' && c.strategyKey === LEADER_L1_KEY))", "  return empty && (c.capitalBucket === 'core' || c.capitalBucket === 'satellite')"]])
+    try {
+      assert.throws(() => l1AssertEmptyTp(m.file), '역주입 "술어를 키 무관으로" 를 잡지 못했다')
+    } finally {
+      rmSync(m.dir, { recursive: true, force: true })
+    }
+  })
+
+  check('G-L1-10 eodExitLabel 새 라벨 · REASON 키 집합 불변 · 교체 예약은 기존 EOD_LIQUIDATE 경로로 전량', () => {
+    assert.equal(eodExitLabel('L1_ROTATION_OUT'), '🔵 주도주 주간 교체 청산')
+    assert.equal(eodExitLabel('CORE_REBALANCE_OUT'), '🔵 월간 보유 리밸런싱 탈락 청산', '옛 라벨이 바뀌었다(재사용 금지 · 라벨 유지)')
+    assert.deepEqual(Object.keys(REASON).sort(), ['CORE_REBALANCE', 'DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2', 'REGIME_EXIT', 'STOP_LOSS', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'TRAILING_STOP'])
+    const s = evaluateEodExit({ ...l1Pos('200005'), eodExit: { reason: 'L1_ROTATION_OUT', scheduledAt: 'NEXT_OPEN' } })
+    assert.equal(s?.reason, REASON.EOD_LIQUIDATE)
+    assert.equal(s?.qty, 10)
+    assert.equal(/reason:\s*['"`]CORE_REBALANCE_OUT['"`]/.test(l1Src('scripts', 'rollover-lines.mjs')), false, '옛 CORE_REBALANCE_OUT 예약이 되살아났다')
+  })
+
+  await check('G-L1-11 KRX — 헤더 키 · URL·본문 비기록(예외 문자열에 키·basDd 없음) · 타임아웃 · sto/ksq_bydd_trd 상수 1벌 · leader-l1 직접 fetch 0 (역주입: URL 을 예외에 싣기)', async () => {
+    const krxProp = async ({ assert, M }) => {
+      const KEY = 'SECRETKRX123'
+      const seen = []
+      const ok = await M.krxGet(async (url, init) => {
+        seen.push({ url: String(url), init })
+        return new Response(JSON.stringify({ OutBlock_1: [] }), { status: 200 })
+      }, KEY, M.KRX_KOSDAQ_STOCK_PATH, '20261112')
+      assert.equal(ok.ok, true)
+      assert.equal(seen[0].init.headers.AUTH_KEY, KEY, '키가 헤더가 아니다')
+      assert.ok(!seen[0].url.includes(KEY), '키가 URL 에 있다')
+      assert.ok(seen[0].url.includes('/sto/ksq_bydd_trd?'), 'KOSDAQ 경로가 아니다')
+      assert.ok(seen[0].init.signal instanceof AbortSignal, '타임아웃 신호가 없다')
+      for (const thrower of [async (u) => { throw new Error(`boom ${u}`) }, async () => new Response('x', { status: 503 }), async () => new Response('not json', { status: 200 })]) {
+        const r = await M.krxGet(thrower, KEY, M.KRX_KOSDAQ_STOCK_PATH, '20261112')
+        assert.equal(r.ok, false)
+        const txt = JSON.stringify(r)
+        assert.ok(!txt.includes(KEY) && !txt.includes('20261112') && !txt.includes('http'), `실패 사유에 키·basDd·URL 이 실렸다: ${txt}`)
+      }
+    }
+    await krxProp({ assert, M: await import('../engine/krx.mjs') })
+    l1Inject(krxProp, 'engine/krx.mjs', [['URL 을 예외에 싣기', [["detail: `요청 실패(${e?.name ?? 'Error'})`", 'detail: `요청 실패(${e?.name ?? \'Error\'} ${url})`']]]])
+    // 상수 1벌 · 직접 fetch 0
+    const r = spawnSync('git', ['ls-files', '-co', '--exclude-standard', 'engine', 'scripts', 'gui/main'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    const files = r.stdout.split(/\r?\n/).filter((x) => /\.(mjs|ts)$/.test(x) && x !== 'scripts/test-gate.mjs' && !x.startsWith('scripts/analysis/'))
+    const lit = files.filter((f) => existsSync(join(REPO_ROOT_PATH, f)) && readFileSync(join(REPO_ROOT_PATH, f), 'utf8').includes('sto/ksq_bydd_trd'))
+    assert.deepEqual(lit, ['engine/krx.mjs'], `코스닥 경로 리터럴 사본: ${lit}`)
+    const ls = l1Src('scripts', 'leader-l1.mjs')
+    assert.doesNotMatch(ls, /\bfetch\(/, 'leader-l1 이 KRX 를 직접 fetch 한다(krxGet 1벌)')
+    assert.doesNotMatch(ls, /engine\/kis\//, 'leader-l1 이 KIS 모듈을 import 한다(KIS 0)')
+    assert.match(ls, /krxGet\(fetchImpl, key, PATH_OF\[market\], ymd\)/, 'leader-l1 이 krxGet 1벌을 쓰지 않는다')
+  })
+
+  check('G-L1-12 G-DK8b 개정 — 매매 경로 업종 코드 소비자 = scripts/leader-l1.mjs 정확히 1 · engine/ 0 · L1 은 업종 맵을 인자로 받는다', () => {
+    const consumers = []
+    const walk = (dir) => {
+      for (const e of readdirSync(join(REPO_ROOT_PATH, dir), { withFileTypes: true })) {
+        const rel = join(dir, e.name)
+        if (e.isDirectory()) { if (!['node_modules', 'dist', 'analysis'].includes(e.name)) walk(rel); continue }
+        if (!/\.(mjs|js|ts)$/.test(e.name) || /^test-/.test(e.name)) continue
+        if (/sectorCode\.mjs/.test(readFileSync(join(REPO_ROOT_PATH, rel), 'utf8'))) consumers.push(rel)
+      }
+    }
+    walk('engine')
+    walk('scripts')
+    // 표시 경로(sector-map 재내보내기)와 분석 도구는 매매 경로가 아니다 — 남는 것은 L1 1곳이어야 한다.
+    const trade = consumers.filter((f) => f !== join('scripts', 'sector-map.mjs') && f !== join('scripts', 'sectorCode.mjs'))
+    assert.deepEqual(trade, [join('scripts', 'leader-l1.mjs')], `매매 경로 업종 코드 소비자: ${trade.join(', ')}`)
+    assert.equal(consumers.some((f) => f.startsWith('engine')), false, 'engine/ 이 업종 코드 모듈을 읽는다')
+    assert.match(l1Src('scripts', 'sectorCode.mjs'), /매매 판정 소비자는 `scripts\/leader-l1\.mjs` 1곳/, 'sectorCode 헤더 계약이 개정되지 않았다')
+    assert.ok(l1Src('engine', 'leaderL1.mjs').includes('export function leadOnSeriesOf(days, series, sectors) {'), '업종 맵이 인자가 아니다')
+  })
+
+  check('G-L1-13 시딩 — L1 행 값 · 기본 매핑 3배열·하락장 배열에 L1 없음 · DB CHECK(0006) 조건 · validateStrategy 통과 · strategyEligible 3국면 참', () => {
+    const row = SEED_STRATEGIES[LEADER_L1_KEY]
+    assert.deepEqual(row, {
+      strategy_key: LEADER_L1_KEY, display_name: '주도주 52주 고가 근접 (주간 교체 · L1)', max_positions: 3, position_size_pct: 10,
+      stop_loss_pct: -99, take_profit_1_pct: 0.01, take_profit_2_pct: 0.02, trailing_stop_pct: 0.01, max_daily_loss_pct: -5.0,
+      allow_new_entry: true, allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'], active: true,
+    })
+    for (const f of ['uptrend_strategy_keys', 'sideways_strategy_keys', 'correction_strategy_keys', 'downtrend_strategy_keys']) {
+      assert.ok(Array.isArray(SEED_SETTINGS[f]) && !SEED_SETTINGS[f].includes(LEADER_L1_KEY), `출하 기본 매핑 ${f} 에 L1 이 들어갔다(Q2 · 사용자가 GUI 에서 넣는다)`)
+    }
+    // 0006 CHECK — 손절 < 0 · 익절1 > 0 · 트레일링 > 0 · 일일손실 < 0 · 정원·비중 ≥ 0 · DOWNTREND 0 · 국면 ≥ 1
+    assert.ok(row.stop_loss_pct < 0 && row.take_profit_1_pct > 0 && row.trailing_stop_pct > 0 && row.max_daily_loss_pct < 0 && row.max_positions >= 0 && row.position_size_pct >= 0)
+    assert.ok(row.allowed_regimes.length >= 1 && !row.allowed_regimes.includes('DOWNTREND'))
+    const sf = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'strategyFile.js'))
+    const v = sf.validateStrategy({ ...row })
+    assert.equal(v.ok, true, v.error)
+    for (const g of ['UPTREND', 'SIDEWAYS', 'CORRECTION']) assert.equal(strategyEligible(row, g), true, `${g} 부적격`)
+    assert.equal(strategyEligible(row, 'DOWNTREND'), false)
+    assert.equal(strategyCapacity(row), 3)
+  })
+
+  await check('G-L1-14 장후 패스 — settle → leader → rollover → core → sync · leader 인자 = --env-file 뿐 · 상한 30분 · 실패가 뒤를 막지 않는다 · 옛 마커 leader 부재 = skipped · 요약 줄 접두', async () => {
+    const iso = '2026-08-07T16:00:00+09:00'
+    await y5with({ nowIso: iso, leaderStdout: 'noise\nLEADER_L1_LINE 🔵 주도주 L1 판정 — 테스트\nLEADER_L1_LINE ⚠️ 중단 기준\n' }, async ({ roots, calls, sent }) => {
+      assert.equal(await y5Tick(roots, iso), 'done')
+      assert.deepEqual(calls.map((c) => c.name), ['settle', 'leader', 'rollover', 'core', 'sync'])
+      const ld = calls.find((c) => c.name === 'leader')
+      assert.equal(ld.args.length, 2, `leader 인자: ${JSON.stringify(ld.args)}`)
+      assert.ok(ld.args[0].startsWith('--env-file=') && ld.args[1].endsWith('leader-l1.mjs'))
+      assert.equal(ld.timeoutMs, 1_800_000)
+      assert.equal(y5Marker(roots)?.steps.leader, 'ok')
+      assert.equal(sent.length, 1)
+      assert.ok(sent[0].includes('· 주도주 L1: 🔵 주도주 L1 판정 — 테스트') && sent[0].includes('· 주도주 L1: ⚠️ 중단 기준'), `요약 줄: ${sent[0]}`)
+      assert.equal(sent[0].includes('noise'), false, '접두 없는 줄을 실었다')
+    })
+    await y5with({ nowIso: iso, leaderCode: 1 }, async ({ roots, calls }) => {
+      await y5Tick(roots, iso)
+      assert.deepEqual(calls.map((c) => c.name), ['settle', 'leader', 'rollover', 'core', 'sync'], '주도주 L1 실패가 뒤를 막았다')
+      assert.equal(y5Marker(roots)?.steps.leader, 'failed')
+    })
+    // 옛 마커(leader 없음) → skipped
+    const pm = postmarketMod
+    const d = mkdtempSync(join(tmpdir(), 'gate-l1-pm-'))
+    try {
+      mkdirSync(join(d, 'state'), { recursive: true })
+      writeFileSync(join(d, 'state', 'postmarket-run.json'), JSON.stringify({ date: '2026-08-07', dryRun: false, startedAt: 'x', finishedAt: 'y', steps: { settle: 'ok', rollover: 'ok', core: 'ok', sync: 'ok' }, trigger: 'auto' }))
+      assert.equal(pm.readPostmarketMarker(d).steps.leader, 'skipped')
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+    // 소스 — leader 단계가 정산 뒤 · 재배치 앞 · 접두 상수가 스크립트와 같다
+    const ts = l1Src('gui', 'main', 'postmarket.ts')
+    const iS = ts.indexOf("resolve(roots.repo, 'scripts', 'settle-day.mjs')")
+    const iL = ts.indexOf("resolve(roots.repo, 'scripts', 'leader-l1.mjs')")
+    const iR = ts.indexOf('await runner.rollover(roots')
+    assert.ok(iS > 0 && iL > iS && iR > iL, `단계 순서(소스): 정산 ${iS} · L1 ${iL} · 재배치 ${iR}`)
+    assert.equal(pm.LEADER_LINE_PREFIX, L1S.LEADER_LINE_MARKER, '요약 줄 접두가 스크립트와 갈렸다')
+  })
+
+  check('G-L1-15 중단 기준 감시 — −15% 경계(−14.97 무알림 · −15.00 알림) · 래치 재발송 0 · 3개월 연속(0건 달이 끊음) · 드라이런·타 전략 제외 · readJSONL 실패 = 생략(throw 0) (역주입: 래치 제거)', () => {
+    const today = '2026-11-09'
+    const order = (id, o = {}) => ({ ts: '2026-08-10T01:00:00.000Z', ticker: '500001', side: 'sell', qty: 10, orderId: id, strategyKey: LEADER_L1_KEY, dryRun: false, ...o })
+    const fill = (id, pnl, ts, o = {}) => ({ ts, ticker: '500001', orderId: id, event: 'FILL_CONFIRMED', side: 'sell', filledQty: 10, realizedPnl: pnl, dryRun: false, ...o })
+    const dr = { date: today, dryRun: false, baseEquityKRW: 100_000_000 } // A = 3 × 10% × 1억 = 3,000만 · −15% = −450만
+    const base = { positions: [], strategy: SEED_STRATEGIES[LEADER_L1_KEY], dailyRisk: dr, today, latch: {} }
+    const at = (pnl) => L1S.leaderStopCheck({ ...base, rows: [order('A'), fill('A', pnl, '2026-11-02T01:00:00.000Z')] })
+    assert.equal(at(-4_491_000).alerts.length, 0, '−14.97% 에 알렸다')
+    const hit = at(-4_500_000)
+    assert.equal(hit.alerts.length, 1, '−15.00% 에 알리지 않았다')
+    assert.match(hit.alerts[0], /누적 손익 -4,500,000원 ≤ 배정 자금 30,000,000원의 −15%/)
+    assert.equal(hit.latch.cumLossAlertedOn, today)
+    assert.equal(L1S.leaderStopCheck({ ...base, latch: hit.latch, rows: [order('A'), fill('A', -6_000_000, '2026-11-02T01:00:00.000Z')] }).alerts.length, 0, '래치가 있는데 다시 알렸다')
+    // 평가손익 포함 · 평가가 없는 L1 보유 = ① 생략 · B 미확정 = ① 생략
+    const pos = [l1Pos('500002', { avgPrice: 10_000, lastPrice: 9_000, qty: 4_500 })]
+    assert.equal(L1S.leaderStopCheck({ ...base, positions: pos, rows: [] }).alerts.length, 1, '평가손실 −450만을 세지 않았다')
+    assert.equal(L1S.leaderStopCheck({ ...base, positions: [l1Pos('500002', { lastPrice: null })], rows: [order('A'), fill('A', -9e6, '2026-11-02T01:00:00.000Z')] }).alerts.length, 0)
+    assert.equal(L1S.leaderStopCheck({ ...base, dailyRisk: { ...dr, dryRun: true }, rows: [order('A'), fill('A', -9e6, '2026-11-02T01:00:00.000Z')] }).alerts.length, 0, '드라이런 기준자산을 썼다')
+    // 드라이런 체결·타 전략 체결은 세지 않는다
+    assert.equal(at(0).alerts.length, 0)
+    const noise = [order('B', { strategyKey: 'rsi2-pullback' }), fill('B', -9e6, '2026-11-02T01:00:00.000Z'), order('C', { dryRun: true }), fill('C', -9e6, '2026-11-02T01:00:00.000Z', { dryRun: true })]
+    assert.equal(L1S.leaderStopCheck({ ...base, rows: noise }).alerts.length, 0, '타 전략·드라이런 체결을 셌다')
+    // ② 3개월 연속(8·9·10월 KST) · 0건 달이 끊는다 · 래치
+    const m3 = [order('M8'), fill('M8', -1, '2026-08-20T01:00:00.000Z'), order('M9'), fill('M9', -1, '2026-09-20T01:00:00.000Z'), order('M10'), fill('M10', -1, '2026-10-31T14:00:00.000Z')]
+    const mo = L1S.leaderStopCheck({ ...base, rows: m3 })
+    assert.deepEqual(mo.alerts, ['3개월 연속 월간 손실(2026-08·2026-09·2026-10)'], JSON.stringify(mo.alerts))
+    assert.equal(mo.latch.monthlyAlertedFor, '2026-10')
+    assert.equal(L1S.leaderStopCheck({ ...base, rows: m3, latch: mo.latch }).alerts.length, 0, '같은 달 키로 다시 알렸다')
+    assert.equal(L1S.leaderStopCheck({ ...base, rows: m3.slice(0, 2).concat(m3.slice(4)) }).alerts.length, 0, '0건 달(9월)을 손실로 셌다')
+    // 10-31 16:00Z = KST 11-01 — KST 체결월 기준이면 10월 손실이 없다
+    assert.equal(L1S.leaderStopCheck({ ...base, rows: m3.slice(0, 4).concat([order('X'), fill('X', -1, '2026-10-31T15:30:00.000Z')]) }).alerts.length, 0, 'KST 체결월이 아니다')
+    // 역주입 — 래치 제거
+    const latchProp = async ({ assert, M }) => {
+      const L1 = 'leader-52w-weekly'
+      const rows = [{ ticker: '500001', side: 'sell', orderId: 'A', strategyKey: L1, dryRun: false }, { ts: '2026-11-02T01:00:00.000Z', ticker: '500001', orderId: 'A', event: 'FILL_CONFIRMED', side: 'sell', filledQty: 10, realizedPnl: -9e6, dryRun: false }]
+      const args = { rows, positions: [], strategy: { max_positions: 3, position_size_pct: 10 }, dailyRisk: { date: '2026-11-09', dryRun: false, baseEquityKRW: 1e8 }, today: '2026-11-09' }
+      const first = M.leaderStopCheck({ ...args, latch: {} })
+      assert.equal(first.alerts.length, 1)
+      assert.equal(M.leaderStopCheck({ ...args, latch: first.latch }).alerts.length, 0)
+    }
+    l1Inject(latchProp, 'scripts/leader-l1.mjs', [['래치 제거', [[' && !next.cumLossAlertedOn) {', ') {']]]])
+    // readJSONL 실패 = 감시 생략 + 줄 1개 · exit 0(throw 전파 0)
+    l1With({}, (root) => {
+      writeFileSync(join(root, 'state', 'trades.jsonl'), '{"ok":1}\n{broken\n')
+      const r = l1Collect(root)
+      assert.equal(r.status, 0, `깨진 체결 기록이 실행을 죽였다: ${r.err.slice(-600)}`)
+      assert.ok(r.lines.some((l) => l.startsWith('⚠️ 주도주 L1 — 체결 기록 판독 실패(SyntaxError) · 중단 기준 감시 생략')), JSON.stringify(r.lines))
+      assert.ok(r.judgment, '감시 실패가 판정을 막았다')
+    })
+    // 키 미설정 = 줄 1개 + exit 0(기동 게이트 아님)
+    l1With({}, (root) => {
+      const runner = join(root, 'nokey.mjs')
+      writeFileSync(runner, `import { runLeaderL1 } from ${JSON.stringify(l1Url('scripts/leader-l1.mjs'))}\nconst r = await runLeaderL1({ now: new Date(${JSON.stringify(L1_NOW)}), key: '  ', fetchImpl: async () => { throw new Error('호출 금지') } })\nprocess.stdout.write(JSON.stringify(r.lines))\n`)
+      const r = spawnSync(process.execPath, [runner], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+      assert.equal(r.status, 0, r.stderr)
+      assert.deepEqual(JSON.parse(r.stdout), ['⚪ 주도주 L1 — KRX_API_KEY 미설정 · 이번 판정 생략'])
+    })
+  })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DN-8 UI 몫 (G-L1-16) — 표시층 키 사본 동치 · L1 문구 · 카드 2벌 · 전략 탭 · 장후 상태줄
+// ─────────────────────────────────────────────────────────────────────────────
+console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
+{
+  const l1uiAssert = (read) => {
+    const lf = (rel) => read(rel).replace(/\r\n/g, '\n')
+    const flat = (rel) => lf(rel).replace(/\s+/g, ' ')
+    const KEY = /export const LEADER_L1_KEY = '([^']+)'/
+    const TEXTS = {
+      LEADER_L1_STOP_TEXT: '2×ATR(20) 고정',
+      LEADER_L1_TP_TEXT: '없음 · 주간 교체',
+      LEADER_L1_TRAIL_TEXT: '없음',
+    }
+    // ⓐ 키 사본 3곳(엔진 · 웹 · GUI)이 같고, 문구 상수가 스펙 문구와 같다.
+    const engineKey = KEY.exec(lf('engine/leaderL1.mjs'))?.[1]
+    assert.ok(engineKey, 'engine/leaderL1.mjs 에서 LEADER_L1_KEY 를 못 읽었다')
+    for (const rel of ['frontend/src/lib/operatingRules.ts', 'gui/renderer/src/shared/lib/operatingRules.ts']) {
+      const src = lf(rel)
+      assert.equal(KEY.exec(src)?.[1], engineKey, `${rel}: L1 키 사본이 엔진과 다르다`)
+      for (const [name, text] of Object.entries(TEXTS)) {
+        assert.ok(src.includes(`export const ${name} = '${text}'`), `${rel}: ${name} 가 스펙 문구(${text})와 다르다`)
+      }
+    }
+    // ⓑ 카드 2벌 — 같은 분기 · 상수만 참조(문구 리터럴 0) · % 필드 숨김 분기.
+    for (const rel of ['frontend/src/components/OperatingRulesCard.tsx', 'gui/renderer/src/shared/components/OperatingRulesCard.tsx']) {
+      const f = flat(rel)
+      assert.ok(f.includes('const isL1 = s.strategy_key === LEADER_L1_KEY'), `${rel}: L1 판별이 키 상수가 아니다`)
+      assert.ok(f.includes('value={LEADER_L1_STOP_TEXT}') && f.includes('value={LEADER_L1_TP_TEXT}') && f.includes('value={LEADER_L1_TRAIL_TEXT}'), `${rel}: L1 손절·익절·트레일링 문구를 상수로 쓰지 않는다`)
+      for (const text of Object.values(TEXTS).filter((t) => t !== '없음')) assert.equal(f.includes(text), false, `${rel}: L1 문구 리터럴 사본이 있다 — 상수만 참조한다`)
+      assert.equal(f.split('{isL1 ? (').length - 1, 1, `${rel}: L1 분기가 1건이 아니다`)
+      assert.equal(f.includes(engineKey), false, `${rel}: 컴포넌트에 키 리터럴이 있다 — 상수만 참조한다`)
+    }
+    // ⓒ 전략 탭 — L1 행 문구(상수) · 편집기 % 4필드 숨김.
+    const sv = flat('gui/renderer/src/components/StrategiesView.tsx')
+    assert.ok(sv.includes("const isL1 = s.strategy_key === LEADER_L1_KEY"), 'StrategiesView: L1 판별이 없다')
+    assert.ok(sv.includes('isL1 ? LEADER_L1_STOP_TEXT') && sv.includes('isL1 ? LEADER_L1_TP_TEXT') && sv.includes('isL1 ? LEADER_L1_TRAIL_TEXT'), 'StrategiesView: 행이 L1 문구 상수를 쓰지 않는다')
+    assert.ok(sv.includes("const L1_HIDDEN_FIELDS: readonly string[] = ['stop_loss_pct', 'take_profit_1_pct', 'take_profit_2_pct', 'trailing_stop_pct']"), 'StrategiesView: 숨길 % 4필드 목록이 다르다')
+    assert.ok(sv.includes('.filter(([key]) => editKey !== LEADER_L1_KEY || !L1_HIDDEN_FIELDS.includes(key))'), 'StrategiesView: 편집기가 L1 의 % 필드를 숨기지 않는다')
+    assert.equal(sv.includes(engineKey), false, 'StrategiesView: 키 리터럴이 있다 — 상수만 참조한다')
+    // ⓓ 장후 상태줄 — 타입 + 표시 + 순서(정산 → L1 → 재배치).
+    assert.ok(/steps: \{[^}]*\bleader: PostmarketStepResult/s.test(lf('gui/renderer/src/hooks/usePostmarket.ts')), 'usePostmarket: steps.leader 타입이 없다')
+    const dc = flat('gui/renderer/src/components/DaemonControl.tsx')
+    assert.ok(dc.includes("PM_STEP_KO[pmkToday.steps.leader ?? 'skipped']"), 'DaemonControl: 옛 마커(leader 부재)를 skipped 로 읽지 않는다')
+    assert.ok(dc.indexOf('주도주 L1 ${') > 0 && dc.indexOf('주도주 L1 ${') < dc.indexOf('재배치 ${'), 'DaemonControl: 상태줄 순서가 settle → leader → rollover 가 아니다')
+  }
+  const realRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
+  await check('G-L1-16 ★ 표시층 — L1 키 사본 3곳 동치 · 문구 스펙 일치 · 카드 2벌 · 전략 탭 % 4필드 숨김 · 장후 상태줄 leader (역주입 4종은 이 게이트가 스스로 잡는다)', () => {
+    l1uiAssert(realRead)
+    // 역주입 — 각 변이가 실제로 빨개지는지(죽은 단언 방지)
+    const mutate = (relMatch, from, to) => (rel) => {
+      const src = realRead(rel)
+      return rel === relMatch ? src.replace(from, to) : src
+    }
+    const mutants = [
+      ['웹 키 사본 변조', mutate('frontend/src/lib/operatingRules.ts', "'leader-52w-weekly'", "'leader-52w-weekly-x'")],
+      ['GUI 문구 변조', mutate('gui/renderer/src/shared/lib/operatingRules.ts', "'없음 · 주간 교체'", "'없음'")],
+      ['웹 카드 L1 분기 제거', mutate('frontend/src/components/OperatingRulesCard.tsx', 'const isL1 = s.strategy_key === LEADER_L1_KEY', 'const isL1 = false')],
+      ['편집기 필터 제거', mutate('gui/renderer/src/components/StrategiesView.tsx', '.filter(([key]) => editKey !== LEADER_L1_KEY || !L1_HIDDEN_FIELDS.includes(key))', '')],
+      ['상태줄 leader 제거', mutate('gui/renderer/src/components/DaemonControl.tsx', "PM_STEP_KO[pmkToday.steps.leader ?? 'skipped']", "'?'")],
+    ]
+    for (const [name, rd] of mutants) {
+      assert.throws(() => l1uiAssert(rd), undefined, `역주입(${name})을 게이트가 못 잡았다`)
+    }
   })
 }
 

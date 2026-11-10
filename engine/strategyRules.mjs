@@ -26,6 +26,8 @@
  *    정규화 방식이 발명값이 된다. 여기서 쓰는 것은 `chaikinOsc > 0` 뿐이다.
  */
 
+import { LEADER_L1_KEY, TOP_N as LEADER_TOP_N } from './leaderL1.mjs'
+
 /** 유한 수치인가. 문자열 `"150"` 은 false — 조용한 변환을 만들지 않는다. */
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
@@ -256,6 +258,16 @@ export const strategyRules = {
     entryMode: 'BREAKOUT',
     // 갭 한계(원문 §3-3) 완화책 2 — 전일 고가 돌파를 장중 진입 조건으로 요구한다.
     triggerFrom: (ind) => (fin(ind?.prevHigh) ? ind.prevHigh : null),
+  }),
+
+  // DN-8 주도주 L1 (52주 고가 근접 상위 5 · 주간 교체) — 규칙 1건을 두는 이유는 fail-open 차단이다(P7 · R7-1).
+  //   규칙이 없으면 `matchesCandidate` 가 true 라 1단계 후보 전부가 L1 에 배정되고 1단계 정렬도 오염된다.
+  //   `leaderRank` 는 판정 파일에서 온 L1 입력만 갖는다(1단계 지표에 없다) → 1단계 후보는 L1 배정 0.
+  //   가격선은 `planLeaderCandidate`(engine/leaderL1.mjs)가 만든다 — `deriveLines`·`maxHoldingDays`·`entryCutoffHhmm` 없음.
+  [LEADER_L1_KEY]: defineRule({
+    requiredIndicators: ['leaderRank'],
+    test: (ind) => Number.isInteger(ind.leaderRank) && ind.leaderRank >= 1 && ind.leaderRank <= LEADER_TOP_N,
+    entryMode: 'LIMIT_ON_DIP',
   }),
 }
 

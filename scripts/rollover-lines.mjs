@@ -16,6 +16,7 @@
  *   | 손실 -2% 이하          | 손절 유지, 1차 익절 낮춰 탈출 우선            |
  *   | 보유 5일 초과 & 수익 <2% | eodExit 플래그 설정 (익일 시초가 청산 예약)  |
  *   | 손절선 무효(코어 제외)  | eodExit=UNARMED_STOPLOSS 예약 — 무감시 상한 1거래일 (후보 F) |
+ *   | 주도주 L1(종가 ≤ 손절 다음) | 고정 손절 · 라인 재배치 없음 · 상위 5 밖 → eodExit=L1_ROTATION_OUT (DN-8) |
  *   (월간 보유 탈락 매도는 재조정일 2단계가 판다 — DN-3 C-2 가 옛 후보 CA 예약을 흡수했다)
  *   (월간 보유는 손절선이 없고 국면 축소 예약도 없다 — DN-3 C-3 · 옛 −8% 손절선은 여기서 지운다)
  *
@@ -38,7 +39,9 @@
  */
 
 import { acquireRolloverLock, runningDaemonPid } from '../engine/daemonPid.mjs'
-import { kstParts } from '../engine/calendar.mjs'
+import { kstParts, nextTradingDay } from '../engine/calendar.mjs'
+import { checkJudgment, isLeaderL1Position } from '../engine/leaderL1.mjs'
+import { cachePath } from '../engine/paths.mjs'
 import { notifyBlock } from '../engine/notify/telegram.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
@@ -196,6 +199,28 @@ if (!strategies) {
   }
 }
 
+// DN-8 R6-3 ① — 주도주 L1 판정 파일(체결일 = 다음 거래일)을 **실행당 1회** 읽는다(L1 포지션이 있을 때만).
+//   판독 실패·형식 위반·`effectiveDate` 불일치 = **없음**(무변경) + stderr 경고. ⛔ exit code 를 바꾸지 마라.
+let leaderJudgmentMemo
+function leaderJudgment() {
+  if (leaderJudgmentMemo !== undefined) return leaderJudgmentMemo
+  const E = kstParts(nextTradingDay()).isoDate
+  let raw = null
+  try {
+    raw = readJSON(cachePath('leader-l1', `judgment-${E}.json`))
+  } catch (e) {
+    process.stderr.write(`⚠️ 주도주 L1 판정 파일 판독 실패 (${e.name}) — 교체 예약 없음\n`)
+  }
+  if (raw === null) {
+    leaderJudgmentMemo = null
+    return null
+  }
+  const { doc, reason } = checkJudgment(raw, E)
+  if (!doc) process.stderr.write(`⚠️ 주도주 L1 판정 파일 무효 (${reason}) — 교체 예약 없음\n`)
+  leaderJudgmentMemo = doc
+  return doc
+}
+
 /**
  * 재배치에 쓸 손절·익절 파라미터의 원천 (④ §11.1 · §11.4 층 1·2).
  *
@@ -331,6 +356,27 @@ function rollover(pos, strategyMap) {
       eodExit: { reason: 'STOP_BELOW_CLOSE', scheduledAt: 'NEXT_OPEN' },
       rolloverChanges: ['종가 <= 손절선 → 익일 시초가 청산 예약'],
     }
+  }
+
+  // ★ DN-8 주도주 L1 — **고정 손절 · 라인 재배치 없음** (Q8 · Q5 · R6). 위치가 규칙의 일부다:
+  //   `STOP_BELOW_CLOSE` **뒤**(손절 우선 · 불변식 1) · 보유일 룰(`staleDue`·`maxHoldDue`) **앞**(L1 에 STALE·보유 상한이 닿지 않는다) ·
+  //   라인 재배치 4분기·파생 **앞**(손절 상향·익절 재계산·탈출가·트레일링 활성 전부 건너뛴다 — P8 방어).
+  //   상위 5 밖이면 익일 시초가 교체 매도 예약(기존 `eodExit: NEXT_OPEN` · 새 매도 경로 아님 · LEAD_ON 과 무관).
+  //   ⛔ `stopLossExempt` 와 합치지 마라 — L1 은 손절선이 **있다**(빈 손절선이면 아래 후보 F 가 예약한다).
+  if (isLeaderL1Position(pos)) {
+    const j = leaderJudgment()
+    if (j && !j.top.some((x) => x.ticker === String(pos.ticker))) {
+      if (pos.pendingOrder) {
+        process.stderr.write(`⚠️ ${pos.ticker} 주도주 L1 상위 5 밖이지만 주문 대기 중 — 교체 예약을 건너뛴다(다음 재배치가 다시 본다)\n`)
+        return { ...pos, rolloverChanges: ['주도주 L1 — 상위 5 밖 · 주문 대기 중이라 교체 예약 보류'] }
+      }
+      return {
+        ...pos,
+        eodExit: { reason: 'L1_ROTATION_OUT', scheduledAt: 'NEXT_OPEN' },
+        rolloverChanges: ['주간 교체 — 상위 5 밖 → 익일 시초가 청산'],
+      }
+    }
+    return { ...pos, rolloverChanges: ['주도주 L1 — 고정 손절 · 라인 재배치 없음'] }
   }
 
   // 보유 5일 초과 & 수익 <+2% → 청산 예약

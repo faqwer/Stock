@@ -29,6 +29,8 @@ export interface PostmarketMarker {
   finishedAt: string | null
   steps: {
     settle: PostmarketStepResult
+    /** 주도주 L1 판정(DN-8 R5 · 정산 뒤 · 재배치 앞). 옛 마커는 main 이 `skipped` 로 읽어 보낸다. */
+    leader: PostmarketStepResult
     rollover: PostmarketStepResult
     core: PostmarketStepResult
     /** 상태 동기화(후보 AU R4-2). `alert` = exit 2(충돌 묶음만 무변경) · `skipped` = 미설정 등 미실행. */

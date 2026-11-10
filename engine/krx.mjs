@@ -1,7 +1,8 @@
 /**
  * KRX Open API 공용 판독 1벌 — GET 1건 · 숫자 판독 (후보 DK B1 에서 이동 · DN-3 C-1 월간 보유 시총 선발과 공유).
  *
- * 소비자: 섹터 지도 산출(표시 전용 · `scripts/` 의 지도 CLI) · `scripts/core-monthly.mjs`(시총 상위 30 스냅샷).
+ * 소비자: 섹터 지도 산출(표시 전용 · `scripts/` 의 지도 CLI) · `scripts/core-monthly.mjs`(시총 상위 30 스냅샷) ·
+ * `scripts/leader-l1.mjs`(DN-8 주도주 L1 일별 스냅샷 · 두 시장).
  * 매매 경로는 표시 전용 지도 CLI 를 import 하지 않는다(DK 격리 · G-DK8) — 그래서 공용 부분을 여기 둔다. ⛔ 사본 금지.
  * ⚠️ 약관(U3): 인증키는 헤더로만 · URL·응답 본문·키를 로그·예외·파일에 싣지 않는다. KIS 가 아니라 limiter 밖이다.
  */
@@ -12,6 +13,8 @@ const KRX_BASE = 'https://data-dbg.krx.co.kr/svc/apis'
 export const KRX_KEY_ENV = 'KRX_API_KEY'
 /** 유가증권(KOSPI) 일별매매정보 — 종가·거래량·시가총액(`MKTCAP`). */
 export const KRX_KOSPI_STOCK_PATH = 'sto/stk_bydd_trd'
+/** 코스닥 일별매매정보 — 같은 필드 형식(DN-5·6·7 백테스트 원천 · DN-8 주도주 L1 스냅샷). */
+export const KRX_KOSDAQ_STOCK_PATH = 'sto/ksq_bydd_trd'
 
 /**
  * KRX 숫자 판독(1벌 · DK-0 ⓑ 형식만). 쉼표 천 단위(지수 칸에서 관측) 또는 쉼표 없는 숫자만 받는다.

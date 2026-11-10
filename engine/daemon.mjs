@@ -2365,6 +2365,9 @@ export function eodExitLabel(reason) {
   if (reason === 'CORE_REBALANCE_OUT') return '🔵 월간 보유 리밸런싱 탈락 청산'
   // 후보 Y-2 — 국면 배율 축소(DN-3 C-3 에서 제거 · 새 예약 0). 배포 전 옛 빌드가 심은 예약 잔여의 라벨로만 남는다(REASON 무변경 · AB).
   if (reason === 'CORE_REGIME_SHRINK') return '🔵 월간 보유 국면 축소 청산'
+  // DN-8 — 주도주 L1 이 주간 판정 상위 5 밖으로 나갔다(장후 재배치가 예약 · 단기 매매 몫 L1 키만). REASON 은 EOD_LIQUIDATE 그대로(AB) ·
+  //   ⛔ 옛 CORE_REBALANCE_OUT 를 재사용하지 마라(대상·키가 다르다).
+  if (reason === 'L1_ROTATION_OUT') return '🔵 주도주 주간 교체 청산'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
 }
 

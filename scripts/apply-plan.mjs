@@ -33,6 +33,7 @@ import { confirmSessionToday, financialVerdict, getOrderableCashRetryOnce, getPr
 import { CORE_WEIGHT_CAP, CORE_WEIGHT_EPS, coreSellItems, coreTargetBudgetKRW, coreTargetWeights } from '../engine/coreIndex.mjs'
 import { FACTOR_SET_VERSION, markSnapshotConsumed, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
+import { checkJudgment, LEADER_L1_KEY, leaderCandidateViolations } from '../engine/leaderL1.mjs'
 
 const args = process.argv.slice(2)
 const skipPriceCheck = args.includes('--no-price-check')
@@ -69,6 +70,15 @@ const REJECT_REASON = {
   CASH_SHORT: '주문가능현금 부족',
   CASH_FETCH_FAILED: '주문가능현금 조회 실패',
   SCALED_BELOW_ONE_SHARE: '현금 축소 뒤 1주도 매수 불가',
+}
+
+/**
+ * 빈 `takeProfit`·`riskReward` 면제 술어 1벌 — 월간 보유(③ §4.5) ∨ 주도주 L1 키 ∧ 단기 매매 몫(DN-8 Q9 ⓐ).
+ * 배열 **누락**은 둘 다 거부한다(`undefined` 는 "폭이 없다" 가 아니라 "채우지 않았다"). L1 은 판정 파일 대조(R8-2)를 함께 지나야 한다.
+ */
+function noTakeProfitAllowed(c) {
+  const empty = Array.isArray(c?.takeProfit) && c.takeProfit.length === 0
+  return empty && (c.capitalBucket === 'core' || (c.capitalBucket === 'satellite' && c.strategyKey === LEADER_L1_KEY))
 }
 
 const errors = []
@@ -254,15 +264,17 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
 
   // takeProfit
   //
-  // ★ **코어(월간 트랙)만 빈 배열을 허용한다** (③ §4.5). 코어의 청산 신호는 월간 리밸런싱
+  // ★ **코어(월간 트랙)와 주도주 L1 단기 매매 후보만 빈 배열을 허용한다** (③ §4.5 · DN-8). 코어의 청산 신호는 월간 리밸런싱
   //   탈락이지 익절선이 아니다 — 없는 익절선을 지어내면 그 값이 손절·R:R 과 함께 계획에
   //   실려 거짓이 된다. **배열 자체의 누락은 코어도 거부한다**: `undefined` 는 "폭이 없다"
   //   가 아니라 "채우지 않았다" 이고, 두 상태를 같게 보면 LLM 경로의 누락이 조용히 통과한다.
   //   `evaluateHolding`·`rollover-lines` 는 `takeProfit?.[0]` 이라 빈 배열이 안전하다(DN-3 C-3 이후 코어는 손절도 없다).
+  //   DN-8 Q9 ⓐ(2026-11-09 사용자 승인) — 주도주 L1 키 ∧ 단기 매매 몫 후보도 빈 배열을 받는다(이익 실현 = 주간 교체 매도).
+  //   그 예외는 아래 L1 대조(판정 파일 · R8-2)를 통과한 후보만 얻는다. ⛔ 다른 키·몫 미상(`null`)으로 넓히지 마라.
   const tp = c.takeProfit
-  const coreNoTakeProfit = c.capitalBucket === 'core' && Array.isArray(tp) && tp.length === 0
-  if (!Array.isArray(tp) || (tp.length < 1 && !coreNoTakeProfit)) {
-    push(at('takeProfit'), '최소 1개 필요 (빈 배열은 capitalBucket=core 만 허용 — ③ §4.5)')
+  const noTakeProfit = noTakeProfitAllowed(c)
+  if (!Array.isArray(tp) || (tp.length < 1 && !noTakeProfit)) {
+    push(at('takeProfit'), '최소 1개 필요 (빈 배열은 capitalBucket=core 와 주도주 L1 단기 매매 후보만 허용 — ③ §4.5 · DN-8)')
   } else if (tp.length > 0) {
     let sellSum = 0
     for (let j = 0; j < tp.length; j++) {
@@ -290,10 +302,28 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
     }
   }
 
-  // 익절선이 없으면 R:R 은 정의되지 않는다(분자가 없다). 코어에만 면제하고 나머지는 그대로
+  // 익절선이 없으면 R:R 은 정의되지 않는다(분자가 없다). 코어·L1(같은 술어)에만 면제하고 나머지는 그대로
   // 필수다 — 여기서 0 이나 임의값을 채우게 두면 R:R 하한 검사가 통째로 무의미해진다.
-  if (!coreNoTakeProfit && (typeof c.riskReward !== 'number' || c.riskReward <= 0)) {
+  if (!noTakeProfit && (typeof c.riskReward !== 'number' || c.riskReward <= 0)) {
     push(at('riskReward'), '양수여야 함')
+  }
+}
+
+// DN-8 R8-2 — 주도주 L1 후보는 판정 파일(`cache/leader-l1/judgment-<asOfDate = 오늘>.json`)과 대조한다(D9 · 손 초안이 키만 달아
+//   빈 익절·고정 손절 예외를 얻는 길을 닫는다 · `Y-6` 결). 판독 실패·형식 위반·대조 위반 하나라도 = 계획 전체 거부(exit 1).
+const leaderCands = (plan.candidates ?? []).map((c, i) => [c, i]).filter(([c]) => c?.strategyKey === LEADER_L1_KEY)
+if (leaderCands.length > 0) {
+  let doc = null
+  try {
+    // 경로는 오늘(KST) 날짜로만 만든다 — `plan.asOfDate` 는 외부 입력이고 오늘이 아니면 위에서 이미 거부됐다.
+    const r = checkJudgment(JSON.parse(readFileSync(cachePath('leader-l1', `judgment-${todayIso}.json`), 'utf8')), todayIso)
+    if (r.doc) doc = r.doc
+    else push('leader', `주도주 L1 판정 파일 무효 — ${r.reason}`)
+  } catch (e) {
+    push('leader', `주도주 L1 판정 파일 판독 실패 (${e.code ?? e.name}) — L1 후보를 검증할 수 없다`)
+  }
+  if (doc) {
+    for (const [c, i] of leaderCands) for (const v of leaderCandidateViolations(c, doc, plan.asOfDate)) push(`candidates[${i}].leader`, v)
   }
 }
 

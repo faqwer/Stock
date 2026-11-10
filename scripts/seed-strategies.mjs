@@ -222,6 +222,26 @@ export const STRATEGIES = {
     allowed_regimes: ['DOWNTREND'],
     active: false,
   },
+  // DN-8 주도주 L1 (52주 고가 근접 상위 5 · 주간 교체 · Q4 정원 3 × 10%). 이 행의 손절·익절·트레일링 %는 **판정에 쓰이지 않는다** —
+  // L1 선은 `engine/leaderL1.mjs::planLeaderCandidate` 가 ATR 로 만들고 데몬은 embedded 값만 본다(R10). 값은 DB CHECK(0006)·
+  // GUI `validateStrategy`·`strategyEligible`(tp2 > 0)를 통과하고 잘못 소비돼도 무해한 방향이다(−99 = rollover 가 잘못 써도 상향 없음 ·
+  // `planCandidate` 가 잘못 써도 R:R 로 버린다). ⛔ `take_profit_2_pct` 를 null 로 바꾸지 마라(L1 배정 0).
+  // ⛔ 출하 기본 매핑(`DEFAULT_STRATEGY_KEYS`)에 넣지 마라 — 사용자가 GUI 매핑 3국면에 넣는다(Q2) · 빈 매핑을 이 키로 채우지 마라.
+  // DB 반영은 사용자 정의 전략과 같은 미러 `strategyRows` 경로다(마이그레이션 0).
+  'leader-52w-weekly': {
+    strategy_key: 'leader-52w-weekly',
+    display_name: '주도주 52주 고가 근접 (주간 교체 · L1)',
+    max_positions: 3,
+    position_size_pct: 10,
+    stop_loss_pct: -99,
+    take_profit_1_pct: 0.01,
+    take_profit_2_pct: 0.02,
+    trailing_stop_pct: 0.01,
+    max_daily_loss_pct: -5.0,
+    allow_new_entry: true,
+    allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'],
+    active: true,
+  },
 }
 
 /**
