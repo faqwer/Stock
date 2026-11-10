@@ -794,24 +794,61 @@ check('★ 호가단위 경계 — 경계값 자체는 위 구간에 속한다 (
   }
 })
 
-check('★ 5만원 위는 시장이 갈린다 — KOSPI 20만/50만 구간(2023-01 개편)', () => {
-  // KOSPI: 20만 미만 100 / 50만 미만 500 / 그 위 1,000
-  assert.equal(tickSize(199_999, 'KOSPI'), 100)
-  assert.equal(tickSize(200_000, 'KOSPI'), 500)
-  assert.equal(tickSize(499_999, 'KOSPI'), 500)
-  assert.equal(tickSize(500_000, 'KOSPI'), 1000)
-  assert.equal(tickSize(1_540_000, 'KOSPI'), 1000)
-  // KOSDAQ: 5만 이상 전부 100원 고정
-  assert.equal(tickSize(200_000, 'KOSDAQ'), 100)
-  assert.equal(tickSize(1_540_000, 'KOSDAQ'), 100)
+check('★ 5만원 위도 두 시장 같은 표 — 20만/50만 구간(2023-01-25 KRX 통일)', () => {
+  // 20만 미만 100 / 50만 미만 500 / 그 위 1,000 — KOSDAQ 도 같다(옛 KOSDAQ 100원 고정은 개편 전 규칙).
+  for (const m of ['KOSPI', 'KOSDAQ']) {
+    assert.equal(tickSize(199_999, m), 100, m)
+    assert.equal(tickSize(200_000, m), 500, m)
+    assert.equal(tickSize(499_999, m), 500, m)
+    assert.equal(tickSize(500_000, m), 1000, m)
+    assert.equal(tickSize(1_540_000, m), 1000, m)
+  }
 })
 
-check('★ market 미지정은 KOSPI로 접는다 — 반대로 접으면 고가 KOSPI 주문이 거부된다', () => {
-  // 500·1000은 100의 배수라 KOSDAQ에서도 유효한 가격이 나온다(보수적 방향).
+check('★ market 미지정·미지값도 같은 표 — 시장 라벨이 호가를 바꾸지 않는다', () => {
   assert.equal(tickSize(300_000), 500)
   assert.equal(tickSize(600_000), 1000)
   assert.equal(tickSize(300_000, '알수없음'), 500)
 })
+
+{
+  // G-TICK1 성질(자기완결 · 인자 { assert, M }) — 본 게이트와 역주입 자식이 같은 함수를 돈다.
+  const tick1Prop = ({ assert, M }) => {
+    for (const [p, t] of [[199_900, 100], [200_000, 500], [499_500, 500], [500_000, 1000]]) {
+      assert.equal(M.tickSize(p, 'KOSDAQ'), t, `KOSDAQ ${p} 호가`)
+    }
+    assert.equal(M.ceilToTick(203_300, 'KOSDAQ'), 203_500, '익절 올림')
+    assert.equal(M.floorToTick(203_300, 'KOSDAQ'), 203_000, '손절 내림')
+    assert.equal(M.ceilToTick(500_100, 'KOSDAQ'), 501_000)
+    assert.equal(M.floorToTick(500_900, 'KOSDAQ'), 500_000)
+    // 경계 바로 아래는 여전히 100원
+    assert.equal(M.floorToTick(199_950, 'KOSDAQ'), 199_900)
+  }
+  check('G-TICK1 ★★ KOSDAQ 고가 호가 = 개편 후 통일 표 (money: 옛 100원 단위 지정가는 KIS 가 거부한다)', () => {
+    // 2026-11-10 사용자 승인 버그 수정. 실측: 개편 후 KOSDAQ 20만~50만 시가·종가 12,144건 전부 500 배수 ·
+    // 50만 이상 1,133건 전부 1,000 배수.
+    tick1Prop({ assert, M: { tickSize, floorToTick, ceilToTick } })
+    // 역주입 — 원본 사본(대조군) exit 0 · 옛 KOSDAQ 분기 복원 exit ≠ 0. 판정은 exit code 로만.
+    const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'pricing.mjs'), 'utf8').replace(/\r\n/g, '\n')
+    const anchor = '  if (price < 200000) return 100\n'
+    assert.ok(src.includes(anchor), '역주입 지점을 찾지 못했다(engine/pricing.mjs)')
+    const run = (code) => {
+      const dir = mkdtempSync(join(tmpdir(), 'gate-tick1-'))
+      try {
+        writeFileSync(join(dir, 'pricing.mjs'), code)
+        writeFileSync(
+          join(dir, 'run.mjs'),
+          `import assert from 'node:assert/strict'\nimport * as M from './pricing.mjs'\n;(${tick1Prop.toString()})({ assert, M })\n`,
+        )
+        return spawnSync(process.execPath, [join(dir, 'run.mjs')], { encoding: 'utf8', timeout: 30_000 }).status
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    assert.equal(run(src), 0, '역주입 대조군(원본 사본)이 초록이 아니다 — 러너가 망가졌다')
+    assert.notEqual(run(src.replace(anchor, `  if (market === 'KOSDAQ') return 100\n${anchor}`)), 0, '옛 KOSDAQ 100원 분기 복원을 잡지 못했다')
+  })
+}
 
 check('★ 손절선은 내림, 익절선은 올림 — 반대면 체결이 안 된다', () => {
   assert.equal(floorToTick(5307), 5300)
@@ -845,14 +882,14 @@ check('★ KOSPI 20만원대 손절선이 500원 호가에 내림된다 (익절 
   assert.equal(floorToTick(208500 * 0.98, 'KOSPI'), 204000)
 })
 
-check('★ KOSDAQ 10만원대 익절가는 100원 호가 (KOSPI 규칙 아님)', () => {
+check('★ KOSDAQ 10만원대 익절가는 100원 호가 (20만 미만 구간)', () => {
   assert.equal(ceilToTick(100000 * 1.06, 'KOSDAQ'), 106000)
 })
 
-check('★ market undefined 폴백은 KOSPI 규칙 — 500원 올림으로 안전 방향', () => {
-  // KOSDAQ 21만원 종목 익절 +6% = 222,600 → 실제 KOSDAQ 100원 호가면 222,600 그대로 유효.
-  // 폴백은 KOSPI 500원 규칙 → 223,000으로 더 보수적(위로 밀어 KIS 거부 없음).
+check('★ market undefined 도 같은 표 — 21만원대 익절 500원 올림', () => {
+  // 210,000 × 1.06 = 222,600 → 20~50만원 구간 500원 호가 → 223,000 (시장 무관).
   assert.equal(ceilToTick(210000 * 1.06), 223000)
+  assert.equal(ceilToTick(210000 * 1.06, 'KOSDAQ'), 223000)
 })
 
 const upParams = {
@@ -902,9 +939,12 @@ check('★ 고가주 익절선이 실제 호가에 맞는다 (리뷰 차단 사�
     c.candidate.entry.maxPrice,
   ]
   for (const v of prices) assert.equal(v % 1000, 0, `${v}는 1,000원 호가 배수가 아니다`)
-  // 같은 가격이라도 KOSDAQ이면 100원 단위가 유효하다
+  // KOSDAQ 도 같은 1,000원 호가다(2023-01-25 통일 · G-TICK1)
   const k = planCandidate(planArgs({ ref: 1_540_000, market: 'KOSDAQ', baseEquityKRW: 1_000_000_000 }))
-  assert.equal(k.candidate.takeProfit[0].price % 100, 0)
+  assert.equal(k.ok, true, k.reason)
+  for (const v of [k.candidate.stopLoss.price, k.candidate.takeProfit[0].price, k.candidate.takeProfit[1].price, k.candidate.entry.minPrice, k.candidate.entry.maxPrice]) {
+    assert.equal(v % 1000, 0, `KOSDAQ ${v}는 1,000원 호가 배수가 아니다`)
+  }
 })
 
 check('★ R:R은 호가 반올림 **이후에** 재고, 1.5 미만이면 후보를 버린다', () => {
@@ -1479,14 +1519,13 @@ check('★ 호가단위 시장은 후보 라벨이 아니라 KIS 응답에서 �
   assert.equal(resolveMarket('KSQ150'), 'KOSDAQ')
   assert.equal(resolveMarket('KOSPI'), 'KOSPI')
   assert.equal(resolveMarket('KOSPI200'), 'KOSPI')
-  // 모르는 값·누락은 KOSPI로 접는다 — 500·1,000은 100의 배수라 KOSDAQ에서도 유효하지만
-  // 역방향(KOSDAQ 100원 호가를 고가 KOSPI 종목에)은 KIS가 거부한다.
+  // 모르는 값·누락은 KOSPI로 접는다(2023-01-25 호가 통일 이후 호가 판정에는 영향이 없다)
   for (const v of [null, undefined, '', '코스닥', 'NXT', 123]) {
     assert.equal(resolveMarket(v), 'KOSPI', `${v}`)
   }
-  // 잘못된 라벨이 실제로 주문 거부가를 만든다는 것을 값으로 잠근다
+  // 두 시장 라벨이 같은 호가를 낸다 — 통일 표(G-TICK1)
   assert.equal(tickSize(300_000, resolveMarket('KOSPI200')), 500)
-  assert.equal(tickSize(300_000, resolveMarket('KOSDAQ')), 100)
+  assert.equal(tickSize(300_000, resolveMarket('KOSDAQ')), 500)
 })
 
 check('★ 등급은 판정하지 않는다 — 매매 가부만 가른다', () => {
@@ -9454,8 +9493,10 @@ check('G-D23b ★★ BREAKOUT 의 기준가는 호가단위에 정렬된다 (mon
     { key: 'bollinger-squeeze-breakout', market: 'KOSPI', ind: { bbUpper: 61_234.71827, bbMiddle: 60_000 } },
     // 3만원대 KOSPI = 50원 호가. 레인지 50 · 시가 30,450 → 목표가가 정확히 반틱(30,475)에 떨어진다.
     { key: 'volatility-breakout-lw', market: 'KOSPI', open: 30_450, ind: { prevClose: 30_450, prevHigh: 30_500, prevLow: 30_450 } },
-    // 5만원 이상 KOSDAQ = 100원 호가 (시장이 갈리는 구간).
+    // 6만원대 KOSDAQ = 100원 호가.
     { key: 'bollinger-squeeze-breakout', market: 'KOSDAQ', ind: { bbUpper: 61_234.71827, bbMiddle: 60_000 } },
+    // 20만원대 KOSDAQ = 500원 호가 (2023-01-25 통일 · 옛 코드는 100원이라 비틱 주문가를 냈다).
+    { key: 'bollinger-squeeze-breakout', market: 'KOSDAQ', ind: { bbUpper: 203_321.5, bbMiddle: 200_000 } },
   ]
   for (const { key, market, ind, open } of cases) {
     const raw = strategyRules[key].triggerFrom(ind, open)
@@ -12444,6 +12485,69 @@ check('G-F7 순서 의존 — rollover 4분기가 먼저 무장시키면 예약�
     `무장 가능한 포지션에 청산이 예약됐다 — 예약 패스가 4분기보다 앞에 있다: ${JSON.stringify(r.saved[0].eodExit)}`,
   )
   assert.equal(r.status, 0, `정상 무장인데 경보가 났다: ${r.status} / ${r.out}`)
+})
+
+check('G-TICK2 ★★ 재배치 손절 상향은 내린 뒤 값으로 비교한다 — 옛 호가 단위 손절선이 하향되지 않는다 (stoploss: 운영규칙 2)', () => {
+  // 2023-01 개편 전 KOSDAQ 100원 단위 손절 203,300 이 남은 포지션. 새 계산값 203,400 → floor 203,000.
+  //   내리기 전 값으로 비교하면 203,400 > 203,300 이라 203,000 을 써서 **손절선이 300원 내려간다**.
+  //   ⓐ 본전 상향 분기: avg 203,400 · 종가 216,000(+6.2%) → newStop = avg = 203,400
+  //   ⓑ 국면 재계산 분기: avg 205,000 · 종가 211,875(+3.4%) → newStop = 211,875 × 0.96 = 203,400
+  // 판정은 runner 자식의 exit code 로만(대조군 = 원본 사본 exit 0 · 변이 = 비교를 floor 전 값으로 되돌린 사본 exit ≠ 0).
+  const kosdaqPos = (ticker, avgPrice, lastPrice) => ({
+    ticker, name: 'x', market: 'KOSDAQ', qty: 10, avgPrice, lastPrice, holdingDays: 1,
+    stopLoss: { price: 203_300, pct: -3 },
+    takeProfit: [{ price: 240_000, pct: 15, sellPctOfPosition: 100 }],
+  })
+  const positions = [kosdaqPos('100001', 203_400, 216_000), kosdaqPos('100002', 205_000, 211_875)]
+  const rel = 'scripts/rollover-lines.mjs'
+  const src = readFileSync(join(REPO_ROOT_PATH, rel), 'utf8').replace(/\r\n/g, '\n')
+  const copy = (edits) => {
+    let t = src
+    for (const [a, b] of edits) {
+      assert.ok(t.includes(a), `역주입 지점을 찾지 못했다(${rel}): ${a.slice(0, 80)}`)
+      t = t.replace(a, b)
+    }
+    const base = pathToFileURL(join(REPO_ROOT_PATH, 'scripts') + '/').href
+    return t.replace(/from '(\.\.?\/[^']+)'/g, (_, p) => `from '${new URL(p, base).href}'`)
+  }
+  const run = (code) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-tick2-'))
+    try {
+      seedStrategiesFile(root)
+      writeFileSync(join(root, 'state', 'regime.json'), JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'UPTREND', params: upParams }))
+      writeFileSync(join(root, 'state', 'positions.dryrun.json'), JSON.stringify({ updatedAt: new Date().toISOString(), positions }))
+      writeFileSync(join(root, 'rollover.mjs'), code)
+      // runner: 재배치를 돌리고 저장된 손절선을 단언한다 — exit code 가 판정이다.
+      writeFileSync(
+        join(root, 'run.mjs'),
+        `import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+const root = ${JSON.stringify(root)}
+const r = spawnSync(process.execPath, [join(root, 'rollover.mjs'), '--dry-run'], { env: { ...process.env, STOCK_ROOT: root, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '' }, encoding: 'utf8', timeout: 30000 })
+assert.equal(r.status, 0, 'rollover exit ' + r.status + ' / ' + r.stdout + r.stderr)
+const saved = JSON.parse(readFileSync(join(root, 'state', 'positions.dryrun.json'), 'utf8')).positions
+for (const t of ['100001', '100002']) {
+  const p = saved.find((x) => x.ticker === t)
+  assert.ok(p?.stopLoss?.price >= 203300, t + ' 손절선이 하향됐다: ' + JSON.stringify(p?.stopLoss))
+}
+`,
+      )
+      return spawnSync(process.execPath, [join(root, 'run.mjs')], { encoding: 'utf8', timeout: 60_000 })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const ctl = run(copy([]))
+  assert.equal(ctl.status, 0, `대조군(원본 사본)이 초록이 아니다:\n${(ctl.stdout ?? '') + (ctl.stderr ?? '')}`.slice(-1500))
+  for (const [label, a, b] of [
+    ['본전 상향 비교를 floor 전 값으로', '!pos.stopLoss?.price || floorToTick(newStop, pos.market) > pos.stopLoss.price) {\n      // ⛔ 비교는', '!pos.stopLoss?.price || newStop > pos.stopLoss.price) {\n      // ⛔ 비교는'],
+    ['국면 재계산 비교를 floor 전 값으로', '!pos.stopLoss?.price || floorToTick(newStop, pos.market) > pos.stopLoss.price) {\n      // ⛔ 내린 뒤', '!pos.stopLoss?.price || newStop > pos.stopLoss.price) {\n      // ⛔ 내린 뒤'],
+  ]) {
+    const m = run(copy([[a, b]]))
+    assert.notEqual(m.status, 0, `역주입 "${label}" 을 잡지 못했다(exit ${m.status})`)
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -33111,7 +33215,7 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     // 규칙 삭제 — fail-open 으로 1단계 후보가 L1 에 맞게 된다
     const ruleProp = async ({ assert, M }) => assert.equal(M.matchesCandidate({ indicators: { prevClose: 1 } }, 'leader-52w-weekly'), false)
     l1Inject(ruleProp, 'engine/strategyRules.mjs', [['규칙 삭제', [['  [LEADER_L1_KEY]: defineRule({', '  __removed__: defineRule({']]]])
-    // ⓓ R7-5 가격선 — 손절·하한 내림 · 상한 올림 · 호가(KOSPI 500 · KOSDAQ 100 @ 21만원대)
+    // ⓓ R7-5 가격선 — 손절·하한 내림 · 상한 올림 · 호가(21만원대 두 시장 500 · 2023-01-25 통일 · G-TICK1)
     const plan = (o) => L1M.planLeaderCandidate({ ticker: '005930', name: 'x', market: 'KOSPI', open: 60_000, previousClose: 59_000, atr20: 1_234.5, closeJ: 59_500, rank: 1, ratio: 0.98, basisDate: '2026-11-12', baseEquityKRW: 100_000_000, positionSizePct: 10, regime: 'SIDEWAYS', oneShareBudget: L1BP.oneShareBudget, ...o })
     const k = plan({})
     assert.equal(k.ok, true, k.reason)
@@ -33126,7 +33230,7 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     assert.equal(k.candidate.stopLoss.pct, -4.17)
     const hi = (market) => plan({ market, open: 210_000, previousClose: 209_000, closeJ: 209_500, atr20: 3_333 }).candidate
     assert.deepEqual([hi('KOSPI').stopLoss.price, hi('KOSPI').entry.minPrice, hi('KOSPI').entry.maxPrice], [203_000, 206_500, 212_500], 'KOSPI 호가')
-    assert.deepEqual([hi('KOSDAQ').stopLoss.price, hi('KOSDAQ').entry.minPrice, hi('KOSDAQ').entry.maxPrice], [203_300, 206_600, 212_100], 'KOSDAQ 호가')
+    assert.deepEqual([hi('KOSDAQ').stopLoss.price, hi('KOSDAQ').entry.minPrice, hi('KOSDAQ').entry.maxPrice], [203_000, 206_500, 212_500], 'KOSDAQ 호가')
     // ⓔ D10 · 거부 사유
     assert.equal(plan({ previousClose: 76_755 }).ok, true, '괴리 29% 는 허용(30% 초과만 거부)')
     assert.equal(plan({ previousClose: 77_945 }).ok, false, 'D10 — 괴리 31% 상장 이벤트 의심 후보를 받았다')

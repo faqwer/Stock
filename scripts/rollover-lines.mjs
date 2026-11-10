@@ -438,7 +438,9 @@ function rollover(pos, strategyMap) {
     const newStop = pos.avgPrice
     if (!isValidStop(newStop, closingPrice)) {
       changes.push(`⚠️ 손절 본전 상향 실패(avgPrice=${newStop}, 종가=${closingPrice}) — 기존 값 유지`)
-    } else if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
+    } else if (!pos.stopLoss?.price || floorToTick(newStop, pos.market) > pos.stopLoss.price) {
+      // ⛔ 비교는 **내린 뒤** 값으로 한다(파생 분기와 같은 순서) — 옛 선이 다른 호가 단위에 남아 있으면
+      //    (2023-01 개편 전 KOSDAQ 100원 단위 등) 내리기 전 값으로 비교 후 floor 가 옛 선 아래로 떨어진다 = 손절 하향.
       patch.stopLoss = { price: floorToTick(newStop, pos.market), pct: 0, rolledOver: true }
       changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${floorToTick(newStop, pos.market)} (본전 상향)`)
     }
@@ -459,7 +461,8 @@ function rollover(pos, strategyMap) {
     // 종가 위에 놓이면 익일 첫 틱에 전량 청산된다 — 값이 유한하다고 안전한 게 아니다.
     if (!isValidStop(newStop, closingPrice)) {
       changes.push(`⚠️ 손절 재계산 실패(${newStop}, 종가=${closingPrice}) — 기존 값 유지`)
-    } else if (!pos.stopLoss?.price || newStop > pos.stopLoss.price) {
+    } else if (!pos.stopLoss?.price || floorToTick(newStop, pos.market) > pos.stopLoss.price) {
+      // ⛔ 내린 뒤 값으로 비교 — 위 본전 상향 분기와 같은 이유(손절 하향 금지 · 운영규칙 2).
       patch.stopLoss = { price: floorToTick(newStop, pos.market), pct: params.stopLossPct, rolledOver: true }
       changes.push(`손절 ${pos.stopLoss?.price ?? '-'} → ${floorToTick(newStop, pos.market)} (${params.source})`)
     }

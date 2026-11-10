@@ -107,8 +107,8 @@ function num(v) {
  *    (0 전체 / 1 보통주 / 2 우선주). 그래서 실제로는:
  *      - "KOSPI" 풀 = 전 시장 보통주 (KOSDAQ 종목이 KOSPI로 라벨링됐다)
  *      - "KOSDAQ" 풀 = 전 시장 **우선주** (KOSDAQ 보통주가 한 종목도 안 들어왔다)
- *    `market` 라벨은 `build-plan`의 `tickSize(price, market)`로 흘러가므로 오라벨은
- *    호가 비적합가 → **KIS 주문 거부**를 만든다(세션 1이 고친 것과 같은 결함 경로).
+ *    `market` 라벨은 포지션 필드로 남는다. 호가 판정은 시장을 보지 않는다(2023-01-25 KRX
+ *    호가 통일 · `engine/pricing.mjs` — 옛 코드는 KOSDAQ 5만원 이상을 100원으로 갈랐었다).
  */
 const MARKET_ISCD = { KOSPI: '0001', KOSDAQ: '1001' }
 

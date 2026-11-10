@@ -1062,8 +1062,7 @@ async function tick() {
         const newPos = {
           ticker: c.ticker,
           name: c.name,
-          // 시장(KOSPI/KOSDAQ). 없으면 mirror의 floorToTick 이 KOSPI 폴백을 쓴다 —
-          // KOSDAQ 종목은 익절가가 최대 한 틱 위, 손절가가 한 틱 아래로 밀린다(≈0.1% 지연).
+          // 시장(KOSPI/KOSDAQ). 2023-01-25 호가 통일 이후 호가 판정에는 쓰이지 않는다(engine/pricing.mjs).
           // build-plan 이 후보에 심어 두었다(scripts/build-plan.mjs:417). 지어내지 않는 원칙은 유지 —
           // c.market 이 없으면 undefined 를 그대로 넣는다(mirror가 str() 로 null 정규화).
           market: c.market,

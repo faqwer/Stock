@@ -136,15 +136,15 @@ export function quoteIsLive(q) {
 }
 
 /**
- * 호가단위 판정에 쓸 시장. **후보 파일의 `market` 라벨을 믿지 않는다** — 전환기에는
- * `stock-screener`(LLM)가 만든 계획도 같은 필드를 채우고, 오라벨은 호가 비적합가 →
- * **KIS 주문 거부**를 만든다(세션 1이 고친 것과 같은 경로).
+ * 포지션에 남길 시장 라벨(호가 판정은 2023-01 개편으로 두 시장 동일 표라 시장을 쓰지 않는다). **후보 파일의 `market` 라벨을 믿지 않는다** — 전환기에는
+ * `stock-screener`(LLM)가 만든 계획도 같은 필드를 채운다(옛 규칙에서는 오라벨이 호가 비적합가 →
+ * KIS 주문 거부를 만들었다 · 2023-01 개편 후 표가 같아 지금은 라벨 정확성 문제만 남는다).
  *
  * 2026-08-06 실측한 `rprs_mrkt_kor_name`: KOSPI 종목 `'KOSPI200'`·`'KOSPI'`,
  * KOSDAQ 종목 `'KOSDAQ'`·`'KSQ150'`.
  *
- * **모르는 값은 KOSPI로 접는다** — KOSPI 호가(500·1,000)는 100의 배수라 KOSDAQ에서도
- * 유효한 가격이 나오지만, 역방향(KOSDAQ 100원 호가를 고가 KOSPI 종목에)은 거부된다.
+ * **모르는 값은 KOSPI로 접는다.** 2023-01-25 KRX 호가 통일 이후 두 시장 호가표가 같아
+ * 호가 판정에는 영향이 없다(`engine/pricing.mjs`) — 라벨은 포지션 `market` 필드로 남는다.
  */
 export function resolveMarket(marketName) {
   return /^(KOSDAQ|KSQ)/i.test(String(marketName ?? '')) ? 'KOSDAQ' : 'KOSPI'
@@ -1819,7 +1819,7 @@ async function main() {
     }
 
     // ⑤ S4 §8.2 — 진입 모드와 기준가는 **배정된 전략**이 정한다 (`resolveEntryRef` 가 소유).
-    //   호가단위가 여기서 갈리므로 시장을 먼저 확정한다 — 후보 파일의 라벨이 아니라 KIS 응답이다.
+    //   시장 라벨은 여기서 확정한다 — 후보 파일의 라벨이 아니라 KIS 응답이다(호가 표는 두 시장 동일).
     //   CU — LW 계열 기준가는 `q.open`(위 `quoteIsLive` 통과분) 기준 원전 목표가다. 시가를 모르면
     //   `ENTRY_REF_MISSING` 으로 제외 — 추정식 폴백 금지(데몬이 같은 조건에서 그날 제외한다).
     const market = resolveMarket(q.status?.marketName)
