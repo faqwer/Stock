@@ -66,19 +66,23 @@ on conflict (strategy_key) do nothing;
 --    기본값과 **정확히 일치해야 한다** (`G-D43`). 갈라지면 로컬 SSOT 와 웹이 다른 매핑을 본다.
 --
 -- 배열 순서 = 우선순위이고 ④ 실효 부등식(Σ 앞 n-1 정원 < 국면 상한)을 만족한다:
---   UPTREND    2+2 = 4 < 5   ·  SIDEWAYS  2 < 3  ·  CORRECTION 원소 1개(부등식 무의미)
+--   UPTREND    1+1+2 = 4 < 5   ·  SIDEWAYS·CORRECTION 원소 1개(부등식 무의미)
+--
+-- `DR`(2026-11-10)이 2절 값을 바꿨다. 이미 적용된 DB 에는 버전 18 이 기록돼 있어 다시 돌지 않으므로
+-- **새 설치에만** 닿는다. 기존 설치의 사용자 매핑을 바꾸지 않는 유일한 경로다(조건부 새 마이그레이션은
+-- `AU` 동기화의 pull 로 로컬 매핑을 덮는다). 1절의 옛 이름은 `0036` 이 바꾼다.
 -- 단수 3키는 각 배열의 첫 원소다(폐기 유예 필드 · 데몬은 배열만 읽는다 · ④ §3.4).
 --
 -- 신규 설치도 이 경로를 탄다 — `0006:119~123` 이 `default-*` 를 가리키는 settings 행을 먼저
 -- 심고, 여기서 새 키로 덮인다. 행이 없으면 0행 UPDATE 로 no-op 이다.
 -- ---------------------------------------------------------------------------
 update public.settings set
-  uptrend_strategy_key     = 'turtle-20d-breakout',
-  sideways_strategy_key    = 'rsi2-pullback',
-  correction_strategy_key  = 'rsi2-pullback',
-  uptrend_strategy_keys    = array['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'],
-  sideways_strategy_keys   = array['rsi2-pullback', 'bollinger-lower-reversion'],
-  correction_strategy_keys = array['rsi2-pullback'],
+  uptrend_strategy_key     = 'chaikin-ad-line',
+  sideways_strategy_key    = 'bollinger-lower-reversion',
+  correction_strategy_key  = 'bollinger-lower-reversion',
+  uptrend_strategy_keys    = array['chaikin-ad-line', 'macd-cross', 'turtle-20d-breakout', 'volatility-breakout-lw'],
+  sideways_strategy_keys   = array['bollinger-lower-reversion'],
+  correction_strategy_keys = array['bollinger-lower-reversion'],
   updated_at               = now()
 where id = 1;
 
