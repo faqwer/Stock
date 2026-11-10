@@ -1125,7 +1125,8 @@ async function tick() {
           )
           continue
         }
-        log(`[${c.ticker}] 진입 주문 전송 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price})`)
+        // DP R4 — 호가 정렬이 일어났으면 같은 줄에 원래 값을 병기한다(주문 1건당 1줄 · 텔레그램 0).
+        log(`[${c.ticker}] 진입 주문 전송 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price})${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`)
         // 주문 시점 알림 — 제목은 "매수 주문"이다(후보 CX). 체결은 resolve 사이클의 buyFillMessage 가 따로 알린다.
         notifySafe(
           buyMessage({
@@ -1621,7 +1622,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
       return true // pending 등록 성공. 다음 tick 이 hasPendingOrder 로 스킵.
     }
     log(
-      `[${sig.ticker}] 매도 주문 전송 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}`,
+      `[${sig.ticker}] 매도 주문 전송 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`,
     )
     // 주문 시점 알림(후보 DA) — 체결가·실현손익은 모른다(시장가는 주문 뒤에 정해진다). 추정값을 싣지 않는다 —
     // 확정 알림은 resolvePendingOrders 의 sellFillsToNotify 가 실체결가로 낸다(2026-10-27 81,700 표시 ↔ 81,400 체결).

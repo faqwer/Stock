@@ -33584,4 +33584,276 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
   })
 }
 
+// ── DP — 데몬 지정가 주문 직전 호가 정렬 (docs/WORK-2026-11-10-order-tick-align-spec.md §6) ──
+{
+  // 단언 본체는 자기완결(인자 { assert, R, P }) — 본 게이트와 역주입 자식이 같은 함수를 돈다(G-DP5).
+  const dp1 = ({ assert, R, P }) => {
+    void P
+    const kq = (over = {}) => ({
+      ticker: '900001', name: 'DP픽스처', market: 'KOSDAQ', qty: 10, avgPrice: 205_000, capitalBucket: 'satellite',
+      strategy_key: 'dp-test', stopLoss: { price: 198_000 },
+      takeProfit: [{ price: 213_400, sellPctOfPosition: 50, filled: false }, { price: 221_300, sellPctOfPosition: 100, filled: false }],
+      trailingStop: { active: false, trailPct: 3, peakPrice: null },
+      ...over,
+    })
+    // ⓐ 옛 100원 단위 1차 익절 → 500원 올림
+    const a = R.evaluateHolding(kq(), 213_500)
+    assert.equal(a.signal?.reason, R.REASON.TAKE_PROFIT_1, 'ⓐ 1차 익절이 아니다')
+    assert.equal(a.signal.price, 213_500, 'ⓐ 익절 지정가가 호가 올림이 아니다')
+    assert.equal(a.signal.unalignedPrice, 213_400, 'ⓐ 정렬 전 가격 기록이 없다')
+    assert.equal(a.signal.market, false)
+    assert.equal(a.patch?.takeProfit?.[0]?.filled, true, 'ⓐ 정상 익절의 patch 가 사라졌다')
+    // ⓑ 2차 익절
+    const tp1Filled = [{ price: 213_400, sellPctOfPosition: 50, filled: true }, { price: 221_300, sellPctOfPosition: 100, filled: false }]
+    const b = R.evaluateHolding(kq({ takeProfit: tp1Filled }), 221_500)
+    assert.equal(b.signal?.reason, R.REASON.TAKE_PROFIT_2, 'ⓑ 2차 익절이 아니다')
+    assert.equal(b.signal.price, 221_500, 'ⓑ 2차 익절 지정가가 호가 올림이 아니다')
+    assert.equal(b.signal.unalignedPrice, 221_300)
+    // ⓒ 이미 적합한 값 — 움직이지 않고 기록 키도 없다
+    const c = R.evaluateHolding(kq({ market: 'KOSPI', avgPrice: 80_000, stopLoss: { price: 77_000 }, takeProfit: [{ price: 83_200, sellPctOfPosition: 50, filled: false }] }), 83_200)
+    assert.equal(c.signal?.price, 83_200, 'ⓒ 적합가가 움직였다')
+    assert.equal('unalignedPrice' in c.signal, false, 'ⓒ 적합가인데 unalignedPrice 키가 있다')
+    // ⓓ 정렬 불가 익절가 — 시그널·patch 모두 null(단계 미소비 · 트레일링 미활성) · 손절은 그대로 시장가
+    for (const bad of [0, NaN]) {
+      for (const tps of [
+        [{ price: bad, sellPctOfPosition: 50, filled: false }, { price: 221_300, sellPctOfPosition: 100, filled: false }],
+        [{ price: 213_400, sellPctOfPosition: 50, filled: true }, { price: bad, sellPctOfPosition: 100, filled: false }],
+        [{ price: bad, sellPctOfPosition: 50, filled: false }, { price: bad, sellPctOfPosition: 100, filled: false }],
+      ]) {
+        const d = R.evaluateHolding(kq({ takeProfit: tps }), 205_000)
+        assert.deepEqual(d, { signal: null, patch: null }, `ⓓ 익절가 ${bad} 인데 단계를 소비했다: ${JSON.stringify(d)}`)
+        const s = R.evaluateHolding(kq({ takeProfit: tps }), 198_000)
+        assert.equal(s.signal?.reason, R.REASON.STOP_LOSS, 'ⓓ 손절이 사라졌다')
+        assert.equal(s.signal.market, true)
+        assert.equal(s.signal.price, null, 'ⓓ 손절 시장가에 가격이 실렸다')
+        assert.equal('unalignedPrice' in s.signal, false)
+      }
+    }
+    // 트레일링 시장가도 정렬 무접촉
+    const tr = R.evaluateHolding(kq({ takeProfit: tp1Filled, trailingStop: { active: true, trailPct: 3, peakPrice: 220_000 } }), 213_000)
+    assert.equal(tr.signal?.reason, R.REASON.TRAILING_STOP)
+    assert.equal(tr.signal.price, null)
+    // ⓔ~ⓖ 진입
+    const rp = { allowNewEntry: true, maxPositions: 5, coreMaxPositions: 5 }
+    const cand = (entry, budgetKRW = 10_030_000) => ({
+      ticker: '900001', name: 'DP픽스처', market: 'KOSDAQ', capitalBucket: 'satellite', strategyKey: 'dp-test', strategyTag: 'dp', budgetKRW, entry,
+    })
+    // 예산 10,030,000 은 213,400 으로 나누면 47주 · 213,500 으로 나누면 46주 — 수량이 정렬가 기준인지 갈린다.
+    const e = R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 213_400, minPrice: 205_000, maxPrice: 215_600, splits: [{ price: 213_400, pctOfBudget: 100 }] }), 213_500, { holdings: [] }, rp)
+    assert.equal(e?.price, 213_500, 'ⓔ 돌파 지정가가 호가 올림이 아니다')
+    assert.equal(e.qty, Math.floor(10_030_000 / 213_500), 'ⓔ 수량이 정렬가 기준이 아니다')
+    assert.equal(e.unalignedPrice, 213_400)
+    const f = R.evaluateEntry(cand({ mode: 'LIMIT_ON_DIP', minPrice: 205_000, maxPrice: 215_600, splits: [{ price: 213_400, pctOfBudget: 100 }] }), 213_000, { holdings: [] }, rp)
+    assert.equal(f?.price, 213_000, 'ⓕ 눌림 지정가가 호가 내림이 아니다')
+    assert.equal(f.unalignedPrice, 213_400)
+    const g = R.evaluateEntry(cand({ mode: 'MARKET_OPEN', minPrice: 205_000, maxPrice: 215_600, splits: [{ price: 213_400, pctOfBudget: 100 }] }), 213_500, { holdings: [] }, rp)
+    assert.equal(g?.price, null, 'ⓖ 시장가에 가격이 실렸다')
+    assert.equal(g.refPrice, 213_500)
+    assert.equal('unalignedPrice' in g, false)
+    // 적합한 진입가 — 키 없음 · 정렬 불가 진입가 — 진입 없음
+    const ok = R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 213_500, maxPrice: 215_600, splits: [{ price: 213_500, pctOfBudget: 100 }] }), 213_500, { holdings: [] }, rp)
+    assert.equal(ok?.price, 213_500)
+    assert.equal('unalignedPrice' in ok, false)
+    assert.equal(R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 213_400, maxPrice: 215_600, splits: [{ price: 0, pctOfBudget: 100 }] }), 213_500, { holdings: [] }, rp), null, '진입가 0 인데 진입했다')
+  }
+
+  const dp2 = ({ assert, R, P }) => {
+    // 결정론적 표본 — mulberry32 고정 시드
+    let s = 0x5eed_d9
+    const rnd = () => {
+      s = (s + 0x6d2b79f5) | 0
+      let t = Math.imul(s ^ (s >>> 15), 1 | s)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const bands = [[1, 2000], [2000, 5000], [5000, 20_000], [20_000, 50_000], [50_000, 200_000], [200_000, 500_000], [500_000, 3_000_000]]
+    const rp = { allowNewEntry: true, maxPositions: 5, coreMaxPositions: 5 }
+    let tpN = 0, boN = 0, dipN = 0
+    for (const [lo, hi] of bands) {
+      const t = P.tickSize(lo)
+      const grid = [lo, lo + t, P.floorToTick((lo + hi) / 2), hi - t, hi]
+      for (let i = 0; i < 60; i++) grid.push(P.floorToTick(lo + rnd() * (hi - lo)))
+      for (const p of grid) {
+        assert.equal(p % P.tickSize(p), 0, `표본 현재가 ${p} 가 격자 밖이다(러너 결함)`)
+        const tk = P.tickSize(p)
+        const offs = [0, 0.4 * tk, tk, 1.5 * tk, rnd() * 3 * tk, Math.round(rnd() * 3 * tk)]
+        for (const d of offs) {
+          // 익절(1차·2차) — 현재가 ≥ tp
+          const tp = p - d
+          if (tp > 0) {
+            for (const tps of [
+              [{ price: tp, sellPctOfPosition: 50, filled: false }],
+              [{ price: tp, sellPctOfPosition: 50, filled: true }, { price: tp, sellPctOfPosition: 100, filled: false }],
+            ]) {
+              const sig = R.evaluateHolding({ ticker: '900002', market: 'KOSDAQ', qty: 10, capitalBucket: 'satellite', stopLoss: null, takeProfit: tps }, p).signal
+              assert.ok(sig && sig.market === false, `익절 tp=${tp} 현재가=${p} 에 지정가 시그널이 없다`)
+              assert.equal(sig.price % P.tickSize(sig.price), 0, `익절 ${sig.price} 비적합(tp=${tp})`)
+              assert.ok(sig.price <= p, `익절 ${sig.price} > 현재가 ${p} — 즉시 체결 불가`)
+              assert.ok(sig.price >= tp, `익절 ${sig.price} < 익절선 ${tp} — 계획보다 싸게 판다`)
+              tpN++
+            }
+          }
+          // 돌파 매수 — 현재가 ≥ trigger = split
+          const split = p - d
+          const maxPrice = p + Math.round(rnd() * 3) * tk
+          if (split > 0) {
+            const sig = R.evaluateEntry(
+              { ticker: '900002', market: 'KOSDAQ', capitalBucket: 'satellite', budgetKRW: 1e12, entry: { mode: 'BREAKOUT', triggerPrice: split, maxPrice, splits: [{ price: split, pctOfBudget: 100 }] } },
+              p, { holdings: [] }, rp,
+            )
+            assert.ok(sig, `돌파 split=${split} 현재가=${p} 진입 없음`)
+            assert.equal(sig.price % P.tickSize(sig.price), 0, `돌파 ${sig.price} 비적합`)
+            assert.ok(sig.price <= p, `돌파 ${sig.price} > 현재가 ${p}`)
+            assert.ok(sig.price >= split, `돌파 ${sig.price} < 계획 ${split} — 돌파 미확인 자리`)
+            assert.ok(sig.price <= maxPrice, `돌파 ${sig.price} > maxPrice ${maxPrice}`)
+            boN++
+          }
+          // 눌림 매수 — 현재가 ≤ split
+          const dSplit = p + d
+          const minPrice = Math.max(1, p - Math.round(rnd() * 3) * tk)
+          const sig = R.evaluateEntry(
+            { ticker: '900002', market: 'KOSDAQ', capitalBucket: 'satellite', budgetKRW: 1e12, entry: { mode: 'LIMIT_ON_DIP', minPrice, maxPrice: dSplit * 2, splits: [{ price: dSplit, pctOfBudget: 100 }] } },
+            p, { holdings: [] }, rp,
+          )
+          assert.ok(sig, `눌림 split=${dSplit} 현재가=${p} 진입 없음`)
+          assert.equal(sig.price % P.tickSize(sig.price), 0, `눌림 ${sig.price} 비적합`)
+          assert.ok(sig.price >= p, `눌림 ${sig.price} < 현재가 ${p} — 즉시 체결 불가`)
+          assert.ok(sig.price <= dSplit, `눌림 ${sig.price} > 계획 ${dSplit} — 계획보다 비싸게 산다`)
+          assert.ok(sig.price >= minPrice, `눌림 ${sig.price} < minPrice ${minPrice}`)
+          dipN++
+        }
+      }
+    }
+    assert.ok(tpN >= 7 * 50 && boN >= 7 * 50 && dipN >= 7 * 50, `표본 부족 tp=${tpN} bo=${boN} dip=${dipN}`)
+  }
+
+  const riskPath = join(REPO_ROOT_PATH, 'engine', 'risk.mjs')
+  const riskSrc = readFileSync(riskPath, 'utf8').replace(/\r\n/g, '\n')
+  const engineUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine')).href
+
+  check('G-DP1 ★★ 익절·진입 지정가 = 호가 정렬값 · 정렬 불가 익절은 단계 미소비 · 시장가 경로 무접촉 (money: 비적합가는 KIS 거부 → 익절 소멸)', () => {
+    dp1({ assert, R: { evaluateHolding, evaluateEntry, REASON }, P: { tickSize, ceilToTick, floorToTick } })
+  })
+
+  check('G-DP2 ★★ 7밴드 성질 — 정렬가는 격자 위 · 즉시 체결 가능 · 계획보다 불리하지 않다 · 창 안', () => {
+    dp2({ assert, R: { evaluateHolding, evaluateEntry, REASON }, P: { tickSize, ceilToTick, floorToTick } })
+  })
+
+  check('G-DP3 ★ 배선 — 정렬 소유자는 risk.mjs 1곳(pricing.mjs 원천) · executor·order 정렬 0 · 밴드 리터럴 사본 0 · 주문 로그 병기 2곳', () => {
+    // 함수 경계 = 진짜 줄바꿈 구분자(CLAUDE.md 게이트 규약)
+    const body = (head) => {
+      const i = riskSrc.indexOf(head)
+      assert.ok(i >= 0, `risk.mjs 에서 ${head} 를 찾지 못했다`)
+      const j = riskSrc.indexOf('\n}\n', i)
+      assert.ok(j > i, `${head} 본문 끝을 찾지 못했다`)
+      return riskSrc.slice(i, j)
+    }
+    assert.equal((riskSrc.match(/from '\.\/pricing\.mjs'/g) ?? []).length, 1, "risk.mjs 의 from './pricing.mjs' 가 1건이 아니다")
+    assert.ok(body('\nfunction sell(').includes('ceilToTick('), 'sell() 에 ceilToTick 이 없다')
+    const ee = body('export function evaluateEntry(')
+    assert.ok(ee.includes('ceilToTick('), 'evaluateEntry 에 ceilToTick 이 없다')
+    assert.ok(ee.includes('floorToTick('), 'evaluateEntry 에 floorToTick 이 없다')
+    for (const rel of [['engine', 'executor.mjs'], ['engine', 'kis', 'order.mjs']]) {
+      const s = readFileSync(join(REPO_ROOT_PATH, ...rel), 'utf8')
+      for (const tok of ['tickSize', 'ceilToTick', 'floorToTick', 'pricing.mjs']) {
+        assert.equal(s.includes(tok), false, `${rel.join('/')} 에 ${tok} 가 있다 — 정렬은 신호 생성부 1곳(미확정 매칭 보존)`)
+      }
+    }
+    for (const lit of ['200000', '200_000', '500000', '500_000']) {
+      assert.equal(riskSrc.includes(lit), false, `risk.mjs 에 밴드 리터럴 ${lit} — 호가 표 사본 금지`)
+    }
+    const d = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+    assert.equal((d.match(/\(호가 정렬 \$\{sig\.unalignedPrice\}→\$\{sig\.price\}\)/g) ?? []).length, 2, 'daemon 주문 전송 로그의 호가 정렬 병기가 2곳이 아니다')
+  })
+
+  await check('G-DP4 ★★ I2 — 정렬된 신호 가격 = pending.price = trade.price = trades.jsonl price (executor.mjs:581 미확정 매칭 보존)', () => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'gate-dp4-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    try {
+      // 매수는 dry-run 에서도 현금 게이트가 KIS 를 부르므로 fetch 스텁(그 밖 URL 은 예외 — 실네트워크 0).
+      // TMPDIR 을 임시 루트로 돌려 KIS 토큰 캐시 파일도 격리한다.
+      const runner = join(dataRoot, 'run.mjs')
+      writeFileSync(
+        runner,
+        [
+          "import { readFileSync } from 'node:fs'",
+          "import { join } from 'node:path'",
+          'globalThis.fetch = async (url) => {',
+          '  const u = String(url)',
+          "  if (u.includes('/oauth2/tokenP')) return new Response(JSON.stringify({ access_token: 'STUB', expires_in: 86400 }), { status: 200 })",
+          "  if (u.includes('/inquire-psbl-order')) return new Response(JSON.stringify({ rt_cd: '0', msg1: 'OK', output: { ord_psbl_cash: '999999999999' } }), { status: 200 })",
+          "  throw new Error('스텁 밖 URL')",
+          '}',
+          `const R = await import(${JSON.stringify(`${engineUrl}/risk.mjs`)})`,
+          `const X = await import(${JSON.stringify(`${engineUrl}/executor.mjs`)})`,
+          "const pos = { ticker: '900001', market: 'KOSDAQ', qty: 10, capitalBucket: 'satellite', stopLoss: { price: 198000 }, takeProfit: [{ price: 213400, sellPctOfPosition: 50, filled: false }], trailingStop: { active: false, trailPct: 3, peakPrice: null } }",
+          'const tp = R.evaluateHolding(pos, 213500).signal',
+          "const en = R.evaluateEntry({ ticker: '900001', market: 'KOSDAQ', capitalBucket: 'satellite', budgetKRW: 10030000, entry: { mode: 'BREAKOUT', triggerPrice: 213400, maxPrice: 215600, splits: [{ price: 213400, pctOfBudget: 100 }] } }, 213500, { holdings: [] }, { allowNewEntry: true, maxPositions: 5, coreMaxPositions: 5 })",
+          'const out = []',
+          'for (const sig of [tp, en]) {',
+          '  const r = await X.executeSignal(sig, { dryRun: true })',
+          "  const rows = readFileSync(join(process.env.STOCK_ROOT, 'state', 'trades.jsonl'), 'utf8').split('\\n').filter(Boolean)",
+          '  out.push({ side: sig.side, sig: sig.price, unaligned: sig.unalignedPrice, skipped: r.skipped ?? false, reason: r.reason ?? null, pending: r.pending?.price, trade: r.trade?.price, jsonl: JSON.parse(rows.at(-1)).price, jsonlKeys: Object.keys(JSON.parse(rows.at(-1))) })',
+          '}',
+          "console.log('DP4 ' + JSON.stringify(out))",
+          'process.exit(0)',
+        ].join('\n'),
+      )
+      const r = spawnSync(process.execPath, [runner], {
+        env: {
+          ...process.env, STOCK_ROOT: dataRoot, TMPDIR: dataRoot, TEMP: dataRoot, TMP: dataRoot, TRADING_MODE: 'paper',
+          KIS_BASE_URL: 'https://openapivts.stub.invalid', KIS_APP_KEY: 'STUB_APP_KEY', KIS_APP_SECRET: 'STUB_APP_SECRET', KIS_CANO: '00000000', KIS_ACNT_PRDT_CD: '01',
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+      })
+      const line = `${r.stdout ?? ''}`.split(/\r?\n/).find((l) => l.startsWith('DP4 '))
+      assert.ok(line, `결과 줄이 없다 (exit ${r.status} · stderr: ${r.stderr})`)
+      const v = JSON.parse(line.slice(4))
+      assert.equal(v.length, 2)
+      for (const x of v) {
+        assert.equal(x.skipped, false, `${x.side} 가 전송되지 않았다(${x.reason})`)
+        assert.equal(x.sig, 213_500, `${x.side} 신호 가격이 정렬값이 아니다`)
+        assert.equal(x.unaligned, 213_400, `${x.side} 정렬이 일어나지 않은 픽스처다(러너 결함)`)
+        assert.equal(x.pending, x.sig, `${x.side} pending.price ≠ 신호 가격 — 미확정 매칭이 깨진다`)
+        assert.equal(x.trade, x.sig, `${x.side} trade.price ≠ 신호 가격`)
+        assert.equal(x.jsonl, x.sig, `${x.side} trades.jsonl price ≠ 신호 가격`)
+        assert.equal(x.jsonlKeys.includes('unalignedPrice'), false, 'trades.jsonl 스키마에 unalignedPrice 가 새었다')
+      }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  })
+
+  check('G-DP5 ★★ 역주입 — 정렬 제거·방향 반전·단계 미소비 제거를 G-DP1·G-DP2 가 exit code 로 잡는다', () => {
+    // 변이 사본은 임시 디렉터리에 두고 의존(state·pricing·priceSanity)은 원본을 절대 URL 로 가리킨다 — 변이 대상만 사본이다.
+    const run = (code, fnName, fn) => {
+      const dir = mkdtempSync(join(tmpdir(), 'gate-dp5-'))
+      try {
+        writeFileSync(join(dir, 'risk.mjs'), code.replace(/from '\.\/([\w.]+\.mjs)'/g, (_, f) => `from '${engineUrl}/${f}'`))
+        writeFileSync(
+          join(dir, 'run.mjs'),
+          `import assert from 'node:assert/strict'\nimport * as R from './risk.mjs'\nimport * as P from ${JSON.stringify(`${engineUrl}/pricing.mjs`)}\n;(${fn.toString()})({ assert, R, P })\n`,
+        )
+        return spawnSync(process.execPath, [join(dir, 'run.mjs')], { encoding: 'utf8', timeout: 60_000 }).status
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    assert.equal(run(riskSrc, 'dp1', dp1), 0, '역주입 대조군(원본 사본 · G-DP1)이 초록이 아니다 — 러너가 망가졌다')
+    assert.equal(run(riskSrc, 'dp2', dp2), 0, '역주입 대조군(원본 사본 · G-DP2)이 초록이 아니다 — 러너가 망가졌다')
+    const mutants = [
+      ['ⓐ sell() 정렬 제거', '    price: market ? null : aligned,\n', '    price: market ? null : price,\n', dp1],
+      ['ⓑ 익절 올림 → 내림', '    aligned = ceilToTick(price, position.market)\n', '    aligned = floorToTick(price, position.market)\n', dp1],
+      ['ⓒ 눌림 내림 → 올림', "entry.mode === 'LIMIT_ON_DIP' ? floorToTick(split1.price, candidate.market) :", "entry.mode === 'LIMIT_ON_DIP' ? ceilToTick(split1.price, candidate.market) :", dp2],
+      ['ⓓ1 1차 익절 null 진행 제거', '    if (signal) {\n      const patch = withTakeProfitFilled(position, 0)\n', '    {\n      const patch = withTakeProfitFilled(position, 0)\n', dp1],
+      ['ⓓ2 2차 익절 null 진행 제거', '    if (signal) return { signal, patch: withTakeProfitFilled(position, 1) }\n', '    return { signal, patch: withTakeProfitFilled(position, 1) }\n', dp1],
+    ]
+    for (const [label, from, to, fn] of mutants) {
+      assert.equal(riskSrc.split(from).length, 2, `역주입 "${label}" 앵커를 찾지 못했거나 유일하지 않다(engine/risk.mjs)`)
+      assert.notEqual(run(riskSrc.replace(from, to), label, fn), 0, `역주입 "${label}" 을 게이트가 못 잡았다`)
+    }
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
