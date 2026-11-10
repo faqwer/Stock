@@ -1,6 +1,6 @@
 # 스펙: DN-8 — 주도주 L1 모의 편성 (결정론 스펙)
 
-> 상태: **구현·커밋 완료(`049e292` · 2026-11-10) · main 반영(PR #7 병합 `7ce3bae`) · 운영 PC 새 빌드 갱신 2026-11-10 — ⛔ GUI 매핑 미추가 유지(편입 0 · 매매 영향 없음)**(Q9 ⓐ · Q10 ⓐ · Q11 승인 · §2) · ⚠️ **배포가 parity 재대조(§9.3)보다 먼저 났다** — 원래 "배포 전 필수" 였던 §9.3 은 이제 **GUI 매핑 추가 전 필수**로 남는다(설명 안 되는 불일치 1건 = 매핑 차단). 새 빌드의 첫 장후 패스가 KRX 316거래일 백필(632호출 · §9 순서)을 스스로 시작할 수 있다 — 장후 로그로 확인. ⚠️ 다른 PC(mini_pc) 갱신 여부 미기록 — §7 "두 PC 같은 날" 확인 필요. 다음 = mini_pc parity 재대조(§9.3) → 백필 확인 → 데몬 드라이런 → 사용자 승인(GUI 매핑) → 모의 관찰 · 리뷰 권고 미반영 3건은 백로그 후보 DN-8 절.
+> 상태: **구현·커밋 완료(`049e292` · 2026-11-10) · main 반영(PR #7 병합 `7ce3bae`) · 운영 PC 새 빌드 갱신 2026-11-10 — ⛔ GUI 매핑 미추가 유지(편입 0 · 매매 영향 없음)**(Q9 ⓐ · Q10 ⓐ · Q11 승인 · §2) · ⚠️ **배포가 parity 재대조(§9.3)보다 먼저 났다** — 원래 "배포 전 필수" 였던 §9.3 은 이제 **GUI 매핑 추가 전 필수**로 남는다(설명 안 되는 불일치 1건 = 매핑 차단). 새 빌드의 첫 장후 패스가 KRX 316거래일 백필(632호출 · §9 순서)을 스스로 시작할 수 있다 — 장후 로그로 확인. ✅ mini_pc 새 빌드 갱신 2026-11-10(사용자 확인 · 두 PC 동일 빌드). ✅ **mini_pc parity 재대조 통과 2026-11-10**(§9.3 기록 · `floatTie` 6 · 경계 교차 3 · 설명 안 됨 0). 다음 = 백필 확인 → 데몬 드라이런 → 사용자 승인(GUI 매핑) → 모의 관찰 · 리뷰 권고 미반영 3건은 백로그 후보 DN-8 절.
 > 요구사항: [DN-8 요구사항](WORK-2026-11-09-dn8-leader-paper.md)(Q1~Q8 확정) · 근거: [DN-6(아카이브)](archive/WORK-2026-11-09-dn6-leader-pead-hypotheses.md) §4·§7-1 · [DN-7(아카이브)](archive/WORK-2026-11-09-dn7-leader-seal.md) §4-1 · [DN-5(아카이브)](archive/WORK-2026-11-08-dn5-swing-hypotheses.md) §4-1(체결·주간 판정 정의).
 > 범위: `TRADING_MODE=paper` 전용 · `live` 무관(운영규칙 5) · ⚠️ **이 편성은 근거가 아니라 전방 검증이다**(DN-7 §1 정직성 선언). 투자 자문 아님 · 모의 성과는 실거래를 보장하지 않는다.
 
@@ -196,8 +196,14 @@ L1 키(`LEADER_L1_KEY`) ∧ 단기 몫(`capitalBucket === 'satellite'`) 후보�
 ### R8. 마지막 게이트 (`apply-plan.mjs`)
 
 1. **빈 익절 예외(Q9 ⓐ 확정)** — 빈 익절 허용 술어를 `coreNoTakeProfit` 에서 `noTakeProfitAllowed(c)` = (`capitalBucket === 'core'` ∧ `takeProfit` 빈 배열) ∨ (`capitalBucket === 'satellite'` ∧ `strategyKey === LEADER_L1_KEY` ∧ `takeProfit` 빈 배열) 로 넓히고, `riskReward` 면제에 같은 술어를 쓴다. 배열 **누락**은 여전히 거부 · 손절 필수 검사는 한 줄도 바꾸지 않는다. ⛔ 다른 키·몫 미상(`null`)으로 넓히지 마라.
-2. **L1 대조** — `strategyKey === LEADER_L1_KEY` 인 후보가 하나라도 있으면 `cache/leader-l1/judgment-<plan.asOfDate>.json` 을 읽어(판독 실패 = 계획 전체 거부) 후보마다: `effectiveDate === asOfDate` · `leadOn === true` · `ticker ∈ top` · `leader.rank`·`leader.atr20` 이 파일 값과 같다 · `capitalBucket === 'satellite'` · `entry.mode === 'LIMIT_ON_DIP'` · `splits.length === 1 ∧ splits[0].price === maxPrice` · `stopLoss.price`·`minPrice`·`maxPrice` 가 `leader.ref`(당일 시가)·`leader.atr20` 으로 R7-5 식을 다시 낸 값과 비트 일치(`ref` 자체는 KIS 시가라 대조하지 않는다 — 기존 가격 sanity 가 잰다) · `takeProfit` 이 정확히 `[]` 이고 `trailingStop`·`riskReward` 가 없다. 하나라도 어기면 **계획 전체 exit 1**(기존 손 초안 거부와 같은 축).
-3. 그 밖의 기존 검사(FK·국면 허용·AC 20%·후보 수·가격 sanity·`quoteLineViolations`·재무)는 L1 에도 그대로.
+2. **L1 대조** — `strategyKey === LEADER_L1_KEY` 인 후보가 하나라도 있으면 `cache/leader-l1/judgment-<plan.asOfDate>.json` 을 읽어(판독 실패 = 계획 전체 거부) 후보마다: `effectiveDate === asOfDate` · `leadOn === true` · `ticker ∈ top` · `leader.rank`·`leader.atr20` 이 파일 값과 같다 · `capitalBucket === 'satellite'` · `entry.mode === 'LIMIT_ON_DIP'` · `splits.length === 1 ∧ splits[0].price === maxPrice` · `stopLoss.price`·`minPrice`·`maxPrice` 가 `leader.ref`(당일 시가)·`leader.atr20` 으로 R7-5 식을 다시 낸 값과 비트 일치(`ref` 자체의 KIS 대조는 R8-3 — ⚠️ 2026-11-10 개정: 옛 문구 *"기존 가격 sanity 가 잰다"* 는 틀렸다. sanity 는 현재가 `q.price` 와만 잰다 — `quoteLineViolations`(손절 < 현재가)·`splits[0]` ±30% — 그래서 지어낸 `ref` 와 그 `ref` 로 다시 낸 손절·하한·상한은 서로 맞고 현재가 근처면 전부 통과했다) · `takeProfit` 이 정확히 `[]` 이고 `trailingStop`·`riskReward` 가 없다. 하나라도 어기면 **계획 전체 exit 1**(기존 손 초안 거부와 같은 축).
+3. **L1 기준가 대조 (리뷰 권고 ② · 2026-11-10 개정)** — 가격 sanity 블록(`apply-plan.mjs` `// ---------- 가격 sanity` · `!skipPriceCheck` 경로)의 후보 루프에서, **`quoteIsLive(q)` 통과 직후 · `priceIsSane` 앞**에 `strategyKey === LEADER_L1_KEY` 후보만:
+   - 판정 = `leaderRefViolation(c, q)`(`engine/leaderL1.mjs` · 순수 · ⛔ 사본 금지) — `c.leader?.ref === q.open` 이면 `null`, 아니면 위반 문구 `주도주 L1 기준가 ≠ 당일 시가 (ref=<c.leader?.ref> · open=<q.open>)`. **정확 일치**(`===` · 허용오차 0) — `q.open` 은 KIS `stck_oprc` 를 `num()` 으로 읽은 정수 체결가이고 build-plan 이 같은 함수(`getPriceRetryOnce`)의 `q.open` 을 그대로 `ref` 에 넣는다(R7-5 · `leaderL1.mjs:375` `ref = open`). 시가는 시가 단일가 체결로 한 번 정해지면 그날 바뀌지 않으므로 09:03 build-plan 조회와 수 초 뒤 apply-plan 조회 사이에 정상 경로는 늘 같다. 문자열 `"70000"`·`null`·누락은 전부 위반(세탁 금지).
+   - 위반 → `push('candidates[i].leader.ref', 문구, 'LEADER_REF_MISMATCH')` = **계획 전체 exit 1**. 근거: apply-plan 은 후보 단위로 빼지 않는다 — 같은 루프의 `QUOTE_NOT_LIVE`·`PRICE_INSANE`·`QUOTE_OUTSIDE_LINES`·`PRICE_DRIFT` 와 R8-2 판정 파일 대조가 전부 계획 전체 거부이고(*"여기 오는 초안은 사람이 만들었을 수 있다"* 축), 룰 경로에서 이 위반은 발생하지 않는다(발생 = 손 초안 또는 결함).
+   - `q.open` 미확보·`quoteIsLive` 실패는 **이 규칙이 따로 다루지 않는다** — 바로 앞 기존 `QUOTE_NOT_LIVE` 가 이미 계획 전체 거부 + `continue` 한다(조회 실패는 기존 `QUOTE_FETCH_FAILED`). 그래서 위치가 `quoteIsLive` **뒤**다.
+   - `--no-price-check` → **대조 생략**(시세 조회 자체가 없다 · 기존 가격 sanity·상태·재무와 같은 축). 2단계 자동 경로(`premarket.mjs` → `apply-plan`)는 이 플래그를 넘기지 않는다(실측 · grep 0건)라 정례 경로에서는 항상 돈다.
+   - KIS 호출 **+0** — 같은 루프가 이미 받은 `q`(`getPriceRetryOnce(c.ticker)`)를 재사용한다. ⛔ L1 전용 시세 조회를 새로 만들지 마라.
+4. 그 밖의 기존 검사(FK·국면 허용·AC 20%·후보 수·가격 sanity·`quoteLineViolations`·재무)는 L1 에도 그대로.
 
 ### R9. 데몬
 
@@ -263,7 +269,7 @@ L1 키(`LEADER_L1_KEY`) ∧ 단기 몫(`capitalBucket === 'satellite'`) 후보�
 
 - LLM: **+0회/일**(전부 룰).
 - KRX(무료): 첫 실행 632호출 1회 · 이후 거래일당 2호출(하루 한도 10,000 안 · 기존 `core-monthly`·섹터 지도·백테스트 수집과 합쳐도 여유).
-- KIS: 편입일(주 1회) 최대 +40건(Q11 · 2026-11-09 제0원칙 승인) · 그 밖 +0.
+- KIS: 편입일(주 1회) 최대 +40건(Q11 · 2026-11-09 제0원칙 승인) · 그 밖 +0. R8-3(2026-11-10 개정)은 가격 sanity 루프의 기존 `q` 재사용이라 **+0**.
 - 유료 인프라·DB·Vercel 변경 0.
 
 ## 7. 마이그레이션 · 배포
@@ -280,6 +286,8 @@ L1 키(`LEADER_L1_KEY`) ∧ 단기 몫(`capitalBucket === 'satellite'`) 후보�
 | R1~R4·R6~R10·R11·R12 엔진·스크립트 · `gui/main/postmarket.ts`(R5) · 게이트 | `trading-engineer` |
 | 전략 탭 L1 표시(손절 `2×ATR(20) 고정` · 익절 `없음 · 주간 교체` · 트레일링 `없음` · 편집기에서 L1 의 % 4필드 숨김) — `StrategiesView.tsx` 행·편집기 · `OperatingRulesCard` 2벌(GUI·웹) · 키 리터럴 사본은 `DOWNTREND_ELIGIBLE_KEYS` 사본 관례 + 게이트 동치 · 요약 텔레그램 줄은 R5 | `dashboard-designer` |
 | parity 대조(§9.3 · mini_pc · 배포 전 필수) | `trading-engineer` |
+| R8-3 L1 기준가 대조(`leaderL1.mjs::leaderRefViolation` + `apply-plan.mjs` 가격 sanity 루프 배선 · R8-2 괄호 문구 정정은 이 스펙이 이미 반영) · G-L1-17 | `trading-engineer` |
+| R8-3 리뷰(`guess:`·`money:` 중점 · 정확 일치·위치·+0 확인) | `code-reviewer` |
 | 리뷰(`stoploss:`·`order:`·`money:`·`guess:`·`secret:` 중점) | `code-reviewer` |
 | 커밋·배포(사용자 요청 시) | `git-release-manager` |
 
@@ -303,6 +311,7 @@ L1 키(`LEADER_L1_KEY`) ∧ 단기 몫(`capitalBucket === 'satellite'`) 후보�
 | G-L1-12 | `G-DK8b` 개정 — 매매 경로 `sectorCode` 소비자 = `scripts/leader-l1.mjs` 정확히 1 · `engine/` 0 | engine 에서 import |
 | G-L1-13 | 시딩: L1 행 존재 · 기본 매핑 3배열에 L1 없음 · DB CHECK 통과(`test-supabase-mirror` 스텁) · `validateStrategy` 통과 · `strategyEligible` 참 | 기본 매핑에 추가 |
 | G-L1-14 | 장후 패스 단계 순서 settle → leader → rollover → core → sync · 옛 마커 `leader` 부재 = skipped · 요약 줄 접두 | 순서 뒤집기 |
+| G-L1-17 | R8-3 기준가 대조: 값 단언 `leaderRefViolation` — `ref === open` → `null` · 1원 다름 · 문자열 `"<open>"` · `ref` 누락 · `leader` 누락 → 위반 문자열. 배선 grep — `apply-plan.mjs` 가격 sanity 블록 안에서 `leaderRefViolation(` 호출이 `quoteIsLive(q)` 뒤 · `priceIsSane(` 앞 · `LEADER_L1_KEY` 조건 아래 정확히 1회 · 같은 블록의 `getPriceRetryOnce(` 호출 수 불변(1 · +0 잠금) · 사유 코드 `LEADER_REF_MISMATCH`. 판정 = 게이트 자식 exit code | ⓐ 비교를 `return null` 로 ⓑ 호출 줄 삭제 ⓒ `==`/허용오차로 완화 — 셋 다 exit ≠ 0 |
 | G-L1-15 | Q6 감시: −15% 경계(−14.99 무알림 · −15.00 알림) · 래치 재발송 0 · 3개월 연속(0건 달이 끊음) · `readJSONL` 실패 = 생략(throw 전파 0) | 래치 제거 |
 
 기준선: Linux 에서 O-3 1건만 ❌(환경 차이) — 그 밖 ❌ 0.
@@ -327,6 +336,14 @@ L1 키(`LEADER_L1_KEY`) ∧ 단기 몫(`capitalBucket === 'satellite'`) 후보�
 - `floatTie` 는 **상위 5 경계(5위/6위)를 가로지르는 경우에도 허용**한다(잡음 크기의 동률은 어느 쪽이 들어가도 규칙상 정당하다). 단 parity 출력은 `floatTie` 건수와 그중 **경계 교차 건수를 따로** 집계·표시한다.
 - 출력 형식: 범주별 건수 · `floatTie` 각 건의 (판정일 t · 두 티커 · 양쪽 Δ · 경계 교차 여부).
 - 2026-11-10 실행 기록(엔지니어 구현 후): 판정일 329건 · `LEAD_ON` 불일치 0 · 순위 불일치 6건 — 전부 `ratio = 1` 동률 종목끼리 순서 교환 · 양쪽 ratio 차이 최대 7.8e-16 → `floatTie` 6. ⚠️ **배포 전 mini_pc 재대조 요구는 그대로다**(이 범주 정의로 다시 돌려 경계 교차 건수까지 기록한 뒤 배포).
+- ✅ **2026-11-10 mini_pc 재대조 — 통과(허용 차이만).** 원천 `backtest-data/`(리포) · 업종 마스터 908종목. p2020 누적 판정일 186 · 순위 불일치 5 · `LEAD_ON` 불일치 0 → p2023 누적 판정일 329 · 순위 불일치 6 · `LEAD_ON` 불일치 0. **범주별: `floatTie` 6(그중 5위/6위 경계 교차 3) · `shortHistory` 0 · `leadTie` 0 · 설명 안 됨 0.** `floatTie` 6건(판정일 · 엇갈린 쌍 · 참조 Δ / 운영 Δ · 경계):
+  - 20201120 · 039200·240810 ↔ 030190 · 7.8e-16 / 0 · 아님
+  - 20210402 · 009240 ↔ 014680·017670·039030·042700·051600 · 0 / −2.2e-16 · **경계 교차**(009240 ↔ 051600)
+  - 20211217 · 016360 ↔ 017670 · 0 / −5.6e-16 · 아님
+  - 20221125 · 032830 ↔ 033780 · 0 / −6.7e-16 · **경계 교차**
+  - 20230310 · 003550 ↔ 016710·028050 · 0 / −5.6e-16 · 아님
+  - 20250829 · 002380 ↔ 007660·012330·012750·017960·071970 · 0 / −1.1e-16 · **경계 교차**(002380 ↔ 071970)
+  - 클라우드 실행(같은 날)과 결과가 같다. ⇒ §9.3 차단 해소 — GUI 매핑 추가의 남은 선결은 KRX 백필 확인 · 데몬 드라이런(또는 평소 데몬 로그) · 리뷰 권고 ②(백로그) · 사용자 승인.
 
 ## 10. 비범위
 

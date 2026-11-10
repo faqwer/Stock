@@ -33,7 +33,7 @@ import { confirmSessionToday, financialVerdict, getOrderableCashRetryOnce, getPr
 import { CORE_WEIGHT_CAP, CORE_WEIGHT_EPS, coreSellItems, coreTargetBudgetKRW, coreTargetWeights } from '../engine/coreIndex.mjs'
 import { FACTOR_SET_VERSION, markSnapshotConsumed, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
-import { checkJudgment, LEADER_L1_KEY, leaderCandidateViolations } from '../engine/leaderL1.mjs'
+import { checkJudgment, LEADER_L1_KEY, leaderCandidateViolations, leaderRefViolation } from '../engine/leaderL1.mjs'
 
 const args = process.argv.slice(2)
 const skipPriceCheck = args.includes('--no-price-check')
@@ -61,6 +61,7 @@ const REJECT_REASON = {
   SESSION_NOT_CONFIRMED: '정규장 세션 미확인',
   QUOTE_FETCH_FAILED: '시세 조회 실패',
   QUOTE_NOT_LIVE: '시가 미형성',
+  LEADER_REF_MISMATCH: '주도주 기준가가 당일 시가와 다름',
   PRICE_INSANE: '현재가 이상치',
   QUOTE_OUTSIDE_LINES: '현재가가 손절·익절선 밖',
   PRICE_DRIFT: '진입가가 현재가와 30% 넘게 차이',
@@ -924,6 +925,11 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
       if (!quoteIsLive(q)) {
         push(`candidates[${i}]`, `시가 미형성 — 오늘 정규장 체결 전 시세 (open=${q.open})`, 'QUOTE_NOT_LIVE')
         continue
+      }
+      // DN-8 R8-3 — L1 기준가는 이미 받은 q 의 시가와 정확히 같아야 한다(KIS +0 · 위반 = 계획 전체 거부).
+      if (c.strategyKey === LEADER_L1_KEY) {
+        const v = leaderRefViolation(c, q)
+        if (v) push(`candidates[${i}].leader.ref`, v, 'LEADER_REF_MISMATCH')
       }
       if (!priceIsSane(q.price, q.previousClose)) {
         push(`candidates[${i}]`, `현재가 이상치 (price=${q.price}, prevClose=${q.previousClose})`, 'PRICE_INSANE')
