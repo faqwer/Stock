@@ -39,7 +39,7 @@
   두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/` 와 `frontend/` 의
   빌드 설정이 얽힌다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 동기화(`sync-state.mjs`) + 개장 확인(`market-open-probe.mjs`) + 회귀 테스트 **15종**([`COMMANDS.md`](COMMANDS.md)) + 분석 스크립트(`analysis/` · ⛔ `test-gate` 미등록)
-- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v35(데몬이 자동 적용 · 정산의 캔들·Market Pulse push 도 적용한다)
+- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v36(데몬이 자동 적용 · 정산의 캔들·Market Pulse push 도 적용한다)
   + `functions/notify-daemon-stale/`(감시자 경보를 텔레그램으로 보내는 Edge Function —
   **배포는 사용자 CLI**, `--no-verify-jwt`)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). 온보딩 · 메인(헤더·국면·일일리스크·보유/포착
@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### `G-DK8` 복구 — 업종 코드 규칙을 순수 모듈로 (2026-11-09 · `5e4189c` · main 반영)
+### `DR` 단기 전략 정리 — 출하 매핑 저승률 2종 제외 · 표시 이름 한글화 (2026-11-10 · 스펙 `ecfbb46` · 구현 `8f43364` · PR #8 병합 `94c1a6a` · [스펙](WORK-2026-11-10-strategy-prune-rename-spec.md))
 
-`9776a28`(DN-5 분석 도구)이 `krxSectorCode` 하나 때문에 `sector-map.mjs` 를 import 해 DK 불변식 1(`G-DK8`)이 빨강이었다. `scripts/sectorCode.mjs`(import 0) 1벌로 옮기고 `sector-map.mjs` 는 재내보내기 · 게이트 완화 0 · `G-DK8b` 신설(정의 1벌 · 매매 판정 경로 import 0). 리뷰 차단 0 · test-gate 1131(O-3 기준선만 ❌).
+출하 기본 매핑에서 `rsi2-pullback`·`golden-cross-align` 을 빼고 승률순(상승 차이킨→MACD→터틀→LW · 횡보·조정 볼린저 하단)으로 두고 표시 이름을 한글로 바꿨다(마이그레이션 `0036` · 기존 설치의 사용자 매핑은 건드리지 않음). 리뷰 차단 0 · main 반영 = 배포 · 운영 PC 갱신·GUI 매핑 저장 2026-11-10(상승 동시보유 상한 5→6 은 사용자 선택). ⏳ 다음 2단계 후보 0건 확인(백로그 대장 ② `DR`) → 아카이브.
 
-### `DN` DN-6 — 주도주 장세 필터 · 잠정실적 드리프트 (2026-11-09 · 사전 고정 `2557d3d`·`51b26a2` · 도구 `95d6112` · [스펙·결과(아카이브)](archive/WORK-2026-11-09-dn6-leader-pead-hypotheses.md))
+### PR #7 — `DN-8` 주도주 L1 · KOSDAQ 호가 통일 · `DP` 주문 직전 호가 정렬 (2026-11-10 · 병합 `7ce3bae` · `049e292` · `783a011` · `0b73bc2`·`e637f6b`·`5ef380e` · 백로그 `ab09c44`)
 
-연구 전용(매매 경로 변경 0). DART 과거 공시 탐침 통과(2010 까지 조회 · `I002`) → L1·L2·P1·P2 세 기간 실행 → **4개 전부 NOT_REPRODUCED · 봉인 2011~15 미사용**. 도구 `scripts/analysis/dn6-dart-probe.mjs`·`dn6-leader-pead.mjs`(DN-5 `simulate` 공유 · 리팩터 전후 결과 동일 확인). DN 누적 31변형 우위 근거 없음.
+`DN-8`: 주도주 L1(`leader-52w-weekly`) 편성 코드 — 손절선 고정 · 상위 5 교체 · GUI 매핑 전 편입 0([스펙](WORK-2026-11-09-dn8-leader-paper-spec.md) · parity 재대조·KRX 백필·드라이런 뒤 매핑). `783a011`: `tickSize` 를 KRX 2023 통일 호가표로 교정(KOSDAQ 20만+ 500원 · 50만+ 1,000원). `DP`: 데몬이 지정가 주문 직전 호가를 다시 정렬해 옛 빌드 익절가의 KIS 거부를 막는다([스펙](WORK-2026-11-10-order-tick-align-spec.md)). main 반영 = 배포 · 운영 PC 갱신 2026-11-10. ⏳ `DP` 운영 확인 2건 · `DN-8` 매핑 전 선결 3건(백로그 🗓 1·2·4·6).
