@@ -1,6 +1,6 @@
 # 스펙: DN-8 — 주도주 L1 모의 편성 (결정론 스펙)
 
-> 상태: **사용자 판정 완료 — 구현 대기**(2026-11-09 · Q9 ⓐ · Q10 ⓐ · Q11 승인 · §2) · 다음 = `trading-engineer` 구현 → `code-reviewer` → mini_pc parity(§9.3) → 사용자 승인 → 모의 관찰.
+> 상태: **구현·커밋 완료(`049e292` · 2026-11-10) — 배포 전 선결 대기**(Q9 ⓐ · Q10 ⓐ · Q11 승인 · §2) · 다음 = mini_pc parity 재대조(§9.3) → 배포·KRX 백필 → 데몬 드라이런 → 사용자 승인(GUI 매핑) → 모의 관찰 · 리뷰 권고 미반영 3건은 백로그 후보 DN-8 절.
 > 요구사항: [DN-8 요구사항](WORK-2026-11-09-dn8-leader-paper.md)(Q1~Q8 확정) · 근거: [DN-6(아카이브)](archive/WORK-2026-11-09-dn6-leader-pead-hypotheses.md) §4·§7-1 · [DN-7(아카이브)](archive/WORK-2026-11-09-dn7-leader-seal.md) §4-1 · [DN-5(아카이브)](archive/WORK-2026-11-08-dn5-swing-hypotheses.md) §4-1(체결·주간 판정 정의).
 > 범위: `TRADING_MODE=paper` 전용 · `live` 무관(운영규칙 5) · ⚠️ **이 편성은 근거가 아니라 전방 검증이다**(DN-7 §1 정직성 선언). 투자 자문 아님 · 모의 성과는 실거래를 보장하지 않는다.
 
