@@ -117,6 +117,7 @@ import {
 } from './core-monthly.mjs'
 import { BAND_PCT, decideRegime, hysteresisInput, isPrevFresh, paramsFor } from './decide-regime.mjs'
 import {
+  DISPLAY_NAME_RENAMES,
   S6_REMOVED_STRATEGY_KEYS as SEED_RETIRED_KEYS,
   SETTINGS as SEED_SETTINGS,
   STRATEGIES as SEED_STRATEGIES,
@@ -7441,7 +7442,8 @@ console.log('\n스펙 Z-3 — 시딩 3분기 구분선 · seed CLI pid 가드 (G
     {
       const chosen = {
         uptrend_strategy_keys: ['golden-cross-align'],
-        sideways_strategy_keys: ['bollinger-lower-reversion'],
+        // DR R12 — 출하 단수 기본이 `bollinger-lower-reversion` 으로 바뀌어 픽스처를 출하 기본에서 뗐다.
+        sideways_strategy_keys: ['rsi2-pullback'],
         correction_strategy_keys: ['golden-cross-align'],
       }
       const r = runSeed({ 'settings.json': bareSettings(chosen), 'strategies.json': fullStrategies() })
@@ -8729,7 +8731,8 @@ check('G-D22 8행 시딩 정합 — seed-strategies ↔ 0018 · CHECK 제약 · 
     const m = sql.match(re)
     assert.ok(m, `0018 에 ${key} 행이 있어야 한다`)
     const [, displayName, maxPos, sizePct, stop, tp1, tp2, trail, dailyLoss, allowNew, regimesRaw] = m
-    assert.equal(displayName, s.display_name, `${key} display_name`)
+    // DR R12 — 0018 1절은 옛 이름 그대로다(0036 이 DB 를 옮긴다). 바뀐 키는 옛 이름(`from`)과 잰다.
+    assert.equal(displayName, DISPLAY_NAME_RENAMES[key]?.from ?? s.display_name, `${key} display_name`)
     assert.equal(Number(maxPos), s.max_positions, `${key} max_positions`)
     assert.equal(Number(sizePct), s.position_size_pct, `${key} position_size_pct`)
     assert.equal(Number(stop), s.stop_loss_pct, `${key} stop_loss_pct`)
@@ -17368,7 +17371,9 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
   const plan = (local, strategies, remote, base, adopt = null) =>
     au2D.planConfig({ schemaVersion: SV, local: { settings: clone(local), strategies: clone(strategies) }, remote: clone(remote), base, adopt, removedKeys: SEED_RETIRED_KEYS }, project)
 
-  const L0 = clone(SEED_SETTINGS)
+  // DR R12 — 순서 변경 픽스처(Lrev)는 원소 2개가 필요하다. 출하 기본 횡보 배열이 원소 1개가 되어
+  //   뒤집어도 같아지므로(= pull 이 걸리지 않는다) 출하 기본에서 떼어 낸다.
+  const L0 = { ...clone(SEED_SETTINGS), sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'] }
   const S0 = clone(SEED_STRATEGIES)
   const B0 = hashesOf(L0, S0)
   const R0 = remoteOf(L0, S0)
@@ -17465,6 +17470,7 @@ console.log('\n후보 AU-2 — settings·strategies 양방향 (G-AU2)')
   }
 
   const Lrev = { ...L0, sideways_strategy_keys: [...L0.sideways_strategy_keys].reverse() }
+  assert.notDeepEqual(Lrev.sideways_strategy_keys, L0.sideways_strategy_keys, '픽스처 전제 무효 — 순서를 뒤집어도 같다(pull 이 걸리지 않는다)')
   const L1 = { ...L0, uptrend_max_positions: L0.uptrend_max_positions - 1 }
   const S1 = { ...S0, [SK]: { ...S0[SK], position_size_pct: S0[SK].position_size_pct - 1 } }
 
@@ -18247,11 +18253,13 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
   const au3Url = `http://127.0.0.1:${au3Server.address().port}`
 
   const project = { settingsRow: au3Map.settingsRow, strategyRows: au3Map.strategyRows }
-  const L0 = clone(SEED_SETTINGS)
+  // DR R12 — Lrev 는 원소 2개가 필요하다(출하 기본 횡보 배열이 원소 1개 → 뒤집어도 같아 단언이 헛초록이 된다).
+  const L0 = { ...clone(SEED_SETTINGS), sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'] }
   const S0 = clone(SEED_STRATEGIES)
   const B0 = { projectionVersion: au3Base.PROJECTION_VERSION, ...au3D.configHashes({ schemaVersion: SV, settings: L0, strategies: S0 }, project) }
   const R0 = { settings: au3Map.settingsRow(L0, SV, S0), strategies: au3Map.strategyRows(S0) }
   const Lrev = { ...L0, sideways_strategy_keys: [...L0.sideways_strategy_keys].reverse() }
+  assert.notDeepEqual(Lrev.sideways_strategy_keys, L0.sideways_strategy_keys, '픽스처 전제 무효 — 순서를 뒤집어도 같다')
   const REG = { asOfDate: '2026-09-28', regime: 'SIDEWAYS', confidence: 0.5, evidence: ['e'], params: { maxPositions: 3 }, hysteresisBase: 'SIDEWAYS' }
 
   /** 시나리오 1회 — 판정은 exit code·파일 원문·가로챈 요청으로만. */
@@ -32242,7 +32250,8 @@ console.log('\n후보 DI-2 — 섹터 지도 웹 전파 (G-DI9~DI12 · G-DI17)')
     const f = readdirSync(dir).find((n) => /^\d{4}_sector_map\.sql$/.test(n))
     assert.ok(f, 'sector_map 마이그레이션이 없다')
     const N = Number(f.slice(0, 4))
-    assert.equal(N, nums.at(-1), 'sector_map 이 최대 번호가 아니다(커밋 시점 최대+1)')
+    // "최대 번호" 는 DI-2 커밋 시점의 성질이었다 — 뒤 마이그레이션(0036 DR~)이 오면 영구 빨강이라 G-CC5 처럼 하한만 남긴다(연속성은 위가 잰다).
+    assert.ok(nums.at(-1) >= N, `최대 번호(${nums.at(-1)})가 sector_map(${N}) 미만이다`)
     const sql = di2Read('supabase', 'migrations', f).replace(/--[^\n]*/g, '')
     assert.match(sql, /create table if not exists public\.sector_map \(\s*id\s+smallint primary key check \(id = 1\),\s*doc\s+jsonb not null,\s*updated_at timestamptz not null\s*\);/)
     assert.match(sql, /alter table public\.sector_map enable row level security;/)
@@ -33401,7 +33410,7 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
   check('G-L1-13 시딩 — L1 행 값 · 기본 매핑 3배열·하락장 배열에 L1 없음 · DB CHECK(0006) 조건 · validateStrategy 통과 · strategyEligible 3국면 참', () => {
     const row = SEED_STRATEGIES[LEADER_L1_KEY]
     assert.deepEqual(row, {
-      strategy_key: LEADER_L1_KEY, display_name: '주도주 52주 고가 근접 (주간 교체 · L1)', max_positions: 3, position_size_pct: 10,
+      strategy_key: LEADER_L1_KEY, display_name: DISPLAY_NAME_RENAMES[LEADER_L1_KEY].to, max_positions: 3, position_size_pct: 10,
       stop_loss_pct: -99, take_profit_1_pct: 0.01, take_profit_2_pct: 0.02, trailing_stop_pct: 0.01, max_daily_loss_pct: -5.0,
       allow_new_entry: true, allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'], active: true,
     })
@@ -33891,6 +33900,235 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
       assert.equal(riskSrc.split(from).length, 2, `역주입 "${label}" 앵커를 찾지 못했거나 유일하지 않다(engine/risk.mjs)`)
       assert.notEqual(run(riskSrc.replace(from, to), label, fn), 0, `역주입 "${label}" 을 게이트가 못 잡았다`)
     }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 DR — 단기 전략 정리: 출하 기본 매핑 승률순 · 저승률 2종 매핑 제외 · 표시명 한글화 (G-DR1~G-DR6)
+// docs/WORK-2026-11-10-strategy-prune-rename-spec.md §6. 기존 설치 매핑 불변(R4) · 규칙 14 = 리터럴 키 · 엄격 일치(R7).
+// ---------------------------------------------------------------------------
+console.log('\n후보 DR — 출하 기본 매핑 · 표시명 한글화 (G-DR1~G-DR6)')
+{
+  const drSeed = await import(seedModUrl)
+  const drSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const drMigDir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+  const dr0018 = readFileSync(join(drMigDir, '0018_daily_strategies.sql'), 'utf8').replace(/\r\n/g, '\n')
+  const DR_EXCLUDED = ['rsi2-pullback', 'golden-cross-align']
+  const DR_MAP_FIELDS = ['uptrend_strategy_keys', 'sideways_strategy_keys', 'correction_strategy_keys', 'downtrend_strategy_keys']
+  // R5 표 — 게이트가 리터럴로 갖는다(시딩 상수와 대조할 독립 사본).
+  const DR_R5 = {
+    'bollinger-lower-reversion': ['볼린저 하단 이탈 후 복귀', '밴드 하단 반등'],
+    'chaikin-ad-line': ['차이킨 A/D Line 매집', '거래량 매집 포착'],
+    'macd-cross': ['MACD 시그널 교차 · 0선 위', '상승 모멘텀 교차'],
+    'turtle-20d-breakout': ['터틀 20일 신고가 돌파', '20일 신고가 돌파'],
+    'volatility-breakout-lw': ['변동성 돌파 (래리 윌리엄스 · k=0.5)', '변동성 돌파'],
+    'bollinger-squeeze-breakout': ['볼린저 스퀴즈 돌파', '밴드 수축 후 돌파'],
+    'downtrend-rs-breakout': ['하락장 상대강도 돌파 (하락장 전용 · k=0.5)', '하락장 강세주 돌파'],
+    'leader-52w-weekly': ['주도주 52주 고가 근접 (주간 교체 · L1)', '주도주 주간 교체'],
+  }
+  // 백테스트 §3.2 비모호 승률(%) — R10 순서의 원천을 게이트가 리터럴로 갖는다.
+  const DR_WIN = {
+    'bollinger-lower-reversion': 58.3, 'chaikin-ad-line': 45.2, 'macd-cross': 43.8,
+    'downtrend-rs-breakout': 42.4, 'turtle-20d-breakout': 40.7, 'volatility-breakout-lw': 35.6,
+  }
+  const drBody = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `본문 앵커를 찾지 못했다: ${head}`)
+    const b = src.indexOf('\n}\n', a) // 함수 경계 = 진짜 줄바꿈의 열 0 `}`
+    assert.ok(b > a, `본문 끝을 찾지 못했다: ${head}`)
+    return src.slice(a, b)
+  }
+
+  check('G-DR1 ★ 출하 기본 매핑 = R1 · 제외 2종 없음 · LW 상승 맨 끝 · 하락장 [] · 상승 순서 = 승률 내림차순', () => {
+    const S = drSeed.SETTINGS
+    assert.deepEqual(S.uptrend_strategy_keys, ['chaikin-ad-line', 'macd-cross', 'turtle-20d-breakout', 'volatility-breakout-lw'])
+    assert.deepEqual(S.sideways_strategy_keys, ['bollinger-lower-reversion'])
+    assert.deepEqual(S.correction_strategy_keys, ['bollinger-lower-reversion'])
+    assert.deepEqual(S.downtrend_strategy_keys, [], '하락장 출하 기본은 [] 다(CN)')
+    for (const f of DR_MAP_FIELDS) for (const k of DR_EXCLUDED) assert.ok(!S[f].includes(k), `${f} 에 제외 전략 ${k} 가 있다(U1)`)
+    assert.equal(S.uptrend_strategy_keys.at(-1), 'volatility-breakout-lw', 'LW 는 상승 맨 끝이다(Q3 ⓑ)')
+    for (const f of DR_MAP_FIELDS) {
+      const arr = S[f]
+      if (arr.length < 2) continue
+      for (const k of arr) assert.ok(Number.isFinite(DR_WIN[k]), `${f} 의 ${k} 가 승률표에 없다`)
+      const sorted = [...arr].sort((x, y) => DR_WIN[y] - DR_WIN[x])
+      assert.deepEqual(arr, sorted, `${f} 순서가 승률 내림차순이 아니다(R10)`)
+    }
+    assert.equal(SEED_SETTINGS, S, '정적 import 와 동적 import 가 같은 모듈이 아니다')
+  })
+
+  check('G-DR2 표시명 표 = R5 8행 · 시딩 = to · 0018 1절 = from · 제외 2종·core 불변 · 이름 중복 0', () => {
+    const R = drSeed.DISPLAY_NAME_RENAMES
+    assert.ok(Object.isFrozen(R) && Object.values(R).every(Object.isFrozen), 'DISPLAY_NAME_RENAMES 가 freeze 되지 않았다')
+    assert.deepEqual(Object.keys(R).sort(), Object.keys(DR_R5).sort(), '키 집합이 R5 표와 다르다')
+    assert.ok(!Object.hasOwn(R, 'core-monthly-factor'), 'core 는 CC 규칙 13 소유다')
+    for (const k of DR_EXCLUDED) assert.ok(!Object.hasOwn(R, k), `제외 전략 ${k} 의 이름은 바꾸지 않는다(R5)`)
+    let matched0018 = 0
+    for (const [k, [from, to]] of Object.entries(DR_R5)) {
+      assert.deepEqual({ ...R[k] }, { from, to }, `${k} 표 값`)
+      assert.equal(drSeed.STRATEGIES[k].display_name, to, `${k} 시딩 이름이 새 이름이 아니다`)
+      const m = dr0018.match(new RegExp(`\\('${k}',\\s*'([^']*)'`))
+      if (m) {
+        assert.equal(m[1], from, `${k} 옛 이름이 0018 1절과 바이트 일치하지 않는다`)
+        matched0018++
+      }
+    }
+    assert.equal(matched0018, 6, `0018 1절에서 대조한 키가 6개가 아니다(${matched0018})`)
+    for (const k of DR_EXCLUDED) {
+      const m = dr0018.match(new RegExp(`\\('${k}',\\s*'([^']*)'`))
+      assert.ok(m, `0018 에 ${k} 행이 없다`)
+      assert.equal(drSeed.STRATEGIES[k].display_name, m[1], `${k} 이름이 바뀌었다(R5)`)
+    }
+    assert.equal(drSeed.STRATEGIES['core-monthly-factor'].display_name, drSeed.CORE_DISPLAY_NAME)
+    const names = Object.values(drSeed.STRATEGIES).map((s) => s.display_name)
+    assert.equal(new Set(names).size, names.length, `display_name 중복: ${names.join(' | ')}`)
+  })
+
+  // 빈 루트 + strategies.json(/settings.json) 만 테스트가 쓴다 → ensureLocalSeed 2회 · 판정은 자식 exit code(`r.status`).
+  const drRunSeedTwice = ({ strategies, settings }) => {
+    const dataRoot = mkdtempSync(join(tmpdir(), 'dr-seed-'))
+    mkdirSync(join(dataRoot, 'state'), { recursive: true })
+    const fs = join(dataRoot, 'state', 'strategies.json')
+    const fset = join(dataRoot, 'state', 'settings.json')
+    if (strategies) writeFileSync(fs, JSON.stringify({ updatedAt: 'DR-0', strategies }, null, 2))
+    const set0 = settings ? JSON.stringify({ updatedAt: 'DR-0', settings }, null, 2) : null
+    if (set0) writeFileSync(fset, set0)
+    try {
+      const r = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { readFileSync } from 'node:fs'; const m = await import(${JSON.stringify(seedModUrl)}); ` +
+            `const fs = ${JSON.stringify(fs)}; const fset = ${JSON.stringify(fset)}; ` +
+            'const l1 = []; m.ensureLocalSeed((x) => l1.push(x)); const s1 = readFileSync(fs, "utf8"); const t1 = readFileSync(fset, "utf8"); ' +
+            'const l2 = []; m.ensureLocalSeed((x) => l2.push(x)); const s2 = readFileSync(fs, "utf8"); const t2 = readFileSync(fset, "utf8"); ' +
+            'console.log(JSON.stringify({ l1, l2, s1, s2, t1, t2 }))',
+        ],
+        { env: { ...process.env, STOCK_ROOT: dataRoot }, encoding: 'utf8' },
+      )
+      assert.equal(r.status, 0, `시딩이 실패했다: ${r.stdout}${r.stderr}`)
+      return { ...JSON.parse(String(r.stdout).trim()), set0 }
+    } finally {
+      rmSync(dataRoot, { recursive: true, force: true })
+    }
+  }
+  const DR_NOTE = '전략 표시명 한글화'
+  const drCountNote = (logs) => logs.join('\n').split(DR_NOTE).length - 1
+
+  check('G-DR3 ★★ 규칙 14 — 8키 옛 이름 → 새 이름 · 다른 필드 불변 · user-x·손 이름·공백 이름 무접촉 · null 무예외 · note 1건 · 2회째 0', () => {
+    // ⓐ·ⓑ·ⓔ
+    const fx = {}
+    for (const [k, [from]] of Object.entries(DR_R5)) fx[k] = { ...drSeed.STRATEGIES[k], display_name: from }
+    const userX = { ...drSeed.STRATEGIES['turtle-20d-breakout'], strategy_key: 'user-x', display_name: DR_R5['turtle-20d-breakout'][0] }
+    fx['user-x'] = userX
+    const a = drRunSeedTwice({ strategies: fx })
+    const st = JSON.parse(a.s1).strategies
+    for (const [k, [, to]] of Object.entries(DR_R5)) {
+      assert.equal(st[k].display_name, to, `ⓐ ${k} 이름이 바뀌지 않았다`)
+      assert.deepEqual({ ...st[k], display_name: null }, { ...fx[k], display_name: null }, `ⓐ ${k} 의 다른 필드가 바뀌었다`)
+    }
+    assert.deepEqual(st['user-x'], userX, 'ⓑ 사용자 정의 전략이 바뀌었다 — 규칙 14 가 맵 순회 술어로 일반화됐다')
+    assert.equal(drCountNote(a.l1), 1, `ⓔ note 가 1건이 아니다: ${a.l1.join(' | ')}`)
+    assert.ok(a.l1.join('\n').includes('전략 표시명 한글화 8건'), `ⓔ note 건수: ${a.l1.join(' | ')}`)
+    assert.equal(a.l2.length, 0, `ⓔ 2회째 실행이 무언가를 썼다: ${a.l2.join(' | ')}`)
+    assert.equal(a.s2, a.s1, 'ⓔ 2회째 실행이 strategies 파일을 다시 썼다')
+    assert.equal(a.t2, a.t1, 'ⓔ 2회째 실행이 settings 파일을 다시 썼다')
+    // ⓒ·ⓓ
+    const padded = ` ${DR_R5['macd-cross'][0]} `
+    const b = drRunSeedTwice({
+      strategies: {
+        'turtle-20d-breakout': { ...drSeed.STRATEGIES['turtle-20d-breakout'], display_name: '내 이름' },
+        'macd-cross': { ...drSeed.STRATEGIES['macd-cross'], display_name: padded },
+        'chaikin-ad-line': null,
+      },
+    })
+    const sb = JSON.parse(b.s1).strategies
+    assert.equal(sb['turtle-20d-breakout'].display_name, '내 이름', 'ⓒ 사용자가 바꾼 이름을 덮었다')
+    assert.equal(sb['macd-cross'].display_name, padded, 'ⓒ 공백 붙은 옛 이름을 바꿨다 — 엄격 일치가 아니다')
+    assert.equal(sb['chaikin-ad-line'], null, 'ⓓ null 값을 건드렸다')
+    assert.equal(drCountNote(b.l1), 0, `ⓒ 바꾸지 않았는데 note 가 나왔다: ${b.l1.join(' | ')}`)
+  })
+
+  check('G-DR4 ★★ 기존 설치 매핑 불변(R4) — 옛 출하 기본 배열 바이트 동일 · [] 유지 · 단수 키만 있으면 [legacy] 승계', () => {
+    const OLD = {
+      uptrend_strategy_keys: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'],
+      sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'],
+      correction_strategy_keys: ['rsi2-pullback'],
+      downtrend_strategy_keys: [],
+    }
+    // ① 옛 빌드가 심었을 완전한 settings(옛 기본 매핑 · 옛 단수 키) → 파일 자체를 다시 쓰지 않는다.
+    const full = {
+      ...drSeed.SETTINGS, ...OLD,
+      uptrend_strategy_key: 'turtle-20d-breakout', sideways_strategy_key: 'rsi2-pullback', correction_strategy_key: 'rsi2-pullback',
+    }
+    const a = drRunSeedTwice({ settings: full })
+    assert.equal(a.t1, a.set0, '① 옛 출하 기본 매핑을 가진 settings.json 이 다시 쓰였다')
+    for (const f of DR_MAP_FIELDS) assert.deepEqual(JSON.parse(a.t1).settings[f], OLD[f], `① ${f} 가 바뀌었다`)
+    // ② 배열만 있는 부분 파일 — 누락 키는 채워도 네 배열은 그대로.
+    const b = drRunSeedTwice({ settings: { id: 1, ...OLD } })
+    for (const f of DR_MAP_FIELDS) assert.deepEqual(JSON.parse(b.t1).settings[f], OLD[f], `② ${f} 가 바뀌었다`)
+    // ③ 비운 상승 매핑은 [] 그대로(Z-3 ⓑ · S6 규칙 10).
+    const c = drRunSeedTwice({ settings: { ...full, uptrend_strategy_keys: [] } })
+    assert.deepEqual(JSON.parse(c.t1).settings.uptrend_strategy_keys, [], '③ 빈 배열을 채웠다')
+    // ④ 단수 키만 있는 옛 파일 → [legacy] 승계(G-N29·G-D46b 계약).
+    const d = drRunSeedTwice({ settings: { id: 1, uptrend_strategy_key: 'golden-cross-align', sideways_strategy_key: 'rsi2-pullback', correction_strategy_key: 'rsi2-pullback' } })
+    const sd = JSON.parse(d.t1).settings
+    assert.deepEqual(sd.uptrend_strategy_keys, ['golden-cross-align'], '④ 상승 단수 키 승계')
+    assert.deepEqual(sd.sideways_strategy_keys, ['rsi2-pullback'], '④ 횡보 단수 키 승계')
+    assert.deepEqual(sd.correction_strategy_keys, ['rsi2-pullback'], '④ 조정 단수 키 승계')
+  })
+
+  check('G-DR5 배선 — 규칙 14 맵 순회 0 · 엄격 비교 · trim 0 · 규칙 13 뒤 호출 · 제외 2종 리터럴 STRATEGIES 밖 0 · S6 3키 그대로', () => {
+    const body = drBody(drSrc, 'function renameRetiredDisplayNames(')
+    for (const w of ['Object.keys(strategies', 'Object.entries(strategies', 'in strategies', 'trim(', '.includes(', 'startsWith(', 'toLowerCase(']) {
+      assert.ok(!body.includes(w), `규칙 14 본문에 금지 패턴: ${w}`)
+    }
+    assert.ok(body.includes('DISPLAY_NAME_RENAMES'), '규칙 14 가 DISPLAY_NAME_RENAMES 를 순회하지 않는다')
+    assert.match(body, /\.display_name (===|!==) from\b/, '규칙 14 에 옛 이름 엄격 비교가 없다')
+    const ens = drBody(drSrc, 'export function ensureLocalSeed(')
+    const i13 = ens.indexOf('renameRetiredCoreDisplayName(')
+    const i14 = ens.indexOf('renameRetiredDisplayNames(')
+    assert.ok(i13 >= 0, 'ensureLocalSeed 가 규칙 13 을 부르지 않는다')
+    assert.ok(i14 > i13, 'ensureLocalSeed 가 규칙 13 뒤에서 규칙 14 를 부르지 않는다')
+    const sa = drSrc.indexOf('export const STRATEGIES = {')
+    const sb = drSrc.indexOf('\n}\n', sa)
+    assert.ok(sa >= 0 && sb > sa, 'STRATEGIES 블록을 찾지 못했다')
+    const outside = drSrc.slice(0, sa) + drSrc.slice(sb)
+    for (const k of DR_EXCLUDED) assert.ok(!outside.includes(k), `seed-strategies.mjs 의 STRATEGIES 밖에 ${k} 리터럴이 있다 — 매핑 이행 규칙 금지(R4)`)
+    // 키 문자열을 조립한다 — 리터럴로 적으면 G-D46 의 옛 키 정확 건수가 바뀐다.
+    const s6 = ['uptrend', 'sideways', 'correction'].map((p) => `default-${p}`)
+    assert.deepEqual(drSeed.S6_REMOVED_STRATEGY_KEYS, s6, 'S6 목록을 넓혔다(R11)')
+    assert.ok(drSrc.includes(`export const S6_REMOVED_STRATEGY_KEYS = [${s6.map((k) => `'${k}'`).join(', ')}]\n`), 'S6 목록 리터럴이 바뀌었다(R11)')
+  })
+
+  check('G-DR6 0036 — 조건부 UPDATE 8건 · SET = display_name 하나 · WHERE = 키 ∧ 옛 이름 · 행 = 표 · DDL 0 · 버전 36', () => {
+    const f = readdirSync(drMigDir).find((n) => n.startsWith('0036_'))
+    assert.equal(f, '0036_strategy_display_names_ko.sql', `0036 파일: ${f}`)
+    const raw = readFileSync(join(drMigDir, f), 'utf8').replace(/\r\n/g, '\n')
+    assert.ok(raw.charCodeAt(0) !== 0xfeff, '0036 에 BOM 이 있다')
+    const body = raw.replace(/--.*$/gm, '')
+    const ups = body.match(/update\s+public\.strategies[\s\S]*?;/gi) ?? []
+    assert.equal(ups.length, 8, `update public.strategies 가 8건이 아니다(${ups.length})`)
+    assert.equal((body.match(/\bupdate\b/gi) ?? []).length, 8, 'UPDATE 문이 8건이 아니다')
+    const got = {}
+    for (const u of ups) {
+      const m = u.match(/^update\s+public\.strategies\s+set\s+([\s\S]*?)\s+where\s+([\s\S]*?)\s*;$/i)
+      assert.ok(m, `UPDATE 형태가 이상하다: ${u}`)
+      const set = m[1].trim().match(/^display_name = '([^']*)'$/)
+      assert.ok(set, `SET 이 display_name 하나가 아니다: ${m[1]}`)
+      const w = m[2].trim().match(/^strategy_key = '([^']*)'\s+and\s+display_name = '([^']*)'$/)
+      assert.ok(w, `WHERE 가 키 ∧ 옛 이름이 아니다 — 손으로 바꾼 DB 값을 덮는다: ${m[2]}`)
+      assert.ok(!Object.hasOwn(got, w[1]), `키 중복: ${w[1]}`)
+      got[w[1]] = { from: w[2], to: set[1] }
+    }
+    const want = Object.fromEntries(Object.entries(drSeed.DISPLAY_NAME_RENAMES).map(([k, v]) => [k, { ...v }]))
+    assert.deepEqual(got, want, '0036 행 집합이 DISPLAY_NAME_RENAMES 와 다르다')
+    for (const w of ['alter', 'create', 'drop', 'default', 'check']) {
+      assert.ok(!new RegExp(`\\b${w}\\b`, 'i').test(body), `0036 에 ${w} 가 있다 — 스키마 변경 금지`)
+    }
+    assert.match(body, /insert into public\.schema_version \(version\) values \(36\) on conflict do nothing;/)
+    assert.match(body, /notify pgrst, 'reload schema';/)
   })
 }
 

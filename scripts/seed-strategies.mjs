@@ -54,6 +54,23 @@ export const CORE_DISPLAY_NAME = '월간 보유 (월간 팩터)'
  */
 export const COMMISSION_PCT_DEFAULT = 0.0140527
 
+/**
+ * 후보 DR R5 — 일간 전략 표시명 한글화 표(키 8개 · 키는 그대로). `from` 은 0018 1절·옛 시딩과 **바이트 동일**해야 한다
+ * (규칙 14 와 0036 이 이 값과 엄격 일치할 때만 바꾼다 · `G-DR2` 가 0018 에서 파싱해 잰다).
+ * ⛔ `core-monthly-factor` 를 넣지 마라(CC 규칙 13 소유 · `G-CC4`) · ⛔ 매핑에서 빠진 2종(rsi2·golden)을 넣지 마라
+ *    (매핑에서만 빠졌고 기존 보유 알림·목록이 지금 이름을 계속 쓴다 · DR R5).
+ */
+export const DISPLAY_NAME_RENAMES = Object.freeze({
+  'bollinger-lower-reversion': Object.freeze({ from: '볼린저 하단 이탈 후 복귀', to: '밴드 하단 반등' }),
+  'chaikin-ad-line': Object.freeze({ from: '차이킨 A/D Line 매집', to: '거래량 매집 포착' }),
+  'macd-cross': Object.freeze({ from: 'MACD 시그널 교차 · 0선 위', to: '상승 모멘텀 교차' }),
+  'turtle-20d-breakout': Object.freeze({ from: '터틀 20일 신고가 돌파', to: '20일 신고가 돌파' }),
+  'volatility-breakout-lw': Object.freeze({ from: '변동성 돌파 (래리 윌리엄스 · k=0.5)', to: '변동성 돌파' }),
+  'bollinger-squeeze-breakout': Object.freeze({ from: '볼린저 스퀴즈 돌파', to: '밴드 수축 후 돌파' }),
+  'downtrend-rs-breakout': Object.freeze({ from: '하락장 상대강도 돌파 (하락장 전용 · k=0.5)', to: '하락장 강세주 돌파' }),
+  'leader-52w-weekly': Object.freeze({ from: '주도주 52주 고가 근접 (주간 교체 · L1)', to: '주도주 주간 교체' }),
+})
+
 // §③-1 표. 마이그레이션 0006 시딩과 동일. `trailing_stop_pct` 는 시딩 시점 계산된 명시값.
 export const STRATEGIES = {
   // ③ 소유 상수 — GUI 편집 대상 아님. `apply-plan` §8.2 FK 검증이 코어 후보를 통과시키려면
@@ -78,6 +95,7 @@ export const STRATEGIES = {
   // ---------------------------------------------------------------------------
   // ⑤ 일간 전략 8행 (스펙 ⑤ §10.1 표 · S3). 값은 마이그레이션 0018 시딩과 **정확히 일치**해야
   // 한다 (G-D22) — 갈라지면 로컬 SSOT 와 Supabase 미러가 다른 값을 갖는다.
+  // display_name 만 예외 — 0018 1절은 옛 이름이고 0036 이 DB 를 새 이름으로 옮긴다(DR · `DISPLAY_NAME_RENAMES`).
   //
   //  · `stop_loss_pct` — 국면 기본값 축 그대로 (UPTREND -4.0 · SIDEWAYS -3.0 · CORRECTION -2.5).
   //  · `take_profit_1_pct` — |stop| × 1.75~2.0. ⚠️ **1.5 배(= MIN_RISK_REWARD)로 낮추지 마라** —
@@ -92,7 +110,7 @@ export const STRATEGIES = {
   // ---------------------------------------------------------------------------
   'turtle-20d-breakout': {
     strategy_key: 'turtle-20d-breakout',
-    display_name: '터틀 20일 신고가 돌파',
+    display_name: DISPLAY_NAME_RENAMES['turtle-20d-breakout'].to,
     max_positions: 2,
     position_size_pct: 12,
     stop_loss_pct: -4.0,
@@ -106,7 +124,7 @@ export const STRATEGIES = {
   },
   'volatility-breakout-lw': {
     strategy_key: 'volatility-breakout-lw',
-    display_name: '변동성 돌파 (래리 윌리엄스 · k=0.5)',
+    display_name: DISPLAY_NAME_RENAMES['volatility-breakout-lw'].to,
     max_positions: 2,
     position_size_pct: 12,
     stop_loss_pct: -4.0,
@@ -120,7 +138,7 @@ export const STRATEGIES = {
   },
   'bollinger-squeeze-breakout': {
     strategy_key: 'bollinger-squeeze-breakout',
-    display_name: '볼린저 스퀴즈 돌파',
+    display_name: DISPLAY_NAME_RENAMES['bollinger-squeeze-breakout'].to,
     max_positions: 2,
     position_size_pct: 10,
     stop_loss_pct: -4.0,
@@ -134,7 +152,7 @@ export const STRATEGIES = {
   },
   'bollinger-lower-reversion': {
     strategy_key: 'bollinger-lower-reversion',
-    display_name: '볼린저 하단 이탈 후 복귀',
+    display_name: DISPLAY_NAME_RENAMES['bollinger-lower-reversion'].to,
     max_positions: 1,
     position_size_pct: 8,
     stop_loss_pct: -3.0,
@@ -162,7 +180,7 @@ export const STRATEGIES = {
   },
   'macd-cross': {
     strategy_key: 'macd-cross',
-    display_name: 'MACD 시그널 교차 · 0선 위',
+    display_name: DISPLAY_NAME_RENAMES['macd-cross'].to,
     max_positions: 1,
     position_size_pct: 10,
     stop_loss_pct: -4.0,
@@ -190,7 +208,7 @@ export const STRATEGIES = {
   },
   'chaikin-ad-line': {
     strategy_key: 'chaikin-ad-line',
-    display_name: '차이킨 A/D Line 매집',
+    display_name: DISPLAY_NAME_RENAMES['chaikin-ad-line'].to,
     max_positions: 1,
     position_size_pct: 10,
     stop_loss_pct: -4.0,
@@ -210,7 +228,7 @@ export const STRATEGIES = {
   //    `allowed_regimes` 는 정확히 `['DOWNTREND']` 다(0031 CHECK · GUI 저장 경계 · resolveActiveStrategies).
   'downtrend-rs-breakout': {
     strategy_key: 'downtrend-rs-breakout',
-    display_name: '하락장 상대강도 돌파 (하락장 전용 · k=0.5)',
+    display_name: DISPLAY_NAME_RENAMES['downtrend-rs-breakout'].to,
     max_positions: 2,
     position_size_pct: 5,
     stop_loss_pct: -4.0,
@@ -230,7 +248,7 @@ export const STRATEGIES = {
   // DB 반영은 사용자 정의 전략과 같은 미러 `strategyRows` 경로다(마이그레이션 0).
   'leader-52w-weekly': {
     strategy_key: 'leader-52w-weekly',
-    display_name: '주도주 52주 고가 근접 (주간 교체 · L1)',
+    display_name: DISPLAY_NAME_RENAMES['leader-52w-weekly'].to,
     max_positions: 3,
     position_size_pct: 10,
     stop_loss_pct: -99,
@@ -245,19 +263,24 @@ export const STRATEGIES = {
 }
 
 /**
- * 국면 접두사 → **신규 설치 기본 배열** (⑤ §10.2 표 · 순서 = 우선순위).
+ * 국면 접두사 → **신규 설치 기본 배열** (DR R1 · 2026-11-10 사용자 판정).
  *
+ * **순서 = 2단계 배정 우선순위다** — 두 전략 조건에 다 맞는 후보는 앞 전략의 청산선·비중을 받는다
+ * (`build-plan.mjs::assignByPriority`). 순서 근거는 단기 전략 백테스트 §3.2 비모호 승률 내림차순이고,
+ * `volatility-breakout-lw` 를 상승 맨 끝에 남긴 것은 2026-11-10 사용자 판정(Q3 ⓑ)이다.
  * ⚠️ 마이그레이션 `0018` 2절과 **정확히 같아야 한다** (`G-D43`) — 갈라지면 로컬 SSOT(데몬이
  *    읽는 값)와 Supabase(웹이 보는 값)가 다른 매핑을 갖는다.
- * ④ 실효 부등식(`Σ 앞 n-1 전략 정원 < 국면 상한`)을 만족한다: UPTREND 2+2=4 < 5 ·
- * SIDEWAYS 2 < 3 · CORRECTION 원소 1개. **⛔ 원소를 더하려면 정원·상한을 함께 본다** —
+ * ④ 실효 부등식(`Σ 앞 n-1 전략 정원 < 국면 상한`)을 만족한다: UPTREND 1+1+2=4 < 5 ·
+ * SIDEWAYS·CORRECTION 원소 1개. **⛔ 원소를 더하려면 정원·상한을 함께 본다** —
  * 부등식이 깨지면 뒤쪽 전략이 배정돼도 `allocateCandidates` 가 전부 잘라낸다.
  * ⛔ 국면 상한(5/3/2)을 올리는 것은 노출 증가라 사용자 승인 사항이다.
+ * ⛔ 기존 설치의 매핑을 이 값으로 바꾸는 이행을 만들지 마라(DR R4) — 사용자가 고른 값과 출하 기본이
+ *    남은 값을 구분할 수 없다. 출하 기본에서 빠진 전략도 정의·`active`·이름은 그대로다(R11).
  */
 const DEFAULT_STRATEGY_KEYS = {
-  uptrend: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'],
-  sideways: ['rsi2-pullback', 'bollinger-lower-reversion'],
-  correction: ['rsi2-pullback'],
+  uptrend: ['chaikin-ad-line', 'macd-cross', 'turtle-20d-breakout', 'volatility-breakout-lw'],
+  sideways: ['bollinger-lower-reversion'],
+  correction: ['bollinger-lower-reversion'],
 }
 
 /**
@@ -487,6 +510,30 @@ function renameRetiredCoreDisplayName(strategies) {
 }
 
 /**
+ * 후보 DR **규칙 14** — `DISPLAY_NAME_RENAMES` 의 키마다 표시명이 옛 이름과 **엄격 일치**할 때만 새 이름으로
+ * 바꾼다. 규칙 13 과 같은 방식이고 DB 쪽 짝은 마이그레이션 0036(같은 조건부 UPDATE)이다.
+ *
+ * 왜 필요한가: 상수만 바꾸면 `fillMissing` 은 이미 있는 키를 건드리지 않아 기존 설치에 닿지 않는다.
+ *
+ * ⛔ **표의 리터럴 키만 순회한다 — 전략 맵 순회 금지.** 사용자 정의 전략의 이름이 우연히 옛 문자열과 같아도
+ *    무접촉이어야 한다(규칙 11 의 교훈 · 술어 일반화는 사용자 데이터를 바꾼다).
+ * ⛔ trim·정규화·부분 일치 금지 — 사용자가 손으로 바꾼 이름은 그대로 둔다.
+ * 데몬 부팅 경로라 던지지 않는다(`null`·비객체는 건너뛴다).
+ *
+ * @returns {string[]} 바꾼 키 — ⛔ `removed`(규칙 10 전용)·`filled` 와 합치지 마라
+ */
+function renameRetiredDisplayNames(strategies) {
+  const renamed = []
+  for (const [k, { from, to }] of Object.entries(DISPLAY_NAME_RENAMES)) {
+    const s = strategies[k]
+    if (!s || typeof s !== 'object' || s.display_name !== from) continue
+    s.display_name = to
+    renamed.push(k)
+  }
+  return renamed
+}
+
+/**
  * ④ §4B.1 **규칙 12 (⑤ 11회차 신설)** — 단수 키 `<regime>_strategy_key` 의 값이 위 3키 중
  * 하나면 `SETTINGS_BASE` 의 같은 필드 값으로 **정정한다**.
  *
@@ -670,6 +717,9 @@ export function ensureLocalSeed(log = () => {}) {
         : []
     // 규칙 13 — 규칙 11 뒤. note 는 `removed`(규칙 10 전용)에 섞지 않는다.
     if (renameRetiredCoreDisplayName(cur)) notes.push('월간 보유 전략 표시명 교체: core-monthly-factor (CC · 0028 과 짝)')
+    // 규칙 14 — 규칙 13 바로 뒤(DR R7-4).
+    const renamed = renameRetiredDisplayNames(cur)
+    if (renamed.length > 0) notes.push(`전략 표시명 한글화 ${renamed.length}건: ${renamed.join(', ')} (DR · 0036 과 짝)`)
     return { removed: [], notes }
   })
   // 규칙 10(배열의 무효 참조 제거) + 규칙 12(단수 키 정정). 둘 다 settings 에만 준다.
