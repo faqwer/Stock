@@ -425,12 +425,18 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
 
   // DP R3 — 지정가는 호가 격자에 맞춰 보낸다(트리거 판정은 위에서 원래 값으로 끝났다). 방향은 즉시 체결
   //   가능한 쪽: 돌파는 올림(현재가 ≥ trigger ⇒ 현재가 ≥ ceil · ⑤ §8.2 진입 기준가 올림과 같은 결) · 눌림은
-  //   내림(현재가 ≤ split ⇒ 현재가 ≤ floor). 현재가가 격자 위라 min/maxPrice 는 위 검사로 이미 성립한다.
-  //   정렬 불가 값이면 진입하지 않는다 — 비적합가는 KIS 거부 → 관심 tick 마다 재주문 루프였다.
+  //   내림(현재가 ≤ split ⇒ 현재가 ≤ floor). 정렬 불가 값이면 진입하지 않는다 — 비적합가는 KIS 거부 →
+  //   관심 tick 마다 재주문 루프였다.
+  //   창 재검사: 위의 min/maxPrice 검사는 **현재가**만 잰다. 정례 계획(triggerPrice == splits[0].price)이면
+  //   현재가가 격자 위라 정렬가도 창 안에 있지만, 트리거와 split 이 다른 계획(LLM·손편집)에서는 돌파 올림이
+  //   maxPrice 를 넘거나 눌림 내림이 minPrice 아래로 갈 수 있다(예: trigger 49,000 · split 50,020 →
+  //   50,100 올림 > maxPrice 50,050). 그 tick 은 진입하지 않는다 — 정렬 불가와 같은 처리(상태 변경·래치 없음).
   let orderPrice = price
   if (entry.mode !== 'MARKET_OPEN') {
     orderPrice = entry.mode === 'LIMIT_ON_DIP' ? floorToTick(split1.price, candidate.market) : ceilToTick(split1.price, candidate.market)
     if (!isPositiveFinite(orderPrice)) return null
+    if (Number.isFinite(entry.maxPrice) && orderPrice > entry.maxPrice) return null
+    if (Number.isFinite(entry.minPrice) && orderPrice < entry.minPrice) return null
   }
   // 수량은 정렬된 가격으로 — 실제 전송가 기준이어야 현금 게이트·예산이 맞는다(재조정 매수는 수량 불변).
   const qty = rebalanceQty ?? Math.floor((candidate.budgetKRW * (split1.pctOfBudget / 100)) / orderPrice)

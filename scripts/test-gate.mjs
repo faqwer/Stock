@@ -33651,6 +33651,12 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
     assert.equal(g.refPrice, 213_500)
     assert.equal('unalignedPrice' in g, false)
     // 적합한 진입가 — 키 없음 · 정렬 불가 진입가 — 진입 없음
+    // 정렬가 창 재검사(리뷰 권고 1) — 트리거 ≠ split 계획에서 돌파 올림이 maxPrice 를 넘으면 진입 없음.
+    assert.equal(R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 49_000, maxPrice: 50_050, splits: [{ price: 50_020, pctOfBudget: 100 }] }), 49_500, { holdings: [] }, rp), null, '정렬가 50,100 > maxPrice 50,050 인데 진입했다')
+    // 정례 계획 형태(trigger == split)는 진입 그대로
+    assert.equal(R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 50_020, maxPrice: 50_150, splits: [{ price: 50_020, pctOfBudget: 100 }] }), 50_100, { holdings: [] }, rp)?.price, 50_100, '정례 계획 형태의 돌파 진입이 막혔다')
+    // 눌림 내림이 minPrice 아래 — 현재가가 격자 위면 도달 불가라 격자 밖 현재가로 방어선만 잰다.
+    assert.equal(R.evaluateEntry(cand({ mode: 'LIMIT_ON_DIP', minPrice: 50_010, maxPrice: 50_100, splits: [{ price: 50_020, pctOfBudget: 100 }] }), 50_015, { holdings: [] }, rp), null, '정렬가 50,000 < minPrice 50,010 인데 진입했다')
     const ok = R.evaluateEntry(cand({ mode: 'BREAKOUT', triggerPrice: 213_500, maxPrice: 215_600, splits: [{ price: 213_500, pctOfBudget: 100 }] }), 213_500, { holdings: [] }, rp)
     assert.equal(ok?.price, 213_500)
     assert.equal('unalignedPrice' in ok, false)
@@ -33739,7 +33745,7 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
     dp2({ assert, R: { evaluateHolding, evaluateEntry, REASON }, P: { tickSize, ceilToTick, floorToTick } })
   })
 
-  check('G-DP3 ★ 배선 — 정렬 소유자는 risk.mjs 1곳(pricing.mjs 원천) · executor·order 정렬 0 · 밴드 리터럴 사본 0 · 주문 로그 병기 2곳', () => {
+  check('G-DP3 ★ 배선 — 정렬 소유자는 risk.mjs 1곳(pricing.mjs 원천) · executor·order 정렬 0 · 밴드 리터럴 사본 0 · 주문 로그 병기 4곳(전송·타임아웃)', () => {
     // 함수 경계 = 진짜 줄바꿈 구분자(CLAUDE.md 게이트 규약)
     const body = (head) => {
       const i = riskSrc.indexOf(head)
@@ -33763,7 +33769,7 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
       assert.equal(riskSrc.includes(lit), false, `risk.mjs 에 밴드 리터럴 ${lit} — 호가 표 사본 금지`)
     }
     const d = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
-    assert.equal((d.match(/\(호가 정렬 \$\{sig\.unalignedPrice\}→\$\{sig\.price\}\)/g) ?? []).length, 2, 'daemon 주문 전송 로그의 호가 정렬 병기가 2곳이 아니다')
+    assert.equal((d.match(/\(호가 정렬 \$\{sig\.unalignedPrice\}→\$\{sig\.price\}\)/g) ?? []).length, 4, 'daemon 주문 전송·타임아웃 로그의 호가 정렬 병기가 4곳이 아니다')
   })
 
   await check('G-DP4 ★★ I2 — 정렬된 신호 가격 = pending.price = trade.price = trades.jsonl price (executor.mjs:581 미확정 매칭 보존)', () => {
@@ -33848,6 +33854,10 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
       ['ⓒ 눌림 내림 → 올림', "entry.mode === 'LIMIT_ON_DIP' ? floorToTick(split1.price, candidate.market) :", "entry.mode === 'LIMIT_ON_DIP' ? ceilToTick(split1.price, candidate.market) :", dp2],
       ['ⓓ1 1차 익절 null 진행 제거', '    if (signal) {\n      const patch = withTakeProfitFilled(position, 0)\n', '    {\n      const patch = withTakeProfitFilled(position, 0)\n', dp1],
       ['ⓓ2 2차 익절 null 진행 제거', '    if (signal) return { signal, patch: withTakeProfitFilled(position, 1) }\n', '    return { signal, patch: withTakeProfitFilled(position, 1) }\n', dp1],
+      ['ⓔ 돌파 올림 → 내림', ": ceilToTick(split1.price, candidate.market)\n", ": floorToTick(split1.price, candidate.market)\n", dp1],
+      ['ⓕ 수량을 정렬 전 split1.price 로 계산', "(split1.pctOfBudget / 100)) / orderPrice)", "(split1.pctOfBudget / 100)) / split1.price)", dp1],
+      ['ⓖ1 정렬가 maxPrice 재검사 제거', '    if (Number.isFinite(entry.maxPrice) && orderPrice > entry.maxPrice) return null\n', '', dp1],
+      ['ⓖ2 정렬가 minPrice 재검사 제거', '    if (Number.isFinite(entry.minPrice) && orderPrice < entry.minPrice) return null\n', '', dp1],
     ]
     for (const [label, from, to, fn] of mutants) {
       assert.equal(riskSrc.split(from).length, 2, `역주입 "${label}" 앵커를 찾지 못했거나 유일하지 않다(engine/risk.mjs)`)

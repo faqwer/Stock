@@ -1121,7 +1121,7 @@ async function tick() {
           //   않는다(§②-2). 매칭돼 체결이 확정되면 `buyFillsToNotify` 가 "매수 체결" 을 알리고(후보 CX),
           //   상한 만료는 `unconfirmedTimeoutMessage` 가 알린다.
           log(
-            `[${c.ticker}] 진입 주문 타임아웃 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록`,
+            `[${c.ticker}] 진입 주문 타임아웃 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`,
           )
           continue
         }
@@ -1617,7 +1617,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
       // 확정 알림은 공통 경로(resolvePendingOrders 의 sellFillsToNotify · 후보 DA)가 내고, 주문 알림이 없었으므로
       // 그 통에 사유 줄을 싣는다(unconfirmed).
       log(
-        `[${sig.ticker}] 매도 주문 타임아웃 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})`,
+        `[${sig.ticker}] 매도 주문 타임아웃 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`,
       )
       return true // pending 등록 성공. 다음 tick 이 hasPendingOrder 로 스킵.
     }
