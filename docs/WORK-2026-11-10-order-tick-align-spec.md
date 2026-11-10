@@ -36,7 +36,7 @@
 
 **Q1 — 정렬 위치 = 신호 생성부.** `risk.mjs` 의 `sell()` 헬퍼와 `evaluateEntry` 의 `orderPrice` 에서 정렬한다. 근거: 신호 `price` 가 처음부터 정렬값이라 수량 산정·현금 게이트·`trades.jsonl`·pending·미확정 매칭(P10)·낙관 `avgPrice`·텔레그램이 전부 같은 값이 된다. ⛔ `executor.mjs`·`kis/order.mjs` 에서 정렬하지 마라 — `order.mjs` 에서 정렬하면 `pending.price ≠ KIS orderPrice` 로 미확정 매칭이 실패해 그 종목 손절이 최대 180초 멈춘다. `risk.mjs` → `pricing.mjs` 는 순수 → 순수 import 라 `risk.mjs:4` 계약을 깨지 않는다.
 
-**Q2 — 방향 = 트리거 보장 방향: 익절 매도 올림 · `BREAKOUT` 매수 올림 · `LIMIT_ON_DIP` 매수 내림.** 근거: 시장 현재가는 언제나 호가 격자 위에 있어 `현재가 ≥ tp ⇒ 현재가 ≥ ceil(tp)` · `현재가 ≥ trigger ⇒ 현재가 ≥ ceil(split)` · `현재가 ≤ split ⇒ 현재가 ≤ floor(split)` — 세 경우 모두 정렬가가 즉시 체결 가능하고 불리한 가격이 0이다(G-DP2 가 잰다). 돌파 올림은 ⑤ §8.2 "진입 기준가는 올림"과 같은 결이다. 밴드 경계는 상위 밴드 단위의 배수라 경계를 넘는 정렬도 적합가다(`783a011` 게이트).
+**Q2 — 방향 = 트리거 보장 방향: 익절 매도 올림 · `BREAKOUT` 매수 올림 · `LIMIT_ON_DIP` 매수 내림.** 근거: 시장 현재가는 언제나 호가 격자 위에 있어 `현재가 ≥ tp ⇒ 현재가 ≥ ceil(tp)` · `현재가 ≥ trigger ⇒ 현재가 ≥ ceil(split)` · `현재가 ≤ split ⇒ 현재가 ≤ floor(split)` — 세 경우 모두 정렬가가 즉시 체결 가능하고 불리한 가격이 0이다(G-DP2 가 잰다 · 돌파는 정례 계획의 `triggerPrice === split1.price` 전제 — 그 밖의 계획 형태는 R3-4 진입 창 가드가 받는다). 돌파 올림은 ⑤ §8.2 "진입 기준가는 올림"과 같은 결이다. 밴드 경계는 상위 밴드 단위의 배수라 경계를 넘는 정렬도 적합가다(`783a011` 게이트).
 
 **Q3 — `apply-plan` 에 호가 검사를 넣지 않는다.** 근거: 데몬 정렬이 전송 지점의 소유자이고, 정례 계획은 `build-plan` 이 이미 정렬한다(P8). 거부로 두면 L4 규약상 계획 전체 exit 1 = 결정론적으로 고칠 수 있는 결함에 그날 신규 진입 전부를 지불한다. 손절선 비적합은 시장가라 무해.
 
@@ -49,7 +49,7 @@
 ## 3. 변경 대상
 
 - `engine/risk.mjs` — `import { ceilToTick, floorToTick } from './pricing.mjs'` · `sell()` 헬퍼의 지정가 정렬 · `evaluateEntry` 의 `orderPrice` 정렬 · 신호에 기록 전용 필드 1개.
-- `engine/daemon.mjs` — 주문 전송 로그 2곳(`:1128`·`:1624`)에 정렬 전 가격 병기(값이 다를 때만). **판정·제어 흐름 변경 0.**
+- `engine/daemon.mjs` — 주문 로그 4곳(전송 `:1128`·`:1624` · 타임아웃 `:1124`·`:1619`)에 정렬 전 가격 병기(값이 다를 때만). **판정·제어 흐름 변경 0.**
 - `scripts/test-gate.mjs` — G-DP1~G-DP5.
 - 무변경: `engine/executor.mjs` · `engine/kis/order.mjs` · `engine/pricing.mjs` · `scripts/apply-plan.mjs` · `scripts/rollover-lines.mjs` · `state/*` 스키마 · 미러 · GUI · 웹.
 
@@ -70,11 +70,12 @@
 1. `BREAKOUT` → `orderPrice = ceilToTick(split1.price, candidate.market)`.
 2. `LIMIT_ON_DIP` → `orderPrice = floorToTick(split1.price, candidate.market)`.
 3. `orderPrice` 가 유한한 양수가 아니면 → `null`(진입 없음).
-4. `orderPrice` 에 `maxPrice`·`minPrice` 재검사를 **두지 않는다** — 현재가가 격자 위라 돌파는 `ceil(split) ≤ 현재가 ≤ maxPrice`, 눌림은 `minPrice ≤ 현재가 ≤ floor(split)` 가 기존 검사(`:405·412`)에서 이미 성립한다(도달 불가 분기 · YAGNI). I4 는 G-DP2 가 성질로 잰다.
+4. **진입 창 가드 (2026-11-10 사용자 승인 · 리뷰 지적).** `entry.minPrice` 가 유한하고 `orderPrice < minPrice` 이거나, `entry.maxPrice` 가 유한하고 `orderPrice > maxPrice` 면 → `null`(그 tick 진입 없음 · R3-3 정렬 불가와 같은 처리 · 상태 변경·래치·알림 없음 — 다음 tick 에 다시 판정). **새 규칙이 아니라 기존 진입 창 규칙(`:405·412`)을 정렬 후 가격에도 유지하는 것이다.**
+   - 전제와 반례: 정례 룰 계획은 `triggerPrice === splits[0].price` 이고 `build-plan` 이 이미 정렬해 내므로(`build-plan.mjs:270·413-414`) 정렬값 = 원래 값이라 이 가드는 발동하지 않는다. 그러나 **손편집·LLM 계획**은 `split1 ≠ trigger` 이고 비적합가일 수 있다 — 예: `BREAKOUT` trigger 49,000 · split1 50,020 · maxPrice 50,050 · 현재가 49,500 → 트리거·현재가 창 검사는 통과하지만 올림 50,100 > maxPrice(한 호가 초과). 하한 쪽도 같은 결(split1 이 minPrice 근처에서 비적합이면 정렬값이 하한 아래로 갈 수 있다 — 격자 위 현재가에서 `LIMIT_ON_DIP` 는 구조적으로 도달하지 않지만 가드는 모드 무관하게 둔다).
 5. 수량은 **정렬된** `orderPrice` 로 계산한다(`:421` — 재조정 매수 `rebalanceQty` 는 현행 그대로 수량 불변).
 6. 시그널 `price = orderPrice`. `MARKET_OPEN` 은 무접촉(`price: null` · `refPrice` 현행).
 
-**R4 — 기록.** 정렬값 ≠ 원래 값이면 시그널에 기록 전용 `unalignedPrice: <원래 값>` 를 싣는다(같으면 키 없음). 판정·`executor`·`trades.jsonl` 스키마는 이 필드를 읽지 않는다. 데몬은 주문 전송 로그 1줄에 `(호가 정렬 <원래>→<정렬>)` 를 덧붙인다 — **주문 1건당 1줄**이라 폭주가 없다. ⛔ 텔레그램 신규 발송 금지(손절 경보와 같은 채널 · 기존 주문 알림이 이미 실제 전송가를 싣는다).
+**R4 — 기록.** 정렬값 ≠ 원래 값이면 시그널에 기록 전용 `unalignedPrice: <원래 값>` 를 싣는다(같으면 키 없음). 판정·`executor`·`trades.jsonl` 스키마는 이 필드를 읽지 않는다. 데몬은 주문 로그 **4곳** — 진입 전송(`daemon.mjs:1128`)·진입 타임아웃(`:1124`)·매도 전송(`:1624`)·매도 타임아웃(`:1619`) — 에 `(호가 정렬 <원래>→<정렬>)` 를 덧붙인다(리뷰 권고 · 타임아웃 = 미확정 매칭 대상이라 정렬가가 로그에 있어야 HTS 대조가 된다) — **주문 1건당 1줄**이라 폭주가 없다. ⛔ 텔레그램 신규 발송 금지(손절 경보와 같은 채널 · 기존 주문 알림이 이미 실제 전송가를 싣는다).
 
 **R5 — 저장값 무접촉.** 데몬은 `stopLoss`·`takeProfit[].price`·`entry.*` 를 정렬 목적으로 쓰지 않는다. 포지션 신규 생성 시 `avgPrice`(낙관값)는 `sig.price`(=정렬값)를 현행대로 쓴다 — 전송가와 같다.
 
@@ -86,8 +87,8 @@
 
 - I1 손절·트레일링·일일손실·EOD·재조정 매도는 시장가 그대로 — 이 스펙은 그 경로에 0줄이다.
 - I2 KIS 로 나가는 지정가 = 신호 `price` = pending `price` = `trades.jsonl` `price` (P10 미확정 매칭 보존).
-- I3 익절 지정가 ≤ 트리거 시점 현재가 · 돌파 매수 지정가 ≤ 현재가 · 눌림 매수 지정가 ≥ 현재가(=즉시 체결 가능 · §2 Q2 성질).
-- I4 눌림 매수 지정가 ≤ 계획 `split1.price` · 모든 매수 지정가 ≤ `maxPrice`(유한할 때).
+- I3 익절 지정가 ≤ 트리거 시점 현재가 · 눌림 매수 지정가 ≥ 현재가 · 돌파 매수 지정가 ≤ 현재가 **(돌파는 `triggerPrice === split1.price` 인 정례 계획 전제 — 손편집 계획의 `split1 > trigger` 는 현행과 같이 즉시 체결을 보장하지 않는다)** (=즉시 체결 가능 · §2 Q2 성질).
+- I4 **모든 매수 지정가는 `[minPrice, maxPrice]` 안**(유한한 경계만 · 계획 형태 무관 · R3-4 가드가 보장) · 눌림 매수 지정가 ≤ 계획 `split1.price`.
 - I5 정렬 불가(비유한·비양수) 익절은 단계를 소비하지 않는다 — 매도 실패 스트릭에 0 기여.
 - I6 호가 원천은 `pricing.mjs` 1벌.
 
@@ -100,20 +101,24 @@
 - ⓑ 현재가 221,500(익절1 filled) → `TAKE_PROFIT_2` · `price === 221_500`.
 - ⓒ 이미 적합한 값(KOSPI 익절 83,200 · 현재가 83,200) → `price === 83_200` · `unalignedPrice` 키 없음.
 - ⓓ 익절가 `0`·`NaN` · 현재가 > 손절 → `{ signal: null, patch: null }`(트레일링 미활성). 같은 포지션 현재가 ≤ 손절 → `STOP_LOSS` · `market === true` · `price === null`.
-- ⓔ 진입 `BREAKOUT` split·trigger 213,400 · maxPrice 215,600 · 현재가 213,500 → `price === 213_500` · `qty === floor(budget/213_500)`.
+- ⓔ 진입 `BREAKOUT` split·trigger 213,400 · maxPrice 215,600 · 현재가 213,500 · budget 21,345,000(pctOfBudget 100) → `price === 213_500` · `qty === 99`(정렬 전 213,400 으로 나누면 100 — 두 값이 갈리도록 고른 예산).
 - ⓕ 진입 `LIMIT_ON_DIP` split 213,400 · 현재가 213,000 → `price === 213_000`.
 - ⓖ `MARKET_OPEN` → `price === null` · `refPrice === 현재가`(현행).
+- ⓗ **반례(상한)** `BREAKOUT` trigger 49,000 · split1 50,020 · maxPrice 50,050 · minPrice 48,000 · 현재가 49,500 → `null`(올림 50,100 > maxPrice).
+- ⓘ **반례(하한)** `LIMIT_ON_DIP` split1 50,080 · minPrice 50,050 · 현재가 50,060(격자 밖 값 — 순수 함수 단언용 픽스처) → `null`(내림 50,000 < minPrice).
 
 **G-DP2 성질.** 7개 밴드 전체에서 결정론적 표본(밴드당 경계 ±1틱·중앙·무작위 고정 시드 ≥ 50)으로:
 - 익절: 트리거된 모든 경우 `price % tickSize(price) === 0` && `price <= 현재가`.
-- 돌파: `price % tickSize(price) === 0` && `price <= 현재가` && `price >= split1.price` && `price <= maxPrice`.
-- 눌림: `price % tickSize(price) === 0` && `price >= 현재가` && `price <= split1.price` && `price >= minPrice`.
+- 돌파(정례 형태 `triggerPrice === split1.price`): `price % tickSize(price) === 0` && `price <= 현재가` && `price >= split1.price`.
+- 눌림: `price % tickSize(price) === 0` && `price >= 현재가` && `price <= split1.price`.
+- 진입 창(두 모드 · `split1 ≠ trigger` 를 포함한 무작위 계획 형태): 시그널이 나오면 언제나 `minPrice <= price <= maxPrice`(I4).
 (현재가 표본은 격자 위 값만 — `pricing.mjs` 로 생성.)
 
 **G-DP3 배선 grep.**
 - `engine/risk.mjs` 에 `from './pricing.mjs'` 1건 · `ceilToTick(` 이 `sell(` 본문과 `evaluateEntry` 본문에 각 ≥1(함수 경계는 진짜 줄바꿈 구분자로 자른다 — CLAUDE.md 게이트 규약).
 - `engine/executor.mjs`·`engine/kis/order.mjs` 에 `tickSize`·`ceilToTick`·`floorToTick`·`pricing.mjs` **0건**(정렬 소유자 1곳 · §2 Q1 의 금지 조항 잠금).
 - `engine/risk.mjs` 에 밴드 리터럴(`200000`·`200_000`·`500000`·`500_000`) 0건(R1 사본 금지).
+- `engine/daemon.mjs` 의 `호가 정렬` 병기 **정확히 4건**(R4 — 전송 2 + 타임아웃 2 · 옛 계획 2건에서 개정).
 
 **G-DP4 I2 일치.** 정렬이 일어난 진입·익절 시그널을 `executeSignal(sig, { dryRun: true })` 에 넣어 `pending.price === sig.price` 및 반환 `trade.price === sig.price`(드라이런 trades 는 임시 `STOCK_ROOT`).
 
@@ -122,6 +127,9 @@
 - ⓑ 익절 `ceilToTick` → `floorToTick` → G-DP1ⓐ 의 `213_500` 단언 실패(성질 `price <= 현재가` 는 내림도 통과하므로 값 단언이 잡는다).
 - ⓒ `LIMIT_ON_DIP` 를 `ceilToTick` 으로 → G-DP2 `price <= split1.price` 실패.
 - ⓓ R2-3 의 `null` 진행 제거(무효 익절가로 patch 반환) → G-DP1ⓓ 실패.
+- ⓔ (리뷰 권고) 돌파 `ceilToTick` → `floorToTick` → G-DP1ⓔ `213_500` 단언 실패.
+- ⓕ (리뷰 권고) 수량을 정렬 전 가격(`split1.price`)으로 계산 → G-DP1ⓔ `qty === 99` 단언 실패.
+- ⓖ R3-4 진입 창 가드 제거 → G-DP1ⓗ·ⓘ 실패.
 각 주입은 앵커 문자열 존재를 먼저 단언한다(앵커 미발견 = 게이트 실패 · `G-D62` 유형 방지).
 
 **기존 게이트 영향.** 비적합 픽스처로 `sig.price === split1.price`·`=== tp.price` 를 단언하던 곳이 있으면 **픽스처를 적합가로 고친다** — ⛔ 단언을 완화하지 않는다. Linux O-3 1건 외 ❌ 0이 기준선.
