@@ -385,7 +385,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 
 #### `candidates[].capitalBucket` — 예산 몫 (**필수**)
 
-`core` 또는 `satellite`. **누락을 통과시키지 않는다.** 빈 `takeProfit`은 **`core`에서만 허용**한다(코어는 월간 재편성이 청산을 대신한다). 같은 티커가 두 몫에 걸치면 노출이 이중 계상되므로 계획을 거부한다. 몫별 예산 합계는 `coreNewEntryCapKRW`·`regimeSatelliteCapKRW`, 그리고 그 합과 `baseEquityKRW`를 넘지 못한다.
+`core` 또는 `satellite`. **누락을 통과시키지 않는다.** 빈 `takeProfit`은 **`core` 와 주도주 L1 단기 몫 후보(`apply-plan` 판정 파일 대조 통과분)만 허용**한다(코어는 월간 재편성이, L1 은 주간 교체 매도가 청산을 대신한다 · DN-8 Q9 ⓐ · `riskReward` 면제도 같은 술어 `noTakeProfitAllowed`). 같은 티커가 두 몫에 걸치면 노출이 이중 계상되므로 계획을 거부한다. 몫별 예산 합계는 `coreNewEntryCapKRW`·`regimeSatelliteCapKRW`, 그리고 그 합과 `baseEquityKRW`를 넘지 못한다.
 
 #### `candidates[].strategyKey` — 전략 FK (**필수**)
 
@@ -538,6 +538,12 @@ renameSync(path + '.tmp', path)   // 같은 볼륨에서 원자적
 
 GUI·웹 "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 띠(`schema: 1` · 단일 파일 · 매일 덮어씀 · 이력 없음 · 드라이런 축 없음). **하루 1장 · 전 거래일 지도 · 원천 KRX Open API**(`DK` · [스펙](WORK-2026-11-03-dk-krx-sector-map.md) §4). 쓰기 주체 = `scripts/sector-map.mjs::runSectorMapKrx` 1곳(인자 없는 CLI · GUI 아침 트리거가 spawn · 원자적 `writeJSON` 1지점 `writeSectorDoc`). 대상일 = KST 오늘 이전 마지막 거래일 · KRX `sto/stk_bydd_trd` + `idx/kospi_dd_trd` 각 1건(인증키 `KRX_API_KEY` 는 **헤더 `AUTH_KEY` 로만** · URL·응답 본문·키를 로그·파일에 싣지 않는다 · 원천 응답 저장 0) · 두 응답이 다 있어야 쓴다(0행 = 미게시 · 기준일 불일치 = 폐기 · 실패 = 직전 지도 유지). 값(종가 `TDD_CLSPRC` · 등락률 `FLUC_RT` · 칸 크기 `MKTCAP` · 업종 지수 등락률·거래대금)은 **KRX 그대로**(재계산·혼합 금지) · 종목마스터(`cache/master/kospi_code.mst.zip` · 읽기만)는 KOSPI100 소속·업종 코드·KOSPI200 섹터만 맡는다(KRX Open API 에 업종분류·구성종목 서비스가 없다). 업종 띠 = `KRX_SECTORS` 24칸(KRX `IDX_NM` 정확 일치 · 금융·제조 포함). 필드: `phase: 'CLOSE'` · `asOfDate`(= 대상일) · `source.provider: 'KRX'` · `closeReason` 에 `KRX_NO_VALUE` · 경고 `NOT_IN_KRX`·`NO_SIZE`·`KRX_NO_VALUE`·`BAND_MISSING`·`MASTER_OLD`·`TICKER_FORMAT`. 판독은 `gui/main/sectorMap.ts`(로컬) + 데몬의 웹 전파 `markSectorMapIfChanged`(mtime·키 변경 시에만 `sector_map` 미러로 · `DI-2`). **매매 경로(`engine/`·`build-plan`·`apply-plan` 등)는 0줄 읽는다 · `sector-map.mjs` 를 import 하는 파일 0**(`G-DK8`).
 옛 문서의 `phase` `EARLY`·`JUST_CLOSED`·`priceAt`·`NOT_LIVE`(DI 장중 2장)는 더 이상 생기지 않는다 — 화면은 전환기에 남은 문서를 위해 그 표기를 계속 읽는다.
+
+### 4.11 주도주 L1 원천·판정 — `cache/krx-daily/` · `cache/leader-l1/` · `state/leader-l1-alerts.json` (DN-8 · [스펙](WORK-2026-11-09-dn8-leader-paper-spec.md) R2·R4·R11)
+
+- `cache/krx-daily/{KOSPI|KOSDAQ}-YYYYMMDD.json` — KRX 일별매매(`sto/stk_bydd_trd`·`sto/ksq_bydd_trd`) 행을 백테스트 `raw-ext` 와 같은 12필드 배열로 저장(`[코드, 이름, 시, 고, 저, 종, 거래량, 거래대금, 시총, 상장주식수, 등락률, 대비]` · `krxNum` · 판독 불가 = `null`). 쓰기 주체 = `scripts/leader-l1.mjs` 1곳(원자적). 직전 거래일부터 비어 있지 않은 316일을 갭만 채운다(첫 백필 ≈632호출 · 이후 거래일당 2호출 · KIS 0). 검증 = 전 행 `BAS_DD` 일치 · 행 수 하한(KOSPI 700 · KOSDAQ `KRX_MIN_ROWS_KOSDAQ`) · 중복 코드 0 — 어기면 저장하지 않는다. 두 시장 모두 0행 = KRX 휴장 `[]`(직전 거래일은 미게시로 보고 저장하지 않는다). 창보다 20거래일 넘게 오래된 파일은 지운다. ⛔ 커밋·원격 업로드 금지(KRX 약관 · 미러 대상 아님).
+- `cache/leader-l1/judgment-<체결일>.json` — 주간 판정(`version: 1` · `rule: 'DN6_L1'` · `judgedOn`·`basisDate`(= 판정일 직전 거래일 · Q10 ⓐ)·`effectiveDate` · `leadOn` · `lead{D,median,sectors,reason}` · `top[5]{rank,ticker,name,market,ratio,closeJ,atr20}`). 판정 순수 함수 원천 = `engine/leaderL1.mjs` 1벌 · 형식 검사 = `checkJudgment` 1벌(재배치·계획·마지막 게이트 공용). 시장 사실이라 드라이런 축 없음 · 옛 파일은 지우지 않는다(관찰 원천). 부분 원천이면 쓰지 않는다.
+- `state/leader-l1-alerts.json` — 중단 기준(R11) 알림 래치(`cumLossAlertedOn` · `monthlyAlertedFor`) · 없으면 빈 것 · 알림만(자동 중단 없음).
 
 ---
 
@@ -730,6 +736,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 | 손실 -2% 이하 | 기존 손절선 유지 | **1차 익절을 낮춰 탈출 우선** |
 | 보유 5일 초과 & 수익 <+2% | 익일 시초가 청산 예약 | — |
 | 손절선 무효(코어 제외) | 익일 시초가 청산 예약 (`UNARMED_STOPLOSS` · 후보 F) | — |
+| 주도주 L1(`isLeaderL1Position`) | **종가 ≤ 손절 다음 · 보유일 룰 앞** — 상위 5 밖이면 익일 시초가 교체 예약(`L1_ROTATION_OUT`) · 아니면 무변경(손절 고정 · 상향·보유일 룰·STALE 없음 · DN-8 Q5·Q8) | 없음(Q9 ⓐ) |
 | 월간 보유(`stopLossExempt`) | **맨 앞에서** 라인 재배치 없이 돌려보낸다 — 손절선 없음이 정상(옛 −8% 선은 지운다 · `STOP_BELOW_CLOSE`·보유일 룰·F 예약·`unarmed` 경보 대상 아님) · 국면 축소(옛 후보 Y-2 `CORE_REGIME_SHRINK`)는 DN-3 C-3 에서 제거(배포 전 옛 예약 잔여는 발동) | — |
 
 핵심 불변식 두 가지:
@@ -919,7 +926,7 @@ pg_cron(1분) → check_daemon_alive()                     [0008 소유]
 - **KIS 재무비율 API** — 스크립트로 자동 수집 가능해 토큰이 들지 않는다. **1순위로 사용**.
 - **한국경제**(`markets.hankyung.com/stock/<code>/financial-summary`) — 컨센서스 포함. 미래 연도 수치는 추정치.
 - 회사 IR 자료 — 헤드라인은 회사 기준이라 긍정 편향 주의.
-- **KRX Open API**(`data-dbg.krx.co.kr/svc/apis` · `sto/stk_bydd_trd`·`idx/kospi_dd_trd`) — 섹터 지도 전용(후보 `DK` · 표시 전용 · 매매 판정 축 0). T-1 까지만 제공(관측 게시 익일 07:40~08:21) · 비상업적 이용 · 원천 재배포 금지 · 화면에 "한국거래소 통계정보" 표기. 업종분류·지수 구성종목 서비스는 없다(소속·분류는 KIS 종목마스터).
+- **KRX Open API**(`data-dbg.krx.co.kr/svc/apis` · `sto/stk_bydd_trd`·`sto/ksq_bydd_trd`·`idx/kospi_dd_trd`) — 섹터 지도(후보 `DK` · 표시 전용) · **매매 입력**: 월간 보유 시총 선발(DN-3 · `core-monthly`) · 주도주 L1 판정(DN-8 · `leader-l1` · §4.11). T-1 까지만 제공(관측 게시 익일 07:40~08:21) · 비상업적 이용 · 원천 재배포 금지 · 화면에 "한국거래소 통계정보" 표기. 업종분류·지수 구성종목 서비스는 없다(소속·분류는 KIS 종목마스터).
 - **OpenDART 공시검색**(`/api/list.json`) — 매매 경로에서는 **신규 진입 후보 배제 전용**(후보 `K` · 보고서명 일치 · 공시 본문·경중은 판단하지 않는다). 시장 전체 날짜 조회 + 응답 `stock_code` 필터 · 직렬 호출(분당 1,000회 초과 시 IP 1시간 차단).
 
 시차: 연간 확정 실적 1월 말, 사업보고서(상세 재무상태표) 3월. 회사 발표와 FnGuide가 충돌하면 둘 다 제시하고 기준 차이를 명시한다.

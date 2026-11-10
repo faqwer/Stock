@@ -1062,8 +1062,7 @@ async function tick() {
         const newPos = {
           ticker: c.ticker,
           name: c.name,
-          // 시장(KOSPI/KOSDAQ). 없으면 mirror의 floorToTick 이 KOSPI 폴백을 쓴다 —
-          // KOSDAQ 종목은 익절가가 최대 한 틱 위, 손절가가 한 틱 아래로 밀린다(≈0.1% 지연).
+          // 시장(KOSPI/KOSDAQ). 2023-01-25 호가 통일 이후 호가 판정에는 쓰이지 않는다(engine/pricing.mjs).
           // build-plan 이 후보에 심어 두었다(scripts/build-plan.mjs:417). 지어내지 않는 원칙은 유지 —
           // c.market 이 없으면 undefined 를 그대로 넣는다(mirror가 str() 로 null 정규화).
           market: c.market,
@@ -1122,11 +1121,12 @@ async function tick() {
           //   않는다(§②-2). 매칭돼 체결이 확정되면 `buyFillsToNotify` 가 "매수 체결" 을 알리고(후보 CX),
           //   상한 만료는 `unconfirmedTimeoutMessage` 가 알린다.
           log(
-            `[${c.ticker}] 진입 주문 타임아웃 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록`,
+            `[${c.ticker}] 진입 주문 타임아웃 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`,
           )
           continue
         }
-        log(`[${c.ticker}] 진입 주문 전송 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price})`)
+        // DP R4 — 호가 정렬이 일어났으면 같은 줄에 원래 값을 병기한다(주문 1건당 1줄 · 텔레그램 0).
+        log(`[${c.ticker}] 진입 주문 전송 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price})${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`)
         // 주문 시점 알림 — 제목은 "매수 주문"이다(후보 CX). 체결은 resolve 사이클의 buyFillMessage 가 따로 알린다.
         notifySafe(
           buyMessage({
@@ -1617,12 +1617,12 @@ async function executeSellSignal(sig, positionsData, ctx) {
       // 확정 알림은 공통 경로(resolvePendingOrders 의 sellFillsToNotify · 후보 DA)가 내고, 주문 알림이 없었으므로
       // 그 통에 사유 줄을 싣는다(unconfirmed).
       log(
-        `[${sig.ticker}] 매도 주문 타임아웃 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})`,
+        `[${sig.ticker}] 매도 주문 타임아웃 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`,
       )
       return true // pending 등록 성공. 다음 tick 이 hasPendingOrder 로 스킵.
     }
     log(
-      `[${sig.ticker}] 매도 주문 전송 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}`,
+      `[${sig.ticker}] 매도 주문 전송 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) reason=${sig.reason}${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`,
     )
     // 주문 시점 알림(후보 DA) — 체결가·실현손익은 모른다(시장가는 주문 뒤에 정해진다). 추정값을 싣지 않는다 —
     // 확정 알림은 resolvePendingOrders 의 sellFillsToNotify 가 실체결가로 낸다(2026-10-27 81,700 표시 ↔ 81,400 체결).
@@ -2365,6 +2365,9 @@ export function eodExitLabel(reason) {
   if (reason === 'CORE_REBALANCE_OUT') return '🔵 월간 보유 리밸런싱 탈락 청산'
   // 후보 Y-2 — 국면 배율 축소(DN-3 C-3 에서 제거 · 새 예약 0). 배포 전 옛 빌드가 심은 예약 잔여의 라벨로만 남는다(REASON 무변경 · AB).
   if (reason === 'CORE_REGIME_SHRINK') return '🔵 월간 보유 국면 축소 청산'
+  // DN-8 — 주도주 L1 이 주간 판정 상위 5 밖으로 나갔다(장후 재배치가 예약 · 단기 매매 몫 L1 키만). REASON 은 EOD_LIQUIDATE 그대로(AB) ·
+  //   ⛔ 옛 CORE_REBALANCE_OUT 를 재사용하지 마라(대상·키가 다르다).
+  if (reason === 'L1_ROTATION_OUT') return '🔵 주도주 주간 교체 청산'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
 }
 

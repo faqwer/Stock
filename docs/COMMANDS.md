@@ -20,6 +20,7 @@ node --env-file=.env engine/daemon.mjs --dry-run
 #    아래는 **수동·복구용**이다 — GUI 가 꺼져 있었거나 자동 패스가 실패한 날에 쓴다.
 #    자동 패스는 `--force` 를 쓰지 않는다. 같은 날 다시 돌리려면 GUI 재배치 버튼이 소유자다.
 node --env-file=.env scripts/settle-day.mjs --dry-run
+node --env-file=.env scripts/leader-l1.mjs            # DN-8 주도주 L1 — 정산 다음 · 재배치 **앞**(재배치가 판정 파일을 읽는다) · 드라이런 축 없음 · KIS 0
 node --env-file=.env scripts/rollover-lines.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만, 저장 안 함
 # core-monthly 는 드라이런 축이 없다 — 팩터 스냅샷은 시장 사실이라 파티션이 갈리지 않는다
@@ -36,6 +37,13 @@ node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종
 # 섹터 지도(후보 DK · GUI·웹 섹터 탭 원천 · state/sector-map.json) — 전 거래일 지도 하루 1장 · KRX Open API · KIS 0건.
 #   GUI 아침 트리거가 돌린다(1단계 시각부터 · 미게시면 10분 뒤 재시도). 수동 복구:
 node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY · 필수 — 월간 보유 시가총액 · 섹터 지도) · 대상일 지도가 이미 있으면 0건(ALREADY) · 인자 없음
+
+# 주도주 L1 (DN-8 · 장후 · settle-day → leader-l1 → rollover-lines → core-monthly · GUI 장후 패스가 자동으로 부른다)
+#   KRX 스냅샷 갭 채우기(두 시장 · 316 거래일 · cache/krx-daily/) → 판정일(주 마지막 거래일)이면 cache/leader-l1/judgment-<체결일>.json
+#   → 중단 기준 감시(알림만). 결과 줄은 stdout `LEADER_L1_LINE …` · 키 미설정 = 줄 1개 + exit 0(기동 게이트 아님) · KIS 0건.
+#   ⚠️ 첫 실행(배포 직후)은 백필 ≈632호출(KRX 무료 · 하루 한도 10,000 안 · 최대 25분) — 장후 패스가 하거나 아래를 수동 1회.
+#   중단돼도 받은 스냅샷은 남고 다음 실행이 잇는다. 사용자가 GUI 매핑 3국면에 L1 을 넣어야 다음 판정일부터 편입한다.
+node --env-file=.env scripts/leader-l1.mjs
 
 # 월간 코어 편성 (스펙 ③ §7.2.A · 장후 · rollover-lines **다음**)
 #   발동 조건을 스스로 판정한다 — 매 거래일 걸어도 되고, 아니면 즉시 no-op 으로 끝난다.
@@ -87,7 +95,7 @@ node scripts/seed-strategies.mjs
 #   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요 · 건수는 2026-09-30 실측)
-node scripts/test-gate.mjs                # 1130건(2026-11-08 · DN-3 C-3 · Linux 는 O-3 1건 ❌ 이 기준선). 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 1147건(2026-11-09 · DN-8 · Linux 는 O-3 1건 ❌ 이 기준선). 선행: npm --prefix gui run build:main
                                           #   Node 하한 22.13+/23.2+ (G-AT1 ⓓ 가 node:module.stripTypeScriptTypes 를 쓴다)
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
                                           #   ⚠️ Linux(클라우드 컨테이너)에서는 O-3 "손자도 남지 않는다" 1건이 항상 ❌ — 환경 차이(아래 CLAUDE.md 함정) · 그 1건만이면 기준선이다

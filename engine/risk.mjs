@@ -8,6 +8,8 @@
 
 // 몫의 정의는 한 벌이다(BY R3) — 순수 함수라 I/O 를 들여오지 않는다.
 import { positionBucket, strategyCapacity, strategyHeldCount } from './state.mjs'
+// DP — 지정가 호가 정렬의 원천(순수 → 순수). 신호 가격이 곧 KIS 전송가여야 미확정 매칭(executor)이 맞는다.
+import { ceilToTick, floorToTick } from './pricing.mjs'
 
 /**
  * 매수 금액에 얹는 현금 여유분(수수료·호가 반올림). apply-plan의 예산 축소와
@@ -220,20 +222,24 @@ export function evaluateHolding(position, price) {
   }
 
   // 3) 2차 익절 — 잔량 전량 매도
+  // DP R2-3 — 지정가가 정렬 불가(0·NaN 등)면 `sell()` 이 null 이다. 그때는 patch 도 내지 않는다:
+  //   filled 를 찍으면 주문 없이 익절 단계가 소멸하고(그 뒤 영원히 익절 0), 주문을 내면 KIS 거부로
+  //   매도 실패 스트릭만 쌓여 손절 억제 문턱을 낮춘다. 손절·트레일링보다 뒤의 일이라 우선순위 불변(R6).
   const tp2 = position.takeProfit?.[1]
   if (tp2 && !tp2.filled && price >= tp2.price) {
-    const patch = withTakeProfitFilled(position, 1)
-    return { signal: sell(position, position.qty, false, REASON.TAKE_PROFIT_2, tp2.price), patch }
+    const signal = sell(position, position.qty, false, REASON.TAKE_PROFIT_2, tp2.price)
+    if (signal) return { signal, patch: withTakeProfitFilled(position, 1) }
   }
 
   // 4) 1차 익절 — 지정 비율 매도 + 트레일링 활성화
   const tp1 = position.takeProfit?.[0]
   if (tp1 && !tp1.filled && price >= tp1.price) {
     const sellQty = Math.floor(position.qty * (tp1.sellPctOfPosition / 100))
-    if (sellQty > 0) {
+    const signal = sellQty > 0 ? sell(position, sellQty, false, REASON.TAKE_PROFIT_1, tp1.price) : null
+    if (signal) {
       const patch = withTakeProfitFilled(position, 0)
       if (ts && !ts.active) patch.trailingStop = { ...ts, active: true, peakPrice: price }
-      return { signal: sell(position, sellQty, false, REASON.TAKE_PROFIT_1, tp1.price), patch }
+      return { signal, patch }
     }
   }
 
@@ -417,7 +423,22 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
   else if (entry.mode === 'BREAKOUT') triggered = price >= (entry.triggerPrice ?? split1.price)
   if (!triggered) return null
 
-  const orderPrice = entry.mode === 'MARKET_OPEN' ? price : split1.price
+  // DP R3 — 지정가는 호가 격자에 맞춰 보낸다(트리거 판정은 위에서 원래 값으로 끝났다). 방향은 즉시 체결
+  //   가능한 쪽: 돌파는 올림(현재가 ≥ trigger ⇒ 현재가 ≥ ceil · ⑤ §8.2 진입 기준가 올림과 같은 결) · 눌림은
+  //   내림(현재가 ≤ split ⇒ 현재가 ≤ floor). 정렬 불가 값이면 진입하지 않는다 — 비적합가는 KIS 거부 →
+  //   관심 tick 마다 재주문 루프였다.
+  //   창 재검사: 위의 min/maxPrice 검사는 **현재가**만 잰다. 정례 계획(triggerPrice == splits[0].price)이면
+  //   현재가가 격자 위라 정렬가도 창 안에 있지만, 트리거와 split 이 다른 계획(LLM·손편집)에서는 돌파 올림이
+  //   maxPrice 를 넘거나 눌림 내림이 minPrice 아래로 갈 수 있다(예: trigger 49,000 · split 50,020 →
+  //   50,100 올림 > maxPrice 50,050). 그 tick 은 진입하지 않는다 — 정렬 불가와 같은 처리(상태 변경·래치 없음).
+  let orderPrice = price
+  if (entry.mode !== 'MARKET_OPEN') {
+    orderPrice = entry.mode === 'LIMIT_ON_DIP' ? floorToTick(split1.price, candidate.market) : ceilToTick(split1.price, candidate.market)
+    if (!isPositiveFinite(orderPrice)) return null
+    if (Number.isFinite(entry.maxPrice) && orderPrice > entry.maxPrice) return null
+    if (Number.isFinite(entry.minPrice) && orderPrice < entry.minPrice) return null
+  }
+  // 수량은 정렬된 가격으로 — 실제 전송가 기준이어야 현금 게이트·예산이 맞는다(재조정 매수는 수량 불변).
   const qty = rebalanceQty ?? Math.floor((candidate.budgetKRW * (split1.pctOfBudget / 100)) / orderPrice)
   if (!(qty > 0)) return null // NaN도 걸러낸다 (qty <= 0 은 NaN을 통과시킨다)
 
@@ -427,7 +448,9 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
     side: 'buy',
     qty,
     market: entry.mode === 'MARKET_OPEN',
-    price: entry.mode === 'MARKET_OPEN' ? null : split1.price,
+    price: entry.mode === 'MARKET_OPEN' ? null : orderPrice,
+    // DP R4 — 기록 전용(데몬 주문 로그 1줄). 판정·executor·trades 스키마는 읽지 않는다 · 같으면 키 없음.
+    ...(entry.mode !== 'MARKET_OPEN' && orderPrice !== split1.price ? { unalignedPrice: split1.price } : {}),
     reason: REASON.PLAN_ENTRY_1,
     strategyTag: candidate.strategyTag,
     // 기록 전용(후보 CY) — 주문 이력에 전략 이름·종목명을 남긴다. 판정에는 쓰지 않는다 · 없으면 null.
@@ -459,14 +482,24 @@ export function evaluateCoreRebalanceSell(position, item) {
 
 // ---------- helpers ----------
 
+// 지정가(`market === false` = 익절)는 호가 올림으로 정렬해 보낸다(DP R2). 현재가 ≥ tp ⇒ 현재가 ≥ ceil(tp) 라
+// 트리거된 순간 즉시 체결 가능하다. 정렬 불가(0·NaN 등)면 null — 호출부가 그 익절 단계를 소비하지 않는다.
+// 시장가 경로(손절·트레일링·일일손실·EOD·재조정)는 정렬 함수를 부르지 않는다(I1).
 function sell(position, qty, market, reason, price = null) {
+  let aligned = null
+  if (!market) {
+    aligned = ceilToTick(price, position.market)
+    if (!isPositiveFinite(aligned)) return null
+  }
   return {
     type: reason,
     ticker: position.ticker,
     side: 'sell',
     qty,
     market,
-    price: market ? null : price,
+    price: market ? null : aligned,
+    // DP R4 — 기록 전용(데몬 주문 로그 1줄) · 같으면 키 없음.
+    ...(!market && aligned !== price ? { unalignedPrice: price } : {}),
     reason,
     strategyTag: position.strategyTag,
     // 기록 전용(후보 CY) — 진입 당시 전략(포지션의 snake `strategy_key` · §5.2.1)·종목명. 없으면 null.

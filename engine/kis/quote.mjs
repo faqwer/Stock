@@ -48,7 +48,7 @@ function statusOf(o) {
     cautionIssue: yn(o.invt_caful_yn), // 투자유의
     shortOverheat: yn(o.short_over_yn), // 단기과열
     marketCapKRW: cap != null ? cap * 100_000_000 : null, // hts_avls는 억원 단위
-    // 대표시장. 호가단위 판정용 — 후보 파일의 `market` 라벨을 믿지 않기 위한 교차검증 원천이다.
+    // 대표시장. 시장 라벨 원천(호가 표는 2023-01 개편 후 두 시장 동일) — 후보 파일의 `market` 라벨을 믿지 않기 위한 교차검증 원천이다.
     // 2026-08-06 실측: KOSPI 종목 'KOSPI200'·'KOSPI', KOSDAQ 종목 'KOSDAQ'·'KSQ150'.
     marketName: typeof o.rprs_mrkt_kor_name === 'string' && o.rprs_mrkt_kor_name ? o.rprs_mrkt_kor_name : null,
   }

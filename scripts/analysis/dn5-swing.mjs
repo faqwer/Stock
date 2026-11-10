@@ -69,20 +69,12 @@ const weekKey = (ymd) => {
 /** KIS KOSPI 마스터 → ticker → 업종 코드(중분류 우선 · 규칙 원천 `scripts/sectorCode.mjs` 1벌 — ⛔ sector-map.mjs import 금지 · G-DK8). */
 export async function loadSectors(path) {
   const { MASTER_PART2_LEN, unzipFirstEntry } = await import('../core-monthly.mjs')
-  const { krxSectorCode } = await import('../sectorCode.mjs')
+  const { masterSectorMap } = await import('../sectorCode.mjs')
   const raw = readFileSync(path)
   // `.mst` 원본 또는 core-monthly 가 받아 두는 `cache/master/kospi_code.mst.zip`(읽기만)
   const text = new TextDecoder('euc-kr').decode(/\.zip$/i.test(path) ? unzipFirstEntry(raw) : raw)
-  const m = new Map()
-  for (const row of text.split(/\r?\n/)) {
-    if (row.length <= MASTER_PART2_LEN) continue
-    const p2 = row.slice(-MASTER_PART2_LEN)
-    const ticker = row.slice(0, row.length - MASTER_PART2_LEN).slice(0, 9).trim()
-    if (!/^\d{6}$/.test(ticker)) continue
-    const code = krxSectorCode(p2.slice(3, 7), p2.slice(7, 11))
-    if (code) m.set(ticker, code)
-  }
-  return m
+  // 판독 본문은 DN-8 이 `scripts/sectorCode.mjs::masterSectorMap` 으로 옮겼다(운영 `LEAD_ON` 과 같은 1벌).
+  return masterSectorMap(text, MASTER_PART2_LEN)
 }
 
 // ── 시뮬레이터 ──────────────────────────────────────────────────────────────

@@ -21,6 +21,10 @@ import {
   DOWNTREND_EXCEPTION_DAILY_LOSS_PCT,
   DOWNTREND_EXCEPTION_EXPOSURE_PCT,
   DOWNTREND_EXCEPTION_MAX_POSITIONS,
+  LEADER_L1_KEY,
+  LEADER_L1_STOP_TEXT,
+  LEADER_L1_TP_TEXT,
+  LEADER_L1_TRAIL_TEXT,
   signedPct,
   type RuleRow,
 } from '../lib/operatingRules'
@@ -193,18 +197,30 @@ function RuleBodyView({ row }: { row: RuleRow }) {
 }
 
 function StrategyParams({ s }: { s: Extract<RuleRow['body'], { kind: 'strategy' }>['strategy'] }) {
+  // DN-8 — 주도주 L1 은 % 4값이 DB 자리표시라 말하지 않는다(손절 = ATR 고정 · 익절·트레일링 없음). 표시 전용 분기.
+  const isL1 = s.strategy_key === LEADER_L1_KEY
   return (
     <div className={styles.params}>
       <Param label="전략 정원" value={`${s.max_positions}종목`} />
       <Param label="종목당 비중" value={`${s.position_size_pct}%`} />
-      <Param label="손절" value={signedPct(s.stop_loss_pct)} tone="down" />
-      <Param label="1차 익절" value={signedPct(s.take_profit_1_pct)} tone="up" />
-      <Param
-        label="2차 익절"
-        value={s.take_profit_2_pct == null ? '없음' : signedPct(s.take_profit_2_pct)}
-        tone={s.take_profit_2_pct == null ? undefined : 'up'}
-      />
-      <Param label="트레일링 스탑" value={`${s.trailing_stop_pct}%`} />
+      {isL1 ? (
+        <>
+          <Param label="손절" value={LEADER_L1_STOP_TEXT} tone="down" />
+          <Param label="익절" value={LEADER_L1_TP_TEXT} />
+          <Param label="트레일링 스탑" value={LEADER_L1_TRAIL_TEXT} />
+        </>
+      ) : (
+        <>
+          <Param label="손절" value={signedPct(s.stop_loss_pct)} tone="down" />
+          <Param label="1차 익절" value={signedPct(s.take_profit_1_pct)} tone="up" />
+          <Param
+            label="2차 익절"
+            value={s.take_profit_2_pct == null ? '없음' : signedPct(s.take_profit_2_pct)}
+            tone={s.take_profit_2_pct == null ? undefined : 'up'}
+          />
+          <Param label="트레일링 스탑" value={`${s.trailing_stop_pct}%`} />
+        </>
+      )}
       <Param label="일일 손실 한도" value={signedPct(s.max_daily_loss_pct)} tone="down" />
       <Param
         label="신규 진입"

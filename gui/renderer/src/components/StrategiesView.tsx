@@ -7,6 +7,10 @@ import {
   DOWNTREND_EXCEPTION_DAILY_LOSS_PCT,
   DOWNTREND_EXCEPTION_EXPOSURE_PCT,
   DOWNTREND_EXCEPTION_MAX_POSITIONS,
+  LEADER_L1_KEY,
+  LEADER_L1_STOP_TEXT,
+  LEADER_L1_TP_TEXT,
+  LEADER_L1_TRAIL_TEXT,
 } from '../shared/lib/operatingRules'
 import styles from './StrategiesView.module.css'
 
@@ -51,6 +55,9 @@ interface Props {
 const ALLOWED_REGIME_OPTIONS = ['UPTREND', 'SIDEWAYS', 'CORRECTION'] as const
 
 const CORE_STRATEGY_KEY = 'core-monthly-factor'
+
+/** DN-8 — 주도주 L1 편집기에서 숨기는 필드(판정에 쓰이지 않는 자리표시 % 4값). */
+const L1_HIDDEN_FIELDS: readonly string[] = ['stop_loss_pct', 'take_profit_1_pct', 'take_profit_2_pct', 'trailing_stop_pct']
 
 // ── 하락장 매핑 어긋남 경고 문구 (`CN-4` R12-4 · G-CN17 이 값을 잰다) ──
 const DT_MISMATCH_TEXT = '하락장 매핑과 사용 여부가 어긋납니다 — 저장하면 맞춰집니다(지금은 꺼짐으로 동작)'
@@ -1191,6 +1198,8 @@ export default function StrategiesView({ strategies }: Props) {
             // 월간 보유 행의 정원·비중·익절·트레일은 자리표시값이다 — 위 월간 보유 카드와 같은 파생을 쓴다(후보 CF).
             // 일한도도 엔진이 읽지 않는다 — `resolveActiveStrategies` 가 이 키를 빼고 활성 단기 전략 중 가장 엄격한 값을 쓴다.
             const isCore = s.strategy_key === CORE_STRATEGY_KEY
+            // DN-8 — 주도주 L1: % 4값은 DB 자리표시라 말하지 않는다(손절 ATR 고정 · 익절 없음 · 트레일링 없음). 표시 전용.
+            const isL1 = s.strategy_key === LEADER_L1_KEY
             return (
             <div key={s.strategy_key} className={styles.card}>
               <div className={styles.cardHead}>
@@ -1207,6 +1216,7 @@ export default function StrategiesView({ strategies }: Props) {
                   {s.strategy_key === CORE_STRATEGY_KEY && (
                     <span className={`${styles.badge} ${styles.badgeCore}`}>월간 보유</span>
                   )}
+                  {isL1 && <span className={`${styles.badge} ${styles.badgeCore}`}>주도주 L1</span>}
                   {s.allowed_regimes.includes('DOWNTREND') && (
                     <span className={`${styles.badge} ${styles.badgeCore}`}>하락장 전용</span>
                   )}
@@ -1253,19 +1263,19 @@ export default function StrategiesView({ strategies }: Props) {
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>손절</span>
-                  {s.stop_loss_pct}%
+                  {isL1 ? LEADER_L1_STOP_TEXT : `${s.stop_loss_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>1익절</span>
-                  {isCore ? '없음' : `${s.take_profit_1_pct}%`}
+                  {isL1 ? LEADER_L1_TP_TEXT : isCore ? '없음' : `${s.take_profit_1_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>2익절</span>
-                  {isCore ? '없음' : s.take_profit_2_pct == null ? '—' : `${s.take_profit_2_pct}%`}
+                  {isL1 || isCore ? '없음' : s.take_profit_2_pct == null ? '—' : `${s.take_profit_2_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>트레일</span>
-                  {isCore ? '없음' : `${s.trailing_stop_pct}%`}
+                  {isL1 ? LEADER_L1_TRAIL_TEXT : isCore ? '없음' : `${s.trailing_stop_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>일한도</span>
@@ -1339,7 +1349,11 @@ export default function StrategiesView({ strategies }: Props) {
                 ['trailing_stop_pct', '트레일링(%)', '양수'],
                 ['max_daily_loss_pct', '일일 손실 한도(%)', '음수 (예: -5)'],
               ] as const
-            ).map(([key, label, baseHint]) => {
+            )
+              // DN-8 — 주도주 L1 은 % 4필드(손절·1차·2차 익절·트레일링)를 숨긴다. 숨긴 값은 draft 에 그대로 남아
+              // 페이로드가 불변이다(DB 자리표시값 · 판정에 쓰이지 않는다).
+              .filter(([key]) => editKey !== LEADER_L1_KEY || !L1_HIDDEN_FIELDS.includes(key))
+              .map(([key, label, baseHint]) => {
               // 하락장 전용 전략의 정원은 1~2 만 저장된다(CN R11 · main 이 거부 · clamp 없음).
               const hint = key === 'max_positions' && draft.allowed_regimes.includes('DOWNTREND') ? `정수 · 1~${DOWNTREND_EXCEPTION_MAX_POSITIONS}` : baseHint
               return (
@@ -1359,6 +1373,12 @@ export default function StrategiesView({ strategies }: Props) {
               </div>
               )
             })}
+            {editKey === LEADER_L1_KEY && (
+              <p className={styles.sectionNote}>
+                손절 {LEADER_L1_STOP_TEXT} · 익절 {LEADER_L1_TP_TEXT} · 트레일링 {LEADER_L1_TRAIL_TEXT} — 이 전략의 선은
+                편입일 시가와 ATR 로 정해지고 이 화면에서 바꾸지 않습니다.
+              </p>
+            )}
 
             <div className={styles.field}>
               <span className={styles.label}>허용 국면</span>

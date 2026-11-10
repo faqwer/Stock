@@ -46,6 +46,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 8. **수량** — `floor(budgetKRW / 진입가)`. 0주면 제외.
 9. **자금 구조 (스펙 ②)** — 계획 최상위에 **`capitalPlan`과 `warnings`가 필수**이고, 각 후보에 **`capitalBucket`과 `strategyKey`가 필수**다. 빠뜨리면 `apply-plan.mjs`가 계획 **전체를 거부**한다.
    - `candidates[i].capitalBucket` — **네가 직접 만든 후보는 전부 `"satellite"` 다.** 월간 보유(`"core"`)는 `scripts/build-plan.mjs` 만 편성한다(DN-3 — KOSPI 시총 상위 N · 시총가중 · 전 종목 재조정). 초안에 코어 후보·`coreRebalance` 가 있으면 **그 원소와 최상위 `coreScoring`·`coreRebalance` 블록을 값 그대로 복사**한다(숫자 하나도 고치지 않는다). **코어 후보를 네가 새로 만들거나 고치지 않는다** — 코어 후보는 `rebalance`(계획 당시 보유→목표 수량)와 `coreRebalance.items` 의 짝이 필수이고 `apply-plan.mjs` 가 비중·목표 수량을 시총 스냅샷에서 다시 계산해 대조한다. **옛 형식(예산 기반) 코어 후보나 어긋난 값이 하나라도 있으면 계획 전체가 거부된다.**
+   - **빈 `takeProfit`(익절 없음)은 `core` 와 주도주 L1 단기 몫 후보(`strategyKey: "leader-52w-weekly"` · `apply-plan` 판정 파일 대조 통과분)만 허용된다**(DN-8 Q9 ⓐ — L1 은 주간 교체 매도가 청산을 대신한다 · `riskReward` 면제도 같다). 초안에 L1 후보가 있으면 **값 그대로 복사**한다 — L1 후보를 네가 만들거나 고치지 않는다(`apply-plan.mjs` 가 `cache/leader-l1/judgment-<오늘>.json` 의 순위·ATR·시가로 손절·하한·상한을 다시 내 대조한다 · 어긋나면 계획 전체 거부). 네가 만든 단기 매매 후보는 익절 1개 이상·`riskReward` 필수 그대로다.
    - `candidates[i].strategyKey` — **`state/settings.json`의 국면 배열 `<regime>_strategy_keys`(예: `uptrend_strategy_keys`)를 쓴다. 배열 순서가 곧 우선순위다.** 옛 단수 컬럼(`uptrend_strategy_key`)은 폐기 유예 중이니 **배열이 있으면 배열이 이긴다**(배열이 없을 때만 단수 값을 원소 1개짜리 배열로 본다).
      - **배정 규칙 — 종목 하나씩, 배열 순서대로, 전략별 정원만큼:**
        1. 후보를 **입력 순서 그대로** 훑는다. 재정렬하지 않는다.
@@ -74,11 +75,10 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
      - **`regimeSatelliteCapKRW`를 총자산으로 하드코딩하지 마라** — 위 산식과 어긋나면 `apply-plan.mjs`가 거부한다. `E = 100`일 때만 결과가 총자산과 같아진다.
      이때 `warnings`는 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`)만 허용된다** — 새 코드를 지어내면 거부된다. 뒤 3종은 `build-plan.mjs`가 채우는 값이라 **네가 직접 만들 일은 없다.**
 
-호가단위(국내, 2023-01 KRX 개편). **5만원 위는 시장이 갈린다** — KOSDAQ 기준으로 KOSPI 고가주를 계산하면 호가 비적합가가 되어 **KIS가 주문을 거부한다**:
+호가단위(국내, 2023-01-25 KRX 개편 — **KOSPI·KOSDAQ 동일 표**. 2026-11-10 KRX 일별 체결가로 실측 확인). 호가 비적합가는 **KIS가 주문을 거부한다**:
 
-- 공통: 2천원 미만 1원 / 5천원 미만 5원 / 2만원 미만 10원 / 5만원 미만 50원
-- **KOSDAQ**: 5만원 이상 100원 (고정)
-- **KOSPI**: 20만원 미만 100원 / 50만원 미만 **500원** / 50만원 이상 **1,000원**
+- 2천원 미만 1원 / 5천원 미만 5원 / 2만원 미만 10원 / 5만원 미만 50원
+- 20만원 미만 100원 / 50만원 미만 **500원** / 50만원 이상 **1,000원**
 
 **손절선은 내림, 익절선은 올림** — 반대로 하면 체결이 안 된다.
 

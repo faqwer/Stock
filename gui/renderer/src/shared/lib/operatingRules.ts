@@ -205,6 +205,16 @@ export const DOWNTREND_EXCEPTION_EXPOSURE_PCT = 20
 /** 일일 손실 한도 바닥(%) — 원천 `regime.mjs::paramsFor('DOWNTREND').maxDailyLossPct`(G-CN13 이 일치를 잰다). */
 export const DOWNTREND_EXCEPTION_DAILY_LOSS_PCT = -2
 
+/**
+ * 주도주 L1 전략 키 — **표시 전용 사본**(`DN-8` · 원천 `engine/leaderL1.mjs::LEADER_L1_KEY` · `G-L1-16` 이 일치를 잰다).
+ * L1 의 손절·익절·트레일링 %는 DB 자리표시값이고 판정에 쓰이지 않는다(손절 = 2×ATR(20) 고정 · 익절·트레일링 없음) —
+ * 카드는 그 % 대신 아래 문구를 쓴다. ⛔ 판정 로직(손절 예외 등)에 이 키를 쓰지 마라 — 표시만이다.
+ */
+export const LEADER_L1_KEY = 'leader-52w-weekly'
+export const LEADER_L1_STOP_TEXT = '2×ATR(20) 고정'
+export const LEADER_L1_TP_TEXT = '없음 · 주간 교체'
+export const LEADER_L1_TRAIL_TEXT = '없음'
+
 export type DowntrendState = 'on' | 'off' | 'none' | null
 
 /**
