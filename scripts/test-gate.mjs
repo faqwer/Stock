@@ -33661,7 +33661,9 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
     assert.equal(a.signal.price, 213_500, 'ⓐ 익절 지정가가 호가 올림이 아니다')
     assert.equal(a.signal.unalignedPrice, 213_400, 'ⓐ 정렬 전 가격 기록이 없다')
     assert.equal(a.signal.market, false)
-    assert.equal(a.patch?.takeProfit?.[0]?.filled, true, 'ⓐ 정상 익절의 patch 가 사라졌다')
+    // G-DQ5 — 단계 소비는 전송 수락 뒤 병합되는 sentPatch 로 옮겨졌다(대상만 이동 · 완화 금지).
+    assert.equal(a.sentPatch?.takeProfit?.[0]?.filled, true, 'ⓐ 정상 익절의 sentPatch 가 사라졌다')
+    assert.equal('takeProfit' in (a.patch ?? {}), false, 'ⓐ 익절 filled 가 즉시 병합 patch 에 남았다(DQ — 선반영)')
     // ⓑ 2차 익절
     const tp1Filled = [{ price: 213_400, sellPctOfPosition: 50, filled: true }, { price: 221_300, sellPctOfPosition: 100, filled: false }]
     const b = R.evaluateHolding(kq({ takeProfit: tp1Filled }), 221_500)
@@ -33680,7 +33682,8 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
         [{ price: bad, sellPctOfPosition: 50, filled: false }, { price: bad, sellPctOfPosition: 100, filled: false }],
       ]) {
         const d = R.evaluateHolding(kq({ takeProfit: tps }), 205_000)
-        assert.deepEqual(d, { signal: null, patch: null }, `ⓓ 익절가 ${bad} 인데 단계를 소비했다: ${JSON.stringify(d)}`)
+        assert.deepEqual(d, { signal: null, patch: null, sentPatch: null }, `ⓓ 익절가 ${bad} 인데 단계를 소비했다: ${JSON.stringify(d)}`)
+        assert.equal(d.sentPatch, null, `ⓓ 익절가 ${bad} 인데 sentPatch 가 있다(G-DQ1)`)
         const s = R.evaluateHolding(kq({ takeProfit: tps }), 198_000)
         assert.equal(s.signal?.reason, R.REASON.STOP_LOSS, 'ⓓ 손절이 사라졌다')
         assert.equal(s.signal.market, true)
@@ -33937,8 +33940,8 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
       ['ⓐ sell() 정렬 제거', '    price: market ? null : aligned,\n', '    price: market ? null : price,\n', dp1],
       ['ⓑ 익절 올림 → 내림', '    aligned = ceilToTick(price, position.market)\n', '    aligned = floorToTick(price, position.market)\n', dp1],
       ['ⓒ 눌림 내림 → 올림', "entry.mode === 'LIMIT_ON_DIP' ? floorToTick(split1.price, candidate.market) :", "entry.mode === 'LIMIT_ON_DIP' ? ceilToTick(split1.price, candidate.market) :", dp2],
-      ['ⓓ1 1차 익절 null 진행 제거', '    if (signal) {\n      const patch = withTakeProfitFilled(position, 0)\n', '    {\n      const patch = withTakeProfitFilled(position, 0)\n', dp1],
-      ['ⓓ2 2차 익절 null 진행 제거', '    if (signal) return { signal, patch: withTakeProfitFilled(position, 1) }\n', '    return { signal, patch: withTakeProfitFilled(position, 1) }\n', dp1],
+      ['ⓓ1 1차 익절 null 진행 제거', '    if (signal) {\n      const patch = ts && !ts.active ?', '    {\n      const patch = ts && !ts.active ?', dp1],
+      ['ⓓ2 2차 익절 null 진행 제거', '    if (signal) return { signal, patch: null, sentPatch: withTakeProfitFilled(position, 1) }\n', '    return { signal, patch: null, sentPatch: withTakeProfitFilled(position, 1) }\n', dp1],
       ['ⓔ 돌파 올림 → 내림', ": ceilToTick(split1.price, candidate.market)\n", ": floorToTick(split1.price, candidate.market)\n", dp1],
       ['ⓕ 수량을 정렬 전 split1.price 로 계산', "(split1.pctOfBudget / 100)) / orderPrice)", "(split1.pctOfBudget / 100)) / split1.price)", dp1],
       ['ⓖ1 정렬가 maxPrice 재검사 제거', '    if (Number.isFinite(entry.maxPrice) && orderPrice > entry.maxPrice) return null\n', '', dp1],
@@ -33950,6 +33953,312 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
       assert.equal(riskSrc.split(from).length, 2, `역주입 "${label}" 앵커를 찾지 못했거나 유일하지 않다(engine/risk.mjs)`)
       assert.notEqual(run(riskSrc.replace(from, to), label, fn), 0, `역주입 "${label}" 을 게이트가 못 잡았다`)
     }
+  })
+}
+
+// ── DQ — 익절 `filled` 를 전송 수락 뒤에만 기록 (docs/WORK-2026-11-11-dq-tp-filled-commit-spec.md §6) ──
+console.log('\n후보 DQ — 익절 filled 전송 수락 뒤 기록 · 익절 재시도 상한 · 손절 억제 스트릭 분리 · 접수 불명 (G-DQ1~G-DQ7)')
+{
+  // 단언 본체는 자기완결(인자만 사용) — 본 게이트와 역주입 자식이 같은 함수를 돈다(G-DQ6).
+  const dq1 = ({ assert, R }) => {
+    const base = (over = {}) => ({
+      ticker: '900011', name: 'DQ픽스처', market: 'KOSPI', qty: 10, avgPrice: 80_000, capitalBucket: 'satellite',
+      strategy_key: 'dq-test', stopLoss: { price: 77_000 },
+      takeProfit: [{ price: 84_800, sellPctOfPosition: 50, filled: false }, { price: 88_000, sellPctOfPosition: 100, filled: false }],
+      trailingStop: { active: false, trailPct: 3, peakPrice: null },
+      ...over,
+    })
+    const ev = (pos, price) => {
+      const before = structuredClone(pos)
+      const r = R.evaluateHolding(pos, price)
+      assert.deepEqual(pos, before, `ⓗ 입력 포지션이 변형됐다(현재가 ${price})`)
+      assert.deepEqual(Object.keys(r), ['signal', 'patch', 'sentPatch'], `반환 키가 3키가 아니다: ${Object.keys(r)}`)
+      return r
+    }
+    // ⓐ 1차 익절 — 트레일링 활성은 즉시 patch · filled 는 sentPatch 로만
+    const a = ev(base(), 84_800)
+    assert.equal(a.signal?.reason, R.REASON.TAKE_PROFIT_1, 'ⓐ 1차 익절이 아니다')
+    assert.ok(a.patch && typeof a.patch === 'object', 'ⓐ 트레일링 활성 patch 가 없다')
+    assert.deepEqual(Object.keys(a.patch), ['trailingStop'], `ⓐ patch 키 집합이 trailingStop 하나가 아니다: ${Object.keys(a.patch)}`)
+    assert.equal(a.patch.trailingStop.active, true)
+    assert.equal(a.patch.trailingStop.peakPrice, 84_800)
+    assert.equal('takeProfit' in a.patch, false, 'ⓐ filled 가 즉시 병합 patch 에 있다 — 선반영')
+    assert.equal(a.sentPatch?.takeProfit?.[0]?.filled, true, 'ⓐ sentPatch 가 1차를 소비하지 않는다')
+    assert.equal(a.sentPatch.takeProfit[1].filled, false, 'ⓐ sentPatch 가 2차까지 소비했다')
+    // ⓑ 트레일링 이미 활성(peak 아래 · 발동가 위) — patch 는 null(빈 객체 금지)
+    const b = ev(base({ trailingStop: { active: true, trailPct: 3, peakPrice: 85_000 } }), 84_900)
+    assert.equal(b.signal?.reason, R.REASON.TAKE_PROFIT_1, 'ⓑ 1차 익절이 아니다')
+    assert.equal(b.patch, null, 'ⓑ patch 가 null 이 아니다')
+    assert.equal(b.sentPatch?.takeProfit?.[0]?.filled, true)
+    // ⓒ 2차 익절
+    const tp1Filled = [{ price: 84_800, sellPctOfPosition: 50, filled: true }, { price: 88_000, sellPctOfPosition: 100, filled: false }]
+    const c = ev(base({ takeProfit: tp1Filled }), 88_000)
+    assert.equal(c.signal?.reason, R.REASON.TAKE_PROFIT_2, 'ⓒ 2차 익절이 아니다')
+    assert.equal(c.patch, null, 'ⓒ 2차 익절 patch 가 null 이 아니다')
+    assert.equal(c.sentPatch?.takeProfit?.[1]?.filled, true, 'ⓒ sentPatch 가 2차를 소비하지 않는다')
+    // ⓓ 손절 — sentPatch 없음
+    const d = ev(base(), 77_000)
+    assert.equal(d.signal?.reason, R.REASON.STOP_LOSS, 'ⓓ 손절이 아니다')
+    assert.equal(d.patch, null)
+    assert.equal(d.sentPatch, null, 'ⓓ 손절에 sentPatch 가 있다')
+    // ⓔ 트레일링 발동
+    const e = ev(base({ trailingStop: { active: true, trailPct: 3, peakPrice: 90_000 } }), 87_000)
+    assert.equal(e.signal?.reason, R.REASON.TRAILING_STOP, 'ⓔ 트레일링 발동이 아니다')
+    assert.equal(e.sentPatch, null)
+    // ⓕ peak 갱신
+    const f = ev(base({ trailingStop: { active: true, trailPct: 3, peakPrice: 85_000 } }), 86_000)
+    assert.equal(f.signal, null, 'ⓕ peak 갱신에 시그널이 있다')
+    assert.equal(f.patch?.trailingStop?.peakPrice, 86_000, 'ⓕ peak 가 갱신되지 않았다')
+    assert.equal(f.sentPatch, null)
+    // ⓖ 무신호
+    const g = ev(base(), 80_500)
+    assert.deepEqual(g, { signal: null, patch: null, sentPatch: null }, 'ⓖ 무신호 반환이 3키 null 이 아니다')
+    // 비정상 가격도 3키
+    assert.deepEqual(ev(base(), NaN), { signal: null, patch: null, sentPatch: null })
+  }
+
+  const dq2 = ({ assert, R }) => {
+    assert.equal(R.TP_RETRY_MAX, 3, 'TP_RETRY_MAX 가 3 이 아니다')
+    assert.equal(R.TP_RETRY_GAP_SEC, 60, 'TP_RETRY_GAP_SEC 가 60 이 아니다')
+    const T = 1_800_000_000_000
+    const G = R.takeProfitRetryGate
+    assert.equal(G(undefined, T), 'ALLOW')
+    assert.equal(G({ count: 1, lastAt: T - 59_999 }, T), 'WAIT', '60초 미만 간격을 허용했다')
+    assert.equal(G({ count: 1, lastAt: T - 60_000 }, T), 'ALLOW')
+    assert.equal(G({ count: 2, lastAt: T - 60_000 }, T), 'ALLOW')
+    assert.equal(G({ count: 3, lastAt: T - 10_000_000 }, T), 'GAVE_UP', '3회 실패 뒤에도 허용했다')
+    assert.equal(G({ count: 4, lastAt: T }, T), 'GAVE_UP')
+    const K = R.sellFailureKind
+    for (const v of Object.values(R.REASON)) {
+      const want = v === R.REASON.TAKE_PROFIT_1 || v === R.REASON.TAKE_PROFIT_2 ? 'TAKE_PROFIT' : 'SELL'
+      assert.equal(K(v), want, `sellFailureKind(${v}) 가 ${want} 가 아니다 — 손절 억제 문턱 축`)
+    }
+    for (const v of [undefined, null, 'CORE_REBALANCE', 'X', '']) assert.equal(K(v), 'SELL', `sellFailureKind(${v}) 가 SELL 이 아니다`)
+  }
+
+  // daemon.mjs 텍스트 단언 — 자기완결(G-DQ6 자식이 변이 사본에 그대로 돈다). 함수 경계 = 진짜 줄바꿈 '\n}\n'.
+  const dq3 = ({ assert, d }) => {
+    const i = d.indexOf('async function maybeHoldingPass(')
+    const j = d.indexOf('\n}\n', i)
+    assert.ok(i >= 0 && j > i, 'maybeHoldingPass 본문을 찾지 못했다')
+    const b = d.slice(i, j)
+    assert.match(b, /\{ signal, patch, sentPatch \} = evaluateHolding\(/, 'evaluateHolding 구조 분해에 sentPatch 가 없다')
+    const ex = b.indexOf('= await executeSellSignal(signal')
+    assert.ok(ex > 0, 'executeSellSignal(signal 의 반환을 변수에 받지 않는다')
+    const g = b.indexOf('takeProfitRetryGate(')
+    assert.ok(g > 0 && g < ex, '익절 재시도 게이트가 전송 앞에 없다')
+    assert.ok(b.slice(g, ex).includes('signal = null'), '게이트가 막아도 시그널을 접지 않는다')
+    assert.equal(b.split('...sentPatch').length - 1, 1, '...sentPatch 병합이 정확히 1곳이 아니다')
+    const m = b.indexOf('...sentPatch')
+    assert.ok(m > ex, 'sentPatch 병합이 전송 앞에 있다 — 선반영(DQ R3-5)')
+    assert.ok(b.slice(ex, m).includes('if (sent'), 'sentPatch 병합이 전송 성공 조건 밖이다')
+  }
+
+  const dq4 = ({ assert, d, ex }) => {
+    const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+    const fnOf = (head) => {
+      const i = d.indexOf(head)
+      assert.ok(i >= 0, `daemon.mjs 에서 ${head} 를 찾지 못했다`)
+      const j = d.indexOf('\n}\n', i)
+      assert.ok(j > i, `${head} 본문 끝을 찾지 못했다`)
+      return d.slice(i, j)
+    }
+    const body = fnOf('async function executeSellSignal(')
+    assert.ok(body.slice(body.indexOf('{\n') + 2).trimStart().startsWith('if (isSellBlocked(sig.ticker))'), 'executeSellSignal 첫 문장이 isSellBlocked 억제가 아니다(익절 우회)')
+    const code = strip(body)
+    assert.equal((code.match(/\bnoteSellFailure\(/g) ?? []).length, 0, 'executeSellSignal 이 noteSellFailure 를 직접 부른다 — 익절 실패가 손절 억제 스트릭을 소비한다')
+    assert.equal((code.match(/\brecordSellFailure\(/g) ?? []).length, 2, '실패 기록 분기(미전송·catch)가 2곳이 아니다')
+    // Q4-보완 — catch 는 헬퍼의 판정(접수 불명 = 단계 소비)을 그대로 반환해야 sentPatch 가 병합된다.
+    const cat = code.slice(code.lastIndexOf('} catch (e) {'))
+    assert.ok(/return recordSellFailure\(sig, ctx\.name, e\.message, e\)/.test(cat), 'catch 가 recordSellFailure 판정을 반환하지 않는다 — 접수 불명 익절이 재전송된다')
+    assert.equal(/return false/.test(cat), false, 'catch 가 false 를 반환한다 — 접수 불명 익절의 단계가 소비되지 않는다')
+    assert.equal(/msgCd/.test(code), false, 'executeSellSignal 본문에 msgCd 판정이 있다 — 접수 불명 판정은 recordSellFailure 1곳')
+    const rec = strip(fnOf('\nfunction recordSellFailure('))
+    const k = rec.indexOf('sellFailureKind(')
+    assert.ok(k > 0 && k < rec.indexOf('noteTakeProfitFailure(') && k < rec.indexOf('noteSellFailure('), '실패 기록이 sellFailureKind 판정 뒤에 갈리지 않는다')
+    const dc = strip(d)
+    // 접수 불명 판정 1곳 — `thrown.msgCd` 는 recordSellFailure 안에서만 · 익절 단계 키 사본 0(risk.mjs::takeProfitStageKey 1벌)
+    assert.equal((dc.match(/thrown\.msgCd/g) ?? []).length, 1, '접수 불명 판정(thrown.msgCd)이 1곳이 아니다')
+    assert.equal((rec.match(/thrown\.msgCd/g) ?? []).length, 1, '접수 불명 판정이 recordSellFailure 밖에 있다')
+    assert.equal(/TAKE_PROFIT_2/.test(dc), false, 'daemon.mjs 에 익절 차수 매핑 사본이 있다 — takeProfitStageKey 를 써라')
+    assert.ok((dc.match(/\btakeProfitStageKey\(/g) ?? []).length >= 3, 'takeProfitStageKey 를 게이트·카운터·접수 불명이 함께 쓰지 않는다')
+    assert.equal((dc.match(/\bnoteSellFailure\(/g) ?? []).length, 2, 'noteSellFailure 호출이 recordSellFailure 밖에도 있다(정의+1 이 아니다)')
+    assert.equal((dc.match(/\bnoteTakeProfitFailure\(/g) ?? []).length, 2, 'noteTakeProfitFailure 호출이 recordSellFailure 밖에도 있다')
+    const tp = fnOf('\nfunction noteTakeProfitFailure(')
+    assert.ok(tp.includes('tpGaveUpAlerted.has(') && tp.includes('tpGaveUpAlerted.add('), '익절 보류 알림 래치가 없다')
+    assert.ok(tp.includes('TP_RETRY_MAX'), '익절 상한을 상수에서 받지 않는다')
+    assert.ok(tp.includes('손절·트레일링 감시는 계속'), '익절 보류 알림에 손절 감시 지속 문구가 없다')
+    assert.equal(tp.includes('3회'), false, '익절 보류 문구에 3회 리터럴이 있다')
+    assert.equal(tp.includes('parse_mode'), false)
+    for (const tok of ['sentPatch', 'TAKE_PROFIT', 'tpFailStreak']) assert.equal(ex.includes(tok), false, `executor.mjs 에 ${tok} 가 있다(I5 · executor 0줄)`)
+  }
+
+  // Q4-보완 값 단언 — daemon.mjs 의 recordSellFailure·noteTakeProfitFailure 본문을 스텁 위에서 실제로 돌린다(자기완결 · G-DQ6 자식 공용).
+  const dq7 = ({ assert, d, R }) => {
+    const fnOf = (head) => {
+      const i = d.indexOf(head)
+      assert.ok(i >= 0, `daemon.mjs 에서 ${head} 를 찾지 못했다`)
+      const j = d.indexOf('\n}\n', i)
+      assert.ok(j > i, `${head} 본문 끝을 찾지 못했다`)
+      return d.slice(i, j + 2)
+    }
+    const src = fnOf('\nfunction recordSellFailure(') + fnOf('\nfunction noteTakeProfitFailure(')
+    const mk = () => {
+      const env = { tpFailStreak: new Map(), tpGaveUpAlerted: new Set(), sent: [], sellFails: [] }
+      const make = new Function('sellFailureKind', 'takeProfitStageKey', 'TP_RETRY_MAX', 'tpFailStreak', 'tpGaveUpAlerted', 'notifySafe', 'noteSellFailure', 'log', `${src}\nreturn recordSellFailure`)
+      env.rec = make(R.sellFailureKind, R.takeProfitStageKey, R.TP_RETRY_MAX, env.tpFailStreak, env.tpGaveUpAlerted, (m) => env.sent.push(m), (t) => env.sellFails.push(t), () => {})
+      return env
+    }
+    const T = '900011'
+    const tp1 = { ticker: T, reason: R.REASON.TAKE_PROFIT_1 }
+    const tp2 = { ticker: T, reason: R.REASON.TAKE_PROFIT_2 }
+    assert.equal(R.takeProfitStageKey(T, R.REASON.TAKE_PROFIT_1), `${T}|0`)
+    assert.equal(R.takeProfitStageKey(T, R.REASON.TAKE_PROFIT_2), `${T}|1`)
+    // ⓘⓘ KIS 확정 거부(msgCd) — 재시도 대상: 카운트 +1 · 단계 미소비 · 스트릭 0 · 알림 0(상한 전)
+    {
+      const e = mk()
+      const rej = Object.assign(new Error('KIS sell 주문 실패 (200 APBK0919): 거부'), { msgCd: 'APBK0919' })
+      assert.equal(e.rec(tp1, 'n', rej.message, rej), false, '확정 거부(msgCd)가 단계를 소비했다')
+      assert.equal(e.tpFailStreak.get(`${T}|0`)?.count, 1, '확정 거부가 익절 재시도 카운트를 올리지 않았다')
+      assert.equal(e.sellFails.length, 0, '익절 거부가 손절 억제 스트릭을 소비했다')
+      assert.equal(e.sent.length, 0, '1회 거부에 알림이 나갔다')
+      e.rec(tp1, 'n', rej.message, rej)
+      e.rec(tp1, 'n', rej.message, rej)
+      assert.equal(e.sent.length, 1, '상한 도달 알림이 1건이 아니다')
+      e.rec(tp1, 'n', rej.message, rej)
+      assert.equal(e.sent.length, 1, '상한 뒤 알림이 반복됐다')
+    }
+    // ⓘ 미전송 — 재시도 대상
+    {
+      const e = mk()
+      assert.equal(e.rec(tp2, 'n', 'NO_SELLABLE_QTY'), false, '미전송이 단계를 소비했다')
+      assert.equal(e.tpFailStreak.get(`${T}|1`)?.count, 1, '미전송이 익절 재시도 카운트를 올리지 않았다')
+    }
+    // 접수 불명(msgCd 없음 — 5xx 비JSON null · 본문 수신 중단 undefined · 빈 문자열 · 수락 뒤 append 실패) — 단계 소비 · 카운트 불변 · 알림 1 · 같은 키 0
+    for (const err of [
+      Object.assign(new Error('KIS sell 주문 실패 (502): <html>'), { msgCd: null }),
+      new Error('terminated'),
+      Object.assign(new Error('KIS sell 주문 실패 (200 ): x'), { msgCd: '' }),
+      Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }),
+    ]) {
+      for (const sig of [tp1, tp2]) {
+        const e = mk()
+        assert.equal(e.rec(sig, 'n', err.message, err), true, `접수 불명(${err.message})이 단계를 소비하지 않는다 — 재전송(중복 매도)`)
+        assert.equal(e.tpFailStreak.size, 0, '접수 불명이 익절 재시도 카운트를 올렸다')
+        assert.equal(e.sellFails.length, 0, '접수 불명이 손절 억제 스트릭을 소비했다')
+        assert.equal(e.sent.length, 1, '접수 불명 알림이 1건이 아니다')
+        assert.ok(e.sent[0].includes('접수 여부 불명') && e.sent[0].includes(T), '접수 불명 알림 문구·종목이 없다')
+        assert.ok(e.sent[0].includes(sig === tp2 ? '2차' : '1차'), '접수 불명 알림에 차수가 없다')
+        assert.equal(e.rec(sig, 'n', err.message, err), true)
+        assert.equal(e.sent.length, 1, '같은 종목·차수 접수 불명 알림이 중복됐다')
+      }
+    }
+    // 래치 공유 — 상한 알림 뒤 같은 키의 접수 불명은 알림 0
+    {
+      const e = mk()
+      const rej = Object.assign(new Error('r'), { msgCd: 'X' })
+      for (let k = 0; k < R.TP_RETRY_MAX; k++) e.rec(tp1, 'n', 'r', rej)
+      e.rec(tp1, 'n', 'u', new Error('u'))
+      assert.equal(e.sent.length, 1, '익절 보류·접수 불명 래치가 공유되지 않는다')
+    }
+    // 손절 사유 throw 는 기존 스트릭 그대로(비범위 · 단계 소비 없음)
+    {
+      const e = mk()
+      assert.equal(e.rec({ ticker: T, reason: R.REASON.STOP_LOSS }, 'n', 'x', new Error('x')), false, '손절 throw 가 true 를 반환했다')
+      assert.equal(e.sellFails.length, 1, '손절 실패가 스트릭을 올리지 않았다')
+      assert.equal(e.tpFailStreak.size + e.sent.length, 0)
+    }
+  }
+
+  const dqRiskPath = join(REPO_ROOT_PATH, 'engine', 'risk.mjs')
+  const dqRiskSrc = readFileSync(dqRiskPath, 'utf8').replace(/\r\n/g, '\n')
+  const dqDaemonSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const dqExecSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'executor.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const dqEngineUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine')).href
+  const RQ = await import(pathToFileURL(dqRiskPath).href)
+
+  check('G-DQ1 ★★ evaluateHolding 3키 — 익절 filled 는 sentPatch 로만 · 트레일링 활성은 즉시 patch · 손절·트레일링·무신호 sentPatch null · 입력 무변형 (money: 거부된 익절의 조용한 소멸)', () => {
+    dq1({ assert, R: RQ })
+  })
+  check('G-DQ2 ★★ 익절 재시도 게이트(3회 · 60초) · sellFailureKind 는 TAKE_PROFIT_1·2 만 (stoploss: 손절 억제 문턱)', () => {
+    dq2({ assert, R: RQ })
+  })
+  check('G-DQ3 ★★ 배선 — maybeHoldingPass: 게이트 → 전송 → sent 일 때만 sentPatch 병합 (order: 커밋 순서)', () => {
+    dq3({ assert, d: dqDaemonSrc })
+  })
+  check('G-DQ4 ★★ 배선 — executeSellSignal: 익절도 isSellBlocked · 실패 기록은 sellFailureKind 로 가른다 · 익절 보류 알림 래치 · executor 0줄', () => {
+    dq4({ assert, d: dqDaemonSrc, ex: dqExecSrc })
+  })
+
+  check('G-DQ7 ★★ 접수 불명 — msgCd 없는 익절 throw 는 단계 소비·카운트 불변·알림 1(래치) · msgCd 거부·미전송은 재시도 (idem: 중복 매도 · Q4-보완)', () => {
+    dq7({ assert, d: dqDaemonSrc, R: RQ })
+  })
+
+  check('G-DQ6 ★★ 역주입 — patch 재병합·분류 확장·상한 완화·선반영·직접 스트릭 호출·접수 불명 재시도화·접수 불명 미소비·단계 키 사본을 G-DQ1~4·7 이 exit code 로 잡는다', () => {
+    const runChild = (files, fn, argExpr) => {
+      const dir = mkdtempSync(join(tmpdir(), 'gate-dq6-'))
+      try {
+        for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
+        writeFileSync(join(dir, 'run.mjs'), `import assert from 'node:assert/strict'\nimport { readFileSync } from 'node:fs'\n${argExpr.head}\n;(${fn.toString()})(${argExpr.arg})\n`)
+        return spawnSync(process.execPath, [join(dir, 'run.mjs')], { encoding: 'utf8', timeout: 60_000 }).status
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    const runRisk = (code, fn) =>
+      runChild({ 'risk.mjs': code.replace(/from '\.\/([\w.]+\.mjs)'/g, (_, f) => `from '${dqEngineUrl}/${f}'`) }, fn, { head: "import * as R from './risk.mjs'", arg: '{ assert, R }' })
+    const runDaemon = (code, fn) =>
+      runChild({ 'daemon.txt': code, 'executor.txt': dqExecSrc }, fn, {
+        head: "const d = readFileSync(new URL('./daemon.txt', import.meta.url), 'utf8')\nconst ex = readFileSync(new URL('./executor.txt', import.meta.url), 'utf8')",
+        arg: '{ assert, d, ex }',
+      })
+    const runHelper = (code) =>
+      runChild({ 'daemon.txt': code }, dq7, {
+        head: `import * as R from '${pathToFileURL(dqRiskPath).href}'\nconst d = readFileSync(new URL('./daemon.txt', import.meta.url), 'utf8')`,
+        arg: '{ assert, d, R }',
+      })
+    // 대조군 — 원본 사본이 초록이어야 러너가 산 것이다
+    assert.equal(runHelper(dqDaemonSrc), 0, '역주입 대조군(원본 · dq7)이 초록이 아니다 — 러너가 망가졌다')
+    for (const [label, fn] of [['dq1', dq1], ['dq2', dq2]]) assert.equal(runRisk(dqRiskSrc, fn), 0, `역주입 대조군(원본 · ${label})이 초록이 아니다 — 러너가 망가졌다`)
+    for (const [label, fn] of [['dq3', dq3], ['dq4', dq4]]) assert.equal(runDaemon(dqDaemonSrc, fn), 0, `역주입 대조군(원본 · ${label})이 초록이 아니다 — 러너가 망가졌다`)
+    const once = (src, from, label, file) => assert.equal(src.split(from).length, 2, `역주입 "${label}" 앵커를 찾지 못했거나 유일하지 않다(${file})`)
+    const riskMutants = [
+      ['ⓐ 1차 익절 takeProfit 을 patch 에 재병합', '      return { signal, patch, sentPatch: withTakeProfitFilled(position, 0) }\n', '      return { signal, patch: { ...patch, ...withTakeProfitFilled(position, 0) }, sentPatch: withTakeProfitFilled(position, 0) }\n', dq1],
+      ['ⓑ sellFailureKind 에 STOP_LOSS 포함', "  return reason === REASON.TAKE_PROFIT_1 || reason === REASON.TAKE_PROFIT_2 ? 'TAKE_PROFIT' : 'SELL'\n", "  return reason === REASON.TAKE_PROFIT_1 || reason === REASON.TAKE_PROFIT_2 || reason === REASON.STOP_LOSS ? 'TAKE_PROFIT' : 'SELL'\n", dq2],
+      ['ⓒ1 TP_RETRY_GAP_SEC = 0', 'export const TP_RETRY_GAP_SEC = 60\n', 'export const TP_RETRY_GAP_SEC = 0\n', dq2],
+      ['ⓒ2 count >= → count >', '  if (rec.count >= TP_RETRY_MAX) return', '  if (rec.count > TP_RETRY_MAX) return', dq2],
+    ]
+    for (const [label, from, to, fn] of riskMutants) {
+      once(dqRiskSrc, from, label, 'engine/risk.mjs')
+      assert.notEqual(runRisk(dqRiskSrc.replace(from, to), fn), 0, `역주입 "${label}" 을 게이트가 못 잡았다`)
+    }
+    // ⓓ sentPatch 병합 블록을 전송 앞으로 이동
+    const mergeBlk = '      if (sent && sentPatch) {\n        positionsData.positions = positionsData.positions.map((x) => (x.ticker === p.ticker ? { ...x, ...sentPatch } : x))\n      }\n'
+    const sendAt = '      const sent = await executeSellSignal(signal'
+    once(dqDaemonSrc, mergeBlk, 'ⓓ', 'engine/daemon.mjs')
+    once(dqDaemonSrc, sendAt, 'ⓓ', 'engine/daemon.mjs')
+    const movedD = dqDaemonSrc.replace(mergeBlk, '').replace(sendAt, mergeBlk.replace('sent && ', '') + sendAt)
+    assert.notEqual(runDaemon(movedD, dq3), 0, '역주입 "ⓓ sentPatch 선반영" 을 G-DQ3 가 못 잡았다')
+    // ⓔ catch 를 noteSellFailure 직접 호출로 되돌림
+    const catchFrom = '    return recordSellFailure(sig, ctx.name, e.message, e)\n'
+    once(dqDaemonSrc, catchFrom, 'ⓔ', 'engine/daemon.mjs')
+    assert.notEqual(runDaemon(dqDaemonSrc.replace(catchFrom, '    noteSellFailure(sig.ticker, ctx.name)\n'), dq4), 0, '역주입 "ⓔ catch 직접 noteSellFailure" 를 G-DQ4 가 못 잡았다')
+    // ⓕ 접수 불명을 재시도로 되돌림(msgCd 판정 제거 · 반전)
+    const unkFrom = '  if (thrown && !thrown.msgCd) {\n'
+    once(dqDaemonSrc, unkFrom, 'ⓕ', 'engine/daemon.mjs')
+    assert.notEqual(runHelper(dqDaemonSrc.replace(unkFrom, '  if (false) {\n')), 0, '역주입 "ⓕ1 msgCd 판정 제거" 를 G-DQ7 이 못 잡았다')
+    assert.notEqual(runHelper(dqDaemonSrc.replace(unkFrom, '  if (thrown && thrown.msgCd) {\n')), 0, '역주입 "ⓕ2 msgCd 판정 반전" 을 G-DQ7 이 못 잡았다')
+    // ⓖ 접수 불명에서 sentPatch 미반영 — 헬퍼가 false 반환 · catch 가 판정을 버림
+    const unkRet = '      )\n    }\n    return true\n  }\n  noteTakeProfitFailure(sig, name, detail)\n'
+    once(dqDaemonSrc, unkRet, 'ⓖ1', 'engine/daemon.mjs')
+    assert.notEqual(runHelper(dqDaemonSrc.replace(unkRet, unkRet.replace('return true', 'return false'))), 0, '역주입 "ⓖ1 접수 불명 false 반환" 을 G-DQ7 이 못 잡았다')
+    const catchRet = '    return recordSellFailure(sig, ctx.name, e.message, e)\n'
+    once(dqDaemonSrc, catchRet, 'ⓖ2', 'engine/daemon.mjs')
+    assert.notEqual(runDaemon(dqDaemonSrc.replace(catchRet, '    recordSellFailure(sig, ctx.name, e.message, e)\n    return false\n'), dq4), 0, '역주입 "ⓖ2 catch 가 판정을 버림" 을 G-DQ4 가 못 잡았다')
+    // 단계 키 사본 부활
+    const keyFrom = 'tpFailStreak.get(takeProfitStageKey(p.ticker, signal.reason))'
+    once(dqDaemonSrc, keyFrom, 'ⓗ', 'engine/daemon.mjs')
+    assert.notEqual(runDaemon(dqDaemonSrc.replace(keyFrom, "tpFailStreak.get(`${p.ticker}|${signal.reason === REASON.TAKE_PROFIT_2 ? 1 : 0}`)"), dq4), 0, '역주입 "ⓗ 단계 키 사본" 을 G-DQ4 가 못 잡았다')
   })
 }
 

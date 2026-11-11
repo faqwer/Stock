@@ -196,15 +196,18 @@ export function isValidTakeProfitPrice(newTp, refPrice) {
  * 보유 포지션 1개 평가. 매 틱 호출.
  * @param position state/positions.json의 한 요소
  * @param price 현재가 (숫자)
- * @returns { signal, patch } — signal은 주문 시그널(null이면 액션 없음),
- *                              patch는 positions.json에 병합할 부분 수정(null이면 변경 없음)
+ * @returns { signal, patch, sentPatch } — 3키 항상(없으면 null).
+ *   signal    주문 시그널(null이면 액션 없음)
+ *   patch     즉시 병합할 부분 수정(트레일링 peak·1차 익절의 트레일링 활성 — null이면 변경 없음)
+ *   sentPatch 그 시그널의 매도가 **전송 수락(또는 미확정 등록)된 뒤에만** 병합할 수정(익절 `filled` · DQ R1).
+ *             선반영하면 거부·억제·미전송에도 단계가 소비돼 그 익절이 영영 다시 나가지 않는다.
  */
 export function evaluateHolding(position, price) {
-  if (!Number.isFinite(price) || price <= 0) return { signal: null, patch: null }
+  if (!Number.isFinite(price) || price <= 0) return { signal: null, patch: null, sentPatch: null }
 
   // 1) 전량 손절 (최우선) — 월간 보유는 손절 예외다(DN-3 C-3 · 배포 전 −8% 손절선이 남은 옛 포지션도 발동하지 않는다).
   if (!stopLossExempt(position) && position.stopLoss?.price && price <= position.stopLoss.price) {
-    return { signal: sell(position, position.qty, true, REASON.STOP_LOSS), patch: null }
+    return { signal: sell(position, position.qty, true, REASON.STOP_LOSS), patch: null, sentPatch: null }
   }
 
   // 2) 트레일링 스톱 (활성 상태에서만)
@@ -213,11 +216,11 @@ export function evaluateHolding(position, price) {
     if (ts.peakPrice != null) {
       const trigger = ts.peakPrice * (1 - ts.trailPct / 100)
       if (price <= trigger) {
-        return { signal: sell(position, position.qty, true, REASON.TRAILING_STOP), patch: null }
+        return { signal: sell(position, position.qty, true, REASON.TRAILING_STOP), patch: null, sentPatch: null }
       }
     }
     if (ts.peakPrice == null || price > ts.peakPrice) {
-      return { signal: null, patch: { trailingStop: { ...ts, peakPrice: price } } }
+      return { signal: null, patch: { trailingStop: { ...ts, peakPrice: price } }, sentPatch: null }
     }
   }
 
@@ -228,22 +231,57 @@ export function evaluateHolding(position, price) {
   const tp2 = position.takeProfit?.[1]
   if (tp2 && !tp2.filled && price >= tp2.price) {
     const signal = sell(position, position.qty, false, REASON.TAKE_PROFIT_2, tp2.price)
-    if (signal) return { signal, patch: withTakeProfitFilled(position, 1) }
+    if (signal) return { signal, patch: null, sentPatch: withTakeProfitFilled(position, 1) }
   }
 
   // 4) 1차 익절 — 지정 비율 매도 + 트레일링 활성화
+  // DQ Q1 ⓐ — 트레일링 활성은 신호 시점 즉시(patch · 청산 트리거를 더하기만 한다) · `filled` 만 전송 수락 뒤(sentPatch).
   const tp1 = position.takeProfit?.[0]
   if (tp1 && !tp1.filled && price >= tp1.price) {
     const sellQty = Math.floor(position.qty * (tp1.sellPctOfPosition / 100))
     const signal = sellQty > 0 ? sell(position, sellQty, false, REASON.TAKE_PROFIT_1, tp1.price) : null
     if (signal) {
-      const patch = withTakeProfitFilled(position, 0)
-      if (ts && !ts.active) patch.trailingStop = { ...ts, active: true, peakPrice: price }
-      return { signal, patch }
+      const patch = ts && !ts.active ? { trailingStop: { ...ts, active: true, peakPrice: price } } : null
+      return { signal, patch, sentPatch: withTakeProfitFilled(position, 0) }
     }
   }
 
-  return { signal: null, patch: null }
+  return { signal: null, patch: null, sentPatch: null }
+}
+
+/**
+ * DQ Q2 ⓐ — 익절 재시도 상한. 단계(티커·차수)당 프로세스 내 최대 3회 · 시도 간격 ≥ 60초.
+ * 일시 장애(5xx·EGW00201)는 약 2분을 덮고, 지속 거부(거래정지 등)는 하루 3회로 묶인다(제0원칙 호출량 상한).
+ */
+export const TP_RETRY_MAX = 3
+export const TP_RETRY_GAP_SEC = 60
+
+/**
+ * 익절 단계의 다음 시도를 허용하는가(순수). `rec` = `{ count, lastAt(ms) }` 또는 undefined(실패 이력 없음).
+ * @returns 'ALLOW' | 'WAIT' | 'GAVE_UP'
+ */
+export function takeProfitRetryGate(rec, nowMs) {
+  if (!rec) return 'ALLOW'
+  if (rec.count >= TP_RETRY_MAX) return 'GAVE_UP'
+  if (nowMs - rec.lastAt < TP_RETRY_GAP_SEC * 1000) return 'WAIT'
+  return 'ALLOW'
+}
+
+/**
+ * 매도 실패를 어느 카운터에 셀지(DQ Q3 ⓐ). 익절 실패가 `sellFailStreak` 을 소비하면 손절 억제 문턱이 낮아진다.
+ * ⛔ 목록을 넓히지 마라 — 손절·트레일링·일일손실·EOD·재조정 사유가 'TAKE_PROFIT' 로 새면 손절 억제 문턱이 꺼진다.
+ *    미지·undefined 는 'SELL'(보수 쪽).
+ */
+export function sellFailureKind(reason) {
+  return reason === REASON.TAKE_PROFIT_1 || reason === REASON.TAKE_PROFIT_2 ? 'TAKE_PROFIT' : 'SELL'
+}
+
+/**
+ * 익절 단계 키 `${ticker}|${차수 idx}`(2차 1 · 1차 0) — 재시도 게이트·실패 카운터·알림 래치가 같은 키를 봐야 한다.
+ * 사본이 갈라지면 게이트가 카운터를 못 보고 상한 없이 재전송한다(DQ · 1벌).
+ */
+export function takeProfitStageKey(ticker, reason) {
+  return `${ticker}|${reason === REASON.TAKE_PROFIT_2 ? 1 : 0}`
 }
 
 /** 두 원천이 모두 탈락했을 때의 최종 폴백. 한도가 통째로 사라지는 것보다 낫다. */

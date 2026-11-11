@@ -49,6 +49,10 @@ import {
   priceIsSane,
   reconcilePositions,
   resolveDailyLossLimit,
+  sellFailureKind,
+  takeProfitRetryGate,
+  takeProfitStageKey,
+  TP_RETRY_MAX,
 } from './risk.mjs'
 import {
   attachPending,
@@ -765,6 +769,10 @@ let lossExitTickers = null
 // 매도 주문 실패 스트릭 (§9.6). 손절·익절·청산 **모든** 매도 경로가 같은 상한을 받는다.
 const sellFailStreak = new Map() // ticker → { count, lastAt }
 const sellFailAlerted = new Set() // 연속 실패 경보는 티커당 1회
+// DQ Q2·Q3 — 익절 실패는 위 스트릭 밖에서 센다(손절 억제 문턱을 낮추지 않게). 키 `${ticker}|${차수 idx}`.
+// 메모리 전용(R6) — 재기동 시 지워져 다음 기동에 재개된다(저장 상태 불변 · 같은 파일의 sellFailStreak 관례).
+const tpFailStreak = new Map() // key → { count, lastAt(ms) }
+const tpGaveUpAlerted = new Set() // 익절 보류 알림은 (티커·차수)당 1회
 const stopLossUnarmedAlerted = new Set() // 손절 감시 없음 경보도 티커당 1회 (틱마다 쏘면 마비된다)
 // 장중 트리거 로그는 **종목·사유당 1회** (모든 틱에 발동하는 경로다). 티커만 키로 쓰면
 // 사유가 바뀌었을 때(산출 불가 → maxPrice 초과) 두 번째 사유가 조용히 묻힌다.
@@ -1305,7 +1313,15 @@ async function maybeHoldingPass(positionsData, phase, plan = null) {
       continue
     }
 
-    const { signal, patch } = evaluateHolding(p, q.price)
+    let { signal, patch, sentPatch } = evaluateHolding(p, q.price)
+    // DQ R3-2 — 익절은 단계당 재시도 상한·간격을 먼저 본다. 막히면 이번 tick 은 주문 0 · patch(트레일링)만 반영.
+    //   손절·트레일링 판정은 evaluateHolding 안에서 이미 끝났다(§6.1 손절 우선 · I1).
+    if (signal && sellFailureKind(signal.reason) === 'TAKE_PROFIT') {
+      if (takeProfitRetryGate(tpFailStreak.get(takeProfitStageKey(p.ticker, signal.reason)), Date.now()) !== 'ALLOW') {
+        signal = null
+        sentPatch = null
+      }
+    }
     // `lastPriceAt` — **그 종목의** 시세 갱신 시각(스펙 ③ §2.2). 파일 `updatedAt` 은 다른
     // 종목이 갱신돼도 새로 찍혀서, build-plan 의 코어 예약 계산이 17시간 묵은 값을 "오늘 것"
     // 으로 믿는 창이 있었다(② §11-B-1 의 남는 미지). 값과 시각을 **같은 자리에서** 쓴다 —
@@ -1324,11 +1340,18 @@ async function maybeHoldingPass(positionsData, phase, plan = null) {
       positionsData.positions[i] = { ...p, lastPrice: q.price, lastPriceAt }
     }
     if (signal) {
-      await executeSellSignal(signal, positionsData, {
+      const sent = await executeSellSignal(signal, positionsData, {
         name: p.name,
         avgBuyPrice: p.avgPrice,
       })
       changed = true
+      // DQ R3-4 — 익절 `filled` 는 KIS 에 닿았을 수 있을 때만(수락 · 미확정 pending · 접수 불명 throw — Q4-보완).
+      //   억제·미전송·KIS 확정 거부(msgCd)는 단계를 소비하지 않는다(재시도 대상).
+      //   attachPending 이 배열을 새로 만들었으므로 인덱스가 아니라 티커로 찾는다(pendingOrder 보존).
+      //   ⛔ 이 병합을 executeSellSignal 앞으로 옮기지 마라 — 거부된 익절이 조용히 소멸한다.
+      if (sent && sentPatch) {
+        positionsData.positions = positionsData.positions.map((x) => (x.ticker === p.ticker ? { ...x, ...sentPatch } : x))
+      }
     } else if (phase === 'REGULAR' && coreSellBy.has(String(p.ticker)) && !coreSellReleased.has(String(p.ticker))) {
       // DN-3 C-2 — 월간 보유 재조정 매도(전량·부분). 손절·트레일링·익절 시그널이 없을 때만(§6.1 손절 우선) ·
       //   정규장에서만(동시호가 슬리피지 회피 · eodExit 과 같은 규약). 기존 매도 경로(hldg_qty 상한·pendingOrder·체결 조회)를 그대로 지난다.
@@ -1560,7 +1583,8 @@ function handleEntrySkip(candidate, result) {
  * 매도 주문 전송. **모든** 매도 경로(손절·트레일링·익절·일일손실 청산)가 여기를 지나므로
  * 실패 상한도 여기 한 곳에 둔다 — 예전에는 일일손실 경로에만 상한이 있어, 거래정지 종목의
  * 손절이 10초마다 무한 재주문하며 limiter 예산을 태웠다(§9.6).
- * @returns 주문 전송 성공 여부
+ * @returns 주문이 KIS 에 닿았을 수 있는가 — true = 수락 · 미확정 pending · 익절의 접수 불명 throw(DQ Q4-보완 ·
+ *   단계를 소비해 재전송 0). false = 확실히 접수 안 됨(억제 · 미전송 · KIS 확정 거부 · 익절 밖의 모든 throw).
  */
 async function executeSellSignal(sig, positionsData, ctx) {
   if (isSellBlocked(sig.ticker)) {
@@ -1585,7 +1609,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
             `코드 ${sig.reason}`,
         )
       }
-      noteSellFailure(sig.ticker, ctx.name)
+      recordSellFailure(sig, ctx.name, result.reason ?? 'pending 없음')
       return false
     }
     // ★ **미확정 매도 pending 은 성공으로 처리한다** (WORK-2026-08-25-order-timeout §③-3-b).
@@ -1646,8 +1670,8 @@ async function executeSellSignal(sig, positionsData, ctx) {
     return true
   } catch (e) {
     log(`[${sig.ticker}] 매도 주문 실패: ${e.message}`)
-    noteSellFailure(sig.ticker, ctx.name)
-    return false
+    // 익절의 접수 불명 throw 는 true(단계 소비) — KIS 가 받은 뒤에도 throw 가 난다(DQ Q4-보완).
+    return recordSellFailure(sig, ctx.name, e.message, e)
   }
 }
 
@@ -1766,6 +1790,61 @@ function noteSellFailure(ticker, name) {
         `매도 조건(손절·익절·트레일링·장 마감 청산)이 유지되면 ${SELL_FAIL_COOLDOWN_SEC}초 뒤 다시 시도합니다.\n` +
         `→ HTS 에서 계좌·주문 상태를 확인하고 필요하면 수동으로 매도하세요\n` +
         `일일손실 청산은 이 종목을 더 시도하지 않습니다. (이 알림은 오늘 이 종목에 1회)`,
+    )
+  }
+}
+
+/**
+ * 매도 실패 1건을 사유별로 기록한다(DQ R4-2 · Q4-보완). 익절은 익절 전용 축만 · 그 밖은 기존 스트릭(§9.6).
+ * ⛔ 익절 실패를 noteSellFailure 로 보내지 마라 — 익절 재시도가 손절 억제 문턱(SELL_FAIL_MAX)을 소비한다.
+ * @param thrown catch 갈래의 오류(미전송 갈래는 생략 = 확실히 안 보냄)
+ * @returns 단계를 소비할 것인가 — 익절의 접수 불명 throw 만 true
+ */
+function recordSellFailure(sig, name, detail, thrown = null) {
+  if (sellFailureKind(sig.reason) !== 'TAKE_PROFIT') {
+    noteSellFailure(sig.ticker, name)
+    return false
+  }
+  // 접수 불명 판정(DQ Q4-보완 · 이 1곳). 확정 거부의 유일한 근거는 kis/order.mjs 거부 분기가 싣는 msgCd 다 —
+  //   그 밖의 throw(수락 뒤 trades.jsonl append 실패 · 응답 본문 수신 중단 · 5xx 비JSON)는 KIS 가 이미 받았을 수
+  //   있어서, 재시도하면 같은 차수 익절이 겹쳐 나간다(1차 50% 가 겹치면 사실상 전량 매도). 단계 소비 + 사람 확인.
+  //   ⛔ 재시도로 되돌리지 마라 · 카운터·sellFailStreak 를 올리지 않는다(Q3).
+  if (thrown && !thrown.msgCd) {
+    const key = takeProfitStageKey(sig.ticker, sig.reason)
+    const nth = Number(key.slice(-1)) + 1
+    log(`[${sig.ticker}] 익절 주문 접수 불명 (${nth}차) — 단계 소비 · 재전송 안 함 — ${detail}`)
+    if (!tpGaveUpAlerted.has(key)) {
+      tpGaveUpAlerted.add(key)
+      notifySafe(
+        `⚠️ 익절 주문 접수 여부 불명 — ${name ?? sig.ticker}(${sig.ticker}) ${nth}차\n` +
+          `중복 매도를 막으려고 이 익절 단계를 소비했습니다 — 다시 보내지 않습니다.\n` +
+          `손절·트레일링 감시는 계속됩니다.\n` +
+          `→ HTS 에서 KIS 체결 내역을 확인하세요(체결됐다면 보유 수량이 줄었을 수 있습니다)\n` +
+          `오류: ${detail}`,
+      )
+    }
+    return true
+  }
+  noteTakeProfitFailure(sig, name, detail)
+  return false
+}
+
+/** 익절 주문 실패 1건(DQ R4-3). 상한 도달 시 (티커·차수)당 1회 알린다 — 시도마다 알림 0(Q5). */
+function noteTakeProfitFailure(sig, name, detail) {
+  const key = takeProfitStageKey(sig.ticker, sig.reason)
+  const nth = Number(key.slice(-1)) + 1
+  const n = (tpFailStreak.get(key)?.count ?? 0) + 1
+  tpFailStreak.set(key, { count: n, lastAt: Date.now() })
+  log(`[${sig.ticker}] 익절 주문 실패 (${nth}차 ${n}회) — ${detail}`)
+  if (n === TP_RETRY_MAX && !tpGaveUpAlerted.has(key)) {
+    tpGaveUpAlerted.add(key)
+    // detail 은 KIS 오류 문구(status·msg_cd·msg1)다 — URL·토큰을 싣지 않는다.
+    notifySafe(
+      `⚠️ 익절 주문 ${TP_RETRY_MAX}회 실패 — ${name ?? sig.ticker}(${sig.ticker}) ${nth}차\n` +
+        `오늘은 이 익절을 더 보내지 않습니다. 익절선은 그대로 남아 데몬이 다시 기동되면 다시 시도합니다.\n` +
+        `손절·트레일링 감시는 계속됩니다.\n` +
+        `→ HTS 에서 종목 상태(거래정지·VI)와 주문을 확인하세요\n` +
+        `마지막 오류: ${detail}`,
     )
   }
 }
