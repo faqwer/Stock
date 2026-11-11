@@ -33643,7 +33643,7 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
   })
 }
 
-// ── DP — 데몬 지정가 주문 직전 호가 정렬 (docs/WORK-2026-11-10-order-tick-align-spec.md §6) ──
+// ── DP — 데몬 지정가 주문 직전 호가 정렬 (docs/archive/WORK-2026-11-10-order-tick-align-spec.md §6) ──
 {
   // 단언 본체는 자기완결(인자 { assert, R, P }) — 본 게이트와 역주입 자식이 같은 함수를 돈다(G-DP5).
   const dp1 = ({ assert, R, P }) => {
