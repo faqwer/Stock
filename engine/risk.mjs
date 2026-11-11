@@ -58,8 +58,17 @@ export function evaluateEodExit(position) {
   // ⛔ 다른 `reason` 으로 번지게 하지 마라. `STOP_BELOW_CLOSE`·`STALE_POSITION`·`MAX_HOLDING_DAYS`
   //    는 arming 과 무관한 축이고, 새면 "손절선이 있으니 보유 상한을 무시한다" 가 되어 LW 의
   //    익일 시가 청산이 죽는다.
-  if (position.eodExit.reason === 'UNARMED_STOPLOSS' && isStopLossArmed(position)) return null
+  if (eodExitDormant(position)) return null
   return sell(position, position.qty, true, REASON.EOD_LIQUIDATE)
+}
+
+/**
+ * 서 있는 `eodExit` 예약이 **잠들었나**(발동하지 않나) — 후보 F 사유 소멸 재검사의 술어 1벌.
+ * `evaluateEodExit` 와 재배치(L1 교체 예약이 기존 예약을 보존할지 · DN-8 권고 ①)가 함께 쓴다 —
+ * 사본을 만들면 재배치가 "발동할 예약" 으로 믿고 보존한 것을 데몬이 팔지 않는 어긋남이 생긴다.
+ */
+export function eodExitDormant(position) {
+  return position?.eodExit?.reason === 'UNARMED_STOPLOSS' && isStopLossArmed(position)
 }
 
 /**

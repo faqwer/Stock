@@ -33088,6 +33088,8 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     l1Pos('200006', { lastPrice: 8_900 }),
     l1Pos('200007', { stopLoss: null }),
     l1Pos('200008', { lastPrice: 10_500, pendingOrder: { side: 'buy', qty: 1, orderId: 'P1' } }),
+    l1Pos('200009', { lastPrice: 10_500, stopLoss: null, eodExit: { reason: 'UNARMED_STOPLOSS', scheduledAt: 'NEXT_OPEN' } }),
+    l1Pos('200010', { lastPrice: 10_500, eodExit: { reason: 'UNARMED_STOPLOSS', scheduledAt: 'NEXT_OPEN' } }),
     l1Pos('300001', { lastPrice: 10_700, strategy_key: 'rsi2-pullback' }),
     l1Pos('400001', { capitalBucket: 'core', strategy_key: 'core-monthly-factor' }),
   ]
@@ -33125,6 +33127,8 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     assert.deepEqual(r.by('200006').eodExit, { reason: 'STOP_BELOW_CLOSE', scheduledAt: 'NEXT_OPEN' }, '종가 ≤ 손절이 교체 예약보다 앞서지 않는다(손절 우선)')
     assert.deepEqual(r.by('200007').eodExit, { reason: 'UNARMED_STOPLOSS', scheduledAt: 'NEXT_OPEN' }, '손절선 없는 L1 에 후보 F 예약이 없다')
     assert.equal(r.by('200008').eodExit, undefined, '주문 대기 중인 L1 에 교체 예약을 걸었다')
+    assert.deepEqual(r.by('200009').eodExit, { reason: 'UNARMED_STOPLOSS', scheduledAt: 'NEXT_OPEN' }, '상위 5 밖 교체 예약이 발동하는 기존 eodExit 사유를 덮어썼다(DN-8 리뷰 권고 ①)')
+    assert.deepEqual(r.by('200010').eodExit, { reason: 'L1_ROTATION_OUT', scheduledAt: 'NEXT_OPEN' }, '잠든 UNARMED_STOPLOSS(손절선 무장)를 보존해 교체 매도가 사라졌다(eodExitDormant)')
     assert.equal(r.by('300001').stopLoss.price, 10_000, '다른 단기 전략의 본전 상향이 바뀌었다')
     assert.equal(r.by('400001').stopLoss, null, '월간 보유 처리 결과가 바뀌었다')
     for (const p of ['200001', '200005', '400001']) assert.equal(r.by(p).holdingDays, 2, `${p} holdingDays +1 누락`)
@@ -33152,6 +33156,8 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     for (const [label, edits] of [
       ['L1 분기를 STOP_BELOW_CLOSE 앞으로', [[blk, ''], ['  // 종가가 손절선 이하면 익일 시초가 청산 예약 (불변식 2)\n', `${blk}  // 종가가 손절선 이하면 익일 시초가 청산 예약 (불변식 2)\n`]]],
       ['L1 키를 다른 키로', [['  if (isLeaderL1Position(pos)) {\n', "  if (isLeaderL1Position({ ...pos, strategy_key: 'other-key' })) {\n"]]],
+      ['기존 eodExit 보존 제거(권고 ①)', [['      if (pos.eodExit && !eodExitDormant(pos)) {\n', '      if (false) {\n']]],
+      ['잠든 예약 판정 제거(무조건 보존)', [['      if (pos.eodExit && !eodExitDormant(pos)) {\n', '      if (pos.eodExit) {\n']]],
     ]) {
       const m = l1Mutant(rollRel, edits)
       try {

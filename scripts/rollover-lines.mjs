@@ -46,7 +46,7 @@ import { notifyBlock } from '../engine/notify/telegram.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
-import { isStopLossArmed, isValidStopPrice, isValidTakeProfitPrice, stopLossExempt } from '../engine/risk.mjs'
+import { eodExitDormant, isStopLossArmed, isValidStopPrice, isValidTakeProfitPrice, stopLossExempt } from '../engine/risk.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
 import { CLOSE_REASON_KO, closeOf } from '../engine/summary.mjs'
 import {
@@ -369,6 +369,13 @@ function rollover(pos, strategyMap) {
       if (pos.pendingOrder) {
         process.stderr.write(`⚠️ ${pos.ticker} 주도주 L1 상위 5 밖이지만 주문 대기 중 — 교체 예약을 건너뛴다(다음 재배치가 다시 본다)\n`)
         return { ...pos, rolloverChanges: ['주도주 L1 — 상위 5 밖 · 주문 대기 중이라 교체 예약 보류'] }
+      }
+      // **발동하는** 익일 시초가 청산 예약이 이미 있으면 사유를 덮어쓰지 않는다 — 매도는 같은 `NEXT_OPEN` 이고
+      // 앞선 사유가 기록에서 사라지면 사후 감사가 어긋난다(후보 F 와 같은 원칙 · DN-8 리뷰 권고 ①).
+      // ⚠️ 잠든 예약(손절선을 다시 넣은 `UNARMED_STOPLOSS` — 데몬이 팔지 않는다)은 덮어쓴다. 보존하면
+      //    교체 매도가 영영 걸리지 않는다. 술어는 `eodExitDormant` 1벌(⛔ 사본 금지).
+      if (pos.eodExit && !eodExitDormant(pos)) {
+        return { ...pos, rolloverChanges: [`주간 교체 — 상위 5 밖 · 기존 청산 예약(${pos.eodExit.reason}) 유지`] }
       }
       return {
         ...pos,
