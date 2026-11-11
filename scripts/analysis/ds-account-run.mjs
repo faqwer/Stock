@@ -1,0 +1,510 @@
+#!/usr/bin/env node
+/**
+ * 후보 `DS` — 통합 계좌 백테스트 러너 (월간 보유 + 주도주 L1 + 단기 매매 · 결정론 · 호출 0) (2026-11-11)
+ * 스펙: docs/WORK-2026-11-11-integrated-account-backtest-spec.md (Q1~Q14 ★ⓐ · §Q-개정-DT 가 일일 손실 축을 소유)
+ *
+ *     node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs                       # V-A~V-D × 보수/낙관 × 1,000만/1억 + 누적표 (state/ 읽기 전용)
+ *     node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --seed                # 설정 원천 = 출하 기본(state/ 없는 환경의 연기 시험)
+ *     node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --parity P0,P1,P1b,P2  # ☁ parity · P3 는 🖧 mini_pc(업종 마스터 필요)
+ *     ... --settings-patch '{"core_pct":40,"satellite_pct":60}'   # 가상(얕은 병합 · 출력 virtual:true) · {"settings":{…},"strategies":{"<키>":{…}}} 도 받는다
+ *     ... --tag <이름> · --env-daily-loss <pct>(미지정 = MAX_DAILY_LOSS_PCT 환경변수 · 없으면 −5 · daemon.mjs 와 같은 판독)
+ *
+ * 시뮬레이터는 `dn-account-sim.mjs::simulate` 1벌(`mode.ops`) — 이 파일은 원천·국면·스냅샷·L1 판정·설정·변형·parity·출력만 맡는다.
+ * 원천: 단기 = raw/(loadPeriod) · 가격 봉 = 같은 raw 시계열 객체(코어·L1 도 — raw-ext 와 o/h/l/c/v 동치를 M-7 표본으로 단언) ·
+ *       raw-ext/ = 기준가(종가 − 대비 · R10)·시총 스냅샷(R5-1)·L1 판정(R6).
+ * ⛔ 매매 경로 수정 0 · KIS·LLM·KRX 호출 0 · state/ 읽기 전용(시딩 호출 0) · test-gate 미등록 · 산출 JSON·원천 커밋 금지(KRX 약관 §11②).
+ * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다. 모의투자 성과는 실거래를 보장하지 않는다.
+ */
+
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { computeDailyLossLimit } from '../../engine/daemon.mjs'
+import { judgeL1, LEADER_L1_KEY, SNAPSHOT_DAYS, weekKey } from '../../engine/leaderL1.mjs'
+import { DEFAULT_DAILY_LOSS_PCT } from '../../engine/risk.mjs'
+import { loadSettings, loadStrategies } from '../../engine/state.mjs'
+import { MASTER_PART2_LEN, masterZipPath, selectMcapTop, TOP_N, unzipFirstEntry } from '../core-monthly.mjs'
+import { masterSectorMap } from '../sectorCode.mjs'
+import { SETTINGS as SEED_SETTINGS, STRATEGIES as SEED_STRATEGIES } from '../seed-strategies.mjs'
+import { BT_DIR, BT_EXT, BT_MINUTE, BT_RAW } from './bt-paths.mjs'
+import { preparePeriod, simulate } from './dn-account-sim.mjs'
+import { mcapUniverse } from './dn-h5b.mjs'
+import { indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
+import { PERIODS as PR_PERIODS } from './l-plan-replay.mjs'
+import { minuteSource } from './minute-bars.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = join(HERE, '..', '..')
+const LOAD_FROM = '20220801' // R1-2 원천 시작(지표 251봉 · L1 316일 창)
+const EVAL_FROM = '20240102' // Q13
+const COST = 0.0025
+// R13 — 사본 원천의 작성 시점 sha256. 다르면 stderr 경고 1줄 + driftWarning(분석은 진행).
+const DRIFT_ROLLOVER = '4832af0fccd9dd9cde291da7d0786e0c760c64eb4dbd70cb5527307aeb80c93b' // scripts/rollover-lines.mjs `function rollover(` 본문
+const DRIFT_CORE_BLOCK = '733d7c23aa6e13977dc15f86e47ea8d798db04c42042cc23bf959fba1fc4c572' // scripts/build-plan.mjs `// 7-C)` ~ `// 7-D)`
+const OLD_SHIP_MAPPING = { uptrend_strategy_keys: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'], sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'], correction_strategy_keys: ['rsi2-pullback'] }
+
+const argv = process.argv.slice(2)
+const flag = (k) => argv.includes(`--${k}`)
+const opt = (k) => (argv.includes(`--${k}`) ? argv[argv.indexOf(`--${k}`) + 1] : null)
+const fin = (v) => typeof v === 'number' && Number.isFinite(v)
+const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
+const sha = (s) => createHash('sha256').update(s).digest('hex')
+const iso = (d) => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`
+const die = (msg) => {
+  process.stderr.write(`⛔ ${msg}\n`)
+  process.exit(1)
+}
+const readJ = (p) => {
+  try {
+    return JSON.parse(readFileSync(p, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+// ── 원천 ─────────────────────────────────────────────────────────────────────
+/** raw-ext 날짜별 행(두 시장 다 있는 날만) — 행: [코드, 이름, 시, 고, 저, 종, 거래량, 거래대금, 시총, 상장주식수, 등락률%, 대비]. */
+function loadExtDays(loadFrom) {
+  const dates = [...new Set(readdirSync(BT_EXT).filter((f) => f.startsWith('KOSPI-')).map((f) => f.slice(6, 14)))].filter((d) => d >= loadFrom).sort()
+  const days = []
+  for (const d of dates) {
+    const k = readJ(join(BT_EXT, `KOSPI-${d}.json`))
+    const q = readJ(join(BT_EXT, `KOSDAQ-${d}.json`))
+    if (Array.isArray(k) && k.length && Array.isArray(q) && q.length) days.push({ date: d, KOSPI: k, KOSDAQ: q })
+  }
+  return days
+}
+
+/** R10 — 기준가(종가 − 대비 · 없으면 등락률 역산)가 전일 종가와 다른 행만 남긴다(키 `티커|날짜` · 값 = 기준가 · 미상 = null). */
+function basisEventsOf(extDays, series) {
+  const ev = new Map()
+  for (const day of extDays) {
+    for (const m of ['KOSPI', 'KOSDAQ']) {
+      for (const [tk, , , , , c, , , , , fluc, cmp] of day[m]) {
+        const s = series.get(tk)
+        const i = s?.at.get(day.date)
+        if (i === undefined || i < 1 || !fin(c) || c <= 0) continue
+        let basis = null
+        if (fin(cmp) && c - cmp > 0) basis = c - cmp
+        else if (fin(fluc) && fluc > -100) basis = c / (1 + fluc / 100)
+        if (basis === null || basis !== s.bars[i - 1].close) ev.set(`${tk}|${day.date}`, basis)
+      }
+    }
+  }
+  return ev
+}
+
+/** M-7 — 같은 날 raw ↔ raw-ext o/h/l/c/v 동치(결정론 표본 50행 · 두 원천 혼용의 전제 · 어긋나면 exit 1). */
+function assertRawExtSame(extDays, byDay) {
+  let bad = 0
+  for (let k = 0; k < 50; k++) {
+    const day = extDays[Math.floor(((k + 0.5) / 50) * extDays.length)]
+    const m = k % 2 ? 'KOSDAQ' : 'KOSPI'
+    const row = day[m][(k * 7919) % day[m].length]
+    const raw = byDay.get(day.date)?.[m]?.find((r) => r[0] === row[0])
+    if (!raw || [2, 3, 4, 5, 6].some((i) => raw[i] !== row[i])) bad++
+  }
+  if (bad) die(`M-7 raw ↔ raw-ext 동치 실패 ${bad}/50행 — 두 원천을 섞을 수 없다`)
+  return { sampled: 50, mismatched: 0 }
+}
+
+/** R1-3 — 국면 1패스(`regimeFor('default')` · dn3-s0 방식). days = 날짜 배열 · closeOf(m, d) = 지수 종가. */
+function regimePass(days, closeOf) {
+  const at = new Map()
+  const st = {}
+  const cl = { KOSPI: [], KOSDAQ: [] }
+  for (let di = 0; di < days.length; di++) {
+    if (di >= 1) {
+      const ind = {}
+      for (const m of ['KOSPI', 'KOSDAQ']) ind[m] = indexIndicators(cl[m])
+      const r = regimeFor('default', ind, st)
+      at.set(days[di], r.ok ? r.regime : null)
+    }
+    for (const m of ['KOSPI', 'KOSDAQ']) cl[m].push(closeOf(m, days[di]))
+  }
+  return at
+}
+
+/** R5-1·Q8 — 월 M 의 스냅샷 = 전월 마지막 거래일 F 장후 · 기준 = F 직전 거래일 KOSPI 행 → `selectMcapTop`(KRX 필드 문자열 어댑터). */
+function coreSnapshots(tradingDays, extBy) {
+  const out = new Map()
+  const str = (v) => (fin(v) ? String(v) : '')
+  for (let k = 2; k < tradingDays.length; k++) {
+    const t = tradingDays[k]
+    if (t.slice(0, 6) === tradingDays[k - 1].slice(0, 6)) continue
+    const basDd = tradingDays[k - 2] // F = k−1 · 기준 = F 직전
+    const rows = (extBy.get(basDd)?.KOSPI ?? []).map(([tk, name, , , , c, v, , mcap]) => ({ BAS_DD: basDd, ISU_CD: tk, ISU_NM: name, TDD_CLSPRC: str(c), ACC_TRDVOL: str(v), MKTCAP: str(mcap) }))
+    out.set(t.slice(0, 6), { ...selectMcapTop(rows, basDd, TOP_N), basDd })
+  }
+  return out
+}
+
+/** KIS 마스터 → 업종 맵(leader-l1.mjs::loadSectorMap 과 같은 조합 · export 부품만). 없음·판독 실패 = null. */
+function loadSectors() {
+  try {
+    const m = masterSectorMap(new TextDecoder('euc-kr').decode(unzipFirstEntry(readFileSync(masterZipPath()))), MASTER_PART2_LEN)
+    return m.size > 0 ? m : null
+  } catch {
+    return null
+  }
+}
+
+/** R6-1 — 판정일 F(다음 거래일이 다른 주) 마다 J(F 직전)로 끝나는 316일 → judgeL1. 설정 무관 · 1회 계산. */
+function l1Judgments(tradingDays, extDays, from, to, sectors) {
+  const extIdx = new Map(extDays.map((d, i) => [d.date, i]))
+  const byF = new Map()
+  const byE = new Map()
+  for (let k = 1; k + 1 < tradingDays.length; k++) {
+    const F = tradingDays[k]
+    if (F < from || F > to) continue
+    if (weekKey(iso(tradingDays[k + 1])) === weekKey(iso(F))) continue
+    const j = extIdx.get(tradingDays[k - 1])
+    const days = j === undefined || j + 1 < SNAPSHOT_DAYS ? [] : extDays.slice(j + 1 - SNAPSHOT_DAYS, j + 1)
+    byF.set(F, judgeL1({ days, sectors }))
+    byE.set(tradingDays[k + 1], F)
+  }
+  return { byF, byE }
+}
+
+// ── 설정 ─────────────────────────────────────────────────────────────────────
+function parsePatch(text) {
+  if (!text) return null
+  let p
+  try {
+    p = JSON.parse(text)
+  } catch (e) {
+    die(`--settings-patch JSON 판독 실패 (${e.message})`)
+  }
+  if (!p || typeof p !== 'object' || Array.isArray(p)) die('--settings-patch 는 객체여야 한다')
+  return p.settings || p.strategies ? { settings: p.settings ?? {}, strategies: p.strategies ?? {} } : { settings: p, strategies: {} }
+}
+/** R2-2 — 얕은 병합(전략 행은 키별 얕은 병합). 원본 무접촉. */
+function applyPatch(base, patch) {
+  if (!patch) return base
+  const strategies = { ...base.strategies }
+  for (const [k, row] of Object.entries(patch.strategies)) strategies[k] = { ...(strategies[k] ?? {}), ...row }
+  return { ...base, settings: { ...base.settings, ...patch.settings }, strategies, virtual: true, patch }
+}
+function settingsSource() {
+  if (flag('seed')) return { source: 'seed', settings: structuredClone(SEED_SETTINGS), strategies: structuredClone(SEED_STRATEGIES), virtual: false, patch: null }
+  const settings = loadSettings()
+  const strategies = loadStrategies()
+  if (!settings || !strategies) die(`state/settings.json·strategies.json 판독 실패(null · STOCK_ROOT 확인) — 추측하지 않는다(R2-1). 출하 기본으로 시험하려면 --seed`)
+  return { source: 'state', settings, strategies, virtual: false, patch: null }
+}
+function settingsInfo(S) {
+  const s = S.settings
+  const row = (k) => (S.strategies[k] ? { max_positions: S.strategies[k].max_positions, position_size_pct: S.strategies[k].position_size_pct, active: S.strategies[k].active } : null)
+  const values = { core_pct: s.core_pct, satellite_pct: s.satellite_pct, core_max_positions: s.core_max_positions, downtrend_strategy_keys: s.downtrend_strategy_keys, L1: row(LEADER_L1_KEY), LW: row('volatility-breakout-lw') }
+  for (const r of ['uptrend', 'sideways', 'correction']) for (const f of ['strategy_keys', 'max_positions', 'exposure_pct']) values[`${r}_${f}`] = s[`${r}_${f}`]
+  return { source: S.source, virtual: !!S.virtual, patch: S.patch ?? null, sha256: sha(JSON.stringify({ settings: s, strategies: S.strategies })), values }
+}
+const usesL1 = (S) => S.strategies[LEADER_L1_KEY]?.active !== false && ['uptrend', 'sideways', 'correction'].some((r) => (S.settings[`${r}_strategy_keys`] ?? []).includes(LEADER_L1_KEY))
+
+// ── 실행 ─────────────────────────────────────────────────────────────────────
+const W = {} // 원천·판정 메모(변형 간 공유)
+function base(loadFrom = LOAD_FROM) {
+  if (W[loadFrom]) return W[loadFrom]
+  const data = loadPeriod({ rawDir: BT_RAW, loadFrom, to: null })
+  const extDays = loadExtDays(loadFrom)
+  const extBy = new Map(extDays.map((d) => [d.date, d]))
+  const idxBy = { KOSPI: new Map(data.idx.KOSPI.map((x) => [x.date, x.close])), KOSDAQ: new Map(data.idx.KOSDAQ.map((x) => [x.date, x.close])) }
+  const regimeAt = regimePass(data.tradingDays, (m, d) => idxBy[m].get(d))
+  const ordinal = new Map()
+  let n = 0
+  data.tradingDays.forEach((d, i) => {
+    n = i && d.slice(0, 6) === data.tradingDays[i - 1].slice(0, 6) ? n + 1 : 1
+    ordinal.set(d, n)
+  })
+  W[loadFrom] = {
+    data, extDays, extBy, idxBy, regimeAt, ordinal,
+    m7: assertRawExtSame(extDays, data.byDay),
+    basisEvents: basisEventsOf(extDays, data.series),
+    snapshots: coreSnapshots(data.tradingDays, extBy),
+    range: { raw: [data.tradingDays[0], data.tradingDays.at(-1)], rawExt: [extDays[0]?.date, extDays.at(-1)?.date] },
+  }
+  return W[loadFrom]
+}
+const picksMemo = new Map()
+async function picksFor(S, loadFrom, from, to) {
+  const key = `${sha(JSON.stringify([S.settings, S.strategies]))}|${loadFrom}|${from}|${to}`
+  if (!picksMemo.has(key)) picksMemo.set(key, await preparePeriod({ tag: `ds-${key.slice(0, 8)}`, loadFrom, from, to }, { settings: S.settings, strategies: S.strategies }))
+  return picksMemo.get(key)
+}
+let minute = null
+const envPct = opt('env-daily-loss') !== null ? Number(opt('env-daily-loss')) : Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT) // daemon.mjs:169 와 같은 판독
+
+/** 한 변형 1회. f = { core, l1, dailyLoss, de, baseEquity } · null 이면 ops 없음(기본 DN-0a 경로). */
+async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, from, to, judgments = null, useMinute = true }) {
+  const prep = await picksFor(S, loadFrom, from, to)
+  const mode = { stale: true, rollover: true, day0Close, cost: COST }
+  if (!f) return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
+  const B = base(loadFrom)
+  // 선발 원천(loadPeriod · 끝 = to+30일)과 러너 원천(끝 = 전체)은 같은 시작·같은 값이다 — 시작일로 배선을 잰다
+  if (prep.tradingDays[0] !== B.data.tradingDays[0] || prep.tradingDays.length > B.data.tradingDays.length) die('선발 원천과 러너 원천의 거래일 수열이 다르다 — 배선 사고')
+  // R1-3 — 선발이 있는 날의 국면은 1패스 국면과 같아야 한다(불변식 8 · 시뮬레이터도 매일 잰다)
+  for (const [t, pk] of prep.picksByDay) if (pk.regime !== B.regimeAt.get(t)) die(`불변식 8 위반 — ${t} 선발 국면 ${pk.regime} ≠ 1패스 ${B.regimeAt.get(t)}`)
+  if (useMinute) {
+    minute ??= existsSync(BT_MINUTE) ? minuteSource(BT_MINUTE) : null
+    if (minute) mode.minute = minute
+  }
+  mode.ops = {
+    ...f, series: B.data.series, regimeAt: B.regimeAt, ordinal: B.ordinal, snapshots: B.snapshots, basisEvents: B.basisEvents,
+    l1Judgments: judgments?.byF ?? null, l1E: judgments?.byE ?? null,
+    lossLimit: (t, regime) => computeDailyLossLimit({ regimeRaw: { regime, asOfDate: t }, today: t, settings: S.settings, strategies: S.strategies, envPct }).pct,
+  }
+  return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
+}
+
+function slim(r) {
+  // §5 runs 항목 — tradeList 는 남긴다(로컬 산출물 · 커밋 금지)
+  const { ambiguity, minuteStats, trades, ...rest } = r
+  return { ...rest, trades, minuteStats: minuteStats && minute ? { ...minuteStats, source: minute.stats } : minuteStats }
+}
+function line(id, r) {
+  const ex = typeof r.exposure === 'object' ? `노출 ${pc(r.exposure.all)}(코어 ${pc(r.exposure.core)} · L1 ${pc(r.exposure.l1)} · 단기 ${pc(r.exposure.short)})` : `노출 ${pc(r.exposure)}`
+  const extra = r.dailyLoss ? ` · 일일손실 트립 ${r.dailyLoss.tripDays}일 · 재조정 ${r.core.rebalances.length} · L1 편입 ${r.l1.entries}` : ''
+  console.log(`[${id}] 총 ${pc(r.total)} · 연 ${pc(r.cagr)} · MDD ${pc(r.mdd)} · ${ex} · 거래 ${r.trades.n}${extra} · KOSPI ${pc(r.bench.KOSPI)} KOSDAQ ${pc(r.bench.KOSDAQ)}`)
+}
+
+function drift() {
+  const r = readFileSync(join(REPO, 'scripts', 'rollover-lines.mjs'), 'utf8')
+  const a = r.indexOf('function rollover(pos, strategyMap) {')
+  const roll = a < 0 ? null : sha(r.slice(a, r.indexOf('\n}\n', a) + 2))
+  const p = readFileSync(join(REPO, 'scripts', 'build-plan.mjs'), 'utf8')
+  const x = p.indexOf('// 7-C) 월간 보유 재조정')
+  const core = x < 0 ? null : sha(p.slice(x, p.indexOf('// 7-D)', x)))
+  const warn = roll !== DRIFT_ROLLOVER || core !== DRIFT_CORE_BLOCK
+  if (warn) process.stderr.write(`⚠️ [DS] 사본 원천이 작성 시점과 다르다(rollover ${roll === DRIFT_ROLLOVER ? '같음' : '변경'} · 7-C ${core === DRIFT_CORE_BLOCK ? '같음' : '변경'}) — dn-account-sim.mjs 사본 2곳을 원천과 대조하라\n`)
+  return { driftWarning: warn, drift: { rollover: roll, coreBlock: core } }
+}
+
+// ── parity (§6) ──────────────────────────────────────────────────────────────
+const SEED = { source: 'seed', settings: SEED_SETTINGS, strategies: SEED_STRATEGIES, virtual: false, patch: null }
+
+/** P0 — 확장 전(HEAD) ↔ 지금 dn-account-sim CLI `--only p2023` 의 runs 바이트 동일(generatedAt 제외). */
+function parityP0() {
+  const outFile = join(BT_DIR, 'dn-account-p2023.json')
+  const run = (file) => {
+    execFileSync(process.execPath, ['--max-old-space-size=8192', file, '--only', 'p2023'], { cwd: REPO, stdio: ['ignore', 'ignore', 'inherit'] })
+    const j = readJ(outFile)
+    delete j.generatedAt
+    return JSON.stringify(j)
+  }
+  let before
+  const baseFile = opt('p0-base')
+  if (baseFile) {
+    const j = readJ(baseFile)
+    if (!j) die(`--p0-base 판독 실패: ${baseFile}`)
+    delete j.generatedAt
+    before = JSON.stringify(j)
+  } else {
+    // 확장 전 = HEAD 의 dn-account-sim.mjs(상대 import 가 같아야 하므로 같은 폴더의 임시 파일 · finally 에서 지운다)
+    const tmp = join(HERE, '.ds-p0-head.tmp.mjs')
+    writeFileSync(tmp, execFileSync('git', ['show', 'HEAD:scripts/analysis/dn-account-sim.mjs'], { cwd: REPO }))
+    try {
+      before = run(tmp)
+    } finally {
+      unlinkSync(tmp)
+    }
+  }
+  const after = run(join(HERE, 'dn-account-sim.mjs'))
+  return { pass: before === after, block: true, bytes: after.length }
+}
+
+/** P1 — 러너 단기 단독(ops 없음 · 시드 · p2023 · 1억) ↔ 같은 입력의 simulate 직접 호출. */
+async function parityP1() {
+  const P = PR_PERIODS.find((x) => x.tag === 'p2023')
+  const out = {}
+  for (const day0Close of [false, true]) {
+    const a = await runOne(SEED, null, { day0Close, startEquity: 100_000_000, loadFrom: P.loadFrom, from: P.from, to: P.to })
+    const b = await simulate({ ...(await preparePeriod(P)), mode: { stale: true, rollover: true, day0Close, cost: COST } })
+    out[day0Close ? '낙관' : '보수'] = { runner: { total: a.total, trades: a.trades.n }, direct: { total: b.total, trades: b.trades.n }, pass: a.total === b.total && a.trades.n === b.trades.n }
+  }
+  return { pass: Object.values(out).every((x) => x.pass), block: true, ...out }
+}
+
+/** P1b — 2025 연구(§3.1) 재현 · 옛 출하 매핑 · 2025-01-02~2026-11-02 · 1,000만 · 참고. */
+async function parityP1b() {
+  const S = applyPatch(SEED, { settings: OLD_SHIP_MAPPING, strategies: {} })
+  const ref = { 보수: { total: -0.252, trades: 327 }, 낙관: { total: -0.022, trades: 325 } }
+  const out = {}
+  for (const day0Close of [false, true]) {
+    const r = await runOne(S, null, { day0Close, startEquity: 10_000_000, loadFrom: '20231101', from: '20250102', to: '20261102' })
+    const k = day0Close ? '낙관' : '보수'
+    out[k] = { total: r.total, trades: r.trades.n, ref: ref[k], pass: Math.abs(r.total - ref[k].total) <= 0.005 && Math.abs(r.trades.n / ref[k].trades - 1) <= 0.02 }
+  }
+  return { pass: out.보수.pass && out.낙관.pass, block: false, note: '실행기가 리포에 없다(P21) — 불일치는 원인 기록 대상', ...out }
+}
+
+/** P2 — 러너 코어 단독(core 100 · satellite 0 · 일일 손실 끔 · V-D 시가평가 · 1억) ↔ dn3-s0 --full F2(0.25%) · 2023-11-01~2026-11-02. */
+async function parityP2() {
+  const loadFrom = '20221101'
+  const from = '20231101'
+  const to = '20261102'
+  const S = applyPatch(SEED, { settings: { core_pct: 100, satellite_pct: 0 }, strategies: {} })
+  const r = await runOne(S, { core: true, l1: false, dailyLoss: null, de: false, baseEquity: 'mtm' }, { day0Close: false, startEquity: 100_000_000, loadFrom, from, to, useMinute: false })
+  const B = base(loadFrom)
+  // F2 재조정일 규칙(dn3-s0.mjs:95 — 1~5거래일 첫 비-DOWNTREND) · 국면은 dn3-s0 처럼 raw-ext 거래일 수열로 1패스
+  const extDates = B.extDays.map((d) => d.date).filter((d) => B.idxBy.KOSPI.has(d) && B.idxBy.KOSDAQ.has(d))
+  const regExt = regimePass(extDates, (m, d) => B.idxBy[m].get(d))
+  const f2Days = []
+  const f2Snap = new Map()
+  let month = null
+  let ord = 0
+  let done = false
+  for (let i = 1; i < extDates.length; i++) {
+    const t = extDates[i]
+    if (t < from || t > to) continue
+    if (t.slice(0, 6) !== month) {
+      month = t.slice(0, 6)
+      ord = 0
+      done = false
+      f2Snap.set(month, new Set(mcapUniverse(new Map([[extDates[i - 1], B.extBy.get(extDates[i - 1])]]), null, extDates[i - 1], ['KOSPI'], 30)))
+    }
+    ord++
+    if (!done && ord <= 5 && regExt.get(t) && regExt.get(t) !== 'DOWNTREND') {
+      f2Days.push(t)
+      done = true
+    }
+  }
+  const mine = r.core.rebalances.map((x) => x.day)
+  const overlap = mine.map((d) => {
+    const m = d.slice(0, 6)
+    const snap = B.snapshots.get(m)
+    const a = new Set(snap?.ok ? snap.scored.map((x) => x.ticker) : [])
+    return [...(f2Snap.get(m) ?? [])].filter((tk) => a.has(tk)).length
+  })
+  const avgOverlap = overlap.reduce((a, b) => a + b, 0) / Math.max(1, overlap.length)
+  const ref = readJ(join(BT_DIR, 'dn3-s0-full.json'))
+  const f2 = ref?.runs?.['p2023|F2|0.25'] ?? null
+  const dTotal = f2 ? r.total - f2.total : null
+  const daysSame = mine.length === f2Days.length && mine.every((d, i) => d === f2Days[i])
+  const regimeDiff = extDates.filter((d) => d >= from && d <= to && regExt.get(d) !== B.regimeAt.get(d)).length
+  return {
+    pass: daysSame && f2 !== null && Math.abs(dTotal) <= 0.1,
+    block: true,
+    rebalanceDays: { pass: daysSame, mine: mine.length, f2: f2Days.length, onlyMine: mine.filter((d) => !f2Days.includes(d)), onlyF2: f2Days.filter((d) => !mine.includes(d)) },
+    targetOverlap: { avg: avgOverlap, min: Math.min(...overlap), pass: avgOverlap >= 28 },
+    total: { mine: r.total, f2: f2?.total ?? null, delta: dTotal, pass: f2 !== null && Math.abs(dTotal) <= 0.1, within3pp: f2 !== null && Math.abs(dTotal) <= 0.03, refGeneratedAt: ref?.generatedAt ?? null },
+    regimeDaysDiffRawVsExt: regimeDiff,
+    mine: { mdd: r.mdd, exposureCore: r.exposure.core, corpActions: r.corpActions, skippedCashCore: r.skippedCash.core, noRebalanceMonths: r.core.noRebalanceMonths, gapBlocked: r.core.rebalances.reduce((a, x) => a + x.gapBlocked, 0), belowOneShare: r.core.rebalances.reduce((a, x) => a + x.belowOneShare, 0) },
+    f2: f2 ? { mdd: f2.mdd, exposure: f2.exposure, noBuyMonths: f2.noBuyMonths, months: f2.months } : null,
+  }
+}
+
+/** P3 — 러너 L1 단독 · 🖧 mini_pc(업종 마스터). */
+async function parityP3(sectors) {
+  const L1 = [LEADER_L1_KEY]
+  const S = applyPatch(SEED, {
+    settings: { uptrend_strategy_keys: L1, sideways_strategy_keys: L1, correction_strategy_keys: L1, uptrend_max_positions: 5, sideways_max_positions: 5, correction_max_positions: 5, core_pct: 0, satellite_pct: 100 },
+    strategies: { [LEADER_L1_KEY]: { max_positions: 5, position_size_pct: 15, active: true } },
+  })
+  const B = base()
+  const to = [B.range.raw[1], B.range.rawExt[1]].sort()[0]
+  const J = l1Judgments(B.data.tradingDays, B.extDays, EVAL_FROM, to, sectors)
+  const r = await runOne(S, { core: false, l1: true, dailyLoss: null, de: false, baseEquity: 'cost' }, { day0Close: false, startEquity: 100_000_000, from: EVAL_FROM, to, judgments: J })
+  const td = B.data.tradingDays
+  const badEntry = r.l1.entryLog.filter(({ day, ticker }) => {
+    const j = J.byF.get(J.byE.get(day))
+    return !(j?.ok && j.leadOn === true && j.top.some((x) => x.ticker === ticker))
+  })
+  const badRot = r.l1.rotationLog.filter(({ day, ticker, px }) => {
+    const F = td[td.indexOf(day) - 1]
+    const s = B.data.series.get(ticker)
+    return !(J.byF.has(F) && px === s.bars[s.at.get(day)].open)
+  })
+  const ref = readJ(join(BT_DIR, 'dn6-leader-pead.json'))
+  const refKey = ref ? Object.keys(ref.runs ?? {}).find((k) => k.startsWith('p2023|') && k.includes('L1') && k.endsWith('|0.25')) : null
+  return {
+    pass: badEntry.length === 0 && badRot.length === 0,
+    block: true,
+    entries: { n: r.l1.entries, bad: badEntry.length },
+    rotations: { n: r.l1.rotationLog.length, bad: badRot.length },
+    mine: { total: r.total, trades: r.trades.n, mdd: r.mdd },
+    reference: refKey ? { key: refKey, total: ref.runs[refKey].total, trades: ref.runs[refKey].trades?.n ?? null, note: '일정 효과(J = F−1 · Q10 ⓐ) 포함 · 참고' } : '참고 대조 파일 없음(dn6-leader-pead.json)',
+  }
+}
+
+// ── 메인 ─────────────────────────────────────────────────────────────────────
+export { parityP3 } // 분석 검증용(가짜 업종 맵으로 L1 경로 연기 시험) — CLI 는 아래 가드 안
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const tag = opt('tag') ?? (opt('parity') ? 'parity' : 'main')
+  const out = { generatedAt: null, disclaimer: '분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.', ...drift(), envDailyLossPct: envPct }
+  const parity = opt('parity')
+  try {
+    if (parity) {
+      const want = parity.split(',').map((x) => x.trim())
+      out.parity = {}
+      for (const p of want) {
+        if (!['P0', 'P1', 'P1b', 'P2', 'P3'].includes(p)) die(`알 수 없는 parity 단계: ${p}`)
+        let sectors = null
+        if (p === 'P3' && !(sectors = loadSectors())) die(`P3 는 업종 마스터(${masterZipPath()})가 필요하다 — 🖧 mini_pc 에서 실행한다(M-5)`)
+        const r = p === 'P0' ? parityP0() : p === 'P1' ? await parityP1() : p === 'P1b' ? await parityP1b() : p === 'P2' ? await parityP2() : await parityP3(sectors)
+        out.parity[p] = r
+        console.log(`[parity ${p}] ${r.pass ? '합격' : '불합격'}${r.block ? ' (차단)' : ' (참고)'} ${JSON.stringify(r, (k, v) => (k === 'onlyMine' || k === 'onlyF2' ? (v.length > 12 ? `${v.length}건` : v) : v))}`)
+      }
+    } else {
+      const S = applyPatch(settingsSource(), parsePatch(opt('settings-patch')))
+      const B = base()
+      const to = [B.range.raw[1], B.range.rawExt[1]].sort()[0]
+      const needL1 = usesL1(S)
+      let judgments = null
+      if (needL1) {
+        const sectors = loadSectors()
+        if (!sectors) die(`설정이 주도주 L1 을 매핑했는데 업종 마스터(${masterZipPath()})가 없다 — 🖧 mini_pc 에서 실행한다(M-5)`)
+        judgments = l1Judgments(B.data.tradingDays, B.extDays, EVAL_FROM, to, sectors)
+      }
+      const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
+      Object.assign(out, {
+        dataRange: { ...B.range, minute: [minuteDays[0] ?? null, minuteDays.at(-1) ?? null] },
+        period: [EVAL_FROM, to],
+        settings: settingsInfo(S),
+        m7: B.m7,
+        l1Judge: judgments ? { judgments: judgments.byF.size, judgeFailed: [...judgments.byF.values()].filter((j) => !j.ok).length, leadOnWeeks: [...judgments.byF.values()].filter((j) => j.ok && j.leadOn === true).length } : null,
+        runs: {},
+      })
+      const ALL = { core: true, l1: true, dailyLoss: 'DT', de: true, baseEquity: 'cost' }
+      const VARIANTS = {
+        'V-A': [S, ALL],
+        'V-B': [SEED, ALL],
+        'V-C': [{ ...S, virtual: true }, { ...ALL, dailyLoss: 'PRE_DT' }], // 진단 F1(가상) — DT 이전 산식(이월분 0)
+        'V-D': [{ ...S, virtual: true }, { ...ALL, baseEquity: 'mtm' }], // 진단 F2(가상) — 기준자산 시가평가
+      }
+      for (const [v, [VS, f]] of Object.entries(VARIANTS)) {
+        for (const startEquity of [10_000_000, 100_000_000]) {
+          for (const day0Close of [false, true]) {
+            const id = `${v}|${day0Close ? '낙관' : '보수'}|${startEquity / 1e6}M`
+            const r = await runOne(VS, f, { day0Close, startEquity, from: EVAL_FROM, to, judgments: v === 'V-B' ? null : judgments })
+            out.runs[id] = { virtual: v === 'V-C' || v === 'V-D' || !!VS.virtual, ...slim(r) }
+            line(id, r)
+          }
+        }
+      }
+      // 기능 누적표(§5 · V-A 보수 · 1,000만) — parity 통과 뒤에만 해석한다(§6)
+      out.ablation = []
+      const steps = [
+        ['단기만', { core: false, l1: false, dailyLoss: null, de: false, baseEquity: 'cost' }],
+        ['+코어', { core: true, l1: false, dailyLoss: null, de: false, baseEquity: 'cost' }],
+        ['+L1', { core: true, l1: true, dailyLoss: null, de: false, baseEquity: 'cost' }],
+        ['+일일 손실', { core: true, l1: true, dailyLoss: 'DT', de: false, baseEquity: 'cost' }],
+        ['+DE', ALL],
+      ]
+      for (const [step, f] of steps) {
+        const r = await runOne(S, f, { day0Close: false, startEquity: 10_000_000, from: EVAL_FROM, to, judgments })
+        out.ablation.push({ step, total: r.total, mdd: r.mdd })
+        console.log(`[누적 ${step}] 총 ${pc(r.total)} · MDD ${pc(r.mdd)}`)
+      }
+    }
+  } catch (e) {
+    die(`${e.message}`)
+  }
+  out.generatedAt = new Date().toISOString()
+  const file = join(BT_DIR, `ds-account-${tag}.json`)
+  writeFileSync(file, JSON.stringify(out, null, 2))
+  console.log(`→ ${file} (⛔ 커밋 금지)`)
+  if (out.parity && Object.values(out.parity).some((r) => r.block && !r.pass)) process.exit(1)
+}
