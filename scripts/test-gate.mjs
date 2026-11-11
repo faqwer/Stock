@@ -18100,11 +18100,14 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
       // 후보 BO R10 — 매수 pending 의 주문 수량은 미실현에서 뺀다(아래 사본도 같은 산식)
       "const q = p.pendingOrder?.side === 'buy' ? Math.max(0, p.qty - p.pendingOrder.qty) : p.qty",
       'unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * q',
-      'return ((realizedPnlToday + unrealizedPnlKRW(positions)) / baseEquityKRW) * 100',
+      // 후보 DT R7 — 장 시작 보유 이월분을 뺀다(G-DT7 · 아래 사본도 같은 산식)
+      'return ((realizedPnlToday + unrealizedPnlKRW(positions) - openingCarryKRW(openingBook, unpricedSellTickers)) / baseEquityKRW) * 100',
       'for (const p of positionsData.positions) base += p.avgPrice * p.qty',
+      'const book = noBookReason ? null : openingBookOf(positionsData.positions, kstDate(), prevDay)',
       'isDailyLossBreached(pnlPct, maxDailyLossPct)',
     ]) assert.ok(dSrc.includes(line), `daemon.mjs 일일 손실 산식이 바뀌었다 — 게이트 사본을 함께 고쳐라: ${line}`)
-    const { isDailyLossBreached } = await import('../engine/risk.mjs')
+    const { isDailyLossBreached, openingBookOf, openingCarryKRW } = await import('../engine/risk.mjs')
+    // 장 시작 첫 판정(루프 앞 · 파일 lastPrice)을 잰다 — 장부는 같은 문서로 확정되므로 기준가(잠정) = 문서 lastPrice 다(DT R2).
     const pct = (positions, cash, realized) => {
       let base = cash
       for (const p of positions) base += p.avgPrice * p.qty
@@ -18113,7 +18116,10 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
         const q = p.pendingOrder?.side === 'buy' ? Math.max(0, p.qty - p.pendingOrder.qty) : p.qty
         unreal += ((p.lastPrice ?? p.avgPrice) - p.avgPrice) * q
       }
-      return ((realized + unreal) / base) * 100
+      // §Q-보완-B — 잠정 기준가는 lastPriceAt 이 직전 거래일일 때만 문서 lastPrice 다. 최악(직전 거래일 관측 = 이월분이 문서 값)을 잰다.
+      const atPrev = positions.map((p) => ({ ...p, lastPriceAt: '2026-09-29T06:35:00.000Z' }))
+      const carry = openingCarryKRW(openingBookOf(atPrev, '2026-09-30', '2026-09-29'), new Set())
+      return ((realized + unreal - carry) / base) * 100
     }
     // 값 대조 — 고정 시드. KIS 실제 값으로는 트립하지 않는 계좌에 원격 문서를 넣었을 때 트립하는 조합이
     // **대조를 통과한 것 중** 0건이어야 한다. 대조 없이 넣으면 트립하는 조합이 실제로 있어야(공허 방지).
@@ -24301,6 +24307,447 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
     const withSell = freshPs.map((p, i) => (i === 0 ? { ...p, pendingOrder: { side: 'sell', qty: 1_000 } } : p))
     assert.equal(f(withSell), -350 * 7_500, '매도 pending 수량이 미실현에서 빠졌다')
     // 한계: 이 단언은 산식이 신선한 값에 반응함만 잰다 — 루프 뒤 배선은 G-BZ1 이 소유한다.
+  })
+}
+
+// ===========================================================================
+// 후보 DT — 일일 손실 지표를 "당일 손익" 으로 (G-DT1 ~ G-DT7 · G-DT7 은 G-AU3 ⓒ-2 사본 갱신)
+//   docs/WORK-2026-11-11-dt-daily-loss-basis-spec.md §7
+//   잠그는 것: 당일 손익 = 실현(평단) + 미실현(평단) − 장 시작 보유 이월분 · 기준가 미지는 현행 산식(0 으로 접지 않는다) ·
+//   체결가 불명 매도 티커는 max(K,0) · 승격은 보유 패스 1곳·티커당 1회 · 승격 쓰기가 분모를 바꾸지 않는다 · KIS +0.
+// ===========================================================================
+{
+  console.log('\n후보 DT — 일일 손실 이월분(carry)')
+  const dtRisk = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'risk.mjs')).href)
+  const dtD = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href)
+  const { isDailyLossBreached, openingBookOf, openingCarryKRW, upgradeOpeningBasis, isUnpricedSellFill } = dtRisk
+  const dtStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const dtSrc = dtStrip(readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8').replace(/\r\n/g, '\n'))
+  /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(못 찾으면 실패 — 파일 전체로 번지지 않게). */
+  const dtFn = (head) => {
+    const a = dtSrc.indexOf(head)
+    assert.ok(a >= 0, `${head} 를 찾지 못했다`)
+    const b = dtSrc.indexOf('\n}\n', a)
+    assert.ok(b > a && b - a < dtSrc.length / 4, `${head} 본문 끝을 찾지 못했다`)
+    return dtSrc.slice(a, b)
+  }
+  const BASE = 100_000_000
+  const TODAY = '2026-12-02'
+  const PREV = '2026-12-01' // TODAY 의 직전 거래일(화) — 잠정 기준가 유효 날짜(§Q-보완-B)
+  const AT_PREV = '2026-12-01T06:35:00.000Z' // KST 2026-12-01 15:35(종가 패스)
+  // 데몬 dailyPnlPct 와 같은 식(현행 = 이월분 0). 장부는 어제 보유(lastPrice = 전일 종가)로 확정 → KIS 기준가로 승격.
+  const pctOf = ({ realized = 0, today = [], book = null, unpriced = new Set() }) =>
+    ((realized + dtD.unrealizedPnlKRW(today) - openingCarryKRW(book, unpriced)) / BASE) * 100
+  const bookFrom = (yesterday) => {
+    let b = openingBookOf(yesterday, TODAY, PREV)
+    for (const p of yesterday) b = upgradeOpeningBasis(b, p.ticker, p.lastPrice) ?? b
+    return b
+  }
+  const pos = (ticker, qty, avgPrice, lastPrice, o = {}) => ({ ticker, qty, avgPrice, lastPrice, lastPriceAt: AT_PREV, entryDate: '2026-11-03', ...o })
+
+  check('G-DT1 §3 표 재현 — 현행/DT 지표·트립(T1·T2·T3·T4·T5·T7·T10) · 두 판정이 다르다', () => {
+    const near = (a, b, m) => assert.ok(Math.abs(a - b) < 1e-9, `${m}: ${a} ≠ ${b}`)
+    const row = (name, { realized = 0, yesterday, today, unpriced }, cur, dt, trips) => {
+      const book = bookFrom(yesterday)
+      const c = pctOf({ realized, today })
+      const d = pctOf({ realized, today, book, unpriced })
+      near(c, cur, `${name} 현행 지표`)
+      near(d, dt, `${name} DT 지표`)
+      for (const [limit, wantCur, wantDt] of trips) {
+        assert.equal(isDailyLossBreached(c, limit), wantCur, `${name} 현행 한도 ${limit} 트립 ${!wantCur}`)
+        assert.equal(isDailyLossBreached(d, limit), wantDt, `${name} DT 한도 ${limit} 트립 ${!wantDt}`)
+      }
+      assert.ok(trips.some(([, a, b]) => a !== b), `${name} 현행·DT 트립이 모든 한도에서 같다 — 공허 통과`)
+    }
+    // T1 코어 40%(원가 4천만) 누적 −5% · 오늘 보합
+    row('T1', { yesterday: [pos('C', 4000, 10000, 9500)], today: [pos('C', 4000, 10000, 9500)] }, -2, 0, [[-2, true, false], [-5, false, false]])
+    // T2 누적 −12.5% · 오늘 보합 (Q1 ⓐ 대가 — 누적 낙폭 청산 소멸)
+    row('T2', { yesterday: [pos('C', 4000, 10000, 8750)], today: [pos('C', 4000, 10000, 8750)] }, -5, 0, [[-2, true, false], [-5, true, false]])
+    // T3 누적 +10% · 오늘 −5%
+    row('T3', { yesterday: [pos('C', 4000, 10000, 11000)], today: [pos('C', 4000, 10000, 10450)] }, 1.8, -2.2, [[-2, false, true], [-5, false, false]])
+    // T4 T3 + 단기 15% 누적 +8% · 오늘 −7%
+    row(
+      'T4',
+      { yesterday: [pos('C', 4000, 10000, 11000), pos('S', 1500, 10000, 10800)], today: [pos('C', 4000, 10000, 10450), pos('S', 1500, 10000, 10044)] },
+      1.866,
+      -3.334,
+      [[-2, false, true], [-5, false, false]],
+    )
+    // T5 단기 1,500주 평단 1만 · 전일 9,800 · 오늘 9,600 손절 체결(실현 −60만 · 포지션 소멸) — −0.5 한도로 차이를 잰다
+    row('T5', { realized: -600_000, yesterday: [pos('S', 1500, 10000, 9800)], today: [] }, -0.6, -0.3, [[-0.5, true, false], [-2, false, false], [-5, false, false]])
+    // T7 09:00 첫 패스 루프 앞 — 장부 기준가가 아직 잠정(file = 파일 lastPrice)이어도 이월분만으로 트립하지 않는다
+    const y7 = [pos('C', 4000, 10000, 9500)]
+    const book7 = openingBookOf(y7, TODAY, PREV)
+    assert.equal(book7[0].basisSource, 'file')
+    const c7 = pctOf({ today: y7 })
+    const d7 = pctOf({ today: y7, book: book7 })
+    assert.deepEqual([isDailyLossBreached(c7, -2), isDailyLossBreached(d7, -2), d7], [true, false, 0], 'T7 장 시작 첫 판정이 이월분만으로 트립한다')
+    // T10 누적 −10% · 오늘 −5.6%
+    row('T10', { yesterday: [pos('C', 4000, 10000, 9000)], today: [pos('C', 4000, 10000, 8496)] }, -6.016, -2.016, [[-2, true, true], [-5, true, false]])
+    // T6 오늘 산 포지션만 — 장부에 없으므로 같다
+    const t6 = [pos('N', 100, 10000, 9000, { entryDate: TODAY })]
+    assert.equal(pctOf({ today: t6, book: bookFrom(t6) }), pctOf({ today: t6 }), 'T6 오늘 산 포지션이 이월분에 들어갔다')
+
+    // 리뷰 권고 — 부분 매도 값 케이스: 장 시작 10주 평단 10,000 · 기준가 9,000 → 4주 8,800 매도 → 남은 6주 현재가 8,700
+    //   실현 (8,800−10,000)×4 = −4,800 · 미실현 (8,700−10,000)×6 = −7,800 · 이월 (9,000−10,000)×10 = −10,000
+    //   지표 분자 = −4,800 − 7,800 + 10,000 = −2,600 = 당일 손익 (8,800−9,000)×4 + (8,700−9,000)×6
+    const ps = [pos('P', 10, 10000, 9000)]
+    const psBook = bookFrom(ps)
+    assert.equal(openingCarryKRW(psBook, new Set()), -10_000)
+    const psNow = [pos('P', 6, 10000, 8700)]
+    assert.equal(dtD.unrealizedPnlKRW(psNow), -7_800)
+    near(pctOf({ realized: -4_800, today: psNow, book: psBook }) * BASE / 100, -2_600, '부분 매도 지표 분자')
+    // 추가 매수(가중평균) — 장 시작 10주 평단 10,000 · 기준가 9,000 · 오늘 10주 8,000 추가(평단 9,000 · 20주) · 현재가 8,500
+    //   당일 손익 = (8,500−9,000)×10 + (8,500−8,000)×10 = 0 · 미실현 (8,500−9,000)×20 = −10,000 · 이월 −10,000 → 0
+    near(pctOf({ today: [pos('P', 20, 9000, 8500)], book: psBook }), 0, '추가 매수(가중평균) 지표')
+    // 같은 날 전량 매도 후 재매수 — 10주 8,800 전량 매도(실현 −12,000) · 5주 8,600 재매수(평단 8,600) · 현재가 8,700
+    //   당일 손익 = (8,800−9,000)×10 + (8,700−8,600)×5 = −2,000 + 500 = −1,500 · 이월은 장 시작 장부(−10,000) 그대로
+    near(pctOf({ realized: -12_000, today: [pos('P', 5, 8600, 8700, { entryDate: TODAY })], book: psBook }) * BASE / 100, -1_500, '전량 매도 후 재매수 지표 분자')
+  })
+
+  check('G-DT2 openingBookOf — 오늘 진입 제외 · 매수 pending 수량 제외 · 매도 pending 전량 · lastPrice 손상 → basis null · avgPrice 손상 제외', () => {
+    const b = openingBookOf(
+      [
+        pos('T', 10, 1000, 900, { entryDate: TODAY }),
+        pos('B', 15, 1000, 900, { pendingOrder: { side: 'buy', qty: 5 } }),
+        pos('BB', 5, 1000, 900, { pendingOrder: { side: 'buy', qty: 5 } }),
+        pos('S', 10, 1000, 900, { pendingOrder: { side: 'sell', qty: 10 } }),
+        pos('L1', 10, 1000, '900'),
+        pos('L2', 10, 1000, 0),
+        pos('L3', 10, 1000, NaN),
+        { ticker: 'L4', qty: 10, avgPrice: 1000 },
+        pos('A1', 10, '1000', 900),
+        pos('A2', 10, 0, 900),
+        pos('A3', 10, NaN, 900),
+        pos('Q', 1.5, 1000, 900),
+        // §Q-보완-B — lastPriceAt 이 직전 거래일이 아니면 기준가 미지(그 전 날짜 · 오늘 · 부재 · 판독 불가 · 비문자열)
+        pos('D1', 10, 1000, 900, { lastPriceAt: '2026-11-30T06:35:00.000Z' }),
+        pos('D2', 10, 1000, 900, { lastPriceAt: '2026-12-02T00:30:00.000Z' }),
+        pos('D3', 10, 1000, 900, { lastPriceAt: undefined }),
+        pos('D4', 10, 1000, 900, { lastPriceAt: 'garbage' }),
+        pos('D5', 10, 1000, 900, { lastPriceAt: Date.parse(AT_PREV) }),
+        // KST 날짜로 잰다 — UTC 11-30 15:30 = KST 12-01 00:30 → 직전 거래일
+        pos('D6', 10, 1000, 900, { lastPriceAt: '2026-11-30T15:30:00.000Z' }),
+      ],
+      TODAY,
+      PREV,
+    )
+    assert.deepEqual(b, [
+      { ticker: 'B', qty: 10, avgPrice: 1000, basis: 900, basisSource: 'file' },
+      { ticker: 'S', qty: 10, avgPrice: 1000, basis: 900, basisSource: 'file' },
+      { ticker: 'L1', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'L2', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'L3', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'L4', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'D1', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'D2', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'D3', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'D4', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'D5', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'D6', qty: 10, avgPrice: 1000, basis: 900, basisSource: 'file' },
+    ])
+    assert.deepEqual(openingBookOf([], TODAY, PREV), [])
+    // 직전 거래일 판정 실패(prevTradingDay 미제공) → 전 원소 미지
+    for (const bad of [null, undefined, 20261201]) assert.deepEqual(openingBookOf([pos('X', 10, 1000, 900)], TODAY, bad), [{ ticker: 'X', qty: 10, avgPrice: 1000, basis: null, basisSource: null }], `prevTradingDay ${String(bad)} 에 잠정값을 썼다`)
+  })
+
+  check('G-DT3 openingCarryKRW — 부재·null → 0 · basis null → 그 원소 0 · 같은 티커 합산 · 불명 티커 손실 → 0 / 이익 → 그대로 · 모름(null) → 전 티커 엄격', () => {
+    const e = (ticker, qty, avgPrice, basis) => ({ ticker, qty, avgPrice, basis, basisSource: basis === null ? null : 'kis' })
+    assert.equal(openingCarryKRW(undefined, new Set()), 0)
+    assert.equal(openingCarryKRW(null, new Set()), 0)
+    assert.equal(openingCarryKRW([e('A', 10, 1000, null)], new Set()), 0, '기준가 미지 원소가 0 이 아니다')
+    // 기준가 미지 = 현행 산식(평단 기준 미실현이 그대로 남는다) — 기여 0(오늘 손익 0)으로 접지 않는다
+    const today = [{ ticker: 'A', qty: 10, avgPrice: 1000, lastPrice: 900 }]
+    assert.equal(dtD.unrealizedPnlKRW(today) - openingCarryKRW([e('A', 10, 1000, null)], new Set()), -1000, '기준가 미지 포지션의 손실이 지표에서 사라졌다')
+    assert.equal(openingCarryKRW([e('A', 10, 1000, 900), e('A', 5, 1200, 900), e('B', 3, 100, 110)], new Set()), -1000 - 1500 + 30)
+    assert.equal(openingCarryKRW([e('A', 10, 1000, 900), e('B', 3, 100, 110)], new Set(['A'])), 30, '불명 매도 티커의 손실 이월을 뺐다(느슨)')
+    assert.equal(openingCarryKRW([e('A', 10, 1000, 1100), e('B', 3, 100, 90)], new Set(['A'])), 1000 - 30, '불명 매도 티커의 이익 이월을 지웠다')
+    // null = 모름 — 기동 판독 실패 또는 의심 줄(§Q-보완-A · M4 분기가 덮는다 · 배선은 G-DT5ⓔ)
+    assert.equal(openingCarryKRW([e('A', 10, 1000, 1100), e('B', 3, 100, 90)], null), 1000, '판독 실패·의심 줄(null)에 손실 이월을 뺐다')
+    // R6 — 모양이 다른 원소는 그 원소만 미지
+    assert.equal(openingCarryKRW([null, 7, e('A', '10', 1000, 900), e('A', 10, 1000, '900'), { ...e('B', 3, 100, 90), ticker: 5 }, e('C', 2, 100, 90)], new Set()), -20)
+    // 술어 — 0주 취소·매수·유한 손익은 불명 매도가 아니다
+    assert.equal(isUnpricedSellFill({ side: 'sell', filledQty: 3, realizedPnl: null }), true)
+    assert.equal(isUnpricedSellFill({ side: 'sell', filledQty: 0, realizedPnl: null }), false, '0주 취소를 불명 매도로 셌다')
+    assert.equal(isUnpricedSellFill({ side: 'sell', filledQty: 3, realizedPnl: -5 }), false)
+    assert.equal(isUnpricedSellFill({ side: 'buy', filledQty: 3, realizedPnl: null }), false)
+    const rows = [
+      { ts: new Date().toISOString(), event: 'FILL_CONFIRMED', ticker: 'X', side: 'sell', filledQty: 2, realizedPnl: null, dryRun: false },
+      { ts: new Date().toISOString(), event: 'FILL_CONFIRMED', ticker: 'Y', side: 'sell', filledQty: 2, realizedPnl: null, dryRun: true },
+      { ts: '2020-01-02T01:00:00.000Z', event: 'FILL_CONFIRMED', ticker: 'Z', side: 'sell', filledQty: 2, realizedPnl: null, dryRun: false },
+      { ts: new Date().toISOString(), event: 'FILL_CONFIRMED', ticker: 'W', side: 'sell', filledQty: 0, realizedPnl: null, dryRun: false },
+    ]
+    const kst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
+    assert.deepEqual([...dtD.unpricedSellTickersFrom(rows, kst, false)], ['X'], '기동 재생이 파티션·날짜·0주 취소를 가르지 못했다')
+  })
+
+  check('G-DT4 upgradeOpeningBasis — 잠정 → kis 1회 · 두 번째 변경 없음 · previousClose 손상 → 변경 없음 · 다른 티커 무접촉', () => {
+    const book = [
+      { ticker: 'A', qty: 10, avgPrice: 1000, basis: 900, basisSource: 'file' },
+      { ticker: 'A', qty: 5, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'B', qty: 3, avgPrice: 100, basis: 90, basisSource: 'file' },
+    ]
+    const snap = JSON.stringify(book)
+    const once = upgradeOpeningBasis(book, 'A', 950)
+    assert.deepEqual(once, [
+      { ticker: 'A', qty: 10, avgPrice: 1000, basis: 950, basisSource: 'kis' },
+      { ticker: 'A', qty: 5, avgPrice: 1000, basis: 950, basisSource: 'kis' },
+      { ticker: 'B', qty: 3, avgPrice: 100, basis: 90, basisSource: 'file' },
+    ])
+    assert.equal(JSON.stringify(book), snap, '입력 장부를 변형했다(순수 함수 아님)')
+    assert.equal(upgradeOpeningBasis(once, 'A', 960), null, '이미 kis 인 티커를 다시 썼다(티커당 1회)')
+    for (const bad of [0, -1, NaN, Infinity, '950', null, undefined]) assert.equal(upgradeOpeningBasis(book, 'A', bad), null, `previousClose ${String(bad)} 로 승격했다`)
+    assert.equal(upgradeOpeningBasis(book, 'Z', 950), null, '장부에 없는 티커로 변경을 냈다')
+    assert.equal(upgradeOpeningBasis(null, 'A', 950), null)
+  })
+
+  check('G-DT5 배선 — dailyPnlPct 뺄셈 · commitBaseEquity 1회 쓰기에 장부 · 승격 1곳(priceIsSane 뒤 · evaluateHolding 앞) · KIS +0 · unpricedSells 미사용 · 한도 대입 불변', () => {
+    // ⓐ G-BO8 유지 + 이월분
+    const pnl = dtFn('function dailyPnlPct(')
+    assert.ok(pnl.includes('unrealizedPnlKRW(positions)') && pnl.includes('- openingCarryKRW(openingBook, unpricedSellTickers)'), 'dailyPnlPct 가 이월분을 빼지 않는다')
+    // ⓑ
+    const commit = dtFn('function commitBaseEquity(')
+    assert.equal(commit.split('writeJSON(DAILY_RISK_FILE').length - 1, 1, 'commitBaseEquity 의 쓰기가 1회가 아니다')
+    const w = commit.slice(commit.indexOf('writeJSON(DAILY_RISK_FILE'))
+    const wObj = w.slice(0, w.indexOf('\n  })'))
+    assert.ok(/\n {4}openingBook: book,/.test(wObj) && /\n {4}baseEquityKRW: base,/.test(wObj), '장부가 기준 자산과 같은 쓰기에 없다')
+    assert.ok(commit.includes('const book = noBookReason ? null : openingBookOf(positionsData.positions, kstDate(), prevDay)'), '장부 원천이 openingBookOf 가 아니거나 오늘 주문 행 사유를 보지 않는다')
+    // §Q-보완-B — 직전 거래일은 calendar.mjs 원천 · 던져도 확정 쓰기를 막지 않는다(try 안)
+    assert.ok(/try \{\n {4}prevDay = kstParts\(previousTradingDay\(\)\)\.isoDate\n {2}\} catch/.test(commit), '직전 거래일이 calendar.mjs::previousTradingDay 가 아니거나 예외를 감싸지 않는다')
+    // §Q-보완-C — 사유는 establishBaseEquity 의 BM 판정(같은 원천) 그대로 · plan 경로도 지난다
+    const estC = dtFn('export async function establishBaseEquity(')
+    assert.ok(estC.includes('return commitBaseEquity(positionsData, cash, cashSource, reason)'), '기동 확정이 오늘 주문 행 사유를 장부에 넘기지 않는다')
+    const iReason = estC.indexOf("else if (countTodayTradeRows(lg.rows, today, DRY_RUN) > 0) reason = '오늘 주문 발생'")
+    const iPlanCash = estC.indexOf('let cash = plan?.cashCheck?.skipped === false')
+    const iKisBranch = estC.indexOf('if (!Number.isFinite(cash) || cash < 0) {')
+    assert.ok(iPlanCash > 0 && iReason > iPlanCash && iKisBranch > iReason, `오늘 주문 행 판정이 KIS 분기 밖(앞)이 아니다 — plan 경로가 장부 판정을 건너뛴다 (${iPlanCash}/${iReason}/${iKisBranch})`)
+    // ⓒ 승격 정확히 1곳 — maybeHoldingPass 의 priceIsSane 판정 뒤 · evaluateHolding 앞
+    assert.equal(dtSrc.split('upgradeOpeningBasis(').length - 1, 1, 'upgradeOpeningBasis( 호출이 daemon.mjs 에 1곳이 아니다')
+    const hp = dtFn('async function maybeHoldingPass(')
+    const iSane = hp.indexOf('if (!priceIsSane(q.price, q.previousClose)) {')
+    const iUp = hp.indexOf('upgradeOpeningBasis(openingBook, p.ticker, q.previousClose)')
+    const iEval = hp.indexOf('evaluateHolding(')
+    assert.ok(iSane > 0 && iUp > iSane && iEval > iUp, `승격 위치가 priceIsSane 뒤·evaluateHolding 앞이 아니다 (${iSane}/${iUp}/${iEval})`)
+    // ⓓ 새 시세·현금 원천 0
+    assert.equal(hp.split('fetchPriceSafe(').length - 1, 1, 'maybeHoldingPass 의 fetchPriceSafe( 가 1회가 아니다')
+    for (const head of ['function saveOpeningBook(', 'export function unpricedSellTickersFrom(', 'function commitBaseEquity(', 'function dailyPnlPct(']) {
+      const b = dtFn(head)
+      for (const k of ['getPrice', 'getOrderableCash', 'fetch(']) assert.ok(!b.includes(k), `${head} 에 ${k} 가 있다(KIS +0 위반)`)
+    }
+    const riskSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'risk.mjs'), 'utf8')
+    const dtPart = riskSrc.slice(riskSrc.indexOf('후보 DT — 일일 손실 지표의 이월분'), riskSrc.indexOf('export function evaluateEntry('))
+    assert.ok(dtPart.length > 500 && !/fetch|getPrice|readJSON|writeJSON/.test(dtPart), 'risk.mjs DT 함수에 I/O 가 섞였다(순수 함수 아님)')
+    // ⓔ 집합 원천에 unpricedSells 0
+    const adds = dtSrc.split('\n').filter((l) => /unpricedSellTickers(\.add\(| = )/.test(l))
+    assert.ok(adds.length >= 2, `불명 매도 집합 갱신 줄이 ${adds.length}건 — 기동 재생 1 + 장중 1 이상이어야 한다`)
+    for (const l of adds) assert.ok(!/unpricedSells\b/.test(l), `불명 매도 집합이 unpricedSells(0주 취소 포함)에서 온다: ${l.trim()}`)
+    assert.ok(adds.some((l) => l.includes('r.fills') && l.includes('isUnpricedSellFill(f)')), '장중 갱신이 r.fills·isUnpricedSellFill 이 아니다')
+    assert.ok(adds.some((l) => l.includes('unpricedSellTickers = unpricedSellTickersFrom(ledger.rows, bootToday, DRY_RUN)')), '기동 재생이 기동 판독 1회분이 아니다')
+    // §Q-보완-A — 미지(판독 실패 ∨ 의심 줄)면 null. 술어는 M4 동결 분기 1벌 — 그 분기 안에서 덮는다(사본 0).
+    const mn = dtFn('async function main(')
+    const iM4 = mn.indexOf('if (ledger.error || ledger.suspectLines.length > 0) {')
+    const iM5 = mn.indexOf('} else if (ledger.pastLines.length > 0) {', iM4)
+    assert.ok(iM4 >= 0 && iM5 > iM4, 'M4 분기(판독 실패 ∨ 의심 줄)를 찾지 못했다')
+    const m4 = mn.slice(iM4, iM5)
+    assert.ok(m4.includes('entryFrozen = true') && /\n {4}unpricedSellTickers = null\n/.test(m4), 'M4 분기(의심 줄 포함)가 불명 매도 집합을 null(모름)로 두지 않는다')
+    const iSet = mn.indexOf('unpricedSellTickers = unpricedSellTickersFrom(')
+    assert.ok(iSet >= 0 && iSet < iM4, '기동 재생이 M4 분기 뒤에 있다(null 을 덮어쓴다)')
+    assert.equal(dtSrc.split('unpricedSellTickers = null').length - 1, 1, 'unpricedSellTickers = null 대입이 M4 분기 1곳이 아니다')
+    assert.equal(dtSrc.split('suspectLines.length > 0').length - 1, 2, '의심 줄 술어가 2곳(establishBaseEquity BM · main M4)이 아니다 — 사본이 생겼다')
+    // ⓕ 한도 대입 수 불변(선언 1 + 기동 1 + 규칙 31 1)
+    assert.equal((dtSrc.match(/(^|[^\w.])maxDailyLossPct = /gm) ?? []).length, 3, 'maxDailyLossPct 대입 수가 바뀌었다')
+    // R6 — 같은 날 경로는 장부를 판독만 한다(현재 보유로 재구성 0)
+    const est = dtFn('export async function establishBaseEquity(')
+    const same = est.slice(est.indexOf("if (saved?.date === today && Number(saved.baseEquityKRW) > 0) {"), est.indexOf('return Number(saved.baseEquityKRW)'))
+    assert.ok(same.includes('Array.isArray(saved.openingBook) ? saved.openingBook : null') && !same.includes('openingBookOf('), '같은 날 재기동이 장부를 재구성한다')
+  })
+
+  await check('G-DT6 e2e — 첫 확정 장부(file) · 같은 날 재기동 판독(재생성 0) · 장부 없음 = 현행 산식 · 승격 쓰기가 분모 무접촉 · 두 번째 시세 쓰기 0', async () => {
+    let psbl = 0
+    let psblFailNext = false // 다음 현금 요청 1건을 500 으로(지연 확정 경로 · G-BM4 하네스와 같은 모양)
+    let sdprOf = (n) => (n === 1 ? '9000' : '9100') // 자식 안 n번째 시세의 기준가 — 1회 가드가 없으면 9,100 으로 다시 써진다
+    const quoteN = new Map()
+    const srv = createServer((req, res) => {
+      const json = (code, o) => {
+        res.writeHead(code, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(o))
+      }
+      if (req.url.startsWith('/oauth2/tokenP')) return json(200, { access_token: 'dt-stub', expires_in: 86_400 })
+      if (req.url.includes('/trading/inquire-psbl-order')) {
+        psbl += 1
+        if (psblFailNext) {
+          psblFailNext = false
+          return json(500, { rt_cd: '1', msg1: 'stub 강제 오류' })
+        }
+        return json(200, { rt_cd: '0', output: { ord_psbl_cash: '9000000' } })
+      }
+      if (req.url.includes('/quotations/inquire-price')) {
+        const n = (quoteN.get('q') ?? 0) + 1
+        quoteN.set('q', n)
+        return json(200, { rt_cd: '0', output: { stck_prpr: '9000', stck_sdpr: sdprOf(n), stck_oprc: '9000', stck_hgpr: '9000', stck_lwpr: '9000', acml_vol: '100' } })
+      }
+      json(404, {})
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    const root = mkdtempSync(join(tmpdir(), 'dt6-'))
+    const kst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
+    const drFile = join(root, 'state', 'daily-risk.dryrun.json')
+    // 코어형 1종목 — 평단 1만 · 1,000주 · 전일 종가 9,000(누적 −10%) · 오늘 보합. 분모 = 900만 + 1,000만 = 1,900만.
+    //   현행 산식이면 −100만 / 1,900만 = −5.26% → 한도 −5 트립 · DT 면 0%.
+    //   lastPriceAt = 실제 직전 거래일 KST 15:35(§Q-보완-B — 그 날짜일 때만 잠정 기준가). 자식이 같은 달력으로 판정한다.
+    const { kstParts: dtKst, previousTradingDay: dtPrev } = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'calendar.mjs')).href)
+    const prevAt = `${dtKst(dtPrev()).isoDate}T06:35:00.000Z`
+    const P0 = { ticker: '005930', name: 'x', qty: 1000, avgPrice: 10000, lastPrice: 9000, lastPriceAt: prevAt, entryDate: '2026-11-03', capitalBucket: 'satellite', stopLoss: { price: 5000 }, takeProfit: [{ price: 20000, sellPctOfPosition: 100, filled: false }], trailingStop: null }
+    const run = async (lines) => {
+      quoteN.clear()
+      const code = [
+        'const tg = []',
+        'const realFetch = globalThis.fetch',
+        "globalThis.fetch = (u, o) => { if (String(u).startsWith('https://api.telegram.org/')) { tg.push(JSON.parse(o.body).text); return Promise.resolve(new Response('{\"ok\":true}', { status: 200 })) } return realFetch(u, o) }",
+        "const d = await import('./engine/daemon.mjs')",
+        "const fs = await import('node:fs')",
+        `const P0 = ${JSON.stringify(P0)}`,
+        'const out = {}',
+        ...lines,
+        'await new Promise((r) => setTimeout(r, 300))',
+        "console.log('RESULT ' + JSON.stringify({ ...out, tg }))",
+        'process.exit(0)',
+      ].join('\n')
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code, '--', '--dry-run'], {
+        cwd: REPO_ROOT_PATH,
+        env: {
+          ...process.env,
+          STOCK_ROOT: root,
+          TEMP: root,
+          TMP: root,
+          TMPDIR: root,
+          POLL_HOLDING_SEC: '0',
+          MAX_DAILY_LOSS_PCT: '-5',
+          KIS_BASE_URL: `http://127.0.0.1:${srv.address().port}`, // ★ 항상 덮는다 — 빠지면 게이트가 실계좌를 친다
+          KIS_APP_KEY: 'gate-stub',
+          KIS_APP_SECRET: 'gate-stub',
+          KIS_CANO: '50000000',
+          KIS_ACNT_PRDT_CD: '01',
+          TRADING_MODE: 'paper',
+          SUPABASE_URL: '',
+          SUPABASE_SERVICE_ROLE_KEY: '',
+          TELEGRAM_BOT_TOKEN: `123456:${'a'.repeat(35)}`,
+          TELEGRAM_CHAT_ID: '12345',
+        },
+      })
+      let out = ''
+      child.stdout.on('data', (x) => (out += x))
+      child.stderr.on('data', (x) => (out += x))
+      const exit = await new Promise((r) => child.on('close', r))
+      assert.equal(exit, 0, `자식 exit ${exit}\n${out}`)
+      const line = out.split(/\r?\n/).find((l) => l.startsWith('RESULT '))
+      assert.ok(line, `결과 줄 없음\n${out}`)
+      return { r: JSON.parse(line.slice(7)), log: out }
+    }
+    try {
+      mkdirSync(join(root, 'state'))
+      // ⓐ 첫 확정 — 장부(잠정 file) · 기준 자산 = 현금 + Σ 원가
+      const a = await run(['out.b0 = await d.establishBaseEquity({ positions: [P0] }, null)'])
+      assert.equal(a.r.b0, 9_000_000 + 10000 * 1000)
+      assert.equal(psbl, 1, `주문가능현금 요청 ${psbl}건 — 기동 1건이어야 한다`)
+      const dr1raw = readFileSync(drFile, 'utf8')
+      const dr1 = JSON.parse(dr1raw)
+      assert.deepEqual([dr1.date, dr1.dryRun, dr1.baseEquityKRW, dr1.cashKRW, dr1.cashSource], [kst, true, 19_000_000, 9_000_000, 'kis'])
+      assert.deepEqual(dr1.openingBook, [{ ticker: '005930', qty: 1000, avgPrice: 10000, basis: 9000, basisSource: 'file' }], '첫 확정 장부가 다르다')
+      const ino1 = statSync(drFile).ino
+
+      // ⓑ+ⓓ 같은 날 재기동 — 장부를 그대로 싣고(재생성 0) · 보유 패스 2회: 1회차 승격 쓰기(분모 무접촉) · 2회차 쓰기 0
+      const b = await run([
+        // 재기동 시 보유가 달라도(추가 종목) 장부를 다시 만들지 않는다
+        "out.b0 = await d.establishBaseEquity({ positions: [P0, { ...P0, ticker: '000660' }] }, null)",
+        "out.raw0 = fs.readFileSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json', 'utf8')",
+        "await d.maybeHoldingPass({ positions: [{ ...P0 }] }, 'REGULAR')",
+        "out.raw1 = fs.readFileSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json', 'utf8')",
+        "out.ino1 = fs.statSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json').ino",
+        "await d.maybeHoldingPass({ positions: [{ ...P0 }] }, 'REGULAR')",
+        "out.raw2 = fs.readFileSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json', 'utf8')",
+        "out.ino2 = fs.statSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json').ino",
+      ])
+      assert.equal(b.r.b0, 19_000_000)
+      assert.equal(psbl, 1, '같은 날 재기동이 주문가능현금을 다시 물었다')
+      assert.equal(b.r.raw0, dr1raw, '같은 날 재기동이 daily-risk 파일을 다시 썼다(장부 재생성)')
+      assert.ok(!b.log.includes('장 시작 보유 장부 없음'), '장부가 있는데 "장부 없음" 로그가 났다')
+      // (트립 여부는 아래 ⓔ 가 잰다 — 같은 날 경로는 모듈 기준 자산을 main 만 싣기 때문에 여기선 판정이 비활성이다)
+      assert.equal(quoteN.get('q'), 2, `시세 요청 ${quoteN.get('q')}건 — 보유 패스 2회 × 1종목이어야 한다(KIS +0)`)
+      const dr2 = JSON.parse(b.r.raw1)
+      assert.notEqual(b.r.ino1, ino1, '1회차 시세에 승격 쓰기가 없다')
+      assert.deepEqual(dr2.openingBook, [{ ticker: '005930', qty: 1000, avgPrice: 10000, basis: 9000, basisSource: 'kis' }], '승격 결과가 다르다')
+      for (const k of ['date', 'dryRun', 'baseEquityKRW', 'cashKRW', 'cashSource', 'establishedAt']) {
+        assert.equal(JSON.stringify(dr2[k]), JSON.stringify(dr1[k]), `승격 쓰기가 ${k} 를 바꿨다(BM R3 — 분모 불변)`)
+      }
+      assert.deepEqual(Object.keys(dr2), Object.keys(dr1), '승격 쓰기가 파일 키를 바꿨다')
+      assert.equal(b.r.ino2, b.r.ino1, '2회차 정상 시세에 파일을 다시 썼다(티커당 1회 위반)')
+      assert.equal(b.r.raw2, b.r.raw1, '2회차 시세가 장부를 바꿨다')
+
+      // ⓒ 오늘 파일에 장부 없음(이행일) → 메모리 장부 null(= 이월분 0 · G-DT3) · 로그 1줄 · 시세를 받아도 승격 쓰기 0
+      const noBook = JSON.stringify({ date: kst, dryRun: true, baseEquityKRW: 19_000_000, cashKRW: 9_000_000, cashSource: 'kis', establishedAt: '2026-12-02T08:55:00.000Z' })
+      writeFileSync(drFile, noBook)
+      const c = await run([
+        'out.b0 = await d.establishBaseEquity({ positions: [P0] }, null)',
+        "await d.maybeHoldingPass({ positions: [{ ...P0 }] }, 'REGULAR')",
+        "out.raw = fs.readFileSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json', 'utf8')",
+      ])
+      assert.equal(c.r.b0, 19_000_000)
+      assert.equal(c.log.split(/\r?\n/).filter((l) => l.includes('장 시작 보유 장부 없음 — 오늘은 이월분 0(현행 산식)')).length, 1, '장부 없음 로그가 1줄이 아니다')
+      assert.equal(quoteN.get('q'), 1, '보유 패스가 시세에 도달하지 않았다 — 아래 쓰기 0 단언이 공허하다')
+      assert.equal(c.r.raw, noBook, '장부 없는 날에 장부를 만들어 썼다(재구성 금지 · Q7 ⓑ)')
+      assert.equal(psbl, 1)
+
+      // ⓔ 지연 확정 경로(실제로 기준 자산이 켜진다) — 장부 확정 + 판정. 누적 −10% 코어 · 오늘 보합(기준가 9,000)이면 트립 0,
+      //   같은 픽스처에서 KIS 기준가가 평단(10,000)이면 이월분 0 → −5.26% 트립. 두 판정이 다르다(공허 방지).
+      const late = (sdpr) => {
+        rmSync(drFile, { force: true })
+        psblFailNext = true
+        sdprOf = () => sdpr
+        return run([
+          'out.b0 = await d.establishBaseEquity({ positions: [P0] }, null)',
+          "fs.writeFileSync(process.env.STOCK_ROOT + '/state/positions.dryrun.json', JSON.stringify({ positions: [P0] }))",
+          "await d.lateBaseEquityPass(Date.now() + 62_000, 'REGULAR')",
+          "out.book0 = JSON.parse(fs.readFileSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json', 'utf8')).openingBook",
+          "await d.maybeHoldingPass({ positions: [{ ...P0 }] }, 'REGULAR')",
+        ])
+      }
+      const e1 = await late('9000')
+      assert.equal(e1.r.b0, 0)
+      assert.ok(e1.log.includes('기준 자산 확정(지연'), `지연 확정이 일어나지 않았다 — 판정 비활성인 채로 잰다\n${e1.log}`)
+      assert.deepEqual(e1.r.book0, [{ ticker: '005930', qty: 1000, avgPrice: 10000, basis: 9000, basisSource: 'file' }], '지연 확정이 장부를 쓰지 않았다')
+      assert.ok(!e1.log.includes('일일 손실 한도 도달'), `장 시작 이월분(누적 −10%)만으로 트립했다 — 이월분이 빠지지 않았다\n${e1.log}`)
+      const e2 = await late('10000')
+      assert.ok(e2.log.includes('기준 자산 확정(지연'), e2.log)
+      assert.ok(e2.log.includes('일일 손실 한도 도달 (-5.26%)'), `기준가 = 평단(이월분 0)인데 트립하지 않았다 — 판정이 살아 있지 않다\n${e2.log}`)
+
+      // ⓕ §Q-보완-C — plan 현금 경로(cashCheck.skipped === false)는 BM 포기를 건너뛰지만, 오늘 주문 행이 있으면 장부 없음.
+      //   분모는 그대로 확정된다(BM 불변). 대조: 오늘 행 0 이면 같은 경로에서 장부가 생긴다(공허 방지).
+      const planCash = { cashCheck: { skipped: false }, cashKRW: 9_000_000 }
+      const tradesFile = join(root, 'state', 'trades.jsonl')
+      const viaPlan = (rows) => {
+        rmSync(drFile, { force: true })
+        writeFileSync(tradesFile, rows.map((r) => JSON.stringify(r) + '\n').join(''))
+        return run([
+          `out.b0 = await d.establishBaseEquity({ positions: [P0] }, ${JSON.stringify(planCash)})`,
+          "out.dr = JSON.parse(fs.readFileSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json', 'utf8'))",
+        ])
+      }
+      const psbl0 = psbl
+      const f0 = await viaPlan([])
+      assert.equal(f0.r.b0, 19_000_000)
+      assert.deepEqual(f0.r.dr.openingBook, [{ ticker: '005930', qty: 1000, avgPrice: 10000, basis: 9000, basisSource: 'file' }], 'plan 경로 · 오늘 행 0 인데 장부가 없다(아래 null 단언이 공허하다)')
+      const f1 = await viaPlan([{ ts: new Date().toISOString(), event: 'ORDER', ticker: '005930', side: 'buy', dryRun: true }])
+      assert.equal(f1.r.b0, 19_000_000, '오늘 주문 행이 분모 확정을 바꿨다(BM — 장부만 null)')
+      assert.deepEqual([f1.r.dr.baseEquityKRW, f1.r.dr.cashKRW, f1.r.dr.cashSource], [19_000_000, 9_000_000, 'plan'])
+      assert.equal(f1.r.dr.openingBook, null, '오늘 주문 행이 있는데 장부를 만들었다(장중 보유 재구성 · §Q-보완-C)')
+      assert.equal(f1.log.split(/\r?\n/).filter((l) => l.includes('장 시작 보유 장부 없음 — 오늘은 이월분 0(현행 산식) · 오늘 주문 발생')).length, 1, '장부 없음 로그(사유 포함)가 1줄이 아니다')
+      assert.equal(psbl, psbl0, 'plan 현금 경로가 주문가능현금을 물었다(KIS +0)')
+      rmSync(tradesFile, { force: true })
+    } finally {
+      await new Promise((r) => srv.close(r))
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 }
 

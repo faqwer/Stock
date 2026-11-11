@@ -45,6 +45,10 @@ import {
   isDailyLossBreached,
   isSaneLossPct,
   isStopLossArmed,
+  isUnpricedSellFill,
+  openingBookOf,
+  openingCarryKRW,
+  upgradeOpeningBasis,
   stopLossExempt,
   priceIsSane,
   reconcilePositions,
@@ -765,6 +769,12 @@ let realizedPnlToday = 0 // 당일 실현손익 누계(원)
 // 전략만 진입하지 않는다(`strategyEntryBlock`). 기동 1회 재생 + 장중 확정 매도로만 늘어난다(줄지 않는다 —
 // 자정을 넘겨 도는 데몬은 어제 것을 하루 더 들고 가는데, 그 방향은 진입을 줄이는 쪽이다).
 let lossExitTickers = null
+// 후보 DT — 장 시작 보유 장부(R1). `null` = 장부 없음(이행일·기준 자산 미확정) → 이월분 0(현행 산식 · Q7).
+// 대입은 기준 자산 확정(commitBaseEquity)·같은 날 재기동 판독·보유 패스 기준가 승격 세 곳뿐이다.
+let openingBook = null
+// 후보 DT R8 — 오늘 체결가 불명 매도가 난 티커. `null` = 모름(기동 판독 실패) → 이월분이 전 티커 엄격 쪽(`max(K,0)`).
+// 기동 1회 재생 + 장중 확정 체결로만 늘어난다(줄지 않는다).
+let unpricedSellTickers = new Set()
 
 // 매도 주문 실패 스트릭 (§9.6). 손절·익절·청산 **모든** 매도 경로가 같은 상한을 받는다.
 const sellFailStreak = new Map() // ticker → { count, lastAt }
@@ -867,6 +877,8 @@ async function tick() {
       // 매도 수량 원장은 **확정 체결로만** 증감한다 (E-6 §4.2).
       for (const f of r.fills ?? []) applyFillToHeldQty(heldQtyByTicker, f)
       for (const f of r.fills ?? []) if (lossExitTickers && isLossExit(f)) lossExitTickers.add(String(f.ticker))
+      // 후보 DT R8 — 실현에서 빠진 체결가 불명 매도. 원천은 fills(체결수량 > 0)뿐 — 0주 취소가 섞인 목록은 쓰지 않는다(P15).
+      for (const f of r.fills ?? []) if (unpricedSellTickers && isUnpricedSellFill(f)) unpricedSellTickers.add(String(f.ticker))
       for (const t of r.unpricedSells) log(`[${t}] 체결가 불명 — 실현손익 집계 제외`)
       // 미확정 pending → orderId 회수 로그 (§③-3-c).
       for (const m of r.matchLog ?? []) log(`[${m.ticker}] 미확정 주문 매칭 성공 (orderId=${m.orderId})`)
@@ -1242,7 +1254,7 @@ async function maybeMarketPulseIntraday(phase) {
  * 시각을 인자로 받지 않고 매번 다시 읽는 이유도 같다 — 틱 시작 시각을 쓰면 루프 중간 호출이
  * 영원히 만기 판정을 통과하지 못한다.
  */
-async function maybeHoldingPass(positionsData, phase, plan = null) {
+export async function maybeHoldingPass(positionsData, phase, plan = null) {
   if (phase !== 'REGULAR' && phase !== 'POST_AUCTION') return
   const now = Math.floor(Date.now() / 1000)
   if (now - lastHoldingTick < POLL_HOLDING_SEC) return
@@ -1311,6 +1323,13 @@ async function maybeHoldingPass(positionsData, phase, plan = null) {
     if (!priceIsSane(q.price, q.previousClose)) {
       log(`[${p.ticker}] 가격 이상치 (${q.price} vs 전일 ${q.previousClose}) — 스킵`)
       continue
+    }
+    // 후보 DT R5 — 장부 기준가를 KIS 기준가(stck_sdpr)로 티커당 1회 승격. 이미 받은 시세라 KIS 호출 +0.
+    //   승격은 이 1곳뿐이다(종가 패스·관심 루프 금지). 저장 실패는 메모리 값으로 판정을 계속한다.
+    const upgradedBook = upgradeOpeningBasis(openingBook, p.ticker, q.previousClose)
+    if (upgradedBook) {
+      openingBook = upgradedBook
+      saveOpeningBook(upgradedBook)
     }
 
     let { signal, patch, sentPatch } = evaluateHolding(p, q.price)
@@ -2070,15 +2089,17 @@ function markDailyRiskIfChanged(positionsData) {
 // ---------- helpers ----------
 
 /**
- * 당일 손익률(%) = (실현 + 미실현) / 당일 시작 자산.
+ * 당일 손익률(%) = (실현 + 미실현 − 장 시작 보유 이월분) / 당일 시작 자산.
  *
  * 옛 portfolioPnlPct는 "현재 보유분의 미실현률"이었다. 체결로 포지션이 사라지면 그 손실이
  * 지표에서 증발하고(→ 한도가 안 걸림), 남은 종목만으로 분모가 수축한다(→ 과잉 트립).
  * 분자에 실현분을 더하고 분모를 당일 시작 자산으로 고정해 둘 다 막는다.
+ * 후보 DT — 실현·미실현은 평단 기준(매수 이후 누적)이라 이월분(Σ(기준가 − 평단)×수량)을 빼야 "당일" 손익이다.
+ *   빼지 않으면 월간 보유의 누적 평가손이 장 시작 첫 판정에서 한도를 트립시켜 코어까지 전량 시장가로 판다.
  */
 function dailyPnlPct(positions) {
   if (!(baseEquityKRW > 0)) return 0 // 판정 불가 — 트립하지 않는다
-  return ((realizedPnlToday + unrealizedPnlKRW(positions)) / baseEquityKRW) * 100
+  return ((realizedPnlToday + unrealizedPnlKRW(positions) - openingCarryKRW(openingBook, unpricedSellTickers)) / baseEquityKRW) * 100
 }
 
 /** 일일 손실 산식의 미실현 합(원). 순수 함수 — 게이트가 값으로 잰다(G-BO8). */
@@ -2104,7 +2125,12 @@ export function unrealizedPnlKRW(positions) {
 export async function establishBaseEquity(positionsData, plan, ledger) {
   const today = kstDate()
   const saved = readJSON(DAILY_RISK_FILE)
-  if (saved?.date === today && Number(saved.baseEquityKRW) > 0) return Number(saved.baseEquityKRW)
+  if (saved?.date === today && Number(saved.baseEquityKRW) > 0) {
+    // 후보 DT R6 — 장부는 확정 시점 것만 믿는다. ⛔ 현재 보유로 재구성하지 마라(오늘 판 종목·추가 매수가 섞인다 · Q7 ⓑ).
+    openingBook = Array.isArray(saved.openingBook) ? saved.openingBook : null
+    if (!openingBook) logNoOpeningBook('오늘 파일에 장부 없음')
+    return Number(saved.baseEquityKRW)
+  }
 
   // plan.cashKRW는 apply-plan의 현금 검증을 통과한 날에만 KIS 실측값이다.
   // DOWNTREND(후보 0건)·--no-cash-check·계획 없음(이월 포지션만)에서는 추정치거나 아예 없어서,
@@ -2112,16 +2138,19 @@ export async function establishBaseEquity(positionsData, plan, ledger) {
   // 발동해 전량 강제 청산이 나간다. 못 믿는 날은 KIS에서 직접 가져온다(기동 시 1콜).
   let cash = plan?.cashCheck?.skipped === false ? Number(plan.cashKRW) : NaN
   let cashSource = 'plan'
+  // BM — 오늘 주문이 이미 있으면 KIS 현금은 시작 자산이 아니다(미체결 매수가 깎고 체결 매도가
+  // 실현손익을 섞는다 → 과잉 트립). 지연 확정 포기 뒤 같은 날 재기동이 이 경로로 들어온다.
+  // 판독 실패도 "주문 없음" 을 증명하지 못하므로 포기 쪽으로 접는다(신규 진입 동결 = 안전 측).
+  // BN — 오늘 것일 수 있는 깨진 줄(suspect)도 같다. 그 줄이 오늘 주문이었을 수 있다.
+  // §Q-보완-C — 같은 판정이 장부도 가른다: plan 현금 경로는 아래 포기를 건너뛰지만, 사유가 있으면 이 시점 보유는
+  //   장 시작 보유가 아니다(오늘 판·산 수량이 섞인다) → 장부 없음(그날 현행 산식). ⛔ 분모 확정은 그대로다(BM).
+  //   판정 위치: plan 판독 뒤 · KIS 분기 앞(G-BM7 순서) · 분기 **밖**(plan 경로도 지난다).
+  const lg = ledger ?? readTradesLedger(today)
+  let reason = null
+  if (lg.error) reason = `거래 기록 판독 실패: ${lg.error}`
+  else if (lg.suspectLines.length > 0) reason = '거래 기록 손상 — 오늘 주문 여부 판정 불가'
+  else if (countTodayTradeRows(lg.rows, today, DRY_RUN) > 0) reason = '오늘 주문 발생'
   if (!Number.isFinite(cash) || cash < 0) {
-    // BM — 오늘 주문이 이미 있으면 KIS 현금은 시작 자산이 아니다(미체결 매수가 깎고 체결 매도가
-    // 실현손익을 섞는다 → 과잉 트립). 지연 확정 포기 뒤 같은 날 재기동이 이 경로로 들어온다.
-    // 판독 실패도 "주문 없음" 을 증명하지 못하므로 포기 쪽으로 접는다(신규 진입 동결 = 안전 측).
-    // BN — 오늘 것일 수 있는 깨진 줄(suspect)도 같다. 그 줄이 오늘 주문이었을 수 있다.
-    const lg = ledger ?? readTradesLedger(today)
-    let reason = null
-    if (lg.error) reason = `거래 기록 판독 실패: ${lg.error}`
-    else if (lg.suspectLines.length > 0) reason = '거래 기록 손상 — 오늘 주문 여부 판정 불가'
-    else if (countTodayTradeRows(lg.rows, today, DRY_RUN) > 0) reason = '오늘 주문 발생'
     if (reason) {
       baseEquityGaveUp = true // lateBase 를 만들지 않는다 — 지연 재시도 없음
       const msg = baseEquityMessage('M3', { reason })
@@ -2140,13 +2169,32 @@ export async function establishBaseEquity(positionsData, plan, ledger) {
       return 0
     }
   }
-  return commitBaseEquity(positionsData, cash, cashSource)
+  return commitBaseEquity(positionsData, cash, cashSource, reason)
 }
 
-/** 기준 자산 = 현금 + Σ(취득원가). 기동·지연 확정이 같은 식·같은 파일 형태를 쓴다(원자적 쓰기). */
-function commitBaseEquity(positionsData, cash, cashSource) {
+/** 후보 DT — "장부 없음" 로그의 유일한 출처(같은 날 판독·확정 두 경로가 1줄씩만 남긴다). */
+function logNoOpeningBook(why) {
+  log(`장 시작 보유 장부 없음 — 오늘은 이월분 0(현행 산식) · ${why}`)
+}
+
+/**
+ * 기준 자산 = 현금 + Σ(취득원가). 기동·지연 확정이 같은 식·같은 파일 형태를 쓴다(원자적 쓰기).
+ * `noBookReason` — 오늘 주문 행 판정 사유(`establishBaseEquity` 의 BM 판정 · 지연 확정은 `lateBaseEquityStep` 이 이미 0 행만 통과시킨다).
+ */
+function commitBaseEquity(positionsData, cash, cashSource, noBookReason = null) {
   let base = cash
   for (const p of positionsData.positions) base += p.avgPrice * p.qty
+  // 후보 DT R2 — 장부를 기준 자산과 같은 쓰기 1회에 싣는다(둘이 갈라진 파일이 남지 않게). 오늘 주문 행 0 일 때만 이 시점
+  //   보유 = 장 시작 보유다 — 아니면 장부 없음(§Q-보완-C · ⛔ 장중 보유로 재구성하지 않는다).
+  //   직전 거래일 판정이 던지면(HOLIDAYS 표 문제) 잠정 기준가 전부 미지 — 확정 쓰기·기동을 막지 않는다(§Q-보완-B).
+  let prevDay = null
+  try {
+    prevDay = kstParts(previousTradingDay()).isoDate
+  } catch (e) {
+    log(`⚠️  직전 거래일 판정 실패 — 장부 잠정 기준가 전부 미지(시세 승격 대기): ${e.message}`)
+  }
+  const book = noBookReason ? null : openingBookOf(positionsData.positions, kstDate(), prevDay)
+  if (!book) logNoOpeningBook(noBookReason)
   writeJSON(DAILY_RISK_FILE, {
     date: kstDate(),
     dryRun: DRY_RUN,
@@ -2154,8 +2202,24 @@ function commitBaseEquity(positionsData, cash, cashSource) {
     cashKRW: cash,
     cashSource,
     establishedAt: new Date().toISOString(),
+    openingBook: book,
   })
+  openingBook = book
   return base
+}
+
+/**
+ * 후보 DT R5 — 승격된 장부만 같은 파일에 되쓴다. 기준 자산·현금·출처·확정 시각·날짜는 읽은 그대로(BM R3 — 분모 불변).
+ * 파일이 오늘 것이 아니면 쓰지 않는다. **던지지 않는다** — 쓰기 실패는 메모리 장부로 판정을 계속한다(손절 패스를 죽이지 않는다).
+ */
+function saveOpeningBook(book) {
+  try {
+    const saved = readJSON(DAILY_RISK_FILE)
+    if (saved?.date !== kstDate()) return
+    writeJSON(DAILY_RISK_FILE, { ...saved, openingBook: book })
+  } catch (e) {
+    logTriggerOnce(`opening-book-save|${e.message}`, `⚠️ 장 시작 보유 장부 저장 실패(메모리 값으로 판정 계속): ${e.message}`)
+  }
 }
 
 const LATE_BASE_FAST_MS = 61_000 // KIS 토큰 발급 1분 1회 제한(EGW00133) 위
@@ -2261,7 +2325,7 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
       log(`기준 자산 지연 확정 ${attempt}회차 실패 — ${e.message}`)
       return
     }
-    const base = commitBaseEquity(positionsData, cash, 'kis')
+    const base = commitBaseEquity(positionsData, cash, 'kis', todayRows > 0 ? '오늘 주문 발생' : null)
     lateBase = null
     if (!(base > 0)) {
       // 진짜 0(현금 0·보유 0) — 재시도 대상이 아니다. 동결은 현금 게이트와 같은 결과다.
@@ -2308,6 +2372,18 @@ export function lossExitTickersFrom(rows, days, dryRun = DRY_RUN) {
     if (r?.event !== 'FILL_CONFIRMED' || !!r.dryRun !== dryRun) continue
     if (!want.has(tradeKstDay(r.ts))) continue
     if (isLossExit(r)) out.add(String(r.ticker))
+  }
+  return out
+}
+
+/**
+ * 후보 DT R8-1 — 오늘·같은 파티션의 체결가 불명 매도 티커(술어는 `risk.mjs::isUnpricedSellFill` 1벌). 기동 판독 1회분 행에서 재생한다.
+ */
+export function unpricedSellTickersFrom(rows, today, dryRun = DRY_RUN) {
+  const out = new Set()
+  for (const r of rows ?? []) {
+    if (r?.event !== 'FILL_CONFIRMED' || !!r.dryRun !== dryRun || tradeKstDay(r.ts) !== today) continue
+    if (isUnpricedSellFill(r)) out.add(String(r.ticker))
   }
   return out
 }
@@ -2648,6 +2724,9 @@ async function main() {
   const ledger = readTradesLedger(bootToday)
   baseEquityKRW = await establishBaseEquity(startupPositions, loadTodayPlan(), ledger)
   realizedPnlToday = restoreRealizedToday(ledger.rows, bootToday)
+  // 후보 DT R8-1 — 판독 행에서 재생한다(판독 실패면 rows 는 []). 미지(판독 실패·의심 줄)면 아래 M4 분기가 `null` 로 덮는다
+  //   (§Q-보완-A · 술어는 M4 의 그 조건 1벌 — 사본을 두지 않는다 · 루프 시작 전이라 그 사이 판정 0).
+  unpricedSellTickers = unpricedSellTickersFrom(ledger.rows, bootToday, DRY_RUN)
   // 후보 DE — 판독 실패면 `null` 로 둔다(그날은 아래 M4 동결이 신규 진입 전체를 이미 막는다).
   if (!ledger.error) {
     try {
@@ -2672,6 +2751,9 @@ async function main() {
   if (ledger.error || ledger.suspectLines.length > 0) {
     // E-6 래치 재사용 — 종일 동결 · 자동 해제 없음 · 재기동 시 재판정. 매도 경로는 이 래치를 보지 않는다.
     entryFrozen = true
+    // 후보 DT §Q-보완-A — 불명 매도 집합도 미지(`null` → 이월분 전 티커 max(K,0)). 빈 집합·재생 결과로 두면 깨진 줄이 손실 이월
+    //   종목의 매도 확정이었을 때 그 손실은 실현에서 빠지고 K(<0)만 빠져 현행보다 느슨해진다(Q6 이 막으려던 경로).
+    unpricedSellTickers = null
     const msg = tradesDamageMessage('M4', ledger)
     log(oneLine(msg))
     notifySafe(msg)
@@ -2789,6 +2871,13 @@ async function main() {
         ` / 실현손익 누계 ${Math.round(realizedPnlToday).toLocaleString('ko-KR')}원` +
         ` (한도 ${maxDailyLossPct}%)`,
     )
+    // 후보 DT R9 — 텔레그램 0 · 로그 1줄.
+    if (Array.isArray(openingBook)) {
+      const carry = openingCarryKRW(openingBook, unpricedSellTickers)
+      const prov = openingBook.filter((e) => e?.basisSource === 'file').length
+      const unknown = openingBook.filter((e) => !(typeof e?.basis === 'number' && e.basis > 0)).length
+      log(`장 시작 보유 이월 평가손익 ${Math.round(carry).toLocaleString('ko-KR')}원 (장부 ${openingBook.length}건 · 기준가 잠정 ${prov} · 미지 ${unknown})`)
+    }
   } else if (lateBase) {
     // 조회 **실패**다 — 진짜 0 분기의 사유 문구는 여기서 거짓이라 쓰지 않는다(BM R4 M1).
     // 원 오류는 기동 조회 실패 로그(establishBaseEquity)가 이미 남겼다 — 본문에는 싣지 않는다(후보 BK).
