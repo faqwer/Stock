@@ -18103,7 +18103,7 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
       // 후보 DT R7 — 장 시작 보유 이월분을 뺀다(G-DT7 · 아래 사본도 같은 산식)
       'return ((realizedPnlToday + unrealizedPnlKRW(positions) - openingCarryKRW(openingBook, unpricedSellTickers)) / baseEquityKRW) * 100',
       'for (const p of positionsData.positions) base += p.avgPrice * p.qty',
-      'const book = noBookReason ? null : openingBookOf(positionsData.positions, kstDate(), prevDay)',
+      'const book = noBookReason ? null : applySeenBasis(openingBookOf(positionsData.positions, kstDate(), prevDay), seenBasis, kstDate())',
       'isDailyLossBreached(pnlPct, maxDailyLossPct)',
     ]) assert.ok(dSrc.includes(line), `daemon.mjs 일일 손실 산식이 바뀌었다 — 게이트 사본을 함께 고쳐라: ${line}`)
     const { isDailyLossBreached, openingBookOf, openingCarryKRW } = await import('../engine/risk.mjs')
@@ -24311,7 +24311,7 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
 }
 
 // ===========================================================================
-// 후보 DT — 일일 손실 지표를 "당일 손익" 으로 (G-DT1 ~ G-DT7 · G-DT7 은 G-AU3 ⓒ-2 사본 갱신)
+// 후보 DT — 일일 손실 지표를 "당일 손익" 으로 (G-DT1 ~ G-DT8 · G-DT7 은 G-AU3 ⓒ-2 사본 갱신 · G-DT8 은 §Q-보완-D 지연 확정일)
 //   docs/WORK-2026-11-11-dt-daily-loss-basis-spec.md §7
 //   잠그는 것: 당일 손익 = 실현(평단) + 미실현(평단) − 장 시작 보유 이월분 · 기준가 미지는 현행 산식(0 으로 접지 않는다) ·
 //   체결가 불명 매도 티커는 max(K,0) · 승격은 보유 패스 1곳·티커당 1회 · 승격 쓰기가 분모를 바꾸지 않는다 · KIS +0.
@@ -24320,7 +24320,7 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
   console.log('\n후보 DT — 일일 손실 이월분(carry)')
   const dtRisk = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'risk.mjs')).href)
   const dtD = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href)
-  const { isDailyLossBreached, openingBookOf, openingCarryKRW, upgradeOpeningBasis, isUnpricedSellFill } = dtRisk
+  const { isDailyLossBreached, openingBookOf, openingCarryKRW, upgradeOpeningBasis, applySeenBasis, isUnpricedSellFill } = dtRisk
   const dtStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
   const dtSrc = dtStrip(readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8').replace(/\r\n/g, '\n'))
   /** 함수 본문 — 경계는 **진짜 줄바꿈**의 열 0 `}` 다(못 찾으면 실패 — 파일 전체로 번지지 않게). */
@@ -24511,7 +24511,7 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
     const w = commit.slice(commit.indexOf('writeJSON(DAILY_RISK_FILE'))
     const wObj = w.slice(0, w.indexOf('\n  })'))
     assert.ok(/\n {4}openingBook: book,/.test(wObj) && /\n {4}baseEquityKRW: base,/.test(wObj), '장부가 기준 자산과 같은 쓰기에 없다')
-    assert.ok(commit.includes('const book = noBookReason ? null : openingBookOf(positionsData.positions, kstDate(), prevDay)'), '장부 원천이 openingBookOf 가 아니거나 오늘 주문 행 사유를 보지 않는다')
+    assert.ok(commit.includes('const book = noBookReason ? null : applySeenBasis(openingBookOf(positionsData.positions, kstDate(), prevDay), seenBasis, kstDate())'), '장부 원천이 openingBookOf 가 아니거나 오늘 주문 행 사유를 보지 않는다')
     // §Q-보완-B — 직전 거래일은 calendar.mjs 원천 · 던져도 확정 쓰기를 막지 않는다(try 안)
     assert.ok(/try \{\n {4}prevDay = kstParts\(previousTradingDay\(\)\)\.isoDate\n {2}\} catch/.test(commit), '직전 거래일이 calendar.mjs::previousTradingDay 가 아니거나 예외를 감싸지 않는다')
     // §Q-보완-C — 사유는 establishBaseEquity 의 BM 판정(같은 원천) 그대로 · plan 경로도 지난다
@@ -24560,6 +24560,56 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
     const est = dtFn('export async function establishBaseEquity(')
     const same = est.slice(est.indexOf("if (saved?.date === today && Number(saved.baseEquityKRW) > 0) {"), est.indexOf('return Number(saved.baseEquityKRW)'))
     assert.ok(same.includes('Array.isArray(saved.openingBook) ? saved.openingBook : null') && !same.includes('openingBookOf('), '같은 날 재기동이 장부를 재구성한다')
+  })
+
+  check('G-DT8 §Q-보완-D — 지연 확정일: 확정 전 보유 패스의 기준가를 장부에 kis 로 싣는다 · 다른 날·손상·못 본 티커는 미지 그대로 · 배선 1곳씩 · KIS +0', () => {
+    // 지연 확정일의 장부 — 확정 전 보유 패스가 lastPriceAt 을 오늘로 덮었다 → 잠정 기준가 전부 미지(§Q-보완-B)
+    const AT_TODAY = '2026-12-02T00:10:00.000Z' // KST 2026-12-02 09:10
+    const held = [pos('A', 1000, 10000, 9000, { lastPriceAt: AT_TODAY }), pos('B', 10, 1000, 1100, { lastPriceAt: AT_TODAY }), pos('C', 5, 2000, 1900, { lastPriceAt: AT_TODAY })]
+    const raw = openingBookOf(held, TODAY, PREV)
+    assert.ok(raw.every((e) => e.basis === null && e.basisSource === null), '전제 — 오늘 관측값은 잠정 기준가가 아니다')
+    assert.equal(openingCarryKRW(raw, new Set()), 0, '전제 — 미지 장부는 이월분 0(현행 산식)')
+    const seen = new Map([
+      ['A', { date: TODAY, basis: 9000 }],
+      ['B', { date: PREV, basis: 1100 }], // 다른 날 관측 → 버린다
+      ['Z', { date: TODAY, basis: 500 }], // 장부에 없는 티커 → 무접촉
+    ])
+    const got = applySeenBasis(raw, seen, TODAY)
+    assert.deepEqual(got, [
+      { ticker: 'A', qty: 1000, avgPrice: 10000, basis: 9000, basisSource: 'kis' },
+      { ticker: 'B', qty: 10, avgPrice: 1000, basis: null, basisSource: null },
+      { ticker: 'C', qty: 5, avgPrice: 2000, basis: null, basisSource: null },
+    ])
+    assert.equal(openingCarryKRW(got, new Set()), -1_000_000, 'A 의 이월분(9,000 − 10,000)×1,000 만 빠진다')
+    // T7 재현 — 코어 누적 −10% · 오늘 보합: 장부 미지면 현행 산식 −1.00%(분모 1억) → DT 는 0%. 두 값이 다르다(공허 방지).
+    const today7 = [pos('A', 1000, 10000, 9000)]
+    assert.equal(pctOf({ today: today7, book: openingBookOf([held[0]], TODAY, PREV) }), -1)
+    assert.equal(pctOf({ today: today7, book: applySeenBasis(openingBookOf([held[0]], TODAY, PREV), seen, TODAY) }), 0)
+    // 손상 — 기준가 0·NaN·문자열 · 모양 손상 · Map 아님 · today 미제공 → 장부 그대로(같은 참조)
+    for (const bad of [0, NaN, '9000', -1, null, undefined]) {
+      assert.equal(applySeenBasis(raw, new Map([['A', { date: TODAY, basis: bad }]]), TODAY), raw, `기준가 ${String(bad)} 로 승격했다`)
+    }
+    for (const bad of [null, undefined, {}, [['A', { date: TODAY, basis: 9000 }]]]) assert.equal(applySeenBasis(raw, bad, TODAY), raw)
+    assert.equal(applySeenBasis(raw, new Map([['A', null]]), TODAY), raw)
+    assert.equal(applySeenBasis(raw, seen, undefined), raw)
+    assert.equal(applySeenBasis(null, seen, TODAY), null, '장부 없음(오늘 주문 발생)은 그대로 없음 — 만들어 내지 않는다')
+    // 이미 kis 인 원소는 다시 쓰지 않는다(티커당 1회 — upgradeOpeningBasis 소유)
+    assert.equal(applySeenBasis(got, new Map([['A', { date: TODAY, basis: 8000 }]]), TODAY), got)
+    // 배선 — 기억 1곳(보유 패스 · 승격과 같은 시세 · lateBase 동안만) · 소비 1곳(지연 확정) · 기동 확정은 넘기지 않는다
+    const hp = dtFn('async function maybeHoldingPass(')
+    assert.equal(dtSrc.split('lateSeenBasis.set(').length - 1, 1, 'lateSeenBasis.set( 이 1곳이 아니다')
+    const iUp = hp.indexOf('upgradeOpeningBasis(openingBook, p.ticker, q.previousClose)')
+    const iSet = hp.search(/\} else if \(lateBase\) \{\s*lateSeenBasis\.set\(p\.ticker, \{ date: todayKst, basis: q\.previousClose \}\)/)
+    const iEval = hp.indexOf('evaluateHolding(')
+    assert.ok(iUp > 0 && iSet > iUp && iEval > iSet, `기억 위치가 승격 뒤·evaluateHolding 앞이 아니거나 lateBase 조건이 없다 (${iUp}/${iSet}/${iEval})`)
+    assert.equal(hp.split('fetchPriceSafe(').length - 1, 1, 'maybeHoldingPass 의 fetchPriceSafe( 가 1회가 아니다(KIS +0)')
+    const lp = dtFn('export async function lateBaseEquityPass(')
+    assert.ok(lp.includes("commitBaseEquity(positionsData, cash, 'kis', todayRows > 0 ? '오늘 주문 발생' : null, lateSeenBasis)"), '지연 확정이 기억한 기준가를 넘기지 않는다')
+    assert.equal(dtSrc.split('lateSeenBasis').length - 1, 5, 'lateSeenBasis 참조가 선언 1 · 기억 1 · 소비 1 · 비우기 2(성공·포기)가 아니다')
+    assert.equal(lp.split('lateSeenBasis.clear()').length - 1, 2, '성공·포기 양쪽에서 비우지 않는다')
+    const est = dtFn('export async function establishBaseEquity(')
+    assert.ok(est.includes('return commitBaseEquity(positionsData, cash, cashSource, reason)') && !est.includes('lateSeenBasis'), '기동 확정이 기억 값을 쓴다')
+    assert.ok(lp.includes('logOpeningCarry()'), '지연 확정 뒤 R9 로그가 없다')
   })
 
   await check('G-DT6 e2e — 첫 확정 장부(file) · 같은 날 재기동 판독(재생성 0) · 장부 없음 = 현행 산식 · 승격 쓰기가 분모 무접촉 · 두 번째 시세 쓰기 0', async () => {
@@ -24720,6 +24770,37 @@ console.log('\n보유 현재가 저장 · 종가 패스 (BR)')
       const e2 = await late('10000')
       assert.ok(e2.log.includes('기준 자산 확정(지연'), e2.log)
       assert.ok(e2.log.includes('일일 손실 한도 도달 (-5.26%)'), `기준가 = 평단(이월분 0)인데 트립하지 않았다 — 판정이 살아 있지 않다\n${e2.log}`)
+
+      // ⓖ §Q-보완-D — 지연 확정일의 실제 순서: 기동 조회 실패 → 보유 패스(판정 비활성 · lastPriceAt 이 오늘로 덮인다) →
+      //   지연 확정 → 다음 보유 패스의 루프 앞 판정. 확정 전 패스가 받은 기준가(9,000)가 장부에 kis 로 실려 트립 0.
+      //   대조: 확정 전 그 종목 시세를 못 받은 날(lastPriceAt 만 오늘)은 미지 → 현행 산식 −5.26% 트립(Q5 · 공허 방지).
+      const lateSeen = (passBefore) => {
+        rmSync(drFile, { force: true })
+        rmSync(join(root, 'state', 'trades.jsonl'), { force: true }) // 앞 케이스(ⓔ 트립 청산)의 오늘 주문 행 — 남으면 지연 확정이 포기한다
+        psblFailNext = true
+        sdprOf = () => '9000'
+        return run([
+          'out.b0 = await d.establishBaseEquity({ positions: [P0] }, null)',
+          'const pd = { positions: [{ ...P0 }] }',
+          passBefore ? "await d.maybeHoldingPass(pd, 'REGULAR')" : 'pd.positions[0] = { ...P0, lastPriceAt: new Date().toISOString() }',
+          'out.at = pd.positions[0].lastPriceAt',
+          "fs.writeFileSync(process.env.STOCK_ROOT + '/state/positions.dryrun.json', JSON.stringify(pd))",
+          "await d.lateBaseEquityPass(Date.now() + 62_000, 'REGULAR')",
+          "out.book0 = JSON.parse(fs.readFileSync(process.env.STOCK_ROOT + '/state/daily-risk.dryrun.json', 'utf8')).openingBook",
+          "await d.maybeHoldingPass({ positions: [{ ...pd.positions[0] }] }, 'REGULAR')",
+        ])
+      }
+      const g1 = await lateSeen(true)
+      assert.equal(g1.r.b0, 0)
+      assert.notEqual(g1.r.at, prevAt, '확정 전 보유 패스가 lastPriceAt 을 덮지 않았다 — 지연 확정일 전제가 재현되지 않는다')
+      assert.ok(g1.log.includes('기준 자산 확정(지연'), g1.log)
+      assert.deepEqual(g1.r.book0, [{ ticker: '005930', qty: 1000, avgPrice: 10000, basis: 9000, basisSource: 'kis' }], '확정 전 보유 패스의 기준가가 장부에 실리지 않았다')
+      assert.ok(g1.log.includes('장 시작 보유 이월 평가손익 -1,000,000원 (장부 1건 · 기준가 잠정 0 · 미지 0)'), `지연 확정 뒤 R9 로그가 없다\n${g1.log}`)
+      assert.ok(!g1.log.includes('일일 손실 한도 도달'), `지연 확정 뒤 첫 판정이 누적 평가손(−10%)으로 트립했다(T7 잔존)\n${g1.log}`)
+      const g2 = await lateSeen(false)
+      assert.ok(g2.log.includes('기준 자산 확정(지연'), g2.log)
+      assert.deepEqual(g2.r.book0, [{ ticker: '005930', qty: 1000, avgPrice: 10000, basis: null, basisSource: null }], '시세를 못 본 티커에 기준가를 지어냈다')
+      assert.ok(g2.log.includes('일일 손실 한도 도달 (-5.26%)'), `미지 원소가 현행 산식으로 판정되지 않았다(0 으로 접혔다)\n${g2.log}`)
 
       // ⓕ §Q-보완-C — plan 현금 경로(cashCheck.skipped === false)는 BM 포기를 건너뛰지만, 오늘 주문 행이 있으면 장부 없음.
       //   분모는 그대로 확정된다(BM 불변). 대조: 오늘 행 0 이면 같은 경로에서 장부가 생긴다(공허 방지).

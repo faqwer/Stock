@@ -49,6 +49,7 @@ import {
   openingBookOf,
   openingCarryKRW,
   upgradeOpeningBasis,
+  applySeenBasis,
   stopLossExempt,
   priceIsSane,
   reconcilePositions,
@@ -772,6 +773,10 @@ let lossExitTickers = null
 // 후보 DT — 장 시작 보유 장부(R1). `null` = 장부 없음(이행일·기준 자산 미확정) → 이월분 0(현행 산식 · Q7).
 // 대입은 기준 자산 확정(commitBaseEquity)·같은 날 재기동 판독·보유 패스 기준가 승격 세 곳뿐이다.
 let openingBook = null
+// 후보 DT §Q-보완-D — 지연 확정 대기(`lateBase`) 동안 보유 패스가 받은 기준가(stck_sdpr). 티커 → { date(KST), basis }.
+// 확정 시 장부에 `basisSource:'kis'` 로 싣는다 — 없으면 확정 뒤 첫 판정이 현행 산식이다(T7 잔존). 메모리 전용 · KIS +0.
+// 쓰는 곳 = 보유 패스 1곳 · 읽는 곳 = 지연 확정 1곳(성공·포기 모두 비운다). 기동 확정 경로는 쓰지 않는다(시세 전이라 비어 있다).
+const lateSeenBasis = new Map()
 // 후보 DT R8 — 오늘 체결가 불명 매도가 난 티커. `null` = 모름(기동 판독 실패) → 이월분이 전 티커 엄격 쪽(`max(K,0)`).
 // 기동 1회 재생 + 장중 확정 체결로만 늘어난다(줄지 않는다).
 let unpricedSellTickers = new Set()
@@ -1330,6 +1335,9 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
     if (upgradedBook) {
       openingBook = upgradedBook
       saveOpeningBook(upgradedBook)
+    } else if (lateBase) {
+      // §Q-보완-D — 기준 자산 미확정(지연 재시도 중): 장부가 아직 없다. 같은 시세의 기준가를 기억해 확정 때 싣는다.
+      lateSeenBasis.set(p.ticker, { date: todayKst, basis: q.previousClose })
     }
 
     let { signal, patch, sentPatch } = evaluateHolding(p, q.price)
@@ -2177,11 +2185,20 @@ function logNoOpeningBook(why) {
   log(`장 시작 보유 장부 없음 — 오늘은 이월분 0(현행 산식) · ${why}`)
 }
 
+/** 후보 DT R9 — 텔레그램 0 · 로그 1줄(기동 확정 · 지연 확정 공통 · 장부가 없으면 `logNoOpeningBook` 이 이미 적었다). */
+function logOpeningCarry() {
+  if (!Array.isArray(openingBook)) return
+  const carry = openingCarryKRW(openingBook, unpricedSellTickers)
+  const prov = openingBook.filter((e) => e?.basisSource === 'file').length
+  const unknown = openingBook.filter((e) => !(typeof e?.basis === 'number' && e.basis > 0)).length
+  log(`장 시작 보유 이월 평가손익 ${Math.round(carry).toLocaleString('ko-KR')}원 (장부 ${openingBook.length}건 · 기준가 잠정 ${prov} · 미지 ${unknown})`)
+}
+
 /**
  * 기준 자산 = 현금 + Σ(취득원가). 기동·지연 확정이 같은 식·같은 파일 형태를 쓴다(원자적 쓰기).
  * `noBookReason` — 오늘 주문 행 판정 사유(`establishBaseEquity` 의 BM 판정 · 지연 확정은 `lateBaseEquityStep` 이 이미 0 행만 통과시킨다).
  */
-function commitBaseEquity(positionsData, cash, cashSource, noBookReason = null) {
+function commitBaseEquity(positionsData, cash, cashSource, noBookReason = null, seenBasis = null) {
   let base = cash
   for (const p of positionsData.positions) base += p.avgPrice * p.qty
   // 후보 DT R2 — 장부를 기준 자산과 같은 쓰기 1회에 싣는다(둘이 갈라진 파일이 남지 않게). 오늘 주문 행 0 일 때만 이 시점
@@ -2193,7 +2210,8 @@ function commitBaseEquity(positionsData, cash, cashSource, noBookReason = null) 
   } catch (e) {
     log(`⚠️  직전 거래일 판정 실패 — 장부 잠정 기준가 전부 미지(시세 승격 대기): ${e.message}`)
   }
-  const book = noBookReason ? null : openingBookOf(positionsData.positions, kstDate(), prevDay)
+  // §Q-보완-D — 지연 확정만 `seenBasis`(확정 전 보유 패스가 받은 기준가)를 넘긴다 · 기동 확정은 null(그대로).
+  const book = noBookReason ? null : applySeenBasis(openingBookOf(positionsData.positions, kstDate(), prevDay), seenBasis, kstDate())
   if (!book) logNoOpeningBook(noBookReason)
   writeJSON(DAILY_RISK_FILE, {
     date: kstDate(),
@@ -2309,6 +2327,7 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
     if (step === 'WAIT') return
     if (step === 'GIVE_UP') {
       lateBase = null
+      lateSeenBasis.clear()
       const msg = baseEquityMessage('M3', { reason: todayRows > 0 ? '오늘 주문 발생' : '정규장 종료' })
       log(oneLine(msg))
       notifySafe(msg)
@@ -2325,8 +2344,9 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
       log(`기준 자산 지연 확정 ${attempt}회차 실패 — ${e.message}`)
       return
     }
-    const base = commitBaseEquity(positionsData, cash, 'kis', todayRows > 0 ? '오늘 주문 발생' : null)
+    const base = commitBaseEquity(positionsData, cash, 'kis', todayRows > 0 ? '오늘 주문 발생' : null, lateSeenBasis)
     lateBase = null
+    lateSeenBasis.clear()
     if (!(base > 0)) {
       // 진짜 0(현금 0·보유 0) — 재시도 대상이 아니다. 동결은 현금 게이트와 같은 결과다.
       log(`⚠️  기준 자산 지연 확정 ${attempt}회차 — 양수가 아니다(${base}) · 재시도 종료 · 판정 비활성 유지`)
@@ -2336,6 +2356,7 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
     markDailyRiskIfChanged(positionsData)
     const msg = baseEquityMessage('M2', { attempt, base, pct: maxDailyLossPct })
     log(oneLine(msg))
+    logOpeningCarry()
     notifySafe(msg)
   } catch (e) {
     // 상태 파일 판독 실패 등 — tick 마다 부르므로 같은 사유는 1회만 적는다.
@@ -2871,13 +2892,7 @@ async function main() {
         ` / 실현손익 누계 ${Math.round(realizedPnlToday).toLocaleString('ko-KR')}원` +
         ` (한도 ${maxDailyLossPct}%)`,
     )
-    // 후보 DT R9 — 텔레그램 0 · 로그 1줄.
-    if (Array.isArray(openingBook)) {
-      const carry = openingCarryKRW(openingBook, unpricedSellTickers)
-      const prov = openingBook.filter((e) => e?.basisSource === 'file').length
-      const unknown = openingBook.filter((e) => !(typeof e?.basis === 'number' && e.basis > 0)).length
-      log(`장 시작 보유 이월 평가손익 ${Math.round(carry).toLocaleString('ko-KR')}원 (장부 ${openingBook.length}건 · 기준가 잠정 ${prov} · 미지 ${unknown})`)
-    }
+    logOpeningCarry()
   } else if (lateBase) {
     // 조회 **실패**다 — 진짜 0 분기의 사유 문구는 여기서 거짓이라 쓰지 않는다(BM R4 M1).
     // 원 오류는 기동 조회 실패 로그(establishBaseEquity)가 이미 남겼다 — 본문에는 싣지 않는다(후보 BK).
