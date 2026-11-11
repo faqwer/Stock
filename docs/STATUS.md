@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### `DP` 주문 직전 호가 정렬 — 종결·아카이브 (2026-11-11 · 구현 `0b73bc2`·`e637f6b`·`5ef380e` · 선행 `783a011` · PR #7 병합 `7ce3bae` · [스펙](archive/WORK-2026-11-10-order-tick-align-spec.md))
+
+데몬이 KIS 로 보내는 지정가(익절 1·2차 · 진입)를 `risk.mjs` 신호 생성부에서 `pricing.mjs` 호가로 정렬한다. 운영 확인 11-11: ⓐ mini_pc positions 비적합가 0건(보유 0) · 다른 PC 는 미운영이라 대상 소멸 · ⓑ 드라이런 정상·정렬 대상 0 → **게이트 `G-DP1~5`(11-11 재실행 ✅)로 갈음**(사용자 판정). 선반영 구조 자체는 후보 `DQ`.
+
 ### `DR` 단기 전략 정리 — 출하 매핑 저승률 2종 제외 · 표시 이름 한글화 (2026-11-10 · 스펙 `ecfbb46` · 구현 `8f43364` · PR #8 병합 `94c1a6a` · [스펙](WORK-2026-11-10-strategy-prune-rename-spec.md))
 
 출하 기본 매핑에서 `rsi2-pullback`·`golden-cross-align` 을 빼고 승률순(상승 차이킨→MACD→터틀→LW · 횡보·조정 볼린저 하단)으로 두고 표시 이름을 한글로 바꿨다(마이그레이션 `0036` · 기존 설치의 사용자 매핑은 건드리지 않음). 리뷰 차단 0 · main 반영 = 배포 · 운영 PC 갱신·GUI 매핑 저장 2026-11-10(상승 동시보유 상한 5→6 은 사용자 선택). ⏳ 다음 2단계 후보 0건 확인(백로그 대장 ② `DR`) → 아카이브.
-
-### PR #7·#10 — `DN-8` 주도주 L1 · KOSDAQ 호가 통일 · `DP` 주문 직전 호가 정렬 · L1 기준가 대조 (2026-11-10 · 병합 `7ce3bae`·`095acd8` · `049e292` · `783a011` · `0b73bc2`·`e637f6b`·`5ef380e` · `9cb3c55`)
-
-`DN-8`: 주도주 L1(`leader-52w-weekly`) 편성 코드 — 손절선 고정 · 상위 5 교체 · GUI 매핑 전 편입 0([스펙](WORK-2026-11-09-dn8-leader-paper-spec.md)) · mini_pc §9.3 parity 재대조 통과(`floatTie` 6 · 경계 교차 3 · 설명 안 됨 0) · R8-3 `apply-plan` 이 `leader.ref` 를 KIS 당일 시가와 정확 대조(PR #10). `783a011`: `tickSize` 를 KRX 2023 통일 호가표로 교정(KOSDAQ 20만+ 500원 · 50만+ 1,000원). `DP`: 데몬 지정가 호가 정렬(신호 생성부 · 진입 창 가드). 매핑 전 남은 선결: KRX 백필 확인 · 데몬 확인 · 사용자 승인.
