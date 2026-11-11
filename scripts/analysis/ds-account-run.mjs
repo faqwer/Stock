@@ -18,8 +18,9 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { computeDailyLossLimit } from '../../engine/daemon.mjs'
@@ -44,6 +45,7 @@ const COST = 0.0025
 // R13 — 사본 원천의 작성 시점 sha256. 다르면 stderr 경고 1줄 + driftWarning(분석은 진행).
 const DRIFT_ROLLOVER = '4832af0fccd9dd9cde291da7d0786e0c760c64eb4dbd70cb5527307aeb80c93b' // scripts/rollover-lines.mjs `function rollover(` 본문
 const DRIFT_CORE_BLOCK = '733d7c23aa6e13977dc15f86e47ea8d798db04c42042cc23bf959fba1fc4c572' // scripts/build-plan.mjs `// 7-C)` ~ `// 7-D)`
+const DRIFT_PLAN_DAY = 'f88fce8a12c91a1e1ca9c39e8bbeb215f207344c9991d78ef925106cca50a353' // scripts/analysis/l-plan-replay.mjs planDay `const planned = await fillSatellites(` ~ `return { planned, reasons, cap }`(셋째 사본 · 분석 코드)
 const OLD_SHIP_MAPPING = { uptrend_strategy_keys: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'], sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'], correction_strategy_keys: ['rsi2-pullback'] }
 
 const argv = process.argv.slice(2)
@@ -277,15 +279,19 @@ function drift() {
   const p = readFileSync(join(REPO, 'scripts', 'build-plan.mjs'), 'utf8')
   const x = p.indexOf('// 7-C) 월간 보유 재조정')
   const core = x < 0 ? null : sha(p.slice(x, p.indexOf('// 7-D)', x)))
-  const warn = roll !== DRIFT_ROLLOVER || core !== DRIFT_CORE_BLOCK
-  if (warn) process.stderr.write(`⚠️ [DS] 사본 원천이 작성 시점과 다르다(rollover ${roll === DRIFT_ROLLOVER ? '같음' : '변경'} · 7-C ${core === DRIFT_CORE_BLOCK ? '같음' : '변경'}) — dn-account-sim.mjs 사본 2곳을 원천과 대조하라\n`)
-  return { driftWarning: warn, drift: { rollover: roll, coreBlock: core } }
+  const q = readFileSync(join(HERE, 'l-plan-replay.mjs'), 'utf8')
+  const y = q.indexOf('  const planned = await fillSatellites(inputs')
+  const planDay = y < 0 ? null : sha(q.slice(y, q.indexOf('  return { planned, reasons, cap }', y)))
+  const same = (v, c) => (v === c ? '같음' : '변경')
+  const warn = roll !== DRIFT_ROLLOVER || core !== DRIFT_CORE_BLOCK || planDay !== DRIFT_PLAN_DAY
+  if (warn) process.stderr.write(`⚠️ [DS] 사본 원천이 작성 시점과 다르다(rollover ${same(roll, DRIFT_ROLLOVER)} · 7-C ${same(core, DRIFT_CORE_BLOCK)} · planDay ${same(planDay, DRIFT_PLAN_DAY)}) — dn-account-sim.mjs 사본 3곳을 원천과 대조하라\n`)
+  return { driftWarning: warn, drift: { rollover: roll, coreBlock: core, planDay } }
 }
 
 // ── parity (§6) ──────────────────────────────────────────────────────────────
 const SEED = { source: 'seed', settings: SEED_SETTINGS, strategies: SEED_STRATEGIES, virtual: false, patch: null }
 
-/** P0 — 확장 전(HEAD) ↔ 지금 dn-account-sim CLI `--only p2023` 의 runs 바이트 동일(generatedAt 제외). */
+/** P0 — 확장 전(`--p0-ref` · 기본 HEAD) ↔ 지금 dn-account-sim CLI `--only p2023` 의 runs 바이트 동일(generatedAt 제외). */
 function parityP0() {
   const outFile = join(BT_DIR, 'dn-account-p2023.json')
   const run = (file) => {
@@ -302,13 +308,20 @@ function parityP0() {
     delete j.generatedAt
     before = JSON.stringify(j)
   } else {
-    // 확장 전 = HEAD 의 dn-account-sim.mjs(상대 import 가 같아야 하므로 같은 폴더의 임시 파일 · finally 에서 지운다)
-    const tmp = join(HERE, '.ds-p0-head.tmp.mjs')
-    writeFileSync(tmp, execFileSync('git', ['show', 'HEAD:scripts/analysis/dn-account-sim.mjs'], { cwd: REPO }))
+    // 확장 전 = <ref>(기본 HEAD)의 dn-account-sim.mjs. 스크립트 폴더를 더럽히지 않게 OS 임시 폴더에 두고,
+    //   상대 import 를 이 폴더 기준 절대 file URL 로 바꾼다(같은 모듈 인스턴스 · 산출 경로 동일). finally + exit 훅으로 지운다.
+    const ref = opt('p0-ref') ?? 'HEAD'
+    const dir = mkdtempSync(join(tmpdir(), 'ds-p0-'))
+    const cleanup = () => rmSync(dir, { recursive: true, force: true })
+    process.once('exit', cleanup)
+    const src = execFileSync('git', ['show', `${ref}:scripts/analysis/dn-account-sim.mjs`], { cwd: REPO, encoding: 'utf8' })
+      .replace(/from '(\.\.?\/[^']+)'/g, (_, s) => `from '${pathToFileURL(resolve(HERE, s)).href}'`)
+    const tmp = join(dir, 'dn-account-sim.mjs')
+    writeFileSync(tmp, src)
     try {
       before = run(tmp)
     } finally {
-      unlinkSync(tmp)
+      cleanup()
     }
   }
   const after = run(join(HERE, 'dn-account-sim.mjs'))

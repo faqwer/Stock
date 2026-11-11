@@ -154,6 +154,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           continue
         }
         const level = p.active ? Math.max(p.stop, p.peak * (1 - p.trail)) : p.stop
+        const tp0 = p.tp1Filled
         if (b.open <= level) sell(p, p.qty, b.open)
         else if (b.low <= level) {
           // 일봉 모호성 — 같은 봉에 익절선에도 닿았다면 어느 쪽이 먼저였는지 모른다(여기선 손절 우선 가정)
@@ -161,8 +162,6 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           sell(p, p.qty, level)
         }
         else {
-          // 불변식 7 — 익절 갈래는 저가가 손절선 위일 때만 온다(같은 봉 = 손절 · 구조로 보장 · ops 는 값으로도 잰다)
-          if (ops && b.low <= level) fail(7, `${p.ticker} ${t} 손절선 ${level} 터치 봉에서 익절 판정`)
           if (!p.tp1Filled && b.high >= p.T1) {
             sell(p, p.qty > 1 ? Math.floor(p.qty / 2) : p.qty, Math.max(b.open, p.T1))
             p.tp1Filled = true
@@ -171,6 +170,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           if (p.qty > 0 && p.tp1Filled && b.high >= p.T2) sell(p, p.qty, Math.max(b.open, p.T2))
           if (p.active) p.peak = Math.max(p.peak, b.high)
         }
+        // 불변식 7(일봉) — 손절선에 닿은 봉은 전량 손절로 끝나야 한다(익절·잔량이 있으면 순서가 깨진 것). 분봉 경로는 walkMinutes 순서가 보장(단언 없음).
+        if (ops && b.low <= level && (p.qty > 0 || p.tp1Filled !== tp0)) fail(7, `${p.ticker} ${t} 손절선 ${level} 터치 봉에서 손절 아닌 결과`)
         if (p.qty <= 0) closeOut(p, t, 'INTRADAY')
       }
       prune()
@@ -205,6 +206,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         if (ops) X.skipped.short++
         return
       }
+      if (ops) buyGuard(`${t} 단기 ${c.ticker}`, false, regime)
       cash -= qty * fill
       if (ops) X.traded.short += qty * fill
       const p = {
@@ -228,6 +230,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const lowSeen = mode.day0Close ? b.close : b.low
       if (lowSeen <= p.stop) sell(p, p.qty, mode.day0Close ? b.close : p.stop)
       else {
+        if (ops && lowSeen <= p.stop) fail(7, `${p.ticker} ${t} 진입 봉 손절 터치에서 익절 판정`)
         if (b.high >= p.T1) {
           sell(p, p.qty > 1 ? Math.floor(p.qty / 2) : p.qty, p.T1)
           p.tp1Filled = true
@@ -237,6 +240,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         if (p.qty > 0 && p.tp1Filled && b.high >= p.T2) sell(p, p.qty, p.T2)
         if (p.active) p.peak = Math.max(p.peak, b.high)
       }
+      if (ops && lowSeen <= p.stop && p.qty > 0) fail(7, `${p.ticker} ${t} 진입 봉 손절 터치 뒤 잔량`)
       if (p.qty <= 0) closeOut(p, t, 'DAY0')
       else positions.push(p)
     }
@@ -346,6 +350,16 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
   return ops ? { ...out, ...opsSummary() } : out
 
   // ── ops(후보 DS) 전용 ──────────────────────────────────────────────────────
+  /** 그날 기준가(운영 `stck_sdpr` 축) — 코어·L1 은 raw-ext 기준가 이벤트가 있으면 그 값(R10 조정 뒤 수량과 같은 축) · 그 밖 전일 종가. */
+  function refClose(p, t, di) {
+    const ev = p.bucket === 'short' ? undefined : ops.basisEvents.get(`${p.ticker}|${t}`)
+    return typeof ev === 'number' ? ev : lastClose(p, di - 1)
+  }
+  function basisOfSeries(ticker, s, i, t) {
+    const ev = ops.basisEvents.get(`${ticker}|${t}`)
+    return typeof ev === 'number' ? ev : s.bars[i - 1].close
+  }
+
   function holdingOf(p) {
     // 운영 함수(baseEquityOf·freeSlots·strategyHeldCount)가 읽는 모양 — 몫은 positionBucket 과 같은 뜻(R3-1)
     return { ticker: p.ticker, qty: p.qty, avgPrice: p.avg, capitalBucket: p.bucket === 'core' ? 'core' : 'satellite', strategy_key: p.key }
@@ -353,6 +367,10 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
 
   /** R4-1·R4-2 — 권리 이벤트(코어·L1) → 장 시작 장부(기준자산·이월분 장부·한도). */
   function opsDayStart(t, di) {
+    // 당일 장부를 먼저 연다 — 아래 기준가 미상 JUMP 청산의 손실이 오늘(DE 의 다음 날 '직전 거래일') 장부에 남게.
+    //   그 청산은 장부(이월분)에도 기준가 = 전일 종가로 넣어 실현 − 이월분 = 0 이 되게 한다(단기 JUMP 와 같은 축).
+    X.day = { base: 0, realized: 0, book: [], limit: null, lossToday: new Set(), tripped: false, coreSellsLeft: 0 }
+    const jumpBook = []
     for (const p of positions) {
       if (p.bucket === 'short' || p.qty <= 0) continue
       const i = p.s.at.get(t)
@@ -363,6 +381,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       if (ev === null) {
         const b = p.s.bars[i]
         if (Math.abs(b.open / prev - 1) > JUMP || Math.abs(b.close / prev - 1) > JUMP) {
+          jumpBook.push({ ticker: p.ticker, qty: p.qty, avgPrice: p.avg, basis: prev })
           sell(p, p.qty, prev)
           jumpExits++
           closeOut(p, t, 'JUMP')
@@ -387,15 +406,11 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const book = positions.map((p) => {
       const ev = p.bucket === 'short' ? undefined : ops.basisEvents.get(`${p.ticker}|${t}`)
       return { ticker: p.ticker, qty: p.qty, avgPrice: p.avg, basis: typeof ev === 'number' ? ev : lastClose(p, di - 1) }
-    })
-    X.day = {
-      base: baseEquityOf(cash, positions.map(holdingOf)),
-      realized: 0,
-      book,
-      limit: ops.dailyLoss ? ops.lossLimit(t, ops.regimeAt.get(t) ?? null) : null,
-      lossToday: new Set(),
-      tripped: false,
-    }
+    }).concat(jumpBook)
+    // 당일 시작 자산은 JUMP 청산 전 보유 기준(그 매도 대금 − 원가 = 실현으로 지표에 들어간다)
+    X.day.base = baseEquityOf(cash, positions.map(holdingOf)) - X.day.realized
+    X.day.book = book
+    X.day.limit = ops.dailyLoss ? ops.lossLimit(t, ops.regimeAt.get(t) ?? null) : null
   }
 
   /** R8 — 일일 손실 판정(시가 · 장중). 지표 = (실현 + Σ(가격 − 평단)×수량 − 이월분) ÷ 당일 시작 자산. V-C(PRE_DT) 는 이월분 0. */
@@ -438,8 +453,11 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     return true
   }
 
-  function buyGuard(what) {
+  /** 불변식 5·6 — 매수 실행 입구(현금이 빠지기 직전): 트립 뒤 매수 0 · 코어 매수는 그날 코어 매도가 다 끝난 뒤 · 하락장 코어 매수 0. */
+  function buyGuard(what, isCore, regime) {
     if (X.day.tripped) fail(6, `${what} — 일일 손실 트립 뒤 매수`)
+    if (isCore && X.day.coreSellsLeft > 0) fail(6, `${what} — 코어 매도 ${X.day.coreSellsLeft}건 미완 상태의 코어 매수`)
+    if (isCore && regime === 'DOWNTREND') fail(5, `${what} — 하락장 코어 매수`)
   }
 
   /** R4-5·R4-6 — 09:03 계획(운영 게이트 순서 · 운영 함수) + 체결(코어 매도 → 코어 매수 → 단기·L1). */
@@ -454,7 +472,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     if (!downtrendException && regime === 'DOWNTREND') return // build-plan :1440-1444
     if (act.length === 0) return // :1449-1452
     const holdings = positions.filter((p) => p.qty > 0).map(holdingOf)
-    const mtm = cash + positions.reduce((a, p) => a + p.qty * lastClose(p, di - 1), 0)
+    const mtm = cash + positions.reduce((a, p) => a + p.qty * refClose(p, t, di), 0)
     const baseEquityKRW = ops.baseEquity === 'mtm' ? mtm : baseEquityOf(cash, holdings)
     const pcts = capitalPcts(settings)
     const cp = computeCapitalPlan({
@@ -466,7 +484,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       regimeMaxPositions: resolved.regimeMaxPositions,
       coreMaxPositions: settings?.core_max_positions,
       regimeExposurePct: resolved.regimeExposurePct,
-      coreReservedByHoldings: Math.round(positions.reduce((a, p) => a + (p.bucket === 'core' ? p.qty * lastClose(p, di - 1) : 0), 0)),
+      coreReservedByHoldings: Math.round(positions.reduce((a, p) => a + (p.bucket === 'core' ? p.qty * refClose(p, t, di) : 0), 0)),
     })
     const { satSlots } = freeSlots({ regimeMaxPositions: cp.regimeMaxPositions, coreMaxPositions: cp.coreMaxPositions, holdings })
     if (!(satSlots > 0) && !(cp.coreBudgetKRW > 0)) return // :1572-1575
@@ -510,7 +528,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         }
         const item = { ticker, weight, rank: tg?.rank ?? null, refPrice, baseQty, targetQty, s, ti: i }
         if (targetQty > baseQty) {
-          const r = planCoreCandidate({ ticker, name: tg.name ?? ticker, market: s.market, ref: s.bars[i - 1].close, refPrice, baseQty, targetQty, weight, rank: tg.rank, floorTick: floorToTick, ceilTick: ceilToTick })
+          const r = planCoreCandidate({ ticker, name: tg.name ?? ticker, market: s.market, ref: basisOfSeries(ticker, s, i, t), refPrice, baseQty, targetQty, weight, rank: tg.rank, floorTick: floorToTick, ceilTick: ceilToTick })
           let blocked = null
           if (!r.ok) {
             blocked = r.code ?? 'PLAN_REJECTED'
@@ -531,7 +549,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const outside = coreHold
         .filter((p) => !inItems.has(p.ticker))
         .map((p) => {
-          const lp = lastClose(p, di - 1)
+          const lp = refClose(p, t, di)
           return { ticker: p.ticker, qty: p.qty, valueKRW: Number.isInteger(p.qty) && p.qty > 0 && Number.isFinite(lp) && lp > 0 ? Math.round(p.qty * lp) : null }
         })
       if (outside.length > 0) {
@@ -574,7 +592,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         if (c.strategyKey === LEADER_L1_KEY) {
           // R6-5 — planLeaderCandidate(기준가 = E 시가 · 2×ATR 고정 손절 · 익절 없음) → CS 선 검사
           const ind = c.indicators
-          const r = planLeaderCandidate({ ticker: c.ticker, name: c.name, market: s.market, open: bar.open, previousClose: s.bars[ti - 1].close, atr20: ind.atr20, closeJ: ind.closeJ, rank: ind.leaderRank, ratio: ind.highRatio, basisDate: c.basisDate, baseEquityKRW, positionSizePct: strategyToParams(strategies[LEADER_L1_KEY])?.positionSizePct, regime, oneShareBudget })
+          const r = planLeaderCandidate({ ticker: c.ticker, name: c.name, market: s.market, open: bar.open, previousClose: basisOfSeries(c.ticker, s, ti, t), atr20: ind.atr20, closeJ: ind.closeJ, rank: ind.leaderRank, ratio: ind.highRatio, basisDate: c.basisDate, baseEquityKRW, positionSizePct: strategyToParams(strategies[LEADER_L1_KEY])?.positionSizePct, regime, oneShareBudget })
           if (!r.ok || quoteLineViolations(r.candidate, bar.open).length) return null
           return { ...r.candidate, _l1: true, _ti: ti, _series: s }
         }
@@ -598,11 +616,13 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       coreMaxPositions: cp.coreMaxPositions,
     })
     // 체결 ① 코어 매도(시가 · 게이트 없음) ② 코어 매수(시가 · 현금 · 매도 뒤) ③ 단기·L1(배정 순)
+    X.day.coreSellsLeft = coreItems.filter((x) => x.targetQty < x.baseQty).length
     for (const x of coreItems) {
       if (!(x.targetQty < x.baseQty)) continue
       const p = positions.find((q) => q.qty > 0 && q.bucket === 'core' && q.ticker === x.ticker)
       sell(p, x.baseQty - x.targetQty, x.refPrice)
       rb.sells++
+      X.day.coreSellsLeft--
       if (p.qty <= 0) closeOut(p, t, 'CORE_REBALANCE')
     }
     prune()
@@ -614,8 +634,6 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const entered = []
     for (const c of alloc.accepted) {
       if (c.capitalBucket === 'core') {
-        if (regime === 'DOWNTREND') fail(5, `${t} 하락장 코어 매수 ${c.ticker}`)
-        buyGuard(`${t} 코어 ${c.ticker}`)
         const x = c._item
         const qty = c.rebalance.targetQty - c.rebalance.baseQty
         const px = x.refPrice
@@ -624,6 +642,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           rb.cashSkipped++
           continue
         }
+        buyGuard(`${t} 코어 ${c.ticker}`, true, regime)
         cash -= qty * px
         X.traded.core += qty * px
         rb.buys++
@@ -637,7 +656,6 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         }
         continue
       }
-      buyGuard(`${t} ${c.ticker}`)
       const before = positions.length
       const tradesBefore = trades.length
       if (c._l1) enterL1(c, t, regime)
@@ -681,6 +699,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       X.skipped.l1++
       return
     }
+    buyGuard(`${t} L1 ${c.ticker}`, false, regime)
     cash -= qty * fill
     X.traded.l1 += qty * fill
     X.l1.entries++

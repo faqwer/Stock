@@ -201,7 +201,7 @@
 - 거래·실현손익·평가 변화를 포지션 `bucket` + (단기) `strategy_key` 로 귀속: `core` · `l1`(키 = `leader-52w-weekly`) · `short`(그 밖 단기). 일별 몫 손익 = 그 몫 실현 + 평가 변화 − 비용.
 
 ### R13 사본·드리프트
-- 사본은 두 곳뿐: ① 재배치 4분기 + 코어·L1 분기(`rollover-lines.mjs::rollover`) ② 목록 밖 코어 보유 노출 규칙(`build-plan.mjs:1704-1742` · `main` 안 인라인이라 import 불가). 각 사본 머리에 원천 파일:행.
+- 사본은 세 곳: ① 재배치 4분기 + 코어·L1 분기(`rollover-lines.mjs::rollover`) ② 목록 밖 코어 보유 노출 규칙(`build-plan.mjs:1704-1742` · `main` 안 인라인이라 import 불가) ③ 단기 후보 판정 본문(분석 코드 `l-plan-replay.mjs` `planDay` 의 tryPlan · 구현 중 추가 — 결과 절 발견 3). 각 사본 머리에 원천 파일:행 · 세 곳 모두 sha256 드리프트 탐지.
 - 실행 시 원천 파일에서 `function rollover(` 본문과 7-C 블록 텍스트의 sha256 을 계산해 출력에 싣고, 러너 상수(작성 시점 값)와 다르면 **stderr 경고 1줄**(분석은 진행 · 결과에 `driftWarning: true`).
 - 그 밖은 전부 운영 함수 import: `computeCapitalPlan`·`baseEquityOf`·`oneShareBudget`·`freeSlots`·`allocateCandidates`·`fillSatelliteFlows`·`satelliteInputsOf`·`quoteLineViolations`(build-plan) · `capitalPcts`·`positionBucket`·`strategyCapacity`·`strategyHeldCount`·`regimeMultiplierFor`·`loadSettings`·`loadStrategies`(state) · `coreTargetWeights`·`coreTargetQty`(coreIndex) · `selectMcapTop`·`planCoreCandidate`(core-monthly) · `judgeL1`·`planLeaderCandidate`·`weekKey`(leaderL1) · `strategyEntryBlock`(strategyRules) · `isLossExit`·`isDailyLossBreached`(risk) · `computeDailyLossLimit`(daemon).
 - ⚠️ `daemon.mjs` import 시 최상위 부작용(파일·네트워크·타이머)을 착수 때 확인 — 있으면 `computeDailyLossLimit` 만 사본 + 값 동치 단언 1줄(엔지니어 판단 · 리뷰 확인).
@@ -214,9 +214,9 @@
 2. 같은 티커가 두 몫에 동시에 없다.
 3. 단기 진입 시점 단기 보유 수 ≤ 국면 상한 · 전략 보유 수 ≤ 정원.
 4. 코어 포지션은 손절선을 갖지 않는다 · L1 손절은 진입 뒤 바뀌지 않는다(권리 조정 제외) · 단기 손절선은 내려가지 않는다.
-5. 하락장 날 진입 = 하락장 허용 목록 ∩ 하락장 매핑 키뿐 · 코어 매수 0.
-6. 트립한 날 트립 뒤 매수 0 · 코어 매수는 같은 날 코어 매도 뒤에만.
-7. 손절 판정이 익절보다 먼저(같은 봉 = 손절).
+5. 하락장 날 진입 = 하락장 허용 목록 ∩ 하락장 매핑 키뿐 · 코어 매수 0. (코어 쪽은 매수 실행 입구 단언)
+6. 트립한 날 트립 뒤 매수 0 · 코어 매수는 같은 날 코어 매도 뒤에만. (매수 실행 입구 — 현금이 빠지기 직전 — 에서 트립 플래그·코어 매도 미완 건수를 단언 · 역주입 2종으로 exit 1 확인)
+7. 손절 판정이 익절보다 먼저(같은 봉 = 손절). (일봉 장중·진입 봉: 손절선 터치 봉의 결과가 전량 손절인지 분기 밖에서 단언 · 역주입으로 exit 1 확인. **분봉 경로는 `walkMinutes`(분석 공용 코드)의 순서가 보장 · 단언 없음**)
 8. `picksByDay` 국면 = `regimeAt`(R1-3).
 
 ---
@@ -346,14 +346,17 @@
 
 1. **R10 "분수 수량 허용" → 내림 + 단주 현금(기준가)으로 구현.** 분수 수량을 남기면 운영 함수가 다르게 반응한다 — build-plan 7-C 는 비정수 수량을 `CORE_REBALANCE_SKIP` 으로 빼고 그 보유를 값 미상(`valueKRW: null`)으로 세어 **그 달 코어 매수를 전부 보류**하고, `openingCarryKRW` 는 비정수 원소를 기준가 미지(이월분 0)로 본다. 실계좌의 분할·무상증자도 단주는 현금으로 받는다. 평가액은 보존된다.
 2. **가격 봉은 코어·L1 도 `raw/` 시계열 객체를 쓴다**(R1-1 은 `raw-ext`). `raw-ext` 는 기준가 이벤트(R10)·시총 스냅샷(R5-1)·L1 판정(R6)에만 쓴다. 근거 = M-7 전수 동치(위). 메모리 1벌.
-3. **R13 "사본은 두 곳뿐" — 셋째 사본(분석 코드)이 있다**: 단기 후보 판정 본문(`l-plan-replay.mjs:94-112` `planDay` 의 tryPlan). `planDay` 가 `fillSatellites` 를 고정 호출해 `fillSatelliteFlows`(R7-2)로 바꿀 수 없고, tryPlan 을 export 하려면 범위 밖 파일을 고쳐야 한다. 매매 경로 사본은 R13 의 두 곳(`rollover` · 7-C 목록 밖 규칙)뿐이고 드리프트 해시가 둘을 잰다.
+3. **R13 "사본은 두 곳뿐" — 셋째 사본(분석 코드)이 있다**: 단기 후보 판정 본문(`l-plan-replay.mjs:94-112` `planDay` 의 tryPlan). `planDay` 가 `fillSatellites` 를 고정 호출해 `fillSatelliteFlows`(R7-2)로 바꿀 수 없고, tryPlan 을 export 하려면 범위 밖 파일을 고쳐야 한다. 매매 경로 사본은 `rollover` · 7-C 목록 밖 규칙 두 곳이고, R13 문구를 "세 곳" 으로 고쳤다 — 드리프트 해시가 셋 다 잰다.
 4. **L1 수량 = 예산 ÷ 계획 지정가(상한 = 시가×1.01) · 체결가 = 시가(또는 분봉 시가).** R11 은 체결가만 정했다 — 데몬은 계획 지정가로 주문 수량을 낸다고 보고 그쪽을 택했다.
 5. **`priceIsSane`(±30%) 게이트 미재현**(운영 7-C·2단계 tryPlan 은 건다 · 스펙 R5-4·R6-5 목록에 없다). 영향: 권리락·급등락일 코어 매도 1건이 운영에서는 목록 밖 보유로 빠질 수 있다(작음).
-6. **DT 산식이 PRE_DT 보다 트립이 많을 수 있다**(연기 시험 관측 · 시드+core40 · 1억 보수: DT 6일 vs PRE_DT 3일). PRE_DT 는 누적 **평가익**이 당일 손실을 상쇄하는 쿠션이 되고, DT 는 그 쿠션을 없앤다 — F1 서술(누적 평가손만 언급)과 **반대 방향 효과도 있다**. 실제 설정(V-A·V-C)에서 방향을 확인할 것.
-7. 누적표 "단기만" 단계 = 코어 트랙만 끄고 자금 계획(`core_pct` 예약)은 설정 그대로다(단기 예산 상한이 `satellite_pct` 에 묶인 채). "코어 몫까지 단기에 준다" 는 해석이면 별도 변형이 필요하다.
+6. **DT 의 트립 효과는 양방향이다** — 누적 평가손이 이월돼 생기던 트립은 줄고, 누적 평가익이 가리던 당일 급락의 트립은 늘어난다(연기 시험 관측 · 시드+core40 · 1억 보수: DT 6일 vs PRE_DT 3일). F1 서술은 앞쪽만 다룬다 — 실제 설정(V-A·V-C)에서 순효과를 확인할 것.
+   - ⚠️ 해석 주의: 일일 손실 트립 때 코어도 청산되고 **다음 재조정일까지 재편입이 없다**(R5-7) — V-A 의 코어 노출이 `core_pct` 상한보다 낮게 나오는 원인 중 하나다(다른 원인: 1~5거래일이 전부 하락장인 달 · 1주 미만).
+7. 누적표 "단기만" 단계의 현재 정의 = **코어 트랙만 끔 · `core_pct` 예약 유지**(단기 예산 상한이 `satellite_pct` 에 묶인 채). "코어 몫까지 단기에 준다" 로 볼지는 **사용자 판정 대기**(변형 추가 안 함).
 8. P1 은 러너와 직접 호출이 같은 `preparePeriod` 를 지나 구조적으로 동치다(인자 배선 시험 이상의 의미 없음).
 9. 당일 시작 자산(R4-1)은 R10 **뒤**에 잰다(평가액 보존이라 차이는 단주 현금뿐). 스냅샷 실패 재시도(운영 `core-monthly` 는 다음 장후 재시도)는 R5-1 대로 미재현 — ☁ 원천에서 실패 0건.
 10. §0 P18 의 `daemon.mjs` 행 번호는 `DT` 커밋으로 밀렸다(`computeDailyLossLimit` :2581 · `dailyPnlPct` :2108). `daemon.mjs` import 는 부작용 없음(파일 0 · 타이머 없이 종료 · stderr limiter 1줄) → 사본 없이 import(러너가 주입).
+11. **DE 손실 티커에 코어 재조정 매도 손실도 들어간다 — 운영과 같다.** 운영 원천(`daemon.mjs::lossExitTickersFrom` · 체결 시 `isLossExit(f)`)은 사유를 보지 않고 실현손익이 0 이상으로 확인되지 않은 **모든 매도 체결**을 넣는다.
+12. 권리 이벤트 날의 기준가: 코어 진입 창(`planCoreCandidate` ref)·L1 `previousClose`·V-D 기준자산·`coreReservedByHoldings`·목록 밖 보유 값은 그날 raw-ext 기준가(운영 `stck_sdpr` 축 · R10 조정 뒤 수량과 같은 축)를 쓴다. 기준가 미상 JUMP 청산은 **당일** 장부에 기록된다(다음 날 DE 의 "직전 거래일 손실" · 이월분은 기준가 = 전일 종가로 넣어 실현 − 이월분 = 0).
 
 ### 🖧 mini_pc 실행 명령 (새 빌드 pull 뒤 · 장후 또는 휴장일 · KIS 0)
 
