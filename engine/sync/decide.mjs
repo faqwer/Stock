@@ -478,13 +478,17 @@ function positionDocProblems(d) {
 function remoteDocTrigger(doc, { lastPrice, avgPrice: kisAvg }) {
   if (!(Number.isFinite(lastPrice) && lastPrice > 0)) return `KIS 현재가 ${JSON.stringify(lastPrice)} 판독 불가 — 원격 문서를 검증할 수 없다`
   // ── 일일 손실 한도 입력 (3차 리뷰 차단 · 2026-09-29 사용자 판정 "KIS 값과 대조")
-  //   데몬의 `dailyPnlPct` = (실현 + Σ(lastPrice−avgPrice)·qty) / (현금 + Σavg·qty) 는 **첫 REGULAR 보유 패스가
+  //   데몬의 `dailyPnlPct` = (실현 + Σ(lastPrice−avgPrice)·qty − 장 시작 이월분 Σ(기준가−avgPrice)·qty) / (현금 + Σavg·qty) 는
+  //   (후보 DT — 장부 기준가 잠정값이 같은 문서의 lastPrice(직전 거래일 관측일 때만 · §Q-보완-B)라 장 시작 보유분의 avg 는 분자에서 상쇄되고 분모에만 남는다) **첫 REGULAR 보유 패스가
   //   시세 갱신 전에 파일 값으로** 계산한다 — 원격 문서의 avg 1억 · last 1원 하나가 한도를 트립시켜 전 종목을
   //   시장가로 판다. 그래서 문서가 KIS 값보다 **손실을 크게 보이게 하는 방향**만 막는다(안전 방향은 통과):
-  //   - avgPrice 가 높을수록 비율이 나빠진다(∂pct/∂avg = −qty·자산/분모² < 0). 위로는 KIS 평단 + 0.5원까지만
+  //   - avgPrice 의 위험 방향은 장부 유무로 갈린다. 장부 밖 포지션(오늘 매수 · 기준가 미지 · 장부 없는 날)은 현행 산식이라
+  //     높을수록 비율이 나빠진다(∂pct/∂avg = −qty·자산/분모² < 0). 장 시작 보유분은(후보 DT) 분자에서 avg 가 상쇄되고
+  //     분모만 남아 반대다(∂pct/∂avg = −pct·qty/분모 — 손실 중이면 > 0 · 낮은 avg 가 분모를 줄여 손실을 키운다).
+  //     그래서 두 방향을 다 막는다 — 위로는 KIS 평단 + 0.5원까지만
   //     (KIS `pchs_avg_pric` 소수 자리 반올림 흡수 · 체결평균을 평단으로 쓰므로 정상 차이는 0에 가깝다 ·
-  //     executor.mjs 가 매수 체결 시 가중평균한다(BL)). 아래로는 1% 까지 — 낮으면 한도 판정은 안전하지만
-  //     재배치가 평단으로 본전 손절·익절을 다시 계산하므로(rollover-lines) 터무니없는 값은 막는다.
+  //     executor.mjs 가 매수 체결 시 가중평균한다(BL)). 아래로는 1% 까지(장 시작 보유분의 분모 축소 상한 ·
+  //     재배치가 평단으로 본전 손절·익절을 다시 계산하므로(rollover-lines) 터무니없는 값도 막는다).
   //   - lastPrice 는 **비교하지 않고 KIS 현재가로 대체한다**(호출자 · 4차 리뷰 · 2026-09-29). 문서 값은 데몬의
   //     마지막 폴링(15:20 전후) 관측값이라 확정 종가와 시점이 달라, 비교하면 정상 문서가 이틀에 한 번 충돌한다.
   //     대체하면 산식의 현재가 입력이 조작 불가가 되고 허용 폭도 필요 없다(운영규칙 1 — 가격의 원천은 KIS).

@@ -10,6 +10,7 @@
 import { positionBucket, strategyCapacity, strategyHeldCount } from './state.mjs'
 // DP — 지정가 호가 정렬의 원천(순수 → 순수). 신호 가격이 곧 KIS 전송가여야 미확정 매칭(executor)이 맞는다.
 import { ceilToTick, floorToTick } from './pricing.mjs'
+import { kstParts } from './calendar.mjs'
 
 /**
  * 매수 금액에 얹는 현금 여유분(수수료·호가 반올림). apply-plan의 예산 축소와
@@ -393,6 +394,91 @@ export function dailyLossExitSignals(positions, excludeTickers = new Set()) {
  */
 export function isLossExit(f) {
   return f?.side === 'sell' && Number.isInteger(f.filledQty) && f.filledQty > 0 && !(typeof f.realizedPnl === 'number' && f.realizedPnl >= 0)
+}
+
+// ---------- 후보 DT — 일일 손실 지표의 이월분(carry) ----------
+// 평균단가법에서 실현(평단) + 미실현(평단) − Σ_장 시작 보유 (기준가 − 평단) × 수량 = 전일 기준가 대비 당일 손익.
+// 기존 실현·미실현 산식은 그대로 두고 장 시작 보유 장부(openingBook) 1벌과 뺄셈 1항만 더한다(스펙 §2).
+
+/**
+ * 후보 DT R8 — 체결가 불명 매도(실현손익 집계에서 빠진 체결)인가. 원천은 `trades.jsonl` 의 `FILL_CONFIRMED` 행과
+ * `resolvePendingOrders` 의 `fills` 둘이고 같은 필드를 쓴다. ⛔ `unpricedSells` 를 쓰지 마라 — 0주 취소가 섞인다(P15).
+ */
+export function isUnpricedSellFill(f) {
+  return f?.side === 'sell' && Number.isInteger(f.filledQty) && f.filledQty > 0 && !Number.isFinite(f.realizedPnl)
+}
+
+/**
+ * 후보 DT R2 — 장 시작 보유 장부. 기준 자산 확정 시점(오늘 주문 행 0)의 보유 = 장 시작 보유다.
+ * 오늘 산 포지션은 평단 = 체결가라 넣지 않는다 · 매수 pending 수량은 미실현과 같은 식으로 뺀다(BO R10).
+ * 기준가는 파일 `lastPrice`(전일 종가 패스 값)를 **잠정**으로만 쓴다 — 유한 양수가 아니면 `null`(⛔ 평단·문자열로 메우지 않는다).
+ * §Q-보완-B — 그 값의 관측 시각 `lastPriceAt` 의 KST 날짜가 `prevTradingDay`(직전 거래일 ISO)일 때만 잠정값이다. 그 전 날짜
+ *   (전 거래일 데몬 미가동)·오늘(지연 확정 전 장중 관측)·부재·판독 불가는 `null` — 그날 시세 전에 팔리는 포지션은 승격을 못 받아
+ *   낡은 잠정값이 끝까지 남고 (기준가 − 잠정값)·수량만큼 지표가 느슨해진다. `prevTradingDay` 가 문자열이 아니면 전 원소 `null`.
+ */
+export function openingBookOf(positions, today, prevTradingDay) {
+  const book = []
+  for (const p of positions ?? []) {
+    if (p?.entryDate === today) continue
+    const qty0 = p?.pendingOrder?.side === 'buy' ? Math.max(0, p.qty - p.pendingOrder.qty) : p?.qty
+    if (!Number.isInteger(qty0) || qty0 <= 0) continue
+    if (!(typeof p.avgPrice === 'number' && Number.isFinite(p.avgPrice) && p.avgPrice > 0)) continue
+    const atMs = typeof p.lastPriceAt === 'string' ? Date.parse(p.lastPriceAt) : NaN
+    const fresh = typeof prevTradingDay === 'string' && Number.isFinite(atMs) && kstParts(new Date(atMs)).isoDate === prevTradingDay
+    const basis = fresh && typeof p.lastPrice === 'number' && Number.isFinite(p.lastPrice) && p.lastPrice > 0 ? p.lastPrice : null
+    book.push({ ticker: p.ticker, qty: qty0, avgPrice: p.avgPrice, basis, basisSource: basis === null ? null : 'file' })
+  }
+  return book
+}
+
+/** R1 모양의 원소인가. 아니면 그 원소는 기준가 미지(이월분 0 = 현행 산식)로 취급한다(R6 · 파일은 고쳐 쓰지 않는다). */
+function bookEntryUsable(e) {
+  return (
+    typeof e?.ticker === 'string' &&
+    Number.isInteger(e.qty) &&
+    e.qty > 0 &&
+    typeof e.avgPrice === 'number' &&
+    Number.isFinite(e.avgPrice) &&
+    e.avgPrice > 0 &&
+    typeof e.basis === 'number' &&
+    Number.isFinite(e.basis) &&
+    e.basis > 0
+  )
+}
+
+/**
+ * 후보 DT R3 — 이월분 K(원). 부재·`null` 장부 → 0(Q7 · 현행 산식). 기준가 미지 원소 → 0(Q5 · 그 포지션만 현행 산식 ·
+ * ⛔ 기여 0 으로 접지 않는다 — 평단 기준 미실현이 그대로 남는다). 체결가 불명 매도 티커는 `max(K_t, 0)`(Q6 — 지난
+ * 손실이 실현에서 빠졌는데 이월분만 빼면 지표가 느슨해진다). `unpricedTickers === null` = 모름(기동 판독 실패) →
+ * 모든 티커를 불명으로 본다(엄격 쪽 · 후보 DE 의 `null` 과 같은 결).
+ */
+export function openingCarryKRW(book, unpricedTickers) {
+  if (!Array.isArray(book)) return 0
+  const byTicker = new Map()
+  for (const e of book) {
+    if (!bookEntryUsable(e)) continue
+    byTicker.set(e.ticker, (byTicker.get(e.ticker) ?? 0) + (e.basis - e.avgPrice) * e.qty)
+  }
+  let carry = 0
+  for (const [t, k] of byTicker) carry += unpricedTickers === null || unpricedTickers?.has(t) ? Math.max(k, 0) : k
+  return carry
+}
+
+/**
+ * 후보 DT R4 — 기준가를 그날 첫 정상 시세의 `previousClose`(=`stck_sdpr` 기준가)로 티커당 1회 승격. 순수.
+ * @returns 바뀐 새 배열 · 변경이 없으면 `null`. 이미 `'kis'` 면 다시 쓰지 않는다 — 기준가는 그날 불변이고
+ *   반복 쓰기는 보유 패스마다 파일 쓰기 폭주다.
+ */
+export function upgradeOpeningBasis(book, ticker, previousClose) {
+  if (!Array.isArray(book)) return null
+  if (!(typeof previousClose === 'number' && Number.isFinite(previousClose) && previousClose > 0)) return null
+  let changed = false
+  const next = book.map((e) => {
+    if (e === null || typeof e !== 'object' || e.ticker !== ticker || e.basisSource === 'kis') return e
+    changed = true
+    return { ...e, basis: previousClose, basisSource: 'kis' }
+  })
+  return changed ? next : null
 }
 
 /**
