@@ -335,6 +335,8 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 | M-6 기록 | 요약(·`backtest_runs.summary` jsonb · 0037 무변경)에 `runtime: { runner, limitMB(= V8 `heap_size_limit` 실제값), peakRssMB(= `process.resourceUsage().maxRSS` KB ÷ 1024) }` — 필요 추정을 실측으로 고쳐 가는 재료 |
 | M-7 문구 | 옛 고정 안내 "약 4~8GB" → `NOTICE_TEXT.DAEMON_MEMORY(memory)` = *"…최대 약 {상한} 쓸 수 있다(지금 여유 {여유})…"* |
 
+**리뷰 권고 반영(2026-11-12):** ① 탐색은 **비동기 `execFile`**(동기 자식 API 0 — main 이벤트 루프·자동 START tick·START IPC 를 막지 않는다 · 등록 시 미리 1회 fire-and-forget) · 확정 전 표시는 내장 Node 임시("일반 Node 확인 중") · **`run` 은 탐색 완료를 기다린 뒤 실행기를 정한다** · 시간 초과는 확정하지 않고(문구 "확인 시간 초과") 다음 `run` 때 한 번 더 탐색(표시 폴링은 재탐색 0) ② `planMemory` 입력이 유한수가 아니면 `{ limitMB: 4096, low: true }`(확인 창).
+
 **상수 근거:** 예비 2GB = 데몬(수백 MB)·GUI·OS 몫. 하한 2GB = 클라우드 3년 `--single` 최대 RSS 1.6GB(힙은 그보다 작다). 총 × 75% = 여유가 넉넉해도 PC 를 통째로 쓰지 않는다. 필요 추정 4GB = 클라우드 10년 실행 최대 RSS 4.0GB(U-1). 바닥 500MB × 연속 3회 × 2초 = 스왑 직전에 끊되 순간 요동에는 반응하지 않는다.
 
 **실측 (☁ Linux · 2026-11-12):** ⓐ GUI 경로와 같은 인자·env(`runnerArgs`·`runnerEnv`·`memoryInfo`)로 시드 state 3년(2024-01-02~2026-11-02) `--single` → 여유 15.1GB · 총 15.7GB → 상한 12,064MB(총 × 75% 쪽) · 일반 Node 22.22.0 → exit 0 · `BT_RESULT` · 요약 `runtime = {"runner":"node","limitMB":12112,"peakRssMB":1625}` — **일반 Node 에서 인자가 실제로 먹는다**(Electron 내장은 4,096 고정 — U-1). ⚠️ 이 실행 뒤 세션 환경이 초기화돼 원천(`cache/l-backtest/`)이 사라졌다 — 재적용한 최종 코드로는 전체 실행을 다시 못 쟀고(같은 변경 내용), ⓑ 최종 코드의 `runnerArgs` 첫 인자로 일반 Node 를 띄워 `heap_size_limit` 이 인자를 따르는 것만 다시 확인했다.

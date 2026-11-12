@@ -13,7 +13,7 @@
  *   재수집 자식만 `--env-file`(KRX 키) — `l-backtest.mjs` import 그래프에 KIS 0.
  * - 운영 `state/`·`.env` 쓰기 0 · `writeMapping*`·`writeStrategy` 호출 0(읽기 함수·상수만 · G-DU8).
  */
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { freemem, totalmem } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -240,6 +240,8 @@ const gb = (mb: number) => `${(mb / 1024).toFixed(1)}GB`
 
 /** M-2 — 상한 산정(순수). raw = 여유 − 예비 · 상한 = clamp(raw, 하한, 총×75%) · 폴백이면 min(…, 4096). low = raw < 하한 ∨ 여유 < 필요 추정. */
 export function planMemory(freeMB: number, totalMB: number, runner: 'node' | 'electron'): { limitMB: number; low: boolean } {
+  // 판독이 수가 아니면 상한을 지어내지 않는다 — 내장 상한 + 확인 창(힙 인자에 NaN 이 실려 나가지 않게)
+  if (!Number.isFinite(freeMB) || !Number.isFinite(totalMB)) return { limitMB: MEM.ELECTRON_CAP_MB, low: true }
   const raw = Math.floor(freeMB - MEM.RESERVE_MB)
   let limitMB = Math.min(Math.max(raw, MEM.FLOOR_MB), Math.floor(totalMB * MEM.CAP_RATIO))
   if (runner === 'electron') limitMB = Math.min(limitMB, MEM.ELECTRON_CAP_MB)
@@ -250,40 +252,76 @@ export interface RunnerInfo {
   runner: 'node' | 'electron'
   cmd: string
   nodeVersion: string
+  /** 내장 폴백인 까닭 — 'none' 일반 Node 없음·버전 미달 · 'probing' 아직 확인 중 · 'timeout' 확인 시간 초과(다음 실행 때 다시 본다). */
+  why?: 'none' | 'probing' | 'timeout'
 }
-type Probe = { status: number | null; stdout: string; error?: Error } | null
-/** M-1 — 실행기 선택(순수). 탐색 결과가 절대경로 + 메이저 ≥ 20 이면 그 node, 아니면 Electron 내장(폴백). */
+type Probe = { status: number | null; stdout: string; error?: Error; timedOut?: boolean } | null
+/** M-1 — 실행기 선택(순수). 탐색 결과가 절대경로 + 메이저 ≥ 20 이면 그 node, 아니면 Electron 내장(폴백 · 사유 구분). */
 export function pickRunner(p: Probe, fallback: { cmd: string; nodeVersion: string }): RunnerInfo {
-  if (p && !p.error && p.status === 0) {
+  if (p && !p.error && !p.timedOut && p.status === 0) {
     const [path, ver] = String(p.stdout).trim().split(/\r?\n/)
     const major = Number(/^(\d+)\./.exec(ver ?? '')?.[1])
     if (path && isAbsolute(path) && major >= MIN_NODE_MAJOR) return { runner: 'node', cmd: path, nodeVersion: ver }
   }
-  return { runner: 'electron', cmd: fallback.cmd, nodeVersion: fallback.nodeVersion }
+  return { runner: 'electron', cmd: fallback.cmd, nodeVersion: fallback.nodeVersion, why: p?.timedOut ? 'timeout' : 'none' }
 }
-/** PATH 의 node 1회 탐색(⛔ 셸 금지 — Windows 는 libuv 가 node.exe 를 찾는다 · 5초 상한 · 실패 = null). */
-function probeNode(): Probe {
-  try {
-    const r = spawnSync('node', ['-p', 'process.execPath + "\\n" + process.versions.node'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
-    return { status: r.status, stdout: r.stdout ?? '', error: r.error }
-  } catch {
-    return null
-  }
+/**
+ * PATH 의 node 탐색 — **비동기**(⛔ 동기 spawn 금지: main 이벤트 루프가 최대 5초 멈추면 자동 START tick·생존 확인·START IPC 가 같이 멈춘다).
+ * 셸 없음(Windows 는 libuv 가 node.exe 를 찾는다) · 5초 상한 · 던지지 않는다.
+ */
+function probeNode(): Promise<Probe> {
+  return new Promise((done) => {
+    try {
+      execFile('node', ['-p', 'process.execPath + "\\n" + process.versions.node'], { encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, stdout) => {
+        if (!err) return done({ status: 0, stdout: String(stdout) })
+        const e = err as Error & { killed?: boolean }
+        done(e.killed ? { status: null, stdout: '', timedOut: true } : { status: null, stdout: '', error: e })
+      })
+    } catch {
+      done(null)
+    }
+  })
 }
 /** 테스트가 바꿔 끼우는 의존(메모리 판독·주기·탐색). ⛔ 매매 경로와 무관 — 이 파일 안에서만 쓴다. */
-const deps = { freemem: (): number => freemem(), totalmem: (): number => totalmem(), pollMs: MEM.POLL_MS as number, probeNode }
+const deps = { freemem: (): number => freemem(), totalmem: (): number => totalmem(), pollMs: MEM.POLL_MS as number, probeNode: probeNode as () => Probe | Promise<Probe> }
+/** 확정된 실행기(일반 Node · 또는 "없음" 폴백). 시간 초과는 확정이 아니다 — 다음 실행 때 한 번 더 본다. */
 let runnerCache: RunnerInfo | null = null
+let probing: Promise<RunnerInfo> | null = null
+let lastWhy: 'probing' | 'timeout' = 'probing'
+const fallbackRunner = () => ({ cmd: process.execPath, nodeVersion: process.versions.node })
+/** 탐색을 끝까지 기다려 실행기를 정한다(실행 직전 · 등록 시 미리 1회). 던지지 않는다. */
+function ensureRunner(): Promise<RunnerInfo> {
+  if (runnerCache) return Promise.resolve(runnerCache)
+  probing ??= (async () => {
+    let p: Probe = null
+    try {
+      p = await deps.probeNode()
+    } catch {
+      p = null
+    }
+    const r = pickRunner(p, fallbackRunner())
+    if (r.why === 'timeout') lastWhy = 'timeout'
+    else runnerCache = r
+    probing = null
+    return r
+  })()
+  return probing
+}
+/** 표시용(동기) — 확정 전에는 내장 Node 를 임시로 돌려준다(⛔ 여기서 탐색을 시작·대기하지 않는다 — status 폴링마다 spawn 금지). */
 function runnerInfo(): RunnerInfo {
-  // 세션 1회 탐색(GUI 가 떠 있는 동안 PC 의 node 는 바뀌지 않는다 · status 폴링마다 spawn 하지 않게)
-  runnerCache ??= pickRunner(deps.probeNode(), { cmd: process.execPath, nodeVersion: process.versions.node })
-  return runnerCache
+  return runnerCache ?? { runner: 'electron', ...fallbackRunner(), why: lastWhy }
+}
+const WHY_TEXT: Record<NonNullable<RunnerInfo['why']>, string> = {
+  none: `PATH 에 Node ${MIN_NODE_MAJOR}+ 없음`,
+  probing: '일반 Node 확인 중 — 실행할 때 확정',
+  timeout: '일반 Node 확인 시간 초과 — 다음 실행 때 다시 확인',
 }
 export function memoryInfo(): MemoryInfo {
   const rn = runnerInfo()
   const freeMB = Math.floor(deps.freemem() / MB)
   const totalMB = Math.floor(deps.totalmem() / MB)
   const plan = slot?.kind === 'run' && slot.limitMB ? { limitMB: slot.limitMB, low: false } : planMemory(freeMB, totalMB, rn.runner)
-  const who = rn.runner === 'node' ? `일반 Node ${rn.nodeVersion}` : `내장 Node — 상한 ${gb(MEM.ELECTRON_CAP_MB)}(PATH 에 Node ${MIN_NODE_MAJOR}+ 없음)`
+  const who = rn.runner === 'node' ? `일반 Node ${rn.nodeVersion}` : `내장 Node — 상한 ${gb(MEM.ELECTRON_CAP_MB)}(${WHY_TEXT[rn.why ?? 'none']})`
   const text = `여유 ${gb(freeMB)} → 이번 실행 상한 ${gb(plan.limitMB)}(${who})${plan.low ? ` · 여유 부족 — 필요 약 ${gb(MEM.NEED_MB)}(실행 전 확인)` : ''}`
   return { freeMB, totalMB, limitMB: plan.limitMB, runner: rn.runner, nodeVersion: rn.nodeVersion, low: plan.low, needMB: MEM.NEED_MB, text }
 }
@@ -496,6 +534,8 @@ function optionsOf(roots: Roots): OptionsResult {
 async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   const bad = validateRunInput(input)
   if (bad) return { ok: false, code: 'BAD_INPUT', message: bad }
+  // 실행기는 탐색이 끝난 뒤에 정한다(탐색 중에 눌러 내장 4GB 로 고정되지 않게) — ⛔ 이 await 는 슬롯·게이트 판정 앞이다(뒤에 두면 BUSY 판정과 슬롯 설정 사이가 벌어진다)
+  const rn = await ensureRunner()
   const { mapping, from, to, equity, force } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean }
   const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, ledgerCalls: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
@@ -509,7 +549,6 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   // M-3 — 여유가 모자라면 실행하지 않고 수치를 돌려준다(확인 창 → force:true 로 다시). ⛔ 차단이 아니다.
   const mem = memoryInfo()
   if (mem.low && force !== true) return { ok: false, code: 'LOW_MEMORY', message: `메모리 여유 ${gb(mem.freeMB)} / 필요 약 ${gb(mem.needMB)} — 그래도 실행하려면 확인한다(실행 중 여유가 ${MEM.ABORT_FREE_MB}MB 아래로 ${MEM.ABORT_STREAK}회 연속 떨어지면 자동 중단).`, memory: mem }
-  const rn = runnerInfo()
   const ctrl = new AbortController()
   slot = { kind: 'run', startedAt: Date.now(), lastLine: null, ctrl, cancelled: false, limitMB: mem.limitMB }
   const mine = slot
@@ -678,6 +717,8 @@ async function sendPending(roots: Roots): Promise<SendPendingResult> {
 
 /** 채널 이름의 원천은 preload.ts `CHANNELS`(backtest*) — 같은 문자열. */
 export function registerBacktest(roots: Roots): void {
+  // 일반 Node 탐색을 미리 1회(비동기 · 기다리지 않는다 · 던지지 않는다) — 탭을 열 때 표시가 "확인 중" 에 머물지 않게. 기동·START 경로를 늦추지 않는다.
+  void ensureRunner()
   ipcMain.handle('backtest:options', () => optionsOf(roots))
   ipcMain.handle('backtest:status', (): StatusResult => {
     const memory = memoryInfo()
@@ -698,5 +739,10 @@ export function registerBacktest(roots: Roots): void {
 /** 테스트 전용 내부 진입점(렌더러 없이 단위 호출 · DU-2 완료 조건 ①). ⛔ 매매 경로에서 쓰지 마라. */
 export const __test = {
   runBacktest, fetchSource, cancel, listRuns, detail, sendPending, optionsOf, runCoverage, deps,
-  resetRunner: () => (runnerCache = null),
+  ensureRunner,
+  resetRunner: () => {
+    runnerCache = null
+    probing = null
+    lastWhy = 'probing'
+  },
 }

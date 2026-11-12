@@ -35518,6 +35518,7 @@ console.log('RESULT ' + JSON.stringify({ a, b, recentSaved, oldSaved, ledger, n:
     assert.deepEqual(pm(4095, 16384, 'node'), { limitMB: 2048, low: true }, '경계 − 1 은 확인 대상')
     assert.deepEqual(pm(3000, 16384, 'node'), { limitMB: 2048, low: true }, '하한 미만 → 하한 + 확인')
     assert.deepEqual(pm(6000, 2048, 'node'), { limitMB: 1536, low: false }, '총×75% 가 하한보다 작으면 총×75% 가 이긴다')
+    for (const [f, t] of [[NaN, 16384], [16000, NaN], [Infinity, 16384], [undefined, 16384]]) assert.deepEqual(pm(f, t, 'node'), { limitMB: 4096, low: true }, `수가 아닌 판독(${f}, ${t})이 확인 대상·내장 상한이 아니다`)
     // 지금 상수에서는 RESERVE + FLOOR = NEED 라 두 조건이 같은 경계다 — 상수가 갈리는 날을 위해 식 자체를 잰다
     assert.match(duRead('gui', 'main', 'backtest.ts'), /low: raw < MEM\.FLOOR_MB \|\| freeMB < MEM\.NEED_MB \}/, 'low 판정에서 필요 추정(NEED_MB) 축이 빠졌다')
     // 실행기 선택 — 절대경로 + 메이저 ≥ 20 만 일반 Node
@@ -35531,7 +35532,10 @@ console.log('RESULT ' + JSON.stringify({ a, b, recentSaved, oldSaved, ledger, n:
     assert.equal(pr(null, fb).cmd, '/e/electron')
     assert.equal(pr({ status: 0, stdout: 'node\n22.0.0\n' }, fb).runner, 'electron', '상대 경로를 받았다')
     const btSrc = duStrip(duRead('gui', 'main', 'backtest.ts'))
-    assert.match(btSrc, /spawnSync\('node', \['-p', /, '탐색이 PATH 의 node 1회가 아니다')
+    assert.match(btSrc, /execFile\('node', \['-p', /, '탐색이 PATH 의 node 비동기 1회가 아니다')
+    assert.ok(!/spawnSync|execFileSync|execSync/.test(btSrc), 'backtest.ts 가 동기 자식 API 를 쓴다 — main 이벤트 루프(자동 START tick·START IPC)가 멈춘다')
+    assert.equal(pr({ status: null, stdout: '', timedOut: true }, fb).why, 'timeout', '시간 초과 사유가 구분되지 않는다')
+    assert.equal(pr(null, fb).why, 'none')
     assert.ok(!/shell:\s*true/.test(btSrc), 'shell: true')
     // 일반 Node 경로도 같은 인자·env 한 벌(자격 비움 · env 파일 인자 0) — 실행기만 갈린다
     const runBody = duBody(btSrc, 'async function runBacktest(')
@@ -35560,9 +35564,45 @@ console.log('진행'); setTimeout(() => {}, 60000)
       writeFileSync(join(data, '.env'), 'KIS_APP_KEY=realkisappkey123\nSUPABASE_SERVICE_ROLE_KEY=service-role-key-xyz\n')
       const input = { mapping: { uptrend_strategy_keys: [], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: [] }, from: '2024-01-02', to: '2026-11-02', equity: 10000000 }
       const GB = 1024 ** 3
-      // 일반 Node 로 선택되게 탐색을 고정(이 테스트를 돌리는 node)
+      // ⓪ 탐색 미완 — 표시는 내장 Node 임시("확인 중") · run 은 탐색을 기다린 뒤 일반 Node 로 정한다(4GB 로 고정되지 않는다)
+      let probes = 0
+      T.deps.probeNode = () => new Promise((r) => setTimeout(() => r({ status: 0, stdout: `${process.execPath}\n${process.versions.node}\n` }), 300)).finally(() => probes++)
+      T.resetRunner()
+      T.deps.freemem = () => 64 * GB
+      T.deps.totalmem = () => 64 * GB
+      const pre = duBt.memoryInfo()
+      assert.deepEqual([pre.runner, pre.limitMB], ['electron', 4096])
+      assert.match(pre.text, /확인 중/)
+      assert.ok(!/없음/.test(pre.text), '탐색 중인데 "없음" 으로 나간다')
+      const p0 = T.runBacktest({ repo, data }, input)
+      await waitArgv()
+      const a0 = JSON.parse(readFileSync(join(data, 'argv.json'), 'utf8'))
+      assert.ok(a0.argv.includes(`--max-old-space-size=${64 * 1024 * 0.75}`), `탐색을 기다리지 않고 내장 상한으로 실행했다: ${a0.argv}`)
+      assert.equal(duBt.memoryInfo().runner, 'node')
+      T.cancel()
+      await p0
+      rmSync(join(data, 'argv.json'))
+      // 시간 초과 — 사유 구분 · 확정하지 않는다(표시 폴링은 재탐색 0 · 다음 실행 때 한 번 더)
+      let n = 0
+      T.deps.probeNode = () => (++n === 1 ? { status: null, stdout: '', timedOut: true } : { status: 0, stdout: `${process.execPath}\n${process.versions.node}\n` })
+      T.resetRunner()
+      assert.equal((await T.ensureRunner()).why, 'timeout')
+      const tm = duBt.memoryInfo()
+      assert.match(tm.text, /시간 초과/)
+      assert.ok(!/없음/.test(tm.text), '시간 초과가 "없음" 으로 나간다')
+      duBt.memoryInfo()
+      assert.equal(n, 1, '표시 판독이 탐색을 다시 돌린다')
+      assert.equal((await T.ensureRunner()).runner, 'node', '시간 초과 뒤 다음 실행에서 다시 탐색하지 않는다')
+      assert.equal(n, 2)
+      T.deps.probeNode = () => {
+        throw new Error('boom')
+      }
+      T.resetRunner()
+      assert.equal((await T.ensureRunner()).runner, 'electron', '탐색 예외가 폴백이 아니다')
+      // 일반 Node 로 고정
       T.deps.probeNode = () => ({ status: 0, stdout: `${process.execPath}\n${process.versions.node}\n` })
       T.resetRunner()
+      await T.ensureRunner()
       T.deps.totalmem = () => 16 * GB
       // ① 여유 부족 → LOW_MEMORY · spawn 0
       T.deps.freemem = () => 3 * GB
@@ -35619,9 +35659,10 @@ console.log('진행'); setTimeout(() => {}, 60000)
       // ④ 폴백 실행기 — 탐색 실패 → electron · 상한 4096 이하 · 표시·안내에 실제 수치
       T.deps.probeNode = () => null
       T.resetRunner()
+      await T.ensureRunner()
       const mi = duBt.memoryInfo()
       assert.deepEqual([mi.runner, mi.limitMB], ['electron', 4096])
-      assert.match(mi.text, /내장 Node/)
+      assert.match(mi.text, /내장 Node.*없음/)
       assert.match(duBt.noticeOf(true, mi).daemonNoticeText, /4\.0GB/, '안내 문구가 실제 수치가 아니다')
     } finally {
       Object.assign(T.deps, saved)
