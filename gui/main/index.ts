@@ -25,7 +25,6 @@ import { registerSectorDaily } from './sectorDaily'
 import { registerMarketOpenProbe } from './marketOpenProbe'
 import { registerPostmarket } from './postmarket'
 import { registerBacktestCollect } from './backtestCollect'
-import { registerBacktest } from './backtest'
 import { registerKeepAwake } from './keepAwake'
 import { registerRollover } from './rollover'
 import { registerSync } from './sync'
@@ -242,7 +241,10 @@ app.whenReady().then(async () => {
     console.error('[gui] 백테스트 원천 수집 등록 실패(분석 전용 · 매매 무관):', e instanceof Error ? e.message : e)
   }
   // 백테스트 탭(후보 DU · 분석 전용 · 매매 무관) — IPC 등록만(타이머 0 · 자동 실행 0). 실패를 격리한다.
+  //   **모듈 로드까지 격리한다**(리뷰 권고) — 정적 import 면 backtest.ts 로드 예외가 GUI(= START 경로) 기동 자체를 막는다.
+  //   ⛔ 정적 import 로 되돌리지 마라 · 다른 모듈이 './backtest' 를 import 하지 않는다(G-DU5).
   try {
+    const { registerBacktest } = require('./backtest') as typeof import('./backtest')
     registerBacktest(roots)
   } catch (e) {
     console.error('[gui] 백테스트 탭 등록 실패(분석 전용 · 매매 무관):', e instanceof Error ? e.message : e)

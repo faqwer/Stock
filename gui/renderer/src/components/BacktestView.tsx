@@ -16,10 +16,6 @@ const CELLS: { cell: BtCell; label: string }[] = [
   { cell: 'correction_strategy_keys', label: '조정장' },
   { cell: 'downtrend_strategy_keys', label: '하락장' },
 ]
-// main `NOTICE_TEXT` 의 사본 — IPC 가 코드('DAEMON_MEMORY')만 준다. 문구가 바뀌면 이 줄을 함께 고친다.
-const NOTICE_TEXT: Record<string, string> = {
-  DAEMON_MEMORY: '데몬 가동 중 — 백테스트가 메모리를 많이 쓴다(최대 약 4~8GB) · 실행 여부는 사용자 판단(차단 아님).',
-}
 const NO_DATA = '데이터 없음'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -111,7 +107,13 @@ function fetchPlain(done: { ok: number; failed: number; calls: number; stopped: 
 
 type Msg = { tone: 'info' | 'warn' | 'bad'; text: string; tail?: string[] }
 
+/** preload 가 옛 빌드라 `window.backtest` 가 없으면 크래시 대신 안내 1줄(렌더러 ErrorBoundary 0 — 탭 하나가 START 화면을 죽이지 않게). */
 export default function BacktestView() {
+  if (!(window as { backtest?: unknown }).backtest) return <section className={css.panel}><p className={css.bad}>백테스트 기능을 찾지 못했다(preload 미노출) — GUI 를 다시 빌드·재시작한다(npm --prefix gui run build:main).</p></section>
+  return <BacktestPanel />
+}
+
+function BacktestPanel() {
   const api = window.backtest
   const [opts, setOpts] = useState<BtOptions | null>(null)
   const [optsErr, setOptsErr] = useState<string | null>(null)
@@ -215,8 +217,8 @@ export default function BacktestView() {
     setConfirm(false); setPending('fetch'); setMsg(null)
     try {
       const r = await api.fillSource(from, to)
-      const parts = [fetchPlain(r.ok ? r.raw : r.raw, 'raw'), fetchPlain(r.ok ? r.ext : r.ext, 'raw-ext')].filter(Boolean).join(' / ')
-      setMsg(r.ok ? { tone: 'info', text: `원천 메우기 끝 — ${parts || '받은 파일 없음'}` } : { tone: r.code === 'CANCELLED' ? 'info' : 'bad', text: `${r.message}${parts ? ` (${parts})` : ''}`, tail: r.tail })
+      const parts = [fetchPlain(r.raw, 'raw'), fetchPlain(r.ext, 'raw-ext')].filter(Boolean).join(' / ')
+      setMsg(r.ok ? { tone: 'info', text: `KRX 에서 받기 끝 — ${parts || '받은 파일 없음'}` } : { tone: r.code === 'CANCELLED' ? 'info' : 'bad', text: `${r.message}${parts ? ` (${parts})` : ''}`, tail: r.tail })
     } catch (e) {
       setMsg({ tone: 'bad', text: String((e as Error)?.message ?? e) })
     } finally {
@@ -244,7 +246,8 @@ export default function BacktestView() {
     return (k: string) => m.get(k) ?? k
   }, [opts])
 
-  const notice = status?.daemonNotice ?? opts?.daemonNotice ?? null
+  // 안내 문구는 main 이 싣는다(사본 0) — 코드만 오고 문구가 없으면 코드를 그대로 보인다(빈 화면 0)
+  const notice = status ? (status.daemonNoticeText ?? status.daemonNotice) : (opts?.daemonNoticeText ?? opts?.daemonNotice ?? null)
   const items = list?.items ?? []
   const ledger = status?.ledger ?? cov?.estimate.ledger ?? null
 
@@ -266,7 +269,7 @@ export default function BacktestView() {
         </ul>
       </div>
 
-      {notice && <p className={css.info}>{NOTICE_TEXT[notice] ?? notice}</p>}
+      {notice && <p className={css.info}>{notice}</p>}
       {optsErr && <p className={css.bad}>옵션을 읽지 못했다 — {optsErr}</p>}
       {!opts && !optsErr && <p className={css.note}>불러오는 중…</p>}
       {noOps && <p className={css.bad}>운영 설정을 읽지 못해 실행할 수 없다(국면 매핑 판독 실패) — 전략 관리 탭을 확인한다.</p>}

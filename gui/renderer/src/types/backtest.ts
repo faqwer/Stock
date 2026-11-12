@@ -30,6 +30,8 @@ export interface BtOptions {
   equities: number[]
   krxKeySet: boolean
   daemonNotice: BtNotice | null
+  /** 안내 문구 — main 이 원천(렌더러 사본 0). */
+  daemonNoticeText: string | null
   busy: BtBusy | null
   limits: { clickCap: number; dailyCap: number; keyDailyLimit: number }
   hostId: string | null
@@ -37,6 +39,7 @@ export interface BtOptions {
 export interface BtStatus {
   busy: BtBusy | null
   daemonNotice: BtNotice | null
+  daemonNoticeText: string | null
   ledger: { date: string; calls: number } | null
 }
 export interface BtDays {

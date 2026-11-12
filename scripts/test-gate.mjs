@@ -35189,8 +35189,6 @@ const root = process.env.STOCK_ROOT
 if (a.includes('--coverage')) {
   const f = join(root, 'cov-called'); const n = existsSync(f) ? 0 : 2; writeFileSync(f, '1')
   console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', a[a.indexOf('--to') + 1]], checkedTo: '2026-11-11', raw: { count: n, first: n ? '2026-11-10' : null, last: n ? '2026-11-11' : null }, ext: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: root }))
-} else if (a.includes('--hang')) {
-  console.log('진행 1'); setTimeout(() => {}, 60000)
 } else {
   if (process.env.KIS_APP_KEY !== '' || a.some((x) => x.startsWith('--env-file'))) { console.log('BT_FAILED ERROR 자격'); process.exit(1) }
   mkdirSync(join(root, 'backtest-results'), { recursive: true })
@@ -35211,17 +35209,14 @@ console.log('FETCH_DONE ' + JSON.stringify({ ok: a.includes('--ext') ? 0 : 8, fa
       assert.equal(ok.store.status, 'NOT_CONFIGURED', 'Supabase 미설정이 NOT_CONFIGURED 가 아니다')
       const bad = await duBt.__test.runBacktest(roots, { mapping: {}, from: '2024-01-02', to: '2026-11-02', equity: 5 })
       assert.equal(bad.code, 'BAD_INPUT')
-      // 취소 — 자식이 60초 대기 · 300ms 뒤 취소 → CANCELLED · 5초 안 · 새 요약 0
+      // BUSY — 첫 실행이 슬롯을 쥔 동안(await 전) 두 번째 실행은 BUSY(슬롯 1개 · R6-1)
       const t0 = Date.now()
-      const hangArgs = duBt.runnerArgs
-      void hangArgs
       const p = duBt.__test.runBacktest({ repo, data: duTmp() }, { mapping: { uptrend_strategy_keys: [], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: [] }, from: '2024-01-02', to: '2026-11-02', equity: 10000000 })
-      // 스텁이 --hang 을 받게 하려고 대기 대신 BUSY 를 먼저 잰다(같은 슬롯)
       const busy = await duBt.__test.runBacktest(roots, { mapping: { uptrend_strategy_keys: [], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: [] }, from: '2024-01-02', to: '2026-11-02', equity: 10000000 })
       assert.equal(busy.code, 'BUSY', '실행 중 두 번째 실행이 BUSY 가 아니다')
       await p
       assert.ok(Date.now() - t0 < 30_000)
-      // 진짜 취소 — 대기 스텁으로 교체
+      // 취소 — 60초 대기 스텁으로 교체 · 400ms 뒤 취소 → CANCELLED · 10초 안 · 요약 폴더 0
       writeFileSync(join(repo, 'scripts', 'analysis', 'ds-account-run.mjs'), "console.log('진행'); setTimeout(() => {}, 60000)\n")
       const data2 = duTmp()
       const t1 = Date.now()
@@ -35263,7 +35258,14 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
       assert.ok(!/['"`]\.\/backtest(Store)?(\.js)?['"`]/.test(src), `${f} 가 백테스트 모듈을 import 한다 — 자동 START·장후·장전 판정에 백테스트가 섞인다(R6-2)`)
     }
     // 유일한 결합 = 장후 원천 수집기가 재수집 중이면 기다린다
-    assert.match(duRead('gui', 'main', 'backtestCollect.ts'), /  if \(backtestFetchRunning\(\)\) return 'waiting'/)
+    assert.match(duRead('gui', 'main', 'backtestCollect.ts'), /  if \(analysisBusy\.backtestFetch\) return 'waiting'/)
+    // 순환 끊기(리뷰 권고) — 플래그 공용 모듈은 아무것도 import 하지 않고, backtestCollect 는 backtest 를 import 하지 않는다
+    assert.ok(!/^import /m.test(duRead('gui', 'main', 'analysisBusy.ts')), 'analysisBusy.ts 가 import 를 갖는다 — 순환의 자리')
+    assert.ok(!/['"]\.\/backtest['"]/.test(duRead('gui', 'main', 'backtestCollect.ts')), 'backtestCollect 가 backtest 를 import 한다(순환)')
+    // 모듈 로드 격리 — index.ts 는 backtest 를 정적 import 하지 않고 try 안의 require 로만 연다
+    const idx = duRead('gui', 'main', 'index.ts')
+    assert.ok(!/^import [^\n]*['"]\.\/backtest['"]/m.test(idx), 'index.ts 가 backtest 를 정적 import 한다 — 로드 예외가 GUI 기동(START 경로)을 막는다')
+    assert.match(idx, /  try \{\n(?:    \/\/[^\n]*\n)*    const \{ registerBacktest \} = require\('\.\/backtest'\) as typeof import\('\.\/backtest'\)\n    registerBacktest\(roots\)/, 'backtest 로드가 try 안이 아니다')
   })
 
   const duCov = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'bt-coverage.mjs')).href)
@@ -35457,6 +35459,9 @@ console.log('RESULT ' + JSON.stringify({ a, b, recentSaved, oldSaved, ledger, n:
     for (const k of ['?on_conflict=run_id', "prefer: 'return=minimal,resolution=ignore-duplicates'", 'signal: AbortSignal.timeout(POST_TIMEOUT_MS)', "method: 'POST'", 'scrubKey(']) assert.ok(post.includes(k), `postRow 에 ${k} 가 없다`)
     assert.match(src, /^import \{ readFileSync, readdirSync \} from 'node:fs'$/m, 'backtestStore 가 fs 쓰기 함수를 import 한다(host-id 생성 금지)')
     assert.ok(!src.includes('readOrCreateHostId'), 'host-id 를 만드는 함수를 쓴다')
+    // 경로 사본 동치 — hostGuard.mjs::hostIdPath 와 같은 식(어긋나면 이 PC 가 "다른 PC" 로 보인다)
+    const HOST_PATH = "join(env.LOCALAPPDATA || homedir(), 'StockDaemonHost', 'host-id')"
+    assert.ok(src.includes(HOST_PATH) && duRead('engine', 'hostGuard.mjs').includes(`  return ${HOST_PATH}\n`), 'backtestStore 의 host-id 경로가 hostGuard.mjs::hostIdPath 와 다르다')
     const summary = { schema: 1, run_id: '20261112T010203Z-abcdef12-ab12', generatedAt: '2026-11-12T01:02:03.000Z', codeHash: 'c'.repeat(12), driftWarning: true, period: ['2024-01-02', '2026-11-02'], startEquity: 10000000, settings: { sha256: 'f'.repeat(64), virtual: true, mapping: { uptrend_strategy_keys: ['turtle-20d-breakout'], sideways_strategy_keys: [] } }, runs: { 보수: { total: -0.1, mdd: -0.2, exposure: { all: 0.05 }, trades: { n: 370 }, dailyLoss: { tripDays: 2 } }, 낙관: { total: 0.04, mdd: -0.08, exposure: 0.06 } } }
     const before = JSON.stringify(summary)
     const row = duStore.rowFromSummary(summary, null)

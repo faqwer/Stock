@@ -14,7 +14,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { backtestFetchRunning } from './backtest'
+import { analysisBusy } from './analysisBusy'
 import { run } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
@@ -26,9 +26,6 @@ const POLL_MS = 60_000
 /** 하루 대상 ≈ 130종목 × 4호출 ≈ 11분 · 놓친 날 메우기 포함 상한 2,000호출 ≈ 42분 — 여유를 둔 강제 종료 상한. */
 export const COLLECT_TIMEOUT_MS = 75 * 60_000
 
-let collecting = false
-/** 후보 DU R6-1 — GUI 백테스트 탭의 재수집이 이 값으로 `COLLECTING` 을 판정한다(같은 raw/ 파일 · 같은 .tmp 이름). */
-export const collectRunning = (): boolean => collecting
 
 function markerPath(dataRoot: string): string {
   return resolve(dataRoot, 'state', 'backtest-collect-run.json')
@@ -52,7 +49,7 @@ function writeCollected(dataRoot: string, body: Record<string, unknown>): void {
 
 /** 60초 폴링 1회. 반환은 게이트·로그용 상태 문자열. */
 export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: Date = new Date()): Promise<string> {
-  if (collecting) return 'busy'
+  if (analysisBusy.collect) return 'busy'
   if (!cal.isTradingDay(now)) return 'skipped'
   const { hh, mm, isoDate } = cal.kstParts(now)
   const minutes = hh * 60 + mm
@@ -63,15 +60,15 @@ export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: D
   const passDone = pm?.date === isoDate && pm.finishedAt !== null
   if (!passDone && minutes < POSTMARKET_DEADLINE_MIN) return 'waiting'
   if (daemonRunning(roots.data)) return 'waiting'
-  if (backtestFetchRunning()) return 'waiting' // DU R6-2 — 탭의 원천 메우기가 도는 중(분석끼리의 유일한 결합)
+  if (analysisBusy.backtestFetch) return 'waiting' // DU R6-2 — 탭의 KRX 에서 받기가 도는 중(분석끼리의 유일한 결합)
 
-  collecting = true
+  analysisBusy.collect = true // 후보 DU — 탭의 KRX 에서 받기가 이 값으로 COLLECTING 을 판정한다
   const startedAt = new Date().toISOString()
   // 소비 기록을 먼저 남긴다 — 도중에 GUI 가 꺼져도 같은 날 다시 돌지 않는다(다음 거래일 실행이 직전 4거래일을 메운다)
   try {
     writeCollected(roots.data, { date: isoDate, startedAt, finishedAt: null, line: null })
   } catch (e) {
-    collecting = false
+    analysisBusy.collect = false
     console.error('[gui] 백테스트 원천 수집 기록 실패 — 오늘은 건너뛴다:', e instanceof Error ? e.message : e)
     return 'blocked'
   }
@@ -100,7 +97,7 @@ export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: D
     console.error('[gui] 백테스트 원천 수집 예외:', e instanceof Error ? e.message : e)
     return 'failed'
   } finally {
-    collecting = false
+    analysisBusy.collect = false
   }
 }
 

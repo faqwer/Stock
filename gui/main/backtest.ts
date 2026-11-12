@@ -18,7 +18,7 @@ import { join, resolve } from 'node:path'
 
 import { ipcMain } from 'electron'
 
-import { collectRunning } from './backtestCollect'
+import { analysisBusy } from './analysisBusy'
 import {
   listLocal,
   listRemote,
@@ -90,6 +90,8 @@ export interface OptionsResult {
   equities: number[]
   krxKeySet: boolean
   daemonNotice: Notice | null
+  /** 안내 문구(main 이 원천 · 렌더러는 사본을 두지 않는다). daemonNotice 가 null 이면 null. */
+  daemonNoticeText: string | null
   busy: BusyState | null
   limits: { clickCap: number; dailyCap: number; keyDailyLimit: number }
   hostId: string | null
@@ -122,6 +124,12 @@ export interface BusyState {
   elapsedMs: number
   /** 자식 stdout 마지막 줄(`scrub` 통과) — 진행 표시. */
   lastLine: string | null
+}
+export interface StatusResult {
+  busy: BusyState | null
+  daemonNotice: Notice | null
+  daemonNoticeText: string | null
+  ledger: { date: string; calls: number } | null
 }
 export type RunFailCode =
   | 'BUSY' | 'BAD_INPUT' | 'BT_MISSING' | 'RANGE_START' | 'RANGE_END' | 'BAD_PATCH' | 'NO_SECTOR_MASTER' | 'BAD_EQUITY' | 'BAD_RANGE'
@@ -170,12 +178,17 @@ export interface SendPendingResult {
 // 배제 판정 (순수 · R6-1 · 순서가 규칙의 일부)
 // ---------------------------------------------------------------------------
 export function evaluateBacktestGate(kind: 'run' | 'fetch', ctx: GateCtx): GateVerdict {
-  if (ctx.busy) return { ok: false, reason: 'BUSY', message: '백테스트 또는 원천 메우기가 이미 실행 중이다 — 끝나거나 취소한 뒤 다시 누른다.' }
+  if (ctx.busy) return { ok: false, reason: 'BUSY', message: '백테스트 또는 KRX 에서 받기가 이미 실행 중이다 — 끝나거나 취소한 뒤 다시 누른다.' }
   if (kind === 'run') return { ok: true, notice: ctx.daemonAlive ? 'DAEMON_MEMORY' : null }
   if (ctx.collecting) return { ok: false, reason: 'COLLECTING', message: '장후 원천 수집기가 실행 중이다 — 같은 원천 파일을 쓰므로 끝난 뒤 다시 누른다.' }
-  if (!ctx.krxKeySet) return { ok: false, reason: 'NO_KEY', message: 'KRX_API_KEY 미설정 — 설정 탭에서 KRX 인증키를 넣어야 원천을 메울 수 있다.' }
+  if (!ctx.krxKeySet) return { ok: false, reason: 'NO_KEY', message: 'KRX_API_KEY 미설정 — 설정 탭에서 KRX 인증키를 넣어야 [KRX 에서 받기] 를 쓸 수 있다.' }
   if (ctx.ledgerCalls !== null && ctx.ledgerCalls >= DAILY_CAP) return { ok: false, reason: 'DAILY_CAP', message: `오늘 KRX 호출 ${ctx.ledgerCalls}건 — 하루 상한 ${DAILY_CAP}건에 닿았다. 내일 다시 누른다.` }
   return { ok: true, notice: null }
+}
+
+/** 응답에 싣는 안내(코드 + 문구) — 렌더러가 문구 사본을 두지 않게(리뷰 권고). */
+export function noticeOf(daemonAlive: boolean): { daemonNotice: Notice | null; daemonNoticeText: string | null } {
+  return daemonAlive ? { daemonNotice: 'DAEMON_MEMORY', daemonNoticeText: NOTICE_TEXT.DAEMON_MEMORY } : { daemonNotice: null, daemonNoticeText: null }
 }
 
 export const NOTICE_TEXT: Record<Notice, string> = {
@@ -185,9 +198,9 @@ export const NOTICE_TEXT: Record<Notice, string> = {
 /** R5-2 — 확인 창 수치(순수). */
 export function estimateFetch(cov: Coverage, ledger: { date: string; calls: number } | null): FetchEstimate {
   const calls = cov.raw.count * 4 + cov.ext.count * 2
-  const jobs = calls // 작업 1건 = 정상 호출 1건(재시도는 최악 ×2)
-  const thisClick = Math.min(jobs, CLICK_CAP)
-  return { rawDays: cov.raw.count, extDays: cov.ext.count, calls, callsWorst: calls * 2, ledger, thisClick, remainingAfter: jobs - thisClick }
+  // 작업 1건 = 정상 호출 1건(재시도는 최악 ×2) — 1클릭 상한은 작업 건수
+  const thisClick = Math.min(calls, CLICK_CAP)
+  return { rawDays: cov.raw.count, extDays: cov.ext.count, calls, callsWorst: calls * 2, ledger, thisClick, remainingAfter: calls - thisClick }
 }
 
 /** 마지막 마커 줄(BT_* · FETCH_DONE) — 마지막 줄이 아니어도 마지막 마커를 찾는다(Windows 파이프에서 console.log 가 마커 뒤에 올 수 있다). */
@@ -210,7 +223,7 @@ export function parseRunExit(r: { code: number | null; stdout: string; stderr: s
     } catch {
       missing = undefined
     }
-    return { ok: false, code: 'BT_MISSING', message: '원천에 빠진 날이 있다 — [원천 메우기] 로 채운 뒤 다시 실행한다.', missing }
+    return { ok: false, code: 'BT_MISSING', message: '원천에 빠진 날이 있다 — [KRX 에서 받기] 로 채운 뒤 다시 실행한다.', missing }
   }
   if (m?.startsWith('BT_FAILED ')) {
     const rest = m.slice('BT_FAILED '.length)
@@ -262,10 +275,6 @@ export function patchFor(mapping: MappingInput, ops: MappingInput | null): strin
 // 실행 슬롯 (1개 · 백테스트·재수집 공용 — R6-1 표)
 // ---------------------------------------------------------------------------
 let slot: { kind: 'run' | 'fetch'; startedAt: number; lastLine: string | null; ctrl: AbortController; cancelled: boolean } | null = null
-/** 장후 수집기(`backtestCollect.ts`)가 읽는다 — 재수집 중이면 그쪽이 기다린다(같은 raw/ 파일 · 같은 .tmp 이름 · KRX 한도 공유). */
-export function backtestFetchRunning(): boolean {
-  return slot?.kind === 'fetch'
-}
 function busyState(): BusyState | null {
   return slot ? { kind: slot.kind, startedAt: new Date(slot.startedAt).toISOString(), elapsedMs: Date.now() - slot.startedAt, lastLine: slot.lastLine } : null
 }
@@ -319,14 +328,31 @@ export function runnerArgs(roots: Roots, extra: string[]): string[] {
   return ['--max-old-space-size=8192', resolve(roots.repo, 'scripts', 'analysis', 'ds-account-run.mjs'), ...extra]
 }
 
+/** BT_COVERAGE 모양 검증 — 렌더러가 직접 읽는 칸이 빠지면 화면이 TypeError 로 죽는다(ErrorBoundary 0 = START 경로 상실). */
+export function isCoverage(x: unknown): x is Coverage {
+  const o = x as Coverage | null
+  const day = (v: unknown) => v === null || (typeof v === 'string' && ISO_DATE.test(v))
+  const days = (d: unknown) => {
+    const q = d as Coverage['raw'] | null
+    return !!q && typeof q === 'object' && Number.isInteger(q.count) && q.count >= 0 && day(q.first) && day(q.last)
+  }
+  const pair = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every(day)
+  return (
+    !!o && typeof o === 'object' && Array.isArray(o.range) && o.range.length === 2 && o.range.every((v) => typeof v === 'string' && ISO_DATE.test(v)) &&
+    typeof o.checkedTo === 'string' && ISO_DATE.test(o.checkedTo) && days(o.raw) && days(o.ext) &&
+    !!o.sourceRange && typeof o.sourceRange === 'object' && pair(o.sourceRange.raw) && pair(o.sourceRange.rawExt) && typeof o.dir === 'string'
+  )
+}
+
 async function runCoverage(roots: Roots, from: string, to: string): Promise<CoverageResult> {
   const text = envText(roots.data)
   const r = await run(process.execPath, runnerArgs(roots, ['--coverage', '--from', from, '--to', to]), roots.repo, COVERAGE_TIMEOUT_MS, runnerEnv(roots, text))
   const m = lastMarker(r.stdout, /^BT_(COVERAGE|FAILED) /)
   if (m?.startsWith('BT_COVERAGE ')) {
     try {
-      const coverage = JSON.parse(m.slice('BT_COVERAGE '.length)) as Coverage
-      lastDir = typeof coverage.dir === 'string' ? coverage.dir : lastDir
+      const coverage: unknown = JSON.parse(m.slice('BT_COVERAGE '.length))
+      if (!isCoverage(coverage)) return { ok: false, code: 'BAD_COVERAGE', message: `커버리지 응답 모양 오류 — ${m.slice(0, 200)}` }
+      lastDir = coverage.dir
       return { ok: true, coverage, estimate: estimateFetch(coverage, readLedger(lastDir)) }
     } catch {
       /* 아래 */
@@ -364,7 +390,7 @@ function optionsOf(roots: Roots): OptionsResult {
     defaults: { from: DEFAULT_FROM, equity: 100_000_000 },
     equities: [...EQUITIES],
     krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false,
-    daemonNotice: daemonRunning(roots.data) ? 'DAEMON_MEMORY' : null,
+    ...noticeOf(daemonRunning(roots.data)),
     busy: busyState(),
     limits: { clickCap: CLICK_CAP, dailyCap: DAILY_CAP, keyDailyLimit: KEY_DAILY_LIMIT },
     hostId: readHostId(),
@@ -375,7 +401,7 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   const bad = validateRunInput(input)
   if (bad) return { ok: false, code: 'BAD_INPUT', message: bad }
   const { mapping, from, to, equity } = input as { mapping: MappingInput; from: string; to: string; equity: number }
-  const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: collectRunning(), krxKeySet: true, ledgerCalls: null })
+  const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, ledgerCalls: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
   const text = envText(roots.data)
   const args = ['--single', '--equity', String(equity), '--from', from, '--to', to]
@@ -409,11 +435,13 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
   const o = input as { from?: unknown; to?: unknown } | null
   if (!o || typeof o.from !== 'string' || typeof o.to !== 'string' || !ISO_DATE.test(o.from) || !ISO_DATE.test(o.to) || o.from > o.to) return { ok: false, code: 'BAD_INPUT', message: '기간 형식 오류' }
   const text = envText(roots.data)
-  const ctx = (): GateCtx => ({ busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: collectRunning(), krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false, ledgerCalls: readLedger(lastDir)?.calls ?? null })
+  const ctx = (): GateCtx => ({ busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false, ledgerCalls: readLedger(lastDir)?.calls ?? null })
   const g0 = evaluateBacktestGate('fetch', ctx())
   if (!g0.ok) return { ok: false, code: g0.reason, message: g0.message }
   const ctrl = new AbortController()
   slot = { kind: 'fetch', startedAt: Date.now(), lastLine: '결측 확인 중', ctrl, cancelled: false }
+  // 장후 수집기(`backtestCollect.ts`)가 읽는다 — 받는 중이면 그쪽이 기다린다(같은 raw/ 파일 · 같은 .tmp 이름 · KRX 한도 공유). 슬롯과 같은 자리에서 켜고 끈다.
+  analysisBusy.backtestFetch = true
   const mine = slot
   let raw: FetchDone | null = null
   let ext: FetchDone | null = null
@@ -452,6 +480,7 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
     return { ok: true, raw, ext, coverage: after.ok ? after.coverage : null }
   } finally {
     slot = null
+    analysisBusy.backtestFetch = false
   }
 }
 
@@ -534,7 +563,7 @@ async function sendPending(roots: Roots): Promise<SendPendingResult> {
 /** 채널 이름의 원천은 preload.ts `CHANNELS`(backtest*) — 같은 문자열. */
 export function registerBacktest(roots: Roots): void {
   ipcMain.handle('backtest:options', () => optionsOf(roots))
-  ipcMain.handle('backtest:status', () => ({ busy: busyState(), daemonNotice: daemonRunning(roots.data) ? 'DAEMON_MEMORY' : null, ledger: readLedger(lastDir) }))
+  ipcMain.handle('backtest:status', (): StatusResult => ({ busy: busyState(), ...noticeOf(daemonRunning(roots.data)), ledger: readLedger(lastDir) }))
   ipcMain.handle('backtest:coverage', (_e, a: { from?: unknown; to?: unknown }) => {
     if (!a || typeof a.from !== 'string' || typeof a.to !== 'string' || !ISO_DATE.test(a.from) || !ISO_DATE.test(a.to)) return { ok: false, code: 'BAD_INPUT', message: '기간 형식 오류' }
     return runCoverage(roots, a.from, a.to)
