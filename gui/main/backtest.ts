@@ -13,8 +13,10 @@
  *   재수집 자식만 `--env-file`(KRX 키) — `l-backtest.mjs` import 그래프에 KIS 0.
  * - 운영 `state/`·`.env` 쓰기 0 · `writeMapping*`·`writeStrategy` 호출 0(읽기 함수·상수만 · G-DU8).
  */
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { freemem, totalmem } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
 
 import { ipcMain } from 'electron'
 
@@ -95,6 +97,20 @@ export interface OptionsResult {
   busy: BusyState | null
   limits: { clickCap: number; dailyCap: number; keyDailyLimit: number }
   hostId: string | null
+  /** 메모리 계획(§11 M-5) — 이번에 실행하면 쓸 실행기·힙 상한. 문구는 `text`(main 원천). */
+  memory: MemoryInfo
+}
+export interface MemoryInfo {
+  freeMB: number
+  totalMB: number
+  /** 이번 실행의 `--max-old-space-size`(MB) — 실행 중이면 그 실행에 쓴 값. */
+  limitMB: number
+  runner: 'node' | 'electron'
+  nodeVersion: string
+  /** M-3 — 실행 전 확인 대상인가(차단 아님 · `force:true` 로 실행). */
+  low: boolean
+  needMB: number
+  text: string
 }
 export interface Coverage {
   range: [string, string]
@@ -126,6 +142,7 @@ export interface BusyState {
   lastLine: string | null
 }
 export interface StatusResult {
+  memory: MemoryInfo
   busy: BusyState | null
   daemonNotice: Notice | null
   daemonNoticeText: string | null
@@ -133,10 +150,10 @@ export interface StatusResult {
 }
 export type RunFailCode =
   | 'BUSY' | 'BAD_INPUT' | 'BT_MISSING' | 'RANGE_START' | 'RANGE_END' | 'BAD_PATCH' | 'NO_SECTOR_MASTER' | 'BAD_EQUITY' | 'BAD_RANGE'
-  | 'NO_SOURCE' | 'ERROR' | 'CANCELLED' | 'TIMEOUT' | 'EXIT'
+  | 'NO_SOURCE' | 'ERROR' | 'CANCELLED' | 'TIMEOUT' | 'EXIT' | 'LOW_MEMORY' | 'MEMORY_ABORT'
 export type RunResult =
   | { ok: true; runId: string; notice: Notice | null; store: StoreResult }
-  | { ok: false; code: RunFailCode; message: string; missing?: Coverage; tail?: string[] }
+  | { ok: false; code: RunFailCode; message: string; missing?: Coverage; tail?: string[]; memory?: MemoryInfo }
 export interface FetchDone {
   ok: number
   failed: number
@@ -187,12 +204,88 @@ export function evaluateBacktestGate(kind: 'run' | 'fetch', ctx: GateCtx): GateV
 }
 
 /** 응답에 싣는 안내(코드 + 문구) — 렌더러가 문구 사본을 두지 않게(리뷰 권고). */
-export function noticeOf(daemonAlive: boolean): { daemonNotice: Notice | null; daemonNoticeText: string | null } {
-  return daemonAlive ? { daemonNotice: 'DAEMON_MEMORY', daemonNoticeText: NOTICE_TEXT.DAEMON_MEMORY } : { daemonNotice: null, daemonNoticeText: null }
+export function noticeOf(daemonAlive: boolean, mem: Pick<MemoryInfo, 'freeMB' | 'limitMB'>): { daemonNotice: Notice | null; daemonNoticeText: string | null } {
+  return daemonAlive ? { daemonNotice: 'DAEMON_MEMORY', daemonNoticeText: NOTICE_TEXT.DAEMON_MEMORY(mem) } : { daemonNotice: null, daemonNoticeText: null }
 }
 
-export const NOTICE_TEXT: Record<Notice, string> = {
-  DAEMON_MEMORY: '데몬 가동 중 — 백테스트가 메모리를 많이 쓴다(최대 약 4~8GB) · 실행 여부는 사용자 판단(차단 아님).',
+/** 안내 문구 — 실제 수치 기반(M-7 · 옛 고정 문구 대체). */
+export const NOTICE_TEXT: Record<Notice, (m: Pick<MemoryInfo, 'freeMB' | 'limitMB'>) => string> = {
+  DAEMON_MEMORY: (m) => `데몬 가동 중 — 백테스트가 메모리를 최대 약 ${gb(m.limitMB)} 쓸 수 있다(지금 여유 ${gb(m.freeMB)}) · 실행 여부는 사용자 판단(차단 아님).`,
+}
+
+// ---------------------------------------------------------------------------
+// 메모리 (스펙 §11 · 2026-11-12 사용자 판정 — 4GB 고정이 아니라 여유를 보고 정하고, 실행 중 바닥나면 자동 중단)
+// ⛔ 시각·데몬 상태로 막지 않는다(Q2) — LOW_MEMORY 는 확인(force)이지 차단이 아니다.
+// ---------------------------------------------------------------------------
+export const MEM = {
+  /** 다른 프로그램·데몬 몫(데몬 수백 MB · OS·GUI 여유) — 여유에서 먼저 뺀다. */
+  RESERVE_MB: 2048,
+  /** 이보다 작은 상한이면 확인 대상(클라우드 3년 실행 RSS 1.6GB · 힙은 그보다 작다). */
+  FLOOR_MB: 2048,
+  /** 총 메모리 대비 상한 — 여유가 넉넉해도 PC 를 통째로 쓰지 않는다. */
+  CAP_RATIO: 0.75,
+  /** Electron 내장 Node 의 힙 상한(포인터 압축 · U-1 실측) — 폴백 실행기는 이 값을 넘길 수 없다. */
+  ELECTRON_CAP_MB: 4096,
+  /** 필요 추정 — 클라우드 10년 실행 최대 RSS 4.0GB(U-1). 요약 `runtime.peakRssMB` 실측이 쌓이면 고친다. */
+  NEED_MB: 4096,
+  /** 실행 중 자동 중단 바닥 · 연속 횟수 · 주기(순간 요동 방지 = 2초 × 3회 연속). */
+  ABORT_FREE_MB: 500,
+  ABORT_STREAK: 3,
+  POLL_MS: 2000,
+} as const
+/** 일반 Node 최소 메이저 — Electron 33 내장 Node(20.18)와 같은 줄(러너가 그 위에서 검증됐다). */
+export const MIN_NODE_MAJOR = 20
+const MB = 1024 * 1024
+const gb = (mb: number) => `${(mb / 1024).toFixed(1)}GB`
+
+/** M-2 — 상한 산정(순수). raw = 여유 − 예비 · 상한 = clamp(raw, 하한, 총×75%) · 폴백이면 min(…, 4096). low = raw < 하한 ∨ 여유 < 필요 추정. */
+export function planMemory(freeMB: number, totalMB: number, runner: 'node' | 'electron'): { limitMB: number; low: boolean } {
+  const raw = Math.floor(freeMB - MEM.RESERVE_MB)
+  let limitMB = Math.min(Math.max(raw, MEM.FLOOR_MB), Math.floor(totalMB * MEM.CAP_RATIO))
+  if (runner === 'electron') limitMB = Math.min(limitMB, MEM.ELECTRON_CAP_MB)
+  return { limitMB: Math.max(256, limitMB), low: raw < MEM.FLOOR_MB || freeMB < MEM.NEED_MB }
+}
+
+export interface RunnerInfo {
+  runner: 'node' | 'electron'
+  cmd: string
+  nodeVersion: string
+}
+type Probe = { status: number | null; stdout: string; error?: Error } | null
+/** M-1 — 실행기 선택(순수). 탐색 결과가 절대경로 + 메이저 ≥ 20 이면 그 node, 아니면 Electron 내장(폴백). */
+export function pickRunner(p: Probe, fallback: { cmd: string; nodeVersion: string }): RunnerInfo {
+  if (p && !p.error && p.status === 0) {
+    const [path, ver] = String(p.stdout).trim().split(/\r?\n/)
+    const major = Number(/^(\d+)\./.exec(ver ?? '')?.[1])
+    if (path && isAbsolute(path) && major >= MIN_NODE_MAJOR) return { runner: 'node', cmd: path, nodeVersion: ver }
+  }
+  return { runner: 'electron', cmd: fallback.cmd, nodeVersion: fallback.nodeVersion }
+}
+/** PATH 의 node 1회 탐색(⛔ 셸 금지 — Windows 는 libuv 가 node.exe 를 찾는다 · 5초 상한 · 실패 = null). */
+function probeNode(): Probe {
+  try {
+    const r = spawnSync('node', ['-p', 'process.execPath + "\\n" + process.versions.node'], { encoding: 'utf8', timeout: 5000, windowsHide: true })
+    return { status: r.status, stdout: r.stdout ?? '', error: r.error }
+  } catch {
+    return null
+  }
+}
+/** 테스트가 바꿔 끼우는 의존(메모리 판독·주기·탐색). ⛔ 매매 경로와 무관 — 이 파일 안에서만 쓴다. */
+const deps = { freemem: (): number => freemem(), totalmem: (): number => totalmem(), pollMs: MEM.POLL_MS as number, probeNode }
+let runnerCache: RunnerInfo | null = null
+function runnerInfo(): RunnerInfo {
+  // 세션 1회 탐색(GUI 가 떠 있는 동안 PC 의 node 는 바뀌지 않는다 · status 폴링마다 spawn 하지 않게)
+  runnerCache ??= pickRunner(deps.probeNode(), { cmd: process.execPath, nodeVersion: process.versions.node })
+  return runnerCache
+}
+export function memoryInfo(): MemoryInfo {
+  const rn = runnerInfo()
+  const freeMB = Math.floor(deps.freemem() / MB)
+  const totalMB = Math.floor(deps.totalmem() / MB)
+  const plan = slot?.kind === 'run' && slot.limitMB ? { limitMB: slot.limitMB, low: false } : planMemory(freeMB, totalMB, rn.runner)
+  const who = rn.runner === 'node' ? `일반 Node ${rn.nodeVersion}` : `내장 Node — 상한 ${gb(MEM.ELECTRON_CAP_MB)}(PATH 에 Node ${MIN_NODE_MAJOR}+ 없음)`
+  const text = `여유 ${gb(freeMB)} → 이번 실행 상한 ${gb(plan.limitMB)}(${who})${plan.low ? ` · 여유 부족 — 필요 약 ${gb(MEM.NEED_MB)}(실행 전 확인)` : ''}`
+  return { freeMB, totalMB, limitMB: plan.limitMB, runner: rn.runner, nodeVersion: rn.nodeVersion, low: plan.low, needMB: MEM.NEED_MB, text }
 }
 
 /** R5-2 — 확인 창 수치(순수). */
@@ -249,8 +342,9 @@ export function parseFetchDone(stdout: string): FetchDone | null {
 
 /** 입력 검증(렌더러는 신뢰 경계 밖). 통과 = null. */
 export function validateRunInput(i: unknown): string | null {
-  const o = i as { mapping?: unknown; from?: unknown; to?: unknown; equity?: unknown } | null
+  const o = i as { mapping?: unknown; from?: unknown; to?: unknown; equity?: unknown; force?: unknown } | null
   if (!o || typeof o !== 'object') return '입력 없음'
+  if (o.force !== undefined && typeof o.force !== 'boolean') return `force 는 boolean (받은 값 ${String(o.force)})`
   if (typeof o.from !== 'string' || !ISO_DATE.test(o.from) || typeof o.to !== 'string' || !ISO_DATE.test(o.to) || o.from > o.to) return `기간 형식 오류 (from=${String(o.from)} · to=${String(o.to)})`
   if (!EQUITIES.includes(o.equity as (typeof EQUITIES)[number])) return `시작 자금은 1,000만·1억 중 하나 (받은 값 ${String(o.equity)})`
   const m = o.mapping as Record<string, unknown> | null
@@ -274,7 +368,7 @@ export function patchFor(mapping: MappingInput, ops: MappingInput | null): strin
 // ---------------------------------------------------------------------------
 // 실행 슬롯 (1개 · 백테스트·재수집 공용 — R6-1 표)
 // ---------------------------------------------------------------------------
-let slot: { kind: 'run' | 'fetch'; startedAt: number; lastLine: string | null; ctrl: AbortController; cancelled: boolean } | null = null
+let slot: { kind: 'run' | 'fetch'; startedAt: number; lastLine: string | null; ctrl: AbortController; cancelled: boolean; limitMB?: number; memAbort?: number } | null = null
 function busyState(): BusyState | null {
   return slot ? { kind: slot.kind, startedAt: new Date(slot.startedAt).toISOString(), elapsedMs: Date.now() - slot.startedAt, lastLine: slot.lastLine } : null
 }
@@ -323,9 +417,9 @@ export function runnerEnv(roots: Roots, text: string | null): Record<string, str
     ...dataDirEnv(text),
   }
 }
-export function runnerArgs(roots: Roots, extra: string[]): string[] {
-  // U-1: Electron 33 은 이 인자를 받지만 힙 상한은 4096MB 다(포인터 압축) — 클라우드 10년 실행이 그 안에서 끝났다(2026-11-12).
-  return ['--max-old-space-size=8192', resolve(roots.repo, 'scripts', 'analysis', 'ds-account-run.mjs'), ...extra]
+export function runnerArgs(roots: Roots, extra: string[], limitMB: number = MEM.ELECTRON_CAP_MB): string[] {
+  // 힙 상한은 메모리 계획(planMemory)이 정한다 — Electron 내장 Node 는 4096MB 위로 못 간다(U-1) · 일반 Node 는 인자대로(§11 실측)
+  return [`--max-old-space-size=${Math.floor(limitMB)}`, resolve(roots.repo, 'scripts', 'analysis', 'ds-account-run.mjs'), ...extra]
 }
 
 /** BT_COVERAGE 모양 검증 — 렌더러가 직접 읽는 칸이 빠지면 화면이 TypeError 로 죽는다(ErrorBoundary 0 = START 경로 상실). */
@@ -363,6 +457,7 @@ async function runCoverage(roots: Roots, from: string, to: string): Promise<Cove
 }
 
 function optionsOf(roots: Roots): OptionsResult {
+  const memory = memoryInfo()
   const sf = readStrategies(roots.data)
   const st = readSettings(roots.data)
   const rows = sf ? Object.values(sf.strategies) : []
@@ -390,17 +485,18 @@ function optionsOf(roots: Roots): OptionsResult {
     defaults: { from: DEFAULT_FROM, equity: 100_000_000 },
     equities: [...EQUITIES],
     krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false,
-    ...noticeOf(daemonRunning(roots.data)),
+    ...noticeOf(daemonRunning(roots.data), memory),
     busy: busyState(),
     limits: { clickCap: CLICK_CAP, dailyCap: DAILY_CAP, keyDailyLimit: KEY_DAILY_LIMIT },
     hostId: readHostId(),
+    memory,
   }
 }
 
 async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   const bad = validateRunInput(input)
   if (bad) return { ok: false, code: 'BAD_INPUT', message: bad }
-  const { mapping, from, to, equity } = input as { mapping: MappingInput; from: string; to: string; equity: number }
+  const { mapping, from, to, equity, force } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean }
   const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, ledgerCalls: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
   const text = envText(roots.data)
@@ -410,23 +506,43 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   // R2-3 — 일일 손실 env 는 `.env` 의 그 키만(없으면 생략 = 러너 기본 −5 · daemon.mjs 와 같은 판독)
   const dl = text ? valueOf(text, 'MAX_DAILY_LOSS_PCT') : null
   if (dl !== null) args.push('--env-daily-loss', dl.trim())
+  // M-3 — 여유가 모자라면 실행하지 않고 수치를 돌려준다(확인 창 → force:true 로 다시). ⛔ 차단이 아니다.
+  const mem = memoryInfo()
+  if (mem.low && force !== true) return { ok: false, code: 'LOW_MEMORY', message: `메모리 여유 ${gb(mem.freeMB)} / 필요 약 ${gb(mem.needMB)} — 그래도 실행하려면 확인한다(실행 중 여유가 ${MEM.ABORT_FREE_MB}MB 아래로 ${MEM.ABORT_STREAK}회 연속 떨어지면 자동 중단).`, memory: mem }
+  const rn = runnerInfo()
   const ctrl = new AbortController()
-  slot = { kind: 'run', startedAt: Date.now(), lastLine: null, ctrl, cancelled: false }
+  slot = { kind: 'run', startedAt: Date.now(), lastLine: null, ctrl, cancelled: false, limitMB: mem.limitMB }
   const mine = slot
+  // M-4 — 실행 중 여유 감시(연속 N회 바닥 = 자동 중단 · 기존 취소 경로) · 타이머는 finally 에서 반드시 정리
+  let streak = 0
+  const watch = setInterval(() => {
+    const f = Math.floor(deps.freemem() / MB)
+    streak = f < MEM.ABORT_FREE_MB ? streak + 1 : 0
+    if (streak >= MEM.ABORT_STREAK && mine.memAbort === undefined) {
+      mine.memAbort = f
+      ctrl.abort()
+    }
+  }, deps.pollMs)
+  watch.unref() // 감시 타이머가 프로세스 종료를 붙잡지 않게(정리는 finally 의 clearInterval)
   try {
-    const r = await run(process.execPath, runnerArgs(roots, args), roots.repo, RUN_TIMEOUT_MS, runnerEnv(roots, text), { dataRoot: roots.data, name: 'backtest-run' }, {
+    // 실행기만 갈린다 — 인자·env(자격 비움 · env 파일 인자 없음)는 한 벌(G-DU3)
+    const r = await run(rn.cmd, runnerArgs(roots, args, mem.limitMB), roots.repo, RUN_TIMEOUT_MS, runnerEnv(roots, text), { dataRoot: roots.data, name: 'backtest-run' }, {
       signal: ctrl.signal,
       onStdout: (l) => {
         mine.lastLine = l
       },
     })
-    const parsed = parseRunExit(r, mine.cancelled)
+    const parsed = parseRunExit(r, mine.cancelled || mine.memAbort !== undefined)
+    if (!('runId' in parsed) && mine.memAbort !== undefined) {
+      return { ok: false, code: 'MEMORY_ABORT', message: `메모리 여유가 ${MEM.ABORT_FREE_MB}MB 아래로 ${MEM.ABORT_STREAK}회 연속 떨어져 자동 중단했다(마지막 여유 ${mine.memAbort}MB · 상한 ${gb(mem.limitMB)}) — 결과 파일·행 없음. 다른 프로그램을 닫고 다시 실행한다.`, memory: { ...mem, freeMB: mine.memAbort } }
+    }
     if (!('runId' in parsed)) return parsed
     const summary = readLocalSummary(roots.data, parsed.runId)
     const row = summary ? rowFromSummary(summary, readHostId()) : null
     const store: StoreResult = row ? await postRow(roots.data, row) : { status: 'FAILED', detail: `로컬 요약 판독 실패 (${parsed.runId})` }
     return { ok: true, runId: parsed.runId, notice: gate.notice, store }
   } finally {
+    clearInterval(watch)
     slot = null
   }
 }
@@ -563,7 +679,10 @@ async function sendPending(roots: Roots): Promise<SendPendingResult> {
 /** 채널 이름의 원천은 preload.ts `CHANNELS`(backtest*) — 같은 문자열. */
 export function registerBacktest(roots: Roots): void {
   ipcMain.handle('backtest:options', () => optionsOf(roots))
-  ipcMain.handle('backtest:status', (): StatusResult => ({ busy: busyState(), ...noticeOf(daemonRunning(roots.data)), ledger: readLedger(lastDir) }))
+  ipcMain.handle('backtest:status', (): StatusResult => {
+    const memory = memoryInfo()
+    return { memory, busy: busyState(), ...noticeOf(daemonRunning(roots.data), memory), ledger: readLedger(lastDir) }
+  })
   ipcMain.handle('backtest:coverage', (_e, a: { from?: unknown; to?: unknown }) => {
     if (!a || typeof a.from !== 'string' || typeof a.to !== 'string' || !ISO_DATE.test(a.from) || !ISO_DATE.test(a.to)) return { ok: false, code: 'BAD_INPUT', message: '기간 형식 오류' }
     return runCoverage(roots, a.from, a.to)
@@ -577,4 +696,7 @@ export function registerBacktest(roots: Roots): void {
 }
 
 /** 테스트 전용 내부 진입점(렌더러 없이 단위 호출 · DU-2 완료 조건 ①). ⛔ 매매 경로에서 쓰지 마라. */
-export const __test = { runBacktest, fetchSource, cancel, listRuns, detail, sendPending, optionsOf, runCoverage }
+export const __test = {
+  runBacktest, fetchSource, cancel, listRuns, detail, sendPending, optionsOf, runCoverage, deps,
+  resetRunner: () => (runnerCache = null),
+}

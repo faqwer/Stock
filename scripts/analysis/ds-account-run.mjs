@@ -25,6 +25,7 @@ import { createHash } from 'node:crypto'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { getHeapStatistics } from 'node:v8'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -514,7 +515,7 @@ const sumOf = (arr, k) => (Array.isArray(arr) ? arr.reduce((a, x) => a + (fin(x?
  * ⛔ 거래 배열·티커·종목명·재조정 종목 목록·L1 상위 목록·원천 행 파생 값을 더하지 마라(KRX 약관 §11② — Supabase 도 제3자 서버다 · 집계 수치만).
  * ⛔ 결과 객체를 spread 하지 마라 — 시뮬레이터가 다음에 더하는 배열이 조용히 새어 나간다.
  */
-export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dataRange, startEquity, envDailyLossPct, settings, l1Judge, runs }) {
+export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dataRange, startEquity, envDailyLossPct, settings, l1Judge, runs, runtime = null }) {
   const one = (r) => ({
     days: num(r.days),
     total: num(r.total),
@@ -556,6 +557,8 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
       values: v,
     },
     runs: { 보수: one(runs.보수), 낙관: one(runs.낙관) },
+    // DU §11 M-6 — 필요량 기준을 실측으로 맞춰 가는 재료(실행기·실제 힙 상한·최대 RSS · 수치만)
+    runtime: runtime ? { runner: runtime.runner === 'electron' ? 'electron' : 'node', limitMB: num(runtime.limitMB), peakRssMB: num(runtime.peakRssMB) } : null,
     disclaimer: '분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다. 모의투자 성과는 실거래를 보장하지 않는다.',
   }
 }
@@ -627,7 +630,9 @@ async function duMain() {
   const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
-  const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs })
+  // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
+  const runtime = { runner: process.versions.electron ? 'electron' : 'node', limitMB: Math.round(getHeapStatistics().heap_size_limit / 1048576), peakRssMB: Math.round(process.resourceUsage().maxRSS / 1024) }
+  const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs, runtime })
   // R4-4 — 상세(거래 목록 포함)는 BT_DIR 에만(⛔ 커밋·업로드 금지) · 탭은 읽지 않는다
   writeFileSync(join(BT_DIR, `ds-account-${runId}.json`), JSON.stringify({ ...summary, settings: info, l1Judge, runs: { 보수: slim(runs.보수), 낙관: slim(runs.낙관) } }, null, 2))
   // R4-2 — 요약 원본은 원자적으로(⛔ 반쪽 JSON 을 GUI 가 "판독 불가" 행으로 영구히 보이지 않게)

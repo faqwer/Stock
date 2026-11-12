@@ -35145,7 +35145,7 @@ console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037 (G-DU
     assert.ok(!args.some((a) => a.startsWith('--env-file')), `러너 인자에 --env-file: ${args}`)
     const btSrc = duRead('gui', 'main', 'backtest.ts')
     const runBody = duBody(btSrc, 'async function runBacktest(')
-    assert.ok(runBody.includes('runnerArgs(roots, args)') && runBody.includes('runnerEnv(roots, text)'), 'runBacktest 가 runnerArgs·runnerEnv 를 거치지 않는다')
+    assert.ok(runBody.includes('runnerArgs(roots, args, mem.limitMB)') && runBody.includes('runnerEnv(roots, text)'), 'runBacktest 가 runnerArgs·runnerEnv 를 거치지 않는다')
     assert.ok(!runBody.includes('--env-file'), 'runBacktest 에 --env-file')
   })
 
@@ -35168,8 +35168,8 @@ console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037 (G-DU
     assert.deepEqual(g('fetch', { ...all, busy: false, collecting: false, krxKeySet: true, ledgerCalls: 7999 }), { ok: true, notice: null })
     assert.deepEqual(g('fetch', { ...base, ledgerCalls: null, daemonAlive: true }), { ok: true, notice: null }, '데몬 가동이 재수집을 막는다')
     // 안내 문구는 main 이 싣는다(렌더러 사본 0)
-    assert.deepEqual(duBt.noticeOf(false), { daemonNotice: null, daemonNoticeText: null })
-    assert.equal(duBt.noticeOf(true).daemonNoticeText, duBt.NOTICE_TEXT.DAEMON_MEMORY)
+    assert.deepEqual(duBt.noticeOf(false, { freeMB: 1, limitMB: 1 }), { daemonNotice: null, daemonNoticeText: null })
+    assert.match(duBt.noticeOf(true, { freeMB: 10240, limitMB: 6144 }).daemonNoticeText, /6\.0GB.*10\.0GB/, '안내 문구가 실제 수치 기반이 아니다')
     assert.ok(!duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx').includes('NOTICE_TEXT'), '렌더러에 안내 문구 사본이 있다')
     // BT_COVERAGE 모양 검증 — 렌더러가 읽는 칸이 빠지면 거부
     const cov = { range: ['2022-08-01', '2026-11-02'], checkedTo: '2026-11-02', raw: { count: 0, first: null, last: null }, ext: { count: 1, first: '2026-11-02', last: '2026-11-02' }, sourceRange: { raw: ['2010-01-04', '2026-11-02'], rawExt: [null, null] }, dir: '/bt' }
@@ -35184,6 +35184,10 @@ console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037 (G-DU
     assert.ok(duBt, 'gui/dist/main/backtest.js 없음')
     const repo = duTmp()
     const data = duTmp()
+    // 메모리 판독 고정 — 이 PC 의 여유에 따라 LOW_MEMORY 로 갈리지 않게(G-DU11 이 메모리 흐름을 따로 잰다)
+    const savedDeps = { ...duBt.__test.deps }
+    duBt.__test.deps.freemem = () => 64 * 1024 ** 3
+    duBt.__test.deps.totalmem = () => 64 * 1024 ** 3
     try {
       mkdirSync(join(repo, 'scripts', 'analysis'), { recursive: true })
       const id = '20261112T000000Z-abcdef12-ab12'
@@ -35253,6 +35257,7 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
       const nokey = await duBt.__test.fetchSource({ repo, data: duTmp() }, { from: '2024-01-02', to: '2026-11-12' })
       assert.equal(nokey.code, 'NO_KEY')
     } finally {
+      Object.assign(duBt.__test.deps, savedDeps)
       rmSync(repo, { recursive: true, force: true })
       rmSync(data, { recursive: true, force: true })
     }
@@ -35498,6 +35503,139 @@ console.log('RESULT ' + JSON.stringify({ a, b, recentSaved, oldSaved, ledger, n:
     } finally {
       rmSync(la, { recursive: true, force: true })
     }
+  })
+
+  await check('G-DU11 ★★ 메모리 — 상한 산정 경계 · 실행기 폴백 · LOW_MEMORY 확인(force) · 실행 중 연속 바닥 = 자동 중단 · 타이머 정리 · 일반 Node 도 자격 비움', async () => {
+    assert.ok(duBt, 'gui/dist/main/backtest.js 없음')
+    const M = duBt.MEM
+    assert.deepEqual([M.RESERVE_MB, M.FLOOR_MB, M.CAP_RATIO, M.ELECTRON_CAP_MB, M.NEED_MB, M.ABORT_FREE_MB, M.ABORT_STREAK, M.POLL_MS], [2048, 2048, 0.75, 4096, 4096, 500, 3, 2000], '메모리 상수가 스펙 §11 표와 다르다')
+    const pm = duBt.planMemory
+    // clamp(여유 − 2048, 2048, 총×0.75) · 폴백 min(…, 4096) · low = raw < 2048 ∨ 여유 < 4096
+    assert.deepEqual(pm(16000, 16384, 'node'), { limitMB: 12288, low: false }, '총×75% 상한')
+    assert.deepEqual(pm(8000, 16384, 'node'), { limitMB: 5952, low: false })
+    assert.deepEqual(pm(16000, 16384, 'electron'), { limitMB: 4096, low: false }, '폴백이 4096 을 넘었다')
+    assert.deepEqual(pm(4096, 16384, 'node'), { limitMB: 2048, low: false }, '경계 — raw = 하한 · 여유 = 필요 추정은 확인 대상 아님')
+    assert.deepEqual(pm(4095, 16384, 'node'), { limitMB: 2048, low: true }, '경계 − 1 은 확인 대상')
+    assert.deepEqual(pm(3000, 16384, 'node'), { limitMB: 2048, low: true }, '하한 미만 → 하한 + 확인')
+    assert.deepEqual(pm(6000, 2048, 'node'), { limitMB: 1536, low: false }, '총×75% 가 하한보다 작으면 총×75% 가 이긴다')
+    // 지금 상수에서는 RESERVE + FLOOR = NEED 라 두 조건이 같은 경계다 — 상수가 갈리는 날을 위해 식 자체를 잰다
+    assert.match(duRead('gui', 'main', 'backtest.ts'), /low: raw < MEM\.FLOOR_MB \|\| freeMB < MEM\.NEED_MB \}/, 'low 판정에서 필요 추정(NEED_MB) 축이 빠졌다')
+    // 실행기 선택 — 절대경로 + 메이저 ≥ 20 만 일반 Node
+    const fb = { cmd: '/e/electron', nodeVersion: '20.18.0' }
+    const pr = duBt.pickRunner
+    const abs = process.execPath
+    assert.deepEqual(pr({ status: 0, stdout: `${abs}\n22.1.0\n` }, fb), { runner: 'node', cmd: abs, nodeVersion: '22.1.0' })
+    assert.equal(pr({ status: 0, stdout: `${abs}\r\n20.0.0\r\n` }, fb).runner, 'node', 'CRLF 출력(Windows)을 못 읽는다')
+    assert.equal(pr({ status: 0, stdout: `${abs}\n18.19.0\n` }, fb).runner, 'electron', '버전 미달이 폴백이 아니다')
+    assert.equal(pr({ status: null, stdout: '', error: new Error('ENOENT') }, fb).runner, 'electron', '탐색 실패가 폴백이 아니다')
+    assert.equal(pr(null, fb).cmd, '/e/electron')
+    assert.equal(pr({ status: 0, stdout: 'node\n22.0.0\n' }, fb).runner, 'electron', '상대 경로를 받았다')
+    const btSrc = duStrip(duRead('gui', 'main', 'backtest.ts'))
+    assert.match(btSrc, /spawnSync\('node', \['-p', /, '탐색이 PATH 의 node 1회가 아니다')
+    assert.ok(!/shell:\s*true/.test(btSrc), 'shell: true')
+    // 일반 Node 경로도 같은 인자·env 한 벌(자격 비움 · env 파일 인자 0) — 실행기만 갈린다
+    const runBody = duBody(btSrc, 'async function runBacktest(')
+    assert.equal((runBody.match(/await run\(/g) ?? []).length, 1, 'runBacktest 의 spawn 이 1곳이 아니다')
+    assert.match(runBody, /await run\(rn\.cmd, runnerArgs\(roots, args, mem\.limitMB\), roots\.repo, RUN_TIMEOUT_MS, runnerEnv\(roots, text\),/, '실행기별로 인자·env 가 갈린다')
+    assert.equal(duBt.runnerArgs({ repo: '/r', data: '/d' }, ['--single'], 12064)[0], '--max-old-space-size=12064')
+    // 흐름 — 스텁 러너(받은 인자를 기록 · 대기)
+    const repo = duTmp()
+    const data = duTmp()
+    const T = duBt.__test
+    const saved = { ...T.deps }
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+    const waitArgv = async () => {
+      for (let i = 0; i < 100 && !existsSync(join(data, 'argv.json')); i++) await sleep(50)
+    }
+    try {
+      mkdirSync(join(repo, 'scripts', 'analysis'), { recursive: true })
+      writeFileSync(join(repo, 'scripts', 'analysis', 'ds-account-run.mjs'), `
+import { renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const f = join(process.env.STOCK_ROOT, 'argv.json')
+writeFileSync(f + '.tmp', JSON.stringify({ argv: process.execArgv, kis: process.env.KIS_APP_KEY, sb: process.env.SUPABASE_SERVICE_ROLE_KEY }))
+renameSync(f + '.tmp', f)
+console.log('진행'); setTimeout(() => {}, 60000)
+`)
+      writeFileSync(join(data, '.env'), 'KIS_APP_KEY=realkisappkey123\nSUPABASE_SERVICE_ROLE_KEY=service-role-key-xyz\n')
+      const input = { mapping: { uptrend_strategy_keys: [], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: [] }, from: '2024-01-02', to: '2026-11-02', equity: 10000000 }
+      const GB = 1024 ** 3
+      // 일반 Node 로 선택되게 탐색을 고정(이 테스트를 돌리는 node)
+      T.deps.probeNode = () => ({ status: 0, stdout: `${process.execPath}\n${process.versions.node}\n` })
+      T.resetRunner()
+      T.deps.totalmem = () => 16 * GB
+      // ① 여유 부족 → LOW_MEMORY · spawn 0
+      T.deps.freemem = () => 3 * GB
+      const low = await T.runBacktest({ repo, data }, input)
+      assert.equal(low.code, 'LOW_MEMORY', `여유 부족이 확인으로 돌아오지 않았다: ${JSON.stringify(low)}`)
+      assert.deepEqual([low.memory.freeMB, low.memory.needMB, low.memory.runner], [3072, 4096, 'node'])
+      await sleep(200)
+      assert.ok(!existsSync(join(data, 'argv.json')), 'LOW_MEMORY 인데 자식을 띄웠다')
+      assert.equal((await T.runBacktest({ repo, data }, { ...input, force: 'yes' })).code, 'BAD_INPUT')
+      // ② force:true → 실행 · 반짝 바닥은 무시 · 연속 3회 바닥 → MEMORY_ABORT(기존 취소 경로) · 타이머 정리
+      let reads = 0
+      let freeNow = 3 * GB
+      T.deps.freemem = () => {
+        reads++
+        return freeNow
+      }
+      T.deps.pollMs = 40
+      const t0 = Date.now()
+      const p = T.runBacktest({ repo, data }, { ...input, force: true })
+      let settled = false
+      void p.then(() => (settled = true))
+      freeNow = 8 * GB
+      await waitArgv()
+      // 반짝 바닥 3번(각 70ms < 3주기 · 사이 회복) = 연속이 아니라 중단 0
+      for (let k = 0; k < 3; k++) {
+        freeNow = 100 * 1024 * 1024
+        await sleep(70)
+        freeNow = 8 * GB
+        await sleep(120)
+      }
+      assert.equal(settled, false, '연속이 아닌 반짝 바닥에 중단했다(연속 횟수가 회복에 초기화되지 않는다)')
+      assert.ok(reads > 0, '실행 중 여유를 읽지 않는다')
+      freeNow = 300 * 1024 * 1024
+      const ab = await p
+      assert.equal(ab.code, 'MEMORY_ABORT', `자동 중단이 아니다: ${JSON.stringify(ab)}`)
+      assert.equal(ab.memory.freeMB, 300)
+      assert.ok(Date.now() - t0 < 20_000, '자식이 끝나지 않았다')
+      const a = JSON.parse(readFileSync(join(data, 'argv.json'), 'utf8'))
+      assert.ok(a.argv.some((x) => /^--max-old-space-size=\d+$/.test(x)), `상한 인자가 자식에 없다: ${a.argv}`)
+      assert.deepEqual([a.kis, a.sb], ['', ''], '일반 Node 자식에 자격이 실렸다')
+      const after = reads
+      await sleep(200)
+      assert.equal(reads, after, '실행이 끝났는데 감시 타이머가 돈다')
+      // ③ 취소 경로에서도 타이머 정리
+      rmSync(join(data, 'argv.json'))
+      freeNow = 8 * GB
+      const pc = T.runBacktest({ repo, data }, input)
+      await waitArgv()
+      T.cancel()
+      assert.equal((await pc).code, 'CANCELLED')
+      const r2 = reads
+      await sleep(200)
+      assert.equal(reads, r2, '취소 뒤 감시 타이머가 돈다')
+      // ④ 폴백 실행기 — 탐색 실패 → electron · 상한 4096 이하 · 표시·안내에 실제 수치
+      T.deps.probeNode = () => null
+      T.resetRunner()
+      const mi = duBt.memoryInfo()
+      assert.deepEqual([mi.runner, mi.limitMB], ['electron', 4096])
+      assert.match(mi.text, /내장 Node/)
+      assert.match(duBt.noticeOf(true, mi).daemonNoticeText, /4\.0GB/, '안내 문구가 실제 수치가 아니다')
+    } finally {
+      Object.assign(T.deps, saved)
+      T.resetRunner()
+      rmSync(repo, { recursive: true, force: true })
+      rmSync(data, { recursive: true, force: true })
+    }
+    // 요약 runtime(M-6) — 러너가 실제 힙 상한·최대 RSS(KB→MB)를 남기고 화이트리스트가 수치만 통과시킨다
+    assert.match(duRunSrc, /peakRssMB: Math\.round\(process\.resourceUsage\(\)\.maxRSS \/ 1024\)/)
+    assert.match(duRunSrc, /limitMB: Math\.round\(getHeapStatistics\(\)\.heap_size_limit \/ 1048576\)/)
+    // 렌더러 — memory 부재를 견딘다 · 확인 창이 force 로 다시 부른다
+    const view = duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
+    assert.ok(view.includes('status?.memory ?? opts?.memory ?? null') && view.includes('{memory?.text ?? NO_DATA}'), '렌더러가 memory 부재를 견디지 않는다')
+    assert.ok(view.includes("r.code === 'LOW_MEMORY'") && view.includes('onClick={() => void run(true)}'), '확인 창 → force 재호출 배선이 없다')
   })
 
   await check('G-DU10b ★ 스텁 PostgREST — 같은 run_id 2회 = 행 1 · NOT_CONFIGURED·NO_TABLE 에서 로컬 목록 폴백 · 미전송 보내기·상세', async () => {

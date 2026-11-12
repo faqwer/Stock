@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  BtBusy, BtCell, BtCoverage, BtDetailResult, BtEstimate, BtListResult, BtMapping, BtOptions, BtStatus, BtStoreResult,
+  BtBusy, BtCell, BtCoverage, BtDetailResult, BtEstimate, BtListResult, BtMapping, BtMemory, BtOptions, BtStatus, BtStoreResult,
 } from '../types/backtest'
 import css from './BacktestView.module.css'
 
@@ -20,6 +20,7 @@ const NO_DATA = '데이터 없음'
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const asNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const gbOf = (mb: number) => `${(mb / 1024).toFixed(1)}GB`
 const group = (n: number) => Math.round(n).toLocaleString('ko-KR')
 
 function pct(v: unknown, signed = true): string {
@@ -127,6 +128,7 @@ function BacktestPanel() {
   const [list, setList] = useState<BtListResult | null>(null)
   const [listErr, setListErr] = useState<string | null>(null)
   const [confirm, setConfirm] = useState(false)
+  const [lowMem, setLowMem] = useState<{ message: string; memory: BtMemory | null } | null>(null)
   const [pending, setPending] = useState<'run' | 'fetch' | null>(null)
   const [msg, setMsg] = useState<Msg | null>(null)
   const [selected, setSelected] = useState<{ runId: string; source: 'remote' | 'local' } | null>(null)
@@ -193,12 +195,15 @@ function BacktestPanel() {
   const canRun = !!opts && !!mapping && !noOps && rangeOk && !working
   const longRange = rangeOk && yearsBetween(from, to) > 5
 
-  const run = async () => {
+  const run = async (force = false) => {
     if (!mapping || !canRun) return
-    setPending('run'); setMsg(null)
+    setPending('run'); setMsg(null); setLowMem(null)
     try {
-      const r = await api.run({ mapping, from, to, equity })
-      if (!r.ok) {
+      const r = await api.run({ mapping, from, to, equity, ...(force ? { force: true } : {}) })
+      if (!r.ok && r.code === 'LOW_MEMORY') {
+        // 차단이 아니라 확인 — 수치를 보이고 사용자가 고른다(§11 M-3)
+        setLowMem({ message: r.message, memory: r.memory ?? null })
+      } else if (!r.ok) {
         const hint = r.code === 'BT_MISSING' ? ' (아래 [KRX 에서 받기] 로 채운 뒤 다시 실행)' : ''
         setMsg({ tone: r.code === 'CANCELLED' ? 'info' : 'bad', text: `${r.message}${hint}`, tail: r.tail })
       } else {
@@ -250,6 +255,8 @@ function BacktestPanel() {
   const notice = status ? (status.daemonNoticeText ?? status.daemonNotice) : (opts?.daemonNoticeText ?? opts?.daemonNotice ?? null)
   const items = list?.items ?? []
   const ledger = status?.ledger ?? cov?.estimate.ledger ?? null
+  // 옛 빌드 main 이면 memory 가 없다 — 부재면 "데이터 없음"(크래시 0)
+  const memory: BtMemory | null = status?.memory ?? opts?.memory ?? null
 
   return (
     <section className={css.panel}>
@@ -285,6 +292,8 @@ function BacktestPanel() {
           <dd>{cov ? (missingTotal === 0 ? `없음 (${cov.coverage.range[0]} ~ ${cov.coverage.checkedTo} 확인)` : <span className={css.warnText}>raw {cov.coverage.raw.count}일{cov.coverage.raw.first ? ` (${cov.coverage.raw.first} ~ ${cov.coverage.raw.last})` : ''} · raw-ext {cov.coverage.ext.count}일{cov.coverage.ext.first ? ` (${cov.coverage.ext.first} ~ ${cov.coverage.ext.last})` : ''} — 이 상태로는 실행할 수 없다</span>) : NO_DATA}</dd>
           <dt>결과 저장소</dt>
           <dd>{list ? storeText(list.remote) : (listErr ?? NO_DATA)}</dd>
+          <dt>메모리</dt>
+          <dd>{memory?.text ?? NO_DATA}</dd>
         </dl>
       </div>
 
@@ -322,12 +331,26 @@ function BacktestPanel() {
         <p className={css.note}>시작 자금은 모의 계산용 가정값이다(실제 계좌와 무관).</p>
 
         <div className={css.row}>
-          <button type="button" className={css.primary} disabled={!canRun} onClick={run}>{pending === 'run' ? '실행 중…' : '실행'}</button>
+          <button type="button" className={css.primary} disabled={!canRun} onClick={() => void run()}>{pending === 'run' ? '실행 중…' : '실행'}</button>
           <button type="button" disabled={!busy && !pending} onClick={() => { void api.cancel() }}>중단</button>
           <button type="button" className={missingTotal ? css.attn : ''} disabled={working || !cov || missingTotal === 0 || !opts?.krxKeySet} onClick={() => setConfirm(true)}>KRX 에서 받기</button>
           {opts && !opts.krxKeySet && <span className={css.note}>KRX 인증키가 없어 받을 수 없다 — 설정 탭에서 넣는다.</span>}
           {busy && <span className={css.note}>{working && pending === null ? '다른 작업이 실행 중이다 — ' : ''}끝나거나 중단한 뒤 다시 누른다.</span>}
         </div>
+
+        {lowMem && (
+          <div className={css.confirm} role="alertdialog" aria-label="메모리 여유 부족 확인">
+            <strong>메모리 여유 부족 — 그래도 실행?</strong>
+            <ul>
+              {lowMem.memory && <li>여유 {gbOf(lowMem.memory.freeMB)} / 필요 약 {gbOf(lowMem.memory.needMB)} · 이번 실행 상한 {gbOf(lowMem.memory.limitMB)}</li>}
+              <li>{lowMem.message}</li>
+            </ul>
+            <div className={css.row}>
+              <button type="button" className={css.primary} disabled={working} onClick={() => void run(true)}>그래도 실행</button>
+              <button type="button" onClick={() => setLowMem(null)}>닫기</button>
+            </div>
+          </div>
+        )}
 
         {confirm && cov && (
           <div className={css.confirm} role="alertdialog" aria-label="원천 받기 확인">
@@ -350,6 +373,7 @@ function BacktestPanel() {
           <div className={css.progress} role="status" aria-live="polite">
             <strong>{busy.kind === 'run' ? '백테스트 실행 중' : '원천 받는 중'}</strong> · 경과 {elapsed(busy.elapsedMs)}
             <div className={css.mono}>{busy.lastLine ?? '출력 대기 중…'}</div>
+            {busy.kind === 'run' && memory && <div className={css.note}>지금 여유 {gbOf(memory.freeMB)} · 실행 상한 {gbOf(memory.limitMB)}</div>}
           </div>
         )}
         {ledger && <p className={css.note}>오늘({ledger.date}) KRX 호출 장부 {group(ledger.calls)}건 / 하루 상한 {group(opts?.limits.dailyCap ?? 8000)}건</p>}

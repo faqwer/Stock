@@ -1,6 +1,6 @@
 # 스펙: DU — GUI 백테스트 탭 (전략 조합 선택 · 기간 · KRX 원천 재수집 · 결과 Supabase 누적 표)
 
-> 상태: **Q 확정 · 구현 착수**(2026-11-12 사용자 판정 — Q1·Q3·Q5·Q7~Q10 권고안 확정 · **Q2 뒤집힘**(실행 시간 차단 없음 · 안내 1줄) · **Q4 뒤집힘**(결과 누적 = Supabase · "git" 은 정정됨) · Q6 확정(원천은 로컬 전용) · 재수집 = 고른 기간 + 선행 구간의 누락 날짜만 · 실행 전 누락 일수·예상 호출·한도 대비 표시 · 중단·재개).
+> 상태: ➕ **§11 메모리 추가(2026-11-12 사용자 판정 — 4GB 고정 대신 여유를 보고 상한 결정 · 실행 중 여유 바닥 = 자동 중단 · 구현 완료 · 커밋 전)** · **Q 확정 · 구현 착수**(2026-11-12 사용자 판정 — Q1·Q3·Q5·Q7~Q10 권고안 확정 · **Q2 뒤집힘**(실행 시간 차단 없음 · 안내 1줄) · **Q4 뒤집힘**(결과 누적 = Supabase · "git" 은 정정됨) · Q6 확정(원천은 로컬 전용) · 재수집 = 고른 기간 + 선행 구간의 누락 날짜만 · 실행 전 누락 일수·예상 호출·한도 대비 표시 · 중단·재개).
 > 후보 ID: **`DU`**(2026-11-12 확정 — 백로그·`docs/archive/`·`.git/logs` 에서 `DU` 0건 · `DUE_CALENDAR_DAYS` 는 이름만 비슷한 상수).
 > 범위: **GUI 전용**(웹 화면 0 · GUI ⊇ 웹 원칙에 어긋나지 않는다) · 분석 도구 확장 + GUI 탭 1개 + Supabase 테이블 1개(GUI 단독 소유). **매매 경로 0줄**(`engine/`·`build-plan`·`apply-plan`·`rollover-lines`·데몬·미러 쓰기 경로 · 자동 START·장후 패스 판정 무접촉) · 로컬 상태 스키마 변경 0 · LLM 0 · KIS 0 · 운영 `state/` 쓰기 0.
 > ⚠️ **Supabase 스키마 변경(새 테이블 1 · `0037`)** — 적용 주체는 데몬 미러의 `ensureSchema`(새 빌드 데몬 첫 기동). 웹은 읽지 않는다 · `VITE_APP_MIN_SCHEMA_VERSION` 6 유지.
@@ -316,9 +316,30 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 | `detail(runId, source)` | `backtest:detail` | run_id · `'remote'`\|`'local'` | `{ok:true, source, summary}`(R4-3 화이트리스트 JSON) \| `{ok:false, code, message}` |
 | `sendPending()` | `backtest:send-pending` | — | `{sent, total, stoppedAt: StoreResult\|null}` — 첫 실패에서 멈춤(멱등 POST) |
 
+- **§11 메모리 추가분**: `options()`·`status()` 에 `memory: MemoryInfo` · `run({…, force?: boolean})` — 실패 `code` 에 `LOW_MEMORY`(+`memory` · 확인 창 → `force:true` 재호출)·`MEMORY_ABORT`(+`memory`) · 요약에 `runtime`.
 - 버튼 이름은 양쪽 모두 **[KRX 에서 받기]**(사용자 요구 표현 · 스펙 본문의 "원천 메우기" 와 같은 기능).
 - 화면 문구 원천: 배제 사유 문구 = `evaluateBacktestGate` 의 `message` · 안내 = 응답의 `daemonNoticeText`(원천 `NOTICE_TEXT` · `noticeOf`) · 저장소 상태 문구 = `StoreResult.detail`(`NOT_CONFIGURED_TEXT`·`NO_TABLE_TEXT`).
 - 채널은 9개다(스펙 §7 DU-2 ① 의 8종 + `status`) — 진행 표시(R5-2 "경과 시간 + 마지막 줄")를 위한 폴링 채널 1개를 더했다.
+
+## 11. 메모리 (2026-11-12 사용자 판정 — *"4GB 로 묶지 말고 여유 메모리를 보고 정한다 + 실행 중 바닥나면 자동 중단"*)
+
+원천 = `gui/main/backtest.ts` 의 `MEM`·`MIN_NODE_MAJOR`·`planMemory`·`pickRunner`·`memoryInfo` 1벌. ⛔ 시각·데몬 상태로 막지 않는다(Q2 유지) — `LOW_MEMORY` 는 확인이지 차단이 아니다. 게이트 `G-DU11`.
+
+| 규칙 | 결정 |
+|---|---|
+| M-1 실행기 | `--single` 러너는 PATH 의 **일반 Node**(`spawnSync('node', ['-p', …execPath·버전])` · 셸 없음 · 5초 · GUI 세션 1회 캐시 — Windows 는 libuv 가 `node.exe` 를 찾는다)가 **절대경로 + 메이저 ≥ 20** 이면 그 경로로 띄운다. 탐색 실패·버전 미달 = Electron 내장 Node(`process.execPath` + `ELECTRON_RUN_AS_NODE` · 힙 4,096MB)로 폴백하고 `memory.runner = 'electron'`·문구에 그 사실. 최소 20 = Electron 33 내장 Node(20.18)와 같은 줄(리포에 `engines` 선언 없음 — 러너가 검증된 가장 낮은 런타임). 인자·env 는 실행기와 무관하게 **한 벌**(자격 빈 값 · env 파일 인자 없음 · G-DU3·G-DU11). `--coverage`·재수집 자식은 그대로(Electron 내장) |
+| M-2 상한 | `--max-old-space-size` = clamp(여유 − **예비 2,048MB**, **하한 2,048MB**, **총 메모리 × 0.75**) · 폴백이면 min(…, **4,096**). 여유 = `os.freemem()` |
+| M-3 확인 | 여유 − 예비 < 하한 **또는** 여유 < **필요 추정 4,096MB** 이면 `run` 이 실행하지 않고 `ok:false` + `code:'LOW_MEMORY'` + `memory`(수치) → 렌더러 확인 창("여유 X GB / 필요 약 Y GB — 그래도 실행?") → `force:true` 재호출. 지금 상수에서는 예비 + 하한 = 필요 추정이라 두 조건의 경계가 같다(상수가 갈리면 갈린다 — 게이트가 식을 잰다) |
+| M-4 자동 중단 | 실행 중 **2초**마다 `os.freemem()` · **500MB 미만이 연속 3회**(약 6초 · 회복 1회면 0부터)면 기존 취소 경로(`AbortSignal`)로 자식 종료 → `ok:false` + `code:'MEMORY_ABORT'` + 그때 여유. 타이머는 성공·실패·취소·예외 모두 `finally` 의 `clearInterval` + `unref`. 재수집에는 걸지 않는다 |
+| M-5 표시 | `options()`·`status()` 에 `memory: { freeMB, totalMB, limitMB, runner, nodeVersion, low, needMB, text }`(`text` = main 원천 문구 *"여유 X GB → 이번 실행 상한 Y GB(일반 Node v / 내장 Node — 상한 4.0GB)"*). 실행 중 `limitMB` = 그 실행에 쓴 값 · 진행 줄에 현재 여유. 렌더러는 `memory` 부재(옛 main)에도 "데이터 없음" 으로 렌더 |
+| M-6 기록 | 요약(·`backtest_runs.summary` jsonb · 0037 무변경)에 `runtime: { runner, limitMB(= V8 `heap_size_limit` 실제값), peakRssMB(= `process.resourceUsage().maxRSS` KB ÷ 1024) }` — 필요 추정을 실측으로 고쳐 가는 재료 |
+| M-7 문구 | 옛 고정 안내 "약 4~8GB" → `NOTICE_TEXT.DAEMON_MEMORY(memory)` = *"…최대 약 {상한} 쓸 수 있다(지금 여유 {여유})…"* |
+
+**상수 근거:** 예비 2GB = 데몬(수백 MB)·GUI·OS 몫. 하한 2GB = 클라우드 3년 `--single` 최대 RSS 1.6GB(힙은 그보다 작다). 총 × 75% = 여유가 넉넉해도 PC 를 통째로 쓰지 않는다. 필요 추정 4GB = 클라우드 10년 실행 최대 RSS 4.0GB(U-1). 바닥 500MB × 연속 3회 × 2초 = 스왑 직전에 끊되 순간 요동에는 반응하지 않는다.
+
+**실측 (☁ Linux · 2026-11-12):** ⓐ GUI 경로와 같은 인자·env(`runnerArgs`·`runnerEnv`·`memoryInfo`)로 시드 state 3년(2024-01-02~2026-11-02) `--single` → 여유 15.1GB · 총 15.7GB → 상한 12,064MB(총 × 75% 쪽) · 일반 Node 22.22.0 → exit 0 · `BT_RESULT` · 요약 `runtime = {"runner":"node","limitMB":12112,"peakRssMB":1625}` — **일반 Node 에서 인자가 실제로 먹는다**(Electron 내장은 4,096 고정 — U-1). ⚠️ 이 실행 뒤 세션 환경이 초기화돼 원천(`cache/l-backtest/`)이 사라졌다 — 재적용한 최종 코드로는 전체 실행을 다시 못 쟀고(같은 변경 내용), ⓑ 최종 코드의 `runnerArgs` 첫 인자로 일반 Node 를 띄워 `heap_size_limit` 이 인자를 따르는 것만 다시 확인했다.
+
+**🖥 PC 실측 필요:** ① Windows `os.freemem()` 이 작업 관리자 "사용 가능" 과 맞는가 ② `node.exe` 탐색 — 설치본 GUI 의 PATH 에서 일반 Node 를 찾는가(시작 메뉴로 띄운 GUI 의 PATH 는 셸과 다를 수 있다 · 못 찾으면 내장 4GB 폴백이 정상 동작) ③ Windows `peakRssMB` 가 작업 관리자 최대 작업 집합과 맞는가 ④ L1 포함 실행의 `peakRssMB`(U-2) — 필요 추정 4,096 을 고칠 근거 ⑤ 최종 코드로 `--single` 1회(요약 `runtime` 확인).
 
 ## 구현 중 발견 (DU-1·DU-2 · 2026-11-12)
 

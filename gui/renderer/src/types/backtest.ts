@@ -35,8 +35,21 @@ export interface BtOptions {
   busy: BtBusy | null
   limits: { clickCap: number; dailyCap: number; keyDailyLimit: number }
   hostId: string | null
+  /** 메모리 계획(main 원천 · 옛 빌드 main 이면 없을 수 있다 — 화면은 부재를 견딘다). */
+  memory?: BtMemory
+}
+export interface BtMemory {
+  freeMB: number
+  totalMB: number
+  limitMB: number
+  runner: 'node' | 'electron'
+  nodeVersion: string
+  low: boolean
+  needMB: number
+  text: string
 }
 export interface BtStatus {
+  memory?: BtMemory
   busy: BtBusy | null
   daemonNotice: BtNotice | null
   daemonNoticeText: string | null
@@ -66,7 +79,7 @@ export interface BtEstimate {
 }
 export type BtFail = { ok: false; code: string; message: string; tail?: string[] }
 export type BtCoverageResult = { ok: true; coverage: BtCoverage; estimate: BtEstimate } | BtFail
-export type BtRunResult = { ok: true; runId: string; notice: BtNotice | null; store: BtStoreResult } | (BtFail & { missing?: BtCoverage })
+export type BtRunResult = { ok: true; runId: string; notice: BtNotice | null; store: BtStoreResult } | (BtFail & { missing?: BtCoverage; memory?: BtMemory })
 export interface BtFetchDone {
   ok: number
   failed: number
@@ -121,7 +134,8 @@ export interface BacktestWindowApi {
   options(): Promise<BtOptions>
   status(): Promise<BtStatus>
   coverage(from: string, to: string): Promise<BtCoverageResult>
-  run(input: { mapping: BtMapping; from: string; to: string; equity: number }): Promise<BtRunResult>
+  /** `force:true` = LOW_MEMORY 확인 뒤 다시 부를 때만. */
+  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean }): Promise<BtRunResult>
   fillSource(from: string, to: string): Promise<BtFetchResult>
   cancel(): Promise<{ cancelled: boolean }>
   list(): Promise<BtListResult>
