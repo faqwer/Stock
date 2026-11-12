@@ -35167,6 +35167,14 @@ console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037 (G-DU
     assert.equal(g('fetch', { ...all, busy: false, collecting: false, krxKeySet: true }).reason, 'DAILY_CAP')
     assert.deepEqual(g('fetch', { ...all, busy: false, collecting: false, krxKeySet: true, ledgerCalls: 7999 }), { ok: true, notice: null })
     assert.deepEqual(g('fetch', { ...base, ledgerCalls: null, daemonAlive: true }), { ok: true, notice: null }, '데몬 가동이 재수집을 막는다')
+    // 안내 문구는 main 이 싣는다(렌더러 사본 0)
+    assert.deepEqual(duBt.noticeOf(false), { daemonNotice: null, daemonNoticeText: null })
+    assert.equal(duBt.noticeOf(true).daemonNoticeText, duBt.NOTICE_TEXT.DAEMON_MEMORY)
+    assert.ok(!duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx').includes('NOTICE_TEXT'), '렌더러에 안내 문구 사본이 있다')
+    // BT_COVERAGE 모양 검증 — 렌더러가 읽는 칸이 빠지면 거부
+    const cov = { range: ['2022-08-01', '2026-11-02'], checkedTo: '2026-11-02', raw: { count: 0, first: null, last: null }, ext: { count: 1, first: '2026-11-02', last: '2026-11-02' }, sourceRange: { raw: ['2010-01-04', '2026-11-02'], rawExt: [null, null] }, dir: '/bt' }
+    assert.equal(duBt.isCoverage(cov), true)
+    for (const broken of [{ ...cov, sourceRange: undefined }, { ...cov, raw: { first: null, last: null } }, { ...cov, sourceRange: { raw: ['x', null], rawExt: [null, null] } }, { ...cov, dir: 1 }, null]) assert.equal(duBt.isCoverage(broken), false, `모양 오류를 받았다: ${JSON.stringify(broken)}`)
     const src = duStrip(duRead('gui', 'main', 'backtest.ts'))
     assert.ok(!/'\d\d:\d\d'/.test(src), '백테스트 판정에 시각 리터럴')
     for (const k of ['premarketRunning', 'postmarketRunning', 'STAGE_TIMES', 'AUTO_START_TIMES', 'isTradingDay']) assert.ok(!src.includes(k), `backtest.ts 가 ${k} 를 참조한다(Q2 — 시각·운영 상태 차단 0)`)

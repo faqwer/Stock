@@ -58,6 +58,7 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 | U-3 | 🖧 미측정 |
 | U-4 | 휴장일 표를 읽을 export 가 없다 — **필요 없어졌다**(③ 을 최근 10거래일로 좁혔다 · "구현 중 발견" 1). `engine/calendar.mjs` 무변경 |
 | U-5 | ✅ `STOCK_ROOT=<임시>`(state/ 에 시드 settings·strategies) · `KIS_APP_KEY=''`·`KIS_APP_SECRET=''` · `--env-file` 없음 → exit 0 · `BT_RESULT` · `state/` 전 파일 sha256 전후 동일 · 새 파일은 `<임시>/backtest-results/<run_id>.json` 1개뿐. stderr 의 `[limiter] KIS 호출 한도 …` 1줄은 daemon.mjs import 부작용(P4 · 호출 아님) |
+| G-DU1 근거 | ✅ **바이트 동일 CLI 검증**(게이트는 정적 검사로 내렸다 — HEAD 사본 비교는 커밋 직후 영구 초록). 비교 대상 = 변경 전 커밋 `4f1c4b3`(DU 착수 직전 HEAD)의 러너로 뽑은 출력 ↔ 변경 후 출력, `generatedAt` 을 뺀 전체 JSON 의 sha256 앞 16자. 명령 ⓐ `node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --seed --tag <태그>` → `62776a01772cd9a2` = `62776a01772cd9a2`(동일 · 인자 없는 21회 + 누적표) ⓑ `… --parity P1,P1b,P2 --tag <태그>` → `ee585b674adcb450` = `ee585b674adcb450`(동일 · exit 0). 변경 후는 DU-1·DU-2 직후와 리뷰 권고 반영 뒤 두 번 쟀다(원천 `cache/l-backtest/` · 2026-11-12) |
 
 ---
 
@@ -305,9 +306,9 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 
 | 메서드 (`window.backtest.*`) | 채널 | 요청 | 응답 |
 |---|---|---|---|
-| `options()` | `backtest:options` | — | `OptionsResult` — 칸별 후보(R3-1 · `{key, displayName, opsInactive}`) · `opsMapping`(판독 실패 = null → 실행 막기) · 기본값 `{from:'2024-01-02', equity:1억}` · `equities` · `krxKeySet` · `daemonNotice`(`'DAEMON_MEMORY'`\|null) · `busy` · 상한 `{clickCap 2000, dailyCap 8000, keyDailyLimit 10000}` · `hostId` |
-| `status()` | `backtest:status` | — | `{ busy: BusyState\|null, daemonNotice, ledger: {date, calls}\|null }` — 실행·재수집 중 진행 폴링(1초 권장 · `busy.lastLine` = 자식 stdout 마지막 줄 · `elapsedMs`) |
-| `coverage(from, to)` | `backtest:coverage` | ISO 2개 | `CoverageResult` = `{ok:true, coverage, estimate}` — `coverage.dir`(탭 머리의 실제 원천 폴더) · `sourceRange.raw/rawExt` · `raw/ext {count, first, last}` · `range[0]`=loadFrom · `checkedTo`=min(to, 직전 거래일) · `estimate`(R5-2 확인 창: 결측일·예상 호출·최악 ×2·오늘 장부·이번 클릭 몫·남는 몫) |
+| `options()` | `backtest:options` | — | `OptionsResult` — 칸별 후보(R3-1 · `{key, displayName, opsInactive}`) · `opsMapping`(판독 실패 = null → 실행 막기) · 기본값 `{from:'2024-01-02', equity:1억}` · `equities` · `krxKeySet` · `daemonNotice`(`'DAEMON_MEMORY'`\|null) · `daemonNoticeText`(안내 문구 · main 원천 · 렌더러 사본 0) · `busy` · 상한 `{clickCap 2000, dailyCap 8000, keyDailyLimit 10000}` · `hostId` |
+| `status()` | `backtest:status` | — | `StatusResult` = `{ busy: BusyState\|null, daemonNotice, daemonNoticeText, ledger: {date, calls}\|null }` — 실행·재수집 중 진행 폴링(1초 권장 · `busy.lastLine` = 자식 stdout 마지막 줄 · `elapsedMs`) |
+| `coverage(from, to)` | `backtest:coverage` | ISO 2개 | `CoverageResult` = `{ok:true, coverage, estimate}` \| `{ok:false, code, message}`(러너 응답 모양이 어긋나면 `BAD_COVERAGE` — `isCoverage`) — `coverage.dir`(탭 머리의 실제 원천 폴더) · `sourceRange.raw/rawExt` · `raw/ext {count, first, last}` · `range[0]`=loadFrom · `checkedTo`=min(to, 직전 거래일) · `estimate`(R5-2 확인 창: 결측일·예상 호출·최악 ×2·오늘 장부·이번 클릭 몫·남는 몫) |
 | `run({mapping, from, to, equity})` | `backtest:run` | 4칸 배열(빈 칸 허용) · ISO · 1,000만\|1억 | `RunResult` — 성공 `{ok:true, runId, notice, store:{status:'SENT'\|'NOT_CONFIGURED'\|'NO_TABLE'\|'FAILED', detail}}` · 실패 `code` ∈ `BUSY`·`BAD_INPUT`·`BT_MISSING`(+`missing`)·`RANGE_START`·`RANGE_END`·`BAD_PATCH`·`NO_SECTOR_MASTER`·`BAD_EQUITY`·`BAD_RANGE`·`NO_SOURCE`·`ERROR`·`CANCELLED`·`TIMEOUT`·`EXIT`. **끝날 때까지 기다린다**(최대 60분) — 진행은 `status()` |
 | `fillSource(from, to)` | `backtest:fetch` | ISO 2개(테스트 기간 그대로 — 선행 구간은 main 이 붙인다) | `FetchResult` — 성공 `{ok:true, raw:FetchDone, ext:FetchDone\|null, coverage(갱신)}` · `FetchDone={ok, failed, calls, stopped:null\|'max'\|'daily-cap', remaining}` · 실패 `code` ∈ `BUSY`·`COLLECTING`·`NO_KEY`·`DAILY_CAP`·`BAD_INPUT`·`NOTHING_MISSING`·`CANCELLED`·`TIMEOUT`·`EXIT`·`COVERAGE_FAILED`. 메서드 이름이 `fetch` 가 아닌 이유: 후보 P 정적 검사가 gui/main 의 `fetch(` 를 전부 Supabase REST 로 본다 |
 | `cancel()` | `backtest:cancel` | — | `{cancelled: boolean}` — 슬롯(실행·재수집 공용) 자식 종료 |
@@ -315,7 +316,8 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 | `detail(runId, source)` | `backtest:detail` | run_id · `'remote'`\|`'local'` | `{ok:true, source, summary}`(R4-3 화이트리스트 JSON) \| `{ok:false, code, message}` |
 | `sendPending()` | `backtest:send-pending` | — | `{sent, total, stoppedAt: StoreResult\|null}` — 첫 실패에서 멈춤(멱등 POST) |
 
-- 화면 문구 원천: 배제 사유 문구 = `evaluateBacktestGate` 의 `message` · 안내 = `NOTICE_TEXT.DAEMON_MEMORY` · 저장소 상태 문구 = `StoreResult.detail`(`NOT_CONFIGURED_TEXT`·`NO_TABLE_TEXT`).
+- 버튼 이름은 양쪽 모두 **[KRX 에서 받기]**(사용자 요구 표현 · 스펙 본문의 "원천 메우기" 와 같은 기능).
+- 화면 문구 원천: 배제 사유 문구 = `evaluateBacktestGate` 의 `message` · 안내 = 응답의 `daemonNoticeText`(원천 `NOTICE_TEXT` · `noticeOf`) · 저장소 상태 문구 = `StoreResult.detail`(`NOT_CONFIGURED_TEXT`·`NO_TABLE_TEXT`).
 - 채널은 9개다(스펙 §7 DU-2 ① 의 8종 + `status`) — 진행 표시(R5-2 "경과 시간 + 마지막 줄")를 위한 폴링 채널 1개를 더했다.
 
 ## 구현 중 발견 (DU-1·DU-2 · 2026-11-12)
@@ -331,6 +333,8 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 8. **장부 쓰기는 백필(`backfill`)만 센다** — 장후 수집기(`collect-backtest-data.mjs`)는 `fetchOne` 을 직접 불러 장부에 안 잡힌다(그쪽은 자기 상한 2,000·`COLLECTING` 배제로 겹치지 않는다). 수집기까지 세려면 `fetchOne` 래퍼를 옮기는 별건.
 9. **`process.exit` 앞 마커는 `writeSync(1, …)`** — Windows 파이프에서 `console.log` 가 비동기라 마커가 잘리거나 앞뒤가 바뀔 수 있다. GUI 는 "마지막 줄" 이 아니라 **마지막 마커 줄**을 찾는다(`lastMarker`).
 10. **원천 메우기의 `--max` = 작업 건수**(raw 자식 2,000 · ext 자식 = 2,000 − raw 실제 호출 수). 재시도가 호출을 늘리므로 1클릭 호출 합계는 최악 약 4,000 이 될 수 있다(하루 장부 8,000 이 최종 상한).
+11. **(리뷰 지적) 달력에 없는 임시공휴일이 최근 10거래일 안에 있으면** 그 날 `raw/KOSPI` `[]` 가 ③ 으로 결측이 되어, 그 날을 포함한 기간의 `--single` 이 최대 10거래일 동안 `BT_MISSING` 이다(KRX 에서 받아도 0행 · 창을 벗어나면 풀린다). 분석 전용이라 매매 영향 0 · 원인은 달력 누락(1번의 별건).
+12. **(리뷰 권고 반영)** `backtest.ts` ↔ `backtestCollect.ts` 순환 import 를 `gui/main/analysisBusy.ts`(import 0 · 플래그 2개)로 끊었다 · `index.ts` 는 `backtest` 를 **try 안의 `require`** 로만 연다(모듈 로드 예외도 GUI 기동·START 경로를 막지 않는다 · G-DU5 가 잠근다) · 안내 문구 사본 제거(`daemonNoticeText`) · `BT_COVERAGE` 모양 검증(`isCoverage`) · host-id 경로 ↔ `hostGuard.mjs::hostIdPath` 동치 단언(G-DU10).
 
 ---
 
