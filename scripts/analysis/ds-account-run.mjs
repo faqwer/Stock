@@ -8,6 +8,10 @@
  *     node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --parity P0,P1,P1b,P2  # ☁ parity · P3 는 🖧 mini_pc(업종 마스터 필요)
  *     ... --settings-patch '{"core_pct":40,"satellite_pct":60}'   # 가상(얕은 병합 · 출력 virtual:true) · {"settings":{…},"strategies":{"<키>":{…}}} 도 받는다
  *     ... --tag <이름> · --env-daily-loss <pct>(미지정 = MAX_DAILY_LOSS_PCT 환경변수 · 없으면 −5 · daemon.mjs 와 같은 판독)
+ *     ... --single --equity 100000000 [--from YYYY-MM-DD] [--to YYYY-MM-DD]   # 후보 DU(GUI 탭) — 설정 1개 × 보수/낙관 · 요약 파일 + `BT_RESULT <run_id>`
+ *     ... --coverage [--from …] [--to …]                                       # 후보 DU — 결측 판정만(`BT_COVERAGE <JSON>`)
+ *   DU 모드(--single·--coverage)의 stdout 마지막 줄은 마커 하나: BT_RESULT · BT_MISSING(exit 3) · BT_FAILED <코드> <사유>(exit 2 · 내부 오류 exit 1) · BT_COVERAGE.
+ *   ⛔ 인자 없는 실행·--parity 는 DU 이전과 출력이 같다(G-DU1) — 새 옵션은 DU 모드에서만 읽는다.
  *
  * 시뮬레이터는 `dn-account-sim.mjs::simulate` 1벌(`mode.ops`) — 이 파일은 원천·국면·스냅샷·L1 판정·설정·변형·parity·출력만 맡는다.
  * 원천: 단기 = raw/(loadPeriod) · 가격 봉 = 같은 raw 시계열 객체(코어·L1 도 — raw-ext 와 o/h/l/c/v 동치를 M-7 표본으로 단언) ·
@@ -18,7 +22,8 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -26,10 +31,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { computeDailyLossLimit } from '../../engine/daemon.mjs'
 import { judgeL1, LEADER_L1_KEY, SNAPSHOT_DAYS, weekKey } from '../../engine/leaderL1.mjs'
 import { DEFAULT_DAILY_LOSS_PCT } from '../../engine/risk.mjs'
-import { loadSettings, loadStrategies } from '../../engine/state.mjs'
+import { DATA_ROOT } from '../../engine/paths.mjs'
+import { DOWNTREND_ELIGIBLE_KEYS, loadSettings, loadStrategies } from '../../engine/state.mjs'
 import { MASTER_PART2_LEN, masterZipPath, selectMcapTop, TOP_N, unzipFirstEntry } from '../core-monthly.mjs'
 import { masterSectorMap } from '../sectorCode.mjs'
 import { SETTINGS as SEED_SETTINGS, STRATEGIES as SEED_STRATEGIES } from '../seed-strategies.mjs'
+import { coverage, isIso, isoOf, lastPublishedDay, loadFromOf, sourceRange } from './bt-coverage.mjs'
 import { BT_DIR, BT_EXT, BT_MINUTE, BT_RAW } from './bt-paths.mjs'
 import { preparePeriod, simulate } from './dn-account-sim.mjs'
 import { mcapUniverse } from './dn-h5b.mjs'
@@ -55,8 +62,18 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 const pc = (v) => (fin(v) ? `${(v * 100).toFixed(2)}%` : '-')
 const sha = (s) => createHash('sha256').update(s).digest('hex')
 const iso = (d) => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`
+// DU — `--single`·`--coverage` 는 GUI 가 stdout 마지막 줄 마커로 판독한다. 날짜는 ISO 로 바꾼다(GUI `scrub` 이 8자리 숫자를 가린다).
+const DU_MODE = flag('single') || flag('coverage')
+const isoify = (t) => String(t).replace(/\b((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b/g, '$1-$2-$3')
+// 동기 쓰기 — 바로 뒤 process.exit 가 파이프 버퍼의 마커를 잘라 먹지 않게(GUI 는 마커가 없으면 실패로 읽는다)
+const marker = (line) => writeSync(1, `\n${line}\n`)
+const fail = (code, why, exit = 2) => {
+  marker(`BT_FAILED ${code} ${isoify(why)}`)
+  process.exit(exit)
+}
 const die = (msg) => {
   process.stderr.write(`⛔ ${msg}\n`)
+  if (DU_MODE) marker(`BT_FAILED ERROR ${isoify(msg)}`)
   process.exit(1)
 }
 const readJ = (p) => {
@@ -69,8 +86,8 @@ const readJ = (p) => {
 
 // ── 원천 ─────────────────────────────────────────────────────────────────────
 /** raw-ext 날짜별 행(두 시장 다 있는 날만) — 행: [코드, 이름, 시, 고, 저, 종, 거래량, 거래대금, 시총, 상장주식수, 등락률%, 대비]. */
-function loadExtDays(loadFrom) {
-  const dates = [...new Set(readdirSync(BT_EXT).filter((f) => f.startsWith('KOSPI-')).map((f) => f.slice(6, 14)))].filter((d) => d >= loadFrom).sort()
+function loadExtDays(loadFrom, loadTo = null) {
+  const dates = [...new Set(readdirSync(BT_EXT).filter((f) => f.startsWith('KOSPI-')).map((f) => f.slice(6, 14)))].filter((d) => d >= loadFrom && (!loadTo || d <= loadTo)).sort()
   const days = []
   for (const d of dates) {
     const k = readJ(join(BT_EXT, `KOSPI-${d}.json`))
@@ -208,10 +225,12 @@ const usesL1 = (S) => S.strategies[LEADER_L1_KEY]?.active !== false && ['uptrend
 
 // ── 실행 ─────────────────────────────────────────────────────────────────────
 const W = {} // 원천·판정 메모(변형 간 공유)
-function base(loadFrom = LOAD_FROM) {
-  if (W[loadFrom]) return W[loadFrom]
-  const data = loadPeriod({ rawDir: BT_RAW, loadFrom, to: null })
-  const extDays = loadExtDays(loadFrom)
+function base(loadFrom = LOAD_FROM, to = null) {
+  // to = null(인자 없는 실행·parity)이면 DU 이전과 같다 · DU `--single` 은 원천 끝 = to + 30일(R1-2 · preparePeriod 와 같은 규칙)
+  const wk = to ? `${loadFrom}|${to}` : loadFrom
+  if (W[wk]) return W[wk]
+  const data = loadPeriod({ rawDir: BT_RAW, loadFrom, to })
+  const extDays = loadExtDays(loadFrom, data.loadTo)
   const extBy = new Map(extDays.map((d) => [d.date, d]))
   const idxBy = { KOSPI: new Map(data.idx.KOSPI.map((x) => [x.date, x.close])), KOSDAQ: new Map(data.idx.KOSDAQ.map((x) => [x.date, x.close])) }
   const regimeAt = regimePass(data.tradingDays, (m, d) => idxBy[m].get(d))
@@ -221,14 +240,14 @@ function base(loadFrom = LOAD_FROM) {
     n = i && d.slice(0, 6) === data.tradingDays[i - 1].slice(0, 6) ? n + 1 : 1
     ordinal.set(d, n)
   })
-  W[loadFrom] = {
+  W[wk] = {
     data, extDays, extBy, idxBy, regimeAt, ordinal,
     m7: assertRawExtSame(extDays, data.byDay),
     basisEvents: basisEventsOf(extDays, data.series),
     snapshots: coreSnapshots(data.tradingDays, extBy),
     range: { raw: [data.tradingDays[0], data.tradingDays.at(-1)], rawExt: [extDays[0]?.date, extDays.at(-1)?.date] },
   }
-  return W[loadFrom]
+  return W[wk]
 }
 const picksMemo = new Map()
 async function picksFor(S, loadFrom, from, to) {
@@ -240,11 +259,11 @@ let minute = null
 const envPct = opt('env-daily-loss') !== null ? Number(opt('env-daily-loss')) : Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT) // daemon.mjs:169 와 같은 판독
 
 /** 한 변형 1회. f = { core, l1, dailyLoss, de, baseEquity } · null 이면 ops 없음(기본 DN-0a 경로). */
-async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, from, to, judgments = null, useMinute = true }) {
+async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, loadTo = null, from, to, judgments = null, useMinute = true }) {
   const prep = await picksFor(S, loadFrom, from, to)
   const mode = { stale: true, rollover: true, day0Close, cost: COST }
   if (!f) return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
-  const B = base(loadFrom)
+  const B = base(loadFrom, loadTo)
   // 선발 원천(loadPeriod · 끝 = to+30일)과 러너 원천(끝 = 전체)은 같은 시작·같은 값이다 — 시작일로 배선을 잰다
   if (prep.tradingDays[0] !== B.data.tradingDays[0] || prep.tradingDays.length > B.data.tradingDays.length) die('선발 원천과 러너 원천의 거래일 수열이 다르다 — 배선 사고')
   // R1-3 — 선발이 있는 날의 국면은 1패스 국면과 같아야 한다(불변식 8 · 시뮬레이터도 매일 잰다)
@@ -442,9 +461,196 @@ async function parityP3(sectors) {
   }
 }
 
+// ── DU: GUI 단일 실행·결측 판정 (후보 DU R1·R3·R4) ───────────────────────────
+const MAP_CELLS = { uptrend_strategy_keys: 'UPTREND', sideways_strategy_keys: 'SIDEWAYS', correction_strategy_keys: 'CORRECTION', downtrend_strategy_keys: 'DOWNTREND' }
+const CORE_KEY = 'core-monthly-factor'
+
+/**
+ * R3-3 — 탭 패치 사전 검사. 통과 = null · 위반 = `<칸>:<키>` 사유 문자열.
+ * ⛔ 경고 후 탈락으로 바꾸지 마라 — 데몬 `resolveActiveStrategies` 는 조용히 빼지만, 여기서 빼면 결과표에 사용자가 고르지 않은 조합이 적힌다.
+ */
+export function checkPatch(patch, strategies) {
+  if (!patch) return null
+  const chosen = new Set()
+  for (const [cell, keys] of Object.entries(patch.settings ?? {})) {
+    const regime = MAP_CELLS[cell]
+    if (!regime) return `${cell}:알 수 없는 칸`
+    if (!Array.isArray(keys) || keys.some((k) => typeof k !== 'string')) return `${cell}:배열 아님`
+    if (new Set(keys).size !== keys.length) return `${cell}:중복`
+    for (const k of keys) {
+      const row = strategies?.[k]
+      const ar = Array.isArray(row?.allowed_regimes) ? row.allowed_regimes : null
+      if (!row || !ar) return `${cell}:${k} 전략 없음`
+      if (regime === 'DOWNTREND') {
+        // R3-1 — 하락장 칸 = 허용 목록 ∩ allowed_regimes 정확히 ['DOWNTREND'](⛔ 넓히지 않는다 · CN)
+        if (!DOWNTREND_ELIGIBLE_KEYS.includes(k) || ar.length !== 1 || ar[0] !== 'DOWNTREND') return `${cell}:${k} 하락장 불가`
+      } else if (k === CORE_KEY || DOWNTREND_ELIGIBLE_KEYS.includes(k) || !ar.includes(regime)) return `${cell}:${k} 국면 불가`
+      chosen.add(k)
+    }
+  }
+  for (const [k, row] of Object.entries(patch.strategies ?? {})) {
+    const keys = row && typeof row === 'object' ? Object.keys(row) : []
+    if (!chosen.has(k) || keys.length !== 1 || row.active !== true) return `strategies:${k} 허용 안 됨(선택 키의 active:true 만)`
+  }
+  return null
+}
+
+const num = (v) => (fin(v) ? v : null)
+/** 수치 잎만 복사(문자열·배열 0) — 키가 국면·연도·청산 사유·전략 키뿐인 객체 전용. depth 2. */
+const nums = (o, depth = 1) => {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null
+  const out = {}
+  for (const [k, v] of Object.entries(o)) {
+    if (fin(v)) out[k] = v
+    else if (depth > 0 && v && typeof v === 'object' && !Array.isArray(v)) out[k] = nums(v, depth - 1)
+  }
+  return out
+}
+const stat = (x) => (x && typeof x === 'object' ? { n: num(x.n), mean: num(x.mean), win: num(x.win), t: num(x.t) } : null)
+const sumOf = (arr, k) => (Array.isArray(arr) ? arr.reduce((a, x) => a + (fin(x?.[k]) ? x[k] : 0), 0) : 0)
+
+/**
+ * R4-3 — 요약 화이트리스트(이 함수 1곳 · 명시적으로 고른 필드만 나간다).
+ * ⛔ 거래 배열·티커·종목명·재조정 종목 목록·L1 상위 목록·원천 행 파생 값을 더하지 마라(KRX 약관 §11② — Supabase 도 제3자 서버다 · 집계 수치만).
+ * ⛔ 결과 객체를 spread 하지 마라 — 시뮬레이터가 다음에 더하는 배열이 조용히 새어 나간다.
+ */
+export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dataRange, startEquity, envDailyLossPct, settings, l1Judge, runs }) {
+  const one = (r) => ({
+    days: num(r.days),
+    total: num(r.total),
+    cagr: num(r.cagr),
+    mdd: num(r.mdd),
+    exposure: fin(r.exposure) ? r.exposure : nums(r.exposure, 0),
+    bench: nums(r.bench, 0),
+    trades: stat(r.trades),
+    byYear: nums(r.byYear, 0),
+    byRegime: nums(r.byRegime, 1),
+    byBucket: Object.fromEntries(['core', 'l1', 'short'].map((b) => [b, r.byBucket?.[b] ? { pnlKRW: num(r.byBucket[b].pnlKRW), contributionPct: num(r.byBucket[b].contributionPct), trades: stat(r.byBucket[b].trades) } : null])),
+    byStrategy: Object.fromEntries(Object.entries(r.byStrategy ?? {}).map(([k, v]) => [k, stat(v)])),
+    byExit: nums(r.byExit, 0),
+    dailyLoss: r.dailyLoss ? { tripDays: num(r.dailyLoss.tripDays), trips: (r.dailyLoss.trips ?? []).map((t) => ({ day: typeof t.day === 'string' && /^\d{8}$/.test(t.day) ? isoOf(t.day) : null, stage: typeof t.stage === 'string' ? t.stage : null, metric: num(t.metric), limit: num(t.limit) })) } : null,
+    de: nums(r.de, 0),
+    core: r.core ? { rebalanceCount: Array.isArray(r.core.rebalances) ? r.core.rebalances.length : null, noRebalanceMonths: num(r.core.noRebalanceMonths), snapshotFailed: num(r.core.snapshotFailed), gapBlocked: sumOf(r.core.rebalances, 'gapBlocked'), belowOneShare: sumOf(r.core.rebalances, 'belowOneShare'), cashSkipped: sumOf(r.core.rebalances, 'cashSkipped') } : null,
+    l1: { judgments: num(l1Judge?.judgments), judgeFailed: num(l1Judge?.judgeFailed), leadOnWeeks: num(l1Judge?.leadOnWeeks), entries: num(r.l1?.entries), rotations: num(r.l1?.rotations), stops: num(r.l1?.stops) },
+    skippedCash: nums(r.skippedCash, 0),
+    jumpExits: num(r.jumpExits),
+    corpActions: num(r.corpActions),
+  })
+  const v = settings.values ?? {}
+  return {
+    schema: 1,
+    run_id: runId,
+    generatedAt,
+    codeHash,
+    drift: { rollover: dr.drift.rollover, coreBlock: dr.drift.coreBlock, planDay: dr.drift.planDay },
+    driftWarning: !!dr.driftWarning,
+    period,
+    dataRange,
+    startEquity,
+    envDailyLossPct,
+    settings: {
+      source: settings.source,
+      virtual: !!settings.virtual,
+      mapping: Object.fromEntries(Object.keys(MAP_CELLS).map((c) => [c, Array.isArray(v[c]) ? [...v[c]] : []])),
+      sha256: settings.sha256,
+      values: v,
+    },
+    runs: { 보수: one(runs.보수), 낙관: one(runs.낙관) },
+    disclaimer: '분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다. 모의투자 성과는 실거래를 보장하지 않는다.',
+  }
+}
+
+/** R4-1 — 요약 원본 폴더 = <데이터 루트>/backtest-results/(⛔ state/·BT_DIR 아래 금지 — 운영 상태·KRX 원천과 섞지 않는다). */
+export function summaryDir(dataRoot = DATA_ROOT) {
+  const dir = join(dataRoot, 'backtest-results')
+  const inside = (a, b) => {
+    const r = resolve(a)
+    const p = resolve(b)
+    return r === p || r.startsWith(p.endsWith('/') || p.endsWith('\\') ? p : `${p}${process.platform === 'win32' ? '\\' : '/'}`)
+  }
+  if (inside(dir, join(dataRoot, 'state')) || inside(dir, BT_DIR)) throw new Error(`요약 폴더가 state/·백테스트 원천 아래다: ${dir}`)
+  return dir
+}
+
+const ALL_FEATURES = { core: true, l1: true, dailyLoss: 'DT', de: true, baseEquity: 'cost' }
+async function duMain() {
+  const SR = sourceRange({ rawDir: BT_RAW, extDir: BT_EXT })
+  if (!SR.raw[0] || !SR.rawExt[0]) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
+  const srcStart = SR.raw[0] > SR.rawExt[0] ? SR.raw[0] : SR.rawExt[0]
+  const srcEnd = SR.raw[1] < SR.rawExt[1] ? SR.raw[1] : SR.rawExt[1]
+  const from = opt('from') ?? iso(EVAL_FROM)
+  const to = opt('to') ?? (flag('coverage') ? lastPublishedDay() : srcEnd)
+  if (!isIso(from) || !isIso(to) || from > to) fail('BAD_RANGE', `기간 형식 오류 from=${from} to=${to}(YYYY-MM-DD · from ≤ to)`)
+  if (flag('coverage')) {
+    marker(`BT_COVERAGE ${JSON.stringify({ ...coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT }), dir: BT_DIR })}`) // dir — 탭 머리의 실제 원천 폴더(R2-4 · 해석 사본을 GUI 에 두지 않는다)
+    process.exit(0)
+  }
+  const startEquity = Number(opt('equity'))
+  if (![10_000_000, 100_000_000].includes(startEquity)) fail('BAD_EQUITY', `시작 자금은 1,000만(10_000_000)·1억(100_000_000) 만(받은 값 ${opt('equity')})`)
+  const loadFrom = loadFromOf(from)
+  if (loadFrom < srcStart) {
+    // 가능한 첫 시작 = 원천 시작(1일이 아니면 다음 달) + 17개월의 1일
+    const m = new Date(Date.UTC(Number(srcStart.slice(0, 4)), Number(srcStart.slice(5, 7)) - 1 + (srcStart.endsWith('-01') ? 0 : 1) + 17, 1))
+    fail('RANGE_START', `가능한 첫 시작 ${m.toISOString().slice(0, 10)}`)
+  }
+  // R1-6 — 갭 원천으로 돌리지 않는다(⛔ 결측을 건너뛰고 진행하지 마라 — 그날이 조용히 빠진 결과가 표에 쌓인다)
+  const cov = coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT })
+  if (cov.raw.count + cov.ext.count > 0) {
+    marker(`BT_MISSING ${JSON.stringify(cov)}`)
+    process.exit(3)
+  }
+  if (to > srcEnd) fail('RANGE_END', `원천 끝 ${srcEnd}`)
+  const base0 = settingsSource()
+  const patch = parsePatch(opt('settings-patch'))
+  const bad = checkPatch(patch, base0.strategies)
+  if (bad) fail('BAD_PATCH', bad)
+  const S = applyPatch(base0, patch)
+  const [L, F, T] = [compactOf(loadFrom), compactOf(from), compactOf(to)]
+  const B = base(L, T)
+  let judgments = null
+  if (usesL1(S)) {
+    const sectors = loadSectors()
+    if (!sectors) fail('NO_SECTOR_MASTER', masterZipPath())
+    judgments = l1Judgments(B.data.tradingDays, B.extDays, F, T, sectors)
+  }
+  const l1Judge = judgments ? { judgments: judgments.byF.size, judgeFailed: [...judgments.byF.values()].filter((j) => !j.ok).length, leadOnWeeks: [...judgments.byF.values()].filter((j) => j.ok && j.leadOn === true).length } : null
+  const runs = {}
+  for (const day0Close of [false, true]) {
+    const r = await runOne(S, ALL_FEATURES, { day0Close, startEquity, loadFrom: L, loadTo: T, from: F, to: T, judgments })
+    runs[day0Close ? '낙관' : '보수'] = r
+    line(day0Close ? '낙관' : '보수', r)
+  }
+  const dr = drift()
+  const info = settingsInfo(S)
+  const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8')).slice(0, 12)
+  const now = new Date()
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
+  const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
+  const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs })
+  // R4-4 — 상세(거래 목록 포함)는 BT_DIR 에만(⛔ 커밋·업로드 금지) · 탭은 읽지 않는다
+  writeFileSync(join(BT_DIR, `ds-account-${runId}.json`), JSON.stringify({ ...summary, settings: info, l1Judge, runs: { 보수: slim(runs.보수), 낙관: slim(runs.낙관) } }, null, 2))
+  // R4-2 — 요약 원본은 원자적으로(⛔ 반쪽 JSON 을 GUI 가 "판독 불가" 행으로 영구히 보이지 않게)
+  const dir = summaryDir()
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, `${runId}.json`)
+  writeFileSync(`${file}.tmp`, JSON.stringify(summary, null, 2))
+  renameSync(`${file}.tmp`, file)
+  marker(`BT_RESULT ${runId}`)
+  process.exit(0)
+}
+const compactOf = (isoDate) => isoDate.replaceAll('-', '')
+
 // ── 메인 ─────────────────────────────────────────────────────────────────────
 export { parityP3 } // 분석 검증용(가짜 업종 맵으로 L1 경로 연기 시험) — CLI 는 아래 가드 안
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (DU_MODE) {
+    try {
+      await duMain()
+    } catch (e) {
+      die(e?.message ?? String(e))
+    }
+  }
   const tag = opt('tag') ?? (opt('parity') ? 'parity' : 'main')
   const out = { generatedAt: null, disclaimer: '분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.', ...drift(), envDailyLossPct: envPct }
   const parity = opt('parity')

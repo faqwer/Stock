@@ -14,6 +14,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { backtestFetchRunning } from './backtest'
 import { run } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
@@ -26,6 +27,8 @@ const POLL_MS = 60_000
 export const COLLECT_TIMEOUT_MS = 75 * 60_000
 
 let collecting = false
+/** 후보 DU R6-1 — GUI 백테스트 탭의 재수집이 이 값으로 `COLLECTING` 을 판정한다(같은 raw/ 파일 · 같은 .tmp 이름). */
+export const collectRunning = (): boolean => collecting
 
 function markerPath(dataRoot: string): string {
   return resolve(dataRoot, 'state', 'backtest-collect-run.json')
@@ -60,6 +63,7 @@ export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: D
   const passDone = pm?.date === isoDate && pm.finishedAt !== null
   if (!passDone && minutes < POSTMARKET_DEADLINE_MIN) return 'waiting'
   if (daemonRunning(roots.data)) return 'waiting'
+  if (backtestFetchRunning()) return 'waiting' // DU R6-2 — 탭의 원천 메우기가 도는 중(분석끼리의 유일한 결합)
 
   collecting = true
   const startedAt = new Date().toISOString()

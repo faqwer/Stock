@@ -17,6 +17,7 @@
  *   경우가 있다.
  * - **읽기 전용.** GET 만 한다. 쓰기는 데몬의 미러(`engine/mirror/`)가 소유한다 — 두 프로세스가
  *   같은 테이블에 쓰면 어느 쪽이 최신인지 알 수 없게 된다.
+ *   예외 1개: `backtest_runs` 는 GUI 단독 소유 — 미러 쓰기 0(후보 DU · 작성자는 `backtestStore.ts` 하나라 원칙과 맞다).
  * - **던지지 않는다.** 표시용 화면이라 실패해도 GUI 본체(데몬 제어)는 살아 있어야 한다.
  *   `{ error }` 를 돌려주고 카드가 그 문구를 보인다 — **조용히 빈 화면이 되지 않는다.**
  */
@@ -31,13 +32,13 @@ export interface SupabaseReadResult<T> {
   error: string | null
 }
 
-interface Config {
+export interface Config {
   url: string
   key: string
 }
 
 /** 로그·에러 메시지에 service_role 키가 새지 않게 한다(rest.mjs 와 같은 규약). */
-function scrubKey(text: string, key: string): string {
+export function scrubKey(text: string, key: string): string {
   if (!key || key.length < 8) return text
   return text.split(key).join('***')
 }
@@ -48,7 +49,7 @@ function scrubKey(text: string, key: string): string {
  * 미설정이면 null — 호출부가 "미설정" 을 화면에 쓴다. 빈 배열로 접으면 "데이터가 없다" 와
  * "읽을 수 없다" 가 화면에서 같아 보인다.
  */
-function readConfig(dataRoot: string): Config | null {
+export function readConfig(dataRoot: string): Config | null {
   const text = readEnvText(dataRoot)
   if (!text) return null
   const url = (valueOf(text, 'SUPABASE_URL') ?? '').trim().replace(/\/+$/, '')

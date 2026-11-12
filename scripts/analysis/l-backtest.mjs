@@ -34,6 +34,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { httpTimeoutMs } from '../../engine/httpTimeout.mjs'
+import { emptyIsGap, isEmptyFile, isoOf, recentTradingDays } from './bt-coverage.mjs'
 
 const BASE = 'https://data-dbg.krx.co.kr/svc/apis'
 const TIMEOUT_MS = httpTimeoutMs('KRX_TIMEOUT_MS', 15_000)
@@ -107,36 +108,88 @@ export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
   return { ok: true, n: Array.isArray(out) ? out.length : 1 }
 }
 
-async function backfill(from, to, key) {
+// DU R5-4 — 하루 호출 장부(KST 날짜 · 재시도 포함 호출마다 +1). 쓰기 주체는 이 파일 하나(GUI 는 표시·게이트 판독만).
+//   인증키 한도 10,000회/일(약관 §8④)보다 낮게 멈춘다 — 장후 수집기 몫을 남긴다.
+export const DAILY_CALL_CAP = 8000
+export const LEDGER_FILE = 'krx-fetch-ledger.json'
+const kstDate = (now = new Date()) => new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10)
+/** 장부 판독 — 날짜가 오늘(KST)이 아니면 0. 손상은 0 + 경고(과소 집계의 대가는 KRX 한도 거부뿐 · 매매 무관). */
+export function readLedger(dir = OUT_DIR, now = new Date()) {
+  const today = kstDate(now)
+  try {
+    const j = JSON.parse(readFileSync(join(dir, LEDGER_FILE), 'utf8'))
+    if (j?.date === today && Number.isInteger(j.calls) && j.calls >= 0) return { date: today, calls: j.calls }
+    if (j?.date !== today) return { date: today, calls: 0 }
+    log(`⚠️ 호출 장부 형식 오류 — 0 부터 센다(${LEDGER_FILE})`)
+  } catch (e) {
+    if (e?.code !== 'ENOENT') log(`⚠️ 호출 장부 판독 실패(${e?.name}) — 0 부터 센다`)
+  }
+  return { date: today, calls: 0 }
+}
+function writeLedger(L) {
+  const f = join(OUT_DIR, LEDGER_FILE)
+  writeFileSync(`${f}.tmp`, JSON.stringify(L)) // 원자적 — 반쪽 장부가 하루 상한을 0 으로 되돌리지 않게
+  renameSync(`${f}.tmp`, f)
+}
+
+/**
+ * 백필. 없는 파일만 받는다 + DU R5-3: 최근 10거래일의 0행은 미게시일 수 있어 `[]` 로 저장하지 않고(refuseEmpty),
+ * 그 창의 기존 `[]` 파일은 다시 받는다(판정 1벌 = `bt-coverage.mjs::emptyIsGap`).
+ * 반환·종료 마커(R5-5): `{ ok, failed, calls, stopped: null|'max'|'daily-cap', remaining }`.
+ */
+export async function backfill(from, to, key, { max = 0, conc = 2, now = new Date() } = {}) {
   mkdirSync(EXT ? EXT_DIR : RAW_DIR, { recursive: true })
+  const recent = recentTradingDays(now)
+  const need = (f, iso) => !existsSync(f) || (isEmptyFile(f) && emptyIsGap(iso, recent))
   const jobs = []
   for (let d = new Date(`${from.slice(0, 4)}-${from.slice(4, 6)}-${from.slice(6)}T00:00:00Z`); ymd(d) <= to; d.setUTCDate(d.getUTCDate() + 1)) {
     const w = d.getUTCDay()
     if (w === 0 || w === 6) continue
+    const iso = isoOf(ymd(d))
     if (EXT) {
       // 휴장일은 기존 raw 가 이미 안다(0행 파일) — 한도 절약. 기존 raw 가 없는 날은 받아 본다.
       const o = oldRaw('KOSPI', ymd(d))
       if (existsSync(o) && readFileSync(o, 'utf8') === '[]') continue
-      for (const svc of ['KOSPI', 'KOSDAQ']) if (!existsSync(rawFile(svc, ymd(d)))) jobs.push([svc, ymd(d)])
+      for (const svc of ['KOSPI', 'KOSDAQ']) if (need(rawFile(svc, ymd(d)), iso)) jobs.push([svc, ymd(d)])
       continue
     }
-    for (const svc of Object.keys(SVC)) if (!existsSync(rawFile(svc, ymd(d)))) jobs.push([svc, ymd(d)])
+    for (const svc of Object.keys(SVC)) if (need(rawFile(svc, ymd(d)), iso)) jobs.push([svc, ymd(d)])
   }
   // KRX 인증키 한도 10,000회/일(약관 §8④) — 하루 몫을 넘기지 않게 이번 실행의 상한을 둔다(남은 건 다음 실행이 캐시를 건너뛰고 잇는다)
-  const max = Number(flag('max', '0'))
+  const total = jobs.length
   if (max > 0 && jobs.length > max) jobs.length = max
-  log(`백필 대상 ${jobs.length}건 (${from}~${to} · 캐시 제외${max > 0 ? ` · 상한 ${max}` : ''})`)
+  log(`백필 대상 ${jobs.length}건 (${isoOf(from)}~${isoOf(to)} · 캐시 제외${max > 0 ? ` · 상한 ${max}` : ''} · 전체 ${total})`)
+  const L = readLedger(OUT_DIR) // 장부 날짜는 실제 시계(KST) — now 는 최근 거래일 판정 전용
+  let calls = 0
+  let capped = false
+  /** 호출 1건 = 장부 +1(호출 전에 상한을 본다 · 쓰기는 동기라 두 작업자가 끼어들지 않는다). */
+  const call = async (svc, day, opts) => {
+    const today = kstDate()
+    if (L.date !== today) Object.assign(L, { date: today, calls: 0 })
+    if (L.calls >= DAILY_CALL_CAP) {
+      capped = true
+      return null
+    }
+    L.calls++
+    calls++
+    writeLedger(L)
+    return fetchOne(svc, day, key, opts)
+  }
   let done = 0
   let failed = 0
+  let attempted = 0
   const fails = {}
-  const CONC = Math.max(1, Math.min(4, Number(flag('conc', '2')) || 2))
+  const CONC = Math.max(1, Math.min(4, Number(conc) || 2))
   let i = 0
   await Promise.all(
     Array.from({ length: CONC }, async () => {
-      while (i < jobs.length) {
+      while (i < jobs.length && !capped) {
         const [svc, day] = jobs[i++]
-        let r = await fetchOne(svc, day, key)
-        if (!r.ok) r = await fetchOne(svc, day, key) // 1회 재시도
+        const opts = { refuseEmpty: recent.has(isoOf(day)) }
+        let r = await call(svc, day, opts)
+        if (r === null) break // 상한 정지 — 이 일감은 시도하지 않았다(remaining = 전체 − 시도)
+        attempted++
+        if (!r.ok && r.why !== '0행(미공개)') r = (await call(svc, day, opts)) ?? r // 1회 재시도(미게시는 재시도해도 같다 — 장후 수집기와 같은 규칙)
         if (r.ok) done++
         else {
           failed++
@@ -147,6 +200,8 @@ async function backfill(from, to, key) {
     }),
   )
   log(`백필 끝 — 성공 ${done} · 실패 ${failed} ${JSON.stringify(fails)}`)
+  const remaining = total - attempted
+  return { ok: done, failed, calls, stopped: capped ? 'daily-cap' : remaining > 0 ? 'max' : null, remaining }
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────
@@ -165,7 +220,8 @@ if (!isMain) {
     log('KRX_API_KEY 없음 — .env 확인')
     process.exit(1)
   }
-  await backfill(flag('from', '20231101'), flag('to', ymd(new Date())), key)
+  const r = await backfill(flag('from', '20231101'), flag('to', ymd(new Date())), key, { max: Number(flag('max', '0')), conc: flag('conc', '2') })
+  log(`FETCH_DONE ${JSON.stringify(r)}`) // DU R5-5 — stdout 마지막 줄(GUI 가 판독)
 } else if (args.includes('--run')) {
   const { run } = await import('./l-backtest-run.mjs')
   await run({ rawDir: RAW_DIR, outDir: OUT_DIR, from: flag('from', null), to: flag('to', null), loadFrom: flag('load-from', null), H: Number(flag('h', '5')), tag: flag('tag', '') })

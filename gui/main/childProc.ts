@@ -132,6 +132,10 @@ function capTail(buf: string, chunk: string): string {
  * ⛔ `args` 에서 파생시키지 마라(다음에 더해지는 자식이 아무도 모르게 로깅 대상이 된다).
  * ⛔ `extraEnv` 는 기록하지 않는다(다음에 키가 하나 들어오는 날부터 조용히 샌다).
  * 로그를 못 열어도 자식은 그대로 돌고 반환값도 같다.
+ *
+ * 후보 DU(R6-3) 선택 인자 `opts` — 기존 호출부는 넘기지 않는다(동작 불변):
+ *   `signal` 취소 = 자식 종료 → `code: null`(타임아웃과 같은 꼴 · 구분은 호출부가 자기 신호로 한다) ·
+ *   `onStdout` 완성된 stdout 줄마다 1회 — **`scrub` 을 지난 문자열만** 넘긴다(화면 진행 표시용 · 마커 판독은 반환 `stdout` 원문으로).
  */
 export function run(
   cmd: string,
@@ -140,6 +144,7 @@ export function run(
   timeoutMs: number,
   extraEnv: Record<string, string> = {},
   log?: { dataRoot: string; name: string },
+  opts: { signal?: AbortSignal; onStdout?: (line: string) => void } = {},
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((done) => {
     const child = spawn(cmd, args, {
@@ -147,7 +152,9 @@ export function run(
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extraEnv },
       windowsHide: true,
       timeout: timeoutMs,
+      ...(opts.signal ? { signal: opts.signal } : {}),
     })
+    let partial = ''
     // spawn 뒤에 연다 — 출력 이벤트는 비동기라 헤더가 먼저 들어가고, spawn 이 동기로 던지면 fd 가 안 샌다.
     const started = Date.now()
     const sink = log ? createLogSink(log.dataRoot, log.name, scrub) : null
@@ -164,6 +171,11 @@ export function run(
     child.stdout.on('data', (s: string) => {
       stdout = capTail(stdout, s)
       toOut?.(s)
+      if (opts.onStdout) {
+        const lines = (partial + s).split(/\r?\n/)
+        partial = (lines.pop() ?? '').slice(-TAIL_LINE_MAX * 4) // 개행 없는 거대 출력이 메모리를 무한히 잡지 않게
+        for (const l of lines) if (l.trim() !== '') opts.onStdout(scrub(l))
+      }
     })
     child.stderr.on('data', (s: string) => {
       stderr = capTail(stderr, s)

@@ -25,6 +25,7 @@ import { registerSectorDaily } from './sectorDaily'
 import { registerMarketOpenProbe } from './marketOpenProbe'
 import { registerPostmarket } from './postmarket'
 import { registerBacktestCollect } from './backtestCollect'
+import { registerBacktest } from './backtest'
 import { registerKeepAwake } from './keepAwake'
 import { registerRollover } from './rollover'
 import { registerSync } from './sync'
@@ -239,6 +240,12 @@ app.whenReady().then(async () => {
     await registerBacktestCollect(roots)
   } catch (e) {
     console.error('[gui] 백테스트 원천 수집 등록 실패(분석 전용 · 매매 무관):', e instanceof Error ? e.message : e)
+  }
+  // 백테스트 탭(후보 DU · 분석 전용 · 매매 무관) — IPC 등록만(타이머 0 · 자동 실행 0). 실패를 격리한다.
+  try {
+    registerBacktest(roots)
+  } catch (e) {
+    console.error('[gui] 백테스트 탭 등록 실패(분석 전용 · 매매 무관):', e instanceof Error ? e.message : e)
   }
   // 거래일 절전 방지 · 아침 절전 감지 · 사용 시간 점검(후보 AY). 매매·타이머를 바꾸지 않는다 —
   // 기록·배지·알림뿐이다. ⚠️ await — 달력을 등록 시 1회 읽는다.

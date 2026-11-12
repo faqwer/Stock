@@ -56,6 +56,16 @@ export const CHANNELS = {
   positionsRead: 'positions:read',
   watchlistRead: 'watchlist:read',
   ordersRead: 'orders:read',
+  // 후보 DU — 백테스트 탭(GUI 전용 · 분석). 응답 타입의 원천은 gui/main/backtest.ts(IPC 계약 절) · 스펙 §10.
+  backtestOptions: 'backtest:options',
+  backtestStatus: 'backtest:status',
+  backtestCoverage: 'backtest:coverage',
+  backtestRun: 'backtest:run',
+  backtestFetch: 'backtest:fetch',
+  backtestCancel: 'backtest:cancel',
+  backtestList: 'backtest:list',
+  backtestDetail: 'backtest:detail',
+  backtestSendPending: 'backtest:send-pending',
 } as const
 
 export interface DaemonApi {
@@ -369,6 +379,36 @@ const strategies: StrategiesApi = {
   validateCommission: (raw) => ipcRenderer.invoke(CHANNELS.strategiesCommissionValidate, { raw }),
 }
 
+/**
+ * 백테스트 탭 (후보 DU · GUI 전용 · 매매 무관). 응답 모양은 `gui/main/backtest.ts` 의 IPC 계약 타입
+ * (`OptionsResult`·`CoverageResult`·`RunResult`·`FetchResult`·`ListResult`·`DetailResult`·`SendPendingResult`)이 원천이다.
+ * `run`·`fillSource` 는 끝날 때까지 기다린다(최대 60분·40분×2) — 진행은 `status()` 를 폴링한다. 실패는 `ok:false` + `code`·`message`(`error` 키 없음).
+ */
+export interface BacktestApi {
+  options(): Promise<unknown>
+  status(): Promise<unknown>
+  coverage(from: string, to: string): Promise<unknown>
+  run(input: { mapping: Record<string, string[]>; from: string; to: string; equity: number }): Promise<unknown>
+  /** [원천 메우기] — 메서드 이름을 fetch 로 두지 않는다(후보 P 정적 검사가 gui/main 의 fetch 호출을 전부 Supabase REST 로 본다). */
+  fillSource(from: string, to: string): Promise<unknown>
+  cancel(): Promise<unknown>
+  list(): Promise<unknown>
+  detail(runId: string, source: 'remote' | 'local'): Promise<unknown>
+  sendPending(): Promise<unknown>
+}
+
+const backtest: BacktestApi = {
+  options: () => ipcRenderer.invoke(CHANNELS.backtestOptions),
+  status: () => ipcRenderer.invoke(CHANNELS.backtestStatus),
+  coverage: (from, to) => ipcRenderer.invoke(CHANNELS.backtestCoverage, { from, to }),
+  run: (input) => ipcRenderer.invoke(CHANNELS.backtestRun, input),
+  fillSource: (from, to) => ipcRenderer.invoke(CHANNELS.backtestFetch, { from, to }),
+  cancel: () => ipcRenderer.invoke(CHANNELS.backtestCancel),
+  list: () => ipcRenderer.invoke(CHANNELS.backtestList),
+  detail: (runId, source) => ipcRenderer.invoke(CHANNELS.backtestDetail, { runId, source }),
+  sendPending: () => ipcRenderer.invoke(CHANNELS.backtestSendPending),
+}
+
 const candles: CandlesApi = {
   read: (ticker, period, limit) => ipcRenderer.invoke(CHANNELS.candlesRead, { ticker, period, limit }),
 }
@@ -439,3 +479,4 @@ contextBridge.exposeInMainWorld('pnlCalendar', pnlCalendar)
 contextBridge.exposeInMainWorld('positionsBoard', positions)
 contextBridge.exposeInMainWorld('watchlistBoard', watchlist)
 contextBridge.exposeInMainWorld('ordersBoard', orders)
+contextBridge.exposeInMainWorld('backtest', backtest)
