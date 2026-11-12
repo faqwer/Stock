@@ -482,6 +482,23 @@ export function upgradeOpeningBasis(book, ticker, previousClose) {
 }
 
 /**
+ * 후보 DT §Q-보완-D — 기준 자산이 **지연 확정**되는 날, 확정 전 보유 패스가 이미 받은 기준가(`stck_sdpr`)를 장부에 싣는다. 순수.
+ * 그날은 확정 전 보유 패스가 `lastPriceAt` 을 오늘로 덮어 잠정 기준가가 전부 미지(§Q-보완-B)가 되고, 이것이 없으면 확정 뒤
+ * 첫 루프 앞 판정이 현행 산식(매수 이후 누적)으로 돌아 장 시작 누적 평가손 트립(T7)이 남는다.
+ * `seen` = Map(티커 → { date: KST ISO 날짜, basis }) · `date === today` 인 것만 쓴다(다른 날 관측·모양 손상은 버린다 = 미지 · Q5).
+ * 값 검증·티커당 1회는 `upgradeOpeningBasis` 가 소유한다(사본 0). 본 적 없는 티커는 미지 그대로 — 보유 패스 승격을 기다린다.
+ */
+export function applySeenBasis(book, seen, today) {
+  if (!Array.isArray(book) || !(seen instanceof Map) || typeof today !== 'string') return book
+  let out = book
+  for (const [ticker, s] of seen) {
+    if (s?.date !== today) continue
+    out = upgradeOpeningBasis(out, ticker, s.basis) ?? out
+  }
+  return out
+}
+
+/**
  * 계획 후보 1건에 대한 진입 시그널.
  * @param candidate plan.candidates[i]
  * @param price 현재가
