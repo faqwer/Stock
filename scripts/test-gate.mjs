@@ -20959,6 +20959,11 @@ console.log('\n후보 BB — 다른 PC 데몬 기동 차단 (G-BB1)')
             assert.doesNotMatch(t, /readOrCreateHostId|guardRemoteDaemon|daemon_heartbeat|claim/, `${e.name} 가 호스트 가드를 재구현한다`)
             continue
           }
+          // 후보 DU-3 — 렌더러 백테스트 탭은 IPC 행의 `host_id`(PC 표시용 문자열)를 **표시만** 한다. 두 파일만 면제 · 가드·생성·claim 0 을 잰다.
+          if (['BacktestView.tsx', 'backtest.ts'].includes(e.name) && dir.endsWith(join('gui', 'renderer', 'src', e.name === 'backtest.ts' ? 'types' : 'components'))) {
+            assert.doesNotMatch(t, /hostGuard|readOrCreateHostId|guardRemoteDaemon|daemon_heartbeat|claim/, `${e.name} 가 호스트 가드를 재구현한다`)
+            continue
+          }
           hits += (t.match(/hostGuard|host_id/g) ?? []).length
         }
       }

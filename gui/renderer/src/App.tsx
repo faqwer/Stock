@@ -31,6 +31,7 @@ import settingsStyles from './components/Settings.module.css'
 import SettingsView, { type SettingsSection } from './components/SettingsView'
 import StatusBadges, { blockChipKeyOf } from './components/StatusBadges'
 import StrategiesView from './components/StrategiesView'
+import BacktestView from './components/BacktestView'
 import { useDaemon } from './hooks/useDaemon'
 import { usePremarket } from './hooks/usePremarket'
 import { usePostmarket } from './hooks/usePostmarket'
@@ -388,6 +389,12 @@ export default function App() {
       // "다음 기동부터 쓸 값"(로컬 파일 · 편집). **웹에는 없다** — 전략 편집은 GUI 전용.
       label: '전략 관리',
       render: () => <StrategiesView strategies={strategiesHook} />,
+    },
+    {
+      // 후보 DU — 과거 원천 재현(분석). GUI 전용 · 웹에 없다. 주문 경로 0.
+      key: 'backtest',
+      label: '백테스트',
+      render: () => <BacktestView />,
     },
   ]
 

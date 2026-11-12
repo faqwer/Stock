@@ -6,6 +6,7 @@ import type { SyncAdoptResponse, SyncStatus } from '../hooks/useSync'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
 import type { Capital, CapitalVerdict, CommissionVerdict, Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
 
+import type { BacktestWindowApi } from './backtest'
 import type { Candle } from '../shared/types/candles'
 import type { Snapshot } from '../shared/types/snapshot'
 
@@ -188,6 +189,8 @@ declare global {
     ordersBoard: {
       read(dryRun: boolean): Promise<RowsResult<OrderRow>>
     }
+    /** 백테스트 탭(후보 DU · GUI 전용). 계약 원천: gui/main/backtest.ts · 렌더러 사본: ./backtest.ts */
+    backtest: BacktestWindowApi
   }
 }
 
