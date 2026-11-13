@@ -1,6 +1,6 @@
 /**
  * 후보 `DU` R5-1 — 백테스트 원천 결측 판정 1벌 (fs 읽기만 · 호출 0 · 쓰기 0) (2026-11-12)
- * 스펙: docs/WORK-2026-11-12-du-gui-backtest-tab-spec.md
+ * 스펙: docs/archive/WORK-2026-11-12-du-gui-backtest-tab-spec.md
  *
  * 소비자: `ds-account-run.mjs --coverage`·`--single`(결측 사전 검사) · `l-backtest.mjs` 백필(같은 `[]` 판정).
  * ⛔ 판정 사본을 만들지 마라 — 러너의 "갭 원천 거부" 와 수집기의 "다시 받을 날" 이 갈라지면 버튼을 눌러도 결측이 안 줄거나(무한 BT_MISSING),

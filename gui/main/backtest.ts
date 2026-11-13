@@ -1,5 +1,5 @@
 /**
- * GUI 백테스트 탭의 main 쪽 (후보 DU R6·R7 · 스펙 docs/WORK-2026-11-12-du-gui-backtest-tab-spec.md §10 IPC 계약)
+ * GUI 백테스트 탭의 main 쪽 (후보 DU R6·R7 · 스펙 docs/archive/WORK-2026-11-12-du-gui-backtest-tab-spec.md §10 IPC 계약)
  *
  * 분석 전용 · 매매 무관. 하는 일: 러너(`ds-account-run.mjs --single`·`--coverage`)와 KRX 재수집(`l-backtest.mjs --fetch`)을 spawn,
  * 결과를 `backtestStore.ts` 로 Supabase 에 1행 올리고 목록·상세를 돌려준다.

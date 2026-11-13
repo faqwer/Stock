@@ -1,5 +1,5 @@
 /**
- * 백테스트 결과 저장소 (후보 DU R8 · 스펙 docs/WORK-2026-11-12-du-gui-backtest-tab-spec.md)
+ * 백테스트 결과 저장소 (후보 DU R8 · 스펙 docs/archive/WORK-2026-11-12-du-gui-backtest-tab-spec.md)
  *
  * - **원본 = 로컬 요약 파일** `<데이터 루트>/backtest-results/<run_id>.json`(러너가 원자적으로 쓴다 · 여기는 읽기만 ·
  *   ⛔ 삭제·수정 0). **사본 = Supabase `backtest_runs`**(1실행 = 1행 · 두 PC 의 결과를 한 표로).

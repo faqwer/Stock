@@ -35043,7 +35043,7 @@ console.log('\n후보 DR — 출하 기본 매핑 · 표시명 한글화 (G-DR1~
   })
 }
 
-// ── 후보 DU — GUI 백테스트 탭 DU-1(러너·수집기)·DU-2(gui/main·0037) (스펙 docs/WORK-2026-11-12-du-gui-backtest-tab-spec.md §6) ──
+// ── 후보 DU — GUI 백테스트 탭 DU-1(러너·수집기)·DU-2(gui/main·0037) (스펙 docs/archive/WORK-2026-11-12-du-gui-backtest-tab-spec.md §6) ──
 console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037·원천 폴더 (G-DU1~G-DU13)')
 {
   const duRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
