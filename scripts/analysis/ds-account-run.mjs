@@ -578,16 +578,18 @@ export function summaryDir(dataRoot = DATA_ROOT) {
 const ALL_FEATURES = { core: true, l1: true, dailyLoss: 'DT', de: true, baseEquity: 'cost' }
 async function duMain() {
   const SR = sourceRange({ rawDir: BT_RAW, extDir: BT_EXT })
-  if (!SR.raw[0] || !SR.rawExt[0]) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
-  const srcStart = SR.raw[0] > SR.rawExt[0] ? SR.raw[0] : SR.rawExt[0]
-  const srcEnd = SR.raw[1] < SR.rawExt[1] ? SR.raw[1] : SR.rawExt[1]
+  // 빈 원천(설치본 첫 사용 · DU §12)에서도 --coverage 는 답한다(= 전부 누락 → KRX 에서 받기) — NO_SOURCE 는 --single 만
+  const empty = !SR.raw[0] || !SR.rawExt[0]
+  const srcStart = empty ? null : SR.raw[0] > SR.rawExt[0] ? SR.raw[0] : SR.rawExt[0]
+  const srcEnd = empty ? null : SR.raw[1] < SR.rawExt[1] ? SR.raw[1] : SR.rawExt[1]
   const from = opt('from') ?? iso(EVAL_FROM)
-  const to = opt('to') ?? (flag('coverage') ? lastPublishedDay() : srcEnd)
+  const to = opt('to') ?? (flag('coverage') || empty ? lastPublishedDay() : srcEnd)
   if (!isIso(from) || !isIso(to) || from > to) fail('BAD_RANGE', `기간 형식 오류 from=${from} to=${to}(YYYY-MM-DD · from ≤ to)`)
   if (flag('coverage')) {
     marker(`BT_COVERAGE ${JSON.stringify({ ...coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT }), dir: BT_DIR })}`) // dir — 탭 머리의 실제 원천 폴더(R2-4 · 해석 사본을 GUI 에 두지 않는다)
     process.exit(0)
   }
+  if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
   if (![10_000_000, 100_000_000].includes(startEquity)) fail('BAD_EQUITY', `시작 자금은 1,000만(10_000_000)·1억(100_000_000) 만(받은 값 ${opt('equity')})`)
   const loadFrom = loadFromOf(from)

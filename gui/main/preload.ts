@@ -66,6 +66,8 @@ export const CHANNELS = {
   backtestList: 'backtest:list',
   backtestDetail: 'backtest:detail',
   backtestSendPending: 'backtest:send-pending',
+  backtestPickSourceDir: 'backtest:pick-source-dir',
+  backtestResetSourceDir: 'backtest:reset-source-dir',
 } as const
 
 export interface DaemonApi {
@@ -395,6 +397,9 @@ export interface BacktestApi {
   list(): Promise<unknown>
   detail(runId: string, source: 'remote' | 'local'): Promise<unknown>
   sendPending(): Promise<unknown>
+  /** §12 — 원천 폴더 지정(main 의 폴더 선택 대화상자 · 인자 없음 — 렌더러는 경로를 만들지 않는다)·해제. */
+  pickSourceDir(): Promise<unknown>
+  resetSourceDir(): Promise<unknown>
 }
 
 const backtest: BacktestApi = {
@@ -407,6 +412,8 @@ const backtest: BacktestApi = {
   list: () => ipcRenderer.invoke(CHANNELS.backtestList),
   detail: (runId, source) => ipcRenderer.invoke(CHANNELS.backtestDetail, { runId, source }),
   sendPending: () => ipcRenderer.invoke(CHANNELS.backtestSendPending),
+  pickSourceDir: () => ipcRenderer.invoke(CHANNELS.backtestPickSourceDir),
+  resetSourceDir: () => ipcRenderer.invoke(CHANNELS.backtestResetSourceDir),
 }
 
 const candles: CandlesApi = {

@@ -15,10 +15,11 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { analysisBusy } from './analysisBusy'
+import { dataDirEnv } from './backtestSourceDir'
 import { run } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
-import { BASE_URL_BY_MODE } from './envFile'
+import { BASE_URL_BY_MODE, readEnvText } from './envFile'
 import { POSTMARKET_DEADLINE_MIN, POSTMARKET_START_MIN, postmarketRunning, readPostmarketMarker } from './postmarket'
 import { loadCalendar, type CalendarApi } from './schedule'
 
@@ -45,6 +46,14 @@ function writeCollected(dataRoot: string, body: Record<string, unknown>): void {
   mkdirSync(resolve(dataRoot, 'state'), { recursive: true })
   writeFileSync(`${file}.tmp`, `${JSON.stringify(body, null, 2)}\n`, 'utf8')
   renameSync(`${file}.tmp`, file)
+}
+
+function envTextOrNull(dataRoot: string): string | null {
+  try {
+    return readEnvText(dataRoot)
+  } catch {
+    return null
+  }
 }
 
 /** 60초 폴링 1회. 반환은 게이트·로그용 상태 문자열. */
@@ -84,6 +93,8 @@ export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: D
         STOCK_ROOT: roots.data,
         TRADING_MODE: 'paper',
         KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+        // 후보 DU §12 — 탭이 지정한 원천 폴더를 수집기도 본다(주입 1벌 · 지정 > .env > 기본값). 없으면 아무것도 넣지 않는다(종전과 같다).
+        ...dataDirEnv(roots.data, envTextOrNull(roots.data)),
       },
       { dataRoot: roots.data, name: 'collect-backtest-data' },
     )

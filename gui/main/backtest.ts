@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs'
 import { freemem, totalmem } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { ipcMain } from 'electron'
+import { dialog, ipcMain } from 'electron'
 
 import { analysisBusy } from './analysisBusy'
 import {
@@ -35,6 +35,7 @@ import {
   type StoreResult,
   type StoreStatus,
 } from './backtestStore'
+import { dataDirEnv, invalidDirReason, MISSING_TEXT, resolveSourceDir, SOURCE_NOTICE, writePickedDir, type SourceDirInfo } from './backtestSourceDir'
 import { run, tail } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
@@ -97,6 +98,10 @@ export interface OptionsResult {
   busy: BusyState | null
   limits: { clickCap: number; dailyCap: number; keyDailyLimit: number }
   hostId: string | null
+  /** 원천 폴더 출처(§12) — 지정 / .env / 기본값 · 문구는 main 원천. */
+  sourceDir: SourceDirInfo
+  /** KRX 약관 안내 1줄(폴더 선택 근처에 늘 보인다). */
+  sourceNotice: string
   /** 메모리 계획(§11 M-5) — 이번에 실행하면 쓸 실행기·힙 상한. 문구는 `text`(main 원천). */
   memory: MemoryInfo
 }
@@ -141,7 +146,9 @@ export interface BusyState {
   /** 자식 stdout 마지막 줄(`scrub` 통과) — 진행 표시. */
   lastLine: string | null
 }
+export type SourceDirResult = { ok: true; sourceDir: SourceDirInfo } | { ok: false; code: 'BUSY' | 'CANCELLED' | 'BAD_DIR' | 'WRITE_FAILED'; message: string }
 export interface StatusResult {
+  sourceDir: SourceDirInfo
   memory: MemoryInfo
   busy: BusyState | null
   daemonNotice: Notice | null
@@ -150,7 +157,7 @@ export interface StatusResult {
 }
 export type RunFailCode =
   | 'BUSY' | 'BAD_INPUT' | 'BT_MISSING' | 'RANGE_START' | 'RANGE_END' | 'BAD_PATCH' | 'NO_SECTOR_MASTER' | 'BAD_EQUITY' | 'BAD_RANGE'
-  | 'NO_SOURCE' | 'ERROR' | 'CANCELLED' | 'TIMEOUT' | 'EXIT' | 'LOW_MEMORY' | 'MEMORY_ABORT'
+  | 'NO_SOURCE' | 'ERROR' | 'CANCELLED' | 'TIMEOUT' | 'EXIT' | 'LOW_MEMORY' | 'MEMORY_ABORT' | 'SOURCE_DIR_MISSING'
 export type RunResult =
   | { ok: true; runId: string; notice: Notice | null; store: StoreResult }
   | { ok: false; code: RunFailCode; message: string; missing?: Coverage; tail?: string[]; memory?: MemoryInfo }
@@ -283,7 +290,13 @@ function probeNode(): Promise<Probe> {
   })
 }
 /** 테스트가 바꿔 끼우는 의존(메모리 판독·주기·탐색). ⛔ 매매 경로와 무관 — 이 파일 안에서만 쓴다. */
-const deps = { freemem: (): number => freemem(), totalmem: (): number => totalmem(), pollMs: MEM.POLL_MS as number, probeNode: probeNode as () => Probe | Promise<Probe> }
+const deps = {
+  /** 폴더 선택 대화상자(테스트는 스텁) — 취소 = null. */
+  pickDir: async (): Promise<string | null> => {
+    const r = await dialog.showOpenDialog({ title: '백테스트 원천 폴더', properties: ['openDirectory', 'createDirectory'] })
+    return r.canceled ? null : (r.filePaths[0] ?? null)
+  },
+  freemem: (): number => freemem(), totalmem: (): number => totalmem(), pollMs: MEM.POLL_MS as number, probeNode: probeNode as () => Probe | Promise<Probe> }
 /** 확정된 실행기(일반 Node · 또는 "없음" 폴백). 시간 초과는 확정이 아니다 — 다음 실행 때 한 번 더 본다. */
 let runnerCache: RunnerInfo | null = null
 let probing: Promise<RunnerInfo> | null = null
@@ -434,12 +447,6 @@ export function readLedger(dir: string | null, now = new Date()): { date: string
   }
 }
 
-/** R2-4 — `.env` 의 그 키만 읽어 자식 env 로(없으면 넣지 않는다 — 러너의 bt-paths 우선순위가 정한다). */
-function dataDirEnv(text: string | null): Record<string, string> {
-  const v = text ? valueOf(text, 'BACKTEST_DATA_DIR') : null
-  return v ? { BACKTEST_DATA_DIR: v.trim() } : {}
-}
-
 /** R6-3 — 러너 자식 env. ⛔ `--env-file` 금지 · 자격 전부 빈 문자열(셸에서 내보낸 값이 상속되지 않게). */
 export function runnerEnv(roots: Roots, text: string | null): Record<string, string> {
   return {
@@ -452,7 +459,7 @@ export function runnerEnv(roots: Roots, text: string | null): Record<string, str
     TELEGRAM_BOT_TOKEN: '',
     KRX_API_KEY: '',
     DART_API_KEY: '',
-    ...dataDirEnv(text),
+    ...dataDirEnv(roots.data, text),
   }
 }
 export function runnerArgs(roots: Roots, extra: string[], limitMB: number = MEM.ELECTRON_CAP_MB): string[] {
@@ -476,8 +483,16 @@ export function isCoverage(x: unknown): x is Coverage {
   )
 }
 
+/** §12 — 지정 폴더가 사라졌으면 자식을 띄우지 않는다(bt-paths 가 던진다) — 사유를 돌려주고 화면이 다시 고르게 한다. 통과 = null. */
+function sourceMissing(roots: Roots, text: string | null): { ok: false; code: 'SOURCE_DIR_MISSING'; message: string } | null {
+  const s = resolveSourceDir(roots.data, text)
+  return s.missing ? { ok: false, code: 'SOURCE_DIR_MISSING', message: `${MISSING_TEXT} (${s.dir})` } : null
+}
+
 async function runCoverage(roots: Roots, from: string, to: string): Promise<CoverageResult> {
   const text = envText(roots.data)
+  const gone = sourceMissing(roots, text)
+  if (gone) return gone
   const r = await run(process.execPath, runnerArgs(roots, ['--coverage', '--from', from, '--to', to]), roots.repo, COVERAGE_TIMEOUT_MS, runnerEnv(roots, text))
   const m = lastMarker(r.stdout, /^BT_(COVERAGE|FAILED) /)
   if (m?.startsWith('BT_COVERAGE ')) {
@@ -527,6 +542,8 @@ function optionsOf(roots: Roots): OptionsResult {
     busy: busyState(),
     limits: { clickCap: CLICK_CAP, dailyCap: DAILY_CAP, keyDailyLimit: KEY_DAILY_LIMIT },
     hostId: readHostId(),
+    sourceDir: resolveSourceDir(roots.data, text),
+    sourceNotice: SOURCE_NOTICE,
     memory,
   }
 }
@@ -540,6 +557,8 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, ledgerCalls: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
   const text = envText(roots.data)
+  const gone = sourceMissing(roots, text)
+  if (gone) return gone
   const args = ['--single', '--equity', String(equity), '--from', from, '--to', to]
   const patch = patchFor(mapping, optionsOf(roots).opsMapping)
   if (patch) args.push('--settings-patch', patch)
@@ -615,7 +634,7 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
         [`--env-file=${resolve(roots.data, '.env')}`, resolve(roots.repo, 'scripts', 'analysis', 'l-backtest.mjs'), '--fetch', ...(extFlag ? ['--ext'] : []), ...span, '--max', String(max)],
         roots.repo,
         FETCH_TIMEOUT_MS,
-        { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data, TRADING_MODE: 'paper', ...dataDirEnv(text) },
+        { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data, TRADING_MODE: 'paper', ...dataDirEnv(roots.data, text) },
         { dataRoot: roots.data, name: 'backtest-fetch' },
         { signal: ctrl.signal, onStdout: (l) => (mine.lastLine = `${extFlag ? 'raw-ext' : 'raw'} · ${l}`) },
       )
@@ -643,6 +662,29 @@ function failOf(r: { code: number | null; stdout: string; stderr: string }, canc
   const t = tail(`${r.stderr}\n${r.stdout}`)
   if (r.code === null) return cancelled ? { ok: false, code: 'CANCELLED', message: '중단했다 — 받은 파일은 온전히 남는다(같은 버튼으로 이어 받는다).', raw, ext, tail: t } : { ok: false, code: 'TIMEOUT', message: `시간 초과(${FETCH_TIMEOUT_MS / 60_000}분) — 받은 파일은 남는다.`, raw, ext, tail: t }
   return { ok: false, code: 'EXIT', message: `exit ${r.code}`, raw, ext, tail: t }
+}
+
+/** §12 — 원천 폴더 지정·해제. 실행·받기 중에는 거부(도는 자식과 다음 자식이 다른 폴더를 보지 않게). ⛔ 렌더러가 경로를 넘기지 않는다 — main 의 대화상자만. */
+async function setSourceDir(roots: Roots, mode: 'pick' | 'reset'): Promise<SourceDirResult> {
+  const busyNow = (): SourceDirResult | null => (slot !== null ? { ok: false, code: 'BUSY', message: '백테스트 또는 KRX 에서 받기가 실행 중이다 — 끝난 뒤 폴더를 바꾼다.' } : null)
+  const b0 = busyNow()
+  if (b0) return b0
+  let dir: string | null = null
+  if (mode === 'pick') {
+    dir = await deps.pickDir()
+    if (dir === null) return { ok: false, code: 'CANCELLED', message: '폴더를 고르지 않았다 — 바뀐 것 없음.' }
+    const bad = invalidDirReason(dir)
+    if (bad) return { ok: false, code: 'BAD_DIR', message: bad }
+    const b1 = busyNow() // 대화상자가 떠 있는 동안 실행이 시작됐을 수 있다
+    if (b1) return b1
+  }
+  try {
+    writePickedDir(roots.data, dir)
+  } catch (e) {
+    return { ok: false, code: 'WRITE_FAILED', message: `설정 저장 실패 (${e instanceof Error ? e.message : String(e)})` }
+  }
+  lastDir = null // 장부 위치는 다음 커버리지가 다시 알려 준다
+  return { ok: true, sourceDir: resolveSourceDir(roots.data, envText(roots.data)) }
 }
 
 function cancel(): { cancelled: boolean } {
@@ -722,7 +764,7 @@ export function registerBacktest(roots: Roots): void {
   ipcMain.handle('backtest:options', () => optionsOf(roots))
   ipcMain.handle('backtest:status', (): StatusResult => {
     const memory = memoryInfo()
-    return { memory, busy: busyState(), ...noticeOf(daemonRunning(roots.data), memory), ledger: readLedger(lastDir) }
+    return { sourceDir: resolveSourceDir(roots.data, envText(roots.data)), memory, busy: busyState(), ...noticeOf(daemonRunning(roots.data), memory), ledger: readLedger(lastDir) }
   })
   ipcMain.handle('backtest:coverage', (_e, a: { from?: unknown; to?: unknown }) => {
     if (!a || typeof a.from !== 'string' || typeof a.to !== 'string' || !ISO_DATE.test(a.from) || !ISO_DATE.test(a.to)) return { ok: false, code: 'BAD_INPUT', message: '기간 형식 오류' }
@@ -731,6 +773,8 @@ export function registerBacktest(roots: Roots): void {
   ipcMain.handle('backtest:run', (_e, a: unknown) => runBacktest(roots, a))
   ipcMain.handle('backtest:fetch', (_e, a: unknown) => fetchSource(roots, a))
   ipcMain.handle('backtest:cancel', () => cancel())
+  ipcMain.handle('backtest:pick-source-dir', () => setSourceDir(roots, 'pick'))
+  ipcMain.handle('backtest:reset-source-dir', () => setSourceDir(roots, 'reset'))
   ipcMain.handle('backtest:list', () => listRuns(roots))
   ipcMain.handle('backtest:detail', (_e, a: unknown) => detail(roots, a))
   ipcMain.handle('backtest:send-pending', () => sendPending(roots))
@@ -738,7 +782,7 @@ export function registerBacktest(roots: Roots): void {
 
 /** 테스트 전용 내부 진입점(렌더러 없이 단위 호출 · DU-2 완료 조건 ①). ⛔ 매매 경로에서 쓰지 마라. */
 export const __test = {
-  runBacktest, fetchSource, cancel, listRuns, detail, sendPending, optionsOf, runCoverage, deps,
+  runBacktest, fetchSource, cancel, listRuns, detail, sendPending, optionsOf, runCoverage, setSourceDir, deps,
   ensureRunner,
   resetRunner: () => {
     runnerCache = null
