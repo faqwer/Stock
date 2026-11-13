@@ -143,7 +143,31 @@ function fetchPlain(done: { ok: number; failed: number; calls: number; stopped: 
   return `${name}: 성공 ${group(done.ok)} · 실패 ${group(done.failed)} · 호출 ${group(done.calls)}건${stop}${done.remaining > 0 ? ` · 남은 ${group(done.remaining)}건` : ''}`
 }
 
-type Msg = { tone: 'info' | 'warn' | 'bad'; text: string; tail?: string[] }
+/** 안내·오류가 뜨는 구역 — 원인 가까이에 보인다(원천 = 폴더·KRX 받기 · 실행 = 백테스트 · 결과 = 미전송 보내기). */
+type MsgWhere = 'source' | 'run' | 'list'
+type Msg = { tone: 'info' | 'warn' | 'bad'; text: string; tail?: string[]; where: MsgWhere }
+
+function MsgBox({ msg, where }: { msg: Msg | null; where: MsgWhere }) {
+  if (!msg || msg.where !== where) return null
+  return (
+    <div className={msg.tone === 'bad' ? css.bad : msg.tone === 'warn' ? css.warn : css.info} role="status">
+      {msg.text}
+      {msg.tail && msg.tail.length > 0 && <pre className={css.tail}>{msg.tail.join('\n')}</pre>}
+    </div>
+  )
+}
+
+/** 구역 머리 — 사용 흐름 번호(①~④)를 글자로 보인다. */
+function CardHead({ step, title, note, children }: { step?: string; title: string; note?: string; children?: React.ReactNode }) {
+  return (
+    <div className={css.cardHead}>
+      {step && <span className={css.step} aria-hidden="true">{step}</span>}
+      <h3 className={css.cardTitle}>{title}</h3>
+      {note && <span className={css.cardNote}>{note}</span>}
+      {children && <span className={css.cardActions}>{children}</span>}
+    </div>
+  )
+}
 
 /** preload 가 옛 빌드라 `window.backtest` 가 없으면 크래시 대신 안내 1줄(렌더러 ErrorBoundary 0 — 탭 하나가 START 화면을 죽이지 않게). */
 export default function BacktestView() {
@@ -174,6 +198,7 @@ function BacktestPanel() {
   /** §12 — 원천 폴더를 바꾸면 올려 커버리지를 다시 읽는다. */
   const [dirTick, setDirTick] = useState(0)
   const alive = useRef(true)
+  const detailId = useId()
   useEffect(() => () => { alive.current = false }, [])
 
   const busy: BtBusy | null = status?.busy ?? opts?.busy ?? null
@@ -243,15 +268,15 @@ function BacktestPanel() {
         // 차단이 아니라 확인 — 수치를 보이고 사용자가 고른다(§11 M-3)
         setLowMem({ message: r.message, memory: r.memory ?? null })
       } else if (!r.ok) {
-        const hint = r.code === 'BT_MISSING' ? ' (아래 [KRX 에서 받기] 로 채운 뒤 다시 실행)' : ''
-        setMsg({ tone: r.code === 'CANCELLED' ? 'info' : 'bad', text: `${r.message}${hint}`, tail: r.tail })
+        const hint = r.code === 'BT_MISSING' ? ' (① 원천 구역의 [KRX 에서 받기] 로 채운 뒤 다시 실행)' : ''
+        setMsg({ tone: r.code === 'CANCELLED' ? 'info' : 'bad', text: `${r.message}${hint}`, tail: r.tail, where: 'run' })
       } else {
         const sent = r.store.status === 'SENT'
-        setMsg({ tone: sent ? 'info' : 'warn', text: sent ? `실행 완료 — 결과를 Supabase 에 저장했다.` : `실행 완료 — 로컬에 저장했다. ${storeText(r.store)}` })
+        setMsg({ tone: sent ? 'info' : 'warn', text: sent ? `실행 완료 — 결과를 Supabase 에 저장했다.` : `실행 완료 — 로컬에 저장했다. ${storeText(r.store)}`, where: 'run' })
         setSelected({ runId: r.runId, source: sent ? 'remote' : 'local' })
       }
     } catch (e) {
-      setMsg({ tone: 'bad', text: String((e as Error)?.message ?? e) })
+      setMsg({ tone: 'bad', text: String((e as Error)?.message ?? e), where: 'run' })
     } finally {
       if (alive.current) { setPending(null); refreshList() }
     }
@@ -262,9 +287,9 @@ function BacktestPanel() {
     try {
       const r = await api.fillSource(from, to)
       const parts = [fetchPlain(r.raw, 'raw'), fetchPlain(r.ext, 'raw-ext')].filter(Boolean).join(' / ')
-      setMsg(r.ok ? { tone: 'info', text: `KRX 에서 받기 끝 — ${parts || '받은 파일 없음'}` } : { tone: r.code === 'CANCELLED' ? 'info' : 'bad', text: `${r.message}${parts ? ` (${parts})` : ''}`, tail: r.tail })
+      setMsg(r.ok ? { tone: 'info', text: `KRX 에서 받기 끝 — ${parts || '받은 파일 없음'}`, where: 'source' } : { tone: r.code === 'CANCELLED' ? 'info' : 'bad', text: `${r.message}${parts ? ` (${parts})` : ''}`, tail: r.tail, where: 'source' })
     } catch (e) {
-      setMsg({ tone: 'bad', text: String((e as Error)?.message ?? e) })
+      setMsg({ tone: 'bad', text: String((e as Error)?.message ?? e), where: 'source' })
     } finally {
       if (alive.current) setPending(null)
     }
@@ -275,10 +300,10 @@ function BacktestPanel() {
     try {
       const r = await api.sendPending()
       setMsg(r.stoppedAt
-        ? { tone: 'warn', text: `미전송 ${r.total}건 중 ${r.sent}건 보냄 — ${storeText(r.stoppedAt)}` }
-        : { tone: 'info', text: `미전송 ${r.sent}건을 보냈다.` })
+        ? { tone: 'warn', text: `미전송 ${r.total}건 중 ${r.sent}건 보냄 — ${storeText(r.stoppedAt)}`, where: 'list' }
+        : { tone: 'info', text: `미전송 ${r.sent}건을 보냈다.`, where: 'list' })
     } catch (e) {
-      setMsg({ tone: 'bad', text: String((e as Error)?.message ?? e) })
+      setMsg({ tone: 'bad', text: String((e as Error)?.message ?? e), where: 'list' })
     } finally {
       if (alive.current) { setSending(false); refreshList() }
     }
@@ -306,23 +331,31 @@ function BacktestPanel() {
       const r = mode === 'pick' ? await api.pickSourceDir() : await api.resetSourceDir()
       if (!alive.current) return
       if (r.ok) { setMsg(null); setCov(null); setDirTick((n) => n + 1) }
-      else if (r.code !== 'CANCELLED') setMsg({ tone: 'bad', text: r.message })
+      else if (r.code !== 'CANCELLED') setMsg({ tone: 'bad', text: r.message, where: 'source' })
     } catch (e: unknown) {
-      if (alive.current) setMsg({ tone: 'bad', text: `원천 폴더 변경 실패 — ${String((e as Error)?.message ?? e)}` })
+      if (alive.current) setMsg({ tone: 'bad', text: `원천 폴더 변경 실패 — ${String((e as Error)?.message ?? e)}`, where: 'source' })
     }
   }
 
+  // 누적 결과 행 = 상세 열기·닫기(같은 행을 다시 누르면 닫는다) · 행 안의 버튼·링크 클릭은 행으로 번지지 않는다
+  const toggleRow = (runId: string, source: 'remote' | 'local') => {
+    const closing = selected?.runId === runId
+    setSelected(closing ? null : { runId, source })
+    if (!closing) requestAnimationFrame(() => document.getElementById(detailId)?.scrollIntoView({ block: 'nearest' }))
+  }
+  const fromInner = (e: React.SyntheticEvent) => (e.target as HTMLElement).closest('button, a, input, select, textarea') !== null
+
   return (
     <section className={css.panel}>
-      <div>
+      <header className={css.head}>
         <h2 className={css.title}>백테스트</h2>
         <p className={css.lead}>국면별 전략 조합을 임시로 골라 과거 원천으로 두 번(보수·낙관) 돌려 본다. 운영 설정은 바뀌지 않고 주문도 나가지 않는다.</p>
-      </div>
+      </header>
 
-      {/* 한계·면책 — 접지 않는다(R7-5) */}
+      {/* 한계·면책 — 접지 않는다(R7-5) · 넓은 창에서는 2단으로 접혀 덜 차지한다 */}
       <div className={css.limits} role="note">
         <strong>읽는 법과 한계</strong>
-        <ul>
+        <ul className={css.limitList}>
           <li>보수 = 같은 봉에서 손절을 먼저 보고 장중 저가를 동시에 가정 · 낙관 = 종가 판정. 실제 결과는 대개 두 값 사이다. 두 값의 폭이 곧 불확실성이다.</li>
           <li>재현하지 못하는 것: 공시 배제 · 재무 D · 종목 상태 · 슬리피지 · 현금배당 · KOSPI100 캐시 풀 · 분봉이 없는 구간의 장중 순서.</li>
           <li>업종은 현재 마스터를 과거에 적용한다(L1 은 낙관 쪽으로 기울 수 있다).</li>
@@ -330,135 +363,155 @@ function BacktestPanel() {
         </ul>
       </div>
 
-      {notice && <p className={css.info}>{notice}</p>}
       {optsErr && <p className={css.bad}>옵션을 읽지 못했다 — {optsErr}</p>}
       {!opts && !optsErr && <p className={css.note}>불러오는 중…</p>}
       {noOps && <p className={css.bad}>운영 설정을 읽지 못해 실행할 수 없다(국면 매핑 판독 실패) — 전략 관리 탭을 확인한다.</p>}
 
-      {/* 머리: 원천·결측·저장소 */}
-      <div className={css.section}>
-        <h3 className={css.sectionTitle}>원천과 저장소</h3>
-        <dl className={css.kv}>
-          <dt>원천 폴더</dt>
-          <dd>
-            <span className={css.mono}>{cov?.coverage.dir ?? sourceDir?.dir ?? NO_DATA}</span>
-            {sourceDir && <span className={sourceDir.missing ? css.warnText : css.note}> ({sourceDir.text})</span>}
-            {canPickDir && (
-              <span className={css.row}>
-                <button type="button" disabled={working} onClick={() => void changeDir('pick')}>폴더 변경</button>
-                <button type="button" disabled={working || sourceDir?.origin !== 'picked'} onClick={() => void changeDir('reset')}>기본값으로</button>
-              </span>
-            )}
-            {opts?.sourceNotice && <span className={css.note}>{opts.sourceNotice}</span>}
-          </dd>
-          <dt>원천 범위</dt>
-          <dd>{cov ? <>raw {cov.coverage.sourceRange.raw[0] ?? NO_DATA} ~ {cov.coverage.sourceRange.raw[1] ?? NO_DATA} · raw-ext {cov.coverage.sourceRange.rawExt[0] ?? NO_DATA} ~ {cov.coverage.sourceRange.rawExt[1] ?? NO_DATA}</> : (covErr ?? NO_DATA)}</dd>
-          <dt>빠진 날</dt>
-          <dd>{cov ? (missingTotal === 0 ? `없음 (${cov.coverage.range[0]} ~ ${cov.coverage.checkedTo} 확인)` : <span className={css.warnText}>raw {cov.coverage.raw.count}일{cov.coverage.raw.first ? ` (${cov.coverage.raw.first} ~ ${cov.coverage.raw.last})` : ''} · raw-ext {cov.coverage.ext.count}일{cov.coverage.ext.first ? ` (${cov.coverage.ext.first} ~ ${cov.coverage.ext.last})` : ''} — 이 상태로는 실행할 수 없다</span>) : NO_DATA}</dd>
-          <dt>결과 저장소</dt>
-          <dd>{list ? storeText(list.remote) : (listErr ?? NO_DATA)}</dd>
-          <dt>메모리</dt>
-          <dd>{memory?.text ?? NO_DATA}</dd>
-        </dl>
-      </div>
+      <div className={css.layout}>
+        {/* ① 원천 — 폴더·범위·빠진 날·저장소·메모리·KRX 몫 + 받기 */}
+        <div className={`${css.card} ${css.side}`}>
+          <CardHead step="1" title="원천 상태" note="실행 전에 빠진 날이 없는지 본다" />
+          <dl className={css.kv}>
+            <dt>원천 폴더</dt>
+            <dd>
+              <span className={css.mono}>{cov?.coverage.dir ?? sourceDir?.dir ?? NO_DATA}</span>
+              {sourceDir && <span className={sourceDir.missing ? css.warnText : css.note}> ({sourceDir.text})</span>}
+              {canPickDir && (
+                <span className={css.btnRow}>
+                  <button type="button" className={css.small} disabled={working} onClick={() => void changeDir('pick')}>폴더 변경</button>
+                  <button type="button" className={css.small} disabled={working || sourceDir?.origin !== 'picked'} onClick={() => void changeDir('reset')}>기본값으로</button>
+                </span>
+              )}
+              {opts?.sourceNotice && <span className={`${css.note} ${css.block}`}>{opts.sourceNotice}</span>}
+            </dd>
+            <dt>원천 범위</dt>
+            <dd>{cov ? <span className={css.monoList}><span>raw {cov.coverage.sourceRange.raw[0] ?? NO_DATA} ~ {cov.coverage.sourceRange.raw[1] ?? NO_DATA}</span><span>raw-ext {cov.coverage.sourceRange.rawExt[0] ?? NO_DATA} ~ {cov.coverage.sourceRange.rawExt[1] ?? NO_DATA}</span></span> : (covErr ?? NO_DATA)}</dd>
+            <dt>빠진 날</dt>
+            <dd>{cov ? (missingTotal === 0 ? `없음 (${cov.coverage.range[0]} ~ ${cov.coverage.checkedTo} 확인)` : <span className={css.warnText}>raw {cov.coverage.raw.count}일{cov.coverage.raw.first ? ` (${cov.coverage.raw.first} ~ ${cov.coverage.raw.last})` : ''} · raw-ext {cov.coverage.ext.count}일{cov.coverage.ext.first ? ` (${cov.coverage.ext.first} ~ ${cov.coverage.ext.last})` : ''} — 이 상태로는 실행할 수 없다</span>) : NO_DATA}</dd>
+            <dt>결과 저장소</dt>
+            <dd>{list ? storeText(list.remote) : (listErr ?? NO_DATA)}</dd>
+            <dt>메모리</dt>
+            <dd>{memory?.text ?? NO_DATA}</dd>
+            {ledger && <><dt>KRX 호출</dt><dd>오늘({ledger.date}) {budget?.text ?? `KRX 호출 장부 ${group(ledger.calls)}건`}</dd></>}
+          </dl>
 
-      {/* 입력 */}
-      <div className={css.section}>
-        <h3 className={css.sectionTitle}>입력 <span className={css.sectionNote}>기본값 = 현재 운영 매핑 · 여기서 고른 값은 이 탭의 실행에만 쓰인다</span></h3>
-        {mapping && opts ? (
-          <div className={css.pickers}>
-            {CELLS.map(({ cell, label }) => (
-              <CellPicker key={cell} label={label} cands={opts.candidates?.[cell] ?? []} value={mapping[cell] ?? []} disabled={working}
-                onChange={(v) => setMapping({ ...mapping, [cell]: v })} />
-            ))}
+          <div className={css.btnRow}>
+            <button type="button" className={missingTotal ? css.attn : ''} disabled={working || !cov || missingTotal === 0 || !opts?.krxKeySet} onClick={() => setConfirm(true)}>KRX 에서 받기</button>
+            {cov && missingTotal === 0 && <span className={css.note}>빠진 날이 없어 받을 것이 없다.</span>}
           </div>
-        ) : opts && <p className={css.note}>{NO_DATA}</p>}
-        {opts?.opsMapping && mapping && (
-          <button type="button" className={css.linkBtn} disabled={working} onClick={() => setMapping({ ...opts.opsMapping! })}>운영 매핑으로 되돌리기</button>
-        )}
-        <div className={css.row}>
-          <label className={css.field}>시작일
-            <input type="date" value={from} disabled={working} onChange={(e) => { setFrom(e.target.value); setTo('') }} />
-          </label>
-          <label className={css.field}>종료일
-            <input type="date" value={to} disabled={working} onChange={(e) => setTo(e.target.value)} />
-          </label>
-          <div className={css.field} role="radiogroup" aria-label="시작 자금">시작 자금
-            <span className={css.seg}>
-              {(opts?.equities?.length ? opts.equities : [10_000_000, 100_000_000]).map((e) => (
-                <button key={e} type="button" role="radio" aria-checked={equity === e} className={equity === e ? css.segOn : ''} disabled={working} onClick={() => setEquity(e)}>{equityLabel(e)}원</button>
-              ))}
-            </span>
-          </div>
-        </div>
-        {!rangeOk && from && to && <p className={css.warnText}>시작일이 종료일보다 늦다.</p>}
-        {longRange && <p className={css.warnText}>5년을 넘는 기간이다 — 실행은 되지만 오래 걸리고 메모리를 많이 쓴다.</p>}
-        <p className={css.note}>시작 자금은 모의 계산용 가정값이다(실제 계좌와 무관).</p>
+          {opts && !opts.krxKeySet && <p className={css.note}>KRX 인증키가 없어 받을 수 없다 — 설정 탭에서 넣는다.</p>}
 
-        <div className={css.row}>
-          <button type="button" className={css.primary} disabled={!canRun} onClick={() => void run()}>{pending === 'run' ? '실행 중…' : '실행'}</button>
-          <button type="button" disabled={!busy && !pending} onClick={() => { void api.cancel() }}>중단</button>
-          <button type="button" className={missingTotal ? css.attn : ''} disabled={working || !cov || missingTotal === 0 || !opts?.krxKeySet} onClick={() => setConfirm(true)}>KRX 에서 받기</button>
-          {opts && !opts.krxKeySet && <span className={css.note}>KRX 인증키가 없어 받을 수 없다 — 설정 탭에서 넣는다.</span>}
-          {busy && <span className={css.note}>{working && pending === null ? '다른 작업이 실행 중이다 — ' : ''}끝나거나 중단한 뒤 다시 누른다.</span>}
-        </div>
-
-        {lowMem && (
-          <div className={css.confirm} role="alertdialog" aria-label="메모리 여유 부족 확인">
-            <strong>메모리 여유 부족 — 그래도 실행?</strong>
-            <ul>
-              {lowMem.memory && <li>여유 {gbOf(lowMem.memory.freeMB)} / 필요 약 {gbOf(lowMem.memory.needMB)} · 이번 실행 상한 {gbOf(lowMem.memory.limitMB)}</li>}
-              <li>{lowMem.message}</li>
-            </ul>
-            <div className={css.row}>
-              <button type="button" className={css.primary} disabled={working} onClick={() => void run(true)}>그래도 실행</button>
-              <button type="button" onClick={() => setLowMem(null)}>닫기</button>
+          {confirm && cov && (
+            <div className={css.confirm} role="alertdialog" aria-label="원천 받기 확인">
+              <strong>원천 받기 — 시작 전 확인</strong>
+              <ul>
+                <li>누락: raw {cov.estimate.rawDays}일 · raw-ext {cov.estimate.extDays}일 (선택한 기간과 선행 구간 안의 빠진 날만)</li>
+                <li>예상 KRX 호출: {group(cov.estimate.calls)}건 (재시도가 겹치면 최악 {group(cov.estimate.callsWorst)}건)</li>
+                <li>{cov.estimate.budget?.text ?? '오늘 KRX 몫을 확인하지 못했다(장부 없음) — 받는 도중 한도에서 멈춘다'}</li>
+                <li>이번 클릭 {group(cov.estimate.thisClick)}건{cov.estimate.remainingAfter > 0 ? ` · 남은 ${group(cov.estimate.remainingAfter)}건은 다음 클릭(또는 내일)` : ''}</li>
+                <li>중간에 [중단] 할 수 있다 — 받은 파일은 남고, 같은 버튼으로 이어 받는다.</li>
+              </ul>
+              <div className={css.btnRow}>
+                <button type="button" className={css.primary} onClick={doFetch}>받기 시작</button>
+                <button type="button" onClick={() => setConfirm(false)}>닫기</button>
+              </div>
             </div>
-          </div>
-        )}
-
-        {confirm && cov && (
-          <div className={css.confirm} role="alertdialog" aria-label="원천 받기 확인">
-            <strong>원천 받기 — 시작 전 확인</strong>
-            <ul>
-              <li>누락: raw {cov.estimate.rawDays}일 · raw-ext {cov.estimate.extDays}일 (선택한 기간과 선행 구간 안의 빠진 날만)</li>
-              <li>예상 KRX 호출: {group(cov.estimate.calls)}건 (재시도가 겹치면 최악 {group(cov.estimate.callsWorst)}건)</li>
-              <li>{cov.estimate.budget?.text ?? '오늘 KRX 몫을 확인하지 못했다(장부 없음) — 받는 도중 한도에서 멈춘다'}</li>
-              <li>이번 클릭 {group(cov.estimate.thisClick)}건{cov.estimate.remainingAfter > 0 ? ` · 남은 ${group(cov.estimate.remainingAfter)}건은 다음 클릭(또는 내일)` : ''}</li>
-              <li>중간에 [중단] 할 수 있다 — 받은 파일은 남고, 같은 버튼으로 이어 받는다.</li>
-            </ul>
-            <div className={css.row}>
-              <button type="button" className={css.primary} onClick={doFetch}>받기 시작</button>
-              <button type="button" onClick={() => setConfirm(false)}>닫기</button>
-            </div>
-          </div>
-        )}
-
-        {busy && (
-          <div className={css.progress} role="status" aria-live="polite">
-            <strong>{busy.kind === 'run' ? '백테스트 실행 중' : '원천 받는 중'}</strong> · 경과 {elapsed(busy.elapsedMs)}
-            <div className={css.mono}>{busy.lastLine ?? '출력 대기 중…'}</div>
-            {busy.kind === 'run' && memory && <div className={css.note}>지금 여유 {gbOf(memory.freeMB)} · 실행 상한 {gbOf(memory.limitMB)}</div>}
-          </div>
-        )}
-        {ledger && <p className={css.note}>오늘({ledger.date}) {budget?.text ?? `KRX 호출 장부 ${group(ledger.calls)}건`}</p>}
-        {msg && (
-          <div className={msg.tone === 'bad' ? css.bad : msg.tone === 'warn' ? css.warn : css.info} role="status">
-            {msg.text}
-            {msg.tail && msg.tail.length > 0 && <pre className={css.tail}>{msg.tail.join('\n')}</pre>}
-          </div>
-        )}
-      </div>
-
-      {/* 누적 결과 */}
-      <div className={css.section}>
-        <div className={css.headRow}>
-          <h3 className={css.sectionTitle}>누적 결과</h3>
-          {list && list.pendingCount > 0 && (
-            <button type="button" disabled={sending} onClick={sendPending}>{sending ? '보내는 중…' : `미전송 ${list.pendingCount}건 보내기`}</button>
           )}
-          <button type="button" className={css.linkBtn} onClick={refreshList}>새로고침</button>
+          {busy?.kind === 'fetch' && (
+            <div className={css.progress} role="status" aria-live="polite">
+              <strong>원천 받는 중</strong> · 경과 {elapsed(busy.elapsedMs)}
+              <div className={css.mono}>{busy.lastLine ?? '출력 대기 중…'}</div>
+              <div className={css.btnRow}><button type="button" className={css.small} onClick={() => { void api.cancel() }}>중단</button></div>
+            </div>
+          )}
+          <MsgBox msg={msg} where="source" />
         </div>
+
+        <div className={css.main}>
+          {/* ② 입력 — 국면 4칸 · 기간 · 자금 */}
+          <div className={css.card}>
+            <CardHead step="2" title="입력" note="기본값 = 현재 운영 매핑 · 여기서 고른 값은 이 탭의 실행에만 쓰인다" />
+            {opts?.opsMapping && mapping && (
+              <div className={css.btnRow}>
+                <button type="button" className={css.small} disabled={working} onClick={() => setMapping({ ...opts.opsMapping! })}>운영 매핑으로 되돌리기</button>
+              </div>
+            )}
+            {mapping && opts ? (
+              <div className={css.pickers}>
+                {CELLS.map(({ cell, label }) => (
+                  <CellPicker key={cell} label={label} cands={opts.candidates?.[cell] ?? []} value={mapping[cell] ?? []} disabled={working}
+                    onChange={(v) => setMapping({ ...mapping, [cell]: v })} />
+                ))}
+              </div>
+            ) : opts && <p className={css.note}>{NO_DATA}</p>}
+            <div className={css.fields}>
+              <label className={css.field}>시작일
+                <input type="date" value={from} disabled={working} onChange={(e) => { setFrom(e.target.value); setTo('') }} />
+              </label>
+              <label className={css.field}>종료일
+                <input type="date" value={to} disabled={working} onChange={(e) => setTo(e.target.value)} />
+              </label>
+              <div className={css.field} role="radiogroup" aria-label="시작 자금">시작 자금
+                <span className={css.seg}>
+                  {(opts?.equities?.length ? opts.equities : [10_000_000, 100_000_000]).map((e) => (
+                    <button key={e} type="button" role="radio" aria-checked={equity === e} className={equity === e ? css.segOn : ''} disabled={working} onClick={() => setEquity(e)}>{equityLabel(e)}원</button>
+                  ))}
+                </span>
+              </div>
+              <p className={`${css.note} ${css.fieldNote}`}>시작 자금은 모의 계산용 가정값이다(실제 계좌와 무관).</p>
+            </div>
+            {!rangeOk && from && to && <p className={css.warnText}>시작일이 종료일보다 늦다.</p>}
+            {longRange && <p className={css.warnText}>5년을 넘는 기간이다 — 실행은 되지만 오래 걸리고 메모리를 많이 쓴다.</p>}
+          </div>
+
+          {/* ③ 실행 — 주 행동 · 진행 · 확인 · 결과 안내 */}
+          <div className={`${css.card} ${css.runCard}`}>
+            <CardHead step="3" title="실행" />
+            {notice && <p className={css.info}>{notice}</p>}
+            <div className={css.runBar}>
+              <button type="button" className={`${css.primary} ${css.runBtn}`} disabled={!canRun} onClick={() => void run()}>{pending === 'run' ? '실행 중…' : '실행'}</button>
+              <button type="button" disabled={!busy && !pending} onClick={() => { void api.cancel() }}>중단</button>
+              <span className={css.runSummary}>
+                <span className={css.mono}>{from || NO_DATA} ~ {to || NO_DATA}</span> · 시작 자금 {equityLabel(equity)}원 · 보수·낙관 2회
+              </span>
+            </div>
+            {busy && <p className={css.note}>{working && pending === null ? '다른 작업이 실행 중이다 — ' : ''}끝나거나 중단한 뒤 다시 누른다.</p>}
+
+            {lowMem && (
+              <div className={css.confirm} role="alertdialog" aria-label="메모리 여유 부족 확인">
+                <strong>메모리 여유 부족 — 그래도 실행?</strong>
+                <ul>
+                  {lowMem.memory && <li>여유 {gbOf(lowMem.memory.freeMB)} / 필요 약 {gbOf(lowMem.memory.needMB)} · 이번 실행 상한 {gbOf(lowMem.memory.limitMB)}</li>}
+                  <li>{lowMem.message}</li>
+                </ul>
+                <div className={css.btnRow}>
+                  <button type="button" className={css.primary} disabled={working} onClick={() => void run(true)}>그래도 실행</button>
+                  <button type="button" onClick={() => setLowMem(null)}>닫기</button>
+                </div>
+              </div>
+            )}
+
+            {busy?.kind === 'run' && (
+              <div className={css.progress} role="status" aria-live="polite">
+                <strong>백테스트 실행 중</strong> · 경과 {elapsed(busy.elapsedMs)}
+                <div className={css.mono}>{busy.lastLine ?? '출력 대기 중…'}</div>
+                {memory && <div className={css.note}>지금 여유 {gbOf(memory.freeMB)} · 실행 상한 {gbOf(memory.limitMB)}</div>}
+              </div>
+            )}
+            <MsgBox msg={msg} where="run" />
+          </div>
+        </div>
+      </div>
+
+      {/* ④ 누적 결과 — 행 전체가 상세 열기 */}
+      <div className={css.card}>
+        <CardHead step="4" title="누적 결과" note="줄을 누르면 아래에 상세가 열린다">
+          {list && list.pendingCount > 0 && (
+            <button type="button" className={css.small} disabled={sending} onClick={sendPending}>{sending ? '보내는 중…' : `미전송 ${list.pendingCount}건 보내기`}</button>
+          )}
+          <button type="button" className={css.small} onClick={refreshList}>새로고침</button>
+        </CardHead>
+        <MsgBox msg={msg} where="list" />
         {listErr && <p className={css.bad}>목록을 읽지 못했다 — {listErr}</p>}
         {list && list.remote.status !== 'SENT' && <p className={css.warn}>원격 목록을 쓰지 못해 이 PC 의 로컬 결과만 보인다 — {storeText(list.remote)}</p>}
         {list && list.unreadable.length > 0 && <p className={css.warn}>판독 불가 파일 {list.unreadable.length}건: {list.unreadable.join(', ')}</p>}
@@ -466,11 +519,11 @@ function BacktestPanel() {
         {list && items.length === 0 && <p className={css.note}>아직 실행 결과가 없다 — 위에서 실행하면 여기에 쌓인다.</p>}
         {items.length > 0 && (
           <div className={css.tableWrap}>
-            <table className={css.table}>
+            <table className={`${css.table} ${css.results}`}>
               <thead>
                 <tr>
-                  <th>실행(KST)</th><th>PC</th><th>기간</th><th>자금</th><th>전략 조합</th>
-                  <th>보수 총</th><th>보수 MDD</th><th>낙관 총</th><th>낙관 MDD</th><th>노출(보수)</th><th>거래(보수)</th><th>트립일</th><th>상태</th><th>입력</th>
+                  <th aria-label="상세"></th><th>실행(KST)</th><th>PC</th><th>기간</th><th>자금</th><th>전략 조합</th>
+                  <th className={css.num}>보수 총</th><th className={css.num}>보수 MDD</th><th className={css.num}>낙관 총</th><th className={css.num}>낙관 MDD</th><th className={css.num}>노출(보수)</th><th className={css.num}>거래(보수)</th><th className={css.num}>트립일</th><th>상태</th><th>입력</th>
                 </tr>
               </thead>
               <tbody>
@@ -478,12 +531,19 @@ function BacktestPanel() {
                   const r = it.row
                   const on = selected?.runId === it.runId
                   return (
-                    <tr key={it.runId} className={on ? css.rowOn : ''}>
-                      <td><button type="button" className={css.linkBtn} aria-pressed={on} onClick={() => setSelected({ runId: it.runId, source: it.source })}>{kst(r.created_at)}</button></td>
+                    <tr key={it.runId} className={`${css.rowLink} ${on ? css.rowOn : ''}`} tabIndex={0}
+                      aria-selected={on} aria-expanded={on} aria-controls={on ? detailId : undefined}
+                      aria-label={`${kst(r.created_at)} 실행 — ${on ? '상세 닫기' : '상세 열기'}`}
+                      onClick={(e) => { if (!fromInner(e)) toggleRow(it.runId, it.source) }}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); toggleRow(it.runId, it.source) }
+                      }}>
+                      <td className={css.chev} aria-hidden="true">{on ? '▾' : '▸'}</td>
+                      <td className={css.mono}>{kst(r.created_at)}</td>
                       <td>{it.thisPc ? '이 PC' : r.host_id ? `다른 PC ${r.host_id.slice(0, 8)}` : '다른 PC'}</td>
                       <td className={css.mono}>{r.period_from} ~ {r.period_to}</td>
                       <td>{equityLabel(r.start_equity)}</td>
-                      <td>
+                      <td className={css.comboCell}>
                         <span className={css.combo}>{CELLS.map(({ cell, label }) => `${label[0]}:${(r.mapping?.[cell] ?? []).map(nameOf).join('+') || '없음'}`).join(' · ')}</span>
                         <span className={`${css.tag} ${r.virtual ? css.tagWarn : ''}`}>{r.virtual ? '가상' : '운영과 같음'}</span>
                       </td>
@@ -510,7 +570,7 @@ function BacktestPanel() {
         <p className={css.note}>수치는 보수/낙관 두 값이 항상 함께 나온다 — 한쪽만 읽지 않는다. 같은 입력 열이 같은 실행끼리는 결과가 같아야 한다.</p>
       </div>
 
-      {selected && <Detail sel={selected} detail={detail} nameOf={nameOf} />}
+      {selected && <Detail id={detailId} sel={selected} detail={detail} nameOf={nameOf} />}
     </section>
   )
 }
@@ -527,8 +587,8 @@ function CompareTable({ title, rows }: { title: string; rows: DRow[] }) {
     <div className={css.detailBlock}>
       <h4 className={css.detailTitle}>{title}</h4>
       <div className={css.tableWrap}>
-        <table className={css.table}>
-          <thead><tr><th>항목</th><th>보수</th><th>낙관</th></tr></thead>
+        <table className={`${css.table} ${css.compare}`}>
+          <thead><tr><th>항목</th><th className={css.num}>보수</th><th className={css.num}>낙관</th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.label}>
@@ -566,15 +626,16 @@ const statStr: Fmt = (v) => {
   return `${group(n)}건${win !== null ? ` · 승률 ${(win * 100).toFixed(0)}%` : ''}${mean !== null ? ` · 평균 ${pct(mean)}` : ''}`
 }
 
-function Detail({ sel, detail, nameOf }: { sel: { runId: string; source: string }; detail: BtDetailResult | null; nameOf: (k: string) => string }) {
-  const head = <h3 className={css.sectionTitle}>실행 상세 <span className={css.sectionNote}>{sel.runId} · {sel.source === 'remote' ? 'Supabase' : '로컬 파일'}</span></h3>
-  if (!detail) return <div className={css.section}>{head}<p className={css.note}>불러오는 중…</p></div>
-  if (!detail.ok) return <div className={css.section}>{head}<p className={css.bad}>상세를 읽지 못했다 — {detail.message}</p></div>
+function Detail({ id, sel, detail, nameOf }: { id: string; sel: { runId: string; source: string }; detail: BtDetailResult | null; nameOf: (k: string) => string }) {
+  const head = <CardHead title="실행 상세" note={`${sel.runId} · ${sel.source === 'remote' ? 'Supabase' : '로컬 파일'}`} />
+  const wrap = (body: React.ReactNode) => <div id={id} className={css.card}>{head}{body}</div>
+  if (!detail) return wrap(<p className={css.note}>불러오는 중…</p>)
+  if (!detail.ok) return wrap(<p className={css.bad}>상세를 읽지 못했다 — {detail.message}</p>)
   const s = isObj(detail.summary) ? detail.summary : null
   const runs = s && isObj(s.runs) ? s.runs : null
   const c = runs && isObj(runs['보수']) ? runs['보수'] : null
   const o = runs && isObj(runs['낙관']) ? runs['낙관'] : null
-  if (!s || (!c && !o)) return <div className={css.section}>{head}<p className={css.warn}>요약 형식을 읽을 수 없다 — {NO_DATA}</p></div>
+  if (!s || (!c && !o)) return wrap(<p className={css.warn}>요약 형식을 읽을 수 없다 — {NO_DATA}</p>)
   const g = (r: Record<string, unknown> | null, ...path: string[]): unknown => path.reduce<unknown>((x, k) => (isObj(x) ? x[k] : null), r)
   const expo = (r: Record<string, unknown> | null, k: string): unknown => (r && isObj(r.exposure) ? r.exposure[k] : k === 'all' ? r?.exposure : null)
   const pctNoSign: Fmt = (v) => pct(v, false)
@@ -608,35 +669,38 @@ function Detail({ sel, detail, nameOf }: { sel: { runId: string; source: string 
   const st = isObj(s.settings) ? s.settings : null
   const values = st && isObj(st.values) ? st.values : null
 
-  return (
-    <div className={css.section}>
-      {head}
+  return wrap(
+    <>
       <p className={css.note}>기간 {Array.isArray(s.period) ? `${String(s.period[0])} ~ ${String(s.period[1])}` : NO_DATA} · 시작 자금 {asNum(s.startEquity) !== null ? `${equityLabel(s.startEquity as number)}원(모의 가정)` : NO_DATA} · 설정 {st && st.virtual === true ? '가상(탭에서 고른 조합)' : '운영과 같음'}{s.driftWarning === true ? ' · drift 경고' : ''}</p>
-      <CompareTable title="요약" rows={summary} />
-      <CompareTable title="몫별" rows={bucketRows} />
-      <CompareTable title="연도별 수익률" rows={yearRows} />
-      <CompareTable title="국면별 (일수 · 수익률)" rows={regimeRows} />
-      <CompareTable title="전략별 거래" rows={stratRows} />
-      <CompareTable title="청산 사유" rows={exitRows} />
-      <CompareTable title="일일 손실 한도 · DE · 월간 재조정 · L1" rows={extra} />
-      {(trips(c).length > 0 || trips(o).length > 0) && (
-        <div className={css.detailBlock}>
-          <h4 className={css.detailTitle}>일일 손실 한도 트립</h4>
-          {([['보수', c], ['낙관', o]] as const).map(([name, r]) => (
-            <div key={name} className={css.tableWrap}>
-              <table className={css.table}>
-                <caption className={css.caption}>{name} — {trips(r).length}건</caption>
-                <thead><tr><th>일자</th><th>단계</th><th>지표</th><th>한도</th></tr></thead>
-                <tbody>
-                  {trips(r).map((t, i) => (
-                    <tr key={i}><td className={css.mono}>{typeof t.day === 'string' ? t.day : NO_DATA}</td><td>{typeof t.stage === 'string' ? t.stage : NO_DATA}</td><td className={css.num}><Cell v={t.metric} fmt={(v) => plain(v, 2)} colored={false} /></td><td className={css.num}><Cell v={t.limit} fmt={(v) => plain(v, 2)} colored={false} /></td></tr>
-                  ))}
-                </tbody>
-              </table>
+      <div className={css.detailGrid}>
+        <CompareTable title="요약" rows={summary} />
+        <CompareTable title="몫별" rows={bucketRows} />
+        <CompareTable title="연도별 수익률" rows={yearRows} />
+        <CompareTable title="국면별 (일수 · 수익률)" rows={regimeRows} />
+        <CompareTable title="전략별 거래" rows={stratRows} />
+        <CompareTable title="청산 사유" rows={exitRows} />
+        <CompareTable title="일일 손실 한도 · DE · 월간 재조정 · L1" rows={extra} />
+        {(trips(c).length > 0 || trips(o).length > 0) && (
+          <div className={`${css.detailBlock} ${css.wide}`}>
+            <h4 className={css.detailTitle}>일일 손실 한도 트립</h4>
+            <div className={css.pair}>
+              {([['보수', c], ['낙관', o]] as const).map(([name, r]) => (
+                <div key={name} className={css.tableWrap}>
+                  <table className={css.table}>
+                    <caption className={css.caption}>{name} — {trips(r).length}건</caption>
+                    <thead><tr><th>일자</th><th>단계</th><th className={css.num}>지표</th><th className={css.num}>한도</th></tr></thead>
+                    <tbody>
+                      {trips(r).map((t, i) => (
+                        <tr key={i}><td className={css.mono}>{typeof t.day === 'string' ? t.day : NO_DATA}</td><td>{typeof t.stage === 'string' ? t.stage : NO_DATA}</td><td className={css.num}><Cell v={t.metric} fmt={(v) => plain(v, 2)} colored={false} /></td><td className={css.num}><Cell v={t.limit} fmt={(v) => plain(v, 2)} colored={false} /></td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
       {values && Object.keys(values).length > 0 && (
         <details className={css.detailBlock}>
           <summary className={css.detailTitle}>실행에 쓴 설정 값</summary>
@@ -645,6 +709,6 @@ function Detail({ sel, detail, nameOf }: { sel: { runId: string; source: string 
           </dl>
         </details>
       )}
-    </div>
+    </>,
   )
 }
