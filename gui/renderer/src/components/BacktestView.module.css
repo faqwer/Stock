@@ -51,7 +51,8 @@
 .pickers { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0.75rem; }
 .picker { border: 1px solid var(--color-border); border-radius: var(--radius-box); padding: 0.6rem 0.75rem; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 0.4rem; }
 .pickerLabel { font-size: 0.8rem; font-weight: 700; color: var(--color-text-primary); padding: 0 0.3rem; }
-.chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+/* 국면 칸 안의 전략은 세로로 한 줄에 하나(2026-11-13 사용자 요청) */
+.chips { display: flex; flex-direction: column; align-items: flex-start; gap: 0.35rem; }
 .chipWrap { display: inline-flex; align-items: stretch; border: 1px solid var(--color-border-strong); border-radius: var(--radius-pill); overflow: hidden; background: var(--color-surface-raised); }
 .chipOn { border-color: var(--color-accent); background: var(--color-accent-soft-bg); }
 .chip { border: 0; background: transparent; color: var(--color-text-secondary); font-size: 0.78rem; padding: 0.25rem 0.65rem; cursor: pointer; }
@@ -64,11 +65,12 @@
 .field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.78rem; color: var(--color-text-muted); }
 .field input[type='date'] { font: inherit; font-family: var(--font-mono); color: var(--color-text-primary); background: var(--color-surface-raised); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); padding: 0.3rem 0.5rem; }
 .seg { display: inline-flex; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); overflow: hidden; }
-.seg button { border: 0; border-radius: 0; background: var(--color-surface-raised); }
-.seg button + button { border-left: 1px solid var(--color-border); }
-.seg .segOn { background: var(--color-accent); color: var(--color-solid-fg); font-weight: 700; }
+.panel .seg button { border: 0; border-radius: 0; background: var(--color-surface-raised); }
+.panel .seg button + button { border-left: 1px solid var(--color-border); }
+.panel .seg .segOn { background: var(--color-accent); color: var(--color-solid-fg); font-weight: 700; }
 
-.panel button:not(.chip):not(.up2):not(.linkBtn) {
+/* :where 로 특이도를 (0,1,1) 로 낮춘다 — :not() 3개가 (0,4,1) 이라 .segOn·.primary·.attn 을 덮어 선택·강조 표시가 보이지 않았다 */
+.panel button:where(:not(.chip):not(.up2):not(.linkBtn)) {
   font: inherit; font-size: 0.8rem; color: var(--color-text-primary); background: var(--color-surface-raised);
   border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); padding: 0.4rem 0.9rem; cursor: pointer;
 }
