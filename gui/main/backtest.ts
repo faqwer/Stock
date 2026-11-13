@@ -282,8 +282,9 @@ export const MEM = {
   CAP_RATIO: 0.75,
   /** Electron 내장 Node 의 힙 상한(포인터 압축 · U-1 실측) — 폴백 실행기는 이 값을 넘길 수 없다. */
   ELECTRON_CAP_MB: 4096,
-  /** 필요 추정 — 클라우드 10년 실행 최대 RSS 4.0GB(U-1). 요약 `runtime.peakRssMB` 실측이 쌓이면 고친다. */
-  NEED_MB: 4096,
+  /** 필요 추정 — company_pc 실측 2026-11-13: L1 포함 · 2024-01-02~2026-11-06 · 1억 실행의 최대 RSS 5.7GB(일반 Node) + 여유.
+   *  (옛 값 4096 은 L1 없는 시드 10년 실행 4.0GB 였다.) 요약 `runtime.peakRssMB` 실측이 쌓이면 다시 고친다. */
+  NEED_MB: 6144,
   /** 실행 중 자동 중단 바닥 · 연속 횟수 · 주기(순간 요동 방지 = 2초 × 3회 연속). */
   ABORT_FREE_MB: 500,
   ABORT_STREAK: 3,

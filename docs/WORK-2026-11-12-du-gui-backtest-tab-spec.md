@@ -335,7 +335,7 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 |---|---|
 | M-1 실행기 | `--single` 러너는 PATH 의 **일반 Node**(`spawnSync('node', ['-p', …execPath·버전])` · 셸 없음 · 5초 · GUI 세션 1회 캐시 — Windows 는 libuv 가 `node.exe` 를 찾는다)가 **절대경로 + 메이저 ≥ 20** 이면 그 경로로 띄운다. 탐색 실패·버전 미달 = Electron 내장 Node(`process.execPath` + `ELECTRON_RUN_AS_NODE` · 힙 4,096MB)로 폴백하고 `memory.runner = 'electron'`·문구에 그 사실. 최소 20 = Electron 33 내장 Node(20.18)와 같은 줄(리포에 `engines` 선언 없음 — 러너가 검증된 가장 낮은 런타임). 인자·env 는 실행기와 무관하게 **한 벌**(자격 빈 값 · env 파일 인자 없음 · G-DU3·G-DU11). `--coverage`·재수집 자식은 그대로(Electron 내장) |
 | M-2 상한 | `--max-old-space-size` = clamp(여유 − **예비 2,048MB**, **하한 2,048MB**, **총 메모리 × 0.75**) · 폴백이면 min(…, **4,096**). 여유 = `os.freemem()` |
-| M-3 확인 | 여유 − 예비 < 하한 **또는** 여유 < **필요 추정 4,096MB** 이면 `run` 이 실행하지 않고 `ok:false` + `code:'LOW_MEMORY'` + `memory`(수치) → 렌더러 확인 창("여유 X GB / 필요 약 Y GB — 그래도 실행?") → `force:true` 재호출. 지금 상수에서는 예비 + 하한 = 필요 추정이라 두 조건의 경계가 같다(상수가 갈리면 갈린다 — 게이트가 식을 잰다) |
+| M-3 확인 | 여유 − 예비 < 하한 **또는** 여유 < **필요 추정 6,144MB** 이면 `run` 이 실행하지 않고 `ok:false` + `code:'LOW_MEMORY'` + `memory`(수치) → 렌더러 확인 창("여유 X GB / 필요 약 Y GB — 그래도 실행?") → `force:true` 재호출. 지금 상수에서는 예비 + 하한 = 필요 추정이라 두 조건의 경계가 같다(상수가 갈리면 갈린다 — 게이트가 식을 잰다) |
 | M-4 자동 중단 | 실행 중 **2초**마다 `os.freemem()` · **500MB 미만이 연속 3회**(약 6초 · 회복 1회면 0부터)면 기존 취소 경로(`AbortSignal`)로 자식 종료 → `ok:false` + `code:'MEMORY_ABORT'` + 그때 여유. 타이머는 성공·실패·취소·예외 모두 `finally` 의 `clearInterval` + `unref`. 재수집에는 걸지 않는다 |
 | M-5 표시 | `options()`·`status()` 에 `memory: { freeMB, totalMB, limitMB, runner, nodeVersion, low, needMB, text }`(`text` = main 원천 문구 *"여유 X GB → 이번 실행 상한 Y GB(일반 Node v / 내장 Node — 상한 4.0GB)"*). 실행 중 `limitMB` = 그 실행에 쓴 값 · 진행 줄에 현재 여유. 렌더러는 `memory` 부재(옛 main)에도 "데이터 없음" 으로 렌더 |
 | M-6 기록 | 요약(·`backtest_runs.summary` jsonb · 0037 무변경)에 `runtime: { runner, limitMB(= V8 `heap_size_limit` 실제값), peakRssMB(= `process.resourceUsage().maxRSS` KB ÷ 1024) }` — 필요 추정을 실측으로 고쳐 가는 재료 |
@@ -348,6 +348,7 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 **실측 (☁ Linux · 2026-11-12):** ⓐ GUI 경로와 같은 인자·env(`runnerArgs`·`runnerEnv`·`memoryInfo`)로 시드 state 3년(2024-01-02~2026-11-02) `--single` → 여유 15.1GB · 총 15.7GB → 상한 12,064MB(총 × 75% 쪽) · 일반 Node 22.22.0 → exit 0 · `BT_RESULT` · 요약 `runtime = {"runner":"node","limitMB":12112,"peakRssMB":1625}` — **일반 Node 에서 인자가 실제로 먹는다**(Electron 내장은 4,096 고정 — U-1). ⚠️ 이 실행 뒤 세션 환경이 초기화돼 원천(`cache/l-backtest/`)이 사라졌다 — 재적용한 최종 코드로는 전체 실행을 다시 못 쟀고(같은 변경 내용), ⓑ 최종 코드의 `runnerArgs` 첫 인자로 일반 Node 를 띄워 `heap_size_limit` 이 인자를 따르는 것만 다시 확인했다.
 
 **🖥 PC 실측 필요:** ① Windows `os.freemem()` 이 작업 관리자 "사용 가능" 과 맞는가 ② `node.exe` 탐색 — 설치본 GUI 의 PATH 에서 일반 Node 를 찾는가(시작 메뉴로 띄운 GUI 의 PATH 는 셸과 다를 수 있다 · 못 찾으면 내장 4GB 폴백이 정상 동작) ③ Windows `peakRssMB` 가 작업 관리자 최대 작업 집합과 맞는가 ④ L1 포함 실행의 `peakRssMB`(U-2) — 필요 추정 4,096 을 고칠 근거 ⑤ 최종 코드로 `--single` 1회(요약 `runtime` 확인).
+**🖥 PC 실측 결과 (company_pc · 2026-11-13 · 사용자):** 일반 Node 20.19.6 탐색 ✅ · 여유 16.7GB → 상한 14.7GB 표시 ✅ · L1 포함 운영 조합 · 2024-01-02 ~ 2026-11-06 · 1억 실행의 `runtime` = 최대 RSS **5.7GB** · 상한 14.3GB · 일반 Node → **필요 추정 4,096 → 6,144MB 로 올렸다**(옛 값은 L1 없는 시드 실행 4.0GB). ⚠️ 내장 Node 폴백(상한 4GB)에서는 L1 포함 실행이 메모리 부족으로 끝날 수 있다 — 이제 폴백이면 항상 실행 전 확인이 뜬다. · "KRX 에서 받기" 실수집 ✅(1일 삭제 → 1건 받기 · 장부 0→1 · 남은 몫 9,195→9,194) · 두 PC 누적 표(다른 PC 표시) ✅ · 끌어서 순서·폴더 지정·결과 줄 클릭 ✅.
 
 ## 12. 원천 폴더 지정 · KRX 가용분 (2026-11-13 사용자 요청 · 구현 완료 · 리뷰 전)
 

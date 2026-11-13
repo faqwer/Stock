@@ -35511,16 +35511,17 @@ console.log('RESULT ' + JSON.stringify({ a, b, recentSaved, oldSaved, ledger, n:
   await check('G-DU11 ★★ 메모리 — 상한 산정 경계 · 실행기 폴백 · LOW_MEMORY 확인(force) · 실행 중 연속 바닥 = 자동 중단 · 타이머 정리 · 일반 Node 도 자격 비움', async () => {
     assert.ok(duBt, 'gui/dist/main/backtest.js 없음')
     const M = duBt.MEM
-    assert.deepEqual([M.RESERVE_MB, M.FLOOR_MB, M.CAP_RATIO, M.ELECTRON_CAP_MB, M.NEED_MB, M.ABORT_FREE_MB, M.ABORT_STREAK, M.POLL_MS], [2048, 2048, 0.75, 4096, 4096, 500, 3, 2000], '메모리 상수가 스펙 §11 표와 다르다')
+    assert.deepEqual([M.RESERVE_MB, M.FLOOR_MB, M.CAP_RATIO, M.ELECTRON_CAP_MB, M.NEED_MB, M.ABORT_FREE_MB, M.ABORT_STREAK, M.POLL_MS], [2048, 2048, 0.75, 4096, 6144, 500, 3, 2000], '메모리 상수가 스펙 §11 표와 다르다')
     const pm = duBt.planMemory
     // clamp(여유 − 2048, 2048, 총×0.75) · 폴백 min(…, 4096) · low = raw < 2048 ∨ 여유 < 4096
     assert.deepEqual(pm(16000, 16384, 'node'), { limitMB: 12288, low: false }, '총×75% 상한')
     assert.deepEqual(pm(8000, 16384, 'node'), { limitMB: 5952, low: false })
     assert.deepEqual(pm(16000, 16384, 'electron'), { limitMB: 4096, low: false }, '폴백이 4096 을 넘었다')
-    assert.deepEqual(pm(4096, 16384, 'node'), { limitMB: 2048, low: false }, '경계 — raw = 하한 · 여유 = 필요 추정은 확인 대상 아님')
-    assert.deepEqual(pm(4095, 16384, 'node'), { limitMB: 2048, low: true }, '경계 − 1 은 확인 대상')
+    assert.deepEqual(pm(6144, 16384, 'node'), { limitMB: 4096, low: false }, '경계 — 여유 = 필요 추정은 확인 대상 아님')
+    assert.deepEqual(pm(6143, 16384, 'node'), { limitMB: 4095, low: true }, '경계 − 1 은 확인 대상')
+    assert.deepEqual(pm(4096, 16384, 'node'), { limitMB: 2048, low: true }, '하한은 넘지만 필요 추정 미만 → 확인 대상')
     assert.deepEqual(pm(3000, 16384, 'node'), { limitMB: 2048, low: true }, '하한 미만 → 하한 + 확인')
-    assert.deepEqual(pm(6000, 2048, 'node'), { limitMB: 1536, low: false }, '총×75% 가 하한보다 작으면 총×75% 가 이긴다')
+    assert.deepEqual(pm(7000, 2048, 'node'), { limitMB: 1536, low: false }, '총×75% 가 하한보다 작으면 총×75% 가 이긴다')
     for (const [f, t] of [[NaN, 16384], [16000, NaN], [Infinity, 16384], [undefined, 16384]]) assert.deepEqual(pm(f, t, 'node'), { limitMB: 4096, low: true }, `수가 아닌 판독(${f}, ${t})이 확인 대상·내장 상한이 아니다`)
     // 지금 상수에서는 RESERVE + FLOOR = NEED 라 두 조건이 같은 경계다 — 상수가 갈리는 날을 위해 식 자체를 잰다
     assert.match(duRead('gui', 'main', 'backtest.ts'), /low: raw < MEM\.FLOOR_MB \|\| freeMB < MEM\.NEED_MB \}/, 'low 판정에서 필요 추정(NEED_MB) 축이 빠졌다')
@@ -35611,7 +35612,7 @@ console.log('진행'); setTimeout(() => {}, 60000)
       T.deps.freemem = () => 3 * GB
       const low = await T.runBacktest({ repo, data }, input)
       assert.equal(low.code, 'LOW_MEMORY', `여유 부족이 확인으로 돌아오지 않았다: ${JSON.stringify(low)}`)
-      assert.deepEqual([low.memory.freeMB, low.memory.needMB, low.memory.runner], [3072, 4096, 'node'])
+      assert.deepEqual([low.memory.freeMB, low.memory.needMB, low.memory.runner], [3072, 6144, 'node'])
       await sleep(200)
       assert.ok(!existsSync(join(data, 'argv.json')), 'LOW_MEMORY 인데 자식을 띄웠다')
       assert.equal((await T.runBacktest({ repo, data }, { ...input, force: 'yes' })).code, 'BAD_INPUT')
