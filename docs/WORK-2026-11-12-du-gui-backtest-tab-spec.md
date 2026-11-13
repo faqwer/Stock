@@ -1,6 +1,6 @@
 # 스펙: DU — GUI 백테스트 탭 (전략 조합 선택 · 기간 · KRX 원천 재수집 · 결과 Supabase 누적 표)
 
-> 상태: ➕ **§11 메모리 추가(2026-11-12 사용자 판정 — 4GB 고정 대신 여유를 보고 상한 결정 · 실행 중 여유 바닥 = 자동 중단 · 구현 완료 · 커밋 전)** · **Q 확정 · 구현 착수**(2026-11-12 사용자 판정 — Q1·Q3·Q5·Q7~Q10 권고안 확정 · **Q2 뒤집힘**(실행 시간 차단 없음 · 안내 1줄) · **Q4 뒤집힘**(결과 누적 = Supabase · "git" 은 정정됨) · Q6 확정(원천은 로컬 전용) · 재수집 = 고른 기간 + 선행 구간의 누락 날짜만 · 실행 전 누락 일수·예상 호출·한도 대비 표시 · 중단·재개).
+> 상태: ➕ **§12 원천 폴더 지정 · R5 KRX 가용분 개정(2026-11-13 사용자 요청 — 설치본 대비 폴더 선택 · *"기존 하루에 호출하는 건수는 제외하고"* · 구현·게이트 `G-DU12` 완료 · 리뷰·커밋 전)** · ➕ **§11 메모리 추가(2026-11-12 사용자 판정 — 4GB 고정 대신 여유를 보고 상한 결정 · 실행 중 여유 바닥 = 자동 중단 · 구현 완료 · 커밋 전)** · **Q 확정 · 구현 착수**(2026-11-12 사용자 판정 — Q1·Q3·Q5·Q7~Q10 권고안 확정 · **Q2 뒤집힘**(실행 시간 차단 없음 · 안내 1줄) · **Q4 뒤집힘**(결과 누적 = Supabase · "git" 은 정정됨) · Q6 확정(원천은 로컬 전용) · 재수집 = 고른 기간 + 선행 구간의 누락 날짜만 · 실행 전 누락 일수·예상 호출·한도 대비 표시 · 중단·재개).
 > 후보 ID: **`DU`**(2026-11-12 확정 — 백로그·`docs/archive/`·`.git/logs` 에서 `DU` 0건 · `DUE_CALENDAR_DAYS` 는 이름만 비슷한 상수).
 > 범위: **GUI 전용**(웹 화면 0 · GUI ⊇ 웹 원칙에 어긋나지 않는다) · 분석 도구 확장 + GUI 탭 1개 + Supabase 테이블 1개(GUI 단독 소유). **매매 경로 0줄**(`engine/`·`build-plan`·`apply-plan`·`rollover-lines`·데몬·미러 쓰기 경로 · 자동 START·장후 패스 판정 무접촉) · 로컬 상태 스키마 변경 0 · LLM 0 · KIS 0 · 운영 `state/` 쓰기 0.
 > ⚠️ **Supabase 스키마 변경(새 테이블 1 · `0037`)** — 적용 주체는 데몬 미러의 `ensureSchema`(새 빌드 데몬 첫 기동). 웹은 읽지 않는다 · `VITE_APP_MIN_SCHEMA_VERSION` 6 유지.
@@ -151,10 +151,10 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 1. **결측 판정**(`bt-coverage.mjs::coverage({ from, to })` 1벌 · 범위 = `[loadFrom(from), to]` 평일):
    ① `raw/` 4서비스 중 파일이 없는 날 = raw 결측 ② `raw/KOSPI` 가 비어 있지 않은데 `raw-ext/KOSPI`·`KOSDAQ` 중 없는 날 = ext 결측 ③ 달력 휴장일 표가 덮는 연도(U-4)의 거래일인데 `raw/KOSPI` 가 `[]` = raw 결측. 그 밖 `[]` = 휴장(정상). 결과 = `{ raw:{count, first, last}, ext:{count, first, last}, sourceRange }`(ISO).
 2. 버튼 **"원천 메우기"** — **고른 테스트 기간 + 선행 구간 안의 누락 날짜만**(사용자 판정): 대상 = `[loadFrom(from), min(to, 직전 거래일(KST))]` · ⛔ 범위 밖·있는 파일은 받지 않는다(스크립트가 없는 파일만 잡는다 — 현행). 결측 ≥ 1 일 때만 활성. 순서 = raw 자식(`--fetch`) → ext 자식(`--fetch --ext`) · `--max` = 남은 1클릭 상한(합계 2,000) · 끝나면 `--coverage` 로 표시 갱신.
-   - **실행 전 확인 창**: ① 누락 일수(raw / ext · 첫·마지막 ISO) ② 예상 호출 = raw 결측일 × 4 + ext 결측일 × 2(재시도 최악 ×2 괄호) ③ 하루 한도 대비 = 오늘 장부 `calls` + 예상 vs 8,000(Q7)·키 한도 10,000 ④ 1클릭 상한 초과 시 "이번 N건 · 남은 M건은 다음 클릭(또는 내일)". 하루 상한을 넘으면 오늘 몫까지만(`daily-cap` 정지).
+   - **실행 전 확인 창**: ① 누락 일수(raw / ext · 첫·마지막 ISO) ② 예상 호출 = raw 결측일 × 4 + ext 결측일 × 2(재시도 최악 ×2 괄호) ③ ~~하루 한도 대비 = 오늘 장부 `calls` + 예상 vs 8,000(Q7)~~ → **§12-B 개정**: *"KRX 하루 한도 10,000 · 운영 예약 N · 오늘 재수집 M · 남은 몫 K"*(main 문구 `krxBudget().text`) ④ 1클릭 몫 = min(결측 호출, 2,000, 남은 몫) · 초과 시 "이번 N건 · 남은 M건은 다음 클릭(또는 내일)". 하루 상한을 넘으면 오늘 몫까지만(`daily-cap` 정지).
    - **중단·재개**: [중단] = R6-3 `signal` · 받은 파일은 원자적이라 온전히 남는다 · **재개 = 같은 버튼** — 결측을 다시 세어 남은 날만(재개 상태 파일 없음 — 파일 유무가 진행 상태). 진행 = `onStdout` 마지막 줄 + 경과 시간.
 3. `backfill` 수정: 대상일이 **달력상 직전 10거래일 안**이면 `refuseEmpty: true`(장후 수집기 규칙) · 그 밖 현행 · 직전 10거래일 안의 기존 `[]` 거래일 파일은 다시 받는다.
-4. 호출 장부 `<BT_DIR>/krx-fetch-ledger.json` `{ date(KST), calls }` — 쓰기 주체 `l-backtest.mjs` 하나(원자적 · 날짜 바뀌면 0) · 호출마다(재시도 포함) +1 · `calls ≥ 8,000` 이면 정지. GUI 는 표시만.
+4. 호출 장부 `<BT_DIR>/krx-fetch-ledger.json` `{ date(KST), calls }` — 쓰기 주체 `l-backtest.mjs` 하나(원자적 · 날짜 바뀌면 0) · 호출마다(재시도 포함) +1 · ~~`calls ≥ 8,000` 이면 정지~~ → **§12-B 개정**: +1 은 `fetchOne` 이 한다(재수집 + **장후 수집기** 공용) · 정지 = `calls ≥ --ledger-cap`(GUI = 한도 − 운영 예약 · CLI 기본 8,000 유지). GUI 는 표시만.
 5. 종료 마커 `FETCH_DONE {"ok","failed","calls","stopped":null|"max"|"daily-cap","remaining"}` · 인증키는 헤더 `AUTH_KEY` 만 · 예외는 `e.name` 만(현행 계약).
 6. 분봉(`minute/`)은 범위 밖(KIS 원천 · 증가는 제0원칙 승인 사항).
 
@@ -247,7 +247,7 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 ## 5. 토큰·비용 영향
 
 - LLM **+0회/일** · KIS **+0**(구조적).
-- KRX: 버튼 누를 때만 · 1클릭 ≤ 2,000건 · 하루 ≤ 8,000 · 무료. 현재 꼬리(company_pc `raw-ext` 11-03~11-09)는 약 10호출 · 2022-08~ 전체 재구축은 약 6,600건(4클릭 · 이틀).
+- KRX: 버튼 누를 때만 · 1클릭 ≤ 2,000건 · 하루 ≤ 10,000 − 운영 예약(725 + 수집기 미실행 시 80) − 오늘 장부(§12-B) · 무료. 현재 꼬리(company_pc `raw-ext` 11-03~11-09)는 약 10호출 · 2022-08~ 전체 재구축은 약 6,600건(4클릭 · 이틀).
 - Supabase(제0원칙): 행당 약 10~30KB(요약 jsonb 대부분 · U-2 로 확정) × 실행 1,000건 ≈ 10~30MB — 무료 DB 500MB 의 약 2~6% · 요청은 실행 1건당 POST 1 + 탭 조회 GET 몇 건(과금 축 아님). 유료 인프라 0.
 
 ---
@@ -265,6 +265,7 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 | `G-DU7` | 미게시 영구 캐시 방지·장부 | `refuseEmpty` 판정(직전 10거래일) 값 단언 · 장부 `daily-cap` 정지 값 단언(fetch 스텁) |
 | `G-DU8` | 위치·운영 쓰기 0 | 요약 경로가 `state/`·`BT_DIR` 아래가 아니다(값) · `backtest*.ts` 가 `writeMapping`·`writeStrategy` import 0 · `.gitignore` 에 `/backtest-results/` |
 | `G-DU9` | 마이그레이션 형태 | `0037_backtest_runs.sql` 존재 · 번호 = 최대 · `enable row level security` · `create policy` 0 · GRANT 줄 · `default`·`references`·`trigger`·`check (` 0 · publication·`replica identity` 0 · `schema_version` 37 · bootstrap 미포함 · `frontend/src` 에 `backtest_runs` 0 · `engine/` 에 `backtest_runs` 0 · 기존 `G-CP1` 초록 |
+| `G-DU12` | 원천 폴더·KRX 가용분(§12) | 우선순위 3단 값 · 데이터 루트에 설정 파일 1개 외 쓰기 0(`.env`·`state` 리터럴 0) · 수집기·탭 주입 1벌(`BACKTEST_DATA_DIR:` 키 사본 0) · 없는 지정 폴더 = `SOURCE_DIR_MISSING`(자식 미기동) · 대화상자 스텁(취소·상대경로·없는 폴더·정상) · 수집 중 변경 = `BUSY` · 빈 폴더 커버리지 = 전부 누락 · `krxBudget` 경계(9,274→1 · 9,275→0 · 음수 0) · 예약 상수 > 0 · L1 예약 ≥ `leader-l1 MAX_CALLS` · 섹터 예약 ≥ 시도 상한 × 2 · `fetchOne` 직접 호출(수집기 경로) 장부 +2 · 가용분 1건에서 재시도 미전송 `daily-cap` · `engine/krx.mjs` 계수기 0 |
 | `G-DU10` | GUI 작성 경로 | `backtestStore.ts` 의 POST 가 `on_conflict=run_id`·`resolution=ignore-duplicates`·`AbortSignal.timeout` 을 갖는다(grep) · `rowFromSummary` 값 단언(스칼라 추출 · `summary` 무변형 · 티커 0) · 응답 분류 값 단언(404/`PGRST205` → `NO_TABLE` · 설정 없음 → `NOT_CONFIGURED`) · `hostId` 판독이 파일을 만들지 않는다(쓰기 함수 import 0) |
 
 기존 `test-gate.mjs:3032`(gui/main KIS 금지) 초록 유지.
@@ -306,11 +307,13 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 
 | 메서드 (`window.backtest.*`) | 채널 | 요청 | 응답 |
 |---|---|---|---|
-| `options()` | `backtest:options` | — | `OptionsResult` — 칸별 후보(R3-1 · `{key, displayName, opsInactive}`) · `opsMapping`(판독 실패 = null → 실행 막기) · 기본값 `{from:'2024-01-02', equity:1억}` · `equities` · `krxKeySet` · `daemonNotice`(`'DAEMON_MEMORY'`\|null) · `daemonNoticeText`(안내 문구 · main 원천 · 렌더러 사본 0) · `busy` · 상한 `{clickCap 2000, dailyCap 8000, keyDailyLimit 10000}` · `hostId` |
-| `status()` | `backtest:status` | — | `StatusResult` = `{ busy: BusyState\|null, daemonNotice, daemonNoticeText, ledger: {date, calls}\|null }` — 실행·재수집 중 진행 폴링(1초 권장 · `busy.lastLine` = 자식 stdout 마지막 줄 · `elapsedMs`) |
+| `options()` | `backtest:options` | — | `OptionsResult` — 칸별 후보(R3-1 · `{key, displayName, opsInactive}`) · `opsMapping`(판독 실패 = null → 실행 막기) · 기본값 `{from:'2024-01-02', equity:1억}` · `equities` · `krxKeySet` · `daemonNotice`(`'DAEMON_MEMORY'`\|null) · `daemonNoticeText`(안내 문구 · main 원천 · 렌더러 사본 0) · `busy` · 상한 `{clickCap 2000, keyDailyLimit 10000, opsReserve 725}`(§12-B · 옛 `dailyCap` 삭제) · `hostId` · `sourceDir: SourceDirInfo`·`sourceNotice`(§12-A) |
+| `status()` | `backtest:status` | — | `StatusResult` = `{ sourceDir, budget: KrxBudget\|null, busy: BusyState\|null, daemonNotice, daemonNoticeText, ledger: {date, calls}\|null }` — 실행·재수집 중 진행 폴링(1초 권장 · `busy.lastLine` = 자식 stdout 마지막 줄 · `elapsedMs`) |
 | `coverage(from, to)` | `backtest:coverage` | ISO 2개 | `CoverageResult` = `{ok:true, coverage, estimate}` \| `{ok:false, code, message}`(러너 응답 모양이 어긋나면 `BAD_COVERAGE` — `isCoverage`) — `coverage.dir`(탭 머리의 실제 원천 폴더) · `sourceRange.raw/rawExt` · `raw/ext {count, first, last}` · `range[0]`=loadFrom · `checkedTo`=min(to, 직전 거래일) · `estimate`(R5-2 확인 창: 결측일·예상 호출·최악 ×2·오늘 장부·이번 클릭 몫·남는 몫) |
 | `run({mapping, from, to, equity})` | `backtest:run` | 4칸 배열(빈 칸 허용) · ISO · 1,000만\|1억 | `RunResult` — 성공 `{ok:true, runId, notice, store:{status:'SENT'\|'NOT_CONFIGURED'\|'NO_TABLE'\|'FAILED', detail}}` · 실패 `code` ∈ `BUSY`·`BAD_INPUT`·`BT_MISSING`(+`missing`)·`RANGE_START`·`RANGE_END`·`BAD_PATCH`·`NO_SECTOR_MASTER`·`BAD_EQUITY`·`BAD_RANGE`·`NO_SOURCE`·`ERROR`·`CANCELLED`·`TIMEOUT`·`EXIT`. **끝날 때까지 기다린다**(최대 60분) — 진행은 `status()` |
 | `fillSource(from, to)` | `backtest:fetch` | ISO 2개(테스트 기간 그대로 — 선행 구간은 main 이 붙인다) | `FetchResult` — 성공 `{ok:true, raw:FetchDone, ext:FetchDone\|null, coverage(갱신)}` · `FetchDone={ok, failed, calls, stopped:null\|'max'\|'daily-cap', remaining}` · 실패 `code` ∈ `BUSY`·`COLLECTING`·`NO_KEY`·`DAILY_CAP`·`BAD_INPUT`·`NOTHING_MISSING`·`CANCELLED`·`TIMEOUT`·`EXIT`·`COVERAGE_FAILED`. 메서드 이름이 `fetch` 가 아닌 이유: 후보 P 정적 검사가 gui/main 의 `fetch(` 를 전부 Supabase REST 로 본다 |
+| `pickSourceDir()` | `backtest:pick-source-dir` | — (⛔ 렌더러가 경로를 넘기지 않는다 — main 의 `dialog.showOpenDialog(openDirectory)`) | `SourceDirResult` = `{ok:true, sourceDir}` \| `{ok:false, code ∈ BUSY·CANCELLED·BAD_DIR·WRITE_FAILED, message}` (§12-A) |
+| `resetSourceDir()` | `backtest:reset-source-dir` | — | `SourceDirResult` — 지정 해제(→ `.env` → 기본값) |
 | `cancel()` | `backtest:cancel` | — | `{cancelled: boolean}` — 슬롯(실행·재수집 공용) 자식 종료 |
 | `list()` | `backtest:list` | — | `ListResult` — `items[]`(최신순 · `{runId, source:'remote'\|'local', pending:true\|false\|null(원격 판독 실패), thisPc, inputHash(run_id 해시 8자 = 같은 입력 묶음), row:BacktestRow(summary 제외)}`) · `unreadable[]`(판독 불가 파일명) · `remote:StoreResult`(목록 문맥에서 `SENT` = 원격 읽음) · `pendingCount` |
 | `detail(runId, source)` | `backtest:detail` | run_id · `'remote'`\|`'local'` | `{ok:true, source, summary}`(R4-3 화이트리스트 JSON) \| `{ok:false, code, message}` |
@@ -319,6 +322,7 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 - **§11 메모리 추가분**: `options()`·`status()` 에 `memory: MemoryInfo` · `run({…, force?: boolean})` — 실패 `code` 에 `LOW_MEMORY`(+`memory` · 확인 창 → `force:true` 재호출)·`MEMORY_ABORT`(+`memory`) · 요약에 `runtime`.
 - 버튼 이름은 양쪽 모두 **[KRX 에서 받기]**(사용자 요구 표현 · 스펙 본문의 "원천 메우기" 와 같은 기능).
 - 화면 문구 원천: 배제 사유 문구 = `evaluateBacktestGate` 의 `message` · 안내 = 응답의 `daemonNoticeText`(원천 `NOTICE_TEXT` · `noticeOf`) · 저장소 상태 문구 = `StoreResult.detail`(`NOT_CONFIGURED_TEXT`·`NO_TABLE_TEXT`).
+- **§12 추가분**: `coverage().estimate.budget: KrxBudget\|null` = `{limit, reserve, used, available, text}` · `run`·`coverage` 실패 `code` 에 `SOURCE_DIR_MISSING`(지정 폴더가 사라짐 · 자식 미기동) · 채널 +2(`pick-source-dir`·`reset-source-dir` → 11개).
 - 채널은 9개다(스펙 §7 DU-2 ① 의 8종 + `status`) — 진행 표시(R5-2 "경과 시간 + 마지막 줄")를 위한 폴링 채널 1개를 더했다.
 
 ## 11. 메모리 (2026-11-12 사용자 판정 — *"4GB 로 묶지 말고 여유 메모리를 보고 정한다 + 실행 중 바닥나면 자동 중단"*)
@@ -342,6 +346,37 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 **실측 (☁ Linux · 2026-11-12):** ⓐ GUI 경로와 같은 인자·env(`runnerArgs`·`runnerEnv`·`memoryInfo`)로 시드 state 3년(2024-01-02~2026-11-02) `--single` → 여유 15.1GB · 총 15.7GB → 상한 12,064MB(총 × 75% 쪽) · 일반 Node 22.22.0 → exit 0 · `BT_RESULT` · 요약 `runtime = {"runner":"node","limitMB":12112,"peakRssMB":1625}` — **일반 Node 에서 인자가 실제로 먹는다**(Electron 내장은 4,096 고정 — U-1). ⚠️ 이 실행 뒤 세션 환경이 초기화돼 원천(`cache/l-backtest/`)이 사라졌다 — 재적용한 최종 코드로는 전체 실행을 다시 못 쟀고(같은 변경 내용), ⓑ 최종 코드의 `runnerArgs` 첫 인자로 일반 Node 를 띄워 `heap_size_limit` 이 인자를 따르는 것만 다시 확인했다.
 
 **🖥 PC 실측 필요:** ① Windows `os.freemem()` 이 작업 관리자 "사용 가능" 과 맞는가 ② `node.exe` 탐색 — 설치본 GUI 의 PATH 에서 일반 Node 를 찾는가(시작 메뉴로 띄운 GUI 의 PATH 는 셸과 다를 수 있다 · 못 찾으면 내장 4GB 폴백이 정상 동작) ③ Windows `peakRssMB` 가 작업 관리자 최대 작업 집합과 맞는가 ④ L1 포함 실행의 `peakRssMB`(U-2) — 필요 추정 4,096 을 고칠 근거 ⑤ 최종 코드로 `--single` 1회(요약 `runtime` 확인).
+
+## 12. 원천 폴더 지정 · KRX 가용분 (2026-11-13 사용자 요청 · 구현 완료 · 리뷰 전)
+
+### 12-A 원천 폴더 지정 (설치본 대비 — 코드 루트가 `resources/` 라 리포 `backtest-data/` 를 못 본다)
+1. 탭 "원천과 저장소" 의 원천 폴더 줄: 경로 · 출처 `(지정 / .env / 기본값)` · [폴더 변경] · [기본값으로](지정일 때만) · 안내 1줄 *"원천은 이 PC 에서만 관리한다(KRX 약관) — 클라우드 동기화 폴더(OneDrive 등)·공유 폴더는 고르지 않는다."*(차단 아님 · 문구 `SOURCE_NOTICE` main 원천).
+2. **우선순위: GUI 지정 > `.env` `BACKTEST_DATA_DIR` > 기본값**(기본값 = 러너 `bt-paths.mjs` 가 정한다 · 그때는 env 를 넣지 않는다). 원천 1벌 = `gui/main/backtestSourceDir.ts::resolveSourceDir`·`dataDirEnv` — 러너·커버리지·KRX 받기 자식(`backtest.ts`)과 **장후 수집기**(`backtestCollect.ts`)가 같은 함수로 주입한다. 수집기의 다른 동작·실패 처리·장후 순서 불변(`G-DU5`).
+3. **저장 = `<데이터 루트>/backtest-settings.json` `{ sourceDir }`**(설치 폴더 밖 · tmp→rename). 근거: GUI 설정 저장 관행이 `.env`(사용자 키 파일)·`state/`(엔진 상태 · 미러 대상)뿐이고 둘 다 금지라 GUI 소유 파일을 새로 둔다 — 데이터 루트 바로 아래는 `backtest-results/` 와 같은 자리(NSIS 가 지우지 않는다). 손상·형식 오류 = 지정 없음(추측으로 메우지 않는다).
+4. 저장 전 main 이 **절대경로 + 존재하는 디렉터리** 확인(아니면 `BAD_DIR` + 값). 빈 폴더 허용(커버리지 = 전부 누락 → KRX 에서 받기 · 러너 `--coverage` 가 빈 원천에서도 답하도록 고쳤다 — `--single` 의 `NO_SOURCE` 는 그대로).
+5. 저장된 지정 폴더가 나중에 사라졌으면 **조용히 다른 폴더로 돌리지 않는다** — 출처 문구 *"지정 · 지정 폴더 없음 — 다시 고르거나 기본값으로"* · `coverage`·`run` 은 자식을 띄우지 않고 `ok:false` `SOURCE_DIR_MISSING`. 장후 수집기는 그 경로를 그대로 주입한다(러너 `bt-paths` 가 던지고 수집기는 exit≠0 로 끝난다 — 다른 폴더에 쌓이는 것보다 낫다).
+6. **실행·KRX 받기·장후 수집 중 변경 = `BUSY` 거부**(대화상자가 떠 있는 동안 시작된 실행도 다시 본다).
+
+### 12-B KRX 재수집 한도에서 운영 호출분 제외 (*"기존 하루에 호출하는 건수는 제외하고"*)
+**같은 `KRX_API_KEY` 호출자 실측 (코드 · 2026-11-13):**
+
+| 호출자 | 시점 | 하루 최악 | 근거 · 처리 |
+|---|---|---|---|
+| `leader-l1.mjs`(DN-8) | 매 거래일 장후 패스 1.5단계 | **700** | 없는 날만 받는다 · 평소 2~4건 · 최초·공백 백필 316거래일 × 2시장 = 632 + 재시도 → 실행당 상한 `MAX_CALLS = 700`. 매매 경로 → **예약 상수** |
+| `sector-map.mjs`(DK-2) | 매 거래일 아침(`sectorDaily.ts`) · 10분 간격 재시도 | **24** | 시도당 2건(종목·지수) × 시도 상한 12. 매매 경로 밖이지만 GUI 계수 경로가 없다 → **예약 상수** |
+| `core-monthly.mjs`(DN-3) | 장후 패스 3단계 · 발동일(월 1~5번째 거래일)만 | **1** | 시총 1건(재시도 없음) → **예약 상수** |
+| `collect-backtest-data.mjs`(장후 수집기 · GUI 가 띄움) | 매 거래일 15:50~ 1회 | **80** | 최근 10거래일 × 4서비스 × (1 + 재시도 1) · 평소 4~8. **실제 건수가 장부에 실린다**(`fetchOne` 이 센다 · 수집기 코드 무수정) + 오늘 아직 안 돌았으면(시작 기록 `state/backtest-collect-run.json` 날짜 ≠ 오늘) 80 을 예약 |
+| `l-backtest.mjs --fetch`(탭 재수집) | 버튼 | 가용분 | 장부 |
+| `settle-day`·`premarket` 1·2단계·`build-plan` | — | **0** | KRX 호출 없음(grep 0 · 거래량 풀은 KIS 스냅샷) |
+| `scripts/analysis/*-probe.mjs` | 수동 개발 도구 | — | 예약하지 않는다(사람이 직접 돌릴 때만) |
+
+1. **가용분 = 10,000 − 운영 예약 − 오늘 장부.** 운영 예약 = `KRX_OPS_RESERVE`(leaderL1 700 · sectorMap 24 · coreMonthly 1 = **725**) + 수집기 미실행 시 `COLLECT_KRX_RESERVE` **80**. 원천 1벌 = `gui/main/backtest.ts::krxBudget`. ⛔ `engine/krx.mjs`·매매 경로 스크립트에 계수기 금지(무수정 · `G-DU12` 가 grep).
+   - **L1 최초 백필 632(상한 700)를 넣은 근거:** 빼면 그 드문 날 재수집이 키 한도를 먼저 써서 L1 원천 수집이 KRX 거부로 끊기고 **그 주 판정이 생략**된다(매매 영향). 넣는 대가는 재수집이 하루 최대 700건 덜 받는 것뿐이고, 가용분(최대 9,275)은 옛 고정 상한 8,000 보다 여전히 크다.
+2. **1클릭 몫 = min(2,000, 가용분)**(작업 건수 `--max`) · 가용분 ≤ 0 이면 `DAILY_CAP` + 사유(문구에 네 수치). 자식에는 `--ledger-cap = 10,000 − 예약` — 재시도 포함 호출마다 장부를 보고 **닿는 그 자리에서 멈춘다**(`stopped:'daily-cap'` · 재시도도 보내지 않는다). 상한 판정은 시작 장부 + 실행 내 계수(메모리)라 장부 쓰기 실패로 풀리지 않는다.
+3. 확인 창·장부 줄 문구 = `krxBudget().text` *"KRX 하루 한도 10,000 · 운영 예약 805 · 오늘 재수집 12 · 남은 몫 9,183"*(main 원천). "오늘 재수집" 은 장부 값이라 **장후 수집기 실제 호출을 포함**한다.
+4. 장후 수집기가 장부에 실리면서 수집기의 KRX 쓰기가 실패해도 경고 1줄뿐(수집기 "실패해도 exit 0" 계약 유지).
+
+**🖥 PC 실측으로 남긴 것:** ① Windows 폴더 선택 대화상자(새 폴더 만들기 포함)·설치본에서 원천 폴더 지정 후 커버리지·실행 ② 지정 폴더에서 장후 수집기가 같은 폴더에 쌓는지(다음 거래일 장후 로그 · `krx-fetch-ledger.json` 증가) ③ 3테마에서 원천 폴더 줄 버튼 배치.
 
 ## 구현 중 발견 (DU-1·DU-2 · 2026-11-12)
 

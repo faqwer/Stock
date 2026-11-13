@@ -32,7 +32,8 @@ function markerPath(dataRoot: string): string {
   return resolve(dataRoot, 'state', 'backtest-collect-run.json')
 }
 
-function collectedDate(dataRoot: string): string | null {
+/** 오늘 수집기가 돌았는가(시작 기록 날짜 · 백테스트 탭의 KRX 가용분이 수집기 예약을 풀 때 읽는다 — 읽기 전용). */
+export function collectedDate(dataRoot: string): string | null {
   try {
     const j = JSON.parse(readFileSync(markerPath(dataRoot), 'utf8')) as { date?: unknown }
     return typeof j.date === 'string' ? j.date : null

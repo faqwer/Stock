@@ -35044,7 +35044,7 @@ console.log('\n후보 DR — 출하 기본 매핑 · 표시명 한글화 (G-DR1~
 }
 
 // ── 후보 DU — GUI 백테스트 탭 DU-1(러너·수집기)·DU-2(gui/main·0037) (스펙 docs/WORK-2026-11-12-du-gui-backtest-tab-spec.md §6) ──
-console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037 (G-DU1~G-DU10)')
+console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037·원천 폴더 (G-DU1~G-DU12)')
 {
   const duRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
   const duStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
@@ -35154,19 +35154,19 @@ console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037 (G-DU
   check('G-DU4 ★★ 배제 판정 — run 은 BUSY 외 거부 0 · 데몬 가동 = 허용 + 안내 · fetch 순서 BUSY→COLLECTING→NO_KEY→DAILY_CAP · 시각·운영 상태 참조 0', () => {
     assert.ok(duBt, 'gui/dist/main/backtest.js 없음')
     const g = duBt.evaluateBacktestGate
-    const base = { busy: false, daemonAlive: false, collecting: false, krxKeySet: true, ledgerCalls: 0 }
+    const base = { busy: false, daemonAlive: false, collecting: false, krxKeySet: true, budget: null }
     assert.deepEqual(g('run', base), { ok: true, notice: null })
     assert.deepEqual(g('run', { ...base, daemonAlive: true }), { ok: true, notice: 'DAEMON_MEMORY' }, '데몬 가동이 실행을 막거나 안내가 없다')
     // 입력에 시각이 없다 — 08:30·16:00 어느 때든 같은 답(시각 규칙 0 · Q2)
-    assert.deepEqual(g('run', { ...base, daemonAlive: true, collecting: true, krxKeySet: false, ledgerCalls: 99_999 }), { ok: true, notice: 'DAEMON_MEMORY' }, 'run 이 BUSY 외 사유로 막힌다')
+    assert.deepEqual(g('run', { ...base, daemonAlive: true, collecting: true, krxKeySet: false, budget: duBt.krxBudget(99_999, false) }), { ok: true, notice: 'DAEMON_MEMORY' }, 'run 이 BUSY 외 사유로 막힌다')
     assert.equal(g('run', { ...base, busy: true }).reason, 'BUSY')
-    const all = { busy: true, daemonAlive: true, collecting: true, krxKeySet: false, ledgerCalls: 8000 }
+    const all = { busy: true, daemonAlive: true, collecting: true, krxKeySet: false, budget: duBt.krxBudget(10_000, true) }
     assert.equal(g('fetch', all).reason, 'BUSY')
     assert.equal(g('fetch', { ...all, busy: false }).reason, 'COLLECTING')
     assert.equal(g('fetch', { ...all, busy: false, collecting: false }).reason, 'NO_KEY')
     assert.equal(g('fetch', { ...all, busy: false, collecting: false, krxKeySet: true }).reason, 'DAILY_CAP')
-    assert.deepEqual(g('fetch', { ...all, busy: false, collecting: false, krxKeySet: true, ledgerCalls: 7999 }), { ok: true, notice: null })
-    assert.deepEqual(g('fetch', { ...base, ledgerCalls: null, daemonAlive: true }), { ok: true, notice: null }, '데몬 가동이 재수집을 막는다')
+    assert.deepEqual(g('fetch', { ...all, busy: false, collecting: false, krxKeySet: true, budget: duBt.krxBudget(0, true) }), { ok: true, notice: null })
+    assert.deepEqual(g('fetch', { ...base, budget: null, daemonAlive: true }), { ok: true, notice: null }, '데몬 가동이 재수집을 막는다')
     // 안내 문구는 main 이 싣는다(렌더러 사본 0)
     assert.deepEqual(duBt.noticeOf(false, { freeMB: 1, limitMB: 1 }), { daemonNotice: null, daemonNoticeText: null })
     assert.match(duBt.noticeOf(true, { freeMB: 10240, limitMB: 6144 }).daemonNoticeText, /6\.0GB.*10\.0GB/, '안내 문구가 실제 수치 기반이 아니다')
@@ -35677,6 +35677,149 @@ console.log('진행'); setTimeout(() => {}, 60000)
     const view = duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
     assert.ok(view.includes('status?.memory ?? opts?.memory ?? null') && view.includes('{memory?.text ?? NO_DATA}'), '렌더러가 memory 부재를 견디지 않는다')
     assert.ok(view.includes("r.code === 'LOW_MEMORY'") && view.includes('onClick={() => void run(true)}'), '확인 창 → force 재호출 배선이 없다')
+  })
+
+  await check('G-DU12 ★★ 원천 폴더 지정·KRX 가용분(§12 · R5 개정) — 우선순위 3단 · .env·state/ 쓰기 0 · 수집기·탭 같은 주입 · 없는 폴더 · BUSY 중 변경 거부 · 가용분 경계 · 수집기 실행분 장부 반영 · 가용분 초과 중단 · 예약 상수', async () => {
+    assert.ok(duBt, 'gui/dist/main/backtest.js 없음')
+    const req = createRequire(import.meta.url)
+    const sd = req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtestSourceDir.js'))
+    const busyMod = req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'analysisBusy.js'))
+    const data = duTmp()
+    const pickedDir = duTmp()
+    const envDir = duTmp()
+    const savedPick = duBt.__test.deps.pickDir
+    try {
+      const envText = `BACKTEST_DATA_DIR=${envDir}\n`
+      // ① 우선순위 3단 — 기본값 → .env → 지정
+      assert.deepEqual(sd.resolveSourceDir(data, null), { origin: 'default', dir: null, missing: false, text: '기본값' })
+      assert.deepEqual(sd.dataDirEnv(data, null), {}, '기본값인데 BACKTEST_DATA_DIR 를 넣었다(러너 bt-paths 기본값을 덮는다)')
+      assert.equal(sd.resolveSourceDir(data, envText).origin, 'env')
+      assert.deepEqual(sd.dataDirEnv(data, envText), { BACKTEST_DATA_DIR: envDir })
+      sd.writePickedDir(data, pickedDir)
+      assert.equal(sd.resolveSourceDir(data, envText).origin, 'picked', '지정이 .env 보다 우선이 아니다')
+      assert.deepEqual(sd.dataDirEnv(data, envText), { BACKTEST_DATA_DIR: pickedDir }, '자식 주입이 지정 폴더가 아니다')
+      // ② 쓰기 위치 — 데이터 루트의 GUI 설정 파일 1개뿐(.env·state/ 0)
+      assert.deepEqual(readdirSync(data).sort(), ['backtest-settings.json'], `데이터 루트에 다른 파일이 생겼다: ${readdirSync(data)}`)
+      const sdSrc = duStrip(duRead('gui', 'main', 'backtestSourceDir.ts'))
+      assert.ok(!/join\([^)]*(['"`]\.env['"`]|['"`]state['"`])/.test(sdSrc), 'backtestSourceDir.ts 가 .env·state 경로를 만든다')
+      assert.match(sdSrc, /const settingsFile = \(dataRoot: string\) => join\(dataRoot, SOURCE_SETTINGS_FILE\)/, '설정 파일 위치가 데이터 루트 바로 아래가 아니다')
+      assert.equal((sdSrc.match(/writeFileSync\(/g) ?? []).length, 1, '쓰기 지점이 1곳이 아니다')
+      assert.match(sdSrc, /renameSync\(`\$\{file\}\.tmp`, file\)/, '원자적 쓰기가 아니다')
+      // ③ 수집기·탭이 같은 주입 1벌 — BACKTEST_DATA_DIR 리터럴 키는 backtestSourceDir.ts 밖 gui/main 에 0
+      assert.match(duRead('gui', 'main', 'backtestCollect.ts'), /\.\.\.dataDirEnv\(roots\.data, envTextOrNull\(roots\.data\)\),/, '장후 수집기가 같은 주입을 쓰지 않는다')
+      const btSrc = duStrip(duRead('gui', 'main', 'backtest.ts'))
+      assert.equal((btSrc.match(/\.\.\.dataDirEnv\(roots\.data, text\)/g) ?? []).length, 2, '러너·재수집 자식 주입이 2곳이 아니다')
+      for (const f of readdirSync(join(REPO_ROOT_PATH, 'gui', 'main')).filter((f) => f.endsWith('.ts') && f !== 'backtestSourceDir.ts')) {
+        assert.ok(!/BACKTEST_DATA_DIR\s*:/.test(duStrip(duRead('gui', 'main', f))), `${f} 가 BACKTEST_DATA_DIR 를 따로 주입한다(사본)`)
+      }
+      // ④ 지정 폴더가 사라짐 — 조용히 다른 폴더로 돌리지 않는다(커버리지 = SOURCE_DIR_MISSING · 자식 미기동)
+      const gone = join(pickedDir, 'gone')
+      mkdirSync(gone)
+      sd.writePickedDir(data, gone)
+      rmSync(gone, { recursive: true })
+      const miss = sd.resolveSourceDir(data, envText)
+      assert.equal(miss.origin, 'picked')
+      assert.equal(miss.missing, true)
+      assert.match(miss.text, /지정 폴더 없음 — 다시 고르거나 기본값으로/)
+      assert.deepEqual(sd.dataDirEnv(data, envText), { BACKTEST_DATA_DIR: gone }, '없는 지정 폴더를 .env·기본값으로 바꿔 주입했다')
+      const rc = await duBt.__test.runCoverage({ data, repo: data }, '2026-01-02', '2026-01-05')
+      assert.equal(rc.code, 'SOURCE_DIR_MISSING', `없는 지정 폴더에서 커버리지: ${JSON.stringify(rc)}`)
+      // ⑤ 대화상자(스텁) — 취소·상대경로·없는 폴더·정상·BUSY·해제
+      const roots = { data, repo: REPO_ROOT_PATH }
+      duBt.__test.deps.pickDir = async () => null
+      assert.equal((await duBt.__test.setSourceDir(roots, 'pick')).code, 'CANCELLED')
+      duBt.__test.deps.pickDir = async () => 'relative/dir'
+      assert.equal((await duBt.__test.setSourceDir(roots, 'pick')).code, 'BAD_DIR')
+      duBt.__test.deps.pickDir = async () => join(pickedDir, 'nope')
+      assert.equal((await duBt.__test.setSourceDir(roots, 'pick')).code, 'BAD_DIR')
+      assert.equal(sd.readPickedDir(data), gone, '거부한 선택이 저장됐다')
+      duBt.__test.deps.pickDir = async () => pickedDir
+      const ok = await duBt.__test.setSourceDir(roots, 'pick')
+      assert.equal(ok.ok, true, JSON.stringify(ok))
+      assert.equal(ok.sourceDir.dir, pickedDir)
+      assert.equal(ok.sourceDir.missing, false)
+      busyMod.analysisBusy.collect = true
+      try {
+        assert.equal((await duBt.__test.setSourceDir(roots, 'reset')).code, 'BUSY', '장후 수집 중 변경을 받았다')
+      } finally {
+        busyMod.analysisBusy.collect = false
+      }
+      assert.equal(sd.readPickedDir(data), pickedDir, 'BUSY 거부인데 지정이 바뀌었다')
+      assert.match(duBody(btSrc.replace(/\r\n/g, '\n'), 'async function setSourceDir('), /slot !== null \|\| analysisBusy\.collect/, '실행·받기 슬롯을 BUSY 로 보지 않는다')
+      const rs = await duBt.__test.setSourceDir(roots, 'reset')
+      assert.equal(rs.ok && rs.sourceDir.origin, 'default')
+      // 빈 폴더는 허용 — 커버리지가 "전부 누락" 으로 답한다(러너 실물 · KRX 0)
+      sd.writePickedDir(data, pickedDir)
+      const empty = await duBt.__test.runCoverage({ data, repo: REPO_ROOT_PATH }, '2026-01-05', '2026-01-09')
+      assert.equal(empty.ok, true, `빈 원천 폴더 커버리지 실패: ${JSON.stringify(empty)}`)
+      assert.equal(empty.coverage.dir, pickedDir, '커버리지가 지정 폴더를 보지 않는다')
+      assert.ok(empty.coverage.raw.count > 0, '빈 폴더인데 누락 0')
+      assert.ok(empty.estimate.budget && empty.estimate.budget.used === 0, '확인 창에 오늘 몫이 없다')
+
+      // ⑥ 가용분 산식(순수) — 한도 10,000 − 예약(운영 725 + 수집기 미실행 80) − 장부
+      const R = duBt.KRX_OPS_RESERVE
+      assert.ok(R.leaderL1 > 0 && R.sectorMap > 0 && R.coreMonthly > 0 && duBt.COLLECT_KRX_RESERVE > 0, '예약 상수가 0 이다 — 운영 호출분을 빼지 않는다')
+      const l1Max = Number(/export const MAX_CALLS = (\d+)/.exec(duRead('scripts', 'leader-l1.mjs'))?.[1])
+      assert.ok(Number.isInteger(l1Max) && R.leaderL1 >= l1Max, `L1 예약(${R.leaderL1})이 leader-l1 실행당 상한(${l1Max})보다 작다`)
+      const sectorMax = req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'sectorDaily.js')).SECTOR_KRX_MAX_ATTEMPTS
+      assert.ok(R.sectorMap >= sectorMax * 2, `섹터 지도 예약(${R.sectorMap})이 시도 상한 ${sectorMax} × 2 보다 작다`)
+      assert.equal(duBt.KRX_OPS_RESERVE_TOTAL, R.leaderL1 + R.sectorMap + R.coreMonthly)
+      const kb = duBt.krxBudget
+      assert.deepEqual([kb(0, false).reserve, kb(0, false).available], [805, 9195])
+      assert.deepEqual([kb(0, true).reserve, kb(0, true).available], [725, 9275], '수집기가 돈 뒤에도 수집기 몫을 예약한다')
+      assert.equal(kb(9274, true).available, 1)
+      assert.equal(kb(9275, true).available, 0)
+      assert.equal(kb(20_000, true).available, 0, '가용분이 음수')
+      assert.equal(kb(-5, false).used, 0)
+      assert.equal(kb(12, false).text, 'KRX 하루 한도 10,000 · 운영 예약 805 · 오늘 재수집 12 · 남은 몫 9,183')
+      const g = duBt.evaluateBacktestGate
+      const ctx = { busy: false, daemonAlive: false, collecting: false, krxKeySet: true }
+      assert.equal(g('fetch', { ...ctx, budget: kb(9275, true) }).reason, 'DAILY_CAP')
+      assert.match(g('fetch', { ...ctx, budget: kb(9275, true) }).message, /남은 몫 0/)
+      assert.deepEqual(g('fetch', { ...ctx, budget: kb(9274, true) }), { ok: true, notice: null })
+      const cov = { range: ['2024-01-02', '2024-12-31'], checkedTo: '2024-12-31', raw: { count: 1000, first: null, last: null }, ext: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: '/bt' }
+      assert.equal(duBt.estimateFetch(cov, null, kb(9000, true)).thisClick, 275, '1클릭 몫이 가용분을 넘는다')
+      assert.equal(duBt.estimateFetch(cov, null, kb(0, true)).thisClick, 2000)
+      // 배선 — 1클릭 몫 = min(CLICK_CAP, 가용분) · 자식에 --ledger-cap(한도 − 예약) · 수집기 실행 여부 = 오늘 시작 기록
+      const fs = duBody(btSrc.replace(/\r\n/g, '\n'), 'async function fetchSource(')
+      assert.match(fs, /const share = Math\.min\(CLICK_CAP, budget\.available\)/)
+      assert.match(fs, /const ledgerCap = budget\.limit - budget\.reserve/)
+      assert.match(fs, /'--ledger-cap', String\(ledgerCap\)/)
+      assert.match(fs, /child\(false, share\)/)
+      assert.match(btSrc, /krxBudget\(ledger\.calls, collectedDate\(roots\.data\) === kstToday\(\)\)/)
+      // ⛔ engine/krx.mjs 계수기 0(매매 경로 무수정)
+      assert.ok(!/ledger|LEDGER|countCall/.test(duRead('engine', 'krx.mjs')), 'engine/krx.mjs 에 계수기가 들어갔다')
+
+      // ⑦ 수집기 실행분 장부 반영(fetchOne 이 센다 — 수집기 코드 무수정) · 가용분 초과 시 재시도도 보내지 않고 멈춘다
+      const btDir = join(pickedDir, 'fresh') // bt-paths 는 env 폴더가 존재해야 한다 — 빈 폴더(장부 파일 없음)에서 시작
+      mkdirSync(btDir)
+      const code = `
+const calls = []
+globalThis.fetch = async (url) => { calls.push(String(url)); return new Response('x', { status: 500 }) }
+const lb = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'l-backtest.mjs')).href)})
+const fs = await import('node:fs')
+const led = () => { try { return JSON.parse(fs.readFileSync(process.env.BACKTEST_DATA_DIR + '/krx-fetch-ledger.json', 'utf8')).calls } catch { return 0 } }
+await lb.fetchOne('KOSPI', '20251110', 'k', { refuseEmpty: true })
+await lb.fetchOne('KOSPI', '20251110', 'k', { refuseEmpty: true })
+const afterCollect = led()
+const kst = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)
+fs.writeFileSync(process.env.BACKTEST_DATA_DIR + '/krx-fetch-ledger.json', JSON.stringify({ date: kst, calls: 50 }))
+const b = await lb.backfill('20251110', '20251111', 'k', { now: new Date('2026-11-12T15:00:00+09:00'), ledgerCap: 51, conc: 1 })
+console.log('RESULT ' + JSON.stringify({ afterCollect, b, ledger: led(), n: calls.length }))
+`
+      const r = duNode(['--input-type=module', '-e', code], { BACKTEST_DATA_DIR: btDir })
+      const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '))
+      assert.ok(line, `스텁 실행 실패: ${r.stderr.slice(-400)}`)
+      const j = JSON.parse(line.slice(7))
+      assert.equal(j.afterCollect, 2, '장후 수집기 경로(fetchOne 직접 호출)가 장부에 실리지 않는다')
+      assert.equal(j.b.calls, 1, `가용분 1건인데 호출: ${JSON.stringify(j.b)}`)
+      assert.equal(j.b.stopped, 'daily-cap')
+      assert.equal(j.ledger, 51)
+      assert.equal(j.n, 3, '가용분이 바닥났는데 재시도를 보냈다')
+    } finally {
+      duBt.__test.deps.pickDir = savedPick
+      for (const d of [data, pickedDir, envDir]) rmSync(d, { recursive: true, force: true })
+    }
   })
 
   await check('G-DU10b ★ 스텁 PostgREST — 같은 run_id 2회 = 행 1 · NOT_CONFIGURED·NO_TABLE 에서 로컬 목록 폴백 · 미전송 보내기·상세', async () => {

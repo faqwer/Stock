@@ -65,6 +65,7 @@ const oldRaw = (svc, day) => join(RAW_DIR, `${svc}-${day}.json`)
  *  refuseEmpty — 거래일로 알려진 날의 0행은 **미공개**일 수 있다(KRX 는 익일 공개) → 쓰지 않고 실패로 돌려준다
  *  (`[]` 를 남기면 휴장으로 영구 캐시돼 다시 받지 않는다 · 장후 수집기 `collect-backtest-data.mjs` 가 켠다). */
 export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
+  countCall() // DU §12 R5-4 — 실제 HTTP 요청 1건 = 장부 +1(재수집·장후 수집기 공용 · 수집기 코드 무수정으로 같은 장부에 실린다)
   const url = new URL(`${BASE}/${SVC[svc]}`)
   url.searchParams.set('basDd', day)
   let res
@@ -108,8 +109,10 @@ export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
   return { ok: true, n: Array.isArray(out) ? out.length : 1 }
 }
 
-// DU R5-4 — 하루 호출 장부(KST 날짜 · 재시도 포함 호출마다 +1). 쓰기 주체는 이 파일 하나(GUI 는 표시·게이트 판독만).
-//   인증키 한도 10,000회/일(약관 §8④)보다 낮게 멈춘다 — 장후 수집기 몫을 남긴다.
+// DU R5-4 — 하루 호출 장부(KST 날짜 · 재시도 포함 호출마다 +1 · `fetchOne` 이 센다 = 재수집 + 장후 수집기).
+//   쓰기 주체는 이 파일 하나(GUI 는 표시·게이트 판독만).
+//   인증키 한도 10,000회/일(약관 §8④)보다 낮게 멈춘다. CLI 기본 상한은 8,000 · GUI 는 `--ledger-cap`(= 한도 − 운영 예약 ·
+//   원천 `gui/main/backtest.ts::krxBudget`)을 넘긴다(DU §12 R5 개정).
 export const DAILY_CALL_CAP = 8000
 export const LEDGER_FILE = 'krx-fetch-ledger.json'
 const kstDate = (now = new Date()) => new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10)
@@ -131,13 +134,26 @@ function writeLedger(L) {
   writeFileSync(`${f}.tmp`, JSON.stringify(L)) // 원자적 — 반쪽 장부가 하루 상한을 0 으로 되돌리지 않게
   renameSync(`${f}.tmp`, f)
 }
+/** 장부 +1(판독 → 증가 → 원자적 쓰기 · 동기라 같은 프로세스의 두 작업자가 끼어들지 않는다 · 프로세스 간은 GUI 슬롯·COLLECTING 이 배제).
+ *  쓰기 실패는 경고만 — 장후 수집기는 "실패해도 exit 0" 계약이고, 재수집의 상한 판정은 `backfill` 의 메모리 계수가 소유한다(아래). */
+function countCall() {
+  const L = readLedger(OUT_DIR)
+  L.calls++
+  try {
+    mkdirSync(OUT_DIR, { recursive: true })
+    writeLedger(L)
+  } catch (e) {
+    log(`⚠️ 호출 장부 쓰기 실패(${e?.name}) — 오늘 집계가 모자랄 수 있다`)
+  }
+}
 
 /**
  * 백필. 없는 파일만 받는다 + DU R5-3: 최근 10거래일의 0행은 미게시일 수 있어 `[]` 로 저장하지 않고(refuseEmpty),
  * 그 창의 기존 `[]` 파일은 다시 받는다(판정 1벌 = `bt-coverage.mjs::emptyIsGap`).
  * 반환·종료 마커(R5-5): `{ ok, failed, calls, stopped: null|'max'|'daily-cap', remaining }`.
  */
-export async function backfill(from, to, key, { max = 0, conc = 2, now = new Date() } = {}) {
+export async function backfill(from, to, key, { max = 0, conc = 2, now = new Date(), ledgerCap = DAILY_CALL_CAP } = {}) {
+  const cap = Number.isInteger(ledgerCap) && ledgerCap >= 0 ? ledgerCap : DAILY_CALL_CAP // 잘못된 값은 느슨하게 풀지 않고 기본 상한
   mkdirSync(EXT ? EXT_DIR : RAW_DIR, { recursive: true })
   const recent = recentTradingDays(now)
   const need = (f, iso) => !existsSync(f) || (isEmptyFile(f) && emptyIsGap(iso, recent))
@@ -159,20 +175,17 @@ export async function backfill(from, to, key, { max = 0, conc = 2, now = new Dat
   const total = jobs.length
   if (max > 0 && jobs.length > max) jobs.length = max
   log(`백필 대상 ${jobs.length}건 (${isoOf(from)}~${isoOf(to)} · 캐시 제외${max > 0 ? ` · 상한 ${max}` : ''} · 전체 ${total})`)
-  const L = readLedger(OUT_DIR) // 장부 날짜는 실제 시계(KST) — now 는 최근 거래일 판정 전용
+  const L0 = readLedger(OUT_DIR).calls // 장부 날짜는 실제 시계(KST) — now 는 최근 거래일 판정 전용
   let calls = 0
   let capped = false
-  /** 호출 1건 = 장부 +1(호출 전에 상한을 본다 · 쓰기는 동기라 두 작업자가 끼어들지 않는다). */
+  /** 호출 1건 — 호출 전에 상한을 본다. 상한 판정 = 시작 장부 + 이번 실행 계수(메모리) — 장부 쓰기가 실패해도 상한이 풀리지 않게
+   *  (재수집 중 다른 장부 작성자는 없다 — 슬롯·COLLECTING 배제). 장부 +1 은 `fetchOne` 이 한다. 자정을 넘기면 과대 집계 쪽(보수). */
   const call = async (svc, day, opts) => {
-    const today = kstDate()
-    if (L.date !== today) Object.assign(L, { date: today, calls: 0 })
-    if (L.calls >= DAILY_CALL_CAP) {
+    if (L0 + calls >= cap) {
       capped = true
       return null
     }
-    L.calls++
     calls++
-    writeLedger(L)
     return fetchOne(svc, day, key, opts)
   }
   let done = 0
@@ -220,7 +233,7 @@ if (!isMain) {
     log('KRX_API_KEY 없음 — .env 확인')
     process.exit(1)
   }
-  const r = await backfill(flag('from', '20231101'), flag('to', ymd(new Date())), key, { max: Number(flag('max', '0')), conc: flag('conc', '2') })
+  const r = await backfill(flag('from', '20231101'), flag('to', ymd(new Date())), key, { max: Number(flag('max', '0')), conc: flag('conc', '2'), ledgerCap: Number(flag('ledger-cap', String(DAILY_CALL_CAP))) })
   log(`FETCH_DONE ${JSON.stringify(r)}`) // DU R5-5 — stdout 마지막 줄(GUI 가 판독)
 } else if (args.includes('--run')) {
   const { run } = await import('./l-backtest-run.mjs')

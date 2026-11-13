@@ -36,6 +36,7 @@ import {
   type StoreStatus,
 } from './backtestStore'
 import { dataDirEnv, invalidDirReason, MISSING_TEXT, resolveSourceDir, SOURCE_NOTICE, writePickedDir, type SourceDirInfo } from './backtestSourceDir'
+import { collectedDate } from './backtestCollect'
 import { run, tail } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
@@ -46,10 +47,24 @@ import { DOWNTREND_ELIGIBLE_KEYS, readSettings, readStrategies } from './strateg
 export const RUN_TIMEOUT_MS = 60 * 60_000
 export const FETCH_TIMEOUT_MS = 40 * 60_000
 const COVERAGE_TIMEOUT_MS = 2 * 60_000
-/** Q7 — 1클릭 상한(작업 건수) · 하루 상한(장부 호출 수 · 쓰기 주체 l-backtest.mjs `DAILY_CALL_CAP` 과 같은 값) · 키 한도. */
+/** Q7 — 1클릭 상한(작업 건수) · 키 한도(약관 §8④). 하루 상한은 고정값이 아니라 `krxBudget`(§12 R5 개정 — 한도 − 운영 예약 − 장부). */
 export const CLICK_CAP = 2000
-export const DAILY_CAP = 8000
 export const KEY_DAILY_LIMIT = 10_000
+/**
+ * §12 R5 개정 — 같은 `KRX_API_KEY` 를 쓰는 **매매 경로** 호출자의 하루 최악치(코드 상한 · 2026-11-13 코드 실측).
+ * ⛔ `engine/krx.mjs`·매매 경로 스크립트에 계수기를 심지 마라 — 그쪽은 고치지 않고 이 상수 1벌로 예약한다(스펙 §12 표).
+ *  - leaderL1 700: `scripts/leader-l1.mjs::MAX_CALLS`(실행당 상한 · 재시도 포함) — 평소 2~4건이지만 최초·공백 백필(316거래일 × 2시장
+ *    = 632 + 재시도)이 하루 몫을 그대로 쓴다. 드물어도 넣는다 — 빼면 그날 재수집이 L1 원천을 굶겨 **주간 판정이 생략**된다(매매 영향).
+ *    재수집 쪽 대가는 하루 최대 700건 덜 받는 것뿐이다(옛 고정 상한 8,000 보다 여전히 크다).
+ *  - sectorMap 24: `gui/main/sectorDaily.ts` 시도 상한 12 × `sector-map.mjs` 시도당 2건(종목·지수).
+ *  - coreMonthly 1: `core-monthly.mjs` 시총 1건(발동일만 · 장후 1회).
+ *  수동 분석 프로브(`scripts/analysis/krx-probe` 등)는 사람이 직접 돌리는 개발 도구라 예약하지 않는다.
+ */
+export const KRX_OPS_RESERVE = { leaderL1: 700, sectorMap: 24, coreMonthly: 1 } as const
+export const KRX_OPS_RESERVE_TOTAL = KRX_OPS_RESERVE.leaderL1 + KRX_OPS_RESERVE.sectorMap + KRX_OPS_RESERVE.coreMonthly
+/** 장후 수집기(GUI 가 띄운다) — 오늘 아직 안 돌았을 때만 예약. 돈 뒤에는 실제 건수가 장부에 있다(`fetchOne` 이 센다).
+ *  최악 = 최근 10거래일 × 4서비스 × (1 + 재시도 1) — `collect-backtest-data.mjs` 의 KRX_DAYS·KRX_SVC·1회 재시도. */
+export const COLLECT_KRX_RESERVE = 10 * 4 * 2
 export const EQUITIES = [10_000_000, 100_000_000] as const
 export const DEFAULT_FROM = '2024-01-02'
 export const CORE_KEY = 'core-monthly-factor'
@@ -74,8 +89,19 @@ export interface GateCtx {
   daemonAlive: boolean
   collecting: boolean
   krxKeySet: boolean
-  /** 오늘(KST) 장부 호출 수 · 미지(원천 폴더 미확인) = null → 판정에서 빼고 수집기 자신의 상한이 막는다. */
-  ledgerCalls: number | null
+  /** 오늘 KRX 몫(`krxBudget`) · 미지(원천 폴더 미확인) = null → 판정에서 빼고 커버리지 뒤 재판정 + 자식의 `--ledger-cap` 이 막는다. */
+  budget: KrxBudget | null
+}
+/** §12 R5 개정 — 재수집 가용분. 문구는 `budgetText`(main 원천). */
+export interface KrxBudget {
+  limit: number
+  /** 운영 예약(매매 경로 상수 + 장후 수집기가 오늘 아직 안 돌았으면 그 몫). */
+  reserve: number
+  /** 오늘 장부(재수집 + 장후 수집기 실제 호출). */
+  used: number
+  /** limit − reserve − used (0 아래는 0). */
+  available: number
+  text: string
 }
 export type GateVerdict = { ok: true; notice: Notice | null } | { ok: false; reason: GateReason; message: string }
 
@@ -96,7 +122,7 @@ export interface OptionsResult {
   /** 안내 문구(main 이 원천 · 렌더러는 사본을 두지 않는다). daemonNotice 가 null 이면 null. */
   daemonNoticeText: string | null
   busy: BusyState | null
-  limits: { clickCap: number; dailyCap: number; keyDailyLimit: number }
+  limits: { clickCap: number; keyDailyLimit: number; opsReserve: number }
   hostId: string | null
   /** 원천 폴더 출처(§12) — 지정 / .env / 기본값 · 문구는 main 원천. */
   sourceDir: SourceDirInfo
@@ -133,7 +159,9 @@ export interface FetchEstimate {
   calls: number
   callsWorst: number
   ledger: { date: string; calls: number } | null
-  /** 이번 클릭 몫(작업 건수 상한 CLICK_CAP) · 남는 몫은 다음 클릭(또는 내일). */
+  /** §12 R5 개정 — 오늘 KRX 몫(장부 위치 미지 = null). */
+  budget: KrxBudget | null
+  /** 이번 클릭 몫 = min(결측 호출, CLICK_CAP, 가용분) · 남는 몫은 다음 클릭(또는 내일). */
   thisClick: number
   remainingAfter: number
 }
@@ -149,6 +177,8 @@ export interface BusyState {
 export type SourceDirResult = { ok: true; sourceDir: SourceDirInfo } | { ok: false; code: 'BUSY' | 'CANCELLED' | 'BAD_DIR' | 'WRITE_FAILED'; message: string }
 export interface StatusResult {
   sourceDir: SourceDirInfo
+  /** §12 R5 개정 — 오늘 KRX 몫(장부 위치 미지 = null). */
+  budget: KrxBudget | null
   memory: MemoryInfo
   busy: BusyState | null
   daemonNotice: Notice | null
@@ -206,8 +236,17 @@ export function evaluateBacktestGate(kind: 'run' | 'fetch', ctx: GateCtx): GateV
   if (kind === 'run') return { ok: true, notice: ctx.daemonAlive ? 'DAEMON_MEMORY' : null }
   if (ctx.collecting) return { ok: false, reason: 'COLLECTING', message: '장후 원천 수집기가 실행 중이다 — 같은 원천 파일을 쓰므로 끝난 뒤 다시 누른다.' }
   if (!ctx.krxKeySet) return { ok: false, reason: 'NO_KEY', message: 'KRX_API_KEY 미설정 — 설정 탭에서 KRX 인증키를 넣어야 [KRX 에서 받기] 를 쓸 수 있다.' }
-  if (ctx.ledgerCalls !== null && ctx.ledgerCalls >= DAILY_CAP) return { ok: false, reason: 'DAILY_CAP', message: `오늘 KRX 호출 ${ctx.ledgerCalls}건 — 하루 상한 ${DAILY_CAP}건에 닿았다. 내일 다시 누른다.` }
+  if (ctx.budget !== null && ctx.budget.available <= 0) return { ok: false, reason: 'DAILY_CAP', message: `${ctx.budget.text} — 오늘 재수집 몫을 다 썼다. 내일 다시 누른다.` }
   return { ok: true, notice: null }
+}
+
+/** §12 R5 개정 — 재수집 가용분(순수) = 키 한도 − 운영 예약 − 오늘 장부. 장부 판독은 호출부. */
+export function krxBudget(used: number, collectorRanToday: boolean): KrxBudget {
+  const reserve = KRX_OPS_RESERVE_TOTAL + (collectorRanToday ? 0 : COLLECT_KRX_RESERVE)
+  const u = Number.isInteger(used) && used >= 0 ? used : 0
+  const available = Math.max(0, KEY_DAILY_LIMIT - reserve - u)
+  const n = (v: number) => v.toLocaleString('ko-KR')
+  return { limit: KEY_DAILY_LIMIT, reserve, used: u, available, text: `KRX 하루 한도 ${n(KEY_DAILY_LIMIT)} · 운영 예약 ${n(reserve)} · 오늘 재수집 ${n(u)} · 남은 몫 ${n(available)}` }
 }
 
 /** 응답에 싣는 안내(코드 + 문구) — 렌더러가 문구 사본을 두지 않게(리뷰 권고). */
@@ -340,11 +379,11 @@ export function memoryInfo(): MemoryInfo {
 }
 
 /** R5-2 — 확인 창 수치(순수). */
-export function estimateFetch(cov: Coverage, ledger: { date: string; calls: number } | null): FetchEstimate {
+export function estimateFetch(cov: Coverage, ledger: { date: string; calls: number } | null, budget: KrxBudget | null = null): FetchEstimate {
   const calls = cov.raw.count * 4 + cov.ext.count * 2
-  // 작업 1건 = 정상 호출 1건(재시도는 최악 ×2) — 1클릭 상한은 작업 건수
-  const thisClick = Math.min(calls, CLICK_CAP)
-  return { rawDays: cov.raw.count, extDays: cov.ext.count, calls, callsWorst: calls * 2, ledger, thisClick, remainingAfter: calls - thisClick }
+  // 작업 1건 = 정상 호출 1건(재시도는 최악 ×2) — 1클릭 상한은 작업 건수 · 오늘 가용분을 넘지 않는다
+  const thisClick = Math.min(calls, CLICK_CAP, budget ? budget.available : CLICK_CAP)
+  return { rawDays: cov.raw.count, extDays: cov.ext.count, calls, callsWorst: calls * 2, ledger, budget, thisClick, remainingAfter: calls - thisClick }
 }
 
 /** 마지막 마커 줄(BT_* · FETCH_DONE) — 마지막 줄이 아니어도 마지막 마커를 찾는다(Windows 파이프에서 console.log 가 마커 뒤에 올 수 있다). */
@@ -447,6 +486,11 @@ export function readLedger(dir: string | null, now = new Date()): { date: string
   }
 }
 
+/** 장부 + 장후 수집기 오늘 실행 여부 → 가용분. 장부 위치 미지 = null. */
+function budgetOf(roots: Roots, ledger: { calls: number } | null): KrxBudget | null {
+  return ledger ? krxBudget(ledger.calls, collectedDate(roots.data) === kstToday()) : null
+}
+
 /** R6-3 — 러너 자식 env. ⛔ `--env-file` 금지 · 자격 전부 빈 문자열(셸에서 내보낸 값이 상속되지 않게). */
 export function runnerEnv(roots: Roots, text: string | null): Record<string, string> {
   return {
@@ -500,7 +544,8 @@ async function runCoverage(roots: Roots, from: string, to: string): Promise<Cove
       const coverage: unknown = JSON.parse(m.slice('BT_COVERAGE '.length))
       if (!isCoverage(coverage)) return { ok: false, code: 'BAD_COVERAGE', message: `커버리지 응답 모양 오류 — ${m.slice(0, 200)}` }
       lastDir = coverage.dir
-      return { ok: true, coverage, estimate: estimateFetch(coverage, readLedger(lastDir)) }
+      const ledger = readLedger(lastDir)
+      return { ok: true, coverage, estimate: estimateFetch(coverage, ledger, budgetOf(roots, ledger)) }
     } catch {
       /* 아래 */
     }
@@ -540,7 +585,7 @@ function optionsOf(roots: Roots): OptionsResult {
     krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false,
     ...noticeOf(daemonRunning(roots.data), memory),
     busy: busyState(),
-    limits: { clickCap: CLICK_CAP, dailyCap: DAILY_CAP, keyDailyLimit: KEY_DAILY_LIMIT },
+    limits: { clickCap: CLICK_CAP, keyDailyLimit: KEY_DAILY_LIMIT, opsReserve: KRX_OPS_RESERVE_TOTAL },
     hostId: readHostId(),
     sourceDir: resolveSourceDir(roots.data, text),
     sourceNotice: SOURCE_NOTICE,
@@ -554,7 +599,7 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   // 실행기는 탐색이 끝난 뒤에 정한다(탐색 중에 눌러 내장 4GB 로 고정되지 않게) — ⛔ 이 await 는 슬롯·게이트 판정 앞이다(뒤에 두면 BUSY 판정과 슬롯 설정 사이가 벌어진다)
   const rn = await ensureRunner()
   const { mapping, from, to, equity, force } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean }
-  const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, ledgerCalls: null })
+  const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, budget: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
   const text = envText(roots.data)
   const gone = sourceMissing(roots, text)
@@ -609,7 +654,7 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
   const o = input as { from?: unknown; to?: unknown } | null
   if (!o || typeof o.from !== 'string' || typeof o.to !== 'string' || !ISO_DATE.test(o.from) || !ISO_DATE.test(o.to) || o.from > o.to) return { ok: false, code: 'BAD_INPUT', message: '기간 형식 오류' }
   const text = envText(roots.data)
-  const ctx = (): GateCtx => ({ busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false, ledgerCalls: readLedger(lastDir)?.calls ?? null })
+  const ctx = (): GateCtx => ({ busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false, budget: budgetOf(roots, readLedger(lastDir)) })
   const g0 = evaluateBacktestGate('fetch', ctx())
   if (!g0.ok) return { ok: false, code: g0.reason, message: g0.message }
   const ctrl = new AbortController()
@@ -627,11 +672,16 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
     if (!g1.ok) return { ok: false, code: g1.reason, message: g1.message }
     const c = cov.coverage
     if (c.raw.count + c.ext.count === 0) return { ok: false, code: 'NOTHING_MISSING', message: '이 기간에 빠진 날이 없다.' }
+    // §12 R5 개정 — 1클릭 몫 = min(CLICK_CAP, 가용분) · 자식은 장부가 (한도 − 예약)에 닿으면 그 자리에서 멈춘다(재시도 포함 · daily-cap)
+    const budget = budgetOf(roots, readLedger(lastDir))
+    if (!budget) return { ok: false, code: 'COVERAGE_FAILED', message: '원천 폴더(장부 위치)를 확인하지 못했다 — 받지 않는다.' }
+    const share = Math.min(CLICK_CAP, budget.available)
+    const ledgerCap = budget.limit - budget.reserve
     const span = ['--from', c.range[0].replaceAll('-', ''), '--to', c.checkedTo.replaceAll('-', '')]
     const child = async (extFlag: boolean, max: number) => {
       const r = await run(
         process.execPath,
-        [`--env-file=${resolve(roots.data, '.env')}`, resolve(roots.repo, 'scripts', 'analysis', 'l-backtest.mjs'), '--fetch', ...(extFlag ? ['--ext'] : []), ...span, '--max', String(max)],
+        [`--env-file=${resolve(roots.data, '.env')}`, resolve(roots.repo, 'scripts', 'analysis', 'l-backtest.mjs'), '--fetch', ...(extFlag ? ['--ext'] : []), ...span, '--max', String(max), '--ledger-cap', String(ledgerCap)],
         roots.repo,
         FETCH_TIMEOUT_MS,
         { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data, TRADING_MODE: 'paper', ...dataDirEnv(roots.data, text) },
@@ -641,10 +691,10 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
       return { r, done: parseFetchDone(r.stdout) }
     }
     // 순서 = raw → ext(ext 결측은 raw 가 있어야 판정된다 · `EXT` 가 모듈 전역이라 자식 2회 · P8)
-    const a = await child(false, CLICK_CAP)
+    const a = await child(false, share)
     raw = a.done
     if (!raw) return failOf(a.r, mine.cancelled, raw, ext)
-    const left = CLICK_CAP - raw.calls
+    const left = share - raw.calls
     if (raw.stopped !== 'daily-cap' && left > 0) {
       const b = await child(true, left)
       ext = b.done
@@ -666,7 +716,8 @@ function failOf(r: { code: number | null; stdout: string; stderr: string }, canc
 
 /** §12 — 원천 폴더 지정·해제. 실행·받기 중에는 거부(도는 자식과 다음 자식이 다른 폴더를 보지 않게). ⛔ 렌더러가 경로를 넘기지 않는다 — main 의 대화상자만. */
 async function setSourceDir(roots: Roots, mode: 'pick' | 'reset'): Promise<SourceDirResult> {
-  const busyNow = (): SourceDirResult | null => (slot !== null ? { ok: false, code: 'BUSY', message: '백테스트 또는 KRX 에서 받기가 실행 중이다 — 끝난 뒤 폴더를 바꾼다.' } : null)
+  // 장후 수집기도 같은 폴더에 쓴다 — 도는 중에 바꾸면 한 번의 수집이 두 폴더로 갈린다
+  const busyNow = (): SourceDirResult | null => (slot !== null || analysisBusy.collect ? { ok: false, code: 'BUSY', message: '백테스트·KRX 에서 받기·장후 원천 수집 중 하나가 실행 중이다 — 끝난 뒤 폴더를 바꾼다.' } : null)
   const b0 = busyNow()
   if (b0) return b0
   let dir: string | null = null
@@ -764,7 +815,8 @@ export function registerBacktest(roots: Roots): void {
   ipcMain.handle('backtest:options', () => optionsOf(roots))
   ipcMain.handle('backtest:status', (): StatusResult => {
     const memory = memoryInfo()
-    return { sourceDir: resolveSourceDir(roots.data, envText(roots.data)), memory, busy: busyState(), ...noticeOf(daemonRunning(roots.data), memory), ledger: readLedger(lastDir) }
+    const ledger = readLedger(lastDir)
+    return { sourceDir: resolveSourceDir(roots.data, envText(roots.data)), memory, busy: busyState(), ...noticeOf(daemonRunning(roots.data), memory), ledger, budget: budgetOf(roots, ledger) }
   })
   ipcMain.handle('backtest:coverage', (_e, a: { from?: unknown; to?: unknown }) => {
     if (!a || typeof a.from !== 'string' || typeof a.to !== 'string' || !ISO_DATE.test(a.from) || !ISO_DATE.test(a.to)) return { ok: false, code: 'BAD_INPUT', message: '기간 형식 오류' }

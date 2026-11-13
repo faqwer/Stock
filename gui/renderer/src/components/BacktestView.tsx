@@ -134,6 +134,8 @@ function BacktestPanel() {
   const [selected, setSelected] = useState<{ runId: string; source: 'remote' | 'local' } | null>(null)
   const [detail, setDetail] = useState<BtDetailResult | null>(null)
   const [sending, setSending] = useState(false)
+  /** §12 — 원천 폴더를 바꾸면 올려 커버리지를 다시 읽는다. */
+  const [dirTick, setDirTick] = useState(0)
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false }, [])
 
@@ -178,7 +180,7 @@ function BacktestPanel() {
       setCov({ coverage: r.coverage, estimate: r.estimate })
     }).catch((e: unknown) => !off && setCovErr(String((e as Error)?.message ?? e)))
     return () => { off = true }
-  }, [api, from, to, pending])
+  }, [api, from, to, pending, dirTick])
 
   // 상세 — 행 선택 시
   useEffect(() => {
@@ -257,6 +259,21 @@ function BacktestPanel() {
   const ledger = status?.ledger ?? cov?.estimate.ledger ?? null
   // 옛 빌드 main 이면 memory 가 없다 — 부재면 "데이터 없음"(크래시 0)
   const memory: BtMemory | null = status?.memory ?? opts?.memory ?? null
+  // §12 — 원천 폴더 출처·KRX 몫(옛 빌드 main·preload 면 없다 — 부재 = 표시 생략 · 크래시 0)
+  const sourceDir = status?.sourceDir ?? opts?.sourceDir ?? null
+  const budget = status?.budget ?? cov?.estimate.budget ?? null
+  const canPickDir = typeof api.pickSourceDir === 'function' && typeof api.resetSourceDir === 'function'
+  const changeDir = async (mode: 'pick' | 'reset') => {
+    if (!canPickDir || working) return
+    try {
+      const r = mode === 'pick' ? await api.pickSourceDir() : await api.resetSourceDir()
+      if (!alive.current) return
+      if (r.ok) { setMsg(null); setCov(null); setDirTick((n) => n + 1) }
+      else if (r.code !== 'CANCELLED') setMsg({ tone: 'bad', text: r.message })
+    } catch (e: unknown) {
+      if (alive.current) setMsg({ tone: 'bad', text: `원천 폴더 변경 실패 — ${String((e as Error)?.message ?? e)}` })
+    }
+  }
 
   return (
     <section className={css.panel}>
@@ -285,7 +302,18 @@ function BacktestPanel() {
       <div className={css.section}>
         <h3 className={css.sectionTitle}>원천과 저장소</h3>
         <dl className={css.kv}>
-          <dt>원천 폴더</dt><dd className={css.mono}>{cov?.coverage.dir ?? NO_DATA}</dd>
+          <dt>원천 폴더</dt>
+          <dd>
+            <span className={css.mono}>{cov?.coverage.dir ?? sourceDir?.dir ?? NO_DATA}</span>
+            {sourceDir && <span className={sourceDir.missing ? css.warnText : css.note}> ({sourceDir.text})</span>}
+            {canPickDir && (
+              <span className={css.row}>
+                <button type="button" disabled={working} onClick={() => void changeDir('pick')}>폴더 변경</button>
+                <button type="button" disabled={working || sourceDir?.origin !== 'picked'} onClick={() => void changeDir('reset')}>기본값으로</button>
+              </span>
+            )}
+            {opts?.sourceNotice && <span className={css.note}>{opts.sourceNotice}</span>}
+          </dd>
           <dt>원천 범위</dt>
           <dd>{cov ? <>raw {cov.coverage.sourceRange.raw[0] ?? NO_DATA} ~ {cov.coverage.sourceRange.raw[1] ?? NO_DATA} · raw-ext {cov.coverage.sourceRange.rawExt[0] ?? NO_DATA} ~ {cov.coverage.sourceRange.rawExt[1] ?? NO_DATA}</> : (covErr ?? NO_DATA)}</dd>
           <dt>빠진 날</dt>
@@ -358,7 +386,7 @@ function BacktestPanel() {
             <ul>
               <li>누락: raw {cov.estimate.rawDays}일 · raw-ext {cov.estimate.extDays}일 (선택한 기간과 선행 구간 안의 빠진 날만)</li>
               <li>예상 KRX 호출: {group(cov.estimate.calls)}건 (재시도가 겹치면 최악 {group(cov.estimate.callsWorst)}건)</li>
-              <li>하루 한도 대비: 오늘 {group(cov.estimate.ledger?.calls ?? 0)}건 사용{cov.estimate.ledger ? '' : ' (장부 없음)'} + 예상 {group(cov.estimate.calls)}건 = {group((cov.estimate.ledger?.calls ?? 0) + cov.estimate.calls)}건 / 하루 상한 {group(opts?.limits.dailyCap ?? 8000)}건 (키 한도 {group(opts?.limits.keyDailyLimit ?? 10000)}건)</li>
+              <li>{cov.estimate.budget?.text ?? '오늘 KRX 몫을 확인하지 못했다(장부 없음) — 받는 도중 한도에서 멈춘다'}</li>
               <li>이번 클릭 {group(cov.estimate.thisClick)}건{cov.estimate.remainingAfter > 0 ? ` · 남은 ${group(cov.estimate.remainingAfter)}건은 다음 클릭(또는 내일)` : ''}</li>
               <li>중간에 [중단] 할 수 있다 — 받은 파일은 남고, 같은 버튼으로 이어 받는다.</li>
             </ul>
@@ -376,7 +404,7 @@ function BacktestPanel() {
             {busy.kind === 'run' && memory && <div className={css.note}>지금 여유 {gbOf(memory.freeMB)} · 실행 상한 {gbOf(memory.limitMB)}</div>}
           </div>
         )}
-        {ledger && <p className={css.note}>오늘({ledger.date}) KRX 호출 장부 {group(ledger.calls)}건 / 하루 상한 {group(opts?.limits.dailyCap ?? 8000)}건</p>}
+        {ledger && <p className={css.note}>오늘({ledger.date}) {budget?.text ?? `KRX 호출 장부 ${group(ledger.calls)}건`}</p>}
         {msg && (
           <div className={msg.tone === 'bad' ? css.bad : msg.tone === 'warn' ? css.warn : css.info} role="status">
             {msg.text}

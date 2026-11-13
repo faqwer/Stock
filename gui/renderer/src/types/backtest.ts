@@ -33,8 +33,12 @@ export interface BtOptions {
   /** 안내 문구 — main 이 원천(렌더러 사본 0). */
   daemonNoticeText: string | null
   busy: BtBusy | null
-  limits: { clickCap: number; dailyCap: number; keyDailyLimit: number }
+  limits: { clickCap: number; keyDailyLimit: number; opsReserve?: number }
   hostId: string | null
+  /** §12 원천 폴더 출처(옛 빌드 main 이면 없을 수 있다 — 화면은 부재를 견딘다). */
+  sourceDir?: BtSourceDir
+  /** KRX 약관 안내 1줄(main 원천). */
+  sourceNotice?: string
   /** 메모리 계획(main 원천 · 옛 빌드 main 이면 없을 수 있다 — 화면은 부재를 견딘다). */
   memory?: BtMemory
 }
@@ -48,7 +52,25 @@ export interface BtMemory {
   needMB: number
   text: string
 }
+/** §12 — 원천 폴더 출처. 문구 `text` 는 main 원천 · 렌더러는 경로를 만들지 않는다. */
+export interface BtSourceDir {
+  origin: 'picked' | 'env' | 'default'
+  dir: string | null
+  missing: boolean
+  text: string
+}
+export type BtSourceDirResult = { ok: true; sourceDir: BtSourceDir } | { ok: false; code: 'BUSY' | 'CANCELLED' | 'BAD_DIR' | 'WRITE_FAILED'; message: string }
+/** §12 R5 개정 — 오늘 KRX 몫(문구 `text` 는 main 원천). */
+export interface BtBudget {
+  limit: number
+  reserve: number
+  used: number
+  available: number
+  text: string
+}
 export interface BtStatus {
+  sourceDir?: BtSourceDir
+  budget?: BtBudget | null
   memory?: BtMemory
   busy: BtBusy | null
   daemonNotice: BtNotice | null
@@ -74,6 +96,7 @@ export interface BtEstimate {
   calls: number
   callsWorst: number
   ledger: { date: string; calls: number } | null
+  budget?: BtBudget | null
   thisClick: number
   remainingAfter: number
 }
@@ -141,4 +164,7 @@ export interface BacktestWindowApi {
   list(): Promise<BtListResult>
   detail(runId: string, source: 'remote' | 'local'): Promise<BtDetailResult>
   sendPending(): Promise<BtSendPendingResult>
+  /** §12 — main 의 폴더 선택 대화상자(인자 없음)·지정 해제. */
+  pickSourceDir(): Promise<BtSourceDirResult>
+  resetSourceDir(): Promise<BtSourceDirResult>
 }
