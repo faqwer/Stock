@@ -56,6 +56,11 @@ node --env-file=.env scripts/core-monthly.mjs
 node --env-file=.env scripts/analysis/vr-order-probe.mjs            # 응답 30행 덤프 + 칸별 정렬 판정 (+ KRX 대조 — 미게시면 생략)
 node --env-file=.env scripts/analysis/vr-order-probe.mjs --krx      # 08:21 KRX 게시 뒤 마지막 덤프를 KRX 전일 거래량 순위와 대조(KIS 0)
 # ⚠️ KRX 백테스트 원천의 정본 보관처는 mini_pc 리포 루트 backtest-data/(gitignore) — 분석 도구는 BACKTEST_DATA_DIR > backtest-data/ > cache/l-backtest/ 순으로 찾는다(scripts/analysis/bt-paths.mjs · 실행 첫 줄 [backtest-data] 로 확인) · 클라우드에서 받았으면 mini_pc 로 옮긴다(⛔ git·공유 금지 · docs/WORK-2026-11-04-dn-strategy-redesign-plan.md §13)
+# 분석 — 통합 계좌 백테스트(후보 DS·DU · KIS·LLM 0 · state/ 읽기 전용 · test-gate 는 G-DU* 만) — **평소에는 GUI "백테스트" 탭으로 돌린다**(전략 조합·기간·자금 선택 · 결과는 Supabase backtest_runs 누적 · 원천 폴더 지정 · KRX 에서 받기). 명령줄은 진단·복구용:
+node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --single --from 2024-01-02 --to 2026-11-02 --equity 100000000   # 현재 state/ 설정 1회(보수·낙관) · --settings-patch <json> 가상 조합 · --seed 출하 기본
+node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs                    # 진단 변형 V-A~V-D × 보수/낙관 × 1천만/1억 + 누적표(약 21회)
+node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --parity P1,P1b,P2,P3   # 대조 검증(P3 은 업종 마스터 필요)
+node scripts/analysis/ds-account-run.mjs --coverage --from 2024-01-02 --to 2026-11-02      # 원천 결측만 본다(호출 0)
 # 분석 — 후보 L 선행 실측(KRX 과거 거래량 풀 복원 가능성 · test-gate 미등록 · KIS 0 · state/ 쓰기 0 · 산출 cache/l-pool-probe/ 만 · ⛔ 커밋 금지)
 node --env-file=.env scripts/analysis/l-pool-probe.mjs              # 이력 깊이 · 생존 편향 · 수정주가 대조 · 1단계 풀 재현율 (KRX ≈150회 · 재실행은 응답 캐시)
 node scripts/analysis/l-pool-probe.mjs --summary                    # 호출 0 · 마지막 결과
