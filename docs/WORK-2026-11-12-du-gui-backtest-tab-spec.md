@@ -265,6 +265,7 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 | `G-DU7` | 미게시 영구 캐시 방지·장부 | `refuseEmpty` 판정(직전 10거래일) 값 단언 · 장부 `daily-cap` 정지 값 단언(fetch 스텁) |
 | `G-DU8` | 위치·운영 쓰기 0 | 요약 경로가 `state/`·`BT_DIR` 아래가 아니다(값) · `backtest*.ts` 가 `writeMapping`·`writeStrategy` import 0 · `.gitignore` 에 `/backtest-results/` |
 | `G-DU9` | 마이그레이션 형태 | `0037_backtest_runs.sql` 존재 · 번호 = 최대 · `enable row level security` · `create policy` 0 · GRANT 줄 · `default`·`references`·`trigger`·`check (` 0 · publication·`replica identity` 0 · `schema_version` 37 · bootstrap 미포함 · `frontend/src` 에 `backtest_runs` 0 · `engine/` 에 `backtest_runs` 0 · 기존 `G-CP1` 초록 |
+| `G-DU13` | 국면 칸 순위 변경(§12-C) | `moveKey`·`dropTarget` 값(음수·끝 밖 접기 · 범위 밖 from · 원본 불변) · 끌기·↑↓ 가 같은 함수 · ▲ 0 · 후보 부재 방어 grep |
 | `G-DU12` | 원천 폴더·KRX 가용분(§12) | 우선순위 3단 값 · 데이터 루트에 설정 파일 1개 외 쓰기 0(`.env`·`state` 리터럴 0) · 수집기·탭 주입 1벌(`BACKTEST_DATA_DIR:` 키 사본 0) · 없는 지정 폴더 = `SOURCE_DIR_MISSING`(자식 미기동) · 대화상자 스텁(취소·상대경로·없는 폴더·정상) · 수집 중 변경 = `BUSY` · 빈 폴더 커버리지 = 전부 누락 · `krxBudget` 경계(9,274→1 · 9,275→0 · 음수 0) · 예약 상수 > 0 · L1 예약 ≥ `leader-l1 MAX_CALLS` · 섹터 예약 ≥ 시도 상한 × 2 · `fetchOne` 직접 호출(수집기 경로) 장부 +2 · 가용분 1건에서 재시도 미전송 `daily-cap` · `engine/krx.mjs` 계수기 0 |
 | `G-DU10` | GUI 작성 경로 | `backtestStore.ts` 의 POST 가 `on_conflict=run_id`·`resolution=ignore-duplicates`·`AbortSignal.timeout` 을 갖는다(grep) · `rowFromSummary` 값 단언(스칼라 추출 · `summary` 무변형 · 티커 0) · 응답 분류 값 단언(404/`PGRST205` → `NO_TABLE` · 설정 없음 → `NOT_CONFIGURED`) · `hostId` 판독이 파일을 만들지 않는다(쓰기 함수 import 0) |
 
@@ -376,7 +377,12 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 3. 확인 창·장부 줄 문구 = `krxBudget().text` *"KRX 하루 한도 10,000 · 운영 예약 805 · 오늘 재수집 12 · 남은 몫 9,183"*(main 원천). "오늘 재수집" 은 장부 값이라 **장후 수집기 실제 호출을 포함**한다.
 4. 장후 수집기가 장부에 실리면서 수집기의 KRX 쓰기가 실패해도 경고 1줄뿐(수집기 "실패해도 exit 0" 계약 유지).
 
-**🖥 PC 실측으로 남긴 것:** ① Windows 폴더 선택 대화상자(새 폴더 만들기 포함)·설치본에서 원천 폴더 지정 후 커버리지·실행 ② 지정 폴더에서 장후 수집기가 같은 폴더에 쌓는지(다음 거래일 장후 로그 · `krx-fetch-ledger.json` 증가) ③ 3테마에서 원천 폴더 줄 버튼 배치.
+### 12-C 국면 칸 전략 선택 UI (2026-11-13 사용자 화면 피드백)
+- 행 = `[순위]` | `[전략 박스]` — 순위 칸 고정 폭(선택 안 됨 = `-`) · 박스는 칸 폭·같은 높이(2rem · 긴 이름은 말줄임 + `title`) · 선택 순위 순 위 → 미선택 아래.
+- 순위 변경 = HTML5 끌어서 놓기(놓일 자리 삽입선 · 새 의존성 0 · 끌기 뒤 click 은 브라우저가 내지 않는다) + 포커스된 박스에서 ↑·↓(안내 1줄 · `aria-describedby`). ▲ 버튼 제거. 순수 함수 `gui/renderer/src/components/backtestOrder.ts::moveKey`·`dropTarget`(`G-DU13`).
+- 값 구조 불변 — `mapping[cell]` 은 여전히 순서 있는 키 배열(`run` 입력 무변경). GUI 렌더러에는 `useDragScroll` 이 없다(웹 전용) — 목록에 `data-no-drag-scroll` 만 달아 둔다.
+
+**🖥 PC 실측으로 남긴 것:** ⓪ (12-C) Electron 에서 끌어서 놓기·삽입선·↑↓·3테마 가독 ① Windows 폴더 선택 대화상자(새 폴더 만들기 포함)·설치본에서 원천 폴더 지정 후 커버리지·실행 ② 지정 폴더에서 장후 수집기가 같은 폴더에 쌓는지(다음 거래일 장후 로그 · `krx-fetch-ledger.json` 증가) ③ 3테마에서 원천 폴더 줄 버튼 배치.
 
 ## 구현 중 발견 (DU-1·DU-2 · 2026-11-12)
 

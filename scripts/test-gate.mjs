@@ -35044,7 +35044,7 @@ console.log('\n후보 DR — 출하 기본 매핑 · 표시명 한글화 (G-DR1~
 }
 
 // ── 후보 DU — GUI 백테스트 탭 DU-1(러너·수집기)·DU-2(gui/main·0037) (스펙 docs/WORK-2026-11-12-du-gui-backtest-tab-spec.md §6) ──
-console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037·원천 폴더 (G-DU1~G-DU12)')
+console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037·원천 폴더 (G-DU1~G-DU13)')
 {
   const duRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
   const duStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
@@ -35820,6 +35820,36 @@ console.log('RESULT ' + JSON.stringify({ afterCollect, b, ledger: led(), n: call
       duBt.__test.deps.pickDir = savedPick
       for (const d of [data, pickedDir, envDir]) rmSync(d, { recursive: true, force: true })
     }
+  })
+
+  await check('G-DU13 ★ 국면 칸 순위 변경 — moveKey·dropTarget 값(경계) · 끌기·↑↓ 가 같은 순수 함수 · ▲ 버튼 제거 · 표시만(onChange 는 키 배열)', async () => {
+    const orderSrc = duRead('gui', 'renderer', 'src', 'components', 'backtestOrder.ts')
+    assert.ok(!/^import /m.test(orderSrc), 'backtestOrder.ts 가 import 를 갖는다(순수 함수 자리)')
+    let m = null
+    try {
+      m = await import(pathToFileURL(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'backtestOrder.ts')).href) // Node 타입 제거(22.18+) — 없으면 값 단언 생략 · grep 만
+    } catch {
+      console.log('     ⓘ 이 Node 는 .ts 를 직접 못 읽는다 — G-DU13 값 단언 생략(소스 grep 만)')
+    }
+    if (m) {
+      assert.deepEqual(m.moveKey(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b'])
+      assert.deepEqual(m.moveKey(['a', 'b', 'c'], 0, 2), ['b', 'c', 'a'])
+      assert.deepEqual(m.moveKey(['a', 'b', 'c'], 0, 99), ['b', 'c', 'a'], '끝 밖 to 를 접지 않는다')
+      assert.deepEqual(m.moveKey(['a', 'b', 'c'], 2, -1), ['c', 'a', 'b'], '음수 to 를 맨 앞으로 접지 않는다(splice 음수 = 끝에서 셈)')
+      assert.deepEqual(m.moveKey(['a', 'b', 'c'], 3, 0), ['a', 'b', 'c'], '범위 밖 from 이 배열을 바꿨다')
+      assert.deepEqual(m.moveKey(['a'], 0, 0), ['a'])
+      assert.deepEqual(m.moveKey([], 0, 0), [])
+      const src = ['a', 'b']
+      m.moveKey(src, 0, 1)
+      assert.deepEqual(src, ['a', 'b'], '원본 배열을 바꿨다(React 상태 변형)')
+      assert.deepEqual([m.dropTarget(1, 1), m.dropTarget(1, 2), m.dropTarget(1, 0), m.dropTarget(0, 3)], [1, 1, 0, 2], '삽입 위치 → 최종 위치 변환이 틀렸다')
+    }
+    const view = duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
+    const cp = duBody(view, 'function CellPicker(')
+    assert.match(cp, /onChange\(moveKey\(value, drag, to\)\)/, '끌어서 놓기가 moveKey 를 쓰지 않는다')
+    assert.match(cp, /onChange\(moveKey\(value, i, to\)\)/, '키보드 순위 변경이 moveKey 를 쓰지 않는다')
+    assert.ok(!cp.includes('▲'), '▲ 버튼이 남아 있다')
+    assert.match(cp, /const list = cands \?\? \[\]/, '후보 부재 방어가 없다(렌더 크래시 = START 경로 상실)')
   })
 
   await check('G-DU10b ★ 스텁 PostgREST — 같은 run_id 2회 = 행 1 · NOT_CONFIGURED·NO_TABLE 에서 로컬 목록 폴백 · 미전송 보내기·상세', async () => {

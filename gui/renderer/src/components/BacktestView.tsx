@@ -1,8 +1,9 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type {
   BtBusy, BtCell, BtCoverage, BtDetailResult, BtEstimate, BtListResult, BtMapping, BtMemory, BtOptions, BtStatus, BtStoreResult,
 } from '../types/backtest'
 import css from './BacktestView.module.css'
+import { dropTarget, moveKey } from './backtestOrder'
 
 /**
  * 백테스트 탭 (후보 DU-3 · GUI 전용 · 읽기·분석 — 주문 경로 0).
@@ -61,33 +62,69 @@ function CellPicker({ label, cands, value, onChange, disabled }: {
   onChange: (v: string[]) => void
   disabled: boolean
 }) {
+  // 표시·조작만 바뀐다 — 값은 그대로 순서 있는 키 배열(value · run 에 그대로 간다)
+  const [drag, setDrag] = useState<number | null>(null) // 끄는 중인 선택 순위(0부터)
+  const [over, setOver] = useState<number | null>(null) // 놓일 자리(행 사이 0..value.length)
+  const hintId = useId()
+  const list = cands ?? []
+  const candOf = (k: string) => list.find((c) => c.key === k)
+  const rest = list.filter((c) => !value.includes(c.key))
   const toggle = (k: string) => onChange(value.includes(k) ? value.filter((x) => x !== k) : [...value, k])
-  const up = (k: string) => {
-    const i = value.indexOf(k)
-    if (i <= 0) return
-    const next = [...value]
-    ;[next[i - 1], next[i]] = [next[i], next[i - 1]]
-    onChange(next)
+  const nameOf = (k: string) => {
+    const c = candOf(k)
+    return `${c?.displayName ?? k}${c?.opsInactive ? ' (운영에서 꺼짐)' : ''}`
   }
-  const nameOf = (k: string) => cands.find((c) => c.key === k)?.displayName ?? k
+  const endDrag = () => { setDrag(null); setOver(null) }
+  const drop = () => {
+    if (drag !== null && over !== null) {
+      const to = dropTarget(drag, over)
+      if (to !== drag) onChange(moveKey(value, drag, to))
+    }
+    endDrag()
+  }
+  const onKey = (i: number, e: React.KeyboardEvent) => {
+    const to = e.key === 'ArrowUp' ? i - 1 : e.key === 'ArrowDown' ? i + 1 : null
+    if (to === null || to < 0 || to >= value.length) return
+    e.preventDefault()
+    onChange(moveKey(value, i, to)) // 키가 같은 요소라 포커스가 따라간다
+  }
   return (
     <fieldset className={css.picker} disabled={disabled}>
       <legend className={css.pickerLabel}>{label}</legend>
-      {cands.length === 0 && <p className={css.note}>고를 수 있는 전략이 없다.</p>}
-      <div className={css.chips}>
-        {cands.map((c) => {
-          const idx = value.indexOf(c.key)
-          const on = idx >= 0
-          return (
-            <span key={c.key} className={`${css.chipWrap} ${on ? css.chipOn : ''}`}>
-              <button type="button" className={css.chip} aria-pressed={on} onClick={() => toggle(c.key)} title={c.key}>
-                {on ? `${idx + 1}. ` : ''}{c.displayName}{c.opsInactive ? ' (운영에서 꺼짐)' : ''}
-              </button>
-              {on && idx > 0 && <button type="button" className={css.up2} onClick={() => up(c.key)} aria-label={`${nameOf(c.key)} 순서 앞으로`}>▲</button>}
-            </span>
-          )
-        })}
+      {list.length === 0 && <p className={css.note}>고를 수 있는 전략이 없다.</p>}
+      <div className={css.rankList} data-no-drag-scroll="">
+        {value.map((k, i) => (
+          <div key={k}
+            className={`${css.rankRow} ${over === i && drag !== null ? css.dropBefore : ''} ${over === value.length && i === value.length - 1 && drag !== null ? css.dropAfter : ''}`}
+            onDragOver={(e) => {
+              if (drag === null) return
+              e.preventDefault()
+              const r = e.currentTarget.getBoundingClientRect()
+              setOver(e.clientY < r.top + r.height / 2 ? i : i + 1)
+            }}
+            onDrop={(e) => { e.preventDefault(); drop() }}>
+            <span className={css.rank}>{i + 1}</span>
+            <button type="button" className={`${css.box} ${css.boxOn} ${drag === i ? css.dragging : ''}`} aria-pressed={true}
+              aria-describedby={hintId} title={`${nameOf(k)} — 클릭 = 해제 · 끌기·↑↓ = 순위 변경`}
+              draggable={!disabled}
+              onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); setDrag(i) }}
+              onDragEnd={endDrag}
+              onKeyDown={(e) => onKey(i, e)}
+              onClick={() => toggle(k)}>
+              {nameOf(k)}
+            </button>
+          </div>
+        ))}
+        {rest.map((c) => (
+          <div key={c.key} className={css.rankRow}>
+            <span className={`${css.rank} ${css.rankOff}`}>-</span>
+            <button type="button" className={css.box} aria-pressed={false} title={`${nameOf(c.key)} — 클릭 = 맨 끝 순위로 선택`} onClick={() => toggle(c.key)}>
+              {nameOf(c.key)}
+            </button>
+          </div>
+        ))}
       </div>
+      {value.length > 1 && <p id={hintId} className={css.note}>순위 변경: 박스를 끌어 놓거나, 박스에 포커스를 두고 ↑·↓ 키.</p>}
       {value.length === 0 && <p className={css.note}>빈 칸 — 이 국면은 신규 진입 0 으로 돈다.</p>}
     </fieldset>
   )

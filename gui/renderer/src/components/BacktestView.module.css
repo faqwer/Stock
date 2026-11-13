@@ -51,14 +51,19 @@
 .pickers { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0.75rem; }
 .picker { border: 1px solid var(--color-border); border-radius: var(--radius-box); padding: 0.6rem 0.75rem; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 0.4rem; }
 .pickerLabel { font-size: 0.8rem; font-weight: 700; color: var(--color-text-primary); padding: 0 0.3rem; }
-/* 국면 칸 안의 전략은 세로로 한 줄에 하나(2026-11-13 사용자 요청) */
-.chips { display: flex; flex-direction: column; align-items: flex-start; gap: 0.35rem; }
-.chipWrap { display: inline-flex; align-items: stretch; border: 1px solid var(--color-border-strong); border-radius: var(--radius-pill); overflow: hidden; background: var(--color-surface-raised); }
-.chipOn { border-color: var(--color-accent); background: var(--color-accent-soft-bg); }
-.chip { border: 0; background: transparent; color: var(--color-text-secondary); font-size: 0.78rem; padding: 0.25rem 0.65rem; cursor: pointer; }
-.chipOn .chip { color: var(--color-text-primary); font-weight: 700; }
-.up2 { border: 0; border-left: 1px solid var(--color-border); background: transparent; color: var(--color-text-muted); font-size: 0.65rem; padding: 0 0.45rem; cursor: pointer; }
-.chip:focus-visible, .up2:focus-visible, .segOn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+/* 국면 칸 = [순위] | [전략 박스] 행 · 선택 순위 순 위 → 미선택(-) 아래 · 박스는 칸 폭·같은 높이(2026-11-13 사용자 요청) */
+.rankList { display: flex; flex-direction: column; gap: 0.35rem; }
+.rankRow { position: relative; display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); align-items: center; gap: 0.5rem; }
+.rank { text-align: center; font-family: var(--font-mono); font-size: 0.8rem; font-weight: 700; color: var(--color-text-primary); border-right: 1px solid var(--color-border); line-height: 2rem; }
+.rankOff { color: var(--color-text-muted); font-weight: 400; }
+.box { width: 100%; height: 2rem; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: inherit; font-size: 0.78rem; color: var(--color-text-secondary); background: var(--color-surface-raised); border: 1px solid var(--color-border-strong); border-radius: var(--radius-pill); padding: 0 0.75rem; cursor: pointer; }
+.boxOn { color: var(--color-text-primary); font-weight: 700; background: var(--color-accent-soft-bg); border-color: var(--color-accent); cursor: grab; }
+.dragging { opacity: 0.45; }
+/* 놓일 자리 = 박스 열 위·아래의 삽입선 */
+.dropBefore::before, .dropAfter::after { content: ''; position: absolute; left: 2.25rem; right: 0; height: 2px; background: var(--color-accent); }
+.dropBefore::before { top: -0.24rem; }
+.dropAfter::after { bottom: -0.24rem; }
+.box:focus-visible, .segOn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 
 .row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6rem 0.9rem; }
 .headRow { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
@@ -70,7 +75,7 @@
 .panel .seg .segOn { background: var(--color-accent); color: var(--color-solid-fg); font-weight: 700; }
 
 /* :where 로 특이도를 (0,1,1) 로 낮춘다 — :not() 3개가 (0,4,1) 이라 .segOn·.primary·.attn 을 덮어 선택·강조 표시가 보이지 않았다 */
-.panel button:where(:not(.chip):not(.up2):not(.linkBtn)) {
+.panel button:where(:not(.box):not(.linkBtn)) {
   font: inherit; font-size: 0.8rem; color: var(--color-text-primary); background: var(--color-surface-raised);
   border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); padding: 0.4rem 0.9rem; cursor: pointer;
 }
