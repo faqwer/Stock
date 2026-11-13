@@ -76,7 +76,7 @@ export interface BtBudget {
 export interface BtCollectLast {
   date: string
   ok: boolean
-  reason: null | 'SOURCE_DIR_MISSING' | 'EXIT' | 'ERROR' | 'UNFINISHED'
+  reason: null | 'SOURCE_DIR_MISSING' | 'EXIT' | 'ERROR' | 'RUNNING' | 'UNFINISHED'
   text: string
 }
 export interface BtStatus {

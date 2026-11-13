@@ -49,16 +49,20 @@ function writeCollected(dataRoot: string, body: Record<string, unknown>): void {
   renameSync(`${file}.tmp`, file)
 }
 
-/** §12 리뷰 권고 2 — 마지막 수집 결과(탭 `options()`·`status()` 가 싣는다 · 문구 main 원천). reason: null(성공) · 'SOURCE_DIR_MISSING' · 'EXIT' · 'ERROR' · 'UNFINISHED'(끝 기록 없음). */
+/** §12 리뷰 권고 2 — 마지막 수집 결과(탭 `options()`·`status()` 가 싣는다 · 문구 main 원천). reason: null(성공) · 'SOURCE_DIR_MISSING' · 'EXIT' · 'ERROR' · 'RUNNING'(지금 도는 중 · ok:true) · 'UNFINISHED'(끝 기록 없이 중단됨). */
 export interface CollectLast {
   date: string
   ok: boolean
-  reason: 'SOURCE_DIR_MISSING' | 'EXIT' | 'ERROR' | 'UNFINISHED' | null
+  reason: 'SOURCE_DIR_MISSING' | 'EXIT' | 'ERROR' | 'RUNNING' | 'UNFINISHED' | null
   text: string
 }
-/** 시작 기록 파일에서 읽는다(GUI 재시작 뒤에도 남는다 · 읽기 전용 · 판독 실패 = null). */
-export function readCollectLast(dataRoot: string): CollectLast | null {
-  let j: { date?: unknown; finishedAt?: unknown; code?: unknown; line?: unknown; reason?: unknown; dir?: unknown }
+/**
+ * 시작 기록 파일에서 읽는다(GUI 재시작 뒤에도 남는다 · 읽기 전용 · 판독 실패 = null).
+ * 끝 기록이 없을 때 `running`(이 GUI 가 지금 수집기를 돌리고 있는가)으로 **실행 중**과 **도중에 중단됨**을 가른다 —
+ * 한 문구로 뭉치면 수집이 도는 10분 동안 고장처럼 보인다(2026-11-13 사용자 혼동).
+ */
+export function readCollectLast(dataRoot: string, running: boolean = analysisBusy.collect): CollectLast | null {
+  let j: { date?: unknown; startedAt?: unknown; finishedAt?: unknown; code?: unknown; line?: unknown; reason?: unknown; dir?: unknown }
   try {
     j = JSON.parse(readFileSync(markerPath(dataRoot), 'utf8')) as typeof j
   } catch {
@@ -68,7 +72,12 @@ export function readCollectLast(dataRoot: string): CollectLast | null {
   const date = j.date
   const line = typeof j.line === 'string' ? j.line : null
   if (j.finishedAt === null || j.finishedAt === undefined) {
-    return { date, ok: false, reason: 'UNFINISHED', text: `${date} 장후 원천 수집 — 시작 기록만 있고 끝 기록이 없다(실행 중이거나 GUI 가 도중에 꺼짐)` }
+    if (running) {
+      const ms = typeof j.startedAt === 'string' ? Date.parse(j.startedAt) : NaN
+      const at = Number.isFinite(ms) ? ` · 시작 ${new Date(ms + 9 * 3600_000).toISOString().slice(11, 16)}` : ''
+      return { date, ok: true, reason: 'RUNNING', text: `${date} 장후 원천 수집 실행 중${at} — 끝나면 결과로 바뀐다` }
+    }
+    return { date, ok: false, reason: 'UNFINISHED', text: `${date} 장후 원천 수집이 도중에 중단됐다(끝 기록 없음 — GUI 가 수집 중에 꺼졌거나 재시작됨) · 그날은 다시 돌지 않는다` }
   }
   if (j.reason === 'SOURCE_DIR_MISSING') {
     return { date, ok: false, reason: 'SOURCE_DIR_MISSING', text: `${date} 장후 원천 수집 실패 — ${MISSING_TEXT}${typeof j.dir === 'string' ? ` (${j.dir})` : ''} · 그날 1분봉은 다시 받지 않는다` }
