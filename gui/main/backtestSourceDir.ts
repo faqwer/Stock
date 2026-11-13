@@ -11,7 +11,7 @@
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
-import { valueOf } from './envFile'
+import { readEnvText, valueOf } from './envFile'
 
 export type SourceOrigin = 'picked' | 'env' | 'default'
 export interface SourceDirInfo {
@@ -31,6 +31,15 @@ export const MISSING_TEXT = '지정 폴더 없음 — 다시 고르거나 기본
 export const SOURCE_NOTICE = '원천은 이 PC 에서만 관리한다(KRX 약관) — 클라우드 동기화 폴더(OneDrive 등)·공유 폴더는 고르지 않는다.'
 
 const settingsFile = (dataRoot: string) => join(dataRoot, SOURCE_SETTINGS_FILE)
+
+/** `.env` 본문(읽기 전용) — 판독 실패 = null(.env 없음과 같게 다룬다 · 우선순위 2단을 건너뛴다). 탭·장후 수집기 공용 1벌. */
+export function readEnvTextOrNull(dataRoot: string): string | null {
+  try {
+    return readEnvText(dataRoot)
+  } catch {
+    return null
+  }
+}
 
 /** 절대경로 + 존재하는 디렉터리인가. 통과 = null · 아니면 사유(문제 값 포함). 빈 폴더는 통과(= 전부 누락 → KRX 에서 받기). */
 export function invalidDirReason(dir: unknown): string | null {

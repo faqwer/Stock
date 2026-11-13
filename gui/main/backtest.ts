@@ -14,7 +14,7 @@
  * - 운영 `state/`·`.env` 쓰기 0 · `writeMapping*`·`writeStrategy` 호출 0(읽기 함수·상수만 · G-DU8).
  */
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { freemem, totalmem } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 
@@ -35,12 +35,12 @@ import {
   type StoreResult,
   type StoreStatus,
 } from './backtestStore'
-import { dataDirEnv, invalidDirReason, MISSING_TEXT, resolveSourceDir, SOURCE_NOTICE, writePickedDir, type SourceDirInfo } from './backtestSourceDir'
-import { collectedDate } from './backtestCollect'
+import { dataDirEnv, invalidDirReason, MISSING_TEXT, readEnvTextOrNull, resolveSourceDir, SOURCE_NOTICE, writePickedDir, type SourceDirInfo } from './backtestSourceDir'
+import { collectedDate, readCollectLast, type CollectLast } from './backtestCollect'
 import { run, tail } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
-import { isSet, readEnvText, valueOf } from './envFile'
+import { isSet, valueOf } from './envFile'
 import { DOWNTREND_ELIGIBLE_KEYS, readSettings, readStrategies } from './strategyFile'
 
 /** R6-4 — U-2(🖧 company_pc 소요) 측정 전 상한. 클라우드 10년 실행 57초 · 3년 13초(2026-11-12). */
@@ -89,7 +89,7 @@ export interface GateCtx {
   daemonAlive: boolean
   collecting: boolean
   krxKeySet: boolean
-  /** 오늘 KRX 몫(`krxBudget`) · 미지(원천 폴더 미확인) = null → 판정에서 빼고 커버리지 뒤 재판정 + 자식의 `--ledger-cap` 이 막는다. */
+  /** 오늘 KRX 몫(`krxBudget`) · `run` 판정은 null(쓰지 않는다). 장부 손상 = `ledgerOk:false`·가용 0 → DAILY_CAP. */
   budget: KrxBudget | null
 }
 /** §12 R5 개정 — 재수집 가용분. 문구는 `budgetText`(main 원천). */
@@ -97,8 +97,10 @@ export interface KrxBudget {
   limit: number
   /** 운영 예약(매매 경로 상수 + 장후 수집기가 오늘 아직 안 돌았으면 그 몫). */
   reserve: number
-  /** 오늘 장부(재수집 + 장후 수집기 실제 호출). */
+  /** 오늘 장부(재수집 + 장후 수집기 실제 호출) · 손상이면 0(표시용 — 판정은 `ledgerOk`). */
   used: number
+  /** 장부 판독 성공. false = 손상(파싱 불가·형식 위반) — 몫 미지라 가용 0(받지 않는다 · 0 으로 접지 않는다). */
+  ledgerOk: boolean
   /** limit − reserve − used (0 아래는 0). */
   available: number
   text: string
@@ -126,6 +128,8 @@ export interface OptionsResult {
   hostId: string | null
   /** 원천 폴더 출처(§12) — 지정 / .env / 기본값 · 문구는 main 원천. */
   sourceDir: SourceDirInfo
+  /** §12 리뷰 권고 2 — 장후 원천 수집기의 마지막 실행 결과(기록 없음 = null · 문구 `text` main 원천). */
+  collectLast: CollectLast | null
   /** KRX 약관 안내 1줄(폴더 선택 근처에 늘 보인다). */
   sourceNotice: string
   /** 메모리 계획(§11 M-5) — 이번에 실행하면 쓸 실행기·힙 상한. 문구는 `text`(main 원천). */
@@ -159,7 +163,7 @@ export interface FetchEstimate {
   calls: number
   callsWorst: number
   ledger: { date: string; calls: number } | null
-  /** §12 R5 개정 — 오늘 KRX 몫(장부 위치 미지 = null). */
+  /** §12 R5 개정 — 오늘 KRX 몫(장부 손상 = `ledgerOk:false` · 가용 0). */
   budget: KrxBudget | null
   /** 이번 클릭 몫 = min(결측 호출, CLICK_CAP, 가용분) · 남는 몫은 다음 클릭(또는 내일). */
   thisClick: number
@@ -177,12 +181,15 @@ export interface BusyState {
 export type SourceDirResult = { ok: true; sourceDir: SourceDirInfo } | { ok: false; code: 'BUSY' | 'CANCELLED' | 'BAD_DIR' | 'WRITE_FAILED'; message: string }
 export interface StatusResult {
   sourceDir: SourceDirInfo
-  /** §12 R5 개정 — 오늘 KRX 몫(장부 위치 미지 = null). */
-  budget: KrxBudget | null
+  /** §12 R5 개정 — 오늘 KRX 몫(장부 손상 = `ledgerOk:false` · 가용 0). */
+  budget: KrxBudget
+  /** §12 리뷰 권고 2 — 장후 원천 수집기의 마지막 실행 결과. */
+  collectLast: CollectLast | null
   memory: MemoryInfo
   busy: BusyState | null
   daemonNotice: Notice | null
   daemonNoticeText: string | null
+  /** 오늘 장부(데이터 루트 `cache/krx-fetch-ledger.json`) · null = 손상(몫 미지). */
   ledger: { date: string; calls: number } | null
 }
 export type RunFailCode =
@@ -236,17 +243,20 @@ export function evaluateBacktestGate(kind: 'run' | 'fetch', ctx: GateCtx): GateV
   if (kind === 'run') return { ok: true, notice: ctx.daemonAlive ? 'DAEMON_MEMORY' : null }
   if (ctx.collecting) return { ok: false, reason: 'COLLECTING', message: '장후 원천 수집기가 실행 중이다 — 같은 원천 파일을 쓰므로 끝난 뒤 다시 누른다.' }
   if (!ctx.krxKeySet) return { ok: false, reason: 'NO_KEY', message: 'KRX_API_KEY 미설정 — 설정 탭에서 KRX 인증키를 넣어야 [KRX 에서 받기] 를 쓸 수 있다.' }
-  if (ctx.budget !== null && ctx.budget.available <= 0) return { ok: false, reason: 'DAILY_CAP', message: `${ctx.budget.text} — 오늘 재수집 몫을 다 썼다. 내일 다시 누른다.` }
+  if (ctx.budget !== null && ctx.budget.available <= 0) return { ok: false, reason: 'DAILY_CAP', message: ctx.budget.ledgerOk ? `${ctx.budget.text} — 오늘 재수집 몫을 다 썼다. 내일 다시 누른다.` : ctx.budget.text }
   return { ok: true, notice: null }
 }
 
 /** §12 R5 개정 — 재수집 가용분(순수) = 키 한도 − 운영 예약 − 오늘 장부. 장부 판독은 호출부. */
-export function krxBudget(used: number, collectorRanToday: boolean): KrxBudget {
+export function krxBudget(used: number | null, collectorRanToday: boolean): KrxBudget {
   const reserve = KRX_OPS_RESERVE_TOTAL + (collectorRanToday ? 0 : COLLECT_KRX_RESERVE)
-  const u = Number.isInteger(used) && used >= 0 ? used : 0
-  const available = Math.max(0, KEY_DAILY_LIMIT - reserve - u)
   const n = (v: number) => v.toLocaleString('ko-KR')
-  return { limit: KEY_DAILY_LIMIT, reserve, used: u, available, text: `KRX 하루 한도 ${n(KEY_DAILY_LIMIT)} · 운영 예약 ${n(reserve)} · 오늘 재수집 ${n(u)} · 남은 몫 ${n(available)}` }
+  // 손상(null·비정수·음수)은 0 으로 접지 않는다 — 몫 미지 = 받지 않는다(과소 집계의 대가가 그날 장후 leader-l1·core-monthly 거부다)
+  if (used === null || !Number.isInteger(used) || used < 0) {
+    return { limit: KEY_DAILY_LIMIT, reserve, used: 0, ledgerOk: false, available: 0, text: `KRX 호출 장부 판독 실패(cache/${LEDGER_FILE}) — 오늘 쓴 몫을 알 수 없어 받지 않는다(내일 자동 회복 · 오늘 손상)` }
+  }
+  const available = Math.max(0, KEY_DAILY_LIMIT - reserve - used)
+  return { limit: KEY_DAILY_LIMIT, reserve, used, ledgerOk: true, available, text: `KRX 하루 한도 ${n(KEY_DAILY_LIMIT)} · 운영 예약 ${n(reserve)} · 오늘 재수집 ${n(used)} · 남은 몫 ${n(available)}` }
 }
 
 /** 응답에 싣는 안내(코드 + 문구) — 렌더러가 문구 사본을 두지 않게(리뷰 권고). */
@@ -463,32 +473,59 @@ function busyState(): BusyState | null {
   return slot ? { kind: slot.kind, startedAt: new Date(slot.startedAt).toISOString(), elapsedMs: Date.now() - slot.startedAt, lastLine: slot.lastLine } : null
 }
 
-function envText(dataRoot: string): string | null {
-  try {
-    return readEnvText(dataRoot)
-  } catch {
-    return null
-  }
-}
+const envText = readEnvTextOrNull
 
-/** 마지막 커버리지에서 안 원천 폴더(장부 위치) — 해석 사본을 두지 않고 러너의 답을 쓴다. */
+/** 마지막 커버리지에서 안 원천 폴더 — 장부 이행(옛 위치 판독)에만 쓴다. 해석 사본을 두지 않고 러너의 답을 쓴다. */
 let lastDir: string | null = null
 const kstToday = (now = new Date()) => new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10)
-/** 장부 판독(표시·게이트 전용 · 쓰기 0). 날짜가 오늘이 아니면 0 · 폴더 미지 = null. */
-export function readLedger(dir: string | null, now = new Date()): { date: string; calls: number } | null {
-  if (!dir) return null
+/** 장부 파일 이름 — 쓰기 주체 `scripts/analysis/l-backtest.mjs::LEDGER_FILE` 과 같은 값. */
+export const LEDGER_FILE = 'krx-fetch-ledger.json'
+/** §12 리뷰 차단 — 장부는 원천 폴더가 아니라 **데이터 루트 고정**(한도는 인증키 단위 · 폴더를 바꿔도 오늘 장부가 이어진다). */
+export const ledgerPath = (dataRoot: string): string => join(dataRoot, 'cache', LEDGER_FILE)
+/**
+ * 장부 판독(표시·게이트 전용 · 쓰기 0) — 규칙은 쓰기 주체 `l-backtest.mjs::readLedger` 와 같다(ESM 이라 import 불가 · G-DU12 가 같은 픽스처로 잰다).
+ * 부재 = 0 · 날짜 ≠ 오늘 = 0 · 손상 = 오늘 쓰인 파일이면 **null(몫 미지)** · 어제 이전 파일이면 0. 새 위치 부재면 옛 위치(`<원천 폴더>/` · 이행 · 과대 집계 쪽)를 같은 규칙으로.
+ */
+export function readLedger(dataRoot: string, legacyDir: string | null, now = new Date()): { date: string; calls: number } | null {
   const today = kstToday(now)
-  try {
-    const j = JSON.parse(readFileSync(join(dir, 'krx-fetch-ledger.json'), 'utf8')) as { date?: unknown; calls?: unknown }
-    return j.date === today && Number.isInteger(j.calls) ? { date: today, calls: j.calls as number } : { date: today, calls: 0 }
-  } catch {
-    return { date: today, calls: 0 }
+  const one = (f: string): number | null | undefined => {
+    let text: string
+    try {
+      text = readFileSync(f, 'utf8')
+    } catch (e) {
+      return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? undefined : null
+    }
+    let j: unknown = null
+    try {
+      j = JSON.parse(text)
+    } catch {
+      /* 손상 */
+    }
+    const o = j as { date?: unknown; calls?: unknown } | null
+    if (o && typeof o === 'object' && typeof o.date === 'string') {
+      if (o.date !== today) return 0
+      if (Number.isInteger(o.calls) && (o.calls as number) >= 0) return o.calls as number
+    }
+    try {
+      if (kstToday(statSync(f).mtime) !== today) return 0
+    } catch {
+      /* 손상 */
+    }
+    return null
   }
+  const main = ledgerPath(dataRoot)
+  let v = one(main)
+  if (v === undefined && legacyDir) {
+    const legacy = join(legacyDir, LEDGER_FILE)
+    if (legacy !== main) v = one(legacy)
+  }
+  if (v === null) return null
+  return { date: today, calls: v ?? 0 }
 }
 
-/** 장부 + 장후 수집기 오늘 실행 여부 → 가용분. 장부 위치 미지 = null. */
-function budgetOf(roots: Roots, ledger: { calls: number } | null): KrxBudget | null {
-  return ledger ? krxBudget(ledger.calls, collectedDate(roots.data) === kstToday()) : null
+/** 장부 + 장후 수집기 오늘 실행 여부 → 가용분(손상 = ledgerOk:false · 가용 0). */
+function budgetOf(roots: Roots): KrxBudget {
+  return krxBudget(readLedger(roots.data, lastDir)?.calls ?? null, collectedDate(roots.data) === kstToday())
 }
 
 /** R6-3 — 러너 자식 env. ⛔ `--env-file` 금지 · 자격 전부 빈 문자열(셸에서 내보낸 값이 상속되지 않게). */
@@ -537,15 +574,16 @@ async function runCoverage(roots: Roots, from: string, to: string): Promise<Cove
   const text = envText(roots.data)
   const gone = sourceMissing(roots, text)
   if (gone) return gone
+  const askedDir = resolveSourceDir(roots.data, text).dir
   const r = await run(process.execPath, runnerArgs(roots, ['--coverage', '--from', from, '--to', to]), roots.repo, COVERAGE_TIMEOUT_MS, runnerEnv(roots, text))
   const m = lastMarker(r.stdout, /^BT_(COVERAGE|FAILED) /)
   if (m?.startsWith('BT_COVERAGE ')) {
     try {
       const coverage: unknown = JSON.parse(m.slice('BT_COVERAGE '.length))
       if (!isCoverage(coverage)) return { ok: false, code: 'BAD_COVERAGE', message: `커버리지 응답 모양 오류 — ${m.slice(0, 200)}` }
-      lastDir = coverage.dir
-      const ledger = readLedger(lastDir)
-      return { ok: true, coverage, estimate: estimateFetch(coverage, ledger, budgetOf(roots, ledger)) }
+      // 늦게 온 응답이 폴더 변경 뒤의 lastDir 를 옛 폴더로 되돌리지 않게(요청 시점 폴더 = 지금 폴더일 때만)
+      if (resolveSourceDir(roots.data, envText(roots.data)).dir === askedDir) lastDir = coverage.dir
+      return { ok: true, coverage, estimate: estimateFetch(coverage, readLedger(roots.data, lastDir), budgetOf(roots)) }
     } catch {
       /* 아래 */
     }
@@ -589,6 +627,7 @@ function optionsOf(roots: Roots): OptionsResult {
     hostId: readHostId(),
     sourceDir: resolveSourceDir(roots.data, text),
     sourceNotice: SOURCE_NOTICE,
+    collectLast: readCollectLast(roots.data),
     memory,
   }
 }
@@ -654,7 +693,7 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
   const o = input as { from?: unknown; to?: unknown } | null
   if (!o || typeof o.from !== 'string' || typeof o.to !== 'string' || !ISO_DATE.test(o.from) || !ISO_DATE.test(o.to) || o.from > o.to) return { ok: false, code: 'BAD_INPUT', message: '기간 형식 오류' }
   const text = envText(roots.data)
-  const ctx = (): GateCtx => ({ busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false, budget: budgetOf(roots, readLedger(lastDir)) })
+  const ctx = (): GateCtx => ({ busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false, budget: budgetOf(roots) })
   const g0 = evaluateBacktestGate('fetch', ctx())
   if (!g0.ok) return { ok: false, code: g0.reason, message: g0.message }
   const ctrl = new AbortController()
@@ -673,8 +712,7 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
     const c = cov.coverage
     if (c.raw.count + c.ext.count === 0) return { ok: false, code: 'NOTHING_MISSING', message: '이 기간에 빠진 날이 없다.' }
     // §12 R5 개정 — 1클릭 몫 = min(CLICK_CAP, 가용분) · 자식은 장부가 (한도 − 예약)에 닿으면 그 자리에서 멈춘다(재시도 포함 · daily-cap)
-    const budget = budgetOf(roots, readLedger(lastDir))
-    if (!budget) return { ok: false, code: 'COVERAGE_FAILED', message: '원천 폴더(장부 위치)를 확인하지 못했다 — 받지 않는다.' }
+    const budget = budgetOf(roots)
     const share = Math.min(CLICK_CAP, budget.available)
     const ledgerCap = budget.limit - budget.reserve
     const span = ['--from', c.range[0].replaceAll('-', ''), '--to', c.checkedTo.replaceAll('-', '')]
@@ -734,7 +772,7 @@ async function setSourceDir(roots: Roots, mode: 'pick' | 'reset'): Promise<Sourc
   } catch (e) {
     return { ok: false, code: 'WRITE_FAILED', message: `설정 저장 실패 (${e instanceof Error ? e.message : String(e)})` }
   }
-  lastDir = null // 장부 위치는 다음 커버리지가 다시 알려 준다
+  lastDir = null // 이행용 옛 장부 위치는 다음 커버리지가 다시 알려 준다(장부 자체는 데이터 루트 고정)
   return { ok: true, sourceDir: resolveSourceDir(roots.data, envText(roots.data)) }
 }
 
@@ -815,8 +853,8 @@ export function registerBacktest(roots: Roots): void {
   ipcMain.handle('backtest:options', () => optionsOf(roots))
   ipcMain.handle('backtest:status', (): StatusResult => {
     const memory = memoryInfo()
-    const ledger = readLedger(lastDir)
-    return { sourceDir: resolveSourceDir(roots.data, envText(roots.data)), memory, busy: busyState(), ...noticeOf(daemonRunning(roots.data), memory), ledger, budget: budgetOf(roots, ledger) }
+    const ledger = readLedger(roots.data, lastDir)
+    return { sourceDir: resolveSourceDir(roots.data, envText(roots.data)), memory, busy: busyState(), ...noticeOf(daemonRunning(roots.data), memory), ledger, budget: budgetOf(roots), collectLast: readCollectLast(roots.data) }
   })
   ipcMain.handle('backtest:coverage', (_e, a: { from?: unknown; to?: unknown }) => {
     if (!a || typeof a.from !== 'string' || typeof a.to !== 'string' || !ISO_DATE.test(a.from) || !ISO_DATE.test(a.to)) return { ok: false, code: 'BAD_INPUT', message: '기간 형식 오류' }

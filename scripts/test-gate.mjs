@@ -35372,9 +35372,11 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
 
   check('G-DU7 ★★ 미게시 영구 캐시 방지·장부 — 최근 거래일 0행은 [] 로 저장 안 함 · 옛 휴장 [] 저장 · 장부 8,000 에서 daily-cap 정지', () => {
     const dir = duTmp()
+    const sr = duTmp() // 데이터 루트(STOCK_ROOT) — 장부는 원천 폴더가 아니라 여기 cache/ 에 있다(§12 리뷰 차단)
+    mkdirSync(join(sr, 'cache'))
     try {
       const kst = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)
-      writeFileSync(join(dir, 'krx-fetch-ledger.json'), JSON.stringify({ date: kst, calls: 7998 }))
+      writeFileSync(join(sr, 'cache', 'krx-fetch-ledger.json'), JSON.stringify({ date: kst, calls: 7998 }))
       const code = `
 const calls = []
 globalThis.fetch = async (url) => { calls.push(String(url)); return new Response(JSON.stringify({ OutBlock_1: [] }), { status: 200 }) }
@@ -35385,11 +35387,11 @@ const fs = await import('node:fs')
 const recentSaved = fs.existsSync(process.env.BACKTEST_DATA_DIR + '/raw/KOSPI-20261111.json')
 const b = await lb.backfill('20251110', '20251111', 'k', { now })
 const oldSaved = fs.existsSync(process.env.BACKTEST_DATA_DIR + '/raw/KOSPI-20251110.json') ? fs.readFileSync(process.env.BACKTEST_DATA_DIR + '/raw/KOSPI-20251110.json', 'utf8') : null
-const ledger = JSON.parse(fs.readFileSync(process.env.BACKTEST_DATA_DIR + '/krx-fetch-ledger.json', 'utf8'))
+const ledger = JSON.parse(fs.readFileSync(process.env.STOCK_ROOT + '/cache/krx-fetch-ledger.json', 'utf8'))
 console.log('RESULT ' + JSON.stringify({ a, b, recentSaved, oldSaved, ledger, n: calls.length, cap: lb.DAILY_CALL_CAP }))
 `
       // 1차: 장부 7998 — 최근일 4서비스 중 2건만 호출(미게시 → 재시도 0) 뒤 daily-cap
-      const r = duNode(['--input-type=module', '-e', code], { BACKTEST_DATA_DIR: dir })
+      const r = duNode(['--input-type=module', '-e', code], { BACKTEST_DATA_DIR: dir, STOCK_ROOT: sr })
       const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '))
       assert.ok(line, `스텁 실행 실패: ${r.stderr.slice(-400)}`)
       const j = JSON.parse(line.slice(7))
@@ -35403,8 +35405,8 @@ console.log('RESULT ' + JSON.stringify({ a, b, recentSaved, oldSaved, ledger, n:
       assert.equal(j.ledger.calls, 8000)
       assert.equal(j.n, 2)
       // 2차: 장부 0 — 옛 연도 0행 = 휴장 [] 저장(현행 유지)
-      writeFileSync(join(dir, 'krx-fetch-ledger.json'), JSON.stringify({ date: kst, calls: 0 }))
-      const r2 = duNode(['--input-type=module', '-e', code], { BACKTEST_DATA_DIR: dir })
+      writeFileSync(join(sr, 'cache', 'krx-fetch-ledger.json'), JSON.stringify({ date: kst, calls: 0 }))
+      const r2 = duNode(['--input-type=module', '-e', code], { BACKTEST_DATA_DIR: dir, STOCK_ROOT: sr })
       const j2 = JSON.parse(r2.stdout.split('\n').find((l) => l.startsWith('RESULT ')).slice(7))
       assert.equal(j2.oldSaved, '[]', `옛 휴장일 0행이 [] 로 저장되지 않았다: ${JSON.stringify(j2)}`)
       assert.equal(j2.a.calls, 4, '최근 거래일 미게시를 재시도했다(장후 수집기 규칙: 미게시 재시도 0)')
@@ -35412,6 +35414,7 @@ console.log('RESULT ' + JSON.stringify({ a, b, recentSaved, oldSaved, ledger, n:
       assert.equal(j2.ledger.calls, 4 + 8, `장부가 호출마다 늘지 않았다: ${JSON.stringify(j2.ledger)}`)
     } finally {
       rmSync(dir, { recursive: true, force: true })
+      rmSync(sr, { recursive: true, force: true })
     }
     assert.match(duLbSrc, /const opts = \{ refuseEmpty: recent\.has\(isoOf\(day\)\) \}/, 'refuseEmpty 배선이 최근 거래일 판정이 아니다')
     assert.match(duLbSrc, /log\(`FETCH_DONE \$\{JSON\.stringify\(r\)\}`\)/)
@@ -35706,7 +35709,9 @@ console.log('진행'); setTimeout(() => {}, 60000)
       assert.equal((sdSrc.match(/writeFileSync\(/g) ?? []).length, 1, '쓰기 지점이 1곳이 아니다')
       assert.match(sdSrc, /renameSync\(`\$\{file\}\.tmp`, file\)/, '원자적 쓰기가 아니다')
       // ③ 수집기·탭이 같은 주입 1벌 — BACKTEST_DATA_DIR 리터럴 키는 backtestSourceDir.ts 밖 gui/main 에 0
-      assert.match(duRead('gui', 'main', 'backtestCollect.ts'), /\.\.\.dataDirEnv\(roots\.data, envTextOrNull\(roots\.data\)\),/, '장후 수집기가 같은 주입을 쓰지 않는다')
+      assert.match(duRead('gui', 'main', 'backtestCollect.ts'), /\.\.\.dataDirEnv\(roots\.data, envNow\),/, '장후 수집기가 같은 주입을 쓰지 않는다')
+      assert.match(duRead('gui', 'main', 'backtestCollect.ts'), /const envNow = readEnvTextOrNull\(roots\.data\)/, '수집기가 .env 판독 1벌을 쓰지 않는다')
+      for (const f of ['backtest.ts', 'backtestCollect.ts']) assert.ok(!/readEnvText\(/.test(duStrip(duRead('gui', 'main', f))), `${f} 가 .env 판독 사본을 갖는다(1벌 = backtestSourceDir.readEnvTextOrNull)`)
       const btSrc = duStrip(duRead('gui', 'main', 'backtest.ts'))
       assert.equal((btSrc.match(/\.\.\.dataDirEnv\(roots\.data, text\)/g) ?? []).length, 2, '러너·재수집 자식 주입이 2곳이 아니다')
       for (const f of readdirSync(join(REPO_ROOT_PATH, 'gui', 'main')).filter((f) => f.endsWith('.ts') && f !== 'backtestSourceDir.ts')) {
@@ -35755,7 +35760,79 @@ console.log('진행'); setTimeout(() => {}, 60000)
       assert.equal(empty.coverage.dir, pickedDir, '커버리지가 지정 폴더를 보지 않는다')
       assert.ok(empty.coverage.raw.count > 0, '빈 폴더인데 누락 0')
       assert.ok(empty.estimate.budget && empty.estimate.budget.used === 0, '확인 창에 오늘 몫이 없다')
+      // ⑤-2 §12 리뷰 차단 — 장부는 데이터 루트 고정: 원천 폴더를 바꿔도 오늘 장부(used)가 이어진다
+      const kstNow = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)
+      assert.equal(duBt.ledgerPath(data), join(data, 'cache', 'krx-fetch-ledger.json'))
+      mkdirSync(join(data, 'cache'), { recursive: true })
+      writeFileSync(duBt.ledgerPath(data), JSON.stringify({ date: kstNow, calls: 300 }))
+      const usedA = (await duBt.__test.runCoverage({ data, repo: REPO_ROOT_PATH }, '2026-01-05', '2026-01-09')).estimate?.budget?.used
+      duBt.__test.deps.pickDir = async () => envDir
+      assert.equal((await duBt.__test.setSourceDir(roots, 'pick')).ok, true)
+      const covB = await duBt.__test.runCoverage({ data, repo: REPO_ROOT_PATH }, '2026-01-05', '2026-01-09')
+      assert.equal(covB.coverage?.dir, envDir, '폴더 변경 뒤 커버리지가 새 폴더를 보지 않는다')
+      assert.deepEqual([usedA, covB.estimate?.budget?.used], [300, 300], '원천 폴더를 바꾸자 오늘 장부가 달라졌다 — 한도(인증키 단위)가 다시 열린다')
+      // ⑤-3 장부 판독 규칙(GUI) — 부재 0 · 날짜 지남 0 · 오늘 손상 = null(몫 미지) · 지난 손상 0 · 새 위치 부재면 옛 위치 이어받기
+      const lroot = duTmp()
+      const legacy = duTmp()
+      try {
+        const rl = (leg = null) => duBt.readLedger(lroot, leg)
+        assert.equal(rl().calls, 0, '부재가 0 이 아니다')
+        writeFileSync(join(legacy, 'krx-fetch-ledger.json'), JSON.stringify({ date: kstNow, calls: 77 }))
+        assert.equal(rl(legacy).calls, 77, '새 위치 부재인데 옛 위치 오늘 장부를 이어받지 않았다')
+        mkdirSync(join(lroot, 'cache'))
+        const lf = duBt.ledgerPath(lroot)
+        writeFileSync(lf, JSON.stringify({ date: '2020-01-01', calls: 9000 }))
+        assert.equal(rl(legacy).calls, 0, '새 위치가 있는데 옛 위치를 봤다 · 또는 지난 날짜가 0 이 아니다')
+        writeFileSync(lf, '{"date":')
+        assert.equal(rl(), null, '오늘 손상을 0 으로 접었다')
+        writeFileSync(lf, JSON.stringify({ date: kstNow, calls: -3 }))
+        assert.equal(rl(), null, '형식 위반(음수)을 0 으로 접었다')
+        const old = new Date(Date.now() - 3 * 86400_000)
+        utimesSync(lf, old, old)
+        assert.equal(rl().calls, 0, '지난 손상 파일이 영구히 막는다(다음 날 회복 없음)')
+        const bad = duBt.krxBudget(null, true)
+        assert.deepEqual([bad.ledgerOk, bad.available], [false, 0])
+        const gv = duBt.evaluateBacktestGate('fetch', { busy: false, daemonAlive: false, collecting: false, krxKeySet: true, budget: bad })
+        assert.equal(gv.reason, 'DAILY_CAP')
+        assert.match(gv.message, /장부 판독 실패/)
+        // 쓰는 쪽(l-backtest.mjs)도 같은 규칙 — 같은 픽스처
+        const lbm = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'l-backtest.mjs')).href)
+        const nl = join(lroot, 'cache', 'w.json')
+        assert.equal(lbm.readLedger(nl, new Date(), join(legacy, 'krx-fetch-ledger.json')).calls, 77, '쓰는 쪽이 옛 위치를 이어받지 않는다')
+        writeFileSync(nl, '{"date":')
+        assert.equal(lbm.readLedger(nl, new Date(), null).calls, null, '쓰는 쪽이 오늘 손상을 0 으로 접었다')
+        utimesSync(nl, old, old)
+        assert.equal(lbm.readLedger(nl, new Date(), null).calls, 0)
+        assert.match(lbm.LEDGER_PATH.replace(/\\/g, '/'), /\/cache\/krx-fetch-ledger\.json$/, '쓰는 쪽 장부가 데이터 루트 cache/ 가 아니다')
+      } finally {
+        rmSync(lroot, { recursive: true, force: true })
+        rmSync(legacy, { recursive: true, force: true })
+      }
 
+      // ⑤-4 권고 2 — 장후 수집기 마지막 결과(시작 기록에서 · 지정 폴더 없음 사유 포함) · options()·status() 가 싣는다
+      const bc = req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtestCollect.js'))
+      const croot = duTmp()
+      try {
+        assert.equal(bc.readCollectLast(croot), null, '기록 없음이 null 이 아니다')
+        mkdirSync(join(croot, 'state'))
+        const mk = (o) => writeFileSync(join(croot, 'state', 'backtest-collect-run.json'), JSON.stringify(o))
+        mk({ date: '2026-11-12', startedAt: 'x', finishedAt: 'y', code: 1, line: 'exit 1', reason: 'SOURCE_DIR_MISSING', dir: '/gone' })
+        const cl = bc.readCollectLast(croot)
+        assert.deepEqual([cl.ok, cl.reason], [false, 'SOURCE_DIR_MISSING'])
+        assert.match(cl.text, /지정 폴더 없음.*\/gone/)
+        mk({ date: '2026-11-12', startedAt: 'x', finishedAt: null, line: null })
+        assert.equal(bc.readCollectLast(croot).reason, 'UNFINISHED')
+        mk({ date: '2026-11-12', startedAt: 'x', finishedAt: 'y', code: 0, line: 'COLLECT_DONE …' })
+        assert.deepEqual([bc.readCollectLast(croot).ok, bc.readCollectLast(croot).reason], [true, null])
+        mk({ date: '2026-11-12', startedAt: 'x', finishedAt: 'y', code: 1, line: 'exit 1' })
+        assert.equal(bc.readCollectLast(croot).reason, 'EXIT')
+      } finally {
+        rmSync(croot, { recursive: true, force: true })
+      }
+      const bcSrc = duStrip(duRead('gui', 'main', 'backtestCollect.ts'))
+      assert.match(bcSrc, /const reason = r\.code === 0 \? null : src\.missing \? 'SOURCE_DIR_MISSING' : 'EXIT'/, '수집기 종료 사유(지정 폴더 없음)를 기록하지 않는다')
+      assert.equal((btSrc.match(/collectLast: readCollectLast\(roots\.data\)/g) ?? []).length, 2, 'options()·status() 둘 다 collectLast 를 싣지 않는다')
+      assert.match(btSrc, /if \(resolveSourceDir\(roots\.data, envText\(roots\.data\)\)\.dir === askedDir\) lastDir = coverage\.dir/, '늦은 커버리지 응답이 폴더 변경 뒤 lastDir 를 되돌린다(권고 5)')
       // ⑥ 가용분 산식(순수) — 한도 10,000 − 예약(운영 725 + 수집기 미실행 80) − 장부
       const R = duBt.KRX_OPS_RESERVE
       assert.ok(R.leaderL1 > 0 && R.sectorMap > 0 && R.coreMonthly > 0 && duBt.COLLECT_KRX_RESERVE > 0, '예약 상수가 0 이다 — 운영 호출분을 빼지 않는다')
@@ -35786,7 +35863,7 @@ console.log('진행'); setTimeout(() => {}, 60000)
       assert.match(fs, /const ledgerCap = budget\.limit - budget\.reserve/)
       assert.match(fs, /'--ledger-cap', String\(ledgerCap\)/)
       assert.match(fs, /child\(false, share\)/)
-      assert.match(btSrc, /krxBudget\(ledger\.calls, collectedDate\(roots\.data\) === kstToday\(\)\)/)
+      assert.match(btSrc, /krxBudget\(readLedger\(roots\.data, lastDir\)\?\.calls \?\? null, collectedDate\(roots\.data\) === kstToday\(\)\)/, '가용분이 데이터 루트 장부·수집기 실행 여부를 보지 않는다')
       // ⛔ engine/krx.mjs 계수기 0(매매 경로 무수정)
       assert.ok(!/ledger|LEDGER|countCall/.test(duRead('engine', 'krx.mjs')), 'engine/krx.mjs 에 계수기가 들어갔다')
 
@@ -35798,16 +35875,19 @@ const calls = []
 globalThis.fetch = async (url) => { calls.push(String(url)); return new Response('x', { status: 500 }) }
 const lb = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'l-backtest.mjs')).href)})
 const fs = await import('node:fs')
-const led = () => { try { return JSON.parse(fs.readFileSync(process.env.BACKTEST_DATA_DIR + '/krx-fetch-ledger.json', 'utf8')).calls } catch { return 0 } }
+const led = () => { try { return JSON.parse(fs.readFileSync(process.env.STOCK_ROOT + '/cache/krx-fetch-ledger.json', 'utf8')).calls } catch { return 0 } }
 await lb.fetchOne('KOSPI', '20251110', 'k', { refuseEmpty: true })
 await lb.fetchOne('KOSPI', '20251110', 'k', { refuseEmpty: true })
 const afterCollect = led()
 const kst = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10)
-fs.writeFileSync(process.env.BACKTEST_DATA_DIR + '/krx-fetch-ledger.json', JSON.stringify({ date: kst, calls: 50 }))
+fs.writeFileSync(process.env.STOCK_ROOT + '/cache/krx-fetch-ledger.json', JSON.stringify({ date: kst, calls: process.argv.includes('--corrupt') ? '?' : 50 }))
 const b = await lb.backfill('20251110', '20251111', 'k', { now: new Date('2026-11-12T15:00:00+09:00'), ledgerCap: 51, conc: 1 })
+if (process.argv.includes('--corrupt')) await lb.fetchOne('KOSPI', '20251110', 'k', { refuseEmpty: true }) // 수집기 경로가 손상 장부를 덮지 않는가
 console.log('RESULT ' + JSON.stringify({ afterCollect, b, ledger: led(), n: calls.length }))
 `
-      const r = duNode(['--input-type=module', '-e', code], { BACKTEST_DATA_DIR: btDir })
+      const sr = join(pickedDir, 'root') // 데이터 루트 — 장부 위치
+      mkdirSync(sr)
+      const r = duNode(['--input-type=module', '-e', code], { BACKTEST_DATA_DIR: btDir, STOCK_ROOT: sr })
       const line = r.stdout.split('\n').find((l) => l.startsWith('RESULT '))
       assert.ok(line, `스텁 실행 실패: ${r.stderr.slice(-400)}`)
       const j = JSON.parse(line.slice(7))
@@ -35816,6 +35896,18 @@ console.log('RESULT ' + JSON.stringify({ afterCollect, b, ledger: led(), n: call
       assert.equal(j.b.stopped, 'daily-cap')
       assert.equal(j.ledger, 51)
       assert.equal(j.n, 3, '가용분이 바닥났는데 재시도를 보냈다')
+      assert.ok(!existsSync(join(btDir, 'krx-fetch-ledger.json')), '장부가 원천 폴더에 생겼다(폴더마다 장부 = 한도 재개방)')
+      // 다른 원천 폴더에서 같은 데이터 루트 → 같은 장부(51 에서 이어진다)
+      const btDir2 = join(pickedDir, 'fresh2')
+      mkdirSync(btDir2)
+      const r2 = duNode(['--input-type=module', '-e', code.replace("fs.writeFileSync(process.env.STOCK_ROOT", "if (0) fs.writeFileSync(process.env.STOCK_ROOT")], { BACKTEST_DATA_DIR: btDir2, STOCK_ROOT: sr })
+      const j2 = JSON.parse((r2.stdout.split('\n').find((l) => l.startsWith('RESULT ')) ?? 'RESULT null').slice(7))
+      assert.equal(j2?.afterCollect, 53, `원천 폴더를 바꾸자 장부가 0 부터 시작했다: ${JSON.stringify(j2)} ${r2.stderr.slice(-300)}`)
+      // 쓰는 쪽 — 오늘 손상 장부면 받지 않는다(daily-cap · 호출 0) · 수집기 계수는 손상을 덮지 않는다
+      const r3 = duNode(['--input-type=module', '-e', code, '--', '--corrupt'], { BACKTEST_DATA_DIR: btDir, STOCK_ROOT: sr })
+      const j3 = JSON.parse((r3.stdout.split('\n').find((l) => l.startsWith('RESULT ')) ?? 'RESULT null').slice(7))
+      assert.deepEqual([j3?.b?.calls, j3?.b?.stopped], [0, 'daily-cap'], `손상 장부에서 재수집이 돌았다: ${JSON.stringify(j3)}`)
+      assert.equal(readFileSync(join(sr, 'cache', 'krx-fetch-ledger.json'), 'utf8').includes('"?"'), true, '손상 장부를 덮어썼다(미지 세탁)')
     } finally {
       duBt.__test.deps.pickDir = savedPick
       for (const d of [data, pickedDir, envDir]) rmSync(d, { recursive: true, force: true })
@@ -35825,13 +35917,22 @@ console.log('RESULT ' + JSON.stringify({ afterCollect, b, ledger: led(), n: call
   await check('G-DU13 ★ 국면 칸 순위 변경 — moveKey·dropTarget 값(경계) · 끌기·↑↓ 가 같은 순수 함수 · ▲ 버튼 제거 · 표시만(onChange 는 키 배열)', async () => {
     const orderSrc = duRead('gui', 'renderer', 'src', 'components', 'backtestOrder.ts')
     assert.ok(!/^import /m.test(orderSrc), 'backtestOrder.ts 가 import 를 갖는다(순수 함수 자리)')
-    let m = null
+    // Node 버전과 무관하게 돈다(운영 PC Node 20 은 .ts 를 못 읽는다) — gui 의 typescript 로 변환해 import. 없으면 실패(GUI 빌드 불가와 같다 · 조용한 생략 금지)
+    let ts = null
     try {
-      m = await import(pathToFileURL(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'backtestOrder.ts')).href) // Node 타입 제거(22.18+) — 없으면 값 단언 생략 · grep 만
-    } catch {
-      console.log('     ⓘ 이 Node 는 .ts 를 직접 못 읽는다 — G-DU13 값 단언 생략(소스 grep 만)')
+      ts = createRequire(join(REPO_ROOT_PATH, 'gui', 'package.json'))('typescript')
+    } catch {}
+    assert.ok(ts, 'gui/node_modules/typescript 없음 — npm --prefix gui ci 뒤 다시 돌린다(G-DU13 값 단언을 생략하지 않는다)')
+    const tdir = duTmp()
+    let m
+    try {
+      const out = ts.transpileModule(orderSrc, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 } }).outputText
+      writeFileSync(join(tdir, 'backtestOrder.mjs'), out)
+      m = await import(pathToFileURL(join(tdir, 'backtestOrder.mjs')).href)
+    } finally {
+      rmSync(tdir, { recursive: true, force: true })
     }
-    if (m) {
+    {
       assert.deepEqual(m.moveKey(['a', 'b', 'c'], 2, 0), ['c', 'a', 'b'])
       assert.deepEqual(m.moveKey(['a', 'b', 'c'], 0, 2), ['b', 'c', 'a'])
       assert.deepEqual(m.moveKey(['a', 'b', 'c'], 0, 99), ['b', 'c', 'a'], '끝 밖 to 를 접지 않는다')

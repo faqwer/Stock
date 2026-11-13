@@ -15,11 +15,11 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { analysisBusy } from './analysisBusy'
-import { dataDirEnv } from './backtestSourceDir'
+import { dataDirEnv, MISSING_TEXT, readEnvTextOrNull, resolveSourceDir } from './backtestSourceDir'
 import { run } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
-import { BASE_URL_BY_MODE, readEnvText } from './envFile'
+import { BASE_URL_BY_MODE } from './envFile'
 import { POSTMARKET_DEADLINE_MIN, POSTMARKET_START_MIN, postmarketRunning, readPostmarketMarker } from './postmarket'
 import { loadCalendar, type CalendarApi } from './schedule'
 
@@ -49,12 +49,33 @@ function writeCollected(dataRoot: string, body: Record<string, unknown>): void {
   renameSync(`${file}.tmp`, file)
 }
 
-function envTextOrNull(dataRoot: string): string | null {
+/** §12 리뷰 권고 2 — 마지막 수집 결과(탭 `options()`·`status()` 가 싣는다 · 문구 main 원천). reason: null(성공) · 'SOURCE_DIR_MISSING' · 'EXIT' · 'ERROR' · 'UNFINISHED'(끝 기록 없음). */
+export interface CollectLast {
+  date: string
+  ok: boolean
+  reason: 'SOURCE_DIR_MISSING' | 'EXIT' | 'ERROR' | 'UNFINISHED' | null
+  text: string
+}
+/** 시작 기록 파일에서 읽는다(GUI 재시작 뒤에도 남는다 · 읽기 전용 · 판독 실패 = null). */
+export function readCollectLast(dataRoot: string): CollectLast | null {
+  let j: { date?: unknown; finishedAt?: unknown; code?: unknown; line?: unknown; reason?: unknown; dir?: unknown }
   try {
-    return readEnvText(dataRoot)
+    j = JSON.parse(readFileSync(markerPath(dataRoot), 'utf8')) as typeof j
   } catch {
     return null
   }
+  if (!j || typeof j.date !== 'string') return null
+  const date = j.date
+  const line = typeof j.line === 'string' ? j.line : null
+  if (j.finishedAt === null || j.finishedAt === undefined) {
+    return { date, ok: false, reason: 'UNFINISHED', text: `${date} 장후 원천 수집 — 시작 기록만 있고 끝 기록이 없다(실행 중이거나 GUI 가 도중에 꺼짐)` }
+  }
+  if (j.reason === 'SOURCE_DIR_MISSING') {
+    return { date, ok: false, reason: 'SOURCE_DIR_MISSING', text: `${date} 장후 원천 수집 실패 — ${MISSING_TEXT}${typeof j.dir === 'string' ? ` (${j.dir})` : ''} · 그날 1분봉은 다시 받지 않는다` }
+  }
+  if (j.reason === 'ERROR') return { date, ok: false, reason: 'ERROR', text: `${date} 장후 원천 수집 실패 — 실행 예외${line ? ` · ${line}` : ''}` }
+  if (j.code === 0) return { date, ok: true, reason: null, text: `${date} 장후 원천 수집 완료${line ? ` — ${line}` : ''}` }
+  return { date, ok: false, reason: 'EXIT', text: `${date} 장후 원천 수집 실패 — exit ${String(j.code)}${line ? ` · ${line}` : ''}` }
 }
 
 /** 60초 폴링 1회. 반환은 게이트·로그용 상태 문자열. */
@@ -82,6 +103,9 @@ export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: D
     console.error('[gui] 백테스트 원천 수집 기록 실패 — 오늘은 건너뛴다:', e instanceof Error ? e.message : e)
     return 'blocked'
   }
+  // 지정 폴더 없음은 자식이 import 시점에 던져(bt-paths) 사유를 남기지 못한다 — 사유는 여기서 판정해 시작 기록에 남긴다(권고 2)
+  const envNow = readEnvTextOrNull(roots.data)
+  const src = resolveSourceDir(roots.data, envNow)
   try {
     const r = await run(
       process.execPath,
@@ -95,18 +119,22 @@ export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: D
         TRADING_MODE: 'paper',
         KIS_BASE_URL: BASE_URL_BY_MODE.paper,
         // 후보 DU §12 — 탭이 지정한 원천 폴더를 수집기도 본다(주입 1벌 · 지정 > .env > 기본값). 없으면 아무것도 넣지 않는다(종전과 같다).
-        ...dataDirEnv(roots.data, envTextOrNull(roots.data)),
+        ...dataDirEnv(roots.data, envNow),
       },
       { dataRoot: roots.data, name: 'collect-backtest-data' },
     )
     const line = r.stdout.split('\n').filter((l) => l.startsWith('COLLECT_')).slice(-1)[0] ?? `exit ${r.code}`
     console.log(`[gui] 백테스트 원천 수집 — ${line}`)
     try {
-      writeCollected(roots.data, { date: isoDate, startedAt, finishedAt: new Date().toISOString(), code: r.code, line })
+      const reason = r.code === 0 ? null : src.missing ? 'SOURCE_DIR_MISSING' : 'EXIT'
+      writeCollected(roots.data, { date: isoDate, startedAt, finishedAt: new Date().toISOString(), code: r.code, line, reason, dir: src.dir })
     } catch {}
     return 'done'
   } catch (e) {
     console.error('[gui] 백테스트 원천 수집 예외:', e instanceof Error ? e.message : e)
+    try {
+      writeCollected(roots.data, { date: isoDate, startedAt, finishedAt: new Date().toISOString(), code: null, line: e instanceof Error ? e.name : 'Error', reason: 'ERROR', dir: src.dir })
+    } catch {}
     return 'failed'
   } finally {
     analysisBusy.collect = false

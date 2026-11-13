@@ -323,6 +323,7 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 - **§11 메모리 추가분**: `options()`·`status()` 에 `memory: MemoryInfo` · `run({…, force?: boolean})` — 실패 `code` 에 `LOW_MEMORY`(+`memory` · 확인 창 → `force:true` 재호출)·`MEMORY_ABORT`(+`memory`) · 요약에 `runtime`.
 - 버튼 이름은 양쪽 모두 **[KRX 에서 받기]**(사용자 요구 표현 · 스펙 본문의 "원천 메우기" 와 같은 기능).
 - 화면 문구 원천: 배제 사유 문구 = `evaluateBacktestGate` 의 `message` · 안내 = 응답의 `daemonNoticeText`(원천 `NOTICE_TEXT` · `noticeOf`) · 저장소 상태 문구 = `StoreResult.detail`(`NOT_CONFIGURED_TEXT`·`NO_TABLE_TEXT`).
+- **§12 리뷰 반영분(화면은 디자이너 작업 뒤 붙인다 · 타입 원천 `gui/main/backtest.ts`·`backtestCollect.ts::CollectLast`)**: ① `KrxBudget.ledgerOk: boolean`(false = 장부 손상 · `available` 0 · `text` 가 사유) · `status().budget` 은 이제 항상 객체 ② `ledger` = `{date, calls}` \| `null`(**null = 장부 손상** — 옛 "폴더 미지" 의미는 없어졌다 · 장부는 데이터 루트 고정) ③ `options()`·`status()` 에 `collectLast: { date, ok, reason: null\|'SOURCE_DIR_MISSING'\|'EXIT'\|'ERROR'\|'UNFINISHED', text } \| null` — 장후 원천 수집기의 마지막 결과(시작 기록 `state/backtest-collect-run.json` 에서 · GUI 재시작 뒤에도 남는다 · `text` main 원천).
 - **§12 추가분**: `coverage().estimate.budget: KrxBudget\|null` = `{limit, reserve, used, available, text}` · `run`·`coverage` 실패 `code` 에 `SOURCE_DIR_MISSING`(지정 폴더가 사라짐 · 자식 미기동) · 채널 +2(`pick-source-dir`·`reset-source-dir` → 11개).
 - 채널은 9개다(스펙 §7 DU-2 ① 의 8종 + `status`) — 진행 표시(R5-2 "경과 시간 + 마지막 줄")를 위한 폴링 채널 1개를 더했다.
 
@@ -355,8 +356,9 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 2. **우선순위: GUI 지정 > `.env` `BACKTEST_DATA_DIR` > 기본값**(기본값 = 러너 `bt-paths.mjs` 가 정한다 · 그때는 env 를 넣지 않는다). 원천 1벌 = `gui/main/backtestSourceDir.ts::resolveSourceDir`·`dataDirEnv` — 러너·커버리지·KRX 받기 자식(`backtest.ts`)과 **장후 수집기**(`backtestCollect.ts`)가 같은 함수로 주입한다. 수집기의 다른 동작·실패 처리·장후 순서 불변(`G-DU5`).
 3. **저장 = `<데이터 루트>/backtest-settings.json` `{ sourceDir }`**(설치 폴더 밖 · tmp→rename). 근거: GUI 설정 저장 관행이 `.env`(사용자 키 파일)·`state/`(엔진 상태 · 미러 대상)뿐이고 둘 다 금지라 GUI 소유 파일을 새로 둔다 — 데이터 루트 바로 아래는 `backtest-results/` 와 같은 자리(NSIS 가 지우지 않는다). 손상·형식 오류 = 지정 없음(추측으로 메우지 않는다).
 4. 저장 전 main 이 **절대경로 + 존재하는 디렉터리** 확인(아니면 `BAD_DIR` + 값). 빈 폴더 허용(커버리지 = 전부 누락 → KRX 에서 받기 · 러너 `--coverage` 가 빈 원천에서도 답하도록 고쳤다 — `--single` 의 `NO_SOURCE` 는 그대로).
-5. 저장된 지정 폴더가 나중에 사라졌으면 **조용히 다른 폴더로 돌리지 않는다** — 출처 문구 *"지정 · 지정 폴더 없음 — 다시 고르거나 기본값으로"* · `coverage`·`run` 은 자식을 띄우지 않고 `ok:false` `SOURCE_DIR_MISSING`. 장후 수집기는 그 경로를 그대로 주입한다(러너 `bt-paths` 가 던지고 수집기는 exit≠0 로 끝난다 — 다른 폴더에 쌓이는 것보다 낫다).
-6. **실행·KRX 받기·장후 수집 중 변경 = `BUSY` 거부**(대화상자가 떠 있는 동안 시작된 실행도 다시 본다).
+5. (리뷰 권고 2) 그날 장후 수집기는 GUI 가 사유를 판정해 시작 기록에 `reason:'SOURCE_DIR_MISSING'`·`dir` 을 남기고 `collectLast` 로 싣는다 — 수집기 계약 주석에 "실패해도 exit 0" 의 예외(import 시점 실패 · `collect-status.json` 미작성 · 그날 재시도 없음 · 1분봉은 다음 거래일 4거래일 메우기 범위에서만 회복)를 명시했다.
+6. 저장된 지정 폴더가 나중에 사라졌으면 **조용히 다른 폴더로 돌리지 않는다** — 출처 문구 *"지정 · 지정 폴더 없음 — 다시 고르거나 기본값으로"* · `coverage`·`run` 은 자식을 띄우지 않고 `ok:false` `SOURCE_DIR_MISSING`. 장후 수집기는 그 경로를 그대로 주입한다(러너 `bt-paths` 가 던지고 수집기는 exit≠0 로 끝난다 — 다른 폴더에 쌓이는 것보다 낫다).
+7. **실행·KRX 받기·장후 수집 중 변경 = `BUSY` 거부**(대화상자가 떠 있는 동안 시작된 실행도 다시 본다).
 
 ### 12-B KRX 재수집 한도에서 운영 호출분 제외 (*"기존 하루에 호출하는 건수는 제외하고"*)
 **같은 `KRX_API_KEY` 호출자 실측 (코드 · 2026-11-13):**
@@ -376,6 +378,10 @@ GUI 에서 국면별 전략 조합(가상)·기간·시작 자금을 골라 `DS`
 2. **1클릭 몫 = min(2,000, 가용분)**(작업 건수 `--max`) · 가용분 ≤ 0 이면 `DAILY_CAP` + 사유(문구에 네 수치). 자식에는 `--ledger-cap = 10,000 − 예약` — 재시도 포함 호출마다 장부를 보고 **닿는 그 자리에서 멈춘다**(`stopped:'daily-cap'` · 재시도도 보내지 않는다). 상한 판정은 시작 장부 + 실행 내 계수(메모리)라 장부 쓰기 실패로 풀리지 않는다.
 3. 확인 창·장부 줄 문구 = `krxBudget().text` *"KRX 하루 한도 10,000 · 운영 예약 805 · 오늘 재수집 12 · 남은 몫 9,183"*(main 원천). "오늘 재수집" 은 장부 값이라 **장후 수집기 실제 호출을 포함**한다.
 4. 장후 수집기가 장부에 실리면서 수집기의 KRX 쓰기가 실패해도 경고 1줄뿐(수집기 "실패해도 exit 0" 계약 유지).
+5. **(리뷰 차단 반영) 장부 위치 = 데이터 루트 고정 `cache/krx-fetch-ledger.json`**(쓰기 `l-backtest.mjs::LEDGER_PATH = cachePath(…)` · GUI 판독 `backtest.ts::ledgerPath(roots.data)`). 근거: 한도는 인증키 단위인데 장부가 원천 폴더(`BT_DIR`)마다 있으면 12-A 로 폴더를 바꾸는 순간 오늘 장부가 0 부터 다시 열려 합계가 한도를 넘는다(그날 장후 `leader-l1`·`core-monthly` 거부 = 매매 영향). 재수집 자식·수집기는 이미 `STOCK_ROOT` 를 받는다 · CLI 단독(`STOCK_ROOT` 없음)은 `engine/paths` 기본 데이터 루트(= 리포) 규약.
+   - **이행:** 새 위치가 **부재**일 때만 옛 위치(`<현재 원천 폴더>/krx-fetch-ledger.json`)의 오늘 값을 이어받는다(쓰는 쪽은 자기 `BT_DIR` · GUI 는 마지막 커버리지 폴더). 근거: 과대 집계 쪽이 안전하다 — 대가는 그날 재수집 몫이 줄어드는 것뿐이고, 버리면 배포 당일 이미 쓴 몫만큼 한도를 넘을 수 있다. 다른 옛 폴더의 장부는 보지 않는다(배포 당일 하루만의 한계).
+   - **손상(권고 1):** 파싱 불가·형식 위반은 0 으로 접지 않는다 — 파일이 **오늘**(KST mtime) 쓰였으면 몫 미지 → GUI `ledgerOk:false`·가용 0 → `DAILY_CAP`(문구 *"KRX 호출 장부 판독 실패 … 받지 않는다"*) · 쓰는 쪽은 `backfill` 이 호출 0 으로 `daily-cap` 종료, 수집기 계수(`countCall`)는 손상 파일을 덮지 않는다(미지 세탁 금지). 어제 이전에 쓰인 손상 파일은 지난 장부라 0(다음 날 자동 회복). **부재 = 0**(오늘 첫 호출).
+6. ⚠️ **두 PC 가 같은 `KRX_API_KEY` 를 쓰면 예약·장부가 PC 마다 따로라 합산 초과가 가능하다** — 옛 고정 상한(8,000) 때부터의 구조 · **사용자 판정 대기**.
 
 ### 12-C 국면 칸 전략 선택 UI (2026-11-13 사용자 화면 피드백)
 - 행 = `[순위]` | `[전략 박스]` — 순위 칸 고정 폭(선택 안 됨 = `-`) · 박스는 칸 폭·같은 높이(2rem · 긴 이름은 말줄임 + `title`) · 선택 순위 순 위 → 미선택 아래.
