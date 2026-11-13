@@ -39,6 +39,8 @@ export interface BtOptions {
   sourceDir?: BtSourceDir
   /** KRX 약관 안내 1줄(main 원천). */
   sourceNotice?: string
+  /** 장후 원천 수집기의 마지막 결과(옛 빌드 main 이면 없다). */
+  collectLast?: BtCollectLast | null
   /** 메모리 계획(main 원천 · 옛 빌드 main 이면 없을 수 있다 — 화면은 부재를 견딘다). */
   memory?: BtMemory
 }
@@ -65,16 +67,28 @@ export interface BtBudget {
   limit: number
   reserve: number
   used: number
+  /** false = 장부 손상(몫 미지) — available 0 · text 가 사유. 옛 빌드 main 이면 없다(= 판독 성공으로 본다). */
+  ledgerOk?: boolean
   available: number
+  text: string
+}
+/** 장후 원천 수집기의 마지막 결과(main `backtestCollect.ts::CollectLast` · text 는 main 원천). */
+export interface BtCollectLast {
+  date: string
+  ok: boolean
+  reason: null | 'SOURCE_DIR_MISSING' | 'EXIT' | 'ERROR' | 'UNFINISHED'
   text: string
 }
 export interface BtStatus {
   sourceDir?: BtSourceDir
+  /** 새 main 은 항상 객체 · 옛 main 은 없거나 null. */
   budget?: BtBudget | null
+  collectLast?: BtCollectLast | null
   memory?: BtMemory
   busy: BtBusy | null
   daemonNotice: BtNotice | null
   daemonNoticeText: string | null
+  /** 오늘 KRX 호출 장부 · null = 장부 손상(몫 미지 · 옛 "폴더 미지" 의미는 없다). */
   ledger: { date: string; calls: number } | null
 }
 export interface BtDays {
@@ -95,6 +109,7 @@ export interface BtEstimate {
   extDays: number
   calls: number
   callsWorst: number
+  /** 오늘 KRX 호출 장부 · null = 장부 손상(몫 미지 · 옛 "폴더 미지" 의미는 없다). */
   ledger: { date: string; calls: number } | null
   budget?: BtBudget | null
   thisClick: number

@@ -324,6 +324,9 @@ function BacktestPanel() {
   // §12 — 원천 폴더 출처·KRX 몫(옛 빌드 main·preload 면 없다 — 부재 = 표시 생략 · 크래시 0)
   const sourceDir = status?.sourceDir ?? opts?.sourceDir ?? null
   const budget = status?.budget ?? cov?.estimate.budget ?? null
+  // 장부 손상(몫 미지) — main 이 받기를 거부한다 · 화면도 버튼을 잠그고 main 문구를 보인다(옛 main = 필드 없음 = 손상 아님)
+  const ledgerBad = budget?.ledgerOk === false
+  const collectLast = status?.collectLast ?? opts?.collectLast ?? null
   const canPickDir = typeof api.pickSourceDir === 'function' && typeof api.resetSourceDir === 'function'
   const changeDir = async (mode: 'pick' | 'reset') => {
     if (!canPickDir || working) return
@@ -392,11 +395,14 @@ function BacktestPanel() {
             <dd>{list ? storeText(list.remote) : (listErr ?? NO_DATA)}</dd>
             <dt>메모리</dt>
             <dd>{memory?.text ?? NO_DATA}</dd>
-            {ledger && <><dt>KRX 호출</dt><dd>오늘({ledger.date}) {budget?.text ?? `KRX 호출 장부 ${group(ledger.calls)}건`}</dd></>}
+            {(budget || ledger) && <><dt>KRX 호출</dt><dd className={ledgerBad ? css.warnText : undefined}>{ledger && !ledgerBad ? `오늘(${ledger.date}) ` : ''}{budget?.text ?? (ledger ? `KRX 호출 장부 ${group(ledger.calls)}건` : NO_DATA)}</dd></>}
+            <dt>장후 수집</dt>
+            <dd className={collectLast && !collectLast.ok ? css.warnText : undefined}>{collectLast?.text ?? NO_DATA}</dd>
           </dl>
 
           <div className={css.btnRow}>
-            <button type="button" className={missingTotal ? css.attn : ''} disabled={working || !cov || missingTotal === 0 || !opts?.krxKeySet} onClick={() => setConfirm(true)}>KRX 에서 받기</button>
+            <button type="button" className={missingTotal ? css.attn : ''} disabled={working || !cov || missingTotal === 0 || !opts?.krxKeySet || ledgerBad} onClick={() => setConfirm(true)}>KRX 에서 받기</button>
+            {ledgerBad && <span className={css.warnText}>호출 장부를 읽지 못해 오늘은 받지 않는다(위 KRX 호출 줄).</span>}
             {cov && missingTotal === 0 && <span className={css.note}>빠진 날이 없어 받을 것이 없다.</span>}
           </div>
           {opts && !opts.krxKeySet && <p className={css.note}>KRX 인증키가 없어 받을 수 없다 — 설정 탭에서 넣는다.</p>}
@@ -407,7 +413,7 @@ function BacktestPanel() {
               <ul>
                 <li>누락: raw {cov.estimate.rawDays}일 · raw-ext {cov.estimate.extDays}일 (선택한 기간과 선행 구간 안의 빠진 날만)</li>
                 <li>예상 KRX 호출: {group(cov.estimate.calls)}건 (재시도가 겹치면 최악 {group(cov.estimate.callsWorst)}건)</li>
-                <li>{cov.estimate.budget?.text ?? '오늘 KRX 몫을 확인하지 못했다(장부 없음) — 받는 도중 한도에서 멈춘다'}</li>
+                <li>{cov.estimate.budget?.text ?? '오늘 KRX 몫을 확인하지 못했다 — 받는 도중 한도에서 멈춘다'}</li>
                 <li>이번 클릭 {group(cov.estimate.thisClick)}건{cov.estimate.remainingAfter > 0 ? ` · 남은 ${group(cov.estimate.remainingAfter)}건은 다음 클릭(또는 내일)` : ''}</li>
                 <li>중간에 [중단] 할 수 있다 — 받은 파일은 남고, 같은 버튼으로 이어 받는다.</li>
               </ul>
