@@ -22,18 +22,19 @@
  *   - 비용(수수료·세금·슬리피지) 미반영 — 대조군과의 **차이**만 본다. ⛔ 절대 성과로 인용하지 마라.
  *
  * ── 이 파일의 계약 (l-pool-probe.mjs 와 같은 결) ─────────────────────────────
- *  1. 매매 경로가 아니다(import 0) · 2. `test-gate` 미등록 · 3. `state/` 쓰기 0 — 산출물은 `cache/l-backtest/` 뿐
+ *  1. 매매 경로가 아니다(import 0) · 2. `test-gate` 미등록 · 3. `state/` 쓰기 0 — 산출물은 원천 폴더(`bt-paths`) + 호출 장부 `cache/krx-fetch-ledger.json` 뿐
  *  4. KIS 0 · 5. 인증키는 헤더 `AUTH_KEY` 로만 · 예외는 `e.name` 만 · 6. ⛔ 원천·캐시 커밋·업로드 금지(약관 §11②) — 문서엔 집계만
  * ──────────────────────────────────────────────────────────────────────────
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
  */
 import { BT_DIR, BT_RAW, BT_EXT } from './bt-paths.mjs'
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { httpTimeoutMs } from '../../engine/httpTimeout.mjs'
+import { cachePath } from '../../engine/paths.mjs'
 import { emptyIsGap, isEmptyFile, isoOf, recentTradingDays } from './bt-coverage.mjs'
 
 const BASE = 'https://data-dbg.krx.co.kr/svc/apis'
@@ -110,37 +111,67 @@ export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
 }
 
 // DU R5-4 — 하루 호출 장부(KST 날짜 · 재시도 포함 호출마다 +1 · `fetchOne` 이 센다 = 재수집 + 장후 수집기).
-//   쓰기 주체는 이 파일 하나(GUI 는 표시·게이트 판독만).
+//   쓰기 주체는 이 파일 하나(GUI 는 표시·게이트 판독만 · 판독 사본 `gui/main/backtest.ts::readLedger` — 같은 규칙 · G-DU12 가 둘을 같은 픽스처로 잰다).
+//   위치 = **데이터 루트 `cache/krx-fetch-ledger.json` 고정**(§12 리뷰 차단) — 한도 10,000 은 인증키 단위인데 원천 폴더(BT_DIR)마다
+//   장부를 두면 §12-A 로 폴더를 바꾸는 순간 오늘 장부가 0 부터 다시 열려 합계가 한도를 넘는다(그날 장후 leader-l1·core-monthly 거부 = 매매 영향).
+//   CLI 단독 실행(STOCK_ROOT 미설정)은 `engine/paths.mjs` 기본 데이터 루트 규약을 따른다(bt-paths 기본값 cache/l-backtest/ 와 같은 축).
 //   인증키 한도 10,000회/일(약관 §8④)보다 낮게 멈춘다. CLI 기본 상한은 8,000 · GUI 는 `--ledger-cap`(= 한도 − 운영 예약 ·
 //   원천 `gui/main/backtest.ts::krxBudget`)을 넘긴다(DU §12 R5 개정).
 export const DAILY_CALL_CAP = 8000
 export const LEDGER_FILE = 'krx-fetch-ledger.json'
+export const LEDGER_PATH = cachePath(LEDGER_FILE)
+/** 이행 — 옛 위치(원천 폴더 아래 · §12 이전). 새 위치가 없을 때만 오늘 값을 이어받는다(과대 집계 쪽이 안전 — 대가는 그날 재수집 몫 감소뿐). */
+const LEGACY_LEDGER = join(OUT_DIR, LEDGER_FILE)
 const kstDate = (now = new Date()) => new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10)
-/** 장부 판독 — 날짜가 오늘(KST)이 아니면 0. 손상은 0 + 경고(과소 집계의 대가는 KRX 한도 거부뿐 · 매매 무관). */
-export function readLedger(dir = OUT_DIR, now = new Date()) {
+/**
+ * 장부 판독 → `{ date: 오늘, calls }`. 규칙(GUI 사본과 같다):
+ *  부재 = 0(오늘 첫 호출) · 날짜가 오늘이 아님 = 0 · **손상(파싱 불가·형식 위반·판독 오류)은 0 으로 접지 않는다** —
+ *  파일이 오늘(KST mtime) 쓰였으면 `calls: null`(몫 미지 → 재수집하지 않는다) · 어제 이전에 쓰였으면 지난 장부라 0(다음 날 자동 회복).
+ *  새 위치가 부재면 옛 위치를 같은 규칙으로 읽는다(이행).
+ */
+export function readLedger(file = LEDGER_PATH, now = new Date(), legacy = LEGACY_LEDGER) {
   const today = kstDate(now)
-  try {
-    const j = JSON.parse(readFileSync(join(dir, LEDGER_FILE), 'utf8'))
-    if (j?.date === today && Number.isInteger(j.calls) && j.calls >= 0) return { date: today, calls: j.calls }
-    if (j?.date !== today) return { date: today, calls: 0 }
-    log(`⚠️ 호출 장부 형식 오류 — 0 부터 센다(${LEDGER_FILE})`)
-  } catch (e) {
-    if (e?.code !== 'ENOENT') log(`⚠️ 호출 장부 판독 실패(${e?.name}) — 0 부터 센다`)
+  const one = (f) => {
+    let text
+    try {
+      text = readFileSync(f, 'utf8')
+    } catch (e) {
+      if (e?.code === 'ENOENT') return undefined
+      log(`⚠️ 호출 장부 판독 실패(${e?.name}) — 오늘 몫 미지`)
+      return null
+    }
+    let j = null
+    try {
+      j = JSON.parse(text)
+    } catch {}
+    if (j && typeof j === 'object' && typeof j.date === 'string') {
+      if (j.date !== today) return 0
+      if (Number.isInteger(j.calls) && j.calls >= 0) return j.calls
+    }
+    try {
+      if (kstDate(statSync(f).mtime) !== today) return 0
+    } catch {}
+    log(`⚠️ 호출 장부 손상(${LEDGER_FILE}) — 오늘 몫 미지 · 고치지 않는다`)
+    return null
   }
-  return { date: today, calls: 0 }
+  const v = one(file)
+  if (v !== undefined) return { date: today, calls: v }
+  const old = legacy && legacy !== file ? one(legacy) : undefined
+  return { date: today, calls: old === undefined ? 0 : old }
 }
 function writeLedger(L) {
-  const f = join(OUT_DIR, LEDGER_FILE)
-  writeFileSync(`${f}.tmp`, JSON.stringify(L)) // 원자적 — 반쪽 장부가 하루 상한을 0 으로 되돌리지 않게
-  renameSync(`${f}.tmp`, f)
+  mkdirSync(dirname(LEDGER_PATH), { recursive: true })
+  writeFileSync(`${LEDGER_PATH}.tmp`, JSON.stringify(L)) // 원자적 — 반쪽 장부가 하루 상한을 0 으로 되돌리지 않게
+  renameSync(`${LEDGER_PATH}.tmp`, LEDGER_PATH)
 }
 /** 장부 +1(판독 → 증가 → 원자적 쓰기 · 동기라 같은 프로세스의 두 작업자가 끼어들지 않는다 · 프로세스 간은 GUI 슬롯·COLLECTING 이 배제).
- *  쓰기 실패는 경고만 — 장후 수집기는 "실패해도 exit 0" 계약이고, 재수집의 상한 판정은 `backfill` 의 메모리 계수가 소유한다(아래). */
+ *  손상(미지)이면 쓰지 않는다(덮으면 미지가 작은 값으로 세탁된다) · 쓰기 실패는 경고만 — 장후 수집기는 "실패해도 exit 0" 계약이고
+ *  수집기 몫은 GUI 예약(COLLECT_KRX_RESERVE)이 덮는다 · 재수집의 상한 판정은 `backfill` 의 메모리 계수가 소유한다(아래). */
 function countCall() {
-  const L = readLedger(OUT_DIR)
+  const L = readLedger()
+  if (L.calls === null) return
   L.calls++
   try {
-    mkdirSync(OUT_DIR, { recursive: true })
     writeLedger(L)
   } catch (e) {
     log(`⚠️ 호출 장부 쓰기 실패(${e?.name}) — 오늘 집계가 모자랄 수 있다`)
@@ -175,7 +206,11 @@ export async function backfill(from, to, key, { max = 0, conc = 2, now = new Dat
   const total = jobs.length
   if (max > 0 && jobs.length > max) jobs.length = max
   log(`백필 대상 ${jobs.length}건 (${isoOf(from)}~${isoOf(to)} · 캐시 제외${max > 0 ? ` · 상한 ${max}` : ''} · 전체 ${total})`)
-  const L0 = readLedger(OUT_DIR).calls // 장부 날짜는 실제 시계(KST) — now 는 최근 거래일 판정 전용
+  const L0 = readLedger().calls // 장부 날짜는 실제 시계(KST) — now 는 최근 거래일 판정 전용
+  if (L0 === null) {
+    log('호출 장부 판독 실패 — 오늘 몫을 알 수 없어 받지 않는다(daily-cap)')
+    return { ok: 0, failed: 0, calls: 0, stopped: 'daily-cap', remaining: total }
+  }
   let calls = 0
   let capped = false
   /** 호출 1건 — 호출 전에 상한을 본다. 상한 판정 = 시작 장부 + 이번 실행 계수(메모리) — 장부 쓰기가 실패해도 상한이 풀리지 않게
