@@ -318,6 +318,10 @@ function corr(a, b) {
 async function run(argv) {
   if (dxArgRejected(argv)) { process.stderr.write('--dx 는 --unseal·--only 와 함께 쓰지 않는다(스펙 DX §3-7)\n'); return 2 }
   const dx = argv.includes('--dx')
+  // DX 분해(2026-11-15 사용자 "2번" — 구간별 손실 원인) · --dx 전용 · 산출 dx-breakdown.json 만 추가(dx-pead52.json 내용 불변)
+  const breakdown = argv.includes('--breakdown')
+  if (breakdown && !dx) { process.stderr.write('--breakdown 은 --dx 와 함께만 쓴다\n'); return 2 }
+  const bd = breakdown ? { generatedAt: null, note: '진입일 기준 집계 · 비용 0.35 · 손익 = 거래별 원화(ret × 매수원가) · 투자 자문 아님', periods: {} } : null
   const mi = argv.indexOf('--master')
   // 생략 시 core-monthly 가 매월 받아 두는 마스터 zip(읽기만 · 쓰지 않는다)
   const masterPath = mi >= 0 && argv[mi + 1] && !argv[mi + 1].startsWith('--') ? argv[mi + 1] : cachePath('master', 'kospi_code.mst.zip')
@@ -400,7 +404,8 @@ async function run(argv) {
       const V = variantOf(id)
       const e = V.kind === 'P' ? { signals: V.near52 ? ext.near : ext.signals } : { leadOn: ext.leadOn }
       for (const cost of [0.0025, 0.0035]) {
-        const { curve, ...r } = simulate(d, P, V, cost, sectors, e)
+        const { curve, list, open, ...r } = simulate(d, P, V, cost, sectors, bd && cost === 0.0035 ? { ...e, tradeList: true } : e)
+        if (list) (bd.periods[P.tag] ??= { kospiByYear: kospiByYear(d, inP) })[id] = breakdownOf(list, open, curve)
         if (cost === 0.0035) r.corrC2 = corr(curve, c2)
         const k = `${P.tag}|${id}|${(cost * 100).toFixed(2)}`
         out.runs[k] = r
@@ -420,8 +425,67 @@ async function run(argv) {
   out.generatedAt = new Date().toISOString()
   writeFileSync(outFile + '.tmp', JSON.stringify(out, null, 2))
   renameSync(outFile + '.tmp', outFile)
+  if (bd) {
+    bd.generatedAt = out.generatedAt
+    const bf = join(BT_DIR, 'dx-breakdown.json')
+    writeFileSync(bf + '.tmp', JSON.stringify(bd, null, 2))
+    renameSync(bf + '.tmp', bf)
+    console.log('[DX 분해] →', bf)
+  }
   console.log('\n[판정]', JSON.stringify(out.verdict), '→', outFile)
   return 0
+}
+
+// ── DX 분해 (--breakdown · 집계만 · 판정 없음) ───────────────────────────────
+
+const statOf = (xs) => {
+  const n = xs.length
+  return { n, win: n ? xs.filter((x) => x.ret > 0).length / n : null, mean: n ? xs.reduce((a, x) => a + x.ret, 0) / n : null, pnl: Math.round(xs.reduce((a, x) => a + x.ret * x.basis, 0)), avgDays: n ? xs.reduce((a, x) => a + x.days, 0) / n : null }
+}
+const groupBy = (xs, f) => {
+  const m = {}
+  for (const x of xs) (m[f(x)] ??= []).push(x)
+  return Object.fromEntries(Object.entries(m).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, statOf(v)]))
+}
+/** 거래 목록 → 진입 연도·진입 국면·청산 사유·연도×국면 집계 + 연도별 계좌 수익률 + 손실 집중도. */
+export function breakdownOf(list, open, curve) {
+  const yearRet = {}
+  let prev = null
+  for (const c of curve) {
+    const y = c.t.slice(0, 4)
+    if (!yearRet[y]) yearRet[y] = { start: prev ?? c.eq, end: c.eq }
+    yearRet[y].end = c.eq
+    prev = c.eq
+  }
+  const sorted = [...list].sort((a, b) => a.ret * a.basis - b.ret * b.basis)
+  const loss = list.filter((x) => x.ret < 0).reduce((a, x) => a + x.ret * x.basis, 0)
+  const worst5 = sorted.slice(0, 5)
+  return {
+    all: statOf(list),
+    byYear: groupBy(list, (x) => x.entry.slice(0, 4)),
+    byRegime: groupBy(list, (x) => x.regime ?? 'null'),
+    byReason: groupBy(list, (x) => x.reason),
+    byYearRegime: groupBy(list, (x) => `${x.entry.slice(0, 4)}|${x.regime ?? 'null'}`),
+    equityByYear: Object.fromEntries(Object.entries(yearRet).map(([y, v]) => [y, v.end / v.start - 1])),
+    worst5: worst5.map((x) => ({ tk: x.tk, entry: x.entry, exit: x.exit, regime: x.regime, reason: x.reason, ret: x.ret, pnl: Math.round(x.ret * x.basis) })),
+    worst5ShareOfLoss: loss < 0 ? worst5.reduce((a, x) => a + Math.min(0, x.ret * x.basis), 0) / loss : null,
+    openAtEnd: open.length,
+  }
+}
+/** 지수 종가 연도별 수익률(그 해 기간 안 첫 거래일 직전 종가 → 마지막 거래일 종가 · 배당 제외). */
+export function kospiByYear(d, inP) {
+  const out = {}
+  let prev = null
+  d.tradingDays.forEach((t, i) => {
+    const c = d.idx.KOSPI[i]?.close
+    if (inP(t) && fin(c)) {
+      const y = t.slice(0, 4)
+      if (!out[y]) out[y] = { start: prev ?? c, end: c }
+      out[y].end = c
+    }
+    if (fin(c)) prev = c
+  })
+  return Object.fromEntries(Object.entries(out).map(([y, v]) => [y, v.end / v.start - 1]))
 }
 
 // ── selftest (합성 데이터 · 호출 0) ─────────────────────────────────────────
@@ -580,6 +644,19 @@ export async function selftest() {
   assert.equal(dxVerdict(R(30, 0.01, 0.1, -0.1), ctrl), 'NOT_REPRODUCED') // ③ 총수익 같음
   assert.equal(dxVerdict(R(30, 0.01, 0.2, -0.21), ctrl), 'NOT_REPRODUCED') // ③ MDD 악화
   // CLI 거부
+  // DX 분해 — tradeList 는 요약 수치를 바꾸지 않고 · 지정 없으면 list 키가 없다 · 거래 수·손익 합이 맞는다
+  {
+    const base = simulate(dd, P, VARIANTS.P1, 0.0035, null, { signals: sig })
+    const withL = simulate(dd, P, VARIANTS.P1, 0.0035, null, { signals: sig, tradeList: true })
+    const { list, open, ...rest } = withL
+    assert.deepEqual(rest, base)
+    assert.ok(!('list' in base) && Array.isArray(list) && list.length === base.trades.n)
+    const b = breakdownOf(list, open, base.curve)
+    assert.equal(b.all.n, base.trades.n)
+    assert.equal(Object.values(b.byYear).reduce((a, x) => a + x.n, 0), base.trades.n)
+    assert.equal(Object.values(b.byReason).reduce((a, x) => a + x.pnl, 0), b.all.pnl)
+    for (const x of list) assert.ok(x.entry <= x.exit && ['STOP', 'MAX_HOLD', 'OPEN', 'FORCED'].includes(x.reason))
+  }
   assert.ok(dxArgRejected(['--dx', '--only', 'P1']) && dxArgRejected(['--dx', '--unseal']) && !dxArgRejected(['--dx']) && !dxArgRejected(['--only', 'P1']))
   assert.ok(!Object.hasOwn(VARIANTS, 'Q1') && !PERIODS.some((p) => p.tag === DX_PERIOD.tag)) // 기본 실행 목록 불변
   console.log('[selftest] LEAD_ON 중앙값·예열 · P 신호(EAR·지수 차감·거래량·휴장일·d+1) · simulate 배선(t+1 시가·40일 보유·LEAD_ON 게이트) · 월 범위 · DX 근접(30% 컷·동률·252봉·미래 봉 0)·판정·CLI 거부 통과')
