@@ -36166,6 +36166,122 @@ assert.equal((JSON.stringify(ex).match(/"\\d{6}"/g) ?? []).length, 0, 'experimen
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  // ── 후보 DW — 되돌림 스윙 S2a 가상 흐름 (분석 도구 · 스펙 docs/WORK-2026-11-14-swing-reversion-combo-spec.md §검증 2) ──
+  //    DV 와 같은 자식·변조 사본 장치(dvMutant)를 쓴다 — 등록이 이 게이트 프로세스의 strategyRules 를 더럽히지 않게.
+  console.log('\n후보 DW — 추세 + 되돌림 스윙 병행 실험 (G-DW1)')
+  const DW_CHILD = `
+import assert from 'node:assert/strict'
+const { strategyRules } = await import(${JSON.stringify(dvUrl('engine', 'strategyRules.mjs'))})
+const { atr } = await import(${JSON.stringify(dvUrl('engine', 'indicators.mjs'))})
+const { adjustedSeries } = await import(${JSON.stringify(dvUrl('engine', 'leaderL1.mjs'))})
+const { SETTINGS, STRATEGIES } = await import(${JSON.stringify(dvUrl('scripts', 'seed-strategies.mjs'))})
+const k0 = Object.keys(strategyRules)
+const { applySwing, s2aOps } = await import(process.env.DW_VS)
+const { summaryOf } = await import(process.env.DW_RUN)
+assert.deepEqual(Object.keys(strategyRules), k0, 'ⓑ import 만으로 strategyRules 가 바뀌었다')
+const VKEY = 'virtual-swing-s2a'
+const S = { source: 'seed', settings: { ...structuredClone(SETTINGS), uptrend_strategy_keys: ['turtle-20d-breakout', 'leader-52w-weekly'], downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false, patch: null }
+const snap = JSON.stringify(S)
+assert.throws(() => applySwing({ ...S, settings: { ...S.settings, downtrend_strategy_keys: ['downtrend-rs-breakout'] } }), /가 아니다/)
+assert.deepEqual(Object.keys(strategyRules), k0, 'ⓑ 거부된 호출이 등록했다')
+const sw = applySwing(S)
+assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY], 'ⓑ 등록이 정확히 +1(VKEY) 이 아니다')
+assert.throws(() => applySwing(S), /이미/, 'ⓑ 두 번째 호출이 throw 하지 않는다')
+assert.throws(() => applySwing({ ...S, settings: { ...S.settings, downtrend_strategy_keys: ['downtrend-rs-breakout'] } }))
+assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY])
+assert.equal(JSON.stringify(S), snap, '원본 S 가 바뀌었다(사본만 만든다)')
+const row = sw.strategies[VKEY]
+assert.deepEqual([row.strategy_key, row.allowed_regimes, row.active, row.max_positions, row.position_size_pct, row.max_daily_loss_pct], [VKEY, ['UPTREND', 'SIDEWAYS', 'CORRECTION'], true, 3, 10, S.strategies['leader-52w-weekly'].max_daily_loss_pct])
+for (const r of ['uptrend', 'sideways', 'correction']) assert.equal(sw.settings[r + '_strategy_keys'].at(-1), VKEY, r + ' 매핑 끝에 VKEY 가 없다')
+assert.deepEqual(sw.settings.downtrend_strategy_keys, [])
+const rule = strategyRules[VKEY]
+assert.deepEqual([rule.maxHoldingDays, rule.entryCutoffHhmm, rule.lossReentryBlock, rule.deriveLines], [10, null, false, null])
+// ⓒ 1단계형 지표(s2aRank 없음) → false · s2aRank 1..100 정수만 true
+assert.equal(rule.matchesCandidate({ indicators: { rsi2: 3, sma200: 100, prevClose: 110, high20: 120, sma5: 105, atr20: 2, s2aRank: undefined } }), false, 'ⓒ 1단계 후보가 VKEY 에 부합한다(fail-open)')
+assert.equal(rule.matchesCandidate({ indicators: { s2aRank: 1 } }), true)
+for (const v of [0, 101, 1.5, '1', null]) assert.equal(rule.matchesCandidate({ indicators: { s2aRank: v } }), false, 'ⓒ s2aRank=' + v)
+// ⓓ s2aOps 합성 픽스처 — 101 티커 × 205일 · 1 = 상승 뒤 2일 급락 · 2 = 급락이 SMA200 아래 · 3 = 같은 모양 + 100일째 1:2 분할(대비로 연결) · 101 = 1 과 같은 모양이나 시총 101위
+const N = 205
+const dates = Array.from({ length: N + 1 }, (_, i) => String(20200101 + i))
+const tk = (i) => String(100000 + i)
+const path = (below) => {
+  const c = Array.from({ length: N }, (_, d) => 10000 + d * 20)
+  c[N - 2] = c[N - 3] * (below ? 0.6 : 0.97)
+  c[N - 1] = c[N - 2] * (below ? 0.6 : 0.97)
+  return c
+}
+const extDays = dates.slice(0, N).map((date) => ({ date, KOSPI: [], KOSDAQ: [] }))
+for (let i = 1; i <= 101; i++) {
+  const cl = i === 2 ? path(true) : i === 1 || i === 3 || i === 101 ? path(false) : Array(N).fill(5000)
+  let prev = null
+  for (let d = 0; d < N; d++) {
+    const raw = i === 3 && d >= 100 ? cl[d] / 2 : cl[d]
+    const basis = prev === null ? null : i === 3 && d === 100 ? cl[d - 1] / 2 : prev
+    extDays[d].KOSPI.push([tk(i), '종목' + i, raw * 0.995, raw * 1.01, raw * 0.985, raw, 1000, raw * 1000, (1000 - i) * 1e9, 1e6, null, basis === null ? null : raw - basis])
+    prev = raw
+  }
+}
+const ops = s2aOps({ extDays, tradingDays: dates, from: dates[1], to: dates[N] })
+const sig = ops.signals.get(dates[N]) ?? []
+assert.deepEqual(sig.map((r) => r.ticker), [tk(1), tk(3)], 'ⓓ 신호 = 1·3 (2 = SMA200 아래 · 101 = 101위)')
+assert.deepEqual(sig.map((r) => r.indicators.s2aRank), [1, 3])
+const { series } = adjustedSeries(extDays)
+const s3 = series.get(tk(3))
+const j = s3.at.get(dates[N - 1])
+assert.notEqual(s3.bars[j].rawClose, s3.bars[j].close, 'ⓓ 분할 픽스처가 원/수정 축을 가르지 않는다(죽은 단언)')
+assert.equal(sig[1].indicators.atr20Raw, (atr(s3.bars.slice(j - 20, j + 1), 20) * s3.bars[j].rawClose) / s3.bars[j].close, 'ⓓ atr20Raw ≠ atr_adj × rawClose/close')
+assert.equal(ops.aboveSma5(tk(1), dates[N - 1]), false)
+assert.equal(ops.aboveSma5(tk(1), dates[N - 3]), true)
+// ⓔ 기본 인자 요약에 experiment 0 · DV 실험에 DW 키 0 · DW 실험은 집계 수치만
+const base = { runId: '20261114T000000Z-abcdef12-ab12', generatedAt: '2026-11-14T00:00:00.000Z', codeHash: 'c'.repeat(12), drift: { driftWarning: false, drift: { rollover: 'a', coreBlock: 'b', planDay: 'c' } }, period: ['2024-01-02', '2026-11-02'], dataRange: {}, startEquity: 1e8, envDailyLossPct: -5, settings: { source: 'seed', virtual: false, sha256: 'f'.repeat(64), values: {} }, l1Judge: null, runs: { 보수: { total: 0.1 }, 낙관: { total: 0.2 } } }
+assert.ok(!('experiment' in summaryOf(base)), 'ⓔ 기본 인자 요약에 experiment 키가 있다')
+const dv = summaryOf({ ...base, experiment: { regimeMode: 'kospi', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: {} } })
+assert.ok(!('virtualSwing' in dv.experiment) && !('s2a' in dv.experiment), 'ⓔ DV 실험 요약에 DW 키가 생겼다')
+const dw = summaryOf({ ...base, experiment: { regimeMode: 'default', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: {}, virtualSwing: 's2a', skey: VKEY, s2a: { 보수: { signals: 5, heldSkipped: 1, planned: 3, entered: 2, tickers: ['005930'] }, 낙관: { signals: 5, heldSkipped: 1, planned: 3, entered: 3 } } } })
+assert.deepEqual([dw.experiment.virtualSwing, dw.experiment.skey, dw.experiment.s2a.보수], ['s2a', VKEY, { signals: 5, heldSkipped: 1, planned: 3, entered: 2 }])
+assert.equal((JSON.stringify(dw).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓔ experiment 에 티커가 샜다')
+`
+  const dwChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', DW_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', ...env }, timeout: 120_000 })
+  const DW_VS_REL = ['scripts', 'analysis', 'virtual-swing.mjs']
+  const DW_RUN_REL = ['scripts', 'analysis', 'ds-account-run.mjs']
+
+  check('G-DW1 ★★ S2a 가상 모듈 격리 · 등록 정확히 +1 · fail-open 차단 · 신호 픽스처 · 기본 요약에 experiment 0 · 옵션 판독은 duMain 안만 · 역주입(대조군 먼저)', () => {
+    // ⓐ scripts/analysis/ 밖에서 참조 0 (미추적 포함 · gitignore 제외)
+    const g = spawnSync('git', ['grep', '--untracked', '-l', '-E', "virtual-swing(\\.mjs)?['\"]", '--', 'engine', 'scripts', 'gui', 'frontend', 'supabase'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.ok(g.status === 0 || g.status === 1, `git grep 실패: ${g.stderr}`)
+    const users = g.stdout.split('\n').filter(Boolean).map((f) => f.replace(/\\/g, '/'))
+    assert.deepEqual(users.filter((f) => !f.startsWith('scripts/analysis/') && f !== 'scripts/test-gate.mjs'), [], 'virtual-swing 을 scripts/analysis/ 밖에서 참조한다')
+    assert.ok(users.includes('scripts/analysis/ds-account-run.mjs'), '러너가 virtual-swing 을 import 하지 않는다(죽은 단언)')
+    // ⓑⓒⓓⓔ 정상 = exit 0
+    const ok = dwChild({ DW_VS: dvUrl(...DW_VS_REL), DW_RUN: dvUrl(...DW_RUN_REL) })
+    assert.equal(ok.status, 0, `G-DW1 자식 실패:\n${ok.stderr.slice(-1500)}`)
+    // ⓕ --virtual-swing 판독은 duMain 안에만
+    const run = dvRead(...DW_RUN_REL)
+    const a = run.indexOf('async function duMain() {')
+    const du = run.slice(a, run.indexOf('\n}\n', a) + 2)
+    assert.ok(a >= 0 && du.length > 2000, 'duMain 본문을 못 찾았다(죽은 단언)')
+    assert.ok(du.includes("flag('virtual-swing')") && du.includes("opt('virtual-swing')"), "duMain 이 'virtual-swing' 을 읽지 않는다")
+    assert.ok(!dvStrip(run.replace(du, '')).includes("'virtual-swing'"), "'virtual-swing' 을 duMain 밖에서 읽는다 — 인자 없는 실행·parity 가 바뀔 수 있다")
+    // ⓖ 역주입 — 대조군(무변조 사본) exit 0 먼저 → ① 이중 등록 가드 제거 ② s2aRank 검사 제거 → 각각 exit ≠ 0
+    const dir = mkdtempSync(join(tmpdir(), 'dw-gate-'))
+    try {
+      const ctlDir = join(dir, 'ctl')
+      mkdirSync(ctlDir)
+      const ctl = dwChild({ DW_VS: dvMutant(ctlDir, DW_VS_REL, 'S2A_KEY', 'S2A_KEY'), DW_RUN: dvMutant(ctlDir, DW_RUN_REL, '  if (experiment) {\n', '  if (experiment) {\n') })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다 — 역주입 판정이 무의미하다:\n${ctl.stderr.slice(-1500)}`)
+      const m1 = join(dir, 'm1')
+      mkdirSync(m1)
+      const g1 = dvMutant(m1, DW_VS_REL, "  if (S2A_KEY in strategyRules) throw new Error(`strategyRules 에 ${S2A_KEY} 가 이미 있다 — 두 번 등록하지 않는다`)\n", '')
+      assert.notEqual(dwChild({ DW_VS: g1, DW_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ①(이중 등록 가드 제거)를 못 잡았다')
+      const m2 = join(dir, 'm2')
+      mkdirSync(m2)
+      const g2 = dvMutant(m2, DW_VS_REL, '      return Number.isInteger(r) && r >= 1 && r <= TOP\n', '      return true\n')
+      assert.notEqual(dwChild({ DW_VS: g2, DW_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ②(s2aRank 검사 제거)를 못 잡았다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 }
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
