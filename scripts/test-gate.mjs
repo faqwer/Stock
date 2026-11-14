@@ -36107,7 +36107,11 @@ assert.equal((JSON.stringify(ex).match(/"\\d{6}"/g) ?? []).length, 0, 'experimen
     const src = dvRead(...rel)
     assert.ok(src.includes(from), `역주입 지점을 못 찾았다(죽은 역주입): ${from}`)
     const here = join(REPO_ROOT_PATH, ...rel.slice(0, -1))
-    const out = src.replace(from, to).replace(/from '(\.\.?\/[^']+)'/g, (_, q) => `from '${pathToFileURL(join(here, q)).href}'`)
+    // ⚠️ `new URL('<상대>', import.meta.url)`(파일 판독)도 같이 절대화한다 — 빼면 사본이 ENOENT 로 **무조건** 죽어 역주입이 거짓 양성이 된다(리뷰 차단 · 아래 대조군이 잠근다)
+    const out = src
+      .replace(from, to)
+      .replace(/from '(\.\.?\/[^']+)'/g, (_, q) => `from '${pathToFileURL(join(here, q)).href}'`)
+      .replace(/new URL\('(\.\.?\/[^']+)', import\.meta\.url\)/g, (_, q) => `new URL('${pathToFileURL(join(here, q)).href}')`)
     const f = join(dir, rel.at(-1))
     writeFileSync(f, out)
     return pathToFileURL(f).href
@@ -36149,6 +36153,11 @@ assert.equal((JSON.stringify(ex).match(/"\\d{6}"/g) ?? []).length, 0, 'experimen
     // ⓖ 역주입 — 중복 등록 가드 제거 · 기본 요약에 experiment 강제 → 자식 exit ≠ 0
     const dir = mkdtempSync(join(tmpdir(), 'dv-gate-'))
     try {
+      // 대조군 — 아무것도 바꾸지 않은 사본 쌍은 exit 0 이어야 한다(사본 자체가 죽으면 아래 역주입은 전부 거짓 양성이다)
+      const ctlDir = join(dir, 'ctl')
+      mkdirSync(ctlDir)
+      const ctl = dvChild({ DV_VD: dvMutant(ctlDir, ['scripts', 'analysis', 'virtual-downtrend.mjs'], 'VKEY', 'VKEY'), DV_RUN: dvMutant(ctlDir, ['scripts', 'analysis', 'ds-account-run.mjs'], '  if (experiment) {\n', '  if (experiment) {\n') })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다 — 역주입 판정이 무의미하다:\n${ctl.stderr.slice(-1500)}`)
       const vd = dvMutant(dir, ['scripts', 'analysis', 'virtual-downtrend.mjs'], "    if (VKEY in strategyRules) throw new Error(`strategyRules 에 ${VKEY} 가 이미 있다 — 두 번 등록하지 않는다`)\n", '')
       assert.notEqual(dvChild({ DV_VD: vd, DV_RUN: dvUrl('scripts', 'analysis', 'ds-account-run.mjs') }).status, 0, '역주입 ⓑ(중복 등록 가드 제거)를 못 잡았다')
       const rn = dvMutant(dir, ['scripts', 'analysis', 'ds-account-run.mjs'], '  if (experiment) {\n', '  experiment ??= { byRegimeStrategy: {} }\n  if (experiment) {\n')
