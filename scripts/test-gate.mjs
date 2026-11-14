@@ -36042,4 +36042,121 @@ console.log('RESULT ' + JSON.stringify({ afterCollect, b, ledger: led(), n: call
   })
 }
 
+// ── 후보 DV — 국면 변형 R1·R2 · 하락장 가상 전략 D1·D2 (분석 도구 · 스펙 docs/WORK-2026-11-14-regime-downtrend-experiment-spec.md §검증 2) ──
+console.log('\n후보 DV — 국면 변형·하락장 가상 전략 실험 (G-DV1)')
+{
+  const dvRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const dvStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
+  const dvUrl = (...p) => pathToFileURL(join(REPO_ROOT_PATH, ...p)).href
+  const { regimeFor: regimeForDV } = await import(dvUrl('scripts', 'analysis', 'l-backtest-run.mjs'))
+  // ⓑⓒⓔ 는 자식 프로세스에서 잰다 — D2 등록이 이 게이트 프로세스의 strategyRules 를 더럽히지 않게(러너도 1회성 자식이다).
+  //   DV_VD·DV_RUN = 검사 대상 모듈 URL(역주입은 같은 자식에 변조 사본을 넘긴다 · 판정은 exit code 만).
+  const DV_CHILD = `
+import assert from 'node:assert/strict'
+const { strategyRules } = await import(${JSON.stringify(dvUrl('engine', 'strategyRules.mjs'))})
+const { resolveActiveStrategies, DOWNTREND_MAX_POSITIONS, DOWNTREND_EXPOSURE_PCT } = await import(${JSON.stringify(dvUrl('engine', 'state.mjs'))})
+const { SETTINGS, STRATEGIES } = await import(${JSON.stringify(dvUrl('scripts', 'seed-strategies.mjs'))})
+const { atrExit } = await import(${JSON.stringify(dvUrl('scripts', 'analysis', 'dn-account-sim.mjs'))})
+const k0 = Object.keys(strategyRules)
+const { applyVirtual } = await import(process.env.DV_VD)
+const { summaryOf } = await import(process.env.DV_RUN)
+assert.deepEqual(Object.keys(strategyRules), k0, 'import 만으로 strategyRules 가 바뀌었다')
+const S = { source: 'seed', settings: { ...structuredClone(SETTINGS), downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false, patch: null }
+const snap = JSON.stringify(S)
+assert.throws(() => applyVirtual(S, 'd3'))
+assert.throws(() => applyVirtual({ ...S, settings: { ...S.settings, downtrend_strategy_keys: ['downtrend-rs-breakout'] } }, 'd1'), /\\[\\] 가 아니다/)
+assert.throws(() => applyVirtual({ ...S, strategies: { ...S.strategies, 'bollinger-lower-reversion': { ...S.strategies['bollinger-lower-reversion'], max_daily_loss_pct: -1 } } }, 'd1'), /max_daily_loss_pct/)
+const d1 = applyVirtual(S, 'd1')
+assert.deepEqual(Object.keys(strategyRules), k0, 'd1 이 strategyRules 를 바꿨다')
+assert.deepEqual(d1.settings.downtrend_strategy_keys, ['bollinger-lower-reversion'])
+assert.ok(d1.strategies['bollinger-lower-reversion'].allowed_regimes.includes('DOWNTREND'))
+assert.equal(d1.virtual, true)
+assert.equal(d1.exitOf, null)
+const d2 = applyVirtual(S, 'd2')
+const VKEY = 'virtual-dt-rs-high20'
+assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY], 'd2 등록이 정확히 +1(VKEY) 이 아니다')
+assert.throws(() => applyVirtual(S, 'd2'), /이미/, '두 번째 d2 가 throw 하지 않는다')
+assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY])
+assert.equal(JSON.stringify(S), snap, '원본 S 가 바뀌었다(사본만 만든다)')
+const row = d2.strategies[VKEY]
+assert.deepEqual([row.strategy_key, row.allowed_regimes, row.active, row.max_positions, row.position_size_pct], [VKEY, ['DOWNTREND'], true, 2, 5])
+assert.equal(d2.exitOf[VKEY], atrExit)
+const ind = { rs20: 1, rs60: 1, prevClose: 100, sma20: 90, high20: 110, atr20: 3 }
+assert.equal(strategyRules[VKEY].matchesCandidate({ indicators: ind }), true, 'Q1 ⓐ — prevClose < high20 도 부합해야 한다')
+assert.equal(strategyRules[VKEY].matchesCandidate({ indicators: { ...ind, atr20: null } }), false)
+assert.equal(strategyRules[VKEY].matchesCandidate({ indicators: { ...ind, rs60: -1 } }), false)
+assert.equal(strategyRules[VKEY].triggerFrom(ind), 110)
+assert.deepEqual([strategyRules[VKEY].entryMode, strategyRules[VKEY].maxHoldingDays, strategyRules[VKEY].entryCutoffHhmm, strategyRules[VKEY].lossReentryBlock, strategyRules[VKEY].deriveLines], ['BREAKOUT', null, null, false, null])
+for (const d of [d1, d2]) {
+  for (const regime of ['UPTREND', 'SIDEWAYS', 'CORRECTION', null]) assert.deepStrictEqual(d.resolveActive({ regime }, d.settings, d.strategies), resolveActiveStrategies({ regime }, d.settings, d.strategies), 'ⓒ 비-DOWNTREND 가 운영과 다르다 ' + regime)
+  const r = d.resolveActive({ regime: 'DOWNTREND' }, d.settings, d.strategies)
+  assert.deepEqual(r.list.map((x) => x.key), [d.vkey])
+  assert.deepEqual([r.regimeMaxPositions, r.regimeExposurePct], [DOWNTREND_MAX_POSITIONS, DOWNTREND_EXPOSURE_PCT])
+  assert.equal(resolveActiveStrategies({ regime: 'DOWNTREND' }, d.settings, d.strategies).list.length, 0, '운영 해석기가 가상 키를 받았다(CN 격리 실패)')
+}
+const base = { runId: '20261114T000000Z-abcdef12-ab12', generatedAt: '2026-11-14T00:00:00.000Z', codeHash: 'c'.repeat(12), drift: { driftWarning: false, drift: { rollover: 'a', coreBlock: 'b', planDay: 'c' } }, period: ['2024-01-02', '2026-11-02'], dataRange: {}, startEquity: 1e8, envDailyLossPct: -5, settings: { source: 'seed', virtual: false, sha256: 'f'.repeat(64), values: {} }, l1Judge: null, runs: { 보수: { total: 0.1 }, 낙관: { total: 0.2 } } }
+assert.ok(!('experiment' in summaryOf(base)), 'ⓔ 기본 인자 요약에 experiment 키가 있다')
+const ex = summaryOf({ ...base, experiment: { regimeMode: 'kospi', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: { 보수: { DOWNTREND: { [VKEY]: { n: 3, mean: 0.01, win: 0.5, tickers: ['005930'] } } }, 낙관: {} }, tradeList: [{ ticker: '000660' }] } })
+assert.equal(ex.experiment.regimeMode, 'kospi')
+assert.equal(ex.experiment.byRegimeStrategy.보수.DOWNTREND[VKEY].n, 3)
+assert.equal((JSON.stringify(ex).match(/"\\d{6}"/g) ?? []).length, 0, 'experiment 에 티커가 샜다')
+`
+  const dvChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', DV_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', ...env }, timeout: 120_000 })
+  // 역주입용 변조 사본 — 상대 import 를 원래 폴더 기준 절대 URL 로 바꿔 OS 임시 폴더에 둔다(리포 무접촉)
+  const dvMutant = (dir, rel, from, to) => {
+    const src = dvRead(...rel)
+    assert.ok(src.includes(from), `역주입 지점을 못 찾았다(죽은 역주입): ${from}`)
+    const here = join(REPO_ROOT_PATH, ...rel.slice(0, -1))
+    const out = src.replace(from, to).replace(/from '(\.\.?\/[^']+)'/g, (_, q) => `from '${pathToFileURL(join(here, q)).href}'`)
+    const f = join(dir, rel.at(-1))
+    writeFileSync(f, out)
+    return pathToFileURL(f).href
+  }
+
+  check('G-DV1 ★★ 가상 모듈 격리 · 등록 정확히 +1 · 해석기 = 운영(비-DOWNTREND) · no-hysteresis · 기본 요약에 experiment 0 · 옵션 판독은 duMain 안만 · 역주입', () => {
+    // ⓐ scripts/analysis/ 밖에서 import 0 (engine·scripts 최상위·gui·frontend · 미추적 포함 · gitignore 제외)
+    const g = spawnSync('git', ['grep', '--untracked', '-l', '-E', "virtual-downtrend(\\.mjs)?['\"]", '--', 'engine', 'scripts', 'gui', 'frontend', 'supabase'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.ok(g.status === 0 || g.status === 1, `git grep 실패: ${g.stderr}`)
+    const users = g.stdout.split('\n').filter(Boolean).map((f) => f.replace(/\\/g, '/'))
+    assert.deepEqual(users.filter((f) => !f.startsWith('scripts/analysis/') && f !== 'scripts/test-gate.mjs'), [], 'virtual-downtrend 를 scripts/analysis/ 밖에서 참조한다')
+    assert.ok(users.includes('scripts/analysis/ds-account-run.mjs'), '러너가 virtual-downtrend 를 import 하지 않는다(죽은 단언)')
+    // ⓑⓒⓔ 정상 = exit 0
+    const ok = dvChild({ DV_VD: dvUrl('scripts', 'analysis', 'virtual-downtrend.mjs'), DV_RUN: dvUrl('scripts', 'analysis', 'ds-account-run.mjs') })
+    assert.equal(ok.status, 0, `G-DV1 자식 실패:\n${ok.stderr.slice(-1500)}`)
+    // ⓓ no-hysteresis = decideRegime(ind, null) · st 무변경 — 이전 국면이 결과를 바꾸는 입력에서 잰다(이빨 확인)
+    let bit = 0
+    for (let v = -6; v <= 6; v += 0.25) {
+      const ix = { priceVsMA20Pct: v, priceVsMA60Pct: v, aboveMA20Days: v > 0 ? 3 : 0, aboveMA60Days: v > 0 ? 3 : 0, sampleCandles: 100 }
+      const ind = { KOSPI: ix, KOSDAQ: ix }
+      for (const prev of ['UPTREND', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND']) {
+        const st = { prev, prevK: prev, prevQ: prev }
+        const before = JSON.stringify(st)
+        assert.deepEqual(regimeForDV('no-hysteresis', ind, st), decideRegime(ind, null))
+        assert.equal(JSON.stringify(st), before, 'no-hysteresis 가 st 를 바꿨다')
+        if (decideRegime(ind, prev).regime !== decideRegime(ind, null).regime) bit++
+      }
+    }
+    assert.ok(bit > 0, '히스테리시스가 결과를 바꾸는 입력이 0건 — ⓓ 가 이빨이 없다')
+    // ⓕ --regime-mode·--virtual-downtrend 판독은 duMain 안에만
+    const run = dvRead('scripts', 'analysis', 'ds-account-run.mjs')
+    const a = run.indexOf('async function duMain() {')
+    const du = run.slice(a, run.indexOf('\n}\n', a) + 2)
+    assert.ok(a >= 0 && du.length > 2000, 'duMain 본문을 못 찾았다(죽은 단언)')
+    for (const k of ["'regime-mode'", "'virtual-downtrend'"]) {
+      assert.ok(du.includes(`flag(${k})`) && du.includes(`opt(${k})`), `duMain 이 ${k} 를 읽지 않는다`)
+      assert.ok(!dvStrip(run.replace(du, '')).includes(k), `${k} 를 duMain 밖에서 읽는다 — 인자 없는 실행·parity 가 바뀔 수 있다`)
+    }
+    // ⓖ 역주입 — 중복 등록 가드 제거 · 기본 요약에 experiment 강제 → 자식 exit ≠ 0
+    const dir = mkdtempSync(join(tmpdir(), 'dv-gate-'))
+    try {
+      const vd = dvMutant(dir, ['scripts', 'analysis', 'virtual-downtrend.mjs'], "    if (VKEY in strategyRules) throw new Error(`strategyRules 에 ${VKEY} 가 이미 있다 — 두 번 등록하지 않는다`)\n", '')
+      assert.notEqual(dvChild({ DV_VD: vd, DV_RUN: dvUrl('scripts', 'analysis', 'ds-account-run.mjs') }).status, 0, '역주입 ⓑ(중복 등록 가드 제거)를 못 잡았다')
+      const rn = dvMutant(dir, ['scripts', 'analysis', 'ds-account-run.mjs'], '  if (experiment) {\n', '  experiment ??= { byRegimeStrategy: {} }\n  if (experiment) {\n')
+      assert.notEqual(dvChild({ DV_VD: dvUrl('scripts', 'analysis', 'virtual-downtrend.mjs'), DV_RUN: rn }).status, 0, '역주입 ⓔ(기본 요약에 experiment 강제)를 못 잡았다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

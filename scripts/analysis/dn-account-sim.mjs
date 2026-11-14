@@ -466,7 +466,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const pk = picksByDay.get(t)
     if (pk && pk.regime !== regime) fail(8, `${t} 선발 국면 ${pk.regime} ≠ 1패스 국면 ${regime}`)
     if (!regime || X.day.tripped) return
-    const resolved = resolveActiveStrategies({ regime }, settings, strategies)
+    // 후보 DV — ops.resolveActive·downtrendEligible·exitOf 는 가상 하락장 실험만 준다(없으면 운영 함수·허용 목록 그대로)
+    const resolved = (ops.resolveActive ?? resolveActiveStrategies)({ regime }, settings, strategies)
     const act = resolved.list
     const downtrendException = regime === 'DOWNTREND' && act.length > 0
     if (!downtrendException && regime === 'DOWNTREND') return // build-plan :1440-1444
@@ -603,10 +604,14 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         const r = planCandidate({ ticker: c.ticker, name: c.name, market: c.market, ref, params: strategyToParams(strategies[c.strategyKey]), baseEquityKRW, regime, strategyKey: c.strategyKey, entryMode })
         if (!r.ok) return null
         const dl = applyDerivedLines(r.candidate, c.indicators, c.strategyKey, c.market, q.price)
-        if (quoteLineViolations(dl.candidate, q.price).length) return null
-        const trig = resolveIntradayTrigger({ ...dl.candidate, indicators: c.indicators }, q, c.strategyKey)
+        // DV 규칙 12(사본 위에 얹은 삽입 · 미지정이면 무동작) — 가상 전략 청산선(atrExit) 교체는 파생 뒤 · 선 검사 앞. null = 그 후보를 버린다(지어내지 않는다)
+        const exitOf = ops.exitOf?.[c.strategyKey]
+        const cand = exitOf ? exitOf({ ...dl.candidate, _ind: c.indicators }) : dl.candidate
+        if (!cand) return null
+        if (quoteLineViolations(cand, q.price).length) return null
+        const trig = resolveIntradayTrigger({ ...cand, indicators: c.indicators }, q, c.strategyKey)
         if (trig.skip) return null
-        return { ...dl.candidate, _ti: ti, _series: s, _trig: trig.triggerPrice, _ind: c.indicators }
+        return { ...cand, _ti: ti, _series: s, _trig: trig.triggerPrice, _ind: c.indicators }
       },
     })
     const alloc = allocateCandidates([...corePriced, ...sats], {
@@ -670,7 +675,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const heldK = strategyHeldCount(holdings, k, strategies)
       const newK = entered.filter((c) => c.strategyKey === k).length
       if (heldK + newK > Math.max(cap, heldK)) fail(3, `${t} 전략 ${k} 보유 ${heldK} + 진입 ${newK} > 정원 ${cap}`)
-      if (regime === 'DOWNTREND' && !(DOWNTREND_ELIGIBLE_KEYS.includes(k) && (settings.downtrend_strategy_keys ?? []).includes(k))) fail(5, `${t} 하락장 진입 ${k}`)
+      if (regime === 'DOWNTREND' && !((ops.downtrendEligible ?? DOWNTREND_ELIGIBLE_KEYS).includes(k) && (settings.downtrend_strategy_keys ?? []).includes(k))) fail(5, `${t} 하락장 진입 ${k}`)
     }
   }
 
@@ -815,16 +820,16 @@ export function atrExit(c) {
   }
 }
 /** 기간 하나의 원천 + 선발(설정 고정 · run() 그대로)을 모은다 — 같은 설정의 여러 mode 가 재사용한다. */
-export async function preparePeriod(P, { settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default', liquidN = null } = {}) {
+export async function preparePeriod(P, { settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default', liquidN = null, resolveActive = resolveActiveStrategies } = {}) {
   const data = loadPeriod({ rawDir: RAW_DIR, loadFrom: P.loadFrom, to: P.to })
   const picksByDay = new Map()
   await run({
-    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `dn-${P.tag}-${regimeMode}${liquidN ? `-liq${liquidN}` : ''}`, quiet: true, settings, strategies, regimeMode, liquidN,
+    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `dn-${P.tag}-${regimeMode}${liquidN ? `-liq${liquidN}` : ''}`, quiet: true, settings, strategies, regimeMode, liquidN, resolveActive,
     onDay: ({ t, regime, series, top, activeKeys }) => {
       if (activeKeys?.length) picksByDay.set(t, { regime, series, top })
     },
   })
-  return { tradingDays: data.tradingDays, idx: data.idx, picksByDay, from: P.from, to: P.to, settings, strategies }
+  return { tradingDays: data.tradingDays, idx: data.idx, picksByDay, from: P.from, to: P.to, settings, strategies, regimeMode }
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
