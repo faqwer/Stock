@@ -36645,7 +36645,7 @@ assert.equal((JSON.stringify(ea).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓓ exp
     }
   })
 
-  // ── 후보 EB·EC — 월간 보유 국면 무관 재조정 · 하락장 정의 좁히기 (분석 도구 · 스펙 docs/WORK-2026-11-16-eb-core-regime-free-spec.md §7 · docs/WORK-2026-11-16-ec-narrow-downtrend-spec.md §6) ──
+  // ── 후보 EB·EC — 월간 보유 국면 무관 재조정 · 하락장 정의 좁히기 (분석 도구 · 스펙 docs/archive/WORK-2026-11-16-eb-core-regime-free-spec.md §7 · docs/archive/WORK-2026-11-16-ec-narrow-downtrend-spec.md §6) ──
   console.log('\n후보 EB·EC — 월간 보유 국면 무관 · 하락장 깊이 조건 (G-EB1 · G-EC1)')
   const EB_CHILD = String.raw`
 import assert from 'node:assert/strict'
