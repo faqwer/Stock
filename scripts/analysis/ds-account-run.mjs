@@ -744,7 +744,7 @@ async function duMain() {
   const dr = drift()
   const info = settingsInfo(S)
   // DY 규칙 16 — 실험 옵션이면 신호·국면이 실제로 의존하는 분석 파일도 해시 입력(⛔ 옵션 미지정 실행의 입력 구성은 바꾸지 마라 · G-DU 계약)
-  //   DV(--regime-mode·--virtual-downtrend) = virtual-downtrend.mjs + 국면 판정(regimeFor)·선발 원천 l-backtest-run.mjs · dx = dn6-leader-pead.mjs + 그 import(dn5-swing.mjs·dn6-dart-probe.mjs)
+  //   DV(--regime-mode·--virtual-downtrend) = virtual-downtrend.mjs + 국면 판정(regimeFor)·선발 원천 l-backtest-run.mjs · dx = dn6-leader-pead.mjs + 그 직접 import(dn5-swing.mjs·dn6-dart-probe.mjs) · ⚠️ 간접 import(dn-h6·dn-h5b·dn-h5·l-backtest-run·bt-paths)는 해시에 없다
   const hashFiles = [
     ...(experimental ? ['virtual-downtrend.mjs', 'l-backtest-run.mjs'] : []),
     ...(virtualSwing ? ['virtual-swing.mjs'] : []),
