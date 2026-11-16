@@ -14,8 +14,9 @@
  *   ⛔ 인자 없는 실행·--parity 는 DU 이전과 출력이 같다(G-DU1) — 새 옵션은 DU 모드에서만 읽는다.
  *     ... --single ... [--regime-mode default|kospi|no-hysteresis] [--virtual-downtrend d1|d2]   # 후보 DV 실험(--single 전용 · 둘 중 하나만 ·
  *         스펙 docs/WORK-2026-11-14-regime-downtrend-experiment-spec.md) — 요약·상세에 experiment 필드 · 미지정이면 출력 불변
- *     ... --single ... [--virtual-swing s2a]   # 후보 DW — F 매핑 + 되돌림 스윙 S2a 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
- *         스펙 docs/WORK-2026-11-14-swing-reversion-combo-spec.md) — 미지정이면 출력·run_id·codeHash 불변
+ *     ... --single ... [--virtual-swing s2a|dx-q1|dx-q2]   # 후보 DW·DY — F 매핑 + 가상 스윙 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
+ *         스펙 docs/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
+ *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
  *
  * 시뮬레이터는 `dn-account-sim.mjs::simulate` 1벌(`mode.ops`) — 이 파일은 원천·국면·스냅샷·L1 판정·설정·변형·parity·출력만 맡는다.
  * 원천: 단기 = raw/(loadPeriod) · 가격 봉 = 같은 raw 시계열 객체(코어·L1 도 — raw-ext 와 o/h/l/c/v 동치를 M-7 표본으로 단언) ·
@@ -48,7 +49,7 @@ import { mcapUniverse } from './dn-h5b.mjs'
 import { indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
 import { PERIODS as PR_PERIODS } from './l-plan-replay.mjs'
 import { applyVirtual } from './virtual-downtrend.mjs'
-import { applySwing, s2aOps } from './virtual-swing.mjs'
+import { applySwing, dxOps, s2aOps, SWING_KINDS } from './virtual-swing.mjs'
 import { minuteSource } from './minute-bars.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -273,7 +274,7 @@ async function picksFor(S, loadFrom, from, to, regimeMode = 'default') {
   return picksMemo.get(key)
 }
 let minute = null
-const s2aMemo = new Map() // 후보 DW — 원천·구간이 같으면 보수/낙관이 신호를 공유한다(행은 시뮬레이터가 사본으로 배정)
+const swingMemo = new Map() // 후보 DW·DY — 원천·구간·종류가 같으면 보수/낙관이 신호를 공유한다(행은 시뮬레이터가 사본으로 배정)
 const envPct = opt('env-daily-loss') !== null ? Number(opt('env-daily-loss')) : Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT) // daemon.mjs:169 와 같은 판독
 
 /** 한 변형 1회. f = { core, l1, dailyLoss, de, baseEquity } · null 이면 ops 없음(기본 DN-0a 경로). */
@@ -299,12 +300,13 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
   }
   // 후보 DV — 가상 하락장 전략(applyVirtual 사본)일 때만 주입. 없으면 시뮬레이터가 운영 함수·허용 목록을 쓴다.
   if (S.resolveActive) Object.assign(mode.ops, { resolveActive: S.resolveActive, downtrendEligible: S.downtrendEligible, exitOf: S.exitOf })
-  // 후보 DW — 되돌림 스윙 가상 흐름(applySwing 사본)일 때만 주입. 규칙 20 — 1단계 선발이 가상 키에 배정되면 안 된다(규칙 등록 = fail-open 차단).
+  // 후보 DW·DY — 가상 스윙 흐름(applySwing 사본)일 때만 주입. DW 규칙 20 — 1단계 선발이 가상 키에 배정되면 안 된다(규칙 등록 = fail-open 차단).
   if (S.virtualSwing) {
     for (const [t, pk] of prep.picksByDay) if (pk.top.some((c) => c.strategyKey === S.skey)) die(`${t} 1단계 후보가 ${S.skey} 에 배정됐다 — 가상 규칙 등록이 깨졌다`)
-    const mk = `${loadFrom}|${loadTo}|${from}|${to}`
-    if (!s2aMemo.has(mk)) s2aMemo.set(mk, s2aOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, from, to }))
-    mode.ops.s2a = s2aMemo.get(mk)
+    const kind = S.virtualSwing
+    const mk = `${kind}|${loadFrom}|${loadTo}|${from}|${to}`
+    if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, from, to }) : dxOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, idxBy: B.idxBy, from, to, kind }))
+    mode.ops.swing = swingMemo.get(mk)
   }
   return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
 }
@@ -600,12 +602,20 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
       driftWarning: !!experiment.driftWarning,
       byRegimeStrategy: { 보수: brs(experiment.byRegimeStrategy?.보수), 낙관: brs(experiment.byRegimeStrategy?.낙관) },
     }
-    // 후보 DW 규칙 21 — --virtual-swing 실행만(키가 없으면 DV 출력 그대로). 집계 수치만(규칙 18).
+    // 후보 DW 규칙 21 · DY 규칙 16 — --virtual-swing 실행만(키가 없으면 DV 출력 그대로). 집계 수치만(규칙 18).
+    //   키 = 흐름 tag(s2a = DW 출력 그대로 · dx = 보수/낙관 + stats 1회 · 진행 중 달은 개수만 — 문자열 0).
     if (experiment.virtualSwing !== undefined) {
+      const vs = SWING_KINDS.includes(experiment.virtualSwing) ? experiment.virtualSwing : null
+      const tag = vs !== null && vs !== 's2a' ? 'dx' : 's2a'
+      const st = experiment.dx?.stats
       Object.assign(out.experiment, {
-        virtualSwing: experiment.virtualSwing === 's2a' ? 's2a' : null,
+        virtualSwing: vs,
         skey: typeof experiment.skey === 'string' ? experiment.skey : null,
-        s2a: { 보수: nums(experiment.s2a?.보수, 0), 낙관: nums(experiment.s2a?.낙관, 0) },
+        [tag]: {
+          보수: nums(experiment[tag]?.보수, 0),
+          낙관: nums(experiment[tag]?.낙관, 0),
+          ...(tag === 'dx' ? { stats: st ? { ...nums(st, 0), partialMonths: Array.isArray(st.partialMonths) ? st.partialMonths.length : null } : null } : {}),
+        },
       })
     }
   }
@@ -648,7 +658,7 @@ async function duMain() {
   if (virtualDowntrend !== null && regimeMode !== 'default') fail('BAD_VIRTUAL', `--virtual-downtrend 는 --regime-mode default 에서만(받은 값 ${regimeMode} · 국면×가상 조합 금지 — 단독 효과부터)`)
   // 후보 DW 규칙 19 — --single 전용 · 단독 효과(가상 하락장·국면 변형과 섞지 않는다) · 미지정 = 현행(출력·run_id·codeHash 불변)
   const virtualSwing = flag('virtual-swing') ? opt('virtual-swing') : null
-  if (virtualSwing !== null && virtualSwing !== 's2a') fail('BAD_SWING', `--virtual-swing 는 s2a 만(받은 값 ${virtualSwing})`)
+  if (virtualSwing !== null && !SWING_KINDS.includes(virtualSwing)) fail('BAD_SWING', `--virtual-swing 는 ${SWING_KINDS.join('·')} 만(받은 값 ${virtualSwing})`)
   if (virtualSwing !== null && virtualDowntrend !== null) fail('BAD_SWING', `--virtual-swing 은 가상 하락장(${virtualDowntrend})과 함께 못 쓴다`)
   if (virtualSwing !== null && regimeMode !== 'default') fail('BAD_SWING', `--virtual-swing 은 --regime-mode default 에서만(받은 값 ${regimeMode})`)
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
@@ -684,14 +694,14 @@ async function duMain() {
     // 규칙 7 — checkPatch(운영 가드 그대로) → applyPatch → applySwing(사본). 거부 사유는 BAD_SWING 으로만 나간다.
     const S0 = S
     try {
-      S = applySwing(S)
+      S = applySwing(S, virtualSwing)
     } catch (e) {
       fail('BAD_SWING', e?.message ?? String(e))
     }
-    // 규칙 B — 일일 손실 한도가 가상 키 유무로 바뀌면 S2a 효과와 섞인다(⛔ 값을 고치지 않는다 · 거부)
+    // 규칙 B — 일일 손실 한도가 가상 키 유무로 바뀌면 가상 스윙 효과와 섞인다(⛔ 값을 고치지 않는다 · 거부)
     for (const regime of ['UPTREND', 'SIDEWAYS', 'CORRECTION']) {
       const lim = (X) => computeDailyLossLimit({ regimeRaw: { regime, asOfDate: 'D' }, today: 'D', settings: X.settings, strategies: X.strategies, envPct }).pct
-      if (lim(S0) !== lim(S)) fail('BAD_SWING', `${regime} 일일 손실 한도가 가상 키로 바뀐다 (${lim(S0)} → ${lim(S)}) — S2a 효과와 섞인다`)
+      if (lim(S0) !== lim(S)) fail('BAD_SWING', `${regime} 일일 손실 한도가 가상 키로 바뀐다 (${lim(S0)} → ${lim(S)}) — 가상 스윙 효과와 섞인다`)
     }
   }
   const [L, F, T] = [compactOf(loadFrom), compactOf(from), compactOf(to)]
@@ -711,7 +721,8 @@ async function duMain() {
   }
   const dr = drift()
   const info = settingsInfo(S)
-  const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + (virtualSwing ? readFileSync(join(HERE, 'virtual-swing.mjs'), 'utf8') : '')).slice(0, 12)
+  // DY 규칙 16 — dx 이면 신호 원천 dn6-leader-pead.mjs 도 해시 입력(s2a·미지정 = DW 이전 입력 그대로)
+  const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + (virtualSwing ? readFileSync(join(HERE, 'virtual-swing.mjs'), 'utf8') : '') + (virtualSwing?.startsWith('dx-') ? readFileSync(join(HERE, 'dn6-leader-pead.mjs'), 'utf8') : '')).slice(0, 12)
   const now = new Date()
   const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
@@ -727,7 +738,8 @@ async function duMain() {
   const experiment = experimental || virtualSwing
     ? {
         regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
-        ...(virtualSwing ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
+        ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
+        ...(virtualSwing?.startsWith('dx-') ? { virtualSwing, skey: S.skey, dx: { 보수: runs.보수.dx, 낙관: runs.낙관.dx, stats: swingMemo.get(`${virtualSwing}|${L}|${T}|${F}|${T}`)?.stats ?? null } } : {}),
       }
     : null
   const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs, runtime, experiment })

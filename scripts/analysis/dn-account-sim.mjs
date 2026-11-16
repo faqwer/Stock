@@ -59,7 +59,7 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
  *   없으면(기본) 아래 경로는 DN-0a 와 바이트 동일하다(P0). 있으면 하루 순서가 운영 순서(R4)로 바뀐다:
  *   권리 이벤트(R10) → 09:00 예약 매도 → 시가 일일 손실 판정 → 09:03 계획(코어 → 단기 흐름 · 운영 함수) → 체결 → 장중 → 장중 일일 손실 판정 → 장후.
  *   ops = { core, l1, dailyLoss: 'DT'|'PRE_DT'|null, de, baseEquity: 'cost'|'mtm', series, regimeAt, ordinal, snapshots, l1Judgments, l1E, basisEvents, lossLimit }
- *   ops.s2a(후보 DW · 선택) = virtual-swing.mjs::s2aOps 반환 — 세 번째 단기 흐름(되돌림 스윙). 없으면 아래 경로 무변화.
+ *   ops.swing(후보 DW·DY · 선택) = virtual-swing.mjs::s2aOps·dxOps 반환 — 세 번째 단기 흐름(가상 스윙 · { tag, vkey, rankKey, signals, plan, eod }). 없으면 아래 경로 무변화.
  */
 export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES, startEquity = START_EQUITY }) {
   const ops = mode.ops ?? null
@@ -83,7 +83,9 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     l1: { entries: 0, rotations: 0, stops: 0, entryLog: [], rotationLog: [] },
     corpActions: 0,
     traded: { core: 0, l1: 0, short: 0 },
-    s2a: { signals: 0, heldSkipped: 0, planned: 0, entered: 0 }, // 후보 DW — ops.s2a 가 있을 때만 요약에 나간다
+    // 후보 DW·DY — ops.swing 이 있을 때만 요약에 나간다(키 = tag · s2a 는 DW 4키 그대로 = DW parity · dx 는 heldOther 를 더한다)
+    //   heldSkipped = 신호 중 **모든 몫**(코어·L1·단기 · 자기 몫 포함) 보유 티커 수 · heldOther = 그중 자기 몫(vkey)을 뺀 보유
+    swing: ops?.swing ? { signals: 0, heldSkipped: 0, planned: 0, entered: 0, ...(ops.swing.tag === 's2a' ? {} : { heldOther: 0 }) } : null,
   }
   const lastClose = (p, di) => {
     for (let k = di; k >= 0; k--) {
@@ -289,10 +291,17 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         p.holdingDays++
         continue
       }
-      // 후보 DW 규칙 16 — S2a: L1 분기 뒤 · eodRule/STALE 앞. 손절 고정(상향·STALE·익절 재계산 면제 · Q1) · 수정 봉 종가 > 5일선 → 익일 시가 · 보유 10일 → 익일 시가.
-      if (ops?.s2a && p.key === ops.s2a.vkey) {
-        if (p.stop !== p.s2aStop) fail(4, `${p.ticker} S2a 손절선이 진입 뒤 바뀌었다 (${p.s2aStop} → ${p.stop})`)
-        if (ops.s2a.aboveSma5(p.ticker, t)) p.pendingExit = 'S2A_ABOVE_SMA5'
+      // 후보 DW 규칙 16 · DY 규칙 12 — 가상 스윙: L1 분기 뒤 · eodRule/STALE 앞(STALE·라인 재배치·익절 재계산 면제).
+      //   손절은 직전 eod 가 남긴 값 그대로여야 하고(그 밖의 경로가 바꾸면 fail 4) · eod 가 준 새 손절은 상향만(하향 = fail 4 · 운영규칙 2).
+      //   청산 = eod.exit(S2a 5일선 등) 또는 보유 상한 → 익일 시가. 진입일 장후가 1일째(DX `di − entryDi + 1` 과 같다).
+      if (ops?.swing && p.key === ops.swing.vkey) {
+        if (p.stop !== p.swingStop) fail(4, `${p.ticker} ${ops.swing.tag} 손절선이 eod 밖에서 바뀌었다 (${p.swingStop} → ${p.stop})`)
+        const r = ops.swing.eod(p, t)
+        if (r.stop !== undefined) {
+          if (!(r.stop >= p.stop)) fail(4, `${p.ticker} ${ops.swing.tag} 손절선 하향 (${p.stop} → ${r.stop})`)
+          p.stop = p.swingStop = r.stop
+        }
+        if (r.exit) p.pendingExit = r.exit
         else if (p.holdingDays + 1 >= strategyRules[p.key].maxHoldingDays) p.pendingExit = 'MAX_HOLDING_DAYS'
         p.holdingDays++
         continue
@@ -598,13 +607,13 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         if (ti === undefined || ti < 1) return null
         const bar = s.bars[ti]
         if (!fin(bar.open) || bar.open <= 0) return null
-        if (ops.s2a && c.strategyKey === ops.s2a.vkey) {
-          // 후보 DW 규칙 13 — S2a 입력(s2aRank)만 여기 온다. 1단계·L1 후보가 VKEY 에 배정됐다면 규칙 등록(fail-open 차단)이 깨진 것이다.
-          if (!Number.isInteger(c.indicators?.s2aRank)) fail(9, `${t} ${c.ticker} S2a 아닌 입력이 ${c.strategyKey} 에 배정됐다`)
+        if (ops.swing && c.strategyKey === ops.swing.vkey) {
+          // 후보 DW 규칙 13 · DY 규칙 10 — 가상 스윙 입력(rankKey)만 여기 온다. 1단계·L1 후보가 VKEY 에 배정됐다면 규칙 등록(fail-open 차단)이 깨진 것이다.
+          if (!Number.isInteger(c.indicators?.[ops.swing.rankKey])) fail(9, `${t} ${c.ticker} ${ops.swing.tag} 아닌 입력이 ${c.strategyKey} 에 배정됐다`)
           if (ops.basisEvents.has(`${c.ticker}|${t}`)) return null // J 원 단위 ATR 이 E 에서 틀린다(L1 BASIS_GAP 과 같은 결)
-          const r = ops.s2a.plan({ ref: bar.open, atr20Raw: c.indicators.atr20Raw, market: s.market, baseEquityKRW })
+          const r = ops.swing.plan({ ref: bar.open, atr20Raw: c.indicators.atr20Raw, market: s.market, baseEquityKRW })
           if (!r) return null
-          return { ticker: c.ticker, name: c.name, market: s.market, strategyKey: c.strategyKey, capitalBucket: 'satellite', budgetKRW: r.budgetKRW, stopLoss: { price: r.stop }, takeProfit: [], _s2a: true, _ti: ti, _series: s }
+          return { ticker: c.ticker, name: c.name, market: s.market, strategyKey: c.strategyKey, capitalBucket: 'satellite', budgetKRW: r.budgetKRW, stopLoss: { price: r.stop }, takeProfit: [], _swing: true, _ti: ti, _series: s }
         }
         if (c.strategyKey === LEADER_L1_KEY) {
           // R6-5 — planLeaderCandidate(기준가 = E 시가 · 2×ATR 고정 손절 · 익절 없음) → CS 선 검사
@@ -630,17 +639,18 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         return { ...cand, _ti: ti, _series: s, _trig: trig.triggerPrice, _ind: c.indicators }
     }
     const sats = await fillSatelliteFlows({ leaderInputs, stage1Inputs, activeStrategies: act, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan })
-    // 후보 DW 규칙 12 — 세 번째 흐름(S2a · 매핑 끝 = 맨 뒤 · 국면 단기 슬롯 공유). ops.s2a 가 없으면 빈 배열 = 기존 동작.
+    // 후보 DW 규칙 12 · DY 규칙 9 — 세 번째 흐름(가상 스윙 · 매핑 끝 = 맨 뒤 · 국면 단기 슬롯 공유). ops.swing 이 없으면 빈 배열 = 기존 동작.
     let swing = []
-    const actS = ops.s2a ? act.filter((x) => x.key === ops.s2a.vkey) : []
+    const actS = ops.swing ? act.filter((x) => x.key === ops.swing.vkey) : []
     if (actS.length) {
-      const raw = (ops.s2a.signals.get(t) ?? []).map((c) => ({ ...c })) // 사본 — 배정이 strategyKey 를 심는다(신호는 실행 간 공유)
-      X.s2a.signals += raw.length
-      X.s2a.heldSkipped += raw.filter((c) => held.has(c.ticker)).length
+      const raw = (ops.swing.signals.get(t) ?? []).map((c) => ({ ...c })) // 사본 — 배정이 strategyKey 를 심는다(신호는 실행 간 공유)
+      X.swing.signals += raw.length
+      X.swing.heldSkipped += raw.filter((c) => held.has(c.ticker)).length
+      if ('heldOther' in X.swing) X.swing.heldOther += raw.filter((c) => positions.some((p) => p.qty > 0 && p.ticker === c.ticker && p.key !== ops.swing.vkey)).length
       const taken = new Set(sats.map((c) => String(c.ticker)))
       const fresh = satelliteInputsOf(raw, held, corePriced, skipped, reasons).filter((c) => !taken.has(String(c.ticker)))
       swing = await fillSatellites(fresh, actS, regime, skipped, reasons, heldByKey, satSlots - sats.length, tryPlan)
-      X.s2a.planned += swing.length
+      X.swing.planned += swing.length
     }
     const alloc = allocateCandidates([...corePriced, ...sats, ...swing], {
       coreNewEntryCapKRW: coreItems.length > 0 ? cp.coreExposureCapKRW : cp.coreNewEntryCapKRW,
@@ -692,11 +702,11 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const before = positions.length
       const tradesBefore = trades.length
       if (c._l1) enterL1(c, t, regime)
-      else if (c._s2a) enterS2a(c, t, regime)
+      else if (c._swing) enterSwing(c, t, regime)
       else tryEnter(c, regime)
       if (positions.length > before || trades.length > tradesBefore) entered.push(c)
     }
-    X.s2a.entered += entered.filter((c) => c._s2a).length
+    if (X.swing) X.swing.entered += entered.filter((c) => c._swing).length
     // 불변식 3·5 — 단기 진입 수 ≤ 빈 슬롯(국면 상한 − 단기 보유) · 전략 보유 + 진입 ≤ 정원 · 하락장 진입은 허용 목록 ∩ 하락장 매핑뿐
     //   (오늘 진입 즉시 청산된 건도 진입 시점에는 자리를 차지했으므로 진입 수로 잰다)
     if (entered.length > satSlots) fail(3, `${t} 단기 진입 ${entered.length} > 빈 슬롯 ${satSlots}`)
@@ -746,8 +756,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     else positions.push(p)
   }
 
-  /** 후보 DW 규칙 14 — S2a 체결: E 일봉 시가(분봉 미사용 · DN-5 와 같음) · 수량 = floor(예산 ÷ 시가) · 진입 봉 손절 = 보수 저가 / 낙관 종가. */
-  function enterS2a(c, t, regime) {
+  /** 후보 DW 규칙 14 · DY 규칙 11 — 가상 스윙 체결: E 일봉 시가(분봉 미사용 · DN-5 와 같음) · 수량 = floor(예산 ÷ 시가) · 진입 봉 손절 = 보수 저가 / 낙관 종가. */
+  function enterSwing(c, t, regime) {
     const b = c._series.bars[c._ti]
     const fill = b.open
     if (ops.de && deBlocked(c, null)) return // 규칙상 DE 비적용(마감·재진입 차단 없음) — 운영 진입 경로와 같은 자리에서 판정만 지난다
@@ -757,11 +767,11 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       X.skipped.short++
       return
     }
-    buyGuard(`${t} S2a ${c.ticker}`, false, regime)
+    buyGuard(`${t} ${ops.swing.tag} ${c.ticker}`, false, regime)
     cash -= qty * fill
     X.traded.short += qty * fill
     const stop = c.stopLoss.price
-    const p = { ticker: c.ticker, key: c.strategyKey, bucket: 'short', market: c.market, s: c._series, qty, avg: fill, stop, s2aStop: stop, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
+    const p = { ticker: c.ticker, key: c.strategyKey, bucket: 'short', market: c.market, s: c._series, qty, avg: fill, stop, swingStop: stop, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
     if (b.low <= stop && b.close > stop) p.amb = 'DAY0_LOW'
     if (mode.day0Close ? b.close <= stop : b.low <= stop) sell(p, p.qty, mode.day0Close ? b.close : stop)
     if (p.qty <= 0) closeOut(p, t, 'DAY0')
@@ -798,7 +808,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       l1: { entries: X.l1.entries, rotations: l1Trades.filter((x) => x.why === 'L1_ROTATION_OUT').length, stops: l1Trades.filter((x) => ['INTRADAY', 'DAY0', 'STOP_BELOW_CLOSE'].includes(x.why)).length, entryLog: X.l1.entryLog, rotationLog: X.l1.rotationLog },
       skippedCash: X.skipped,
       corpActions: X.corpActions,
-      ...(ops.s2a ? { s2a: X.s2a } : {}),
+      ...(ops.swing ? { [ops.swing.tag]: X.swing } : {}),
     }
   }
 }

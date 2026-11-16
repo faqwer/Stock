@@ -36282,6 +36282,175 @@ assert.equal((JSON.stringify(dw).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓔ exp
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  // ── 후보 DY — DX(실적 반응 × 52주 고가 근접) 가상 스윙 흐름 (분석 도구 · 스펙 docs/WORK-2026-11-16-dx-account-integration-spec.md §검증 4) ──
+  //    DW 와 같은 자식·변조 사본 장치(dvMutant). 자식은 DY_ROOT(리포 file URL)·DY_VS·DY_RUN 만 받는다 · DART 는 자식이 OS 임시 폴더에 합성한다.
+  console.log('\n후보 DY — 실적 × 52주 고가 스윙 통합 계좌 실험 (G-DY1)')
+  const DY_CHILD = String.raw`
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+const R = process.env.DY_ROOT
+const { strategyRules } = await import(R + '/engine/strategyRules.mjs')
+const { atr } = await import(R + '/engine/indicators.mjs')
+const { floorToTick } = await import(R + '/engine/pricing.mjs')
+const { adjustedSeries } = await import(R + '/engine/leaderL1.mjs')
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const { DX_VARIANTS } = await import(R + '/scripts/analysis/dn6-leader-pead.mjs')
+const k0 = Object.keys(strategyRules)
+const { applySwing, dxOps } = await import(process.env.DY_VS)
+const { summaryOf } = await import(process.env.DY_RUN)
+assert.deepEqual(Object.keys(strategyRules), k0, 'ⓑ import 만으로 strategyRules 가 바뀌었다')
+// ⓑ 등록 — 거부(미지 종류 · 빈 매핑)는 등록 0 → dx-q1 +1 → 이어서 어떤 종류든 거부
+const VKEY = 'virtual-swing-dx-q1'
+const S = { source: 'seed', settings: { ...structuredClone(SETTINGS), uptrend_strategy_keys: ['turtle-20d-breakout', 'leader-52w-weekly'], downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false, patch: null }
+const snap = JSON.stringify(S)
+assert.throws(() => applySwing(S, 'dx-q3'), /알 수 없는/)
+for (const r of ['uptrend', 'sideways', 'correction']) assert.throws(() => applySwing({ ...S, settings: { ...S.settings, [r + '_strategy_keys']: [] } }, 'dx-q1'), /멈춘 국면/, 'ⓑ 빈 매핑 ' + r)
+assert.deepEqual(Object.keys(strategyRules), k0, 'ⓑ 거부된 호출이 등록했다')
+const sw = applySwing(S, 'dx-q1')
+assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY], 'ⓑ 등록이 정확히 +1(dx-q1) 이 아니다')
+for (const k of ['dx-q2', 's2a', 'dx-q1']) assert.throws(() => applySwing(S, k), undefined, 'ⓑ 두 번째 등록 ' + k)
+assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY])
+assert.equal(JSON.stringify(S), snap, '원본 S 가 바뀌었다')
+const row = sw.strategies[VKEY]
+assert.deepEqual([sw.virtualSwing, sw.skey, row.max_positions, row.position_size_pct, row.max_daily_loss_pct], ['dx-q1', VKEY, 3, 10, S.strategies['leader-52w-weekly'].max_daily_loss_pct])
+for (const r of ['uptrend', 'sideways', 'correction']) assert.equal(sw.settings[r + '_strategy_keys'].at(-1), VKEY)
+const rule = strategyRules[VKEY]
+assert.deepEqual([rule.maxHoldingDays, rule.entryCutoffHhmm, rule.lossReentryBlock, [...rule.requiredIndicators]], [DX_VARIANTS.Q1.maxHold, null, false, ['dxRank']])
+// ⓒ fail-open 차단 — 1단계형 지표·s2aRank·201위 거부 · dxRank 1 만 부합
+assert.equal(rule.matchesCandidate({ indicators: { rsi2: 3, sma200: 100, prevClose: 110, high20: 120, sma5: 105, atr20: 2 } }), false, 'ⓒ 1단계 후보가 부합한다(fail-open)')
+assert.equal(rule.matchesCandidate({ indicators: { s2aRank: 1 } }), false)
+assert.equal(rule.matchesCandidate({ indicators: { dxRank: 201 } }), false)
+assert.equal(rule.matchesCandidate({ indicators: { dxRank: 1 } }), true)
+// ⓓ dxOps 합성 픽스처 — 201 티커 · 평일 266일 · 공시일 d = dates[N-2] · 신호일 J = dates[N-1] · 진입 E = dates[N]
+//   1 = EAR·거래량·근접 충족 · 2 = EAR·거래량 충족이나 과거 고점(근접 탈락) · 3 = 거래량 미달 · 4 = EAR 미달 ·
+//   6 = KOSDAQ → KOSPI 이전(첫 시장 지수로만 EAR 통과) · 7 = 1 과 같은 모양 + 100일째 1:2 분할 · 201 = 1 과 같으나 시총 201위 · 그 밖 = 평탄(비율 1)
+const N = 260
+const dates = []
+for (let k = 0; dates.length < N + 6; k++) {
+  const dt = new Date(Date.UTC(2023, 0, 2) + k * 86400000)
+  if (dt.getUTCDay() % 6 !== 0) dates.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+}
+const tk = (i) => String(100000 + i)
+const SIG = [1, 2, 3, 4, 6, 7, 201]
+const build = (mutFrom) => {
+  const ext = dates.map((date) => ({ date, KOSPI: [], KOSDAQ: [] }))
+  for (let i = 1; i <= 201; i++) {
+    let prev = null
+    for (let d = 0; d < dates.length; d++) {
+      let c = SIG.includes(i) ? 10000 : 5000
+      if (i === 2 && d < 100) c = 20000
+      if (SIG.includes(i) && d >= N - 1) c = i === 4 ? 10200 : i === 6 ? 10800 : 11000
+      if (d >= N) c = c * 0.97 ** (d - N + 1) // J 뒤 하락(ⓔ 하락 픽스처)
+      if (mutFrom !== null && d >= mutFrom) c = c * 3 // 미래 봉 변조
+      const raw = i === 7 && d >= 100 ? c / 2 : c
+      const basis = prev === null ? null : i === 7 && d === 100 ? prev / 2 : prev
+      const v = SIG.includes(i) && i !== 3 && d === N - 2 ? 5000 : mutFrom !== null && d >= mutFrom ? 99999 : 1000
+      const m = i === 6 && d < 150 ? 'KOSDAQ' : 'KOSPI'
+      ext[d][m].push([tk(i), '종목' + i, raw * 0.995, raw * 1.01, raw * 0.985, raw, v, raw * v, (1000 - i) * 1e9, 1e6, null, basis === null ? null : raw - basis])
+      prev = raw
+    }
+  }
+  return ext
+}
+const idxBy = { KOSPI: new Map(dates.map((t, k) => [t, k >= N - 2 ? 2100 : 2000])), KOSDAQ: new Map(dates.map((t) => [t, 800])) }
+const dart = mkdtempSync(join(tmpdir(), 'dy-dart-'))
+const months = [...new Set(dates.map((t) => t.slice(0, 6)))]
+const ev = SIG.map((i) => ({ report_nm: '연결재무제표기준영업(잠정)실적(공정공시)', stock_code: tk(i), rcept_dt: dates[N - 2], corp_cls: 'Y' }))
+const writeMonth = (ym, extra = {}) => writeFileSync(join(dart, ym + '.json'), JSON.stringify({ month: ym, fetchedOn: '20990101', complete: true, rows: ym === dates[N - 2].slice(0, 6) ? ev : [], ...extra }))
+for (const ym of ['202212', ...months]) writeMonth(ym)
+try {
+  const from = dates[N - 1] // J ∈ 구간이어야 stats 가 센다(규칙 8)
+  const to = dates[N]
+  const ext0 = build(null)
+  const ops = dxOps({ extDays: ext0, tradingDays: dates, idxBy, from, to, kind: 'dx-q1', dartDir: dart })
+  const sig = ops.signals.get(dates[N]) ?? []
+  assert.deepEqual(sig.map((r) => r.ticker), [tk(1), tk(6), tk(7)], 'ⓓ 신호 = 1·6·7 (2 근접 탈락 · 3 거래량 · 4 EAR · 201 = 201위)')
+  assert.deepEqual(sig.map((r) => r.indicators.dxRank), [1, 6, 7])
+  assert.equal(sig[1].market, 'KOSDAQ', 'ⓓ 시장 이전 종목의 market 이 첫 시장이 아니다(미래 정보)')
+  assert.deepEqual([ops.tag, ops.vkey, ops.rankKey, ops.stats.nearInRange], ['dx', VKEY, 'dxRank', 3])
+  assert.ok(ops.stats.signalsInRange >= 4, 'ⓓ 근접 전 신호에 2 가 없다(죽은 단언)')
+  // 분할 — atr20Raw = atr_adj × rawClose/close (J)
+  const s7 = adjustedSeries(ext0).series.get(tk(7))
+  const j = s7.at.get(dates[N - 1])
+  assert.notEqual(s7.bars[j].rawClose, s7.bars[j].close, 'ⓓ 분할 픽스처가 원/수정 축을 가르지 않는다(죽은 단언)')
+  assert.equal(sig[2].indicators.atr20Raw, (atr(s7.bars.slice(j - 20, j + 1), 20) * s7.bars[j].rawClose) / s7.bars[j].close, 'ⓓ atr20Raw ≠ atr_adj × rawClose/close')
+  // J+1 이후 봉 변조 → 신호·atr20Raw 불변
+  const opsF = dxOps({ extDays: build(N), tradingDays: dates, idxBy, from, to, kind: 'dx-q1', dartDir: dart })
+  assert.deepEqual(opsF.signals.get(dates[N]), sig, 'ⓓ J+1 이후 봉이 신호를 바꿨다(미래 정보)')
+  // ⓔ dx-q2 샹들리에 — 하락 구간에서 r.stop ≥ p.stop(상향만) · 상향 값 = 호가 내림((hi − 3·ATR) × 원/수정) · t+1 변조 불변 · dx-q1 은 stop 키 없음
+  const q2 = dxOps({ extDays: ext0, tradingDays: dates, idxBy, from, to, kind: 'dx-q2', dartDir: dart })
+  const q2F = dxOps({ extDays: build(N + 2), tradingDays: dates, idxBy, from, to, kind: 'dx-q2', dartDir: dart })
+  const t = dates[N + 1]
+  const p = { ticker: tk(5), entryDay: dates[N], stop: 4900, market: 'KOSPI' }
+  const r = q2.eod(p, t)
+  assert.ok(r.stop >= p.stop, 'ⓔ 샹들리에가 손절선을 내렸다 (' + p.stop + ' → ' + r.stop + ')')
+  assert.deepEqual(q2F.eod(p, t), r, 'ⓔ t+1 봉이 샹들리에를 바꿨다(미래 정보)')
+  const s5 = adjustedSeries(ext0).series.get(tk(5))
+  const [iE, it] = [s5.at.get(dates[N]), s5.at.get(t)]
+  const hi = Math.max(s5.bars[iE].open, s5.bars[iE].close, s5.bars[it].close)
+  const cand = floorToTick(((hi - 3 * atr(s5.bars.slice(it - 20, it + 1), 20)) * s5.bars[it].rawClose) / s5.bars[it].close, 'KOSPI')
+  assert.ok(cand < 4900, 'ⓔ 하락 픽스처의 후보선이 손절선 아래가 아니다(죽은 단언)')
+  assert.deepEqual(q2.eod({ ...p, stop: 100 }, t), { stop: cand }, 'ⓔ 상향 값이 수정 고점 − 3·ATR 의 원 단위 호가 내림이 아니다')
+  const r1 = ops.eod(p, t)
+  assert.ok(!('stop' in r1) && !r1.exit, 'ⓔ dx-q1 eod 가 손절·청산을 냈다')
+  // 결측 달 → throw · fetchedOn ≤ to 인 진행 중 달 → throw · fetchedOn > to 는 통과
+  writeMonth(to.slice(0, 6), { complete: false, fetchedOn: to })
+  assert.throws(() => dxOps({ extDays: ext0, tradingDays: dates, idxBy, from, to, kind: 'dx-q1', dartDir: dart }), /진행 중/, 'ⓓ 반쪽 달(fetchedOn ≤ to)을 받았다')
+  writeMonth(to.slice(0, 6), { complete: false, fetchedOn: '20990101' })
+  assert.equal(dxOps({ extDays: ext0, tradingDays: dates, idxBy, from, to, kind: 'dx-q1', dartDir: dart }).stats.partialMonths.length, 1)
+  unlinkSync(join(dart, dates[N - 30].slice(0, 6) + '.json'))
+  assert.throws(() => dxOps({ extDays: ext0, tradingDays: dates, idxBy, from, to, kind: 'dx-q1', dartDir: dart }), /DART 월별 파일 없음/, 'ⓓ 결측 달을 받았다')
+} finally {
+  rmSync(dart, { recursive: true, force: true })
+}
+// ⓕ 기본 인자 요약에 experiment 0 · dx 실험은 집계 수치만(티커·문자열 0)
+const base = { runId: '20261116T000000Z-abcdef12-ab12', generatedAt: '2026-11-16T00:00:00.000Z', codeHash: 'c'.repeat(12), drift: { driftWarning: false, drift: { rollover: 'a', coreBlock: 'b', planDay: 'c' } }, period: ['2024-01-02', '2026-11-02'], dataRange: {}, startEquity: 1e8, envDailyLossPct: -5, settings: { source: 'seed', virtual: false, sha256: 'f'.repeat(64), values: {} }, l1Judge: null, runs: { 보수: { total: 0.1 }, 낙관: { total: 0.2 } } }
+assert.ok(!('experiment' in summaryOf(base)), 'ⓕ 기본 인자 요약에 experiment 키가 있다')
+const dx = summaryOf({ ...base, experiment: { regimeMode: 'default', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: {}, virtualSwing: 'dx-q2', skey: 'virtual-swing-dx-q2', dx: { 보수: { signals: 5, heldSkipped: 1, heldOther: 1, planned: 3, entered: 2, tickers: ['005930'] }, 낙관: { signals: 5, heldSkipped: 1, heldOther: 0, planned: 3, entered: 3 }, stats: { events: 9, signalsInRange: 4, nearInRange: 2, partialMonths: ['202611(20261109)'] } } } })
+assert.deepEqual([dx.experiment.virtualSwing, dx.experiment.skey, dx.experiment.dx.보수, dx.experiment.dx.stats], ['dx-q2', 'virtual-swing-dx-q2', { signals: 5, heldSkipped: 1, heldOther: 1, planned: 3, entered: 2 }, { events: 9, signalsInRange: 4, nearInRange: 2, partialMonths: 1 }])
+assert.ok(!('s2a' in dx.experiment), 'ⓕ dx 실험 요약에 s2a 키가 생겼다')
+assert.equal((JSON.stringify(dx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ experiment 에 티커가 샜다')
+`
+  const dyChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', DY_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', DY_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env }, timeout: 120_000 })
+
+  check('G-DY1 ★★ DX 가상 흐름 격리 · 종류 표 등록 +1 · 빈 매핑 거부 · fail-open 차단 · dxOps 신호(EAR·거래량·근접·201위·미래 봉·분할·첫 시장·DART 결측) · 샹들리에 상향만 · 기본 요약 불변 · 역주입(대조군 먼저)', () => {
+    // ⓐ scripts/analysis/ 밖에서 참조 0 · 소비자(러너)는 dxOps 를 쓴다
+    const g = spawnSync('git', ['grep', '--untracked', '-l', '-E', "virtual-swing(\\.mjs)?['\"]", '--', 'engine', 'scripts', 'gui', 'frontend', 'supabase'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.ok(g.status === 0 || g.status === 1, `git grep 실패: ${g.stderr}`)
+    const users = g.stdout.split('\n').filter(Boolean).map((f) => f.replace(/\\/g, '/'))
+    assert.deepEqual(users.filter((f) => !f.startsWith('scripts/analysis/') && f !== 'scripts/test-gate.mjs'), [], 'virtual-swing 을 scripts/analysis/ 밖에서 참조한다')
+    const run = dvRead(...DW_RUN_REL)
+    assert.ok(dvStrip(run).includes('dxOps({'), '러너가 dxOps 를 부르지 않는다(죽은 흐름)')
+    // ⓑⓒⓓⓔⓕ 정상 = exit 0
+    const ok = dyChild({ DY_VS: dvUrl(...DW_VS_REL), DY_RUN: dvUrl(...DW_RUN_REL) })
+    assert.equal(ok.status, 0, `G-DY1 자식 실패:\n${ok.stderr.slice(-1500)}`)
+    // ⓕ --virtual-swing 판독은 duMain 안에만 · GUI 백테스트 인자에 새 옵션 0
+    const a = run.indexOf('async function duMain() {')
+    const du = run.slice(a, run.indexOf('\n}\n', a) + 2)
+    assert.ok(a >= 0 && du.length > 2000, 'duMain 본문을 못 찾았다(죽은 단언)')
+    assert.ok(!dvStrip(run.replace(du, '')).includes("'virtual-swing'"), "'virtual-swing' 을 duMain 밖에서 읽는다")
+    assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('virtual-swing'), 'GUI 백테스트 인자에 --virtual-swing 이 생겼다')
+    // ⓖ 역주입 — 대조군(무변조 사본) exit 0 먼저 → ① 샹들리에 max 제거 ② 근접 필터 우회 → 각각 exit ≠ 0
+    const dir = mkdtempSync(join(tmpdir(), 'dy-gate-'))
+    try {
+      const sub = (n) => {
+        const d = join(dir, n)
+        mkdirSync(d)
+        return d
+      }
+      const ctl = dyChild({ DY_VS: dvMutant(sub('ctl'), DW_VS_REL, 'S2A_KEY', 'S2A_KEY'), DY_RUN: dvUrl(...DW_RUN_REL) })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다 — 역주입 판정이 무의미하다:\n${ctl.stderr.slice(-1500)}`)
+      const g1 = dvMutant(sub('m1'), DW_VS_REL, '        return { stop: Math.max(p.stop, cand) }\n', '        return { stop: cand }\n')
+      assert.notEqual(dyChild({ DY_VS: g1, DY_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ①(샹들리에 max 제거 = 손절 하향)을 못 잡았다')
+      const g2 = dvMutant(sub('m2'), DW_VS_REL, '  const near = near52Filter(d, pead.signals).signals\n', '  const near = pead.signals\n')
+      assert.notEqual(dyChild({ DY_VS: g2, DY_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ②(근접 필터 우회)를 못 잡았다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 }
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
