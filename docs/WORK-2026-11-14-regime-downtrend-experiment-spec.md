@@ -89,3 +89,8 @@ LLM +0회/일 · KIS 0 · KRX 0(로컬 원천만) · 운영 런타임 영향 0. 
 
 ## 결과
 (실행 후 집계 수치만 · 원천 행·산출 JSON 커밋 금지 — KRX 약관 §11②)
+
+## 리뷰 권고 처리 (2026-11-16)
+
+- **코드** — codeHash 범위: DV 옵션(`--regime-mode`·`--virtual-downtrend`) 지정 실행이면 `virtual-downtrend.mjs`·`l-backtest-run.mjs`(국면 판정 `regimeFor`·선발 원천)를 해시 입력에 더한다(`ds-account-run.mjs` `hashFiles`). 옵션 미지정 실행의 입력 구성은 그대로(G-DU 계약). 결과 수치 불변 — 신호·체결·판정 코드는 바꾸지 않았다(합성 시나리오로 HEAD 사본과 결과 JSON 바이트 동일 확인). codeHash 값은 바뀐다(분석 파일 수정 · 실험 옵션의 해시 입력 확대).
+- **문서(코드 변경 없음)** — ① GUI 백테스트 탭·요약 행에서 R 변형(국면 변형)이 F 와 구분되지 않는다(`experiment.regimeMode` 는 요약 JSON 에만 있다) ② D2 의 ATR 청산 교체 뒤 축 ②③ 재검사를 하지 않았다 ③ 가상 해석기는 `allowed_regimes` **포함** 판정이다(운영 DOWNTREND 분기는 정확 일치) — D 변형 수치를 운영 동작으로 읽지 않는다.

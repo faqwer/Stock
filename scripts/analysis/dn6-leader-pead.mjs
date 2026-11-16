@@ -194,6 +194,9 @@ export function near52Filter(d, signals, cfg = NEAR52) {
   return { signals: out, N }
 }
 
+/** run 의 변형별 신호 선택 — near52 변형(Q*)만 필터본 · P1·P2 대조군은 원본(대조군 비오염 · selftest 가 잠근다). */
+export const signalsFor = (V, ext) => (V.kind === 'P' ? { signals: V.near52 ? ext.near : ext.signals } : { leadOn: ext.leadOn })
+
 /** §4 — ② n ≥ 30 먼저(미만 = INSUFFICIENT) · ①③ 모두 = HYPOTHESIS · 그 밖 NOT_REPRODUCED. */
 export function dxVerdict(q, ctrl) {
   if (!(q?.trades?.n >= 30)) return 'INSUFFICIENT'
@@ -397,12 +400,12 @@ async function run(argv) {
       const k = d.idx.KOSPI
       const [i0, i1] = [d.tradingDays.findIndex(inP), d.tradingDays.findLastIndex(inP)]
       const kTot = i0 >= 0 && fin(k[i0]?.close) && fin(k[i1]?.close) && k[i0].close > 0 ? k[i1].close / k[i0].close - 1 : null
-      out.compare[P.tag] = { c2: { total: c2r.total, mdd: c2r.mdd }, kospiBuyHold: { total: kTot, note: '지수 종가 단순 보유 · 배당 제외' } }
+      out.compare[P.tag] = { c2: { total: c2r.total, mdd: c2r.mdd }, kospiBuyHold: { total: kTot, note: '지수 종가 단순 보유 · 배당 제외 · 기준 = 기간 첫 거래일 종가(C2 의 kospi 는 직전 거래일 종가 기준이라 하루 다르다)' } }
       console.log(`[DX 대조 ${P.tag}] C2 총 ${pc(c2r.total)} · MDD ${pc(c2r.mdd)} · KOSPI 보유 ${pc(kTot)}(배당 제외) — 병기만`)
     }
     for (const id of ids) {
       const V = variantOf(id)
-      const e = V.kind === 'P' ? { signals: V.near52 ? ext.near : ext.signals } : { leadOn: ext.leadOn }
+      const e = signalsFor(V, ext)
       for (const cost of [0.0025, 0.0035]) {
         const { curve, list, open, ...r } = simulate(d, P, V, cost, sectors, bd && cost === 0.0035 ? { ...e, tradeList: true } : e)
         if (list) (bd.periods[P.tag] ??= { kospiByYear: kospiByYear(d, inP) })[id] = breakdownOf(list, open, curve)
@@ -631,6 +634,21 @@ export async function selftest() {
   const st2 = structuredClone(stocks)
   st2[tkOf('C')].closes[ti] = 9_850
   assert.deepEqual(near52Filter(synth(NX, st2), sigX).signals.get(XT[ti]), [tkOf('B'), tkOf('C')])
+  // 30% 값 자체 — N=10 은 0.21~0.30 이 모두 k=3 이라 못 가른다 · N=20 은 0.25→5 · 0.3→6 (기본 cfg 경로)
+  {
+    const r20 = Array.from({ length: 20 }, (_, j) => 1 - j * 0.01)
+    const s20 = Object.fromEntries(r20.map((r, j) => [`4000${String(j).padStart(2, '0')}`, near(10_000 * r)]))
+    const d20 = synth(NX, s20)
+    const all = Object.keys(s20)
+    assert.deepEqual(near52Filter(d20, new Map([[d20.tradingDays[ti], all]])).signals.get(d20.tradingDays[ti]), all.slice(0, 6))
+  }
+  // 대조군 비오염 — P1·P2 는 원본 · Q1·Q2 는 필터본 · L 은 leadOn
+  {
+    const ext = { signals: new Map(), near: new Map(), leadOn: new Map() }
+    assert.ok(signalsFor(VARIANTS.P1, ext).signals === ext.signals && signalsFor(VARIANTS.P2, ext).signals === ext.signals)
+    assert.ok(signalsFor(DX_VARIANTS.Q1, ext).signals === ext.near && signalsFor(DX_VARIANTS.Q2, ext).signals === ext.near)
+    assert.ok(signalsFor(VARIANTS.L1, ext).leadOn === ext.leadOn && !('signals' in signalsFor(VARIANTS.L1, ext)))
+  }
   // near52 플래그는 simulate 가 보지 않는다 — 필터는 signals 로만 들어간다(near52 없는 P1·P2 는 필터 미적용)
   assert.deepEqual({ ...DX_VARIANTS.Q1, near52: undefined }, { ...VARIANTS.P1, near52: undefined })
   assert.deepEqual({ ...DX_VARIANTS.Q2, near52: undefined }, { ...VARIANTS.P2, near52: undefined })

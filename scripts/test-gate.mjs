@@ -36187,7 +36187,7 @@ assert.throws(() => applySwing({ ...S, settings: { ...S.settings, downtrend_stra
 assert.deepEqual(Object.keys(strategyRules), k0, 'ⓑ 거부된 호출이 등록했다')
 const sw = applySwing(S)
 assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY], 'ⓑ 등록이 정확히 +1(VKEY) 이 아니다')
-assert.throws(() => applySwing(S), /이미/, 'ⓑ 두 번째 호출이 throw 하지 않는다')
+assert.throws(() => applySwing(S), /한 프로세스 한 종류/, 'ⓑ 두 번째 호출이 throw 하지 않는다')
 assert.throws(() => applySwing({ ...S, settings: { ...S.settings, downtrend_strategy_keys: ['downtrend-rs-breakout'] } }))
 assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY])
 assert.equal(JSON.stringify(S), snap, '원본 S 가 바뀌었다(사본만 만든다)')
@@ -36263,7 +36263,8 @@ assert.equal((JSON.stringify(dw).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓔ exp
     assert.ok(a >= 0 && du.length > 2000, 'duMain 본문을 못 찾았다(죽은 단언)')
     assert.ok(du.includes("flag('virtual-swing')") && du.includes("opt('virtual-swing')"), "duMain 이 'virtual-swing' 을 읽지 않는다")
     assert.ok(!dvStrip(run.replace(du, '')).includes("'virtual-swing'"), "'virtual-swing' 을 duMain 밖에서 읽는다 — 인자 없는 실행·parity 가 바뀔 수 있다")
-    // ⓖ 역주입 — 대조군(무변조 사본) exit 0 먼저 → ① 이중 등록 가드 제거 ② s2aRank 검사 제거 → 각각 exit ≠ 0
+    // ⓖ 역주입 — 대조군(무변조 사본) exit 0 먼저 → ① 이중 등록 가드(접두사 검사 = 유일한 가드) 제거 ② s2aRank 검사 제거 → 각각 exit ≠ 0
+    //   ① 은 "두 번째 applySwing 이 throw 하지 않는다" 로 빨개진다(문구 결합 아님 — 남은 다른 검사는 원본 S 를 보므로 throw 하지 않는다)
     const dir = mkdtempSync(join(tmpdir(), 'dw-gate-'))
     try {
       const ctlDir = join(dir, 'ctl')
@@ -36272,7 +36273,7 @@ assert.equal((JSON.stringify(dw).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓔ exp
       assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다 — 역주입 판정이 무의미하다:\n${ctl.stderr.slice(-1500)}`)
       const m1 = join(dir, 'm1')
       mkdirSync(m1)
-      const g1 = dvMutant(m1, DW_VS_REL, "  if (S2A_KEY in strategyRules) throw new Error(`strategyRules 에 ${S2A_KEY} 가 이미 있다 — 두 번 등록하지 않는다`)\n", '')
+      const g1 = dvMutant(m1, DW_VS_REL, "  const other = Object.keys(strategyRules).find((k) => k.startsWith(PREFIX))\n  if (other) throw new Error(`strategyRules 에 가상 스윙 ${other} 가 등록돼 있다 — 한 프로세스 한 종류`)\n", '')
       assert.notEqual(dwChild({ DW_VS: g1, DW_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ①(이중 등록 가드 제거)를 못 잡았다')
       const m2 = join(dir, 'm2')
       mkdirSync(m2)
@@ -36311,7 +36312,7 @@ for (const r of ['uptrend', 'sideways', 'correction']) assert.throws(() => apply
 assert.deepEqual(Object.keys(strategyRules), k0, 'ⓑ 거부된 호출이 등록했다')
 const sw = applySwing(S, 'dx-q1')
 assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY], 'ⓑ 등록이 정확히 +1(dx-q1) 이 아니다')
-for (const k of ['dx-q2', 's2a', 'dx-q1']) assert.throws(() => applySwing(S, k), undefined, 'ⓑ 두 번째 등록 ' + k)
+for (const k of ['dx-q2', 's2a', 'dx-q1']) assert.throws(() => applySwing(S, k), /가상 스윙 virtual-swing-dx-q1 가 등록돼 있다/, 'ⓑ 두 번째 등록 ' + k)
 assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY])
 assert.equal(JSON.stringify(S), snap, '원본 S 가 바뀌었다')
 const row = sw.strategies[VKEY]
@@ -36394,6 +36395,14 @@ try {
   const cand = floorToTick(((hi - 3 * atr(s5.bars.slice(it - 20, it + 1), 20)) * s5.bars[it].rawClose) / s5.bars[it].close, 'KOSPI')
   assert.ok(cand < 4900, 'ⓔ 하락 픽스처의 후보선이 손절선 아래가 아니다(죽은 단언)')
   assert.deepEqual(q2.eod({ ...p, stop: 100 }, t), { stop: cand }, 'ⓔ 상향 값이 수정 고점 − 3·ATR 의 원 단위 호가 내림이 아니다')
+  // 분할 종목(7 · 원 종가 ≠ 수정 종가)도 같은 단언 — 원/수정 환산이 빠지면 상향 값이 수정 단위(≈2배)로 나간다
+  const s7e = adjustedSeries(ext0).series.get(tk(7))
+  const [iE7, it7] = [s7e.at.get(dates[N]), s7e.at.get(t)]
+  assert.notEqual(s7e.bars[it7].rawClose, s7e.bars[it7].close, 'ⓔ 분할 픽스처가 원/수정 축을 가르지 않는다(죽은 단언)')
+  const hi7 = Math.max(s7e.bars[iE7].open, s7e.bars[iE7].close, s7e.bars[it7].close)
+  const cand7 = floorToTick(((hi7 - 3 * atr(s7e.bars.slice(it7 - 20, it7 + 1), 20)) * s7e.bars[it7].rawClose) / s7e.bars[it7].close, 'KOSPI')
+  assert.ok(cand7 > 100, 'ⓔ 분할 픽스처의 후보선이 바닥 손절선 위가 아니다(죽은 단언)')
+  assert.deepEqual(q2.eod({ ...p, ticker: tk(7), stop: 100 }, t), { stop: cand7 }, 'ⓔ 분할 종목 상향 값이 원 단위 호가 내림이 아니다(원/수정 환산)')
   const r1 = ops.eod(p, t)
   assert.ok(!('stop' in r1) && !r1.exit, 'ⓔ dx-q1 eod 가 손절·청산을 냈다')
   // 결측 달 → throw · fetchedOn ≤ to 인 진행 중 달 → throw · fetchedOn > to 는 통과
@@ -36447,6 +36456,8 @@ assert.equal((JSON.stringify(dx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
       assert.notEqual(dyChild({ DY_VS: g1, DY_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ①(샹들리에 max 제거 = 손절 하향)을 못 잡았다')
       const g2 = dvMutant(sub('m2'), DW_VS_REL, '  const near = near52Filter(d, pead.signals).signals\n', '  const near = pead.signals\n')
       assert.notEqual(dyChild({ DY_VS: g2, DY_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ②(근접 필터 우회)를 못 잡았다')
+      const g3 = dvMutant(sub('m3'), DW_VS_REL, '        const raw = ((hi - CHANDELIER_K * a) * s.bars[it].rawClose) / s.bars[it].close\n', '        const raw = hi - CHANDELIER_K * a\n')
+      assert.notEqual(dyChild({ DY_VS: g3, DY_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ③(샹들리에 원/수정 환산 제거)를 못 잡았다')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -36470,18 +36481,23 @@ for (let k = 0; days.length < 45; k++) {
 const D = (s) => days.indexOf(s)
 const CORE = ['100001', '100002', '100003', '100004', '100005']
 const L1T = '200001'
-const ser = (px) => ({ market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map((d, i) => { const p = px(i); return { open: p, high: p, low: p, close: p, volume: 1000 } }) })
+// px(i) = 숫자(시가=저가=종가) 또는 { open, low, close }(장중 저가가 시가와 다른 날 — ⓙ 장중 재평가 시나리오)
+const ser = (px) => ({ market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map((d, i) => { const p = px(i); const o = typeof p === 'number' ? { open: p, low: p, close: p } : p; return { open: o.open, high: Math.max(o.open, o.close), low: o.low, close: o.close, volume: 1000 } }) })
 const regimeAt = new Map(days.map((d) => [d, ['20240116', '20240117', '20240118'].includes(d) ? 'DOWNTREND' : 'UPTREND']))
 const ordinal = new Map()
 days.forEach((d, i) => ordinal.set(d, i && d.slice(0, 6) === days[i - 1].slice(0, 6) ? ordinal.get(days[i - 1]) + 1 : 1))
 const snapshots = new Map(['202401', '202402', '202403'].map((m) => [m, { ok: true, scored: CORE.map((t, k) => ({ ticker: t, name: 'C' + k, rank: k + 1, mktcap: 1e12 })) }]))
+// 2월부터 다른 5종목(시나리오 D — 2월 재조정이 옛 코어를 전량 매도 = 코어 실현 손익이 생기는 날)
+const CORE2 = ['100011', '100012', '100013', '100014', '100015']
+const snapshotsD = new Map([['202401', snapshots.get('202401')], ...['202402', '202403'].map((m) => [m, { ok: true, scored: CORE2.map((t, k) => ({ ticker: t, name: 'D' + k, rank: k + 1, mktcap: 1e12 })) }])])
 const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
 const settings = { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70, core_max_positions: 5, uptrend_strategy_keys: ['leader-52w-weekly'], downtrend_strategy_keys: [] }
 const strategies = structuredClone(STRATEGIES)
 const run = (scn, rule, to = days.at(-1)) => {
   const series = new Map(CORE.map((t) => [t, ser(scn.core)]))
   series.set(L1T, ser(scn.l1 ?? (() => 10000)))
-  const ops = { core: true, l1: !!scn.l1, dailyLoss: 'DT', de: false, baseEquity: 'cost', series, regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: () => -2,
+  for (const t of CORE2) series.set(t, ser(() => 10000))
+  const ops = { core: true, l1: !!scn.l1, dailyLoss: 'DT', de: false, baseEquity: 'cost', series, regimeAt, ordinal, snapshots: scn.snapshots ?? snapshots, basisEvents: new Map(), lossLimit: () => -2,
     l1Judgments: new Map([['20240102', { ok: true, leadOn: true, basisDate: '20231229', top: [{ ticker: L1T, name: 'L', market: 'KOSPI', rank: 1, ratio: 0.99, atr20: 200, closeJ: 10000 }] }]]), l1E: new Map([['20240103', '20240102']]),
     ...(rule === undefined ? {} : { coreMetrics: true, coreReentryAfterTrip: rule.includes('a1'), splitDailyLoss: rule.includes('b3'), envLossLimit: -5 }) }
   return simulate({ tradingDays: days, idx, from: days[1], to, picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops }, settings, strategies, startEquity: 1e8 })
@@ -36523,6 +36539,17 @@ assert.deepEqual(dl(b3, '20240115'), ['l1'], 'ⓘ 트립일에 코어를 팔았�
 assert.deepEqual(dl(b3, '20240122'), ['core', 'core', 'core', 'core', 'core'])
 assert.deepEqual(b3.dailyLoss.trips.map((x) => [x.day, x.scope]), [['20240115', 'short'], ['20240122', 'all']])
 assert.equal(b3.coreMetrics.coreLiquidatingTrips, 1)
+// ⓑ3 인자 배선 — C: 01-10 코어 +10% 뒤 01-11 = 코어 이월분 ≠ 0(ⓘ 에서 빠져야 트립 0 · 전체 장부로 바꾸면 ⓘ −3% 거짓 트립)
+const c3 = await run({ core: (i) => (i >= D('20240110') ? 11000 : 10000) }, 'b3')
+assert.deepEqual(c3.dailyLoss.trips.map((x) => [x.day, x.scope]), [], 'ⓘ 이월분에 코어가 섞였다(전일 대비 코어 상승이 단기 몫 손실로 잡힘)')
+// D: 01-15 코어 −10% · 2월 재조정이 옛 코어를 시가 9,000 에 전량 매도(코어 실현 손실 ≈ −3%) — ⓘ 실현은 단기+L1 만(D.realized 면 거짓 트립)
+const d3 = await run({ ...A, snapshots: snapshotsD }, 'b3')
+assert.ok(d3.tradeList.some((x) => x.bucket === 'core' && x.exitDay === '20240201' && x.ret < 0), 'D 픽스처에 2월 코어 실현 손실이 없다(죽은 단언)')
+assert.deepEqual(d3.dailyLoss.trips.map((x) => [x.day, x.scope]), [], 'ⓘ 실현에 코어 실현 손익이 섞였다')
+// E: 같은 날 ⓘ(시가 · L1 −30%) → ⓙ(장중 · 코어 저가 −30%) 재평가 — ⓘ 래치가 ⓙ 를 막으면 안 된다
+const e3 = await run({ core: (i) => (i === D('20240110') ? { open: 10000, low: 7000, close: 10000 } : 10000), l1: (i) => (i >= D('20240110') ? 7000 : 10000) }, 'b3')
+assert.deepEqual(e3.dailyLoss.trips.map((x) => [x.day, x.stage, x.scope]), [['20240110', 'open', 'short'], ['20240110', 'intraday', 'all']], 'ⓘ 트립 뒤 같은 날 ⓙ 장중 재평가가 없다')
+assert.deepEqual(dl(e3, '20240110'), ['core', 'core', 'core', 'core', 'core', 'l1'])
 const ab = await run(B, 'a1b3')
 assert.deepEqual(ab.coreMetrics.reentryGaps, [1])
 assert.deepEqual(rebDays(ab), ['20240103', '20240123'])
@@ -36553,6 +36580,23 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'experim
     assert.ok(ch && !ch.includes('coreRule'), 'codeHash 입력이 --core-rule 에 따라 바뀐다')
     const ok = dzChild({ DZ_SIM: dvUrl(...DZ_SIM_REL), DZ_RUN: dvUrl(...DW_RUN_REL) })
     assert.equal(ok.status, 0, `G-DZ1 자식 실패:\n${ok.stderr.slice(-1500)}`)
+    // CLI 거부 — 잘못된 값·조합 = exit 2 + BT_FAILED BAD_CORE_RULE (빈 원천이어도 원천 판정보다 앞이라 NO_SOURCE 가 아니다)
+    {
+      const empty = mkdtempSync(join(tmpdir(), 'dz-cli-'))
+      try {
+        const cli = (...extra) => spawnSync(process.execPath, ['scripts/analysis/ds-account-run.mjs', '--seed', '--single', '--equity', '100000000', ...extra], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', BACKTEST_DATA_DIR: empty, STOCK_ROOT: empty }, timeout: 120_000 })
+        const lastMarker = (out) => out.split('\n').filter((l) => l.startsWith('BT_')).at(-1) ?? ''
+        for (const extra of [['--core-rule', 'zzz'], ['--core-rule', 'a1', '--virtual-swing', 's2a'], ['--core-rule', 'b3', '--regime-mode', 'kospi']]) {
+          const r = cli(...extra)
+          assert.equal(r.status, 2, `--core-rule 거부가 exit 2 가 아니다(${extra.join(' ')} → exit ${r.status}): ${r.stdout.slice(-300)} ${r.stderr.slice(-300)}`)
+          assert.match(lastMarker(r.stdout), /^BT_FAILED BAD_CORE_RULE /, `거부 사유가 BAD_CORE_RULE 이 아니다(${extra.join(' ')})`)
+        }
+        const v = cli('--core-rule', 'a1') // 대조군 — 유효한 값은 거부되지 않고 원천 판정까지 간다(빈 원천 = NO_SOURCE)
+        assert.match(lastMarker(v.stdout), /^BT_FAILED NO_SOURCE /, `유효한 --core-rule a1 이 원천 판정 전에 거부됐다: ${v.stdout.slice(-300)}`)
+      } finally {
+        rmSync(empty, { recursive: true, force: true })
+      }
+    }
     // 역주입 — 대조군(무변조 사본) exit 0 먼저 → ① 재편입 하락장 조건 제거 ② ⓘ 청산에 코어 포함 → 각각 exit ≠ 0
     const dir = mkdtempSync(join(tmpdir(), 'dz-gate-'))
     try {
@@ -36567,6 +36611,13 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'experim
       assert.notEqual(dzChild({ DZ_SIM: g1, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ①(하락장 재편입)을 못 잡았다')
       const g2 = dvMutant(sub('m2'), DZ_SIM_REL, "      liquidate(t, di, stage, (p) => p.bucket !== 'core')\n", '      liquidate(t, di, stage, () => true)\n')
       assert.notEqual(dzChild({ DZ_SIM: g2, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ②(ⓘ 트립에 코어 청산)을 못 잡았다')
+      // ③ ⓘ 이월분을 전체 장부로 ④ ⓘ 실현을 전체 실현으로 ⑤ ⓙ 래치를 D.tripped 로(ⓘ 트립이 같은 날 ⓙ 를 막는다)
+      const g3 = dvMutant(sub('m3'), DZ_SIM_REL, "    const carryShort = carryOf(D.book.filter((e) => e.bucket !== 'core'))\n", '    const carryShort = carryOf(D.book)\n')
+      assert.notEqual(dzChild({ DZ_SIM: g3, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ③(ⓘ 이월분 = 전체 장부)을 못 잡았다')
+      const g4 = dvMutant(sub('m4'), DZ_SIM_REL, 'realizedShort: D.realizedBy.short + D.realizedBy.l1,', 'realizedShort: D.realized,')
+      assert.notEqual(dzChild({ DZ_SIM: g4, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ④(ⓘ 실현 = 전체 실현)을 못 잡았다')
+      const g5 = dvMutant(sub('m5'), DZ_SIM_REL, '    if (!ops.dailyLoss || D.trippedAll || !(D.base > 0)) return\n', '    if (!ops.dailyLoss || D.tripped || !(D.base > 0)) return\n')
+      assert.notEqual(dzChild({ DZ_SIM: g5, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ⑤(ⓙ 래치 = D.tripped)을 못 잡았다')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

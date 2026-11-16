@@ -46,8 +46,7 @@ export function applySwing(S, kind = 's2a') {
   if (!Array.isArray(dk) || dk.length !== 0) throw new Error(`downtrend_strategy_keys 가 [] 가 아니다 (${JSON.stringify(dk)}) — 하락장 전략과 섞지 않는다`)
   const l1 = S?.strategies?.[LEADER_L1_KEY]
   if (!l1 || typeof l1 !== 'object') throw new Error(`${LEADER_L1_KEY} 행 없음 — 가상 스윙 행 사본의 원천`)
-  // s2a 자기 키 이중 등록 — 아래 접두사 검사가 덮지만 G-DW1 ⓖ① 역주입 지점이라 문구 그대로 둔다
-  if (S2A_KEY in strategyRules) throw new Error(`strategyRules 에 ${S2A_KEY} 가 이미 있다 — 두 번 등록하지 않는다`)
+  // 이중 등록(s2a 자기 키 포함)을 막는 유일한 검사 — G-DW1 ⓖ① 역주입 지점(문구가 아니라 "두 번째 호출이 throw" 로 잡힌다)
   const other = Object.keys(strategyRules).find((k) => k.startsWith(PREFIX))
   if (other) throw new Error(`strategyRules 에 가상 스윙 ${other} 가 등록돼 있다 — 한 프로세스 한 종류`)
   if (S.strategies[vkey]) throw new Error(`${vkey} 행이 이미 있다 — 가상 키가 실제 전략과 겹친다`)

@@ -302,9 +302,9 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
   }
   // 후보 DV — 가상 하락장 전략(applyVirtual 사본)일 때만 주입. 없으면 시뮬레이터가 운영 함수·허용 목록을 쓴다.
   if (S.resolveActive) Object.assign(mode.ops, { resolveActive: S.resolveActive, downtrendEligible: S.downtrendEligible, exitOf: S.exitOf })
-  // 후보 DW·DY — 가상 스윙 흐름(applySwing 사본)일 때만 주입. DW 규칙 20 — 1단계 선발이 가상 키에 배정되면 안 된다(규칙 등록 = fail-open 차단).
+  // 후보 DW·DY — 가상 스윙 흐름(applySwing 사본)일 때만 주입. DW 규칙 20(1단계 선발이 가상 키에 배정되면 안 된다)의
+  //   실제 방어선은 시뮬레이터의 fail(9) 이다 — picksByDay 의 후보(pk.top)에는 strategyKey 가 없어 여기서는 잴 수 없다.
   if (S.virtualSwing) {
-    for (const [t, pk] of prep.picksByDay) if (pk.top.some((c) => c.strategyKey === S.skey)) die(`${t} 1단계 후보가 ${S.skey} 에 배정됐다 — 가상 규칙 등록이 깨졌다`)
     const kind = S.virtualSwing
     const mk = `${kind}|${loadFrom}|${loadTo}|${from}|${to}`
     if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, from, to }) : dxOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, idxBy: B.idxBy, from, to, kind }))
@@ -743,8 +743,14 @@ async function duMain() {
   }
   const dr = drift()
   const info = settingsInfo(S)
-  // DY 규칙 16 — dx 이면 신호 원천 dn6-leader-pead.mjs 도 해시 입력(s2a·미지정 = DW 이전 입력 그대로)
-  const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + (virtualSwing ? readFileSync(join(HERE, 'virtual-swing.mjs'), 'utf8') : '') + (virtualSwing?.startsWith('dx-') ? readFileSync(join(HERE, 'dn6-leader-pead.mjs'), 'utf8') : '')).slice(0, 12)
+  // DY 규칙 16 — 실험 옵션이면 신호·국면이 실제로 의존하는 분석 파일도 해시 입력(⛔ 옵션 미지정 실행의 입력 구성은 바꾸지 마라 · G-DU 계약)
+  //   DV(--regime-mode·--virtual-downtrend) = virtual-downtrend.mjs + 국면 판정(regimeFor)·선발 원천 l-backtest-run.mjs · dx = dn6-leader-pead.mjs + 그 import(dn5-swing.mjs·dn6-dart-probe.mjs)
+  const hashFiles = [
+    ...(experimental ? ['virtual-downtrend.mjs', 'l-backtest-run.mjs'] : []),
+    ...(virtualSwing ? ['virtual-swing.mjs'] : []),
+    ...(virtualSwing?.startsWith('dx-') ? ['dn6-leader-pead.mjs', 'dn5-swing.mjs', 'dn6-dart-probe.mjs'] : []),
+  ]
+  const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + hashFiles.map((f) => readFileSync(join(HERE, f), 'utf8')).join('')).slice(0, 12)
   const now = new Date()
   const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
@@ -757,11 +763,17 @@ async function duMain() {
     for (const x of r.tradeList ?? []) (((g[x.regime ?? 'NONE'] ??= {})[x.key] ??= [])).push(x.ret)
     return Object.fromEntries(Object.entries(g).map(([rg, m]) => [rg, Object.fromEntries(Object.entries(m).map(([k, xs]) => [k, { n: xs.length, mean: xs.reduce((a, b) => a + b, 0) / xs.length, win: xs.filter((v) => v > 0).length / xs.length }]))]))
   }
+  // DY — dx 신호 통계는 runOne 이 만든 메모에서 읽는다. 키가 runOne 과 어긋나 못 찾으면 조용한 null 대신 멈춘다.
+  const dxStats = () => {
+    const st = swingMemo.get(`${virtualSwing}|${L}|${T}|${F}|${T}`)?.stats
+    if (!st) die(`dx 신호 통계를 찾지 못했다(메모 키 ${virtualSwing}|${L}|${T}|${F}|${T}) — runOne 의 메모 키와 어긋났다`)
+    return st
+  }
   const experiment = experimental || virtualSwing || coreRule !== null
     ? {
         regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
         ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
-        ...(virtualSwing?.startsWith('dx-') ? { virtualSwing, skey: S.skey, dx: { 보수: runs.보수.dx, 낙관: runs.낙관.dx, stats: swingMemo.get(`${virtualSwing}|${L}|${T}|${F}|${T}`)?.stats ?? null } } : {}),
+        ...(virtualSwing?.startsWith('dx-') ? { virtualSwing, skey: S.skey, dx: { 보수: runs.보수.dx, 낙관: runs.낙관.dx, stats: dxStats() } } : {}),
         ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
       }
     : null
