@@ -36524,9 +36524,36 @@ for (let i = 271; i < 519; i += 3) {
   assert.equal(eaVolGate(alt, i), g, 'ⓐ i 뒤 값이 판정을 바꿨다(미래 사용) i=' + i)
 }
 assert.ok(opened > 0 && opened < 83, 'ⓐ 관문이 늘 열리거나 늘 닫힌다(죽은 단언) ' + opened)
+// ⓐ 창 = J 미포함 직전 250개 — 독립 참조 구현과 전 구간 일치(창에 J 를 넣는 변조는 경계 날짜에서 갈린다 · 역주입 ④)
+const refVol = (c, i) => {
+  const r = []
+  for (let k = i - 19; k <= i; k++) r.push(Math.log(c[k] / c[k - 1]))
+  const m = r.reduce((x, y) => x + y, 0) / 20
+  return Math.sqrt(r.reduce((x, y) => x + (y - m) ** 2, 0) / 19)
+}
+const refGate = (c, i) => {
+  const w = []
+  for (let k = i - 250; k <= i - 1; k++) w.push(refVol(c, k))
+  w.sort((a, b) => a - b)
+  return refVol(c, i) >= w[Math.floor((249 * 2) / 3)]
+}
+for (let i = 270; i < 520; i++) assert.equal(eaVolGate(cl, i), refGate(cl, i), 'ⓐ 관문이 참조 구현(J 미포함 창)과 다르다 i=' + i)
+// ⓐ 경계 — 창에 J 를 넣으면 판정이 뒤집히는 날(시드 7 · 37일 주기 고변동 블록 · 사전 탐색으로 i=489)에서 J 미포함 판정이어야 한다
+seed = 7
+const c2 = [1000]
+for (let i = 1; i < 500; i++) c2.push(c2[i - 1] * (1 + (rnd() - 0.5) * (Math.floor(i / 37) % 3 === 0 ? 0.08 : 0.02)))
+const refGateIncl = (c, i) => {
+  const w = []
+  for (let k = i - 249; k <= i; k++) w.push(refVol(c, k))
+  w.sort((a, b) => a - b)
+  return refVol(c, i) >= w[Math.floor((249 * 2) / 3)]
+}
+assert.notEqual(refGate(c2, 489), refGateIncl(c2, 489), 'ⓐ 경계 픽스처가 J 포함/미포함을 가르지 않는다(죽은 단언)')
+assert.equal(eaVolGate(c2, 489), refGate(c2, 489), 'ⓐ 분위 창에 J 가 들어갔다(경계 날짜 판정 뒤집힘)')
 assert.equal(eaVolGate(cl, 450), true, 'ⓐ 고변동성 구간에서 관문이 닫혔다')
 assert.equal(eaVolGate(cl, 300), false, 'ⓐ 평온 구간에서 관문이 열렸다')
-// ⓒ eaOps 신호 — 1~8 = J 하루 −3k% · 9 = 하한가(−30%) · 10 = J 거래정지 · 11 = J−5 봉 없음(늦게 상장) · 그 밖 = 평탄
+// ⓒ eaOps 신호 — 1~8 = J 하루 −3k% · 9 = 하한가(−30%) · 10 = J 거래정지(topByMcap 이 먼저 뺀다 — eaOps 의 거래량 검사는 이중 방어라 여기서 재지 않는다) ·
+//   11 = J−5 날짜 봉만 없음(봉 29개 · J −27% = 빠지지 않으면 1위 · ATR·하한가 조건은 통과)  · 그 밖 = 평탄
 const N = 30
 const dates = Array.from({ length: N + 1 }, (_, i) => String(20200101 + i))
 const tk = (i) => String(100000 + i)
@@ -36534,8 +36561,8 @@ const extDays = dates.slice(0, N).map((date) => ({ date, KOSPI: [], KOSDAQ: [] }
 for (let k = 1; k <= 15; k++) {
   let prev = null
   for (let d = 0; d < N; d++) {
-    if (k === 11 && d < N - 4) continue
-    const drop = d === N - 1 ? (k <= 8 ? 0.03 * k : k === 9 ? 0.3 : k === 10 ? 0.15 : k === 11 ? 0.5 : 0) : 0
+    if (k === 11 && d === N - 6) continue
+    const drop = d === N - 1 ? (k <= 8 ? 0.03 * k : k === 9 ? 0.3 : k === 10 ? 0.15 : k === 11 ? 0.27 : 0) : 0
     const raw = 10000 * (1 - drop)
     const vol = k === 10 && d === N - 1 ? 0 : 1000
     extDays[d].KOSPI.push([tk(k), '종목' + k, raw * 0.995, raw * 1.01, raw * 0.985, raw, vol, raw * vol, (1000 - k) * 1e9, 1e6, null, prev === null ? null : raw - prev])
@@ -36545,7 +36572,7 @@ for (let k = 1; k <= 15; k++) {
 const idxBy = { KOSPI: new Map(dates.slice(0, N).map((d, i) => [d, 2500 - i])) }
 const v0 = eaOps({ extDays, tradingDays: dates, idxBy, from: dates[1], to: dates[N], kind: 'ea-v0' })
 const sig = v0.signals.get(dates[N]) ?? []
-assert.deepEqual(sig.map((r) => r.ticker), [tk(8), tk(7), tk(6), tk(5), tk(4)], 'ⓒ 패자 하위 5 가 아니다(9 하한가 · 10 정지 · 11 J−5 없음 제외)')
+assert.deepEqual(sig.map((r) => r.ticker), [tk(8), tk(7), tk(6), tk(5), tk(4)], 'ⓒ 패자 하위 5 가 아니다(9 하한가 · 11 J−5 봉 없음 제외)')
 assert.deepEqual(sig.map((r) => r.indicators.eaRank), [1, 2, 3, 4, 5])
 assert.ok(sig.every((r) => Number.isFinite(r.indicators.atr20Raw) && r.indicators.atr20Raw > 0), 'ⓒ atr20Raw 결측')
 assert.equal(v0.tag, 'ea')
@@ -36595,7 +36622,7 @@ assert.equal((JSON.stringify(ea).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓓ exp
     const run = dvRead(...DW_RUN_REL)
     assert.ok(run.includes("kind.startsWith('ea-') ? eaOps("), '러너가 EA 종류를 eaOps 로 보내지 않는다')
     assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('virtual-swing'), 'GUI 백테스트 인자에 --virtual-swing 이 생겼다')
-    // ⓔ 역주입 — 대조군 exit 0 먼저 → ① 변동성 창이 i+1(미래)을 읽음 ② 하락장 상한 3 ③ 하한가 필터 제거 → 각각 exit ≠ 0
+    // ⓔ 역주입 — 대조군 exit 0 먼저 → ① 변동성 창이 i+1(미래)을 읽음 ② 하락장 상한 3 ③ 하한가 필터 제거 ④ 분위 창에 J 포함 → 각각 exit ≠ 0
     const dir = mkdtempSync(join(tmpdir(), 'ea-gate-'))
     try {
       const sub = (n) => {
@@ -36611,6 +36638,8 @@ assert.equal((JSON.stringify(ea).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓓ exp
       assert.notEqual(eaChild({ EA_VS: g2, EA_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ②(하락장 상한 3)를 못 잡았다')
       const g3 = dvMutant(sub('m3'), DW_VS_REL, ' || b.close / s.bars[j - 1].close - 1 <= EA_LIMIT_DOWN) return', ') return')
       assert.notEqual(eaChild({ EA_VS: g3, EA_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ③(하한가 필터 제거)를 못 잡았다')
+      const g4 = dvMutant(sub('m4'), DW_VS_REL, '  for (let k = i - EA_VOL_WINDOW; k < i; k++) {\n', '  for (let k = i - EA_VOL_WINDOW + 1; k <= i; k++) {\n')
+      assert.notEqual(eaChild({ EA_VS: g4, EA_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ④(분위 창에 J 포함)를 못 잡았다')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

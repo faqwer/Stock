@@ -308,7 +308,7 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
     const kind = S.virtualSwing
     const mk = `${kind}|${loadFrom}|${loadTo}|${from}|${to}`
     const args = { extDays: B.extDays, tradingDays: B.data.tradingDays, from, to }
-    // 후보 EA — 하락장 × 고변동성 역추세(신호 = 시총 상위 100 의 시장 대비 5일 패자 · V1 = KOSPI 실현변동성 관문)
+    // 후보 EA — 하락장 × 고변동성 역추세(신호 = 시총 상위 100 의 5일 낙폭 최하위 · V1 = KOSPI 실현변동성 관문)
     if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps(args) : kind.startsWith('ea-') ? eaOps({ ...args, idxBy: B.idxBy, kind }) : dxOps({ ...args, idxBy: B.idxBy, kind }))
     mode.ops.swing = swingMemo.get(mk)
   }
