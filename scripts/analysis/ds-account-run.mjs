@@ -17,6 +17,8 @@
  *     ... --single ... [--virtual-swing s2a|dx-q1|dx-q2]   # 후보 DW·DY — F 매핑 + 가상 스윙 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
  *         스펙 docs/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
  *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
+ *     ... --single ... [--core-rule none|a1|b3|a1b3]   # 후보 DZ — 월간 보유 규칙 변형(--single 전용 · --virtual-*·--regime-mode≠default 와 함께 못 쓴다 ·
+ *         스펙 docs/WORK-2026-11-16-core-holding-rules-spec.md) — none = 현행 + 지표(experiment.core) · 미지정이면 출력·run_id·codeHash 불변
  *
  * 시뮬레이터는 `dn-account-sim.mjs::simulate` 1벌(`mode.ops`) — 이 파일은 원천·국면·스냅샷·L1 판정·설정·변형·parity·출력만 맡는다.
  * 원천: 단기 = raw/(loadPeriod) · 가격 봉 = 같은 raw 시계열 객체(코어·L1 도 — raw-ext 와 o/h/l/c/v 동치를 M-7 표본으로 단언) ·
@@ -36,7 +38,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { computeDailyLossLimit } from '../../engine/daemon.mjs'
 import { judgeL1, LEADER_L1_KEY, SNAPSHOT_DAYS, weekKey } from '../../engine/leaderL1.mjs'
-import { DEFAULT_DAILY_LOSS_PCT } from '../../engine/risk.mjs'
+import { DEFAULT_DAILY_LOSS_PCT, resolveDailyLossLimit } from '../../engine/risk.mjs'
 import { DATA_ROOT } from '../../engine/paths.mjs'
 import { DOWNTREND_ELIGIBLE_KEYS, loadSettings, loadStrategies } from '../../engine/state.mjs'
 import { MASTER_PART2_LEN, masterZipPath, selectMcapTop, TOP_N, unzipFirstEntry } from '../core-monthly.mjs'
@@ -618,6 +620,15 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
         },
       })
     }
+    // 후보 DZ — --core-rule 실행만(키가 없으면 위 출력 그대로). 집계 수치·거래일 수 배열만(티커·날짜 0).
+    if (experiment.coreRule !== undefined) {
+      const ints = (a) => (Array.isArray(a) ? a.filter(Number.isInteger) : [])
+      const cm = (x) => (x && typeof x === 'object' ? { avgExposurePct: num(x.avgExposurePct), reentryGaps: ints(x.reentryGaps), reentryOpenDays: Number.isInteger(x.reentryOpenDays) ? x.reentryOpenDays : null, coreLiquidatingTrips: num(x.coreLiquidatingTrips), belowOneShare: num(x.belowOneShare) } : null)
+      Object.assign(out.experiment, {
+        coreRule: ['none', 'a1', 'b3', 'a1b3'].includes(experiment.coreRule) ? experiment.coreRule : null,
+        core: { 보수: cm(experiment.core?.보수), 낙관: cm(experiment.core?.낙관) },
+      })
+    }
   }
   return out
 }
@@ -661,6 +672,13 @@ async function duMain() {
   if (virtualSwing !== null && !SWING_KINDS.includes(virtualSwing)) fail('BAD_SWING', `--virtual-swing 는 ${SWING_KINDS.join('·')} 만(받은 값 ${virtualSwing})`)
   if (virtualSwing !== null && virtualDowntrend !== null) fail('BAD_SWING', `--virtual-swing 은 가상 하락장(${virtualDowntrend})과 함께 못 쓴다`)
   if (virtualSwing !== null && regimeMode !== 'default') fail('BAD_SWING', `--virtual-swing 은 --regime-mode default 에서만(받은 값 ${regimeMode})`)
+  // 후보 DZ — --single 전용 · 단독 효과 · 미지정 = 현행(ALL_FEATURES 그대로 · experiment·run_id 입력 불변)
+  const coreRule = flag('core-rule') ? opt('core-rule') : null
+  if (coreRule !== null && !['none', 'a1', 'b3', 'a1b3'].includes(coreRule)) fail('BAD_CORE_RULE', `--core-rule 은 none·a1·b3·a1b3 만(받은 값 ${coreRule})`)
+  if (coreRule !== null && (virtualDowntrend !== null || virtualSwing !== null || regimeMode !== 'default')) fail('BAD_CORE_RULE', `--core-rule 은 --virtual-*·--regime-mode≠default 와 함께 못 쓴다(받은 값 ${virtualDowntrend ?? virtualSwing ?? regimeMode})`)
+  const features = coreRule === null
+    ? ALL_FEATURES
+    : { ...ALL_FEATURES, coreMetrics: true, coreReentryAfterTrip: coreRule === 'a1' || coreRule === 'a1b3', splitDailyLoss: coreRule === 'b3' || coreRule === 'a1b3', envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
   if (![10_000_000, 100_000_000].includes(startEquity)) fail('BAD_EQUITY', `시작 자금은 1,000만(10_000_000)·1억(100_000_000) 만(받은 값 ${opt('equity')})`)
@@ -715,16 +733,20 @@ async function duMain() {
   const l1Judge = judgments ? { judgments: judgments.byF.size, judgeFailed: [...judgments.byF.values()].filter((j) => !j.ok).length, leadOnWeeks: [...judgments.byF.values()].filter((j) => j.ok && j.leadOn === true).length } : null
   const runs = {}
   for (const day0Close of [false, true]) {
-    const r = await runOne(S, ALL_FEATURES, { day0Close, startEquity, loadFrom: L, loadTo: T, from: F, to: T, judgments, regimeMode })
+    const r = await runOne(S, features, { day0Close, startEquity, loadFrom: L, loadTo: T, from: F, to: T, judgments, regimeMode })
     runs[day0Close ? '낙관' : '보수'] = r
     line(day0Close ? '낙관' : '보수', r)
+    if (coreRule !== null) {
+      const c = r.coreMetrics
+      console.log(`  [DZ ${coreRule}] 코어 노출 ${c.avgExposurePct.toFixed(2)}% · 코어 청산 트립 ${c.coreLiquidatingTrips}일 · 공백 ${c.reentryGaps.length}건(최대 ${c.reentryGaps.length ? Math.max(...c.reentryGaps) : '-'}) · 미종결 ${c.reentryOpenDays ?? '-'} · 1주 미만 ${c.belowOneShare}`)
+    }
   }
   const dr = drift()
   const info = settingsInfo(S)
   // DY 규칙 16 — dx 이면 신호 원천 dn6-leader-pead.mjs 도 해시 입력(s2a·미지정 = DW 이전 입력 그대로)
   const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + (virtualSwing ? readFileSync(join(HERE, 'virtual-swing.mjs'), 'utf8') : '') + (virtualSwing?.startsWith('dx-') ? readFileSync(join(HERE, 'dn6-leader-pead.mjs'), 'utf8') : '')).slice(0, 12)
   const now = new Date()
-  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
   // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
@@ -735,11 +757,12 @@ async function duMain() {
     for (const x of r.tradeList ?? []) (((g[x.regime ?? 'NONE'] ??= {})[x.key] ??= [])).push(x.ret)
     return Object.fromEntries(Object.entries(g).map(([rg, m]) => [rg, Object.fromEntries(Object.entries(m).map(([k, xs]) => [k, { n: xs.length, mean: xs.reduce((a, b) => a + b, 0) / xs.length, win: xs.filter((v) => v > 0).length / xs.length }]))]))
   }
-  const experiment = experimental || virtualSwing
+  const experiment = experimental || virtualSwing || coreRule !== null
     ? {
         regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
         ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
         ...(virtualSwing?.startsWith('dx-') ? { virtualSwing, skey: S.skey, dx: { 보수: runs.보수.dx, 낙관: runs.낙관.dx, stats: swingMemo.get(`${virtualSwing}|${L}|${T}|${F}|${T}`)?.stats ?? null } } : {}),
+        ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
       }
     : null
   const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs, runtime, experiment })

@@ -36451,6 +36451,126 @@ assert.equal((JSON.stringify(dx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  // ── 후보 DZ — 월간 보유 규칙 변형(--core-rule · 분석 도구 · 스펙 docs/WORK-2026-11-16-core-holding-rules-spec.md §3) ──
+  //    DV 와 같은 자식·변조 사본 장치(dvMutant). 합성 시계열(코어 5 · L1 1 · 45거래일)로 ⓐ1·ⓑ3·지표를 simulate 위에서 잰다.
+  console.log('\n후보 DZ — 월간 보유 규칙 변형 (G-DZ1)')
+  const DZ_SIM_REL = ['scripts', 'analysis', 'dn-account-sim.mjs']
+  const DZ_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.DZ_ROOT
+const { simulate, coreReentryDue, splitLossVerdict } = await import(process.env.DZ_SIM)
+const { summaryOf } = await import(process.env.DZ_RUN)
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const days = []
+for (let k = 0; days.length < 45; k++) {
+  const dt = new Date(Date.UTC(2024, 0, 2) + k * 86400000)
+  if (dt.getUTCDay() % 6 !== 0) days.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+}
+const D = (s) => days.indexOf(s)
+const CORE = ['100001', '100002', '100003', '100004', '100005']
+const L1T = '200001'
+const ser = (px) => ({ market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map((d, i) => { const p = px(i); return { open: p, high: p, low: p, close: p, volume: 1000 } }) })
+const regimeAt = new Map(days.map((d) => [d, ['20240116', '20240117', '20240118'].includes(d) ? 'DOWNTREND' : 'UPTREND']))
+const ordinal = new Map()
+days.forEach((d, i) => ordinal.set(d, i && d.slice(0, 6) === days[i - 1].slice(0, 6) ? ordinal.get(days[i - 1]) + 1 : 1))
+const snapshots = new Map(['202401', '202402', '202403'].map((m) => [m, { ok: true, scored: CORE.map((t, k) => ({ ticker: t, name: 'C' + k, rank: k + 1, mktcap: 1e12 })) }]))
+const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
+const settings = { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70, core_max_positions: 5, uptrend_strategy_keys: ['leader-52w-weekly'], downtrend_strategy_keys: [] }
+const strategies = structuredClone(STRATEGIES)
+const run = (scn, rule, to = days.at(-1)) => {
+  const series = new Map(CORE.map((t) => [t, ser(scn.core)]))
+  series.set(L1T, ser(scn.l1 ?? (() => 10000)))
+  const ops = { core: true, l1: !!scn.l1, dailyLoss: 'DT', de: false, baseEquity: 'cost', series, regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: () => -2,
+    l1Judgments: new Map([['20240102', { ok: true, leadOn: true, basisDate: '20231229', top: [{ ticker: L1T, name: 'L', market: 'KOSPI', rank: 1, ratio: 0.99, atr20: 200, closeJ: 10000 }] }]]), l1E: new Map([['20240103', '20240102']]),
+    ...(rule === undefined ? {} : { coreMetrics: true, coreReentryAfterTrip: rule.includes('a1'), splitDailyLoss: rule.includes('b3'), envLossLimit: -5 }) }
+  return simulate({ tradingDays: days, idx, from: days[1], to, picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops }, settings, strategies, startEquity: 1e8 })
+}
+const rebDays = (r) => r.core.rebalances.filter((x) => x.buys > 0).map((x) => x.day)
+const dl = (r, day) => r.tradeList.filter((x) => x.why === 'DAILY_LOSS' && x.exitDay === day).map((x) => x.bucket).sort()
+// 순수 함수 값
+assert.equal(coreReentryDue(null, '20240116', 'UPTREND'), false)
+assert.equal(coreReentryDue('20240115', '20240115', 'UPTREND'), false, '트립 당일 재편입')
+assert.equal(coreReentryDue('20240115', '20240116', 'DOWNTREND'), false, '하락장 재편입')
+assert.equal(coreReentryDue('20240115', '20240116', 'SIDEWAYS'), true)
+const u = (core, l1, short) => ({ core, l1, short })
+let v = splitLossVerdict({ base: 1e8, realized: 0, realizedShort: 0, unreal: u(0, -3e6, 0), carryAll: 0, carryShort: 0, shortLimit: -2, envLimit: -5 })
+assert.deepEqual([v.metricShort, v.metricAll, v.short, v.all], [-3, -3, true, false])
+v = splitLossVerdict({ base: 1e8, realized: 0, realizedShort: 0, unreal: u(-6e6, 0, 0), carryAll: 0, carryShort: 0, shortLimit: -2, envLimit: -5 })
+assert.deepEqual([v.metricShort, v.metricAll, v.short, v.all], [0, -6, false, true])
+v = splitLossVerdict({ base: 1e8, realized: -1e6, realizedShort: -1e6, unreal: u(-5e6, -1e6, 0), carryAll: -3e6, carryShort: -1e6, shortLimit: -2, envLimit: -5 })
+assert.deepEqual([v.metricShort, v.metricAll, v.short, v.all], [-1, -4, false, false], '이월분이 몫별로 빠지지 않는다')
+// 시나리오 A — 코어만 · 01-15 시가 −10%(계좌 −3%) · 01-16~18 하락장
+const A = { core: (i) => (i >= D('20240115') ? 9000 : 10000) }
+const a0 = await run(A)
+const g0 = await run(A, 'none')
+const { coreMetrics: _cm, ...g0rest } = g0
+assert.equal(JSON.stringify(g0rest), JSON.stringify(a0), 'none 지표가 결과 수치를 바꿨다')
+assert.deepEqual(rebDays(g0), ['20240103', '20240201'])
+assert.deepEqual(g0.coreMetrics.reentryGaps, [D('20240201') - D('20240115')])
+assert.equal(g0.coreMetrics.coreLiquidatingTrips, 1)
+const a1 = await run(A, 'a1')
+assert.deepEqual(rebDays(a1), ['20240103', '20240119'], 'a1 재편입 = 트립 뒤 첫 비-하락장 날')
+assert.deepEqual(a1.coreMetrics.reentryGaps, [4])
+assert.ok(a1.coreMetrics.avgExposurePct > g0.coreMetrics.avgExposurePct)
+for (const d of ['20240115', '20240116', '20240117', '20240118']) assert.ok(!rebDays(a1).includes(d))
+// 시나리오 B — 코어 + L1 · 01-15 L1 시가 −30%(단기 몫 −2.9%) · 01-22 코어 시가 −20%(계좌 −6%)
+const B = { core: (i) => (i >= D('20240122') ? 8000 : 10000), l1: (i) => (i >= D('20240115') ? 7000 : 10000) }
+const b0 = await run(B, 'none')
+assert.deepEqual(dl(b0, '20240115'), ['core', 'core', 'core', 'core', 'core', 'l1'])
+const b3 = await run(B, 'b3')
+assert.deepEqual(dl(b3, '20240115'), ['l1'], 'ⓘ 트립일에 코어를 팔았다')
+assert.deepEqual(dl(b3, '20240122'), ['core', 'core', 'core', 'core', 'core'])
+assert.deepEqual(b3.dailyLoss.trips.map((x) => [x.day, x.scope]), [['20240115', 'short'], ['20240122', 'all']])
+assert.equal(b3.coreMetrics.coreLiquidatingTrips, 1)
+const ab = await run(B, 'a1b3')
+assert.deepEqual(ab.coreMetrics.reentryGaps, [1])
+assert.deepEqual(rebDays(ab), ['20240103', '20240123'])
+// 기간 끝까지 못 산 공백 = reentryOpenDays(닫힌 공백 배열 밖)
+const gOpen = await run(A, 'none', '20240131')
+assert.deepEqual([gOpen.coreMetrics.reentryGaps, gOpen.coreMetrics.reentryOpenDays], [[], D('20240131') - D('20240115')])
+// 요약 — 기본 인자에 experiment 0 · --core-rule 은 수치·거래일 수만(티커·날짜 0)
+const base = { runId: '20261116T000000Z-abcdef12-ab12', generatedAt: '2026-11-16T00:00:00.000Z', codeHash: 'c'.repeat(12), drift: { driftWarning: false, drift: { rollover: 'a', coreBlock: 'b', planDay: 'c' } }, period: ['2024-01-02', '2026-11-02'], dataRange: {}, startEquity: 1e8, envDailyLossPct: -5, settings: { source: 'seed', virtual: false, sha256: 'f'.repeat(64), values: {} }, l1Judge: null, runs: { 보수: { total: 0.1 }, 낙관: { total: 0.2 } } }
+assert.ok(!('experiment' in summaryOf(base)), '기본 인자 요약에 experiment 키가 있다')
+const sx = summaryOf({ ...base, experiment: { regimeMode: 'default', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: {}, coreRule: 'a1', core: { 보수: { ...a1.coreMetrics, reentryGaps: [4, '005930'], tickers: ['000660'] }, 낙관: g0.coreMetrics } } })
+assert.deepEqual([sx.experiment.coreRule, sx.experiment.core.보수.reentryGaps, sx.experiment.core.보수.coreLiquidatingTrips, sx.experiment.core.낙관.reentryGaps], ['a1', [4], 1, [13]])
+assert.ok(!('virtualSwing' in sx.experiment), 'core-rule 요약에 virtualSwing 키가 생겼다')
+assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'experiment 에 티커가 샜다')
+`
+  const dzChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', DZ_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', DZ_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env }, timeout: 120_000 })
+
+  check('G-DZ1 ★★ --core-rule 판독은 duMain 안만 · 미지정 = ALL_FEATURES·run_id·codeHash 입력 불변 · none = 수치 불변 · ⓐ1(트립 다음 날 이후 첫 비-하락장 · 하락장·트립 당일 매수 0) · ⓑ3(ⓘ 코어 유지 · ⓙ 전량) · 요약 수치만 · 역주입(대조군 먼저)', () => {
+    const run = dvRead(...DW_RUN_REL)
+    const a = run.indexOf('async function duMain() {')
+    const du = run.slice(a, run.indexOf('\n}\n', a) + 2)
+    assert.ok(a >= 0 && du.length > 2000, 'duMain 본문을 못 찾았다(죽은 단언)')
+    assert.ok(du.includes("flag('core-rule')") && du.includes("opt('core-rule')"), 'duMain 이 --core-rule 을 읽지 않는다')
+    assert.ok(!dvStrip(run.replace(du, '')).includes("'core-rule'"), "'core-rule' 을 duMain 밖에서 읽는다 — 인자 없는 실행·parity 가 바뀔 수 있다")
+    assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('core-rule'), 'GUI 백테스트 인자에 --core-rule 이 생겼다')
+    assert.ok(du.includes('const features = coreRule === null\n    ? ALL_FEATURES\n'), '미지정 실행의 기능 묶음이 ALL_FEATURES 가 아니다')
+    assert.ok(du.includes('...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join'), '미지정 실행의 run_id 해시 입력이 바뀐다')
+    const ch = du.split('\n').find((l) => l.includes('const codeHash ='))
+    assert.ok(ch && !ch.includes('coreRule'), 'codeHash 입력이 --core-rule 에 따라 바뀐다')
+    const ok = dzChild({ DZ_SIM: dvUrl(...DZ_SIM_REL), DZ_RUN: dvUrl(...DW_RUN_REL) })
+    assert.equal(ok.status, 0, `G-DZ1 자식 실패:\n${ok.stderr.slice(-1500)}`)
+    // 역주입 — 대조군(무변조 사본) exit 0 먼저 → ① 재편입 하락장 조건 제거 ② ⓘ 청산에 코어 포함 → 각각 exit ≠ 0
+    const dir = mkdtempSync(join(tmpdir(), 'dz-gate-'))
+    try {
+      const sub = (n) => {
+        const d = join(dir, n)
+        mkdirSync(d)
+        return d
+      }
+      const ctl = dzChild({ DZ_SIM: dvMutant(sub('ctl'), DZ_SIM_REL, 'coreReentryDue', 'coreReentryDue'), DZ_RUN: dvMutant(sub('ctlr'), DW_RUN_REL, 'ALL_FEATURES', 'ALL_FEATURES') })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다 — 역주입 판정이 무의미하다:\n${ctl.stderr.slice(-1500)}`)
+      const g1 = dvMutant(sub('m1'), DZ_SIM_REL, "  return pending !== null && t > pending && regime !== 'DOWNTREND'\n", '  return pending !== null && t > pending\n')
+      assert.notEqual(dzChild({ DZ_SIM: g1, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ①(하락장 재편입)을 못 잡았다')
+      const g2 = dvMutant(sub('m2'), DZ_SIM_REL, "      liquidate(t, di, stage, (p) => p.bucket !== 'core')\n", '      liquidate(t, di, stage, () => true)\n')
+      assert.notEqual(dzChild({ DZ_SIM: g2, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ②(ⓘ 트립에 코어 청산)을 못 잡았다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 }
 
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)
