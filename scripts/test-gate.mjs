@@ -36669,7 +36669,11 @@ const snapshots = new Map(['202401', '202402', '202403'].map((m) => [m, { ok: tr
 const ser = () => ({ market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map((d, i) => { const p = 10000 - i * 10; return { open: p, high: p, low: p, close: p, volume: 1000 } }) })
 const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
 const settings = { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70, core_max_positions: 5, uptrend_strategy_keys: ['leader-52w-weekly'], downtrend_strategy_keys: [] }
-const run = (extra) => simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops: { core: true, l1: false, dailyLoss: 'DT', de: false, baseEquity: 'cost', series: new Map(CORE.map((t) => [t, ser()])), regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: () => -2, l1Judgments: new Map(), l1E: new Map(), coreMetrics: true, ...extra } }, settings, strategies: structuredClone(STRATEGIES), startEquity: 1e8 })
+// 단기 후보 주입 — 주도주 L1 판정을 상승장 날(대조군 · 01-03)과 하락장 재조정일(feb[0]) 두 번 준다. 하락장 날 L1 진입이 0 이어야 한다(coreOnly 가 단기 흐름을 열지 않는다).
+const L1T = '200001'
+const l1j = { ok: true, leadOn: true, basisDate: '20231229', top: [{ ticker: L1T, name: 'L', market: 'KOSPI', rank: 1, ratio: 0.99, atr20: 200, closeJ: 10000 }] }
+const flat = { market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map(() => ({ open: 10000, high: 10000, low: 10000, close: 10000, volume: 1000 })) }
+const run = (extra) => simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops: { core: true, l1: true, dailyLoss: 'DT', de: false, baseEquity: 'cost', series: new Map([...CORE.map((t) => [t, ser()]), [L1T, flat]]), regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: () => -2, l1Judgments: new Map([['20240102', l1j], ['F0', l1j]]), l1E: new Map([['20240103', '20240102'], [feb[0], 'F0']]), coreMetrics: true, ...extra } }, settings, strategies: structuredClone(STRATEGIES), startEquity: 1e8 })
 const rd = (r) => r.core.rebalances.filter((x) => x.buys + x.sells > 0).map((x) => x.day)
 const f = await run({})
 const { coreMetrics: _a, ...fRest } = f
@@ -36682,8 +36686,12 @@ assert.ok(rd(v1).includes(feb[0]), 'ⓑ V1 이 하락장 재조정 창 첫날 �
 assert.ok(v1.core.rebalances.find((x) => x.day === feb[0]).buys > 0, 'ⓑ V1 하락장 재조정에 매수가 없다(죽은 단언 — 하락장 코어 매수 경로를 안 탔다)')
 assert.ok(v1.coreMetrics.avgExposurePct > 28, 'ⓑ V1 하락장 재조정에 국면 배율 0.5 가 걸렸다(코어 노출 ' + v1.coreMetrics.avgExposurePct.toFixed(2) + '%)')
 assert.ok(!('volScale' in v1), 'V1 에 volScale 출력이 생겼다')
+const l1Days = (r) => r.tradeList.filter((x) => x.bucket === 'l1').map((x) => x.day)
+assert.ok(l1Days(v1).includes('20240103'), 'ⓑ 대조군 — 상승장 날 L1 진입이 없다(죽은 단언)')
+assert.ok(!l1Days(v1).some((d) => feb.includes(d)), 'ⓑ coreOnly 하락장 날 단기(L1) 진입이 생겼다')
 const v3 = await run({ coreRegimeFree: true, coreVolScale: (t) => (t.startsWith('202402') ? 0.5 : 1) })
-assert.deepEqual([v3.volScale.n, v3.volScale.min, v3.volScale.max], [3, 0.5, 1])
+assert.equal(v3.volScale.n, v3.core.rebalances.length, 'ⓓ volScale n 이 재조정 수와 다르다')
+assert.deepEqual([v3.volScale.min, v3.volScale.max], [0.5, 1])
 assert.ok(v3.coreMetrics.avgExposurePct < v1.coreMetrics.avgExposurePct - 4, 'ⓓ V3 배율이 코어 상한에 걸리지 않았다')
 await assert.rejects(run({ coreRegimeFree: true, coreVolScale: () => 0 }), /변동성 배율/, 'ⓓ s = 0 을 받아들였다')
 // ⓓ 배율 순수 함수 — 창 부족 = 1 · 평온 = 1 · 고변동 < 1 · 참조 구현과 같다 · 미래 0
@@ -36733,9 +36741,7 @@ const holed = path(0.06)
 holed[270] = NaN
 assert.equal(bearDepth(holed, 0.1), true, 'ⓒ 결측을 하락장 아님으로 접었다')
 assert.equal(bearDepth(undefined, 0.1), true)
-// ⓓ 미래 0 — 함수는 받은 배열의 끝(t−1)까지만 본다: 끝 뒤에 값을 붙이면 그것이 새 끝이 되므로, 같은 배열 사본에 대한 결과 불변만 잰다
-const p6 = path(0.06)
-assert.equal(bearDepth([...p6], 0.1), bearDepth(p6, 0.1))
+// ⓓ 미래 0 — 함수는 받은 배열의 끝만 본다 · t−1 배선은 부모 검사가 두 호출부 소스로 잰다
 // ⓔ regimeFor — 얕은 하락(기준 DOWNTREND)은 내려가고 상태 기계는 기준 결과를 잇는다
 const k = path(0.06)
 const ind = { KOSPI: indexIndicators(k), KOSDAQ: indexIndicators(k), kospiCloses: k }
@@ -36814,6 +36820,13 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0)
     assert.match(ebCli('--regime-mode', 'bear-20').marker, /^BT_FAILED BAD_REGIME_MODE /, 'bear-20 이 거부되지 않았다')
     assert.match(ebCli('--regime-mode', 'bear-15').marker, /^BT_FAILED NO_SOURCE /, '유효한 bear-15 가 원천 판정 전에 거부됐다')
     const lbr = dvRead(...EC_LBR_REL)
+    // ⓓ t−1 배선 — 두 호출부가 판정일 t 의 종가를 넣지 않는다(run = slice(0, di) · regimePass = 판정 뒤 push)
+    assert.ok(lbr.includes("if (Object.hasOwn(BEAR_MODES, regimeMode)) ind.kospiCloses = idx.KOSPI.slice(0, di).map((x) => x.close)"), 'ⓓ run() 의 깊이 조건 입력이 t−1 까지가 아니다')
+    const runSrc = dvRead(...DW_RUN_REL)
+    const rp = runSrc.slice(runSrc.indexOf('function regimePass('), runSrc.indexOf('\n}\n', runSrc.indexOf('function regimePass(')))
+    const iSet = rp.indexOf('ind.kospiCloses = cl.KOSPI')
+    const iPush = rp.indexOf("for (const m of ['KOSPI', 'KOSDAQ']) cl[m].push(")
+    assert.ok(iSet > 0 && iPush > iSet && rp.indexOf('regimeFor(mode, ind, st)') > iSet && rp.indexOf('regimeFor(mode, ind, st)') < iPush, 'ⓓ regimePass 가 판정 전에 t 종가를 넣는다')
     const ia = lbr.indexOf('export function indexIndicators(')
     assert.ok(ia >= 0 && lbr.slice(ia, lbr.indexOf('\n}\n', ia)).includes('.slice(0, 100)'), 'indexIndicators 의 100봉 자르기가 바뀌었다')
     const dir = mkdtempSync(join(tmpdir(), 'ec-gate-'))

@@ -538,7 +538,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const resolved = (ops.resolveActive ?? resolveActiveStrategies)({ regime }, settings, strategies)
     const act = resolved.list
     const downtrendException = regime === 'DOWNTREND' && act.length > 0
-    // 후보 EB(분석 전용 · 미지정 = 현행) — 하락장 날에도 월간 트랙만 돈다(단기 흐름은 act 가 비어 0 · 국면 상한 0 → satSlots 0)
+    // 후보 EB(분석 전용 · 미지정 = 현행) — 하락장 날에도 월간 트랙만 돈다(단기 흐름은 act 가 비어 0 · 국면 상한 0 → satSlots 0).
+    // ponytail: 하락장 매핑이 있는 날(downtrendException)은 현행 그대로다 — 러너가 --core-mode 를 하락장 매핑 [] 설정에서만 받는다(BAD_CORE_MODE).
     const coreOnly = !!ops.coreRegimeFree && regime === 'DOWNTREND' && !downtrendException
     if (!downtrendException && regime === 'DOWNTREND' && !coreOnly) return // build-plan :1440-1444
     if (act.length === 0 && !coreOnly) return // :1449-1452
@@ -578,7 +579,6 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         X.snapshotFailed.add(month)
         snap = null
       }
-      if (snap && ops.coreVolScale) X.volScales.push(volS) // 후보 EB — 재조정일 s 기록(출력만)
     }
     if (!(satSlots > 0) && !snap) return // :1597-1600
     const held = new Set(holdings.map((h) => h.ticker))
@@ -734,6 +734,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     if (coreItems.length > 0) {
       rb.items = coreItems.length
       X.consumed.add(month)
+      if (ops.coreVolScale) X.volScales.push(volS) // 후보 EB — 재조정이 실제로 소비된 날의 s(출력만 · n = 재조정 수)
       X.rebalances.push(rb)
       X.coreReentryPending = null // 코어 항목 1건 이상 시세 확정 = 재편입 실행(정상 창이 먼저 와도 여기서 해제)
     }
