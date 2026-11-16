@@ -51,7 +51,7 @@ import { mcapUniverse } from './dn-h5b.mjs'
 import { indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
 import { PERIODS as PR_PERIODS } from './l-plan-replay.mjs'
 import { applyVirtual } from './virtual-downtrend.mjs'
-import { applySwing, dxOps, s2aOps, SWING_KINDS } from './virtual-swing.mjs'
+import { applySwing, dxOps, eaOps, s2aOps, SWING_KINDS } from './virtual-swing.mjs'
 import { minuteSource } from './minute-bars.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -307,7 +307,9 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
   if (S.virtualSwing) {
     const kind = S.virtualSwing
     const mk = `${kind}|${loadFrom}|${loadTo}|${from}|${to}`
-    if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, from, to }) : dxOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, idxBy: B.idxBy, from, to, kind }))
+    const args = { extDays: B.extDays, tradingDays: B.data.tradingDays, from, to }
+    // 후보 EA — 하락장 × 고변동성 역추세(신호 = 시총 상위 100 의 5일 낙폭 최하위 · V1 = KOSPI 실현변동성 관문)
+    if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps(args) : kind.startsWith('ea-') ? eaOps({ ...args, idxBy: B.idxBy, kind }) : dxOps({ ...args, idxBy: B.idxBy, kind }))
     mode.ops.swing = swingMemo.get(mk)
   }
   return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
@@ -608,8 +610,9 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
     //   키 = 흐름 tag(s2a = DW 출력 그대로 · dx = 보수/낙관 + stats 1회 · 진행 중 달은 개수만 — 문자열 0).
     if (experiment.virtualSwing !== undefined) {
       const vs = SWING_KINDS.includes(experiment.virtualSwing) ? experiment.virtualSwing : null
-      const tag = vs !== null && vs !== 's2a' ? 'dx' : 's2a'
+      const tag = vs?.startsWith('ea-') ? 'ea' : vs !== null && vs !== 's2a' ? 'dx' : 's2a'
       const st = experiment.dx?.stats
+      const ea = experiment.ea?.stats
       Object.assign(out.experiment, {
         virtualSwing: vs,
         skey: typeof experiment.skey === 'string' ? experiment.skey : null,
@@ -617,6 +620,7 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
           보수: nums(experiment[tag]?.보수, 0),
           낙관: nums(experiment[tag]?.낙관, 0),
           ...(tag === 'dx' ? { stats: st ? { ...nums(st, 0), partialMonths: Array.isArray(st.partialMonths) ? st.partialMonths.length : null } : null } : {}),
+          ...(tag === 'ea' ? { stats: ea ? nums(ea, 0) : null } : {}), // EA 신호 관문 통계(일수만 · 문자열 0)
         },
       })
     }
@@ -766,7 +770,7 @@ async function duMain() {
   // DY — dx 신호 통계는 runOne 이 만든 메모에서 읽는다. 키가 runOne 과 어긋나 못 찾으면 조용한 null 대신 멈춘다.
   const dxStats = () => {
     const st = swingMemo.get(`${virtualSwing}|${L}|${T}|${F}|${T}`)?.stats
-    if (!st) die(`dx 신호 통계를 찾지 못했다(메모 키 ${virtualSwing}|${L}|${T}|${F}|${T}) — runOne 의 메모 키와 어긋났다`)
+    if (!st) die(`${virtualSwing} 신호 통계를 찾지 못했다(메모 키 ${virtualSwing}|${L}|${T}|${F}|${T}) — runOne 의 메모 키와 어긋났다`)
     return st
   }
   const experiment = experimental || virtualSwing || coreRule !== null
@@ -774,6 +778,7 @@ async function duMain() {
         regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
         ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
         ...(virtualSwing?.startsWith('dx-') ? { virtualSwing, skey: S.skey, dx: { 보수: runs.보수.dx, 낙관: runs.낙관.dx, stats: dxStats() } } : {}),
+        ...(virtualSwing?.startsWith('ea-') ? { virtualSwing, skey: S.skey, ea: { 보수: runs.보수.ea, 낙관: runs.낙관.ea, stats: dxStats() } } : {}),
         ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
       }
     : null

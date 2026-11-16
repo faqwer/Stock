@@ -1,8 +1,9 @@
 /**
- * 후보 `DW`·`DY` — 가상 스윙 흐름 (분석 전용 · 스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md)
+ * 후보 `DW`·`DY`·`EA` — 가상 스윙 흐름 (분석 전용 · 스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md · docs/archive/WORK-2026-11-16-ea-downtrend-vol-reversal-spec.md)
  *
- * 함수 4개(`applySwing`·`s2aOps`·`dxOps`·`s2aPlan`) · 최상위 부작용 0 — import 만으로는 아무것도 등록하지 않는다(G-DW1·G-DY1 ⓑ).
- * 소비자는 `ds-account-run.mjs --single --virtual-swing s2a|dx-q1|dx-q2` 하나다(1회성 자식 프로세스 · 한 프로세스 한 종류).
+ * 함수 5개(`applySwing`·`s2aOps`·`dxOps`·`eaOps`·`s2aPlan`) · 최상위 부작용 0 — import 만으로는 아무것도 등록하지 않는다(G-DW1·G-DY1·G-EA1 ⓑ).
+ * 소비자는 `ds-account-run.mjs --single --virtual-swing s2a|dx-q1|dx-q2|ea-v0|ea-v1` 하나다(1회성 자식 프로세스 · 한 프로세스 한 종류).
+ * EA(하락장 전용)는 매핑 3개를 건드리지 않고 `downtrend_strategy_keys = [VKEY]` + 가상 하락장 해석기(DV 와 같은 모양 · 운영 상한 상수)로 들어간다.
  * ⛔ `scripts/analysis/` 밖에서 import 하지 마라(G-DW1 ⓐ) — `strategyRules` 에 가상 규칙을 **프로세스 안에서** 등록한다.
  * 종류마다 다른 곳은 신호 원천·계획 손절폭·장후 판정 세 군데뿐이다 — 시뮬레이터는 `ops.swing = { tag, vkey, rankKey, signals, plan, eod }` 하나만 본다.
  * S2a 신호 = DN-5 `dn5-swing.mjs` S2a(:259-268) · DX 신호 = `dn6-leader-pead.mjs` 의 `peadSignals`·`near52Filter` import(사본 0).
@@ -13,6 +14,8 @@
 import { atr, rsi, sma } from '../../engine/indicators.mjs'
 import { adjustedSeries, LEADER_L1_KEY, topByMcap } from '../../engine/leaderL1.mjs'
 import { floorToTick } from '../../engine/pricing.mjs'
+import { isSaneLossPct } from '../../engine/risk.mjs'
+import { DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITIONS, resolveActiveStrategies } from '../../engine/state.mjs'
 import { strategyRules } from '../../engine/strategyRules.mjs'
 import { oneShareBudget } from '../build-plan.mjs'
 import { DX_VARIANTS, loadEvents, near52Filter, peadSignals } from './dn6-leader-pead.mjs'
@@ -24,6 +27,12 @@ const MAX_POS = 3 // DW Q2 · DY Q1 기본 — L1 과 같은 크기
 const SIZE_PCT = 10 // AC 20% 이내
 const DX_TOP = 200 // dn6 near52Filter·dn5 simulate 'P' 의 종목군(시총 상위 200 · 원천이 export 하지 않는다)
 const CHANDELIER_K = 3 // 원천 dn5-swing.mjs:250 `p.hiClose - 3 * a`(export 하지 않는다)
+const EA_POOL = 100 // EA 규칙 1 — 시총 상위 100
+const EA_PICK = 5 // EA 규칙 3 — 패자 하위 5(정원 2 의 여유분)
+const EA_LOOKBACK = 5 // EA 규칙 2 — 5거래일 수익률(낙폭 순위)
+const EA_VOL_N = 20 // EA 규칙 4 — 실현변동성 창(일간 로그수익률 20개)
+const EA_VOL_WINDOW = 250 // EA 규칙 4 — 분위 창(J 미포함 직전 250거래일)
+const EA_LIMIT_DOWN = -0.29 // EA 규칙 3 — J 종가가 전일 대비 이 이하 = 하한가(체결 불가 자리)
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /** 종류 표(DY 규칙 A) — DX 수치는 DX_VARIANTS 에서 읽는다(⛔ 리터럴 사본 금지). */
@@ -31,6 +40,9 @@ const KINDS = Object.freeze({
   s2a: { vkey: S2A_KEY, rankKey: 's2aRank', top: 100, maxHold: 10, stopK: STOP_K }, // DN-5 S2a top·maxHold
   'dx-q1': { vkey: 'virtual-swing-dx-q1', rankKey: 'dxRank', top: DX_TOP, maxHold: DX_VARIANTS.Q1.maxHold, stopK: DX_VARIANTS.Q1.stopK },
   'dx-q2': { vkey: 'virtual-swing-dx-q2', rankKey: 'dxRank', top: DX_TOP, maxHold: DX_VARIANTS.Q2.maxHold, stopK: DX_VARIANTS.Q2.stopK },
+  // EA — top = 순위 상한(EA_PICK · matchesCandidate) · 종목군 크기는 EA_POOL · downtrend = 하락장 전용(매핑 3개 무접촉) · volGate = V1
+  'ea-v0': { vkey: 'virtual-swing-ea-v0', rankKey: 'eaRank', top: EA_PICK, maxHold: 5, stopK: STOP_K, downtrend: true, volGate: false },
+  'ea-v1': { vkey: 'virtual-swing-ea-v1', rankKey: 'eaRank', top: EA_PICK, maxHold: 5, stopK: STOP_K, downtrend: true, volGate: true },
 })
 export const SWING_KINDS = Object.freeze(Object.keys(KINDS))
 export const swingKey = (kind) => KINDS[kind]?.vkey ?? null
@@ -41,7 +53,7 @@ export const swingKey = (kind) => KINDS[kind]?.vkey ?? null
  */
 export function applySwing(S, kind = 's2a') {
   if (!Object.hasOwn(KINDS, kind)) throw new Error(`알 수 없는 가상 스윙 종류 ${JSON.stringify(kind)} — ${SWING_KINDS.join('·')} 만`)
-  const { vkey, rankKey, top: TOP, maxHold } = KINDS[kind]
+  const { vkey, rankKey, top: TOP, maxHold, downtrend = false } = KINDS[kind]
   const dk = S?.settings?.downtrend_strategy_keys
   if (!Array.isArray(dk) || dk.length !== 0) throw new Error(`downtrend_strategy_keys 가 [] 가 아니다 (${JSON.stringify(dk)}) — 하락장 전략과 섞지 않는다`)
   const l1 = S?.strategies?.[LEADER_L1_KEY]
@@ -52,15 +64,25 @@ export function applySwing(S, kind = 's2a') {
   if (S.strategies[vkey]) throw new Error(`${vkey} 행이 이미 있다 — 가상 키가 실제 전략과 겹친다`)
   const settings = structuredClone(S.settings)
   const strategies = structuredClone(S.strategies)
-  // DW 규칙 9 — L1 행 사본(일일 손실 한도 등 승계 · 한도 불변은 러너가 세 국면으로 잰다)
-  strategies[vkey] = { ...strategies[LEADER_L1_KEY], strategy_key: vkey, allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'], active: true, max_positions: MAX_POS, position_size_pct: SIZE_PCT }
-  // DW 규칙 10 — 매핑 끝에 붙인다(맨 뒤 흐름 = 기존 흐름 동작 0 변화 · DN-8 D7). 손상(배열 아님)은 고치지 않고 거부한다.
-  // DY 규칙 2 — 빈 매핑([])은 사용자가 그 국면 신규 진입을 멈춘 상태다(⑤ S6 규칙 10) → 가상 키가 되살리지 않게 거부한다.
-  for (const r of ['uptrend', 'sideways', 'correction']) {
-    const k = `${r}_strategy_keys`
-    if (!Array.isArray(settings[k])) throw new Error(`${k} 가 배열이 아니다 (${JSON.stringify(settings[k])})`)
-    if (settings[k].length === 0) throw new Error(`${k} 가 [] 다 — 멈춘 국면을 가상 키로 되살리지 않는다`)
-    settings[k] = [...settings[k], vkey]
+  if (downtrend) {
+    // EA 규칙 4·5 — 하락장 전용. 매핑 3개 무접촉 · 정원 = 운영 하락장 상수 · 비중 10%(× 2 = 운영 노출 상한 20%).
+    strategies[vkey] = { ...strategies[LEADER_L1_KEY], strategy_key: vkey, allowed_regimes: ['DOWNTREND'], active: true, max_positions: DOWNTREND_MAX_POSITIONS, position_size_pct: SIZE_PCT }
+    // DV 규칙 14 와 같은 근거 — 운영 computeDailyLossLimit 은 가상 키를 못 보고 하락장 폴백(−2)을 낸다. 행 값이 정상 범위이고 ≤ −2 일 때만
+    //   운영이 냈을 값과 같다 → 아니면 거부(⛔ 값을 고치지 않는다).
+    const loss = strategies[vkey].max_daily_loss_pct
+    if (!isSaneLossPct(loss) || loss > -2) throw new Error(`${vkey} max_daily_loss_pct=${JSON.stringify(loss)} — 정상 범위이고 ≤ −2 여야 한다(운영 한도와 같아지는 조건)`)
+    settings.downtrend_strategy_keys = [vkey]
+  } else {
+    // DW 규칙 9 — L1 행 사본(일일 손실 한도 등 승계 · 한도 불변은 러너가 세 국면으로 잰다)
+    strategies[vkey] = { ...strategies[LEADER_L1_KEY], strategy_key: vkey, allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'], active: true, max_positions: MAX_POS, position_size_pct: SIZE_PCT }
+    // DW 규칙 10 — 매핑 끝에 붙인다(맨 뒤 흐름 = 기존 흐름 동작 0 변화 · DN-8 D7). 손상(배열 아님)은 고치지 않고 거부한다.
+    // DY 규칙 2 — 빈 매핑([])은 사용자가 그 국면 신규 진입을 멈춘 상태다(⑤ S6 규칙 10) → 가상 키가 되살리지 않게 거부한다.
+    for (const r of ['uptrend', 'sideways', 'correction']) {
+      const k = `${r}_strategy_keys`
+      if (!Array.isArray(settings[k])) throw new Error(`${k} 가 배열이 아니다 (${JSON.stringify(settings[k])})`)
+      if (settings[k].length === 0) throw new Error(`${k} 가 [] 다 — 멈춘 국면을 가상 키로 되살리지 않는다`)
+      settings[k] = [...settings[k], vkey]
+    }
   }
   // DW 규칙 11 — 검사가 전부 끝난 뒤 1회 등록(실패 시 등록 0). fail-open 차단용(G-D13): rankKey 는 가상 흐름 입력만 갖는다 → 1단계 후보 배정 0.
   strategyRules[vkey] = {
@@ -76,7 +98,37 @@ export function applySwing(S, kind = 's2a') {
       return Number.isInteger(r) && r >= 1 && r <= TOP
     },
   }
-  return { ...S, settings, strategies, virtual: true, virtualSwing: kind, skey: vkey }
+  if (!downtrend) return { ...S, settings, strategies, virtual: true, virtualSwing: kind, skey: vkey }
+  // EA — 러너가 S.resolveActive·downtrendEligible 을 picksFor·시뮬레이터에 주입한다(DV 와 같은 경로 · 운영 허용 목록 무접촉)
+  return { ...S, settings, strategies, virtual: true, virtualSwing: kind, skey: vkey, resolveActive: downtrendResolver(vkey), downtrendEligible: [vkey] }
+}
+
+/**
+ * EA 가상 하락장 해석기 — 비-DOWNTREND 는 운영 결과 그대로 · DOWNTREND 는 운영 분기와 같은 순서로 매핑을 돌되 허용 목록 = [vkey]
+ * (virtual-downtrend.mjs 규칙 9 와 같은 모양 · 그쪽은 applyVirtual 안 클로저라 import 불가). 상한 = 운영 상수(리터럴 0).
+ */
+function downtrendResolver(vkey) {
+  return (regimeData, st, sg) => {
+    if (regimeData?.regime !== 'DOWNTREND') return resolveActiveStrategies(regimeData, st, sg)
+    const empty = (warnings) => ({ list: [], warnings, regimeMaxPositions: 0, regimeExposurePct: 0 })
+    const keys = st?.downtrend_strategy_keys
+    if (!Array.isArray(keys) || keys.length === 0 || !sg || typeof sg !== 'object') return empty([])
+    const list = []
+    const warnings = []
+    for (const key of new Set(keys)) {
+      if (key !== vkey) {
+        warnings.push(`${key} 는 가상 허용 목록 밖 — 제외`)
+        continue
+      }
+      const s = sg[key]
+      if (!s || typeof s !== 'object' || s.active === false || !Array.isArray(s.allowed_regimes) || !s.allowed_regimes.includes('DOWNTREND')) {
+        warnings.push(`${key} 행 없음·꺼짐·DOWNTREND 미허용 — 제외`)
+        continue
+      }
+      list.push({ strategy: s, key })
+    }
+    return list.length ? { list, warnings, regimeMaxPositions: DOWNTREND_MAX_POSITIONS, regimeExposurePct: DOWNTREND_EXPOSURE_PCT } : empty(warnings)
+  }
 }
 
 /**
@@ -150,16 +202,114 @@ export function s2aOps({ extDays, tradingDays, from, to }) {
     })
     if (rows.length) signals.set(E, rows)
   }
-  // DW 규칙 16 — 수정 봉 종가_t > SMA5_t (DN-5 S2 청산 · 봉 부족·결측은 false = 청산 신호 없음)
-  const aboveSma5 = (ticker, t) => {
+  const aboveSma5 = aboveSma5Of(series)
+  const eod = (p, t) => (aboveSma5(p.ticker, t) ? { exit: 'S2A_ABOVE_SMA5' } : {})
+  return { tag: 's2a', vkey: S2A_KEY, rankKey: 's2aRank', signals, aboveSma5, eod, plan: s2aPlan, universe: universe.size }
+}
+
+/** DW 규칙 16 — 수정 봉 종가_t > SMA5_t (DN-5 S2 청산 · 봉 부족·결측은 false = 청산 신호 없음 · S2a·EA 공용). */
+function aboveSma5Of(series) {
+  return (ticker, t) => {
     const s = series.get(ticker)
     const i = s?.at.get(t)
     if (i === undefined || i + 1 < 5) return false
     const m5 = sma(s.bars.slice(i - 4, i + 1).map((b) => b.close), 5)
     return fin(m5) && s.bars[i].close > m5
   }
-  const eod = (p, t) => (aboveSma5(p.ticker, t) ? { exit: 'S2A_ABOVE_SMA5' } : {})
-  return { tag: 's2a', vkey: S2A_KEY, rankKey: 's2aRank', signals, aboveSma5, eod, plan: s2aPlan, universe: universe.size }
+}
+
+/**
+ * KOSPI 일간 로그수익률 20개의 표본표준편차 — closes[i-20..i] 21개가 전부 양수일 때만(아니면 null · ⛔ 0 으로 메우지 않는다).
+ */
+function vol20At(closes, i) {
+  if (i < EA_VOL_N) return null
+  const r = []
+  for (let k = i - EA_VOL_N + 1; k <= i; k++) {
+    const a = closes[k - 1]
+    const b = closes[k]
+    if (!fin(a) || !fin(b) || a <= 0 || b <= 0) return null
+    r.push(Math.log(b / a))
+  }
+  const m = r.reduce((x, y) => x + y, 0) / r.length
+  const v = r.reduce((x, y) => x + (y - m) ** 2, 0) / (r.length - 1)
+  return Math.sqrt(v)
+}
+
+/**
+ * EA V1 관문(규칙 4) — vol20_J ≥ p67(J 이전 250거래일의 vol20) · p67 = 오름차순 정렬의 index floor((n−1)×2/3) · 창에 J 미포함(미래 0).
+ * 반환: true(열림) · false(닫힘) · null(창 부족·결측 = 그날 진입 0).
+ */
+export function eaVolGate(closes, i) {
+  const v = vol20At(closes, i)
+  if (v === null || i - EA_VOL_WINDOW < 0) return null
+  const w = []
+  for (let k = i - EA_VOL_WINDOW; k < i; k++) {
+    const x = vol20At(closes, k)
+    if (x === null) return null
+    w.push(x)
+  }
+  w.sort((a, b) => a - b)
+  return v >= w[Math.floor(((w.length - 1) * 2) / 3)]
+}
+
+/**
+ * EA 신호·청산 판정(규칙 1~4 · 7). idxBy = { KOSPI: Map<날짜, 지수 종가> } · kind = 'ea-v0'|'ea-v1'.
+ * 신호는 매 E 에 만들고(국면 무관) 진입 허용 국면(DOWNTREND)은 시뮬레이터가 해석기(applySwing 의 downtrendResolver)로 판정한다.
+ * 반환: { tag: 'ea', vkey, rankKey, signals: Map<E, row[]>(eaRank 순), aboveSma5, eod, plan, universe, stats }
+ */
+export function eaOps({ extDays, tradingDays, idxBy, from, to, kind }) {
+  const K = KINDS[kind]
+  if (!K?.downtrend) throw new Error(`EA 종류가 아니다 (${JSON.stringify(kind)})`)
+  const idx = [...(idxBy?.KOSPI ?? new Map())].filter(([, c]) => fin(c) && c > 0).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+  const idxDates = idx.map((x) => x[0])
+  const idxCloses = idx.map((x) => x[1])
+  const idxAt = new Map(idxDates.map((d, i) => [d, i]))
+  const { tops, universe, kept } = topsOf(extDays, tradingDays, from, to, EA_POOL)
+  const { series } = adjustedSeries(kept)
+  const signals = new Map()
+  const stats = { evalDays: 0, gateDays: 0, gateClosedDays: 0, windowShortDays: 0, noIndexDays: 0 }
+  for (const { E, J, top } of tops) {
+    stats.evalDays++
+    const iJ = idxAt.get(J)
+    if (iJ === undefined || iJ < EA_LOOKBACK) {
+      stats.noIndexDays++
+      continue
+    }
+    if (K.volGate) {
+      const g = eaVolGate(idxCloses, iJ)
+      if (g === null) {
+        stats.windowShortDays++
+        continue
+      }
+      if (!g) {
+        stats.gateClosedDays++
+        continue
+      }
+    }
+    stats.gateDays++
+    const J5 = idxDates[iJ - EA_LOOKBACK] // 5거래일 전(지수 거래일 축 · 시장 수익률은 같은 날 상수라 순위에 영향이 없어 빼지 않는다)
+    const rows = []
+    top.forEach(({ tk }, mi) => {
+      const s = series.get(tk)
+      const j = s?.at.get(J)
+      const j5 = s?.at.get(J5)
+      if (j === undefined || j5 === undefined || j < 1) return
+      const b = s.bars[j]
+      if (!(b.volume > 0)) return // J 거래정지
+      if (!fin(b.close) || !fin(s.bars[j - 1].close) || s.bars[j - 1].close <= 0 || b.close / s.bars[j - 1].close - 1 <= EA_LIMIT_DOWN) return // 하한가·결측
+      const c5 = s.bars[j5].close
+      if (!fin(c5) || c5 <= 0) return
+      const atr20Raw = atrRawAt(s, j)
+      if (atr20Raw === null) return
+      rows.push({ ticker: tk, name: s.name, market: s.market, r5: b.close / c5 - 1, mi, atr20Raw })
+    })
+    rows.sort((a, b) => a.r5 - b.r5 || a.mi - b.mi)
+    const picked = rows.slice(0, EA_PICK).map((r, i) => ({ ticker: r.ticker, name: r.name, market: r.market, indicators: { eaRank: i + 1, atr20Raw: r.atr20Raw } }))
+    if (picked.length) signals.set(E, picked)
+  }
+  const aboveSma5 = aboveSma5Of(series)
+  const eod = (p, t) => (aboveSma5(p.ticker, t) ? { exit: 'EA_ABOVE_SMA5' } : {})
+  return { tag: 'ea', vkey: K.vkey, rankKey: K.rankKey, signals, aboveSma5, eod, plan: s2aPlan, universe: universe.size, stats }
 }
 
 /**
