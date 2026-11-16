@@ -36463,6 +36463,159 @@ assert.equal((JSON.stringify(dx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
     }
   })
 
+  // ── 후보 EA — 하락장 × 고변동성 단기 역추세 가상 흐름 (분석 도구 · 스펙 docs/WORK-2026-11-16-ea-downtrend-vol-reversal-spec.md §7) ──
+  //    DW·DY 와 같은 자식·변조 사본 장치(dvMutant). 자식은 EA_ROOT(리포 file URL)·EA_VS·EA_RUN 만 받는다.
+  console.log('\n후보 EA — 하락장 × 고변동성 역추세 실험 (G-EA1)')
+  const EA_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EA_ROOT
+const { strategyRules } = await import(R + '/engine/strategyRules.mjs')
+const { DOWNTREND_MAX_POSITIONS, DOWNTREND_EXPOSURE_PCT, resolveActiveStrategies } = await import(R + '/engine/state.mjs')
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const k0 = Object.keys(strategyRules)
+const { applySwing, eaOps, eaVolGate, s2aPlan } = await import(process.env.EA_VS)
+const { simulate } = await import(R + '/scripts/analysis/dn-account-sim.mjs')
+const { summaryOf } = await import(process.env.EA_RUN)
+assert.deepEqual(Object.keys(strategyRules), k0, 'ⓑ import 만으로 strategyRules 가 바뀌었다')
+const VKEY = 'virtual-swing-ea-v1'
+const S = { source: 'seed', settings: { ...structuredClone(SETTINGS), uptrend_strategy_keys: ['turtle-20d-breakout', 'leader-52w-weekly'], downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false, patch: null }
+const snap = JSON.stringify(S)
+// ⓑ 거부는 등록 0 — 하락장 매핑이 비어 있지 않음 · L1 행 일일 손실 한도가 −2 보다 느슨함(운영 한도와 같아지지 않는다)
+assert.throws(() => applySwing({ ...S, settings: { ...S.settings, downtrend_strategy_keys: ['downtrend-rs-breakout'] } }, 'ea-v1'), /가 아니다/)
+const loose = structuredClone(S)
+loose.strategies['leader-52w-weekly'].max_daily_loss_pct = -1
+assert.throws(() => applySwing(loose, 'ea-v1'), /≤ −2/)
+assert.deepEqual(Object.keys(strategyRules), k0, 'ⓑ 거부된 호출이 등록했다')
+const sw = applySwing(S, 'ea-v1')
+assert.deepEqual(Object.keys(strategyRules), [...k0, VKEY], 'ⓑ 등록이 정확히 +1 이 아니다')
+assert.throws(() => applySwing(S, 'ea-v0'), /한 프로세스 한 종류/)
+assert.equal(JSON.stringify(S), snap, '원본 S 가 바뀌었다')
+const row = sw.strategies[VKEY]
+assert.deepEqual([row.allowed_regimes, row.active, row.max_positions, row.position_size_pct], [['DOWNTREND'], true, DOWNTREND_MAX_POSITIONS, 10])
+assert.deepEqual(sw.settings.downtrend_strategy_keys, [VKEY])
+for (const r of ['uptrend', 'sideways', 'correction']) assert.deepEqual(sw.settings[r + '_strategy_keys'], S.settings[r + '_strategy_keys'], 'ⓑ EA 가 ' + r + ' 매핑을 건드렸다')
+assert.deepEqual(sw.downtrendEligible, [VKEY])
+const rule = strategyRules[VKEY]
+assert.deepEqual([rule.maxHoldingDays, rule.entryCutoffHhmm, rule.lossReentryBlock, [...rule.requiredIndicators]], [5, null, false, ['eaRank']])
+assert.equal(rule.matchesCandidate({ indicators: { rsi2: 3, sma200: 100, prevClose: 110 } }), false, 'ⓑ 1단계 후보가 부합한다(fail-open)')
+for (const v of [0, 6, 1.5, '1', null]) assert.equal(rule.matchesCandidate({ indicators: { eaRank: v } }), false, 'eaRank=' + v)
+assert.equal(rule.matchesCandidate({ indicators: { eaRank: 5 } }), true)
+// ⓑ 해석기 — 비-하락장 = 운영 결과 그대로(EA 키 0) · 하락장 = [VKEY] · 상한 = 운영 상수
+for (const r of ['UPTREND', 'SIDEWAYS', 'CORRECTION']) {
+  const got = sw.resolveActive({ regime: r }, sw.settings, sw.strategies)
+  assert.deepStrictEqual(got, resolveActiveStrategies({ regime: r }, sw.settings, sw.strategies))
+  assert.ok(!got.list.some((x) => x.key === VKEY), 'ⓑ 비-하락장에 EA 가 활성이다(' + r + ')')
+}
+const dt = sw.resolveActive({ regime: 'DOWNTREND' }, sw.settings, sw.strategies)
+assert.deepEqual([dt.list.map((x) => x.key), dt.regimeMaxPositions, dt.regimeExposurePct], [[VKEY], DOWNTREND_MAX_POSITIONS, DOWNTREND_EXPOSURE_PCT])
+assert.deepEqual(resolveActiveStrategies({ regime: 'DOWNTREND' }, sw.settings, sw.strategies).list, [], '운영 해석기가 가상 키를 받았다(허용 목록 무접촉 위반)')
+// ⓐ 미래 0 — i 뒤 값을 바꿔도 관문 판정이 같다 · 창 부족 = null
+let seed = 7
+const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
+const cl = [1000]
+for (let i = 1; i < 520; i++) cl.push(cl[i - 1] * (1 + (rnd() - 0.5) * (i > 400 ? 0.16 : i >= 150 && i < 250 ? 0.06 : 0.02))) // 평온 · 150~249 고변동 · 401~ 고변동
+assert.equal(eaVolGate(cl, 260), null, 'ⓐ 창 부족인데 판정했다')
+let opened = 0
+for (let i = 271; i < 519; i += 3) {
+  const g = eaVolGate(cl, i)
+  assert.notEqual(g, null)
+  if (g) opened++
+  const alt = cl.slice(0, i + 1).concat(cl.slice(i + 1).map((c, k) => c * (k % 2 ? 1.3 : 0.7)))
+  assert.equal(eaVolGate(alt, i), g, 'ⓐ i 뒤 값이 판정을 바꿨다(미래 사용) i=' + i)
+}
+assert.ok(opened > 0 && opened < 83, 'ⓐ 관문이 늘 열리거나 늘 닫힌다(죽은 단언) ' + opened)
+assert.equal(eaVolGate(cl, 450), true, 'ⓐ 고변동성 구간에서 관문이 닫혔다')
+assert.equal(eaVolGate(cl, 300), false, 'ⓐ 평온 구간에서 관문이 열렸다')
+// ⓒ eaOps 신호 — 1~8 = J 하루 −3k% · 9 = 하한가(−30%) · 10 = J 거래정지 · 11 = J−5 봉 없음(늦게 상장) · 그 밖 = 평탄
+const N = 30
+const dates = Array.from({ length: N + 1 }, (_, i) => String(20200101 + i))
+const tk = (i) => String(100000 + i)
+const extDays = dates.slice(0, N).map((date) => ({ date, KOSPI: [], KOSDAQ: [] }))
+for (let k = 1; k <= 15; k++) {
+  let prev = null
+  for (let d = 0; d < N; d++) {
+    if (k === 11 && d < N - 4) continue
+    const drop = d === N - 1 ? (k <= 8 ? 0.03 * k : k === 9 ? 0.3 : k === 10 ? 0.15 : k === 11 ? 0.5 : 0) : 0
+    const raw = 10000 * (1 - drop)
+    const vol = k === 10 && d === N - 1 ? 0 : 1000
+    extDays[d].KOSPI.push([tk(k), '종목' + k, raw * 0.995, raw * 1.01, raw * 0.985, raw, vol, raw * vol, (1000 - k) * 1e9, 1e6, null, prev === null ? null : raw - prev])
+    prev = raw
+  }
+}
+const idxBy = { KOSPI: new Map(dates.slice(0, N).map((d, i) => [d, 2500 - i])) }
+const v0 = eaOps({ extDays, tradingDays: dates, idxBy, from: dates[1], to: dates[N], kind: 'ea-v0' })
+const sig = v0.signals.get(dates[N]) ?? []
+assert.deepEqual(sig.map((r) => r.ticker), [tk(8), tk(7), tk(6), tk(5), tk(4)], 'ⓒ 패자 하위 5 가 아니다(9 하한가 · 10 정지 · 11 J−5 없음 제외)')
+assert.deepEqual(sig.map((r) => r.indicators.eaRank), [1, 2, 3, 4, 5])
+assert.ok(sig.every((r) => Number.isFinite(r.indicators.atr20Raw) && r.indicators.atr20Raw > 0), 'ⓒ atr20Raw 결측')
+assert.equal(v0.tag, 'ea')
+assert.equal(v0.eod({ ticker: tk(1) }, dates[N - 1]).exit, undefined)
+const v1 = eaOps({ extDays, tradingDays: dates, idxBy, from: dates[1], to: dates[N], kind: 'ea-v1' })
+assert.equal(v1.signals.size, 0, 'ⓒ V1 이 창 부족(250일 미만)에서 신호를 냈다')
+assert.ok(v1.stats.windowShortDays > 0 && v1.stats.gateDays === 0)
+assert.throws(() => eaOps({ extDays, tradingDays: dates, idxBy, from: dates[1], to: dates[N], kind: 's2a' }), /EA 종류가 아니다/)
+// ⓑ 시뮬레이터 통합 — 45거래일 중 11~26번째만 하락장 · 매일 EA 신호 4개(평탄 시세) → 진입은 하락장 날만 · 동시 보유 ≤ 운영 상수 · 5거래일째 익일 시가 청산
+{
+  const days = []
+  for (let k = 0; days.length < 45; k++) {
+    const dt = new Date(Date.UTC(2024, 0, 2) + k * 86400000)
+    if (dt.getUTCDay() % 6 !== 0) days.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+  }
+  const DT = new Set(days.slice(10, 26))
+  const TK = ['300001', '300002', '300003', '300004']
+  const ser = () => ({ market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map(() => ({ open: 10000, high: 10050, low: 9990, close: 10000, volume: 1000 })) })
+  const signals = new Map(days.map((d) => [d, TK.map((t, i) => ({ ticker: t, name: 'E' + i, market: 'KOSPI', indicators: { eaRank: i + 1, atr20Raw: 100 } }))]))
+  const ops = { core: false, l1: false, dailyLoss: 'DT', de: false, baseEquity: 'cost', series: new Map(TK.map((t) => [t, ser()])), regimeAt: new Map(days.map((d) => [d, DT.has(d) ? 'DOWNTREND' : 'UPTREND'])), ordinal: new Map(days.map((d) => [d, 9])), snapshots: new Map(), basisEvents: new Map(), lossLimit: () => -2,
+    resolveActive: sw.resolveActive, downtrendEligible: sw.downtrendEligible, swing: { tag: 'ea', vkey: VKEY, rankKey: 'eaRank', signals, eod: () => ({}), plan: s2aPlan, universe: 4 } }
+  const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
+  const r = await simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops }, settings: sw.settings, strategies: sw.strategies, startEquity: 1e8 })
+  const ea = r.tradeList.filter((x) => x.key === VKEY)
+  assert.ok(ea.length >= 4, 'ⓑ 하락장 날 EA 진입이 없다(죽은 단언) ' + ea.length)
+  assert.ok(ea.every((x) => DT.has(x.day) && x.regime === 'DOWNTREND'), 'ⓑ 비-하락장 날 EA 진입')
+  assert.ok(ea.every((x) => x.why === 'MAX_HOLDING_DAYS' && days.indexOf(x.exitDay) - days.indexOf(x.day) === 5), 'ⓑ 5거래일째 익일 시가 청산이 아니다')
+  for (const d of days) {
+    const i = days.indexOf(d)
+    const n = ea.filter((x) => days.indexOf(x.day) <= i && i < days.indexOf(x.exitDay)).length
+    assert.ok(n <= DOWNTREND_MAX_POSITIONS, 'ⓑ ' + d + ' EA 동시 보유 ' + n + ' > 운영 하락장 상한')
+  }
+}
+// ⓓ 요약 — 집계 수치만(티커 0) · 기본 인자에 experiment 0
+const base = { runId: '20261116T000000Z-abcdef12-ab12', generatedAt: '2026-11-16T00:00:00.000Z', codeHash: 'c'.repeat(12), drift: { driftWarning: false, drift: { rollover: 'a', coreBlock: 'b', planDay: 'c' } }, period: ['2024-01-02', '2026-11-02'], dataRange: {}, startEquity: 1e8, envDailyLossPct: -5, settings: { source: 'seed', virtual: false, sha256: 'f'.repeat(64), values: {} }, l1Judge: null, runs: { 보수: { total: 0.1 }, 낙관: { total: 0.2 } } }
+assert.ok(!('experiment' in summaryOf(base)))
+const ea = summaryOf({ ...base, experiment: { regimeMode: 'default', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: {}, virtualSwing: 'ea-v1', skey: VKEY, ea: { 보수: { signals: 5, heldSkipped: 1, planned: 3, entered: 2, heldOther: 0, tickers: ['005930'] }, 낙관: { signals: 5, heldSkipped: 1, planned: 3, entered: 2, heldOther: 0 }, stats: { evalDays: 10, gateDays: 4, gateClosedDays: 6, windowShortDays: 0, noIndexDays: 0 } } } })
+assert.deepEqual([ea.experiment.virtualSwing, ea.experiment.ea.보수.entered, ea.experiment.ea.stats.gateDays], ['ea-v1', 2, 4])
+assert.ok(!('s2a' in ea.experiment) && !('dx' in ea.experiment), 'ⓓ EA 요약이 다른 흐름 키를 냈다')
+assert.equal((JSON.stringify(ea).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓓ experiment 에 티커가 샜다')
+`
+  const eaChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', EA_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EA_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env }, timeout: 120_000 })
+
+  check('G-EA1 ★★ EA 가상 흐름 · 하락장 전용 등록(매핑 3개 무접촉 · 운영 허용 목록 무접촉) · 해석기 상한 = 운영 상수 · 변동성 관문 미래 0 · 패자 신호(하한가·정지·결측 제외) · 요약 집계만 · 역주입(대조군 먼저)', () => {
+    const ok = eaChild({ EA_VS: dvUrl(...DW_VS_REL), EA_RUN: dvUrl(...DW_RUN_REL) })
+    assert.equal(ok.status, 0, `G-EA1 자식 실패:\n${ok.stderr.slice(-1500)}`)
+    const run = dvRead(...DW_RUN_REL)
+    assert.ok(run.includes("kind.startsWith('ea-') ? eaOps("), '러너가 EA 종류를 eaOps 로 보내지 않는다')
+    assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('virtual-swing'), 'GUI 백테스트 인자에 --virtual-swing 이 생겼다')
+    // ⓔ 역주입 — 대조군 exit 0 먼저 → ① 변동성 창이 i+1(미래)을 읽음 ② 하락장 상한 3 ③ 하한가 필터 제거 → 각각 exit ≠ 0
+    const dir = mkdtempSync(join(tmpdir(), 'ea-gate-'))
+    try {
+      const sub = (n) => {
+        const d = join(dir, n)
+        mkdirSync(d)
+        return d
+      }
+      const ctl = eaChild({ EA_VS: dvMutant(sub('ctl'), DW_VS_REL, 'S2A_KEY', 'S2A_KEY'), EA_RUN: dvUrl(...DW_RUN_REL) })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다 — 역주입 판정이 무의미하다:\n${ctl.stderr.slice(-1500)}`)
+      const g1 = dvMutant(sub('m1'), DW_VS_REL, '  for (let k = i - EA_VOL_N + 1; k <= i; k++) {\n', '  for (let k = i - EA_VOL_N + 2; k <= i + 1; k++) {\n')
+      assert.notEqual(eaChild({ EA_VS: g1, EA_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ①(변동성 창이 미래 봉을 읽음)을 못 잡았다')
+      const g2 = dvMutant(sub('m2'), DW_VS_REL, 'list.length ? { list, warnings, regimeMaxPositions: DOWNTREND_MAX_POSITIONS,', 'list.length ? { list, warnings, regimeMaxPositions: 3,')
+      assert.notEqual(eaChild({ EA_VS: g2, EA_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ②(하락장 상한 3)를 못 잡았다')
+      const g3 = dvMutant(sub('m3'), DW_VS_REL, ' || b.close / s.bars[j - 1].close - 1 <= EA_LIMIT_DOWN) return', ') return')
+      assert.notEqual(eaChild({ EA_VS: g3, EA_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ③(하한가 필터 제거)를 못 잡았다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   // ── 후보 DZ — 월간 보유 규칙 변형(--core-rule · 분석 도구 · 스펙 docs/archive/WORK-2026-11-16-core-holding-rules-spec.md §3) ──
   //    DV 와 같은 자식·변조 사본 장치(dvMutant). 합성 시계열(코어 5 · L1 1 · 45거래일)로 ⓐ1·ⓑ3·지표를 simulate 위에서 잰다.
   console.log('\n후보 DZ — 월간 보유 규칙 변형 (G-DZ1)')
