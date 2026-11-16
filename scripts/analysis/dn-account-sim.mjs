@@ -60,6 +60,7 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
  *   권리 이벤트(R10) → 09:00 예약 매도 → 시가 일일 손실 판정 → 09:03 계획(코어 → 단기 흐름 · 운영 함수) → 체결 → 장중 → 장중 일일 손실 판정 → 장후.
  *   ops = { core, l1, dailyLoss: 'DT'|'PRE_DT'|null, de, baseEquity: 'cost'|'mtm', series, regimeAt, ordinal, snapshots, l1Judgments, l1E, basisEvents, lossLimit }
  *   ops.swing(후보 DW·DY · 선택) = virtual-swing.mjs::s2aOps·dxOps 반환 — 세 번째 단기 흐름(가상 스윙 · { tag, vkey, rankKey, signals, plan, eod }). 없으면 아래 경로 무변화.
+ *   ops.coreRegimeFree·coreVolScale(후보 EB · 선택) — 하락장 날에도 월간 트랙(국면 배율 1 · 불변식 5 해제) · 코어 상한 × s(t). 없으면 아래 경로 무변화.
  */
 export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES, startEquity = START_EQUITY }) {
   const ops = mode.ops ?? null
@@ -89,6 +90,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     // 후보 DZ — 코어 공백(트립으로 코어를 판 날의 di → 다음 코어 매수 체결) · ⓐ1 재편입 대기(트립일). 출력은 ops.coreMetrics 일 때만.
     coreGapFrom: null,
     reentryGaps: [],
+    volScales: [], // 후보 EB — V3 재조정일 s(출력은 ops.coreVolScale 일 때만)
     coreReentryPending: null,
   }
   const lastClose = (p, di) => {
@@ -523,7 +525,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
   function buyGuard(what, isCore, regime) {
     if (X.day.tripped) fail(6, `${what} — 일일 손실 트립 뒤 매수`)
     if (isCore && X.day.coreSellsLeft > 0) fail(6, `${what} — 코어 매도 ${X.day.coreSellsLeft}건 미완 상태의 코어 매수`)
-    if (isCore && regime === 'DOWNTREND') fail(5, `${what} — 하락장 코어 매수`)
+    if (isCore && regime === 'DOWNTREND' && !ops.coreRegimeFree) fail(5, `${what} — 하락장 코어 매수`) // 후보 EB 만 해제
   }
 
   /** R4-5·R4-6 — 09:03 계획(운영 게이트 순서 · 운영 함수) + 체결(코어 매도 → 코어 매수 → 단기·L1). */
@@ -536,8 +538,10 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const resolved = (ops.resolveActive ?? resolveActiveStrategies)({ regime }, settings, strategies)
     const act = resolved.list
     const downtrendException = regime === 'DOWNTREND' && act.length > 0
-    if (!downtrendException && regime === 'DOWNTREND') return // build-plan :1440-1444
-    if (act.length === 0) return // :1449-1452
+    // 후보 EB(분석 전용 · 미지정 = 현행) — 하락장 날에도 월간 트랙만 돈다(단기 흐름은 act 가 비어 0 · 국면 상한 0 → satSlots 0)
+    const coreOnly = !!ops.coreRegimeFree && regime === 'DOWNTREND' && !downtrendException
+    if (!downtrendException && regime === 'DOWNTREND' && !coreOnly) return // build-plan :1440-1444
+    if (act.length === 0 && !coreOnly) return // :1449-1452
     const holdings = positions.filter((p) => p.qty > 0).map(holdingOf)
     const mtm = cash + positions.reduce((a, p) => a + p.qty * refClose(p, t, di), 0)
     const baseEquityKRW = ops.baseEquity === 'mtm' ? mtm : baseEquityOf(cash, holdings)
@@ -547,12 +551,20 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       corePct: pcts.corePct,
       satellitePct: pcts.satellitePct,
       unsetFallback: pcts.unsetFallback,
-      regimeMultiplier: regimeMultiplierFor(regime),
+      // 후보 EB 규칙 1 — 국면 무관 = 하락장 날 코어 상한에 국면 배율(0.5)을 걸지 않는다(그날 단기 몫은 국면 상한 0 이라 배율 무관)
+      regimeMultiplier: coreOnly ? 1 : regimeMultiplierFor(regime),
       regimeMaxPositions: resolved.regimeMaxPositions,
       coreMaxPositions: settings?.core_max_positions,
       regimeExposurePct: resolved.regimeExposurePct,
       coreReservedByHoldings: Math.round(positions.reduce((a, p) => a + (p.bucket === 'core' ? p.qty * refClose(p, t, di) : 0), 0)),
     })
+    // 후보 EB 규칙 3(V3) — 코어 상한 × s(재조정일 · 순수 함수 · 미지정 = 1). 새 진입 상한은 같은 산식(상한 − 예약)으로 다시 낸다.
+    const volS = ops.coreVolScale ? ops.coreVolScale(t) : 1
+    if (volS !== 1) {
+      if (!(volS > 0 && volS <= 1)) fail(5, `${t} 코어 변동성 배율 ${volS} — (0, 1] 밖`)
+      cp.coreExposureCapKRW = Math.floor(cp.coreExposureCapKRW * volS)
+      cp.coreNewEntryCapKRW = cp.coreCycleSkipped ? 0 : Math.max(0, cp.coreExposureCapKRW - cp.coreReservedByHoldings)
+    }
     const { satSlots } = freeSlots({ regimeMaxPositions: cp.regimeMaxPositions, coreMaxPositions: cp.coreMaxPositions, holdings })
     if (!(satSlots > 0) && !(cp.coreBudgetKRW > 0)) return // :1572-1575
     // 월간 트랙 — 그 달 1~5번째 거래일 · 스냅샷 미소비 · 하락장 예외일은 들어가지 않는다(:1486-1488)
@@ -566,6 +578,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         X.snapshotFailed.add(month)
         snap = null
       }
+      if (snap && ops.coreVolScale) X.volScales.push(volS) // 후보 EB — 재조정일 s 기록(출력만)
     }
     if (!(satSlots > 0) && !snap) return // :1597-1600
     const held = new Set(holdings.map((h) => h.ticker))
@@ -863,6 +876,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       skippedCash: X.skipped,
       corpActions: X.corpActions,
       ...(ops.swing ? { [ops.swing.tag]: X.swing } : {}),
+      // 후보 EB — V3 재조정일 s 분포(미지정이면 키 없음)
+      ...(ops.coreVolScale ? { volScale: volScaleStats(X.volScales) } : {}),
       // 후보 DZ — --core-rule 실행만(미지정이면 키 자체가 없다 = 상세 출력 불변)
       ...(ops.coreMetrics
         ? {
@@ -877,6 +892,12 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         : {}),
     }
   }
+}
+
+/** 후보 EB — 재조정일 s 분포 { n, min, median, max } (빈 배열 = n 0 · 나머지 null). */
+function volScaleStats(xs) {
+  const v = [...xs].sort((a, b) => a - b)
+  return { n: v.length, min: v[0] ?? null, median: v.length ? v[Math.floor(v.length / 2)] : null, max: v.at(-1) ?? null }
 }
 
 /** 후보 DZ ⓐ1 — 재편입 날인가: 대기 중(트립일) · 트립 다음 거래일 이후 · 하락장 아님(불변식 5 · DN-3 하락장 코어 매수 0). 순수. */
