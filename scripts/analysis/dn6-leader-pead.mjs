@@ -8,6 +8,8 @@
  *         # 호출 0 · 세 기간 × 4변형 × 비용 2 → <backtest-data>/dn6-leader-pead.json
  *     node --max-old-space-size=8192 scripts/analysis/dn6-leader-pead.mjs --master <kospi_code.mst> --unseal --only L1,P2
  *         # D6-3 봉인 2011~15 · 사용자가 고른 PASS 변형 ≤ 2 · 단 1회(dn6-seal.json 이 있으면 거부)
+ *     node --max-old-space-size=8192 scripts/analysis/dn6-leader-pead.mjs --dx [--master <경로>]
+ *         # 후보 DX(docs/WORK-2026-11-15-pead-52w-swing-spec.md) · 호출 0 · p2024 판정 + 참고 3기간(원천 있을 때만) · P1·P2·Q1·Q2 → <backtest-data>/dx-pead52.json
  *     node scripts/analysis/dn6-leader-pead.mjs --selftest   # 합성 데이터 규칙 점검(호출 0 · 결과 열람 전)
  *
  * 체결·손절·하루 순서·종목군은 DN-5 `simulate` 그대로(공유 함수 · 사본 금지) — 여기서는 `LEAD_ON`(§4.1)과 P 신호(§4.2)만 만든다.
@@ -151,6 +153,59 @@ function peadStatsIn(st, P) {
   return { signalsInPeriod: n }
 }
 
+// ── DX — 52주 고가 근접 필터 (스펙 docs/WORK-2026-11-15-pead-52w-swing-spec.md · 사전 고정) ──
+
+/** §3-1 판정 구간 — 예열은 p2023 과 같은 loadFrom. ⛔ PERIODS 에 넣지 마라(기본 실행 불변). */
+export const DX_PERIOD = Object.freeze({ tag: 'p2024', loadFrom: '20221101', from: '20240102', to: null })
+/** §3-2 — ⛔ VARIANTS 에 넣지 마라(기본 실행 목록이 바뀐다). 짝 대조군 = DX_PAIR. */
+export const DX_VARIANTS = Object.freeze({ Q1: { ...VARIANTS.P1, near52: true }, Q2: { ...VARIANTS.P2, near52: true } })
+const DX_PAIR = Object.freeze({ Q1: 'P1', Q2: 'P2' })
+/** §3-3·§3-4 — 252봉 · 종목군 안 근접도 상위 30%(George & Hwang 2004 분류 · Q1 확정). */
+export const NEAR52 = Object.freeze({ bars: 252, topFrac: 0.3 })
+
+/**
+ * 신호 `Map<t, ticker[]>` → `{ signals: 새 Map, N: Map<t, 순위 대상 수> }`(원본 불변).
+ * t 마다 종목군(시총 상위 200) 중 t 를 끝으로 하는 봉이 정확히 252개인 종목의 ratio = 종가(t) ÷ 그 252봉 최고 종가
+ * (S3c·L1 과 같은 식 · t 포함 · t+1 이후 봉 0 = 미래 정보 0). 컷 = 내림차순 ceil(0.3N) 번째 · 경계 동률 전부 포함.
+ */
+export function near52Filter(d, signals, cfg = NEAR52) {
+  const { series, byDay } = d
+  const out = new Map()
+  const N = new Map()
+  for (const [t, tks] of signals) {
+    const ratio = new Map()
+    const day = byDay.get(t)
+    for (const { tk } of day ? topByMcap(day, ['KOSPI', 'KOSDAQ'], 200) : []) {
+      const s = series.get(tk)
+      const i = s?.at.get(t)
+      if (i === undefined || i < cfg.bars - 1) continue // 252봉 미만 = 순위 대상 아님
+      const h = s.bars.slice(i - cfg.bars + 1, i + 1)
+      const mx = Math.max(...h.map((b) => b.close))
+      if (h.every((b) => fin(b.close)) && mx > 0) ratio.set(tk, h.at(-1).close / mx)
+    }
+    const rs = [...ratio.values()].sort((a, b) => b - a)
+    N.set(t, rs.length)
+    if (!rs.length) continue // N = 0 → 그날 신호 0
+    const cut = rs[Math.ceil(rs.length * cfg.topFrac) - 1]
+    // ratio 없는 신호(종목군 밖·252봉 미만)는 undefined >= cut = false 로 탈락 · 티커 순 절단 없음
+    const keep = tks.filter((tk) => ratio.get(tk) >= cut)
+    if (keep.length) out.set(t, keep)
+  }
+  return { signals: out, N }
+}
+
+/** run 의 변형별 신호 선택 — near52 변형(Q*)만 필터본 · P1·P2 대조군은 원본(대조군 비오염 · selftest 가 잠근다). */
+export const signalsFor = (V, ext) => (V.kind === 'P' ? { signals: V.near52 ? ext.near : ext.signals } : { leadOn: ext.leadOn })
+
+/** §4 — ② n ≥ 30 먼저(미만 = INSUFFICIENT) · ①③ 모두 = HYPOTHESIS · 그 밖 NOT_REPRODUCED. */
+export function dxVerdict(q, ctrl) {
+  if (!(q?.trades?.n >= 30)) return 'INSUFFICIENT'
+  return q.trades.mean > 0 && q.total > ctrl.total && q.mdd >= ctrl.mdd ? 'HYPOTHESIS' : 'NOT_REPRODUCED'
+}
+
+/** §3-7 — --dx 는 --unseal·--only 와 함께 쓰지 않는다(exit 2). */
+export const dxArgRejected = (argv) => argv.includes('--dx') && (argv.includes('--unseal') || argv.includes('--only'))
+
 // ── DART 원천(월별 파일) ────────────────────────────────────────────────────
 
 const monthsBetween = (from, to) => {
@@ -169,11 +224,16 @@ const todayKst = () => {
   return `${p.y}${String(p.m).padStart(2, '0')}${String(p.d).padStart(2, '0')}`
 }
 
+/** 없는 DART 월(YYYYMM) 목록 — DX 참고 기간의 실행 여부 판정(Q3)과 loadEvents 가 같이 쓴다. */
+export const missingMonths = (fromYmd, toYmd, dir = DART_DIR) =>
+  monthsBetween(fromYmd.slice(0, 6), toYmd.slice(0, 6)).filter((ym) => !existsSync(join(dir, `${ym}.json`)))
+
 /** 이벤트 판독 — 필요한 달이 하나라도 없으면 던진다(부분 원천으로 판정하지 않는다). */
 export function loadEvents(fromYmd, toYmd, dir = DART_DIR) {
   const need = monthsBetween(fromYmd.slice(0, 6), toYmd.slice(0, 6))
-  const missing = need.filter((ym) => !existsSync(join(dir, `${ym}.json`)))
-  if (missing.length) throw new Error(`DART 월별 파일 없음 ${missing.length}개(${missing.slice(0, 3).join(',')}…) — --collect-dart 를 먼저 돈다`)
+  const missing = missingMonths(fromYmd, toYmd, dir)
+  // 빠진 달을 전부 적는다 — 어느 달을 복사·수집해야 하는지가 이 메시지의 용도다(DX Q2)
+  if (missing.length) throw new Error(`DART 월별 파일 없음 ${missing.length}개(${missing.join(',')}) — mini_pc 의 dart/I002/ 를 복사하거나 --collect-dart 를 먼저 돈다`)
   const rows = []
   const partial = []
   for (const ym of need) {
@@ -259,6 +319,12 @@ function corr(a, b) {
 }
 
 async function run(argv) {
+  if (dxArgRejected(argv)) { process.stderr.write('--dx 는 --unseal·--only 와 함께 쓰지 않는다(스펙 DX §3-7)\n'); return 2 }
+  const dx = argv.includes('--dx')
+  // DX 분해(2026-11-15 사용자 "2번" — 구간별 손실 원인) · --dx 전용 · 산출 dx-breakdown.json 만 추가(dx-pead52.json 내용 불변)
+  const breakdown = argv.includes('--breakdown')
+  if (breakdown && !dx) { process.stderr.write('--breakdown 은 --dx 와 함께만 쓴다\n'); return 2 }
+  const bd = breakdown ? { generatedAt: null, note: '진입일 기준 집계 · 비용 0.35 · 손익 = 거래별 원화(ret × 매수원가) · 투자 자문 아님', periods: {} } : null
   const mi = argv.indexOf('--master')
   // 생략 시 core-monthly 가 매월 받아 두는 마스터 zip(읽기만 · 쓰지 않는다)
   const masterPath = mi >= 0 && argv[mi + 1] && !argv[mi + 1].startsWith('--') ? argv[mi + 1] : cachePath('master', 'kospi_code.mst.zip')
@@ -268,11 +334,13 @@ async function run(argv) {
   const only = oi >= 0 ? String(argv[oi + 1] ?? '').split(',').filter(Boolean) : null
   if (only && (only.length < 1 || only.length > 2 || !only.every((id) => Object.hasOwn(VARIANTS, id)))) throw new Error('--only 는 L1·L2·P1·P2 중 1~2개')
   if (unseal && !only) throw new Error('--unseal 은 --only(사용자가 고른 PASS 변형 ≤ 2)와 함께만 돈다(§5)')
-  const outFile = join(BT_DIR, unseal ? 'dn6-seal.json' : 'dn6-leader-pead.json')
+  // DX 는 별도 산출(⛔ dn6-leader-pead.json 덮어쓰기 금지) · 판정 구간 p2024 를 맨 앞에 둬 원천 결측이면 참고 기간 전에 멈춘다
+  const outFile = join(BT_DIR, dx ? 'dx-pead52.json' : unseal ? 'dn6-seal.json' : 'dn6-leader-pead.json')
   if (unseal && existsSync(outFile)) throw new Error(`봉인은 단 1회다 — ${outFile} 가 이미 있다(§5 · 지우고 다시 돌리지 마라)`)
-  const periods = unseal ? [SEAL] : PERIODS
+  const periods = dx ? [DX_PERIOD, ...PERIODS] : unseal ? [SEAL] : PERIODS
   for (const P of periods) if (!unseal && P.from < '20160101') throw new Error(`${P.tag}: 2016 이전 평가는 --unseal 전용`)
-  const ids = only ?? Object.keys(VARIANTS)
+  const ids = dx ? ['P1', 'P2', 'Q1', 'Q2'] : only ?? Object.keys(VARIANTS)
+  const variantOf = (id) => VARIANTS[id] ?? DX_VARIANTS[id]
 
   await selftest()
   const sectors = await loadSectors(masterPath)
@@ -286,11 +354,14 @@ async function run(argv) {
   const bFile = [join(BT_DIR, 'dn-account.json'), cachePath('l-backtest', 'dn-account.json')].find((f) => existsSync(f))
   const B = bFile ? JSON.parse(readFileSync(bFile, 'utf8')).runs : B_FIXED
   console.log(`[기준선 B] ${bFile ?? '내장값 B_FIXED(DN-0a 2026-11-04T03:05:08Z)'} · ${PERIODS.map((P) => `${P.tag} ${pc(B[`${P.tag}|보수|0.35`]?.total)}`).join(' · ')} (DN-5 기록: −16.44% · −40.45% · −27.30%)`)
-  const out = { generatedAt: null, spec: 'DN-6 사전 고정 2557d3d·51b26a2', unseal, runs: {}, lead: {}, pead: {} }
-  const needP = ids.some((id) => VARIANTS[id].kind === 'P')
-  const needL = ids.some((id) => VARIANTS[id].lead)
+  const out = { generatedAt: null, spec: dx ? 'DX 사전 고정 7692963' : 'DN-6 사전 고정 2557d3d·51b26a2', unseal, runs: {}, lead: {}, pead: {} }
+  if (dx) out.compare = {} // 기본 모드 산출 키는 그대로 둔다(§5 parity)
+  const needP = ids.some((id) => variantOf(id).kind === 'P')
+  const needL = ids.some((id) => variantOf(id).lead)
   for (const P of periods) {
+    const ref = dx && P !== DX_PERIOD // DX 참고 기간 — 원천이 있을 때만 · 판정 없음(Q3)
     const d = loadExt(P)
+    if (!d.tradingDays.length && ref) { console.log(`[DX 참고 ${P.tag}] 일봉 원천 없음 — 건너뜀(판정 아님)`); continue }
     if (!d.tradingDays.length) throw new Error(`${P.tag}: 일봉 원천이 비었다(봉인이면 2010~2014 --ext 백필이 선행)`)
     const lastDay = d.tradingDays.at(-1)
     const inP = (t) => t >= P.from && (!P.to || t <= P.to)
@@ -304,19 +375,40 @@ async function run(argv) {
     }
     if (needP) {
       const fromM = new Date(Date.UTC(+P.from.slice(0, 4), +P.from.slice(4, 6) - 2, 1)).toISOString().slice(0, 10).replaceAll('-', '')
+      const miss = ref ? missingMonths(fromM, P.to ?? lastDay) : []
+      if (miss.length) { console.log(`[DX 참고 ${P.tag}] DART 월 ${miss.length}개 없음(${miss.join(',')}) — 건너뜀(판정 아님)`); continue }
+      // 판정 구간·기본 모드는 결측이면 여기서 던진다(빠진 달 전부 표기 · exit 1 · 건너뛰고 진행하지 않는다)
       const ev = loadEvents(fromM, P.to ?? lastDay)
       const { signals, stats } = peadSignals(d, ev.events)
       const { byDay, ...rest } = stats
       out.pead[P.tag] = { ...rest, ...peadStatsIn(stats, P), excluded: ev.excluded, noCode: ev.noCode, months: ev.months, partialMonths: ev.partial }
       ext.signals = signals
       console.log(`[P ${P.tag}] 이벤트 ${rest.events} · 시세 없음 ${rest.noSeries} · EAR 통과 ${rest.earPass} · 거래량 통과 ${rest.volPass} · 기간 안 신호 ${out.pead[P.tag].signalsInPeriod}${ev.partial.length ? ` · 진행 중 달 ${ev.partial.join(',')}` : ''}`)
+      if (dx) {
+        const nf = near52Filter(d, signals)
+        ext.near = nf.signals
+        const days = [...signals.keys()].filter(inP)
+        const sum = (f) => days.reduce((a, t) => a + f(t), 0)
+        out.pead[P.tag].near52 = { signalsBefore: sum((t) => signals.get(t).length), signalsAfter: sum((t) => nf.signals.get(t)?.length ?? 0), avgN: days.length ? sum((t) => nf.N.get(t)) / days.length : null }
+        console.log(`[DX 근접 ${P.tag}] 기간 안 신호 ${out.pead[P.tag].near52.signalsBefore} → ${out.pead[P.tag].near52.signalsAfter} · 신호일 평균 순위 대상 ${out.pead[P.tag].near52.avgN?.toFixed(1)}`)
+      }
     }
-    const c2 = simulateC2(d, P, { n: 30, mode: 'full' }, 0.0035).curve
+    const c2r = simulateC2(d, P, { n: 30, mode: 'full' }, 0.0035)
+    const c2 = c2r.curve
+    if (dx) {
+      // ④ 병기만(판정 축 아님) — KOSPI 는 기간 첫·끝 거래일 지수 종가 단순 보유(배당 제외)
+      const k = d.idx.KOSPI
+      const [i0, i1] = [d.tradingDays.findIndex(inP), d.tradingDays.findLastIndex(inP)]
+      const kTot = i0 >= 0 && fin(k[i0]?.close) && fin(k[i1]?.close) && k[i0].close > 0 ? k[i1].close / k[i0].close - 1 : null
+      out.compare[P.tag] = { c2: { total: c2r.total, mdd: c2r.mdd }, kospiBuyHold: { total: kTot, note: '지수 종가 단순 보유 · 배당 제외 · 기준 = 기간 첫 거래일 종가(C2 의 kospi 는 직전 거래일 종가 기준이라 하루 다르다)' } }
+      console.log(`[DX 대조 ${P.tag}] C2 총 ${pc(c2r.total)} · MDD ${pc(c2r.mdd)} · KOSPI 보유 ${pc(kTot)}(배당 제외) — 병기만`)
+    }
     for (const id of ids) {
-      const V = VARIANTS[id]
-      const e = V.kind === 'P' ? { signals: ext.signals } : { leadOn: ext.leadOn }
+      const V = variantOf(id)
+      const e = signalsFor(V, ext)
       for (const cost of [0.0025, 0.0035]) {
-        const { curve, ...r } = simulate(d, P, V, cost, sectors, e)
+        const { curve, list, open, ...r } = simulate(d, P, V, cost, sectors, bd && cost === 0.0035 ? { ...e, tradeList: true } : e)
+        if (list) (bd.periods[P.tag] ??= { kospiByYear: kospiByYear(d, inP) })[id] = breakdownOf(list, open, curve)
         if (cost === 0.0035) r.corrC2 = corr(curve, c2)
         const k = `${P.tag}|${id}|${(cost * 100).toFixed(2)}`
         out.runs[k] = r
@@ -326,7 +418,9 @@ async function run(argv) {
     }
   }
   out.verdict = {}
-  for (const id of ids) {
+  // DX — p2024 · 비용 0.35 만 판정(참고 기간은 수치만)
+  if (dx) for (const id of Object.keys(DX_VARIANTS)) out.verdict[id] = dxVerdict(out.runs[`${DX_PERIOD.tag}|${id}|0.35`], out.runs[`${DX_PERIOD.tag}|${DX_PAIR[id]}|0.35`])
+  else for (const id of ids) {
     const cells = periods.map((P) => ({ v: out.runs[`${P.tag}|${id}|0.35`], b: B[`${P.tag}|보수|0.35`] }))
     out.verdict[id] = cells.some((c) => !c.b) ? 'NO_BASELINE'
       : cells.every((c) => c.v.cagr > 0 && c.v.total > c.b.total && c.v.mdd >= c.b.mdd && c.v.trades.n >= 100) ? 'PASS' : 'NOT_REPRODUCED'
@@ -334,8 +428,67 @@ async function run(argv) {
   out.generatedAt = new Date().toISOString()
   writeFileSync(outFile + '.tmp', JSON.stringify(out, null, 2))
   renameSync(outFile + '.tmp', outFile)
+  if (bd) {
+    bd.generatedAt = out.generatedAt
+    const bf = join(BT_DIR, 'dx-breakdown.json')
+    writeFileSync(bf + '.tmp', JSON.stringify(bd, null, 2))
+    renameSync(bf + '.tmp', bf)
+    console.log('[DX 분해] →', bf)
+  }
   console.log('\n[판정]', JSON.stringify(out.verdict), '→', outFile)
   return 0
+}
+
+// ── DX 분해 (--breakdown · 집계만 · 판정 없음) ───────────────────────────────
+
+const statOf = (xs) => {
+  const n = xs.length
+  return { n, win: n ? xs.filter((x) => x.ret > 0).length / n : null, mean: n ? xs.reduce((a, x) => a + x.ret, 0) / n : null, pnl: Math.round(xs.reduce((a, x) => a + x.ret * x.basis, 0)), avgDays: n ? xs.reduce((a, x) => a + x.days, 0) / n : null }
+}
+const groupBy = (xs, f) => {
+  const m = {}
+  for (const x of xs) (m[f(x)] ??= []).push(x)
+  return Object.fromEntries(Object.entries(m).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, statOf(v)]))
+}
+/** 거래 목록 → 진입 연도·진입 국면·청산 사유·연도×국면 집계 + 연도별 계좌 수익률 + 손실 집중도. */
+export function breakdownOf(list, open, curve) {
+  const yearRet = {}
+  let prev = null
+  for (const c of curve) {
+    const y = c.t.slice(0, 4)
+    if (!yearRet[y]) yearRet[y] = { start: prev ?? c.eq, end: c.eq }
+    yearRet[y].end = c.eq
+    prev = c.eq
+  }
+  const sorted = [...list].sort((a, b) => a.ret * a.basis - b.ret * b.basis)
+  const loss = list.filter((x) => x.ret < 0).reduce((a, x) => a + x.ret * x.basis, 0)
+  const worst5 = sorted.slice(0, 5)
+  return {
+    all: statOf(list),
+    byYear: groupBy(list, (x) => x.entry.slice(0, 4)),
+    byRegime: groupBy(list, (x) => x.regime ?? 'null'),
+    byReason: groupBy(list, (x) => x.reason),
+    byYearRegime: groupBy(list, (x) => `${x.entry.slice(0, 4)}|${x.regime ?? 'null'}`),
+    equityByYear: Object.fromEntries(Object.entries(yearRet).map(([y, v]) => [y, v.end / v.start - 1])),
+    worst5: worst5.map((x) => ({ tk: x.tk, entry: x.entry, exit: x.exit, regime: x.regime, reason: x.reason, ret: x.ret, pnl: Math.round(x.ret * x.basis) })),
+    worst5ShareOfLoss: loss < 0 ? worst5.reduce((a, x) => a + Math.min(0, x.ret * x.basis), 0) / loss : null,
+    openAtEnd: open.length,
+  }
+}
+/** 지수 종가 연도별 수익률(그 해 기간 안 첫 거래일 직전 종가 → 마지막 거래일 종가 · 배당 제외). */
+export function kospiByYear(d, inP) {
+  const out = {}
+  let prev = null
+  d.tradingDays.forEach((t, i) => {
+    const c = d.idx.KOSPI[i]?.close
+    if (inP(t) && fin(c)) {
+      const y = t.slice(0, 4)
+      if (!out[y]) out[y] = { start: prev ?? c, end: c }
+      out[y].end = c
+    }
+    if (fin(c)) prev = c
+  })
+  return Object.fromEntries(Object.entries(out).map(([y, v]) => [y, v.end / v.start - 1]))
 }
 
 // ── selftest (합성 데이터 · 호출 0) ─────────────────────────────────────────
@@ -449,7 +602,82 @@ export async function selftest() {
   assert.throws(() => loadEvents('20160101', '20160201', join(BT_DIR, '__dn6_none__')), /DART 월별 파일 없음/)
   assert.deepEqual(monthsBetween('201511', '201602'), ['201511', '201512', '201601', '201602'])
   assert.equal(monthEnd('202402'), '20240229')
-  console.log('[selftest] LEAD_ON 중앙값·예열 · P 신호(EAR·지수 차감·거래량·휴장일·d+1) · simulate 배선(t+1 시가·40일 보유·LEAD_ON 게이트) · 월 범위 통과')
+  // 결측 메시지는 빠진 달을 전부 적는다(DX Q2)
+  assert.throws(() => loadEvents('20160101', '20160501', join(BT_DIR, '__dn6_none__')), /5개\(201601,201602,201603,201604,201605\)/)
+  assert.deepEqual(missingMonths('20160101', '20160201', join(BT_DIR, '__dn6_none__')), ['201601', '201602'])
+
+  // DX 근접 필터 — 순위 대상 10종목(252봉) · 컷 = ceil(0.3×10)=3 번째 · 경계 동률 포함 · 251봉 탈락 · 252봉 밖 고점 무시 · 미래 봉 무관
+  const NX = 300
+  const ti = 280 // 신호일 인덱스(t+1 존재)
+  const near = (last, { start = ti - 251, oldPeak = false } = {}) => ({
+    closes: Array(NX).fill(0).map((_, i) => (i < start ? (oldPeak && i === start - 1 ? 50_000 : (oldPeak ? 10_000 : NaN)) : i === ti ? last : 10_000)),
+  })
+  const ratios = { A: 1, B: 0.99, C: 0.98, D: 0.98, E: 0.9, F: 0.8, G: 0.8, H: 0.7, I: 0.6, J: 0.5 }
+  const stocks = Object.fromEntries(Object.entries(ratios).map(([k, r], j) => [`20000${j}`, near(10_000 * r, { oldPeak: k === 'A' })]))
+  stocks['300000'] = near(10_000, { start: ti - 250 }) // 251봉 — ratio 1 이지만 순위 대상 아님·탈락
+  const tkOf = (k) => `20000${Object.keys(ratios).indexOf(k)}`
+  const dx0 = synth(NX, stocks)
+  const XT = dx0.tradingDays
+  const sigX = new Map([[XT[ti], [tkOf('B'), tkOf('C'), tkOf('D'), tkOf('E'), '300000']], [XT[10], [tkOf('A')]]])
+  const before = structuredClone(sigX)
+  const nf = near52Filter(dx0, sigX)
+  assert.deepEqual([...nf.signals], [[XT[ti], [tkOf('B'), tkOf('C'), tkOf('D')]]]) // D 는 C 와 동률(경계)이라 포함 · XT[10] 은 N=0 → 0
+  assert.equal(nf.N.get(XT[ti]), 10) // 251봉 종목 제외 · A 는 252봉 밖 50,000 고점을 보지 않아 ratio 1
+  assert.equal(nf.N.get(XT[10]), 0)
+  assert.deepEqual(sigX, before) // 원본 불변
+  // 미래 봉 — t+1 이후 종가를 바꿔도 결과 불변(B 의 t+1 을 50,000 으로)
+  const fut = structuredClone(stocks)
+  fut[tkOf('B')].closes[ti + 1] = 50_000
+  fut[tkOf('E')].closes[ti + 1] = 1
+  assert.deepEqual([...near52Filter(synth(NX, fut), sigX).signals], [...nf.signals])
+  // 동률 없는 컷 — C 를 0.985 로 올리면 D(0.98)는 3번째 밖
+  const st2 = structuredClone(stocks)
+  st2[tkOf('C')].closes[ti] = 9_850
+  assert.deepEqual(near52Filter(synth(NX, st2), sigX).signals.get(XT[ti]), [tkOf('B'), tkOf('C')])
+  // 30% 값 자체 — N=10 은 0.21~0.30 이 모두 k=3 이라 못 가른다 · N=20 은 0.25→5 · 0.3→6 (기본 cfg 경로)
+  {
+    const r20 = Array.from({ length: 20 }, (_, j) => 1 - j * 0.01)
+    const s20 = Object.fromEntries(r20.map((r, j) => [`4000${String(j).padStart(2, '0')}`, near(10_000 * r)]))
+    const d20 = synth(NX, s20)
+    const all = Object.keys(s20)
+    assert.deepEqual(near52Filter(d20, new Map([[d20.tradingDays[ti], all]])).signals.get(d20.tradingDays[ti]), all.slice(0, 6))
+  }
+  // 대조군 비오염 — P1·P2 는 원본 · Q1·Q2 는 필터본 · L 은 leadOn
+  {
+    const ext = { signals: new Map(), near: new Map(), leadOn: new Map() }
+    assert.ok(signalsFor(VARIANTS.P1, ext).signals === ext.signals && signalsFor(VARIANTS.P2, ext).signals === ext.signals)
+    assert.ok(signalsFor(DX_VARIANTS.Q1, ext).signals === ext.near && signalsFor(DX_VARIANTS.Q2, ext).signals === ext.near)
+    assert.ok(signalsFor(VARIANTS.L1, ext).leadOn === ext.leadOn && !('signals' in signalsFor(VARIANTS.L1, ext)))
+  }
+  // near52 플래그는 simulate 가 보지 않는다 — 필터는 signals 로만 들어간다(near52 없는 P1·P2 는 필터 미적용)
+  assert.deepEqual({ ...DX_VARIANTS.Q1, near52: undefined }, { ...VARIANTS.P1, near52: undefined })
+  assert.deepEqual({ ...DX_VARIANTS.Q2, near52: undefined }, { ...VARIANTS.P2, near52: undefined })
+  assert.deepEqual(simulate(dd, P, DX_VARIANTS.Q1, 0.0035, null, { signals: sig }), r1)
+  // 판정 분기
+  const R = (n, mean, total, mdd) => ({ trades: { n, mean }, total, mdd })
+  const ctrl = R(50, 0.001, 0.1, -0.2)
+  assert.equal(dxVerdict(R(29, 0.05, 1, 0), ctrl), 'INSUFFICIENT')
+  assert.equal(dxVerdict(R(30, 0.01, 0.2, -0.2), ctrl), 'HYPOTHESIS') // mdd 같음 = 나쁘지 않음
+  assert.equal(dxVerdict(R(30, 0, 0.2, -0.1), ctrl), 'NOT_REPRODUCED') // ① 평균 0
+  assert.equal(dxVerdict(R(30, 0.01, 0.1, -0.1), ctrl), 'NOT_REPRODUCED') // ③ 총수익 같음
+  assert.equal(dxVerdict(R(30, 0.01, 0.2, -0.21), ctrl), 'NOT_REPRODUCED') // ③ MDD 악화
+  // CLI 거부
+  // DX 분해 — tradeList 는 요약 수치를 바꾸지 않고 · 지정 없으면 list 키가 없다 · 거래 수·손익 합이 맞는다
+  {
+    const base = simulate(dd, P, VARIANTS.P1, 0.0035, null, { signals: sig })
+    const withL = simulate(dd, P, VARIANTS.P1, 0.0035, null, { signals: sig, tradeList: true })
+    const { list, open, ...rest } = withL
+    assert.deepEqual(rest, base)
+    assert.ok(!('list' in base) && Array.isArray(list) && list.length === base.trades.n)
+    const b = breakdownOf(list, open, base.curve)
+    assert.equal(b.all.n, base.trades.n)
+    assert.equal(Object.values(b.byYear).reduce((a, x) => a + x.n, 0), base.trades.n)
+    assert.equal(Object.values(b.byReason).reduce((a, x) => a + x.pnl, 0), b.all.pnl)
+    for (const x of list) assert.ok(x.entry <= x.exit && ['STOP', 'MAX_HOLD', 'OPEN', 'FORCED'].includes(x.reason))
+  }
+  assert.ok(dxArgRejected(['--dx', '--only', 'P1']) && dxArgRejected(['--dx', '--unseal']) && !dxArgRejected(['--dx']) && !dxArgRejected(['--only', 'P1']))
+  assert.ok(!Object.hasOwn(VARIANTS, 'Q1') && !PERIODS.some((p) => p.tag === DX_PERIOD.tag)) // 기본 실행 목록 불변
+  console.log('[selftest] LEAD_ON 중앙값·예열 · P 신호(EAR·지수 차감·거래량·휴장일·d+1) · simulate 배선(t+1 시가·40일 보유·LEAD_ON 게이트) · 월 범위 · DX 근접(30% 컷·동률·252봉·미래 봉 0)·판정·CLI 거부 통과')
   return 0
 }
 

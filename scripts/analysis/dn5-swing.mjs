@@ -182,17 +182,21 @@ export function simulate(d, P, V, cost, sectors = null, ext = {}) {
   const pendingSell = new Set()
   let pendingBuy = [] // { tk, s, atr, sector }
   const trades = []
+  const list = ext.tradeList ? [] : null // DX 분해(--breakdown) 전용 — 지정 없으면 null · 반환값에 싣지 않는다(기존 출력 불변)
+  const why = new Map() // tk → 시가 매도 사유(list 전용)
   const curve = []
   let traded = 0
   let forced = 0
   let expoSum = 0
   let eqPrev = START
-  const sell = (tk, px, di) => {
+  const sell = (tk, px, di, reason) => {
     const p = pos.get(tk)
     const proceeds = p.qty * px * (1 - cost / 2)
     cash += proceeds
     traded += p.qty * px
     trades.push({ ret: proceeds / p.basis - 1, days: di - p.entryDi })
+    if (list) list.push({ tk, entry: tradingDays[p.entryDi], exit: tradingDays[di], regime: regimeAt.get(tradingDays[p.entryDi]) ?? null, reason, ret: proceeds / p.basis - 1, days: di - p.entryDi, basis: p.basis })
+    why.delete(tk)
     pos.delete(tk)
     pendingSell.delete(tk)
   }
@@ -201,7 +205,7 @@ export function simulate(d, P, V, cost, sectors = null, ext = {}) {
     // ① 매도(시가)
     for (const tk of [...pendingSell]) {
       const b = barOf(pos.get(tk).s, t)
-      if (b && fin(b.open) && b.open > 0) sell(tk, b.open, di)
+      if (b && fin(b.open) && b.open > 0) sell(tk, b.open, di, why.get(tk) ?? 'OPEN')
     }
     // ② 매수(시가 · 정수 주식 · 기준자산 = 어제 종가 평가액)
     const deferred = []
@@ -224,13 +228,13 @@ export function simulate(d, P, V, cost, sectors = null, ext = {}) {
     // ③ 손절(보유 전체)
     for (const [tk, p] of [...pos]) {
       const px = stopFill(barOf(p.s, t), p.stop)
-      if (px !== null) sell(tk, px, di)
+      if (px !== null) sell(tk, px, di, 'STOP')
     }
     // 상장폐지 등 — 시세가 끊긴 보유는 마지막 종가로 청산
     for (const [tk, p] of [...pos]) {
       if (!barOf(p.s, t) && p.s.bars.at(-1).date < t) {
         forced++
-        sell(tk, p.s.bars.at(-1).close, di)
+        sell(tk, p.s.bars.at(-1).close, di, 'FORCED')
       }
     }
     // ④ 종가 — 청산·진입 신호
@@ -245,7 +249,10 @@ export function simulate(d, P, V, cost, sectors = null, ext = {}) {
         const a = atrAt(p.s, t)
         if (fin(a)) p.stop = Math.max(p.stop ?? -Infinity, p.hiClose - 3 * a)
       }
-      if (V.maxHold && di - p.entryDi + 1 >= V.maxHold) pendingSell.add(tk)
+      if (V.maxHold && di - p.entryDi + 1 >= V.maxHold) {
+        pendingSell.add(tk)
+        if (!why.has(tk)) why.set(tk, 'MAX_HOLD')
+      }
       if (V.kind === 'S2') {
         const m5 = smaAt(p.s, t, 5)
         if (fin(m5) && b.close > m5) pendingSell.add(tk)
@@ -355,6 +362,7 @@ export function simulate(d, P, V, cost, sectors = null, ext = {}) {
     trades: { n, mean: n ? trades.reduce((a, x) => a + x.ret, 0) / n : null, win: n ? trades.filter((x) => x.ret > 0).length / n : null, avgDays: n ? trades.reduce((a, x) => a + x.days, 0) / n : null },
     forced,
     curve,
+    ...(list ? { list, open: [...pos].map(([tk, p]) => ({ tk, entry: tradingDays[p.entryDi], regime: regimeAt.get(tradingDays[p.entryDi]) ?? null })) } : {}),
   }
 }
 

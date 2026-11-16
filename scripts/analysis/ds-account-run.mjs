@@ -12,6 +12,13 @@
  *     ... --coverage [--from …] [--to …]                                       # 후보 DU — 결측 판정만(`BT_COVERAGE <JSON>`)
  *   DU 모드(--single·--coverage)의 stdout 마지막 줄은 마커 하나: BT_RESULT · BT_MISSING(exit 3) · BT_FAILED <코드> <사유>(exit 2 · 내부 오류 exit 1) · BT_COVERAGE.
  *   ⛔ 인자 없는 실행·--parity 는 DU 이전과 출력이 같다(G-DU1) — 새 옵션은 DU 모드에서만 읽는다.
+ *     ... --single ... [--regime-mode default|kospi|no-hysteresis] [--virtual-downtrend d1|d2]   # 후보 DV 실험(--single 전용 · 둘 중 하나만 ·
+ *         스펙 docs/WORK-2026-11-14-regime-downtrend-experiment-spec.md) — 요약·상세에 experiment 필드 · 미지정이면 출력 불변
+ *     ... --single ... [--virtual-swing s2a|dx-q1|dx-q2]   # 후보 DW·DY — F 매핑 + 가상 스윙 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
+ *         스펙 docs/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
+ *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
+ *     ... --single ... [--core-rule none|a1|b3|a1b3]   # 후보 DZ — 월간 보유 규칙 변형(--single 전용 · --virtual-*·--regime-mode≠default 와 함께 못 쓴다 ·
+ *         스펙 docs/WORK-2026-11-16-core-holding-rules-spec.md) — none = 현행 + 지표(experiment.core) · 미지정이면 출력·run_id·codeHash 불변
  *
  * 시뮬레이터는 `dn-account-sim.mjs::simulate` 1벌(`mode.ops`) — 이 파일은 원천·국면·스냅샷·L1 판정·설정·변형·parity·출력만 맡는다.
  * 원천: 단기 = raw/(loadPeriod) · 가격 봉 = 같은 raw 시계열 객체(코어·L1 도 — raw-ext 와 o/h/l/c/v 동치를 M-7 표본으로 단언) ·
@@ -31,7 +38,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { computeDailyLossLimit } from '../../engine/daemon.mjs'
 import { judgeL1, LEADER_L1_KEY, SNAPSHOT_DAYS, weekKey } from '../../engine/leaderL1.mjs'
-import { DEFAULT_DAILY_LOSS_PCT } from '../../engine/risk.mjs'
+import { DEFAULT_DAILY_LOSS_PCT, resolveDailyLossLimit } from '../../engine/risk.mjs'
 import { DATA_ROOT } from '../../engine/paths.mjs'
 import { DOWNTREND_ELIGIBLE_KEYS, loadSettings, loadStrategies } from '../../engine/state.mjs'
 import { MASTER_PART2_LEN, masterZipPath, selectMcapTop, TOP_N, unzipFirstEntry } from '../core-monthly.mjs'
@@ -43,6 +50,8 @@ import { preparePeriod, simulate } from './dn-account-sim.mjs'
 import { mcapUniverse } from './dn-h5b.mjs'
 import { indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
 import { PERIODS as PR_PERIODS } from './l-plan-replay.mjs'
+import { applyVirtual } from './virtual-downtrend.mjs'
+import { applySwing, dxOps, s2aOps, SWING_KINDS } from './virtual-swing.mjs'
 import { minuteSource } from './minute-bars.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -131,8 +140,8 @@ function assertRawExtSame(extDays, byDay) {
   return { sampled: 50, mismatched: 0 }
 }
 
-/** R1-3 — 국면 1패스(`regimeFor('default')` · dn3-s0 방식). days = 날짜 배열 · closeOf(m, d) = 지수 종가. */
-function regimePass(days, closeOf) {
+/** R1-3 — 국면 1패스(`regimeFor(mode)` · 기본 'default' · dn3-s0 방식). days = 날짜 배열 · closeOf(m, d) = 지수 종가. mode = 후보 DV `--regime-mode`. */
+function regimePass(days, closeOf, mode = 'default') {
   const at = new Map()
   const st = {}
   const cl = { KOSPI: [], KOSDAQ: [] }
@@ -140,7 +149,7 @@ function regimePass(days, closeOf) {
     if (di >= 1) {
       const ind = {}
       for (const m of ['KOSPI', 'KOSDAQ']) ind[m] = indexIndicators(cl[m])
-      const r = regimeFor('default', ind, st)
+      const r = regimeFor(mode, ind, st)
       at.set(days[di], r.ok ? r.regime : null)
     }
     for (const m of ['KOSPI', 'KOSDAQ']) cl[m].push(closeOf(m, days[di]))
@@ -227,44 +236,57 @@ const usesL1 = (S) => S.strategies[LEADER_L1_KEY]?.active !== false && ['uptrend
 // ── 실행 ─────────────────────────────────────────────────────────────────────
 const W = {} // 원천·판정 메모(변형 간 공유)
 function base(loadFrom = LOAD_FROM, to = null) {
+  return baseFor(loadFrom, to, 'default')
+}
+/** 후보 DV — 국면 모드를 받는 본체. 'default' 의 메모 키는 DV 이전 문자열 그대로(G-DU1) · 그 밖은 끝에 `|<mode>`. */
+function baseFor(loadFrom, to, mode) {
   // to = null(인자 없는 실행·parity)이면 DU 이전과 같다 · DU `--single` 은 원천 끝 = to + 30일(R1-2 · preparePeriod 와 같은 규칙)
   const wk = to ? `${loadFrom}|${to}` : loadFrom
-  if (W[wk]) return W[wk]
+  const key = mode === 'default' ? wk : `${wk}|${mode}`
+  if (W[key]) return W[key]
   const data = loadPeriod({ rawDir: BT_RAW, loadFrom, to })
   const extDays = loadExtDays(loadFrom, data.loadTo)
   const extBy = new Map(extDays.map((d) => [d.date, d]))
   const idxBy = { KOSPI: new Map(data.idx.KOSPI.map((x) => [x.date, x.close])), KOSDAQ: new Map(data.idx.KOSDAQ.map((x) => [x.date, x.close])) }
-  const regimeAt = regimePass(data.tradingDays, (m, d) => idxBy[m].get(d))
+  const regimeAt = regimePass(data.tradingDays, (m, d) => idxBy[m].get(d), mode)
   const ordinal = new Map()
   let n = 0
   data.tradingDays.forEach((d, i) => {
     n = i && d.slice(0, 6) === data.tradingDays[i - 1].slice(0, 6) ? n + 1 : 1
     ordinal.set(d, n)
   })
-  W[wk] = {
-    data, extDays, extBy, idxBy, regimeAt, ordinal,
+  W[key] = {
+    data, extDays, extBy, idxBy, regimeAt, ordinal, regimeMode: mode,
     m7: assertRawExtSame(extDays, data.byDay),
     basisEvents: basisEventsOf(extDays, data.series),
     snapshots: coreSnapshots(data.tradingDays, extBy),
     range: { raw: [data.tradingDays[0], data.tradingDays.at(-1)], rawExt: [extDays[0]?.date, extDays.at(-1)?.date] },
   }
-  return W[wk]
+  return W[key]
 }
 const picksMemo = new Map()
-async function picksFor(S, loadFrom, from, to) {
-  const key = `${sha(JSON.stringify([S.settings, S.strategies]))}|${loadFrom}|${from}|${to}`
-  if (!picksMemo.has(key)) picksMemo.set(key, await preparePeriod({ tag: `ds-${key.slice(0, 8)}`, loadFrom, from, to }, { settings: S.settings, strategies: S.strategies }))
+async function picksFor(S, loadFrom, from, to, regimeMode = 'default') {
+  // 후보 DV — 'default' 의 키는 DV 이전 그대로 · 가상 해석기(S.resolveActive)는 가상 설정(downtrend_strategy_keys=[VKEY])과 1:1 이라 sha 가 가른다
+  const key0 = `${sha(JSON.stringify([S.settings, S.strategies]))}|${loadFrom}|${from}|${to}`
+  const key = regimeMode === 'default' ? key0 : `${key0}|${regimeMode}`
+  const opts = { settings: S.settings, strategies: S.strategies }
+  if (regimeMode !== 'default') opts.regimeMode = regimeMode
+  if (S.resolveActive) opts.resolveActive = S.resolveActive
+  if (!picksMemo.has(key)) picksMemo.set(key, await preparePeriod({ tag: `ds-${key.slice(0, 8)}`, loadFrom, from, to }, opts))
   return picksMemo.get(key)
 }
 let minute = null
+const swingMemo = new Map() // 후보 DW·DY — 원천·구간·종류가 같으면 보수/낙관이 신호를 공유한다(행은 시뮬레이터가 사본으로 배정)
 const envPct = opt('env-daily-loss') !== null ? Number(opt('env-daily-loss')) : Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT) // daemon.mjs:169 와 같은 판독
 
 /** 한 변형 1회. f = { core, l1, dailyLoss, de, baseEquity } · null 이면 ops 없음(기본 DN-0a 경로). */
-async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, loadTo = null, from, to, judgments = null, useMinute = true }) {
-  const prep = await picksFor(S, loadFrom, from, to)
+async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, loadTo = null, from, to, judgments = null, useMinute = true, regimeMode = 'default' }) {
+  const prep = await picksFor(S, loadFrom, from, to, regimeMode)
   const mode = { stale: true, rollover: true, day0Close, cost: COST }
   if (!f) return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
-  const B = base(loadFrom, loadTo)
+  const B = baseFor(loadFrom, loadTo, regimeMode)
+  // 후보 DV 한 모드 원칙 — 선발 국면(run)과 1패스 국면(코어·L1·일일 한도·시뮬레이터)이 같은 모드여야 한다(값 일치는 아래 불변식 8)
+  if (prep.regimeMode !== B.regimeMode) die(`국면 모드 불일치 — 선발 ${prep.regimeMode} ≠ 1패스 ${B.regimeMode}`)
   // 선발 원천(loadPeriod · 끝 = to+30일)과 러너 원천(끝 = 전체)은 같은 시작·같은 값이다 — 시작일로 배선을 잰다
   if (prep.tradingDays[0] !== B.data.tradingDays[0] || prep.tradingDays.length > B.data.tradingDays.length) die('선발 원천과 러너 원천의 거래일 수열이 다르다 — 배선 사고')
   // R1-3 — 선발이 있는 날의 국면은 1패스 국면과 같아야 한다(불변식 8 · 시뮬레이터도 매일 잰다)
@@ -277,6 +299,16 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
     ...f, series: B.data.series, regimeAt: B.regimeAt, ordinal: B.ordinal, snapshots: B.snapshots, basisEvents: B.basisEvents,
     l1Judgments: judgments?.byF ?? null, l1E: judgments?.byE ?? null,
     lossLimit: (t, regime) => computeDailyLossLimit({ regimeRaw: { regime, asOfDate: t }, today: t, settings: S.settings, strategies: S.strategies, envPct }).pct,
+  }
+  // 후보 DV — 가상 하락장 전략(applyVirtual 사본)일 때만 주입. 없으면 시뮬레이터가 운영 함수·허용 목록을 쓴다.
+  if (S.resolveActive) Object.assign(mode.ops, { resolveActive: S.resolveActive, downtrendEligible: S.downtrendEligible, exitOf: S.exitOf })
+  // 후보 DW·DY — 가상 스윙 흐름(applySwing 사본)일 때만 주입. DW 규칙 20(1단계 선발이 가상 키에 배정되면 안 된다)의
+  //   실제 방어선은 시뮬레이터의 fail(9) 이다 — picksByDay 의 후보(pk.top)에는 strategyKey 가 없어 여기서는 잴 수 없다.
+  if (S.virtualSwing) {
+    const kind = S.virtualSwing
+    const mk = `${kind}|${loadFrom}|${loadTo}|${from}|${to}`
+    if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, from, to }) : dxOps({ extDays: B.extDays, tradingDays: B.data.tradingDays, idxBy: B.idxBy, from, to, kind }))
+    mode.ops.swing = swingMemo.get(mk)
   }
   return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
 }
@@ -515,7 +547,7 @@ const sumOf = (arr, k) => (Array.isArray(arr) ? arr.reduce((a, x) => a + (fin(x?
  * ⛔ 거래 배열·티커·종목명·재조정 종목 목록·L1 상위 목록·원천 행 파생 값을 더하지 마라(KRX 약관 §11② — Supabase 도 제3자 서버다 · 집계 수치만).
  * ⛔ 결과 객체를 spread 하지 마라 — 시뮬레이터가 다음에 더하는 배열이 조용히 새어 나간다.
  */
-export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dataRange, startEquity, envDailyLossPct, settings, l1Judge, runs, runtime = null }) {
+export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dataRange, startEquity, envDailyLossPct, settings, l1Judge, runs, runtime = null, experiment = null }) {
   const one = (r) => ({
     days: num(r.days),
     total: num(r.total),
@@ -538,7 +570,7 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
     corpActions: num(r.corpActions),
   })
   const v = settings.values ?? {}
-  return {
+  const out = {
     schema: 1,
     run_id: runId,
     generatedAt,
@@ -561,6 +593,44 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
     runtime: runtime ? { runner: runtime.runner === 'electron' ? 'electron' : 'node', limitMB: num(runtime.limitMB), peakRssMB: num(runtime.peakRssMB) } : null,
     disclaimer: '분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다. 모의투자 성과는 실거래를 보장하지 않는다.',
   }
+  // 후보 DV 규칙 19 — 옵션 실행만(기본 실행은 키 자체가 없다 · G-DV1 ⓔ). 수치·국면·전략 키 문자열만(티커 0).
+  //   byRegimeStrategy = { 보수|낙관: { <진입 국면>: { <전략 키>: stat } } } — 호출부가 거래 목록에서 미리 집계해 넘긴다.
+  if (experiment) {
+    const brs = (o) => Object.fromEntries(Object.entries(o ?? {}).map(([rg, m]) => [rg, Object.fromEntries(Object.entries(m ?? {}).map(([k, x]) => [k, stat(x)]))]))
+    out.experiment = {
+      regimeMode: typeof experiment.regimeMode === 'string' ? experiment.regimeMode : null,
+      virtualDowntrend: experiment.virtualDowntrend === 'd1' || experiment.virtualDowntrend === 'd2' ? experiment.virtualDowntrend : null,
+      vkey: typeof experiment.vkey === 'string' ? experiment.vkey : null,
+      driftWarning: !!experiment.driftWarning,
+      byRegimeStrategy: { 보수: brs(experiment.byRegimeStrategy?.보수), 낙관: brs(experiment.byRegimeStrategy?.낙관) },
+    }
+    // 후보 DW 규칙 21 · DY 규칙 16 — --virtual-swing 실행만(키가 없으면 DV 출력 그대로). 집계 수치만(규칙 18).
+    //   키 = 흐름 tag(s2a = DW 출력 그대로 · dx = 보수/낙관 + stats 1회 · 진행 중 달은 개수만 — 문자열 0).
+    if (experiment.virtualSwing !== undefined) {
+      const vs = SWING_KINDS.includes(experiment.virtualSwing) ? experiment.virtualSwing : null
+      const tag = vs !== null && vs !== 's2a' ? 'dx' : 's2a'
+      const st = experiment.dx?.stats
+      Object.assign(out.experiment, {
+        virtualSwing: vs,
+        skey: typeof experiment.skey === 'string' ? experiment.skey : null,
+        [tag]: {
+          보수: nums(experiment[tag]?.보수, 0),
+          낙관: nums(experiment[tag]?.낙관, 0),
+          ...(tag === 'dx' ? { stats: st ? { ...nums(st, 0), partialMonths: Array.isArray(st.partialMonths) ? st.partialMonths.length : null } : null } : {}),
+        },
+      })
+    }
+    // 후보 DZ — --core-rule 실행만(키가 없으면 위 출력 그대로). 집계 수치·거래일 수 배열만(티커·날짜 0).
+    if (experiment.coreRule !== undefined) {
+      const ints = (a) => (Array.isArray(a) ? a.filter(Number.isInteger) : [])
+      const cm = (x) => (x && typeof x === 'object' ? { avgExposurePct: num(x.avgExposurePct), reentryGaps: ints(x.reentryGaps), reentryOpenDays: Number.isInteger(x.reentryOpenDays) ? x.reentryOpenDays : null, coreLiquidatingTrips: num(x.coreLiquidatingTrips), belowOneShare: num(x.belowOneShare) } : null)
+      Object.assign(out.experiment, {
+        coreRule: ['none', 'a1', 'b3', 'a1b3'].includes(experiment.coreRule) ? experiment.coreRule : null,
+        core: { 보수: cm(experiment.core?.보수), 낙관: cm(experiment.core?.낙관) },
+      })
+    }
+  }
+  return out
 }
 
 /** R4-1 — 요약 원본 폴더 = <데이터 루트>/backtest-results/(⛔ state/·BT_DIR 아래 금지 — 운영 상태·KRX 원천과 섞지 않는다). */
@@ -589,6 +659,26 @@ async function duMain() {
     marker(`BT_COVERAGE ${JSON.stringify({ ...coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT }), dir: BT_DIR })}`) // dir — 탭 머리의 실제 원천 폴더(R2-4 · 해석 사본을 GUI 에 두지 않는다)
     process.exit(0)
   }
+  // 후보 DV — --single 전용 실험 옵션(⛔ duMain 밖에서 읽지 마라 · G-DV1 ⓕ · --coverage·인자 없는 실행·--parity 는 무시).
+  //   미지정 = 현행(experiment 키 없음 · run_id 해시 입력 불변). 원천 판정보다 앞 — 잘못된 옵션은 원천과 무관하게 거부한다.
+  const experimental = flag('regime-mode') || flag('virtual-downtrend')
+  const regimeMode = flag('regime-mode') ? opt('regime-mode') : 'default'
+  if (!['default', 'kospi', 'no-hysteresis'].includes(regimeMode)) fail('BAD_REGIME_MODE', `--regime-mode 는 default·kospi·no-hysteresis 만(받은 값 ${regimeMode})`)
+  const virtualDowntrend = flag('virtual-downtrend') ? opt('virtual-downtrend') : null
+  if (virtualDowntrend !== null && !['d1', 'd2'].includes(virtualDowntrend)) fail('BAD_VIRTUAL', `--virtual-downtrend 는 d1·d2 만(받은 값 ${virtualDowntrend})`)
+  if (virtualDowntrend !== null && regimeMode !== 'default') fail('BAD_VIRTUAL', `--virtual-downtrend 는 --regime-mode default 에서만(받은 값 ${regimeMode} · 국면×가상 조합 금지 — 단독 효과부터)`)
+  // 후보 DW 규칙 19 — --single 전용 · 단독 효과(가상 하락장·국면 변형과 섞지 않는다) · 미지정 = 현행(출력·run_id·codeHash 불변)
+  const virtualSwing = flag('virtual-swing') ? opt('virtual-swing') : null
+  if (virtualSwing !== null && !SWING_KINDS.includes(virtualSwing)) fail('BAD_SWING', `--virtual-swing 는 ${SWING_KINDS.join('·')} 만(받은 값 ${virtualSwing})`)
+  if (virtualSwing !== null && virtualDowntrend !== null) fail('BAD_SWING', `--virtual-swing 은 가상 하락장(${virtualDowntrend})과 함께 못 쓴다`)
+  if (virtualSwing !== null && regimeMode !== 'default') fail('BAD_SWING', `--virtual-swing 은 --regime-mode default 에서만(받은 값 ${regimeMode})`)
+  // 후보 DZ — --single 전용 · 단독 효과 · 미지정 = 현행(ALL_FEATURES 그대로 · experiment·run_id 입력 불변)
+  const coreRule = flag('core-rule') ? opt('core-rule') : null
+  if (coreRule !== null && !['none', 'a1', 'b3', 'a1b3'].includes(coreRule)) fail('BAD_CORE_RULE', `--core-rule 은 none·a1·b3·a1b3 만(받은 값 ${coreRule})`)
+  if (coreRule !== null && (virtualDowntrend !== null || virtualSwing !== null || regimeMode !== 'default')) fail('BAD_CORE_RULE', `--core-rule 은 --virtual-*·--regime-mode≠default 와 함께 못 쓴다(받은 값 ${virtualDowntrend ?? virtualSwing ?? regimeMode})`)
+  const features = coreRule === null
+    ? ALL_FEATURES
+    : { ...ALL_FEATURES, coreMetrics: true, coreReentryAfterTrip: coreRule === 'a1' || coreRule === 'a1b3', splitDailyLoss: coreRule === 'b3' || coreRule === 'a1b3', envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
   if (![10_000_000, 100_000_000].includes(startEquity)) fail('BAD_EQUITY', `시작 자금은 1,000만(10_000_000)·1억(100_000_000) 만(받은 값 ${opt('equity')})`)
@@ -609,9 +699,31 @@ async function duMain() {
   const patch = parsePatch(opt('settings-patch'))
   const bad = checkPatch(patch, base0.strategies)
   if (bad) fail('BAD_PATCH', bad)
-  const S = applyPatch(base0, patch)
+  let S = applyPatch(base0, patch)
+  if (virtualDowntrend !== null) {
+    // 규칙 7 — checkPatch(운영 가드 그대로) → applyPatch → applyVirtual(사본). 거부 사유는 BAD_VIRTUAL 로만 나간다.
+    try {
+      S = applyVirtual(S, virtualDowntrend)
+    } catch (e) {
+      fail('BAD_VIRTUAL', e?.message ?? String(e))
+    }
+  }
+  if (virtualSwing !== null) {
+    // 규칙 7 — checkPatch(운영 가드 그대로) → applyPatch → applySwing(사본). 거부 사유는 BAD_SWING 으로만 나간다.
+    const S0 = S
+    try {
+      S = applySwing(S, virtualSwing)
+    } catch (e) {
+      fail('BAD_SWING', e?.message ?? String(e))
+    }
+    // 규칙 B — 일일 손실 한도가 가상 키 유무로 바뀌면 가상 스윙 효과와 섞인다(⛔ 값을 고치지 않는다 · 거부)
+    for (const regime of ['UPTREND', 'SIDEWAYS', 'CORRECTION']) {
+      const lim = (X) => computeDailyLossLimit({ regimeRaw: { regime, asOfDate: 'D' }, today: 'D', settings: X.settings, strategies: X.strategies, envPct }).pct
+      if (lim(S0) !== lim(S)) fail('BAD_SWING', `${regime} 일일 손실 한도가 가상 키로 바뀐다 (${lim(S0)} → ${lim(S)}) — 가상 스윙 효과와 섞인다`)
+    }
+  }
   const [L, F, T] = [compactOf(loadFrom), compactOf(from), compactOf(to)]
-  const B = base(L, T)
+  const B = baseFor(L, T, regimeMode)
   let judgments = null
   if (usesL1(S)) {
     const sectors = loadSectors()
@@ -621,20 +733,51 @@ async function duMain() {
   const l1Judge = judgments ? { judgments: judgments.byF.size, judgeFailed: [...judgments.byF.values()].filter((j) => !j.ok).length, leadOnWeeks: [...judgments.byF.values()].filter((j) => j.ok && j.leadOn === true).length } : null
   const runs = {}
   for (const day0Close of [false, true]) {
-    const r = await runOne(S, ALL_FEATURES, { day0Close, startEquity, loadFrom: L, loadTo: T, from: F, to: T, judgments })
+    const r = await runOne(S, features, { day0Close, startEquity, loadFrom: L, loadTo: T, from: F, to: T, judgments, regimeMode })
     runs[day0Close ? '낙관' : '보수'] = r
     line(day0Close ? '낙관' : '보수', r)
+    if (coreRule !== null) {
+      const c = r.coreMetrics
+      console.log(`  [DZ ${coreRule}] 코어 노출 ${c.avgExposurePct.toFixed(2)}% · 코어 청산 트립 ${c.coreLiquidatingTrips}일 · 공백 ${c.reentryGaps.length}건(최대 ${c.reentryGaps.length ? Math.max(...c.reentryGaps) : '-'}) · 미종결 ${c.reentryOpenDays ?? '-'} · 1주 미만 ${c.belowOneShare}`)
+    }
   }
   const dr = drift()
   const info = settingsInfo(S)
-  const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8')).slice(0, 12)
+  // DY 규칙 16 — 실험 옵션이면 신호·국면이 실제로 의존하는 분석 파일도 해시 입력(⛔ 옵션 미지정 실행의 입력 구성은 바꾸지 마라 · G-DU 계약)
+  //   DV(--regime-mode·--virtual-downtrend) = virtual-downtrend.mjs + 국면 판정(regimeFor)·선발 원천 l-backtest-run.mjs · dx = dn6-leader-pead.mjs + 그 직접 import(dn5-swing.mjs·dn6-dart-probe.mjs) · ⚠️ 간접 import(dn-h6·dn-h5b·dn-h5·l-backtest-run·bt-paths)는 해시에 없다
+  const hashFiles = [
+    ...(experimental ? ['virtual-downtrend.mjs', 'l-backtest-run.mjs'] : []),
+    ...(virtualSwing ? ['virtual-swing.mjs'] : []),
+    ...(virtualSwing?.startsWith('dx-') ? ['dn6-leader-pead.mjs', 'dn5-swing.mjs', 'dn6-dart-probe.mjs'] : []),
+  ]
+  const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + hashFiles.map((f) => readFileSync(join(HERE, f), 'utf8')).join('')).slice(0, 12)
   const now = new Date()
-  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
   // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
   const runtime = { runner: process.versions.electron ? 'electron' : 'node', limitMB: Math.round(getHeapStatistics().heap_size_limit / 1048576), peakRssMB: Math.round(process.resourceUsage().maxRSS / 1024) }
-  const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs, runtime })
+  // 후보 DV 규칙 18 — 국면×전략 거래(진입 국면 · n·승률·거래당 평균). 거래 목록은 여기서만 읽고 summaryOf 에는 집계만 넘긴다(R4-3).
+  const byRegimeStrategyOf = (r) => {
+    const g = {}
+    for (const x of r.tradeList ?? []) (((g[x.regime ?? 'NONE'] ??= {})[x.key] ??= [])).push(x.ret)
+    return Object.fromEntries(Object.entries(g).map(([rg, m]) => [rg, Object.fromEntries(Object.entries(m).map(([k, xs]) => [k, { n: xs.length, mean: xs.reduce((a, b) => a + b, 0) / xs.length, win: xs.filter((v) => v > 0).length / xs.length }]))]))
+  }
+  // DY — dx 신호 통계는 runOne 이 만든 메모에서 읽는다. 키가 runOne 과 어긋나 못 찾으면 조용한 null 대신 멈춘다.
+  const dxStats = () => {
+    const st = swingMemo.get(`${virtualSwing}|${L}|${T}|${F}|${T}`)?.stats
+    if (!st) die(`dx 신호 통계를 찾지 못했다(메모 키 ${virtualSwing}|${L}|${T}|${F}|${T}) — runOne 의 메모 키와 어긋났다`)
+    return st
+  }
+  const experiment = experimental || virtualSwing || coreRule !== null
+    ? {
+        regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
+        ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
+        ...(virtualSwing?.startsWith('dx-') ? { virtualSwing, skey: S.skey, dx: { 보수: runs.보수.dx, 낙관: runs.낙관.dx, stats: dxStats() } } : {}),
+        ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
+      }
+    : null
+  const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs, runtime, experiment })
   // R4-4 — 상세(거래 목록 포함)는 BT_DIR 에만(⛔ 커밋·업로드 금지) · 탭은 읽지 않는다
   writeFileSync(join(BT_DIR, `ds-account-${runId}.json`), JSON.stringify({ ...summary, settings: info, l1Judge, runs: { 보수: slim(runs.보수), 낙관: slim(runs.낙관) } }, null, 2))
   // R4-2 — 요약 원본은 원자적으로(⛔ 반쪽 JSON 을 GUI 가 "판독 불가" 행으로 영구히 보이지 않게)

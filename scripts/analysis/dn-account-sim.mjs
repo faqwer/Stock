@@ -35,7 +35,7 @@ import { ceilToTick, floorToTick } from '../../engine/pricing.mjs'
 import { isDailyLossBreached, openingCarryKRW } from '../../engine/risk.mjs'
 import { DOWNTREND_ELIGIBLE_KEYS, capitalPcts, regimeMultiplierFor, resolveActiveStrategies, strategyCapacity, strategyHeldCount, strategyToParams } from '../../engine/state.mjs'
 import { strategyEntryBlock, strategyRules } from '../../engine/strategyRules.mjs'
-import { allocateCandidates, applyDerivedLines, baseEquityOf, computeCapitalPlan, fillSatelliteFlows, freeSlots, oneShareBudget, planCandidate, quoteLineViolations, resolveEntryRef, satelliteInputsOf } from '../build-plan.mjs'
+import { allocateCandidates, applyDerivedLines, baseEquityOf, computeCapitalPlan, fillSatelliteFlows, fillSatellites, freeSlots, oneShareBudget, planCandidate, quoteLineViolations, resolveEntryRef, satelliteInputsOf } from '../build-plan.mjs'
 import { planCoreCandidate } from '../core-monthly.mjs'
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
 import { BT_DIR, BT_RAW } from './bt-paths.mjs'
@@ -59,6 +59,7 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
  *   없으면(기본) 아래 경로는 DN-0a 와 바이트 동일하다(P0). 있으면 하루 순서가 운영 순서(R4)로 바뀐다:
  *   권리 이벤트(R10) → 09:00 예약 매도 → 시가 일일 손실 판정 → 09:03 계획(코어 → 단기 흐름 · 운영 함수) → 체결 → 장중 → 장중 일일 손실 판정 → 장후.
  *   ops = { core, l1, dailyLoss: 'DT'|'PRE_DT'|null, de, baseEquity: 'cost'|'mtm', series, regimeAt, ordinal, snapshots, l1Judgments, l1E, basisEvents, lossLimit }
+ *   ops.swing(후보 DW·DY · 선택) = virtual-swing.mjs::s2aOps·dxOps 반환 — 세 번째 단기 흐름(가상 스윙 · { tag, vkey, rankKey, signals, plan, eod }). 없으면 아래 경로 무변화.
  */
 export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES, startEquity = START_EQUITY }) {
   const ops = mode.ops ?? null
@@ -82,6 +83,13 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     l1: { entries: 0, rotations: 0, stops: 0, entryLog: [], rotationLog: [] },
     corpActions: 0,
     traded: { core: 0, l1: 0, short: 0 },
+    // 후보 DW·DY — ops.swing 이 있을 때만 요약에 나간다(키 = tag · s2a 는 DW 4키 그대로 = DW parity · dx 는 heldOther 를 더한다)
+    //   heldSkipped = 신호 중 **모든 몫**(코어·L1·단기 · 자기 몫 포함) 보유 티커 수 · heldOther = 그중 자기 몫(vkey)을 뺀 보유
+    swing: ops?.swing ? { signals: 0, heldSkipped: 0, planned: 0, entered: 0, ...(ops.swing.tag === 's2a' ? {} : { heldOther: 0 }) } : null,
+    // 후보 DZ — 코어 공백(트립으로 코어를 판 날의 di → 다음 코어 매수 체결) · ⓐ1 재편입 대기(트립일). 출력은 ops.coreMetrics 일 때만.
+    coreGapFrom: null,
+    reentryGaps: [],
+    coreReentryPending: null,
   }
   const lastClose = (p, di) => {
     for (let k = di; k >= 0; k--) {
@@ -101,6 +109,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const pnl = q * (px - p.avg)
       if (X.day) {
         X.day.realized += pnl
+        X.day.realizedBy[p.bucket] += pnl // 후보 DZ ⓑ3 — 몫별 실현(합은 realized 와 같은 값 · 현행 판정은 읽지 않는다)
         if (pnl < 0) X.day.lossToday.add(p.ticker)
       }
       X.traded[p.bucket] += q * px
@@ -287,6 +296,21 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         p.holdingDays++
         continue
       }
+      // 후보 DW 규칙 16 · DY 규칙 12 — 가상 스윙: L1 분기 뒤 · eodRule/STALE 앞(STALE·라인 재배치·익절 재계산 면제).
+      //   손절은 직전 eod 가 남긴 값 그대로여야 하고(그 밖의 경로가 바꾸면 fail 4) · eod 가 준 새 손절은 상향만(하향 = fail 4 · 운영규칙 2).
+      //   청산 = eod.exit(S2a 5일선 등) 또는 보유 상한 → 익일 시가. 진입일 장후가 1일째(DX `di − entryDi + 1` 과 같다).
+      if (ops?.swing && p.key === ops.swing.vkey) {
+        if (p.stop !== p.swingStop) fail(4, `${p.ticker} ${ops.swing.tag} 손절선이 eod 밖에서 바뀌었다 (${p.swingStop} → ${p.stop})`)
+        const r = ops.swing.eod(p, t)
+        if (r.stop !== undefined) {
+          if (!(r.stop >= p.stop)) fail(4, `${p.ticker} ${ops.swing.tag} 손절선 하향 (${p.stop} → ${r.stop})`)
+          p.stop = p.swingStop = r.stop
+        }
+        if (r.exit) p.pendingExit = r.exit
+        else if (p.holdingDays + 1 >= strategyRules[p.key].maxHoldingDays) p.pendingExit = 'MAX_HOLDING_DAYS'
+        p.holdingDays++
+        continue
+      }
       // mode.eodRule — DN-1 H3 처럼 장후 판정으로 익일 시가 청산을 거는 변형(운영 `eodExit NEXT_OPEN` 장치와 같은 결)
       const why = mode.eodRule?.(p, i)
       if (why) {
@@ -369,7 +393,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
   function opsDayStart(t, di) {
     // 당일 장부를 먼저 연다 — 아래 기준가 미상 JUMP 청산의 손실이 오늘(DE 의 다음 날 '직전 거래일') 장부에 남게.
     //   그 청산은 장부(이월분)에도 기준가 = 전일 종가로 넣어 실현 − 이월분 = 0 이 되게 한다(단기 JUMP 와 같은 축).
-    X.day = { base: 0, realized: 0, book: [], limit: null, lossToday: new Set(), tripped: false, coreSellsLeft: 0 }
+    X.day = { base: 0, realized: 0, realizedBy: { core: 0, l1: 0, short: 0 }, book: [], limit: null, lossToday: new Set(), tripped: false, trippedShort: false, trippedAll: false, coreSellsLeft: 0 }
     const jumpBook = []
     for (const p of positions) {
       if (p.bucket === 'short' || p.qty <= 0) continue
@@ -381,7 +405,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       if (ev === null) {
         const b = p.s.bars[i]
         if (Math.abs(b.open / prev - 1) > JUMP || Math.abs(b.close / prev - 1) > JUMP) {
-          jumpBook.push({ ticker: p.ticker, qty: p.qty, avgPrice: p.avg, basis: prev })
+          jumpBook.push({ ticker: p.ticker, qty: p.qty, avgPrice: p.avg, basis: prev, bucket: p.bucket })
           sell(p, p.qty, prev)
           jumpExits++
           closeOut(p, t, 'JUMP')
@@ -405,7 +429,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     prune()
     const book = positions.map((p) => {
       const ev = p.bucket === 'short' ? undefined : ops.basisEvents.get(`${p.ticker}|${t}`)
-      return { ticker: p.ticker, qty: p.qty, avgPrice: p.avg, basis: typeof ev === 'number' ? ev : lastClose(p, di - 1) }
+      return { ticker: p.ticker, qty: p.qty, avgPrice: p.avg, basis: typeof ev === 'number' ? ev : lastClose(p, di - 1), bucket: p.bucket }
     }).concat(jumpBook)
     // 당일 시작 자산은 JUMP 청산 전 보유 기준(그 매도 대금 − 원가 = 실현으로 지표에 들어간다)
     X.day.base = baseEquityOf(cash, positions.map(holdingOf)) - X.day.realized
@@ -415,27 +439,69 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
 
   /** R8 — 일일 손실 판정(시가 · 장중). 지표 = (실현 + Σ(가격 − 평단)×수량 − 이월분) ÷ 당일 시작 자산. V-C(PRE_DT) 는 이월분 0. */
   function dailyLossCheck(t, di, stage) {
+    if (ops.splitDailyLoss) return splitDailyLossCheck(t, di, stage)
     const D = X.day
     if (!ops.dailyLoss || D.tripped || !(D.base > 0)) return
-    const pxOf = (p) => {
-      const i = p.s.at.get(t)
-      if (i === undefined) return lastClose(p, di - 1)
-      const b = p.s.bars[i]
-      return stage === 'open' ? b.open : mode.day0Close ? b.close : b.low
-    }
-    const unreal = { core: 0, l1: 0, short: 0 }
-    for (const p of positions) if (p.qty > 0) unreal[p.bucket] += (pxOf(p) - p.avg) * p.qty
-    const carry = ops.dailyLoss === 'DT' ? openingCarryKRW(D.book, new Set()) : 0
+    const unreal = unrealOf(t, di, stage)
+    const carry = carryOf(D.book)
     const metric = ((D.realized + unreal.core + unreal.l1 + unreal.short - carry) / D.base) * 100
     if (!isDailyLossBreached(metric, D.limit)) return
     D.tripped = true
     X.trips.push({ day: t, stage, metric, limit: D.limit, unrealByBucket: unreal, carry })
+    liquidate(t, di, stage, () => true)
+  }
+
+  /**
+   * 후보 DZ ⓑ3 — 2단 한도(독립 래치 2개). ⓘ 단기 몫(단기+L1) 지표 × 현행 한도(D.limit · 하락장 −2 바닥 포함) → 단기·L1 만 청산 ·
+   * ⓙ 계좌 지표(현행 산식) × env 한도(ops.envLossLimit) → 남은 전량 청산. 어느 쪽이든 트립하면 D.tripped(그날 신규 매수 0 · 코어 포함 · 불변식 6).
+   */
+  function splitDailyLossCheck(t, di, stage) {
+    const D = X.day
+    if (!fin(ops.envLossLimit)) throw new Error(`[DZ] ⓑ3 계좌 한도(envLossLimit)가 수치가 아니다: ${ops.envLossLimit}`)
+    if (!ops.dailyLoss || D.trippedAll || !(D.base > 0)) return
+    const unreal = unrealOf(t, di, stage)
+    const carryAll = carryOf(D.book)
+    const carryShort = carryOf(D.book.filter((e) => e.bucket !== 'core'))
+    const v = splitLossVerdict({ base: D.base, realized: D.realized, realizedShort: D.realizedBy.short + D.realizedBy.l1, unreal, carryAll, carryShort, shortLimit: D.limit, envLimit: ops.envLossLimit })
+    if (v.all) {
+      D.tripped = D.trippedShort = D.trippedAll = true
+      X.trips.push({ day: t, stage, scope: 'all', metric: v.metricAll, limit: ops.envLossLimit, unrealByBucket: unreal, carry: carryAll })
+      liquidate(t, di, stage, () => true)
+    } else if (v.short && !D.trippedShort) {
+      D.tripped = D.trippedShort = true
+      X.trips.push({ day: t, stage, scope: 'short', metric: v.metricShort, limit: D.limit, unrealByBucket: unreal, carry: carryShort })
+      liquidate(t, di, stage, (p) => p.bucket !== 'core')
+    }
+  }
+
+  function lossPx(p, t, di, stage) {
+    const i = p.s.at.get(t)
+    if (i === undefined) return lastClose(p, di - 1)
+    const b = p.s.bars[i]
+    return stage === 'open' ? b.open : mode.day0Close ? b.close : b.low
+  }
+  function unrealOf(t, di, stage) {
+    const unreal = { core: 0, l1: 0, short: 0 }
+    for (const p of positions) if (p.qty > 0) unreal[p.bucket] += (lossPx(p, t, di, stage) - p.avg) * p.qty
+    return unreal
+  }
+  function carryOf(book) {
+    return ops.dailyLoss === 'DT' ? openingCarryKRW(book, new Set()) : 0
+  }
+  /** 일일 손실 청산(pick 이 고른 보유 전량 · 판정가). 코어를 1건이라도 팔면 공백 시작(DZ 지표) · ⓐ1 이면 재편입 대기 = 트립일. */
+  function liquidate(t, di, stage, pick) {
+    let coreSold = false
     for (const p of positions) {
-      if (p.qty <= 0) continue
-      sell(p, p.qty, pxOf(p))
+      if (p.qty <= 0 || !pick(p)) continue
+      if (p.bucket === 'core') coreSold = true
+      sell(p, p.qty, lossPx(p, t, di, stage))
       closeOut(p, t, 'DAILY_LOSS')
     }
     prune()
+    if (coreSold) {
+      X.coreGapFrom ??= di
+      if (ops.coreReentryAfterTrip) X.coreReentryPending = t
+    }
   }
 
   /** R9 — 진입 직전 DE. hhmmStr = 분봉 체결 분('HHMMSS') · null = 일봉 체결(903 · 마감 규칙 전략만 cutoffUnknown). */
@@ -466,7 +532,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const pk = picksByDay.get(t)
     if (pk && pk.regime !== regime) fail(8, `${t} 선발 국면 ${pk.regime} ≠ 1패스 국면 ${regime}`)
     if (!regime || X.day.tripped) return
-    const resolved = resolveActiveStrategies({ regime }, settings, strategies)
+    // 후보 DV — ops.resolveActive·downtrendEligible·exitOf 는 가상 하락장 실험만 준다(없으면 운영 함수·허용 목록 그대로)
+    const resolved = (ops.resolveActive ?? resolveActiveStrategies)({ regime }, settings, strategies)
     const act = resolved.list
     const downtrendException = regime === 'DOWNTREND' && act.length > 0
     if (!downtrendException && regime === 'DOWNTREND') return // build-plan :1440-1444
@@ -491,7 +558,9 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     // 월간 트랙 — 그 달 1~5번째 거래일 · 스냅샷 미소비 · 하락장 예외일은 들어가지 않는다(:1486-1488)
     const month = t.slice(0, 6)
     let snap = null
-    if (ops.core && !downtrendException && ops.ordinal.get(t) <= 5 && !X.consumed.has(month)) {
+    // 후보 DZ ⓐ1 — 트립으로 코어를 판 다음 거래일부터 첫 비-하락장 날: ordinal·소비 조건 없이 그 달 스냅샷으로 7-C 재현 1회(미지정 = false · 현행 그대로)
+    const reentry = !!ops.coreReentryAfterTrip && coreReentryDue(X.coreReentryPending, t, regime)
+    if (ops.core && !downtrendException && ((ops.ordinal.get(t) <= 5 && !X.consumed.has(month)) || reentry)) {
       snap = ops.snapshots.get(month) ?? null
       if (snap && !snap.ok) {
         X.snapshotFailed.add(month)
@@ -581,14 +650,20 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       }
     }
     const leaderInputs = satelliteInputsOf(leaderRaw, held, corePriced, skipped, reasons)
-    const sats = await fillSatelliteFlows({
-      leaderInputs, stage1Inputs, activeStrategies: act, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots,
-      tryPlan: async (c) => {
+    const tryPlan = async (c) => {
         const s = ops.series.get(c.ticker)
         const ti = s?.at.get(t)
         if (ti === undefined || ti < 1) return null
         const bar = s.bars[ti]
         if (!fin(bar.open) || bar.open <= 0) return null
+        if (ops.swing && c.strategyKey === ops.swing.vkey) {
+          // 후보 DW 규칙 13 · DY 규칙 10 — 가상 스윙 입력(rankKey)만 여기 온다. 1단계·L1 후보가 VKEY 에 배정됐다면 규칙 등록(fail-open 차단)이 깨진 것이다.
+          if (!Number.isInteger(c.indicators?.[ops.swing.rankKey])) fail(9, `${t} ${c.ticker} ${ops.swing.tag} 아닌 입력이 ${c.strategyKey} 에 배정됐다`)
+          if (ops.basisEvents.has(`${c.ticker}|${t}`)) return null // J 원 단위 ATR 이 E 에서 틀린다(L1 BASIS_GAP 과 같은 결)
+          const r = ops.swing.plan({ ref: bar.open, atr20Raw: c.indicators.atr20Raw, market: s.market, baseEquityKRW })
+          if (!r) return null
+          return { ticker: c.ticker, name: c.name, market: s.market, strategyKey: c.strategyKey, capitalBucket: 'satellite', budgetKRW: r.budgetKRW, stopLoss: { price: r.stop }, takeProfit: [], _swing: true, _ti: ti, _series: s }
+        }
         if (c.strategyKey === LEADER_L1_KEY) {
           // R6-5 — planLeaderCandidate(기준가 = E 시가 · 2×ATR 고정 손절 · 익절 없음) → CS 선 검사
           const ind = c.indicators
@@ -603,13 +678,30 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         const r = planCandidate({ ticker: c.ticker, name: c.name, market: c.market, ref, params: strategyToParams(strategies[c.strategyKey]), baseEquityKRW, regime, strategyKey: c.strategyKey, entryMode })
         if (!r.ok) return null
         const dl = applyDerivedLines(r.candidate, c.indicators, c.strategyKey, c.market, q.price)
-        if (quoteLineViolations(dl.candidate, q.price).length) return null
-        const trig = resolveIntradayTrigger({ ...dl.candidate, indicators: c.indicators }, q, c.strategyKey)
+        // DV 규칙 12(사본 위에 얹은 삽입 · 미지정이면 무동작) — 가상 전략 청산선(atrExit) 교체는 파생 뒤 · 선 검사 앞. null = 그 후보를 버린다(지어내지 않는다)
+        const exitOf = ops.exitOf?.[c.strategyKey]
+        const cand = exitOf ? exitOf({ ...dl.candidate, _ind: c.indicators }) : dl.candidate
+        if (!cand) return null
+        if (quoteLineViolations(cand, q.price).length) return null
+        const trig = resolveIntradayTrigger({ ...cand, indicators: c.indicators }, q, c.strategyKey)
         if (trig.skip) return null
-        return { ...dl.candidate, _ti: ti, _series: s, _trig: trig.triggerPrice, _ind: c.indicators }
-      },
-    })
-    const alloc = allocateCandidates([...corePriced, ...sats], {
+        return { ...cand, _ti: ti, _series: s, _trig: trig.triggerPrice, _ind: c.indicators }
+    }
+    const sats = await fillSatelliteFlows({ leaderInputs, stage1Inputs, activeStrategies: act, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan })
+    // 후보 DW 규칙 12 · DY 규칙 9 — 세 번째 흐름(가상 스윙 · 매핑 끝 = 맨 뒤 · 국면 단기 슬롯 공유). ops.swing 이 없으면 빈 배열 = 기존 동작.
+    let swing = []
+    const actS = ops.swing ? act.filter((x) => x.key === ops.swing.vkey) : []
+    if (actS.length) {
+      const raw = (ops.swing.signals.get(t) ?? []).map((c) => ({ ...c })) // 사본 — 배정이 strategyKey 를 심는다(신호는 실행 간 공유)
+      X.swing.signals += raw.length
+      X.swing.heldSkipped += raw.filter((c) => held.has(c.ticker)).length
+      if ('heldOther' in X.swing) X.swing.heldOther += raw.filter((c) => positions.some((p) => p.qty > 0 && p.ticker === c.ticker && p.key !== ops.swing.vkey)).length
+      const taken = new Set(sats.map((c) => String(c.ticker)))
+      const fresh = satelliteInputsOf(raw, held, corePriced, skipped, reasons).filter((c) => !taken.has(String(c.ticker)))
+      swing = await fillSatellites(fresh, actS, regime, skipped, reasons, heldByKey, satSlots - sats.length, tryPlan)
+      X.swing.planned += swing.length
+    }
+    const alloc = allocateCandidates([...corePriced, ...sats, ...swing], {
       coreNewEntryCapKRW: coreItems.length > 0 ? cp.coreExposureCapKRW : cp.coreNewEntryCapKRW,
       regimeSatelliteCapKRW: cp.regimeSatelliteCapKRW,
       regimeMaxPositions: cp.regimeMaxPositions,
@@ -630,6 +722,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       rb.items = coreItems.length
       X.consumed.add(month)
       X.rebalances.push(rb)
+      X.coreReentryPending = null // 코어 항목 1건 이상 시세 확정 = 재편입 실행(정상 창이 먼저 와도 여기서 해제)
     }
     const entered = []
     for (const c of alloc.accepted) {
@@ -646,6 +739,10 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         cash -= qty * px
         X.traded.core += qty * px
         rb.buys++
+        if (X.coreGapFrom !== null) {
+          X.reentryGaps.push(di - X.coreGapFrom)
+          X.coreGapFrom = null
+        }
         const h = positions.find((q) => q.qty > 0 && q.bucket === 'core' && q.ticker === c.ticker)
         if (h) {
           h.avg = (h.avg * h.qty + px * qty) / (h.qty + qty)
@@ -659,9 +756,11 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const before = positions.length
       const tradesBefore = trades.length
       if (c._l1) enterL1(c, t, regime)
+      else if (c._swing) enterSwing(c, t, regime)
       else tryEnter(c, regime)
       if (positions.length > before || trades.length > tradesBefore) entered.push(c)
     }
+    if (X.swing) X.swing.entered += entered.filter((c) => c._swing).length
     // 불변식 3·5 — 단기 진입 수 ≤ 빈 슬롯(국면 상한 − 단기 보유) · 전략 보유 + 진입 ≤ 정원 · 하락장 진입은 허용 목록 ∩ 하락장 매핑뿐
     //   (오늘 진입 즉시 청산된 건도 진입 시점에는 자리를 차지했으므로 진입 수로 잰다)
     if (entered.length > satSlots) fail(3, `${t} 단기 진입 ${entered.length} > 빈 슬롯 ${satSlots}`)
@@ -670,7 +769,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       const heldK = strategyHeldCount(holdings, k, strategies)
       const newK = entered.filter((c) => c.strategyKey === k).length
       if (heldK + newK > Math.max(cap, heldK)) fail(3, `${t} 전략 ${k} 보유 ${heldK} + 진입 ${newK} > 정원 ${cap}`)
-      if (regime === 'DOWNTREND' && !(DOWNTREND_ELIGIBLE_KEYS.includes(k) && (settings.downtrend_strategy_keys ?? []).includes(k))) fail(5, `${t} 하락장 진입 ${k}`)
+      if (regime === 'DOWNTREND' && !((ops.downtrendEligible ?? DOWNTREND_ELIGIBLE_KEYS).includes(k) && (settings.downtrend_strategy_keys ?? []).includes(k))) fail(5, `${t} 하락장 진입 ${k}`)
     }
   }
 
@@ -711,6 +810,28 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     else positions.push(p)
   }
 
+  /** 후보 DW 규칙 14 · DY 규칙 11 — 가상 스윙 체결: E 일봉 시가(분봉 미사용 · DN-5 와 같음) · 수량 = floor(예산 ÷ 시가) · 진입 봉 손절 = 보수 저가 / 낙관 종가. */
+  function enterSwing(c, t, regime) {
+    const b = c._series.bars[c._ti]
+    const fill = b.open
+    if (ops.de && deBlocked(c, null)) return // 규칙상 DE 비적용(마감·재진입 차단 없음) — 운영 진입 경로와 같은 자리에서 판정만 지난다
+    const qty = Math.floor(c.budgetKRW / fill)
+    if (qty < 1) return
+    if (qty * fill > cash) {
+      X.skipped.short++
+      return
+    }
+    buyGuard(`${t} ${ops.swing.tag} ${c.ticker}`, false, regime)
+    cash -= qty * fill
+    X.traded.short += qty * fill
+    const stop = c.stopLoss.price
+    const p = { ticker: c.ticker, key: c.strategyKey, bucket: 'short', market: c.market, s: c._series, qty, avg: fill, stop, swingStop: stop, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
+    if (b.low <= stop && b.close > stop) p.amb = 'DAY0_LOW'
+    if (mode.day0Close ? b.close <= stop : b.low <= stop) sell(p, p.qty, mode.day0Close ? b.close : stop)
+    if (p.qty <= 0) closeOut(p, t, 'DAY0')
+    else positions.push(p)
+  }
+
   function opsSummary() {
     const evalMonths = [...new Set(evalDays.map(({ d }) => d.slice(0, 6)))]
     const byBucket = {}
@@ -741,8 +862,37 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       l1: { entries: X.l1.entries, rotations: l1Trades.filter((x) => x.why === 'L1_ROTATION_OUT').length, stops: l1Trades.filter((x) => ['INTRADAY', 'DAY0', 'STOP_BELOW_CLOSE'].includes(x.why)).length, entryLog: X.l1.entryLog, rotationLog: X.l1.rotationLog },
       skippedCash: X.skipped,
       corpActions: X.corpActions,
+      ...(ops.swing ? { [ops.swing.tag]: X.swing } : {}),
+      // 후보 DZ — --core-rule 실행만(미지정이면 키 자체가 없다 = 상세 출력 불변)
+      ...(ops.coreMetrics
+        ? {
+            coreMetrics: {
+              avgExposurePct: (100 * curve.reduce((a, c) => a + c.core / c.equity, 0)) / n,
+              reentryGaps: X.reentryGaps,
+              reentryOpenDays: X.coreGapFrom === null ? null : lastDi - X.coreGapFrom, // 기간 끝까지 다시 못 산 공백(닫히지 않음 · reentryGaps 밖)
+              coreLiquidatingTrips: new Set(trades.filter((x) => x.bucket === 'core' && x.why === 'DAILY_LOSS').map((x) => x.exitDay)).size,
+              belowOneShare: X.rebalances.reduce((a, x) => a + x.belowOneShare, 0),
+            },
+          }
+        : {}),
     }
   }
+}
+
+/** 후보 DZ ⓐ1 — 재편입 날인가: 대기 중(트립일) · 트립 다음 거래일 이후 · 하락장 아님(불변식 5 · DN-3 하락장 코어 매수 0). 순수. */
+export function coreReentryDue(pending, t, regime) {
+  return pending !== null && t > pending && regime !== 'DOWNTREND'
+}
+
+/**
+ * 후보 DZ ⓑ3 — 2단 판정. 순수. 분모는 둘 다 당일 시작 자산(DT 와 같은 축).
+ *   ⓘ metricShort = (단기+L1 실현 + 단기+L1 미실현 − 단기+L1 이월분) ÷ base × 100 vs shortLimit(현행 computeDailyLossLimit)
+ *   ⓙ metricAll   = (전체 실현 + 전체 미실현 − 전체 이월분) ÷ base × 100 vs envLimit(resolveDailyLossLimit(env, undefined))
+ */
+export function splitLossVerdict({ base, realized, realizedShort, unreal, carryAll, carryShort, shortLimit, envLimit }) {
+  const metricShort = ((realizedShort + unreal.l1 + unreal.short - carryShort) / base) * 100
+  const metricAll = ((realized + unreal.core + unreal.l1 + unreal.short - carryAll) / base) * 100
+  return { metricShort, metricAll, short: isDailyLossBreached(metricShort, shortLimit), all: isDailyLossBreached(metricAll, envLimit) }
 }
 
 function stat(xs) {
@@ -815,16 +965,16 @@ export function atrExit(c) {
   }
 }
 /** 기간 하나의 원천 + 선발(설정 고정 · run() 그대로)을 모은다 — 같은 설정의 여러 mode 가 재사용한다. */
-export async function preparePeriod(P, { settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default', liquidN = null } = {}) {
+export async function preparePeriod(P, { settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default', liquidN = null, resolveActive = resolveActiveStrategies } = {}) {
   const data = loadPeriod({ rawDir: RAW_DIR, loadFrom: P.loadFrom, to: P.to })
   const picksByDay = new Map()
   await run({
-    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `dn-${P.tag}-${regimeMode}${liquidN ? `-liq${liquidN}` : ''}`, quiet: true, settings, strategies, regimeMode, liquidN,
+    rawDir: RAW_DIR, outDir: OUT_DIR, from: P.from, to: P.to, loadFrom: P.loadFrom, H: 5, tag: `dn-${P.tag}-${regimeMode}${liquidN ? `-liq${liquidN}` : ''}`, quiet: true, settings, strategies, regimeMode, liquidN, resolveActive,
     onDay: ({ t, regime, series, top, activeKeys }) => {
       if (activeKeys?.length) picksByDay.set(t, { regime, series, top })
     },
   })
-  return { tradingDays: data.tradingDays, idx: data.idx, picksByDay, from: P.from, to: P.to, settings, strategies }
+  return { tradingDays: data.tradingDays, idx: data.idx, picksByDay, from: P.from, to: P.to, settings, strategies, regimeMode }
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────

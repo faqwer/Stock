@@ -158,6 +158,8 @@ function stats(xs) {
 const ORDER = ['DOWNTREND', 'CORRECTION', 'SIDEWAYS', 'UPTREND'] // decide-regime.mjs::CONSERVATIVE_ORDER 와 같은 순서(⚠️ 사본 · export 안 됨)
 export function regimeFor(mode, ind, st) {
   if (mode === 'always-up') return { ok: true, regime: 'UPTREND' }
+  // 후보 DV R2 — 히스테리시스 없음(이전 국면 null · st 읽기·쓰기 0). 두 지수 중 보수적인 쪽은 decideRegime 이 그대로 한다.
+  if (mode === 'no-hysteresis') return decideRegime(ind, null)
   if (mode === 'kospi') {
     const r = decideRegime({ KOSPI: ind.KOSPI, KOSDAQ: ind.KOSPI }, st.prev ?? null)
     if (r.ok) st.prev = r.regime
@@ -178,7 +180,7 @@ export function regimeFor(mode, ind, st) {
   return r
 }
 
-export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false, settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default', liquidN = null }) {
+export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = '', onDay = null, quiet = false, settings = SETTINGS, strategies = STRATEGIES, regimeMode = 'default', liquidN = null, resolveActive = resolveActiveStrategies }) {
   const { tradingDays, series, byDay, idx, loadTo } = loadPeriod({ rawDir, loadFrom, to })
   log(`거래일 ${tradingDays.length} (${tradingDays[0]}~${tradingDays.at(-1)}) · 종목 ${series.size}`)
   const WANT = PERIOD_PLAN.D.want
@@ -199,7 +201,8 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
     const regime = r.regime
     if ((from && t < from) || (to && t > to)) continue
     regimeDays[regime] = (regimeDays[regime] ?? 0) + 1
-    const act = resolveActiveStrategies({ regime }, settings, strategies)
+    // 후보 DV — resolveActive 주입(기본 = 운영 함수 · 가상 하락장 실험만 바꾼다)
+    const act = resolveActive({ regime }, settings, strategies)
     const activeKeys = act.list.filter((x) => strategyEligible(x.strategy, regime)).map((x) => x.key)
     if (regime === 'DOWNTREND' && activeKeys.length === 0) continue // 출하 기본: 하락장 매핑 [] = 선발 없음
     const p = paramsFor(regime === 'DOWNTREND' ? 'CORRECTION' : regime)
