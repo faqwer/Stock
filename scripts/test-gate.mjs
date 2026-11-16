@@ -36463,7 +36463,7 @@ assert.equal((JSON.stringify(dx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
     }
   })
 
-  // ── 후보 EA — 하락장 × 고변동성 단기 역추세 가상 흐름 (분석 도구 · 스펙 docs/WORK-2026-11-16-ea-downtrend-vol-reversal-spec.md §7) ──
+  // ── 후보 EA — 하락장 × 고변동성 단기 역추세 가상 흐름 (분석 도구 · 스펙 docs/archive/WORK-2026-11-16-ea-downtrend-vol-reversal-spec.md §7) ──
   //    DW·DY 와 같은 자식·변조 사본 장치(dvMutant). 자식은 EA_ROOT(리포 file URL)·EA_VS·EA_RUN 만 받는다.
   console.log('\n후보 EA — 하락장 × 고변동성 역추세 실험 (G-EA1)')
   const EA_CHILD = String.raw`
