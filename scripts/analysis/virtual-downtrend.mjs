@@ -1,5 +1,5 @@
 /**
- * 후보 `DV` — 하락장 가상 전략 D1·D2 (분석 전용 · 스펙 docs/WORK-2026-11-14-regime-downtrend-experiment-spec.md §B)
+ * 후보 `DV` — 하락장 가상 전략 D1·D2 (분석 전용 · 스펙 docs/archive/WORK-2026-11-14-regime-downtrend-experiment-spec.md §B)
  *
  * 함수 1개(`applyVirtual`) · 최상위 부작용 0 — import 만으로는 아무것도 등록하지 않는다(G-DV1 ⓑ).
  * 소비자는 `ds-account-run.mjs --single --virtual-downtrend <d1|d2>` 하나다(1회성 자식 프로세스).

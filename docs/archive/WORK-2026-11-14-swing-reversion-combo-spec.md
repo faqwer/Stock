@@ -1,7 +1,7 @@
 # 스펙: 추세(F) + 되돌림 스윙(S2a) 병행 — 통합 계좌 러너 가상 흐름 (후보 `DW`)
 
 > 상태: **진행 — 사전 고정** (2026-11-14) · 분석 도구 전용 · **운영 매매 경로 수정 0** · KIS·KRX·LLM 호출 0
-> 근거: [매핑 정리 백테스트](WORK-2026-11-13-mapping-prune-account-backtest.md) §4 F · §9 DV · §10 L · §11-2 · [DN-5](archive/WORK-2026-11-08-dn5-swing-hypotheses.md) S2a(`scripts/analysis/dn5-swing.mjs`) · [DV 스펙](WORK-2026-11-14-regime-downtrend-experiment-spec.md)(가상 주입 패턴) · 사용자 지시 2026-11-14("A 먼저, 그다음 B")
+> 근거: [매핑 정리 백테스트](../WORK-2026-11-13-mapping-prune-account-backtest.md) §4 F · §9 DV · §10 L · §11-2 · [DN-5](WORK-2026-11-08-dn5-swing-hypotheses.md) S2a(`scripts/analysis/dn5-swing.mjs`) · [DV 스펙](WORK-2026-11-14-regime-downtrend-experiment-spec.md)(가상 주입 패턴) · 사용자 지시 2026-11-14("A 먼저, 그다음 B")
 > 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다. 모의 결과는 실거래를 보장하지 않는다.
 
 ## 목적

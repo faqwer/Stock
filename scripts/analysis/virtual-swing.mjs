@@ -1,5 +1,5 @@
 /**
- * 후보 `DW`·`DY` — 가상 스윙 흐름 (분석 전용 · 스펙 docs/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/WORK-2026-11-16-dx-account-integration-spec.md)
+ * 후보 `DW`·`DY` — 가상 스윙 흐름 (분석 전용 · 스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md)
  *
  * 함수 4개(`applySwing`·`s2aOps`·`dxOps`·`s2aPlan`) · 최상위 부작용 0 — import 만으로는 아무것도 등록하지 않는다(G-DW1·G-DY1 ⓑ).
  * 소비자는 `ds-account-run.mjs --single --virtual-swing s2a|dx-q1|dx-q2` 하나다(1회성 자식 프로세스 · 한 프로세스 한 종류).

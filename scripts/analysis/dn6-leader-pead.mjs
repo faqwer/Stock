@@ -9,7 +9,7 @@
  *     node --max-old-space-size=8192 scripts/analysis/dn6-leader-pead.mjs --master <kospi_code.mst> --unseal --only L1,P2
  *         # D6-3 봉인 2011~15 · 사용자가 고른 PASS 변형 ≤ 2 · 단 1회(dn6-seal.json 이 있으면 거부)
  *     node --max-old-space-size=8192 scripts/analysis/dn6-leader-pead.mjs --dx [--master <경로>]
- *         # 후보 DX(docs/WORK-2026-11-15-pead-52w-swing-spec.md) · 호출 0 · p2024 판정 + 참고 3기간(원천 있을 때만) · P1·P2·Q1·Q2 → <backtest-data>/dx-pead52.json
+ *         # 후보 DX(docs/archive/WORK-2026-11-15-pead-52w-swing-spec.md) · 호출 0 · p2024 판정 + 참고 3기간(원천 있을 때만) · P1·P2·Q1·Q2 → <backtest-data>/dx-pead52.json
  *     node scripts/analysis/dn6-leader-pead.mjs --selftest   # 합성 데이터 규칙 점검(호출 0 · 결과 열람 전)
  *
  * 체결·손절·하루 순서·종목군은 DN-5 `simulate` 그대로(공유 함수 · 사본 금지) — 여기서는 `LEAD_ON`(§4.1)과 P 신호(§4.2)만 만든다.
@@ -153,7 +153,7 @@ function peadStatsIn(st, P) {
   return { signalsInPeriod: n }
 }
 
-// ── DX — 52주 고가 근접 필터 (스펙 docs/WORK-2026-11-15-pead-52w-swing-spec.md · 사전 고정) ──
+// ── DX — 52주 고가 근접 필터 (스펙 docs/archive/WORK-2026-11-15-pead-52w-swing-spec.md · 사전 고정) ──
 
 /** §3-1 판정 구간 — 예열은 p2023 과 같은 loadFrom. ⛔ PERIODS 에 넣지 마라(기본 실행 불변). */
 export const DX_PERIOD = Object.freeze({ tag: 'p2024', loadFrom: '20221101', from: '20240102', to: null })

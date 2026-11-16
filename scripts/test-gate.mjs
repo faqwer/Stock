@@ -36042,7 +36042,7 @@ console.log('RESULT ' + JSON.stringify({ afterCollect, b, ledger: led(), n: call
   })
 }
 
-// ── 후보 DV — 국면 변형 R1·R2 · 하락장 가상 전략 D1·D2 (분석 도구 · 스펙 docs/WORK-2026-11-14-regime-downtrend-experiment-spec.md §검증 2) ──
+// ── 후보 DV — 국면 변형 R1·R2 · 하락장 가상 전략 D1·D2 (분석 도구 · 스펙 docs/archive/WORK-2026-11-14-regime-downtrend-experiment-spec.md §검증 2) ──
 console.log('\n후보 DV — 국면 변형·하락장 가상 전략 실험 (G-DV1)')
 {
   const dvRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
@@ -36167,7 +36167,7 @@ assert.equal((JSON.stringify(ex).match(/"\\d{6}"/g) ?? []).length, 0, 'experimen
     }
   })
 
-  // ── 후보 DW — 되돌림 스윙 S2a 가상 흐름 (분석 도구 · 스펙 docs/WORK-2026-11-14-swing-reversion-combo-spec.md §검증 2) ──
+  // ── 후보 DW — 되돌림 스윙 S2a 가상 흐름 (분석 도구 · 스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md §검증 2) ──
   //    DV 와 같은 자식·변조 사본 장치(dvMutant)를 쓴다 — 등록이 이 게이트 프로세스의 strategyRules 를 더럽히지 않게.
   console.log('\n후보 DW — 추세 + 되돌림 스윙 병행 실험 (G-DW1)')
   const DW_CHILD = `
@@ -36284,7 +36284,7 @@ assert.equal((JSON.stringify(dw).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓔ exp
     }
   })
 
-  // ── 후보 DY — DX(실적 반응 × 52주 고가 근접) 가상 스윙 흐름 (분석 도구 · 스펙 docs/WORK-2026-11-16-dx-account-integration-spec.md §검증 4) ──
+  // ── 후보 DY — DX(실적 반응 × 52주 고가 근접) 가상 스윙 흐름 (분석 도구 · 스펙 docs/archive/WORK-2026-11-16-dx-account-integration-spec.md §검증 4) ──
   //    DW 와 같은 자식·변조 사본 장치(dvMutant). 자식은 DY_ROOT(리포 file URL)·DY_VS·DY_RUN 만 받는다 · DART 는 자식이 OS 임시 폴더에 합성한다.
   console.log('\n후보 DY — 실적 × 52주 고가 스윙 통합 계좌 실험 (G-DY1)')
   const DY_CHILD = String.raw`
@@ -36463,7 +36463,7 @@ assert.equal((JSON.stringify(dx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
     }
   })
 
-  // ── 후보 DZ — 월간 보유 규칙 변형(--core-rule · 분석 도구 · 스펙 docs/WORK-2026-11-16-core-holding-rules-spec.md §3) ──
+  // ── 후보 DZ — 월간 보유 규칙 변형(--core-rule · 분석 도구 · 스펙 docs/archive/WORK-2026-11-16-core-holding-rules-spec.md §3) ──
   //    DV 와 같은 자식·변조 사본 장치(dvMutant). 합성 시계열(코어 5 · L1 1 · 45거래일)로 ⓐ1·ⓑ3·지표를 simulate 위에서 잰다.
   console.log('\n후보 DZ — 월간 보유 규칙 변형 (G-DZ1)')
   const DZ_SIM_REL = ['scripts', 'analysis', 'dn-account-sim.mjs']
