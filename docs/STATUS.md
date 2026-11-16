@@ -75,7 +75,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### `EA` 하락장 × 고변동성 단기 역추세 실험 (2026-11-16 · 브랜치 `claude/peaceful-faraday-e2z40o` `12e0b7f` · 종결 · [스펙](archive/WORK-2026-11-16-ea-downtrend-vol-reversal-spec.md))
+### `EA` 하락장 × 고변동성 단기 역추세 실험 (2026-11-16 · main 반영 PR #17 `d0d5973` · 종결 · [스펙](archive/WORK-2026-11-16-ea-downtrend-vol-reversal-spec.md))
 
 외부 문헌(Nagel 2012 — 단기 역추세 수익은 고변동성일 때 커진다)을 근거로, 하락장 날 시총 상위 100 중 5일 낙폭 하위 종목을 익일 시가에 사는 가상 흐름을 통합 계좌 러너에 더했다(분석 도구만 · 매매 경로 0줄 · 운영 하락장 상한 2종목·20%·−2% 그대로 · 게이트 `G-EA1`). V1(KOSPI 20일 변동성 상위 1/3 날만) · V0(조건 없음 대조군) × 세 구간 × 2자금. company_pc 18회 · F parity 합격. **V1 미재현(4/12 · P1 만 통과)** · 변동성 조건 무효(P3 에서 V1 < V0) · 일일 손실 트립 증가(P2·P3). → **하락장 신규 진입 축 종결** — 현행 상대강도 돌파·D1·D2·EA 4방식 전부 미재현 · 하락장은 현금 유지(F 매핑 `[]`)가 결론이다.
 
