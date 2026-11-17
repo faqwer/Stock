@@ -1,7 +1,7 @@
 /**
  * 후보 `DW`·`DY`·`EA` — 가상 스윙 흐름 (분석 전용 · 스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md · docs/archive/WORK-2026-11-16-ea-downtrend-vol-reversal-spec.md)
  *
- * 함수 5개(`applySwing`·`s2aOps`·`dxOps`·`eaOps`·`s2aPlan`) · 최상위 부작용 0 — import 만으로는 아무것도 등록하지 않는다(G-DW1·G-DY1·G-EA1 ⓑ).
+ * 함수 7개(`applySwing`·`s2aOps`·`dxOps`·`eaOps`·`s2aPlan` · EB `coreVolScaleAt`·`coreVolScaleOf`) · 최상위 부작용 0 — import 만으로는 아무것도 등록하지 않는다(G-DW1·G-DY1·G-EA1 ⓑ).
  * 소비자는 `ds-account-run.mjs --single --virtual-swing s2a|dx-q1|dx-q2|ea-v0|ea-v1` 하나다(1회성 자식 프로세스 · 한 프로세스 한 종류).
  * EA(하락장 전용)는 매핑 3개를 건드리지 않고 `downtrend_strategy_keys = [VKEY]` + 가상 하락장 해석기(DV 와 같은 모양 · 운영 상한 상수)로 들어간다.
  * ⛔ `scripts/analysis/` 밖에서 import 하지 마라(G-DW1 ⓐ) — `strategyRules` 에 가상 규칙을 **프로세스 안에서** 등록한다.
@@ -250,6 +250,35 @@ export function eaVolGate(closes, i) {
   }
   w.sort((a, b) => a - b)
   return v >= w[Math.floor(((w.length - 1) * 2) / 3)]
+}
+
+/**
+ * 후보 EB 규칙 3(V3) — 코어 변동성 배율 s = min(1, median(vol20, i 이전 250개) / vol20_i) · i = 재조정일 직전 거래일(J).
+ * 창 부족·결측·vol20_i ≤ 0 = 1(⛔ 0 으로 접지 않는다 — 결측이 "전량 매도" 가 되면 안 된다). 창에 i 미포함(미래 0).
+ */
+export function coreVolScaleAt(closes, i) {
+  const v = vol20At(closes, i)
+  if (v === null || !(v > 0) || i - EA_VOL_WINDOW < 0) return 1
+  const w = []
+  for (let k = i - EA_VOL_WINDOW; k < i; k++) {
+    const x = vol20At(closes, k)
+    if (x === null) return 1
+    w.push(x)
+  }
+  w.sort((a, b) => a - b)
+  const med = (w[w.length / 2 - 1] + w[w.length / 2]) / 2 // 250개(짝수) 중앙값
+  return Math.min(1, med / v)
+}
+
+/** 후보 EB — 지수 종가 Map(날짜 → 종가) → t 의 s(J = t 직전 지수 거래일). t 가 지수 날짜에 없으면 1. */
+export function coreVolScaleOf(idxKospi) {
+  const idx = [...(idxKospi ?? new Map())].filter(([, c]) => fin(c) && c > 0).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+  const at = new Map(idx.map(([d], i) => [d, i]))
+  const closes = idx.map((x) => x[1])
+  return (t) => {
+    const i = at.get(t)
+    return i === undefined || i < 1 ? 1 : coreVolScaleAt(closes, i - 1)
+  }
 }
 
 /**

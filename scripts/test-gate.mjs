@@ -36645,6 +36645,210 @@ assert.equal((JSON.stringify(ea).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓓ exp
     }
   })
 
+  // ── 후보 EB·EC — 월간 보유 국면 무관 재조정 · 하락장 정의 좁히기 (분석 도구 · 스펙 docs/archive/WORK-2026-11-16-eb-core-regime-free-spec.md §7 · docs/archive/WORK-2026-11-16-ec-narrow-downtrend-spec.md §6) ──
+  console.log('\n후보 EB·EC — 월간 보유 국면 무관 · 하락장 깊이 조건 (G-EB1 · G-EC1)')
+  const EB_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EB_ROOT
+const { simulate } = await import(process.env.EB_SIM)
+const { coreVolScaleAt, coreVolScaleOf } = await import(process.env.EB_VS)
+const { summaryOf } = await import(process.env.EB_RUN)
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const days = []
+for (let k = 0; days.length < 45; k++) {
+  const dt = new Date(Date.UTC(2024, 0, 2) + k * 86400000)
+  if (dt.getUTCDay() % 6 !== 0) days.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+}
+// 2월 1~8번째 거래일 = 하락장(재조정 창 1~5 전부) · 가격은 매일 조금씩 내린다(재조정마다 보충 매수가 생긴다 = 하락장 코어 매수 경로를 실제로 탄다)
+const feb = days.filter((d) => d.startsWith('202402')).slice(0, 8)
+const regimeAt = new Map(days.map((d) => [d, feb.includes(d) ? 'DOWNTREND' : 'UPTREND']))
+const ordinal = new Map()
+days.forEach((d, i) => ordinal.set(d, i && d.slice(0, 6) === days[i - 1].slice(0, 6) ? ordinal.get(days[i - 1]) + 1 : 1))
+const CORE = ['100001', '100002', '100003', '100004', '100005']
+const snapshots = new Map(['202401', '202402', '202403'].map((m) => [m, { ok: true, scored: CORE.map((t, k) => ({ ticker: t, name: 'C' + k, rank: k + 1, mktcap: 1e12 })) }]))
+const ser = () => ({ market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map((d, i) => { const p = 10000 - i * 10; return { open: p, high: p, low: p, close: p, volume: 1000 } }) })
+const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
+const settings = { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70, core_max_positions: 5, uptrend_strategy_keys: ['leader-52w-weekly'], downtrend_strategy_keys: [] }
+// 단기 후보 주입 — 주도주 L1 판정을 상승장 날(대조군 · 01-03)과 하락장 재조정일(feb[0]) 두 번 준다. 하락장 날 L1 진입이 0 이어야 한다(coreOnly 가 단기 흐름을 열지 않는다).
+const L1T = '200001'
+const l1j = { ok: true, leadOn: true, basisDate: '20231229', top: [{ ticker: L1T, name: 'L', market: 'KOSPI', rank: 1, ratio: 0.99, atr20: 200, closeJ: 10000 }] }
+const flat = { market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map(() => ({ open: 10000, high: 10000, low: 10000, close: 10000, volume: 1000 })) }
+const run = (extra) => simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops: { core: true, l1: true, dailyLoss: 'DT', de: false, baseEquity: 'cost', series: new Map([...CORE.map((t) => [t, ser()]), [L1T, flat]]), regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: () => -2, l1Judgments: new Map([['20240102', l1j], ['F0', l1j]]), l1E: new Map([['20240103', '20240102'], [feb[0], 'F0']]), coreMetrics: true, ...extra } }, settings, strategies: structuredClone(STRATEGIES), startEquity: 1e8 })
+const rd = (r) => r.core.rebalances.filter((x) => x.buys + x.sells > 0).map((x) => x.day)
+const f = await run({})
+const { coreMetrics: _a, ...fRest } = f
+const f0 = await run({ coreRegimeFree: false })
+const { coreMetrics: _b, ...f0Rest } = f0
+assert.equal(JSON.stringify(f0Rest), JSON.stringify(fRest), 'ⓐ coreRegimeFree:false 가 결과를 바꿨다')
+assert.ok(!rd(f).some((d) => feb.includes(d)), 'ⓑ 기준선이 하락장 날 재조정했다')
+const v1 = await run({ coreRegimeFree: true })
+assert.ok(rd(v1).includes(feb[0]), 'ⓑ V1 이 하락장 재조정 창 첫날 재조정하지 않았다 ' + JSON.stringify(rd(v1)))
+assert.ok(v1.core.rebalances.find((x) => x.day === feb[0]).buys > 0, 'ⓑ V1 하락장 재조정에 매수가 없다(죽은 단언 — 하락장 코어 매수 경로를 안 탔다)')
+assert.ok(v1.coreMetrics.avgExposurePct > 28, 'ⓑ V1 하락장 재조정에 국면 배율 0.5 가 걸렸다(코어 노출 ' + v1.coreMetrics.avgExposurePct.toFixed(2) + '%)')
+assert.ok(!('volScale' in v1), 'V1 에 volScale 출력이 생겼다')
+const l1Days = (r) => r.tradeList.filter((x) => x.bucket === 'l1').map((x) => x.day)
+assert.ok(l1Days(v1).includes('20240103'), 'ⓑ 대조군 — 상승장 날 L1 진입이 없다(죽은 단언)')
+assert.ok(!l1Days(v1).some((d) => feb.includes(d)), 'ⓑ coreOnly 하락장 날 단기(L1) 진입이 생겼다')
+const v3 = await run({ coreRegimeFree: true, coreVolScale: (t) => (t.startsWith('202402') ? 0.5 : 1) })
+assert.equal(v3.volScale.n, v3.core.rebalances.length, 'ⓓ volScale n 이 재조정 수와 다르다')
+assert.deepEqual([v3.volScale.min, v3.volScale.max], [0.5, 1])
+assert.ok(v3.coreMetrics.avgExposurePct < v1.coreMetrics.avgExposurePct - 4, 'ⓓ V3 배율이 코어 상한에 걸리지 않았다')
+await assert.rejects(run({ coreRegimeFree: true, coreVolScale: () => 0 }), /변동성 배율/, 'ⓓ s = 0 을 받아들였다')
+// ⓓ 배율 순수 함수 — 창 부족 = 1 · 평온 = 1 · 고변동 < 1 · 참조 구현과 같다 · 미래 0
+let seed = 11
+const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
+const cl = [1000]
+for (let i = 1; i < 520; i++) cl.push(cl[i - 1] * (1 + (rnd() - 0.5) * (i > 400 ? 0.16 : 0.02)))
+assert.equal(coreVolScaleAt(cl, 100), 1, 'ⓓ 창 부족인데 1 이 아니다')
+assert.equal(coreVolScaleAt(cl, 380), 1, 'ⓓ 평온 구간 배율이 1 이 아니다')
+const refVol = (c, i) => { const r = []; for (let k = i - 19; k <= i; k++) r.push(Math.log(c[k] / c[k - 1])); const m = r.reduce((x, y) => x + y, 0) / 20; return Math.sqrt(r.reduce((x, y) => x + (y - m) ** 2, 0) / 19) }
+const refS = (c, i) => { const w = []; for (let k = i - 250; k < i; k++) w.push(refVol(c, k)); w.sort((a, b) => a - b); return Math.min(1, ((w[124] + w[125]) / 2) / refVol(c, i)) }
+for (const i of [430, 470, 510]) {
+  const s = coreVolScaleAt(cl, i)
+  assert.ok(s > 0 && s < 1, 'ⓓ 고변동 구간 배율이 (0,1) 밖 i=' + i + ' s=' + s)
+  assert.ok(Math.abs(s - refS(cl, i)) < 1e-12, 'ⓓ 배율이 참조 구현과 다르다 i=' + i)
+  assert.equal(coreVolScaleAt(cl.slice(0, i + 1).concat(cl.slice(i + 1).map((c) => c * 3)), i), s, 'ⓓ i 뒤 값이 배율을 바꿨다')
+}
+const dates = cl.map((_, i) => String(20000000 + i))
+const fn = coreVolScaleOf(new Map(dates.map((d, i) => [d, cl[i]])))
+assert.equal(fn(dates[471]), coreVolScaleAt(cl, 470), 'ⓓ coreVolScaleOf 가 J = t 직전이 아니다')
+assert.equal(fn('29999999'), 1)
+// 요약 — 수치만 · 기본 인자 experiment 0
+const base = { runId: '20261116T000000Z-abcdef12-ab12', generatedAt: '2026-11-16T00:00:00.000Z', codeHash: 'c'.repeat(12), drift: { driftWarning: false, drift: { rollover: 'a', coreBlock: 'b', planDay: 'c' } }, period: ['2024-01-02', '2026-11-02'], dataRange: {}, startEquity: 1e8, envDailyLossPct: -5, settings: { source: 'seed', virtual: false, sha256: 'f'.repeat(64), values: {} }, l1Judge: null, runs: { 보수: { total: 0.1 }, 낙관: { total: 0.2 } } }
+assert.ok(!('experiment' in summaryOf(base)))
+const sx = summaryOf({ ...base, experiment: { regimeMode: 'default', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: {}, coreMode: 'v3', core: { 보수: { avgExposurePct: 9.5, reentryGaps: [3], reentryOpenDays: null, coreLiquidatingTrips: 1, belowOneShare: 0 }, 낙관: null }, volScale: { n: 30, min: 0.4, median: 1, max: 1, tickers: ['005930'] } } })
+assert.deepEqual([sx.experiment.coreMode, sx.experiment.core.보수.avgExposurePct, sx.experiment.volScale], ['v3', 9.5, { n: 30, min: 0.4, median: 1, max: 1 }])
+assert.ok(!('coreRule' in sx.experiment))
+`
+  const EC_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EB_ROOT
+const { BEAR_MODES, bearDepth, indexIndicators, regimeFor } = await import(process.env.EC_LBR)
+const { decideRegime } = await import(R + '/scripts/decide-regime.mjs')
+const { regimeYearsOf, summaryOf } = await import(process.env.EB_RUN)
+assert.deepEqual({ ...BEAR_MODES }, { 'bear-10': 0.1, 'bear-15': 0.15 })
+// ⓑ 깊이 조건 — 250봉: 평탄 100 → 마지막 30봉 선형 하락(끝값 = 100 × (1 − d))
+const path = (d) => Array.from({ length: 280 }, (_, i) => (i < 250 ? 100 : 100 * (1 - (d * (i - 249)) / 30)))
+assert.equal(bearDepth(path(0.06), 0.1), false, 'ⓑ −6% 가 하락장 깊이로 판정됐다')
+assert.equal(bearDepth(path(0.25), 0.15), true, 'ⓑ −25% 가 하락장 깊이가 아니다')
+assert.deepEqual([bearDepth(path(0.12), 0.1), bearDepth(path(0.12), 0.15)], [true, false], 'ⓑ −12% 는 bear-10 만 하락장')
+const up = Array.from({ length: 280 }, (_, i) => 100 + i)
+up[279] = up[278] * 0.85
+assert.equal(bearDepth(up, 0.1), false, 'ⓑ 200일선 위의 −15% 가 하락장이 됐다(추세 조건 누락)')
+// ⓒ 봉 부족·결측 = 참(하락장 유지)
+assert.equal(bearDepth(path(0.06).slice(-249), 0.1), true, 'ⓒ 봉 부족을 하락장 아님으로 접었다')
+const holed = path(0.06)
+holed[270] = NaN
+assert.equal(bearDepth(holed, 0.1), true, 'ⓒ 결측을 하락장 아님으로 접었다')
+assert.equal(bearDepth(undefined, 0.1), true)
+// ⓓ 미래 0 — 함수는 받은 배열의 끝만 본다 · t−1 배선은 부모 검사가 두 호출부 소스로 잰다
+// ⓔ regimeFor — 얕은 하락(기준 DOWNTREND)은 내려가고 상태 기계는 기준 결과를 잇는다
+const k = path(0.06)
+const ind = { KOSPI: indexIndicators(k), KOSDAQ: indexIndicators(k), kospiCloses: k }
+const baseR = decideRegime({ KOSPI: ind.KOSPI, KOSDAQ: ind.KOSDAQ }, null)
+assert.equal(baseR.regime, 'DOWNTREND', '픽스처가 기준 하락장을 만들지 않는다(죽은 단언) ' + baseR.regime)
+const st = {}
+assert.equal(regimeFor('bear-10', ind, st).regime, 'CORRECTION', 'ⓔ 얕은 하락이 조정장으로 내려가지 않았다')
+assert.equal(st.prev, 'DOWNTREND', 'ⓔ 상태 기계에 변형 라벨이 저장됐다')
+const deep = path(0.3)
+const indD = { KOSPI: indexIndicators(deep), KOSDAQ: indexIndicators(deep), kospiCloses: deep }
+assert.equal(regimeFor('bear-15', indD, {}).regime, 'DOWNTREND', 'ⓔ 깊은 하락이 하락장으로 남지 않았다')
+const st2 = {}
+assert.deepEqual(regimeFor('default', ind, st2), baseR, 'ⓐ default 모드가 기준 판정과 다르다')
+// 연도별 집계 · 요약 수치만
+const y = regimeYearsOf(new Map([['20240102', 'CORRECTION'], ['20240103', 'DOWNTREND'], ['20250102', 'UPTREND']]), new Map([['20240102', 'DOWNTREND'], ['20240103', 'DOWNTREND'], ['20250102', 'UPTREND']]), '20240101', '20251231')
+assert.deepEqual(y, { mode: { 2024: { CORRECTION: 1, DOWNTREND: 1 }, 2025: { UPTREND: 1 } }, base: { 2024: { DOWNTREND: 2 }, 2025: { UPTREND: 1 } }, downgraded: { 2024: 1 } })
+const base = { runId: '20261116T000000Z-abcdef12-ab12', generatedAt: '2026-11-16T00:00:00.000Z', codeHash: 'c'.repeat(12), drift: { driftWarning: false, drift: { rollover: 'a', coreBlock: 'b', planDay: 'c' } }, period: ['2024-01-02', '2026-11-02'], dataRange: {}, startEquity: 1e8, envDailyLossPct: -5, settings: { source: 'seed', virtual: false, sha256: 'f'.repeat(64), values: {} }, l1Judge: null, runs: { 보수: { total: 0.1 }, 낙관: { total: 0.2 } } }
+const sx = summaryOf({ ...base, experiment: { regimeMode: 'bear-10', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: {}, ec: y } })
+assert.deepEqual(sx.experiment.ec, y)
+assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0)
+`
+  const ebEnv = (env) => ({ ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EB_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env })
+  const ebChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', EB_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: ebEnv(env), timeout: 120_000 })
+  const ecChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', EC_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: ebEnv(env), timeout: 120_000 })
+  const EB_SIM_REL = ['scripts', 'analysis', 'dn-account-sim.mjs']
+  const EC_LBR_REL = ['scripts', 'analysis', 'l-backtest-run.mjs']
+  const ebDefault = () => ({ EB_SIM: dvUrl(...EB_SIM_REL), EB_VS: dvUrl(...DW_VS_REL), EB_RUN: dvUrl(...DW_RUN_REL) })
+  const ebCli = (...extra) => {
+    const empty = mkdtempSync(join(tmpdir(), 'eb-cli-'))
+    try {
+      const r = spawnSync(process.execPath, ['scripts/analysis/ds-account-run.mjs', '--seed', '--single', '--equity', '100000000', ...extra], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', BACKTEST_DATA_DIR: empty, STOCK_ROOT: empty }, timeout: 120_000 })
+      return { status: r.status, marker: r.stdout.split('\n').filter((l) => l.startsWith('BT_')).at(-1) ?? '' }
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
+  }
+
+  check('G-EB1 ★★ --core-mode · 미지정·false = 현행 · V1 하락장 첫날 재조정(국면 배율 1 · 하락장 코어 매수) · V3 배율 = 참조 구현·창 부족 1·미래 0·0 거부 · CLI 거부 · 요약 수치만 · 역주입(대조군 먼저)', () => {
+    const ok = ebChild(ebDefault())
+    assert.equal(ok.status, 0, `G-EB1 자식 실패:\n${ok.stderr.slice(-1500)}`)
+    for (const extra of [['--core-mode', 'v9'], ['--core-mode', 'v1', '--core-rule', 'a1'], ['--core-mode', 'v2', '--virtual-swing', 's2a'], ['--core-mode', 'v3', '--regime-mode', 'bear-10']]) {
+      const r = ebCli(...extra)
+      assert.equal(r.status, 2, `--core-mode 거부가 exit 2 가 아니다(${extra.join(' ')} → ${r.status})`)
+      assert.match(r.marker, /^BT_FAILED BAD_CORE_MODE /, `거부 사유가 BAD_CORE_MODE 가 아니다(${extra.join(' ')}): ${r.marker}`)
+    }
+    assert.match(ebCli('--core-mode', 'v3').marker, /^BT_FAILED NO_SOURCE /, '유효한 --core-mode v3 가 원천 판정 전에 거부됐다')
+    const run = dvRead(...DW_RUN_REL)
+    const a = run.indexOf('async function duMain() {')
+    const du = run.slice(a, run.indexOf('\n}\n', a) + 2)
+    assert.ok(du.includes("flag('core-mode')") && !dvStrip(run.replace(du, '')).includes("'core-mode'"), "'core-mode' 판독이 duMain 밖에 있다")
+    assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('core-mode'), 'GUI 백테스트 인자에 --core-mode 가 생겼다')
+    const dir = mkdtempSync(join(tmpdir(), 'eb-gate-'))
+    try {
+      const sub = (n) => {
+        const d = join(dir, n)
+        mkdirSync(d)
+        return d
+      }
+      const ctl = ebChild({ ...ebDefault(), EB_SIM: dvMutant(sub('ctl'), EB_SIM_REL, 'coreReentryDue', 'coreReentryDue') })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
+      const g1 = dvMutant(sub('m1'), EB_SIM_REL, "if (isCore && regime === 'DOWNTREND' && !ops.coreRegimeFree) fail(5,", "if (isCore && regime === 'DOWNTREND') fail(5,")
+      assert.notEqual(ebChild({ ...ebDefault(), EB_SIM: g1 }).status, 0, '역주입 ①(불변식 5 해제 제거)를 못 잡았다')
+      const g2 = dvMutant(sub('m2'), EB_SIM_REL, 'regimeMultiplier: coreOnly ? 1 : regimeMultiplierFor(regime),', 'regimeMultiplier: regimeMultiplierFor(regime),')
+      assert.notEqual(ebChild({ ...ebDefault(), EB_SIM: g2 }).status, 0, '역주입 ②(하락장 코어에 국면 배율 0.5)를 못 잡았다')
+      const g3 = dvMutant(sub('m3'), DW_VS_REL, '  if (v === null || !(v > 0) || i - EA_VOL_WINDOW < 0) return 1\n', '  if (v === null || !(v > 0) || i - EA_VOL_WINDOW < 0) return 0\n')
+      assert.notEqual(ebChild({ ...ebDefault(), EB_VS: g3 }).status, 0, '역주입 ③(창 부족 배율 0)을 못 잡았다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  check('G-EC1 ★★ --regime-mode bear-10·bear-15 · 깊이 조건(추세 ∧ 낙폭) · 봉 부족·결측 = 하락장 유지 · 상태 기계는 기준 판정 · 연도 집계 · CLI · 역주입(대조군 먼저)', () => {
+    const env0 = { EC_LBR: dvUrl(...EC_LBR_REL), EB_RUN: dvUrl(...DW_RUN_REL) }
+    const ok = ecChild(env0)
+    assert.equal(ok.status, 0, `G-EC1 자식 실패:\n${ok.stderr.slice(-1500)}`)
+    assert.match(ebCli('--regime-mode', 'bear-20').marker, /^BT_FAILED BAD_REGIME_MODE /, 'bear-20 이 거부되지 않았다')
+    assert.match(ebCli('--regime-mode', 'bear-15').marker, /^BT_FAILED NO_SOURCE /, '유효한 bear-15 가 원천 판정 전에 거부됐다')
+    const lbr = dvRead(...EC_LBR_REL)
+    // ⓓ t−1 배선 — 두 호출부가 판정일 t 의 종가를 넣지 않는다(run = slice(0, di) · regimePass = 판정 뒤 push)
+    assert.ok(lbr.includes("if (Object.hasOwn(BEAR_MODES, regimeMode)) ind.kospiCloses = idx.KOSPI.slice(0, di).map((x) => x.close)"), 'ⓓ run() 의 깊이 조건 입력이 t−1 까지가 아니다')
+    const runSrc = dvRead(...DW_RUN_REL)
+    const rp = runSrc.slice(runSrc.indexOf('function regimePass('), runSrc.indexOf('\n}\n', runSrc.indexOf('function regimePass(')))
+    const iSet = rp.indexOf('ind.kospiCloses = cl.KOSPI')
+    const iPush = rp.indexOf("for (const m of ['KOSPI', 'KOSDAQ']) cl[m].push(")
+    assert.ok(iSet > 0 && iPush > iSet && rp.indexOf('regimeFor(mode, ind, st)') > iSet && rp.indexOf('regimeFor(mode, ind, st)') < iPush, 'ⓓ regimePass 가 판정 전에 t 종가를 넣는다')
+    const ia = lbr.indexOf('export function indexIndicators(')
+    assert.ok(ia >= 0 && lbr.slice(ia, lbr.indexOf('\n}\n', ia)).includes('.slice(0, 100)'), 'indexIndicators 의 100봉 자르기가 바뀌었다')
+    const dir = mkdtempSync(join(tmpdir(), 'ec-gate-'))
+    try {
+      const sub = (n) => {
+        const d = join(dir, n)
+        mkdirSync(d)
+        return d
+      }
+      const ctl = ecChild({ ...env0, EC_LBR: dvMutant(sub('ctl'), EC_LBR_REL, 'BEAR_MODES', 'BEAR_MODES') })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
+      const g1 = dvMutant(sub('m1'), EC_LBR_REL, "  if (!Array.isArray(closesAsc) || closesAsc.length < 250 || !fin(x)) return true\n", "  if (!Array.isArray(closesAsc) || closesAsc.length < 250 || !fin(x)) return false\n")
+      assert.notEqual(ecChild({ ...env0, EC_LBR: g1 }).status, 0, '역주입 ①(봉 부족을 하락장 아님으로)을 못 잡았다')
+      const g2 = dvMutant(sub('m2'), EC_LBR_REL, '  return last < sma200 && last / Math.max(...w) - 1 <= -x\n', '  return last / Math.max(...w) - 1 <= -x\n')
+      assert.notEqual(ecChild({ ...env0, EC_LBR: g2 }).status, 0, '역주입 ②(200일선 조건 제거)를 못 잡았다')
+      const g3 = dvMutant(sub('m3'), EC_LBR_REL, "return { ...r, regime: 'CORRECTION' }\n    return r\n  }", "{ st.prev = 'CORRECTION'; return { ...r, regime: 'CORRECTION' } }\n    return r\n  }")
+      assert.notEqual(ecChild({ ...env0, EC_LBR: g3 }).status, 0, '역주입 ③(상태 기계에 변형 라벨 저장)을 못 잡았다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   // ── 후보 DZ — 월간 보유 규칙 변형(--core-rule · 분석 도구 · 스펙 docs/archive/WORK-2026-11-16-core-holding-rules-spec.md §3) ──
   //    DV 와 같은 자식·변조 사본 장치(dvMutant). 합성 시계열(코어 5 · L1 1 · 45거래일)로 ⓐ1·ⓑ3·지표를 simulate 위에서 잰다.
   console.log('\n후보 DZ — 월간 보유 규칙 변형 (G-DZ1)')

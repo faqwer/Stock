@@ -156,8 +156,32 @@ function stats(xs) {
 // settings·strategies — 6회차(국면×전략 매트릭스)가 조합 하나만 켠 사본을 넘긴다. 기본 = 출하 기본(1~5회차 그대로).
 // DN-1 H4 — 국면 산출 변형(스펙 docs/WORK-2026-11-04-dn1-h4-regime.md). 'default' = 운영 그대로(1~6회차 불변).
 const ORDER = ['DOWNTREND', 'CORRECTION', 'SIDEWAYS', 'UPTREND'] // decide-regime.mjs::CONSERVATIVE_ORDER 와 같은 순서(⚠️ 사본 · export 안 됨)
+/** 후보 EC — 하락장 깊이 조건 모드(문턱 = 고점 대비 낙폭). 이 모드만 호출부가 `ind.kospiCloses`(t−1 까지 KOSPI 종가 오름차순)를 싣는다. */
+export const BEAR_MODES = Object.freeze({ 'bear-10': 0.1, 'bear-15': 0.15 })
+
+/**
+ * 후보 EC 규칙 3·4 — KOSPI 깊이 조건: 마지막 종가 < SMA200 ∧ 마지막 종가 / 250봉 최고 종가 − 1 ≤ −x.
+ * 봉 부족(250 미만)·결측·비정상 = **참**(현행 하락장 유지 · ⛔ 거짓으로 접지 않는다 — 결측이 하락장을 풀면 안 된다).
+ * `indexIndicators` 는 100봉으로 자르므로 별도 함수다(그 함수 바이트 불변).
+ */
+export function bearDepth(closesAsc, x) {
+  if (!Array.isArray(closesAsc) || closesAsc.length < 250 || !fin(x)) return true
+  const w = closesAsc.slice(-250)
+  if (!w.every((c) => fin(c) && c > 0)) return true
+  const last = w[249]
+  const sma200 = w.slice(-200).reduce((a, b) => a + b, 0) / 200
+  return last < sma200 && last / Math.max(...w) - 1 <= -x
+}
+
 export function regimeFor(mode, ind, st) {
   if (mode === 'always-up') return { ok: true, regime: 'UPTREND' }
+  // 후보 EC — 기준 판정(히스테리시스 포함)의 상태 기계는 기준 결과로 잇고, 라벨만 내린다(down-as-correction 과 같은 방식)
+  if (Object.hasOwn(BEAR_MODES, mode)) {
+    const r = decideRegime(ind, st.prev ?? null)
+    if (r.ok) st.prev = r.regime
+    if (r.ok && r.regime === 'DOWNTREND' && !bearDepth(ind.kospiCloses, BEAR_MODES[mode])) return { ...r, regime: 'CORRECTION' }
+    return r
+  }
   // 후보 DV R2 — 히스테리시스 없음(이전 국면 null · st 읽기·쓰기 0). 두 지수 중 보수적인 쪽은 decideRegime 이 그대로 한다.
   if (mode === 'no-hysteresis') return decideRegime(ind, null)
   if (mode === 'kospi') {
@@ -196,6 +220,7 @@ export async function run({ rawDir, outDir, from, to, loadFrom = null, H, tag = 
     // 국면 — t-1 까지의 지수 종가(장 전 08:00 과 같은 정보)
     const ind = {}
     for (const m of ['KOSPI', 'KOSDAQ']) ind[m] = indexIndicators(idx[m].slice(0, di).map((x) => x.close))
+    if (Object.hasOwn(BEAR_MODES, regimeMode)) ind.kospiCloses = idx.KOSPI.slice(0, di).map((x) => x.close) // 후보 EC 만
     const r = regimeFor(regimeMode, ind, regimeState)
     if (!r.ok) continue
     const regime = r.regime
