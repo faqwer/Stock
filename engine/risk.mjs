@@ -388,6 +388,22 @@ export function isShortBucket(p) {
 }
 
 /**
+ * EF R4-4 — 2단 트립 전이(순수). 계좌 단계가 이미 섰으면 더 없음 · 계좌 단계 위반이면 `'all'`(단기 단계 트립 뒤 격상 포함 · 같은 판정에
+ * 둘 다면 전량) · 단기 단계는 아직 아무 래치도 없을 때만 `'short'` · 그 밖 `null`. ⛔ 순서를 뒤집지 마라(둘 다 위반한 패스에 단기만 청산된다).
+ */
+export function dailyLossTripAction({ tripped, allTripped }, v) {
+  if (allTripped) return null
+  if (v.all) return 'all'
+  if (v.short && !tripped) return 'short'
+  return null
+}
+
+/** EF R4-1 — 일일 손실 청산 대상(순수). 계좌 단계면 전부 · 아니면 단기 몫만(코어 제외 · 몫 미상 포함). */
+export function dailyLossScope(positions, allTripped) {
+  return allTripped ? positions : positions.filter(isShortBucket)
+}
+
+/**
  * 일일 손실 청산 대상 시그널. **임계 판정을 하지 않는다** — 호출부가 이미 트립을
  * 래치했다는 전제로 동작한다.
  * @param positions state/positions.json의 positions

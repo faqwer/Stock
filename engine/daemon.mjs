@@ -46,6 +46,8 @@ import {
   isSaneLossPct,
   isShortBucket,
   splitDailyLossVerdict,
+  dailyLossTripAction,
+  dailyLossScope,
   isStopLossArmed,
   isUnpricedSellFill,
   openingBookOf,
@@ -1487,9 +1489,9 @@ async function maybeClosingPass(positionsData, phase) {
  * @returns 이번 호출이 래치를 새로 세웠는지 — 이미 트립됐거나 미달이면 false
  */
 function tripDailyLossIfBreached(positions, nowSec) {
-  if (dailyLossAllTripped) return false
   const v = dailyLossVerdictNow(positions)
-  if (v.all) {
+  const action = dailyLossTripAction({ tripped: dailyLossTripped, allTripped: dailyLossAllTripped }, v)
+  if (action === 'all') {
     dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 2곳이 이 플래그를 본다
     dailyLossAllTripped = true
     // 청산 범위가 넓어졌다 — 데드라인·완료 로그는 새 범위 기준으로 다시 잰다(경보 래치 원인별 분리와 같은 결).
@@ -1502,7 +1504,7 @@ function tripDailyLossIfBreached(positions, nowSec) {
     )
     return true
   }
-  if (v.short && !dailyLossTripped) {
+  if (action === 'short') {
     dailyLossTripped = true // 진입 게이트가 이 플래그를 본다 — 월간 보유 재조정 매수도 오늘 멈춘다(EF 불변식 3)
     dailyLossTrippedAt = nowSec
     log(`⚠️ 단기 매매 손실 한도 도달 (${v.metricShort.toFixed(2)}% · 한도 ${maxDailyLossPct}%) — 단기·주도주 보유 시장가 청산 · 월간 보유 유지`)
@@ -1545,11 +1547,6 @@ export function shortOpeningBook(book, positions = []) {
   return book.filter((e) => e?.bucket !== 'core' && !coreHeld.has(e?.ticker))
 }
 
-/** EF R4-1·R4-2 — 지금 청산 대상인가. 계좌 단계면 전부 · 단기 몫 단계면 비-코어만. */
-function inDailyLossScope(p) {
-  return dailyLossAllTripped || isShortBucket(p)
-}
-
 /**
  * 일일 손실 청산 시도. 트립된 동안 매 홀딩 패스마다 호출된다 — 종료 플래그로 막지 않는다.
  *
@@ -1572,7 +1569,7 @@ async function runDailyLossExit(positionsData, nowSec) {
 
   let sent = false
   // EF R4-1 — 단기 몫 단계 트립이면 월간 보유는 대상이 아니다(계좌 단계로 격상되면 전부).
-  for (const sig of dailyLossExitSignals(positionsData.positions.filter(inDailyLossScope), givenUpOf())) {
+  for (const sig of dailyLossExitSignals(dailyLossScope(positionsData.positions, dailyLossAllTripped), givenUpOf())) {
     if (await executeSellSignal(sig, positionsData, { name: findName(positionsData, sig.ticker) })) {
       sent = true
     }
@@ -1580,7 +1577,7 @@ async function runDailyLossExit(positionsData, nowSec) {
 
   const givenUp = givenUpOf()
   // 대기 중인 종목도 미완료로 센다. 체결로 qty가 0이 되면 포지션 자체가 제거된다.
-  const outstanding = positionsData.positions.filter((p) => inDailyLossScope(p) && p.qty > 0 && !givenUp.has(p.ticker))
+  const outstanding = dailyLossScope(positionsData.positions, dailyLossAllTripped).filter((p) => p.qty > 0 && !givenUp.has(p.ticker))
 
   if (outstanding.length === 0) {
     // 포기 종목이 나중에 손절로 정리돼도 완료가 찍히도록, givenUp 유무로 막지 않는다.

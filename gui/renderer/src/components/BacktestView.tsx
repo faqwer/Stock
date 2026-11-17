@@ -39,6 +39,9 @@ const tone = (v: unknown): string => {
   return n === null || n === 0 ? '' : n > 0 ? css.up : css.down // 한국 관례: 상승·이익 빨강 / 하락·손실 파랑
 }
 const equityLabel = (n: number): string => (n >= 100_000_000 ? `${n / 100_000_000}억` : `${n / 10_000}만`)
+/** 후보 EF 후속 — 결과의 규칙 표기(사용자 판정 2026-11-17 · 무엇이 다른지가 이름에 보이게). ⛔ "운영·현행·새" 같은 상대 이름 금지(운영이 바뀌면
+ *  저장된 결과의 이름이 거짓이 된다) · ⛔ 후보 ID 금지(사용자가 모른다). null = 하락장엔 재조정 미룸 · 'v2' = 매월 재조정(국면 무관) · 그 밖 = 명령줄 실험. */
+const rulesLabel = (coreMode: string | null): string => (coreMode === null ? '하락장엔 재조정 미룸' : coreMode === 'v2' ? '매월 재조정(국면 무관)' : `실험 ${coreMode}`)
 const kst = (iso: string): string => {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? NO_DATA : d.toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' }).slice(0, 16)
@@ -184,6 +187,8 @@ function BacktestPanel() {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [equity, setEquity] = useState(100_000_000)
+  /** 후보 EF 후속 — 규칙 선택(current = 하락장엔 재조정 미룸 · ef = 매월 재조정(국면 무관) + 일일 손실 한도 2단). */
+  const [rules, setRules] = useState<'current' | 'ef'>('current')
   const [cov, setCov] = useState<{ coverage: BtCoverage; estimate: BtEstimate } | null>(null)
   const [covErr, setCovErr] = useState<string | null>(null)
   const [list, setList] = useState<BtListResult | null>(null)
@@ -256,14 +261,16 @@ function BacktestPanel() {
   const missingTotal = cov ? cov.coverage.raw.count + cov.coverage.ext.count : null
   const rangeOk = !!from && !!to && from <= to
   const noOps = !!opts && opts.opsMapping === null
-  const canRun = !!opts && !!mapping && !noOps && rangeOk && !working
+  // 매월 재조정(국면 무관) 은 러너가 하락장 칸 [] 에서만 잰다(main 이 같은 조건으로 거부 · 여기서는 버튼을 미리 막는다).
+  const efBlocked = rules === 'ef' && (mapping?.downtrend_strategy_keys ?? []).length > 0
+  const canRun = !!opts && !!mapping && !noOps && rangeOk && !working && !efBlocked
   const longRange = rangeOk && yearsBetween(from, to) > 5
 
   const run = async (force = false) => {
     if (!mapping || !canRun) return
     setPending('run'); setMsg(null); setLowMem(null)
     try {
-      const r = await api.run({ mapping, from, to, equity, ...(force ? { force: true } : {}) })
+      const r = await api.run({ mapping, from, to, equity, ...(force ? { force: true } : {}), ...(rules === 'ef' ? { rules: 'ef' as const } : {}) })
       if (!r.ok && r.code === 'LOW_MEMORY') {
         // 차단이 아니라 확인 — 수치를 보이고 사용자가 고른다(§11 M-3)
         setLowMem({ message: r.message, memory: r.memory ?? null })
@@ -465,7 +472,16 @@ function BacktestPanel() {
                 </span>
               </div>
               <p className={`${css.note} ${css.fieldNote}`}>시작 자금은 모의 계산용 가정값이다(실제 계좌와 무관).</p>
+              <div className={css.field} role="radiogroup" aria-label="규칙">규칙
+                <span className={css.seg}>
+                  {(['current', 'ef'] as const).map((k) => (
+                    <button key={k} type="button" role="radio" aria-checked={rules === k} className={rules === k ? css.segOn : ''} disabled={working} onClick={() => setRules(k)}>{rulesLabel(k === 'current' ? null : 'v2')}</button>
+                  ))}
+                </span>
+              </div>
+              <p className={`${css.note} ${css.fieldNote}`}>하락장엔 재조정 미룸 — 하락장 날은 월간 재조정을 건너뛰고 다음 비-하락장 날에 한다 · 일일 손실 한도 하나. 매월 재조정(국면 무관) — 매달 첫 거래일에 재조정한다 · 일일 손실 한도 2단계(단기 매매 / 계좌 전체).</p>
             </div>
+            {efBlocked && <p className={css.warnText}>매월 재조정(국면 무관) 은 하락장 칸이 비어 있을 때만 잴 수 있다(백테스트 계산기 제약) — 하락장 전략을 빼거나 하락장엔 재조정 미룸 을 고른다.</p>}
             {!rangeOk && from && to && <p className={css.warnText}>시작일이 종료일보다 늦다.</p>}
             {longRange && <p className={css.warnText}>5년을 넘는 기간이다 — 실행은 되지만 오래 걸리고 메모리를 많이 쓴다.</p>}
           </div>
@@ -478,7 +494,7 @@ function BacktestPanel() {
               <button type="button" className={`${css.primary} ${css.runBtn}`} disabled={!canRun} onClick={() => void run()}>{pending === 'run' ? '실행 중…' : '실행'}</button>
               <button type="button" disabled={!busy && !pending} onClick={() => { void api.cancel() }}>중단</button>
               <span className={css.runSummary}>
-                <span className={css.mono}>{from || NO_DATA} ~ {to || NO_DATA}</span> · 시작 자금 {equityLabel(equity)}원 · 보수·낙관 2회
+                <span className={css.mono}>{from || NO_DATA} ~ {to || NO_DATA}</span> · 시작 자금 {equityLabel(equity)}원 · {rulesLabel(rules === 'ef' ? 'v2' : null)} · 보수·낙관 2회
               </span>
             </div>
             {busy && <p className={css.note}>{working && pending === null ? '다른 작업이 실행 중이다 — ' : ''}끝나거나 중단한 뒤 다시 누른다.</p>}
@@ -552,6 +568,7 @@ function BacktestPanel() {
                       <td className={css.comboCell}>
                         <span className={css.combo}>{CELLS.map(({ cell, label }) => `${label[0]}:${(r.mapping?.[cell] ?? []).map(nameOf).join('+') || '없음'}`).join(' · ')}</span>
                         <span className={`${css.tag} ${r.virtual ? css.tagWarn : ''}`}>{r.virtual ? '가상' : '운영과 같음'}</span>
+                        <span className={css.tag}>{rulesLabel(it.coreMode)}</span>
                       </td>
                       <td className={css.num}><Cell v={r.cons_total} /></td>
                       <td className={css.num}><Cell v={r.cons_mdd} /></td>
@@ -678,7 +695,7 @@ function Detail({ id, sel, detail, nameOf }: { id: string; sel: { runId: string;
 
   return wrap(
     <>
-      <p className={css.note}>기간 {Array.isArray(s.period) ? `${String(s.period[0])} ~ ${String(s.period[1])}` : NO_DATA} · 시작 자금 {asNum(s.startEquity) !== null ? `${equityLabel(s.startEquity as number)}원(모의 가정)` : NO_DATA} · 설정 {st && st.virtual === true ? '가상(탭에서 고른 조합)' : '운영과 같음'}{s.driftWarning === true ? ' · drift 경고' : ''}</p>
+      <p className={css.note}>기간 {Array.isArray(s.period) ? `${String(s.period[0])} ~ ${String(s.period[1])}` : NO_DATA} · 시작 자금 {asNum(s.startEquity) !== null ? `${equityLabel(s.startEquity as number)}원(모의 가정)` : NO_DATA} · 설정 {st && st.virtual === true ? '가상(탭에서 고른 조합)' : '운영과 같음'} · 규칙 {rulesLabel(isObj(s.experiment) && typeof s.experiment.coreMode === 'string' ? s.experiment.coreMode : null)}{s.driftWarning === true ? ' · drift 경고' : ''}</p>
       {/* 실행 메모리 실측 — 요약의 runtime(러너가 끝에 1회 기록 · 옛 요약에는 없다). 필요 추정치를 맞추는 근거라 숨기지 않는다. */}
       <p className={css.note}>메모리 — 최대 사용 {rt && asNum(rt.peakRssMB) !== null ? gbOf(rt.peakRssMB as number) : NO_DATA} · 실행 상한 {rt && asNum(rt.limitMB) !== null ? gbOf(rt.limitMB as number) : NO_DATA} · 실행기 {rt && rt.runner === 'node' ? '일반 Node' : rt && rt.runner === 'electron' ? '내장 Node' : NO_DATA}</p>
       <div className={css.detailGrid}>

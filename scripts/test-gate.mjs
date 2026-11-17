@@ -35317,6 +35317,30 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
     }
   })
 
+  // 후보 EF 후속 — 백테스트 탭 규칙 선택(하락장엔 재조정 미룸 / 매월 재조정(국면 무관) = 러너 --core-mode v2) · 목록·상세 규칙 표기
+  check('G-EF8 백테스트 규칙 선택 — rules 부재 = 현행(인자 불변) · ef = --core-mode v2 · 다른 값·하락장 칸 비지 않음 → 거부 · 목록 규칙 = 요약 experiment.coreMode(원격은 JSON 경로 별칭 · 스키마 변경 0)', () => {
+    assert.ok(duBt, 'gui/dist/main/backtest.js 없음')
+    const duSt = createRequire(import.meta.url)(duStoreJs)
+    const map = (dt = []) => ({ uptrend_strategy_keys: ['a'], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: dt })
+    const inp = (o = {}) => ({ mapping: map(), from: '2024-01-02', to: '2024-12-30', equity: 100_000_000, ...o })
+    assert.equal(duBt.validateRunInput(inp()), null, '규칙 부재(현행)가 거부됐다')
+    assert.equal(duBt.validateRunInput(inp({ rules: 'ef' })), null, 'EF 규칙이 거부됐다')
+    for (const bad of ['v2', 'current', 1, null]) assert.match(duBt.validateRunInput(inp({ rules: bad })) ?? '', /규칙은 'ef' 만/, `잘못된 규칙 ${String(bad)} 을 받았다`)
+    assert.match(duBt.validateRunInput(inp({ rules: 'ef', mapping: map(['downtrend-rs-breakout']) })) ?? '', /하락장 칸이 비어 있을 때만/, '하락장 칸이 있는 EF 실행을 받았다(러너가 BAD_CORE_MODE 로 죽는다)')
+    assert.equal(duBt.validateRunInput(inp({ mapping: map(['downtrend-rs-breakout']) })), null, 'DN-3 규칙의 하락장 칸까지 막았다')
+    assert.deepEqual([duSt.coreModeOf({ experiment: { coreMode: 'v2' } }), duSt.coreModeOf({}), duSt.coreModeOf({ experiment: { regimeMode: 'kospi' } }), duSt.coreModeOf(null)], ['v2', null, null, null], '요약 규칙 판독')
+    const st = duRead('gui', 'main', 'backtestStore.ts')
+    assert.ok(st.includes(',core_mode:summary->experiment->>coreMode&order='), '원격 목록이 규칙 별칭을 읽지 않는다')
+    assert.ok(!/core_mode/.test(duBody(st, 'export function rowFromSummary(')), 'POST 행(rowFromSummary)에 core_mode 가 들어갔다 — 없는 컬럼이라 저장이 거부된다')
+    const bt = duRead('gui', 'main', 'backtest.ts')
+    assert.ok(bt.includes("for (const { core_mode, ...r } of remote.rows) {"), '원격 목록 행에서 별칭을 떼어 내지 않는다(row 에 섞인다)')
+    const view = duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
+    assert.ok(view.includes("...(rules === 'ef' ? { rules: 'ef' as const } : {})") && view.includes('{rulesLabel(it.coreMode)}'), '탭이 규칙을 넘기지 않거나 목록에 규칙을 표시하지 않는다')
+    // 사용자 판정(2026-11-17) — 규칙 표기는 차이가 보이는 이름(⛔ "운영·현행" 상대 이름 · ⛔ 후보 ID — 사용자가 모른다)
+    assert.ok(view.includes("coreMode === null ? '하락장엔 재조정 미룸' : coreMode === 'v2' ? '매월 재조정(국면 무관)'"), '규칙 표기 이름이 사용자 판정과 다르다')
+    for (const bad of [/운영 규칙|현행 규칙/, /'DN-3 규칙'|'EF 규칙'|EF 규칙은/]) assert.ok(!bad.test(view) && !bad.test(bt), `백테스트 규칙 표기에 금지 이름(${bad})이 있다`)
+  })
+
   check('G-DU5 ★★ 역방향 결합 금지 — daemonControl·postmarket·premarket 이 backtest·backtestStore 를 import 하지 않는다', () => {
     for (const f of ['daemonControl.ts', 'postmarket.ts', 'premarket.ts']) {
       const src = duRead('gui', 'main', f)
@@ -36846,7 +36870,10 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0)
     const a = run.indexOf('async function duMain() {')
     const du = run.slice(a, run.indexOf('\n}\n', a) + 2)
     assert.ok(du.includes("flag('core-mode')") && !dvStrip(run.replace(du, '')).includes("'core-mode'"), "'core-mode' 판독이 duMain 밖에 있다")
-    assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('core-mode'), 'GUI 백테스트 인자에 --core-mode 가 생겼다')
+    // 후보 EF 후속(2026-11-17 사용자 판정) — GUI 는 EF 규칙 선택 시 `--core-mode v2` 하나만 넘긴다(v1·v3 실험은 명령줄 전용 · G-EF8)
+    const btSrc = dvStrip(dvRead('gui', 'main', 'backtest.ts')) // 주석 제외
+    assert.equal(btSrc.split('core-mode').length - 1, 1, 'GUI 백테스트의 --core-mode 사용이 1곳이 아니다')
+    assert.ok(btSrc.includes("if (rules === 'ef') args.push('--core-mode', 'v2')"), 'GUI 백테스트가 v2 외 --core-mode 를 넘기거나 조건이 다르다')
     const dir = mkdtempSync(join(tmpdir(), 'eb-gate-'))
     try {
       const sub = (n) => {
@@ -37125,9 +37152,18 @@ console.log('\n후보 EF — 월간 보유 국면 무관 재조정 · 일일 손
     const at = '2026-11-16T06:35:00.000Z'
     const book = r.openingBookOf([{ ticker: 'C', qty: 10, avgPrice: 1000, lastPrice: 1200, lastPriceAt: at, capitalBucket: 'core' }, { ticker: 'S', qty: 10, avgPrice: 1000, lastPrice: 900, lastPriceAt: at, capitalBucket: 'satellite' }], '2026-11-17', '2026-11-16')
     assert.deepEqual(book.map((e) => [e.ticker, e.bucket]), [['C', 'core'], ['S', undefined]], `장부 몫 표식: ${JSON.stringify(book)}`)
+    // G-EF7 — 2단 전이(격상 포함)·청산 범위 값
+    const T = r.dailyLossTripAction
+    const V = (short, all) => ({ short, all })
+    assert.deepEqual([T({ tripped: false, allTripped: false }, V(true, false)), T({ tripped: false, allTripped: false }, V(true, true)), T({ tripped: false, allTripped: false }, V(false, false))], ['short', 'all', null], '첫 트립 전이(둘 다 위반이면 전량)')
+    assert.deepEqual([T({ tripped: true, allTripped: false }, V(true, false)), T({ tripped: true, allTripped: false }, V(true, true))], [null, 'all'], '단기 트립 뒤: 재트립 없음 · 계좌 위반이면 전량으로 격상')
+    assert.equal(T({ tripped: true, allTripped: true }, V(true, true)), null, '계좌 단계 뒤 다시 트립했다')
+    const ps = [{ ticker: 'C', capitalBucket: 'core' }, { ticker: 'S', capitalBucket: 'satellite' }, { ticker: 'U' }]
+    assert.deepEqual(r.dailyLossScope(ps, false).map((p) => p.ticker), ['S', 'U'], '단기 단계 청산 범위(코어 제외 · 몫 미상 포함)')
+    assert.deepEqual(r.dailyLossScope(ps, true).map((p) => p.ticker), ['C', 'S', 'U'], '계좌 단계 청산 범위(전부)')
   }
 
-  await check('G-EF3 ★★ 하락장 진입(R3) · G-EF4 2단 판정 값(R4) — 재조정 매수만 국면 면제 · 코어 평가손은 단기 단계를 트립시키지 않는다 · 몫 미상 = 단기 · 장부 몫 표식', async () => {
+  await check('G-EF3 ★★ 하락장 진입(R3) · G-EF4 2단 판정 값(R4) · G-EF7 전이·청산 범위 값 — 재조정 매수만 국면 면제 · 코어 평가손은 단기 단계를 트립시키지 않는다 · 몫 미상 = 단기 · 장부 몫 표식', async () => {
     efRiskProps(await import(efRiskUrl))
     // 데몬 — 장부 단기 행 · 몫별 실현 재생(Q3 ⓐ 몫 없는 옛 행 = 단기)
     const dm = await import(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')).href)
@@ -37151,9 +37187,10 @@ console.log('\n후보 EF — 월간 보유 국면 무관 재조정 · 일일 손
   check('G-EF5 배선(소스) — 2단 판정 1벌 · 청산 범위 술어 · 몫별 실현 누적·재생 · 계좌 한도 대입 1곳 · 체결 원장 몫 · 면제 술어', () => {
     const d = efLf('engine', 'daemon.mjs')
     assert.equal(d.split('const v = dailyLossVerdictNow(positions)').length - 1, 1, '2단 판정 호출이 1곳이 아니다')
-    assert.ok(d.includes('dailyLossExitSignals(positionsData.positions.filter(inDailyLossScope), givenUpOf())'), '청산 신호가 범위 술어로 걸러지지 않는다(ⓘ 에서 코어를 판다)')
-    assert.ok(d.includes('const outstanding = positionsData.positions.filter((p) => inDailyLossScope(p) && p.qty > 0 && !givenUp.has(p.ticker))'), '청산 완료 판정이 범위 밖 코어를 미완료로 센다')
-    assert.ok(d.includes('return dailyLossAllTripped || isShortBucket(p)'), '청산 범위 술어가 계좌 단계 ∨ 단기 몫이 아니다')
+    // 청산 범위·전이는 risk.mjs 순수 함수 1벌(G-EF7 이 값으로 잰다) — 여기서는 호출부 배선만.
+    assert.ok(d.includes('dailyLossExitSignals(dailyLossScope(positionsData.positions, dailyLossAllTripped), givenUpOf())'), '청산 신호가 dailyLossScope 로 걸러지지 않는다(ⓘ 에서 코어를 판다)')
+    assert.ok(d.includes('const outstanding = dailyLossScope(positionsData.positions, dailyLossAllTripped).filter((p) => p.qty > 0 && !givenUp.has(p.ticker))'), '청산 완료 판정이 범위 밖 코어를 미완료로 센다')
+    assert.ok(d.includes('const action = dailyLossTripAction({ tripped: dailyLossTripped, allTripped: dailyLossAllTripped }, v)'), '트립 전이가 dailyLossTripAction 이 아니다')
     assert.ok(d.includes('for (const f of r.fills ?? []) if (Number.isFinite(f.realizedPnl) && isShortBucket(f)) realizedShortToday += f.realizedPnl'), '단기 몫 실현 누적 줄이 없다')
     assert.ok(d.includes('realizedShortToday = restoreRealizedToday(ledger.rows, bootToday, DRY_RUN, isShortBucket)'), '단기 몫 실현 재생 줄이 없다')
     assert.equal(d.split('accountDailyLossPct = ').length - 1, 2, '계좌 한도 대입이 선언 + 기동 1곳이 아니다')
@@ -37161,14 +37198,14 @@ console.log('\n후보 EF — 월간 보유 국면 무관 재조정 · 일일 손
     const fn = d.slice(d.indexOf('function tripDailyLossIfBreached('), d.indexOf('function dailyLossVerdictNow('))
     const iAll = fn.indexOf('dailyLossAllTripped = true')
     assert.ok(fn.indexOf('dailyLossTripped = true') < iAll && iAll < fn.indexOf('notifySafe('), '계좌 단계 래치가 알림보다 앞이 아니다')
-    assert.ok(fn.indexOf('if (v.all) {') < fn.indexOf('if (v.short && !dailyLossTripped) {'), '계좌 단계를 단기 단계보다 먼저 보지 않는다(같은 패스에 둘 다면 전량이어야 한다)')
+    assert.ok(fn.indexOf("if (action === 'all') {") > 0 && fn.indexOf("if (action === 'all') {") < fn.indexOf("if (action === 'short') {"), '전이 분기가 all → short 순서가 아니다')
     const ex = efLf('engine', 'executor.mjs')
     assert.equal(ex.split('capitalBucket: p.capitalBucket ?? null').length - 1, 2, '체결 원장 행·fills 둘 다에 몫이 실리지 않는다')
     const risk = efLf('engine', 'risk.mjs')
     assert.ok(risk.includes("candidate?.rebalance !== undefined && positionBucket(candidate) === 'core'"), 'evaluateEntry 면제가 재조정 매수(코어 · rebalance)에 묶이지 않았다')
   })
 
-  await check('G-EF6 ★★ 역주입(대조군 먼저) — ① 단기 지표에 전체 손익 ② 단기 술어 = 전부 ③ 면제에서 rebalance 조건 제거 ④ 장부 몫 표식 제거 ⑤ 면제 = 국면 진입 허용 → 각각 성질 위반', async () => {
+  await check('G-EF6 ★★ 역주입(대조군 먼저) — ① 단기 지표에 전체 손익 ② 단기 술어 = 전부 ③ 면제에서 rebalance 조건 제거 ④ 장부 몫 표식 제거 ⑤ 면제 = 국면 진입 허용 ⑥ 단기 청산 범위에 코어 ⑦ 단기 먼저 ⑧ 격상 없음 → 각각 성질 위반', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ef-gate-'))
     try {
       const ctl = await import(efMutant(dir, 'ctl', 'export function isShortBucket(p) {', 'export function isShortBucket(p) {'))
@@ -37179,6 +37216,9 @@ console.log('\n후보 EF — 월간 보유 국면 무관 재조정 · 일일 손
         ['③ 면제 rebalance 조건 제거', "candidate?.rebalance !== undefined && positionBucket(candidate) === 'core'", "positionBucket(candidate) === 'core'"],
         ['④ 장부 몫 표식 제거', ", ...(positionBucket(p) === 'core' ? { bucket: 'core' } : {}) })", ' })'],
         ['⑤ 면제 = 국면 진입 허용', 'regimeParams?.coreRebalanceAllowed === true && candidate?.rebalance !== undefined', 'regimeParams?.allowNewEntry !== true && candidate?.rebalance !== undefined'],
+        ['⑥ 단기 청산 범위에 코어', '  return allTripped ? positions : positions.filter(isShortBucket)\n', '  return positions\n'],
+        ['⑦ 단기 먼저(둘 다 위반 → 단기만)', "  if (v.all) return 'all'\n  if (v.short && !tripped) return 'short'\n", "  if (v.short && !tripped) return 'short'\n  if (v.all) return 'all'\n"],
+        ['⑧ 격상 없음(단기 트립 뒤 계좌 위반 무시)', "  if (allTripped) return null\n", "  if (allTripped || tripped) return null\n"],
       ]
       for (const [i, [label, from, to]] of muts.entries()) {
         const m = await import(efMutant(dir, `m${i}`, from, to))

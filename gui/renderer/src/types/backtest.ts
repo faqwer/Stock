@@ -154,6 +154,8 @@ export interface BtListItem {
   thisPc: boolean
   inputHash: string
   row: BtRow
+  /** 규칙 — 'v2' = EF 규칙 · null = DN-3 규칙 · 그 밖 = 실험(명령줄) */
+  coreMode: string | null
 }
 export interface BtListResult {
   items: BtListItem[]
@@ -173,7 +175,7 @@ export interface BacktestWindowApi {
   status(): Promise<BtStatus>
   coverage(from: string, to: string): Promise<BtCoverageResult>
   /** `force:true` = LOW_MEMORY 확인 뒤 다시 부를 때만. */
-  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean }): Promise<BtRunResult>
+  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean; rules?: 'ef' }): Promise<BtRunResult>
   fillSource(from: string, to: string): Promise<BtFetchResult>
   cancel(): Promise<{ cancelled: boolean }>
   list(): Promise<BtListResult>
