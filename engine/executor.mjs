@@ -848,6 +848,7 @@ export async function resolvePendingOrders(
       avgFillPrice: fill.avgFillPrice ?? null,
       avgPrice: p.avgPrice, // 실현손익의 근거를 로그만으로 재구성할 수 있게 남긴다
       realizedPnl,
+      capitalBucket: p.capitalBucket ?? null, // EF R4-5 — 재기동 시 단기 몫 실현손익 재생(부재·null = 단기 몫)
       ...(confirmedBy ? { confirmedBy } : {}), // 상세 행 없이 확정된 경로(BO §4)
       dryRun, // 드라이런 체결이 실거래 집계에 섞이지 않게 하는 표식
     })
@@ -858,6 +859,7 @@ export async function resolvePendingOrders(
       filledQty: appliedQty,
       baseQty: Number.isInteger(p.pendingOrder.baseQty) ? p.pendingOrder.baseQty : null,
       realizedPnl, // 후보 DE — 손실 청산 재진입 차단(`risk.mjs::isLossExit`)이 같은 값을 본다
+      capitalBucket: p.capitalBucket ?? null, // EF R4-5 — 단기 몫 실현손익 누적
     })
     resolved.push(p.ticker)
     // 매도 체결 확정 알림 (후보 DA) — 주문 시점 알림은 "주문" 이고 체결가·실현손익(0주 취소 포함)은 여기서만 확정된다.

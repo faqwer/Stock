@@ -368,6 +368,26 @@ export function isDailyLossBreached(portfolioPnlPct, maxDailyLossPct) {
 }
 
 /**
+ * 후보 `EF` R4 — 일일 손실 한도 2단 판정(순수 · DZ ⓑ3 와 같은 정의).
+ * ⓘ 단기 몫 지표(실현·미실현·이월분 전부 비-코어만) × `shortLimitPct`(현행 한도 · 하락장 −2 바닥 포함) → 단기·L1 청산.
+ * ⓙ 계좌 지표(현행 산식) × `accountLimitPct`(env) → 전량 청산.
+ * 기준 자산이 양수가 아니면 판정하지 않는다(현행 `dailyPnlPct` 의 0 반환과 같은 결 · BM 동결이 따로 막는다).
+ * ⛔ ⓘ 지표에 코어 손익을 섞지 마라 — 섞으면 월간 보유 평가손이 단기 몫 한도(−2)를 트립시켜 EF 가 막으려던 경로가 돌아온다.
+ * @returns {{ metricAll: number, metricShort: number, all: boolean, short: boolean }}
+ */
+export function splitDailyLossVerdict({ baseEquityKRW, realizedAllKRW, realizedShortKRW, unrealAllKRW, unrealShortKRW, carryAllKRW, carryShortKRW, shortLimitPct, accountLimitPct }) {
+  if (!(baseEquityKRW > 0)) return { metricAll: 0, metricShort: 0, all: false, short: false }
+  const metricAll = ((realizedAllKRW + unrealAllKRW - carryAllKRW) / baseEquityKRW) * 100
+  const metricShort = ((realizedShortKRW + unrealShortKRW - carryShortKRW) / baseEquityKRW) * 100
+  return { metricAll, metricShort, all: isDailyLossBreached(metricAll, accountLimitPct), short: isDailyLossBreached(metricShort, shortLimitPct) }
+}
+
+/** EF R4-3 — 단기 몫 청산·지표 대상 술어(1벌). 몫 미상(`capitalBucket` 없음·옛 값)은 단기 몫이다(`positionBucket` 규약). */
+export function isShortBucket(p) {
+  return positionBucket(p) !== 'core'
+}
+
+/**
  * 일일 손실 청산 대상 시그널. **임계 판정을 하지 않는다** — 호출부가 이미 트립을
  * 래치했다는 전제로 동작한다.
  * @param positions state/positions.json의 positions
@@ -426,7 +446,8 @@ export function openingBookOf(positions, today, prevTradingDay) {
     const atMs = typeof p.lastPriceAt === 'string' ? Date.parse(p.lastPriceAt) : NaN
     const fresh = typeof prevTradingDay === 'string' && Number.isFinite(atMs) && kstParts(new Date(atMs)).isoDate === prevTradingDay
     const basis = fresh && typeof p.lastPrice === 'number' && Number.isFinite(p.lastPrice) && p.lastPrice > 0 ? p.lastPrice : null
-    book.push({ ticker: p.ticker, qty: qty0, avgPrice: p.avgPrice, basis, basisSource: basis === null ? null : 'file' })
+    // EF R4-6 — 월간 보유 행에만 `bucket: 'core'` 를 싣는다(단기 몫 이월분에서 뺄 행). 부재 = 단기 몫(엄격 · 몫 미상과 같은 결).
+    book.push({ ticker: p.ticker, qty: qty0, avgPrice: p.avgPrice, basis, basisSource: basis === null ? null : 'file', ...(positionBucket(p) === 'core' ? { bucket: 'core' } : {}) })
   }
   return book
 }
@@ -506,11 +527,16 @@ export function applySeenBasis(book, seen, today) {
  * @param regimeParams { allowNewEntry, maxPositions, coreMaxPositions } (daemon `currentRegimeParams`)
  */
 export function evaluateEntry(candidate, price, portfolio, regimeParams) {
-  if (!regimeParams?.allowNewEntry) return null
+  // EF R3-1 — 하락장 날 월간 보유 **재조정 매수**(코어 몫 · `rebalance` 있음)는 국면 게이트 두 개를 지난다.
+  //   `coreRebalanceAllowed` 는 하락장 분기에서만 실린다(비-하락장은 키가 없어 현행 그대로). 멱등·상한·창은 아래 그대로.
+  //   ⛔ 이 면제를 `rebalance` 없는 코어 후보·단기 몫·몫 미상으로 넓히지 마라(운영규칙 3).
+  const coreRebalanceBypass =
+    regimeParams?.coreRebalanceAllowed === true && candidate?.rebalance !== undefined && positionBucket(candidate) === 'core'
+  if (!regimeParams?.allowNewEntry && !coreRebalanceBypass) return null
   // CN R8-2 (P5) — 진입 가능 키 화이트리스트. DOWNTREND 에서만 `currentRegimeParams` 가 싣는다
   // (비-DOWNTREND 는 키 자체가 없어 현행 그대로). 장중 국면이 DOWNTREND 로 바뀐 날 아침 계획의
   // 다른 전략 후보가 진입하지 못하게 하는 이중 방어다 — ⛔ 지우지 마라.
-  if (Array.isArray(regimeParams.entryStrategyKeys) && !regimeParams.entryStrategyKeys.includes(candidate.strategyKey)) {
+  if (!coreRebalanceBypass && Array.isArray(regimeParams.entryStrategyKeys) && !regimeParams.entryStrategyKeys.includes(candidate.strategyKey)) {
     return null
   }
   // BY R3 — 보유 수 상한은 **몫별**이다. 국면 최대 종목 수(`maxPositions`)는 단기 매매 보유만 세고,

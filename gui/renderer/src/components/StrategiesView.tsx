@@ -793,8 +793,8 @@ export default function StrategiesView({ strategies }: Props) {
         <div className={styles.head}>
           <h3 className={styles.sectionTitle}>월간 보유 전략</h3>
           <p className={styles.sectionNote}>
-            모든 국면(UPTREND · SIDEWAYS · CORRECTION) 공통으로 편성되는 월간 보유 전략입니다 — KOSPI 시가총액 상위
-            종목(정원 수만큼)을 시총 비중으로 담고(종목당 최대 20%) 매월 1~5번째 거래일 중 첫 비-하락장 날에 전 종목을
+            모든 국면 공통으로 편성되는 월간 보유 전략입니다 — KOSPI 시가총액 상위
+            종목(정원 수만큼)을 시총 비중으로 담고(종목당 최대 20%) 매월 1~5번째 거래일 중 첫날(하락장 날에도)에 전 종목을
             목표 비중으로 다시 맞춥니다. 이 화면에서 편집할 수 없습니다 — 단기 매매 배열에 추가해도 저장 시 거부됩니다.
           </p>
         </div>

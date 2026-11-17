@@ -595,7 +595,8 @@ export function loadCoreSnapshot({ now = new Date() } = {}) {
 
   // ⚠️ **재시도 창은 일치 경로에도 적용된다** (§7.2.B 3-(b) · 리뷰 2회차 차단).
   //
-  //   1~5거래일이 전부 DOWNTREND(또는 빈 슬롯 0 · 활성 전략 없음)면 `consumedOnDate` 가
+  //   1~5거래일 계획이 전부 거부·실패하거나 빈 슬롯 0 · 활성 전략 없음이면 `consumedOnDate` 가
+  //   (EF 이전에는 "전부 DOWNTREND" 도 이 경로였다 — 이제 재조정은 국면 무관이다)
   //   찍히지 않는다. 그 상태로 창을 넘긴 뒤 국면이 풀리면 build-plan 이 코어 후보를 담고
   //   **`apply-plan` 규칙 1(ordinal > 5)이 계획 전체를 거부한다** — 그날 새틀라이트 편성까지
   //   함께 잃는다(`apply-plan.mjs` 가 "안전 축 초과 반응" 으로 금지한 바로 그 상태다).
@@ -767,7 +768,7 @@ async function main() {
     return
   }
   if (r.ok) {
-    console.log(`✅ 시총 스냅샷 저장 (${r.monthKey}) — 상위 ${r.top.length}종목 · 다음 재조정일(1~5번째 거래일 중 첫 비-하락장) 2단계에서 소비된다.`)
+    console.log(`✅ 시총 스냅샷 저장 (${r.monthKey}) — 상위 ${r.top.length}종목 · 다음 재조정일(1~5번째 거래일 중 첫날 · 국면 무관) 2단계에서 소비된다.`)
     return
   }
 

@@ -1437,35 +1437,49 @@ async function main() {
   //    `params.allowNewEntry`(국면 표 · DOWNTREND 에서 계속 false)를 보지 않는다 — 예외는 국면 표가
   //    아니라 전략 축에서 연다. 목록·상한(2)·노출(20)은 `resolveActiveStrategies` 가 이미 상수로 냈다.
   //    비활성이면 현행과 같은 빈 계획(같은 문구) · 비-DOWNTREND 경로는 그대로다.
+  //    EF R2-1 — 예외가 없는 하락장 날은 빈 계획으로 끝내지 않고 **월간 트랙만** 돈다(`coreOnly` · 단기 슬롯 0 ·
+  //    후보 파일 판독 0). 월간 보유 재조정은 국면 무관이다(재조정일이 아니면 아래 6.6 이 빈 계획으로 끝낸다).
+  //    ⛔ `coreOnly` 날 단기·L1 후보를 담지 마라 — 운영규칙 3 은 단기 몫에 그대로다.
   const downtrendException = regime === 'DOWNTREND' && activeStrategies.length > 0
-  if (!downtrendException && (regime === 'DOWNTREND' || params.allowNewEntry !== true)) {
+  const coreOnly = regime === 'DOWNTREND' && !downtrendException
+  if (!coreOnly && !downtrendException && params.allowNewEntry !== true) {
     emptyPlan(`국면 ${regime} (allowNewEntry=${params.allowNewEntry})`)
+    return
+  }
+  //    EF R3-2 · 리뷰 차단 2 — 하락장 매핑 판독에 경고가 있으면 데몬은 fail-closed(재조정 매수 면제 없음 · `currentRegimeParams`)다.
+  //    여기서 재조정을 담으면 데몬이 **매도만** 내고(`coreSellItems` 는 국면 무관) 매수는 막혀, 스냅샷은 소비된 채 그 달이 반쪽이 된다.
+  //    판정 축을 데몬과 같게 맞춘다 — 빈 계획 · 소비 없음 → 1~5 재시도 창이 다음 거래일 다시 연다. ⛔ 이 조건을 지우지 마라.
+  if (coreOnly && active.warnings.length > 0) {
+    emptyPlan(`국면 DOWNTREND — 하락장 매핑 경고가 있어 월간 보유 재조정을 보류한다(다음 거래일 재시도): ${active.warnings.join(' · ')}`)
     return
   }
 
   // 5) 활성 전략 키가 없으면 후보를 만들지 않는다 — `strategyKey` 는 필수 필드라(§7-B)
   //    채우지 못한 후보는 apply-plan 이 계획 **전체**를 거부한다. 여기서 0건으로 끝내는 편이
   //    같은 결과에 더 조용하다. (DOWNTREND 비활성은 위 게이트에서 이미 끝난다.)
-  if (activeStrategies.length === 0) {
+  if (!coreOnly && activeStrategies.length === 0) {
     emptyPlan(`활성 전략 키 없음 (국면 ${regime}) — state/settings.json·strategies.json 확인`)
     return
   }
   // 실효 부등식 경고 (④ §7.2) — 계획을 막지 않는다. 단일 전략 사용자는 대상이 아니다.
-  const quotaWarn = effectiveQuotaWarning(activeStrategies, capitalPlan.regimeMaxPositions, regime)
+  const quotaWarn = coreOnly ? null : effectiveQuotaWarning(activeStrategies, capitalPlan.regimeMaxPositions, regime)
   if (quotaWarn) process.stderr.write(quotaWarn + '\n')
 
   // 6) 빈 슬롯 — 몫별 (BY R3 · R3b). 국면 상한의 원천은 `capitalPlan` 스냅샷(= settings 원값)이고
   //    regime.json 의 옛 상수는 여기서 쓰지 않는다 — 같은 값이 allocateCandidates·apply-plan·데몬으로
   //    간다. 두 몫이 다 막혔을 때만 끝낸다(월간 보유는 예산이 있어야 자리다).
-  const { satSlots, coreSlots, satHeld, coreHeld } = freeSlots({
+  const slots = freeSlots({
     regimeMaxPositions: capitalPlan.regimeMaxPositions,
     coreMaxPositions: capitalPlan.coreMaxPositions,
     holdings,
   })
+  const { coreSlots, satHeld, coreHeld } = slots
+  const satSlots = coreOnly ? 0 : slots.satSlots // EF R2-1 — 하락장 월간 트랙 전용 날은 단기 슬롯 0
   // DN-3 C-2 — 월간 보유 재조정은 빈 슬롯이 아니라 스냅샷이 연다(목표 밖 보유를 팔고 목표 비중으로 맞춘다 ·
   //   보유가 상한을 채워도 돈다). 그래서 단기 매매 슬롯이 0 이면 스냅샷을 본 뒤에 끝낸다(아래 6.6).
-  const slotsFullText =
-    `빈 슬롯 없음 (단기 매매 상한 ${capitalPlan.regimeMaxPositions} / 보유 ${satHeld} · ` +
+  const slotsFullText = coreOnly
+    ? `국면 DOWNTREND — 단기 매매 신규 진입 금지 · 월간 보유 재조정일 아님`
+    : `빈 슬롯 없음 (단기 매매 상한 ${capitalPlan.regimeMaxPositions} / 보유 ${satHeld} · ` +
     `월간 보유 상한 ${capitalPlan.coreMaxPositions} / 보유 ${coreHeld})`
   if (!(satSlots > 0) && !(capitalPlan.coreBudgetKRW > 0)) {
     emptyPlan(slotsFullText)
@@ -1480,12 +1494,10 @@ async function main() {
   //        값과 당일 아침 값이 같다 — 최신성 요건이 걸리지 않는다.
   //      ★ **DOWNTREND·활성 전략·빈 슬롯 게이트 뒤에 그대로 둔다.** 진입이 없는 날에는
   //        `consumedOnDate` 를 찍지 않아야 국면이 풀린 날 그 달의 코어를 편성할 수 있다(§7.2.B).
-  //      CN R6-2 ⓒ — DOWNTREND 예외일에는 월간 트랙에 **들어가지 않는다**(스냅샷 판독 0 · 코어 후보 0 ·
-  //      `coreScoring` 미기록 → apply-plan 이 `consumedOnDate` 를 찍지 않는다 — 위 ★ 의 근거 그대로).
-  //      ⛔ 이 분기를 지우지 마라 — 하락장 예외가 월간 보유 신규 편성으로 번진다.
-  const monthly = downtrendException
-    ? { top: [], warnings: [], forcedRebalance: false, coreScoring: null }
-    : loadCoreSnapshot()
+  //      EF R1·R2-2 — 월간 보유 재조정은 **국면 무관**이다(2026-11-17 사용자 승인 · EB V2). 하락장 날·하락장 예외일에도
+  //      스냅샷을 읽는다 — 옛 CN R6-2 ⓒ(예외일 월간 트랙 진입 금지)를 이 스펙이 대체했다. 재조정일 판정(1~5번째 거래일 ·
+  //      미소비)·소비 표기 소유자(apply-plan)는 그대로다. ⛔ 국면 조건을 다시 넣지 마라(재조정 없는 달 16~24/35 로 돌아간다).
+  const monthly = loadCoreSnapshot()
   warnings.push(...monthly.warnings)
   if (monthly.forcedRebalance) {
     // ③ §4.1 신설 필드. apply-plan 이 이 값 ↔ CORE_FORCED_REBALANCE warning 을 양방향으로 본다.
@@ -1498,7 +1510,8 @@ async function main() {
     return
   }
 
-  const raw = readJSON(candPath)
+  // EF R2-1 — 하락장 월간 트랙 전용 날은 1단계 후보 파일을 읽지 않는다(단기 후보 0 · screen-candidates 는 빈 파일을 낸다).
+  const raw = coreOnly ? { candidates: [] } : readJSON(candPath)
   if (!raw) {
     process.stderr.write(`후보 파일을 읽을 수 없다: ${candPath}\n`)
     process.exit(1)
@@ -1554,7 +1567,7 @@ async function main() {
   }
 
   // 7-C) 월간 보유 재조정 (DN-3 C-2 · ③ §4.1~4.5) — 새틀라이트보다 **먼저** 담는다(입력 순서 = 우선순위).
-  //      스냅샷이 열린 날(1~5번째 거래일 중 첫 비-하락장 · `loadCoreSnapshot` 이 판정) **전 종목**을 목표 비중으로 맞춘다:
+  //      스냅샷이 열린 날(1~5번째 거래일 중 미소비 첫날 · 국면 무관 · EF · `loadCoreSnapshot` 이 판정) **전 종목**을 목표 비중으로 맞춘다:
   //      목표 = 시총 상위 N(`settings.core_max_positions`) · 시총가중 · 종목당 20% 상한(`coreTargetWeights` 1벌) ·
   //      목표 수량 = floor(코어 상한 × 비중 ÷ 당일 시가). 보유 > 목표 → 매도(전량·부분 · 데몬이 `coreRebalance.items` 로 판다) ·
   //      보유 < 목표 → 매수 후보(`rebalance` 수량 · 데몬이 매도 체결 확인 뒤에만 산다). 목표 밖 보유(옛 팩터 종목 포함)는 목표 0주다.
@@ -1765,7 +1778,7 @@ async function main() {
   const satelliteInputs = satelliteInputsOf(inputs, held, priced, skipped, reasons)
   // DN-8 R7-2 — 주도주 L1 입력(판정 파일 · 활성 전략에 L1 이 있을 때만). 없음·손상·LEAD_ON 거짓 = 입력 0 + stderr 1줄(계획을 막지 않는다).
   let leaderRaw = []
-  if (activeStrategies.some((x) => x.key === LEADER_L1_KEY)) {
+  if (!coreOnly && activeStrategies.some((x) => x.key === LEADER_L1_KEY)) {
     let r
     try {
       const doc = readJSON(cachePath('leader-l1', `judgment-${today}.json`))
