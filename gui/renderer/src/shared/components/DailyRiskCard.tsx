@@ -74,7 +74,7 @@ export default function DailyRiskCard({ row, loading, error, dryRun }: Props) {
               }
             />
             <Metric label="진입 횟수" value={num(row.entries_count)} />
-            <Metric label="일일 손실 한도" value={pct(row.max_daily_loss_pct)} />
+            <Metric label="단기 매매 손실 한도" value={pct(row.max_daily_loss_pct)} note="계좌 전체 한도는 .env(월간 보유까지 청산)" />
             <Metric label="한도 도달" value={hit ? '예' : '아니오'} tone={hit ? 'down' : undefined} />
           </div>
           <p className={styles.footnote}>
