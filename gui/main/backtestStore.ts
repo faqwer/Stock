@@ -156,10 +156,20 @@ export async function postRow(dataRoot: string, row: BacktestRow): Promise<Store
   }
 }
 
+/** 원격 목록 행 — 스칼라 + 규칙 별칭(`core_mode` · 없으면 null = 현행 규칙). */
+export type RemoteListRow = BacktestRow & { core_mode?: string | null }
+
+/** 요약의 규칙 표식(`experiment.coreMode`) — 없으면 null(현행 규칙). 로컬 목록이 원격 별칭과 같은 값을 낸다. */
+export function coreModeOf(summary: unknown): string | null {
+  const e = isObj(summary) && isObj(summary.experiment) ? summary.experiment : null
+  return e && typeof e.coreMode === 'string' ? e.coreMode : null
+}
+
 /** R8-4 — 원격 목록(스칼라만 · 최신순 500). 실패는 분류해 돌려준다(던지지 않는다). */
-export async function listRemote(dataRoot: string): Promise<{ rows: BacktestRow[] } | StoreResult> {
+export async function listRemote(dataRoot: string): Promise<{ rows: RemoteListRow[] } | StoreResult> {
   if (!readConfig(dataRoot)) return { status: 'NOT_CONFIGURED', detail: NOT_CONFIGURED_TEXT }
-  const r = await selectRows<BacktestRow>(dataRoot, TABLE, `select=${SCALAR_COLUMNS.join(',')}&order=created_at.desc&limit=${LIST_LIMIT}`)
+  // 후보 EF 후속 — 규칙(`summary.experiment.coreMode`)은 컬럼이 아니라 JSON 경로 별칭으로 읽는다(스키마 변경 0 · ⛔ BacktestRow 에 넣지 마라 — POST 가 모르는 컬럼으로 거부된다)
+  const r = await selectRows<RemoteListRow>(dataRoot, TABLE, `select=${SCALAR_COLUMNS.join(',')},core_mode:summary->experiment->>coreMode&order=created_at.desc&limit=${LIST_LIMIT}`)
   if (r.rows) return { rows: r.rows.filter((x) => isObj(x) && isRunId(x.run_id)) }
   const msg = r.error ?? ''
   const m = /^HTTP (\d+)/.exec(msg)

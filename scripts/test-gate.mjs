@@ -35317,6 +35317,30 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
     }
   })
 
+  // 후보 EF 후속 — 백테스트 탭 규칙 선택(하락장엔 재조정 미룸 / 매월 재조정(국면 무관) = 러너 --core-mode v2) · 목록·상세 규칙 표기
+  check('G-EF8 백테스트 규칙 선택 — rules 부재 = 현행(인자 불변) · ef = --core-mode v2 · 다른 값·하락장 칸 비지 않음 → 거부 · 목록 규칙 = 요약 experiment.coreMode(원격은 JSON 경로 별칭 · 스키마 변경 0)', () => {
+    assert.ok(duBt, 'gui/dist/main/backtest.js 없음')
+    const duSt = createRequire(import.meta.url)(duStoreJs)
+    const map = (dt = []) => ({ uptrend_strategy_keys: ['a'], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: dt })
+    const inp = (o = {}) => ({ mapping: map(), from: '2024-01-02', to: '2024-12-30', equity: 100_000_000, ...o })
+    assert.equal(duBt.validateRunInput(inp()), null, '규칙 부재(현행)가 거부됐다')
+    assert.equal(duBt.validateRunInput(inp({ rules: 'ef' })), null, 'EF 규칙이 거부됐다')
+    for (const bad of ['v2', 'current', 1, null]) assert.match(duBt.validateRunInput(inp({ rules: bad })) ?? '', /규칙은 'ef' 만/, `잘못된 규칙 ${String(bad)} 을 받았다`)
+    assert.match(duBt.validateRunInput(inp({ rules: 'ef', mapping: map(['downtrend-rs-breakout']) })) ?? '', /하락장 칸이 비어 있을 때만/, '하락장 칸이 있는 EF 실행을 받았다(러너가 BAD_CORE_MODE 로 죽는다)')
+    assert.equal(duBt.validateRunInput(inp({ mapping: map(['downtrend-rs-breakout']) })), null, 'DN-3 규칙의 하락장 칸까지 막았다')
+    assert.deepEqual([duSt.coreModeOf({ experiment: { coreMode: 'v2' } }), duSt.coreModeOf({}), duSt.coreModeOf({ experiment: { regimeMode: 'kospi' } }), duSt.coreModeOf(null)], ['v2', null, null, null], '요약 규칙 판독')
+    const st = duRead('gui', 'main', 'backtestStore.ts')
+    assert.ok(st.includes(',core_mode:summary->experiment->>coreMode&order='), '원격 목록이 규칙 별칭을 읽지 않는다')
+    assert.ok(!/core_mode/.test(duBody(st, 'export function rowFromSummary(')), 'POST 행(rowFromSummary)에 core_mode 가 들어갔다 — 없는 컬럼이라 저장이 거부된다')
+    const bt = duRead('gui', 'main', 'backtest.ts')
+    assert.ok(bt.includes("for (const { core_mode, ...r } of remote.rows) {"), '원격 목록 행에서 별칭을 떼어 내지 않는다(row 에 섞인다)')
+    const view = duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
+    assert.ok(view.includes("...(rules === 'ef' ? { rules: 'ef' as const } : {})") && view.includes('{rulesLabel(it.coreMode)}'), '탭이 규칙을 넘기지 않거나 목록에 규칙을 표시하지 않는다')
+    // 사용자 판정(2026-11-17) — 규칙 표기는 차이가 보이는 이름(⛔ "운영·현행" 상대 이름 · ⛔ 후보 ID — 사용자가 모른다)
+    assert.ok(view.includes("coreMode === null ? '하락장엔 재조정 미룸' : coreMode === 'v2' ? '매월 재조정(국면 무관)'"), '규칙 표기 이름이 사용자 판정과 다르다')
+    for (const bad of [/운영 규칙|현행 규칙/, /'DN-3 규칙'|'EF 규칙'|EF 규칙은/]) assert.ok(!bad.test(view) && !bad.test(bt), `백테스트 규칙 표기에 금지 이름(${bad})이 있다`)
+  })
+
   check('G-DU5 ★★ 역방향 결합 금지 — daemonControl·postmarket·premarket 이 backtest·backtestStore 를 import 하지 않는다', () => {
     for (const f of ['daemonControl.ts', 'postmarket.ts', 'premarket.ts']) {
       const src = duRead('gui', 'main', f)
@@ -36846,7 +36870,10 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0)
     const a = run.indexOf('async function duMain() {')
     const du = run.slice(a, run.indexOf('\n}\n', a) + 2)
     assert.ok(du.includes("flag('core-mode')") && !dvStrip(run.replace(du, '')).includes("'core-mode'"), "'core-mode' 판독이 duMain 밖에 있다")
-    assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('core-mode'), 'GUI 백테스트 인자에 --core-mode 가 생겼다')
+    // 후보 EF 후속(2026-11-17 사용자 판정) — GUI 는 EF 규칙 선택 시 `--core-mode v2` 하나만 넘긴다(v1·v3 실험은 명령줄 전용 · G-EF8)
+    const btSrc = dvStrip(dvRead('gui', 'main', 'backtest.ts')) // 주석 제외
+    assert.equal(btSrc.split('core-mode').length - 1, 1, 'GUI 백테스트의 --core-mode 사용이 1곳이 아니다')
+    assert.ok(btSrc.includes("if (rules === 'ef') args.push('--core-mode', 'v2')"), 'GUI 백테스트가 v2 외 --core-mode 를 넘기거나 조건이 다르다')
     const dir = mkdtempSync(join(tmpdir(), 'eb-gate-'))
     try {
       const sub = (n) => {

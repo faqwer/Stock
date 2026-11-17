@@ -30,6 +30,7 @@ import {
   readLocalSummary,
   readRemoteSummary,
   rowFromSummary,
+  coreModeOf,
   isRunId,
   type BacktestRow,
   type StoreResult,
@@ -219,6 +220,8 @@ export interface ListItem {
   /** 같은 입력(설정·기간·자금·코드) 묶음 키 = run_id 의 해시 8자. */
   inputHash: string
   row: Omit<BacktestRow, 'summary'>
+  /** 후보 EF 후속 — 규칙(`--core-mode` 값 · `v2` = EF 규칙) · null = DN-3 규칙. */
+  coreMode: string | null
 }
 export interface ListResult {
   items: ListItem[]
@@ -455,6 +458,10 @@ export function validateRunInput(i: unknown): string | null {
     if (!Array.isArray(v) || v.some((k) => typeof k !== 'string')) return `매핑 형식 오류 (${c})`
   }
   if (Object.keys(m).some((k) => !(MAP_CELLS as readonly string[]).includes(k))) return '매핑에 알 수 없는 칸'
+  // 후보 EF 후속 — 규칙 선택(부재 = DN-3 규칙 · 'ef' = EF 규칙 → 러너 `--core-mode v2`). 러너는 하락장 매핑 [] 에서만 그 모드를 받는다.
+  const rules = (o as { rules?: unknown }).rules
+  if (rules !== undefined && rules !== 'ef') return `규칙은 'ef' 만 (받은 값 ${String(rules)})`
+  if (rules === 'ef' && (m.downtrend_strategy_keys as unknown[]).length !== 0) return '매월 재조정(국면 무관) 은 하락장 칸이 비어 있을 때만 잴 수 있다(백테스트 계산기가 하락장 전략과 함께 재지 못한다)'
   return null
 }
 
@@ -638,7 +645,7 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   if (bad) return { ok: false, code: 'BAD_INPUT', message: bad }
   // 실행기는 탐색이 끝난 뒤에 정한다(탐색 중에 눌러 내장 4GB 로 고정되지 않게) — ⛔ 이 await 는 슬롯·게이트 판정 앞이다(뒤에 두면 BUSY 판정과 슬롯 설정 사이가 벌어진다)
   const rn = await ensureRunner()
-  const { mapping, from, to, equity, force } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean }
+  const { mapping, from, to, equity, force, rules } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean; rules?: 'ef' }
   const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, budget: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
   const text = envText(roots.data)
@@ -647,6 +654,8 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   const args = ['--single', '--equity', String(equity), '--from', from, '--to', to]
   const patch = patchFor(mapping, optionsOf(roots).opsMapping)
   if (patch) args.push('--settings-patch', patch)
+  // 후보 EF 후속 — EF 규칙(국면 무관 재조정 + 일일 손실 한도 2단) = 러너 EB V2. 부재면 DN-3 규칙(G-DV1 기본 출력 불변).
+  if (rules === 'ef') args.push('--core-mode', 'v2')
   // R2-3 — 일일 손실 env 는 `.env` 의 그 키만(없으면 생략 = 러너 기본 −5 · daemon.mjs 와 같은 판독)
   const dl = text ? valueOf(text, 'MAX_DAILY_LOSS_PCT') : null
   if (dl !== null) args.push('--env-daily-loss', dl.trim())
@@ -798,9 +807,9 @@ async function listRuns(roots: Roots): Promise<ListResult> {
   const hash = (id: string) => id.split('-')[1] ?? ''
   const seen = new Set<string>()
   if ('rows' in remote) {
-    for (const r of remote.rows) {
+    for (const { core_mode, ...r } of remote.rows) {
       seen.add(r.run_id)
-      items.push({ runId: r.run_id, source: 'remote', pending: false, thisPc: hostId !== null && r.host_id === hostId, inputHash: hash(r.run_id), row: r })
+      items.push({ runId: r.run_id, source: 'remote', pending: false, thisPc: hostId !== null && r.host_id === hostId, inputHash: hash(r.run_id), row: r, coreMode: typeof core_mode === 'string' ? core_mode : null })
     }
   }
   let pendingCount = 0
@@ -813,7 +822,7 @@ async function listRuns(roots: Roots): Promise<ListResult> {
     }
     const pending = 'rows' in remote ? true : null
     if (pending) pendingCount++
-    items.push({ runId: l.runId, source: 'local', pending, thisPc: true, inputHash: hash(l.runId), row: strip(row) })
+    items.push({ runId: l.runId, source: 'local', pending, thisPc: true, inputHash: hash(l.runId), row: strip(row), coreMode: coreModeOf(l.summary) })
   }
   items.sort((a, b) => (a.row.created_at < b.row.created_at ? 1 : a.row.created_at > b.row.created_at ? -1 : 0))
   return { items, unreadable, remote: 'rows' in remote ? { status: 'SENT', detail: null } : remote, pendingCount }
