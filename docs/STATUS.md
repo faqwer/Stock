@@ -75,7 +75,7 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### `EE` 하락장 유휴 현금의 금리형 자산 대기 — 1단계 효과 추정 (2026-11-17 · 브랜치 `claude/peaceful-faraday-e2z40o` · 종결 · [스펙](archive/WORK-2026-11-17-ee-idle-cash-parking-spec.md))
+### `EE` 하락장 유휴 현금의 금리형 자산 대기 — 1단계 효과 추정 (2026-11-17 · main 반영 PR #21 `24be67e` · 종결 · [스펙](archive/WORK-2026-11-17-ee-idle-cash-parking-spec.md))
 
 ETF 시세가 원천에 없어(주권 일별 시세만 · 금리형 ETF 는 2020 이후 상장) 기존 F·G 결과의 평균 투자 비중과 기준금리 구간 평균으로 추정했다(코드 0 · 재실행 0). **계좌는 국면과 무관하게 평균 82~90% 가 현금**이고, 금리형 대기의 추가 수익은 연 +0.7~1.9%p(저금리 2017~23 은 1% 안팎 · 2024~26 은 1.6~1.9%p). 사전 고정 문턱(1억 보수 6칸 모두 ≥ +1.0%p) 2/6 → 운영 스펙 제안 안 함. 여는 것은 사용자 판단(운영규칙 4 거래 대상 확대).
 
