@@ -44,6 +44,8 @@ import {
   evaluateHolding,
   isDailyLossBreached,
   isSaneLossPct,
+  isShortBucket,
+  splitDailyLossVerdict,
   isStopLossArmed,
   isUnpricedSellFill,
   openingBookOf,
@@ -171,6 +173,9 @@ const ENV_MAX_DAILY_LOSS_PCT = Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_
 // 고정이어야 한다 — 장중에 regime.json이 바뀌어 한도가 풀리면 트립 직전에 안전장치가
 // 사라진다. 확정 전까지는 환경변수 값을 쓴다. 예외는 BG-2 규칙 31 의 **1회 강화** 하나뿐이다.
 let maxDailyLossPct = ENV_MAX_DAILY_LOSS_PCT
+// 후보 EF R4-2 — 계좌 단계 한도(env 하나 · `resolveDailyLossLimit(env, undefined)`). 기동 1곳에서만 대입한다.
+//   `maxDailyLossPct` 는 이제 **단기 몫 단계** 한도다(현행 산식 · 하락장 −2 바닥 포함 · 규칙 31 강화 대상).
+let accountDailyLossPct = ENV_MAX_DAILY_LOSS_PCT
 // BG-2 규칙 31 ② — 기동 시 국면이 오늘 것이 아니었는가(기동 1회 대입) · 1회 강화 래치(되돌리지 않는다).
 let bootRegimeStale = false
 let lossLimitRechecked = false
@@ -705,6 +710,11 @@ function currentRegimeParams(regime) {
     } catch {
       base = paramsFor('DOWNTREND') // 알 수 없는 국면 문자열
     }
+    // EF R3-1 — 하락장 매핑이 정상적으로 빈 날(`[]` · 경고 0 = opt-out)에는 월간 보유 **재조정 매수만** 연다.
+    //   단기 몫은 그대로 0. 경고가 있는 실패 경로(설정·매핑 판독 실패 · 국면 미판정)는 아래 fail-closed 그대로다(R3-2).
+    if (regime?.regime === 'DOWNTREND' && r.warnings.length === 0) {
+      return { ...base, maxPositions: 0, coreMaxPositions: settings?.core_max_positions, allowNewEntry: false, coreRebalanceAllowed: true }
+    }
     // BY R3 — 월간 보유 상한도 **명시적으로** 0 (`...base` 상속에 기대지 않는다 · ④ 7회차 Z6 와 같은 이유).
     return { ...base, maxPositions: 0, coreMaxPositions: 0, allowNewEntry: false }
   }
@@ -713,12 +723,15 @@ function currentRegimeParams(regime) {
   if (regime?.regime === 'DOWNTREND') {
     // CN R8-1 · CN-4 R5 — 하락장 예외. 목록은 resolveActiveStrategies 가 허용 목록 ∩ 하락장 매핑으로
     // 만든다(P1). `entryStrategyKeys` 는 **여기서만** 싣는다 — evaluateEntry 가 그 밖 후보를 거부한다(P5 ·
-    // 매핑에서 뺀 키의 손편집 계획도 여기서 막힌다). 코어 신규 0 · 국면 상한은 상수(합산 · 목록 길이 무관).
+    // 매핑에서 뺀 키의 손편집 계획도 여기서 막힌다). 국면 상한은 상수(합산 · 목록 길이 무관).
+    // EF R3-1 — 월간 보유는 **재조정 매수만** 국면 무관으로 연다(`coreRebalanceAllowed` · evaluateEntry 가 `rebalance` 있는
+    //   코어 후보에만 쓴다 · ⛔ 재조정 아닌 코어 매수·단기 몫으로 넓히지 마라).
     return {
       maxPositions: DOWNTREND_MAX_POSITIONS,
-      coreMaxPositions: 0,
+      coreMaxPositions: settings?.core_max_positions,
       allowNewEntry: r.list.some((x) => x.strategy.allow_new_entry),
       entryStrategyKeys: r.list.map((x) => x.key),
+      coreRebalanceAllowed: true,
     }
   }
   return {
@@ -743,7 +756,9 @@ const PENDING_CANCEL_MAX = 3
 const PENDING_CANCEL_RETRY_SEC = 60
 const pendingCancelAlerted = new Set() // 취소 실패 경보는 종목당 1회
 
-let dailyLossTripped = false // **영구 래치** — 어떤 경로에서도 false로 되돌리지 않는다
+let dailyLossTripped = false // **영구 래치** — 어떤 경로에서도 false로 되돌리지 않는다 · EF: 두 단계 중 하나라도 트립 = 오늘 신규 매수 0
+// 후보 EF R4-4 — 계좌 단계(전량 청산) 래치. 영구 · 세우면 `dailyLossTripped` 도 함께 선다. false 면 청산 범위는 단기 몫뿐이다.
+let dailyLossAllTripped = false
 let dailyLossTrippedAt = 0 // epoch sec
 let dailyLossSettledLogged = false // "청산 완료" 로그 1회
 const dailyLossGivenUpAlerted = new Set() // 포기 경보는 티커당 1회
@@ -766,6 +781,7 @@ let lateBase = null // { attempts, lastAttemptMs, error }
 // BM — 기동 시 오늘 주문 행 때문에 KIS 확정을 포기했다(M3 는 이미 나갔다 · 기동 경고 중복 방지).
 let baseEquityGaveUp = false
 let realizedPnlToday = 0 // 당일 실현손익 누계(원)
+let realizedShortToday = 0 // 후보 EF R4-5 — 그중 단기 몫(비-코어 · 몫 미상 포함) 누계(원)
 // 후보 DE — 오늘·직전 거래일 손실 청산 종목(티커 문자열). `null` = 모름(기동 판독 실패) → 그 규칙을 가진
 // 전략만 진입하지 않는다(`strategyEntryBlock`). 기동 1회 재생 + 장중 확정 매도로만 늘어난다(줄지 않는다 —
 // 자정을 넘겨 도는 데몬은 어제 것을 하루 더 들고 가는데, 그 방향은 진입을 줄이는 쪽이다).
@@ -879,6 +895,8 @@ async function tick() {
       const r = await resolvePendingOrders(positionsData.positions, { dryRun: DRY_RUN })
       positionsData.positions = r.positions
       realizedPnlToday += r.realizedPnlKRW
+      // EF R4-5 — 같은 체결의 실현손익을 몫별로도 센다(합계는 위 그대로). 체결가 불명(null)은 합계와 같이 빠진다.
+      for (const f of r.fills ?? []) if (Number.isFinite(f.realizedPnl) && isShortBucket(f)) realizedShortToday += f.realizedPnl
       // 매도 수량 원장은 **확정 체결로만** 증감한다 (E-6 §4.2).
       for (const f of r.fills ?? []) applyFillToHeldQty(heldQtyByTicker, f)
       for (const f of r.fills ?? []) if (lossExitTickers && isLossExit(f)) lossExitTickers.add(String(f.ticker))
@@ -1463,22 +1481,73 @@ async function maybeClosingPass(positionsData, phase) {
 }
 
 /**
- * 일일 손실 한도 트립 판정 (§6.1-5). maybeHoldingPass 의 루프 앞·뒤 2곳이 부른다(BZ).
- * 래치(`!dailyLossTripped`)가 두 호출을 가르므로 알림은 프로세스당 1회다.
- * @returns 이번 호출이 래치를 세웠는지 — 이미 트립됐거나 미달이면 false
+ * 일일 손실 한도 트립 판정 (§6.1-5 · 후보 EF R4 2단). maybeHoldingPass 의 루프 앞·뒤 2곳이 부른다(BZ).
+ * ⓘ 단기 몫 단계(`maxDailyLossPct`) → 단기·L1 청산 · ⓙ 계좌 단계(`accountDailyLossPct`) → 전량 청산. 래치는 단계마다 1회라
+ * 알림도 단계마다 프로세스당 1회다. ⓘ 뒤에 ⓙ 로 격상되면 청산 범위가 전량으로 넓어진다(되돌리지 않는다).
+ * @returns 이번 호출이 래치를 새로 세웠는지 — 이미 트립됐거나 미달이면 false
  */
 function tripDailyLossIfBreached(positions, nowSec) {
-  const pnlPct = dailyPnlPct(positions)
-  if (!dailyLossTripped && isDailyLossBreached(pnlPct, maxDailyLossPct)) {
+  if (dailyLossAllTripped) return false
+  const v = dailyLossVerdictNow(positions)
+  if (v.all) {
     dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 2곳이 이 플래그를 본다
+    dailyLossAllTripped = true
+    // 청산 범위가 넓어졌다 — 데드라인·완료 로그는 새 범위 기준으로 다시 잰다(경보 래치 원인별 분리와 같은 결).
     dailyLossTrippedAt = nowSec
-    log(`⚠️ 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%) — 전 포지션 시장가 청산`)
+    dailyLossOverdueAlerted = false
+    dailyLossSettledLogged = false
+    log(`⚠️ 일일 손실 한도(계좌) 도달 (${v.metricAll.toFixed(2)}% · 한도 ${accountDailyLossPct}%) — 전 포지션 시장가 청산`)
     notifySafe(
-      `🚨 일일 손실 한도 도달 (${pnlPct.toFixed(2)}%)\n전 포지션 시장가 청산 + 당일 신규 진입 중단`,
+      `🚨 일일 손실 한도 도달 (${v.metricAll.toFixed(2)}%)\n전 포지션 시장가 청산 + 당일 신규 진입 중단`,
+    )
+    return true
+  }
+  if (v.short && !dailyLossTripped) {
+    dailyLossTripped = true // 진입 게이트가 이 플래그를 본다 — 월간 보유 재조정 매수도 오늘 멈춘다(EF 불변식 3)
+    dailyLossTrippedAt = nowSec
+    log(`⚠️ 단기 매매 손실 한도 도달 (${v.metricShort.toFixed(2)}% · 한도 ${maxDailyLossPct}%) — 단기·주도주 보유 시장가 청산 · 월간 보유 유지`)
+    notifySafe(
+      `🚨 단기 매매 손실 한도 도달 (${v.metricShort.toFixed(2)}%)\n단기·주도주 보유 시장가 청산 · 월간 보유 유지 · 오늘 신규 진입 중단`,
     )
     return true
   }
   return false
+}
+
+/**
+ * 후보 EF R4 — 지금 상태로 2단 판정(모듈 상태 판독 · 판정 자체는 `splitDailyLossVerdict` 1벌).
+ * 지표 = (실현 + 미실현 − 장 시작 보유 이월분) / 당일 시작 자산(옛 `dailyPnlPct` 산식 · 분모 고정 · 실현 포함 — 체결로 손실이
+ * 증발하거나 분모가 수축하지 않게). 후보 DT — 이월분을 빼야 "당일" 손익이다(월간 보유 누적 평가손이 첫 판정에서 트립시키지 않게).
+ */
+function dailyLossVerdictNow(positions) {
+  const short = positions.filter(isShortBucket)
+  return splitDailyLossVerdict({
+    baseEquityKRW,
+    realizedAllKRW: realizedPnlToday,
+    realizedShortKRW: realizedShortToday,
+    unrealAllKRW: unrealizedPnlKRW(positions),
+    unrealShortKRW: unrealizedPnlKRW(short),
+    carryAllKRW: openingCarryKRW(openingBook, unpricedSellTickers),
+    carryShortKRW: openingCarryKRW(shortOpeningBook(openingBook, positions), unpricedSellTickers),
+    shortLimitPct: maxDailyLossPct,
+    accountLimitPct: accountDailyLossPct,
+  })
+}
+
+/**
+ * EF R4-6 — 장 시작 장부 중 단기 몫 행. 코어 = 행의 `bucket: 'core'` 또는(배포 전에 확정된 옛 장부 · 표식 없음) 지금 코어로 보유 중인 티커
+ * (같은 티커는 두 몫에 동시에 있을 수 없다 · D-8). 옛 장부에서 코어 이월분이 단기 지표에 섞이면 코어 이익이 단기 단계를 거짓 트립시킨다(리뷰 권고).
+ * `null`(장부 없음)은 그대로 넘긴다(이월분 0).
+ */
+export function shortOpeningBook(book, positions = []) {
+  if (!Array.isArray(book)) return book
+  const coreHeld = new Set((positions ?? []).filter((p) => !isShortBucket(p)).map((p) => p.ticker))
+  return book.filter((e) => e?.bucket !== 'core' && !coreHeld.has(e?.ticker))
+}
+
+/** EF R4-1·R4-2 — 지금 청산 대상인가. 계좌 단계면 전부 · 단기 몫 단계면 비-코어만. */
+function inDailyLossScope(p) {
+  return dailyLossAllTripped || isShortBucket(p)
 }
 
 /**
@@ -1502,7 +1571,8 @@ async function runDailyLossExit(positionsData, nowSec) {
     )
 
   let sent = false
-  for (const sig of dailyLossExitSignals(positionsData.positions, givenUpOf())) {
+  // EF R4-1 — 단기 몫 단계 트립이면 월간 보유는 대상이 아니다(계좌 단계로 격상되면 전부).
+  for (const sig of dailyLossExitSignals(positionsData.positions.filter(inDailyLossScope), givenUpOf())) {
     if (await executeSellSignal(sig, positionsData, { name: findName(positionsData, sig.ticker) })) {
       sent = true
     }
@@ -1510,7 +1580,7 @@ async function runDailyLossExit(positionsData, nowSec) {
 
   const givenUp = givenUpOf()
   // 대기 중인 종목도 미완료로 센다. 체결로 qty가 0이 되면 포지션 자체가 제거된다.
-  const outstanding = positionsData.positions.filter((p) => p.qty > 0 && !givenUp.has(p.ticker))
+  const outstanding = positionsData.positions.filter((p) => inDailyLossScope(p) && p.qty > 0 && !givenUp.has(p.ticker))
 
   if (outstanding.length === 0) {
     // 포기 종목이 나중에 손절로 정리돼도 완료가 찍히도록, givenUp 유무로 막지 않는다.
@@ -2096,20 +2166,6 @@ function markDailyRiskIfChanged(positionsData) {
 
 // ---------- helpers ----------
 
-/**
- * 당일 손익률(%) = (실현 + 미실현 − 장 시작 보유 이월분) / 당일 시작 자산.
- *
- * 옛 portfolioPnlPct는 "현재 보유분의 미실현률"이었다. 체결로 포지션이 사라지면 그 손실이
- * 지표에서 증발하고(→ 한도가 안 걸림), 남은 종목만으로 분모가 수축한다(→ 과잉 트립).
- * 분자에 실현분을 더하고 분모를 당일 시작 자산으로 고정해 둘 다 막는다.
- * 후보 DT — 실현·미실현은 평단 기준(매수 이후 누적)이라 이월분(Σ(기준가 − 평단)×수량)을 빼야 "당일" 손익이다.
- *   빼지 않으면 월간 보유의 누적 평가손이 장 시작 첫 판정에서 한도를 트립시켜 코어까지 전량 시장가로 판다.
- */
-function dailyPnlPct(positions) {
-  if (!(baseEquityKRW > 0)) return 0 // 판정 불가 — 트립하지 않는다
-  return ((realizedPnlToday + unrealizedPnlKRW(positions) - openingCarryKRW(openingBook, unpricedSellTickers)) / baseEquityKRW) * 100
-}
-
 /** 일일 손실 산식의 미실현 합(원). 순수 함수 — 게이트가 값으로 잰다(G-BO8). */
 export function unrealizedPnlKRW(positions) {
   let unreal = 0
@@ -2370,10 +2426,11 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
  * 관리하면 두 개의 진실이 생긴다. 날짜 미상 행은 건너뛴다(던지면 그날 손절 감시가 0 · BN) —
  * 그 행이 빠진 과소 복원은 `classifyTradesDamage` 가 따로 세어 신규 진입을 동결한다.
  */
-export function restoreRealizedToday(rows, today = kstDate(), dryRun = DRY_RUN) {
+export function restoreRealizedToday(rows, today = kstDate(), dryRun = DRY_RUN, pick = null) {
   let sum = 0
   for (const r of rows) {
     if (r?.event !== 'FILL_CONFIRMED') continue
+    if (pick !== null && !pick(r)) continue // EF R4-5 — 몫 필터(단기 몫 = `isShortBucket` · 행의 `capitalBucket`)
     if (!Number.isFinite(r.realizedPnl)) continue
     if (!!r.dryRun !== dryRun) continue
     if (tradeKstDay(r.ts) !== today) continue
@@ -2731,10 +2788,12 @@ async function main() {
   const { strategyLossPct, regimeSource } = limit
   maxDailyLossPct = limit.pct // **대입은 기동 1곳 + 규칙 31 의 1회 강화 1곳뿐** — 그 밖에는 장중에 바꾸지 않는다
   for (const w of limit.warnings) log(`⚠️  ${w}`)
+  // 후보 EF R4-2 · Q5 ⓐ — 계좌 단계 한도는 env 하나(무효면 기본값 · 경고는 위 limit.warnings 가 이미 같은 env 를 판정했다).
+  accountDailyLossPct = resolveDailyLossLimit(ENV_MAX_DAILY_LOSS_PCT, undefined).pct
   log(
     `일일 손실 한도 ${maxDailyLossPct}% ` +
       `(env ${ENV_MAX_DAILY_LOSS_PCT}% / 국면원천 ${strategyLossPct ?? (regimeStale ? 'stale' : '없음')}` +
-      `${regimeSource ? ` [${regimeSource}]` : ''} → ${limit.source} 채택)`,
+      `${regimeSource ? ` [${regimeSource}]` : ''} → ${limit.source} 채택 · 단기 매매 몫 단계) · 계좌 단계 ${accountDailyLossPct}% (env · 전량 청산)`,
   )
 
   const startupPositions = readJSON(POSITIONS_FILE) ?? { positions: [] }
@@ -2745,6 +2804,7 @@ async function main() {
   const ledger = readTradesLedger(bootToday)
   baseEquityKRW = await establishBaseEquity(startupPositions, loadTodayPlan(), ledger)
   realizedPnlToday = restoreRealizedToday(ledger.rows, bootToday)
+  realizedShortToday = restoreRealizedToday(ledger.rows, bootToday, DRY_RUN, isShortBucket) // EF R4-5 · Q3 ⓐ — 몫 없는 옛 행 = 단기
   // 후보 DT R8-1 — 판독 행에서 재생한다(판독 실패면 rows 는 []). 미지(판독 실패·의심 줄)면 아래 M4 분기가 `null` 로 덮는다
   //   (§Q-보완-A · 술어는 M4 의 그 조건 1벌 — 사본을 두지 않는다 · 루프 시작 전이라 그 사이 판정 0).
   unpricedSellTickers = unpricedSellTickersFrom(ledger.rows, bootToday, DRY_RUN)

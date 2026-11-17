@@ -158,8 +158,8 @@ function RuleBodyView({ row }: { row: RuleRow }) {
           <p className={styles.plain}>
             하락장에서는 하락장 매핑에 넣은 전략만 합계 최대 {DOWNTREND_EXCEPTION_MAX_POSITIONS}종목 진입합니다(매핑이 비면
             신규 진입 0). 노출 {DOWNTREND_EXCEPTION_EXPOSURE_PCT}% 이하 · 하루 보유(익일 시가 청산) · 일일 손실 한도
-            −{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}% 보다 느슨해질 수 없습니다. 다른 전략과 월간 보유는 신규 진입을 하지 않고, 보유 중인 종목의
-            손절·익절 감시는 계속됩니다.
+            −{Math.abs(DOWNTREND_EXCEPTION_DAILY_LOSS_PCT)}% 보다 느슨해질 수 없습니다(단기 매매 몫 기준). 다른 전략은 신규 진입을 하지 않고, 월간 보유는
+            재조정일의 재조정 매매만 국면과 무관하게 합니다. 보유 중인 종목의 손절·익절 감시는 계속됩니다.
           </p>
           {body.mapped.map((m) => (
             <div key={m.strategy_key}>

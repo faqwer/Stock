@@ -228,7 +228,10 @@ export function isUnattributed(p, strategies) {
  * "배율 <1 국면 집합" 을 이 표에서 읽는다 — `core-monthly` 를 `build-plan` 이 import 하므로
  * 반대 방향 import 는 순환이라 여기(둘 다 이미 import 하는 곳)에 둔다. `build-plan` 은 재수출한다.
  */
-export const REGIME_MULTIPLIER = { UPTREND: 1.0, SIDEWAYS: 1.0, CORRECTION: 1.0, DOWNTREND: 0.5 }
+// EF R2-3 (2026-11-17 사용자 승인 · EB V2) — 하락장 0.5 → 1.0. 월간 보유 재조정이 국면 무관이 되면서 하락장 재조정일의
+//   목표 수량도 같은 상한으로 잡는다(EB 백테스트와 같은 정의). ⛔ 0.5 로 되돌리면 하락장 재조정일마다 보유의 절반을 판다
+//   (목표 수량 = 상한 × 비중 ÷ 시가). 모르는 국면 0.5 폴백(아래)은 그대로다.
+export const REGIME_MULTIPLIER = { UPTREND: 1.0, SIDEWAYS: 1.0, CORRECTION: 1.0, DOWNTREND: 1.0 }
 
 /** 모르는 국면은 **가장 좁은 쪽**으로 접는다 — 상한을 넓히는 방향으로 추측하지 않는다. */
 export function regimeMultiplierFor(regime) {

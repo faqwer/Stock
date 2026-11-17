@@ -11,7 +11,7 @@
  * 검증 (docs/ARCHITECTURE.md §4.2, §9.4):
  *   - 스키마: 필수 필드 존재, 타입, 열거값
  *   - asOfDate = 오늘(KST)
- *   - DOWNTREND면 candidates 0건 · 또는 하락장 전용 전략 1개·satellite·≤2건·상한≤2·노출≤20% (CN R7)
+ *   - DOWNTREND면 단기 후보 0건 · 또는 하락장 전용 전략 1개·satellite·≤2건·상한≤2·노출≤20% (CN R7) · 월간 보유 재조정 매수는 국면 무관(EF)
  *   - 각 candidate: splits 합=100%, stopLoss<price, tp 오름차순
  *   - --no-price-check가 아니면 KIS 시세로 sanity(가격이 현재가와 ±30% 이내) + 상태·재무
  *     게이트(§7.5). 재무 게이트는 정상 경로에서 build-plan 캐시가 히트해 KIS 0건.
@@ -115,8 +115,14 @@ if (!Array.isArray(plan.candidates)) push('candidates', '배열이 아님')
 // ⛔ 축을 줄이지 마라 — LLM·손편집 계획 경로의 마지막 방어다(운영 규칙 3 예외의 범위 = 이 4축).
 // ⛔ 하락장 매핑(settings)을 읽지 마라 — 다른 국면도 이 게이트는 매핑 소속을 재지 않고, 새 판독은 새 실패
 //    경로다. 매핑에서 뺀 키의 손편집 계획은 데몬 `entryStrategyKeys`(P5)가 막는다.
-if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candidates.length > 0) {
+// EF R2·R3-3 — 월간 보유 **재조정 매수**(코어 몫 · `rebalance` 있음)는 국면 무관이라 이 4축 밖이다. 짝·수량·노출은 아래
+//   재조정 검증(`coreRebalance` 짝 · 목표 수량 · 상한)이 국면과 무관하게 잰다. `rebalance` 없는 코어 후보는 하락장에서 거부한다.
+//   ⛔ 이 면제를 단기 몫·몫 미상으로 넓히지 마라 — 운영규칙 3 예외의 범위는 여전히 허용 목록 4축이다.
+const isCoreRebalanceBuy = (c) => c?.capitalBucket === 'core' && c?.rebalance !== undefined
+const downtrendSatellites = Array.isArray(plan.candidates) ? plan.candidates.filter((c) => !isCoreRebalanceBuy(c)) : []
+if (plan.regime === 'DOWNTREND' && downtrendSatellites.length > 0) {
   plan.candidates.forEach((c, i) => {
+    if (isCoreRebalanceBuy(c)) return
     if (!DOWNTREND_ELIGIBLE_KEYS.includes(c?.strategyKey)) {
       push(`candidates[${i}].strategyKey`, `DOWNTREND 국면에서는 하락장 허용 목록(${DOWNTREND_ELIGIBLE_KEYS.join(', ')})의 전략만 신규 진입 가능: ${c?.strategyKey}`)
     }
@@ -124,8 +130,8 @@ if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candid
       push(`candidates[${i}].capitalBucket`, `DOWNTREND 국면에서는 단기 매매 몫(satellite)만 가능: ${c?.capitalBucket}`)
     }
   })
-  if (plan.candidates.length > DOWNTREND_MAX_POSITIONS) {
-    push('candidates', `DOWNTREND 국면 후보 ${plan.candidates.length}건 — 상한 ${DOWNTREND_MAX_POSITIONS}건 초과`)
+  if (downtrendSatellites.length > DOWNTREND_MAX_POSITIONS) {
+    push('candidates', `DOWNTREND 국면 후보 ${downtrendSatellites.length}건 — 상한 ${DOWNTREND_MAX_POSITIONS}건 초과`)
   }
   const cp = plan.capitalPlan
   if (!(Number.isFinite(cp?.regimeMaxPositions) && cp.regimeMaxPositions <= DOWNTREND_MAX_POSITIONS)) {
@@ -136,10 +142,8 @@ if (plan.regime === 'DOWNTREND' && Array.isArray(plan.candidates) && plan.candid
   }
 }
 
-// DN-3 C-2 — 하락장 날은 월간 보유 재조정일이 아니다(운영규칙 3 · 재조정일 = 1~5번째 거래일 중 첫 비-하락장 날).
-if (plan.regime === 'DOWNTREND' && plan.coreRebalance !== undefined) {
-  push('coreRebalance', 'DOWNTREND 국면 계획에 월간 보유 재조정이 있다 — 재조정은 비-하락장 날에만 한다')
-}
+// EF R1 — 월간 보유 재조정은 국면 무관이다(2026-11-17 사용자 승인 · EB V2). 옛 DN-3 C-2 의 "하락장 계획의
+//   `coreRebalance` 거부" 를 지웠다 — 재조정 검증(짝·수량·노출·재시도 창)은 국면과 무관하게 아래에서 그대로 돈다.
 
 // ---------- candidate 별 검증 ----------
 
@@ -181,7 +185,9 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
     const st = strategies[c.strategyKey]
     if (!st) push(at('strategyKey'), `strategies 에 없음: ${c.strategyKey}`)
     else if (st.active === false) push(at('strategyKey'), `비활성 전략: ${c.strategyKey}`)
-    else if (!Array.isArray(st.allowed_regimes) || !st.allowed_regimes.includes(plan.regime)) {
+    // EF R1 — 하락장 날의 월간 보유 재조정 매수는 국면 무관이다(전략 행 `allowed_regimes` 는 0031 CHECK 때문에 DOWNTREND 를
+    //   담을 수 없다 · 데이터를 바꾸지 않고 여기서만 면제한다). ⛔ 면제를 재조정 아닌 후보·다른 국면으로 넓히지 마라.
+    else if (!(plan.regime === 'DOWNTREND' && isCoreRebalanceBuy(c)) && (!Array.isArray(st.allowed_regimes) || !st.allowed_regimes.includes(plan.regime))) {
       push(at('strategyKey'), `국면 ${plan.regime} 미허용: ${c.strategyKey}`)
     }
   }
