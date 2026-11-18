@@ -19,6 +19,8 @@ const REASON_KO = {
   PLAN_ENTRY_1: '계획 진입 1차',
   PLAN_ENTRY_2: '계획 진입 2차',
   CORE_REBALANCE: '🔁 월간 보유 재조정',
+  // 후보 EI — 하락장 신고가 뒤 재눌림 전략 전용 15:00 판정 매도(하위 사유는 daemon.mjs::afternoonExitLabel).
+  AFTERNOON_EXIT: '🔵 15시 판정 청산',
 }
 
 // 국면 원코드 → 사람 말. 소유자는 여기 하나다(후보 BK — premarket.mjs 가 import · ⛔ 사본 금지).

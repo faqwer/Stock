@@ -27,6 +27,7 @@
  */
 
 import { LEADER_L1_KEY, TOP_N as LEADER_TOP_N } from './leaderL1.mjs'
+import { EI_KEY, MAX_HOLD as EI_MAX_HOLD, PICK_N as EI_PICK_N } from './secondPullback.mjs'
 
 /** 유한 수치인가. 문자열 `"150"` 은 false — 조용한 변환을 만들지 않는다. */
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
@@ -268,6 +269,18 @@ export const strategyRules = {
     requiredIndicators: ['leaderRank'],
     test: (ind) => Number.isInteger(ind.leaderRank) && ind.leaderRank >= 1 && ind.leaderRank <= LEADER_TOP_N,
     entryMode: 'LIMIT_ON_DIP',
+  }),
+
+  // 후보 EI 하락장 신고가 뒤 재눌림 — 규칙을 두는 이유는 L1 과 같은 fail-open 차단이다(§12.4-6).
+  //   `eiRank` 는 신호 파일(`cache/ei-signal/`)에서 온 EI 입력만 갖는다 → 1단계 후보는 EI 배정 0.
+  //   가격선은 `planEiCandidate`(engine/secondPullback.mjs)가 만든다. `maxHoldingDays: 10` 은 선언이다 —
+  //   재배치는 EI 분기가 보유일 룰 **앞**에서 돌려보내므로 시간 상한의 소유자는 그 분기다(15:00 판정 · 미체결 넘김).
+  //   `entryCutoffHhmm`·`lossReentryBlock` 없음(Q3 DE 비적용 · 2026-11-18 사용자 확정) · `intradayTrigger` 대상 아님.
+  [EI_KEY]: defineRule({
+    requiredIndicators: ['eiRank'],
+    test: (ind) => Number.isInteger(ind.eiRank) && ind.eiRank >= 1 && ind.eiRank <= EI_PICK_N,
+    entryMode: 'LIMIT_ON_DIP',
+    maxHoldingDays: EI_MAX_HOLD,
   }),
 }
 

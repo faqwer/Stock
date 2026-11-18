@@ -354,7 +354,13 @@ export const DOWNTREND_STRATEGY_KEY = 'downtrend-rs-breakout'
  * ⛔ 키를 더하는 것은 사용자 승인 커밋이다 — 함께 바꿀 지점은 G-CN18 이 나열한다.
  * `DOWNTREND_STRATEGY_KEY` 는 그 전략의 정체성(트리거·시딩·DB 버전 술어)으로 남는다.
  */
-export const DOWNTREND_ELIGIBLE_KEYS = Object.freeze([DOWNTREND_STRATEGY_KEY])
+/**
+ * 후보 `EI` — 하락장 신고가 뒤 재눌림(EH ①) 키 (2026-11-18 사용자 승인 · 운영 규칙 3 확대 1 → 2).
+ * 판정 원천은 `engine/secondPullback.mjs` 1벌이고 그 모듈이 여기서 키를 import 한다(순환 회피 — state 는 그 모듈을 모른다).
+ */
+export const DOWNTREND_SECOND_PULLBACK_KEY = 'downtrend-second-pullback'
+/** 순서 = 정의 순(매핑 순서가 우선순위 · 이 순서는 판정에 쓰이지 않는다). */
+export const DOWNTREND_ELIGIBLE_KEYS = Object.freeze([DOWNTREND_STRATEGY_KEY, DOWNTREND_SECOND_PULLBACK_KEY])
 export const DOWNTREND_MAX_POSITIONS = 2
 export const DOWNTREND_EXPOSURE_PCT = 20
 

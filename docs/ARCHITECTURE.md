@@ -451,6 +451,11 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 > - **데몬 집행**: 재조정 매도 = `REASON.CORE_REBALANCE`(시장가 · 보유 − 목표 · 손절·익절 시그널이 없을 때만 · 정규장 · 기존 매도 경로) → 매도가 전부 체결된 뒤에만(`coreSellsOutstanding`) 재조정 매수(`PLAN_ENTRY_1` · 지금 보유 == 계획 당시 보유일 때만 = 멱등). 추가 매수는 기존 포지션에 `qty += 주문` + pendingOrder(평단은 체결 때 가중평균 · 손절선 그대로) · 미확정 미접수면 `REVERTED`(수량만 주문 전으로). 재조정 매도가 미확정 상한으로 RELEASED 되면 그날 그 티커 재조정 매도 생략. 15:15 이후 재조정 매수 0건이면 텔레그램 1회.
 > - **손절·국면 축소 없음 (DN-3 C-3 · 운영규칙 2 의 월간 보유 예외 · 2026-11-05 사용자 승인).** 코어 후보·포지션은 `stopLoss: null` 이 정상 상태다 — 판정 원천 `engine/risk.mjs::stopLossExempt`(= `positionBucket === 'core'`)를 데몬 손절 판정(`evaluateHolding`)·무감시 경보·재배치(맨 앞 분기 · 옛 −8% 선 제거 · F 예약·`unarmed` 제외)가 본다 · `apply-plan` 은 코어 후보에 `null` 만 받는다 · 일일 손실 한도 청산은 코어도 그대로 · 국면 축소(Y-2)는 제거(배포 전 옛 예약 잔여만 발동).
 
+> **`eiBasis`·`eiExitCheck` (후보 EI · 하락장 신고가 뒤 재눌림 `downtrend-second-pullback` 포지션만 · [스펙](WORK-2026-11-18-ei-downtrend-second-pullback-paper-spec.md) §12.5·§12.6).**
+> - `eiBasis: { basisDate: "YYYY-MM-DD", closes19: [원 단위 종가 19개] } | null` — 15:00 20일선 판정의 기준(SMA20 = (Σ closes19 + 현재가) ÷ 20). 진입 시 데몬이 계획 후보 `ei.signalDate`·`ei.closes19`(apply-plan 이 신호 파일과 대조한 값)로 심고, 이후 바꾸는 곳은 **장후 재배치 EI 분기 하나**(오늘 종가를 넣고 가장 오래된 1개를 빼는 롤포워드 · `basisDate` = 오늘). 기준일 ≠ 직전 거래일·형식 위반·전일 종가 괴리 > 30% = 기준 없음(`null` · 15:00 은 보유 상한만 본다 · 손절은 그대로).
+> - `eiExitCheck: { date, verdict, price, sma20 }` — 15:00~15:20 하루 1판정 래치(`verdict` ∈ `SELL_SMA20` · `SELL_MAX_HOLD` · `HOLD` · `NO_BASIS`). 데몬이 판정 직후 주문 **전에** 세운다(재시도 0 · 재기동해도 파일에서 승계). 장후 재배치가 같은 날 래치를 읽어 매도가 끝나지 않은 포지션을 `eodExit: { reason: 'BELOW_SMA20' | 'MAX_HOLDING_DAYS', scheduledAt: 'NEXT_OPEN' }` 으로 넘긴다(판정이 없던 날은 종가로 대체 판정 · `HOLD` 인 날은 종가 이탈로 예약하지 않는다). ⛔ 데몬은 EI 에 `eodExit` 을 쓰지 않는다(같은 날 재매도).
+> - 둘 다 원격에는 `doc`(v22+)으로만 간다(컬럼 0).
+
 ### 4.4 `state/trades.jsonl` — 매매 로그 (한 줄 = 한 이벤트)
 
 **주문과 체결이 섞인 append-only 로그다.** `event` 필드 유무로 구분한다 — 주문을 냈다고 체결된 것이 아니므로 두 레코드가 별개로 쌓인다.
@@ -477,7 +482,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 
 - **판독 불가 줄(후보 BN).** 쓰기는 줄 단위 원자성이 없어 크래시 뒤 잘린 꼬리가 남을 수 있다. **데몬**(기동 · 기준 자산 지연 확정)은 `state.mjs::readJSONLTolerant` 로 읽어 **깨진 줄에서 멈추지 않는다** — 그 줄이 오늘 것일 수 있으면(파일 mtime 과 파일상 뒤 행의 KST 날짜로 과거를 증명하지 못하면) **그날 신규 진입만 동결**(M4)하고, 과거로 증명되면 경고만(M5) 보낸다. 과거 판정은 `state/trades-damage.json`(줄 번호 + sha256)으로 같은 날 재기동이 승계한다. 기동 시 마지막 바이트가 `\n` 이 아니면 `\n` 1바이트만 덧붙인다(다음 레코드가 잘린 줄에 붙어 함께 유실되는 것을 막는다) — **그 밖에 파일은 고치지 않는다**(원문 보존 · 사람이 고친다). `readJSONL`(settle-day 등)은 **여전히 던진다** — 조용히 건너뛰면 정산이 표시 없이 과소 집계된다.
 
-`reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `DAILY_LOSS_LIQUIDATE` · `EOD_LIQUIDATE` · `REGIME_EXIT`. `reason` 은 **발동한 메커니즘**의 축이다 — 손익 결과는 `realizedPnl` 이 소유한다. 손절선이 평단 위로 올라간 뒤 발동한 이익 청산도 `STOP_LOSS` 로 기록된다(후보 AB 판정).
+`reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `DAILY_LOSS_LIQUIDATE` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `CORE_REBALANCE` · `AFTERNOON_EXIT`(후보 EI — 하락장 신고가 뒤 재눌림 전략 **전용** 15:00 판정 시장가 매도 · 하위 사유는 알림 라벨 `afternoonExitLabel` 만 · ⛔ 다른 전략이 쓰게 하지 마라). `reason` 은 **발동한 메커니즘**의 축이다 — 손익 결과는 `realizedPnl` 이 소유한다. 손절선이 평단 위로 올라간 뒤 발동한 이익 청산도 `STOP_LOSS` 로 기록된다(후보 AB 판정).
 
 ### 4.5 `daemon-status.json` — 데몬 하트비트 (GUI 관측 전용)
 
@@ -546,6 +551,12 @@ GUI·웹 "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 
 - `cache/krx-daily/{KOSPI|KOSDAQ}-YYYYMMDD.json` — KRX 일별매매(`sto/stk_bydd_trd`·`sto/ksq_bydd_trd`) 행을 백테스트 `raw-ext` 와 같은 12필드 배열로 저장(`[코드, 이름, 시, 고, 저, 종, 거래량, 거래대금, 시총, 상장주식수, 등락률, 대비]` · `krxNum` · 판독 불가 = `null`). 쓰기 주체 = `scripts/leader-l1.mjs` 1곳(원자적). 직전 거래일부터 비어 있지 않은 316일을 갭만 채운다(첫 백필 ≈632호출 · 이후 거래일당 2호출 · KIS 0). 검증 = 전 행 `BAS_DD` 일치 · 행 수 하한(KOSPI 700 · KOSDAQ `KRX_MIN_ROWS_KOSDAQ`) · 중복 코드 0 — 어기면 저장하지 않는다. 두 시장 모두 0행 = KRX 휴장 `[]`(직전 거래일은 미게시로 보고 저장하지 않는다). 창보다 20거래일 넘게 오래된 파일은 지운다. ⛔ 커밋·원격 업로드 금지(KRX 약관 · 미러 대상 아님).
 - `cache/leader-l1/judgment-<체결일>.json` — 주간 판정(`version: 1` · `rule: 'DN6_L1'` · `judgedOn`·`basisDate`(= 판정일 직전 거래일 · Q10 ⓐ)·`effectiveDate` · `leadOn` · `lead{D,median,sectors,reason}` · `top[5]{rank,ticker,name,market,ratio,closeJ,atr20}`). 판정 순수 함수 원천 = `engine/leaderL1.mjs` 1벌 · 형식 검사 = `checkJudgment` 1벌(재배치·계획·마지막 게이트 공용). 시장 사실이라 드라이런 축 없음 · 옛 파일은 지우지 않는다(관찰 원천). 부분 원천이면 쓰지 않는다.
 - `state/leader-l1-alerts.json` — 중단 기준(R11) 알림 래치(`cumLossAlertedOn` · `monthlyAlertedFor`) · 없으면 빈 것 · 알림만(자동 중단 없음).
+
+### 4.12 하락장 신고가 뒤 재눌림 신호 — `cache/ei-signal/signal-<체결일>.json` (후보 EI · [스펙](WORK-2026-11-18-ei-downtrend-second-pullback-paper-spec.md) §12.1~§12.4)
+
+- 쓰기 주체 = `scripts/ei-signal.mjs` 1곳(원자적 · 같은 값이면 재쓰기 생략). `premarket.mjs::runStage2` 가 **2단계 머리(09:03 · `build-plan` 앞)** 에서 하락장 ∧ 하락장 매핑 활성 목록에 EI 가 있는 날만 부른다 — KRX 일별매매가 익일 아침 게시라 장후에는 J(직전 거래일) 자료가 없다(⛔ 장후 판정으로 옮기지 마라 · 하루 당기면 미검증 변형).
+- 원천 = §4.11 `cache/krx-daily/`(J 하루치가 없을 때만 `leader-l1.mjs::fetchSnapshotDay` 가 2호출로 채워 캐시에 저장 · 그날 장후 `leader-l1` 은 다시 받지 않는다 · KIS 0). 창 = J 로 끝나는 비어 있지 않은 90일 — 하루라도 없으면 파일을 쓰지 않는다(그날 EI 입력 0 · 재시도·폴백 없음).
+- 형식: `version: 1` · `rule: 'EH1_SECOND_PULLBACK'` · `signalDate`(J) · `effectiveDate`(오늘) · `picks[0~5]{rank,ticker,name,market,atr20,closeJ,closes19[19]}`(시총 상위 100 순서 · 원 단위 J 축척) · `universeSize`. 판정 순수 함수 원천 = `engine/secondPullback.mjs::judgeEi` · 형식 검사 = `checkEiSignal` 1벌(`build-plan` 입력 · `apply-plan` 대조 공용 — 대조 위반은 계획 전체 거부 · 빈 익절 면제의 근거). 시장 사실이라 드라이런 축 없음 · ⛔ 커밋·원격 업로드 금지(KRX 약관).
 
 ---
 

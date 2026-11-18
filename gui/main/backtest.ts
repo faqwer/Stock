@@ -599,6 +599,9 @@ async function runCoverage(roots: Roots, from: string, to: string): Promise<Cove
   return { ok: false, code: 'EXIT', message: `exit ${r.code} · ${tail(`${r.stderr}\n${r.stdout}`, 3).join(' / ')}` }
 }
 
+// 백테스트 러너가 신호를 만들지 못하는 전략 — 고르면 거래 0건이 표시 없이 결과가 된다(오해). 하락장 신고가 뒤 재눌림은 KRX 시총 상위 100 신호 흐름이 러너에 없다.
+const BACKTEST_UNSUPPORTED_KEYS: readonly string[] = ['downtrend-second-pullback']
+
 function optionsOf(roots: Roots): OptionsResult {
   const memory = memoryInfo()
   const sf = readStrategies(roots.data)
@@ -611,7 +614,7 @@ function optionsOf(roots: Roots): OptionsResult {
     const regime = REGIME_OF_CELL[c]
     candidates[c] =
       regime === 'DOWNTREND'
-        ? cand((r) => DOWNTREND_ELIGIBLE_KEYS.includes(r.strategy_key) && r.allowed_regimes.length === 1 && r.allowed_regimes[0] === 'DOWNTREND')
+        ? cand((r) => DOWNTREND_ELIGIBLE_KEYS.includes(r.strategy_key) && !BACKTEST_UNSUPPORTED_KEYS.includes(r.strategy_key) && r.allowed_regimes.length === 1 && r.allowed_regimes[0] === 'DOWNTREND')
         : cand((r) => r.allowed_regimes.includes(regime) && r.strategy_key !== CORE_KEY && !DOWNTREND_ELIGIBLE_KEYS.includes(r.strategy_key))
   }
   let opsMapping: MappingInput | null = null

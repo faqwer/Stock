@@ -260,6 +260,24 @@ export const STRATEGIES = {
     allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'],
     active: true,
   },
+  // 후보 EI 하락장 신고가 뒤 재눌림(EH ① · 2026-11-18 사용자 승인 · 운영 규칙 3 허용 목록 2번째). 손절·익절·트레일링 %는 L1 과 같은 이유로
+  // **판정에 쓰이지 않는 자리표시**다 — 선은 `engine/secondPullback.mjs::planEiCandidate` 가 ATR 로 만들고 데몬은 embedded 값만 본다.
+  // −2 = 하락장 일일 손실 바닥 · 정원 2 = 하락장 합계 상한과 같다(합계 상한은 상수 그대로) · **`active: false`**(GUI 하락장 매핑 저장이 켠다 · CN-4).
+  // ⚠️ DB 반영은 미러(원격 v38 이상일 때만 · `downtrendKeyPushable`) · `DISPLAY_NAME_RENAMES` 대상 아님(처음부터 한국어 이름).
+  'downtrend-second-pullback': {
+    strategy_key: 'downtrend-second-pullback',
+    display_name: '하락장 신고가 뒤 재눌림',
+    max_positions: 2,
+    position_size_pct: 10,
+    stop_loss_pct: -99,
+    take_profit_1_pct: 0.01,
+    take_profit_2_pct: 0.02,
+    trailing_stop_pct: 0.01,
+    max_daily_loss_pct: -2.0,
+    allow_new_entry: true,
+    allowed_regimes: ['DOWNTREND'],
+    active: false,
+  },
 }
 
 /**

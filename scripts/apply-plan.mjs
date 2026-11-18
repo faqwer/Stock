@@ -34,6 +34,7 @@ import { CORE_WEIGHT_CAP, CORE_WEIGHT_EPS, coreSellItems, coreTargetBudgetKRW, c
 import { FACTOR_SET_VERSION, markSnapshotConsumed, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { checkJudgment, LEADER_L1_KEY, leaderCandidateViolations, leaderRefViolation } from '../engine/leaderL1.mjs'
+import { checkEiSignal, EI_KEY, eiCandidateViolations, eiRefViolation } from '../engine/secondPullback.mjs'
 
 const args = process.argv.slice(2)
 const skipPriceCheck = args.includes('--no-price-check')
@@ -62,6 +63,7 @@ const REJECT_REASON = {
   QUOTE_FETCH_FAILED: '시세 조회 실패',
   QUOTE_NOT_LIVE: '시가 미형성',
   LEADER_REF_MISMATCH: '주도주 기준가가 당일 시가와 다름',
+  EI_REF_MISMATCH: '재눌림 기준가가 당일 시가와 다름',
   PRICE_INSANE: '현재가 이상치',
   QUOTE_OUTSIDE_LINES: '현재가가 손절·익절선 밖',
   PRICE_DRIFT: '진입가가 현재가와 30% 넘게 차이',
@@ -74,12 +76,13 @@ const REJECT_REASON = {
 }
 
 /**
- * 빈 `takeProfit`·`riskReward` 면제 술어 1벌 — 월간 보유(③ §4.5) ∨ 주도주 L1 키 ∧ 단기 매매 몫(DN-8 Q9 ⓐ).
- * 배열 **누락**은 둘 다 거부한다(`undefined` 는 "폭이 없다" 가 아니라 "채우지 않았다"). L1 은 판정 파일 대조(R8-2)를 함께 지나야 한다.
+ * 빈 `takeProfit`·`riskReward` 면제 술어 1벌 — 월간 보유(③ §4.5) ∨ 주도주 L1 키 ∧ 단기 매매 몫(DN-8 Q9 ⓐ)
+ * ∨ 하락장 신고가 뒤 재눌림 키 ∧ 단기 매매 몫(EI Q2 ⓐ · 2026-11-18 사용자 승인). ⛔ 그 밖 키·몫 미상으로 넓히지 마라.
+ * 배열 **누락**은 전부 거부한다(`undefined` 는 "폭이 없다" 가 아니라 "채우지 않았다"). L1·EI 는 각자 파일 대조를 함께 지나야 한다.
  */
 function noTakeProfitAllowed(c) {
   const empty = Array.isArray(c?.takeProfit) && c.takeProfit.length === 0
-  return empty && (c.capitalBucket === 'core' || (c.capitalBucket === 'satellite' && c.strategyKey === LEADER_L1_KEY))
+  return empty && (c.capitalBucket === 'core' || (c.capitalBucket === 'satellite' && c.strategyKey === LEADER_L1_KEY) || (c.capitalBucket === 'satellite' && c.strategyKey === EI_KEY))
 }
 
 const errors = []
@@ -331,6 +334,23 @@ if (leaderCands.length > 0) {
   }
   if (doc) {
     for (const [c, i] of leaderCands) for (const v of leaderCandidateViolations(c, doc, plan.asOfDate)) push(`candidates[${i}].leader`, v)
+  }
+}
+
+// EI §12.4-5 (b) — 하락장 신고가 뒤 재눌림 후보는 2단계 머리 신호 파일(`cache/ei-signal/signal-<오늘>.json`)과 대조한다(L1 과 같은 결 ·
+//   손 초안이 키만 달아 빈 익절·고정 손절 예외를 얻는 길을 닫는다). 판독 실패·형식 위반·대조 위반 하나라도 = 계획 전체 거부(exit 1).
+const eiCands = (plan.candidates ?? []).map((c, i) => [c, i]).filter(([c]) => c?.strategyKey === EI_KEY)
+if (eiCands.length > 0) {
+  let doc = null
+  try {
+    const r = checkEiSignal(JSON.parse(readFileSync(cachePath('ei-signal', `signal-${todayIso}.json`), 'utf8')), todayIso)
+    if (r.doc) doc = r.doc
+    else push('ei', `재눌림 신호 파일 무효 — ${r.reason}`)
+  } catch (e) {
+    push('ei', `재눌림 신호 파일 판독 실패 (${e.code ?? e.name}) — 재눌림 후보를 검증할 수 없다`)
+  }
+  if (doc) {
+    for (const [c, i] of eiCands) for (const v of eiCandidateViolations(c, doc, plan.asOfDate)) push(`candidates[${i}].ei`, v)
   }
 }
 
@@ -936,6 +956,11 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
       if (c.strategyKey === LEADER_L1_KEY) {
         const v = leaderRefViolation(c, q)
         if (v) push(`candidates[${i}].leader.ref`, v, 'LEADER_REF_MISMATCH')
+      }
+      // EI §12.4-5 (c) — 재눌림 기준가도 같은 q 의 시가와 정확히 같아야 한다(KIS +0 · 위반 = 계획 전체 거부).
+      if (c.strategyKey === EI_KEY) {
+        const v = eiRefViolation(c, q)
+        if (v) push(`candidates[${i}].ei.ref`, v, 'EI_REF_MISMATCH')
       }
       if (!priceIsSane(q.price, q.previousClose)) {
         push(`candidates[${i}]`, `현재가 이상치 (price=${q.price}, prevClose=${q.previousClose})`, 'PRICE_INSANE')

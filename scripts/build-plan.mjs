@@ -63,6 +63,7 @@ import { DART_LINE_MARKER, disclosureLine, fetchDisclosureFlags, isDartFailure, 
 import { getFundamentals } from './financial-snapshot.mjs'
 import { ensureLocalSeed } from './seed-strategies.mjs'
 import { LEADER_L1_KEY, leaderInputsFrom, planLeaderCandidate } from '../engine/leaderL1.mjs'
+import { EI_KEY, eiInputsFrom, planEiCandidate } from '../engine/secondPullback.mjs'
 import { cachePath } from '../engine/paths.mjs'
 
 // ---------------------------------------------------------------------------
@@ -1177,17 +1178,24 @@ export async function fillSatellites(inputs, activeStrategies, regimeName, skipp
 }
 
 /**
- * DN-8 R7-3 — 단기 매매 두 입력 흐름. 주도주 L1 입력(판정 파일)은 **L1 항목만**, 1단계 입력은 **L1 을 뺀 목록**으로 돈다.
- * ⛔ 한 목록으로 합치지 마라 — 규칙 없는 사용자 정의 전략(fail-open · `G-D13`)이 앞에 있으면 L1 종목을 가져간다.
- * 순서(D7) = 매핑 배열에서 L1 이 첫 원소면 L1 먼저, 아니면 나중(끝에 붙이면 기존 전략 동작 0 변화).
- * 두 번째 흐름의 슬롯 = `slots − 첫 흐름 채택 수`(국면 단기 슬롯 공유) · 전략 정원은 각 흐름이 `strategyCapacity` 로 따로 소진한다.
- * 두 번째 흐름은 첫 흐름이 담은 티커를 뺀다(같은 종목이 두 후보로 예산을 이중으로 받지 않게 · 기록은 `STRATEGY_UNASSIGNED`).
+ * DN-8 R7-3 · EI §12.4-3 — 단기 매매 입력 흐름. 별도 흐름(주도주 L1 판정 파일 · EI 신호 파일)은 **자기 키 항목만**,
+ * 1단계 입력은 **별도 흐름 키를 뺀 목록**으로 돈다.
+ * ⛔ 한 목록으로 합치지 마라 — 규칙 없는 사용자 정의 전략(fail-open · `G-D13`)이 앞에 있으면 별도 흐름 종목을 가져간다.
+ * 순서 = 각 흐름 키(1단계 흐름은 별도 흐름 키가 아닌 첫 원소)가 매핑 배열에서 처음 나오는 인덱스 오름차순 · 없는 키는 맨 뒤
+ * (안정 정렬 · 기본 순서 1단계 → L1 → EI) — EI 가 없으면 옛 D7(L1 이 첫 원소면 L1 먼저) 과 비트 동일.
+ * 뒤 흐름의 슬롯 = `slots − 앞 흐름 채택 수`(국면 단기 슬롯 공유) · 전략 정원은 각 흐름이 `strategyCapacity` 로 따로 소진한다.
+ * 뒤 흐름은 앞 흐름이 담은 티커를 뺀다(같은 종목이 두 후보로 예산을 이중으로 받지 않게 · 기록은 `STRATEGY_UNASSIGNED`).
  */
-export async function fillSatelliteFlows({ leaderInputs, stage1Inputs, activeStrategies, regimeName, skipped, reasons, heldByKey, slots, tryPlan }) {
+export async function fillSatelliteFlows({ leaderInputs, eiInputs, stage1Inputs, activeStrategies, regimeName, skipped, reasons, heldByKey, slots, tryPlan }) {
   const list = Array.isArray(activeStrategies) ? activeStrategies : []
-  const l1 = [list.filter((x) => x.key === LEADER_L1_KEY), leaderInputs ?? []]
-  const rest = [list.filter((x) => x.key !== LEADER_L1_KEY), stage1Inputs ?? []]
-  const flows = list[0]?.key === LEADER_L1_KEY ? [l1, rest] : [rest, l1]
+  const separate = { [LEADER_L1_KEY]: leaderInputs ?? [], [EI_KEY]: eiInputs ?? [] }
+  const isSeparate = (k) => Object.hasOwn(separate, k)
+  const flows = [
+    [list.filter((x) => !isSeparate(x.key)), stage1Inputs ?? [], list.findIndex((x) => !isSeparate(x.key))],
+    ...Object.entries(separate).map(([k, inputs]) => [list.filter((x) => x.key === k), inputs, list.findIndex((x) => x.key === k)]),
+  ]
+  const firstAt = (i) => (i < 0 ? Infinity : i)
+  flows.sort((a, b) => firstAt(a[2]) - firstAt(b[2]))
   const out = []
   for (const [strategiesOfFlow, inputs] of flows) {
     if (inputs.length === 0) continue
@@ -1790,10 +1798,24 @@ async function main() {
     leaderRaw = r.inputs
   }
   const leaderInputs = satelliteInputsOf(leaderRaw, held, priced, skipped, reasons)
+  // EI §12.4-2 — 하락장 신고가 뒤 재눌림 입력(2단계 머리 신호 파일 · 활성 전략에 EI 가 있을 때만). 없음·손상 = 입력 0 + stderr 1줄(계획을 막지 않는다).
+  let eiRaw = []
+  if (!coreOnly && activeStrategies.some((x) => x.key === EI_KEY)) {
+    let r
+    try {
+      const doc = readJSON(cachePath('ei-signal', `signal-${today}.json`))
+      r = doc === null ? { inputs: [], reason: '오늘 신호 파일 없음' } : eiInputsFrom(doc, today)
+    } catch (e) {
+      r = { inputs: [], reason: `신호 파일 판독 실패 (${e.name})` }
+    }
+    if (r.reason) process.stderr.write(`ℹ️ 신고가 뒤 재눌림 입력 0 — ${r.reason}\n`)
+    eiRaw = r.inputs
+  }
+  const eiInputs = satelliteInputsOf(eiRaw, held, priced, skipped, reasons)
   // CQ R1 — 배정과 검사를 한 바퀴로 돈다(`fillSatellites`). 정원은 아래 검사를 **통과한** 후보만 차지한다.
   // BY R3 — 이 루프가 담는 **단기 매매 수**를 `satSlots` 로 자른다(앞서 담긴 코어는 자기 몫이라 세지 않는다).
   // DN-8 R7-3 — L1 입력과 1단계 입력은 별도 흐름이다(`fillSatelliteFlows` · 슬롯 공유 · D7 순서).
-  const satellites = await fillSatelliteFlows({ leaderInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan: async (c) => {
+  const satellites = await fillSatelliteFlows({ leaderInputs, eiInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan: async (c) => {
     const ticker = String(c.ticker ?? '')
 
     // 후보 K R4-2 — 맨 앞(시세 조회 전). null 반환 = 정원 미소비(CQ) → 뒤 후보가 자리를 받는다.
@@ -1877,6 +1899,50 @@ async function main() {
       const l1Dq = financialVerdict(l1Fund)
       if (l1Dq) {
         pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${l1Dq}`)
+        return null
+      }
+      return { ...r.candidate, indicators: c.indicators }
+    }
+
+    // EI §12.4-4 — 하락장 신고가 뒤 재눌림 갈래(L1 갈래와 같은 선행 게이트·같은 순서). 기준가 = 당일 시가 · 2.5×ATR 고정 손절 · 익절 없음(Q2 ⓐ).
+    //   ⛔ `resolveEntryRef`·`planCandidate`·`applyDerivedLines`·`resolveIntradayTrigger` 를 거치지 마라. null 반환 = 정원 미소비(CQ).
+    if (c.strategyKey === EI_KEY) {
+      const ind = c.indicators ?? {}
+      const r = planEiCandidate({
+        ticker,
+        name: c.name,
+        market,
+        open: q.open,
+        previousClose: q.previousClose,
+        atr20: ind.atr20,
+        closeJ: ind.closeJ,
+        closes19: ind.closes19,
+        rank: ind.eiRank,
+        signalDate: c.signalDate,
+        baseEquityKRW,
+        positionSizePct: strategyToParams(strategies?.[EI_KEY])?.positionSizePct,
+        regime,
+        oneShareBudget,
+      })
+      if (!r.ok) {
+        pushSkip(skipped, reasons, r.code ?? 'PLAN_REJECTED', `${ticker} 신고가 뒤 재눌림 ${r.reason}`)
+        return null
+      }
+      const eiBad = quoteLineViolations(r.candidate, q.price)
+      if (eiBad.length > 0) {
+        pushSkip(skipped, reasons, 'QUOTE_OUTSIDE_LINES', `${ticker} ${eiBad.map((v) => v.text).join(' · ')}`)
+        return null
+      }
+      let eiFund
+      try {
+        eiFund = await getFundamentals(ticker)
+      } catch (e) {
+        pushSkip(skipped, reasons, 'FUNDAMENTALS_FETCH_FAILED', `${ticker} 재무 수집 실패 (${e.message})`)
+        return null
+      }
+      const eiDq = financialVerdict(eiFund)
+      if (eiDq) {
+        pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${eiDq}`)
         return null
       }
       return { ...r.candidate, indicators: c.indicators }

@@ -178,6 +178,69 @@ export async function collectSnapshots({ key, fetchImpl, now, sleep, clock }) {
   return { days, complete: unknown === 0 && days.length === SNAPSHOT_DAYS && days.at(-1)?.date === latest, have: days.length, calls, stopReason }
 }
 
+/**
+ * 후보 EI §12.3 — 하루치(J) 두 시장 스냅샷을 캐시에 채운다. 캐시에 없는(또는 손상된) 시장만 `krxGet` 1회씩
+ * (⛔ `RETRY_DELAY_MS` 대기 없음 — 2단계 시간 예산 · 재시도·폴백 없음). 검증(`snapshotRows`) 통과분만 저장한다.
+ * ⛔ 0행을 휴장 `[]` 로 저장하지 않는다(J 는 직전 거래일 = 0행은 미게시). 캐시 쓰기 주체는 이 모듈 하나다.
+ * @returns {Promise<{ ok: boolean, reason: string|null, calls: number }>} reason ∈ EMPTY(미게시) · KEY_MISSING · FETCH_FAILED · KEY_REJECTED · PARTIAL · BAD_RESPONSE
+ */
+export async function fetchSnapshotDay({ key, fetchImpl, ymd }) {
+  let calls = 0
+  let reason = null
+  for (const m of MARKETS) {
+    const have = readSnapshot(m, ymd)
+    if (Array.isArray(have) && have.length > 0) continue
+    if (Array.isArray(have)) {
+      reason ??= 'EMPTY' // 휴장 표기 `[]` — 직전 거래일에는 판정할 행이 없다(덮어쓰지 않는다)
+      continue
+    }
+    const k = typeof key === 'string' ? key.trim() : ''
+    if (!k) {
+      reason ??= 'KEY_MISSING'
+      continue
+    }
+    calls++
+    const r = await krxGet(fetchImpl, k, PATH_OF[m], ymd)
+    if (!r.ok) {
+      process.stderr.write(`[leader-l1] ${m} ${ymd} 조회 실패 — ${r.reason} · ${r.detail}\n`)
+      reason ??= r.reason
+      continue
+    }
+    const v = snapshotRows(r.rows, ymd, m)
+    if (!v.ok) {
+      process.stderr.write(`[leader-l1] ${m} ${ymd} 응답 거부 — ${v.reason}(${r.rows.length}행) · 저장하지 않는다\n`)
+      reason ??= v.reason
+      continue
+    }
+    writeJSON(snapPath(m, ymd), v.rows)
+  }
+  return { ok: reason === null, reason, calls }
+}
+
+/**
+ * 후보 EI §12.3 — `endYmd` 부터 거꾸로 비어 있지 않은 날 `n` 개(오래된 → 최근). 휴장 `[]`(두 시장 모두)는 건너뛴다.
+ * 하나라도 부재·손상·한 시장만 빈 날 = `null`(부분 원천 판정 금지 · 받지 않는다 — 읽기 전용).
+ */
+export function readSnapshotWindow(endYmd, n) {
+  const out = []
+  let cursor = new Date(`${isoOf(endYmd)}T00:00:00Z`)
+  let ymd = endYmd
+  while (out.length < n) {
+    const rows = {}
+    for (const m of MARKETS) {
+      const v = readSnapshot(m, ymd)
+      if (!Array.isArray(v)) return null
+      rows[m] = v
+    }
+    const empties = MARKETS.filter((m) => rows[m].length === 0).length
+    if (empties === 0) out.push({ date: ymd, KOSPI: rows.KOSPI, KOSDAQ: rows.KOSDAQ })
+    else if (empties !== MARKETS.length) return null
+    cursor = previousTradingDay(cursor)
+    ymd = ymdOf(cursor)
+  }
+  return out.reverse()
+}
+
 /** R2-8 — 창 첫날보다 `PRUNE_SLACK_DAYS` 거래일 넘게 오래된 스냅샷 파일을 지운다(원천이 완전할 때만 부른다). */
 function pruneSnapshots(oldestYmd) {
   let cut = new Date(`${isoOf(oldestYmd)}T00:00:00Z`)
@@ -279,7 +342,7 @@ export function leaderStopCheck({ rows, positions, strategy, dailyRisk, today, l
 const STOP_GUIDE = '자동 중단 없음 · 사용자 판정(GUI 매핑에서 L1 을 빼면 신규 편입 중단 · 보유는 고정 손절·주간 교체로 정리)'
 
 /** 판정 파일 쓰기 — 같은 값이면 `generatedAt` 까지 그대로 둔다(재실행 동일 바이트 · 결정론). 원자적 쓰기. */
-function writeJudgment(path, doc) {
+export function writeJudgment(path, doc) {
   let prev = null
   try {
     prev = readJSON(path)

@@ -39,8 +39,9 @@
  */
 
 import { acquireRolloverLock, runningDaemonPid } from '../engine/daemonPid.mjs'
-import { kstParts, nextTradingDay } from '../engine/calendar.mjs'
+import { kstParts, nextTradingDay, previousTradingDay } from '../engine/calendar.mjs'
 import { checkJudgment, isLeaderL1Position } from '../engine/leaderL1.mjs'
+import { eiBasisOk, eiSma20, isEiPosition, MAX_HOLD as EI_MAX_HOLD } from '../engine/secondPullback.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { notifyBlock } from '../engine/notify/telegram.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
@@ -384,6 +385,53 @@ function rollover(pos, strategyMap) {
       }
     }
     return { ...pos, rolloverChanges: ['주도주 L1 — 고정 손절 · 라인 재배치 없음'] }
+  }
+
+  // ★ 후보 EI 하락장 신고가 뒤 재눌림 — **고정 손절 · 라인 재배치 없음 · 넘김의 유일한 소유자** (스펙 §12.6). 위치가 규칙의 일부다:
+  //   `STOP_BELOW_CLOSE` **뒤**(손절 우선) · L1 분기와 나란히(대상 서로소) · 보유일 룰 **앞**(STALE·보유 상한·4분기·파생·본전 상향·
+  //   익절 재계산 전부 건너뛴다 — 손절선 상향 0 · 하향 0). 15:00 판정(`eiExitCheck`)이 매도를 못 끝냈으면 익일 시가로 넘긴다
+  //   (기존 `eodExit: NEXT_OPEN` · 새 매도 경로 아님). 데몬이 그날 판정하지 못했으면 종가로 대체 판정한다. 판정 1회 존중 —
+  //   `HOLD` 인 날은 종가 이탈로 예약하지 않는다. ⛔ `isLeaderL1Position`·`stopLossExempt` 와 합치지 마라.
+  if (isEiPosition(pos)) {
+    if (pos.pendingOrder?.side === 'buy') {
+      // 진입일 장후 매수 미체결 — 예약하면 익일 시초에 산 즉시 판다(기존 maxHoldDue 의 !pendingOrder 와 같은 이유).
+      return { ...pos, rolloverChanges: ['신고가 뒤 재눌림 — 매수 대기 중 보류'] }
+    }
+    const today = kstParts().isoDate
+    const prev = kstParts(previousTradingDay()).isoDate
+    const chk = pos.eiExitCheck?.date === today ? pos.eiExitCheck : null
+    const basisOk = eiBasisOk(pos.eiBasis, prev, closingPrice)
+    const sma = basisOk ? eiSma20(pos.eiBasis.closes19, closingPrice) : null
+    const after = (pos.holdingDays ?? 0) + 1
+    const reason =
+      chk?.verdict === 'SELL_SMA20'
+        ? 'BELOW_SMA20'
+        : chk?.verdict === 'SELL_MAX_HOLD'
+          ? 'MAX_HOLDING_DAYS'
+          : (chk === null || chk.verdict === 'NO_BASIS') && sma !== null && closingPrice < sma
+            ? 'BELOW_SMA20'
+            : after >= EI_MAX_HOLD
+              ? 'MAX_HOLDING_DAYS'
+              : null
+    const changes = []
+    // 기준 롤포워드 — 오늘 종가를 넣고 가장 오래된 1개를 뺀다(내일 15:00 의 SMA20 재료). 기준이 깨지면 null(시간 상한만 · 손절 그대로).
+    let eiBasis = null
+    if (basisOk) eiBasis = { basisDate: today, closes19: [...pos.eiBasis.closes19.slice(1), closingPrice] }
+    else {
+      process.stderr.write(`⚠️ ${pos.ticker} 신고가 뒤 재눌림 20일선 기준 없음(기준일·형식·괴리) — 이후 15시 판정은 보유 상한만 본다\n`)
+      changes.push('20일선 기준 없음 → 보유 상한만')
+    }
+    if (reason === null) return { ...pos, eiBasis, rolloverChanges: ['신고가 뒤 재눌림 — 고정 손절 · 라인 재배치 없음', ...changes] }
+    // **발동하는** 익일 시초가 청산 예약이 이미 있으면 덮지 않는다(L1 규약 · 잠든 예약은 덮는다 · 술어 `eodExitDormant` 1벌).
+    if (pos.eodExit && !eodExitDormant(pos)) {
+      return { ...pos, eiBasis, rolloverChanges: [`신고가 뒤 재눌림 — ${reason} · 기존 청산 예약(${pos.eodExit.reason}) 유지`, ...changes] }
+    }
+    return {
+      ...pos,
+      eiBasis,
+      eodExit: { reason, scheduledAt: 'NEXT_OPEN' },
+      rolloverChanges: [`신고가 뒤 재눌림 — ${reason === 'BELOW_SMA20' ? '20일선 이탈' : `보유 상한 ${EI_MAX_HOLD}일`} → 익일 시초가 청산${chk ? ` (15시 판정 ${chk.verdict})` : ''}`, ...changes],
+    }
   }
 
   // 보유 5일 초과 & 수익 <+2% → 청산 예약
