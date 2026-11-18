@@ -37345,6 +37345,9 @@ assert.deepEqual(ops.eod({ ticker: '300001', entryDay: days[5] }, E), {}, 'ⓓ C
 assert.throws(() => m.pbOps({ extDays, tradingDays: days, from: days[1], to: days.at(-1), kind: 'ea-v0' }), /EG 종류가 아니다/)
 const opsB = m.pbOps({ extDays, tradingDays: days, from: days[1], to: days.at(-1), kind: 'pb-b' })
 assert.deepEqual(opsB.eod({ ticker: '300001', entryDay: E }, E), { exit: 'PB_BELOW_SMA20' }, 'ⓓ B — 20일선 아래 종가인데 청산 신호가 없다')
+// EI-B — closeExit 는 pb-b1c 에서만 실린다(실제 배선 · 시뮬레이터가 이 키로 당일 종가 청산을 고른다)
+assert.equal(m.pbOps({ extDays, tradingDays: days, from: days[1], to: days.at(-1), kind: 'pb-b1c' }).closeExit, true, 'ⓓ pb-b1c 의 closeExit 가 실리지 않는다')
+for (const k of ['pb-a', 'pb-b', 'pb-c', 'pb-b1', 'pb-b2']) assert.equal('closeExit' in m.pbOps({ extDays, tradingDays: days, from: days[1], to: days.at(-1), kind: k }), false, 'ⓓ ' + k + ' 에 closeExit 가 샜다')
 // ⓔ 등록·국면 — 하락장 전용 · 매핑 3개 무접촉 · 해석기 운영 상수
 const S = { settings: { ...structuredClone(SETTINGS), downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES) }
 const V = m.applySwing(S, 'pb-c')
@@ -37464,6 +37467,65 @@ for (const kind of ['pb-b1', 'pb-b2']) {
 }
 `
   const ehChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', EH_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EG_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env }, timeout: 120_000 })
+
+  // 후보 EI-B — ① 신호 + 장후 판정 청산을 당일 종가로(운영 15:00 시장가 매도의 일봉 근사 · pb-b1c) · 시뮬레이터 closeExit 경로
+  const EIB_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EG_ROOT
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const m = await import(process.env.EG_VS)
+const { simulate } = await import(process.env.EIB_SIM)
+const kind = process.env.EIB_KIND
+const S = { source: 'seed', settings: { ...structuredClone(SETTINGS), uptrend_strategy_keys: ['turtle-20d-breakout', 'leader-52w-weekly'], downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false }
+const sw = m.applySwing(S, kind)
+const VKEY = sw.skey
+// 30거래일 전부 하락장 · 신호는 3번째 날(E = days[2]) 1종목 · eod 는 진입 다음 날(days[3]) 장후 청산 신호 · 가격: 그날 종가 11000 · 다음 날 시가 9000
+const days = []
+for (let k = 0; days.length < 30; k++) {
+  const dt = new Date(Date.UTC(2024, 0, 2) + k * 86400000)
+  if (dt.getUTCDay() % 6 !== 0) days.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+}
+const TK = '300001'
+const bars = days.map((d, i) => (i === 3 ? { open: 10000, high: 11050, low: 9990, close: 11000, volume: 1000 } : i === 4 ? { open: 9000, high: 9050, low: 8990, close: 9000, volume: 1000 } : { open: 10000, high: 10050, low: 9990, close: 10000, volume: 1000 }))
+const ser = { market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars }
+const signals = new Map([[days[2], [{ ticker: TK, name: 'P', market: 'KOSPI', indicators: { pbRank: 1, atr20Raw: 100 } }]]])
+const eod = (p, t) => (t === days[3] ? { exit: 'PB_BELOW_SMA20' } : {})
+const ops = { core: false, l1: false, dailyLoss: 'DT', de: false, baseEquity: 'cost', series: new Map([[TK, ser]]), regimeAt: new Map(days.map((d) => [d, 'DOWNTREND'])), ordinal: new Map(days.map((d) => [d, 9])), snapshots: new Map(), basisEvents: new Map(), lossLimit: () => -2,
+  resolveActive: sw.resolveActive, downtrendEligible: sw.downtrendEligible, swing: { tag: 'pb', vkey: VKEY, rankKey: 'pbRank', signals, eod, plan: m.s2aPlan, universe: 1, ...(process.env.EIB_CLOSE === '1' ? { closeExit: true } : {}) } }
+const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
+const r = await simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0, ops }, settings: sw.settings, strategies: sw.strategies, startEquity: 1e8 })
+const tr = r.tradeList.filter((x) => x.key === VKEY)
+assert.equal(tr.length, 1, '거래가 1건이 아니다 ' + JSON.stringify(tr))
+// 기대값은 부모가 env 로 준다 — 어긋나면 exit 1(역주입은 exit code 로만 판정한다)
+if (process.env.EIB_EXPECT === 'close') {
+  assert.deepEqual([tr[0].exitDay, tr[0].why], [days[3], 'PB_BELOW_SMA20@CLOSE'], 'closeExit 청산이 판정일 종가가 아니다 ' + JSON.stringify(tr[0]))
+  assert.ok(Math.abs(tr[0].ret - 0.1) < 1e-9, '종가(11000) 체결이 아니다 — 수익률 ' + tr[0].ret)
+} else {
+  assert.deepEqual([tr[0].exitDay, tr[0].why], [days[4], 'PB_BELOW_SMA20'], '미지정 흐름이 다음 날 시가 청산이 아니다 ' + JSON.stringify(tr[0]))
+  assert.ok(Math.abs(tr[0].ret + 0.1) < 1e-9, '다음 날 시가(9000) 체결이 아니다 — 수익률 ' + tr[0].ret)
+}
+`
+  const eibChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', EIB_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EG_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env }, timeout: 120_000 })
+  check('G-EIB1 ★★ 당일 종가 청산(pb-b1c · closeExit) — 장후 판정일 종가 체결 · 미지정은 다음 날 시가 그대로 · 신호·종목군은 ① 와 같음 · 역주입(대조군 먼저)', () => {
+    const SIM = ['scripts', 'analysis', 'dn-account-sim.mjs']
+    const base = { EG_VS: egUrl(...EG_VS_REL), EIB_SIM: egUrl(...SIM) }
+    const close = eibChild({ ...base, EIB_KIND: 'pb-b1c', EIB_CLOSE: '1', EIB_EXPECT: 'close' })
+    assert.equal(close.status, 0, `closeExit — 판정일 종가 체결이 아니다:\n${close.stderr.slice(-1500)}`)
+    const open = eibChild({ ...base, EIB_KIND: 'pb-b1', EIB_CLOSE: '0', EIB_EXPECT: 'open' })
+    assert.equal(open.status, 0, `미지정 흐름 — 다음 날 시가 청산이 아니다(기존 동작이 바뀌었다):\n${open.stderr.slice(-1500)}`)
+    const vs = egRead(...EG_VS_REL)
+    assert.ok(vs.includes("'pb-b1c': { vkey: 'virtual-swing-pb-b1c', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'B1', closeExit: true },"), 'pb-b1c 종류 표가 ① 와 다르다')
+    // 역주입 — 대조군(무변조 사본) exit 0 먼저 → closeExit 분기 제거 사본은 exit ≠ 0
+    const dir = mkdtempSync(join(tmpdir(), 'eib-gate-'))
+    try {
+      const ctl = eibChild({ ...base, EIB_SIM: egMutant(mkdtempSync(join(dir, 'c-')), SIM, 'if (ops?.swing?.closeExit) prune()', 'if (ops?.swing?.closeExit) prune()'), EIB_KIND: 'pb-b1c', EIB_CLOSE: '1', EIB_EXPECT: 'close' })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
+      const mut = eibChild({ ...base, EIB_SIM: egMutant(mkdtempSync(join(dir, 'm-')), SIM, 'if (ops.swing.closeExit && p.pendingExit) {', 'if (false) {'), EIB_KIND: 'pb-b1c', EIB_CLOSE: '1', EIB_EXPECT: 'close' })
+      assert.notEqual(mut.status, 0, '역주입(closeExit 경로 제거)을 못 잡았다 — 판정일 종가 청산이 그대로다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 
   check('G-EH1 ★★ 두 번째 눌림목 ①·② — 통과 픽스처 · B 참 ∧ 두 번째 거짓 대조군(직전 눌림 없음 · 신고가 뒤 이미 눌림 · 한 다리) · B1·B2 ⊂ B · 미래 0 · 하락장 전용 등록 · 역주입(대조군 먼저)', () => {
     const ok = ehChild({ EG_VS: egUrl(...EG_VS_REL) })

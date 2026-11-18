@@ -65,6 +65,8 @@ const KINDS = Object.freeze({
   // EH — B 하위 집합 두 정의(청산·상한은 B 와 같다)
   'pb-b1': { vkey: 'virtual-swing-pb-b1', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'B1' },
   'pb-b2': { vkey: 'virtual-swing-pb-b2', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'B2' },
+  // 후보 EI-B(운영 설계 확인) — ① 와 같은 신호 · 20일선 이탈·시간 상한 청산을 "다음 날 시가" 대신 **당일 종가**(운영 15:00 시장가 매도의 일봉 근사)
+  'pb-b1c': { vkey: 'virtual-swing-pb-b1c', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'B1', closeExit: true },
 })
 export const SWING_KINDS = Object.freeze(Object.keys(KINDS))
 export const swingKey = (kind) => KINDS[kind]?.vkey ?? null
@@ -544,7 +546,7 @@ export function pbOps({ extDays, tradingDays, from, to, kind }) {
       return s.bars[i].close < mid ? { exit: 'PB_BELOW_MIDK' } : {}
     }
   }
-  return { tag: 'pb', vkey: K.vkey, rankKey: K.rankKey, signals, eod, plan: s2aPlan, universe: universe.size, stats }
+  return { tag: 'pb', vkey: K.vkey, rankKey: K.rankKey, signals, eod, plan: s2aPlan, universe: universe.size, stats, ...(K.closeExit ? { closeExit: true } : {}) }
 }
 
 /**

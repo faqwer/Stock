@@ -310,6 +310,14 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         }
         if (r.exit) p.pendingExit = r.exit
         else if (p.holdingDays + 1 >= strategyRules[p.key].maxHoldingDays) p.pendingExit = 'MAX_HOLDING_DAYS'
+        // 후보 EI-B — closeExit 흐름만: 장후 판정 청산(eod·시간 상한)을 다음 날 시가 대신 **당일 종가**로(운영 15:00 시장가 매도의 일봉 근사).
+        //   손절·STOP_BELOW_CLOSE·JUMP·일일 손실은 기존 경로 그대로. 미지정 흐름은 위 두 줄 그대로(다음 날 시가).
+        if (ops.swing.closeExit && p.pendingExit) {
+          sell(p, p.qty, close)
+          closeOut(p, t, `${p.pendingExit}@CLOSE`)
+          p.pendingExit = null
+          continue
+        }
         p.holdingDays++
         continue
       }
@@ -348,6 +356,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       }
       p.holdingDays++
     }
+    if (ops?.swing?.closeExit) prune() // 후보 EI-B — 당일 종가로 판 포지션(수량 0)을 평가 전에 걷는다(미지정 흐름은 무변화)
     // 5) 평가
     const invested = positions.reduce((a, p) => a + p.qty * lastClose(p, di), 0)
     if (!ops) curve.push({ day: t, equity: cash + invested, invested })
