@@ -35318,7 +35318,7 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
   })
 
   // 후보 EF 후속 — 백테스트 탭 규칙 선택(하락장엔 재조정 미룸 / 매월 재조정(국면 무관) = 러너 --core-mode v2) · 목록·상세 규칙 표기
-  check('G-EF8 백테스트 규칙 선택 — rules 부재 = 현행(인자 불변) · ef = --core-mode v2 · 다른 값·하락장 칸 비지 않음 → 거부 · 목록 규칙 = 요약 experiment.coreMode(원격은 JSON 경로 별칭 · 스키마 변경 0)', () => {
+  check('G-EF8 백테스트 규칙 선택 — rules 부재 = 현행(인자 불변) · ef = --core-mode v2(하락장 칸과 무관) · 다른 값 → 거부 · 목록 규칙 = 요약 experiment.coreMode(원격은 JSON 경로 별칭 · 스키마 변경 0)', () => {
     assert.ok(duBt, 'gui/dist/main/backtest.js 없음')
     const duSt = createRequire(import.meta.url)(duStoreJs)
     const map = (dt = []) => ({ uptrend_strategy_keys: ['a'], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: dt })
@@ -35326,7 +35326,9 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
     assert.equal(duBt.validateRunInput(inp()), null, '규칙 부재(현행)가 거부됐다')
     assert.equal(duBt.validateRunInput(inp({ rules: 'ef' })), null, 'EF 규칙이 거부됐다')
     for (const bad of ['v2', 'current', 1, null]) assert.match(duBt.validateRunInput(inp({ rules: bad })) ?? '', /규칙은 'ef' 만/, `잘못된 규칙 ${String(bad)} 을 받았다`)
-    assert.match(duBt.validateRunInput(inp({ rules: 'ef', mapping: map(['downtrend-rs-breakout']) })) ?? '', /하락장 칸이 비어 있을 때만/, '하락장 칸이 있는 EF 실행을 받았다(러너가 BAD_CORE_MODE 로 죽는다)')
+    // 사용자 판정(2026-11-17) — 월간 재조정은 국면과 분리됐으므로 하락장 칸이 있어도 잰다(시뮬레이터가 예외일에도 월간 트랙 · G-EB1 ⓔ)
+    assert.equal(duBt.validateRunInput(inp({ rules: 'ef', mapping: map(['downtrend-rs-breakout']) })), null, '하락장 칸이 있는 매월 재조정 실행을 거부했다')
+    assert.ok(!duRead('scripts', 'analysis', 'ds-account-run.mjs').includes('--core-mode 는 하락장 매핑 [] 설정에서만'), '러너에 하락장 매핑 [] 거부가 남았다')
     assert.equal(duBt.validateRunInput(inp({ mapping: map(['downtrend-rs-breakout']) })), null, 'DN-3 규칙의 하락장 칸까지 막았다')
     assert.deepEqual([duSt.coreModeOf({ experiment: { coreMode: 'v2' } }), duSt.coreModeOf({}), duSt.coreModeOf({ experiment: { regimeMode: 'kospi' } }), duSt.coreModeOf(null)], ['v2', null, null, null], '요약 규칙 판독')
     const st = duRead('gui', 'main', 'backtestStore.ts')
@@ -36751,7 +36753,7 @@ const settings = { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70
 const L1T = '200001'
 const l1j = { ok: true, leadOn: true, basisDate: '20231229', top: [{ ticker: L1T, name: 'L', market: 'KOSPI', rank: 1, ratio: 0.99, atr20: 200, closeJ: 10000 }] }
 const flat = { market: 'KOSPI', at: new Map(days.map((d, i) => [d, i])), bars: days.map(() => ({ open: 10000, high: 10000, low: 10000, close: 10000, volume: 1000 })) }
-const run = (extra) => simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops: { core: true, l1: true, dailyLoss: 'DT', de: false, baseEquity: 'cost', series: new Map([...CORE.map((t) => [t, ser()]), [L1T, flat]]), regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: () => -2, l1Judgments: new Map([['20240102', l1j], ['F0', l1j]]), l1E: new Map([['20240103', '20240102'], [feb[0], 'F0']]), coreMetrics: true, ...extra } }, settings, strategies: structuredClone(STRATEGIES), startEquity: 1e8 })
+const run = (extra, st = settings, sg = structuredClone(STRATEGIES)) => simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops: { core: true, l1: true, dailyLoss: 'DT', de: false, baseEquity: 'cost', series: new Map([...CORE.map((t) => [t, ser()]), [L1T, flat]]), regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: () => -2, l1Judgments: new Map([['20240102', l1j], ['F0', l1j]]), l1E: new Map([['20240103', '20240102'], [feb[0], 'F0']]), coreMetrics: true, ...extra } }, settings: st, strategies: sg, startEquity: 1e8 })
 const rd = (r) => r.core.rebalances.filter((x) => x.buys + x.sells > 0).map((x) => x.day)
 const f = await run({})
 const { coreMetrics: _a, ...fRest } = f
@@ -36764,6 +36766,15 @@ assert.ok(rd(v1).includes(feb[0]), 'ⓑ V1 이 하락장 재조정 창 첫날 �
 assert.ok(v1.core.rebalances.find((x) => x.day === feb[0]).buys > 0, 'ⓑ V1 하락장 재조정에 매수가 없다(죽은 단언 — 하락장 코어 매수 경로를 안 탔다)')
 assert.ok(v1.coreMetrics.avgExposurePct > 28, 'ⓑ V1 하락장 재조정에 국면 배율 0.5 가 걸렸다(코어 노출 ' + v1.coreMetrics.avgExposurePct.toFixed(2) + '%)')
 assert.ok(!('volScale' in v1), 'V1 에 volScale 출력이 생겼다')
+// 후보 EF 후속 — 하락장 매핑이 있는 날(하락장 예외일)에도 국면 무관 모드는 월간 재조정을 한다(운영 EF R2-2 와 같음) · 기준선은 예외일 재조정 0
+const dtSet = { ...settings, downtrend_strategy_keys: ['downtrend-rs-breakout'] }
+const dtStr = structuredClone(STRATEGIES)
+dtStr['downtrend-rs-breakout'] = { ...dtStr['downtrend-rs-breakout'], active: true }
+const fdt = await run({}, dtSet, dtStr)
+assert.ok(!rd(fdt).some((d) => feb.includes(d)), 'ⓔ 기준선이 하락장 예외일에 재조정했다')
+const vdt = await run({ coreRegimeFree: true }, dtSet, dtStr)
+assert.ok(rd(vdt).includes(feb[0]), 'ⓔ 하락장 매핑이 있는 날 국면 무관 재조정이 빠졌다 ' + JSON.stringify(rd(vdt)))
+assert.ok(vdt.core.rebalances.find((x) => x.day === feb[0]).buys > 0, 'ⓔ 하락장 예외일 재조정에 매수가 없다(죽은 단언)')
 const l1Days = (r) => r.tradeList.filter((x) => x.bucket === 'l1').map((x) => x.day)
 assert.ok(l1Days(v1).includes('20240103'), 'ⓑ 대조군 — 상승장 날 L1 진입이 없다(죽은 단언)')
 assert.ok(!l1Days(v1).some((d) => feb.includes(d)), 'ⓑ coreOnly 하락장 날 단기(L1) 진입이 생겼다')
@@ -36885,10 +36896,13 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0)
       assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
       const g1 = dvMutant(sub('m1'), EB_SIM_REL, "if (isCore && regime === 'DOWNTREND' && !ops.coreRegimeFree) fail(5,", "if (isCore && regime === 'DOWNTREND') fail(5,")
       assert.notEqual(ebChild({ ...ebDefault(), EB_SIM: g1 }).status, 0, '역주입 ①(불변식 5 해제 제거)를 못 잡았다')
-      const g2 = dvMutant(sub('m2'), EB_SIM_REL, 'regimeMultiplier: coreOnly ? 1 : regimeMultiplierFor(regime),', 'regimeMultiplier: coreOnly ? 0.5 : regimeMultiplierFor(regime),') // EF 뒤 운영 배율은 하락장 1 이라 0.5 를 리터럴로 넣는다
+      const g2 = dvMutant(sub('m2'), EB_SIM_REL, "regimeMultiplier: ops.coreRegimeFree && regime === 'DOWNTREND' ? 1 : regimeMultiplierFor(regime),", "regimeMultiplier: ops.coreRegimeFree && regime === 'DOWNTREND' ? 0.5 : regimeMultiplierFor(regime),") // EF 뒤 운영 배율은 하락장 1 이라 0.5 를 리터럴로 넣는다
       assert.notEqual(ebChild({ ...ebDefault(), EB_SIM: g2 }).status, 0, '역주입 ②(하락장 코어에 국면 배율 0.5)를 못 잡았다')
       const g3 = dvMutant(sub('m3'), DW_VS_REL, '  if (v === null || !(v > 0) || i - EA_VOL_WINDOW < 0) return 1\n', '  if (v === null || !(v > 0) || i - EA_VOL_WINDOW < 0) return 0\n')
       assert.notEqual(ebChild({ ...ebDefault(), EB_VS: g3 }).status, 0, '역주입 ③(창 부족 배율 0)을 못 잡았다')
+      // 후보 EF 후속 ④ — 하락장 예외일 월간 트랙 제외를 되살리면(국면 무관 모드에서도) ⓔ 가 잡는다
+      const g4 = dvMutant(sub('m4'), EB_SIM_REL, 'if (ops.core && (!downtrendException || ops.coreRegimeFree) && ', 'if (ops.core && !downtrendException && ')
+      assert.notEqual(ebChild({ ...ebDefault(), EB_SIM: g4 }).status, 0, '역주입 ④(하락장 예외일 월간 재조정 제외)를 못 잡았다')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

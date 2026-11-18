@@ -261,9 +261,7 @@ function BacktestPanel() {
   const missingTotal = cov ? cov.coverage.raw.count + cov.coverage.ext.count : null
   const rangeOk = !!from && !!to && from <= to
   const noOps = !!opts && opts.opsMapping === null
-  // 매월 재조정(국면 무관) 은 러너가 하락장 칸 [] 에서만 잰다(main 이 같은 조건으로 거부 · 여기서는 버튼을 미리 막는다).
-  const efBlocked = rules === 'ef' && (mapping?.downtrend_strategy_keys ?? []).length > 0
-  const canRun = !!opts && !!mapping && !noOps && rangeOk && !working && !efBlocked
+  const canRun = !!opts && !!mapping && !noOps && rangeOk && !working
   const longRange = rangeOk && yearsBetween(from, to) > 5
 
   const run = async (force = false) => {
@@ -481,7 +479,6 @@ function BacktestPanel() {
               </div>
               <p className={`${css.note} ${css.fieldNote}`}>하락장엔 재조정 미룸 — 하락장 날은 월간 재조정을 건너뛰고 다음 비-하락장 날에 한다 · 일일 손실 한도 하나. 매월 재조정(국면 무관) — 매달 첫 거래일에 재조정한다 · 일일 손실 한도 2단계(단기 매매 / 계좌 전체).</p>
             </div>
-            {efBlocked && <p className={css.warnText}>매월 재조정(국면 무관) 은 하락장 칸이 비어 있을 때만 잴 수 있다(백테스트 계산기 제약) — 하락장 전략을 빼거나 하락장엔 재조정 미룸 을 고른다.</p>}
             {!rangeOk && from && to && <p className={css.warnText}>시작일이 종료일보다 늦다.</p>}
             {longRange && <p className={css.warnText}>5년을 넘는 기간이다 — 실행은 되지만 오래 걸리고 메모리를 많이 쓴다.</p>}
           </div>

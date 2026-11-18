@@ -760,8 +760,7 @@ async function duMain() {
       if (lim(S0) !== lim(S)) fail('BAD_SWING', `${regime} 일일 손실 한도가 가상 키로 바뀐다 (${lim(S0)} → ${lim(S)}) — 가상 스윙 효과와 섞인다`)
     }
   }
-  // 후보 EB — 하락장 매핑이 있으면 그날은 하락장 예외일이라 국면 무관 경로가 일부만 적용된다(⛔ 조용한 부분 적용 금지 · 거부)
-  if (coreMode !== null && (S.settings?.downtrend_strategy_keys ?? []).length !== 0) fail('BAD_CORE_MODE', `--core-mode 는 하락장 매핑 [] 설정에서만(받은 값 ${JSON.stringify(S.settings.downtrend_strategy_keys)})`)
+  // 후보 EF 후속 — 옛 "하락장 매핑 [] 에서만" 거부를 지웠다: 시뮬레이터가 국면 무관 모드에서 하락장 예외일에도 월간 트랙을 돈다(운영 EF R2-2 와 같음).
   const [L, F, T] = [compactOf(loadFrom), compactOf(from), compactOf(to)]
   const B = baseFor(L, T, regimeMode)
   let judgments = null

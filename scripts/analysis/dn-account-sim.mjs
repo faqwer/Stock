@@ -539,7 +539,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const act = resolved.list
     const downtrendException = regime === 'DOWNTREND' && act.length > 0
     // 후보 EB(분석 전용 · 미지정 = 현행) — 하락장 날에도 월간 트랙만 돈다(단기 흐름은 act 가 비어 0 · 국면 상한 0 → satSlots 0).
-    // ponytail: 하락장 매핑이 있는 날(downtrendException)은 현행 그대로다 — 러너가 --core-mode 를 하락장 매핑 [] 설정에서만 받는다(BAD_CORE_MODE).
+    // 하락장 예외일(하락장 매핑 있음)은 단기 하락장 흐름 + 월간 트랙이 함께 돈다(아래 :576 · 운영 EF R2-2 와 같다 — 월간 보유는 국면과 분리).
     const coreOnly = !!ops.coreRegimeFree && regime === 'DOWNTREND' && !downtrendException
     if (!downtrendException && regime === 'DOWNTREND' && !coreOnly) return // build-plan :1440-1444
     if (act.length === 0 && !coreOnly) return // :1449-1452
@@ -553,7 +553,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       satellitePct: pcts.satellitePct,
       unsetFallback: pcts.unsetFallback,
       // 후보 EB 규칙 1 — 국면 무관 = 하락장 날 코어 상한에 국면 배율(0.5)을 걸지 않는다(그날 단기 몫은 국면 상한 0 이라 배율 무관)
-      regimeMultiplier: coreOnly ? 1 : regimeMultiplierFor(regime),
+      regimeMultiplier: ops.coreRegimeFree && regime === 'DOWNTREND' ? 1 : regimeMultiplierFor(regime),
       regimeMaxPositions: resolved.regimeMaxPositions,
       coreMaxPositions: settings?.core_max_positions,
       regimeExposurePct: resolved.regimeExposurePct,
@@ -573,7 +573,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     let snap = null
     // 후보 DZ ⓐ1 — 트립으로 코어를 판 다음 거래일부터 첫 비-하락장 날: ordinal·소비 조건 없이 그 달 스냅샷으로 7-C 재현 1회(미지정 = false · 현행 그대로)
     const reentry = !!ops.coreReentryAfterTrip && coreReentryDue(X.coreReentryPending, t, regime)
-    if (ops.core && !downtrendException && ((ops.ordinal.get(t) <= 5 && !X.consumed.has(month)) || reentry)) {
+    // 국면 무관 모드(EB·EF)는 하락장 예외일에도 월간 트랙에 들어간다(운영 build-plan 은 EF 에서 예외일 우회를 지웠다). 미지정 = 현행(예외일 제외).
+    if (ops.core && (!downtrendException || ops.coreRegimeFree) && ((ops.ordinal.get(t) <= 5 && !X.consumed.has(month)) || reentry)) {
       snap = ops.snapshots.get(month) ?? null
       if (snap && !snap.ok) {
         X.snapshotFailed.add(month)
