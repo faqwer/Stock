@@ -37244,4 +37244,153 @@ console.log('\n후보 EF — 월간 보유 국면 무관 재조정 · 일일 손
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 EG — 하락장 × 종목 상승 추세 눌림목 A·B·C (G-EG1) · docs/WORK-2026-11-18-eg-downtrend-pullback-spec.md
+// ---------------------------------------------------------------------------
+console.log('\n후보 EG — 하락장 × 종목 상승 추세 눌림목 (G-EG1)')
+{
+  const egRead = (...rel) => readFileSync(join(REPO_ROOT_PATH, ...rel), 'utf8').replace(/\r\n/g, '\n')
+  const EG_VS_REL = ['scripts', 'analysis', 'virtual-swing.mjs']
+  const egUrl = (...rel) => pathToFileURL(join(REPO_ROOT_PATH, ...rel)).href
+  /** 분석 모듈 변조 사본(상대 import 절대화) — 역주입 전용 · 대조군은 무변조 사본. */
+  const egMutant = (dir, rel, from, to) => {
+    const src = egRead(...rel)
+    assert.ok(src.includes(from), `역주입 지점을 못 찾았다(죽은 역주입): ${from}`)
+    const here = join(REPO_ROOT_PATH, ...rel.slice(0, -1))
+    const out = src.replace(from, to).replace(/from '(\.\.?\/[^']+)'/g, (_, q) => `from '${pathToFileURL(join(here, q)).href}'`)
+    const f = join(dir, rel.at(-1))
+    writeFileSync(f, out)
+    return pathToFileURL(f).href
+  }
+  const EG_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EG_ROOT
+const m = await import(process.env.EG_VS)
+const { summaryOf } = await import(process.env.EG_RUN)
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const { DOWNTREND_MAX_POSITIONS, DOWNTREND_EXPOSURE_PCT } = await import(R + '/engine/state.mjs')
+const bar = (c, o = c, v = 1000, lo = Math.min(o, c) * 0.995, hi = Math.max(o, c) * 1.005) => ({ open: o, high: hi, low: lo, close: c, volume: v })
+const rising = (n, start = 100, step = 0.5) => Array.from({ length: n }, (_, i) => bar(start + i * step))
+const last = (b) => b.length - 1
+// ⓐ U — 상승 참 · 하락 거짓 · 봉 부족 거짓 · 결측 거짓
+assert.equal(m.stockUptrendAt(rising(70), 69), true, 'ⓐ 상승 추세가 U 거짓')
+assert.equal(m.stockUptrendAt(Array.from({ length: 70 }, (_, i) => bar(200 - i)), 69), false, 'ⓐ 하락 추세가 U 참')
+assert.equal(m.stockUptrendAt(rising(64), 63), false, 'ⓐ 봉 부족(64)이 U 참')
+const holed = rising(70)
+holed[40] = { ...holed[40], close: NaN }
+assert.equal(m.stockUptrendAt(holed, 69), false, 'ⓐ 결측이 U 참')
+// ⓑ 변형별 신호 — 통과 1 · 조건 하나씩 깨면 0
+const A = rising(220)
+A.push(bar(A.at(-1).close - 6, A.at(-1).close))
+A.push(bar(A.at(-1).close - 6, A.at(-1).close))
+assert.deepEqual(m.pullbackSignalAt('A', A, last(A)), { ok: true }, 'ⓑ A 통과 픽스처가 신호 0')
+assert.equal(m.pullbackSignalAt('A', rising(222), 221), null, 'ⓑ A — 눌림 없는(RSI 높은) 날 신호')
+const mkB = (volLow = 500, touch = true) => {
+  const b = rising(80, 100, 1)
+  for (let k = 0; k < 3; k++) { const c = b.at(-1).close - 2.5; b.push(bar(c, c + 1, volLow)) }
+  const cJ = b.at(-1).close + 1.5
+  const m20 = [...b, bar(cJ)].slice(-20).reduce((s, x) => s + x.close, 0) / 20
+  b.push({ open: cJ - 0.8, high: cJ + 0.2, low: touch ? m20 * 1.005 : m20 * 1.05, close: cJ, volume: 900 })
+  return b
+}
+const B = mkB()
+assert.deepEqual(m.pullbackSignalAt('B', B, last(B)), { ok: true }, 'ⓑ B 통과 픽스처가 신호 0')
+assert.equal(m.pullbackSignalAt('B', mkB(1000), last(B)), null, 'ⓑ B — 눌림 중 거래량이 줄지 않았는데 신호')
+assert.equal(m.pullbackSignalAt('B', mkB(500, false), last(B)), null, 'ⓑ B — 20일선을 건드리지 않았는데 신호')
+const mkC = (afterLowOk = true, dryOk = true, base = rising(80)) => {
+  const c = base.map((x) => ({ ...x, volume: 1000 }))
+  const pk = c.at(-1).close
+  const kc = pk * 1.08
+  c.push({ open: pk * 1.005, high: kc * 1.01, low: pk, close: kc, volume: 3000 })
+  const mid = (pk * 1.005 + kc) / 2
+  for (let k = 0; k < 3; k++) { const cc = kc - (k + 1) * 0.6; c.push({ open: cc + 0.3, high: cc + 0.5, low: afterLowOk ? Math.max(mid + 0.1, cc - 0.3) : mid - 1, close: cc, volume: dryOk ? 1200 : 2000 }) }
+  return { c, mid }
+}
+const C = mkC()
+assert.ok(m.pullbackSignalAt('C', C.c, last(C.c))?.ok && Math.abs(m.pullbackSignalAt('C', C.c, last(C.c)).midK - C.mid) < 1e-9, 'ⓑ C 통과 픽스처가 신호 0 또는 mid_K 가 다르다')
+assert.equal(m.pullbackSignalAt('C', mkC(false).c, last(C.c)), null, 'ⓑ C — 중간가를 깼는데 신호')
+assert.equal(m.pullbackSignalAt('C', mkC(true, false).c, last(C.c)), null, 'ⓑ C — 거래량이 마르지 않았는데 신호')
+// ⓑ' U 가 깨지면(시장과 함께 내리는 종목) 세 변형 모두 0 — 하락 추세 위의 C 패턴
+const Cdown = mkC(true, true, Array.from({ length: 80 }, (_, i) => bar(200 - i)))
+assert.equal(m.pullbackSignalAt('C', Cdown.c, last(Cdown.c)), null, 'ⓑ 종목 상승 추세가 아닌데 C 신호(U 누락)')
+assert.throws(() => m.pullbackSignalAt('D', B, last(B)), /A·B·C 만/)
+// ⓒ 미래 0 — J 뒤 봉을 붙이고 바꿔도 J 신호 불변(세 변형)
+for (const [v, b] of [['A', A], ['B', B], ['C', C.c]]) {
+  const before = JSON.stringify(m.pullbackSignalAt(v, b, last(b)))
+  const fut = [...b, { open: 1, high: 1, low: 0.5, close: 0.6, volume: 99999 }, { open: 1, high: 1, low: 0.5, close: 0.6, volume: 99999 }]
+  assert.equal(JSON.stringify(m.pullbackSignalAt(v, fut, last(b))), before, 'ⓒ ' + v + ' — J 뒤 봉이 J 신호를 바꿨다')
+}
+// ⓓ pbOps 배선 — 합성 원천(raw-ext 행) · C 신호의 E · eod = mid_K 아래 종가면 청산 · B/A eod
+const days = []
+for (let k = 0; days.length < C.c.length + 2; k++) {
+  const dt = new Date(Date.UTC(2024, 0, 2) + k * 86400000)
+  if (dt.getUTCDay() % 6 !== 0) days.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+}
+const S100 = (x) => x * 100
+const series = [...C.c, { open: C.c.at(-1).close, high: C.c.at(-1).close, low: C.mid - 21, close: C.mid - 20, volume: 900 }, { open: C.mid, high: C.mid, low: C.mid, close: C.mid + 5, volume: 900 }]
+const extDays = days.map((d, i) => {
+  const b = series[i]
+  const prev = i ? S100(series[i - 1].close) : null
+  return { date: d, KOSPI: [['300001', '눌림', S100(b.open), S100(b.high), S100(b.low), S100(b.close), b.volume, S100(b.close) * b.volume, 1e12, 1e6, null, prev === null ? null : S100(b.close) - prev]], KOSDAQ: [] }
+})
+const J = days[last(C.c)]
+const E = days[last(C.c) + 1]
+const ops = m.pbOps({ extDays, tradingDays: days, from: days[1], to: days.at(-1), kind: 'pb-c' })
+assert.equal(ops.tag, 'pb')
+assert.deepEqual((ops.signals.get(E) ?? []).map((r) => [r.ticker, r.indicators.pbRank]), [['300001', 1]], 'ⓓ C 신호가 E(J 다음 거래일)에 없다 ' + JSON.stringify([...ops.signals.keys()]))
+assert.ok(ops.stats.signalDays >= 1 && ops.stats.uptrendRows >= 1)
+assert.deepEqual(ops.eod({ ticker: '300001', entryDay: E }, E), { exit: 'PB_BELOW_MIDK' }, 'ⓓ C — 종가가 mid_K 아래인데 청산 신호가 없다')
+assert.deepEqual(ops.eod({ ticker: '300001', entryDay: E }, days.at(-1)), {}, 'ⓓ C — 종가가 mid_K 위인데 청산 신호')
+assert.deepEqual(ops.eod({ ticker: '300001', entryDay: days[5] }, E), {}, 'ⓓ C — 신호 없는 진입일에 mid_K 를 지어냈다')
+assert.throws(() => m.pbOps({ extDays, tradingDays: days, from: days[1], to: days.at(-1), kind: 'ea-v0' }), /EG 종류가 아니다/)
+const opsB = m.pbOps({ extDays, tradingDays: days, from: days[1], to: days.at(-1), kind: 'pb-b' })
+assert.deepEqual(opsB.eod({ ticker: '300001', entryDay: E }, E), { exit: 'PB_BELOW_SMA20' }, 'ⓓ B — 20일선 아래 종가인데 청산 신호가 없다')
+// ⓔ 등록·국면 — 하락장 전용 · 매핑 3개 무접촉 · 해석기 운영 상수
+const S = { settings: { ...structuredClone(SETTINGS), downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES) }
+const V = m.applySwing(S, 'pb-c')
+assert.equal(V.skey, 'virtual-swing-pb-c')
+assert.deepEqual(V.settings.downtrend_strategy_keys, ['virtual-swing-pb-c'])
+for (const k of ['uptrend_strategy_keys', 'sideways_strategy_keys', 'correction_strategy_keys']) assert.deepEqual(V.settings[k], S.settings[k], 'ⓔ 매핑 ' + k + ' 를 건드렸다')
+assert.deepEqual(V.strategies['virtual-swing-pb-c'].allowed_regimes, ['DOWNTREND'])
+const r = V.resolveActive({ regime: 'DOWNTREND' }, V.settings, V.strategies)
+assert.deepEqual([r.list.map((x) => x.key), r.regimeMaxPositions, r.regimeExposurePct], [['virtual-swing-pb-c'], DOWNTREND_MAX_POSITIONS, DOWNTREND_EXPOSURE_PCT])
+// ⓕ 요약 — experiment.pb 수치만(티커 0)
+const base = { runId: '20261118T000000Z-abcdef12-ab12', generatedAt: '2026-11-18T00:00:00.000Z', codeHash: 'c'.repeat(12), drift: { driftWarning: false, drift: { rollover: 'a', coreBlock: 'b', planDay: 'c' } }, period: ['2024-01-02', '2026-11-02'], dataRange: {}, startEquity: 1e8, envDailyLossPct: -5, settings: { source: 'seed', virtual: false, sha256: 'f'.repeat(64), values: {} }, l1Judge: null, runs: { 보수: { total: 0.1 }, 낙관: { total: 0.2 } } }
+const sx = summaryOf({ ...base, experiment: { regimeMode: 'default', virtualDowntrend: null, vkey: null, driftWarning: false, byRegimeStrategy: {}, virtualSwing: 'pb-c', skey: 'virtual-swing-pb-c', pb: { 보수: { signals: 4, heldSkipped: 0, planned: 2, entered: 1, heldOther: 0, tickers: ['005930'] }, 낙관: null, stats: { evalDays: 9, uptrendRows: 30, signalDays: 2, signalRows: 4 } } } })
+assert.deepEqual([sx.experiment.virtualSwing, sx.experiment.pb.보수.entered, sx.experiment.pb.stats.signalDays], ['pb-c', 1, 2])
+assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ experiment 에 티커가 샜다')
+`
+  const egChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', EG_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EG_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env }, timeout: 120_000 })
+  const egDefault = () => ({ EG_VS: egUrl(...EG_VS_REL), EG_RUN: egUrl('scripts', 'analysis', 'ds-account-run.mjs') })
+
+  check('G-EG1 ★★ 눌림목 A·B·C — U(종목 상승 추세) 값 · 변형별 신호(통과·조건 깨짐) · U 깨지면 0 · 미래 0 · pbOps 배선(E·mid_K 청산·B 20일선 청산) · 하락장 전용 등록(매핑 무접촉·운영 상수) · 요약 수치만 · 러너 배선 · 역주입(대조군 먼저)', () => {
+    const ok = egChild(egDefault())
+    assert.equal(ok.status, 0, `G-EG1 자식 실패:\n${ok.stderr.slice(-2000)}`)
+    const run = egRead('scripts', 'analysis', 'ds-account-run.mjs')
+    assert.ok(run.includes("kind.startsWith('pb-') ? pbOps({ ...args, kind })"), '러너가 pb-* 를 pbOps 로 보내지 않는다')
+    assert.ok(run.includes("...(virtualSwing?.startsWith('pb-') ? { virtualSwing, skey: S.skey, pb: {"), '러너 요약에 experiment.pb 가 없다')
+    assert.ok(!egRead('gui', 'main', 'backtest.ts').includes('virtual-swing'), 'GUI 백테스트 인자에 --virtual-swing 이 생겼다')
+    const dir = mkdtempSync(join(tmpdir(), 'eg-gate-'))
+    try {
+      const sub = (n) => {
+        const d = join(dir, n)
+        mkdirSync(d)
+        return d
+      }
+      const ctl = egChild({ ...egDefault(), EG_VS: egMutant(sub('ctl'), EG_VS_REL, 'export function pbOps(', 'export function pbOps(') })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다 — 역주입 판정이 무의미하다:\n${ctl.stderr.slice(-1500)}`)
+      const muts = [
+        ['① U 제거', '  if (!stockUptrendAt(bars, j)) return null\n', ''],
+        ['② C 의 K 뒤 창이 J 다음 봉까지', '      const after = bars.slice(k + 1, j + 1)\n', '      const after = bars.slice(k + 1, j + 2)\n'],
+        ['③ B 거래량 감소 조건 반전', 'v3 < v20 * PB_B_VOL_RATIO', 'v3 > v20 * PB_B_VOL_RATIO'],
+      ]
+      for (const [i, [label, from, to]] of muts.entries()) {
+        assert.notEqual(egChild({ ...egDefault(), EG_VS: egMutant(sub(`m${i}`), EG_VS_REL, from, to) }).status, 0, `역주입 ${label} 을 못 잡았다`)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

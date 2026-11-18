@@ -1,9 +1,9 @@
 /**
  * 후보 `DW`·`DY`·`EA` — 가상 스윙 흐름 (분석 전용 · 스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md · docs/archive/WORK-2026-11-16-ea-downtrend-vol-reversal-spec.md)
  *
- * 함수 7개(`applySwing`·`s2aOps`·`dxOps`·`eaOps`·`s2aPlan` · EB `coreVolScaleAt`·`coreVolScaleOf`) · 최상위 부작용 0 — import 만으로는 아무것도 등록하지 않는다(G-DW1·G-DY1·G-EA1 ⓑ).
- * 소비자는 `ds-account-run.mjs --single --virtual-swing s2a|dx-q1|dx-q2|ea-v0|ea-v1` 하나다(1회성 자식 프로세스 · 한 프로세스 한 종류).
- * EA(하락장 전용)는 매핑 3개를 건드리지 않고 `downtrend_strategy_keys = [VKEY]` + 가상 하락장 해석기(DV 와 같은 모양 · 운영 상한 상수)로 들어간다.
+ * 함수 10개(`applySwing`·`s2aOps`·`dxOps`·`eaOps`·`s2aPlan` · EB `coreVolScaleAt`·`coreVolScaleOf` · EG `pbOps`·`stockUptrendAt`·`pullbackSignalAt`) · 최상위 부작용 0 — import 만으로는 아무것도 등록하지 않는다(G-DW1·G-DY1·G-EA1 ⓑ).
+ * 소비자는 `ds-account-run.mjs --single --virtual-swing s2a|dx-q1|dx-q2|ea-v0|ea-v1|pb-a|pb-b|pb-c` 하나다(1회성 자식 프로세스 · 한 프로세스 한 종류).
+ * EA·EG(하락장 전용)는 매핑 3개를 건드리지 않고 `downtrend_strategy_keys = [VKEY]` + 가상 하락장 해석기(DV 와 같은 모양 · 운영 상한 상수)로 들어간다.
  * ⛔ `scripts/analysis/` 밖에서 import 하지 마라(G-DW1 ⓐ) — `strategyRules` 에 가상 규칙을 **프로세스 안에서** 등록한다.
  * 종류마다 다른 곳은 신호 원천·계획 손절폭·장후 판정 세 군데뿐이다 — 시뮬레이터는 `ops.swing = { tag, vkey, rankKey, signals, plan, eod }` 하나만 본다.
  * S2a 신호 = DN-5 `dn5-swing.mjs` S2a(:259-268) · DX 신호 = `dn6-leader-pead.mjs` 의 `peadSignals`·`near52Filter` import(사본 0).
@@ -33,6 +33,16 @@ const EA_LOOKBACK = 5 // EA 규칙 2 — 5거래일 수익률(낙폭 순위)
 const EA_VOL_N = 20 // EA 규칙 4 — 실현변동성 창(일간 로그수익률 20개)
 const EA_VOL_WINDOW = 250 // EA 규칙 4 — 분위 창(J 미포함 직전 250거래일)
 const EA_LIMIT_DOWN = -0.29 // EA 규칙 3 — J 종가가 전일 대비 이 이하 = 하한가(체결 불가 자리)
+// 후보 EG(하락장 × 종목 상승 추세 눌림목 · docs/WORK-2026-11-18-eg-downtrend-pullback-spec.md) — 전부 사전 고정 리터럴
+const PB_POOL = 100 // 규칙 1 — 시총 상위 100(EA 와 같은 종목군 크기)
+const PB_PICK = 5 // 규칙 4 — 시총 순 상위 5(정원 2 의 여유분)
+const PB_MAX_HOLD = 10 // 규칙 6 — 보유 10거래일째 장후 → 익일 시가
+const PB_U_BARS = 65 // 규칙 2 — SMA60_{J−5} 에 필요한 봉 수(J 포함)
+const PB_B_TOUCH = 1.01 // B — low_J ≤ SMA20 × 1.01
+const PB_B_VOL_RATIO = 0.8 // B — 직전 3일 평균 거래량 < 그 앞 20일 평균 × 0.8
+const PB_C_JUMP = 0.07 // C — 장대양봉 전일 대비 +7% 이상
+const PB_C_VOL_MULT = 2 // C — 장대양봉 거래량 ≥ 직전 20일 평균 × 2
+const PB_C_DRY = 0.5 // C — K+1~J 최대 거래량 ≤ vol_K × 0.5
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /** 종류 표(DY 규칙 A) — DX 수치는 DX_VARIANTS 에서 읽는다(⛔ 리터럴 사본 금지). */
@@ -43,6 +53,10 @@ const KINDS = Object.freeze({
   // EA — top = 순위 상한(EA_PICK · matchesCandidate) · 종목군 크기는 EA_POOL · downtrend = 하락장 전용(매핑 3개 무접촉) · volGate = V1
   'ea-v0': { vkey: 'virtual-swing-ea-v0', rankKey: 'eaRank', top: EA_PICK, maxHold: 5, stopK: STOP_K, downtrend: true, volGate: false },
   'ea-v1': { vkey: 'virtual-swing-ea-v1', rankKey: 'eaRank', top: EA_PICK, maxHold: 5, stopK: STOP_K, downtrend: true, volGate: true },
+  // EG — 하락장 전용(EA 와 같은 경로) · 변형 = 신호·청산 정의(pbOps)
+  'pb-a': { vkey: 'virtual-swing-pb-a', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'A' },
+  'pb-b': { vkey: 'virtual-swing-pb-b', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'B' },
+  'pb-c': { vkey: 'virtual-swing-pb-c', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'C' },
 })
 export const SWING_KINDS = Object.freeze(Object.keys(KINDS))
 export const swingKey = (kind) => KINDS[kind]?.vkey ?? null
@@ -339,6 +353,130 @@ export function eaOps({ extDays, tradingDays, idxBy, from, to, kind }) {
   const aboveSma5 = aboveSma5Of(series)
   const eod = (p, t) => (aboveSma5(p.ticker, t) ? { exit: 'EA_ABOVE_SMA5' } : {})
   return { tag: 'ea', vkey: K.vkey, rankKey: K.rankKey, signals, aboveSma5, eod, plan: s2aPlan, universe: universe.size, stats }
+}
+
+/**
+ * EG 규칙 2 — 종목 상승 추세 U(J): close_J > SMA60_J ∧ SMA20_J > SMA60_J ∧ SMA20_J > SMA20_{J−5} ∧ SMA60_J > SMA60_{J−5}.
+ * bars = 수정 봉 · j = J 인덱스(J 까지만 읽는다 · 미래 0). 봉 부족·결측 = false(⛔ 참으로 접지 않는다).
+ */
+export function stockUptrendAt(bars, j) {
+  if (!Array.isArray(bars) || !Number.isInteger(j) || j + 1 < PB_U_BARS || j >= bars.length) return false
+  const closes = (a, b) => bars.slice(a, b + 1).map((x) => x?.close)
+  const m20 = sma(closes(j - 19, j), 20)
+  const m20p = sma(closes(j - 24, j - 5), 20)
+  const m60 = sma(closes(j - 59, j), 60)
+  const m60p = sma(closes(j - 64, j - 5), 60)
+  const c = bars[j]?.close
+  if (![m20, m20p, m60, m60p, c].every(fin)) return false
+  return c > m60 && m20 > m60 && m20 > m20p && m60 > m60p
+}
+
+const meanOf = (xs) => (xs.length && xs.every(fin) ? xs.reduce((a, b) => a + b, 0) / xs.length : null)
+
+/**
+ * EG 변형별 신호(J · U 와 AND) — 순수 함수 · J 까지만 읽는다. 통과면 { ok: true, midK? } · 아니면 null.
+ * A = RSI(2) < 5 ∧ close > SMA200 · B = 20일선 터치·지지 양봉 ∧ 눌림 중 거래량 감소 · C = 장대양봉 뒤 거래량 급감 눌림(중간가 지지).
+ */
+export function pullbackSignalAt(variant, bars, j) {
+  if (!stockUptrendAt(bars, j)) return null
+  const b = bars[j]
+  if (variant === 'A') {
+    if (j + 1 < 200) return null
+    const closes = bars.slice(j - 199, j + 1).map((x) => x?.close)
+    const m200 = sma(closes, 200)
+    const r2 = rsi(closes.slice(-40), 2)
+    return fin(m200) && fin(r2) && r2 < 5 && b.close > m200 ? { ok: true } : null
+  }
+  if (variant === 'B') {
+    if (j < 23) return null
+    const m20 = sma(bars.slice(j - 19, j + 1).map((x) => x?.close), 20)
+    const v3 = meanOf(bars.slice(j - 3, j).map((x) => x?.volume))
+    const v20 = meanOf(bars.slice(j - 23, j - 3).map((x) => x?.volume))
+    if (![m20, v3, v20, b.low, b.open, b.close].every(fin) || !(v20 > 0)) return null
+    return b.low <= m20 * PB_B_TOUCH && b.close >= m20 && b.close > b.open && v3 < v20 * PB_B_VOL_RATIO ? { ok: true } : null
+  }
+  if (variant === 'C') {
+    for (let k = j - 2; k >= j - 5; k--) {
+      if (k < 20) return null // K 직전 20일 평균을 못 낸다 — 판정 불가
+      const K = bars[k]
+      const prev = bars[k - 1]
+      const v20 = meanOf(bars.slice(k - 20, k).map((x) => x?.volume))
+      // 결측 = 이 봉이 장대양봉인지 모른다 → 더 앞의 K 로 넘어가지 않고 판정 불가("가장 최근 K 하나만" · 리뷰 권고)
+      if (![K?.open, K?.close, K?.volume, prev?.close, v20].every(fin) || !(prev.close > 0) || !(v20 > 0)) return null
+      if (!(K.close / prev.close - 1 >= PB_C_JUMP && K.close > K.open && K.volume >= PB_C_VOL_MULT * v20)) continue
+      // 가장 최근의 장대양봉 K 하나만 본다(규칙 C) — 아래 조건이 깨지면 더 앞의 K 로 넘어가지 않는다
+      const after = bars.slice(k + 1, j + 1)
+      const midK = (K.open + K.close) / 2
+      if (!after.every((x) => fin(x?.volume) && fin(x?.low))) return null
+      const dry = Math.max(...after.map((x) => x.volume)) <= PB_C_DRY * K.volume
+      const held = Math.min(...after.map((x) => x.low)) >= midK
+      return dry && held && b.close < K.close ? { ok: true, midK } : null
+    }
+    return null
+  }
+  throw new Error(`EG 변형은 A·B·C 만 (${JSON.stringify(variant)})`)
+}
+
+/**
+ * EG 신호·청산 판정(규칙 1~7). 신호는 매 E 에 만들고(국면 무관) 진입 허용 국면(DOWNTREND)은 시뮬레이터가 해석기로 판정한다(EA 와 같다).
+ * 반환: { tag: 'pb', vkey, rankKey, signals: Map<E, row[]>(시총 순), eod, plan, universe, stats }
+ */
+export function pbOps({ extDays, tradingDays, from, to, kind }) {
+  const K = KINDS[kind]
+  if (!K?.pb) throw new Error(`EG 종류가 아니다 (${JSON.stringify(kind)})`)
+  const { tops, universe, kept } = topsOf(extDays, tradingDays, from, to, PB_POOL)
+  const { series } = adjustedSeries(kept)
+  const signals = new Map()
+  const midBy = new Map() // C — `${E}|${ticker}` → mid_K(진입일·티커로 청산 판정에서 찾는다)
+  const stats = { evalDays: 0, uptrendRows: 0, signalDays: 0, signalRows: 0 }
+  for (const { E, J, top } of tops) {
+    stats.evalDays++
+    const rows = []
+    for (const { tk } of top) {
+      const s = series.get(tk)
+      const j = s?.at.get(J)
+      if (j === undefined) continue
+      if (stockUptrendAt(s.bars, j)) stats.uptrendRows++
+      const sig = pullbackSignalAt(K.pb, s.bars, j)
+      if (!sig) continue
+      const atr20Raw = atrRawAt(s, j)
+      if (atr20Raw === null) continue
+      rows.push({ ticker: tk, name: s.name, market: s.market, atr20Raw, midK: sig.midK ?? null })
+    }
+    const picked = rows.slice(0, PB_PICK).map((r, i) => {
+      if (r.midK !== null) midBy.set(`${E}|${r.ticker}`, r.midK)
+      return { ticker: r.ticker, name: r.name, market: r.market, indicators: { pbRank: i + 1, atr20Raw: r.atr20Raw } }
+    })
+    if (picked.length) {
+      signals.set(E, picked)
+      stats.signalDays++
+      stats.signalRows += picked.length
+    }
+  }
+  const closeAt = (ticker, t) => {
+    const s = series.get(ticker)
+    const i = s?.at.get(t)
+    return i === undefined ? { s, i: null } : { s, i }
+  }
+  const aboveSma5 = aboveSma5Of(series)
+  let eod
+  if (K.pb === 'A') eod = (p, t) => (aboveSma5(p.ticker, t) ? { exit: 'PB_ABOVE_SMA5' } : {})
+  else if (K.pb === 'B') {
+    eod = (p, t) => {
+      const { s, i } = closeAt(p.ticker, t)
+      if (i === null || i + 1 < 20) return {}
+      const m20 = sma(s.bars.slice(i - 19, i + 1).map((b) => b.close), 20)
+      return fin(m20) && s.bars[i].close < m20 ? { exit: 'PB_BELOW_SMA20' } : {}
+    }
+  } else {
+    eod = (p, t) => {
+      const mid = midBy.get(`${p.entryDay}|${p.ticker}`)
+      const { s, i } = closeAt(p.ticker, t)
+      if (!fin(mid) || i === null) return {}
+      return s.bars[i].close < mid ? { exit: 'PB_BELOW_MIDK' } : {}
+    }
+  }
+  return { tag: 'pb', vkey: K.vkey, rankKey: K.rankKey, signals, eod, plan: s2aPlan, universe: universe.size, stats }
 }
 
 /**
