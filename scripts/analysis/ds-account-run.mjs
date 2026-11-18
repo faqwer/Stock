@@ -14,7 +14,7 @@
  *   ⛔ 인자 없는 실행·--parity 는 DU 이전과 출력이 같다(G-DU1) — 새 옵션은 DU 모드에서만 읽는다.
  *     ... --single ... [--regime-mode default|kospi|no-hysteresis] [--virtual-downtrend d1|d2]   # 후보 DV 실험(--single 전용 · 둘 중 하나만 ·
  *         스펙 docs/archive/WORK-2026-11-14-regime-downtrend-experiment-spec.md) — 요약·상세에 experiment 필드 · 미지정이면 출력 불변
- *     ... --single ... [--virtual-swing s2a|dx-q1|dx-q2]   # 후보 DW·DY — F 매핑 + 가상 스윙 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
+ *     ... --single ... [--virtual-swing s2a|dx-q1|dx-q2|ea-v0|ea-v1|pb-a|pb-b|pb-c]   # 후보 DW·DY·EA·EG(pb-* = 하락장 × 종목 상승 추세 눌림목 · docs/WORK-2026-11-18-eg-downtrend-pullback-spec.md) — F 매핑 + 가상 스윙 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
  *         스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
  *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
  *     ... --single ... [--core-rule none|a1|b3|a1b3]   # 후보 DZ — 월간 보유 규칙 변형(--single 전용 · --virtual-*·--regime-mode≠default 와 함께 못 쓴다 ·
@@ -51,7 +51,7 @@ import { mcapUniverse } from './dn-h5b.mjs'
 import { BEAR_MODES, indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
 import { PERIODS as PR_PERIODS } from './l-plan-replay.mjs'
 import { applyVirtual } from './virtual-downtrend.mjs'
-import { applySwing, coreVolScaleOf, dxOps, eaOps, s2aOps, SWING_KINDS } from './virtual-swing.mjs'
+import { applySwing, coreVolScaleOf, dxOps, eaOps, pbOps, s2aOps, SWING_KINDS } from './virtual-swing.mjs'
 import { minuteSource } from './minute-bars.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -326,7 +326,8 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
     const mk = `${kind}|${loadFrom}|${loadTo}|${from}|${to}`
     const args = { extDays: B.extDays, tradingDays: B.data.tradingDays, from, to }
     // 후보 EA — 하락장 × 고변동성 역추세(신호 = 시총 상위 100 의 5일 낙폭 최하위 · V1 = KOSPI 실현변동성 관문)
-    if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps(args) : kind.startsWith('ea-') ? eaOps({ ...args, idxBy: B.idxBy, kind }) : dxOps({ ...args, idxBy: B.idxBy, kind }))
+    // 후보 EG — 하락장 × 종목 상승 추세 눌림목(A 과매도 · B 20일선 지지 · C 장대양봉 뒤 눌림)
+    if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps(args) : kind.startsWith('ea-') ? eaOps({ ...args, idxBy: B.idxBy, kind }) : kind.startsWith('pb-') ? pbOps({ ...args, kind }) : dxOps({ ...args, idxBy: B.idxBy, kind }))
     mode.ops.swing = swingMemo.get(mk)
   }
   return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
@@ -627,9 +628,10 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
     //   키 = 흐름 tag(s2a = DW 출력 그대로 · dx = 보수/낙관 + stats 1회 · 진행 중 달은 개수만 — 문자열 0).
     if (experiment.virtualSwing !== undefined) {
       const vs = SWING_KINDS.includes(experiment.virtualSwing) ? experiment.virtualSwing : null
-      const tag = vs?.startsWith('ea-') ? 'ea' : vs !== null && vs !== 's2a' ? 'dx' : 's2a'
+      const tag = vs?.startsWith('ea-') ? 'ea' : vs?.startsWith('pb-') ? 'pb' : vs !== null && vs !== 's2a' ? 'dx' : 's2a'
       const st = experiment.dx?.stats
       const ea = experiment.ea?.stats
+      const pb = experiment.pb?.stats
       Object.assign(out.experiment, {
         virtualSwing: vs,
         skey: typeof experiment.skey === 'string' ? experiment.skey : null,
@@ -638,6 +640,7 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
           낙관: nums(experiment[tag]?.낙관, 0),
           ...(tag === 'dx' ? { stats: st ? { ...nums(st, 0), partialMonths: Array.isArray(st.partialMonths) ? st.partialMonths.length : null } : null } : {}),
           ...(tag === 'ea' ? { stats: ea ? nums(ea, 0) : null } : {}), // EA 신호 관문 통계(일수만 · 문자열 0)
+          ...(tag === 'pb' ? { stats: pb ? nums(pb, 0) : null } : {}), // EG 신호 통계(일수·행 수만 · 문자열 0)
         },
       })
     }
@@ -816,6 +819,7 @@ async function duMain() {
         ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
         ...(virtualSwing?.startsWith('dx-') ? { virtualSwing, skey: S.skey, dx: { 보수: runs.보수.dx, 낙관: runs.낙관.dx, stats: dxStats() } } : {}),
         ...(virtualSwing?.startsWith('ea-') ? { virtualSwing, skey: S.skey, ea: { 보수: runs.보수.ea, 낙관: runs.낙관.ea, stats: dxStats() } } : {}),
+        ...(virtualSwing?.startsWith('pb-') ? { virtualSwing, skey: S.skey, pb: { 보수: runs.보수.pb, 낙관: runs.낙관.pb, stats: dxStats() } } : {}),
         ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
         ...(coreMode !== null ? { coreMode, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics }, volScale: runs.보수.volScale ?? null } : {}),
         ...(ec ? { ec } : {}),
