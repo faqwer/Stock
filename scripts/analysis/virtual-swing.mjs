@@ -43,6 +43,11 @@ const PB_B_VOL_RATIO = 0.8 // B — 직전 3일 평균 거래량 < 그 앞 20일
 const PB_C_JUMP = 0.07 // C — 장대양봉 전일 대비 +7% 이상
 const PB_C_VOL_MULT = 2 // C — 장대양봉 거래량 ≥ 직전 20일 평균 × 2
 const PB_C_DRY = 0.5 // C — K+1~J 최대 거래량 ≤ vol_K × 0.5
+// 후보 EH(두 번째 눌림목 · docs/WORK-2026-11-18-eh-second-pullback-spec.md) — B 의 하위 집합(B 조건 전부 + "두 번째" 조건) · 전부 사전 고정
+const PB_B1_LOOK = 60 // ① — 직전 눌림·신고가를 찾는 창(J−60~J−1)
+const PB_B2_HIGH_FROM = 20 // ② — 20일 고점 H 를 찾는 창 시작(J−20)
+const PB_B2_HIGH_TO = 3 // ② — 창 끝(J−3 · 두 다리가 들어갈 자리)
+const PB_B2_LEG = 0.02 // ② — 반등 ≥ +2% · 재하락 ≤ −2%(종가 기준)
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /** 종류 표(DY 규칙 A) — DX 수치는 DX_VARIANTS 에서 읽는다(⛔ 리터럴 사본 금지). */
@@ -57,6 +62,9 @@ const KINDS = Object.freeze({
   'pb-a': { vkey: 'virtual-swing-pb-a', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'A' },
   'pb-b': { vkey: 'virtual-swing-pb-b', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'B' },
   'pb-c': { vkey: 'virtual-swing-pb-c', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'C' },
+  // EH — B 하위 집합 두 정의(청산·상한은 B 와 같다)
+  'pb-b1': { vkey: 'virtual-swing-pb-b1', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'B1' },
+  'pb-b2': { vkey: 'virtual-swing-pb-b2', rankKey: 'pbRank', top: PB_PICK, maxHold: PB_MAX_HOLD, stopK: STOP_K, downtrend: true, pb: 'B2' },
 })
 export const SWING_KINDS = Object.freeze(Object.keys(KINDS))
 export const swingKey = (kind) => KINDS[kind]?.vkey ?? null
@@ -372,6 +380,60 @@ export function stockUptrendAt(bars, j) {
 }
 
 const meanOf = (xs) => (xs.length && xs.every(fin) ? xs.reduce((a, b) => a + b, 0) / xs.length : null)
+/** t 의 SMA20(수정 종가 t−19~t) · 봉 부족·결측 = null. */
+const sma20At = (bars, t) => (t >= 19 ? sma(bars.slice(t - 19, t + 1).map((x) => x?.close), 20) : null)
+/** t 에 20일선을 건드렸나(low_t ≤ SMA20_t × 1.01) · 판정 불가 = null. */
+const touchAt = (bars, t) => {
+  const m = sma20At(bars, t)
+  return fin(m) && fin(bars[t]?.low) ? bars[t].low <= m * PB_B_TOUCH : null
+}
+
+/**
+ * EH ① — 신고가 뒤 재눌림(2차 이상): J−60~J−2 중 가장 최근의 20일 종가 신고가일 h 가 있고 · h 앞(J−60~h−1)에 20일선 터치(직전 눌림)가
+ * 있고 · h+1~J−1 에는 터치가 없다(J 가 신고가 뒤 첫 재눌림). J 까지만 읽는다 · 판정 불가 = false.
+ */
+export function secondPullbackAfterHigh(bars, j) {
+  if (!Number.isInteger(j) || j - PB_B1_LOOK < 19) return false
+  let h = -1
+  for (let t = j - 2; t >= j - PB_B1_LOOK; t--) {
+    const w = bars.slice(t - 19, t + 1).map((x) => x?.close)
+    if (!w.every(fin)) return false
+    if (bars[t].close >= Math.max(...w)) {
+      h = t
+      break
+    }
+  }
+  if (h < 0) return false
+  for (let t = h + 1; t < j; t++) {
+    const x = touchAt(bars, t)
+    if (x === null) return false
+    if (x) return false // 신고가 뒤에 이미 눌렸다 — J 는 첫 재눌림이 아니다
+  }
+  for (let t = h - 1; t >= j - PB_B1_LOOK; t--) {
+    const x = touchAt(bars, t)
+    if (x === null) return false
+    if (x) return true
+  }
+  return false
+}
+
+/**
+ * EH ② — 두 다리 눌림: H = J−20~J−3 중 최고 종가일(같으면 최근) · a = H+1~J−2 중 최저 종가일(첫 다리 저점) · b = a+1~J−1 중 최고 종가일(반등) ·
+ * close_b ≥ close_a × 1.02 ∧ close_b < close_H(전 고점 미달) ∧ close_{J−1} ≤ close_b × 0.98(두 번째 다리). J 까지만 읽는다 · 판정 불가 = false.
+ */
+export function twoLeggedPullback(bars, j) {
+  if (!Number.isInteger(j) || j - PB_B2_HIGH_FROM < 0) return false
+  const c = (t) => bars[t]?.close
+  for (let t = j - PB_B2_HIGH_FROM; t < j; t++) if (!fin(c(t))) return false
+  let H = j - PB_B2_HIGH_FROM
+  for (let t = H; t <= j - PB_B2_HIGH_TO; t++) if (c(t) >= c(H)) H = t
+  if (H + 1 > j - 2) return false
+  let a = H + 1
+  for (let t = a; t <= j - 2; t++) if (c(t) < c(a)) a = t
+  let b = a + 1
+  for (let t = b; t <= j - 1; t++) if (c(t) > c(b)) b = t
+  return c(b) >= c(a) * (1 + PB_B2_LEG) && c(b) < c(H) && c(j - 1) <= c(b) * (1 - PB_B2_LEG)
+}
 
 /**
  * EG 변형별 신호(J · U 와 AND) — 순수 함수 · J 까지만 읽는다. 통과면 { ok: true, midK? } · 아니면 null.
@@ -386,6 +448,12 @@ export function pullbackSignalAt(variant, bars, j) {
     const m200 = sma(closes, 200)
     const r2 = rsi(closes.slice(-40), 2)
     return fin(m200) && fin(r2) && r2 < 5 && b.close > m200 ? { ok: true } : null
+  }
+  if (variant === 'B1' || variant === 'B2') {
+    // EH — B 의 하위 집합: B 신호가 먼저 참이어야 하고 "두 번째" 조건을 더한다(⛔ B 조건을 빼지 마라 — 비교가 깨진다)
+    const base = pullbackSignalAt('B', bars, j)
+    if (!base) return null
+    return (variant === 'B1' ? secondPullbackAfterHigh(bars, j) : twoLeggedPullback(bars, j)) ? base : null
   }
   if (variant === 'B') {
     if (j < 23) return null
@@ -414,7 +482,7 @@ export function pullbackSignalAt(variant, bars, j) {
     }
     return null
   }
-  throw new Error(`EG 변형은 A·B·C 만 (${JSON.stringify(variant)})`)
+  throw new Error(`EG·EH 변형은 A·B·C·B1·B2 만 (${JSON.stringify(variant)})`)
 }
 
 /**
@@ -461,7 +529,7 @@ export function pbOps({ extDays, tradingDays, from, to, kind }) {
   const aboveSma5 = aboveSma5Of(series)
   let eod
   if (K.pb === 'A') eod = (p, t) => (aboveSma5(p.ticker, t) ? { exit: 'PB_ABOVE_SMA5' } : {})
-  else if (K.pb === 'B') {
+  else if (K.pb === 'B' || K.pb === 'B1' || K.pb === 'B2') {
     eod = (p, t) => {
       const { s, i } = closeAt(p.ticker, t)
       if (i === null || i + 1 < 20) return {}
