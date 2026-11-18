@@ -37313,7 +37313,7 @@ assert.equal(m.pullbackSignalAt('C', mkC(true, false).c, last(C.c)), null, 'ⓑ 
 // ⓑ' U 가 깨지면(시장과 함께 내리는 종목) 세 변형 모두 0 — 하락 추세 위의 C 패턴
 const Cdown = mkC(true, true, Array.from({ length: 80 }, (_, i) => bar(200 - i)))
 assert.equal(m.pullbackSignalAt('C', Cdown.c, last(Cdown.c)), null, 'ⓑ 종목 상승 추세가 아닌데 C 신호(U 누락)')
-assert.throws(() => m.pullbackSignalAt('D', B, last(B)), /A·B·C 만/)
+assert.throws(() => m.pullbackSignalAt('D', B, last(B)), /A·B·C·B1·B2 만/)
 // ⓒ 미래 0 — J 뒤 봉을 붙이고 바꿔도 J 신호 불변(세 변형)
 for (const [v, b] of [['A', A], ['B', B], ['C', C.c]]) {
   const before = JSON.stringify(m.pullbackSignalAt(v, b, last(b)))
@@ -37386,6 +37386,104 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
       ]
       for (const [i, [label, from, to]] of muts.entries()) {
         assert.notEqual(egChild({ ...egDefault(), EG_VS: egMutant(sub(`m${i}`), EG_VS_REL, from, to) }).status, 0, `역주입 ${label} 을 못 잡았다`)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // 후보 EH — 두 번째 눌림목 ①(신고가 뒤 재눌림)·②(두 다리 눌림) · docs/WORK-2026-11-18-eh-second-pullback-spec.md
+  const EH_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EG_ROOT
+const m = await import(process.env.EG_VS)
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const bar = (c, o = c, v = 1000, lo = Math.min(o, c) * 0.995, hi = Math.max(o, c) * 1.005) => ({ open: o, high: hi, low: lo, close: c, volume: v })
+const sma20 = (arr, t) => arr.slice(t - 19, t + 1).reduce((s, x) => s + x.close, 0) / 20
+const last = (b) => b.length - 1
+const finishJ = (b, c, up, volLow = 500) => {
+  const cJ = c + up
+  const m20 = sma20([...b, bar(cJ)], b.length)
+  b.push({ open: cJ - 0.8, high: cJ + 0.2, low: m20 * 1.005, close: cJ, volume: 900 })
+  return b
+}
+// ① 상승 → (직전 눌림) → 신고가 → 첫 재눌림. deep = 재눌림이 J 전에 이미 20일선을 건드린다.
+const mkB1 = (firstDip = true, deep = false) => {
+  const b = []
+  let c = 100
+  for (let i = 0; i < 70; i++) b.push(bar((c += 1)))
+  for (let i = 0; i < 5; i++) { c -= firstDip ? 2.2 : 0.2; b.push(bar(c)) }
+  if (firstDip) { const t = last(b); b[t] = { ...b[t], low: sma20(b, t) } }
+  for (let i = 0; i < 18; i++) b.push(bar((c += 1.6)))
+  const step = deep ? 1.0 : 0.8
+  for (let i = 0; i < (deep ? 4 : 2); i++) { c -= step; b.push(bar(c, c + 0.3, 1000)) }
+  for (let i = 0; i < 3; i++) { c -= step; b.push(bar(c, c + 0.3, 500)) }
+  return finishJ(b, c, 1.2)
+}
+// ② 상승 → 고점 → 첫 다리 → 반등(고점 미달) → 두 번째 다리 → 지지
+const mkB2 = () => {
+  const b = []
+  let c = 100
+  for (let i = 0; i < 90; i++) b.push(bar((c += 1)))
+  for (let i = 0; i < 4; i++) { c -= 1.2; b.push(bar(c, c + 0.5, 1000)) }
+  for (let i = 0; i < 3; i++) { c += 1.4; b.push(bar(c, c - 0.5, 1000)) }
+  for (let i = 0; i < 3; i++) { c -= 1.4; b.push(bar(c, c + 0.5, 500)) }
+  return finishJ(b, c, 2.0)
+}
+const sig = (v, b) => m.pullbackSignalAt(v, b, last(b))
+// ⓐ ①
+const p1 = mkB1()
+assert.ok(sig('B', p1) && m.secondPullbackAfterHigh(p1, last(p1)) && sig('B1', p1), 'ⓐ ① 통과 픽스처가 B1 신호 0')
+const noDip = mkB1(false)
+assert.ok(sig('B', noDip) && !sig('B1', noDip), 'ⓐ 직전 눌림 없는 모양이 B1 신호(또는 B 대조군이 죽었다)')
+const deep = mkB1(true, true)
+assert.ok(sig('B', deep) && !sig('B1', deep), 'ⓐ 신고가 뒤 이미 눌린 모양이 B1 신호(또는 B 대조군이 죽었다)')
+// ⓑ ②
+const p2 = mkB2()
+assert.ok(sig('B', p2) && m.twoLeggedPullback(p2, last(p2)) && sig('B2', p2), 'ⓑ ② 통과 픽스처가 B2 신호 0')
+assert.ok(sig('B', p1) && !sig('B2', p1), 'ⓑ 한 다리 눌림(① 픽스처)이 B2 신호')
+// ⓒ 하위 집합 — B 가 거짓이면 B1·B2 도 거짓(거래량 감소를 깨 B 를 거짓으로)
+const p2loud = p2.map((x, i) => (i >= last(p2) - 3 && i < last(p2) ? { ...x, volume: 5000 } : x))
+assert.ok(!sig('B', p2loud) && !sig('B2', p2loud), 'ⓒ B 거짓인데 B2 참(하위 집합 위반)')
+const p1loud = p1.map((x, i) => (i >= last(p1) - 3 && i < last(p1) ? { ...x, volume: 5000 } : x))
+assert.ok(!sig('B', p1loud) && !sig('B1', p1loud), 'ⓒ B 거짓인데 B1 참(하위 집합 위반)')
+// ⓓ 미래 0
+for (const [v, b] of [['B1', p1], ['B2', p2]]) {
+  const before = JSON.stringify(sig(v, b))
+  const fut = [...b, { open: 1, high: 1, low: 0.5, close: 0.6, volume: 99999 }, { open: 1, high: 1, low: 0.5, close: 0.6, volume: 99999 }]
+  assert.equal(JSON.stringify(m.pullbackSignalAt(v, fut, last(b))), before, 'ⓓ ' + v + ' — J 뒤 봉이 J 신호를 바꿨다')
+}
+// ⓔ 등록 — 하락장 전용 · 매핑 무접촉
+for (const kind of ['pb-b1', 'pb-b2']) {
+  const S = { settings: { ...structuredClone(SETTINGS), downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES) }
+  const { strategyRules } = await import(R + '/engine/strategyRules.mjs')
+  for (const k of Object.keys(strategyRules)) if (k.startsWith('virtual-swing-')) delete strategyRules[k]
+  const V = m.applySwing(S, kind)
+  assert.deepEqual([V.skey, V.settings.downtrend_strategy_keys, V.strategies[V.skey].allowed_regimes], ['virtual-swing-' + kind, ['virtual-swing-' + kind], ['DOWNTREND']])
+  for (const k of ['uptrend_strategy_keys', 'sideways_strategy_keys', 'correction_strategy_keys']) assert.deepEqual(V.settings[k], S.settings[k], 'ⓔ 매핑 ' + k + ' 를 건드렸다')
+}
+`
+  const ehChild = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', EH_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EG_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env }, timeout: 120_000 })
+
+  check('G-EH1 ★★ 두 번째 눌림목 ①·② — 통과 픽스처 · B 참 ∧ 두 번째 거짓 대조군(직전 눌림 없음 · 신고가 뒤 이미 눌림 · 한 다리) · B1·B2 ⊂ B · 미래 0 · 하락장 전용 등록 · 역주입(대조군 먼저)', () => {
+    const ok = ehChild({ EG_VS: egUrl(...EG_VS_REL) })
+    assert.equal(ok.status, 0, `G-EH1 자식 실패:\n${ok.stderr.slice(-2000)}`)
+    const dir = mkdtempSync(join(tmpdir(), 'eh-gate-'))
+    try {
+      const sub = (n) => {
+        const d = join(dir, n)
+        mkdirSync(d)
+        return d
+      }
+      const ctl = ehChild({ EG_VS: egMutant(sub('ctl'), EG_VS_REL, 'export function twoLeggedPullback(', 'export function twoLeggedPullback(') })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
+      const muts = [
+        ['① 두 번째 조건 제거(B 와 같아짐)', "    return (variant === 'B1' ? secondPullbackAfterHigh(bars, j) : twoLeggedPullback(bars, j)) ? base : null\n", '    return base\n'],
+        ['② ① 의 신고가 뒤 터치 없음 검사 제거', '    if (x) return false // 신고가 뒤에 이미 눌렸다 — J 는 첫 재눌림이 아니다\n', ''],
+        ['③ ② 의 전 고점 미달 반전', '&& c(b) < c(H) &&', '&& c(b) >= c(H) &&'],
+      ]
+      for (const [i, [label, from, to]] of muts.entries()) {
+        assert.notEqual(ehChild({ EG_VS: egMutant(sub(`m${i}`), EG_VS_REL, from, to) }).status, 0, `역주입 ${label} 을 못 잡았다`)
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })
