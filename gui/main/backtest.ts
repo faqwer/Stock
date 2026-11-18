@@ -458,10 +458,9 @@ export function validateRunInput(i: unknown): string | null {
     if (!Array.isArray(v) || v.some((k) => typeof k !== 'string')) return `매핑 형식 오류 (${c})`
   }
   if (Object.keys(m).some((k) => !(MAP_CELLS as readonly string[]).includes(k))) return '매핑에 알 수 없는 칸'
-  // 후보 EF 후속 — 규칙 선택(부재 = DN-3 규칙 · 'ef' = EF 규칙 → 러너 `--core-mode v2`). 러너는 하락장 매핑 [] 에서만 그 모드를 받는다.
+  // 후보 EF 후속 — 규칙 선택(부재 = 하락장엔 재조정 미룸 · 'ef' = 매월 재조정(국면 무관) → 러너 `--core-mode v2` · 하락장 칸과 무관).
   const rules = (o as { rules?: unknown }).rules
   if (rules !== undefined && rules !== 'ef') return `규칙은 'ef' 만 (받은 값 ${String(rules)})`
-  if (rules === 'ef' && (m.downtrend_strategy_keys as unknown[]).length !== 0) return '매월 재조정(국면 무관) 은 하락장 칸이 비어 있을 때만 잴 수 있다(백테스트 계산기가 하락장 전략과 함께 재지 못한다)'
   return null
 }
 
