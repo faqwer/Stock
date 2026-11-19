@@ -61,8 +61,11 @@ const LOAD_FROM = '20220801' // R1-2 원천 시작(지표 251봉 · L1 316일 �
 const EVAL_FROM = '20240102' // Q13
 const COST = 0.0025
 // R13 — 사본 원천의 작성 시점 sha256. 다르면 stderr 경고 1줄 + driftWarning(분석은 진행).
-const DRIFT_ROLLOVER = '4832af0fccd9dd9cde291da7d0786e0c760c64eb4dbd70cb5527307aeb80c93b' // scripts/rollover-lines.mjs `function rollover(` 본문
-const DRIFT_CORE_BLOCK = '733d7c23aa6e13977dc15f86e47ea8d798db04c42042cc23bf959fba1fc4c572' // scripts/build-plan.mjs `// 7-C)` ~ `// 7-D)`
+// 2026-11-19 재기준 — 작성 시점(11-11 `1b849ec`) 이후 원천 변경을 대조했다: rollover 는 EI 분기 추가뿐(EI 포지션 전용 · 시뮬레이터는 EI 를 `pb-b1c` 흐름으로 따로 구현) ·
+//   7-C 는 EF 국면 무관 재조정(시뮬레이터 = `--core-mode v2` 의 coreRegimeFree) + EI 의 coreOnly 날 L1·EI 입력 생략·EI 입력 추가(별도 흐름). 사본 3곳의 동작 변경 불요 →
+//   F 단독 parity(2026-11-13 runs 12/12 동일 · company_pc 2026-11-19)로 확인 뒤 지문만 갱신. 다음에 원천이 바뀌면 다시 대조한다.
+const DRIFT_ROLLOVER = 'e0411d89f74d8923c45b363b33019e8c8352beec3dd5f3e5291fd7799b16977e' // scripts/rollover-lines.mjs `function rollover(` 본문
+const DRIFT_CORE_BLOCK = '823b3d8b4de8aef22aa3ad9f43395b9cdc0263c5547d25ab2584e60b66fb118a' // scripts/build-plan.mjs `// 7-C)` ~ `// 7-D)`
 const DRIFT_PLAN_DAY = 'f88fce8a12c91a1e1ca9c39e8bbeb215f207344c9991d78ef925106cca50a353' // scripts/analysis/l-plan-replay.mjs planDay `const planned = await fillSatellites(` ~ `return { planned, reasons, cap }`(셋째 사본 · 분석 코드)
 const OLD_SHIP_MAPPING = { uptrend_strategy_keys: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'], sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'], correction_strategy_keys: ['rsi2-pullback'] }
 
