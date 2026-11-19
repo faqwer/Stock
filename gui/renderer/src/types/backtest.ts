@@ -27,7 +27,10 @@ export interface BtOptions {
   candidates: Record<BtCell, BtCandidateKey[]>
   opsMapping: BtMapping | null
   defaults: { from: string; equity: number }
-  equities: number[]
+  /** 후보 EJ — 시작 자금 입력 범위(만원 · main 원천 · 최종 검증은 main). 옛 빌드 main 이면 없을 수 있다. */
+  equityMan?: { min: number; max: number }
+  /** 후보 EJ — 운영 자금 배분(월간 보유 비중 기본값) · null = 판독 실패·손상(입력칸 빈칸 + 실행 잠금). */
+  opsCapital?: { core_pct: number; satellite_pct: number; core_max_positions: number } | null
   krxKeySet: boolean
   daemonNotice: BtNotice | null
   /** 안내 문구 — main 이 원천(렌더러 사본 0). */
@@ -156,6 +159,8 @@ export interface BtListItem {
   row: BtRow
   /** 규칙 — 'v2' = EF 규칙 · null = DN-3 규칙 · 그 밖 = 실험(명령줄) */
   coreMode: string | null
+  /** 후보 EJ — 월간 보유 비중(요약 settings.values.core_pct) · null = 표기 없음(옛 요약). */
+  corePct?: number | null
 }
 export interface BtListResult {
   items: BtListItem[]
@@ -175,7 +180,7 @@ export interface BacktestWindowApi {
   status(): Promise<BtStatus>
   coverage(from: string, to: string): Promise<BtCoverageResult>
   /** `force:true` = LOW_MEMORY 확인 뒤 다시 부를 때만. */
-  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean; rules?: 'ef' }): Promise<BtRunResult>
+  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number }): Promise<BtRunResult>
   fillSource(from: string, to: string): Promise<BtFetchResult>
   cancel(): Promise<{ cancelled: boolean }>
   list(): Promise<BtListResult>

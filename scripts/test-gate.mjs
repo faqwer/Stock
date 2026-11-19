@@ -35346,7 +35346,7 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
     assert.ok(st.includes(',core_mode:summary->experiment->>coreMode&order='), '원격 목록이 규칙 별칭을 읽지 않는다')
     assert.ok(!/core_mode/.test(duBody(st, 'export function rowFromSummary(')), 'POST 행(rowFromSummary)에 core_mode 가 들어갔다 — 없는 컬럼이라 저장이 거부된다')
     const bt = duRead('gui', 'main', 'backtest.ts')
-    assert.ok(bt.includes("for (const { core_mode, ...r } of remote.rows) {"), '원격 목록 행에서 별칭을 떼어 내지 않는다(row 에 섞인다)')
+    assert.ok(bt.includes("for (const { core_mode, core_pct, ...r } of remote.rows) {"), '원격 목록 행에서 별칭을 떼어 내지 않는다(row 에 섞인다)')
     const view = duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
     assert.ok(view.includes("...(rules === 'ef' ? { rules: 'ef' as const } : {})") && view.includes('{rulesLabel(it.coreMode)}'), '탭이 규칙을 넘기지 않거나 목록에 규칙을 표시하지 않는다')
     // 사용자 판정(2026-11-17) — 규칙 표기는 차이가 보이는 이름(⛔ "운영·현행" 상대 이름 · ⛔ 후보 ID — 사용자가 모른다)
@@ -35451,7 +35451,8 @@ console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'
     assert.equal(cp({ settings: { downtrend_strategy_keys: ['downtrend-rs-breakout'] }, strategies: {} }, S), null)
     assert.match(cp({ settings: { downtrend_strategy_keys: ['rsi2-pullback'] }, strategies: {} }, S), /하락장 불가/)
     assert.match(cp({ settings: { uptrend_strategy_keys: ['downtrend-rs-breakout'] }, strategies: {} }, { ...S, 'downtrend-rs-breakout': { allowed_regimes: ['DOWNTREND', 'UPTREND'] } }), /국면 불가/)
-    assert.match(cp({ settings: { core_pct: 40 }, strategies: {} }, S), /알 수 없는 칸/)
+    assert.match(cp({ settings: { core_pct: 40 }, strategies: {} }, S), /^core_pct·satellite_pct: 0~100 정수 · 합 100/) // 후보 EJ — 비중 키는 받되 짝 없이는 거부
+    assert.match(cp({ settings: { max_daily_loss_pct: 40 }, strategies: {} }, S), /알 수 없는 칸/)
     assert.match(cp({ settings: {}, strategies: { 'rsi2-pullback': { active: true } } }, S), /허용 안 됨/)
     assert.match(cp({ settings: { sideways_strategy_keys: ['rsi2-pullback'] }, strategies: { 'rsi2-pullback': { position_size_pct: 20 } } }, S), /허용 안 됨/)
     const du = duBody(duRunSrc, 'async function duMain() {')
@@ -37675,7 +37676,7 @@ assert.deepEqual([n.mapping.downtrend_strategy_keys, n.extra], [['downtrend-rs-b
     assert.equal(g0.status, 0, `GUI 매핑 자식 실패:\n${g0.stderr.slice(-2000)}`)
     const bt = egRead('gui', 'main', 'backtest.ts')
     const rb = bt.slice(bt.indexOf('async function runBacktest('), bt.indexOf('\n}\n', bt.indexOf('async function runBacktest(')))
-    assert.ok(rb.includes('  const ei = eiRunOf(mapping)\n  const patch = patchFor(ei.mapping, optionsOf(roots).opsMapping)\n') && rb.includes('  args.push(...ei.extra)\n'), 'runBacktest 가 EI 뺀 매핑으로 패치를 만들지 않거나 pb-b1c 인자를 붙이지 않는다')
+    assert.ok(rb.includes('  const ei = eiRunOf(mapping)\n') && rb.includes('  const patch = patchFor(ei.mapping, ops.opsMapping, cap.patch)\n') && rb.includes('  args.push(...ei.extra)\n'), 'runBacktest 가 EI 뺀 매핑으로 패치를 만들지 않거나 pb-b1c 인자를 붙이지 않는다')
     assert.ok(!rb.includes('patchFor(mapping,'), 'runBacktest 가 원래 매핑(EI 포함)으로 패치를 만든다')
     assert.match(bt, /const BACKTEST_UNSUPPORTED_KEYS: readonly string\[\] = \[\]\n/, '백테스트 미지원 목록에 EI 가 남았다')
     assert.ok(egRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx').includes("s.experiment.virtualSwing === 'pb-b1c' ? ' · 하락장 신고가 뒤 재눌림 포함(일봉 근사)'"), '결과 요약에 EI 포함 표기가 없다')
@@ -38542,6 +38543,217 @@ if (calls !== 2 || !b.line.includes('KRX_API_KEY 미설정')) process.exit(6)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 EJ — 백테스트 탭 월간 보유 비중 입력 · 시작 자금 자유 입력 (G-EJ1 ~ G-EJ3 · 스펙 docs/WORK-2026-11-19-backtest-tab-capital-inputs.md §4)
+// 판정은 자식 exit code 로만 한다 — 역주입 = 같은 폴더의 변조 사본(상대 import 유지) → exit ≠ 0.
+// ---------------------------------------------------------------------------
+console.log('\n후보 EJ — 백테스트 탭 비중·자금 입력 (G-EJ1 ~ G-EJ3)')
+{
+  const ejBtJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtest.js')
+  const ejRunner = join(REPO_ROOT_PATH, 'scripts', 'analysis', 'ds-account-run.mjs')
+  const ejRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8')
+  const ejBody = (src, head) => {
+    const i = src.indexOf(head)
+    return i < 0 ? '' : src.slice(i, src.indexOf('\n}\n', i))
+  }
+  /** 변조 사본을 원본 옆에 쓰고 fn(사본 경로) — 끝나면 지운다. 치환이 안 먹으면 역주입 자체가 무효라 던진다. */
+  const ejInject = (file, pairs, fn) => {
+    let src = readFileSync(file, 'utf8')
+    for (const [a, b] of pairs) {
+      assert.ok(src.includes(a), `역주입 대상 문자열 없음: ${a}`)
+      src = src.replace(a, b)
+    }
+    const copy = file.replace(/(\.m?js)$/, `.ej-inject-${process.pid}$1`)
+    writeFileSync(copy, src)
+    try {
+      return fn(copy)
+    } finally {
+      rmSync(copy, { force: true })
+    }
+  }
+
+  const EJ_GUI_CHILD = String.raw`
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+const bt = require(process.env.EJ_BT)
+const EI = 'downtrend-second-pullback'
+const map = (up = ['a'], dt = []) => ({ uptrend_strategy_keys: up, sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: dt })
+const inp = (equity, o = {}) => ({ mapping: map(), from: '2024-01-02', to: '2024-12-30', equity, ...o })
+// ── 자금(원) — 100만~100억 · 만원 배수 · 정수 · clamp 없음
+assert.deepEqual(bt.EQUITY_MAN, { min: 100, max: 1000000, default: 1000 })
+for (const ok of [1000000, 10000000, 25000000, 100000000, 150000000, 10000000000]) assert.equal(bt.validateRunInput(inp(ok)), null, 'equity 허용값 거부 ' + ok)
+for (const bad of [990000, 10000010000, 10005000, 10000000.5, '10000000', null, undefined, NaN, -10000000, 0]) assert.match(bt.validateRunInput(inp(bad)) ?? '', /시작 자금은 100~1,000,000만원 정수/, 'equity 범위 밖 통과 ' + String(bad))
+// ── 비중 입력 형식
+for (const bad of [10.5, '10', null]) assert.match(bt.validateRunInput(inp(10000000, { corePct: bad })) ?? '', /월간 보유 비중은 정수/, 'corePct 형식 오류 통과 ' + String(bad))
+assert.equal(bt.validateRunInput(inp(10000000, { corePct: 25 })), null)
+// ── 운영 자금 배분 판독(손상 = null · 미설정 0/0 은 그대로)
+const ops = { core_pct: 10, satellite_pct: 90, core_max_positions: 30 }
+assert.deepEqual(bt.opsCapitalOf({ ...ops, other: 1 }), ops)
+assert.deepEqual(bt.opsCapitalOf({ core_pct: 0, satellite_pct: 0, core_max_positions: 30 }), { core_pct: 0, satellite_pct: 0, core_max_positions: 30 })
+for (const bad of [null, {}, { ...ops, satellite_pct: 80 }, { ...ops, core_pct: '10' }, { core_pct: 10, satellite_pct: 90 }, { core_pct: 10.5, satellite_pct: 89.5, core_max_positions: 30 }]) assert.equal(bt.opsCapitalOf(bad), null, '손상 운영 비중을 받았다 ' + JSON.stringify(bad))
+// ── 입력 → 패치(운영과 같음 = null · 다름 = core/satellite · 잘못된 값 = 거부 · 운영 판독 실패 = 거부)
+const C = bt.capitalPatchOf
+assert.deepEqual(C(undefined, ops), { ok: true, patch: null })
+assert.deepEqual(C(10, ops), { ok: true, patch: null }, '운영값과 같은데 패치가 생겼다')
+assert.deepEqual(C(25, ops), { ok: true, patch: { core_pct: 25, satellite_pct: 75 } })
+assert.deepEqual(C(0, ops), { ok: true, patch: { core_pct: 0, satellite_pct: 100 } })
+assert.deepEqual(C(100, ops), { ok: true, patch: { core_pct: 100, satellite_pct: 0 } })
+assert.deepEqual(C(0, { core_pct: 0, satellite_pct: 0, core_max_positions: 30 }), { ok: true, patch: null }, '미설정 운영 + 0 입력에 패치')
+for (const bad of [101, -1, 10.5, '25', null]) assert.equal(C(bad, ops).ok, false, '잘못된 비중 통과 ' + String(bad))
+for (const v of [10, 25]) assert.equal(C(v, null).ok, false, '운영 판독 실패인데 비중 지정 실행을 받았다 ' + v)
+// ── 패치 병합 — 매핑만(옛 출력 비트 동일) · 비중만 · 둘 다 · EI(하락장 칸) + 비중
+assert.equal(bt.patchFor(map(), map(), null), null)
+assert.equal(bt.patchFor(map(['b']), map(), null), JSON.stringify({ settings: map(['b']), strategies: { b: { active: true } } }), '매핑 패치 출력이 바뀌었다')
+assert.deepEqual(JSON.parse(bt.patchFor(map(), map(), { core_pct: 25, satellite_pct: 75 })), { settings: { core_pct: 25, satellite_pct: 75 }, strategies: {} })
+assert.deepEqual(JSON.parse(bt.patchFor(map(['b']), map(), { core_pct: 25, satellite_pct: 75 })), { settings: { ...map(['b']), core_pct: 25, satellite_pct: 75 }, strategies: { b: { active: true } } })
+const e = bt.eiRunOf(map(['a'], [EI]))
+const pe = JSON.parse(bt.patchFor(e.mapping, map(['a'], ['downtrend-rs-breakout']), C(25, ops).patch))
+assert.deepEqual(pe.settings, { ...map(['a'], []), core_pct: 25, satellite_pct: 75 }, 'EI + 비중 병합 오류 ' + JSON.stringify(pe))
+assert.ok(!JSON.stringify(pe).includes(EI), 'EI 키가 패치에 남았다')
+assert.deepEqual(JSON.parse(bt.patchFor(e.mapping, map(['a'], []), C(25, ops).patch)), { settings: { core_pct: 25, satellite_pct: 75 }, strategies: {} }, 'EI 뺀 매핑 = 운영 매핑일 때 비중만 남지 않는다')
+// ── runBacktest 배선(스텁 러너가 argv 를 남긴다) · 운영 settings 쓰기 0
+;(async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-ej-repo-'))
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-ej-data-'))
+  bt.__test.deps.freemem = () => 64 * 1024 ** 3
+  bt.__test.deps.totalmem = () => 64 * 1024 ** 3
+  try {
+    fs.mkdirSync(path.join(repo, 'scripts', 'analysis'), { recursive: true })
+    fs.writeFileSync(path.join(repo, 'scripts', 'analysis', 'ds-account-run.mjs'), "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.env.STOCK_ROOT + '/argv.json', JSON.stringify(process.argv.slice(2)))\nconsole.log('BT_FAILED ERROR 스텁')\nprocess.exit(2)\n")
+    fs.mkdirSync(path.join(data, 'state'))
+    const sf = path.join(data, 'state', 'settings.json')
+    const opsText = JSON.stringify({ settings: { ...map(['a'], ['downtrend-rs-breakout']), ...ops } })
+    fs.writeFileSync(sf, opsText)
+    const argvF = path.join(data, 'argv.json')
+    const go = async (o) => {
+      fs.rmSync(argvF, { force: true })
+      const r = await bt.__test.runBacktest({ repo, data }, { mapping: map(['a'], ['downtrend-rs-breakout']), from: '2024-01-02', to: '2024-12-30', equity: 25000000, ...o })
+      return { r, a: fs.existsSync(argvF) ? JSON.parse(fs.readFileSync(argvF, 'utf8')) : null }
+    }
+    let x = await go({ corePct: 10 })
+    assert.ok(x.a, '러너가 돌지 않았다 ' + JSON.stringify(x.r))
+    assert.equal(x.a[x.a.indexOf('--equity') + 1], '25000000', '--equity 가 입력 원 그대로가 아니다')
+    assert.ok(!x.a.includes('--settings-patch'), '운영과 같은 비중·매핑인데 패치가 실렸다')
+    x = await go({})
+    assert.ok(x.a && !x.a.includes('--settings-patch'), 'corePct 부재(옛 호출)에 패치가 실렸다')
+    x = await go({ corePct: 25, mapping: map(['a'], [EI]) })
+    const p = JSON.parse(x.a[x.a.indexOf('--settings-patch') + 1])
+    assert.deepEqual(p.settings, { ...map(['a'], []), core_pct: 25, satellite_pct: 75 }, '하락장 EI + 비중 동시 패치 ' + JSON.stringify(p))
+    assert.ok(x.a.includes('pb-b1c'), 'EI 인자가 빠졌다')
+    x = await go({ corePct: 101 })
+    assert.equal(x.r.code, 'BAD_INPUT'); assert.equal(x.a, null, '잘못된 비중으로 러너가 돌았다')
+    x = await go({ equity: 990000 })
+    assert.equal(x.r.code, 'BAD_INPUT'); assert.equal(x.a, null, '범위 밖 자금으로 러너가 돌았다')
+    assert.equal(fs.readFileSync(sf, 'utf8'), opsText, '운영 settings 가 바뀌었다')
+    fs.writeFileSync(sf, JSON.stringify({ settings: { ...map(['a'], ['downtrend-rs-breakout']), ...ops, satellite_pct: 80 } }))
+    x = await go({ corePct: 10 })
+    assert.equal(x.r.code, 'BAD_INPUT', '운영 비중 손상인데 비중 지정 실행을 받았다'); assert.equal(x.a, null)
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true })
+    fs.rmSync(data, { recursive: true, force: true })
+  }
+})().catch((err) => { console.error(err); process.exit(1) })
+`
+  const ejGui = (btPath) => spawnSync(process.execPath, ['-e', EJ_GUI_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EJ_BT: btPath }, timeout: 120_000 })
+
+  check('G-EJ1 ★ 월간 보유 비중 — 운영값 = 패치 없음 · 다른 값 = core/satellite 패치 · 잘못된 값·운영 판독 실패 = 거부 · 하락장 EI + 비중 한 패치 병합 · 자금 경계 · 운영 settings 쓰기 0 (역주입: 같음 판정 제거 · 매핑 있을 때 비중 누락 · 자금 하한 0)', () => {
+    assert.ok(existsSync(ejBtJs), 'gui/dist/main/backtest.js 없음 — npm --prefix gui run build:main')
+    const ok = ejGui(ejBtJs)
+    assert.equal(ok.status, 0, `G-EJ1 자식 실패:\n${ok.stdout.slice(-1500)}${ok.stderr.slice(-2500)}`)
+    // 소스 — 검증은 validateCapital 1벌(산식 사본 0)
+    const bt = ejRead('gui', 'main', 'backtest.ts')
+    assert.ok(ejBody(bt, 'export function capitalPatchOf(').includes('validateCapital({'), 'capitalPatchOf 가 validateCapital 을 거치지 않는다')
+    assert.ok(ejBody(bt, 'export function opsCapitalOf(').includes('validateCapital({'), 'opsCapitalOf 가 validateCapital 을 거치지 않는다')
+    assert.ok(!/CORE_WEIGHT_CAP|MAX_POSITION_SIZE_PCT/.test(bt), 'backtest.ts 에 비중 상한 산식 사본')
+    // 역주입(대조군 먼저 = 위 ok) — 셋 다 자식이 exit ≠ 0
+    // 컴파일본(JS · tsc 출력)의 자리를 바꾼다 — 치환 대상이 없으면 ejInject 가 던진다(죽은 역주입 방지)
+    const inj = [
+      ['같음 판정 제거', [['patch: v.value.core_pct === ops.core_pct ? null : {', 'patch: false ? null : {']]],
+      ['매핑 있을 때 비중 누락', [['Object.assign(settings, capital);', 'if (same) Object.assign(settings, capital);']]],
+      ['자금 하한 0', [['v >= exports.EQUITY_MAN.min * 10_000', 'v >= 0']]],
+    ]
+    for (const [name, pairs] of inj) {
+      const r = ejInject(ejBtJs, pairs, (copy) => ejGui(copy))
+      assert.notEqual(r.status, 0, `역주입(${name})을 G-EJ1 이 잡지 못했다`)
+    }
+  })
+
+  const EJ_RUNNER_CHILD = String.raw`
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const file = process.env.EJ_RUNNER
+const r = await import(pathToFileURL(file).href)
+// ── 시작 자금(원) 값
+for (const ok of [1000000, 10000000, 25000000, 100000000, 10000000000]) assert.equal(r.isStartEquity(ok), true, '허용값 거부 ' + ok)
+for (const bad of [990000, 10000010000, 10005000, 10000000.5, '10000000', NaN, 0, -10000000]) assert.equal(r.isStartEquity(bad), false, '범위 밖 통과 ' + String(bad))
+// ── 패치 사전 검사 — 비중 키(짝 · 0~100 정수 · 합 100)
+const S = { 'rsi2-pullback': { allowed_regimes: ['SIDEWAYS', 'CORRECTION'] } }
+assert.equal(r.checkPatch({ settings: { core_pct: 25, satellite_pct: 75 }, strategies: {} }, S), null)
+assert.equal(r.checkPatch({ settings: { sideways_strategy_keys: ['rsi2-pullback'], core_pct: 25, satellite_pct: 75 }, strategies: { 'rsi2-pullback': { active: true } } }, S), null)
+for (const bad of [{ core_pct: 25 }, { satellite_pct: 75 }, { core_pct: 25, satellite_pct: 70 }, { core_pct: 25.5, satellite_pct: 74.5 }, { core_pct: '25', satellite_pct: 75 }, { core_pct: 101, satellite_pct: -1 }]) assert.ok(r.checkPatch({ settings: bad, strategies: {} }, S), '잘못된 비중 패치 통과 ' + JSON.stringify(bad))
+// ── CLI 경계 — 거부 = BAD_EQUITY exit 2 · 허용 = 자금 검사를 지나 결측 판정(BT_MISSING exit 3)
+const dir = mkdtempSync(join(tmpdir(), 'gate-ej-bt-'))
+try {
+  const raw = join(dir, 'raw'), ext = join(dir, 'raw-ext')
+  mkdirSync(raw); mkdirSync(ext)
+  for (const s of ['KOSPI', 'KOSDAQ', 'IDX_KOSPI', 'IDX_KOSDAQ']) writeFileSync(join(raw, s + '-20220801.json'), s.startsWith('IDX') ? '{"close":1}' : JSON.stringify([['005930', 'x', 1, 1, 1, 1, 1, 1]]))
+  for (const s of ['KOSPI', 'KOSDAQ']) writeFileSync(join(ext, s + '-20220801.json'), JSON.stringify([['005930', 'x', 1, 1, 1, 1, 1, 1]]))
+  const root = mkdtempSync(join(tmpdir(), 'gate-ej-root-'))
+  const cli = (eq) => {
+    const p = spawnSync(process.execPath, [file, '--seed', '--single', '--equity', eq, '--from', '2024-01-02', '--to', '2024-03-29'], { encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', BACKTEST_DATA_DIR: dir, STOCK_ROOT: root }, timeout: 120000 })
+    return { status: p.status, marker: p.stdout.split('\n').filter((l) => l.startsWith('BT_')).at(-1) ?? '' }
+  }
+  for (const eq of ['990000', '10000010000', '10005000', 'abc']) {
+    const x = cli(eq)
+    assert.equal(x.status, 2, 'BAD_EQUITY exit 아님 ' + eq + ' ' + x.marker)
+    assert.match(x.marker, /^BT_FAILED BAD_EQUITY /, eq)
+  }
+  for (const eq of ['1000000', '25000000', '10000000000']) {
+    const x = cli(eq)
+    assert.equal(x.status, 3, '허용 자금이 결측 판정까지 가지 않았다 ' + eq + ' ' + x.marker)
+  }
+  rmSync(root, { recursive: true, force: true })
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}
+`
+  const ejRun = (file) => spawnSync(process.execPath, ['--input-type=module', '-e', EJ_RUNNER_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EJ_RUNNER: file }, timeout: 300_000 })
+
+  check('G-EJ2 ★ 러너 — BAD_EQUITY = 정수·만원 배수·100만~100억(CLI 경계 99만·100만·100억·100억1만·문자) · checkPatch 가 비중 키(짝·0~100 정수·합 100)를 받는다 · GUI 범위와 같다 (역주입: 하한 0 · 합 100 검사 제거)', () => {
+    const ok = ejRun(ejRunner)
+    assert.equal(ok.status, 0, `G-EJ2 자식 실패:\n${ok.stdout.slice(-1500)}${ok.stderr.slice(-2500)}`)
+    const src = ejRead('scripts', 'analysis', 'ds-account-run.mjs')
+    assert.ok(/if \(!isStartEquity\(startEquity\)\) fail\('BAD_EQUITY'/.test(src), 'BAD_EQUITY 가 isStartEquity 를 거치지 않는다')
+    for (const [name, pairs] of [
+      ['하한 0', [['v >= 1_000_000 && v <= 10_000_000_000', 'v >= 0 && v <= 10_000_000_000']]],
+      ['합 100 검사 제거', [['|| ps.core_pct + ps.satellite_pct !== 100) return', ') return']]],
+    ]) {
+      const r = ejInject(ejRunner, pairs, (copy) => ejRun(copy))
+      assert.notEqual(r.status, 0, `역주입(${name})을 G-EJ2 가 잡지 못했다`)
+    }
+  })
+
+  check('G-EJ3 탭 — 자금 입력(만원 × 10,000 · 세그먼트 제거) · 비중 입력(main validateCapital IPC · 기본 = 운영 core_pct · 부재 = 빈칸 + 잠금) · EF 안내 1줄 · 목록·상세 비중 표기', () => {
+    const v = ejRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
+    assert.ok(v.includes('equity: (equityMan as number) * 10_000'), '러너 자금이 입력(만원) × 10,000 이 아니다')
+    assert.ok(!/opts\?\.equities|setEquity\(e\)/.test(v), '1,000만·1억 세그먼트가 남았다')
+    assert.ok(v.includes('window.strategies.validateCapital({ core_pct: coreN, satellite_pct: 100 - coreN, core_max_positions: opsCap.core_max_positions })'), '비중 검증이 main validateCapital(IPC)이 아니다')
+    assert.ok(v.includes("setCoreText(o.opsCapital ? String(o.opsCapital.core_pct) : '')"), '비중 기본값이 운영 core_pct 가 아니거나 부재를 상수로 메운다')
+    assert.ok(/const canRun = [^\n]*&& equityOk && capOk\n/.test(v), '자금·비중이 실행 잠금에 들어가지 않았다')
+    assert.ok(v.includes('월간 보유 비중 10% 초과는 매월 재조정 규칙이 검증되지 않은 구간입니다(백테스트로 확인하는 용도).'), 'EF 안내 문구가 없다')
+    assert.ok(v.includes('월간 보유 {it.corePct}%') && v.includes('월간 보유 비중 {values && asNum(values.core_pct)'), '목록·상세에 비중 표기가 없다')
+    const st = ejRead('gui', 'main', 'backtestStore.ts')
+    assert.ok(st.includes(',core_pct:summary->settings->values->core_pct,core_mode:'), '원격 목록이 비중 별칭을 읽지 않는다')
+    assert.ok(!/core_pct/.test(ejBody(st, 'export function rowFromSummary(')), 'POST 행에 core_pct 가 들어갔다 — 없는 컬럼')
   })
 }
 

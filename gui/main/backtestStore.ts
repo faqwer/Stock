@@ -157,7 +157,7 @@ export async function postRow(dataRoot: string, row: BacktestRow): Promise<Store
 }
 
 /** 원격 목록 행 — 스칼라 + 규칙 별칭(`core_mode` · 없으면 null = 현행 규칙). */
-export type RemoteListRow = BacktestRow & { core_mode?: string | null }
+export type RemoteListRow = BacktestRow & { core_mode?: string | null; core_pct?: unknown }
 
 /** 요약의 규칙 표식(`experiment.coreMode`) — 없으면 null(현행 규칙). 로컬 목록이 원격 별칭과 같은 값을 낸다. */
 export function coreModeOf(summary: unknown): string | null {
@@ -165,11 +165,18 @@ export function coreModeOf(summary: unknown): string | null {
   return e && typeof e.coreMode === 'string' ? e.coreMode : null
 }
 
+/** 후보 EJ — 요약의 월간 보유 비중(`settings.values.core_pct` · 러너가 실제로 쓴 값) — 0~100 정수가 아니면 null(옛 요약·손상 = 표기 없음). 원격 별칭도 이 함수로 거른다. */
+export function corePctOf(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100 ? v : null
+}
+export const corePctOfSummary = (summary: unknown): number | null =>
+  corePctOf(isObj(summary) && isObj(summary.settings) && isObj(summary.settings.values) ? summary.settings.values.core_pct : null)
+
 /** R8-4 — 원격 목록(스칼라만 · 최신순 500). 실패는 분류해 돌려준다(던지지 않는다). */
 export async function listRemote(dataRoot: string): Promise<{ rows: RemoteListRow[] } | StoreResult> {
   if (!readConfig(dataRoot)) return { status: 'NOT_CONFIGURED', detail: NOT_CONFIGURED_TEXT }
   // 후보 EF 후속 — 규칙(`summary.experiment.coreMode`)은 컬럼이 아니라 JSON 경로 별칭으로 읽는다(스키마 변경 0 · ⛔ BacktestRow 에 넣지 마라 — POST 가 모르는 컬럼으로 거부된다)
-  const r = await selectRows<RemoteListRow>(dataRoot, TABLE, `select=${SCALAR_COLUMNS.join(',')},core_mode:summary->experiment->>coreMode&order=created_at.desc&limit=${LIST_LIMIT}`)
+  const r = await selectRows<RemoteListRow>(dataRoot, TABLE, `select=${SCALAR_COLUMNS.join(',')},core_pct:summary->settings->values->core_pct,core_mode:summary->experiment->>coreMode&order=created_at.desc&limit=${LIST_LIMIT}`)
   if (r.rows) return { rows: r.rows.filter((x) => isObj(x) && isRunId(x.run_id)) }
   const msg = r.error ?? ''
   const m = /^HTTP (\d+)/.exec(msg)

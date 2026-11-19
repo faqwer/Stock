@@ -38,7 +38,13 @@ const tone = (v: unknown): string => {
   const n = asNum(v)
   return n === null || n === 0 ? '' : n > 0 ? css.up : css.down // 한국 관례: 상승·이익 빨강 / 하락·손실 파랑
 }
-const equityLabel = (n: number): string => (n >= 100_000_000 ? `${n / 100_000_000}억` : `${n / 10_000}만`)
+/** 후보 EJ — 임의 금액(원) 표기: 1억 이상은 억(소수 4자리까지 · 1.5억 · 100억) · 그 아래는 만(2,500만). 목록·상세·확인줄 공통. */
+const equityLabel = (n: number): string => {
+  const f = (v: number) => v.toLocaleString('ko-KR', { maximumFractionDigits: 4 })
+  return n >= 100_000_000 ? `${f(n / 100_000_000)}억` : `${f(n / 10_000)}만`
+}
+/** 정수 입력 판독 — 숫자만(부호·소수·공백 섞임 = null). ⛔ clamp·반올림 금지(잠그고 문구만). */
+const intOf = (t: string): number | null => (/^\d+$/.test(t.trim()) ? Number(t.trim()) : null)
 /** 후보 EF 후속 — 결과의 규칙 표기(사용자 판정 2026-11-17 · 무엇이 다른지가 이름에 보이게). ⛔ "운영·현행·새" 같은 상대 이름 금지(운영이 바뀌면
  *  저장된 결과의 이름이 거짓이 된다) · ⛔ 후보 ID 금지(사용자가 모른다). null = 하락장엔 재조정 미룸 · 'v2' = 매월 재조정(국면 무관) · 그 밖 = 명령줄 실험. */
 const rulesLabel = (coreMode: string | null): string => (coreMode === null ? '하락장엔 재조정 미룸' : coreMode === 'v2' ? '매월 재조정(국면 무관)' : `실험 ${coreMode}`)
@@ -186,7 +192,12 @@ function BacktestPanel() {
   const [mapping, setMapping] = useState<BtMapping | null>(null)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
-  const [equity, setEquity] = useState(100_000_000)
+  /** 후보 EJ — 시작 자금 입력(만원 · 문자열 그대로 · 판독은 intOf). */
+  const [equityText, setEquityText] = useState('1000')
+  /** 후보 EJ — 월간 보유 비중 입력(%) · 기본 = 운영 core_pct · 판독 실패면 빈칸. */
+  const [coreText, setCoreText] = useState('')
+  /** main `validateCapital` 결과(어느 입력값에 대한 답인지 함께 — 늦게 온 답이 새 입력을 통과시키지 않게). */
+  const [capVerdict, setCapVerdict] = useState<{ core: number; ok: boolean; error: string | null } | null>(null)
   /** 후보 EF 후속 — 규칙 선택(current = 하락장엔 재조정 미룸 · ef = 매월 재조정(국면 무관) + 일일 손실 한도 2단). */
   const [rules, setRules] = useState<'current' | 'ef'>('current')
   const [cov, setCov] = useState<{ coverage: BtCoverage; estimate: BtEstimate } | null>(null)
@@ -215,7 +226,8 @@ function BacktestPanel() {
       if (!alive.current) return
       setOpts(o)
       setFrom(o.defaults?.from ?? '')
-      setEquity(o.defaults?.equity ?? 100_000_000)
+      if (typeof o.defaults?.equity === 'number') setEquityText(String(o.defaults.equity / 10_000))
+      setCoreText(o.opsCapital ? String(o.opsCapital.core_pct) : '')
       if (o.opsMapping) setMapping({ ...o.opsMapping })
     }).catch((e: unknown) => alive.current && setOptsErr(String((e as Error)?.message ?? e)))
   }, [api])
@@ -261,14 +273,40 @@ function BacktestPanel() {
   const missingTotal = cov ? cov.coverage.raw.count + cov.coverage.ext.count : null
   const rangeOk = !!from && !!to && from <= to
   const noOps = !!opts && opts.opsMapping === null
-  const canRun = !!opts && !!mapping && !noOps && rangeOk && !working
+  // 후보 EJ — 시작 자금(만원) · 범위 밖·소수·빈칸 = 잠금 + 문구(main validateRunInput 이 최종 검증)
+  const em = opts?.equityMan ?? null
+  const equityMan = intOf(equityText)
+  const equityOk = em !== null && equityMan !== null && equityMan >= em.min && equityMan <= em.max
+  const equityErr = !opts || equityOk ? null : em === null ? '시작 자금 범위를 main 에서 받지 못했다 — 앱을 다시 연다.' : `시작 자금은 ${em.min.toLocaleString('ko-KR')}~${em.max.toLocaleString('ko-KR')}만원 정수로 넣는다(지금 ${equityText.trim() || '빈칸'}).`
+  // 후보 EJ — 월간 보유 비중. 판정은 main `validateCapital`(IPC) 1벌 — ⛔ 렌더러에 산식 사본을 두지 않는다
+  const opsCap = opts?.opsCapital ?? null
+  const coreN = intOf(coreText)
+  useEffect(() => {
+    if (coreN === null || !opsCap) { setCapVerdict(null); return }
+    let off = false
+    window.strategies.validateCapital({ core_pct: coreN, satellite_pct: 100 - coreN, core_max_positions: opsCap.core_max_positions })
+      .then((v) => {
+        if (off) return
+        const r = v as { ok?: unknown; error?: unknown }
+        setCapVerdict({ core: coreN, ok: r?.ok === true, error: r?.ok === true ? null : typeof r?.error === 'string' ? r.error : '검증 응답 없음' })
+      })
+      .catch((e: unknown) => !off && setCapVerdict({ core: coreN, ok: false, error: String((e as Error)?.message ?? e) }))
+    return () => { off = true }
+  }, [coreN, opsCap])
+  const capOk = !!opsCap && coreN !== null && capVerdict?.core === coreN && capVerdict.ok
+  const capErr = !opts || capOk ? null
+    : !opsCap ? '운영 자금 배분(월간 보유 비중)을 읽지 못해 실행할 수 없다 — 전략 탭에서 자금 배분을 확인한다.'
+    : coreN === null ? `월간 보유 비중은 0~100 정수로 넣는다(지금 ${coreText.trim() || '빈칸'}).`
+    : capVerdict?.core === coreN && capVerdict.error ? capVerdict.error : null
+  const capSame = !!opsCap && coreN === opsCap.core_pct
+  const canRun = !!opts && !!mapping && !noOps && rangeOk && !working && equityOk && capOk
   const longRange = rangeOk && yearsBetween(from, to) > 5
 
   const run = async (force = false) => {
     if (!mapping || !canRun) return
     setPending('run'); setMsg(null); setLowMem(null)
     try {
-      const r = await api.run({ mapping, from, to, equity, ...(force ? { force: true } : {}), ...(rules === 'ef' ? { rules: 'ef' as const } : {}) })
+      const r = await api.run({ mapping, from, to, equity: (equityMan as number) * 10_000, corePct: coreN as number, ...(force ? { force: true } : {}), ...(rules === 'ef' ? { rules: 'ef' as const } : {}) })
       if (!r.ok && r.code === 'LOW_MEMORY') {
         // 차단이 아니라 확인 — 수치를 보이고 사용자가 고른다(§11 M-3)
         setLowMem({ message: r.message, memory: r.memory ?? null })
@@ -462,14 +500,19 @@ function BacktestPanel() {
               <label className={css.field}>종료일
                 <input type="date" value={to} disabled={working} onChange={(e) => setTo(e.target.value)} />
               </label>
-              <div className={css.field} role="radiogroup" aria-label="시작 자금">시작 자금
-                <span className={css.seg}>
-                  {(opts?.equities?.length ? opts.equities : [10_000_000, 100_000_000]).map((e) => (
-                    <button key={e} type="button" role="radio" aria-checked={equity === e} className={equity === e ? css.segOn : ''} disabled={working} onClick={() => setEquity(e)}>{equityLabel(e)}원</button>
-                  ))}
-                </span>
-              </div>
-              <p className={`${css.note} ${css.fieldNote}`}>시작 자금은 모의 계산용 가정값이다(실제 계좌와 무관).</p>
+              <label className={css.field}>시작 자금(만원)
+                <input type="text" inputMode="numeric" className={css.numInput} value={equityText} disabled={working} aria-invalid={!equityOk} onChange={(e) => setEquityText(e.target.value)} />
+              </label>
+              <p className={`${css.note} ${css.fieldNote}`}>시작 자금은 모의 계산용 가정값이다(실제 계좌와 무관){equityOk ? ` — ${equityLabel((equityMan as number) * 10_000)}원` : ''}.</p>
+              {equityErr && <p className={`${css.warnText} ${css.fieldNote}`}>{equityErr}</p>}
+              <label className={css.field}>월간 보유 비중(%)
+                <input type="text" inputMode="numeric" className={css.numInput} value={coreText} disabled={working || !opsCap} aria-invalid={!capOk} onChange={(e) => setCoreText(e.target.value)} />
+              </label>
+              <p className={`${css.note} ${css.fieldNote}`}>
+                단기 매매 몫 {coreN !== null && coreN >= 0 && coreN <= 100 ? `${100 - coreN}%` : NO_DATA} · {opsCap ? `운영 ${opsCap.core_pct}% — ${capSame ? '운영과 같음' : '가상'}` : '운영값 판독 실패'} · 월간 보유 종목 수는 운영값 그대로.
+              </p>
+              <p className={`${css.note} ${css.fieldNote}`}>월간 보유 비중 10% 초과는 매월 재조정 규칙이 검증되지 않은 구간입니다(백테스트로 확인하는 용도).</p>
+              {capErr && <p className={`${css.warnText} ${css.fieldNote}`}>{capErr}</p>}
               <div className={css.field} role="radiogroup" aria-label="규칙">규칙
                 <span className={css.seg}>
                   {(['current', 'ef'] as const).map((k) => (
@@ -491,7 +534,7 @@ function BacktestPanel() {
               <button type="button" className={`${css.primary} ${css.runBtn}`} disabled={!canRun} onClick={() => void run()}>{pending === 'run' ? '실행 중…' : '실행'}</button>
               <button type="button" disabled={!busy && !pending} onClick={() => { void api.cancel() }}>중단</button>
               <span className={css.runSummary}>
-                <span className={css.mono}>{from || NO_DATA} ~ {to || NO_DATA}</span> · 시작 자금 {equityLabel(equity)}원 · {rulesLabel(rules === 'ef' ? 'v2' : null)} · 보수·낙관 2회
+                <span className={css.mono}>{from || NO_DATA} ~ {to || NO_DATA}</span> · 시작 자금 {equityOk ? `${equityLabel((equityMan as number) * 10_000)}원` : NO_DATA} · 월간 보유 {coreN !== null ? `${coreN}%` : NO_DATA} · {rulesLabel(rules === 'ef' ? 'v2' : null)} · 보수·낙관 2회
               </span>
             </div>
             {busy && <p className={css.note}>{working && pending === null ? '다른 작업이 실행 중이다 — ' : ''}끝나거나 중단한 뒤 다시 누른다.</p>}
@@ -566,6 +609,7 @@ function BacktestPanel() {
                         <span className={css.combo}>{CELLS.map(({ cell, label }) => `${label[0]}:${(r.mapping?.[cell] ?? []).map(nameOf).join('+') || '없음'}`).join(' · ')}</span>
                         <span className={`${css.tag} ${r.virtual ? css.tagWarn : ''}`}>{r.virtual ? '가상' : '운영과 같음'}</span>
                         <span className={css.tag}>{rulesLabel(it.coreMode)}</span>
+                        {typeof it.corePct === 'number' && <span className={css.tag}>월간 보유 {it.corePct}%</span>}
                       </td>
                       <td className={css.num}><Cell v={r.cons_total} /></td>
                       <td className={css.num}><Cell v={r.cons_mdd} /></td>
@@ -692,7 +736,7 @@ function Detail({ id, sel, detail, nameOf }: { id: string; sel: { runId: string;
 
   return wrap(
     <>
-      <p className={css.note}>기간 {Array.isArray(s.period) ? `${String(s.period[0])} ~ ${String(s.period[1])}` : NO_DATA} · 시작 자금 {asNum(s.startEquity) !== null ? `${equityLabel(s.startEquity as number)}원(모의 가정)` : NO_DATA} · 설정 {st && st.virtual === true ? '가상(탭에서 고른 조합)' : '운영과 같음'} · 규칙 {rulesLabel(isObj(s.experiment) && typeof s.experiment.coreMode === 'string' ? s.experiment.coreMode : null)}{isObj(s.experiment) && s.experiment.virtualSwing === 'pb-b1c' ? ' · 하락장 신고가 뒤 재눌림 포함(일봉 근사)' : ''}{s.driftWarning === true ? ' · drift 경고' : ''}</p>
+      <p className={css.note}>기간 {Array.isArray(s.period) ? `${String(s.period[0])} ~ ${String(s.period[1])}` : NO_DATA} · 시작 자금 {asNum(s.startEquity) !== null ? `${equityLabel(s.startEquity as number)}원(모의 가정)` : NO_DATA} · 설정 {st && st.virtual === true ? '가상(탭에서 고른 조합)' : '운영과 같음'} · 월간 보유 비중 {values && asNum(values.core_pct) !== null ? `${values.core_pct as number}%` : NO_DATA} · 규칙 {rulesLabel(isObj(s.experiment) && typeof s.experiment.coreMode === 'string' ? s.experiment.coreMode : null)}{isObj(s.experiment) && s.experiment.virtualSwing === 'pb-b1c' ? ' · 하락장 신고가 뒤 재눌림 포함(일봉 근사)' : ''}{s.driftWarning === true ? ' · drift 경고' : ''}</p>
       {/* 실행 메모리 실측 — 요약의 runtime(러너가 끝에 1회 기록 · 옛 요약에는 없다). 필요 추정치를 맞추는 근거라 숨기지 않는다. */}
       <p className={css.note}>메모리 — 최대 사용 {rt && asNum(rt.peakRssMB) !== null ? gbOf(rt.peakRssMB as number) : NO_DATA} · 실행 상한 {rt && asNum(rt.limitMB) !== null ? gbOf(rt.limitMB as number) : NO_DATA} · 실행기 {rt && rt.runner === 'node' ? '일반 Node' : rt && rt.runner === 'electron' ? '내장 Node' : NO_DATA}</p>
       <div className={css.detailGrid}>
