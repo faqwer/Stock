@@ -72,7 +72,7 @@ export const COLLECT_KRX_RESERVE = 10 * 4 * 2
  * 후보 EJ — 시작 자금(탭 입력 단위 만원) 허용 범위. 러너 `ds-account-run.mjs::isStartEquity`(BAD_EQUITY)와 같은 범위(G-EJ2 가 경계를 둘 다 잰다).
  * ⛔ 범위 밖을 clamp 하지 마라 — 사용자가 넣지 않은 금액으로 결과가 쌓인다(거부만).
  */
-export const EQUITY_MAN = { min: 100, max: 1_000_000, default: 1_000 } as const
+export const EQUITY_MAN = { min: 10, max: 1_000_000, default: 1_000 } as const
 export const isEquityKRW = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v % 10_000 === 0 && v >= EQUITY_MAN.min * 10_000 && v <= EQUITY_MAN.max * 10_000
 export const DEFAULT_FROM = '2024-01-02'
