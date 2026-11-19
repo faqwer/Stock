@@ -8,7 +8,7 @@
  *     node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --parity P0,P1,P1b,P2  # ☁ parity · P3 는 🖧 mini_pc(업종 마스터 필요)
  *     ... --settings-patch '{"core_pct":40,"satellite_pct":60}'   # 가상(얕은 병합 · 출력 virtual:true) · {"settings":{…},"strategies":{"<키>":{…}}} 도 받는다
  *     ... --tag <이름> · --env-daily-loss <pct>(미지정 = MAX_DAILY_LOSS_PCT 환경변수 · 없으면 −5 · daemon.mjs 와 같은 판독)
- *     ... --single --equity 100000000 [--from YYYY-MM-DD] [--to YYYY-MM-DD]   # 후보 DU(GUI 탭) — 설정 1개 × 보수/낙관 · 요약 파일 + `BT_RESULT <run_id>`
+ *     ... --single --equity 100000000 [--from YYYY-MM-DD] [--to YYYY-MM-DD]   # 후보 DU(GUI 탭) — 설정 1개 × 보수/낙관 · 요약 파일 + `BT_RESULT <run_id>` · 자금 = 100만~100억 원 · 만원 배수(EJ)
  *     ... --coverage [--from …] [--to …]                                       # 후보 DU — 결측 판정만(`BT_COVERAGE <JSON>`)
  *   DU 모드(--single·--coverage)의 stdout 마지막 줄은 마커 하나: BT_RESULT · BT_MISSING(exit 3) · BT_FAILED <코드> <사유>(exit 2 · 내부 오류 exit 1) · BT_COVERAGE.
  *   ⛔ 인자 없는 실행·--parity 는 DU 이전과 출력이 같다(G-DU1) — 새 옵션은 DU 모드에서만 읽는다.
@@ -522,6 +522,10 @@ async function parityP3(sectors) {
 const MAP_CELLS = { uptrend_strategy_keys: 'UPTREND', sideways_strategy_keys: 'SIDEWAYS', correction_strategy_keys: 'CORRECTION', downtrend_strategy_keys: 'DOWNTREND' }
 const CORE_KEY = 'core-monthly-factor'
 
+/** 후보 EJ — 시작 자금(원). GUI `backtest.ts::isEquityKRW` 와 같은 범위(100만~100억 · 만원 단위) — ⛔ clamp 금지(거부만). */
+export const isStartEquity = (v) => Number.isInteger(v) && v % 10_000 === 0 && v >= 1_000_000 && v <= 10_000_000_000
+/** 후보 EJ — 자금 배분 키(월간 보유 비중) · 둘이 함께 · 0~100 정수 · 합 100. 종목당 상한 등 나머지는 GUI `validateCapital` 이 먼저 거른다. */
+const CAPITAL_KEYS = ['core_pct', 'satellite_pct']
 /**
  * R3-3 — 탭 패치 사전 검사. 통과 = null · 위반 = `<칸>:<키>` 사유 문자열.
  * ⛔ 경고 후 탈락으로 바꾸지 마라 — 데몬 `resolveActiveStrategies` 는 조용히 빼지만, 여기서 빼면 결과표에 사용자가 고르지 않은 조합이 적힌다.
@@ -529,7 +533,14 @@ const CORE_KEY = 'core-monthly-factor'
 export function checkPatch(patch, strategies) {
   if (!patch) return null
   const chosen = new Set()
-  for (const [cell, keys] of Object.entries(patch.settings ?? {})) {
+  const ps = patch.settings ?? {}
+  if (CAPITAL_KEYS.some((k) => Object.hasOwn(ps, k))) {
+    const pct = (v) => Number.isInteger(v) && v >= 0 && v <= 100
+    // 짝 없이 오면 빠진 쪽이 undefined 라 pct() 에서 거부된다(둘이 함께)
+    if (!pct(ps.core_pct) || !pct(ps.satellite_pct) || ps.core_pct + ps.satellite_pct !== 100) return `core_pct·satellite_pct: 0~100 정수 · 합 100 (받은 값 ${ps.core_pct}·${ps.satellite_pct})`
+  }
+  for (const [cell, keys] of Object.entries(ps)) {
+    if (CAPITAL_KEYS.includes(cell)) continue
     const regime = MAP_CELLS[cell]
     if (!regime) return `${cell}:알 수 없는 칸`
     if (!Array.isArray(keys) || keys.some((k) => typeof k !== 'string')) return `${cell}:배열 아님`
@@ -729,7 +740,7 @@ async function duMain() {
   const coreModeFeatures = coreMode === null ? null : { ...ALL_FEATURES, coreMetrics: true, coreRegimeFree: true, ...(coreMode === 'v1' ? {} : { splitDailyLoss: true, envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }), ...(coreMode === 'v3' ? { coreVolScale: true } : {}) }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
-  if (![10_000_000, 100_000_000].includes(startEquity)) fail('BAD_EQUITY', `시작 자금은 1,000만(10_000_000)·1억(100_000_000) 만(받은 값 ${opt('equity')})`)
+  if (!isStartEquity(startEquity)) fail('BAD_EQUITY', `시작 자금은 정수 원 · 10,000원 배수 · 1,000,000~10,000,000,000 (받은 값 ${opt('equity')})`)
   const loadFrom = loadFromOf(from)
   if (loadFrom < srcStart) {
     // 가능한 첫 시작 = 원천 시작(1일이 아니면 다음 달) + 17개월의 1일

@@ -119,8 +119,9 @@
 /* ---- 기간·자금 ---- */
 .fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6rem 1.1rem; padding-top: 0.75rem; border-top: 1px dashed var(--color-border); }
 .fieldNote { flex-basis: 100%; }
+.numInput { width: 8rem; text-align: right; }
 .field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.78rem; color: var(--color-text-muted); }
-.field input[type='date'] { font: inherit; font-family: var(--font-mono); color: var(--color-text-primary); background: var(--color-surface-raised); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); padding: 0.35rem 0.5rem; }
+.field input[type='date'], .field .numInput { font: inherit; font-family: var(--font-mono); color: var(--color-text-primary); background: var(--color-surface-raised); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); padding: 0.35rem 0.5rem; }
 .seg { display: inline-flex; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); overflow: hidden; }
 .panel .seg button { border: 0; border-radius: 0; background: var(--color-surface-raised); }
 .panel .seg button + button { border-left: 1px solid var(--color-border); }

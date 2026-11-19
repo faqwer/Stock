@@ -390,7 +390,7 @@ export interface BacktestApi {
   options(): Promise<unknown>
   status(): Promise<unknown>
   coverage(from: string, to: string): Promise<unknown>
-  run(input: { mapping: Record<string, string[]>; from: string; to: string; equity: number; force?: boolean; rules?: 'ef' }): Promise<unknown>
+  run(input: { mapping: Record<string, string[]>; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number }): Promise<unknown>
   /** [KRX 에서 받기] — 메서드 이름을 fetch 로 두지 않는다(후보 P 정적 검사가 gui/main 의 fetch 호출을 전부 Supabase REST 로 본다). */
   fillSource(from: string, to: string): Promise<unknown>
   cancel(): Promise<unknown>

@@ -31,6 +31,8 @@ import {
   readRemoteSummary,
   rowFromSummary,
   coreModeOf,
+  corePctOf,
+  corePctOfSummary,
   isRunId,
   type BacktestRow,
   type StoreResult,
@@ -42,7 +44,7 @@ import { run, tail } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
 import { isSet, valueOf } from './envFile'
-import { DOWNTREND_ELIGIBLE_KEYS, readSettings, readStrategies } from './strategyFile'
+import { DOWNTREND_ELIGIBLE_KEYS, readSettings, readStrategies, validateCapital } from './strategyFile'
 
 /** R6-4 — U-2(🖧 company_pc 소요) 측정 전 상한. 클라우드 10년 실행 57초 · 3년 13초(2026-11-12). */
 export const RUN_TIMEOUT_MS = 60 * 60_000
@@ -66,7 +68,13 @@ export const KRX_OPS_RESERVE_TOTAL = KRX_OPS_RESERVE.leaderL1 + KRX_OPS_RESERVE.
 /** 장후 수집기(GUI 가 띄운다) — 오늘 아직 안 돌았을 때만 예약. 돈 뒤에는 실제 건수가 장부에 있다(`fetchOne` 이 센다).
  *  최악 = 최근 10거래일 × 4서비스 × (1 + 재시도 1) — `collect-backtest-data.mjs` 의 KRX_DAYS·KRX_SVC·1회 재시도. */
 export const COLLECT_KRX_RESERVE = 10 * 4 * 2
-export const EQUITIES = [10_000_000, 100_000_000] as const
+/**
+ * 후보 EJ — 시작 자금(탭 입력 단위 만원) 허용 범위. 러너 `ds-account-run.mjs::isStartEquity`(BAD_EQUITY)와 같은 범위(G-EJ2 가 경계를 둘 다 잰다).
+ * ⛔ 범위 밖을 clamp 하지 마라 — 사용자가 넣지 않은 금액으로 결과가 쌓인다(거부만).
+ */
+export const EQUITY_MAN = { min: 100, max: 1_000_000, default: 1_000 } as const
+export const isEquityKRW = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v % 10_000 === 0 && v >= EQUITY_MAN.min * 10_000 && v <= EQUITY_MAN.max * 10_000
 export const DEFAULT_FROM = '2024-01-02'
 export const CORE_KEY = 'core-monthly-factor'
 const REGIME_OF_CELL: Record<(typeof MAP_CELLS)[number], string> = {
@@ -119,7 +127,10 @@ export interface OptionsResult {
   /** 운영 매핑(초기값 · R3-2). 판독 실패 = null(탭은 "설정 판독 실패" 를 보이고 실행을 막는다 — 러너도 거부한다). */
   opsMapping: MappingInput | null
   defaults: { from: string; equity: number }
-  equities: number[]
+  /** 후보 EJ — 시작 자금 입력 범위(만원) · 렌더러는 이 값으로 잠그고 main `validateRunInput` 이 최종 검증. */
+  equityMan: { min: number; max: number }
+  /** 후보 EJ — 운영 자금 배분(월간 보유 비중 입력의 기본값 · 판독 실패·손상 = null → 탭 잠금). */
+  opsCapital: OpsCapital | null
   krxKeySet: boolean
   daemonNotice: Notice | null
   /** 안내 문구(main 이 원천 · 렌더러는 사본을 두지 않는다). daemonNotice 가 null 이면 null. */
@@ -222,6 +233,8 @@ export interface ListItem {
   row: Omit<BacktestRow, 'summary'>
   /** 후보 EF 후속 — 규칙(`--core-mode` 값 · `v2` = EF 규칙) · null = DN-3 규칙. */
   coreMode: string | null
+  /** 후보 EJ — 월간 보유 비중(요약 `settings.values.core_pct`) · 없음 = null. */
+  corePct: number | null
 }
 export interface ListResult {
   items: ListItem[]
@@ -450,7 +463,9 @@ export function validateRunInput(i: unknown): string | null {
   if (!o || typeof o !== 'object') return '입력 없음'
   if (o.force !== undefined && typeof o.force !== 'boolean') return `force 는 boolean (받은 값 ${String(o.force)})`
   if (typeof o.from !== 'string' || !ISO_DATE.test(o.from) || typeof o.to !== 'string' || !ISO_DATE.test(o.to) || o.from > o.to) return `기간 형식 오류 (from=${String(o.from)} · to=${String(o.to)})`
-  if (!EQUITIES.includes(o.equity as (typeof EQUITIES)[number])) return `시작 자금은 1,000만·1억 중 하나 (받은 값 ${String(o.equity)})`
+  if (!isEquityKRW(o.equity)) return `시작 자금은 ${EQUITY_MAN.min.toLocaleString('ko-KR')}~${EQUITY_MAN.max.toLocaleString('ko-KR')}만원 정수 (받은 값 ${String(o.equity)}원)`
+  const cp = (o as { corePct?: unknown }).corePct
+  if (cp !== undefined && !(typeof cp === 'number' && Number.isInteger(cp))) return `월간 보유 비중은 정수 (받은 값 ${String(cp)})`
   const m = o.mapping as Record<string, unknown> | null
   if (!m || typeof m !== 'object') return '매핑 없음'
   for (const c of MAP_CELLS) {
@@ -477,12 +492,42 @@ export function eiRunOf(mapping: MappingInput): { mapping: MappingInput; extra: 
   return { mapping: { ...mapping, downtrend_strategy_keys: mapping.downtrend_strategy_keys.filter((k) => k !== EI_KEY) }, extra: ['--virtual-swing', 'pb-b1c'] }
 }
 
-/** R2-2·R3-3 — 운영 매핑과 같으면 패치 없음(virtual:false) · 다르면 4칸 + 선택 키 active:true. */
-export function patchFor(mapping: MappingInput, ops: MappingInput | null): string | null {
+/**
+ * R2-2·R3-3 — 운영 매핑과 같으면 매핑 패치 없음 · 다르면 4칸 + 선택 키 active:true.
+ * 후보 EJ — 자금 배분 패치(`capitalPatchOf` 결과)가 있으면 같은 settings 에 얹는다(한 패치 · 러너는 얕은 병합). 둘 다 없으면 null(virtual:false).
+ */
+export function patchFor(mapping: MappingInput, ops: MappingInput | null, capital: CapitalPatch | null = null): string | null {
   const same = ops !== null && MAP_CELLS.every((c) => JSON.stringify(mapping[c]) === JSON.stringify(ops[c]))
-  if (same) return null
-  const keys = [...new Set(MAP_CELLS.flatMap((c) => mapping[c]))]
-  return JSON.stringify({ settings: Object.fromEntries(MAP_CELLS.map((c) => [c, mapping[c]])), strategies: Object.fromEntries(keys.map((k) => [k, { active: true }])) })
+  if (same && !capital) return null
+  const keys = same ? [] : [...new Set(MAP_CELLS.flatMap((c) => mapping[c]))]
+  const settings: Record<string, unknown> = same ? {} : Object.fromEntries(MAP_CELLS.map((c) => [c, mapping[c]]))
+  if (capital) Object.assign(settings, capital)
+  return JSON.stringify({ settings, strategies: Object.fromEntries(keys.map((k) => [k, { active: true }])) })
+}
+
+/** 후보 EJ — 운영 자금 배분. `core_max_positions` 는 입력 검증(`validateCapital`)에 그대로 쓴다(이번 범위 밖 · 운영값). */
+export interface OpsCapital { core_pct: number; satellite_pct: number; core_max_positions: number }
+export interface CapitalPatch { core_pct: number; satellite_pct: number }
+/**
+ * 운영 settings → 자금 배분(검증 통과분만 · 손상 = null — ⛔ 상수로 메우지 마라).
+ * 미설정 모드(두 비중 0)는 그대로 돌려준다 — 입력이 운영 `core_pct` 와 같으면 패치를 만들지 않아 운영 그대로 돈다.
+ */
+export function opsCapitalOf(s: Record<string, unknown> | null): OpsCapital | null {
+  if (!s) return null
+  const unset = s.core_pct === 0 && s.satellite_pct === 0
+  const v = validateCapital({ core_pct: s.core_pct, satellite_pct: unset ? 100 : s.satellite_pct, core_max_positions: s.core_max_positions })
+  return v.ok ? { core_pct: v.value.core_pct, satellite_pct: s.satellite_pct as number, core_max_positions: v.value.core_max_positions } : null
+}
+/**
+ * 후보 EJ — 탭의 월간 보유 비중 → 패치. 부재 = 운영 그대로(패치 없음) · 운영 `core_pct` 와 같음 = 패치 없음("운영과 같음").
+ * 단기 몫 = 100 − 입력(자동). 검증은 `validateCapital` 1벌(⛔ 산식 사본 금지 · 값을 고치지 않고 거부만).
+ */
+export function capitalPatchOf(corePct: unknown, ops: OpsCapital | null): { ok: true; patch: CapitalPatch | null } | { ok: false; error: string } {
+  if (corePct === undefined) return { ok: true, patch: null }
+  if (!ops) return { ok: false, error: '운영 자금 배분(state/settings.json 의 core_pct·satellite_pct·core_max_positions)을 읽지 못해 월간 보유 비중을 정할 수 없다 — 전략 탭에서 자금 배분을 확인한다.' }
+  const v = validateCapital({ core_pct: corePct, satellite_pct: typeof corePct === 'number' ? 100 - corePct : corePct, core_max_positions: ops.core_max_positions })
+  if (!v.ok) return { ok: false, error: `월간 보유 비중 ${String(corePct)} — ${v.error}` }
+  return { ok: true, patch: v.value.core_pct === ops.core_pct ? null : { core_pct: v.value.core_pct, satellite_pct: v.value.satellite_pct } }
 }
 
 // ---------------------------------------------------------------------------
@@ -641,8 +686,9 @@ function optionsOf(roots: Roots): OptionsResult {
   return {
     candidates,
     opsMapping,
-    defaults: { from: DEFAULT_FROM, equity: 100_000_000 },
-    equities: [...EQUITIES],
+    defaults: { from: DEFAULT_FROM, equity: EQUITY_MAN.default * 10_000 },
+    equityMan: { min: EQUITY_MAN.min, max: EQUITY_MAN.max },
+    opsCapital: opsCapitalOf(st ? (st.settings as unknown as Record<string, unknown>) : null),
     krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false,
     ...noticeOf(daemonRunning(roots.data), memory),
     busy: busyState(),
@@ -660,7 +706,7 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   if (bad) return { ok: false, code: 'BAD_INPUT', message: bad }
   // 실행기는 탐색이 끝난 뒤에 정한다(탐색 중에 눌러 내장 4GB 로 고정되지 않게) — ⛔ 이 await 는 슬롯·게이트 판정 앞이다(뒤에 두면 BUSY 판정과 슬롯 설정 사이가 벌어진다)
   const rn = await ensureRunner()
-  const { mapping, from, to, equity, force, rules } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean; rules?: 'ef' }
+  const { mapping, from, to, equity, force, rules, corePct } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number }
   const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, budget: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
   const text = envText(roots.data)
@@ -668,7 +714,11 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   if (gone) return gone
   const args = ['--single', '--equity', String(equity), '--from', from, '--to', to]
   const ei = eiRunOf(mapping)
-  const patch = patchFor(ei.mapping, optionsOf(roots).opsMapping)
+  const ops = optionsOf(roots)
+  // 후보 EJ — 월간 보유 비중(운영과 같으면 null) · 매핑 패치와 한 settings 로 합친다
+  const cap = capitalPatchOf(corePct, ops.opsCapital)
+  if (!cap.ok) return { ok: false, code: 'BAD_INPUT', message: cap.error }
+  const patch = patchFor(ei.mapping, ops.opsMapping, cap.patch)
   if (patch) args.push('--settings-patch', patch)
   args.push(...ei.extra)
   // 후보 EF 후속 — EF 규칙(국면 무관 재조정 + 일일 손실 한도 2단) = 러너 EB V2. 부재면 DN-3 규칙(G-DV1 기본 출력 불변).
@@ -824,9 +874,9 @@ async function listRuns(roots: Roots): Promise<ListResult> {
   const hash = (id: string) => id.split('-')[1] ?? ''
   const seen = new Set<string>()
   if ('rows' in remote) {
-    for (const { core_mode, ...r } of remote.rows) {
+    for (const { core_mode, core_pct, ...r } of remote.rows) {
       seen.add(r.run_id)
-      items.push({ runId: r.run_id, source: 'remote', pending: false, thisPc: hostId !== null && r.host_id === hostId, inputHash: hash(r.run_id), row: r, coreMode: typeof core_mode === 'string' ? core_mode : null })
+      items.push({ runId: r.run_id, source: 'remote', pending: false, thisPc: hostId !== null && r.host_id === hostId, inputHash: hash(r.run_id), row: r, coreMode: typeof core_mode === 'string' ? core_mode : null, corePct: corePctOf(core_pct) })
     }
   }
   let pendingCount = 0
@@ -839,7 +889,7 @@ async function listRuns(roots: Roots): Promise<ListResult> {
     }
     const pending = 'rows' in remote ? true : null
     if (pending) pendingCount++
-    items.push({ runId: l.runId, source: 'local', pending, thisPc: true, inputHash: hash(l.runId), row: strip(row), coreMode: coreModeOf(l.summary) })
+    items.push({ runId: l.runId, source: 'local', pending, thisPc: true, inputHash: hash(l.runId), row: strip(row), coreMode: coreModeOf(l.summary), corePct: corePctOfSummary(l.summary) })
   }
   items.sort((a, b) => (a.row.created_at < b.row.created_at ? 1 : a.row.created_at > b.row.created_at ? -1 : 0))
   return { items, unreadable, remote: 'rows' in remote ? { status: 'SENT', detail: null } : remote, pendingCount }
