@@ -15,6 +15,7 @@
  *     ... --single ... [--regime-mode default|kospi|no-hysteresis] [--virtual-downtrend d1|d2]   # 후보 DV 실험(--single 전용 · 둘 중 하나만 ·
  *         스펙 docs/archive/WORK-2026-11-14-regime-downtrend-experiment-spec.md) — 요약·상세에 experiment 필드 · 미지정이면 출력 불변
  *     ... --single ... [--virtual-swing s2a|dx-q1|dx-q2|ea-v0|ea-v1|pb-a|pb-b|pb-c]   # 후보 DW·DY·EA·EG(pb-* = 하락장 × 종목 상승 추세 눌림목 · docs/WORK-2026-11-18-eg-downtrend-pullback-spec.md) — F 매핑 + 가상 스윙 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
+ *         (예외 조합 1개: --core-mode v2 + --virtual-swing pb-b1c · 후보 EI §13 — 운영 조건 그대로의 EI 백테스트)
  *         스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
  *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
  *     ... --single ... [--core-rule none|a1|b3|a1b3]   # 후보 DZ — 월간 보유 규칙 변형(--single 전용 · --virtual-*·--regime-mode≠default 와 함께 못 쓴다 ·
@@ -714,7 +715,10 @@ async function duMain() {
   // 후보 EB — --single 전용 · 단독 효과(다른 실험 옵션과 함께 못 쓴다) · 미지정 = 현행
   const coreMode = flag('core-mode') ? opt('core-mode') : null
   if (coreMode !== null && !['v1', 'v2', 'v3'].includes(coreMode)) fail('BAD_CORE_MODE', `--core-mode 는 v1·v2·v3 만(받은 값 ${coreMode})`)
-  if (coreMode !== null && (coreRule !== null || virtualDowntrend !== null || virtualSwing !== null || regimeMode !== 'default')) fail('BAD_CORE_MODE', `--core-mode 는 --core-rule·--virtual-*·--regime-mode≠default 와 함께 못 쓴다`)
+  // 후보 EI §13 — 유일한 예외 조합 = v2(운영 EF 규칙) + pb-b1c(운영 EI 규칙의 일봉 구현). 두 기능은 각자 하던 일을 그대로 한다
+  //   (EF = 국면 무관 재조정·2단 일일 손실 · pb-b1c = 하락장 흐름 · 단기 몫). 다른 swing 종류·v1·v3 조합은 미검증이라 거부 유지.
+  const eiOps = coreMode === 'v2' && virtualSwing === 'pb-b1c'
+  if (coreMode !== null && (coreRule !== null || virtualDowntrend !== null || (virtualSwing !== null && !eiOps) || regimeMode !== 'default')) fail('BAD_CORE_MODE', `--core-mode 는 --core-rule·--virtual-*·--regime-mode≠default 와 함께 못 쓴다(예외: --core-mode v2 + --virtual-swing pb-b1c)`)
   const features = coreRule === null
     ? ALL_FEATURES
     : { ...ALL_FEATURES, coreMetrics: true, coreReentryAfterTrip: coreRule === 'a1' || coreRule === 'a1b3', splitDailyLoss: coreRule === 'b3' || coreRule === 'a1b3', envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }

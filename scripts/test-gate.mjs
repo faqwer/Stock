@@ -36343,7 +36343,9 @@ assert.equal((JSON.stringify(dw).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓔ exp
     const g = spawnSync('git', ['grep', '--untracked', '-l', '-E', "virtual-swing(\\.mjs)?['\"]", '--', 'engine', 'scripts', 'gui', 'frontend', 'supabase'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
     assert.ok(g.status === 0 || g.status === 1, `git grep 실패: ${g.stderr}`)
     const users = g.stdout.split('\n').filter(Boolean).map((f) => f.replace(/\\/g, '/'))
-    assert.deepEqual(users.filter((f) => !f.startsWith('scripts/analysis/') && f !== 'scripts/test-gate.mjs'), [], 'virtual-swing 을 scripts/analysis/ 밖에서 참조한다')
+    // 후보 EI §13 — GUI 백테스트는 인자 문자열 '--virtual-swing' 만 갖는다(모듈 import 0 · 인자 값은 아래 GUI 검사가 pb-b1c 1곳으로 잰다)
+    assert.deepEqual(users.filter((f) => !f.startsWith('scripts/analysis/') && f !== 'scripts/test-gate.mjs' && f !== 'gui/main/backtest.ts'), [], 'virtual-swing 을 scripts/analysis/ 밖에서 참조한다')
+    assert.ok(!/(from|require\(|import\()\s*['"][^'"]*virtual-swing/.test(dvRead('gui', 'main', 'backtest.ts')), 'GUI 백테스트가 virtual-swing 모듈을 import 한다')
     assert.ok(users.includes('scripts/analysis/ds-account-run.mjs'), '러너가 virtual-swing 을 import 하지 않는다(죽은 단언)')
     // ⓑⓒⓓⓔ 정상 = exit 0
     const ok = dwChild({ DW_VS: dvUrl(...DW_VS_REL), DW_RUN: dvUrl(...DW_RUN_REL) })
@@ -36522,7 +36524,9 @@ assert.equal((JSON.stringify(dx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
     const g = spawnSync('git', ['grep', '--untracked', '-l', '-E', "virtual-swing(\\.mjs)?['\"]", '--', 'engine', 'scripts', 'gui', 'frontend', 'supabase'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
     assert.ok(g.status === 0 || g.status === 1, `git grep 실패: ${g.stderr}`)
     const users = g.stdout.split('\n').filter(Boolean).map((f) => f.replace(/\\/g, '/'))
-    assert.deepEqual(users.filter((f) => !f.startsWith('scripts/analysis/') && f !== 'scripts/test-gate.mjs'), [], 'virtual-swing 을 scripts/analysis/ 밖에서 참조한다')
+    // 후보 EI §13 — GUI 백테스트는 인자 문자열 '--virtual-swing' 만 갖는다(모듈 import 0 · 인자 값은 아래 GUI 검사가 pb-b1c 1곳으로 잰다)
+    assert.deepEqual(users.filter((f) => !f.startsWith('scripts/analysis/') && f !== 'scripts/test-gate.mjs' && f !== 'gui/main/backtest.ts'), [], 'virtual-swing 을 scripts/analysis/ 밖에서 참조한다')
+    assert.ok(!/(from|require\(|import\()\s*['"][^'"]*virtual-swing/.test(dvRead('gui', 'main', 'backtest.ts')), 'GUI 백테스트가 virtual-swing 모듈을 import 한다')
     const run = dvRead(...DW_RUN_REL)
     assert.ok(dvStrip(run).includes('dxOps({'), '러너가 dxOps 를 부르지 않는다(죽은 흐름)')
     // ⓑⓒⓓⓔⓕ 정상 = exit 0
@@ -36533,7 +36537,8 @@ assert.equal((JSON.stringify(dx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
     const du = run.slice(a, run.indexOf('\n}\n', a) + 2)
     assert.ok(a >= 0 && du.length > 2000, 'duMain 본문을 못 찾았다(죽은 단언)')
     assert.ok(!dvStrip(run.replace(du, '')).includes("'virtual-swing'"), "'virtual-swing' 을 duMain 밖에서 읽는다")
-    assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('virtual-swing'), 'GUI 백테스트 인자에 --virtual-swing 이 생겼다')
+    // 후보 EI §13 — GUI 가 넘기는 가상 흐름은 하락장 신고가 뒤 재눌림의 pb-b1c 하나뿐이다(다른 종류 0)
+    assert.deepEqual(dvRead('gui', 'main', 'backtest.ts').match(/'--virtual-swing'[^\]\n]*/g), ["'--virtual-swing', 'pb-b1c'"], 'GUI 백테스트 인자의 --virtual-swing 이 pb-b1c 1곳이 아니다')
     // ⓖ 역주입 — 대조군(무변조 사본) exit 0 먼저 → ① 샹들리에 max 제거 ② 근접 필터 우회 → 각각 exit ≠ 0
     const dir = mkdtempSync(join(tmpdir(), 'dy-gate-'))
     try {
@@ -36713,7 +36718,8 @@ assert.equal((JSON.stringify(ea).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓓ exp
     assert.equal(ok.status, 0, `G-EA1 자식 실패:\n${ok.stderr.slice(-1500)}`)
     const run = dvRead(...DW_RUN_REL)
     assert.ok(run.includes("kind.startsWith('ea-') ? eaOps("), '러너가 EA 종류를 eaOps 로 보내지 않는다')
-    assert.ok(!dvRead('gui', 'main', 'backtest.ts').includes('virtual-swing'), 'GUI 백테스트 인자에 --virtual-swing 이 생겼다')
+    // 후보 EI §13 — GUI 가 넘기는 가상 흐름은 하락장 신고가 뒤 재눌림의 pb-b1c 하나뿐이다(다른 종류 0)
+    assert.deepEqual(dvRead('gui', 'main', 'backtest.ts').match(/'--virtual-swing'[^\]\n]*/g), ["'--virtual-swing', 'pb-b1c'"], 'GUI 백테스트 인자의 --virtual-swing 이 pb-b1c 1곳이 아니다')
     // ⓔ 역주입 — 대조군 exit 0 먼저 → ① 변동성 창이 i+1(미래)을 읽음 ② 하락장 상한 3 ③ 하한가 필터 제거 ④ 분위 창에 J 포함 → 각각 exit ≠ 0
     const dir = mkdtempSync(join(tmpdir(), 'ea-gate-'))
     try {
@@ -37384,7 +37390,8 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'ⓕ exp
     const run = egRead('scripts', 'analysis', 'ds-account-run.mjs')
     assert.ok(run.includes("kind.startsWith('pb-') ? pbOps({ ...args, kind })"), '러너가 pb-* 를 pbOps 로 보내지 않는다')
     assert.ok(run.includes("...(virtualSwing?.startsWith('pb-') ? { virtualSwing, skey: S.skey, pb: {"), '러너 요약에 experiment.pb 가 없다')
-    assert.ok(!egRead('gui', 'main', 'backtest.ts').includes('virtual-swing'), 'GUI 백테스트 인자에 --virtual-swing 이 생겼다')
+    // 후보 EI §13 — GUI 가 넘기는 가상 흐름은 하락장 신고가 뒤 재눌림의 pb-b1c 하나뿐이다(다른 종류 0)
+    assert.deepEqual(egRead('gui', 'main', 'backtest.ts').match(/'--virtual-swing'[^\]\n]*/g), ["'--virtual-swing', 'pb-b1c'"], 'GUI 백테스트 인자의 --virtual-swing 이 pb-b1c 1곳이 아니다')
     const dir = mkdtempSync(join(tmpdir(), 'eg-gate-'))
     try {
       const sub = (n) => {
@@ -37534,6 +37541,193 @@ if (process.env.EIB_EXPECT === 'close') {
       assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
       const mut = eibChild({ ...base, EIB_SIM: egMutant(mkdtempSync(join(dir, 'm-')), SIM, 'if (ops.swing.closeExit && p.pendingExit) {', 'if (false) {'), EIB_KIND: 'pb-b1c', EIB_CLOSE: '1', EIB_EXPECT: 'close' })
       assert.notEqual(mut.status, 0, '역주입(closeExit 경로 제거)을 못 잡았다 — 판정일 종가 청산이 그대로다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // 후보 EI §13 — 운영 조건(EF 규칙 = --core-mode v2) 위 EI 흐름(pb-b1c) 조합 · 세 parity · GUI 매핑 (G-EIB2)
+  const EIB2_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EG_ROOT
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const m = await import(process.env.EG_VS)
+const { simulate } = await import(process.env.EIB_SIM)
+const days = []
+for (let k = 0; days.length < 45; k++) {
+  const dt = new Date(Date.UTC(2024, 0, 2) + k * 86400000)
+  if (dt.getUTCDay() % 6 !== 0) days.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+}
+const feb = days.filter((d) => d.startsWith('202402')).slice(0, 8)
+const regimeAt = new Map(days.map((d) => [d, feb.includes(d) ? 'DOWNTREND' : 'UPTREND']))
+const ordinal = new Map()
+days.forEach((d, i) => ordinal.set(d, i && d.slice(0, 6) === days[i - 1].slice(0, 6) ? ordinal.get(days[i - 1]) + 1 : 1))
+const CORE = ['100001', '100002', '100003', '100004', '100005']
+const snapshots = new Map(['202401', '202402', '202403'].map((mo) => [mo, { ok: true, scored: CORE.map((t, k) => ({ ticker: t, name: 'C' + k, rank: k + 1, mktcap: 1e12 })) }]))
+const at = new Map(days.map((d, i) => [d, i]))
+const coreSer = () => ({ market: 'KOSPI', at, bars: days.map((d, i) => { const p = 10000 - i * 10; return { open: p, high: p, low: p, close: p, volume: 1000 } }) })
+// 단기(EI) 종목 — feb[0] 시가 진입 · 시나리오 win: feb[2] 장후 이탈 판정(종가 11000 = @CLOSE) · loss: feb[1] 종가 7600(손절 7500 위 · −24% → 단기 몫 −2% 트립 · 계좌 −5% 미만)
+const di0 = days.indexOf(feb[0])
+const TK = '300001'
+const swSer = (loss) => ({ market: 'KOSPI', at, bars: days.map((d, i) => (loss && i === di0 + 1 ? { open: 9800, high: 9800, low: 7600, close: 7600, volume: 1000 } : !loss && i === di0 + 2 ? { open: 10000, high: 11050, low: 9990, close: 11000, volume: 1000 } : { open: 10000, high: 10050, low: 9990, close: 10000, volume: 1000 })) })
+const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
+const { strategyRules } = await import(R + '/engine/strategyRules.mjs')
+const S0 = { source: 'seed', settings: { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70, core_max_positions: 5, uptrend_strategy_keys: ['turtle-20d-breakout'], downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false }
+const sw = m.applySwing(S0, 'pb-b1c')
+const VKEY = sw.skey
+const run = async ({ ef, swing, loss = false, noSignals = false }) => {
+  const signals = noSignals ? new Map() : new Map([[feb[0], [{ ticker: TK, name: 'P', market: 'KOSPI', indicators: { pbRank: 1, atr20Raw: 1000 } }]]])
+  const eod = (p, t) => (!loss && t === feb[2] ? { exit: 'PB_BELOW_SMA20' } : {})
+  const ops = {
+    core: true, l1: false, dailyLoss: 'DT', de: true, baseEquity: 'cost', coreMetrics: true,
+    series: new Map([...CORE.map((t) => [t, coreSer()]), [TK, swSer(loss)]]), regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: (t, rg) => (rg === 'DOWNTREND' ? -2 : -3),
+    ...(ef ? { coreRegimeFree: true, splitDailyLoss: true, envLossLimit: -5 } : {}),
+    ...(swing ? { resolveActive: sw.resolveActive, downtrendEligible: sw.downtrendEligible, swing: { tag: 'pb', vkey: VKEY, rankKey: 'pbRank', signals, eod, plan: m.s2aPlan, universe: 1, closeExit: true } } : {}),
+  }
+  const S = swing ? sw : S0
+  return simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops }, settings: S.settings, strategies: S.strategies, startEquity: 1e8 })
+}
+const rd = (r) => r.core.rebalances.filter((x) => x.buys + x.sells > 0).map((x) => x.day)
+const swTr = (r) => r.tradeList.filter((x) => x.key === VKEY).map((x) => [x.day, x.exitDay, x.why, x.bucket, x.regime, Math.round(x.ret * 1e9)])
+// ⓐ 조합 — 하락장 예외일(EI 매핑)에도 국면 무관 재조정(매수 있음 · 배율 1) + EI 진입(단기 몫 · 당일 종가 청산)
+const combo = await run({ ef: true, swing: true })
+assert.ok(rd(combo).includes(feb[0]), 'ⓐ 조합 — 하락장 첫날 국면 무관 재조정이 빠졌다 ' + JSON.stringify(rd(combo)))
+assert.ok(combo.core.rebalances.find((x) => x.day === feb[0]).buys > 0, 'ⓐ 조합 — 하락장 재조정에 매수가 없다(죽은 단언)')
+assert.ok(combo.coreMetrics.avgExposurePct > 28, 'ⓐ 조합 — 하락장 코어에 국면 배율이 걸렸다 ' + combo.coreMetrics.avgExposurePct)
+assert.deepEqual(swTr(combo).map((x) => x.slice(0, 5)), [[feb[0], feb[2], 'PB_BELOW_SMA20@CLOSE', 'short', 'DOWNTREND']], 'ⓐ 조합 — EI 거래가 단기 몫·하락장·당일 종가 청산 1건이 아니다 ' + JSON.stringify(swTr(combo)))
+assert.ok(combo.pb && combo.pb.entered === 1, 'ⓐ 조합 — pb 통계가 없다')
+// ⓑ parity — EI 흐름 거래는 EF 와 합쳐도 pb-b1c 단독과 같다(진입·청산일·사유·수익률)
+const pbOnly = await run({ ef: false, swing: true })
+assert.deepEqual(swTr(combo), swTr(pbOnly), 'ⓑ EI 거래가 EF 결합으로 바뀌었다')
+assert.ok(!rd(pbOnly).includes(feb[0]), 'ⓑ 대조군 — pb-b1c 단독(DN-3 규칙)이 하락장 날 재조정했다(죽은 단언)')
+// ⓒ parity — EI 신호 0 이면 조합 = v2 단독(국면·통계 키 제외 전부 같다)
+const v2 = await run({ ef: true, swing: false })
+const quiet = await run({ ef: true, swing: true, noSignals: true })
+const strip = (r) => { const { pb, ...rest } = r; return JSON.stringify(rest) }
+assert.equal(strip(quiet), strip(v2), 'ⓒ 신호 0 인 조합이 v2 단독과 다르다')
+// ⓓ 2단 일일 손실 — EI 손실은 단기 몫이다: 단기 단계(−2) 트립 → EI 만 청산 · 월간 보유는 남는다(계좌 단계 −5 미도달)
+const lossR = await run({ ef: true, swing: true, loss: true })
+const trips = lossR.dailyLoss?.trips ?? []
+const lt = lossR.tradeList.filter((x) => x.why === 'DAILY_LOSS')
+assert.deepEqual(lt.map((x) => [x.key, x.bucket, x.exitDay]), [[VKEY, 'short', feb[1]]], 'ⓓ 단기 단계 청산 대상이 EI 1건이 아니다 ' + JSON.stringify(lt.map((x) => [x.key, x.bucket, x.exitDay])))
+assert.ok(!lossR.tradeList.some((x) => x.bucket === 'core' && x.exitDay === feb[1]), 'ⓓ 단기 단계 트립에 월간 보유를 팔았다')
+`
+  const eib2Child = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', EIB2_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EG_ROOT: pathToFileURL(REPO_ROOT_PATH).href, ...env }, timeout: 120_000 })
+  /** 러너 CLI(원천 없는 빈 루트) — 옵션 거부는 원천 판정(NO_SOURCE)보다 앞이다. runner = 변조 사본 경로(역주입). */
+  const eib2Cli = (extra, runner = join(REPO_ROOT_PATH, 'scripts', 'analysis', 'ds-account-run.mjs')) => {
+    const empty = mkdtempSync(join(tmpdir(), 'eib2-cli-'))
+    try {
+      const r = spawnSync(process.execPath, [runner, '--seed', '--single', '--equity', '100000000', ...extra], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', BACKTEST_DATA_DIR: empty, STOCK_ROOT: empty }, timeout: 120_000 })
+      return { status: r.status, marker: r.stdout.split('\n').filter((l) => l.startsWith('BT_')).at(-1) ?? '' }
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
+  }
+  const EIB2_COMBO = ['--core-mode', 'v2', '--virtual-swing', 'pb-b1c']
+  /** 러너 조합 판정 — 허용 1개는 원천 판정까지 가고(NO_SOURCE) 나머지는 BAD_CORE_MODE. 위반이면 던진다(역주입은 이 함수의 실패로 잰다). */
+  const eib2CliProps = (runner) => {
+    for (const extra of [EIB2_COMBO, ['--virtual-swing', 'pb-b1c'], ['--core-mode', 'v2']]) {
+      const r = eib2Cli(extra, runner)
+      assert.match(r.marker, /^BT_FAILED NO_SOURCE /, `허용 조합이 원천 판정 전에 거부됐다(${extra.join(' ')}): ${r.marker}`)
+    }
+    for (const extra of [['--core-mode', 'v1', '--virtual-swing', 'pb-b1c'], ['--core-mode', 'v3', '--virtual-swing', 'pb-b1c'], ['--core-mode', 'v2', '--virtual-swing', 'pb-b1'], ['--core-mode', 'v2', '--virtual-swing', 's2a'], ['--core-mode', 'v2', '--virtual-swing', 'ea-v0']]) {
+      const r = eib2Cli(extra, runner)
+      assert.equal(r.status, 2, `다른 조합 거부가 exit 2 가 아니다(${extra.join(' ')} → ${r.status})`)
+      assert.match(r.marker, /^BT_FAILED BAD_CORE_MODE /, `다른 조합의 거부 사유가 BAD_CORE_MODE 가 아니다(${extra.join(' ')}): ${r.marker}`)
+    }
+  }
+  // GUI 매핑 — 컴파일본(gui/dist/main/backtest.js)을 자식에서 연다. 역주입 = 같은 폴더의 변조 사본(상대 require 유지) → exit ≠ 0.
+  const EIB2_GUI_CHILD = String.raw`
+const assert = require('node:assert/strict')
+const bt = require(process.env.EIB2_BT)
+const EI = 'downtrend-second-pullback'
+const map = (dt) => ({ uptrend_strategy_keys: ['a'], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: dt })
+const inp = (dt, o = {}) => ({ mapping: map(dt), from: '2024-01-02', to: '2024-12-30', equity: 100000000, ...o })
+assert.equal(bt.EI_KEY, EI)
+for (const o of [{}, { rules: 'ef' }]) assert.equal(bt.validateRunInput(inp([EI], o)), null, 'EI 단독이 거부됐다 ' + JSON.stringify(o))
+for (const dt of [[EI, 'downtrend-rs-breakout'], ['downtrend-rs-breakout', EI]]) assert.match(bt.validateRunInput(inp(dt)) ?? '', /하락장 신고가 뒤 재눌림은 하락장 칸에 혼자만/, 'rs 동시 선택을 받았다 ' + JSON.stringify(dt))
+assert.equal(bt.validateRunInput(inp(['downtrend-rs-breakout'])), null, 'rs 단독까지 막았다')
+const e = bt.eiRunOf(map([EI]))
+assert.deepEqual([e.mapping.downtrend_strategy_keys, e.extra], [[], ['--virtual-swing', 'pb-b1c']], 'EI → 인자·매핑 제거가 아니다')
+const patch = bt.patchFor(e.mapping, map([]))
+assert.equal(patch, null, '운영 매핑 = EI 뺀 매핑인데 패치가 생겼다')
+const p2 = JSON.parse(bt.patchFor(e.mapping, map(['downtrend-rs-breakout'])))
+assert.ok(!JSON.stringify(p2).includes(EI) && Array.isArray(p2.settings.downtrend_strategy_keys) && p2.settings.downtrend_strategy_keys.length === 0, 'settings 패치에 EI 가 남았다 ' + JSON.stringify(p2))
+const n = bt.eiRunOf(map(['downtrend-rs-breakout']))
+assert.deepEqual([n.mapping.downtrend_strategy_keys, n.extra], [['downtrend-rs-breakout'], []], 'EI 아닌 매핑의 인자가 바뀌었다')
+`
+  const eib2Gui = (btPath) => spawnSync(process.execPath, ['-e', EIB2_GUI_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EIB2_BT: btPath }, timeout: 60_000 })
+  check('G-EIB2 ★★ 운영 조건 EI 백테스트 — --core-mode v2 + pb-b1c 만 허용(다른 조합 BAD_CORE_MODE) · 조합 = 하락장 예외일 국면 무관 재조정 + EI 단기 몫 · 2단 일일 손실(단기 단계 = EI 만 청산) · parity(EI 거래 = pb-b1c 단독 · 신호 0 = v2 단독 · 단독 플래그 경로 무접촉) · GUI 매핑 · 역주입(대조군 먼저)', () => {
+    const SIM = ['scripts', 'analysis', 'dn-account-sim.mjs']
+    const RUN = ['scripts', 'analysis', 'ds-account-run.mjs']
+    const base = { EG_VS: egUrl(...EG_VS_REL), EIB_SIM: egUrl(...SIM) }
+    const ok = eib2Child(base)
+    assert.equal(ok.status, 0, `G-EIB2 자식 실패:\n${ok.stderr.slice(-2000)}`)
+    eib2CliProps()
+    // 단독 플래그 경로 무접촉 — 예외 판정 변수는 조합 검사 1곳에서만 읽힌다(기능 선택·run_id·해시 입력에 닿지 않는다 · 출력 parity 는 company_pc 실측)
+    const run = egRead(...RUN)
+    assert.equal(run.split('eiOps').length - 1, 2, '조합 예외 변수가 검사 밖에서 쓰인다 — 단독 실행 경로가 바뀔 수 있다')
+    assert.ok(run.includes("const eiOps = coreMode === 'v2' && virtualSwing === 'pb-b1c'\n"), '조합 예외 정의가 v2 + pb-b1c 가 아니다')
+    // GUI — 컴파일본 값 단언 + 소스 배선(runBacktest 가 EI 뺀 매핑으로 패치를 만들고 인자를 붙인다) · 미지원 목록에서 EI 제거
+    const btJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtest.js')
+    assert.ok(existsSync(btJs), 'gui/dist/main/backtest.js 없음 — build:main 먼저')
+    const g0 = eib2Gui(btJs)
+    assert.equal(g0.status, 0, `GUI 매핑 자식 실패:\n${g0.stderr.slice(-2000)}`)
+    const bt = egRead('gui', 'main', 'backtest.ts')
+    const rb = bt.slice(bt.indexOf('async function runBacktest('), bt.indexOf('\n}\n', bt.indexOf('async function runBacktest(')))
+    assert.ok(rb.includes('  const ei = eiRunOf(mapping)\n  const patch = patchFor(ei.mapping, optionsOf(roots).opsMapping)\n') && rb.includes('  args.push(...ei.extra)\n'), 'runBacktest 가 EI 뺀 매핑으로 패치를 만들지 않거나 pb-b1c 인자를 붙이지 않는다')
+    assert.ok(!rb.includes('patchFor(mapping,'), 'runBacktest 가 원래 매핑(EI 포함)으로 패치를 만든다')
+    assert.match(bt, /const BACKTEST_UNSUPPORTED_KEYS: readonly string\[\] = \[\]\n/, '백테스트 미지원 목록에 EI 가 남았다')
+    assert.ok(egRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx').includes("s.experiment.virtualSwing === 'pb-b1c' ? ' · 하락장 신고가 뒤 재눌림 포함(일봉 근사)'"), '결과 요약에 EI 포함 표기가 없다')
+    const dir = mkdtempSync(join(tmpdir(), 'eib2-gate-'))
+    try {
+      // 시뮬레이터 — 대조군(무변조 사본) exit 0 먼저
+      const ctl = eib2Child({ ...base, EIB_SIM: egMutant(mkdtempSync(join(dir, 'c-')), SIM, 'if (ops?.swing?.closeExit) prune()', 'if (ops?.swing?.closeExit) prune()') })
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
+      const muts = [
+        ['① 하락장 예외일 월간 트랙 제외(EF 경로 끊김)', 'if (ops.core && (!downtrendException || ops.coreRegimeFree) && ', 'if (ops.core && !downtrendException && '],
+        ['② 단기 단계 청산이 월간 보유까지 판다', 'liquidate(t, di, stage, (p) => p.bucket !== \'core\')', 'liquidate(t, di, stage, () => true)'],
+        ['③ 단기 몫 지표에서 단기 미실현 누락(EI 손실이 단기 몫이 아님)', 'const metricShort = ((realizedShort + unreal.l1 + unreal.short - carryShort) / base) * 100', 'const metricShort = ((realizedShort + unreal.l1 - carryShort) / base) * 100'],
+      ]
+      for (const [label, from, to] of muts) {
+        assert.notEqual(eib2Child({ ...base, EIB_SIM: egMutant(mkdtempSync(join(dir, 'm-')), SIM, from, to) }).status, 0, `역주입 ${label} 을 못 잡았다`)
+      }
+      // 러너 — 변조 사본은 <임시>/scripts/analysis/ 에 둔다(HERE/../.. 구조 유지 · import 는 절대화)
+      const rdir = (n) => {
+        const d = join(dir, n, 'scripts', 'analysis')
+        mkdirSync(d, { recursive: true })
+        return d
+      }
+      const rmut = (n, from, to) => {
+        const d = rdir(n)
+        egMutant(d, RUN, from, to)
+        return join(d, 'ds-account-run.mjs')
+      }
+      const rctl = rmut('rc', 'const eiOps = ', 'const eiOps = ')
+      eib2CliProps(rctl) // 대조군 — 무변조 사본은 같은 판정을 통과한다
+      const rm1 = rmut('r1', '(virtualSwing !== null && !eiOps)', '(virtualSwing !== null)')
+      assert.throws(() => eib2CliProps(rm1), /허용 조합이 원천 판정 전에 거부됐다/, '역주입 ④(조합 예외 제거)를 못 잡았다')
+      const rm2 = rmut('r2', "const eiOps = coreMode === 'v2' && virtualSwing === 'pb-b1c'", 'const eiOps = coreMode !== null && virtualSwing !== null')
+      assert.throws(() => eib2CliProps(rm2), /다른 조합/, '역주입 ⑤(예외를 모든 조합으로 넓힘)를 못 잡았다')
+      // GUI — 변조 사본은 컴파일본 옆(상대 require 유지) · finally 에서 지운다
+      const gm = [
+        ['⑥ EI → pb-b1c 인자 누락', "extra: ['--virtual-swing', 'pb-b1c'] }", 'extra: [] }'],
+        ['⑦ rs 동시 선택 허용', 'dt.includes(exports.EI_KEY) && dt.length > 1', 'dt.includes(exports.EI_KEY) && dt.length > 9'],
+        ['⑧ 매핑에서 EI 미제거', 'filter((k) => k !== exports.EI_KEY)', 'filter((k) => k !== \'x\')'],
+      ]
+      const js = readFileSync(btJs, 'utf8')
+      for (const [label, from, to] of [['대조군', 'exports.EI_KEY = ', 'exports.EI_KEY = '], ...gm]) {
+        assert.ok(js.includes(from), `역주입 지점을 못 찾았다(죽은 역주입): ${from}`)
+        const f = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', `.gate-eib2-${process.pid}.js`)
+        writeFileSync(f, js.replace(from, to))
+        try {
+          const st = eib2Gui(f).status
+          if (label === '대조군') assert.equal(st, 0, 'GUI 역주입 대조군(무변조 사본)이 죽었다')
+          else assert.notEqual(st, 0, `역주입 ${label} 을 못 잡았다`)
+        } finally {
+          rmSync(f, { force: true })
+        }
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
