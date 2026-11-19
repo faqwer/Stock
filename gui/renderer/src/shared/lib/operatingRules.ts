@@ -215,6 +215,29 @@ export const LEADER_L1_STOP_TEXT = '2×ATR(20) 고정'
 export const LEADER_L1_TP_TEXT = '없음 · 주간 교체'
 export const LEADER_L1_TRAIL_TEXT = '없음'
 
+/**
+ * 하락장 신고가 뒤 재눌림 전략 — **표시 전용 사본**(원천 엔진 전략 정의). % 4값은 DB 자리표시이고 판정에 쓰이지 않는다
+ * (손절 = 2.5×ATR(20) 고정 · 익절·트레일링 없음 · 15시에 20일선 판정으로 청산) — 카드는 그 % 대신 아래 문구를 쓴다.
+ * ⛔ 판정 로직에 이 키를 쓰지 마라 — 표시만이다.
+ */
+export const DOWNTREND_SECOND_PULLBACK_KEY = 'downtrend-second-pullback'
+export const DOWNTREND_SECOND_PULLBACK_STOP_TEXT = '2.5×ATR(20) 고정'
+export const DOWNTREND_SECOND_PULLBACK_TP_TEXT = '없음 · 15시 20일선 판정'
+export const DOWNTREND_SECOND_PULLBACK_TRAIL_TEXT = '없음'
+
+/** 손절·익절·트레일링 % 대신 고정 문구를 쓰는 전략(주도주 · 하락장 재눌림)의 표시 문구. 해당 없으면 null. */
+export function fixedLineTexts(key: string): { stop: string; tp: string; trail: string } | null {
+  if (key === LEADER_L1_KEY) return { stop: LEADER_L1_STOP_TEXT, tp: LEADER_L1_TP_TEXT, trail: LEADER_L1_TRAIL_TEXT }
+  if (key === DOWNTREND_SECOND_PULLBACK_KEY) {
+    return {
+      stop: DOWNTREND_SECOND_PULLBACK_STOP_TEXT,
+      tp: DOWNTREND_SECOND_PULLBACK_TP_TEXT,
+      trail: DOWNTREND_SECOND_PULLBACK_TRAIL_TEXT,
+    }
+  }
+  return null
+}
+
 export type DowntrendState = 'on' | 'off' | 'none' | null
 
 /**

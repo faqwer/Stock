@@ -11,6 +11,7 @@ import { positionBucket, strategyCapacity, strategyHeldCount } from './state.mjs
 // DP — 지정가 호가 정렬의 원천(순수 → 순수). 신호 가격이 곧 KIS 전송가여야 미확정 매칭(executor)이 맞는다.
 import { ceilToTick, floorToTick } from './pricing.mjs'
 import { kstParts } from './calendar.mjs'
+import { eiBasisOk, eiSma20, EXIT_FROM_HHMM, EXIT_TO_HHMM, isEiPosition, MAX_HOLD as EI_MAX_HOLD } from './secondPullback.mjs'
 
 /**
  * 매수 금액에 얹는 현금 여유분(수수료·호가 반올림). apply-plan의 예산 축소와
@@ -38,7 +39,38 @@ export const REASON = Object.freeze({
   PLAN_ENTRY_2: 'PLAN_ENTRY_2',
   // DN-3 C-2 — 월간 보유 전 종목 재조정 **매도**(전량·부분). 발동 메커니즘 축이다(AB — 손익 축 아님).
   CORE_REBALANCE: 'CORE_REBALANCE',
+  // 후보 EI — 하락장 신고가 뒤 재눌림 전략의 15:00 판정 시장가 매도(20일선 이탈·보유 상한). 발동 메커니즘 축(AB — 손익 축 아님).
+  //   ⛔ 다른 전략이 이 경로를 쓰게 하지 마라(2026-11-18 사용자 승인 · 이 전략 전용 1곳 · `evaluateEiAfternoonExit`).
+  AFTERNOON_EXIT: 'AFTERNOON_EXIT',
 })
+
+/**
+ * 후보 EI — 15:00 판정(순수 · 스펙 §12.5-2). `null` = 판정 없음(창 밖·래치·비대상) · 아니면 `{ verdict, sma20, signal }`.
+ * verdict: `SELL_SMA20`(오늘 가격을 오늘 종가로 넣은 SMA20 아래) → `SELL_MAX_HOLD`(보유 10일째) → `HOLD` | `NO_BASIS`
+ * (백테스트처럼 이탈이 시간 상한보다 먼저 · 기준이 없으면 시간 상한만 본다 · ⛔ 기준을 지어내지 않는다).
+ * 하루 1판정 — 래치(`p.eiExitCheck.date === today`)는 호출부가 판정 직후 주문 **전에** 메모리에 세운다(재시도 0 ·
+ * 실패·미체결은 장후 재배치가 `eodExit NEXT_OPEN` 으로 넘긴다 · ⛔ 데몬이 EI 에 `eodExit` 을 쓰지 마라 — 같은 날 재매도).
+ * 손절 우선은 호출부 배선이 보장한다(`evaluateHolding` 시그널이 있는 패스에서는 부르지 않는다).
+ * @param {{ price: number, previousClose: number, hhmm: number, today: string, prevTradingIso: string|null }} ctx
+ */
+export function evaluateEiAfternoonExit(p, { price, previousClose, hhmm, today, prevTradingIso }) {
+  if (!isEiPosition(p)) return null
+  if (!(Number.isInteger(hhmm) && EXIT_FROM_HHMM <= hhmm && hhmm < EXIT_TO_HHMM)) return null
+  if (p.eiExitCheck?.date === today) return null
+  if (!(p.qty > 0)) return null
+  const basisOk = eiBasisOk(p.eiBasis, prevTradingIso, previousClose)
+  const sma20 = basisOk ? eiSma20(p.eiBasis.closes19, price) : null
+  const verdict =
+    sma20 !== null && price < sma20
+      ? 'SELL_SMA20'
+      : (p.holdingDays ?? 0) + 1 >= EI_MAX_HOLD
+        ? 'SELL_MAX_HOLD'
+        : basisOk
+          ? 'HOLD'
+          : 'NO_BASIS'
+  const signal = verdict === 'SELL_SMA20' || verdict === 'SELL_MAX_HOLD' ? sell(p, p.qty, true, REASON.AFTERNOON_EXIT) : null
+  return { verdict, sma20, signal }
+}
 
 /**
  * `eodExit`이 설정된 포지션의 시초가 청산 시그널. rollover-lines가 심은 필드를 소비한다.

@@ -11,7 +11,7 @@
  */
 
 // CN — 하락장 전용 전략 키(원천 1벌). state.mjs 는 IO 를 export 하지만 여기서는 상수만 쓴다(함수는 여전히 순수).
-import { DOWNTREND_STRATEGY_KEY } from '../state.mjs'
+import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_SECOND_PULLBACK_KEY, DOWNTREND_STRATEGY_KEY } from '../state.mjs'
 
 /**
  * 수치 변환. **null·undefined·빈 문자열은 null로 남는다.**
@@ -131,8 +131,9 @@ export function positionRow(p, dryRun, updatedAt, schemaVersion = 0) {
     // 옛 포지션(strategy_key 미기록) 은 null 로 간다 — FK 는 nullable 이라 허용된다.
     // CN R12 — 원격 v31 미만에는 하락장 전용 전략 행이 없다(`strategyRows` 가 생략) → 그 키로 올리면
     //   23503 으로 positions upsert 가 던져 드레인이 멈춘다. 그 경우만 null(FK nullable · 원본은 `doc` 에 남는다).
+    //   EI — 새 키는 원격 v38(0038) 이상에만 행이 있다 · 술어는 `downtrendKeyPushable` 1벌(strategyRows 와 공유).
     strategy_key:
-      schemaVersion < DOWNTREND_STRATEGY_SCHEMA_VERSION && p.strategy_key === DOWNTREND_STRATEGY_KEY ? null : str(p.strategy_key),
+      DOWNTREND_ELIGIBLE_KEYS.includes(p.strategy_key) && !downtrendKeyPushable(p.strategy_key, schemaVersion) ? null : str(p.strategy_key),
     rationale: str(p.rationale),
     // 후보 AU-3 — 로컬 객체 전체(무손실). **JSON 왕복 사본**을 싣는다: 참조를 들고 있으면 드레인
     // 전에 데몬이 객체를 바꿔 반쯤 갱신된 문서가 올라가고(mark* 규약), undefined 필드는 jsonb 가
@@ -405,6 +406,17 @@ export function sectorMapRow(doc, schemaVersion = 0) {
  * 생략의 대가는 웹에 그 전략이 안 보이는 것뿐이다. ⛔ 이 가드를 지우지 마라.
  */
 export const DOWNTREND_STRATEGY_SCHEMA_VERSION = 31
+/** 후보 EI — `0038` 이 CHECK 키 리터럴에 `downtrend-second-pullback` 을 더한 버전(그 미만 원격에 올리면 23514 · 위와 같은 결). */
+export const DOWNTREND_SECOND_PULLBACK_SCHEMA_VERSION = 38
+
+/**
+ * 하락장 허용 키의 행·참조를 원격에 올려도 되나 — 키별 버전 술어 1벌(`strategyRows` · `positionRow` 공유).
+ * ⛔ 키별 버전 밖으로 넓히지 마라(그 버전 미만 원격의 CHECK·FK 가 드레인을 세션 내내 멈춘다).
+ */
+export function downtrendKeyPushable(key, schemaVersion) {
+  return (key === DOWNTREND_STRATEGY_KEY && schemaVersion >= DOWNTREND_STRATEGY_SCHEMA_VERSION) ||
+    (key === DOWNTREND_SECOND_PULLBACK_KEY && schemaVersion >= DOWNTREND_SECOND_PULLBACK_SCHEMA_VERSION)
+}
 
 /**
  * @param {object|null} strategies 로컬 전략 맵
@@ -421,10 +433,7 @@ export function strategyRows(strategies, schemaVersion = 0) {
     .filter((s) => {
       const ar = Array.isArray(s.allowed_regimes) ? s.allowed_regimes.map(String) : []
       if (!ar.includes('DOWNTREND')) return true
-      return (
-        schemaVersion >= DOWNTREND_STRATEGY_SCHEMA_VERSION &&
-        s.strategy_key === DOWNTREND_STRATEGY_KEY && ar.length === 1
-      )
+      return downtrendKeyPushable(s.strategy_key, schemaVersion) && ar.length === 1
     })
     .map((s) => ({
       strategy_key: String(s.strategy_key),

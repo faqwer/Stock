@@ -607,8 +607,9 @@ const server = createServer((req, res) => {
     //    정확히 ['DOWNTREND'] 만 받는다. `Z-8` 교훈 — 투영 반환값이 아니라 DB 가 payload 를 받는지를 잰다.
     if (req.method === 'POST' && req.url.startsWith('/rest/v1/strategies')) {
       const rowsX = (() => { try { return JSON.parse(body) } catch { return [] } })()
+      // 후보 EI — 0038 이 키 리터럴에 `downtrend-second-pullback` 을 더했다(v31~37 은 rs 1개 · v38 이상 2개).
       const okRow = (r) => !(Array.isArray(r.allowed_regimes) && r.allowed_regimes.includes('DOWNTREND')) ||
-        (stubDbVersion >= 31 && r.strategy_key === 'downtrend-rs-breakout' &&
+        ((stubDbVersion >= 31 && r.strategy_key === 'downtrend-rs-breakout' || stubDbVersion >= 38 && r.strategy_key === 'downtrend-second-pullback') &&
           r.allowed_regimes.length === 1 && r.allowed_regimes[0] === 'DOWNTREND')
       if (Array.isArray(rowsX) && !rowsX.every(okRow)) {
         res.writeHead(400, { 'content-type': 'application/json' })
@@ -1296,6 +1297,54 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   ok('★ CN strategyRows(버전 부재) 는 생략한다 (모르면 드레인을 멈출 수 있는 행을 보내지 않는다)',
     !map.strategyRows(ON).some((r) => r.strategy_key === DT))
   eq('★ CN 다른 행 수는 버전과 무관하다', map.strategyRows(ON, 30).length, map.strategyRows(ON, 31).length - 1)
+}
+
+// ── ★★ 후보 EI G-EI11 — 하락장 신고가 뒤 재눌림 행은 원격 v38 이상에서만 · v37 에서도 드레인이 멈추지 않는다
+//    0038 이 0031 CHECK 키 리터럴을 2개로 넓혔다. **가로챈 요청**과 스텁 CHECK(v31 1키 · v38 2키 흉내)로 잰다.
+{
+  const EI = 'downtrend-second-pullback'
+  const DT = 'downtrend-rs-breakout'
+  const ON = { ...SEED_STRATEGIES, [DT]: { ...SEED_STRATEGIES[DT], active: true }, [EI]: { ...SEED_STRATEGIES[EI], active: true } }
+  const stratPosts = (from) => seen.slice(from).filter((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/strategies'))
+  eq('EI DOWNTREND_SECOND_PULLBACK_SCHEMA_VERSION 은 38', map.DOWNTREND_SECOND_PULLBACK_SCHEMA_VERSION, 38)
+  ok('EI 전제: 시딩에 EI 행이 있다', !!SEED_STRATEGIES[EI])
+  // ⓐ 0038 적용 실패 → 스텁 DB v37 — EI 행 생략 · rs 행은 실림 · 다음 슬롯이 올라간다.
+  execSqlFailFrom = 38
+  try {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    eq('EI 전제: 0038 실패 → 스텁 DB 가 v37 에서 멈췄다', stubDbVersion, 37)
+    mirror.markStrategies(ON)
+    mirror.markPositions({ updatedAt: '2026-11-18T03:00:00.000Z', positions: [{ ...POS.positions[0], strategy_key: EI }] })
+    ok('★★ EI v37 — strategies 다음 슬롯(positions)이 올라간다 (드레인이 멈추지 않는다)',
+      await waitFor(() => seen.slice(from).some((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/positions'))))
+    ok('★★ EI v37 — strategies POST 본문에 EI 행이 없고 rs 행은 있다',
+      stratPosts(from).length > 0 && stratPosts(from).every((q) => !JSON.parse(q.body).some((r) => r.strategy_key === EI)) &&
+        stratPosts(from).some((q) => JSON.parse(q.body).some((r) => r.strategy_key === DT)))
+    const posPost = seen.slice(from).find((q) => q.method === 'POST' && q.url.startsWith('/rest/v1/positions'))
+    ok('★★ EI v37 — positions 의 EI strategy_key 는 null(FK) · doc 에는 원본', (() => { const r = JSON.parse(posPost.body)[0]; return r.strategy_key === null && r.doc?.strategy_key === EI })())
+    eq('★ EI v37 — 실패 스트릭 0', mirror.mirrorStatus().failStreak, 0)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+    const err = await rest.upsert(cfg, 'strategies', map.strategyRows(ON, 38), 'strategy_key').then(() => null, (e) => e)
+    ok('★ EI 역검증 — v38 투영을 v37 DB 에 올리면 23514 4xx (스텁 제약이 살아 있다 = 가드가 본체다)',
+      err instanceof rest.MirrorError && err.status === 400, String(err?.message).slice(0, 120))
+  } finally {
+    execSqlFailFrom = Infinity
+  }
+  // ⓑ 정상(v38 이상) — EI 행이 실리고 DB 가 받는다.
+  {
+    const from = seen.length
+    await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+    ok('EI 전제: 스텁 DB 가 v38 이상이다', stubDbVersion >= 38, `v${stubDbVersion}`)
+    mirror.markStrategies(ON)
+    ok('★★ EI v38 — strategies POST 본문에 EI 행이 실린다',
+      await waitFor(() => stratPosts(from).some((q) => JSON.parse(q.body).some((r) => r.strategy_key === EI))))
+    await new Promise((r) => setTimeout(r, 300))
+    eq('★ EI v38 — DB 가 받았다 (실패 스트릭 0)', mirror.mirrorStatus().failStreak, 0)
+    await mirror.stopMirror({ mode: 'paper', running: false })
+  }
+  ok('★★ EI strategyRows(v37) 은 EI 행을 생략 · rs 는 싣는다', !map.strategyRows(ON, 37).some((r) => r.strategy_key === EI) && map.strategyRows(ON, 37).some((r) => r.strategy_key === DT))
+  ok('★★ EI strategyRows(v38) 은 두 행을 싣는다', [EI, DT].every((k) => map.strategyRows(ON, 38).some((r) => r.strategy_key === k)))
 }
 
 // ── ★★ 후보 CN-4 G-CN11 — 하락장 매핑 컬럼은 원격 v32 이상에서만 · v31 에서도 settings PATCH 가 받아진다

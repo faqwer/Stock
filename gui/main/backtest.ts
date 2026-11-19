@@ -461,7 +461,20 @@ export function validateRunInput(i: unknown): string | null {
   // 후보 EF 후속 — 규칙 선택(부재 = 하락장엔 재조정 미룸 · 'ef' = 매월 재조정(국면 무관) → 러너 `--core-mode v2` · 하락장 칸과 무관).
   const rules = (o as { rules?: unknown }).rules
   if (rules !== undefined && rules !== 'ef') return `규칙은 'ef' 만 (받은 값 ${String(rules)})`
+  // 후보 EI §13 — 이 전략은 러너의 별도 흐름(pb-b1c)으로 돈다. 다른 하락장 전략과의 합계 상한 공유는 검증되지 않았다 → 단독만.
+  const dt = m.downtrend_strategy_keys as string[]
+  if (dt.includes(EI_KEY) && dt.length > 1) return '하락장 신고가 뒤 재눌림은 하락장 칸에 혼자만 고를 수 있다 — 다른 하락장 전략과 함께 도는 경우(두 흐름의 합계 상한 공유)는 백테스트로 검증되지 않았다. 하나만 남기고 다시 실행한다.'
   return null
+}
+
+/**
+ * 후보 EI §13 — 하락장 신고가 뒤 재눌림은 러너가 매핑으로 돌리지 못한다(KRX 시총 상위 100 신호 흐름).
+ * 같은 규칙의 일봉 구현 = `--virtual-swing pb-b1c` — 매핑(=settings 패치)에서 키를 빼고 인자를 붙인다(러너가 하락장 칸 [] 만 받는다).
+ */
+export const EI_KEY = 'downtrend-second-pullback'
+export function eiRunOf(mapping: MappingInput): { mapping: MappingInput; extra: string[] } {
+  if (!mapping.downtrend_strategy_keys.includes(EI_KEY)) return { mapping, extra: [] }
+  return { mapping: { ...mapping, downtrend_strategy_keys: mapping.downtrend_strategy_keys.filter((k) => k !== EI_KEY) }, extra: ['--virtual-swing', 'pb-b1c'] }
 }
 
 /** R2-2·R3-3 — 운영 매핑과 같으면 패치 없음(virtual:false) · 다르면 4칸 + 선택 키 active:true. */
@@ -599,6 +612,9 @@ async function runCoverage(roots: Roots, from: string, to: string): Promise<Cove
   return { ok: false, code: 'EXIT', message: `exit ${r.code} · ${tail(`${r.stderr}\n${r.stdout}`, 3).join(' / ')}` }
 }
 
+// 백테스트 러너가 신호를 만들지 못하는 전략 — 고르면 거래 0건이 표시 없이 결과가 된다(오해). 지금은 없다(EI 는 eiRunOf 로 pb-b1c 흐름에 싣는다 · §13).
+const BACKTEST_UNSUPPORTED_KEYS: readonly string[] = []
+
 function optionsOf(roots: Roots): OptionsResult {
   const memory = memoryInfo()
   const sf = readStrategies(roots.data)
@@ -611,7 +627,7 @@ function optionsOf(roots: Roots): OptionsResult {
     const regime = REGIME_OF_CELL[c]
     candidates[c] =
       regime === 'DOWNTREND'
-        ? cand((r) => DOWNTREND_ELIGIBLE_KEYS.includes(r.strategy_key) && r.allowed_regimes.length === 1 && r.allowed_regimes[0] === 'DOWNTREND')
+        ? cand((r) => DOWNTREND_ELIGIBLE_KEYS.includes(r.strategy_key) && !BACKTEST_UNSUPPORTED_KEYS.includes(r.strategy_key) && r.allowed_regimes.length === 1 && r.allowed_regimes[0] === 'DOWNTREND')
         : cand((r) => r.allowed_regimes.includes(regime) && r.strategy_key !== CORE_KEY && !DOWNTREND_ELIGIBLE_KEYS.includes(r.strategy_key))
   }
   let opsMapping: MappingInput | null = null
@@ -651,8 +667,10 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   const gone = sourceMissing(roots, text)
   if (gone) return gone
   const args = ['--single', '--equity', String(equity), '--from', from, '--to', to]
-  const patch = patchFor(mapping, optionsOf(roots).opsMapping)
+  const ei = eiRunOf(mapping)
+  const patch = patchFor(ei.mapping, optionsOf(roots).opsMapping)
   if (patch) args.push('--settings-patch', patch)
+  args.push(...ei.extra)
   // 후보 EF 후속 — EF 규칙(국면 무관 재조정 + 일일 손실 한도 2단) = 러너 EB V2. 부재면 DN-3 규칙(G-DV1 기본 출력 불변).
   if (rules === 'ef') args.push('--core-mode', 'v2')
   // R2-3 — 일일 손실 env 는 `.env` 의 그 키만(없으면 생략 = 러너 기본 −5 · daemon.mjs 와 같은 판독)

@@ -11,6 +11,7 @@ import {
   LEADER_L1_STOP_TEXT,
   LEADER_L1_TP_TEXT,
   LEADER_L1_TRAIL_TEXT,
+  fixedLineTexts,
 } from '../shared/lib/operatingRules'
 import styles from './StrategiesView.module.css'
 
@@ -1200,6 +1201,7 @@ export default function StrategiesView({ strategies }: Props) {
             const isCore = s.strategy_key === CORE_STRATEGY_KEY
             // DN-8 — 주도주 L1: % 4값은 DB 자리표시라 말하지 않는다(손절 ATR 고정 · 익절 없음 · 트레일링 없음). 표시 전용.
             const isL1 = s.strategy_key === LEADER_L1_KEY
+            const fixedLines = fixedLineTexts(s.strategy_key)
             return (
             <div key={s.strategy_key} className={styles.card}>
               <div className={styles.cardHead}>
@@ -1263,19 +1265,19 @@ export default function StrategiesView({ strategies }: Props) {
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>손절</span>
-                  {isL1 ? LEADER_L1_STOP_TEXT : `${s.stop_loss_pct}%`}
+                  {fixedLines ? fixedLines.stop : `${s.stop_loss_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>1익절</span>
-                  {isL1 ? LEADER_L1_TP_TEXT : isCore ? '없음' : `${s.take_profit_1_pct}%`}
+                  {fixedLines ? fixedLines.tp : isCore ? '없음' : `${s.take_profit_1_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>2익절</span>
-                  {isL1 || isCore ? '없음' : s.take_profit_2_pct == null ? '—' : `${s.take_profit_2_pct}%`}
+                  {fixedLines || isCore ? '없음' : s.take_profit_2_pct == null ? '—' : `${s.take_profit_2_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>트레일</span>
-                  {isL1 ? LEADER_L1_TRAIL_TEXT : isCore ? '없음' : `${s.trailing_stop_pct}%`}
+                  {fixedLines ? fixedLines.trail : isCore ? '없음' : `${s.trailing_stop_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>일한도</span>

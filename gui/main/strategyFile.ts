@@ -165,7 +165,7 @@ export const MAX_POSITION_SIZE_PCT = 20
  * `allowed_regimes` 에 DOWNTREND 를 담을 수 있는 키·하락장 매핑에 들어갈 수 있는 키는 **이 목록의 원소뿐**이다
  * (DB `0031` CHECK 와 이중 방어 P6). ⛔ 사용자 승인 없이 넓히지 마라(G-CN18) · ⛔ 정원 초과를 clamp 하지 마라.
  */
-export const DOWNTREND_ELIGIBLE_KEYS: readonly string[] = Object.freeze(['downtrend-rs-breakout'])
+export const DOWNTREND_ELIGIBLE_KEYS: readonly string[] = Object.freeze(['downtrend-rs-breakout', 'downtrend-second-pullback'])
 export const DOWNTREND_MAX_POSITIONS = 2
 
 /**

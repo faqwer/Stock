@@ -21,10 +21,7 @@ import {
   DOWNTREND_EXCEPTION_DAILY_LOSS_PCT,
   DOWNTREND_EXCEPTION_EXPOSURE_PCT,
   DOWNTREND_EXCEPTION_MAX_POSITIONS,
-  LEADER_L1_KEY,
-  LEADER_L1_STOP_TEXT,
-  LEADER_L1_TP_TEXT,
-  LEADER_L1_TRAIL_TEXT,
+  fixedLineTexts,
   signedPct,
   type RuleRow,
 } from '../lib/operatingRules'
@@ -197,17 +194,17 @@ function RuleBodyView({ row }: { row: RuleRow }) {
 }
 
 function StrategyParams({ s }: { s: Extract<RuleRow['body'], { kind: 'strategy' }>['strategy'] }) {
-  // DN-8 — 주도주 L1 은 % 4값이 DB 자리표시라 말하지 않는다(손절 = ATR 고정 · 익절·트레일링 없음). 표시 전용 분기.
-  const isL1 = s.strategy_key === LEADER_L1_KEY
+  // 주도주·하락장 재눌림 전략은 % 4값이 DB 자리표시라 말하지 않는다(손절 = ATR 고정 · 익절·트레일링 없음). 표시 전용 분기.
+  const fixedLines = fixedLineTexts(s.strategy_key)
   return (
     <div className={styles.params}>
       <Param label="전략 정원" value={`${s.max_positions}종목`} />
       <Param label="종목당 비중" value={`${s.position_size_pct}%`} />
-      {isL1 ? (
+      {fixedLines ? (
         <>
-          <Param label="손절" value={LEADER_L1_STOP_TEXT} tone="down" />
-          <Param label="익절" value={LEADER_L1_TP_TEXT} />
-          <Param label="트레일링 스탑" value={LEADER_L1_TRAIL_TEXT} />
+          <Param label="손절" value={fixedLines.stop} tone="down" />
+          <Param label="익절" value={fixedLines.tp} />
+          <Param label="트레일링 스탑" value={fixedLines.trail} />
         </>
       ) : (
         <>

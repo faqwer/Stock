@@ -33,6 +33,7 @@ import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 import { DATA_ROOT } from './paths.mjs'
 import { getPrice } from './kis/quote.mjs'
 import { coreRebalanceBuysStalled, coreSellItems, coreSellsOutstanding } from './coreIndex.mjs'
+import { EI_KEY, isEiPosition } from './secondPullback.mjs'
 import { GUEST_SLOT_EVERY, setLimiterRole } from './kis/limiter.mjs'
 import {
   DEFAULT_DAILY_LOSS_PCT,
@@ -40,6 +41,7 @@ import {
   evaluateCoreRebalanceSell,
   evaluateEntry,
   isLossExit,
+  evaluateEiAfternoonExit,
   evaluateEodExit,
   evaluateHolding,
   isDailyLossBreached,
@@ -1147,6 +1149,10 @@ async function tick() {
           // stale 로 보고 KIS 를 다시 부른다(안전하지만 예산 낭비다 · ③ §2.2).
           lastPriceAt: new Date().toISOString(),
           pendingOrder: pending,
+          // 후보 EI — 15:00 20일선 판정의 기준(신호일 J 와 원 단위 종가 19개 · apply-plan 이 신호 파일과 대조한 값).
+          //   진입 당시 확정 · 이후 바꾸는 곳은 장후 재배치 EI 분기 하나(롤포워드). 형식이 어긋나면 null(⛔ 지어내지 않는다 —
+          //   null 이면 15:00 판정은 시간 상한만 본다 · 손절은 그대로). 다른 키는 필드를 싣지 않는다.
+          ...(c.strategyKey === EI_KEY ? { eiBasis: eiBasisFromCandidate(c) } : {}),
         }
         // DN-3 C-2 — 추가 매수(계획 당시 보유 > 0)는 새 포지션을 만들지 않고 기존 포지션에 pending 을 붙인다(후보 BL 계약):
         //   qty = 기보유 + 주문 수량(낙관 반영 — 멱등 가드가 이 값으로 재주문을 막는다) · 평단·손절선·진입일·세대는 **그대로**
@@ -1398,6 +1404,28 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
       //   ⛔ 이 병합을 executeSellSignal 앞으로 옮기지 마라 — 거부된 익절이 조용히 소멸한다.
       if (sent && sentPatch) {
         positionsData.positions = positionsData.positions.map((x) => (x.ticker === p.ticker ? { ...x, ...sentPatch } : x))
+      }
+    } else if (phase === 'REGULAR' && !dailyLossTripped && isEiPosition(p)) {
+      // 후보 EI — 15:00 판정 시장가 매도(이 전략 전용 1곳 · 2026-11-18 사용자 승인). 손절·트레일링·익절 시그널이 없을 때만
+      //   (위 `if (signal)` 이 먼저 먹는다 = 손절 우선 §6.1) · 일일 손실 트립 중이면 그 청산이 소유한다 · 미체결 주문이 있는 포지션은
+      //   루프 앞 `hasPendingOrder` 가 이미 건너뛰었다(이중 매도 0). 시세는 이번 패스가 받은 `q`(KIS +0).
+      //   래치(`eiExitCheck.date`)를 주문 **전에** 메모리에 세우고 반환값과 무관하게 재시도 0 — 실패·거부·미체결은 장후 재배치가
+      //   `eodExit NEXT_OPEN` 으로 넘긴다. ⛔ 여기서 `eodExit` 을 쓰지 마라(REGULAR eodExit 분기가 같은 날 즉시 재매도한다).
+      const { hh, mm } = kstParts()
+      const r = evaluateEiAfternoonExit(positionsData.positions[i], {
+        price: q.price,
+        previousClose: q.previousClose,
+        hhmm: hh * 100 + mm,
+        today: todayKst,
+        prevTradingIso: prevTradingIsoOrNull(),
+      })
+      if (r) {
+        positionsData.positions[i] = { ...positionsData.positions[i], eiExitCheck: { date: todayKst, verdict: r.verdict, price: q.price, sma20: r.sma20 } }
+        changed = true
+        log(`[${p.ticker}] 15시 판정 ${r.verdict} (현재가 ${q.price} · 20일선 ${r.sma20 ?? '기준 없음'})`)
+        if (r.signal) {
+          await executeSellSignal(r.signal, positionsData, { name: p.name, avgBuyPrice: p.avgPrice, reasonLabel: afternoonExitLabel(r.verdict) })
+        }
       }
     } else if (phase === 'REGULAR' && coreSellBy.has(String(p.ticker)) && !coreSellReleased.has(String(p.ticker))) {
       // DN-3 C-2 — 월간 보유 재조정 매도(전량·부분). 손절·트레일링·익절 시그널이 없을 때만(§6.1 손절 우선) ·
@@ -2598,7 +2626,34 @@ export function eodExitLabel(reason) {
   // DN-8 — 주도주 L1 이 주간 판정 상위 5 밖으로 나갔다(장후 재배치가 예약 · 단기 매매 몫 L1 키만). REASON 은 EOD_LIQUIDATE 그대로(AB) ·
   //   ⛔ 옛 CORE_REBALANCE_OUT 를 재사용하지 마라(대상·키가 다르다).
   if (reason === 'L1_ROTATION_OUT') return '🔵 주도주 주간 교체 청산'
+  // 후보 EI — 15:00 매도가 체결되지 않았거나 그날 판정을 못 해 장후 재배치가 넘긴 20일선 이탈(REASON 은 EOD_LIQUIDATE 그대로 · AB).
+  if (reason === 'BELOW_SMA20') return '🔵 20일선 이탈 청산'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
+}
+
+/** 후보 EI — 15:00 판정 매도의 하위 라벨(REASON 은 AFTERNOON_EXIT 하나 · 라벨만 판정을 말한다 · AB). */
+export function afternoonExitLabel(verdict) {
+  if (verdict === 'SELL_SMA20') return '🔵 20일선 이탈 15시 청산'
+  if (verdict === 'SELL_MAX_HOLD') return '🔵 보유 상한 15시 청산'
+  return null
+}
+
+/** 후보 EI — 진입 후보의 20일선 기준. 형식(ISO 날짜 · 종가 19개 유한 양수)이 어긋나면 null(⛔ 지어내지 않는다). */
+export function eiBasisFromCandidate(c) {
+  const d = c?.ei?.signalDate
+  const cs = c?.ei?.closes19
+  if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return null
+  if (!(Array.isArray(cs) && cs.length === 19 && cs.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0))) return null
+  return { basisDate: d, closes19: [...cs] }
+}
+
+/** 직전 거래일 ISO — 달력 표 결함으로 던지면 null(15:00 판정은 기준 없음 = 시간 상한만 · 패스를 죽이지 않는다). */
+function prevTradingIsoOrNull() {
+  try {
+    return kstParts(previousTradingDay()).isoDate
+  } catch {
+    return null
+  }
 }
 
 /** eodExit만 제거한 새 포지션 객체 반환. 다른 필드는 유지. */
