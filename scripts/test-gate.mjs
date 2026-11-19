@@ -38584,10 +38584,10 @@ const bt = require(process.env.EJ_BT)
 const EI = 'downtrend-second-pullback'
 const map = (up = ['a'], dt = []) => ({ uptrend_strategy_keys: up, sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: dt })
 const inp = (equity, o = {}) => ({ mapping: map(), from: '2024-01-02', to: '2024-12-30', equity, ...o })
-// ── 자금(원) — 100만~100억 · 만원 배수 · 정수 · clamp 없음
-assert.deepEqual(bt.EQUITY_MAN, { min: 100, max: 1000000, default: 1000 })
-for (const ok of [1000000, 10000000, 25000000, 100000000, 150000000, 10000000000]) assert.equal(bt.validateRunInput(inp(ok)), null, 'equity 허용값 거부 ' + ok)
-for (const bad of [990000, 10000010000, 10005000, 10000000.5, '10000000', null, undefined, NaN, -10000000, 0]) assert.match(bt.validateRunInput(inp(bad)) ?? '', /시작 자금은 100~1,000,000만원 정수/, 'equity 범위 밖 통과 ' + String(bad))
+// ── 자금(원) — 10만~100억 · 만원 배수 · 정수 · clamp 없음
+assert.deepEqual(bt.EQUITY_MAN, { min: 10, max: 1000000, default: 1000 })
+for (const ok of [100000, 1000000, 10000000, 25000000, 100000000, 150000000, 10000000000]) assert.equal(bt.validateRunInput(inp(ok)), null, 'equity 허용값 거부 ' + ok)
+for (const bad of [90000, 10000010000, 10005000, 10000000.5, '10000000', null, undefined, NaN, -10000000, 0]) assert.match(bt.validateRunInput(inp(bad)) ?? '', /시작 자금은 10~1,000,000만원 정수/, 'equity 범위 밖 통과 ' + String(bad))
 // ── 비중 입력 형식
 for (const bad of [10.5, '10', null]) assert.match(bt.validateRunInput(inp(10000000, { corePct: bad })) ?? '', /월간 보유 비중은 정수/, 'corePct 형식 오류 통과 ' + String(bad))
 assert.equal(bt.validateRunInput(inp(10000000, { corePct: 25 })), null)
@@ -38647,7 +38647,7 @@ assert.deepEqual(JSON.parse(bt.patchFor(e.mapping, map(['a'], []), C(25, ops).pa
     assert.ok(x.a.includes('pb-b1c'), 'EI 인자가 빠졌다')
     x = await go({ corePct: 101 })
     assert.equal(x.r.code, 'BAD_INPUT'); assert.equal(x.a, null, '잘못된 비중으로 러너가 돌았다')
-    x = await go({ equity: 990000 })
+    x = await go({ equity: 90000 })
     assert.equal(x.r.code, 'BAD_INPUT'); assert.equal(x.a, null, '범위 밖 자금으로 러너가 돌았다')
     assert.equal(fs.readFileSync(sf, 'utf8'), opsText, '운영 settings 가 바뀌었다')
     fs.writeFileSync(sf, JSON.stringify({ settings: { ...map(['a'], ['downtrend-rs-breakout']), ...ops, satellite_pct: 80 } }))
@@ -38693,8 +38693,8 @@ import { pathToFileURL } from 'node:url'
 const file = process.env.EJ_RUNNER
 const r = await import(pathToFileURL(file).href)
 // ── 시작 자금(원) 값
-for (const ok of [1000000, 10000000, 25000000, 100000000, 10000000000]) assert.equal(r.isStartEquity(ok), true, '허용값 거부 ' + ok)
-for (const bad of [990000, 10000010000, 10005000, 10000000.5, '10000000', NaN, 0, -10000000]) assert.equal(r.isStartEquity(bad), false, '범위 밖 통과 ' + String(bad))
+for (const ok of [100000, 1000000, 10000000, 25000000, 100000000, 10000000000]) assert.equal(r.isStartEquity(ok), true, '허용값 거부 ' + ok)
+for (const bad of [90000, 10000010000, 10005000, 10000000.5, '10000000', NaN, 0, -10000000]) assert.equal(r.isStartEquity(bad), false, '범위 밖 통과 ' + String(bad))
 // ── 패치 사전 검사 — 비중 키(짝 · 0~100 정수 · 합 100)
 const S = { 'rsi2-pullback': { allowed_regimes: ['SIDEWAYS', 'CORRECTION'] } }
 assert.equal(r.checkPatch({ settings: { core_pct: 25, satellite_pct: 75 }, strategies: {} }, S), null)
@@ -38712,12 +38712,12 @@ try {
     const p = spawnSync(process.execPath, [file, '--seed', '--single', '--equity', eq, '--from', '2024-01-02', '--to', '2024-03-29'], { encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', BACKTEST_DATA_DIR: dir, STOCK_ROOT: root }, timeout: 120000 })
     return { status: p.status, marker: p.stdout.split('\n').filter((l) => l.startsWith('BT_')).at(-1) ?? '' }
   }
-  for (const eq of ['990000', '10000010000', '10005000', 'abc']) {
+  for (const eq of ['90000', '10000010000', '10005000', 'abc']) {
     const x = cli(eq)
     assert.equal(x.status, 2, 'BAD_EQUITY exit 아님 ' + eq + ' ' + x.marker)
     assert.match(x.marker, /^BT_FAILED BAD_EQUITY /, eq)
   }
-  for (const eq of ['1000000', '25000000', '10000000000']) {
+  for (const eq of ['100000', '25000000', '10000000000']) {
     const x = cli(eq)
     assert.equal(x.status, 3, '허용 자금이 결측 판정까지 가지 않았다 ' + eq + ' ' + x.marker)
   }
@@ -38728,13 +38728,13 @@ try {
 `
   const ejRun = (file) => spawnSync(process.execPath, ['--input-type=module', '-e', EJ_RUNNER_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EJ_RUNNER: file }, timeout: 300_000 })
 
-  check('G-EJ2 ★ 러너 — BAD_EQUITY = 정수·만원 배수·100만~100억(CLI 경계 99만·100만·100억·100억1만·문자) · checkPatch 가 비중 키(짝·0~100 정수·합 100)를 받는다 · GUI 범위와 같다 (역주입: 하한 0 · 합 100 검사 제거)', () => {
+  check('G-EJ2 ★ 러너 — BAD_EQUITY = 정수·만원 배수·10만~100억(CLI 경계 9만·10만·100억·100억1만·문자) · checkPatch 가 비중 키(짝·0~100 정수·합 100)를 받는다 · GUI 범위와 같다 (역주입: 하한 0 · 합 100 검사 제거)', () => {
     const ok = ejRun(ejRunner)
     assert.equal(ok.status, 0, `G-EJ2 자식 실패:\n${ok.stdout.slice(-1500)}${ok.stderr.slice(-2500)}`)
     const src = ejRead('scripts', 'analysis', 'ds-account-run.mjs')
     assert.ok(/if \(!isStartEquity\(startEquity\)\) fail\('BAD_EQUITY'/.test(src), 'BAD_EQUITY 가 isStartEquity 를 거치지 않는다')
     for (const [name, pairs] of [
-      ['하한 0', [['v >= 1_000_000 && v <= 10_000_000_000', 'v >= 0 && v <= 10_000_000_000']]],
+      ['하한 0', [['v >= 100_000 && v <= 10_000_000_000', 'v >= 0 && v <= 10_000_000_000']]],
       ['합 100 검사 제거', [['|| ps.core_pct + ps.satellite_pct !== 100) return', ') return']]],
     ]) {
       const r = ejInject(ejRunner, pairs, (copy) => ejRun(copy))

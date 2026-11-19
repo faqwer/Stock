@@ -8,7 +8,7 @@
  *     node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --parity P0,P1,P1b,P2  # ☁ parity · P3 는 🖧 mini_pc(업종 마스터 필요)
  *     ... --settings-patch '{"core_pct":40,"satellite_pct":60}'   # 가상(얕은 병합 · 출력 virtual:true) · {"settings":{…},"strategies":{"<키>":{…}}} 도 받는다
  *     ... --tag <이름> · --env-daily-loss <pct>(미지정 = MAX_DAILY_LOSS_PCT 환경변수 · 없으면 −5 · daemon.mjs 와 같은 판독)
- *     ... --single --equity 100000000 [--from YYYY-MM-DD] [--to YYYY-MM-DD]   # 후보 DU(GUI 탭) — 설정 1개 × 보수/낙관 · 요약 파일 + `BT_RESULT <run_id>` · 자금 = 100만~100억 원 · 만원 배수(EJ)
+ *     ... --single --equity 100000000 [--from YYYY-MM-DD] [--to YYYY-MM-DD]   # 후보 DU(GUI 탭) — 설정 1개 × 보수/낙관 · 요약 파일 + `BT_RESULT <run_id>` · 자금 = 10만~100억 원 · 만원 배수(EJ)
  *     ... --coverage [--from …] [--to …]                                       # 후보 DU — 결측 판정만(`BT_COVERAGE <JSON>`)
  *   DU 모드(--single·--coverage)의 stdout 마지막 줄은 마커 하나: BT_RESULT · BT_MISSING(exit 3) · BT_FAILED <코드> <사유>(exit 2 · 내부 오류 exit 1) · BT_COVERAGE.
  *   ⛔ 인자 없는 실행·--parity 는 DU 이전과 출력이 같다(G-DU1) — 새 옵션은 DU 모드에서만 읽는다.
@@ -522,8 +522,8 @@ async function parityP3(sectors) {
 const MAP_CELLS = { uptrend_strategy_keys: 'UPTREND', sideways_strategy_keys: 'SIDEWAYS', correction_strategy_keys: 'CORRECTION', downtrend_strategy_keys: 'DOWNTREND' }
 const CORE_KEY = 'core-monthly-factor'
 
-/** 후보 EJ — 시작 자금(원). GUI `backtest.ts::isEquityKRW` 와 같은 범위(100만~100억 · 만원 단위) — ⛔ clamp 금지(거부만). */
-export const isStartEquity = (v) => Number.isInteger(v) && v % 10_000 === 0 && v >= 1_000_000 && v <= 10_000_000_000
+/** 후보 EJ — 시작 자금(원). GUI `backtest.ts::isEquityKRW` 와 같은 범위(10만~100억 · 만원 단위) — ⛔ clamp 금지(거부만). */
+export const isStartEquity = (v) => Number.isInteger(v) && v % 10_000 === 0 && v >= 100_000 && v <= 10_000_000_000
 /** 후보 EJ — 자금 배분 키(월간 보유 비중) · 둘이 함께 · 0~100 정수 · 합 100. 종목당 상한 등 나머지는 GUI `validateCapital` 이 먼저 거른다. */
 const CAPITAL_KEYS = ['core_pct', 'satellite_pct']
 /**
@@ -740,7 +740,7 @@ async function duMain() {
   const coreModeFeatures = coreMode === null ? null : { ...ALL_FEATURES, coreMetrics: true, coreRegimeFree: true, ...(coreMode === 'v1' ? {} : { splitDailyLoss: true, envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }), ...(coreMode === 'v3' ? { coreVolScale: true } : {}) }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
-  if (!isStartEquity(startEquity)) fail('BAD_EQUITY', `시작 자금은 정수 원 · 10,000원 배수 · 1,000,000~10,000,000,000 (받은 값 ${opt('equity')})`)
+  if (!isStartEquity(startEquity)) fail('BAD_EQUITY', `시작 자금은 정수 원 · 10,000원 배수 · 100,000~10,000,000,000 (받은 값 ${opt('equity')})`)
   const loadFrom = loadFromOf(from)
   if (loadFrom < srcStart) {
     // 가능한 첫 시작 = 원천 시작(1일이 아니면 다음 달) + 17개월의 1일
