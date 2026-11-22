@@ -3,6 +3,7 @@
  * 후보 `L` — 1단계 선발 규칙 백테스트 (KRX 일별매매정보 · `DM` 이후 규칙) (2026-11-03)
  *
  *     node --env-file=.env scripts/analysis/l-backtest.mjs --fetch --from 20231101 --to 20261102   # KRX 백필(평일 × 4서비스 · 캐시 있으면 건너뜀)
+ *     node --env-file=.env scripts/analysis/l-backtest.mjs --fetch --etf --from 20100104 --to 20261118 --max-calls 5000   # EK-1 ETF 백필(raw-etf/ · 순차)
  *     node scripts/analysis/l-backtest.mjs --run --load-from 20231101 [--from …] [--to …] [--h 5] [--tag x]  # 호출 0 · 캐시로 재현·집계
  *       ⚠️ --load-from·--to 로 **원천 구간을 잘라라** — 떨어진 두 기간을 한 번에 읽으면 종목 시계열이 공백을 건너 이어 붙는다
  *
@@ -27,29 +28,35 @@
  * ──────────────────────────────────────────────────────────────────────────
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
  */
-import { BT_DIR, BT_RAW, BT_EXT } from './bt-paths.mjs'
+import { BT_DIR, BT_RAW, BT_EXT, BT_ETF } from './bt-paths.mjs'
 
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { httpTimeoutMs } from '../../engine/httpTimeout.mjs'
+import { KRX_ETF_PATH, KRX_KOSDAQ_STOCK_PATH, KRX_KOSPI_STOCK_PATH, krxGet, krxNum } from '../../engine/krx.mjs'
 import { cachePath } from '../../engine/paths.mjs'
 import { emptyIsGap, isEmptyFile, isoOf, recentTradingDays } from './bt-coverage.mjs'
 
-const BASE = 'https://data-dbg.krx.co.kr/svc/apis'
-const TIMEOUT_MS = httpTimeoutMs('KRX_TIMEOUT_MS', 15_000)
 const OUT_DIR = BT_DIR
 const RAW_DIR = BT_RAW
 // DN-1 H5b — `--ext`: 주식 2서비스만 · 추가 필드(시가총액·상장주식수·등락률·대비) · 별도 폴더(기존 raw 는 1~6회차·DN-1 재현용으로 불변)
 const EXT = process.argv.includes('--ext')
 const EXT_DIR = BT_EXT
+// EK-1 — `--etf`: ETF 일별 1서비스 · 별도 폴더 `raw-etf/`(주식 판독이 ETF 행을 못 읽게 · 판독 함수도 나눈다) · 순차 호출(conc 1)
+const ETF_MODE = process.argv.includes('--etf')
 const SVC = {
-  KOSPI: 'sto/stk_bydd_trd',
-  KOSDAQ: 'sto/ksq_bydd_trd',
+  KOSPI: KRX_KOSPI_STOCK_PATH,
+  KOSDAQ: KRX_KOSDAQ_STOCK_PATH,
   IDX_KOSPI: 'idx/kospi_dd_trd',
   IDX_KOSDAQ: 'idx/kosdaq_dd_trd',
+  ETF: KRX_ETF_PATH, // ⛔ raw 모드 순회에 넣지 않는다(STOCK_SVCS)
 }
+const STOCK_SVCS = Object.keys(SVC).filter((s) => s !== 'ETF')
+/** 실행당 호출 상한 기본값(EK-1 · 2026-11-19 사용자 승인 — ETF 백필 ≈4,400 을 하루에 · 키 한도 10,000 의 절반). 하루 상한은 장부(ledgerCap)가 따로 본다. */
+export const MAX_CALLS_DEFAULT = 5000
+/** 연속 실패 이 횟수에서 멈춘다 — 장애·한도 초과 중에 남은 일감 수천 건을 실패로 태우지 않게(받은 파일은 남고 재실행 = 이어 받기). */
+export const STOP_AFTER_FAILS = 5
 const IDX_NAME = { IDX_KOSPI: '코스피', IDX_KOSDAQ: '코스닥' }
 const log = (s) => process.stdout.write(`${s}\n`)
 const num = (v) => {
@@ -58,31 +65,22 @@ const num = (v) => {
   return Number.isFinite(n) ? n : null
 }
 const ymd = (d) => d.toISOString().slice(0, 10).replaceAll('-', '')
-const rawFile = (svc, day) => join(EXT ? EXT_DIR : RAW_DIR, `${svc}-${day}.json`)
+const rawFile = (svc, day) => join(svc === 'ETF' ? BT_ETF : EXT ? EXT_DIR : RAW_DIR, `${svc}-${day}.json`)
 const oldRaw = (svc, day) => join(RAW_DIR, `${svc}-${day}.json`)
 
 // ── 백필 ────────────────────────────────────────────────────────────────
-/** 하루·서비스 1건. 저장은 압축 행(종목 [코드,이름,시,고,저,종,거래량,거래대금] · 지수 {close}). 0행 = 휴장 → `[]` 저장.
+/** 하루·서비스 1건. 저장은 압축 행(종목 [코드,이름,시,고,저,종,거래량,거래대금] · 지수 {close} ·
+ *  ETF [코드,이름,시,고,저,종,거래량,거래대금,NAV,순자산,기초지수명,기초지수종가] — 코드 = KRX `ISU_CD`(6자리 단축코드)). 0행 = 휴장 → `[]` 저장.
+ *  HTTP 는 `engine/krx.mjs::krxGet` 1벌(헤더 인증·타임아웃·URL/키 비노출) — `rejected` = 키 거부(401·403)·한도 초과(429) → 백필이 즉시 멈춘다.
  *  refuseEmpty — 거래일로 알려진 날의 0행은 **미공개**일 수 있다(KRX 는 익일 공개) → 쓰지 않고 실패로 돌려준다
  *  (`[]` 를 남기면 휴장으로 영구 캐시돼 다시 받지 않는다 · 장후 수집기 `collect-backtest-data.mjs` 가 켠다). */
 export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
   countCall() // DU §12 R5-4 — 실제 HTTP 요청 1건 = 장부 +1(재수집·장후 수집기 공용 · 수집기 코드 무수정으로 같은 장부에 실린다)
-  const url = new URL(`${BASE}/${SVC[svc]}`)
-  url.searchParams.set('basDd', day)
-  let res
-  try {
-    res = await fetch(url, { headers: { Accept: 'application/json', AUTH_KEY: key }, signal: AbortSignal.timeout(TIMEOUT_MS) })
-  } catch (e) {
-    return { ok: false, why: e?.name ?? 'Error' } // ⛔ e.message 금지(URL·키 유출 경로 차단)
-  }
-  let body = null
-  try {
-    body = JSON.parse(await res.text())
-  } catch {
-    body = null
-  }
-  if (!res.ok || !Array.isArray(body?.OutBlock_1)) return { ok: false, why: `HTTP ${res.status}` }
-  const rows = body.OutBlock_1
+  if (!SVC[svc]) return { ok: false, why: `알 수 없는 서비스(${svc})` }
+  // `fetch` 는 호출 시점의 전역(테스트 mock 이 import 뒤에 갈아 끼운다) · 사유 = krxGet 의 detail(HTTP 상태·e.name 까지 · URL·본문 0)
+  const g = await krxGet(fetch, key, SVC[svc], day)
+  if (!g.ok) return { ok: false, why: g.detail, rejected: g.reason === 'KEY_REJECTED' || g.detail === 'HTTP 429' }
+  const rows = g.rows
   if (rows.some((r) => r.BAS_DD && r.BAS_DD !== day)) return { ok: false, why: 'BAS_DD 불일치' }
   if (refuseEmpty && rows.length === 0) return { ok: false, why: '0행(미공개)' }
   let out
@@ -90,6 +88,9 @@ export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
     const r = rows.find((x) => x.IDX_NM === IDX_NAME[svc])
     out = rows.length === 0 ? [] : r ? { close: num(r.CLSPRC_IDX) } : null
     if (out === null) return { ok: false, why: `지수 이름 없음(${IDX_NAME[svc]})` }
+  } else if (svc === 'ETF') {
+    // EK-1 §8.2 — 숫자는 쉼표 없는 문자열이라 krxNum(엄격 · 빈 값 = null · ⛔ 0 세탁 금지). 지수 칸이 빈 행이 실제로 있다(null 로 둔다).
+    out = rows.map((r) => [String(r.ISU_CD ?? ''), String(r.ISU_NM ?? ''), ...['TDD_OPNPRC', 'TDD_HGPRC', 'TDD_LWPRC', 'TDD_CLSPRC', 'ACC_TRDVOL', 'ACC_TRDVAL', 'NAV', 'INVSTASST_NETASST_TOTAMT'].map((k) => krxNum(r[k])), typeof r.IDX_IND_NM === 'string' && r.IDX_IND_NM.trim() ? r.IDX_IND_NM.trim() : null, krxNum(r.OBJ_STKPRC_IDX)])
   } else {
     out = rows.map((r) => [
       String(r.ISU_CD ?? ''),
@@ -104,7 +105,7 @@ export async function fetchOne(svc, day, key, { refuseEmpty = false } = {}) {
       ...(EXT ? [num(r.MKTCAP), num(r.LIST_SHRS), num(r.FLUC_RT), num(r.CMPPREVDD_PRC)] : []),
     ])
   }
-  mkdirSync(EXT ? EXT_DIR : RAW_DIR, { recursive: true })
+  mkdirSync(dirname(rawFile(svc, day)), { recursive: true })
   writeFileSync(`${rawFile(svc, day)}.tmp`, JSON.stringify(out))
   renameSync(`${rawFile(svc, day)}.tmp`, rawFile(svc, day)) // 반쪽 파일이 캐시로 굳지 않게
   return { ok: true, n: Array.isArray(out) ? out.length : 1 }
@@ -181,11 +182,14 @@ function countCall() {
 /**
  * 백필. 없는 파일만 받는다 + DU R5-3: 최근 10거래일의 0행은 미게시일 수 있어 `[]` 로 저장하지 않고(refuseEmpty),
  * 그 창의 기존 `[]` 파일은 다시 받는다(판정 1벌 = `bt-coverage.mjs::emptyIsGap`).
- * 반환·종료 마커(R5-5): `{ ok, failed, calls, stopped: null|'max'|'daily-cap', remaining }`.
+ * 반환·종료 마커(R5-5): `{ ok, failed, calls, stopped: null|'max'|'daily-cap'|'max-calls'|'rejected'|'consecutive-fail', remaining }`.
+ *  EK-1 — maxCalls(이번 실행 호출 상한 · 재시도 포함) · 키 거부·한도 초과(`rejected`) = 그 자리에서 정지 · 연속 실패 STOP_AFTER_FAILS = 정지.
+ *  정지해도 받은 파일은 남는다(파일마다 원자적 쓰기) — 재실행 = 이어 받기.
  */
-export async function backfill(from, to, key, { max = 0, conc = 2, now = new Date(), ledgerCap = DAILY_CALL_CAP } = {}) {
+export async function backfill(from, to, key, { max = 0, conc = 2, now = new Date(), ledgerCap = DAILY_CALL_CAP, maxCalls = MAX_CALLS_DEFAULT } = {}) {
   const cap = Number.isInteger(ledgerCap) && ledgerCap >= 0 ? ledgerCap : DAILY_CALL_CAP // 잘못된 값은 느슨하게 풀지 않고 기본 상한
-  mkdirSync(EXT ? EXT_DIR : RAW_DIR, { recursive: true })
+  const callCap = Number.isInteger(maxCalls) && maxCalls > 0 ? maxCalls : MAX_CALLS_DEFAULT // 같은 결 — 0·음수·NaN 을 "무제한" 으로 풀지 않는다
+  mkdirSync(ETF_MODE ? BT_ETF : EXT ? EXT_DIR : RAW_DIR, { recursive: true })
   const recent = recentTradingDays(now)
   const need = (f, iso) => !existsSync(f) || (isEmptyFile(f) && emptyIsGap(iso, recent))
   const jobs = []
@@ -193,19 +197,19 @@ export async function backfill(from, to, key, { max = 0, conc = 2, now = new Dat
     const w = d.getUTCDay()
     if (w === 0 || w === 6) continue
     const iso = isoOf(ymd(d))
-    if (EXT) {
+    if (EXT || ETF_MODE) {
       // 휴장일은 기존 raw 가 이미 안다(0행 파일) — 한도 절약. 기존 raw 가 없는 날은 받아 본다.
       const o = oldRaw('KOSPI', ymd(d))
       if (existsSync(o) && readFileSync(o, 'utf8') === '[]') continue
-      for (const svc of ['KOSPI', 'KOSDAQ']) if (need(rawFile(svc, ymd(d)), iso)) jobs.push([svc, ymd(d)])
+      for (const svc of ETF_MODE ? ['ETF'] : ['KOSPI', 'KOSDAQ']) if (need(rawFile(svc, ymd(d)), iso)) jobs.push([svc, ymd(d)])
       continue
     }
-    for (const svc of Object.keys(SVC)) if (need(rawFile(svc, ymd(d)), iso)) jobs.push([svc, ymd(d)])
+    for (const svc of STOCK_SVCS) if (need(rawFile(svc, ymd(d)), iso)) jobs.push([svc, ymd(d)])
   }
   // KRX 인증키 한도 10,000회/일(약관 §8④) — 하루 몫을 넘기지 않게 이번 실행의 상한을 둔다(남은 건 다음 실행이 캐시를 건너뛰고 잇는다)
   const total = jobs.length
   if (max > 0 && jobs.length > max) jobs.length = max
-  log(`백필 대상 ${jobs.length}건 (${isoOf(from)}~${isoOf(to)} · 캐시 제외${max > 0 ? ` · 상한 ${max}` : ''} · 전체 ${total})`)
+  log(`백필 대상 ${jobs.length}건 (${ETF_MODE ? 'ETF · ' : ''}${isoOf(from)}~${isoOf(to)} · 캐시 제외${max > 0 ? ` · 상한 ${max}` : ''} · 호출 상한 ${callCap} · 전체 ${total})`)
   const L0 = readLedger().calls // 장부 날짜는 실제 시계(KST) — now 는 최근 거래일 판정 전용
   if (L0 === null) {
     log('호출 장부 판독 실패 — 오늘 몫을 알 수 없어 받지 않는다(daily-cap)')
@@ -213,11 +217,17 @@ export async function backfill(from, to, key, { max = 0, conc = 2, now = new Dat
   }
   let calls = 0
   let capped = false
+  let stop = null // EK-1 — 'max-calls'·'rejected'·'consecutive-fail'(정지 사유 · 작업자 전부가 다음 일감을 집지 않는다)
+  let streak = 0
   /** 호출 1건 — 호출 전에 상한을 본다. 상한 판정 = 시작 장부 + 이번 실행 계수(메모리) — 장부 쓰기가 실패해도 상한이 풀리지 않게
    *  (재수집 중 다른 장부 작성자는 없다 — 슬롯·COLLECTING 배제). 장부 +1 은 `fetchOne` 이 한다. 자정을 넘기면 과대 집계 쪽(보수). */
   const call = async (svc, day, opts) => {
     if (L0 + calls >= cap) {
       capped = true
+      return null
+    }
+    if (calls >= callCap) {
+      stop ??= 'max-calls'
       return null
     }
     calls++
@@ -227,29 +237,36 @@ export async function backfill(from, to, key, { max = 0, conc = 2, now = new Dat
   let failed = 0
   let attempted = 0
   const fails = {}
-  const CONC = Math.max(1, Math.min(4, Number(conc) || 2))
+  const CONC = ETF_MODE ? 1 : Math.max(1, Math.min(4, Number(conc) || 2)) // EK-1 — ETF 백필은 순차(사용자 지시 · 수천 건이 한 키의 한도를 나눠 쓴다)
   let i = 0
   await Promise.all(
     Array.from({ length: CONC }, async () => {
-      while (i < jobs.length && !capped) {
+      while (i < jobs.length && !capped && !stop) {
         const [svc, day] = jobs[i++]
         const opts = { refuseEmpty: recent.has(isoOf(day)) }
         let r = await call(svc, day, opts)
         if (r === null) break // 상한 정지 — 이 일감은 시도하지 않았다(remaining = 전체 − 시도)
         attempted++
-        if (!r.ok && r.why !== '0행(미공개)') r = (await call(svc, day, opts)) ?? r // 1회 재시도(미게시는 재시도해도 같다 — 장후 수집기와 같은 규칙)
-        if (r.ok) done++
-        else {
+        // 1회 재시도(미게시는 재시도해도 같다 — 장후 수집기와 같은 규칙) · 키 거부·한도 초과는 재시도도 보내지 않는다
+        if (!r.ok && r.why !== '0행(미공개)' && !r.rejected) r = (await call(svc, day, opts)) ?? r
+        if (r.ok) {
+          done++
+          streak = 0
+        } else {
           failed++
           fails[r.why] = (fails[r.why] ?? 0) + 1
+          if (r.rejected) stop ??= 'rejected'
+          // 미게시(최근 창의 0행)는 장애가 아니다 — 연속 실패에 세지 않는다
+          else if (r.why !== '0행(미공개)' && ++streak >= STOP_AFTER_FAILS) stop ??= 'consecutive-fail'
         }
-        if ((done + failed) % 100 === 0) log(`  ${done + failed}/${jobs.length} · 실패 ${failed}`)
+        // 진행 로그 — 날짜·누적 호출 수까지(⛔ URL·키)
+        if ((done + failed) % 100 === 0) log(`  ${done + failed}/${jobs.length} · ${isoOf(day)} · 호출 ${calls} · 실패 ${failed}`)
       }
     }),
   )
-  log(`백필 끝 — 성공 ${done} · 실패 ${failed} ${JSON.stringify(fails)}`)
+  log(`백필 끝 — 성공 ${done} · 실패 ${failed} · 호출 ${calls}${stop ? ` · 정지 ${stop}` : ''} ${JSON.stringify(fails)}`)
   const remaining = total - attempted
-  return { ok: done, failed, calls, stopped: capped ? 'daily-cap' : remaining > 0 ? 'max' : null, remaining }
+  return { ok: done, failed, calls, stopped: capped ? 'daily-cap' : stop ?? (remaining > 0 ? 'max' : null), remaining }
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────
@@ -268,12 +285,16 @@ if (!isMain) {
     log('KRX_API_KEY 없음 — .env 확인')
     process.exit(1)
   }
-  const r = await backfill(flag('from', '20231101'), flag('to', ymd(new Date())), key, { max: Number(flag('max', '0')), conc: flag('conc', '2'), ledgerCap: Number(flag('ledger-cap', String(DAILY_CALL_CAP))) })
+  if (EXT && ETF_MODE) {
+    log('--ext 와 --etf 는 함께 못 쓴다(폴더·서비스가 다르다)')
+    process.exit(1)
+  }
+  const r = await backfill(flag('from', '20231101'), flag('to', ymd(new Date())), key, { max: Number(flag('max', '0')), conc: flag('conc', '2'), ledgerCap: Number(flag('ledger-cap', String(DAILY_CALL_CAP))), maxCalls: Number(flag('max-calls', String(MAX_CALLS_DEFAULT))) })
   log(`FETCH_DONE ${JSON.stringify(r)}`) // DU R5-5 — stdout 마지막 줄(GUI 가 판독)
 } else if (args.includes('--run')) {
   const { run } = await import('./l-backtest-run.mjs')
   await run({ rawDir: RAW_DIR, outDir: OUT_DIR, from: flag('from', null), to: flag('to', null), loadFrom: flag('load-from', null), H: Number(flag('h', '5')), tag: flag('tag', '') })
 } else {
-  log('사용: --fetch --from YYYYMMDD --to YYYYMMDD | --run [--from YYYYMMDD] [--h N]')
+  log('사용: --fetch [--ext|--etf] --from YYYYMMDD --to YYYYMMDD [--max-calls N] | --run [--from YYYYMMDD] [--h N]')
 }
 

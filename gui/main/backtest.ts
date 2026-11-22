@@ -66,8 +66,8 @@ export const KEY_DAILY_LIMIT = 10_000
 export const KRX_OPS_RESERVE = { leaderL1: 700, sectorMap: 24, coreMonthly: 1 } as const
 export const KRX_OPS_RESERVE_TOTAL = KRX_OPS_RESERVE.leaderL1 + KRX_OPS_RESERVE.sectorMap + KRX_OPS_RESERVE.coreMonthly
 /** 장후 수집기(GUI 가 띄운다) — 오늘 아직 안 돌았을 때만 예약. 돈 뒤에는 실제 건수가 장부에 있다(`fetchOne` 이 센다).
- *  최악 = 최근 10거래일 × 4서비스 × (1 + 재시도 1) — `collect-backtest-data.mjs` 의 KRX_DAYS·KRX_SVC·1회 재시도. */
-export const COLLECT_KRX_RESERVE = 10 * 4 * 2
+ *  최악 = 최근 10거래일 × 5서비스(주식 4 + ETF · EK-1) × (1 + 재시도 1) — `collect-backtest-data.mjs` 의 KRX_DAYS·KRX_SVC·1회 재시도. */
+export const COLLECT_KRX_RESERVE = 10 * 5 * 2
 /**
  * 후보 EJ — 시작 자금(탭 입력 단위 만원) 허용 범위. 러너 `ds-account-run.mjs::isStartEquity`(BAD_EQUITY)와 같은 범위(G-EJ2 가 경계를 둘 다 잰다).
  * ⛔ 범위 밖을 clamp 하지 마라 — 사용자가 넣지 않은 금액으로 결과가 쌓인다(거부만).
@@ -164,6 +164,8 @@ export interface Coverage {
   checkedTo: string
   raw: { count: number; first: string | null; last: string | null }
   ext: { count: number; first: string | null; last: string | null }
+  /** EK-1 — ETF 원천(raw-etf/) 결측 · 표시·받기 대상일 뿐 실행 거부(BT_MISSING)에는 안 들어간다. */
+  etf: { count: number; first: string | null; last: string | null }
   sourceRange: { raw: [string | null, string | null]; rawExt: [string | null, string | null] }
   /** 실제 원천 폴더(탭 머리 표시 · R2-4). */
   dir: string
@@ -171,7 +173,8 @@ export interface Coverage {
 export interface FetchEstimate {
   rawDays: number
   extDays: number
-  /** raw 결측일 × 4 + ext 결측일 × 2 · 재시도 최악은 ×2. */
+  etfDays: number
+  /** raw 결측일 × 4 + ext 결측일 × 2 + etf 결측일 × 1 · 재시도 최악은 ×2. */
   calls: number
   callsWorst: number
   ledger: { date: string; calls: number } | null
@@ -214,12 +217,13 @@ export interface FetchDone {
   ok: number
   failed: number
   calls: number
-  stopped: null | 'max' | 'daily-cap'
+  /** EK-1 — max-calls(실행 호출 상한) · rejected(키 거부·한도 초과 즉시 정지) · consecutive-fail(연속 실패 정지) — 받은 파일은 남는다. */
+  stopped: null | 'max' | 'daily-cap' | 'max-calls' | 'rejected' | 'consecutive-fail'
   remaining: number
 }
 export type FetchResult =
-  | { ok: true; raw: FetchDone | null; ext: FetchDone | null; coverage: Coverage | null }
-  | { ok: false; code: GateReason | 'BAD_INPUT' | 'NOTHING_MISSING' | 'CANCELLED' | 'TIMEOUT' | 'EXIT' | 'COVERAGE_FAILED'; message: string; raw?: FetchDone | null; ext?: FetchDone | null; tail?: string[] }
+  | { ok: true; raw: FetchDone | null; ext: FetchDone | null; etf: FetchDone | null; coverage: Coverage | null }
+  | { ok: false; code: GateReason | 'BAD_INPUT' | 'NOTHING_MISSING' | 'CANCELLED' | 'TIMEOUT' | 'EXIT' | 'COVERAGE_FAILED'; message: string; raw?: FetchDone | null; ext?: FetchDone | null; etf?: FetchDone | null; tail?: string[] }
 
 export interface ListItem {
   runId: string
@@ -407,10 +411,10 @@ export function memoryInfo(): MemoryInfo {
 
 /** R5-2 — 확인 창 수치(순수). */
 export function estimateFetch(cov: Coverage, ledger: { date: string; calls: number } | null, budget: KrxBudget | null = null): FetchEstimate {
-  const calls = cov.raw.count * 4 + cov.ext.count * 2
+  const calls = cov.raw.count * 4 + cov.ext.count * 2 + cov.etf.count
   // 작업 1건 = 정상 호출 1건(재시도는 최악 ×2) — 1클릭 상한은 작업 건수 · 오늘 가용분을 넘지 않는다
   const thisClick = Math.min(calls, CLICK_CAP, budget ? budget.available : CLICK_CAP)
-  return { rawDays: cov.raw.count, extDays: cov.ext.count, calls, callsWorst: calls * 2, ledger, budget, thisClick, remainingAfter: calls - thisClick }
+  return { rawDays: cov.raw.count, extDays: cov.ext.count, etfDays: cov.etf.count, calls, callsWorst: calls * 2, ledger, budget, thisClick, remainingAfter: calls - thisClick }
 }
 
 /** 마지막 마커 줄(BT_* · FETCH_DONE) — 마지막 줄이 아니어도 마지막 마커를 찾는다(Windows 파이프에서 console.log 가 마커 뒤에 올 수 있다). */
@@ -624,7 +628,7 @@ export function isCoverage(x: unknown): x is Coverage {
   const pair = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every(day)
   return (
     !!o && typeof o === 'object' && Array.isArray(o.range) && o.range.length === 2 && o.range.every((v) => typeof v === 'string' && ISO_DATE.test(v)) &&
-    typeof o.checkedTo === 'string' && ISO_DATE.test(o.checkedTo) && days(o.raw) && days(o.ext) &&
+    typeof o.checkedTo === 'string' && ISO_DATE.test(o.checkedTo) && days(o.raw) && days(o.ext) && days(o.etf) &&
     !!o.sourceRange && typeof o.sourceRange === 'object' && pair(o.sourceRange.raw) && pair(o.sourceRange.rawExt) && typeof o.dir === 'string'
   )
 }
@@ -780,6 +784,7 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
   const mine = slot
   let raw: FetchDone | null = null
   let ext: FetchDone | null = null
+  let etf: FetchDone | null = null
   try {
     // 대상 = [loadFrom(from), min(to, 직전 거래일)] 의 결측일만 — 범위·결측의 원천은 러너 `--coverage` 1벌(R5-1 · 사본 0)
     const cov = await runCoverage(roots, o.from, o.to)
@@ -787,46 +792,55 @@ async function fetchSource(roots: Roots, input: unknown): Promise<FetchResult> {
     const g1 = evaluateBacktestGate('fetch', { ...ctx(), busy: false }) // 장부 위치를 이제 안다 — DAILY_CAP 재판정
     if (!g1.ok) return { ok: false, code: g1.reason, message: g1.message }
     const c = cov.coverage
-    if (c.raw.count + c.ext.count === 0) return { ok: false, code: 'NOTHING_MISSING', message: '이 기간에 빠진 날이 없다.' }
+    if (c.raw.count + c.ext.count + c.etf.count === 0) return { ok: false, code: 'NOTHING_MISSING', message: '이 기간에 빠진 날이 없다.' }
     // §12 R5 개정 — 1클릭 몫 = min(CLICK_CAP, 가용분) · 자식은 장부가 (한도 − 예약)에 닿으면 그 자리에서 멈춘다(재시도 포함 · daily-cap)
     const budget = budgetOf(roots)
     const share = Math.min(CLICK_CAP, budget.available)
     const ledgerCap = budget.limit - budget.reserve
     const span = ['--from', c.range[0].replaceAll('-', ''), '--to', c.checkedTo.replaceAll('-', '')]
-    const child = async (extFlag: boolean, max: number) => {
+    // mode — raw(주식 4서비스) · ext(--ext) · etf(--etf · EK-1 · 별도 폴더 raw-etf/ · 순차) — 셋 다 같은 백필·장부·상한·정지 규칙(l-backtest.mjs::backfill 1벌)
+    const child = async (mode: 'raw' | 'ext' | 'etf', max: number) => {
       const r = await run(
         process.execPath,
-        [`--env-file=${resolve(roots.data, '.env')}`, resolve(roots.repo, 'scripts', 'analysis', 'l-backtest.mjs'), '--fetch', ...(extFlag ? ['--ext'] : []), ...span, '--max', String(max), '--ledger-cap', String(ledgerCap)],
+        [`--env-file=${resolve(roots.data, '.env')}`, resolve(roots.repo, 'scripts', 'analysis', 'l-backtest.mjs'), '--fetch', ...(mode === 'raw' ? [] : [`--${mode}`]), ...span, '--max', String(max), '--ledger-cap', String(ledgerCap)],
         roots.repo,
         FETCH_TIMEOUT_MS,
         { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: roots.data, TRADING_MODE: 'paper', ...dataDirEnv(roots.data, text) },
         { dataRoot: roots.data, name: 'backtest-fetch' },
-        { signal: ctrl.signal, onStdout: (l) => (mine.lastLine = `${extFlag ? 'raw-ext' : 'raw'} · ${l}`) },
+        { signal: ctrl.signal, onStdout: (l) => (mine.lastLine = `${mode === 'raw' ? 'raw' : `raw-${mode}`} · ${l}`) },
       )
       return { r, done: parseFetchDone(r.stdout) }
     }
-    // 순서 = raw → ext(ext 결측은 raw 가 있어야 판정된다 · `EXT` 가 모듈 전역이라 자식 2회 · P8)
-    const a = await child(false, share)
+    // 순서 = raw → ext → etf(ext·etf 결측은 raw 가 있어야 판정된다 · `EXT`·`ETF_MODE` 가 모듈 전역이라 자식 3회 · P8)
+    // 다음 자식은 앞 자식이 하루 상한·키 거부로 멈추지 않았고 1클릭 몫이 남았을 때만 — 키 거부 뒤에 또 보내면 거부만 쌓인다
+    const goOn = (d: FetchDone) => d.stopped !== 'daily-cap' && d.stopped !== 'rejected'
+    const a = await child('raw', share)
     raw = a.done
-    if (!raw) return failOf(a.r, mine.cancelled, raw, ext)
-    const left = share - raw.calls
-    if (raw.stopped !== 'daily-cap' && left > 0) {
-      const b = await child(true, left)
+    if (!raw) return failOf(a.r, mine.cancelled, raw, ext, etf)
+    let left = share - raw.calls
+    if (goOn(raw) && left > 0) {
+      const b = await child('ext', left)
       ext = b.done
-      if (!ext) return failOf(b.r, mine.cancelled, raw, ext)
+      if (!ext) return failOf(b.r, mine.cancelled, raw, ext, etf)
+      left -= ext.calls
+    }
+    if (goOn(raw) && (!ext || goOn(ext)) && left > 0) {
+      const e = await child('etf', left)
+      etf = e.done
+      if (!etf) return failOf(e.r, mine.cancelled, raw, ext, etf)
     }
     const after = await runCoverage(roots, o.from, o.to)
-    return { ok: true, raw, ext, coverage: after.ok ? after.coverage : null }
+    return { ok: true, raw, ext, etf, coverage: after.ok ? after.coverage : null }
   } finally {
     slot = null
     analysisBusy.backtestFetch = false
   }
 }
 
-function failOf(r: { code: number | null; stdout: string; stderr: string }, cancelled: boolean, raw: FetchDone | null, ext: FetchDone | null): FetchResult {
+function failOf(r: { code: number | null; stdout: string; stderr: string }, cancelled: boolean, raw: FetchDone | null, ext: FetchDone | null, etf: FetchDone | null): FetchResult {
   const t = tail(`${r.stderr}\n${r.stdout}`)
-  if (r.code === null) return cancelled ? { ok: false, code: 'CANCELLED', message: '중단했다 — 받은 파일은 온전히 남는다(같은 버튼으로 이어 받는다).', raw, ext, tail: t } : { ok: false, code: 'TIMEOUT', message: `시간 초과(${FETCH_TIMEOUT_MS / 60_000}분) — 받은 파일은 남는다.`, raw, ext, tail: t }
-  return { ok: false, code: 'EXIT', message: `exit ${r.code}`, raw, ext, tail: t }
+  if (r.code === null) return cancelled ? { ok: false, code: 'CANCELLED', message: '중단했다 — 받은 파일은 온전히 남는다(같은 버튼으로 이어 받는다).', raw, ext, etf, tail: t } : { ok: false, code: 'TIMEOUT', message: `시간 초과(${FETCH_TIMEOUT_MS / 60_000}분) — 받은 파일은 남는다.`, raw, ext, etf, tail: t }
+  return { ok: false, code: 'EXIT', message: `exit ${r.code}`, raw, ext, etf, tail: t }
 }
 
 /** §12 — 원천 폴더 지정·해제. 실행·받기 중에는 거부(도는 자식과 다음 자식이 다른 폴더를 보지 않게). ⛔ 렌더러가 경로를 넘기지 않는다 — main 의 대화상자만. */

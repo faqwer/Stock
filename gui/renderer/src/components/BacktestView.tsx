@@ -148,7 +148,8 @@ function storeText(s: BtStoreResult | null | undefined): string {
 
 function fetchPlain(done: { ok: number; failed: number; calls: number; stopped: string | null; remaining: number } | null | undefined, name: string): string | null {
   if (!done) return null
-  const stop = done.stopped === 'daily-cap' ? ' · 하루 상한에서 멈춤' : done.stopped === 'max' ? ' · 1클릭 상한에서 멈춤' : ''
+  const stop = done.stopped === 'daily-cap' ? ' · 하루 상한에서 멈춤' : done.stopped === 'max' ? ' · 1클릭 상한에서 멈춤' : done.stopped === 'max-calls' ? ' · 실행 호출 상한에서 멈춤'
+    : done.stopped === 'rejected' ? ' · KRX 가 키를 거부했거나 한도 초과 — 즉시 멈춤(키·서비스 이용 신청 확인)' : done.stopped === 'consecutive-fail' ? ' · 연속 실패로 멈춤' : ''
   return `${name}: 성공 ${group(done.ok)} · 실패 ${group(done.failed)} · 호출 ${group(done.calls)}건${stop}${done.remaining > 0 ? ` · 남은 ${group(done.remaining)}건` : ''}`
 }
 
@@ -270,7 +271,9 @@ function BacktestPanel() {
     return () => { off = true }
   }, [api, selected])
 
-  const missingTotal = cov ? cov.coverage.raw.count + cov.coverage.ext.count : null
+  // 받기 대상(주식 + ETF) · 실행 가능 판정은 주식 결측(stockMissing)만 — ETF 는 주식 백테스트가 읽지 않는다(EK-1)
+  const stockMissing = cov ? cov.coverage.raw.count + cov.coverage.ext.count : null
+  const missingTotal = cov ? (stockMissing as number) + cov.coverage.etf.count : null
   const rangeOk = !!from && !!to && from <= to
   const noOps = !!opts && opts.opsMapping === null
   // 후보 EJ — 시작 자금(만원) · 범위 밖·소수·빈칸 = 잠금 + 문구(main validateRunInput 이 최종 검증)
@@ -329,7 +332,7 @@ function BacktestPanel() {
     setConfirm(false); setPending('fetch'); setMsg(null)
     try {
       const r = await api.fillSource(from, to)
-      const parts = [fetchPlain(r.raw, 'raw'), fetchPlain(r.ext, 'raw-ext')].filter(Boolean).join(' / ')
+      const parts = [fetchPlain(r.raw, 'raw'), fetchPlain(r.ext, 'raw-ext'), fetchPlain(r.etf, 'raw-etf')].filter(Boolean).join(' / ')
       setMsg(r.ok ? { tone: 'info', text: `KRX 에서 받기 끝 — ${parts || '받은 파일 없음'}`, where: 'source' } : { tone: r.code === 'CANCELLED' ? 'info' : 'bad', text: `${r.message}${parts ? ` (${parts})` : ''}`, tail: r.tail, where: 'source' })
     } catch (e) {
       setMsg({ tone: 'bad', text: String((e as Error)?.message ?? e), where: 'source' })
@@ -433,7 +436,9 @@ function BacktestPanel() {
             <dt>원천 범위</dt>
             <dd>{cov ? <span className={css.monoList}><span>raw {cov.coverage.sourceRange.raw[0] ?? NO_DATA} ~ {cov.coverage.sourceRange.raw[1] ?? NO_DATA}</span><span>raw-ext {cov.coverage.sourceRange.rawExt[0] ?? NO_DATA} ~ {cov.coverage.sourceRange.rawExt[1] ?? NO_DATA}</span></span> : (covErr ?? NO_DATA)}</dd>
             <dt>빠진 날</dt>
-            <dd>{cov ? (missingTotal === 0 ? `없음 (${cov.coverage.range[0]} ~ ${cov.coverage.checkedTo} 확인)` : <span className={css.warnText}>raw {cov.coverage.raw.count}일{cov.coverage.raw.first ? ` (${cov.coverage.raw.first} ~ ${cov.coverage.raw.last})` : ''} · raw-ext {cov.coverage.ext.count}일{cov.coverage.ext.first ? ` (${cov.coverage.ext.first} ~ ${cov.coverage.ext.last})` : ''} — 이 상태로는 실행할 수 없다</span>) : NO_DATA}</dd>
+            <dd>{cov ? (stockMissing === 0 ? `없음 (${cov.coverage.range[0]} ~ ${cov.coverage.checkedTo} 확인)` : <span className={css.warnText}>raw {cov.coverage.raw.count}일{cov.coverage.raw.first ? ` (${cov.coverage.raw.first} ~ ${cov.coverage.raw.last})` : ''} · raw-ext {cov.coverage.ext.count}일{cov.coverage.ext.first ? ` (${cov.coverage.ext.first} ~ ${cov.coverage.ext.last})` : ''} — 이 상태로는 실행할 수 없다</span>) : NO_DATA}</dd>
+            <dt>ETF 빠진 날</dt>
+            <dd>{cov ? (cov.coverage.etf.count === 0 ? '없음' : <span className={css.warnText}>raw-etf {cov.coverage.etf.count}일{cov.coverage.etf.first ? ` (${cov.coverage.etf.first} ~ ${cov.coverage.etf.last})` : ''} — [KRX 에서 받기] 가 함께 받는다(백테스트 실행과 무관)</span>) : NO_DATA}</dd>
             <dt>결과 저장소</dt>
             <dd>{list ? storeText(list.remote) : (listErr ?? NO_DATA)}</dd>
             <dt>메모리</dt>
@@ -454,7 +459,7 @@ function BacktestPanel() {
             <div className={css.confirm} role="alertdialog" aria-label="원천 받기 확인">
               <strong>원천 받기 — 시작 전 확인</strong>
               <ul>
-                <li>누락: raw {cov.estimate.rawDays}일 · raw-ext {cov.estimate.extDays}일 (선택한 기간과 선행 구간 안의 빠진 날만)</li>
+                <li>누락: raw {cov.estimate.rawDays}일 · raw-ext {cov.estimate.extDays}일 · raw-etf {cov.estimate.etfDays}일 (선택한 기간과 선행 구간 안의 빠진 날만)</li>
                 <li>예상 KRX 호출: {group(cov.estimate.calls)}건 (재시도가 겹치면 최악 {group(cov.estimate.callsWorst)}건)</li>
                 <li>{cov.estimate.budget?.text ?? '오늘 KRX 몫을 확인하지 못했다 — 받는 도중 한도에서 멈춘다'}</li>
                 <li>이번 클릭 {group(cov.estimate.thisClick)}건{cov.estimate.remainingAfter > 0 ? ` · 남은 ${group(cov.estimate.remainingAfter)}건은 다음 클릭(또는 내일)` : ''}</li>
