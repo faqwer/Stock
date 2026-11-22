@@ -35237,7 +35237,7 @@ console.log('\n후보 DU — 백테스트 탭 러너·수집기·IPC·0037·원�
     assert.match(duBt.noticeOf(true, { freeMB: 10240, limitMB: 6144 }).daemonNoticeText, /6\.0GB.*10\.0GB/, '안내 문구가 실제 수치 기반이 아니다')
     assert.ok(!duRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx').includes('NOTICE_TEXT'), '렌더러에 안내 문구 사본이 있다')
     // BT_COVERAGE 모양 검증 — 렌더러가 읽는 칸이 빠지면 거부
-    const cov = { range: ['2022-08-01', '2026-11-02'], checkedTo: '2026-11-02', raw: { count: 0, first: null, last: null }, ext: { count: 1, first: '2026-11-02', last: '2026-11-02' }, sourceRange: { raw: ['2010-01-04', '2026-11-02'], rawExt: [null, null] }, dir: '/bt' }
+    const cov = { range: ['2022-08-01', '2026-11-02'], checkedTo: '2026-11-02', raw: { count: 0, first: null, last: null }, ext: { count: 1, first: '2026-11-02', last: '2026-11-02' }, etf: { count: 0, first: null, last: null }, sourceRange: { raw: ['2010-01-04', '2026-11-02'], rawExt: [null, null] }, dir: '/bt' }
     assert.equal(duBt.isCoverage(cov), true)
     for (const broken of [{ ...cov, sourceRange: undefined }, { ...cov, raw: { first: null, last: null } }, { ...cov, sourceRange: { raw: ['x', null], rawExt: [null, null] } }, { ...cov, dir: 1 }, null]) assert.equal(duBt.isCoverage(broken), false, `모양 오류를 받았다: ${JSON.stringify(broken)}`)
     const src = duStrip(duRead('gui', 'main', 'backtest.ts'))
@@ -35265,7 +35265,7 @@ const a = process.argv.slice(2)
 const root = process.env.STOCK_ROOT
 if (a.includes('--coverage')) {
   const f = join(root, 'cov-called'); const n = existsSync(f) ? 0 : 2; writeFileSync(f, '1')
-  console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', a[a.indexOf('--to') + 1]], checkedTo: '2026-11-11', raw: { count: n, first: n ? '2026-11-10' : null, last: n ? '2026-11-11' : null }, ext: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: root }))
+  console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', a[a.indexOf('--to') + 1]], checkedTo: '2026-11-11', raw: { count: n, first: n ? '2026-11-10' : null, last: n ? '2026-11-11' : null }, ext: { count: 0, first: null, last: null }, etf: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: root }))
 } else {
   if (process.env.KIS_APP_KEY !== '' || a.some((x) => x.startsWith('--env-file'))) { console.log('BT_FAILED ERROR 자격'); process.exit(1) }
   mkdirSync(join(root, 'backtest-results'), { recursive: true })
@@ -35310,7 +35310,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const a = process.argv.slice(2); const root = process.env.STOCK_ROOT
 const f = join(root, 'cov-called'); const n = existsSync(f) ? 0 : 2; writeFileSync(f, '1')
-console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'], checkedTo: '2026-11-11', raw: { count: n, first: null, last: null }, ext: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: root }))
+console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'], checkedTo: '2026-11-11', raw: { count: n, first: null, last: null }, ext: { count: 0, first: null, last: null }, etf: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: root }))
 `))
       const fr = await duBt.__test.fetchSource(roots, { from: '2024-01-02', to: '2026-11-12' })
       assert.equal(fr.ok, true, `재수집 실패: ${JSON.stringify(fr)}`)
@@ -35938,7 +35938,7 @@ console.log('진행'); setTimeout(() => {}, 60000)
       assert.match(bcSrc, /const reason = r\.code === 0 \? null : src\.missing \? 'SOURCE_DIR_MISSING' : 'EXIT'/, '수집기 종료 사유(지정 폴더 없음)를 기록하지 않는다')
       assert.equal((btSrc.match(/collectLast: readCollectLast\(roots\.data\)/g) ?? []).length, 2, 'options()·status() 둘 다 collectLast 를 싣지 않는다')
       assert.match(btSrc, /if \(resolveSourceDir\(roots\.data, envText\(roots\.data\)\)\.dir === askedDir\) lastDir = coverage\.dir/, '늦은 커버리지 응답이 폴더 변경 뒤 lastDir 를 되돌린다(권고 5)')
-      // ⑥ 가용분 산식(순수) — 한도 10,000 − 예약(운영 725 + 수집기 미실행 80) − 장부
+      // ⑥ 가용분 산식(순수) — 한도 10,000 − 예약(운영 725 + 수집기 미실행 100) − 장부
       const R = duBt.KRX_OPS_RESERVE
       assert.ok(R.leaderL1 > 0 && R.sectorMap > 0 && R.coreMonthly > 0 && duBt.COLLECT_KRX_RESERVE > 0, '예약 상수가 0 이다 — 운영 호출분을 빼지 않는다')
       const l1Max = Number(/export const MAX_CALLS = (\d+)/.exec(duRead('scripts', 'leader-l1.mjs'))?.[1])
@@ -35947,19 +35947,19 @@ console.log('진행'); setTimeout(() => {}, 60000)
       assert.ok(R.sectorMap >= sectorMax * 2, `섹터 지도 예약(${R.sectorMap})이 시도 상한 ${sectorMax} × 2 보다 작다`)
       assert.equal(duBt.KRX_OPS_RESERVE_TOTAL, R.leaderL1 + R.sectorMap + R.coreMonthly)
       const kb = duBt.krxBudget
-      assert.deepEqual([kb(0, false).reserve, kb(0, false).available], [805, 9195])
+      assert.deepEqual([kb(0, false).reserve, kb(0, false).available], [825, 9175]) // EK-1 — 수집기 예약 10×5×2(ETF 5번째 서비스)
       assert.deepEqual([kb(0, true).reserve, kb(0, true).available], [725, 9275], '수집기가 돈 뒤에도 수집기 몫을 예약한다')
       assert.equal(kb(9274, true).available, 1)
       assert.equal(kb(9275, true).available, 0)
       assert.equal(kb(20_000, true).available, 0, '가용분이 음수')
       assert.equal(kb(-5, false).used, 0)
-      assert.equal(kb(12, false).text, 'KRX 하루 한도 10,000 · 운영 예약 805 · 오늘 재수집 12 · 남은 몫 9,183')
+      assert.equal(kb(12, false).text, 'KRX 하루 한도 10,000 · 운영 예약 825 · 오늘 재수집 12 · 남은 몫 9,163')
       const g = duBt.evaluateBacktestGate
       const ctx = { busy: false, daemonAlive: false, collecting: false, krxKeySet: true }
       assert.equal(g('fetch', { ...ctx, budget: kb(9275, true) }).reason, 'DAILY_CAP')
       assert.match(g('fetch', { ...ctx, budget: kb(9275, true) }).message, /남은 몫 0/)
       assert.deepEqual(g('fetch', { ...ctx, budget: kb(9274, true) }), { ok: true, notice: null })
-      const cov = { range: ['2024-01-02', '2024-12-31'], checkedTo: '2024-12-31', raw: { count: 1000, first: null, last: null }, ext: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: '/bt' }
+      const cov = { range: ['2024-01-02', '2024-12-31'], checkedTo: '2024-12-31', raw: { count: 1000, first: null, last: null }, ext: { count: 0, first: null, last: null }, etf: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: '/bt' }
       assert.equal(duBt.estimateFetch(cov, null, kb(9000, true)).thisClick, 275, '1클릭 몫이 가용분을 넘는다')
       assert.equal(duBt.estimateFetch(cov, null, kb(0, true)).thisClick, 2000)
       // 배선 — 1클릭 몫 = min(CLICK_CAP, 가용분) · 자식에 --ledger-cap(한도 − 예약) · 수집기 실행 여부 = 오늘 시작 기록
@@ -35967,7 +35967,7 @@ console.log('진행'); setTimeout(() => {}, 60000)
       assert.match(fs, /const share = Math\.min\(CLICK_CAP, budget\.available\)/)
       assert.match(fs, /const ledgerCap = budget\.limit - budget\.reserve/)
       assert.match(fs, /'--ledger-cap', String\(ledgerCap\)/)
-      assert.match(fs, /child\(false, share\)/)
+      assert.match(fs, /child\('raw', share\)/)
       assert.match(btSrc, /krxBudget\(readLedger\(roots\.data, lastDir\)\?\.calls \?\? null, collectedDate\(roots\.data\) === kstToday\(\)\)/, '가용분이 데이터 루트 장부·수집기 실행 여부를 보지 않는다')
       // ⛔ engine/krx.mjs 계수기 0(매매 경로 무수정)
       assert.ok(!/ledger|LEDGER|countCall/.test(duRead('engine', 'krx.mjs')), 'engine/krx.mjs 에 계수기가 들어갔다')
@@ -38754,6 +38754,278 @@ try {
     const st = ejRead('gui', 'main', 'backtestStore.ts')
     assert.ok(st.includes(',core_pct:summary->settings->values->core_pct,core_mode:'), '원격 목록이 비중 별칭을 읽지 않는다')
     assert.ok(!/core_pct/.test(ejBody(st, 'export function rowFromSummary(')), 'POST 행에 core_pct 가 들어갔다 — 없는 컬럼')
+  })
+}
+
+console.log('\n후보 EK-1 — KRX ETF 일별 원천 수집 (G-EK1a~G-EK1f)')
+{
+  const ekRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const ekStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
+  const ekLb = join(REPO_ROOT_PATH, 'scripts', 'analysis', 'l-backtest.mjs')
+  const ekKrx = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'krx.mjs')).href
+  const ekTmp = () => mkdtempSync(join(tmpdir(), 'ek-gate-'))
+  /** 변조 사본(원본 옆 · 상대 import 유지) → fn(사본 경로) · 치환이 안 먹으면 역주입 무효라 던진다. */
+  const ekInject = (pairs, fn) => {
+    let src = readFileSync(ekLb, 'utf8')
+    for (const [a, b] of pairs) {
+      assert.ok(src.includes(a), `역주입 대상 문자열 없음: ${a}`)
+      src = src.replace(a, b)
+    }
+    const copy = ekLb.replace(/\.mjs$/, `.ek-inject-${process.pid}.mjs`)
+    writeFileSync(copy, src)
+    try {
+      return fn(copy)
+    } finally {
+      rmSync(copy, { force: true })
+    }
+  }
+  // 자식이 스스로 단언한다 — 판정은 exit code 만(이름·출력 grep 금지 · Z-1)
+  const EK_ETF_CHILD = String.raw`
+const assert = (await import('node:assert/strict')).default
+const fs = await import('node:fs')
+const { join } = await import('node:path')
+const D = process.env.BACKTEST_DATA_DIR
+const KEY = 'krxkey-SECRET-123'
+let mode = 'ok'
+let inflight = 0
+let maxInflight = 0
+const urls = []
+const heads = []
+const row = (cd, day) => ({ BAS_DD: day, ISU_CD: cd, ISU_NM: 'KODEX 200', TDD_CLSPRC: '79400', CMPPREVDD_PRC: '100', FLUC_RT: '0.1', NAV: '79572.66', TDD_OPNPRC: '79000', TDD_HGPRC: '79500', TDD_LWPRC: '78900', ACC_TRDVOL: '123', ACC_TRDVAL: '9876543210', MKTCAP: '1', INVSTASST_NETASST_TOTAMT: '20350000000000', LIST_SHRS: '1', IDX_IND_NM: '코스피 200', OBJ_STKPRC_IDX: '512.34', CMPPREVDD_IDX: '1', FLUC_RT_IDX: '0.1' })
+globalThis.fetch = async (url, init) => {
+  urls.push(String(url))
+  heads.push(init?.headers?.AUTH_KEY)
+  inflight++
+  maxInflight = Math.max(maxInflight, inflight)
+  await new Promise((r) => setTimeout(r, 2))
+  inflight--
+  const day = new URL(url).searchParams.get('basDd')
+  if (mode === '401') return new Response('{"respCode":"401","respMsg":"Unauthorized API Call"}', { status: 401 })
+  if (mode === '429') return new Response('x', { status: 429 })
+  if (mode === '500') return new Response('x', { status: 500 })
+  if (mode === 'empty') return new Response(JSON.stringify({ OutBlock_1: [] }), { status: 200 })
+  return new Response(JSON.stringify({ OutBlock_1: [row('069500', day), { ...row('102110', day), IDX_IND_NM: '', OBJ_STKPRC_IDX: '', CMPPREVDD_IDX: '', FLUC_RT_IDX: '' }] }), { status: 200 })
+}
+const lb = await import(process.env.EK_LB)
+const krx = await import(process.env.EK_KRX)
+assert.equal(krx.KRX_ETF_PATH, 'etp/etf_bydd_trd')
+assert.equal(lb.MAX_CALLS_DEFAULT, 5000)
+const now = new Date('2026-11-12T15:00:00+09:00')
+const etfDir = join(D, 'raw-etf')
+const logs = []
+const w = process.stdout.write.bind(process.stdout)
+process.stdout.write = (s) => (logs.push(String(s)), true)
+// ① 저장 형식 · 폴더(raw-etf/ 만) · 서비스 경로 · 키는 헤더로만 · 병렬 요청해도 순차
+let r = await lb.backfill('20251110', '20251111', KEY, { now, conc: 4 })
+assert.deepEqual([r.ok, r.calls, r.stopped], [2, 2, null], JSON.stringify(r))
+const f = JSON.parse(fs.readFileSync(join(etfDir, 'ETF-20251110.json'), 'utf8'))
+assert.deepEqual(f[0], ['069500', 'KODEX 200', 79000, 79500, 78900, 79400, 123, 9876543210, 79572.66, 20350000000000, '코스피 200', 512.34])
+assert.deepEqual(f[1].slice(10), [null, null], '빈 지수 칸이 null 이 아니다(0 세탁)')
+assert.ok(!fs.existsSync(join(D, 'raw')) || fs.readdirSync(join(D, 'raw')).length === 0, 'ETF 가 주식 raw/ 에 섞였다')
+assert.ok(urls.every((u) => new URL(u).pathname.endsWith('/etp/etf_bydd_trd') && !u.includes(KEY)), 'ETF 서비스 경로가 아니거나 URL 에 키')
+assert.ok(heads.every((h) => h === KEY), '키가 헤더로 가지 않았다')
+// ② 이어 받기 — 받은 날은 다시 부르지 않는다
+r = await lb.backfill('20251110', '20251111', KEY, { now })
+assert.equal(r.calls, 0, '이어 받기 아님')
+// ③ 0행 — 최근 거래일은 미공개로 보고 미기록(재시도 0) · 옛 날은 휴장 [] (raw 와 같은 규칙)
+mode = 'empty'
+r = await lb.backfill('20261111', '20261111', KEY, { now })
+assert.equal(fs.existsSync(join(etfDir, 'ETF-20261111.json')), false, '최근 거래일 0행을 기록했다(휴장으로 영구 캐시)')
+assert.equal(r.calls, 1)
+r = await lb.backfill('20251112', '20251112', KEY, { now })
+assert.equal(fs.readFileSync(join(etfDir, 'ETF-20251112.json'), 'utf8'), '[]')
+// ④ 401·429 = 즉시 정지(재시도도 0) · 받은 파일 유지
+for (const m of ['401', '429']) {
+  mode = m
+  r = await lb.backfill('20251117', '20251128', KEY, { now })
+  assert.deepEqual([r.calls, r.stopped, r.remaining], [1, 'rejected', 9], m + ' ' + JSON.stringify(r))
+}
+assert.ok(fs.existsSync(join(etfDir, 'ETF-20251110.json')), '정지가 받은 파일을 지웠다')
+// ⑤ 연속 실패 5건 = 정지(재시도 포함 10호출)
+mode = '500'
+r = await lb.backfill('20251117', '20251128', KEY, { now })
+assert.deepEqual([r.calls, r.stopped], [10, 'consecutive-fail'], JSON.stringify(r))
+// ⑥ 호출 상한 → 재실행이 이어 받는다 · 0·음수는 무제한이 아니라 기본 상한
+mode = 'ok'
+r = await lb.backfill('20251117', '20251128', KEY, { now, maxCalls: 3 })
+assert.deepEqual([r.calls, r.ok, r.stopped], [3, 3, 'max-calls'], JSON.stringify(r))
+r = await lb.backfill('20251117', '20251128', KEY, { now, maxCalls: 0 })
+assert.deepEqual([r.calls, r.ok, r.stopped], [7, 7, null], JSON.stringify(r))
+assert.equal(maxInflight, 1, 'ETF 백필이 병렬로 호출했다')
+// ⑦ 진행·종료 로그에 URL·키 0
+const all = logs.join('')
+assert.ok(!all.includes(KEY) && !all.includes('data-dbg') && !all.includes('basDd'), 'stdout 에 URL·키')
+process.stdout.write = w
+console.log('EK_ETF_OK')
+`
+  const EK_RAW_CHILD = String.raw`
+const assert = (await import('node:assert/strict')).default
+const fs = await import('node:fs')
+const { join } = await import('node:path')
+const urls = []
+globalThis.fetch = async (url) => {
+  urls.push(String(url))
+  const day = new URL(url).searchParams.get('basDd')
+  return new Response(JSON.stringify({ OutBlock_1: [{ BAS_DD: day, ISU_CD: '005930', ISU_NM: '삼성전자', IDX_NM: '코스피', CLSPRC_IDX: '1' }, { BAS_DD: day, ISU_CD: '000660', ISU_NM: 'SK', IDX_NM: '코스닥', CLSPRC_IDX: '1' }] }), { status: 200 })
+}
+const lb = await import(process.env.EK_LB)
+const r = await lb.backfill('20251110', '20251110', 'k', { now: new Date('2026-11-12T15:00:00+09:00') })
+assert.equal(r.calls, 4, '주식 백필이 4서비스가 아니다(ETF 가 섞였다) ' + JSON.stringify(r))
+assert.ok(!urls.some((u) => u.includes('etp/')), '주식 백필이 ETF 서비스를 불렀다')
+assert.ok(!fs.existsSync(join(process.env.BACKTEST_DATA_DIR, 'raw-etf')), '주식 백필이 raw-etf/ 를 만들었다')
+console.log('EK_RAW_OK')
+`
+  const ekRun = (child, lbFile, extra = []) => {
+    const dir = ekTmp()
+    const sr = ekTmp()
+    try {
+      return spawnSync(process.execPath, ['--input-type=module', '-e', child, '--', ...extra], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', BACKTEST_DATA_DIR: dir, STOCK_ROOT: sr, EK_LB: pathToFileURL(lbFile).href, EK_KRX: ekKrx }, timeout: 120_000 })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+      rmSync(sr, { recursive: true, force: true })
+    }
+  }
+
+  check('G-EK1a ★★ 경로 상수·저장 형식·0행 미기록·이어 받기·호출 상한·401/429 즉시 중단·연속 실패·순차·로그 URL/키 0 (mock fetch · 역주입: 401 정지 제거·호출 상한 제거·0행 거부 제거·ETF 폴더 공유)', () => {
+    const ok = ekRun(EK_ETF_CHILD, ekLb, ['--etf'])
+    assert.equal(ok.status, 0, `G-EK1a 자식 실패:\n${ok.stdout.slice(-800)}${ok.stderr.slice(-2000)}`)
+    for (const [name, pairs] of [
+      ['401 정지 제거', [["if (r.rejected) stop ??= 'rejected'", "if (0) stop ??= 'rejected'"]]],
+      ['호출 상한 제거', [['if (calls >= callCap) {', 'if (false) {']]],
+      ['0행 거부 제거', [['if (refuseEmpty && rows.length === 0)', 'if (false)']]],
+      ['ETF 폴더 공유', [["svc === 'ETF' ? BT_ETF : ", "svc === 'X' ? BT_ETF : "]]],
+      ['순차 해제', [["const CONC = ETF_MODE ? 1 : ", 'const CONC = ']]],
+    ]) {
+      const r = ekInject(pairs, (copy) => ekRun(EK_ETF_CHILD, copy, ['--etf']))
+      assert.notEqual(r.status, 0, `역주입(${name})을 G-EK1a 가 잡지 못했다`)
+    }
+  })
+
+  check('G-EK1b ★★ 분리 — 주식 백필(raw 모드)은 4서비스만 · ETF 서비스·raw-etf/ 0 (역주입: STOCK_SVCS 에 ETF)', () => {
+    const ok = ekRun(EK_RAW_CHILD, ekLb)
+    assert.equal(ok.status, 0, `G-EK1b 자식 실패:\n${ok.stdout.slice(-800)}${ok.stderr.slice(-2000)}`)
+    const r = ekInject([["const STOCK_SVCS = Object.keys(SVC).filter((s) => s !== 'ETF')", 'const STOCK_SVCS = Object.keys(SVC)']], (copy) => ekRun(EK_RAW_CHILD, copy))
+    assert.notEqual(r.status, 0, '역주입(STOCK_SVCS 에 ETF)을 G-EK1b 가 잡지 못했다')
+  })
+
+  await check('G-EK1c ★★ 주식 판독 경로가 raw-etf 를 안 읽는다 — ETF 참조 파일 ⊆ 허용 목록 · 러너는 --coverage 표시뿐(BT_MISSING 무관) · 수집기 풀은 raw/', async () => {
+    const allow = ['engine/krx.mjs', 'scripts/analysis/bt-paths.mjs', 'scripts/analysis/l-backtest.mjs', 'scripts/analysis/ds-account-run.mjs', 'scripts/collect-backtest-data.mjs']
+    const hits = []
+    const walk = (d) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name)
+        if (e.isDirectory()) {
+          if (e.name !== 'node_modules') walk(p)
+        } else if (/\.m?js$/.test(e.name) && !/test-gate\.mjs$/.test(e.name) && /BT_ETF|raw-etf|KRX_ETF_PATH|etf_bydd_trd/.test(ekStrip(readFileSync(p, 'utf8')))) hits.push(relative(REPO_ROOT_PATH, p).split(sep).join('/'))
+      }
+    }
+    walk(join(REPO_ROOT_PATH, 'engine'))
+    walk(join(REPO_ROOT_PATH, 'scripts'))
+    for (const h of hits) assert.ok(allow.includes(h), `허용 목록 밖에서 ETF 원천을 참조한다: ${h}`)
+    for (const a of allow) assert.ok(hits.includes(a), `허용 목록 파일이 ETF 를 참조하지 않는다(죽은 목록): ${a}`)
+    const run = ekStrip(ekRead('scripts', 'analysis', 'ds-account-run.mjs'))
+    assert.equal((run.match(/BT_ETF/g) ?? []).length, 2, '러너의 BT_ETF 사용이 import + --coverage 마커 외에 있다')
+    assert.ok(run.includes('coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT, etfDir: BT_ETF })'), '--coverage 가 ETF 결측을 싣지 않는다')
+    assert.ok(run.includes('const cov = coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT })\n  if (cov.raw.count + cov.ext.count > 0) {'), '--single 결측 거부에 ETF 가 섞였다(주식 백테스트가 ETF 로 막힌다)')
+    const col = ekStrip(ekRead('scripts', 'collect-backtest-data.mjs'))
+    assert.ok(col.includes("const KRX_SVC = ['KOSPI', 'KOSDAQ', 'IDX_KOSPI', 'IDX_KOSDAQ', 'ETF']"), '장후 수집기 5번째 서비스(ETF)가 없다')
+    assert.ok(col.includes("join(svc === 'ETF' ? BT_ETF : BT_RAW, `${svc}-${compact(iso)}.json`)"), '장후 수집기 ETF 파일 위치가 raw-etf/ 가 아니다')
+    assert.equal((col.match(/BT_ETF/g) ?? []).length, 2, '장후 수집기가 ETF 를 저장 위치 밖(풀 판독 등)에서 쓴다')
+    assert.ok(col.includes('readJSONOr(join(BT_RAW, `${m}-${compact(iso)}.json`))'), '분봉 풀 판독이 raw/ 주식 파일이 아니다')
+    // 값 — coverage: etfDir 를 줄 때만 etf 칸 · raw 가 확인한 거래일의 ETF 파일 부재만 센다
+    const raw = ekTmp()
+    const ext = ekTmp()
+    const etf = ekTmp()
+    try {
+      for (const d of ['20251110', '20251111']) {
+        for (const s of ['KOSPI', 'KOSDAQ', 'IDX_KOSPI', 'IDX_KOSDAQ']) writeFileSync(join(raw, `${s}-${d}.json`), s.startsWith('IDX') ? '{"close":1}' : '[["005930","x",1,1,1,1,1,1]]')
+        for (const s of ['KOSPI', 'KOSDAQ']) writeFileSync(join(ext, `${s}-${d}.json`), '[]')
+      }
+      for (const s of ['KOSPI', 'KOSDAQ', 'IDX_KOSPI', 'IDX_KOSDAQ']) writeFileSync(join(raw, `${s}-20251112.json`), '[]') // 옛 휴장
+      writeFileSync(join(etf, 'ETF-20251110.json'), '[]')
+      const m = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'bt-coverage.mjs')).href)
+      const now = new Date('2026-11-12T15:00:00+09:00')
+      const c = m.coverage({ from: '2027-04-01', to: '2027-04-01', rawDir: raw, extDir: ext, etfDir: etf, now })
+      assert.deepEqual(c.etf, { count: 1, first: '2025-11-11', last: '2025-11-11' }, `ETF 결측 판정: ${JSON.stringify(c.etf)}`)
+      assert.equal('etf' in m.coverage({ from: '2027-04-01', to: '2027-04-01', rawDir: raw, extDir: ext, now }), false, 'etfDir 없이도 etf 칸을 만든다(러너 --single 출력 변화)')
+    } finally {
+      for (const d of [raw, ext, etf]) rmSync(d, { recursive: true, force: true })
+    }
+  })
+
+  const ekBtJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtest.js')
+  const ekBt = existsSync(ekBtJs) ? createRequire(import.meta.url)(ekBtJs) : null
+  await check('G-EK1d ★★ GUI [KRX 에서 받기] → ETF 누락일 포함 — raw→ext→etf 자식 · ETF 만 빠져도 받는다 · 키 거부 뒤 다음 자식 0 · 모양 검증·예상 호출에 etf · 탭에 ETF 줄', async () => {
+    assert.ok(ekBt, 'gui/dist/main/backtest.js 없음 — npm --prefix gui run build:main')
+    const repo = ekTmp()
+    const data = ekTmp()
+    try {
+      mkdirSync(join(repo, 'scripts', 'analysis'), { recursive: true })
+      // 커버리지 스텁 — 첫 호출: 주식 결측 0 · ETF 결측 3 · 그 뒤 0
+      writeFileSync(join(repo, 'scripts', 'analysis', 'ds-account-run.mjs'), `
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const root = process.env.STOCK_ROOT
+const f = join(root, 'cov-called'); const n = existsSync(f) ? 0 : 3; writeFileSync(f, '1')
+console.log('BT_COVERAGE ' + JSON.stringify({ range: ['2022-08-01', '2026-11-12'], checkedTo: '2026-11-11', raw: { count: 0, first: null, last: null }, ext: { count: 0, first: null, last: null }, etf: { count: n, first: n ? '2026-11-09' : null, last: n ? '2026-11-11' : null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: root }))
+`)
+      // 백필 스텁 — 인자를 기록 · REJECT 파일이 있으면 raw 가 키 거부로 멈춘다
+      writeFileSync(join(repo, 'scripts', 'analysis', 'l-backtest.mjs'), `
+import { appendFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+const a = process.argv.slice(2); const root = process.env.STOCK_ROOT
+appendFileSync(join(root, 'fetch-args'), a.join(' ') + '\\n')
+const rej = existsSync(join(root, 'REJECT')) && !a.includes('--ext') && !a.includes('--etf')
+console.log('FETCH_DONE ' + JSON.stringify({ ok: a.includes('--etf') ? 3 : 0, failed: rej ? 1 : 0, calls: a.includes('--etf') ? 3 : rej ? 1 : 0, stopped: rej ? 'rejected' : null, remaining: 0 }))
+`)
+      writeFileSync(join(data, '.env'), 'KRX_API_KEY=krxkeyvalue123\n')
+      const fr = await ekBt.__test.fetchSource({ repo, data }, { from: '2024-01-02', to: '2026-11-12' })
+      assert.equal(fr.ok, true, `ETF 만 빠진 기간에 받기가 돌지 않았다: ${JSON.stringify(fr)}`)
+      assert.equal(fr.etf?.calls, 3, 'ETF 자식 결과가 없다')
+      const args = readFileSync(join(data, 'fetch-args'), 'utf8').trim().split('\n')
+      assert.equal(args.length, 3, `자식 수: ${args.length}`)
+      assert.ok(args[2].includes('--etf') && args[2].includes('--ledger-cap') && args[2].includes('--max'), 'ETF 자식이 마지막이 아니거나 상한 인자가 없다')
+      assert.ok(!args[0].includes('--etf') && args[1].includes('--ext'), '순서가 raw → ext → etf 가 아니다')
+      // 키 거부 → 다음 자식(ext·etf) 0
+      const data2 = ekTmp()
+      writeFileSync(join(data2, '.env'), 'KRX_API_KEY=krxkeyvalue123\n')
+      writeFileSync(join(data2, 'REJECT'), '1')
+      const fr2 = await ekBt.__test.fetchSource({ repo, data: data2 }, { from: '2024-01-02', to: '2026-11-12' })
+      const args2 = readFileSync(join(data2, 'fetch-args'), 'utf8').trim().split('\n')
+      rmSync(data2, { recursive: true, force: true })
+      assert.equal(args2.length, 1, `키 거부 뒤에도 자식을 띄웠다: ${JSON.stringify(fr2)}`)
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+      rmSync(data, { recursive: true, force: true })
+    }
+    const cov = { range: ['2024-01-02', '2024-12-31'], checkedTo: '2024-12-31', raw: { count: 1, first: null, last: null }, ext: { count: 1, first: null, last: null }, etf: { count: 5, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: '/bt' }
+    assert.equal(ekBt.isCoverage(cov), true)
+    const { etf: _drop, ...noEtf } = cov
+    assert.equal(ekBt.isCoverage(noEtf), false, 'etf 칸 없는 커버리지를 받았다(렌더러 TypeError)')
+    const est = ekBt.estimateFetch(cov, null, null)
+    assert.deepEqual([est.calls, est.etfDays], [4 + 2 + 5, 5], '예상 호출에 ETF 가 없다')
+    assert.equal(ekBt.COLLECT_KRX_RESERVE, 10 * 5 * 2, '장후 수집기 예약이 5서비스 기준이 아니다')
+    const view = ekRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
+    assert.ok(view.includes('const missingTotal = cov ? (stockMissing as number) + cov.coverage.etf.count : null'), '받기 버튼 대상에 ETF 결측이 없다')
+    assert.ok(view.includes('disabled={working || !cov || missingTotal === 0'), '받기 버튼 잠금이 missingTotal(ETF 포함) 기준이 아니다')
+    assert.ok(view.includes('<dt>ETF 빠진 날</dt>') && view.includes("fetchPlain(r.etf, 'raw-etf')"), '탭에 ETF 줄·결과 표기가 없다')
+  })
+
+  check('G-EK1e ★★ URL·키 비노출 — l-backtest 는 krxGet 1벌(직접 fetch·AUTH_KEY·e.message 0) · krx.mjs 헤더 인증 유지 · 장부 계수는 krx.mjs 밖', () => {
+    const lb = ekStrip(ekRead('scripts', 'analysis', 'l-backtest.mjs'))
+    assert.ok(lb.includes('const g = await krxGet(fetch, key, SVC[svc], day)'), 'fetchOne 이 krxGet 을 거치지 않는다')
+    assert.ok(!/fetch\(url|AUTH_KEY|e\.message|e\?\.message|data-dbg/.test(lb), 'l-backtest 에 직접 fetch·키 헤더·예외 메시지·URL 이 남았다')
+    const kx = ekStrip(ekRead('engine', 'krx.mjs'))
+    assert.ok(kx.includes("headers: { AUTH_KEY: key, Accept: 'application/json' }") && kx.includes("export const KRX_ETF_PATH = 'etp/etf_bydd_trd'"), 'krx.mjs 헤더 인증·ETF 경로 상수')
+    assert.ok(!/ledger|LEDGER|countCall/.test(kx), 'engine/krx.mjs 에 계수기가 들어갔다(G-DU12)')
+  })
+
+  check('G-EK1f ★ 수집물 커밋 금지 — 기본 원천 폴더 2곳(backtest-data/ · cache/l-backtest/) 아래 raw-etf 가 git 무시 대상', () => {
+    for (const p of ['backtest-data/raw-etf/ETF-20251110.json', 'cache/l-backtest/raw-etf/ETF-20251110.json']) {
+      const r = spawnSync('git', ['check-ignore', '-q', p], { cwd: REPO_ROOT_PATH })
+      assert.equal(r.status, 0, `${p} 가 .gitignore 로 무시되지 않는다`)
+    }
+    assert.ok(ekRead('scripts', 'analysis', 'bt-paths.mjs').includes("export const BT_ETF = join(BT_DIR, 'raw-etf')"), 'BT_ETF 경로')
   })
 }
 

@@ -46,7 +46,7 @@ import { MASTER_PART2_LEN, masterZipPath, selectMcapTop, TOP_N, unzipFirstEntry 
 import { masterSectorMap } from '../sectorCode.mjs'
 import { SETTINGS as SEED_SETTINGS, STRATEGIES as SEED_STRATEGIES } from '../seed-strategies.mjs'
 import { coverage, isIso, isoOf, lastPublishedDay, loadFromOf, sourceRange } from './bt-coverage.mjs'
-import { BT_DIR, BT_EXT, BT_MINUTE, BT_RAW } from './bt-paths.mjs'
+import { BT_DIR, BT_ETF, BT_EXT, BT_MINUTE, BT_RAW } from './bt-paths.mjs' // BT_ETF — --coverage 표시 전용(EK-1 · 주식 판독 금지 · G-EK1)
 import { preparePeriod, simulate } from './dn-account-sim.mjs'
 import { mcapUniverse } from './dn-h5b.mjs'
 import { BEAR_MODES, indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
@@ -705,7 +705,7 @@ async function duMain() {
   const to = opt('to') ?? (flag('coverage') || empty ? lastPublishedDay() : srcEnd)
   if (!isIso(from) || !isIso(to) || from > to) fail('BAD_RANGE', `기간 형식 오류 from=${from} to=${to}(YYYY-MM-DD · from ≤ to)`)
   if (flag('coverage')) {
-    marker(`BT_COVERAGE ${JSON.stringify({ ...coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT }), dir: BT_DIR })}`) // dir — 탭 머리의 실제 원천 폴더(R2-4 · 해석 사본을 GUI 에 두지 않는다)
+    marker(`BT_COVERAGE ${JSON.stringify({ ...coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT, etfDir: BT_ETF }), dir: BT_DIR })}`) // dir — 탭 머리의 실제 원천 폴더(R2-4 · 해석 사본을 GUI 에 두지 않는다)
     process.exit(0)
   }
   // 후보 DV — --single 전용 실험 옵션(⛔ duMain 밖에서 읽지 마라 · G-DV1 ⓕ · --coverage·인자 없는 실행·--parity 는 무시).

@@ -90,9 +90,11 @@ export function sourceRange({ rawDir, extDir }) {
  * R5-1 — `[loadFrom(from), min(to, 직전 거래일)]` 평일의 결측.
  *   ① raw/ 4서비스 중 파일 없음 = raw 결측 ③ 최근 10거래일인데 raw/KOSPI `[]` = raw 결측(`emptyIsGap`)
  *   ② raw/KOSPI 가 `[]` 가 아닌데 raw-ext KOSPI·KOSDAQ 중 파일 없음 = ext 결측 · 그 밖 `[]` = 휴장
- * 반환 ISO: { range:[loadFrom, to], checkedTo, raw:{count,first,last}, ext:{count,first,last}, sourceRange }
+ *   ④ EK-1(etfDir 를 줄 때만) raw/KOSPI 가 `[]` 가 아닌데 raw-etf `ETF-` 파일 없음 = etf 결측 — 표시·[KRX 에서 받기] 대상일 뿐
+ *      러너의 갭 거부(BT_MISSING = raw+ext)에는 들어가지 않는다(주식 백테스트는 ETF 를 읽지 않는다). 파일 존재만 본다(행 판독 0).
+ * 반환 ISO: { range:[loadFrom, to], checkedTo, raw:{count,first,last}, ext:{count,first,last}, etf?:{count,first,last}, sourceRange }
  */
-export function coverage({ from, to, rawDir, extDir, now = new Date() }) {
+export function coverage({ from, to, rawDir, extDir, etfDir = null, now = new Date() }) {
   if (!isIso(from) || !isIso(to) || from > to) throw new Error(`기간 형식 오류 (from=${from} · to=${to} · YYYY-MM-DD · from ≤ to)`)
   const start = loadFromOf(from)
   const lastPub = lastPublishedDay(now)
@@ -101,8 +103,10 @@ export function coverage({ from, to, rawDir, extDir, now = new Date() }) {
   const has = (dir) => new Set(existsSync(dir) ? readdirSync(dir) : [])
   const rawHas = has(rawDir)
   const extHas = has(extDir)
+  const etfHas = etfDir ? has(etfDir) : null
   const raw = { count: 0, first: null, last: null }
   const ext = { count: 0, first: null, last: null }
+  const etf = { count: 0, first: null, last: null }
   const mark = (o, iso) => {
     o.count++
     o.first ??= iso
@@ -123,6 +127,7 @@ export function coverage({ from, to, rawDir, extDir, now = new Date() }) {
       continue
     }
     if (EXT_SVCS.some((s) => !extHas.has(`${s}-${d8}.json`))) mark(ext, iso)
+    if (etfHas && !etfHas.has(`ETF-${d8}.json`)) mark(etf, iso)
   }
-  return { range: [start, to], checkedTo, raw, ext, sourceRange: sourceRange({ rawDir, extDir }) }
+  return { range: [start, to], checkedTo, raw, ext, ...(etfHas ? { etf } : {}), sourceRange: sourceRange({ rawDir, extDir }) }
 }

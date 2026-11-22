@@ -15,6 +15,8 @@ export const KRX_KEY_ENV = 'KRX_API_KEY'
 export const KRX_KOSPI_STOCK_PATH = 'sto/stk_bydd_trd'
 /** 코스닥 일별매매정보 — 같은 필드 형식(DN-5·6·7 백테스트 원천 · DN-8 주도주 L1 스냅샷). */
 export const KRX_KOSDAQ_STOCK_PATH = 'sto/ksq_bydd_trd'
+/** ETF 일별매매정보(EK-1 · 백테스트 원천 전용) — ⚠️ 주식과 키가 다르다: `ISU_CD` 가 6자리 단축코드 · `ISU_SRT_CD`·`MKT_NM` 없음. */
+export const KRX_ETF_PATH = 'etp/etf_bydd_trd'
 
 /**
  * KRX 숫자 판독(1벌 · DK-0 ⓑ 형식만). 쉼표 천 단위(지수 칸에서 관측) 또는 쉼표 없는 숫자만 받는다.

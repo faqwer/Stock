@@ -7,7 +7,7 @@
  *
  * 왜: KIS 과거 분봉은 조회 깊이가 약 1년이라 매일 쌓지 않으면 사라진다(백테스트 문서 §6·§7).
  * 무엇을 (백테스트 폴더 `bt-paths.mjs` 아래):
- *   1. `raw/` — KRX 일봉 4서비스, 최근 10거래일 중 없는 날만. 거래일의 0행은 미공개로 보고 쓰지 않는다(다음 날 재시도).
+ *   1. `raw/` — KRX 일봉 4서비스 + `raw-etf/` ETF 일별(EK-1 · 5번째), 최근 10거래일 중 없는 날만. 거래일의 0행은 미공개로 보고 쓰지 않는다(다음 날 재시도).
  *   2. `minute/<종목>/<날짜>.json` — 기준일 1분봉. 대상 = **직전 5거래일 거래량 풀(상위 30/시장 · 백테스트 유니버스와 같은
  *      함수 `volumePoolRows`)의 합집합** ∪ 보유(실거래·드라이런) ∪ 그날 계획·1단계 선발 종목. 대상 목록은 `minute/_targets/` 에 남긴다.
  *      기준일 뒤에는 직전 4거래일 중 못 받은 날을 같은 규칙으로 메운다(GUI 를 못 켠 날 · 상한 안에서).
@@ -35,7 +35,7 @@ import { isTradingDay, kstParts, previousTradingDay } from '../engine/calendar.m
 import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { getToken, kisConfig } from '../engine/kis/auth.mjs'
 import { cachePath, statePath } from '../engine/paths.mjs'
-import { BT_DIR, BT_MINUTE, BT_RAW } from './analysis/bt-paths.mjs'
+import { BT_DIR, BT_ETF, BT_MINUTE, BT_RAW } from './analysis/bt-paths.mjs'
 import { HOURS, TR_ID, fetchDay } from './analysis/kis-minute.mjs'
 import { fetchOne } from './analysis/l-backtest.mjs'
 import { volumePoolRows } from './analysis/l-backtest-run.mjs'
@@ -47,7 +47,7 @@ const POOL_DAYS = 5 // 직전 5거래일 풀(2026-11-09 사용자 판정)
 const CATCHUP_DAYS = 4
 const KRX_DAYS = 10
 const MAX_CALLS = Number(opt('max-calls')) > 0 ? Number(opt('max-calls')) : 2000
-const KRX_SVC = ['KOSPI', 'KOSDAQ', 'IDX_KOSPI', 'IDX_KOSDAQ']
+const KRX_SVC = ['KOSPI', 'KOSDAQ', 'IDX_KOSPI', 'IDX_KOSDAQ', 'ETF'] // ETF = EK-1(별도 폴더 raw-etf/ · 하루 +1호출)
 
 const toDate = (iso) => new Date(`${iso}T00:00:00Z`)
 const isoOf = (d) => kstParts(d).isoDate
@@ -106,7 +106,7 @@ try {
   else {
     for (const iso of [today, ...prevSessions(today, KRX_DAYS - 1)]) {
       for (const svc of KRX_SVC) {
-        const f = join(BT_RAW, `${svc}-${compact(iso)}.json`)
+        const f = join(svc === 'ETF' ? BT_ETF : BT_RAW, `${svc}-${compact(iso)}.json`)
         // 거래일인데 `[]` 인 기존 파일 = 옛 `l-backtest --fetch` 가 당일 미공개를 휴장으로 남긴 것 → 다시 받는다
         if (existsSync(f) && !(isTradingDay(toDate(iso)) && readFileSync(f, 'utf8') === '[]')) continue
         let r = await fetchOne(svc, compact(iso), krxKey, { refuseEmpty: true })

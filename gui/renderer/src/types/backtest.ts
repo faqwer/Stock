@@ -104,12 +104,15 @@ export interface BtCoverage {
   checkedTo: string
   raw: BtDays
   ext: BtDays
+  /** EK-1 — ETF 원천(raw-etf/) 결측 · 실행 거부에는 안 들어간다(받기 대상만). */
+  etf: BtDays
   sourceRange: { raw: [string | null, string | null]; rawExt: [string | null, string | null] }
   dir: string
 }
 export interface BtEstimate {
   rawDays: number
   extDays: number
+  etfDays: number
   calls: number
   callsWorst: number
   /** 오늘 KRX 호출 장부 · null = 장부 손상(몫 미지 · 옛 "폴더 미지" 의미는 없다). */
@@ -125,10 +128,10 @@ export interface BtFetchDone {
   ok: number
   failed: number
   calls: number
-  stopped: null | 'max' | 'daily-cap'
+  stopped: null | 'max' | 'daily-cap' | 'max-calls' | 'rejected' | 'consecutive-fail'
   remaining: number
 }
-export type BtFetchResult = { ok: true; raw: BtFetchDone | null; ext: BtFetchDone | null; coverage: BtCoverage | null } | (BtFail & { raw?: BtFetchDone | null; ext?: BtFetchDone | null })
+export type BtFetchResult = { ok: true; raw: BtFetchDone | null; ext: BtFetchDone | null; etf: BtFetchDone | null; coverage: BtCoverage | null } | (BtFail & { raw?: BtFetchDone | null; ext?: BtFetchDone | null; etf?: BtFetchDone | null })
 export interface BtRow {
   run_id: string
   created_at: string
