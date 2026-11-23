@@ -39093,7 +39093,7 @@ const swSer = { market: 'KOSPI', at, bars: days.map((d, i) => (i === di0 + 2 ? {
 const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
 const S0 = { source: 'seed', settings: { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70, core_max_positions: 5, uptrend_strategy_keys: ['turtle-20d-breakout'], downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false }
 const sw = vs.applySwing(S0, 'pb-b1c')
-const run = async ({ etf = null, ef = false, swing = false, crash = false } = {}) => {
+const run = async ({ etf = null, ef = false, swing = false, crash = false, equity = 1e7 } = {}) => {
   const ops = {
     core: true, l1: false, dailyLoss: 'DT', de: true, baseEquity: 'cost',
     series: new Map([...CORE.map((t, k) => [t, ser(P6[k], crash)]), [TK, swSer]]), regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: (t, rg) => (rg === 'DOWNTREND' ? -2 : -3),
@@ -39102,7 +39102,7 @@ const run = async ({ etf = null, ef = false, swing = false, crash = false } = {}
     ...(etf ? { coreEtf: etf } : {}),
   }
   const S = swing ? sw : S0
-  return simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops }, settings: S.settings, strategies: S.strategies, startEquity: 1e7 })
+  return simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops }, settings: S.settings, strategies: S.strategies, startEquity: equity })
 }
 const KODEX = (openOf, crash) => ({ code: '069500', series: etfSer(openOf, crash) })
 const etfTr = (r) => r.tradeList.filter((x) => x.etf === true)
@@ -39136,6 +39136,14 @@ const dl = r4.tradeList.filter((x) => x.why === 'DAILY_LOSS')
 assert.ok(dl.some((x) => x.etf === true && x.bucket === 'core' && x.exitDay === crashDay), 'ETF 가 계좌 단계 일일 손실 청산 대상이 아니다 ' + JSON.stringify(dl.map((x) => [x.ticker, x.exitDay])))
 assert.ok(r4.dailyLoss.trips.some((x) => x.scope === 'all'), '계좌 단계 트립이 없다(죽은 단언)')
 assert.ok(etfTr(r4).some((x) => x.day === mar1), '청산 뒤 다음 재조정에서 ETF 를 다시 맞추지 않았다')
+// ②-5 소액(30만 · 코어 9만) — 바구니 전 종목 1주 미만(종목 예산 1.8만 < 6.1만~33.3만) → 바구니 0 · 잔여 9만 → ETF 1주 · 그 달 1회만(소비) · ETF 없으면 재조정 0
+const s0 = await run({ ef: true, equity: 300000 })
+assert.equal(s0.core.rebalances.length, 0, '소액 바구니 단독인데 재조정이 있다(픽스처 전제 깨짐)')
+const s5 = await run({ ef: true, equity: 300000, etf: KODEX(() => 79400) })
+const s5jan = s5.core.rebalances.filter((x) => x.day.startsWith('202401'))
+assert.equal(s5jan.length, 1, '소액 ETF 재조정이 1월에 1회가 아니다(소비 누락 = 매일 재시도) ' + JSON.stringify(s5.core.rebalances.map((x) => x.day)))
+assert.deepEqual([s5jan[0].items, s5jan[0].etf.qty], [0, 1], '바구니 전 종목 1주 미만일 때 ETF 를 사지 않았다 ' + JSON.stringify(s5jan[0]))
+assert.ok(etfTr(s5).length >= 1 && s5.exposure.core > 0, '소액 ETF 체결·코어 노출이 없다')
 // ③ parity — ETF 시세가 한 봉도 없으면(=ETF 효과 0) F·EF·pb-b1c 출력이 미지정과 같다(coreEtf 키·재조정의 etf 칸 제외)
 const strip = (r) => JSON.stringify({ ...r, coreEtf: undefined, core: r.core && { ...r.core, rebalances: r.core.rebalances.map(({ etf, ...x }) => x) } })
 for (const o of [{}, { ef: true }, { swing: true }, { ef: true, swing: true }]) {
@@ -39163,6 +39171,8 @@ console.log('EK2_SIM_OK')
         ['④ ETF 줄이기 누락(코어 매도 미완 상태 매수)', 'if (etfItem && etfItem.qty < etfItem.base) {', 'if (false) {'],
         ['⑤ ETF 를 단기 몫으로', "bucket: 'core', etf: true", "bucket: 'short', etf: true"],
         ['⑥ 코어 노출 집계에서 ETF 제외', 'by[p.bucket] += p.qty * lastClose(p, di)', 'if (!p.etf) by[p.bucket] += p.qty * lastClose(p, di)'],
+        ['⑦ 바구니 0건이면 ETF 생략(2026-11-23 결함 재현)', '      if (ops.coreEtf) {', '      if (ops.coreEtf && coreItems.length > 0) {'],
+        ['⑧ ETF 만 맞춘 재조정을 소비하지 않음', 'if (coreItems.length > 0 || etfItem) {', 'if (coreItems.length > 0) {'],
       ]) {
         const r = ek2Child(pathToFileURL(ek2Mutant(mkdtempSync(join(dir, 'm-')), EK2_SIM_REL, from, to)).href)
         assert.notEqual(r.status, 0, `역주입 ${label} 을 못 잡았다`)
