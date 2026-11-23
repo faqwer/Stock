@@ -670,7 +670,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       // ── 사본 ② 끝 ──
       // 후보 EK-2 — 바구니 내림 잔여 → ETF(스펙 §9-3). 바구니 수량은 위 그대로(목표 비중 = coreTargetWeights 1벌) · ETF 시가 없음 = 조정 생략(보유 유지 · 추측 0).
       //   코어 상한을 넘지 않게 상한 − (바구니 계획 + 목록 밖 보유)로 자른다 · 목록 밖 값 미상이면 늘리지 않는다(위 매수 보류와 같은 결).
-      if (ops.coreEtf && coreItems.length > 0) {
+      // EK-2 정정(2026-11-23 company_pc 결과) — 바구니 전 종목이 1주 미만(coreItems 0건)인 소액 계좌가 ETF 를 사는 바로 그 경우다 → coreItems 유무로 막지 않는다.
+      if (ops.coreEtf) {
         const es = ops.coreEtf.series
         const ei = es.at.get(t)
         const open = ei === undefined ? null : es.bars[ei].open
@@ -782,7 +783,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       if (etfItem.p.qty <= 0) closeOut(etfItem.p, t, 'CORE_REBALANCE')
     }
     prune()
-    if (coreItems.length > 0) {
+    if (coreItems.length > 0 || etfItem) { // EK-2 — ETF 만 맞춘 재조정도 그 달 소비(소액 계좌가 1~5번째 거래일마다 다시 사지 않게)
       rb.items = coreItems.length
       X.consumed.add(month)
       if (ops.coreVolScale) X.volScales.push(volS) // 후보 EB — 재조정이 실제로 소비된 날의 s(출력만 · n = 재조정 수)
