@@ -28,7 +28,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { coreTargetQty, coreTargetWeights } from '../../engine/coreIndex.mjs'
+import { coreTargetBudgetKRW, coreTargetQty, coreTargetWeights } from '../../engine/coreIndex.mjs'
 import { resolveIntradayTrigger } from '../../engine/intradayTrigger.mjs'
 import { LEADER_L1_KEY, planLeaderCandidate } from '../../engine/leaderL1.mjs'
 import { ceilToTick, floorToTick } from '../../engine/pricing.mjs'
@@ -46,6 +46,7 @@ import { PERIODS, fillOf, planDay } from './l-plan-replay.mjs'
 const OUT_DIR = BT_DIR
 const RAW_DIR = BT_RAW
 const START_EQUITY = 100_000_000
+const CORE_KEY = 'core-monthly-factor' // EK-2 — ETF 포지션의 전략 키(바구니와 같은 월간 보유 · tradeList 는 etf:true 로 가른다)
 const JUMP = 0.31
 const argv = process.argv.slice(2)
 const flag = (k) => argv.includes(`--${k}`)
@@ -61,6 +62,7 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
  *   ops = { core, l1, dailyLoss: 'DT'|'PRE_DT'|null, de, baseEquity: 'cost'|'mtm', series, regimeAt, ordinal, snapshots, l1Judgments, l1E, basisEvents, lossLimit }
  *   ops.swing(후보 DW·DY · 선택) = virtual-swing.mjs::s2aOps·dxOps 반환 — 세 번째 단기 흐름(가상 스윙 · { tag, vkey, rankKey, signals, plan, eod }). 없으면 아래 경로 무변화.
  *   ops.coreRegimeFree·coreVolScale(후보 EB · 선택) — 하락장 날에도 월간 트랙(국면 배율 1 · 불변식 5 해제) · 코어 상한 × s(t). 없으면 아래 경로 무변화.
+ *   ops.coreEtf(후보 EK-2 · 선택) = { code, series } — 재조정일 바구니 내림 잔여로 지수 ETF 를 산다(코어 몫 · 손절 없음 · 다음 재조정에서 다시 맞춤). 없으면 아래 경로 무변화.
  */
 export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES, startEquity = START_EQUITY }) {
   const ops = mode.ops ?? null
@@ -92,6 +94,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     reentryGaps: [],
     volScales: [], // 후보 EB — V3 재조정일 s(출력은 ops.coreVolScale 일 때만)
     coreReentryPending: null,
+    // 후보 EK-2 — ops.coreEtf 일 때만 요약에 나간다
+    etf: { rebalances: 0, missing: 0, cashSkipped: 0, residual: 0, unused: 0, qtyLast: 0, qtyMax: 0 },
   }
   const lastClose = (p, di) => {
     for (let k = di; k >= 0; k--) {
@@ -118,7 +122,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     }
   }
   const closeOut = (p, day, why) => {
-    trades.push({ day: p.entryDay, exitDay: day, key: p.key, regime: p.regime, ret: p.realized / p.cost0, why, amb: p.amb ?? null, ambDay: p.ambDay ?? (p.amb ? p.entryDay : null), ticker: p.ticker, minuteDay0: !!p.minuteDay0, ...(ops ? { bucket: p.bucket, pnlKRW: p.realized } : {}) })
+    trades.push({ day: p.entryDay, exitDay: day, key: p.key, regime: p.regime, ret: p.realized / p.cost0, why, amb: p.amb ?? null, ambDay: p.ambDay ?? (p.amb ? p.entryDay : null), ticker: p.ticker, minuteDay0: !!p.minuteDay0, ...(ops ? { bucket: p.bucket, pnlKRW: p.realized } : {}), ...(p.etf ? { etf: true } : {}) })
   }
   const prune = () => {
     for (let k = positions.length - 1; k >= 0; k--) if (positions[k].qty <= 0) positions.splice(k, 1)
@@ -370,7 +374,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         seen.set(p.ticker, p.bucket)
         if (p.bucket === 'core' && p.stop !== null) fail(4, `${t} ${p.ticker} 코어에 손절선 ${p.stop}`)
       }
-      curve.push({ day: t, equity: cash + invested, invested, ...by, regime: ops.regimeAt.get(t) ?? null })
+      curve.push({ day: t, equity: cash + invested, invested, ...by, regime: ops.regimeAt.get(t) ?? null, ...(ops.coreEtf ? { etf: positions.reduce((a, p) => a + (p.etf ? p.qty * lastClose(p, di) : 0), 0) } : {}) })
       X.prevLoss = X.day.lossToday
     }
   }
@@ -598,9 +602,12 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const coreItems = []
     const rb = { month, day: t, items: 0, sells: 0, buys: 0, gapBlocked: 0, belowOneShare: 0, cashSkipped: 0 }
     const coreTargets = snap ? coreTargetWeights(snap.scored, cp.coreMaxPositions) : null
+    let outKRW = 0
+    let outUnknown = false
+    let etfItem = null // EK-2 — { base, qty, open, p } · null = 이번 재조정에 ETF 조정 없음
     if (coreTargets !== null && cp.coreExposureCapKRW > 0) {
       // build-plan 7-C 재현(:1569-) — 시세 = 당일 시가 · 매수만 게이트(진입 창 ±5% · CS) · 공시·상태·재무 D 는 원천 없음(§7)
-      const coreHold = positions.filter((p) => p.qty > 0 && p.bucket === 'core')
+      const coreHold = positions.filter((p) => p.qty > 0 && p.bucket === 'core' && !p.etf) // EK-2 — ETF 는 바구니 목록 밖(아래 ETF 블록이 따로 맞춘다)
       const targetBy = new Map(coreTargets.map((x) => [x.ticker, x]))
       for (const ticker of new Set([...coreTargets.map((x) => x.ticker), ...coreHold.map((p) => p.ticker)])) {
         const tg = targetBy.get(ticker) ?? null
@@ -645,8 +652,9 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           return { ticker: p.ticker, qty: p.qty, valueKRW: Number.isInteger(p.qty) && p.qty > 0 && Number.isFinite(lp) && lp > 0 ? Math.round(p.qty * lp) : null }
         })
       if (outside.length > 0) {
-        const unknown = outside.some((x) => x.valueKRW === null)
-        const outKRW = outside.reduce((a, x) => a + (x.valueKRW ?? 0), 0)
+        outUnknown = outside.some((x) => x.valueKRW === null)
+        outKRW = outside.reduce((a, x) => a + (x.valueKRW ?? 0), 0)
+        const unknown = outUnknown
         const afterKRW = () => coreItems.reduce((a, x) => a + x.targetQty * x.refPrice, 0) + outKRW
         const buys = coreItems.filter((x) => x.targetQty > x.baseQty).sort((a, b) => a.weight - b.weight || (b.rank ?? 0) - (a.rank ?? 0))
         for (const x of buys) {
@@ -660,6 +668,33 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         }
       }
       // ── 사본 ② 끝 ──
+      // 후보 EK-2 — 바구니 내림 잔여 → ETF(스펙 §9-3). 바구니 수량은 위 그대로(목표 비중 = coreTargetWeights 1벌) · ETF 시가 없음 = 조정 생략(보유 유지 · 추측 0).
+      //   코어 상한을 넘지 않게 상한 − (바구니 계획 + 목록 밖 보유)로 자른다 · 목록 밖 값 미상이면 늘리지 않는다(위 매수 보류와 같은 결).
+      if (ops.coreEtf && coreItems.length > 0) {
+        const es = ops.coreEtf.series
+        const ei = es.at.get(t)
+        const open = ei === undefined ? null : es.bars[ei].open
+        const { residual, qty } = coreEtfQty(cp.coreExposureCapKRW, coreTargets.map((x) => {
+          const s = ops.series.get(x.ticker)
+          const i = s?.at.get(t)
+          return { weight: x.weight, refPrice: i === undefined || i < 1 ? null : s.bars[i].open }
+        }), open)
+        const p = positions.find((q) => q.qty > 0 && q.etf) ?? null
+        const base = p ? p.qty : 0
+        X.etf.rebalances++
+        X.etf.residual += residual
+        if (qty === null) {
+          X.etf.missing++
+          X.etf.unused += residual
+        } else {
+          const room = cp.coreExposureCapKRW - coreItems.reduce((a, x) => a + x.targetQty * x.refPrice, 0) - outKRW
+          let q = Math.min(qty, Math.max(0, Math.floor(room / open)))
+          if (outUnknown) q = Math.min(q, base)
+          X.etf.unused += residual - q * open
+          etfItem = { base, qty: q, open, p }
+        }
+        rb.etf = { residual, qty: etfItem?.qty ?? null, base, open }
+      }
     }
     // 단기 매매 두 흐름(R6-4·R7-2) — 운영 fillSatelliteFlows · 입력에서 보유·같은 계획 코어 제외
     const heldByKey = new Map(act.map((x) => [x.key, strategyHeldCount(holdings, x.key, strategies)]))
@@ -731,7 +766,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       coreMaxPositions: cp.coreMaxPositions,
     })
     // 체결 ① 코어 매도(시가 · 게이트 없음) ② 코어 매수(시가 · 현금 · 매도 뒤) ③ 단기·L1(배정 순)
-    X.day.coreSellsLeft = coreItems.filter((x) => x.targetQty < x.baseQty).length
+    X.day.coreSellsLeft = coreItems.filter((x) => x.targetQty < x.baseQty).length + (etfItem && etfItem.qty < etfItem.base ? 1 : 0)
     for (const x of coreItems) {
       if (!(x.targetQty < x.baseQty)) continue
       const p = positions.find((q) => q.qty > 0 && q.bucket === 'core' && q.ticker === x.ticker)
@@ -739,6 +774,12 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       rb.sells++
       X.day.coreSellsLeft--
       if (p.qty <= 0) closeOut(p, t, 'CORE_REBALANCE')
+    }
+    if (etfItem && etfItem.qty < etfItem.base) {
+      // EK-2 — ETF 줄이기는 코어 매도와 같은 자리(매수보다 먼저 · 불변식 6)
+      sell(etfItem.p, etfItem.base - etfItem.qty, etfItem.open)
+      X.day.coreSellsLeft--
+      if (etfItem.p.qty <= 0) closeOut(etfItem.p, t, 'CORE_REBALANCE')
     }
     prune()
     if (coreItems.length > 0) {
@@ -749,7 +790,28 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       X.coreReentryPending = null // 코어 항목 1건 이상 시세 확정 = 재편입 실행(정상 창이 먼저 와도 여기서 해제)
     }
     const entered = []
+    // EK-2 — ETF 늘리기는 바구니 매수 뒤 · 단기 매수 앞(잔여를 채우는 몫이라 바구니가 현금 우선) · 1회만
+    const buyEtf = () => {
+      if (!etfItem || !(etfItem.qty > etfItem.base)) return
+      const { qty: target, base, open } = etfItem
+      etfItem = null
+      const qty = target - base
+      if (qty * open > cash) {
+        X.etf.cashSkipped++
+        return
+      }
+      buyGuard(`${t} 코어 ETF ${ops.coreEtf.code}`, true, regime)
+      cash -= qty * open
+      X.traded.core += qty * open
+      const h = positions.find((q) => q.qty > 0 && q.etf)
+      if (h) {
+        h.avg = (h.avg * h.qty + open * qty) / (h.qty + qty)
+        h.qty += qty
+        h.cost0 += qty * open
+      } else positions.push({ ticker: ops.coreEtf.code, key: CORE_KEY, bucket: 'core', etf: true, market: ops.coreEtf.series.market, s: ops.coreEtf.series, qty, avg: open, stop: null, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * open, entryDay: t, regime })
+    }
     for (const c of alloc.accepted) {
+      if (c.capitalBucket !== 'core') buyEtf()
       if (c.capitalBucket === 'core') {
         const x = c._item
         const qty = c.rebalance.targetQty - c.rebalance.baseQty
@@ -783,6 +845,12 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       else if (c._swing) enterSwing(c, t, regime)
       else tryEnter(c, regime)
       if (positions.length > before || trades.length > tradesBefore) entered.push(c)
+    }
+    buyEtf()
+    if (rb.etf) {
+      const h = positions.find((q) => q.qty > 0 && q.etf)
+      X.etf.qtyLast = h ? h.qty : 0
+      X.etf.qtyMax = Math.max(X.etf.qtyMax, X.etf.qtyLast)
     }
     if (X.swing) X.swing.entered += entered.filter((c) => c._swing).length
     // 불변식 3·5 — 단기 진입 수 ≤ 빈 슬롯(국면 상한 − 단기 보유) · 전략 보유 + 진입 ≤ 정원 · 하락장 진입은 허용 목록 ∩ 하락장 매핑뿐
@@ -889,6 +957,23 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       ...(ops.swing ? { [ops.swing.tag]: X.swing } : {}),
       // 후보 EB — V3 재조정일 s 분포(미지정이면 키 없음)
       ...(ops.coreVolScale ? { volScale: volScaleStats(X.volScales) } : {}),
+      // 후보 EK-2 — --core-etf 실행만(미지정이면 키 없음). 노출 = 평가일 평균(종가 평가 ÷ 자산) · 금액 = 재조정 1회 평균
+      ...(ops.coreEtf
+        ? {
+            coreEtf: {
+              code: ops.coreEtf.code,
+              basketExposure: curve.reduce((a, c) => a + (c.core - c.etf) / c.equity, 0) / n,
+              etfExposure: curve.reduce((a, c) => a + c.etf / c.equity, 0) / n,
+              qtyLast: X.etf.qtyLast,
+              qtyMax: X.etf.qtyMax,
+              rebalances: X.etf.rebalances,
+              residualAvgKRW: X.etf.rebalances ? X.etf.residual / X.etf.rebalances : null,
+              unusedAvgKRW: X.etf.rebalances ? X.etf.unused / X.etf.rebalances : null,
+              missingDays: X.etf.missing,
+              cashSkipped: X.etf.cashSkipped,
+            },
+          }
+        : {}),
       // 후보 DZ — --core-rule 실행만(미지정이면 키 자체가 없다 = 상세 출력 불변)
       ...(ops.coreMetrics
         ? {
@@ -903,6 +988,20 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         : {}),
     }
   }
+}
+
+/**
+ * 후보 EK-2 — 바구니 내림 잔여 → ETF 수량(스펙 §9-3). 순수. targets = [{ weight, refPrice|null }].
+ * 잔여 = Σ(코어 예산 × 비중 − floor(코어 예산 × 비중 ÷ 시가) × 시가) — 산식은 coreTargetBudgetKRW·coreTargetQty 1벌(시가 없는 종목 = 0).
+ * ETF 수량 = floor(잔여 ÷ ETF 시가) · ETF 시가가 유한 양수가 아니면 qty = null(생략 · 추측 0).
+ */
+export function coreEtfQty(capKRW, targets, etfOpen) {
+  let residual = 0
+  for (const { weight, refPrice } of targets) {
+    const q = coreTargetQty(capKRW, weight, refPrice)
+    if (q !== null) residual += coreTargetBudgetKRW(capKRW, weight) - q * refPrice
+  }
+  return { residual, qty: fin(etfOpen) && etfOpen > 0 ? Math.floor(residual / etfOpen) : null }
 }
 
 /** 후보 EB — 재조정일 s 분포 { n, min, median, max } (빈 배열 = n 0 · 나머지 null). */

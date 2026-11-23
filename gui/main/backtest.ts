@@ -76,6 +76,17 @@ export const EQUITY_MAN = { min: 10, max: 1_000_000, default: 1_000 } as const
 export const isEquityKRW = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v % 10_000 === 0 && v >= EQUITY_MAN.min * 10_000 && v <= EQUITY_MAN.max * 10_000
 export const DEFAULT_FROM = '2024-01-02'
+/**
+ * 후보 EK-2 — 월간 보유 "바구니 + ETF" 의 ETF 선택지. 코드 원천은 러너 `ds-account-run.mjs::CORE_ETF_CODES`(BAD_CORE_ETF 가 최종 거부) —
+ * 이 표는 화면 이름을 붙인 거울이고 G-EK2 가 코드 집합 일치를 잰다. ⛔ 이름 패턴으로 넓히지 마라(스펙 §6 · 운영규칙 4).
+ */
+export const CORE_ETF_CHOICES: readonly { code: string; name: string }[] = [
+  { code: '069500', name: 'KODEX 200' },
+  { code: '102110', name: 'TIGER 200' },
+  { code: '148020', name: 'RISE 200' },
+  { code: '105190', name: 'ACE 200' },
+]
+export const CORE_ETF_DEFAULT = '069500'
 export const CORE_KEY = 'core-monthly-factor'
 const REGIME_OF_CELL: Record<(typeof MAP_CELLS)[number], string> = {
   uptrend_strategy_keys: 'UPTREND',
@@ -131,6 +142,8 @@ export interface OptionsResult {
   equityMan: { min: number; max: number }
   /** 후보 EJ — 운영 자금 배분(월간 보유 비중 입력의 기본값 · 판독 실패·손상 = null → 탭 잠금). */
   opsCapital: OpsCapital | null
+  /** 후보 EK-2 — 월간 보유 ETF 선택지·기본값(main 원천 · 렌더러 사본 0). */
+  coreEtf: { choices: readonly { code: string; name: string }[]; default: string }
   krxKeySet: boolean
   daemonNotice: Notice | null
   /** 안내 문구(main 이 원천 · 렌더러는 사본을 두지 않는다). daemonNotice 가 null 이면 null. */
@@ -480,6 +493,9 @@ export function validateRunInput(i: unknown): string | null {
   // 후보 EF 후속 — 규칙 선택(부재 = 하락장엔 재조정 미룸 · 'ef' = 매월 재조정(국면 무관) → 러너 `--core-mode v2` · 하락장 칸과 무관).
   const rules = (o as { rules?: unknown }).rules
   if (rules !== undefined && rules !== 'ef') return `규칙은 'ef' 만 (받은 값 ${String(rules)})`
+  // 후보 EK-2 — 월간 보유 방식(부재 = 바구니 · 코드 = 바구니 + 그 ETF → 러너 `--core-etf`). 규칙·EI 와 함께 쓸 수 있다(러너 허용 조합).
+  const ce = (o as { coreEtf?: unknown }).coreEtf
+  if (ce !== undefined && !CORE_ETF_CHOICES.some((x) => x.code === ce)) return `월간 보유 ETF 는 ${CORE_ETF_CHOICES.map((x) => x.code).join('·')} 만 (받은 값 ${String(ce)})`
   // 후보 EI §13 — 이 전략은 러너의 별도 흐름(pb-b1c)으로 돈다. 다른 하락장 전략과의 합계 상한 공유는 검증되지 않았다 → 단독만.
   const dt = m.downtrend_strategy_keys as string[]
   if (dt.includes(EI_KEY) && dt.length > 1) return '하락장 신고가 뒤 재눌림은 하락장 칸에 혼자만 고를 수 있다 — 다른 하락장 전략과 함께 도는 경우(두 흐름의 합계 상한 공유)는 백테스트로 검증되지 않았다. 하나만 남기고 다시 실행한다.'
@@ -693,6 +709,7 @@ function optionsOf(roots: Roots): OptionsResult {
     defaults: { from: DEFAULT_FROM, equity: EQUITY_MAN.default * 10_000 },
     equityMan: { min: EQUITY_MAN.min, max: EQUITY_MAN.max },
     opsCapital: opsCapitalOf(st ? (st.settings as unknown as Record<string, unknown>) : null),
+    coreEtf: { choices: CORE_ETF_CHOICES, default: CORE_ETF_DEFAULT },
     krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false,
     ...noticeOf(daemonRunning(roots.data), memory),
     busy: busyState(),
@@ -710,7 +727,7 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   if (bad) return { ok: false, code: 'BAD_INPUT', message: bad }
   // 실행기는 탐색이 끝난 뒤에 정한다(탐색 중에 눌러 내장 4GB 로 고정되지 않게) — ⛔ 이 await 는 슬롯·게이트 판정 앞이다(뒤에 두면 BUSY 판정과 슬롯 설정 사이가 벌어진다)
   const rn = await ensureRunner()
-  const { mapping, from, to, equity, force, rules, corePct } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number }
+  const { mapping, from, to, equity, force, rules, corePct, coreEtf } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number; coreEtf?: string }
   const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, budget: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
   const text = envText(roots.data)
@@ -727,6 +744,8 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   args.push(...ei.extra)
   // 후보 EF 후속 — EF 규칙(국면 무관 재조정 + 일일 손실 한도 2단) = 러너 EB V2. 부재면 DN-3 규칙(G-DV1 기본 출력 불변).
   if (rules === 'ef') args.push('--core-mode', 'v2')
+  // 후보 EK-2 — 바구니 + ETF(부재 = 바구니만 · 기본 출력 불변)
+  if (coreEtf !== undefined) args.push('--core-etf', coreEtf)
   // R2-3 — 일일 손실 env 는 `.env` 의 그 키만(없으면 생략 = 러너 기본 −5 · daemon.mjs 와 같은 판독)
   const dl = text ? valueOf(text, 'MAX_DAILY_LOSS_PCT') : null
   if (dl !== null) args.push('--env-daily-loss', dl.trim())

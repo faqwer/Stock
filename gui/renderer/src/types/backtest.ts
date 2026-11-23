@@ -46,6 +46,8 @@ export interface BtOptions {
   collectLast?: BtCollectLast | null
   /** 메모리 계획(main 원천 · 옛 빌드 main 이면 없을 수 있다 — 화면은 부재를 견딘다). */
   memory?: BtMemory
+  /** 후보 EK-2 — 월간 보유 ETF 선택지(main 원천 · 옛 빌드 main 이면 없다 — 그때는 바구니만). */
+  coreEtf?: { choices: { code: string; name: string }[]; default: string }
 }
 export interface BtMemory {
   freeMB: number
@@ -183,7 +185,7 @@ export interface BacktestWindowApi {
   status(): Promise<BtStatus>
   coverage(from: string, to: string): Promise<BtCoverageResult>
   /** `force:true` = LOW_MEMORY 확인 뒤 다시 부를 때만. */
-  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number }): Promise<BtRunResult>
+  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number; coreEtf?: string }): Promise<BtRunResult>
   fillSource(from: string, to: string): Promise<BtFetchResult>
   cancel(): Promise<{ cancelled: boolean }>
   list(): Promise<BtListResult>
