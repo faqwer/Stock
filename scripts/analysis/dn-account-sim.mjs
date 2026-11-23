@@ -94,6 +94,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     reentryGaps: [],
     volScales: [], // 후보 EB — V3 재조정일 s(출력은 ops.coreVolScale 일 때만)
     coreReentryPending: null,
+    reentries: [], // 후보 EK-3 — 대기 해제(재편입 실행) 기록 { tripDay, day, gap } · 출력은 ops.coreReentry 일 때만
     // 후보 EK-2 — ops.coreEtf 일 때만 요약에 나간다
     etf: { rebalances: 0, missing: 0, cashSkipped: 0, residual: 0, unused: 0, qtyLast: 0, qtyMax: 0 },
   }
@@ -585,7 +586,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const month = t.slice(0, 6)
     let snap = null
     // 후보 DZ ⓐ1 — 트립으로 코어를 판 다음 거래일부터 첫 비-하락장 날: ordinal·소비 조건 없이 그 달 스냅샷으로 7-C 재현 1회(미지정 = false · 현행 그대로)
-    const reentry = !!ops.coreReentryAfterTrip && coreReentryDue(X.coreReentryPending, t, regime)
+    // 후보 EK-3 — ops.coreReentry === 'next'(VB) = 하락장 제외 없이 다음 거래일(EF 국면 무관과 같은 결) · 그 밖 = DZ ⓐ1 정의 그대로(VA)
+    const reentry = !!ops.coreReentryAfterTrip && coreReentryDue(X.coreReentryPending, t, regime, ops.coreReentry === 'next')
     // 국면 무관 모드(EB·EF)는 하락장 예외일에도 월간 트랙에 들어간다(운영 build-plan 은 EF 에서 예외일 우회를 지웠다). 미지정 = 현행(예외일 제외).
     if (ops.core && (!downtrendException || ops.coreRegimeFree) && ((ops.ordinal.get(t) <= 5 && !X.consumed.has(month)) || reentry)) {
       snap = ops.snapshots.get(month) ?? null
@@ -788,6 +790,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       X.consumed.add(month)
       if (ops.coreVolScale) X.volScales.push(volS) // 후보 EB — 재조정이 실제로 소비된 날의 s(출력만 · n = 재조정 수)
       X.rebalances.push(rb)
+      if (X.coreReentryPending !== null) X.reentries.push({ tripDay: X.coreReentryPending, day: t, gap: di - tradingDays.indexOf(X.coreReentryPending) })
       X.coreReentryPending = null // 코어 항목 1건 이상 시세 확정 = 재편입 실행(정상 창이 먼저 와도 여기서 해제)
     }
     const entered = []
@@ -975,6 +978,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
             },
           }
         : {}),
+      // 후보 EK-3 — --core-reentry 실행만(미지정·DZ ⓐ1 은 키 없음). gap = 트립일 → 재편입일 거래일 수
+      ...(ops.coreReentry ? { coreReentry: { mode: ops.coreReentry, count: X.reentries.length, events: X.reentries } } : {}),
       // 후보 DZ — --core-rule 실행만(미지정이면 키 자체가 없다 = 상세 출력 불변)
       ...(ops.coreMetrics
         ? {
@@ -1011,9 +1016,12 @@ function volScaleStats(xs) {
   return { n: v.length, min: v[0] ?? null, median: v.length ? v[Math.floor(v.length / 2)] : null, max: v.at(-1) ?? null }
 }
 
-/** 후보 DZ ⓐ1 — 재편입 날인가: 대기 중(트립일) · 트립 다음 거래일 이후 · 하락장 아님(불변식 5 · DN-3 하락장 코어 매수 0). 순수. */
-export function coreReentryDue(pending, t, regime) {
-  return pending !== null && t > pending && regime !== 'DOWNTREND'
+/**
+ * 후보 DZ ⓐ1 — 재편입 날인가: 대기 중(트립일) · 트립 다음 거래일 이후 · 하락장 아님(불변식 5 · DN-3 하락장 코어 매수 0). 순수.
+ * 후보 EK-3 VB — anyRegime = true 면 하락장 제외만 뺀다(국면 무관 모드 전용 · 하락장 코어 매수는 coreRegimeFree 가 따로 허용해야 buyGuard 를 지난다).
+ */
+export function coreReentryDue(pending, t, regime, anyRegime = false) {
+  return pending !== null && t > pending && (anyRegime || regime !== 'DOWNTREND')
 }
 
 /**
