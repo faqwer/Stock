@@ -38924,7 +38924,9 @@ console.log('EK_RAW_OK')
     for (const h of hits) assert.ok(allow.includes(h), `허용 목록 밖에서 ETF 원천을 참조한다: ${h}`)
     for (const a of allow) assert.ok(hits.includes(a), `허용 목록 파일이 ETF 를 참조하지 않는다(죽은 목록): ${a}`)
     const run = ekStrip(ekRead('scripts', 'analysis', 'ds-account-run.mjs'))
-    assert.equal((run.match(/BT_ETF/g) ?? []).length, 2, '러너의 BT_ETF 사용이 import + --coverage 마커 외에 있다')
+    // EK-2 — 셋째 = ETF 전용 판독 1벌의 기본 폴더(loadEtfSeries 의 인자 기본값) · 그 밖 사용 0
+    assert.equal((run.match(/BT_ETF/g) ?? []).length, 3, '러너의 BT_ETF 사용이 import + --coverage 마커 + loadEtfSeries 기본값 외에 있다')
+    assert.ok(run.includes('export function loadEtfSeries(code, loadFrom, loadTo = null, dir = BT_ETF) {'), 'ETF 전용 판독 1벌(loadEtfSeries)의 기본 폴더가 BT_ETF 가 아니다')
     assert.ok(run.includes('coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT, etfDir: BT_ETF })'), '--coverage 가 ETF 결측을 싣지 않는다')
     assert.ok(run.includes('const cov = coverage({ from, to, rawDir: BT_RAW, extDir: BT_EXT })\n  if (cov.raw.count + cov.ext.count > 0) {'), '--single 결측 거부에 ETF 가 섞였다(주식 백테스트가 ETF 로 막힌다)')
     const col = ekStrip(ekRead('scripts', 'collect-backtest-data.mjs'))
@@ -39026,6 +39028,287 @@ console.log('FETCH_DONE ' + JSON.stringify({ ok: a.includes('--etf') ? 3 : 0, fa
       assert.equal(r.status, 0, `${p} 가 .gitignore 로 무시되지 않는다`)
     }
     assert.ok(ekRead('scripts', 'analysis', 'bt-paths.mjs').includes("export const BT_ETF = join(BT_DIR, 'raw-etf')"), 'BT_ETF 경로')
+  })
+}
+
+console.log('\n후보 EK-2 — 시뮬레이터 바구니 + ETF 혼합 모드 (G-EK2a~G-EK2c)')
+{
+  const ek2Read = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const ek2Strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
+  const EK2_SIM_REL = ['scripts', 'analysis', 'dn-account-sim.mjs']
+  const EK2_RUN_REL = ['scripts', 'analysis', 'ds-account-run.mjs']
+  /** 분석 모듈 변조 사본(상대 import 절대화 · 역주입 전용 · 대조군은 무변조 사본) → 파일 경로. */
+  const ek2Mutant = (dir, rel, from, to) => {
+    const src = ek2Read(...rel)
+    assert.ok(src.includes(from), `역주입 지점을 못 찾았다(죽은 역주입): ${from}`)
+    const here = join(REPO_ROOT_PATH, ...rel.slice(0, -1))
+    const f = join(dir, rel.at(-1))
+    writeFileSync(f, src.replace(from, to).replace(/from '(\.\.?\/[^']+)'/g, (_, q) => `from '${pathToFileURL(join(here, q)).href}'`))
+    return f
+  }
+  // 자식이 스스로 단언한다 — 판정은 exit code 만(Z-1)
+  const EK2_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EK2_ROOT
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const vs = await import(R + '/scripts/analysis/virtual-swing.mjs')
+const { simulate, coreEtfQty } = await import(process.env.EK2_SIM)
+// ① 산식 값 — 코어 예산 300만 · 비중 0.2×5 → 종목 예산 60만 · 내림 잔여 9만+14만+5.1만+26.7만+1.2만 = 56만 → KODEX 7주(79,400)
+const PX = [170000, 230000, 61000, 333000, 98000]
+const T5 = PX.map((refPrice) => ({ weight: 0.2, refPrice }))
+assert.deepEqual(coreEtfQty(3_000_000, T5, 79400), { residual: 560000, qty: 7 }, '잔여→ETF 산식 값')
+assert.deepEqual(coreEtfQty(3_000_000, [...T5.slice(0, 4), { weight: 0.2, refPrice: null }], 79400), { residual: 548000, qty: 6 }, '시가 없는 종목은 잔여 0 이 아니다')
+for (const bad of [null, 0, -1, NaN, undefined]) assert.equal(coreEtfQty(3_000_000, T5, bad).qty, null, 'ETF 시가 ' + bad + ' 에 수량을 지어냈다')
+// ② 시뮬레이터 — 45거래일 · 2월 앞 8일 하락장 · 2월 스냅샷은 100005 → 100006 교체(바구니 매도·매수가 ETF 줄이기와 같은 날)
+const days = []
+for (let k = 0; days.length < 45; k++) {
+  const dt = new Date(Date.UTC(2024, 0, 2) + k * 86400000)
+  if (dt.getUTCDay() % 6 !== 0) days.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+}
+const feb = days.filter((d) => d.startsWith('202402')).slice(0, 8)
+const mar1 = days.find((d) => d.startsWith('202403'))
+const regimeAt = new Map(days.map((d) => [d, feb.includes(d) ? 'DOWNTREND' : 'UPTREND']))
+const ordinal = new Map()
+days.forEach((d, i) => ordinal.set(d, i && d.slice(0, 6) === days[i - 1].slice(0, 6) ? ordinal.get(days[i - 1]) + 1 : 1))
+const CORE = ['100001', '100002', '100003', '100004', '100005', '100006']
+const P6 = [...PX, 98000]
+const snap = (list) => ({ ok: true, scored: list.map((t, k) => ({ ticker: t, name: 'C' + k, rank: k + 1, mktcap: 1e12 })) })
+const snapshots = new Map([['202401', snap(CORE.slice(0, 5))], ['202402', snap([...CORE.slice(0, 4), '100006'])], ['202403', snap([...CORE.slice(0, 4), '100006'])]])
+const at = new Map(days.map((d, i) => [d, i]))
+const crashDay = days[30]
+const ser = (p0, crash) => ({ market: 'KOSPI', at, bars: days.map((d) => (crash && d === crashDay ? { open: p0, high: p0, low: p0 * 0.75, close: p0 * 0.75, volume: 1 } : { open: p0, high: p0, low: p0, close: p0, volume: 1 })) })
+const etfSer = (openOf, crash = false) => {
+  const s = { market: 'KOSPI', at: new Map(), bars: [] }
+  for (const d of days) {
+    const o = openOf(d)
+    if (o === null) continue
+    s.at.set(d, s.bars.length)
+    s.bars.push({ date: d, open: o, high: o, low: crash && d === crashDay ? o * 0.75 : o, close: crash && d === crashDay ? o * 0.75 : o, volume: 1 })
+  }
+  return s
+}
+const TK = '300001'
+const di0 = days.indexOf(feb[0])
+const swSer = { market: 'KOSPI', at, bars: days.map((d, i) => (i === di0 + 2 ? { open: 10000, high: 11050, low: 9990, close: 11000, volume: 1 } : { open: 10000, high: 10050, low: 9990, close: 10000, volume: 1 })) }
+const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
+const S0 = { source: 'seed', settings: { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70, core_max_positions: 5, uptrend_strategy_keys: ['turtle-20d-breakout'], downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false }
+const sw = vs.applySwing(S0, 'pb-b1c')
+const run = async ({ etf = null, ef = false, swing = false, crash = false } = {}) => {
+  const ops = {
+    core: true, l1: false, dailyLoss: 'DT', de: true, baseEquity: 'cost',
+    series: new Map([...CORE.map((t, k) => [t, ser(P6[k], crash)]), [TK, swSer]]), regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: (t, rg) => (rg === 'DOWNTREND' ? -2 : -3),
+    ...(ef ? { coreRegimeFree: true, splitDailyLoss: true, envLossLimit: -5 } : {}),
+    ...(swing ? { resolveActive: sw.resolveActive, downtrendEligible: sw.downtrendEligible, swing: { tag: 'pb', vkey: sw.skey, rankKey: 'pbRank', signals: new Map([[feb[0], [{ ticker: TK, name: 'P', market: 'KOSPI', indicators: { pbRank: 1, atr20Raw: 1000 } }]]]), eod: (p, t) => (t === feb[2] ? { exit: 'PB_BELOW_SMA20' } : {}), plan: vs.s2aPlan, universe: 1, closeExit: true } } : {}),
+    ...(etf ? { coreEtf: etf } : {}),
+  }
+  const S = swing ? sw : S0
+  return simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops }, settings: S.settings, strategies: S.strategies, startEquity: 1e7 })
+}
+const KODEX = (openOf, crash) => ({ code: '069500', series: etfSer(openOf, crash) })
+const etfTr = (r) => r.tradeList.filter((x) => x.etf === true)
+const rbOf = (r, d) => r.core.rebalances.find((x) => x.day === d)
+// ②-1 F(DN-3 규칙) — 1월 재조정: ETF 7주 · 코어 노출 = 바구니 + ETF · 바구니 노출은 바구니 단독과 같다
+const base = await run()
+const r1 = await run({ etf: KODEX(() => 79400) })
+const jan = r1.core.rebalances[0]
+assert.deepEqual(jan.etf, { residual: 560000, qty: 7, base: 0, open: 79400 }, '1월 재조정 ETF 계획 ' + JSON.stringify(jan))
+assert.ok(Math.abs(r1.coreEtf.basketExposure - base.exposure.core) < 1e-12, '바구니 노출이 바구니 단독과 다르다 ' + r1.coreEtf.basketExposure + ' vs ' + base.exposure.core)
+assert.ok(r1.exposure.core > base.exposure.core + 0.04 && Math.abs(r1.exposure.core - r1.coreEtf.basketExposure - r1.coreEtf.etfExposure) < 1e-12, '코어 노출에 ETF 가 안 들어갔다')
+assert.equal(r1.coreEtf.unusedAvgKRW, 4200, '잔여 미사용 = 56만 − 7×79,400')
+const tr1 = etfTr(r1)
+assert.deepEqual(tr1.map((x) => [x.ticker, x.bucket, x.key, x.day, x.why]), [['069500', 'core', 'core-monthly-factor', jan.day, 'END']], 'ETF 거래 기록 ' + JSON.stringify(tr1))
+assert.ok(!rbOf(r1, feb[0]), 'DN-3 규칙인데 하락장 날 재조정했다(ETF 가 재조정일 규칙을 바꿨다)')
+// ②-2 EF + 2월 ETF 시가 15만 → 3주로 줄이기(매도) — 같은 날 바구니 100005 매도·100006 매수(매도 먼저 · 불변식 6 이 순서를 잰다)
+const r2 = await run({ ef: true, etf: KODEX((d) => (d >= feb[0] ? 150000 : 79400)) })
+const f2 = rbOf(r2, feb[0])
+assert.ok(f2 && f2.sells >= 1 && f2.buys >= 1, 'EF 2월 재조정에 바구니 매도·매수가 없다(죽은 단언) ' + JSON.stringify(f2))
+assert.deepEqual([f2.etf.base, f2.etf.qty], [7, 3], 'ETF 다시 맞춤(7 → 3) ' + JSON.stringify(f2))
+assert.equal(r2.coreEtf.qtyLast, 3)
+assert.equal(r2.coreEtf.qtyMax, 7)
+// ②-3 ETF 시세 없는 날 = 생략 — 1월 재조정일 ETF 봉 없음 → 1월 ETF 0 · 2월(EF 재조정) 첫 매수 · missingDays 1
+const r3 = await run({ ef: true, etf: KODEX((d) => (d === jan.day ? null : 79400)) })
+assert.equal(rbOf(r3, jan.day).etf.qty, null, 'ETF 시세 없는 날에 수량을 냈다')
+assert.equal(r3.coreEtf.missingDays, 1)
+assert.deepEqual(etfTr(r3).map((x) => x.day), [feb[0]], 'ETF 첫 매수가 다음 재조정일이 아니다 ' + JSON.stringify(etfTr(r3).map((x) => x.day)))
+// ②-4 계좌 단계 일일 손실(EF · −5) — 코어 전부 −25% → ETF 도 DAILY_LOSS(코어 몫) · 그 뒤 3월 재조정에서 다시 산다
+const r4 = await run({ ef: true, crash: true, etf: KODEX(() => 79400, true) })
+const dl = r4.tradeList.filter((x) => x.why === 'DAILY_LOSS')
+assert.ok(dl.some((x) => x.etf === true && x.bucket === 'core' && x.exitDay === crashDay), 'ETF 가 계좌 단계 일일 손실 청산 대상이 아니다 ' + JSON.stringify(dl.map((x) => [x.ticker, x.exitDay])))
+assert.ok(r4.dailyLoss.trips.some((x) => x.scope === 'all'), '계좌 단계 트립이 없다(죽은 단언)')
+assert.ok(etfTr(r4).some((x) => x.day === mar1), '청산 뒤 다음 재조정에서 ETF 를 다시 맞추지 않았다')
+// ③ parity — ETF 시세가 한 봉도 없으면(=ETF 효과 0) F·EF·pb-b1c 출력이 미지정과 같다(coreEtf 키·재조정의 etf 칸 제외)
+const strip = (r) => JSON.stringify({ ...r, coreEtf: undefined, core: r.core && { ...r.core, rebalances: r.core.rebalances.map(({ etf, ...x }) => x) } })
+for (const o of [{}, { ef: true }, { swing: true }, { ef: true, swing: true }]) {
+  const a = await run(o)
+  const b = await run({ ...o, etf: KODEX(() => null) })
+  assert.equal(strip(b), strip(a), 'ETF 효과 0 인데 출력이 다르다 ' + JSON.stringify(o))
+  assert.ok(!('coreEtf' in a), '미지정 실행에 coreEtf 키가 생겼다 ' + JSON.stringify(o))
+  assert.ok(a.core.rebalances.length > 0 && a.core.rebalances.every((x) => !('etf' in x)), '미지정 실행 재조정에 etf 칸 ' + JSON.stringify(o))
+}
+console.log('EK2_SIM_OK')
+`
+  const ek2Child = (simUrl) => spawnSync(process.execPath, ['--input-type=module', '-e', EK2_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EK2_ROOT: pathToFileURL(REPO_ROOT_PATH).href, EK2_SIM: simUrl }, timeout: 120_000 })
+
+  check('G-EK2a ★★ 잔여→ETF 산식 값(56만 → 7주) · 코어 몫(바구니 노출 불변 · 코어 노출 = 바구니 + ETF) · 다시 맞춤(매도 먼저) · ETF 시세 없는 날 생략 · 계좌 단계 일일 손실 청산 · 미지정 parity(F·EF·pb-b1c — ETF 효과 0 = 미지정) · 역주입(대조군 먼저)', () => {
+    const ok = ek2Child(pathToFileURL(join(REPO_ROOT_PATH, ...EK2_SIM_REL)).href)
+    assert.equal(ok.status, 0, `G-EK2a 자식 실패:\n${ok.stderr.slice(-2000)}`)
+    const dir = mkdtempSync(join(tmpdir(), 'ek2-gate-'))
+    try {
+      const ctl = ek2Child(pathToFileURL(ek2Mutant(mkdtempSync(join(dir, 'c-')), EK2_SIM_REL, 'export function coreEtfQty(', 'export function coreEtfQty(')).href)
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
+      for (const [label, from, to] of [
+        ['① 잔여를 내림 잔여가 아니라 종목 예산 전체로', 'residual += coreTargetBudgetKRW(capKRW, weight) - q * refPrice', 'residual += coreTargetBudgetKRW(capKRW, weight)'],
+        ['② ETF 를 바구니 목록 밖 보유로(매수 보류 유발)', '&& !p.etf) // EK-2', ') // EK-2'],
+        ['③ ETF 시세 없는 날 마지막 봉으로 추측', 'const open = ei === undefined ? null : es.bars[ei].open', 'const open = ei === undefined ? es.bars.at(-1)?.open ?? null : es.bars[ei].open'],
+        ['④ ETF 줄이기 누락(코어 매도 미완 상태 매수)', 'if (etfItem && etfItem.qty < etfItem.base) {', 'if (false) {'],
+        ['⑤ ETF 를 단기 몫으로', "bucket: 'core', etf: true", "bucket: 'short', etf: true"],
+        ['⑥ 코어 노출 집계에서 ETF 제외', 'by[p.bucket] += p.qty * lastClose(p, di)', 'if (!p.etf) by[p.bucket] += p.qty * lastClose(p, di)'],
+      ]) {
+        const r = ek2Child(pathToFileURL(ek2Mutant(mkdtempSync(join(dir, 'm-')), EK2_SIM_REL, from, to)).href)
+        assert.notEqual(r.status, 0, `역주입 ${label} 을 못 잡았다`)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** 러너 CLI(원천 없는 빈 루트) — 옵션 거부는 원천 판정(NO_SOURCE)보다 앞이다. */
+  const ek2Cli = (extra, runner = join(REPO_ROOT_PATH, ...EK2_RUN_REL)) => {
+    const empty = mkdtempSync(join(tmpdir(), 'ek2-cli-'))
+    try {
+      const r = spawnSync(process.execPath, [runner, '--seed', '--single', '--equity', '100000000', ...extra], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', BACKTEST_DATA_DIR: empty, STOCK_ROOT: empty }, timeout: 120_000 })
+      return { status: r.status, marker: r.stdout.split('\n').filter((l) => l.startsWith('BT_')).at(-1) ?? '' }
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
+  }
+  /** 허용 조합 = 원천 판정까지(NO_SOURCE) · 허용 밖 = exit 2 BAD_CORE_ETF. 위반이면 던진다(역주입은 이 함수의 실패로 잰다). */
+  const ek2CliProps = (runner) => {
+    for (const extra of [['--core-etf', '069500'], ['--core-etf', '105190', '--core-mode', 'v2'], ['--core-etf', '102110', '--virtual-swing', 'pb-b1c'], ['--core-etf', '148020', '--core-mode', 'v2', '--virtual-swing', 'pb-b1c']]) {
+      const r = ek2Cli(extra, runner)
+      assert.match(r.marker, /^BT_FAILED NO_SOURCE /, `허용 조합이 원천 판정 전에 거부됐다(${extra.join(' ')}): ${r.marker}`)
+    }
+    for (const extra of [['--core-etf', '000000'], ['--core-etf', '122630'], ['--core-etf', '069500', '--core-mode', 'v1'], ['--core-etf', '069500', '--core-mode', 'v3'], ['--core-etf', '069500', '--core-rule', 'none'], ['--core-etf', '069500', '--regime-mode', 'kospi'], ['--core-etf', '069500', '--virtual-downtrend', 'd1'], ['--core-etf', '069500', '--virtual-swing', 's2a']]) {
+      const r = ek2Cli(extra, runner)
+      assert.equal(r.status, 2, `허용 밖 거부가 exit 2 가 아니다(${extra.join(' ')} → ${r.status})`)
+      assert.match(r.marker, /^BT_FAILED BAD_CORE_ETF /, `허용 밖 거부 사유가 BAD_CORE_ETF 가 아니다(${extra.join(' ')}): ${r.marker}`)
+    }
+  }
+  const EK2_GUI_CHILD = String.raw`
+const assert = require('node:assert/strict')
+const bt = require(process.env.EK2_BT)
+const map = { uptrend_strategy_keys: ['a'], sideways_strategy_keys: [], correction_strategy_keys: [], downtrend_strategy_keys: ['downtrend-second-pullback'] }
+const inp = (o) => ({ mapping: map, from: '2024-01-02', to: '2024-12-30', equity: 100000000, ...o })
+assert.deepEqual(bt.CORE_ETF_CHOICES.map((x) => x.code), JSON.parse(process.env.EK2_CODES), 'GUI ETF 선택지 ≠ 러너 허용 목록')
+assert.equal(bt.CORE_ETF_DEFAULT, '069500')
+for (const o of [{ coreEtf: '069500' }, { coreEtf: '148020', rules: 'ef' }, {}]) assert.equal(bt.validateRunInput(inp(o)), null, '허용 입력 거부 ' + JSON.stringify(o))
+for (const c of ['000000', '122630', 69500, '', null]) assert.match(bt.validateRunInput(inp({ coreEtf: c })) ?? '', /월간 보유 ETF/, '허용 밖 ETF 를 받았다 ' + JSON.stringify(c))
+`
+  const ek2Gui = (btPath, codes) => spawnSync(process.execPath, ['-e', EK2_GUI_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EK2_BT: btPath, EK2_CODES: JSON.stringify(codes) }, timeout: 60_000 })
+
+  await check('G-EK2b ★★ 러너 --core-etf — 허용 4종만 · v2·pb-b1c(둘 다도)와만 조합(그 밖 BAD_CORE_ETF) · 판독 1벌 값(허용 코드만·손상·0가·범위·분할 의심 거부) · GUI 선택지 = 러너 목록 · 배선 · 역주입(대조군 먼저)', async () => {
+    const run = await import(pathToFileURL(join(REPO_ROOT_PATH, ...EK2_RUN_REL)).href)
+    assert.deepEqual(run.CORE_ETF_CODES, ['069500', '102110', '148020', '105190'], '허용 목록이 스펙 §9-1 리터럴 4종이 아니다')
+    ek2CliProps()
+    // 판독 값 — 허용 코드 행만 · 손상 파일·0 시가는 그날 없음 · 범위 밖 제외 · 같은 폴더 다른 접두사 무시 · 분할 의심(31% 초과)·허용 밖 코드는 던진다
+    const d = mkdtempSync(join(tmpdir(), 'ek2-etf-'))
+    try {
+      const row = (cd, o, c) => [cd, 'X', o, o, o, c, 10, 100, c, 1, '코스피 200', 1]
+      writeFileSync(join(d, 'ETF-20240102.json'), JSON.stringify([row('069500', 79000, 79400), row('102110', 1, 1)]))
+      writeFileSync(join(d, 'ETF-20240103.json'), '{깨진')
+      writeFileSync(join(d, 'ETF-20240104.json'), JSON.stringify([row('069500', 0, 79400)]))
+      writeFileSync(join(d, 'ETF-20240105.json'), JSON.stringify([row('102110', 79000, 79000)]))
+      writeFileSync(join(d, 'ETF-20240108.json'), JSON.stringify([row('069500', 80000, 80100)]))
+      writeFileSync(join(d, 'ETF-20240301.json'), JSON.stringify([row('069500', 81000, 81000)]))
+      writeFileSync(join(d, 'KOSPI-20240110.json'), JSON.stringify([row('069500', 1, 1)]))
+      const s = run.loadEtfSeries('069500', '20240101', '20240131', d)
+      assert.deepEqual(s.bars.map((b) => [b.date, b.open, b.close]), [['20240102', 79000, 79400], ['20240108', 80000, 80100]], `ETF 판독 값 ${JSON.stringify(s.bars)}`)
+      assert.equal(s.at.get('20240108'), 1)
+      assert.throws(() => run.loadEtfSeries('000000', '20240101', null, d), /허용 밖 ETF/)
+      assert.equal(run.loadEtfSeries('069500', '20240101', null, join(d, '없음')).bars.length, 0, '폴더 없음이 빈 시계열이 아니다')
+      writeFileSync(join(d, 'ETF-20240109.json'), JSON.stringify([row('069500', 80000, 40000)]))
+      assert.throws(() => run.loadEtfSeries('069500', '20240101', null, d), /분할·병합 의심/)
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+    // 러너 배선 — 평가 구간에 ETF 봉 0 = NO_ETF_SOURCE(조용히 현행 결과 금지) · ops 에 싣기 · run_id 해시 입력
+    const src = ek2Read(...EK2_RUN_REL)
+    assert.ok(src.includes("if (!series.bars.some((b) => b.date >= F && b.date <= T)) fail('NO_ETF_SOURCE'"), 'ETF 원천 부재를 거부하지 않는다')
+    assert.ok(src.includes('const r = await runOne(S, etfOps ? { ...f0, coreEtf: etfOps } : f0, {'), 'ETF 가 시뮬레이터 ops 에 실리지 않는다')
+    assert.ok(src.includes('...(coreEtf !== null ? [`core-etf=${coreEtf}`] : [])'), 'run_id 해시 입력에 ETF 가 없다')
+    assert.equal(ek2Strip(src).split('loadEtfSeries(').length - 1, 2, 'ETF 판독 호출이 정의 + duMain 1곳이 아니다')
+    // GUI — 컴파일본 값 + 소스 배선(기존 패치·EI 경로와 함께)
+    const btJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtest.js')
+    assert.ok(existsSync(btJs), 'gui/dist/main/backtest.js 없음 — build:main 먼저')
+    const g0 = ek2Gui(btJs, run.CORE_ETF_CODES)
+    assert.equal(g0.status, 0, `GUI 자식 실패:\n${g0.stderr.slice(-2000)}`)
+    const bt = ek2Read('gui', 'main', 'backtest.ts')
+    const rb = bt.slice(bt.indexOf('async function runBacktest('), bt.indexOf('\n}\n', bt.indexOf('async function runBacktest(')))
+    assert.ok(rb.includes("  if (coreEtf !== undefined) args.push('--core-etf', coreEtf)\n") && rb.includes('  args.push(...ei.extra)\n') && rb.includes('  const patch = patchFor(ei.mapping, ops.opsMapping, cap.patch)\n'), 'runBacktest 가 --core-etf 를 기존 패치·EI 경로와 함께 붙이지 않는다')
+    const view = ek2Read('gui', 'renderer', 'src', 'components', 'BacktestView.tsx')
+    assert.ok(view.includes('...(etfPick ? { coreEtf: etfPick } : {})') && view.includes('<CompareTable title={`월간 보유 내역 (바구니 + ETF ${etfCode0})`} rows={etfRows} />'), '탭이 ETF 를 보내지 않거나 결과 상세에 코어 내역이 없다')
+    // 역주입 — 러너(대조군 먼저 · 변조 사본은 <임시>/scripts/analysis/) · GUI 컴파일본(같은 폴더 사본)
+    const dir = mkdtempSync(join(tmpdir(), 'ek2-run-'))
+    try {
+      const rmut = (n, from, to) => {
+        const dd = join(dir, n, 'scripts', 'analysis')
+        mkdirSync(dd, { recursive: true })
+        return ek2Mutant(dd, EK2_RUN_REL, from, to)
+      }
+      ek2CliProps(rmut('c', 'export const CORE_ETF_CODES = ', 'export const CORE_ETF_CODES = '))
+      assert.throws(() => ek2CliProps(rmut('m1', "export const CORE_ETF_CODES = ['069500', '102110', '148020', '105190']", "export const CORE_ETF_CODES = ['069500', '102110', '148020', '105190', '000000']")), /허용 밖/, '역주입 ⑦(허용 목록 확장)을 못 잡았다')
+      assert.throws(() => ek2CliProps(rmut('m2', "(coreMode !== null && coreMode !== 'v2')", 'false')), /허용 밖/, '역주입 ⑧(v1·v3 조합 허용)을 못 잡았다')
+      const js = readFileSync(btJs, 'utf8')
+      for (const [label, from, to] of [['대조군', 'exports.CORE_ETF_DEFAULT = ', 'exports.CORE_ETF_DEFAULT = '], ['⑨ GUI ETF 검증 제거', 'if (ce !== undefined && !exports.CORE_ETF_CHOICES.some((x) => x.code === ce))', 'if (false)']]) {
+        assert.ok(js.includes(from), `역주입 지점을 못 찾았다(죽은 역주입): ${from}`)
+        const f = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', `.gate-ek2-${process.pid}.js`)
+        writeFileSync(f, js.replace(from, to))
+        try {
+          const st = ek2Gui(f, run.CORE_ETF_CODES).status
+          if (label === '대조군') assert.equal(st, 0, 'GUI 역주입 대조군이 죽었다')
+          else assert.notEqual(st, 0, `역주입 ${label} 을 못 잡았다`)
+        } finally {
+          rmSync(f, { force: true })
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-EK2c ★★ 분리 — 주식 판독(loadPeriod)은 raw-etf 를 안 읽는다 · 시뮬레이터는 ETF 원천을 모른다(ops 로만) · ETF 판독은 --core-etf 분기 안 · 미지정 실행 경로 무접촉', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ek2-sep-'))
+    try {
+      const raw = join(root, 'raw')
+      mkdirSync(raw)
+      mkdirSync(join(root, 'raw-etf'))
+      const r8 = (cd) => [cd, 'X', 100, 100, 100, 100, 1, 1]
+      for (const dd of ['20240102', '20240103']) {
+        writeFileSync(join(raw, `KOSPI-${dd}.json`), JSON.stringify([r8('005930')]))
+        writeFileSync(join(raw, `KOSDAQ-${dd}.json`), JSON.stringify([r8('035720')]))
+        for (const s of ['IDX_KOSPI', 'IDX_KOSDAQ']) writeFileSync(join(raw, `${s}-${dd}.json`), '{"close":1}')
+        writeFileSync(join(root, 'raw-etf', `ETF-${dd}.json`), JSON.stringify([['069500', 'KODEX 200', 1, 1, 1, 1, 1, 1, 1, 1, '코스피 200', 1]]))
+        writeFileSync(join(root, 'raw-etf', `KOSPI-${dd}.json`), JSON.stringify([r8('069500')]))
+      }
+      const { loadPeriod } = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'l-backtest-run.mjs')).href)
+      const p = loadPeriod({ rawDir: raw, loadFrom: '20240101', to: null })
+      assert.deepEqual([...p.series.keys()].sort(), ['005930', '035720'], `주식 판독에 ETF 가 섞였다: ${[...p.series.keys()]}`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // 리뷰 권고(2026-11-23) — 위 픽스처는 ETF 를 형제 폴더에만 두어 구조상 초록이다 → 소스로도 잰다: 주식 판독 2곳(loadPeriod·loadExtDays)이 ETF 폴더·판독을 참조하지 않는다.
+    const lpSrc = ek2Strip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'l-backtest-run.mjs'), 'utf8'))
+    const runSrc = ek2Strip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'ds-account-run.mjs'), 'utf8'))
+    const bodyOf = (src, head) => { const a = src.indexOf(head); assert.ok(a >= 0, `함수 머리 없음: ${head}`); const b = src.indexOf('\n}\n', a); return src.slice(a, b < 0 ? undefined : b) }
+    for (const [name, body] of [['loadPeriod', bodyOf(lpSrc, 'export function loadPeriod(')], ['loadExtDays', bodyOf(runSrc, 'function loadExtDays(')]]) {
+      assert.ok(!/BT_ETF|raw-etf|loadEtfSeries|etfDir/.test(body), `${name} 가 ETF 원천을 참조한다`)
+    }
+    const sim = ek2Strip(ek2Read(...EK2_SIM_REL))
+    assert.ok(!/BT_ETF|raw-etf|loadEtfSeries/.test(sim), '시뮬레이터가 ETF 원천을 직접 읽는다')
+    const run = ek2Strip(ek2Read(...EK2_RUN_REL))
+    const du = run.slice(run.indexOf('async function duMain('), run.indexOf('\nconst compactOf'))
+    assert.ok(du.includes('  if (coreEtf !== null) {\n    const series = loadEtfSeries(coreEtf, L, T)\n'), 'ETF 판독이 --core-etf 분기 안이 아니다')
+    assert.ok(!run.replace(du, '').includes("'core-etf'"), "'core-etf' 를 duMain 밖에서 읽는다 — 인자 없는 실행·parity 가 바뀔 수 있다")
   })
 }
 

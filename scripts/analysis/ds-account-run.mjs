@@ -20,6 +20,8 @@
  *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
  *     ... --single ... [--core-rule none|a1|b3|a1b3]   # 후보 DZ — 월간 보유 규칙 변형(--single 전용 · --virtual-*·--regime-mode≠default 와 함께 못 쓴다 ·
  *         스펙 docs/archive/WORK-2026-11-16-core-holding-rules-spec.md) — none = 현행 + 지표(experiment.core) · 미지정이면 출력·run_id·codeHash 불변
+ *     ... --single ... [--core-etf 069500|102110|148020|105190]   # 후보 EK-2 — 월간 보유 = 바구니 + 지수 ETF(내림 잔여 · raw-etf/ 원천) · --core-mode v2·--virtual-swing pb-b1c 와만 함께
+ *         (스펙 docs/WORK-2026-11-19-small-account-plan.md §9) — 요약 experiment.coreEtf·coreEtfStats · 미지정이면 출력·run_id·codeHash 불변
  *
  * 시뮬레이터는 `dn-account-sim.mjs::simulate` 1벌(`mode.ops`) — 이 파일은 원천·국면·스냅샷·L1 판정·설정·변형·parity·출력만 맡는다.
  * 원천: 단기 = raw/(loadPeriod) · 가격 봉 = 같은 raw 시계열 객체(코어·L1 도 — raw-ext 와 o/h/l/c/v 동치를 M-7 표본으로 단언) ·
@@ -96,6 +98,31 @@ const readJ = (p) => {
   } catch {
     return null
   }
+}
+
+/** 후보 EK-2 — 월간 보유 ETF 허용 목록(KOSPI200 1배 일반형 · 종목코드 리터럴 1벌 · ⛔ 이름 패턴 금지 · 스펙 §6). */
+export const CORE_ETF_CODES = ['069500', '102110', '148020', '105190']
+/**
+ * 후보 EK-2 — raw-etf/ 전용 판독 1벌(EK-1 12칸 행 [코드,이름,시,고,저,종,거래량,…]). ⛔ 주식 판독(loadPeriod·loadExtDays)에 섞지 마라(G-EK1c).
+ * 허용 코드 1종만 → 주식 시계열과 같은 모양 { market, at, bars }. 시가·종가가 유한 양수인 날만(손상·부재 = 그날 시세 없음 · 추측 0).
+ * 연속 두 봉의 종가 변동 > 31% 는 1배 지수 ETF 에서 분할·병합뿐이라(보정 원천 없음) 던진다 — 조용히 손익으로 넣지 않는다.
+ */
+export function loadEtfSeries(code, loadFrom, loadTo = null, dir = BT_ETF) {
+  if (!CORE_ETF_CODES.includes(code)) throw new Error(`허용 밖 ETF 코드 ${code} (허용 ${CORE_ETF_CODES.join('·')})`)
+  const s = { market: 'KOSPI', at: new Map(), bars: [] }
+  if (!existsSync(dir)) return s
+  for (const f of readdirSync(dir).filter((x) => /^ETF-\d{8}\.json$/.test(x)).sort()) {
+    const d = f.slice(4, 12)
+    if (d < loadFrom || (loadTo && d > loadTo)) continue
+    const rows = readJ(join(dir, f))
+    const r = Array.isArray(rows) ? rows.find((x) => Array.isArray(x) && x[0] === code) : null
+    if (!r || !(fin(r[2]) && r[2] > 0 && fin(r[5]) && r[5] > 0)) continue
+    const prev = s.bars.at(-1)
+    if (prev && Math.abs(r[5] / prev.close - 1) > 0.31) throw new Error(`ETF ${code} ${prev.date}→${d} 종가 ${prev.close}→${r[5]} — 분할·병합 의심(보정 원천 없음)`)
+    s.at.set(d, s.bars.length)
+    s.bars.push({ date: d, open: r[2], high: r[3], low: r[4], close: r[5], volume: r[6] })
+  }
+  return s
 }
 
 // ── 원천 ─────────────────────────────────────────────────────────────────────
@@ -678,6 +705,11 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
     }
     // 후보 EC — --regime-mode bear-* 실행만. 연도·국면 키와 일수만(티커·날짜 0)
     if (experiment.ec !== undefined) out.experiment.ec = nums(experiment.ec, 2)
+    // 후보 EK-2 — --core-etf 실행만. 허용 코드(공개 상품 코드 · 원천 행 아님)와 코어 내역 수치만
+    if (experiment.coreEtf !== undefined) {
+      const ce = (x) => (x && typeof x === 'object' ? { basketExposure: num(x.basketExposure), etfExposure: num(x.etfExposure), qtyLast: num(x.qtyLast), qtyMax: num(x.qtyMax), rebalances: num(x.rebalances), residualAvgKRW: num(x.residualAvgKRW), unusedAvgKRW: num(x.unusedAvgKRW), missingDays: num(x.missingDays), cashSkipped: num(x.cashSkipped) } : null)
+      Object.assign(out.experiment, { coreEtf: CORE_ETF_CODES.includes(experiment.coreEtf) ? experiment.coreEtf : null, coreEtfStats: { 보수: ce(experiment.coreEtfStats?.보수), 낙관: ce(experiment.coreEtfStats?.낙관) } })
+    }
   }
   return out
 }
@@ -737,6 +769,10 @@ async function duMain() {
     ? ALL_FEATURES
     : { ...ALL_FEATURES, coreMetrics: true, coreReentryAfterTrip: coreRule === 'a1' || coreRule === 'a1b3', splitDailyLoss: coreRule === 'b3' || coreRule === 'a1b3', envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }
   // 후보 EB 규칙 1~3 — V1 국면 무관 · V2 + 손실 한도 분리(DZ ⓑ3 그대로) · V3 + 변동성 배율. --core-rule 과 배타라 features 와 겹치지 않는다.
+  // 후보 EK-2 — --single 전용 · 허용 4종 · 함께 쓸 수 있는 것 = --core-mode v2 · --virtual-swing pb-b1c(둘 다도) · 그 밖 실험과는 거부(미검증 조합)
+  const coreEtf = flag('core-etf') ? opt('core-etf') : null
+  if (coreEtf !== null && !CORE_ETF_CODES.includes(coreEtf)) fail('BAD_CORE_ETF', `--core-etf 는 ${CORE_ETF_CODES.join('·')} 만(받은 값 ${coreEtf})`)
+  if (coreEtf !== null && (coreRule !== null || virtualDowntrend !== null || (virtualSwing !== null && virtualSwing !== 'pb-b1c') || (coreMode !== null && coreMode !== 'v2') || regimeMode !== 'default')) fail('BAD_CORE_ETF', '--core-etf 는 --core-mode v2·--virtual-swing pb-b1c 와만 함께 쓴다(--core-rule·--virtual-downtrend·그 밖 --virtual-swing·--core-mode v1·v3·--regime-mode≠default 거부)')
   const coreModeFeatures = coreMode === null ? null : { ...ALL_FEATURES, coreMetrics: true, coreRegimeFree: true, ...(coreMode === 'v1' ? {} : { splitDailyLoss: true, envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }), ...(coreMode === 'v3' ? { coreVolScale: true } : {}) }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
@@ -790,15 +826,27 @@ async function duMain() {
     if (!sectors) fail('NO_SECTOR_MASTER', masterZipPath())
     judgments = l1Judgments(B.data.tradingDays, B.extDays, F, T, sectors)
   }
+  // 후보 EK-2 — ETF 시계열(raw-etf/ · 평가 구간에 1봉도 없으면 원천 부재로 멈춘다 — 조용히 현행 결과를 내지 않는다)
+  let etfOps = null
+  if (coreEtf !== null) {
+    const series = loadEtfSeries(coreEtf, L, T)
+    if (!series.bars.some((b) => b.date >= F && b.date <= T)) fail('NO_ETF_SOURCE', `ETF ${coreEtf} 일봉이 ${from}~${to} 에 없다(raw-etf/ · 탭 [KRX에서 받기])`)
+    etfOps = { code: coreEtf, series }
+  }
   const l1Judge = judgments ? { judgments: judgments.byF.size, judgeFailed: [...judgments.byF.values()].filter((j) => !j.ok).length, leadOnWeeks: [...judgments.byF.values()].filter((j) => j.ok && j.leadOn === true).length } : null
   const runs = {}
   for (const day0Close of [false, true]) {
-    const r = await runOne(S, coreModeFeatures ?? features, { day0Close, startEquity, loadFrom: L, loadTo: T, from: F, to: T, judgments, regimeMode })
+    const f0 = coreModeFeatures ?? features
+    const r = await runOne(S, etfOps ? { ...f0, coreEtf: etfOps } : f0, { day0Close, startEquity, loadFrom: L, loadTo: T, from: F, to: T, judgments, regimeMode })
     runs[day0Close ? '낙관' : '보수'] = r
     line(day0Close ? '낙관' : '보수', r)
     if (coreRule !== null || coreMode !== null) {
       const c = r.coreMetrics
       console.log(`  [${coreMode !== null ? `EB ${coreMode}` : `DZ ${coreRule}`}] 코어 노출 ${c.avgExposurePct.toFixed(2)}% · 코어 청산 트립 ${c.coreLiquidatingTrips}일 · 공백 ${c.reentryGaps.length}건(최대 ${c.reentryGaps.length ? Math.max(...c.reentryGaps) : '-'}) · 미종결 ${c.reentryOpenDays ?? '-'} · 1주 미만 ${c.belowOneShare}`)
+    }
+    if (etfOps) {
+      const e = r.coreEtf
+      console.log(`  [EK-2 ${coreEtf}] 바구니 노출 ${pc(e.basketExposure)} · ETF 노출 ${pc(e.etfExposure)} · ETF 수량 마지막 ${e.qtyLast}(최대 ${e.qtyMax}) · 잔여 평균 ${Math.round(e.residualAvgKRW ?? 0)}원 · 미사용 평균 ${Math.round(e.unusedAvgKRW ?? 0)}원 · ETF 시세 없는 재조정 ${e.missingDays} · 현금 부족 ${e.cashSkipped}`)
     }
   }
   // 후보 EC 규칙 6 — 연도별 국면 일수(변형 vs 기준) · 내려간 날(기준 하락장 → 변형 조정장). 기준 국면은 가벼운 1패스로 다시 잰다(원천 재적재 0).
@@ -814,7 +862,7 @@ async function duMain() {
   ]
   const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + hashFiles.map((f) => readFileSync(join(HERE, f), 'utf8')).join('')).slice(0, 12)
   const now = new Date()
-  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
   // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
@@ -831,7 +879,7 @@ async function duMain() {
     if (!st) die(`${virtualSwing} 신호 통계를 찾지 못했다(메모 키 ${virtualSwing}|${L}|${T}|${F}|${T}) — runOne 의 메모 키와 어긋났다`)
     return st
   }
-  const experiment = experimental || virtualSwing || coreRule !== null || coreMode !== null
+  const experiment = experimental || virtualSwing || coreRule !== null || coreMode !== null || coreEtf !== null
     ? {
         regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
         ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
@@ -841,6 +889,7 @@ async function duMain() {
         ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
         ...(coreMode !== null ? { coreMode, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics }, volScale: runs.보수.volScale ?? null } : {}),
         ...(ec ? { ec } : {}),
+        ...(coreEtf !== null ? { coreEtf, coreEtfStats: { 보수: runs.보수.coreEtf, 낙관: runs.낙관.coreEtf } } : {}),
       }
     : null
   const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs, runtime, experiment })
