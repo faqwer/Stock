@@ -22,6 +22,8 @@
  *         스펙 docs/archive/WORK-2026-11-16-core-holding-rules-spec.md) — none = 현행 + 지표(experiment.core) · 미지정이면 출력·run_id·codeHash 불변
  *     ... --single ... [--core-etf 069500|102110|148020|105190]   # 후보 EK-2 — 월간 보유 = 바구니 + 지수 ETF(내림 잔여 · raw-etf/ 원천) · --core-mode v2·--virtual-swing pb-b1c 와만 함께
  *         (스펙 docs/WORK-2026-11-19-small-account-plan.md §9) — 요약 experiment.coreEtf·coreEtfStats · 미지정이면 출력·run_id·codeHash 불변
+ *     ... --single ... [--core-reentry nondown|next]   # 후보 EK-3 — 계좌 단계 트립(코어 청산) 뒤 코어 재편입 1회(DZ ⓐ1 경로 재사용) · --core-mode v2 필수(--core-etf·--virtual-swing pb-b1c 와 함께 가능)
+ *         nondown = 다음 거래일부터 첫 비-하락장 날(VA) · next = 다음 거래일 국면 무관(VB) · (스펙 같은 문서 §11) — 요약 experiment.coreReentry·coreReentryStats · 미지정이면 출력 불변
  *
  * 시뮬레이터는 `dn-account-sim.mjs::simulate` 1벌(`mode.ops`) — 이 파일은 원천·국면·스냅샷·L1 판정·설정·변형·parity·출력만 맡는다.
  * 원천: 단기 = raw/(loadPeriod) · 가격 봉 = 같은 raw 시계열 객체(코어·L1 도 — raw-ext 와 o/h/l/c/v 동치를 M-7 표본으로 단언) ·
@@ -102,6 +104,7 @@ const readJ = (p) => {
 
 /** 후보 EK-2 — 월간 보유 ETF 허용 목록(KOSPI200 1배 일반형 · 종목코드 리터럴 1벌 · ⛔ 이름 패턴 금지 · 스펙 §6). */
 export const CORE_ETF_CODES = ['069500', '102110', '148020', '105190']
+export const CORE_REENTRY_MODES = ['nondown', 'next'] // 후보 EK-3 — VA·VB(스펙 §11)
 /**
  * 후보 EK-2 — raw-etf/ 전용 판독 1벌(EK-1 12칸 행 [코드,이름,시,고,저,종,거래량,…]). ⛔ 주식 판독(loadPeriod·loadExtDays)에 섞지 마라(G-EK1c).
  * 허용 코드 1종만 → 주식 시계열과 같은 모양 { market, at, bars }. 시가·종가가 유한 양수인 날만(손상·부재 = 그날 시세 없음 · 추측 0).
@@ -710,6 +713,12 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
       const ce = (x) => (x && typeof x === 'object' ? { basketExposure: num(x.basketExposure), etfExposure: num(x.etfExposure), qtyLast: num(x.qtyLast), qtyMax: num(x.qtyMax), rebalances: num(x.rebalances), residualAvgKRW: num(x.residualAvgKRW), unusedAvgKRW: num(x.unusedAvgKRW), missingDays: num(x.missingDays), cashSkipped: num(x.cashSkipped) } : null)
       Object.assign(out.experiment, { coreEtf: CORE_ETF_CODES.includes(experiment.coreEtf) ? experiment.coreEtf : null, coreEtfStats: { 보수: ce(experiment.coreEtfStats?.보수), 낙관: ce(experiment.coreEtfStats?.낙관) } })
     }
+    // 후보 EK-3 — --core-reentry 실행만. 횟수 + 트립일 → 재편입일(ISO · 계좌 단계 트립 날짜는 dailyLoss.trips 에도 이미 나간다) + 거래일 수
+    if (experiment.coreReentry !== undefined) {
+      const d8 = (d) => (typeof d === 'string' && /^\d{8}$/.test(d) ? isoOf(d) : null)
+      const cr = (x) => (x && typeof x === 'object' ? { count: num(x.count), events: (Array.isArray(x.events) ? x.events : []).map((e) => ({ tripDay: d8(e?.tripDay), reentryDay: d8(e?.day), gapDays: Number.isInteger(e?.gap) ? e.gap : null })) } : null)
+      Object.assign(out.experiment, { coreReentry: CORE_REENTRY_MODES.includes(experiment.coreReentry) ? experiment.coreReentry : null, coreReentryStats: { 보수: cr(experiment.coreReentryStats?.보수), 낙관: cr(experiment.coreReentryStats?.낙관) } })
+    }
   }
   return out
 }
@@ -773,7 +782,11 @@ async function duMain() {
   const coreEtf = flag('core-etf') ? opt('core-etf') : null
   if (coreEtf !== null && !CORE_ETF_CODES.includes(coreEtf)) fail('BAD_CORE_ETF', `--core-etf 는 ${CORE_ETF_CODES.join('·')} 만(받은 값 ${coreEtf})`)
   if (coreEtf !== null && (coreRule !== null || virtualDowntrend !== null || (virtualSwing !== null && virtualSwing !== 'pb-b1c') || (coreMode !== null && coreMode !== 'v2') || regimeMode !== 'default')) fail('BAD_CORE_ETF', '--core-etf 는 --core-mode v2·--virtual-swing pb-b1c 와만 함께 쓴다(--core-rule·--virtual-downtrend·그 밖 --virtual-swing·--core-mode v1·v3·--regime-mode≠default 거부)')
-  const coreModeFeatures = coreMode === null ? null : { ...ALL_FEATURES, coreMetrics: true, coreRegimeFree: true, ...(coreMode === 'v1' ? {} : { splitDailyLoss: true, envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }), ...(coreMode === 'v3' ? { coreVolScale: true } : {}) }
+  // 후보 EK-3 — --core-mode v2 전용(EF 국면 무관 + 손실 한도 분리 = 계좌 단계 트립이 코어를 파는 유일한 경로) · 조합 판정은 위 --core-mode 검사가 이미 소유(--core-rule·--virtual-* 거부)
+  const coreReentry = flag('core-reentry') ? opt('core-reentry') : null
+  if (coreReentry !== null && !CORE_REENTRY_MODES.includes(coreReentry)) fail('BAD_CORE_REENTRY', `--core-reentry 는 ${CORE_REENTRY_MODES.join('·')} 만(받은 값 ${coreReentry})`)
+  if (coreReentry !== null && coreMode !== 'v2') fail('BAD_CORE_REENTRY', `--core-reentry 는 --core-mode v2 와만 쓴다(받은 --core-mode ${coreMode ?? '없음'} · --core-rule ${coreRule ?? '없음'})`)
+  const coreModeFeatures = coreMode === null ? null : { ...ALL_FEATURES, coreMetrics: true, coreRegimeFree: true, ...(coreMode === 'v1' ? {} : { splitDailyLoss: true, envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }), ...(coreMode === 'v3' ? { coreVolScale: true } : {}), ...(coreReentry !== null ? { coreReentryAfterTrip: true, coreReentry } : {}) }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
   if (!isStartEquity(startEquity)) fail('BAD_EQUITY', `시작 자금은 정수 원 · 10,000원 배수 · 100,000~10,000,000,000 (받은 값 ${opt('equity')})`)
@@ -844,6 +857,10 @@ async function duMain() {
       const c = r.coreMetrics
       console.log(`  [${coreMode !== null ? `EB ${coreMode}` : `DZ ${coreRule}`}] 코어 노출 ${c.avgExposurePct.toFixed(2)}% · 코어 청산 트립 ${c.coreLiquidatingTrips}일 · 공백 ${c.reentryGaps.length}건(최대 ${c.reentryGaps.length ? Math.max(...c.reentryGaps) : '-'}) · 미종결 ${c.reentryOpenDays ?? '-'} · 1주 미만 ${c.belowOneShare}`)
     }
+    if (coreReentry !== null) {
+      const c = r.coreReentry
+      console.log(`  [EK-3 ${coreReentry}] 재편입 ${c.count}회 · ${c.events.map((x) => `${x.tripDay}→${x.day}(${x.gap}일)`).join(' ') || '-'}`)
+    }
     if (etfOps) {
       const e = r.coreEtf
       console.log(`  [EK-2 ${coreEtf}] 바구니 노출 ${pc(e.basketExposure)} · ETF 노출 ${pc(e.etfExposure)} · ETF 수량 마지막 ${e.qtyLast}(최대 ${e.qtyMax}) · 잔여 평균 ${Math.round(e.residualAvgKRW ?? 0)}원 · 미사용 평균 ${Math.round(e.unusedAvgKRW ?? 0)}원 · ETF 시세 없는 재조정 ${e.missingDays} · 현금 부족 ${e.cashSkipped}`)
@@ -862,7 +879,7 @@ async function duMain() {
   ]
   const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + hashFiles.map((f) => readFileSync(join(HERE, f), 'utf8')).join('')).slice(0, 12)
   const now = new Date()
-  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
   // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
@@ -890,6 +907,7 @@ async function duMain() {
         ...(coreMode !== null ? { coreMode, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics }, volScale: runs.보수.volScale ?? null } : {}),
         ...(ec ? { ec } : {}),
         ...(coreEtf !== null ? { coreEtf, coreEtfStats: { 보수: runs.보수.coreEtf, 낙관: runs.낙관.coreEtf } } : {}),
+        ...(coreReentry !== null ? { coreReentry, coreReentryStats: { 보수: runs.보수.coreReentry, 낙관: runs.낙관.coreReentry } } : {}),
       }
     : null
   const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs, runtime, experiment })

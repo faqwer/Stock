@@ -37107,7 +37107,7 @@ assert.equal((JSON.stringify(sx).match(/"[0-9]{6}"/g) ?? []).length, 0, 'experim
       }
       const ctl = dzChild({ DZ_SIM: dvMutant(sub('ctl'), DZ_SIM_REL, 'coreReentryDue', 'coreReentryDue'), DZ_RUN: dvMutant(sub('ctlr'), DW_RUN_REL, 'ALL_FEATURES', 'ALL_FEATURES') })
       assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다 — 역주입 판정이 무의미하다:\n${ctl.stderr.slice(-1500)}`)
-      const g1 = dvMutant(sub('m1'), DZ_SIM_REL, "  return pending !== null && t > pending && regime !== 'DOWNTREND'\n", '  return pending !== null && t > pending\n')
+      const g1 = dvMutant(sub('m1'), DZ_SIM_REL, "  return pending !== null && t > pending && (anyRegime || regime !== 'DOWNTREND')\n", '  return pending !== null && t > pending\n')
       assert.notEqual(dzChild({ DZ_SIM: g1, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ①(하락장 재편입)을 못 잡았다')
       const g2 = dvMutant(sub('m2'), DZ_SIM_REL, "      liquidate(t, di, stage, (p) => p.bucket !== 'core')\n", '      liquidate(t, di, stage, () => true)\n')
       assert.notEqual(dzChild({ DZ_SIM: g2, DZ_RUN: dvUrl(...DW_RUN_REL) }).status, 0, '역주입 ②(ⓘ 트립에 코어 청산)을 못 잡았다')
@@ -39319,6 +39319,199 @@ for (const c of ['000000', '122630', 69500, '', null]) assert.match(bt.validateR
     const du = run.slice(run.indexOf('async function duMain('), run.indexOf('\nconst compactOf'))
     assert.ok(du.includes('  if (coreEtf !== null) {\n    const series = loadEtfSeries(coreEtf, L, T)\n'), 'ETF 판독이 --core-etf 분기 안이 아니다')
     assert.ok(!run.replace(du, '').includes("'core-etf'"), "'core-etf' 를 duMain 밖에서 읽는다 — 인자 없는 실행·parity 가 바뀔 수 있다")
+  })
+}
+
+console.log('\n후보 EK-3 — 계좌 단계 트립 뒤 코어 재편입 VA·VB (G-EK3a~G-EK3b)')
+{
+  const ek3Read = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const EK3_SIM_REL = ['scripts', 'analysis', 'dn-account-sim.mjs']
+  const EK3_RUN_REL = ['scripts', 'analysis', 'ds-account-run.mjs']
+  /** 분석 모듈 변조 사본(상대 import 절대화 · 역주입 전용 · 대조군은 무변조 사본) → 파일 경로. */
+  const ek3Mutant = (dir, rel, from, to) => {
+    const src = ek3Read(...rel)
+    assert.ok(src.includes(from), `역주입 지점을 못 찾았다(죽은 역주입): ${from}`)
+    const here = join(REPO_ROOT_PATH, ...rel.slice(0, -1))
+    const f = join(dir, rel.at(-1))
+    writeFileSync(f, src.replace(from, to).replace(/from '(\.\.?\/[^']+)'/g, (_, q) => `from '${pathToFileURL(join(here, q)).href}'`))
+    return f
+  }
+  // 자식이 스스로 단언한다 — 판정은 exit code 만(Z-1)
+  const EK3_CHILD = String.raw`
+import assert from 'node:assert/strict'
+const R = process.env.EK3_ROOT
+const { SETTINGS, STRATEGIES } = await import(R + '/scripts/seed-strategies.mjs')
+const vs = await import(R + '/scripts/analysis/virtual-swing.mjs')
+const { simulate, coreReentryDue } = await import(process.env.EK3_SIM)
+// ① 술어 값 — VA = DZ ⓐ1 그대로 · VB = 하락장 제외만 빠진다(트립 당일·대기 없음은 둘 다 거짓)
+for (const any of [false, true]) {
+  assert.equal(coreReentryDue(null, '20240116', 'UPTREND', any), false, '대기 없음 ' + any)
+  assert.equal(coreReentryDue('20240115', '20240115', 'UPTREND', any), false, '트립 당일 재편입 ' + any)
+  assert.equal(coreReentryDue('20240115', '20240116', 'SIDEWAYS', any), true)
+}
+assert.equal(coreReentryDue('20240115', '20240116', 'DOWNTREND'), false, 'VA 하락장 재편입')
+assert.equal(coreReentryDue('20240115', '20240116', 'DOWNTREND', true), true, 'VB 하락장 대기')
+// ② 시뮬레이터 — 45거래일 · 2월 재조정 뒤 days[30] 코어·ETF −25%(계좌 단계 트립) · days[31] 하락장 · 그 밖 상승장
+const days = []
+for (let k = 0; days.length < 45; k++) {
+  const dt = new Date(Date.UTC(2024, 0, 2) + k * 86400000)
+  if (dt.getUTCDay() % 6 !== 0) days.push(dt.toISOString().slice(0, 10).replaceAll('-', ''))
+}
+const crashDay = days[30]
+const at = new Map(days.map((d, i) => [d, i]))
+const ordinal = new Map()
+days.forEach((d, i) => ordinal.set(d, i && d.slice(0, 6) === days[i - 1].slice(0, 6) ? ordinal.get(days[i - 1]) + 1 : 1))
+const CORE = ['100001', '100002', '100003', '100004', '100005']
+const PX = [170000, 230000, 61000, 333000, 98000]
+const snap = { ok: true, scored: CORE.map((t, k) => ({ ticker: t, name: 'C' + k, rank: k + 1, mktcap: 1e12 })) }
+const snapshots = new Map([['202401', snap], ['202402', snap], ['202403', snap]])
+// 급락 뒤 가격은 그 자리(×0.75)에 머문다 — 반등 갭이면 재편입 바구니 매수가 진입 창(±5% · CORE_GAP)에 막힌다
+const bar = (o, d, crash) => (!crash || d < crashDay ? { open: o, high: o, low: o, close: o, volume: 1 } : d === crashDay ? { open: o, high: o, low: o * 0.75, close: o * 0.75, volume: 1 } : { open: o * 0.75, high: o * 0.75, low: o * 0.75, close: o * 0.75, volume: 1 })
+const ser = (p0, crash) => ({ market: 'KOSPI', at, bars: days.map((d) => bar(p0, d, crash)) })
+const etf = (crash) => ({ code: '069500', series: { market: 'KOSPI', at, bars: days.map((d) => ({ date: d, ...bar(79400, d, crash) })) } })
+// 단기 단계 트립용 — 하락장(pb-b1c 는 하락장 전용) 스윙 1종목: 신호일 days[25] 진입 · days[27] 시가 −24% 갭(JUMP 31% 미만 · 손절선 7,500 위 · 하락장 단기 한도 −2 를 시가에 넘는다 · 계좌 −5 는 안 넘는다 · 코어 무변화)
+const TK = '300001'
+const swDay = days[25]
+const gapDay = days[27]
+const swSer = { market: 'KOSPI', at, bars: days.map((d) => (d === gapDay ? { open: 7600, high: 7600, low: 7600, close: 7600, volume: 1 } : { open: 10000, high: 10050, low: 9990, close: 10000, volume: 1 })) }
+const idx = { KOSPI: days.map((date) => ({ date, close: 2000 })), KOSDAQ: days.map((date) => ({ date, close: 800 })) }
+const S0 = { source: 'seed', settings: { ...structuredClone(SETTINGS), core_pct: 30, satellite_pct: 70, core_max_positions: 5, uptrend_strategy_keys: ['turtle-20d-breakout'], downtrend_strategy_keys: [] }, strategies: structuredClone(STRATEGIES), virtual: false }
+const sw = vs.applySwing(S0, 'pb-b1c')
+const run = async ({ reentry = null, crash = true, swing = false, withEtf = true, downDays = [days[31]], swGap = false } = {}) => {
+  const regimeAt = new Map(days.map((d) => [d, downDays.includes(d) ? 'DOWNTREND' : 'UPTREND']))
+  const ops = {
+    core: true, l1: false, dailyLoss: 'DT', de: true, baseEquity: 'cost', coreMetrics: true,
+    series: new Map([...CORE.map((t, k) => [t, ser(PX[k], crash)]), [TK, swGap ? swSer : { ...swSer, bars: swSer.bars.map((b) => ({ ...b, open: 10000, low: 9990, close: 10000 })) }]]),
+    regimeAt, ordinal, snapshots, basisEvents: new Map(), lossLimit: (t, rg) => (rg === 'DOWNTREND' ? -2 : -3),
+    coreRegimeFree: true, splitDailyLoss: true, envLossLimit: -5,
+    ...(reentry ? { coreReentryAfterTrip: true, coreReentry: reentry } : {}),
+    ...(swing ? { resolveActive: sw.resolveActive, downtrendEligible: sw.downtrendEligible, swing: { tag: 'pb', vkey: sw.skey, rankKey: 'pbRank', signals: new Map([[swDay, [{ ticker: TK, name: 'P', market: 'KOSPI', indicators: { pbRank: 1, atr20Raw: 1000 } }]]]), eod: () => ({}), plan: vs.s2aPlan, universe: 1, closeExit: true } } : {}),
+    ...(withEtf ? { coreEtf: etf(crash) } : {}),
+  }
+  const S = swing ? sw : S0
+  return simulate({ tradingDays: days, idx, from: days[1], to: days.at(-1), picksByDay: new Map(), mode: { stale: true, rollover: true, day0Close: false, cost: 0.0025, ops }, settings: S.settings, strategies: S.strategies, startEquity: 1e7 })
+}
+const coreBuys = (r) => r.tradeList.filter((x) => x.bucket === 'core').map((x) => x.day)
+const rbDays = (r) => r.core.rebalances.map((x) => x.day)
+// V0(미지정) — 트립 뒤 다음 재조정(3월 1번째 거래일)까지 코어 0
+const v0 = await run()
+assert.ok(v0.dailyLoss.trips.some((x) => x.scope === 'all' && x.day === crashDay), '계좌 단계 트립이 없다(죽은 픽스처) ' + JSON.stringify(v0.dailyLoss.trips))
+assert.ok(!('coreReentry' in v0), '미지정 실행에 coreReentry 키')
+const mar1 = days.find((d) => d.startsWith('202403'))
+assert.deepEqual(rbDays(v0).filter((d) => d > crashDay), [mar1], 'V0 트립 뒤 재조정이 3월 1번째 거래일뿐이 아니다 ' + JSON.stringify(rbDays(v0)))
+// VA — days[31] 하락장 대기 → days[32] 재편입(바구니 + ETF) 1회
+const va = await run({ reentry: 'nondown' })
+assert.deepEqual(va.coreReentry, { mode: 'nondown', count: 1, events: [{ tripDay: crashDay, day: days[32], gap: 2 }] }, 'VA ' + JSON.stringify(va.coreReentry))
+assert.ok(!rbDays(va).includes(days[31]), 'VA 가 하락장 날 재편입했다')
+// VB — 다음 거래일(하락장) 재편입
+const vb = await run({ reentry: 'next' })
+assert.deepEqual(vb.coreReentry, { mode: 'next', count: 1, events: [{ tripDay: crashDay, day: days[31], gap: 1 }] }, 'VB ' + JSON.stringify(vb.coreReentry))
+for (const [tag, r, d] of [['VA', va, days[32]], ['VB', vb, days[31]]]) {
+  const rb = r.core.rebalances.find((x) => x.day === d)
+  assert.ok(rb && rb.buys >= 1 && rb.etf && rb.etf.qty >= 1 && rb.etf.base === 0, tag + ' 재편입이 바구니 + ETF 재조정이 아니다 ' + JSON.stringify(rb))
+  assert.equal(r.core.rebalances.filter((x) => x.day > crashDay && x.day < mar1).length, 1, tag + ' 재편입이 1회가 아니다')
+  // 트립 당일 신규 매수 0 — 트립일 진입 거래 없음 · 재편입은 트립일보다 뒤
+  assert.ok(!r.tradeList.some((x) => x.day === crashDay), tag + ' 트립 당일 매수 ' + JSON.stringify(r.tradeList.filter((x) => x.day === crashDay)))
+  assert.ok(r.exposure.core > v0.exposure.core, tag + ' 재편입이 코어 노출을 늘리지 않았다')
+}
+// 하락장이 이어지면 VA 는 그 뒤 첫 비-하락장 날까지 대기 · VB 는 여전히 다음 거래일
+const va2 = await run({ reentry: 'nondown', downDays: [days[31], days[32], days[33]] })
+assert.deepEqual(va2.coreReentry.events.map((x) => x.day), [days[34]], 'VA 연속 하락장 대기 ' + JSON.stringify(va2.coreReentry))
+// 바구니만(ETF 없음)도 같은 경로
+const vbn = await run({ reentry: 'next', withEtf: false })
+assert.deepEqual(vbn.coreReentry.events.map((x) => x.day), [days[31]], 'VB 바구니만 ' + JSON.stringify(vbn.coreReentry))
+// ③ 단기 단계 트립 — 코어를 안 팔았으니 재편입 대상이 아니다(대기 0 · 재편입 0)
+for (const reentry of ['nondown', 'next']) {
+  const s = await run({ reentry, crash: false, swing: true, swGap: true, downDays: [swDay, days[26], gapDay] })
+  assert.ok(s.dailyLoss.trips.some((x) => x.scope === 'short' && x.day === gapDay) && !s.dailyLoss.trips.some((x) => x.scope === 'all'), '단기 단계 트립이 없다(죽은 픽스처) ' + JSON.stringify(s.dailyLoss.trips))
+  assert.ok(!s.tradeList.some((x) => x.bucket === 'core' && x.why === 'DAILY_LOSS'), '단기 단계 트립이 코어를 팔았다')
+  assert.deepEqual(s.coreReentry, { mode: reentry, count: 0, events: [] }, '단기 단계 트립에 재편입 ' + JSON.stringify(s.coreReentry))
+}
+// ④ parity — 트립 없는 실행은 미지정과 같다(coreReentry 키 제외)
+const strip = (r) => JSON.stringify({ ...r, coreReentry: undefined })
+for (const reentry of ['nondown', 'next']) for (const withEtf of [false, true]) {
+  assert.equal(strip(await run({ reentry, crash: false, withEtf })), strip(await run({ crash: false, withEtf })), '트립 없는데 출력이 다르다 ' + reentry + ' ' + withEtf)
+}
+console.log('EK3_SIM_OK')
+`
+  const ek3Child = (simUrl) => spawnSync(process.execPath, ['--input-type=module', '-e', EK3_CHILD], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', EK3_ROOT: pathToFileURL(REPO_ROOT_PATH).href, EK3_SIM: simUrl }, timeout: 120_000 })
+
+  check('G-EK3a ★★ 재편입 술어 값(VA = DZ ⓐ1 · VB = 하락장 제외만 뺀다) · 시뮬레이터(EF · 계좌 단계 트립 → VA 하락장 대기·VB 다음 거래일 · 바구니 + ETF 재조정 1회 · 트립 당일 매수 0 · 단기 단계 트립은 재편입 없음) · 트립 없는 parity · 역주입(대조군 먼저)', () => {
+    const ok = ek3Child(pathToFileURL(join(REPO_ROOT_PATH, ...EK3_SIM_REL)).href)
+    assert.equal(ok.status, 0, `G-EK3a 자식 실패:\n${ok.stderr.slice(-2000)}`)
+    const dir = mkdtempSync(join(tmpdir(), 'ek3-gate-'))
+    try {
+      const ctl = ek3Child(pathToFileURL(ek3Mutant(mkdtempSync(join(dir, 'c-')), EK3_SIM_REL, 'export function coreReentryDue(', 'export function coreReentryDue(')).href)
+      assert.equal(ctl.status, 0, `역주입 대조군(무변조 사본)이 죽었다:\n${ctl.stderr.slice(-1500)}`)
+      for (const [label, from, to] of [
+        ['① VB 도 하락장 제외(옵션 인자 무시)', "(anyRegime || regime !== 'DOWNTREND')", "regime !== 'DOWNTREND'"],
+        ['② VA 도 국면 무관', "coreReentryDue(X.coreReentryPending, t, regime, ops.coreReentry === 'next')", 'coreReentryDue(X.coreReentryPending, t, regime, true)'],
+        ['③ 트립 당일 재편입', 'return pending !== null && t > pending && (anyRegime', 'return pending !== null && t >= pending && (anyRegime'],
+        ['④ 단기 단계 트립도 재편입 대기', "liquidate(t, di, stage, (p) => p.bucket !== 'core')", "liquidate(t, di, stage, (p) => p.bucket !== 'core')\n      if (ops.coreReentryAfterTrip) X.coreReentryPending = t"],
+        ['⑤ 재편입 기록 누락', 'if (X.coreReentryPending !== null) X.reentries.push(', 'if (false) X.reentries.push('],
+        ['⑥ 미지정 실행에도 coreReentry 키', '...(ops.coreReentry ? { coreReentry:', '...(true ? { coreReentry:'],
+      ]) {
+        const r = ek3Child(pathToFileURL(ek3Mutant(mkdtempSync(join(dir, 'm-')), EK3_SIM_REL, from, to)).href)
+        assert.notEqual(r.status, 0, `역주입 ${label} 을 못 잡았다`)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  /** 러너 CLI(원천 없는 빈 루트) — 옵션 거부는 원천 판정(NO_SOURCE)보다 앞이다. */
+  const ek3Cli = (extra, runner = join(REPO_ROOT_PATH, ...EK3_RUN_REL)) => {
+    const empty = mkdtempSync(join(tmpdir(), 'ek3-cli-'))
+    try {
+      const r = spawnSync(process.execPath, [runner, '--seed', '--single', '--equity', '100000000', ...extra], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '', BACKTEST_DATA_DIR: empty, STOCK_ROOT: empty }, timeout: 120_000 })
+      return { status: r.status, marker: r.stdout.split('\n').filter((l) => l.startsWith('BT_')).at(-1) ?? '' }
+    } finally {
+      rmSync(empty, { recursive: true, force: true })
+    }
+  }
+  /** 허용 조합 = 원천 판정까지(NO_SOURCE) · 허용 밖 = exit 2 BAD_CORE_REENTRY(--core-rule 과 --core-mode 를 함께 주면 기존 BAD_CORE_MODE 가 먼저). */
+  const ek3CliProps = (runner) => {
+    for (const extra of [['--core-mode', 'v2', '--core-reentry', 'nondown'], ['--core-mode', 'v2', '--core-reentry', 'next', '--core-etf', '069500'], ['--core-mode', 'v2', '--core-reentry', 'next', '--virtual-swing', 'pb-b1c'], ['--core-mode', 'v2', '--core-reentry', 'nondown', '--virtual-swing', 'pb-b1c', '--core-etf', '069500']]) {
+      const r = ek3Cli(extra, runner)
+      assert.match(r.marker, /^BT_FAILED NO_SOURCE /, `허용 조합이 원천 판정 전에 거부됐다(${extra.join(' ')}): ${r.marker}`)
+    }
+    for (const extra of [['--core-reentry', 'next'], ['--core-reentry', 'next', '--core-etf', '069500'], ['--core-mode', 'v1', '--core-reentry', 'next'], ['--core-mode', 'v3', '--core-reentry', 'nondown'], ['--core-mode', 'v2', '--core-reentry', 'always'], ['--core-rule', 'a1', '--core-reentry', 'next'], ['--core-mode', 'v2', '--core-rule', 'a1', '--core-reentry', 'next']]) {
+      const r = ek3Cli(extra, runner)
+      assert.equal(r.status, 2, `허용 밖 거부가 exit 2 가 아니다(${extra.join(' ')} → ${r.status})`)
+      assert.match(r.marker, /^BT_FAILED BAD_CORE_(REENTRY|MODE) /, `허용 밖 거부 사유가 다르다(${extra.join(' ')}): ${r.marker}`)
+    }
+  }
+
+  await check('G-EK3b ★★ 러너 --core-reentry — nondown·next 만 · --core-mode v2 필수(ETF·pb-b1c 조합 허용 · v1·v3·--core-rule·단독 거부) · ops 배선 · run_id 해시 입력 · 요약 화이트리스트(미지정 = 키 없음) · 역주입(대조군 먼저)', async () => {
+    const run = await import(pathToFileURL(join(REPO_ROOT_PATH, ...EK3_RUN_REL)).href)
+    assert.deepEqual(run.CORE_REENTRY_MODES, ['nondown', 'next'], '재편입 모드가 스펙 §11 VA·VB 2개가 아니다')
+    ek3CliProps()
+    const src = ek3Read(...EK3_RUN_REL)
+    assert.ok(src.includes('...(coreReentry !== null ? { coreReentryAfterTrip: true, coreReentry } : {}) }'), '재편입이 --core-mode 기능 묶음(DZ ⓐ1 경로)에 실리지 않는다')
+    assert.ok(src.includes('...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : [])'), 'run_id 해시 입력에 재편입 모드가 없다')
+    // 요약 — 화이트리스트(날짜 ISO · 거래일 수 정수 · 그 밖 필드 0) · 미지정 = 키 없음
+    const S = (experiment) => run.summaryOf({ runId: 'x', generatedAt: 'g', codeHash: 'h', drift: { drift: {}, driftWarning: false }, period: ['2024-01-02', '2024-03-04'], dataRange: {}, startEquity: 1e7, envDailyLossPct: -5, settings: { values: {} }, l1Judge: null, runs: { 보수: {}, 낙관: {} }, experiment })
+    const ev = { mode: 'next', count: 1, events: [{ tripDay: '20240213', day: '20240214', gap: 1, ticker: '005930' }], extra: [1] }
+    const o = S({ coreMode: 'v2', coreReentry: 'next', coreReentryStats: { 보수: ev, 낙관: null } }).experiment
+    assert.equal(o.coreReentry, 'next')
+    assert.deepEqual(o.coreReentryStats, { 보수: { count: 1, events: [{ tripDay: '2024-02-13', reentryDay: '2024-02-14', gapDays: 1 }] }, 낙관: null }, '요약 재편입 형식 ' + JSON.stringify(o.coreReentryStats))
+    assert.equal(S({ coreMode: 'v2', coreReentry: 'bogus' }).experiment.coreReentry, null)
+    const n = S({ coreMode: 'v2' }).experiment
+    assert.ok(!('coreReentry' in n) && !('coreReentryStats' in n), '미지정 실행 요약에 재편입 키')
+    // 역주입 — 러너 사본(<임시>/scripts/analysis/ · 대조군 먼저)
+    const dir = mkdtempSync(join(tmpdir(), 'ek3-run-'))
+    try {
+      const rmut = (k, from, to) => {
+        const dd = join(dir, k, 'scripts', 'analysis')
+        mkdirSync(dd, { recursive: true })
+        return ek3Mutant(dd, EK3_RUN_REL, from, to)
+      }
+      ek3CliProps(rmut('c', 'export const CORE_REENTRY_MODES = ', 'export const CORE_REENTRY_MODES = '))
+      assert.throws(() => ek3CliProps(rmut('m1', "if (coreReentry !== null && coreMode !== 'v2')", 'if (false)')), /허용 밖/, '역주입 ⑦(v2 필수 제거)을 못 잡았다')
+      assert.throws(() => ek3CliProps(rmut('m2', "export const CORE_REENTRY_MODES = ['nondown', 'next']", "export const CORE_REENTRY_MODES = ['nondown', 'next', 'always']")), /허용 밖/, '역주입 ⑧(모드 확장)을 못 잡았다')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 }
 
