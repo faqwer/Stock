@@ -11,6 +11,10 @@
  *  ⓘ 날 t 의 국면 = t 이전 거래일까지의 지수 종가로 판정(운영 장전과 같다) · 지수 원천 = `raw/IDX_KOSPI-*`·`IDX_KOSDAQ-*`(없는 날은 건너뛴다).
  *  ⓘ 목표는 **국면 라벨이 바뀌는 날(과 기간 첫날)에만** 낸다 — 같은 비중의 매일 재조정(미세 거래·비용)을 만들지 않는다(점검 4 항등의 전제).
  *  ⓘ `bear-10` 은 `regimeFor` 의 기존 모드 — 호출부가 `ind.kospiCloses`(t−1 까지 KOSPI 종가 오름차순)를 싣는다.
+ *  ⓘ **수정 1(2026-11-30 · 1차 실행 결과가 결함으로 판명 · 사용자 보고):** 분배락 보정이 인버스에도 적용돼 상승일마다 가격을 부풀렸다
+ *     (연 +136~+558% · 승률 95~100%). `en-etf.mjs::adjust` 가 NAV↔기초지수 상관 ≤ 0.5 인 ETF 를 보정하지 않게 고치고,
+ *     점검 2 는 **보정 후 시계열**(simulate 가 매매하는 값)로 재고 **연 누적 추종 ±5%p** 를 더한다 — 하루 중앙값만으로는
+ *     같은 결함이 통과했다(보정을 강제로 켠 주입 실험 · 중앙 0.014%p). 연 누적 조건은 그 주입을 ❌ 로 잡는다.
  *  ⓘ 세금 = `simulate` 의 taxRates(114800 → 15.4% · 전량 매도 시 이익분 · 손실 상계 없음). 거래당 순 = 비용 전 − 왕복 비용 − 이익이면 × 15.4%.
  * ⛔ 결과를 보고 국면 모드·비중·기간을 바꾸지 마라. ⛔ test-gate 미등록 · 원천 커밋 금지(DN §13).
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
@@ -150,10 +154,27 @@ function main() {
     const lb = lng.bars[lng.at.get(b.date)]
     const lp = lng.bars[lng.at.get(p.date)]
     if (!lb || !lp || !fin(lb.idxClose) || !fin(lp.idxClose)) continue
-    dev.push(Math.abs(b.close / p.close - 1 + (lb.idxClose / lp.idxClose - 1)))
+    dev.push(Math.abs(b.aClose / p.aClose - 1 + (lb.idxClose / lp.idxClose - 1)))
   }
   const devMed = median(dev)
-  checks.push({ id: '2 인버스 추종 |r_inv + r_k200| 중앙 ≤ 0.3%p', ok: fin(devMed) && devMed <= 0.003, detail: { median: devMed, n: dev.length } })
+  // 연간 누적 추종(수정 1 보강): 하루 이탈의 중앙값은 *"상승일 다음날만"* 끼는 결함을 못 본다(주입 실험 확인) →
+  // 완결된 해마다 보정 후 인버스 누적 수익 vs KOSPI200 일수익 −1배 연결 누적 수익 차 ≤ 5%p.
+  const yearly = {}
+  for (let i = 1; i < inv.bars.length; i++) {
+    const b = inv.bars[i]
+    const p = inv.bars[i - 1]
+    const y = b.date.slice(0, 4)
+    if (b.date < SEAL[0] || Number(y) > Number(ctx.days.at(-1).slice(0, 4)) - 1) continue
+    const lb = lng.bars[lng.at.get(b.date)]
+    const lp = lng.bars[lng.at.get(p.date)]
+    if (!lb || !lp || !fin(lb.idxClose) || !fin(lp.idxClose)) continue
+    const e = (yearly[y] ??= { inv: 1, mirror: 1 })
+    e.inv *= b.aClose / p.aClose
+    e.mirror *= 1 - (lb.idxClose / lp.idxClose - 1)
+  }
+  const yearDiff = Object.fromEntries(Object.entries(yearly).map(([y, e]) => [y, e.inv - e.mirror]))
+  const yearOk = Object.keys(yearDiff).length > 0 && Object.values(yearDiff).every((v) => Math.abs(v) <= 0.05)
+  checks.push({ id: '2 인버스 추종(보정 후 = 매매 시계열) — 하루 |r_inv + r_k200| 중앙 ≤ 0.3%p · 연 누적 차 ±5%p', ok: fin(devMed) && devMed <= 0.003 && yearOk, detail: { median: devMed, n: dev.length, yearDiff, invAdjSkipped: inv.adjSkipped, invTrackCorr: inv.trackCorr, invDistDates: inv.distDates.length } })
 
   const span = ctx.days.map((d, i) => i).filter((i) => ctx.days[i] >= PERIODS.P1[0])
   const known = span.filter((i) => lab.default[i] !== null)

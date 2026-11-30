@@ -39,6 +39,21 @@ const SECTORS = ['정보기술', '금융', '에너지화학', '건설', '중공�
 const EXCLUDE_NAME = /레버리지|인버스|선물|커버드|TR|액티브/
 
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
+function corr(a, b) {
+  const n = a.length
+  if (n < 30) return null
+  const ma = a.reduce((x, y) => x + y, 0) / n
+  const mb = b.reduce((x, y) => x + y, 0) / n
+  let sab = 0
+  let saa = 0
+  let sbb = 0
+  for (let i = 0; i < n; i++) {
+    sab += (a[i] - ma) * (b[i] - mb)
+    saa += (a[i] - ma) ** 2
+    sbb += (b[i] - mb) ** 2
+  }
+  return saa > 0 && sbb > 0 ? sab / Math.sqrt(saa * sbb) : null
+}
 const log = (s = '') => process.stdout.write(`${s}\n`)
 const pct = (x, d = 2) => (fin(x) ? `${x >= 0 ? '+' : ''}${(x * 100).toFixed(d)}%` : '-')
 
@@ -76,6 +91,21 @@ function adjust(s) {
   let pendingF = null
   s.distDates = []
   s.jump = false
+  // 버그 수정(2026-11-30 · 후보 EO 1차 실행에서 발견): 보정 규칙은 *"ETF 가 기초지수와 같은 방향(+1배)"* 을 전제한다.
+  // 인버스(기초지수 칸 = 오르는 방향 선물지수)에 적용하면 시장이 오르는 날마다 *"분배"* 로 오판정해 가격을 부풀렸다
+  // (EO 1차: 연 +136~+558% · 승률 95~100%). ⇒ NAV 일수익률과 기초지수 일수익률의 상관이 0.5 이하면 보정하지 않는다.
+  const xs = []
+  const ys = []
+  for (let i = 1; i < s.bars.length; i++) {
+    const b = s.bars[i]
+    const p = s.bars[i - 1]
+    if (fin(b.nav) && fin(p.nav) && fin(b.idxClose) && fin(p.idxClose)) {
+      xs.push(b.nav / p.nav - 1)
+      ys.push(b.idxClose / p.idxClose - 1)
+    }
+  }
+  s.trackCorr = corr(xs, ys)
+  s.adjSkipped = !(fin(s.trackCorr) && s.trackCorr > 0.5)
   s.bars.forEach((b, i) => {
     if (pendingF !== null) {
       f *= pendingF
@@ -84,7 +114,7 @@ function adjust(s) {
     if (i > 0) {
       const p = s.bars[i - 1]
       if (Math.abs(b.close / p.close - 1) > JUMP) s.jump = true
-      if (fin(b.idxClose) && fin(p.idxClose) && fin(b.nav) && fin(p.nav)) {
+      if (!s.adjSkipped && fin(b.idxClose) && fin(p.idxClose) && fin(b.nav) && fin(p.nav)) {
         const ir = b.idxClose / p.idxClose - 1
         const nr = b.nav / p.nav - 1
         if (nr - ir < DIST_GAP) {
