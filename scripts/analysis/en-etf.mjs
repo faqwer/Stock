@@ -43,7 +43,7 @@ const log = (s = '') => process.stdout.write(`${s}\n`)
 const pct = (x, d = 2) => (fin(x) ? `${x >= 0 ? '+' : ''}${(x * 100).toFixed(d)}%` : '-')
 
 // ── 원천 ─────────────────────────────────────────────────────────────────────
-function loadEtf() {
+export function loadEtf() {
   if (!existsSync(BT_ETF)) throw new Error(`ETF 원천이 없다: ${BT_ETF} — EK-1 백필(l-backtest --etf)을 먼저.`)
   const days = []
   const series = new Map()
@@ -102,8 +102,10 @@ function adjust(s) {
 /**
  * targetAt(dayIndex) → Map(code → 목표 비중) | null(유지). 그날 **시가**에 맞춘다(결정은 전일 종가까지의 정보).
  * 시가 없는 종목은 보유를 그대로 두고 다음 날 다시 시도한다.
+ * taxRates(선택 · 후보 EO): Map(code → 세율) — 그 종목을 **전량 매도**할 때 이익이 났으면 이익 × 세율을 현금에서 뺀다(손실 상계 없음).
+ * 생략하면 세금 0(EN 결과 불변).
  */
-function simulate(ctx, from, to, targetAt, cost) {
+export function simulate(ctx, from, to, targetAt, cost, taxRates = null) {
   const { days, series } = ctx
   const i0 = days.findIndex((d) => d >= from)
   let i1 = days.length - 1
@@ -116,6 +118,7 @@ function simulate(ctx, from, to, targetAt, cost) {
   const open = new Map() // code → { entryPx, entryIdx }
   let expSum = 0
   let turnover = 0
+  let taxTotal = 0
   const bar = (code, i) => {
     const s = series.get(code)
     const k = s?.at.get(days[i])
@@ -154,7 +157,11 @@ function simulate(ctx, from, to, targetAt, cost) {
         if (have === 0 && want > 0) open.set(c, { px: b.aOpen, idx: i })
         if (want === 0 && have > 0 && open.has(c)) {
           const o = open.get(c)
-          trades.push({ code: c, gross: b.aOpen / o.px - 1, days: i - o.idx })
+          const gain = (b.aOpen - o.px) * have
+          const tax = taxRates?.has(c) && gain > 0 ? gain * taxRates.get(c) : 0
+          cash -= tax
+          taxTotal += tax
+          trades.push({ code: c, gross: b.aOpen / o.px - 1, days: i - o.idx, taxRate: tax > 0 ? taxRates.get(c) : 0 })
           open.delete(c)
         }
       }
@@ -175,7 +182,7 @@ function simulate(ctx, from, to, targetAt, cost) {
   return {
     from: days[i0], to: days[i1], n,
     ann: (curve.at(-1) / 1e8) ** (TD_YEAR / n) - 1,
-    mdd, exposure: expSum / n, turnoverYear: (turnover / n) * TD_YEAR,
+    mdd, exposure: expSum / n, turnoverYear: (turnover / n) * TD_YEAR, taxTotal,
     trades, tradeMeanNet: trades.length ? trades.reduce((a, x) => a + x.gross, 0) / trades.length - cost : null,
     winRate: trades.length ? trades.filter((x) => x.gross - cost > 0).length / trades.length : null,
   }
@@ -514,4 +521,4 @@ function main() {
   log('  ※ 정보 제공 목적이며 투자 자문이 아닙니다.\n')
 }
 
-main()
+if (process.argv[1]?.endsWith('en-etf.mjs')) main()
