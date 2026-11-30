@@ -51,13 +51,13 @@ function loadEtf() {
     if (!Array.isArray(rows) || !rows.length) continue
     const d = f.slice(4, 12)
     days.push(d)
-    for (const [code, name, o, h, l, c, v, val, , , idxName, idxClose] of rows) {
+    for (const [code, name, o, h, l, c, v, val, nav, , idxName, idxClose] of rows) {
       if (!fin(c) || c <= 0) continue
       let s = series.get(code)
       if (!s) series.set(code, (s = { code, name, bars: [], at: new Map() }))
       s.name = name
       s.at.set(d, s.bars.length)
-      s.bars.push({ date: d, open: fin(o) && o > 0 ? o : null, close: c, val, idxName, idxClose: fin(idxClose) && idxClose > 0 ? idxClose : null })
+      s.bars.push({ date: d, open: fin(o) && o > 0 ? o : null, close: c, val, nav: fin(nav) && nav > 0 ? nav : null, idxName, idxClose: fin(idxClose) && idxClose > 0 ? idxClose : null })
     }
   }
   const dayIdx = new Map(days.map((d, i) => [d, i]))
@@ -281,10 +281,66 @@ function judgeRotation(r, b, minEligible) {
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────
+// ── 진단: 분배 보정 규칙 (전략 수익률 계산 없음 · 결과 열람 아님) ─────────────
+/**
+ * 069500 하나로 두 판정 기준을 비교한다: PRICE(현행 · 종가 수익률 − 지수 수익률) · NAV(NAV 수익률 − 지수 수익률).
+ * 해마다 보정 건수·보정 뒤 지수 대비 연 차이 · NAV 기준 보정일의 달 분포 · 상위 이탈일.
+ */
+function diagnoseDist(ctx) {
+  const b = ctx.series.get(BASE).bars
+  const run = (key) => {
+    let f = 1
+    const flags = []
+    const adj = b.map((x, i) => {
+      if (i > 0) {
+        const p = b[i - 1]
+        const ir = fin(x.idxClose) && fin(p.idxClose) ? x.idxClose / p.idxClose - 1 : null
+        const vx = key === 'NAV' ? x.nav : x.close
+        const vp = key === 'NAV' ? p.nav : p.close
+        if (ir !== null && fin(vx) && fin(vp)) {
+          const er = vx / vp - 1
+          if (er - ir < DIST_GAP) {
+            f *= (1 + ir) / (1 + er)
+            flags.push({ date: x.date, gap: er - ir, priceGap: x.close / p.close - 1 - ir })
+          }
+        }
+      }
+      return x.close * f
+    })
+    return { adj, flags }
+  }
+  const navFill = b.filter((x) => x.date >= SEAL[0] && fin(x.nav)).length / b.filter((x) => x.date >= SEAL[0]).length
+  const lastYear = Number(ctx.days.at(-1).slice(0, 4)) - 1
+  const P = run('PRICE')
+  const N = run('NAV')
+  log(`\n🩺 분배 보정 진단 (${BASE} · 전략 수익률 계산 없음) — NAV 채움률(2011~) ${(navFill * 100).toFixed(1)}%`)
+  log('   연도 | PRICE 건수 · 추종 차 | NAV 건수 · 추종 차 | (참고) 지수 연 · 종가 연(보정 전)')
+  const yr = (adj, y) => {
+    const i1 = b.findLastIndex((x) => x.date.startsWith(String(y)))
+    const i0 = b.findIndex((x) => x.date.startsWith(String(y))) - 1
+    if (i0 < 0 || i1 < 0 || !fin(b[i0].idxClose) || !fin(b[i1].idxClose)) return null
+    return { etf: adj[i1] / adj[i0] - 1, idx: b[i1].idxClose / b[i0].idxClose - 1, raw: b[i1].close / b[i0].close - 1 }
+  }
+  for (let y = 2011; y <= lastYear; y++) {
+    const p = yr(P.adj, y)
+    const n = yr(N.adj, y)
+    if (!p) continue
+    log(`   ${y} | ${P.flags.filter((x) => x.date.startsWith(String(y))).length} · ${pct(p.etf - p.idx)} | ${N.flags.filter((x) => x.date.startsWith(String(y))).length} · ${pct(n.etf - n.idx)} | ${pct(p.idx)} · ${pct(p.raw)}`)
+  }
+  const months = {}
+  for (const x of N.flags) months[x.date.slice(4, 6)] = (months[x.date.slice(4, 6)] ?? 0) + 1
+  log(`\n   NAV 기준 보정일의 달 분포: ${JSON.stringify(months)}`)
+  log('   NAV 기준 보정일 (날짜 · NAV 이탈 · 같은 날 종가 이탈):')
+  log('   ' + N.flags.map((x) => `${x.date} ${pct(x.gap)}/${pct(x.priceGap)}`).join(' · '))
+  writeFileSync(join(BT_DIR, 'en-etf-diagnose.json'), JSON.stringify({ navFill, price: P.flags, nav: N.flags }, null, 2))
+  log()
+}
+
 function main() {
   const t0 = Date.now()
   const unseal = process.argv.includes('--unseal')
   const ctx = loadEtf()
+  if (process.argv.includes('--diagnose-dist')) return diagnoseDist(ctx)
   const base = ctx.series.get(BASE)
   if (!base) throw new Error(`${BASE} 행이 원천에 없다`)
   const lastYear = Number(ctx.days.at(-1).slice(0, 4)) - 1
