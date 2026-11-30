@@ -12,6 +12,8 @@
  *  ⓘ 점검 4 합성은 **비용 전** 초과수익으로 잰다 — 시뮬레이터 편향을 보는 점검이라 비용(무작위 바구니의 높은 회전율)을 섞으면
  *     결함이 없어도 실패한다. 무작위는 시드 20개 평균(DG 와 같은 방식). 심은 신호 기준 = 비용 전 연환산 ≥ +10%p.
  *  ⓘ 점검 1 의 실패 조건 = 수급 행 날짜가 raw-ext 거래일에 없는 비율 > 1% · 수급 종가 ≠ raw-ext 종가(같은 날 · 비수정) 비율 > 1%.
+ *     **개정 2026-11-30(사용자 승인 · 스펙 §개정 1):** KIS 이 API 는 수정주가 종가를 준다(진단 `--diagnose-close` · ADJ 38종목 =
+ *     불일치의 97% · SHIFT 0) → 불일치율은 **ADJ 분류 종목의 불일치 행을 뺀 뒤** 잰다(임계 1% 불변 · ADJ 판정 = `classifyClose`).
  *     상장 전 자리표시 행(첫 거래량 > 0 이전)은 버리고 센다 · 종가·거래량 0/빈 값 비율은 보고만.
  *  ⓘ 종목군 = t 시점 시총 종목군 ∩ (t+1 시가·t+H 종가 있음) ∩ (신호 있음) — 기준·포트폴리오가 같은 집합을 쓴다(결합률 ≥ 95% 점검이 차이를 묶는다).
  *  ⓘ 신호 = t 당일 수급 행이 있고, t 이하 최근 L행이 모두 있는 종목만(정지일로 창이 비면 제외).
@@ -237,11 +239,11 @@ function rng(seed) {
 // ── 진단: 점검 1 종가 불일치의 정체 (수익률·신호를 계산하지 않는다 · 결과 열람 아님) ────
 /**
  * 종목별로 수급 종가 ≠ raw-ext 종가 행을 분류한다.
- *  · ADJ(수정주가 추정): 불일치가 기간 **앞쪽에 연속**(마지막 불일치 뒤로는 전부 일치)이고 비율(수급/KRX)이 몇 개 수준으로만 움직인다
+ *  · ADJ(수정주가 추정): 불일치가 기간 **앞쪽에 연속**(마지막 불일치 뒤로는 전부 일치 · 그 뒤 일치 행이 **있어야** 한다)이고 비율(수급/KRX)이 몇 개 수준으로만 움직인다
  *  · SHIFT(날짜 밀림): 불일치 행의 절반 넘게가 KRX 의 전날·다음날 종가와 같다
  *  · OTHER: 그 밖
  */
-function diagnoseClose(ext) {
+function classifyClose(ext) {
   const td = ext.tradingDays
   const tdi = new Map(td.map((d, i) => [d, i]))
   const rawClose = new Map()
@@ -274,11 +276,16 @@ function diagnoseClose(ext) {
     for (const r of live) if (r[0] > lastMis && fin(r[ix.stck_clpr]) && rawClose.get(`${s.ticker}|${r[0]}`) === r[ix.stck_clpr]) { firstMatchAfter = r[0]; break }
     const prefix = live.filter((r) => r[0] <= lastMis && fin(r[ix.stck_clpr]) && fin(rawClose.get(`${s.ticker}|${r[0]}`))).length === mis.length
     const levels = new Set(mis.map((m) => m.ratio.toFixed(3))).size
-    const cls = shift > mis.length / 2 ? 'SHIFT' : prefix && levels <= 3 ? 'ADJ' : 'OTHER'
+    const cls = shift > mis.length / 2 ? 'SHIFT' : prefix && levels <= 3 && firstMatchAfter !== null ? 'ADJ' : 'OTHER' // ADJ = 이벤트(이후 전부 일치)가 있어야 한다
     const ratios = mis.map((m) => m.ratio)
     res.push({ ticker: s.ticker, name: s.name, cls, mis: mis.length, checked, from: mis[0].d, to: lastMis, firstMatchAfter, levels, ratioMin: Math.min(...ratios), ratioMax: Math.max(...ratios), shift })
   }
   res.sort((a, b) => b.mis - a.mis)
+  return res
+}
+
+function diagnoseClose(ext) {
+  const res = classifyClose(ext)
   const tot = (c) => res.filter((x) => !c || x.cls === c).reduce((a, x) => a + x.mis, 0)
   log(`\n🩺 종가 불일치 진단 (수익률·신호 계산 없음) — 불일치 종목 ${res.length} · 행 ${tot()}`)
   for (const c of ['ADJ', 'SHIFT', 'OTHER']) log(`   ${c}: 종목 ${res.filter((x) => x.cls === c).length} · 행 ${tot(c)}`)
@@ -312,6 +319,9 @@ function main() {
   }
 
   // ── 점검 1 · 무결성 ────────────────────────────────────────────────────────
+  // 개정 2026-11-30(사용자 승인 · 스펙 §개정 1): 종가 불일치 중 ADJ(수정주가 패턴) 종목의 불일치 행은 뺀다 · 임계 1% 불변.
+  const adjList = classifyClose(ext).filter((x) => x.cls === 'ADJ')
+  const adjMis = { tickers: adjList.length, rows: adjList.reduce((a, x) => a + x.mis, 0) }
   const checks = []
   const ratio = (a, b) => (b ? a / b : 0)
   const c1 = {
@@ -319,9 +329,10 @@ function main() {
     zeroCloseOrVolRatio: ratio(st.zeroCloseOrVol, st.rows),
     notTradingDayRatio: ratio(st.notTradingDay, st.rows),
     closeMismatchRatio: ratio(st.closeMismatch, st.closeChecked), closeChecked: st.closeChecked,
+    closeMismatchExAdjRatio: ratio(st.closeMismatch - adjMis.rows, st.closeChecked), adjTickers: adjMis.tickers, adjRows: adjMis.rows,
     rowsPerTicker: { min: Math.min(...st.perTicker), median: median(st.perTicker), max: Math.max(...st.perTicker) },
   }
-  const ok1 = st.incomplete === 0 && c1.notTradingDayRatio <= 0.01 && c1.closeMismatchRatio <= 0.01 && st.closeChecked > 0
+  const ok1 = st.incomplete === 0 && c1.notTradingDayRatio <= 0.01 && c1.closeMismatchExAdjRatio <= 0.01 && st.closeChecked > 0
   checks.push({ id: '1 무결성', ok: ok1, detail: c1 })
 
   // ── 점검 2 · 결합률(모든 회차 · 모든 L) ─────────────────────────────────────
