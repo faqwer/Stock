@@ -234,10 +234,68 @@ function rng(seed) {
   }
 }
 
+// ── 진단: 점검 1 종가 불일치의 정체 (수익률·신호를 계산하지 않는다 · 결과 열람 아님) ────
+/**
+ * 종목별로 수급 종가 ≠ raw-ext 종가 행을 분류한다.
+ *  · ADJ(수정주가 추정): 불일치가 기간 **앞쪽에 연속**(마지막 불일치 뒤로는 전부 일치)이고 비율(수급/KRX)이 몇 개 수준으로만 움직인다
+ *  · SHIFT(날짜 밀림): 불일치 행의 절반 넘게가 KRX 의 전날·다음날 종가와 같다
+ *  · OTHER: 그 밖
+ */
+function diagnoseClose(ext) {
+  const td = ext.tradingDays
+  const tdi = new Map(td.map((d, i) => [d, i]))
+  const rawClose = new Map()
+  for (const [d, day] of ext.byDay) for (const m of ['KOSPI', 'KOSDAQ']) for (const r of day[m]) rawClose.set(`${r[0]}|${d}`, r[5])
+  const res = []
+  for (const f of readdirSync(FLOW_DIR).filter((x) => /^[0-9A-Z]{6}\.json$/.test(x))) {
+    const s = JSON.parse(readFileSync(join(FLOW_DIR, f), 'utf8'))
+    const ix = Object.fromEntries(s.cols.map((c, i) => [c, i]))
+    const rows = [...s.rows].sort((a, b) => a[0].localeCompare(b[0]))
+    const live = rows.slice(Math.max(0, rows.findIndex((r) => fin(r[ix.acml_vol]) && r[ix.acml_vol] > 0)))
+    let checked = 0
+    let lastMis = null
+    let firstMatchAfter = null
+    let shift = 0
+    const mis = []
+    for (const r of live) {
+      const d = r[0]
+      const c = r[ix.stck_clpr]
+      const rc = rawClose.get(`${s.ticker}|${d}`)
+      if (!fin(rc) || !fin(c)) continue
+      checked++
+      if (rc === c) continue
+      mis.push({ d, ratio: c / rc })
+      lastMis = d
+      const i = tdi.get(d)
+      const nb = [td[i - 1], td[i + 1]].map((x) => rawClose.get(`${s.ticker}|${x}`))
+      if (nb.includes(c)) shift++
+    }
+    if (!mis.length) continue
+    for (const r of live) if (r[0] > lastMis && fin(r[ix.stck_clpr]) && rawClose.get(`${s.ticker}|${r[0]}`) === r[ix.stck_clpr]) { firstMatchAfter = r[0]; break }
+    const prefix = live.filter((r) => r[0] <= lastMis && fin(r[ix.stck_clpr]) && fin(rawClose.get(`${s.ticker}|${r[0]}`))).length === mis.length
+    const levels = new Set(mis.map((m) => m.ratio.toFixed(3))).size
+    const cls = shift > mis.length / 2 ? 'SHIFT' : prefix && levels <= 3 ? 'ADJ' : 'OTHER'
+    const ratios = mis.map((m) => m.ratio)
+    res.push({ ticker: s.ticker, name: s.name, cls, mis: mis.length, checked, from: mis[0].d, to: lastMis, firstMatchAfter, levels, ratioMin: Math.min(...ratios), ratioMax: Math.max(...ratios), shift })
+  }
+  res.sort((a, b) => b.mis - a.mis)
+  const tot = (c) => res.filter((x) => !c || x.cls === c).reduce((a, x) => a + x.mis, 0)
+  log(`\n🩺 종가 불일치 진단 (수익률·신호 계산 없음) — 불일치 종목 ${res.length} · 행 ${tot()}`)
+  for (const c of ['ADJ', 'SHIFT', 'OTHER']) log(`   ${c}: 종목 ${res.filter((x) => x.cls === c).length} · 행 ${tot(c)}`)
+  log('\n   종목 | 분류 | 불일치/대조 | 불일치 구간 | 이후 첫 일치 | 비율(수급÷KRX) 범위 · 수준 수 | 전후일 일치')
+  for (const x of res.slice(0, 40)) {
+    log(`   ${x.ticker} ${x.name} | ${x.cls} | ${x.mis}/${x.checked} | ${x.from}~${x.to} | ${x.firstMatchAfter ?? '-'} | ${x.ratioMin.toFixed(4)}~${x.ratioMax.toFixed(4)} · ${x.levels} | ${x.shift}`)
+  }
+  if (res.length > 40) log(`   … 외 ${res.length - 40}종목 (원자료 em-flow-diagnose.json)`)
+  writeFileSync(join(BT_DIR, 'em-flow-diagnose.json'), JSON.stringify(res, null, 2))
+  log()
+}
+
 // ── main ─────────────────────────────────────────────────────────────────────
 function main() {
   const t0 = Date.now()
   const ext = loadExt({ loadFrom: '20240101', to: null })
+  if (process.argv.includes('--diagnose-close')) return diagnoseClose(ext)
   const { flow, st } = loadFlow(ext)
   const td = ext.tradingDays
   const firstIdx = td.findIndex((d) => d >= EVAL_FROM)
