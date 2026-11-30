@@ -1,6 +1,6 @@
 # 스펙: EP — 월간 보유 비중 10 / 20 / 30% 비교 (현행 운영 규칙 · 후보 `EP`)
 
-> 상태: **📝 사전 고정 초안 2026-11-30** · 분석 도구 · 매매 경로·설정 변경 0 · ⏳ 다음 = 사용자 확인 → **이 문서 커밋(사전 고정)** → 🖧 company_pc 실행 → 기록
+> 상태: **🔒 사전 고정 `51cef47`** · **⏸ 실행 대기**(사용자 *"추후에 작업"* · 2026-11-30) · 분석 도구 · 매매 경로·설정 변경 0 · ⏳ 다음 = 🖧 company_pc 실행(§실행) → 결과 회신 → 판정·기록
 > 계기: 사용자 *"월간 보유 비중 늘리는 거 검토해줘"* → *"ⓑ로 진행, 10/20/30 비교 MDD 10%p"*(2026-11-30).
 > 도구: 기존 `scripts/analysis/ds-account-run.mjs --single`(코드 변경 0 · 호출 0) — EK-2·EK-3 와 같은 운영 조건 조합.
 > 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다. 모의 결과는 실거래를 보장하지 않는다.
@@ -44,12 +44,22 @@
 
 ## 실행 (🖧 company_pc · 호출 0)
 
-```
-P='<EK-3 운영 매핑 패치에서 core_pct·satellite_pct 만 바꾼 JSON>'   # 변형마다 · 원문을 기록에 남긴다
+```bash
+# ⚠️ MAP 은 EK-3 때 쓴 운영 매핑 패치와 반드시 같아야 한다(아래 키는 기록에서 추정한 값 — 다르면 EK-3 값으로 바꾼다)
+MAP='"uptrend_strategy_keys":["turtle-20d-breakout","leader-52w-weekly"],"sideways_strategy_keys":["bollinger-lower-reversion","leader-52w-weekly"],"correction_strategy_keys":["bollinger-lower-reversion","leader-52w-weekly"],"downtrend_strategy_keys":[]'
 R="node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --single --core-mode v2 --virtual-swing pb-b1c --env-daily-loss -5"
-# 변형 C10·C20·C30 × 기간 P1·P2·P3 × 자금 1천만·1억(+100만 기록) = 변형당 9회(판정 6회) · 총 27회
-$R --settings-patch "$P" --equity 10000000 --from 2017-01-02 --to 2019-12-30 --tag ep-c20-p1-1e7
+for C in 10 20 30; do
+  P="{\"settings\":{\"core_pct\":$C,\"satellite_pct\":$((100-C)),$MAP}}"
+  echo "PATCH c$C = $P"
+  for SPAN in "p1 2017-01-02 2019-12-30" "p2 2020-01-02 2023-12-28" "p3 2024-01-02 2026-11-20"; do
+    set -- $SPAN
+    for EQ in 1000000 10000000 100000000; do
+      $R --settings-patch "$P" --equity $EQ --from $2 --to $3 --tag ep-c$C-$1-$EQ
+    done
+  done
+done
 ```
+- 회신할 것(변형 × 칸): 총수익·MDD(보수/낙관) · 트립 일수(단기 단계/계좌 단계) · 월간 보유 평균 노출 · 연도별 수익(2018·2022) · 패치 원문 · 설정 sha.
 
 - C10 은 EK-3 의 현행(바구니만) 값과 **같아야 한다**(parity) — 다르면 원인(설정 sha·코드 변경)을 먼저 확인하고, 판정 전에 보고한다.
 
