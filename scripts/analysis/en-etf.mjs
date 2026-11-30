@@ -8,8 +8,9 @@
  *
  * 스펙 해석(구현 시 확정 · 결과 전에 기록):
  *  ⓘ 봉인 S 는 `--unseal` 없이는 계산하지 않는다(재실행으로 봉인을 두 번 보지 않게).
- *  ⓘ 분배락 보정 = 앞으로 누적하는 배율: 보정일에는 ETF 수익률 대신 기초지수 수익률을 쓴다(그 차이 = 분배).
- *     시가도 그날 배율을 쓴다(분배락은 시가부터 반영).
+ *  ⓘ 분배락 보정 = 앞으로 누적하는 배율 · 시가도 그날 배율을 쓴다(분배락은 시가부터 반영).
+ *     **개정 2(2026-11-30 · 사용자 승인 · 변형 결과 열람 전):** 판정 = NAV 수익률 − 지수 수익률 < −0.3%p · 적용 = 다음 거래일 ·
+ *     크기 = NAV 이탈 · 점검 2 = 연 1~6건(진단 `--diagnose-dist` · 069500 은 연 1회 4월 분배 중심 · 종가 분배락 = NAV +1 거래일 23/23).
  *  ⓘ G2 의 RSI(2) 는 엔진 `indicators.mjs::rsi`(Wilder) · 200·5일선은 `sma` — 사본 없음. 임계는 스펙 문구대로 `< 10`.
  *  ⓘ 점검 2(분배 보정 연 2~6건)·점검 3(연 추종 ±3%p)은 **완결된 해**(2011~원천 마지막 해의 전년)만 본다.
  *  ⓘ 점검 4 = G2 진입 수(P1+P2)와 같은 수의 무작위 진입일 · 보유일은 G2 실제 보유일 목록을 섞어 배정 · 시드 20 평균.
@@ -65,20 +66,29 @@ function loadEtf() {
   return { days, dayIdx, series }
 }
 
-/** 분배락 보정(배율 누적) · 31% 점프 표시. */
+/**
+ * 분배락 보정(배율 누적) · 31% 점프 표시.
+ * 개정 2(2026-11-30 · 사용자 승인): 판정 = **NAV** 수익률 − 지수 수익률 < −0.3%p(종가는 프리미엄 잡음으로 연 3~26건 오판정) ·
+ * 적용 = **다음 거래일**(종가 분배락이 NAV 보정일 +1 거래일 · 23/23 관측) · 크기 = NAV 이탈(분배율). NAV 가 없으면 판정 안 함.
+ */
 function adjust(s) {
   let f = 1
+  let pendingF = null
   s.distDates = []
   s.jump = false
   s.bars.forEach((b, i) => {
+    if (pendingF !== null) {
+      f *= pendingF
+      pendingF = null
+    }
     if (i > 0) {
       const p = s.bars[i - 1]
-      const er = b.close / p.close - 1
-      if (Math.abs(er) > JUMP) s.jump = true
-      if (fin(b.idxClose) && fin(p.idxClose)) {
+      if (Math.abs(b.close / p.close - 1) > JUMP) s.jump = true
+      if (fin(b.idxClose) && fin(p.idxClose) && fin(b.nav) && fin(p.nav)) {
         const ir = b.idxClose / p.idxClose - 1
-        if (er - ir < DIST_GAP) {
-          f *= (1 + ir) / (1 + er)
+        const nr = b.nav / p.nav - 1
+        if (nr - ir < DIST_GAP) {
+          pendingF = (1 + ir) / (1 + nr)
           s.distDates.push(b.date)
         }
       }
@@ -374,7 +384,7 @@ function main() {
   const years = []
   for (let y = 2011; y <= lastYear; y++) years.push(y)
   const distPerYear = Object.fromEntries(years.map((y) => [y, base.distDates.filter((d) => d.startsWith(String(y))).length]))
-  checks.push({ id: '2 분배 보정 연 2~6건', ok: years.every((y) => distPerYear[y] >= 2 && distPerYear[y] <= 6), detail: distPerYear })
+  checks.push({ id: '2 분배 보정 연 1~6건(개정 2)', ok: years.every((y) => distPerYear[y] >= 1 && distPerYear[y] <= 6), detail: distPerYear })
 
   const track = {}
   for (const y of years) {
