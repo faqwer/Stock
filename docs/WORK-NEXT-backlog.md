@@ -530,7 +530,10 @@
 
 ---
 
-## 후보 EN — ETF 전환: 비용 벽을 낮춘 단기 규칙 재측정 · 📝 [사전 고정 스펙](WORK-2026-11-30-en-etf-low-cost-hypothesis-spec.md) 초안 (크기 M · 분석 도구 · 매매 경로 변경 0)
+## ~~후보 EN — ETF 전환: 비용 벽을 낮춘 단기 규칙 재측정~~ → ✅ **종결 2026-11-30 · G1~G3 전부 NOT_REPRODUCED** · [스펙·결과(아카이브)](archive/WORK-2026-11-30-en-etf-low-cost-hypothesis-spec.md) · 매매 경로 변경 0
+
+- **결과(왕복 0.10%p · P1 2016~19 / P2 2020~):** G1 월말·월초 −3.4% / +6.8%(P2 MDD −20.8% 경계 탈락) · G2 RSI2 +0.2%(거래 21) / +2.5%(MDD) · G3 섹터 회전 기준 −7.6%p / +3.3%p. **비용 전 ↔ 순 차이 연 0.5~1.2%p — 비용이 아니라 기간이 판정을 갈랐다**(신호가 국면을 넘어 재현되지 않음). 개정 2(분배락 보정 NAV · +1일 · 결과 열람 전) 뒤 실행 · **ETF 봉인 2011~15 미사용**. ⛔ 임계·기간을 바꿔 다시 재지 마라.
+- 도구 `en-etf.mjs`(`--diagnose-dist` 포함)는 남긴다. 아래는 등록 기록.
 
 출처: 사용자 *"ETF 전환 진행"*(2026-11-30). DN 결론 *"비용 전 기대값 ≈ 0 · 왕복 비용이 그것을 넘는다"* 의 비용 쪽을 바꾼다.
 - **근거 확인(2026-11-30 웹):** 국내 상장 ETF 매도 증권거래세 면제 · 국내주식형 지수 ETF 매매차익 비과세 · 분배금 15.4% — [KB자산운용](https://kbam.co.kr/insights/guide/etf-tax-guide-domestic-vs-other-types) · [삼성자산운용](https://www.samsungfund.com/etf/insight/guide/view05.do) · [토스피드](https://toss.im/tossfeed/article/etf-and-tax). 수수료 출하 기본 0.014%(각) → 가정 왕복 0.05 / 0.10%p(주식 0.25~0.35%p).

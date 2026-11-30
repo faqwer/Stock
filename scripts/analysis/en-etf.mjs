@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 후보 `EN` — ETF 전환: 비용 벽을 낮춘 단기 규칙 재측정 (사전 고정 스펙 `6783407`
- * docs/WORK-2026-11-30-en-etf-low-cost-hypothesis-spec.md)
+ * docs/archive/WORK-2026-11-30-en-etf-low-cost-hypothesis-spec.md)
  *
  *     node scripts/analysis/en-etf.mjs            # KIS·KRX 호출 0 · 점검 4종 → P1·P2 판정 → <보관처>/en-etf.json
  *     node scripts/analysis/en-etf.mjs --unseal   # P1·P2 EDGE 변형만 봉인 S(2011~15) 단 1회 확인
