@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 후보 `EO` — 하락장 판정일 인버스 ETF 보유 (분석 전용 · 사전 고정 스펙 `26ee9c3`
- * docs/WORK-2026-11-30-eo-inverse-etf-downtrend-spec.md) — **운영규칙 4(레버리지·인버스 금지)는 그대로다.**
+ * docs/archive/WORK-2026-11-30-eo-inverse-etf-downtrend-spec.md) — **운영규칙 4(레버리지·인버스 금지)는 그대로다.**
  *
  *     node scripts/analysis/eo-inverse.mjs            # KIS·KRX 호출 0 · 점검 4종 → P1·P2 판정 → <보관처>/eo-inverse.json
  *     node scripts/analysis/eo-inverse.mjs --unseal   # P1·P2 EDGE 변형만 봉인 S(2011~15) 단 1회
