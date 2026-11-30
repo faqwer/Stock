@@ -332,6 +332,20 @@ function diagnoseDist(ctx) {
   log(`\n   NAV 기준 보정일의 달 분포: ${JSON.stringify(months)}`)
   log('   NAV 기준 보정일 (날짜 · NAV 이탈 · 같은 날 종가 이탈):')
   log('   ' + N.flags.map((x) => `${x.date} ${pct(x.gap)}/${pct(x.priceGap)}`).join(' · '))
+  // 종가 분배락이 NAV 보정일보다 앞서는가 — 보정일 기준 −3~+1 거래일의 종가 이탈(종가 수익률 − 지수 수익률)
+  const gapAt = (i) => (i > 0 && i < b.length && fin(b[i].idxClose) && fin(b[i - 1].idxClose) ? b[i].close / b[i - 1].close - 1 - (b[i].idxClose / b[i - 1].idxClose - 1) : null)
+  const at = new Map(b.map((x, i) => [x.date, i]))
+  const offs = [-3, -2, -1, 0, 1]
+  const minAt = Object.fromEntries(offs.map((o) => [o, 0]))
+  log('\n   NAV 보정일 주변 종가 이탈 (−3 · −2 · −1 · 0 · +1 거래일) · ◀ = 그 창에서 가장 낮은 날:')
+  for (const x of N.flags) {
+    const i = at.get(x.date)
+    const gs = offs.map((o) => gapAt(i + o))
+    const lo = gs.reduce((m, g, k) => (fin(g) && (m < 0 || g < gs[m]) ? k : m), -1)
+    if (lo >= 0) minAt[offs[lo]]++
+    log(`   ${x.date} NAV ${pct(x.gap)} | ${gs.map((g, k) => `${pct(g)}${k === lo ? '◀' : ''}`).join(' · ')}`)
+  }
+  log(`   가장 낮은 날의 위치 분포: ${JSON.stringify(minAt)}`)
   writeFileSync(join(BT_DIR, 'en-etf-diagnose.json'), JSON.stringify({ navFill, price: P.flags, nav: N.flags }, null, 2))
   log()
 }
