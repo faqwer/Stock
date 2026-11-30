@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 후보 `EM` — 종목 단위 수급(외국인·기관 순매수) 가설 검증 (사전 고정 스펙 `33f6ad6`
- * docs/WORK-2026-11-30-em-stock-flow-hypothesis-spec.md)
+ * docs/archive/WORK-2026-11-30-em-stock-flow-hypothesis-spec.md)
  *
  *     node scripts/analysis/em-flow.mjs        # KIS·KRX 호출 0 · 원천 <보관처>/raw-ext + raw(지수) + flow/ → <보관처>/em-flow.json
  *
