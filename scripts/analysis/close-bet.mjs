@@ -18,7 +18,14 @@
  *     F  D + 거래량 ≥ 20일 평균의 2배
  *     G  E ∩ F
  *     H  C + 윗꼬리 ≥ 40% (반대 검증 — 막판에 밀린 종목)
- *   포트폴리오 곡선: 매일 통과 종목 중 거래대금 상위 --top(기본 5)개 동일 비중 · 하루 보유 · 복리 · 왕복 비용 차감.
+ *   저위험 쪽(2026-11-30 추가 · 사용자 *"급등주를 사서 다음날 매도는 리스크가 크다"* · 같은 사전 고정 규칙):
+ *     P  조용한 강세 — 등락률 0~+5% · 종가 위치 ≥ 0.7 · 대형주 · 20일선 위 · 20일 변동성(일간 수익률 표준편차) ≤ 2.5%
+ *     Q  눌림 종가매수 — 어제 종가가 20일선 위 · 오늘 −3% ~ −1% · 대형주 · 20일 변동성 ≤ 3%
+ *     R  지수 ETF 오버나잇 — KODEX 200(069500) 매일 종가 매수 → 익일 시가 매도(+ 코스피 20일선 위인 날만 · 대조: 장중 시가→종가)
+ *        원천 raw-etf/(판독 1벌 = ds-account-run.mjs::loadEtfSeries) · 비용 0.05%·0.15%(ETF 매도 거래세 면제 가정) · 분배금 미반영
+ *     대형주 = raw-ext(`l-backtest.mjs --fetch --ext`) 두 시장 합산 시가총액 상위 200 · raw-ext 가 없는 날은 P·Q 0건(추측 0)
+ *   포트폴리오 곡선: 매일 통과 종목 중 거래대금 상위 --top(기본 5)개 동일 비중 + 통과 종목 전부 동일 비중 · 하루 보유 · 복리 · 왕복 비용 차감.
+ *   위험 지표(건별 · 비용 전): 최악 1건 · 하위 5% 평균 · −3%/−5% 이하 비율 · 손익비.
  *
  * 알려진 한계(결과와 함께 적는다):
  *   - **가벼운 미래 참조** — 조건을 t 의 확정 일봉(종가·고가·거래량)으로 판정한다. 실제로는 15:20 전 값으로 판정하고 동시호가에 산다.
@@ -36,17 +43,22 @@
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
  */
 
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { BT_DIR, BT_RAW } from './bt-paths.mjs'
+import { BT_DIR, BT_EXT, BT_RAW } from './bt-paths.mjs'
+import { loadEtfSeries } from './ds-account-run.mjs'
 import { MIN_PRICE, isProductLike, loadPeriod } from './l-backtest-run.mjs'
 
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
 const JUMP = 0.31
 const POOL_N = 30
 export const COSTS = [0.0025, 0.0035]
+/** 지수 ETF 왕복 비용 가정 — 국내 주식형 ETF 는 매도 증권거래세 면제라 수수료+슬리피지만(0.05%·0.15%). 계좌 요율은 다르다. */
+export const ETF_COSTS = [0.0005, 0.0015]
+const ETF_CODE = '069500' // KODEX 200 (1배 일반형 · ⛔ 레버리지·인버스 금지 — 운영규칙 4)
+const CAP_N = 200 // 대형주 = 두 시장 합산 시가총액 상위 200(raw-ext)
 
 /** t 일봉 특징량. 필요한 과거 봉(20)이 없으면 null. */
 export function features(s, ti) {
@@ -62,6 +74,15 @@ export function features(s, ti) {
     hi20 = Math.max(hi20, s.bars[k].high)
     vsum += s.bars[k].volume
   }
+  const sma = (end) => {
+    let x = 0
+    for (let k = end - 19; k <= end; k++) x += s.bars[k].close
+    return x / 20
+  }
+  const rets = []
+  for (let k = ti - 19; k <= ti; k++) rets.push(s.bars[k].close / s.bars[k - 1].close - 1)
+  const rm = rets.reduce((a, x) => a + x, 0) / 20
+  const vol20 = Math.sqrt(rets.reduce((a, x) => a + (x - rm) ** 2, 0) / 19)
   return {
     chg: c / p.close - 1,
     closeLoc: range > 0 ? (c - l) / range : null, // 상한가 등 H=L 은 null(조건 불통과)
@@ -69,6 +90,9 @@ export function features(s, ti) {
     newHigh20: c > hi20,
     volRatio: vsum > 0 ? v / (vsum / 20) : null,
     value: c * v,
+    aboveSma20: c > sma(ti),
+    prevAboveSma20: p.close > sma(ti - 1), // 어제까지 상승 추세(오늘 하락으로 깨졌는지와 무관)
+    vol20, // 최근 20일 일간 수익률 표준편차
   }
 }
 
@@ -84,17 +108,32 @@ export const VARIANTS = {
   F,
   G: (f) => F(f) && f.newHigh20,
   H: (f) => f.top && inChg(f) && f.upperWick !== null && f.upperWick >= 0.4,
+  // ── 저위험 쪽(2026-11-30 추가 · 급등주 제외 · 대형주 = raw-ext 시총 상위 CAP_N · raw-ext 없으면 0건) ──
+  // P 조용한 강세: 0~+5% · 고가 근처(≥0.7) 마감 · 대형주 · 20일선 위 · 20일 변동성 ≤ 2.5%
+  P: (f) => f.bigCap && f.chg >= 0 && f.chg <= 0.05 && f.closeLoc !== null && f.closeLoc >= 0.7 && f.aboveSma20 && f.vol20 <= 0.025,
+  // Q 눌림 종가매수: 어제까지 20일선 위 · 오늘 −3%~−1% · 대형주 · 20일 변동성 ≤ 3%
+  Q: (f) => f.bigCap && f.prevAboveSma20 && f.chg >= -0.03 && f.chg <= -0.01 && f.vol20 <= 0.03,
 }
+// R(지수 ETF 오버나잇)은 종목 변형이 아니라 runEtf() 가 따로 센다.
 
 /** 수익률 배열 → 요약. */
-function summarize(rets) {
+function summarize(rets, costs = COSTS) {
   const n = rets.length
   if (!n) return { n: 0 }
   const sorted = [...rets].sort((a, b) => a - b)
   const mean = rets.reduce((a, b) => a + b, 0) / n
   const pct = (x) => Number((x * 100).toFixed(3))
   const out = { n, winRate: pct(rets.filter((r) => r > 0).length / n), meanGross: pct(mean), median: pct(sorted[Math.floor(n / 2)]) }
-  for (const c of COSTS) out[`meanNet${c * 1e4}bp`] = pct(mean - c)
+  for (const c of costs) out[`meanNet${c * 1e4}bp`] = pct(mean - c)
+  // 꼬리 위험(비용 전)
+  const k5 = Math.max(1, Math.floor(n * 0.05))
+  const wins = rets.filter((r) => r > 0)
+  const losses = rets.filter((r) => r < 0)
+  out.worst = pct(sorted[0])
+  out.worst5pctMean = pct(sorted.slice(0, k5).reduce((a, b) => a + b, 0) / k5)
+  out.le3pct = pct(rets.filter((r) => r <= -0.03).length / n) // −3% 이하 비율
+  out.le5pct = pct(rets.filter((r) => r <= -0.05).length / n)
+  out.payoff = wins.length && losses.length ? Number((wins.reduce((a, b) => a + b, 0) / wins.length / Math.abs(losses.reduce((a, b) => a + b, 0) / losses.length)).toFixed(2)) : null
   return out
 }
 
@@ -112,11 +151,65 @@ function curve(daily, cost) {
   return { totalPct: Number(((eq - 1) * 100).toFixed(2)), mddPct: Number((mdd * 100).toFixed(2)) }
 }
 
+/** t 일 대형주 집합 — raw-ext(행: [코드, 이름, 시, 고, 저, 종, 거래량, 거래대금, 시총, …]) 두 시장 합산 시총 상위 CAP_N. 파일 없음·손상 = null(대형주 조건 불통과 · 추측 0). */
+function capSetOf(day, extOk) {
+  if (!extOk) return null
+  const rows = []
+  for (const m of ['KOSPI', 'KOSDAQ']) {
+    const f = join(BT_EXT, `${m}-${day}.json`)
+    if (!existsSync(f)) return null
+    let r
+    try {
+      r = JSON.parse(readFileSync(f, 'utf8'))
+    } catch {
+      return null
+    }
+    if (!Array.isArray(r) || !r.length) return null
+    rows.push(...r.filter((x) => /^\d{6}$/.test(x[0]) && !isProductLike(x[1]) && fin(x[8]) && x[8] > 0))
+  }
+  return new Set(rows.sort((a, b) => b[8] - a[8]).slice(0, CAP_N).map((x) => x[0]))
+}
+
+/** R — 지수 ETF(KODEX 200) 오버나잇: 매 거래일 t 종가 매수 → t+1 시가 매도. 대조로 같은 날 시가→종가(장중)도 센다.
+ *  분배금은 반영하지 않는다(분배락 날 시가 하락만 들어가 연 1회 실제보다 불리하게 나온다 — 보수적). */
+export function runEtf({ loadFrom, from, to, idx }) {
+  let s
+  try {
+    s = loadEtfSeries(ETF_CODE, loadFrom ?? '0', null)
+  } catch (e) {
+    return { error: e.message }
+  }
+  if (s.bars.length < 2) return { error: `raw-etf 에 ${ETF_CODE} 시세 없음` }
+  const kIdx = new Map(idx.KOSPI.map((x, i) => [x.date, i]))
+  const up = (t) => {
+    const ki = kIdx.get(t)
+    if (!(ki >= 19)) return null
+    return idx.KOSPI[ki].close >= idx.KOSPI.slice(ki - 19, ki + 1).reduce((a, x) => a + x.close, 0) / 20
+  }
+  const lines = { R: [], Rup: [], intraday: [] }
+  for (let i = 0; i + 1 < s.bars.length; i++) {
+    const b = s.bars[i]
+    const nb = s.bars[i + 1]
+    if ((from && b.date < from) || (to && b.date > to)) continue
+    const r = nb.open / b.close - 1
+    lines.R.push(r)
+    lines.Rup.push(up(b.date) ? r : null) // 코스피 20일선 아래인 날은 쉰다(현금)
+    lines.intraday.push(nb.close / nb.open - 1)
+  }
+  const out = { code: ETF_CODE, costs: ETF_COSTS }
+  for (const [k, xs] of Object.entries(lines)) {
+    out[k] = { ...summarize(xs.filter((x) => x !== null), ETF_COSTS), curve: Object.fromEntries(ETF_COSTS.map((c) => [`${c * 1e4}bp`, curve(xs, c)])) }
+  }
+  return out
+}
+
 export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, top = 5, collect = null } = {}) {
   const { tradingDays, series, byDay, idx } = loadPeriod({ rawDir, loadFrom, to })
   const kIdx = new Map(idx.KOSPI.map((x, i) => [x.date, i]))
   const keys = Object.keys(VARIANTS)
-  const acc = Object.fromEntries(keys.map((k) => [k, { open: [], close: [], gapUp: 0, byYear: {}, byTrend: { up: [], down: [] }, daily: [], tradeDays: 0 }]))
+  const acc = Object.fromEntries(keys.map((k) => [k, { open: [], close: [], gapUp: 0, byYear: {}, byTrend: { up: [], down: [] }, daily: [], dailyAll: [], tradeDays: 0 }]))
+  const extOk = existsSync(BT_EXT)
+  let capMissDays = 0
   const picksOut = [] // collect 변형의 일별 포트폴리오 종목(2단계 분봉 대상)
   let dropped = { jump: 0, halted: 0 }
   let days = 0
@@ -133,6 +226,8 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       const m20 = idx.KOSPI.slice(ki - 19, ki + 1).reduce((a, x) => a + x.close, 0) / 20
       trend = idx.KOSPI[ki].close >= m20 ? 'up' : 'down'
     }
+    const bigCap = capSetOf(t, extOk)
+    if (!bigCap) capMissDays++
     const cands = []
     for (const m of ['KOSPI', 'KOSDAQ']) {
       const rows = byDay.get(t)[m].filter(([tk, name, , , , c, v]) => /^\d{6}$/.test(tk) && !isProductLike(name) && fin(c) && c >= MIN_PRICE && fin(v) && v > 0)
@@ -154,7 +249,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
           dropped.jump++
           continue
         }
-        cands.push({ ...f, ticker: tk, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1 })
+        cands.push({ ...f, bigCap: bigCap?.has(tk) ?? false, ticker: tk, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1 })
       }
     }
     for (const k of keys) {
@@ -162,6 +257,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       const a = acc[k]
       if (!picks.length) {
         a.daily.push(null)
+        a.dailyAll.push(null)
         continue
       }
       a.tradeDays++
@@ -175,11 +271,12 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       }
       const port = [...picks].sort((x, z) => z.value - x.value).slice(0, top)
       a.daily.push(port.reduce((s, p) => s + p.rOpen, 0) / port.length)
+      a.dailyAll.push(picks.reduce((s, p) => s + p.rOpen, 0) / picks.length) // 통과 종목 전부 동일 비중
       if (k === collect) for (const p of port) picksOut.push({ day: t, next: n1, ticker: p.ticker, close: p.close, nextOpen: p.nextOpen })
     }
   }
 
-  const result = { days, top, dropped, variants: {}, ...(collect ? { picks: picksOut } : {}) }
+  const result = { days, top, dropped, capMissDays, variants: {}, etf: runEtf({ loadFrom, from, to, idx }), ...(collect ? { picks: picksOut } : {}) }
   for (const k of keys) {
     const a = acc[k]
     const curves = Object.fromEntries(COSTS.map((c) => [`${c * 1e4}bp`, curve(a.daily, c)]))
@@ -189,6 +286,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       gapUpRate: a.open.length ? Number(((a.gapUp / a.open.length) * 100).toFixed(2)) : null,
       tradeDays: a.tradeDays,
       portfolioTop: curves,
+      portfolioAll: Object.fromEntries(COSTS.map((c) => [`${c * 1e4}bp`, curve(a.dailyAll, c)])),
       byYear: Object.fromEntries(Object.entries(a.byYear).map(([y, r]) => [y, summarize(r)])),
       byKospiTrend: { up: summarize(a.byTrend.up), down: summarize(a.byTrend.down) },
     }
@@ -198,8 +296,11 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
 
 function print(r) {
   const log = (s) => process.stdout.write(`${s}\n`)
-  log(`평가 거래일 ${r.days} · 제외(거래정지 ${r.dropped.halted} · ±31% ${r.dropped.jump}) · 포트폴리오 = 매일 거래대금 상위 ${r.top}`)
-  log('변형 |     건수 | 거래일 | 승률% | 평균(총)% | 순0.25% | 순0.35% | 갭상승% | 익일종가매도 평균% | 곡선0.25% 누적/MDD')
+  const pad = (v, n) => String(v ?? '-').padStart(n)
+  log(`평가 거래일 ${r.days} · 제외(거래정지 ${r.dropped.halted} · ±31% ${r.dropped.jump}) · 대형주 판정 불가일 ${r.capMissDays}(raw-ext 없음 → P·Q 0건)`)
+  log('')
+  log('[수익] 종가 매수 → 익일 시가 매도 · 곡선 = 왕복 0.25% 차감 복리 (상위5 = 거래대금 상위 5 · 전부 = 통과 종목 전부 동일 비중)')
+  log('변형 |     건수 | 거래일 | 승률% | 평균(총)% | 순0.25% | 순0.35% | 익일종가매도% | 곡선 상위5 누적/MDD | 곡선 전부 누적/MDD')
   for (const [k, v] of Object.entries(r.variants)) {
     const o = v.exitNextOpen
     if (!o.n) {
@@ -207,8 +308,30 @@ function print(r) {
       continue
     }
     const c = v.portfolioTop['25bp']
-    log(`  ${k}  | ${String(o.n).padStart(8)} | ${String(v.tradeDays).padStart(6)} | ${String(o.winRate).padStart(5)} | ${String(o.meanGross).padStart(8)} | ${String(o.meanNet25bp).padStart(7)} | ${String(o.meanNet35bp).padStart(7)} | ${String(v.gapUpRate).padStart(6)} | ${String(v.exitNextClose.meanGross).padStart(8)} | ${c.totalPct}% / ${c.mddPct}%`)
+    const ca = v.portfolioAll['25bp']
+    log(`  ${k}  | ${pad(o.n, 8)} | ${pad(v.tradeDays, 6)} | ${pad(o.winRate, 5)} | ${pad(o.meanGross, 8)} | ${pad(o.meanNet25bp, 7)} | ${pad(o.meanNet35bp, 7)} | ${pad(v.exitNextClose.meanGross, 12)} | ${pad(`${c.totalPct}% / ${c.mddPct}%`, 19)} | ${pad(`${ca.totalPct}% / ${ca.mddPct}%`, 19)}`)
   }
+  log('')
+  log('[위험] 건별 · 비용 전 — 최악 1건 · 하위 5% 평균 · −3% 이하 비율 · −5% 이하 비율 · 손익비(평균 이익 ÷ 평균 손실)')
+  log('변형 |  최악% | 하위5%평균 | ≤−3%(%) | ≤−5%(%) | 손익비')
+  for (const [k, v] of Object.entries(r.variants)) {
+    const o = v.exitNextOpen
+    if (!o.n) continue
+    log(`  ${k}  | ${pad(o.worst, 6)} | ${pad(o.worst5pctMean, 10)} | ${pad(o.le3pct, 7)} | ${pad(o.le5pct, 7)} | ${pad(o.payoff, 6)}`)
+  }
+  log('')
+  const e = r.etf
+  if (e.error) log(`[R 지수 ETF] 건너뜀 — ${e.error}`)
+  else {
+    log(`[R 지수 ETF ${e.code} KODEX 200] 왕복 비용 가정 0.05%·0.15%(ETF 매도 거래세 면제) · 분배금 미반영`)
+    log('라인      |  건수 | 승률% | 평균(총)% | 순0.05% | 순0.15% | 최악% | ≤−3%(%) | 곡선0.05% 누적/MDD | 곡선0.15% 누적/MDD')
+    for (const [k, label] of [['R', '오버나잇'], ['Rup', '오버나잇(20일선↑)'], ['intraday', '대조:장중']]) {
+      const x = e[k]
+      if (!x.n) continue
+      log(`  ${label.padEnd(12)} | ${pad(x.n, 5)} | ${pad(x.winRate, 5)} | ${pad(x.meanGross, 8)} | ${pad(x.meanNet5bp, 7)} | ${pad(x.meanNet15bp, 7)} | ${pad(x.worst, 5)} | ${pad(x.le3pct, 7)} | ${pad(`${x.curve['5bp'].totalPct}% / ${x.curve['5bp'].mddPct}%`, 18)} | ${pad(`${x.curve['15bp'].totalPct}% / ${x.curve['15bp'].mddPct}%`, 18)}`)
+    }
+  }
+  log('')
   log('※ 미래 참조(확정 일봉 판정)·동시호가 슬리피지 0 가정 — 실제보다 좋게 나올 수 있다. 투자 자문 아님.')
 }
 
