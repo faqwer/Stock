@@ -18,6 +18,12 @@
  *   E2 분할14:30    14:30~15:19 매 분 종가로 균등 분할(50회) 평균가
  *   E3 수급분할     14:30~15:19 중 "분 거래량 ≥ 13:31~14:29 분당 평균 × 1.5 이고 양봉" 인 분에서만 분할 · 그런 분이 0 이면 진입 안 함
  *   E4 수급확인종가 14:30~15:19 분당 거래량 ≥ 13:31~14:29 분당 평균 × 1.5 이고 그 구간 종가 > 시작가일 때만 KRX 종가 매수
+ *   E5 15:19재판정  대상 변형의 조건을 **15:19 가격으로 다시 판정**해 통과하면 15:19 분 종가에 매수(2026-12-01 추가 · 미래 참조 축소)
+ *                   다시 계산하는 것: 등락률(15:19 가격 ÷ 전일 종가) · 종가 위치 · 윗꼬리 · 20일 신고가 — 시가 = KRX 시가
+ *                   15:19 까지 고가·저가 = KRX 일 고가(저가)가 분봉 13:31~15:30 범위 밖이면 그 값(13:31 전에 나왔다) · 아니면 분봉 13:31~15:19 최고(최저)
+ *                     (13:31 전 고점이 동시호가 고점보다 낮았던 날은 고가를 낮게 잡는다 — 윗꼬리가 작아져 덜 통과하는 쪽 · 지어내지 않는다)
+ *                   그대로 두는 것(일봉 확정값): 거래대금 상위 여부 · 거래량 배수 · 20일 변동성 · 대형주 · 20일선 · 코스피 20일선(가벼운 미래 참조 잔존)
+ *                   ⚠️ 종가 판정으로 뽑힌 대상 안에서만 재판정한다 — 15:19 에는 통과했지만 종가에서 빠진 종목은 못 본다(전 종목 분봉 필요)
  * 청산(t+1 일):
  *   X0 시가 · X1 09:05 · X2 09:15 · X3 09:30 · X4 10:00 (그 시각까지 마지막 분 종가)
  *   X5 트레일링1%   시가부터 최고가 대비 −1% 이탈 시 매도(분 시가가 이미 아래면 그 시가) · 10:00 강제
@@ -46,6 +52,7 @@ import { pathToFileURL } from 'node:url'
 
 import { BT_DIR } from './bt-paths.mjs'
 import { COSTS, VARIANTS, run as runDaily } from './close-bet.mjs'
+const RE_EPS = 0.001 // 축 정합 반올림 여유(분봉은 KRX 축으로 비율 보정됨)
 
 export const CB_MINUTE = join(BT_DIR, 'minute-cb')
 const TARGETS_FILE = join(BT_DIR, 'close-bet-minute-targets.json')
@@ -61,8 +68,32 @@ const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length
 // ── 판정 (순수 함수 · 분봉 [{t,o,h,l,c,v}] 은 일봉 축으로 맞춘 뒤) ──────────────
 const inWin = (bars, from, to) => bars.filter((b) => b.t >= from && b.t <= to)
 
-/** t 일 분봉 + KRX 종가 → 진입가 맵 { E0..E4: price | null } */
-export function entries(mb, close) {
+/** E5 — 대상 변형 조건을 15:19 가격으로 재판정 → 15:19 가격 | null. 대상에 특징량(f)이 없으면(옛 targets 파일) undefined. */
+export function rejudge1519(mb, p, variant) {
+  if (!p.f || !(p.prevClose > 0) || !(p.open > 0) || !VARIANTS[variant]) return undefined
+  const upto = inWin(mb, '133100', '151959')
+  if (!upto.length) return null
+  const px = upto.at(-1).c
+  const all = inWin(mb, '133100', '153000')
+  const mHiAll = Math.max(...all.map((b) => b.h))
+  const mLoAll = Math.min(...all.map((b) => b.l))
+  const hi = p.high > mHiAll * (1 + RE_EPS) ? p.high : Math.max(...upto.map((b) => b.h))
+  const lo = p.low < mLoAll * (1 - RE_EPS) ? p.low : Math.min(...upto.map((b) => b.l))
+  const H = Math.max(hi, p.open, px)
+  const L = Math.min(lo, p.open, px)
+  const range = H - L
+  const f = {
+    ...p.f,
+    chg: px / p.prevClose - 1,
+    closeLoc: range > 0 ? (px - L) / range : null,
+    upperWick: range > 0 ? (H - Math.max(p.open, px)) / range : null,
+    newHigh20: Number.isFinite(p.f.hi20) ? px > p.f.hi20 : p.f.newHigh20,
+  }
+  return VARIANTS[variant](f) ? px : null
+}
+
+/** t 일 분봉 + KRX 종가 → 진입가 맵 { E0..E5: price | null } */
+export function entries(mb, close, p = {}, variant = null) {
   const pre = inWin(mb, '133100', '142959')
   const late = inWin(mb, '143000', '151959')
   const last20 = inWin(mb, '150000', '151959')
@@ -76,6 +107,7 @@ export function entries(mb, close) {
     E2: late.length ? mean(late.map((b) => b.c)) : null,
     E3: flowBars.length ? mean(flowBars.map((b) => b.c)) : null,
     E4: flowOk ? close : null,
+    E5: rejudge1519(mb, p, variant),
   }
 }
 
@@ -197,10 +229,11 @@ async function fetchAll({ limit }) {
   log(`[fetch] 완료 ${done} · 0봉 ${empty} · 실패 ${failed}`)
 }
 
-export function analyze({ targets }) {
-  const E = ['E0', 'E1', 'E2', 'E3', 'E4']
+export const ENTRY_KEYS = ['E0', 'E1', 'E2', 'E3', 'E4', 'E5']
+export function analyze({ targets, variant }) {
+  const E = ENTRY_KEYS
   const X = ['X0', 'X1', 'X2', 'X3', 'X4', 'X5', 'X6']
-  const stats = { targets: targets.length, used: 0, missing: 0, empty: 0, scale: 0 }
+  const stats = { targets: targets.length, used: 0, missing: 0, empty: 0, scale: 0, noFeat: 0 }
   const rets = Object.fromEntries(E.flatMap((e) => X.map((x) => [`${e}|${x}`, []])))
   const daily = Object.fromEntries(Object.keys(rets).map((k) => [k, new Map()]))
   const noEntry = Object.fromEntries(E.map((e) => [e, 0]))
@@ -213,7 +246,8 @@ export function analyze({ targets }) {
       continue
     }
     stats.used++
-    const en = entries(a.bars, p.close)
+    const en = entries(a.bars, p.close, p, variant)
+    if (en.E5 === undefined) stats.noFeat++
     for (const e of E) {
       const px = en[e]
       if (!(px > 0)) {
@@ -247,17 +281,18 @@ function print(res, meta) {
   const { stats, noEntry, matrix } = res
   log(`대상 ${stats.targets} (변형 ${meta.variant} · 일 ${meta.top}종목) · 사용 ${stats.used} · 파일 없음 ${stats.missing} · 0봉 ${stats.empty} · 축 불일치 ${stats.scale}`)
   log(`진입 안 함: ${Object.entries(noEntry).map(([e, n]) => `${e} ${n}`).join(' · ')}`)
+  if (stats.used) log(`15:19 재판정(E5) 통과 ${stats.used - noEntry.E5}/${stats.used} (${(((stats.used - noEntry.E5) / stats.used) * 100).toFixed(1)}%)${stats.noFeat ? ` · ⚠️ 특징량 없는 옛 대상 ${stats.noFeat}건 — --targets 를 다시 돌려라(받은 분봉은 그대로 쓴다)` : ''}`)
   log('평균 순수익률%(왕복 0.25%) / 승률%  — 행 = 진입, 열 = 청산')
   const X = ['X0', 'X1', 'X2', 'X3', 'X4', 'X5', 'X6']
   log(`        ${X.map((x) => x.padStart(14)).join('')}`)
   log(`        ${['시가', '09:05', '09:15', '09:30', '10:00', '트레일1%', '갭손절+트레일'].map((x) => x.padStart(14 - [...x].filter((ch) => ch > 'ᄀ').length)).join('')}`)
-  for (const e of ['E0', 'E1', 'E2', 'E3', 'E4']) {
+  for (const e of ENTRY_KEYS) {
     log(`  ${e}  ${X.map((x) => {
       const m = matrix[`${e}|${x}`]
       return (m.n ? `${m.meanNet25bp}/${m.winRate}` : '-').padStart(14)
     }).join('')}`)
   }
-  log('  E0 종가 · E1 분할15:00 · E2 분할14:30 · E3 수급분할 · E4 수급확인종가')
+  log('  E0 종가 · E1 분할15:00 · E2 분할14:30 · E3 수급분할 · E4 수급확인종가 · E5 15:19재판정(15:19 가격 매수)')
   log('※ 대상 선정은 확정 일봉 판정(미래 참조)·분 종가 체결 가정 — 실제보다 좋게 나올 수 있다. 투자 자문 아님.')
 }
 

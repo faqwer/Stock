@@ -89,6 +89,7 @@ export function features(s, ti) {
     closeLoc: range > 0 ? (c - l) / range : null, // 상한가 등 H=L 은 null(조건 불통과)
     upperWick: range > 0 ? (h - Math.max(o, c)) / range : null,
     newHigh20: c > hi20,
+    hi20, // t-20..t-1 최고가 — 2단계 15:19 재판정이 쓴다
     volRatio: vsum > 0 ? v / (vsum / 20) : null,
     value: c * v,
     aboveSma20: c > sma(ti),
@@ -217,6 +218,9 @@ export function runEtf({ loadFrom, from, to, idx }) {
   return out
 }
 
+/** 2단계 재판정용 — 후보 객체에서 판정 특징량만(시세 원본·수익률 제외). */
+const featOf = ({ rOpen, rClose, bar, ticker, close, nextOpen, prevClose, ...f }) => f
+
 export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, top = 5, collect = null } = {}) {
   const { tradingDays, series, byDay, idx } = loadPeriod({ rawDir, loadFrom, to })
   const kIdx = new Map(idx.KOSPI.map((x, i) => [x.date, i]))
@@ -263,7 +267,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
           dropped.jump++
           continue
         }
-        cands.push({ ...f, kospiUp: trend === null ? null : trend === 'up', bigCap: bigCap?.has(tk) ?? false, ticker: tk, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1 })
+        cands.push({ ...f, kospiUp: trend === null ? null : trend === 'up', bigCap: bigCap?.has(tk) ?? false, ticker: tk, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1, bar: s.bars[ti], prevClose: s.bars[ti - 1].close })
       }
     }
     for (const k of keys) {
@@ -287,7 +291,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       const port = [...picks].sort((x, z) => z.value - x.value).slice(0, top)
       a.daily.push(port.reduce((s, p) => s + p.rOpen, 0) / port.length)
       a.dailyAll.push(picks.reduce((s, p) => s + p.rOpen, 0) / picks.length) // 통과 종목 전부 동일 비중
-      if (k === collect) for (const p of port) picksOut.push({ day: t, next: n1, ticker: p.ticker, close: p.close, nextOpen: p.nextOpen })
+      if (k === collect) for (const p of port) picksOut.push({ day: t, next: n1, ticker: p.ticker, close: p.close, nextOpen: p.nextOpen, prevClose: p.prevClose, open: p.bar.open, high: p.bar.high, low: p.bar.low, f: featOf(p) })
     }
   }
 
