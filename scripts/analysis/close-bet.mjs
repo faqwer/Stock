@@ -187,11 +187,18 @@ export function runEtf({ loadFrom, from, to, idx }) {
     return idx.KOSPI[ki].close >= idx.KOSPI.slice(ki - 19, ki + 1).reduce((a, x) => a + x.close, 0) / 20
   }
   const lines = { R: [], Rup: [], intraday: [] }
+  const years = new Map() // 연도 → { R: [], hold: [] } (hold = 종가→종가 · 단순 보유)
+  const holdDaily = []
   for (let i = 0; i + 1 < s.bars.length; i++) {
     const b = s.bars[i]
     const nb = s.bars[i + 1]
     if ((from && b.date < from) || (to && b.date > to)) continue
     const r = nb.open / b.close - 1
+    const yr = years.get(b.date.slice(0, 4)) ?? { R: [], hold: [] }
+    years.set(b.date.slice(0, 4), yr)
+    yr.R.push(r)
+    yr.hold.push(nb.close / b.close - 1)
+    holdDaily.push(nb.close / b.close - 1)
     lines.R.push(r)
     lines.Rup.push(up(b.date) ? r : null) // 코스피 20일선 아래인 날은 쉰다(현금)
     lines.intraday.push(nb.close / nb.open - 1)
@@ -200,6 +207,9 @@ export function runEtf({ loadFrom, from, to, idx }) {
   for (const [k, xs] of Object.entries(lines)) {
     out[k] = { ...summarize(xs.filter((x) => x !== null), ETF_COSTS), curve: Object.fromEntries(ETF_COSTS.map((c) => [`${c * 1e4}bp`, curve(xs, c)])) }
   }
+  // 단순 보유 — 같은 구간 첫 종가 매수 → 끝 종가 보유(매일 비용 0 · 분배금 미반영은 같다)
+  out.hold = curve(holdDaily, 0)
+  out.byYear = Object.fromEntries([...years].map(([y, v]) => [y, { n: v.R.length, R5bp: curve(v.R, ETF_COSTS[0]).totalPct, R15bp: curve(v.R, ETF_COSTS[1]).totalPct, hold: curve(v.hold, 0).totalPct }]))
   return out
 }
 
@@ -207,7 +217,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
   const { tradingDays, series, byDay, idx } = loadPeriod({ rawDir, loadFrom, to })
   const kIdx = new Map(idx.KOSPI.map((x, i) => [x.date, i]))
   const keys = Object.keys(VARIANTS)
-  const acc = Object.fromEntries(keys.map((k) => [k, { open: [], close: [], gapUp: 0, byYear: {}, byTrend: { up: [], down: [] }, daily: [], dailyAll: [], tradeDays: 0 }]))
+  const acc = Object.fromEntries(keys.map((k) => [k, { open: [], close: [], gapUp: 0, byYear: {}, byTrend: { up: [], down: [] }, daily: [], dailyAll: [], dailyYear: [], tradeDays: 0 }]))
   const extOk = existsSync(BT_EXT)
   let capMissDays = 0
   const picksOut = [] // collect 변형의 일별 포트폴리오 종목(2단계 분봉 대상)
@@ -255,6 +265,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
     for (const k of keys) {
       const picks = cands.filter(VARIANTS[k])
       const a = acc[k]
+      a.dailyYear.push(t.slice(0, 4))
       if (!picks.length) {
         a.daily.push(null)
         a.dailyAll.push(null)
@@ -287,7 +298,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       tradeDays: a.tradeDays,
       portfolioTop: curves,
       portfolioAll: Object.fromEntries(COSTS.map((c) => [`${c * 1e4}bp`, curve(a.dailyAll, c)])),
-      byYear: Object.fromEntries(Object.entries(a.byYear).map(([y, r]) => [y, summarize(r)])),
+      byYear: Object.fromEntries(Object.entries(a.byYear).map(([y, r]) => [y, { ...summarize(r), portfolioTop25bp: curve(a.daily.filter((_, i) => a.dailyYear[i] === y), COSTS[0]) }])),
       byKospiTrend: { up: summarize(a.byTrend.up), down: summarize(a.byTrend.down) },
     }
   }
@@ -320,6 +331,25 @@ function print(r) {
     log(`  ${k}  | ${pad(o.worst, 6)} | ${pad(o.worst5pctMean, 10)} | ${pad(o.le3pct, 7)} | ${pad(o.le5pct, 7)} | ${pad(o.payoff, 6)}`)
   }
   log('')
+  const years = [...new Set(Object.values(r.variants).flatMap((v) => Object.keys(v.byYear)))].sort()
+  log('[연도별] 칸 = 평균(총)% / 그해 곡선 상위5(0.25% 차감) 누적% · 건수 적은 해(첫·끝 해)는 부분 연도')
+  log(`변형 | ${years.map((y) => pad(y, 20)).join(' | ')}`)
+  for (const [k, v] of Object.entries(r.variants)) {
+    if (!v.exitNextOpen.n) continue
+    log(`  ${k}  | ${years.map((y) => {
+      const x = v.byYear[y]
+      return pad(x?.n ? `${x.meanGross} / ${x.portfolioTop25bp.totalPct}%` : '-', 20)
+    }).join(' | ')}`)
+  }
+  log('')
+  log('[국면별] 코스피 t 종가가 20일선 위/아래 — 칸 = 건수 · 승률% · 평균(총)%')
+  log('변형 |              20일선 위 |             20일선 아래')
+  for (const [k, v] of Object.entries(r.variants)) {
+    if (!v.exitNextOpen.n) continue
+    const f = (x) => pad(x.n ? `${x.n} · ${x.winRate} · ${x.meanGross}` : '-', 22)
+    log(`  ${k}  | ${f(v.byKospiTrend.up)} | ${f(v.byKospiTrend.down)}`)
+  }
+  log('')
   const e = r.etf
   if (e.error) log(`[R 지수 ETF] 건너뜀 — ${e.error}`)
   else {
@@ -330,6 +360,9 @@ function print(r) {
       if (!x.n) continue
       log(`  ${label.padEnd(12)} | ${pad(x.n, 5)} | ${pad(x.winRate, 5)} | ${pad(x.meanGross, 8)} | ${pad(x.meanNet5bp, 7)} | ${pad(x.meanNet15bp, 7)} | ${pad(x.worst, 5)} | ${pad(x.le3pct, 7)} | ${pad(`${x.curve['5bp'].totalPct}% / ${x.curve['5bp'].mddPct}%`, 18)} | ${pad(`${x.curve['15bp'].totalPct}% / ${x.curve['15bp'].mddPct}%`, 18)}`)
     }
+    log(`  ${'단순 보유'.padEnd(12)} | 같은 구간 종가→종가 · 비용 0 → 누적 ${e.hold.totalPct}% / MDD ${e.hold.mddPct}%`)
+    log('  연도별 누적% — 오버나잇(0.05%) / 오버나잇(0.15%) / 단순 보유')
+    for (const [y, x] of Object.entries(e.byYear)) log(`    ${y} (${x.n}일): ${x.R5bp}% / ${x.R15bp}% / ${x.hold}%`)
   }
   log('')
   log('※ 미래 참조(확정 일봉 판정)·동시호가 슬리피지 0 가정 — 실제보다 좋게 나올 수 있다. 투자 자문 아님.')
