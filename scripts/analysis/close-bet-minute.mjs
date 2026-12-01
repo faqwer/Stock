@@ -51,7 +51,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { BT_DIR } from './bt-paths.mjs'
-import { COSTS, VARIANTS, run as runDaily } from './close-bet.mjs'
+import { COSTS, VARIANTS, loadPeerMaps, run as runDaily } from './close-bet.mjs'
 const RE_EPS = 0.001 // 축 정합 반올림 여유(분봉은 KRX 축으로 비율 보정됨)
 
 export const CB_MINUTE = join(BT_DIR, 'minute-cb')
@@ -166,9 +166,9 @@ function summarize(rets) {
 }
 
 // ── 모드 ──────────────────────────────────────────────────────────────────────
-function makeTargets({ variant, top, from, loadFrom, to }) {
+async function makeTargets({ variant, top, from, loadFrom, to }) {
   if (!VARIANTS[variant]) throw new Error(`알 수 없는 변형: ${variant} (가능: ${Object.keys(VARIANTS).join(',')})`)
-  const r = runDaily({ loadFrom, from, to, top, collect: variant })
+  const r = runDaily({ loadFrom, from, to, top, collect: variant, peers: await loadPeerMaps() })
   const out = { variant, top, from, to, createdAt: new Date().toISOString(), targets: r.picks }
   writeFileSync(TARGETS_FILE, `${JSON.stringify(out, null, 2)}\n`)
   const todo = r.picks.filter((p) => !existsSync(fileOf(p.ticker, p.day, HOUR_T)) || !existsSync(fileOf(p.ticker, p.next, HOUR_N))).length
@@ -301,7 +301,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const opt = (k) => (argv.includes(`--${k}`) ? argv[argv.indexOf(`--${k}`) + 1] : null)
   if (argv.includes('--targets')) {
     const d = new Date(Date.now() + 9 * 3600e3 - 360 * 86400e3).toISOString().slice(0, 10).replaceAll('-', '')
-    makeTargets({ variant: opt('variant') ?? 'D', top: Number(opt('top') ?? 5), from: opt('from') ?? d, loadFrom: opt('load-from'), to: opt('to') })
+    await makeTargets({ variant: opt('variant') ?? 'D', top: Number(opt('top') ?? 5), from: opt('from') ?? d, loadFrom: opt('load-from'), to: opt('to') })
   } else if (argv.includes('--fetch')) {
     await fetchAll({ limit: Number(opt('limit')) })
   } else if (argv.includes('--run')) {

@@ -24,6 +24,12 @@
  *     R  지수 ETF 오버나잇 — KODEX 200(069500) 매일 종가 매수 → 익일 시가 매도(+ 코스피 20일선 위인 날만 · 대조: 장중 시가→종가)
  *        원천 raw-etf/(판독 1벌 = ds-account-run.mjs::loadEtfSeries) · 비용 0.05%·0.15%(ETF 매도 거래세 면제 가정) · 분배금 미반영
  *     H2 H ∧ 코스피 20일선 위 — 2026-12-01 결과 열람 **후** 추가(사후 변형) · 판정은 표본 밖 구간(2016~2023-10) 결과로만
+ *   만쥬 기법 일봉판(2026-12-01 추가 · 원형은 분 단위 스캘핑 — 하루 단위 근사):
+ *     L1 상따 — 상한가 마감(+29% 이상 · 종가 = 고가) 종가 매수 · ⚠️ 실제로는 잔량 대기로 체결이 어렵다(결과가 좋게 나오는 쪽)
+ *     L2 첫 상한가 — L1 ∧ 전일 등락률 < +10%
+ *     J1 짝꿍(테마) — 그날 상한가 종목과 KIS 테마(theme_code.mst) 공유 · 본인 비상한가 · +3~+15% · 거래대금 ≥ 50억
+ *     J2 짝꿍(업종) — 같은 조건 · 묶음 = KIS 마스터 업종 코드(KOSDAQ part2 221 은 자기검증 통과 시만)
+ *     원천: cache/sector-master/*.mst.zip(sector-master-probe.mjs · 공개 다운로드 · 앱키 불요) · ⚠️ 현재 스냅샷(테마는 미래 참조가 특히 크다)
  *     대형주 = raw-ext(`l-backtest.mjs --fetch --ext`) 두 시장 합산 시가총액 상위 200 · raw-ext 가 없는 날은 P·Q 0건(추측 0)
  *   포트폴리오 곡선: 매일 통과 종목 중 거래대금 상위 --top(기본 5)개 동일 비중 + 통과 종목 전부 동일 비중 · 하루 보유 · 복리 · 왕복 비용 차감.
  *   위험 지표(건별 · 비용 전): 최악 1건 · 하위 5% 평균 · −3%/−5% 이하 비율 · 손익비.
@@ -48,6 +54,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { cachePath } from '../../engine/paths.mjs'
 import { BT_DIR, BT_EXT, BT_RAW } from './bt-paths.mjs'
 import { loadEtfSeries } from './ds-account-run.mjs'
 import { MIN_PRICE, isProductLike, loadPeriod } from './l-backtest-run.mjs'
@@ -60,6 +67,71 @@ export const COSTS = [0.0025, 0.0035]
 export const ETF_COSTS = [0.0005, 0.0015]
 const ETF_CODE = '069500' // KODEX 200 (1배 일반형 · ⛔ 레버리지·인버스 금지 — 운영규칙 4)
 const CAP_N = 200 // 대형주 = 두 시장 합산 시가총액 상위 200(raw-ext)
+const LIMIT_UP = 0.29 // 상한가 마감 판정(가격제한폭 30% · 호가 단위 반올림 여유)
+const PEER_MIN_VALUE = 5e9 // 짝꿍 후보 유동성 — 거래대금(종가×거래량) 50억 이상
+
+/**
+ * 짝꿍 묶음 원천 — KIS 공개 마스터(sector-master-probe.mjs 가 cache/sector-master/ 에 받는 zip · 앱키 불요 · ⛔ 여기서 받지 않는다).
+ * theme: theme_code.mst [코드 3 · 이름 40 · 종목 6 · filler 3] → ticker → Set(테마 코드)
+ * sector: kospi_code(part2 227 · 확정) + kosdaq_code(part2 221 · 추정 → 자기검증: 주식 행의 업종 코드 유효 비율 ≥ 90% 일 때만) → ticker → 업종 코드
+ * ⚠️ 둘 다 **현재 시점 스냅샷**이다 — 과거에 함께 움직여서 테마에 묶인 종목이 섞인다(미래 참조 · 테마 쪽이 특히 심하다).
+ */
+let peerMemo = null
+export function loadPeerMaps(dir = cachePath('sector-master')) {
+  if (peerMemo) return peerMemo
+  const out = { theme: null, sector: null, notes: [] }
+  let unzip, part2
+  const read = (name) => {
+    const f = join(dir, `${name}.mst.zip`)
+    if (!existsSync(f)) return null
+    return new TextDecoder('euc-kr').decode(unzip(readFileSync(f))).split(/\r?\n/).filter((l) => l.trim())
+  }
+  return (peerMemo = import('../core-monthly.mjs').then(async (cm) => {
+    unzip = cm.unzipFirstEntry
+    part2 = cm.MASTER_PART2_LEN
+    const { krxSectorCode } = await import('../sectorCode.mjs')
+    const th = read('theme_code')
+    if (th) {
+      out.theme = new Map()
+      for (const l of th) {
+        const code = l.slice(0, 3), tk = l.slice(-9, -3)
+        if (!/^\d{6}$/.test(tk)) continue
+        if (!out.theme.has(tk)) out.theme.set(tk, new Set())
+        out.theme.get(tk).add(code)
+      }
+      out.notes.push(`테마 ${out.theme.size}종목`)
+    } else out.notes.push('theme_code.mst.zip 없음 → J1 0건')
+    const sec = new Map()
+    for (const [name, tail] of [['kospi_code', part2], ['kosdaq_code', 221]]) {
+      const rows = read(name)
+      if (!rows) {
+        out.notes.push(`${name} 없음`)
+        continue
+      }
+      let st = 0, ok = 0
+      const local = new Map()
+      for (const row of rows) {
+        if (row.length <= tail) continue
+        const p2 = row.slice(-tail)
+        const tk = row.slice(0, row.length - tail).slice(0, 9).trim()
+        if (!/^\d{6}$/.test(tk) || p2.slice(0, 2) !== 'ST') continue
+        st++
+        const code = krxSectorCode(p2.slice(3, 7), p2.slice(7, 11))
+        if (code) {
+          ok++
+          local.set(tk, code)
+        }
+      }
+      if (st > 0 && ok / st >= 0.9) {
+        for (const [k, v] of local) sec.set(k, `${name}:${v}`) // 시장별 코드 공간 분리
+        out.notes.push(`${name} 업종 ${ok}/${st}`)
+      } else out.notes.push(`${name} 업종 자기검증 실패(${ok}/${st}) → 제외`)
+    }
+    out.sector = sec.size ? sec : null
+    if (!out.sector) out.notes.push('업종 원천 없음 → J2 0건')
+    return out
+  }))
+}
 
 /** t 일봉 특징량. 필요한 과거 봉(20)이 없으면 null. */
 export function features(s, ti) {
@@ -68,6 +140,7 @@ export function features(s, ti) {
   const p = s.bars[ti - 1]
   const { open: o, high: h, low: l, close: c, volume: v } = b
   if (![o, h, l, c, v, p.close].every(fin) || p.close <= 0 || o <= 0) return null
+  const pp = s.bars[ti - 2].close
   const range = h - l
   let hi20 = -Infinity
   let vsum = 0
@@ -90,6 +163,8 @@ export function features(s, ti) {
     upperWick: range > 0 ? (h - Math.max(o, c)) / range : null,
     newHigh20: c > hi20,
     hi20, // t-20..t-1 최고가 — 2단계 15:19 재판정이 쓴다
+    isLimit: c / p.close - 1 >= LIMIT_UP && c >= h, // 상한가 마감(고가 = 종가)
+    prevChg: fin(pp) && pp > 0 ? p.close / pp - 1 : null,
     volRatio: vsum > 0 ? v / (vsum / 20) : null,
     value: c * v,
     aboveSma20: c > sma(ti),
@@ -118,6 +193,15 @@ export const VARIANTS = {
   P: (f) => f.bigCap && f.chg >= 0 && f.chg <= 0.05 && f.closeLoc !== null && f.closeLoc >= 0.7 && f.aboveSma20 && f.vol20 <= 0.025,
   // Q 눌림 종가매수: 어제까지 20일선 위 · 오늘 −3%~−1% · 대형주 · 20일 변동성 ≤ 3%
   Q: (f) => f.bigCap && f.prevAboveSma20 && f.chg >= -0.03 && f.chg <= -0.01 && f.vol20 <= 0.03,
+  // ── 만쥬 기법 일봉판(2026-12-01 추가 · 사전 고정 · 원형은 분 단위 스캘핑 — 이건 하루 단위 근사다) ──
+  // L1 상따: 상한가 마감 종목을 종가 매수 — ⚠️ 실제로는 상한가 잔량 대기로 체결이 어렵다(결과가 실제보다 좋게 나오는 쪽)
+  L1: (f) => f.isLimit,
+  // L2 첫 상한가: L1 ∧ 전일 등락률 < +10%
+  L2: (f) => f.isLimit && f.prevChg !== null && f.prevChg < 0.1,
+  // J1 짝꿍(테마): 그날 상한가 마감 종목과 KIS 테마를 하나 이상 공유 · 본인은 상한가 아님 · +3~+15% · 거래대금 ≥ 50억
+  J1: (f) => f.themePeer && !f.isLimit && inChg(f) && f.value >= PEER_MIN_VALUE,
+  // J2 짝꿍(업종): 같은 조건 · 묶음 = KIS 마스터 업종 코드(중분류 우선)
+  J2: (f) => f.sectorPeer && !f.isLimit && inChg(f) && f.value >= PEER_MIN_VALUE,
 }
 // R(지수 ETF 오버나잇)은 종목 변형이 아니라 runEtf() 가 따로 센다.
 
@@ -221,7 +305,7 @@ export function runEtf({ loadFrom, from, to, idx }) {
 /** 2단계 재판정용 — 후보 객체에서 판정 특징량만(시세 원본·수익률 제외). */
 const featOf = ({ rOpen, rClose, bar, ticker, close, nextOpen, prevClose, market, ...f }) => f
 
-export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, top = 5, collect = null } = {}) {
+export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, top = 5, collect = null, peers = null } = {}) {
   const { tradingDays, series, byDay, idx } = loadPeriod({ rawDir, loadFrom, to })
   const kIdx = new Map(idx.KOSPI.map((x, i) => [x.date, i]))
   const keys = Object.keys(VARIANTS)
@@ -249,6 +333,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
     const bigCap = capSetOf(t, extOk)
     if (!bigCap) capMissDays++
     const cands = []
+    const leaders = [] // 그날 상한가 마감 종목(다음 날 봉 유무와 무관)
     for (const m of ['KOSPI', 'KOSDAQ']) {
       const rows = byDay.get(t)[m].filter(([tk, name, , , , c, v]) => /^\d{6}$/.test(tk) && !isProductLike(name) && fin(c) && c >= MIN_PRICE && fin(v) && v > 0)
       const topSet = new Set([...rows].sort((a, b) => b[5] * b[6] - a[5] * a[6]).slice(0, POOL_N).map((r) => r[0]))
@@ -258,6 +343,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
         if (ti === undefined) continue
         const f = features(s, ti)
         if (!f) continue
+        if (f.isLimit) leaders.push(tk)
         const ni = s.at.get(n1)
         if (ni === undefined) {
           dropped.halted++
@@ -271,6 +357,18 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
         }
         cands.push({ ...f, kospiUp: trend === null ? null : trend === 'up', bigCap: bigCap?.has(tk) ?? false, ticker: tk, market: m, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1, bar: s.bars[ti], prevClose: s.bars[ti - 1].close })
       }
+    }
+    // 짝꿍 표식 — 상한가 종목의 테마·업종 합집합에 속하는 후보
+    const leadThemes = new Set()
+    const leadSectors = new Set()
+    for (const tk of leaders) {
+      for (const th of peers?.theme?.get(tk) ?? []) leadThemes.add(th)
+      const sc = peers?.sector?.get(tk)
+      if (sc) leadSectors.add(sc)
+    }
+    for (const c of cands) {
+      c.themePeer = [...(peers?.theme?.get(c.ticker) ?? [])].some((th) => leadThemes.has(th))
+      c.sectorPeer = leadSectors.has(peers?.sector?.get(c.ticker))
     }
     for (const k of keys) {
       const picks = cands.filter(VARIANTS[k])
@@ -297,7 +395,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
     }
   }
 
-  const result = { days, evalDays, top, dropped, capMissDays, variants: {}, etf: runEtf({ loadFrom, from, to, idx }), ...(collect ? { picks: picksOut } : {}) }
+  const result = { days, evalDays, top, dropped, peerNotes: peers?.notes ?? ['짝꿍 원천 미적재'], capMissDays, variants: {}, etf: runEtf({ loadFrom, from, to, idx }), ...(collect ? { picks: picksOut } : {}) }
   for (const k of keys) {
     const a = acc[k]
     const curves = Object.fromEntries(COSTS.map((c) => [`${c * 1e4}bp`, curve(a.daily, c)]))
@@ -319,6 +417,7 @@ function print(r) {
   const log = (s) => process.stdout.write(`${s}\n`)
   const pad = (v, n) => String(v ?? '-').padStart(n)
   log(`평가 거래일 ${r.days} · 제외(거래정지 ${r.dropped.halted} · ±31% ${r.dropped.jump}) · 대형주 판정 불가일 ${r.capMissDays}(raw-ext 없음 → P·Q 0건)`)
+  log(`짝꿍 원천: ${r.peerNotes.join(' · ')} (없으면 node scripts/analysis/sector-master-probe.mjs — 공개 다운로드 4건 · 앱키 불요)`)
   log('')
   log('[수익] 종가 매수 → 익일 시가 매도 · 곡선 = 왕복 0.25% 차감 복리 (상위5 = 거래대금 상위 5 · 전부 = 통과 종목 전부 동일 비중)')
   log('변형 |     건수 | 거래일 | 승률% | 평균(총)% | 순0.25% | 순0.35% | 익일종가매도% | 곡선 상위5 누적/MDD | 곡선 전부 누적/MDD')
@@ -384,7 +483,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     return i > 0 ? process.argv[i + 1] : null
   }
   const tag = arg('--tag')
-  const r = run({ loadFrom: arg('--load-from'), from: arg('--from'), to: arg('--to'), top: Number(arg('--top') ?? 5) })
+  const peers = await loadPeerMaps()
+  const r = run({ loadFrom: arg('--load-from'), from: arg('--from'), to: arg('--to'), top: Number(arg('--top') ?? 5), peers })
   print(r)
   const out = join(BT_DIR, `close-bet${tag ? `-${tag}` : ''}.json`)
   writeFileSync(out, `${JSON.stringify(r, null, 2)}\n`)

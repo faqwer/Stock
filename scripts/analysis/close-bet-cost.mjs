@@ -27,7 +27,7 @@ import { pathToFileURL } from 'node:url'
 
 import { COMMISSION_PCT_DEFAULT } from '../seed-strategies.mjs'
 import { BT_DIR } from './bt-paths.mjs'
-import { VARIANTS, run as runDaily } from './close-bet.mjs'
+import { VARIANTS, loadPeerMaps, run as runDaily } from './close-bet.mjs'
 
 /**
  * 매도 거래세+농특세 합계(%) — 매도일 기준 · 적용일 오름차순.
@@ -173,7 +173,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const sleeve = Number(opt('sleeve') ?? 20)
   if (![fee, sleeve, custom?.slip ?? 0].every((v) => Number.isFinite(v) && v >= 0) || sleeve > 100) throw new Error('--fee·--slip·--sleeve 는 0 이상 숫자(--sleeve ≤ 100)')
   const meta = { variant, from: opt('from'), to: opt('to'), fee, sleeve }
-  const r = runDaily({ loadFrom: opt('load-from'), from: meta.from, to: meta.to, top: Infinity, collect: variant })
+  const r = runDaily({ loadFrom: opt('load-from'), from: meta.from, to: meta.to, top: Infinity, collect: variant, peers: await loadPeerMaps() })
   // 평가 거래일 목록 — picks 가 없는 날도 현금 일로 세야 CAGR·MDD 가 맞다
   meta.days = r.days
   const days = r.evalDays
