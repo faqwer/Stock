@@ -67,13 +67,16 @@ export const COSTS = [0.0025, 0.0035]
 export const ETF_COSTS = [0.0005, 0.0015]
 const ETF_CODE = '069500' // KODEX 200 (1배 일반형 · ⛔ 레버리지·인버스 금지 — 운영규칙 4)
 const CAP_N = 200 // 대형주 = 두 시장 합산 시가총액 상위 200(raw-ext)
-const LIMIT_UP = 0.29 // 상한가 마감 판정(가격제한폭 30% · 호가 단위 반올림 여유)
+export const LIMIT_UP = 0.29 // 상한가 마감 판정(가격제한폭 30% · 호가 단위 반올림 여유)
 const PEER_MIN_VALUE = 5e9 // 짝꿍 후보 유동성 — 거래대금(종가×거래량) 50억 이상
 
 /**
  * 짝꿍 묶음 원천 — KIS 공개 마스터(sector-master-probe.mjs 가 cache/sector-master/ 에 받는 zip · 앱키 불요 · ⛔ 여기서 받지 않는다).
  * theme: theme_code.mst [코드 3 · 이름 40 · 종목 6 · filler 3] → ticker → Set(테마 코드)
- * sector: kospi_code(part2 227 · 확정) + kosdaq_code(part2 221 · 추정 → 자기검증: 주식 행의 업종 코드 유효 비율 ≥ 90% 일 때만) → ticker → 업종 코드
+ * sector: kospi_code(part2 227 · 확정) + kosdaq_code(part2 221 · 추정) → ticker → 업종 코드 · 자기검증 = **오프셋 검사**:
+ *   읽힌 코드의 ≥ 99% 가 그 시장 코드 공간(KOSPI 00xx · KOSDAQ 1xxx)이고 주식 행의 ≥ 50% 가 코드를 가질 때만 쓴다.
+ *   (2026-12-01 개정 — 옛 "유효 비율 ≥ 90%" 는 KOSDAQ 원천의 실제 미분류(대분류 0000 · 250/1818)에 걸려 오프셋이 맞는데도 제외했다.
+ *    probe 실측: KOSDAQ 대분류 1009·1006·1014… 정상 판독. 변형 임계가 아니라 원천 검증 기준의 수정이다 — J2 결과 열람 후 개정임을 기록한다.)
  * ⚠️ 둘 다 **현재 시점 스냅샷**이다 — 과거에 함께 움직여서 테마에 묶인 종목이 섞인다(미래 참조 · 테마 쪽이 특히 심하다).
  */
 let peerMemo = null
@@ -108,7 +111,8 @@ export function loadPeerMaps(dir = cachePath('sector-master')) {
         out.notes.push(`${name} 없음`)
         continue
       }
-      let st = 0, ok = 0
+      let st = 0, ok = 0, inSpace = 0
+      const space = name === 'kosdaq_code' ? /^1\d{3}$/ : /^00\d{2}$/
       const local = new Map()
       for (const row of rows) {
         if (row.length <= tail) continue
@@ -119,13 +123,14 @@ export function loadPeerMaps(dir = cachePath('sector-master')) {
         const code = krxSectorCode(p2.slice(3, 7), p2.slice(7, 11))
         if (code) {
           ok++
+          if (space.test(code)) inSpace++
           local.set(tk, code)
         }
       }
-      if (st > 0 && ok / st >= 0.9) {
+      if (st > 0 && ok / st >= 0.5 && inSpace / ok >= 0.99) {
         for (const [k, v] of local) sec.set(k, `${name}:${v}`) // 시장별 코드 공간 분리
-        out.notes.push(`${name} 업종 ${ok}/${st}`)
-      } else out.notes.push(`${name} 업종 자기검증 실패(${ok}/${st}) → 제외`)
+        out.notes.push(`${name} 업종 ${ok}/${st}(코드 공간 ${inSpace}/${ok})`)
+      } else out.notes.push(`${name} 업종 자기검증 실패(코드 ${ok}/${st} · 코드 공간 ${inSpace}/${ok || 0}) → 제외`)
     }
     out.sector = sec.size ? sec : null
     if (!out.sector) out.notes.push('업종 원천 없음 → J2 0건')
