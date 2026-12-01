@@ -219,7 +219,7 @@ export function runEtf({ loadFrom, from, to, idx }) {
 }
 
 /** 2단계 재판정용 — 후보 객체에서 판정 특징량만(시세 원본·수익률 제외). */
-const featOf = ({ rOpen, rClose, bar, ticker, close, nextOpen, prevClose, ...f }) => f
+const featOf = ({ rOpen, rClose, bar, ticker, close, nextOpen, prevClose, market, ...f }) => f
 
 export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, top = 5, collect = null } = {}) {
   const { tradingDays, series, byDay, idx } = loadPeriod({ rawDir, loadFrom, to })
@@ -231,12 +231,14 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
   const picksOut = [] // collect 변형의 일별 포트폴리오 종목(2단계 분봉 대상)
   let dropped = { jump: 0, halted: 0 }
   let days = 0
+  const evalDays = [] // 평가 거래일(통과 0 인 날 포함 · 비용 분석의 현금 일)
 
   for (let di = 0; di + 1 < tradingDays.length; di++) {
     const t = tradingDays[di]
     const n1 = tradingDays[di + 1]
     if ((from && t < from) || (to && t > to)) continue
     days++
+    evalDays.push(t)
     // 지수 추세(대조용 구분): KOSPI t 종가 vs 20일 평균
     const ki = kIdx.get(t)
     let trend = null
@@ -267,7 +269,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
           dropped.jump++
           continue
         }
-        cands.push({ ...f, kospiUp: trend === null ? null : trend === 'up', bigCap: bigCap?.has(tk) ?? false, ticker: tk, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1, bar: s.bars[ti], prevClose: s.bars[ti - 1].close })
+        cands.push({ ...f, kospiUp: trend === null ? null : trend === 'up', bigCap: bigCap?.has(tk) ?? false, ticker: tk, market: m, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1, bar: s.bars[ti], prevClose: s.bars[ti - 1].close })
       }
     }
     for (const k of keys) {
@@ -291,11 +293,11 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       const port = [...picks].sort((x, z) => z.value - x.value).slice(0, top)
       a.daily.push(port.reduce((s, p) => s + p.rOpen, 0) / port.length)
       a.dailyAll.push(picks.reduce((s, p) => s + p.rOpen, 0) / picks.length) // 통과 종목 전부 동일 비중
-      if (k === collect) for (const p of port) picksOut.push({ day: t, next: n1, ticker: p.ticker, close: p.close, nextOpen: p.nextOpen, prevClose: p.prevClose, open: p.bar.open, high: p.bar.high, low: p.bar.low, f: featOf(p) })
+      if (k === collect) for (const p of port) picksOut.push({ day: t, next: n1, ticker: p.ticker, market: p.market, value: p.value, close: p.close, nextOpen: p.nextOpen, prevClose: p.prevClose, open: p.bar.open, high: p.bar.high, low: p.bar.low, f: featOf(p) })
     }
   }
 
-  const result = { days, top, dropped, capMissDays, variants: {}, etf: runEtf({ loadFrom, from, to, idx }), ...(collect ? { picks: picksOut } : {}) }
+  const result = { days, evalDays, top, dropped, capMissDays, variants: {}, etf: runEtf({ loadFrom, from, to, idx }), ...(collect ? { picks: picksOut } : {}) }
   for (const k of keys) {
     const a = acc[k]
     const curves = Object.fromEntries(COSTS.map((c) => [`${c * 1e4}bp`, curve(a.daily, c)]))
