@@ -23,6 +23,7 @@
  *     Q  눌림 종가매수 — 어제 종가가 20일선 위 · 오늘 −3% ~ −1% · 대형주 · 20일 변동성 ≤ 3%
  *     R  지수 ETF 오버나잇 — KODEX 200(069500) 매일 종가 매수 → 익일 시가 매도(+ 코스피 20일선 위인 날만 · 대조: 장중 시가→종가)
  *        원천 raw-etf/(판독 1벌 = ds-account-run.mjs::loadEtfSeries) · 비용 0.05%·0.15%(ETF 매도 거래세 면제 가정) · 분배금 미반영
+ *     H2 H ∧ 코스피 20일선 위 — 2026-12-01 결과 열람 **후** 추가(사후 변형) · 판정은 표본 밖 구간(2016~2023-10) 결과로만
  *     대형주 = raw-ext(`l-backtest.mjs --fetch --ext`) 두 시장 합산 시가총액 상위 200 · raw-ext 가 없는 날은 P·Q 0건(추측 0)
  *   포트폴리오 곡선: 매일 통과 종목 중 거래대금 상위 --top(기본 5)개 동일 비중 + 통과 종목 전부 동일 비중 · 하루 보유 · 복리 · 왕복 비용 차감.
  *   위험 지표(건별 · 비용 전): 최악 1건 · 하위 5% 평균 · −3%/−5% 이하 비율 · 손익비.
@@ -108,6 +109,9 @@ export const VARIANTS = {
   F,
   G: (f) => F(f) && f.newHigh20,
   H: (f) => f.top && inChg(f) && f.upperWick !== null && f.upperWick >= 0.4,
+  // H2 = H ∧ 코스피 t 종가 ≥ 20일선 — ⚠️ 2026-12-01 2023-12~2026-11 결과를 **본 뒤** 추가한 변형이다(H 가 20일선 아래·2024 에서 비용 미달).
+  //   그 구간 수치는 증거가 아니다 — 판정은 **표본 밖 구간(2016~2023-10)** 결과로만 한다. ⛔ 임계를 더 고치지 마라.
+  H2: (f) => f.top && inChg(f) && f.upperWick !== null && f.upperWick >= 0.4 && f.kospiUp === true,
   // ── 저위험 쪽(2026-11-30 추가 · 급등주 제외 · 대형주 = raw-ext 시총 상위 CAP_N · raw-ext 없으면 0건) ──
   // P 조용한 강세: 0~+5% · 고가 근처(≥0.7) 마감 · 대형주 · 20일선 위 · 20일 변동성 ≤ 2.5%
   P: (f) => f.bigCap && f.chg >= 0 && f.chg <= 0.05 && f.closeLoc !== null && f.closeLoc >= 0.7 && f.aboveSma20 && f.vol20 <= 0.025,
@@ -259,7 +263,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
           dropped.jump++
           continue
         }
-        cands.push({ ...f, bigCap: bigCap?.has(tk) ?? false, ticker: tk, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1 })
+        cands.push({ ...f, kospiUp: trend === null ? null : trend === 'up', bigCap: bigCap?.has(tk) ?? false, ticker: tk, close: c, nextOpen: nb.open, top: topSet.has(tk), rOpen: nb.open / c - 1, rClose: nb.close / c - 1 })
       }
     }
     for (const k of keys) {
