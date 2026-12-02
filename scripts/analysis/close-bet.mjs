@@ -310,7 +310,7 @@ export function runEtf({ loadFrom, from, to, idx }) {
 /** 2단계 재판정용 — 후보 객체에서 판정 특징량만(시세 원본·수익률 제외). */
 const featOf = ({ rOpen, rClose, bar, ticker, close, nextOpen, prevClose, market, ...f }) => f
 
-export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, top = 5, collect = null, peers = null } = {}) {
+export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, top = 5, collect = null, peers = null, onCand = null } = {}) {
   const { tradingDays, series, byDay, idx } = loadPeriod({ rawDir, loadFrom, to })
   const kIdx = new Map(idx.KOSPI.map((x, i) => [x.date, i]))
   const keys = Object.keys(VARIANTS)
@@ -374,6 +374,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
     for (const c of cands) {
       c.themePeer = [...(peers?.theme?.get(c.ticker) ?? [])].some((th) => leadThemes.has(th))
       c.sectorPeer = leadSectors.has(peers?.sector?.get(c.ticker))
+      if (onCand) onCand(t, c) // 강도별 표(close-bet-dose.mjs) — 후보 1건씩 · 집계 불변
     }
     for (const k of keys) {
       const picks = cands.filter(VARIANTS[k])
