@@ -76,7 +76,34 @@ export const VARIANTS = {
   M1: { label: '회전율 높음 · 최상승(지속)', pick: (g) => g.tq === 3 && g.rq === 5, asc: false },
 }
 
-function readExt(day) {
+/**
+ * y(판정 기준일 = 진입 전 거래일) 종가까지의 횡단면 종목군 1벌 — run() 과 overheat-filter-diag.mjs 가 같은 정의를 쓴다(사본 0).
+ * 반환: [{ tk, s, yi, r5, turn }] · 필터 = 머리 주석 "종목군" 그대로.
+ */
+export function crossSectionAt({ series, byDay, y, ext }) {
+  const out = []
+  const day = byDay.get(y)
+  if (!day || !ext) return out
+  for (const m of ['KOSPI', 'KOSDAQ']) {
+    for (const [tk, name] of day[m]) {
+      if (!/^\d{6}$/.test(tk) || isProductLike(name)) continue
+      const e = ext.get(tk)
+      const s = series.get(tk)
+      const yi = s?.at.get(y)
+      if (!e || yi === undefined || yi < 20 || e.mcap < MIN_MCAP) continue
+      const win = s.bars.slice(yi - 20, yi + 1)
+      if (win.length !== 21 || win.some((b) => ![b.close, b.volume].every(fin) || b.close <= 0)) continue
+      if (s.bars[yi].close < MIN_PRICE) continue
+      if (win.slice(-6).some((b, i, a) => i > 0 && Math.abs(b.close / a[i - 1].close - 1) > JUMP)) continue
+      const avgVal = win.slice(1).reduce((a, b) => a + b.close * b.volume, 0) / 20
+      if (avgVal < MIN_AVG_VALUE) continue
+      out.push({ tk, s, yi, r5: s.bars[yi].close / s.bars[yi - 5].close - 1, turn: win.slice(-5).reduce((a, b) => a + b.volume, 0) / 5 / e.shares })
+    }
+  }
+  return out
+}
+
+export function readExt(day) {
   const m = new Map()
   for (const mk of ['KOSPI', 'KOSDAQ']) {
     const f = join(BT_EXT, `${mk}-${day}.json`)
@@ -120,21 +147,8 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
     }
     weeks++
     const uni = []
-    for (const m of ['KOSPI', 'KOSDAQ']) {
-      for (const [tk, name] of byDay.get(y)[m]) {
-        if (!/^\d{6}$/.test(tk) || isProductLike(name)) continue
-        const e = ext.get(tk)
-        const s = series.get(tk)
-        const yi = s?.at.get(y)
-        if (!e || yi === undefined || yi < 20 || e.mcap < MIN_MCAP) continue
-        const win = s.bars.slice(yi - 20, yi + 1)
-        if (win.length !== 21 || win.some((b) => ![b.close, b.volume].every(fin) || b.close <= 0)) continue
-        if (s.bars[yi].close < MIN_PRICE) continue
-        if (win.slice(-6).some((b, i, a) => i > 0 && Math.abs(b.close / a[i - 1].close - 1) > JUMP)) continue
-        const avgVal = win.slice(1).reduce((a, b) => a + b.close * b.volume, 0) / 20
-        if (avgVal < MIN_AVG_VALUE) continue
-        const r5 = s.bars[yi].close / s.bars[yi - 5].close - 1
-        const turn = win.slice(-5).reduce((a, b) => a + b.volume, 0) / 5 / e.shares
+    for (const { tk, s, yi, r5, turn } of crossSectionAt({ series, byDay, y, ext })) {
+      {
         // 매매: t 시가 → t2 시가
         const ei = s.at.get(t)
         const xi = s.at.get(t2)
