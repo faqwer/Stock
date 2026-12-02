@@ -29,6 +29,8 @@
  *     L2 첫 상한가 — L1 ∧ 전일 등락률 < +10%
  *     J1 짝꿍(테마) — 그날 상한가 종목과 KIS 테마(theme_code.mst) 공유 · 본인 비상한가 · +3~+15% · 거래대금 ≥ 50억
  *     J2 짝꿍(업종) — 같은 조건 · 묶음 = KIS 마스터 업종 코드(KOSDAQ part2 221 은 자기검증 통과 시만)
+ *   강도별 표 열람 뒤 사후 변형(2026-12-02 · 판정은 120거래일 재판단으로만):
+ *     K1 +3~15% · 윗꼬리 ≥ 40% · 거래대금 ≥ 1,000억 · K2 H 의 등락률 +3~11% 미만 · K3 H ∧ 업종 짝꿍
  *     원천: cache/sector-master/*.mst.zip(sector-master-probe.mjs · 공개 다운로드 · 앱키 불요) · ⚠️ 현재 스냅샷(테마는 미래 참조가 특히 크다)
  *     대형주 = raw-ext(`l-backtest.mjs --fetch --ext`) 두 시장 합산 시가총액 상위 200 · raw-ext 가 없는 날은 P·Q 0건(추측 0)
  *   포트폴리오 곡선: 매일 통과 종목 중 거래대금 상위 --top(기본 5)개 동일 비중 + 통과 종목 전부 동일 비중 · 하루 보유 · 복리 · 왕복 비용 차감.
@@ -207,6 +209,14 @@ export const VARIANTS = {
   J1: (f) => f.themePeer && !f.isLimit && inChg(f) && f.value >= PEER_MIN_VALUE,
   // J2 짝꿍(업종): 같은 조건 · 묶음 = KIS 마스터 업종 코드(중분류 우선)
   J2: (f) => f.sectorPeer && !f.isLimit && inChg(f) && f.value >= PEER_MIN_VALUE,
+  // ── 강도별 표(close-bet-dose.mjs) 열람 **뒤** 만든 사후 변형(2026-12-02) — 2016~2023-10·2023-12~ 두 구간 수치는 증거가 아니다.
+  //    판정은 2026-12-02 이후 120거래일 재판단(EQ 기록 §5)으로만 한다. ⛔ 임계를 더 고치지 마라.
+  // K1 대형 거래: +3~15% · 윗꼬리 ≥ 40% · 거래대금 ≥ 1,000억(상위 30 제한 없음 · 동시호가 슬리피지 ≈ 0 가정이 현실적인 종목)
+  K1: (f) => inChg(f) && f.upperWick !== null && f.upperWick >= 0.4 && f.value >= 1000e8,
+  // K2 H 의 등락률 상한 축소: +3% 이상 +11% 미만(강도별 표에서 +11% 이상이 두 구간 모두 약했다)
+  K2: (f) => f.top && f.chg >= 0.03 && f.chg < 0.11 && f.upperWick !== null && f.upperWick >= 0.4,
+  // K3 신호 겹침: H ∧ 상한가 업종 짝꿍 표식(J2 와 같은 업종 묶음)
+  K3: (f) => f.top && inChg(f) && f.upperWick !== null && f.upperWick >= 0.4 && f.sectorPeer,
 }
 // R(지수 ETF 오버나잇)은 종목 변형이 아니라 runEtf() 가 따로 센다.
 
