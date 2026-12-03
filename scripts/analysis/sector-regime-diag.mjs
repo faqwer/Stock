@@ -18,6 +18,10 @@
  *   초과 수익: 같은 날 종목군 전체 평균 대비(시장 방향 제거).
  * 통과 기준(사전 고정 · 두 구간 모두): ① 하락장 날 강한 업종 20일 평균 − 약한 업종 20일 평균 > 0
  *   ② 하락장 날 강한 업종 20일 평균(절대) > 0.26%(연도별 거래세+수수료 왕복 근사). 둘 다면 2단계(DS 러너 가상 모드 · 스펙 먼저)로 넘긴다.
+ * 2차(2026-12-03 · 1차 결과 열람 **뒤** 추가 — 사후 변형이라 통과해도 증거의 무게는 약하다 · 사용자 *"업종마다 어떤 장인지 따로 판단하면?"*):
+ *   업종 국면 = 운영 판정 `decideRegime` 을 업종 지수 1개에 그대로 적용({KOSPI: 업종, KOSDAQ: 업종} · 업종별 히스테리시스 상태 · 60봉 미만·판정 실패 = 판정 없음).
+ *   시장 하락장 날에 "업종이 하락장 아님(= 새 규칙이면 진입 허용)" vs "업종도 하락장" 의 20일 전방 비교 + 시장 국면 × 업종 국면 전체 표.
+ *   통과(두 구간 모두): ① 허용 쪽 20일 평균 > 차단 쪽 ② 허용 쪽 20일 절대 > 0.26%.
  * 한계: 업종 = 현재 스냅샷(상장폐지·업종 변경 미반영) · 동일 가중 · 20일 창 겹침(관측 독립 아님) · 비용·한도·정원 미반영(진단).
  * 계약: 매매 경로 아님 · test-gate 미등록 · state/ 쓰기 0 · KIS·KRX 호출 0 · ⛔ 원천·산출물 커밋 금지(KRX 약관 §11②)
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
@@ -29,6 +33,7 @@ import { pathToFileURL } from 'node:url'
 
 import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { loadPeerMaps } from './close-bet.mjs'
+import { decideRegime } from '../decide-regime.mjs'
 import { indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
 import { crossSectionAt, readExt } from './swing-turnover-reversal.mjs'
 
@@ -69,6 +74,10 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
     regimeAt.set(tradingDays[di], r.ok ? r.regime : null)
   }
   const level = new Map() // 업종 → 누적 지수 이력 [{d, v}]
+  const secState = new Map() // 업종 → 직전 국면(히스테리시스)
+  const REGS = ['UPTREND', 'SIDEWAYS', 'CORRECTION', 'DOWNTREND']
+  const grid = Object.fromEntries(['DOWN', 'OTHER'].map((m) => [m, Object.fromEntries([...REGS, 'NA'].map((r) => [r, []]))]))
+  const byYear2 = {}
   const groups = { DOWN: { strong: [], weak: [], days: 0, strongSectorShare: [] }, OTHER: { strong: [], weak: [], days: 0, strongSectorShare: [] } }
   const byYear = {}
   let extMissing = 0
@@ -92,6 +101,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       members.get(sc).push({ x, r: p1 / p0 - 1 })
     }
     const strongSet = new Set()
+    const secRegime = new Map()
     let eligibleSectors = 0
     for (const [sc, ms] of members) {
       const hist = level.get(sc) ?? []
@@ -99,6 +109,14 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
         const prev = hist.length ? hist.at(-1).v : 1
         hist.push({ d, v: prev * (1 + mean(ms.map((m) => m.r))) })
         level.set(sc, hist)
+      }
+      if (ms.length >= MIN_MEMBERS && hist.length >= 60 && hist.at(-1).d === d) {
+        const ind = indexIndicators(hist.map((h) => h.v))
+        const rg = decideRegime({ KOSPI: ind, KOSDAQ: ind }, secState.get(sc) ?? null)
+        if (rg.ok) {
+          secState.set(sc, rg.regime)
+          secRegime.set(sc, rg.regime)
+        }
       }
       if (ms.length >= MIN_MEMBERS && hist.length >= MA && hist.at(-1).d === d) {
         eligibleSectors++
@@ -121,7 +139,7 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
         const r5 = fwd(x.s, x.yi, 5)
         const r20 = fwd(x.s, x.yi, 20)
         if (r5 === null || r20 === null) continue
-        rows.push({ strong: strongSet.has(sc), r5, r20 })
+        rows.push({ strong: strongSet.has(sc), sreg: secRegime.get(sc) ?? 'NA', r5, r20 })
       }
     }
     if (rows.length < 30) continue
@@ -131,6 +149,8 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
       const rec = { r5: r.r5, r20: r.r20, x5: r.r5 - m5, x20: r.r20 - m20 }
       g[r.strong ? 'strong' : 'weak'].push(rec)
       if (reg === 'DOWNTREND') ((byYear[y] ??= { strong: [], weak: [], days: new Set() })[r.strong ? 'strong' : 'weak']).push(rec), byYear[y].days.add(d)
+      grid[reg === 'DOWNTREND' ? 'DOWN' : 'OTHER'][r.sreg].push(rec)
+      if (reg === 'DOWNTREND' && r.sreg !== 'NA') ((byYear2[y] ??= { allowed: [], blocked: [] })[r.sreg === 'DOWNTREND' ? 'blocked' : 'allowed']).push(rec)
     }
   }
   const sum = (xs) => ({
@@ -154,6 +174,15 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, 
     c2_strongAbsAboveCost: D.strong.mean20 !== null && D.strong.mean20 > COST_HURDLE * 100,
   }
   out.criteria.pass = out.criteria.c1_strongBeatsWeak && out.criteria.c2_strongAbsAboveCost
+  // 2차 — 업종 국면
+  out.sectorRegime = { grid: Object.fromEntries(Object.entries(grid).map(([m, g]) => [m, Object.fromEntries(Object.entries(g).map(([r, xs]) => [r, sum(xs)]))])) }
+  const allowed = [...grid.DOWN.UPTREND, ...grid.DOWN.SIDEWAYS, ...grid.DOWN.CORRECTION]
+  const A = sum(allowed), Bk = sum(grid.DOWN.DOWNTREND)
+  const sp2 = A.mean20 !== null && Bk.mean20 !== null ? A.mean20 - Bk.mean20 : null
+  out.sectorRegime.down = { allowed: A, blocked: Bk }
+  out.sectorRegime.byYearDown = Object.fromEntries(Object.entries(byYear2).sort().map(([y, v]) => [y, { allowed: sum(v.allowed), blocked: sum(v.blocked) }]))
+  out.sectorRegime.criteria = { spread20Pct: sp2 === null ? null : Number(sp2.toFixed(3)), c1_allowedBeatsBlocked: sp2 !== null && sp2 > 0, c2_allowedAbsAboveCost: A.mean20 !== null && A.mean20 > COST_HURDLE * 100 }
+  out.sectorRegime.criteria.pass = out.sectorRegime.criteria.c1_allowedBeatsBlocked && out.sectorRegime.criteria.c2_allowedAbsAboveCost
   return out
 }
 
@@ -176,6 +205,17 @@ function print(r, meta) {
   log('')
   const c = r.criteria
   log(`[사전 기준] ① 강한 − 약한 20일 = ${c.spread20Pct}%p → ${c.c1_strongBeatsWeak ? '충족' : '미충족'} · ② 강한 20일 절대 > ${COST_HURDLE * 100}% → ${c.c2_strongAbsAboveCost ? '충족' : '미충족'} · 이 구간 ${c.pass ? '통과' : '미통과'}(두 구간 모두 통과해야 2단계)`)
+  const S = r.sectorRegime
+  const LAB = { UPTREND: '상승', SIDEWAYS: '횡보', CORRECTION: '조정', DOWNTREND: '하락', NA: '판정없음' }
+  log('')
+  log('[2차 · 업종별 국면] 업종 지수에 운영 국면 판정을 그대로 적용 — 칸 = n · 20일 평균% · 20일 승률% · 20일 초과%')
+  log(`  시장 \\ 업종 | ${Object.keys(LAB).map((k) => pad(LAB[k], 26)).join(' |')}`)
+  for (const [m, g] of Object.entries(S.grid)) log(`  ${(m === 'DOWN' ? '시장 하락장' : '시장 그 외').padEnd(10)} | ${Object.keys(LAB).map((k) => pad(g[k].n ? `${g[k].n} · ${g[k].mean20} · ${g[k].win20} · ${g[k].excess20}` : '-', 26)).join(' |')}`)
+  log('')
+  log(`  시장 하락장 날 · 업종 하락장 아님(허용) ${S.down.allowed.n} · 20일 ${S.down.allowed.mean20}% / 업종도 하락장(차단) ${S.down.blocked.n} · 20일 ${S.down.blocked.mean20}%`)
+  log(`  연도별(허용 / 차단 20일 평균%): ${Object.entries(S.byYearDown).map(([y, v]) => `${y} ${v.allowed.mean20}/${v.blocked.mean20}`).join(' · ')}`)
+  const c2 = S.criteria
+  log(`[2차 사전 기준] ① 허용 − 차단 20일 = ${c2.spread20Pct}%p → ${c2.c1_allowedBeatsBlocked ? '충족' : '미충족'} · ② 허용 20일 절대 > ${COST_HURDLE * 100}% → ${c2.c2_allowedAbsAboveCost ? '충족' : '미충족'} · 이 구간 ${c2.pass ? '통과' : '미통과'}(사후 변형 · 두 구간 모두 통과해야 2단계)`)
   log('※ 업종 = 현재 스냅샷 · 동일 가중 · 20일 창 겹침 · 비용·한도 미반영(진단). 투자 자문 아님.')
 }
 
