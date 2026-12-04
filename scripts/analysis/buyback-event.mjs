@@ -9,6 +9,8 @@
  *       → <backtest-data>/dart/B001/YYYYMM.json (자사주 취득 공시 행만 저장)
  *   ③ 집계(호출 0):
  *     node scripts/analysis/buyback-event.mjs --run [--load-from 20150101] [--from 20160101] [--to 20231031] [--tag x]
+ *   ④ 2단계 견고성 + 포트폴리오(호출 0 · 2026-12-04 · 1단계 두 구간 통과 뒤 · 규칙은 결과 열람 전 고정):
+ *     node scripts/analysis/buyback-event.mjs --run2 [--load-from …] [--from …] [--to …] [--tag x]
  *
  * 근거: 국내 연구 — 자기주식 취득 공시 전후 누적 초과수익(+4.1% · 2024~2026 코스피 282건) · 매입 다음 해 +1.9%(주가 안정 목적 +6.8%).
  *   수익 상당 부분이 공시일에 난다 — 그래서 **공시 다음 거래일 시가 진입**(DART list 는 접수 시각이 없다 · 장중 공시라도 당일 진입 가정 금지).
@@ -31,9 +33,12 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { kstParts } from '../../engine/calendar.mjs'
+import { COMMISSION_PCT_DEFAULT } from '../seed-strategies.mjs'
+import { sellTaxPct } from './close-bet-cost.mjs'
+import { run as lowvolRun } from './lowvol-core.mjs'
 import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { fatal, makeClient, scan } from './dn6-dart-probe.mjs'
-import { loadPeriod } from './l-backtest-run.mjs'
+import { MIN_PRICE, isProductLike, loadPeriod } from './l-backtest-run.mjs'
 
 const DIR = join(BT_DIR, 'dart', 'B001')
 const JUMP = 0.31
@@ -219,6 +224,187 @@ export function run({ rawDir = BT_RAW, loadFrom = null, from = null, to = null }
   }
 }
 
+/**
+ * 2단계(사전 고정 · 2026-12-04):
+ *   견고성 — 20일 초과의 중앙값 · 양끝 5% 절사 평균 · **같은 시장 유동 종목 동일 가중 평균 대비 초과**(시총가중 지수 ↔ 중소형 쏠림 보정 ·
+ *     유동 = 진입 전일 기준 종가 ≥ MIN_PRICE · 20일 평균 거래대금 ≥ 10억 · 보통주) · 유동 이벤트만 · 2020-03 접수 제외.
+ *   포트폴리오 — 유동 이벤트만 · 진입일 시가 매수(전일 종가 기준 계좌의 10% · 현금 한도) · 동시 최대 10 · 자리가 없으면 건너뜀(같은 날 여럿이면 20일 평균 거래대금 큰 순) ·
+ *     진입 포함 20거래일째 종가 매도 · 수수료 편도 COMMISSION_PCT_DEFAULT · 매도 거래세 연도별 · S1 슬리피지 0 · S2 편도 0.05% · 보유 중 일간 ±31% 초과 = 0(권리 이벤트) ·
+ *     봉 결측 = 값 유지 · 예정일 봉 없으면 다음 봉 종가에 매도.
+ *   통과(두 구간 모두): ① 중앙값 > 0 ∧ 동일 가중 대비 초과 평균 > 0 ② 포트폴리오 S2 연수익 > 0 ∧ MDD 가 CAP30(lowvol-core 의 운영 월간 보유 산식 · S2)보다 나쁘지 않음.
+ */
+const LIQ_VALUE = 10e8
+const SLOTS = 10
+const HOLD = 20
+
+function avgValue(s, i) {
+  if (i < 20) return null
+  let v = 0
+  for (let k = i - 19; k <= i; k++) {
+    const b = s.bars[k]
+    if (!fin(b.close) || !fin(b.volume)) return null
+    v += b.close * b.volume
+  }
+  return v / 20
+}
+
+export function run2({ rawDir = BT_RAW, loadFrom = null, from = null, to = null, fee = COMMISSION_PCT_DEFAULT / 100 } = {}) {
+  const P = loadPeriod({ rawDir, loadFrom, to })
+  const { tradingDays, series, byDay } = P
+  const fromYm = (from ?? tradingDays[0]).slice(0, 6), toYm = (to ?? tradingDays.at(-1)).slice(0, 6)
+  const events = loadEvents(fromYm, toYm, tradingDays).filter((e) => (!from || tradingDays[e.entryIdx] >= from) && (!to || tradingDays[e.entryIdx] <= to))
+  // 같은 시장 유동 종목 동일 가중 20일 수익(진입일 시가 → 진입 포함 20거래일째 종가) — (진입일, 시장) 메모
+  const ewMemo = new Map()
+  const ewRet = (ei, cls) => {
+    const k = `${ei}|${cls}`
+    if (ewMemo.has(k)) return ewMemo.get(k)
+    const m = cls === 'Y' ? 'KOSPI' : 'KOSDAQ'
+    const y = tradingDays[ei - 1]
+    const rs = []
+    for (const [tk, name] of byDay.get(y)?.[m] ?? []) {
+      if (!/^\d{6}$/.test(tk) || isProductLike(name)) continue
+      const s = series.get(tk)
+      const yi = s?.at.get(y)
+      if (yi === undefined || !(s.bars[yi].close >= MIN_PRICE) || !(avgValue(s, yi) >= LIQ_VALUE)) continue
+      const si = s.at.get(tradingDays[ei])
+      if (si !== yi + 1) continue
+      const xi = si + HOLD - 1
+      if (xi >= s.bars.length || !(s.bars[si].open > 0)) continue
+      let bad = Math.abs(s.bars[si].open / s.bars[yi].close - 1) > JUMP
+      for (let q = si + 1; q <= xi && !bad; q++) if (!(s.bars[q].close > 0) || Math.abs(s.bars[q].close / s.bars[q - 1].close - 1) > JUMP) bad = true
+      if (!bad) rs.push(s.bars[xi].close / s.bars[si].open - 1)
+    }
+    const v = rs.length >= 30 ? mean(rs) : null
+    ewMemo.set(k, v)
+    return v
+  }
+  const recs = []
+  for (const e of events) {
+    const s = series.get(e.code)
+    const si = s?.at.get(tradingDays[e.entryIdx])
+    if (si === undefined || si < 21) continue
+    const open = s.bars[si].open
+    if (!(open > 0) || Math.abs(open / s.bars[si - 1].close - 1) > JUMP) continue
+    const xi = si + HOLD - 1
+    if (xi >= s.bars.length) continue
+    let bad = false
+    for (let q = si + 1; q <= xi; q++) if (!(s.bars[q].close > 0) || Math.abs(s.bars[q].close / s.bars[q - 1].close - 1) > JUMP) bad = true
+    if (bad) continue
+    const r = s.bars[xi].close / open - 1
+    const ew = ewRet(e.entryIdx, e.cls)
+    const val = avgValue(s, si - 1)
+    recs.push({ ...e, r, ew, xew: ew === null ? null : r - ew, liquid: val !== null && val >= LIQ_VALUE && s.bars[si - 1].close >= MIN_PRICE, val, m2003: e.rcept.slice(0, 6) === '202003' })
+  }
+  const median = (xs) => {
+    if (!xs.length) return null
+    const a = [...xs].sort((p, q) => p - q)
+    return a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2
+  }
+  const trimmed = (xs) => {
+    if (xs.length < 20) return mean(xs)
+    const a = [...xs].sort((p, q) => p - q)
+    const k = Math.floor(a.length * 0.05)
+    return mean(a.slice(k, a.length - k))
+  }
+  const rob = (xs) => {
+    const x = xs.filter((r) => r.xew !== null)
+    return { n: xs.length, meanRawPct: pct(mean(xs.map((r) => r.r))), medianRawPct: pct(median(xs.map((r) => r.r))), meanXewPct: pct(mean(x.map((r) => r.xew))), medianXewPct: pct(median(x.map((r) => r.xew))), trimmedXewPct: pct(trimmed(x.map((r) => r.xew))), winXewPct: x.length ? pct(x.filter((r) => r.xew > 0).length / x.length, 1) : null }
+  }
+  const robust = {
+    all: rob(recs),
+    liquid: rob(recs.filter((r) => r.liquid)),
+    ex202003: rob(recs.filter((r) => !r.m2003)),
+    liquidEx202003: rob(recs.filter((r) => r.liquid && !r.m2003)),
+    trust: rob(recs.filter((r) => r.kind === 'TRUST' && r.liquid)),
+    direct: rob(recs.filter((r) => r.kind === 'DIRECT' && r.liquid)),
+  }
+  // ── 포트폴리오 ──
+  const liquidEvents = recs.filter((r) => r.liquid)
+  const byEntry = new Map()
+  for (const r of liquidEvents) {
+    if (!byEntry.has(r.entryIdx)) byEntry.set(r.entryIdx, [])
+    byEntry.get(r.entryIdx).push(r)
+  }
+  const startIdx = liquidEvents.length ? Math.min(...liquidEvents.map((r) => r.entryIdx)) : null
+  let endIdx = tradingDays.length - 1
+  if (to) while (endIdx > 0 && tradingDays[endIdx] > to) endIdx--
+  const portfolio = {}
+  for (const [sk, slip] of [['S1', 0], ['S2', 0.0005]]) {
+    if (startIdx === null) break
+    let cash = 1
+    let pos = [] // { code, s, units, last, exitIdx }
+    const eq = []
+    let taken = 0, skipped = 0
+    const yearly = {}
+    let prevEq = 1
+    for (let i = startIdx; i <= endIdx; i++) {
+      const d = tradingDays[i]
+      const equityPrev = cash + pos.reduce((a, p) => a + p.units * p.last, 0)
+      // 진입(시가)
+      const cand = (byEntry.get(i) ?? []).sort((a, b) => b.val - a.val)
+      for (const c of cand) {
+        if (pos.length >= SLOTS || pos.some((p) => p.code === c.code)) { skipped++; continue }
+        const s = series.get(c.code)
+        const si = s.at.get(d)
+        const open = s.bars[si].open
+        const budget = Math.min(equityPrev / SLOTS, cash)
+        if (budget <= 0) { skipped++; continue }
+        const units = budget / (open * (1 + fee + slip))
+        cash -= budget
+        pos.push({ code: c.code, s, units, last: open, exitIdx: i + HOLD - 1 })
+        taken++
+      }
+      // 종가 평가 · 매도
+      const keep = []
+      for (const p of pos) {
+        const k = p.s.at.get(d)
+        if (k !== undefined) {
+          const c = p.s.bars[k].close
+          if (c > 0) p.last = Math.abs(c / p.last - 1) <= JUMP ? c : p.last
+        }
+        if (i >= p.exitIdx && k !== undefined) cash += p.units * p.last * (1 - fee - slip - sellTaxPct(d) / 100)
+        else keep.push(p)
+      }
+      pos = keep
+      const E = cash + pos.reduce((a, p) => a + p.units * p.last, 0)
+      eq.push(E)
+      yearly[d.slice(0, 4)] = (yearly[d.slice(0, 4)] ?? 1) * (E / prevEq)
+      prevEq = E
+    }
+    let peak = 1, mdd = 0
+    for (const v of eq) { peak = Math.max(peak, v); mdd = Math.min(mdd, v / peak - 1) }
+    const yrs = eq.length / 252
+    const total = eq.at(-1)
+    portfolio[sk] = { taken, skipped, totalPct: pct(total - 1, 2), cagrPct: pct(yrs > 0 ? total ** (1 / yrs) - 1 : null, 2), mddPct: pct(mdd, 2), byYearPct: Object.fromEntries(Object.entries(yearly).map(([y, v]) => [y, pct(v - 1, 1)])) }
+  }
+  const lv = lowvolRun({ rawDir, loadFrom, from, to })
+  const cap30 = lv.scenarios.S2.CAP30
+  const L = robust.liquid
+  const c1 = fin(L.medianXewPct) && L.medianXewPct > 0 && fin(L.meanXewPct) && L.meanXewPct > 0
+  const c2 = fin(portfolio.S2?.cagrPct) && portfolio.S2.cagrPct > 0 && fin(portfolio.S2?.mddPct) && portfolio.S2.mddPct >= cap30.mddPct
+  return { events: events.length, recs: recs.length, robust, portfolio, cap30S2: { cagrPct: cap30.cagrPct, mddPct: cap30.mddPct, totalPct: cap30.totalPct }, kospiTotalPct: lv.kospiTotalPct, criteria: { c1_medianAndEwPositive: c1, c2_portfolioPositiveAndMddOk: c2, pass: c1 && c2 } }
+}
+
+function print2(r, meta) {
+  const log = (s) => process.stdout.write(`${s}\n`)
+  const pad = (v, w) => String(v ?? '-').padStart(w)
+  log(`[2단계] 자사주 취득 공시 · ${meta.from ?? '처음'}~${meta.to ?? '끝'} · 이벤트 ${r.events} · 20일 창 유효 ${r.recs}`)
+  log('20일 = 접수 다음 거래일 시가 → 20거래일째 종가 · EW = 같은 시장 유동 종목(종가 ≥ 3,000 · 20일 평균 거래대금 ≥ 10억) 동일 가중 같은 창')
+  log('  묶음                  |     n | 평균% | 중앙값% | EW 대비 평균% | EW 대비 중앙값% | EW 대비 절사평균% | EW 대비 승률%')
+  const lab = { all: '전체', liquid: '유동만', ex202003: '2020-03 제외', liquidEx202003: '유동 · 2020-03 제외', trust: '유동 · 신탁', direct: '유동 · 직접 취득' }
+  for (const [k, x] of Object.entries(r.robust)) log(`  ${lab[k].padEnd(20)} | ${pad(x.n, 5)} | ${pad(x.meanRawPct, 6)} | ${pad(x.medianRawPct, 7)} | ${pad(x.meanXewPct, 12)} | ${pad(x.medianXewPct, 14)} | ${pad(x.trimmedXewPct, 15)} | ${pad(x.winXewPct, 11)}`)
+  log('')
+  log(`[포트폴리오] 유동 이벤트 · 동시 ${SLOTS} · 종목당 계좌 10% · ${HOLD}거래일 보유 · 비교 CAP30(운영 월간 보유 산식 · S2) 연 ${r.cap30S2.cagrPct}% · MDD ${r.cap30S2.mddPct}% · KOSPI 단순 ${r.kospiTotalPct}%`)
+  for (const [sk, x] of Object.entries(r.portfolio)) {
+    log(`  ${sk}${sk === 'S2' ? '(슬리피지 0.05%)' : '(슬리피지 0)'} | 누적 ${x.totalPct}% · 연 ${x.cagrPct}% · MDD ${x.mddPct}% · 편입 ${x.taken} · 자리 없어 건너뜀 ${x.skipped}`)
+    log(`      연도별 %: ${Object.entries(x.byYearPct).map(([y, v]) => `${y} ${v}`).join(' · ')}`)
+  }
+  log('')
+  const c = r.criteria
+  log(`[2단계 사전 기준] ① 유동 이벤트 EW 대비 중앙값 > 0 ∧ 평균 > 0 → ${c.c1_medianAndEwPositive ? '충족' : '미충족'} · ② 포트폴리오 S2 연수익 > 0 ∧ MDD ≥ CAP30 → ${c.c2_portfolioPositiveAndMddOk ? '충족' : '미충족'} · 이 구간 ${c.pass ? '통과' : '미통과'}(두 구간 모두 통과해야 운영 스펙 논의)`)
+  log('※ DART 접수 시각 없음 → 다음 날 시가 · 배당 미반영 · 상장폐지 창 제외(낙관 쪽). 투자 자문 아님.')
+}
+
 function print(r, meta) {
   const log = (s) => process.stdout.write(`${s}\n`)
   const pad = (v, w) => String(v ?? '-').padStart(w)
@@ -243,7 +429,14 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const opt = (k) => (argv.includes(`--${k}`) ? argv[argv.indexOf(`--${k}`) + 1] : null)
   if (argv.includes('--probe')) process.exitCode = await probe()
   else if (argv.includes('--collect')) process.exitCode = await collect(argv)
-  else if (argv.includes('--run')) {
+  else if (argv.includes('--run2')) {
+    const meta = { from: opt('from'), to: opt('to') }
+    const r = run2({ loadFrom: opt('load-from'), from: meta.from, to: meta.to })
+    print2(r, meta)
+    const out = join(BT_DIR, `buyback-event2${opt('tag') ? `-${opt('tag')}` : ''}.json`)
+    writeFileSync(out, `${JSON.stringify({ ...meta, ...r }, null, 2)}\n`)
+    process.stdout.write(`→ ${out}\n`)
+  } else if (argv.includes('--run')) {
     const meta = { from: opt('from'), to: opt('to') }
     const r = run({ loadFrom: opt('load-from'), from: meta.from, to: meta.to })
     print(r, meta)
