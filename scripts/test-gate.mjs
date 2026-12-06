@@ -38909,7 +38909,8 @@ console.log('EK_RAW_OK')
   })
 
   await check('G-EK1c ★★ 주식 판독 경로가 raw-etf 를 안 읽는다 — ETF 참조 파일 ⊆ 허용 목록 · 러너는 --coverage 표시뿐(BT_MISSING 무관) · 수집기 풀은 raw/', async () => {
-    const allow = ['engine/krx.mjs', 'scripts/analysis/bt-paths.mjs', 'scripts/analysis/l-backtest.mjs', 'scripts/analysis/ds-account-run.mjs', 'scripts/collect-backtest-data.mjs']
+    // en-etf.mjs — 후보 EN/EO ETF 전용 분석(주식 판독 경로 아님 · ETF 원천을 읽는 것이 목적 · 2026-12-06 허용 목록 추가)
+    const allow = ['engine/krx.mjs', 'scripts/analysis/bt-paths.mjs', 'scripts/analysis/l-backtest.mjs', 'scripts/analysis/ds-account-run.mjs', 'scripts/collect-backtest-data.mjs', 'scripts/analysis/en-etf.mjs']
     const hits = []
     const walk = (d) => {
       for (const e of readdirSync(d, { withFileTypes: true })) {

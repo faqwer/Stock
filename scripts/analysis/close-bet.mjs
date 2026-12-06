@@ -283,7 +283,7 @@ export function runEtf({ loadFrom, from, to, idx }) {
   } catch (e) {
     return { error: e.message }
   }
-  if (s.bars.length < 2) return { error: `raw-etf 에 ${ETF_CODE} 시세 없음` }
+  if (s.bars.length < 2) return { error: `ETF 원천(loadEtfSeries)에 ${ETF_CODE} 시세 없음` }
   const kIdx = new Map(idx.KOSPI.map((x, i) => [x.date, i]))
   const up = (t) => {
     const ki = kIdx.get(t)
