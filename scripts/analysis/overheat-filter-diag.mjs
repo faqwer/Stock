@@ -79,7 +79,7 @@ export function summarize(trades, tags) {
   return out
 }
 
-function newestDetail() {
+export function newestDetail() {
   const xs = readdirSync(BT_DIR).filter((f) => /^ds-account-\d{8}T\d{6}Z-.+\.json$/.test(f)).map((f) => ({ f, t: statSync(join(BT_DIR, f)).mtimeMs })).sort((a, b) => b.t - a.t)
   if (!xs.length) throw new Error(`${BT_DIR} 에 ds-account-<runId>.json 이 없다 — 먼저 ds-account-run.mjs --single 을 돌려라`)
   return join(BT_DIR, xs[0].f)
