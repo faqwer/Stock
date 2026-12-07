@@ -124,6 +124,8 @@ import {
 } from './seed-strategies.mjs'
 import { fetchSeries, PERIOD_PLAN, UNIVERSE_D_PLAN } from './fetch-candles.mjs'
 import {
+  CASH_RESERVE_RATIO,
+  MARKET_SLIPPAGE_RATIO,
   dailyLossExitSignals,
   evaluateCoreRebalanceSell,
   evaluateEntry,
@@ -3469,6 +3471,61 @@ check('G-3 새틀라이트 잔액이 마지막 후보에 못 미치면 그 후�
   })
   assert.equal(r.accepted.length, 1)
   assert.equal(r.accepted[0].budgetKRW, 6_000_000, 'R:R 을 깨는 비례 축소가 일어났다')
+})
+
+check('G-ES5 ★ 계획 단계 현금 상한(후보 ES R7) — 예비율 차감·시장가 슬리피지 여유 · 넘는 후보만 통째 제외(축소 0) · 뒤의 작은 후보는 남은 현금으로 채택 · 재조정 순액(Σ재조정 − 매도 대금) 먼저 예약·재조정은 제외 0 · 매도 대금 원천 1벌 · 미지정 = 상한 없음 · 비수치 = 0 · 배선(build-plan·시뮬레이터) (역주입: 상한 무시 · 재조정 순액 예약 제거)', () => {
+  const caps = { coreNewEntryCapKRW: 100_000_000, regimeSatelliteCapKRW: 100_000_000, regimeMaxPositions: 10, coreMaxPositions: 10 }
+  const run = (list, cash) => allocateCandidates(list, { ...caps, orderableCashKRW: cash })
+  // 현금 3천만 → 예비율 뒤 한도 = 3천만 × (1 − 예비율). L1 2천만 둘 → 둘째 제외 · 셋째(5백만) 채택
+  const lim = 30_000_000 * (1 - CASH_RESERVE_RATIO)
+  const r = run([allocCand('A', 20_000_000), allocCand('B', 20_000_000), allocCand('C', 5_000_000)], 30_000_000)
+  assert.deepEqual(r.accepted.map((c) => c.ticker), ['A', 'C'])
+  assert.deepEqual(r.accepted.map((c) => c.budgetKRW), [20_000_000, 5_000_000], '채택 후보 예산을 축소했다')
+  assert.ok(r.reasons.BUDGET_SHORT === 1 && /주문가능현금/.test(r.skipped.join(' ')), r.skipped.join(' '))
+  assert.ok(20_000_000 + 5_000_000 <= lim)
+  // 경계 — 정확히 한도 = 채택 · 1원 초과 = 제외
+  assert.equal(run([allocCand('A', Math.floor(lim))], 30_000_000).accepted.length, 1)
+  assert.equal(run([allocCand('A', Math.floor(lim) + 1)], 30_000_000).accepted.length, 0)
+  // 시장가 진입은 슬리피지 여유만큼 더 센다
+  const mk = { ...allocCand('M', Math.floor(lim / (1 + MARKET_SLIPPAGE_RATIO)) + 1), entry: { mode: 'MARKET_OPEN' } }
+  assert.equal(run([mk], 30_000_000).accepted.length, 0, '시장가 슬리피지 여유를 세지 않았다')
+  // 재조정 매수 — apply-plan 순액 max(0, Σ재조정 − 매도 대금)을 **입력 순서와 무관하게 먼저** 예약 · 재조정 자체는 제외하지 않는다
+  const rb = (budget) => ({ ...allocCand('R', budget, 'core'), rebalance: { targetQty: 1, baseQty: 0 } })
+  const runS = (list, cash, sell) => allocateCandidates(list, { ...caps, orderableCashKRW: cash, coreSellKRW: sell })
+  // 매도 4천만 · 재조정 5천만 → 순액 1천만 예약 → 단기 2천만(한도 초과) 제외 · 1천9백만 채택 — 단기가 재조정보다 앞에 와도 같다
+  for (const order of [(s) => [rb(50_000_000), s], (s) => [s, rb(50_000_000)]]) {
+    assert.deepEqual(runS(order(allocCand('S', 20_000_000)), 30_000_000, 40_000_000).accepted.map((c) => c.ticker), ['R'], '재조정 순액을 예약하지 않았다(순서 의존)')
+    assert.deepEqual(runS(order(allocCand('S', 19_000_000)), 30_000_000, 40_000_000).accepted.map((c) => c.ticker).sort(), ['R', 'S'])
+  }
+  // 첫 편성(매도 0) — 재조정 1천만 + 단기: 리뷰 검산(현금 3천만)에서 apply-plan requiredKRW ≤ 현금이 되어야 한다
+  const first = runS([rb(10_000_000), allocCand('S', 19_900_000), allocCand('T', 15_000_000)], 30_000_000, 0)
+  const req = first.accepted.reduce((s, c) => s + c.budgetKRW, 0)
+  assert.ok(req <= 30_000_000, `첫 편성 requiredKRW ${req} > 현금 — PLAN_CAPITAL 경로가 살아 있다`)
+  assert.deepEqual(first.accepted.map((c) => c.ticker), ['R', 'T'], '한도 2,985만 − 재조정 1천만 = 1,985만 → S(1,990만) 제외 · T(1,500만) 채택')
+  // 매도 대금이 재조정을 덮으면 예약 0 · 재조정만으로 현금 초과여도 재조정은 남는다(제외 = 부분 재조정 금지)
+  assert.equal(runS([rb(10_000_000), allocCand('S', 29_000_000)], 30_000_000, 10_000_000).accepted.length, 2)
+  assert.deepEqual(runS([rb(50_000_000), allocCand('S', 1)], 30_000_000, 0).accepted.map((c) => c.ticker), ['R'])
+  // 매도 대금 원천 1벌 — apply-plan 로컬 사본이 사라지고 build-plan·시뮬레이터·apply-plan 이 coreIndex 를 쓴다
+  const ap = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'), 'utf8')
+  assert.ok(!/const coreSellProceedsKRW\s*=/.test(ap) && ap.includes('coreSellProceedsKRW(plan)'), 'apply-plan 매도 대금 산식 사본')
+  // 미지정 = 상한 없음(옛 호출) · 비수치 = 0(fail-closed)
+  assert.equal(allocateCandidates([allocCand('A', 90_000_000)], caps).accepted.length, 1)
+  assert.equal(run([allocCand('A', 1)], NaN).accepted.length, 0)
+  // 배선 — build-plan 본 배정·시뮬레이터 배정 둘 다 현금을 넘긴다
+  const bp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8')
+  assert.ok(bp.includes('    orderableCashKRW: orderableCash,') && bp.includes('    coreSellKRW: coreSellProceedsKRW({ coreRebalance: { items: coreItems } }),'), 'build-plan 배정이 현금·매도 대금을 넘기지 않는다')
+  const simSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'dn-account-sim.mjs'), 'utf8')
+  assert.ok(simSrc.includes('orderableCashKRW: cash,') && simSrc.includes('coreSellKRW: coreSellProceedsKRW({ coreRebalance: { items: coreItems } }),'), '시뮬레이터 배정이 현금·매도 대금을 넘기지 않는다')
+  // 역주입 — 상한 무시 사본은 위 첫 단언을 깬다(대조군 = 원본)
+  const src = bp.slice(bp.indexOf('export function allocateCandidates('), bp.indexOf('\n}\n', bp.indexOf('export function allocateCandidates(')) + 2)
+  const mk2 = (s) => new Function('positionBucket', 'pushSkip', 'CASH_RESERVE_RATIO', 'MARKET_SLIPPAGE_RATIO', `${s.replace('export function', 'function')}\nreturn allocateCandidates`)(
+    (c) => c.capitalBucket, (sk, rs, code, msg) => { sk.push(msg); rs[code] = (rs[code] ?? 0) + 1 }, CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO)
+  const probe = (f) => f([allocCand('A', 20_000_000), allocCand('B', 20_000_000)], { ...caps, orderableCashKRW: 30_000_000 }).accepted.length
+  assert.equal(probe(mk2(src)), 1, '역주입 대조군(원본 사본)이 원본과 다르다 — 러너가 망가졌다')
+  assert.equal(probe(mk2(src.replace('if (cashNeed > 0 && cashNeed > cashLeft) {', 'if (false) {'))), 2, '역주입 "상한 무시" 가 단언을 깨지 않는다')
+  const probeRb = (f) => f([allocCand('S', 20_000_000), rb(50_000_000)], { ...caps, orderableCashKRW: 30_000_000, coreSellKRW: 40_000_000 }).accepted.length
+  assert.equal(probeRb(mk2(src)), 1, '역주입 대조군(재조정 순액)이 원본과 다르다')
+  assert.equal(probeRb(mk2(src.replace('* (1 - CASH_RESERVE_RATIO) - rbNetKRW', '* (1 - CASH_RESERVE_RATIO)'))), 2, '역주입 "재조정 순액 예약 제거" 가 단언을 깨지 않는다')
 })
 
 check('G-5 regimeMaxPositions 초과분은 우선순위 하위(입력 순서 뒤)부터 잘린다', () => {
@@ -16233,7 +16290,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 47, `pushSkip 호출이 ${calls}곳이다 — EI 갈래 +4(PLAN_REJECTED·QUOTE_OUTSIDE_LINES·FUNDAMENTALS_FETCH_FAILED·FINANCIAL) · 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점 + K DISCLOSURE_EXCLUDED 1지점(disclosureFlag 안 · 종목당 1회) + DN-3 재조정 루프 +7(코어 루프 11 → 18 · CORE_REBALANCE_SKIP 6 · BUDGET_BELOW_ONE_SHARE 1) + DN-8 +5(흐름 간 중복 STRATEGY_UNASSIGNED 1 · L1 갈래 PLAN_REJECTED·QUOTE_OUTSIDE_LINES·FUNDAMENTALS_FETCH_FAILED·FINANCIAL 4)과 다르다`)
+    assert.equal(calls, 48, `pushSkip 호출이 ${calls}곳이다 — ES R7 +1(allocateCandidates 현금 상한 BUDGET_SHORT) · EI 갈래 +4(PLAN_REJECTED·QUOTE_OUTSIDE_LINES·FUNDAMENTALS_FETCH_FAILED·FINANCIAL) · 스펙 §3 의 23지점 + BA R3 2지점 + BY CORE_MAX_POSITIONS 1지점 + W CORE_SAME_PLAN 1지점 + CS QUOTE_OUTSIDE_LINES 2지점 + CT INTRADAY_TRIGGER_SKIP 1지점 + K DISCLOSURE_EXCLUDED 1지점(disclosureFlag 안 · 종목당 1회) + DN-3 재조정 루프 +7(코어 루프 11 → 18 · CORE_REBALANCE_SKIP 6 · BUDGET_BELOW_ONE_SHARE 1) + DN-8 +5(흐름 간 중복 STRATEGY_UNASSIGNED 1 · L1 갈래 PLAN_REJECTED·QUOTE_OUTSIDE_LINES·FUNDAMENTALS_FETCH_FAILED·FINANCIAL 4)과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -33844,7 +33901,8 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     assert.equal(k.candidate.entry.mode, 'LIMIT_ON_DIP')
     assert.deepEqual(k.candidate.takeProfit, [], '익절을 지어 넣었다(Q9 ⓐ)')
     assert.equal('trailingStop' in k.candidate || 'riskReward' in k.candidate, false, '트레일링·R:R 키가 있다')
-    assert.equal(k.candidate.budgetKRW, 10_000_000)
+    // 후보 ES — 위험 기준 사이징: d = (60,600 − 57,500)/60,600 = 5.1155% → ×8.3/5.1155 = 1.6225 → floor(1천만 × 1.6225…)
+    assert.equal(k.candidate.budgetKRW, 16_225_161)
     assert.equal(k.candidate.capitalBucket, 'satellite')
     assert.deepEqual(k.candidate.leader, { rank: 1, ratio: 0.98, atr20: 1_234.5, closeJ: 59_500, basisDate: '2026-11-12', ref: 60_000 })
     assert.equal(k.candidate.stopLoss.pct, -4.17)
@@ -33920,6 +33978,75 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     const m = l1Mutant('scripts/apply-plan.mjs', [['if (leaderCands.length > 0) {', 'if (false) {']])
     try {
       assert.throws(() => l1AssertCross(m.file), '역주입 "대조 생략" 을 잡지 못했다')
+    } finally {
+      rmSync(m.dir, { recursive: true, force: true })
+    }
+  })
+
+  // ── 후보 ES — L1 위험 기준(손절 거리) 사이징 (스펙 docs/WORK-2026-12-07-es-l1-risk-sizing-spec.md) ──
+  async function esPropBudget({ assert, M, oneShareBudget }) {
+    const f = (P, S, o = {}) => M.leaderRiskBudget({ baseBudgetKRW: oneShareBudget(o.eq ?? 1e8, o.psp ?? 10, P).budgetKRW, baseEquityKRW: o.eq ?? 1e8, positionSizePct: o.psp ?? 10, price: P, stop: S })
+    assert.equal(M.L1_RISK_REF_PCT, 8.3)
+    assert.equal(f(10_000, 9_170).budgetKRW, 10_000_000, 'd = 기준 거리 → 기본 예산 그대로')
+    assert.equal(f(10_000, 8_340).budgetKRW, 5_000_000, 'd = 2배 → 절반')
+    assert.equal(f(10_000, 9_800).budgetKRW, 20_000_000, 'd 좁음 → 종목당 20% 상한')
+    // 내림 경계 — 비중 7%·기준자산 1억 3333만 3333원: 배율 상한 20/7 × floor(기본 예산) 이 floor(기준자산 × 20%) 를 넘지 않는다
+    const eq = 133_333_333
+    const r = f(10_000, 9_990, { eq, psp: 7 })
+    assert.ok(r.budgetKRW <= Math.floor((eq * 20) / 100), `상한 초과 ${r.budgetKRW}`)
+    assert.equal(r.budgetKRW, Math.floor(oneShareBudget(eq, 7, 10_000).budgetKRW * (20 / 7)), '배율 상한 = 20/비중 × 기본 예산(백테스트 산식과 같은 내림)')
+    for (const [P, S] of [[10_000, 10_000], [10_000, 10_500], [10_000, 0], [NaN, 9_000], [10_000, null]]) assert.equal(f(P, S), null, `이상 입력 ${P}/${S} 를 지어냈다`)
+    // planLeaderCandidate 배선 — 예산 = 위험 기준 · 바뀐 예산으로 1주 판정
+    const plan = (o) => M.planLeaderCandidate({ ticker: '005930', name: 'x', market: 'KOSPI', open: 60_000, previousClose: 59_000, atr20: 1_234.5, closeJ: 59_500, rank: 1, ratio: 0.98, basisDate: '2026-11-12', baseEquityKRW: 100_000_000, positionSizePct: 10, regime: 'SIDEWAYS', oneShareBudget, ...o })
+    const k = plan({})
+    assert.equal(k.candidate.budgetKRW, f(60_600, 57_500).budgetKRW)
+    assert.ok(k.candidate.budgetKRW > 10_000_000)
+    // 넓은 손절(ATR 큼)로 기본 예산은 1주를 사지만 위험 기준 예산은 못 사는 경계 → BUDGET_BELOW_ONE_SHARE
+    const w = plan({ baseEquityKRW: 700_000, atr20: 6_000 })
+    assert.equal(w.ok, false)
+    assert.equal(w.code, 'BUDGET_BELOW_ONE_SHARE', w.reason)
+  }
+  const esExtra = `import { oneShareBudget } from ${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs')).href)}`
+  const esProp = (fn) => `async ({ assert, M }) => (${fn.toString()})({ assert, M, oneShareBudget })`
+  await check('G-ES1 ★ L1 위험 기준 예산 값 — 기준 거리 = 그대로 · 2배 = 절반 · 좁음 = 20% 상한 · 내림 경계 · 이상 입력 null · planLeaderCandidate 배선 · 1주 판정은 바뀐 예산 · 상한 설계값 ≤ AC (역주입: 배율 제거 · 상한항 제거 · 1주 판정을 기본 예산으로)', async () => {
+    const run = (url) => l1Prop({ toString: () => esProp(esPropBudget) }, url, esExtra)
+    const ctl = run(pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'leaderL1.mjs')).href)
+    assert.equal(ctl.status, 0, ctl.out.slice(-1500))
+    l1Inject({ toString: () => esProp(esPropBudget) }, 'engine/leaderL1.mjs', [
+      ['배율 제거', [['const m = Math.min(L1_RISK_REF_PCT / d, L1_RISK_CAP_PCT / positionSizePct)', 'const m = 1']]],
+      ['상한항 제거', [['const m = Math.min(L1_RISK_REF_PCT / d, L1_RISK_CAP_PCT / positionSizePct)', 'const m = L1_RISK_REF_PCT / d']]],
+      ['1주 판정을 기본 예산으로', [['if (Math.floor(budgetKRW / maxPrice) < 1)', 'if (Math.floor(baseBudgetKRW / maxPrice) < 1)']]],
+    ], esExtra)
+    // 상한 설계값 ≤ AC 종목당 상한(apply-plan 소유) — 넘으면 계획마다 apply-plan 이 거부한다
+    const ac = Number(/const MAX_POSITION_SIZE_PCT = (\d+)/.exec(l1Src('scripts/apply-plan.mjs'))?.[1])
+    assert.ok(Number.isFinite(ac) && L1M.L1_RISK_CAP_PCT <= ac, `L1_RISK_CAP_PCT ${L1M.L1_RISK_CAP_PCT} > AC ${ac}`)
+  })
+  check('G-ES2 배선(소스) — planLeaderCandidate·apply-plan 이 leaderRiskBudget(·leaderBudgetViolation) 1벌만 · oneShareBudget 본문 불변 · apply-plan 대조는 현금 축소 factor 앞', () => {
+    const l1 = l1Src('engine/leaderL1.mjs')
+    const a = l1.indexOf('export function planLeaderCandidate(')
+    const body = l1.slice(a, l1.indexOf('\n}\n', a))
+    assert.ok(a >= 0 && body.includes('leaderRiskBudget({'), 'planLeaderCandidate 가 leaderRiskBudget 을 부르지 않는다')
+    assert.equal((l1.match(/Math\.min\(L1_RISK_REF_PCT \/ d/g) ?? []).length, 1, '위험 기준 배율 사본이 있다')
+    const ap = l1Src('scripts/apply-plan.mjs')
+    const i = ap.indexOf('leaderBudgetViolation(c, {')
+    assert.ok(i > 0 && i < ap.indexOf('c.budgetKRW = Math.floor(c.budgetKRW * factor)'), 'apply-plan L1 예산 대조가 없거나 현금 축소 뒤다')
+    const bp = l1Src('scripts/build-plan.mjs')
+    assert.ok(bp.includes('export function oneShareBudget(baseEquityKRW, positionSizePct, price) {\n  const budgetKRW = Math.floor((baseEquityKRW * positionSizePct) / 100)\n  return { budgetKRW, oneShare: Math.floor(budgetKRW / price) >= 1 }\n}'), 'oneShareBudget 본문이 바뀌었다(단기·월간 공용 · G-CV2)')
+  })
+  const esAssertApply = (applyFile) => {
+    const ok = l1Apply(l1Plan([l1Cand()]), { applyFile })
+    assert.equal(ok.code, 0, `정상 L1 후보가 거부됐다: ${ok.out.slice(-1500)}`)
+    for (const [label, c] of [['예산 +1원', l1Cand({ budgetKRW: l1Cand().budgetKRW + 1 })], ['예산 −1원', l1Cand({ budgetKRW: l1Cand().budgetKRW - 1 })], ['기본 예산(현행 산식)', l1Cand({ budgetKRW: 10_000_000 })]]) {
+      const r = l1Apply(l1Plan([c]), { applyFile })
+      assert.equal(r.code, 1, `${label}: exit ${r.code} — 계획 전체 거부가 아니다: ${r.out.slice(-800)}`)
+      assert.equal(r.saved, false, `${label}: 거부한 계획을 저장했다`)
+    }
+  }
+  check('G-ES4 ★ apply-plan(임시 STOCK_ROOT) — 정상 L1 통과 · 예산 ±1원·현행 산식 예산 = exit 1 (역주입: 대조 push 생략)', () => {
+    esAssertApply(join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'))
+    const m = l1Mutant('scripts/apply-plan.mjs', [['    if (v) push(`candidates[${i}].budgetKRW`, v)', '    if (false) push(`candidates[${i}].budgetKRW`, v)']])
+    try {
+      assert.throws(() => esAssertApply(m.file), '역주입 "대조 생략" 을 잡지 못했다')
     } finally {
       rmSync(m.dir, { recursive: true, force: true })
     }

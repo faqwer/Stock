@@ -29,11 +29,11 @@ import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITION
 // `getPriceRetryOnce`(BE-2) — 시세 획득만 일시 오류 1회 재시도한다. 정의는 build-plan 한 벌이다.
 // `getOrderableCashRetryOnce`(BS) — 현금 검증의 주문가능현금 조회도 같은 규약으로 1회 재시도한다.
 // `confirmSessionToday`(BA R4) — 오늘 정규장 세션 확인. 정의·사유 문장은 build-plan 한 벌이다.
-import { confirmSessionToday, financialVerdict, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, quoteLineViolations, screenStatus, sessionNotConfirmedText } from './build-plan.mjs'
-import { CORE_WEIGHT_CAP, CORE_WEIGHT_EPS, coreSellItems, coreTargetBudgetKRW, coreTargetWeights } from '../engine/coreIndex.mjs'
+import { confirmSessionToday, financialVerdict, oneShareBudget, getOrderableCashRetryOnce, getPriceRetryOnce, quoteIsLive, quoteLineViolations, screenStatus, sessionNotConfirmedText } from './build-plan.mjs'
+import { CORE_WEIGHT_CAP, CORE_WEIGHT_EPS, coreSellProceedsKRW, coreTargetBudgetKRW, coreTargetWeights } from '../engine/coreIndex.mjs'
 import { FACTOR_SET_VERSION, markSnapshotConsumed, TOP_N } from './core-monthly.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
-import { checkJudgment, LEADER_L1_KEY, leaderCandidateViolations, leaderRefViolation } from '../engine/leaderL1.mjs'
+import { checkJudgment, LEADER_L1_KEY, leaderBudgetViolation, leaderCandidateViolations, leaderRefViolation } from '../engine/leaderL1.mjs'
 import { checkEiSignal, EI_KEY, eiCandidateViolations, eiRefViolation } from '../engine/secondPullback.mjs'
 
 const args = process.argv.slice(2)
@@ -335,6 +335,11 @@ if (leaderCands.length > 0) {
   if (doc) {
     for (const [c, i] of leaderCands) for (const v of leaderCandidateViolations(c, doc, plan.asOfDate)) push(`candidates[${i}].leader`, v)
   }
+  // 후보 ES R4 — L1 예산 = 위험 기준 재산출(정확 일치 · 현금 축소 factor 보다 앞 = 원본만 잰다)
+  for (const [c, i] of leaderCands) {
+    const v = leaderBudgetViolation(c, { baseEquityKRW: plan.capitalPlan?.baseEquityKRW, positionSizePct: strategies?.[LEADER_L1_KEY]?.position_size_pct, oneShareBudget })
+    if (v) push(`candidates[${i}].budgetKRW`, v)
+  }
 }
 
 // EI §12.4-5 (b) — 하락장 신고가 뒤 재눌림 후보는 2단계 머리 신호 파일(`cache/ei-signal/signal-<오늘>.json`)과 대조한다(L1 과 같은 결 ·
@@ -403,8 +408,6 @@ const coreCandidates = (pl) =>
 // DN-3 C-2 — 재조정 전 종목 목록(형식 검사는 `validateCoreRebalance`). 배열이 아니면 빈 목록 — 존재 여부 판정에만 쓴다.
 const rebalanceItems = (pl) => (Array.isArray(pl.coreRebalance?.items) ? pl.coreRebalance.items : [])
 /** 재조정 매도 예상 대금(시가 × 매도 수량) — 같은 계획의 매수가 쓰는 현금의 원천. 형식이 어긋난 항목은 0(지어내지 않는다). */
-const coreSellProceedsKRW = (pl) =>
-  coreSellItems(pl).reduce((a, it) => a + (Number.isFinite(it.refPrice) && it.refPrice > 0 ? (it.baseQty - it.targetQty) * it.refPrice : 0), 0)
 
 function validateWarnings(pl) {
   if (!Array.isArray(pl.warnings)) {

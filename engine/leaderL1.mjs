@@ -358,6 +358,46 @@ export function leaderLines(ref, atr20, market) {
 }
 
 /**
+ * 후보 `ES` — L1 위험 기준(손절 거리) 사이징의 기준 거리(%) · 2016-01~2023-10 DS 실행의 L1 손절 거리 중앙값(EQ 연구 §17 이 소유).
+ * ⛔ 설정값으로 올리지 마라(스키마·시딩이 따라온다 · 스펙 Q2) · 바꾸는 것은 별도 커밋 + 사용자 승인.
+ */
+export const L1_RISK_REF_PCT = 8.3
+/**
+ * 후보 `ES` — 위험 기준 배율이 만들 수 있는 예산의 상한(기준자산 대비 %) · 스펙 Q1(종목당 20%).
+ * 종목당 비중 상한(`AC` · `apply-plan`·`strategyFile.ts` 2벌)의 사본이 아니라 **사이징 설계값**이고, `G-ES1` 이
+ * 이 값 ≤ `AC` 상한을 잰다(넘으면 계획마다 apply-plan 이 거부한다). ⛔ `AC` 상한 검사를 L1 에서 면제하지 마라.
+ */
+export const L1_RISK_CAP_PCT = 20
+
+/**
+ * 후보 `ES` R1 — L1 예산 = 기본 예산 × min(L1_RISK_REF_PCT / d, L1_RISK_CAP_PCT / 비중) (내림) · 상한 = floor(기준자산 × L1_RISK_CAP_PCT/100).
+ * d = (P − S)/P × 100 · P = 계획 매수 지정가(`entry.splits[0].price` = maxPrice · 수량 산정 가격) · S = 손절가.
+ * 기본 예산은 `build-plan.mjs::oneShareBudget` 결과를 받는다(⛔ 예산 산식 사본 금지). 입력이 하나라도 이상하면 null(지어내지 않는다).
+ * @returns {{ budgetKRW: number, d: number, m: number } | null}
+ */
+export function leaderRiskBudget({ baseBudgetKRW, baseEquityKRW, positionSizePct, price, stop }) {
+  if (![baseBudgetKRW, baseEquityKRW, positionSizePct, price, stop].every((v) => fin(v) && v > 0) || !(stop < price)) return null
+  const d = ((price - stop) / price) * 100
+  const m = Math.min(L1_RISK_REF_PCT / d, L1_RISK_CAP_PCT / positionSizePct)
+  const budgetKRW = Math.min(Math.floor(baseBudgetKRW * m), Math.floor((baseEquityKRW * L1_RISK_CAP_PCT) / 100))
+  return { budgetKRW, d, m }
+}
+
+/**
+ * 후보 `ES` R4 — L1 후보 예산이 R1 재산출과 정확히 같은지(null = 통과 · 아니면 위반 문구). ⛔ 허용오차·Number() 세탁 금지.
+ * 손 초안이 L1 키로 부풀린 예산을 얻는 길을 닫는다(`Y-6` 결). `oneShareBudget` 은 주입받는다(engine 은 scripts 를 import 하지 않는다).
+ */
+export function leaderBudgetViolation(c, { baseEquityKRW, positionSizePct, oneShareBudget }) {
+  const P = c?.entry?.splits?.[0]?.price
+  const S = c?.stopLoss?.price
+  const base = fin(baseEquityKRW) && fin(positionSizePct) && fin(P) ? oneShareBudget(baseEquityKRW, positionSizePct, P).budgetKRW : null
+  const want = leaderRiskBudget({ baseBudgetKRW: base, baseEquityKRW, positionSizePct, price: P, stop: S })
+  if (!want) return `주도주 L1 예산을 재산출할 수 없다 (기준자산 ${baseEquityKRW} · 비중 ${positionSizePct} · 지정가 ${P} · 손절 ${S})`
+  if (c.budgetKRW !== want.budgetKRW) return `주도주 L1 budgetKRW ${c.budgetKRW} ≠ 위험 기준 재산출 ${want.budgetKRW}`
+  return null
+}
+
+/**
  * L1 계획 후보 1건 (R7-5 · 순수). 익절·트레일링·R:R 은 **두지 않는다**(Q9 ⓐ — 이익 실현은 주간 교체 매도가 맡는다).
  * ⛔ `planCandidate` 를 거치지 마라(익절 2단·R:R ≥ 1.5 가 L1 을 전부 거부한다) · ⛔ 익절을 지어 넣지 마라.
  * `oneShareBudget` 은 `build-plan.mjs` 1벌을 주입받는다(⛔ 예산 산식 사본 금지 · engine 은 scripts 를 import 하지 않는다).
@@ -379,9 +419,13 @@ export function planLeaderCandidate({ ticker, name, market, open, previousClose,
   }
   if (!(fin(baseEquityKRW) && baseEquityKRW > 0)) return no(`기준자산 이상 (${baseEquityKRW})`)
   if (!(fin(positionSizePct) && positionSizePct > 0)) return no(`비중 이상 (${positionSizePct})`)
-  const { budgetKRW, oneShare } = oneShareBudget(baseEquityKRW, positionSizePct, maxPrice)
-  if (!(fin(budgetKRW) && budgetKRW > 0)) return no(`예산 이상 (${budgetKRW})`)
-  if (!oneShare) return no(`예산 ${budgetKRW}원으로 1주(${maxPrice}원)도 못 산다`, 'BUDGET_BELOW_ONE_SHARE')
+  const { budgetKRW: baseBudgetKRW } = oneShareBudget(baseEquityKRW, positionSizePct, maxPrice)
+  if (!(fin(baseBudgetKRW) && baseBudgetKRW > 0)) return no(`예산 이상 (${baseBudgetKRW})`)
+  // 후보 ES — 위험 기준(손절 거리) 사이징 · 1주 판정은 바뀐 예산으로(BUDGET_BELOW_ONE_SHARE 는 맨 끝 그대로)
+  const rb = leaderRiskBudget({ baseBudgetKRW, baseEquityKRW, positionSizePct, price: maxPrice, stop })
+  if (!rb || !(rb.budgetKRW > 0)) return no(`위험 기준 예산 산출 실패 (지정가 ${maxPrice} · 손절 ${stop})`)
+  const budgetKRW = rb.budgetKRW
+  if (Math.floor(budgetKRW / maxPrice) < 1) return no(`예산 ${budgetKRW}원으로 1주(${maxPrice}원)도 못 산다`, 'BUDGET_BELOW_ONE_SHARE')
   const pct = Math.round(((stop - ref) / ref) * 10000) / 100
   return {
     ok: true,
@@ -399,7 +443,7 @@ export function planLeaderCandidate({ ticker, name, market, open, previousClose,
       stopLoss: { price: stop, pct },
       takeProfit: [],
       leader: { rank, ratio, atr20, closeJ, basisDate, ref },
-      rationale: `주도주 L1(DN-6) · 52주 고가 근접 ${rank}위 · LEAD_ON · 손절 2×ATR(20) 고정 ${pct}% · 익절 없음(주간 교체)`,
+      rationale: `주도주 L1(DN-6) · 52주 고가 근접 ${rank}위 · LEAD_ON · 손절 2×ATR(20) 고정 ${pct}% · 익절 없음(주간 교체) · 위험 기준 ×${rb.m.toFixed(2)}(지정가 기준 손절 거리 ${rb.d.toFixed(2)}%)`,
     },
   }
 }

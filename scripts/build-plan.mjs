@@ -33,7 +33,7 @@ import { limiterRole } from '../engine/kis/limiter.mjs'
 import { getCandles, getPrice } from '../engine/kis/quote.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { sessionBarVerdict } from '../engine/sessionWatch.mjs'
-import { isValidStopPrice, isValidTakeProfitPrice, priceIsSane } from '../engine/risk.mjs'
+import { CASH_RESERVE_RATIO, isValidStopPrice, isValidTakeProfitPrice, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
 import { matchesCandidate, strategyRules } from '../engine/strategyRules.mjs'
 import {
   capitalPcts,
@@ -51,7 +51,7 @@ import {
   strategyToParams,
   writeJSON,
 } from '../engine/state.mjs'
-import { coreTargetQty, coreTargetWeights } from '../engine/coreIndex.mjs'
+import { coreSellProceedsKRW, coreTargetQty, coreTargetWeights } from '../engine/coreIndex.mjs'
 import {
   appendMonthlyTrackLog,
   CORE_STRATEGY_KEY,
@@ -1008,10 +1008,18 @@ export function summarizeSkipReasons(reasons) {
  */
 export function allocateCandidates(
   candidates,
-  { coreNewEntryCapKRW, regimeSatelliteCapKRW, regimeMaxPositions, coreMaxPositions },
+  { coreNewEntryCapKRW, regimeSatelliteCapKRW, regimeMaxPositions, coreMaxPositions, orderableCashKRW, coreSellKRW = 0 },
 ) {
   let coreLeft = Number.isFinite(coreNewEntryCapKRW) ? coreNewEntryCapKRW : 0
   let satLeft = Number.isFinite(regimeSatelliteCapKRW) ? regimeSatelliteCapKRW : 0
+  // 후보 ES R7 — 주문가능현금 상한(apply-plan 현금 검증과 같은 식: 예비율 차감 · 시장가 진입 슬리피지 여유). 넘는 후보는
+  //   통째로 제외한다(축소하지 않는다) — 없으면 합계가 현금을 넘는 날 apply-plan 이 계획 **전체**를 거부한다(PLAN_CAPITAL·CASH_SHORT).
+  //   재조정 매수(`rebalance`)는 apply-plan 순액 규칙 그대로 *max(0, Σ재조정 − 매도 대금)* 을 **먼저** 예약하고(입력 순서 무관)
+  //   제외하지 않는다(재조정은 축소·부분 집행하지 않는다 · 그 순액만으로 현금을 넘는 날은 단기·L1 이 전부 빠지고 거부는 재조정 축의 기존 경로다).
+  //   매도 대금 원천 = `coreIndex.mjs::coreSellProceedsKRW`(apply-plan 과 1벌). 미지정(undefined) = 상한 없음(옛 호출) · 비수치 = 0(fail-closed).
+  const slipOf = (c) => (c?.entry?.mode === 'MARKET_OPEN' ? 1 + MARKET_SLIPPAGE_RATIO : 1)
+  const rbNetKRW = Math.max(0, (candidates ?? []).filter((c) => c?.rebalance !== undefined).reduce((s, c) => s + (Number.isFinite(c.budgetKRW) ? c.budgetKRW : 0) * slipOf(c), 0) - (Number.isFinite(coreSellKRW) ? coreSellKRW : 0))
+  let cashLeft = orderableCashKRW === undefined ? Infinity : Number.isFinite(orderableCashKRW) ? orderableCashKRW * (1 - CASH_RESERVE_RATIO) - rbNetKRW : 0
   // BY R3 — 채택 수도 몫별이다. 빈 슬롯이 이미 잘라 주지만 방어선으로 남긴다(R3b-3 · LLM 경로·순서 변경 대비).
   // 비수치는 0 = 그 몫 전부 제외(fail-closed).
   const maxN = Number.isFinite(regimeMaxPositions) ? regimeMaxPositions : 0
@@ -1045,6 +1053,15 @@ export function allocateCandidates(
       )
       continue
     }
+    const cashNeed = c?.rebalance !== undefined ? 0 : need * slipOf(c) // 재조정 순액은 위에서 예약했다
+    if (cashNeed > 0 && cashNeed > cashLeft) {
+      pushSkip(skipped, reasons, 'BUDGET_SHORT',
+        `${ticker} 주문가능현금 잔액 ${Math.floor(cashLeft).toLocaleString('ko-KR')}원 < ` +
+          `요구 ${Math.ceil(cashNeed).toLocaleString('ko-KR')}원 — 후보 제외(축소하지 않는다 · 계획 전체 거부 방지)`,
+      )
+      continue
+    }
+    cashLeft -= cashNeed
     if (isCore) {
       coreLeft -= need
       coreN++
@@ -2032,6 +2049,8 @@ async function main() {
     regimeSatelliteCapKRW: capitalPlan.regimeSatelliteCapKRW,
     regimeMaxPositions: capitalPlan.regimeMaxPositions,
     coreMaxPositions: capitalPlan.coreMaxPositions,
+    orderableCashKRW: orderableCash, // 후보 ES R7 — 계획 단계 현금 상한(apply-plan 전체 거부 방지)
+    coreSellKRW: coreSellProceedsKRW({ coreRebalance: { items: coreItems } }),
   })
   const accepted = alloc.accepted
   skipped.push(...alloc.skipped)

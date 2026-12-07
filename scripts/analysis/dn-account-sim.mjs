@@ -28,7 +28,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { coreTargetBudgetKRW, coreTargetQty, coreTargetWeights } from '../../engine/coreIndex.mjs'
+import { coreSellProceedsKRW, coreTargetBudgetKRW, coreTargetQty, coreTargetWeights } from '../../engine/coreIndex.mjs'
 import { resolveIntradayTrigger } from '../../engine/intradayTrigger.mjs'
 import { LEADER_L1_KEY, planLeaderCandidate } from '../../engine/leaderL1.mjs'
 import { ceilToTick, floorToTick } from '../../engine/pricing.mjs'
@@ -769,6 +769,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       regimeSatelliteCapKRW: cp.regimeSatelliteCapKRW,
       regimeMaxPositions: cp.regimeMaxPositions,
       coreMaxPositions: cp.coreMaxPositions,
+      orderableCashKRW: cash, // 후보 ES R7 — 운영 build-plan 과 같은 계획 단계 현금 상한(시가 예약 청산 뒤 현금 = 운영 09:03 계획 시점 주문가능현금)
+      coreSellKRW: coreSellProceedsKRW({ coreRebalance: { items: coreItems } }),
     })
     // 체결 ① 코어 매도(시가 · 게이트 없음) ② 코어 매수(시가 · 현금 · 매도 뒤) ③ 단기·L1(배정 순)
     X.day.coreSellsLeft = coreItems.filter((x) => x.targetQty < x.baseQty).length + (etfItem && etfItem.qty < etfItem.base ? 1 : 0)

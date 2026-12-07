@@ -95,6 +95,14 @@ export function coreSellItems(plan) {
 }
 
 /**
+ * 재조정 매도 대금(계획 시가 기준) — apply-plan 현금 순액 규칙과 build-plan 현금 상한(후보 ES R7)의 **공용 원천**(⛔ 사본 금지).
+ * 시가를 모르는 항목은 0(대금을 지어내지 않는다 = 필요 현금을 크게 보는 안전 방향).
+ */
+export function coreSellProceedsKRW(plan) {
+  return coreSellItems(plan).reduce((a, it) => a + (Number.isFinite(it.refPrice) && it.refPrice > 0 ? (it.baseQty - it.targetQty) * it.refPrice : 0), 0)
+}
+
+/**
  * 재조정 매도가 아직 끝나지 않았는가 — 매수는 이것이 false 일 때만 나간다(매도 먼저 → 체결 확인 → 매수 · 운영규칙 4).
  * 그 종목 월간 보유 포지션이 있고 ㈀ 주문이 걸려 있거나 ㈁ 목표보다 많이 남았으면 미완료다.
  * 포지션이 사라졌으면(전량 매도 체결·손절) 완료다. 팔 수 없는 상태가 이어지면 그날 매수가 0 이다 — 안전 방향.
