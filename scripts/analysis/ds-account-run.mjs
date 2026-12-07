@@ -18,6 +18,7 @@
  *         (예외 조합 1개: --core-mode v2 + --virtual-swing pb-b1c · 후보 EI §13 — 운영 조건 그대로의 EI 백테스트)
  *         스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
  *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
+ *     ... --single ... [--sizing none|r1s|r1 [--sizing-l1-ref <%>]]   # 위험 기준 사이징 실험(EQ 문서 §17 · 단독) — 요약 experiment.sizing·sizingStats · 미지정이면 출력 불변
  *     ... --single ... [--core-rule none|a1|b3|a1b3]   # 후보 DZ — 월간 보유 규칙 변형(--single 전용 · --virtual-*·--regime-mode≠default 와 함께 못 쓴다 ·
  *         스펙 docs/archive/WORK-2026-11-16-core-holding-rules-spec.md) — none = 현행 + 지표(experiment.core) · 미지정이면 출력·run_id·codeHash 불변
  *     ... --single ... [--core-etf 069500|102110|148020|105190]   # 후보 EK-2 — 월간 보유 = 바구니 + 지수 ETF(내림 잔여 · raw-etf/ 원천) · --core-mode v2·--virtual-swing pb-b1c 와만 함께
@@ -105,6 +106,46 @@ const readJ = (p) => {
 /** 후보 EK-2 — 월간 보유 ETF 허용 목록(KOSPI200 1배 일반형 · 종목코드 리터럴 1벌 · ⛔ 이름 패턴 금지 · 스펙 §6). */
 export const CORE_ETF_CODES = ['069500', '102110', '148020', '105190']
 export const CORE_REENTRY_MODES = ['nondown', 'next'] // 후보 EK-3 — VA·VB(스펙 §11)
+// 사이징 실험(EQ 문서 §17) — none = 현행 + 손절 거리 분포 · r1s = 단기만 위험 기준 · r1 = 단기 + L1(--sizing-l1-ref)
+export const SIZING_MODES = ['none', 'r1s', 'r1']
+export const SIZING_CAP_PCT = 20 // 종목당 20%(AC MAX_POSITION_SIZE_PCT)를 넘는 예산을 만들지 않는다 — 분석 변형의 상한일 뿐 운영 경로 무관
+/**
+ * 위험 기준(손절 거리) 사이징 — 예산' = 예산 × D_ref / d (d = (기준가 − 손절가)/기준가 · %).
+ * D_ref = 단기: 그 전략의 명목 |stop_loss_pct| · L1: l1Ref. 배율 상한 = SIZING_CAP_PCT / position_size_pct.
+ * d·D_ref·비중을 모르면 예산 그대로(지어내지 않는다 · 건수만 센다).
+ */
+export function sizingOps({ mode, l1Ref = null }, strategies) {
+  const acc = { short: { d: [], m: [], capped: 0, invalid: 0 }, l1: { d: [], m: [], capped: 0, invalid: 0 } }
+  const budget = (c, bucket) => {
+    const b = c.budgetKRW
+    const a = acc[bucket]
+    const ref = c.entry?.splits?.[0]?.price
+    const stop = c.stopLoss?.price
+    if (!(ref > 0) || !(stop > 0) || !(stop < ref)) {
+      a.invalid++
+      return b
+    }
+    const d = ((ref - stop) / ref) * 100
+    a.d.push(d)
+    const key = bucket === 'l1' ? LEADER_L1_KEY : c.strategyKey
+    const dRef = mode === 'none' ? null : bucket === 'l1' ? (mode === 'r1' ? l1Ref : null) : Math.abs(strategies[key]?.stop_loss_pct)
+    const psp = strategies[key]?.position_size_pct
+    if (!(dRef > 0 && dRef < 50) || !(psp > 0)) {
+      a.m.push(1)
+      return b
+    }
+    let m = dRef / d
+    if (m > SIZING_CAP_PCT / psp) {
+      m = SIZING_CAP_PCT / psp
+      a.capped++
+    }
+    a.m.push(m)
+    return Math.floor(b * m)
+  }
+  const q = (xs, p) => (xs.length ? [...xs].sort((x, y) => x - y)[Math.min(xs.length - 1, Math.floor(p * xs.length))] : null)
+  const stats = () => Object.fromEntries(Object.entries(acc).map(([k, a]) => [k, { n: a.d.length, invalid: a.invalid, capped: a.capped, dP10: q(a.d, 0.1), dP25: q(a.d, 0.25), dP50: q(a.d, 0.5), dP75: q(a.d, 0.75), dP90: q(a.d, 0.9), mMean: a.m.length ? a.m.reduce((x, y) => x + y, 0) / a.m.length : null, mP10: q(a.m, 0.1), mP90: q(a.m, 0.9) }]))
+  return { budget, stats }
+}
 /**
  * 후보 EK-2 — raw-etf/ 전용 판독 1벌(EK-1 12칸 행 [코드,이름,시,고,저,종,거래량,…]). ⛔ 주식 판독(loadPeriod·loadExtDays)에 섞지 마라(G-EK1c).
  * 허용 코드 1종만 → 주식 시계열과 같은 모양 { market, at, bars }. 시가·종가가 유한 양수인 날만(손상·부재 = 그날 시세 없음 · 추측 0).
@@ -353,6 +394,13 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
   if (f.coreVolScale === true) mode.ops.coreVolScale = coreVolScaleOf(B.idxBy.KOSPI)
   // 후보 DV — 가상 하락장 전략(applyVirtual 사본)일 때만 주입. 없으면 시뮬레이터가 운영 함수·허용 목록을 쓴다.
   if (S.resolveActive) Object.assign(mode.ops, { resolveActive: S.resolveActive, downtrendEligible: S.downtrendEligible, exitOf: S.exitOf })
+  // 사이징 실험 — 실행마다 새 집계(보수·낙관 섞지 않는다)
+  if (f.sizing) {
+    const sz = sizingOps(f.sizing, S.strategies)
+    mode.ops.sizeBudget = sz.budget
+    const r = await simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
+    return { ...r, sizing: sz.stats() }
+  }
   // 후보 DW·DY — 가상 스윙 흐름(applySwing 사본)일 때만 주입. DW 규칙 20(1단계 선발이 가상 키에 배정되면 안 된다)의
   //   실제 방어선은 시뮬레이터의 fail(9) 이다 — picksByDay 의 후보(pk.top)에는 strategyKey 가 없어 여기서는 잴 수 없다.
   if (S.virtualSwing) {
@@ -719,6 +767,11 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
       const cr = (x) => (x && typeof x === 'object' ? { count: num(x.count), events: (Array.isArray(x.events) ? x.events : []).map((e) => ({ tripDay: d8(e?.tripDay), reentryDay: d8(e?.day), gapDays: Number.isInteger(e?.gap) ? e.gap : null })) } : null)
       Object.assign(out.experiment, { coreReentry: CORE_REENTRY_MODES.includes(experiment.coreReentry) ? experiment.coreReentry : null, coreReentryStats: { 보수: cr(experiment.coreReentryStats?.보수), 낙관: cr(experiment.coreReentryStats?.낙관) } })
     }
+    // 사이징 실험 — 집계 수치만(티커·날짜 0)
+    if (experiment.sizing !== undefined) {
+      const sb = (z) => Object.fromEntries(['short', 'l1'].map((k) => [k, nums(z?.[k], 4)]))
+      Object.assign(out.experiment, { sizing: SIZING_MODES.includes(experiment.sizing) ? experiment.sizing : null, sizingL1Ref: Number.isFinite(experiment.sizingL1Ref) ? experiment.sizingL1Ref : null, sizingStats: { 보수: sb(experiment.sizingStats?.보수), 낙관: sb(experiment.sizingStats?.낙관) } })
+    }
   }
   return out
 }
@@ -786,6 +839,13 @@ async function duMain() {
   const coreReentry = flag('core-reentry') ? opt('core-reentry') : null
   if (coreReentry !== null && !CORE_REENTRY_MODES.includes(coreReentry)) fail('BAD_CORE_REENTRY', `--core-reentry 는 ${CORE_REENTRY_MODES.join('·')} 만(받은 값 ${coreReentry})`)
   if (coreReentry !== null && coreMode !== 'v2') fail('BAD_CORE_REENTRY', `--core-reentry 는 --core-mode v2 와만 쓴다(받은 --core-mode ${coreMode ?? '없음'} · --core-rule ${coreRule ?? '없음'})`)
+  // 사이징 실험(EQ §17) — --single 전용 · 단독 효과(다른 실험과 거부) · 미지정 = 현행(experiment·run_id 입력 불변)
+  const sizing = flag('sizing') ? opt('sizing') : null
+  if (sizing !== null && !SIZING_MODES.includes(sizing)) fail('BAD_SIZING', `--sizing 은 ${SIZING_MODES.join('·')} 만(받은 값 ${sizing})`)
+  if (sizing !== null && (coreRule !== null || coreMode !== null || coreEtf !== null || virtualDowntrend !== null || virtualSwing !== null || regimeMode !== 'default')) fail('BAD_SIZING', '--sizing 은 다른 실험 옵션과 함께 못 쓴다(단독 효과부터)')
+  const l1Ref = flag('sizing-l1-ref') ? Number(opt('sizing-l1-ref')) : null
+  if (sizing === 'r1' && !(l1Ref > 0 && l1Ref < 50)) fail('BAD_SIZING', `--sizing r1 은 --sizing-l1-ref <% · 0~50> 필수(같은 시작 구간 none 실행의 L1 dP50 · 받은 값 ${opt('sizing-l1-ref')})`)
+  if (sizing !== 'r1' && l1Ref !== null) fail('BAD_SIZING', '--sizing-l1-ref 는 --sizing r1 에서만')
   const coreModeFeatures = coreMode === null ? null : { ...ALL_FEATURES, coreMetrics: true, coreRegimeFree: true, ...(coreMode === 'v1' ? {} : { splitDailyLoss: true, envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }), ...(coreMode === 'v3' ? { coreVolScale: true } : {}), ...(coreReentry !== null ? { coreReentryAfterTrip: true, coreReentry } : {}) }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
@@ -849,13 +909,18 @@ async function duMain() {
   const l1Judge = judgments ? { judgments: judgments.byF.size, judgeFailed: [...judgments.byF.values()].filter((j) => !j.ok).length, leadOnWeeks: [...judgments.byF.values()].filter((j) => j.ok && j.leadOn === true).length } : null
   const runs = {}
   for (const day0Close of [false, true]) {
-    const f0 = coreModeFeatures ?? features
+    const f0 = sizing !== null ? { ...features, sizing: { mode: sizing, l1Ref } } : coreModeFeatures ?? features
     const r = await runOne(S, etfOps ? { ...f0, coreEtf: etfOps } : f0, { day0Close, startEquity, loadFrom: L, loadTo: T, from: F, to: T, judgments, regimeMode })
     runs[day0Close ? '낙관' : '보수'] = r
     line(day0Close ? '낙관' : '보수', r)
     if (coreRule !== null || coreMode !== null) {
       const c = r.coreMetrics
       console.log(`  [${coreMode !== null ? `EB ${coreMode}` : `DZ ${coreRule}`}] 코어 노출 ${c.avgExposurePct.toFixed(2)}% · 코어 청산 트립 ${c.coreLiquidatingTrips}일 · 공백 ${c.reentryGaps.length}건(최대 ${c.reentryGaps.length ? Math.max(...c.reentryGaps) : '-'}) · 미종결 ${c.reentryOpenDays ?? '-'} · 1주 미만 ${c.belowOneShare}`)
+    }
+    if (sizing !== null) {
+      const z = r.sizing
+      const f2 = (v) => (v === null ? '-' : v.toFixed(2))
+      for (const k of ['short', 'l1']) console.log(`  [사이징 ${sizing} ${k}] n ${z[k].n} · 손절 거리 p10/p50/p90 ${f2(z[k].dP10)}/${f2(z[k].dP50)}/${f2(z[k].dP90)}% · 배율 평균 ${f2(z[k].mMean)}(p10 ${f2(z[k].mP10)} · p90 ${f2(z[k].mP90)}) · 상한 ${z[k].capped} · 판독 불가 ${z[k].invalid}`)
     }
     if (coreReentry !== null) {
       const c = r.coreReentry
@@ -879,7 +944,7 @@ async function duMain() {
   ]
   const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + hashFiles.map((f) => readFileSync(join(HERE, f), 'utf8')).join('')).slice(0, 12)
   const now = new Date()
-  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(sizing !== null ? [`sizing=${sizing}`, `l1ref=${l1Ref}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
   // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
@@ -896,7 +961,7 @@ async function duMain() {
     if (!st) die(`${virtualSwing} 신호 통계를 찾지 못했다(메모 키 ${virtualSwing}|${L}|${T}|${F}|${T}) — runOne 의 메모 키와 어긋났다`)
     return st
   }
-  const experiment = experimental || virtualSwing || coreRule !== null || coreMode !== null || coreEtf !== null
+  const experiment = experimental || virtualSwing || coreRule !== null || coreMode !== null || coreEtf !== null || sizing !== null
     ? {
         regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
         ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
@@ -908,6 +973,7 @@ async function duMain() {
         ...(ec ? { ec } : {}),
         ...(coreEtf !== null ? { coreEtf, coreEtfStats: { 보수: runs.보수.coreEtf, 낙관: runs.낙관.coreEtf } } : {}),
         ...(coreReentry !== null ? { coreReentry, coreReentryStats: { 보수: runs.보수.coreReentry, 낙관: runs.낙관.coreReentry } } : {}),
+        ...(sizing !== null ? { sizing, sizingL1Ref: l1Ref, sizingStats: { 보수: runs.보수.sizing, 낙관: runs.낙관.sizing } } : {}),
       }
     : null
   const summary = summaryOf({ runId, generatedAt: now.toISOString(), codeHash, drift: dr, period: [from, to], dataRange, startEquity, envDailyLossPct: envPct, settings: info, l1Judge, runs, runtime, experiment })

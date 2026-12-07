@@ -62,6 +62,7 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
  *   ops = { core, l1, dailyLoss: 'DT'|'PRE_DT'|null, de, baseEquity: 'cost'|'mtm', series, regimeAt, ordinal, snapshots, l1Judgments, l1E, basisEvents, lossLimit }
  *   ops.swing(후보 DW·DY · 선택) = virtual-swing.mjs::s2aOps·dxOps 반환 — 세 번째 단기 흐름(가상 스윙 · { tag, vkey, rankKey, signals, plan, eod }). 없으면 아래 경로 무변화.
  *   ops.coreRegimeFree·coreVolScale(후보 EB · 선택) — 하락장 날에도 월간 트랙(국면 배율 1 · 불변식 5 해제) · 코어 상한 × s(t). 없으면 아래 경로 무변화.
+ *   ops.sizeBudget(사이징 실험 · 선택) = (candidate, 'short'|'l1') → 예산(원) — 단기·L1 진입 수량의 예산만 바꾼다(코어·가상 스윙 무관). 없으면 c.budgetKRW.
  *   ops.coreEtf(후보 EK-2 · 선택) = { code, series } — 재조정일 바구니 내림 잔여로 지수 ETF 를 산다(코어 몫 · 손절 없음 · 다음 재조정에서 다시 맞춤). 없으면 아래 경로 무변화.
  */
 export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES, startEquity = START_EQUITY }) {
@@ -215,7 +216,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         mk = mf.k
       }
       if (ops?.de && deBlocked(c, mb ? mb[mk].t : null)) return
-      const qty = Math.floor(c.budgetKRW / fill)
+      // 사이징 실험(ds-account-run --sizing · 선택) — 없으면 계획 예산 그대로
+      const qty = Math.floor((ops?.sizeBudget ? ops.sizeBudget(c, 'short') : c.budgetKRW) / fill)
       if (qty < 1) return
       if (qty * fill > cash) {
         skippedCash++
@@ -888,7 +890,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     if (fill === null) return
     if (ops.de && deBlocked(c, mb ? mb[mk].t : null)) return
     // 수량은 지정가(상한) 기준 — 데몬은 계획 지정가로 주문 수량을 낸다(체결가가 지정가보다 낮아도 수량은 같다)
-    const qty = Math.floor(c.budgetKRW / c.entry.splits[0].price)
+    const qty = Math.floor((ops.sizeBudget ? ops.sizeBudget(c, 'l1') : c.budgetKRW) / c.entry.splits[0].price)
     if (qty < 1) return
     if (qty * fill > cash) {
       X.skipped.l1++
