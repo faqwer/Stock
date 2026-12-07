@@ -18,7 +18,7 @@
  *         (예외 조합 1개: --core-mode v2 + --virtual-swing pb-b1c · 후보 EI §13 — 운영 조건 그대로의 EI 백테스트)
  *         스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
  *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
- *     ... --single ... [--sizing none|r1s|r1 [--sizing-l1-ref <%>]]   # 위험 기준 사이징 실험(EQ 문서 §17 · 단독) — 요약 experiment.sizing·sizingStats · 미지정이면 출력 불변
+ *     ... --single ... [--sizing none|r1s|r1|r1l [--sizing-l1-ref <%>]]   # 위험 기준 사이징 실험(EQ 문서 §17 · 단독) — 요약 experiment.sizing·sizingStats · 미지정이면 출력 불변
  *     ... --single ... [--core-rule none|a1|b3|a1b3]   # 후보 DZ — 월간 보유 규칙 변형(--single 전용 · --virtual-*·--regime-mode≠default 와 함께 못 쓴다 ·
  *         스펙 docs/archive/WORK-2026-11-16-core-holding-rules-spec.md) — none = 현행 + 지표(experiment.core) · 미지정이면 출력·run_id·codeHash 불변
  *     ... --single ... [--core-etf 069500|102110|148020|105190]   # 후보 EK-2 — 월간 보유 = 바구니 + 지수 ETF(내림 잔여 · raw-etf/ 원천) · --core-mode v2·--virtual-swing pb-b1c 와만 함께
@@ -106,8 +106,9 @@ const readJ = (p) => {
 /** 후보 EK-2 — 월간 보유 ETF 허용 목록(KOSPI200 1배 일반형 · 종목코드 리터럴 1벌 · ⛔ 이름 패턴 금지 · 스펙 §6). */
 export const CORE_ETF_CODES = ['069500', '102110', '148020', '105190']
 export const CORE_REENTRY_MODES = ['nondown', 'next'] // 후보 EK-3 — VA·VB(스펙 §11)
-// 사이징 실험(EQ 문서 §17) — none = 현행 + 손절 거리 분포 · r1s = 단기만 위험 기준 · r1 = 단기 + L1(--sizing-l1-ref)
-export const SIZING_MODES = ['none', 'r1s', 'r1']
+// 사이징 실험(EQ 문서 §17) — none = 현행 + 손절 거리 분포 · r1s = 단기만 위험 기준 · r1 = 단기 + L1 · r1l = L1 만(단기 현행) · L1 은 --sizing-l1-ref
+export const SIZING_MODES = ['none', 'r1s', 'r1', 'r1l']
+const sizingUsesL1Ref = (mode) => mode === 'r1' || mode === 'r1l'
 export const SIZING_CAP_PCT = 20 // 종목당 20%(AC MAX_POSITION_SIZE_PCT)를 넘는 예산을 만들지 않는다 — 분석 변형의 상한일 뿐 운영 경로 무관
 /**
  * 위험 기준(손절 거리) 사이징 — 예산' = 예산 × D_ref / d (d = (기준가 − 손절가)/기준가 · %).
@@ -128,7 +129,7 @@ export function sizingOps({ mode, l1Ref = null }, strategies) {
     const d = ((ref - stop) / ref) * 100
     a.d.push(d)
     const key = bucket === 'l1' ? LEADER_L1_KEY : c.strategyKey
-    const dRef = mode === 'none' ? null : bucket === 'l1' ? (mode === 'r1' ? l1Ref : null) : Math.abs(strategies[key]?.stop_loss_pct)
+    const dRef = mode === 'none' ? null : bucket === 'l1' ? (sizingUsesL1Ref(mode) ? l1Ref : null) : mode === 'r1l' ? null : Math.abs(strategies[key]?.stop_loss_pct)
     const psp = strategies[key]?.position_size_pct
     if (!(dRef > 0 && dRef < 50) || !(psp > 0)) {
       a.m.push(1)
@@ -844,8 +845,8 @@ async function duMain() {
   if (sizing !== null && !SIZING_MODES.includes(sizing)) fail('BAD_SIZING', `--sizing 은 ${SIZING_MODES.join('·')} 만(받은 값 ${sizing})`)
   if (sizing !== null && (coreRule !== null || coreMode !== null || coreEtf !== null || virtualDowntrend !== null || virtualSwing !== null || regimeMode !== 'default')) fail('BAD_SIZING', '--sizing 은 다른 실험 옵션과 함께 못 쓴다(단독 효과부터)')
   const l1Ref = flag('sizing-l1-ref') ? Number(opt('sizing-l1-ref')) : null
-  if (sizing === 'r1' && !(l1Ref > 0 && l1Ref < 50)) fail('BAD_SIZING', `--sizing r1 은 --sizing-l1-ref <% · 0~50> 필수(같은 시작 구간 none 실행의 L1 dP50 · 받은 값 ${opt('sizing-l1-ref')})`)
-  if (sizing !== 'r1' && l1Ref !== null) fail('BAD_SIZING', '--sizing-l1-ref 는 --sizing r1 에서만')
+  if (sizingUsesL1Ref(sizing) && !(l1Ref > 0 && l1Ref < 50)) fail('BAD_SIZING', `--sizing ${sizing} 은 --sizing-l1-ref <% · 0~50> 필수(같은 시작 구간 none 실행의 L1 dP50 · 받은 값 ${opt('sizing-l1-ref')})`)
+  if (!sizingUsesL1Ref(sizing) && l1Ref !== null) fail('BAD_SIZING', '--sizing-l1-ref 는 --sizing r1·r1l 에서만')
   const coreModeFeatures = coreMode === null ? null : { ...ALL_FEATURES, coreMetrics: true, coreRegimeFree: true, ...(coreMode === 'v1' ? {} : { splitDailyLoss: true, envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }), ...(coreMode === 'v3' ? { coreVolScale: true } : {}), ...(coreReentry !== null ? { coreReentryAfterTrip: true, coreReentry } : {}) }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
