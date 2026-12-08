@@ -33983,7 +33983,7 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     }
   })
 
-  // ── 후보 ES — L1 위험 기준(손절 거리) 사이징 (스펙 docs/WORK-2026-12-07-es-l1-risk-sizing-spec.md) ──
+  // ── 후보 ES — L1 위험 기준(손절 거리) 사이징 (스펙 docs/archive/WORK-2026-12-07-es-l1-risk-sizing-spec.md) ──
   async function esPropBudget({ assert, M, oneShareBudget }) {
     const f = (P, S, o = {}) => M.leaderRiskBudget({ baseBudgetKRW: oneShareBudget(o.eq ?? 1e8, o.psp ?? 10, P).budgetKRW, baseEquityKRW: o.eq ?? 1e8, positionSizePct: o.psp ?? 10, price: P, stop: S })
     assert.equal(M.L1_RISK_REF_PCT, 8.3)
