@@ -101,8 +101,9 @@ export function cloudSeries(bars) {
     if (i < n - 1) return null
     let hi = -Infinity, lo = Infinity
     for (let k = i - n + 1; k <= i; k++) {
-      hi = Math.max(hi, bars[k].high)
-      lo = Math.min(lo, bars[k].low)
+      const b = bars[k] // 거래정지 봉(시·고·저 = 0)은 종가로 메운다 — 0 이 저가로 들어가면 구름이 바닥까지 꺼진다
+      hi = Math.max(hi, b.high > 0 ? b.high : b.close)
+      lo = Math.min(lo, b.low > 0 ? b.low : b.close)
     }
     return (hi + lo) / 2
   }
@@ -202,7 +203,7 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
       // 1) 시가 체결 — 보유 회차의 예약 → 신규 ①
       for (const e of [...open.values()]) {
         const k = e.s.at.get(d)
-        if (k === undefined) continue // 거래정지 — 예약 유지
+        if (k === undefined || !(e.s.bars[k].open > 0)) continue // 거래정지(시가 0) — 예약 유지 · 시가 0 체결은 NaN·0원 매도를 만든다
         const b = e.s.bars[k]
         if (k > 0 && Math.abs(b.close / e.s.bars[k - 1].close - 1) > JUMP) {
           sell(e, e.qty, e.s.bars[k - 1].close, d, '(권리락 추정)')
@@ -244,6 +245,7 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
         if (k === undefined) continue
         const bars = e.s.bars
         e.lastClose = bars[k].close
+        if (!(bars[k].open > 0)) continue // 거래정지 봉은 신호를 내지 않는다
         e.held++
         const x = ind(e.tk, e.s)
         const j = judge(e, x, bars, k, { rsiWeak })
@@ -263,7 +265,7 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
         const k = s.at.get(d)
         if (k === undefined || k < WARMUP || isProductLike(s.name)) continue
         const b = s.bars[k]
-        if (b.close < MIN_PRICE) continue
+        if (b.close < MIN_PRICE || !(b.open > 0)) continue
         const x = ind(tk, s)
         if (!(fin(x.rsi[k - 1]) && fin(x.rsi[k]) && x.rsi[k - 1] < 30 && x.rsi[k] >= 30)) continue
         let v = 0
