@@ -186,8 +186,8 @@ export default function DaemonControl({
         pmkToday.dryRun === null ? '미실행' : PM_STEP_KO[pmkToday.steps.settle] ?? '?'
       }${pmkToday.finishedAt ? ` ${fmtClock(pmkToday.finishedAt)}` : ''}${
         pmkToday.dryRun === null ? '' : ` (${pmkToday.dryRun ? '드라이런' : '실거래'})`
-      } · 주도주 L1 ${PM_STEP_KO[pmkToday.steps.leader ?? 'skipped'] ?? '?'} · 재배치 ${PM_STEP_KO[pmkToday.steps.rollover] ?? '?'} · 월간 보유 ${
-        PM_STEP_KO[pmkToday.steps.core] ?? '?'
+      } · 주도주 L1 ${PM_STEP_KO[pmkToday.steps.leader ?? 'skipped'] ?? '?'} · 재배치 ${PM_STEP_KO[pmkToday.steps.rollover] ?? '?'} · 종목마스터 ${
+        PM_STEP_KO[pmkToday.steps.master ?? 'skipped'] ?? '?'
       } · 동기화 ${PM_STEP_KO[pmkToday.steps.sync] ?? '?'}`
     : '오늘 장후 정산: 미실행'
   const pmkBlockReason = status.running

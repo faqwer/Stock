@@ -928,9 +928,24 @@ function validateCoreRebalance(pl, snap) {
   }
 }
 
+/**
+ * 후보 EU ① R1-2 — 월간 보유(코어) 기능 삭제. 코어 후보·재조정 목록·강제 리밸런싱이 하나라도 실린 계획은 **전체** 거부한다.
+ * build-plan 은 이미 만들지 않는다(R1-1) — 이 게이트는 손 초안·LLM 초안·구 빌드 초안을 막는 마지막 자리다.
+ * 거부되므로 `markSnapshotConsumed` 에도 도달하지 않는다(코어 0 계획은 원래 소비하지 않는다).
+ * ⛔ 이 검사를 지우지 마라 — 코어 분기 코드는 ② 까지 남아 있어 통과하면 데몬이 재조정을 실행한다.
+ */
+const CORE_REMOVED_REASON = '월간 보유 기능 삭제(EU) — core 후보 거부'
+function validateCoreRemoved(pl) {
+  const n = coreCandidates(pl).length
+  if (n > 0) push('candidates', `${CORE_REMOVED_REASON} (${n}건)`, 'PLAN_CANDIDATE')
+  if (pl.coreRebalance !== undefined) push('coreRebalance', `${CORE_REMOVED_REASON} — 재조정 목록을 받지 않는다`, 'PLAN_CANDIDATE')
+  if (pl.capitalPlan?.forcedRebalance === true) push('capitalPlan.forcedRebalance', `${CORE_REMOVED_REASON} — 강제 리밸런싱을 받지 않는다`, 'PLAN_CAPITAL')
+}
+
 validateWarnings(plan)
 validateCapitalPlan(plan)
 validateCapitalBucket(plan)
+validateCoreRemoved(plan)
 validateMonthlyTrigger(plan)
 
 // ---------- 가격 sanity (KIS 시세 대조) ----------

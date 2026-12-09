@@ -22,7 +22,7 @@ export function krxSectorCode(big, mid) {
 
 /**
  * KOSPI 마스터 본문(EUC-KR 디코드 뒤 텍스트) → `Map<ticker, 업종 코드>` (중분류 우선 · 미분류 종목은 넣지 않는다).
- * `part2Len` 은 `core-monthly.mjs::MASTER_PART2_LEN` 을 호출부가 넘긴다 — 이 파일은 import 0 이라 그 상수를 받는다(⛔ 리터럴 사본 금지).
+ * `part2Len` 은 `kis-master.mjs::MASTER_PART2_LEN` 을 호출부가 넘긴다 — 이 파일은 import 0 이라 그 상수를 받는다(⛔ 리터럴 사본 금지).
  * 본문은 `dn5-swing.mjs::loadSectors` 에서 옮겼다(분석 도구·DN-8 이 같은 판독 1벌).
  */
 export function masterSectorMap(text, part2Len) {

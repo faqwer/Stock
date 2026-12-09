@@ -6,7 +6,7 @@ import type { IpcError } from './useDaemon'
  * 장후 정산 패스 훅 (후보 Y-5).
  *
  * **버튼은 복구 경로다.** 정상 경로는 GUI 타이머(거래일 15:50~22:00 창)이고, 이 훅은 그
- * 패스가 실패했거나 창 밖에서 다시 돌려야 할 때 쓴다 — `settle-day`·`core-monthly` 에는
+ * 패스가 실패했거나 창 밖에서 다시 돌려야 할 때 쓴다 — `settle-day`·`kis-master` 에는
  * 버튼이 없어 설치본 사용자가 `STOCK_ROOT` 를 손으로 걸어야 했다(`rollover.ts` 를 만든
  * 바로 그 문제).
  *
@@ -32,7 +32,8 @@ export interface PostmarketMarker {
     /** 주도주 L1 판정(DN-8 R5 · 정산 뒤 · 재배치 앞). 옛 마커는 main 이 `skipped` 로 읽어 보낸다. */
     leader: PostmarketStepResult
     rollover: PostmarketStepResult
-    core: PostmarketStepResult
+    /** 종목마스터 갱신(후보 EU ① · 옛 `core` 월간 보유 편성 자리). 옛 마커는 main 이 `skipped` 로 읽어 보낸다. */
+    master: PostmarketStepResult
     /** 상태 동기화(후보 AU R4-2). `alert` = exit 2(충돌 묶음만 무변경) · `skipped` = 미설정 등 미실행. */
     sync: PostmarketStepResult
   }

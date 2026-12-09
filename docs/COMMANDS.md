@@ -23,7 +23,7 @@ node --env-file=.env scripts/settle-day.mjs --dry-run
 node --env-file=.env scripts/leader-l1.mjs            # DN-8 주도주 L1 — 정산 다음 · 재배치 **앞**(재배치가 판정 파일을 읽는다) · 드라이런 축 없음 · KIS 0
 node --env-file=.env scripts/rollover-lines.mjs --dry-run
 node --env-file=.env scripts/rollover-lines.mjs --dry-run --preview  # 계산만, 저장 안 함
-# core-monthly 는 드라이런 축이 없다 — 팩터 스냅샷은 시장 사실이라 파티션이 갈리지 않는다
+# kis-master(종목마스터) 는 드라이런 축이 없다 — 마스터는 시장 사실이라 파티션이 갈리지 않는다
 # 백테스트 원천(KRX 일봉 누락분 + KIS 1분봉 · 분석 전용) — GUI 가 장후 패스 뒤 하루 1회 자동 실행. 수동·복구용:
 node --env-file=.env scripts/collect-backtest-data.mjs              # 데몬·장후 패스 중 KIS 0 · 거래일 07:30~15:40 거부 · 이어 받기 · --date YYYY-MM-DD · --max-calls N
 
@@ -38,7 +38,7 @@ node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종
 #   GUI 아침 트리거가 돌린다(1단계 시각부터 · 미게시면 10분 뒤 재시도). 수동 복구:
 node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY · 필수 — 월간 보유 시가총액 · 섹터 지도) · 대상일 지도가 이미 있으면 0건(ALREADY) · 인자 없음
 
-# 주도주 L1 (DN-8 · 장후 · settle-day → leader-l1 → rollover-lines → core-monthly · GUI 장후 패스가 자동으로 부른다)
+# 주도주 L1 (DN-8 · 장후 · settle-day → leader-l1 → rollover-lines → kis-master · GUI 장후 패스가 자동으로 부른다)
 #   KRX 스냅샷 갭 채우기(두 시장 · 316 거래일 · cache/krx-daily/) → 판정일(주 마지막 거래일)이면 cache/leader-l1/judgment-<체결일>.json
 #   → 중단 기준 감시(알림만). 결과 줄은 stdout `LEADER_L1_LINE …` · 키 미설정 = 줄 1개 + exit 0(기동 게이트 아님) · KIS 0건.
 #   ⚠️ 첫 실행(배포 직후)은 백필 ≈632호출(KRX 무료 · 하루 한도 10,000 안 · 최대 25분) — 장후 패스가 하거나 아래를 수동 1회.
@@ -46,11 +46,18 @@ node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY · 필�
 #   ⚠️ 판정일(주 마지막 거래일)에 재배치를 **수동**으로 돌릴 때는 반드시 이 명령 **뒤**에 돌린다 — 앞에 돌리면 그 주 판정 파일(`judgment-<다음 거래일>.json`)이 아직 없어 상위 5 밖 교체 예약이 빠진다(재배치는 하루 1회 — 재실행은 `--force` 뿐이고 `holdingDays` 가 한 번 더 +1 된다).
 node --env-file=.env scripts/leader-l1.mjs
 
-# 월간 코어 편성 (스펙 ③ §7.2.A · 장후 · rollover-lines **다음**)
-#   발동 조건을 스스로 판정한다 — 매 거래일 걸어도 되고, 아니면 즉시 no-op 으로 끝난다.
-#   발동일에는 마스터 조달 + KRX 시총 1건(키 KRX_API_KEY 필수 · DN-3) + 선발 30종목 재무 캐시 워밍(미스만 KIS) + 스냅샷 저장이 돈다.
-#   데몬·재배치가 살아 있으면 exit 1 (KIS limiter 는 프로세스 단위다).
-node --env-file=.env scripts/core-monthly.mjs
+# 종목마스터 갱신 (후보 EU ① · 장후 패스 단계 3 · rollover-lines **다음** · 옛 core-monthly 자리)
+#   발동 조건을 스스로 판정한다 — 다음 거래일이 그 달 1~5번째 거래일이고 cache/master 의 zip 이 그 달 것이 아닐 때만 받는다.
+#   아니면 즉시 no-op(exit 0). KIS 앱키·REST 0 · KRX 0 · 락 없음. 실패 = 직전 파일 유지 + 텔레그램 1건 + exit 1(다음 장후 재시도).
+#   소비처: 주도주 L1 · 섹터 지도 · 유니버스 캔들(KOSPI100 목록).
+node --env-file=.env scripts/kis-master.mjs
+# ⚠️ 월간 보유(core-monthly)는 EU ① 로 장후 패스에서 빠졌고 build-plan 이 스냅샷을 읽지 않는다 · apply-plan 이 core 후보를 거부한다.
+#   수동으로 돌려도 매매 영향은 없다(파일은 EU ② 에서 삭제). ⛔ 자동 패스에 되살리지 마라.
+
+# 남은 월간 보유 건수 확인 (후보 EU ② 배포 선결 R2-2 — 각 PC·설치본 데이터 루트에서 · 전부 0 이어야 ② 를 배포한다)
+#   STOCK_ROOT 를 그 데이터 루트로 두고 실행한다(설치본은 설치 폴더 밖 데이터 루트). 원격 positions 는 Supabase SQL:
+#   select dry_run, count(*) from positions where capital_bucket = 'core' group by dry_run;
+node -e "const fs=require('fs'),p=require('path'),r=process.env.STOCK_ROOT||'.';for(const f of ['positions.json','positions.dryrun.json']){let n='없음';try{n=(JSON.parse(fs.readFileSync(p.join(r,'state',f),'utf8')).positions||[]).filter(x=>x&&x.capitalBucket==='core'&&x.qty>0).length}catch{}console.log(f,n)}"
 
 # 분석 — 후보 DM-0 장 전 거래량 순위 응답 정렬 기준(test-gate 미등록 · KIS 2회 · 데몬 가동 중 거부 · 거래일 07:45~07:55 · 산출 cache/vr-order/)
 node --env-file=.env scripts/analysis/vr-order-probe.mjs            # 응답 30행 덤프 + 칸별 정렬 판정 (+ KRX 대조 — 미게시면 생략)
