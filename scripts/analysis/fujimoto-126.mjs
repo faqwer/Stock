@@ -30,6 +30,8 @@
  *   PBUY — 매수 1:2:6 · 매도 ❸·손절에서만 전량
  *   ALL  — ① 에서 9/9 전량 매수 · 매도 ❸·손절에서만 전량 (분할 없는 기준선)
  *   AS126 — ① 에서 9/9 전량 매수 · 매도 1:2:6
+ * `--entry cloud`(2026-12-09 · 1회차 결과에서 6/9 회차만 이겼다 → 구름 지지를 단독 진입으로 · 결과에서 고른 조건이라 두 기간 모두 통과해야 인정):
+ *   ① 신호를 cloudSupport() 로 바꾼다(아래 정의). 변형 4종은 그대로 — P126·PBUY 의 2/9 = 다음 MACD 골든크로스 · 6/9 = 그 뒤 다음 구름 받침.
  * 한계: 체결가 = 시가(갭 그대로) · 상하한가 미체결 미반영 · 원천이 수정주가가 아니면 권리락을 강제 청산으로 처리 · 생존 편향 소량.
  * 계약: 매매 경로 아님 · test-gate 미등록 · state/ 쓰기 0 · KIS·KRX 호출 0 · ⛔ 원천·산출물 커밋 금지(KRX 약관 §11②)
  * 면책: 분석 도구이며 투자 자문이 아니다. 과거 재현은 미래 성과를 보장하지 않는다.
@@ -133,6 +135,22 @@ function ind(tk, s) {
 const crossUp = (a0, a1, b0, b1) => [a0, a1, b0, b1].every(fin) && a0 <= b0 && a1 > b1
 const crossDn = (a0, a1, b0, b1) => [a0, a1, b0, b1].every(fin) && a0 >= b0 && a1 < b1
 
+/**
+ * 구름 지지 진입(`--entry cloud` · 2026-12-09 사용자 요청 · 사전 고정 — ⛔ 결과를 보고 고치지 마라):
+ *   당일 저가 ≤ 구름 상단 ∧ 종가 ≥ 구름 상단(되돌림을 구름이 받침)이고,
+ *   직전 --look(20) 거래일 안에 **새 돌파**(전일 종가 ≤ 상단 · 당일 종가 > 상단)가 있었으며,
+ *   그 돌파일부터 전일까지 종가가 구름 하단 아래로 내려간 적이 없다. 돌파 당일은 받침으로 세지 않는다(j ≤ k−1).
+ */
+export function cloudSupport(x, bars, k, look = 20) {
+  if (!fin(x.top[k]) || !(bars[k].low <= x.top[k] && bars[k].close >= x.top[k])) return false
+  for (let j = k - 1; j >= Math.max(1, k - look); j--) {
+    if (!fin(x.top[j]) || !fin(x.bot[j]) || !fin(x.top[j - 1])) return false
+    if (bars[j].close < x.bot[j]) return false
+    if (bars[j].close > x.top[j] && bars[j - 1].close <= x.top[j - 1]) return true
+  }
+  return false
+}
+
 /** 순수 판정 — 보유 회차 e 의 종가 신호(인덱스 i 의 봉 · i-1 대비). 반환: { buy: 2|6|null, sells: [1,2,3] } */
 export function judge(e, x, bars, i, { rsiWeak = 70 } = {}) {
   const out = { buy: null, sells: [] }
@@ -148,11 +166,11 @@ export function judge(e, x, bars, i, { rsiWeak = 70 } = {}) {
   return out
 }
 
-export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadFrom = null, rsiWeak = 70, stopPct = 8, posPct = 10, maxPos = 10, minValue = 50, maxHold = 120, fee = COMMISSION_PCT_DEFAULT } = {}) {
+export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadFrom = null, rsiWeak = 70, entry = 'rsi', look = 20, stopPct = 8, posPct = 10, maxPos = 10, minValue = 50, maxHold = 120, fee = COMMISSION_PCT_DEFAULT } = {}) {
   const lf = loadFrom ?? new Date(Date.UTC(+from.slice(0, 4), +from.slice(4, 6) - 1, +from.slice(6, 8) - 200)).toISOString().slice(0, 10).replaceAll('-', '')
   const { tradingDays, series } = loadPeriod({ rawDir, loadFrom: lf, to })
   const days = tradingDays.filter((d) => d >= from && d <= to)
-  const out = { from, to, rsiWeak, stopPct, posPct, maxPos, minValue, maxHold, fee, variants: {} }
+  const out = { from, to, entry, look, rsiWeak, stopPct, posPct, maxPos, minValue, maxHold, fee, variants: {} }
 
   for (const [vk, V] of Object.entries(VARIANTS)) {
     let cash = 1e8
@@ -231,7 +249,8 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
         if (k === undefined) continue
         const b = c.s.bars[k]
         if (!(b.open > 0) || Math.abs(b.close / c.s.bars[k - 1].close - 1) > JUMP) continue
-        const e = { tk: c.tk, s: c.s, start: d, unit: (prevEq * posPct) / 100 / 9, qty: 0, cost: 0, invested: 0, realized: 0, stage: 1, sold: new Set(), exiting: false, brokeAbove: false, brokeAboveBefore: false, sellBase: 0, held: 0, lastClose: b.close, pending: { buy: null, sells: [], all: null }, events: [] }
+        const e = { tk: c.tk, s: c.s, start: d, unit: (prevEq * posPct) / 100 / 9, qty: 0, cost: 0, invested: 0, realized: 0, stage: 1, sold: new Set(), exiting: false, brokeAbove: entry === 'cloud', brokeAboveBefore: entry === 'cloud', // 구름 진입은 이미 돌파·받침을 거쳤다 — 6/9 는 다음 받침에서
+          sellBase: 0, held: 0, lastClose: b.close, pending: { buy: null, sells: [], all: null }, events: [] }
         if (buy(e, V.buy === 'all' ? 9 : 1, b.open, d) > 0) {
           if (V.buy === 'all') e.stage = 9
           open.set(c.tk, e)
@@ -267,7 +286,7 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
         const b = s.bars[k]
         if (b.close < MIN_PRICE || !(b.open > 0)) continue
         const x = ind(tk, s)
-        if (!(fin(x.rsi[k - 1]) && fin(x.rsi[k]) && x.rsi[k - 1] < 30 && x.rsi[k] >= 30)) continue
+        if (entry === 'cloud' ? !cloudSupport(x, s.bars, k, look) : !(fin(x.rsi[k - 1]) && fin(x.rsi[k]) && x.rsi[k - 1] < 30 && x.rsi[k] >= 30)) continue
         let v = 0
         for (let q = k - 19; q <= k; q++) v += s.bars[q].close * s.bars[q].volume
         v /= 20
@@ -308,7 +327,7 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
 }
 
 function print(r) {
-  console.log(`\n📋 1:2:6 분할 매매 · ${r.from}~${r.to} · RSI 약화 ${r.rsiWeak} · 손절 ${r.stopPct}% · 회차 예산 ${r.posPct}% × 최대 ${r.maxPos} · 거래대금 ≥ ${r.minValue}억\n`)
+  console.log(`\n📋 1:2:6 분할 매매 · 진입 ${r.entry === 'cloud' ? `구름 지지(돌파 후 ${r.look}일 안)` : 'RSI 30 회복'} · ${r.from}~${r.to} · RSI 약화 ${r.rsiWeak} · 손절 ${r.stopPct}% · 회차 예산 ${r.posPct}% × 최대 ${r.maxPos} · 거래대금 ≥ ${r.minValue}억\n`)
   for (const [k, v] of Object.entries(r.variants)) {
     console.log(`${k.padEnd(6)} ${v.label}`)
     console.log(`       누적 ${v.totalPct}% · CAGR ${v.cagrPct}% · MDD ${v.mddPct}% · 회차 ${v.episodes}(미청산 ${v.openAtEnd}) · 승률 ${v.winRate}% · 투입 대비 ${v.pnlPerInvestedPct}%`)
@@ -332,6 +351,12 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     from: arg('--from', '20160101'),
     to: arg('--to', '20231031'),
     rsiWeak: num('--rsi-weak', 70),
+    entry: (() => {
+      const v = arg('--entry', 'rsi')
+      if (!['rsi', 'cloud'].includes(v)) throw new Error('--entry 는 rsi 또는 cloud')
+      return v
+    })(),
+    look: num('--look', 20),
     stopPct: num('--stop', 8),
     posPct: num('--pos', 10),
     maxPos: num('--max-pos', 10),
