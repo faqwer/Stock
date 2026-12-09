@@ -216,8 +216,8 @@ export function setRolloverProbe(probe: () => boolean): void {
 /**
  * 장후 정산 패스가 도는 중인지 묻는 훅. `postmarket.ts`가 등록한다 (후보 Y-5 §4.6).
  *
- * **필요한 구간은 `settle-day` 뿐이다** — 재배치는 `rolloverBusy` 가, `core-monthly` 는
- * 자기 pid 락(`계획 편성 실행 중`)이 이미 막는다. `settle-day` 만 어떤 락도 쥐지 않는데
+ * **필요한 구간은 `settle-day` 뿐이다** — 재배치는 `rolloverBusy` 가 이미 막는다(옛 월간 보유 편성은 EU 에서 삭제 · 종목마스터 갱신 `kis-master` 는 KIS 를 쓰지 않는다).
+ * `settle-day` 만 어떤 락도 쥐지 않는데
  * 그 구간은 ~5분이고 KIS 를 ~180회 태운다. 그 사이 데몬이 뜨면 limiter 가 프로세스별로
  * 갈라져 **개장 시세가 아니라 캔들 수집이 `EGW00201` 로 밀린다.**
  *
@@ -413,7 +413,7 @@ function checkStartBlocked(dataRoot: string): { reason: string; detail: string }
     }
   }
 
-  // 계획 편성(`build-plan.mjs`·`core-monthly.mjs`)이 도는 중이면 기동하지 않는다
+  // 계획 편성(`build-plan.mjs`·`screen-candidates.mjs`)이 도는 중이면 기동하지 않는다
   // (스펙 ③ §7.6 · `ratelimit:`). 정상 경로에서는 무거운 KIS 축이 **장후**로 옮겨져 겹칠
   // 일이 없고(§7.2), 이건 그 밖의 경로(수동 실행·시계 오차)를 위한 2차 방어다.
   // ★ **이 사유는 자동 START 에서 차단이 아니라 지연으로 처리된다**(`tickAutoStart`) —

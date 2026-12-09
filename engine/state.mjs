@@ -166,21 +166,21 @@ export const MAX_POSITIONS_DEFAULT = { uptrend: 5, sideways: 3, correction: 2 }
 export const EXPOSURE_PCT_DEFAULT = 100
 
 /**
- * `core_max_positions`(월간 보유 상한) 부재 승계값 = 허용 상한 (BY R1 · 판정 7).
+ * `core_max_positions`(옛 월간 보유 상한)의 시딩 백필값 (BY R1 · EU ② 로 `loadSettings` 승계는 삭제 · ③ R3-3 에서 백필도 삭제).
  * DN-3 C-1 부터 의미는 **시총 상위 N 의 N** 이다(목표 = 상위 N · 시총가중 · 종목당 20%) — 기본·상한 30.
  * 이미 저장된 값(옛 기본 10 포함)은 고치지 않는다 — 그 값이 N 이 된다(상위 10 · 비중 재배분). 30 으로 올리는 것은 GUI 전략 탭.
  *
- * ⚠️ 원천은 `engine/coreIndex.mjs::CORE_INDEX_TOP_N`(= `core-monthly.mjs::TOP_N`)이다. 거기서 import 하지 않는 이유는
- * 순환이다(`coreIndex` → 이 모듈). 사본 동치는 `G-BY1` 이 잰다.
+ * EU ② — 월간 보유는 삭제됐고 엔진은 이 값을 읽지 않는다(`loadSettings` 승계도 지웠다). 남은 소비자는 시딩
+ * (`seed-strategies.mjs` 백필)뿐이며 ③ R3-3 에서 함께 지운다. ⛔ 매매 경로에서 다시 읽지 마라.
  */
 export const CORE_MAX_POSITIONS_DEFAULT = 30
 
 /**
  * 포지션·후보의 자금 몫 (② §6.2 · G-12 · BY R3 에서 `build-plan` 으로부터 이동).
  *
- * **옛 포지션(`capitalBucket` 없음)은 단기 매매(satellite)다.** 자동 재분류하지 않는다 — 코어를
- * 골라 낼 근거(팩터 스코어)가 없다. 이 한 줄이 "null 은 코어가 아니다" 의 유일한 정의이고
- * `build-plan`(빈 슬롯·예약)·`risk.mjs::evaluateEntry`(보유 수 상한)가 같은 함수를 쓴다 — ⛔ 사본 금지.
+ * **옛 포지션(`capitalBucket` 없음)은 단기 매매(satellite)다.** 자동 재분류하지 않는다.
+ * EU ② — 월간 보유 기능은 삭제됐다. 이 함수는 잔여 코어 **안내**(`daemon.mjs::noticeResidualCore`)와
+ * L1·EI 술어(`=== 'satellite'`)만 쓴다 — ⛔ 매매 판정(손절·정원·상한·일일 손실)에서 몫을 다시 가르지 마라.
  */
 export function positionBucket(p) {
   return p?.capitalBucket === 'core' ? 'core' : 'satellite'
@@ -198,8 +198,8 @@ export function strategyCapacity(strategy) {
 }
 
 /**
- * 전략 정원의 보유 계수 (후보 `CL` R2). 단기 매매 보유(`positionBucket === 'satellite'`)만 센다 —
- * 월간 보유는 `core_max_positions` 가 소유한다. `pendingOrder`·`eodExit` 가 걸린 포지션도 센다
+ * 전략 정원의 보유 계수 (후보 `CL` R2 · EU ② 로 몫 구분 없음). 잔여 월간 보유는 자기 키(`core-monthly-factor`)로
+ * 세어져 다른 전략 정원을 깎지 않는다(EU R2-3-5). `pendingOrder`·`eodExit` 가 걸린 포지션도 센다
  * (사라지기 전까지 보유다 · `freeSlots` 와 같은 규약).
  * 포지션의 귀속 필드는 `strategy_key`(snake_case · 진입 당시 확정)다 — 계획 후보의 `strategyKey` 와 다르다.
  * **귀속 불명**(문자열 아님 · 전략 맵에 없는 키)은 **모든 전략에 +1**(Q1 판정 · ⛔ 0 으로 접지 마라).
@@ -208,7 +208,6 @@ export function strategyCapacity(strategy) {
 export function strategyHeldCount(holdings, strategyKey, strategies) {
   let n = 0
   for (const p of Array.isArray(holdings) ? holdings : []) {
-    if (positionBucket(p) !== 'satellite') continue
     if (isUnattributed(p, strategies) || p.strategy_key === strategyKey) n += 1
   }
   return n
@@ -218,25 +217,6 @@ export function strategyHeldCount(holdings, strategyKey, strategies) {
 export function isUnattributed(p, strategies) {
   const k = p?.strategy_key
   return typeof k !== 'string' || !Object.hasOwn(strategies, k)
-}
-
-/**
- * 국면 배율 (② §2.3 · ③ §9.1). **월간 보유 몫에만** 곱한다 — 새틀라이트는 국면 파라미터
- * (`allowNewEntry`·`maxPositions`·`positionSizePct`)가 이미 조이므로 이중으로 걸지 않는다.
- *
- * 선언은 리포 전역 1벌이다(Y-2 R6). `build-plan` 이 상한을, `core-monthly` 의 축소 판정이
- * "배율 <1 국면 집합" 을 이 표에서 읽는다 — `core-monthly` 를 `build-plan` 이 import 하므로
- * 반대 방향 import 는 순환이라 여기(둘 다 이미 import 하는 곳)에 둔다. `build-plan` 은 재수출한다.
- */
-// EF R2-3 (2026-11-17 사용자 승인 · EB V2) — 하락장 0.5 → 1.0. 월간 보유 재조정이 국면 무관이 되면서 하락장 재조정일의
-//   목표 수량도 같은 상한으로 잡는다(EB 백테스트와 같은 정의). ⛔ 0.5 로 되돌리면 하락장 재조정일마다 보유의 절반을 판다
-//   (목표 수량 = 상한 × 비중 ÷ 시가). 모르는 국면 0.5 폴백(아래)은 그대로다.
-export const REGIME_MULTIPLIER = { UPTREND: 1.0, SIDEWAYS: 1.0, CORRECTION: 1.0, DOWNTREND: 1.0 }
-
-/** 모르는 국면은 **가장 좁은 쪽**으로 접는다 — 상한을 넓히는 방향으로 추측하지 않는다. */
-export function regimeMultiplierFor(regime) {
-  const m = REGIME_MULTIPLIER[regime]
-  return Number.isFinite(m) ? m : 0.5
 }
 
 /**
@@ -288,10 +268,6 @@ export function loadSettings() {
         `${p}_exposure_pct`, settings[`${p}_exposure_pct`], EXPOSURE_PCT_DEFAULT, 0, 100,
       )
     }
-    // BY R1-3 — 월간 보유 상한. 같은 3지점 연쇄(부재 승계 · 손상 유지 · apply-plan 거부).
-    settings.core_max_positions = intOrKeep(
-      'core_max_positions', settings.core_max_positions, CORE_MAX_POSITIONS_DEFAULT, 1, CORE_MAX_POSITIONS_DEFAULT,
-    )
     return settings
   } catch {
     return null
@@ -333,9 +309,8 @@ const REGIME_PREFIX = {
 }
 
 /**
- * ③ 소유 코어 상수. 새틀라이트 배열에 들어오면 배제한다(④ §5.2 · §1.5 · 이중 방어).
- * GUI 저장 시점의 `validateMapping` 이 1차로 막지만, 수동 SQL·옛 파일 이월 경로가 남는다 —
- * 유입되면 새틀라이트 후보가 코어 파라미터(`stop_loss_pct=-8.0`)로 태그돼 진입한다.
+ * 옛 월간 보유 키(EU ② 로 기능 삭제). 국면 배열에 들어오면 배제한다(④ §5.2 · 이중 방어) —
+ * 유입되면 후보가 옛 코어 파라미터로 태그돼 진입한다. 로컬 전략 맵의 키 제거는 ③(R3-3)이고 그때 이 분기도 지운다.
  */
 const CORE_STRATEGY_KEY = 'core-monthly-factor'
 
@@ -462,7 +437,7 @@ export function resolveActiveStrategies(regimeData, settings, strategies) {
       if (seen.has(key)) continue // 같은 key 중복은 첫 등장만 (사용자 실수 방어)
       seen.add(key)
       if (key === CORE_STRATEGY_KEY) {
-        warnings.push(`새틀라이트 배열에 코어 상수 유입: ${key} 제외`)
+        warnings.push(`국면 배열에 옛 월간 보유 키 유입: ${key} 제외`)
         continue
       }
       const strategy = strategies[key]
@@ -507,36 +482,3 @@ export function resolveActiveStrategy(regimeData, settings, strategies) {
   return { strategy: r.list[0].strategy, key: r.list[0].key, warning: null }
 }
 
-/**
- * `settings` 의 코어/새틀라이트 몫 판독 — **순수 함수** (스펙 ② §2.2 · §6.1 · G-7).
- *
- * **fail-closed 의 방향은 "미설정 모드" 다.** 값이 없거나 이상하면 두 몫을 0 으로 두고
- * `unsetFallback` 을 세운다 — 계획 편성은 전 자금을 새틀라이트로 돌린다(§6.1). 이것이
- * 안전한 이유는 코어 예산이 0 이면 ③(월간 트랙)이 신규 코어를 **한 건도 열 수 없기** 때문이다.
- * 반대로 이상값을 그대로 믿으면(예: 합계 140) 계획이 기준자산을 넘는 예산을 편성한다.
- *
- * DB 는 `settings_pct_sum` CHECK 로 같은 조건을 막지만, 로컬 SSOT 는 `state/settings.json`
- * 파일이라 사용자가 손으로 편집할 수 있다 — 그래서 코드 쪽에도 같은 가드를 둔다.
- *
- * @param {object|null} settings loadSettings() 반환값
- * @returns {{corePct: number, satellitePct: number, unsetFallback: boolean, warning: string|null}}
- */
-export function capitalPcts(settings) {
-  const unset = (warning) => ({ corePct: 0, satellitePct: 0, unsetFallback: true, warning })
-  if (!settings || typeof settings !== 'object') return unset(null)
-
-  const core = settings.core_pct
-  const sat = settings.satellite_pct
-  // 둘 다 없는 것은 이상이 아니라 마이그레이션 직후의 정상 상태다 — 경고를 내지 않는다.
-  if (core === undefined && sat === undefined) return unset(null)
-
-  const ok = (v) => Number.isInteger(v) && v >= 0 && v <= 100
-  if (!ok(core) || !ok(sat)) {
-    return unset(`settings.core_pct/satellite_pct 가 0~100 정수가 아니다 (core=${core}, satellite=${sat}) — 미설정 모드로 대체`)
-  }
-  if (core + sat > 100) {
-    return unset(`settings.core_pct + satellite_pct = ${core + sat} > 100 — 미설정 모드로 대체`)
-  }
-  if (core + sat === 0) return unset(null)
-  return { corePct: core, satellitePct: sat, unsetFallback: false, warning: null }
-}

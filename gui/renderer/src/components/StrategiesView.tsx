@@ -454,7 +454,7 @@ export default function StrategiesView({ strategies }: Props) {
   const fileSatPct = capital.raw.satellite_pct
   const pctOk = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100
   const coreUnsetMode = !(pctOk(fileCorePct) && pctOk(fileSatPct) && fileCorePct + fileSatPct <= 100)
-  // DN-3 — 시총가중 · 종목당 상한 = 월간 보유 비중 × 20%(엔진 `engine/coreIndex.mjs::CORE_WEIGHT_CAP`) · 소수 1자리 내림.
+  // DN-3 — 시총가중 · 종목당 상한 = 월간 보유 비중 × 20%(옛 엔진 코어 상수 · EU ③ 에서 삭제) · 소수 1자리 내림.
   //   정수 연산으로 먼저 10배해 부동소수 오차를 피한다(× 0.2 = × 2 ÷ 10).
   const corePerNameText =
     coreMaxN === null

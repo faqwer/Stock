@@ -7,7 +7,7 @@
  * I/O 0 — 파일·네트워크·시계를 보지 않는다(달력은 순수 함수 · 시각은 인자). 업종 맵은 **인자로만** 받는다
  * (업종 코드 모듈을 import 하지 않는다 · `G-DK8b` · `G-L1-12`).
  * ⛔ 상수·식 사본 금지 — 분석 도구(`dn5-swing`·`dn6-leader-pead`)는 고치지 않고 §9.3 parity 로 동치를 잰다(D2).
- * ⛔ `stopLossExempt` 와 합치지 마라 — L1 은 손절선이 **있고 움직이지 않는** 축이다(R6-1).
+ * L1 은 손절선이 **있고 움직이지 않는** 축이다(R6-1 · 옛 월간 보유 손절 예외는 EU ② 에서 삭제).
  */
 
 import { isTradingDay, kstParts, nextTradingDay, previousTradingDay } from './calendar.mjs'
@@ -36,9 +36,9 @@ export const MAX_PRICE_MULT = 1.01
 /** D10 — 판정 종가(J) 이후 상장 이벤트(분할·병합) 가드. 일간 가격제한폭과 같다. */
 export const BASIS_GAP_MAX = 0.3
 /**
- * 코스닥 일별매매 응답 행 수 하한 — 이보다 적으면 부분 응답으로 보고 저장하지 않는다(KOSPI 는 `core-monthly::KRX_MIN_ROWS` 700).
+ * 코스닥 일별매매 응답 행 수 하한 — 이보다 적으면 부분 응답으로 보고 저장하지 않는다(KOSPI 는 `kis-master.mjs::KRX_MIN_ROWS` 700).
  * 실측 1,831행(2026-11-05·06 `KRX_KOSDAQ_STOCK_PATH` 응답 · 2026-11-09 착수 세션 1회 측정 · 저장 원천 2025-06~2026-11 범위 1,794~1,831) × 0.75 내림.
- * ponytail: 상장 종목 수가 크게 줄면 이 값을 내린다(core-monthly `KRX_MIN_ROWS` 와 같은 결).
+ * ponytail: 상장 종목 수가 크게 줄면 이 값을 내린다(`kis-master.mjs::KRX_MIN_ROWS` 와 같은 결).
  */
 export const KRX_MIN_ROWS_KOSDAQ = 1373
 export const JUDGMENT_VERSION = 1
@@ -501,7 +501,7 @@ export function leaderRefViolation(c, q) {
 // R6 포지션 술어
 // ---------------------------------------------------------------------------
 
-/** 단기 매매 몫 ∧ L1 키 — 재배치 L1 분기·중단 기준 감시가 이것만 본다. ⛔ `stopLossExempt` 와 합치지 마라. */
+/** 단기 매매 몫 ∧ L1 키 — 재배치 L1 분기·중단 기준 감시가 이것만 본다. */
 export function isLeaderL1Position(p) {
   return positionBucket(p) === 'satellite' && p?.strategy_key === LEADER_L1_KEY
 }

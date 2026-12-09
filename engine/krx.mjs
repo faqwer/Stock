@@ -1,7 +1,7 @@
 /**
  * KRX Open API 공용 판독 1벌 — GET 1건 · 숫자 판독 (후보 DK B1 에서 이동 · DN-3 C-1 월간 보유 시총 선발과 공유).
  *
- * 소비자: 섹터 지도 산출(표시 전용 · `scripts/` 의 지도 CLI) · `scripts/core-monthly.mjs`(시총 상위 30 스냅샷) ·
+ * 소비자: 섹터 지도 산출(표시 전용 · `scripts/` 의 지도 CLI) ·
  * `scripts/leader-l1.mjs`(DN-8 주도주 L1 일별 스냅샷 · 두 시장).
  * 매매 경로는 표시 전용 지도 CLI 를 import 하지 않는다(DK 격리 · G-DK8) — 그래서 공용 부분을 여기 둔다. ⛔ 사본 금지.
  * ⚠️ 약관(U3): 인증키는 헤더로만 · URL·응답 본문·키를 로그·예외·파일에 싣지 않는다. KIS 가 아니라 limiter 밖이다.

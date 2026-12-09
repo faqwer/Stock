@@ -797,7 +797,7 @@ export function ensureLocalSeed(log = () => {}) {
 // CLI 진입점. 데몬이 import 만 할 때는 이 블록이 실행되지 않는다.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // ⚠️ **pid 가드는 이 블록 안에만 있다** (Z-3 W5 · §3.4). `ensureLocalSeed` 본문에 넣으면
-  //    `build-plan`·`core-monthly` 가 **자기가 쥔 락에 자기가 막혀** 08:30 계획이 통째로 죽는다
+  //    `build-plan` 이 **자기가 쥔 락에 자기가 막혀** 08:30 계획이 통째로 죽는다
   //    (그 둘은 `acquireBuildPlanLock` 안쪽에서 이 함수를 부른다 · `Z-2`).
   // 왜 막나: 파일 쓰기는 원자적(tmp→rename)이라 찢어진 파일은 안 생기지만, CLI 의
   //    read-modify-write 사이에 GUI(`writeMapping`)나 데몬 부팅이 쓰면 그 편집이 **조용히
@@ -812,7 +812,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { runningBuildPlanPid, runningDaemonPid } = await import('../engine/daemonPid.mjs')
   const busy = [
     ['데몬', runningDaemonPid()],
-    ['계획 편성(build-plan·core-monthly)', runningBuildPlanPid()],
+    ['계획 편성(build-plan)', runningBuildPlanPid()],
   ].find(([, pid]) => pid > 0)
   if (busy) {
     console.error(

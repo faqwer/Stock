@@ -68,10 +68,10 @@ const weekKey = (ymd) => {
 
 /** KIS KOSPI 마스터 → ticker → 업종 코드(중분류 우선 · 규칙 원천 `scripts/sectorCode.mjs` 1벌 — ⛔ sector-map.mjs import 금지 · G-DK8). */
 export async function loadSectors(path) {
-  const { MASTER_PART2_LEN, unzipFirstEntry } = await import('../core-monthly.mjs')
+  const { MASTER_PART2_LEN, unzipFirstEntry } = await import('../kis-master.mjs')
   const { masterSectorMap } = await import('../sectorCode.mjs')
   const raw = readFileSync(path)
-  // `.mst` 원본 또는 core-monthly 가 받아 두는 `cache/master/kospi_code.mst.zip`(읽기만)
+  // `.mst` 원본 또는 kis-master 가 받아 두는 `cache/master/kospi_code.mst.zip`(읽기만)
   const text = new TextDecoder('euc-kr').decode(/\.zip$/i.test(path) ? unzipFirstEntry(raw) : raw)
   // 판독 본문은 DN-8 이 `scripts/sectorCode.mjs::masterSectorMap` 으로 옮겼다(운영 `LEAD_ON` 과 같은 1벌).
   return masterSectorMap(text, MASTER_PART2_LEN)

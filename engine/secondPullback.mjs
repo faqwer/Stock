@@ -6,7 +6,7 @@
  *
  * I/O 0 — 파일·네트워크·시계를 보지 않는다(시각·날짜는 인자). 엔진은 `scripts/` 를 import 하지 않는다.
  * ⛔ 분석 도구(`scripts/analysis/virtual-swing.mjs`)는 고치지 않는다 — 술어 동치는 `G-EI2` parity 로 잰다(DN-8 D2 선례).
- * ⛔ 상수·식 사본 금지 · ⛔ `stopLossExempt`·`isLeaderL1Position` 과 합치지 마라(EI 는 손절선이 있고 움직이지 않는 축이다).
+ * ⛔ 상수·식 사본 금지 · ⛔ `isLeaderL1Position` 과 합치지 마라(EI 는 손절선이 있고 움직이지 않는 축이다).
  * 면책: 투자 자문이 아니다. 모의 결과는 실거래를 보장하지 않는다.
  */
 
@@ -307,7 +307,7 @@ export function eiRefViolation(c, q) {
 // 포지션 술어 · 15:00 판정 재료
 // ---------------------------------------------------------------------------
 
-/** 단기 매매 몫 ∧ EI 키. ⛔ `stopLossExempt`·`isLeaderL1Position` 과 합치지 마라. */
+/** 단기 매매 몫 ∧ EI 키. ⛔ `isLeaderL1Position` 과 합치지 마라. */
 export function isEiPosition(p) {
   return positionBucket(p) === 'satellite' && p?.strategy_key === EI_KEY
 }

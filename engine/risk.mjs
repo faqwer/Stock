@@ -7,7 +7,7 @@
  */
 
 // 몫의 정의는 한 벌이다(BY R3) — 순수 함수라 I/O 를 들여오지 않는다.
-import { positionBucket, strategyCapacity, strategyHeldCount } from './state.mjs'
+import { strategyCapacity, strategyHeldCount } from './state.mjs'
 // DP — 지정가 호가 정렬의 원천(순수 → 순수). 신호 가격이 곧 KIS 전송가여야 미확정 매칭(executor)이 맞는다.
 import { ceilToTick, floorToTick } from './pricing.mjs'
 import { kstParts } from './calendar.mjs'
@@ -37,8 +37,6 @@ export const REASON = Object.freeze({
   REGIME_EXIT: 'REGIME_EXIT',
   PLAN_ENTRY_1: 'PLAN_ENTRY_1',
   PLAN_ENTRY_2: 'PLAN_ENTRY_2',
-  // DN-3 C-2 — 월간 보유 전 종목 재조정 **매도**(전량·부분). 발동 메커니즘 축이다(AB — 손익 축 아님).
-  CORE_REBALANCE: 'CORE_REBALANCE',
   // 후보 EI — 하락장 신고가 뒤 재눌림 전략의 15:00 판정 시장가 매도(20일선 이탈·보유 상한). 발동 메커니즘 축(AB — 손익 축 아님).
   //   ⛔ 다른 전략이 이 경로를 쓰게 하지 마라(2026-11-18 사용자 승인 · 이 전략 전용 1곳 · `evaluateEiAfternoonExit`).
   AFTERNOON_EXIT: 'AFTERNOON_EXIT',
@@ -121,18 +119,6 @@ export function eodExitDormant(position) {
 export function isStopLossArmed(position) {
   const p = position?.stopLoss?.price
   return Number.isFinite(p) && p > 0
-}
-
-/**
- * 손절선을 두지 않는 몫인가 — **월간 보유(`capitalBucket: 'core'`)만 참이다** (DN-3 C-3 · 운영규칙 2 의 월간 보유 예외 ·
- * 2026-11-05 사용자 승인 Q4 ⓒ · docs/WORK-2026-11-05-dn3-index-core-spec.md). 월간 보유의 청산은 월간 재조정·일일 손실 한도
- * 둘뿐이고 손절선 부재가 **정상 상태**다 — 무감시 경보·`UNARMED_STOPLOSS` 예약·손절 판정이 이 술어 하나를 본다.
- *
- * ⛔ 몫 판정은 `positionBucket` 1벌이다(`capitalBucket` 이 null·옛 값이면 단기 매매 몫 = **손절 필수** 그대로).
- * ⛔ 이 예외를 단기 매매 몫·사용자 정의 전략·다른 축(전략 키·국면)으로 넓히지 마라 — 넓히는 것은 사용자 승인 사항이다(`G-DN17`).
- */
-export function stopLossExempt(position) {
-  return positionBucket(position) === 'core'
 }
 
 /**
@@ -247,8 +233,8 @@ export function isValidTakeProfitPrice(newTp, refPrice) {
 export function evaluateHolding(position, price) {
   if (!Number.isFinite(price) || price <= 0) return { signal: null, patch: null, sentPatch: null }
 
-  // 1) 전량 손절 (최우선) — 월간 보유는 손절 예외다(DN-3 C-3 · 배포 전 −8% 손절선이 남은 옛 포지션도 발동하지 않는다).
-  if (!stopLossExempt(position) && position.stopLoss?.price && price <= position.stopLoss.price) {
+  // 1) 전량 손절 (최우선) — 예외 없음(EU ② · 옛 월간 보유 손절 예외 삭제 · 손절선이 없는 포지션은 무감시 경보·F 예약이 맡는다).
+  if (position.stopLoss?.price && price <= position.stopLoss.price) {
     return { signal: sell(position, position.qty, true, REASON.STOP_LOSS), patch: null, sentPatch: null }
   }
 
@@ -400,39 +386,17 @@ export function isDailyLossBreached(portfolioPnlPct, maxDailyLossPct) {
 }
 
 /**
- * 후보 `EF` R4 — 일일 손실 한도 2단 판정(순수 · DZ ⓑ3 와 같은 정의).
- * ⓘ 단기 몫 지표(실현·미실현·이월분 전부 비-코어만) × `shortLimitPct`(현행 한도 · 하락장 −2 바닥 포함) → 단기·L1 청산.
- * ⓙ 계좌 지표(현행 산식) × `accountLimitPct`(env) → 전량 청산.
- * 기준 자산이 양수가 아니면 판정하지 않는다(현행 `dailyPnlPct` 의 0 반환과 같은 결 · BM 동결이 따로 막는다).
- * ⛔ ⓘ 지표에 코어 손익을 섞지 마라 — 섞으면 월간 보유 평가손이 단기 몫 한도(−2)를 트립시켜 EF 가 막으려던 경로가 돌아온다.
- * @returns {{ metricAll: number, metricShort: number, all: boolean, short: boolean }}
+ * 후보 `EU` ② R2-4 — 일일 손실 한도 **단일 판정**(순수 · 옛 `EF` 2단을 접었다).
+ * 지표 = (실현 + 미실현 − 장 시작 보유 이월분) / 당일 시작 자산(전 포지션). 트립 = `metric ≤ shortLimitPct` **또는**
+ * `metric ≤ accountLimitPct` — 둘 중 먼저 닿는 쪽(= 더 엄격한 쪽 · 하락장 −2 바닥은 `shortLimitPct` 에 그대로 산다).
+ * 트립하면 **전 포지션 청산** + 그날 신규 매수 0. 코어가 없으면 옛 2단의 `short || all`(metricShort = metricAll)과 **비트 동일**하다 — 완화 0(`G-EU9`).
+ * 기준 자산이 양수가 아니면 판정하지 않는다(BM 동결이 따로 막는다).
+ * @returns {{ metric: number, tripped: boolean }}
  */
-export function splitDailyLossVerdict({ baseEquityKRW, realizedAllKRW, realizedShortKRW, unrealAllKRW, unrealShortKRW, carryAllKRW, carryShortKRW, shortLimitPct, accountLimitPct }) {
-  if (!(baseEquityKRW > 0)) return { metricAll: 0, metricShort: 0, all: false, short: false }
-  const metricAll = ((realizedAllKRW + unrealAllKRW - carryAllKRW) / baseEquityKRW) * 100
-  const metricShort = ((realizedShortKRW + unrealShortKRW - carryShortKRW) / baseEquityKRW) * 100
-  return { metricAll, metricShort, all: isDailyLossBreached(metricAll, accountLimitPct), short: isDailyLossBreached(metricShort, shortLimitPct) }
-}
-
-/** EF R4-3 — 단기 몫 청산·지표 대상 술어(1벌). 몫 미상(`capitalBucket` 없음·옛 값)은 단기 몫이다(`positionBucket` 규약). */
-export function isShortBucket(p) {
-  return positionBucket(p) !== 'core'
-}
-
-/**
- * EF R4-4 — 2단 트립 전이(순수). 계좌 단계가 이미 섰으면 더 없음 · 계좌 단계 위반이면 `'all'`(단기 단계 트립 뒤 격상 포함 · 같은 판정에
- * 둘 다면 전량) · 단기 단계는 아직 아무 래치도 없을 때만 `'short'` · 그 밖 `null`. ⛔ 순서를 뒤집지 마라(둘 다 위반한 패스에 단기만 청산된다).
- */
-export function dailyLossTripAction({ tripped, allTripped }, v) {
-  if (allTripped) return null
-  if (v.all) return 'all'
-  if (v.short && !tripped) return 'short'
-  return null
-}
-
-/** EF R4-1 — 일일 손실 청산 대상(순수). 계좌 단계면 전부 · 아니면 단기 몫만(코어 제외 · 몫 미상 포함). */
-export function dailyLossScope(positions, allTripped) {
-  return allTripped ? positions : positions.filter(isShortBucket)
+export function dailyLossVerdict({ baseEquityKRW, realizedKRW, unrealKRW, carryKRW, shortLimitPct, accountLimitPct }) {
+  if (!(baseEquityKRW > 0)) return { metric: 0, tripped: false }
+  const metric = ((realizedKRW + unrealKRW - carryKRW) / baseEquityKRW) * 100
+  return { metric, tripped: isDailyLossBreached(metric, shortLimitPct) || isDailyLossBreached(metric, accountLimitPct) }
 }
 
 /**
@@ -494,8 +458,7 @@ export function openingBookOf(positions, today, prevTradingDay) {
     const atMs = typeof p.lastPriceAt === 'string' ? Date.parse(p.lastPriceAt) : NaN
     const fresh = typeof prevTradingDay === 'string' && Number.isFinite(atMs) && kstParts(new Date(atMs)).isoDate === prevTradingDay
     const basis = fresh && typeof p.lastPrice === 'number' && Number.isFinite(p.lastPrice) && p.lastPrice > 0 ? p.lastPrice : null
-    // EF R4-6 — 월간 보유 행에만 `bucket: 'core'` 를 싣는다(단기 몫 이월분에서 뺄 행). 부재 = 단기 몫(엄격 · 몫 미상과 같은 결).
-    book.push({ ticker: p.ticker, qty: qty0, avgPrice: p.avgPrice, basis, basisSource: basis === null ? null : 'file', ...(positionBucket(p) === 'core' ? { bucket: 'core' } : {}) })
+    book.push({ ticker: p.ticker, qty: qty0, avgPrice: p.avgPrice, basis, basisSource: basis === null ? null : 'file' })
   }
   return book
 }
@@ -572,57 +535,30 @@ export function applySeenBasis(book, seen, today) {
  * @param candidate plan.candidates[i]
  * @param price 현재가
  * @param portfolio { holdings: [{ticker, capitalBucket, strategy_key,...}], strategies?: 전략 맵 | null } (CL R4)
- * @param regimeParams { allowNewEntry, maxPositions, coreMaxPositions } (daemon `currentRegimeParams`)
+ * @param regimeParams { allowNewEntry, maxPositions, entryStrategyKeys? } (daemon `currentRegimeParams`)
  */
 export function evaluateEntry(candidate, price, portfolio, regimeParams) {
-  // EF R3-1 — 하락장 날 월간 보유 **재조정 매수**(코어 몫 · `rebalance` 있음)는 국면 게이트 두 개를 지난다.
-  //   `coreRebalanceAllowed` 는 하락장 분기에서만 실린다(비-하락장은 키가 없어 현행 그대로). 멱등·상한·창은 아래 그대로.
-  //   ⛔ 이 면제를 `rebalance` 없는 코어 후보·단기 몫·몫 미상으로 넓히지 마라(운영규칙 3).
-  const coreRebalanceBypass =
-    regimeParams?.coreRebalanceAllowed === true && candidate?.rebalance !== undefined && positionBucket(candidate) === 'core'
-  if (!regimeParams?.allowNewEntry && !coreRebalanceBypass) return null
+  if (!regimeParams?.allowNewEntry) return null
   // CN R8-2 (P5) — 진입 가능 키 화이트리스트. DOWNTREND 에서만 `currentRegimeParams` 가 싣는다
   // (비-DOWNTREND 는 키 자체가 없어 현행 그대로). 장중 국면이 DOWNTREND 로 바뀐 날 아침 계획의
   // 다른 전략 후보가 진입하지 못하게 하는 이중 방어다 — ⛔ 지우지 마라.
-  if (!coreRebalanceBypass && Array.isArray(regimeParams.entryStrategyKeys) && !regimeParams.entryStrategyKeys.includes(candidate.strategyKey)) {
+  if (Array.isArray(regimeParams.entryStrategyKeys) && !regimeParams.entryStrategyKeys.includes(candidate.strategyKey)) {
     return null
   }
-  // BY R3 — 보유 수 상한은 **몫별**이다. 국면 최대 종목 수(`maxPositions`)는 단기 매매 보유만 세고,
-  // 월간 보유는 `coreMaxPositions` 로 따로 센다. `build-plan` 빈 슬롯·`allocateCandidates`·
-  // `apply-plan` 후보 수와 같은 규약이라 한 곳만 되돌리면 계획은 담는데 여기서 거부한다.
-  // 비정수 상한(손상·누락)은 진입 0 — fail-closed(비교가 false 로 새면 상한이 풀린다).
-  const bucket = positionBucket(candidate)
-  // DN-3 C-2 — 월간 보유 재조정 매수(신규·추가). 수량은 계획의 `목표 − 계획 당시 보유` 다(예산으로 다시 나누지 않는다).
-  //   ★ 멱등: **지금 보유 수량이 계획 당시 보유와 같을 때만** 산다. 주문이 나가면 포지션 수량이 목표로 바뀌어(낙관 반영)
-  //     같은 tick·다음 tick·재기동 어디서 다시 불려도 이 조건이 거짓이다 = 이중 매수 없음. 체결 0주 취소면 보유가
-  //     계획 당시로 돌아와 다시 살 수 있다(신규 진입과 같은 규약). 부분 체결이면 보유가 그 사이 값이라 다시 사지 않는다.
-  //   주문 대기 중·단기 매매 보유·같은 티커 다중 포지션이면 사지 않는다. 형식이 어긋나면 null(외부 입력 · 지어내지 않는다).
-  const rb = candidate.rebalance
-  let rebalanceQty = null
-  if (rb !== undefined) {
-    if (bucket !== 'core') return null
-    if (!rb || !Number.isInteger(rb.baseQty) || rb.baseQty < 0 || !Number.isInteger(rb.targetQty) || rb.targetQty <= rb.baseQty) return null
-    const same = portfolio.holdings.filter((h) => h.ticker === candidate.ticker)
-    if (same.length > 1) return null
-    const h = same[0]
-    if (h && (positionBucket(h) !== 'core' || h.pendingOrder)) return null
-    if ((h ? h.qty : 0) !== rb.baseQty) return null
-    rebalanceQty = rb.targetQty - rb.baseQty
-  }
-  const cap = bucket === 'core' ? regimeParams.coreMaxPositions : regimeParams.maxPositions
-  const held = portfolio.holdings.filter((h) => positionBucket(h) === bucket).length
-  // 추가 매수는 보유 종목 수를 늘리지 않는다 — 상한 검사는 새 종목(보유 0)일 때만이다. 상한 손상은 그래도 진입 0(fail-closed).
-  if (!Number.isInteger(cap) || (held >= cap && !(rebalanceQty !== null && rb.baseQty > 0))) return null
+  // EU ② R2-6 — 보유 수 상한은 몫 하나(단기 매매)다. 전 보유를 센다(잔여 월간 보유가 있으면 그것도 한 자리 · R2-3 단기와 같은 취급).
+  //   `build-plan` 빈 슬롯·`allocateCandidates`·`apply-plan` 후보 수와 같은 규약이다.
+  //   비정수 상한(손상·누락)은 진입 0 — fail-closed(비교가 false 로 새면 상한이 풀린다).
+  const cap = regimeParams.maxPositions
+  if (!Number.isInteger(cap) || portfolio.holdings.length >= cap) return null
   // 후보 `CL` R4 — 전략 정원(그 전략 단기 매매 보유 수 상한) 이중 방어. 계획 밖 경로(LLM·손편집 계획 ·
-  // 장중 정원 축소 후 재기동)를 막는다. ⛔ 월간 보유 후보에는 걸지 마라 — `core-monthly-factor` 정원은
-  // 자리표시 0 이라 걸면 월간 보유 진입이 전멸한다. `strategies` 맵을 모르면(로드 실패) 생략 —
+  // 장중 정원 축소 후 재기동)를 막는다. `strategies` 맵을 모르면(로드 실패) 생략 —
   // 데몬의 `allow_new_entry` 와 같은 규약(파일 손상 하나가 그날 진입을 통째로 없애지 않는다).
-  if (bucket === 'satellite' && portfolio.strategies && typeof portfolio.strategies === 'object') {
+  if (portfolio.strategies && typeof portfolio.strategies === 'object') {
     const sCap = strategyCapacity(portfolio.strategies[candidate.strategyKey])
     if (sCap === null) return null
     if (strategyHeldCount(portfolio.holdings, candidate.strategyKey, portfolio.strategies) >= sCap) return null
   }
-  if (rebalanceQty === null && portfolio.holdings.some((h) => h.ticker === candidate.ticker)) return null
+  if (portfolio.holdings.some((h) => h.ticker === candidate.ticker)) return null
   if (!Number.isFinite(price) || price <= 0) return null
 
   const entry = candidate.entry
@@ -662,8 +598,8 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
     if (Number.isFinite(entry.maxPrice) && orderPrice > entry.maxPrice) return null
     if (Number.isFinite(entry.minPrice) && orderPrice < entry.minPrice) return null
   }
-  // 수량은 정렬된 가격으로 — 실제 전송가 기준이어야 현금 게이트·예산이 맞는다(재조정 매수는 수량 불변).
-  const qty = rebalanceQty ?? Math.floor((candidate.budgetKRW * (split1.pctOfBudget / 100)) / orderPrice)
+  // 수량은 정렬된 가격으로 — 실제 전송가 기준이어야 현금 게이트·예산이 맞는다.
+  const qty = Math.floor((candidate.budgetKRW * (split1.pctOfBudget / 100)) / orderPrice)
   if (!(qty > 0)) return null // NaN도 걸러낸다 (qty <= 0 은 NaN을 통과시킨다)
 
   return {
@@ -684,24 +620,6 @@ export function evaluateEntry(candidate, price, portfolio, regimeParams) {
     // 판정 시점 현재가를 넘겨 게이트가 슬리피지 여유를 얹어 쓰게 한다. 매도에는 붙이지 않는다.
     refPrice: price,
   }
-}
-
-/**
- * DN-3 C-2 — 월간 보유 재조정 **매도**(전량·부분) 시그널. 계획 `coreRebalance.items` 의 매도 항목 1건과 포지션 1건.
- * 수량 = 지금 보유 − 목표(시장가). 기존 매도 실행 경로(`executeSellSignal` → `executeSignal` 의 `hldg_qty` 상한·
- * pendingOrder·체결 조회)를 그대로 지난다 — 새 주문 유형이 아니다.
- *
- * ★ 멱등: 매도가 체결되면 보유 = 목표라 다시 거짓이고, 주문 중에는 호출부가 `hasPendingOrder` 로 건너뛴다.
- * ★ **지금 보유가 계획 당시보다 많으면 팔지 않는다** — 계획이 모르는 수량을 계획 수량으로 팔면 판정 근거가 없다.
- * 손절·트레일링·익절이 먼저다(호출부가 `evaluateHolding` 시그널이 없을 때만 부른다 · §6.1 손절 우선).
- * @returns 시그널 또는 null
- */
-export function evaluateCoreRebalanceSell(position, item) {
-  if (!item || positionBucket(position) !== 'core') return null
-  if (!Number.isInteger(item.baseQty) || !Number.isInteger(item.targetQty) || item.targetQty < 0 || item.targetQty >= item.baseQty) return null
-  const qty = position?.qty
-  if (!Number.isInteger(qty) || qty <= item.targetQty || qty > item.baseQty) return null
-  return sell(position, qty - item.targetQty, true, REASON.CORE_REBALANCE)
 }
 
 // ---------- helpers ----------

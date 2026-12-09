@@ -2,9 +2,9 @@
  * 종목마스터 갱신 — KIS `kospi_code.mst.zip` 다운로드 · 파싱 · 자기검증 · 원자적 교체 (후보 `EU` ① R1-5)
  *   docs/WORK-2026-12-09-core-removal-spec.md §4 ① R1-5
  *
- * **마스터 헬퍼의 유일한 소유자다**(⛔ 사본 금지 — 옛 소유자 `core-monthly.mjs` 는 여기서 import 한다).
+ * **마스터 헬퍼의 유일한 소유자다**(⛔ 사본 금지 · 옛 소유자 월간 보유 스크립트는 EU ② 에서 삭제됐다).
  * 소비처 3곳: 주도주 L1(`leader-l1.mjs`) · 섹터 지도(`sector-map.mjs`) · 유니버스 캔들(`fetch-candles.mjs` 가
- * `cache/master/kospi_code.parsed.json` 을 읽는다). 월간 보유 삭제로 `core-monthly` 가 장후 패스에서 빠져도
+ * `cache/master/kospi_code.parsed.json` 을 읽는다). 월간 보유 삭제(EU)로 옛 월간 편성이 장후 패스에서 빠져도
  * 마스터 갱신은 멈추지 않는다 — 멈추면 게이트는 초록인 채(직전 파일이 남는다) 15일 뒤부터 L1 업종 맵·KOSPI100 목록이 낡는다.
  *
  * 설계 불변식:

@@ -37,7 +37,7 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 1. **재무 게이트** — `tradeAllowed: false` 또는 `grade: "D"`인 종목을 먼저 버린다.
 2. **종목수 제한** — 국면 `maxPositions`에서 기존 보유 종목수를 뺀 만큼만 신규 배정. `DOWNTREND`면 신규 0 — 예외는 하락장 전용 전략 `downtrend-rs-breakout`(켜져 있을 때 · 그 키·단기 몫·≤2건·노출 ≤20% 밖이면 `apply-plan` 이 계획 전체를 거부한다).
 3. **예산** — `budgetKRW = 총자산 × positionSizePct / 100`. conviction이 `LOW`면 비중을 절반으로.
-   **★ 종목당 상한 20%** — `budgetKRW`가 **총자산의 20%를 넘는 후보는 만들지 않는다**(후보 AC). 합계 상한(`capitalPlan`의 새틀라이트·코어 상한)을 지켜도 이 상한은 별도로 검사되고, **넘으면 `apply-plan.mjs`가 계획 전체를 거부한다.** 넘는 종목은 **예산을 줄이지 말고 그 종목을 제외한다** — 비중은 전략 설정(`position_size_pct`)이 소유하므로 여기서 고치면 사용자가 정한 값과 갈라진다.
+   **★ 종목당 상한 20%** — `budgetKRW`가 **총자산의 20%를 넘는 후보는 만들지 않는다**(후보 AC). 합계 상한(`capitalPlan.regimeSatelliteCapKRW`)을 지켜도 이 상한은 별도로 검사되고, **넘으면 `apply-plan.mjs`가 계획 전체를 거부한다.** 넘는 종목은 **예산을 줄이지 말고 그 종목을 제외한다** — 비중은 전략 설정(`position_size_pct`)이 소유하므로 여기서 고치면 사용자가 정한 값과 갈라진다.
 4. **손절선** — `stopLoss.price = 기준가 × (1 + stopLossPct/100)`, 호가단위로 내림.
    함께 **`entry.minPrice = 기준가 × (1 + stopLossPct/200)`**(손절폭의 **절반**, 호가단위 내림)을 넣는다 — 개장 갭하락이 이보다 깊으면 손절선이 이미 진입가 위라 진입 즉시 손절이 나간다. **`apply-plan.mjs`가 이 필드를 필수로 검증하므로 빠뜨리면 계획 전체가 거부된다.**
 5. **진입 상한** — **`entry.maxPrice = 기준가 × 1.01`**(호가단위 **올림**). 개장가가 이보다 높으면 익절폭이 이미 깎인 자리에서 시작하므로 진입하지 않는다. `BREAKOUT`이면 기준가가 `triggerPrice`이므로 상한도 그 위에 놓인다 — 반대로 현재가 기준으로 잡으면 "트리거 위에서 산다"와 "상한 아래에서만 산다"가 동시에 성립하지 않아 **그 종목은 영원히 진입하지 않는다(로그도 남지 않는다).** **`minPrice`와 마찬가지로 `apply-plan.mjs`가 필수로 검증한다 — 빠뜨리면 계획 전체가 거부된다.**
@@ -45,35 +45,29 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 7. **R:R 검산** — `(1차익절 - 기준가) / (기준가 - 손절선)`. **1.5 미만이면 그 종목을 버린다.** 기대값이 안 맞는 거래는 하지 않는다.
 8. **수량** — `floor(budgetKRW / 진입가)`. 0주면 제외.
 9. **자금 구조 (스펙 ②)** — 계획 최상위에 **`capitalPlan`과 `warnings`가 필수**이고, 각 후보에 **`capitalBucket`과 `strategyKey`가 필수**다. 빠뜨리면 `apply-plan.mjs`가 계획 **전체를 거부**한다.
-   - `candidates[i].capitalBucket` — **네가 직접 만든 후보는 전부 `"satellite"` 다.** 월간 보유(`"core"`)는 `scripts/build-plan.mjs` 만 편성한다(DN-3 — KOSPI 시총 상위 N · 시총가중 · 전 종목 재조정). 초안에 코어 후보·`coreRebalance` 가 있으면 **그 원소와 최상위 `coreScoring`·`coreRebalance` 블록을 값 그대로 복사**한다(숫자 하나도 고치지 않는다). **코어 후보를 네가 새로 만들거나 고치지 않는다** — 코어 후보는 `rebalance`(계획 당시 보유→목표 수량)와 `coreRebalance.items` 의 짝이 필수이고 `apply-plan.mjs` 가 비중·목표 수량을 시총 스냅샷에서 다시 계산해 대조한다. **옛 형식(예산 기반) 코어 후보나 어긋난 값이 하나라도 있으면 계획 전체가 거부된다.**
-   - **빈 `takeProfit`(익절 없음)은 `core` 와 주도주 L1 단기 몫 후보(`strategyKey: "leader-52w-weekly"` · `apply-plan` 판정 파일 대조 통과분)만 허용된다**(DN-8 Q9 ⓐ — L1 은 주간 교체 매도가 청산을 대신한다 · `riskReward` 면제도 같다). 초안에 L1 후보가 있으면 **값 그대로 복사**한다 — L1 후보를 네가 만들거나 고치지 않는다(`apply-plan.mjs` 가 `cache/leader-l1/judgment-<오늘>.json` 의 순위·ATR·시가로 손절·하한·상한을 다시 내 대조한다 · 어긋나면 계획 전체 거부). 네가 만든 단기 매매 후보는 익절 1개 이상·`riskReward` 필수 그대로다.
+   - `candidates[i].capitalBucket` — **전부 `"satellite"` 다.** 월간 보유(`"core"`)는 삭제됐다(후보 `EU` ② · 2026-12-09) — **코어 후보·`coreRebalance`·`coreScoring` 을 만들지도 옮기지도 마라.** 하나라도 실리면 `apply-plan.mjs::validateCoreRemoved` 가 계획 **전체를 거부**한다.
+   - **빈 `takeProfit`(익절 없음)은 주도주 L1 후보(`strategyKey: "leader-52w-weekly"` · `apply-plan` 판정 파일 대조 통과분)와 EI 후보(신호 파일 대조 통과분)만 허용된다**(DN-8 Q9 ⓐ — L1 은 주간 교체 매도가 청산을 대신한다 · `riskReward` 면제도 같다). 초안에 L1·EI 후보가 있으면 **값 그대로 복사**한다 — 네가 만들거나 고치지 않는다(`apply-plan.mjs` 가 판정·신호 파일로 손절·하한·상한을 다시 내 대조한다 · 어긋나면 계획 전체 거부). 네가 만든 단기 매매 후보는 익절 1개 이상·`riskReward` 필수 그대로다.
    - `candidates[i].strategyKey` — **`state/settings.json`의 국면 배열 `<regime>_strategy_keys`(예: `uptrend_strategy_keys`)를 쓴다. 배열 순서가 곧 우선순위다.** 옛 단수 컬럼(`uptrend_strategy_key`)은 폐기 유예 중이니 **배열이 있으면 배열이 이긴다**(배열이 없을 때만 단수 값을 원소 1개짜리 배열로 본다).
      - **배정 규칙 — 종목 하나씩, 배열 순서대로, 전략별 정원만큼:**
        1. 후보를 **입력 순서 그대로** 훑는다. 재정렬하지 않는다.
        2. 각 후보에 대해 배열을 앞에서부터 보며 **처음 만나는 쓸 수 있는 전략**에 배정한다.
        3. 전략 하나가 받을 수 있는 개수는 `state/strategies.json`의 **`strategies[key].max_positions`까지**다. 그만큼 찼으면 다음 전략으로 넘어간다.
        4. 배열을 다 봐도 자리가 없으면 **그 후보를 버린다.** 억지로 끼워 넣지 않는다.
-     - **쓸 수 없는 전략 — 배정 대상에서 뺀다:** `active === false` · `allowed_regimes`에 오늘 국면이 없음 · **`allow_new_entry === false`**(사용자가 GUI에서 끈 진입 정지 스위치다 — 여기서 무시하면 정지가 죽는다) · `take_profit_2_pct`가 없거나 0 이하 · `strategy_key === 'core-monthly-factor'`(코어 상수).
+     - **쓸 수 없는 전략 — 배정 대상에서 뺀다:** `active === false` · `allowed_regimes`에 오늘 국면이 없음 · **`allow_new_entry === false`**(사용자가 GUI에서 끈 진입 정지 스위치다 — 여기서 무시하면 정지가 죽는다) · `take_profit_2_pct`가 없거나 0 이하 · `strategy_key === 'core-monthly-factor'`(옛 월간 보유 키 — `EU` ③ 이 지운다).
      - **모든 후보가 같은 값이 되는 것은 배열 원소가 1개일 때뿐이다.** 2개 이상인데 전부 같은 키면 배정을 잘못한 것이다.
-   - `capitalPlan` — **직접 계산하지 말고 `scripts/build-plan.mjs`가 만든 초안의 블록을 통째로 옮긴다.** 필드를 지우거나 더하지 않는다(`forcedRebalance`가 있으면 그것도 그대로). 산식이 어긋나면 거부된다.
-   - `warnings` — **초안이 있으면 초안의 배열을 원소 그대로 옮긴다.** 지우거나 새로 만들지 않는다 — `capitalPlan`의 값과 **양방향으로 맞물려 있어서**(예: `coreCycleSkipped: true` ↔ `CORE_CYCLE_SKIPPED` 정확히 1건) 하나만 빠져도 `apply-plan.mjs`가 계획 **전체를 거부**한다.
-   - **초안(`build-plan.mjs` 출력)이 없을 때** — 아래 두 조건을 **직접 확인**한다. 추측하지 않는다.
-     1. `state/positions.json`(드라이런은 `positions.dryrun.json`)에 `capitalBucket === "core"`인 포지션이 **한 건이라도 있는가?**
-     2. `state/settings.json`의 `core_pct`·`satellite_pct` 중 **0이 아닌 값이 하나라도 있는가?**
-   - **둘 중 하나라도 "예"이면 계획을 만들지 않는다.** 사용자에게 이렇게 알린다: *"코어 자금 구조가 활성 상태라 `capitalPlan`을 추정으로 채울 수 없다. `node --env-file=.env scripts/build-plan.mjs --candidates <후보.json>`를 먼저 실행해 초안을 만들어 달라."* **코어 노출액(`coreReservedByHoldings`)을 네가 계산하지 마라** — 보유 시세로 상한을 정하는 계산은 `build-plan.mjs`의 몫이고, 여기서 0을 넣으면 상한이 실제보다 넓어져 **이미 보유한 코어 위에 코어를 더 산다.**
-   - **둘 다 "아니오"일 때만** 다음 값으로 채운다(미설정 모드).
-
-     ⚠️ **먼저 `state/settings.json`에서 국면 상한 두 개를 읽는다. 추측하거나 상수로 채우지 않는다:**
+   - `capitalPlan` — **초안(`scripts/build-plan.mjs` 출력)이 있으면 블록을 통째로 옮긴다.** 필드를 지우거나 더하지 않는다 — **필드는 정확히 넷이고 목록 밖 필드는 거부된다**(`EU` ② · 옛 `corePct`·`satellitePct`·`unsetFallback`·`coreBudgetKRW`·`forcedRebalance` 등을 넣으면 계획 전체 거부).
+   - `warnings` — **`[]`** 다. 경고 코드 화이트리스트는 지금 비어 있어(`EU` ② · 옛 7종은 전부 월간 보유용) **원소를 하나라도 넣으면 계획 전체가 거부된다.**
+   - **초안이 없을 때** — `state/settings.json`에서 국면 상한 두 개를 읽는다. 추측하거나 상수로 채우지 않는다:
      - `E = settings.<regime>_exposure_pct` (예: `uptrend_exposure_pct`) — **0~100 정수**
      - `P = settings.<regime>_max_positions` (예: `uptrend_max_positions`) — **0~100 정수**
 
      **둘 중 하나라도 없거나 0~100 정수가 아니면 계획을 만들지 않는다.** 사용자에게 이렇게 알린다: *"`state/settings.json`의 `<regime>_exposure_pct`·`<regime>_max_positions`를 읽을 수 없어 국면 상한을 확정할 수 없다. `node --env-file=.env scripts/build-plan.mjs --candidates <후보.json>`로 초안을 먼저 만들어 달라."* **`100`이나 국면 `maxPositions`로 대신 채우지 마라** — 그 둘은 대개 가장 느슨한 값이라 국면 노출 상한이 사실상 해제되고, `apply-plan.mjs`는 계획 파일의 값끼리만 대조하므로(라이브 설정을 다시 읽지 않는다) **이 거짓말을 잡아낼 게이트가 없다.**
 
-     `{ baseEquityKRW: 총자산, corePct: 0, satellitePct: 0, coreBudgetKRW: 0, satelliteBudgetKRW: 총자산, regimeMultiplier: 1.0, coreExposureCapKRW: 0, regimeExposurePct: E, regimeSatelliteCapKRW: min(총자산, floor(총자산 × E / 100)), regimeMaxPositions: P, unsetFallback: true, coreReservedByHoldings: 0, coreNewEntryCapKRW: 0, coreCycleSkipped: false }`
+     `capitalPlan`(필드는 정확히 이 넷 · 원천 산식 `build-plan.mjs::computeCapitalPlan`):
 
-     - **`regimeExposurePct`는 필수 필드다** — `apply-plan.mjs`가 `0~100 정수`로 검증하고, **빠지면 계획 전체가 거부된다.**
+     `{ baseEquityKRW: 총자산, regimeExposurePct: E, regimeSatelliteCapKRW: floor(총자산 × E / 100), regimeMaxPositions: P }`
+
      - **`regimeSatelliteCapKRW`를 총자산으로 하드코딩하지 마라** — 위 산식과 어긋나면 `apply-plan.mjs`가 거부한다. `E = 100`일 때만 결과가 총자산과 같아진다.
-     이때 `warnings`는 `[{ "code": "SETTINGS_UNSET", "severity": "info", "message": "코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다", "at": "<ISO 8601 UTC>" }]`. **`code`는 화이트리스트(`CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`·`CORE_NEW_ENTRY_BLOCKED`·`SETTINGS_UNSET`·`CORE_MASTER_STALE`·`CORE_FACTOR_STALE`·`CORE_FORCED_REBALANCE`)만 허용된다** — 새 코드를 지어내면 거부된다. 뒤 3종은 `build-plan.mjs`가 채우는 값이라 **네가 직접 만들 일은 없다.**
 
 호가단위(국내, 2023-01-25 KRX 개편 — **KOSPI·KOSDAQ 동일 표**. 2026-11-10 KRX 일별 체결가로 실측 확인). 호가 비적합가는 **KIS가 주문을 거부한다**:
 
@@ -96,8 +90,8 @@ LLM 추측 가격으로 계획을 세우는 것은 이 시스템에서 가장 �
 - `takeProfit[0].price < takeProfit[1].price`
 - `sellPctOfPosition` 합계가 100인가
 - `budgetKRW` 합계가 총자산의 국면 허용 범위를 넘지 않는가
-- **`budgetKRW` 합계 ≤ `capitalPlan.baseEquityKRW`** 이고, 새틀라이트 후보 합계 ≤ `capitalPlan.regimeSatelliteCapKRW` 인가 (스펙 ② 불변식 4)
-- **단기 매매(`capitalBucket: satellite`) 후보 수 ≤ `capitalPlan.regimeMaxPositions`** 인가
+- **`budgetKRW` 합계 ≤ `capitalPlan.regimeSatelliteCapKRW` ≤ `capitalPlan.baseEquityKRW`** 인가
+- **후보 수 ≤ `capitalPlan.regimeMaxPositions`** 인가 · `capitalPlan` 에 네 필드 밖의 키가 없는가 · `warnings` 가 `[]` 인가
 - 모든 후보에 `capitalBucket`·`strategyKey`가 있고, 최상위에 `capitalPlan`·`warnings`가 있는가
 - **`capitalPlan.regimeExposurePct`가 있고 0~100 정수인가** — 빠지면 계획 전체가 거부된다
 - **`capitalPlan.regimeSatelliteCapKRW`가 산식대로인가** — 하드코딩한 총자산이 남아 있지 않은가

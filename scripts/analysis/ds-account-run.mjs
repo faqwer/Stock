@@ -47,7 +47,8 @@ import { judgeL1, LEADER_L1_KEY, SNAPSHOT_DAYS, weekKey } from '../../engine/lea
 import { DEFAULT_DAILY_LOSS_PCT, resolveDailyLossLimit } from '../../engine/risk.mjs'
 import { DATA_ROOT } from '../../engine/paths.mjs'
 import { DOWNTREND_ELIGIBLE_KEYS, loadSettings, loadStrategies } from '../../engine/state.mjs'
-import { MASTER_PART2_LEN, masterZipPath, selectMcapTop, TOP_N, unzipFirstEntry } from '../core-monthly.mjs'
+import { MASTER_PART2_LEN, masterZipPath, unzipFirstEntry } from '../kis-master.mjs'
+import { selectMcapTop, TOP_N } from './coreSim.mjs'
 import { masterSectorMap } from '../sectorCode.mjs'
 import { SETTINGS as SEED_SETTINGS, STRATEGIES as SEED_STRATEGIES } from '../seed-strategies.mjs'
 import { coverage, isIso, isoOf, lastPublishedDay, loadFromOf, sourceRange } from './bt-coverage.mjs'
@@ -69,8 +70,10 @@ const COST = 0.0025
 // 2026-11-19 재기준 — 작성 시점(11-11 `1b849ec`) 이후 원천 변경을 대조했다: rollover 는 EI 분기 추가뿐(EI 포지션 전용 · 시뮬레이터는 EI 를 `pb-b1c` 흐름으로 따로 구현) ·
 //   7-C 는 EF 국면 무관 재조정(시뮬레이터 = `--core-mode v2` 의 coreRegimeFree) + EI 의 coreOnly 날 L1·EI 입력 생략·EI 입력 추가(별도 흐름). 사본 3곳의 동작 변경 불요 →
 //   F 단독 parity(2026-11-13 runs 12/12 동일 · company_pc 2026-11-19)로 확인 뒤 지문만 갱신. 다음에 원천이 바뀌면 다시 대조한다.
-const DRIFT_ROLLOVER = 'e0411d89f74d8923c45b363b33019e8c8352beec3dd5f3e5291fd7799b16977e' // scripts/rollover-lines.mjs `function rollover(` 본문
-const DRIFT_CORE_BLOCK = '823b3d8b4de8aef22aa3ad9f43395b9cdc0263c5547d25ab2584e60b66fb118a' // scripts/build-plan.mjs `// 7-C)` ~ `// 7-D)`
+// 2026-12-09 재기준(EU ②) — 월간 보유 삭제: build-plan 7-C 블록은 운영 원천에서 지워졌다(축 폐지 · 시뮬레이터의 코어 사본은
+//   `coreSim.mjs` 가 삭제 직전 원천을 동결해 갖는다 · 옛 정책 재현 전용). rollover 변경은 코어 갈래뿐(손절 예외 삭제 →
+//   잔여 코어 무변경 통과 · F 예약)이고 단기·L1·EI 갈래는 그대로 → 시뮬레이터는 옛 코어 동작을 의도적으로 유지한다.
+const DRIFT_ROLLOVER = 'cb97122d99175f4794a234fb06dc644578eed0e7ec0375ee8e543fa064e9c6e5' // scripts/rollover-lines.mjs `function rollover(` 본문
 const DRIFT_PLAN_DAY = 'f88fce8a12c91a1e1ca9c39e8bbeb215f207344c9991d78ef925106cca50a353' // scripts/analysis/l-plan-replay.mjs planDay `const planned = await fillSatellites(` ~ `return { planned, reasons, cap }`(셋째 사본 · 분석 코드)
 const OLD_SHIP_MAPPING = { uptrend_strategy_keys: ['turtle-20d-breakout', 'volatility-breakout-lw', 'golden-cross-align'], sideways_strategy_keys: ['rsi2-pullback', 'bollinger-lower-reversion'], correction_strategy_keys: ['rsi2-pullback'] }
 
@@ -431,16 +434,13 @@ function drift() {
   const r = readFileSync(join(REPO, 'scripts', 'rollover-lines.mjs'), 'utf8')
   const a = r.indexOf('function rollover(pos, strategyMap) {')
   const roll = a < 0 ? null : sha(r.slice(a, r.indexOf('\n}\n', a) + 2))
-  const p = readFileSync(join(REPO, 'scripts', 'build-plan.mjs'), 'utf8')
-  const x = p.indexOf('// 7-C) 월간 보유 재조정')
-  const core = x < 0 ? null : sha(p.slice(x, p.indexOf('// 7-D)', x)))
   const q = readFileSync(join(HERE, 'l-plan-replay.mjs'), 'utf8')
   const y = q.indexOf('  const planned = await fillSatellites(inputs')
   const planDay = y < 0 ? null : sha(q.slice(y, q.indexOf('  return { planned, reasons, cap }', y)))
   const same = (v, c) => (v === c ? '같음' : '변경')
-  const warn = roll !== DRIFT_ROLLOVER || core !== DRIFT_CORE_BLOCK || planDay !== DRIFT_PLAN_DAY
-  if (warn) process.stderr.write(`⚠️ [DS] 사본 원천이 작성 시점과 다르다(rollover ${same(roll, DRIFT_ROLLOVER)} · 7-C ${same(core, DRIFT_CORE_BLOCK)} · planDay ${same(planDay, DRIFT_PLAN_DAY)}) — dn-account-sim.mjs 사본 3곳을 원천과 대조하라\n`)
-  return { driftWarning: warn, drift: { rollover: roll, coreBlock: core, planDay } }
+  const warn = roll !== DRIFT_ROLLOVER || planDay !== DRIFT_PLAN_DAY
+  if (warn) process.stderr.write(`⚠️ [DS] 사본 원천이 작성 시점과 다르다(rollover ${same(roll, DRIFT_ROLLOVER)} · planDay ${same(planDay, DRIFT_PLAN_DAY)}) — dn-account-sim.mjs 사본 3곳을 원천과 대조하라\n`)
+  return { driftWarning: warn, drift: { rollover: roll, planDay } }
 }
 
 // ── parity (§6) ──────────────────────────────────────────────────────────────
@@ -689,7 +689,7 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
     run_id: runId,
     generatedAt,
     codeHash,
-    drift: { rollover: dr.drift.rollover, coreBlock: dr.drift.coreBlock, planDay: dr.drift.planDay },
+    drift: { rollover: dr.drift.rollover, planDay: dr.drift.planDay },
     driftWarning: !!dr.driftWarning,
     period,
     dataRange,

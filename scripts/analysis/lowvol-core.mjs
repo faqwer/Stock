@@ -11,7 +11,7 @@
  *   종목군(d): 보통주 6자리 · 상품명 제외 · 종가 ≥ MIN_PRICE · 20일 평균 거래대금(종가×거래량) ≥ 10억 · 두 시장 합산 시가총액 상위 200(raw-ext).
  *   변동성: 직전 252거래일 일간 종가 수익률 표준편차(일간 ±31% 초과 = 권리 이벤트 추정 → 제외) · 유효 수익률 ≥ 200개.
  *   LV30 = 변동성 낮은 30 · 동일 비중 / HV30 = 변동성 높은 30 · 동일 비중(대조 — 방향 확인)
- *   CAP30 = 시총 상위 30 · 시총가중 20% 상한(engine/coreIndex.mjs::cappedWeights · 운영 월간 보유와 같은 산식) / EW200 = 종목군 200 동일 비중
+ *   CAP30 = 시총 상위 30 · 시총가중 20% 상한(scripts/analysis/coreSim.mjs::cappedWeights · 운영 월간 보유와 같은 산식) / EW200 = 종목군 200 동일 비중
  * 체결·비용: 교체일 시가 체결 · 수수료 편도 COMMISSION_PCT_DEFAULT · 매도 거래세 = 매도일 연도별 표(close-bet-cost::sellTaxPct) ·
  *   S1 = 슬리피지 0 · S2 = 슬리피지 편도 0.05%. 보유 중 일간 ±31% 초과 변동은 권리 이벤트로 보고 0 으로 둔다(비수정주가 · 지어내지 않는다 — 실제 급등락은 가격제한 30% 안).
  *   봉 결측(거래정지·상장폐지) = 그날 값 유지 · 다음 교체일에 마지막 값으로 정리.
@@ -26,7 +26,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { cappedWeights } from '../../engine/coreIndex.mjs'
+import { cappedWeights } from './coreSim.mjs'
 import { COMMISSION_PCT_DEFAULT } from '../seed-strategies.mjs'
 import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { sellTaxPct } from './close-bet-cost.mjs'

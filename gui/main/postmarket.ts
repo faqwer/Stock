@@ -502,7 +502,7 @@ export async function runPostmarketPass(
 
     // ── 단계 3 · 종목마스터 갱신 (후보 EU ① R1-5·R1-6 · 옛 월간 보유 편성 자리). 드라이런 축이 없다(시장 사실) ·
     //   KIS 0 · 발동일(다음 거래일이 1~5번째 · 캐시 월 불일치)이 아니면 no-op exit 0 · 실패는 뒤 단계를 막지 않는다.
-    //   ⛔ `core-monthly.mjs` 를 되살리지 마라(월간 보유 삭제 · 스냅샷을 만들면 다음 아침 계획이 거부된다).
+    //   ⛔ 옛 월간 보유 편성 스크립트를 되살리지 마라(EU 삭제 · 코어 계획은 apply-plan 이 거부한다).
     try {
       const r = await runner.exec(
         roots,

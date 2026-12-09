@@ -670,19 +670,15 @@ export function planPositions({ schemaVersion, local, remote, broker = null }) {
       // R3-4 — holdingDays 큰 쪽의 문서 전체 · 동률은 로컬. ⛔ updatedAt·lastPriceAt 으로 고르지 않는다.
       const remoteWins = r.holdingDays > l.holdingDays
       const [win, lose] = remoteWins ? [r, l] : [l, r]
-      // DN-3 C-3 재리뷰 차단 — 자금 몫은 진입 당시 확정 · 이후 불변(② 불변식 3)이고, C-3 이후 몫 하나가 손절을 끄는 스위치다.
-      //   두 문서의 월간 보유 여부가 다르면 받지 않는다(원격 문서 하나가 단기 매매 손절선을 지우는 경로 차단 · R3-6 결 · 가드 강화).
+      // DN-3 C-3 재리뷰 차단 — 자금 몫은 진입 당시 확정 · 이후 불변(② 불변식 3). 두 문서의 월간 보유 여부가 다르면 받지 않는다.
+      //   EU ② R2-7 — 몫이 매매 술어에서 빠졌어도 이 검사는 **남긴다**(K · 원격 문서 하나가 몫을 바꾸는 이상 신호 · R3-6 결).
       if ((l.capitalBucket === 'core') !== (r.capitalBucket === 'core')) {
         conflicts.push(`🚫 ${id}: 자금 몫 불변 위반 — 로컬 ${JSON.stringify(l.capitalBucket ?? null)} ≠ 원격 ${JSON.stringify(r.capitalBucket ?? null)} · 포지션 묶음 무변경 (DN-3 C-3)`)
         continue
       }
       const own = stopOf(win)
-      // DN-3 C-3 — 월간 보유는 손절 예외라 **병합하지 않는다**(택한 문서의 값 그대로 · 위 가드로 양쪽 다 월간 보유일 때만 도달). 재배치가 지운 옛 −8% 선을
-      //   원격 사본이 되살리면 매일 지움↔되살림이 돌고, 종가가 옛 선 아래인 날은 R3-6 충돌로 묶음 전체(단기 매매 포함)가 멈춘다.
-      //   ⛔ 원격 문서가 이긴 경우의 가드(remoteDocTrigger)는 그대로다 — 원격발 문서 가드 완화 아님 · 단기 매매 병합 불변.
-      //   ⚠️ 술어는 `engine/risk.mjs::stopLossExempt` 와 같은 식이다 — 이 모듈은 I/O 0 · import node:crypto 하나(G-AU1 ⓓ)라
-      //      risk.mjs(→ state.mjs fs)를 들여오지 못한다. 동치는 G-DN22 가 잰다(⛔ 식을 넓히지 마라).
-      const merged = win.capitalBucket === 'core' ? own : mergeStop(own, stopOf(lose))
+      // EU ② R2-7 — 잔여 월간 보유도 일반 병합이다(손절 예외 삭제 · 상향만).
+      const merged = mergeStop(own, stopOf(lose))
       let doc = win
       if (merged !== own) {
         // R3-6 — 진 쪽 값으로 **올라간** 손절선이 현재가 이상이면 받는 순간 시장가 청산이다. 막는다.
@@ -741,10 +737,8 @@ export function planPositions({ schemaVersion, local, remote, broker = null }) {
   if (conflicts.length > 0) return res()
 
   // 불변식 1 (§4-1) — 결과에 남은 로컬 포지션의 손절선이 내려가거나 사라지면 계획 자체가 결함이다(쓰지 않고 던진다).
-  //   범위는 **단기 매매 몫**이다(DN-3 C-3 · 운영규칙 2 의 월간 보유 예외) — 월간 보유는 손절선이 없는 것이 정상이라, 배포 전 옛 −8% 선이
-  //   남은 PC 가 다른 PC 의 새 문서(null · 더 큰 holdingDays)를 받을 때 던지면 그 PC 의 동기화가 영영 막힌다. 술어는 위 병합 예외와 같은 식.
+  //   EU ② — 전 포지션이 대상이다(월간 보유 예외 삭제).
   for (const [id, d] of result) {
-    if (d.capitalBucket === 'core' && L.get(id)?.capitalBucket === 'core') continue
     const before = L.has(id) ? stopOf(L.get(id)) : null
     const after = stopOf(d)
     if (before !== null && !(after !== null && after >= before)) throw new Error(`불변식 1 위반: ${id} 손절선 ${before} → ${after}`)
@@ -824,117 +818,4 @@ export function planRegime({ schemaVersion, local, remote }, { regimeRow }) {
   return out('conflict', { reasons: [`regime ${lDate}: 같은 날짜인데 내용이 다르다 [${[...d.diff, ...d.localOnly].join(', ')}] — 무변경 (R3-11)`] })
 }
 
-// ---------------------------------------------------------------------------
-// AU-5 — {factor} 묶음 계획 (R5-3 ~ R5-5) · 코어 편성 소비 표식
-//
-// 세대의 원천도 벽시계가 아니다 — `(monthKey, coreScoring.asOfDate)` 문자열 쌍이다. 원격 `updated_at`
-// 은 push 시각이라 판정에 쓰지 않는다(§1 결론 (가)).
-// ---------------------------------------------------------------------------
-
-/** `factor_snapshot` 테이블이 있는 스키마(0023). 그 전 원격은 이 테이블을 모른다 — 질의조차 하지 않는다. */
-export const FACTOR_SYNC_SCHEMA = 23
-
-const MONTH_KEY = /^\d{4}-\d{2}$/
-
-/**
- * 스냅샷 문서 모양 — 위반이면 사유 문자열. 세대 키·소비 표식을 사전식으로 비교하므로 형식이 곧 정합성이다.
- * export 는 재사용용(옛 소비자 `coreShrinkPlan` 은 DN-3 C-3 에서 제거) — ⛔ 세대 정의의 사본을 만들지 마라.
- */
-export function factorDocProblem(d) {
-  if (!d || typeof d !== 'object' || Array.isArray(d)) return '문서가 객체가 아니다'
-  if (typeof d.monthKey !== 'string' || !MONTH_KEY.test(d.monthKey)) return `monthKey 형식 위반 ${JSON.stringify(d.monthKey)}`
-  const asOf = d.coreScoring?.asOfDate
-  if (typeof asOf !== 'string' || !ISO_DATE.test(asOf)) return `coreScoring.asOfDate 없음·형식 위반 ${JSON.stringify(asOf)}`
-  const c = d.consumedOnDate
-  // 표식이 형식 밖이면 min 비교가 거짓이 된다 — "소비됨" 을 지울 수 있는 입력은 받지 않는다(불변식 12).
-  if (c !== undefined && c !== null && (typeof c !== 'string' || !ISO_DATE.test(c))) return `consumedOnDate 형식 위반 ${JSON.stringify(c)}`
-  return null
-}
-
-/** 세대 비교 — monthKey 먼저, 같으면 asOfDate. 둘 다 고정 길이 숫자 문자열이라 사전식 = 시간순. */
-export function factorGenCmp(a, b) {
-  if (a.monthKey !== b.monthKey) return a.monthKey < b.monthKey ? -1 : 1
-  const x = a.coreScoring.asOfDate
-  const y = b.coreScoring.asOfDate
-  return x === y ? 0 : x < y ? -1 : 1
-}
-
-/**
- * R5-4 소비 표식 overlay — *"같은 달에 한 번이라도 소비됐으면 소비됨"*.
- * 이른 날짜가 이긴다: `apply-plan` 은 *"null 도 오늘도 아니면 거부"* 라 늦은 날짜(=오늘)를 남기면
- * 어제 편성된 코어의 같은 날 재편성 창이 다시 열린다.
- *
- * 유일한 초기화는 W 가 강제 리밸런싱 세대일 때다(§7.4 · 사용자가 요청한 정당한 소비 초기화) — 그때는
- * **W 와 같은 세대 문서의 소비만** 인정한다. ⛔ 날짜 비교(`>= asOfDate`)로 되돌리지 마라(2026-09-30
- * 사용자 판정): 강제 스냅샷의 asOfDate 는 장후 생성일이라 같은 날 09:03 옛 세대 소비가 살아남아
- * 강제 리밸런싱이 알림 없이 사라진다.
- */
-export function overlayConsumed(W, docs) {
-  const forced = W.forcedRebalance === true
-  const c = docs
-    .filter((d) => d && d.monthKey === W.monthKey && (!forced || d.coreScoring?.asOfDate === W.coreScoring.asOfDate))
-    .map((d) => d.consumedOnDate ?? null)
-    .filter((v) => v !== null)
-  return c.length === 0 ? null : c.sort()[0]
-}
-
-/**
- * {factor} 묶음 계획 (R5-3 ~ R5-5). **I/O 0 · 시계 0.**
- *
- * @param local  로컬 스냅샷 파일 원문(없으면 null)
- * @param remote 원격 `factor_snapshot` 최신 1행 `{ month_key, doc }`(없으면 null). 원격은 월당 1행이고
- *               최신 행보다 큰 세대는 원격에 없으므로 "같은 달 문서" 는 이 한 행으로 전부다.
- * @returns {{ status: 'ok'|'unsyncable'|'conflict', reasons: string[], localNext: object|null,
- *             pushDoc: object|null, overlayLine: string|null, line: string|null }}
- *   `localNext` 는 **conflict 에서도** 채워질 수 있다 — R5-5 소비 overlay(R0-3 의 유일한 예외).
- */
-export function planFactor({ schemaVersion, local, remote }) {
-  const out = (status, extra = {}) => ({ status, reasons: [], localNext: null, pushDoc: null, overlayLine: null, line: null, ...extra })
-  if (!(schemaVersion >= FACTOR_SYNC_SCHEMA)) {
-    // 원격에 테이블이 없다 — 로컬이 없으면 할 일도 없고, 있으면 실어 나를 곳이 없다(AU-3 의 0022 미적용과 같은 결).
-    return local
-      ? out('unsyncable', { reasons: [`원격 스키마 v${schemaVersion} < ${FACTOR_SYNC_SCHEMA} — factor_snapshot 테이블이 없다(마이그레이션 0023 적용 필요 · 새 빌드 데몬 1회 기동)`] })
-      : out('ok')
-  }
-  if (!local && !remote) return out('ok')
-  const reasons = []
-  const lp = local ? factorDocProblem(local) : null
-  if (lp) reasons.push(`로컬 팩터 스냅샷 ${lp} — 손상은 고치지 않는다`)
-  let R = null
-  if (remote) {
-    const rp = factorDocProblem(remote.doc) ?? (remote.month_key === remote.doc.monthKey ? null : `month_key ${JSON.stringify(remote.month_key)} ≠ doc.monthKey`)
-    if (rp) reasons.push(`원격 factor_snapshot ${JSON.stringify(remote.month_key)} ${rp} — 받지 않는다`)
-    else R = remote.doc
-  }
-  if (reasons.length > 0) return out('unsyncable', { reasons })
-
-  const L = local
-  const gen = (d) => `(${d.monthKey}, ${d.coreScoring.asOfDate})`
-  const strip = ({ consumedOnDate: _c, ...rest }) => rest
-  const W = !R ? L : !L ? R : factorGenCmp(L, R) < 0 ? R : L // 동률 → 로컬(R5-3)
-  const consumed = overlayConsumed(W, [L, R])
-  const was = W.consumedOnDate ?? null
-  const overlayLine =
-    consumed === was ? null : `코어 소비 표식 ${W.monthKey}: consumedOnDate ${JSON.stringify(was)} → ${JSON.stringify(consumed)} (같은 달 소비 overlay · R5-4)`
-
-  if (L && R && factorGenCmp(L, R) === 0 && canonicalHash(strip(L)) !== canonicalHash(strip(R))) {
-    // R5-5 — 같은 날 두 PC 가 각자 편성했다. 문서는 고르지 않지만 소비 표식은 안전 축이라 로컬에 얹는다
-    // (로컬 문서의 다른 필드는 원문 그대로 · 원격 무접촉).
-    const d = diffRow(strip(L), strip(R))
-    return out('conflict', {
-      reasons: [`팩터 스냅샷 ${gen(L)}: 같은 세대인데 내용이 다르다 [${[...d.diff, ...d.localOnly, ...d.remoteOnly].join(', ')}] — 문서 무변경 (R5-5)`],
-      localNext: consumed === (L.consumedOnDate ?? null) ? null : { ...L, consumedOnDate: consumed },
-      overlayLine,
-    })
-  }
-  const next = consumed === was ? W : { ...W, consumedOnDate: consumed }
-  const h = canonicalHash(next)
-  const localNext = !L || canonicalHash(L) !== h ? next : null
-  const pushDoc = !R || canonicalHash(R) !== h ? next : null
-  const line = localNext
-    ? `팩터 스냅샷: ${L ? gen(L) : '없음'} → ${gen(next)} (원격→로컬)`
-    : pushDoc
-      ? `팩터 스냅샷: 원격 ${R ? gen(R) : '없음'} → ${gen(next)} (로컬→원격)`
-      : null
-  return out('ok', { localNext, pushDoc, overlayLine, line })
-}
+// AU-5 {factor} 묶음(팩터 스냅샷 동기화)은 EU ② 에서 삭제됐다 — 월간 보유 기능 삭제 · 원격 `factor_snapshot` 테이블은 남는다(Q3 · DROP 0).

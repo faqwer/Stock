@@ -258,7 +258,7 @@ const yn = (v) => (v === null ? '?' : v ? 'Y' : '.')
 async function main() {
   const universe = universeTickers()
   if (universe.length === 0) {
-    err(`KOSPI100 목록 없음 — ${cachePath('master', 'kospi_code.parsed.json')} (core-monthly 가 만든다)`)
+    err(`KOSPI100 목록 없음 — ${cachePath('master', 'kospi_code.parsed.json')} (kis-master 가 만든다)`)
     process.exit(1)
   }
 

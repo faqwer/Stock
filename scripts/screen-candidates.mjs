@@ -92,7 +92,7 @@ const STAGE1_CANDLE_PUSH_BUDGET_MS = 30_000
 const PER_MARKET_POOL = 30 // 각 시장에서 순위 API로 가져올 상위 N
 
 const MAX_PRICE = 1_000_000 // 초고가주 제외
-// 이름·최저가 필터의 소유자는 `engine/universe.mjs` 1벌이다(월간 보유 시총 선발과 공유 · ⛔ 사본 금지).
+// 이름·최저가 필터의 소유자는 `engine/universe.mjs` 1벌이다(⛔ 사본 금지).
 
 function num(v) {
   if (v === null || v === undefined || v === '') return null
@@ -617,7 +617,7 @@ function readCachePool(refDate, exclude, universe = universeTickers(), bars = nu
 
 /**
  * 오늘 국면의 활성 전략 키 — **로컬 파일 판독만**. 못 읽거나 비면 `null`(= 부합 분할 생략).
- * ⛔ `ensureLocalSeed` 를 부르지 마라 — 시딩 소유자는 build-plan·core-monthly 의 락 안쪽이다(Z-2·Z-3).
+ * ⛔ `ensureLocalSeed` 를 부르지 마라 — 시딩 소유자는 build-plan 의 락 안쪽이다(Z-2·Z-3).
  * 여기서 fail-closed 하지 않는 이유: 빈 전략의 게이트는 build-plan 이 소유한다 · **정렬은 판정이 아니다.**
  */
 function activeStrategyKeys(regime) {
@@ -871,7 +871,7 @@ async function main() {
   //    CLI 진입점 가드 뒤로 main() 만 옮긴 것으로는 부족하다 — 분기도 함께 안쪽으로.
   // CN R4 · CN-4 R3 — 하락장 매핑에 활성 전략이 있을 때만 통과한다(P2). 판독은 로컬 파일만(락·KIS 전) ·
   //  실패·부재·`[]` = 목록 빔 = 현행 반환(⛔ 판독 실패를 "활성" 으로 접지 마라 · ⛔ 시딩을 넣지 마라 —
-  //  락 안쪽 시딩은 build-plan·core-monthly 소유).
+  //  락 안쪽 시딩은 build-plan 소유).
   // 후보 EI §12.4-1 — 하락장 신고가 뒤 재눌림은 1단계 풀이 아니라 2단계 머리 신호 파일이 입력이다(별도 흐름) →
   //  EI 만 매핑한 날도 1단계 KIS 를 쓰지 않는다(빈 1단계 · 2단계 정상 진행). 그날은 매핑이 켜져 있으므로 `reason`(=
   //  "신규 진입 금지" 알림의 판정 원천 · premarket CN R13)을 싣지 않는다 — 실으면 진입하는 날에 금지라고 알린다.

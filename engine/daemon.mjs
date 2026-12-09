@@ -32,13 +32,11 @@ import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
 import { DATA_ROOT } from './paths.mjs'
 import { getPrice } from './kis/quote.mjs'
-import { coreRebalanceBuysStalled, coreSellItems, coreSellsOutstanding } from './coreIndex.mjs'
 import { EI_KEY, isEiPosition } from './secondPullback.mjs'
 import { GUEST_SLOT_EVERY, setLimiterRole } from './kis/limiter.mjs'
 import {
   DEFAULT_DAILY_LOSS_PCT,
   dailyLossExitSignals,
-  evaluateCoreRebalanceSell,
   evaluateEntry,
   isLossExit,
   evaluateEiAfternoonExit,
@@ -46,17 +44,13 @@ import {
   evaluateHolding,
   isDailyLossBreached,
   isSaneLossPct,
-  isShortBucket,
-  splitDailyLossVerdict,
-  dailyLossTripAction,
-  dailyLossScope,
+  dailyLossVerdict,
   isStopLossArmed,
   isUnpricedSellFill,
   openingBookOf,
   openingCarryKRW,
   upgradeOpeningBasis,
   applySeenBasis,
-  stopLossExempt,
   priceIsSane,
   reconcilePositions,
   resolveDailyLossLimit,
@@ -113,7 +107,6 @@ import {
   writeJSON,
 } from './state.mjs'
 import { paramsFor } from '../scripts/decide-regime.mjs'
-import { coreGenOf } from '../scripts/core-monthly.mjs'
 import { ensureLocalSeed } from '../scripts/seed-strategies.mjs'
 
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -562,13 +555,6 @@ const invalidAmountNotified = new Set() // 주문금액 산출 실패 알림도 
 // 파일·DB 에 쓰지 않는다(프로세스 메모리 전용 · 재기동하면 실측 스냅샷이 다시 심긴다).
 let heldQtyByTicker = null
 const sellClampNotified = new Set() // 매도 수량 하향 알림은 종목당 하루 1회
-// DN-3 리뷰 권고 5 — 재조정 매도가 미확정 상한(180초)으로 RELEASED 된 티커. 그날은 재조정 매도를 다시 내지 않는다
-//   (접수됐을 수 있는 매도에 매도를 겹치지 않는다 · 재조정은 급하지 않다 · 손절·익절 경로는 이 집합을 보지 않는다).
-//   부팅 때 오늘 `trades.jsonl` 의 ORDER_UNCONFIRMED_TIMEOUT 행에서 복원한다(`coreSellReleasedFrom` · KIS 0 · 같은 날 재기동 대비).
-const coreSellReleased = new Set()
-// DN-3 리뷰 권고 6 — 재조정 매수 0건 알림 하루 1회 래치(날짜 키 · Y-5 와 같은 규약 · 손절 경보 채널 홍수 방지).
-//   프로세스 메모리다 — 15:15 이후 같은 날 재기동하면 1건이 더 나갈 수 있다(수용 · 재리뷰 권고 4).
-let coreStallNotifiedOn = null
 const noSellableQtyNotified = new Set() // 보유 0 차단 알림도 종목당 하루 1회
 
 /**
@@ -674,7 +660,7 @@ let lastFallbackCause = null // 같은 원인의 fallback 로그 중복 억제 (
  * **후보별 전략 파라미터를 반환하지 않는다** — 손절·익절·수량은 계획 편성 시점에 후보에
  * embedded 로 확정됐고 tick 은 그 값만 소비한다(매 tick 재조회는 이중 진실 · §6.5).
  * 여기서 정하는 것은 `evaluateEntry` 의 두 게이트뿐이다: `allowNewEntry`(risk.mjs:319) ·
- * `maxPositions`(국면 동시보유 상한 · 단기 매매 보유만) · `coreMaxPositions`(월간 보유 상한 · BY).
+ * `maxPositions`(국면 동시보유 상한 · 전 보유 · EU ②).
  *
  * 활성 전략이 하나도 없으면 fail-closed 로 접는다 — 두 필드를 **명시적으로** 0/false 로 덮는다.
  * `...base` 는 `paramsFor(실제 국면)` 이라 UPTREND 면 maxPositions=5 를 물려받는데, 그걸 안
@@ -715,13 +701,7 @@ function currentRegimeParams(regime) {
     } catch {
       base = paramsFor('DOWNTREND') // 알 수 없는 국면 문자열
     }
-    // EF R3-1 — 하락장 매핑이 정상적으로 빈 날(`[]` · 경고 0 = opt-out)에는 월간 보유 **재조정 매수만** 연다.
-    //   단기 몫은 그대로 0. 경고가 있는 실패 경로(설정·매핑 판독 실패 · 국면 미판정)는 아래 fail-closed 그대로다(R3-2).
-    if (regime?.regime === 'DOWNTREND' && r.warnings.length === 0) {
-      return { ...base, maxPositions: 0, coreMaxPositions: settings?.core_max_positions, allowNewEntry: false, coreRebalanceAllowed: true }
-    }
-    // BY R3 — 월간 보유 상한도 **명시적으로** 0 (`...base` 상속에 기대지 않는다 · ④ 7회차 Z6 와 같은 이유).
-    return { ...base, maxPositions: 0, coreMaxPositions: 0, allowNewEntry: false }
+    return { ...base, maxPositions: 0, allowNewEntry: false }
   }
 
   lastFallbackCause = null // 복구되면 리셋 — 재발 시 다시 한 번 찍힌다
@@ -729,22 +709,15 @@ function currentRegimeParams(regime) {
     // CN R8-1 · CN-4 R5 — 하락장 예외. 목록은 resolveActiveStrategies 가 허용 목록 ∩ 하락장 매핑으로
     // 만든다(P1). `entryStrategyKeys` 는 **여기서만** 싣는다 — evaluateEntry 가 그 밖 후보를 거부한다(P5 ·
     // 매핑에서 뺀 키의 손편집 계획도 여기서 막힌다). 국면 상한은 상수(합산 · 목록 길이 무관).
-    // EF R3-1 — 월간 보유는 **재조정 매수만** 국면 무관으로 연다(`coreRebalanceAllowed` · evaluateEntry 가 `rebalance` 있는
-    //   코어 후보에만 쓴다 · ⛔ 재조정 아닌 코어 매수·단기 몫으로 넓히지 마라).
     return {
       maxPositions: DOWNTREND_MAX_POSITIONS,
-      coreMaxPositions: settings?.core_max_positions,
       allowNewEntry: r.list.some((x) => x.strategy.allow_new_entry),
       entryStrategyKeys: r.list.map((x) => x.key),
-      coreRebalanceAllowed: true,
     }
   }
   return {
     // 국면 동시보유 상한 — 원천은 settings.<regime>_max_positions (④ §6.3 · 전략 정원과 별개 축).
     maxPositions: r.regimeMaxPositions,
-    // BY R3 — 월간 보유 상한(원천 `settings.core_max_positions` · 손상은 원값 그대로 → evaluateEntry 가 fail-closed).
-    // 국면 최대 종목 수는 단기 매매 보유만 센다 — 두 상한이 따로 선다.
-    coreMaxPositions: settings.core_max_positions,
     // ⚠️ 이 OR 은 **국면 전체 정지** 축이다(전 전략이 false → 국면 진입 0). 전략별 정지는
     //    계획 편성(§7.2)과 후보 루프(§7.4b)가 따로 잡는다 — A(true)·B(false) 조합에서 이 값은
     //    true 라 B 를 못 막는다. 세 층은 역할이 다르므로 전부 남긴다.
@@ -761,9 +734,7 @@ const PENDING_CANCEL_MAX = 3
 const PENDING_CANCEL_RETRY_SEC = 60
 const pendingCancelAlerted = new Set() // 취소 실패 경보는 종목당 1회
 
-let dailyLossTripped = false // **영구 래치** — 어떤 경로에서도 false로 되돌리지 않는다 · EF: 두 단계 중 하나라도 트립 = 오늘 신규 매수 0
-// 후보 EF R4-4 — 계좌 단계(전량 청산) 래치. 영구 · 세우면 `dailyLossTripped` 도 함께 선다. false 면 청산 범위는 단기 몫뿐이다.
-let dailyLossAllTripped = false
+let dailyLossTripped = false // **영구 래치** — 어떤 경로에서도 false로 되돌리지 않는다 · 트립 = 전 포지션 청산 + 오늘 신규 매수 0
 let dailyLossTrippedAt = 0 // epoch sec
 let dailyLossSettledLogged = false // "청산 완료" 로그 1회
 const dailyLossGivenUpAlerted = new Set() // 포기 경보는 티커당 1회
@@ -786,7 +757,6 @@ let lateBase = null // { attempts, lastAttemptMs, error }
 // BM — 기동 시 오늘 주문 행 때문에 KIS 확정을 포기했다(M3 는 이미 나갔다 · 기동 경고 중복 방지).
 let baseEquityGaveUp = false
 let realizedPnlToday = 0 // 당일 실현손익 누계(원)
-let realizedShortToday = 0 // 후보 EF R4-5 — 그중 단기 몫(비-코어 · 몫 미상 포함) 누계(원)
 // 후보 DE — 오늘·직전 거래일 손실 청산 종목(티커 문자열). `null` = 모름(기동 판독 실패) → 그 규칙을 가진
 // 전략만 진입하지 않는다(`strategyEntryBlock`). 기동 1회 재생 + 장중 확정 매도로만 늘어난다(줄지 않는다 —
 // 자정을 넘겨 도는 데몬은 어제 것을 하루 더 들고 가는데, 그 방향은 진입을 줄이는 쪽이다).
@@ -900,8 +870,6 @@ async function tick() {
       const r = await resolvePendingOrders(positionsData.positions, { dryRun: DRY_RUN })
       positionsData.positions = r.positions
       realizedPnlToday += r.realizedPnlKRW
-      // EF R4-5 — 같은 체결의 실현손익을 몫별로도 센다(합계는 위 그대로). 체결가 불명(null)은 합계와 같이 빠진다.
-      for (const f of r.fills ?? []) if (Number.isFinite(f.realizedPnl) && isShortBucket(f)) realizedShortToday += f.realizedPnl
       // 매도 수량 원장은 **확정 체결로만** 증감한다 (E-6 §4.2).
       for (const f of r.fills ?? []) applyFillToHeldQty(heldQtyByTicker, f)
       for (const f of r.fills ?? []) if (lossExitTickers && isLossExit(f)) lossExitTickers.add(String(f.ticker))
@@ -932,7 +900,6 @@ async function tick() {
       for (const u of r.unconfirmedExpired ?? []) {
         // 미확정 **매수** 제거는 원장 상한을 미지로 되돌린다. 격리는 원장 무접촉(BO §3.6 · G-E6h ⑤).
         if (u.side === 'buy' && u.outcome === 'REMOVED') forgetHeldQty(heldQtyByTicker, u.ticker)
-        if (u.side === 'sell' && u.outcome === 'RELEASED' && u.reason === 'CORE_REBALANCE') coreSellReleased.add(String(u.ticker))
         try {
           notifySafe(unconfirmedTimeoutMessage({ ...u, mode: MODE, dryRun: DRY_RUN, ts: new Date() }))
         } catch (e) {
@@ -1080,12 +1047,6 @@ async function tick() {
           `${c.ticker} 장중 트리거 상향 ${c.entry?.triggerPrice} → ${trig.triggerPrice} (화면·미러는 계획값을 보여준다)`,
         )
       }
-      // DN-3 C-2 — 월간 보유 재조정 매수는 같은 계획의 재조정 매도가 **전부 체결된 뒤**에만 나간다(현금 현물 · 운영규칙 4).
-      //   매도가 막혀 있으면 그날 매수 0 이다(안전 방향). 시세는 위에서 이미 받았다 — KIS 호출 증감 0.
-      if (c.rebalance !== undefined && coreSellsOutstanding(plan, positionsData.positions)) {
-        logTriggerOnce(`${c.ticker}|core-rebalance-wait`, `${c.ticker} 월간 보유 재조정 매수 대기 — 재조정 매도 체결 확인 전`)
-        continue
-      }
       noteAboveMax(cc, q.price)
       const sig = evaluateEntry(cc, q.price, portfolio, regimeParams)
       if (!sig) continue
@@ -1118,21 +1079,12 @@ async function tick() {
           // 몫 비율이 바뀌어도 기존 포지션의 태그는 그대로다. 계획 후보의 값을 그대로 embed 하고,
           // 없으면 지어내지 않고 null 로 둔다 — null 은 새틀라이트로 취급된다(§6.2).
           capitalBucket: c.capitalBucket ?? null,
-          // 팩터 순위 — 표시·감사용(DN-3 C-3 이후 국면 축소 정렬 키 소비자는 없다). 코어 후보에만
-          // 있고, 없으면 지어내지 않고 null 로 둔다(=팩터 최하위로 취급된다).
-          factorRank: Number.isInteger(c.factorRank) ? c.factorRank : null,
-          // 월간 보유 세대 (후보 CA R2) — 이 종목을 산 스냅샷의 (monthKey, asOfDate). 탈락 판정은 DN-3 C-2 재조정이
-          // 흡수했고 이 값은 감사·표시용이다. **진입 당시 확정 · 이후 불변**(capitalBucket 과 같은 규약 — rollover·
-          // 동기화 어디서도 고치지 않는다). 새틀라이트·`plan.coreScoring` 형식 위반은 지어내지 않고 null.
-          coreGen: c.capitalBucket === 'core' ? coreGenOf(plan?.coreScoring) : null,
           qty: sig.qty,
           avgPrice: sig.market ? q.price : sig.price,
           entryDate: kstDate(),
           holdingDays: 0,
           strategyTag: c.strategyTag,
-          // **후보에 배정된 전략** (스펙 ④ §7.5 · ③ 리뷰 권고 P1 해소). 코어 후보의
-          //   'core-monthly-factor' 가 ④ 마이그레이션 0017·seed 로 strategies 에 실렸으므로
-          //   `positions_strategy_key_fk` 를 더 이상 깨지 않는다. 국면 활성 전략(단수)으로
+          // **후보에 배정된 전략** (스펙 ④ §7.5 · ③ 리뷰 권고 P1 해소). 국면 활성 전략(단수)으로
           //   덮으면 다전략에서 종목마다 다른 전략이 한 값으로 뭉개진다.
           // 진입 당시 전략 key — 감사·표시·정산 조인 앵커이자 rollover(§11) 재배치 원천.
           // 이 한 줄이 SystemDesign §5.2.1 "전략 전환 시 진입 당시 전략 유지"의 실현이다.
@@ -1155,16 +1107,7 @@ async function tick() {
           //   null 이면 15:00 판정은 시간 상한만 본다 · 손절은 그대로). 다른 키는 필드를 싣지 않는다.
           ...(c.strategyKey === EI_KEY ? { eiBasis: eiBasisFromCandidate(c) } : {}),
         }
-        // DN-3 C-2 — 추가 매수(계획 당시 보유 > 0)는 새 포지션을 만들지 않고 기존 포지션에 pending 을 붙인다(후보 BL 계약):
-        //   qty = 기보유 + 주문 수량(낙관 반영 — 멱등 가드가 이 값으로 재주문을 막는다) · 평단·손절선·진입일·세대는 **그대로**
-        //   (평단은 체결 확정 때 `applyPendingFill` 이 가중평균 · 손절선 재산정 없음 · 미접수 증명이면 REVERTED 로 되돌린다).
-        const addTo = c.rebalance?.baseQty > 0 ? positionsData.positions.findIndex((x) => x.ticker === c.ticker) : -1
-        if (addTo >= 0) {
-          const cur = positionsData.positions[addTo]
-          positionsData.positions[addTo] = { ...cur, qty: cur.qty + pending.qty, pendingOrder: pending }
-        } else {
-          positionsData.positions.push(newPos)
-        }
+        positionsData.positions.push(newPos)
         positionsData.updatedAt = new Date().toISOString()
         savePositions(positionsData)
         markTrades()
@@ -1191,9 +1134,7 @@ async function tick() {
             regime: regime.regime,
             regimeConfidence: regime.confidence,
             rationale: c.rationale,
-            // 추가 매수는 기존 포지션의 손절선을 그대로 쓴다(위 addTo 주석) — 알림도 실제 감시 선을 싣는다.
-            //   월간 보유는 손절 예외라(DN-3 C-3) 배포 전 옛 선이 남아 있어도 싣지 않는다(데몬이 그 선으로 팔지 않는다).
-            stopLoss: stopLossExempt(c) ? null : addTo >= 0 ? positionsData.positions[addTo].stopLoss : c.stopLoss,
+            stopLoss: c.stopLoss,
             tp1: c.takeProfit?.[0]
               ? { ...c.takeProfit[0], sellPct: c.takeProfit[0].sellPctOfPosition }
               : null,
@@ -1227,19 +1168,6 @@ async function tick() {
     //   완주로 취급한다 — 다음 tick 에서도 진입 조건 자체에 걸리므로 즉시 재진입에 의미가 없고,
     //   재진입하면 60초 주기가 사실상 사라져 limiter 예산을 태운다.
     if (!budgetExceeded) lastWatchTick = Math.floor(Date.now() / 1000)
-  }
-
-  // 3-1) DN-3 리뷰 권고 6 — 신규 진입 창(15:15)이 닫혔는데 오늘 계획의 재조정 매수가 하나도 나가지 않았으면 1회 알린다
-  //   (매도 미완료·현금·컷오프·매도 실패). 판정은 포지션 상태로만(`coreRebalanceBuysStalled`) · 날짜 래치 · 알림 실패가 매매를 막지 않는다.
-  if (phase !== 'PRE_AUCTION' && !canOpenNewPosition() && coreStallNotifiedOn !== kstDate() && coreRebalanceBuysStalled(plan, positionsData.positions)) {
-    coreStallNotifiedOn = kstDate()
-    const pend = coreSellsOutstanding(plan, positionsData.positions)
-    log(`⚠️ 월간 보유 재조정 매수 0건으로 마감 — ${pend ? '재조정 매도 미완료' : '매수 미집행(현금·시세·게이트)'}`)
-    notifySafe(
-      `⚠️ 월간 보유 재조정 매수 0건 — 오늘 진입 시간이 끝났습니다\n` +
-        `${pend ? '재조정 매도가 끝나지 않아 매수를 내지 않았습니다.' : '재조정 매도는 끝났지만 매수가 나가지 않았습니다(현금·시세·진입 창).'}\n` +
-        `→ 이번 달 재조정은 소비됐습니다 — 판 자리는 다음 달 재조정까지 현금으로 남습니다. 보유 감시는 계속됩니다`,
-    )
   }
 
   // 4) Market Pulse 일중 곡선 (시간당 1회 · 후보 X 확장)
@@ -1299,8 +1227,6 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
   //   다음 tick(파일 재판독)에서 잡힌다 — 값 유실이 아니라 지연이다.
   let priceDirty = false
   const todayKst = kstDate()
-  // DN-3 C-2 — 오늘 계획의 월간 보유 재조정 매도 항목(티커 → 항목). 계획은 매 tick 파일에서 다시 읽힌다(장중 2단계 반영).
-  const coreSellBy = new Map(coreSellItems(plan).map((it) => [String(it.ticker), it]))
 
   const nowSec = Math.floor(Date.now() / 1000)
 
@@ -1428,14 +1354,6 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
           await executeSellSignal(r.signal, positionsData, { name: p.name, avgBuyPrice: p.avgPrice, reasonLabel: afternoonExitLabel(r.verdict) })
         }
       }
-    } else if (phase === 'REGULAR' && coreSellBy.has(String(p.ticker)) && !coreSellReleased.has(String(p.ticker))) {
-      // DN-3 C-2 — 월간 보유 재조정 매도(전량·부분). 손절·트레일링·익절 시그널이 없을 때만(§6.1 손절 우선) ·
-      //   정규장에서만(동시호가 슬리피지 회피 · eodExit 과 같은 규약). 기존 매도 경로(hldg_qty 상한·pendingOrder·체결 조회)를 그대로 지난다.
-      const rs = evaluateCoreRebalanceSell(positionsData.positions[i], coreSellBy.get(String(p.ticker)))
-      if (rs) {
-        await executeSellSignal(rs, positionsData, { name: p.name, avgBuyPrice: p.avgPrice })
-        changed = true
-      }
     }
   }
 
@@ -1512,68 +1430,38 @@ async function maybeClosingPass(positionsData, phase) {
 }
 
 /**
- * 일일 손실 한도 트립 판정 (§6.1-5 · 후보 EF R4 2단). maybeHoldingPass 의 루프 앞·뒤 2곳이 부른다(BZ).
- * ⓘ 단기 몫 단계(`maxDailyLossPct`) → 단기·L1 청산 · ⓙ 계좌 단계(`accountDailyLossPct`) → 전량 청산. 래치는 단계마다 1회라
- * 알림도 단계마다 프로세스당 1회다. ⓘ 뒤에 ⓙ 로 격상되면 청산 범위가 전량으로 넓어진다(되돌리지 않는다).
+ * 일일 손실 한도 트립 판정 (§6.1-5 · 후보 EU ② R2-4 단일 판정). maybeHoldingPass 의 루프 앞·뒤 2곳이 부른다(BZ).
+ * 단기 한도(`maxDailyLossPct` · 하락장 −2 바닥 포함)와 계좌 한도(`accountDailyLossPct` · env) 중 먼저 닿는 쪽에서 트립 →
+ * 전 포지션 청산 + 그날 신규 매수 0. 래치는 프로세스당 1회라 알림도 1회다.
  * @returns 이번 호출이 래치를 새로 세웠는지 — 이미 트립됐거나 미달이면 false
  */
 function tripDailyLossIfBreached(positions, nowSec) {
+  if (dailyLossTripped) return false
   const v = dailyLossVerdictNow(positions)
-  const action = dailyLossTripAction({ tripped: dailyLossTripped, allTripped: dailyLossAllTripped }, v)
-  if (action === 'all') {
-    dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 2곳이 이 플래그를 본다
-    dailyLossAllTripped = true
-    // 청산 범위가 넓어졌다 — 데드라인·완료 로그는 새 범위 기준으로 다시 잰다(경보 래치 원인별 분리와 같은 결).
-    dailyLossTrippedAt = nowSec
-    dailyLossOverdueAlerted = false
-    dailyLossSettledLogged = false
-    log(`⚠️ 일일 손실 한도(계좌) 도달 (${v.metricAll.toFixed(2)}% · 한도 ${accountDailyLossPct}%) — 전 포지션 시장가 청산`)
-    notifySafe(
-      `🚨 일일 손실 한도 도달 (${v.metricAll.toFixed(2)}%)\n전 포지션 시장가 청산 + 당일 신규 진입 중단`,
-    )
-    return true
-  }
-  if (action === 'short') {
-    dailyLossTripped = true // 진입 게이트가 이 플래그를 본다 — 월간 보유 재조정 매수도 오늘 멈춘다(EF 불변식 3)
-    dailyLossTrippedAt = nowSec
-    log(`⚠️ 단기 매매 손실 한도 도달 (${v.metricShort.toFixed(2)}% · 한도 ${maxDailyLossPct}%) — 단기·주도주 보유 시장가 청산 · 월간 보유 유지`)
-    notifySafe(
-      `🚨 단기 매매 손실 한도 도달 (${v.metricShort.toFixed(2)}%)\n단기·주도주 보유 시장가 청산 · 월간 보유 유지 · 오늘 신규 진입 중단`,
-    )
-    return true
-  }
-  return false
+  if (!v.tripped) return false
+  dailyLossTripped = true // 첫 청산 주문 전송보다 반드시 먼저 — 진입 게이트 2곳이 이 플래그를 본다
+  dailyLossTrippedAt = nowSec
+  // 표시용 한도 = 먼저 닿은(0 에 가까운) 쪽. 판정 원천은 `dailyLossVerdict` 1벌이다.
+  const limit = Math.max(maxDailyLossPct, accountDailyLossPct)
+  log(`⚠️ 일일 손실 한도 도달 (${v.metric.toFixed(2)}% · 한도 ${limit}%) — 전 포지션 시장가 청산`)
+  notifySafe(`🚨 일일 손실 한도 도달 (${v.metric.toFixed(2)}%)\n전 포지션 시장가 청산 + 당일 신규 진입 중단`)
+  return true
 }
 
 /**
- * 후보 EF R4 — 지금 상태로 2단 판정(모듈 상태 판독 · 판정 자체는 `splitDailyLossVerdict` 1벌).
+ * 지금 상태로 일일 손실 판정(모듈 상태 판독 · 판정 자체는 `dailyLossVerdict` 1벌).
  * 지표 = (실현 + 미실현 − 장 시작 보유 이월분) / 당일 시작 자산(옛 `dailyPnlPct` 산식 · 분모 고정 · 실현 포함 — 체결로 손실이
- * 증발하거나 분모가 수축하지 않게). 후보 DT — 이월분을 빼야 "당일" 손익이다(월간 보유 누적 평가손이 첫 판정에서 트립시키지 않게).
+ * 증발하거나 분모가 수축하지 않게). 후보 DT — 이월분을 빼야 "당일" 손익이다(보유 누적 평가손이 첫 판정에서 트립시키지 않게).
  */
 function dailyLossVerdictNow(positions) {
-  const short = positions.filter(isShortBucket)
-  return splitDailyLossVerdict({
+  return dailyLossVerdict({
     baseEquityKRW,
-    realizedAllKRW: realizedPnlToday,
-    realizedShortKRW: realizedShortToday,
-    unrealAllKRW: unrealizedPnlKRW(positions),
-    unrealShortKRW: unrealizedPnlKRW(short),
-    carryAllKRW: openingCarryKRW(openingBook, unpricedSellTickers),
-    carryShortKRW: openingCarryKRW(shortOpeningBook(openingBook, positions), unpricedSellTickers),
+    realizedKRW: realizedPnlToday,
+    unrealKRW: unrealizedPnlKRW(positions),
+    carryKRW: openingCarryKRW(openingBook, unpricedSellTickers),
     shortLimitPct: maxDailyLossPct,
     accountLimitPct: accountDailyLossPct,
   })
-}
-
-/**
- * EF R4-6 — 장 시작 장부 중 단기 몫 행. 코어 = 행의 `bucket: 'core'` 또는(배포 전에 확정된 옛 장부 · 표식 없음) 지금 코어로 보유 중인 티커
- * (같은 티커는 두 몫에 동시에 있을 수 없다 · D-8). 옛 장부에서 코어 이월분이 단기 지표에 섞이면 코어 이익이 단기 단계를 거짓 트립시킨다(리뷰 권고).
- * `null`(장부 없음)은 그대로 넘긴다(이월분 0).
- */
-export function shortOpeningBook(book, positions = []) {
-  if (!Array.isArray(book)) return book
-  const coreHeld = new Set((positions ?? []).filter((p) => !isShortBucket(p)).map((p) => p.ticker))
-  return book.filter((e) => e?.bucket !== 'core' && !coreHeld.has(e?.ticker))
 }
 
 /**
@@ -1597,8 +1485,7 @@ async function runDailyLossExit(positionsData, nowSec) {
     )
 
   let sent = false
-  // EF R4-1 — 단기 몫 단계 트립이면 월간 보유는 대상이 아니다(계좌 단계로 격상되면 전부).
-  for (const sig of dailyLossExitSignals(dailyLossScope(positionsData.positions, dailyLossAllTripped), givenUpOf())) {
+  for (const sig of dailyLossExitSignals(positionsData.positions, givenUpOf())) {
     if (await executeSellSignal(sig, positionsData, { name: findName(positionsData, sig.ticker) })) {
       sent = true
     }
@@ -1606,7 +1493,7 @@ async function runDailyLossExit(positionsData, nowSec) {
 
   const givenUp = givenUpOf()
   // 대기 중인 종목도 미완료로 센다. 체결로 qty가 0이 되면 포지션 자체가 제거된다.
-  const outstanding = dailyLossScope(positionsData.positions, dailyLossAllTripped).filter((p) => p.qty > 0 && !givenUp.has(p.ticker))
+  const outstanding = positionsData.positions.filter((p) => p.qty > 0 && !givenUp.has(p.ticker))
 
   if (outstanding.length === 0) {
     // 포기 종목이 나중에 손절로 정리돼도 완료가 찍히도록, givenUp 유무로 막지 않는다.
@@ -1984,10 +1871,10 @@ function noteTakeProfitFailure(sig, name, detail) {
  * 상태에서 장중에 임의 청산하는 것은 새 리스크다. 사용자가 판단하도록 알리는 데서 멈춘다(§2.3).
  * 다만 **무한정 방치되지도 않는다**: 무감시 지속 시간의 상한(최대 1거래일)은 장후 재배치가
  * `eodExit: UNARMED_STOPLOSS` 예약으로 건다(후보 F · §6.4).
- * 월간 보유는 손절 예외라(DN-3 C-3 · `stopLossExempt`) 손절선 부재가 정상 상태다 — 경보하지 않는다.
+ * 잔여 코어도 예외가 아니다(EU ② · 손절 예외 삭제) — 손절선이 없으면 여기서 경보하고 장후 F 가 다음 장 시가 매도를 예약한다.
  */
 function warnIfStopLossUnarmed(position) {
-  if (stopLossExempt(position) || isStopLossArmed(position)) return
+  if (isStopLossArmed(position)) return
   if (stopLossUnarmedAlerted.has(position.ticker)) return
   stopLossUnarmedAlerted.add(position.ticker)
   const raw = JSON.stringify(position.stopLoss ?? null)
@@ -2008,7 +1895,8 @@ let residualCoreNoticeDate = null
  * 후보 EU ① R2-1 — 잔여 월간 보유(코어) 기동 감지. 자기 파티션의 `positions[]` 에서 `positionBucket === 'core'`
  * (수량 > 0)을 세어 1건 이상이면 로그 1줄 + 텔레그램 1건 · **같은 KST 날짜에 1회**.
  *
- * ⛔ 판정·주문·매매 동작을 바꾸지 마라 — ① 에서는 기존 손절 예외·일일 손실 2단이 잔여 코어를 그대로 보호한다.
+ * ⛔ 판정·주문·매매 동작을 바꾸지 마라 — 안내만 한다. ② 이후 잔여 코어는 단기 매매와 같이 취급된다(손절 예외 삭제):
+ * 손절선이 없으면 무감시 경보(`warnIfStopLossUnarmed`)가 뜨고 장후 재배치 F 가 다음 장 시가 매도를 예약한다.
  * ⛔ 기동을 막지 마라 · 던지지 마라 — 발송 실패는 삼킨다(기동 거부 = 그날 전 종목 손절 감시 0 · `AK`·`AJ` 결).
  *
  * @returns 발송을 시도했으면 잔여 건수, 아니면 0
@@ -2024,7 +1912,7 @@ export function noticeResidualCore(positions, { today = kstParts().isoDate, send
       .then(() =>
         send(
           `⚠️ 월간 보유 기능이 삭제 예정/삭제됨 — 남은 월간 보유 ${core.length}건: ${list}\n` +
-            'KIS(모의) 앱에서 직접 정리하세요. 엔진은 손절선을 만들지 않습니다.',
+            'KIS(모의) 앱에서 직접 정리하세요. 엔진은 손절선을 만들지 않습니다 — 손절선이 없으면 장후 재배치가 다음 장 시가 매도를 예약합니다.',
         ),
       )
       .catch(() => {})
@@ -2485,11 +2373,10 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
  * 관리하면 두 개의 진실이 생긴다. 날짜 미상 행은 건너뛴다(던지면 그날 손절 감시가 0 · BN) —
  * 그 행이 빠진 과소 복원은 `classifyTradesDamage` 가 따로 세어 신규 진입을 동결한다.
  */
-export function restoreRealizedToday(rows, today = kstDate(), dryRun = DRY_RUN, pick = null) {
+export function restoreRealizedToday(rows, today = kstDate(), dryRun = DRY_RUN) {
   let sum = 0
   for (const r of rows) {
     if (r?.event !== 'FILL_CONFIRMED') continue
-    if (pick !== null && !pick(r)) continue // EF R4-5 — 몫 필터(단기 몫 = `isShortBucket` · 행의 `capitalBucket`)
     if (!Number.isFinite(r.realizedPnl)) continue
     if (!!r.dryRun !== dryRun) continue
     if (tradeKstDay(r.ts) !== today) continue
@@ -2521,21 +2408,6 @@ export function unpricedSellTickersFrom(rows, today, dryRun = DRY_RUN) {
   for (const r of rows ?? []) {
     if (r?.event !== 'FILL_CONFIRMED' || !!r.dryRun !== dryRun || tradeKstDay(r.ts) !== today) continue
     if (isUnpricedSellFill(r)) out.add(String(r.ticker))
-  }
-  return out
-}
-
-/**
- * DN-3 — 오늘 미확정 상한으로 RELEASED 된 재조정 매도의 티커(재리뷰 권고 1 · 부팅 복원 · 순수 함수).
- * 원천은 `executor.mjs::resolvePendingOrders` 가 남기는 `ORDER_UNCONFIRMED_TIMEOUT` 행(side·outcome·reason·dryRun).
- * 파티션(dryRun)이 다른 행은 세지 않는다. 판독은 호출부가 `readJSONLTolerant`(BN) 로 한 결과만 받는다.
- */
-export function coreSellReleasedFrom(rows, today, dryRun = DRY_RUN) {
-  const out = new Set()
-  for (const r of rows ?? []) {
-    if (r?.event !== 'ORDER_UNCONFIRMED_TIMEOUT' || r.side !== 'sell' || r.outcome !== 'RELEASED' || r.reason !== 'CORE_REBALANCE') continue
-    if (!!r.dryRun !== dryRun || tradeKstDay(r.ts) !== today) continue
-    out.add(String(r.ticker))
   }
   return out
 }
@@ -2890,7 +2762,6 @@ async function main() {
   const ledger = readTradesLedger(bootToday)
   baseEquityKRW = await establishBaseEquity(startupPositions, loadTodayPlan(), ledger)
   realizedPnlToday = restoreRealizedToday(ledger.rows, bootToday)
-  realizedShortToday = restoreRealizedToday(ledger.rows, bootToday, DRY_RUN, isShortBucket) // EF R4-5 · Q3 ⓐ — 몫 없는 옛 행 = 단기
   // 후보 DT R8-1 — 판독 행에서 재생한다(판독 실패면 rows 는 []). 미지(판독 실패·의심 줄)면 아래 M4 분기가 `null` 로 덮는다
   //   (§Q-보완-A · 술어는 M4 의 그 조건 1벌 — 사본을 두지 않는다 · 루프 시작 전이라 그 사이 판정 0).
   unpricedSellTickers = unpricedSellTickersFrom(ledger.rows, bootToday, DRY_RUN)
@@ -2901,18 +2772,6 @@ async function main() {
       if (lossExitTickers.size > 0) log(`손실 청산 재진입 차단 대상(오늘·직전 거래일): ${[...lossExitTickers].join(', ')}`)
     } catch (e) {
       log(`⚠️  손실 청산 이력 판정 실패 — 해당 규칙 전략은 오늘 진입하지 않는다: ${e.message}`)
-    }
-  }
-  // DN-3 재리뷰 권고 1 — 같은 날 재기동해도 RELEASED 된 재조정 매도를 다시 내지 않는다. 판독 실패면 빈 집합 + 경고
-  //   (⛔ 기동 거부 금지 · 손절·익절 무관 · 재조정 매도는 급하지 않으나 판독 불가 날은 다시 낼 수 있다).
-  if (ledger.error) log('⚠️  trades.jsonl 판독 실패 — 오늘 RELEASED 된 재조정 매도를 복원하지 못했다(그 매도가 다시 나갈 수 있다)')
-  else {
-    // DN-3 C-3 함께 — 바로 위 `lossExitTickersFrom` 과 같은 결로 감싼다(지금은 던질 경로 없음 · 판정 예외가 기동을 막지 않는다).
-    try {
-      for (const t of coreSellReleasedFrom(ledger.rows, bootToday, DRY_RUN)) coreSellReleased.add(t)
-      if (coreSellReleased.size > 0) log(`오늘 재조정 매도 생략(미확정 RELEASED 복원): ${[...coreSellReleased].join(', ')}`)
-    } catch (e) {
-      log(`⚠️  RELEASED 재조정 매도 복원 실패 — 그 매도가 다시 나갈 수 있다: ${e.message}`)
     }
   }
   if (ledger.error || ledger.suspectLines.length > 0) {

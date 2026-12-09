@@ -30,7 +30,7 @@
  *              실행할 때마다 holdingDays가 +1이고, 그것이 익일 시초가 청산을 앞당긴다.
  *
  * 종료 코드: 0=정상 · 1=실패(저장 안 됨) · **2=저장됨 + 사람이 볼 것(무감시 예약 · 잔여 무감시)**.
- * 월간 보유의 손절선 부재는 2 가 아니다 — 정상 상태다(DN-3 C-3 · `stopLossExempt`).
+ * 잔여 월간 보유(EU ② 이후)도 손절선이 없으면 아래 F 패스가 익일 시가 매도를 예약한다(손절 예외 삭제).
  * 2를 1과 뭉치면 호출부가 "실패"로 접고 사용자가 다시 눌러 holdingDays를 또 올린다.
  *
  * ⚠️ --dry-run은 2026-08-03에 의미가 바뀌었다. 이전에는 "저장 안 함"이었으나, 같은 플래그가
@@ -47,11 +47,12 @@ import { notifyBlock } from '../engine/notify/telegram.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
 import { ceilToTick, floorToTick } from '../engine/pricing.mjs'
 import { strategyRules } from '../engine/strategyRules.mjs'
-import { eodExitDormant, isStopLossArmed, isValidStopPrice, isValidTakeProfitPrice, stopLossExempt } from '../engine/risk.mjs'
+import { eodExitDormant, isStopLossArmed, isValidStopPrice, isValidTakeProfitPrice } from '../engine/risk.mjs'
 import { candleFilePath } from './fetch-candles.mjs'
 import { CLOSE_REASON_KO, closeOf } from '../engine/summary.mjs'
 import {
   loadStrategies,
+  positionBucket,
   positionsPath,
   readJSON,
   statePath,
@@ -335,21 +336,6 @@ function rollover(pos, strategyMap) {
   const pnlPct = ((closingPrice - pos.avgPrice) / pos.avgPrice) * 100
   const changes = []
 
-  // ★ **월간 보유는 손절 예외다 — 맨 앞에서 돌려보낸다** (DN-3 C-3 · 운영규칙 2 의 월간 보유 예외 · 2026-11-05 사용자 승인 Q4 ⓒ).
-  //   월간 보유의 청산은 월간 재조정(build-plan 7-C)·일일 손실 한도 둘뿐이다 — 손절선 재배치·`STOP_BELOW_CLOSE`·보유일 룰·
-  //   국면 손절% 재계산·본전 상향·익절선 재계산 어느 것도 닿지 않는다. 배포 전 진입분의 옛 −8% 손절선은 **여기서 지운다**
-  //   (`stopLoss: null` — 화면·미러가 거짓 손절선을 펴지 않게 · 데몬은 `stopLossExempt` 로 이미 무시한다).
-  //   ⚠️ **위치가 규칙의 일부다** — 아래 `STOP_BELOW_CLOSE` 보다 **앞**이어야 옛 −8% 선이 익일 시가 매도를 예약하지 않는다(`G-DN19`).
-  //   ⛔ 이 분기를 단기 매매 몫으로 넓히지 마라 — 판정은 `stopLossExempt`(= `positionBucket`) 1벌이고 null·옛 몫은 단기 매매다.
-  if (stopLossExempt(pos)) {
-    const had = pos.stopLoss != null
-    return {
-      ...pos,
-      stopLoss: null,
-      rolloverChanges: [had ? `월간 보유 — 옛 손절선 ${pos.stopLoss?.price ?? '-'} 제거 (DN-3 C-3 · 라인 재배치 없음)` : '월간 보유 — 손절 없음 · 라인 재배치 없음 (DN-3 C-3)'],
-    }
-  }
-
   // 종가가 손절선 이하면 익일 시초가 청산 예약 (불변식 2)
   if (pos.stopLoss?.price && closingPrice <= pos.stopLoss.price) {
     return {
@@ -363,7 +349,7 @@ function rollover(pos, strategyMap) {
   //   `STOP_BELOW_CLOSE` **뒤**(손절 우선 · 불변식 1) · 보유일 룰(`staleDue`·`maxHoldDue`) **앞**(L1 에 STALE·보유 상한이 닿지 않는다) ·
   //   라인 재배치 4분기·파생 **앞**(손절 상향·익절 재계산·탈출가·트레일링 활성 전부 건너뛴다 — P8 방어).
   //   상위 5 밖이면 익일 시초가 교체 매도 예약(기존 `eodExit: NEXT_OPEN` · 새 매도 경로 아님 · LEAD_ON 과 무관).
-  //   ⛔ `stopLossExempt` 와 합치지 마라 — L1 은 손절선이 **있다**(빈 손절선이면 아래 후보 F 가 예약한다).
+  //   L1 은 손절선이 **있다**(빈 손절선이면 아래 후보 F 가 예약한다).
   if (isLeaderL1Position(pos)) {
     const j = leaderJudgment()
     if (j && !j.top.some((x) => x.ticker === String(pos.ticker))) {
@@ -391,7 +377,7 @@ function rollover(pos, strategyMap) {
   //   `STOP_BELOW_CLOSE` **뒤**(손절 우선) · L1 분기와 나란히(대상 서로소) · 보유일 룰 **앞**(STALE·보유 상한·4분기·파생·본전 상향·
   //   익절 재계산 전부 건너뛴다 — 손절선 상향 0 · 하향 0). 15:00 판정(`eiExitCheck`)이 매도를 못 끝냈으면 익일 시가로 넘긴다
   //   (기존 `eodExit: NEXT_OPEN` · 새 매도 경로 아님). 데몬이 그날 판정하지 못했으면 종가로 대체 판정한다. 판정 1회 존중 —
-  //   `HOLD` 인 날은 종가 이탈로 예약하지 않는다. ⛔ `isLeaderL1Position`·`stopLossExempt` 와 합치지 마라.
+  //   `HOLD` 인 날은 종가 이탈로 예약하지 않는다. ⛔ `isLeaderL1Position` 과 합치지 마라.
   if (isEiPosition(pos)) {
     if (pos.pendingOrder?.side === 'buy') {
       // 진입일 장후 매수 미체결 — 예약하면 익일 시초에 산 즉시 판다(기존 maxHoldDue 의 !pendingOrder 와 같은 이유).
@@ -436,18 +422,12 @@ function rollover(pos, strategyMap) {
 
   // 보유 5일 초과 & 수익 <+2% → 청산 예약
   //
-  // ★ **코어(월간 트랙)는 이 룰에서 제외한다** (③ §8 · ② §11-D-0 · ⚠️ 리스크 로직).
-  //   코어는 월 단위 보유가 목적이라 5일 룰을 그대로 두면 **월간 전략이 성립하지 않는다** —
-  //   편성한 다음 주에 전량 청산된다. (DN-3 C-3 이후 코어는 함수 맨 앞에서 이미 돌아갔다 — 아래 항은 방어로 남긴다.)
-  //   `capitalBucket` 이 `null` 인 옛 포지션은 `null !== 'core'` → **룰이 그대로 적용된다**
-  //   (② §6.2 — 옛 포지션은 새틀라이트로 취급).
+  // EU ② — 옛 코어 제외 항은 지웠다(잔여 월간 보유도 단기 매매와 같이 이 룰을 받는다 · R2-3).
   // ⑤ S5 §6.6 — 전략별 보유기간 상한(LW = 1 = 원전의 익일 시가 청산)을 **OR 로 얹는다.**
   //   ⛔ 위 `holdingDays > 5 && pnlPct < 2` 항을 지우거나 고치지 마라 — 동작 변경 금지다.
   //   ⚠️ **두 항의 기준이 다르다.** 기존 항은 **증가 전** 값을 쓰고(`:346` 이 나중에 +1 한다),
   //      신설 항은 **증가 후** 값을 쓴다 — 안 그러면 D+2 청산이 되어 원전(D+1 시가)보다
   //      하룻밤+하루가 더 노출된다(4회차 차단 2).
-  //   ⚠️ **OR 전체가 `capitalBucket !== 'core'` 항 안쪽**이다 — 맨 앞 코어 분기가 있어도 지우지 마라
-  //      ("선행 가드가 있으니 코어는 도달하지 않는다" 는 모델을 만들지 마라 · 4회차 차단 1).
   //   ⚠️ `pendingOrder` 예외 — §8.2.1 이 미체결을 정상 경로로 인정했으므로 진입일 장후에 매수가
   //      미체결로 남는 일은 드물지 않다. 그 상태에서 예약하면 **익일 시초에 산 즉시 팔린다.**
   //      건너뛰어도 하루 늦어질 뿐이고, 체결되면 다음 rollover 가 다시 본다.
@@ -455,10 +435,7 @@ function rollover(pos, strategyMap) {
   const holdingDaysAfter = (pos.holdingDays ?? 0) + 1
   const maxHoldDue = Number.isInteger(maxHold) && !pos.pendingOrder && holdingDaysAfter >= maxHold
   const staleDue = (pos.holdingDays ?? 0) > 5 && pnlPct < 2
-  if (
-    pos.capitalBucket !== 'core' &&
-    (staleDue || maxHoldDue)
-  ) {
+  if (staleDue || maxHoldDue) {
     return {
       ...pos,
       // ⚠️ **두 조건이 동시에 참일 수 있다.** 그때 `reason` 과 `rolloverChanges` 가 갈리면
@@ -478,8 +455,14 @@ function rollover(pos, strategyMap) {
     }
   }
 
-  // ★ 코어의 라인을 rollover 가 건드리지 않는 규칙(③ §4.5.1)은 DN-3 C-3 에서 **함수 맨 앞**으로 옮겼다(`stopLossExempt` 분기).
-  //   ⛔ 여기 코어 분기를 되살리지 마라 — 이 위치는 `STOP_BELOW_CLOSE` 뒤라 옛 −8% 손절선이 익일 시가 매도를 예약한다.
+  // ★ EU ② R2-3 — **잔여 월간 보유에 손절선을 지어내지 않는다**(운영규칙 1 · F). 아래 분기(본전 상향·국면 손절% 재계산·파생)는
+  //   진입 계획의 손절폭이 없는 코어에도 선을 **새로 만들 수 있어서**, 코어는 여기서 라인 변경 없이 돌려보낸다 — 손절선이
+  //   없으면 아래 F 패스가 `UNARMED_STOPLOSS` 익일 시가 매도를 예약한다(지어낸 선보다 시간 상한이 낫다 · 새 매도 경로 0).
+  //   ⚠️ **위치가 규칙의 일부다** — `STOP_BELOW_CLOSE`·보유일 룰 **뒤**다(잔여 코어도 그 둘은 단기 매매와 같이 받는다).
+  //   ⛔ 이 분기를 F 패스 제외로 바꾸지 마라(`G-EU8` — 잔여 코어가 무감시로 무한정 남는다).
+  if (positionBucket(pos) === 'core') {
+    return { ...pos, rolloverChanges: ['잔여 월간 보유 — 손절선을 지어내지 않는다(EU ② R2-3) · 라인 재배치 없음'] }
+  }
 
   // ④ §11.1 — 모듈 스코프의 국면 `params` 를 **지역 선언으로 가린다.** 아래 네 지점의 표현식은
   // 한 글자도 바뀌지 않는다. ⚠️ 모듈 스코프 쪽을 지우면 `PARAM_RULES` 검증이 `ReferenceError`
@@ -642,8 +625,7 @@ const rolled = positionsData.positions.map((p) => ({
 // ⛔ `rollover()` 본문 안으로 옮기지 마라. 그 함수는 코어 조기 return·4분기·파생 사영을 가지고
 //    있어, 안쪽에 넣으면 어느 분기에서 심어야 하는지가 분기마다 갈린다. 여기는 **네 분기와 코어
 //    return 이 전부 끝난 뒤**라 판정 입력이 최종 상태 하나뿐이다.
-// ⛔ 코어는 제외한다 (③ §4.5 · DN-3 C-3). 월간 보유는 손절 예외(`stopLossExempt`)라 손절선 부재가 정상 상태다 —
-//    한 번 팔면 그 달 재조정 전까지 되살 수 없고 지수 추종이 깨진다. ⛔ 이 제외를 단기 매매 몫으로 넓히지 마라.
+// EU ② R2-3 — **잔여 월간 보유도 대상이다**(옛 코어 제외의 근거 — 그 달 재매수 불가·코어 예산 고립 — 는 기능 삭제로 소멸).
 // ⛔ 이미 `eodExit` 이 있으면 덮어쓰지 마라 — 사유가 바뀌면 사후 감사가 어긋난다.
 // ⚠️ `capitalBucket` 이 null·undefined 인 옛 포지션은 **대상이다**(② §6.2 새틀라이트 취급).
 // 멱등: 재실행 시 대상은 이미 `eodExit` 을 가져 제외된다. `holdingDays` 는 읽지도 쓰지도 않는다.
@@ -651,7 +633,7 @@ const rolled = positionsData.positions.map((p) => ({
 const reserved = []
 for (let i = 0; i < rolled.length; i++) {
   const p = rolled[i]
-  if (p.eodExit || isStopLossArmed(p) || stopLossExempt(p)) continue
+  if (p.eodExit || isStopLossArmed(p)) continue
   rolled[i] = { ...p, eodExit: { reason: 'UNARMED_STOPLOSS', scheduledAt: 'NEXT_OPEN' } }
   reserved.push(rolled[i])
 }
@@ -692,8 +674,8 @@ if (PREVIEW) {
 // 층 2가 손절선 설정을 건너뛴 포지션은 무감시로 남는다. 그대로 exit 0으로 끝내면
 // 원 결함("NaN 출력 후 ✅ 재배치 완료")과 같은 형태의 조용한 실패다 — 운영자도 자동화도
 // 성공으로 읽는다. eodExit이 예약된 포지션은 익일 시초가에 청산되므로 제외한다.
-// 후보 F 이후 여기 남는 것은 사실상 0건이다 — 새틀라이트는 위 예약 패스가 흡수하고, 월간 보유는 손절 예외다(DN-3 C-3).
-const unarmed = rolled.filter((p) => !p.eodExit && !stopLossExempt(p) && !isStopLossArmed(p))
+// 후보 F 이후 여기 남는 것은 사실상 0건이다 — 위 예약 패스가 흡수한다(잔여 월간 보유 포함 · EU ②).
+const unarmed = rolled.filter((p) => !p.eodExit && !isStopLossArmed(p))
 
 // 저장 (rolloverChanges 필드는 저장하지 않음 — 요약용)
 const cleaned = rolled.map(({ rolloverChanges, ...rest }) => rest)

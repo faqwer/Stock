@@ -91,7 +91,7 @@ export function loadPeerMaps(dir = cachePath('sector-master')) {
     if (!existsSync(f)) return null
     return new TextDecoder('euc-kr').decode(unzip(readFileSync(f))).split(/\r?\n/).filter((l) => l.trim())
   }
-  return (peerMemo = import('../core-monthly.mjs').then(async (cm) => {
+  return (peerMemo = import('../kis-master.mjs').then(async (cm) => {
     unzip = cm.unzipFirstEntry
     part2 = cm.MASTER_PART2_LEN
     const { krxSectorCode } = await import('../sectorCode.mjs')

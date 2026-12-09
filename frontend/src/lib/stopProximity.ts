@@ -21,7 +21,7 @@ export function isNearStopLoss(p: { stop_loss: number | null; last_price: number
 
 /**
  * 손절선이 **없어야 정상**인 보유인가 — 월간 보유(`capital_bucket === 'core'`)만 참이다(DN-3 C-3 · 운영규칙 2 의 월간 보유 예외).
- * 매매 판정 원천은 데몬 `engine/risk.mjs::stopLossExempt` 이고 여기는 표시용 거울이다. `capital_bucket` 을 모르면(v15 미만 원격·옛 행)
+ * ⚠️ EU ② 로 엔진의 손절 예외는 삭제됐다(잔여 코어도 무감시 경보·F 대상) — 이 표시 예외는 ③ 에서 지운다(잔여 코어 0 확인 뒤). `capital_bucket` 을 모르면(v15 미만 원격·옛 행)
  * 단기 매매로 본다 — "손절선 없음" 경고를 지우는 쪽으로 접지 않는다.
  */
 export function isStopLossExempt(p: { capital_bucket?: string | null }): boolean {

@@ -60,7 +60,7 @@ export const KEY_DAILY_LIMIT = 10_000
  *    = 632 + 재시도)이 하루 몫을 그대로 쓴다. 드물어도 넣는다 — 빼면 그날 재수집이 L1 원천을 굶겨 **주간 판정이 생략**된다(매매 영향).
  *    재수집 쪽 대가는 하루 최대 700건 덜 받는 것뿐이다(옛 고정 상한 8,000 보다 여전히 크다).
  *  - sectorMap 24: `gui/main/sectorDaily.ts` 시도 상한 12 × `sector-map.mjs` 시도당 2건(종목·지수).
- *  - coreMonthly 1: `core-monthly.mjs` 시총 1건(발동일만 · 장후 1회).
+ *  - coreMonthly 1: 옛 월간 보유 시총 1건(발동일만 · 장후 1회 · 운영 스크립트는 EU ② 에서 삭제 · 백테스트 재현은 `scripts/analysis/coreSim.mjs`).
  *  수동 분석 프로브(`scripts/analysis/krx-probe` 등)는 사람이 직접 돌리는 개발 도구라 예약하지 않는다.
  */
 export const KRX_OPS_RESERVE = { leaderL1: 700, sectorMap: 24, coreMonthly: 1 } as const

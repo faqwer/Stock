@@ -15,13 +15,13 @@
  *  1. **매매 경로가 아니다.** engine/·build-plan·daemon 어디서도 import 되지 않는다.
  *  2. **`test-gate` 에 등록하지 않는다.**
  *  3. **`state/` 를 건드리지 않는다.** 산출물은 `cache/sector-master/` 뿐이다.
- *     ⛔ `cache/master/`(core-monthly 소유)에 쓰지 않는다.
+ *     ⛔ `cache/master/`(kis-master 소유)에 쓰지 않는다.
  *  4. **KIS API 를 부르지 않는다** — 별 도메인 공개 다운로드라 limiter·데몬과 무관하다.
  *  5. 유지보수 의무 없음.
  * ──────────────────────────────────────────────────────────────────────────
  *
  * 오프셋 원천: KIS 공식 `stocks_info/kis_kospi_code_mst.py`(part2 228 · 줄바꿈 포함 → 실데이터 227 ·
- * `core-monthly.mjs::parseMasterFile` 실측) · `kis_kosdaq_code_mst.py`(222 → 221 로 **추정** — 확인 대상).
+ * `kis-master.mjs::parseMasterFile` 실측) · `kis_kosdaq_code_mst.py`(222 → 221 로 **추정** — 확인 대상).
  * part2 앞 칸 폭 [그룹 2 · 규모 1 · 대 4 · 중 4 · 소 4]. ⛔ 관측 전에는 이 판정을 코드에 쓰지 마라.
  */
 
@@ -30,7 +30,7 @@ import { join } from 'node:path'
 
 import { httpTimeoutMs, timeoutMessage } from '../../engine/httpTimeout.mjs'
 import { cachePath } from '../../engine/paths.mjs'
-import { unzipFirstEntry } from '../core-monthly.mjs'
+import { unzipFirstEntry } from '../kis-master.mjs'
 
 const BASE = 'https://new.real.download.dws.co.kr/common/master'
 const FILES = ['kospi_code', 'kosdaq_code', 'idxcode', 'theme_code']

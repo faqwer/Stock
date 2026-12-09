@@ -38,7 +38,7 @@
          → 텔레그램 알림                  ──push─→  프로젝트  ←──읽기 전용 조회
          → 미러가 상태를 push (실패해도 매매는 계속)
 15:30  장 종료
-15:40  장후 정산 + 익일 라인 재배치 + 코어 편성 + 상태 동기화 (GUI 자동 · 15:50~22:00 창)
+15:40  장후 정산 + 익일 라인 재배치 + 종목마스터 갱신 + 상태 동기화 (GUI 자동 · 15:50~22:00 창)
 ```
 
 > **미러(`engine/mirror/`)는 push 전용이다.** 원격 → 로컬 방향은 `scripts/sync-state.mjs`(판정 `engine/sync/`) 하나가 소유하고, 장전 1단계 첫 스텝과 장후 자동 패스 끝에서만 돈다(후보 `AU` · 2026-09-25 사용자 판정으로 "단방향 push" 를 뒤집었다).
@@ -167,7 +167,7 @@ Stock/
 │   ├── apply-plan.mjs            # 계획 JSON 스키마 검증 후 저장
 │   ├── rollover-lines.mjs        # 익일 손절·익절선 룰 기반 재배치 (§6.4)
 │   ├── settle-day.mjs            # 장후 정산 → 스냅샷
-│   ├── core-monthly.mjs          # 월간 코어 편성 (③ · 발동 조건 자체 판정)
+│   ├── kis-master.mjs            # 종목마스터 갱신 (EU ① · 발동 조건 자체 판정)
 │   ├── seed-strategies.mjs       # 로컬 전략·설정 시딩 (ensureLocalSeed)
 │   ├── fetch-candles.mjs · fetch-market-pulse.mjs · track-signals.mjs   # 정산 부속 수집·채점
 │   ├── market-open-probe.mjs     # 달력 휴장 평일 개장 확인 (AW-1 · §4.7)
@@ -257,7 +257,7 @@ Stock/
 | CORRECTION | 2 | 8% | -2.5% | +3% | +6% | 1.875% | -5% | 신중 |
 | DOWNTREND | 0 | 0% | -2% | +2% | — | — | — | **금지**(예외 1개 · 아래) |
 
-**`params.maxPositions` 는 판정 원천이 아니다 — 원천은 `settings.<regime>_max_positions` 다 (후보 BY · R3b).** `build-plan` 빈 슬롯·`allocateCandidates`·`apply-plan` 후보 수·데몬 `evaluateEntry` 네 곳이 모두 그 값을 쓰고, 손상값은 상수(5/3/2)가 아니라 0(그 몫 신규 0)으로 본다. **국면 최대 종목 수는 단기 매매(`capitalBucket` satellite·null) 보유만 센다** — 월간 보유(`capitalBucket: core`)는 별도 상한 `settings.core_max_positions`(DN-3 이후 의미 = **시총 상위 N** · 기본·상한 30 = `engine/coreIndex.mjs::CORE_INDEX_TOP_N` · 옛 기본 10 은 시딩이 1회 30 으로 이행)로 센다. 몫의 정의는 `engine/state.mjs::positionBucket` 하나다.
+**`params.maxPositions` 는 판정 원천이 아니다 — 원천은 `settings.<regime>_max_positions` 다 (후보 BY · R3b).** `build-plan` 빈 슬롯·`allocateCandidates`·`apply-plan` 후보 수·데몬 `evaluateEntry` 네 곳이 모두 그 값을 쓰고, 손상값은 상수(5/3/2)가 아니라 0(그 몫 신규 0)으로 본다. **국면 최대 종목 수는 전 보유를 센다**(후보 `EU` ② — 월간 보유 삭제로 몫이 하나가 됐다 · 잔여 코어 행도 센다). 몫의 정의는 `engine/state.mjs::positionBucket` 하나다(옛 행 판독용).
 
 **★ 종목당 비중에는 상한 20% 가 걸려 있다 (후보 AC · 2026-09-13).** GUI 전략 편집(`gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT`)이 저장을 거부하고, 손편집·LLM 경로는 `scripts/apply-plan.mjs` 가 후보 예산(`budgetKRW > 기준자산 × 20%`)으로 잡아 **계획 전체를 exit 1** 로 거부한다. 어느 층도 값을 고치지 않는다(clamp 금지). 20 인 이유는 `max_positions` 최댓값 5 × 20% = 100% 이고 출하값(8~15)보다 엄격히 커서 동작 변화가 0 이기 때문이다. 포트폴리오 축(`regimeSatelliteCapKRW`·`exposure_pct`)은 **종목당 상한이 아니다** — `max_positions = 1` + 비중 100% 는 그 축을 전부 통과한다.
 
@@ -314,20 +314,9 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
   },
   "capitalPlan": {
     "baseEquityKRW": 10000000,
-    "corePct": 40,
-    "satellitePct": 60,
-    "unsetFallback": false,
-    "coreCycleSkipped": false,
-    "coreBudgetKRW": 4000000,
-    "satelliteBudgetKRW": 6000000,
-    "coreExposureCapKRW": 4000000,
+    "regimeExposurePct": 60,
     "regimeSatelliteCapKRW": 6000000,
-    "coreReservedByHoldings": 0,
-    "coreNewEntryCapKRW": 4000000,
-    "regimeMultiplier": 1,
-    "regimeMaxPositions": 5,
-    "coreMaxPositions": 10,
-    "regimeExposurePct": 100
+    "regimeMaxPositions": 5
   },
   "warnings": []
 }
@@ -347,49 +336,36 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 
 #### `capitalPlan` — 자본 배분 스냅샷 (**필수**)
 
-소유자는 `apply-plan.mjs::validateCapitalPlan`이다(**예외 하나** — `forcedRebalance` 행은 `validateMonthlyTrigger`가 소유한다). **없거나 객체가 아니면 계획을 저장하지 않는다** — 근거 없는 예산으로 주문을 내지 않는다. 금액 비교의 허용오차는 **±1원**(`KRW_TOL` · 백분율 나눗셈의 `floor` 때문). `baseEquityKRW`가 양수가 아니면 **그 자리에서 검증을 멈춘다**(뒤의 산식이 전부 기준자산을 분모로 써서 파생 오류만 쏟아진다).
+소유자는 `apply-plan.mjs::validateCapitalPlan`이다. **없거나 객체가 아니면 계획을 저장하지 않는다** — 근거 없는 예산으로 주문을 내지 않는다. 금액 비교의 허용오차는 **±1원**(`KRW_TOL` · 백분율 나눗셈의 `floor` 때문). `baseEquityKRW`가 양수가 아니면 **그 자리에서 검증을 멈춘다**(뒤의 산식이 전부 기준자산을 분모로 써서 파생 오류만 쏟아진다).
+
+**필드는 정확히 넷이다** (후보 `EU` ② R3-2 · Q1 ⓐ · 2026-12-09 — 월간 보유 삭제로 몫이 하나가 됐다). 원천 산식은 `build-plan.mjs::computeCapitalPlan` 1벌 · 목록은 세 곳이 함께 갖는다(여기 · `apply-plan.mjs::CAPITAL_PLAN_FIELDS` · `.claude/agents/trade-strategist.md` · `G-EU10` 이 드리프트를 잰다). **목록 밖 필드는 거부한다** — 옛 코어 계약(`corePct`·`satellitePct`·`unsetFallback`·`coreBudgetKRW`·`forcedRebalance` 등)을 믿고 쓴 손 초안·LLM 초안을 저장하지 않는다.
 
 | 필드 | 필수 | 검증 |
 |---|---|---|
 | `baseEquityKRW` | 필수 | 유한 **양수**. 모든 산식의 분모 |
-| `corePct` · `satellitePct` | 필수 | 각 **0~100 정수** · 합 **≤ 100** |
-| `unsetFallback` | 필수 | boolean. 미설정 모드(§6.1)의 대체값 분기를 **값으로** 검증한다 |
-| `coreCycleSkipped` | 필수 | boolean. 월간 코어 사이클을 건너뛴 상태 |
-| `coreBudgetKRW` | 필수 | 0 이상 · `floor(base × corePct/100)` |
-| `satelliteBudgetKRW` | 필수 | 0 이상 · `floor(base × satellitePct/100)` · `core + satellite ≤ base` |
-| `coreExposureCapKRW` | 필수 | 0 이상 · `floor(coreBudgetKRW × regimeMultiplier)` |
-| `regimeSatelliteCapKRW` | 필수 | 0 이상 · `min(satelliteBudgetKRW, floor(base × regimeExposurePct/100))` · `satelliteBudgetKRW` 초과 금지 |
-| `coreReservedByHoldings` | 조건부 | `coreCycleSkipped=false`면 **0 이상 정수** · `true`면 **`null`**(값 확정 불가) |
-| `coreNewEntryCapKRW` | 필수 | 0 이상 · **정확히** `max(0, coreExposureCapKRW − coreReservedByHoldings)`(허용오차 없음) · 사이클 skip 이면 `0` |
-| `regimeMultiplier` | 필수 | 유한 **0~1** |
-| `regimeMaxPositions` | 필수 | **0~100 정수**. **단기 매매(`capitalBucket: satellite`) 후보 수**가 이 값을 넘으면 계획 거부(월간 보유는 세지 않는다 · 후보 BY) — **상한 100 을 반드시 건다**(`>= 0`만 보면 손편집된 `150`이 통과해 동시보유 상한이 사실상 해제된다) |
-| `coreMaxPositions` | 조건부 | 월간 보유 상한(`settings.core_max_positions`) 스냅샷. **있으면 1~`TOP_N`(30) 정수** · 월간 보유 후보 수가 이 값을 넘으면 계획 거부 · **없으면 월간 보유 후보가 1건 이상일 때만 거부**(룰 경로는 항상 싣는다 · 후보 BY) |
-| `regimeExposurePct` | 필수 | **0~100 정수** |
-| `forcedRebalance` | **선택** | **소유자는 `validateMonthlyTrigger`**(`apply-plan.mjs::validateMonthlyTrigger`) — 이 행만 `validateCapitalPlan` 밖이다. boolean(없으면 `false`). `true`면 `CORE_FORCED_REBALANCE` 경고가 **정확히 1건**, `true`가 아니면 **0건**(양방향 정합). `true` 면 팩터 스냅샷의 `forcedRebalance` 도 `true` 여야 한다(`Y-6` · 2026-10-20 · `G-Y6` — 손으로 쓴 초안이 플래그만 붙여 재시도 창을 우회하는 길을 닫는다) |
-
-두 분기는 값까지 검증한다. **`unsetFallback = true`**면 `corePct + satellitePct = 0` · `coreBudgetKRW = 0` · `satelliteBudgetKRW = baseEquityKRW` · `coreExposureCapKRW = 0` · `regimeSatelliteCapKRW = min(baseEquityKRW, floor(base × regimeExposurePct/100))`(**이 다섯은 허용오차 없이 정확히 일치**해야 한다 — 미설정 분기는 `KRW_TOL`을 쓰지 않는다). **`coreCycleSkipped = true`**면 `coreReservedByHoldings = null` · `coreNewEntryCapKRW = 0` · `CORE_CYCLE_SKIPPED` 경고 1건(`severity: block`) · **코어 후보 0건**이다.
+| `regimeExposurePct` | 필수 | **0~100 정수** · 국면 노출 상한 스냅샷(`settings.<regime>_exposure_pct`) |
+| `regimeSatelliteCapKRW` | 필수 | 0 이상 · `floor(base × regimeExposurePct/100)`(±`KRW_TOL`) · 후보 예산 합계의 상한 |
+| `regimeMaxPositions` | 필수 | **0~100 정수**. **후보 수**가 이 값을 넘으면 계획 거부 — **상한 100 을 반드시 건다**(`>= 0`만 보면 손편집된 `150`이 통과해 동시보유 상한이 사실상 해제된다) |
 
 #### `warnings` — 편성 중 관측된 이상 (**필수 배열 · 없으면 `[]`**)
 
 배열이 아니면 계획을 거부한다. 원소 shape은 `{ code, severity, message, at, tickers? }`.
 
-- **`code`는 화이트리스트다** — `CORE_CYCLE_SKIPPED` · `CORE_QUOTE_STALE` · `CORE_NEW_ENTRY_BLOCKED` · `SETTINGS_UNSET` · `CORE_MASTER_STALE` · `CORE_FACTOR_STALE` · `CORE_FORCED_REBALANCE`(옛 `CORE_REBALANCE_PENDING` 은 DN-3 가 편성 보류를 흡수하며 삭제). 목록의 소유자는 `apply-plan.mjs::VALID_WARNING_CODES`이고 **새 code 는 스펙 개정 대상이다**(임의 추가는 계획 전체를 거부시킨다).
+- **`code`는 화이트리스트다 — 지금은 비어 있다**(`EU` ② · 옛 코드 7종은 전부 월간 보유 편성용이었다). 목록의 소유자는 `apply-plan.mjs::VALID_WARNING_CODES`이고 **새 code 는 스펙 개정 대상이다**(임의 추가는 계획 전체를 거부시킨다 — 그래서 지금은 원소가 하나라도 있으면 거부된다).
 - `severity`: `block` · `warn` · `info`.
 - `message`: 비어 있지 않은 문자열.
 - `at`: **ISO 8601 UTC**(`2026-07-28T08:45:12Z` · `Z` 필수 · 파싱 가능해야 한다). 계획 안의 다른 시각 필드가 KST 오프셋인 것과 다르다.
-- `tickers`: `CORE_CYCLE_SKIPPED`·`CORE_QUOTE_STALE`에서 **조건부 필수**(비어 있지 않은 배열). 어느 종목 때문인지 모르면 사후 감사가 불가능하다. 다른 code 도 넣었으면 같은 규칙을 받는다.
+- `tickers`: 넣었으면 비어 있지 않은 배열이어야 한다.
 
-`severity: 'block'`이라고 해서 `apply-plan`이 계획을 막지는 않는다 — 경고는 **사용자 알림 축**이고, 안전 축은 `build-plan`이 이미 후보를 0건으로 끝내는 것으로 닫는다. 여기서 거부하면 그날의 새틀라이트 편성까지 함께 잃는다.
-
-`block` 의 소비자(후보 Y-7 · code 가 아니라 severity 로 고른다): 2단계 완료 텔레그램(`premarket.mjs::stage2DoneLines` · 같은 1건에 싣는다 — 발송 +0) · GUI 배너(`premarket:status.todayPlanBlocks`).
+`severity: 'block'`이라고 해서 `apply-plan`이 계획을 막지는 않는다 — 경고는 **사용자 알림 축**이다. `block` 의 소비자(후보 Y-7 · code 가 아니라 severity 로 고른다): 2단계 완료 텔레그램(`premarket.mjs::stage2DoneLines`) · GUI 배너(`premarket:status.todayPlanBlocks`).
 
 #### `candidates[].capitalBucket` — 예산 몫 (**필수**)
 
-`core` 또는 `satellite`. **누락을 통과시키지 않는다.** 빈 `takeProfit`은 **`core` 와 주도주 L1 단기 몫 후보(`apply-plan` 판정 파일 대조 통과분)만 허용**한다(코어는 월간 재편성이, L1 은 주간 교체 매도가 청산을 대신한다 · DN-8 Q9 ⓐ · `riskReward` 면제도 같은 술어 `noTakeProfitAllowed`). 같은 티커가 두 몫에 걸치면 노출이 이중 계상되므로 계획을 거부한다. 몫별 예산 합계는 `coreNewEntryCapKRW`·`regimeSatelliteCapKRW`, 그리고 그 합과 `baseEquityKRW`를 넘지 못한다.
+**`satellite` 하나뿐이다**(`EU` ② · `core` 후보·`coreRebalance`·`coreScoring` 이 실린 계획은 `validateCoreRemoved` 가 **전체** 거부한다 — 구 빌드·손 초안 방어). **누락을 통과시키지 않는다.** 빈 `takeProfit`은 **주도주 L1·EI 후보(`apply-plan` 판정 파일·신호 파일 대조 통과분)만 허용**한다(주간 교체 매도·15:00 매도가 청산을 대신한다 · DN-8 Q9 ⓐ · `riskReward` 면제도 같은 술어 `noTakeProfitAllowed`). 예산 합계는 `regimeSatelliteCapKRW`·`baseEquityKRW`를 넘지 못하고, 종목당 예산은 기준자산의 20%(`AC`)를 넘지 못한다.
 
 #### `candidates[].strategyKey` — 전략 FK (**필수**)
 
-비어 있지 않은 문자열이고 `state/strategies.json`의 키를 가리켜야 한다. **누락·미존재·`active === false`·그 국면 미허용은 계획 전체를 exit 1로 거부한다** — 코어 하나가 틀리면 그날의 새틀라이트까지 함께 사라진다.
+비어 있지 않은 문자열이고 `state/strategies.json`의 키를 가리켜야 한다. **누락·미존재·`active === false`·그 국면 미허용은 계획 전체를 exit 1로 거부한다** — 후보 하나가 틀리면 그날 계획 전체가 사라진다.
 
 #### `candidates[].indicators` — 선발 지표 스냅샷 (선택 · **미검증**)
 
@@ -442,14 +418,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 
 > **`strategy_key` (후보 `CL` · snake_case — 계획 후보의 `strategyKey` 와 다른 필드다).** 진입 시 데몬이 계획 후보의 `strategyKey` 를 심는다 — **진입 당시 확정 · 이후 불변.** 전략 정원(`strategies.<key>.max_positions` = 그 전략 단기 매매 **동시 보유** 상한)의 보유 계수 원천이고, 계수·정원 판독은 `engine/state.mjs::strategyHeldCount`·`strategyCapacity` 하나씩이다(`build-plan` 배정 · 데몬 `evaluateEntry` · 1단계 정렬). 월간 보유는 세지 않는다. 귀속 불명(문자열 아님 · 전략 맵에 없는 키)은 **모든 전략에 +1** 로 센다. 정원은 매수 게이트일 뿐 — 초과 보유를 팔지 않는다.
 
-> **`coreGen` (후보 CA · 월간 보유만).** 진입 시 데몬이 계획 `coreScoring` 의 `(monthKey, asOfDate)` 를 `{ "monthKey": "2026-11", "asOfDate": "2026-10-30" }` 로 심는다(새틀라이트·형식 위반은 `null`). **진입 당시 확정 · 이후 불변** — 감사·표시용(탈락 판정은 DN-3 재조정이 흡수했다).
-
-> **월간 보유 = 지수형 (DN-3 C-1·C-2 · [스펙](WORK-2026-11-05-dn3-index-core-spec.md)).**
-> - **스냅샷 v2**(`cache/factors/latest.json` · `coreScoring.factorSetVersion: 2` · `method: 'MCAP30_CAPW20'` · `mcapAsOfDate`): 장후 `core-monthly` 가 KRX `sto/stk_bydd_trd` 1건(실행일 직전 거래일 · `MKTCAP`)에서 이름·최저가 필터(`engine/universe.mjs`) 뒤 시총 상위 30 을 `scored[]`(`rank`·`mktcap`·`weight` + 호환 별칭 `factorRank`·`factorScore`)로 싣는다. 키 미설정·HTTP·타임아웃·0행·부분 응답(행 < 700)은 스냅샷 미생성 + 텔레그램. v1 스냅샷은 재조정하지 않는다(코어 0건 + 경고).
-> - **목표**: 상위 N(`core_max_positions`) · `cappedWeights`(시총 비례 · 코어 대비 종목당 20% · 초과분 반복 재배분 · N<5 면 전원 20%) · 목표 수량 = floor(코어 노출 상한 × 비중 ÷ 당일 시가).
-> - **계획 `coreRebalance`**: `items[]` = `{ ticker, name, weight, rank, refPrice(당일 시가), baseQty(계획 당시 보유), targetQty, buyBlocked? }` · `heldUnpriced[]` = 목록 밖 월간 보유의 관측 노출 `{ ticker, qty, valueKRW|null }`. 매수는 `candidates[]` 의 코어 후보(`rebalance: { baseQty, targetQty }` · `budgetKRW` = 매수 수량 × 시가). apply-plan 이 비중을 같은 함수로 다시 내 비트 대조하고 각 ≤ 0.20 · 합 ≤ 1 · 목표 금액 ≤ 기준자산 20% · 재조정 후 노출 ≤ 상한을 잰다(거부만).
-> - **데몬 집행**: 재조정 매도 = `REASON.CORE_REBALANCE`(시장가 · 보유 − 목표 · 손절·익절 시그널이 없을 때만 · 정규장 · 기존 매도 경로) → 매도가 전부 체결된 뒤에만(`coreSellsOutstanding`) 재조정 매수(`PLAN_ENTRY_1` · 지금 보유 == 계획 당시 보유일 때만 = 멱등). 추가 매수는 기존 포지션에 `qty += 주문` + pendingOrder(평단은 체결 때 가중평균 · 손절선 그대로) · 미확정 미접수면 `REVERTED`(수량만 주문 전으로). 재조정 매도가 미확정 상한으로 RELEASED 되면 그날 그 티커 재조정 매도 생략. 15:15 이후 재조정 매수 0건이면 텔레그램 1회.
-> - **손절·국면 축소 없음 (DN-3 C-3 · 운영규칙 2 의 월간 보유 예외 · 2026-11-05 사용자 승인).** 코어 후보·포지션은 `stopLoss: null` 이 정상 상태다 — 판정 원천 `engine/risk.mjs::stopLossExempt`(= `positionBucket === 'core'`)를 데몬 손절 판정(`evaluateHolding`)·무감시 경보·재배치(맨 앞 분기 · 옛 −8% 선 제거 · F 예약·`unarmed` 제외)가 본다 · `apply-plan` 은 코어 후보에 `null` 만 받는다 · 일일 손실 한도 청산은 코어도 그대로 · 국면 축소(Y-2)는 제거(배포 전 옛 예약 잔여만 발동).
+> **`capitalBucket: 'core'` 잔여 행 (후보 `EU` ② · 월간 보유 삭제).** 새로 만들어지지 않는다. 남은 행(옛 `coreGen` 필드 포함)은 판독만 하고 **단기 매매와 같은 규칙**을 받는다 — 손절 예외 없음 · 손절선을 지어내지 않음 · 재배치가 라인 부여 없이 통과시키고 무감시 청산 예약(`F` · `UNARMED_STOPLOSS` 익일 시가)이 회수한다 · 데몬 무감시 경보 · 부팅 시 `noticeResidualCore` 텔레그램 1건. 옛 지수형 설계(DN-3)는 [스펙](WORK-2026-11-05-dn3-index-core-spec.md)·`git log` 가 소유한다.
 
 > **`eiBasis`·`eiExitCheck` (후보 EI · 하락장 신고가 뒤 재눌림 `downtrend-second-pullback` 포지션만 · [스펙](WORK-2026-11-18-ei-downtrend-second-pullback-paper-spec.md) §12.5·§12.6).**
 > - `eiBasis: { basisDate: "YYYY-MM-DD", closes19: [원 단위 종가 19개] } | null` — 15:00 20일선 판정의 기준(SMA20 = (Σ closes19 + 현재가) ÷ 20). 진입 시 데몬이 계획 후보 `ei.signalDate`·`ei.closes19`(apply-plan 이 신호 파일과 대조한 값)로 심고, 이후 바꾸는 곳은 **장후 재배치 EI 분기 하나**(오늘 종가를 넣고 가장 오래된 1개를 빼는 롤포워드 · `basisDate` = 오늘). 기준일 ≠ 직전 거래일·형식 위반·전일 종가 괴리 > 30% = 기준 없음(`null` · 15:00 은 보유 상한만 본다 · 손절은 그대로).
@@ -482,7 +451,7 @@ DOWNTREND에서는 신규 진입을 하지 않고 보유분 청산만 한다 —
 
 - **판독 불가 줄(후보 BN).** 쓰기는 줄 단위 원자성이 없어 크래시 뒤 잘린 꼬리가 남을 수 있다. **데몬**(기동 · 기준 자산 지연 확정)은 `state.mjs::readJSONLTolerant` 로 읽어 **깨진 줄에서 멈추지 않는다** — 그 줄이 오늘 것일 수 있으면(파일 mtime 과 파일상 뒤 행의 KST 날짜로 과거를 증명하지 못하면) **그날 신규 진입만 동결**(M4)하고, 과거로 증명되면 경고만(M5) 보낸다. 과거 판정은 `state/trades-damage.json`(줄 번호 + sha256)으로 같은 날 재기동이 승계한다. 기동 시 마지막 바이트가 `\n` 이 아니면 `\n` 1바이트만 덧붙인다(다음 레코드가 잘린 줄에 붙어 함께 유실되는 것을 막는다) — **그 밖에 파일은 고치지 않는다**(원문 보존 · 사람이 고친다). `readJSONL`(settle-day 등)은 **여전히 던진다** — 조용히 건너뛰면 정산이 표시 없이 과소 집계된다.
 
-`reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `DAILY_LOSS_LIQUIDATE` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `CORE_REBALANCE` · `AFTERNOON_EXIT`(후보 EI — 하락장 신고가 뒤 재눌림 전략 **전용** 15:00 판정 시장가 매도 · 하위 사유는 알림 라벨 `afternoonExitLabel` 만 · ⛔ 다른 전략이 쓰게 하지 마라). `reason` 은 **발동한 메커니즘**의 축이다 — 손익 결과는 `realizedPnl` 이 소유한다. 손절선이 평단 위로 올라간 뒤 발동한 이익 청산도 `STOP_LOSS` 로 기록된다(후보 AB 판정).
+`reason` 값: `PLAN_ENTRY_1|2` · `STOP_LOSS` · `TAKE_PROFIT_1|2` · `TRAILING_STOP` · `DAILY_LOSS_LIQUIDATE` · `EOD_LIQUIDATE` · `REGIME_EXIT` · `CORE_REBALANCE`(옛 행 전용 — `EU` ② 로 `REASON` 상수에서 빠졌고 새로 쓰이지 않는다 · 라벨은 `REASON_KO` 에 남는다) · `AFTERNOON_EXIT`(후보 EI — 하락장 신고가 뒤 재눌림 전략 **전용** 15:00 판정 시장가 매도 · 하위 사유는 알림 라벨 `afternoonExitLabel` 만 · ⛔ 다른 전략이 쓰게 하지 마라). `reason` 은 **발동한 메커니즘**의 축이다 — 손익 결과는 `realizedPnl` 이 소유한다. 손절선이 평단 위로 올라간 뒤 발동한 이익 청산도 `STOP_LOSS` 로 기록된다(후보 AB 판정).
 
 ### 4.5 `daemon-status.json` — 데몬 하트비트 (GUI 관측 전용)
 
@@ -614,7 +583,7 @@ GUI·웹 "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 
   - 그래도 **`POLL_HOLDING_SEC=10`은 보유 4종목까지만 지켜진다**(4 × 1.25초 + 10 ≈ 15초). 보유가 더 늘면 `POLL_WATCH_SEC`를 키우거나 limiter에 우선순위 큐를 도입해야 한다(우선순위 큐는 미구현).
 - **버킷 용량은 1이다(버스트 금지).** 용량을 `perSec`으로 두면 같은 1초 창에 최대 `2×perSec`건이 몰려 `EGW00201`을 맞는다.
 - **프로세스 간 공유 — KIS 한도 임대 (후보 BG-1).** limiter 는 프로세스 모듈 상태라 두 프로세스의 버킷은 서로를 모른다 — 합계가 0.8건/초여도 **두 프로세스 호출 간 간격**은 아무도 보장하지 않는다. 그래서 몫이 아니라 **시간 칸**으로 나눈다.
-  - 역할 셋: `exclusive`(기본 · 위 버킷 그대로) · `owner`(데몬 · `acquireLock()` 직후 `setLimiterRole('owner')`) · `guest`(장전 브리핑 자식 · `premarket.mjs` 가 env `KIS_LIMITER_ROLE=guest` 를 심어 상속). 그 밖의 스크립트(`fetch-candles`·`core-monthly`·`settle-day` 등)는 `exclusive` 이고 각자의 데몬 가드가 그대로다.
+  - 역할 셋: `exclusive`(기본 · 위 버킷 그대로) · `owner`(데몬 · `acquireLock()` 직후 `setLimiterRole('owner')`) · `guest`(장전 브리핑 자식 · `premarket.mjs` 가 env `KIS_LIMITER_ROLE=guest` 를 심어 상속). 그 밖의 스크립트(`fetch-candles`·`kis-master`·`settle-day` 등)는 `exclusive` 이고 각자의 데몬 가드가 그대로다.
   - 칸 `SLOT_MS = CALL_GAP_MS`(1,250ms) · `k % 3 === 0` 칸은 guest, 나머지는 owner(데몬 2/3). **공유 모드**(owner: 유효 임대 있음 · guest: 데몬 생존)에서만 자기 칸 시작에 호출하고, 칸 시작 + `SLOT_MS/10`(125ms)을 넘겨 깨면 그 칸을 버린다 → 두 프로세스의 임의 두 호출 간격 ≥ 1,125ms. **비공유 모드는 위 버킷 경로 그대로다.** ⛔ 몫을 env·설정으로 받는 정적 분할 금지.
   - 임대 파일 `state/kis-lease.json` `{ pid, renewedAt, every }` — 쓰기 주체는 guest 하나(첫 `acquire()` 에서 데몬 유무와 무관하게 씀 · **갱신은 진행 기반** — `acquire()` 안에서 5초 경과 시에만, 타이머 없음(BG-2 규칙 41 · KIS 호출이 멈추면 30초 뒤 자연 만료) · exit 훅이 자기 pid 일 때만 삭제). 새 역할의 첫 호출은 정착 2칸 뒤다(상대가 나를 보기 전 칸을 쓰지 않는다).
   - **복귀(데몬이 전체 한도로 돌아오는 조건)**: 파일 없음(정상 종료) · pid 사망(강제 종료 — **다음 `acquire()` 즉시**) · `renewedAt` 30초 초과(hang·pid 재사용) · 파싱 실패는 mtime 30초 이내 **그리고 판독 실패 연속 30초 이내**만 양보(BG-2 규칙 43 — stat 까지 실패하면 mtime 이 매번 "지금" 이라 상한이 둘 필요하다). 데몬 쪽 판독은 어떤 실패도 던지지 않는다. guest 쪽은 첫 임대 쓰기 실패·안전 창(`LEASE_SAFE_MS` = TTL − 정착 2칸 = 27.5초) 밖 갱신 실패, 또는 다른 살아 있는 guest 의 신선한 임대가 있으면 **던진다**(브리핑만 실패 · 데몬 무영향). 안전 창 안의 갱신 실패는 직전 임대가 owner 에게 아직 유효하므로 진행한다(BG-2 규칙 42 · 다음 `acquire()` 가 다시 쓴다 · 창 판정은 공유 칸의 **시작 시각** 기준 — 밖이면 호출 0 · 재기록 전 판독 실패는 남의 임대로 단정하지 않고 쓰기 실패로 본다). `engine/kis/` 의 모든 호출은 토큰을 칸을 받기 **전에** 확보한다(`getToken` → `acquire()` → 동기 조립 → `fetch` · 규칙 40 — 만료 토큰 POST 가 칸 안에서 나가면 실제 요청이 상대 칸으로 밀린다).
@@ -637,7 +606,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 3. **2차 익절** — 현재가 ≥ `takeProfit[1].price` → 잔량 매도 · `filled` 는 전송 수락(또는 미확정 등록) 뒤 기록 · 실패는 단계당 3회(60초 간격 · 후보 `DQ`)
 4. **1차 익절** — 현재가 ≥ `takeProfit[0].price` → 지정 비율 매도 + 트레일링 활성화(신호 시점) · `filled` 는 전송 수락(또는 미확정 등록) 뒤 기록 · 실패는 단계당 3회(60초 간격 · 손절 억제 스트릭 밖 · 후보 `DQ`)
    - **익절 실패의 갈래 (`DQ` Q4-보완).** 재시도(위 3회)는 **미전송**과 **KIS 확정 거부**(throw 에 `msgCd` 가 실림)뿐이다. 그 밖의 throw(수락 뒤 `trades.jsonl` append 실패 · 응답 본문 수신 중단 · 5xx 비JSON)는 **접수 불명** — KIS 가 이미 받았을 수 있어 단계를 소비하고(재전송 0 · 카운터·스트릭 불변) 텔레그램 1건으로 체결 내역 확인을 요청한다. 판정은 `daemon.mjs::recordSellFailure` 1곳.
-5. **일일 손실 한도** — 당일 실현+미실현 손실이 한도 초과 → 전량 청산 + 당일 신규 진입 중단. 한도의 원천은 둘이며 **더 엄격한(0에 가까운) 쪽을 쓴다**(아래). 판정은 보유 패스마다 **2곳** — 종목 루프 **앞**(안전망 · 직전 저장값)과 **뒤**(1~4 가 방금 받은 시세 · 이 판정이 새로 트립시켰을 때만 같은 패스에서 청산 · 후보 `BZ`)
+5. **일일 손실 한도** — 당일 실현+미실현 손실이 한도 초과 → 전량 청산 + 당일 신규 진입 중단. 한도의 원천은 둘이며 **더 엄격한(0에 가까운) 쪽을 쓴다**(아래). 판정 원천은 `risk.mjs::dailyLossVerdict` 1벌·래치 1개다(후보 `EU` ② R2-4 — 옛 `EF` 2단(단기 몫/계좌)을 접었다 · 트립 = 단기 한도 **또는** 계좌 한도 · 코어가 없으면 옛 2단과 비트 동일). 판정은 보유 패스마다 **2곳** — 종목 루프 **앞**(안전망 · 직전 저장값)과 **뒤**(1~4 가 방금 받은 시세 · 이 판정이 새로 트립시켰을 때만 같은 패스에서 청산 · 후보 `BZ`)
 6. **신규 진입** — 계획의 `entry` 조건 충족 && `allowNewEntry` && 포지션 수 여유
 
 손절이 항상 익절보다 먼저 검사된다. 갭으로 손절선과 익절선이 동시에 걸리는 상황에서 **손실 회피를 우선**한다.
@@ -650,7 +619,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 - 데몬은 감시 불가 포지션을 발견하면 **로그 + 텔레그램으로 경보**한다. 종목당 1회(틱마다 쏘면 알림이 마비된다).
 - **데몬은 장중에 자동 청산하지 않는다.** 손절선을 모르는 상태의 임의 청산은 새 리스크다 — 사용자가 판단한다(§2.3).
 - **다만 무한정 방치되지도 않는다 (후보 F).** 무감시 지속 시간의 상한은 **장후 재배치**가 건다 — `rollover-lines`가 무감시 포지션에 `eodExit: { reason: 'UNARMED_STOPLOSS' }`를 심어 **익일 시초가 청산을 예약**한다(§6.4). 상한은 최대 1거래일이다. 새 매도 경로가 아니라 기존 `eodExit: NEXT_OPEN` 메커니즘을 그대로 쓴다.
-  - **코어(`capitalBucket: 'core'`)는 제외한다.** 팔면 월간 트랙의 재매수 게이트 때문에 그 달 안에 되살 수 없고 코어 예산은 새틀라이트가 쓰지 못한다 — 오판정 1건의 대가가 한 달치 코어 트랙이다. 무감시 코어는 진입 경로(`core-monthly`)의 회귀 신호이므로 매도가 아니라 그쪽을 고친다. 경보(`exit 2` · 데몬 알림)는 계속 난다.
+  - **잔여 코어(`capitalBucket: 'core'`)도 대상이다** (후보 `EU` ② R2-3 · 옛 코어 제외는 월간 보유 삭제로 사라졌다). 재배치가 손절선을 지어내지 않고 통과시키므로 이 예약이 잔여 코어를 회수한다.
   - **사유가 소멸하면 팔지 않는다.** 사용자가 저녁에 손절선을 확정하면 `risk.evaluateEodExit`이 집행 직전에 `isStopLossArmed`로 재검사해 시그널을 내지 않는다. 필드는 지우지 않으므로 손절선을 다시 비우면 예약이 그대로 발동한다. 이 재검사는 **`UNARMED_STOPLOSS` 전용**이다 — 다른 사유(`STOP_BELOW_CLOSE`·`STALE_POSITION`·`MAX_HOLDING_DAYS`)로 번지면 보유 상한 청산이 죽는다.
 - 쓰기 측도 막는다: `rollover-lines`는 필요한 `params` 키가 없으면 실행을 거부하고(`exit 1`), 계산 결과가 유한한 양수가 아니면 **기존 값을 유지**한다. 잘못된 손절선보다 변경 없음이 안전하다.
 
@@ -661,7 +630,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 이월분 K = Σ_장 시작 보유 (전일 기준가 − 평단) × 수량        ← 그날 고정 상수 (후보 DT)
 ```
 
-실현·미실현은 **평단 기준(매수 이후 누적)** 이라 그대로 두면 "당일" 이 아니다 — 월간 보유의 누적 평가손이 장 시작 첫 판정에서 한도를 트립시켜 코어까지 전량 시장가로 판다. 평균단가법에서 *실현(평단) + 미실현(평단) − K* 가 정확히 전일 기준가 대비 당일 손익이므로 이월분 1항만 뺀다(후보 `DT` · 2026-11-11 사용자 승인 · 대가 = 옛 산식이 우연히 만들던 코어 누적 낙폭 청산 소멸).
+실현·미실현은 **평단 기준(매수 이후 누적)** 이라 그대로 두면 "당일" 이 아니다 — 장기 보유의 누적 평가손이 장 시작 첫 판정에서 한도를 트립시켜 전량 시장가로 판다(옛 월간 보유가 실제 사례). 평균단가법에서 *실현(평단) + 미실현(평단) − K* 가 정확히 전일 기준가 대비 당일 손익이므로 이월분 1항만 뺀다(후보 `DT` · 2026-11-11 사용자 승인 · 대가 = 옛 산식이 우연히 만들던 코어 누적 낙폭 청산 소멸).
 
 - **장부(`openingBook`)** — 기준 자산 확정(기동·지연 확정 공통) 시점의 보유를 같은 `daily-risk.json` 쓰기 1회에 싣는다. 그 시점에 오늘 주문 행이 있거나 판정 불가(판독 실패·의심 줄)면 `openingBook: null`(그날 현행 산식 · plan 현금 경로 포함 · 분모 확정은 그대로). 오늘 진입분 제외 · 매수 pending 수량 제외(미실현과 같은 식). 기준가는 파일 `lastPrice` 를 **잠정**(`basisSource: 'file'`)으로 쓰되 그 `lastPriceAt` 의 KST 날짜가 **직전 거래일**일 때만이다(그 밖·부재·판독 불가 = `basis: null`) — 보유 패스가 그날 처음 받은 정상 시세의 `previousClose`(= `stck_sdpr` 기준가)로 **티커당 1회** 승격한다(`'kis'` · KIS 호출 +0). 승격 쓰기는 `openingBook` 만 바꾼다(분모 불변).
 - **지연 확정일**(기동 현금 조회 실패 → `lateBaseEquityPass`) — 확정 전 보유 패스가 `lastPriceAt` 을 오늘로 덮어 잠정 기준가가 전부 미지가 된다. 그래서 대기 중(`lateBase`) 보유 패스가 받은 기준가를 메모리(`lateSeenBasis`)에 기억했다가 확정 쓰기에 `'kis'` 로 함께 싣는다(`risk.mjs::applySeenBasis` · KIS +0 · DT §Q-보완-D). 확정 전에 시세를 못 받은 종목만 미지로 남는다.
@@ -762,9 +731,9 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 | 손실 0~-2% | 기존 손절선 유지 | 국면 익절%로 재계산 |
 | 손실 -2% 이하 | 기존 손절선 유지 | **1차 익절을 낮춰 탈출 우선** |
 | 보유 5일 초과 & 수익 <+2% | 익일 시초가 청산 예약 | — |
-| 손절선 무효(코어 제외) | 익일 시초가 청산 예약 (`UNARMED_STOPLOSS` · 후보 F) | — |
+| 손절선 무효(잔여 코어 포함 · `EU` ②) | 익일 시초가 청산 예약 (`UNARMED_STOPLOSS` · 후보 F) | — |
 | 주도주 L1(`isLeaderL1Position`) | **종가 ≤ 손절 다음 · 보유일 룰 앞** — 상위 5 밖이면 익일 시초가 교체 예약(`L1_ROTATION_OUT`) · 아니면 무변경(손절 고정 · 상향·보유일 룰·STALE 없음 · DN-8 Q5·Q8) | 없음(Q9 ⓐ) |
-| 월간 보유(`stopLossExempt`) | **맨 앞에서** 라인 재배치 없이 돌려보낸다 — 손절선 없음이 정상(옛 −8% 선은 지운다 · `STOP_BELOW_CLOSE`·보유일 룰·F 예약·`unarmed` 경보 대상 아님) · 국면 축소(옛 후보 Y-2 `CORE_REGIME_SHRINK`)는 DN-3 C-3 에서 제거(배포 전 옛 예약 잔여는 발동) | — |
+| 잔여 코어(`positionBucket === 'core'` · `EU` ② R2-3) | `STOP_BELOW_CLOSE`·STALE·보유 상한 **뒤**, 라인 부여 갈래 **앞**에서 무변경 통과 — 손절선을 지어내지 않는다 → 손절선이 없으면 F 예약(`UNARMED_STOPLOSS`)이 회수한다 · 옛 국면 축소·탈락 예약 잔여는 라벨 유지로 발동 | — |
 
 핵심 불변식 두 가지:
 
@@ -782,7 +751,7 @@ KIS는 앱키만으로 주문이 되지 않는다. **한국투자증권 홈페�
 - `positions.json`의 `rolledOverAt`이 오늘(KST)이면 **거부한다.** 계산만 보려면 `--preview`, 의도적 재실행이면 `--force`.
 - ⛔ **장후 자동 패스(후보 Y-5)는 `--force` 를 절대 쓰지 않는다.** 강제 재실행의 소유자는 **사람**(GUI 재배치 버튼)이고, 자동 경로가 `exit 1`(오늘 이미 완료)을 "재시도"로 접는 순간 `holdingDays`가 +1 된다. 자동 패스는 그 종료 코드를 **`already`(실패 아님)** 로 분류하고 넘어간다.
 - 이 가드는 단계 2.5 S5가 재배치를 **GUI 원클릭**으로 만들면서 필요해졌다. CLI만 있던 시절에는 명령을 두 번 타이핑해야 해서 자연히 드물었다.
-- **종료 코드는 셋이다:** `0` 정상 · `1` 실패(저장 안 됨) · **`2` 저장됨 + 사람이 볼 것(㈎ 무감시 단기 매매 포지션에 익일 청산을 예약했다 ㈏ 손절선 없는 단기 매매 포지션이 남았다).** 월간 보유의 손절선 부재는 `0` 이다(정상 상태 · DN-3 C-3 · 월간 보유 매도는 재조정이 판다). 2를 1과 뭉치면 호출부가 "실패"로 접고, 사용자가 다시 눌러 `holdingDays`를 또 올린다.
+- **종료 코드는 셋이다:** `0` 정상 · `1` 실패(저장 안 됨) · **`2` 저장됨 + 사람이 볼 것(㈎ 무감시 포지션(잔여 코어 포함 · `EU` ②)에 익일 청산을 예약했다 ㈏ 손절선 없는 포지션이 남았다).** 2를 1과 뭉치면 호출부가 "실패"로 접고, 사용자가 다시 눌러 `holdingDays`를 또 올린다.
 - **데몬 가동 중에는 돌리지 않는다.** 데몬이 틱마다 `positions.json`을 read-modify-write 하므로 재배치가 통째로 유실된다. GUI 버튼은 양방향으로 막지만 **CLI는 무방비다**(백로그 후보 E-1).
 
 ---
@@ -927,7 +896,7 @@ pg_cron(1분) → check_daemon_alive()                     [0008 소유]
 | `TICK_BUDGET_MS` | (선택) 관심 루프 1 tick 예산 (기본 120초 · 30~600초 clamp). 보유 감시·체결 조회·일일손실 청산은 예산 대상이 아니다 |
 | `PREMARKET_LLM_PROVIDER` | (선택) 후보 `M` 장전 LLM 섀도 점검. 비움·`off` = 꺼짐(기본) · 구현 값은 `claude-cli` 하나(그 밖 = `CONFIG_INVALID` · 호출 0). **두 PC 중 한 대만 켠다.** 호출은 `claude auth status` 가 Pro/Max 구독을 양성으로 보일 때만이고 API 종량 과금 경로는 봉인한다(§4.9 · 스펙 R8) |
 | `DART_API_KEY` / `DART_TIMEOUT_MS` | (선택) 후보 `K` — 2단계 `build-plan` 이 최근 7일 공시 보고서명(P1~P14)이 걸린 종목을 신규 진입 후보에서 뺀다. 비움 = 꺼짐(실패 아님 · exit code 불변). **키가 쿼리스트링에 실려 요청 URL 이 비밀이다** — URL·키를 로그·예외·알림에 싣지 않는다. 조회 실패는 배제 없이 진행(fail-open) + 알림 1줄. 1단계·`apply-plan`·`engine/` 무접촉 |
-| `KRX_API_KEY` / `KRX_TIMEOUT_MS` | **(필수 — 월간 보유 시가총액 · 섹터 지도 · DN-3)** 장후 `core-monthly` 의 시총 상위 30 선발(재조정 월 1회 · 미설정 = 그 달 코어 편성 실패 + 텔레그램 · 기동 게이트 아님)과 후보 `DK` 섹터 지도(전 거래일 · 표시 전용)의 KRX Open API 인증키(각자 발급 · 양도·공유 금지 · 1년 유효 · 키당 10,000회/일 · 서비스별 이용 승인 필요). **헤더 `AUTH_KEY` 로만** 보낸다 — URL·키·응답 본문을 로그·파일에 싣지 않는다. 비움 = 섹터 지도 없음(`NO_KEY`) + 월간 보유 편성 실패(`CORE_FACTOR_STALE` block) · 401·403 = `KEY_REJECTED`. 공용 판독은 `engine/krx.mjs` 1벌 |
+| `KRX_API_KEY` / `KRX_TIMEOUT_MS` | **(주도주 L1 · 섹터 지도)** 장후 `leader-l1` 판정(DN-8 · 미설정 = 그날 L1 판정 없음 · 기동 게이트 아님)과 후보 `DK` 섹터 지도(전 거래일 · 표시 전용)의 KRX Open API 인증키(각자 발급 · 양도·공유 금지 · 1년 유효 · 키당 10,000회/일 · 서비스별 이용 승인 필요). **헤더 `AUTH_KEY` 로만** 보낸다 — URL·키·응답 본문을 로그·파일에 싣지 않는다. 비움 = 섹터 지도 없음(`NO_KEY`) + L1 판정 없음 · 401·403 = `KEY_REJECTED`. 공용 판독은 `engine/krx.mjs` 1벌 |
 | `KIS_APP_KEY_EXPIRES` | (선택) 후보 `DL` — KIS 앱키 만료일 `YYYY-MM-DD`(사용자가 개발자센터 화면 날짜를 적는다 · 접근 토큰 24시간 만료와 무관). GUI 배너 + 텔레그램(D-30·D-7·D-1·당일 각 1회 · 래치 `state/key-expiry-alerts.json`). **표시·알림 전용** — START·장전·데몬·`engine/`·`scripts/` 판독 0. 비움 = 경고 없음 · 설정에서 키를 바꿔 저장하며 만료일을 안 적으면 비워진다 |
 | `KRX_API_KEY_EXPIRES` | (선택) 후보 `DL` — KRX 인증키 만료일(발급일+1년 · 연장 시 갱신). 위와 같은 규칙 |
 | `STOCK_MARKET_OPEN_OVERRIDE` | (`.env` 설정 대상 아님) GUI 가 `AW-1` 확인에서 `OPEN` 을 받으면 프로세스 env 에 오늘 날짜(`YYYY-MM-DD`)로 심는 값 — 그날 하루만 `isTradingDay` 가 개장으로 답한다(`engine/calendar.mjs::MARKET_OPEN_OVERRIDE_ENV` · §4.7) |
@@ -953,7 +922,7 @@ pg_cron(1분) → check_daemon_alive()                     [0008 소유]
 - **KIS 재무비율 API** — 스크립트로 자동 수집 가능해 토큰이 들지 않는다. **1순위로 사용**.
 - **한국경제**(`markets.hankyung.com/stock/<code>/financial-summary`) — 컨센서스 포함. 미래 연도 수치는 추정치.
 - 회사 IR 자료 — 헤드라인은 회사 기준이라 긍정 편향 주의.
-- **KRX Open API**(`data-dbg.krx.co.kr/svc/apis` · `sto/stk_bydd_trd`·`sto/ksq_bydd_trd`·`idx/kospi_dd_trd`) — 섹터 지도(후보 `DK` · 표시 전용) · **매매 입력**: 월간 보유 시총 선발(DN-3 · `core-monthly`) · 주도주 L1 판정(DN-8 · `leader-l1` · §4.11). T-1 까지만 제공(관측 게시 익일 07:40~08:21) · 비상업적 이용 · 원천 재배포 금지 · 화면에 "한국거래소 통계정보" 표기. 업종분류·지수 구성종목 서비스는 없다(소속·분류는 KIS 종목마스터).
+- **KRX Open API**(`data-dbg.krx.co.kr/svc/apis` · `sto/stk_bydd_trd`·`sto/ksq_bydd_trd`·`idx/kospi_dd_trd`) — 섹터 지도(후보 `DK` · 표시 전용) · **매매 입력**: 주도주 L1 판정(DN-8 · `leader-l1` · §4.11). T-1 까지만 제공(관측 게시 익일 07:40~08:21) · 비상업적 이용 · 원천 재배포 금지 · 화면에 "한국거래소 통계정보" 표기. 업종분류·지수 구성종목 서비스는 없다(소속·분류는 KIS 종목마스터).
 - **OpenDART 공시검색**(`/api/list.json`) — 매매 경로에서는 **신규 진입 후보 배제 전용**(후보 `K` · 보고서명 일치 · 공시 본문·경중은 판단하지 않는다). 시장 전체 날짜 조회 + 응답 `stock_code` 필터 · 직렬 호출(분당 1,000회 초과 시 IP 1시간 차단).
 
 시차: 연간 확정 실적 1월 말, 사업보고서(상세 재무상태표) 3월. 회사 발표와 FnGuide가 충돌하면 둘 다 제시하고 기준 차이를 명시한다.

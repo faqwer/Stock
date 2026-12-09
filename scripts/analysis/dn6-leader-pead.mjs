@@ -326,7 +326,7 @@ async function run(argv) {
   if (breakdown && !dx) { process.stderr.write('--breakdown 은 --dx 와 함께만 쓴다\n'); return 2 }
   const bd = breakdown ? { generatedAt: null, note: '진입일 기준 집계 · 비용 0.35 · 손익 = 거래별 원화(ret × 매수원가) · 투자 자문 아님', periods: {} } : null
   const mi = argv.indexOf('--master')
-  // 생략 시 core-monthly 가 매월 받아 두는 마스터 zip(읽기만 · 쓰지 않는다)
+  // 생략 시 kis-master 가 매월 받아 두는 마스터 zip(읽기만 · 쓰지 않는다)
   const masterPath = mi >= 0 && argv[mi + 1] && !argv[mi + 1].startsWith('--') ? argv[mi + 1] : cachePath('master', 'kospi_code.mst.zip')
   if (!existsSync(masterPath)) throw new Error(`KOSPI 마스터가 없다: ${masterPath} — --master <kospi_code.mst 또는 .zip> 로 지정한다(L 의 업종 원천)`)
   const unseal = argv.includes('--unseal')
