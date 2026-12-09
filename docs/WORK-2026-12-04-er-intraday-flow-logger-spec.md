@@ -1,6 +1,6 @@
 # 후보 `ER` — 장중 외국인·기관 수급 기록기 (기록 전용)
 
-**상태:** 확정(사용자 판정 2026-12-05 *"기본안대로"* — Q1~Q5 전부 기본안 · Q2 호출 증가 승인) · P0(탐침) 전 · 구현 전
+**상태:** 확정(사용자 판정 2026-12-05 *"기본안대로"* — Q1~Q5 전부 기본안 · Q2 호출 증가 승인) · **P0-a 통과(2026-12-09)** · P0-b 전 · 구현 전
 **계기:** 사용자 *"장중에 실시간으로 들어오는 외국인·기관 수급을 캐치할 수 있나"* → *"1번(장중 수급 기록기) 스펙부터 작성하자"*(2026-12-04)
 **성격:** 기록 전용. **매매 경로 0줄** — 후보 판정·주문·손절·계획에 닿지 않는다. LLM 0토큰.
 
@@ -109,6 +109,13 @@ KIS `FHPTJ04400000` `foreign-institution-total`(국내기관·외국인 매매�
 ## 8. 선행 실측 P0 (구현 전 · 사용자 승인 뒤)
 
 **P0-a (호출 0).** mini_pc 의 `cache/sector-flow/` 덤프(2026-10-30)에서 `FHPTJ04400000` 응답을 읽는다 → 모의 응답 여부 · `output` 행 수 · 필드 목록 · 순매수 대금 단위. 모의 미지원(거부)이면 **여기서 멈추고** 사용자에게 돌린다(*"모의 미지원 · 실전 미측정"* — 실전 앱키 조회 사용 여부는 사용자 판단).
+
+> **P0-a 결과 — 통과 (2026-12-09 · mini_pc 모의 · 2026-10-30 덤프는 이 PC 에 없어 12:27 장중에 `sector-flow-probe` 를 새로 돌렸다 · 조회 11건):**
+> - `FHPTJ04400000`(KOSPI · 금액 · 순매수 · `ETC=0`) **모의 응답 ✅** · `output` 30행 · **장중(12:27)에도 0 아닌 값**이 온다.
+> - 필드 26개: `hts_kor_isnm,mksc_shrn_iscd,ntby_qty,stck_prpr,prdy_vrss_sign,prdy_vrss,prdy_ctrt,acml_vol,frgn_ntby_qty,orgn_ntby_qty,ivtr_ntby_qty,bank_ntby_qty,insu_ntby_qty,mrbn_ntby_qty,fund_ntby_qty,etc_orgt_ntby_vol,etc_corp_ntby_vol,frgn_ntby_tr_pbmn,orgn_ntby_tr_pbmn,ivtr_ntby_tr_pbmn,bank_ntby_tr_pbmn,insu_ntby_tr_pbmn,mrbn_ntby_tr_pbmn,fund_ntby_tr_pbmn,etc_orgt_ntby_tr_pbmn,etc_corp_ntby_tr_pbmn`
+> - **대금 단위 = 백만 원(실측)** — 1위 현대모비스 `frgn_ntby_qty` 45,000 × `stck_prpr` 382,500 = 17,212,500,000원 = `frgn_ntby_tr_pbmn` 17,213.
+> - ⚠️ **수량이 1,000주 단위로 반올림돼 있다**(45000·10000·16000·−6000·−5000) — 가집계(추정치)라는 이름 그대로다. P0-b 에서 장후 확정치와 얼마나 다른지 함께 본다.
+> - 덤: 시장 전체 시간대별 투자자(`FHPTJ04030000`)도 모의 ✅ · 종목별 투자자 일별(`FHPTJ04160001`)은 장중 `OPSQ2001 TIME LIMIT 00:00 ~ 15:40`(ER 범위 밖).
 
 **P0-b (장중 · ≤ 90호출 · 1거래일).** 탐침 스크립트 `scripts/analysis/intraday-flow-probe.mjs`(매매 경로 아님 · `test-gate` 미등록 · 산출 `cache/intraday-flow-probe/`).
 - **안전 방식:** 운영 PC(데몬이 도는 PC · 같은 `STOCK_ROOT`)에서 `KIS_LIMITER_ROLE=guest` 로 실행 → 데몬과 칸을 나눈다. ⛔ 데몬을 멈추고 재지 마라(무감시 공백) · ⛔ 다른 PC 에서 재지 마라(임대 파일이 안 보여 칸 침범 · R3). 오늘 계획이 이미 있는 날(2단계 종료 뒤)에 시작한다.
