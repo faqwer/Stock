@@ -6,7 +6,7 @@
  *
  * ⚠️ **표시 전용이다.** 매매 판정 축(engine/·build-plan·apply-plan 등)은 이 파일·산출물을 0줄 읽는다(`G-DK8`).
  * ⚠️ **KIS 를 부르지 않는다**(DH 장후 띠 · DI 장중 2장 제거 · `G-DK7`). 값(종가·등락률·시가총액·업종 지수)은 KRX 그대로,
- *    KIS 종목마스터(cache/master · 읽기만 · 소유자 core-monthly)는 KOSPI100 소속·업종 코드·K200 섹터만 맡는다
+ *    KIS 종목마스터(cache/master · 읽기만 · 소유자 kis-master)는 KOSPI100 소속·업종 코드·K200 섹터만 맡는다
  *    (KRX Open API 에 업종분류·구성종목 서비스가 없다 · 스펙 §1.1).
  * ⚠️ **약관(U3):** 인증키는 헤더로만 · URL·응답 본문·키를 로그·예외·파일에 싣지 않는다 · 원천 응답을 저장하지 않는다
  *    (산출물은 state/sector-map.json 1개) · 화면은 "한국거래소 통계정보" 를 표기한다.
@@ -21,7 +21,7 @@ import { pathToFileURL } from 'node:url'
 import { kstParts, previousTradingDay } from '../engine/calendar.mjs'
 import { KRX_KEY_ENV, KRX_KOSPI_STOCK_PATH, krxGet, krxNum } from '../engine/krx.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
-import { MASTER_PART2_LEN, masterZipPath, unzipFirstEntry } from './core-monthly.mjs'
+import { MASTER_PART2_LEN, masterZipPath, unzipFirstEntry } from './kis-master.mjs'
 import { krxSectorCode } from './sectorCode.mjs'
 
 /**
@@ -147,7 +147,7 @@ export function krxBand(rows) {
 }
 
 /**
- * 마스터 판독(읽기만 · 소유자 core-monthly · 다운로드·쓰기 0).
+ * 마스터 판독(읽기만 · 소유자 kis-master · 다운로드·쓰기 0).
  * @returns {null | { rows, masterMTime: Date, warnings: Array }} null = MASTER_MISSING
  */
 function readMaster(now, log) {

@@ -53,9 +53,7 @@ import {
 } from '../engine/state.mjs'
 import { coreSellProceedsKRW, coreTargetQty, coreTargetWeights } from '../engine/coreIndex.mjs'
 import {
-  appendMonthlyTrackLog,
   CORE_STRATEGY_KEY,
-  loadCoreSnapshot,
   planCoreCandidate,
   TOP_N,
 } from './core-monthly.mjs'
@@ -1379,9 +1377,11 @@ async function main() {
   const baseEquityKRW = baseEquityOf(orderableCash, holdings)
   const holdingsValue = baseEquityKRW - orderableCash // 아래 stderr 표시 전용
 
-  // 3) 자금 구조 — 코어 예약(시가 기준) → 두 몫 → 상한 (§11-B · §2.2)
-  const coreReserve = await computeCoreReservedByHoldings(positionsData)
-  const warnings = [...coreReserve.warnings]
+  // 3) 자금 구조 — 두 몫 → 상한 (§11-B · §2.2)
+  //    후보 EU ① R1-1 · R3-1 — 월간 보유(코어) 트랙 비활성. 코어 예약 시세 조회(KIS)를 하지 않고 코어 몫은 0 이다.
+  //    단기 몫 상한은 **그대로**(`satellite_pct` · 미설정 판정 현행) — 상한 변경은 ② 의 Q1 결정으로만 한다.
+  //    ⛔ 아래 0 을 `pcts.corePct` 로 되돌리지 마라 · 코어 예약 조회를 되살리지 마라(코드 삭제는 ②).
+  const warnings = []
   const pcts = capitalPcts(settings)
   if (pcts.warning) process.stderr.write(`⚠️ ${pcts.warning}\n`)
 
@@ -1389,7 +1389,7 @@ async function main() {
   try {
     capitalPlan = computeCapitalPlan({
       baseEquityKRW,
-      corePct: pcts.corePct,
+      corePct: 0, // EU ① R3-1
       satellitePct: pcts.satellitePct,
       unsetFallback: pcts.unsetFallback,
       regimeMultiplier: regimeMultiplierFor(regime),
@@ -1401,8 +1401,8 @@ async function main() {
       regimeMaxPositions: active.regimeMaxPositions,
       coreMaxPositions: settings?.core_max_positions,
       regimeExposurePct: active.regimeExposurePct,
-      coreReservedByHoldings: coreReserve.coreReservedByHoldings,
-      coreCycleSkipped: coreReserve.coreCycleSkipped,
+      coreReservedByHoldings: 0, // EU ① R3-1 — 조회 생략
+      coreCycleSkipped: false,
     })
   } catch (e) {
     process.stderr.write(`자금 계획을 만들 수 없다 — ${e.message}\n`)
@@ -1410,14 +1410,7 @@ async function main() {
   }
 
   const nowIso = new Date().toISOString()
-  if (capitalPlan.unsetFallback) {
-    warnings.push({
-      code: 'SETTINGS_UNSET',
-      severity: 'info',
-      message: '코어/새틀라이트 비율 미설정 — 전 자금을 새틀라이트로 편성한다',
-      at: nowIso,
-    })
-  }
+  // EU ① R1-1 — `SETTINGS_UNSET`(코어/새틀라이트 비율 미설정 안내)은 내지 않는다 — 월간 보유가 없으니 안내할 몫이 없다.
   // 상한 자체가 0 인 미설정 모드에서는 이 경고가 무의미하다 — "예약이 상한을 채웠다" 는
   // 사실을 말하는 코드이므로 상한이 있을 때만 낸다(§4.3-D). 사이클 skip 도 제외한다 —
   // 그때 여유가 0 인 이유는 예약이 아니라 시세 실패이고, CORE_CYCLE_SKIPPED 가 이미 말한다.
@@ -1434,9 +1427,7 @@ async function main() {
     })
   }
 
-  // 월중 배율 계측 (③ §9.2 · D-9). 왕복 상한 없이 배율을 켰으므로 실측 로그가 상한
-  // 필요성을 판단할 **유일한 근거**다. 같은 배율이 이어지면 기록하지 않는다.
-  appendMonthlyTrackLog({ kind: 'transition', to: capitalPlan.regimeMultiplier, regime })
+  // (월중 배율 계측 `appendMonthlyTrackLog` 는 월간 보유 계측이라 EU ① 에서 부르지 않는다.)
 
   // ③ §4.1 — 코어 후보가 실릴 때만 채워진다(코어 0건이면 apply-plan 이 선택 필드로 본다).
   let coreScoring = null
@@ -1466,7 +1457,8 @@ async function main() {
   //    후보 파일 판독 0). 월간 보유 재조정은 국면 무관이다(재조정일이 아니면 아래 6.6 이 빈 계획으로 끝낸다).
   //    ⛔ `coreOnly` 날 단기·L1 후보를 담지 마라 — 운영규칙 3 은 단기 몫에 그대로다.
   const downtrendException = regime === 'DOWNTREND' && activeStrategies.length > 0
-  const coreOnly = regime === 'DOWNTREND' && !downtrendException
+  //    EU ① R1-1 — 월간 트랙이 비활성이라 하락장 "월간 트랙 전용" 날은 없다(예외 없는 하락장 = 아래 빈 계획 · CN 이전과 같은 문구).
+  const coreOnly = false
   if (!coreOnly && !downtrendException && params.allowNewEntry !== true) {
     emptyPlan(`국면 ${regime} (allowNewEntry=${params.allowNewEntry})`)
     return
@@ -1522,12 +1514,9 @@ async function main() {
   //      EF R1·R2-2 — 월간 보유 재조정은 **국면 무관**이다(2026-11-17 사용자 승인 · EB V2). 하락장 날·하락장 예외일에도
   //      스냅샷을 읽는다 — 옛 CN R6-2 ⓒ(예외일 월간 트랙 진입 금지)를 이 스펙이 대체했다. 재조정일 판정(1~5번째 거래일 ·
   //      미소비)·소비 표기 소유자(apply-plan)는 그대로다. ⛔ 국면 조건을 다시 넣지 마라(재조정 없는 달 16~24/35 로 돌아간다).
-  const monthly = loadCoreSnapshot()
-  warnings.push(...monthly.warnings)
-  if (monthly.forcedRebalance) {
-    // ③ §4.1 신설 필드. apply-plan 이 이 값 ↔ CORE_FORCED_REBALANCE warning 을 양방향으로 본다.
-    capitalPlan.forcedRebalance = true
-  }
+  //      EU ① R1-1 — **스냅샷을 읽지 않는다**(월간 보유 비활성 · `CORE_*` 경고 0 · `coreRebalance`·`coreScoring` 미기록).
+  //      ⛔ 스냅샷 판독(`loadCoreSnapshot`) 호출을 되살리지 마라 — apply-plan 이 코어 후보·재조정을 계획째 거부한다(R1-2).
+  const monthly = { top: [], warnings: [], forcedRebalance: false, coreScoring: null }
   // 6.6) 후보 CA R5 의 편성 보류(탈락 보유가 남은 날 신규 월간 보유를 열지 않는다)는 DN-3 C-2 가 흡수했다 —
   //      재조정이 같은 계획에서 탈락분을 목표 0주로 팔고, 데몬이 **매도 체결 확인 뒤에만** 매수한다(`coreSellsOutstanding`).
   if (!(satSlots > 0) && monthly.top.length === 0) {

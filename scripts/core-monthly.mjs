@@ -20,28 +20,45 @@
  *  - 마스터 파일 다운로드는 KIS 도메인이 아니라 **limiter 예산을 쓰지 않는다** (§5.1).
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { inflateRawSync } from 'node:zlib'
 
 import { CORE_REFRESH_MAX_ORDINAL, kstParts, nextTradingDay, previousTradingDay, tradingDayOrdinalInMonth } from '../engine/calendar.mjs'
 import { CORE_INDEX_TOP_N, cappedWeights } from '../engine/coreIndex.mjs'
 import { acquireBuildPlanLock } from '../engine/daemonPid.mjs'
-import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { archivePath, cachePath, logsPath } from '../engine/paths.mjs'
 import { isProductLike, MIN_PRICE } from '../engine/universe.mjs'
 import { readJSON, statePath, writeJSON } from '../engine/state.mjs'
 import { getFundamentals } from './financial-snapshot.mjs'
 import { KRX_KEY_ENV, KRX_KOSPI_STOCK_PATH, krxGet, krxNum } from '../engine/krx.mjs'
 import { ensureLocalSeed } from './seed-strategies.mjs'
+// 마스터 헬퍼의 소유자는 `kis-master.mjs` 하나다(후보 EU ① R1-5 · ⛔ 사본 금지). 아래 재수출은 옛 import 경로 호환(분석 스크립트).
+import {
+  downloadMasterFile,
+  KRX_MIN_ROWS,
+  MASTER_MAX_AGE_MS,
+  masterParsedPath,
+  masterZipPath,
+  parseMasterFile,
+  previousMasterAge,
+  unzipFirstEntry,
+} from './kis-master.mjs'
+export {
+  downloadMasterFile,
+  KRX_MIN_ROWS,
+  MASTER_MAX_AGE_MS,
+  MASTER_PART2_LEN,
+  MASTER_URL,
+  masterParsedPath,
+  masterZipPath,
+  parseMasterFile,
+  unzipFirstEntry,
+} from './kis-master.mjs'
 
 // ---------------------------------------------------------------------------
 // 상수 (스펙에서 확정된 값 — 임의로 바꾸지 않는다)
 // ---------------------------------------------------------------------------
-
-/** §5.1 — KIS 종목마스터. REST 포털이 아닌 별 도메인이라 앱키가 필요 없다. */
-export const MASTER_URL = 'https://new.real.download.dws.co.kr/common/master/kospi_code.mst.zip'
 
 /** §2.3 — ③ 마감 시점 코어는 단일 로직이다. ④ 가 이 자리를 다전략으로 연다. */
 export const CORE_STRATEGY_KEY = 'core-monthly-factor'
@@ -62,15 +79,6 @@ export const UNIVERSE = 'KOSPI'
 /** 시총 상위 N (사용자 판정 Q1). 원천은 `engine/coreIndex.mjs::CORE_INDEX_TOP_N` 1벌 — 기존 import 경로 호환. */
 export const TOP_N = CORE_INDEX_TOP_N
 
-/**
- * KRX 응답 행 수 하한 — 이보다 적으면 **부분 응답**으로 보고 편성하지 않는다(상위 30 이 잘린 목록에서 나오면 근거가 거짓이다).
- * 실측 939행(2026-11-03 `stk_bydd_trd` · DK 백로그). ponytail: 상장 종목 수가 크게 줄면 이 값을 내린다.
- */
-export const KRX_MIN_ROWS = 700
-
-/** §5.5 — 이전 마스터 파일을 계속 써도 되는 나이 상한 (U-1 실측 후 확정). */
-export const MASTER_MAX_AGE_MS = 15 * 24 * 60 * 60 * 1000
-
 /** §4.4 — `MARKET_OPEN` 진입 창. 기준가는 **전일 종가**다. */
 export const GAP_DOWN_PCT = 0.05
 export const GAP_UP_PCT = 0.05
@@ -79,120 +87,12 @@ export const GAP_UP_PCT = 0.05
 // 월간 보유 후보·포지션은 `stopLoss: null` 이 정상 상태이고 판정 원천은 `engine/risk.mjs::stopLossExempt` 1곳이다.
 // ⛔ 코어 손절폭 상수를 되살리지 마라(`G-DN17`).
 
-export const masterZipPath = () => cachePath('master', 'kospi_code.mst.zip')
-export const masterParsedPath = () => cachePath('master', 'kospi_code.parsed.json')
 export const factorsLatestPath = () => cachePath('factors', 'latest.json')
 export const rebalanceRequestPath = () => statePath('rebalance-request.json')
 
 const monthKeyOf = (date = new Date()) => kstParts(date).isoDate.slice(0, 7)
 
 const warn = (code, severity, message, at = new Date().toISOString()) => ({ code, severity, message, at })
-
-// ---------------------------------------------------------------------------
-// §5.1~5.3 마스터 파일 — 다운로드 · 파싱 · 자기검증
-// ---------------------------------------------------------------------------
-
-/**
- * zip 안의 **첫 엔트리**를 편다. 마스터 zip 은 항상 `kospi_code.mst` 하나뿐이다.
- *
- * 의존성을 늘리지 않으려고 local file header 만 읽는다(사다리 3번 — `node:zlib` 이 이미 있다).
- * 형식이 예상 밖이면 **던진다** — 조용히 빈 문자열을 돌려주면 자기검증이 "0 종목" 으로
- * 통과 실패하며 원인을 잃는다.
- */
-export function unzipFirstEntry(zip) {
-  if (!Buffer.isBuffer(zip) || zip.length < 30) throw new Error(`zip 이 너무 짧다 (${zip?.length ?? 0} bytes)`)
-  if (zip.readUInt32LE(0) !== 0x04034b50) {
-    throw new Error(`zip local file header 서명이 아니다 (0x${zip.readUInt32LE(0).toString(16)})`)
-  }
-  const method = zip.readUInt16LE(8)
-  const csize = zip.readUInt32LE(18)
-  const start = 30 + zip.readUInt16LE(26) + zip.readUInt16LE(28)
-  const body = csize > 0 ? zip.subarray(start, start + csize) : zip.subarray(start)
-  if (method === 0) return body
-  if (method !== 8) throw new Error(`지원하지 않는 압축 방식 (method=${method})`)
-  return inflateRawSync(body)
-}
-
-/**
- * §5.2 파싱 + §5.3 자기검증 (D-3 · fail-closed).
- *
- * ⚠️ **오프셋은 227 이다.** 공식 `kis_kospi_code_mst.py` 의 `row[-228:]` 는 파이썬이 줄
- * 끝의 `\n` 을 포함한 채 자르기 때문이고, 실데이터는 227자다(스펙 §5.2 본문도 그렇게 적었다).
- * 228 로 자르면 전 필드가 한 칸씩 밀려 **K100 이 0 건**으로 나온다(2026-08-31 실측).
- *
- * @returns 성공이면 파싱 결과, 자기검증 실패면 `null` (호출자가 fail-closed 를 실행한다)
- */
-/** part2(행 끝 고정폭 블록) 길이 — 위 주석의 227. 섹터 지도(후보 DH)가 같은 값을 import 한다(사본 방지). */
-export const MASTER_PART2_LEN = 227
-
-export function parseMasterFile(buf, { sourceUrl = MASTER_URL, sourceMTime = null, warnings = [] } = {}) {
-  const text = new TextDecoder('euc-kr').decode(buf)
-  const rows = text.split(/\r?\n/).filter((l) => l.length > MASTER_PART2_LEN)
-  const tickers = []
-  let kospi100Count = 0
-  let kospi50Count = 0
-  let kospi200SectorCount = 0
-  for (const row of rows) {
-    const p2 = row.slice(-MASTER_PART2_LEN)
-    const p1 = row.slice(0, row.length - MASTER_PART2_LEN)
-    const ticker = p1.slice(0, 9).trim()
-    const kospi100 = p2[19] === 'Y'
-    const kospi50 = p2[20] === 'Y'
-    const sector = p2[18]
-    if (kospi100) kospi100Count += 1
-    if (kospi50) kospi50Count += 1
-    if (sector !== '0') kospi200SectorCount += 1
-    tickers.push({
-      ticker,
-      standardCode: p1.slice(9, 21).trim(),
-      name: p1.slice(21).trim(),
-      kospi100,
-      kospi50,
-      kospi200Sector: sector,
-    })
-  }
-
-  // D-3 자기검증. 포맷이 바뀌면 여기서 멈춘다 — 섹터 지도·유니버스 캔들이 근거 없는 소속을 쓰는 것보다 낫다.
-  if (kospi100Count !== 100 || kospi50Count !== 50) {
-    warnings.push(
-      warn(
-        'CORE_MASTER_STALE',
-        'warn',
-        `마스터 파일 자기검증 실패 (K100=${kospi100Count}, K50=${kospi50Count}) — 마스터 캐시를 갱신하지 않는다`,
-      ),
-    )
-    return null
-  }
-
-  return {
-    parsedAt: new Date().toISOString(),
-    sourceUrl,
-    sourceMTime,
-    rowCount: rows.length,
-    kospi100Count,
-    kospi50Count,
-    kospi200SectorCount,
-    tickers,
-  }
-}
-
-/**
- * §5.1 다운로드. **타임아웃 필수** — 새 아웃바운드 fetch 는 예외 없이 `httpTimeoutMs` 를 단다.
- * @returns `{ buf, lastModified }` · 실패 시 던진다
- */
-export async function downloadMasterFile({ fetchImpl = fetch, url = MASTER_URL } = {}) {
-  const timeoutMs = httpTimeoutMs('MASTER_DOWNLOAD_TIMEOUT_MS', 30_000)
-  let res
-  try {
-    res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
-  } catch (e) {
-    throw new Error(`마스터 파일 다운로드 실패 (${url}): ${timeoutMessage(e, timeoutMs)}`)
-  }
-  if (!res?.ok) throw new Error(`마스터 파일 응답 이상 (${url}): HTTP ${res?.status}`)
-  const buf = Buffer.from(await res.arrayBuffer())
-  if (buf.length < 1024) throw new Error(`마스터 파일이 비정상적으로 작다 (${buf.length} bytes)`)
-  return { buf, lastModified: res.headers?.get?.('last-modified') ?? null }
-}
 
 // ---------------------------------------------------------------------------
 // DN-3 C-1 시총 선발 — 순수 함수 (결정론 필수)
@@ -359,14 +259,6 @@ export function consumeRebalanceRequest({ now = new Date(), log = () => {} } = {
 }
 
 /** 이전 마스터 파일이 아직 쓸 만한가 (§5.5 축 A 경로 (a)). */
-function previousMasterAge() {
-  try {
-    return Date.now() - statSync(masterZipPath()).mtimeMs
-  } catch {
-    return null
-  }
-}
-
 /** 손상된 스냅샷 하나가 그날 편성 전체를 죽이지 않게 한다 — 표시·소비용 파일이다. */
 function readFactorSnapshot() {
   try {

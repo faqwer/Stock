@@ -13,7 +13,7 @@ import { loadCalendar, type CalendarApi } from './schedule'
 /**
  * 장후 정산 자동화 (후보 Y-5 · IPC `postmarket:run` / `postmarket:status`).
  *
- * 워크플로우 C 의 1~3 번(`settle-day` → `rollover-lines` → `core-monthly`)을 거래일 장후에
+ * 워크플로우 C 의 1~3 번(`settle-day` → `rollover-lines` → `kis-master`)을 거래일 장후에
  * **한 번** 순차 실행하고, 끝에 상태 동기화(`sync-state --sync` · 후보 AU R4-2)를 붙인다.
  * 정산과 재배치 사이에 주도주 L1 판정(`leader-l1.mjs` · DN-8 R5)이 돈다 — 재배치가 그 판정 파일을 읽는다.
  * 4 번(장후 LLM)은 자동화 대상이 아니다 — 엔진이 스스로 에이전트를 부르지 않는다(제1원칙 §2.3).
@@ -62,11 +62,11 @@ const POSTMARKET_POLL_MS = 20_000
 /** 정산은 KIS 를 ~180회 태운다(지수·보유·유니버스 캔들). 실측 ~5분. */
 export const SETTLE_TIMEOUT_MS = 900_000
 /**
- * 코어 편성 상한. DN-3 C-1 이후 실제 소요는 KRX 1건 + 선발 30종목 재무 캐시 워밍(미스만 KIS · 최대 수 분)이라 옛 ③ 실측
- * 34.6분(재무 99종목)보다 짧다 — 상한은 여유로 그대로 둔다. ⛔ 기본값·짧은 값을 쓰지 마라 — `run()` 의 `timeout` 은 자식을
- * **강제 종료**하고 `code: null` 을 돌려주므로, 짧으면 매달 한 번 편성이 반토막 난 채 실패한다.
+ * 종목마스터 갱신 상한(후보 EU ① R1-6) — 다운로드 1건(스크립트 내부 fetch 타임아웃 30초 · `MASTER_DOWNLOAD_TIMEOUT_MS`) +
+ * 파싱·원자적 교체. 내부 타임아웃보다 길게 둔다 — `run()` 의 `timeout` 은 자식을 **강제 종료**하고 `code: null` 을 돌려준다
+ * (교체는 tmp → rename 이라 죽어도 직전 파일이 남는다). 옛 월간 보유 편성(`core-monthly` · 60분)은 장후 패스에서 빠졌다.
  */
-export const CORE_TIMEOUT_MS = 3_600_000
+export const MASTER_TIMEOUT_MS = 300_000
 /**
  * 주도주 L1(DN-8 R5-2) 상한 — 첫 백필 632 호출(KRX)을 덮는다. 스크립트 내부 수집 상한 25분보다 길게 둔다
  * (⛔ 짧게 두면 `run()` 이 수집 도중 자식을 죽이고 `failed` — 받은 스냅샷은 남아 다음 패스가 잇는다).
@@ -97,7 +97,8 @@ export interface PostmarketSteps {
   /** 주도주 L1 판정(DN-8 R5-3). 옛 마커(필드 없음)는 `skipped` 로 읽는다(`readPostmarketMarker`). */
   leader: StepResult
   rollover: StepResult
-  core: StepResult
+  /** 종목마스터 갱신(EU ① R1-6 · 옛 `core`). 옛 마커(필드 없음)는 `skipped` 로 읽는다(`readPostmarketMarker`). */
+  master: StepResult
   /** 상태 동기화(AU R4-2). `alert` = exit 2(충돌 묶음만 무변경) · `skipped` = 미설정 등 미실행. */
   sync: StepResult
 }
@@ -131,6 +132,8 @@ export function readPostmarketMarker(dataRoot: string): PostmarketMarker | null 
     // DN-8 R5-3 — 옛 빌드 마커에는 `leader` 가 없다 → 미실행으로 읽는다(⛔ 성공으로 메우지 마라).
     const steps = { ...(m.steps as Partial<PostmarketSteps> | undefined) }
     if (steps.leader === undefined) steps.leader = 'skipped'
+    // EU ① R1-6 — 옛 빌드 마커는 `core` 를 갖고 `master` 가 없다 → 미실행으로 읽는다(⛔ `core` 값을 옮겨 적지 마라 — 다른 단계다).
+    if (steps.master === undefined) steps.master = 'skipped'
     return { ...(m as PostmarketMarker), steps: steps as PostmarketSteps }
   } catch {
     return null
@@ -150,7 +153,7 @@ function writeMarker(dataRoot: string, marker: PostmarketMarker): void {
 // 단계 실행기 (주입 가능 — 게이트가 35분짜리 실측 단계를 돌 수 없다)
 // ---------------------------------------------------------------------------
 export interface PostmarketStepRunner {
-  /** `settle-day`·`leader-l1`·`core-monthly`·`sync-state` spawn. 기본 구현은 `childProc.run`. */
+  /** `settle-day`·`leader-l1`·`kis-master`·`sync-state` spawn. 기본 구현은 `childProc.run`. */
   exec(
     roots: Roots,
     args: string[],
@@ -274,7 +277,7 @@ export function buildSummaryMessage(input: {
   tradingMode: TradingMode | null
 }): string {
   const { marker, settleDetail, rolloverNote, otherPartition, missedReason, tradingMode } = input
-  const values = [marker.steps.settle, marker.steps.leader, marker.steps.rollover, marker.steps.core, marker.steps.sync]
+  const values = [marker.steps.settle, marker.steps.leader, marker.steps.rollover, marker.steps.master, marker.steps.sync]
   const day = marker.date.slice(5)
   if (missedReason) {
     // 🚨 — 재배치가 빠지면 익일 손절선이 어제 값으로 남는다(Y-5 · 창이 존재하는 이유).
@@ -301,7 +304,7 @@ export function buildSummaryMessage(input: {
     `· 손절·익절선 재배치: ${STEP_KO[marker.steps.rollover]}${rolloverNote ? ` — ${rolloverNote}` : ''}`,
   )
   // 발동일이 아니면 `exit 0` no-op 이다 — 성공과 구분하지 않는다(§4.4-4).
-  lines.push(`· 월간 보유 편성: ${STEP_KO[marker.steps.core]}(해당 없는 날 포함)`)
+  lines.push(`· 종목마스터 갱신: ${STEP_KO[marker.steps.master]}(해당 없는 날 포함)`)
   // 상세(무엇이 바뀌었나·무엇이 충돌했나)는 sync-state 가 스스로 1건 보낸다(R0-5) — 여기는 결과만.
   lines.push(
     `· 상태 동기화: ${STEP_KO[marker.steps.sync]}${
@@ -361,7 +364,7 @@ export function _resetMissedLatchForTest(): void {
 
 /**
  * 세 단계를 **반드시 직렬로** 실행한다 (⛔ `Promise.all` 금지 · 불변식 5).
- * `settle-day` 와 `core-monthly` 는 서로 다른 Node 프로세스이고 KIS limiter 는 **프로세스
+ * `settle-day` 와 `leader-l1`·`sync-state` 는 서로 다른 Node 프로세스이고 KIS limiter 는 **프로세스
  * 단위**다 — 겹치면 합산 호출이 한도를 넘어 `EGW00201` 이 난다. 이 직렬성이 유일한 보호다.
  *
  * **각 단계는 독립이다** — 앞이 실패해도 뒤를 계속한다(판정 4). 뒤 단계는 앞 산출물에
@@ -414,7 +417,7 @@ export async function runPostmarketPass(
     dryRun,
     startedAt: new Date().toISOString(),
     finishedAt: null,
-    steps: { settle: 'skipped', leader: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' },
+    steps: { settle: 'skipped', leader: 'skipped', rollover: 'skipped', master: 'skipped', sync: 'skipped' },
     trigger,
   }
   // ★ **마커를 첫 단계 시작 전에 남긴다**(불변식 6). 패스 도중 GUI 가 죽었을 때 재기동이
@@ -497,21 +500,23 @@ export async function runPostmarketPass(
       marker.steps.rollover = 'failed'
     }
 
-    // ── 단계 3 · 코어 편성 (드라이런 축이 없다 — 팩터 스냅샷은 시장 사실이다)
+    // ── 단계 3 · 종목마스터 갱신 (후보 EU ① R1-5·R1-6 · 옛 월간 보유 편성 자리). 드라이런 축이 없다(시장 사실) ·
+    //   KIS 0 · 발동일(다음 거래일이 1~5번째 · 캐시 월 불일치)이 아니면 no-op exit 0 · 실패는 뒤 단계를 막지 않는다.
+    //   ⛔ `core-monthly.mjs` 를 되살리지 마라(월간 보유 삭제 · 스냅샷을 만들면 다음 아침 계획이 거부된다).
     try {
       const r = await runner.exec(
         roots,
-        [envFile, resolve(roots.repo, 'scripts', 'core-monthly.mjs')],
-        CORE_TIMEOUT_MS,
-        'core-monthly',
+        [envFile, resolve(roots.repo, 'scripts', 'kis-master.mjs')],
+        MASTER_TIMEOUT_MS,
+        'kis-master',
       )
-      marker.steps.core = r.code === 0 ? 'ok' : 'failed'
+      marker.steps.master = r.code === 0 ? 'ok' : 'failed'
     } catch (e) {
       console.error('[gui] 장후 정산 3/3 예외:', e instanceof Error ? e.message : e)
-      marker.steps.core = 'failed'
+      marker.steps.master = 'failed'
     }
 
-    // ── 단계 4 · 상태 동기화 (후보 AU R4-2) — **core-monthly 뒤**(팩터 스냅샷·재배치 손절선이 확정된 뒤 올린다).
+    // ── 단계 4 · 상태 동기화 (후보 AU R4-2) — **kis-master 뒤**(재배치 손절선이 확정된 뒤 올린다).
     //   드라이런 날에도 돈다 — 스크립트가 실거래 파티션만 만진다(R0-7 · `--dry-run` 인자 자체가 없다).
     //   ⛔ 강제 플래그·채택 방향 인자 금지 — 채택 방향은 사람이 고른다(R2-9). 실패는 앞 단계 결과를 바꾸지 않는다.
     try {
@@ -561,7 +566,7 @@ export async function runPostmarketPass(
     }),
   )
   console.log(
-    `[gui] 장후 정산 ${marker.trigger} → 정산 ${marker.steps.settle} · 주도주 L1 ${marker.steps.leader} · 재배치 ${marker.steps.rollover} · 코어 ${marker.steps.core} · 동기화 ${marker.steps.sync}`,
+    `[gui] 장후 정산 ${marker.trigger} → 정산 ${marker.steps.settle} · 주도주 L1 ${marker.steps.leader} · 재배치 ${marker.steps.rollover} · 종목마스터 ${marker.steps.master} · 동기화 ${marker.steps.sync}`,
   )
   return { ok: true, result: 'done' }
 }
@@ -606,7 +611,7 @@ export async function tickPostmarket(
       dryRun: null,
       startedAt: at,
       finishedAt: at,
-      steps: { settle: 'skipped', leader: 'skipped', rollover: 'skipped', core: 'skipped', sync: 'skipped' },
+      steps: { settle: 'skipped', leader: 'skipped', rollover: 'skipped', master: 'skipped', sync: 'skipped' },
       trigger: 'auto',
     }
     try {

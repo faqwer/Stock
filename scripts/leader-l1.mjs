@@ -37,7 +37,7 @@ import {
 } from '../engine/leaderL1.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { loadStrategies, positionsPath, readJSON, readJSONL, statePath, strategyCapacity, writeJSON } from '../engine/state.mjs'
-import { KRX_MIN_ROWS, MASTER_PART2_LEN, masterZipPath, unzipFirstEntry } from './core-monthly.mjs'
+import { KRX_MIN_ROWS, MASTER_PART2_LEN, masterZipPath, unzipFirstEntry } from './kis-master.mjs'
 import { masterSectorMap } from './sectorCode.mjs'
 
 export const LEADER_LINE_MARKER = 'LEADER_L1_LINE '

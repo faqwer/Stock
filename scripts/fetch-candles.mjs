@@ -404,7 +404,7 @@ export async function fetchCandles({ dryRun = false, date = null, tickers = null
 
 /**
  * 유니버스 목록. **원천은 `cache/master/kospi_code.parsed.json` 하나다** — 이 파일을
- * 만드는 소유자는 `core-monthly.mjs` 의 §7.2.A 단계 A 이고, 여기서는 **읽기만** 한다
+ * 만드는 소유자는 `kis-master.mjs`(장후 패스 단계 3 · 후보 EU ①)이고, 여기서는 **읽기만** 한다
  * (마스터 다운로드를 여기서 새로 하지 않는다 · §6.1.1 규칙 7).
  *
  * 파일이 없으면 빈 배열 — 그날 유니버스 패스를 건너뛴다. 정산은 계속된다.
@@ -415,8 +415,8 @@ export async function fetchCandles({ dryRun = false, date = null, tickers = null
 export function universeTickers() {
   let parsed = null
   try {
-    // core-monthly.mjs 를 import 하지 않는다 — 그쪽이 이 모듈을 이미 import 하고 있어
-    // 순환이 되고, financial-snapshot → KIS 모듈까지 딸려 온다(이 파일은 KIS 를 동적으로만 읽는다).
+    // 경로는 리터럴로 둔다(`kis-master.mjs::masterParsedPath` 와 같은 파일) — 이 파일은 KIS 를 동적으로만 읽고
+    // 옛 소유자(core-monthly)를 import 하면 financial-snapshot → KIS 모듈까지 딸려 왔다.
     parsed = readJSON(cachePath('master', 'kospi_code.parsed.json'))
   } catch {
     parsed = null // 손상된 마스터 캐시 하나가 정산을 죽이지 않는다

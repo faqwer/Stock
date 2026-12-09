@@ -101,6 +101,7 @@ import { deriveBootServerMs, startCommandPoller, stopCommandPoller } from './com
 import {
   loadSettings,
   loadStrategies,
+  positionBucket,
   positionsPath,
   readJSON,
   readJSONLTolerant,
@@ -2000,6 +2001,39 @@ function warnIfStopLossUnarmed(position) {
   )
 }
 
+/** EU ① R2-1 — 잔여 월간 보유 안내의 날짜 래치(KST 날짜). 메모리뿐이다 — 같은 날 재기동 시 1회 재발송은 수용(새 상태 파일 0). */
+let residualCoreNoticeDate = null
+
+/**
+ * 후보 EU ① R2-1 — 잔여 월간 보유(코어) 기동 감지. 자기 파티션의 `positions[]` 에서 `positionBucket === 'core'`
+ * (수량 > 0)을 세어 1건 이상이면 로그 1줄 + 텔레그램 1건 · **같은 KST 날짜에 1회**.
+ *
+ * ⛔ 판정·주문·매매 동작을 바꾸지 마라 — ① 에서는 기존 손절 예외·일일 손실 2단이 잔여 코어를 그대로 보호한다.
+ * ⛔ 기동을 막지 마라 · 던지지 마라 — 발송 실패는 삼킨다(기동 거부 = 그날 전 종목 손절 감시 0 · `AK`·`AJ` 결).
+ *
+ * @returns 발송을 시도했으면 잔여 건수, 아니면 0
+ */
+export function noticeResidualCore(positions, { today = kstParts().isoDate, send = notifySafe, logFn = log } = {}) {
+  try {
+    const core = (Array.isArray(positions) ? positions : []).filter((p) => positionBucket(p) === 'core' && p?.qty > 0)
+    if (core.length === 0 || residualCoreNoticeDate === today) return 0
+    residualCoreNoticeDate = today
+    const list = core.map((p) => `${p.name ?? p.ticker}(${p.ticker}) ${p.qty}주`).join(' · ')
+    logFn(`⚠️ 남은 월간 보유 ${core.length}건 — 월간 보유 기능 삭제(EU) · KIS 앱에서 직접 정리 필요: ${list}`)
+    Promise.resolve()
+      .then(() =>
+        send(
+          `⚠️ 월간 보유 기능이 삭제 예정/삭제됨 — 남은 월간 보유 ${core.length}건: ${list}\n` +
+            'KIS(모의) 앱에서 직접 정리하세요. 엔진은 손절선을 만들지 않습니다.',
+        ),
+      )
+      .catch(() => {})
+    return core.length
+  } catch {
+    return 0
+  }
+}
+
 /**
  * 기동 시 파일 포지션 ↔ KIS 실잔고 대조 (§9-8). **경보로 끝낸다.**
  *
@@ -2916,6 +2950,8 @@ async function main() {
   for (const p of startupPositions.positions ?? []) {
     if (p.qty > 0) warnIfStopLossUnarmed(p)
   }
+  // EU ① R2-1 — 잔여 월간 보유 안내(하루 1회 · 매매 동작 불변 · 던지지 않는다).
+  noticeResidualCore(startupPositions.positions)
   // 파일에 **있는** 포지션의 감시 유효성은 위에서 봤다. 파일에 **없는** 실보유는 위 루프가
   // 볼 수 없으므로 증권사에 직접 묻는다. 파일 재읽기 없이 같은 스냅샷을 쓴다.
   await reconcileWithBroker(startupPositions.positions ?? [])
