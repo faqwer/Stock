@@ -166,13 +166,15 @@ export function judge(e, x, bars, i, { rsiWeak = 70 } = {}) {
   return out
 }
 
-export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadFrom = null, rsiWeak = 70, entry = 'rsi', look = 20, stopPct = 8, posPct = 10, maxPos = 10, minValue = 50, maxHold = 120, fee = COMMISSION_PCT_DEFAULT } = {}) {
+export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadFrom = null, rsiWeak = 70, entry = 'rsi', look = 20, stopPct = 8, posPct = 10, maxPos = 10, minValue = 50, maxHold = 120, slip = 0, only = null, fee = COMMISSION_PCT_DEFAULT } = {}) {
   const lf = loadFrom ?? new Date(Date.UTC(+from.slice(0, 4), +from.slice(4, 6) - 1, +from.slice(6, 8) - 200)).toISOString().slice(0, 10).replaceAll('-', '')
   const { tradingDays, series } = loadPeriod({ rawDir, loadFrom: lf, to })
   const days = tradingDays.filter((d) => d >= from && d <= to)
-  const out = { from, to, entry, look, rsiWeak, stopPct, posPct, maxPos, minValue, maxHold, fee, variants: {} }
+  const out = { from, to, entry, look, rsiWeak, stopPct, posPct, maxPos, minValue, maxHold, slip, fee, variants: {} }
+  const entryLabel = entry === 'cloud' ? '구름 지지' : 'RSI 회복'
 
   for (const [vk, V] of Object.entries(VARIANTS)) {
+    if (only && !only.includes(vk)) continue
     let cash = 1e8
     const open = new Map() // tk → 회차
     const closed = []
@@ -190,6 +192,7 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
     const sell = (e, q, px, d, why) => {
       q = Math.min(q, e.qty)
       if (q <= 0) return
+      px *= 1 - slip / 100 // 슬리피지 편도(강건성 · 기본 0)
       const gross = q * px
       const avg = e.cost / e.qty
       const net = gross * (1 - (fee + sellTaxPct(d)) / 100)
@@ -204,6 +207,7 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
       }
     }
     const buy = (e, units, px, d) => {
+      px *= 1 + slip / 100 // 슬리피지 편도(강건성 · 기본 0)
       const want = Math.floor((e.unit * units) / px)
       const afford = Math.floor(cash / (px * (1 + fee / 100)))
       const q = Math.min(want, afford)
@@ -301,6 +305,12 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
     // 끝 — 남은 보유는 마지막 종가로 평가만(실현 집계 제외)
     const st = curveStats(daily)
     const n = closed.length
+    const years = {}
+    days.forEach((d, i) => (years[d.slice(0, 4)] ??= []).push(daily[i]))
+    const byYear = Object.fromEntries(Object.entries(years).map(([y, rs]) => [y, curveStats(rs).totalPct]))
+    const pnlAll = closed.reduce((a, c) => a + c.pnl, 0)
+    const top = [...closed].sort((a, b) => b.pnl - a.pnl).slice(0, 10)
+    const top10Pnl = top.reduce((a, c) => a + c.pnl, 0)
     const byStage = {}
     for (const c of closed) {
       const g = (byStage[c.stage] ??= { n: 0, win: 0, pnl: 0, invested: 0 })
@@ -312,8 +322,12 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
     const whys = {}
     for (const c of closed) whys[c.why] = (whys[c.why] ?? 0) + 1
     out.variants[vk] = {
-      label: V.label,
+      label: V.label.replace('RSI 회복', entryLabel),
       ...st,
+      byYear,
+      realizedPnl: Math.round(pnlAll),
+      top10Pnl: Math.round(top10Pnl),
+      top10: top.map((c) => ({ tk: c.tk, start: c.start, end: c.end, pnl: Math.round(c.pnl) })),
       finalEquity: Math.round(prevEq),
       episodes: n,
       openAtEnd: open.size,
@@ -327,12 +341,14 @@ export function run({ rawDir = BT_RAW, from = '20160101', to = '20231031', loadF
 }
 
 function print(r) {
-  console.log(`\n📋 1:2:6 분할 매매 · 진입 ${r.entry === 'cloud' ? `구름 지지(돌파 후 ${r.look}일 안)` : 'RSI 30 회복'} · ${r.from}~${r.to} · RSI 약화 ${r.rsiWeak} · 손절 ${r.stopPct}% · 회차 예산 ${r.posPct}% × 최대 ${r.maxPos} · 거래대금 ≥ ${r.minValue}억\n`)
+  console.log(`\n📋 1:2:6 분할 매매 · 진입 ${r.entry === 'cloud' ? `구름 지지(돌파 후 ${r.look}일 안)` : 'RSI 30 회복'} · ${r.from}~${r.to} · RSI 약화 ${r.rsiWeak} · 손절 ${r.stopPct}% · 회차 예산 ${r.posPct}% × 최대 ${r.maxPos} · 거래대금 ≥ ${r.minValue}억 · 슬리피지 편도 ${r.slip}%\n`)
   for (const [k, v] of Object.entries(r.variants)) {
     console.log(`${k.padEnd(6)} ${v.label}`)
     console.log(`       누적 ${v.totalPct}% · CAGR ${v.cagrPct}% · MDD ${v.mddPct}% · 회차 ${v.episodes}(미청산 ${v.openAtEnd}) · 승률 ${v.winRate}% · 투입 대비 ${v.pnlPerInvestedPct}%`)
     console.log(`       단계별(마지막 매수 단계 1·2·6·9=전량): ${Object.entries(v.byStage).map(([s, g]) => `${s}→${g.n}건 승률 ${g.winRate}% 투입 대비 ${g.pnlPerInvestedPct}%`).join(' · ')}`)
     console.log(`       마지막 청산 사유: ${Object.entries(v.lastExit).map(([w, c]) => `${w} ${c}`).join(' · ')}`)
+    console.log(`       연도별: ${Object.entries(v.byYear).map(([y, t]) => `${y} ${t}%`).join(' · ')}`)
+    console.log(`       실현 손익 ${(v.realizedPnl / 1e6).toFixed(1)}백만 중 상위 10건 ${(v.top10Pnl / 1e6).toFixed(1)}백만 → 상위 10건 제외 ${((v.realizedPnl - v.top10Pnl) / 1e6).toFixed(1)}백만`)
   }
   console.log('\n  ⚠️ 분석 도구이며 투자 자문이 아닙니다. 과거 재현은 미래 성과를 보장하지 않습니다.\n')
 }
@@ -347,7 +363,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     if (!Number.isFinite(v) || v <= 0) throw new Error(`${n} 는 양수여야 한다`)
     return v
   }
-  const r = run({
+  const base = {
     from: arg('--from', '20160101'),
     to: arg('--to', '20231031'),
     rsiWeak: num('--rsi-weak', 70),
@@ -362,8 +378,29 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     maxPos: num('--max-pos', 10),
     minValue: num('--min-value', 50),
     maxHold: num('--max-hold', 120),
-  })
+    slip: Number(arg('--slip', 0)),
+  }
+  if (!(base.slip >= 0)) throw new Error('--slip 는 0 이상')
   const tag = arg('--tag', '')
+  if (process.argv.includes('--grid')) {
+    // 강건성 격자(2026-12-09 사전 고정 · ⛔ 결과를 보고 칸을 고치지 마라): 기준 · 돌파 후 기간 10/30 · 손절 6/10 · 슬리피지 0.1/0.2 — PBUY·ALL 만
+    const cells = [['기준', {}], ['look 10', { look: 10 }], ['look 30', { look: 30 }], ['손절 6', { stopPct: 6 }], ['손절 10', { stopPct: 10 }], ['슬립 0.1', { slip: 0.1 }], ['슬립 0.2', { slip: 0.2 }]]
+    const rows = []
+    console.log(`\n📋 강건성 격자 · 진입 ${base.entry} · ${base.from}~${base.to} (기준: look ${base.look} · 손절 ${base.stopPct}% · 슬립 ${base.slip}%)\n`)
+    console.log('칸        변형  누적%     CAGR%  MDD%     회차  투입대비%  상위10 제외 손익(백만)')
+    for (const [name, o] of cells) {
+      const r = run({ ...base, ...o, only: ['PBUY', 'ALL'] })
+      for (const [k, v] of Object.entries(r.variants)) {
+        rows.push({ cell: name, variant: k, ...v, top10: undefined })
+        console.log(`${name.padEnd(9)} ${k.padEnd(5)} ${String(v.totalPct).padStart(8)} ${String(v.cagrPct).padStart(7)} ${String(v.mddPct).padStart(7)} ${String(v.episodes).padStart(6)} ${String(v.pnlPerInvestedPct).padStart(9)} ${((v.realizedPnl - v.top10Pnl) / 1e6).toFixed(1).padStart(12)}`)
+      }
+    }
+    const file = join(BT_DIR, `fujimoto-126-grid${tag ? `-${tag}` : ''}.json`)
+    writeFileSync(file, JSON.stringify({ base, rows }, null, 2))
+    console.log(`\n  산출: ${file}\n  ⚠️ 분석 도구이며 투자 자문이 아닙니다. 과거 재현은 미래 성과를 보장하지 않습니다.\n`)
+    process.exit(0)
+  }
+  const r = run(base)
   const file = join(BT_DIR, `fujimoto-126${tag ? `-${tag}` : ''}.json`)
   writeFileSync(file, JSON.stringify(r, null, 2))
   print(r)
