@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### `EU` 월간 보유(코어) 삭제 ①②③ — 배포·확인 (2026-12-09~10 · ① `602bbfd` · ② `5b74ab4` · ③ `23c1de3` · 운용 PC 배포 확인 · [스펙](archive/WORK-2026-12-09-core-removal-spec.md))
-
-GUI 전략 탭의 자금 배분 다이얼·검증·저장·IPC·월간 보유 카드 삭제(`Dial.tsx` 삭제) · 두 트리 손절 표시 예외(`isStopLossExempt`) 삭제 — `isStopLossMissing` = 손절선 없음 · 문구(일일 손실 단일 판정 · 장후 패스 `종목마스터 갱신` · KRX 키 용도 = L1·섹터 지도) · 백테스트 Q4ⓑ(입력 `corePct`·`rules`·`coreEtf` 삭제 · 운영 `core_pct` 가 있으면 항상 0/100 패치 · 옛 실행 기록 표시는 유지) · 로컬 키 R3-3(3키 백필·DN-3 이행 삭제 · 기존 파일 키는 보존 · `core-monthly-factor` → `S6_REMOVED_STRATEGY_KEYS` · 미러 투영은 키가 있을 때만) · DB 마이그레이션 0. 게이트 `G-EU11`·`G-EU12` 신규 · 코어 전제 게이트 정리(커밋 메시지에 목록). 끝난 코어 스펙 3건(DN-3·EF·EP) 아카이브.
-
 ### `DT` 일일 손실 지표 "당일 손익" 기준 — 관측 종결·아카이브 (2026-12-10 · [스펙](archive/WORK-2026-11-11-dt-daily-loss-basis-spec.md))
 
 구현 2026-11-11 · 배포 11-13(mini_pc) · 11-16 장 시작 이월 평가손익 9,800원(장부 1건 · 기준가 `file`→`kis`)으로 핵심 경로 실검증. 트립일 알림 % 대조·기준 자산 지연 확정일은 미관측인 채 사용자 판정으로 닫았다(`EU` 로 12월 재조정 관측 조건 소멸 · 산식은 `G-DT#` 가 잠근다).
+
+### `M` 장전 LLM 뉴스 점검 — 보류·섀도 끔 (2026-12-10 · [스펙](archive/WORK-2026-10-19-m-llm-exclusion.md))
+
+M1-S 섀도 관측 10-21~11-16 OK 17일(`BILLING_GUARD` 2일 비관측) · **LLM 제외 17일 전부 0건** · 형식 17/17 · 검색 1~5회/일 → §7.5 *"0건 → 섀도 끄고 M 보류"*(사용자 판정). mini_pc `.env` `PREMARKET_LLM_PROVIDER=off` 지시 · 코드 유지(기본 꺼짐). 대장이 11-02(8/10)에서 갱신되지 않았던 것과 R1-3(후보 0 조건 · 국면 무관) 서술 정정 포함. 11-17~ 은 1단계 후보 0 이라 꼬리 미실행.

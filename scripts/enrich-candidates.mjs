@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 후보 M — 장전 후보 LLM 뉴스 점검 · **M1-S 섀도**(docs/WORK-2026-10-19-m-llm-exclusion.md R0·R2·R3·R4·R8).
+ * 후보 M — 장전 후보 LLM 뉴스 점검 · **M1-S 섀도**(docs/archive/WORK-2026-10-19-m-llm-exclusion.md R0·R2·R3·R4·R8).
  *
  * 1단계 후보(`premarket-stage1-<날짜>.json`)를 `claude` CLI(Pro/Max **구독 로그인**)에 보내 악재 뉴스가 있는
  * 종목을 **빼기만** 하는 판정을 받아 `state/premarket-enrich-<날짜>.json` 에 남긴다.

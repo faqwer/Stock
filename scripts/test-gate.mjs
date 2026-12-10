@@ -25551,7 +25551,7 @@ const styles = { leaving: 'L' }
 }
 
 /**
- * 후보 M · M1-S — 장전 LLM 뉴스 점검 섀도 (docs/WORK-2026-10-19-m-llm-exclusion.md §9 · G-LX2~6 · G-LX7(M1-S) · G-LX9~21).
+ * 후보 M · M1-S — 장전 LLM 뉴스 점검 섀도 (docs/archive/WORK-2026-10-19-m-llm-exclusion.md §9 · G-LX2~6 · G-LX7(M1-S) · G-LX9~21).
  * ⛔ 실제 claude CLI 를 부르지 않는다 — 어댑터는 가짜 spawn 으로만 돌고, 자식 프로세스는 PATH 를 빈 폴더로 둔다
  *    (결함이 생겨도 실 CLI 에 닿지 않게 · 데이터 루트도 임시 폴더).
  * 규약: 소스 grep(주석 제거) + 값 단언 · 함수 경계는 진짜 줄바꿈.

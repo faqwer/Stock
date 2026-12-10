@@ -1,5 +1,5 @@
 /**
- * 후보 M — 장전 LLM 뉴스 점검의 제공자 어댑터 (docs/WORK-2026-10-19-m-llm-exclusion.md R0-2·R0-4·R2·R4-S).
+ * 후보 M — 장전 LLM 뉴스 점검의 제공자 어댑터 (docs/archive/WORK-2026-10-19-m-llm-exclusion.md R0-2·R0-4·R2·R4-S).
  *
  * 어댑터는 **"프롬프트 → 원시 텍스트"** 만 책임진다. 응답의 의미(제외 목록·사유·후보 집합)는 모른다 —
  * 판정은 공통 계층(`enrich-candidates.mjs`)의 `parseExclusion` 한 벌이 한다(⛔ 여기 사본 금지 · G-LX11).
