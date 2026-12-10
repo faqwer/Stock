@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### `EU` ①② 월간 보유(코어) 비활성화·코드 삭제 — 배포 (2026-12-09~10 · ① main `602bbfd`(#57) · ② main `5b74ab4` · [스펙](archive/WORK-2026-12-09-core-removal-spec.md))
-
-사용자 *"월간은 지우자"*(12/1~7 재조정 5일 내내 코어 0건 · 계좌 규모상 1주도 못 산다). ①: build-plan 코어 경로 미진입(capitalPlan corePct 0 · 단기 상한 산식 불변) · apply-plan 이 core 후보·coreRebalance·forcedRebalance 를 계획 전체 거부 · 종목마스터 갱신을 `scripts/kis-master.mjs` 로 분리(장후 3단계 · 마커 키 `master`) · 데몬 기동 시 잔여 코어 안내 1회/일. 잔여 코어의 손절 예외·2단 일일 손실은 ② 까지 그대로. 게이트 G-EU1~6 신규(역주입 6건 확인) · 코어 수용 전제 게이트 18건 삭제(커밋 메시지에 목록). 운용 PC(mini_pc) 12-09 17:21 배포 · 잔여 코어 원격·로컬 0건 · **회사 PC 는 운용하지 않는다**(사용자). 남은 것: 12-10 계획·장후 `steps.master` 확인 → ② 엔진·스크립트 삭제 → ③ GUI·웹·문서.
-
-### `EU` ③ GUI·웹·백테스트·로컬 키 정리 — 구현 (2026-12-10 · 커밋 · [스펙](archive/WORK-2026-12-09-core-removal-spec.md) §4 ③)
+### `EU` 월간 보유(코어) 삭제 ①②③ — 배포·확인 (2026-12-09~10 · ① `602bbfd` · ② `5b74ab4` · ③ `23c1de3` · 운용 PC 배포 확인 · [스펙](archive/WORK-2026-12-09-core-removal-spec.md))
 
 GUI 전략 탭의 자금 배분 다이얼·검증·저장·IPC·월간 보유 카드 삭제(`Dial.tsx` 삭제) · 두 트리 손절 표시 예외(`isStopLossExempt`) 삭제 — `isStopLossMissing` = 손절선 없음 · 문구(일일 손실 단일 판정 · 장후 패스 `종목마스터 갱신` · KRX 키 용도 = L1·섹터 지도) · 백테스트 Q4ⓑ(입력 `corePct`·`rules`·`coreEtf` 삭제 · 운영 `core_pct` 가 있으면 항상 0/100 패치 · 옛 실행 기록 표시는 유지) · 로컬 키 R3-3(3키 백필·DN-3 이행 삭제 · 기존 파일 키는 보존 · `core-monthly-factor` → `S6_REMOVED_STRATEGY_KEYS` · 미러 투영은 키가 있을 때만) · DB 마이그레이션 0. 게이트 `G-EU11`·`G-EU12` 신규 · 코어 전제 게이트 정리(커밋 메시지에 목록). 끝난 코어 스펙 3건(DN-3·EF·EP) 아카이브.
+
+### `DT` 일일 손실 지표 "당일 손익" 기준 — 관측 종결·아카이브 (2026-12-10 · [스펙](archive/WORK-2026-11-11-dt-daily-loss-basis-spec.md))
+
+구현 2026-11-11 · 배포 11-13(mini_pc) · 11-16 장 시작 이월 평가손익 9,800원(장부 1건 · 기준가 `file`→`kis`)으로 핵심 경로 실검증. 트립일 알림 % 대조·기준 자산 지연 확정일은 미관측인 채 사용자 판정으로 닫았다(`EU` 로 12월 재조정 관측 조건 소멸 · 산식은 `G-DT#` 가 잠근다).
