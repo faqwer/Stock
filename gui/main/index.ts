@@ -231,7 +231,7 @@ app.whenReady().then(async () => {
   // 소유해 그 실수를 없앤다. 데몬 가동 중에는 거부한다(같은 파일 동시 쓰기).
   registerRollover(roots)
   // 장후 정산 자동화(후보 Y-5). 거래일 15:50~22:00 창에 `settle-day` → `rollover-lines` →
-  // `core-monthly` 를 **한 번** 순차 실행한다. ⚠️ await — 달력을 등록 시 1회 읽는다.
+  // `kis-master` → 상태 동기화를 **한 번** 순차 실행한다. ⚠️ await — 달력을 등록 시 1회 읽는다.
   // 데몬이 살아 있으면 실행하지 않고 기다린다(STOP 권한 없음).
   await registerPostmarket(roots)
   // 백테스트 원천 수집(분봉·일봉 · 2026-11-09). 장후 패스가 끝난 뒤 하루 1회 · 매매 무관이라 실패를 격리한다.

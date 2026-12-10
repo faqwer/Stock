@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import type { Capital, CapitalVerdict, CommissionVerdict, Mapping, Strategy, UseStrategies } from '../hooks/useStrategies'
-import Dial from '../shared/components/Dial'
+import type { CommissionVerdict, Mapping, Strategy, UseStrategies } from '../hooks/useStrategies'
 import {
   DOWNTREND_EXCEPTION_DAILY_LOSS_PCT,
   DOWNTREND_EXCEPTION_EXPOSURE_PCT,
@@ -38,9 +37,8 @@ import styles from './StrategiesView.module.css'
  * 하락장은 `REGIMES` 밖의 **별도 하락장 카드**(`CN-4`)가 소유한다 — 켜기·끄기의 원천은 매핑 배열이고 행의 `active` 는 거울이다.
  *
  * **국면별 매핑 카드 (④ §10.3)** — 국면 하나당 **단기 매매 전략의 우선순위 배열** + 국면 동시보유 상한
- * (`max_positions`) + 국면 노출 상한(`exposure_pct`)을 함께 편집한다. 월간 보유(`core-monthly-factor`)는
- * ③ 이 소유하는 상수라 이 화면에서는 별도 카드로 **읽기 전용** 표시만 한다 — 단기 매매 배열에
- * 넣으려 하면 main 이 거부한다(§10.4).
+ * (`max_positions`) + 국면 노출 상한(`exposure_pct`)을 함께 편집한다. (옛 월간 보유 카드·자금 배분 다이얼은
+ * EU ③ 에서 삭제됐다 — 단기 매매 몫 하나뿐이다.)
  *
  * **검증의 소유자는 main 이다.** 여기서 하는 숫자 파싱·정수 검사는 입력 편의용 힌트일 뿐이고,
  * 저장 게이트(shape·존재성·중복·범위)는 `gui/main/strategyFile.ts::validateMapping` 이 다시 잠근다.
@@ -54,8 +52,6 @@ interface Props {
    탭에는 돌아갈 자리가 없다(전체화면 전환이 아니다). */
 
 const ALLOWED_REGIME_OPTIONS = ['UPTREND', 'SIDEWAYS', 'CORRECTION'] as const
-
-const CORE_STRATEGY_KEY = 'core-monthly-factor'
 
 /** DN-8 — 주도주 L1 편집기에서 숨기는 필드(판정에 쓰이지 않는 자리표시 % 4값). */
 const L1_HIDDEN_FIELDS: readonly string[] = ['stop_loss_pct', 'take_profit_1_pct', 'take_profit_2_pct', 'trailing_stop_pct']
@@ -269,28 +265,12 @@ function capWarning(
   return null
 }
 
-// ── 자금 배분 (후보 BY R7) ──
-// ⛔ 검증 산식 사본을 두지 않는다 — 빨강·저장 거부는 main 의 `validateCapital`(IPC) 결과로만 정한다(R5-5).
-const CAPITAL_SAVED_TEXT = '저장했습니다 — 다음 장전 편성(2단계)과 다음 데몬 기동부터 쓰입니다.'
-
-type CapitalDraft = { core: string; max: string }
-
 /** 파일 원값(타입 미보장)을 입력칸 원문으로. */
 function rawText(v: unknown): string {
   if (v === undefined || v === null) return ''
   if (typeof v === 'string') return v
   if (typeof v === 'object') return JSON.stringify(v)
   return String(v)
-}
-
-/** 입력칸 원문 → 검증 IPC payload. 비어 있으면 null 을 보내 main 이 SHAPE/MAX_RANGE 로 판정하게 한다. */
-function capitalPayload(core: string, max: string) {
-  const c = core === '' ? null : Number(core)
-  return {
-    core_pct: c,
-    satellite_pct: c === null ? null : 100 - c,
-    core_max_positions: max === '' ? null : Number(max),
-  }
 }
 
 export default function StrategiesView({ strategies }: Props) {
@@ -302,8 +282,6 @@ export default function StrategiesView({ strategies }: Props) {
     lastSave,
     save,
     saveMapping,
-    saveCapital,
-    validateCapital,
     saveCommission,
     validateCommission,
   } = strategies
@@ -319,25 +297,6 @@ export default function StrategiesView({ strategies }: Props) {
     correction: '',
   })
   const dragRef = useRef<{ regime: RegimeKey; index: number } | null>(null)
-
-  // 자금 배분 — draft 가 null 이면 파일 값을 그대로 보여 준다(열기만 해서는 값이 바뀌지 않는다 · R7-5).
-  const [capDraft, setCapDraft] = useState<CapitalDraft | null>(null)
-  const [capVerdict, setCapVerdict] = useState<CapitalVerdict | null>(null)
-  const [capAttempted, setCapAttempted] = useState(false)
-  const [capSaved, setCapSaved] = useState(false)
-  const capSeq = useRef(0)
-
-  // 입력이 바뀔 때마다 main 에 검증을 묻는다(응답 순서가 뒤바뀌면 옛 응답을 버린다).
-  useEffect(() => {
-    if (!capDraft) {
-      setCapVerdict(null)
-      return
-    }
-    const seq = ++capSeq.current
-    void validateCapital(capitalPayload(capDraft.core, capDraft.max)).then((v) => {
-      if (seq === capSeq.current) setCapVerdict(v)
-    })
-  }, [capDraft, validateCapital])
 
   // 거래 비용(후보 CK · 표시 전용) — draft 가 null 이면 파일 원문을 그대로 보인다(손상값을 기본값으로 바꿔 보이지 않는다).
   const [comDraft, setComDraft] = useState<string | null>(null)
@@ -381,8 +340,6 @@ export default function StrategiesView({ strategies }: Props) {
     return set
   }, [state])
 
-  const coreStrategy = state?.strategies?.[CORE_STRATEGY_KEY] ?? null
-
   if (loadError) {
     return (
       <section className={styles.panel}>
@@ -403,66 +360,6 @@ export default function StrategiesView({ strategies }: Props) {
 
   const locked = state.locked
 
-  // ── 자금 배분 파생값 ──
-  const capital = state.capital
-  const coreText = capDraft
-    ? capDraft.core
-    : capital.unset
-      ? '0'
-      : capital.display
-        ? String(capital.display.corePct)
-        : rawText(capital.raw.core_pct)
-  const maxText = capDraft
-    ? capDraft.max
-    : capital.raw.core_max_positions == null
-      ? String(capital.limit)
-      : rawText(capital.raw.core_max_positions)
-  const satText = capDraft
-    ? coreText === '' || !Number.isFinite(Number(coreText))
-      ? ''
-      : String(100 - Number(coreText))
-    : capital.unset
-      ? '100'
-      : capital.display
-        ? String(capital.display.satellitePct)
-        : rawText(capital.raw.satellite_pct)
-  // 다이얼: 정수가 아니면 빈 원(0/0) — 합이 100 이 아니면 있는 그대로 그린다.
-  const dialCore = capDraft ? Number(coreText || 0) : capital.display ? capital.display.corePct : 0
-  const dialSat = capDraft ? 100 - dialCore : capital.display ? capital.display.satellitePct : 0
-  // 판정: 조작 전엔 파일 판독(verdict), 조작 후엔 검증 IPC 결과. IPC 가 실패하면(null) 빨강으로 단정하지 않는다.
-  const capVerdictNow: { ok: boolean; code?: string; error?: string } = capDraft
-    ? (capVerdict ?? { ok: true })
-    : capital.verdict
-  const coreRed = !capVerdictNow.ok && ['SHAPE', 'SUM', 'PER_NAME_CAP'].includes(capVerdictNow.code ?? '')
-  const maxRed = !capVerdictNow.ok && ['MAX_RANGE', 'PER_NAME_CAP'].includes(capVerdictNow.code ?? '')
-  // 거부 사유가 있으면 버튼을 미리 막는다(최종 거부는 main 저장 경로가 한 번 더 한다).
-  const capSaveBlocked = !capVerdictNow.ok
-
-  // 월간 보유 카드 (후보 CF) — 정원·비중은 전략 행의 자리표시값(0)이 아니라 **저장된** 자금 배분에서 온다.
-  // ⛔ 드래프트를 쓰지 마라 — 저장 전 입력이 카드에 번지면 매매 중인 값처럼 보인다.
-  // 부재 상한은 `capital.limit` 승계(main `capitalState` 와 같은 규약). 1~limit 밖은 엔진이 손상으로 보고
-  // 코어를 편성하지 않는다(`build-plan` 종목당 예산 null) — 원문을 `손상` 표기로 보이고 비중은 '—'.
-  const fileCoreMax = capital.raw.core_max_positions ?? capital.limit
-  const coreMaxN =
-    typeof fileCoreMax === 'number' && Number.isInteger(fileCoreMax) && fileCoreMax >= 1 && fileCoreMax <= capital.limit
-      ? fileCoreMax
-      : null
-  const coreMaxText = coreMaxN === null ? `손상 ${JSON.stringify(fileCoreMax)}` : `${coreMaxN}종`
-  // 비중은 엔진 `engine/state.mjs::capitalPcts` 술어를 따른다 — 두 값이 0~100 정수이고 합 ≤ 100 이 아니면
-  // 엔진은 미설정 모드(코어 0%)다. ⛔ `capital.display` 로 거르지 마라(정수인지만 본다 · 합 110 을 통과시킨다).
-  const fileCorePct = capital.raw.core_pct
-  const fileSatPct = capital.raw.satellite_pct
-  const pctOk = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100
-  const coreUnsetMode = !(pctOk(fileCorePct) && pctOk(fileSatPct) && fileCorePct + fileSatPct <= 100)
-  // DN-3 — 시총가중 · 종목당 상한 = 월간 보유 비중 × 20%(옛 엔진 코어 상수 · EU ③ 에서 삭제) · 소수 1자리 내림.
-  //   정수 연산으로 먼저 10배해 부동소수 오차를 피한다(× 0.2 = × 2 ÷ 10).
-  const corePerNameText =
-    coreMaxN === null
-      ? '—'
-      : coreUnsetMode
-        ? '0% (월간 보유 미설정)'
-        : `시총가중 · 종목당 최대 ${Math.floor((fileCorePct as number) * 2) / 10}% (${fileCorePct}% × 20%)`
-
   // ── 거래 비용 파생값 (후보 CK) ── 판정은 main(`validateCommission`) 결과로만 정한다.
   const commission = state.commission
   const comText = comDraft ?? rawText(commission.raw)
@@ -472,7 +369,6 @@ export default function StrategiesView({ strategies }: Props) {
 
   const submitCommission = async () => {
     if (comDraft === null) return
-    setCapAttempted(false)
     setComAttempted(true)
     setComSaved(false)
     const ok = await saveCommission(comDraft)
@@ -480,25 +376,6 @@ export default function StrategiesView({ strategies }: Props) {
       setComDraft(null)
       setComAttempted(false)
       setComSaved(true)
-    }
-  }
-
-  const editCapital = (patch: Partial<CapitalDraft>) => {
-    setCapSaved(false)
-    setCapAttempted(false)
-    setCapDraft({ core: coreText, max: maxText, ...patch })
-  }
-
-  const submitCapital = async () => {
-    const p = capitalPayload(coreText, maxText)
-    if (p.core_pct === null || p.satellite_pct === null || p.core_max_positions === null) return
-    setCapAttempted(true)
-    setCapSaved(false)
-    const ok = await saveCapital(p as Capital)
-    if (ok) {
-      setCapDraft(null)
-      setCapAttempted(false)
-      setCapSaved(true)
     }
   }
 
@@ -538,7 +415,7 @@ export default function StrategiesView({ strategies }: Props) {
       setDraftError(parsed.error)
       return
     }
-    setCapAttempted(false)
+    setComAttempted(false)
     const ok = await save(parsed.value)
     if (ok) closeEdit()
   }
@@ -565,7 +442,7 @@ export default function StrategiesView({ strategies }: Props) {
       return
     }
     setMappingError(null)
-    setCapAttempted(false)
+    setComAttempted(false)
     const ok = await saveMapping(parsed.value)
     if (ok) setMappingDraft(null)
   }
@@ -605,7 +482,7 @@ export default function StrategiesView({ strategies }: Props) {
   const dtSaved: string[] | null =
     state.mapping && Array.isArray(state.mapping.downtrend_strategy_keys) ? state.mapping.downtrend_strategy_keys : null
   const dtKeys: string[] | null = mappingDraft ? mappingDraft.downtrend_strategy_keys : dtSaved
-  const dtPool = strategyList.filter((s) => s.allowed_regimes.includes('DOWNTREND') && s.strategy_key !== CORE_STRATEGY_KEY)
+  const dtPool = strategyList.filter((s) => s.allowed_regimes.includes('DOWNTREND'))
   const dtEligible = dtPool.filter((s) => !(dtKeys ?? []).includes(s.strategy_key))
   const dtWarn = dtKeys ? capWarning(dtKeys, state.strategies, DOWNTREND_EXCEPTION_MAX_POSITIONS) : null
   // 어긋남은 **저장된** 상태로 잰다(편집 중 초안과 무관). 둘 다 엔진에서는 꺼짐이다(AND).
@@ -644,95 +521,6 @@ export default function StrategiesView({ strategies }: Props) {
       </div>
 
       {locked && <p className={styles.warn}>▲ {state.lockReason}</p>}
-
-      {/* ── 자금 배분 (후보 BY R7) ── */}
-      <section className={styles.section}>
-        <div className={styles.head}>
-          <h3 className={styles.sectionTitle}>자금 배분</h3>
-          <p className={styles.sectionNote}>
-            자산을 월간 보유와 단기 매매로 나누는 비중입니다. 12시에서 시계 방향으로 월간 보유(빨강)가
-            시작하고 나머지가 단기 매매(회색)입니다. 합은 항상 100 입니다.
-          </p>
-        </div>
-        <div className={styles.capitalRow}>
-          <Dial
-            title="자금 배분 다이얼"
-            segments={[
-              { value: dialCore, color: 'var(--color-up)', fg: 'var(--dial-core-fg)', label: '월간 보유' },
-              { value: dialSat, color: 'var(--dial-sat)', fg: 'var(--dial-sat-fg)', label: '단기 매매' },
-            ]}
-            onChange={([x]) => editCapital({ core: String(x) })}
-          />
-          <div className={styles.capitalFields}>
-            <div className={styles.capitalLegend}>
-              <span className={`${styles.swatch} ${styles.swatchCore}`} aria-hidden="true" />
-              <label className={styles.label} htmlFor="cap-core">
-                월간 보유(%)
-              </label>
-              <input
-                id="cap-core"
-                className={`${styles.input} ${styles.capitalInput} ${coreRed ? styles.inputError : ''}`}
-                type="text"
-                inputMode="numeric"
-                value={coreText}
-                aria-invalid={coreRed}
-                onChange={(e) => {
-                  const v = e.target.value
-                  if (v !== '' && (!/^\d{1,3}$/.test(v) || Number(v) > 100)) return
-                  editCapital({ core: v === '' ? '' : String(Number(v)) })
-                }}
-              />
-            </div>
-            <div className={styles.capitalLegend}>
-              <span className={`${styles.swatch} ${styles.swatchSat}`} aria-hidden="true" />
-              <span className={styles.label}>단기 매매(%)</span>
-              <span className={styles.capitalReadout}>{satText === '' ? '—' : satText}</span>
-            </div>
-            <div className={styles.capitalLegend}>
-              <span className={styles.swatch} aria-hidden="true" />
-              <label className={styles.label} htmlFor="cap-max">
-                월간 보유 — 시총 상위 N (기본 {capital.limit})
-              </label>
-              <input
-                id="cap-max"
-                className={`${styles.input} ${styles.capitalInput} ${maxRed ? styles.inputError : ''}`}
-                type="text"
-                inputMode="numeric"
-                value={maxText}
-                aria-invalid={maxRed}
-                onChange={(e) => {
-                  const v = e.target.value
-                  if (v !== '' && (!/^[1-9]\d{0,2}$/.test(v) || Number(v) > capital.limit)) return
-                  editCapital({ max: v })
-                }}
-              />
-            </div>
-            <p className={styles.sectionNote}>
-              KOSPI 시가총액 상위 N 종목을 시총 비중으로 담습니다(종목당 최대 월간 보유 예산의 20% · 기본 {capital.limit}).
-              계좌 대비 종목당 {capital.perNameCapPct}% 를 넘는 조합은 저장되지 않습니다.
-            </p>
-          </div>
-        </div>
-        {(coreRed || maxRed) && capVerdictNow.error && (
-          <p className={styles.alert} role="alert">
-            {capVerdictNow.error}
-          </p>
-        )}
-        {capAttempted && actionError && <p className={styles.alert}>{actionError}</p>}
-        {capSaved && <p className={styles.ok}>● {CAPITAL_SAVED_TEXT}</p>}
-        <div className={styles.actions}>
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnPrimary}`}
-            disabled={locked || busy || capSaveBlocked}
-            title={locked ? (state.lockReason ?? undefined) : undefined}
-            onClick={() => void submitCapital()}
-          >
-            자금 배분 저장
-          </button>
-          {locked && <span className={styles.sectionNote}>데몬·장전 브리핑 가동 중에는 저장할 수 없습니다.</span>}
-        </div>
-      </section>
 
       {/* ── 거래 비용 (표시 전용 · 후보 CK) ── 엔진 소비자 0 이라 데몬 가동 중에도 저장한다. */}
       <section className={styles.section}>
@@ -789,65 +577,6 @@ export default function StrategiesView({ strategies }: Props) {
         </div>
       </section>
 
-      {/* ── 월간 보유 전략 (읽기 전용) ── */}
-      <section className={styles.section}>
-        <div className={styles.head}>
-          <h3 className={styles.sectionTitle}>월간 보유 전략</h3>
-          <p className={styles.sectionNote}>
-            모든 국면 공통으로 편성되는 월간 보유 전략입니다 — KOSPI 시가총액 상위
-            종목(정원 수만큼)을 시총 비중으로 담고(종목당 최대 20%) 매월 1~5번째 거래일 중 첫날(하락장 날에도)에 전 종목을
-            목표 비중으로 다시 맞춥니다. 이 화면에서 편집할 수 없습니다 — 단기 매매 배열에 추가해도 저장 시 거부됩니다.
-          </p>
-        </div>
-        {!coreStrategy && (
-          <p className={styles.sectionNote}>
-            <code>{CORE_STRATEGY_KEY}</code> 가 아직 시딩되지 않았습니다. 데몬을 한 번 기동하세요.
-          </p>
-        )}
-        {coreStrategy && (
-          <div className={`${styles.card} ${styles.coreCard}`}>
-            <div className={styles.cardHead}>
-              <div>
-                <h4 className={styles.cardTitle}>
-                  {coreStrategy.display_name}
-                  <span className={styles.cardKey}>{coreStrategy.strategy_key}</span>
-                </h4>
-              </div>
-              <div className={styles.badgeRow}>
-                <span className={`${styles.badge} ${styles.badgeCore}`}>월간 보유(KOSPI 시총가중) · GUI 편집 대상 아님</span>
-              </div>
-            </div>
-            <div className={styles.summary}>
-              <span className={styles.summaryItem}>
-                <span className={styles.summaryLabel}>정원</span>
-                {coreMaxText}
-              </span>
-              <span className={styles.summaryItem}>
-                <span className={styles.summaryLabel}>비중</span>
-                {corePerNameText}
-              </span>
-              <span className={styles.summaryItem}>
-                <span className={styles.summaryLabel}>손절</span>
-                {/* DN-3 C-3 — 월간 보유는 손절선이 없다(운영규칙 2 의 월간 보유 예외). 전략 행의 stop_loss_pct 는 DB CHECK 자리표시자다. */}
-                없음 · 월간 재조정
-              </span>
-              <span className={styles.summaryItem}>
-                <span className={styles.summaryLabel}>1익절</span>
-                없음
-              </span>
-              <span className={styles.summaryItem}>
-                <span className={styles.summaryLabel}>2익절</span>
-                없음
-              </span>
-              <span className={styles.summaryItem}>
-                <span className={styles.summaryLabel}>트레일</span>
-                없음
-              </span>
-            </div>
-          </div>
-        )}
-      </section>
-
       {/* ── 국면별 단기 매매 매핑 ── */}
       <section className={styles.section}>
         <div className={styles.head}>
@@ -900,7 +629,6 @@ export default function StrategiesView({ strategies }: Props) {
 
                 const eligible = strategyList.filter(
                   (s) =>
-                    s.strategy_key !== CORE_STRATEGY_KEY &&
                     s.allowed_regimes.includes(label) &&
                     s.active !== false &&
                     !draftKeys.includes(s.strategy_key),
@@ -1196,9 +924,6 @@ export default function StrategiesView({ strategies }: Props) {
         )}
         <div className={styles.list}>
           {strategyList.map((s) => {
-            // 월간 보유 행의 정원·비중·익절·트레일은 자리표시값이다 — 위 월간 보유 카드와 같은 파생을 쓴다(후보 CF).
-            // 일한도도 엔진이 읽지 않는다 — `resolveActiveStrategies` 가 이 키를 빼고 활성 단기 전략 중 가장 엄격한 값을 쓴다.
-            const isCore = s.strategy_key === CORE_STRATEGY_KEY
             // DN-8 — 주도주 L1: % 4값은 DB 자리표시라 말하지 않는다(손절 ATR 고정 · 익절 없음 · 트레일링 없음). 표시 전용.
             const isL1 = s.strategy_key === LEADER_L1_KEY
             const fixedLines = fixedLineTexts(s.strategy_key)
@@ -1214,9 +939,6 @@ export default function StrategiesView({ strategies }: Props) {
                 <div className={styles.badgeRow}>
                   {mappedKeys.has(s.strategy_key) && (
                     <span className={`${styles.badge} ${styles.badgeMapped}`}>매핑됨</span>
-                  )}
-                  {s.strategy_key === CORE_STRATEGY_KEY && (
-                    <span className={`${styles.badge} ${styles.badgeCore}`}>월간 보유</span>
                   )}
                   {isL1 && <span className={`${styles.badge} ${styles.badgeCore}`}>주도주 L1</span>}
                   {s.allowed_regimes.includes('DOWNTREND') && (
@@ -1257,11 +979,11 @@ export default function StrategiesView({ strategies }: Props) {
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>정원</span>
-                  {isCore ? coreMaxText : `${s.max_positions}종`}
+                  {`${s.max_positions}종`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>비중</span>
-                  {isCore ? corePerNameText : `${s.position_size_pct}%`}
+                  {`${s.position_size_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>손절</span>
@@ -1269,26 +991,26 @@ export default function StrategiesView({ strategies }: Props) {
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>1익절</span>
-                  {fixedLines ? fixedLines.tp : isCore ? '없음' : `${s.take_profit_1_pct}%`}
+                  {fixedLines ? fixedLines.tp : `${s.take_profit_1_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>2익절</span>
-                  {fixedLines || isCore ? '없음' : s.take_profit_2_pct == null ? '—' : `${s.take_profit_2_pct}%`}
+                  {fixedLines ? '없음' : s.take_profit_2_pct == null ? '—' : `${s.take_profit_2_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>트레일</span>
-                  {fixedLines ? fixedLines.trail : isCore ? '없음' : `${s.trailing_stop_pct}%`}
+                  {fixedLines ? fixedLines.trail : `${s.trailing_stop_pct}%`}
                 </span>
                 <span className={styles.summaryItem}>
                   <span className={styles.summaryLabel}>일한도</span>
-                  {isCore ? '공통(활성 단기 전략 기준)' : `${s.max_daily_loss_pct}%`}
+                  {`${s.max_daily_loss_pct}%`}
                 </span>
               </div>
               <div className={styles.cardActions}>
                 <button
                   type="button"
                   className={`${styles.btn} ${styles.btnSmall}`}
-                  disabled={locked || busy || s.strategy_key === CORE_STRATEGY_KEY}
+                  disabled={locked || busy}
                   onClick={() => openEdit(s.strategy_key)}
                 >
                   편집
@@ -1300,7 +1022,7 @@ export default function StrategiesView({ strategies }: Props) {
         </div>
       </section>
 
-      {actionError && !capAttempted && <p className={styles.alert}>{actionError}</p>}
+      {actionError && !comAttempted && <p className={styles.alert}>{actionError}</p>}
       {lastSave && (
         <p className={styles.ok}>
           ● 저장했습니다 — {lastSave.saved}. 데몬을 재기동해야 새 값으로 매매합니다.

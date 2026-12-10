@@ -748,7 +748,7 @@ export default function DaemonControl({
             부른다 — 두 번째 실행 경로를 만들면 가드가 갈라진다. 재배치의 `rolledOverAt`
             가드는 여기서도 그대로다(`force: false`) — 의도적 재실행은 아래 버튼이 소유한다. */}
         <p className={styles.note}>
-          거래일 <strong>15:50~22:00</strong> 창에 GUI가 정산 → 재배치 → 월간 보유 편성을 한 번
+          거래일 <strong>15:50~22:00</strong> 창에 GUI가 정산 → 재배치 → 종목마스터 갱신 → 상태 동기화를 한 번
           자동 실행합니다(데몬이 스스로 끝난 뒤). 아래 버튼은 그 패스가 실패했을 때의
           복구용입니다.
         </p>
@@ -759,13 +759,13 @@ export default function DaemonControl({
             className={styles.btn}
             onClick={() => void postmarket.run()}
             disabled={pmkDisabled}
-            title={pmkBlockReason ?? '정산 → 재배치 → 월간 보유 편성을 순서대로 1회 실행합니다.'}
+            title={pmkBlockReason ?? '정산 → 재배치 → 종목마스터 갱신 → 상태 동기화를 순서대로 1회 실행합니다.'}
           >
             장후 정산 지금 실행
           </button>
           <span className={styles.hint}>{pmkLine}</span>
           {postmarket.busy && (
-            <span className={styles.hint}>실행 중… (월간 보유 편성일에는 최대 1시간)</span>
+            <span className={styles.hint}>실행 중…</span>
           )}
         </div>
 

@@ -227,7 +227,7 @@ export default function App() {
       label: '현황',
       render: () => (
         <>
-          {/* 손절선 없는 보유 수(2026-10-26 · 웹 현황 요약 줄과 같은 경고 — GUI 는 웹의 상위집합). 판정은 isStopLossMissing(손절선 없음 ∧ 월간 보유 아님 · DN-3 C-3),
+          {/* 손절선 없는 보유 수(2026-10-26 · 웹 현황 요약 줄과 같은 경고 — GUI 는 웹의 상위집합). 판정은 isStopLossMissing(손절선 없음 · 예외 없음 · EU ③),
               보유를 못 읽었으면(rows null) 내지 않는다 — 모름을 0 으로도, 경고로도 접지 않는다. */}
           {(() => {
             const n = (board.positions.rows ?? []).filter(isStopLossMissing).length

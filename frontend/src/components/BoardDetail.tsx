@@ -18,7 +18,7 @@ import { useCandles } from '../hooks/useCandles'
 import type { Candle, Position, TrailingStop, WatchlistItem } from '../lib/types'
 import { krw, krwSigned, money, num, strategyDisplayName, timeLabel, type StrategyNameLookup } from '../lib/format'
 import { CandleChart } from './CandleChart'
-import { isNearStopLoss, isStopLossExempt, isStopLossMissing, stopProximityPct } from '../lib/stopProximity'
+import { isNearStopLoss, isStopLossMissing, stopProximityPct } from '../lib/stopProximity'
 import type { RevealMemory } from '../lib/useChartReveal'
 import type { MarkerFill } from '../lib/tradeMarkers'
 import panels from './panels.module.css'
@@ -124,7 +124,7 @@ function PositionDetailPanel({
           </div>
         </header>
 
-        {/* 경고 배너: 손절선 없음 — 월간 보유는 손절 예외라 정상 상태다(DN-3 C-3) */}
+        {/* 경고 배너: 손절선 없음 — 예외 없음(EU ③ · 옛 월간 보유 예외 삭제) */}
         {isStopLossMissing(p) && (
           <div className={`${panels.banner} ${panels.bannerDanger}`} role="alert">
             <span className={panels.bannerTitle}>손절선이 설정돼 있지 않습니다</span>
@@ -200,7 +200,7 @@ function PositionDetailPanel({
             <dl className={styles.fields}>
               <FieldRow
                 label="손절선"
-                value={isStopLossExempt(p) ? '월간 재조정 · 손절 없음' : krw(p.stop_loss)}
+                value={krw(p.stop_loss)}
                 tone={isStopLossMissing(p) || nearStopLoss ? 'down' : undefined}
                 warn={isStopLossMissing(p) || nearStopLoss}
               />
@@ -237,7 +237,7 @@ function PositionDetailPanel({
           candlesError={!!candles.error}
           period={period}
           onPeriodChange={setPeriod}
-          stopLoss={isStopLossExempt(p) ? null : p.stop_loss}
+          stopLoss={p.stop_loss}
           takeProfit1={p.take_profit_1}
           takeProfit2={p.take_profit_2}
           anchorPrice={p.avg_price}

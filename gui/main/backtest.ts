@@ -44,7 +44,7 @@ import { run, tail } from './childProc'
 import type { Roots } from './config'
 import { daemonRunning } from './daemonControl'
 import { isSet, valueOf } from './envFile'
-import { DOWNTREND_ELIGIBLE_KEYS, readSettings, readStrategies, validateCapital } from './strategyFile'
+import { DOWNTREND_ELIGIBLE_KEYS, readSettings, readStrategies } from './strategyFile'
 
 /** R6-4 — U-2(🖧 company_pc 소요) 측정 전 상한. 클라우드 10년 실행 57초 · 3년 13초(2026-11-12). */
 export const RUN_TIMEOUT_MS = 60 * 60_000
@@ -60,11 +60,11 @@ export const KEY_DAILY_LIMIT = 10_000
  *    = 632 + 재시도)이 하루 몫을 그대로 쓴다. 드물어도 넣는다 — 빼면 그날 재수집이 L1 원천을 굶겨 **주간 판정이 생략**된다(매매 영향).
  *    재수집 쪽 대가는 하루 최대 700건 덜 받는 것뿐이다(옛 고정 상한 8,000 보다 여전히 크다).
  *  - sectorMap 24: `gui/main/sectorDaily.ts` 시도 상한 12 × `sector-map.mjs` 시도당 2건(종목·지수).
- *  - coreMonthly 1: 옛 월간 보유 시총 1건(발동일만 · 장후 1회 · 운영 스크립트는 EU ② 에서 삭제 · 백테스트 재현은 `scripts/analysis/coreSim.mjs`).
+ *  (옛 coreMonthly 1건은 EU ③ 에서 뺐다 — 월간 보유 운영 스크립트가 삭제됐고 후속 `kis-master.mjs` 는 KRX 를 부르지 않는다.)
  *  수동 분석 프로브(`scripts/analysis/krx-probe` 등)는 사람이 직접 돌리는 개발 도구라 예약하지 않는다.
  */
-export const KRX_OPS_RESERVE = { leaderL1: 700, sectorMap: 24, coreMonthly: 1 } as const
-export const KRX_OPS_RESERVE_TOTAL = KRX_OPS_RESERVE.leaderL1 + KRX_OPS_RESERVE.sectorMap + KRX_OPS_RESERVE.coreMonthly
+export const KRX_OPS_RESERVE = { leaderL1: 700, sectorMap: 24 } as const
+export const KRX_OPS_RESERVE_TOTAL = KRX_OPS_RESERVE.leaderL1 + KRX_OPS_RESERVE.sectorMap
 /** 장후 수집기(GUI 가 띄운다) — 오늘 아직 안 돌았을 때만 예약. 돈 뒤에는 실제 건수가 장부에 있다(`fetchOne` 이 센다).
  *  최악 = 최근 10거래일 × 5서비스(주식 4 + ETF · EK-1) × (1 + 재시도 1) — `collect-backtest-data.mjs` 의 KRX_DAYS·KRX_SVC·1회 재시도. */
 export const COLLECT_KRX_RESERVE = 10 * 5 * 2
@@ -76,17 +76,7 @@ export const EQUITY_MAN = { min: 10, max: 1_000_000, default: 1_000 } as const
 export const isEquityKRW = (v: unknown): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v % 10_000 === 0 && v >= EQUITY_MAN.min * 10_000 && v <= EQUITY_MAN.max * 10_000
 export const DEFAULT_FROM = '2024-01-02'
-/**
- * 후보 EK-2 — 월간 보유 "바구니 + ETF" 의 ETF 선택지. 코드 원천은 러너 `ds-account-run.mjs::CORE_ETF_CODES`(BAD_CORE_ETF 가 최종 거부) —
- * 이 표는 화면 이름을 붙인 거울이고 G-EK2 가 코드 집합 일치를 잰다. ⛔ 이름 패턴으로 넓히지 마라(스펙 §6 · 운영규칙 4).
- */
-export const CORE_ETF_CHOICES: readonly { code: string; name: string }[] = [
-  { code: '069500', name: 'KODEX 200' },
-  { code: '102110', name: 'TIGER 200' },
-  { code: '148020', name: 'RISE 200' },
-  { code: '105190', name: 'ACE 200' },
-]
-export const CORE_ETF_DEFAULT = '069500'
+/** 옛 월간 보유 전략 키 — EU ③ 시딩이 로컬 맵에서 지운다. 지우기 전 맵(데몬 미기동 PC)에서도 후보에 오르지 않게 거른다. */
 export const CORE_KEY = 'core-monthly-factor'
 const REGIME_OF_CELL: Record<(typeof MAP_CELLS)[number], string> = {
   uptrend_strategy_keys: 'UPTREND',
@@ -140,10 +130,6 @@ export interface OptionsResult {
   defaults: { from: string; equity: number }
   /** 후보 EJ — 시작 자금 입력 범위(만원) · 렌더러는 이 값으로 잠그고 main `validateRunInput` 이 최종 검증. */
   equityMan: { min: number; max: number }
-  /** 후보 EJ — 운영 자금 배분(월간 보유 비중 입력의 기본값 · 판독 실패·손상 = null → 탭 잠금). */
-  opsCapital: OpsCapital | null
-  /** 후보 EK-2 — 월간 보유 ETF 선택지·기본값(main 원천 · 렌더러 사본 0). */
-  coreEtf: { choices: readonly { code: string; name: string }[]; default: string }
   krxKeySet: boolean
   daemonNotice: Notice | null
   /** 안내 문구(main 이 원천 · 렌더러는 사본을 두지 않는다). daemonNotice 가 null 이면 null. */
@@ -284,7 +270,7 @@ export function evaluateBacktestGate(kind: 'run' | 'fetch', ctx: GateCtx): GateV
 export function krxBudget(used: number | null, collectorRanToday: boolean): KrxBudget {
   const reserve = KRX_OPS_RESERVE_TOTAL + (collectorRanToday ? 0 : COLLECT_KRX_RESERVE)
   const n = (v: number) => v.toLocaleString('ko-KR')
-  // 손상(null·비정수·음수)은 0 으로 접지 않는다 — 몫 미지 = 받지 않는다(과소 집계의 대가가 그날 장후 leader-l1·core-monthly 거부다)
+  // 손상(null·비정수·음수)은 0 으로 접지 않는다 — 몫 미지 = 받지 않는다(과소 집계의 대가가 그날 장후 leader-l1 거부다)
   if (used === null || !Number.isInteger(used) || used < 0) {
     return { limit: KEY_DAILY_LIMIT, reserve, used: 0, ledgerOk: false, available: 0, text: `KRX 호출 장부 판독 실패(cache/${LEDGER_FILE}) — 오늘 쓴 몫을 알 수 없어 받지 않는다(내일 자동 회복 · 오늘 손상)` }
   }
@@ -481,8 +467,8 @@ export function validateRunInput(i: unknown): string | null {
   if (o.force !== undefined && typeof o.force !== 'boolean') return `force 는 boolean (받은 값 ${String(o.force)})`
   if (typeof o.from !== 'string' || !ISO_DATE.test(o.from) || typeof o.to !== 'string' || !ISO_DATE.test(o.to) || o.from > o.to) return `기간 형식 오류 (from=${String(o.from)} · to=${String(o.to)})`
   if (!isEquityKRW(o.equity)) return `시작 자금은 ${EQUITY_MAN.min.toLocaleString('ko-KR')}~${EQUITY_MAN.max.toLocaleString('ko-KR')}만원 정수 (받은 값 ${String(o.equity)}원)`
-  const cp = (o as { corePct?: unknown }).corePct
-  if (cp !== undefined && !(typeof cp === 'number' && Number.isInteger(cp))) return `월간 보유 비중은 정수 (받은 값 ${String(cp)})`
+  // EU ③ (Q4 ⓑ) — 월간 보유 옵션(비중·규칙·ETF)은 삭제됐다. 옛 렌더러가 보내면 조용히 무시하지 않고 거부한다(결과표에 고르지 않은 조합이 적히지 않게).
+  for (const k of ['corePct', 'rules', 'coreEtf']) if (Object.hasOwn(o, k)) return `월간 보유 옵션 '${k}' 는 삭제됐다(EU) — GUI 를 다시 빌드한다`
   const m = o.mapping as Record<string, unknown> | null
   if (!m || typeof m !== 'object') return '매핑 없음'
   for (const c of MAP_CELLS) {
@@ -490,12 +476,6 @@ export function validateRunInput(i: unknown): string | null {
     if (!Array.isArray(v) || v.some((k) => typeof k !== 'string')) return `매핑 형식 오류 (${c})`
   }
   if (Object.keys(m).some((k) => !(MAP_CELLS as readonly string[]).includes(k))) return '매핑에 알 수 없는 칸'
-  // 후보 EF 후속 — 규칙 선택(부재 = 하락장엔 재조정 미룸 · 'ef' = 매월 재조정(국면 무관) → 러너 `--core-mode v2` · 하락장 칸과 무관).
-  const rules = (o as { rules?: unknown }).rules
-  if (rules !== undefined && rules !== 'ef') return `규칙은 'ef' 만 (받은 값 ${String(rules)})`
-  // 후보 EK-2 — 월간 보유 방식(부재 = 바구니 · 코드 = 바구니 + 그 ETF → 러너 `--core-etf`). 규칙·EI 와 함께 쓸 수 있다(러너 허용 조합).
-  const ce = (o as { coreEtf?: unknown }).coreEtf
-  if (ce !== undefined && !CORE_ETF_CHOICES.some((x) => x.code === ce)) return `월간 보유 ETF 는 ${CORE_ETF_CHOICES.map((x) => x.code).join('·')} 만 (받은 값 ${String(ce)})`
   // 후보 EI §13 — 이 전략은 러너의 별도 흐름(pb-b1c)으로 돈다. 다른 하락장 전략과의 합계 상한 공유는 검증되지 않았다 → 단독만.
   const dt = m.downtrend_strategy_keys as string[]
   if (dt.includes(EI_KEY) && dt.length > 1) return '하락장 신고가 뒤 재눌림은 하락장 칸에 혼자만 고를 수 있다 — 다른 하락장 전략과 함께 도는 경우(두 흐름의 합계 상한 공유)는 백테스트로 검증되지 않았다. 하나만 남기고 다시 실행한다.'
@@ -514,7 +494,7 @@ export function eiRunOf(mapping: MappingInput): { mapping: MappingInput; extra: 
 
 /**
  * R2-2·R3-3 — 운영 매핑과 같으면 매핑 패치 없음 · 다르면 4칸 + 선택 키 active:true.
- * 후보 EJ — 자금 배분 패치(`capitalPatchOf` 결과)가 있으면 같은 settings 에 얹는다(한 패치 · 러너는 얕은 병합). 둘 다 없으면 null(virtual:false).
+ * 코어 끄기 패치(`noCorePatchOf` 결과)가 있으면 같은 settings 에 얹는다(한 패치 · 러너는 얕은 병합). 둘 다 없으면 null(virtual:false).
  */
 export function patchFor(mapping: MappingInput, ops: MappingInput | null, capital: CapitalPatch | null = null): string | null {
   const same = ops !== null && MAP_CELLS.every((c) => JSON.stringify(mapping[c]) === JSON.stringify(ops[c]))
@@ -525,29 +505,17 @@ export function patchFor(mapping: MappingInput, ops: MappingInput | null, capita
   return JSON.stringify({ settings, strategies: Object.fromEntries(keys.map((k) => [k, { active: true }])) })
 }
 
-/** 후보 EJ — 운영 자금 배분. `core_max_positions` 는 입력 검증(`validateCapital`)에 그대로 쓴다(이번 범위 밖 · 운영값). */
-export interface OpsCapital { core_pct: number; satellite_pct: number; core_max_positions: number }
 export interface CapitalPatch { core_pct: number; satellite_pct: number }
 /**
- * 운영 settings → 자금 배분(검증 통과분만 · 손상 = null — ⛔ 상수로 메우지 마라).
- * 미설정 모드(두 비중 0)는 그대로 돌려준다 — 입력이 운영 `core_pct` 와 같으면 패치를 만들지 않아 운영 그대로 돈다.
+ * EU ③ (Q4 ⓑ) — 백테스트는 **항상 코어 0** 으로 돈다. 운영 `settings.json` 에는 새 빌드가 읽지 않는 옛 `core_pct` 가
+ * 남는다(R3-3-1 · 파일에서 지우지 않는다) — 러너(`ds-account-run.mjs` · 분석 도구 · 옛 정책 재현 그대로)는 그 값을 읽어
+ * 월간 보유를 시뮬레이션하므로, 코어 0·단기 100% 가 아니면 `{core_pct:0, satellite_pct:100}` 를 얹어 끈다(부재·(0,0)·(0,100) 이면 패치 없음).
  */
-export function opsCapitalOf(s: Record<string, unknown> | null): OpsCapital | null {
-  if (!s) return null
-  const unset = s.core_pct === 0 && s.satellite_pct === 0
-  const v = validateCapital({ core_pct: s.core_pct, satellite_pct: unset ? 100 : s.satellite_pct, core_max_positions: s.core_max_positions })
-  return v.ok ? { core_pct: v.value.core_pct, satellite_pct: s.satellite_pct as number, core_max_positions: v.value.core_max_positions } : null
-}
-/**
- * 후보 EJ — 탭의 월간 보유 비중 → 패치. 부재 = 운영 그대로(패치 없음) · 운영 `core_pct` 와 같음 = 패치 없음("운영과 같음").
- * 단기 몫 = 100 − 입력(자동). 검증은 `validateCapital` 1벌(⛔ 산식 사본 금지 · 값을 고치지 않고 거부만).
- */
-export function capitalPatchOf(corePct: unknown, ops: OpsCapital | null): { ok: true; patch: CapitalPatch | null } | { ok: false; error: string } {
-  if (corePct === undefined) return { ok: true, patch: null }
-  if (!ops) return { ok: false, error: '운영 자금 배분(state/settings.json 의 core_pct·satellite_pct·core_max_positions)을 읽지 못해 월간 보유 비중을 정할 수 없다 — 전략 탭에서 자금 배분을 확인한다.' }
-  const v = validateCapital({ core_pct: corePct, satellite_pct: typeof corePct === 'number' ? 100 - corePct : corePct, core_max_positions: ops.core_max_positions })
-  if (!v.ok) return { ok: false, error: `월간 보유 비중 ${String(corePct)} — ${v.error}` }
-  return { ok: true, patch: v.value.core_pct === ops.core_pct ? null : { core_pct: v.value.core_pct, satellite_pct: v.value.satellite_pct } }
+export function noCorePatchOf(s: Record<string, unknown> | null): CapitalPatch | null {
+  // 두 키가 다 없거나 러너가 "코어 0 · 단기 100%" 로 읽는 (0,0)·(0,100) 이면 패치 없음 — 그 밖(손편집 (0,60) 포함)은 끈다
+  if (!s || (!Object.hasOwn(s, 'core_pct') && !Object.hasOwn(s, 'satellite_pct'))) return null
+  if (s.core_pct === 0 && (s.satellite_pct === 0 || s.satellite_pct === 100)) return null
+  return { core_pct: 0, satellite_pct: 100 }
 }
 
 // ---------------------------------------------------------------------------
@@ -708,8 +676,6 @@ function optionsOf(roots: Roots): OptionsResult {
     opsMapping,
     defaults: { from: DEFAULT_FROM, equity: EQUITY_MAN.default * 10_000 },
     equityMan: { min: EQUITY_MAN.min, max: EQUITY_MAN.max },
-    opsCapital: opsCapitalOf(st ? (st.settings as unknown as Record<string, unknown>) : null),
-    coreEtf: { choices: CORE_ETF_CHOICES, default: CORE_ETF_DEFAULT },
     krxKeySet: text ? isSet(text, 'KRX_API_KEY') : false,
     ...noticeOf(daemonRunning(roots.data), memory),
     busy: busyState(),
@@ -727,7 +693,7 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   if (bad) return { ok: false, code: 'BAD_INPUT', message: bad }
   // 실행기는 탐색이 끝난 뒤에 정한다(탐색 중에 눌러 내장 4GB 로 고정되지 않게) — ⛔ 이 await 는 슬롯·게이트 판정 앞이다(뒤에 두면 BUSY 판정과 슬롯 설정 사이가 벌어진다)
   const rn = await ensureRunner()
-  const { mapping, from, to, equity, force, rules, corePct, coreEtf } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number; coreEtf?: string }
+  const { mapping, from, to, equity, force } = input as { mapping: MappingInput; from: string; to: string; equity: number; force?: boolean }
   const gate = evaluateBacktestGate('run', { busy: slot !== null, daemonAlive: daemonRunning(roots.data), collecting: analysisBusy.collect, krxKeySet: true, budget: null })
   if (!gate.ok) return { ok: false, code: 'BUSY', message: gate.message }
   const text = envText(roots.data)
@@ -736,16 +702,11 @@ async function runBacktest(roots: Roots, input: unknown): Promise<RunResult> {
   const args = ['--single', '--equity', String(equity), '--from', from, '--to', to]
   const ei = eiRunOf(mapping)
   const ops = optionsOf(roots)
-  // 후보 EJ — 월간 보유 비중(운영과 같으면 null) · 매핑 패치와 한 settings 로 합친다
-  const cap = capitalPatchOf(corePct, ops.opsCapital)
-  if (!cap.ok) return { ok: false, code: 'BAD_INPUT', message: cap.error }
-  const patch = patchFor(ei.mapping, ops.opsMapping, cap.patch)
+  // EU ③ — 코어 끄기(옛 core_pct 가 남은 설치만) · 매핑 패치와 한 settings 로 합친다
+  const st = readSettings(roots.data)
+  const patch = patchFor(ei.mapping, ops.opsMapping, noCorePatchOf(st ? (st.settings as unknown as Record<string, unknown>) : null))
   if (patch) args.push('--settings-patch', patch)
   args.push(...ei.extra)
-  // 후보 EF 후속 — EF 규칙(국면 무관 재조정 + 일일 손실 한도 2단) = 러너 EB V2. 부재면 DN-3 규칙(G-DV1 기본 출력 불변).
-  if (rules === 'ef') args.push('--core-mode', 'v2')
-  // 후보 EK-2 — 바구니 + ETF(부재 = 바구니만 · 기본 출력 불변)
-  if (coreEtf !== undefined) args.push('--core-etf', coreEtf)
   // R2-3 — 일일 손실 env 는 `.env` 의 그 키만(없으면 생략 = 러너 기본 −5 · daemon.mjs 와 같은 판독)
   const dl = text ? valueOf(text, 'MAX_DAILY_LOSS_PCT') : null
   if (dl !== null) args.push('--env-daily-loss', dl.trim())

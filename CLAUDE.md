@@ -8,7 +8,7 @@
 > - [`mirror-sync.md`](docs/guardrails/mirror-sync.md) — 미러(Supabase push) · 상태 동기화 · 다른 PC 가드 · 명령 큐 · settings push · AU-5·AU-3·BT·BB·AZ·CB·Z-1·Z-8
 > - [`external-io.md`](docs/guardrails/external-io.md) — 외부 발신 — 텔레그램(AK) · 장전 LLM 뉴스 점검(M) · DART 공시 배제(K) · AK·M·Y-6·K
 > - [`risk-orders.md`](docs/guardrails/risk-orders.md) — 리스크 · 주문 · 원장 — 손절·매도 수량·현금·일일 손실·청산 사유·비중 상한 · BN·BM·EF·E-6·AB·CK·AC
-> - [`strategies.md`](docs/guardrails/strategies.md) — 전략 · 월간 보유 · L1 · DOWNTREND · 정원 · 시딩 · ⑤ 코드 계약 · DN·DN-8·CL·CN·DE·Z-3·Z-2·BD·CU·W·BY·EI·S6
+> - [`strategies.md`](docs/guardrails/strategies.md) — 전략 · 옛 월간 보유(삭제) · L1 · DOWNTREND · 정원 · 시딩 · ⑤ 코드 계약 · DN·DN-8·CL·CN·DE·Z-3·Z-2·BD·CU·W·BY·EI·S6
 > - [`postclose.md`](docs/guardrails/postclose.md) — 장후 정산 자동 패스 · 재배치(rollover) · Y-5·F
 > - [`gates.md`](docs/guardrails/gates.md) — test-gate 규약 · Z-1·AD
 > - [`ui.md`](docs/guardrails/ui.md) — 화면 — GUI(`gui/`)·웹(`frontend/`) · AE
@@ -56,7 +56,7 @@
 - **화면 확인용 더미를 Supabase 에 넣었으면 드라이런 테스트 전에 지운다.** 현재 드라이런 파티션은 **비어 있다**(2026-08-26 정리 완료 · 44건). 정리 SQL 과 티커로 지우면 안 되는 이유는 [`docs/STATUS.md`](docs/STATUS.md)
 - **설정값을 "안전하게 고치면" 위험 축에서는 완화가 된다.** 손상된 설정(`exposure_pct: 50.5`·`max_positions: "150"`)을 기본값으로 되돌리면 **기본값이 대개 가장 느슨한 값**이라 상한이 풀린다(`exposure_pct` 기본 100 = 무제한). **부재는 승계하되 손상은 고치지 말고 마지막 게이트가 거부하게 둔다** — 잘못된 설정으로 매매하는 것보다 그날 안 하는 게 낫다(운영규칙 1과 같은 결). 단, 그러려면 **중간의 조용한 변환을 전부 없애야 한다** — `Number(v) || 0` 하나가 문자열 `"150"` 을 세탁하면 뒤의 검증이 통째로 무의미해진다. 스펙 ④ 에서 이 조항이 세 회차에 걸쳐 두 번 뒤집혔다
 - **본문을 고치면 그 조항을 검증하는 테스트를 함께 본다.** 스펙 ④ 의 `G-N23` 성공조건이 본문과 **정반대**로 남아, 종결 요건("테스트 전부 ✅")을 채우려면 방금 고친 `money:` 결함을 그대로 구현해야 하는 상태가 됐다. **테스트가 결함을 되살리는 구현을 요구할 수 있다**
-- **로컬 SSOT(`state/settings.json`·`state/strategies.json`)의 *키 집합*을 바꾸는 스펙은 `ensureLocalSeed` 백필을 같은 배정표에 함께 요구한다 (2026-09-04 · ④ 최종 리뷰 차단 2건).** 마이그레이션만으로는 **데몬에 도달하지 않는다** — 시딩은 파일이 있으면 누락 키만 채우고(④ 이전에는 통째로 건너뛰었다), **미러는 push 전용**이라 DB 에 심은 승계가 돌아오지 않는다. ④ 가 이걸 빠뜨려 두 곳이 동시에 터질 뻔했다: **GUI 전략 탭 렌더 크래시**(배열 부재 → `for...of undefined` · 렌더러에 ErrorBoundary 0건 → **START 경로 상실**) · **③ 월간 코어가 `apply-plan` §8.2 FK 로 전부 exit 1.** 규약은 아카이브 스펙 ④ §4B
+- **로컬 SSOT(`state/settings.json`·`state/strategies.json`)의 *키 집합*을 바꾸는 스펙은 `ensureLocalSeed` 백필을 같은 배정표에 함께 요구한다 (2026-09-04 · ④ 최종 리뷰 차단 2건).** 마이그레이션만으로는 **데몬에 도달하지 않는다** — 시딩은 파일이 있으면 누락 키만 채우고(④ 이전에는 통째로 건너뛰었다), **미러는 push 전용**이라 DB 에 심은 승계가 돌아오지 않는다. ④ 가 이걸 빠뜨려 두 곳이 동시에 터질 뻔했다: **GUI 전략 탭 렌더 크래시**(배열 부재 → `for...of undefined` · 렌더러에 ErrorBoundary 0건 → **START 경로 상실**) · **당시 ③ 월간 코어(`EU` 로 삭제)가 `apply-plan` §8.2 FK 로 전부 exit 1.** 규약은 아카이브 스펙 ④ §4B
 - **`.gitignore`의 `frontend/public/state/` 예외를 되살리지 마라** · **`docs/legacy-frontend-assets/` 백업을 다시 만들지 마라**(3테마 원문은 두 `index.css`가 소유한다)
 
 ---

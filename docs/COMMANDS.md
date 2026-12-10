@@ -16,7 +16,7 @@ node --env-file=.env scripts/screen-candidates.mjs --regime UPTREND
 node --env-file=.env engine/daemon.mjs --dry-run
 
 # 드라이런 장후 처리 (--dry-run 없으면 실거래 상태를 건드린다)
-# ⚠️ 정산·재배치·코어 편성은 **GUI 가 거래일 15:50~22:00 창에 자동 실행한다**(후보 Y-5).
+# ⚠️ 정산·재배치·종목마스터 갱신은 **GUI 가 거래일 15:50~22:00 창에 자동 실행한다**(후보 Y-5).
 #    아래는 **수동·복구용**이다 — GUI 가 꺼져 있었거나 자동 패스가 실패한 날에 쓴다.
 #    자동 패스는 `--force` 를 쓰지 않는다. 같은 날 다시 돌리려면 GUI 재배치 버튼이 소유자다.
 node --env-file=.env scripts/settle-day.mjs --dry-run
@@ -36,7 +36,7 @@ node --env-file=.env scripts/fetch-candles.mjs --ticker 005930 --no-push  # 1종
 
 # 섹터 지도(후보 DK · GUI·웹 섹터 탭 원천 · state/sector-map.json) — 전 거래일 지도 하루 1장 · KRX Open API · KIS 0건.
 #   GUI 아침 트리거가 돌린다(1단계 시각부터 · 미게시면 10분 뒤 재시도). 수동 복구:
-node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY · 필수 — 월간 보유 시가총액 · 섹터 지도) · 대상일 지도가 이미 있으면 0건(ALREADY) · 인자 없음
+node --env-file=.env scripts/sector-map.mjs   # KRX 2건(키 KRX_API_KEY · 필수 — 주도주 L1 · 섹터 지도) · 대상일 지도가 이미 있으면 0건(ALREADY) · 인자 없음
 
 # 주도주 L1 (DN-8 · 장후 · settle-day → leader-l1 → rollover-lines → kis-master · GUI 장후 패스가 자동으로 부른다)
 #   KRX 스냅샷 갭 채우기(두 시장 · 316 거래일 · cache/krx-daily/) → 판정일(주 마지막 거래일)이면 cache/leader-l1/judgment-<체결일>.json
@@ -51,10 +51,9 @@ node --env-file=.env scripts/leader-l1.mjs
 #   아니면 즉시 no-op(exit 0). KIS 앱키·REST 0 · KRX 0 · 락 없음. 실패 = 직전 파일 유지 + 텔레그램 1건 + exit 1(다음 장후 재시도).
 #   소비처: 주도주 L1 · 섹터 지도 · 유니버스 캔들(KOSPI100 목록).
 node --env-file=.env scripts/kis-master.mjs
-# ⚠️ 월간 보유(core-monthly)는 EU ① 로 장후 패스에서 빠졌고 build-plan 이 스냅샷을 읽지 않는다 · apply-plan 이 core 후보를 거부한다.
-#   수동으로 돌려도 매매 영향은 없다(파일은 EU ② 에서 삭제). ⛔ 자동 패스에 되살리지 마라.
+# ⚠️ 월간 보유(core-monthly)는 삭제됐다(EU ①②③ · 2026-12-09~10) — apply-plan 이 core 후보를 거부한다. ⛔ 되살리지 마라.
 
-# 남은 월간 보유 건수 확인 (후보 EU ② 배포 선결 R2-2 — 각 PC·설치본 데이터 루트에서 · 전부 0 이어야 ② 를 배포한다)
+# 남은 월간 보유 건수 확인 (옛 행 점검용 — 잔여 코어는 단기 매매와 같은 규칙 · 손절선 없으면 장후 F 예약이 회수)
 #   STOCK_ROOT 를 그 데이터 루트로 두고 실행한다(설치본은 설치 폴더 밖 데이터 루트). 원격 positions 는 Supabase SQL:
 #   select dry_run, count(*) from positions where capital_bucket = 'core' group by dry_run;
 node -e "const fs=require('fs'),p=require('path'),r=process.env.STOCK_ROOT||'.';for(const f of ['positions.json','positions.dryrun.json']){let n='없음';try{n=(JSON.parse(fs.readFileSync(p.join(r,'state',f),'utf8')).positions||[]).filter(x=>x&&x.capitalBucket==='core'&&x.qty>0).length}catch{}console.log(f,n)}"
@@ -94,16 +93,16 @@ node --env-file=.env scripts/analysis/market-cap-probe.mjs  # 후보 DI 시가�
 node --env-file=.env scripts/analysis/multprice-probe.mjs  # 후보 DI 2차 — 관심종목(멀티종목) 시세 API 실측(섹터 지도 KOSPI100 을 30개씩 · GET 4회 안팎 · 데몬 정지 상태 · 산출물 cache/multprice/) · --summary = KIS 0건
 node --env-file=.env scripts/seed-board-dummy.mjs    # 통합 보드 화면 확인용 더미(드라이런만) — 정리 SQL은 STATUS.md
 
-# 로그는 <STOCK_ROOT>/logs/ — daemon-<KST날짜>.log · GUI 배치 premarket|settle-day|core-monthly|rollover-<KST날짜>.log(마스킹 · 같은 날 재실행은 뒤에 붙는다 · 후보 AQ) · 날짜 붙은 로그는 GUI 기동 시 30일 넘은 것을 지운다 · telegram.log 는 누적
+# 로그는 <STOCK_ROOT>/logs/ — daemon-<KST날짜>.log · GUI 배치 premarket|settle-day|kis-master|rollover-<KST날짜>.log(마스킹 · 같은 날 재실행은 뒤에 붙는다 · 후보 AQ) · 날짜 붙은 로그는 GUI 기동 시 30일 넘은 것을 지운다 · telegram.log 는 누적
 
 # 릴리스 보완 — **로컬 SSOT 키 집합을 바꾼 배포 직후** 1회 (스펙 Z-2 잔여 위험 2)
 #   state/strategies.json · state/settings.json 의 키가 늘어난 배포를 '장후 정산 이후 ·
 #   다음 아침 브리핑 이전' 에 하면 그 하루는 창이 열린다 — 브리핑의 apply-plan §8.2 FK 가
-#   core-monthly-factor 를 못 찾아 그날 계획이 통째로 exit 1 이다(새틀라이트까지).
-#   브리핑 2단계(09:03 build-plan)·장후 core-monthly·데몬 부팅이 각각 자가 치유하지만,
+#   계획이 참조하는 전략 키를 못 찾아 그날 계획이 통째로 exit 1 이다(당시 실례 = core-monthly-factor · EU 로 삭제).
+#   브리핑 2단계(09:03 build-plan)·데몬 부팅이 각각 자가 치유하지만,
 #   배포 직후 이걸 1회 돌리면 그 하루도 없앤다. 채울 것이 없으면 쓰지 않는 no-op 이다.
 node scripts/seed-strategies.mjs
-#   ⛔ 데몬·계획 편성(build-plan·core-monthly)이 도는 중이면 **exit 1 로 거부한다**(Z-3 W5).
+#   ⛔ 데몬·계획 편성(build-plan)이 도는 중이면 **exit 1 로 거부한다**(Z-3 W5).
 #   CLI 의 read-modify-write 사이에 GUI·데몬이 쓰면 그 편집이 조용히 사라진다(lost update).
 #   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 

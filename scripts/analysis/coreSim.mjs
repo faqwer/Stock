@@ -17,6 +17,32 @@ import { KRX_MIN_ROWS } from '../kis-master.mjs'
 import { pushSkip } from '../build-plan.mjs'
 
 export const CORE_STRATEGY_KEY = 'core-monthly-factor'
+
+/**
+ * 옛 출하 시딩 상수의 월간 보유 전략 행 — 후보 EU ③ 이 `seed-strategies.mjs::STRATEGIES` 에서 지웠다(삭제 직전 값 그대로 · 동결).
+ * 시뮬레이터의 전략 맵에 이 키가 없으면 코어 포지션이 귀속 불명(`strategyHeldCount` +1)으로 세어져 옛 정책 재현이 깨진다 —
+ * `withFrozenCore` 로 **없을 때만** 채운다(사용자가 넘긴 맵의 값은 건드리지 않는다).
+ */
+export const CORE_STRATEGY_FROZEN = Object.freeze({
+  strategy_key: CORE_STRATEGY_KEY,
+  display_name: '월간 보유 (월간 팩터)',
+  max_positions: 0,
+  position_size_pct: 0,
+  stop_loss_pct: -8.0,
+  take_profit_1_pct: 0.01,
+  take_profit_2_pct: null,
+  trailing_stop_pct: 0.01,
+  max_daily_loss_pct: -5.0,
+  allow_new_entry: true,
+  allowed_regimes: Object.freeze(['UPTREND', 'SIDEWAYS', 'CORRECTION']),
+  active: true,
+})
+
+/** 전략 맵에 옛 월간 보유 행이 없으면 동결 사본을 더한 새 맵을 돌려준다(있으면 그대로). */
+export function withFrozenCore(strategies) {
+  if (!strategies || Object.hasOwn(strategies, CORE_STRATEGY_KEY)) return strategies
+  return { ...strategies, [CORE_STRATEGY_KEY]: CORE_STRATEGY_FROZEN }
+}
 export const GAP_DOWN_PCT = 0.05
 export const GAP_UP_PCT = 0.05
 

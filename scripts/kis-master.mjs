@@ -1,6 +1,6 @@
 /**
  * 종목마스터 갱신 — KIS `kospi_code.mst.zip` 다운로드 · 파싱 · 자기검증 · 원자적 교체 (후보 `EU` ① R1-5)
- *   docs/WORK-2026-12-09-core-removal-spec.md §4 ① R1-5
+ *   docs/archive/WORK-2026-12-09-core-removal-spec.md §4 ① R1-5
  *
  * **마스터 헬퍼의 유일한 소유자다**(⛔ 사본 금지 · 옛 소유자 월간 보유 스크립트는 EU ② 에서 삭제됐다).
  * 소비처 3곳: 주도주 L1(`leader-l1.mjs`) · 섹터 지도(`sector-map.mjs`) · 유니버스 캔들(`fetch-candles.mjs` 가

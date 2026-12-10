@@ -197,15 +197,6 @@ function BacktestPanel() {
   const [to, setTo] = useState('')
   /** 후보 EJ — 시작 자금 입력(만원 · 문자열 그대로 · 판독은 intOf). */
   const [equityText, setEquityText] = useState('1000')
-  /** 후보 EJ — 월간 보유 비중 입력(%) · 기본 = 운영 core_pct · 판독 실패면 빈칸. */
-  const [coreText, setCoreText] = useState('')
-  /** main `validateCapital` 결과(어느 입력값에 대한 답인지 함께 — 늦게 온 답이 새 입력을 통과시키지 않게). */
-  const [capVerdict, setCapVerdict] = useState<{ core: number; ok: boolean; error: string | null } | null>(null)
-  /** 후보 EF 후속 — 규칙 선택(current = 하락장엔 재조정 미룸 · ef = 매월 재조정(국면 무관) + 일일 손실 한도 2단). */
-  const [rules, setRules] = useState<'current' | 'ef'>('current')
-  /** 후보 EK-2 — 월간 보유 방식(basket = 바구니만 · etf = 바구니 + ETF) · ETF 코드(빈 문자열 = main 기본값). */
-  const [coreHold, setCoreHold] = useState<'basket' | 'etf'>('basket')
-  const [etfCode, setEtfCode] = useState('')
   const [cov, setCov] = useState<{ coverage: BtCoverage; estimate: BtEstimate } | null>(null)
   const [covErr, setCovErr] = useState<string | null>(null)
   const [list, setList] = useState<BtListResult | null>(null)
@@ -233,7 +224,6 @@ function BacktestPanel() {
       setOpts(o)
       setFrom(o.defaults?.from ?? '')
       if (typeof o.defaults?.equity === 'number') setEquityText(String(o.defaults.equity / 10_000))
-      setCoreText(o.opsCapital ? String(o.opsCapital.core_pct) : '')
       if (o.opsMapping) setMapping({ ...o.opsMapping })
     }).catch((e: unknown) => alive.current && setOptsErr(String((e as Error)?.message ?? e)))
   }, [api])
@@ -286,38 +276,14 @@ function BacktestPanel() {
   const equityMan = intOf(equityText)
   const equityOk = em !== null && equityMan !== null && equityMan >= em.min && equityMan <= em.max
   const equityErr = !opts || equityOk ? null : em === null ? '시작 자금 범위를 main 에서 받지 못했다 — 앱을 다시 연다.' : `시작 자금은 ${em.min.toLocaleString('ko-KR')}~${em.max.toLocaleString('ko-KR')}만원 정수로 넣는다(지금 ${equityText.trim() || '빈칸'}).`
-  // 후보 EJ — 월간 보유 비중. 판정은 main `validateCapital`(IPC) 1벌 — ⛔ 렌더러에 산식 사본을 두지 않는다
-  const opsCap = opts?.opsCapital ?? null
-  const coreN = intOf(coreText)
-  useEffect(() => {
-    if (coreN === null || !opsCap) { setCapVerdict(null); return }
-    let off = false
-    window.strategies.validateCapital({ core_pct: coreN, satellite_pct: 100 - coreN, core_max_positions: opsCap.core_max_positions })
-      .then((v) => {
-        if (off) return
-        const r = v as { ok?: unknown; error?: unknown }
-        setCapVerdict({ core: coreN, ok: r?.ok === true, error: r?.ok === true ? null : typeof r?.error === 'string' ? r.error : '검증 응답 없음' })
-      })
-      .catch((e: unknown) => !off && setCapVerdict({ core: coreN, ok: false, error: String((e as Error)?.message ?? e) }))
-    return () => { off = true }
-  }, [coreN, opsCap])
-  const capOk = !!opsCap && coreN !== null && capVerdict?.core === coreN && capVerdict.ok
-  const capErr = !opts || capOk ? null
-    : !opsCap ? '운영 자금 배분(월간 보유 비중)을 읽지 못해 실행할 수 없다 — 전략 탭에서 자금 배분을 확인한다.'
-    : coreN === null ? `월간 보유 비중은 0~100 정수로 넣는다(지금 ${coreText.trim() || '빈칸'}).`
-    : capVerdict?.core === coreN && capVerdict.error ? capVerdict.error : null
-  const capSame = !!opsCap && coreN === opsCap.core_pct
-  const canRun = !!opts && !!mapping && !noOps && rangeOk && !working && equityOk && capOk
-  // 후보 EK-2 — 옛 빌드 main(선택지 없음)이면 바구니만
-  const etfChoices = opts?.coreEtf?.choices ?? []
-  const etfPick = coreHold === 'etf' && etfChoices.length > 0 ? etfCode || (opts?.coreEtf?.default ?? '') : null
+  const canRun = !!opts && !!mapping && !noOps && rangeOk && !working && equityOk
   const longRange = rangeOk && yearsBetween(from, to) > 5
 
   const run = async (force = false) => {
     if (!mapping || !canRun) return
     setPending('run'); setMsg(null); setLowMem(null)
     try {
-      const r = await api.run({ mapping, from, to, equity: (equityMan as number) * 10_000, corePct: coreN as number, ...(force ? { force: true } : {}), ...(rules === 'ef' ? { rules: 'ef' as const } : {}), ...(etfPick ? { coreEtf: etfPick } : {}) })
+      const r = await api.run({ mapping, from, to, equity: (equityMan as number) * 10_000, ...(force ? { force: true } : {}) })
       if (!r.ok && r.code === 'LOW_MEMORY') {
         // 차단이 아니라 확인 — 수치를 보이고 사용자가 고른다(§11 M-3)
         setLowMem({ message: r.message, memory: r.memory ?? null })
@@ -518,41 +484,7 @@ function BacktestPanel() {
               </label>
               <p className={`${css.note} ${css.fieldNote}`}>시작 자금은 모의 계산용 가정값이다(실제 계좌와 무관){equityOk ? ` — ${equityLabel((equityMan as number) * 10_000)}원` : ''}.</p>
               {equityErr && <p className={`${css.warnText} ${css.fieldNote}`}>{equityErr}</p>}
-              <label className={css.field}>월간 보유 비중(%)
-                <input type="text" inputMode="numeric" className={css.numInput} value={coreText} disabled={working || !opsCap} aria-invalid={!capOk} onChange={(e) => setCoreText(e.target.value)} />
-              </label>
-              <p className={`${css.note} ${css.fieldNote}`}>
-                단기 매매 몫 {coreN !== null && coreN >= 0 && coreN <= 100 ? `${100 - coreN}%` : NO_DATA} · {opsCap ? `운영 ${opsCap.core_pct}% — ${capSame ? '운영과 같음' : '가상'}` : '운영값 판독 실패'} · 월간 보유 종목 수는 운영값 그대로.
-              </p>
-              <p className={`${css.note} ${css.fieldNote}`}>월간 보유 비중 10% 초과는 매월 재조정 규칙이 검증되지 않은 구간입니다(백테스트로 확인하는 용도).</p>
-              {capErr && <p className={`${css.warnText} ${css.fieldNote}`}>{capErr}</p>}
-              <div className={css.field} role="radiogroup" aria-label="규칙">규칙
-                <span className={css.seg}>
-                  {(['current', 'ef'] as const).map((k) => (
-                    <button key={k} type="button" role="radio" aria-checked={rules === k} className={rules === k ? css.segOn : ''} disabled={working} onClick={() => setRules(k)}>{rulesLabel(k === 'current' ? null : 'v2')}</button>
-                  ))}
-                </span>
-              </div>
-              <p className={`${css.note} ${css.fieldNote}`}>하락장엔 재조정 미룸 — 하락장 날은 월간 재조정을 건너뛰고 다음 비-하락장 날에 한다 · 일일 손실 한도 하나. 매월 재조정(국면 무관) — 매달 첫 거래일에 재조정한다 · 일일 손실 한도 2단계(단기 매매 / 계좌 전체).</p>
-              {etfChoices.length > 0 && (
-                <>
-                  <div className={css.field} role="radiogroup" aria-label="월간 보유 방식">월간 보유 방식
-                    <span className={css.seg}>
-                      {(['basket', 'etf'] as const).map((k) => (
-                        <button key={k} type="button" role="radio" aria-checked={coreHold === k} className={coreHold === k ? css.segOn : ''} disabled={working} onClick={() => setCoreHold(k)}>{coreHoldLabel(k === 'etf' ? '' : null)}</button>
-                      ))}
-                    </span>
-                  </div>
-                  {coreHold === 'etf' && (
-                    <label className={css.field}>ETF
-                      <select value={etfPick ?? ''} disabled={working} onChange={(e) => setEtfCode(e.target.value)}>
-                        {etfChoices.map((x) => (<option key={x.code} value={x.code}>{x.name} ({x.code})</option>))}
-                      </select>
-                    </label>
-                  )}
-                  <p className={`${css.note} ${css.fieldNote}`}>바구니 + ETF — 종목별 목표 금액을 1주 단위로 내림하고 남은 금액을 합쳐 지수 ETF(1주 단위)로 산다. ETF 도 월간 보유라 손절이 없고 다음 재조정에서 다시 맞춘다.</p>
-                </>
-              )}
+              <p className={`${css.note} ${css.fieldNote}`}>월간 보유는 삭제됐다(EU) — 백테스트는 단기 매매 몫 100% 로 돈다.</p>
             </div>
             {!rangeOk && from && to && <p className={css.warnText}>시작일이 종료일보다 늦다.</p>}
             {longRange && <p className={css.warnText}>5년을 넘는 기간이다 — 실행은 되지만 오래 걸리고 메모리를 많이 쓴다.</p>}
@@ -566,7 +498,7 @@ function BacktestPanel() {
               <button type="button" className={`${css.primary} ${css.runBtn}`} disabled={!canRun} onClick={() => void run()}>{pending === 'run' ? '실행 중…' : '실행'}</button>
               <button type="button" disabled={!busy && !pending} onClick={() => { void api.cancel() }}>중단</button>
               <span className={css.runSummary}>
-                <span className={css.mono}>{from || NO_DATA} ~ {to || NO_DATA}</span> · 시작 자금 {equityOk ? `${equityLabel((equityMan as number) * 10_000)}원` : NO_DATA} · 월간 보유 {coreN !== null ? `${coreN}%` : NO_DATA} · {rulesLabel(rules === 'ef' ? 'v2' : null)} · {coreHoldLabel(etfPick)} · 보수·낙관 2회
+                <span className={css.mono}>{from || NO_DATA} ~ {to || NO_DATA}</span> · 시작 자금 {equityOk ? `${equityLabel((equityMan as number) * 10_000)}원` : NO_DATA} · 단기 매매 100% · 보수·낙관 2회
               </span>
             </div>
             {busy && <p className={css.note}>{working && pending === null ? '다른 작업이 실행 중이다 — ' : ''}끝나거나 중단한 뒤 다시 누른다.</p>}

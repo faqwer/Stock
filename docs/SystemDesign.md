@@ -331,7 +331,7 @@ settings (
 )
 ```
 
-> 현행 `settings` 는 위 초안보다 넓다(0015·0017·0027·0030·0032) — 자금 몫 `core_pct`·`satellite_pct` · 국면별 `<regime>_strategy_keys`·`<regime>_max_positions`(단기 매매 보유만 센다)·`<regime>_exposure_pct` · **월간 보유 상한 `core_max_positions`(DN-3 이후 의미 = 시총 상위 N · 기본·상한 30 · 옛 기본 10 은 시딩이 1회 이행 · 후보 BY)** · **수수료율 `commission_pct`(%, 기본 0.0140527 · double precision · 표시 전용 — 손익 달력·전략 성과의 순(추정)에만 쓰고 엔진 소비자 0 · GUI 전략 탭에서 편집 · 후보 CK)** · **하락장 매핑 `downtrend_strategy_keys`(text[] · nullable · default·제약·FK 트리거 없음 · 허용 목록 `DOWNTREND_ELIGIBLE_KEYS` 원소만 · `[]` = 꺼짐 · `null` = 원격이 아직 모름 · 후보 CN-4)**. 원천은 로컬 `state/settings.json` 이다.
+> 현행 `settings` 는 위 초안보다 넓다(0015·0017·0027·0030·0032) — 옛 자금 몫 `core_pct`·`satellite_pct`(`EU` 로 죽은 컬럼 · 미러는 로컬 파일에 키가 있을 때만 싣는다) · 국면별 `<regime>_strategy_keys`·`<regime>_max_positions`(전 보유를 센다 · `EU` ②)·`<regime>_exposure_pct` · 옛 월간 보유 상한 `core_max_positions`(`EU` 로 죽은 컬럼 · 시딩 백필·이행 삭제 · 투영은 키가 있을 때만) · **수수료율 `commission_pct`(%, 기본 0.0140527 · double precision · 표시 전용 — 손익 달력·전략 성과의 순(추정)에만 쓰고 엔진 소비자 0 · GUI 전략 탭에서 편집 · 후보 CK)** · **하락장 매핑 `downtrend_strategy_keys`(text[] · nullable · default·제약·FK 트리거 없음 · 허용 목록 `DOWNTREND_ELIGIBLE_KEYS` 원소만 · `[]` = 꺼짐 · `null` = 원격이 아직 모름 · 후보 CN-4)**. 원천은 로컬 `state/settings.json` 이다.
 
 **`params`의 구체 스키마는 미결이다 (§11-1).** 손절%·익절1/2%·최대 종목 수·종목당 비중·국면별 진입 허용 등이 들어갈 자리이며, 값은 `ARCHITECTURE.md`의 기존 국면별 리스크 파라미터와 정합해야 한다. **임의로 값을 만들지 않는다.**
 
@@ -513,7 +513,7 @@ market_index (
 | `TELEGRAM_CHAT_ID` | 선택 **(강력 권장)** | 〃 | **전체 표시** (시크릿 아님 — 값이 보여야 오입력을 스스로 찾는다) |
 | `SUPABASE_URL` | 선택 | 클라우드 미러·모바일 조회만 꺼진다 | 전체 표시 (시크릿 아님) |
 | `SUPABASE_SERVICE_ROLE_KEY` | 선택 | 〃 | 등록됨 / 미등록만 |
-| `KRX_API_KEY` | **필수**(표시 · DN-3) — 월간 보유 시가총액 · 섹터 지도 | 그 달 월간 보유 편성 실패(텔레그램 1건 · 다음 장후 재시도) + 섹터 지도 꺼짐(`DK`) · ⛔ 데몬 기동 게이트 아님(`REQUIRED_KEYS` 밖 · 손절 감시 무영향) | 등록됨 / 미등록만 |
+| `KRX_API_KEY` | **필수**(표시 · DN-3) — 주도주 L1 · 섹터 지도 | 주도주 L1 주간 판정 정지 + 섹터 지도 꺼짐(`DK`) · ⛔ 데몬 기동 게이트 아님(`REQUIRED_KEYS` 밖 · 손절 감시 무영향) | 등록됨 / 미등록만 |
 | `DART_API_KEY` | 선택 | 장전 공시 배제만 꺼진다(`K` · 계획은 그대로) | 등록됨 / 미등록만 |
 | `KIS_APP_KEY_EXPIRES` · `KRX_API_KEY_EXPIRES` | 선택 | 만료 경고만 없다(`DL` · 표시·알림 전용 · 어떤 실행도 막지 않는다) | **전체 표시**(날짜 입력 · 시크릿 아님) · 키를 바꿔 저장하며 비워 두면 옛 만료일이 지워진다 · ⛔ DART 는 대상 아님(화면에 만료일 없음 · 2026-11-03) |
 | 개인 LLM 키 | 선택 | LLM 증강만 꺼진다 | 등록됨 / 미등록만 |

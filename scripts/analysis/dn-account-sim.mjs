@@ -28,7 +28,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { allocateCandidates, capitalPcts, computeCapitalPlan, coreSellProceedsKRW, coreTargetBudgetKRW, coreTargetQty, coreTargetWeights, freeSlots, planCoreCandidate, regimeMultiplierFor } from './coreSim.mjs'
+import { allocateCandidates, capitalPcts, computeCapitalPlan, coreSellProceedsKRW, coreTargetBudgetKRW, coreTargetQty, coreTargetWeights, freeSlots, planCoreCandidate, regimeMultiplierFor, withFrozenCore } from './coreSim.mjs'
 import { resolveIntradayTrigger } from '../../engine/intradayTrigger.mjs'
 import { LEADER_L1_KEY, planLeaderCandidate } from '../../engine/leaderL1.mjs'
 import { ceilToTick, floorToTick } from '../../engine/pricing.mjs'
@@ -64,7 +64,9 @@ const fin = (v) => typeof v === 'number' && Number.isFinite(v)
  *   ops.sizeBudget(사이징 실험 · 선택) = (candidate, 'short'|'l1') → 예산(원) — 단기·L1 진입 수량의 예산만 바꾼다(코어·가상 스윙 무관). 없으면 c.budgetKRW.
  *   ops.coreEtf(후보 EK-2 · 선택) = { code, series } — 재조정일 바구니 내림 잔여로 지수 ETF 를 산다(코어 몫 · 손절 없음 · 다음 재조정에서 다시 맞춤). 없으면 아래 경로 무변화.
  */
-export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies = STRATEGIES, startEquity = START_EQUITY }) {
+export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, settings = SETTINGS, strategies: strategiesIn = STRATEGIES, startEquity = START_EQUITY }) {
+  // EU ③ — 시딩 상수·로컬 맵에서 월간 보유 행이 빠졌다. 옛 정책 재현을 위해 없을 때만 동결 사본을 더한다(coreSim.mjs).
+  const strategies = withFrozenCore(strategiesIn)
   const ops = mode.ops ?? null
   let cash = startEquity
   const positions = [] // { ticker, key, market, s, qty, avg, stop, T1, T2, trail, tp1Filled, active, peak, holdingDays, pendingExit, realized, cost0, entryDay } (+ ops: bucket, l1Stop)

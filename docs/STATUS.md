@@ -19,7 +19,7 @@
 **GUI 수명:** 창 X 는 종료가 아니라 **트레이 숨김**이고, 트레이 메뉴 종료는 확인 뒤 **데몬도 함께 내린다**(`AR`).
 **PC 시작 시 실행**은 설치본 전용 · 기본 꺼짐 옵션이다(`AS` — GUI 까지만 · 데몬 기동은 별개).
 **달력 휴장 평일**에는 09:00~09:03 에 대표 종목 거래량 변화로 실제 개장을 확인하고, 개장이면 경보 + 그날 브리핑·자동 START 를 깨운다(`AW-1`).
-**로컬 ↔ Supabase 동기화:** `scripts/sync-state.mjs`(`--check` 대조 · `--sync` 동기화)가 로컬 `state/` 와 Supabase 의 settings·strategies·positions·regime·코어 편성 소비 표식을 맞춘다(`AU-1`~`AU-5` · 기준 `state/sync-base.json` · 포지션은 KIS 잔고로 중재). **장전 1단계 첫 스텝과 장후 자동 패스 끝에서 자동으로 돈다**(`AU-4` · 결과가 1단계를 멈추지 않는다). ⚠️ 이 때문에 "데몬 → Supabase 단방향 push" 는 더 이상 전체 그림이 아니다 — 미러(`engine/mirror`)는 여전히 push 전용이고 pull 은 `sync-state` 하나다.
+**로컬 ↔ Supabase 동기화:** `scripts/sync-state.mjs`(`--check` 대조 · `--sync` 동기화)가 로컬 `state/` 와 Supabase 의 settings·strategies·positions·regime 을 맞춘다(`AU-1`~`AU-4` · 코어 편성 소비 표식(`AU-5`)은 `EU` 로 소멸 · 기준 `state/sync-base.json` · 포지션은 KIS 잔고로 중재). **장전 1단계 첫 스텝과 장후 자동 패스 끝에서 자동으로 돈다**(`AU-4` · 결과가 1단계를 멈추지 않는다). ⚠️ 이 때문에 "데몬 → Supabase 단방향 push" 는 더 이상 전체 그림이 아니다 — 미러(`engine/mirror`)는 여전히 push 전용이고 pull 은 `sync-state` 하나다.
 ✅ **아침 자동화는 운영 상태다 (`AG` 종결 · 2026-09-29).** 관측 3거래일(9/23·9/28·9/29)을 마쳤고, 2단계 시세·`apply-plan` 가격 검증은 일시 오류를 1회 재시도한다(`BE`·`BE-2`) · 1단계 지표는 KST 실행일 봉을 뺀 완성봉으로 계산한다(`BD`). 1단계는 KIS 일시 장애면 **마감까지 61초 간격으로 스스로 재시도**한다(`BH` · 2026-09-30). 그래도 최종 실패 텔레그램을 받으면 **09:03 전에** 수동 1단계로 복구한다. 자동 START 성공 알림은 **60초 생존 확인 뒤**에만 온다(`BC`). **다른 PC 에서 데몬이 살아 있으면 기동이 거부된다**(`BB` · `engine/hostGuard.mjs`).
 
 **이행 단계는 전부 닫혔다**(SystemDesign §12) — `0` → `0.5` → `1` Supabase 미러 → `2` 모바일 웹 조회
@@ -75,11 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
-### `ES` 주도주 L1 위험 기준(손절 거리) 사이징 — 운영 반영 (2026-12-08 · main `d6c0eb4`~`deceddf` · 종결 · [스펙](archive/WORK-2026-12-07-es-l1-risk-sizing-spec.md) · 근거 [EQ §17](archive/WORK-2026-12-01-eq-close-bet-study.md))
-
-외부 리포 3종(korea-stock-mcp·k-skill·day-trader-skill) 검토에서 나온 아이디어. DS 러너 `--sizing` 실험(사전 고정): 단기 몫(R1s)은 이미 사실상 위험 균등이라 기각 · L1 만(R1l) 두 구간 통과(총수익 5.75→11.73% · 32.71→34.48% · MDD −20.22→−19.70% · −13.37→−9.75%). 운영: `planLeaderCandidate` 예산 = 기본 예산 × min(8.3/손절 거리, 20/비중)(상한 기준자산 20% · `AC` 거부 불변) · apply-plan 정확 일치 대조 · 리뷰 차단 → **R7 계획 단계 현금 상한**(`allocateCandidates` · 재조정 순액 먼저 예약 · 넘는 후보 통째 제외 = 계획 전체 거부 방지 · 모든 전략) · 매도 대금 원천 `coreIndex.mjs::coreSellProceedsKRW` 1벌. 게이트 G-ES1·2·4·5. 확인 실행이 R1l 과 같은 값. `live` 무관(모의).
-
-### `EU` ① 월간 보유(코어) 트랙 비활성화 — 배포 (2026-12-09 · main `602bbfd`(#57) · 진행 중(①/③) · [스펙](WORK-2026-12-09-core-removal-spec.md))
+### `EU` ①② 월간 보유(코어) 비활성화·코드 삭제 — 배포 (2026-12-09~10 · ① main `602bbfd`(#57) · ② main `5b74ab4` · [스펙](archive/WORK-2026-12-09-core-removal-spec.md))
 
 사용자 *"월간은 지우자"*(12/1~7 재조정 5일 내내 코어 0건 · 계좌 규모상 1주도 못 산다). ①: build-plan 코어 경로 미진입(capitalPlan corePct 0 · 단기 상한 산식 불변) · apply-plan 이 core 후보·coreRebalance·forcedRebalance 를 계획 전체 거부 · 종목마스터 갱신을 `scripts/kis-master.mjs` 로 분리(장후 3단계 · 마커 키 `master`) · 데몬 기동 시 잔여 코어 안내 1회/일. 잔여 코어의 손절 예외·2단 일일 손실은 ② 까지 그대로. 게이트 G-EU1~6 신규(역주입 6건 확인) · 코어 수용 전제 게이트 18건 삭제(커밋 메시지에 목록). 운용 PC(mini_pc) 12-09 17:21 배포 · 잔여 코어 원격·로컬 0건 · **회사 PC 는 운용하지 않는다**(사용자). 남은 것: 12-10 계획·장후 `steps.master` 확인 → ② 엔진·스크립트 삭제 → ③ GUI·웹·문서.
 
+### `EU` ③ GUI·웹·백테스트·로컬 키 정리 — 구현 (2026-12-10 · 커밋 · [스펙](archive/WORK-2026-12-09-core-removal-spec.md) §4 ③)
+
+GUI 전략 탭의 자금 배분 다이얼·검증·저장·IPC·월간 보유 카드 삭제(`Dial.tsx` 삭제) · 두 트리 손절 표시 예외(`isStopLossExempt`) 삭제 — `isStopLossMissing` = 손절선 없음 · 문구(일일 손실 단일 판정 · 장후 패스 `종목마스터 갱신` · KRX 키 용도 = L1·섹터 지도) · 백테스트 Q4ⓑ(입력 `corePct`·`rules`·`coreEtf` 삭제 · 운영 `core_pct` 가 있으면 항상 0/100 패치 · 옛 실행 기록 표시는 유지) · 로컬 키 R3-3(3키 백필·DN-3 이행 삭제 · 기존 파일 키는 보존 · `core-monthly-factor` → `S6_REMOVED_STRATEGY_KEYS` · 미러 투영은 키가 있을 때만) · DB 마이그레이션 0. 게이트 `G-EU11`·`G-EU12` 신규 · 코어 전제 게이트 정리(커밋 메시지에 목록). 끝난 코어 스펙 3건(DN-3·EF·EP) 아카이브.

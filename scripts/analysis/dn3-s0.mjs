@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 후보 `DN` DN-3 Part A — C2 에 운영 월간 보유 규칙을 누적해 건다 (사전 고정 · 스펙 docs/WORK-2026-11-05-dn3-index-core-spec.md) (2026-11-05)
+ * 후보 `DN` DN-3 Part A — C2 에 운영 월간 보유 규칙을 누적해 건다 (사전 고정 · 스펙 docs/archive/WORK-2026-11-05-dn3-index-core-spec.md) (2026-11-05)
  *
  *     node --max-old-space-size=8192 scripts/analysis/dn3-s0.mjs        # 호출 0 · → <backtest-data>/dn3-s0.json
  *

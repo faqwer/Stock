@@ -605,7 +605,8 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
   //   매번 unsyncable 로 본다. 가드는 위와 같은 **컬럼 단위 생략**이고 판정 기준은 "DB 가 받아들이는가"
   //   하나다(int4 · not null · `>= 1` CHECK) — 정책 상한(`TOP_N`)을 넘는 손편집(15)도 **싣는다**
   //   (거부는 apply-plan 의 몫 · 그래야 왕복이 무손실이다). ⛔ clamp·기본값 대체 금지.
-  if (schemaVersion >= CORE_MAX_SCHEMA_VERSION) {
+  // EU ③ R3-3 — 옛 키라 신규 설치에는 없다(시딩 백필 삭제). **부재는 조용히 생략**(지어내지 않는다 · 왕복 무손실).
+  if (schemaVersion >= CORE_MAX_SCHEMA_VERSION && Object.hasOwn(settings, 'core_max_positions')) {
     const v = settings.core_max_positions
     let skip = null
     if (!Number.isInteger(v)) skip = `정수가 아님 (${JSON.stringify(v)})`
@@ -659,12 +660,13 @@ export function settingsRow(settings, schemaVersion = 0, strategies = null, log 
     correction_strategy_key: str(settings.correction_strategy_key),
     ...arrayCols,
     ...capCols,
-    // 코어/새틀라이트 몫 (스펙 ② §4.1 4-A). 로컬 SSOT 에 없으면 **0 으로 보낸다** — 0+0 은
-    // "미설정" 이고 DB 기본값과 같다. 지어낸 비율을 push 하면 사용자가 GUI(④)에서 보게 될
-    // 값이 실제 편성 근거와 갈라진다.
+    // 옛 코어/새틀라이트 몫 (스펙 ② §4.1 4-A · EU 로 엔진은 읽지 않는다). EU ③ R3-3 — 로컬에 **키가 있을 때만**
+    // 싣는다: 기존 파일은 죽은 키를 지우지 않으므로(R3-3-1) 실어야 동기화 왕복이 무손실이고(Q5 ⓑ), 신규 설치는
+    // 시딩이 키를 만들지 않으므로 실으면 왕복 손실이 된다(PATCH 라 생략해도 DB 기본 0 이 남는다 · `Z-8`).
+    // 키가 있는데 정수가 아니면 옛 규약대로 0(왕복 손실로 settings 묶음이 막힌다 — 손상은 고치지 않는다).
     // **0015 미적용 DB 에서는 두 키를 싣지 않는다** (CAPITAL_SCHEMA_VERSION 주석 참조).
     // settings 는 drain 순서상 positions·orders·fills 보다 **앞**이라 여기서 던지면 그 뒤가 전부 멈춘다.
-    ...(schemaVersion >= CAPITAL_SCHEMA_VERSION
+    ...(schemaVersion >= CAPITAL_SCHEMA_VERSION && (Object.hasOwn(settings, 'core_pct') || Object.hasOwn(settings, 'satellite_pct'))
       ? {
           core_pct: Number.isInteger(settings.core_pct) ? settings.core_pct : 0,
           satellite_pct: Number.isInteger(settings.satellite_pct) ? settings.satellite_pct : 0,

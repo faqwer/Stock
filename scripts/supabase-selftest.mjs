@@ -421,7 +421,10 @@ if (v6Ready) {
     const missing = expected.filter((k) => !keys.includes(k))
     // ⑤ S6 이 지운 3종. **리터럴 목록이다** — `startsWith('default-')` 로 재면 사용자가
     // `default-` 로 시작하는 키를 만들었을 때 거짓 경보가 난다(GUI 는 임의 키를 허용한다).
-    const stale = keys.filter((k) => S6_REMOVED_STRATEGY_KEYS.includes(k))
+    // EU ③ — `core-monthly-factor` 는 로컬 맵에서만 지우고 DB 행은 남긴다(positions FK · 마이그레이션 없음 · 스펙 §2).
+    //   남아 있는 것이 정상이므로 잔재로 판정하지 않는다(⛔ 넣으면 v18+ 전 설치가 영구 exit 1).
+    const DB_KEPT_KEYS = ['core-monthly-factor']
+    const stale = keys.filter((k) => S6_REMOVED_STRATEGY_KEYS.includes(k) && !DB_KEPT_KEYS.includes(k))
     // ⚠️ **버전 인지형이다.** `0018` 3절 DELETE 는 `positions.strategy_key` FK 참조가 남아
     //    있으면 `23503` 으로 트랜잭션 전체를 롤백하고, 그러면 `schema_version` 도 안 올라
     //    **다음 부팅에 자동 재시도**된다(`engine/mirror/schema.mjs:126`). 그 정상적인 재시도

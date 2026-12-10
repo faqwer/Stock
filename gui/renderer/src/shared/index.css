@@ -75,11 +75,6 @@
      accent(#60a5fa) 위에서 대비 2.5:1 로 WCAG AA(4.5:1)에 못 미친다 — 실측(2026-09-22). */
   --color-solid-fg: #ffffff;
 
-  /* 자금 배분 다이얼 칸 안 글자색 — 칸 색(--color-up · --dial-sat) 위 대비 AA 4.5:1 짝 (BY-2 판정 7) */
-  --dial-core-fg: #ffffff;  /* #dc2626 위 4.8:1 */
-  --dial-sat: #9ca3af;      /* 단기 매매 칸 색 — text-faint 에서 분리(2026-10-26) */
-  --dial-sat-fg: #111827;   /* #9ca3af 위 7.1:1 */
-
   /* 의미 텍스트(리스트 라벨·불릿) */
   --color-success: #059669;
   --color-danger: #dc2626;
@@ -188,10 +183,6 @@
   /* 다크에서는 흰색 대신 짙은 배경색을 얹는다 — 파스텔 accent/up/down 위에서 7:1 안팎 */
   --color-solid-fg: #0f172a;
 
-  --dial-core-fg: #0f172a;  /* #f87171 위 6.4:1 */
-  --dial-sat: #64748b;
-  --dial-sat-fg: #ffffff;   /* #64748b 위 4.8:1 */
-
   --color-success: #34d399;
   --color-danger: #f87171;
   --color-highlight: #60a5fa;
@@ -272,10 +263,6 @@
 
   --color-solid-fg: #ffffff;
 
-  --dial-core-fg: #ffffff;  /* #d32f2f 위 5.0:1 */
-  --dial-sat: #808080;
-  --dial-sat-fg: #000000;   /* #808080 위 5.3:1 */
-
   --color-success: #006100;
   --color-danger: #9c0006;
   --color-highlight: #1565c0;
@@ -336,7 +323,7 @@ body {
   color: var(--color-text-primary);
   line-height: 1.5;
   /* 후보 CG — 한글 낱말 중간에서 줄이 꺾이지 않게 공백에서만 바꾼다. 한 낱말이 칸보다
-     길 때(`core-monthly-factor` 같은 긴 키 문자열)만 마지막 수단으로 꺾는다.
+     길 때(`downtrend-second-pullback` 같은 긴 키 문자열)만 마지막 수단으로 꺾는다.
      ⚠️ break-word 는 min-content 를 줄이지 않는다 — flex·grid 항목과 표 칸에서는 꺾이지 않고 칸이
      넓어진다. 그런 곳에서 넘치면 그 요소에만 `overflow-wrap: anywhere` 를 건다. */
   word-break: keep-all;

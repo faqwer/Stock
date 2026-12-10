@@ -105,7 +105,7 @@
       "id": "postmarket",
       "type": "backend",
       "label": "장후 정산",
-      "sublabel": "settle · rollover · core-monthly",
+      "sublabel": "settle · rollover · kis-master",
       "tag": "15:50~22:00",
       "pos": [
         290,

@@ -287,7 +287,7 @@ export const strategyRules = {
 /**
  * 후보가 그 전략의 진입 조건을 만족하는가 (§7 · G-D14~G-D22).
  *
- * ★ **규칙이 없는 전략은 `true` 다 — fail-safe.** `default-*` 3종·`core-monthly-factor`·
+ * ★ **규칙이 없는 전략은 `true` 다 — fail-safe.** `default-*` 3종·
  *   사용자 정의 전략에는 ⑤ 의 후보 조건이 없다. 여기서 false 를 반환하면 **⑤ 이전에 돌던
  *   편성이 그날부터 후보 0건이 된다.** 규칙의 부재는 "조건 없음" 이지 "부적격" 이 아니다.
  *   (④ §11 층 1·2·3 fail-safe 와 같은 축 — `maxHoldingDays` 도 같은 규약이다)

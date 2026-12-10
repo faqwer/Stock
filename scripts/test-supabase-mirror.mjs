@@ -49,7 +49,8 @@ process.env.STOCK_ROOT = ROOT
 const { STRATEGIES: SEED_STRATEGIES, SETTINGS: SEED_SETTINGS } = await import('./seed-strategies.mjs')
 const map = await import('../engine/mirror/map.mjs')
 // DN-3 C-1 — 월간 보유 상한 기본값의 원천(10 → 30). 리터럴로 적으면 기본값이 바뀌는 날 단언이 거짓이 된다.
-const { CORE_MAX_POSITIONS_DEFAULT } = await import('../engine/state.mjs')
+// EU ③ — 옛 설치 파일의 자금 배분 3키(죽은 키)를 재현하는 픽스처 값. 시딩 상수에는 더 이상 없다.
+const OLD_CAPITAL_KEYS = { core_pct: 0, satellite_pct: 0, core_max_positions: 30 }
 const rest = await import('../engine/mirror/rest.mjs')
 
 // ===========================================================================
@@ -526,7 +527,9 @@ const server = createServer((req, res) => {
       // FK/CHECK 검증이 아니다. 그래서 시딩 조회는 **로컬 SSOT 와 같은 키 집합**을 돌려주고,
       // 위반 upsert 는 4xx 로 접어 selftest 의 catch 분기(정상 차단)를 태운다.
       if (req.method === 'GET' && req.url.startsWith('/rest/v1/strategies')) {
-        return json(Object.keys(SEED_STRATEGIES).map((strategy_key) => ({ strategy_key })))
+        // EU ③ — 실운영 DB 에는 지우지 않은 코어 행이 남는다(selftest-corerow) · ⑤ S6 잔재는 경보 대상(selftest-stale)
+        const extra = mode === 'selftest-corerow' ? ['core-monthly-factor'] : mode === 'selftest-stale' ? ['default-uptrend'] : []
+        return json([...Object.keys(SEED_STRATEGIES), ...extra].map((strategy_key) => ({ strategy_key })))
       }
       if (req.method === 'GET' && req.url.startsWith('/rest/v1/settings')) {
         return json([{
@@ -1183,7 +1186,7 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   const from = seen.length
   await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
   ok('BY 전제: 스텁 프로젝트가 0027 이상이다', LATEST >= map.CORE_MAX_SCHEMA_VERSION, `v${LATEST}`)
-  mirror.markSettings({ ...SEED_SETTINGS, core_max_positions: 0 }, SEED_STRATEGIES)
+  mirror.markSettings({ ...SEED_SETTINGS, ...OLD_CAPITAL_KEYS, core_max_positions: 0 }, SEED_STRATEGIES)
   ok('BY 손상 픽스처 PATCH 가 나간다', await waitFor(() => seen.slice(from).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))))
   const bad = JSON.parse(seen.slice(from).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).body)
   ok('★★ BY 손상 core_max_positions(0)는 PATCH 본문에 없다 — 실으면 23514 로 settings 가 영구 실패한다', !('core_max_positions' in bad))
@@ -1195,10 +1198,19 @@ await mirror.stopMirror({ mode: 'paper', running: false })
 
   const from2 = seen.length
   await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
-  mirror.markSettings({ ...SEED_SETTINGS }, SEED_STRATEGIES)
+  mirror.markSettings({ ...SEED_SETTINGS, ...OLD_CAPITAL_KEYS }, SEED_STRATEGIES)
   ok('BY 정상 픽스처 PATCH 가 나간다', await waitFor(() => seen.slice(from2).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))))
   const good = JSON.parse(seen.slice(from2).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).body)
-  eq(`★ BY 시드 core_max_positions(${CORE_MAX_POSITIONS_DEFAULT})는 PATCH 본문에 실린다 — 빠지면 동기화가 settings 를 unsyncable 로 본다`, good.core_max_positions, CORE_MAX_POSITIONS_DEFAULT)
+  eq('★ BY 옛 파일의 core_max_positions(30)는 PATCH 본문에 실린다 — 빠지면 동기화가 settings 를 unsyncable 로 본다', good.core_max_positions, 30)
+  await mirror.stopMirror({ mode: 'paper', running: false })
+
+  // EU ③ Q5 — 신규 설치(시드에 3키 없음)는 3키를 싣지 않는다 — 실으면 동기화 왕복 손실이다.
+  const from3 = seen.length
+  await mirror.initMirror({ dryRun: true, mode: 'paper', log: () => {} })
+  mirror.markSettings({ ...SEED_SETTINGS }, SEED_STRATEGIES)
+  ok('EU③ 신규 설치 PATCH 가 나간다', await waitFor(() => seen.slice(from3).some((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings'))))
+  const fresh = JSON.parse(seen.slice(from3).find((q) => q.method === 'PATCH' && q.url.startsWith('/rest/v1/settings')).body)
+  ok('★★ EU③ 신규 설치 PATCH 에 core_pct·satellite_pct·core_max_positions 가 없다', !['core_pct', 'satellite_pct', 'core_max_positions'].some((k) => k in fresh))
   await mirror.stopMirror({ mode: 'paper', running: false })
 }
 
@@ -1224,7 +1236,7 @@ await mirror.stopMirror({ mode: 'paper', running: false })
   eq('★ CK 범위 밖 유한값(5)도 그대로 싣는다 — clamp 하면 왕복이 손실된다', wide.body.commission_pct, 5)
   const bad = await ckPatch({ ...SEED_SETTINGS, commission_pct: '0.014' }, '문자열')
   ok('★★ CK 문자열 commission_pct 는 PATCH 본문에 없다 — 실으면 22P02 로 settings 가 영구 실패한다', !('commission_pct' in bad.body))
-  ok('★ CK 다른 컬럼은 그대로 실린다 (행 스킵 아님)', bad.body.core_max_positions === CORE_MAX_POSITIONS_DEFAULT && 'uptrend_max_positions' in bad.body)
+  ok('★ CK 다른 컬럼은 그대로 실린다 (행 스킵 아님)', bad.body.uptrend_max_positions === SEED_SETTINGS.uptrend_max_positions && 'sideways_max_positions' in bad.body)
   ok('★★ CK 스텁 제약을 통과했다 — settings push 실패 로그 0건 (문자열)', !bad.failed)
 
   // 0030 적용이 실패해 v29 에서 활성인 프로젝트 — 키를 아예 보내지 않는다(실으면 PGRST204 로 drain 맨 앞이 막힌다).
@@ -2507,6 +2519,14 @@ ok('★ 절 [8] 이 실행돼 v7 실증을 마쳤다', /\[8\] 클라우드 감�
 ok('★★ 감시자 미사용 설치는 안내만 남기고 통과한다',
   /감시자를 쓰지 않는 설치로 봅니다/.test(safeRun.out) && safeRun.code === 0, safeRun.out.slice(-600))
 ok('★ 감시자 컬럼 2개를 실조회로 확인한다', /감시자 컬럼 2개 존재/.test(safeRun.out))
+
+// EU ③ 리뷰 차단 — DB 에 남는 코어 행(마이그레이션 없음 · positions FK)은 잔재가 아니다 · S6 잔재는 여전히 잡는다
+const coreRowRun = await runSelftest('selftest-corerow')
+eq('★★ 원격 core-monthly-factor 행만 남은 프로젝트는 exit 0', coreRowRun.code, 0)
+ok('★★ 코어 행을 "삭제됐어야 할 옛 전략" 으로 지목하지 않는다', !/삭제됐어야 할 옛 전략/.test(coreRowRun.out), coreRowRun.out.slice(-600))
+const staleRun = await runSelftest('selftest-stale')
+eq('★ ⑤ S6 잔재(default-uptrend)는 exit 1', staleRun.code, 1)
+ok('★ S6 잔재를 지목한다', /삭제됐어야 할 옛 전략이 남아 있습니다: default-uptrend/.test(staleRun.out), staleRun.out.slice(-600))
 
 const leakRun = await runSelftest('selftest-leak')
 eq('★★ 유출 상태는 exit 1', leakRun.code, 1)

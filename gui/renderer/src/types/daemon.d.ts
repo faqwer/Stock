@@ -4,7 +4,7 @@ import type { PostmarketResponse, PostmarketStatus } from '../hooks/usePostmarke
 import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
 import type { SyncAdoptResponse, SyncStatus } from '../hooks/useSync'
 import type { EnvState, SaveResult } from '../hooks/useSettings'
-import type { Capital, CapitalVerdict, CommissionVerdict, Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
+import type { CommissionVerdict, Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
 
 import type { BacktestWindowApi } from './backtest'
 import type { Candle } from '../shared/types/candles'
@@ -115,10 +115,6 @@ declare global {
       read(): Promise<StrategiesState | IpcError>
       save(strategy: Strategy): Promise<{ ok: true; saved: string } | IpcError>
       saveMapping(mapping: Mapping): Promise<{ ok: true; saved: string } | IpcError>
-      /** 자금 배분 저장(후보 BY R5) — 가동 중 409 · 검증 실패 400(문구는 main `validateCapital`). */
-      saveCapital(capital: Capital): Promise<{ ok: true; saved: string } | IpcError>
-      /** 검증만 — 쓰기 없음 · 잠금 무관. 입력 변경마다 불러 빨강을 정한다. */
-      validateCapital(capital: unknown): Promise<CapitalVerdict | IpcError>
       /** 수수료율 저장(후보 CK · 표시 전용) — 잠금 없음 · 검증 실패 400(문구는 main `validateCommission`). */
       saveCommission(raw: string): Promise<{ ok: true; saved: string } | IpcError>
       /** 검증만 — 쓰기 없음. */
@@ -238,9 +234,9 @@ export interface PositionRow {
   last_price: number | null
   entry_date: string | null
   holding_days: number | null
-  /** 자금 몫(0015 · v15 미만 원격엔 키 없음). `'core'` = 월간 보유 — 손절 예외라 `stop_loss` null 이 정상이다(DN-3 C-3). */
+  /** 자금 몫(0015 · v15 미만 원격엔 키 없음). `'core'` 는 옛 월간 보유 행의 판독용으로만 남는다(EU · 손절 예외 없음 — DB 컬럼 유지). */
   capital_bucket?: 'core' | 'satellite' | null
-  /** null = 손절 감시 없음. **화면이 크게 알려야 한다** — 월간 보유는 예외(`isStopLossMissing`). */
+  /** null = 손절 감시 없음. **화면이 크게 알려야 한다** — 예외 없음(`isStopLossMissing` · EU ③). */
   stop_loss: number | null
   take_profit_1: number | null
   take_profit_2: number | null
@@ -459,7 +455,7 @@ export interface OperatingRulesSettings {
    * 국면 **동시보유 상한** (`Z-8` · 0017 컬럼 · 미러가 v17+ 에서 push 한다).
    *
    * 전략 정원(`Strategy.max_positions`)과 **다른 축이다** — 이쪽은 국면 단위로 단기 매매 보유 수를
-   * 세고(월간 보유 제외 · BY), 전략 정원은 그 전략의 단기 매매 보유 수를 센다 — 데몬은 둘 다로 진입을 막는다(CL). 미러가 손상값을 **컬럼 단위로
+   * 세고(전 보유 · EU ②), 전략 정원은 그 전략의 단기 매매 보유 수를 센다 — 데몬은 둘 다로 진입을 막는다(CL). 미러가 손상값을 **컬럼 단위로
    * 생략**하므로 도착하지 않을 수 있다 → `null`.
    */
   uptrend_max_positions: number | null

@@ -40,8 +40,6 @@ export const CHANNELS = {
   strategiesRead: 'strategies:read',
   strategiesSave: 'strategies:save',
   strategiesMapping: 'strategies:mapping',
-  strategiesCapital: 'strategies:capital',
-  strategiesCapitalValidate: 'strategies:capital-validate',
   strategiesCommission: 'strategies:commission',
   strategiesCommissionValidate: 'strategies:commission-validate',
   candlesRead: 'candles:read',
@@ -116,7 +114,7 @@ export interface RolloverApi {
 }
 
 /**
- * 장후 정산 패스 (후보 Y-5 · `settle-day` → `rollover-lines` → `core-monthly`).
+ * 장후 정산 패스 (후보 Y-5 · `settle-day` → `rollover-lines` → `kis-master` → 상태 동기화).
  *
  * **`run()`은 인자를 받지 않는다.** 드라이런 여부는 main 이 오늘 하트비트에서 정한다 —
  * 렌더러가 모드를 지정할 수 있으면 짝 맞추기 가드가 통째로 무의미해진다(§4.7 · 판정 5).
@@ -302,10 +300,6 @@ export interface StrategiesApi {
   read(): Promise<unknown>
   save(strategy: unknown): Promise<unknown>
   saveMapping(mapping: unknown): Promise<unknown>
-  /** 자금 배분 저장(후보 BY R5) — 검증·409 는 main 이 한다. */
-  saveCapital(capital: unknown): Promise<unknown>
-  /** 자금 배분 검증만(쓰기 없음) — 렌더러가 빨강을 정하는 유일한 근거(⛔ 렌더러 산식 사본). */
-  validateCapital(capital: unknown): Promise<unknown>
   /** 수수료율 저장(후보 CK · 표시 전용) — 입력 원문(문자열)을 그대로 넘긴다 · 검증은 main 이 한다. */
   saveCommission(raw: unknown): Promise<unknown>
   /** 수수료율 검증만(쓰기 없음) — 렌더러가 빨강을 정하는 유일한 근거(⛔ 렌더러 사본). */
@@ -375,8 +369,6 @@ const strategies: StrategiesApi = {
   // 잘못된 값이 정상 요청으로 둔갑한다.
   save: (strategy) => ipcRenderer.invoke(CHANNELS.strategiesSave, { strategy }),
   saveMapping: (mapping) => ipcRenderer.invoke(CHANNELS.strategiesMapping, { mapping }),
-  saveCapital: (capital) => ipcRenderer.invoke(CHANNELS.strategiesCapital, { capital }),
-  validateCapital: (capital) => ipcRenderer.invoke(CHANNELS.strategiesCapitalValidate, { capital }),
   saveCommission: (raw) => ipcRenderer.invoke(CHANNELS.strategiesCommission, { raw }),
   validateCommission: (raw) => ipcRenderer.invoke(CHANNELS.strategiesCommissionValidate, { raw }),
 }
@@ -390,7 +382,7 @@ export interface BacktestApi {
   options(): Promise<unknown>
   status(): Promise<unknown>
   coverage(from: string, to: string): Promise<unknown>
-  run(input: { mapping: Record<string, string[]>; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number }): Promise<unknown>
+  run(input: { mapping: Record<string, string[]>; from: string; to: string; equity: number; force?: boolean }): Promise<unknown>
   /** [KRX 에서 받기] — 메서드 이름을 fetch 로 두지 않는다(후보 P 정적 검사가 gui/main 의 fetch 호출을 전부 Supabase REST 로 본다). */
   fillSource(from: string, to: string): Promise<unknown>
   cancel(): Promise<unknown>

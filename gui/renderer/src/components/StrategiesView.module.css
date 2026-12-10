@@ -52,7 +52,7 @@
 }
 
 .sectionTitle {
-  /* 옆의 긴 안내문에 밀려 제목이 `월간 보유 전` / `략` 으로 꺾였다(후보 CG) — 제목은 줄지 않는다. */
+  /* 옆의 긴 안내문에 밀려 제목이 두 줄로 꺾였다(후보 CG · 옛 `월간 보유 전`/`략`) — 제목은 줄지 않는다. */
   flex-shrink: 0;
   white-space: nowrap;
   font-size: 0.9rem;
@@ -188,11 +188,7 @@
   flex-wrap: wrap;
 }
 
-/* ── 월간 보유 전략 카드 (읽기 전용) ── */
-.coreCard {
-  background: var(--tone-neutral-bg);
-}
-
+/* ── 특수 전략 배지(주도주 L1 · 하락장 전용 · 클래스명은 옛 코어 배지에서 승계) ── */
 .badgeCore {
   background: var(--color-accent-soft-bg);
   color: var(--color-accent);
@@ -448,22 +444,7 @@
   border-color: var(--tone-neutral-border);
 }
 
-/* ── 자금 배분 (후보 BY R7) — 구간 색은 테마 변수, rem 직접값 ── */
-.capitalRow {
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
-  flex-wrap: wrap;
-}
-
-.capitalFields {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-  flex: 1 1 18rem;
-  min-width: 0;
-}
-
+/* ── 수수료율 입력 줄 (후보 CK · 클래스명은 옛 자금 배분 칸에서 승계) — rem 직접값 ── */
 .capitalLegend {
   display: flex;
   align-items: center;
@@ -477,37 +458,6 @@
 .capitalInput {
   width: 5rem;
   text-align: right;
-}
-
-.capitalReadout {
-  font-family: var(--font-mono);
-  font-size: 0.82rem;
-  color: var(--color-text-primary);
-  padding: 0.4rem 0.55rem;
-}
-
-.swatch {
-  width: 0.75rem;
-  height: 0.75rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-border-strong);
-  flex: none;
-  visibility: hidden;
-}
-
-.swatchCore,
-.swatchSat {
-  visibility: visible;
-}
-
-.swatchCore {
-  background: var(--color-up);
-  border-color: var(--color-up);
-}
-
-.swatchSat {
-  background: var(--dial-sat);
-  border-color: var(--dial-sat);
 }
 
 /* 색만으로 구분하지 않는다 — 빨강 입력칸 아래에는 항상 에러 문구가 붙는다. */

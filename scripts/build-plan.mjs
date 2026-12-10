@@ -230,7 +230,7 @@ const pct = (v) => (v > 0 ? `+${v}` : String(v))
  *
  * `BREAKOUT` 계열 6전략의 기준가는 08:30 현재가가 아니라 **전일 캔들에서 확정된 돌파 레벨**이다.
  * 그래야 손절·익절·상한·R:R 이 전부 같은 기준으로 서고 `triggerPrice` 와 어긋나지 않는다
- * (CLAUDE.md 확정 조항). `LIMIT_ON_DIP` 2전략과 **규칙 없는 키**(`default-*`·`core-monthly-factor`·
+ * (CLAUDE.md 확정 조항). `LIMIT_ON_DIP` 2전략과 **규칙 없는 키**(`default-*`·
  * 사용자 정의)는 `quotePrice` 그대로다 — `matchesCandidate` 의 fail-safe 와 같은 축이다.
  *
  * `open`(당일 시가 · 2단계 `q.open`)은 LW 계열 `triggerFrom` 만 읽는다(`CU` · 원전 목표가
@@ -889,8 +889,6 @@ export function strategyEligible(strategy, regimeName) {
   //   읽는다 — 이 줄이 없으면 GUI 의 정지 스위치가 다전략을 켜는 순간 죽는다.
   //   `active === false` 와 같은 종류의 스위치이고, 하나만 존중하면 일관성이 깨진다.
   if (strategy.allow_new_entry === false) return false
-  // 옛 월간 보유 키는 배정에 쓰지 않는다(EU · 로컬 전략 맵의 키 제거는 ③ R3-3 · 그때 이 줄도 지운다).
-  if (strategy.strategy_key === 'core-monthly-factor') return false
   // 새틀라이트는 tp2 가 필수다(§7.2 X3). 사전 필터가 없어도 잘못된 계획이 통과하지는 않지만
   // (`planCandidate` 가 후보를 버린다), 그 로그는 "어느 전략이 왜 배정되지 않았는가" 를 남기지
   // 않는다 — 진단 비용 축이다.

@@ -29,8 +29,6 @@ export interface BtOptions {
   defaults: { from: string; equity: number }
   /** 후보 EJ — 시작 자금 입력 범위(만원 · main 원천 · 최종 검증은 main). 옛 빌드 main 이면 없을 수 있다. */
   equityMan?: { min: number; max: number }
-  /** 후보 EJ — 운영 자금 배분(월간 보유 비중 기본값) · null = 판독 실패·손상(입력칸 빈칸 + 실행 잠금). */
-  opsCapital?: { core_pct: number; satellite_pct: number; core_max_positions: number } | null
   krxKeySet: boolean
   daemonNotice: BtNotice | null
   /** 안내 문구 — main 이 원천(렌더러 사본 0). */
@@ -46,8 +44,6 @@ export interface BtOptions {
   collectLast?: BtCollectLast | null
   /** 메모리 계획(main 원천 · 옛 빌드 main 이면 없을 수 있다 — 화면은 부재를 견딘다). */
   memory?: BtMemory
-  /** 후보 EK-2 — 월간 보유 ETF 선택지(main 원천 · 옛 빌드 main 이면 없다 — 그때는 바구니만). */
-  coreEtf?: { choices: { code: string; name: string }[]; default: string }
 }
 export interface BtMemory {
   freeMB: number
@@ -185,7 +181,7 @@ export interface BacktestWindowApi {
   status(): Promise<BtStatus>
   coverage(from: string, to: string): Promise<BtCoverageResult>
   /** `force:true` = LOW_MEMORY 확인 뒤 다시 부를 때만. */
-  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean; rules?: 'ef'; corePct?: number; coreEtf?: string }): Promise<BtRunResult>
+  run(input: { mapping: BtMapping; from: string; to: string; equity: number; force?: boolean }): Promise<BtRunResult>
   fillSource(from: string, to: string): Promise<BtFetchResult>
   cancel(): Promise<{ cancelled: boolean }>
   list(): Promise<BtListResult>

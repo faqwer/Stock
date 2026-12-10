@@ -166,16 +166,6 @@ export const MAX_POSITIONS_DEFAULT = { uptrend: 5, sideways: 3, correction: 2 }
 export const EXPOSURE_PCT_DEFAULT = 100
 
 /**
- * `core_max_positions`(옛 월간 보유 상한)의 시딩 백필값 (BY R1 · EU ② 로 `loadSettings` 승계는 삭제 · ③ R3-3 에서 백필도 삭제).
- * DN-3 C-1 부터 의미는 **시총 상위 N 의 N** 이다(목표 = 상위 N · 시총가중 · 종목당 20%) — 기본·상한 30.
- * 이미 저장된 값(옛 기본 10 포함)은 고치지 않는다 — 그 값이 N 이 된다(상위 10 · 비중 재배분). 30 으로 올리는 것은 GUI 전략 탭.
- *
- * EU ② — 월간 보유는 삭제됐고 엔진은 이 값을 읽지 않는다(`loadSettings` 승계도 지웠다). 남은 소비자는 시딩
- * (`seed-strategies.mjs` 백필)뿐이며 ③ R3-3 에서 함께 지운다. ⛔ 매매 경로에서 다시 읽지 마라.
- */
-export const CORE_MAX_POSITIONS_DEFAULT = 30
-
-/**
  * 포지션·후보의 자금 몫 (② §6.2 · G-12 · BY R3 에서 `build-plan` 으로부터 이동).
  *
  * **옛 포지션(`capitalBucket` 없음)은 단기 매매(satellite)다.** 자동 재분류하지 않는다.
@@ -198,8 +188,8 @@ export function strategyCapacity(strategy) {
 }
 
 /**
- * 전략 정원의 보유 계수 (후보 `CL` R2 · EU ② 로 몫 구분 없음). 잔여 월간 보유는 자기 키(`core-monthly-factor`)로
- * 세어져 다른 전략 정원을 깎지 않는다(EU R2-3-5). `pendingOrder`·`eodExit` 가 걸린 포지션도 센다
+ * 전략 정원의 보유 계수 (후보 `CL` R2 · EU ② 로 몫 구분 없음). 옛 월간 보유 키(`core-monthly-factor`)는
+ * EU ③ 로 로컬 맵에서 지워졌다 — 그 키의 잔여 포지션은 **귀속 불명**으로 모든 전략에 +1 이다(잔여 0 확인 뒤 제거 · R3-3-3). `pendingOrder`·`eodExit` 가 걸린 포지션도 센다
  * (사라지기 전까지 보유다 · `freeSlots` 와 같은 규약).
  * 포지션의 귀속 필드는 `strategy_key`(snake_case · 진입 당시 확정)다 — 계획 후보의 `strategyKey` 와 다르다.
  * **귀속 불명**(문자열 아님 · 전략 맵에 없는 키)은 **모든 전략에 +1**(Q1 판정 · ⛔ 0 으로 접지 마라).
@@ -307,12 +297,6 @@ const REGIME_PREFIX = {
   SIDEWAYS: 'sideways',
   CORRECTION: 'correction',
 }
-
-/**
- * 옛 월간 보유 키(EU ② 로 기능 삭제). 국면 배열에 들어오면 배제한다(④ §5.2 · 이중 방어) —
- * 유입되면 후보가 옛 코어 파라미터로 태그돼 진입한다. 로컬 전략 맵의 키 제거는 ③(R3-3)이고 그때 이 분기도 지운다.
- */
-const CORE_STRATEGY_KEY = 'core-monthly-factor'
 
 /**
  * DOWNTREND 예외 (`CN` · `CN-4` · 운영 규칙 3 · 2026-10-20 사용자 승인 Q1).
@@ -436,10 +420,6 @@ export function resolveActiveStrategies(regimeData, settings, strategies) {
     for (const key of keys) {
       if (seen.has(key)) continue // 같은 key 중복은 첫 등장만 (사용자 실수 방어)
       seen.add(key)
-      if (key === CORE_STRATEGY_KEY) {
-        warnings.push(`국면 배열에 옛 월간 보유 키 유입: ${key} 제외`)
-        continue
-      }
       const strategy = strategies[key]
       if (!strategy) {
         warnings.push(`strategy_key=${key} 가 strategies 에 없음 (${regimeName})`)

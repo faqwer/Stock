@@ -1,7 +1,7 @@
 # 스펙: 월간 보유 규칙 정리 — 트립 뒤 공백 · 일일 손실 범위 · 소액 1주 미만 (후보 `DZ`)
 
 > 상태: **1단계 실행 완료 2026-11-16 — V1·V2·V3 미채택 · V4(1,000만 · `core_max_positions` 10)만 채택 후보(§6)** · 사전 고정(열린 질문 기본안 · 스펙 `22f9d52` · 구현 `c66e6e2` 리뷰 차단 0 · 권고 4 미반영) · 2단계(운영 반영)는 사용자 선택 뒤 별도 스펙.
-> 근거: [통합 계좌 백테스트 §8·§12](../WORK-2026-11-13-mapping-prune-account-backtest.md) · [DN-3 C-2·C-3](../WORK-2026-11-05-dn3-index-core-spec.md) · [DT](../WORK-2026-11-11-dt-daily-loss-basis-spec.md). paper 전용 · `live` 무관.
+> 근거: [통합 계좌 백테스트 §8·§12](../WORK-2026-11-13-mapping-prune-account-backtest.md) · [DN-3 C-2·C-3](WORK-2026-11-05-dn3-index-core-spec.md) · [DT](../WORK-2026-11-11-dt-daily-loss-basis-spec.md). paper 전용 · `live` 무관.
 > 면책: 분석·설계 문서이며 투자 자문이 아니다. 과거 재현·모의투자 성과는 실거래를 보장하지 않는다.
 
 ### 목적

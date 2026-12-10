@@ -23,22 +23,12 @@ import { fileURLToPath } from 'node:url'
 
 import { statePath } from '../engine/paths.mjs'
 import {
-  CORE_MAX_POSITIONS_DEFAULT,
   DOWNTREND_ELIGIBLE_KEYS,
   EXPOSURE_PCT_DEFAULT,
   MAX_POSITIONS_DEFAULT,
   readJSON,
   writeJSON,
 } from '../engine/state.mjs'
-
-/**
- * 후보 CC — 월간 보유 전략의 표시명. 옛 이름은 0017:123 시딩과 **바이트 동일**해야 한다
- * (규칙 13 이 이 값과 엄격 일치할 때만 교체하고, `G-CC1` 이 0017 SQL 에서 파싱해 잰다).
- * 새 이름에 `③`·*"GUI 편집 대상 아님"* 을 넣지 마라 — 그 안내는 전략 탭 배지가 소유하고, 이름은
- * 보유 종목 목록에도 찍혀 거기서는 잡음이다(CC D1).
- */
-export const CORE_DISPLAY_NAME_RETIRED = '월간 팩터 코어 (③ 소유 · GUI 편집 대상 아님)'
-export const CORE_DISPLAY_NAME = '월간 보유 (월간 팩터)'
 
 /**
  * 후보 CK — 수수료율 기본값(%, 매수·매도 각각). **표시 전용**이다 — 손익 달력·전략 성과의 순(추정)
@@ -57,7 +47,7 @@ export const COMMISSION_PCT_DEFAULT = 0.0140527
 /**
  * 후보 DR R5 — 일간 전략 표시명 한글화 표(키 8개 · 키는 그대로). `from` 은 0018 1절·옛 시딩과 **바이트 동일**해야 한다
  * (규칙 14 와 0036 이 이 값과 엄격 일치할 때만 바꾼다 · `G-DR2` 가 0018 에서 파싱해 잰다).
- * ⛔ `core-monthly-factor` 를 넣지 마라(CC 규칙 13 소유 · `G-CC4`) · ⛔ 매핑에서 빠진 2종(rsi2·golden)을 넣지 마라
+ * ⛔ `core-monthly-factor` 를 넣지 마라(EU ③ 로 로컬 맵에서 지운다 · 규칙 11) · ⛔ 매핑에서 빠진 2종(rsi2·golden)을 넣지 마라
  *    (매핑에서만 빠졌고 기존 보유 알림·목록이 지금 이름을 계속 쓴다 · DR R5).
  */
 export const DISPLAY_NAME_RENAMES = Object.freeze({
@@ -73,25 +63,6 @@ export const DISPLAY_NAME_RENAMES = Object.freeze({
 
 // §③-1 표. 마이그레이션 0006 시딩과 동일. `trailing_stop_pct` 는 시딩 시점 계산된 명시값.
 export const STRATEGIES = {
-  // ③ 소유 상수 — GUI 편집 대상 아님. `apply-plan` §8.2 FK 검증이 코어 후보를 통과시키려면
-  // 이 상수의 실체가 반드시 있어야 한다(없으면 코어 편성 전부 exit 1).
-  // 값은 마이그레이션 0017 시딩과 정확히 일치해야 한다 — 갈라지면 로컬 SSOT 와 Supabase 미러가
-  // 다른 값을 갖는다. display_name 만 예외 — 0028 이 DB 를 이 값으로 옮긴다(CC). `take_profit_1_pct`·`trailing_stop_pct` 는 CHECK(>0) 통과용 극소 양수
-  // (0006:48·50 · 코어는 embedded 값 우선이라 실질 미소비).
-  'core-monthly-factor': {
-    strategy_key: 'core-monthly-factor',
-    display_name: CORE_DISPLAY_NAME,
-    max_positions: 0,
-    position_size_pct: 0,
-    stop_loss_pct: -8.0,
-    take_profit_1_pct: 0.01,
-    take_profit_2_pct: null,
-    trailing_stop_pct: 0.01,
-    max_daily_loss_pct: -5.0,
-    allow_new_entry: true,
-    allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'],
-    active: true,
-  },
   // ---------------------------------------------------------------------------
   // ⑤ 일간 전략 8행 (스펙 ⑤ §10.1 표 · S3). 값은 마이그레이션 0018 시딩과 **정확히 일치**해야
   // 한다 (G-D22) — 갈라지면 로컬 SSOT 와 Supabase 미러가 다른 값을 갖는다.
@@ -315,16 +286,9 @@ const SETTINGS_BASE = {
   uptrend_strategy_key: DEFAULT_STRATEGY_KEY.uptrend,
   sideways_strategy_key: DEFAULT_STRATEGY_KEY.sideways,
   correction_strategy_key: DEFAULT_STRATEGY_KEY.correction,
-  // 스펙 ② §9-A — 코어/새틀라이트 몫. **기본값 0 은 안전장치다**: 0+0 은 "미설정" 이고
-  // 계획 편성이 전 자금을 새틀라이트로 돌린다(현행 동작). 시딩이 자동으로 자금 배분을
-  // 바꾸지 않는다. GUI 편집 화면은 ④ 의 몫이라, 그전에는 이 파일을 직접 고친다.
-  // ★ Supabase 는 **단방향 미러**다 — DB 를 고쳐도 데몬은 이 파일만 읽는다.
-  core_pct: 0,
-  satellite_pct: 0,
-  // BY R1-4 — 월간 보유 상한. `fillMissing` 이 **부재일 때만** 물질화한다(손상값은 고치지 않는다 ·
-  // `loadSettings` 의 부재 승계와 같은 상수). 이 키가 미러 투영(`settingsRow`)과 짝이 안 맞으면
-  // 동기화가 settings 묶음을 unsyncable 로 본다 — 둘은 같은 커밋이다.
-  core_max_positions: CORE_MAX_POSITIONS_DEFAULT,
+  // EU ③ R3-3-2 — 옛 자금 배분 3키(`core_pct`·`satellite_pct`·`core_max_positions`)는 **더 이상 백필하지 않는다**
+  //   (신규 설치에 생기지 않는다). 기존 파일의 세 키는 지우지도 고치지도 않는다(R3-3-1 · 읽지 않는 죽은 키) —
+  //   미러 투영(`settingsRow`)이 **있을 때만** 실어 동기화 왕복이 무손실이다(같은 커밋 · ⛔ 백필을 되살리지 마라 · `G-EU12`).
   // 후보 CK §2.3 — 표시 전용 수수료율. `fillMissing` 이 **부재일 때만** 물질화한다 — 존재하는 손상값
   // (문자열·음수·1 초과)은 고치지 않는다(표시층이 null 로 보이고 미러는 컬럼을 생략한다). 미러 투영
   // (`settingsRow`)·0030 과 같은 커밋이다(짝이 안 맞으면 동기화가 settings 를 unsyncable 로 본다).
@@ -404,7 +368,7 @@ function downtrendMappingDefault(a) {
  * `defaults` 중 `target` 에 **물리적으로 없는 키만** 채운다. 존재하는 키는 값이 무엇이든
  * 건드리지 않는다 — 사용자 편집값 보존이 이 파일의 유일한 불변식이고, 손상값을 여기서
  * "고치면" ④ §4.2 의 세 지점 연쇄(`loadSettings` → `build-plan` → `apply-plan intIn`)가
- * 통째로 무의미해진다. `core_pct`/`satellite_pct` 의 기존 값도 이 규칙으로 보존된다.
+ * 통째로 무의미해진다. 옛 `core_pct`/`satellite_pct` 의 기존 값도 이 규칙으로 보존된다(EU ③ 이후 백필 대상은 아니다).
  *
  * ⭐ **3분기 구분선** (Z-3 W2 판정 · 2026-09-09 사용자 확정 · `G-Z4` 가 잠근다):
  *  ⓐ **부재(`undefined`)는 물질화한다.** 선택이 **기록된 적이 없는** ④ 이행 상태이고, 여기서
@@ -474,17 +438,18 @@ function pruneInvalidStrategyKeys(settings, known) {
 }
 
 /**
- * ⑤ S6 이 지운 옛 기본 전략 3종. **리터럴 목록이다 — 술어가 아니다**(§9.2.1).
+ * ⑤ S6 이 지운 옛 기본 전략 3종 + EU ③ 이 지운 옛 월간 보유 키 1종. **리터럴 목록이다 — 술어가 아니다**(§9.2.1).
  *
  * ⛔ *"`STRATEGIES` 에 없으면 제거"* 로 일반화하지 마라. `gui/main/strategyFile.ts:172` 의
  *    `validateStrategy` 는 `KEY_RE` 만 통과하면 **임의 키를 허용**하므로 사용자 정의 전략이
  *    실재할 수 있고, 술어 필터는 그것을 조용히 지운다. §9.2 의 원 근거가 바로 그것이다.
- * ⛔ `core-monthly-factor` 를 이 목록에 넣지 마라 (③ 소유 · `G-D47`).
+ * `core-monthly-factor` 는 EU ③ R3-3-3 으로 더했다(잔여 코어 0 확인 뒤 · 2026-12-10) — 원격 행으로의 부활은
+ *    `sync-state` 의 `removedKeys`(같은 목록)가 `ignored-removed` 로 막는다. ⛔ 빼지 마라(`G-EU12`).
  */
-export const S6_REMOVED_STRATEGY_KEYS = ['default-uptrend', 'default-sideways', 'default-correction']
+export const S6_REMOVED_STRATEGY_KEYS = ['default-uptrend', 'default-sideways', 'default-correction', 'core-monthly-factor']
 
 /**
- * ④ §4B.1 **규칙 11 (⑤ 11회차 신설)** — `strategies` 맵에서 위 3키를 **삭제한다**.
+ * ④ §4B.1 **규칙 11 (⑤ 11회차 신설)** — `strategies` 맵에서 위 리터럴 키를 **삭제한다**.
  *
  * 왜 `ensureLocalSeed` 인가: 이 함수는 데몬 부팅 경로에서 **전략 로드·미러 push 보다 앞**에
  * 돈다(`engine/daemon.mjs:1520` vs `:1523`·`:1621`). 로컬 맵을 먼저 비워야 **부활 경로에 창이
@@ -508,28 +473,8 @@ function dropRetiredStrategies(strategies) {
 }
 
 /**
- * 후보 CC **규칙 13** — `core-monthly-factor` 의 표시명이 옛 이름과 **엄격 일치**할 때만 새 이름으로
- * 바꾼다.
- *
- * 왜 필요한가: 상수만 바꾸면 `fillMissing` 은 이미 있는 키를 건드리지 않아 기존 설치에 도달하지
- * 않는다. DB 쪽 짝은 마이그레이션 0028 이다(같은 조건부 UPDATE).
- *
- * ⛔ **리터럴 키 1개만 본다 — 맵 순회 금지.** 사용자 정의 전략의 이름이 우연히 옛 문자열과 같아도
- *    무접촉이어야 한다(규칙 11 과 같은 결 · 술어 일반화는 사용자 데이터를 바꾼다).
- * ⛔ trim·정규화 금지 — 사용자가 손으로 바꾼 이름은 그대로 둔다.
- *
- * @returns {boolean} 바꿨으면 true
- */
-function renameRetiredCoreDisplayName(strategies) {
-  const s = strategies['core-monthly-factor']
-  if (!s || typeof s !== 'object' || s.display_name !== CORE_DISPLAY_NAME_RETIRED) return false
-  s.display_name = CORE_DISPLAY_NAME
-  return true
-}
-
-/**
  * 후보 DR **규칙 14** — `DISPLAY_NAME_RENAMES` 의 키마다 표시명이 옛 이름과 **엄격 일치**할 때만 새 이름으로
- * 바꾼다. 규칙 13 과 같은 방식이고 DB 쪽 짝은 마이그레이션 0036(같은 조건부 UPDATE)이다.
+ * 바꾼다. 옛 규칙 13(EU ③ 삭제)과 같은 방식이고 DB 쪽 짝은 마이그레이션 0036(같은 조건부 UPDATE)이다.
  *
  * 왜 필요한가: 상수만 바꾸면 `fillMissing` 은 이미 있는 키를 건드리지 않아 기존 설치에 닿지 않는다.
  *
@@ -655,65 +600,14 @@ function ensureFile(path, field, defaultsFor, log, migrate = null) {
 }
 
 /**
- * DN-3 — `core_max_positions` 의미 교체 이행 (사용자 지시 2026-11-05 · 1회).
- * 옛 의미 = 동일비중 종목 상한(기본·최대 10) · 새 의미 = **시총 상위 N(기본 30)**. 저장값이 **정확히 옛 기본 10** 이면
- * 30 으로 한 번 올린다 — 10 은 옛 시딩이 물리적으로 심은 값이자 옛 최댓값이라 "가능한 만큼" 이라는 의도와 같다.
- * 10 이 아닌 값은 사용자 선택이라 건드리지 않는다.
- *
- * 표식은 **별도 파일**(`state/seed-migrations.json`)이다 — ⛔ settings.json 안(키·봉투)에 두지 마라:
- *   ㈀ settings 키는 미러 투영(`settingsRow`)과 짝이 안 맞으면 동기화가 settings 묶음을 unsyncable 로 막는다(AU R2-4)
- *   ㈁ GUI 저장(`writeMapping`·`writeCapital`)은 `{ updatedAt, settings }` 로 다시 써서 봉투 키를 지운다 → 사용자가 10 으로
- *      내린 값을 다음 부팅에 또 올린다.
- * 멱등: 표식이 있으면 무접촉 · 표식 파일·settings 를 못 읽으면 아무것도 쓰지 않는다(다음 실행에서 다시 본다).
- * 동기화(AU): 올린 값은 다른 설정 변경과 같은 로컬 편집이다 — 기준(base)이 10 이면 push · 다른 PC 의 새 빌드는 pull 또는
- *   스스로 이행해 agree. ⚠️ 옛 빌드 데몬은 부팅 때 로컬 10 을 미러로 밀어 원격을 되돌릴 수 있다 — 두 PC 는 같은 날 갱신한다.
- */
-export const CORE_MAX_LEGACY_DEFAULT = 10
-export const SEED_MIGRATION_CORE_MAX = 'dn3CoreMaxPositions30'
-export const seedMigrationsPath = () => statePath('seed-migrations.json')
-
-export function migrateCoreMaxPositions(log = () => {}) {
-  const migPath = seedMigrationsPath()
-  const setPath = statePath('settings.json')
-  let mig
-  try {
-    mig = readJSON(migPath) ?? {}
-  } catch (e) {
-    log(`⚠️  ${migPath} 읽기 실패 — 월간 보유 상한 이행을 건너뛴다 (${e.message})`)
-    return { changed: false, marked: false }
-  }
-  if (!mig || typeof mig !== 'object' || Array.isArray(mig)) {
-    log(`⚠️  ${migPath} 가 객체가 아니다 — 월간 보유 상한 이행을 건너뛴다`)
-    return { changed: false, marked: false }
-  }
-  if (mig[SEED_MIGRATION_CORE_MAX]) return { changed: false, marked: false }
-  let data
-  try {
-    data = readJSON(setPath)
-  } catch {
-    return { changed: false, marked: false } // ensureLocalSeed 가 이미 읽기 실패를 알렸다
-  }
-  const cur = data?.settings
-  if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return { changed: false, marked: false }
-  const from = Object.hasOwn(cur, 'core_max_positions') ? cur.core_max_positions : null
-  const changed = from === CORE_MAX_LEGACY_DEFAULT
-  if (changed) {
-    writeJSON(setPath, { ...data, updatedAt: new Date().toISOString(), settings: { ...cur, core_max_positions: CORE_MAX_POSITIONS_DEFAULT } })
-    log(`월간 보유 상한 이행 — core_max_positions ${CORE_MAX_LEGACY_DEFAULT} → ${CORE_MAX_POSITIONS_DEFAULT} (DN-3 · 의미: 시총 상위 N · 1회)`)
-  }
-  writeJSON(migPath, { ...mig, [SEED_MIGRATION_CORE_MAX]: { at: new Date().toISOString(), from, to: changed ? CORE_MAX_POSITIONS_DEFAULT : from } })
-  return { changed, marked: true }
-}
-
-/**
  * 로컬 SSOT 파일을 시딩하고 **누락 키를 채운다**.
  *
  * **사용자가 편집한 값은 절대 뭉개지 않는다** — 존재하는 키는 그대로 두고 없는 키만 채운다.
  * 존재 확인만 하던 예전 판은 멱등했지만, 그래서 ④ 가 새로 요구하는 9필드와
- * `core-monthly-factor` 상수가 **기존 설치에 영원히 도달하지 않았다**(미러는 push 전용이라
+ * (당시) 코어 상수가 **기존 설치에 영원히 도달하지 않았다**(미러는 push 전용이라
  * `0017` 의 DB 승계도 데몬에 닿지 않는다 — 로컬 파일이 SSOT다). 그 결과가 셋이었다:
  * GUI 렌더 크래시(배열 부재) · `resolveActiveStrategies` fail-closed 로 신규 진입 0 ·
- * `apply-plan` §8.2 FK 가 `core-monthly-factor` 를 못 찾아 그날 계획 전체 exit 1.
+ * `apply-plan` §8.2 FK 가 그 상수를 못 찾아 그날 계획 전체 exit 1(옛 월간 보유 · EU 로 삭제).
  *
  * 데몬 부팅 경로(engine/daemon.mjs main)에서 호출된다. 채운 내용은 log 로 사실만 남긴다.
  *
@@ -724,18 +618,16 @@ export function ensureLocalSeed(log = () => {}) {
   const stratPath = statePath('strategies.json')
   const setPath = statePath('settings.json')
 
-  // 규칙 11 — 옛 기본 전략 3종을 로컬 맵에서 지운다. **리터럴 3키만**이고 사용자가 손으로
-  // 만든 전략·`core-monthly-factor` 는 건드리지 않는다(§9.2.1). 이것이 미러 부활 경로를 닫는
+  // 규칙 11 — 지운 출하 전략(옛 기본 3종 + EU ③ 옛 월간 보유)을 로컬 맵에서 지운다. **리터럴 목록만**이고
+  // 사용자가 손으로 만든 전략은 건드리지 않는다(§9.2.1). 이것이 미러 부활 경로를 닫는
   // 유일한 지점이다 — 이 함수는 미러 push(`daemon.mjs:1621`)보다 **앞**에 돈다.
   const a = ensureFile(stratPath, 'strategies', () => STRATEGIES, log, (cur) => {
     const dropped = dropRetiredStrategies(cur)
     const notes =
       dropped.length > 0
-        ? [`옛 기본 전략 ${dropped.length}종 삭제: ${dropped.join(', ')} (⑤ S6 · 마이그레이션 0018 3절과 짝)`]
+        ? [`지운 출하 전략 ${dropped.length}종 삭제: ${dropped.join(', ')} (⑤ S6 · EU ③ · 규칙 11)`]
         : []
-    // 규칙 13 — 규칙 11 뒤. note 는 `removed`(규칙 10 전용)에 섞지 않는다.
-    if (renameRetiredCoreDisplayName(cur)) notes.push('월간 보유 전략 표시명 교체: core-monthly-factor (CC · 0028 과 짝)')
-    // 규칙 14 — 규칙 13 바로 뒤(DR R7-4).
+    // 규칙 14 — 규칙 11 뒤(DR R7-4 · 옛 규칙 13 은 EU ③ 에서 키와 함께 삭제). note 는 `removed`(규칙 10 전용)에 섞지 않는다.
     const renamed = renameRetiredDisplayNames(cur)
     if (renamed.length > 0) notes.push(`전략 표시명 한글화 ${renamed.length}건: ${renamed.join(', ')} (DR · 0036 과 짝)`)
     return { removed: [], notes }
@@ -773,15 +665,6 @@ export function ensureLocalSeed(log = () => {}) {
       return { removed, notes }
     },
   )
-
-  // DN-3 — 의미가 바뀐 월간 보유 상한의 1회 이행(위 함수 주석). settings 보강 **뒤**(부재는 이미 30 으로 물질화됐다).
-  //   이행 실패(표식·settings 쓰기 예외)는 로그만 남기고 다음 실행에서 재시도한다 — 매매 판정 무해이고, 던지면 데몬 부팅이
-  //   exit 1(그날 손절 감시 0)이 된다(재리뷰 권고 2). ⛔ 위 시딩 쓰기 실패 규약은 바꾸지 않는다(그쪽은 그대로 던진다).
-  try {
-    migrateCoreMaxPositions(log)
-  } catch (e) {
-    log(`⚠️  월간 보유 상한 이행 실패 — 다음 실행에서 다시 시도한다 (${e instanceof Error ? e.message : String(e)})`)
-  }
 
   return {
     wrote: a.wrote + b.wrote,

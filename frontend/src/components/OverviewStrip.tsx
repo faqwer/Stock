@@ -12,7 +12,7 @@ import styles from './OverviewStrip.module.css'
  * ★ **모르는 값을 0 으로 접지 않는다.** 조회 실패·로딩은 `—` 이고, 현재가가 없는 보유는 평가손익 합에서
  *   빼되 "N종목 시세 없음" 으로 그 사실을 함께 쓴다(일부만 더한 합을 전체처럼 보이지 않게).
  * ★ 안전 표시(모드·하트비트)는 고정 헤더 소유다 — 여기 다시 달지 않는다. 손절선 없는 보유 수만 덧붙인다
- *   (상세에 들어가야 보이던 경고를 첫 화면에서 센다 · 판정은 `isStopLossMissing` — 손절선 없음 ∧ 월간 보유 아님 · DN-3 C-3).
+ *   (상세에 들어가야 보이던 경고를 첫 화면에서 센다 · 판정은 `isStopLossMissing` — 손절선 없음 · 예외 없음 · EU ③).
  */
 export function OverviewStrip({ positions, risk }: { positions: PolledState<Position[]>; risk: PolledState<DailyRisk> }) {
   const list = positions.error == null ? positions.data : null
@@ -22,7 +22,7 @@ export function OverviewStrip({ positions, risk }: { positions: PolledState<Posi
   // 보유 0건은 아는 값(0원)이다 — 시세가 하나도 없는 보유만 모름(—).
   const unrealized =
     list == null ? null : list.length === 0 ? 0 : priced.length === 0 ? null : priced.reduce((a, p) => a + ((p.last_price as number) - p.avg_price) * p.qty, 0)
-  const noStop = (list ?? []).filter(isStopLossMissing).length // 월간 보유는 손절 예외라 세지 않는다(DN-3 C-3)
+  const noStop = (list ?? []).filter(isStopLossMissing).length // 예외 없음(EU ③ — 옛 월간 보유 예외 삭제)
   // ★ 일일 리스크는 "가장 최근 1건" 이다 — 장전·주말·데몬 미기동 날은 어제 행이다. 오늘 행이 아니면 오늘 실현을 모른다
   //   (DailyRiskCard 의 `trade_date === kstToday()` 검사와 같은 규약 · 어제 값을 오늘 이름으로 보이지 않는다).
   const riskToday = risk.error == null && risk.data != null && risk.data.trade_date === kstToday() ? risk.data : null

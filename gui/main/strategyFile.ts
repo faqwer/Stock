@@ -140,12 +140,6 @@ export function readSettings(dataRoot: string): SettingsFile | null {
 const KEY_RE = /^[a-z0-9][a-z0-9-]*$/
 
 /**
- * ③(월간 팩터 트랙)이 소유하는 코어 전략 키. **GUI 편집 대상이 아니다**(④ §1.5 · §10.3).
- * 새틀라이트 배열에 들어가면 새틀라이트 후보가 코어 파라미터(stop_loss_pct=-8)로 태그된다.
- */
-const CORE_STRATEGY_KEY = 'core-monthly-factor'
-
-/**
  * 종목당 비중 상한(%) — 후보 AC (2026-09-13 · ⚠️ 리스크). 상한이 없으면 `position_size_pct = 100`
  * 인 전략 하나가 기준자산 전액을 한 종목에 싣고, 포트폴리오 상한(`regimeSatelliteCapKRW`)·
  * `max_positions` 를 **둘 다 만족하면서** 통과한다(간접 조임은 분산의 하한을 보장하지 않는다).
@@ -153,8 +147,7 @@ const CORE_STRATEGY_KEY = 'core-monthly-factor'
  * 20 인 이유와 사본 계약은 `scripts/apply-plan.mjs::MAX_POSITION_SIZE_PCT` 주석이 갖는다 —
  * 사본은 그 둘뿐이고 `G-AC2` 가 드리프트를 잰다(표시 문구는 `StrategiesView.tsx` 힌트 1건).
  *
- * ⛔ **초과를 clamp 하지 마라** — 저장을 거부할 뿐 값을 고치지 않는다. 코어 전략이 0 이므로
- * 하한 0 은 그대로다.
+ * ⛔ **초과를 clamp 하지 마라** — 저장을 거부할 뿐 값을 고치지 않는다.
  */
 export const MAX_POSITION_SIZE_PCT = 20
 
@@ -167,65 +160,6 @@ export const MAX_POSITION_SIZE_PCT = 20
  */
 export const DOWNTREND_ELIGIBLE_KEYS: readonly string[] = Object.freeze(['downtrend-rs-breakout', 'downtrend-second-pullback'])
 export const DOWNTREND_MAX_POSITIONS = 2
-
-/**
- * 월간 보유 상한(`settings.core_max_positions`)의 GUI 저장 검증 상한 (후보 BY R1-2 · DN-3 C-1 에서 10 → 30).
- * 의미는 **시총 상위 N 의 N** 이다(목표 = 상위 N · 시총가중 · 종목당 코어 예산의 20%).
- * EU ② 로 엔진 원천은 삭제됐다(월간 보유) — 이 편집 경로는 ③ 에서 지운다. `engine/state.mjs::CORE_MAX_POSITIONS_DEFAULT` 와 같은 값.
- */
-export const CORE_MAX_POSITIONS_LIMIT = 30
-
-/** 월간 보유 종목당 비중 상한(코어 예산 대비 %). 옛 원천(엔진 코어 모듈)은 EU ② 에서 삭제 · 이 표시는 ③ 에서 지운다. */
-export const CORE_WEIGHT_CAP_PCT = 20
-
-/** 자금 배분 3키 — `settings.json` 안에서 이 파일이 쓰는 유일한 몫(`writeCapital`). */
-export interface Capital {
-  core_pct: number
-  satellite_pct: number
-  core_max_positions: number
-}
-
-export type CapitalCode = 'SHAPE' | 'SUM' | 'MAX_RANGE' | 'PER_NAME_CAP'
-
-export type CapitalVerdict =
-  | { ok: true; value: Capital }
-  | { ok: false; code: CapitalCode; error: string }
-
-/**
- * 자금 배분 검증 (후보 BY R5-1-2). **순서가 규칙의 일부다** — 첫 실패 하나만 낸다.
- * 렌더러는 `strategies:capital-validate` 로 이 함수를 불러 빨강을 정한다(⛔ 렌더러 산식 사본).
- *
- * ⛔ **어떤 값도 고치지 않는다**(clamp·반올림·`Number()` 세탁 금지) — 거부만 한다. 합 ≠ 100 을
- * 조용히 맞추면 사용자가 넣지 않은 비중으로 매매가 나간다(판정 3).
- * 종목당 상한은 기존 `MAX_POSITION_SIZE_PCT` 를 쓴다(`G-AC2` 의 *"정확히 2벌"* — 새 선언 금지).
- */
-export function validateCapital(input: unknown): CapitalVerdict {
-  const obj = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>
-  const c = obj.core_pct
-  const s = obj.satellite_pct
-  const m = obj.core_max_positions
-  const pct = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100
-  if (!pct(c) || !pct(s)) {
-    return { ok: false, code: 'SHAPE', error: '비중은 0~100 정수여야 합니다.' }
-  }
-  if (c + s !== 100) {
-    return { ok: false, code: 'SUM', error: `합이 100 이 아닙니다 (현재 ${c + s})` }
-  }
-  if (typeof m !== 'number' || !Number.isInteger(m) || m < 1 || m > CORE_MAX_POSITIONS_LIMIT) {
-    return { ok: false, code: 'MAX_RANGE', error: `월간 보유 상한은 1~${CORE_MAX_POSITIONS_LIMIT} 정수여야 합니다.` }
-  }
-  // DN-3 — 종목당 최대 = 월간 보유 비중 × 코어 대비 상한 20%(옛 엔진 코어 상수 사본 · EU ③ 에서 삭제 ·
-  //   시총가중이라 종목 수와 무관). 정수 연산(× 20 ÷ 100)으로 잰다. 비중이 0~100 이면 닿지 않는 방어선이다.
-  if (c * CORE_WEIGHT_CAP_PCT > MAX_POSITION_SIZE_PCT * 100) {
-    const perName = Math.floor((c * CORE_WEIGHT_CAP_PCT) / 10) / 10
-    return {
-      ok: false,
-      code: 'PER_NAME_CAP',
-      error: `월간 보유 ${c}% × 종목당 ${CORE_WEIGHT_CAP_PCT}% = 종목당 최대 ${perName}% — 계좌 대비 종목당 상한 ${MAX_POSITION_SIZE_PCT}% 를 넘습니다. 비중을 줄이세요.`,
-    }
-  }
-  return { ok: true, value: { core_pct: c, satellite_pct: s, core_max_positions: m } }
-}
 
 /**
  * 수수료율 기본값(%) — 후보 CK. 원천은 `scripts/seed-strategies.mjs::COMMISSION_PCT_DEFAULT`(출처 주석은
@@ -277,7 +211,7 @@ const STRATEGY_NUMBER_FIELDS = [
  *
  * ⚠️ **DOWNTREND 를 `allowed_regimes` 에 넣지 않는다**(E-3 · §③-3). 스키마 CHECK 와 이중.
  *    예외는 `DOWNTREND_ELIGIBLE_KEYS` 원소 — 정확히 `['DOWNTREND']` · 정원 1~2(CN R11 · CN-4 R7 · 0031 과 짝).
- * `take_profit_2_pct` 는 코어 전략에서만 nullable — 그 외 숫자는 유한한 실수여야 한다(④ 5회차 X3).
+ * `take_profit_2_pct` 는 양수 필수(④ 5회차 X3 · 옛 코어 null 예외는 EU ③ 에서 삭제) — 그 외 숫자는 유한한 실수여야 한다.
  */
 export function validateStrategy(input: unknown): { ok: true; value: Strategy } | { ok: false; error: string } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -333,20 +267,17 @@ export function validateStrategy(input: unknown): { ok: true; value: Strategy } 
   const tp2Raw = obj.take_profit_2_pct
   let take_profit_2_pct: number | null
   if (tp2Raw === null || tp2Raw === undefined) {
-    // ★ ④ 5회차 X3 — **새틀라이트 전략은 tp2 가 필수다.** null 이면 계획의 익절 배열이
+    // ★ ④ 5회차 X3 — **단기 매매 전략은 tp2 가 필수다.** null 이면 계획의 익절 배열이
     //   1단만 남아 `apply-plan` 의 `sellPctOfPosition` 합계가 100 에 못 미치고 **그날 계획이
-    //   통째로 거부된다.** 코어(③ 소유)만 예외 — 별도 편성 경로라 익절 배열 자체가 비어 있다.
-    if (strategy_key !== CORE_STRATEGY_KEY) {
-      return {
-        ok: false,
-        error: 'take_profit_2_pct: 단기 매매 전략은 2차 익절(양수)이 필요합니다 — 없으면 그날 계획이 거부됩니다.',
-      }
+    //   통째로 거부된다.** (옛 코어 예외는 EU ③ 에서 삭제 — 월간 보유 전략이 없다.)
+    return {
+      ok: false,
+      error: 'take_profit_2_pct: 단기 매매 전략은 2차 익절(양수)이 필요합니다 — 없으면 그날 계획이 거부됩니다.',
     }
-    take_profit_2_pct = null
   } else if (typeof tp2Raw === 'number' && Number.isFinite(tp2Raw) && tp2Raw > 0) {
     take_profit_2_pct = tp2Raw
   } else {
-    return { ok: false, error: 'take_profit_2_pct: 양수이거나 null 이어야 합니다.' }
+    return { ok: false, error: 'take_profit_2_pct: 양수여야 합니다.' }
   }
 
   if (typeof obj.allow_new_entry !== 'boolean') {
@@ -442,14 +373,6 @@ export function validateMapping(
         return { ok: false, error: `${regime}_strategy_keys: 비어 있지 않은 전략 키가 필요합니다.` }
       }
       const trimmed = k.trim()
-      // ★ 코어 상수는 새틀라이트 배열에 넣을 수 없다(④ §1.5 · 3회차 D5·D6). 데몬 쪽
-      //   `resolveActiveStrategies` 가 이중으로 막지만, 저장 시점에 잡아야 사용자가 안다.
-      if (trimmed === CORE_STRATEGY_KEY) {
-        return {
-          ok: false,
-          error: `${regime}_strategy_keys: '${CORE_STRATEGY_KEY}' 는 ③ 이 소유하는 월간 보유 전략입니다 — 단기 매매 목록에 넣을 수 없습니다.`,
-        }
-      }
       if (!strategies[trimmed]) {
         return { ok: false, error: `${regime}_strategy_keys: '${trimmed}' 전략이 존재하지 않습니다.` }
       }
@@ -580,8 +503,8 @@ export function writeStrategy(dataRoot: string, strategy: Strategy): void {
 
 /**
  * 국면 매핑을 저장한다. **기존 settings 에 병합한다** — `Mapping` 이 소유하지 않는 필드
- * (`core_pct`·`satellite_pct` 등 ③ 소유 자금 배분)를 통째로 덮으면 데몬의 `capitalPcts` 가
- * 미설정 모드로 떨어져 사용자가 정한 코어 예산이 조용히 사라진다.
+ * (`commission_pct`·국면별 상한 등)를 통째로 덮으면 사용자가 정한 값이 조용히 사라진다.
+ * (EU ③ 이후 읽지 않는 옛 `core_pct`·`satellite_pct`·`core_max_positions` 도 그대로 남는다 — R3-3-1.)
  */
 export function writeMapping(dataRoot: string, mapping: Mapping): void {
   const current = readSettings(dataRoot)
@@ -624,34 +547,9 @@ export function writeMappingMirrored(dataRoot: string, mapping: Mapping): void {
 }
 
 /**
- * 자금 배분 3키를 저장한다 (후보 BY R5-1-3). `writeMapping` 과 같은 **병합 쓰기** — 매핑 9필드·
- * 배열·옛 단수 키는 그대로 남는다.
+ * 수수료율 1키를 저장한다 (후보 CK §2.4). **병합 쓰기** — 다른 키는 그대로다.
  *
- * **파일이 없거나 읽히지 않으면 실패한다** — `writeMapping` 과 다른 점이다. 읽기 실패(손상)인데
- * 3키만 담은 새 파일로 덮으면 매핑이 통째로 사라져 그 날 국면 전략이 0 이 된다(신규 진입 정지).
- * 시딩(`ensureLocalSeed`)이 선행이어야 한다.
- */
-export function writeCapital(dataRoot: string, capital: Capital): void {
-  const current = readSettings(dataRoot)
-  if (!current) {
-    throw new Error('state/settings.json 이 없거나 읽을 수 없습니다. 데몬을 한 번이라도 기동해 시딩을 촉발하세요.')
-  }
-  const next: SettingsFile = {
-    updatedAt: new Date().toISOString(),
-    settings: {
-      ...current.settings,
-      core_pct: capital.core_pct,
-      satellite_pct: capital.satellite_pct,
-      core_max_positions: capital.core_max_positions,
-    } as Mapping,
-  }
-  writeJsonAtomic(settingsPath(dataRoot), next)
-}
-
-/**
- * 수수료율 1키를 저장한다 (후보 CK §2.4). `writeCapital` 과 같은 **병합 쓰기** — 다른 키는 그대로다.
- *
- * **파일이 없거나 읽히지 않으면 실패한다** — 손상 파일을 1키짜리로 덮으면 매핑·자금 배분이 통째로
+ * **파일이 없거나 읽히지 않으면 실패한다** — 손상 파일을 1키짜리로 덮으면 매핑이 통째로
  * 사라진다(그날 신규 진입 정지). 시딩(`ensureLocalSeed`)이 선행이어야 한다.
  */
 export function writeCommission(dataRoot: string, value: number): void {

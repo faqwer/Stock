@@ -137,8 +137,7 @@ const TELEGRAM_FIELDS: FieldMeta[] = [
 ]
 
 /**
- * 후보 DL(Q2) — 외부 데이터 인증키. **KRX 는 필수 표시**(DN-3 — 월간 보유 시가총액 선발이 의존 · 비우면 그 달 월간 보유
- * 편성 실패) · DART 는 선택. ⚠️ 필수는 **표시만**이다 — `envFile.REQUIRED_KEYS`(데몬 기동 게이트)에 넣지 마라(AJ/AK 승계:
+ * 후보 DL(Q2) — 외부 데이터 인증키. **KRX 는 필수 표시**(주도주 L1 주간 판정·섹터 지도가 의존 · 옛 월간 보유 시가총액 선발은 EU 로 삭제) · DART 는 선택. ⚠️ 필수는 **표시만**이다 — `envFile.REQUIRED_KEYS`(데몬 기동 게이트)에 넣지 마라(AJ/AK 승계:
  * 키 하나가 그날 손절 감시를 0 으로 만들면 안 된다).
  * `secret: true` 는 main `FieldSpec` 과 짝이다(값을 되돌려주지 않는다 · 입력은 password).
  */
@@ -149,7 +148,7 @@ const DATA_KEY_FIELDS: FieldMeta[] = [
     secret: true,
     required: true,
     clearable: true,
-    hint: '필수 — 월간 보유 시가총액 · 섹터 지도. KRX Open API(openapi.krx.co.kr)에서 발급 · 서비스별 이용 신청이 따로 필요합니다. 비우면 그 달 월간 보유 편성이 실패하고(텔레그램 알림) 섹터 지도가 꺼집니다 — 데몬 기동·손절 감시는 그대로입니다. 발급일부터 1년 유효합니다.',
+    hint: '필수 — 주도주 L1 · 섹터 지도. KRX Open API(openapi.krx.co.kr)에서 발급 · 서비스별 이용 신청이 따로 필요합니다. 비우면 주도주 L1 주간 판정이 실패하고(텔레그램 알림) 섹터 지도가 꺼집니다 — 데몬 기동·손절 감시는 그대로입니다. 발급일부터 1년 유효합니다.',
   },
   expiryField('KRX_API_KEY', 'KRX 인증키'),
   {
@@ -484,8 +483,8 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           <span className={styles.sectionNote}>KRX 필수 · DART 선택</span>
         </div>
         <p className={styles.sectionNote}>
-          월간 보유 시가총액 선발·섹터 지도(KRX · 필수)와 장전 공시 배제(DART · 선택)에 쓰는 키입니다. KRX 키가 없으면 월간
-          보유 편성이 실패하고 섹터 지도가 꺼집니다 — 데몬 기동과 손절 감시는 키와 무관하게 그대로 동작합니다. 만료일을 적어 두면 만료 30일 전부터 화면 위쪽과 텔레그램으로 알려 줍니다.
+          주도주 L1·섹터 지도(KRX · 필수)와 장전 공시 배제(DART · 선택)에 쓰는 키입니다. KRX 키가 없으면 주도주 L1
+          주간 판정이 실패하고 섹터 지도가 꺼집니다 — 데몬 기동과 손절 감시는 키와 무관하게 그대로 동작합니다. 만료일을 적어 두면 만료 30일 전부터 화면 위쪽과 텔레그램으로 알려 줍니다.
         </p>
         {DATA_KEY_FIELDS.map(renderField)}
       </section>
