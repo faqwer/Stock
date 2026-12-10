@@ -41,6 +41,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { emaSeries } from '../../engine/indicators.mjs'
 import { COMMISSION_PCT_DEFAULT } from '../seed-strategies.mjs'
 import { BT_DIR, BT_RAW } from './bt-paths.mjs'
 import { curveStats, sellTaxPct } from './close-bet-cost.mjs'
@@ -82,12 +83,9 @@ function emaArr(vals, n) {
   const out = new Array(vals.length).fill(null)
   const start = vals.findIndex((v) => v !== null)
   if (start < 0 || vals.length - start < n) return out
-  let e = 0
-  for (let i = start; i < start + n; i++) e += vals[i]
-  e /= n
-  out[start + n - 1] = e
-  const k = 2 / (n + 1)
-  for (let i = start + n; i < vals.length; i++) out[i] = e = vals[i] * k + e * (1 - k)
+  // 산식은 engine/indicators.mjs::emaSeries 1벌(SMA seed · 평활계수 사본 금지 · G-D5 ⓒ)
+  const s = emaSeries(vals.slice(start), n)
+  for (let j = 0; j < s.length; j++) out[start + n - 1 + j] = s[j]
   return out
 }
 

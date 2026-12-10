@@ -46,7 +46,9 @@ const ROOT = mkdtempSync(join(tmpdir(), 'mirror-test-'))
 mkdirSync(join(ROOT, 'state'), { recursive: true })
 process.env.STOCK_ROOT = ROOT
 
-const { STRATEGIES: SEED_STRATEGIES, SETTINGS: SEED_SETTINGS } = await import('./seed-strategies.mjs')
+const { STRATEGIES: SEED_STRATEGIES, SETTINGS: SEED_SETTINGS, S6_REMOVED_STRATEGY_KEYS } = await import('./seed-strategies.mjs')
+// ⑤ S6 잔재 픽스처 — 옛 키 리터럴을 쓰지 않는다(G-D46) · 목록 첫 원소(코어 아님)
+const S6_STALE_KEY = S6_REMOVED_STRATEGY_KEYS.find((k) => k !== 'core-monthly-factor')
 const map = await import('../engine/mirror/map.mjs')
 // DN-3 C-1 — 월간 보유 상한 기본값의 원천(10 → 30). 리터럴로 적으면 기본값이 바뀌는 날 단언이 거짓이 된다.
 // EU ③ — 옛 설치 파일의 자금 배분 3키(죽은 키)를 재현하는 픽스처 값. 시딩 상수에는 더 이상 없다.
@@ -528,7 +530,7 @@ const server = createServer((req, res) => {
       // 위반 upsert 는 4xx 로 접어 selftest 의 catch 분기(정상 차단)를 태운다.
       if (req.method === 'GET' && req.url.startsWith('/rest/v1/strategies')) {
         // EU ③ — 실운영 DB 에는 지우지 않은 코어 행이 남는다(selftest-corerow) · ⑤ S6 잔재는 경보 대상(selftest-stale)
-        const extra = mode === 'selftest-corerow' ? ['core-monthly-factor'] : mode === 'selftest-stale' ? ['default-uptrend'] : []
+        const extra = mode === 'selftest-corerow' ? ['core-monthly-factor'] : mode === 'selftest-stale' ? [S6_STALE_KEY] : []
         return json([...Object.keys(SEED_STRATEGIES), ...extra].map((strategy_key) => ({ strategy_key })))
       }
       if (req.method === 'GET' && req.url.startsWith('/rest/v1/settings')) {
@@ -2525,8 +2527,8 @@ const coreRowRun = await runSelftest('selftest-corerow')
 eq('★★ 원격 core-monthly-factor 행만 남은 프로젝트는 exit 0', coreRowRun.code, 0)
 ok('★★ 코어 행을 "삭제됐어야 할 옛 전략" 으로 지목하지 않는다', !/삭제됐어야 할 옛 전략/.test(coreRowRun.out), coreRowRun.out.slice(-600))
 const staleRun = await runSelftest('selftest-stale')
-eq('★ ⑤ S6 잔재(default-uptrend)는 exit 1', staleRun.code, 1)
-ok('★ S6 잔재를 지목한다', /삭제됐어야 할 옛 전략이 남아 있습니다: default-uptrend/.test(staleRun.out), staleRun.out.slice(-600))
+eq('★ ⑤ S6 잔재(옛 기본 전략)는 exit 1', staleRun.code, 1)
+ok('★ S6 잔재를 지목한다', staleRun.out.includes(`삭제됐어야 할 옛 전략이 남아 있습니다: ${S6_STALE_KEY}`), staleRun.out.slice(-600))
 
 const leakRun = await runSelftest('selftest-leak')
 eq('★★ 유출 상태는 exit 1', leakRun.code, 1)

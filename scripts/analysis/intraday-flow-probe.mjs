@@ -8,19 +8,22 @@
  *     node --env-file=.env scripts/analysis/intraday-flow-probe.mjs --confirm YYYYMMDD   # 다음 날 장후 · 확정치 대조 ≤ 5건
  *
  * 구조:
- *   - **스케줄러(부모)는 KIS 를 부르지 않는다.** 슬롯마다 자식(`--once HHMM`)을 `KIS_LIMITER_ROLE=guest` 로 spawn 한다.
+ *   - **스케줄러(부모)는 KIS 를 부르지 않는다.** 슬롯마다 자식(`--once HHMM`)을 임대 역할 guest(`LIMITER_ROLE_ENV`) 로 spawn 한다.
  *     자식은 2건(첫 슬롯은 +변형 5건)을 부르고 끝난다 → 임대는 그 수십 초만 잡히고(진행 기반 갱신 · TTL 30초)
  *     프로세스 종료로 풀린다. 한 자식의 sticky 임대 거부·hang 이 다음 슬롯을 오염시키지 않는다. 자식 상한 90초(R5 승계).
  *   - 슬롯: 09:10~15:30 10분 간격 + 15:45. 시작 시각이 지난 슬롯은 건너뛴다(소급 없음).
  *   - 정규 요청(슬롯당 2건): KOSPI · 금액 · 순매수 상위 × {외국인(ETC=1), 기관계(ETC=2)}.
- *   - 첫 슬롯 변형(5건): KOSDAQ 외국인 순매수 · KOSPI 외국인 순매도 · KOSPI ETC=0 · KOSPI 외국인 수량 기준 · KOSPI 기관 순매도.
+ *   - 첫 슬롯 변형(2건 · 2차): 1차에서 타임아웃으로 미확인인 KOSDAQ 외국인 순매수 · KOSPI 외국인 순매도만(나머지 3건은 1차 확인 끝).
+ *   - `--summary` ⑧ — 외국인(ETC=1)·기관(ETC=2) 응답의 행 전체 대조(같은 슬롯 · 종목 순서·값) · 호출 0.
  *
  * 안전(스펙 §8 · R3 · R9 · R10 · R11):
  *   - 부모: 거래일 · **로컬 데몬 생존** · **오늘 계획 파일 존재(2단계 종료 뒤)** 가 아니면 시작 거부.
  *     ⛔ 데몬을 멈추고 재지 마라(무감시) · ⛔ 다른 PC 에서 재지 마라(임대 파일이 안 보여 칸 침범).
  *   - 자식: guest 가 아니거나 데몬이 없으면 호출 0(15:45 슬롯만 예외 — 데몬은 15:40 에 스스로 끝난다 · 같은 PC 에서 시작했고
  *     장후 자동 패스(15:50~) 전이다). 오늘 누적 호출 + 이번 호출 > 90 이면 호출 0.
- *   - fetch 타임아웃 `KIS_QUOTE_TIMEOUT_MS` · 재시도 없음 · 로그·파일에 URL·앱키·토큰 0(오류는 e.name·msg_cd·HTTP 상태만).
+ *   - fetch 타임아웃 **15초**(`INTRADAY_FLOW_TIMEOUT_MS` · 1차 실측 5초에서 10/27 타임아웃) · **타임아웃일 때만 같은 슬롯 안에서 1회 재시도**
+ *     (재시도도 호출 1건으로 센다 · 남은 슬롯의 정규 2건을 90건 상한 안에 남길 때만 · 자식 상한 90초 안에 끝날 때만 — 2차 · 2026-12-10).
+ *     로그·파일에 URL·앱키·토큰 0(오류는 e.name·msg_cd·HTTP 상태만).
  *   - 산출 `cache/intraday-flow-probe/YYYYMMDD/HHMM.json`(원자적 쓰기 · 행은 원문 그대로) · `state/` 쓰기 0.
  * 계약: 매매 경로 아님(engine/·daemon 이 import 하지 않는다) · test-gate 미등록 · 유지보수 의무 없음(P0 뒤 지워도 된다).
  * 면책: 분석용 실측이며 투자 자문이 아니다. 모의투자 결과는 실거래를 보장하지 않는다.
@@ -34,6 +37,7 @@ import { fileURLToPath } from 'node:url'
 import { isTradingDay, kstParts } from '../../engine/calendar.mjs'
 import { runningDaemonPid } from '../../engine/daemonPid.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../../engine/httpTimeout.mjs'
+import { LIMITER_ROLE_ENV, limiterRole } from '../../engine/kis/limiter.mjs' // 정적 import 는 env 판독뿐(호출 0 경로에서 토큰·임대 무접촉)
 import { cachePath, statePath } from '../../engine/paths.mjs'
 import { writeJSON } from '../../engine/state.mjs'
 
@@ -41,7 +45,8 @@ const SELF = fileURLToPath(import.meta.url)
 const OUT_ROOT = cachePath('intraday-flow-probe')
 export const MAX_CALLS = 90 // 스펙 §7 P0 승인 상한
 const CHILD_TIMEOUT_MS = 90_000 // R5
-const TIMEOUT_MS = httpTimeoutMs('KIS_QUOTE_TIMEOUT_MS', 5_000)
+const TIMEOUT_MS = httpTimeoutMs('INTRADAY_FLOW_TIMEOUT_MS', 15_000) // 2차 — 모의 서버가 이 순위 TR 에 5초를 자주 넘긴다(1차 10/27)
+const SLOT_DEADLINE_MS = CHILD_TIMEOUT_MS - 10_000 // 자식이 kill 되기 전에 기록을 남긴다(이 시각을 넘길 요청·재시도는 보내지 않는다)
 const LAST_SLOT = '1545'
 const pad = (v) => String(v).padStart(2, '0')
 
@@ -58,13 +63,12 @@ export const REGULAR = [
   { key: 'KOSPI-FRGN-BUY', params: { ...BASE, FID_ETC_CLS_CODE: '1' } },
   { key: 'KOSPI-ORGN-BUY', params: { ...BASE, FID_ETC_CLS_CODE: '2' } },
 ]
+// 2차(2026-12-10) — 1차에서 확인이 끝난 ETC=0 · 수량 기준 · 기관 순매도는 뺐다(1차 기록의 판독은 키로 그대로 된다)
 export const VARIANTS = [
   { key: 'KOSDAQ-FRGN-BUY', params: { ...BASE, FID_INPUT_ISCD: '1001' } },
   { key: 'KOSPI-FRGN-SELL', params: { ...BASE, FID_RANK_SORT_CLS_CODE: '1' } },
-  { key: 'KOSPI-ALL-BUY(ETC=0)', params: { ...BASE, FID_ETC_CLS_CODE: '0' } },
-  { key: 'KOSPI-FRGN-BUY(QTY)', params: { ...BASE, FID_DIV_CLS_CODE: '0' } },
-  { key: 'KOSPI-ORGN-SELL', params: { ...BASE, FID_ETC_CLS_CODE: '2', FID_RANK_SORT_CLS_CODE: '1' } },
 ]
+const VARIANT_KEYS_ALL = ['KOSDAQ-FRGN-BUY', 'KOSPI-FRGN-SELL', 'KOSPI-ALL-BUY(ETC=0)', 'KOSPI-FRGN-BUY(QTY)', 'KOSPI-ORGN-SELL']
 
 const ymdOf = (p = kstParts()) => `${p.y}${pad(p.m)}${pad(p.d)}`
 const hhmmOf = (p = kstParts()) => `${pad(p.hh)}${pad(p.mm)}`
@@ -87,23 +91,54 @@ function readSlots(ymd) {
     .filter(Boolean)
 }
 
-const callsSoFar = (ymd) => readSlots(ymd).reduce((s, x) => s + (x.requests?.length ?? 0), 0)
+/** 실제로 나간 호출 수 — 재시도까지 센다(`attempts` 없는 1차 기록은 요청당 1건 · 토큰 없음으로 안 나간 요청은 0). */
+const attemptsOf = (r) => (Number.isInteger(r.attempts) ? r.attempts : 1)
+const callsSoFar = (ymd) => readSlots(ymd).reduce((s, x) => s + (x.requests ?? []).reduce((a, r) => a + attemptsOf(r), 0), 0)
+/** 이 슬롯 뒤에 남은 슬롯의 정규 요청 수 — 재시도가 뒤 슬롯(특히 15:45)의 몫을 먹지 않게 남겨 둔다. */
+export const reserveAfter = (slot) => SLOTS.filter((s) => s > slot).length * REGULAR.length
 
 // ── 자식: 한 슬롯 ─────────────────────────────────────────────────────────
+/** 순위 조회 1건 — 결과 필드만 돌려준다(⛔ e.message 금지 — 예외 문구에 URL 이 섞일 수 있다 · R11). */
+async function fetchRank(kis, token, params) {
+  const { commonHeaders } = await import('../../engine/kis/auth.mjs')
+  const { acquire } = await import('../../engine/kis/limiter.mjs')
+  const out = { fetchedAt: new Date().toISOString() }
+  try {
+    await acquire()
+    const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/quotations/foreign-institution-total`)
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
+    const res = await fetch(url, { headers: commonHeaders(kis, token, 'FHPTJ04400000'), signal: AbortSignal.timeout(TIMEOUT_MS) })
+    const text = await res.text()
+    let j = null
+    try {
+      j = text ? JSON.parse(text) : null
+    } catch {
+      /* non-JSON */
+    }
+    Object.assign(out, { httpStatus: res.status, rtCd: j?.rt_cd ?? null, msgCd: j?.msg_cd ?? null, msg1: j?.msg1 ?? null, ok: res.ok && j?.rt_cd === '0', error: undefined, timeout: undefined })
+    out.rows = Array.isArray(j?.output) ? j.output : j?.output ? [j.output] : []
+  } catch (e) {
+    Object.assign(out, { ok: false, error: e.name, timeout: e.name === 'TimeoutError' || e.name === 'AbortError' ? timeoutMessage(e, TIMEOUT_MS) : undefined })
+  }
+  return out
+}
+
 async function once(slot, withVariants) {
   const ymd = ymdOf()
   const file = join(dayDir(ymd), `${slot}.json`)
   if (existsSync(file)) return console.log(`[${slot}] 이미 있음 — 호출 0`)
-  if (process.env.KIS_LIMITER_ROLE !== 'guest') return console.log(`[${slot}] SKIPPED_NOT_GUEST — 호출 0`)
+  if (limiterRole() !== 'guest') return console.log(`[${slot}] SKIPPED_NOT_GUEST — 호출 0`)
   if (slot !== LAST_SLOT && !(runningDaemonPid() > 0)) return console.log(`[${slot}] SKIPPED_NO_DAEMON — 호출 0`)
   const reqs = withVariants ? [...REGULAR, ...VARIANTS] : REGULAR
-  if (callsSoFar(ymd) + reqs.length > MAX_CALLS) return console.log(`[${slot}] SKIPPED_DAILY_CAP — 호출 0`)
+  const base = callsSoFar(ymd)
+  if (base + reqs.length > MAX_CALLS) return console.log(`[${slot}] SKIPPED_DAILY_CAP — 호출 0`)
+  const startedAt = Date.now()
+  let spent = 0 // 이 슬롯에서 실제로 나간 호출
 
   // 동적 import — 위 판정이 호출 0 으로 끝나는 경로에서 토큰·limiter 를 건드리지 않는다.
-  const { commonHeaders, getToken, kisConfig } = await import('../../engine/kis/auth.mjs')
-  const { acquire } = await import('../../engine/kis/limiter.mjs')
+  const { getToken, kisConfig } = await import('../../engine/kis/auth.mjs')
   const kis = kisConfig()
-  const out = { version: 1, date: ymd, slot, isVts: kis.isVts, requests: [] }
+  const out = { version: 2, timeoutMs: TIMEOUT_MS, date: ymd, slot, isVts: kis.isVts, requests: [] }
   let token = null
   try {
     token = await getToken(kis)
@@ -116,30 +151,30 @@ async function once(slot, withVariants) {
     if (!token) {
       rec.ok = false
       rec.error = 'NoToken'
+      rec.attempts = 0 // 나가지 않았다
       continue
     }
-    try {
-      await acquire()
-      const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/quotations/foreign-institution-total`)
-      for (const [k, v] of Object.entries(r.params)) url.searchParams.set(k, v)
-      const res = await fetch(url, { headers: commonHeaders(kis, token, 'FHPTJ04400000'), signal: AbortSignal.timeout(TIMEOUT_MS) })
-      const text = await res.text()
-      let j = null
-      try {
-        j = text ? JSON.parse(text) : null
-      } catch {
-        /* non-JSON */
+    rec.attempts = 0
+    const left = reqs.length - out.requests.length // 이 요청 뒤에 남은 이 슬롯의 요청
+    for (;;) {
+      // 마감 — 이 시도가 타임아웃까지 가도 자식 상한 전에 기록이 남아야 한다
+      if (Date.now() - startedAt + TIMEOUT_MS > SLOT_DEADLINE_MS) {
+        if (rec.attempts === 0) {
+          rec.ok = false
+          rec.error = 'SlotDeadline'
+        }
+        break
       }
-      rec.httpStatus = res.status
-      rec.rtCd = j?.rt_cd ?? null
-      rec.msgCd = j?.msg_cd ?? null
-      rec.msg1 = j?.msg1 ?? null
-      rec.ok = res.ok && j?.rt_cd === '0'
-      rec.rows = Array.isArray(j?.output) ? j.output : j?.output ? [j.output] : []
-    } catch (e) {
-      rec.ok = false
-      rec.error = e.name // ⛔ e.message 금지 — 예외 문구에 URL 이 섞일 수 있다(R11)
-      if (e.name === 'TimeoutError' || e.name === 'AbortError') rec.timeout = timeoutMessage(e, TIMEOUT_MS)
+      rec.attempts += 1
+      spent += 1
+      const r1 = await fetchRank(kis, token, r.params)
+      Object.assign(rec, r1)
+      if (rec.ok || !rec.timeout || rec.attempts >= 2) break
+      // 재시도 조건 — 오늘 누적 + 이 슬롯 지출 + 재시도 1 + 이 슬롯 남은 요청 + 뒤 슬롯 정규 몫 ≤ 상한
+      if (base + spent + 1 + left + reserveAfter(slot) > MAX_CALLS) {
+        rec.retrySkipped = 'DailyCapReserve'
+        break
+      }
     }
   }
   writeJSON(file, out)
@@ -152,7 +187,7 @@ async function once(slot, withVariants) {
 function runChild(slot, withVariants) {
   return new Promise((resolve) => {
     const args = [...process.execArgv, SELF, '--once', slot, ...(withVariants ? ['--variants'] : [])]
-    const child = spawn(process.execPath, args, { env: { ...process.env, KIS_LIMITER_ROLE: 'guest' }, stdio: 'inherit', timeout: CHILD_TIMEOUT_MS })
+    const child = spawn(process.execPath, args, { env: { ...process.env, [LIMITER_ROLE_ENV]: 'guest' }, stdio: 'inherit', timeout: CHILD_TIMEOUT_MS })
     child.on('exit', (code, sig) => resolve(sig ? `kill(${sig})` : code))
     child.on('error', (e) => resolve(`spawn 실패 ${e.name}`))
   })
@@ -170,14 +205,14 @@ async function schedule() {
   const already = callsSoFar(ymd)
   console.log(`📡 ER P0-b 탐침 · ${today} · 남은 슬롯 ${todo.length}개(${todo[0]}~${todo.at(-1)}) · 오늘 누적 호출 ${already} · 상한 ${MAX_CALLS}`)
   console.log('   창을 닫거나 Ctrl+C 하면 멈춘다(다시 실행하면 남은 슬롯부터 이어 간다).')
-  let first = !readSlots(ymd).some((x) => x.requests?.some((r) => VARIANTS.some((v) => v.key === r.key)))
+  let first = !readSlots(ymd).some((x) => x.requests?.some((r) => VARIANTS.some((v) => v.key === r.key) && attemptsOf(r) > 0))
   for (const slot of todo) {
     const target = new Date(`${today}T${slot.slice(0, 2)}:${slot.slice(2)}:00+09:00`).getTime()
     await sleep(target - Date.now())
     if (existsSync(join(dayDir(ymd), `${slot}.json`))) continue
     const code = await runChild(slot, first)
-    // 변형은 실제로 기록된 경우에만 소진한다(자식이 호출 0 으로 건너뛰었으면 다음 슬롯이 다시 시도)
-    first = !readSlots(ymd).some((x) => x.requests?.some((r) => VARIANTS.some((v) => v.key === r.key)))
+    // 변형은 실제로 나간 경우에만 소진한다(자식이 호출 0 으로 건너뛰었거나 SlotDeadline 으로 못 보냈으면 다음 슬롯이 다시 시도)
+    first = !readSlots(ymd).some((x) => x.requests?.some((r) => VARIANTS.some((v) => v.key === r.key) && attemptsOf(r) > 0))
     if (code !== 0) console.log(`[${slot}] 자식 종료 ${code}`)
   }
   console.log(`\n✅ 끝 · 오늘 호출 ${callsSoFar(ymd)}건 · 판독: node scripts/analysis/intraday-flow-probe.mjs --summary ${ymd}\n`)
@@ -189,9 +224,16 @@ const sig = (rows) => JSON.stringify((rows ?? []).map((r) => [r.mksc_shrn_iscd, 
 function summary(ymd) {
   const slots = readSlots(ymd)
   if (!slots.length) throw new Error(`기록 없음: ${dayDir(ymd)}`)
-  const calls = slots.reduce((s, x) => s + x.requests.length, 0)
+  const calls = slots.reduce((s, x) => s + x.requests.reduce((a, r) => a + attemptsOf(r), 0), 0)
+  const reqCount = slots.reduce((s, x) => s + x.requests.length, 0)
   console.log(`\n🔎 ER P0-b 판독 · ${ymd} · 슬롯 ${slots.length}개 · 호출 ${calls}건 · ${slots[0].isVts ? '모의' : '실전'}\n`)
-  console.log(`① 응답: ${slots.flatMap((x) => x.requests).filter((r) => r.ok).length}/${calls} 성공 · 실패 코드: ${[...new Set(slots.flatMap((x) => x.requests).filter((r) => !r.ok).map((r) => r.msgCd ?? r.error))].join(', ') || '없음'}`)
+  const all = slots.flatMap((x) => x.requests)
+  console.log(`① 응답: 요청 ${all.filter((r) => r.ok).length}/${reqCount} 성공(호출 ${calls}건) · 실패 코드: ${[...new Set(all.filter((r) => !r.ok).map((r) => r.msgCd ?? r.error))].join(', ') || '없음'}`)
+  const retried = all.filter((r) => r.attempts === 2)
+  if (retried.length || all.some((r) => r.retrySkipped)) {
+    console.log(`   재시도: ${retried.length}건 → 성공 ${retried.filter((r) => r.ok).length} · 상한 몫 때문에 생략 ${all.filter((r) => r.retrySkipped).length}건 · 타임아웃 ${slots.find((x) => x.timeoutMs)?.timeoutMs ?? '5000(1차)'}ms`)
+  }
+  console.log(`   정규 결측(슬롯 기준): ${REGULAR.map((q) => `${q.key} ${slots.filter((x) => !x.requests.find((r) => r.key === q.key)?.ok).length}/${slots.length}`).join(' · ')}`)
   const anyRow = slots.flatMap((x) => x.requests).find((r) => r.ok && r.rows?.length)?.rows[0]
   console.log(`② 필드(${anyRow ? Object.keys(anyRow).length : 0}개): ${anyRow ? Object.keys(anyRow).join(',') : '—'}`)
   console.log(`③ 행 수: ${REGULAR.map((q) => `${q.key} ${[...new Set(slots.map((x) => x.requests.find((r) => r.key === q.key)?.rows?.length).filter((v) => v !== undefined))].join('/')}행`).join(' · ')}`)
@@ -218,12 +260,28 @@ function summary(ymd) {
       .filter(Boolean)
     console.log(`   ${q.key}: ${line.filter((_, i) => i % 6 === 0 || i === line.length - 1).join(' → ')}`)
   }
-  const v = slots.flatMap((x) => x.requests).filter((r) => VARIANTS.some((w) => w.key === r.key))
+  const v = slots.flatMap((x) => x.requests).filter((r) => VARIANT_KEYS_ALL.includes(r.key))
   console.log('⑥ 변형(첫 슬롯):')
   for (const r of v) {
     const top = r.rows?.[0]
     console.log(`   ${r.key}: ${r.ok ? `${r.rows.length}행 · 1위 ${top?.hts_kor_isnm ?? '—'} 외국인 ${top?.frgn_ntby_tr_pbmn ?? '—'} · 기관 ${top?.orgn_ntby_tr_pbmn ?? '—'} · 순매수수량 ${top?.ntby_qty ?? '—'}` : r.msgCd ?? r.error}`)
   }
+  // ⑧ ETC 행 대조 — 외국인(ETC=1)·기관(ETC=2) 이 같은 슬롯에 둘 다 성공한 경우 순위 목록 전체가 같은가
+  const etc = slots
+    .map((x) => {
+      const f = x.requests.find((r) => r.key === 'KOSPI-FRGN-BUY')
+      const o = x.requests.find((r) => r.key === 'KOSPI-ORGN-BUY')
+      if (!f?.ok || !o?.ok) return null
+      const codes = (rows) => rows.map((r) => r.mksc_shrn_iscd)
+      const fc = codes(f.rows)
+      const oc = codes(o.rows)
+      const overlap = fc.filter((c) => oc.includes(c)).length
+      const sortedBy = (rows, k) => rows.every((r, i) => i === 0 || Number(rows[i - 1][k]) >= Number(r[k]))
+      return { slot: x.slot, sameOrder: JSON.stringify(fc) === JSON.stringify(oc), sameRows: sig(f.rows) === sig(o.rows), overlap, n: fc.length, fSorted: sortedBy(f.rows, 'frgn_ntby_tr_pbmn'), oSorted: sortedBy(o.rows, 'orgn_ntby_tr_pbmn') }
+    })
+    .filter(Boolean)
+  console.log(`⑧ ETC 행 대조(외국인 vs 기관 · 두 조회 다 성공한 슬롯 ${etc.length}개):`)
+  for (const e of etc) console.log(`   ${e.slot}: 순서 ${e.sameOrder ? '같음' : '다름'} · 행 값 ${e.sameRows ? '같음' : '다름'} · 겹친 종목 ${e.overlap}/${e.n} · 외국인 조회가 외국인 대금 내림차순 ${e.fSorted ? '예' : '아니오'} · 기관 조회가 기관 대금 내림차순 ${e.oSorted ? '예' : '아니오'}`)
   const bytes = slots.map((x) => x.bytes)
   console.log(`⑦ 파일 크기: 슬롯당 평균 ${Math.round(bytes.reduce((a, b) => a + b, 0) / bytes.length)}B · 최대 ${Math.max(...bytes)}B · 합 ${bytes.reduce((a, b) => a + b, 0)}B`)
   const last = slots.find((x) => x.slot === LAST_SLOT)
