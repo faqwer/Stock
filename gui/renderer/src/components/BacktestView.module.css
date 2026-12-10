@@ -125,7 +125,13 @@
 .seg { display: inline-flex; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); overflow: hidden; }
 .panel .seg button { border: 0; border-radius: 0; background: var(--color-surface-raised); }
 .panel .seg button + button { border-left: 1px solid var(--color-border); }
-.panel .seg .segOn { background: var(--color-accent); color: var(--color-solid-fg); font-weight: 700; }
+.panel .seg .segOn, .heat .seg .segOn { background: var(--color-accent); color: var(--color-solid-fg); font-weight: 700; }
+.heat .seg button { font: inherit; font-size: 0.78rem; color: var(--color-text-primary); padding: 0.25rem 0.75rem; cursor: pointer; border: 0; border-radius: 0; background: var(--color-surface-raised); }
+.heat .seg button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.heat .seg button + button { border-left: 1px solid var(--color-border); }
+/* 후보 EV — 월별 수익 히트맵 */
+.heatHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem 0.75rem; }
+.heatTable td, .heatTable th { white-space: nowrap; }
 
 /* ---- 실행 ---- */
 .runCard { border-color: var(--color-accent); }

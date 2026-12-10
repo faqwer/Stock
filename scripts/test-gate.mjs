@@ -36643,4 +36643,103 @@ console.log('\n후보 EU ③ — 손절 표시 예외 삭제 · 로컬 3키 백�
   })
 }
 
+// ---------------------------------------------------------------------------
+// 후보 EV — 백테스트 탭 성과 지표(docs/WORK-2026-12-10-ev-backtest-risk-metrics-spec.md §5)
+// ---------------------------------------------------------------------------
+console.log('\n후보 EV — 백테스트 성과 지표 · 샤프·소르티노·MDD 기간·월별 (G-EV1~G-EV4)')
+{
+  const evSim = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'dn-account-sim.mjs')).href)
+  const evRun = await import(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'ds-account-run.mjs')).href)
+  const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg}: ${a} ≠ ${b}`)
+
+  check('G-EV1 ★ 손계산 곡선 — 변동성·샤프·소르티노·MDD 고점/저점·기간·회복·최장 수면·월별', () => {
+    const curve = [{ day: '20240130', equity: 110 }, { day: '20240131', equity: 99 }, { day: '20240201', equity: 105 }, { day: '20240202', equity: 112 }]
+    const r = evSim.riskOf(curve, 100)
+    const rets = [0.1, 99 / 110 - 1, 105 / 99 - 1, 112 / 105 - 1]
+    const mean = rets.reduce((a, x) => a + x, 0) / 4
+    const sd = Math.sqrt(rets.reduce((a, x) => a + (x - mean) ** 2, 0) / 3)
+    const dd = Math.sqrt(rets.reduce((a, x) => a + Math.min(x, 0) ** 2, 0) / 4)
+    close(r.vol, sd * Math.sqrt(252), 'vol')
+    close(r.sharpe, (mean / sd) * Math.sqrt(252), 'sharpe(√252 · 무위험 0)')
+    close(r.sortino, (mean / dd) * Math.sqrt(252), 'sortino')
+    assert.deepEqual([r.mddPeakDay, r.mddTroughDay, r.mddDays, r.recoveryDays, r.longestUnderwaterDays], ['20240130', '20240131', 1, 2, 2])
+    const m = evSim.byMonthOf(curve, 100)
+    assert.deepEqual(Object.keys(m), ['2024-01', '2024-02'])
+    close(m['2024-01'], 99 / 100 - 1, '1월(시작 자금 → 1월 말)')
+    close(m['2024-02'], 112 / 99 - 1, '2월(1월 말 → 2월 말)')
+    // summarize 배선 — 결과 객체에 risk·byMonth 가 실린다(소스 · 호출부)
+    const simSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'dn-account-sim.mjs'), 'utf8')
+    assert.match(simSrc, /byMonth: byMonthOf\(curve, START_EQUITY\),\n\s+risk: riskOf\(curve, START_EQUITY\),/, 'summarize 가 risk·byMonth 를 싣지 않는다')
+  })
+
+  check('G-EV2 경계 — 길이 1 · 단조 증가 · 미회복 · 고점 정의 = 기존 MDD · 0 으로 메우지 않는다', () => {
+    const one = evSim.riskOf([{ day: '20240102', equity: 101 }], 100)
+    assert.deepEqual([one.vol, one.sharpe, one.sortino], [null, null, null], '길이 1 곡선의 비율을 지어냈다')
+    const up = evSim.riskOf([{ day: '20240102', equity: 101 }, { day: '20240103', equity: 102 }], 100)
+    assert.deepEqual([up.mddPeakDay, up.mddTroughDay, up.mddDays, up.recoveryDays, up.longestUnderwaterDays, up.sortino], [null, null, null, null, 0, null])
+    const down = evSim.riskOf([{ day: '20240102', equity: 100 }, { day: '20240103', equity: 90 }, { day: '20240104', equity: 95 }], 100)
+    assert.equal(down.recoveryDays, null, '미회복을 숫자로 메웠다')
+    assert.deepEqual([down.mddPeakDay, down.mddTroughDay, down.mddDays, down.longestUnderwaterDays], ['20240102', '20240103', 1, 2])
+    // 고점 정의 = summarize 의 mdd(곡선 안의 값만 · 시작 자금 아님) — 같은 표의 MDD 행과 MDD 기간 행이 같은 낙폭(리뷰 차단)
+    const below = evSim.riskOf([{ day: '20240102', equity: 90 }, { day: '20240103', equity: 95 }], 100)
+    assert.deepEqual([below.mddTroughDay, below.mddDays, below.longestUnderwaterDays], [null, null, 0], '시작 자금을 고점으로 셌다 — 기존 MDD(0%) 와 기간 행이 어긋난다')
+    const mix = [{ day: '20240102', equity: 80 }, { day: '20240103', equity: 85 }, { day: '20240104', equity: 82 }]
+    const mr = evSim.riskOf(mix, 100)
+    assert.deepEqual([mr.mddPeakDay, mr.mddTroughDay], ['20240103', '20240104'], 'MDD 기간이 기존 MDD(85→82) 구간이 아니다')
+    const flat = evSim.riskOf([{ day: '20240102', equity: 100 }, { day: '20240103', equity: 100 }], 100)
+    assert.deepEqual([flat.vol, flat.sharpe], [null, null], '표준편차 0 에서 비율을 0 으로 메웠다')
+    assert.deepEqual(evSim.riskOf([], 100).sharpe, null)
+  })
+
+  check('G-EV3 ★ 화이트리스트 — risk 키 8종 정확히 · 비숫자·형식 위반 null · byMonth 형식 필터 · spread 0', () => {
+    const rs = evRun.riskSummary({ vol: 0.2, sharpe: '1.2', sortino: NaN, mddPeakDay: '20240130', mddTroughDay: '2024-01-31', mddDays: Infinity, recoveryDays: null, longestUnderwaterDays: 3, extra: 'leak', tickers: ['005930'] })
+    assert.deepEqual(Object.keys(rs).sort(), ['longestUnderwaterDays', 'mddDays', 'mddPeakDay', 'mddTroughDay', 'recoveryDays', 'sharpe', 'sortino', 'vol'])
+    assert.deepEqual(rs, { vol: 0.2, sharpe: null, sortino: null, mddPeakDay: '2024-01-30', mddTroughDay: '2024-01-31', mddDays: null, recoveryDays: null, longestUnderwaterDays: 3 })
+    assert.equal(evRun.riskSummary({ mddPeakDay: '005930' }).mddPeakDay, null, '날짜 형식 밖 문자열(티커)을 통과시켰다')
+    assert.equal(evRun.riskSummary(undefined), null)
+    assert.deepEqual(evRun.monthsOf({ '2024-01': 0.1, '2024-13': 0.2, '005930': 0.3, '2024-02': '0.1', '2024-03': -0.05 }), { '2024-01': 0.1, '2024-03': -0.05 })
+    const src = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'ds-account-run.mjs'), 'utf8')
+    const body = src.slice(src.indexOf('export function riskSummary'), src.indexOf('export function summaryOf'))
+    assert.ok(body.length > 0 && !/\.\.\.\s*x\b/.test(body), 'riskSummary 가 입력을 spread 한다')
+    assert.match(src, /byMonth: monthsOf\(r\.byMonth\),\n\s+risk: riskSummary\(r\.risk\),/, 'summaryOf 가 risk·byMonth 를 화이트리스트로 싣지 않는다')
+  })
+
+  await check('G-EV4 ★ GUI — monthGrid·mddSpanLabel 값 · 옛 결과(필드 없음) 무해 · BacktestView 배선 · 순수 헬퍼', async () => {
+    const helperSrc = readFileSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'backtestMetrics.ts'), 'utf8')
+    assert.ok(!/^import /m.test(helperSrc), 'backtestMetrics.ts 가 import 를 갖는다(순수 함수 자리)')
+    let ts = null
+    try {
+      ts = createRequire(join(REPO_ROOT_PATH, 'gui', 'package.json'))('typescript')
+    } catch {}
+    assert.ok(ts, 'gui/node_modules/typescript 없음 — npm --prefix gui ci 뒤 다시 돌린다(G-EV4 값 단언을 생략하지 않는다)')
+    const tdir = mkdtempSync(join(tmpdir(), 'ev4-'))
+    let m
+    try {
+      writeFileSync(join(tdir, 'backtestMetrics.mjs'), ts.transpileModule(helperSrc, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 } }).outputText)
+      m = await import(pathToFileURL(join(tdir, 'backtestMetrics.mjs')).href)
+    } finally {
+      rmSync(tdir, { recursive: true, force: true })
+    }
+    for (const old of [undefined, null, [], 'x', 1]) {
+      assert.deepEqual(m.monthGrid(old), [], `옛 결과(${JSON.stringify(old)}) 에서 행을 만들었다`)
+      assert.equal(m.mddSpanLabel(old), null)
+    }
+    const g = m.monthGrid({ '2024-02': 0.1, '2024-01': -0.1, '2023-12': 0.05, bad: 1, '2024-03': 'x' })
+    assert.deepEqual(g.map((r) => r.year), ['2023', '2024'])
+    assert.equal(g[1].months[0], -0.1)
+    assert.equal(g[1].months[1], 0.1)
+    assert.equal(g[1].months[2], null, '비유한 값을 칸에 넣었다')
+    close(g[1].annual, 0.9 * 1.1 - 1, '연간 = 있는 달 복리')
+    close(g[0].annual, 0.05, '한 달만 있는 해')
+    assert.equal(m.mddSpanLabel({ mddDays: 3, recoveryDays: 7, mddPeakDay: '2024-01-02', mddTroughDay: '2024-01-05' }), '2024-01-02 → 2024-01-05 (3거래일) · 회복 7거래일')
+    assert.equal(m.mddSpanLabel({ mddDays: 3, recoveryDays: null }), '고점 → 저점 (3거래일) · 미회복')
+    const view = readFileSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'BacktestView.tsx'), 'utf8')
+    assert.match(view, /from '\.\/backtestMetrics'/, 'BacktestView 가 backtestMetrics 를 쓰지 않는다')
+    assert.match(view, /<MonthHeatmap c=\{g\(c, 'byMonth'\)\} o=\{g\(o, 'byMonth'\)\} \/>/, '월별 히트맵이 상세에 없다')
+    assert.match(view, /useState<'보수' \| '낙관'>\('보수'\)/, '히트맵 기본이 보수가 아니다(Q2)')
+    for (const k of ['vol', 'sharpe', 'sortino', 'longestUnderwaterDays']) assert.ok(view.includes(`g(c, 'risk', '${k}')`), `요약 표에 risk.${k} 행이 없다`)
+    assert.ok(!/\.risk\.|\.byMonth\b/.test(view), 'risk·byMonth 를 가드(g·isObj) 없이 직접 접근한다 — 옛 결과에서 렌더 크래시')
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

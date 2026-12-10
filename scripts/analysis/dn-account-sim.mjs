@@ -1048,6 +1048,87 @@ function stat(xs) {
   return { n, mean: m, win: xs.filter((x) => x > 0).length / n, t: sd ? m / (sd / Math.sqrt(n)) : null }
 }
 
+/**
+ * 후보 EV — 자산 곡선 위험 지표(순수 · 던지지 않는다). 일수익률 r_t = equity_t / equity_{t−1} − 1(첫날은 시작 자금 대비).
+ * 무위험수익률 0(Q1) · 연환산 √252. 모르는 값은 null — ⛔ 0 으로 메우지 않는다("샤프 0" 은 거짓 정보다).
+ * MDD 구간 = 최저 (equity / 그때까지의 고점 − 1) 를 만든 저점과 그 고점. 회복 = 저점 뒤 그 고점 이상으로 처음 돌아온 날(없으면 null).
+ * 고점 정의는 summarize 의 mdd 와 같다 — 곡선 안의 값만(시작 자금은 고점이 아니다 · 같은 표의 MDD 행과 MDD 기간 행이 같은 낙폭을 말해야 한다 · 리뷰 차단 반영).
+ */
+export function riskOf(curve, startEquity) {
+  const none = { vol: null, sharpe: null, sortino: null, mddPeakDay: null, mddTroughDay: null, mddDays: null, recoveryDays: null, longestUnderwaterDays: null }
+  if (!Array.isArray(curve) || curve.length === 0 || !(startEquity > 0)) return none
+  const rets = []
+  let prev = startEquity
+  for (const c of curve) {
+    rets.push(c.equity / prev - 1)
+    prev = c.equity
+  }
+  const n = rets.length
+  const mean = rets.reduce((a, r) => a + r, 0) / n
+  const sd = n >= 2 ? Math.sqrt(rets.reduce((a, r) => a + (r - mean) ** 2, 0) / (n - 1)) : 0
+  const dd = Math.sqrt(rets.reduce((a, r) => a + Math.min(r, 0) ** 2, 0) / n)
+  const ann = Math.sqrt(252)
+  // MDD 구간 · 최장 수면(직전 고점 아래 연속 일수)
+  let peak = -Infinity
+  let peakI = 0
+  let worst = 0
+  let wPeakI = null
+  let wTroughI = null
+  let under = 0
+  let longest = 0
+  for (let i = 0; i < curve.length; i++) {
+    const e = curve[i].equity
+    if (e >= peak) {
+      peak = e
+      peakI = i
+      under = 0
+    } else {
+      under++
+      longest = Math.max(longest, under)
+      const d = e / peak - 1
+      if (d < worst) {
+        worst = d
+        wPeakI = peakI
+        wTroughI = i
+      }
+    }
+  }
+  let recoveryDays = null
+  if (wTroughI !== null) {
+    const level = curve[wPeakI].equity
+    for (let i = wTroughI + 1; i < curve.length; i++) {
+      if (curve[i].equity >= level) {
+        recoveryDays = i - wTroughI
+        break
+      }
+    }
+  }
+  return {
+    vol: n >= 2 && sd > 0 ? sd * ann : null,
+    sharpe: n >= 2 && sd > 0 ? (mean / sd) * ann : null,
+    sortino: n >= 2 && dd > 0 ? (mean / dd) * ann : null,
+    mddPeakDay: wTroughI === null ? null : curve[wPeakI].day,
+    mddTroughDay: wTroughI === null ? null : curve[wTroughI].day,
+    mddDays: wTroughI === null ? null : wTroughI - wPeakI,
+    recoveryDays,
+    longestUnderwaterDays: longest,
+  }
+}
+
+/** 후보 EV — 월별 수익률 { 'YYYY-MM': ret } · byYear 와 같은 방식(전월 말 → 그달 말 · 첫 달은 시작 자금). */
+export function byMonthOf(curve, startEquity) {
+  const m = {}
+  let prevEq = startEquity
+  for (const c of curve ?? []) {
+    const s = String(c.day).replace(/-/g, '')
+    const k = `${s.slice(0, 4)}-${s.slice(4, 6)}`
+    m[k] ??= { start: prevEq }
+    m[k].end = c.equity
+    prevEq = c.equity
+  }
+  return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.end / v.start - 1]))
+}
+
 function summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, evalDays, startEquity }) {
   if (!curve.length) return { days: 0 }
   const end = curve.at(-1).equity
@@ -1088,6 +1169,8 @@ function summarize({ curve, trades, jumpExits, skippedCash, idx, tradingDays, ev
     })),
     byExit: Object.fromEntries(Object.entries(trades.reduce((o, x) => ((o[x.why] = (o[x.why] ?? 0) + 1), o), {}))),
     byYear: Object.fromEntries(Object.entries(byYear).map(([y, v]) => [y, v.end / v.start - 1])),
+    byMonth: byMonthOf(curve, START_EQUITY),
+    risk: riskOf(curve, START_EQUITY),
     jumpExits,
     skippedCash,
     bench,

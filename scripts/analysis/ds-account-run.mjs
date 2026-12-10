@@ -656,6 +656,18 @@ const nums = (o, depth = 1) => {
 const stat = (x) => (x && typeof x === 'object' ? { n: num(x.n), mean: num(x.mean), win: num(x.win), t: num(x.t) } : null)
 const sumOf = (arr, k) => (Array.isArray(arr) ? arr.reduce((a, x) => a + (fin(x?.[k]) ? x[k] : 0), 0) : 0)
 
+/** 후보 EV — 위험 지표 화이트리스트(키 명시 · 숫자는 num · 날짜는 8자리→ISO 또는 ISO 통과값만 · 그 밖 null). */
+const EV_DAY = (d) => (typeof d === 'string' && /^\d{8}$/.test(d) ? isoOf(d) : typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null)
+export function riskSummary(x) {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null
+  return { vol: num(x.vol), sharpe: num(x.sharpe), sortino: num(x.sortino), mddPeakDay: EV_DAY(x.mddPeakDay), mddTroughDay: EV_DAY(x.mddTroughDay), mddDays: num(x.mddDays), recoveryDays: num(x.recoveryDays), longestUnderwaterDays: num(x.longestUnderwaterDays) }
+}
+/** 후보 EV — 월별 수익률 화이트리스트(키 'YYYY-MM' 만 · 값 유한수만). */
+export function monthsOf(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null
+  return Object.fromEntries(Object.entries(o).filter(([k, v]) => /^\d{4}-(0[1-9]|1[0-2])$/.test(k) && fin(v)))
+}
+
 /**
  * R4-3 — 요약 화이트리스트(이 함수 1곳 · 명시적으로 고른 필드만 나간다).
  * ⛔ 거래 배열·티커·종목명·재조정 종목 목록·L1 상위 목록·원천 행 파생 값을 더하지 마라(KRX 약관 §11② — Supabase 도 제3자 서버다 · 집계 수치만).
@@ -671,6 +683,8 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
     bench: nums(r.bench, 0),
     trades: stat(r.trades),
     byYear: nums(r.byYear, 0),
+    byMonth: monthsOf(r.byMonth),
+    risk: riskSummary(r.risk),
     byRegime: nums(r.byRegime, 1),
     byBucket: Object.fromEntries(['core', 'l1', 'short'].map((b) => [b, r.byBucket?.[b] ? { pnlKRW: num(r.byBucket[b].pnlKRW), contributionPct: num(r.byBucket[b].contributionPct), trades: stat(r.byBucket[b].trades) } : null])),
     byStrategy: Object.fromEntries(Object.entries(r.byStrategy ?? {}).map(([k, v]) => [k, stat(v)])),

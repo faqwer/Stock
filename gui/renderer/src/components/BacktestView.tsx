@@ -4,6 +4,7 @@ import type {
 } from '../types/backtest'
 import css from './BacktestView.module.css'
 import { dropTarget, moveKey } from './backtestOrder'
+import { mddSpanLabel, monthGrid } from './backtestMetrics'
 
 /**
  * 백테스트 탭 (후보 DU-3 · GUI 전용 · 읽기·분석 — 주문 경로 0).
@@ -654,6 +655,47 @@ const statStr: Fmt = (v) => {
   return `${group(n)}건${win !== null ? ` · 승률 ${(win * 100).toFixed(0)}%` : ''}${mean !== null ? ` · 평균 ${pct(mean)}` : ''}`
 }
 
+const strOr: Fmt = (v) => (typeof v === 'string' ? v : NO_DATA)
+const daysOf: Fmt = (v) => (asNum(v) === null ? NO_DATA : `${group(asNum(v)!)}거래일`)
+const ratio: Fmt = (v) => (asNum(v) === null ? NO_DATA : asNum(v)!.toFixed(2))
+const MONTHS = ['1월', '2월', '3월', '4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월']
+
+/** 후보 EV — 월별 수익 히트맵(행 = 연도 · 열 = 1~12월 + 연간). 보수 기본 + 토글(Q2). 칸 색 = 기존 수익 색(tone). */
+function MonthHeatmap({ c, o }: { c: unknown; o: unknown }) {
+  const [run, setRun] = useState<'보수' | '낙관'>('보수')
+  const rows = monthGrid(run === '보수' ? c : o)
+  return (
+    <div className={`${css.detailBlock} ${css.wide} ${css.heat}`}>
+      <div className={css.heatHead}>
+        <h4 className={css.detailTitle}>월별 수익률</h4>
+        <div className={css.seg} role="group" aria-label="월별 수익률 실행 선택">
+          {(['보수', '낙관'] as const).map((k) => (
+            <button key={k} type="button" className={run === k ? css.segOn : undefined} aria-pressed={run === k} onClick={() => setRun(k)}>{k}</button>
+          ))}
+        </div>
+      </div>
+      {rows.length === 0 ? (
+        <p className={css.note}>{NO_DATA} — 이 실행({run})의 월별 데이터가 없다(이 기능 이전에 저장된 실행이면 새로 돌리면 보인다).</p>
+      ) : (
+        <div className={css.tableWrap}>
+          <table className={`${css.table} ${css.heatTable}`}>
+            <thead><tr><th>연도</th>{MONTHS.map((m) => <th key={m} className={css.num}>{m}</th>)}<th className={css.num}>연간</th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.year}>
+                  <td className={css.mono}>{r.year}</td>
+                  {r.months.map((v, i) => <td key={i} className={css.num}><Cell v={v} /></td>)}
+                  <td className={css.num}><strong><Cell v={r.annual} /></strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Detail({ id, sel, detail, nameOf }: { id: string; sel: { runId: string; source: string }; detail: BtDetailResult | null; nameOf: (k: string) => string }) {
   const head = <CardHead title="실행 상세" note={`${sel.runId} · ${sel.source === 'remote' ? 'Supabase' : '로컬 파일'}`} />
   const wrap = (body: React.ReactNode) => <div id={id} className={css.card}>{head}{body}</div>
@@ -672,6 +714,12 @@ function Detail({ id, sel, detail, nameOf }: { id: string; sel: { runId: string;
     { label: '총 수익률', cons: g(c, 'total'), opt: g(o, 'total') },
     { label: '연환산', cons: g(c, 'cagr'), opt: g(o, 'cagr') },
     { label: 'MDD', cons: g(c, 'mdd'), opt: g(o, 'mdd') },
+    // 후보 EV — 옛 결과에는 risk 가 없다: g() 가 null → 행은 남고 '데이터 없음'(Q3 · 숨기지 않는다)
+    { label: 'MDD 기간', cons: mddSpanLabel(g(c, 'risk')), opt: mddSpanLabel(g(o, 'risk')), fmt: strOr, colored: false },
+    { label: '최장 수면(고점 아래)', cons: g(c, 'risk', 'longestUnderwaterDays'), opt: g(o, 'risk', 'longestUnderwaterDays'), fmt: daysOf, colored: false },
+    { label: '연 변동성', cons: g(c, 'risk', 'vol'), opt: g(o, 'risk', 'vol'), fmt: pctNoSign, colored: false },
+    { label: '샤프(무위험 0)', cons: g(c, 'risk', 'sharpe'), opt: g(o, 'risk', 'sharpe'), fmt: ratio },
+    { label: '소르티노', cons: g(c, 'risk', 'sortino'), opt: g(o, 'risk', 'sortino'), fmt: ratio },
     { label: '노출(전체)', cons: expo(c, 'all'), opt: expo(o, 'all'), fmt: pctNoSign, colored: false },
     { label: '노출(월간 보유)', cons: expo(c, 'core'), opt: expo(o, 'core'), fmt: pctNoSign, colored: false },
     { label: '노출(주도주 L1)', cons: expo(c, 'l1'), opt: expo(o, 'l1'), fmt: pctNoSign, colored: false },
@@ -724,6 +772,7 @@ function Detail({ id, sel, detail, nameOf }: { id: string; sel: { runId: string;
         <CompareTable title="요약" rows={summary} />
         <CompareTable title="몫별" rows={bucketRows} />
         <CompareTable title="연도별 수익률" rows={yearRows} />
+        <MonthHeatmap c={g(c, 'byMonth')} o={g(o, 'byMonth')} />
         <CompareTable title="국면별 (일수 · 수익률)" rows={regimeRows} />
         <CompareTable title="전략별 거래" rows={stratRows} />
         <CompareTable title="청산 사유" rows={exitRows} />
