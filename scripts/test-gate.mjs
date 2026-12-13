@@ -29492,10 +29492,10 @@ console.log('\n후보 DK-2 — 섹터 지도 아침 트리거 (G-DK9)')
   const at = (hm, day = '2026-11-03') => new Date(`${day}T${hm}:00+09:00`)
   const st = (o = {}) => ({ running: false, doneDate: null, attemptsDate: null, attempts: 0, lastAttemptMs: null, ...o })
 
-  await check('G-DK9 ★★ 아침 트리거 — 시작 = STAGE_TIMES[0] · 10분 간격 · 하루 ≤ 12회 · 최종 결과면 그날 끝 · 다음 날 리셋 · 주말 발화 · 리터럴·알림·KIS env 0 · 장중 트리거 잔재 0', async () => {
+  await check('G-DK9 ★★ 아침 트리거 — 시작 = STAGE_TIMES[0] · 10분 간격 · 하루 ≤ 24회(12-13 상향) · 최종 결과면 그날 끝 · 다음 날 리셋 · 주말 발화 · 리터럴·알림·KIS env 0 · 장중 트리거 잔재 0', async () => {
     const dec = dk9.decideSectorDaily
     assert.equal(typeof dec, 'function', 'decideSectorDaily 가 export 되지 않았다(빌드 필요)')
-    assert.equal(dk9.SECTOR_KRX_MAX_ATTEMPTS, 12)
+    assert.equal(dk9.SECTOR_KRX_MAX_ATTEMPTS, 24)
     assert.equal(dk9.SECTOR_KRX_RETRY_MS, 600_000)
     // 시작 시각
     assert.equal(dec(dk9Cal, at('07:59'), st()), null, '1단계 시각 전에 발화')
@@ -29507,11 +29507,12 @@ console.log('\n후보 DK-2 — 섹터 지도 아침 트리거 (G-DK9)')
     const s1 = st({ attemptsDate: '2026-11-03', attempts: 1, lastAttemptMs: t0 })
     assert.equal(dec(dk9Cal, at('08:09'), s1), null, '재시도 간격 안에서 발화')
     assert.equal(dec(dk9Cal, at('08:10'), s1), 'fire')
-    // 상한 — 12번째 시도 뒤 그날 cap · 어제 센 시도는 오늘 0 으로
-    const s12 = st({ attemptsDate: '2026-11-03', attempts: 12, lastAttemptMs: at('09:50').getTime() })
-    assert.equal(dec(dk9Cal, at('10:30'), s12), 'cap', '12회 뒤에도 시도한다')
-    assert.equal(dec(dk9Cal, at('08:00', '2026-11-04'), { ...s12 }), 'fire', '다음 날 시도 수가 리셋되지 않았다')
-    assert.equal(dec(dk9Cal, at('09:55'), st({ attemptsDate: '2026-11-03', attempts: 11, lastAttemptMs: at('09:40').getTime() })), 'fire', '11회째 뒤 12번째가 막혔다')
+    // 상한 — 24번째 시도 뒤 그날 cap · 어제 센 시도는 오늘 0 으로 (12-13 상향 · 12번째 뒤에도 계속 시도 = 게시 09:52 이후 날 보호)
+    const s24 = st({ attemptsDate: '2026-11-03', attempts: 24, lastAttemptMs: at('11:50').getTime() })
+    assert.equal(dec(dk9Cal, at('12:30'), s24), 'cap', '24회 뒤에도 시도한다')
+    assert.equal(dec(dk9Cal, at('08:00', '2026-11-04'), { ...s24 }), 'fire', '다음 날 시도 수가 리셋되지 않았다')
+    assert.equal(dec(dk9Cal, at('10:00'), st({ attemptsDate: '2026-11-03', attempts: 12, lastAttemptMs: at('09:50').getTime() })), 'fire', '12회째 뒤 13번째가 막혔다(옛 상한으로 회귀)')
+    assert.equal(dec(dk9Cal, at('11:55'), st({ attemptsDate: '2026-11-03', attempts: 23, lastAttemptMs: at('11:40').getTime() })), 'fire', '23회째 뒤 24번째가 막혔다')
     // 최종 · 실행 중
     assert.equal(dec(dk9Cal, at('10:00'), st({ doneDate: '2026-11-03' })), null, '최종 결과 뒤 다시 시도')
     assert.equal(dec(dk9Cal, at('08:00', '2026-11-04'), st({ doneDate: '2026-11-03' })), 'fire')
@@ -29525,16 +29526,16 @@ console.log('\n후보 DK-2 — 섹터 지도 아침 트리거 (G-DK9)')
     assert.equal(dk9.parseSectorResult('x\nSECTOR_MAP_RESULT {"written":true,"reason":null}\n').written, true)
     assert.equal(dk9.parseSectorResult('SECTOR_MAP_RESULT {bad'), null)
     // cap 경로(spawn 없음) — 그날 끝 + 로그 1줄
-    const sc = st({ attemptsDate: '2026-11-03', attempts: 12, lastAttemptMs: 0 })
+    const sc = st({ attemptsDate: '2026-11-03', attempts: 24, lastAttemptMs: 0 })
     const logs = []
     const orig = console.log
     console.log = (...a) => logs.push(a.join(' '))
     try {
-      assert.equal(await dk9.tickSectorDaily({ data: '/nonexistent', repo: REPO_ROOT_PATH }, dk9Cal, at('10:30'), sc), 'cap')
+      assert.equal(await dk9.tickSectorDaily({ data: '/nonexistent', repo: REPO_ROOT_PATH }, dk9Cal, at('12:30'), sc), 'cap')
     } finally { console.log = orig }
     assert.equal(sc.doneDate, '2026-11-03')
-    assert.equal(sc.attempts, 12, 'cap 이 시도 수를 늘렸다')
-    assert.ok(logs.some((l) => /상한 12회/.test(l)), 'cap 로그가 없다')
+    assert.equal(sc.attempts, 24, 'cap 이 시도 수를 늘렸다')
+    assert.ok(logs.some((l) => /상한 24회/.test(l)), 'cap 로그가 없다')
     // 소스 — 리터럴·알림·KIS env·장중 잔재
     for (const lit of ['08:', '0800', '480', '09:50', 'KIS_LIMITER_ROLE', 'TRADING_MODE', 'KIS_BASE_URL', 'sendText', 'notify', 'telegram', '--intraday']) assert.ok(!dk9Ts.includes(lit), `sectorDaily.ts 에 ${lit}`)
     assert.ok(dk9Ts.includes("import { STAGE_TIMES } from './premarket'") && dk9Ts.includes('hhmmMin(STAGE_TIMES[0])'), '시작이 STAGE_TIMES[0] 파생이 아니다')
@@ -32585,7 +32586,7 @@ console.log('진행'); setTimeout(() => {}, 60000)
       assert.match(bcSrc, /const reason = r\.code === 0 \? null : src\.missing \? 'SOURCE_DIR_MISSING' : 'EXIT'/, '수집기 종료 사유(지정 폴더 없음)를 기록하지 않는다')
       assert.equal((btSrc.match(/collectLast: readCollectLast\(roots\.data\)/g) ?? []).length, 2, 'options()·status() 둘 다 collectLast 를 싣지 않는다')
       assert.match(btSrc, /if \(resolveSourceDir\(roots\.data, envText\(roots\.data\)\)\.dir === askedDir\) lastDir = coverage\.dir/, '늦은 커버리지 응답이 폴더 변경 뒤 lastDir 를 되돌린다(권고 5)')
-      // ⑥ 가용분 산식(순수) — 한도 10,000 − 예약(운영 724 + 수집기 미실행 100) − 장부 (EU ③ — 월간 보유 1건 몫 삭제)
+      // ⑥ 가용분 산식(순수) — 한도 10,000 − 예약(운영 748 + 수집기 미실행 100) − 장부 (EU ③ — 월간 보유 1건 몫 삭제)
       const R = duBt.KRX_OPS_RESERVE
       assert.ok(R.leaderL1 > 0 && R.sectorMap > 0 && R.coreMonthly === undefined && duBt.COLLECT_KRX_RESERVE > 0, '예약 상수가 0 이다 — 운영 호출분을 빼지 않는다')
       const l1Max = Number(/export const MAX_CALLS = (\d+)/.exec(duRead('scripts', 'leader-l1.mjs'))?.[1])
@@ -32594,20 +32595,20 @@ console.log('진행'); setTimeout(() => {}, 60000)
       assert.ok(R.sectorMap >= sectorMax * 2, `섹터 지도 예약(${R.sectorMap})이 시도 상한 ${sectorMax} × 2 보다 작다`)
       assert.equal(duBt.KRX_OPS_RESERVE_TOTAL, R.leaderL1 + R.sectorMap)
       const kb = duBt.krxBudget
-      assert.deepEqual([kb(0, false).reserve, kb(0, false).available], [824, 9176]) // EK-1 — 수집기 예약 10×5×2(ETF 5번째 서비스)
-      assert.deepEqual([kb(0, true).reserve, kb(0, true).available], [724, 9276], '수집기가 돈 뒤에도 수집기 몫을 예약한다')
-      assert.equal(kb(9275, true).available, 1)
-      assert.equal(kb(9276, true).available, 0)
+      assert.deepEqual([kb(0, false).reserve, kb(0, false).available], [848, 9152]) // EK-1 — 수집기 예약 10×5×2(ETF 5번째 서비스)
+      assert.deepEqual([kb(0, true).reserve, kb(0, true).available], [748, 9252], '수집기가 돈 뒤에도 수집기 몫을 예약한다')
+      assert.equal(kb(9251, true).available, 1)
+      assert.equal(kb(9252, true).available, 0)
       assert.equal(kb(20_000, true).available, 0, '가용분이 음수')
       assert.equal(kb(-5, false).used, 0)
-      assert.equal(kb(12, false).text, 'KRX 하루 한도 10,000 · 운영 예약 824 · 오늘 재수집 12 · 남은 몫 9,164')
+      assert.equal(kb(12, false).text, 'KRX 하루 한도 10,000 · 운영 예약 848 · 오늘 재수집 12 · 남은 몫 9,140')
       const g = duBt.evaluateBacktestGate
       const ctx = { busy: false, daemonAlive: false, collecting: false, krxKeySet: true }
-      assert.equal(g('fetch', { ...ctx, budget: kb(9276, true) }).reason, 'DAILY_CAP')
-      assert.match(g('fetch', { ...ctx, budget: kb(9276, true) }).message, /남은 몫 0/)
-      assert.deepEqual(g('fetch', { ...ctx, budget: kb(9275, true) }), { ok: true, notice: null })
+      assert.equal(g('fetch', { ...ctx, budget: kb(9252, true) }).reason, 'DAILY_CAP')
+      assert.match(g('fetch', { ...ctx, budget: kb(9252, true) }).message, /남은 몫 0/)
+      assert.deepEqual(g('fetch', { ...ctx, budget: kb(9251, true) }), { ok: true, notice: null })
       const cov = { range: ['2024-01-02', '2024-12-31'], checkedTo: '2024-12-31', raw: { count: 1000, first: null, last: null }, ext: { count: 0, first: null, last: null }, etf: { count: 0, first: null, last: null }, sourceRange: { raw: [null, null], rawExt: [null, null] }, dir: '/bt' }
-      assert.equal(duBt.estimateFetch(cov, null, kb(9000, true)).thisClick, 276, '1클릭 몫이 가용분을 넘는다')
+      assert.equal(duBt.estimateFetch(cov, null, kb(9000, true)).thisClick, 252, '1클릭 몫이 가용분을 넘는다')
       assert.equal(duBt.estimateFetch(cov, null, kb(0, true)).thisClick, 2000)
       // 배선 — 1클릭 몫 = min(CLICK_CAP, 가용분) · 자식에 --ledger-cap(한도 − 예약) · 수집기 실행 여부 = 오늘 시작 기록
       const fs = duBody(btSrc.replace(/\r\n/g, '\n'), 'async function fetchSource(')

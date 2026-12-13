@@ -219,7 +219,7 @@ app.whenReady().then(async () => {
   // 켜졌다(T6 · premarket.ts의 AUTO_TRIGGER_ENABLED = true). 데몬 자동 START 는 여기가
   // 아니라 daemonControl.ts 가 소유한다 — 아침 순서를 한 플래그에 묶지 않는다.
   await registerPremarket(roots)
-  // 섹터 지도 아침 1장(후보 DK-2 · KRX 전 거래일 지도 · 1단계 시각부터 · 10분 간격 · 하루 ≤ 12회) — KIS 0건 · 알림 0 · 표시 전용.
+  // 섹터 지도 아침 1장(후보 DK-2 · KRX 전 거래일 지도 · 1단계 시각부터 · 10분 간격 · 하루 ≤ 24회) — KIS 0건 · 알림 0 · 표시 전용.
   //   실패를 격리한다 — 표시 기능이 GUI(= 데몬 기동 경로)를 끄면 안 된다.
   try {
     await registerSectorDaily(roots)

@@ -18,8 +18,12 @@ import { loadCalendar, type ProbeCalendarApi } from './schedule'
 const SECTOR_POLL_MS = 60_000
 /** 재시도 간격(간격 상수이지 시각 리터럴이 아니다 · Q1). */
 export const SECTOR_KRX_RETRY_MS = 10 * 60_000
-/** 하루 시도 상한(그날 첫 시도부터 셈 · 2026-11-03 사용자 판정 — 게시 관측 08:21 · 하루 종일 재시도할 이유 없음). */
-export const SECTOR_KRX_MAX_ATTEMPTS = 12
+/**
+ * 하루 시도 상한(그날 첫 시도부터 셈). 2026-11-03 판정 12회(게시 관측 08:21) → **24회로 상향(2026-12-13 · 백로그 3-12 ①)** —
+ * mini_pc 실측 게시 시각 08:50~09:52 · 12-10 은 12번째(09:52)에 성공 · 12-03 은 상한 소진으로 미작성(22/23일).
+ * 10분 간격이라 재시도 창이 1단계 시각 + 230분까지 넓어진다(KRX 빈 응답 기준 ≤ 25건/일 · 절대 최악 48 = 운영 예약 sectorMap 이 덮는다 · 무료 · KIS 0). 시작 시각은 그대로 `STAGE_TIMES[0]`.
+ */
+export const SECTOR_KRX_MAX_ATTEMPTS = 24
 /** 자식 벽시계 kill 상한(KRX 2건 × 15초 + 마스터 판독). */
 export const SECTOR_DAILY_TIMEOUT_MS = 60_000
 /**

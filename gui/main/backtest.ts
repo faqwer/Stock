@@ -59,11 +59,11 @@ export const KEY_DAILY_LIMIT = 10_000
  *  - leaderL1 700: `scripts/leader-l1.mjs::MAX_CALLS`(실행당 상한 · 재시도 포함) — 평소 2~4건이지만 최초·공백 백필(316거래일 × 2시장
  *    = 632 + 재시도)이 하루 몫을 그대로 쓴다. 드물어도 넣는다 — 빼면 그날 재수집이 L1 원천을 굶겨 **주간 판정이 생략**된다(매매 영향).
  *    재수집 쪽 대가는 하루 최대 700건 덜 받는 것뿐이다(옛 고정 상한 8,000 보다 여전히 크다).
- *  - sectorMap 24: `gui/main/sectorDaily.ts` 시도 상한 12 × `sector-map.mjs` 시도당 2건(종목·지수).
+ *  - sectorMap 48: `gui/main/sectorDaily.ts` 시도 상한 24 × `sector-map.mjs` 시도당 2건(종목·지수 · 2026-12-13 상한 12→24).
  *  (옛 coreMonthly 1건은 EU ③ 에서 뺐다 — 월간 보유 운영 스크립트가 삭제됐고 후속 `kis-master.mjs` 는 KRX 를 부르지 않는다.)
  *  수동 분석 프로브(`scripts/analysis/krx-probe` 등)는 사람이 직접 돌리는 개발 도구라 예약하지 않는다.
  */
-export const KRX_OPS_RESERVE = { leaderL1: 700, sectorMap: 24 } as const
+export const KRX_OPS_RESERVE = { leaderL1: 700, sectorMap: 48 } as const
 export const KRX_OPS_RESERVE_TOTAL = KRX_OPS_RESERVE.leaderL1 + KRX_OPS_RESERVE.sectorMap
 /** 장후 수집기(GUI 가 띄운다) — 오늘 아직 안 돌았을 때만 예약. 돈 뒤에는 실제 건수가 장부에 있다(`fetchOne` 이 센다).
  *  최악 = 최근 10거래일 × 5서비스(주식 4 + ETF · EK-1) × (1 + 재시도 1) — `collect-backtest-data.mjs` 의 KRX_DAYS·KRX_SVC·1회 재시도. */
