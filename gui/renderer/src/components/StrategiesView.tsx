@@ -53,7 +53,7 @@ interface Props {
 
 const ALLOWED_REGIME_OPTIONS = ['UPTREND', 'SIDEWAYS', 'CORRECTION'] as const
 
-/** DN-8 — 주도주 L1 편집기에서 숨기는 필드(판정에 쓰이지 않는 자리표시 % 4값). */
+/** DN-8 — 고정 선 전략(fixedLineTexts 가 문구를 주는 키 = 주도주 L1 · 하락장 재눌림 EI · 하락장 투매일 반등) 편집기에서 숨기는 필드(판정에 쓰이지 않는 자리표시 % 4값). */
 const L1_HIDDEN_FIELDS: readonly string[] = ['stop_loss_pct', 'take_profit_1_pct', 'take_profit_2_pct', 'trailing_stop_pct']
 
 // ── 하락장 매핑 어긋남 경고 문구 (`CN-4` R12-4 · G-CN17 이 값을 잰다) ──
@@ -1074,9 +1074,9 @@ export default function StrategiesView({ strategies }: Props) {
                 ['max_daily_loss_pct', '일일 손실 한도(%)', '음수 (예: -5)'],
               ] as const
             )
-              // DN-8 — 주도주 L1 은 % 4필드(손절·1차·2차 익절·트레일링)를 숨긴다. 숨긴 값은 draft 에 그대로 남아
-              // 페이로드가 불변이다(DB 자리표시값 · 판정에 쓰이지 않는다).
-              .filter(([key]) => editKey !== LEADER_L1_KEY || !L1_HIDDEN_FIELDS.includes(key))
+              // DN-8 — 고정 선 전략(L1 · EI · 투매 — fixedLineTexts 1곳이 판별)은 % 4필드(손절·1차·2차 익절·트레일링)를 숨긴다.
+              // 숨긴 값은 draft 에 그대로 남아 페이로드가 불변이다(DB 자리표시값 · 판정에 쓰이지 않는다).
+              .filter(([key]) => !fixedLineTexts(editKey) || !L1_HIDDEN_FIELDS.includes(key))
               .map(([key, label, baseHint]) => {
               // 하락장 전용 전략의 정원은 1~2 만 저장된다(CN R11 · main 이 거부 · clamp 없음).
               const hint = key === 'max_positions' && draft.allowed_regimes.includes('DOWNTREND') ? `정수 · 1~${DOWNTREND_EXCEPTION_MAX_POSITIONS}` : baseHint
@@ -1101,6 +1101,12 @@ export default function StrategiesView({ strategies }: Props) {
               <p className={styles.sectionNote}>
                 손절 {LEADER_L1_STOP_TEXT} · 익절 {LEADER_L1_TP_TEXT} · 트레일링 {LEADER_L1_TRAIL_TEXT} — 이 전략의 선은
                 편입일 시가와 ATR 로 정해지고 이 화면에서 바꾸지 않습니다.
+              </p>
+            )}
+            {editKey !== LEADER_L1_KEY && fixedLineTexts(editKey) && (
+              <p className={styles.sectionNote}>
+                손절 {fixedLineTexts(editKey)?.stop} · 익절 {fixedLineTexts(editKey)?.tp} · 트레일링 {fixedLineTexts(editKey)?.trail} — 이 전략의 선은
+                계획 단계에서 정해지고 이 화면에서 바꾸지 않습니다.
               </p>
             )}
 

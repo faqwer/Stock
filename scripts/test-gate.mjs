@@ -30879,7 +30879,7 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
     assert.ok(sv.includes("const isL1 = s.strategy_key === LEADER_L1_KEY"), 'StrategiesView: L1 판별이 없다')
     assert.ok(sv.includes('const fixedLines = fixedLineTexts(s.strategy_key)') && sv.includes('fixedLines ? fixedLines.stop') && sv.includes('fixedLines ? fixedLines.tp') && sv.includes('fixedLines ? fixedLines.trail'), 'StrategiesView: 행이 고정 문구(fixedLineTexts)를 쓰지 않는다')
     assert.ok(sv.includes("const L1_HIDDEN_FIELDS: readonly string[] = ['stop_loss_pct', 'take_profit_1_pct', 'take_profit_2_pct', 'trailing_stop_pct']"), 'StrategiesView: 숨길 % 4필드 목록이 다르다')
-    assert.ok(sv.includes('.filter(([key]) => editKey !== LEADER_L1_KEY || !L1_HIDDEN_FIELDS.includes(key))'), 'StrategiesView: 편집기가 L1 의 % 필드를 숨기지 않는다')
+    assert.ok(sv.includes('.filter(([key]) => !fixedLineTexts(editKey) || !L1_HIDDEN_FIELDS.includes(key))'), 'StrategiesView: 편집기가 고정 선 전략(L1·EI·투매)의 % 필드를 숨기지 않는다')
     assert.equal(sv.includes(engineKey), false, 'StrategiesView: 키 리터럴이 있다 — 상수만 참조한다')
     // ⓓ 장후 상태줄 — 타입 + 표시 + 순서(정산 → L1 → 재배치).
     assert.ok(/steps: \{[^}]*\bleader: PostmarketStepResult/s.test(lf('gui/renderer/src/hooks/usePostmarket.ts')), 'usePostmarket: steps.leader 타입이 없다')
@@ -30900,7 +30900,8 @@ console.log('\nDN-8 주도주 L1 — 표시층 (G-L1-16)')
       ['GUI 문구 변조', mutate('gui/renderer/src/shared/lib/operatingRules.ts', "'없음 · 주간 교체'", "'없음'")],
       ['웹 카드 고정 문구 분기 제거', mutate('frontend/src/components/OperatingRulesCard.tsx', 'const fixedLines = fixedLineTexts(s.strategy_key)', 'const fixedLines = null')],
       ['GUI lib L1 매핑 제거', mutate('gui/renderer/src/shared/lib/operatingRules.ts', 'if (key === LEADER_L1_KEY) return', 'if (false) return')],
-      ['편집기 필터 제거', mutate('gui/renderer/src/components/StrategiesView.tsx', '.filter(([key]) => editKey !== LEADER_L1_KEY || !L1_HIDDEN_FIELDS.includes(key))', '')],
+      ['편집기 필터 제거', mutate('gui/renderer/src/components/StrategiesView.tsx', '.filter(([key]) => !fixedLineTexts(editKey) || !L1_HIDDEN_FIELDS.includes(key))', '')],
+      ['편집기 필터 L1 한정 회귀', mutate('gui/renderer/src/components/StrategiesView.tsx', '.filter(([key]) => !fixedLineTexts(editKey) || !L1_HIDDEN_FIELDS.includes(key))', '.filter(([key]) => editKey !== LEADER_L1_KEY || !L1_HIDDEN_FIELDS.includes(key))')],
       ['상태줄 leader 제거', mutate('gui/renderer/src/components/DaemonControl.tsx', "PM_STEP_KO[pmkToday.steps.leader ?? 'skipped']", "'?'")],
     ]
     for (const [name, rd] of mutants) {
