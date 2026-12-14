@@ -69,6 +69,12 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
   // EU ③ — 시딩 상수·로컬 맵에서 월간 보유 행이 빠졌다. 옛 정책 재현을 위해 없을 때만 동결 사본을 더한다(coreSim.mjs).
   const strategies = withFrozenCore(strategiesIn)
   const ops = mode.ops ?? null
+  // 후보 GA(분석 전용) — 익절 없는 전략 하나에 전량 익절선(체결가 × (1 + pct%) · 호가 올림). 미지정 = Infinity(현행 그대로).
+  //   T1 = T2 라 기존 장중·분봉 경로가 같은 봉에서 전량을 판다 · 진입 봉은 tpDay0 가 손절 판정 뒤에 본다(손절 우선).
+  const tpOf = (key, fill, market) => (ops?.tpOverride?.key === key ? ceilToTick(fill * (1 + ops.tpOverride.pct / 100), market) : Infinity)
+  const tpDay0 = (p, b) => {
+    if (p.qty > 0 && b.high >= p.T1) sell(p, p.qty, p.T1), (p.tp1Filled = true)
+  }
   let cash = startEquity
   const positions = [] // { ticker, key, market, s, qty, avg, stop, T1, T2, trail, tp1Filled, active, peak, holdingDays, pendingExit, realized, cost0, entryDay } (+ ops: bucket, l1Stop)
   const trades = []
@@ -127,7 +133,9 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       X.traded[p.bucket] += q * px
     }
   }
-  const closeOut = (p, day, why) => {
+  const closeOut = (p, day, why0) => {
+    // 후보 GA — 익절 지정 키는 T1 = T2 라 tp1Filled = 익절 전량 청산이다(손절 집계 L1 stops·byExit 와 섞지 않는다)
+    const why = ops?.tpOverride?.key === p.key && p.tp1Filled ? 'TP_OVERRIDE' : why0
     trades.push({ day: p.entryDay, exitDay: day, key: p.key, regime: p.regime, ret: p.realized / p.cost0, why, amb: p.amb ?? null, ambDay: p.ambDay ?? (p.amb ? p.entryDay : null), ticker: p.ticker, minuteDay0: !!p.minuteDay0, ...(ops ? { bucket: p.bucket, pnlKRW: p.realized } : {}), ...(p.etf ? { etf: true } : {}) })
   }
   const prune = () => {
@@ -597,8 +605,10 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           room -= qty * fill
           X.panic.buys++
           const stop = (fill * PANIC_STOP_PCT) / 100
-          const p = { ticker: tk, key: PANIC_KEY, bucket: 'short', market: s.market, s, qty, avg: fill, stop, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
+          const tp = tpOf(PANIC_KEY, fill, s.market)
+          const p = { ticker: tk, key: PANIC_KEY, bucket: 'short', market: s.market, s, qty, avg: fill, stop, T1: tp, T2: tp, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
           if (mode.day0Close ? b.close <= stop : b.low <= stop) sell(p, p.qty, mode.day0Close ? b.close : stop)
+          else tpDay0(p, b)
           if (p.qty <= 0) closeOut(p, t, 'DAY0')
           else positions.push(p)
         }
@@ -965,9 +975,11 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     X.traded.l1 += qty * fill
     X.l1.entries++
     X.l1.entryLog.push({ day: t, ticker: c.ticker })
-    const p = { ticker: c.ticker, key: LEADER_L1_KEY, bucket: 'l1', market: c.market, s: c._series, qty, avg: fill, stop: c.stopLoss.price, l1Stop: c.stopLoss.price, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
+    const tp = tpOf(LEADER_L1_KEY, fill, c.market)
+    const p = { ticker: c.ticker, key: LEADER_L1_KEY, bucket: 'l1', market: c.market, s: c._series, qty, avg: fill, stop: c.stopLoss.price, l1Stop: c.stopLoss.price, T1: tp, T2: tp, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
     if (mb) walkMinutes(p, mb, mk + 1, (q, px) => sell(p, q, px))
     else if (b.low <= p.stop) sell(p, p.qty, p.stop) // 시가 체결 → 그날 봉 전체가 체결 뒤(stopFill: 시가 > 손절은 하한 > 손절이 보장)
+    else tpDay0(p, b)
     if (p.qty <= 0) closeOut(p, t, 'DAY0')
     else positions.push(p)
   }
@@ -987,9 +999,11 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     cash -= qty * fill
     X.traded.short += qty * fill
     const stop = c.stopLoss.price
-    const p = { ticker: c.ticker, key: c.strategyKey, bucket: 'short', market: c.market, s: c._series, qty, avg: fill, stop, swingStop: stop, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
+    const tp = tpOf(c.strategyKey, fill, c.market)
+    const p = { ticker: c.ticker, key: c.strategyKey, bucket: 'short', market: c.market, s: c._series, qty, avg: fill, stop, swingStop: stop, T1: tp, T2: tp, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
     if (b.low <= stop && b.close > stop) p.amb = 'DAY0_LOW'
     if (mode.day0Close ? b.close <= stop : b.low <= stop) sell(p, p.qty, mode.day0Close ? b.close : stop)
+    else tpDay0(p, b)
     if (p.qty <= 0) closeOut(p, t, 'DAY0')
     else positions.push(p)
   }
