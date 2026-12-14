@@ -35844,6 +35844,10 @@ const ftFlat = (base, last) => Array.from({ length: 20 }, (_, i) => (i === 19 ? 
     assert.deepEqual([...list], [PK], '컴파일본 미지원 목록이 투매 1키가 아니다')
     assert.ok(!list.includes(EIK), 'EI 가 미지원 목록에 들어갔다(EI 는 그대로 후보)')
     assert.ok(src.includes("? cand((r) => DOWNTREND_ELIGIBLE_KEYS.includes(r.strategy_key) && !BACKTEST_UNSUPPORTED_KEYS.includes(r.strategy_key) && r.allowed_regimes.length === 1 && r.allowed_regimes[0] === 'DOWNTREND')"), '하락장 칸 후보 술어가 미지원 목록을 빼지 않는다')
+    // 운영 [EI, 투매] 가 초기값으로 그대로 실리면 validateRunInput 의 EI 단독 규칙에 걸려 실행이 거부된다(2026-12-14 실측) — 렌더러 초기값은 후보 키만.
+    const bv = readFileSync(join(REPO_ROOT_PATH, 'gui/renderer/src/components/BacktestView.tsx'), 'utf8').replace(/\r\n/g, '\n')
+    assert.ok(bv.includes('downtrend_strategy_keys: o.opsMapping.downtrend_strategy_keys.filter((k) => ok.has(k))'), '백테스트 초기값이 하락장 칸을 후보 키로 거르지 않는다')
+    assert.ok(!bv.includes('setMapping({ ...o.opsMapping })') && !bv.includes('setMapping({ ...opts.opsMapping! })'), '백테스트 탭이 운영 매핑을 거르지 않고 그대로 싣는다')
   }
   check('G-FT16 백테스트 탭 — BACKTEST_UNSUPPORTED_KEYS = [투매] · 하락장 칸 후보에서 빠짐 · EI 는 그대로 후보 (역주입: 목록 [])', () => {
     const btJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtest.js')

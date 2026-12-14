@@ -157,6 +157,17 @@ function fetchPlain(done: { ok: number; failed: number; calls: number; stopped: 
 }
 
 /** 안내·오류가 뜨는 구역 — 원인 가까이에 보인다(원천 = 폴더·KRX 받기 · 실행 = 백테스트 · 결과 = 미전송 보내기). */
+/**
+ * FT-E — 운영 매핑의 하락장 칸에서 이 탭 후보에 없는 키(러너가 흐름을 못 만드는 전략 = main `BACKTEST_UNSUPPORTED_KEYS` · 투매일 반등)를
+ * 초기값에서 뺀다. 그대로 실으면 운영 [EI, 투매] 가 `validateRunInput` 의 EI 단독 규칙에 걸려 실행이 통째로 거부된다.
+ * 뺀 키는 패치 비교(main `patchFor` — 원본 운영 매핑과 대조)에서 "다름" 으로 잡혀 러너에 하락장 칸이 명시 전달된다.
+ */
+function seedMapping(o: BtOptions): BtMapping | null {
+  if (!o.opsMapping) return null
+  const ok = new Set((o.candidates?.downtrend_strategy_keys ?? []).map((c) => c.key))
+  return { ...o.opsMapping, downtrend_strategy_keys: o.opsMapping.downtrend_strategy_keys.filter((k) => ok.has(k)) }
+}
+
 type MsgWhere = 'source' | 'run' | 'list'
 type Msg = { tone: 'info' | 'warn' | 'bad'; text: string; tail?: string[]; where: MsgWhere }
 
@@ -225,7 +236,8 @@ function BacktestPanel() {
       setOpts(o)
       setFrom(o.defaults?.from ?? '')
       if (typeof o.defaults?.equity === 'number') setEquityText(String(o.defaults.equity / 10_000))
-      if (o.opsMapping) setMapping({ ...o.opsMapping })
+      const seed = seedMapping(o)
+      if (seed) setMapping(seed)
     }).catch((e: unknown) => alive.current && setOptsErr(String((e as Error)?.message ?? e)))
   }, [api])
 
@@ -462,8 +474,11 @@ function BacktestPanel() {
             <CardHead step="2" title="입력" note="기본값 = 현재 운영 매핑 · 여기서 고른 값은 이 탭의 실행에만 쓰인다" />
             {opts?.opsMapping && mapping && (
               <div className={css.btnRow}>
-                <button type="button" className={css.small} disabled={working} onClick={() => setMapping({ ...opts.opsMapping! })}>운영 매핑으로 되돌리기</button>
+                <button type="button" className={css.small} disabled={working} onClick={() => setMapping(seedMapping(opts))}>운영 매핑으로 되돌리기</button>
               </div>
+            )}
+            {opts?.opsMapping && seedMapping(opts)!.downtrend_strategy_keys.length < opts.opsMapping.downtrend_strategy_keys.length && (
+              <p className={css.fieldNote}>운영 하락장 칸의 하락장 투매일 반등은 이 탭의 백테스트가 아직 돌리지 못해 빼고 시작합니다(검증 수치는 FT-3 기록).</p>
             )}
             {mapping && opts ? (
               <div className={css.pickers}>
