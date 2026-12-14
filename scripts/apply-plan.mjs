@@ -33,6 +33,7 @@ import { confirmSessionToday, financialVerdict, oneShareBudget, getOrderableCash
 import { getFundamentals } from './financial-snapshot.mjs'
 import { checkJudgment, LEADER_L1_KEY, leaderBudgetViolation, leaderCandidateViolations, leaderRefViolation } from '../engine/leaderL1.mjs'
 import { checkEiSignal, EI_KEY, eiCandidateViolations, eiRefViolation } from '../engine/secondPullback.mjs'
+import { checkPanicSignal, PANIC_KEY, panicCandidateViolations, panicRefViolation } from '../engine/panicRebound.mjs'
 
 const args = process.argv.slice(2)
 const skipPriceCheck = args.includes('--no-price-check')
@@ -62,6 +63,7 @@ const REJECT_REASON = {
   QUOTE_NOT_LIVE: '시가 미형성',
   LEADER_REF_MISMATCH: '주도주 기준가가 당일 시가와 다름',
   EI_REF_MISMATCH: '재눌림 기준가가 당일 시가와 다름',
+  PANIC_REF_MISMATCH: '투매 기준가가 당일 시가와 다름',
   PRICE_INSANE: '현재가 이상치',
   QUOTE_OUTSIDE_LINES: '현재가가 손절·익절선 밖',
   PRICE_DRIFT: '진입가가 현재가와 30% 넘게 차이',
@@ -75,13 +77,14 @@ const REJECT_REASON = {
 
 /**
  * 빈 `takeProfit`·`riskReward` 면제 술어 1벌 — 주도주 L1 키 ∧ 단기 매매 몫(DN-8 Q9 ⓐ)
- * ∨ 하락장 신고가 뒤 재눌림 키 ∧ 단기 매매 몫(EI Q2 ⓐ · 2026-11-18 사용자 승인). ⛔ 그 밖 키·몫 미상으로 넓히지 마라.
+ * ∨ 하락장 신고가 뒤 재눌림 키 ∧ 단기 매매 몫(EI Q2 ⓐ · 2026-11-18 사용자 승인)
+ * ∨ 하락장 투매일 반등 키 ∧ 단기 매매 몫(FT-E · 2026-12-14 사용자 승인 · 신호 파일 `triggered:true` 대조). ⛔ 그 밖 키·몫 미상으로 넓히지 마라.
  * (옛 월간 보유 항은 EU ② 에서 지웠다 — core 후보는 `validateCoreRemoved` 가 계획째 거부한다.)
- * 배열 **누락**은 전부 거부한다(`undefined` 는 "폭이 없다" 가 아니라 "채우지 않았다"). L1·EI 는 각자 파일 대조를 함께 지나야 한다.
+ * 배열 **누락**은 전부 거부한다(`undefined` 는 "폭이 없다" 가 아니라 "채우지 않았다"). L1·EI·투매는 각자 파일 대조를 함께 지나야 한다.
  */
 function noTakeProfitAllowed(c) {
   const empty = Array.isArray(c?.takeProfit) && c.takeProfit.length === 0
-  return empty && c.capitalBucket === 'satellite' && (c.strategyKey === LEADER_L1_KEY || c.strategyKey === EI_KEY)
+  return empty && c.capitalBucket === 'satellite' && (c.strategyKey === LEADER_L1_KEY || c.strategyKey === EI_KEY || c.strategyKey === PANIC_KEY)
 }
 
 const errors = []
@@ -262,7 +265,7 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   const tp = c.takeProfit
   const noTakeProfit = noTakeProfitAllowed(c)
   if (!Array.isArray(tp) || (tp.length < 1 && !noTakeProfit)) {
-    push(at('takeProfit'), '최소 1개 필요 (빈 배열은 주도주 L1·재눌림(EI) 단기 매매 후보만 허용 — DN-8 · EI)')
+    push(at('takeProfit'), '최소 1개 필요 (빈 배열은 주도주 L1·재눌림(EI)·투매 반등 단기 매매 후보만 허용 — DN-8 · EI · FT-E)')
   } else if (tp.length > 0) {
     let sellSum = 0
     for (let j = 0; j < tp.length; j++) {
@@ -334,6 +337,23 @@ if (eiCands.length > 0) {
   }
   if (doc) {
     for (const [c, i] of eiCands) for (const v of eiCandidateViolations(c, doc, plan.asOfDate)) push(`candidates[${i}].ei`, v)
+  }
+}
+
+// FT-E §12.4-5 (b) — 투매일 반등 후보는 2단계 머리 신호 파일(`cache/panic-signal/signal-<오늘>.json`)과 대조한다(EI 와 같은 결).
+//   판독 실패·형식 위반·대조 위반(`triggered:false` 파일 포함) 하나라도 = 계획 전체 거부(exit 1).
+const panicCands = (plan.candidates ?? []).map((c, i) => [c, i]).filter(([c]) => c?.strategyKey === PANIC_KEY)
+if (panicCands.length > 0) {
+  let doc = null
+  try {
+    const r = checkPanicSignal(JSON.parse(readFileSync(cachePath('panic-signal', `signal-${todayIso}.json`), 'utf8')), todayIso)
+    if (r.doc) doc = r.doc
+    else push('panic', `투매 신호 파일 무효 — ${r.reason}`)
+  } catch (e) {
+    push('panic', `투매 신호 파일 판독 실패 (${e.code ?? e.name}) — 투매 후보를 검증할 수 없다`)
+  }
+  if (doc) {
+    for (const [c, i] of panicCands) for (const v of panicCandidateViolations(c, doc, plan.asOfDate)) push(`candidates[${i}].panic`, v)
   }
 }
 
@@ -560,6 +580,11 @@ if (!skipPriceCheck && errors.length === 0 && plan.candidates?.length) {
       if (c.strategyKey === EI_KEY) {
         const v = eiRefViolation(c, q)
         if (v) push(`candidates[${i}].ei.ref`, v, 'EI_REF_MISMATCH')
+      }
+      // FT-E §12.4-5 (c) — 투매 기준가도 같은 q 의 시가와 정확히 같아야 한다(KIS +0 · 위반 = 계획 전체 거부).
+      if (c.strategyKey === PANIC_KEY) {
+        const v = panicRefViolation(c, q)
+        if (v) push(`candidates[${i}].panic.ref`, v, 'PANIC_REF_MISMATCH')
       }
       if (!priceIsSane(q.price, q.previousClose)) {
         push(`candidates[${i}]`, `현재가 이상치 (price=${q.price}, prevClose=${q.previousClose})`, 'PRICE_INSANE')

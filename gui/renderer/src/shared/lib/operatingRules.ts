@@ -225,9 +225,26 @@ export const DOWNTREND_SECOND_PULLBACK_STOP_TEXT = '2.5×ATR(20) 고정'
 export const DOWNTREND_SECOND_PULLBACK_TP_TEXT = '없음 · 15시 20일선 판정'
 export const DOWNTREND_SECOND_PULLBACK_TRAIL_TEXT = '없음'
 
-/** 손절·익절·트레일링 % 대신 고정 문구를 쓰는 전략(주도주 · 하락장 재눌림)의 표시 문구. 해당 없으면 null. */
+/**
+ * 하락장 투매일 반등 전략 — **표시 전용 사본**(원천 `engine/state.mjs::DOWNTREND_PANIC_REBOUND_KEY` · FT-E).
+ * % 4값은 DB 자리표시이고 판정에 쓰이지 않는다(손절 = 기준가 −7% 고정 · 익절·트레일링 없음 · 5일째 장후 → 다음 날 시가 청산).
+ * ⛔ 판정 로직에 이 키를 쓰지 마라 — 표시만이다.
+ */
+export const DOWNTREND_PANIC_REBOUND_KEY = 'downtrend-panic-rebound'
+export const DOWNTREND_PANIC_REBOUND_STOP_TEXT = '−7% 고정'
+export const DOWNTREND_PANIC_REBOUND_TP_TEXT = '없음 · 5일째 다음 날 시가'
+export const DOWNTREND_PANIC_REBOUND_TRAIL_TEXT = '없음'
+
+/** 손절·익절·트레일링 % 대신 고정 문구를 쓰는 전략(주도주 · 하락장 재눌림 · 투매일 반등)의 표시 문구. 해당 없으면 null. */
 export function fixedLineTexts(key: string): { stop: string; tp: string; trail: string } | null {
   if (key === LEADER_L1_KEY) return { stop: LEADER_L1_STOP_TEXT, tp: LEADER_L1_TP_TEXT, trail: LEADER_L1_TRAIL_TEXT }
+  if (key === DOWNTREND_PANIC_REBOUND_KEY) {
+    return {
+      stop: DOWNTREND_PANIC_REBOUND_STOP_TEXT,
+      tp: DOWNTREND_PANIC_REBOUND_TP_TEXT,
+      trail: DOWNTREND_PANIC_REBOUND_TRAIL_TEXT,
+    }
+  }
   if (key === DOWNTREND_SECOND_PULLBACK_KEY) {
     return {
       stop: DOWNTREND_SECOND_PULLBACK_STOP_TEXT,

@@ -318,8 +318,13 @@ export const DOWNTREND_STRATEGY_KEY = 'downtrend-rs-breakout'
  * 판정 원천은 `engine/secondPullback.mjs` 1벌이고 그 모듈이 여기서 키를 import 한다(순환 회피 — state 는 그 모듈을 모른다).
  */
 export const DOWNTREND_SECOND_PULLBACK_KEY = 'downtrend-second-pullback'
+/**
+ * 후보 `FT-E` — 하락장 투매일 반등 키 (2026-12-14 사용자 승인 · 운영 규칙 3 확대 2 → 3).
+ * 판정 원천은 `engine/panicRebound.mjs` 1벌이고 그 모듈이 여기서 키를 import 한다(순환 회피 — EI 와 같다).
+ */
+export const DOWNTREND_PANIC_REBOUND_KEY = 'downtrend-panic-rebound'
 /** 순서 = 정의 순(매핑 순서가 우선순위 · 이 순서는 판정에 쓰이지 않는다). */
-export const DOWNTREND_ELIGIBLE_KEYS = Object.freeze([DOWNTREND_STRATEGY_KEY, DOWNTREND_SECOND_PULLBACK_KEY])
+export const DOWNTREND_ELIGIBLE_KEYS = Object.freeze([DOWNTREND_STRATEGY_KEY, DOWNTREND_SECOND_PULLBACK_KEY, DOWNTREND_PANIC_REBOUND_KEY])
 export const DOWNTREND_MAX_POSITIONS = 2
 export const DOWNTREND_EXPOSURE_PCT = 20
 

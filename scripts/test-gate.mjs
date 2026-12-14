@@ -122,6 +122,7 @@ import { buyFillMessage, unconfirmedTimeoutMessage } from '../engine/notify/temp
 import { lwTriggerAtOpen, strategyRules } from '../engine/strategyRules.mjs'
 import { LEADER_L1_KEY } from '../engine/leaderL1.mjs'
 import { EI_KEY } from '../engine/secondPullback.mjs'
+import { PANIC_KEY } from '../engine/panicRebound.mjs'
 import { LW_STRATEGY_KEY, LW_TRIGGER_KEYS, resolveIntradayTrigger } from '../engine/intradayTrigger.mjs'
 import {
   adLine,
@@ -4834,7 +4835,7 @@ console.log('\n스펙 ④ — 전략 배정 순수 함수 (G-N7b · G-N11b~e · 
     // 새틀라이트 배정 대상에 코어 후보가 섞이지 않는다(별도 배열).
     //   DN-8 R7-3 — 두 흐름(L1·1단계) 모두 `satelliteInputsOf` 결과만 받는다.
     //   EI §12.4-3 — 별도 흐름 EI 입력도 `satelliteInputsOf` 결과다.
-    assert.match(src, /fillSatelliteFlows\(\{ leaderInputs, eiInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots,/,
+    assert.match(src, /fillSatelliteFlows\(\{ leaderInputs, eiInputs, panicInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots,/,
       '배정 입력이 새틀라이트 전용 배열이 아니다')
     // EU ② — 코어 후보 자체가 만들어지지 않는다(상수 검증 throw 삭제 · apply-plan `validateCoreRemoved` 가 마지막 게이트).
     assert.doesNotMatch(src, /capitalBucket: 'core'/, 'build-plan 이 코어 후보를 만든다')
@@ -7184,9 +7185,9 @@ check('G-D60 requiredIndicators ⊆ computeIndicators 키 집합 — 8전략 전
   const K = new Set(Object.keys(ind))
   const missing = []
   // DN-8 — 주도주 L1 의 지표(`leaderRank`)는 1단계가 아니라 판정 파일 입력이다(R7-1 · 1단계 후보 L1 배정 0 이 의도 · G-L1-7 이 잰다).
-  //   ⛔ 제외는 별도 흐름 키(L1 · EI 신호 파일 입력 `eiRank` · §12.4-6) 2개뿐이다 — 다른 전략을 여기 더하면 배정 영구 0건이 초록인 채로 숨는다.
+  //   ⛔ 제외는 별도 흐름 키(L1 · EI 신호 파일 입력 `eiRank` · FT-E 투매 신호 파일 입력 `panicRank`) 3개뿐이다 — 다른 전략을 여기 더하면 배정 영구 0건이 초록인 채로 숨는다.
   for (const [key, rule] of Object.entries(strategyRules)) {
-    if (key === LEADER_L1_KEY || key === EI_KEY) continue
+    if (key === LEADER_L1_KEY || key === EI_KEY || key === PANIC_KEY) continue // FT-E — 투매 신호 파일 입력 `panicRank`(§12.4-6) 도 같은 제외
     for (const k of rule.requiredIndicators) if (!K.has(k)) missing.push(`${key} → ${k}`)
   }
   assert.deepEqual(
@@ -7196,8 +7197,8 @@ check('G-D60 requiredIndicators ⊆ computeIndicators 키 집합 — 8전략 전
   )
   // CN — 하락장 전용 전략이 9번째다(rs20·rs60 은 computeIndicators 가 키를 싣고 applyRelativeStrength 가 채운다).
   // DN-8 — 10번째 주도주 L1 은 판정 파일 입력이라 위 검사에서 뺐다(1단계 지표 전략은 그대로 9).
-  // EI — 11번째 신고가 뒤 재눌림도 신호 파일 입력이라 위 검사에서 뺐다.
-  assert.equal(Object.keys(strategyRules).length, 11, '11전략(1단계 지표 9 + 주도주 L1 + 재눌림)이어야 한다')
+  // EI — 11번째 신고가 뒤 재눌림도 신호 파일 입력이라 위 검사에서 뺐다. FT-E — 12번째 투매일 반등도 같다.
+  assert.equal(Object.keys(strategyRules).length, 12, '12전략(1단계 지표 9 + 주도주 L1 + 재눌림 + 투매)이어야 한다')
   // §9.4.1 4필드가 실제로 K 에 있다 (S3.1 의 산출물)
   for (const k of ['prevVolume', 'volAvg20', 'sma5Prev', 'sma20Prev']) {
     assert.ok(K.has(k), `§9.4.1 4필드 누락: ${k}`)
@@ -7367,7 +7368,7 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
   //    하나라도 유한하지 않으면 그 전략은 실운영에서 배정 영구 0건이다.
   const notFinite = []
   for (const [key, rule] of Object.entries(strategyRules)) {
-    if (key === LEADER_L1_KEY || key === EI_KEY) continue // DN-8·EI — 판정·신호 파일 입력(1단계 지표 아님 · G-D60 과 같은 제외 2건)
+    if (key === LEADER_L1_KEY || key === EI_KEY || key === PANIC_KEY) continue // DN-8·EI·FT-E — 판정·신호 파일 입력(1단계 지표 아님 · G-D60 과 같은 제외 3건)
     for (const k of rule.requiredIndicators) {
       const v = indUp[k]
       if (!(typeof v === 'number' && Number.isFinite(v))) notFinite.push(`${key} → ${k} = ${String(v)}`)
@@ -7397,7 +7398,7 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
   }
   assert.deepEqual(
     Object.keys(passing).sort(),
-    Object.keys(strategyRules).filter((k) => k !== LEADER_L1_KEY && k !== EI_KEY).sort(),
+    Object.keys(strategyRules).filter((k) => k !== LEADER_L1_KEY && k !== EI_KEY && k !== PANIC_KEY).sort(),
     '1단계 지표 9전략 전부에 통과 픽스처가 있어야 한다',
   )
   for (const [key, c] of Object.entries(passing)) {
@@ -7444,7 +7445,7 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
     const ind = gInd(gFix(gUp(n)))
     let ok = true
     for (const [key, rule] of Object.entries(strategyRules)) {
-      if (key === LEADER_L1_KEY || key === EI_KEY) continue // DN-8·EI — 판정·신호 파일 입력(ⓒ 와 같은 제외 2건)
+      if (key === LEADER_L1_KEY || key === EI_KEY || key === PANIC_KEY) continue // DN-8·EI·FT-E — 판정·신호 파일 입력(ⓒ 와 같은 제외 3건)
       for (const k of rule.requiredIndicators) {
         const v = ind[k]
         if (!(typeof v === 'number' && Number.isFinite(v))) {
@@ -7963,8 +7964,8 @@ check('G-D25 트리거 해석기 no-op — LW 외 7전략은 quote 를 읽지 �
       },
     },
   )
-  // DN-8 — 주도주 L1 규칙(LIMIT_ON_DIP · 트리거 없음)이 더해져 10 · EI 재눌림(같은 no-op)이 더해져 11.
-  assert.equal(Object.keys(strategyRules).length, 11, '11전략 전부가 검사 대상이어야 한다')
+  // DN-8 — 주도주 L1 규칙(LIMIT_ON_DIP · 트리거 없음)이 더해져 10 · EI 재눌림(같은 no-op)이 더해져 11 · FT-E 투매(같은 no-op) 12.
+  assert.equal(Object.keys(strategyRules).length, 12, '12전략 전부가 검사 대상이어야 한다')
   for (const key of Object.keys(strategyRules)) {
     if (LW_TRIGGER_KEYS.includes(key)) continue // CN R8-3 — LW 계열 2종(G-CN8 이 잰다)
     const t = resolveIntradayTrigger({ entry: { triggerPrice: 12_345, maxPrice: 20_000 } }, tripwire, key)
@@ -10283,7 +10284,7 @@ check('G-CL4 ★ (EU ② 개정) 배선 — build-plan 운영 호출부 6인자 
   // DN-8 R7-3 — 운영 호출부는 두 흐름(`fillSatelliteFlows`)이고 각 흐름이 보유 계수(6번째 인자)를 그대로 넘긴다.
   assert.match(
     bp,
-    /const satellites = await fillSatelliteFlows\(\{ leaderInputs, eiInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots,/,
+    /const satellites = await fillSatelliteFlows\(\{ leaderInputs, eiInputs, panicInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots,/,
     '운영 호출부가 보유 계수(6번째 인자)를 넘기지 않는다',
   )
   assert.match(
@@ -11617,9 +11618,9 @@ check('G-AH8 DOWNTREND 무예외 — 판정 입력에 국면이 없다 · 본문
   assert.doesNotMatch(ahGateBody, /DOWNTREND/, '판정 함수가 국면을 본다 — 안내는 렌더러 소유다')
   const sc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'screen-candidates.mjs'), 'utf8')
   // CN R4 · CN-4 R3 — 조기 반환은 하락장 매핑(resolveActiveStrategies · settings 판독)이 비었을 때만이다.
-  //   EI §12.4-1 — 별도 흐름 키(재눌림 · 신호 파일 입력)를 뺀 목록이 빔(EI 만 매핑한 날도 1단계 KIS 0 · G-EI14).
+  //   EI §12.4-1 — 별도 흐름 키(재눌림 · 신호 파일 입력)를 뺀 목록이 빔(EI 만 매핑한 날도 1단계 KIS 0 · G-EI14). FT-E — 투매 키도 별도 흐름(G-FT13).
   assert.equal(
-    (sc.match(/if \(REGIME === 'DOWNTREND' && resolveActiveStrategies\(\{ regime: 'DOWNTREND' \}, loadSettings\(\), loadStrategies\(\)\)\.list\.filter\(\(x\) => x\.key !== DOWNTREND_SECOND_PULLBACK_KEY\)\.length === 0\) \{/g) ?? []).length,
+    (sc.match(/if \(REGIME === 'DOWNTREND' && resolveActiveStrategies\(\{ regime: 'DOWNTREND' \}, loadSettings\(\), loadStrategies\(\)\)\.list\.filter\(\(x\) => x\.key !== DOWNTREND_SECOND_PULLBACK_KEY && x\.key !== DOWNTREND_PANIC_REBOUND_KEY\)\.length === 0\) \{/g) ?? []).length,
     1,
     'screen-candidates 의 DOWNTREND 조기 반환이 사라졌다 — 운영규칙 3 의 소유자다',
   )
@@ -14537,7 +14538,7 @@ console.log('\n후보 AV — 장전 실패 알림 사유 분해 · 경로 치환
     assert.match(avFnBody(avBuildCode, 'export function pushSkip('), /skipped\.push\(text\)/, 'pushSkip 본문이 skipped 에 넣지 않는다')
     assert.match(avBuildCode, /skipped\.push\(\.\.\.alloc\.skipped\)/, 'alloc 병합 지점이 사라졌다')
     const calls = [...avBuildCode.matchAll(/(?<!function )\bpushSkip\(/g)].length
-    assert.equal(calls, 28, `pushSkip 호출이 ${calls}곳이다 — EU ② 로 코어 경로 20곳(BY CORE_MAX_POSITIONS 1 · W CORE_SAME_PLAN 1 · DN-3 재조정 루프 18)이 빠졌다(48 → 28)과 다르다`)
+    assert.equal(calls, 32, `pushSkip 호출이 ${calls}곳이다 — EU ② 로 코어 경로 20곳(BY CORE_MAX_POSITIONS 1 · W CORE_SAME_PLAN 1 · DN-3 재조정 루프 18)이 빠졌다(48 → 28) · FT-E 투매 갈래 +4(32)과 다르다`)
   })
 
   check('G-AV1 ⓑ 코드 집합 — 소스 리터럴 ∪ assignByPriority 두 코드 == PLAN_SKIP_REASON 키 (양방향)', () => {
@@ -26388,8 +26389,8 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
 
   check('G-CN1 ★★ resolveActiveStrategies DOWNTREND — 하락장 매핑 순회 · 허용 목록 ∩ 맵 ∩ active ∩ 정확히 [DOWNTREND] · `[]` 무경고 · 부재·손상·배제 경고 · 상한 상수', () => {
     assert.equal(DT, 'downtrend-rs-breakout')
-    // EI — 2026-11-18 사용자 승인으로 2개(rs · 신고가 뒤 재눌림).
-    assert.deepEqual([...cnState.DOWNTREND_ELIGIBLE_KEYS], [DT, 'downtrend-second-pullback'], '허용 목록이 승인 범위(2개)가 아니다')
+    // EI — 2026-11-18 사용자 승인으로 2개(rs · 신고가 뒤 재눌림). FT-E — 2026-12-14 사용자 승인으로 3개(+ 투매일 반등).
+    assert.deepEqual([...cnState.DOWNTREND_ELIGIBLE_KEYS], [DT, 'downtrend-second-pullback', 'downtrend-panic-rebound'], '허용 목록이 승인 범위(3개)가 아니다')
     assert.ok(Object.isFrozen(cnState.DOWNTREND_ELIGIBLE_KEYS), '허용 목록이 동결돼 있지 않다')
     assert.deepEqual([cnState.DOWNTREND_MAX_POSITIONS, cnState.DOWNTREND_EXPOSURE_PCT], [2, 20], '예외 상한이 승인 범위(2 · 20%)가 아니다')
     const ON = { ...SEED_STRATEGIES, [DT]: dtOn() }
@@ -26482,7 +26483,7 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     )
     assert.deepEqual(s.allowed_regimes, ['DOWNTREND'])
     assert.ok(s.take_profit_1_pct >= Math.abs(s.stop_loss_pct) * 1.5, 'R:R 하한')
-    assert.deepEqual(Object.values(SEED_STRATEGIES).filter((x) => x.allowed_regimes.includes('DOWNTREND')).map((x) => x.strategy_key), [DT, 'downtrend-second-pullback'], 'DOWNTREND 를 담은 시딩 행이 허용 목록 2키가 아니다')
+    assert.deepEqual(Object.values(SEED_STRATEGIES).filter((x) => x.allowed_regimes.includes('DOWNTREND')).map((x) => x.strategy_key), [DT, 'downtrend-second-pullback', 'downtrend-panic-rebound'], 'DOWNTREND 를 담은 시딩 행이 허용 목록 3키가 아니다')
   })
 
   await check('G-CN4 ★★ screen-candidates DOWNTREND — 비활성: 락·KIS 0 · 현행 JSON / 활성: 락까지 간다 · rs 필드 · 지수 오늘 봉 제외 · --indicators 배선', async () => {
@@ -27191,9 +27192,9 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
     assert.ok(svSrc.includes('const dtMismatchOld = dtMismatch.some((s) => !dtSaved?.includes(s.strategy_key) && s.active !== false)'), '옛 빌드 경고 술어가 (미포함 ∧ 켜짐) 이 아니다')
   })
 
-  check('G-CN18 ★ 확장 트립와이어 — 허용 목록이 2개(EI · 2026-11-18 승인)가 아니면 함께 바꿀 지점을 나열하며 실패한다', () => {
+  check('G-CN18 ★ 확장 트립와이어 — 허용 목록이 3개(EI 2026-11-18 · FT-E 2026-12-14 승인)가 아니면 함께 바꿀 지점을 나열하며 실패한다', () => {
     const n = cnState.DOWNTREND_ELIGIBLE_KEYS.length
-    assert.equal(n, 2,
+    assert.equal(n, 3,
       `하락장 허용 목록이 ${n}개다 — 확장 커밋은 다음을 함께 바꾸고 이 기대값을 같은 커밋에서 올린다: ` +
         '① 사용자 승인 기록(CLAUDE.md 운영 규칙 3) ② GUI 사본 gui/main/strategyFile.ts DOWNTREND_ELIGIBLE_KEYS ' +
         '③ 새 strategies 검사 제약 마이그레이션(0031 의 키 리터럴) ④ engine/mirror/map.mjs strategyRows·positionRow 버전 술어(키별) ' +
@@ -27269,7 +27270,7 @@ check('G-CQ2 ★ 배선 — main 은 fillSatellites 로만 배정 · 일괄 배�
   const bp = strip(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs'), 'utf8'))
   assert.doesNotMatch(bp, /assignByPriority\(satelliteInputs/, '일괄 배정이 되살아났다 — 탈락 후보가 정원을 먹는다')
   // DN-8 R7-3 — 운영 배정은 두 흐름(`fillSatelliteFlows`)이고 흐름마다 `fillSatellites` 를 부른다(아래 본문 단언 그대로).
-  assert.match(bp, /const satellites = await fillSatelliteFlows\(\{ leaderInputs, eiInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan: async \(c\) => \{/)
+  assert.match(bp, /const satellites = await fillSatelliteFlows\(\{ leaderInputs, eiInputs, panicInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan: async \(c\) => \{/)
   assert.match(bp, /\n {2}\} \}\)\n {2}priced\.push\(\.\.\.satellites\)\n/, '배정 결과가 priced 에 합쳐지지 않는다')
   assert.doesNotMatch(clSlice(bp, 'export async function fillSatelliteFlows('), /assignByPriority\(/, '흐름 함수가 일괄 배정한다')
   const body = clSlice(bp, 'export async function fillSatellites(')
@@ -27362,7 +27363,7 @@ console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · �
   })
 
   check('G-CS3 ★ (EU ② 개정) 배선(소스) — 새틀라이트 파생 → CS → 재무 순서 · apply-plan import·인라인 0 · 술어 밖 비교식 0', () => {
-    const s = agBuildCode.indexOf('fillSatelliteFlows({ leaderInputs, eiInputs, stage1Inputs: satelliteInputs')
+    const s = agBuildCode.indexOf('fillSatelliteFlows({ leaderInputs, eiInputs, panicInputs, stage1Inputs: satelliteInputs')
     const e = agBuildCode.indexOf('\n  priced.push(...satellites)', s)
     assert.ok(s > 0 && e > s, 'fillSatellites 콜백 구간을 찾지 못했다')
     // DN-8 — 콜백 앞쪽의 주도주 L1 갈래(조기 반환 · G-L1-7 이 순서를 잰다)를 지나 일반 경로만 잰다.
@@ -27479,7 +27480,7 @@ console.log('\n후보 CS — 현재가 대 손절·익절선 술어 한 벌 · �
   check('G-RJ3 ★ 배선(소스) — 가격 sanity·예수금 절의 push 전부 명시 코드 · 코드는 REJECT_REASON 에 있음 · writeSync(1', () => {
     const src = readFileSync(AG_APPLY, 'utf8').replace(/\r\n/g, '\n')
     const keys = new Set([...src.slice(src.indexOf('const REJECT_REASON = {'), src.indexOf('\n}\n', src.indexOf('const REJECT_REASON = {'))).matchAll(/^\s+([A-Z_]+):/gm)].map((x) => x[1]))
-    assert.ok(keys.size === 17, `REJECT_REASON 키 수: ${keys.size}`) // EI — EI_REF_MISMATCH +1
+    assert.ok(keys.size === 18, `REJECT_REASON 키 수: ${keys.size}`) // EI — EI_REF_MISMATCH +1 · FT-E — PANIC_REF_MISMATCH +1
     const a = src.indexOf('// ---------- 가격 sanity')
     const b = src.indexOf('// ---------- 결과')
     assert.ok(a > 0 && b > a, '절 경계를 찾지 못했다')
@@ -27608,7 +27609,7 @@ console.log('\n후보 CT — 2단계 장중 트리거 선판정 · 후보 단위
   check('G-CT3 ★ 배선(소스) — import 1벌 · 파생 → CS → CT → 재무 순서 · planned 단일 객체 · 사본 0 · apply-plan 0 · 장중 트리거 미적재', () => {
     const imports = [...agBuildCode.matchAll(/import \{ resolveIntradayTrigger \} from '\.\.\/engine\/intradayTrigger\.mjs'/g)].length
     assert.equal(imports, 1, `ⓐ resolveIntradayTrigger import 가 ${imports}건이다`)
-    const s = agBuildCode.indexOf('fillSatelliteFlows({ leaderInputs, eiInputs, stage1Inputs: satelliteInputs')
+    const s = agBuildCode.indexOf('fillSatelliteFlows({ leaderInputs, eiInputs, panicInputs, stage1Inputs: satelliteInputs')
     const e = agBuildCode.indexOf('\n  priced.push(...satellites)', s)
     assert.ok(s > 0 && e > s, 'fillSatellites 콜백 구간을 찾지 못했다')
     // DN-8 — 주도주 L1 갈래(조기 반환 · 장중 트리거 미사용 · G-L1-7)를 지나 일반 경로만 잰다.
@@ -28046,8 +28047,8 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     assert.match(rr.reason, /R:R/)
     assert.equal(rr.code, undefined, 'ⓔ R:R 거부에 코드가 붙었다')
     const bp = agStripComments(readFileSync(AG_BUILD, 'utf8'))
-    // 새틀라이트 · 주도주 L1 · EI 세 갈래 (EU ② — 코어 호출부 삭제로 4 → 3).
-    assert.equal((bp.match(/pushSkip\(skipped, reasons, r\.code \?\? 'PLAN_REJECTED', /g) ?? []).length, 3, 'ⓔ 세 호출부가 r.code ?? PLAN_REJECTED 가 아니다')
+    // 새틀라이트 · 주도주 L1 · EI · 투매 네 갈래 (EU ② — 코어 호출부 삭제로 4 → 3 · FT-E 갈래 +1 → 4).
+    assert.equal((bp.match(/pushSkip\(skipped, reasons, r\.code \?\? 'PLAN_REJECTED', /g) ?? []).length, 4, 'ⓔ 네 호출부가 r.code ?? PLAN_REJECTED 가 아니다')
   })
 }
 
@@ -30590,11 +30591,11 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
     const applyRel = 'scripts/apply-plan.mjs'
     l1AssertEmptyTp(join(REPO_ROOT_PATH, applyRel))
     const ap = l1Src(applyRel)
-    // EI §12.4-5 (a) — 같은 술어에 EI 키 ∧ 단기 몫 1항(G-EI7). EU ② — 코어 항 삭제(빈 익절 면제는 단기 L1·EI 뿐).
-    assert.ok(ap.includes("  return empty && c.capitalBucket === 'satellite' && (c.strategyKey === LEADER_L1_KEY || c.strategyKey === EI_KEY)\n"), '면제 술어가 바뀌었다')
+    // EI §12.4-5 (a) — 같은 술어에 EI 키 ∧ 단기 몫 1항(G-EI7). EU ② — 코어 항 삭제. FT-E — 투매 키 ∧ 단기 몫 1항(G-FT7 · 빈 익절 면제는 단기 L1·EI·투매뿐).
+    assert.ok(ap.includes("  return empty && c.capitalBucket === 'satellite' && (c.strategyKey === LEADER_L1_KEY || c.strategyKey === EI_KEY || c.strategyKey === PANIC_KEY)\n"), '면제 술어가 바뀌었다')
     assert.equal((ap.match(/noTakeProfitAllowed\(/g) ?? []).length, 2, '술어 선언 1 + 호출 1(takeProfit·riskReward 가 같은 값을 본다)')
     assert.ok(ap.includes('  if (!noTakeProfit && (typeof c.riskReward !== \'number\' || c.riskReward <= 0)) {'), 'riskReward 면제가 같은 술어가 아니다')
-    const m = l1Mutant(applyRel, [["  return empty && c.capitalBucket === 'satellite' && (c.strategyKey === LEADER_L1_KEY || c.strategyKey === EI_KEY)", "  return empty && c.capitalBucket === 'satellite'"]])
+    const m = l1Mutant(applyRel, [["  return empty && c.capitalBucket === 'satellite' && (c.strategyKey === LEADER_L1_KEY || c.strategyKey === EI_KEY || c.strategyKey === PANIC_KEY)", "  return empty && c.capitalBucket === 'satellite'"]])
     try {
       assert.throws(() => l1AssertEmptyTp(m.file), '역주입 "술어를 키 무관으로" 를 잡지 못했다')
     } finally {
@@ -34188,7 +34189,8 @@ assert.deepEqual([n.mapping.downtrend_strategy_keys, n.extra], [['downtrend-rs-b
     const rb = bt.slice(bt.indexOf('async function runBacktest('), bt.indexOf('\n}\n', bt.indexOf('async function runBacktest(')))
     assert.ok(rb.includes('  const ei = eiRunOf(mapping)\n') && rb.includes('  const patch = patchFor(ei.mapping, ops.opsMapping, noCorePatchOf(') && rb.includes('  args.push(...ei.extra)\n'), 'runBacktest 가 EI 뺀 매핑으로 패치를 만들지 않거나 pb-b1c 인자를 붙이지 않는다')
     assert.ok(!rb.includes('patchFor(mapping,'), 'runBacktest 가 원래 매핑(EI 포함)으로 패치를 만든다')
-    assert.match(bt, /const BACKTEST_UNSUPPORTED_KEYS: readonly string\[\] = \[\]\n/, '백테스트 미지원 목록에 EI 가 남았다')
+    // FT-E — 미지원 목록은 이제 투매 1키다(G-FT16). EI 는 그 목록 밖이어야 한다.
+    assert.match(bt, /export const BACKTEST_UNSUPPORTED_KEYS: readonly string\[\] = \['downtrend-panic-rebound'\]\n/, '백테스트 미지원 목록에 EI 가 남았다(또는 투매 1키가 아니다)')
     assert.ok(egRead('gui', 'renderer', 'src', 'components', 'BacktestView.tsx').includes("s.experiment.virtualSwing === 'pb-b1c' ? ' · 하락장 신고가 뒤 재눌림 포함(일봉 근사)'"), '결과 요약에 EI 포함 표기가 없다')
     const dir = mkdtempSync(join(tmpdir(), 'eib2-gate-'))
     try {
@@ -34692,7 +34694,7 @@ console.log('\n후보 EI — 하락장 신고가 뒤 재눌림 (G-EI1 ~ G-EI15)'
     eiAssertApply(join(REPO_ROOT_PATH, rel))
     for (const [label, edits] of [
       ['대조 블록 제거', [['if (eiCands.length > 0) {', 'if (false) {']]],
-      ['면제 술어 키 무관', [["(c.strategyKey === LEADER_L1_KEY || c.strategyKey === EI_KEY)", "true"]]],
+      ['면제 술어 키 무관', [["(c.strategyKey === LEADER_L1_KEY || c.strategyKey === EI_KEY || c.strategyKey === PANIC_KEY)", "true"]]],
     ]) {
       const m = eiMutant(rel, edits)
       try {
@@ -34893,7 +34895,9 @@ console.log('\n후보 EI — 하락장 신고가 뒤 재눌림 (G-EI1 ~ G-EI15)'
 
   // ── G-EI12 0038 ──
   const eiAssert0038 = (body, names) => {
-    assert.equal(names.at(-1), '0038_downtrend_second_pullback_check.sql', `최대 번호가 0038 이 아니다: ${names.at(-1)}`)
+    // FT-E — 0039 가 뒤따른다(최대 번호는 하한으로 잰다 · 0038 자체의 존재와 형태는 아래가 잰다).
+    assert.ok(names.at(-1) >= '0038_downtrend_second_pullback_check.sql', `최대 번호가 0038 미만이다: ${names.at(-1)}`)
+    assert.ok(names.includes('0038_downtrend_second_pullback_check.sql'), '0038 이 없다')
     assert.ok(names.includes('0037_backtest_runs.sql'), '0037 을 건너뛰었다')
     const sql = body.replace(/--.*$/gm, '')
     assert.match(sql, /alter table public\.strategies drop constraint if exists no_downtrend_strategy;/)
@@ -34919,7 +34923,8 @@ console.log('\n후보 EI — 하락장 신고가 뒤 재눌림 (G-EI1 ~ G-EI15)'
     assert.equal('downtrend-second-pullback' in (M.DISPLAY_NAME_RENAMES ?? {}), false, 'DISPLAY_NAME_RENAMES 대상이 됐다')
   }
   check('G-EI13 시딩 — 행 값·active:false·출하 매핑 [] · 기존 설치 부팅 후 downtrend_strategy_keys 불변 · 새 설치 [] (역주입: active: true)', () => {
-    eiInject(eiPropSeed, 'scripts/seed-strategies.mjs', [['active: true', [["    allowed_regimes: ['DOWNTREND'],\n    active: false,\n  },\n}\n", "    allowed_regimes: ['DOWNTREND'],\n    active: true,\n  },\n}\n"]]]])
+    // FT-E — 투매 행이 EI 행 뒤에 붙어 EI 행은 더 이상 맵의 마지막이 아니다 → EI 행 머리부터 짚는다.
+    eiInject(eiPropSeed, 'scripts/seed-strategies.mjs', [['active: true', [["    display_name: '하락장 신고가 뒤 재눌림',\n    max_positions: 2,\n    position_size_pct: 10,\n    stop_loss_pct: -99,\n    take_profit_1_pct: 0.01,\n    take_profit_2_pct: 0.02,\n    trailing_stop_pct: 0.01,\n    max_daily_loss_pct: -2.0,\n    allow_new_entry: true,\n    allowed_regimes: ['DOWNTREND'],\n    active: false,", "    display_name: '하락장 신고가 뒤 재눌림',\n    max_positions: 2,\n    position_size_pct: 10,\n    stop_loss_pct: -99,\n    take_profit_1_pct: 0.01,\n    take_profit_2_pct: 0.02,\n    trailing_stop_pct: 0.01,\n    max_daily_loss_pct: -2.0,\n    allow_new_entry: true,\n    allowed_regimes: ['DOWNTREND'],\n    active: true,"]]]])
     const seedUrl = eiUrl('scripts/seed-strategies.mjs')
     const boot = (root) => spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(seedUrl)}); m.ensureLocalSeed(() => {})`], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
     // 기존 설치 — EI 행 부재 · 하락장 매핑 [rs] → 부팅 후 EI 행 물질화(active:false) · 매핑 그대로
@@ -34978,7 +34983,7 @@ console.log('\n후보 EI — 하락장 신고가 뒤 재눌림 (G-EI1 ~ G-EI15)'
   }
   await check('G-EI14 screen-candidates — EI 만 매핑한 하락장 = 조기 반환(빈 1단계 · reason 없음 · KIS 0) · rs 포함이면 현행(락까지) (역주입: 술어에서 필터 제거)', async () => {
     await eiAssertScreen(AG_SCREEN)
-    const m = eiMutant('scripts/screen-candidates.mjs', [['.list.filter((x) => x.key !== DOWNTREND_SECOND_PULLBACK_KEY).length === 0) {', '.list.length === 0) {']])
+    const m = eiMutant('scripts/screen-candidates.mjs', [['.list.filter((x) => x.key !== DOWNTREND_SECOND_PULLBACK_KEY && x.key !== DOWNTREND_PANIC_REBOUND_KEY).length === 0) {', '.list.length === 0) {']])
     try {
       await assert.rejects(() => eiAssertScreen(m.file), '역주입 "술어에서 필터 제거" 를 잡지 못했다')
     } finally {
@@ -35055,6 +35060,861 @@ if (calls !== 2 || !b.line.includes('KRX_API_KEY 미설정')) process.exit(6)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  // ---------------------------------------------------------------------------
+  // 후보 FT-E — 하락장 투매일 반등 (G-FT1 ~ G-FT17 · 스펙 docs/WORK-2026-12-14-ft-downtrend-panic-rebound-spec.md §12.12)
+  // EI 블록 안에 둔다 — 역주입 하네스(`eiMutant`·`eiProp`·`eiInject`)를 그대로 쓴다(판정은 자식 exit code 로만).
+  // G-FT17(화면 동치)은 이 블록 끝에 있다 — 화면 파일 자체는 `dashboard-designer` 몫이다.
+  // ---------------------------------------------------------------------------
+  console.log('\n후보 FT-E — 하락장 투매일 반등 (G-FT1 ~ G-FT17)')
+  const PRM = await import('../engine/panicRebound.mjs')
+  const PK = 'downtrend-panic-rebound'
+  const PRM_REL = 'engine/panicRebound.mjs'
+
+  // 합성 KRX 일별 원천(12필드 행 · 대비·등락률) + 게이트 안 **독립 참조 구현**(창 20일 · 날짜 정렬 20봉 · 모표준편차 · 엄격 <).
+  // 자식 러너 머리에 붙는 문자열이다(성질 함수가 모듈 최상위 이름으로 본다).
+  const FT_WORLD = String.raw`
+const ftDates = (n) => {
+  const out = []
+  for (let k = 0; out.length < n; k++) {
+    const d = new Date(Date.UTC(2026, 5, 1) + k * 86400000)
+    if (d.getUTCDay() % 6 !== 0) out.push(d.toISOString().slice(0, 10).replaceAll('-', ''))
+  }
+  return out
+}
+// spec = { tk, name, market, mcap, closes[n](null = 그날 행 없음), split(이 인덱스 전은 원 주가 2배 · -1 없음), mode('cmp'|'fluc'|'none'), vJ0 }
+const ftDays = (specs, n = 20) => ftDates(n).map((date, i) => {
+  const day = { date, KOSPI: [], KOSDAQ: [] }
+  for (const s of specs) {
+    const c = s.closes[i]
+    if (c === null || c === undefined) continue
+    const f = s.split > 0 && i < s.split ? 2 : 1
+    const raw = c * f
+    let prev = null
+    for (let k = i - 1; k >= 0; k--) if (s.closes[k] !== null && s.closes[k] !== undefined) { prev = s.closes[k] * f; break }
+    const cmp = prev === null || s.mode !== 'cmp' ? null : raw - prev
+    const fluc = prev === null || s.mode === 'none' ? null : Math.round((raw / prev - 1) * 10000) / 100
+    const v = s.vJ0 && i === n - 1 ? 0 : 1000
+    day[s.market].push([s.tk, s.name, raw, raw, raw, raw, v, raw * v, s.mcap, 1000, fluc, cmp])
+  }
+  return day
+})
+const ftRef = (days) => {
+  const n = days.length
+  const rowsJ = [...days.at(-1).KOSPI, ...days.at(-1).KOSDAQ]
+  const U = rowsJ
+    .map((r, i) => [r, i])
+    .filter(([r]) => /^\d{6}$/.test(r[0]) && r[5] >= 3000 && r[6] > 0 && r[8] > 0)
+    .sort((a, b) => b[0][8] - a[0][8] || a[1] - b[1])
+    .slice(0, 200)
+    .map(([r]) => r)
+  const maps = days.map((d) => new Map([...d.KOSPI, ...d.KOSDAQ].map((r) => [r[0], r])))
+  const scored = []
+  for (const r of U) {
+    const rows = maps.map((m) => m.get(r[0]) ?? null)
+    if (rows.some((x) => !x || !(typeof x[5] === 'number' && x[5] > 0))) continue
+    const a = []
+    for (let i = 0; i < n; i++) {
+      const c = rows[i][5], fl = rows[i][10], cm = rows[i][11]
+      if (i === 0) { a.push(c); continue }
+      let g = 0
+      if (typeof cm === 'number' && Number.isFinite(cm) && c - cm > 0) g = c / (c - cm) - 1
+      else if (typeof fl === 'number' && Number.isFinite(fl)) g = fl / 100
+      a.push(a[i - 1] * (1 + g))
+    }
+    const m = a.reduce((x, y) => x + y, 0) / n
+    const sd = Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / n)
+    if (!Number.isFinite(sd) || !(sd > 0)) continue
+    scored.push({ ticker: r[0], z: (a[n - 1] - m) / sd, closeJ: rows[n - 1][5] })
+  }
+  if (scored.length < 150) return { ok: false, computable: scored.length }
+  const below = scored.filter((x) => x.z < -2)
+  const ratio = below.length / scored.length
+  const triggered = ratio >= 0.2
+  const picks = triggered
+    ? below.map((x, i) => [x, i]).sort((p, q) => p[0].z - q[0].z || p[1] - q[1]).slice(0, 5).map(([x], i) => ({ rank: i + 1, ticker: x.ticker, z: x.z, closeJ: x.closeJ }))
+    : []
+  return { ok: true, computable: scored.length, below: below.length, ratio, triggered, picks, zOf: new Map(scored.map((x) => [x.ticker, x.z])) }
+}
+const ftFlat = (base, last) => Array.from({ length: 20 }, (_, i) => (i === 19 ? last : Math.round(base * (1 + 0.01 * (i % 2)))))
+`
+
+  // ── G-FT1 상수 ──
+  function ftPropConst({ assert, M }) {
+    assert.deepEqual(
+      [M.POOL_N, M.B_MIN, M.BB_N, M.BB_K, M.MIN_COMPUTABLE, M.STOP_RATIO_PCT, M.MIN_RATIO_PCT, M.MAX_HOLD, M.PICK_N, M.WINDOW_DAYS],
+      [200, 0.2, 20, 2, 150, 93, 97, 5, 5, 20],
+      '상수가 사전 고정값이 아니다',
+    )
+    assert.equal(M.WINDOW_DAYS, M.BB_N, '신호 창 ≠ 볼린저 창(D4)')
+    assert.deepEqual([M.SIGNAL_VERSION, M.SIGNAL_RULE], [1, 'FT_PANIC_REBOUND'])
+  }
+  check('G-FT1 상수 — 200·0.20·20·2·150·93·97·5·5·20 · WINDOW_DAYS === BB_N · MAX_PRICE_MULT·BASIS_GAP_MAX·popStd·topByMcap·adjustedSeries 는 leaderL1 import(리터럴 사본 0) (역주입: B_MIN = 0.3)', () => {
+    const src = eiLf(PRM_REL)
+    assert.match(src, /import \{ adjustedSeries, BASIS_GAP_MAX, MAX_PRICE_MULT, popStd, topByMcap \} from '\.\/leaderL1\.mjs'/, 'L1 상수·함수를 import 하지 않는다')
+    assert.doesNotMatch(src, /\b(MAX_PRICE_MULT|BASIS_GAP_MAX)\s*=/, 'L1 상수의 리터럴 사본이 있다')
+    assert.doesNotMatch(src, /function (adjustedSeries|topByMcap|popStd)\(/, 'L1 함수 사본이 있다')
+    assert.match(src, /import \{ DOWNTREND_PANIC_REBOUND_KEY, positionBucket \} from '\.\/state\.mjs'/, '키를 state 에서 import 하지 않는다')
+    assert.doesNotMatch(src, /from '\.\.\/scripts\//, '엔진이 scripts/ 를 import 한다')
+    assert.equal(PRM.PANIC_KEY, PK)
+    eiInject(ftPropConst, PRM_REL, [['B_MIN = 0.3', [['export const B_MIN = 0.2', 'export const B_MIN = 0.3']]]])
+  })
+
+  // ── G-FT2 ★★ 신호 식 parity ──
+  function ftPropParity({ assert, M }) {
+    let seed = 20261214
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    const same = (days, label) => {
+      const e = M.judgePanic({ days })
+      const r = ftRef(days)
+      assert.equal(e.ok, r.ok, `${label}: ok 불일치 (엔진 ${e.ok} ${e.reason ?? ''} · 참조 ${r.ok} n=${r.computable})`)
+      if (!r.ok) return { e, r }
+      assert.deepEqual([e.computable, e.below, e.ratio, e.triggered], [r.computable, r.below, r.ratio, r.triggered], `${label}: 집계 불일치`)
+      assert.deepEqual(e.picks.map((p) => [p.rank, p.ticker, p.z, p.closeJ]), r.picks.map((p) => [p.rank, p.ticker, p.z, p.closeJ]), `${label}: picks(순서·z) 불일치`)
+      assert.equal(e.signalDate, days.at(-1).date)
+      return { e, r }
+    }
+    // ⓐ 고정 픽스처 — z 정확히 −2(엄격 부등 경계) · 분할 쌍둥이(z 불변 · 동률 = 시총 순) · σ 0 · 정지일 결측 · 1주 3,000 미만 · J 거래량 0
+    const specs = []
+    let t = 0
+    const tk = () => String(200000 + t++)
+    for (let i = 0; i < 150; i++) specs.push({ tk: tk(), name: `평범${i}`, market: i % 2 ? 'KOSDAQ' : 'KOSPI', mcap: 1e11 + i * 1e8, closes: ftFlat(5000 + i * 37, Math.round((5000 + i * 37) * 1.01)), split: -1, mode: 'cmp' })
+    for (let i = 0; i < 44; i++) {
+      const base = 7000 + i * 53
+      const cs = Array.from({ length: 20 }, (_, k) => (k === 19 ? Math.round(base * 0.85) : Math.round(base * (1 + 0.003 * ((k * 7 + i) % 5)))))
+      specs.push({ tk: tk(), name: `급락${i}`, market: i % 2 ? 'KOSPI' : 'KOSDAQ', mcap: 2e11 + i * 1e8, closes: cs, split: -1, mode: 'cmp' })
+    }
+    const EXACT = tk()
+    specs.push({ tk: EXACT, name: '경계', market: 'KOSPI', mcap: 3e11, closes: [...Array(16).fill(10000), ...Array(4).fill(5000)], split: -1, mode: 'cmp' })
+    const TWIN = tk()
+    const TWIN_S = tk()
+    specs.push({ tk: TWIN, name: '쌍둥이', market: 'KOSPI', mcap: 4e11, closes: [...Array(19).fill(20000), 12000], split: -1, mode: 'cmp' })
+    specs.push({ tk: TWIN_S, name: '쌍둥이분할', market: 'KOSDAQ', mcap: 5e11, closes: [...Array(19).fill(20000), 12000], split: 10, mode: 'cmp' })
+    const FLAT = tk()
+    specs.push({ tk: FLAT, name: '평평', market: 'KOSPI', mcap: 6e11, closes: Array(20).fill(9000), split: -1, mode: 'cmp' })
+    const HALT = tk()
+    specs.push({ tk: HALT, name: '정지', market: 'KOSDAQ', mcap: 7e11, closes: [...Array(19).fill(20000), 9000].map((v, k) => (k === 7 ? null : v)), split: -1, mode: 'cmp' })
+    specs.push({ tk: tk(), name: '동전주', market: 'KOSPI', mcap: 8e11, closes: [...Array(19).fill(2500), 1500], split: -1, mode: 'cmp' })
+    specs.push({ tk: tk(), name: '무거래', market: 'KOSDAQ', mcap: 9e11, closes: [...Array(19).fill(20000), 9000], split: -1, mode: 'cmp', vJ0: true })
+    const fx = same(ftDays(specs), '고정 픽스처')
+    assert.equal(fx.r.ok && fx.e.ok, true, '고정 픽스처가 판정 불가다')
+    assert.equal(fx.r.zOf.get(EXACT), -2, '전제: 경계 종목의 z 가 정확히 −2 가 아니다(픽스처가 경계를 잃었다)')
+    assert.ok(!fx.e.picks.some((p) => p.ticker === EXACT), 'z = −2 를 하단 이탈로 셌다')
+    assert.equal(fx.e.triggered, true, '전제: 고정 픽스처가 투매일이 아니다')
+    assert.deepEqual([fx.e.picks[0].ticker, fx.e.picks[1].ticker], [TWIN_S, TWIN], 'z 동률(분할 쌍둥이)이 시총 순이 아니다')
+    assert.equal(fx.e.picks[0].z, fx.e.picks[1].z, '분할(대비) 픽스처에서 z 가 달라졌다')
+    assert.equal(fx.e.picks[0].closeJ, 12000, 'closeJ 가 J 원 종가가 아니다')
+    assert.ok(!fx.r.zOf.has(FLAT) && !fx.r.zOf.has(HALT), '전제: σ 0·정지일 결측이 분모에 들어갔다')
+    assert.equal(fx.e.computable, 150 + 44 + 1 + 2, '분모가 계산 가능 종목 수가 아니다(σ 0·결측·동전주·무거래 제외)')
+    // ⓑ 난수 세계 ≥ 300
+    let cases = 1
+    let trig = 0
+    let notOk = 0
+    for (let w = 0; w < 320; w++) {
+      const nT = 205 + Math.floor(rnd() * 40)
+      const shock = 0.02 - 0.16 * rnd()
+      const heavy = rnd() < 0.08
+      const ws = []
+      for (let k = 0; k < nT; k++) {
+        let c = rnd() < 0.03 ? 1000 + Math.round(rnd() * 1500) : Math.round(3000 + rnd() * 90000)
+        const closes = []
+        for (let i = 0; i < 20; i++) {
+          c = Math.max(1, Math.round(c * (1 + (rnd() - 0.5) * 0.06 + (i === 19 ? shock * (0.3 + rnd() * 1.4) : 0))))
+          closes.push(c)
+        }
+        if (rnd() < 0.02) closes.fill(closes[0])
+        if (rnd() < (heavy ? 0.35 : 0.05)) closes[Math.floor(rnd() * 20)] = null
+        const split = rnd() < 0.04 ? 1 + Math.floor(rnd() * 19) : -1
+        const mode = rnd() < 0.1 ? 'fluc' : rnd() < 0.03 ? 'none' : 'cmp'
+        ws.push({ tk: String(300000 + k), name: `난수${k}`, market: rnd() < 0.5 ? 'KOSPI' : 'KOSDAQ', mcap: Math.round(1e9 + rnd() * 1e12), closes, split, mode, vJ0: rnd() < 0.02 })
+      }
+      const { e } = same(ftDays(ws), `난수 세계 ${w}`)
+      cases++
+      if (!e.ok) notOk++
+      else if (e.triggered) trig++
+    }
+    assert.ok(cases >= 300, `케이스 ${cases} < 300`)
+    assert.ok(trig >= 30 && cases - trig - notOk >= 30 && notOk >= 3, `참 사례 분포가 공허하다(트리거 ${trig} · 비트리거 ${cases - trig - notOk} · 판정 불가 ${notOk})`)
+  }
+  check('G-FT2 ★★ 신호 식 — 독립 참조 구현(창 20일 · 날짜 정렬 20봉 · 모표준편차 · 엄격 <)과 judgePanic 이 합성·난수 ≥ 300 케이스에서 computable·below·ratio·triggered·picks(순서·z) 전부 === · 분할(대비) z 불변 · 정지일 결측·σ 0 = 분모 제외 · z 동률 = U 순서 (역주입: z < -BB_K → z <= -BB_K)', () => {
+    eiInject(ftPropParity, PRM_REL, [['z <= -BB_K', [['scored.filter((x) => x.z < -BB_K)', 'scored.filter((x) => x.z <= -BB_K)']]]], FT_WORLD)
+  })
+
+  // ── G-FT3 judgePanic 경계 ──
+  function ftPropJudge({ assert, M }) {
+    // below = 19봉 ±1% 진동 뒤 −20%(z ≈ −4.3) · above = 진동의 고점에서 끝(z = +1)
+    const mk = (nBelow, nAbove, nExcluded = 0) => {
+      const specs = []
+      let k = 0
+      const add = (closes, name) => { specs.push({ tk: String(400000 + k), name, market: k % 2 ? 'KOSDAQ' : 'KOSPI', mcap: 1e12 - k * 1e8, closes, split: -1, mode: 'cmp' }); k++ }
+      for (let i = 0; i < nBelow; i++) add(ftFlat(6000 + i * 10, Math.round((6000 + i * 10) * 0.8)), `하단${i}`)
+      for (let i = 0; i < nAbove; i++) add(ftFlat(6000 + i * 10, Math.round((6000 + i * 10) * 1.01)), `보통${i}`)
+      for (let i = 0; i < nExcluded; i++) add(ftFlat(6000, 4800).map((v, j) => (j === 3 ? null : v)), `결측${i}`)
+      return ftDays(specs)
+    }
+    const at = mk(30, 120, 10)
+    const r = M.judgePanic({ days: at })
+    assert.equal(r.ok, true, r.reason)
+    assert.deepEqual([r.universeSize, r.computable, r.below], [160, 150, 30])
+    assert.equal(r.ratio, 0.2)
+    assert.equal(r.triggered, true, 'ratio === 0.20 이 투매일이 아니다(>= 이어야 한다)')
+    assert.equal(r.picks.length, 5)
+    assert.deepEqual(r.picks.map((p) => p.rank), [1, 2, 3, 4, 5])
+    assert.ok(r.picks.every((p, i) => i === 0 || r.picks[i - 1].z <= p.z), 'picks 가 z 오름차순이 아니다')
+    assert.equal(M.judgePanic({ days: mk(30, 119, 10) }).ok, false, '계산 가능 149 를 판정했다')
+    const calm = M.judgePanic({ days: mk(10, 190) })
+    assert.deepEqual([calm.ok, calm.triggered, calm.picks], [true, false, []], '비트리거 picks 가 [] 가 아니다')
+    assert.equal(M.judgePanic({ days: at.slice(1) }).ok, false, '창 19일을 받았다')
+    assert.equal(M.judgePanic({ days: at.map((d, i) => (i === 9 ? { ...d, KOSDAQ: [] } : d)) }).ok, false, '한 시장 빈 날을 받았다')
+    assert.equal(M.judgePanic({ days: [...at.slice(0, 19).reverse(), at[19]] }).ok, false, '날짜 역순을 받았다')
+    assert.equal(M.judgePanic({ days: at.map((d, i) => (i === 4 ? { ...d, date: '2026-06-05' } : d)) }).ok, false, '날짜 형식 위반을 받았다')
+  }
+  check('G-FT3 judgePanic 경계 — 창 19일·한 시장 빈 날·날짜 역순 = ok:false · 계산 가능 149 = ok:false · 150 = ok · ratio === 0.20 = triggered · picks ≤ 5 · rank 1.. · 비트리거 picks [] (역주입: ratio >= B_MIN → >)', () => {
+    eiInject(ftPropJudge, PRM_REL, [['ratio > B_MIN', [['const triggered = ratio >= B_MIN', 'const triggered = ratio > B_MIN']]]], FT_WORLD)
+  })
+
+  // ── G-FT4 형식·대조 ──
+  function ftPropCheck({ assert, M }) {
+    const today = '2026-12-14'
+    const zs = [-4.2, -4.0, -3.5, -3.0, -2.5]
+    const tks = ['005930', '000660', '035420', '051910', '068270']
+    const pick = (i, o = {}) => ({ rank: i + 1, ticker: tks[i], name: `n${tks[i]}`, market: i % 2 ? 'KOSDAQ' : 'KOSPI', z: zs[i], closeJ: 60_000, ...o })
+    const doc = { version: 1, rule: 'FT_PANIC_REBOUND', signalDate: '2026-12-11', effectiveDate: today, universeSize: 200, computable: 200, below: 50, ratio: 50 / 200, triggered: true, picks: [0, 1, 2, 3, 4].map((i) => pick(i)), generatedAt: 'x' }
+    const calm = { ...doc, below: 10, ratio: 10 / 200, triggered: false, picks: [] }
+    assert.equal(M.checkPanicSignal(doc, today).reason, null, '정상 문서 거부')
+    assert.equal(M.checkPanicSignal(calm, today).reason, null, '비트리거 문서 거부')
+    const few = { ...doc, computable: 150, below: 3, ratio: 3 / 150, triggered: false, picks: [] }
+    assert.equal(M.checkPanicSignal(few, today).reason, null)
+    const bad = [
+      ['version', { ...doc, version: 2 }],
+      ['rule', { ...doc, rule: 'X' }],
+      ['signalDate', { ...doc, signalDate: '20261211' }],
+      ['effectiveDate 다름', { ...doc, effectiveDate: '2026-12-15' }],
+      ['universeSize 201', { ...doc, universeSize: 201 }],
+      ['computable 149', { ...doc, computable: 149, ratio: 50 / 149 }],
+      ['below > computable', { ...doc, below: 201, ratio: 201 / 200 }],
+      ['ratio 불일치', { ...doc, ratio: 0.26 }],
+      ['triggered 불일치', { ...doc, triggered: false }],
+      ['비트리거인데 후보', { ...calm, picks: [pick(0)] }],
+      ['picks 4개', { ...doc, picks: doc.picks.slice(0, 4) }],
+      ['z ≥ −2', { ...doc, picks: doc.picks.map((p, i) => (i === 4 ? { ...p, z: -2 } : p)) }],
+      ['z 역순', { ...doc, picks: doc.picks.map((p, i) => (i === 1 ? { ...p, z: -4.3 } : p)) }],
+      ['rank', { ...doc, picks: doc.picks.map((p, i) => (i === 2 ? { ...p, rank: 9 } : p)) }],
+      ['티커 중복', { ...doc, picks: doc.picks.map((p, i) => (i === 3 ? { ...p, ticker: '005930' } : p)) }],
+      ['market', { ...doc, picks: doc.picks.map((p, i) => (i === 0 ? { ...p, market: 'KONEX' } : p)) }],
+      ['closeJ', { ...doc, picks: doc.picks.map((p, i) => (i === 0 ? { ...p, closeJ: '60000' } : p)) }],
+      ['배열 문서', []],
+    ]
+    for (const [label, d] of bad) assert.equal(M.checkPanicSignal(d, today).doc, null, `${label} 를 받았다`)
+    assert.equal(M.panicInputsFrom(calm, today).inputs.length, 0)
+    assert.match(M.panicInputsFrom(calm, today).reason, /^투매 아님 \(하단 이탈 5%\)$/)
+    assert.deepEqual(M.panicInputsFrom(doc, today).inputs[1].indicators, { panicRank: 2, z: -4.0, closeJ: 60_000 })
+    const ob = (b, p, m) => ({ budgetKRW: Math.floor((b * p) / 100), oneShare: Math.floor((b * p) / 100) >= m })
+    const plan = (o = {}) => M.planPanicCandidate({ ticker: '005930', name: 'n005930', market: 'KOSPI', open: 60_000, previousClose: 60_000, closeJ: 60_000, z: -4.2, rank: 1, signalDate: '2026-12-11', ratio: 0.25, baseEquityKRW: 100_000_000, positionSizePct: 10, regime: 'DOWNTREND', oneShareBudget: ob, ...o })
+    const r = plan()
+    assert.equal(r.ok, true, r.reason)
+    const c = r.candidate
+    // 60000 × 93/100 = 55800 · × 97/100 = 58200 · × 1.01 = 60600 (호가 100원)
+    assert.deepEqual([c.stopLoss.price, c.entry.minPrice, c.entry.maxPrice], [55_800, 58_200, 60_600])
+    assert.deepEqual([c.takeProfit, 'trailingStop' in c, 'riskReward' in c, c.capitalBucket, c.strategyKey, c.panic.ref], [[], false, false, 'satellite', 'downtrend-panic-rebound', 60_000])
+    assert.equal(plan({ previousClose: 30_000 }).ok, false, '괴리 > 30% 를 받았다')
+    assert.equal(plan({ open: 0 }).ok, false, '시가 없음을 받았다')
+    assert.equal(plan({ baseEquityKRW: 1e5 }).code, 'BUDGET_BELOW_ONE_SHARE')
+    assert.deepEqual(M.panicCandidateViolations(c, doc, today), [], '정상 후보에 위반')
+    const viol = (o, d = doc) => M.panicCandidateViolations({ ...c, ...o }, d, today).length > 0
+    assert.ok(viol({ ticker: '035720' }), '신호 밖 티커')
+    assert.ok(viol({ capitalBucket: null }), '몫 미상')
+    assert.ok(viol({ takeProfit: undefined }), 'takeProfit 누락')
+    assert.ok(viol({ takeProfit: [{}] }), 'takeProfit [{}]')
+    assert.ok(viol({ trailingStop: { trailPct: 1, activateAtPct: 1 } }), 'trailingStop')
+    assert.ok(viol({ riskReward: 2 }), 'riskReward')
+    assert.ok(viol({ panic: { ...c.panic, rank: 2 } }), 'rank')
+    assert.ok(viol({ panic: { ...c.panic, z: -4.1 } }), 'z')
+    assert.ok(viol({ panic: { ...c.panic, closeJ: 60_100 } }), 'closeJ')
+    assert.ok(viol({ panic: { ...c.panic, signalDate: '2026-12-10' } }), 'signalDate')
+    assert.ok(viol({ stopLoss: { ...c.stopLoss, price: c.stopLoss.price + 100 } }), '손절 1틱')
+    assert.ok(viol({ entry: { ...c.entry, minPrice: c.entry.minPrice - 100 } }), '하한 1틱')
+    assert.ok(viol({ entry: { ...c.entry, maxPrice: c.entry.maxPrice + 100, splits: [{ seq: 1, pctOfBudget: 100, price: c.entry.maxPrice + 100 }] } }), '상한 1틱')
+    assert.ok(viol({ panic: undefined }), 'panic 블록 없음')
+    assert.ok(viol({}, { ...doc, effectiveDate: '2026-12-15' }), 'effectiveDate')
+    assert.ok(viol({}, calm), 'triggered:false 파일의 후보')
+    assert.equal(M.panicRefViolation(c, { open: 60_000 }), null)
+    for (const q of [{ open: 60_100 }, { open: '60000' }, { open: null }, {}, null]) assert.notEqual(M.panicRefViolation(c, q), null, `기준가 위반 ${JSON.stringify(q)}`)
+    assert.notEqual(M.panicRefViolation({ ...c, panic: undefined }, { open: undefined }), null, '둘 다 누락을 통과로 접었다')
+    const pos = { capitalBucket: 'satellite', strategy_key: 'downtrend-panic-rebound' }
+    assert.deepEqual([M.isPanicPosition(pos), M.isPanicPosition({ ...pos, capitalBucket: null }), M.isPanicPosition({ ...pos, capitalBucket: 'core' }), M.isPanicPosition({ ...pos, strategy_key: 'downtrend-second-pullback' })], [true, true, false, false])
+  }
+  check('G-FT4 checkPanicSignal·panicCandidateViolations·panicRefViolation — 축마다 위반 1건 거부(ratio·triggered 불일치 · z ≥ −2 · z 역순 · picks 길이 · triggered:false 파일의 후보 · 선 재산출 · takeProfit 누락·[{}]) · 정상 통과 · D5 선 (역주입: panic.z 대조 삭제)', () => {
+    eiInject(ftPropCheck, PRM_REL, [['panic.z 대조 삭제', [['    if (P.z !== x.z) out.push(`panic.z ${P.z} ≠ 신호 ${x.z}`)\n', '']]]])
+  })
+
+  // ── G-FT5 ★ 흐름 ──
+  async function ftPropFlows({ assert, M }) {
+    const L1 = 'leader-52w-weekly'
+    const EI = 'downtrend-second-pullback'
+    const P = 'downtrend-panic-rebound'
+    const row = (key, cap) => ({ strategy_key: key, max_positions: cap, position_size_pct: 10, stop_loss_pct: -4, take_profit_1_pct: 7, take_profit_2_pct: 14, trailing_stop_pct: 3, max_daily_loss_pct: -5, allow_new_entry: true, allowed_regimes: ['SIDEWAYS'], active: true })
+    const custom = { key: 'my-custom', strategy: row('my-custom', 5) }
+    const l1 = { key: L1, strategy: row(L1, 3) }
+    const ei = { key: EI, strategy: row(EI, 2) }
+    const pn = { key: P, strategy: row(P, 2) }
+    const lead = ['500001', '500002', '500003'].map((t, i) => ({ ticker: t, indicators: { leaderRank: i + 1 } }))
+    const eis = ['700001', '700002', '700003'].map((t, i) => ({ ticker: t, indicators: { eiRank: i + 1 } }))
+    const pns = ['800001', '800002', '800003'].map((t, i) => ({ ticker: t, indicators: { panicRank: i + 1 } }))
+    const s1 = ['600001', '600002'].map((t) => ({ ticker: t, indicators: {} }))
+    const run = async (list, slots, o = {}) => {
+      const out = await M.fillSatelliteFlows({ leaderInputs: structuredClone(lead), eiInputs: o.noEi ? undefined : structuredClone(eis), ...(o.noPanic ? {} : { panicInputs: structuredClone(o.pns ?? pns) }), stage1Inputs: structuredClone(s1), activeStrategies: list, regimeName: 'SIDEWAYS', skipped: [], reasons: {}, heldByKey: new Map(), slots, tryPlan: async (c) => ({ ticker: c.ticker, strategyKey: c.strategyKey }) })
+      return out.map((c) => `${c.ticker}:${c.strategyKey}`)
+    }
+    // 투매 부재(입력 미전달) — G-EI5 의 기대값 그대로(비트 동일)
+    assert.deepEqual(await run([custom, l1], 10, { noEi: true, noPanic: true }), ['600001:my-custom', '600002:my-custom', `500001:${L1}`, `500002:${L1}`, `500003:${L1}`])
+    assert.deepEqual(await run([custom, ei], 10, { noPanic: true }), ['600001:my-custom', '600002:my-custom', `700001:${EI}`, `700002:${EI}`])
+    assert.deepEqual(await run([ei, l1, custom], 10, { noPanic: true }), [`700001:${EI}`, `700002:${EI}`, `500001:${L1}`, `500002:${L1}`, `500003:${L1}`, '600001:my-custom', '600002:my-custom'])
+    // 매핑 [EI, 투매] = EI 먼저 슬롯 소비 · [투매, EI] = 역순
+    assert.deepEqual(await run([ei, pn], 3), [`700001:${EI}`, `700002:${EI}`, `800001:${P}`])
+    assert.deepEqual(await run([pn, ei], 3), [`800001:${P}`, `800002:${P}`, `700001:${EI}`])
+    // 슬롯 2 에 EI 2건이면 투매 0
+    assert.deepEqual(await run([ei, pn], 2), [`700001:${EI}`, `700002:${EI}`])
+    // 규칙 없는 사용자 정의 전략(fail-open)이 앞에 있어도 투매 입력은 투매에만(정원 2)
+    assert.deepEqual(await run([custom, pn], 10), ['600001:my-custom', '600002:my-custom', `800001:${P}`, `800002:${P}`])
+    // 앞 흐름이 담은 티커는 뒤 흐름에서 빠진다
+    const dup = [{ ticker: '700001', indicators: { panicRank: 1 } }, { ticker: '800002', indicators: { panicRank: 2 } }]
+    assert.deepEqual(await run([ei, pn], 10, { pns: dup }), [`700001:${EI}`, `700002:${EI}`, `800002:${P}`])
+    // 투매가 활성 목록에 없으면 투매 입력 배정 0
+    assert.deepEqual(await run([custom], 10), ['600001:my-custom', '600002:my-custom'])
+  }
+  check('G-FT5 ★ fillSatelliteFlows — 투매 부재 시 기존 결과 비트 동일 · [EI, 투매] = EI 먼저 · [투매, EI] = 역순 · 슬롯 2 에 EI 2건이면 투매 0 · fail-open 전략이 투매 입력을 못 가져감 · 앞 흐름 티커 제외 (역주입: 투매 입력을 1단계 목록에 concat)', () => {
+    eiInject(ftPropFlows, 'scripts/build-plan.mjs', [['투매 입력을 1단계 목록에 concat', [['[list.filter((x) => !isSeparate(x.key)), stage1Inputs ?? [], list.findIndex((x) => !isSeparate(x.key))],', '[list.filter((x) => !isSeparate(x.key)), [...(stage1Inputs ?? []), ...(panicInputs ?? [])], list.findIndex((x) => !isSeparate(x.key))],']]]])
+  })
+
+  // ── G-FT6 build-plan e2e ──
+  const FT_TK = ['005930', '000660', '035420', '051910', '068270']
+  const FT_TK_OTHER = ['207940', '005380', '012330', '105560', '055550']
+  // triggered 신호는 언제나 picks 5건이다(below ≥ 30 = 0.2 × 150) — 2건짜리 파일은 checkPanicSignal 이 거부한다.
+  const ftPicks = (tks = FT_TK) => tks.map((t, i) => ftPick(i, t))
+  const ftPick = (i, t, o = {}) => ({ rank: i + 1, ticker: t, name: `n${t}`, market: 'KOSPI', z: -4.2 + i * 0.1, closeJ: 60_000, ...o })
+  const ftDoc = (picks, o = {}) => ({ version: 1, rule: 'FT_PANIC_REBOUND', signalDate: '2026-12-11', effectiveDate: eiToday, universeSize: 200, computable: 200, below: 50, ratio: 50 / 200, triggered: true, picks, generatedAt: '2026-12-14T00:03:00.000Z', ...o })
+  const ftCalmDoc = () => ftDoc([], { below: 10, ratio: 10 / 200, triggered: false })
+  const ftBuild = async (signal, { positions = [], buildFile = join(REPO_ROOT_PATH, 'scripts', 'build-plan.mjs') } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-ft6-'))
+    const tickers = ['005930', '000660']
+    const stub = await agStubKis((t) => (tickers.includes(t) ? { ...agDeadQuote(60_000), stck_oprc: '60000' } : null))
+    try {
+      const stateDir = join(root, 'state')
+      mkdirSync(stateDir, { recursive: true })
+      writeFileSync(join(stateDir, 'regime.json'), JSON.stringify({ asOfDate: eiToday, regime: 'DOWNTREND', params: { allowNewEntry: false, maxPositions: 0 } }))
+      writeFileSync(join(stateDir, 'strategies.json'), JSON.stringify({ updatedAt: new Date().toISOString(), strategies: { ...SEED_STRATEGIES, [PK]: { ...SEED_STRATEGIES[PK], active: true } } }))
+      writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ updatedAt: new Date().toISOString(), settings: { ...SEED_SETTINGS, downtrend_strategy_keys: [PK] } }))
+      writeFileSync(join(stateDir, 'positions.dryrun.json'), JSON.stringify({ updatedAt: new Date().toISOString(), positions }))
+      mkdirSync(join(root, 'cache', 'fundamentals-raw'), { recursive: true })
+      for (const t of tickers) writeFileSync(join(root, 'cache', 'fundamentals-raw', `${t}.json`), JSON.stringify({ schema: 3, fetchedAt: Date.now(), ticker: t, ...okFin() }))
+      if (signal !== undefined) {
+        mkdirSync(join(root, 'cache', 'panic-signal'), { recursive: true })
+        writeFileSync(join(root, 'cache', 'panic-signal', `signal-${eiToday}.json`), typeof signal === 'string' ? signal : JSON.stringify(signal))
+      }
+      const candPath = join(root, 'cands.json')
+      writeFileSync(candPath, JSON.stringify({ asOfDate: eiToday, regime: 'DOWNTREND', candidates: [] }))
+      const r = await agRun([buildFile, '--candidates', candPath, '--dry-run'], agStubEnv(root, stub.url))
+      const p = join(stateDir, `plan-draft-${eiToday}.json`)
+      return { code: r.code, out: r.out, draft: existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const ftHeld = (o = {}) => ({ ticker: '035420', name: 'n', market: 'KOSPI', qty: 0, avgPrice: 0, holdingDays: 0, capitalBucket: 'satellite', strategy_key: PK, stopLoss: { price: 50_000, pct: -7 }, takeProfit: [], pendingOrder: { side: 'buy', qty: 3, orderId: 'P1' }, ...o })
+  const ftAssertHeld = async (buildFile) => {
+    const r = await ftBuild(ftDoc(ftPicks()), { positions: [ftHeld()], buildFile })
+    assert.equal(r.code, 0, `보유 중 build-plan exit ${r.code}: ${r.out.slice(-800)}`)
+    assert.equal(r.draft?.candidates?.filter((c) => c.strategyKey === PK).length ?? 0, 0, '투매 키 보유(매수 대기) 중인데 새 신호로 후보를 담았다(D3)')
+    assert.ok(r.out.includes('투매일 반등 입력 0 — 이 전략 보유 중(새 신호 무시)'), 'D3 stderr 1줄이 없다')
+  }
+  await check('G-FT6 build-plan 하락장 e2e — triggered 신호 2건 → 투매·satellite·takeProfit [] · 손절 floor(open×93/100) · 하한 floor(open×97/100) · 상한 ceil(open×1.01) · triggered:false/파일 없음/손상 = 투매 0·exit 0 · 투매 키 보유 1건(매수 대기) = 투매 0 + stderr (역주입: D3 술어 제거)', async () => {
+    const ok = await ftBuild(ftDoc(ftPicks()))
+    assert.equal(ok.code, 0, `build-plan exit ${ok.code}: ${ok.out.slice(-2000)}`)
+    const cs = ok.draft.candidates
+    assert.deepEqual(cs.map((c) => [c.ticker, c.strategyKey, c.capitalBucket]), [['005930', PK, 'satellite'], ['000660', PK, 'satellite']], `후보: ${ok.out.slice(-1500)}`)
+    for (const c of cs) {
+      assert.deepEqual(c.takeProfit, [])
+      assert.equal(c.stopLoss.price, floorToTick((60_000 * 93) / 100, 'KOSPI'))
+      assert.equal(c.entry.minPrice, floorToTick((60_000 * 97) / 100, 'KOSPI'))
+      assert.equal(c.entry.maxPrice, ceilToTick(60_000 * 1.01, 'KOSPI'))
+      assert.deepEqual([c.panic.ref, c.panic.signalDate, 'trailingStop' in c, 'riskReward' in c], [60_000, '2026-12-11', false, false])
+    }
+    for (const [label, sig] of [['triggered:false', ftCalmDoc()], ['신호 파일 없음', undefined], ['신호 파일 손상(JSON 아님)', '{not json'], ['형식 위반', ftDoc(ftPicks(), { version: 2 })]]) {
+      const r = await ftBuild(sig)
+      assert.equal(r.code, 0, `${label}: exit ${r.code}: ${r.out.slice(-800)}`)
+      assert.equal(r.draft?.candidates?.length ?? 0, 0, `${label}: 투매 후보가 생겼다`)
+    }
+    const rel = 'scripts/build-plan.mjs'
+    await ftAssertHeld(join(REPO_ROOT_PATH, rel))
+    const m = eiMutant(rel, [['    if (holdings.some((p) => p?.strategy_key === PANIC_KEY)) {', '    if (false) {']])
+    try {
+      await assert.rejects(() => ftAssertHeld(m.file), '역주입 "D3 술어 제거" 를 잡지 못했다')
+    } finally {
+      rmSync(m.dir, { recursive: true, force: true })
+    }
+  })
+
+  // ── G-FT7 ★ apply-plan ──
+  const ftCand = (ticker = '005930', o = {}) => ({
+    ...PRM.planPanicCandidate({ ticker, name: `n${ticker}`, market: 'KOSPI', open: 60_000, previousClose: 60_000, closeJ: 60_000, z: ftPick(FT_TK.indexOf(ticker), ticker).z, rank: FT_TK.indexOf(ticker) + 1, signalDate: '2026-12-11', ratio: 0.25, baseEquityKRW: 100_000_000, positionSizePct: 10, regime: 'DOWNTREND', oneShareBudget: EIBP.oneShareBudget }).candidate,
+    ...o,
+  })
+  const ftApply = (plan, { signal = ftDoc(ftPicks()), applyFile = join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs') } = {}) => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-ft-apply-')), { ...SEED_STRATEGIES, [PK]: { ...SEED_STRATEGIES[PK], active: true }, 'downtrend-rs-breakout': { ...SEED_STRATEGIES['downtrend-rs-breakout'], active: true } })
+    try {
+      if (signal) {
+        mkdirSync(join(root, 'cache', 'panic-signal'), { recursive: true })
+        writeFileSync(join(root, 'cache', 'panic-signal', `signal-${eiToday}.json`), JSON.stringify(signal))
+      }
+      writeFileSync(join(root, 'draft.json'), JSON.stringify(plan))
+      const r = spawnSync(process.execPath, [applyFile, join(root, 'draft.json'), '--no-price-check', '--no-cash-check'], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, saved: existsSync(join(root, 'state', `plan-${eiToday}.json`)) }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const ftAssertApply = (applyFile) => {
+    const ok = ftApply(eiPlan([ftCand()]), { applyFile })
+    assert.equal(ok.code, 0, `정상 투매 후보가 거부됐다: ${ok.out.slice(-1500)}`)
+    assert.ok(ok.saved)
+    const other = ftCand('000660', { strategyKey: 'downtrend-rs-breakout' })
+    delete other.panic
+    for (const [label, plan, opt] of [
+      ['신호 파일 밖 티커', eiPlan([ftCand()]), { signal: ftDoc(ftPicks(FT_TK_OTHER)) }],
+      ['panic.z 변조', eiPlan([ftCand('005930', { panic: { ...ftCand().panic, z: -4.3 } })]), {}],
+      ['triggered:false 파일', eiPlan([ftCand()]), { signal: ftCalmDoc() }],
+      ['신호 파일 없음', eiPlan([ftCand()]), { signal: null }],
+      ['다른 단기 키의 빈 익절', eiPlan([other]), {}],
+      ['하락장 후보 3건(4축)', eiPlan([ftCand('005930'), ftCand('000660'), ftCand('035420')]), {}],
+    ]) {
+      const r = ftApply(plan, { applyFile, ...opt })
+      assert.equal(r.code, 1, `${label}: exit ${r.code} — 계획 전체 거부가 아니다: ${r.out.slice(-800)}`)
+      assert.equal(r.saved, false, `${label}: 거부한 계획을 저장했다`)
+    }
+    // 4축 측정의 대조군 — 같은 신호 파일에서 2건은 통과한다(3건 거부가 신호 파일 탓이 아님)
+    const two = ftApply(eiPlan([ftCand('005930'), ftCand('000660')]), { applyFile })
+    assert.equal(two.code, 0, `하락장 후보 2건 대조군이 거부됐다: ${two.out.slice(-800)}`)
+  }
+  check('G-FT7 ★ apply-plan(임시 STOCK_ROOT) — 대조 통과분 빈 익절 통과 · 파일 밖 티커·panic.z 변조·triggered:false 파일·파일 없음 = exit 1 · 다른 단기 키 빈 익절 = exit 1 · PANIC_REF_MISMATCH 코드·라벨·배선 · DOWNTREND 후보 3건 = exit 1(4축) (역주입: 대조 블록 제거 · 면제 술어에서 투매 항 제거)', () => {
+    const rel = 'scripts/apply-plan.mjs'
+    ftAssertApply(join(REPO_ROOT_PATH, rel))
+    const ap = eiLf(rel)
+    assert.ok(ap.includes("  EI_REF_MISMATCH: '재눌림 기준가가 당일 시가와 다름',\n  PANIC_REF_MISMATCH: '투매 기준가가 당일 시가와 다름',\n"), 'PANIC_REF_MISMATCH 가 EI_REF_MISMATCH 바로 뒤가 아니다')
+    const kb = ap.slice(ap.indexOf('// ---------- 가격 sanity'), ap.indexOf('// ---------- 결과'))
+    const iEi = kb.indexOf('      if (c.strategyKey === EI_KEY) {\n')
+    const iPn = kb.indexOf('      if (c.strategyKey === PANIC_KEY) {\n        const v = panicRefViolation(c, q)\n        if (v) push(`candidates[${i}].panic.ref`, v, \'PANIC_REF_MISMATCH\')\n      }\n')
+    const iSane = kb.indexOf('      if (!priceIsSane(q.price, q.previousClose)) {')
+    assert.ok(iEi > 0 && iPn > iEi && iSane > iPn, `기준가 대조 배선 순서: EI ${iEi} · 투매 ${iPn} · 이상치 ${iSane}`)
+    assert.equal((ap.match(/panicRefViolation\(/g) ?? []).length, 1, 'panicRefViolation 호출이 1곳이 아니다')
+    for (const [label, edits] of [
+      ['대조 블록 제거', [['if (panicCands.length > 0) {', 'if (false) {']]],
+      ['면제 술어에서 투매 항 제거', [[' || c.strategyKey === PANIC_KEY)', ')']]],
+    ]) {
+      const m = eiMutant(rel, edits)
+      try {
+        assert.throws(() => ftAssertApply(m.file), `역주입 "${label}" 을 잡지 못했다`)
+      } finally {
+        rmSync(m.dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  // ── G-FT8 ★★ 재배치 투매 분기 ──
+  const ftPos = (ticker, o = {}) => ({ ticker, name: `n${ticker}`, market: 'KOSPI', qty: 10, avgPrice: 10_000, lastPrice: 10_300, holdingDays: 1, capitalBucket: 'satellite', strategy_key: PK, stopLoss: { price: 9_300, pct: -7 }, takeProfit: [], ...o })
+  const ftRollRun = (rollFile) => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-ft-roll-')))
+    try {
+      writeFileSync(join(root, 'state', 'regime.json'), JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'DOWNTREND', params: { stopLossPct: -4, takeProfit1Pct: 6 } }))
+      const positions = [
+        ftPos('800001', { lastPrice: 11_000, holdingDays: 1 }),
+        ftPos('800002', { holdingDays: 0 }),
+        ftPos('800003', { holdingDays: 2 }),
+        ftPos('800004', { holdingDays: 3 }),
+        ftPos('800005', { holdingDays: 4 }),
+        ftPos('800006', { holdingDays: 4, pendingOrder: { side: 'buy', qty: 10, orderId: 'P1' } }),
+        ftPos('800007', { holdingDays: 4, eodExit: { reason: 'STALE_POSITION', scheduledAt: 'NEXT_OPEN' } }),
+        ftPos('800008', { holdingDays: 4, eodExit: { reason: 'UNARMED_STOPLOSS', scheduledAt: 'NEXT_OPEN' } }),
+        ftPos('800009', { lastPrice: 9_000, holdingDays: 2 }),
+        ftPos('800010', { lastPrice: 11_000, holdingDays: 4 }),
+        ftPos('300001', { lastPrice: 10_700, strategy_key: 'rsi2-pullback', stopLoss: { price: 8_000, pct: -20 }, holdingDays: 3 }),
+      ]
+      writeFileSync(join(root, 'state', 'positions.json'), JSON.stringify({ updatedAt: '2026-01-01T00:00:00.000Z', positions }))
+      const r = spawnSync(process.execPath, [rollFile], { env: { ...process.env, STOCK_ROOT: root, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '' }, encoding: 'utf8', timeout: 30_000 })
+      const saved = existsSync(join(root, 'state', 'positions.json')) ? JSON.parse(readFileSync(join(root, 'state', 'positions.json'), 'utf8')).positions : []
+      return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, by: (t) => saved.find((p) => p.ticker === t) }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const ftAssertRoll = (r) => {
+    assert.equal(r.status, 0, `exit ${r.status}: ${r.out.slice(-1500)}`)
+    const MX = { reason: 'MAX_HOLDING_DAYS', scheduledAt: 'NEXT_OPEN' }
+    const STOP = { price: 9_300, pct: -7 }
+    assert.deepEqual(r.by('800001').stopLoss, STOP, '수익 +10% 에서 손절선이 움직였다(본전 상향 금지 · 고정 손절)')
+    assert.equal(r.by('800001').eodExit, undefined)
+    assert.deepEqual(r.by('800001').takeProfit, [], '익절이 생겼다')
+    assert.equal(r.by('800001').trailingStop, undefined, '트레일링이 생겼다')
+    for (const t of ['800002', '800003', '800004']) assert.equal(r.by(t).eodExit, undefined, `${t} 보유 ${r.by(t).holdingDays - 1}일에 예약했다(5일째 장후만)`)
+    assert.deepEqual(r.by('800005').eodExit, MX, 'holdingDays 4(5일째 장후) = MAX_HOLDING_DAYS NEXT_OPEN 이 아니다')
+    assert.deepEqual(r.by('800010').eodExit, MX, '수익 중 5일째도 시간 상한이다')
+    assert.deepEqual(r.by('800010').stopLoss, STOP, '5일째 수익 포지션의 손절선이 움직였다')
+    assert.equal(r.by('800006').eodExit, undefined, '매수 대기 중 예약했다')
+    assert.ok(r.out.includes('    - 투매일 반등 — 매수 대기 중 보류\n'), '매수 대기 보류 기록이 없다(rolloverChanges 는 저장하지 않고 요약에만 찍힌다)')
+    assert.deepEqual(r.by('800007').eodExit, { reason: 'STALE_POSITION', scheduledAt: 'NEXT_OPEN' }, '발동하는 기존 예약을 덮었다')
+    assert.deepEqual(r.by('800008').eodExit, MX, '잠든 예약(UNARMED_STOPLOSS · 손절선 있음)을 덮지 않았다')
+    assert.deepEqual(r.by('800009').eodExit, { reason: 'STOP_BELOW_CLOSE', scheduledAt: 'NEXT_OPEN' }, '종가 ≤ 손절이 투매 분기보다 먼저가 아니다(손절 우선)')
+    for (const t of ['800002', '800003', '800004', '800005', '800006', '800007', '800008']) assert.deepEqual(r.by(t).stopLoss, STOP, `${t} 손절선이 움직였다`)
+    assert.equal(r.by('300001').stopLoss.price, 10_000, '다른 단기 전략의 본전 상향이 바뀌었다(대조군)')
+    for (const [t, want] of [['800001', 2], ['800002', 1], ['800005', 5], ['800006', 5], ['300001', 4]]) assert.equal(r.by(t).holdingDays, want, `${t} holdingDays +1 누락`)
+  }
+  check('G-FT8 ★★ 재배치 투매 분기 — 위치(STOP_BELOW_CLOSE < EI 분기 < 투매 분기 < const maxHold =) · 수익 +10% 손절선 불변 · holdingDays 0~3 예약 0 · 4 = MAX_HOLDING_DAYS NEXT_OPEN · 매수 대기 보류 · 발동 예약 유지 · 잠든 예약 덮음 · 종가 ≤ 손절 = STOP_BELOW_CLOSE 우선 (역주입: 투매 분기 삭제)', () => {
+    const rel = 'scripts/rollover-lines.mjs'
+    ftAssertRoll(ftRollRun(join(REPO_ROOT_PATH, rel)))
+    const roll = eiLf(rel)
+    const iStop = roll.indexOf('  // 종가가 손절선 이하면 익일 시초가 청산 예약 (불변식 2)\n')
+    const iEi = roll.indexOf('  if (isEiPosition(pos)) {\n')
+    const iPn = roll.indexOf('  if (isPanicPosition(pos)) {\n')
+    const iMax = roll.indexOf('  const maxHold = ')
+    assert.ok(iStop > 0 && iEi > iStop && iPn > iEi && iMax > iPn, `소스 순서: 손절 ${iStop} · EI ${iEi} · 투매 ${iPn} · 보유일 ${iMax}`)
+    assert.equal((roll.match(/isPanicPosition\(/g) ?? []).length, 1, '투매 술어 호출이 1곳이 아니다')
+    const blkStart = roll.indexOf('  // ★ 후보 FT-E 하락장 투매일 반등')
+    const blkEnd = roll.indexOf('  // 보유 5일 초과 & 수익 <+2% → 청산 예약\n', blkStart)
+    assert.ok(blkStart > 0 && blkEnd > blkStart, '투매 분기 구간을 찾지 못했다')
+    const blk = roll.slice(blkStart, blkEnd)
+    assert.ok(!/AFTERNOON_EXIT|eiExitCheck|stopLoss:/.test(blk), '투매 분기가 15시 경로·손절선을 만진다')
+    const m = eiMutant(rel, [[blk, '']])
+    try {
+      assert.throws(() => ftAssertRoll(ftRollRun(m.file)), '역주입 "투매 분기 삭제" 를 잡지 못했다')
+    } finally {
+      rmSync(m.dir, { recursive: true, force: true })
+    }
+  })
+
+  // ── G-FT9 ★ 데몬 무변경 ──
+  const ftAssertDaemon = (daemonSrc, riskSrc) => {
+    for (const [name, s] of [['engine/daemon.mjs', daemonSrc], ['engine/risk.mjs', riskSrc]]) {
+      assert.ok(!/panicRebound|PANIC_KEY|isPanicPosition|downtrend-panic-rebound|DOWNTREND_PANIC_REBOUND_KEY/.test(s), `${name} 에 투매 분기가 있다(§12.5 데몬 변경 0)`)
+    }
+  }
+  check('G-FT9 ★ 데몬 무변경 — daemon.mjs·risk.mjs 에 투매 참조 0건 · 투매 포지션 evaluateHolding: 손절가 이하 = STOP_LOSS 전량 · 그 위 = 시그널 0(익절·트레일링 0) (역주입: 데몬에 isPanicPosition import 추가)', async () => {
+    const d = eiLf('engine/daemon.mjs')
+    const rk = eiLf('engine/risk.mjs')
+    ftAssertDaemon(d, rk)
+    const mut = d.replace("import { EI_KEY, isEiPosition } from './secondPullback.mjs'\n", "import { EI_KEY, isEiPosition } from './secondPullback.mjs'\nimport { isPanicPosition } from './panicRebound.mjs'\n")
+    assert.notEqual(mut, d, '역주입 지점을 찾지 못했다')
+    assert.throws(() => ftAssertDaemon(mut, rk), '역주입 "데몬에 isPanicPosition import 추가" 를 잡지 못했다')
+    const { evaluateHolding } = await import('../engine/risk.mjs')
+    const p = { ticker: '005930', qty: 7, avgPrice: 60_000, capitalBucket: 'satellite', strategy_key: PK, stopLoss: { price: 55_800, pct: -7 }, takeProfit: [] }
+    const hit = evaluateHolding(p, 55_800)
+    assert.deepEqual([hit.signal?.reason, hit.signal?.qty, hit.signal?.side], ['STOP_LOSS', 7, 'sell'], `손절가 = STOP_LOSS 전량이 아니다: ${JSON.stringify(hit.signal)}`)
+    assert.equal(evaluateHolding(p, 55_700).signal?.reason, 'STOP_LOSS')
+    for (const px of [55_900, 60_000, 72_000, 90_000]) assert.equal(evaluateHolding(p, px).signal, null, `${px} 에서 시그널이 났다(익절·트레일링 0 이어야 한다)`)
+  })
+
+  // ── G-FT10 미러 ──
+  function ftPropMirror({ assert, M }) {
+    const P = 'downtrend-panic-rebound'
+    const EI = 'downtrend-second-pullback'
+    const DT = 'downtrend-rs-breakout'
+    const row = (k) => ({ strategy_key: k, display_name: k, max_positions: 2, position_size_pct: 10, stop_loss_pct: -4, take_profit_1_pct: 7, take_profit_2_pct: 14, trailing_stop_pct: 3, max_daily_loss_pct: -2, allow_new_entry: true, allowed_regimes: ['DOWNTREND'], active: false })
+    const S = { [DT]: row(DT), [EI]: row(EI), [P]: row(P), other: { ...row('other'), allowed_regimes: ['UPTREND'] } }
+    const keys = (v) => M.strategyRows(S, v).map((r) => r.strategy_key).sort()
+    assert.deepEqual(keys(30), ['other'])
+    assert.deepEqual(keys(31), [DT, 'other'], 'rs 는 v31 규칙 그대로')
+    assert.deepEqual(keys(38), [DT, EI, 'other'], 'v38 에 투매 행을 실었다 — 0039 전 원격은 23514 로 드레인이 멈춘다(또는 EI v38 규칙이 바뀌었다)')
+    assert.deepEqual(keys(39), [DT, P, EI, 'other'].sort(), 'v39 에 투매 행이 없다')
+    assert.deepEqual(M.strategyRows(S).map((r) => r.strategy_key), ['other'], '버전 부재에 하락장 행을 실었다')
+    assert.equal(M.strategyRows({ ...S, [P]: { ...row(P), allowed_regimes: ['DOWNTREND', 'UPTREND'] } }, 39).some((r) => r.strategy_key === P), false, '정확히 [DOWNTREND] 가 아닌 투매 행을 실었다')
+    const pr = (k, v) => M.positionRow({ ticker: '005930', qty: 1, avgPrice: 1, strategy_key: k }, false, '2026-12-14T00:00:00.000Z', v)
+    assert.equal(pr(P, 38).strategy_key, null, 'v38 원격에 투매 strategy_key 를 실었다(FK 23503)')
+    assert.equal(pr(P, 39).strategy_key, P)
+    assert.equal(pr(EI, 38).strategy_key, EI, 'EI v38 규칙이 바뀌었다')
+    assert.equal(M.DOWNTREND_PANIC_REBOUND_SCHEMA_VERSION, 39)
+  }
+  check('G-FT10 미러 — strategyRows v38 투매 행 생략 · v39 포함 · rs(v31)·EI(v38) 규칙 그대로 · positionRow v38 투매 strategy_key null · v39 키 · 스텁 CHECK v39 흉내 (역주입: 버전 39 → 38)', () => {
+    const src = eiLf('engine/mirror/map.mjs')
+    assert.equal((src.match(/downtrendKeyPushable\(/g) ?? []).length, 3, '술어 선언 1 + 사용 2(strategyRows·positionRow)가 아니다')
+    assert.ok(eiLf('scripts/test-supabase-mirror.mjs').includes("stubDbVersion >= 39 && r.strategy_key === 'downtrend-panic-rebound'"), 'test-supabase-mirror 스텁 CHECK 가 v39 키를 흉내내지 않는다')
+    eiInject(ftPropMirror, 'engine/mirror/map.mjs', [['버전 39 → 38', [['export const DOWNTREND_PANIC_REBOUND_SCHEMA_VERSION = 39', 'export const DOWNTREND_PANIC_REBOUND_SCHEMA_VERSION = 38']]]])
+  })
+
+  // ── G-FT11 0039 ──
+  const ftAssert0039 = (body, names) => {
+    assert.ok(names.at(-1) >= '0039_downtrend_panic_rebound_check.sql', `최대 번호가 0039 미만이다: ${names.at(-1)}`)
+    assert.ok(names.includes('0038_downtrend_second_pullback_check.sql') && names.includes('0039_downtrend_panic_rebound_check.sql'), '0038 을 건너뛰었거나 0039 가 없다')
+    assert.equal(names.filter((n) => n.startsWith('0039_')).length, 1, '0039 번호가 둘이다')
+    const sql = body.replace(/--.*$/gm, '')
+    assert.match(sql, /alter table public\.strategies drop constraint if exists no_downtrend_strategy;/)
+    assert.match(sql, /'DOWNTREND' <> all\(allowed_regimes\)\s*\n\s*or \(strategy_key in \('downtrend-rs-breakout', 'downtrend-second-pullback', 'downtrend-panic-rebound'\) and allowed_regimes = array\['DOWNTREND'\]::text\[\]\)/, 'CHECK 가 키 3개 리터럴 · 정확히 [DOWNTREND] 가 아니다')
+    assert.equal((sql.match(/'downtrend-[a-z-]+'/g) ?? []).length, 3, '키 리터럴이 3개가 아니다')
+    assert.match(sql, /insert into public\.schema_version \(version\) values \(39\) on conflict do nothing;/)
+    assert.ok(!/\bdefault\b|create trigger|references|foreign key|\bgrant\b/i.test(sql), 'default·trigger·FK·GRANT 가 있다')
+  }
+  check('G-FT11 0039 형태 — 키 3개 리터럴 · 정확히 [DOWNTREND] · 버전 39 · default·trigger·FK·GRANT 0 · 최대 번호 ≥ 0039 · 0038 건너뜀 0 (0031·0038 형태는 G-CN11·G-EI12) (역주입: 0039 에 네 번째 키)', () => {
+    const migDir = join(REPO_ROOT_PATH, 'supabase', 'migrations')
+    const names = readdirSync(migDir).filter((n) => /^\d{4}_.*\.sql$/.test(n)).sort()
+    const body = readFileSync(join(migDir, '0039_downtrend_panic_rebound_check.sql'), 'utf8').replace(/\r\n/g, '\n')
+    ftAssert0039(body, names)
+    assert.throws(() => ftAssert0039(body.replace("'downtrend-panic-rebound')", "'downtrend-panic-rebound', 'my-custom')"), names), '역주입 "네 번째 키" 를 잡지 못했다')
+  })
+
+  // ── G-FT12 시딩·규칙 ──
+  function ftPropSeed({ assert, M }) {
+    const r = M.STRATEGIES['downtrend-panic-rebound']
+    assert.deepEqual(r, { strategy_key: 'downtrend-panic-rebound', display_name: '하락장 투매일 반등', max_positions: 2, position_size_pct: 10, stop_loss_pct: -99, take_profit_1_pct: 0.01, take_profit_2_pct: 0.02, trailing_stop_pct: 0.01, max_daily_loss_pct: -2, allow_new_entry: true, allowed_regimes: ['DOWNTREND'], active: false })
+    assert.deepEqual(M.SETTINGS.downtrend_strategy_keys, [], '출하 하락장 매핑이 [] 가 아니다')
+    assert.equal('downtrend-panic-rebound' in (M.DISPLAY_NAME_RENAMES ?? {}), false, 'DISPLAY_NAME_RENAMES 대상이 됐다')
+  }
+  check('G-FT12 시딩·규칙 — 행 값·active:false·매핑 [] 유지 · 기존 설치 부팅 후 downtrend_strategy_keys 불변 · 규칙 [requiredIndicators, entryMode, maxHoldingDays, entryCutoffHhmm, lossReentryBlock] · LW_TRIGGER_KEYS 비포함 (역주입: active: true)', () => {
+    eiInject(ftPropSeed, 'scripts/seed-strategies.mjs', [['active: true', [["    allowed_regimes: ['DOWNTREND'],\n    active: false,\n  },\n}\n", "    allowed_regimes: ['DOWNTREND'],\n    active: true,\n  },\n}\n"]]]])
+    const rule = strategyRules[PK]
+    assert.deepEqual([[...rule.requiredIndicators], rule.entryMode, rule.maxHoldingDays, rule.entryCutoffHhmm, rule.lossReentryBlock], [['panicRank'], 'LIMIT_ON_DIP', 5, null, false])
+    assert.deepEqual([1, 5, 6, 0, 2.5, null, '1'].map((k) => rule.matchesCandidate({ indicators: { panicRank: k } })), [true, true, false, false, false, false, false], '규칙이 panicRank 1~5 정수가 아니다')
+    assert.ok(!LW_TRIGGER_KEYS.includes(PK), '장중 트리거 대상이 됐다')
+    const seedUrl = eiUrl('scripts/seed-strategies.mjs')
+    const boot = (root) => spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(seedUrl)}); m.ensureLocalSeed(() => {})`], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+    const { [PK]: _drop, ...oldStrats } = SEED_STRATEGIES
+    for (const keys of [[EIK], ['downtrend-rs-breakout'], []]) {
+      const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-ft12-')), oldStrats)
+      try {
+        writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ updatedAt: 'T0', settings: { ...SEED_SETTINGS, downtrend_strategy_keys: keys } }))
+        const r = boot(root)
+        assert.equal(r.status, 0, r.stderr)
+        const st = JSON.parse(readFileSync(join(root, 'state', 'strategies.json'), 'utf8')).strategies
+        assert.equal(st[PK]?.active, false, '기존 설치에 투매 행이 active:false 로 물질화되지 않았다')
+        const se = JSON.parse(readFileSync(join(root, 'state', 'settings.json'), 'utf8')).settings
+        assert.deepEqual(se.downtrend_strategy_keys, keys, `기존 설치의 하락장 매핑이 바뀌었다: ${JSON.stringify(se.downtrend_strategy_keys)}`)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+  })
+
+  // ── G-FT13 1단계 조기 반환 ──
+  const ftScreenRun = async (keys, screenFile = AG_SCREEN) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-ft13-'))
+    const stub = await agStubKis(() => null)
+    try {
+      mkdirSync(join(root, 'state'), { recursive: true })
+      const on = (k) => ({ ...SEED_STRATEGIES[k], active: true })
+      writeFileSync(join(root, 'state', 'strategies.json'), JSON.stringify({ strategies: { ...SEED_STRATEGIES, [PK]: on(PK), [EIK]: on(EIK), 'downtrend-rs-breakout': on('downtrend-rs-breakout') } }))
+      writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ settings: { ...SEED_SETTINGS, downtrend_strategy_keys: keys } }))
+      writeFileSync(join(root, 'state', 'build-plan.pid'), String(process.pid), { mode: 0o600 })
+      const r = await agRun([screenFile, '--regime', 'DOWNTREND'], agStubEnv(root, stub.url), 30_000)
+      return { ...r, hits: stub.quoteHits.size + stub.cashHits + stub.candleHits }
+    } finally {
+      await stub.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const ftAssertScreen = async (screenFile) => {
+    for (const keys of [[PK], [EIK, PK]]) {
+      const r = await ftScreenRun(keys, screenFile)
+      assert.equal(r.code, 0, `${JSON.stringify(keys)} 매핑인데 선발이 돌았다(exit ${r.code}): ${r.out.slice(-600)}`)
+      assert.equal(r.hits, 0, `${JSON.stringify(keys)} 매핑한 날 KIS 를 불렀다`)
+      assert.deepEqual(JSON.parse(r.out.slice(r.out.indexOf('{'))), { asOfDate: agToday, regime: 'DOWNTREND', candidates: [] }, '별도 흐름만인 날 출력이 다르다(reason 이 있으면 "신규 진입 금지" 로 알린다)')
+    }
+    const withRs = await ftScreenRun([PK, 'downtrend-rs-breakout'], screenFile)
+    assert.equal(withRs.code, 1, `rs 포함인데 락 앞에서 반환했다(exit ${withRs.code}): ${withRs.out.slice(-600)}`)
+  }
+  await check('G-FT13 screen-candidates — 투매만·[EI, 투매] 매핑 하락장 = 조기 반환(빈 1단계 · reason 없음 · KIS 0) · rs 포함 = 현행(락까지) (역주입: 술어에서 투매 항 제거)', async () => {
+    await ftAssertScreen(AG_SCREEN)
+    const m = eiMutant('scripts/screen-candidates.mjs', [[' && x.key !== DOWNTREND_PANIC_REBOUND_KEY).length === 0) {', ').length === 0) {']])
+    try {
+      await assert.rejects(() => ftAssertScreen(m.file), '역주입 "술어에서 투매 항 제거" 를 잡지 못했다')
+    } finally {
+      rmSync(m.dir, { recursive: true, force: true })
+    }
+  })
+
+  // ── G-FT14 premarket ──
+  async function ftPropPremarket({ assert, M }) {
+    const P = 'downtrend-panic-rebound'
+    const row = { ...STR[P], active: true }
+    const S = { settings: { ...SET, downtrend_strategy_keys: [P] }, strategies: { ...STR, [P]: row } }
+    const dt = { regime: 'DOWNTREND' }
+    let calls = 0
+    const run = (r) => () => {
+      calls++
+      if (r instanceof Error) throw r
+      return r
+    }
+    const opt = (r, s = S) => ({ run: run(r), settings: () => s.settings, strategies: () => s.strategies })
+    assert.equal(M.runPanicSignalStep('SIDEWAYS', { regime: 'SIDEWAYS' }, opt({ status: 0, stdout: '' })), null)
+    assert.equal(M.runPanicSignalStep('DOWNTREND', dt, opt({ status: 0, stdout: '' }, { ...S, settings: { ...SET, downtrend_strategy_keys: [] } })), null)
+    assert.equal(M.runPanicSignalStep('DOWNTREND', dt, opt({ status: 0, stdout: '' }, { ...S, strategies: { ...STR, [P]: { ...row, active: false } } })), null)
+    // EI 만 활성인 날은 투매 신호를 부르지 않는다(키별 술어)
+    assert.equal(M.runPanicSignalStep('DOWNTREND', dt, opt({ status: 0, stdout: '' }, { settings: { ...SET, downtrend_strategy_keys: ['downtrend-second-pullback'] }, strategies: { ...STR, 'downtrend-second-pullback': { ...STR['downtrend-second-pullback'], active: true } } })), null)
+    assert.equal(calls, 0, '비하락장·투매 비활성인데 panic-signal 을 불렀다')
+    assert.equal(M.runPanicSignalStep('DOWNTREND', dt, opt({ status: 0, stdout: 'x\nEI_SIGNAL_LINE 아님\nPANIC_SIGNAL_LINE 🟣 투매일\n' })), '🟣 투매일')
+    assert.equal(calls, 1)
+    assert.equal(M.runPanicSignalStep('DOWNTREND', dt, opt({ status: 1, stdout: '' })), null)
+    assert.equal(M.runPanicSignalStep('DOWNTREND', dt, opt({ status: null, error: Object.assign(new Error('t'), { code: 'ETIMEDOUT' }), stdout: '' })), null)
+    assert.equal(M.runPanicSignalStep('DOWNTREND', dt, opt(new Error('boom'))), null)
+    assert.equal(M.runPanicSignalStep('DOWNTREND', dt, { run: run({ status: 0 }), settings: () => { throw new Error('판독 실패') }, strategies: () => S.strategies }), null)
+    const base = { regimeLabel: '하락장', candidateCount: 1, allowNewEntry: false, totalBudgetKRW: 1, skipped: 0, daemonUp: true, today: '2026-12-14', blocks: [], downtrendNames: '(x)', disclosure: 'D', ei: 'E' }
+    assert.deepEqual(M.stage2DoneLines({ ...base, panic: null }), M.stage2DoneLines(base), 'panic null 이 옛 출력과 다르다')
+    const l = M.stage2DoneLines({ ...base, panic: 'P' })
+    assert.equal(l[l.indexOf('E') + 1], 'P', '투매 줄이 EI 줄 바로 뒤가 아니다')
+  }
+  check('G-FT14 premarket — 비하락장·투매 비활성 = panic-signal 미호출 · exit 1·예외에도 던지지 않음(2단계 계속) · 마커 줄 1줄 · 배선 순서(사전 점검 < EI 단계 < 투매 단계 < build-plan) · 자식 타임아웃 (역주입: 예외 rethrow)', () => {
+    const extra = `const { STRATEGIES: STR, SETTINGS: SET } = await import(${JSON.stringify(eiUrl('scripts/seed-strategies.mjs'))})`
+    eiInject(ftPropPremarket, 'scripts/premarket.mjs', [['예외 rethrow', [["    process.stderr.write(`[premarket] 투매 신호 예외(${e?.name ?? 'Error'}) — 오늘 투매 입력 0 · 2단계는 계속\\n`)\n    return null\n", '    throw e\n']]]], extra)
+    const pm = eiLf('scripts/premarket.mjs')
+    const s2 = pm.slice(pm.indexOf('async function runStage2('), pm.indexOf('async function main('))
+    const iPre = s2.indexOf('checkStage2Preconditions(today)')
+    const iEi = s2.indexOf('const eiLine = runEiSignalStep(regime, regimeData)')
+    const iPn = s2.indexOf('const panicLine = runPanicSignalStep(regime, regimeData)')
+    const iBuild = s2.indexOf("runStage('계획 초안', 'build-plan.mjs'")
+    assert.ok(iPre > 0 && iEi > iPre && iPn > iEi && iBuild > iPn, `배선 순서: 사전 점검 ${iPre} · EI ${iEi} · 투매 ${iPn} · 초안 ${iBuild}`)
+    assert.ok(s2.includes('      panic: panicLine,'), '투매 줄이 2단계 완료 알림에 실리지 않는다')
+    const sp = pm.slice(pm.indexOf('function spawnPanicSignal('), pm.indexOf('export function runPanicSignalStep('))
+    assert.ok(sp.includes("join(REPO_ROOT, 'scripts', 'panic-signal.mjs')") && /timeout: eiSignalTimeoutMs\(\),/.test(sp), 'panic-signal 자식에 타임아웃이 없다')
+  })
+
+  // ── G-FT15 panic-signal ──
+  async function ftPropSignal({ assert, M }) {
+    const { existsSync, readdirSync, mkdirSync, writeFileSync, readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const root = process.env.STOCK_ROOT
+    let calls = 0
+    const f0 = async (url) => {
+      calls++
+      if (String(url).includes('SECRETKEY')) process.exit(9)
+      return { status: 200, json: async () => ({ OutBlock_1: [] }) }
+    }
+    const now = new Date('2026-11-18T00:03:00Z')
+    const a = await M.runPanicSignal({ now, fetchImpl: f0, key: 'SECRETKEY' })
+    assert.ok(a.line.startsWith('⚪') && a.line.includes('KRX 미게시') && !a.wrote, `J 0행: ${a.line}`)
+    assert.equal(calls, 2)
+    const krxDir = join(root, 'cache', 'krx-daily')
+    assert.ok(!existsSync(krxDir) || readdirSync(krxDir).length === 0, '0행을 캐시에 저장했다')
+    assert.ok(!existsSync(join(root, 'cache', 'panic-signal')), 'J 0행인데 신호 파일을 썼다')
+    const b = await M.runPanicSignal({ now, fetchImpl: f0, key: '' })
+    assert.equal(calls, 2, '키 미설정인데 KRX 를 불렀다')
+    assert.ok(b.line.includes('KRX_API_KEY 미설정'))
+    // 캐시 20 거래일(J = 11-17) — 잔잔한 난수 보행이라 투매일이 아니다
+    let seed = 7
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    const ymds = []
+    for (let d = CAL.previousTradingDay(now); ymds.length < 20; d = CAL.previousTradingDay(d)) ymds.unshift(CAL.kstParts(d).isoDate.replaceAll('-', ''))
+    mkdirSync(krxDir, { recursive: true })
+    const px = Array.from({ length: 170 }, (_, k) => 5000 + k * 100)
+    for (const ymd of ymds) {
+      const rows = { KOSPI: [], KOSDAQ: [] }
+      px.forEach((p, k) => {
+        const c = Math.round(p * (1 + (rnd() - 0.5) * 0.02))
+        rows[k % 2 ? 'KOSDAQ' : 'KOSPI'].push([String(500000 + k), `잔잔${k}`, c, c, c, c, 1000, c * 1000, 1e11 + k * 1e8, 1000, Math.round((c / p - 1) * 10000) / 100, c - p])
+        px[k] = c
+      })
+      for (const m of ['KOSPI', 'KOSDAQ']) writeFileSync(join(krxDir, `${m}-${ymd}.json`), JSON.stringify(rows[m]))
+    }
+    const f1 = async () => {
+      calls++
+      throw new Error('호출 금지')
+    }
+    calls = 0
+    const c = await M.runPanicSignal({ now, fetchImpl: f1, key: 'SECRETKEY' })
+    assert.equal(calls, 0, 'J 캐시가 있는데 KRX 를 불렀다')
+    assert.ok(c.line.startsWith('⚪ 투매 아님 — 기준 11-17 · 하단 이탈 '), `비트리거 줄: ${c.line}`)
+    assert.equal(c.doc?.triggered, false)
+    assert.equal(c.wrote, true, 'triggered:false 인데 신호 파일을 쓰지 않았다(D6)')
+    const file = join(root, 'cache', 'panic-signal', 'signal-2026-11-18.json')
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    assert.deepEqual([saved.version, saved.rule, saved.signalDate, saved.effectiveDate, saved.triggered, saved.picks, saved.computable], [1, 'FT_PANIC_REBOUND', '2026-11-17', '2026-11-18', false, [], 170])
+    const again = await M.runPanicSignal({ now, fetchImpl: f1, key: 'SECRETKEY' })
+    assert.equal(again.wrote, false, '같은 값 재실행이 다시 썼다')
+    assert.equal(calls, 0)
+  }
+  await check('G-FT15 panic-signal — J 0행 = 입력 0·파일 0·캐시 무저장 · J 캐시 있음 = KRX 호출 0 · 키 미설정 = 호출 0 · 키가 URL 에 없음 · triggered:false 도 파일 작성 · 같은 값 재실행 = 재쓰기 0 (역주입: triggered:false 일 때 파일 미작성)', async () => {
+    const extra = `const CAL = await import(${JSON.stringify(eiUrl('engine/calendar.mjs'))})`
+    eiInject(ftPropSignal, 'scripts/panic-signal.mjs', [['triggered:false 파일 미작성', [['  const wrote = writeJudgment(panicSignalPath(E), doc)\n', '  const wrote = r.triggered ? writeJudgment(panicSignalPath(E), doc) : false\n']]]], extra)
+    const src = eiLf('scripts/panic-signal.mjs')
+    assert.ok(src.includes("import { REASON_KO } from './ei-signal.mjs'") && !/const REASON_KO = /.test(src), 'KRX 사유 표를 사본으로 만들었다')
+    assert.ok(eiLf('scripts/ei-signal.mjs').includes('export const REASON_KO = {'), 'ei-signal 이 REASON_KO 를 export 하지 않는다')
+  })
+
+  // ── G-FT16 백테스트 탭 ──
+  const ftAssertBt = (src, list) => {
+    assert.match(src, /export const BACKTEST_UNSUPPORTED_KEYS: readonly string\[\] = \['downtrend-panic-rebound'\]\n/, '소스의 미지원 목록이 투매 1키가 아니다')
+    assert.deepEqual([...list], [PK], '컴파일본 미지원 목록이 투매 1키가 아니다')
+    assert.ok(!list.includes(EIK), 'EI 가 미지원 목록에 들어갔다(EI 는 그대로 후보)')
+    assert.ok(src.includes("? cand((r) => DOWNTREND_ELIGIBLE_KEYS.includes(r.strategy_key) && !BACKTEST_UNSUPPORTED_KEYS.includes(r.strategy_key) && r.allowed_regimes.length === 1 && r.allowed_regimes[0] === 'DOWNTREND')"), '하락장 칸 후보 술어가 미지원 목록을 빼지 않는다')
+  }
+  check('G-FT16 백테스트 탭 — BACKTEST_UNSUPPORTED_KEYS = [투매] · 하락장 칸 후보에서 빠짐 · EI 는 그대로 후보 (역주입: 목록 [])', () => {
+    const btJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtest.js')
+    assert.ok(existsSync(btJs), 'gui/dist/main/backtest.js 없음 — build:main 먼저')
+    const r = spawnSync(process.execPath, ['-e', `process.stdout.write(JSON.stringify(require(${JSON.stringify(btJs)}).BACKTEST_UNSUPPORTED_KEYS))`], { cwd: REPO_ROOT_PATH, encoding: 'utf8', env: { ...process.env, KIS_APP_KEY: '', KIS_APP_SECRET: '' }, timeout: 60_000 })
+    assert.equal(r.status, 0, r.stderr.slice(-800))
+    const list = JSON.parse(r.stdout)
+    const src = eiLf('gui/main/backtest.ts')
+    ftAssertBt(src, list)
+    assert.throws(() => ftAssertBt(src.replace("= ['downtrend-panic-rebound']\n", '= []\n'), []), '역주입 "목록 []" 을 잡지 못했다')
+  })
+
+  // ── G-FT17 화면 — 표시층 사본 2벌 동치 · 고정 문구 · glossary (G-L1-16 형태를 본뜬다 · 읽기 함수 주입으로 역주입) ──
+  const ftUiAssert = (read) => {
+    const lf = (rel) => read(rel).replace(/\r\n/g, '\n')
+    const flat = (rel) => lf(rel).replace(/\s+/g, ' ')
+    const TEXTS = {
+      DOWNTREND_PANIC_REBOUND_STOP_TEXT: '−7% 고정',
+      DOWNTREND_PANIC_REBOUND_TP_TEXT: '없음 · 5일째 다음 날 시가',
+      DOWNTREND_PANIC_REBOUND_TRAIL_TEXT: '없음',
+    }
+    const engineKey = /export const DOWNTREND_PANIC_REBOUND_KEY = '([^']+)'/.exec(lf('engine/state.mjs'))?.[1]
+    assert.equal(engineKey, PK, 'engine/state.mjs 의 투매 키를 못 읽었다')
+    const libs = ['frontend/src/lib/operatingRules.ts', 'gui/renderer/src/shared/lib/operatingRules.ts']
+    const sect = (rel) => {
+      const s = flat(rel)
+      const a = s.indexOf('export const DOWNTREND_PANIC_REBOUND_KEY')
+      const b = s.indexOf('export type DowntrendState')
+      assert.ok(a > 0 && b > a, `${rel}: 투매 상수~fixedLineTexts 구간을 찾지 못했다`)
+      return s.slice(a, b)
+    }
+    for (const rel of libs) {
+      const src = lf(rel)
+      assert.equal(/export const DOWNTREND_PANIC_REBOUND_KEY = '([^']+)'/.exec(src)?.[1], engineKey, `${rel}: 투매 키 사본이 엔진과 다르다`)
+      for (const [name, text] of Object.entries(TEXTS)) assert.ok(src.includes(`export const ${name} = '${text}'`), `${rel}: ${name} 가 스펙 문구(${text})와 다르다`)
+      assert.ok(flat(rel).includes('if (key === DOWNTREND_PANIC_REBOUND_KEY) { return { stop: DOWNTREND_PANIC_REBOUND_STOP_TEXT, tp: DOWNTREND_PANIC_REBOUND_TP_TEXT, trail: DOWNTREND_PANIC_REBOUND_TRAIL_TEXT, } }'), `${rel}: fixedLineTexts 가 투매 키를 투매 문구 상수로 잇지 않는다`)
+      // 시딩 자리표시(손절 −99 · 익절 0.01·0.02 · 트레일링 0.01)가 이 키의 표시 문구로 새지 않는다 — 카드는 fixedLineTexts 결과만 편다(카드·전략 탭 배선은 G-L1-16).
+      for (const t of Object.values(TEXTS)) assert.ok(!/99|0\.0[12]/.test(t), `${rel}: 투매 표시 문구에 자리표시 % 가 샜다(${t})`)
+    }
+    // 두 벌 동치 — 상수~fixedLineTexts 구간이 공백 정규화 후 글자 단위로 같다(주석 포함 · 한 벌만 고치면 빨갛다).
+    assert.equal(sect(libs[0]), sect(libs[1]), '웹·GUI operatingRules 의 투매 구간이 다르다')
+    // glossary 2항목
+    const g = JSON.parse(read('shared/glossary.json'))
+    const items = []
+    const walk = (v) => { if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') { if (typeof v.id === 'string') items.push(v); Object.values(v).forEach(walk) } }
+    walk(g)
+    for (const id of [PK, 'panic-breadth']) {
+      const it = items.filter((x) => x.id === id)
+      assert.equal(it.length, 1, `glossary: id ${id} 가 정확히 1건이 아니다(${it.length})`)
+      assert.ok(Array.isArray(it[0].aka) && it[0].aka.length > 0 && it[0].aka.every((a) => typeof a === 'string' && a.length > 0), `glossary: ${id} 의 aka 가 없다`)
+      assert.ok(typeof it[0].short === 'string' && it[0].short.length > 0, `glossary: ${id} 의 short 가 없다`)
+    }
+    const pk = items.find((x) => x.id === PK)
+    assert.ok(pk.aka.includes(PK), 'glossary: 투매 항목 aka 에 엔진 키가 없다')
+    assert.ok(!/−?99%|0\.01%/.test(`${pk.short} ${pk.body}`), 'glossary: 투매 항목에 자리표시 % 가 샜다')
+  }
+  check('G-FT17 화면 — operatingRules.ts 2벌 투매 키 = 엔진 키 · 문구 상수 스펙 일치 · fixedLineTexts 투매 갈래 · 두 벌 구간 동치 · 자리표시 −99%·0.01% 무누출 · glossary 2항목(id 유일 · aka 존재) (역주입: 한 벌만 문구 변경 · 한 벌 갈래 제거 · glossary aka 제거)', () => {
+    const realRead = (rel) => readFileSync(join(REPO_ROOT_PATH, rel), 'utf8')
+    ftUiAssert(realRead)
+    const mutate = (relMatch, from, to) => (rel) => {
+      const src = realRead(rel)
+      if (rel !== relMatch) return src
+      assert.ok(src.includes(from), `역주입 지점을 찾지 못했다: ${relMatch}`)
+      return src.replace(from, to)
+    }
+    for (const [name, rd] of [
+      ['웹 한 벌만 문구 변경', mutate('frontend/src/lib/operatingRules.ts', "'없음 · 5일째 다음 날 시가'", "'없음 · 5일째 시가'")],
+      ['GUI 한 벌만 손절 문구 변경', mutate('gui/renderer/src/shared/lib/operatingRules.ts', "'−7% 고정'", "'−99% 고정'")],
+      ['GUI 투매 갈래 제거', mutate('gui/renderer/src/shared/lib/operatingRules.ts', 'if (key === DOWNTREND_PANIC_REBOUND_KEY) {', 'if (false) {')],
+      ['웹 키 사본 변조', mutate('frontend/src/lib/operatingRules.ts', "= 'downtrend-panic-rebound'", "= 'downtrend-panic-rebound-x'")],
+      ['glossary aka 제거', mutate('shared/glossary.json', '"aka": ["panic breadth", "하단 이탈 비율"]', '"aka": []')],
+    ]) assert.throws(() => ftUiAssert(rd), undefined, `역주입(${name})을 게이트가 못 잡았다`)
   })
 }
 

@@ -54,6 +54,7 @@ import { getFundamentals } from './financial-snapshot.mjs'
 import { ensureLocalSeed } from './seed-strategies.mjs'
 import { LEADER_L1_KEY, leaderInputsFrom, planLeaderCandidate } from '../engine/leaderL1.mjs'
 import { EI_KEY, eiInputsFrom, planEiCandidate } from '../engine/secondPullback.mjs'
+import { PANIC_KEY, panicInputsFrom, planPanicCandidate } from '../engine/panicRebound.mjs'
 import { cachePath } from '../engine/paths.mjs'
 
 // ---------------------------------------------------------------------------
@@ -986,7 +987,7 @@ export async function fillSatellites(inputs, activeStrategies, regimeName, skipp
 }
 
 /**
- * DN-8 R7-3 · EI §12.4-3 — 단기 매매 입력 흐름. 별도 흐름(주도주 L1 판정 파일 · EI 신호 파일)은 **자기 키 항목만**,
+ * DN-8 R7-3 · EI §12.4-3 · FT-E §12.4-3 — 단기 매매 입력 흐름. 별도 흐름(주도주 L1 판정 파일 · EI 신호 파일 · 투매 신호 파일)은 **자기 키 항목만**,
  * 1단계 입력은 **별도 흐름 키를 뺀 목록**으로 돈다.
  * ⛔ 한 목록으로 합치지 마라 — 규칙 없는 사용자 정의 전략(fail-open · `G-D13`)이 앞에 있으면 별도 흐름 종목을 가져간다.
  * 순서 = 각 흐름 키(1단계 흐름은 별도 흐름 키가 아닌 첫 원소)가 매핑 배열에서 처음 나오는 인덱스 오름차순 · 없는 키는 맨 뒤
@@ -994,9 +995,9 @@ export async function fillSatellites(inputs, activeStrategies, regimeName, skipp
  * 뒤 흐름의 슬롯 = `slots − 앞 흐름 채택 수`(국면 단기 슬롯 공유) · 전략 정원은 각 흐름이 `strategyCapacity` 로 따로 소진한다.
  * 뒤 흐름은 앞 흐름이 담은 티커를 뺀다(같은 종목이 두 후보로 예산을 이중으로 받지 않게 · 기록은 `STRATEGY_UNASSIGNED`).
  */
-export async function fillSatelliteFlows({ leaderInputs, eiInputs, stage1Inputs, activeStrategies, regimeName, skipped, reasons, heldByKey, slots, tryPlan }) {
+export async function fillSatelliteFlows({ leaderInputs, eiInputs, panicInputs, stage1Inputs, activeStrategies, regimeName, skipped, reasons, heldByKey, slots, tryPlan }) {
   const list = Array.isArray(activeStrategies) ? activeStrategies : []
-  const separate = { [LEADER_L1_KEY]: leaderInputs ?? [], [EI_KEY]: eiInputs ?? [] }
+  const separate = { [LEADER_L1_KEY]: leaderInputs ?? [], [EI_KEY]: eiInputs ?? [], [PANIC_KEY]: panicInputs ?? [] }
   const isSeparate = (k) => Object.hasOwn(separate, k)
   const flows = [
     [list.filter((x) => !isSeparate(x.key)), stage1Inputs ?? [], list.findIndex((x) => !isSeparate(x.key))],
@@ -1322,10 +1323,30 @@ async function main() {
     eiRaw = r.inputs
   }
   const eiInputs = satelliteInputsOf(eiRaw, held, priced, skipped, reasons)
+  // FT-E §12.4-2 — 하락장 투매일 반등 입력(활성 전략에 투매 키가 있을 때만). EI 블록과 같은 모양.
+  //   D3 — 이 파티션에 투매 키 포지션이 **1건이라도** 있으면(매수 대기 포함 · 몫 무관) 새 신호를 무시한다(겹침 0 · 시험 조건).
+  //   ⛔ 정원(`max_positions`)으로 표현하지 마라(정원 2 · 보유 1 이면 1종목이 더 들어간다) · ⛔ apply-plan 에 넣지 마라(P12).
+  let panicRaw = []
+  if (activeStrategies.some((x) => x.key === PANIC_KEY)) {
+    let r
+    if (holdings.some((p) => p?.strategy_key === PANIC_KEY)) {
+      r = { inputs: [], reason: '이 전략 보유 중(새 신호 무시)' }
+    } else {
+      try {
+        const doc = readJSON(cachePath('panic-signal', `signal-${today}.json`))
+        r = doc === null ? { inputs: [], reason: '오늘 신호 파일 없음' } : panicInputsFrom(doc, today)
+      } catch (e) {
+        r = { inputs: [], reason: `신호 파일 판독 실패 (${e.name})` }
+      }
+    }
+    if (r.reason) process.stderr.write(`ℹ️ 투매일 반등 입력 0 — ${r.reason}\n`)
+    panicRaw = r.inputs
+  }
+  const panicInputs = satelliteInputsOf(panicRaw, held, priced, skipped, reasons)
   // CQ R1 — 배정과 검사를 한 바퀴로 돈다(`fillSatellites`). 정원은 아래 검사를 **통과한** 후보만 차지한다.
   // BY R3 — 이 루프가 담는 후보 수를 `satSlots` 로 자른다(EU ② — 몫은 하나다).
   // DN-8 R7-3 — L1 입력과 1단계 입력은 별도 흐름이다(`fillSatelliteFlows` · 슬롯 공유 · D7 순서).
-  const satellites = await fillSatelliteFlows({ leaderInputs, eiInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan: async (c) => {
+  const satellites = await fillSatelliteFlows({ leaderInputs, eiInputs, panicInputs, stage1Inputs: satelliteInputs, activeStrategies, regimeName: regime, skipped, reasons, heldByKey, slots: satSlots, tryPlan: async (c) => {
     const ticker = String(c.ticker ?? '')
 
     // 후보 K R4-2 — 맨 앞(시세 조회 전). null 반환 = 정원 미소비(CQ) → 뒤 후보가 자리를 받는다.
@@ -1453,6 +1474,50 @@ async function main() {
       const eiDq = financialVerdict(eiFund)
       if (eiDq) {
         pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${eiDq}`)
+        return null
+      }
+      return { ...r.candidate, indicators: c.indicators }
+    }
+
+    // FT-E §12.4-4 — 하락장 투매일 반등 갈래(EI 갈래와 같은 선행 게이트·같은 순서). 기준가 = 당일 시가 · 손절 −7% 고정 · 익절 없음.
+    //   ⛔ `resolveEntryRef`·`planCandidate`·`applyDerivedLines`·`resolveIntradayTrigger` 를 거치지 마라. null 반환 = 정원 미소비(CQ).
+    if (c.strategyKey === PANIC_KEY) {
+      const ind = c.indicators ?? {}
+      const r = planPanicCandidate({
+        ticker,
+        name: c.name,
+        market,
+        open: q.open,
+        previousClose: q.previousClose,
+        closeJ: ind.closeJ,
+        z: ind.z,
+        rank: ind.panicRank,
+        signalDate: c.signalDate,
+        ratio: c.ratio,
+        baseEquityKRW,
+        positionSizePct: strategyToParams(strategies?.[PANIC_KEY])?.positionSizePct,
+        regime,
+        oneShareBudget,
+      })
+      if (!r.ok) {
+        pushSkip(skipped, reasons, r.code ?? 'PLAN_REJECTED', `${ticker} 투매일 반등 ${r.reason}`)
+        return null
+      }
+      const panicBad = quoteLineViolations(r.candidate, q.price)
+      if (panicBad.length > 0) {
+        pushSkip(skipped, reasons, 'QUOTE_OUTSIDE_LINES', `${ticker} ${panicBad.map((v) => v.text).join(' · ')}`)
+        return null
+      }
+      let panicFund
+      try {
+        panicFund = await getFundamentals(ticker)
+      } catch (e) {
+        pushSkip(skipped, reasons, 'FUNDAMENTALS_FETCH_FAILED', `${ticker} 재무 수집 실패 (${e.message})`)
+        return null
+      }
+      const panicDq = financialVerdict(panicFund)
+      if (panicDq) {
+        pushSkip(skipped, reasons, 'FINANCIAL', `${ticker} ${panicDq}`)
         return null
       }
       return { ...r.candidate, indicators: c.indicators }

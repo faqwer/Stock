@@ -645,8 +645,10 @@ async function runCoverage(roots: Roots, from: string, to: string): Promise<Cove
   return { ok: false, code: 'EXIT', message: `exit ${r.code} · ${tail(`${r.stderr}\n${r.stdout}`, 3).join(' / ')}` }
 }
 
-// 백테스트 러너가 신호를 만들지 못하는 전략 — 고르면 거래 0건이 표시 없이 결과가 된다(오해). 지금은 없다(EI 는 eiRunOf 로 pb-b1c 흐름에 싣는다 · §13).
-const BACKTEST_UNSUPPORTED_KEYS: readonly string[] = []
+// 백테스트 러너가 신호를 만들지 못하는 전략 — 고르면 거래 0건이 표시 없이 결과가 된다(오해).
+// EI 는 eiRunOf 로 pb-b1c 흐름에 싣는다(§13). 투매일 반등(FT-E)은 러너가 투매 흐름을 만들지 못한다 — `FT-3` 은
+// 실행 뒤 되돌린 임시 줄로 쟀다. ponytail: 러너에 투매 흐름을 넣는 것은 별도 스펙(요청 시) — 그때 이 목록에서 뺀다.
+export const BACKTEST_UNSUPPORTED_KEYS: readonly string[] = ['downtrend-panic-rebound']
 
 function optionsOf(roots: Roots): OptionsResult {
   const memory = memoryInfo()

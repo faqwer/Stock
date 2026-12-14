@@ -42,6 +42,7 @@ import { acquireRolloverLock, runningDaemonPid } from '../engine/daemonPid.mjs'
 import { kstParts, nextTradingDay, previousTradingDay } from '../engine/calendar.mjs'
 import { checkJudgment, isLeaderL1Position } from '../engine/leaderL1.mjs'
 import { eiBasisOk, eiSma20, isEiPosition, MAX_HOLD as EI_MAX_HOLD } from '../engine/secondPullback.mjs'
+import { isPanicPosition, MAX_HOLD as PANIC_MAX_HOLD } from '../engine/panicRebound.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { notifyBlock } from '../engine/notify/telegram.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
@@ -418,6 +419,29 @@ function rollover(pos, strategyMap) {
       eodExit: { reason, scheduledAt: 'NEXT_OPEN' },
       rolloverChanges: [`신고가 뒤 재눌림 — ${reason === 'BELOW_SMA20' ? '20일선 이탈' : `보유 상한 ${EI_MAX_HOLD}일`} → 익일 시초가 청산${chk ? ` (15시 판정 ${chk.verdict})` : ''}`, ...changes],
     }
+  }
+
+  // ★ 후보 FT-E 하락장 투매일 반등 — **손절 고정 · 시간 상한의 유일한 소유자** (스펙 §12.6 · D2). 위치가 규칙의 일부다:
+  //   `STOP_BELOW_CLOSE` **뒤**(손절 우선 · 시험과 같다) · EI 분기 뒤(대상 서로소) · 보유일 룰 **앞** — 그래서 STALE·라인 재배치
+  //   4분기·파생·본전 상향·익절 재계산이 닿지 않는다(손절선 하향 0 · 상향 0 · P4). 보유일 = 진입일 장후 1일째 → 5일째 장후 예약 →
+  //   6일째 시가 매도(기존 `eodExit: NEXT_OPEN` · 새 매도 경로 아님). ⛔ 15:00 매도 경로(EI 전용)를 쓰지 마라 · ⛔ EI·L1 술어와 합치지 마라.
+  if (isPanicPosition(pos)) {
+    if (pos.pendingOrder?.side === 'buy') {
+      // 진입일 장후 매수 미체결 — 예약하면 익일 시초에 산 즉시 판다(EI 와 같은 이유).
+      return { ...pos, rolloverChanges: ['투매일 반등 — 매수 대기 중 보류'] }
+    }
+    if ((pos.holdingDays ?? 0) + 1 >= PANIC_MAX_HOLD) {
+      // **발동하는** 예약이 이미 있으면 덮지 않는다(L1·EI 규약 · 잠든 예약은 덮는다 · 술어 `eodExitDormant` 1벌).
+      if (pos.eodExit && !eodExitDormant(pos)) {
+        return { ...pos, rolloverChanges: [`투매일 반등 — 보유 ${PANIC_MAX_HOLD}일째 · 기존 청산 예약(${pos.eodExit.reason}) 유지`] }
+      }
+      return {
+        ...pos,
+        eodExit: { reason: 'MAX_HOLDING_DAYS', scheduledAt: 'NEXT_OPEN' },
+        rolloverChanges: [`투매일 반등 — 보유 ${PANIC_MAX_HOLD}일째 → 익일 시초가 청산`],
+      }
+    }
+    return { ...pos, rolloverChanges: ['투매일 반등 — 고정 손절 · 라인 재배치 없음'] }
   }
 
   // 보유 5일 초과 & 수익 <+2% → 청산 예약

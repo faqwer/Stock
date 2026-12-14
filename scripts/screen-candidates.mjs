@@ -47,6 +47,7 @@ import { cachePath } from '../engine/paths.mjs'
 import { isProductLike, MIN_PRICE } from '../engine/universe.mjs'
 import { cacheDailyCandles, candleFilePath, fetchSeries, PERIOD_PLAN, todayKstDate, universeTickers } from './fetch-candles.mjs'
 import {
+  DOWNTREND_PANIC_REBOUND_KEY,
   DOWNTREND_SECOND_PULLBACK_KEY,
   loadSettings,
   loadStrategies,
@@ -875,7 +876,8 @@ async function main() {
   // 후보 EI §12.4-1 — 하락장 신고가 뒤 재눌림은 1단계 풀이 아니라 2단계 머리 신호 파일이 입력이다(별도 흐름) →
   //  EI 만 매핑한 날도 1단계 KIS 를 쓰지 않는다(빈 1단계 · 2단계 정상 진행). 그날은 매핑이 켜져 있으므로 `reason`(=
   //  "신규 진입 금지" 알림의 판정 원천 · premarket CN R13)을 싣지 않는다 — 실으면 진입하는 날에 금지라고 알린다.
-  if (REGIME === 'DOWNTREND' && resolveActiveStrategies({ regime: 'DOWNTREND' }, loadSettings(), loadStrategies()).list.filter((x) => x.key !== DOWNTREND_SECOND_PULLBACK_KEY).length === 0) {
+  //  후보 FT-E §12.4-1 — 투매일 반등도 같은 별도 흐름이다(별도 흐름 키 2개를 뺀 목록이 빔 → 조기 반환).
+  if (REGIME === 'DOWNTREND' && resolveActiveStrategies({ regime: 'DOWNTREND' }, loadSettings(), loadStrategies()).list.filter((x) => x.key !== DOWNTREND_SECOND_PULLBACK_KEY && x.key !== DOWNTREND_PANIC_REBOUND_KEY).length === 0) {
     const eiOnly = resolveActiveStrategies({ regime: 'DOWNTREND' }, loadSettings(), loadStrategies()).list.length > 0
     process.stdout.write(
       JSON.stringify(
