@@ -157,6 +157,13 @@
 
 /* ---- 표 ---- */
 .tableWrap { overflow-x: auto; max-width: 100%; }
+/* 누적 결과 — 목록이 길어져도 상세가 바로 아래에 오게 높이를 묶고 머리줄을 고정한다(2026-12-14) */
+.resultsWrap { max-height: min(24rem, 50vh); overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
+.resultsWrap thead th { position: sticky; top: 0; z-index: 1; }
+.filterBar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; font-size: 0.78rem; }
+.filterInput { flex: 1 1 16rem; max-width: 28rem; font: inherit; color: var(--color-text-primary); background: var(--color-surface-raised); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); padding: 0.3rem 0.5rem; }
+.filterCheck { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--color-text-secondary); cursor: pointer; }
+.detailCaption { margin: 0; font-size: 0.78rem; color: var(--color-text-secondary); line-height: 1.5; }
 .table { border-collapse: collapse; width: 100%; font-size: 0.78rem; color: var(--color-text-secondary); }
 .table th, .table td { padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--color-border); text-align: left; vertical-align: top; white-space: nowrap; }
 .table th { color: var(--excel-header-fg); font-weight: 600; background: var(--excel-header-bg); }

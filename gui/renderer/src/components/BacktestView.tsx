@@ -168,6 +168,10 @@ function seedMapping(o: BtOptions): BtMapping | null {
   return { ...o.opsMapping, downtrend_strategy_keys: o.opsMapping.downtrend_strategy_keys.filter((k) => ok.has(k)) }
 }
 
+/** 러너가 EI 를 돌리는 가상 키 → 운영 키(표시 전용 · main `eiRunOf` 와 같은 대응) */
+const EI_VKEY = 'virtual-swing-pb-b1c'
+const EI_KEY_UI = 'downtrend-second-pullback'
+
 type MsgWhere = 'source' | 'run' | 'list'
 type Msg = { tone: 'info' | 'warn' | 'bad'; text: string; tail?: string[]; where: MsgWhere }
 
@@ -218,6 +222,8 @@ function BacktestPanel() {
   const [pending, setPending] = useState<'run' | 'fetch' | null>(null)
   const [msg, setMsg] = useState<Msg | null>(null)
   const [selected, setSelected] = useState<{ runId: string; source: 'remote' | 'local' } | null>(null)
+  const [query, setQuery] = useState('')
+  const [thisPcOnly, setThisPcOnly] = useState(false)
   const [detail, setDetail] = useState<BtDetailResult | null>(null)
   const [sending, setSending] = useState(false)
   /** §12 — 원천 폴더를 바꾸면 올려 커버리지를 다시 읽는다. */
@@ -345,12 +351,26 @@ function BacktestPanel() {
   const nameOf = useMemo(() => {
     const m = new Map<string, string>()
     if (opts) for (const { cell } of CELLS) for (const c of opts.candidates?.[cell] ?? []) m.set(c.key, c.displayName)
-    return (k: string) => m.get(k) ?? k
+    // 결과 행 매핑에는 EI 가 러너 가상 키(virtual-swing-pb-b1c)로 남는다 — 사람이 읽는 이름으로 바꿔 보인다(값은 그대로)
+    return (k: string) => m.get(k) ?? (k === EI_VKEY ? `${m.get(EI_KEY_UI) ?? EI_KEY_UI}(일봉 근사)` : k)
   }, [opts])
 
   // 안내 문구는 main 이 싣는다(사본 0) — 코드만 오고 문구가 없으면 코드를 그대로 보인다(빈 화면 0)
   const notice = status ? (status.daemonNoticeText ?? status.daemonNotice) : (opts?.daemonNoticeText ?? opts?.daemonNotice ?? null)
   const items = list?.items ?? []
+  // 누적 결과 거르기(표시만 · 2026-12-14) — 검색어는 실행 시각·기간·자금·전략 조합·입력 해시에 대고 · PC 거름은 이 PC 만
+  const comboOf = (r: (typeof items)[number]['row']) => CELLS.map(({ cell, label }) => `${label[0]}:${(r.mapping?.[cell] ?? []).map(nameOf).join('+') || '없음'}`).join(' · ')
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return items.filter((it) => {
+      if (thisPcOnly && !it.thisPc) return false
+      if (!q) return true
+      const r = it.row
+      return [kst(r.created_at), `${r.period_from} ~ ${r.period_to}`, equityLabel(r.start_equity), comboOf(r), it.inputHash].join(' ').toLowerCase().includes(q)
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, query, thisPcOnly, nameOf])
+  const selItem = selected ? items.find((it) => it.runId === selected.runId) ?? null : null
   const ledger = status?.ledger ?? cov?.estimate.ledger ?? null
   // 옛 빌드 main 이면 memory 가 없다 — 부재면 "데이터 없음"(크래시 0)
   const memory: BtMemory | null = status?.memory ?? opts?.memory ?? null
@@ -378,6 +398,19 @@ function BacktestPanel() {
     const closing = selected?.runId === runId
     setSelected(closing ? null : { runId, source })
     if (!closing) requestAnimationFrame(() => document.getElementById(detailId)?.scrollIntoView({ block: 'nearest' }))
+  }
+  // 목록 상자 안에서 그 행을 보이게(상자 밖 페이지는 움직이지 않게 nearest)
+  const locateRow = (runId: string) => document.querySelector<HTMLElement>(`[data-run="${CSS.escape(runId)}"]`)?.scrollIntoView({ block: 'nearest' })
+  // ↑·↓ — 거른 목록에서 이웃 행을 연다(상세가 바로 바뀐다 · 비교용)
+  const stepRow = (runId: string, d: -1 | 1) => {
+    const i = shown.findIndex((x) => x.runId === runId)
+    const nx = i < 0 ? undefined : shown[i + d]
+    if (!nx) return
+    setSelected({ runId: nx.runId, source: nx.source })
+    requestAnimationFrame(() => {
+      locateRow(nx.runId)
+      document.querySelector<HTMLElement>(`[data-run="${CSS.escape(nx.runId)}"]`)?.focus({ preventScroll: true })
+    })
   }
   const fromInner = (e: React.SyntheticEvent) => (e.target as HTMLElement).closest('button, a, input, select, textarea') !== null
 
@@ -547,7 +580,7 @@ function BacktestPanel() {
 
       {/* ④ 누적 결과 — 행 전체가 상세 열기 */}
       <div className={css.card}>
-        <CardHead step="4" title="누적 결과" note="줄을 누르면 아래에 상세가 열린다">
+        <CardHead step="4" title="누적 결과" note="줄을 누르면 목록 바로 아래에 상세가 열린다 · ↑↓ 로 이웃 실행">
           {list && list.pendingCount > 0 && (
             <button type="button" className={css.small} disabled={sending} onClick={sendPending}>{sending ? '보내는 중…' : `미전송 ${list.pendingCount}건 보내기`}</button>
           )}
@@ -560,7 +593,16 @@ function BacktestPanel() {
         {!list && !listErr && <p className={css.note}>불러오는 중…</p>}
         {list && items.length === 0 && <p className={css.note}>아직 실행 결과가 없다 — 위에서 실행하면 여기에 쌓인다.</p>}
         {items.length > 0 && (
-          <div className={css.tableWrap}>
+          <div className={css.filterBar}>
+            <input type="search" className={css.filterInput} placeholder="검색 — 기간·자금·전략·시각·입력" aria-label="누적 결과 검색" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <label className={css.filterCheck}><input type="checkbox" checked={thisPcOnly} onChange={(e) => setThisPcOnly(e.target.checked)} /> 이 PC 만</label>
+            <span className={css.muted}>{shown.length === items.length ? `${items.length}건` : `${items.length}건 중 ${shown.length}건`}</span>
+            {selected && !shown.some((x) => x.runId === selected.runId) && <span className={css.warnText}>열린 상세는 거른 목록 밖이다</span>}
+          </div>
+        )}
+        {items.length > 0 && shown.length === 0 && <p className={css.note}>조건에 맞는 실행이 없다.</p>}
+        {shown.length > 0 && (
+          <div className={`${css.tableWrap} ${css.resultsWrap}`}>
             <table className={`${css.table} ${css.results}`}>
               <thead>
                 <tr>
@@ -569,16 +611,17 @@ function BacktestPanel() {
                 </tr>
               </thead>
               <tbody>
-                {items.map((it) => {
+                {shown.map((it) => {
                   const r = it.row
                   const on = selected?.runId === it.runId
                   return (
-                    <tr key={it.runId} className={`${css.rowLink} ${on ? css.rowOn : ''}`} tabIndex={0}
+                    <tr key={it.runId} data-run={it.runId} className={`${css.rowLink} ${on ? css.rowOn : ''}`} tabIndex={0}
                       aria-selected={on} aria-expanded={on} aria-controls={on ? detailId : undefined}
                       aria-label={`${kst(r.created_at)} 실행 — ${on ? '상세 닫기' : '상세 열기'}`}
                       onClick={(e) => { if (!fromInner(e)) toggleRow(it.runId, it.source) }}
                       onKeyDown={(e) => {
                         if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); toggleRow(it.runId, it.source) }
+                        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.target === e.currentTarget) { e.preventDefault(); stepRow(it.runId, e.key === 'ArrowDown' ? 1 : -1) }
                       }}>
                       <td className={css.chev} aria-hidden="true">{on ? '▾' : '▸'}</td>
                       <td className={css.mono}>{kst(r.created_at)}</td>
@@ -586,7 +629,7 @@ function BacktestPanel() {
                       <td className={css.mono}>{r.period_from} ~ {r.period_to}</td>
                       <td>{equityLabel(r.start_equity)}</td>
                       <td className={css.comboCell}>
-                        <span className={css.combo}>{CELLS.map(({ cell, label }) => `${label[0]}:${(r.mapping?.[cell] ?? []).map(nameOf).join('+') || '없음'}`).join(' · ')}</span>
+                        <span className={css.combo}>{comboOf(r)}</span>
                         <span className={`${css.tag} ${r.virtual ? css.tagWarn : ''}`}>{r.virtual ? '가상' : '운영과 같음'}</span>
                         <span className={css.tag}>{rulesLabel(it.coreMode)}</span>
                         {typeof it.corePct === 'number' && <span className={css.tag}>월간 보유 {it.corePct}%</span>}
@@ -614,7 +657,12 @@ function BacktestPanel() {
         <p className={css.note}>수치는 보수/낙관 두 값이 항상 함께 나온다 — 한쪽만 읽지 않는다. 같은 입력 열이 같은 실행끼리는 결과가 같아야 한다.</p>
       </div>
 
-      {selected && <Detail id={detailId} sel={selected} detail={detail} nameOf={nameOf} />}
+      {selected && (
+        <Detail id={detailId} sel={selected} detail={detail} nameOf={nameOf}
+          caption={selItem ? `${kst(selItem.row.created_at)} · ${selItem.row.period_from} ~ ${selItem.row.period_to} · ${equityLabel(selItem.row.start_equity)} · ${comboOf(selItem.row)}` : null}
+          onLocate={() => { setQuery(''); setThisPcOnly(false); requestAnimationFrame(() => locateRow(selected.runId)) }}
+          onClose={() => setSelected(null)} />
+      )}
     </section>
   )
 }
@@ -711,8 +759,16 @@ function MonthHeatmap({ c, o }: { c: unknown; o: unknown }) {
   )
 }
 
-function Detail({ id, sel, detail, nameOf }: { id: string; sel: { runId: string; source: string }; detail: BtDetailResult | null; nameOf: (k: string) => string }) {
-  const head = <CardHead title="실행 상세" note={`${sel.runId} · ${sel.source === 'remote' ? 'Supabase' : '로컬 파일'}`} />
+function Detail({ id, sel, detail, nameOf, caption, onLocate, onClose }: { id: string; sel: { runId: string; source: string }; detail: BtDetailResult | null; nameOf: (k: string) => string; caption: string | null; onLocate: () => void; onClose: () => void }) {
+  const head = (
+    <>
+      <CardHead title="실행 상세" note={`${sel.runId} · ${sel.source === 'remote' ? 'Supabase' : '로컬 파일'}`}>
+        <button type="button" className={css.small} onClick={onLocate}>목록에서 위치</button>
+        <button type="button" className={css.small} onClick={onClose} aria-label="상세 닫기">닫기</button>
+      </CardHead>
+      {caption && <p className={css.detailCaption}>{caption}</p>}
+    </>
+  )
   const wrap = (body: React.ReactNode) => <div id={id} className={css.card}>{head}{body}</div>
   if (!detail) return wrap(<p className={css.note}>불러오는 중…</p>)
   if (!detail.ok) return wrap(<p className={css.bad}>상세를 읽지 못했다 — {detail.message}</p>)
@@ -780,7 +836,7 @@ function Detail({ id, sel, detail, nameOf }: { id: string; sel: { runId: string;
 
   return wrap(
     <>
-      <p className={css.note}>기간 {Array.isArray(s.period) ? `${String(s.period[0])} ~ ${String(s.period[1])}` : NO_DATA} · 시작 자금 {asNum(s.startEquity) !== null ? `${equityLabel(s.startEquity as number)}원(모의 가정)` : NO_DATA} · 설정 {st && st.virtual === true ? '가상(탭에서 고른 조합)' : '운영과 같음'} · 월간 보유 비중 {values && asNum(values.core_pct) !== null ? `${values.core_pct as number}%` : NO_DATA} · 규칙 {rulesLabel(isObj(s.experiment) && typeof s.experiment.coreMode === 'string' ? s.experiment.coreMode : null)}{isObj(s.experiment) && s.experiment.virtualSwing === 'pb-b1c' ? ' · 하락장 신고가 뒤 재눌림 포함(일봉 근사)' : ''} · {coreHoldLabel(etfCode0)}{s.driftWarning === true ? ' · drift 경고' : ''}</p>
+      <p className={css.note}>기간 {Array.isArray(s.period) ? `${String(s.period[0])} ~ ${String(s.period[1])}` : NO_DATA} · 시작 자금 {asNum(s.startEquity) !== null ? `${equityLabel(s.startEquity as number)}원(모의 가정)` : NO_DATA} · 설정 {st && st.virtual === true ? '가상(탭에서 고른 조합)' : '운영과 같음'} · 월간 보유 비중 {values && asNum(values.core_pct) !== null ? `${values.core_pct as number}%` : NO_DATA} · 규칙 {rulesLabel(isObj(s.experiment) && typeof s.experiment.coreMode === 'string' ? s.experiment.coreMode : null)}{isObj(s.experiment) && s.experiment.virtualSwing === 'pb-b1c' ? ' · 하락장 신고가 뒤 재눌림 포함(일봉 근사)' : ''}{isObj(s.experiment) && s.experiment.virtualPanic === true ? ' · 하락장 투매일 반등 포함(일봉 근사)' : ''} · {coreHoldLabel(etfCode0)}{s.driftWarning === true ? ' · drift 경고' : ''}</p>
       {/* 실행 메모리 실측 — 요약의 runtime(러너가 끝에 1회 기록 · 옛 요약에는 없다). 필요 추정치를 맞추는 근거라 숨기지 않는다. */}
       <p className={css.note}>메모리 — 최대 사용 {rt && asNum(rt.peakRssMB) !== null ? gbOf(rt.peakRssMB as number) : NO_DATA} · 실행 상한 {rt && asNum(rt.limitMB) !== null ? gbOf(rt.limitMB as number) : NO_DATA} · 실행기 {rt && rt.runner === 'node' ? '일반 Node' : rt && rt.runner === 'electron' ? '내장 Node' : NO_DATA}</p>
       <div className={css.detailGrid}>

@@ -16,6 +16,7 @@
  *         스펙 docs/archive/WORK-2026-11-14-regime-downtrend-experiment-spec.md) — 요약·상세에 experiment 필드 · 미지정이면 출력 불변
  *     ... --single ... [--virtual-swing s2a|dx-q1|dx-q2|ea-v0|ea-v1|pb-a|pb-b|pb-c]   # 후보 DW·DY·EA·EG(pb-* = 하락장 × 종목 상승 추세 눌림목 · docs/WORK-2026-11-18-eg-downtrend-pullback-spec.md) — F 매핑 + 가상 스윙 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
  *         (예외 조합 1개: --core-mode v2 + --virtual-swing pb-b1c · 후보 EI §13 — 운영 조건 그대로의 EI 백테스트)
+ *     ... --single ... [--virtual-panic]   # 후보 FT-E — 하락장 투매일 반등 흐름(일봉 근사 · 신호 = engine/panicRebound.mjs::judgePanic · 단독 또는 --virtual-swing pb-b1c 와 · 미지정이면 출력·run_id 불변)
  *         스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
  *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
  *     ... --single ... [--sizing none|r1s]   # 위험 기준 사이징 실험(EQ 문서 §17 · 단독) — 요약 experiment.sizing·sizingStats · 미지정이면 출력 불변
@@ -58,7 +59,8 @@ import { mcapUniverse } from './dn-h5b.mjs'
 import { BEAR_MODES, indexIndicators, loadPeriod, regimeFor } from './l-backtest-run.mjs'
 import { PERIODS as PR_PERIODS } from './l-plan-replay.mjs'
 import { applyVirtual } from './virtual-downtrend.mjs'
-import { applySwing, coreVolScaleOf, dxOps, eaOps, pbOps, s2aOps, SWING_KINDS } from './virtual-swing.mjs'
+import { applySwing, coreVolScaleOf, dxOps, eaOps, pbOps, s2aOps, swingKey, SWING_KINDS } from './virtual-swing.mjs'
+import { judgePanic, PANIC_KEY, WINDOW_DAYS as PANIC_WINDOW } from '../../engine/panicRebound.mjs'
 import { minuteSource } from './minute-bars.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -370,6 +372,29 @@ async function picksFor(S, loadFrom, from, to, regimeMode = 'default') {
   return picksMemo.get(key)
 }
 let minute = null
+/**
+ * 후보 FT-E(백테스트) — 투매 신호(J → 티커 목록 · 트리거된 J 만). 판정은 운영과 같은 `judgePanic` 1벌(raw-ext 20일 창 · 부분 원천 = ok:false = 신호 없음).
+ * J 범위 = 평가 시작 직전 거래일 ~ 끝(시뮬레이터가 `tradingDays[di − 1]` 로 찾는다). 통계는 요약 experiment.panic.stats 로 나간다.
+ */
+export function panicSignalsOf(extDays, from, to) {
+  const signals = new Map()
+  const stats = { judged: 0, notJudged: 0, triggered: 0 }
+  const i0 = Math.max(PANIC_WINDOW - 1, extDays.findIndex((d) => d.date >= from) - 1)
+  for (let j = i0; j >= 0 && j < extDays.length && extDays[j].date <= to; j++) {
+    const r = judgePanic({ days: extDays.slice(j + 1 - PANIC_WINDOW, j + 1) })
+    if (!r.ok) {
+      stats.notJudged++
+      continue
+    }
+    stats.judged++
+    if (r.triggered) {
+      stats.triggered++
+      signals.set(r.signalDate, r.picks.map((x) => x.ticker))
+    }
+  }
+  return { signals, stats }
+}
+const panicMemo = new Map() // 원천·구간이 같으면 보수/낙관이 신호를 공유한다
 const swingMemo = new Map() // 후보 DW·DY — 원천·구간·종류가 같으면 보수/낙관이 신호를 공유한다(행은 시뮬레이터가 사본으로 배정)
 const envPct = opt('env-daily-loss') !== null ? Number(opt('env-daily-loss')) : Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT) // daemon.mjs:169 와 같은 판독
 
@@ -415,6 +440,12 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
     // 후보 EG — 하락장 × 종목 상승 추세 눌림목(A 과매도 · B 20일선 지지 · C 장대양봉 뒤 눌림)
     if (!swingMemo.has(mk)) swingMemo.set(mk, kind === 's2a' ? s2aOps(args) : kind.startsWith('ea-') ? eaOps({ ...args, idxBy: B.idxBy, kind }) : kind.startsWith('pb-') ? pbOps({ ...args, kind }) : dxOps({ ...args, idxBy: B.idxBy, kind }))
     mode.ops.swing = swingMemo.get(mk)
+  }
+  // 후보 FT-E — --virtual-panic 일 때만 주입(없으면 시뮬레이터 무변화)
+  if (S.virtualPanic) {
+    const pk = `${loadFrom}|${loadTo}|${from}|${to}`
+    if (!panicMemo.has(pk)) panicMemo.set(pk, panicSignalsOf(B.extDays, from, to))
+    mode.ops.panic = { signals: panicMemo.get(pk).signals, sizePct: S.virtualPanic.sizePct }
   }
   return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
 }
@@ -712,7 +743,8 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
     settings: {
       source: settings.source,
       virtual: !!settings.virtual,
-      mapping: Object.fromEntries(Object.keys(MAP_CELLS).map((c) => [c, Array.isArray(v[c]) ? [...v[c]] : []])),
+      // 후보 FT-E — 투매는 매핑이 아니라 --virtual-panic 흐름으로 돈다 → 표시용 매핑(결과 목록 · Supabase 행)에만 하락장 칸 끝에 붙인다(매핑 순서 [EI, 투매] 와 같다)
+      mapping: Object.fromEntries(Object.keys(MAP_CELLS).map((c) => [c, [...(Array.isArray(v[c]) ? v[c] : []), ...(c === 'downtrend_strategy_keys' && experiment?.virtualPanic === true ? [PANIC_KEY] : [])]])),
       sha256: settings.sha256,
       values: v,
     },
@@ -751,6 +783,10 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
           ...(tag === 'pb' ? { stats: pb ? nums(pb, 0) : null } : {}), // EG 신호 통계(일수·행 수만 · 문자열 0)
         },
       })
+    }
+    // 후보 FT-E — --virtual-panic 실행만(키가 없으면 위 출력 그대로). 집계 수치만(티커·날짜 0).
+    if (experiment.virtualPanic === true) {
+      Object.assign(out.experiment, { virtualPanic: true, panic: { 보수: nums(experiment.panic?.보수, 0), 낙관: nums(experiment.panic?.낙관, 0), stats: nums(experiment.panic?.stats, 0) } })
     }
     // 후보 DZ — --core-rule 실행만(키가 없으면 위 출력 그대로). 집계 수치·거래일 수 배열만(티커·날짜 0).
     const ints = (a) => (Array.isArray(a) ? a.filter(Number.isInteger) : [])
@@ -828,6 +864,9 @@ async function duMain() {
   if (virtualDowntrend !== null && regimeMode !== 'default') fail('BAD_VIRTUAL', `--virtual-downtrend 는 --regime-mode default 에서만(받은 값 ${regimeMode} · 국면×가상 조합 금지 — 단독 효과부터)`)
   // 후보 DW 규칙 19 — --single 전용 · 단독 효과(가상 하락장·국면 변형과 섞지 않는다) · 미지정 = 현행(출력·run_id·codeHash 불변)
   const virtualSwing = flag('virtual-swing') ? opt('virtual-swing') : null
+  // 후보 FT-E(백테스트) — 하락장 투매일 반등 흐름(일봉 근사 · 단독 또는 EI(pb-b1c)와 함께 · 그 밖 실험과는 거부)
+  const virtualPanic = flag('virtual-panic')
+  if (virtualPanic && (virtualDowntrend !== null || regimeMode !== 'default' || (virtualSwing !== null && virtualSwing !== 'pb-b1c'))) fail('BAD_PANIC', '--virtual-panic 은 단독 또는 --virtual-swing pb-b1c 와만(가상 하락장·국면 변형·그 밖 스윙과 섞지 않는다)')
   if (virtualSwing !== null && !SWING_KINDS.includes(virtualSwing)) fail('BAD_SWING', `--virtual-swing 는 ${SWING_KINDS.join('·')} 만(받은 값 ${virtualSwing})`)
   if (virtualSwing !== null && virtualDowntrend !== null) fail('BAD_SWING', `--virtual-swing 은 가상 하락장(${virtualDowntrend})과 함께 못 쓴다`)
   if (virtualSwing !== null && regimeMode !== 'default') fail('BAD_SWING', `--virtual-swing 은 --regime-mode default 에서만(받은 값 ${regimeMode})`)
@@ -841,6 +880,7 @@ async function duMain() {
   // 후보 EI §13 — 유일한 예외 조합 = v2(운영 EF 규칙) + pb-b1c(운영 EI 규칙의 일봉 구현). 두 기능은 각자 하던 일을 그대로 한다
   //   (EF = 국면 무관 재조정·2단 일일 손실 · pb-b1c = 하락장 흐름 · 단기 몫). 다른 swing 종류·v1·v3 조합은 미검증이라 거부 유지.
   const eiOps = coreMode === 'v2' && virtualSwing === 'pb-b1c'
+  if (virtualPanic && coreMode !== null && coreMode !== 'v2') fail('BAD_PANIC', `--virtual-panic 은 --core-mode v2 와만(받은 값 ${coreMode})`)
   if (coreMode !== null && (coreRule !== null || virtualDowntrend !== null || (virtualSwing !== null && !eiOps) || regimeMode !== 'default')) fail('BAD_CORE_MODE', `--core-mode 는 --core-rule·--virtual-*·--regime-mode≠default 와 함께 못 쓴다(예외: --core-mode v2 + --virtual-swing pb-b1c)`)
   const features = coreRule === null
     ? ALL_FEATURES
@@ -858,6 +898,7 @@ async function duMain() {
   const sizing = flag('sizing') ? opt('sizing') : null
   if (sizing !== null && !SIZING_MODES.includes(sizing)) fail('BAD_SIZING', `--sizing 은 ${SIZING_MODES.join('·')} 만(받은 값 ${sizing})`)
   if (sizing !== null && (coreRule !== null || coreMode !== null || coreEtf !== null || virtualDowntrend !== null || virtualSwing !== null || regimeMode !== 'default')) fail('BAD_SIZING', '--sizing 은 다른 실험 옵션과 함께 못 쓴다(단독 효과부터)')
+  if (virtualPanic && (coreRule !== null || coreEtf !== null || sizing !== null)) fail('BAD_PANIC', '--virtual-panic 은 --core-rule·--core-etf·--sizing 과 함께 못 쓴다(미검증 조합)')
   const coreModeFeatures = coreMode === null ? null : { ...ALL_FEATURES, coreMetrics: true, coreRegimeFree: true, ...(coreMode === 'v1' ? {} : { splitDailyLoss: true, envLossLimit: resolveDailyLossLimit(envPct, undefined).pct }), ...(coreMode === 'v3' ? { coreVolScale: true } : {}), ...(coreReentry !== null ? { coreReentryAfterTrip: true, coreReentry } : {}) }
   if (empty) fail('NO_SOURCE', `원천 없음(${BT_DIR})`)
   const startEquity = Number(opt('equity'))
@@ -903,6 +944,17 @@ async function duMain() {
     }
   }
   // 후보 EF 후속 — 옛 "하락장 매핑 [] 에서만" 거부를 지웠다: 시뮬레이터가 국면 무관 모드에서 하락장 예외일에도 월간 트랙을 돈다(운영 EF R2-2 와 같음).
+  // 후보 FT-E — 투매 키는 하락장 매핑으로 돌지 않는다(러너가 1단계 선발을 그 키에 배정하게 된다) · --virtual-panic 흐름으로만.
+  //   GUI 는 매핑에서 키를 빼고 인자를 붙인다(gui/main/backtest.ts::eiRunOf). 함께 도는 하락장 키는 EI 가상 키(pb-b1c)뿐 · 비중 = 투매 행 position_size_pct(⛔ 지어내지 않는다).
+  const dtKeys = Array.isArray(S.settings.downtrend_strategy_keys) ? S.settings.downtrend_strategy_keys : []
+  if (dtKeys.includes(PANIC_KEY)) fail('BAD_PANIC', `downtrend_strategy_keys 에 ${PANIC_KEY} 가 있다 — 매핑에서 빼고 --virtual-panic 으로 돌린다`)
+  if (virtualPanic) {
+    const ei = virtualSwing === 'pb-b1c' ? swingKey('pb-b1c') : null
+    if (dtKeys.some((k) => k !== ei)) fail('BAD_PANIC', `--virtual-panic 과 함께 도는 하락장 키는 EI(pb-b1c)뿐이다 (받은 값 ${JSON.stringify(dtKeys)})`)
+    const sizePct = S.strategies[PANIC_KEY]?.position_size_pct
+    if (!(typeof sizePct === 'number' && sizePct > 0 && sizePct <= 20)) fail('BAD_PANIC', `${PANIC_KEY} 행의 position_size_pct 가 0 초과 20 이하가 아니다 (${JSON.stringify(sizePct)}) — 행이 없으면 seed-strategies 로 시딩한다`)
+    S = { ...S, virtualPanic: { sizePct } }
+  }
   const [L, F, T] = [compactOf(loadFrom), compactOf(from), compactOf(to)]
   const B = baseFor(L, T, regimeMode)
   let judgments = null
@@ -956,7 +1008,7 @@ async function duMain() {
   ]
   const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + hashFiles.map((f) => readFileSync(join(HERE, f), 'utf8')).join('')).slice(0, 12)
   const now = new Date()
-  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(sizing !== null ? [`sizing=${sizing}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(virtualPanic ? ['virtual-panic'] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(sizing !== null ? [`sizing=${sizing}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
   // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
@@ -973,13 +1025,14 @@ async function duMain() {
     if (!st) die(`${virtualSwing} 신호 통계를 찾지 못했다(메모 키 ${virtualSwing}|${L}|${T}|${F}|${T}) — runOne 의 메모 키와 어긋났다`)
     return st
   }
-  const experiment = experimental || virtualSwing || coreRule !== null || coreMode !== null || coreEtf !== null || sizing !== null
+  const experiment = experimental || virtualSwing || virtualPanic || coreRule !== null || coreMode !== null || coreEtf !== null || sizing !== null
     ? {
         regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
         ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
         ...(virtualSwing?.startsWith('dx-') ? { virtualSwing, skey: S.skey, dx: { 보수: runs.보수.dx, 낙관: runs.낙관.dx, stats: dxStats() } } : {}),
         ...(virtualSwing?.startsWith('ea-') ? { virtualSwing, skey: S.skey, ea: { 보수: runs.보수.ea, 낙관: runs.낙관.ea, stats: dxStats() } } : {}),
         ...(virtualSwing?.startsWith('pb-') ? { virtualSwing, skey: S.skey, pb: { 보수: runs.보수.pb, 낙관: runs.낙관.pb, stats: dxStats() } } : {}),
+        ...(virtualPanic ? { virtualPanic: true, panic: { 보수: runs.보수.panic, 낙관: runs.낙관.panic, stats: panicMemo.get(`${L}|${T}|${F}|${T}`)?.stats ?? die('투매 신호 통계를 찾지 못했다 — runOne 의 메모 키와 어긋났다') } } : {}),
         ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
         ...(coreMode !== null ? { coreMode, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics }, volScale: runs.보수.volScale ?? null } : {}),
         ...(ec ? { ec } : {}),

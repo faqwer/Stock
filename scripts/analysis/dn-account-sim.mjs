@@ -33,7 +33,8 @@ import { resolveIntradayTrigger } from '../../engine/intradayTrigger.mjs'
 import { LEADER_L1_KEY, planLeaderCandidate } from '../../engine/leaderL1.mjs'
 import { ceilToTick, floorToTick } from '../../engine/pricing.mjs'
 import { isDailyLossBreached, openingCarryKRW } from '../../engine/risk.mjs'
-import { DOWNTREND_ELIGIBLE_KEYS, resolveActiveStrategies, strategyCapacity, strategyHeldCount, strategyToParams } from '../../engine/state.mjs'
+import { MAX_HOLD as PANIC_MAX_HOLD, PANIC_KEY, STOP_RATIO_PCT as PANIC_STOP_PCT } from '../../engine/panicRebound.mjs'
+import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITIONS, resolveActiveStrategies, strategyCapacity, strategyHeldCount, strategyToParams } from '../../engine/state.mjs'
 import { strategyEntryBlock, strategyRules } from '../../engine/strategyRules.mjs'
 import { applyDerivedLines, baseEquityOf, fillSatelliteFlows, fillSatellites, oneShareBudget, planCandidate, quoteLineViolations, resolveEntryRef, satelliteInputsOf } from '../build-plan.mjs'
 import { SETTINGS, STRATEGIES } from '../seed-strategies.mjs'
@@ -90,6 +91,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     traded: { core: 0, l1: 0, short: 0 },
     // 후보 DW·DY — ops.swing 이 있을 때만 요약에 나간다(키 = tag · s2a 는 DW 4키 그대로 = DW parity · dx 는 heldOther 를 더한다)
     //   heldSkipped = 신호 중 **모든 몫**(코어·L1·단기 · 자기 몫 포함) 보유 티커 수 · heldOther = 그중 자기 몫(vkey)을 뺀 보유
+    // 후보 FT-E(백테스트) — ops.panic 이 있을 때만 요약에 나간다(신호일 · 매수 · 자리 없음 · 현금 부족)
+    panic: ops?.panic ? { events: 0, buys: 0, noSlot: 0, cashSkip: 0 } : null,
     swing: ops?.swing ? { signals: 0, heldSkipped: 0, planned: 0, entered: 0, ...(ops.swing.tag === 's2a' ? {} : { heldOther: 0 }) } : null,
     // 후보 DZ — 코어 공백(트립으로 코어를 판 날의 di → 다음 코어 매수 체결) · ⓐ1 재편입 대기(트립일). 출력은 ops.coreMetrics 일 때만.
     coreGapFrom: null,
@@ -263,8 +266,10 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       if (p.qty <= 0) closeOut(p, t, 'DAY0')
       else positions.push(p)
     }
-    if (ops) await opsPlan(t, di, tryEnter)
-    else {
+    if (ops) {
+      await opsPlan(t, di, tryEnter)
+      if (ops.panic) panicEnter(t, di) // 후보 FT-E — opsPlan 의 국면 게이트 밖(투매 단독 실행) · ⛔ else 짝을 이 줄에 붙이지 마라
+    } else {
       const pk = picksByDay.get(t)
       if (pk) {
         const equity = cash + positions.reduce((a, p) => a + p.qty * lastClose(p, di - 1), 0)
@@ -327,6 +332,12 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           continue
         }
         p.holdingDays++
+        continue
+      }
+      // 후보 FT-E — 투매 포지션은 손절선 고정 · 익절 없음 · 보유 PANIC_MAX_HOLD(5)일째 장후 → 다음 날 시가(⛔ 다른 장후 규칙을 타지 않는다)
+      if (ops?.panic && p.key === PANIC_KEY) {
+        p.holdingDays++
+        if (p.holdingDays >= PANIC_MAX_HOLD) p.pendingExit = 'FT_HOLD'
         continue
       }
       // mode.eodRule — DN-1 H3 처럼 장후 판정으로 익일 시가 청산을 거는 변형(운영 `eodExit NEXT_OPEN` 장치와 같은 결)
@@ -543,6 +554,56 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     if (X.day.tripped) fail(6, `${what} — 일일 손실 트립 뒤 매수`)
     if (isCore && X.day.coreSellsLeft > 0) fail(6, `${what} — 코어 매도 ${X.day.coreSellsLeft}건 미완 상태의 코어 매수`)
     if (isCore && regime === 'DOWNTREND' && !ops.coreRegimeFree) fail(5, `${what} — 하락장 코어 매수`) // 후보 EB 만 해제
+  }
+
+  /** 후보 FT-E — 투매 진입(하루 1회 · opsPlan 뒤 · 트립 날 0). */
+  function panicEnter(t, di) {
+    // 후보 FT-E — 하락장 투매일 반등(일봉 근사 · `FT-3` 임시 줄을 정식화). 신호 = J(직전 거래일) 엔진 `judgePanic` 트리거(ops.panic.signals · 러너가 만든다).
+    //   진입 = 오늘 시가 · 매핑 순서 [EI, 투매] 대로 EI·단기 배정 **뒤** · 자리·노출은 전 보유와 공유(DOWNTREND 상한 2종목·20% · 운영 freeSlots 와 같다) ·
+    //   이 전략 보유 중에는 새 신호를 무시(⛔ 정원으로 바꾸지 마라 · 운영 규칙) · 손절 = 시가 × 93% 고정 · 익절 없음 · 5일째 장후 → 다음 날 시가.
+    //   ⚠️ 운영과 다른 점(근사): 가격선 호가 정렬·진입 창(시가 체결이면 늘 안쪽)·신호 종가 괴리 가드(±상장 이벤트)는 재지 않는다 ·
+    //   예산 기준 = 전일 종가 평가 자산(운영 baseEquityOf 는 원가 기준).
+    //   opsPlan 밖에 둔다 — opsPlan 은 하락장 매핑 [] 이면 국면 게이트에서 먼저 돌아가 투매 단독 실행이 0건이 된다(리뷰 차단 1).
+    const regime = ops.regimeAt.get(t) ?? null
+    if (regime === 'DOWNTREND' && !X.day.tripped && !positions.some((q) => q.qty > 0 && q.key === PANIC_KEY)) {
+      const picks = ops.panic.signals.get(tradingDays[di - 1])
+      if (picks) {
+        const eq0 = curve.at(-1)?.equity ?? startEquity
+        // 국면 최대 종목 수·노출은 **전 보유**를 센다(운영 freeSlots · strategies.md · 몫 필터 금지 — 리뷰 차단 2)
+        const sh = positions.filter((q) => q.qty > 0)
+        let slots = DOWNTREND_MAX_POSITIONS - sh.length
+        let room = (eq0 * DOWNTREND_EXPOSURE_PCT) / 100 - sh.reduce((q, x) => q + x.qty * x.avg, 0)
+        const size = (eq0 * ops.panic.sizePct) / 100
+        X.panic.events++
+        if (slots <= 0) X.panic.noSlot++
+        for (const tk of picks) {
+          if (slots <= 0) break
+          const s = ops.series.get(tk)
+          const ti = s?.at.get(t)
+          if (ti === undefined || ti < 1 || !(s.bars[ti].open > 0)) continue
+          if (positions.some((q) => q.qty > 0 && q.ticker === tk)) continue
+          const b = s.bars[ti]
+          const fill = b.open
+          const qty = Math.floor(Math.min(size, room) / fill)
+          if (qty < 1) break
+          if (qty * fill > cash) {
+            X.panic.cashSkip++
+            continue
+          }
+          buyGuard(`${t} 투매 ${tk}`, false, regime)
+          cash -= qty * fill
+          X.traded.short += qty * fill
+          slots--
+          room -= qty * fill
+          X.panic.buys++
+          const stop = (fill * PANIC_STOP_PCT) / 100
+          const p = { ticker: tk, key: PANIC_KEY, bucket: 'short', market: s.market, s, qty, avg: fill, stop, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
+          if (mode.day0Close ? b.close <= stop : b.low <= stop) sell(p, p.qty, mode.day0Close ? b.close : stop)
+          if (p.qty <= 0) closeOut(p, t, 'DAY0')
+          else positions.push(p)
+        }
+      }
+    }
   }
 
   /** R4-5·R4-6 — 09:03 계획(운영 게이트 순서 · 운영 함수) + 체결(코어 매도 → 코어 매수 → 단기·L1). */
@@ -964,6 +1025,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       skippedCash: X.skipped,
       corpActions: X.corpActions,
       ...(ops.swing ? { [ops.swing.tag]: X.swing } : {}),
+      ...(ops.panic ? { panic: X.panic } : {}),
       // 후보 EB — V3 재조정일 s 분포(미지정이면 키 없음)
       ...(ops.coreVolScale ? { volScale: volScaleStats(X.volScales) } : {}),
       // 후보 EK-2 — --core-etf 실행만(미지정이면 키 없음). 노출 = 평가일 평균(종가 평가 ÷ 자산) · 금액 = 재조정 1회 평균

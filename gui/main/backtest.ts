@@ -476,9 +476,10 @@ export function validateRunInput(i: unknown): string | null {
     if (!Array.isArray(v) || v.some((k) => typeof k !== 'string')) return `매핑 형식 오류 (${c})`
   }
   if (Object.keys(m).some((k) => !(MAP_CELLS as readonly string[]).includes(k))) return '매핑에 알 수 없는 칸'
-  // 후보 EI §13 — 이 전략은 러너의 별도 흐름(pb-b1c)으로 돈다. 다른 하락장 전략과의 합계 상한 공유는 검증되지 않았다 → 단독만.
+  // 후보 EI §13 · FT-E — 두 전략은 러너의 별도 흐름(pb-b1c · --virtual-panic)으로 돈다. 둘끼리는 운영과 같은 합계 상한을 공유한다(FT-3 재현) ·
+  //   그 밖 하락장 전략과의 공유는 검증되지 않았다 → 이 둘이 있으면 하락장 칸은 이 둘로만.
   const dt = m.downtrend_strategy_keys as string[]
-  if (dt.includes(EI_KEY) && dt.length > 1) return '하락장 신고가 뒤 재눌림은 하락장 칸에 혼자만 고를 수 있다 — 다른 하락장 전략과 함께 도는 경우(두 흐름의 합계 상한 공유)는 백테스트로 검증되지 않았다. 하나만 남기고 다시 실행한다.'
+  if ((dt.includes(EI_KEY) || dt.includes(PANIC_KEY)) && dt.some((k) => k !== EI_KEY && k !== PANIC_KEY)) return '하락장 신고가 뒤 재눌림·투매일 반등은 하락장 칸에서 둘끼리만 함께 고를 수 있다 — 다른 하락장 전략과 함께 도는 경우(흐름 간 합계 상한 공유)는 백테스트로 검증되지 않았다. 다른 전략을 빼고 다시 실행한다.'
   return null
 }
 
@@ -487,9 +488,13 @@ export function validateRunInput(i: unknown): string | null {
  * 같은 규칙의 일봉 구현 = `--virtual-swing pb-b1c` — 매핑(=settings 패치)에서 키를 빼고 인자를 붙인다(러너가 하락장 칸 [] 만 받는다).
  */
 export const EI_KEY = 'downtrend-second-pullback'
+/** 후보 FT-E — 하락장 투매일 반등도 매핑이 아니라 러너 흐름(`--virtual-panic` · 일봉 근사)으로 돈다. 같은 함수가 두 키를 빼고 인자를 붙인다. */
+export const PANIC_KEY = 'downtrend-panic-rebound'
 export function eiRunOf(mapping: MappingInput): { mapping: MappingInput; extra: string[] } {
-  if (!mapping.downtrend_strategy_keys.includes(EI_KEY)) return { mapping, extra: [] }
-  return { mapping: { ...mapping, downtrend_strategy_keys: mapping.downtrend_strategy_keys.filter((k) => k !== EI_KEY) }, extra: ['--virtual-swing', 'pb-b1c'] }
+  const dt = mapping.downtrend_strategy_keys
+  if (!dt.includes(EI_KEY) && !dt.includes(PANIC_KEY)) return { mapping, extra: [] }
+  const extra = [...(dt.includes(EI_KEY) ? ['--virtual-swing', 'pb-b1c'] : []), ...(dt.includes(PANIC_KEY) ? ['--virtual-panic'] : [])]
+  return { mapping: { ...mapping, downtrend_strategy_keys: dt.filter((k) => k !== EI_KEY && k !== PANIC_KEY) }, extra }
 }
 
 /**
@@ -646,9 +651,9 @@ async function runCoverage(roots: Roots, from: string, to: string): Promise<Cove
 }
 
 // 백테스트 러너가 신호를 만들지 못하는 전략 — 고르면 거래 0건이 표시 없이 결과가 된다(오해).
-// EI 는 eiRunOf 로 pb-b1c 흐름에 싣는다(§13). 투매일 반등(FT-E)은 러너가 투매 흐름을 만들지 못한다 — `FT-3` 은
-// 실행 뒤 되돌린 임시 줄로 쟀다. ponytail: 러너에 투매 흐름을 넣는 것은 별도 스펙(요청 시) — 그때 이 목록에서 뺀다.
-export const BACKTEST_UNSUPPORTED_KEYS: readonly string[] = ['downtrend-panic-rebound']
+// EI 는 eiRunOf 로 pb-b1c 흐름에 · 투매일 반등(FT-E)은 --virtual-panic 흐름에 싣는다(2026-12-14 · FT-3 P3 재현). 지금은 비어 있다 —
+// 러너가 못 돌리는 하락장 전략이 새로 생기면 여기에 넣는다(목록과 후보 술어는 남겨 둔다).
+export const BACKTEST_UNSUPPORTED_KEYS: readonly string[] = []
 
 function optionsOf(roots: Roots): OptionsResult {
   const memory = memoryInfo()
