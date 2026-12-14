@@ -246,7 +246,9 @@ function parseMappingDraft(
 
 /**
  * 실효 부등식 경고 (④ 9회차 P2). 목록 앞쪽 전략들의 정원 합이 국면 동시보유 상한에 먼저 도달하면
- * 그 뒤 전략은 후보를 배정받아도 전부 잘린다 — 저장을 막지는 않고 카드에 알리기만 한다.
+ * 앞선 전략이 정원을 다 채운 날 그 뒤 전략은 자리를 받지 못한다(배정은 `fillSatelliteFlows` 가 앞 흐름이
+ * 실제로 가져간 수를 뺀 잔여 슬롯을 넘기므로 앞 후보가 적은 날에는 뒤 전략도 들어간다 — FT-E 2026-12-14 문구 정정).
+ * 저장을 막지는 않고 카드에 알리기만 한다.
  */
 function capWarning(
   keys: string[],
@@ -758,7 +760,7 @@ export default function StrategiesView({ strategies }: Props) {
                     {warn && (
                       <p className={styles.warn}>
                         ⚠️ 앞선 전략의 정원 합({warn.sum})이 국면 동시보유 상한({warn.cap}) 이상입니다 —{' '}
-                        <strong>{warn.cutAfter}번째 이후 전략은 후보를 배정받아도 전부 잘립니다.</strong>{' '}
+                        <strong>{warn.cutAfter}번째 이후 전략은 앞선 전략이 정원을 다 채운 날에는 자리를 받지 못합니다</strong> (앞선 전략 후보가 적은 날에는 남은 자리를 씁니다).{' '}
                         각 전략의 정원을 줄이거나 국면 동시보유 상한을 늘리세요.
                       </p>
                     )}
@@ -865,7 +867,7 @@ export default function StrategiesView({ strategies }: Props) {
                 {dtWarn && (
                   <p className={styles.warn}>
                     ⚠️ 앞선 전략의 정원 합({dtWarn.sum})이 하락장 상한({dtWarn.cap}) 이상입니다 —{' '}
-                    <strong>{dtWarn.cutAfter}번째 이후 전략은 후보를 배정받아도 전부 잘립니다.</strong>
+                    <strong>{dtWarn.cutAfter}번째 이후 전략은 앞선 전략이 정원을 다 채운 날에는 자리를 받지 못합니다</strong> (앞선 전략 후보가 적은 날에는 남은 자리를 씁니다).
                   </p>
                 )}
                 {dtMismatch.length > 0 && (

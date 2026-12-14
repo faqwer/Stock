@@ -1065,7 +1065,7 @@ export function effectiveQuotaWarning(activeStrategies, regimeMaxPositions, regi
     if (sum >= regimeMaxPositions) {
       return (
         `⚠️ 국면 ${regimeName} · 앞선 전략 정원 합 ${sum} ≥ 국면 상한 ${regimeMaxPositions} — ` +
-        `${i + 2}번째 이후 전략에 배정된 후보는 전부 잘린다 (GUI 에서 정원 또는 국면 상한을 조정하라)`
+        `${i + 2}번째 이후 전략은 앞선 전략이 정원을 다 채운 날 자리를 받지 못한다 (앞선 후보가 적은 날에는 남은 자리를 쓴다 · GUI 에서 정원 또는 국면 상한을 조정할 수 있다)`
       )
     }
   }
