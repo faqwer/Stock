@@ -29,7 +29,8 @@ import { fetchSnapshotDay, readSnapshotWindow, writeJudgment } from './leader-l1
 export const EI_LINE_MARKER = 'EI_SIGNAL_LINE '
 export const eiSignalPath = (effectiveIso) => cachePath('ei-signal', `signal-${effectiveIso}.json`)
 
-const REASON_KO = {
+/** KRX 수집 사유 문구 — `panic-signal.mjs` 가 import 한다(⛔ 사본 금지). */
+export const REASON_KO = {
   EMPTY: 'KRX 미게시',
   KEY_MISSING: 'KRX_API_KEY 미설정',
   KEY_REJECTED: 'KRX 키 거부',

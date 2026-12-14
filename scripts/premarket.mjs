@@ -43,9 +43,10 @@ import { sendText } from '../engine/notify/telegram.mjs'
 import { lineFromStdout } from './dart-disclosures.mjs'
 import { REGIME_KO } from '../engine/notify/templates.mjs'
 import { DATA_ROOT, REPO_ROOT } from '../engine/paths.mjs'
-import { DOWNTREND_MAX_POSITIONS, DOWNTREND_SECOND_PULLBACK_KEY, loadSettings, loadStrategies, readJSON, resolveActiveStrategies, statePath, writeJSON } from '../engine/state.mjs'
+import { DOWNTREND_MAX_POSITIONS, DOWNTREND_PANIC_REBOUND_KEY, DOWNTREND_SECOND_PULLBACK_KEY, loadSettings, loadStrategies, readJSON, resolveActiveStrategies, statePath, writeJSON } from '../engine/state.mjs'
 import { httpTimeoutMs } from '../engine/httpTimeout.mjs'
 import { EI_LINE_MARKER } from './ei-signal.mjs'
+import { PANIC_LINE_MARKER } from './panic-signal.mjs'
 import { SYNC_PARENT_TIMEOUT_MS } from '../engine/sync/base.mjs'
 
 /** GUI(`gui/main/premarket.ts`)가 stdout에서 이 접두어가 붙은 **마지막** 줄을 결과로 읽는다. */
@@ -203,7 +204,7 @@ const DISCLAIMER = `※ 정보 제공 목적이며 투자 자문이 아닙니다
  * 생긴다 · `G-Y7c`). ⛔ 여기서 자르거나 줄 수를 제한하지 마라 — 4096자는 `sendText` 소유(AK).
  * 내부 code 는 꼬리 줄에만(BK Q4). message 는 경로를 지운다(`G-Y7d`).
  */
-export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks, shadow = null, downtrendNames = null, disclosure = null, ei = null }) {
+export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, totalBudgetKRW, skipped, daemonUp, today, blocks, shadow = null, downtrendNames = null, disclosure = null, ei = null, panic = null }) {
   // 옛 `runStage2` 인라인 문구 그대로 — 수치·데몬 분기 의미는 그쪽 주석(규칙 33)이 소유한다.
   const money = `총 예산 ${totalBudgetKRW.toLocaleString('ko-KR')}원${skipped ? ` · 제외 ${skipped}건` : ''}`
   // CN-4 — 하락장 매핑 예외가 켜진 날(`downtrendNames` 가 문자열)은 "신규 진입 금지" 가 거짓이다.
@@ -221,7 +222,8 @@ export function stage2DoneLines({ regimeLabel, candidateCount, allowNewEntry, to
   // 후보 M R7-S — 섀도 줄은 `next` 바로 뒤 1줄. `null` 이면 배열이 옛 출력과 바이트 동일(G-Y7b ⓐ).
   // 후보 K R5 — 공시 점검 줄은 섀도 줄 뒤 1줄. `null`(미설정·기본)이면 옛 출력과 바이트 동일.
   // 후보 EI §12.3 — 신호 줄은 공시 줄 뒤 1줄. `null`(하락장 ∧ EI 활성이 아닌 날·기본)이면 옛 출력과 바이트 동일.
-  const sh = [shadow, disclosure, ei].filter((v) => typeof v === 'string')
+  // 후보 FT-E §12.3 — 투매 신호 줄은 EI 줄 뒤 1줄(같은 규약 · `null` 이면 옛 출력과 바이트 동일).
+  const sh = [shadow, disclosure, ei, panic].filter((v) => typeof v === 'string')
   if (bs.length === 0) {
     return [`📊 장전 2단계 완료 — ${regimeLabel} · 후보 ${candidateCount}종목`, budget, next, ...sh, ``, today.slice(5), DISCLAIMER]
   }
@@ -791,6 +793,41 @@ export function runEiSignalStep(regime, regimeData, { run = spawnEiSignal, setti
   }
 }
 
+/** 후보 FT-E §12.3 — 오늘 투매 신호 스크립트를 부를 날인가(하락장 ∧ 하락장 매핑 활성 목록에 투매 키). 순수. */
+export function panicSignalWanted(regime, regimeData, settings, strategies) {
+  return regime === 'DOWNTREND' && resolveActiveStrategies(regimeData, settings, strategies).list.some((x) => x.key === DOWNTREND_PANIC_REBOUND_KEY)
+}
+
+// 소요 상한은 EI 와 같은 `eiSignalTimeoutMs()` 를 재사용한다(같은 KRX 2회 + 여유 · D7 — 최악 2 × 40초 지연).
+function spawnPanicSignal() {
+  process.stderr.write('\n▶ 투매 신호 — panic-signal.mjs\n')
+  return spawnSync(process.execPath, [join(REPO_ROOT, 'scripts', 'panic-signal.mjs')], {
+    cwd: REPO_ROOT,
+    stdio: ['ignore', 'pipe', 'inherit'],
+    encoding: 'utf8',
+    timeout: eiSignalTimeoutMs(),
+  })
+}
+
+/**
+ * 후보 FT-E §12.3 — 2단계 머리 투매 신호 단계(`runEiSignalStep` 과 같은 계약). 알림 1줄 또는 null.
+ * **던지지 않는다** — 예외·exit≠0·타임아웃은 stderr 1줄 + 그날 투매 입력 0 · 2단계는 계속(⛔ rethrow 금지).
+ */
+export function runPanicSignalStep(regime, regimeData, { run = spawnPanicSignal, settings = loadSettings, strategies = loadStrategies } = {}) {
+  try {
+    if (!panicSignalWanted(regime, regimeData, settings(), strategies())) return null
+    const r = run()
+    if (r?.error || r?.status !== 0) {
+      process.stderr.write(`[premarket] 투매 신호 실패(${r?.error?.code ?? r?.error?.name ?? `종료 코드 ${r?.status ?? 'null'}`}) — 오늘 투매 입력 0 · 2단계는 계속\n`)
+    }
+    const ls = String(r?.stdout ?? '').split(/\r?\n/).filter((l) => l.startsWith(PANIC_LINE_MARKER))
+    return ls.length > 0 ? ls.at(-1).slice(PANIC_LINE_MARKER.length) : null
+  } catch (e) {
+    process.stderr.write(`[premarket] 투매 신호 예외(${e?.name ?? 'Error'}) — 오늘 투매 입력 0 · 2단계는 계속\n`)
+    return null
+  }
+}
+
 /** 2단계 — 초안 → 검증. **여기서만 가격이 돈이 된다.** */
 async function runStage2(today, ctx) {
   ctx.stageNo = 2
@@ -798,6 +835,8 @@ async function runStage2(today, ctx) {
   ctx.regime = regime
   // 후보 EI §12.3 — 신호 파일은 build-plan **앞**(build-plan 이 같은 날 파일을 읽는다 · apply-plan 이 같은 파일로 대조한다).
   const eiLine = runEiSignalStep(regime, regimeData)
+  // 후보 FT-E §12.3 — EI 바로 뒤(D7 · EI 가 J 를 받았으면 투매는 캐시만 읽는다 · KRX 0).
+  const panicLine = runPanicSignalStep(regime, regimeData)
 
   // 3) 초안. 후보 0건·신규진입 금지 국면에도 빈 계획을 만든다(§2.1 규칙 2 — 데몬이
   //    baseEquity 산출에 쓴다).
@@ -869,6 +908,7 @@ async function runStage2(today, ctx) {
       shadow,
       disclosure,
       ei: eiLine,
+      panic: panicLine,
       // CN-4 — 1단계 알림(CN R13)과 같은 원천: DOWNTREND 에서 선발 출력에 `reason` 이 없으면 매핑 예외가 켜진 날.
       downtrendNames: ctx.regime === 'DOWNTREND' && regimeData.params?.allowNewEntry !== true && stage1DowntrendOn(today) ? downtrendNames() : null,
     }),

@@ -28,6 +28,7 @@
 
 import { LEADER_L1_KEY, TOP_N as LEADER_TOP_N } from './leaderL1.mjs'
 import { EI_KEY, MAX_HOLD as EI_MAX_HOLD, PICK_N as EI_PICK_N } from './secondPullback.mjs'
+import { MAX_HOLD as PANIC_MAX_HOLD, PANIC_KEY, PICK_N as PANIC_PICK_N } from './panicRebound.mjs'
 
 /** 유한 수치인가. 문자열 `"150"` 은 false — 조용한 변환을 만들지 않는다. */
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
@@ -281,6 +282,18 @@ export const strategyRules = {
     test: (ind) => Number.isInteger(ind.eiRank) && ind.eiRank >= 1 && ind.eiRank <= EI_PICK_N,
     entryMode: 'LIMIT_ON_DIP',
     maxHoldingDays: EI_MAX_HOLD,
+  }),
+
+  // 후보 FT-E 하락장 투매일 반등 — 규칙을 두는 이유는 EI 와 같은 fail-open 차단이다(§12.4-6).
+  //   `panicRank` 는 신호 파일(`cache/panic-signal/`)에서 온 투매 입력만 갖는다 → 1단계 후보는 배정 0.
+  //   가격선은 `planPanicCandidate`(engine/panicRebound.mjs)가 만든다. `maxHoldingDays: 5` 는 선언이다 —
+  //   재배치 투매 분기가 보유일 룰 **앞**에서 돌려보내므로 손절 고정·시간 상한의 소유자는 그 분기다(D2).
+  //   `entryCutoffHhmm`·`lossReentryBlock` 없음(Q3 ⓐ DE 비적용) · `intradayTrigger` 대상 아님.
+  [PANIC_KEY]: defineRule({
+    requiredIndicators: ['panicRank'],
+    test: (ind) => Number.isInteger(ind.panicRank) && ind.panicRank >= 1 && ind.panicRank <= PANIC_PICK_N,
+    entryMode: 'LIMIT_ON_DIP',
+    maxHoldingDays: PANIC_MAX_HOLD,
   }),
 }
 

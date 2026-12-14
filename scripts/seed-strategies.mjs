@@ -249,6 +249,24 @@ export const STRATEGIES = {
     allowed_regimes: ['DOWNTREND'],
     active: false,
   },
+  // 후보 FT-E 하락장 투매일 반등(2026-12-14 사용자 승인 · 운영 규칙 3 허용 목록 3번째). 손절·익절·트레일링 %는 EI 와 같은 이유로
+  // **판정에 쓰이지 않는 자리표시**다 — 손절 원천은 `engine/panicRebound.mjs::STOP_RATIO_PCT` 1벌(⛔ −7 을 여기 적어 원천을 둘로 만들지 마라)
+  // · 데몬은 embedded 값만 본다. −2 = 하락장 일일 손실 바닥 · 정원 2 = 하락장 합계 상한과 같다 · **`active: false`**(GUI 하락장 매핑 저장이 켠다 · CN-4).
+  // ⚠️ DB 반영은 미러(원격 v39 이상일 때만 · `downtrendKeyPushable`) · `DISPLAY_NAME_RENAMES` 대상 아님.
+  'downtrend-panic-rebound': {
+    strategy_key: 'downtrend-panic-rebound',
+    display_name: '하락장 투매일 반등',
+    max_positions: 2,
+    position_size_pct: 10,
+    stop_loss_pct: -99,
+    take_profit_1_pct: 0.01,
+    take_profit_2_pct: 0.02,
+    trailing_stop_pct: 0.01,
+    max_daily_loss_pct: -2.0,
+    allow_new_entry: true,
+    allowed_regimes: ['DOWNTREND'],
+    active: false,
+  },
 }
 
 /**

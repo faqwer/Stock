@@ -527,6 +527,13 @@ GUI·웹 "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 
 - 원천 = §4.11 `cache/krx-daily/`(J 하루치가 없을 때만 `leader-l1.mjs::fetchSnapshotDay` 가 2호출로 채워 캐시에 저장 · 그날 장후 `leader-l1` 은 다시 받지 않는다 · KIS 0). 창 = J 로 끝나는 비어 있지 않은 90일 — 하루라도 없으면 파일을 쓰지 않는다(그날 EI 입력 0 · 재시도·폴백 없음).
 - 형식: `version: 1` · `rule: 'EH1_SECOND_PULLBACK'` · `signalDate`(J) · `effectiveDate`(오늘) · `picks[0~5]{rank,ticker,name,market,atr20,closeJ,closes19[19]}`(시총 상위 100 순서 · 원 단위 J 축척) · `universeSize`. 판정 순수 함수 원천 = `engine/secondPullback.mjs::judgeEi` · 형식 검사 = `checkEiSignal` 1벌(`build-plan` 입력 · `apply-plan` 대조 공용 — 대조 위반은 계획 전체 거부 · 빈 익절 면제의 근거). 시장 사실이라 드라이런 축 없음 · ⛔ 커밋·원격 업로드 금지(KRX 약관).
 
+### 4.13 하락장 투매일 반등 신호 — `cache/panic-signal/signal-<체결일>.json` (후보 FT-E · [스펙](WORK-2026-12-14-ft-downtrend-panic-rebound-spec.md) §12.1~§12.4)
+
+- 쓰기 주체 = `scripts/panic-signal.mjs` 1곳(원자적 · 같은 값이면 재쓰기 생략). `premarket.mjs::runStage2` 가 **2단계 머리(09:03 · EI 신호 뒤 · `build-plan` 앞)** 에서 하락장 ∧ 하락장 매핑 활성 목록에 투매 키가 있는 날만 부른다(⛔ 장후 판정으로 옮기지 마라 — §4.12 와 같은 이유).
+- 원천 = §4.11 `cache/krx-daily/`(J 하루치는 EI·투매 중 먼저 부른 쪽만 받는다 · KIS 0). 창 = J 로 끝나는 비어 있지 않은 20일 — 하루라도 없으면 파일을 쓰지 않는다(그날 투매 입력 0 · 재시도·폴백 없음). **투매가 아닌 날(`triggered:false`)도 쓴다** — 그날 B 가 관측 대장의 원천이다.
+- 형식: `version: 1` · `rule: 'FT_PANIC_REBOUND'` · `signalDate`(J) · `effectiveDate`(오늘) · `universeSize`(≤ 200) · `computable`(≥ 150) · `below` · `ratio`(= below / computable) · `triggered`(= ratio ≥ 0.20) · `picks[0~5]{rank,ticker,name,market,z,closeJ}`(z 오름차순 · 비트리거 `[]`) · `generatedAt`. 판정 순수 함수 원천 = `engine/panicRebound.mjs::judgePanic` · 형식 검사 = `checkPanicSignal` 1벌.
+- 대조 소비자 2 — `build-plan`(투매 입력 · `triggered:true` 만 · 이 전략 보유 중이면 파일을 읽지 않고 입력 0) · `apply-plan`(투매 후보 대조 · 위반·`triggered:false` 파일 = 계획 전체 거부 · 빈 익절 면제의 근거). 포지션 필드 신설 없음(§4.3 변경 0). 시장 사실이라 드라이런 축 없음 · ⛔ 커밋·원격 업로드 금지(KRX 약관).
+
 ---
 
 ## §5. KIS Open API

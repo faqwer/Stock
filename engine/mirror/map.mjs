@@ -11,7 +11,7 @@
  */
 
 // CN — 하락장 전용 전략 키(원천 1벌). state.mjs 는 IO 를 export 하지만 여기서는 상수만 쓴다(함수는 여전히 순수).
-import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_SECOND_PULLBACK_KEY, DOWNTREND_STRATEGY_KEY } from '../state.mjs'
+import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_PANIC_REBOUND_KEY, DOWNTREND_SECOND_PULLBACK_KEY, DOWNTREND_STRATEGY_KEY } from '../state.mjs'
 
 /**
  * 수치 변환. **null·undefined·빈 문자열은 null로 남는다.**
@@ -408,6 +408,8 @@ export function sectorMapRow(doc, schemaVersion = 0) {
 export const DOWNTREND_STRATEGY_SCHEMA_VERSION = 31
 /** 후보 EI — `0038` 이 CHECK 키 리터럴에 `downtrend-second-pullback` 을 더한 버전(그 미만 원격에 올리면 23514 · 위와 같은 결). */
 export const DOWNTREND_SECOND_PULLBACK_SCHEMA_VERSION = 38
+/** 후보 FT-E — `0039` 가 CHECK 키 리터럴에 `downtrend-panic-rebound` 를 더한 버전(그 미만 원격에 올리면 23514 · 위와 같은 결). */
+export const DOWNTREND_PANIC_REBOUND_SCHEMA_VERSION = 39
 
 /**
  * 하락장 허용 키의 행·참조를 원격에 올려도 되나 — 키별 버전 술어 1벌(`strategyRows` · `positionRow` 공유).
@@ -415,7 +417,8 @@ export const DOWNTREND_SECOND_PULLBACK_SCHEMA_VERSION = 38
  */
 export function downtrendKeyPushable(key, schemaVersion) {
   return (key === DOWNTREND_STRATEGY_KEY && schemaVersion >= DOWNTREND_STRATEGY_SCHEMA_VERSION) ||
-    (key === DOWNTREND_SECOND_PULLBACK_KEY && schemaVersion >= DOWNTREND_SECOND_PULLBACK_SCHEMA_VERSION)
+    (key === DOWNTREND_SECOND_PULLBACK_KEY && schemaVersion >= DOWNTREND_SECOND_PULLBACK_SCHEMA_VERSION) ||
+    (key === DOWNTREND_PANIC_REBOUND_KEY && schemaVersion >= DOWNTREND_PANIC_REBOUND_SCHEMA_VERSION)
 }
 
 /**
