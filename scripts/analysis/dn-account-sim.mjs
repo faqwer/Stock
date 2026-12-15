@@ -109,6 +109,14 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     // 후보 EK-2 — ops.coreEtf 일 때만 요약에 나간다
     etf: { rebalances: 0, missing: 0, cashSkipped: 0, residual: 0, unused: 0, qtyLast: 0, qtyMax: 0 },
   }
+  // 후보 GD(2026-12-15) — 거래정지 봉(KRX 원자료 시가·고가·저가 0 · 종가 = 기준가)은 체결할 수 없다.
+  //   보유 경로(예약 청산·장중·일일손실 청산)는 그 봉을 건너뛰고, 그 뒤 거래가 한 번도 없으면(상장폐지·주식교환) 정지 첫날 종가로 정리한다(DELISTED).
+  //   옛 경로는 시가 0 을 체결가로 써서 2023-01-30 메리츠화재(주식교환) L1 을 −100% 로 팔았다.
+  const halted = (b) => !(b.open > 0)
+  const haltedAt = (p, t) => {
+    const i = p.s.at.get(t)
+    return i !== undefined && halted(p.s.bars[i])
+  }
   const lastClose = (p, di) => {
     for (let k = di; k >= 0; k--) {
       const i = p.s.at.get(tradingDays[k])
@@ -160,6 +168,13 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         closeOut(p, t, 'JUMP')
         continue
       }
+      if (halted(b)) {
+        if (!p.s.bars.slice(i).some((x) => !halted(x))) {
+          sell(p, p.qty, b.close)
+          closeOut(p, t, 'DELISTED')
+        }
+        continue
+      }
       if (p.pendingExit) {
         sell(p, p.qty, b.open)
         closeOut(p, t, p.pendingExit)
@@ -174,6 +189,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         const i = p.s.at.get(t)
         if (i === undefined) continue
         const b = p.s.bars[i]
+        if (halted(b)) continue // 후보 GD — 거래정지 봉은 장중 판정 없음
         // 분봉이 있으면 장중 순서를 분 단위로 판정한다(mode.minute · 없으면 아래 일봉 근사)
         const mb = mode.minute?.(p.ticker, t, b)
         if (mb) {
@@ -516,6 +532,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     const i = p.s.at.get(t)
     if (i === undefined) return lastClose(p, di - 1)
     const b = p.s.bars[i]
+    if (halted(b)) return b.close // 후보 GD — 거래정지 = 기준가(종가)로 평가
     return stage === 'open' ? b.open : mode.day0Close ? b.close : b.low
   }
   function unrealOf(t, di, stage) {
@@ -530,7 +547,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
   function liquidate(t, di, stage, pick) {
     let coreSold = false
     for (const p of positions) {
-      if (p.qty <= 0 || !pick(p)) continue
+      if (p.qty <= 0 || !pick(p) || haltedAt(p, t)) continue // 후보 GD — 거래정지는 팔 수 없다(다음 거래일·상장폐지 정리로)
       if (p.bucket === 'core') coreSold = true
       sell(p, p.qty, lossPx(p, t, di, stage))
       closeOut(p, t, 'DAILY_LOSS')
