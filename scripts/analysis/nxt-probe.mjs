@@ -4,8 +4,13 @@
  * (2026-12-08 사용자 요청 · "08시 장·밤 장 자동매매 가능한가" 의 1번 실측)
  *
  *     node --env-file=.env scripts/analysis/nxt-probe.mjs            # 시세만 · GET 6회
- *     node --env-file=.env scripts/analysis/nxt-probe.mjs --order    # + 주문·즉시 취소 · POST 최대 6회
+ *     node --env-file=.env scripts/analysis/nxt-probe.mjs --order    # + 주문·즉시 취소 · POST 최대 8회(--orders 4개일 때)
  *     node scripts/analysis/nxt-probe.mjs --summary                  # KIS 호출 0건 · 마지막 덤프 재출력
+ *     … --order --orders KRX:41,NXT:00,SOR:00                        # 거래소:주문유형(ORD_DVSN) 조합 지정(최대 4 · 기본 KRX:00,NXT:00,SOR:00)
+ *
+ * 주문 유형(2026-09-14 KIS 공지 "KRX 애프터마켓 도입 및 NXT 제도 변경"): KRX 애프터마켓(16:00~20:00)은
+ * 41(애프터마켓 지정가) 등 전용 코드가 필수 · NXT 프리마켓 GTP 지정가 = 27. **체결될 수 없는 지정가만** 허용한다
+ * (00·27·41 — 최유리·최우선(28·29·44~47)은 가격을 안 받아 실제 체결될 수 있어 금지).
  *
  * 묻는 것은 두 가지다.
  *  ① 시세: `inquire-price` 의 `FID_COND_MRKT_DIV_CODE` 를 J(KRX)·NX(NXT)·UN(통합)으로 바꿨을 때
@@ -48,6 +53,20 @@ const OUT_DIR = cachePath('nxt-probe')
 const TICKERS = ['005930', '000660'] // NXT 거래 대상인 대형주 2종
 const MARKETS = [['J', 'KRX'], ['NX', 'NXT'], ['UN', '통합']]
 const EXCHANGES = ['KRX', 'NXT', 'SOR']
+const LIMIT_ORD_DVSN = ['00', '27', '41'] // 지정가 계열만(체결 불가 가격으로 낸다)
+const MAX_ORDERS = 4
+
+/** --orders 'KRX:41,NXT:00' → [{ exchange, ordDvsn }] · 잘못되면 throw(추측 금지). */
+export function parseOrders(raw) {
+  if (raw === null) return EXCHANGES.map((exchange) => ({ exchange, ordDvsn: '00' }))
+  const out = String(raw).split(',').map((s) => {
+    const m = /^(KRX|NXT|SOR):(\d{2})$/.exec(s.trim())
+    if (!m || !LIMIT_ORD_DVSN.includes(m[2])) throw new Error(`--orders 항목 "${s}" — 거래소(${EXCHANGES.join('·')}):주문유형(${LIMIT_ORD_DVSN.join('·')}) 만`)
+    return { exchange: m[1], ordDvsn: m[2] }
+  })
+  if (!out.length || out.length > MAX_ORDERS) throw new Error(`--orders 는 1~${MAX_ORDERS}개(받은 ${out.length}개)`)
+  return out
+}
 const ORDER_TICKER = '005930'
 const ORDER_DISCOUNT = 0.75 // 전일 종가 −25% — 하한가(−30%) 안 · 체결 불가 거리
 const QUOTE_KEYS = ['stck_prpr', 'stck_oprc', 'stck_hgpr', 'stck_lwpr', 'acml_vol', 'stck_sdpr', 'prdy_vrss']
@@ -94,7 +113,7 @@ function summarize(dump) {
   } else {
     console.log(`\n── ② 주문 (order-cash · ${ORDER_TICKER} 1주 지정가 ${dump.orderPrice ?? '∅'}원 · 전일 종가 ${dump.prevClose ?? '∅'}원 ×${ORDER_DISCOUNT})`)
     for (const o of dump.orders) {
-      console.log(`${okOf(o.order) ? '✅ 접수' : '❌ 거부'} EXCG_ID_DVSN_CD=${o.exchange}  ${okOf(o.order) ? `ODNO=${o.order.output?.ODNO ?? '∅'} · 주문시각 ${o.order.output?.ORD_TMD ?? '∅'}` : whyOf(o.order)}`)
+      console.log(`${okOf(o.order) ? '✅ 접수' : '❌ 거부'} EXCG_ID_DVSN_CD=${o.exchange} ORD_DVSN=${o.ordDvsn ?? '00'}  ${okOf(o.order) ? `ODNO=${o.order.output?.ODNO ?? '∅'} · 주문시각 ${o.order.output?.ORD_TMD ?? '∅'}` : whyOf(o.order)}`)
       if (o.cancel) console.log(`     취소: ${okOf(o.cancel) ? '✅' : `❌ ${whyOf(o.cancel)}  ⚠️ HTS/MTS 에서 직접 취소하세요`}`)
     }
   }
@@ -104,6 +123,7 @@ function summarize(dump) {
   console.log('  · NX·UN 이 ❌ → "모의 NXT 시세 미지원 · 실전 미측정".')
   console.log('  · KRX 시간 밖 실행에서 KRX ❌ · NXT ✅ → 모의에서 NXT 주문 가능. NXT 도 ❌ 면 거부 문구로 가른다:')
   console.log('      필드·코드 오류류 = 파라미터 가정이 틀림(미지원 아님) · 장운영시간·거래소 미지원류 = 모의 미지원.')
+  console.log('  · KRX 애프터마켓(16:00~20:00)은 ORD_DVSN 41 이 필수다 — 그 시간 KRX:00 거부는 주문유형 탓일 수 있어 "불가" 근거가 아니다.')
   console.log('  · 취소 ❌ 가 하나라도 있으면 그 주문은 아직 걸려 있다 — 데몬 기동 전에 반드시 직접 취소한다.\n')
 }
 
@@ -116,6 +136,8 @@ function latestDump() {
 async function main() {
   if (process.argv.includes('--summary')) return summarize(latestDump())
   const withOrder = process.argv.includes('--order')
+  const oi = process.argv.indexOf('--orders')
+  const orders = parseOrders(oi >= 0 ? (process.argv[oi + 1] ?? '') : null)
 
   const busy = [['데몬', runningDaemonPid()], ['재배치', runningRolloverPid()], ['계획 편성', runningBuildPlanPid()]].filter(([, p]) => p)
   if (busy.length) throw new Error(`${busy.map(([n, p]) => `${n}(pid ${p})`).join(' · ')} 가동 중 — 끝난 뒤 다시 실행하세요(KIS 호출 한도 공유 · BG-2).`)
@@ -150,17 +172,17 @@ async function main() {
     } else {
       const price = floorToTick(prevClose * ORDER_DISCOUNT)
       Object.assign(dump, { prevClose, orderPrice: price })
-      for (const exchange of EXCHANGES) {
+      for (const { exchange, ordDvsn } of orders) {
         const order = await call(kis, token, 'VTTC0802U', {
           path: '/uapi/domestic-stock/v1/trading/order-cash',
           body: {
             CANO: trading.cano, ACNT_PRDT_CD: trading.acntPrdtCd, PDNO: ORDER_TICKER,
-            ORD_DVSN: '00', ORD_QTY: '1', ORD_UNPR: String(price), EXCG_ID_DVSN_CD: exchange,
+            ORD_DVSN: ordDvsn, ORD_QTY: '1', ORD_UNPR: String(price), EXCG_ID_DVSN_CD: exchange,
           },
           timeoutMs: ORDER_TIMEOUT_MS,
         })
         dump.calls++
-        const row = { exchange, order }
+        const row = { exchange, ordDvsn, order }
         if (order.error) row.note = '타임아웃 — 접수 여부 불명. HTS/MTS 미체결 내역을 직접 확인하세요.'
         if (okOf(order) && order.output?.ODNO) {
           row.cancel = await call(kis, token, 'VTTC0803U', {
@@ -168,7 +190,7 @@ async function main() {
             body: {
               CANO: trading.cano, ACNT_PRDT_CD: trading.acntPrdtCd,
               KRX_FWDG_ORD_ORGNO: String(order.output.KRX_FWDG_ORD_ORGNO ?? ''), ORGN_ODNO: String(order.output.ODNO),
-              ORD_DVSN: '00', RVSE_CNCL_DVSN_CD: '02', ORD_QTY: '0', ORD_UNPR: '0', QTY_ALL_ORD_YN: 'Y',
+              ORD_DVSN: ordDvsn, RVSE_CNCL_DVSN_CD: '02', ORD_QTY: '0', ORD_UNPR: '0', QTY_ALL_ORD_YN: 'Y',
               EXCG_ID_DVSN_CD: exchange,
             },
             timeoutMs: ORDER_TIMEOUT_MS,
