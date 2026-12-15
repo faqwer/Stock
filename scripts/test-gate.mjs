@@ -36724,7 +36724,15 @@ for (const c of ['069500', '000000', 69500, '', null]) assert.match(bt.validateR
     assert.ok(src.includes("if (!series.bars.some((b) => b.date >= F && b.date <= T)) fail('NO_ETF_SOURCE'"), 'ETF 원천 부재를 거부하지 않는다')
     assert.ok(src.includes('const r = await runOne(S, etfOps ? { ...f0, coreEtf: etfOps } : f0, {'), 'ETF 가 시뮬레이터 ops 에 실리지 않는다')
     assert.ok(src.includes('...(coreEtf !== null ? [`core-etf=${coreEtf}`] : [])'), 'run_id 해시 입력에 ETF 가 없다')
-    assert.equal(ek2Strip(src).split('loadEtfSeries(').length - 1, 2, 'ETF 판독 호출이 정의 + duMain 1곳이 아니다')
+    // 후보 GH(분석 전용) — --virtual-gh etf 흐름이 069500 을 읽는 1곳(runOne 의 S.virtualGh 분기 안 · 미지정 실행 무접촉)
+    {
+      const st = ek2Strip(src).replace(/\r\n/g, '\n')
+      const i = st.indexOf('\n  if (S.virtualGh) {\n')
+      const j = i < 0 ? -1 : st.indexOf('\n  }\n', i + 1)
+      assert.ok(i > 0 && j > i, 'runOne 에서 --virtual-gh 블록을 찾지 못했다')
+      assert.ok(st.slice(i, j).includes('loadEtfSeries(GH_ETF_CODE, loadFrom, loadTo)'), 'GH ETF 판독이 --virtual-gh 블록 안이 아니다(미지정 실행이 raw-etf 를 읽는다)')
+    }
+    assert.equal(ek2Strip(src).split('loadEtfSeries(').length - 1, 3, 'ETF 판독 호출이 정의 + duMain 1곳 + GH 1곳이 아니다')
     // GUI — EU ③: ETF 선택·--core-etf 배선 삭제 · 옛 결과의 코어 내역 표는 판독용으로 남는다
     const btJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'backtest.js')
     assert.ok(existsSync(btJs), 'gui/dist/main/backtest.js 없음 — build:main 먼저')

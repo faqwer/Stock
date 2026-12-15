@@ -2,5 +2,8 @@
 *.ts text eol=lf
 *.js text eol=lf
 *.mjs text eol=lf
+# test-gate 소스 단언이 '\n' 경계를 잰다 — Windows(core.autocrlf=true) 체크아웃이 CRLF 면 G-AG19·G-AT2·G-DL6·G-EJ3 가 환경 탓으로 빨개진다(2026-12-15)
+*.tsx text eol=lf
+*.css text eol=lf
 docs/diagrams/*.html text eol=lf
 docs/diagrams/*.json text eol=lf

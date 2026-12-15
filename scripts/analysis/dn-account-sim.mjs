@@ -292,8 +292,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       if (p.qty <= 0) closeOut(p, t, 'DAY0')
       else positions.push(p)
     }
+    const ghStash = ops?.gh?.flow === 'etf' ? ghStashEtf(t) : null // 후보 GH H2 — 우선순위 최하위: 상위 흐름 배정 동안 자리를 비워 둔다(ops 블록 첫 줄은 opsPlan · G-FT18)
     if (ops) {
-      const ghStash = ops.gh?.flow === 'etf' ? ghStashEtf(t) : null // 후보 GH H2 — 우선순위 최하위: 상위 흐름 배정 동안 자리를 비워 둔다
       await opsPlan(t, di, tryEnter)
       if (ops.panic) panicEnter(t, di) // 후보 FT-E — opsPlan 의 국면 게이트 밖(투매 단독 실행) · ⛔ else 짝을 이 줄에 붙이지 마라
       if (ops.gh) ghEnter(t, di, ghStash) // 후보 GH — EI·투매 뒤(우선순위 EI·투매 > H1 > H2)
