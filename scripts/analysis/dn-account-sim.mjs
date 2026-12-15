@@ -99,6 +99,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     //   heldSkipped = 신호 중 **모든 몫**(코어·L1·단기 · 자기 몫 포함) 보유 티커 수 · heldOther = 그중 자기 몫(vkey)을 뺀 보유
     // 후보 FT-E(백테스트) — ops.panic 이 있을 때만 요약에 나간다(신호일 · 매수 · 자리 없음 · 현금 부족)
     panic: ops?.panic ? { events: 0, buys: 0, noSlot: 0, cashSkip: 0 } : null,
+    // 후보 GH(분석 전용) — ops.gh 가 있을 때만 요약에 나간다(신호 · 매수 · 자리 없음 · 현금 부족 · 손실 재진입 차단 · ATR 불가 · ETF 양보 · ETF 조건 청산)
+    gh: ops?.gh ? { signals: 0, buys: 0, noSlot: 0, cashSkip: 0, lossBlocked: 0, noAtr: 0, yielded: 0, condExit: 0 } : null,
     swing: ops?.swing ? { signals: 0, heldSkipped: 0, planned: 0, entered: 0, ...(ops.swing.tag === 's2a' ? {} : { heldOther: 0 }) } : null,
     // 후보 DZ — 코어 공백(트립으로 코어를 판 날의 di → 다음 코어 매수 체결) · ⓐ1 재편입 대기(트립일). 출력은 ops.coreMetrics 일 때만.
     coreGapFrom: null,
@@ -291,8 +293,10 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       else positions.push(p)
     }
     if (ops) {
+      const ghStash = ops.gh?.flow === 'etf' ? ghStashEtf(t) : null // 후보 GH H2 — 우선순위 최하위: 상위 흐름 배정 동안 자리를 비워 둔다
       await opsPlan(t, di, tryEnter)
       if (ops.panic) panicEnter(t, di) // 후보 FT-E — opsPlan 의 국면 게이트 밖(투매 단독 실행) · ⛔ else 짝을 이 줄에 붙이지 마라
+      if (ops.gh) ghEnter(t, di, ghStash) // 후보 GH — EI·투매 뒤(우선순위 EI·투매 > H1 > H2)
     } else {
       const pk = picksByDay.get(t)
       if (pk) {
@@ -356,6 +360,21 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           continue
         }
         p.holdingDays++
+        continue
+      }
+      // 후보 GH — 손절선 고정(진입 뒤 불변) · 익절 없음 · H1 = 보유 N 거래일째 장후 → 다음 날 시가 · H2 = 다음 날 판정(국면·KOSPI 조건)이 깨지면 다음 날 시가
+      if (ops?.gh && p.key === ops.gh.key) {
+        if (p.stop !== p.ghStop) fail(4, `${p.ticker} GH 손절선이 진입 뒤 바뀌었다 (${p.ghStop} → ${p.stop})`)
+        p.holdingDays++
+        if (ops.gh.flow === 'bb') {
+          if (p.holdingDays >= ops.gh.hold) p.pendingExit = 'GH_HOLD'
+        } else {
+          const nt = tradingDays[di + 1]
+          if (nt !== undefined && !p.pendingExit && !(ops.regimeAt.get(nt) === 'DOWNTREND' && ops.gh.kospiOk.get(nt) === true)) {
+            p.pendingExit = 'GH_COND'
+            X.gh.condExit++
+          }
+        }
         continue
       }
       // 후보 FT-E — 투매 포지션은 손절선 고정 · 익절 없음 · 보유 PANIC_MAX_HOLD(5)일째 장후 → 다음 날 시가(⛔ 다른 장후 규칙을 타지 않는다)
@@ -630,6 +649,105 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
           else positions.push(p)
         }
       }
+    }
+  }
+
+  /** 후보 GH H2 — 보유 ETF 를 상위 흐름 배정 동안 잠시 빼 둔다(시가 평가액을 현금에 임시 가산 · 비용 0 · ghEnter 가 되돌리거나 판다). 시세 없는 날 = 빼지 않는다. */
+  function ghStashEtf(t) {
+    const k = positions.findIndex((q) => q.qty > 0 && q.key === ops.gh.key)
+    if (k < 0) return null
+    const p = positions[k]
+    const i = p.s.at.get(t)
+    if (i === undefined || !(p.s.bars[i].open > 0)) return null
+    positions.splice(k, 1)
+    const px = p.s.bars[i].open
+    // 리뷰 권고 1 — 임시 가산은 매도 비용을 뺀 실현 가능액(양보 매도 시 실제 유입과 같다 · 음수 현금 방지)
+    const v = p.qty * px - p.qty * p.avg * mode.cost
+    cash += v
+    // ⚠️ 근사(리뷰 권고 2): 빼 둔 동안 상위 흐름의 기준자산은 ETF 를 원가 대신 시가 현금으로 센다(차이 = qty × (시가 − 평단))
+    return { p, px, v }
+  }
+
+  /**
+   * 후보 GH — 하락장 판정일 스윙 신호(분석 전용 · scripts/analysis/gh-downtrend.mjs · 백로그 3-57 사전 고정).
+   *   자리·노출은 전 보유와 공유(DOWNTREND 상한 2종목·20% · panicEnter 와 같은 축) · 트립 날 0 · 손실 청산 티커 재진입 차단(오늘·직전 거래일 · DE 와 같은 집합) ·
+   *   진입 = 오늘 시가 · 손절 = 시가 − atrK×ATR20(J 까지 · 내림 · 고정) · 익절 없음.
+   *   H2 보유분(stash)은 상위 흐름 배정 뒤 자리·노출·현금이 남고 조건이 유지되면 그대로 되돌리고, 아니면 그날 시가에 판다(GH_YIELD).
+   *   ⚠️ 근사: ETF 호가단위는 주식 표(floorToTick)로 내린다 · 운영 진입 창·호가 정렬·공시 시각(장중/장후)은 재지 않는다(접수일 다음 거래일 시가).
+   */
+  function ghEnter(t, di, stash) {
+    const G = ops.gh
+    const regime = ops.regimeAt.get(t) ?? null
+    const eq0 = curve.at(-1)?.equity ?? startEquity
+    const heldNow = () => positions.filter((q) => q.qty > 0)
+    const roomOf = (sh) => (eq0 * DOWNTREND_EXPOSURE_PCT) / 100 - sh.reduce((a, x) => a + x.qty * x.avg, 0)
+    if (stash) {
+      const { p, px, v } = stash
+      cash -= v
+      const sh = heldNow()
+      // 리뷰 차단 1 — 자리·노출 판정은 오늘 상위 흐름이 새로 들어온 날에만(사전 고정 청산 = 조건·국면 이탈 · 손절 · 상위 흐름의 자리 요구뿐 · 노출 표류로 팔지 않는다)
+      const took = sh.some((q) => q.entryDay === t)
+      const keep = regime === 'DOWNTREND' && G.kospiOk.get(t) === true && cash >= 0 && (!took || (sh.length < DOWNTREND_MAX_POSITIONS && roomOf(sh) >= p.qty * p.avg - 1e-6))
+      positions.push(p)
+      if (!keep) {
+        sell(p, p.qty, px)
+        closeOut(p, t, 'GH_YIELD')
+        prune()
+        X.gh.yielded++
+      }
+      return
+    }
+    if (regime !== 'DOWNTREND' || X.day.tripped) return
+    let picks
+    if (G.flow === 'bb') picks = (G.signals.get(tradingDays[di - 1]) ?? []).map((x) => x.ticker)
+    else {
+      if (G.kospiOk.get(t) !== true || positions.some((q) => q.qty > 0 && q.key === G.key)) return
+      picks = [G.etfCode]
+    }
+    if (!picks.length) return
+    const sh = heldNow()
+    let slots = DOWNTREND_MAX_POSITIONS - sh.length
+    let room = roomOf(sh)
+    const size = (eq0 * G.sizePct) / 100
+    X.gh.signals += picks.length
+    if (slots <= 0) {
+      X.gh.noSlot++
+      return
+    }
+    for (const tk of picks) {
+      if (slots <= 0) break
+      const s = G.flow === 'etf' ? G.etfSeries : ops.series.get(tk)
+      const ti = s?.at.get(t)
+      if (ti === undefined || ti < 1 || !(s.bars[ti].open > 0)) continue
+      if (positions.some((q) => q.qty > 0 && q.ticker === tk)) continue
+      if (X.prevLoss.has(tk) || X.day.lossToday.has(tk)) {
+        X.gh.lossBlocked++
+        continue
+      }
+      const b = s.bars[ti]
+      const fill = b.open
+      const a = G.atrAt(s.bars, ti - 1)
+      const stop = a === null ? null : floorToTick(fill - G.atrK * a, s.market)
+      if (!(stop > 0 && stop < fill)) {
+        X.gh.noAtr++
+        continue
+      }
+      const qty = Math.floor(Math.min(size, room) / fill)
+      if (qty < 1) break
+      if (qty * fill > cash) {
+        X.gh.cashSkip++
+        continue
+      }
+      buyGuard(`${t} GH ${tk}`, false, regime)
+      cash -= qty * fill
+      X.traded.short += qty * fill
+      slots--
+      room -= qty * fill
+      X.gh.buys++
+      const p = { ticker: tk, key: G.key, bucket: 'short', market: s.market, s, qty, avg: fill, stop, ghStop: stop, T1: Infinity, T2: Infinity, trail: 0, tp1Filled: false, active: false, peak: null, holdingDays: 0, pendingExit: null, realized: 0, cost0: qty * fill, entryDay: t, regime }
+      if (mode.day0Close ? b.close <= stop : b.low <= stop) sell(p, p.qty, mode.day0Close ? b.close : stop)
+      if (p.qty <= 0) closeOut(p, t, 'DAY0')
+      else positions.push(p)
     }
   }
 
@@ -1057,6 +1175,7 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       corpActions: X.corpActions,
       ...(ops.swing ? { [ops.swing.tag]: X.swing } : {}),
       ...(ops.panic ? { panic: X.panic } : {}),
+      ...(ops.gh ? { gh: X.gh } : {}),
       // 후보 EB — V3 재조정일 s 분포(미지정이면 키 없음)
       ...(ops.coreVolScale ? { volScale: volScaleStats(X.volScales) } : {}),
       // 후보 EK-2 — --core-etf 실행만(미지정이면 키 없음). 노출 = 평가일 평균(종가 평가 ÷ 자산) · 금액 = 재조정 1회 평균

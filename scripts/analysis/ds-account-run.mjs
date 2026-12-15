@@ -16,6 +16,8 @@
  *         스펙 docs/archive/WORK-2026-11-14-regime-downtrend-experiment-spec.md) — 요약·상세에 experiment 필드 · 미지정이면 출력 불변
  *     ... --single ... [--virtual-swing s2a|dx-q1|dx-q2|ea-v0|ea-v1|pb-a|pb-b|pb-c]   # 후보 DW·DY·EA·EG(pb-* = 하락장 × 종목 상승 추세 눌림목 · docs/WORK-2026-11-18-eg-downtrend-pullback-spec.md) — F 매핑 + 가상 스윙 세 번째 흐름(--single 전용 · --virtual-downtrend·--regime-mode≠default 와 함께 못 쓴다 ·
  *         (예외 조합 1개: --core-mode v2 + --virtual-swing pb-b1c · 후보 EI §13 — 운영 조건 그대로의 EI 백테스트)
+ *     ... --single ... [--virtual-gh bb10|bb20|bb30|etf5|etf10|etf15]   # 후보 GH — 하락장 판정일 스윙 신호(H1 자사주 공시 · H2 KOSPI 괴리일 ETF · scripts/analysis/gh-downtrend.mjs · 백로그 3-57 사전 고정)
+ *         --core-mode v2 + --virtual-swing pb-b1c + --virtual-panic 과만(현 운영 조건 위 네 번째 흐름 · 우선순위 EI·투매 > H1 > H2) · 미지정이면 출력·run_id·codeHash 불변
  *     ... --single ... [--virtual-panic]   # 후보 FT-E — 하락장 투매일 반등 흐름(일봉 근사 · 신호 = engine/panicRebound.mjs::judgePanic · 단독 또는 --virtual-swing pb-b1c 와 · 미지정이면 출력·run_id 불변)
  *         스펙 docs/archive/WORK-2026-11-14-swing-reversion-combo-spec.md · docs/archive/WORK-2026-11-16-dx-account-integration-spec.md) — 미지정이면 출력·run_id·codeHash 불변
  *         dx-* 는 <backtest-data>/dart/I002/ 월별 파일이 필요하다(결측 달 = 내부 오류 exit 1 · 건너뛰고 진행하지 않는다)
@@ -61,6 +63,7 @@ import { PERIODS as PR_PERIODS } from './l-plan-replay.mjs'
 import { applyVirtual } from './virtual-downtrend.mjs'
 import { applySwing, coreVolScaleOf, dxOps, eaOps, pbOps, s2aOps, swingKey, SWING_KINDS } from './virtual-swing.mjs'
 import { judgePanic, PANIC_KEY, WINDOW_DAYS as PANIC_WINDOW } from '../../engine/panicRebound.mjs'
+import { ATR_K as GH_ATR_K, atr20At, buybackSignalsOf, GH_ETF_CODE, GH_KINDS, ghParams, kospiOkOf } from './gh-downtrend.mjs'
 import { minuteSource } from './minute-bars.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -395,6 +398,7 @@ export function panicSignalsOf(extDays, from, to) {
   return { signals, stats }
 }
 const panicMemo = new Map() // 원천·구간이 같으면 보수/낙관이 신호를 공유한다
+const ghMemo = new Map() // 후보 GH — 흐름·구간이 같으면 보수/낙관이 신호를 공유한다
 const swingMemo = new Map() // 후보 DW·DY — 원천·구간·종류가 같으면 보수/낙관이 신호를 공유한다(행은 시뮬레이터가 사본으로 배정)
 const envPct = opt('env-daily-loss') !== null ? Number(opt('env-daily-loss')) : Number(process.env.MAX_DAILY_LOSS_PCT ?? DEFAULT_DAILY_LOSS_PCT) // daemon.mjs:169 와 같은 판독
 
@@ -446,6 +450,19 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
     const pk = `${loadFrom}|${loadTo}|${from}|${to}`
     if (!panicMemo.has(pk)) panicMemo.set(pk, panicSignalsOf(B.extDays, from, to))
     mode.ops.panic = { signals: panicMemo.get(pk).signals, sizePct: S.virtualPanic.sizePct }
+  }
+  // 후보 GH — --virtual-gh 일 때만 주입(없으면 시뮬레이터 무변화) · 신호는 보수/낙관이 공유
+  if (S.virtualGh) {
+    const G = ghParams(S.virtualGh)
+    const gk = `${G.flow}|${loadFrom}|${loadTo}|${from}|${to}`
+    if (!ghMemo.has(gk)) {
+      ghMemo.set(gk, G.flow === 'bb'
+        ? buybackSignalsOf({ extDays: B.extDays, tradingDays: B.data.tradingDays, from, to })
+        : { kospiOk: kospiOkOf(B.data.tradingDays, (d) => B.idxBy.KOSPI.get(d)), etfSeries: loadEtfSeries(GH_ETF_CODE, loadFrom, loadTo) })
+    }
+    const M = ghMemo.get(gk)
+    if (G.flow === 'etf' && !M.etfSeries.bars.some((b) => b.date >= from && b.date <= to)) die(`GH — ETF ${GH_ETF_CODE} 일봉이 ${from}~${to} 에 없다(raw-etf/)`)
+    mode.ops.gh = { ...G, signals: M.signals ?? null, kospiOk: M.kospiOk ?? null, etfSeries: M.etfSeries ?? null, etfCode: GH_ETF_CODE, atrAt: atr20At, atrK: GH_ATR_K }
   }
   // 후보 GA — --tp-override 일 때만 주입(없으면 시뮬레이터 무변화)
   if (S.tpOverride) mode.ops.tpOverride = S.tpOverride
@@ -873,6 +890,11 @@ async function duMain() {
   const virtualSwing = flag('virtual-swing') ? opt('virtual-swing') : null
   // 후보 FT-E(백테스트) — 하락장 투매일 반등 흐름(일봉 근사 · 단독 또는 EI(pb-b1c)와 함께 · 그 밖 실험과는 거부)
   const virtualPanic = flag('virtual-panic')
+  // 후보 GH — 현 운영 조건(--core-mode v2 + --virtual-swing pb-b1c + --virtual-panic) 위에서만 · 그 밖 실험과 섞지 않는다
+  const virtualGh = flag('virtual-gh') ? opt('virtual-gh') : null
+  if (virtualGh !== null && !GH_KINDS.includes(virtualGh)) fail('BAD_GH', `--virtual-gh 는 ${GH_KINDS.join('·')} 만(받은 값 ${virtualGh})`)
+  if (virtualGh !== null && !(virtualPanic && virtualSwing === 'pb-b1c' && opt('core-mode') === 'v2')) fail('BAD_GH', '--virtual-gh 는 --core-mode v2 + --virtual-swing pb-b1c + --virtual-panic 과 함께만')
+  if (virtualGh !== null && (flag('tp-override') || flag('sizing') || flag('core-etf') || flag('core-rule') || flag('core-reentry') || flag('virtual-downtrend') || (flag('regime-mode') && opt('regime-mode') !== 'default'))) fail('BAD_GH', '--virtual-gh 는 다른 실험 옵션과 함께 못 쓴다(단독 효과)')
   // 후보 GA(분석 전용) — 익절 없는 전략 하나(l1·ei·panic)에 전량 익절선 +pct% 를 건다 · 미지정 = 현행(출력·run_id 불변) · 운영 매매 경로 무관
   const tpOverrideRaw = flag('tp-override') ? opt('tp-override') : null
   const tpM = tpOverrideRaw === null ? null : /^(l1|ei|panic)=(\d+(?:\.\d+)?)$/.exec(tpOverrideRaw)
@@ -966,6 +988,7 @@ async function duMain() {
     if (!(typeof sizePct === 'number' && sizePct > 0 && sizePct <= 20)) fail('BAD_PANIC', `${PANIC_KEY} 행의 position_size_pct 가 0 초과 20 이하가 아니다 (${JSON.stringify(sizePct)}) — 행이 없으면 seed-strategies 로 시딩한다`)
     S = { ...S, virtualPanic: { sizePct } }
   }
+  if (virtualGh !== null) S = { ...S, virtualGh }
   if (tpM) {
     const alias = tpM[1]
     if (coreMode !== 'v2') fail('BAD_TP', `--tp-override 는 --core-mode v2 와만(받은 값 ${coreMode})`)
@@ -1005,6 +1028,11 @@ async function duMain() {
       const f2 = (v) => (v === null ? '-' : v.toFixed(2))
       for (const k of ['short', 'l1']) console.log(`  [사이징 ${sizing} ${k}] n ${z[k].n} · 손절 거리 p10/p50/p90 ${f2(z[k].dP10)}/${f2(z[k].dP50)}/${f2(z[k].dP90)}% · 배율 평균 ${f2(z[k].mMean)}(p10 ${f2(z[k].mP10)} · p90 ${f2(z[k].mP90)}) · 상한 ${z[k].capped} · 판독 불가 ${z[k].invalid}`)
     }
+    if (virtualGh !== null) {
+      const g = r.gh
+      const gt = r.tradeList.filter((x) => x.key === ghParams(virtualGh).key)
+      console.log(`  [GH ${virtualGh}] 신호 ${g.signals} · 매수 ${g.buys} · 자리 없음 ${g.noSlot} · 현금 부족 ${g.cashSkip} · 손실 재진입 차단 ${g.lossBlocked} · ATR 불가 ${g.noAtr} · ETF 양보 ${g.yielded} · 조건 청산 ${g.condExit} · 거래 ${gt.length} · 거래당 ${gt.length ? ((gt.reduce((q, x) => q + x.ret, 0) / gt.length) * 100).toFixed(2) : '-'}%`)
+    }
     if (coreReentry !== null) {
       const c = r.coreReentry
       console.log(`  [EK-3 ${coreReentry}] 재편입 ${c.count}회 · ${c.events.map((x) => `${x.tripDay}→${x.day}(${x.gap}일)`).join(' ') || '-'}`)
@@ -1024,10 +1052,11 @@ async function duMain() {
     ...(experimental ? ['virtual-downtrend.mjs', 'l-backtest-run.mjs'] : []),
     ...(virtualSwing || coreMode === 'v3' ? ['virtual-swing.mjs'] : []), // EB V3 = coreVolScaleOf
     ...(virtualSwing?.startsWith('dx-') ? ['dn6-leader-pead.mjs', 'dn5-swing.mjs', 'dn6-dart-probe.mjs'] : []),
+    ...(virtualGh ? ['gh-downtrend.mjs'] : []),
   ]
   const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + hashFiles.map((f) => readFileSync(join(HERE, f), 'utf8')).join('')).slice(0, 12)
   const now = new Date()
-  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(virtualPanic ? ['virtual-panic'] : []), ...(S.tpOverride ? [`tp-override=${S.tpOverride.key}=${S.tpOverride.pct}`] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(sizing !== null ? [`sizing=${sizing}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(virtualPanic ? ['virtual-panic'] : []), ...(virtualGh ? [`virtual-gh=${virtualGh}`] : []), ...(S.tpOverride ? [`tp-override=${S.tpOverride.key}=${S.tpOverride.pct}`] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(sizing !== null ? [`sizing=${sizing}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
   // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
@@ -1052,6 +1081,7 @@ async function duMain() {
         ...(virtualSwing?.startsWith('ea-') ? { virtualSwing, skey: S.skey, ea: { 보수: runs.보수.ea, 낙관: runs.낙관.ea, stats: dxStats() } } : {}),
         ...(virtualSwing?.startsWith('pb-') ? { virtualSwing, skey: S.skey, pb: { 보수: runs.보수.pb, 낙관: runs.낙관.pb, stats: dxStats() } } : {}),
         ...(S.tpOverride ? { tpOverride: S.tpOverride } : {}),
+        ...(virtualGh ? { virtualGh, gh: { 보수: runs.보수.gh, 낙관: runs.낙관.gh, stats: [...ghMemo.values()][0]?.stats ?? null } } : {}),
         ...(virtualPanic ? { virtualPanic: true, panic: { 보수: runs.보수.panic, 낙관: runs.낙관.panic, stats: panicMemo.get(`${L}|${T}|${F}|${T}`)?.stats ?? die('투매 신호 통계를 찾지 못했다 — runOne 의 메모 키와 어긋났다') } } : {}),
         ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
         ...(coreMode !== null ? { coreMode, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics }, volScale: runs.보수.volScale ?? null } : {}),
