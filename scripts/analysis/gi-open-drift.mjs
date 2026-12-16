@@ -28,6 +28,9 @@ const OUT = join(BT_DIR, 'minute-open')
 const LOAD_FROM = '20231101' // 251봉 워밍업
 const FROM = '20250102'
 const TO = '20261130' // 2026-12-01 이후 = 잠긴 검증 구간(판정 밖)
+// 개정 2026-12-16(결과 열람 전 · 사용자 승인): KIS 분봉 조회 깊이 ≈ 1년 실측(2025-01~09 1,501건 전부 0봉) → 판정·수집을 이 날짜부터로 좁힌다
+const JUDGE_FROM = '20251216'
+const HALF = '20260601' // ④ 앞 반기 < HALF ≤ 뒤 반기
 const argv = process.argv.slice(2)
 const flag = (k) => argv.includes(`--${k}`)
 const opt = (k) => (argv.includes(`--${k}`) ? argv[argv.indexOf(`--${k}`) + 1] : null)
@@ -89,20 +92,22 @@ async function fetchAll() {
   const { runningDaemonPid } = await import('../../engine/daemonPid.mjs')
   const pid = runningDaemonPid()
   if (pid) { log(`데몬이 살아 있다(pid ${pid}) — 수집하지 않는다`); process.exit(1) }
-  const blocked = () => { const { dow, hm } = kstNow(); return dow >= 1 && dow <= 5 && hm >= 800 && hm < 2200 }
-  if (blocked()) { log('평일 08:00~22:00(KST)에는 수집하지 않는다(다른 PC 데몬·장후 자동 패스 캔들 수집과 같은 앱키 한도)'); process.exit(1) }
+  // --allow-market-hours: 사용자가 보유 0 을 확인한 날만(2026-12-16 사용자 지시) — 장중은 열되 장후 자동 패스 창(15:40~22:00)은 그대로 막는다
+  const lo = process.argv.includes('--allow-market-hours') ? 1540 : 800
+  const blocked = () => { const { dow, hm } = kstNow(); return dow >= 1 && dow <= 5 && hm >= lo && hm < 2200 }
+  if (blocked()) { log(`평일 ${String(lo).padStart(4, '0').replace(/(..)$/, ':$1')}~22:00(KST)에는 수집하지 않는다(다른 PC 데몬·장후 자동 패스 캔들 수집과 같은 앱키 한도)`); process.exit(1) }
   const { getToken, kisConfig } = await import('../../engine/kis/auth.mjs')
   const { fetchChunk, TR_ID } = await import('./kis-minute.mjs')
   const { targets } = JSON.parse(readFileSync(TARGETS, 'utf8'))
   const kis = kisConfig()
   const token = await getToken(kis)
   const limit = Number(opt('limit') ?? Infinity)
-  const todo = targets.filter((t) => !existsSync(join(OUT, t.ticker, `${t.day}.json`)))
+  const todo = targets.filter((t) => t.day >= JUDGE_FROM && !existsSync(join(OUT, t.ticker, `${t.day}.json`)))
   log(`대상 ${targets.length} · 남은 ${todo.length} · 이번 최대 ${Number.isFinite(limit) ? limit : '전부'}`)
   let done = 0, fail = 0, empty = 0, streak = 0
   for (const t of todo) {
     if (done + fail >= limit) break
-    if (blocked()) { log('08:00 에 닿았다 — 중단(이어 받기 가능)'); break }
+    if (blocked()) { log('금지 시각에 닿았다 — 중단(이어 받기 가능)'); break }
     const r = await fetchChunk(kis, token, t.ticker, t.day, '093000')
     if (!r.ok) { fail++; streak++; log(`  실패 ${t.ticker} ${t.day}: ${r.err}`); if (streak >= 20) { log('연속 실패 20 — 중단(이어 받기 가능)'); break } continue }
     streak = 0
@@ -127,7 +132,7 @@ function judge() {
   const emptyBy = {}
   let firstBar = null
   for (const t of targets) {
-    if (t.day < FROM || t.day > TO) continue
+    if (t.day < JUDGE_FROM || t.day > TO) continue
     if (seen.has(`${t.ticker}|${t.day}`)) { skip.explored++; continue }
     const f = join(OUT, t.ticker, `${t.day}.json`)
     if (!existsSync(f)) { skip.missing++; continue }
@@ -143,7 +148,7 @@ function judge() {
     rows.push({ ...t, o: open, gross: (x['0915'] / open - 1) * 100, net: netPct(open, x['0915'], t.day), cons: netPct(open, x['0915'], t.day, true), n10: netPct(open, x['0910'], t.day), n20: netPct(open, x['0920'], t.day) })
   }
   const f2 = (v) => (Number.isFinite(v) ? v.toFixed(3) : 'NaN')
-  log(`판정 구간 ${FROM}~${TO} · 거래 ${rows.length} · 제외 ${JSON.stringify(skip)}`)
+  log(`판정 구간 ${JUDGE_FROM}~${TO} · 거래 ${rows.length} · 제외 ${JSON.stringify(skip)}`)
   log(`조회 깊이 실측: 봉이 있는 최초 날짜 ${firstBar ?? '없음'} · 연도별 0봉 ${JSON.stringify(emptyBy)} · 매도 시점 = 라벨 09:15 봉(09:15:00~59) 종가`)
   if (!rows.length) return
   // 극단일 점검(GF ①)
@@ -155,8 +160,8 @@ function judge() {
   for (const g of [...dayAvg.slice(0, 3), ...dayAvg.slice(-3)]) log(`  ${g.d} 평균 ${f2(g.avg)}% · ${g.rs.map((r) => `${r.ticker} 시가 ${r.o} 비용전 ${f2(r.gross)}%`).join(' | ')}`)
   const all = tstat(rows.map((r) => r.net))
   const dayT = tstat(dayAvg.map((g) => g.avg))
-  const y25 = tstat(rows.filter((r) => r.day < '20260101').map((r) => r.net))
-  const y26 = tstat(rows.filter((r) => r.day >= '20260101').map((r) => r.net))
+  const h1 = tstat(rows.filter((r) => r.day < HALF).map((r) => r.net))
+  const h2 = tstat(rows.filter((r) => r.day >= HALF).map((r) => r.net))
   const cons = tstat(rows.map((r) => r.cons))
   const a10 = tstat(rows.map((r) => r.n10))
   const a20 = tstat(rows.map((r) => r.n20))
@@ -170,7 +175,7 @@ function judge() {
     ['① n ≥ 300', all.n >= 300, `n ${all.n}`],
     ['② 비용 뒤 평균 > 0', all.avg > 0, `${f2(all.avg)}% (거래 t ${f2(all.t)})`],
     ['③ 날짜 묶음 t ≥ 3.0', dayT.t >= 3, `t ${f2(dayT.t)} · ${dayT.n}일`],
-    ['④ 2025·2026 각각 > 0', y25.avg > 0 && y26.avg > 0, `2025 n ${y25.n} ${f2(y25.avg)}% · 2026 n ${y26.n} ${f2(y26.avg)}%`],
+    ['④ 앞·뒤 반기 각각 > 0', h1.avg > 0 && h2.avg > 0, `~${HALF} 전 n ${h1.n} ${f2(h1.avg)}% · 이후 n ${h2.n} ${f2(h2.avg)}%`],
     ['⑤ 보수 비용 뒤 > 0', cons.avg > 0, `${f2(cons.avg)}%`],
     ['⑥ 09:10·09:20 도 > 0', a10.avg > 0 && a20.avg > 0, `09:10 ${f2(a10.avg)}% · 09:20 ${f2(a20.avg)}%`],
     ['⑦ 국면(n≥50) 평균 ≥ −0.20%', Object.values(regS).every((s) => s.n < 50 || s.avg >= -0.2), Object.entries(regS).filter(([, s]) => s.n >= 50).map(([k, s]) => `${k} ${f2(s.avg)}%`).join(' · ')],
