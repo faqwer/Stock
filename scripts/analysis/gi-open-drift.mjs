@@ -93,9 +93,11 @@ async function fetchAll() {
   const pid = runningDaemonPid()
   if (pid) { log(`데몬이 살아 있다(pid ${pid}) — 수집하지 않는다`); process.exit(1) }
   // --allow-market-hours: 사용자가 보유 0 을 확인한 날만(2026-12-16 사용자 지시) — 장중은 열되 장후 자동 패스 창(15:40~22:00)은 그대로 막는다
-  const lo = process.argv.includes('--allow-market-hours') ? 1540 : 800
-  const blocked = () => { const { dow, hm } = kstNow(); return dow >= 1 && dow <= 5 && hm >= lo && hm < 2200 }
-  if (blocked()) { log(`평일 ${String(lo).padStart(4, '0').replace(/(..)$/, ':$1')}~22:00(KST)에는 수집하지 않는다(다른 PC 데몬·장후 자동 패스 캔들 수집과 같은 앱키 한도)`); process.exit(1) }
+  // --allow-after-1610: 장후 자동 패스·백테스트 수집이 끝난 뒤(mini_pc 실측 15:50~16:05 · 2026-12-16)만 연다
+  const mkt = process.argv.includes('--allow-market-hours')
+  const hi = process.argv.includes('--allow-after-1610') ? 1610 : 2200
+  const blocked = () => { const { dow, hm } = kstNow(); return dow >= 1 && dow <= 5 && ((hm >= 800 && hm < 1540 && !mkt) || (hm >= 1540 && hm < hi)) }
+  if (blocked()) { log(`지금은 수집 금지 시각이다(평일 ${mkt ? '' : '08:00~15:40 · '}15:40~${hi === 1610 ? '16:10' : '22:00'} KST · 다른 PC 데몬·장후 자동 패스 캔들 수집과 같은 앱키 한도)`); process.exit(1) }
   const { getToken, kisConfig } = await import('../../engine/kis/auth.mjs')
   const { fetchChunk, TR_ID } = await import('./kis-minute.mjs')
   const { targets } = JSON.parse(readFileSync(TARGETS, 'utf8'))
