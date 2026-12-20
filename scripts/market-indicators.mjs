@@ -17,7 +17,7 @@
  */
 
 import { kstParts } from '../engine/calendar.mjs'
-import { getToken, kisConfig, commonHeaders, exitCodeFor } from '../engine/kis/auth.mjs'
+import { getToken, kisConfig, commonHeaders, exitCodeFor, noteTokenFailure } from '../engine/kis/auth.mjs'
 import { acquire } from '../engine/kis/limiter.mjs'
 import { DEFAULT_QUOTE_TIMEOUT_MS } from '../engine/kis/quote.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
@@ -65,11 +65,15 @@ async function fetchIndex(url, kis, token, trId, label) {
   if (!res.ok) {
     // 상태 코드를 싣는다 — 다음 장애에서 5xx 인지 200+rt_cd 인지의 실측 재료다(Q1).
     const err = new Error(`${label} 실패 (${res.status}): ${text.slice(0, 200)}`)
-    if (res.status >= 500) err.transient = true
+    // 토큰 무효(GJ)는 상태와 무관하게 일시 — 캐시를 폐기했으니 BH 재시도가 새 토큰으로 성공한다.
+    if (noteTokenFailure(kis, token, text) || res.status >= 500) err.transient = true
     throw err
   }
   const j = JSON.parse(text) // 200 인데 JSON 이 아니면 SyntaxError — 영구(분류 불가를 일시로 접지 않는다)
-  if (j?.rt_cd !== '0') throw Object.assign(new Error(`${label} 실패: ${j?.msg1}`), { transient: true })
+  if (j?.rt_cd !== '0') {
+    noteTokenFailure(kis, token, j) // GJ — 이 분기는 이미 일시다
+    throw Object.assign(new Error(`${label} 실패: ${j?.msg1}`), { transient: true })
+  }
   return j
 }
 

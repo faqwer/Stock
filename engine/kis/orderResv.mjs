@@ -18,7 +18,7 @@
  * (운영규칙 1). 등록 응답이 `RSVN_ORD_SEQ` 를 주므로 취소에는 조회가 필요 없다.
  */
 
-import { getToken, kisConfig, commonHeaders } from './auth.mjs'
+import { getToken, kisConfig, commonHeaders, noteTokenFailure } from './auth.mjs'
 import { acquire } from './limiter.mjs'
 import { tradingConfig } from './order.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
@@ -81,6 +81,7 @@ async function call(path, trId, body, kis) {
     /* non-JSON */
   }
   if (!res.ok || j?.rt_cd !== '0') {
+    noteTokenFailure(kis, token, j) // GJ — 캐시 폐기만 · ⛔ 재전송 금지
     const err = new Error(`KIS 예약주문 실패 (${res.status} ${trId}): ${j?.msg1 ?? text.slice(0, 200)}`)
     // 호출부가 "모의 미지원"과 "그 밖의 실패"를 가려야 한다(§⑧-1). 코드·문구를 실어 보낸다.
     err.kisCode = j?.msg_cd ?? null

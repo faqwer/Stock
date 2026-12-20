@@ -32,6 +32,7 @@ import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
 import { DATA_ROOT } from './paths.mjs'
 import { getPrice } from './kis/quote.mjs'
+import { takeTokenInvalidations } from './kis/auth.mjs'
 import { EI_KEY, isEiPosition } from './secondPullback.mjs'
 import { GUEST_SLOT_EVERY, setLimiterRole } from './kis/limiter.mjs'
 import {
@@ -1891,6 +1892,46 @@ function warnIfStopLossUnarmed(position) {
 /** EU ① R2-1 — 잔여 월간 보유 안내의 날짜 래치(KST 날짜). 메모리뿐이다 — 같은 날 재기동 시 1회 재발송은 수용(새 상태 파일 0). */
 let residualCoreNoticeDate = null
 
+/** GJ 규칙 8 — 토큰 무효 알림의 날짜 래치(KST). 메모리뿐 — 같은 날 재기동 시 1건 재발송은 수용(파일 래치 0). */
+let tokenAlertDateKst = null
+
+/**
+ * 후보 GJ 규칙 8 — KIS 토큰 무효 사건(`auth.mjs` 가 캐시를 폐기했다) 알림. **데몬 프로세스당 KST 날짜당 1건.**
+ * 메인 루프가 tick 한 바퀴 뒤(예외로 끝난 바퀴 포함) auth.mjs 의 사건 큐를 인출해 넘겨 부른다.
+ *
+ * - 래치를 **먼저** 세운다 — 발송 실패에도 그대로(재시도 없음 · 손절 경보와 같은 채널이라 반복 발송을 막는 쪽이 낫다).
+ * - ⛔ 던지지 마라 · ⛔ 토큰 문자열·요청 URL·원 오류 본문을 싣지 마라(사건 객체는 코드·라벨만 갖는다).
+ * - 계속 실패하는 경우는 E-5 시세 연속 실패 경보가 따로 알린다.
+ *
+ * @returns 발송을 시도했으면 true
+ */
+export function noticeTokenInvalid(events, { today = kstParts().isoDate, send = notifySafe, logFn = log } = {}) {
+  try {
+    if (!Array.isArray(events) || events.length === 0) return false
+    const head = events[0]
+    const why = `${head?.label} (${head?.msgCd})${events.length > 1 ? ` 외 ${events.length - 1}건` : ''}`
+    if (tokenAlertDateKst === today) {
+      logFn(`⚠️ [GJ] KIS 토큰 무효 응답 — 캐시 폐기·재발급 (${why}) · 오늘 알림은 이미 보냄`)
+      return false
+    }
+    tokenAlertDateKst = today
+    logFn(`⚠️ [GJ] KIS 토큰 무효 응답 — 캐시 폐기·재발급 (${why}) · 텔레그램 1건(오늘 1회)`)
+    Promise.resolve()
+      .then(() =>
+        send(
+          '🔑 KIS 토큰 무효 응답 — 토큰 캐시를 비우고 재발급합니다\n' +
+            `사유: ${why}\n` +
+            '다음 조회부터 새 토큰으로 손절 감시가 이어집니다.\n' +
+            "→ 계속 실패하면 '시세 조회 연속 실패' 경보가 따로 갑니다 (이 알림은 오늘 다시 보내지 않습니다)",
+        ),
+      )
+      .catch(() => {})
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * 후보 EU ① R2-1 — 잔여 월간 보유(코어) 기동 감지. 자기 파티션의 `positions[]` 에서 `positionBucket === 'core'`
  * (수량 > 0)을 세어 1건 이상이면 로그 1줄 + 텔레그램 1건 · **같은 KST 날짜에 1회**.
@@ -2927,6 +2968,8 @@ async function main() {
     } catch (e) {
       log(`tick 예외: ${e instanceof Error ? e.stack : String(e)}`)
     }
+    // GJ 규칙 8 — 토큰 무효 사건 알림. try 밖이다: 무효 응답은 대개 예외로 끝난 바퀴에서 난다. 던지지 않는다.
+    noticeTokenInvalid(takeTokenInvalidations())
     // BM R2 — tick 완료 뒤 1회. 기동 조회가 실패한 날만 일한다(그 외 즉시 반환). 던지지 않는다.
     await lateBaseEquityPass()
 

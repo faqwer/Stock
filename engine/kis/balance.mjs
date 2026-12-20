@@ -6,7 +6,7 @@
  * - 매수가능조회(VTTC8908R/TTTC8908R): 주문가능현금 — 매수 전 현금 게이트의 근거
  */
 
-import { getToken, kisConfig, commonHeaders } from './auth.mjs'
+import { getToken, kisConfig, commonHeaders, noteTokenFailure } from './auth.mjs'
 import { acquire } from './limiter.mjs'
 import { tradingConfig } from './order.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
@@ -120,9 +120,9 @@ export async function getBalance(kis = kisConfig(), trading = tradingConfig()) {
       /* non-JSON */
     }
     if (!res.ok || j?.rt_cd !== '0') {
-      throw new Error(
-        `KIS 잔고 조회 실패 (${res.status}, ${page}페이지): ${j?.msg1 ?? text.slice(0, 200)}`,
-      )
+      const err = new Error(`KIS 잔고 조회 실패 (${res.status}, ${page}페이지): ${j?.msg1 ?? text.slice(0, 200)}`)
+      if (noteTokenFailure(kis, token, j)) err.transient = true
+      throw err
     }
 
     // ★ **`output1` 이 배열이 아니면(부재·null·객체) 던진다** (AU-3 리뷰). `?? []` 로 접으면 "모름" 이
@@ -231,7 +231,8 @@ export async function getOrderableCash(
   if (!res.ok || j?.rt_cd !== '0') {
     const err = new Error(`KIS 주문가능현금 조회 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
     // 5xx 만 일시로 본다 — 2xx/4xx 의 rt_cd 거부(계좌·권한·파라미터)는 다시 물어도 같다(`BS` §4.1).
-    if (res.status >= 500) err.transient = true
+    // 토큰 무효(GJ)는 상태와 무관하게 일시 — 캐시를 폐기했으니 재시도가 새 토큰으로 성공한다.
+    if (noteTokenFailure(kis, token, j) || res.status >= 500) err.transient = true
     throw err
   }
 
@@ -299,7 +300,9 @@ async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, tra
     /* non-JSON */
   }
   if (!res.ok || j?.rt_cd !== '0') {
-    throw new Error(`KIS 체결 조회 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    const err = new Error(`KIS 체결 조회 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
+    if (noteTokenFailure(kis, token, j)) err.transient = true
+    throw err
   }
   return { j, next: String(res.headers.get('tr_cont') ?? '').trim().toUpperCase() }
 }

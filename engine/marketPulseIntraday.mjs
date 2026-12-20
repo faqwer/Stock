@@ -53,7 +53,7 @@ function num(v) {
  */
 async function fetchIndexIntraday(code, kis, token) {
   const { acquire } = await import('./kis/limiter.mjs')
-  const { commonHeaders } = await import('./kis/auth.mjs')
+  const { commonHeaders, noteTokenFailure } = await import('./kis/auth.mjs')
   await acquire()
 
   const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/quotations/inquire-time-indexchartprice`)
@@ -76,10 +76,16 @@ async function fetchIndexIntraday(code, kis, token) {
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new Error(`지수 분봉 조회 실패 (${code}, HTTP ${res.status}): ${text.slice(0, 200)}`)
+    const err = new Error(`지수 분봉 조회 실패 (${code}, HTTP ${res.status}): ${text.slice(0, 200)}`)
+    if (noteTokenFailure(kis, token, text)) err.transient = true // GJ — 캐시 폐기 · 다음 조회가 새 토큰
+    throw err
   }
   const j = await res.json()
-  if (j.rt_cd !== '0') throw new Error(`지수 분봉 응답 오류 (${code}): ${j.msg1 ?? '알 수 없음'}`)
+  if (j.rt_cd !== '0') {
+    const err = new Error(`지수 분봉 응답 오류 (${code}): ${j.msg1 ?? '알 수 없음'}`)
+    if (noteTokenFailure(kis, token, j)) err.transient = true
+    throw err
+  }
 
   const rows = Array.isArray(j.output2) ? j.output2 : []
   const points = []

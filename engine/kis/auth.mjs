@@ -1,7 +1,7 @@
 /**
  * KIS OAuth 토큰 발급·캐시 (docs/ARCHITECTURE.md §5.1)
  *
- * scripts/get-price.mjs의 검증된 파일 캐시 로직을 공용 모듈로 추출한 것.
+ * 토큰 캐시·발급의 유일한 구현이다(GJ · scripts/get-price.mjs 의 옛 사본을 걷어냈다 — ⛔ 사본 금지).
  * 토큰은 24h 유효 + 발급은 1분당 1회 제한(EGW00133)이므로 반드시 캐시가 필요하다.
  * 캐시 키는 baseUrl + appKey 앞부분(실전/모의 앱키 동시 사용 시 충돌 방지).
  */
@@ -151,7 +151,84 @@ export async function getToken(config = kisConfig()) {
   const expiresIn = Number(j?.expires_in ?? 0)
   const expiresAt = Math.floor(Date.now() / 1000) + (expiresIn > 0 ? expiresIn : 86400)
   writeCached(key, j.access_token, expiresAt)
+  // GJ 규칙 6 — 6시간 이내 재요청은 KIS 가 기존 토큰을 그대로 돌려준다(공식 문서). 무효로 판정된
+  //   그 토큰이면 다시 폐기하지 않는다(래치) — 결과는 만료까지 실패이고 E-5 연속 실패 경보가 알린다.
+  if (invalidatedTokens.has(j.access_token)) {
+    console.warn('[kis-auth] ⚠️ 재발급이 무효 판정된 같은 토큰을 돌려줌 — 만료까지 복구 불가')
+  }
   return j.access_token
+}
+
+/**
+ * 토큰 무효 응답 코드 → 한국어 라벨 (후보 GJ · 2026-12-20 모의 실측: 둘 다 HTTP 500).
+ * ⛔ 사본 금지 — 코드 집합·라벨은 여기 1곳이다(데몬은 사건 객체의 라벨을 받아 쓴다).
+ * ⛔ `EGW00133`(발급 제한)·`EGW00201`(호출 한도)을 넣지 마라 — 토큰과 무관하다.
+ */
+const TOKEN_INVALID_LABELS = {
+  EGW00121: '유효하지 않은 토큰',
+  EGW00123: '기간 만료 토큰',
+}
+
+/**
+ * KIS 응답이 "토큰 무효" 인가. `body` = 원문 문자열 또는 파싱된 객체.
+ * HTTP 상태를 보지 않고(200·4xx 로 와도 같다) `msg_cd` 동등 비교 하나만 한다 — ⛔ `msg1` 문구 파싱 금지.
+ */
+export function isTokenInvalidResponse(body) {
+  let o = body
+  if (typeof body === 'string') {
+    try {
+      o = JSON.parse(body)
+    } catch {
+      return false
+    }
+  }
+  const code = o?.msg_cd
+  return typeof code === 'string' && Object.hasOwn(TOKEN_INVALID_LABELS, code)
+}
+
+// 프로세스 내 래치 — 무효로 판정된 토큰. 토큰당 폐기 1회(= 재발급 루프 상한 · GJ 규칙 6).
+// ⛔ 파일에 쓰지 마라 — 토큰 문자열은 메모리에만 둔다.
+const invalidatedTokens = new Set()
+// 데몬이 tick 경계에서 인출하는 사건 큐 `{ msgCd, label }` — 토큰 문자열은 싣지 않는다.
+let tokenInvalidations = []
+
+/**
+ * KIS 오류 분기에서 부른다(후보 GJ). 무효 응답이면 이 토큰의 캐시 항목을 지워 **다음 `getToken`** 이
+ * 새로 받게 한다. 반환 = 술어 결과(조회 경로는 이것으로 `transient` 를 단다 · 주문 경로는 달지 않는다).
+ *
+ * - ⛔ 여기서 재발급·원 요청 재시도를 하지 않는다(주문 POST 재전송 금지 · §6.2 멱등).
+ * - 캐시 항목이 **그 토큰일 때만** 지운다 — 다른 프로세스가 이미 받아 둔 새 토큰을 지우지 않는다.
+ * - 캐시 읽기·쓰기 실패는 삼킨다 — 호출부의 원래 오류가 묻히면 안 된다.
+ */
+export function noteTokenFailure(config, token, body) {
+  if (!isTokenInvalidResponse(body)) return false
+  if (invalidatedTokens.has(token)) return true
+  invalidatedTokens.add(token)
+  const msgCd = (typeof body === 'string' ? JSON.parse(body) : body).msg_cd
+  const label = TOKEN_INVALID_LABELS[msgCd]
+  let dropped = false
+  try {
+    const all = JSON.parse(readFileSync(TOKEN_CACHE_FILE, 'utf8'))
+    const k = cacheKey(config)
+    if (all && all[k]?.accessToken === token) {
+      delete all[k]
+      writeFileSync(TOKEN_CACHE_FILE, JSON.stringify(all), { mode: 0o600 })
+      dropped = true
+    }
+  } catch {
+    /* 캐시 없음·파손·쓰기 실패 — 삼킨다 */
+  }
+  // ⛔ 토큰 문자열(앞 몇 자도)을 싣지 마라 — 코드·라벨만.
+  console.warn(`[kis-auth] ⚠️ KIS 토큰 무효 응답 ${label} (${msgCd}) — ${dropped ? '캐시 폐기 · 다음 조회에서 재발급' : '캐시는 이미 다른 토큰(폐기 생략)'}`)
+  tokenInvalidations.push({ msgCd, label })
+  return true
+}
+
+/** 사건 큐를 비우며 돌려준다(데몬 메인 루프 1곳 · GJ 규칙 8). */
+export function takeTokenInvalidations() {
+  const out = tokenInvalidations
+  tokenInvalidations = []
+  return out
 }
 
 /** 조회·주문 공통 헤더. 주문은 추가로 hashkey 등이 필요할 수 있어 order.mjs가 확장한다. */

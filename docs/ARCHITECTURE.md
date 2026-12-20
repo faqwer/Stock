@@ -157,7 +157,7 @@ Stock/
 │   └── state.mjs                 # 원자적 상태 read/write (§4.6)
 │
 ├── scripts/                      # 에이전트가 호출하는 CLI — 토큰 절감 도구
-│   ├── get-price.mjs             # 단건 현재가 (KIS 인증의 참조 구현)
+│   ├── get-price.mjs             # 단건 현재가 (토큰은 engine/kis/auth.mjs)
 │   ├── market-indicators.mjs     # 지수·이평·등락비율 → 국면 지표 JSON
 │   ├── decide-regime.mjs         # 국면 판정 (룰 — LLM 0토큰)
 │   ├── screen-candidates.mjs     # 정량 스크리닝 → 상위 N 후보
@@ -543,7 +543,9 @@ GUI·웹 "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 
 - `POST /oauth2/tokenP` — `grant_type=client_credentials` + appkey/appsecret
 - 토큰 유효 24h, **발급은 1분당 1회 제한**(초과 시 `EGW00133`)
 - 파일 캐시 필수: `tmpdir()/kis-token-cache.json`, 권한 0600, 만료 60초 전 갱신
-- 기존 `scripts/get-price.mjs`의 캐시 구현이 검증된 참조 구현이다 — `engine/kis/auth.mjs`로 추출해 공유한다
+- 토큰 캐시·발급은 `engine/kis/auth.mjs` 가 유일한 구현이다(`scripts/get-price.mjs` 포함 전부 이것을 쓴다 · 사본 금지 · 후보 GJ)
+- 토큰 무효 응답(`msg_cd` = `EGW00121` 무효 · `EGW00123` 만료 · HTTP 상태 무관)이면 `noteTokenFailure` 가 **그 토큰일 때만** 캐시 항목을 지운다 → **다음 `getToken`** 이 재발급한다. **원 요청은 재시도하지 않는다**(주문 POST 재전송 금지). 같은 토큰의 폐기는 프로세스당 1회(래치) · 조회 경로는 그 오류에 `transient` 를 단다
+- 데몬은 이 사건을 텔레그램으로 **데몬 프로세스당 하루 1건** 알린다(`daemon.mjs::noticeTokenInvalid` · 토큰 문자열 미적재). 스크립트는 로그만 남긴다
 
 ### 5.2 주요 엔드포인트
 

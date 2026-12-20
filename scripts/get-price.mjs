@@ -25,9 +25,7 @@
  * 실패: 종료코드 1 + stderr 메시지.
  */
 
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { kisConfig, getToken, commonHeaders, noteTokenFailure } from '../engine/kis/auth.mjs'
 
 const args = process.argv.slice(2)
 if (args.length < 1) {
@@ -49,103 +47,34 @@ if (!baseUrl || !appKey || !appSecret) {
   process.exit(1)
 }
 
+// 기존 검사가 먼저 돈다 — 누락 안내 문구를 유지하려고 `kisConfig` 는 그 뒤에 부른다(GJ 규칙 10).
+const kis = kisConfig()
 const isVts = baseUrl.includes('openapivts')
 const sourceTag = isVts ? 'kis-vts' : 'kis-real'
 
 const DOMESTIC = new Set(['KOSPI', 'KOSDAQ'])
 const OVERSEAS_EXCD = { NASDAQ: 'NAS', NYSE: 'NYS', AMEX: 'AMS', US: 'NAS' }
 
-// ---------------------------------------------------------------------------
-// 토큰 파일 캐시
-// ---------------------------------------------------------------------------
-// KIS access token은 24h 유효 + 발급이 1분당 1회로 제한된다. 이 스크립트는 매 호출이
-// 별도 프로세스라 모듈 스코프 캐시가 공유되지 않으므로(예: 두 종목 연속 조회 시 두 번째가
-// EGW00133 rate-limit에 걸림), OS 임시 디렉토리에 토큰을 파일로 캐시해 재사용한다.
-// 프록시(frontend/api/quote.ts)의 모듈 캐시와 같은 정책(만료 60초 전 갱신).
-// 파일에는 24h 만료 토큰만 담기며(앱키/시크릿 아님) 0600 권한으로 저장한다.
-const TOKEN_CACHE_FILE = join(tmpdir(), 'kis-token-cache.json')
-
-function readCachedToken(cacheKey) {
-  try {
-    const all = JSON.parse(readFileSync(TOKEN_CACHE_FILE, 'utf8'))
-    const entry = all?.[cacheKey]
-    const now = Math.floor(Date.now() / 1000)
-    if (entry?.accessToken && entry.expiresAt - 60 > now) return entry.accessToken
-  } catch {
-    // 캐시 파일 없음/파손 — 무시하고 새로 발급
-  }
-  return null
-}
-
-function writeCachedToken(cacheKey, accessToken, expiresAt) {
-  let all = {}
-  try {
-    all = JSON.parse(readFileSync(TOKEN_CACHE_FILE, 'utf8')) ?? {}
-  } catch {
-    // 기존 캐시 없음 — 새 객체로 시작
-  }
-  all[cacheKey] = { accessToken, expiresAt }
-  try {
-    writeFileSync(TOKEN_CACHE_FILE, JSON.stringify(all), { mode: 0o600 })
-  } catch {
-    // 캐시 기록 실패는 치명적이지 않음(다음 호출에서 재발급)
-  }
-}
-
-async function getToken() {
-  const cacheKey = baseUrl
-  const cached = readCachedToken(cacheKey)
-  if (cached) return cached
-
-  const res = await fetch(`${baseUrl}/oauth2/tokenP`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      grant_type: 'client_credentials',
-      appkey: appKey,
-      appsecret: appSecret,
-    }),
-  })
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    // 토큰 rate-limit(1분 1회)은 캐시가 있으면 거의 안 나지만, 캐시 만료 직후 동시 호출 시 가능
-    const hint = text.includes('EGW00133')
-      ? ' — 토큰 발급은 1분당 1회 제한입니다. 약 1분 후 재시도하세요(직전 호출의 캐시가 곧 재사용됩니다).'
-      : ''
-    throw new Error(`KIS 토큰 발급 실패 (${res.status}): ${text.slice(0, 200)}${hint}`)
-  }
-  const j = await res.json()
-  if (!j?.access_token) throw new Error(`KIS 토큰 응답이 비어 있음: ${JSON.stringify(j).slice(0, 200)}`)
-  const expiresIn = Number(j?.expires_in ?? 0)
-  const expiresAt = Math.floor(Date.now() / 1000) + (expiresIn > 0 ? expiresIn : 86400)
-  writeCachedToken(cacheKey, j.access_token, expiresAt)
-  return j.access_token
-}
-
-function authHeaders(token, trId) {
-  return {
-    authorization: `Bearer ${token}`,
-    appkey: appKey,
-    appsecret: appSecret,
-    tr_id: trId,
-    custtype: 'P',
-    'content-type': 'application/json; charset=utf-8',
-  }
-}
+// 토큰 캐시·발급은 엔진 `engine/kis/auth.mjs` 1벌을 쓴다(GJ · 옛 자체 사본 · 캐시 키 `baseUrl` 단독을 걷어냈다).
+// 같은 캐시 파일·키라 데몬·장전 스크립트와 **같은 토큰**을 공유한다(별도 발급 0).
 
 async function fetchDomestic() {
   if (!/^\d{6}$/.test(ticker)) throw new Error('국내 ticker는 6자리 숫자여야 합니다.')
-  const token = await getToken()
+  const token = await getToken(kis)
   const url = new URL(`${baseUrl}/uapi/domestic-stock/v1/quotations/inquire-price`)
   url.searchParams.set('fid_cond_mrkt_div_code', 'J')
   url.searchParams.set('fid_input_iscd', ticker)
-  const res = await fetch(url, { headers: authHeaders(token, 'FHKST01010100') })
+  const res = await fetch(url, { headers: commonHeaders(kis, token, 'FHKST01010100') })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
+    noteTokenFailure(kis, token, text) // GJ — 무효 토큰이면 캐시 폐기 · 다음 실행이 재발급(재시도 없음)
     throw new Error(`KIS 국내 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
   }
   const j = await res.json()
-  if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '시세 없음'}`)
+  if (j?.rt_cd && j.rt_cd !== '0') {
+    noteTokenFailure(kis, token, j)
+    throw new Error(`KIS 응답 오류: ${j.msg1 ?? '시세 없음'}`)
+  }
   const o = j?.output ?? {}
   return {
     symbol: ticker,
@@ -158,18 +87,22 @@ async function fetchDomestic() {
 async function fetchOverseas(excd) {
   const symbol = ticker.toUpperCase()
   if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(symbol)) throw new Error('해외 ticker 형식이 올바르지 않습니다.')
-  const token = await getToken()
+  const token = await getToken(kis)
   const url = new URL(`${baseUrl}/uapi/overseas-price/v1/quotations/price`)
   url.searchParams.set('AUTH', '')
   url.searchParams.set('EXCD', excd)
   url.searchParams.set('SYMB', symbol)
-  const res = await fetch(url, { headers: authHeaders(token, 'HHDFS00000300') })
+  const res = await fetch(url, { headers: commonHeaders(kis, token, 'HHDFS00000300') })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
+    noteTokenFailure(kis, token, text) // GJ — 캐시 폐기만
     throw new Error(`KIS 해외 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
   }
   const j = await res.json()
-  if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '해외 시세 없음'}`)
+  if (j?.rt_cd && j.rt_cd !== '0') {
+    noteTokenFailure(kis, token, j)
+    throw new Error(`KIS 응답 오류: ${j.msg1 ?? '해외 시세 없음'}`)
+  }
   const o = j?.output ?? {}
   return {
     symbol,

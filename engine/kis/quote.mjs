@@ -7,7 +7,7 @@
  * 모든 호출은 limiter.acquire()를 통과한다. 가격 sanity check(§9.4)는 호출자 책임.
  */
 
-import { getToken, kisConfig, commonHeaders } from './auth.mjs'
+import { getToken, kisConfig, commonHeaders, noteTokenFailure } from './auth.mjs'
 import { acquire } from './limiter.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
 
@@ -103,11 +103,16 @@ export async function getPrice(ticker, config = kisConfig()) {
     const text = await res.text().catch(() => '')
     const err = new Error(`KIS 현재가 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
     // 4xx 는 요청 자체가 틀린 것이라 다시 물어도 같다 — 5xx 만 일시로 본다.
-    if (res.status >= 500) err.transient = true
+    // 토큰 무효(GJ)는 상태와 무관하게 일시다 — 캐시를 폐기했으니 다음 호출이 새 토큰으로 성공한다.
+    if (noteTokenFailure(config, token, text) || res.status >= 500) err.transient = true
     throw err
   }
   const j = await res.json()
-  if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '시세 없음'}`)
+  if (j?.rt_cd && j.rt_cd !== '0') {
+    const err = new Error(`KIS 응답 오류: ${j.msg1 ?? '시세 없음'}`)
+    if (noteTokenFailure(config, token, j)) err.transient = true
+    throw err
+  }
   const o = j?.output ?? {}
   return {
     ticker,
@@ -176,10 +181,16 @@ export async function getCandles(
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new Error(`KIS 캔들 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
+    const err = new Error(`KIS 캔들 조회 실패 (${res.status}): ${text.slice(0, 200)}`)
+    if (noteTokenFailure(config, token, text)) err.transient = true
+    throw err
   }
   const j = await res.json()
-  if (j?.rt_cd && j.rt_cd !== '0') throw new Error(`KIS 응답 오류: ${j.msg1 ?? '캔들 없음'}`)
+  if (j?.rt_cd && j.rt_cd !== '0') {
+    const err = new Error(`KIS 응답 오류: ${j.msg1 ?? '캔들 없음'}`)
+    if (noteTokenFailure(config, token, j)) err.transient = true
+    throw err
+  }
   const arr = Array.isArray(j?.output2) ? j.output2 : []
   return arr.map((r) => ({
     date: r.stck_bsop_date,

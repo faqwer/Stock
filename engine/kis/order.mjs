@@ -8,7 +8,7 @@
  * 이 모듈은 "지금 이 주문 한 건을 KIS에 보낸다"만 한다.
  */
 
-import { getToken, kisConfig, commonHeaders } from './auth.mjs'
+import { getToken, kisConfig, commonHeaders, noteTokenFailure } from './auth.mjs'
 import { acquire } from './limiter.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
 
@@ -97,6 +97,8 @@ async function placeOrder(side, { ticker, qty, price, market = false }, kis, tra
     /* non-JSON */
   }
   if (!res.ok || j?.rt_cd !== '0') {
+    // GJ — 토큰 무효면 캐시만 폐기한다. ⛔ 재발급·재전송 금지(접수 여부와 무관하게 주문은 한 번만 · §6.2).
+    noteTokenFailure(kis, token, j)
     // 코드·문구를 속성으로 싣는다 — 계좌 단위 영구 거부(후보 BP)를 종목 단위 거부와 구별한다.
     // 판정은 executor.isAccountOrderReject 가 한다. msg_cd 는 로그에도 남긴다(BP 실측 · 미측정).
     const err = new Error(
@@ -179,6 +181,7 @@ export async function cancel(
     /* non-JSON */
   }
   if (!res.ok || j?.rt_cd !== '0') {
+    noteTokenFailure(kis, token, j) // GJ — 캐시 폐기만 · ⛔ 재전송 금지(재시도는 cancelStalePendings 의 기존 주기)
     // 코드·문구를 속성으로 싣는다 — "취소할 잔량 없음"(전량 체결 · 후보 BO R8)을 실패와 구별해야
     // 거짓 "잔량이 감시 밖" 경보가 안 나간다. 판정은 executor.isNoRemainingCancelError 가 한다.
     const err = new Error(`KIS 주문 취소 실패 (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)

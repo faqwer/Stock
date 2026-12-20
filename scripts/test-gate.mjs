@@ -61,6 +61,7 @@ import {
   forgetHeldQty,
   initHeldQty,
   noticeResidualCore,
+  noticeTokenInvalid,
   parseTickBudgetMs,
   baseQtyOf,
   unrealizedPnlKRW,
@@ -23013,7 +23014,8 @@ console.log('RESULT ' + JSON.stringify(out))`,
     assert.equal(BQ.orphanKept.truncated, null, '상한 미도달인데 truncated')
     assert.deepEqual(BQ.orphanKept.ids, ['0000901', '0000002'], '상한 미도달 목록에서 고아 취소 행을 지웠다(BU 수렴 경로 변경)')
     const h = createHash('sha256').update(bqBody('export async function getBalance(')).digest('hex')
-    assert.equal(h, '25bd7fea515a9536744301ae3a4afdfeb3ac2e92908c93e0a367088070f748e0', 'getBalance 본문이 바뀌었다(BQ D4 — 한 글자도 건드리지 않는다)')
+    // 2026-12-20 GJ 가 오류 분기에 noteTokenFailure 1줄(+transient)을 더해 값을 갱신했다(GJ 스펙 변경 대상 · 판독 로직 무변경).
+    assert.equal(h, 'e23c6851dfbf8c2ff46fb5f866342225e53a63a3b963c4777e5c69d845fb536c', 'getBalance 본문이 바뀌었다(BQ D4 — 한 글자도 건드리지 않는다)')
   })
 }
 // ---------------------------------------------------------------------------
@@ -37731,4 +37733,369 @@ console.log('\n후보 EV — 백테스트 성과 지표 · 샤프·소르티노�
   })
 }
 
+
+// ---------------------------------------------------------------------------
+// 후보 GJ — KIS 토큰 무효 응답 시 캐시 폐기 + 다음 호출 재발급 (docs/archive/WORK-2026-12-20-gj-token-invalid-recovery-spec.md)
+// ⚠️ 캐시를 쓰는 케이스는 **자식 프로세스**에서 TMP·TEMP·TMPDIR 를 임시 디렉터리로 돌려 실행한다 — 이 프로세스에서
+//    noteTokenFailure·getToken 을 부르면 같은 PC 운영 데몬의 실제 `kis-token-cache.json` 을 건드린다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 GJ — 토큰 무효 응답 → 캐시 폐기 · 래치 · 데몬 1건/일 · get-price 정리 (G-GJ1~G-GJ7)')
+{
+  const gjAuthUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'auth.mjs')).href
+  const gjQuoteUrl = pathToFileURL(join(REPO_ROOT_PATH, 'engine', 'kis', 'quote.mjs')).href
+  const { isTokenInvalidResponse } = await import(gjAuthUrl)
+  // 심은 토큰은 전부 'GJTOK' 를 품는다 — G-GJ5 가 캡처한 출력·발송 본문에서 이 문자열 0건을 단언한다.
+  const gjSeen = []
+  const gjRun = (args, env, timeoutMs = 90_000) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, args, { env })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d) => (stdout += d))
+      child.stderr.on('data', (d) => (stderr += d))
+      const timer = setTimeout(() => child.kill(), timeoutMs)
+      child.on('close', (code) => {
+        clearTimeout(timer)
+        gjSeen.push(stdout, stderr)
+        resolve({ code, stdout, stderr })
+      })
+    })
+  const gjResult = (r) => {
+    const line = r.stdout.split('\n').find((l) => l.startsWith('GJRESULT '))
+    assert.ok(line, `자식 결과 없음 (exit ${r.code}): ${r.stderr.slice(0, 400)}`)
+    return JSON.parse(line.slice('GJRESULT '.length))
+  }
+  // 자식 공통 머리 — tmpdir() 가 임시 루트가 아니면 즉시 exit 9(실제 캐시 무접촉 보증).
+  const gjHead = `import { readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+if (resolve(tmpdir()) !== resolve(process.env.GJ_ROOT)) process.exit(9)
+const auth = await import(process.env.GJ_AUTH)
+const F = join(tmpdir(), 'kis-token-cache.json')
+const exp = Math.floor(Date.now() / 1000) + 3600
+`
+  const gjStub = async () => {
+    const st = { tokenHits: 0, issue: 'GJTOK-new', bad: new Set() }
+    const server = createServer((req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1')
+      const json = (b, s = 200) => {
+        res.writeHead(s, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(b))
+      }
+      if (url.pathname.endsWith('/oauth2/tokenP')) {
+        st.tokenHits++
+        return json({ access_token: st.issue, expires_in: 86_400 })
+      }
+      if (url.pathname.endsWith('/quotations/inquire-price')) {
+        const tok = String(req.headers.authorization ?? '').replace(/^Bearer /, '')
+        if (st.bad.has(tok)) return json({ rt_cd: '1', msg_cd: 'EGW00121', msg1: '유효하지 않은 token 입니다.' }, 500)
+        return json({ rt_cd: '0', output: { stck_prpr: '70000', stck_prdy_clpr: '69000', prdy_ctrt: '1.45' } })
+      }
+      res.writeHead(404)
+      res.end('{}')
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    // 경로에 `openapivts` 를 넣는다 — get-price 의 source 판정(kis-vts)이 baseUrl 문자열을 본다.
+    return { st, base: `http://127.0.0.1:${server.address().port}/openapivts`, close: () => new Promise((r) => server.close(r)) }
+  }
+  const gjEnv = (root, base, extra = {}) => ({ ...agStubEnv(root, base), GJ_ROOT: root, GJ_AUTH: gjAuthUrl, GJ_QUOTE: gjQuoteUrl, ...extra })
+
+  check('G-GJ1 isTokenInvalidResponse — msg_cd 동등 비교만 · 문자열/객체 · 발급·호출 한도 코드와 msg1 문구는 false', () => {
+    assert.equal(isTokenInvalidResponse('{"rt_cd":"1","msg_cd":"EGW00121","msg1":"유효하지 않은 token 입니다."}'), true)
+    assert.equal(isTokenInvalidResponse({ msg_cd: 'EGW00123' }), true)
+    for (const c of ['EGW00133', 'EGW00201', 'MCA00000', 'egw00121', ' EGW00121', 'EGW001211']) {
+      assert.equal(isTokenInvalidResponse({ msg_cd: c }), false, `${c} 를 무효로 판정했다`)
+      assert.equal(isTokenInvalidResponse(JSON.stringify({ msg_cd: c })), false, `${c}(문자열) 를 무효로 판정했다`)
+    }
+    for (const v of ['<html>EGW00121</html>', '', null, undefined, 0, [], {}, 'null']) {
+      assert.equal(isTokenInvalidResponse(v), false, `${JSON.stringify(v)} 를 무효로 판정했다`)
+    }
+    assert.equal(isTokenInvalidResponse({ msg1: '유효하지 않은 token 입니다.' }), false, 'msg_cd 없이 msg1 문구로 판정했다(문구 파싱 금지)')
+    assert.equal(isTokenInvalidResponse('{"msg1":"기간이 만료된 token 입니다."}'), false, 'msg1 문구로 판정했다')
+    assert.equal(isTokenInvalidResponse({ msg_cd: 'constructor' }), false, '프로토타입 키를 코드로 받았다')
+  })
+
+  // G-GJ2·GJ3(직접 호출 부분)이 같은 자식 결과를 쓴다.
+  let gjNote = null
+  await check('G-GJ2 비교-삭제 — 그 토큰일 때만 지운다 · 다른 키 보존 · 무효 아닌 본문은 파일 무변경 (자식 · 임시 TMP)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gj2-'))
+    try {
+      const js = join(root, 'gj2.mjs')
+      writeFileSync(js, gjHead + `
+const A = auth.kisConfig({ baseUrl: 'https://openapivts.gj.test', appKey: 'AAAAAAAA-k', appSecret: 's' })
+const B = auth.kisConfig({ baseUrl: 'https://openapivts.gj.test', appKey: 'BBBBBBBB-k', appSecret: 's' })
+const kA = 'https://openapivts.gj.test|AAAAAAAA'
+const kB = 'https://openapivts.gj.test|BBBBBBBB'
+const INV = '{"rt_cd":"1","msg_cd":"EGW00121","msg1":"x"}'
+const e = (t) => ({ accessToken: t, expiresAt: exp })
+const read = () => JSON.parse(readFileSync(F, 'utf8'))
+const raw = () => readFileSync(F, 'utf8')
+const r = {}
+writeFileSync(F, JSON.stringify({ [kA]: e('GJTOK-X'), [kB]: e('GJTOK-Y') }))
+r.c1ret = auth.noteTokenFailure(A, 'GJTOK-X', INV)
+r.c1Adel = !(kA in read())
+r.c1Bkeep = read()[kB]?.accessToken === 'GJTOK-Y'
+writeFileSync(F, JSON.stringify({ [kA]: e('GJTOK-Z') }))
+r.c2ret = auth.noteTokenFailure(A, 'GJTOK-W', { msg_cd: 'EGW00123' })
+r.c2keep = read()[kA]?.accessToken === 'GJTOK-Z'
+let before = JSON.stringify({ [kA]: e('GJTOK-V') })
+writeFileSync(F, before)
+r.c3ret = auth.noteTokenFailure(A, 'GJTOK-V', '{"rt_cd":"1","msg_cd":"EGW00201"}')
+r.c3same = raw() === before
+r.ev1 = auth.takeTokenInvalidations()
+r.ev2 = auth.takeTokenInvalidations().length
+before = JSON.stringify({ [kA]: e('GJTOK-X') })
+writeFileSync(F, before)
+r.l1ret = auth.noteTokenFailure(A, 'GJTOK-X', INV)
+r.l1same = raw() === before
+r.l1ev = auth.takeTokenInvalidations().length
+writeFileSync(F, JSON.stringify({ [kA]: e('GJTOK-L') }))
+r.l2a = auth.noteTokenFailure(A, 'GJTOK-L', INV)
+before = JSON.stringify({ [kA]: e('GJTOK-L') })
+writeFileSync(F, before)
+r.l2b = auth.noteTokenFailure(A, 'GJTOK-L', INV)
+r.l2same = raw() === before
+r.l2ev = auth.takeTokenInvalidations().length
+console.log('GJRESULT ' + JSON.stringify(r))
+`)
+      const r = await gjRun([js], gjEnv(root, 'http://127.0.0.1:9/openapivts'))
+      assert.notEqual(r.code, 9, '자식의 tmpdir() 가 임시 루트가 아니다 — 실제 캐시를 건드릴 뻔했다')
+      assert.equal(r.code, 0, r.stderr.slice(0, 400))
+      gjNote = gjResult(r)
+      assert.equal(gjNote.c1ret, true)
+      assert.equal(gjNote.c1Adel, true, '실패한 토큰의 항목을 지우지 않았다')
+      assert.equal(gjNote.c1Bkeep, true, '다른 키 항목을 지웠다')
+      assert.equal(gjNote.c2ret, true)
+      assert.equal(gjNote.c2keep, true, '캐시가 이미 다른 토큰인데 지웠다(다른 프로세스의 새 토큰 유실)')
+      assert.equal(gjNote.c3ret, false)
+      assert.equal(gjNote.c3same, true, '무효 아닌 본문에 캐시 파일을 바꿨다')
+      assert.match(r.stderr, /EGW00121/, '폐기 로그에 msg_cd 가 없다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-GJ3 래치·사건 큐 — 같은 토큰 2회째 무접촉 · 인출 1회 · getPrice 실패 → 다음 호출 재발급 1회 · 같은 토큰 재발급이면 tokenP 1 에서 멈춘다', async () => {
+    assert.ok(gjNote, 'G-GJ2 자식 결과 없음')
+    assert.deepEqual(gjNote.ev1, [{ msgCd: 'EGW00121', label: '유효하지 않은 토큰' }, { msgCd: 'EGW00123', label: '기간 만료 토큰' }], '사건 큐가 코드·라벨 2건이 아니다')
+    assert.equal(gjNote.ev2, 0, '두 번째 인출이 비어 있지 않다')
+    assert.equal(gjNote.l1ret, true)
+    assert.equal(gjNote.l1same, true, '래치된 토큰으로 캐시를 다시 건드렸다(래치 없음)')
+    assert.equal(gjNote.l1ev, 0, '래치된 토큰이 사건을 또 냈다')
+    assert.equal(gjNote.l2a, true)
+    assert.equal(gjNote.l2b, true)
+    assert.equal(gjNote.l2same, true, '같은 토큰 2회째에 파일을 건드렸다')
+    assert.equal(gjNote.l2ev, 1, '같은 토큰 2회 호출의 사건이 1건이 아니다')
+
+    const stub = await gjStub()
+    const js = `
+const key = process.env.KIS_BASE_URL + '|' + process.env.KIS_APP_KEY.slice(0, 8)
+writeFileSync(F, JSON.stringify({ [key]: { accessToken: process.env.GJ_SEED, expiresAt: exp } }))
+const q = await import(process.env.GJ_QUOTE)
+const out = []
+for (let i = 0; i < 3; i++) {
+  try {
+    const p = await q.getPrice('005930')
+    out.push({ ok: p.price === 70000 })
+  } catch (e) {
+    out.push({ ok: false, transient: e.transient === true })
+  }
+}
+console.log('GJRESULT ' + JSON.stringify({ out, events: auth.takeTokenInvalidations().length }))
+`
+    const roots = []
+    try {
+      // ⓐ 무효 → 폐기 → 다음 getPrice 가 새 토큰으로 성공
+      stub.st.bad = new Set(['GJTOK-old'])
+      stub.st.issue = 'GJTOK-new'
+      stub.st.tokenHits = 0
+      let root = mkdtempSync(join(tmpdir(), 'gj3a-'))
+      roots.push(root)
+      writeFileSync(join(root, 'gj3.mjs'), gjHead + js)
+      let r = await gjRun([join(root, 'gj3.mjs')], gjEnv(root, stub.base, { GJ_SEED: 'GJTOK-old' }))
+      assert.equal(r.code, 0, r.stderr.slice(0, 400))
+      let res = gjResult(r)
+      assert.deepEqual(res.out, [{ ok: false, transient: true }, { ok: true }, { ok: true }], '무효 응답 뒤 다음 조회가 복구되지 않았다')
+      assert.equal(stub.st.tokenHits, 1, `재발급 ${stub.st.tokenHits}회 — 1회여야 한다`)
+      assert.equal(res.events, 1)
+      // ⓑ KIS 가 같은 무효 토큰을 돌려준다(6시간 규칙) → 래치로 tokenP 1회에서 멈춘다
+      stub.st.bad = new Set(['GJTOK-same'])
+      stub.st.issue = 'GJTOK-same'
+      stub.st.tokenHits = 0
+      root = mkdtempSync(join(tmpdir(), 'gj3b-'))
+      roots.push(root)
+      writeFileSync(join(root, 'gj3.mjs'), gjHead + js)
+      r = await gjRun([join(root, 'gj3.mjs')], gjEnv(root, stub.base, { GJ_SEED: 'GJTOK-same' }))
+      assert.equal(r.code, 0, r.stderr.slice(0, 400))
+      res = gjResult(r)
+      assert.deepEqual(res.out.map((o) => o.ok), [false, false, false])
+      assert.equal(stub.st.tokenHits, 1, `같은 토큰 재발급 루프 — tokenP ${stub.st.tokenHits}회`)
+      assert.equal(res.events, 1, '같은 토큰이 사건을 2건 이상 냈다')
+      assert.match(r.stderr, /재발급이 무효 판정된 같은 토큰/, '같은 토큰 재발급 로그가 없다')
+    } finally {
+      await stub.close()
+      for (const d of roots) rmSync(d, { recursive: true, force: true })
+    }
+  })
+
+  check('G-GJ4 소스 — 범위 안 오류 분기 전부 noteTokenFailure · 코드 리터럴은 auth.mjs 1곳 · 주문 경로 transient 0·fetch 1', () => {
+    const src = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8')
+    const bodyOf = (text, head, file) => {
+      const i = text.indexOf(head)
+      assert.ok(i >= 0, `${file}: ${head} 없음`)
+      const j = text.indexOf('\n}\n', i)
+      assert.ok(j > i, `${file}: ${head} 끝 없음`)
+      return text.slice(i, j)
+    }
+    const count = (s, needle) => s.split(needle).length - 1
+    const sites = [
+      [['engine', 'kis', 'quote.mjs'], 'export async function getPrice(', 2],
+      [['engine', 'kis', 'quote.mjs'], 'export async function getCandles(', 2],
+      [['engine', 'kis', 'balance.mjs'], 'export async function getBalance(', 1],
+      [['engine', 'kis', 'balance.mjs'], 'export async function getOrderableCash(', 1],
+      [['engine', 'kis', 'balance.mjs'], 'async function inquireDailyCcld(', 1],
+      [['engine', 'kis', 'order.mjs'], 'async function placeOrder(', 1],
+      [['engine', 'kis', 'order.mjs'], 'export async function cancel(', 1],
+      [['engine', 'kis', 'orderResv.mjs'], 'async function call(', 1],
+      [['engine', 'marketPulseIntraday.mjs'], 'async function fetchIndexIntraday(', 2],
+      [['scripts', 'market-indicators.mjs'], 'async function fetchIndex(', 2],
+      [['scripts', 'screen-candidates.mjs'], 'async function volumeRank(', 1],
+      [['scripts', 'get-price.mjs'], 'async function fetchDomestic(', 2],
+      [['scripts', 'get-price.mjs'], 'async function fetchOverseas(', 2],
+    ]
+    for (const [p, head, n] of sites) {
+      const b = bodyOf(src(...p), head, p.join('/'))
+      assert.equal(count(b, 'noteTokenFailure('), n, `${p.join('/')} ${head} — noteTokenFailure 호출 ${count(b, 'noteTokenFailure(')}건(기대 ${n})`)
+    }
+    for (const [p, head] of [[['engine', 'kis', 'order.mjs'], 'async function placeOrder('], [['engine', 'kis', 'order.mjs'], 'export async function cancel('], [['engine', 'kis', 'orderResv.mjs'], 'async function call(']]) {
+      const b = bodyOf(src(...p), head, p.join('/'))
+      assert.equal(count(b, 'transient'), 0, `${p.join('/')} ${head} — 주문 경로에 transient(재시도 의미)가 들어왔다`)
+      assert.equal(count(b, 'fetch('), 1, `${p.join('/')} ${head} — fetch 가 1회가 아니다(재전송 의심)`)
+      assert.equal(count(b, 'getToken('), 1, `${p.join('/')} ${head} — getToken 이 1회가 아니다(재발급·재전송 의심)`)
+    }
+    // 코드 리터럴 사본 0 — engine·scripts(분석·test-gate 제외)에서 auth.mjs 1곳
+    const owners = []
+    for (const top of ['engine', 'scripts']) {
+      for (const rel of readdirSync(join(REPO_ROOT_PATH, top), { recursive: true })) {
+        const r = String(rel).split(sep).join('/')
+        if (!/\.(mjs|js|ts)$/.test(r) || r.startsWith('analysis/') || r.includes('node_modules/') || r === 'test-gate.mjs') continue
+        const t = readFileSync(join(REPO_ROOT_PATH, top, rel), 'utf8')
+        if (t.includes('EGW00121') || t.includes('EGW00123')) owners.push(`${top}/${r}`)
+      }
+    }
+    assert.deepEqual(owners, ['engine/kis/auth.mjs'], `토큰 무효 코드 리터럴 사본: ${owners.join(', ')}`)
+  })
+
+  await check('G-GJ6 get-price 정리 — 사본 0 · auth.mjs 사용 · 외부 계약(출력 10키·source·exit 0/1/2·안내 문구) 불변 · 무효 토큰 다음 실행 복구', async () => {
+    const gp = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'get-price.mjs'), 'utf8')
+    for (const bad of ['kis-token-cache', 'oauth2/tokenP', 'writeFileSync', 'readCachedToken']) assert.ok(!gp.includes(bad), `get-price.mjs 에 토큰 캐시 사본(${bad})이 남았다`)
+    assert.match(gp, /from '\.\.\/engine\/kis\/auth\.mjs'/, 'get-price.mjs 가 engine/kis/auth.mjs 를 쓰지 않는다')
+    const owners = []
+    for (const top of ['engine', 'scripts']) {
+      for (const rel of readdirSync(join(REPO_ROOT_PATH, top), { recursive: true })) {
+        const r = String(rel).split(sep).join('/')
+        if (!/\.(mjs|js|ts)$/.test(r) || r.startsWith('analysis/') || r.includes('node_modules/') || r === 'test-gate.mjs' || r === 'test-cashfield.mjs') continue
+        if (readFileSync(join(REPO_ROOT_PATH, top, rel), 'utf8').includes('oauth2/tokenP')) owners.push(`${top}/${r}`)
+      }
+    }
+    assert.deepEqual(owners, ['engine/kis/auth.mjs'], `토큰 발급 구현 사본: ${owners.join(', ')}`)
+
+    const GP = join(REPO_ROOT_PATH, 'scripts', 'get-price.mjs')
+    const stub = await gjStub()
+    const roots = []
+    const mk = (p) => {
+      const d = mkdtempSync(join(tmpdir(), p))
+      roots.push(d)
+      return d
+    }
+    try {
+      // 정상
+      let root = mk('gj6a-')
+      let r = await gjRun([GP, '005930'], gjEnv(root, stub.base))
+      assert.equal(r.code, 0, r.stderr.slice(0, 400))
+      const out = JSON.parse(r.stdout.trim())
+      assert.deepEqual(Object.keys(out), ['ticker', 'market', 'symbol', 'price', 'previousClose', 'changePct', 'marketTime', 'marketTimeISO', 'currency', 'source'], '출력 키 집합·순서가 바뀌었다')
+      assert.equal(out.source, 'kis-vts')
+      assert.equal(out.price, 70000)
+      assert.equal(out.market, 'KOSPI')
+      // 무효 토큰 → exit 1 · stdout 비어 있음 → 다음 실행 재발급 1회 후 exit 0
+      root = mk('gj6b-')
+      writeFileSync(join(root, 'kis-token-cache.json'), JSON.stringify({ [`${stub.base}|gate-stu`]: { accessToken: 'GJTOK-bad', expiresAt: Math.floor(Date.now() / 1000) + 3600 } }))
+      stub.st.bad = new Set(['GJTOK-bad'])
+      stub.st.issue = 'GJTOK-fresh'
+      stub.st.tokenHits = 0
+      r = await gjRun([GP, '005930'], gjEnv(root, stub.base))
+      assert.equal(r.code, 1, `무효 토큰인데 exit ${r.code}`)
+      assert.equal(r.stdout, '', '실패인데 stdout 에 무언가 나갔다(가격 추측 금지)')
+      assert.match(r.stderr, /\[get-price\] /)
+      r = await gjRun([GP, '005930'], gjEnv(root, stub.base))
+      assert.equal(r.code, 0, `폐기 다음 실행이 복구되지 않았다: ${r.stderr.slice(0, 400)}`)
+      assert.equal(stub.st.tokenHits, 1, `재발급 ${stub.st.tokenHits}회`)
+      // 인자 없음 · 환경변수 누락
+      r = await gjRun([GP], gjEnv(mk('gj6c-'), stub.base))
+      assert.equal(r.code, 2)
+      r = await gjRun([GP, '005930'], gjEnv(mk('gj6d-'), stub.base, { KIS_APP_KEY: '' }))
+      assert.equal(r.code, 1)
+      assert.ok(r.stderr.includes('[get-price] KIS 환경변수가 비어 있습니다'), `기존 누락 안내 문구가 아니다: ${r.stderr.slice(0, 200)}`)
+    } finally {
+      await stub.close()
+      for (const d of roots) rmSync(d, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-GJ7 데몬 알림 — takeTokenInvalidations 1곳(try 밖) · 래치가 발송보다 앞 · 같은 날 1회 · 날짜 바뀌면 1회 · 빈 큐 0 · 발송이 던져도 무해', async () => {
+    const ds = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
+    assert.equal(ds.split('takeTokenInvalidations(').length - 1, 1, 'takeTokenInvalidations( 호출이 1곳이 아니다')
+    assert.match(ds, /log\(`tick 예외: [^\n]*\n\s+\}\n(?:\s*\/\/[^\n]*\n)*\s+noticeTokenInvalid\(takeTokenInvalidations\(\)\)\n/, '사건 인출이 tick try/catch 바로 뒤(예외 바퀴 포함)에 없다')
+    const i = ds.indexOf('export function noticeTokenInvalid(')
+    assert.ok(i >= 0)
+    const body = ds.slice(i, ds.indexOf('\n}\n', i))
+    assert.ok(body.includes('send = notifySafe'), '발송 기본값이 notifySafe 가 아니다')
+    const latchAt = body.indexOf('tokenAlertDateKst = today')
+    assert.ok(latchAt > 0 && latchAt < body.indexOf('send('), '날짜 래치 대입이 발송보다 앞이 아니다')
+    assert.ok(!/EGW001/.test(body), '데몬에 코드 리터럴이 있다(라벨은 사건 객체에서)')
+
+    const sent = []
+    const send = (m) => {
+      sent.push(m)
+      gjSeen.push(m)
+    }
+    const settle = () => new Promise((r) => setImmediate(r))
+    const ev = [{ msgCd: 'EGW00121', label: '유효하지 않은 토큰' }, { msgCd: 'EGW00123', label: '기간 만료 토큰' }]
+    assert.equal(noticeTokenInvalid([], { today: '2099-03-01', send, logFn: () => {} }), false)
+    assert.equal(noticeTokenInvalid(undefined, { today: '2099-03-01', send, logFn: () => {} }), false)
+    await settle()
+    assert.equal(sent.length, 0, '빈 큐에 발송했다')
+    assert.equal(noticeTokenInvalid(ev, { today: '2099-03-01', send, logFn: () => {} }), true)
+    await settle()
+    assert.equal(sent.length, 1)
+    assert.ok(sent[0].startsWith('🔑 KIS 토큰 무효 응답'), `첫 줄이 다르다: ${sent[0].split('\n')[0]}`)
+    assert.ok(sent[0].includes('사유: 유효하지 않은 토큰 (EGW00121) 외 1건'), sent[0])
+    assert.equal(noticeTokenInvalid(ev.slice(0, 1), { today: '2099-03-01', send, logFn: () => {} }), false)
+    await settle()
+    assert.equal(sent.length, 1, '같은 날 두 번째 사건이 다시 보냈다 — 날짜 래치가 없다')
+    assert.equal(noticeTokenInvalid(ev.slice(1), { today: '2099-03-02', send, logFn: () => {} }), true)
+    await settle()
+    assert.equal(sent.length, 2, '날짜가 바뀌었는데 보내지 않았다')
+    assert.ok(sent[1].includes('사유: 기간 만료 토큰 (EGW00123)\n'), sent[1])
+    // 발송 실패(동기 throw · 거부 Promise)에도 판정은 던지지 않고 래치는 남는다(재시도 없음)
+    const boom = () => {
+      throw new Error('send 실패')
+    }
+    assert.equal(noticeTokenInvalid(ev, { today: '2099-03-03', send: boom, logFn: () => {} }), true)
+    await settle()
+    assert.equal(noticeTokenInvalid(ev, { today: '2099-03-03', send, logFn: () => {} }), false, '발송 실패(동기 throw) 뒤 같은 날 다시 보냈다')
+    assert.equal(noticeTokenInvalid(ev, { today: '2099-03-04', send: () => Promise.reject(new Error('x')), logFn: () => {} }), true)
+    await settle()
+    assert.equal(noticeTokenInvalid(ev, { today: '2099-03-04', send, logFn: () => {} }), false, '발송 실패(거부 Promise) 뒤 같은 날 다시 보냈다')
+    await settle()
+    assert.equal(sent.length, 2)
+  })
+
+  check('G-GJ5 토큰 미노출 — G-GJ2·3·6·7 자식 stdout/stderr·발송 본문에 심은 토큰 0건', () => {
+    assert.ok(gjSeen.length >= 10, `캡처가 너무 적다(${gjSeen.length}) — 앞 게이트가 돌지 않았다`)
+    const leaked = gjSeen.filter((t) => t.includes('GJTOK'))
+    assert.equal(leaked.length, 0, `토큰 문자열이 출력에 실렸다: ${leaked[0]?.slice(0, 200)}`)
+  })
+}
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

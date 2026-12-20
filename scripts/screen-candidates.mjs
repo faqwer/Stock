@@ -36,7 +36,7 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { getToken, kisConfig, commonHeaders, exitCodeFor } from '../engine/kis/auth.mjs'
+import { getToken, kisConfig, commonHeaders, exitCodeFor, noteTokenFailure } from '../engine/kis/auth.mjs'
 import { httpTimeoutMs, timeoutMessage } from '../engine/httpTimeout.mjs'
 import { acquire, limiterRole } from '../engine/kis/limiter.mjs'
 import { getOrderableCash } from '../engine/kis/balance.mjs'
@@ -159,7 +159,8 @@ async function volumeRank(marketKey, kis, token) {
   if (!res.ok || j?.rt_cd !== '0') {
     const err = new Error(`거래량 순위 조회 실패 [${marketKey}] (${res.status}): ${j?.msg1 ?? text.slice(0, 200)}`)
     // 5xx · 200+rt_cd≠'0'(파라미터 고정 조회 · Q1=A)만 일시. 4xx·200 비-JSON 은 영구(분류 불가를 일시로 접지 않는다).
-    if (res.status >= 500 || (res.ok && parsed && j?.rt_cd !== '0')) err.transient = true
+    // 토큰 무효(GJ)는 상태와 무관하게 일시 — 캐시를 폐기했으니 BH 재시도가 새 토큰으로 성공한다.
+    if (noteTokenFailure(kis, token, j) || res.status >= 500 || (res.ok && parsed && j?.rt_cd !== '0')) err.transient = true
     throw err
   }
   return (j.output ?? [])
