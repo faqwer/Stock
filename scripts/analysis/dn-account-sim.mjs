@@ -248,6 +248,14 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
       if (ops?.de && deBlocked(c, mb ? mb[mk].t : null)) return
       // 후보 GL(분석 전용 · 백로그 3-68) — 분봉 판정 진입만 · 대상 키만 · 미지정 = 현행
       if (mb && ops?.entryFilter?.keys.includes(c.strategyKey) && chaseBlocked(c, t, mb, mk, fill, ops.entryFilter)) return
+      // 후보 GM(분석 전용 · 백로그 3-70) — 터틀만 · 그날 일봉 시가 ≥ 트리거 × (1 + x%) 이면 진입 생략(분봉·일봉 체결 모두) · 미지정 = 현행
+      if (Number.isFinite(ops?.turtleGapSkip) && c.strategyKey === 'turtle-20d-breakout') {
+        const trig = Number.isFinite(c._trig) ? c._trig : c.entry.triggerPrice
+        if (b.open >= trig * (1 + ops.turtleGapSkip / 100)) {
+          console.error(`[GM] 생략 ${mode.day0Close ? '낙관' : '보수'} ${t} ${c.ticker} open=${b.open} trig=${trig}`)
+          return
+        }
+      }
       // 사이징 실험(ds-account-run --sizing · 선택) — 없으면 계획 예산 그대로
       const qty = Math.floor((ops?.sizeBudget ? ops.sizeBudget(c, 'short') : c.budgetKRW) / fill)
       if (qty < 1) return
