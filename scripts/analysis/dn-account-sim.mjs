@@ -246,6 +246,8 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
         mk = mf.k
       }
       if (ops?.de && deBlocked(c, mb ? mb[mk].t : null)) return
+      // 후보 GL(분석 전용 · 백로그 3-68) — 분봉 판정 진입만 · 대상 키만 · 미지정 = 현행
+      if (mb && ops?.entryFilter?.keys.includes(c.strategyKey) && chaseBlocked(c, t, mb, mk, fill, ops.entryFilter)) return
       // 사이징 실험(ds-account-run --sizing · 선택) — 없으면 계획 예산 그대로
       const qty = Math.floor((ops?.sizeBudget ? ops.sizeBudget(c, 'short') : c.budgetKRW) / fill)
       if (qty < 1) return
@@ -590,6 +592,33 @@ export async function simulate({ tradingDays, idx, from, to, picksByDay, mode, s
     if (!why) return false
     if (why.startsWith('진입 마감')) X.de.cutoffBlocked++
     else X.de.lossReentryBlocked++
+    return true
+  }
+
+  /** 후보 GL — 장중 추격 회피(분석 전용). 판정은 체결 분봉 mk **직전까지**의 분봉만(사후 정보 0).
+   *  F1 = 체결가 ≥ VWAP(09:00~mk−1 · 대표가×거래량) × (1 + vwapPct%) · F2 = 체결가 ≥ 09:00~mk−1 최고가.
+   *  거래량 합 0 이면 F1 판정 불가 → 막지 않는다(stderr 집계). 생략 건은 stderr `[GL]` 한 줄(3-68 판정 ③ 대조용 · 파일 출력 0). */
+  function chaseBlocked(c, day, mb, mk, fill, F) {
+    let pv = 0
+    let vv = 0
+    let hi = -Infinity
+    for (let k = 0; k < mk; k++) {
+      const b = mb[k]
+      hi = Math.max(hi, b.h)
+      if (Number.isFinite(b.v) && b.v > 0) {
+        pv += ((b.h + b.l + b.c) / 3) * b.v
+        vv += b.v
+      }
+    }
+    const why = []
+    if (F.vwapPct !== null) {
+      if (vv > 0) {
+        if (fill >= (pv / vv) * (1 + F.vwapPct / 100)) why.push('F1')
+      } else console.error(`[GL] VWAP 판정 불가 ${day} ${c.ticker}`)
+    }
+    if (F.hod && mk > 0 && fill >= hi) why.push('F2')
+    if (!why.length) return false
+    console.error(`[GL] 생략 ${mode.day0Close ? '낙관' : '보수'} ${day} ${c.ticker} ${c.strategyKey} ${why.join('+')} ${mb[mk].t}`)
     return true
   }
 

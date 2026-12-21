@@ -33,7 +33,8 @@ export function minuteSource(dir) {
         else {
           if (Math.abs(r - 1) > 0.002) stats.scaled++
           stats.used++
-          out = bars.map(([t, o, h, l, c]) => ({ t, o: o * r, h: h * r, l: l * r, c: c * r }))
+          // v = 원 거래량(GL 진입 필터의 VWAP 전용 · 가격 비율 판정이라 축 보정 r 과 무관)
+          out = bars.map(([t, o, h, l, c, v]) => ({ t, o: o * r, h: h * r, l: l * r, c: c * r, v }))
         }
       }
     }

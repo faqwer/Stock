@@ -466,6 +466,8 @@ async function runOne(S, f, { day0Close, startEquity, loadFrom = LOAD_FROM, load
   }
   // 후보 GA — --tp-override 일 때만 주입(없으면 시뮬레이터 무변화)
   if (S.tpOverride) mode.ops.tpOverride = S.tpOverride
+  // 후보 GL — --entry-filter 일 때만 주입(없으면 시뮬레이터 무변화)
+  if (S.entryFilter) mode.ops.entryFilter = S.entryFilter
   return simulate({ ...prep, mode, settings: S.settings, strategies: S.strategies, startEquity })
 }
 
@@ -812,6 +814,11 @@ export function summaryOf({ runId, generatedAt, codeHash, drift: dr, period, dat
       const k = experiment.tpOverride?.key
       Object.assign(out.experiment, { tpOverride: { key: [LEADER_L1_KEY, PANIC_KEY, swingKey('pb-b1c')].includes(k) ? k : null, pct: num(experiment.tpOverride?.pct) } })
     }
+    // 후보 GL — --entry-filter 실행만(키가 없으면 위 출력 그대로). 종류·수치만.
+    if (experiment.entryFilter !== undefined) {
+      const ef = experiment.entryFilter
+      Object.assign(out.experiment, { entryFilter: { kind: ['f1', 'f2', 'f3'].includes(ef?.kind) ? ef.kind : null, vwapPct: num(ef?.vwapPct), hod: ef?.hod === true } })
+    }
     // 후보 DZ — --core-rule 실행만(키가 없으면 위 출력 그대로). 집계 수치·거래일 수 배열만(티커·날짜 0).
     const ints = (a) => (Array.isArray(a) ? a.filter(Number.isInteger) : [])
     const cm = (x) => (x && typeof x === 'object' ? { avgExposurePct: num(x.avgExposurePct), reentryGaps: ints(x.reentryGaps), reentryOpenDays: Number.isInteger(x.reentryOpenDays) ? x.reentryOpenDays : null, coreLiquidatingTrips: num(x.coreLiquidatingTrips), belowOneShare: num(x.belowOneShare) } : null)
@@ -898,6 +905,12 @@ async function duMain() {
   // 후보 GA(분석 전용) — 익절 없는 전략 하나(l1·ei·panic)에 전량 익절선 +pct% 를 건다 · 미지정 = 현행(출력·run_id 불변) · 운영 매매 경로 무관
   const tpOverrideRaw = flag('tp-override') ? opt('tp-override') : null
   const tpM = tpOverrideRaw === null ? null : /^(l1|ei|panic)=(\d+(?:\.\d+)?)$/.exec(tpOverrideRaw)
+  // 후보 GL(분석 전용 · 백로그 3-68) — 터틀·볼린저 분봉 진입의 장중 추격 회피 · f1[@pct] = VWAP +pct%(기본 4) · f2 = 장중 신고가 · f3[@pct] = 둘 중 하나 · 미지정 = 현행(출력·run_id 불변)
+  const entryFilterRaw = flag('entry-filter') ? opt('entry-filter') : null
+  const efM = entryFilterRaw === null ? null : /^(?:(f[13])(?:@(\d+(?:\.\d+)?))?|(f2))$/.exec(entryFilterRaw)
+  if (entryFilterRaw !== null && !(efM && (efM[2] === undefined || (+efM[2] > 0 && +efM[2] <= 30)))) fail('BAD_ENTRY_FILTER', `--entry-filter 는 f1[@0 초과 30 이하 %]·f2·f3[@%] 하나(받은 값 ${entryFilterRaw})`)
+  if (entryFilterRaw !== null && virtualGh !== null) fail('BAD_ENTRY_FILTER', '--entry-filter 는 --virtual-gh 와 함께 못 쓴다')
+  if (entryFilterRaw !== null && flag('sizing')) fail('BAD_ENTRY_FILTER', '--entry-filter 는 --sizing 과 함께 못 쓴다(sizing 분기가 ops 주입 전에 돌아간다 · 리뷰 차단)')
   if (tpOverrideRaw !== null && !(tpM && +tpM[2] > 0 && +tpM[2] <= 100)) fail('BAD_TP', `--tp-override 는 l1|ei|panic=<0 초과 100 이하 %> 하나(받은 값 ${tpOverrideRaw})`)
   if (virtualPanic && (virtualDowntrend !== null || regimeMode !== 'default' || (virtualSwing !== null && virtualSwing !== 'pb-b1c'))) fail('BAD_PANIC', '--virtual-panic 은 단독 또는 --virtual-swing pb-b1c 와만(가상 하락장·국면 변형·그 밖 스윙과 섞지 않는다)')
   if (virtualSwing !== null && !SWING_KINDS.includes(virtualSwing)) fail('BAD_SWING', `--virtual-swing 는 ${SWING_KINDS.join('·')} 만(받은 값 ${virtualSwing})`)
@@ -997,6 +1010,10 @@ async function duMain() {
     if (alias === 'l1' && !usesL1(S)) fail('BAD_TP', '--tp-override l1 은 L1 이 매핑에 있을 때만')
     S = { ...S, tpOverride: { key: alias === 'l1' ? LEADER_L1_KEY : alias === 'ei' ? swingKey('pb-b1c') : PANIC_KEY, pct: +tpM[2] } }
   }
+  if (efM) {
+    const kind = efM[1] ?? efM[3]
+    S = { ...S, entryFilter: { kind, vwapPct: kind === 'f2' ? null : efM[2] !== undefined ? +efM[2] : 4, hod: kind !== 'f1', keys: ['turtle-20d-breakout', 'bollinger-lower-reversion', 'bollinger-squeeze-breakout'] } }
+  }
   const [L, F, T] = [compactOf(loadFrom), compactOf(from), compactOf(to)]
   const B = baseFor(L, T, regimeMode)
   let judgments = null
@@ -1056,7 +1073,7 @@ async function duMain() {
   ]
   const codeHash = sha(readFileSync(join(HERE, 'dn-account-sim.mjs'), 'utf8') + readFileSync(fileURLToPath(import.meta.url), 'utf8') + hashFiles.map((f) => readFileSync(join(HERE, f), 'utf8')).join('')).slice(0, 12)
   const now = new Date()
-  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(virtualPanic ? ['virtual-panic'] : []), ...(virtualGh ? [`virtual-gh=${virtualGh}`] : []), ...(S.tpOverride ? [`tp-override=${S.tpOverride.key}=${S.tpOverride.pct}`] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(sizing !== null ? [`sizing=${sizing}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
+  const runId = `${now.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z-${sha([info.sha256, from, to, startEquity, codeHash, ...(experimental ? [regimeMode, virtualDowntrend] : []), ...(virtualSwing ? [virtualSwing] : []), ...(virtualPanic ? ['virtual-panic'] : []), ...(virtualGh ? [`virtual-gh=${virtualGh}`] : []), ...(S.tpOverride ? [`tp-override=${S.tpOverride.key}=${S.tpOverride.pct}`] : []), ...(S.entryFilter ? [`entry-filter=${S.entryFilter.kind}=${S.entryFilter.vwapPct}`] : []), ...(coreMode !== null ? [`core-mode=${coreMode}`] : []), ...(coreEtf !== null ? [`core-etf=${coreEtf}`] : []), ...(coreReentry !== null ? [`core-reentry=${coreReentry}`] : []), ...(sizing !== null ? [`sizing=${sizing}`] : []), ...(coreRule !== null ? [`core-rule=${coreRule}`] : [])].join('|')).slice(0, 8)}-${randomBytes(2).toString('hex')}`
   const minuteDays = existsSync(BT_MINUTE) ? readdirSync(BT_MINUTE).filter((d) => /^\d{6}$/.test(d)).flatMap((tk) => readdirSync(join(BT_MINUTE, tk)).map((f) => f.slice(0, 8))).sort() : []
   const dataRange = { raw: B.range.raw.map((d) => (d ? iso(d) : null)), rawExt: B.range.rawExt.map((d) => (d ? iso(d) : null)), minute: [minuteDays[0] ? iso(minuteDays[0]) : null, minuteDays.at(-1) ? iso(minuteDays.at(-1)) : null] }
   // 최대 RSS — `resourceUsage().maxRSS` 는 모든 플랫폼에서 KB(Node 문서) · 힙 상한은 실제 V8 값(인자가 먹었는지의 증거)
@@ -1073,7 +1090,7 @@ async function duMain() {
     if (!st) die(`${virtualSwing} 신호 통계를 찾지 못했다(메모 키 ${virtualSwing}|${L}|${T}|${F}|${T}) — runOne 의 메모 키와 어긋났다`)
     return st
   }
-  const experiment = experimental || virtualSwing || virtualPanic || tpOverrideRaw !== null || coreRule !== null || coreMode !== null || coreEtf !== null || sizing !== null
+  const experiment = experimental || virtualSwing || virtualPanic || tpOverrideRaw !== null || entryFilterRaw !== null || coreRule !== null || coreMode !== null || coreEtf !== null || sizing !== null
     ? {
         regimeMode, virtualDowntrend, vkey: S.vkey ?? null, driftWarning: !!S.virtualDrift, byRegimeStrategy: { 보수: byRegimeStrategyOf(runs.보수), 낙관: byRegimeStrategyOf(runs.낙관) },
         ...(virtualSwing === 's2a' ? { virtualSwing, skey: S.skey, s2a: { 보수: runs.보수.s2a, 낙관: runs.낙관.s2a } } : {}),
@@ -1081,6 +1098,7 @@ async function duMain() {
         ...(virtualSwing?.startsWith('ea-') ? { virtualSwing, skey: S.skey, ea: { 보수: runs.보수.ea, 낙관: runs.낙관.ea, stats: dxStats() } } : {}),
         ...(virtualSwing?.startsWith('pb-') ? { virtualSwing, skey: S.skey, pb: { 보수: runs.보수.pb, 낙관: runs.낙관.pb, stats: dxStats() } } : {}),
         ...(S.tpOverride ? { tpOverride: S.tpOverride } : {}),
+        ...(S.entryFilter ? { entryFilter: S.entryFilter } : {}),
         ...(virtualGh ? { virtualGh, gh: { 보수: runs.보수.gh, 낙관: runs.낙관.gh, stats: [...ghMemo.values()][0]?.stats ?? null } } : {}),
         ...(virtualPanic ? { virtualPanic: true, panic: { 보수: runs.보수.panic, 낙관: runs.낙관.panic, stats: panicMemo.get(`${L}|${T}|${F}|${T}`)?.stats ?? die('투매 신호 통계를 찾지 못했다 — runOne 의 메모 키와 어긋났다') } } : {}),
         ...(coreRule !== null ? { coreRule, core: { 보수: runs.보수.coreMetrics, 낙관: runs.낙관.coreMetrics } } : {}),
