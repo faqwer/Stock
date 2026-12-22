@@ -18501,11 +18501,16 @@ async function gbj1Case(mod, part, { assert }) {
     assert.match(r.error ?? '', /예산/)
   } else if (part === 'd') {
     const t0 = performance.now()
-    const r = await mod.pushCandles(rows(10), { budgetMs: 100 })
+    // 예산 1300ms · 재시도 간격 750ms(`SCHEMA_CACHE_RETRY`). 첫 청크 전 소요 t 가 550ms 미만이면
+    //   sleep 전 검사가 살아 있을 때 POST 는 t · t+750 · t+1500 의 3회이고 세 번째 실패 뒤 예산 초과로 던진다.
+    //   검사가 없으면 8회 재시도(POST 9회 · 약 6초)까지 간다.
+    // ★ `posts >= 1` 이 재시도 경로 진입의 증거다 — 예산이 콜드 읽기보다 작으면(옛 100ms · mini_pc 90~115ms ·
+    //   2026-12-22) 검사 ① 에서 POST 0 으로 끝나 역주입 사본까지 초록이 됐다(G-BJ3 ② 5회 중 1회).
+    const r = await mod.pushCandles(rows(10), { budgetMs: 1300 })
     const ms = performance.now() - t0
-    // sleep 전 검사가 살아 있으면 첫 실패(즉시) → sleep 1회 → 재시도 실패 → 예산 초과로 던진다 = 2회.
-    assert.ok(posts <= 2, `ⓓ 캐시 미스 재시도 ${posts}회 — sleep 전 예산 검사가 없다`)
-    assert.ok(ms < 100 + 750 * 2, `ⓓ 소요 ${Math.round(ms)}ms — sleep 이 2회 이상 돌았다`)
+    assert.ok(posts >= 1, `ⓓ upsert POST 0건 — 재시도 경로에 들어가지 않았다(예산이 첫 청크 전에 다 썼다)`)
+    assert.ok(posts <= 3, `ⓓ 캐시 미스 재시도 ${posts}회 — sleep 전 예산 검사가 없다`)
+    assert.ok(ms < 1300 + 750 * 2, `ⓓ 소요 ${Math.round(ms)}ms — 예산을 넘긴 뒤에도 sleep 이 돌았다`)
     assert.ok(r.error, 'ⓓ error 가 없다')
     assert.equal(r.pushed, 0)
   } else if (part === 'e') {
