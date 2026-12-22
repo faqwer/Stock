@@ -18,7 +18,7 @@ import {
   readEnvText,
   valueOf,
 } from './envFile'
-import { dueTrigger, loadCalendar, type CalendarApi } from './schedule'
+import { dueTrigger, hhmmOfMinutes, loadCalendar, type CalendarApi } from './schedule'
 
 /**
  * 데몬 제어·관측 (IPC `daemon:status` / `daemon:start` / `daemon:stop`).
@@ -286,11 +286,6 @@ type SummarizeFn = (positions: unknown[]) => PositionSummary
 // ---------------------------------------------------------------------------
 // 헬퍼
 // ---------------------------------------------------------------------------
-
-/** 분(hh*60+mm) → `HH:MM`. 상한 문구에 두 번째 리터럴을 만들지 않으려고 둔다(갈라지면 거짓말이 된다). */
-function hhmmOfMinutes(min: number): string {
-  return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
-}
 
 function readJsonFile(path: string): any | null {
   try {

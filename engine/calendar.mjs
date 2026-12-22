@@ -4,6 +4,7 @@
  * KRX 시간(KST):
  *   08:30~09:00  장전 동시호가(PRE_AUCTION)
  *   09:00~15:20  정규 매매(REGULAR)
+ *   ※ 지연 개장일(아래 `LATE_OPEN_MINUTES` · 예: 첫 개장일 10:00)은 09:00 경계만 그 분만큼 뒤로 민다(후보 `GN`).
  *   15:20~15:30  장마감 동시호가(POST_AUCTION)
  *   그 외        CLOSED / PRE_MARKET
  *
@@ -66,6 +67,30 @@ const HOLIDAYS = new Set([
   '2027-12-31', // 연말 휴장 (금 · KRX 관례)
 ])
 
+/**
+ * 지연 개장일 표 (후보 `GN` · 2026-12-22) — 키 `YYYY-MM-DD`(KST) · 값 = 정규장 개장 지연 **분**(양의 정수).
+ * 세션 경계(`sessionPhaseByClock`)와 2단계 자동 트리거(`gui/main/premarket.ts::stageTimesToday`)가 **여기서만** 파생한다.
+ *
+ * ⛔ **KRX 공고(보도) 확인 뒤에만 넣는다 — 관례로 선등록하지 마라 · "매년 첫 거래일 +60" 같은 규칙 파생 금지.**
+ *    비대칭이 근거다: 표에 **없는** 지연일은 그날 신규 진입 0(손실 아님)으로 끝나지만, 표에 **잘못 있는** 정상일은
+ *    09:00~ 정규장을 `PRE_AUCTION` 으로 보아 **그 시간만큼 손절 감시가 0** 이다. 갱신은 매년 `Y-3`(휴장일 대조)와 한 묶음.
+ * ⛔ 파일·환경변수를 보지 않는다(`HOLIDAYS` 와 같은 이유 — 판독 실패가 세션 판정을 흔들면 안 된다).
+ * 불변식(`G-GN2`): 키는 거래일(평일 ∧ `HOLIDAYS` 밖) · 값은 정수 ≥ 1 · 09:00 + 값 < 15:15(신규 진입 마감).
+ */
+const LATE_OPEN_MINUTES = new Map([
+  ['2027-01-04', 60], // 첫 개장일 정규장 10:00 개장(종료 15:30 그대로) — 2026-12-17 보도(KRX 발표 · SBS Biz·비즈워치) · 실측 선례 2026-01-02 1분봉 첫 봉 10:00
+])
+
+/** 그날(KST) 정규장 개장 지연 분 — 표에 없으면 0. */
+export function lateOpenMinutes(date = new Date()) {
+  return LATE_OPEN_MINUTES.get(kstParts(date).isoDate) ?? 0
+}
+
+/** 표 사본(게이트 `G-GN2` 의 불변식 검사용 · 소비자 판정에 쓰지 마라 — 판정은 `lateOpenMinutes`). */
+export function lateOpenEntries() {
+  return [...LATE_OPEN_MINUTES.entries()]
+}
+
 /** 현재 시각을 KST의 { y, m, d, hh, mm, wday } 로 분해. wday: 0=일, 6=토 */
 export function kstParts(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -123,16 +148,18 @@ export function isListedHoliday(date = new Date()) {
 }
 
 /**
- * 시계만으로 본 세션 구간 — 달력을 보지 않는다. 경계 리터럴의 소유자는 이 함수 하나다.
- * 'PRE_MARKET' | 'PRE_AUCTION' | 'REGULAR' | 'POST_AUCTION' | 'CLOSED'
+ * 시계로 본 세션 구간 — 휴장 달력(`HOLIDAYS`)은 보지 않는다 · 지연 개장 표(`LATE_OPEN_MINUTES`)는 본다(`GN`).
+ * 경계 리터럴의 소유자는 이 함수 하나다. 'PRE_MARKET' | 'PRE_AUCTION' | 'REGULAR' | 'POST_AUCTION' | 'CLOSED'
+ * ⛔ 분(minutes-of-day) 산수다 — HHMM 정수에 지연 분을 더하지 마라(900 + 90 = 990 은 없는 시각).
+ * 지연일에 밀리는 것은 PRE_AUCTION → REGULAR 경계 하나뿐이다(08:30·15:20·15:30 무변경).
  */
 export function sessionPhaseByClock(date = new Date()) {
   const { hh, mm } = kstParts(date)
-  const t = hh * 100 + mm
-  if (t < 830) return 'PRE_MARKET'
-  if (t < 900) return 'PRE_AUCTION'
-  if (t < 1520) return 'REGULAR'
-  if (t < 1530) return 'POST_AUCTION'
+  const t = hh * 60 + mm
+  if (t < 8 * 60 + 30) return 'PRE_MARKET'
+  if (t < 9 * 60 + lateOpenMinutes(date)) return 'PRE_AUCTION'
+  if (t < 15 * 60 + 20) return 'REGULAR'
+  if (t < 15 * 60 + 30) return 'POST_AUCTION'
   return 'CLOSED'
 }
 

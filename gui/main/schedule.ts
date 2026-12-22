@@ -20,10 +20,23 @@ export interface CalendarApi {
  * (기존 소비자·테스트 스텁이 두 함수만으로 계속 성립해야 한다).
  * `openOverrideEnv` 는 오버라이드 환경변수 **이름** — 리터럴 소유자는 `engine/calendar.mjs` 하나다.
  */
-export interface ProbeCalendarApi extends CalendarApi {
+/**
+ * 지연 개장 표(`engine/calendar.mjs::lateOpenMinutes` · 후보 `GN`)를 읽는 달력 — 장전 브리핑 트리거가 쓴다.
+ * `CalendarApi` 를 넓히지 않는다(다른 소비자·테스트 스텁은 두 함수만으로 성립해야 한다 · `ProbeCalendarApi` 전례).
+ */
+export interface StageCalendarApi extends CalendarApi {
+  lateOpenMinutes(d: Date): number
+}
+
+export interface ProbeCalendarApi extends StageCalendarApi {
   isListedHoliday(d: Date): boolean
   sessionPhaseByClock(d: Date): string
   openOverrideEnv: string
+}
+
+/** 분(hh*60+mm) → `HH:MM`. 시각 문구·파생 시각에 두 번째 리터럴을 만들지 않으려고 둔다(갈라지면 거짓말이 된다). */
+export function hhmmOfMinutes(min: number): string {
+  return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
 }
 
 /**
@@ -65,7 +78,12 @@ export async function loadCalendar(repoRoot: string): Promise<ProbeCalendarApi> 
   ) {
     throw new Error(`engine/calendar.mjs에서 isListedHoliday·sessionPhaseByClock·MARKET_OPEN_OVERRIDE_ENV를 찾을 수 없습니다: ${url}`)
   }
+  // GN — ⛔ "없으면 0" 폴백 금지: 옛 calendar.mjs 와 새 GUI 가 섞이면 지연일에 조용히 09:03 에 돌아 그날 진입 0 이 재현된다.
+  if (typeof mod.lateOpenMinutes !== 'function') {
+    throw new Error(`engine/calendar.mjs에서 lateOpenMinutes를 찾을 수 없습니다: ${url}`)
+  }
   return {
+    lateOpenMinutes: mod.lateOpenMinutes,
     isTradingDay: mod.isTradingDay,
     kstParts: mod.kstParts,
     isListedHoliday: mod.isListedHoliday,

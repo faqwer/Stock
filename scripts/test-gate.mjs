@@ -27,9 +27,14 @@ import { pathToFileURL } from 'node:url'
 
 import {
   CORE_REFRESH_MAX_ORDINAL,
+  canOpenNewPosition,
   isMonthlyTriggerDay,
   isTradingDay,
   kstParts,
+  lateOpenEntries,
+  lateOpenMinutes,
+  marketPhase,
+  sessionPhaseByClock,
   nextTradingDay,
   previousTradingDay,
   tradingDayOrdinalInMonth,
@@ -12699,11 +12704,101 @@ check('G-AG17 스테이지 매핑·인자 배선 — 08:00→1 · 09:03→2 · �
     '자동 트리거가 스테이지를 넘기지 않는다')
 
   // staleToday 의 기준은 **2단계 시각**이다 — 1단계로 재면 08:31 부터 거짓 경고가 뜬다.
-  assert.match(agPremarketTsCode, /timePassed\(cal, now, STAGE_TIMES\[1\]\) && !input\.todayPlanExists/,
-    'staleToday 기준이 STAGE_TIMES[1](09:03)이 아니다 — 08:31~09:03 내내 거짓 경고')
+  // (GN 2026-12-22) 2단계 시각은 `stageTimesToday`(STAGE_TIMES 파생 · 지연 개장일엔 뒤로)의 인덱스 1 이다.
+  assert.match(agPremarketTsCode, /timePassed\(cal, now, stageTimesToday\(cal, now\)\[1\]\) && !input\.todayPlanExists/,
+    'staleToday 기준이 오늘의 2단계 시각(stageTimesToday[1])이 아니다 — 08:31~09:03 내내 거짓 경고')
   assert.match(agPremarketTsCode, /stageNo: num\(r\.stageNo\)/, 'parseResult 가 stageNo 를 읽지 않는다')
   assert.match(agPremarketTsCode, /stage: str\(r\.stage\)/,
     'stage(실패 단계명 문자열) 파싱이 사라졌다 — 숫자로 덮으면 화면에서 단계명이 사라진다')
+})
+
+// ── 후보 GN — 첫 개장일 지연 개장(2027-01-04 10:00) · 스펙 docs/WORK-2026-12-22-gn-late-open-spec.md §7 ─────────
+const gnAt = (iso) => new Date(iso)
+check('G-GN1 지연 개장일 세션 경계 — 2027-01-04 09:00~09:59 PRE_AUCTION · 10:00 REGULAR · 정상일 무변경', () => {
+  const d = (hm) => gnAt('2027-01-04T' + hm + ':00+09:00')
+  for (const [hm, ph] of [['08:29', 'PRE_MARKET'], ['08:30', 'PRE_AUCTION'], ['09:00', 'PRE_AUCTION'], ['09:59', 'PRE_AUCTION'], ['10:00', 'REGULAR'], ['15:19', 'REGULAR'], ['15:20', 'POST_AUCTION'], ['15:30', 'CLOSED']]) {
+    assert.equal(sessionPhaseByClock(d(hm)), ph, '2027-01-04 ' + hm + ' sessionPhaseByClock')
+    assert.equal(marketPhase(d(hm)), ph, '2027-01-04 ' + hm + ' marketPhase')
+  }
+  for (const iso of ['2027-01-05', '2026-12-30']) {
+    assert.equal(marketPhase(gnAt(iso + 'T09:00:00+09:00')), 'REGULAR', iso + ' 09:00 은 정상일이라 REGULAR(현행)')
+    assert.equal(marketPhase(gnAt(iso + 'T08:59:00+09:00')), 'PRE_AUCTION', iso + ' 08:59')
+  }
+  assert.equal(canOpenNewPosition(d('09:30')), false, '지연일 09:30 신규 진입 허용 — 동시호가 중이다')
+  assert.equal(canOpenNewPosition(d('10:00')), true, '지연일 10:00 신규 진입 불가')
+  assert.equal(canOpenNewPosition(d('15:15')), false, '15:15 진입 마감 무변경')
+  assert.equal(lateOpenMinutes(d('09:00')), 60)
+  assert.equal(lateOpenMinutes(gnAt('2027-01-05T09:00:00+09:00')), 0)
+})
+
+check('G-GN2 지연 개장 표 불변식 — 키 형식 · 거래일(평일 ∧ HOLIDAYS 밖) · 값 정수 ≥1 · 09:00+값 < 15:15', () => {
+  const rows = lateOpenEntries()
+  assert.ok(rows.length >= 1, '표가 비었다 — 2027-01-04 행이 지워졌을 가능성')
+  for (const [k, v] of rows) {
+    assert.match(k, /^\d{4}-\d{2}-\d{2}$/, '키 형식: ' + k)
+    assert.equal(isTradingDay(gnAt(k + 'T12:00:00+09:00')), true, k + ' 는 거래일이 아니다 — 휴장일·주말을 지연 개장 표에 넣었다')
+    assert.ok(Number.isInteger(v) && v >= 1, k + ' 값 ' + v + ' 은 양의 정수가 아니다')
+    assert.ok(9 * 60 + v < 15 * 60 + 15, k + ' 개장 09:00+' + v + '분이 신규 진입 마감 15:15 이후다')
+  }
+})
+
+const gnPremarketJs = join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'premarket.js')
+check('G-GN3 오늘 스테이지 시각 — 지연 60 → [08:00,10:03] · 지연 0 → STAGE_TIMES · 발화 키·스테이지가 같은 목록', () => {
+  assert.ok(existsSync(gnPremarketJs) && existsSync(guiScheduleJs), 'gui/dist/main 없음 — npm --prefix gui run build:main')
+  const { stageTimesToday, stageOfKey, STAGE_TIMES } = createRequire(import.meta.url)(gnPremarketJs)
+  const { dueTrigger } = createRequire(import.meta.url)(guiScheduleJs)
+  assert.equal(typeof stageTimesToday, 'function', 'stageTimesToday 를 export 하지 않는다')
+  const late = { isTradingDay, kstParts, lateOpenMinutes: () => 60 }
+  const real = { isTradingDay, kstParts, lateOpenMinutes }
+  const now = gnAt('2027-01-04T07:00:00+09:00')
+  assert.deepEqual([...stageTimesToday(late, now)], ['08:00', '10:03'])
+  assert.deepEqual([...stageTimesToday(real, now)], ['08:00', '10:03'], '실제 표의 2027-01-04 가 2단계를 밀지 않는다')
+  assert.deepEqual([...stageTimesToday(real, gnAt('2027-01-05T07:00:00+09:00'))], [...STAGE_TIMES], '정상일 시각이 STAGE_TIMES 와 다르다')
+  const fire = (cal, iso) => { const t = gnAt(iso); const times = stageTimesToday(cal, t); const k = dueTrigger(cal, t, null, times); return k && [k, stageOfKey(k, times)] }
+  assert.equal(fire(real, '2027-01-04T09:03:00+09:00'), null, '지연일 09:03 에 2단계가 발화한다 — 시가 전이라 빈 계획이 생긴다')
+  assert.deepEqual(fire(real, '2027-01-04T10:03:00+09:00'), ['2027-01-04 10:03', 2])
+  assert.deepEqual(fire(real, '2027-01-04T08:00:00+09:00'), ['2027-01-04 08:00', 1])
+  assert.deepEqual(fire(real, '2027-01-05T09:03:00+09:00'), ['2027-01-05 09:03', 2], '정상일 09:03 발화 회귀')
+  assert.equal(fire(real, '2027-01-05T10:03:00+09:00'), null, '정상일 10:03 에 발화한다')
+})
+
+check('G-GN4 지연일에도 1단계 재시도 마감·kill 상한은 기준 09:03 산식 그대로', () => {
+  const { stage1RetryDeadlineMs, stage1RunTimeoutMs } = createRequire(import.meta.url)(gnPremarketJs)
+  const late = { isTradingDay, kstParts, lateOpenMinutes: () => 60 }
+  const none = { isTradingDay, kstParts, lateOpenMinutes: () => 0 }
+  const now = gnAt('2027-01-04T08:00:00+09:00'), cap = 225000
+  assert.equal(stage1RetryDeadlineMs(late, now, cap), stage1RetryDeadlineMs(none, now, cap), '재시도 마감이 지연분만큼 밀렸다 — 자동 START 09:20 상한 상실')
+  assert.equal(stage1RetryDeadlineMs(late, now, cap), gnAt('2027-01-04T09:03:00+09:00').getTime() - cap)
+  assert.equal(stage1RunTimeoutMs(late, now, cap), stage1RunTimeoutMs(none, now, cap), 'kill 상한이 지연분만큼 밀렸다')
+  assert.match(agDaemonCtlCode, /const AUTO_START_TIMES: readonly string\[\] = \['08:55'\]/, 'AUTO_START_TIMES 가 08:55 가 아니다')
+})
+
+check('G-GN5 배선 — 트리거·IPC 가 오늘 목록을 쓴다 · 새 시각 리터럴 0 · loadCalendar 필수 검사 · 경계가 표를 본다', () => {
+  const body = (src, head) => { const a = src.indexOf(head); assert.ok(a >= 0, head + ' 없음'); const b = src.indexOf('\n}\n', a); return src.slice(a, b) }
+  const tick = body(agPremarketTsCode, 'export async function tickPremarketTrigger(')
+  assert.doesNotMatch(tick, /dueTrigger\([^)]*AUTO_TRIGGER_TIMES/, 'tickPremarketTrigger 가 고정 목록을 dueTrigger 에 넘긴다')
+  assert.match(tick, /stageTimesToday\(cal, now\)/, 'tickPremarketTrigger 가 오늘 목록을 만들지 않는다')
+  assert.match(tick, /stageOfKey\(key, times\)/, 'stageOfKey 가 발화 목록과 다른 목록을 본다')
+  assert.doesNotMatch(agPremarketTsCode, /stageTimes: STAGE_TIMES/, 'IPC stageTimes 가 고정 목록이다')
+  assert.doesNotMatch(agPremarketTsCode, /timePassed\(cal, now, STAGE_TIMES\[1\]\) && !input\.todayPlanExists/, 'staleToday 가 고정 09:03 을 본다')
+  const calSrc = agStripComments(readFileSync(join(REPO_ROOT_PATH, 'engine', 'calendar.mjs'), 'utf8'))
+  for (const [name, src] of [['premarket.ts', agPremarketTsCode], ['daemonControl.ts', agDaemonCtlCode], ['calendar.mjs', calSrc]])
+    assert.doesNotMatch(src, /['"`]10:0[03]['"`]/, name + ' 에 지연일 시각 리터럴이 있다 — 표에서 파생해야 한다')
+  const sch = agStripComments(readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'schedule.ts'), 'utf8'))
+  assert.match(sch, /typeof mod\.lateOpenMinutes !== 'function'/, 'loadCalendar 가 lateOpenMinutes 를 필수로 검사하지 않는다')
+  assert.match(body(calSrc, 'export function sessionPhaseByClock('), /lateOpenMinutes\(date\)/, 'sessionPhaseByClock 이 지연 개장 표를 보지 않는다')
+})
+
+await check('G-GN6 loadCalendar — lateOpenMinutes 없는 calendar.mjs 는 throw(0 폴백 금지) · 있으면 통과', async () => {
+  const { loadCalendar } = createRequire(import.meta.url)(guiScheduleJs)
+  const base = "export const isTradingDay=()=>true;export const kstParts=()=>({hh:0,mm:0,isoDate:'2027-01-04'});export const isListedHoliday=()=>false;export const sessionPhaseByClock=()=>'CLOSED';export const MARKET_OPEN_OVERRIDE_ENV='X';"
+  const mk = (extra) => { const d = mkdtempSync(join(tmpdir(), 'gn6-')); mkdirSync(join(d, 'engine')); writeFileSync(join(d, 'engine', 'calendar.mjs'), base + extra); return d }
+  const bad = mk(''), good = mk('export const lateOpenMinutes=()=>60;')
+  try {
+    await assert.rejects(() => loadCalendar(bad), /lateOpenMinutes/, '옛 calendar.mjs 를 조용히 받아들인다')
+    const cal = await loadCalendar(good)
+    assert.equal(cal.lateOpenMinutes(new Date()), 60)
+  } finally { rmSync(bad, { recursive: true, force: true }); rmSync(good, { recursive: true, force: true }) }
 })
 
 // ---------------------------------------------------------------------------
@@ -12729,7 +12824,7 @@ check('gui/dist/main 산출물 존재 (없으면 npm --prefix gui run build:main
 const ag3bReq = createRequire(import.meta.url)
 const ag3bPm = ag3bReq(ag3bPremarketJs)
 const ag3bDc = ag3bReq(ag3bDaemonJs)
-const ag3bCal = { isTradingDay, kstParts }
+const ag3bCal = { isTradingDay, kstParts, lateOpenMinutes }
 
 /**
  * KST 시각을 고정한다 — `tickPremarketTrigger` 가 내부에서 만드는 `new Date()` 만 잡으면 된다.
@@ -13013,7 +13108,8 @@ const t4Hook = readFileSync(join(t4RendererSrc, 'hooks', 'usePremarket.ts'), 'ut
 
 check('G-AG19 ⓑ 배선·원천 — status 가 시각을 내려보낸다 · 시각 리터럴 원천 1벌 (§2.5-5 · BG-2 개정: 경고 술어 삭제)', () => {
   // (술어 `startBlocksStage2` 의 본문·배선 단언은 BG-2 규칙 34 로 대상 소멸 — 잔재 0 은 G-BG15.)
-  assert.match(agPremarketTsCode, /\n      stageTimes: STAGE_TIMES,\n/, 'premarket:status 가 stageTimes 를 안 내려준다')
+  // (GN 2026-12-22) 오늘의 시각(STAGE_TIMES 파생 · 지연 개장일엔 2단계만 뒤로)을 내려준다.
+  assert.match(agPremarketTsCode, /\n      stageTimes: stageTimesToday\(cal, now\),\n/, 'premarket:status 가 stageTimes 를 안 내려준다')
   // 시각의 원천은 상수 한 벌이다(따옴표 리터럴 기준).
   assert.equal((agPremarketTsCode.match(/'09:03'/g) ?? []).length, 1, "premarket.ts 에 '09:03' 리터럴이 2곳이다 — STAGE_TIMES 가 원천이다")
 })

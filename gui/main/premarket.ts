@@ -11,7 +11,7 @@ import { daemonRunning, sendAutoStartNotification, setPremarketProbe } from './d
 import { BASE_URL_BY_MODE } from './envFile'
 import { run, scrub, tail } from './childProc'
 import { readPositionsPartition } from './rollover'
-import { dueTrigger, loadCalendar, type CalendarApi } from './schedule'
+import { dueTrigger, hhmmOfMinutes, loadCalendar, type CalendarApi, type StageCalendarApi } from './schedule'
 
 /**
  * 장전 브리핑 트리거 (IPC `premarket:run` / `premarket:status`).
@@ -65,9 +65,23 @@ const AUTO_TRIGGER_TIMES: readonly string[] = STAGE_TIMES
  * 발화 키(`YYYY-MM-DD HH:MM`)의 시각 → 스테이지. 목록에 없으면 **`null`(추측하지 않는다)**.
  * 여기서 기본값 1·2 중 하나를 고르면 모르는 슬롯이 엉뚱한 스테이지를 돌린다.
  */
-export function stageOfKey(key: string): StageNo | null {
-  const i = (STAGE_TIMES as readonly string[]).indexOf(key.slice(-5))
+export function stageOfKey(key: string, times: readonly string[] = AUTO_TRIGGER_TIMES): StageNo | null {
+  const i = times.indexOf(key.slice(-5))
   return i === 0 ? 1 : i === 1 ? 2 : null
+}
+
+/**
+ * 오늘의 스테이지 시각 (후보 `GN`) — `AUTO_TRIGGER_TIMES`(= `STAGE_TIMES`)를 복사하되 **2단계만**
+ * 지연 개장 분(`engine/calendar.mjs::lateOpenMinutes` · 원천 1곳)만큼 뒤로 민다. 지연 0 이면 원본 그대로.
+ * 2단계는 시가가 서야 도는 단계라(`quoteIsLive`) 개장을 따라가고, 1단계(전일 데이터)는 밀지 않는다 —
+ * 밀면 자동 START(08:55) 뒤로 가 `premarketRunning()` 지연을 만든다. ⛔ 새 시각 리터럴을 만들지 마라.
+ * ⛔ 1단계 재시도 마감·kill 상한(`stage1RetryDeadlineMs`·`stage1RunTimeoutMs`)에 이 값을 쓰지 마라(아래 주석).
+ */
+export function stageTimesToday(cal: StageCalendarApi, now: Date): readonly string[] {
+  const late = cal.lateOpenMinutes(now)
+  if (late === 0) return AUTO_TRIGGER_TIMES
+  const [h, m] = AUTO_TRIGGER_TIMES[1].split(':').map(Number)
+  return [AUTO_TRIGGER_TIMES[0], hhmmOfMinutes(h * 60 + m + late)]
 }
 
 /**
@@ -169,7 +183,7 @@ export interface PremarketStatus {
   /** 확인 대화 C-2 의 술어(§5.4.1). **판정은 main 이 소유한다** — 렌더러는 문구만 합성한다. */
   watchGapRisk: boolean
   /**
-   * 스테이지별 자동 트리거 시각 — **`STAGE_TIMES` 그 자체**다(사본이 아니다 · 인덱스+1 = 스테이지 번호).
+   * 스테이지별 자동 트리거 시각 — **오늘의 시각**(`stageTimesToday` · `STAGE_TIMES` 에서 파생 · 지연 개장일엔 2단계만 뒤로 · 인덱스+1 = 스테이지 번호).
    *
    * 렌더러가 *"1단계(08:00)"*·*"09:03 자동 가격 확정"* 을 **리터럴로 적지 않게** 하려고 내려보낸다.
    * 상수가 움직이는 날(T6·후속) 화면이 거짓말을 하지 않는 유일한 방법이다.
@@ -415,6 +429,8 @@ function kstHhmmEpochMs(cal: CalendarApi, now: Date, hhmm: string): number {
 
 /**
  * 1단계 재시도 마감 (`BH` R5-1) — 오늘(KST) 2단계 시각(`STAGE_TIMES[1]`)의 epoch ms 에서
+ * ⛔ (`GN`) 지연 개장일에도 **기준 `STAGE_TIMES[1]`(09:03) 그대로**다 — `stageTimesToday` 로 바꾸면 1단계 재시도가 09:53 까지
+ *   이어지고 그동안 자동 START 가 `premarketRunning()` 으로 지연되다 09:20 상한을 넘겨 **그날 데몬이 안 뜬다**(손절 감시 0).
  * 1회 편성 상한(`timeoutMs` = `premarketTimeoutMs` 의 선택값 · BG-2 규칙 32)을 뺀 값. 마지막 시도가
  * 편성 상한을 다 써도 2단계 전에 끝난다는 뜻이다. ⛔ 시각 문자열 리터럴을 새로 적지 마라 — 전부
  * `STAGE_TIMES`·선택된 상한에서 파생한다 · ⛔ `timeoutMs` 에 기본값을 두지 마라(호출부가 선택값을
@@ -681,17 +697,18 @@ export type PremarketTriggerOutcome =
  */
 export async function tickPremarketTrigger(
   roots: Roots,
-  cal: CalendarApi,
+  cal: StageCalendarApi,
   enabled: boolean = AUTO_TRIGGER_ENABLED,
 ): Promise<PremarketTriggerOutcome> {
   if (!enabled) return 'disabled'
   const now = new Date()
-  const key = dueTrigger(cal, now, lastFired, AUTO_TRIGGER_TIMES)
+  const times = stageTimesToday(cal, now) // GN — 지연 개장일엔 2단계만 뒤로(키·스테이지가 같은 목록을 본다)
+  const key = dueTrigger(cal, now, lastFired, times)
   if (!key) return 'skipped'
   // 발화 기록을 **먼저** 남긴다. 실행이 길어져도 다음 폴링이 같은 슬롯을 다시 쏘지 않는다.
   // (`dueTrigger` 의 키에 시각이 들어 있어 **단일 `lastFired` 로도 두 슬롯이 각각 1회** 뛴다.)
   lastFired = key
-  const stage = stageOfKey(key)
+  const stage = stageOfKey(key, times)
   if (stage === null) return 'unmapped' // 도달 불가(목록에서 파생된 키) — 스테이지를 추측하지 않는다
   // 오늘 이미 돌았으면 건너뛴다. **증거가 스테이지마다 다르다**: 1단계는 자기 산출물 또는
   // 계획 파일(둘 다 "오늘 돌았다" 이다 — ⛔ `regime.json` 을 다시 갈아치우지 마라), 2단계는
@@ -791,8 +808,9 @@ export async function registerPremarket(roots: Roots): Promise<void> {
       })(),
       todayPlanExists: input.todayPlanExists,
       // 기준은 **2단계 시각**이다(§2.5-5). 1단계 시각으로 재면 08:31~09:03 내내 거짓 경고가 뜬다.
+      // GN — 오늘의 2단계 시각(지연 개장일엔 뒤로 · 10:03 전 거짓 경고 0).
       staleToday:
-        cal.isTradingDay(now) && timePassed(cal, now, STAGE_TIMES[1]) && !input.todayPlanExists,
+        cal.isTradingDay(now) && timePassed(cal, now, stageTimesToday(cal, now)[1]) && !input.todayPlanExists,
       stage1: {
         doneAt: stage1DoneAt,
         stale: cal.isTradingDay(now) && timePassed(cal, now, STAGE_TIMES[0]) && stage1DoneAt === null,
@@ -802,7 +820,7 @@ export async function registerPremarket(roots: Roots): Promise<void> {
       todayRegime: readTodayRegime(roots.data, cal),
       watchGapRisk: watchGapRisk(input),
       // 시각의 원천은 상수 하나다 — 렌더러는 이 값을 **렌더링만** 한다(리터럴 사본 0건).
-      stageTimes: STAGE_TIMES,
+      stageTimes: stageTimesToday(cal, now),
       todayPlanBlocks: readTodayPlanBlocks(roots.data, cal, now),
     }
   })
