@@ -18460,7 +18460,7 @@ async function gbj1Case(mod, part, { assert }) {
   //   ensureSchema 가 적용할 것이 없다(예산 밖 경로를 타지 않는다).
   let posts = 0
   let fetches = 0
-  const opt = { versionDelay: 0, upsertDelay: 0, cacheMiss: false, ...{ b: { upsertDelay: 200 }, c: { versionDelay: 200 }, d: { cacheMiss: true } }[part] }
+  const opt = { versionDelay: 0, upsertDelay: 0, cacheMiss: false, ...{ b: { upsertDelay: 1200 }, c: { versionDelay: 200 }, d: { cacheMiss: true } }[part] }
   const json = (status, body) => new Response(body == null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   globalThis.fetch = async (url, init = {}) => {
     fetches += 1
@@ -18487,7 +18487,10 @@ async function gbj1Case(mod, part, { assert }) {
     assert.equal(r.pushed, 1000)
     assert.equal(r.error, undefined, `ⓐ 예산 생략인데 error: ${r.error}`)
   } else if (part === 'b') {
-    const r = await mod.pushCandles(rows(1000), { budgetMs: 100 })
+    // ⓑ 예산은 ⓐ~ⓓ 중 유일하게 '첫 청크 전까지는 남아 있어야' 하는 축이다 — 예산 시작부터 첫 청크까지
+    //   (스키마 확인 + 마이그레이션 SQL 동기 읽기)가 느린 PC 의 콜드 읽기에서 100ms 를 넘었다
+    //   (mini_pc 실측 90~115ms · 2026-12-22 · 5회 중 3회 실패). 여유 1000ms · 청크 지연 1200ms 로 벌린다.
+    const r = await mod.pushCandles(rows(1000), { budgetMs: 1000 })
     assert.equal(posts, 1, `ⓑ upsert POST ${posts}건 (기대 1 — 청크 전 검사)`)
     assert.equal(r.pushed, 500)
     assert.match(r.error ?? '', /예산/)
