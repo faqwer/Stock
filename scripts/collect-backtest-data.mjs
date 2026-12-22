@@ -23,6 +23,8 @@
  *  3. 이미 받은 파일은 건너뛴다(재실행 = 이어 받기) · 0봉도 기록(조회 범위 밖 · 재시도 무의미)
  *  4. 키는 헤더로만 · 로그에 URL 금지(KRX `fetchOne`·KIS `kis-minute.mjs` 가 소유)
  *  5. ⛔ 수집물 커밋 금지(백테스트 폴더는 gitignore · KRX 약관 §11②)
+ *  6. **KIS 키 = 모의 키 전용**(L0 C5 · `kis-minute.mjs::minuteKisSource`) — `KIS_PAPER_APP_KEY`/`SECRET` + 모의 주소 상수 ·
+ *     없으면 paper `.env` 일 때만 현행 키 · live 인데 없으면 `COLLECT_SKIPPED NO_PAPER_KEY`(⛔ 실전 키 폴백 금지)
  *  stdout 마지막 줄 = `COLLECT_DONE …` 또는 `COLLECT_SKIPPED <사유>` (GUI 가 로그로만 쓴다)
  * ──────────────────────────────────────────────────────────────────────────
  * 면책: 분석 도구이며 투자 자문이 아니다.
@@ -36,7 +38,7 @@ import { runningDaemonPid } from '../engine/daemonPid.mjs'
 import { getToken, kisConfig } from '../engine/kis/auth.mjs'
 import { cachePath, statePath } from '../engine/paths.mjs'
 import { BT_DIR, BT_ETF, BT_MINUTE, BT_RAW } from './analysis/bt-paths.mjs'
-import { HOURS, TR_ID, fetchDay } from './analysis/kis-minute.mjs'
+import { HOURS, TR_ID, fetchDay, minuteKisSource } from './analysis/kis-minute.mjs'
 import { fetchOne } from './analysis/l-backtest.mjs'
 import { volumePoolRows } from './analysis/l-backtest-run.mjs'
 
@@ -184,7 +186,15 @@ try {
     summary.stopped = 'daemon'
     finish(`COLLECT_SKIPPED 데몬 가동 중 — 분봉 ${queue.length}건 미수집(다음 실행이 이어 받는다)`)
   }
-  const kis = kisConfig()
+  // L0 C5 — 분봉 수집 = 모의 키 전용(`minuteKisSource` 1곳). live 인데 모의 키가 없으면 KIS 단계를 건너뛴다(KRX 는 위에서 이미 돌았다).
+  //   ⛔ live 에서 KIS_APP_KEY(실전 매매 키)로 폴백하지 마라 — 데몬과 같은 키 한도를 나눈다. 로그는 키 출처만(값 0).
+  const keySrc = minuteKisSource(process.env)
+  log(`[collect] KIS 키 출처 ${keySrc.source}`)
+  if (keySrc.source === 'skipped') {
+    summary.stopped = 'no-paper-key'
+    finish(`COLLECT_SKIPPED NO_PAPER_KEY — 실전 모드인데 KIS_PAPER_APP_KEY·KIS_PAPER_APP_SECRET 이 없다(분봉 ${queue.length}건 미수집 · KRX ${JSON.stringify(summary.krx)})`)
+  }
+  const kis = kisConfig(keySrc.overrides)
   const token = await getToken(kis)
   log(`[collect] 분봉 ${queue.length}건 · 호출 상한 ${MAX_CALLS} · 예상 ≤ ${queue.length * HOURS.length}`)
   let consecutiveFail = 0

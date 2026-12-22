@@ -59,7 +59,8 @@ const BLOCK_SECTION: Record<string, SettingsSection> = {
   '.env 판독 실패': 'kis',
   '.env 없음': 'kis',
   '필수 설정 누락': 'kis',
-  'TRADING_MODE=live': 'mode',
+  '거래 모드 판독 불가': 'mode',
+  '셸 환경변수 모드 충돌': 'mode',
   '모드·주소 불일치': 'mode',
 }
 

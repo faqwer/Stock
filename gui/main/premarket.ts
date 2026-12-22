@@ -7,8 +7,7 @@ import type { Roots } from './config'
 // `sendAutoStartNotification` 은 **텔레그램 발송 훅**이다(데몬 제어가 아니다). 자동 START 가 쓰는
 // 것을 그대로 재사용한다 — 사본을 만들면 spawn 인자·마스킹·테스트 주입점이 두 벌이 된다(§2.5-8).
 // ⛔ 이 import 를 데몬 기동·정지 호출로 확장하지 마라(§2.5-7 · G-AH7 이 잰다).
-import { daemonRunning, sendAutoStartNotification, setPremarketProbe } from './daemonControl'
-import { BASE_URL_BY_MODE } from './envFile'
+import { daemonRunning, kisChildEnv, sendAutoStartNotification, setPremarketProbe } from './daemonControl'
 import { run, scrub, tail } from './childProc'
 import { readPositionsPartition } from './rollover'
 import { dueTrigger, hhmmOfMinutes, loadCalendar, type CalendarApi, type StageCalendarApi } from './schedule'
@@ -571,6 +570,23 @@ export async function runPremarket(
       stage1Deadline !== null && stage1Deadline > now.getTime()
         ? { [STAGE1_RETRY_ENV]: String(stage1Deadline) }
         : {}
+    // L0 C4-3 — 모드·주소는 `.env` 파생 정합 쌍(+ 당일 모드 일관성). 실패면 spawn 0 · **기존 실패 경로**로 돌린다
+    //   (`resultLineSeen: false` → 자동 경로는 기존 "스크립트가 결과를 남기지 못했다" 1건 · 수동은 화면 사유).
+    const trading = kisChildEnv(roots.data)
+    if (!trading.ok) {
+      const at = new Date().toISOString()
+      const res: PremarketResponse = {
+        ok: false,
+        result: 'failed',
+        at,
+        resultLineSeen: false,
+        reason: `${trading.reason} — ${trading.detail}`,
+        stderrTail: [`${trading.reason} — ${trading.detail}`],
+      }
+      lastRunAt = at
+      lastResult = res
+      return res
+    }
     const r = await run(
       process.execPath,
       [
@@ -582,13 +598,12 @@ export async function runPremarket(
       timeoutMs,
       // process.execPath는 electron.exe다. ELECTRON_RUN_AS_NODE가 없으면 자식이 두 번째
       // 앱으로 뜬다. STOCK_ROOT를 빠뜨리면 계획이 다른 폴더의 state/에 쓰여 데몬이 못 읽는다.
-      // 모드·주소는 데몬 spawn과 같은 값으로 못 박는다 — 이 파이프라인은 KIS 시세를 부르고
-      // 그 값으로 진입가·손절선을 정한다. 셸에 실전 값이 export돼 있으면 실계좌 세션이 열린다.
+      // 모드·주소는 데몬 spawn과 같은 원천(`.env` 파생 정합 쌍)이다 — 이 파이프라인은 KIS 시세를 부르고
+      // 그 값으로 진입가·손절선을 정한다. 셸 값이 `.env` 와 다르면 위 파생이 이미 거부했다.
       {
         ELECTRON_RUN_AS_NODE: '1',
         STOCK_ROOT: roots.data,
-        TRADING_MODE: 'paper',
-        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+        ...trading.env,
         ...retryEnv,
       },
       // 실패 원인을 GUI 재시작 뒤에도 복원할 수 있게 전문을 로컬 파일에 남긴다(후보 AQ).

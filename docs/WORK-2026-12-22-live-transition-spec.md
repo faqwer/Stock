@@ -241,7 +241,7 @@ BB 가드는 **살아 있는 하트비트**만 본다 — 동시 기동 경합·
 `paperBlocked`(71) 의 평일 07:50~22:00 KST 거부를 **실전 모드에도** 적용한다 · 해제는 기존 `--mini-pc-stopped-until <KST 시각>`(사용자가 live 데몬 정지를 말한 기간) 하나 · 이 PC 데몬 생존 거부도 모드 무관. 근거 F25 — 같은 실전 키 한도를 나누면 mini_pc 손절 tick 이 유실된다(PC 가 달라도 한도는 키 단위).
 
 ### 규칙 C7 — 렌더러
-1. `StatusBadges.tsx`: `env.mode === 'live'` 칩을 `blocked` 에서 **경고(빨강 강조 · 차단 아님) "실전(live) — 실계좌 주문"** 으로. `modeProblem` 이 있으면 차단 칩. `BLOCK_CHIP_KEY` 의 `'TRADING_MODE=live'` 를 C3 의 새 사유 리터럴(`거래 모드 판독 불가` · `셸 환경변수 모드 충돌` · `오늘 데몬 모드와 .env 모드 불일치`)로 교체.
+1. `StatusBadges.tsx`: `env.mode === 'live'` 칩을 `blocked` 에서 **경고(빨강 강조 · 차단 아님) "실전(live) — 실계좌 주문"** 으로. `modeProblem` 이 있으면 차단 칩. `BLOCK_CHIP_KEY` 의 `'TRADING_MODE=live'` 를 C3 의 새 사유 리터럴(`거래 모드 판독 불가` · `셸 환경변수 모드 충돌`)로 교체(START 사유만 — `오늘 데몬 모드와 .env 모드 불일치` 는 START 사유가 아니라 자식 실행 결과에만 나오므로 두 맵에 넣지 않는다 · G-CZ2 집합 일치 · 구현 중 정정).
 2. `SettingsView.tsx:519-555` 문구: *"아무것도 실행할 수 없습니다"* → *"실전 모드 — GUI 자동화가 실계좌로 주문합니다"* · *"이 화면에서 제공하지 않습니다"* → *"live 전환은 `.env` 직접 편집 · 사용자 승인 사항"*. 되돌리기 버튼 유지.
 3. 배지 원천은 main 이 준 값뿐이다(`env.mode`·`status.mode`·`snapshot.mode`) — 이미 그렇다(F9). `TabShell` 고정 헤더 소유 유지(`ui.md`) · 새 탭 0 · 웹(`frontend/`) 변경 0.
 
@@ -323,5 +323,16 @@ Q1 L0 먼저 · Q2 코드 상한 없음 + C2 보고 · Q3 **잠정** 10~30거래
 - `gui/renderer/src/components/StatusBadges.tsx` · `SettingsView.tsx` · `hooks/useSettings.ts`
 - `scripts/collect-backtest-data.mjs` · `scripts/analysis/minute-collect-live.mjs` · `scripts/test-gate.mjs` · `scripts/test-env-config.mjs`
 - 상태 스키마 변경 0 · Supabase 마이그레이션 0 · 로컬 SSOT 키 집합 변경 0(`ensureLocalSeed` 백필 불필요) · `.env` 키 2개 추가(선택 · 부재 = 현행)
+
+## 구현 기록 — "확인 필요(구현자)" 4건 (2026-12-22 · `trading-engineer`)
+- **S-R6 ⓐ CLOSED `--once` = 대조·기준 자산까지 · 주문 경로 0 — ✅ 실측.** 임시 `STOCK_ROOT` + 로컬 KIS 스텁(127.0.0.1) + 가짜 시계 15:35 KST · state 비어 있음. live 비드라이런 요청은 `POST /oauth2/tokenP` · `inquire-psbl-order`(`TTTC8908R`) · `inquire-balance`(`TTTC8434R`) **3종뿐**(주문·취소·체결조회 0) · `잔고 대조 정상 — 불일치 0건` · C2 보고 1건 · exit 0. paper 는 `V…` 같은 2종·보고 0 · live `--dry-run` 은 대조 생략·보고 0. 근거: CLOSED tick 은 `maybeHoldingPass` 가 REGULAR·POST_AUCTION 밖이라 반환 · `canOpenNewPosition` 거짓 · 미체결 처리는 pending 이 있을 때만 → **S-R2 로 state 가 비어 있어야 성립**한다. C1 불일치(live+모의 주소 · paper+실전 주소)는 KIS·락·state 생성 전에 exit 1(스텁 요청 0).
+- **§4-2 ⓑ "그날 2단계만 끄는" GUI 수단 — 없음 — §4-2 대안 절차.** 자동 2단계 스위치는 상수 `premarket.ts::AUTO_TRIGGER_ENABLED` 1개(커밋 대상)뿐이고 날짜 단위 토글은 없다. 토글은 만들지 않았다(YAGNI · §6 비범위).
+- **S-R4 `watchlist` 에 `dry_run` 컬럼 있음** — `0001_init.sql` · PK `(ticker, dry_run)` → 적힌 SQL 그대로 유효.
+- **NQ6 ⓐ `writeEnvKeys` 는 화이트리스트 밖 키를 보존한다** — 갱신 대상 키만 치환하고 나머지 줄은 그대로 쓴다 → `KIS_PAPER_*` 수동 편집이 GUI 저장에 지워지지 않는다.
+
+**리뷰 권고 반영 (2026-12-22 · `trading-engineer`)**
+- **C2-4 `guess:`** — `getBalance` 요약의 `cash`(`dnca_tot_amt`)·`totalAssets`(`tot_evlu_amt`)를 결측·비수치면 `null` 로 보존(`numOrNull` · 나머지 필드·`num()` 불변). 소비자는 `bootAccountReport` 1곳뿐이고 "확인 불가" 로 그린다 · G-LV6 에 stub 잔고 결측 케이스 · G-BQ7 해시 갱신.
+- **C3 `live:` 계좌 축** — `childTradingEnv` 셸 충돌 검사에 `REQUIRED_KEYS` 4종(`KIS_APP_KEY`·`KIS_APP_SECRET`·`KIS_CANO`·`KIS_ACNT_PRDT_CD`)을 더했다 — 셸 값이 비어 있지 않고 `.env` 값과 다르거나 `.env` 에 없으면 같은 사유 `셸 환경변수 모드 충돌`(키 이름만 · 값 0). `.env` 를 source 한 셸(같은 값)은 통과 · `modeProblemOf` 가 같은 판정을 승계 · G-LV2 에 케이스.
+- **G-CZ1 죽은 단언** — `!multi.includes('live:blocked')`(live 칩이 level `live` 라 항상 참)을 modeProblem 칩 숨김·필수 키 칩·live 칩 잔존 단언으로 바꿨다(live level 축은 G-LV8).
 
 > 분석이며 투자 자문이 아니다. 모의투자 성과는 실거래를 보장하지 않으며, 이 L0 는 수익성이 아니라 주문 경로를 검증한다.

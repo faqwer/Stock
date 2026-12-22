@@ -32,7 +32,7 @@ import { collectMarketPulseIntraday } from './marketPulseIntraday.mjs'
 // "루트가 다른 두 데몬"이라, pid만으로는 사용자가 어느 쪽을 끌지 모른다.
 import { DATA_ROOT } from './paths.mjs'
 import { getPrice } from './kis/quote.mjs'
-import { takeTokenInvalidations } from './kis/auth.mjs'
+import { kisConfig, takeTokenInvalidations } from './kis/auth.mjs'
 import { EI_KEY, isEiPosition } from './secondPullback.mjs'
 import { GUEST_SLOT_EVERY, setLimiterRole } from './kis/limiter.mjs'
 import {
@@ -72,7 +72,7 @@ import {
 import { cancel } from './kis/order.mjs'
 import { getBalance, getOrderableCash } from './kis/balance.mjs'
 import { isConfigured as telegramConfigured, notifyBlock, sendText } from './notify/telegram.mjs'
-import { buyFillMessage, buyMessage, isolatedPendingMessage, reconcileMessage, sellFillMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
+import { accountReportMessage, buyFillMessage, buyMessage, isolatedPendingMessage, reconcileMessage, sellFillMessage, sellMessage, unconfirmedTimeoutMessage } from './notify/templates.mjs'
 import {
   consumeLateMirrorActivation,
   initMirror,
@@ -555,6 +555,10 @@ const invalidAmountNotified = new Set() // 주문금액 산출 실패 알림도 
 // "전 종목 보유 0" 이라 그날 매도가 전멸한다. 드라이런·조회 실패·예외는 전부 null 이다.
 // 파일·DB 에 쓰지 않는다(프로세스 메모리 전용 · 재기동하면 실측 스냅샷이 다시 심긴다).
 let heldQtyByTicker = null
+// L0 C2 — 기동 대조가 이미 받은 `getBalance()` 응답의 계좌 요약(예수금·총평가). **보고 전용**이다 —
+// 어떤 판정도 이 값을 읽지 않는다(⛔ 판정 입력으로 쓰지 마라 · KIS 호출 +0 의 근거가 이 재사용이다).
+// `null` = 조회하지 않았거나(드라이런) 실패했다 — 보고서는 "확인 불가" 로 적는다.
+let bootBalanceSummary = null
 const sellClampNotified = new Set() // 매도 수량 하향 알림은 종목당 하루 1회
 const noSellableQtyNotified = new Set() // 보유 0 차단 알림도 종목당 하루 1회
 
@@ -1989,7 +1993,9 @@ async function reconcileWithBroker(filePositions) {
   let broker
   let r
   try {
-    broker = (await getBalance()).positions
+    const bal = await getBalance()
+    broker = bal.positions
+    bootBalanceSummary = bal.summary ?? null
     // 조회 성공 = 매도 수량 상한을 안다 (E-6 §6.3). 이 한 줄이 KIS 호출을 늘리지 않는 근거다
     // — 이미 받아 온 응답을 그대로 원장으로 삼는다.
     heldQtyByTicker = initHeldQty(broker)
@@ -2698,7 +2704,53 @@ export function recheckDailyLossLimit({ bootRegimeStale: stale, rechecked, regim
 
 // ---------- 메인 ----------
 
+/**
+ * L0 C1 — 기동 모드·주소 정합. 순수 함수 · 어긋난 사유(문자열) 또는 null.
+ *
+ * 엔진은 모드(`TRADING_MODE` → TR·`isPaper`)와 서버(`KIS_BASE_URL`)를 **따로** 읽는다. 둘이 어긋나면
+ * "모의인 줄 알고 실서버에 주문" 또는 "실전 TR 을 모의 서버로" 가 된다 — GUI 는 정합 쌍을 심지만(C3)
+ * CLI·손편집 `.env` 는 이 검사가 마지막 방어다. 메시지에는 모드와 주소(시크릿 아님)만 싣는다.
+ * `isVts` 는 `kisConfig()` 와 같은 규칙(주소에 `openapivts`)이다 — 판정 사본을 두지 않는다.
+ */
+export function bootModeError(mode, { baseUrl, isVts }) {
+  if (mode !== 'paper' && mode !== 'live') {
+    return `TRADING_MODE 값을 판독할 수 없다 (${JSON.stringify(mode)}) — paper 또는 live 만 허용한다. 기동하지 않는다.`
+  }
+  if ((mode === 'live') === isVts) {
+    return `TRADING_MODE=${mode} 인데 KIS_BASE_URL=${baseUrl} 이다 — 모드와 주소가 어긋난 상태로는 기동하지 않는다.`
+  }
+  return null
+}
+
+/**
+ * L0 C2 — 기동 계좌 보고 본문. 순수 함수 · 보낼 본문 또는 null(보내지 않음).
+ *
+ * live·실주문 기동에서만 보낸다 — paper·드라이런 출력은 바이트 불변(NQ5). 값은 전부 **이미 받은 것**이다:
+ * 예수금·총평가 = 기동 대조의 `getBalance()` 요약 · 주문가능현금 = 기준 자산 확정이 남긴 `daily-risk` 의 현금.
+ * ⛔ KIS 를 더 부르지 마라 · ⛔ 이 값으로 경보·동결을 만들지 마라(실전 `ord_psbl_cash` 의미 미실측 — L-6).
+ * 모르는 값은 0 이 아니라 "확인 불가"(⛔ `|| 0`) — 템플릿이 그 문구를 소유한다.
+ */
+export function bootAccountReport({ mode, dryRun, summary, dailyRisk, today, cashFrozen, baseEquity, holdings }) {
+  if (mode !== 'live' || dryRun) return null
+  const sameDay = dailyRisk?.date === today
+  return accountReportMessage({
+    deposit: summary ? summary.cash : null,
+    totalAssets: summary ? summary.totalAssets : null,
+    orderableCash: !cashFrozen && sameDay ? dailyRisk.cashKRW : null,
+    cashSource: !cashFrozen && sameDay ? dailyRisk.cashSource : null,
+    cashFrozen,
+    baseEquity: cashFrozen ? null : baseEquity,
+    holdings,
+  })
+}
+
 async function main() {
+  // L0 C1 — **KIS·미러·hostGuard·잔고 대조·pid 락 전부 앞**이다. 실패한 기동이 원격·로컬 어디에도 흔적을 남기지
+  // 않는다. `--dry-run` 에도 건다(드라이런도 시세는 실서버에서 받는다). ⛔ acquireLock 뒤로 옮기지 마라.
+  // 던지면 main().catch → exit 1(⛔ process.exit 를 더하지 마라 — 종료 경로는 하나다).
+  const kisForMode = kisConfig()
+  const modeErr = bootModeError(MODE, kisForMode)
+  if (modeErr) throw new Error(modeErr)
   log(`자동매매 엔진 시작 (mode=${MODE}, dryRun=${DRY_RUN}, tick=${TICK_SEC}s)`)
   if (MODE === 'live') log('⚠️  TRADING_MODE=live — 실전 주문이 나갑니다!')
   // 알림은 데몬의 유일한 대사용자 채널이다. 미설정이면 하루치 알림이 조용히 사라지므로 기동 시 알린다.
@@ -2855,6 +2907,19 @@ async function main() {
   // 파일에 **있는** 포지션의 감시 유효성은 위에서 봤다. 파일에 **없는** 실보유는 위 루프가
   // 볼 수 없으므로 증권사에 직접 묻는다. 파일 재읽기 없이 같은 스냅샷을 쓴다.
   await reconcileWithBroker(startupPositions.positions ?? [])
+  // L0 C2 — 기동당 최대 1건(대조 알림과 별개). 기준 자산 확정(establishBaseEquity) 뒤 · 미러 앞.
+  //   --once 가 곧바로 끝나도 끊기지 않게 await 한다(대조 알림과 같은 이유) · 송신 실패는 notifySafe 가 삼킨다.
+  const accountReport = bootAccountReport({
+    mode: MODE,
+    dryRun: DRY_RUN,
+    summary: bootBalanceSummary,
+    dailyRisk: MODE === 'live' && !DRY_RUN ? readJSON(DAILY_RISK_FILE) : null,
+    today: kstDate(),
+    cashFrozen: !!lateBase || baseEquityGaveUp,
+    baseEquity: baseEquityKRW,
+    holdings: (startupPositions.positions ?? []).filter((p) => p.qty > 0).length,
+  })
+  if (accountReport) await notifySafe(accountReport)
 
   // ── Supabase 미러 (SystemDesign §12 단계 1). **매매의 전제가 아니다.**
   // 어느 경우에도 던지지 않는다. 미설정·부트스트랩 미적용·인증 오류는 그 세션 비활성이고, 네트워크·

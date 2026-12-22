@@ -5,8 +5,7 @@ import { ipcMain } from 'electron'
 
 import { run, tail } from './childProc'
 import type { Roots } from './config'
-import { daemonRunning, setRolloverProbe } from './daemonControl'
-import { BASE_URL_BY_MODE } from './envFile'
+import { daemonRunning, kisChildEnv, setRolloverProbe } from './daemonControl'
 
 /**
  * 익일 손절·익절선 재배치 트리거 (IPC `rollover:run` / `rollover:status`).
@@ -176,6 +175,10 @@ export async function runRollover(
         '오늘 데몬 기동 이력이 없어 드라이런 여부를 확정할 수 없습니다. 미리보기는 가능합니다.',
     }
   }
+  // L0 C4-3·4 — 모드·주소는 `.env` 파생 정합 쌍 + 당일 모드 일관성. 실패면 spawn 0 · 기존 `blocked` 경로(사유 표시 ·
+  //   장후 자동 패스는 그 결과를 단계 실패로 분류한다). ⛔ 미리보기도 예외가 아니다(같은 계좌 판독).
+  const trading = kisChildEnv(roots.data)
+  if (!trading.ok) return { ok: false, result: 'blocked', reason: `${trading.reason} — ${trading.detail}` }
   running = true
   try {
     const r = await run(
@@ -189,14 +192,12 @@ export async function runRollover(
       ],
       roots.repo,
       ROLLOVER_TIMEOUT_MS,
-      // `premarket.ts`와 같은 이유로 모드·주소를 못 박는다. 이 스크립트는 주문을 내지 않지만
-      // 셸에 실전 값이 export돼 있으면 `.env` 검증 계층이 실전 조합으로 뜬다.
+      // `premarket.ts`와 같은 원천(`kisChildEnv`)의 모드·주소다 — 셸 값이 `.env` 와 다르면 이미 거부됐다.
       // STOCK_ROOT를 빠뜨리면 코드 루트의 빈 state/를 재배치한다 — 이 모듈의 존재 이유다.
       {
         ELECTRON_RUN_AS_NODE: '1',
         STOCK_ROOT: roots.data,
-        TRADING_MODE: 'paper',
-        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+        ...trading.env,
       },
       // 장후 자동 패스의 재배치도 이 호출 하나를 지난다 — 로깅은 여기서만 한다(이중 기록 금지 · 후보 AQ).
       { dataRoot: roots.data, name: 'rollover' },

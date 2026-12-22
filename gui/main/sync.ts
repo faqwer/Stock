@@ -6,8 +6,7 @@ import { ipcMain } from 'electron'
 import { run, tail } from './childProc'
 import type { Roots } from './config'
 import { premarketRunning, postmarketRunning } from './daemonControl'
-import { setSyncProbe } from './daemonControl'
-import { BASE_URL_BY_MODE } from './envFile'
+import { kisChildEnv, setSyncProbe } from './daemonControl'
 
 /**
  * 상태 동기화 배지·수동 채택 (후보 AU R4-3·R4-4·R4-5 ·
@@ -133,6 +132,9 @@ async function runSyncState(roots: Roots, tailArgs: string[], logName: string): 
   if (postmarketRunning()) {
     return { ok: false, result: 'busy', reason: '장후 정산이 실행 중입니다 — 끝난 뒤 다시 시도하십시오.' }
   }
+  // L0 C4-3·4 — 모드·주소는 `.env` 파생 정합 쌍 + 당일 모드 일관성. 실패면 spawn 0 · 기존 `failed` 응답(사유 표시).
+  const trading = kisChildEnv(roots.data)
+  if (!trading.ok) return { ok: false, result: 'failed', reason: `${trading.reason} — ${trading.detail}` }
   running = true
   try {
     const r = await run(
@@ -144,12 +146,11 @@ async function runSyncState(roots: Roots, tailArgs: string[], logName: string): 
       ],
       roots.repo,
       SYNC_ADOPT_TIMEOUT_MS,
-      // `postmarket.ts`·`rollover.ts` 와 글자 그대로 같은 env — 사본이 갈라지면 한쪽만 늦게 고쳐진다.
+      // `postmarket.ts`·`rollover.ts` 와 같은 원천(`kisChildEnv`)의 env — 사본이 갈라지면 한쪽만 늦게 고쳐진다.
       {
         ELECTRON_RUN_AS_NODE: '1',
         STOCK_ROOT: roots.data,
-        TRADING_MODE: 'paper',
-        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+        ...trading.env,
       },
       { dataRoot: roots.data, name: logName },
     )

@@ -516,12 +516,12 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
       {/* ── 거래 모드 (§7.1.2) ── */}
       <section className={styles.section} ref={bind('mode')}>
         <h3 className={styles.sectionTitle}>거래 모드</h3>
+        {env.modeProblem && <p className={styles.alert}>✕ {env.modeProblem} — 기동할 수 없습니다.</p>}
         {env.mode === 'live' ? (
           <p className={styles.alert}>
-            ✕ 현재 <strong>실전(live)</strong> 설정입니다. GUI는 실전 데몬을 기동하지 않으므로 이
-            상태에서는 아무것도 실행할 수 없습니다.
+            ▲ <strong>실전(live)</strong> 모드 — GUI 자동화가 <strong>실계좌</strong>로 주문합니다.
           </p>
-        ) : (
+        ) : env.modeProblem ? null : (
           <p className={styles.sectionNote}>
             현재 <strong>모의(paper)</strong> — KIS 모의투자 서버로 주문이 나갑니다. KIS 주소는 모드에서
             자동으로 정해지므로 따로 입력하지 않습니다.
@@ -550,8 +550,8 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           </>
         )}
         <p className={styles.sectionNote}>
-          실전(live) 전환은 이 화면에서 제공하지 않습니다. 앱키·계좌번호를 실전용으로 함께 바꿔야
-          하고, 사용자의 명시적 승인과 별도 절차가 필요합니다.
+          live 전환은 <code>.env</code> 직접 편집 · 사용자 승인 사항입니다. 앱키·계좌번호도 실전용으로
+          함께 바꿔야 합니다.
         </p>
 
         {/* §7.1.4 — paper에서는 강제하지 않되 언제든 열람할 수 있게 둔다. */}

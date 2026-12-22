@@ -6,7 +6,6 @@ import { dialog, ipcMain, shell } from 'electron'
 import { saveDataRoot, validateDataRoot, type Roots } from './config'
 import { daemonRunning, guard, premarketRunning } from './daemonControl'
 import {
-  BASE_URL_BY_MODE,
   baseUrlMismatch,
   declaresLive,
   expiryClearUpdates,
@@ -14,7 +13,9 @@ import {
   KEY_EXPIRY_FIELDS,
   missingRequired,
   modeOf,
+  modeProblemOf,
   paperCoherenceUpdates,
+  paperModeUpdates,
   readEnvText,
   REQUIRED_KEYS,
   supabaseKeyRole,
@@ -288,6 +289,12 @@ export interface EnvState {
   readError: string | null
   mode: 'paper' | 'live'
   baseUrlMismatch: string | null
+  /**
+   * 모드 판독 실패 사유(L0 C4-7) — `'거래 모드 판독 불가'`(`.env` TRADING_MODE 오타·빈 값·혼재) 또는
+   * `'셸 환경변수 모드 충돌'`(셸 export 가 `.env` 와 다름). 정상이면 null. 원천은 `envFile.ts::modeProblemOf` 1곳 —
+   * 렌더러는 이 문자열을 그대로 그린다(⛔ 렌더러가 `.env`·`process.env` 를 읽지 않는다).
+   */
+  modeProblem: string | null
   /** 데몬 또는 장전 브리핑이 도는 중 — 편집이 잠긴다. */
   locked: boolean
   lockReason: string | null
@@ -301,6 +308,7 @@ function buildState(roots: Roots): EnvState {
   const base = {
     mode: 'paper' as const,
     baseUrlMismatch: null as string | null,
+    modeProblem: null as string | null,
     locked: lock !== null,
     lockReason: lock,
     paths: { repo: roots.repo, data: roots.data },
@@ -335,6 +343,7 @@ function buildState(roots: Roots): EnvState {
     readError: null,
     mode: text === null ? 'paper' : modeOf(text),
     baseUrlMismatch: text === null ? null : baseUrlMismatch(text),
+    modeProblem: text === null ? null : modeProblemOf(roots.data),
     missingRequired: text === null ? [...REQUIRED_KEYS] : missingRequired(text),
     fields,
   }
@@ -448,11 +457,10 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
  *
  * **GUI는 `live`로 바꾸지 않는다.** 방향에 따라 비대칭인 것은 설계 그대로이되, 단계 0.5의
  * 경계는 여기다:
- * - `live → paper`(및 어긋난 주소 정리): 즉시 허용. 안전한 방향이고, 손으로 `live`를 박아 둔
- *   `.env`를 GUI에서 되돌릴 수 있어야 데몬 기동 차단(§A-4)이 풀린다.
- * - `paper → live`: 거부. GUI는 애초에 live 데몬을 기동하지 않으므로(daemonControl의
- *   `checkStartBlocked`) 여기서 전환만 시켜 주면 **아무것도 기동할 수 없는 상태**가 된다.
- *   실전 전환은 사용자의 명시적 승인과 별도 스펙이 있어야 한다(CLAUDE.md 운영규칙 5).
+ * - `live → paper`(및 어긋난 주소 정리): 즉시 허용. 안전한 방향이고, L0 §6 되돌리기의 GUI 출구다
+ *   (모드·주소만 되돌린다 — 키·계좌는 사람이 바꾼다).
+ * - `paper → live`: 거부(L0 스펙 C4-7 — GUI 에 live 로 바꾸는 화면은 없다). GUI 는 live `.env` 로도 기동·자동화를
+ *   돌리지만(모드 원천 = `.env` · C3), 전환 자체는 `.env` 직접 편집 + 사용자 승인이다(CLAUDE.md 운영규칙 5).
  *
  * `KIS_BASE_URL`을 **같은 쓰기에** 넣는 것이 이 함수의 핵심이다(§7.1.3).
  */
@@ -464,7 +472,7 @@ function setMode(roots: Roots, payload: unknown): { ok: true; mode: 'paper' } | 
   if (mode === 'live') {
     return {
       error:
-        '실전(live) 전환은 GUI에서 제공하지 않습니다. GUI는 live 데몬을 기동하지 않으므로(안전장치) 전환만 하면 아무것도 실행할 수 없습니다. 실전 전환은 별도 승인·스펙이 필요합니다.',
+        '실전 전환은 .env 를 직접 편집합니다(사용자 승인 필요). 이 화면은 모의(paper)로 되돌리기만 제공합니다.',
       code: 409,
     }
   }
@@ -475,10 +483,7 @@ function setMode(roots: Roots, payload: unknown): { ok: true; mode: 'paper' } | 
     const text = readEnvText(roots.data)
     wasLive = text !== null && declaresLive(text)
     // 두 값을 한 번에 쓴다. 나눠 쓰면 그 사이에 "모드는 paper인데 주소는 실전"인 파일이 남는다.
-    writeEnvKeys(roots.data, {
-      TRADING_MODE: 'paper',
-      KIS_BASE_URL: BASE_URL_BY_MODE.paper,
-    })
+    writeEnvKeys(roots.data, paperModeUpdates())
   } catch (e) {
     return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
   }

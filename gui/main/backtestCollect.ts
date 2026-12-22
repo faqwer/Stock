@@ -18,8 +18,7 @@ import { analysisBusy } from './analysisBusy'
 import { dataDirEnv, MISSING_TEXT, readEnvTextOrNull, resolveSourceDir } from './backtestSourceDir'
 import { run } from './childProc'
 import type { Roots } from './config'
-import { daemonRunning } from './daemonControl'
-import { BASE_URL_BY_MODE } from './envFile'
+import { daemonRunning, kisChildEnv } from './daemonControl'
 import { POSTMARKET_DEADLINE_MIN, POSTMARKET_START_MIN, postmarketRunning, readPostmarketMarker } from './postmarket'
 import { loadCalendar, type CalendarApi } from './schedule'
 
@@ -115,6 +114,17 @@ export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: D
   // 지정 폴더 없음은 자식이 import 시점에 던져(bt-paths) 사유를 남기지 못한다 — 사유는 여기서 판정해 시작 기록에 남긴다(권고 2)
   const envNow = readEnvTextOrNull(roots.data)
   const src = resolveSourceDir(roots.data, envNow)
+  // L0 C5-4 — 모드·주소는 `.env` 파생 정합 쌍(수집기가 키 선택 분기에서 모드를 정확히 본다 · 주소는 수집기가 코드 상수만 쓴다).
+  //   파생 실패면 spawn 0 · 오늘 기록에 사유만 남긴다(텔레그램 0 — 위 헤더 조항).
+  const trading = kisChildEnv(roots.data)
+  if (!trading.ok) {
+    console.log(`[gui] 백테스트 원천 수집 실행 안 함 — ${trading.reason}`)
+    try {
+      writeCollected(roots.data, { date: isoDate, startedAt, finishedAt: new Date().toISOString(), code: null, line: trading.reason, reason: 'ERROR', dir: src.dir })
+    } catch {}
+    analysisBusy.collect = false
+    return 'blocked'
+  }
   try {
     const r = await run(
       process.execPath,
@@ -125,8 +135,7 @@ export async function tickBacktestCollect(roots: Roots, cal: CalendarApi, now: D
         // `postmarket.ts::defaultRunner` 와 같은 env — ⛔ STOCK_ROOT 를 빠뜨리지 마라(코드 루트의 빈 state/ 를 읽는다).
         ELECTRON_RUN_AS_NODE: '1',
         STOCK_ROOT: roots.data,
-        TRADING_MODE: 'paper',
-        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+        ...trading.env,
         // 후보 DU §12 — 탭이 지정한 원천 폴더를 수집기도 본다(주입 1벌 · 지정 > .env > 기본값). 없으면 아무것도 넣지 않는다(종전과 같다).
         ...dataDirEnv(roots.data, envNow),
       },

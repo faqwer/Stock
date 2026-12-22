@@ -32,6 +32,12 @@ function num(v) {
   return Number.isFinite(n) ? n : 0
 }
 
+function numOrNull(v) {
+  if (v === null || v === undefined || String(v).trim() === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
 function yyyymmdd(d) {
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
@@ -151,11 +157,13 @@ export async function getBalance(kis = kisConfig(), trading = tradingConfig()) {
         summary: {
           // 주문가능현금은 여기에 두지 않는다. inquire-balance의 ord_psbl_cash는 계좌 상태에 따라
           // 비어 오는 경우가 있어 num()이 조용히 0으로 만든다 → getOrderableCash()를 쓸 것.
-          cash: num(s.dnca_tot_amt),
+          // ★ 예수금·총평가는 결측·비수치면 null 로 둔다(L0 C2-4) — num() 의 0 은 계좌 보고에 "0원" 이라는
+          //   거짓 사실을 그린다. 유일한 소비자는 bootAccountReport(보고 전용)이고 null 을 "확인 불가" 로 그린다.
+          cash: numOrNull(s.dnca_tot_amt),
           totalBuyAmount: num(s.pchs_amt_smtl_amt),
           totalMarketValue: num(s.evlu_amt_smtl_amt),
           totalPnl: num(s.evlu_pfls_smtl_amt),
-          totalAssets: num(s.tot_evlu_amt),
+          totalAssets: numOrNull(s.tot_evlu_amt),
         },
       }
     }

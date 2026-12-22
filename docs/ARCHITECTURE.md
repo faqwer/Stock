@@ -897,7 +897,8 @@ pg_cron(1분) → check_daemon_alive()                     [0008 소유]
 | `TELEGRAM_BOT_TOKEN` | (선택) 텔레그램 봇 토큰 — BotFather 발급. **만료가 없다**(§7.2). 비우면 알림만 꺼지고 매매는 그대로 돈다 |
 | `TELEGRAM_CHAT_ID` | (선택) 받을 채팅 ID. 개인은 양수, 그룹은 음수 |
 | `TELEGRAM_TIMEOUT_MS` | (선택) 텔레그램 1회 요청 타임아웃 (기본 `8000`) |
-| `TRADING_MODE` | `paper`(KIS 모의) / `live`(실전 — 기본 비활성) |
+| `TRADING_MODE` | `paper`(KIS 모의) / `live`(실전 — 기본 비활성). **모드 원천은 `.env` 이 값 1곳이다**(L0 · [스펙](WORK-2026-12-22-live-transition-spec.md) C1·C3): 데몬은 `paper`·`live` 밖 값이나 모드↔`KIS_BASE_URL` 불일치면 KIS·미러 전에 exit 1(`daemon.mjs::bootModeError`) · GUI 는 `envFile.ts::childTradingEnv` 로 엄격 판독(선언 0개 = `paper` · 오타·빈 값·혼재 = 거부 · 셸 export 와 다르면 거부)해 **모든 KIS 자식에 정합 쌍을 심는다**(live 도 같은 자동화 · 전환 자체는 `.env` 직접 편집) |
+| `KIS_PAPER_APP_KEY` / `KIS_PAPER_APP_SECRET` | (선택) **장후 분봉 수집(`collect-backtest-data.mjs`) 전용 모의 키**(L0 C5) — 둘 다 있으면 수집은 이 키 + 모의 주소 상수만 쓴다. 없으면 `paper` `.env` 에서만 `KIS_APP_KEY` 로 수집하고, `live` 인데 없으면 KIS 분봉 단계를 건너뛴다(`COLLECT_SKIPPED NO_PAPER_KEY` · ⛔ 실전 매매 키 폴백 금지 — 같은 키 한도를 나누면 손절 tick 이 유실된다). 판독은 `kis-minute.mjs::minuteKisSource` 1곳 · GUI 편집 화면 밖(수동 편집 · 저장은 화이트리스트 밖 키를 보존한다) |
 | `POLL_HOLDING_SEC` / `POLL_WATCH_SEC` | 폴링 주기 (기본 `10` / `60`) |
 | `MAX_DAILY_LOSS_PCT` | 일일 손실 한도의 **하드 상한** (기본 `-5`). 국면값이 더 엄격하면 그쪽이 채택된다(§6.1-5) |
 | `STOCK_ROOT` | 런타임 데이터 루트. 미설정이면 `engine/paths.mjs`의 기본값(설치 폴더 **밖**)을 쓴다 |

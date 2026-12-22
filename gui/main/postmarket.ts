@@ -5,8 +5,8 @@ import { ipcMain } from 'electron'
 
 import { run } from './childProc'
 import type { Roots } from './config'
-import { daemonRunning, sendAutoStartNotification, setPostmarketProbe } from './daemonControl'
-import { BASE_URL_BY_MODE, type TradingMode } from './envFile'
+import { daemonRunning, kisChildEnv, sendAutoStartNotification, setPostmarketProbe } from './daemonControl'
+import { type TradingMode } from './envFile'
 import { rolloverStatus, runRollover, type RolloverResponse } from './rollover'
 import { loadCalendar, type CalendarApi } from './schedule'
 
@@ -168,6 +168,17 @@ export interface PostmarketStepRunner {
   ): Promise<RolloverResponse>
 }
 
+/**
+ * 장후 단계 자식의 모드·주소(L0 C4-3·4) — `.env` 파생 정합 쌍 + 당일 모드 일관성(오늘 데몬 모드 ≠ `.env` 면 거부).
+ * 실패면 **던진다** — 각 단계의 `try/catch` 가 `failed` 로 접고 요약 알림이 그 단계를 실패로 싣는다(기존 경로 · 새 알림 0 ·
+ * spawn 0). ⛔ 모드를 추측해 메우지 마라(`Y-5`).
+ */
+function stepTradingEnv(dataRoot: string): Record<string, string> {
+  const trading = kisChildEnv(dataRoot)
+  if (!trading.ok) throw new Error(`${trading.reason} — ${trading.detail}`)
+  return trading.env
+}
+
 const defaultRunner: PostmarketStepRunner = {
   exec: (roots, args, timeoutMs, logName) =>
     run(
@@ -176,12 +187,11 @@ const defaultRunner: PostmarketStepRunner = {
       roots.repo,
       timeoutMs,
       {
-        // `premarket.ts`·`rollover.ts` 와 **글자 그대로 같은** env 다.
+        // `premarket.ts`·`rollover.ts` 와 같은 원천(`kisChildEnv`)의 env 다.
         // ⛔ STOCK_ROOT 를 빠뜨리지 마라 — 코드 루트의 빈 state/ 를 정산하고도 성공으로 끝난다.
         ELECTRON_RUN_AS_NODE: '1',
         STOCK_ROOT: roots.data,
-        TRADING_MODE: 'paper',
-        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+        ...stepTradingEnv(roots.data),
       },
       { dataRoot: roots.data, name: logName },
     ),

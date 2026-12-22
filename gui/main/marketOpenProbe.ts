@@ -4,8 +4,7 @@ import { resolve } from 'node:path'
 import type { Roots } from './config'
 import { run } from './childProc'
 // 텔레그램 발송 훅 재사용(사본 금지 · 브리핑 자동 경로와 같은 이유). ⛔ 데몬 제어 호출로 넓히지 마라.
-import { armAutoStartToday, AUTO_START_DEFER_DEADLINE_MIN, sendAutoStartNotification } from './daemonControl'
-import { BASE_URL_BY_MODE } from './envFile'
+import { armAutoStartToday, AUTO_START_DEFER_DEADLINE_MIN, kisChildEnv, sendAutoStartNotification } from './daemonControl'
 import {
   AUTO_TRIGGER_ENABLED,
   BLOCKED_CAUSE,
@@ -163,8 +162,23 @@ export interface ProbeDeps {
   clock: () => Date
 }
 
+/**
+ * KIS 자식 실행 — 모드·주소는 `.env` 파생 정합 쌍(L0 C4-3 · `kisChildEnv`). 파생 실패면 spawn 0 · 비0 종료로 접어
+ * 기존 "판정 미지 → 알림·기동 없음" 경로를 탄다(새 알림 경로 0). 그날 START 도 같은 원천으로 막히므로 갈라지지 않는다.
+ */
+const runKisChild: typeof run = (cmd, args, cwd, timeoutMs, extraEnv = {}, log, opts) => {
+  const dataRoot = log?.dataRoot ?? extraEnv.STOCK_ROOT
+  const trading = dataRoot ? kisChildEnv(dataRoot) : null
+  if (!trading?.ok) {
+    const why = trading ? `${trading.reason} — ${trading.detail}` : '데이터 루트 미지정'
+    console.log(`[gui] 달력 오판 확인 실행 안 함 — ${why}`)
+    return Promise.resolve({ code: null, stdout: '', stderr: why })
+  }
+  return run(cmd, args, cwd, timeoutMs, { ...extraEnv, ...trading.env }, log, opts)
+}
+
 const PROD_DEPS: ProbeDeps = {
-  run,
+  run: runKisChild,
   notify: sendAutoStartNotification,
   runPremarket,
   armAutoStart: armAutoStartToday,
@@ -237,12 +251,10 @@ export async function tickMarketOpenProbe(
       [`--env-file=${resolve(roots.data, '.env')}`, resolve(roots.repo, 'scripts', 'market-open-probe.mjs')],
       roots.repo,
       PROBE_TIMEOUT_MS,
-      // 브리핑 spawn 과 같은 env 규약 — 셸에 실전 값이 있어도 모의 서버로만 조회한다.
+      // 모드·주소는 `deps.run`(프로덕션 = `runKisChild`)이 `.env` 파생 정합 쌍으로 얹는다 — 브리핑 spawn 과 같은 원천.
       {
         ELECTRON_RUN_AS_NODE: '1',
         STOCK_ROOT: roots.data,
-        TRADING_MODE: 'paper',
-        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
       },
       { dataRoot: roots.data, name: 'market-open-probe' },
     )

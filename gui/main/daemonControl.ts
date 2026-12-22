@@ -9,14 +9,13 @@ import type { Roots } from './config'
 import { run as runChild, scrub } from './childProc'
 import { appendLogLine, dailyLogPath, kstDate, logDir } from './logSink'
 import {
-  BASE_URL_BY_MODE,
-  baseUrlMismatch,
-  declaresLive,
-  envPath,
+  childTradingEnv,
   missingRequired,
   modeOf,
   readEnvText,
   valueOf,
+  type ChildTradingEnv,
+  type TradingMode,
 } from './envFile'
 import { dueTrigger, hhmmOfMinutes, loadCalendar, type CalendarApi } from './schedule'
 
@@ -118,9 +117,10 @@ export function premarketStartVerdict(s: { busy: unknown; sharesDaemon: unknown 
  * ⚠️ **소급 실행이 없다** (`dueTrigger` 계약). 슬롯이 지난 뒤에 GUI 를 켜면 그날은
  * 자동 기동되지 않는다. 놓친 사실은 화면 배지로 알린다(U-2).
  *
- * ⚠️ **모드는 여기서 강제하지 않는다** — `startDaemon()`이 이미 `TRADING_MODE=paper`
- * 를 spawn env 에 못 박고, `.env` 에 `live` 가 선언돼 있으면 `checkStartBlocked()`가
- * 차단한다(자동 실패 → 알림). live 자동 기동 승인이 나기 전까지 이 조합이 방어선이다.
+ * ⚠️ **모드는 여기서 정하지 않는다** — `.env` 의 `TRADING_MODE` 가 원천이고(L0 스펙 C3), `startDaemon()` 이
+ * `envFile.ts::childTradingEnv` 가 파생한 정합 쌍(`TRADING_MODE`·`KIS_BASE_URL`)을 spawn env 에 심는다. 판독 불가·
+ * 모드/주소 불일치·셸 충돌이면 `checkStartBlocked()` 가 차단한다(자동 실패 → 알림). 방어선은 C3(파생) + 데몬 자신의
+ * 기동 정합 검사(C1 · `engine/daemon.mjs::bootModeError`)다. live 도 같은 시각·같은 게이트로 돈다(⛔ live 전용 분기 금지).
  *
  * 🚨 **09:05 → 08:55 (후보 BG-3 · 아침 공백 제거).** 순서는 *1단계 → START 08:55 → 개장 09:00 →
  * 2단계 09:03(guest) → 상한 09:20* 이다. 데몬이 개장 전에 떠 있어야 정규장 첫 분부터 손절 감시가
@@ -354,36 +354,25 @@ function readLogTail(path: string | null): string[] {
  * `KIS_BASE_URL`(시크릿 아님)뿐이다.
  */
 function checkStartBlocked(dataRoot: string): { reason: string; detail: string } | null {
+  // L0 C4-1 — `.env` 판독 실패·부재 · 모드 판독 불가 · 모드/주소 불일치(§7.1.3) · 셸 충돌은 **모드 원천 1곳**
+  // (`childTradingEnv`)이 한 번에 판정한다. `.env` 와 셸 **양쪽**을 보므로 `--env-file` 우선순위에 의존하지 않는다.
+  // ⛔ 여기에 모드 판독 사본을 두지 마라 · ⛔ 당일 모드 일관성(`kisChildEnv`)을 START 에 걸지 마라(C4-4 —
+  //    전환일 다음 날 아침은 어제 하트비트라 걸리지 않지만, 걸면 모드를 고친 사용자가 기동을 못 한다).
+  const m = childTradingEnv(dataRoot)
+  if (!m.ok) return { reason: m.reason, detail: m.detail }
   let text: string | null
   try {
     text = readEnvText(dataRoot)
   } catch {
-    // 판독 실패(EACCES·EBUSY·EISDIR 등)를 "없음"이나 "정상"으로 접으면 1층 방어가 사라진다.
+    // 위에서 읽혔는데 지금 못 읽는다 — 같은 사유로 막는다(판독 실패를 "정상" 으로 접지 않는다).
     return {
       reason: '.env 판독 실패',
-      detail:
-        '.env를 읽을 수 없어 TRADING_MODE를 확인하지 못했습니다. live 여부가 불명이므로 기동하지 않습니다.',
+      detail: '.env를 읽을 수 없어 필수 설정을 확인하지 못했습니다. 기동하지 않습니다.',
     }
   }
   if (text === null) {
-    return {
-      reason: '.env 없음',
-      detail: `데이터 폴더에 .env가 없어 데몬이 KIS 인증을 할 수 없습니다: ${envPath(dataRoot)}`,
-    }
+    return { reason: '.env 없음', detail: '데이터 폴더의 .env가 사라졌습니다. 기동하지 않습니다.' }
   }
-  // .env와 셸 환경변수 **양쪽**을 본다. Node --env-file의 우선순위가 어느 쪽이든
-  // 여기서 막히므로 설계가 그 답에 의존하지 않는다.
-  const shellMode = process.env.TRADING_MODE
-  if (declaresLive(text) || shellMode?.trim().toLowerCase() === 'live') {
-    return {
-      reason: 'TRADING_MODE=live',
-      detail: 'GUI에서는 실전 모드 데몬을 기동하지 않습니다. live는 CLI로만 실행하십시오.',
-    }
-  }
-  // §7.1.3 — 모드는 paper인데 주소가 실전 서버면 모의투자인 줄 알고 실주문이 나간다.
-  // GUI가 두 값을 함께 쓰므로 정상 경로에서는 어긋날 수 없다. 손으로 고친 .env를 잡는 검사다.
-  const mismatch = baseUrlMismatch(text)
-  if (mismatch) return { reason: '모드·주소 불일치', detail: mismatch }
 
   // 필수 키가 비면 데몬은 KIS 인증·주문을 못 한다. "기동 실패 후 로그를 뒤지게" 하지 않고
   // 어느 항목이 빠졌는지 이름으로 알린다(§7.1.1).
@@ -656,6 +645,48 @@ export function daemonRunning(dataRoot: string): boolean {
   return livePidFromFile(dataRoot) !== null
 }
 
+/**
+ * 오늘 데몬의 계좌 모드(L0 C4-4) — 순수 함수. 모르면 `null`(⛔ 추측·`?? 'paper'` 금지 — `Y-5`).
+ *
+ * - 데몬이 살아 있으면(`alivePid`) 하트비트는 **pid 가 일치할 때만** 신뢰한다(ARCHITECTURE §4.5 · `buildStatus` 와
+ *   같은 규칙) — 불일치는 죽은 데몬의 stale 하트비트라 모드 불명이다.
+ * - 살아 있지 않으면 **오늘(KST)** 하트비트만 본다(장후 정산·재배치가 그날 데몬의 계좌를 따라가야 한다).
+ *   어제 하트비트는 무관하다 — 전환일 다음 날 아침이 이 경로다.
+ */
+export function todayDaemonMode(
+  heartbeat: any,
+  alivePid: number | null,
+  today: string,
+  kstDateOf: (iso: string) => string,
+): TradingMode | null {
+  if (!heartbeat || (heartbeat.mode !== 'paper' && heartbeat.mode !== 'live')) return null
+  if (alivePid !== null) return heartbeat.pid === alivePid ? heartbeat.mode : null
+  const at = heartbeat.lastTickAt ?? heartbeat.startedAt
+  return typeof at === 'string' && kstDateOf(at) === today ? heartbeat.mode : null
+}
+
+/**
+ * GUI 의 KIS 자식(장전·장후·재배치·동기화·달력 확인·분봉 수집) spawn env — **데몬 START 를 뺀 전부**가 여기를 지난다.
+ * 모드·주소는 `childTradingEnv`(C3) 파생 정합 쌍이고, 거기에 **당일 모드 일관성**(C4-4)을 얹는다: 오늘 데몬이 본 모드와
+ * `.env` 모드가 다르면 거부한다 — 장중 `.env` 손편집이 장후 정산·재배치를 다른 계좌로 보내는 것을 막는다.
+ * 실패는 각 호출부가 **기존 실패 경로**로 돌린다(새 알림 경로 0).
+ */
+export function kisChildEnv(dataRoot: string): ChildTradingEnv {
+  const m = childTradingEnv(dataRoot)
+  if (!m.ok) return m
+  const run = daemonRunState(dataRoot)
+  const hb = readJsonFile(resolve(dataRoot, 'state', 'daemon-status.json'))
+  const dMode = todayDaemonMode(hb, run.pid, kstDate(), (iso) => kstDate(new Date(iso)))
+  if (dMode !== null && dMode !== m.mode) {
+    return {
+      ok: false,
+      reason: '오늘 데몬 모드와 .env 모드 불일치',
+      detail: `오늘 데몬은 ${dMode} 로 돌았는데 .env 는 ${m.mode} 입니다 — 다른 계좌로 정산·재배치하지 않도록 실행하지 않습니다. .env 를 되돌리거나 다음 거래일에 실행하십시오.`,
+    }
+  }
+  return m
+}
+
 // ---------------------------------------------------------------------------
 // 기동 / 정지
 // ---------------------------------------------------------------------------
@@ -701,6 +732,10 @@ function startDaemon(roots: Roots, dryRun: boolean) {
     return { error: `외부에서 기동된 데몬이 가동 중입니다 (pid ${filePid}).`, code: 409 }
   }
 
+  // 위 `effectiveStartBlocked` 가 같은 판정으로 이미 막았다 — 여기는 spawn env 를 얻는 자리다(실패면 spawn 0).
+  const tradingEnv = childTradingEnv(roots.data)
+  if (!tradingEnv.ok) return { error: `${tradingEnv.reason} — ${tradingEnv.detail}`, code: 409 }
+
   starting = true
   try {
     // 로그는 파일 fd로 받는다. 파이프를 쓰면 앱이 죽는 순간 자식의 stdout이
@@ -728,11 +763,9 @@ function startDaemon(roots: Roots, dryRun: boolean) {
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
-        TRADING_MODE: 'paper', // live로 갈 경로를 명시적으로 닫는다
-        // 주소도 함께 못 박는다. `--env-file`과 셸 환경변수 중 어느 쪽이 이기는지에
-        // **의존하지 않으려는 것**이다(위 TRADING_MODE와 같은 이유) — 셸에
-        // `KIS_BASE_URL=실전주소`가 export돼 있어도 자식은 모의 서버만 본다(§7.1.3).
-        KIS_BASE_URL: BASE_URL_BY_MODE.paper,
+        // 모드·주소 = `.env` 파생 정합 쌍(L0 C3). `--env-file` 과 셸 중 어느 쪽이 이기든 자식이 보는 값이 같다
+        // (둘 다 `.env` 출처 · 셸 충돌은 위 `checkStartBlocked` 가 이미 거부했다). paper `.env` 면 옛 고정값과 같다.
+        ...tradingEnv.env,
         // 데몬의 state/·logs/·cache/가 여기로 간다(§3.5). GUI가 보는 경로와 **반드시**
         // 같아야 한다 — 어긋나면 화면은 빈 포지션을, 데몬은 다른 폴더의 손절선을 본다.
         STOCK_ROOT: roots.data,

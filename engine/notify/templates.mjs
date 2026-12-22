@@ -260,6 +260,33 @@ export function reconcileMessage(r, { mode, mirrorConfigured = false } = {}) {
   return trim(lines.join('\n'))
 }
 
+/**
+ * 기동 계좌 현황 — live 전용 보고(L0 스펙 C2 · 판정 입력 아님). 사람이 HTS 예수금·총평가와 대조한다(L-3·L-6).
+ * 모르는 값은 0 이 아니라 **"확인 불가"** — 0원은 "돈이 없다" 는 거짓 사실이다(⛔ `|| 0`).
+ * @param p { deposit, totalAssets, orderableCash, cashSource('kis'|'plan'|null), cashFrozen, baseEquity, holdings }
+ */
+export function accountReportMessage(p) {
+  const won = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${n(v)}원` : '확인 불가')
+  const cash = p.cashFrozen
+    ? '확인 불가 — 신규 진입 동결(BM)'
+    : typeof p.orderableCash === 'number' && Number.isFinite(p.orderableCash)
+      ? `${n(p.orderableCash)}원 (출처 ${p.cashSource ?? '미상'})`
+      : '확인 불가'
+  const lines = [
+    `💰 실계좌 현황 (LIVE)`,
+    `예수금  ${won(p.deposit)}`,
+    `주문가능현금  ${cash}`,
+    `총평가  ${won(p.totalAssets)}`,
+    `당일 기준 자산  ${p.cashFrozen ? '미확정 — 신규 진입 동결(BM)' : won(p.baseEquity)}`,
+    `보유  ${n(p.holdings)}종목 (보유 기록 기준)`,
+    ``,
+    `→ HTS 의 예수금·총평가와 같은지 확인하세요`,
+    ``,
+    modeTag('live'),
+  ]
+  return trim(lines.join('\n'))
+}
+
 const RECONCILE_LIST_MAX = 5
 
 function section(title, rows, fmt) {

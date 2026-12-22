@@ -14,7 +14,7 @@
  *     서버에 주문이 나가는 조합이 §7.1.3이 막으려는 사고다
  *   - 저장이 `live`를 자동으로 무장하지 않는다
  */
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -457,6 +457,75 @@ ok(!String(e.expiryReason('KIS 앱키', 'SECRET_LIKE_VALUE')).includes('SECRET_L
   ok(/writeEnvKeys\(roots\.data, \{\s*\.\.\.clean,\s*\.\.\.Object\.fromEntries\(expiryCleared/.test(save), 'G-DL4 정리분이 같은 writeEnvKeys 에 얹힌다')
   ok(/f\.expiresKey,\s*\{ secret: false, validate: \(v\) => expiryReason\(f\.label, v\) \}/.test(st), 'G-DL4 만료일 필드 = 비시크릿 + expiryReason 검증')
   ok(/KRX_API_KEY: \{ secret: true,/.test(st) && /DART_API_KEY: \{ secret: true,/.test(st), 'G-DL4(Q2) KRX·DART 키 칸 = 시크릿')
+}
+
+// ---------------------------------------------------------------------------
+// G-LV2 — 모드 원천 1곳(L0 스펙 C3): strictModeOf · childTradingEnv 격자 · modeProblemOf
+//   paper 쌍은 옛 GUI 리터럴(TRADING_MODE 'paper' + 모의 주소)과 **같은 값**이어야 한다(paper 출력 불변 · G5).
+// ---------------------------------------------------------------------------
+{
+  const PAPER = 'https://openapivts.koreainvestment.com:29443' // 옛 spawn env 리터럴 그대로
+  const LIVE = 'https://openapi.koreainvestment.com:9443'
+  const NO_SHELL = {}
+  const cte = (text, shell = NO_SHELL) => {
+    const r = tmpRoot()
+    if (text !== null) writeFileSync(envAt(r), text)
+    return e.childTradingEnv(r, shell)
+  }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const okPair = (mode, url) => ({ ok: true, mode, env: { TRADING_MODE: mode, KIS_BASE_URL: url } })
+  ok(same(e.strictModeOf('KIS_APP_KEY=x\n'), { ok: true, mode: 'paper' }), 'G-LV2 선언 부재 → paper')
+  ok(same(e.strictModeOf('TRADING_MODE= Live \n'), { ok: true, mode: 'live' }), 'G-LV2 소문자·trim')
+  for (const [t, why] of [
+    ['TRADING_MODE=lvie\n', '오타'],
+    ['TRADING_MODE=\n', '빈 값'],
+    ['TRADING_MODE=paper\nTRADING_MODE=live\n', 'paper/live 혼재'],
+  ]) ok(same(e.strictModeOf(t), { ok: false, reason: '거래 모드 판독 불가' }), `G-LV2 strictModeOf ${why} → 판독 불가`)
+  ok(same(cte(`KIS_BASE_URL=${PAPER}\n`), okPair('paper', PAPER)), 'G-LV2 부재 → paper 쌍(현행 리터럴 값)')
+  ok(same(cte(`TRADING_MODE=paper\nKIS_BASE_URL=${PAPER}\n`), okPair('paper', PAPER)), 'G-LV2 paper → 모의 쌍(현행 리터럴 값)')
+  ok(same(cte(`TRADING_MODE=live\nKIS_BASE_URL=${LIVE}\n`), okPair('live', LIVE)), 'G-LV2 live+실전 주소 → live 쌍')
+  ok(cte(`TRADING_MODE=live\nKIS_BASE_URL=${PAPER}\n`).reason === '모드·주소 불일치', 'G-LV2 live+모의 주소 거부')
+  ok(cte(`TRADING_MODE=paper\nKIS_BASE_URL=${LIVE}\n`).reason === '모드·주소 불일치', 'G-LV2 paper+실전 주소 거부')
+  ok(cte('TRADING_MODE=paper\n').reason === '모드·주소 불일치', 'G-LV2 주소 부재 거부')
+  ok(cte(`TRADING_MODE=paper\nTRADING_MODE=live\nKIS_BASE_URL=${LIVE}\n`).reason === '거래 모드 판독 불가', 'G-LV2 혼재 거부')
+  ok(cte(`TRADING_MODE=lvie\nKIS_BASE_URL=${LIVE}\n`).reason === '거래 모드 판독 불가', 'G-LV2 lvie 거부')
+  ok(cte(null).reason === '.env 없음', 'G-LV2 .env 부재 거부')
+  {
+    const r = tmpRoot()
+    mkdirSync(envAt(r))
+    ok(e.childTradingEnv(r, NO_SHELL).reason === '.env 판독 실패', 'G-LV2 .env 판독 실패 거부(디렉터리)')
+  }
+  const pEnv = `TRADING_MODE=paper\nKIS_BASE_URL=${PAPER}\nKIS_APP_KEY=SECRETVALUE_1234567\n`
+  const s1 = cte(pEnv, { TRADING_MODE: 'live' })
+  ok(s1.reason === '셸 환경변수 모드 충돌', 'G-LV2 셸 TRADING_MODE=live + .env paper 거부')
+  ok(cte(pEnv, { KIS_BASE_URL: LIVE }).reason === '셸 환경변수 모드 충돌', 'G-LV2 셸 KIS_BASE_URL 실전 + .env paper 거부')
+  ok(same(cte(pEnv, { TRADING_MODE: 'paper', KIS_BASE_URL: `${PAPER}/` }), okPair('paper', PAPER)), 'G-LV2 셸 값이 .env 와 같으면 통과')
+  ok(same(cte(pEnv, { TRADING_MODE: '  ', KIS_BASE_URL: '' }), okPair('paper', PAPER)), 'G-LV2 셸 빈 값 = 미설정')
+  ok(!JSON.stringify(s1).includes('SECRETVALUE'), 'G-LV2 실패 사유·상세에 시크릿 값 0')
+  // 계좌 축 — 셸 KIS_CANO·KIS_APP_KEY 가 .env 와 다르거나 .env 에 없으면 거부(같은 사유) · 같으면 통과 · 값 0
+  const aEnv = `${pEnv}KIS_CANO=50001234\n`
+  const s2 = cte(aEnv, { KIS_CANO: '77779999' })
+  ok(s2.reason === '셸 환경변수 모드 충돌' && s2.detail.includes('KIS_CANO'), 'G-LV2 셸 KIS_CANO 다름 → 거부')
+  ok(!JSON.stringify(s2).includes('77779999') && !JSON.stringify(s2).includes('50001234'), 'G-LV2 계좌 충돌 결과 문자열에 값 0')
+  ok(same(cte(aEnv, { KIS_CANO: '50001234', KIS_APP_KEY: 'SECRETVALUE_1234567' }), okPair('paper', PAPER)), 'G-LV2 셸 KIS_CANO·KIS_APP_KEY 가 .env 와 같으면 통과')
+  ok(cte(pEnv, { KIS_CANO: '77779999' }).reason === '셸 환경변수 모드 충돌', 'G-LV2 셸에만 KIS_CANO(.env 부재) → 거부')
+  const s3 = cte(aEnv, { KIS_APP_SECRET: 'SHELLSECRET_999' })
+  ok(s3.reason === '셸 환경변수 모드 충돌' && !JSON.stringify(s3).includes('SHELLSECRET'), 'G-LV2 셸 KIS_APP_SECRET 다름 → 거부 · 값 0')
+  // modeProblemOf — 모드 판독 축만(판독 불가·셸 충돌) · 주소 불일치는 baseUrlMismatch 칸이 소유
+  const mp = (text, shell = NO_SHELL) => {
+    const r = tmpRoot()
+    writeFileSync(envAt(r), text)
+    return e.modeProblemOf(r, shell)
+  }
+  ok(mp(`TRADING_MODE=lvie\nKIS_BASE_URL=${PAPER}\n`) === '거래 모드 판독 불가', 'G-LV2 modeProblem — 판독 불가')
+  ok(mp(pEnv, { TRADING_MODE: 'live' }) === '셸 환경변수 모드 충돌', 'G-LV2 modeProblem — 셸 충돌')
+  ok(mp(pEnv, { KIS_CANO: '77779999' }) === '셸 환경변수 모드 충돌', 'G-LV2 modeProblem — 셸 계좌 충돌도 같은 판정')
+  ok(mp(`TRADING_MODE=live\nKIS_BASE_URL=${LIVE}\n`) === null && mp(`TRADING_MODE=paper\nKIS_BASE_URL=${LIVE}\n`) === null, 'G-LV2 modeProblem — 정상·주소 불일치는 null')
+  ok(same(e.paperModeUpdates(), { TRADING_MODE: 'paper', KIS_BASE_URL: PAPER }), 'G-LV2 되돌리기 갱신분 = 모의 쌍')
+  // 배선 — settings env 상태가 modeProblemOf 1곳에서 온다 · setMode 는 live 거부 유지(GUI 전환 화면 없음)
+  const st = readFileSync(resolve(repoRoot, 'gui', 'main', 'settings.ts'), 'utf8')
+  ok(/modeProblem: text === null \? null : modeProblemOf\(roots\.data\)/.test(st), 'G-LV2 settings env 상태 modeProblem = modeProblemOf')
+  ok(/if \(mode === 'live'\) \{\s*return \{\s*error:\s*'실전 전환은 \.env 를 직접 편집합니다\(사용자 승인 필요\)/.test(st), 'G-LV2 setMode live 거부 유지 + 새 문구')
 }
 
 console.log(fail === 0 ? '\n전부 통과' : `\n${fail}건 실패`)

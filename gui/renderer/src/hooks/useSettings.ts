@@ -28,6 +28,8 @@ export interface EnvState {
   mode: 'paper' | 'live'
   /** `TRADING_MODE`와 `KIS_BASE_URL`이 어긋난 사유(§7.1.3). 정합하면 null. */
   baseUrlMismatch: string | null
+  /** `TRADING_MODE` 판독 실패 사유(main 판정). 정상이면 null. */
+  modeProblem: string | null
   /** 데몬 또는 장전 브리핑이 도는 중이라 편집이 잠겼다. */
   locked: boolean
   lockReason: string | null

@@ -12999,8 +12999,8 @@ await check('G-AG18 ⓓ-2 마커를 남긴 failed → 알림 0건 — 그 실패
       join(roots.repo, 'scripts', 'premarket.mjs'),
       'process.stdout.write(`PREMARKET_RESULT ${JSON.stringify({ ok: false, stageNo: 1, stage: "선발", reason: "테스트" })}\\n`)\nprocess.exit(1)\n',
     )
-    // `--env-file` 은 **부재를 거부한다** — 빈 파일이면 통과한다(자격증명 0건).
-    writeFileSync(join(roots.data, '.env'), '')
+    // `--env-file` 은 **부재를 거부한다** — 모드·주소 두 줄뿐이면 통과한다(자격증명 0건 · L0 C3 모드 원천이 정합 쌍을 요구한다).
+    writeFileSync(join(roots.data, '.env'), 'TRADING_MODE=paper\nKIS_BASE_URL=https://openapivts.koreainvestment.com:29443\n')
     const r = await ag3bAt('2026-08-18T08:00:00+09:00', () =>
       ag3bPm.tickPremarketTrigger(roots, ag3bCal, true))
     assert.equal(r, 'failed', `마커를 남긴 exit 1 이 ${r} 로 접혔다 — 픽스처가 게이트에 걸렸나`)
@@ -13044,7 +13044,8 @@ check('G-AG18 ⓔ 발송 훅은 사본이 아니고, 데몬 제어로 번지지 
   assert.ok(imps.length > 0, "premarket.ts 가 './daemonControl' 에서 import 하지 않는다 — 발송 훅이 사본이 됐나")
   assert.deepEqual(
     [...new Set(imps.flatMap((m) => m[1].split(',').map((s) => s.trim()).filter(Boolean)))].sort(),
-    ['daemonRunning', 'sendAutoStartNotification', 'setPremarketProbe'],
+    // `kisChildEnv` = KIS 자식 env 원천(L0 C4 · 읽기 전용 판정 · 데몬 생사 조작 아님).
+    ['daemonRunning', 'kisChildEnv', 'sendAutoStartNotification', 'setPremarketProbe'],
     '브리핑이 daemonControl 에서 가져오는 이름이 바뀌었다 — 데몬 생사 조작 금지(§2.5-7)',
   )
   // ⓔ-1b 위는 `from './daemonControl'` 형태만 본다. **제어 함수의 이름 자체**를 소스 전역에서
@@ -16801,7 +16802,7 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
     const d = lf(['engine', 'daemon.mjs'])
     const rc = d.slice(d.indexOf('async function reconcileWithBroker('))
     const iTry = rc.indexOf('try {')
-    const iCall = rc.indexOf('(await getBalance()).positions')
+    const iCall = rc.indexOf('await getBalance()')
     const iCatch = rc.indexOf('} catch (e) {')
     assert.ok(iTry > 0 && iCall > iTry && iCatch > iCall, '데몬 잔고 대조의 getBalance 가 try 안이 아니다 — 새 예외가 기동을 죽인다')
     assert.match(rc.slice(iCatch, iCatch + 1200), /잔고 대조 실패[\s\S]*?return\n/, 'catch 가 경보 후 return 하지 않는다')
@@ -23111,7 +23112,8 @@ console.log('RESULT ' + JSON.stringify(out))`,
     assert.deepEqual(BQ.orphanKept.ids, ['0000901', '0000002'], '상한 미도달 목록에서 고아 취소 행을 지웠다(BU 수렴 경로 변경)')
     const h = createHash('sha256').update(bqBody('export async function getBalance(')).digest('hex')
     // 2026-12-20 GJ 가 오류 분기에 noteTokenFailure 1줄(+transient)을 더해 값을 갱신했다(GJ 스펙 변경 대상 · 판독 로직 무변경).
-    assert.equal(h, 'e23c6851dfbf8c2ff46fb5f866342225e53a63a3b963c4777e5c69d845fb536c', 'getBalance 본문이 바뀌었다(BQ D4 — 한 글자도 건드리지 않는다)')
+    // 2026-12-22 L0 리뷰 권고가 요약의 cash·totalAssets 를 num → numOrNull 로 바꿔 갱신했다(C2-4 · 페이지·보유 판독 무변경).
+    assert.equal(h, '838653fb29a80273da2397011e463554653f9a8f2ebd69c85315db7b48e4493d', 'getBalance 본문이 바뀌었다(BQ D4 — 한 글자도 건드리지 않는다)')
   })
 }
 // ---------------------------------------------------------------------------
@@ -28613,6 +28615,27 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
   })
 }
 
+// L0 live 전환 C7 (G-LV8) — 렌더러: live 는 차단이 아니라 경고 · 모드 판독은 main 만.
+await check('G-LV8 렌더러 — live 칩 level ≠ blocked · BLOCK_CHIP_KEY 에 TRADING_MODE=live 0 · 렌더러의 TRADING_MODE·KIS_BASE_URL 판독 0', async () => {
+  const esbuild = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'frontend', 'node_modules', 'esbuild'))
+  const out = esbuild.buildSync({
+    entryPoints: [join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', 'components', 'StatusBadges.tsx')], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent',
+    jsx: 'automatic', loader: { '.css': 'empty', '.module.css': 'empty' }, nodePaths: [join(REPO_ROOT_PATH, 'gui', 'node_modules')],
+  })
+  const m = await import('data:text/javascript;base64,' + Buffer.from(out.outputFiles[0].text).toString('base64'))
+  const env = { readError: null, mode: 'live', baseUrlMismatch: null, modeProblem: null, missingRequired: [], fields: {} }
+  const live = m.statusBadgeItems(env).find((it) => it.key === 'live')
+  assert.ok(live && live.level !== 'blocked', 'live 칩이 없거나 차단이다')
+  assert.match(live.text, /실계좌/)
+  const bad = m.statusBadgeItems({ ...env, mode: 'paper', modeProblem: '거래 모드 판독 불가' })
+  assert.ok(bad.some((it) => it.key === 'modeProblem' && it.level === 'blocked') && !bad.some((it) => it.key === 'mode'), 'modeProblem 이 차단 칩이 아니거나 모의로 단정한다')
+  assert.ok(!('TRADING_MODE=live' in m.BLOCK_CHIP_KEY))
+  const src = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src')
+  for (const f of readdirSync(src, { recursive: true }).filter((f) => /\.tsx?$/.test(String(f)))) {
+    assert.doesNotMatch(readFileSync(join(src, String(f)), 'utf8'), /(env\.|\.fields\??\.|\[['"])(TRADING_MODE|KIS_BASE_URL)\b/, `${f} 가 모드·주소를 판독한다`)
+  }
+})
+
 /**
  * 후보 CZ — GUI 제어 탭 경고 통합 (G-CZ1~G-CZ4). docs/WORK-2026-10-26-cz-gui-control-warnings.md §5.
  */
@@ -28647,9 +28670,14 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
         assert.deepEqual(keys(env, { suppressKey: k }), all.filter((x) => x !== `${k}:blocked`), `${k} 칩 하나만 빠져야 한다`)
       }
     }
-    // ★ 다중 사유 — main 은 첫 사유만 준다. live 가 상자에 나와도 필수 키 누락 칩은 남는다(두 번째 사유를 잃지 않는다)
-    const multi = keys({ ...base, mode: 'live', missingRequired: ['KIS_APP_KEY'] }, { suppressKey: m.blockChipKeyOf('TRADING_MODE=live') })
-    assert.ok(multi.includes('required:blocked') && !multi.includes('live:blocked'), `다중 사유에서 다른 차단 칩이 사라졌다: ${multi}`)
+    // ★ 다중 사유 — main 은 첫 사유만 준다. 모드 사유가 상자에 나와도 필수 키 누락 칩은 남는다(두 번째 사유를 잃지 않는다)
+    //   (live 칩은 L0 이후 차단이 아니라 level 'live' 다 — 그 축은 G-LV8 이 잰다. 여기서는 상자 사유인 modeProblem 칩이
+    //    숨겨지고 필수 키 칩·live 칩은 남는지를 잰다.)
+    const multiEnv = { ...base, mode: 'live', modeProblem: '거래 모드 판독 불가', missingRequired: ['KIS_APP_KEY'] }
+    assert.ok(keys(multiEnv, {}).includes('modeProblem:blocked'), `전제 — 상자가 없으면 modeProblem 차단 칩이 보여야 한다: ${keys(multiEnv, {})}`)
+    const multi = keys(multiEnv, { suppressKey: m.blockChipKeyOf('거래 모드 판독 불가') })
+    assert.ok(!multi.includes('modeProblem:blocked'), `상자가 말하는 modeProblem 칩이 숨겨지지 않았다: ${multi}`)
+    assert.ok(multi.includes('required:blocked') && multi.includes('live:live'), `다중 사유에서 다른 칩이 사라졌다: ${multi}`)
     assert.ok(multi.includes('telegram:warn'), '주황 칩이 사라졌다')
     // 매핑 — 모르는 사유·지연 사유는 아무것도 숨기지 않는다
     assert.equal(m.blockChipKeyOf('계획 편성 중'), null)
@@ -28670,12 +28698,19 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     assert.ok(keys.length >= 5, `BLOCK_SECTION 키를 못 읽었다(${keys.length})`)
     const main = czRead('gui/main/daemonControl.ts')
     const fn = main.slice(main.indexOf('function checkStartBlocked'), main.indexOf('function effectiveStartBlocked'))
-    const reasons = new Set([...fn.matchAll(/reason: '([^']+)'/g)].map((x) => x[1]))
+    // L0 C4-1 — 모드 축 사유(판독 실패·부재·판독 불가·모드/주소 불일치·셸 충돌)는 checkStartBlocked 가 부르는
+    //   `envFile.ts::childTradingEnv`(+ `strictModeOf`)가 소유한다 → 그 구간의 리터럴도 START 사유다.
+    //   ⛔ `kisChildEnv` 의 당일 모드 일관성 사유는 넣지 마라 — START 는 그 검사 대상이 아니다(C4-4 · 상자에 뜰 수 없다).
+    assert.match(fn, /const m = childTradingEnv\(dataRoot\)\n\s*if \(!m\.ok\) return \{ reason: m\.reason, detail: m\.detail \}/, 'checkStartBlocked 가 childTradingEnv 실패를 사유로 내지 않는다')
+    const envTs = czRead('gui/main/envFile.ts')
+    const modeSec = envTs.slice(envTs.indexOf('export function strictModeOf('), envTs.indexOf('export function modeProblemOf('))
+    assert.ok(modeSec.length > 500, 'envFile.ts 의 모드 원천 구간을 찾지 못했다 — 단언이 빈 문자열을 잰다')
+    const reasons = new Set([...`${fn}\n${modeSec}`.matchAll(/reason: '([^']+)'/g)].map((x) => x[1]))
     for (const k of keys) assert.ok(reasons.has(k), `BLOCK_SECTION 키 '${k}' 가 main 의 reason 리터럴에 없다 — 버튼이 조용히 사라진다`)
     // 칩 매핑(StatusBadges BLOCK_CHIP_KEY)도 같은 리터럴 집합 — 어긋나면 칩이 안 숨어 3중 표시가 되살아난다
     const sb = czRead(SB)
     const cblk = sb.slice(sb.indexOf('export const BLOCK_CHIP_KEY'), sb.indexOf('\n}\n', sb.indexOf('export const BLOCK_CHIP_KEY')))
-    const ckeys = [...cblk.matchAll(/^\s*'([^']+)': '(readError|required|baseUrl|live)',$/gm)].map((x) => x[1])
+    const ckeys = [...cblk.matchAll(/^\s*'([^']+)': '(readError|required|baseUrl|modeProblem)',$/gm)].map((x) => x[1])
     assert.ok(ckeys.length >= 5, `BLOCK_CHIP_KEY 키를 못 읽었다(${ckeys.length})`)
     for (const k of ckeys) assert.ok(reasons.has(k), `BLOCK_CHIP_KEY 키 '${k}' 가 main 의 reason 리터럴에 없다`)
     assert.deepEqual([...ckeys].sort(), [...keys].sort(), '두 매핑(버튼 구역 · 칩)의 사유 집합이 다르다')
@@ -38374,6 +38409,295 @@ console.log('GJRESULT ' + JSON.stringify({ out, events: auth.takeTokenInvalidati
     assert.ok(gjSeen.length >= 10, `캡처가 너무 적다(${gjSeen.length}) — 앞 게이트가 돌지 않았다`)
     const leaked = gjSeen.filter((t) => t.includes('GJTOK'))
     assert.equal(leaked.length, 0, `토큰 문자열이 출력에 실렸다: ${leaked[0]?.slice(0, 200)}`)
+  })
+}
+// ---------------------------------------------------------------------------
+// L0 live 전환 — C1~C6 (G-LV1·G-LV3~G-LV7 · G-LV2 는 test-env-config.mjs · G-LV8 은 렌더러 블록)
+// docs/WORK-2026-12-22-live-transition-spec.md §7·§9. 역주입은 exit code 로만 판정한다(gates.md).
+// ---------------------------------------------------------------------------
+console.log('\nL0 live 전환 — 데몬 기동 정합·모드 원천·당일 일관성·분봉 키·계좌 보고·실전 키 시간 차단 (G-LV1~G-LV7)')
+{
+  const lvRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  // 주석을 걷어낸 소스(주석 속 리터럴이 카운트를 채우지 않게 · `https://` 의 `//` 는 앞 글자가 `:` 라 남는다)
+  const lvCode = (...p) => lvRead(...p).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const lvReq = createRequire(import.meta.url)
+  const lvEnv = lvReq(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'envFile.js'))
+  const lvDc = lvReq(guiDaemonControlJs)
+  const PAPER_URL = 'https://openapivts.koreainvestment.com:29443'
+  const LIVE_URL = 'https://openapi.koreainvestment.com:9443'
+  const lvBody = (src, head) => {
+    const a = src.indexOf(head)
+    assert.ok(a >= 0, `함수를 찾지 못했다: ${head}`)
+    return src.slice(a, src.indexOf('\n}\n', a))
+  }
+
+  await check('G-LV1 ★ C1 데몬 기동 정합 — live+모의 주소·paper+실전 주소·lvie exit 1 · state/ 무접촉 · 정합 통과 · 위치가 acquireLock·guardRemoteDaemon·initMirror 앞', async () => {
+    const { bootModeError } = await import('../engine/daemon.mjs')
+    assert.equal(bootModeError('paper', { baseUrl: PAPER_URL, isVts: true }), null, 'ⓒ paper+모의 가 막혔다')
+    assert.equal(bootModeError('live', { baseUrl: LIVE_URL, isVts: false }), null, 'live+실전 이 막혔다')
+    for (const [m, v] of [['live', true], ['paper', false], ['lvie', true], ['', true], ['LIVE', false]]) {
+      assert.equal(typeof bootModeError(m, { baseUrl: 'x', isVts: v }), 'string', `${JSON.stringify(m)}·isVts=${v} 가 통과했다`)
+    }
+    // 프로세스 — 주소는 로컬 루프백(포트 9 · 연결 거부)이라 검사를 지워도(역주입) 외부 KIS 로 나가지 않는다.
+    //   isVts 는 `openapivts` 부분 문자열 규칙이라 경로로 모의/실전을 흉내 낸다. 검사가 살아 있으면 KIS·락·미러 전에 exit 1.
+    for (const [mode, url, label] of [
+      ['live', 'http://127.0.0.1:9/openapivts', 'ⓐ live+모의 주소'],
+      ['paper', 'http://127.0.0.1:9', 'ⓑ paper+실전 주소'],
+      ['lvie', 'http://127.0.0.1:9/openapivts', 'ⓓ lvie'],
+    ]) {
+      const root = mkdtempSync(join(tmpdir(), 'lv1-'))
+      try {
+        const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), '--dry-run', '--once'], {
+          cwd: REPO_ROOT_PATH,
+          env: {
+            ...process.env, STOCK_ROOT: root, TEMP: root, TMP: root, TMPDIR: root,
+            TRADING_MODE: mode, KIS_BASE_URL: url, KIS_APP_KEY: 'gate-stub-key-0000', KIS_APP_SECRET: 'gate-stub-secret-0000',
+            KIS_CANO: '50000000', KIS_ACNT_PRDT_CD: '01', SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '', TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '',
+          },
+          encoding: 'utf8',
+          timeout: 60_000,
+        })
+        assert.equal(r.status, 1, `${label} 가 exit ${r.status} 로 끝났다(기동 정합 검사가 없다):\n${(r.stdout + r.stderr).slice(-600)}`)
+        assert.ok(!existsSync(join(root, 'state')), `${label} — 거부 전에 state/ 가 생겼다(pid 락·상태 쓰기가 검사보다 앞이다)`)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // 위치 — main 안에서 검사가 pid 락·다른 PC 가드·미러·잔고 대조보다 앞
+    const m = lvCode('engine', 'daemon.mjs')
+    const body = m.slice(m.indexOf('\nasync function main() {'))
+    const at = (s) => body.indexOf(s)
+    const order = ['bootModeError(MODE', 'acquireLock()', 'guardRemoteDaemon(', 'reconcileWithBroker(', 'initMirror(']
+    assert.ok(order.every((s) => at(s) > 0), `main 에서 못 찾은 호출이 있다: ${order.filter((s) => at(s) <= 0)}`)
+    assert.ok(order.every((s, i) => i === 0 || at(s) > at(order[i - 1])), `C1 검사 위치가 앞이 아니다: ${order.map(at)}`)
+    assert.match(body, /const modeErr = bootModeError\(MODE, kisForMode\)\n\s*if \(modeErr\) throw new Error\(modeErr\)/, '검사 결과로 종료하지 않는다')
+  })
+
+  check('G-LV3 ★ 소스 — gui/main spawn env 의 paper 리터럴은 backtest.ts(KIS 무관) 뿐 · BASE_URL_BY_MODE 는 envFile.ts 밖 0 · KIS 자식이 전부 모드 원천을 지난다', () => {
+    const dir = join(REPO_ROOT_PATH, 'gui', 'main')
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts'))) {
+      const code = lvCode('gui', 'main', f)
+      const paperLits = (code.match(/TRADING_MODE: 'paper'/g) ?? []).length
+      // backtest.ts 2건 = runnerEnv(KIS 자격을 빈 값으로 지우는 러너) + KRX 원천 받기(l-backtest · KIS import 0) — 둘 다 KIS 무관
+      if (f === 'backtest.ts') assert.equal(paperLits, 2, `backtest.ts 의 paper 리터럴이 ${paperLits}건 — KIS 무관 2건(runnerEnv·KRX 받기)이어야 한다`)
+      else if (f !== 'envFile.ts') assert.equal(paperLits, 0, `${f} 에 TRADING_MODE: 'paper' 리터럴이 남았다 — live .env 에서 모드가 갈린다`)
+      if (f !== 'envFile.ts') assert.equal((code.match(/BASE_URL_BY_MODE/g) ?? []).length, 0, `${f} 가 BASE_URL_BY_MODE 를 직접 쓴다 — 주소 원천은 envFile.ts 1곳`)
+    }
+    // KIS 자식 경로 — 각 파일이 kisChildEnv 를 부르고 그 결과를 spawn env 에 펼친다
+    const sites = [
+      ['premarket.ts', /\.\.\.trading\.env,/],
+      ['postmarket.ts', /\.\.\.stepTradingEnv\(roots\.data\),/],
+      ['rollover.ts', /\.\.\.trading\.env,/],
+      ['sync.ts', /\.\.\.trading\.env,/],
+      ['marketOpenProbe.ts', /\{ \.\.\.extraEnv, \.\.\.trading\.env \}/],
+      ['backtestCollect.ts', /\.\.\.trading\.env,/],
+    ]
+    for (const [f, spread] of sites) {
+      const code = lvCode('gui', 'main', f)
+      assert.match(code, /kisChildEnv\(/, `${f} 가 kisChildEnv 를 부르지 않는다`)
+      assert.match(code, spread, `${f} 가 모드 원천의 env 를 spawn env 에 싣지 않는다`)
+    }
+    const dc = lvCode('gui', 'main', 'daemonControl.ts')
+    assert.match(lvBody(dc, 'export function kisChildEnv('), /const m = childTradingEnv\(dataRoot\)/, 'kisChildEnv 가 childTradingEnv 를 지나지 않는다')
+    const sd = lvBody(dc, 'function startDaemon(')
+    assert.match(sd, /const tradingEnv = childTradingEnv\(roots\.data\)/, 'startDaemon 이 childTradingEnv 로 env 를 얻지 않는다')
+    assert.match(sd, /\.\.\.tradingEnv\.env,/, 'startDaemon spawn env 에 파생 쌍이 없다')
+    assert.ok(!/declaresLive/.test(dc), 'daemonControl.ts 에 옛 live 차단(declaresLive)이 남았다')
+    const mo = lvCode('gui', 'main', 'marketOpenProbe.ts')
+    assert.match(mo, /const PROD_DEPS: ProbeDeps = \{\n\s*run: runKisChild,/, '달력 확인 프로덕션 실행기가 모드 원천을 지나지 않는다')
+  })
+
+  check('G-LV4 ★ 당일 모드 일관성 — 오늘 하트비트 live+.env paper 거부 · 반대도 거부 · 어제 통과 · 부재 통과 · pid 불일치 = 모드 불명 · START 는 대상 아님', () => {
+    const today = '2026-12-22'
+    const dateOf = (iso) => iso.slice(0, 10)
+    const f = lvDc.todayDaemonMode
+    assert.equal(f({ mode: 'live', lastTickAt: `${today}T05:00:00Z`, pid: 1 }, null, today, dateOf), 'live')
+    assert.equal(f({ mode: 'paper', startedAt: `${today}T00:00:00Z`, pid: 1 }, null, today, dateOf), 'paper')
+    assert.equal(f({ mode: 'live', lastTickAt: '2026-12-21T05:00:00Z', pid: 1 }, null, today, dateOf), null, '어제 하트비트를 오늘 모드로 읽었다')
+    assert.equal(f(null, null, today, dateOf), null)
+    assert.equal(f({ mode: 'live', lastTickAt: `${today}T05:00:00Z`, pid: 456 }, 123, today, dateOf), null, 'pid 불일치 stale 을 신뢰했다')
+    assert.equal(f({ mode: 'live', lastTickAt: '2026-12-21T05:00:00Z', pid: 123 }, 123, today, dateOf), 'live', '살아 있는 데몬(pid 일치)의 모드를 못 읽었다')
+    assert.equal(f({ mode: 'LIVE', lastTickAt: `${today}T05:00:00Z` }, null, today, dateOf), null, '모르는 모드 값을 받아들였다(추측)')
+    // 끝단 — 실제 파일로 kisChildEnv 를 돈다(죽은 pid 99999999 · 오늘 lastTickAt)
+    const nowIso = new Date().toISOString()
+    const yIso = new Date(Date.now() - 2 * 86_400_000).toISOString()
+    const caseOf = (envText, hb) => {
+      const root = mkdtempSync(join(tmpdir(), 'lv4-'))
+      try {
+        writeFileSync(join(root, '.env'), envText)
+        if (hb) {
+          mkdirSync(join(root, 'state'))
+          writeFileSync(join(root, 'state', 'daemon-status.json'), JSON.stringify({ pid: 99999999, ...hb }))
+        }
+        const saved = { m: process.env.TRADING_MODE, u: process.env.KIS_BASE_URL }
+        delete process.env.TRADING_MODE
+        delete process.env.KIS_BASE_URL
+        try {
+          return lvDc.kisChildEnv(root)
+        } finally {
+          if (saved.m !== undefined) process.env.TRADING_MODE = saved.m
+          if (saved.u !== undefined) process.env.KIS_BASE_URL = saved.u
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    const paperEnv = `TRADING_MODE=paper\nKIS_BASE_URL=${PAPER_URL}\n`
+    const liveEnv = `TRADING_MODE=live\nKIS_BASE_URL=${LIVE_URL}\n`
+    const r1 = caseOf(paperEnv, { mode: 'live', lastTickAt: nowIso })
+    assert.ok(!r1.ok && r1.reason === '오늘 데몬 모드와 .env 모드 불일치', `오늘 live 데몬 + .env paper 가 통과했다: ${JSON.stringify(r1)}`)
+    const r2 = caseOf(liveEnv, { mode: 'paper', lastTickAt: nowIso })
+    assert.ok(!r2.ok && r2.reason === '오늘 데몬 모드와 .env 모드 불일치', '오늘 paper 데몬 + .env live 가 통과했다')
+    assert.deepEqual(caseOf(liveEnv, { mode: 'paper', lastTickAt: yIso }), { ok: true, mode: 'live', env: { TRADING_MODE: 'live', KIS_BASE_URL: LIVE_URL } }, '어제 하트비트가 막았다(전환일 다음 날 아침)')
+    assert.deepEqual(caseOf(paperEnv, null), { ok: true, mode: 'paper', env: { TRADING_MODE: 'paper', KIS_BASE_URL: PAPER_URL } }, '하트비트 부재가 막았다')
+    assert.equal(caseOf(liveEnv, { mode: 'live', lastTickAt: nowIso }).ok, true, '같은 모드가 막혔다')
+    // START 는 대상이 아니다 — checkStartBlocked·startDaemon 이 kisChildEnv 를 부르지 않는다
+    const dc = lvCode('gui', 'main', 'daemonControl.ts')
+    for (const head of ['function checkStartBlocked(', 'function startDaemon(']) {
+      assert.ok(!/kisChildEnv\(/.test(lvBody(dc, head)), `${head} 가 당일 모드 일관성을 건다 — 모드를 고친 날 아침 기동이 막힌다(C4-4)`)
+    }
+  })
+
+  await check('G-LV5 ★ C5 분봉 키 — live+모의 키 → 모의 키·모의 상수 주소 · live+모의 키 없음 → skipped · KIS fetch 0 · paper+모의 키 없음 → 현행 · env 주소 미사용', async () => {
+    const km = await import('../scripts/analysis/kis-minute.mjs')
+    const realFetch = globalThis.fetch
+    let fetches = 0
+    globalThis.fetch = async () => {
+      fetches++
+      throw new Error('호출 금지')
+    }
+    try {
+      const pk = km.minuteKisSource({ TRADING_MODE: 'live', KIS_BASE_URL: LIVE_URL, KIS_APP_KEY: 'LIVEKEY', KIS_APP_SECRET: 'LIVESEC', KIS_PAPER_APP_KEY: ' PKEY ', KIS_PAPER_APP_SECRET: 'PSEC' })
+      assert.deepEqual(pk, { source: 'paper-key', overrides: { baseUrl: PAPER_URL, appKey: 'PKEY', appSecret: 'PSEC' } }, 'live+모의 키가 모의 키·모의 주소로 가지 않는다')
+      assert.equal(km.PAPER_BASE_URL, lvEnv.BASE_URL_BY_MODE.paper, '분봉 모의 주소 상수가 envFile 의 모의 주소와 다르다')
+      for (const env of [
+        { TRADING_MODE: 'live', KIS_BASE_URL: LIVE_URL, KIS_APP_KEY: 'LIVEKEY', KIS_APP_SECRET: 'LIVESEC' },
+        { TRADING_MODE: 'live', KIS_BASE_URL: LIVE_URL, KIS_PAPER_APP_KEY: 'PKEY' },
+        { TRADING_MODE: 'paper', KIS_BASE_URL: LIVE_URL },
+        { TRADING_MODE: 'live', KIS_BASE_URL: PAPER_URL },
+      ]) {
+        assert.deepEqual(km.minuteKisSource(env), { source: 'skipped', overrides: null }, `실전 키로 폴백했다: ${JSON.stringify(env)}`)
+      }
+      assert.deepEqual(km.minuteKisSource({ TRADING_MODE: 'paper', KIS_BASE_URL: PAPER_URL }), { source: 'main-key', overrides: {} }, 'paper+모의 키 없음이 현행이 아니다')
+      assert.equal(fetches, 0, `키 선택이 KIS 를 불렀다(${fetches}건)`)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    // 소스 — 선택이 토큰 발급보다 앞 · skipped 는 kisConfig 전에 끝난다 · 맨 kisConfig() 0 · 판독은 수집기 1곳
+    const c = lvCode('scripts', 'collect-backtest-data.mjs')
+    const iSel = c.indexOf('const keySrc = minuteKisSource(process.env)')
+    const iSkip = c.indexOf("if (keySrc.source === 'skipped') {")
+    const iFin = c.indexOf('COLLECT_SKIPPED NO_PAPER_KEY', iSkip)
+    const iCfg = c.indexOf('const kis = kisConfig(keySrc.overrides)')
+    const iTok = c.indexOf('await getToken(kis)')
+    assert.ok(iSel > 0 && iSkip > iSel && iFin > iSkip && iCfg > iFin && iTok > iCfg, `분봉 키 선택 순서가 어긋났다: ${[iSel, iSkip, iFin, iCfg, iTok]}`)
+    assert.ok(!/kisConfig\(\)/.test(c), '수집기에 맨 kisConfig() 가 남았다 — live 에서 실전 키로 간다')
+    const sel = lvBody(lvCode('scripts', 'analysis', 'kis-minute.mjs'), 'export function minuteKisSource(')
+    assert.match(sel, /baseUrl: PAPER_BASE_URL/, '모의 키 경로의 주소가 상수가 아니다')
+    assert.ok(!/baseUrl:\s*env\.KIS_BASE_URL/.test(sel), 'env 의 KIS_BASE_URL 을 수집기 주소로 쓴다')
+    const readers = []
+    const walk = (d) => {
+      for (const e of readdirSync(join(REPO_ROOT_PATH, d), { withFileTypes: true })) {
+        const rel = join(d, e.name)
+        if (e.isDirectory()) walk(rel)
+        else if (/\.(mjs|ts)$/.test(e.name) && /env(\.|\[')KIS_PAPER_APP_(KEY|SECRET)/.test(lvCode(rel))) readers.push(rel.split(sep).join('/'))
+      }
+    }
+    for (const d of ['engine', 'gui/main', 'scripts']) walk(d)
+    assert.deepEqual(readers, ['scripts/analysis/kis-minute.mjs'], `모의 키를 수집기 밖에서 읽는다(env 판독 · minuteKisSource 1곳이어야 한다): ${readers}`)
+  })
+
+  await check('G-LV6 ★ C2 기동 계좌 보고 — live 1건(예수금·주문가능·총평가) · paper·드라이런 0건 · 모르면 "확인 불가"(0 아님) · KIS 호출 계수 불변 · 판정 입력 아님', async () => {
+    const { bootAccountReport } = await import('../engine/daemon.mjs')
+    const base = { mode: 'live', dryRun: false, summary: { cash: 1_000_000, totalAssets: 1_100_000 }, dailyRisk: { date: '2026-12-22', cashKRW: 900_000, cashSource: 'kis' }, today: '2026-12-22', cashFrozen: false, baseEquity: 1_000_000, holdings: 0 }
+    const msg = bootAccountReport(base)
+    assert.equal(typeof msg, 'string', 'live 기동에 보고가 없다')
+    assert.equal(msg.split('\n')[0], '💰 실계좌 현황 (LIVE)')
+    for (const line of ['예수금  1,000,000원', '주문가능현금  900,000원 (출처 kis)', '총평가  1,100,000원', '당일 기준 자산  1,000,000원', '보유  0종목']) {
+      assert.ok(msg.includes(line), `보고에 "${line}" 가 없다:\n${msg}`)
+    }
+    assert.equal(bootAccountReport({ ...base, mode: 'paper' }), null, 'paper 에 보고가 나간다(paper 출력 불변 위반)')
+    assert.equal(bootAccountReport({ ...base, dryRun: true }), null, '드라이런에 보고가 나간다')
+    const fail = bootAccountReport({ ...base, summary: null })
+    assert.ok(fail.includes('예수금  확인 불가') && fail.includes('총평가  확인 불가'), `잔고 조회 실패가 "확인 불가" 가 아니다:\n${fail}`)
+    // 잔고 응답에 필드 결측·비수치 → 실제 getBalance 를 stub 서버로 돌려 요약이 null 인지 · 보고가 "확인 불가"(0원 아님)인지(C2-4)
+    const srv = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (req.url.startsWith('/oauth2/tokenP')) return res.end(JSON.stringify({ access_token: 'lv6-stub', expires_in: 86_400 }))
+      res.end(JSON.stringify({ rt_cd: '0', output1: [], output2: [{ dnca_tot_amt: '', tot_evlu_amt: 'abc', pchs_amt_smtl_amt: '0' }] }))
+    })
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+    const lvRoot = mkdtempSync(join(tmpdir(), 'lv6-bal-'))
+    try {
+      const code = "import { getBalance } from './engine/kis/balance.mjs'\ngetBalance().then((r) => console.log('SUM ' + JSON.stringify(r.summary)), (e) => console.log('THROW ' + e.message))"
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+        cwd: REPO_ROOT_PATH,
+        env: { ...process.env, TEMP: lvRoot, TMP: lvRoot, TMPDIR: lvRoot, KIS_BASE_URL: `http://127.0.0.1:${srv.address().port}`, KIS_APP_KEY: 'gate-stub', KIS_APP_SECRET: 'gate-stub', KIS_CANO: '50000000', KIS_ACNT_PRDT_CD: '01', TRADING_MODE: 'paper' },
+      })
+      let o = ''
+      child.stdout.on('data', (x) => (o += x))
+      child.stderr.on('data', (x) => (o += x))
+      await new Promise((r) => child.on('close', r))
+      const line = o.split(/\r?\n/).find((l) => /^(SUM|THROW) /.test(l)) ?? ''
+      assert.match(line, /^SUM /, `잔고 stub 조회가 실패했다:\n${o}`)
+      const sum = JSON.parse(line.slice(4))
+      assert.equal(sum.cash, null, `예수금 결측이 ${sum.cash} 로 접혔다(0원 거짓 보고)`)
+      assert.equal(sum.totalAssets, null, `총평가 비수치가 ${sum.totalAssets} 로 접혔다`)
+      const miss = bootAccountReport({ ...base, summary: sum })
+      assert.ok(miss.includes('예수금  확인 불가') && miss.includes('총평가  확인 불가') && !/(예수금|총평가) {2}0원/.test(miss), `필드 결측이 "확인 불가" 가 아니다:\n${miss}`)
+    } finally {
+      await new Promise((r) => srv.close(r))
+      rmSync(lvRoot, { recursive: true, force: true })
+    }
+    const frozen = bootAccountReport({ ...base, cashFrozen: true, baseEquity: 0 })
+    assert.ok(frozen.includes('주문가능현금  확인 불가 — 신규 진입 동결(BM)') && !/기준 자산  0원/.test(frozen), `lateBase 가 "확인 불가" 가 아니다:\n${frozen}`)
+    assert.ok(bootAccountReport({ ...base, dailyRisk: { ...base.dailyRisk, date: '2026-12-21' } }).includes('주문가능현금  확인 불가'), '어제 daily-risk 현금을 오늘 값으로 보고했다')
+    // 소스 — KIS 호출 계수 불변(getBalance 1 · getOrderableCash 2) · 보고값은 보고 호출에만 닿는다 · 위치는 대조 뒤·미러 앞
+    const d = lvCode('engine', 'daemon.mjs')
+    assert.equal((d.match(/getBalance\(/g) ?? []).length, 1, 'getBalance( 호출 수가 바뀌었다 — C2 는 KIS +0 이다')
+    assert.equal((d.match(/getOrderableCash\(/g) ?? []).length, 2, 'getOrderableCash( 호출 수가 바뀌었다 — C2 는 KIS +0 이다')
+    const uses = (d.match(/\bbootBalanceSummary\b/g) ?? []).length
+    assert.equal(uses, 3, `bootBalanceSummary 참조가 ${uses}건 — 선언·대입·보고 3건 밖(판정 입력)으로 번졌다`)
+    assert.match(d, /summary: bootBalanceSummary,/, '보고가 대조의 잔고 요약을 쓰지 않는다')
+    assert.equal((d.match(/\baccountReport\b/g) ?? []).length, 3, 'accountReport 가 보고 송신 밖에서 쓰인다')
+    assert.match(d, /if \(accountReport\) await notifySafe\(accountReport\)/, '보고 송신이 notifySafe 1건이 아니다')
+    const main = d.slice(d.indexOf('\nasync function main() {'))
+    const iRec = main.indexOf('await reconcileWithBroker(')
+    const iRep = main.indexOf('bootAccountReport(')
+    const iMir = main.indexOf('initMirror(')
+    assert.ok(iRec > 0 && iRep > iRec && iMir > iRep, `보고 위치가 대조 뒤·미러 앞이 아니다: ${[iRec, iRep, iMir]}`)
+  })
+
+  check('G-LV7 ★ C6 실전 키 시간 차단 — 실전 평일 10:00 exit 1 · 토요일 통과 · --mini-pc-stopped-until 미래 통과 · --paper 차단 유지', () => {
+    // 사본을 임시 루트에 둔다 — ROOT 가 임시 폴더라 `.env.collect` 가 없어 통과 케이스도 키 판독 직전에 exit 1 로 멈춘다(KIS 0).
+    const root = mkdtempSync(join(tmpdir(), 'lv7-'))
+    try {
+      mkdirSync(join(root, 'scripts', 'analysis'), { recursive: true })
+      const script = join(root, 'scripts', 'analysis', 'minute-collect-live.mjs')
+      writeFileSync(script, readFileSync(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'minute-collect-live.mjs')))
+      const env = { ...process.env }
+      for (const k of ['KIS_CANO', 'KIS_ACNT_PRDT_CD', 'KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_BASE_URL', 'TRADING_MODE', 'SUPABASE_SERVICE_ROLE_KEY']) delete env[k]
+      const runAt = (iso, extra = []) => {
+        const clock = `const o=${Date.parse(iso)}-Date.now();const n=Date.now.bind(Date);Date.now=()=>n()+o;`
+        const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(clock)}`, script, ...extra], { cwd: root, env, encoding: 'utf8', timeout: 30_000 })
+        return { code: r.status, out: `${r.stdout}${r.stderr}` }
+      }
+      const blocked = runAt('2026-12-22T10:00:00+09:00')
+      assert.equal(blocked.code, 1, `실전 평일 10:00 이 exit ${blocked.code}`)
+      assert.match(blocked.out, /거부: 실전 키는 평일 07:50~22:00 KST 에 쓰지 않는다/, `실전 평일 10:00 이 시간 차단으로 막히지 않았다:\n${blocked.out}`)
+      const paper = runAt('2026-12-22T10:00:00+09:00', ['--paper'])
+      assert.match(paper.out, /거부: 모의 키는 평일 07:50~22:00 KST 에 쓰지 않는다/, `--paper 평일 차단이 풀렸다:\n${paper.out}`)
+      for (const [iso, extra, label] of [
+        ['2026-12-26T10:00:00+09:00', [], '토요일'],
+        ['2026-12-22T22:05:00+09:00', [], '평일 22:05'],
+        ['2026-12-22T10:00:00+09:00', ['--mini-pc-stopped-until', '2026-12-22T12:00'], '--mini-pc-stopped-until 미래'],
+      ]) {
+        const r = runAt(iso, extra)
+        assert.match(r.out, /거부: \.env\.collect 가 없다/, `${label} 가 시간 차단을 통과하지 못했다:\n${r.out}`)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 }
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

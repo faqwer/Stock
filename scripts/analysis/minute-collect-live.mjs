@@ -10,6 +10,7 @@
  * `--paper`(2026-12-16 사용자 *"실전키와 모의키 2개 같이 받으면?"*): 운영 `.env` 에서 **KIS_BASE_URL·APP_KEY·APP_SECRET 세 줄만** 읽어
  *   모의 서버로 같은 일을 하되 **최신 날짜부터 거꾸로** 받는다(실전 키 작업과 가운데서 만난다 · 이미 받은 파일은 서로 건너뛴다).
  *   ⚠️ 모의 키는 mini_pc 운영 데몬과 **같은 키**다 — 평일 07:50~22:00 KST 에는 돌지 않는다(시작 거부 + 도는 중 닿으면 중단).
+ *   ⚠️ **실전 키도 같다(L0 C6 · 2026-12-22)** — `.env.collect` 의 실전 키가 L0 부터 mini_pc live 매매 키라 같은 시간 차단을 받는다.
  *   `--mini-pc-stopped-until <KST 시각>` = 사용자가 mini_pc 데몬·GUI 를 멈췄다고 말한 기간에만 붙인다(그 시각까지만 시간 제한 해제 ·
  *   지나면 다시 평일 07:50~22:00 금지 · 리뷰 차단 1 — 무기한 해제 금지 · 2026-12-16 사용자 *"mini_pc 운영 데몬을 그동안 잠시 멈출게
  *   보유종목도없어서 괜찮다"*) · 이 PC 의 데몬이 살아 있으면 어느 경우든 거부(시작 + 10건마다 재확인).
@@ -45,6 +46,16 @@ const PAPER = args.includes('--paper')
 for (const k of ['KIS_CANO', 'KIS_ACNT_PRDT_CD', 'KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_BASE_URL', 'TRADING_MODE', 'SUPABASE_SERVICE_ROLE_KEY']) {
   if (process.env[k]) { log(`거부: 운영 env(${k})가 보인다 — --env-file=.env 없이 실행하라(키는 .env.collect 에서만 읽는다)`); process.exit(1) }
 }
+// 두 키 모두 mini_pc 운영 데몬과 **같은 키**다 — 모의 키는 paper 운영 키, 실전 키(`.env.collect`)는 L0 부터 live 매매 키다(NQ3 · F25).
+// 평일 07:50~22:00 KST 금지 — 같은 키 한도를 나누면 mini_pc 손절 tick 이 `EGW00201` 로 유실된다(PC 가 달라도 한도는 키 단위).
+// 해제는 사용자가 mini_pc 데몬을 멈췄다고 말한 기간(`--mini-pc-stopped-until`)뿐이다. 키 파일을 읽기 **전**에 판정한다.
+const kstNow = () => { const d = new Date(Date.now() + 9 * 3600e3); return { dow: d.getUTCDay(), hm: d.getUTCHours() * 100 + d.getUTCMinutes() } }
+const untilRaw = opt('mini-pc-stopped-until', null)
+const untilMs = untilRaw ? Date.parse(`${untilRaw}:00+09:00`) : null
+if (untilRaw && !(untilMs > Date.now())) { log('거부: --mini-pc-stopped-until 은 미래의 KST 시각(YYYY-MM-DDTHH:MM)이어야 한다'); process.exit(1) }
+if (args.includes('--mini-pc-stopped')) { log('거부: --mini-pc-stopped 는 없앴다 — --mini-pc-stopped-until <KST 시각> 을 쓴다(무기한 해제 금지)'); process.exit(1) }
+const keyBlocked = () => { if (untilMs && Date.now() < untilMs) return false; const { dow, hm } = kstNow(); return dow >= 1 && dow <= 5 && hm >= 750 && hm < 2200 }
+if (keyBlocked()) { log(`거부: ${PAPER ? '모의' : '실전'} 키는 평일 07:50~22:00 KST 에 쓰지 않는다(mini_pc 운영 데몬과 같은 키)`); process.exit(1) }
 const envFile = join(ROOT, PAPER ? '.env' : '.env.collect')
 if (!existsSync(envFile)) { log(`거부: ${PAPER ? '.env' : '.env.collect'} 가 없다`); process.exit(1) }
 const KEYS3 = ['KIS_BASE_URL', 'KIS_APP_KEY', 'KIS_APP_SECRET']
@@ -62,16 +73,9 @@ if (PAPER) {
   if (extra.length) { log(`거부: .env.collect 에 다른 키가 ${extra.length}개 있다 — 세 줄만 둔다`); process.exit(1) }
 }
 if (!kv.KIS_APP_KEY || !kv.KIS_APP_SECRET) { log('거부: KIS_APP_KEY·KIS_APP_SECRET 이 없다'); process.exit(1) }
-// 모의 키 = mini_pc 운영 데몬과 같은 키 — 평일 07:50~22:00 KST 금지(사용자가 mini_pc 를 멈췄다고 한 기간만 --mini-pc-stopped 로 해제)
-const kstNow = () => { const d = new Date(Date.now() + 9 * 3600e3); return { dow: d.getUTCDay(), hm: d.getUTCHours() * 100 + d.getUTCMinutes() } }
-const untilRaw = opt('mini-pc-stopped-until', null)
-const untilMs = untilRaw ? Date.parse(`${untilRaw}:00+09:00`) : null
-if (untilRaw && !(untilMs > Date.now())) { log('거부: --mini-pc-stopped-until 은 미래의 KST 시각(YYYY-MM-DDTHH:MM)이어야 한다'); process.exit(1) }
-if (args.includes('--mini-pc-stopped')) { log('거부: --mini-pc-stopped 는 없앴다 — --mini-pc-stopped-until <KST 시각> 을 쓴다(무기한 해제 금지)'); process.exit(1) }
-const paperBlocked = () => { if (!PAPER || (untilMs && Date.now() < untilMs)) return false; const { dow, hm } = kstNow(); return dow >= 1 && dow <= 5 && hm >= 750 && hm < 2200 }
-if (paperBlocked()) { log('거부: 모의 키는 평일 07:50~22:00 KST 에 쓰지 않는다(mini_pc 운영 데몬과 같은 키)'); process.exit(1) }
 const { runningDaemonPid } = await import('../../engine/daemonPid.mjs')
-if (PAPER && runningDaemonPid()) { log('거부: 이 PC 의 데몬이 살아 있다'); process.exit(1) }
+// 모드 무관(L0 C6) — 이 PC 데몬이 살아 있으면 같은 PC 의 KIS 한도를 나눈다.
+if (runningDaemonPid()) { log('거부: 이 PC 의 데몬이 살아 있다'); process.exit(1) }
 const rate = Number(opt('rate', PAPER ? '0.8' : '0.95'))
 if (!(rate > 0 && rate <= 15)) { log('거부: --rate 는 0~15'); process.exit(1) }
 process.env.KIS_RATE_LIMIT_PER_SEC = String(rate) // limiter 는 import 시점에 읽는다 — 아래 동적 import 전에 둔다
@@ -115,8 +119,8 @@ const writeAtomic = (f, text) => {
 let next = 0
 async function worker() {
   while (!st.stop && next < queue.length) {
-    if (paperBlocked()) { st.stop = true; log('모의 키 금지 시각(평일 07:50~22:00)에 닿았다 — 중단(재실행 = 이어 받기)'); break }
-    if (PAPER && ++st.seen % 10 === 0 && runningDaemonPid()) { st.stop = true; log('이 PC 의 데몬이 떴다 — 중단'); break }
+    if (keyBlocked()) { st.stop = true; log('키 금지 시각(평일 07:50~22:00)에 닿았다 — 중단(재실행 = 이어 받기)'); break }
+    if (++st.seen % 10 === 0 && runningDaemonPid()) { st.stop = true; log('이 PC 의 데몬이 떴다 — 중단'); break }
     const { ticker, day } = queue[next++]
     if (existsSync(join(BT_MINUTE, ticker, `${day}.json`))) continue // 다른 키 작업이 이미 받았다
     const token = await getToken(kis) // 리뷰 권고 4 — 캐시가 만료 전 토큰을 돌려주고 만료되면 재발급(하루 넘는 무인 실행)

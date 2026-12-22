@@ -15,6 +15,12 @@ node --env-file=.env scripts/screen-candidates.mjs --regime UPTREND
 #        trades.jsonl은 공유하되 레코드의 dryRun 표식으로 구분한다)
 node --env-file=.env engine/daemon.mjs --dry-run
 
+# L0 live 전환 S-R6 — 장후 live 기동 점검(주문 불가 시간대 · GUI 를 켜지 않은 채 · 사용자가 직접 실행)
+#   CLOSED(15:30~)·휴장일·08:30 전의 --once 는 토큰 → 주문가능현금(TTTC8908R) → 잔고(TTTC8434R) 까지만 돌고 주문 경로에 닿지 않는다
+#   (2026-12-22 스텁 실측 · 보유·pending 0 인 정리된 state/ 전제 · 스펙 §2.2 S-R6). 확인: 모드·주소 정합 통과 · 잔고 대조 정상 0건 ·
+#   💰 실계좌 현황 (LIVE) 텔레그램(예수금 ≈ 입금액) · 웹 하트비트 mode=live. 모드·주소가 어긋나면 KIS·미러 전에 exit 1.
+STOCK_ROOT=<데이터 루트> node --env-file=<데이터 루트>/.env engine/daemon.mjs --once
+
 # 드라이런 장후 처리 (--dry-run 없으면 실거래 상태를 건드린다)
 # ⚠️ 정산·재배치·종목마스터 갱신은 **GUI 가 거래일 15:50~22:00 창에 자동 실행한다**(후보 Y-5).
 #    아래는 **수동·복구용**이다 — GUI 가 꺼져 있었거나 자동 패스가 실패한 날에 쓴다.

@@ -245,6 +245,112 @@ export function baseUrlMismatch(text: string): string | null {
   return null
 }
 
+// ---------------------------------------------------------------------------
+// 모드 원천 1곳 (L0 스펙 C3) — 판정 경로는 `childTradingEnv` 만 쓴다(⛔ 사본 금지)
+// ---------------------------------------------------------------------------
+
+/**
+ * `TRADING_MODE` **엄격** 판독(C3-1). 선언 0개 = `paper`(현행 승계 — 모의 쪽이 안전 측) ·
+ * 1개 이상이면 전부 같은 값이고 소문자·trim 후 `paper`|`live` 여야 한다.
+ *
+ * `modeOf`(표시용)와 축이 다르다 — 그쪽은 모르는 값을 `paper` 로 접는데, **판정**에서 그렇게 접으면
+ * 오타 `lvie` 가 모의로 돌고 `paper`/`live` 혼재가 파서 우선순위에 따라 갈린다. 여기서는 거부한다.
+ */
+export function strictModeOf(text: string): { ok: true; mode: TradingMode } | { ok: false; reason: string } {
+  const all = valuesOf(text, 'TRADING_MODE').map((v) => v.trim().toLowerCase())
+  if (all.length === 0) return { ok: true, mode: 'paper' }
+  const first = all[0]
+  if ((first === 'paper' || first === 'live') && all.every((v) => v === first)) return { ok: true, mode: first }
+  return { ok: false, reason: '거래 모드 판독 불가' }
+}
+
+/** 셸 값 — 빈 문자열·공백만이면 미설정으로 본다(설정 안 한 셸과 같다). */
+function shellNonEmpty(v: string | undefined): string | null {
+  const t = (v ?? '').trim()
+  return t === '' ? null : t
+}
+
+export type ChildTradingEnv =
+  | { ok: true; mode: TradingMode; env: { TRADING_MODE: TradingMode; KIS_BASE_URL: string } }
+  | { ok: false; reason: string; detail: string }
+
+/**
+ * KIS 자식 spawn env 의 **유일한 원천**(C3-2·C3-3). `.env` 에서 파생한 정합 쌍 `{TRADING_MODE, KIS_BASE_URL}` 을 낸다.
+ *
+ * 자식 spawn env 에 이 둘을 그대로 심으면 `--env-file` 과 프로세스 env 중 **어느 쪽이 이기든 자식이 보는 값이 같다**
+ * (둘 다 `.env` 출처). 옛 "paper 고정" 이 지키던 위험(셸 export 로 실전 주소 유출)은 셸 충돌 검사가 거부하고,
+ * 통과해도 spawn env 가 덮는다. 사유 문자열은 렌더러 매핑(`BLOCK_CHIP_KEY`·`BLOCK_SECTION`)이 키로 쓴다 —
+ * 바꾸면 그쪽과 `G-CZ2` 를 함께 본다. 상세 문구에는 키 이름·모드·주소(시크릿 아님)만 싣는다.
+ * paper `.env` 에서 결과는 옛 리터럴(`TRADING_MODE: 'paper'` · 모의 주소)과 **같은 값**이다(G-LV2).
+ */
+export function childTradingEnv(dataRoot: string, shellEnv: NodeJS.ProcessEnv = process.env): ChildTradingEnv {
+  let text: string | null
+  try {
+    text = readEnvText(dataRoot)
+  } catch {
+    // 판독 실패를 "없음"·"paper" 로 접으면 live 선언을 못 본 채 자식이 뜬다.
+    return {
+      reason: '.env 판독 실패',
+      ok: false,
+      detail: '.env를 읽을 수 없어 TRADING_MODE를 확인하지 못했습니다. 모드가 불명이므로 실행하지 않습니다.',
+    }
+  }
+  if (text === null) {
+    return {
+      reason: '.env 없음',
+      ok: false,
+      detail: `데이터 폴더에 .env가 없어 KIS 인증을 할 수 없습니다: ${envPath(dataRoot)}`,
+    }
+  }
+  const m = strictModeOf(text)
+  if (!m.ok) {
+    return {
+      reason: '거래 모드 판독 불가',
+      ok: false,
+      detail: `.env 의 TRADING_MODE 선언(${valuesOf(text, 'TRADING_MODE').length}개)이 paper 또는 live 한 값으로 읽히지 않습니다(오타·빈 값·서로 다른 값). 모드가 불명이므로 실행하지 않습니다.`,
+    }
+  }
+  const mismatch = baseUrlMismatch(text)
+  if (mismatch) return { reason: '모드·주소 불일치', ok: false, detail: mismatch }
+  const expected = BASE_URL_BY_MODE[m.mode]
+  const shellMode = shellNonEmpty(shellEnv.TRADING_MODE)
+  const shellUrl = shellNonEmpty(shellEnv.KIS_BASE_URL)
+  const conflicts = [
+    shellMode !== null && shellMode.toLowerCase() !== m.mode ? 'TRADING_MODE' : null,
+    shellUrl !== null && normalizeUrl(shellUrl) !== expected ? 'KIS_BASE_URL' : null,
+    // 계좌 축(L0 리뷰 권고 · `live:`) — spawn env 가 셸을 상속하고 `--env-file` 은 이미 있는 값을 덮지 않아,
+    // 셸에 남은 키·계좌가 `.env` 대신 쓰인다(live 에서 다른 계좌로 주문). `.env` 에 없고 셸에만 있어도 거부한다 —
+    // `.env` 가 유일한 원천이고 START 도 `missingRequired(.env)` 로 셸-전용 구성을 이미 받지 않는다.
+    // 셸에 `.env` 를 source 한 경우(같은 값)는 통과. ⛔ 값을 사유·상세에 싣지 마라 — 키 이름만.
+    ...REQUIRED_KEYS.map((k) => {
+      const sv = shellNonEmpty(shellEnv[k])
+      return sv !== null && sv !== (valueOf(text, k)?.trim() ?? null) ? k : null
+    }),
+  ].filter((k): k is string => k !== null)
+  if (conflicts.length > 0) {
+    return {
+      reason: '셸 환경변수 모드 충돌',
+      ok: false,
+      detail: `셸(프로세스) 환경변수 ${conflicts.join('·')} 이 .env(TRADING_MODE=${m.mode})와 다르거나 .env 에 없습니다. 셸에서 export 한 값을 지우고 GUI 를 다시 켜십시오.`,
+    }
+  }
+  return { ok: true, mode: m.mode, env: { TRADING_MODE: m.mode, KIS_BASE_URL: expected } }
+}
+
+/**
+ * 설정 화면 env 상태의 `modeProblem`(C4-7). 모드 판독 축의 실패 사유만 — `.env` 판독 실패·부재·모드/주소 불일치는
+ * env 상태에 이미 제 칸(`readError`·`exists`·`baseUrlMismatch`)이 있어 겹치지 않는다. 정상이면 null.
+ */
+export function modeProblemOf(dataRoot: string, shellEnv: NodeJS.ProcessEnv = process.env): string | null {
+  const r = childTradingEnv(dataRoot, shellEnv)
+  return !r.ok && (r.reason === '거래 모드 판독 불가' || r.reason === '셸 환경변수 모드 충돌') ? r.reason : null
+}
+
+/** live → paper 되돌리기·최초 생성의 갱신분(모드·주소 짝). 주소 리터럴의 소유자가 이 모듈이라 여기 둔다. */
+export function paperModeUpdates(): { TRADING_MODE: 'paper'; KIS_BASE_URL: string } {
+  return { TRADING_MODE: 'paper', KIS_BASE_URL: BASE_URL_BY_MODE.paper }
+}
+
 /**
  * `TRADING_MODE`·`KIS_BASE_URL`을 정합 상태로 만드는 갱신분. 이미 맞으면 빈 객체.
  *
@@ -261,7 +367,7 @@ export function paperCoherenceUpdates(text: string | null): Record<string, strin
     return {}
   }
   // §7.1.2 — 최초 생성 시 TRADING_MODE=paper를 명시적으로 써넣는다. 엔진 기본값에 기대지 않는다.
-  return { TRADING_MODE: 'paper', KIS_BASE_URL: BASE_URL_BY_MODE.paper }
+  return paperModeUpdates()
 }
 
 // ---------------------------------------------------------------------------

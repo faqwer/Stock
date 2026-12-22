@@ -10,6 +10,27 @@ import { commonHeaders } from '../../engine/kis/auth.mjs'
 import { acquire } from '../../engine/kis/limiter.mjs'
 
 export const TR_ID = 'FHKST03010230'
+
+/**
+ * 장후 분봉 수집(`collect-backtest-data.mjs`)의 KIS 키·주소 선택 (L0 스펙 C5 · 순수 함수).
+ *
+ * 분봉 수집은 **모의 키 전용**이다 — live `.env` 의 `KIS_APP_KEY` 는 실전 매매 키라, 수집이 그 키를 쓰면 데몬과
+ * 같은 키 한도를 나눠 `EGW00201` → 그 tick 손절 판정 유실(F24). 그래서:
+ *   ① `KIS_PAPER_APP_KEY`·`KIS_PAPER_APP_SECRET` 이 둘 다 있으면 → 그 키 + **모의 주소 상수**(`paper-key`)
+ *   ② 없으면 `TRADING_MODE=paper` 이고 `KIS_BASE_URL` 이 모의 주소일 때만 현행 `kisConfig()`(`main-key` · 오버라이드 0)
+ *   ③ 그 밖(live 인데 모의 키 없음 등) → KIS 단계 건너뜀(`skipped` · `NO_PAPER_KEY`)
+ * ⛔ live 에서 `KIS_APP_KEY` 로 폴백하지 마라 · ⛔ env 의 `KIS_BASE_URL` 을 ① 의 주소로 쓰지 마라(실전 주소 유출).
+ * 값(키)은 반환 객체 밖으로 내지 않는다 — 로그는 `source` 만.
+ */
+export const PAPER_BASE_URL = 'https://openapivts.koreainvestment.com:29443' // gui/main/envFile.ts BASE_URL_BY_MODE.paper 와 같은 값(G-LV5)
+export function minuteKisSource(env) {
+  const appKey = (env.KIS_PAPER_APP_KEY ?? '').trim()
+  const appSecret = (env.KIS_PAPER_APP_SECRET ?? '').trim()
+  if (appKey && appSecret) return { source: 'paper-key', overrides: { baseUrl: PAPER_BASE_URL, appKey, appSecret } }
+  const mode = (env.TRADING_MODE ?? 'paper').trim().toLowerCase()
+  if (mode === 'paper' && (env.KIS_BASE_URL ?? '').includes('openapivts')) return { source: 'main-key', overrides: {} }
+  return { source: 'skipped', overrides: null }
+}
 export const HOURS = ['153000', '133000', '113000', '093000']
 const TIMEOUT_MS = httpTimeoutMs('KIS_QUOTE_TIMEOUT_MS', 15_000)
 const num = (v) => {

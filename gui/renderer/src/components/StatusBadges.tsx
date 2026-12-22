@@ -11,6 +11,7 @@ import styles from './Settings.module.css'
  * **색 위계는 3단계다.** 꺼진 선택 기능이 전부 주황이면 화면이 경고판이 되고, 그러면 빨강까지
  * 같이 무시된다:
  *   1. 차단(빨강) — 데몬이 뜨지 않는다. 지금 고쳐야 한다
+ *      (`live` 모드 칩도 빨강이지만 차단이 아니다 — 실계좌 주문 경고 · `▲`)
  *   2. 경고(주황) — 텔레그램 알림 하나뿐이다. 돌아가지만 무슨 일이 나는지 모른다
  *   3. 중립(회색) — 현재 모드 표시. 정상은 조용한 것이 맞다
  *
@@ -51,7 +52,8 @@ interface Props {
 
 export interface Item {
   key: string
-  level: 'blocked' | 'warn' | 'neutral'
+  /** `live` = 빨강 강조 경고(차단 아님 · 칩 숨김 대상도 아니다). */
+  level: 'blocked' | 'live' | 'warn' | 'neutral'
   mark: string
   text: string
   section: SettingsSection
@@ -68,7 +70,8 @@ export const BLOCK_CHIP_KEY: Record<string, string> = {
   '.env 없음': 'required',
   '필수 설정 누락': 'required',
   '모드·주소 불일치': 'baseUrl',
-  'TRADING_MODE=live': 'live',
+  '거래 모드 판독 불가': 'modeProblem',
+  '셸 환경변수 모드 충돌': 'modeProblem',
 }
 
 export function blockChipKeyOf(reason: string | null | undefined): string | null {
@@ -113,15 +116,27 @@ export function statusBadgeItems(env: EnvState, opts: { suppressKey?: string | n
       section: 'mode',
     })
   }
-  if (env.mode === 'live') {
+  // 모드 판독 실패(C3-1). 사유는 main 이 준 문자열 그대로 — 렌더러는 `.env` 를 판독하지 않는다.
+  if (env.modeProblem) {
     items.push({
-      key: 'live',
+      key: 'modeProblem',
       level: 'blocked',
       mark: '✕',
-      text: '실전(live) 설정 — GUI에서는 기동하지 않습니다',
+      text: `${env.modeProblem} — 기동 불가`,
       section: 'mode',
     })
-  } else {
+  }
+  if (env.mode === 'live') {
+    // 차단이 아니라 경고다(C7) — 실계좌로 주문이 나간다는 사실을 빨강으로 상시 알린다.
+    items.push({
+      key: 'live',
+      level: 'live',
+      mark: '▲',
+      text: '실전(live) — 실계좌 주문',
+      section: 'mode',
+    })
+  } else if (!env.modeProblem) {
+    // 판독 불가면 "모의" 라고 단정하지 않는다(`env.mode` 는 표시용 폴백일 수 있다).
     items.push({
       key: 'mode',
       level: 'neutral',
@@ -176,7 +191,7 @@ export default function StatusBadges({ env, onOpen, onOpenQr, onOpenGlossary, su
 
   const items = statusBadgeItems(env, { suppressKey })
 
-  const cls = { blocked: styles.badgeBlocked, warn: styles.badgeWarn, neutral: styles.badgeNeutral }
+  const cls = { blocked: styles.badgeBlocked, live: styles.badgeBlocked, warn: styles.badgeWarn, neutral: styles.badgeNeutral }
 
   return (
     <div className={styles.badges}>
