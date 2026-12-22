@@ -2,7 +2,7 @@
  * KIS 국내주식 잔고·체결 조회 (docs/ARCHITECTURE.md §5.2)
  *
  * - 잔고(VTTC8434R/TTTC8434R): 보유 종목 + 계좌 요약(예수금 등)
- * - 체결(VTTC8001R/TTTC8001R): 방금 낸 주문의 체결 확인 — executor 멱등성의 핵심 (§6.2)
+ * - 체결(VTTC0081R/TTTC0081R · GK 신 TR — 구 8001R 은 이 모의 계좌에 상세 행 0): 방금 낸 주문의 체결 확인 — executor 멱등성의 핵심 (§6.2)
  * - 매수가능조회(VTTC8908R/TTTC8908R): 주문가능현금 — 매수 전 현금 게이트의 근거
  */
 
@@ -262,7 +262,9 @@ export async function getOrderableCash(
 async function inquireDailyCcld({ from, to, side, ticker, filledDvsn }, kis, trading, ctx = { fk: '', nk: '', trCont: '' }) {
   const token = await getToken(kis)
   await acquire()
-  const trId = trading.isPaper ? 'VTTC8001R' : 'TTTC8001R'
+  // GK — 신 TR(3개월 이내). ⛔ EXCG_ID_DVSN_CD 를 넣지 마라: 상세 행 실측(T0-a)은 그 파라미터 없이 얻었다(Q3).
+  // ⛔ 구 TR 폴백 금지 — 그 TR 은 이 계좌에 행을 주지 않아 얻는 게 없고 실패는 기존 경로(재시도·BO)가 받는다.
+  const trId = trading.isPaper ? 'VTTC0081R' : 'TTTC0081R'
   const url = new URL(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/inquire-daily-ccld`)
   const params = {
     CANO: trading.cano,

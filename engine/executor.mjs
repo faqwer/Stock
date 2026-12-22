@@ -575,6 +575,9 @@ export async function resolvePendingOrders(
       if (po?.status !== 'unconfirmed') continue
       const submitMs = Date.parse(po.submittedAt)
       const match = executions.find((e) => {
+        // GK — 신 TR 은 취소를 별도 odno 행(같은 종목·수량 · 단가 0)으로 준다. 시장가는 가격 검사가 없어 그 행에
+        // 매칭되면 orderId 가 취소 행 번호가 되고 체결 0·취소로 거짓 종료된다. ⛔ `!e.orgOrderId` 로 바꾸지 마라(원주문 행도 '0000000000').
+        if (e.canceled) return false
         if (e.ticker !== p.ticker) return false
         if (e.side !== po.side) return false
         if (e.orderQty !== po.qty) return false
@@ -816,8 +819,10 @@ export async function resolvePendingOrders(
         } else {
           // R6 — 격리. ⛔ pendingOrder 제거·수량/평단 변경·FILL_CONFIRMED 전부 없음.
           const ageMs = now - Date.parse(po.submittedAt)
-          // BU R6 — 우리 취소가 수락됐고 정착 대기 중인 체결 0 관측은 보류한다. 이 계좌는 output1 결함이
-          // 지속이라 미체결 취소마다 거짓 "손절 감시 꺼짐" 이 나간다. 600초 뒤 미확정이면 다음 점검에서 1회.
+          // BU R6 — 우리 취소가 수락됐고 정착 대기 중인 체결 0 관측은 보류한다. 옛 체결조회 TR(8001R)이 이 모의
+          // 계좌에 output1 을 주지 않아(GK 실측 · 원인 가설) 미체결 취소마다 거짓 "손절 감시 꺼짐" 이 나갔다.
+          // GK 로 신 TR(0081R)에 이관해 행이 오면 R3 불성립이라 드물게만 닿는다 — 행이 늦는 날의 안전망으로 유지.
+          // 600초 뒤 미확정이면 다음 점검에서 1회.
           const settling =
             now - Date.parse(po.cancelAcceptedAt) < ZERO_SETTLE_MS && (r.reason === 'OPEN' || r.reason === 'NOT_SEEN')
           if (ageMs >= ISOLATE_ALERT_MS && !po.isolatedAlertedAt && !settling) {

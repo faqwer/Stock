@@ -23019,6 +23019,188 @@ console.log('RESULT ' + JSON.stringify(out))`,
   })
 }
 // ---------------------------------------------------------------------------
+// 후보 GK — 주문·취소·체결조회 신 TR 이관 (G-GK1 ~ G-GK4)
+//   docs/WORK-2026-12-20-gk-new-tr-migration-spec.md §10
+//
+// 잠그는 것: 요청 헤더 tr_id 가 신 TR 8종 · 주문·취소 바디 EXCG_ID_DVSN_CD='KRX'(체결조회 쿼리엔 없음) ·
+// engine/·scripts/ 에 구 TR 잔재 0 · 주문·취소 본문 fetch 1회(TR 폴백 = 중복 주문 경로 차단) ·
+// 신 TR 상세 행(T0-a 원문 형태)이 오면 정상 경로로 확정하고 대체 확정(요약·잔고)을 부르지 않는다.
+// ===========================================================================
+{
+  console.log('\n후보 GK — 신 TR 이관')
+  const gkTmp = mkdtempSync(join(tmpdir(), 'gk-'))
+  let GK = null
+  try {
+    const u = (...p) => JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, ...p)).href)
+    const script = [
+      `const ord = await import(${u('engine', 'kis', 'order.mjs')})`,
+      `const bal = await import(${u('engine', 'kis', 'balance.mjs')})`,
+      `const ex = await import(${u('engine', 'executor.mjs')})`,
+      `const auth = await import(${u('engine', 'kis', 'auth.mjs')})`,
+      `const { readFileSync, existsSync } = await import('node:fs')`,
+      `const { join } = await import('node:path')`,
+      String.raw`let calls = []
+let ccldRows = []
+globalThis.fetch = async (u, init = {}) => {
+  if (String(u).includes('/oauth2/tokenP')) return new Response(JSON.stringify({ access_token: 'tk', expires_in: 86400 }), { status: 200 })
+  const url = new URL(String(u))
+  calls.push({ path: url.pathname, trId: init.headers?.tr_id, body: init.body ? JSON.parse(init.body) : null, params: Object.fromEntries(url.searchParams) })
+  if (url.pathname.endsWith('/inquire-daily-ccld')) {
+    // T0-a 원문 형태 — output2 는 객체(신 TR 실측)
+    return new Response(JSON.stringify({ rt_cd: '0', msg_cd: '20310000', msg1: '조회가 완료되었습니다', ctx_area_fk100: '', ctx_area_nk100: '', output1: ccldRows, output2: { tot_ord_qty: '0', tot_ccld_qty: '0', tot_ccld_amt: '0', prsm_tlex_smtl: '0', pchs_avg_pric: '0.0000' } }), { status: 200, headers: { tr_cont: 'E' } })
+  }
+  return new Response(JSON.stringify({ rt_cd: '0', msg_cd: 'APBK0013', msg1: '주문 전송 완료 되었습니다.', output: { KRX_FWDG_ORD_ORGNO: '00950', ODNO: '0000011111', ORD_TMD: '122739' } }), { status: 200 })
+}
+const kis = auth.kisConfig()
+const T = { paper: { cano: '50000000', acntPrdtCd: '01', isPaper: true, mode: 'paper' }, live: { cano: '50000000', acntPrdtCd: '01', isPaper: false, mode: 'live' } }
+const out = { tr: {}, body: {} }
+for (const m of ['paper', 'live']) {
+  const t = T[m]
+  const one = async (k, fn) => { calls = []; await fn(); out.tr[m + '.' + k] = calls.map((c) => c.trId); out.body[m + '.' + k] = calls.map((c) => c.body ?? c.params) }
+  await one('buy', () => ord.buy({ ticker: '005930', qty: 1, price: 50000 }, kis, t))
+  await one('sell', () => ord.sell({ ticker: '005930', qty: 1, price: 50000 }, kis, t))
+  await one('cancel', () => ord.cancel({ ticker: '005930', orderId: '0000011111', orgNo: '00950' }, kis, t))
+  await one('ccld', () => bal.getExecutions({ filled: 'all' }, kis, t))
+  await one('summary', () => bal.getExecutionSummary({ ticker: '005930', side: 'buy', date: '20261209' }, kis, t))
+}
+// T0-a(2026-12-09 · VTTC0081R) output1 원문 행 형태 — 계좌·식별값은 더미. 키 집합은 신 TR 응답 그대로.
+const raw = (x) => ({
+  ord_dt: '20261209', ord_gno_brno: '00000', odno: x.odno, orgn_odno: x.orgn ?? '0000000000', ord_dvsn_name: '지정가',
+  sll_buy_dvsn_cd: x.sell ? '01' : '02', sll_buy_dvsn_cd_name: x.sell ? '현금매도' : '현금매수', pdno: '005930', prdt_name: '삼성전자',
+  ord_qty: String(x.q), ord_unpr: String(x.px ?? 50000), ord_tmd: '122739', tot_ccld_qty: String(x.f ?? 0),
+  avg_prvs: x.f ? '50000' : '0', cncl_yn: x.c ? 'Y' : 'N', tot_ccld_amt: String((x.f ?? 0) * 50000),
+  loan_dt: '', ordr_empno: '', ord_dvsn_cd: '00', cncl_cfrm_qty: String(x.cc ?? 0), rmn_qty: String(x.rmn ?? 0),
+  rjct_qty: '0', ccld_cndt_name: '없음', inqr_ip_addr: '', cpbc_ordp_ord_rcit_dvsn_cd: '', cpbc_ordp_infm_mthd_dvsn_cd: '',
+  infm_tmd: '', ctac_tlno: '', prdt_type_cd: '300', excg_dvsn_cd: '02', cpbc_ordp_mtrl_dvsn_cd: '', ord_orgno: '00000',
+  rsvn_ord_end_dt: '', excg_id_dvsn_cd: 'KRX', stpm_cndt_pric: '0', stpm_efct_occr_dtmd: '',
+})
+const T0 = Date.parse('2026-12-09T03:27:39.000Z') // 12:27:39 KST = ord_tmd
+const pos = (id, q) => ({ ticker: '005930', name: '삼성전자', qty: q, avgPrice: 50000, lastPrice: 50000, pendingOrder: { orderId: id, orgNo: '00950', side: 'buy', qty: q, price: 50000, market: false, reason: 'ENTRY', submittedAt: new Date(T0).toISOString(), attempts: 1, baseQty: 0 } })
+const tradesPath = join(process.env.STOCK_ROOT, 'state', 'trades.jsonl')
+const confirmed = () => (existsSync(tradesPath) ? readFileSync(tradesPath, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []).filter((e) => e.event === 'FILL_CONFIRMED')
+const resolve = async (rows, p, now) => {
+  ccldRows = rows
+  const list = await bal.getExecutions({ filled: 'all' }, kis, T.paper) // 실 toExecution 경유
+  let nSum = 0, nBal = 0
+  const before = confirmed().length
+  const x = await ex.resolvePendingOrders([p], { now, fetchExecutions: async () => list, fetchSummary: async () => { nSum++; return { ordQty: 0, ccldQty: 0, ccldAmt: 0 } }, fetchBalance: async () => { nBal++; return { positions: [] } } })
+  const fc = confirmed().slice(before)
+  return { nSum, nBal, resolved: x.resolved, stillPending: x.stillPending, checked: x.checked, pending: x.positions.filter((q) => q.pendingOrder).length, left: x.positions.length, fc: fc.map((e) => ({ filledQty: e.filledQty, hasBy: 'confirmedBy' in e })), matched: x.matchLog.length, po: x.positions.map((q) => q.pendingOrder && { status: q.pendingOrder.status, orderId: q.pendingOrder.orderId }) }
+}
+// ① 체결 행(전량) ② T0-a 취소 표현: 원주문 cncl_yn N · rmn 0 · cncl_cfrm 1 + 별도 odno 취소 행(orgn_odno=원주문 · Y · 단가 0) ③ 행 있음·체결 0·미취소 200초
+out.filled = await resolve([raw({ odno: '0000011111', q: 10, f: 10 })], pos('0000011111', 10), T0 + 61_000)
+out.canceled = await resolve([raw({ odno: '0000022222', orgn: '0000011112', q: 1, px: 0, c: true }), raw({ odno: '0000011112', q: 1, cc: 1 })], pos('0000011112', 1), T0 + 61_000)
+out.open = await resolve([raw({ odno: '0000033333', q: 10, rmn: 10 })], pos('0000033333', 10), T0 + 200_000)
+// ④ 시장가 미확정 매도 — ±60초 안 같은 종목·방향·수량의 취소 행(T0-a 형태)에 매칭되면 안 된다 · 대조: 원주문 행(cncl_yn N · orgn_odno '0000000000')은 매칭
+const unc = () => ({ ticker: '005930', name: '삼성전자', qty: 5, avgPrice: 50000, lastPrice: 50000, pendingOrder: { orderId: null, orgNo: null, status: 'unconfirmed', side: 'sell', qty: 5, price: null, market: true, reason: 'STOP_LOSS', submittedAt: new Date(T0).toISOString(), unconfirmedSince: new Date(T0).toISOString(), attempts: 1, baseQty: 5 } })
+out.uncCancel = await resolve([raw({ odno: '0000044444', orgn: '0000055555', q: 5, px: 0, c: true, sell: true })], unc(), T0 + 30_000)
+out.uncOrig = await resolve([raw({ odno: '0000055555', q: 5, px: 0, rmn: 5, sell: true })], unc(), T0 + 30_000)
+console.log('RESULT ' + JSON.stringify(out))`,
+    ].join('\n')
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: REPO_ROOT_PATH,
+      env: {
+        ...process.env,
+        TEMP: gkTmp, TMP: gkTmp, TMPDIR: gkTmp, // 토큰 캐시가 실제 OS tmp 에 닿지 않는다
+        STOCK_ROOT: gkTmp,
+        KIS_BASE_URL: 'https://gk-gate.invalid', // ★ 스텁 누락 시에도 실계좌에 닿지 않는다
+        KIS_APP_KEY: 'GKGATEKEY0000', KIS_APP_SECRET: 'GKGATESECRET0000',
+        KIS_CANO: '50000000', KIS_ACNT_PRDT_CD: '01', TRADING_MODE: 'paper',
+        KIS_RATE_LIMIT_PER_SEC: '20',
+        KIS_LIMITER_ROLE: '',
+        ORDER_UNCONFIRMED_MAX_SEC: '',
+        TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '',
+      },
+      encoding: 'utf8',
+      timeout: 60_000,
+    })
+    const line = (r.stdout ?? '').split(/\r?\n/).find((l) => l.startsWith('RESULT '))
+    if (r.status === 0 && line) GK = JSON.parse(line.slice(7))
+    else console.log(`  GK 자식 실패 (exit ${r.status}):\n${r.stdout}${r.stderr}`)
+  } finally {
+    rmSync(gkTmp, { recursive: true, force: true })
+  }
+  const need = () => assert.ok(GK, 'GK 자식 프로세스가 결과를 내지 못했다')
+  const gkSrc = readFileSync(join(REPO_ROOT_PATH, 'engine', 'kis', 'order.mjs'), 'utf8').replace(/\r\n/g, '\n')
+  const gkBody = (sig) => {
+    const s = gkSrc.indexOf(sig)
+    assert.ok(s >= 0, `${sig} 를 찾지 못했다`)
+    const e = gkSrc.indexOf('\n}\n', s)
+    assert.ok(e > s, `${sig} 본문 끝을 찾지 못했다`)
+    return gkSrc.slice(s, e)
+  }
+
+  check('G-GK1 tr_id — buy·sell·cancel·getExecutions·getExecutionSummary × paper·live = 신 TR 8종', () => {
+    need()
+    const want = {
+      'paper.buy': ['VTTC0012U'], 'paper.sell': ['VTTC0011U'], 'paper.cancel': ['VTTC0013U'], 'paper.ccld': ['VTTC0081R'], 'paper.summary': ['VTTC0081R'],
+      'live.buy': ['TTTC0012U'], 'live.sell': ['TTTC0011U'], 'live.cancel': ['TTTC0013U'], 'live.ccld': ['TTTC0081R'], 'live.summary': ['TTTC0081R'],
+    }
+    assert.deepEqual(GK.tr, want, `요청 tr_id 가 신 TR 과 다르다: ${JSON.stringify(GK.tr)}`)
+  })
+
+  check("G-GK2 바디 — buy·sell·cancel EXCG_ID_DVSN_CD === 'KRX' · 체결조회·요약 쿼리에는 없음", () => {
+    need()
+    for (const m of ['paper', 'live']) {
+      for (const k of ['buy', 'sell', 'cancel']) {
+        assert.equal(GK.body[`${m}.${k}`]?.[0]?.EXCG_ID_DVSN_CD, 'KRX', `${m}.${k} 바디 EXCG_ID_DVSN_CD: ${JSON.stringify(GK.body[`${m}.${k}`])}`)
+      }
+      for (const k of ['ccld', 'summary']) {
+        const q = GK.body[`${m}.${k}`]?.[0]
+        assert.ok(q && !('EXCG_ID_DVSN_CD' in q), `${m}.${k} 쿼리에 EXCG_ID_DVSN_CD 가 실렸다(Q3 — 실측되지 않은 파라미터)`)
+      }
+    }
+  })
+
+  check('G-GK3 구 TR 잔재 0(engine/·scripts/ .mjs · test-gate 제외 · .gitignore 판독) · placeOrder·cancel 본문 fetch( 정확히 1회', () => {
+    // 패턴을 결합으로 만든다 — 이 파일에 구 TR 리터럴을 남기지 않는다(자기 매치 방지 · G-D5 ⓒ 규약).
+    const pattern = new RegExp('TTC0' + '8\\d\\dU|TTC' + '8001R')
+    const SELF = join(REPO_ROOT_PATH, 'scripts', 'test-gate.mjs')
+    const relPath = (p) => relative(REPO_ROOT_PATH, p).split(sep).join('/')
+    const raw = []
+    const walk = (dir) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name)
+        if (e.isDirectory()) {
+          if (e.name !== 'node_modules') walk(p) // 순회 가지치기일 뿐 — 무시 판정은 .gitignore(AD)
+        } else if (e.isFile() && e.name.endsWith('.mjs') && p !== SELF && pattern.test(readFileSync(p, 'utf8'))) raw.push(relPath(p))
+      }
+    }
+    for (const d of ['engine', 'scripts']) walk(join(REPO_ROOT_PATH, d))
+    let ignored = new Set()
+    if (raw.length > 0) {
+      const ci = spawnSync('git', ['check-ignore', '--stdin'], { cwd: REPO_ROOT_PATH, input: `${raw.join('\n')}\n`, encoding: 'utf8' })
+      // 적중 0건 exit 1 · 오류 128 — 거르지 못하면 거르지 않는다(조용히 초록 방향으로 실패하지 않는다).
+      if (ci.status === 0) ignored = new Set(ci.stdout.split('\n').map((x) => x.trim()).filter(Boolean))
+    }
+    const hits = raw.filter((p) => !ignored.has(p))
+    assert.deepEqual(hits, [], `구 TR 리터럴이 남았다(공식 문서: 사전고지 없이 막힐 수 있음): ${hits.join(', ')}`)
+    for (const sig of ['async function placeOrder(', 'export async function cancel(']) {
+      const n = gkBody(sig).split('fetch(').length - 1
+      assert.equal(n, 1, `${sig} 본문 fetch( ${n}회 — 주문 POST 는 요청당 1회(TR 폴백·재전송 금지 · §6.2)`)
+    }
+  })
+
+  check('G-GK4 상세 행 경로 — ① 체결 행 → confirmedBy 없음·요약/잔고 0 ② T0-a 취소 표현 → 체결 0 종료 ③ 체결 0·미취소 200초 → pending 유지·대체 확정 0 · ④ 시장가 미확정은 취소 행에 매칭 안 됨(원주문 행은 매칭)', () => {
+    need()
+    const f = GK.filled
+    assert.deepEqual(f.resolved, ['005930'], `① 확정되지 않았다: ${JSON.stringify(f)}`)
+    assert.deepEqual(f.fc, [{ filledQty: 10, hasBy: false }], `① FILL_CONFIRMED 가 상세 행 경로가 아니다: ${JSON.stringify(f.fc)}`)
+    assert.deepEqual([f.nSum, f.nBal, f.pending], [0, 0, 0], `① 대체 확정 조회 또는 pending 잔존: ${JSON.stringify(f)}`)
+    const c = GK.canceled
+    assert.deepEqual(c.resolved, ['005930'], `② 취소가 닫히지 않았다: ${JSON.stringify(c)}`)
+    assert.deepEqual(c.fc, [{ filledQty: 0, hasBy: false }], `② 체결 0 종료가 아니다: ${JSON.stringify(c.fc)}`)
+    assert.deepEqual([c.nSum, c.nBal, c.pending, c.left], [0, 0, 0, 0], `② 신규 매수 0주 취소인데 포지션·조회가 남았다: ${JSON.stringify(c)}`)
+    const o = GK.open
+    assert.deepEqual([o.resolved, o.stillPending, o.checked, o.fc], [[], ['005930'], [], []], `③ 미체결 행이 확정·점검됐다: ${JSON.stringify(o)}`)
+    assert.deepEqual([o.nSum, o.nBal, o.pending], [0, 0, 1], `③ 행이 있는데 대체 확정을 불렀다(R3): ${JSON.stringify(o)}`)
+    const uc = GK.uncCancel
+    assert.deepEqual([uc.matched, uc.po, uc.resolved], [0, [{ status: 'unconfirmed', orderId: null }], []], `④ 시장가 미확정이 취소 행에 매칭됐다(orderId = 취소 행 번호 → 체결 0 거짓 종료): ${JSON.stringify(uc)}`)
+    const uo = GK.uncOrig
+    assert.deepEqual([uo.matched, uo.po], [1, [{ status: 'sent', orderId: '0000055555' }]], `④ 대조 — 원주문 행(orgn_odno '0000000000')에 매칭되지 않았다: ${JSON.stringify(uo)}`)
+  })
+}
+// ---------------------------------------------------------------------------
 // 후보 BA ③ — 2단계 세션 날짜 확인 (G-BA1~G-BA4)
 //
 // 잠그는 것: 달력에 없는 휴장일에 **동결된 직전 거래일 시세**로 계획이 만들어지지 않는다.

@@ -553,12 +553,14 @@ GUI·웹 "섹터" 탭이 읽는 KOSPI100 업종 트리맵 + KOSPI 업종 지수 
 |------|------|--------------|--------------|
 | 국내 현재가 | `/uapi/domestic-stock/v1/quotations/inquire-price` | `FHKST01010100` | 동일 |
 | 일/주/월봉 | `/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice` | `FHKST03010100` | 동일 |
-| **현금 매수** | `/uapi/domestic-stock/v1/trading/order-cash` | `VTTC0802U` | `TTTC0802U` |
-| **현금 매도** | `/uapi/domestic-stock/v1/trading/order-cash` | `VTTC0801U` | `TTTC0801U` |
-| 주문 정정·취소 | `/uapi/domestic-stock/v1/trading/order-rvsecncl` | `VTTC0803U` | `TTTC0803U` |
+| **현금 매수** | `/uapi/domestic-stock/v1/trading/order-cash` | `VTTC0012U` | `TTTC0012U` |
+| **현금 매도** | `/uapi/domestic-stock/v1/trading/order-cash` | `VTTC0011U` | `TTTC0011U` |
+| 주문 정정·취소 | `/uapi/domestic-stock/v1/trading/order-rvsecncl` | `VTTC0013U` | `TTTC0013U` |
 | 잔고 조회 | `/uapi/domestic-stock/v1/trading/inquire-balance` | `VTTC8434R` | `TTTC8434R` |
-| 주문 체결 조회 | `/uapi/domestic-stock/v1/trading/inquire-daily-ccld` | `VTTC8001R` | `TTTC8001R` |
+| 주문 체결 조회 | `/uapi/domestic-stock/v1/trading/inquire-daily-ccld` | `VTTC0081R` | `TTTC0081R` |
 | 매수가능(주문가능현금) 조회 | `/uapi/domestic-stock/v1/trading/inquire-psbl-order` | `VTTC8908R` | `TTTC8908R` |
+
+구 TR(`0802U`·`0801U`·`0803U`·`8001R`)은 공식 문서상 사전고지 없이 막힐 수 있어 2026-12 GK 로 이관했다 · 구 TR 폴백 없음 · 주문·취소 바디 `EXCG_ID_DVSN_CD='KRX'`(체결 조회 쿼리에는 넣지 않는다).
 
 `inquire-balance`는 한 번에 **실전 50건·모의 20건**까지만 돌려주고 나머지는 연속조회다. 규약(2026-08-04 실측 + KIS 공식 예제 `examples_llm/domestic_stock/inquire_balance`): 요청 헤더 `tr_cont`는 최초 공백·다음 페이지부터 `'N'`, 응답 헤더 `tr_cont`가 `'F'`/`'M'`이면 다음 페이지가 있고 `'D'`/`'E'`면 마지막이다(모의계좌 단일 페이지 실측값 `'E'`). 다음 요청의 `CTX_AREA_FK100`/`CTX_AREA_NK100`은 **응답 본문의 동명 필드**(100자 공백 패딩)를 그대로 되돌려준다. `getBalance`는 페이지마다 limiter를 지나고 **상한 5페이지를 넘으면 throw한다** — 잘린 목록으로 잔고 대조(§9-8)를 하면 다음 페이지의 종목이 유령 포지션으로 오분류된다.
 

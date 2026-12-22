@@ -173,7 +173,7 @@ async function main() {
       const price = floorToTick(prevClose * ORDER_DISCOUNT)
       Object.assign(dump, { prevClose, orderPrice: price })
       for (const { exchange, ordDvsn } of orders) {
-        const order = await call(kis, token, 'VTTC0802U', {
+        const order = await call(kis, token, 'VTTC0012U', {
           path: '/uapi/domestic-stock/v1/trading/order-cash',
           body: {
             CANO: trading.cano, ACNT_PRDT_CD: trading.acntPrdtCd, PDNO: ORDER_TICKER,
@@ -185,7 +185,7 @@ async function main() {
         const row = { exchange, ordDvsn, order }
         if (order.error) row.note = '타임아웃 — 접수 여부 불명. HTS/MTS 미체결 내역을 직접 확인하세요.'
         if (okOf(order) && order.output?.ODNO) {
-          row.cancel = await call(kis, token, 'VTTC0803U', {
+          row.cancel = await call(kis, token, 'VTTC0013U', {
             path: '/uapi/domestic-stock/v1/trading/order-rvsecncl',
             body: {
               CANO: trading.cano, ACNT_PRDT_CD: trading.acntPrdtCd,

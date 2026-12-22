@@ -42,10 +42,12 @@ export function tradingConfig() {
   return { cano, acntPrdtCd, isPaper: mode !== 'live', mode }
 }
 
+// 신 TR(GK · 2026-12) — 공식 문서: 구 TR 은 "사전고지 없이 막힐 수 있으므로 반드시 신TR로 변경이용".
+// ⛔ 구 TR 폴백 금지: 신 TR 실패 뒤 구 TR 재전송은 같은 주문이 두 번 나갈 수 있다(§6.2 · 되돌림은 revert 커밋).
 const TR_ID = {
-  buy: { paper: 'VTTC0802U', live: 'TTTC0802U' },
-  sell: { paper: 'VTTC0801U', live: 'TTTC0801U' },
-  cancel: { paper: 'VTTC0803U', live: 'TTTC0803U' },
+  buy: { paper: 'VTTC0012U', live: 'TTTC0012U' },
+  sell: { paper: 'VTTC0011U', live: 'TTTC0011U' },
+  cancel: { paper: 'VTTC0013U', live: 'TTTC0013U' },
 }
 
 function assertTicker(ticker) {
@@ -69,6 +71,7 @@ async function placeOrder(side, { ticker, qty, price, market = false }, kis, tra
     ORD_DVSN: market ? '01' : '00',
     ORD_QTY: String(qty),
     ORD_UNPR: market ? '0' : String(price),
+    EXCG_ID_DVSN_CD: 'KRX', // GK — 공식 예제 필수 · 모의는 KRX 만 · 미입력 기본값에 기대지 않는다
   }
   const timeoutMs = httpTimeoutMs('KIS_ORDER_TIMEOUT_MS', DEFAULT_ORDER_TIMEOUT_MS)
   let res
@@ -153,6 +156,7 @@ export async function cancel(
     ORD_QTY: qty ? String(qty) : '0',
     ORD_UNPR: '0',
     QTY_ALL_ORD_YN: qty ? 'N' : 'Y',
+    EXCG_ID_DVSN_CD: 'KRX', // GK — 공식 예제 필수 · 원주문과 같은 거래소(우리 주문은 전부 KRX)
   }
   const timeoutMs = httpTimeoutMs('KIS_CANCEL_TIMEOUT_MS', DEFAULT_CANCEL_TIMEOUT_MS)
   let res
