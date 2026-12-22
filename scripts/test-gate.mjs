@@ -38708,4 +38708,123 @@ console.log('\nL0 live 전환 — 데몬 기동 정합·모드 원천·당일 �
     }
   })
 }
+// ---------------------------------------------------------------------------
+// 후보 GO — GUI 설정창 KIS 칸 모드별 표시 (G-GO1~G-GO5)
+// docs/WORK-2026-12-22-go-settings-mode-kis-fields-spec.md §5. 역주입은 exit code 로만 판정한다(gates.md).
+// ---------------------------------------------------------------------------
+console.log('\n후보 GO — 설정창 KIS 칸 모드 배지·문구·저장 전 확인·모의 키 칸·마스킹 (G-GO1~G-GO5)')
+{
+  const goRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const goCode = (...p) => goRead(...p).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const goReq = createRequire(import.meta.url)
+  const goEnv = goReq(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'envFile.js'))
+  const goKis = async () => {
+    const { stripTypeScriptTypes } = await import('node:module')
+    return import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(goRead('gui', 'renderer', 'src', 'components', 'kisMode.ts')) + '\n// ' + Math.random()).toString('base64'))
+  }
+  const view = goRead('gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
+
+  await check('G-GO1 C1·C2 배지·문구 — 원천은 env.mode·env.modeProblem 뿐 · 3갈래(paper/live/불명) · 렌더러 .env·TRADING_MODE 판독 0', async () => {
+    const m = await goKis()
+    assert.equal(m.kisModeView('paper', null), 'paper')
+    assert.equal(m.kisModeView('live', null), 'live')
+    assert.equal(m.kisModeView('paper', '거래 모드 판독 불가'), 'unknown', '모드 불명을 paper 로 접었다')
+    assert.equal(m.kisModeView('live', '셸 환경변수 모드 충돌'), 'unknown')
+    assert.match(m.kisModeBadge('paper'), /모의/)
+    assert.match(m.kisModeBadge('live'), /실전/)
+    assert.match(m.kisModeBadge('unknown'), /불명/)
+    for (const k of ['KIS_APP_KEY', 'KIS_CANO', 'KIS_ACNT_PRDT_CD']) {
+      assert.ok(m.kisHint(k, 'paper') && m.kisHint(k, 'live') && m.kisHint(k, 'paper') !== m.kisHint(k, 'live'), `${k} 문구가 모드별로 갈리지 않는다`)
+    }
+    assert.match(m.kisHint('KIS_CANO', 'live'), /실계좌/, 'live 계좌번호 문구가 실계좌를 말하지 않는다')
+    assert.doesNotMatch(m.kisHint('KIS_CANO', 'live'), /모의투자 참가/, 'live 에 모의 전용 문구가 남았다(P2)')
+    assert.equal(m.kisHint('TELEGRAM_CHAT_ID', 'live'), null)
+    const code = goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
+    assert.match(code, /kisModeView\(env\.mode, env\.modeProblem\)/, '배지 원천이 env.mode·env.modeProblem 이 아니다')
+    assert.match(code, /kisModeBadge\(kisView\)/, 'KIS 섹션 배지가 없다')
+    assert.ok(!/KIS_FIELDS[\s\S]*?hint: '모의투자 참가/.test(code.slice(code.indexOf('const KIS_FIELDS'), code.indexOf('const KIS_PAPER_FIELDS'))), 'KIS_FIELDS 에 모의 고정 hint 가 남았다')
+    for (const f of ['kisMode.ts', 'SettingsView.tsx']) {
+      const c = goCode('gui', 'renderer', 'src', 'components', f)
+      assert.ok(!/TRADING_MODE|process\.env|\.env['"`]/.test(c), `${f} 가 모드를 직접 판독한다`)
+    }
+  })
+
+  await check('G-GO2 C3 저장 전 확인 — 앱키·시크릿·계좌번호 중 하나면 확인 · 그 밖은 없음 · 문구에 현재 모드명 · submit 배선', async () => {
+    const m = await goKis()
+    for (const k of ['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO']) assert.equal(m.needsKisModeConfirm(['POLL_WATCH_SEC', k]), true, `${k} 저장에 확인이 없다`)
+    assert.equal(m.needsKisModeConfirm(['TELEGRAM_CHAT_ID', 'KIS_APP_KEY_EXPIRES']), false, 'KIS 키가 아닌 저장에 확인창이 뜬다')
+    assert.equal(m.needsKisModeConfirm([]), false)
+    assert.match(m.kisModeConfirmText('paper'), /모의\(paper\)/)
+    assert.match(m.kisModeConfirmText('live'), /실전\(live\)/)
+    assert.doesNotMatch(m.kisModeConfirmText('unknown'), /모의\(paper\)|실전\(live\)입니다/, '모드 불명 확인창이 특정 모드를 말한다')
+    const code = goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
+    const sub = code.slice(code.indexOf('const submit = async'), code.indexOf('const clearKey'))
+    const iConf = sub.indexOf('needsKisModeConfirm(Object.keys(updates))')
+    const iSave = sub.indexOf('await save(updates)')
+    assert.ok(iConf > 0 && iSave > iConf && /window\.confirm\(kisModeConfirmText\(kisView\)\)\) return/.test(sub), '확인창이 저장 앞에 없다')
+  })
+
+  await check('G-GO3 C4 분봉 수집용 모의 키 — main 화이트리스트 secret · paper·.env 없음·모드 오타 거부 · live 허용 · 화면은 live 에서만', async () => {
+    const st = goCode('gui', 'main', 'settings.ts')
+    for (const k of ['KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET']) {
+      assert.match(st, new RegExp(`${k}: \\{ secret: true, validate: secretLike\\(`), `${k} 가 secret 화이트리스트에 없다`)
+    }
+    const b = goEnv.modeBoundSaveBlock
+    const paper = 'TRADING_MODE=paper\nKIS_BASE_URL=https://openapivts.koreainvestment.com:29443\n'
+    const live = 'TRADING_MODE=live\nKIS_BASE_URL=https://openapi.koreainvestment.com:9443\n'
+    assert.equal(b(paper, null, ['KIS_PAPER_APP_KEY'])?.code, 400, 'paper 에서 모의 키 저장을 받았다')
+    assert.equal(b(null, null, ['KIS_PAPER_APP_SECRET'])?.code, 400, '.env 없음(paper)에서 모의 키 저장을 받았다')
+    assert.equal(b('TRADING_MODE=lvie\n', null, ['KIS_PAPER_APP_KEY'])?.code, 400, '모드 오타를 live 로 읽었다')
+    assert.equal(b(live, null, ['KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET']), null, 'live 에서 모의 키 저장이 막혔다')
+    assert.equal(b(paper, null, ['KIS_APP_KEY', 'KIS_CANO']), null, 'paper 에서 일반 KIS 저장이 막혔다')
+    assert.equal(b(paper, null, ['TELEGRAM_CHAT_ID']), null)
+    const r = b(paper, null, ['KIS_PAPER_APP_KEY'])
+    assert.ok(!/[A-Za-z0-9]{20,}/.test(r.error), '사유에 값처럼 보이는 문자열이 실렸다')
+    const save = st.slice(st.indexOf('function saveEnv('), st.indexOf('\n}\n', st.indexOf('function saveEnv(')))
+    const iBlock = save.indexOf('modeBoundSaveBlock(readEnvText(roots.data), modeProblemOf(roots.data), Object.keys(clean))')
+    const iWrite = save.indexOf('writeEnvKeys(')
+    assert.ok(iBlock > 0 && iWrite > iBlock, 'saveEnv 가 쓰기 전에 modeBoundSaveBlock 을 거치지 않는다')
+    assert.match(goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx'), /\{kisView === 'live' && KIS_PAPER_FIELDS\.map\(renderField\)\}/, '모의 키 칸이 live 에서만 그려지지 않는다')
+  })
+
+  await check('G-GO4 C5 마스킹 — MASK_KEYS 에 모의 키 2종 · live .env 의 모의 키 값이 자식 출력에서 가려진다', async () => {
+    const cp = goReq(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'childProc.js'))
+    const root = mkdtempSync(join(tmpdir(), 'go4-'))
+    try {
+      const pk = 'PAPERKEYgo4' + Math.random().toString(36).slice(2, 12)
+      const ps = 'PAPERSECgo4' + Math.random().toString(36).slice(2, 12)
+      writeFileSync(join(root, '.env'), `TRADING_MODE=live\nKIS_PAPER_APP_KEY=${pk}\nKIS_PAPER_APP_SECRET=${ps}\n`)
+      cp.loadMaskTargets(root)
+      const out = cp.scrub(`수집 실패 appkey=${pk} secret=${ps}`)
+      assert.ok(!out.includes(pk), '모의 앱키가 가려지지 않았다')
+      assert.ok(!out.includes(ps), '모의 앱시크릿이 가려지지 않았다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-GO5 C6 모드 불명 잠금 — 판독 불가·셸 충돌이면 모드에 묶인 KIS 키 저장 409 · 지우기도 · 그 밖은 통과 · 화면 입력 잠금', async () => {
+    const b = goEnv.modeBoundSaveBlock
+    const paper = 'TRADING_MODE=paper\n'
+    for (const reason of ['거래 모드 판독 불가', '셸 환경변수 모드 충돌']) {
+      for (const k of ['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD', 'KIS_PAPER_APP_KEY']) {
+        assert.equal(b(paper, reason, [k])?.code, 409, `${reason} 에서 ${k} 저장을 받았다`)
+      }
+      assert.equal(b(paper, reason, ['TELEGRAM_CHAT_ID', 'POLL_WATCH_SEC']), null, `${reason} 에서 KIS 밖 저장까지 막았다`)
+    }
+    assert.match(b(paper, '셸 환경변수 모드 충돌', ['KIS_APP_KEY']).error, /셸/, '셸 충돌 안내가 셸을 말하지 않는다')
+    // 신규 설치(.env 없음) — 모드 불명이 아니라 paper 다. 여기가 불명이 되면 첫 키를 영영 못 넣는다(리뷰 권고 4).
+    const fresh = mkdtempSync(join(tmpdir(), 'go5-'))
+    try {
+      assert.equal(goEnv.modeProblemOf(fresh, {}), null, '.env 없음이 모드 불명으로 읽힌다 — 신규 설치가 KIS 키를 못 넣는다')
+      assert.equal(b(goEnv.readEnvText(fresh), goEnv.modeProblemOf(fresh, {}), ['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD']), null, '신규 설치의 KIS 키 저장이 막혔다')
+    } finally {
+      rmSync(fresh, { recursive: true, force: true })
+    }
+    const code = goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
+    assert.match(code, /const fieldLocked = locked \|\| \(!!f\.modeBound && kisView === 'unknown'\)/, '모드 불명 입력 잠금이 없다')
+    const kisArr = code.slice(code.indexOf('const KIS_FIELDS'), code.indexOf('const TELEGRAM_FIELDS'))
+    assert.equal((kisArr.match(/modeBound: true/g) || []).length, 6, '모드에 묶인 칸 표식이 6개가 아니다(앱키·시크릿·계좌·상품코드·모의 키 2)')
+  })
+}
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

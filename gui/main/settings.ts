@@ -12,6 +12,7 @@ import {
   expiryReason,
   KEY_EXPIRY_FIELDS,
   missingRequired,
+  modeBoundSaveBlock,
   modeOf,
   modeProblemOf,
   paperCoherenceUpdates,
@@ -140,6 +141,10 @@ const FIELDS: Record<string, FieldSpec> = {
   KIS_APP_SECRET: { secret: true, validate: secretLike('앱시크릿') },
   KIS_CANO: { secret: false, validate: digits('계좌번호') },
   KIS_ACNT_PRDT_CD: { secret: false, validate: digits('상품코드') },
+  // 후보 GO C4 — live 에서만 쓰는 분봉 수집용 모의 키(L0 C5). paper 에서의 저장은 `modeBoundSaveBlock` 이 거부한다.
+  //   ⛔ 이 키를 `process.env`·`.env` 에서 **읽어** 쓰는 코드를 gui/main 에 만들지 마라(판독자 1곳 · G-LV5) — 여기는 쓰기와 등록 여부 표시뿐이다.
+  KIS_PAPER_APP_KEY: { secret: true, validate: secretLike('분봉 수집용 모의 앱키') },
+  KIS_PAPER_APP_SECRET: { secret: true, validate: secretLike('분봉 수집용 모의 앱시크릿') },
   // 후보 AK — 텔레그램 봇 알림. 값 검증은 `TELEGRAM_BOT_RE`·`TELEGRAM_CHAT_RE`(바로 위) 가 한다.
   //
   // ★ **`TELEGRAM_CHAT_ID` 는 `secret: false` 다.** 비밀이 아니고(봇 토큰 없이는 쓸모가 없다),
@@ -418,6 +423,14 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
     clean[key] = value
   }
   if (Object.keys(clean).length === 0) return { error: '변경할 항목이 없습니다.', code: 400 }
+
+  // 후보 GO C4·C6 — 모드에 묶인 KIS 키(어느 계좌용인지가 모드에 달린 값). 지우기(null)도 같은 문을 지난다.
+  try {
+    const modeBlock = modeBoundSaveBlock(readEnvText(roots.data), modeProblemOf(roots.data), Object.keys(clean))
+    if (modeBlock) return modeBlock
+  } catch (e) {
+    return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
+  }
 
   let derived: Record<string, string>
   let expiryCleared: string[] = []

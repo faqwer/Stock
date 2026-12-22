@@ -346,6 +346,59 @@ export function modeProblemOf(dataRoot: string, shellEnv: NodeJS.ProcessEnv = pr
   return !r.ok && (r.reason === '거래 모드 판독 불가' || r.reason === '셸 환경변수 모드 충돌') ? r.reason : null
 }
 
+/**
+ * 후보 GO — 어느 계좌용인지가 **모드에 묶인** 키. 이 값들은 "지금 모드의 계좌" 를 뜻한다(저장 구조는 하나 · 스펙 §3).
+ * `KIS_PAPER_*` 는 live 에서만 쓰는 분봉 수집용 모의 키다(L0 C5 · 판독자는 `kis-minute.mjs::minuteKisSource` 1곳).
+ */
+export const MODE_BOUND_KIS_KEYS = [
+  'KIS_APP_KEY',
+  'KIS_APP_SECRET',
+  'KIS_CANO',
+  'KIS_ACNT_PRDT_CD',
+  'KIS_PAPER_APP_KEY',
+  'KIS_PAPER_APP_SECRET',
+] as const
+export const PAPER_ONLY_KIS_KEYS = ['KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET'] as const
+
+/**
+ * 후보 GO C4·C6 — 설정 저장 중 모드에 묶인 KIS 키의 거부 사유. 통과면 null.
+ *
+ * - C6(Q1): 모드 판독 불가·셸 충돌(`modeProblemOf`)이면 모드에 묶인 키 저장을 막는다 — 어느 계좌용 값인지 확정할 수 없다.
+ * - C4(Q3): paper(또는 `.env` 없음)에서 `KIS_PAPER_*` 저장은 거부 — 화면에 없는 칸의 입력은 손상 입력이다.
+ *   모드 판정은 **엄격** 판독(`strictModeOf`)이다 — 표시용 `modeOf` 는 오타를 paper 로 접는다.
+ * 사유 문구에 값을 싣지 않는다(키 이름·모드만).
+ */
+export function modeBoundSaveBlock(
+  text: string | null,
+  modeProblem: string | null,
+  keys: readonly string[],
+): { error: string; code: 400 | 409 } | null {
+  const bound = keys.filter((k) => (MODE_BOUND_KIS_KEYS as readonly string[]).includes(k))
+  if (bound.length === 0) return null
+  if (modeProblem !== null) {
+    // 사유별 안내(리뷰 권고 2) — 셸 충돌은 `.env` 가 아니라 셸에 남은 export 가 원인이다.
+    const fix =
+      modeProblem === '셸 환경변수 모드 충돌'
+        ? '셸(프로세스)에서 export 한 KIS_*·TRADING_MODE 값을 지우고 GUI 를 다시 켜십시오'
+        : '.env 의 TRADING_MODE 를 먼저 고치십시오'
+    return {
+      error: `거래 모드를 확정할 수 없어(${modeProblem}) KIS 앱키·계좌를 저장하지 않습니다 — 어느 계좌용 값인지 알 수 없습니다. ${fix}: ${bound.join(', ')}`,
+      code: 409,
+    }
+  }
+  const paperOnly = bound.filter((k) => (PAPER_ONLY_KIS_KEYS as readonly string[]).includes(k))
+  if (paperOnly.length > 0) {
+    const m = text === null ? ({ ok: true, mode: 'paper' } as const) : strictModeOf(text)
+    if (!m.ok || m.mode !== 'live') {
+      return {
+        error: `분봉 수집용 모의 키는 실전(live) 모드에서만 저장합니다 — 모의(paper)에서는 위 KIS 앱키가 곧 모의 키입니다: ${paperOnly.join(', ')}`,
+        code: 400,
+      }
+    }
+  }
+  return null
+}
+
 /** live → paper 되돌리기·최초 생성의 갱신분(모드·주소 짝). 주소 리터럴의 소유자가 이 모듈이라 여기 둔다. */
 export function paperModeUpdates(): { TRADING_MODE: 'paper'; KIS_BASE_URL: string } {
   return { TRADING_MODE: 'paper', KIS_BASE_URL: BASE_URL_BY_MODE.paper }

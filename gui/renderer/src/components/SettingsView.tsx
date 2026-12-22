@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useKeepAwake } from '../hooks/useKeepAwake'
 import { useAmbientPref } from '../shared/lib/ambientPref'
 import type { UseSettings } from '../hooks/useSettings'
+import { kisHint, kisModeBadge, kisModeConfirmText, kisModeView, needsKisModeConfirm } from './kisMode'
 import styles from './Settings.module.css'
 
 /**
@@ -49,6 +50,11 @@ interface FieldMeta {
    * Q3 판정(키를 바꾸고 만료일을 안 적으면 비운다)은 main 이 한다 — 여기는 안내만 한다(D2).
    */
   expiryFor?: string
+  /**
+   * 후보 GO — 어느 계좌용인지가 거래 모드에 달린 칸(앱키·시크릿·계좌·상품코드·분봉 수집용 모의 키).
+   * 모드 불명이면 입력을 잠근다(C6 · 저장 거부의 원천은 main `modeBoundSaveBlock`).
+   */
+  modeBound?: boolean
 }
 
 /** D1 — 만료일 칸 공통 안내. */
@@ -88,17 +94,18 @@ const KIS_FIELDS: FieldMeta[] = [
     label: '앱키',
     secret: true,
     required: true,
-    hint: 'KIS 개발자센터에서 발급. 모의투자용과 실전용이 다릅니다.',
+    modeBound: true,
+    // 안내 문구는 모드별이다(후보 GO C2 · `kisMode.ts::kisHint`). 여기 hint 는 쓰지 않는다.
   },
   expiryField('KIS_APP_KEY', '앱키'),
-  { key: 'KIS_APP_SECRET', label: '앱시크릿', secret: true, required: true },
+  { key: 'KIS_APP_SECRET', label: '앱시크릿', secret: true, required: true, modeBound: true },
   {
     key: 'KIS_CANO',
     label: '계좌번호(앞 8자리)',
     secret: false,
     required: true,
     placeholder: '00000000',
-    hint: '모의투자 참가 신청 후 발급된 계좌번호. 앱키와 연결돼 있어야 주문이 나갑니다.',
+    modeBound: true,
   },
   {
     key: 'KIS_ACNT_PRDT_CD',
@@ -106,8 +113,24 @@ const KIS_FIELDS: FieldMeta[] = [
     secret: false,
     required: true,
     placeholder: '01',
-    hint: '계좌번호 뒤 2자리. 주식 위탁계좌는 보통 01입니다.',
+    modeBound: true,
   },
+]
+
+/**
+ * 후보 GO C4 — live 에서만 보이는 분봉 수집용 모의 키(L0 C5). paper 에서는 그리지 않는다(paper 에서는 위 앱키가 곧 모의 키 ·
+ * main 도 paper 저장을 거부한다). 필수 아님 · 지우기 있음.
+ */
+const KIS_PAPER_FIELDS: FieldMeta[] = [
+  {
+    key: 'KIS_PAPER_APP_KEY',
+    label: '분봉 수집용 모의 앱키(선택)',
+    secret: true,
+    required: false,
+    modeBound: true,
+    hint: '실전(live)에서도 분봉 수집은 모의 키·모의 주소로만 돕니다. 비우면 수집만 건너뜁니다(매매 무영향).',
+  },
+  { key: 'KIS_PAPER_APP_SECRET', label: '분봉 수집용 모의 앱시크릿(선택)', secret: true, required: false, modeBound: true },
 ]
 
 /**
@@ -281,6 +304,8 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
   }
 
   const locked = env.locked
+  // 후보 GO — 모드 원천은 main 의 env.mode·env.modeProblem 뿐이다(⛔ 렌더러 `.env` 판독 금지 · G-LV8).
+  const kisView = kisModeView(env.mode, env.modeProblem)
   const missing = new Set(env.missingRequired)
   // 후보 DL — 만료일 칸 메타(키 → 그 칸). Q3 와 짝을 맞추는 데 쓴다.
   const fieldMeta = new Map(
@@ -301,6 +326,8 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
   const submit = async () => {
     const updates: Record<string, string> = {}
     for (const k of dirtyKeys) updates[k] = draft[k].trim()
+    // 후보 GO C3(Q2) — 앱키·시크릿·계좌가 바뀌는 저장은 두 모드 모두 현재 모드를 확인받는다.
+    if (needsKisModeConfirm(Object.keys(updates)) && !window.confirm(kisModeConfirmText(kisView))) return
     const ok = await save(updates)
     if (ok) setDraft({})
   }
@@ -316,6 +343,9 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
   const renderField = (f: FieldMeta) => {
     const state = env.fields[f.key]
     const isMissing = missing.has(f.key)
+    // 후보 GO C6(Q1) — 모드 불명이면 모드에 묶인 칸을 잠근다.
+    const fieldLocked = locked || (!!f.modeBound && kisView === 'unknown')
+    const hint = (f.modeBound ? kisHint(f.key, kisView) : null) ?? f.hint
     // 값이 화면으로 안 내려오는 칸(시크릿 + hidden)은 표시 방식이 같다 — 빈 칸 + 등록 여부 배지.
     const masked = f.secret || !!f.hidden
     // 키를 고치는 중이면 만료일 칸은 저장된 (옛 키의) 값을 보여 주지 않는다 — 보이는 그대로 저장된다.
@@ -335,7 +365,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
             <select
               id={`env-${f.key}`}
               className={styles.input}
-              disabled={locked}
+              disabled={fieldLocked}
               value={value === '' ? f.options[0].value : value}
               onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
             >
@@ -356,7 +386,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
             // 브라우저 자동완성이 시크릿 칸에 엉뚱한 값을 채우지 않게 한다.
             autoComplete="off"
             spellCheck={false}
-            disabled={locked}
+            disabled={fieldLocked}
             placeholder={
               masked ? (state?.set ? '등록됨 — 새 값을 넣으면 교체됩니다' : '미등록') : f.placeholder
             }
@@ -377,7 +407,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
             <button
               type="button"
               className={`${styles.btn} ${styles.btnGhost}`}
-              disabled={locked || busy}
+              disabled={fieldLocked || busy}
               onClick={() => void clearKey(f.key, f.label)}
             >
               지우기
@@ -394,7 +424,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
         ) : editingKeyFor(f) ? (
           <p className={styles.hint}>새 키의 만료일(선택). {EXPIRY_HINT}</p>
         ) : (
-          f.hint && <p className={styles.hint}>{f.hint}</p>
+          hint && <p className={styles.hint}>{hint}</p>
         )}
       </div>
     )
@@ -440,6 +470,14 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
         <div className={styles.sectionHead}>
           <h3 className={styles.sectionTitle}>한국투자증권(KIS) 연동</h3>
           <span className={styles.req}>* 필수</span>
+          {/* 후보 GO C1 — 이 칸들이 어느 계좌용인지. 원천 = main 의 env.mode·env.modeProblem. */}
+          <span
+            className={`${styles.badge} ${
+              kisView === 'live' ? styles.badgeBlocked : kisView === 'unknown' ? styles.badgeWarn : styles.badgeNeutral
+            }`}
+          >
+            {kisModeBadge(kisView)}
+          </span>
         </div>
         {missing.size > 0 && (
           <p className={styles.alert}>
@@ -448,6 +486,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           </p>
         )}
         {KIS_FIELDS.map(renderField)}
+        {kisView === 'live' && KIS_PAPER_FIELDS.map(renderField)}
       </section>
 
       {/* ── 권장: 텔레그램 ── */}

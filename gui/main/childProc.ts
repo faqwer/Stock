@@ -29,7 +29,7 @@ const TAIL_LINE_MAX = 300
 const maskTargets: string[] = []
 
 /**
- * 값으로 가리는 비밀(후보 AQ 규칙 8 · DL 이 KRX·DART 를 더해 6종). `.env` 경로와 `process.env` 경로가 **같은 목록**을
+ * 값으로 가리는 비밀(후보 AQ 규칙 8 · DL 이 KRX·DART 를 더해 6종 · GO 가 모의 키 2종을 더해 8종). `.env` 경로와 `process.env` 경로가 **같은 목록**을
  * 본다 — 두 벌이면 한쪽만 늘어난다.
  * ⛔ `SUPABASE_ANON_KEY` 는 넣지 마라(공개값 · 웹 번들에 들어간다 · 가리면 진단만 어려워진다).
  * ⛔ 토큰 "형태" 를 정규식으로 추정해 지우지 마라 — 오탐이 진단 문구를 뭉개고 실패해도 아무도 모른다.
@@ -37,6 +37,9 @@ const maskTargets: string[] = []
 const MASK_KEYS = [
   'KIS_APP_KEY',
   'KIS_APP_SECRET',
+  // 후보 GO C5 — live `.env` 의 분봉 수집용 모의 키(L0 C5). 실전 키와 똑같이 가린다.
+  'KIS_PAPER_APP_KEY',
+  'KIS_PAPER_APP_SECRET',
   'TELEGRAM_BOT_TOKEN',
   'SUPABASE_SERVICE_ROLE_KEY',
   // 후보 DL(Q2) — 설정 화면이 이 두 키도 받게 되면서 더했다. DART 키는 쿼리스트링(`crtfc_key`)에 실린다(`K`).
