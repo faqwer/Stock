@@ -29,6 +29,7 @@ import MobileQrDialog from './components/MobileQrDialog'
 // Electron 전용 클래스를 새로 만들지 않는다.
 import settingsStyles from './components/Settings.module.css'
 import SettingsView, { type SettingsSection } from './components/SettingsView'
+import { envModeView } from './components/kisMode'
 import StatusBadges, { blockChipKeyOf } from './components/StatusBadges'
 import StrategiesView from './components/StrategiesView'
 import BacktestView from './components/BacktestView'
@@ -212,6 +213,7 @@ export default function App() {
           <DaemonControl
             onOpenSettings={openSettings}
             daemon={daemon}
+            modeView={envModeView(settings.env)}
             premarket={premarket}
             rollover={rollover}
             postmarket={postmarket}
@@ -424,7 +426,7 @@ export default function App() {
           <div className={sharedStyles.header}>
             <div>
               <h1 className={sharedStyles.title}>자동매매 데몬 제어 GUI</h1>
-              <p className={sharedStyles.subtitle}>KIS 모의투자 · 데몬 제어(로컬) + 스냅샷 관측</p>
+              <p className={sharedStyles.subtitle}>KIS 자동매매 · 데몬 제어(로컬) + 스냅샷 관측</p>
             </div>
             <div className={sharedStyles.headerActions}>
               {snapshot.status === 'ready' && (

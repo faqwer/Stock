@@ -38609,6 +38609,45 @@ console.log('\n후보 GO-2 — 설정 화면 계좌 2섹션·길게 누르기 �
       assert.ok(!/(env\.|\.fields\??\.|\[['"])(TRADING_MODE|KIS_BASE_URL)\b|process\.env/.test(c), `${f} 가 모드를 직접 판독한다`)
     }
   })
+
+  // 2026-12-23 실물 — 실전 전환 뒤에도 버튼·확인창이 "모의(paper) 기동 · 모의계좌 주문" 이었다(main 은 .env 모드로 띄운다 = 실전 데몬).
+  await check('G-GO11 ★★ 기동 버튼·확인창·가동 배지 — 실전을 모의라고 하지 않는다 · 불명·미판독 = 모의로 접지 않는다 · 확인창은 누른 순간 .env 를 다시 읽는다', async () => {
+    const m = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(rr('components', 'kisMode.ts')) + '\n// ' + Math.random()).toString('base64'))
+    const env = { mode: 'paper', modeProblem: null, readError: null }
+    assert.equal(m.envModeView(env), 'paper')
+    assert.equal(m.envModeView({ ...env, mode: 'live' }), 'live')
+    for (const bad of [null, { ...env, readError: 'EBUSY' }, { ...env, modeProblem: '거래 모드 판독 불가' }]) assert.equal(m.envModeView(bad), 'unknown')
+    const texts = (v) => [m.startButtonView(v).text, m.startButtonView(v).title, m.startConfirmText(v)]
+    for (const t of texts('live')) { assert.ok(!/모의|paper/.test(t), `실전인데 모의라고 한다: ${t}`); assert.match(t, /실전\(live\)|실계좌/) }
+    for (const t of texts('paper')) { assert.ok(!/실전|실계좌|live/.test(t), `모의인데 실전이라고 한다: ${t}`); assert.match(t, /모의/) }
+    for (const t of texts('unknown')) assert.ok(!/모의|paper/.test(t), `불명을 모의로 접었다: ${t}`)
+    assert.match(m.startConfirmText('unknown'), /실계좌/)
+    assert.equal(m.runningBadgeText('live', false), '가동 중 · 실전(live)')
+    assert.equal(m.runningBadgeText('paper', false), '가동 중 · 모의(paper)')
+    assert.equal(m.runningBadgeText('live', true), '가동 중 · 드라이런')
+    assert.equal(m.runningBadgeText(null, null), '가동 중 · 모드 미확인')
+    // 배선 — 문구 사본 0 · 확인창 재료 = 누른 순간의 판독 · 확인이 기동보다 먼저
+    const dc = rrCode('components', 'DaemonControl.tsx')
+    assert.ok(!/모의\(paper\)|모의계좌/.test(dc), 'DaemonControl 에 모드 고정 문구가 있다')
+    assert.match(dc, /\{startButtonView\(modeView\)\.text\}/)
+    assert.match(dc, /runningBadgeText\(status\.mode, status\.dryRun\)/)
+    const app = rrCode('App.tsx')
+    assert.match(app, /modeView=\{envModeView\(settings\.env\)\}/)
+    assert.ok(!/KIS 모의투자/.test(app), '머리글이 모드를 모의로 고정한다')
+    const ud = rrCode('hooks', 'useDaemon.ts')
+    const st = ud.slice(ud.indexOf('const start = useCallback('), ud.indexOf('const stop = useCallback('))
+    assert.ok(!/모의|실전/.test(st), 'useDaemon 에 모드 문구 사본이 있다')
+    // 순서·조건·폴백을 통째로 잠근다 — 부분 단언은 `if (dryRun)`(실주문에서 확인창 소멸)·`catch { view = 'paper' }` 를 통과시켰다(리뷰 권고 1)
+    assert.match(st, /await run\(async \(\) => \{\s*if \(!dryRun\) \{\s*let view: KisModeView = 'unknown'\s*try \{\s*const env = await window\.env\.read\(\)\s*if \(!isIpcError\(env\)\) view = envModeView\(env\)\s*\} catch \{\}\s*if \(!window\.confirm\(startConfirmText\(view\)\)\) return undefined\s*\}\s*return window\.daemon\.start\(dryRun\)/, '불명 기본값 → 판독 → 확인 → 기동 배선이 바뀌었다')
+    const starts = readdirSync(src, { recursive: true }).map(String).filter((f) => /\.tsx?$/.test(f)).reduce((n, f) => n + (rrCode(f).match(/\bdaemon\??\.start\(/g) ?? []).length, 0)
+    assert.equal(starts, 1, '확인을 거치지 않는 기동 경로가 렌더러에 있다')
+    assert.match(dc, /title=\{canStart \? startButtonView\(modeView\)\.title : \(blockReason \?\? ''\)\}/, '툴팁이 모드를 따르지 않는다')
+    // .env 판독 실패를 모의로 그리지 않는다(main 의 표시용 폴백 mode:'paper')
+    assert.match(rrCode('components', 'StatusBadges.tsx'), /else if \(envModeView\(env\) === 'paper'\)/)
+    assert.match(rrCode('components', 'SettingsView.tsx'), /\) : kisView !== 'paper' \? null : \(/)
+    const liveTerm = JSON.stringify(JSON.parse(readFileSync(join(REPO_ROOT_PATH, 'shared', 'glossary.json'), 'utf8')))
+    assert.ok(!/데몬을 기동하지 않는다|아직 만들지 않았다/.test(liveTerm), '용어 사전이 실전에서 GUI 가 데몬을 안 띄운다고 말한다')
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -38936,7 +38975,7 @@ console.log('\n후보 GO — 설정창 KIS 칸 모드 배지·문구·저장 전
     assert.doesNotMatch(m.kisHint('KIS_LIVE_CANO'), /모의투자 참가/, '실전 칸에 모의 전용 문구가 남았다(P2)')
     assert.equal(m.kisHint('TELEGRAM_CHAT_ID'), null)
     const code = goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
-    assert.match(code, /kisModeView\(env\.mode, env\.modeProblem\)/, '배지 원천이 env.mode·env.modeProblem 이 아니다')
+    assert.match(code, /const kisView = envModeView\(env\)/, '배지 원천이 envModeView(main 의 mode·modeProblem·readError)가 아니다')
     assert.match(code, /kisSectionBadge\(account, kisView\)/, '계좌 섹션 배지가 없다')
     for (const f of ['kisMode.ts', 'SettingsView.tsx', 'ModeSwitch.tsx', 'holdSwitch.ts']) {
       const c = goCode('gui', 'renderer', 'src', 'components', f)

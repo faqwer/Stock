@@ -1,5 +1,5 @@
 import type { EnvState } from '../hooks/useSettings'
-import { kisModeView, requiredLabel } from './kisMode'
+import { envModeView, requiredLabel } from './kisMode'
 import type { SettingsSection } from './SettingsView'
 import styles from './Settings.module.css'
 
@@ -106,7 +106,7 @@ export function statusBadgeItems(env: EnvState, opts: { suppressKey?: string | n
       mark: '✕',
       // 어느 항목이 빠졌는지 이름으로 알린다 — "기동 실패" 후 로그를 뒤지게 하지 않는다.
       // main 은 활성 키 이름을 준다 — 설정에서 채울 칸(지금 쓰는 계좌)의 이름으로 바꿔 적는다(GO-2).
-      text: `필수 설정 누락 — 데몬 기동 불가 (${env.missingRequired.map((k) => requiredLabel(k, kisModeView(env.mode, env.modeProblem))).join(' · ')})`,
+      text: `필수 설정 누락 — 데몬 기동 불가 (${env.missingRequired.map((k) => requiredLabel(k, envModeView(env))).join(' · ')})`,
       section: 'kis',
     })
   }
@@ -138,8 +138,8 @@ export function statusBadgeItems(env: EnvState, opts: { suppressKey?: string | n
       text: '실전(live) — 실계좌 주문',
       section: 'mode',
     })
-  } else if (!env.modeProblem) {
-    // 판독 불가면 "모의" 라고 단정하지 않는다(`env.mode` 는 표시용 폴백일 수 있다).
+  } else if (envModeView(env) === 'paper') {
+    // 판독 불가(모드 판독 실패·.env 판독 실패)면 "모의" 라고 단정하지 않는다(`env.mode` 는 표시용 폴백일 수 있다).
     items.push({
       key: 'mode',
       level: 'neutral',

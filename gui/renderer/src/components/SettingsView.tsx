@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useKeepAwake } from '../hooks/useKeepAwake'
 import { useAmbientPref } from '../shared/lib/ambientPref'
 import type { UseSettings } from '../hooks/useSettings'
-import { draftIsDirty, kisHint, kisModeConfirmText, kisModeView, kisSectionBadge, needsKisModeConfirm, requiredLabel, type KisAccount } from './kisMode'
+import { draftIsDirty, envModeView, kisHint, kisModeConfirmText, kisSectionBadge, needsKisModeConfirm, requiredLabel, type KisAccount } from './kisMode'
 import { ModeSwitchPanel } from './ModeSwitch'
 import styles from './Settings.module.css'
 
@@ -293,8 +293,8 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
   }
 
   const locked = env.locked
-  // 후보 GO — 모드 원천은 main 의 env.mode·env.modeProblem 뿐이다(⛔ 렌더러 `.env` 판독 금지 · G-LV8).
-  const kisView = kisModeView(env.mode, env.modeProblem)
+  // 후보 GO — 모드 원천은 main 의 env.mode·env.modeProblem·env.readError 뿐이다(⛔ 렌더러 `.env` 판독 금지 · G-LV8).
+  const kisView = envModeView(env)
   const missing = new Set(env.missingRequired)
   // 후보 DL — 만료일 칸 메타(키 → 그 칸). Q3 와 짝을 맞추는 데 쓴다.
   const fieldMeta = new Map(
@@ -576,7 +576,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           <p className={styles.alert}>
             ▲ <strong>실전(live)</strong> 모드 — GUI 자동화가 <strong>실계좌</strong>로 주문합니다.
           </p>
-        ) : env.modeProblem ? null : (
+        ) : kisView !== 'paper' ? null : (
           <p className={styles.sectionNote}>
             현재 <strong>모의(paper)</strong> — KIS 모의투자 서버로 주문이 나갑니다. KIS 주소는 모드에서
             자동으로 정해지므로 따로 입력하지 않습니다.

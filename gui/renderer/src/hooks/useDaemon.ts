@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { envModeView, startConfirmText, type KisModeView } from '../components/kisMode'
 import type { PositionInfo } from '../shared/types/snapshot'
 
 /**
@@ -157,16 +158,19 @@ export function useDaemon(): UseDaemon {
 
   const start = useCallback(
     async (dryRun: boolean) => {
-      if (!dryRun) {
-        // paper는 실제 모의계좌 주문이 나간다. 확인 없이 띄우지 않는다.
-        const ok = window.confirm(
-          '모의(paper) 모드로 데몬을 기동합니다.\n\n' +
-            '실제 모의계좌 주문이 나갑니다.\n' +
-            '창을 닫아도 데몬은 계속 동작합니다.',
-        )
-        if (!ok) return
-      }
-      await run(() => window.daemon.start(dryRun))
+      await run(async () => {
+        if (!dryRun) {
+          // 실제 주문이 나간다. 확인 없이 띄우지 않는다 — 어느 계좌인지는 누른 순간의 .env 로 말한다
+          // (화면이 들고 있는 값은 낡았을 수 있고, main 은 이 시점의 .env 모드로 띄운다). 못 읽으면 불명이라고 적는다.
+          let view: KisModeView = 'unknown'
+          try {
+            const env = await window.env.read()
+            if (!isIpcError(env)) view = envModeView(env)
+          } catch {}
+          if (!window.confirm(startConfirmText(view))) return undefined
+        }
+        return window.daemon.start(dryRun)
+      })
     },
     [run],
   )

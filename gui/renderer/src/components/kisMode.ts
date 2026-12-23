@@ -21,6 +21,36 @@ export function kisModeView(mode: 'paper' | 'live', modeProblem: string | null):
   return mode === 'live' ? 'live' : 'paper'
 }
 
+/** `.env` 판독 결과 → 문구용 모드. 아직 못 읽었거나(null) 판독 실패면 `unknown` — main 의 표시용 폴백(paper)을 믿지 않는다. */
+export function envModeView(env: { mode: 'paper' | 'live'; modeProblem: string | null; readError: string | null } | null): KisModeView {
+  return env === null || env.readError !== null ? 'unknown' : kisModeView(env.mode, env.modeProblem)
+}
+
+/**
+ * 데몬 기동 버튼 · 확인창 문구 (2026-12-23).
+ * main `startDaemon` 은 `.env` 의 모드로 띄운다 — 문구를 "모의" 로 고정하면 실전 데몬을 모의인 줄 알고 켠다.
+ * ⛔ 불명을 모의로 접지 마라.
+ */
+export function startButtonView(view: KisModeView): { text: string; title: string } {
+  if (view === 'live') return { text: '실전(live) 기동', title: '실계좌에 실제 돈으로 주문이 나갑니다.' }
+  if (view === 'paper') return { text: '모의(paper) 기동', title: '실제 모의계좌 주문이 나갑니다.' }
+  return { text: '데몬 기동', title: '거래 모드를 확인하지 못했습니다 — 실전이면 실계좌 주문이 나갑니다.' }
+}
+
+export function startConfirmText(view: KisModeView): string {
+  const tail = '창을 닫아도 데몬은 계속 동작합니다.'
+  if (view === 'live') return `⚠️ 실전(live) 모드로 데몬을 기동합니다.\n\n실계좌에 실제 돈으로 주문이 나갑니다.\n${tail}`
+  if (view === 'paper') return `모의(paper) 모드로 데몬을 기동합니다.\n\n실제 모의계좌 주문이 나갑니다.\n${tail}`
+  return `⚠️ 거래 모드를 확인하지 못했습니다.\n\n실전(live)이면 실계좌에 실제 돈으로 주문이 나갑니다. 설정에서 거래 모드를 먼저 확인하세요.\n${tail}`
+}
+
+/** 가동 중 배지 — 원천은 `.env` 가 아니라 **도는 데몬의 하트비트**(`status.mode`·`status.dryRun`)다. */
+export function runningBadgeText(mode: string | null, dryRun: boolean | null): string {
+  if (dryRun === true) return '가동 중 · 드라이런'
+  if (mode === 'live' || mode === 'paper') return `가동 중 · ${MODE_LABEL[mode]}`
+  return '가동 중 · 모드 미확인'
+}
+
 export interface KisSectionBadge {
   text: string
   /** `inUseLive` = 경고색(실계좌가 지금 실행 원천). */

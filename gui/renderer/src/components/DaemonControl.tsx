@@ -12,6 +12,7 @@ import { unknownRemotePositions } from '../lib/unknownRemotePositions'
 import { money } from '../shared/lib/format'
 import { DOWNTREND_EXCEPTION_MAX_POSITIONS } from '../shared/lib/operatingRules'
 import type { PositionRow } from '../types/daemon'
+import { runningBadgeText, startButtonView, type KisModeView } from './kisMode'
 import styles from './DaemonControl.module.css'
 
 /**
@@ -36,6 +37,8 @@ import styles from './DaemonControl.module.css'
 
 interface Props {
   daemon: UseDaemon
+  /** 설정(.env)의 거래 모드 — 기동 버튼 이름의 원천(`envModeView`). 확인창은 누른 순간 다시 읽는다(`useDaemon.start`). */
+  modeView: KisModeView
   premarket: UsePremarket
   rollover: UseRollover
   postmarket: UsePostmarket
@@ -117,6 +120,7 @@ const PM_STEP_KO: Record<string, string> = {
 
 export default function DaemonControl({
   daemon,
+  modeView,
   premarket,
   rollover,
   postmarket,
@@ -159,7 +163,7 @@ export default function DaemonControl({
     return {
       cls: styles.badgeRunning,
       mark: '●',
-      text: status.dryRun ? '가동 중 · 드라이런' : '가동 중 · 모의(paper)',
+      text: runningBadgeText(status.mode, status.dryRun),
     }
   })()
 
@@ -446,9 +450,9 @@ export default function DaemonControl({
           className={`${styles.btn} ${styles.btnLive}`}
           onClick={() => start(false)}
           disabled={!canStart}
-          title={canStart ? '실제 모의계좌 주문이 나갑니다.' : (blockReason ?? '')}
+          title={canStart ? startButtonView(modeView).title : (blockReason ?? '')}
         >
-          모의(paper) 기동
+          {startButtonView(modeView).text}
         </button>
         <button
           type="button"

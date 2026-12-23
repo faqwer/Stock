@@ -3,8 +3,13 @@
     "deny": [
       "Read(./.env)",
       "Read(./.env.collect)",
+      "Read(./.env.old)",
       "Read(./.env.paper-*)",
-      "Read(./.env.live-*)"
+      "Read(./.env.live-*)",
+      "Read(//c/code/StockData/.env)",
+      "Read(//c/code/StockData/.env.*)",
+      "Read(//c/wd/StockData/.env)",
+      "Read(//c/wd/StockData/.env.*)"
     ]
   }
 }
