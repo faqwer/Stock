@@ -110,7 +110,7 @@ mini_pc 1대에서 **GUI 자동화 그대로**(08:00 → 08:55 → 09:03 → 장
 | S-R1 | 그날 모의 **장후 자동 패스 완료 확인**(GUI 장후 배지) → mini_pc **GUI 종료** · 데몬 pid 없음 확인 · 메인 PC 도 데몬·GUI 없음(§2.3) |
 | S-R2 | **(GO-2: GUI 전환 버튼이 수행 · 수동 절차는 복구용으로 남김)** `<데이터 루트>\state` → `<데이터 루트>\state.paper-<YYYYMMDD>` 로 **이름 변경**(복사 아님 · 원자적) · 빈 `state\` 생성 |
 | S-R3 | **(GO-2: GUI 전환 버튼이 수행 — 목록 원천은 이 행 · 코드 상수 `modeSwitch.ts::STATE_CARRY_OVER` 를 `G-GO8` 이 대조)** 백업에서 **화이트리스트만 복사**: `settings.json` · `strategies.json` · `sync-base.json`(앞 둘과 짝 — 빠지면 다음 동기화가 첫 대면 충돌로 settings 묶음을 막는다) · `regime.json` · `sector-map.json` · `candles\`(폴더) · `leader-l1-alerts.json` · `key-expiry-alerts.json`. ⛔ **그 밖은 전부 백업에 남긴다** — 특히 `positions*.json` · `trades.jsonl` · `trades-damage.json` · `daily-risk*.json` · `plan-*` · `premarket-*` · `snapshot*` · `mirror-cursor.json` · `daemon.pid` · `daemon-status.json` · `kis-lease.json` · `notif-*` · `postmarket-run.json` · `sync-last.json` · `backtest-collect-run.json`. `cache\`·`logs\` 는 손대지 않는다(시장 사실·로그). 새 `state` 에는 보유 0 인 `positions.json` 을 **새로** 만든다(옛 파일 사본이 아니다 · 2026-12-23) |
-| S-R4 | **원격 실거래 파티션 정리**(Supabase SQL Editor · 사용자 실행 · F14): `delete from public.positions where dry_run = false;` · `delete from public.watchlist where dry_run = false;`(**확인 필요**: `watchlist` 에 `dry_run` 컬럼이 있는지 — 없으면 `delete from public.watchlist;` 가 아니라 구현자가 스키마로 확인한 식을 쓴다) · 확인 `select count(*) from public.positions where dry_run = false;` = 0. `orders`·`fills`·`trades` 이력은 **남긴다**(F13 · 웹에서 모의 기록이 섞이는 것은 표시 문제로 수용 · 전환일 날짜로 구분) |
+| S-R4 | **원격 실거래 파티션 정리**(Supabase SQL Editor · 사용자 실행 · F14): `delete from public.positions where dry_run = false;` · `delete from public.watchlist where dry_run = false;`(**확인 필요**: `watchlist` 에 `dry_run` 컬럼이 있는지 — 없으면 `delete from public.watchlist;` 가 아니라 구현자가 스키마로 확인한 식을 쓴다) · 확인 `select count(*) from public.positions where dry_run = false;` = 0. `orders`·`fills`·`trades` 이력은 **남긴다**(F13 · ~~웹에서 모의 기록이 섞이는 것은 표시 문제로 수용 · 전환일 날짜로 구분~~ → **2026-12-23 사용자 판정: 모의 `fills` 는 드라이런 파티션으로 · 모의 `daily_risk` 는 `paper_archive` 백업으로 분리** · SQL 은 아래 "모의 기록 분리" 절) |
 | S-R5 | **(GO-2: GUI 전환 버튼이 수행 — 백업 이름은 `.env.<모드>-<YYYYMMDD-HHmmss>` · 실전 키·계좌는 설정의 "실전 계좌" 섹션에 먼저 저장 · 수동 편집은 복구용)** mini_pc `.env` 편집: `TRADING_MODE=live` · `KIS_BASE_URL=https://openapi.koreainvestment.com:9443` · `KIS_APP_KEY`/`KIS_APP_SECRET` = 실전 키 · `KIS_CANO`/`KIS_ACNT_PRDT_CD` = 실계좌 · **`KIS_PAPER_APP_KEY`/`KIS_PAPER_APP_SECRET` = 기존 모의 키**(C5 · 분봉 수집 전용) · `KIS_RATE_LIMIT_PER_SEC=0.8` · `MAX_DAILY_LOSS_PCT=-5` · Supabase·텔레그램·KRX·DART 는 그대로. **원본 `.env` 는 `.env.paper-<YYYYMMDD>` 로 먼저 복사해 둔다** |
 | S-R6 | **장후 live 기동 점검(주문 불가 시간대)** — GUI 를 켜지 않은 채 CLI 로 1회: `STOCK_ROOT=<루트>` + `node --env-file=<루트>\.env engine/daemon.mjs --once`. 확인: C1 통과 · 토큰 발급 · `잔고 대조 정상 — 불일치 0건` · C2 계좌 보고 텔레그램(예수금 ≈ 입금액) · 하트비트 mode=`live`(웹). **확인 필요(구현자):** CLOSED 세션 `--once` 가 대조·기준 자산까지 돌고 주문 경로에 닿지 않는지 드라이런으로 먼저 확인한다. ⚠️ GUI 를 켜 둔 채 하면 백업으로 옮긴 `postmarket-run.json` 때문에 장후 패스가 live 로 한 번 더 돈다(무해하나 알림 소음) |
 | S-R7 | `sync-state --check`(KIS 0) — positions 로컬 0 · 원격 0 확인 |
@@ -297,7 +297,7 @@ Q1 L0 먼저 · Q2 코드 상한 없음 + C2 보고 · Q3 **잠정** 10~30거래
 | Q | 질문 | 권고 |
 |---|---|---|
 | NQ1 | mini_pc 상태 정리 방식 | **ⓐ 같은 루트에서 `state/` 통째 이름 변경(백업) + 화이트리스트 복원(권고 · §2.2 근거 3개)** · ⓑ 새 데이터 루트(GUI 폴더 전환 + `cache/` 복사) |
-| NQ2 | 원격 정리 범위 | **ⓐ 실거래 파티션 `positions`·`watchlist` 만 삭제 · `orders`·`fills`·`trades` 이력은 남김(권고 · 웹에서 날짜로 구분)** · ⓑ 이력까지 삭제(되돌릴 수 없음 · 비권장) |
+| NQ2 | 원격 정리 범위 | **ⓐ 실거래 파티션 `positions`·`watchlist` 만 삭제 · `orders`·`fills`·`trades` 이력은 남김(권고 · 웹에서 날짜로 구분)** · ⓑ 이력까지 삭제(되돌릴 수 없음 · 비권장) · **→ 2026-12-23 보완 판정: 이력은 남기되 실전 화면에서 분리**("모의 기록 분리" 절) |
 | NQ3 | `.env.collect`(이제 매매 키) | **ⓐ C6 코드 차단 + 메인 PC `.env.collect` 삭제(권고 · 같은 키 한도 경합 = 손절 tick 유실)** · ⓑ 삭제 절차만(코드 0 · 사람 실수 1건이 실계좌 손절을 건드린다) |
 | NQ4 | 메인 PC 무장 해제 수준 | **ⓐ GUI 종료·자동 실행 해제 + 두 `.env` 의 Supabase·텔레그램 비움 · 모의 KIS 키 유지(권고)** · ⓑ 메인 PC 설치본 제거 |
 | NQ5 | C2 계좌 보고 대상 | **ⓐ live 만(권고 · paper 출력 불변)** · ⓑ 모드 무관 |
@@ -341,7 +341,47 @@ Q1 L0 먼저 · Q2 코드 상한 없음 + C2 보고 · Q3 **잠정** 10~30거래
 - **S-R6 ✅** 16:17 `--once`(사용자 실행 · 출력 붙여넣기): mode=live · 잔고 대조 불일치 0건(보유 0) · 미러 v39·명령 큐 활성 · 주문 0 · **기준 자산 = 증권사 앱 · C2 텔레그램 수신**(사용자 확인). 입금액은 계획 100만 원보다 약 17만 원 많다(사용자 확인).
 - **데이터 폴더 이동** `C:\wd\StockData`(16:43 GUI 재시작부터) · 16:52 새 폴더로 `--once` 재확인(결과 동일). **빈 `positions.json` 수동 생성** 17:14(전환 버튼이 만들지 않던 파일 — 없으면 1단계가 예산·정원 정렬을 건너뛴다 · 다음 전환부터는 버튼이 만든다 · G-GO8).
 - **L-2 사전 확인 ✅** 텔레그램 테스트 수신(2026-12-23 저녁 · 사용자 확인).
+- **모의 기록 분리 ✅** 체결 52건 · 일일 기록 61건(아래 절).
 - ⏳ 남음: S-R4 정리 쿼리 실행 확인(전환 버튼이 통과했으므로 원격 보유는 0 · `watchlist` 는 미확인) · §2.3 메인 PC 무장 해제 · 12-24 L-2·L-3.
+
+## 모의 기록 분리 (2026-12-23 사용자 판정 · ✅ 같은 날 실행 완료)
+
+**왜:** 모의(paper)와 실전(live)은 둘 다 `dry_run=false` 로 쌓이고 구분 컬럼이 없다(F12·F13) → 전략성과의 누적 손익·승률과 손익달력 12월 합계에 모의 기록이 섞인다. **매매 판단과는 무관하다** — 엔진·`sync-state` 는 원격 `fills`·`daily_risk` 를 읽지 않는다(쓰기만 한다).
+
+**무엇을:** 2026-12-24 00:00 KST 이전의 모의 행만 — `fills` 는 `dry_run=true` 로 옮기고, `daily_risk` 는 비공개 스키마 `paper_archive` 에 백업한 뒤 `public` 에서 뺀다. Supabase SQL Editor · **사용자 실행**. 날짜로 자르므로 첫날 이후에 실행해도 실전 행은 그대로다.
+
+**1차 시도 실패(2026-12-23 · 사용자 실행):** 사전 확인 `move_fills` 52 · `move_risk` 61 · `dry_fills` 0 · **`dry_risk` 14**. `daily_risk` 도 `dry_run=true` 로 옮기려다 PK `(trade_date, dry_run)` 충돌(23505 · 2026-10-08) → 트랜잭션 전체 취소 · 변경 0건. 그래서 `daily_risk` 는 옮기지 않고 백업 후 제거한다 — 달력은 `dry_run=false` 만 읽어 옮겨도 볼 화면이 없고, `public` 에 남기면 체결이 빠진 날이 "불일치" 칸으로 뜬다(`pnlCalendar.ts::mismatch`).
+
+**2차 실행 ✅(2026-12-23 · 사용자 실행 · 결과 화면 확인):** `left_fills` 0 · `moved_fills` 52 · `left_risk` 0 · `backup_risk` 61 · `dry_risk` 14 — 기대값과 일치.
+
+```sql
+-- 분리 (백업 표가 이미 있으면 create 가 실패해 전체가 취소된다 — 두 번 실행해도 백업을 덮지 않는다)
+begin;
+create schema if not exists paper_archive;
+create table paper_archive.daily_risk_20261223 as
+  select * from public.daily_risk where not dry_run and trade_date < '2026-12-24';
+delete from public.daily_risk where not dry_run and trade_date < '2026-12-24';
+update public.fills set dry_run = true where not dry_run and filled_at < '2026-12-24 00:00+09';
+commit;
+
+-- 확인 — 기대값 0 · 52 · 0 · 61 · 14
+select
+  (select count(*) from public.fills where not dry_run and filled_at < '2026-12-24 00:00+09') as left_fills,
+  (select count(*) from public.fills where dry_run) as moved_fills,
+  (select count(*) from public.daily_risk where not dry_run and trade_date < '2026-12-24') as left_risk,
+  (select count(*) from paper_archive.daily_risk_20261223) as backup_risk,
+  (select count(*) from public.daily_risk where dry_run) as dry_risk;
+
+-- 되돌리기(필요할 때만 · 분리 전 드라이런 체결이 0건이라 날짜 조건으로 정확히 돌아간다)
+-- begin;
+-- update public.fills set dry_run = false where dry_run and filled_at < '2026-12-24 00:00+09';
+-- insert into public.daily_risk select * from paper_archive.daily_risk_20261223;
+-- commit;
+```
+
+- ⛔ **`orders` 는 옮기지 마라** — `track-signals.mjs` 가 20거래일 뒤 채점할 때 `orders`(같은 `dry_run` 파티션)로 `entered` 를 판정한다. 옮기면 산 모의 신호가 "진입 안 함" 으로 기록된다. 실전 성과 화면은 `fills` 기준이라 `orders` 가 남아도 섞이지 않는다.
+- **수용한 대가:** 모의 성과는 웹 "드라이런 뷰" 에서만 보이고 전략 이름이 빈다(`orders` 조인이 파티션을 맞춘다). 손익달력(`dry_run=false` 고정)과 GUI 에서는 보이지 않는다.
+- **모의로 되돌아가면** 새 모의 체결은 다시 `dry_run=false` 로 쌓인다 — 그때 다시 판단한다.
 
 ## G5 결과 — 모의 리허설 R0 (2026-12-23 · mini_pc)
 
