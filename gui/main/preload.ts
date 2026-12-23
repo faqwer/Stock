@@ -30,6 +30,7 @@ export const CHANNELS = {
   envRead: 'env:read',
   envSave: 'env:save',
   envMode: 'env:mode',
+  envModePreview: 'env:modeSwitchPreview',
   settingsOpenData: 'settings:openDataFolder',
   settingsChooseData: 'settings:chooseDataFolder',
   qrPayload: 'qr:payload',
@@ -148,13 +149,16 @@ export interface SyncApi {
  * `save()`는 사용자가 실제로 입력한 키만 담아 보낸다. 빈 칸은 "지워라"가 아니라 "그대로 둬라"이며,
  * 삭제는 `null`을 명시해야 한다. 허용 키는 main이 화이트리스트로 못 박는다.
  *
- * `setMode()`는 `paper`만 받는다 — GUI는 live로 전환하지 않는다(§7.1.2 단계 0.5 경계).
+ * `setMode(mode)` — 후보 GO-2 C3: 현재 모드와 다른 값이면 **양방향 전환**(.env 백업 → 상태 폴더 교체 → 모드·주소·활성 키
+ * 1회 쓰기 · 전제 P1~P7 은 main 이 다시 판정한다), 같은 `paper` 면 주소 정합 정리. `previewModeSwitch()` 는 쓰기 0 의
+ * 전제 검사 결과(버튼 활성·사유·안내문 재료)다 — `{ remote: true }` 만 원격 GET 1건(P6)을 한다(⛔ 폴링에 켜지 마라).
  * `KIS_BASE_URL`은 여기에도, 화면에도 없다. main이 모드에서 파생시킨다(§7.1.3).
  */
 export interface EnvApi {
   read(): Promise<unknown>
   save(updates: Record<string, string | null>): Promise<unknown>
-  setMode(mode: 'paper'): Promise<unknown>
+  setMode(mode: 'paper' | 'live'): Promise<unknown>
+  previewModeSwitch(opts?: { remote?: boolean }): Promise<unknown>
 }
 
 /**
@@ -347,6 +351,7 @@ const env: EnvApi = {
   // 검증은 main이 한다(화이트리스트 + 키별 형식). 여기서 보정하면 잘못된 값이 정상 요청으로 둔갑한다.
   save: (updates) => ipcRenderer.invoke(CHANNELS.envSave, { updates }),
   setMode: (mode) => ipcRenderer.invoke(CHANNELS.envMode, { mode }),
+  previewModeSwitch: (opts) => ipcRenderer.invoke(CHANNELS.envModePreview, { remote: opts?.remote === true }),
 }
 
 const settings: SettingsApi = {

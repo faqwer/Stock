@@ -93,7 +93,7 @@ mini_pc 1대에서 **GUI 자동화 그대로**(08:00 → 08:55 → 09:03 → 장
 
 ## §2 전환 절차
 
-**원칙:** 키·계좌번호·입금·`.env` 편집·SQL 실행은 **사용자가 직접** 한다. 에이전트는 실계좌 키를 읽거나 쓰지 않는다(운영규칙 8). **GUI 에 live 로 바꾸는 화면은 없다 — `.env` 수동 편집만**(CLAUDE.md *"모드 전환 자체는 수동"*).
+**원칙:** 키·계좌번호·입금·`.env` 편집·SQL 실행은 **사용자가 직접** 한다. 에이전트는 실계좌 키를 읽거나 쓰지 않는다(운영규칙 8). ~~**GUI 에 live 로 바꾸는 화면은 없다 — `.env` 수동 편집만**~~ → **GO-2 로 대체(2026-12-22 사용자 판정)**: 모드 전환은 GUI 설정의 전환 버튼(S-R2·S-R3·S-R5 를 수행 · 아래 수동 절차는 복구용). 키·계좌 입력·SQL(S-R4)·G7 승인은 여전히 사람이다.
 
 ### 2.1 계좌·키 (사람)
 | 단계 | 내용 |
@@ -108,10 +108,10 @@ mini_pc 1대에서 **GUI 자동화 그대로**(08:00 → 08:55 → 09:03 → 장
 | 단계 | 내용 |
 |---|---|
 | S-R1 | 그날 모의 **장후 자동 패스 완료 확인**(GUI 장후 배지) → mini_pc **GUI 종료** · 데몬 pid 없음 확인 · 메인 PC 도 데몬·GUI 없음(§2.3) |
-| S-R2 | `<데이터 루트>\state` → `<데이터 루트>\state.paper-<YYYYMMDD>` 로 **이름 변경**(복사 아님 · 원자적) · 빈 `state\` 생성 |
-| S-R3 | 백업에서 **화이트리스트만 복사**: `settings.json` · `strategies.json` · `sync-base.json`(앞 둘과 짝 — 빠지면 다음 동기화가 첫 대면 충돌로 settings 묶음을 막는다) · `regime.json` · `sector-map.json` · `candles\`(폴더) · `leader-l1-alerts.json` · `key-expiry-alerts.json`. ⛔ **그 밖은 전부 백업에 남긴다** — 특히 `positions*.json` · `trades.jsonl` · `trades-damage.json` · `daily-risk*.json` · `plan-*` · `premarket-*` · `snapshot*` · `mirror-cursor.json` · `daemon.pid` · `daemon-status.json` · `kis-lease.json` · `notif-*` · `postmarket-run.json` · `sync-last.json` · `backtest-collect-run.json`. `cache\`·`logs\` 는 손대지 않는다(시장 사실·로그) |
+| S-R2 | **(GO-2: GUI 전환 버튼이 수행 · 수동 절차는 복구용으로 남김)** `<데이터 루트>\state` → `<데이터 루트>\state.paper-<YYYYMMDD>` 로 **이름 변경**(복사 아님 · 원자적) · 빈 `state\` 생성 |
+| S-R3 | **(GO-2: GUI 전환 버튼이 수행 — 목록 원천은 이 행 · 코드 상수 `modeSwitch.ts::STATE_CARRY_OVER` 를 `G-GO8` 이 대조)** 백업에서 **화이트리스트만 복사**: `settings.json` · `strategies.json` · `sync-base.json`(앞 둘과 짝 — 빠지면 다음 동기화가 첫 대면 충돌로 settings 묶음을 막는다) · `regime.json` · `sector-map.json` · `candles\`(폴더) · `leader-l1-alerts.json` · `key-expiry-alerts.json`. ⛔ **그 밖은 전부 백업에 남긴다** — 특히 `positions*.json` · `trades.jsonl` · `trades-damage.json` · `daily-risk*.json` · `plan-*` · `premarket-*` · `snapshot*` · `mirror-cursor.json` · `daemon.pid` · `daemon-status.json` · `kis-lease.json` · `notif-*` · `postmarket-run.json` · `sync-last.json` · `backtest-collect-run.json`. `cache\`·`logs\` 는 손대지 않는다(시장 사실·로그) |
 | S-R4 | **원격 실거래 파티션 정리**(Supabase SQL Editor · 사용자 실행 · F14): `delete from public.positions where dry_run = false;` · `delete from public.watchlist where dry_run = false;`(**확인 필요**: `watchlist` 에 `dry_run` 컬럼이 있는지 — 없으면 `delete from public.watchlist;` 가 아니라 구현자가 스키마로 확인한 식을 쓴다) · 확인 `select count(*) from public.positions where dry_run = false;` = 0. `orders`·`fills`·`trades` 이력은 **남긴다**(F13 · 웹에서 모의 기록이 섞이는 것은 표시 문제로 수용 · 전환일 날짜로 구분) |
-| S-R5 | mini_pc `.env` 편집: `TRADING_MODE=live` · `KIS_BASE_URL=https://openapi.koreainvestment.com:9443` · `KIS_APP_KEY`/`KIS_APP_SECRET` = 실전 키 · `KIS_CANO`/`KIS_ACNT_PRDT_CD` = 실계좌 · **`KIS_PAPER_APP_KEY`/`KIS_PAPER_APP_SECRET` = 기존 모의 키**(C5 · 분봉 수집 전용) · `KIS_RATE_LIMIT_PER_SEC=0.8` · `MAX_DAILY_LOSS_PCT=-5` · Supabase·텔레그램·KRX·DART 는 그대로. **원본 `.env` 는 `.env.paper-<YYYYMMDD>` 로 먼저 복사해 둔다** |
+| S-R5 | **(GO-2: GUI 전환 버튼이 수행 — 백업 이름은 `.env.<모드>-<YYYYMMDD-HHmmss>` · 실전 키·계좌는 설정의 "실전 계좌" 섹션에 먼저 저장 · 수동 편집은 복구용)** mini_pc `.env` 편집: `TRADING_MODE=live` · `KIS_BASE_URL=https://openapi.koreainvestment.com:9443` · `KIS_APP_KEY`/`KIS_APP_SECRET` = 실전 키 · `KIS_CANO`/`KIS_ACNT_PRDT_CD` = 실계좌 · **`KIS_PAPER_APP_KEY`/`KIS_PAPER_APP_SECRET` = 기존 모의 키**(C5 · 분봉 수집 전용) · `KIS_RATE_LIMIT_PER_SEC=0.8` · `MAX_DAILY_LOSS_PCT=-5` · Supabase·텔레그램·KRX·DART 는 그대로. **원본 `.env` 는 `.env.paper-<YYYYMMDD>` 로 먼저 복사해 둔다** |
 | S-R6 | **장후 live 기동 점검(주문 불가 시간대)** — GUI 를 켜지 않은 채 CLI 로 1회: `STOCK_ROOT=<루트>` + `node --env-file=<루트>\.env engine/daemon.mjs --once`. 확인: C1 통과 · 토큰 발급 · `잔고 대조 정상 — 불일치 0건` · C2 계좌 보고 텔레그램(예수금 ≈ 입금액) · 하트비트 mode=`live`(웹). **확인 필요(구현자):** CLOSED 세션 `--once` 가 대조·기준 자산까지 돌고 주문 경로에 닿지 않는지 드라이런으로 먼저 확인한다. ⚠️ GUI 를 켜 둔 채 하면 백업으로 옮긴 `postmarket-run.json` 때문에 장후 패스가 live 로 한 번 더 돈다(무해하나 알림 소음) |
 | S-R7 | `sync-state --check`(KIS 0) — positions 로컬 0 · 원격 0 확인 |
 | S-R8 | 다음 날 07:50 이전 GUI 기동 · L-2(텔레그램) · 이후 GUI 전자동 |
@@ -227,7 +227,7 @@ BB 가드는 **살아 있는 하트비트**만 본다 — 동시 기동 경합·
 4. **당일 모드 일관성:** 데몬이 살아 있거나(pid 생존) 오늘 하트비트(`daemon-status.json` · 오늘 KST · ARCHITECTURE §4.5 *"pid 일치할 때만 신뢰"* 규칙 승계)가 있으면, 그 `mode` ≠ `childTradingEnv().mode` 인 자식 spawn 은 거부한다(사유 `오늘 데몬 모드와 .env 모드 불일치`) — 장중 `.env` 손편집이 장후 정산·재배치를 다른 계좌로 보내는 것을 막는다. 데몬 START 자체는 이 검사 대상이 아니다(전환일 다음 날 아침 = 어제 하트비트라 걸리지 않는다). 장후 패스는 기존 `todayMode`(`rollover.ts:145`) 판독을 재사용한다(⛔ `?? false`·모드 추측 금지 — `Y-5`).
 5. 아침·장후 **순서·시각·게이트는 모드와 무관하게 동일**하다 — `STAGE_TIMES`·`AUTO_START_TIMES`·`evaluatePremarketGate`·`BG-2` 임대·`BC` 60초 생존·`AU-4` 첫 스텝·`Y-5` 창 전부 무변경. ⛔ live 전용 분기·시각을 만들지 않는다.
 6. `daemonControl.ts:121-123` 주석을 사실대로 고친다(모드는 C3 이 파생 · 방어선은 C1+C3).
-7. `settings.ts::setMode` 는 **live 거부 유지**(GUI 전환 화면 없음) — 문구만 *"실전 전환은 `.env` 를 직접 편집합니다(사용자 승인 필요)"* 로. `live→paper` 되돌리기는 그대로. env 상태(IPC)에 `modeProblem: string | null`(C3-1 실패 사유) 1필드를 더한다.
+7. ~~`settings.ts::setMode` 는 **live 거부 유지**(GUI 전환 화면 없음)~~ **→ GO-2 로 대체(2026-12-22 사용자 판정)** — `setMode` 는 양방향 전환(`modeSwitch.ts`)을 수행한다. 옛 서술: `settings.ts::setMode` 는 live 거부 유지(GUI 전환 화면 없음) — 문구만 *"실전 전환은 `.env` 를 직접 편집합니다(사용자 승인 필요)"* 로. `live→paper` 되돌리기는 그대로. env 상태(IPC)에 `modeProblem: string | null`(C3-1 실패 사유) 1필드를 더한다.
 8. ⛔ 웹 START 는 그대로 불가(RLS) · ⛔ 렌더러가 `.env`·`process.env` 를 읽지 않는다.
 
 ### 규칙 C5 — 분봉 수집 = 모의 키 전용 (Q4)

@@ -1,16 +1,18 @@
-import { appendFileSync, mkdirSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { dialog, ipcMain, shell } from 'electron'
 
 import { saveDataRoot, validateDataRoot, type Roots } from './config'
 import { daemonRunning, guard, premarketRunning } from './daemonControl'
 import {
   baseUrlMismatch,
-  declaresLive,
   expiryClearUpdates,
   expiryReason,
+  isKisSecretSlot,
   KEY_EXPIRY_FIELDS,
+  KIS_ACTIVE_KEYS,
+  KIS_VAULT_KEY_LIST,
+  kisFieldReason,
+  kisSlotOf,
+  kisVaultSaveUpdates,
   missingRequired,
   modeBoundSaveBlock,
   modeOf,
@@ -19,14 +21,19 @@ import {
   paperModeUpdates,
   readEnvText,
   REQUIRED_KEYS,
+  secretLike,
+  strictModeOf,
   supabaseKeyRole,
   valueOf,
+  vaultConflicts,
+  vaultPending,
+  vaultSourceKey,
   warningsFor,
   writeEnvKeys,
 } from './envFile'
 import { loadMaskTargets } from './childProc'
 import { checkKeyExpiryNow } from './keyExpiry'
-import { logDir } from './logSink'
+import { logModeChange, previewModeSwitch, runModeSwitch, type ModeSwitchFail, type ModeSwitchOk } from './modeSwitch'
 import { buildQrPayload } from './qrOnboarding'
 
 /**
@@ -48,11 +55,12 @@ import { buildQrPayload } from './qrOnboarding'
 
 const CHANNELS: Pick<
   typeof import('./preload').CHANNELS,
-  'envRead' | 'envSave' | 'envMode' | 'settingsOpenData' | 'settingsChooseData' | 'qrPayload'
+  'envRead' | 'envSave' | 'envMode' | 'envModePreview' | 'settingsOpenData' | 'settingsChooseData' | 'qrPayload'
 > = {
   envRead: 'env:read',
   envSave: 'env:save',
   envMode: 'env:mode',
+  envModePreview: 'env:modeSwitchPreview',
   settingsOpenData: 'settings:openDataFolder',
   settingsChooseData: 'settings:chooseDataFolder',
   qrPayload: 'qr:payload',
@@ -83,21 +91,6 @@ interface FieldSpec {
 
 /** 필수 여부의 출처는 `envFile.REQUIRED_KEYS` 하나다 — 여기서 다시 적으면 두 목록이 갈라진다. */
 const isRequired = (key: string): boolean => (REQUIRED_KEYS as readonly string[]).includes(key)
-
-const digits =
-  (label: string) =>
-  (v: string): string | null =>
-    /^\d{1,20}$/.test(v) ? null : `${label}: 숫자만 입력하세요.`
-
-/** 마스킹 하한과 같은 8자다 — 그보다 짧은 값은 `scrub()`이 가려주지 않아 로그로 샌다. */
-const secretLike =
-  (label: string) =>
-  (v: string): string | null =>
-    !/^\S+$/.test(v)
-      ? `${label}: 공백 없이 입력하세요.`
-      : v.length < 8
-        ? `${label}: 8자 이상이어야 합니다. 발급받은 값을 그대로 붙여넣으세요.`
-        : null
 
 /**
  * 텔레그램 자격증명의 형식 (후보 `AK` §7.2).
@@ -137,14 +130,17 @@ const posInt =
  * `engine/mirror/`가 실제로 읽는다.
  */
 const FIELDS: Record<string, FieldSpec> = {
-  KIS_APP_KEY: { secret: true, validate: secretLike('앱키') },
-  KIS_APP_SECRET: { secret: true, validate: secretLike('앱시크릿') },
-  KIS_CANO: { secret: false, validate: digits('계좌번호') },
-  KIS_ACNT_PRDT_CD: { secret: false, validate: digits('상품코드') },
-  // 후보 GO C4 — live 에서만 쓰는 분봉 수집용 모의 키(L0 C5). paper 에서의 저장은 `modeBoundSaveBlock` 이 거부한다.
-  //   ⛔ 이 키를 `process.env`·`.env` 에서 **읽어** 쓰는 코드를 gui/main 에 만들지 마라(판독자 1곳 · G-LV5) — 여기는 쓰기와 등록 여부 표시뿐이다.
-  KIS_PAPER_APP_KEY: { secret: true, validate: secretLike('분봉 수집용 모의 앱키') },
-  KIS_PAPER_APP_SECRET: { secret: true, validate: secretLike('분봉 수집용 모의 앱시크릿') },
+  // 후보 GO-2 C1 — KIS 계좌 키 = 활성 4키(엔진이 읽는 1벌 · 화면 직접 저장은 400 — 상태 표시용으로만 둔다) + 보관 10키
+  //   (모의·실전 계좌 섹션 · `KIS_PAPER_*` 5 · `KIS_LIVE_*` 5). 활성 만료일(`KIS_APP_KEY_EXPIRES`)은 아래 KEY_EXPIRY_FIELDS 가 낸다.
+  //   검증기 원천은 `envFile.kisFieldReason` 1곳(보관 키는 활성 키의 검증기를 재사용 · C1-1). 앱키·시크릿 = secret.
+  //   ⛔ 엔진·스크립트에 보관 키 판독을 넣지 마라 — 활성 1벌이 유일한 실행 원천이다(G-LV5 · GO-2 §3).
+  //   보관 → 활성 복사는 `envFile.kisVaultSaveUpdates`(저장)·`modeSwitch.ts`(전환) 두 곳뿐이다.
+  ...Object.fromEntries(
+    [...KIS_ACTIVE_KEYS.filter((k) => k !== 'KIS_APP_KEY_EXPIRES'), ...KIS_VAULT_KEY_LIST].map((k): [string, FieldSpec] => [
+      k,
+      { secret: isKisSecretSlot(kisSlotOf(k)!.active), validate: (v) => kisFieldReason(k, v) },
+    ]),
+  ),
   // 후보 AK — 텔레그램 봇 알림. 값 검증은 `TELEGRAM_BOT_RE`·`TELEGRAM_CHAT_RE`(바로 위) 가 한다.
   //
   // ★ **`TELEGRAM_CHAT_ID` 는 `secret: false` 다.** 비밀이 아니고(봇 토큰 없이는 쓸모가 없다),
@@ -257,22 +253,6 @@ const FIELDS: Record<string, FieldSpec> = {
 }
 
 // ---------------------------------------------------------------------------
-// 모드 이력 (§7.1.2)
-// ---------------------------------------------------------------------------
-
-/** 전환 이력은 `logs/`에 남긴다(§7.1.2) — 패키징된 앱의 stdout은 어디에도 남지 않는다. */
-function logModeChange(dataRoot: string, line: string): void {
-  try {
-    const dir = logDir(dataRoot)
-    mkdirSync(dir, { recursive: true })
-    appendFileSync(resolve(dir, 'mode-changes.log'), `${new Date().toISOString()} ${line}\n`, 'utf8')
-  } catch (e) {
-    // 이력 실패로 설정 변경 자체를 되돌리지는 않는다. 사실만 남긴다.
-    console.error('[gui] 모드 이력 기록 실패:', e instanceof Error ? e.message : e)
-  }
-}
-
-// ---------------------------------------------------------------------------
 // 읽기
 // ---------------------------------------------------------------------------
 
@@ -304,7 +284,20 @@ export interface EnvState {
   locked: boolean
   lockReason: string | null
   missingRequired: string[]
+  /**
+   * 후보 GO-2 — 키별 상태. KIS 는 보관 10키(`KIS_PAPER_*`·`KIS_LIVE_*`)가 화면 칸이다. **현재 모드 벌의 칸은 활성 키 값으로
+   * 판정한다**(Q1 지연 이행 — 이행 전 `.env` 는 보관 벌이 비어 있다 · 활성이 지금 실행 원천이다). 활성 4키도 실려 오지만
+   * 표시 전용이다(직접 저장 = 400).
+   */
   fields: Record<string, EnvFieldState>
+  /**
+   * 후보 GO-2 Q1 — 현재 모드 보관 벌이 `.env` 에서 아직 활성 키와 다르다(대개 이행 전이라 비어 있다). 화면 칸은 이미 활성 값으로
+   * 보이고, **첫 저장·첫 전환 때 같은 쓰기에서** 보관 벌이 활성 값으로 채워진다(GUI 기동만으로는 `.env` 를 쓰지 않는다).
+   * 모드 불명이면 false.
+   */
+  kisVaultPending: boolean
+  /** 현재 모드 계좌에서 보관 값과 활성 값이 다른 필수 키 **이름**(값 없음). 이 칸은 같은 값이라도 다시 저장해야 풀린다. */
+  kisVaultConflicts: string[]
   paths: { repo: string; data: string }
 }
 
@@ -316,6 +309,8 @@ function buildState(roots: Roots): EnvState {
     modeProblem: null as string | null,
     locked: lock !== null,
     lockReason: lock,
+    kisVaultPending: false,
+    kisVaultConflicts: [] as string[],
     paths: { repo: roots.repo, data: roots.data },
   }
   let text: string | null
@@ -333,9 +328,12 @@ function buildState(roots: Roots): EnvState {
     }
   }
 
+  // GO-2 — 현재 모드(엄격 판독 · .env 없음 = paper · 불명 = null). 현재 모드 보관 벌 칸의 원천은 활성 키다(Q1).
+  const strict = text === null ? ({ ok: true, mode: 'paper' } as const) : strictModeOf(text)
+  const currentMode = strict.ok ? strict.mode : null
   const fields: Record<string, EnvFieldState> = {}
   for (const [key, spec] of Object.entries(FIELDS)) {
-    const raw = text === null ? null : valueOf(text, key)
+    const raw = text === null ? null : valueOf(text, vaultSourceKey(key, currentMode))
     fields[key] = {
       set: raw !== null,
       invalid: raw !== null && spec.validate(raw) !== null,
@@ -351,6 +349,8 @@ function buildState(roots: Roots): EnvState {
     modeProblem: text === null ? null : modeProblemOf(roots.data),
     missingRequired: text === null ? [...REQUIRED_KEYS] : missingRequired(text),
     fields,
+    kisVaultPending: vaultPending(text),
+    kisVaultConflicts: currentMode === null ? [] : vaultConflicts(text, currentMode),
   }
 }
 
@@ -419,14 +419,16 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
     if (value === '') return { error: `${key}: 값이 비어 있습니다.`, code: 400 }
     const reason = spec.validate(value)
     if (reason) return { error: reason, code: 400 }
-    warnings.push(...warningsFor(key, value))
+    // 보관 키는 활성 슬롯 이름으로 경고를 고른다(계좌 자릿수 등 · 같은 규칙).
+    warnings.push(...warningsFor(kisSlotOf(key)?.active ?? key, value))
     clean[key] = value
   }
   if (Object.keys(clean).length === 0) return { error: '변경할 항목이 없습니다.', code: 400 }
 
-  // 후보 GO C4·C6 — 모드에 묶인 KIS 키(어느 계좌용인지가 모드에 달린 값). 지우기(null)도 같은 문을 지난다.
+  // 후보 GO C6 · GO-2 C1-2·C1-4 — 활성 키 직접 저장 400 · 모드 불명이면 보관 키 409 · 현재 벌 필수 키 지우기 400.
+  //   지우기(null)도 같은 문을 지난다.
   try {
-    const modeBlock = modeBoundSaveBlock(readEnvText(roots.data), modeProblemOf(roots.data), Object.keys(clean))
+    const modeBlock = modeBoundSaveBlock(readEnvText(roots.data), modeProblemOf(roots.data), clean)
     if (modeBlock) return modeBlock
   } catch (e) {
     return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
@@ -434,6 +436,7 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
 
   let derived: Record<string, string>
   let expiryCleared: string[] = []
+  let vault: Record<string, string | null> = {}
   try {
     // 모드·주소를 **같은 쓰기에** 얹는다. 나눠 쓰면 그 사이에 어긋난 파일이 남고,
     // 아예 안 쓰면 신규 설치가 KIS_BASE_URL 없이 기동 차단에 걸린다.
@@ -441,9 +444,12 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
     derived = paperCoherenceUpdates(before)
     // 후보 DL(Q3 · D2) — 키를 바꿨는데 만료일을 같이 적지 않았으면 옛 만료일을 **같은 쓰기에서** 비운다.
     expiryCleared = Object.keys(expiryClearUpdates(before, clean))
+    // 후보 GO-2 C1-3·C1-5 — 현재 모드 보관 벌이 바뀌면 활성 키도 **이 같은 쓰기**에서 갱신한다(이행 복사 포함 · 저장값을 이미 반영한다).
+    vault = kisVaultSaveUpdates(before, clean)
     writeEnvKeys(roots.data, {
       ...clean,
       ...Object.fromEntries(expiryCleared.map((k) => [k, null])),
+      ...vault,
       ...derived,
     })
   } catch (e) {
@@ -455,54 +461,69 @@ function saveEnv(roots: Roots, payload: unknown): SaveResult | IpcFail {
   // 그대로 실려 화면·로그로 나간다(childProc.ts의 scrub 전제).
   loadMaskTargets(roots.data)
   // 후보 DL — 키·만료일이 바뀐 저장이면 그 자리에서 만료 알림을 평가한다(주기 1시간을 기다리지 않는다 · 중복은 래치가 막는다).
-  if (KEY_EXPIRY_FIELDS.some((f) => f.key in clean || f.expiresKey in clean)) checkKeyExpiryNow(roots)
+  const written: Record<string, string | null> = { ...clean, ...vault }
+  if (KEY_EXPIRY_FIELDS.some((f) => f.key in written || f.expiresKey in written)) checkKeyExpiryNow(roots)
 
   return {
     ok: true,
-    saved: [...Object.keys(clean).filter((k) => clean[k] !== null), ...Object.keys(derived)],
-    cleared: [...Object.keys(clean).filter((k) => clean[k] === null), ...expiryCleared],
+    saved: [...new Set([...Object.keys(written).filter((k) => written[k] !== null), ...Object.keys(derived)])],
+    cleared: [...new Set([...Object.keys(written).filter((k) => written[k] === null), ...expiryCleared])],
     warnings,
   }
 }
 
 /**
- * 거래 모드 전환 (§7.1.2).
+ * 거래 모드 (§7.1.2 · 후보 GO-2 C3 — L0 C4-7 의 "live 거부 유지" 를 뒤집었다 · 2026-12-22 사용자 판정).
  *
- * **GUI는 `live`로 바꾸지 않는다.** 방향에 따라 비대칭인 것은 설계 그대로이되, 단계 0.5의
- * 경계는 여기다:
- * - `live → paper`(및 어긋난 주소 정리): 즉시 허용. 안전한 방향이고, L0 §6 되돌리기의 GUI 출구다
- *   (모드·주소만 되돌린다 — 키·계좌는 사람이 바꾼다).
- * - `paper → live`: 거부(L0 스펙 C4-7 — GUI 에 live 로 바꾸는 화면은 없다). GUI 는 live `.env` 로도 기동·자동화를
- *   돌리지만(모드 원천 = `.env` · C3), 전환 자체는 `.env` 직접 편집 + 사용자 승인이다(CLAUDE.md 운영규칙 5).
+ * - **요청 모드 ≠ 현재 모드(엄격 판독)** → 양방향 전환(`modeSwitch.ts::runModeSwitch`). 전제 P1~P7 을 main 이 다시 판정한다
+ *   (렌더러를 믿지 않는다). ⚠️ 버튼이 있는 것은 live 승인이 아니다 — 첫 실전 전환은 L0 §1 선행 조건 뒤 사용자가 직접 누른다.
+ * - **`paper` 요청이고 현재가 live 가 아니다**(paper 그대로 · 모드 판독 불가) → 옛 "주소 정합 정리": 모드·주소 짝만 쓴다
+ *   (키·상태 폴더 무접촉). 판독 불가(`lvie` 등)의 수리 출구이기도 하다.
+ * - `live` 요청인데 이미 live(또는 모드 불명) → 400(실전 주소를 자동으로 고쳐 넣는 무장은 하지 않는다).
  *
  * `KIS_BASE_URL`을 **같은 쓰기에** 넣는 것이 이 함수의 핵심이다(§7.1.3).
  */
-function setMode(roots: Roots, payload: unknown): { ok: true; mode: 'paper' } | IpcFail {
-  const blocked = blockedNow(roots)
-  if (blocked) return blocked
-
+async function setMode(
+  roots: Roots,
+  payload: unknown,
+): Promise<{ ok: true; mode: 'paper'; switched: false } | ModeSwitchOk | ModeSwitchFail | IpcFail> {
   const mode = (payload as { mode?: unknown } | null)?.mode
+  if (mode !== 'paper' && mode !== 'live') return { error: "mode는 'paper' 또는 'live' 여야 합니다.", code: 400 }
+
+  let text: string | null
+  try {
+    text = readEnvText(roots.data)
+  } catch (e) {
+    return { error: `.env 를 읽을 수 없습니다: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
+  }
+  const strict = text === null ? ({ ok: true, mode: 'paper' } as const) : strictModeOf(text)
+  if (strict.ok && strict.mode !== mode) {
+    const r = await runModeSwitch(roots, mode)
+    // 활성 앱키가 바뀌었다 — 만료 배너·알림을 그 자리에서 다시 평가한다(주기 1시간을 기다리지 않는다).
+    if ('switched' in r) checkKeyExpiryNow(roots)
+    return r
+  }
   if (mode === 'live') {
     return {
-      error:
-        '실전 전환은 .env 를 직접 편집합니다(사용자 승인 필요). 이 화면은 모의(paper)로 되돌리기만 제공합니다.',
-      code: 409,
+      error: strict.ok
+        ? '이미 실전(live) 모드입니다.'
+        : '거래 모드를 확정할 수 없어 실전(live)으로 전환하지 않습니다 — .env 의 TRADING_MODE 를 먼저 고치십시오.',
+      code: 400,
     }
   }
-  if (mode !== 'paper') return { error: "mode는 'paper'여야 합니다.", code: 400 }
 
-  let wasLive = false
+  // paper 주소 정합 정리(현행) — 데몬·브리핑이 돌면 막는다.
+  const blocked = blockedNow(roots)
+  if (blocked) return blocked
   try {
-    const text = readEnvText(roots.data)
-    wasLive = text !== null && declaresLive(text)
     // 두 값을 한 번에 쓴다. 나눠 쓰면 그 사이에 "모드는 paper인데 주소는 실전"인 파일이 남는다.
     writeEnvKeys(roots.data, paperModeUpdates())
   } catch (e) {
     return { error: `저장 실패: ${e instanceof Error ? e.message : String(e)}`, code: 500 }
   }
   // 사고 시 첫 번째 질문이 "언제 바뀌었나"다(§7.1.2). 값이 아니라 사실만 남긴다.
-  logModeChange(roots.data, wasLive ? 'live → paper (사용자 전환)' : 'paper 주소 정합 정리')
-  return { ok: true, mode: 'paper' }
+  logModeChange(roots.data, strict.ok ? 'paper 주소 정합 정리' : '모드 판독 불가 → paper 모드·주소 정리(키·상태 폴더 무변경)')
+  return { ok: true, mode: 'paper', switched: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -550,7 +571,22 @@ async function chooseDataFolder(roots: Roots): Promise<{ ok: true; path: string 
 export function registerSettings(roots: Roots): void {
   ipcMain.handle(CHANNELS.envRead, () => guard(() => buildState(roots)))
   ipcMain.handle(CHANNELS.envSave, (_e, payload: unknown) => guard(() => saveEnv(roots, payload)))
-  ipcMain.handle(CHANNELS.envMode, (_e, payload: unknown) => guard(() => setMode(roots, payload)))
+  // 후보 GO-2 — 전환은 비동기(P6 원격 GET 1건)라 `guard`(동기) 대신 같은 응답 계약의 try/catch 로 접는다.
+  ipcMain.handle(CHANNELS.envMode, async (_e, payload: unknown) => {
+    try {
+      return await setMode(roots, payload)
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : '모드 전환 중 알 수 없는 오류', code: 500 as const }
+    }
+  })
+  // 미리보기 — 쓰기 0. `{ remote: true }` 일 때만 P6 원격 GET 1건(⛔ 화면 폴링에 켜지 마라 · 전환이 어차피 다시 본다).
+  ipcMain.handle(CHANNELS.envModePreview, async (_e, payload: unknown) => {
+    try {
+      return await previewModeSwitch(roots, { remote: (payload as { remote?: unknown } | null)?.remote === true })
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : '전환 미리보기 중 알 수 없는 오류', code: 500 as const }
+    }
+  })
 
   // 탐색기로 여는 대상은 main이 고정한 데이터 루트뿐이다 — 렌더러가 경로를 지정하면
   // shell.openPath가 임의 경로 실행 표면이 된다.

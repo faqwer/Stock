@@ -1,4 +1,5 @@
 import type { EnvState } from '../hooks/useSettings'
+import { kisModeView, requiredLabel } from './kisMode'
 import type { SettingsSection } from './SettingsView'
 import styles from './Settings.module.css'
 
@@ -70,6 +71,7 @@ export const BLOCK_CHIP_KEY: Record<string, string> = {
   '.env 없음': 'required',
   '필수 설정 누락': 'required',
   '모드·주소 불일치': 'baseUrl',
+  '모드 전환 미완료': 'modeProblem',
   '거래 모드 판독 불가': 'modeProblem',
   '셸 환경변수 모드 충돌': 'modeProblem',
 }
@@ -103,7 +105,8 @@ export function statusBadgeItems(env: EnvState, opts: { suppressKey?: string | n
       level: 'blocked',
       mark: '✕',
       // 어느 항목이 빠졌는지 이름으로 알린다 — "기동 실패" 후 로그를 뒤지게 하지 않는다.
-      text: `필수 설정 누락 — 데몬 기동 불가 (${env.missingRequired.join(' · ')})`,
+      // main 은 활성 키 이름을 준다 — 설정에서 채울 칸(지금 쓰는 계좌)의 이름으로 바꿔 적는다(GO-2).
+      text: `필수 설정 누락 — 데몬 기동 불가 (${env.missingRequired.map((k) => requiredLabel(k, kisModeView(env.mode, env.modeProblem))).join(' · ')})`,
       section: 'kis',
     })
   }

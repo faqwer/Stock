@@ -341,3 +341,125 @@
   color: var(--color-surface-raised);
   border-color: var(--color-accent);
 }
+
+/* ── 후보 GO-2: KIS 계좌 두 섹션 ──
+   사용 중인 계좌는 왼쪽 굵은 띠 + 배지로 갈린다(색만이 아니라 기호·글자). 실전이면 경고색. */
+.accountInUse,
+.accountInUseLive {
+  border-left: 4px solid var(--color-accent);
+  padding-left: 0.75rem;
+}
+
+.accountInUseLive {
+  border-left-color: var(--tone-danger-border);
+}
+
+/* `.badge` 모양을 빌리되 누를 수 있는 것처럼 보이지 않게 한다. */
+.chip {
+  cursor: default;
+}
+
+.chipInUse {
+  background: var(--color-accent-soft-bg);
+  color: var(--color-text-primary);
+  border-color: var(--color-accent);
+}
+
+/* ── 후보 GO-2: 모드 전환 ── */
+.switchBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.switchTarget {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-text-primary);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.switchNotes,
+.blockers {
+  margin: 0;
+  list-style: disc;
+  padding-left: 1.1rem;
+  line-height: 1.6;
+}
+
+.switchNotes {
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+
+.preWrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 실전 전환 — 3초 길게 누르기. 옅은 채움 + 아래 진한 띠가 함께 차오른다. */
+.holdBtn {
+  position: relative;
+  overflow: hidden;
+  min-width: 18rem;
+  min-height: 2.75rem;
+  padding: 0.6rem 1rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--tone-danger-fg);
+  background: var(--tone-danger-bg);
+  border: 2px solid var(--tone-danger-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+
+.holdBtn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.holdBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.holdFill,
+.holdBar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  background: var(--tone-danger-border);
+  pointer-events: none;
+  transition: width 0.1s linear;
+}
+
+.holdFill {
+  top: 0;
+  opacity: 0.28;
+}
+
+.holdBar {
+  height: 5px;
+}
+
+.holdLabel {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .holdFill,
+  .holdBar {
+    transition: none;
+  }
+}

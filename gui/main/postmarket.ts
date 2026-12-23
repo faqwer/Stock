@@ -140,6 +140,27 @@ export function readPostmarketMarker(dataRoot: string): PostmarketMarker | null 
   }
 }
 
+/**
+ * 후보 GO-2 — 모드 전환이 상태 폴더를 새로 만들면 오늘 장후 마커가 백업으로 간다. 그날 장후 패스를 **마치고** 전환했을 때만
+ * 그 날짜를 새 `state` 에 남긴다(없으면 22:00 에 거짓 "장후 정산 미실행" 이 나간다).
+ * ⛔ 마커(`postmarket-run.json`) 자체를 옮기지 마라 — 전환 뒤 같은 날 새 모드 데몬을 켜면 그날 장후 패스가 막힌다.
+ */
+const SWITCH_NOTE = 'mode-switch-postmarket.json'
+export function writeSettledBeforeSwitch(dataRoot: string, isoDate: string): void {
+  const file = resolve(dataRoot, 'state', SWITCH_NOTE)
+  writeFileSync(`${file}.tmp`, JSON.stringify({ settledDate: isoDate }), 'utf8')
+  renameSync(`${file}.tmp`, file)
+}
+/** 전환 전에 장후 패스를 마친 날짜. 부재·판독 실패는 null(= 경보를 살리는 쪽). */
+export function settledBeforeSwitchDate(dataRoot: string): string | null {
+  try {
+    const d = JSON.parse(readFileSync(resolve(dataRoot, 'state', SWITCH_NOTE), 'utf8'))?.settledDate
+    return typeof d === 'string' ? d : null
+  } catch {
+    return null
+  }
+}
+
 /** tmp → rename. 반쪽 JSON 이 남으면 다음 판독이 "오늘 안 돌았다" 로 읽어 패스를 또 돈다. */
 function writeMarker(dataRoot: string, marker: PostmarketMarker): void {
   const file = markerPath(dataRoot)
@@ -612,6 +633,9 @@ export async function tickPostmarket(
 
   const daemonUp = daemonRunning(roots.data)
   const todayDryRun = rolloverStatus(roots).todayDryRun
+
+  // GO-2 — 오늘 장후 패스를 마친 뒤 모드를 전환했고 새 모드로 데몬이 돈 적이 없다 = 할 일도 알릴 일도 없다.
+  if (!daemonUp && todayDryRun === null && settledBeforeSwitchDate(roots.data) === isoDate) return 'skipped'
 
   // 창 마감. ⛔ 조용히 넘기지 마라 — 조용한 누락이 이 스펙의 최대 위험이다.
   if (minutes >= POSTMARKET_DEADLINE_MIN) {

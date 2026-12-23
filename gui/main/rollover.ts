@@ -149,6 +149,12 @@ export function rolloverStatus(roots: Roots): RolloverStatus {
   }
 }
 
+/** 하트비트 파일이 **있는데** 못 읽는다 — `rolloverStatus` 는 이것을 "오늘 기동 없음"(null)으로 접으므로 모드 전환(GO-2 P4)이 따로 본다. */
+export function heartbeatUnreadable(dataRoot: string): boolean {
+  const file = resolve(dataRoot, 'state', 'daemon-status.json')
+  return existsSync(file) && readJsonSafe(file) === null
+}
+
 export async function runRollover(
   roots: Roots,
   { dryRun, preview, force }: { dryRun: boolean; preview: boolean; force: boolean },

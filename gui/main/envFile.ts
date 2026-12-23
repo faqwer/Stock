@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 /**
@@ -99,6 +99,22 @@ export const REQUIRED_KEYS = [
   'KIS_CANO',
   'KIS_ACNT_PRDT_CD',
 ] as const
+
+/** 숫자만(계좌번호·상품코드). `settings.ts` 의 화이트리스트와 GO-2 전환 검사(P3)가 같은 검증기를 쓴다. */
+export const digits =
+  (label: string) =>
+  (v: string): string | null =>
+    /^\d{1,20}$/.test(v) ? null : `${label}: 숫자만 입력하세요.`
+
+/** 마스킹 하한과 같은 8자다 — 그보다 짧은 값은 `scrub()`이 가려주지 않아 로그로 샌다. */
+export const secretLike =
+  (label: string) =>
+  (v: string): string | null =>
+    !/^\S+$/.test(v)
+      ? `${label}: 공백 없이 입력하세요.`
+      : v.length < 8
+        ? `${label}: 8자 이상이어야 합니다. 발급받은 값을 그대로 붙여넣으세요.`
+        : null
 
 /** 비어 있는 필수 키. 전부 있으면 빈 배열. */
 export function missingRequired(text: string): string[] {
@@ -264,6 +280,61 @@ export function strictModeOf(text: string): { ok: true; mode: TradingMode } | { 
   return { ok: false, reason: '거래 모드 판독 불가' }
 }
 
+// ---------------------------------------------------------------------------
+// 후보 GO-2 — 모드 전환 진행 표식(전환 도중 실패·종료 감지)
+// ---------------------------------------------------------------------------
+//
+// 전환은 `state` 이름 변경 → `.env` 쓰기 두 단계라, 그 사이에 멈추면 `.env` 는 옛 모드 그대로 정합이고 상태 폴더만 비어 있다.
+// 모드·주소 검사는 이 상태를 못 본다 — 막지 않으면 live → paper 도중 멈춘 다음 날 빈 상태로 **실계좌** 자동 START 가 선다.
+
+const PENDING_FILE = 'mode-switch.pending.json'
+export interface PendingSwitch {
+  to: TradingMode
+  /** 상태 백업 폴더 이름(경로 아님). */
+  stateBackup: string
+}
+
+/** 이름 변경 **직전**에 쓴다(tmp → rename). 실패하면 던진다 — 표식 없이 전환을 시작하지 않는다. */
+export function writePendingSwitch(dataRoot: string, p: PendingSwitch): void {
+  const file = resolve(dataRoot, PENDING_FILE)
+  writeFileSync(`${file}.tmp`, JSON.stringify(p), 'utf8')
+  renameSync(`${file}.tmp`, file)
+}
+
+/**
+ * 전환·롤백이 끝났을 때 지운다. 지웠으면(또는 없으면) null, 못 지웠으면 사람에게 보일 경고.
+ * 남은 표식은 당장은 끝난 전환으로 읽히지만, 나중에 `.env` 를 손으로 옛 모드로 되돌리면 거짓 "미완료" 가 된다.
+ */
+export function clearPendingSwitch(dataRoot: string): string | null {
+  try {
+    rmSync(resolve(dataRoot, PENDING_FILE), { force: true })
+    return null
+  } catch {
+    return `전환 진행 표식(${PENDING_FILE})을 지우지 못했습니다 — 전환은 끝났으니 데이터 폴더에서 이 파일만 지우십시오.`
+  }
+}
+
+/**
+ * 전환이 **도중에 멈췄는가**. 멈췄으면 고치는 방법을 담은 문구, 아니면 null.
+ * 표식이 있어도 `.env` 가 이미 대상 모드면 끝난 것이고(`.env` 쓰기가 마지막 단계), 백업 폴더가 없으면 되돌릴 것이 없다
+ * (이름 변경 전에 멈췄거나 사람이 되돌렸다 — 폴더 이름만 되돌리면 저절로 풀린다). 표식 판독 실패는 막는 쪽이다.
+ */
+export function pendingSwitchReason(dataRoot: string, currentMode: TradingMode): string | null {
+  const file = resolve(dataRoot, PENDING_FILE)
+  if (!existsSync(file)) return null
+  let p: Partial<PendingSwitch> | null = null
+  try {
+    p = JSON.parse(readFileSync(file, 'utf8')) as Partial<PendingSwitch> | null
+  } catch {
+    /* 아래에서 막는다 */
+  }
+  if (!p || (p.to !== 'paper' && p.to !== 'live') || typeof p.stateBackup !== 'string') {
+    return `모드 전환 진행 표식(${PENDING_FILE})을 읽을 수 없습니다 — 데이터 폴더의 state 가 온전한지(백업 state.<모드>-<시각> 이 남았는지) 확인한 뒤 이 파일을 지우십시오.`
+  }
+  if (p.to === currentMode || !existsSync(resolve(dataRoot, p.stateBackup))) return null
+  return `모드 전환이 도중에 멈춰 상태 폴더가 백업(${p.stateBackup})에 남아 있습니다. 데이터 폴더에서 state 폴더가 있으면 이름을 state.old 로 바꾸고, ${p.stateBackup} 의 이름을 state 로 되돌리면 풀립니다. .env 의 모드를 고치거나 백업 폴더를 다른 곳으로 옮기지 마십시오.`
+}
+
 /** 셸 값 — 빈 문자열·공백만이면 미설정으로 본다(설정 안 한 셸과 같다). */
 function shellNonEmpty(v: string | undefined): string | null {
   const t = (v ?? '').trim()
@@ -334,6 +405,9 @@ export function childTradingEnv(dataRoot: string, shellEnv: NodeJS.ProcessEnv = 
       detail: `셸(프로세스) 환경변수 ${conflicts.join('·')} 이 .env(TRADING_MODE=${m.mode})와 다르거나 .env 에 없습니다. 셸에서 export 한 값을 지우고 GUI 를 다시 켜십시오.`,
     }
   }
+  // 셸 충돌 검사 뒤 — 앞에 두면 `modeProblemOf` 가 셸 충돌을 못 본다.
+  const pending = pendingSwitchReason(dataRoot, m.mode)
+  if (pending) return { reason: '모드 전환 미완료', ok: false, detail: pending }
   return { ok: true, mode: m.mode, env: { TRADING_MODE: m.mode, KIS_BASE_URL: expected } }
 }
 
@@ -347,59 +421,235 @@ export function modeProblemOf(dataRoot: string, shellEnv: NodeJS.ProcessEnv = pr
 }
 
 /**
- * 후보 GO — 어느 계좌용인지가 **모드에 묶인** 키. 이 값들은 "지금 모드의 계좌" 를 뜻한다(저장 구조는 하나 · 스펙 §3).
- * `KIS_PAPER_*` 는 live 에서만 쓰는 분봉 수집용 모의 키다(L0 C5 · 판독자는 `kis-minute.mjs::minuteKisSource` 1곳).
+ * 후보 GO-2 — KIS 키는 **보관 2벌 + 활성 1벌**이다(스펙 §1 표). 엔진·스크립트가 읽는 것은 활성 1벌뿐이고
+ * (⛔ 엔진에 보관 벌 판독을 넣지 마라), 활성 키를 쓰는 곳은 이 모듈의 두 경로(`kisVaultSaveUpdates` 저장 동기화 ·
+ * `modeSwitch.ts` 전환) 뿐이다. 화면은 보관 벌만 편집한다.
  */
-export const MODE_BOUND_KIS_KEYS = [
+export const KIS_ACTIVE_KEYS = [
   'KIS_APP_KEY',
   'KIS_APP_SECRET',
   'KIS_CANO',
   'KIS_ACNT_PRDT_CD',
-  'KIS_PAPER_APP_KEY',
-  'KIS_PAPER_APP_SECRET',
+  'KIS_APP_KEY_EXPIRES',
 ] as const
-export const PAPER_ONLY_KIS_KEYS = ['KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET'] as const
+export type KisActiveKey = (typeof KIS_ACTIVE_KEYS)[number]
+
+/** 보관 키 이름 표(스펙 §1). `KIS_PAPER_APP_KEY/SECRET` 은 L0 C5 분봉 수집이 이미 읽는 이름 그대로다(판독자 1곳 · G-LV5). */
+export const KIS_VAULT_KEYS: Record<TradingMode, Record<KisActiveKey, string>> = {
+  paper: {
+    KIS_APP_KEY: 'KIS_PAPER_APP_KEY',
+    KIS_APP_SECRET: 'KIS_PAPER_APP_SECRET',
+    KIS_CANO: 'KIS_PAPER_CANO',
+    KIS_ACNT_PRDT_CD: 'KIS_PAPER_ACNT_PRDT_CD',
+    KIS_APP_KEY_EXPIRES: 'KIS_PAPER_APP_KEY_EXPIRES',
+  },
+  live: {
+    KIS_APP_KEY: 'KIS_LIVE_APP_KEY',
+    KIS_APP_SECRET: 'KIS_LIVE_APP_SECRET',
+    KIS_CANO: 'KIS_LIVE_CANO',
+    KIS_ACNT_PRDT_CD: 'KIS_LIVE_ACNT_PRDT_CD',
+    KIS_APP_KEY_EXPIRES: 'KIS_LIVE_APP_KEY_EXPIRES',
+  },
+}
+
+const MODE_LABEL: Record<TradingMode, string> = { paper: '모의', live: '실전' }
+const SLOT_LABEL: Record<KisActiveKey, string> = {
+  KIS_APP_KEY: '앱키',
+  KIS_APP_SECRET: '앱시크릿',
+  KIS_CANO: '계좌번호',
+  KIS_ACNT_PRDT_CD: '상품코드',
+  KIS_APP_KEY_EXPIRES: 'KIS 앱키',
+}
+
+/** 키 → (보관 모드 · 활성 슬롯). 활성 키면 `mode: null`. KIS 계좌 키가 아니면 null. */
+export function kisSlotOf(key: string): { mode: TradingMode | null; active: KisActiveKey } | null {
+  if ((KIS_ACTIVE_KEYS as readonly string[]).includes(key)) return { mode: null, active: key as KisActiveKey }
+  for (const mode of ['paper', 'live'] as const) {
+    for (const active of KIS_ACTIVE_KEYS) if (KIS_VAULT_KEYS[mode][active] === key) return { mode, active }
+  }
+  return null
+}
+
+/** 보관 키 10개(화면 편집 대상 · 화이트리스트 원천). */
+export const KIS_VAULT_KEY_LIST: string[] = (['paper', 'live'] as const).flatMap((m) =>
+  KIS_ACTIVE_KEYS.map((a) => KIS_VAULT_KEYS[m][a]),
+)
+
+/** 앱키·시크릿 슬롯 = 진짜 시크릿(값 미반환 · 마스킹). 계좌·상품코드·만료일은 비시크릿. */
+export const isKisSecretSlot = (active: KisActiveKey): boolean => active === 'KIS_APP_KEY' || active === 'KIS_APP_SECRET'
 
 /**
- * 후보 GO C4·C6 — 설정 저장 중 모드에 묶인 KIS 키의 거부 사유. 통과면 null.
+ * KIS 계좌 키(활성·보관 공통)의 형식 사유 — **검증기 원천 1곳**(보관 키는 활성 키의 검증기를 재사용한다 · 스펙 C1-1).
+ * 통과면 null. 사유에 값을 싣지 않는다. KIS 계좌 키가 아니면 null(호출부 책임).
+ */
+export function kisFieldReason(key: string, v: string): string | null {
+  const slot = kisSlotOf(key)
+  if (!slot) return null
+  const label = slot.mode === null ? SLOT_LABEL[slot.active] : `${MODE_LABEL[slot.mode]} ${SLOT_LABEL[slot.active]}`
+  switch (slot.active) {
+    case 'KIS_APP_KEY':
+    case 'KIS_APP_SECRET':
+      return secretLike(label)(v)
+    case 'KIS_CANO':
+    case 'KIS_ACNT_PRDT_CD':
+      return digits(label)(v)
+    case 'KIS_APP_KEY_EXPIRES':
+      return expiryReason(label, v)
+  }
+}
+
+/** 엄격 모드(.env 없음 = paper · 판독 불가 = null). */
+function strictModeOrNull(text: string | null): TradingMode | null {
+  if (text === null) return 'paper'
+  const m = strictModeOf(text)
+  return m.ok ? m.mode : null
+}
+
+/**
+ * 한 모드 보관 벌의 **표시·판정 값**. 현재 모드 벌은 활성 키 값을 쓴다 — 활성이 실행 원천이고,
+ * 지연 이행(Q1) 전에는 보관 벌이 비어 있다. 첫 저장·첫 전환이 같은 쓰기에서 활성 → 보관을 채운다
+ * (`vaultMaterializeUpdates`). 쉬는 모드 벌은 보관 키 그대로다.
+ */
+export function vaultSourceKey(key: string, currentMode: TradingMode | null): string {
+  const slot = kisSlotOf(key)
+  return slot && slot.mode !== null && slot.mode === currentMode ? slot.active : key
+}
+
+/**
+ * 현재 모드의 필수 4키 중 활성과 보관이 **둘 다 있는데 다른** 보관 키 이름. 어느 쪽이 맞는지 코드는 모른다
+ * (`.env` 를 손으로 고쳤거나 모드 줄만 되돌린 파일) — 저장·전환이 한쪽을 덮어 키를 잃지 않도록 거부하는 데 쓴다.
+ */
+export function vaultConflicts(text: string | null, currentMode: TradingMode): string[] {
+  if (text === null) return []
+  return REQUIRED_KEYS.filter((a) => {
+    const av = valueOf(text, a)
+    const vv = valueOf(text, KIS_VAULT_KEYS[currentMode][a])
+    return av !== null && vv !== null && av !== vv
+  }).map((a) => KIS_VAULT_KEYS[currentMode][a])
+}
+
+/**
+ * 이행(Q1 · C1-5) — 현재 모드 보관 벌의 **빈 슬롯**을 활성 값으로 채운다. ⛔ 활성이 비었다고 보관 값을 지우지 마라.
+ * 필수 4키의 어긋남(`vaultConflicts`)은 여기 오기 전에 거부된다. 만료일(표시용)만 활성 쪽으로 맞춘다.
+ */
+export function vaultMaterializeUpdates(text: string | null, currentMode: TradingMode): Record<string, string | null> {
+  const out: Record<string, string | null> = {}
+  if (text === null) return out
+  for (const a of KIS_ACTIVE_KEYS) {
+    const vk = KIS_VAULT_KEYS[currentMode][a]
+    const av = valueOf(text, a)
+    const vv = valueOf(text, vk)
+    if (av !== null && vv !== av && (vv === null || a === 'KIS_APP_KEY_EXPIRES')) out[vk] = av
+  }
+  return out
+}
+
+/** 현재 모드 보관 벌이 활성과 다르다(이행 전 · 손편집) — 화면 안내용. 첫 저장·전환이 맞춘다. */
+export function vaultPending(text: string | null): boolean {
+  const cur = strictModeOrNull(text)
+  return cur !== null && (Object.keys(vaultMaterializeUpdates(text, cur)).length > 0 || vaultConflicts(text, cur).length > 0)
+}
+
+/**
+ * 후보 GO / GO-2 — 설정 저장 중 KIS 계좌 키의 거부 사유. 통과면 null.
  *
- * - C6(Q1): 모드 판독 불가·셸 충돌(`modeProblemOf`)이면 모드에 묶인 키 저장을 막는다 — 어느 계좌용 값인지 확정할 수 없다.
- * - C4(Q3): paper(또는 `.env` 없음)에서 `KIS_PAPER_*` 저장은 거부 — 화면에 없는 칸의 입력은 손상 입력이다.
- *   모드 판정은 **엄격** 판독(`strictModeOf`)이다 — 표시용 `modeOf` 는 오타를 paper 로 접는다.
+ * - 활성 키 5개 직접 저장 = 400(GO-2 C1-2 — 보관 벌에 저장한다 · 활성은 동기화·전환만 쓴다).
+ * - 모드 불명(`modeProblemOf` · 엄격 판독 실패)이면 보관 키 저장 409(GO C6 승계 — 어느 벌이 활성과 묶였는지 확정 불가).
+ * - 현재 모드 계좌를 저장하는데 활성과 보관이 어긋난 필수 키가 **이번 저장에 없으면** 409(어느 쪽이 맞는지 모른다 · 새로 입력하면 풀린다).
+ * - 현재 모드 보관 벌의 필수 4키 지우기 = 400(활성 필수 키가 함께 지워진다 · `REQUIRED_KEYS`).
+ * - ⚠️ 옛 GO C4 "paper 에서 `KIS_PAPER_*` 저장 거부" 는 **폐지**다 — 모의 보관 벌은 언제나 저장한다.
  * 사유 문구에 값을 싣지 않는다(키 이름·모드만).
  */
 export function modeBoundSaveBlock(
   text: string | null,
   modeProblem: string | null,
-  keys: readonly string[],
+  clean: Record<string, string | null>,
 ): { error: string; code: 400 | 409 } | null {
-  const bound = keys.filter((k) => (MODE_BOUND_KIS_KEYS as readonly string[]).includes(k))
-  if (bound.length === 0) return null
-  if (modeProblem !== null) {
+  const keys = Object.keys(clean)
+  const active = keys.filter((k) => kisSlotOf(k)?.mode === null)
+  if (active.length > 0) {
+    return {
+      error: `활성 KIS 키는 직접 저장하지 않습니다 — 보관 벌(모의/실전 계좌)에 저장하십시오. 현재 모드의 계좌에 저장하면 활성 키가 함께 바뀝니다: ${active.join(', ')}`,
+      code: 400,
+    }
+  }
+  const vault = keys.filter((k) => kisSlotOf(k)?.mode != null)
+  if (vault.length === 0) return null
+  const cur = strictModeOrNull(text)
+  if (modeProblem !== null || cur === null) {
+    const problem = modeProblem ?? '거래 모드 판독 불가'
     // 사유별 안내(리뷰 권고 2) — 셸 충돌은 `.env` 가 아니라 셸에 남은 export 가 원인이다.
     const fix =
-      modeProblem === '셸 환경변수 모드 충돌'
+      problem === '셸 환경변수 모드 충돌'
         ? '셸(프로세스)에서 export 한 KIS_*·TRADING_MODE 값을 지우고 GUI 를 다시 켜십시오'
         : '.env 의 TRADING_MODE 를 먼저 고치십시오'
     return {
-      error: `거래 모드를 확정할 수 없어(${modeProblem}) KIS 앱키·계좌를 저장하지 않습니다 — 어느 계좌용 값인지 알 수 없습니다. ${fix}: ${bound.join(', ')}`,
+      error: `거래 모드를 확정할 수 없어(${problem}) KIS 앱키·계좌를 저장하지 않습니다 — 어느 계좌가 활성인지 알 수 없습니다. ${fix}: ${vault.join(', ')}`,
       code: 409,
     }
   }
-  const paperOnly = bound.filter((k) => (PAPER_ONLY_KIS_KEYS as readonly string[]).includes(k))
-  if (paperOnly.length > 0) {
-    const m = text === null ? ({ ok: true, mode: 'paper' } as const) : strictModeOf(text)
-    if (!m.ok || m.mode !== 'live') {
-      return {
-        error: `분봉 수집용 모의 키는 실전(live) 모드에서만 저장합니다 — 모의(paper)에서는 위 KIS 앱키가 곧 모의 키입니다: ${paperOnly.join(', ')}`,
-        code: 400,
-      }
+  const requiredCleared = REQUIRED_KEYS.map((k) => KIS_VAULT_KEYS[cur][k]).filter((vk) => clean[vk] === null)
+  if (requiredCleared.length > 0) {
+    return {
+      error: `현재 사용 중인 ${MODE_LABEL[cur]} 계좌의 필수 항목이라 비울 수 없습니다(데몬이 쓰는 활성 키가 함께 지워집니다): ${requiredCleared.join(', ')}`,
+      code: 400,
+    }
+  }
+  const touchesCurrent = vault.some((k) => kisSlotOf(k)?.mode === cur)
+  const conflicts = touchesCurrent ? vaultConflicts(text, cur).filter((vk) => !(vk in clean)) : []
+  if (conflicts.length > 0) {
+    return {
+      error: `${MODE_LABEL[cur]} 계좌의 보관 값과 지금 쓰는 활성 값이 서로 달라 어느 쪽이 맞는지 알 수 없습니다(.env 를 직접 고친 적이 있는지 확인하십시오). 다음 항목을 이번 저장에 함께 입력하십시오: ${conflicts.join(', ')}`,
+      code: 409,
     }
   }
   return null
 }
 
-/** live → paper 되돌리기·최초 생성의 갱신분(모드·주소 짝). 주소 리터럴의 소유자가 이 모듈이라 여기 둔다. */
+/**
+ * GO-2 C1-3·C1-5 — 보관 키 저장의 **같은 쓰기** 갱신분. `modeBoundSaveBlock` 을 통과한 `clean` 만 받는다.
+ *
+ * 결과 = {현재 모드 이행(보관 := 활성) → 저장값(보관) → 만료일 정리(보관) → 활성 동기화(현재 모드 벌만)}.
+ * 호출부는 `{ ...clean, ...이 결과 }` 로 `writeEnvKeys` **한 번**에 쓴다(나눠 쓰면 그 사이 보관 ≠ 활성인 파일이 남는다).
+ * 쉬는 모드 벌의 저장은 활성을 건드리지 않는다. 보관 키가 없으면 빈 객체(무의미한 쓰기 0).
+ *
+ * 만료일 정리(DL Q3 승계): 앱키가 **바뀐** 저장에 그 벌의 만료일이 없으면 옛 만료일을 비운다(거짓 경고 방지).
+ */
+export function kisVaultSaveUpdates(
+  text: string | null,
+  clean: Record<string, string | null>,
+): Record<string, string | null> {
+  const touched = (['paper', 'live'] as const).filter((m) => KIS_ACTIVE_KEYS.some((a) => KIS_VAULT_KEYS[m][a] in clean))
+  if (touched.length === 0) return {}
+  const cur = strictModeOrNull(text)
+  if (cur === null) throw new Error('거래 모드 판독 불가 — 보관 벌을 저장하지 않습니다(modeBoundSaveBlock 을 먼저 지나야 한다)')
+  const out: Record<string, string | null> = touched.includes(cur) ? vaultMaterializeUpdates(text, cur) : {}
+  for (const m of touched) {
+    const keys = KIS_VAULT_KEYS[m]
+    for (const a of KIS_ACTIVE_KEYS) if (keys[a] in clean) out[keys[a]] = clean[keys[a]]
+    const appKey = keys.KIS_APP_KEY
+    const before = text === null ? null : valueOf(text, vaultSourceKey(appKey, cur))
+    if (appKey in clean && !(keys.KIS_APP_KEY_EXPIRES in clean) && clean[appKey] !== before && text !== null && [keys.KIS_APP_KEY_EXPIRES, vaultSourceKey(keys.KIS_APP_KEY_EXPIRES, cur)].some((k) => valuesOf(text, k).length > 0)) {
+      out[keys.KIS_APP_KEY_EXPIRES] = null
+    }
+  }
+  if (touched.includes(cur)) {
+    for (const a of KIS_ACTIVE_KEYS) {
+      const vk = KIS_VAULT_KEYS[cur][a]
+      if (vk in out) out[a] = out[vk]
+      // 활성이 비고 보관만 있던 슬롯(손으로 보관 벌만 채운 .env) — 활성을 채운다.
+      else if (text !== null && valueOf(text, a) === null && valueOf(text, vk) !== null) out[a] = valueOf(text, vk)
+    }
+  }
+  return out
+}
+
+/** 한 모드의 모드·주소 짝(전환 쓰기용). 주소 리터럴의 소유자가 이 모듈이라 여기 둔다(G-LV3). */
+export function modeUpdates(mode: TradingMode): { TRADING_MODE: TradingMode; KIS_BASE_URL: string } {
+  return { TRADING_MODE: mode, KIS_BASE_URL: BASE_URL_BY_MODE[mode] }
+}
+
+/** 최초 생성·paper 주소 정합 정리의 갱신분(모드·주소 짝). 주소 리터럴의 소유자가 이 모듈이라 여기 둔다. */
 export function paperModeUpdates(): { TRADING_MODE: 'paper'; KIS_BASE_URL: string } {
   return { TRADING_MODE: 'paper', KIS_BASE_URL: BASE_URL_BY_MODE.paper }
 }

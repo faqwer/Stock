@@ -522,10 +522,11 @@ ok(!String(e.expiryReason('KIS 앱키', 'SECRET_LIKE_VALUE')).includes('SECRET_L
   ok(mp(pEnv, { KIS_CANO: '77779999' }) === '셸 환경변수 모드 충돌', 'G-LV2 modeProblem — 셸 계좌 충돌도 같은 판정')
   ok(mp(`TRADING_MODE=live\nKIS_BASE_URL=${LIVE}\n`) === null && mp(`TRADING_MODE=paper\nKIS_BASE_URL=${LIVE}\n`) === null, 'G-LV2 modeProblem — 정상·주소 불일치는 null')
   ok(same(e.paperModeUpdates(), { TRADING_MODE: 'paper', KIS_BASE_URL: PAPER }), 'G-LV2 되돌리기 갱신분 = 모의 쌍')
-  // 배선 — settings env 상태가 modeProblemOf 1곳에서 온다 · setMode 는 live 거부 유지(GUI 전환 화면 없음)
+  // 배선 — settings env 상태가 modeProblemOf 1곳에서 온다 · setMode 의 live 거부(L0 C4-7)는 후보 GO-2 가 뒤집었다(2026-12-22 사용자 판정)
+  //   — 다른 모드 요청은 전환(runModeSwitch · 전제 P1~P7 · G-GO7~9 가 잰다)으로 간다. 옛 거부 문구가 남으면 안 된다.
   const st = readFileSync(resolve(repoRoot, 'gui', 'main', 'settings.ts'), 'utf8')
   ok(/modeProblem: text === null \? null : modeProblemOf\(roots\.data\)/.test(st), 'G-LV2 settings env 상태 modeProblem = modeProblemOf')
-  ok(/if \(mode === 'live'\) \{\s*return \{\s*error:\s*'실전 전환은 \.env 를 직접 편집합니다\(사용자 승인 필요\)/.test(st), 'G-LV2 setMode live 거부 유지 + 새 문구')
+  ok(/if \(strict\.ok && strict\.mode !== mode\) \{\s*const r = await runModeSwitch\(roots, mode\)/.test(st) && !/실전 전환은 \.env 를 직접 편집합니다/.test(st), 'G-LV2(GO-2) setMode 다른 모드 = 전환 경로 · 옛 live 거부 문구 0')
 }
 
 console.log(fail === 0 ? '\n전부 통과' : `\n${fail}건 실패`)

@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useKeepAwake } from '../hooks/useKeepAwake'
 import { useAmbientPref } from '../shared/lib/ambientPref'
 import type { UseSettings } from '../hooks/useSettings'
-import { kisHint, kisModeBadge, kisModeConfirmText, kisModeView, needsKisModeConfirm } from './kisMode'
+import { draftIsDirty, kisHint, kisModeConfirmText, kisModeView, kisSectionBadge, needsKisModeConfirm, requiredLabel, type KisAccount } from './kisMode'
+import { ModeSwitchPanel } from './ModeSwitch'
 import styles from './Settings.module.css'
 
 /**
@@ -51,8 +52,7 @@ interface FieldMeta {
    */
   expiryFor?: string
   /**
-   * 후보 GO — 어느 계좌용인지가 거래 모드에 달린 칸(앱키·시크릿·계좌·상품코드·분봉 수집용 모의 키).
-   * 모드 불명이면 입력을 잠근다(C6 · 저장 거부의 원천은 main `modeBoundSaveBlock`).
+   * 후보 GO — KIS 계좌 칸(후보 GO-2: 모의·실전 보관 10칸). 모드 불명이면 입력을 잠근다(C6 · 저장 거부의 원천은 main `modeBoundSaveBlock`).
    */
   modeBound?: boolean
 }
@@ -88,49 +88,36 @@ const LLM_FIELDS: FieldMeta[] = [
   },
 ]
 
-const KIS_FIELDS: FieldMeta[] = [
-  {
-    key: 'KIS_APP_KEY',
-    label: '앱키',
-    secret: true,
-    required: true,
-    modeBound: true,
-    // 안내 문구는 모드별이다(후보 GO C2 · `kisMode.ts::kisHint`). 여기 hint 는 쓰지 않는다.
-  },
-  expiryField('KIS_APP_KEY', '앱키'),
-  { key: 'KIS_APP_SECRET', label: '앱시크릿', secret: true, required: true, modeBound: true },
-  {
-    key: 'KIS_CANO',
-    label: '계좌번호(앞 8자리)',
-    secret: false,
-    required: true,
-    placeholder: '00000000',
-    modeBound: true,
-  },
-  {
-    key: 'KIS_ACNT_PRDT_CD',
-    label: '상품코드',
-    secret: false,
-    required: true,
-    placeholder: '01',
-    modeBound: true,
-  },
-]
-
 /**
- * 후보 GO C4 — live 에서만 보이는 분봉 수집용 모의 키(L0 C5). paper 에서는 그리지 않는다(paper 에서는 위 앱키가 곧 모의 키 ·
- * main 도 paper 저장을 거부한다). 필수 아님 · 지우기 있음.
+ * 후보 GO-2 C2 — KIS 계좌 칸은 **보관 키**(`KIS_PAPER_*`·`KIS_LIVE_*`)다. 활성 키(`KIS_APP_KEY` 등)는 편집 대상이 아니다
+ * (저장하면 400 · main 이 현재 모드 계좌 저장·전환 때 함께 쓴다). 안내 문구는 `kisMode.ts::kisHint` 가 키로 고른다.
+ * `required`(`*`)는 여기서 정하지 않는다 — **지금 쓰는 계좌**에만 렌더 때 붙인다.
  */
-const KIS_PAPER_FIELDS: FieldMeta[] = [
+const kisAccountFields = (account: KisAccount): FieldMeta[] => {
+  const p = account === 'live' ? 'KIS_LIVE' : 'KIS_PAPER'
+  return [
+    { key: `${p}_APP_KEY`, label: '앱키', secret: true, required: false, modeBound: true },
+    { ...expiryField(`${p}_APP_KEY`, '앱키'), modeBound: true },
+    { key: `${p}_APP_SECRET`, label: '앱시크릿', secret: true, required: false, modeBound: true },
+    { key: `${p}_CANO`, label: '계좌번호(앞 8자리)', secret: false, required: false, placeholder: '00000000', modeBound: true },
+    { key: `${p}_ACNT_PRDT_CD`, label: '상품코드', secret: false, required: false, placeholder: '01', modeBound: true },
+  ]
+}
+
+/** 섹션 순서는 모드와 무관하게 고정이다 — 자리가 바뀌면 다른 계좌 칸에 키를 넣게 된다. */
+const KIS_ACCOUNTS: { account: KisAccount; title: string; note: string; fields: FieldMeta[] }[] = [
   {
-    key: 'KIS_PAPER_APP_KEY',
-    label: '분봉 수집용 모의 앱키(선택)',
-    secret: true,
-    required: false,
-    modeBound: true,
-    hint: '실전(live)에서도 분봉 수집은 모의 키·모의 주소로만 돕니다. 비우면 수집만 건너뜁니다(매매 무영향).',
+    account: 'paper',
+    title: '모의 계좌(KIS 모의투자)',
+    note: '모의(paper) 모드에서 주문이 나가는 계좌입니다. 실전(live)에서는 분봉 수집만 이 모의 키를 씁니다(비우면 수집만 건너뜁니다 · 매매 무영향).',
+    fields: kisAccountFields('paper'),
   },
-  { key: 'KIS_PAPER_APP_SECRET', label: '분봉 수집용 모의 앱시크릿(선택)', secret: true, required: false, modeBound: true },
+  {
+    account: 'live',
+    title: '실전 계좌',
+    note: '실전(live) 모드에서 실계좌 주문이 나가는 계좌입니다. 여기 저장만으로는 모드가 바뀌지 않습니다 — 전환은 아래 거래 모드에서 합니다.',
+    fields: kisAccountFields('live'),
+  },
 ]
 
 /**
@@ -262,11 +249,13 @@ interface Props {
   onClose: () => void
   /** 메인의 배지를 눌러 들어온 경우 해당 섹션으로 스크롤한다(§7.1.5 딥링크). */
   focusSection?: SettingsSection | null
+  /** 데몬 자동 START 시각(전환 안내문용). */
+  autoStartTime?: string | null
 }
 
-export default function SettingsView({ settings, onboarding, onClose, focusSection }: Props) {
-  const { env, loadError, busy, actionError, lastSave, save, setPaperMode, loginItem, refreshLoginItem, setLoginItem } =
-    settings
+export default function SettingsView({ settings, onboarding, onClose, focusSection, autoStartTime }: Props) {
+  const { env, loadError, busy, actionError, lastSave, save, setPaperMode, switchMode, switchOutcome } = settings
+  const { reload, loginItem, refreshLoginItem, setLoginItem } = settings
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [ambientOn, setAmbientOn] = useAmbientPref()
@@ -309,7 +298,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
   const missing = new Set(env.missingRequired)
   // 후보 DL — 만료일 칸 메타(키 → 그 칸). Q3 와 짝을 맞추는 데 쓴다.
   const fieldMeta = new Map(
-    [...KIS_FIELDS, ...DATA_KEY_FIELDS].map((f): [string, FieldMeta] => [f.key, f]),
+    [...KIS_ACCOUNTS.flatMap((a) => a.fields), ...DATA_KEY_FIELDS].map((f): [string, FieldMeta] => [f.key, f]),
   )
   const dirtyKeys = Object.keys(draft).filter((k) => {
     const v = draft[k].trim()
@@ -320,32 +309,38 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
     if (meta?.expiryFor && draft[meta.expiryFor]?.trim()) return true
     // 값이 보이는 항목은 실제로 달라졌을 때만 보낸다. 같은 값을 다시 쓰는 것은 무해하지만,
     // "저장됨" 목록에 안 바꾼 항목이 뜨면 사용자가 자기가 뭘 했는지 헷갈린다.
-    return env.fields[k]?.value !== v
+    return draftIsDirty(k, v, env.fields[k]?.value, env.kisVaultConflicts ?? [])
   })
 
   const submit = async () => {
     const updates: Record<string, string> = {}
     for (const k of dirtyKeys) updates[k] = draft[k].trim()
-    // 후보 GO C3(Q2) — 앱키·시크릿·계좌가 바뀌는 저장은 두 모드 모두 현재 모드를 확인받는다.
-    if (needsKisModeConfirm(Object.keys(updates)) && !window.confirm(kisModeConfirmText(kisView))) return
+    // 후보 GO C3(Q2)·GO-2 — 지금 쓰는 계좌의 앱키·시크릿·계좌번호가 바뀌는 저장만 현재 모드를 확인받는다.
+    if (needsKisModeConfirm(Object.keys(updates), kisView) && !window.confirm(kisModeConfirmText(kisView))) return
     const ok = await save(updates)
     if (ok) setDraft({})
   }
 
   const clearKey = async (key: string, label: string) => {
-    if (!window.confirm(`${label} 값을 .env에서 삭제합니다. 계속할까요?`)) return
+    const account = KIS_ACCOUNTS.find((a) => a.fields.some((f) => f.key === key))
+    if (!window.confirm(`${account ? `${account.title} · ` : ''}${label} 값을 .env에서 삭제합니다. 계속할까요?`)) return
     await save({ [key]: null })
   }
 
   /** 이 만료일 칸의 키를 지금 새로 입력하는 중인가(D2 — 그 경우 옛 만료일은 새 키의 것이 아니다). */
   const editingKeyFor = (f: FieldMeta): boolean => !!f.expiryFor && !!draft[f.expiryFor]?.trim()
 
+  /** 빈 필수 칸(활성 키 이름) → 지금 쓰는 계좌 칸. */
+  const missingFields = new Set(
+    kisView === 'unknown' ? [] : [...missing].map((k) => k.replace(/^KIS_/, `KIS_${kisView.toUpperCase()}_`)),
+  )
+
   const renderField = (f: FieldMeta) => {
     const state = env.fields[f.key]
-    const isMissing = missing.has(f.key)
+    const isMissing = missing.has(f.key) || missingFields.has(f.key)
     // 후보 GO C6(Q1) — 모드 불명이면 모드에 묶인 칸을 잠근다.
     const fieldLocked = locked || (!!f.modeBound && kisView === 'unknown')
-    const hint = (f.modeBound ? kisHint(f.key, kisView) : null) ?? f.hint
+    const hint = (f.modeBound ? kisHint(f.key) : null) ?? f.hint
     // 값이 화면으로 안 내려오는 칸(시크릿 + hidden)은 표시 방식이 같다 — 빈 칸 + 등록 여부 배지.
     const masked = f.secret || !!f.hidden
     // 키를 고치는 중이면 만료일 칸은 저장된 (옛 키의) 값을 보여 주지 않는다 — 보이는 그대로 저장된다.
@@ -444,7 +439,7 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
           <h2 className={styles.title}>설정</h2>
           <p className={styles.lead}>
             {onboarding
-              ? '데몬을 기동하려면 아래 필수 항목(*)을 먼저 채워야 합니다. 값은 이 PC의 .env 파일에만 저장되며 어디로도 전송되지 않습니다.'
+              ? '데몬을 기동하려면 지금 쓰는 계좌의 필수 항목(*)을 먼저 채워야 합니다. 값은 이 PC의 .env 파일에만 저장되며 어디로도 전송되지 않습니다.'
               : '값은 이 PC의 .env 파일에만 저장됩니다. 앱키·토큰은 저장 후 화면으로 다시 내려오지 않습니다.'}
           </p>
         </div>
@@ -460,34 +455,55 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
       {env.baseUrlMismatch && (
         <p className={styles.alert}>
           ✕ 거래 모드와 KIS 주소가 어긋났습니다 — {env.baseUrlMismatch} 아래{' '}
-          <strong>거래 모드</strong> 항목의 버튼을 누르면 두 값이 함께 정리됩니다. (필수 항목을
-          저장할 때도 자동으로 함께 맞춰집니다.)
+          <strong>거래 모드</strong> 항목을 확인하세요.
+          {env.mode !== 'live' && ' (필수 항목을 저장할 때도 자동으로 함께 맞춰집니다.)'}
         </p>
       )}
 
-      {/* ── 필수: KIS ── */}
-      <section className={styles.section} ref={bind('kis')}>
-        <div className={styles.sectionHead}>
-          <h3 className={styles.sectionTitle}>한국투자증권(KIS) 연동</h3>
-          <span className={styles.req}>* 필수</span>
-          {/* 후보 GO C1 — 이 칸들이 어느 계좌용인지. 원천 = main 의 env.mode·env.modeProblem. */}
-          <span
-            className={`${styles.badge} ${
-              kisView === 'live' ? styles.badgeBlocked : kisView === 'unknown' ? styles.badgeWarn : styles.badgeNeutral
-            }`}
+      {/* ── 필수: KIS 계좌 2벌 (후보 GO-2 C2) ── */}
+      {missing.size > 0 && (
+        <p className={styles.alert}>
+          ✕ 필수 항목 {missing.size}개가 비어 있습니다 — 데몬을 기동할 수 없습니다:{' '}
+          {[...missing].map((k) => requiredLabel(k, kisView)).join(' · ')}
+        </p>
+      )}
+      {KIS_ACCOUNTS.map(({ account, title, note, fields }) => {
+        const inUse = kisView === account
+        const badge = kisSectionBadge(account, kisView)
+        const badgeClass = {
+          inUse: styles.chipInUse,
+          inUseLive: styles.badgeBlocked,
+          idle: styles.badgeNeutral,
+          unknown: styles.badgeWarn,
+        }[badge.tone]
+        // 딥링크('kis')는 지금 쓰는 계좌로 간다(모드 불명이면 첫 섹션).
+        const anchor = account === (env.mode === 'live' ? 'live' : 'paper')
+        return (
+          <section
+            key={account}
+            data-kis-account={account}
+            className={`${styles.section} ${inUse ? (account === 'live' ? styles.accountInUseLive : styles.accountInUse) : ''}`}
+            ref={anchor ? bind('kis') : undefined}
           >
-            {kisModeBadge(kisView)}
-          </span>
-        </div>
-        {missing.size > 0 && (
-          <p className={styles.alert}>
-            ✕ 필수 항목 {missing.size}개가 비어 있습니다 — 데몬을 기동할 수 없습니다:{' '}
-            {[...missing].join(' · ')}
-          </p>
-        )}
-        {KIS_FIELDS.map(renderField)}
-        {kisView === 'live' && KIS_PAPER_FIELDS.map(renderField)}
-      </section>
+            <div className={styles.sectionHead}>
+              <h3 className={styles.sectionTitle}>{title}</h3>
+              <span className={`${styles.badge} ${styles.chip} ${badgeClass}`}>{badge.text}</span>
+              {inUse && <span className={styles.req}>* 필수</span>}
+            </div>
+            <p className={styles.sectionNote}>{note}</p>
+            {inUse && (env.kisVaultConflicts ?? []).length > 0 && (
+              <p className={styles.warn}>
+                ▲ 보관해 둔 값과 지금 쓰는 값이 다릅니다. 맞는 값을 다시 입력해 저장하세요(같은 값이어도 다시 입력):{' '}
+                {fields.filter((f) => env.kisVaultConflicts?.includes(f.key)).map((f) => f.label).join(' · ')}
+              </p>
+            )}
+            {fields.map((f) =>
+              // 필수 4칸 = 만료일을 뺀 지금 쓰는 계좌 칸(지우기 버튼 없음 · main 도 400).
+              renderField({ ...f, required: inUse && !f.expiryFor }),
+            )}
+          </section>
+        )
+      })}
 
       {/* ── 권장: 텔레그램 ── */}
       <section className={styles.section} ref={bind('telegram')}>
@@ -566,32 +582,20 @@ export default function SettingsView({ settings, onboarding, onClose, focusSecti
             자동으로 정해지므로 따로 입력하지 않습니다.
           </p>
         )}
-        {/* live일 때뿐 아니라 **주소가 어긋났을 때도** 출구가 있어야 한다. 손으로 고친
-            paper+실전주소 .env가 바로 그 경우다(§7.1.3) — 버튼이 없으면 기동 차단만 남는다. */}
-        {(env.mode === 'live' || env.baseUrlMismatch) && (
-          <>
-            <div className={styles.actions}>
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnPrimary}`}
-                disabled={locked || busy}
-                onClick={() => void setPaperMode()}
-              >
-                {env.mode === 'live' ? '모의(paper)로 되돌리기' : 'KIS 주소를 모의(paper)로 정리'}
-              </button>
-            </div>
-            {env.mode === 'live' && (
-              <p className={styles.sectionNote}>
-                모드만 되돌아갑니다 — <strong>앱키·계좌번호는 실전용 그대로 남습니다.</strong> 모의
-                계좌로 돌아가려면 위 KIS 연동 항목도 모의투자용 값으로 다시 입력하세요.
-              </p>
-            )}
-          </>
-        )}
-        <p className={styles.sectionNote}>
-          live 전환은 <code>.env</code> 직접 편집 · 사용자 승인 사항입니다. 앱키·계좌번호도 실전용으로
-          함께 바꿔야 합니다.
-        </p>
+        <ModeSwitchPanel
+          env={env}
+          busy={busy}
+          dirty={dirtyKeys.length > 0}
+          outcome={switchOutcome}
+          onSwitch={async (target) => {
+            // 전환 뒤에는 칸의 원천이 바뀐다 — 옛 초안을 남기지 않는다.
+            setDraft({})
+            await switchMode(target)
+          }}
+          onNormalize={() => void setPaperMode()}
+          onRecheck={() => void reload()}
+          autoStartTime={autoStartTime}
+        />
 
         {/* §7.1.4 — paper에서는 강제하지 않되 언제든 열람할 수 있게 둔다. */}
         <details>

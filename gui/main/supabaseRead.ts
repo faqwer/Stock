@@ -100,7 +100,8 @@ export async function selectRows<T>(
 
   try {
     const json = (await res.json()) as unknown
-    return { rows: Array.isArray(json) ? (json as T[]) : [], error: null }
+    // 배열이 아닌 200(프록시·잘못된 주소)을 "0행" 으로 접지 않는다 — 모드 전환 P6 이 원격 보유 0 으로 읽는다.
+    return Array.isArray(json) ? { rows: json as T[], error: null } : { rows: null, error: '응답이 행 목록이 아닙니다.' }
   } catch (e) {
     return { rows: null, error: scrubKey((e as Error).message, cfg.key) }
   }

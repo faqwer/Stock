@@ -212,6 +212,10 @@ let rolloverBusy: () => boolean = () => false
 export function setRolloverProbe(probe: () => boolean): void {
   rolloverBusy = probe
 }
+/** GUI 재배치가 도는 중인가 — 모드 전환 전제 P1(`modeSwitch.ts`)이 본다(⛔ `rollover.ts` 에 사본 금지 · 훅은 하나다). */
+export function rolloverRunning(): boolean {
+  return rolloverBusy()
+}
 
 /**
  * 장후 정산 패스가 도는 중인지 묻는 훅. `postmarket.ts`가 등록한다 (후보 Y-5 §4.6).
@@ -595,7 +599,7 @@ function livePidFromFile(dataRoot: string): number | null {
  * 본체는 데몬 쪽 거부이고(어느 경로로 띄우든 막힌다) 여기는 사용자에게 사유를 보여주는
  * 자리다. stale 은 살아 있지 않은 것으로 본다 — 크래시가 남긴 파일이 아침 기동을 막으면 안 된다.
  */
-function liveRolloverPidFromFile(dataRoot: string): number | null {
+export function liveRolloverPidFromFile(dataRoot: string): number | null {
   const file = resolve(dataRoot, 'state', 'rollover.pid')
   const raw = readFileSync_safe(file)
   const filePid = raw ? Number(raw.trim()) : NaN
@@ -620,7 +624,7 @@ function liveRolloverPidFromFile(dataRoot: string): number | null {
  * ⚠️ **나이 상한이 안전장치의 일부다.** 재배치 락과 달리 편성 락은 stale 이 남으면 START 를
  * 오래 지연시킬 수 있다 — 크래시가 남긴 파일 하나가 아침 기동을 막으면 안 된다.
  */
-function liveBuildPlanPidFromFile(dataRoot: string): number | null {
+export function liveBuildPlanPidFromFile(dataRoot: string): number | null {
   const file = resolve(dataRoot, 'state', 'build-plan.pid')
   const raw = readFileSync_safe(file)
   const filePid = raw ? Number(raw.trim()) : NaN

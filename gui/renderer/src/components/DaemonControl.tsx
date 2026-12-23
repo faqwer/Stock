@@ -62,6 +62,7 @@ const BLOCK_SECTION: Record<string, SettingsSection> = {
   '거래 모드 판독 불가': 'mode',
   '셸 환경변수 모드 충돌': 'mode',
   '모드·주소 불일치': 'mode',
+  '모드 전환 미완료': 'mode',
 }
 
 function blockSectionOf(reason: string): SettingsSection | null {

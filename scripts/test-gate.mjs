@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -30153,8 +30153,9 @@ console.log('\n후보 DL — 인증키 만료 경고 (G-DL3 래치 · G-DL5 격�
     assert.ok(app.slice(b0, b1).includes('<KeyExpiryBanner items={keyExpiry} />'), '만료 배너가 TabShell 고정 헤더(banners)에 없다')
     assert.equal((app.match(/<KeyExpiryBanner/g) ?? []).length, 1, '만료 배너가 고정 헤더 밖에도 달렸다')
     const sv = rr('components', 'SettingsView.tsx')
-    for (const k of ['KIS_APP_KEY', 'KRX_API_KEY']) {
-      assert.ok(sv.includes(`expiryField('${k}',`), `${k} 만료일 칸이 없다(D1)`)
+    // GO-2 — KIS 만료일 칸은 계좌별 보관 키(`KIS_PAPER_*`·`KIS_LIVE_*`)다(렌더 결과는 G-GO10).
+    for (const k of ['`${p}_APP_KEY`', "'KRX_API_KEY'"]) {
+      assert.ok(sv.includes(`expiryField(${k},`), `${k} 만료일 칸이 없다(D1)`)
     }
     assert.ok(!sv.includes("expiryField('DART_API_KEY'"), 'DART 만료일 칸이 되살아났다(2026-11-03 사용자 판정 — 만료일 표시 없음)')
     assert.match(sv, /key: 'KRX_API_KEY',\n\s*label: 'KRX 인증키',\n\s*secret: true,/, 'KRX 키 칸이 시크릿이 아니다(main FieldSpec 과 짝)')
@@ -38420,6 +38421,197 @@ console.log('GJRESULT ' + JSON.stringify({ out, events: auth.takeTokenInvalidati
   })
 }
 // ---------------------------------------------------------------------------
+// 후보 GO-2 — 렌더러 (G-GO10): 3초 길게 누르기 · 계좌 2섹션 · 전환 UI. 값 단언이 본체이고 소스 grep 은 배선 확인이다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 GO-2 — 설정 화면 계좌 2섹션·길게 누르기 전환 (G-GO10)')
+{
+  const rr = (...p) => readFileSync(join(REPO_ROOT_PATH, 'gui', 'renderer', 'src', ...p), 'utf8').replace(/\r\n/g, '\n')
+  const rrCode = (...p) => rr(...p).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const { stripTypeScriptTypes } = await import('node:module')
+  const hs = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(rr('components', 'holdSwitch.ts')) + '\n// ' + Math.random()).toString('base64'))
+  const rig = (onFireImpl) => {
+    let t = 0
+    let timers = []
+    const r = { fired: 0, state: { phase: 'idle', elapsedMs: 0 } }
+    r.ctl = hs.createHold({
+      deps: {
+        now: () => t,
+        setTimer: (fn, ms) => { const h = { fn, at: t + ms }; timers.push(h); return h },
+        clearTimer: (h) => { timers = timers.filter((x) => x !== h) },
+      },
+      onFire: () => { r.fired += 1; return onFireImpl?.() },
+      onChange: (s) => { r.state = s },
+    })
+    r.advance = (ms) => {
+      const end = t + ms
+      for (;;) {
+        timers.sort((a, b) => a.at - b.at)
+        if (!timers.length || timers[0].at > end) break
+        const h = timers.shift()
+        t = h.at
+        h.fn()
+      }
+      t = end
+    }
+    return r
+  }
+
+  await check('G-GO10 ⓐ ★ 길게 누르기 값 — 2999ms 뗌 = 미전환 · 3000ms = 1회 · 이탈·포커스 상실·잠금 = 취소 · 키 반복 재시작 0 · 진행 중 재진입 0', async () => {
+    assert.equal(hs.LIVE_SWITCH_HOLD_MS, 3000, '누름 시간이 3초가 아니다')
+    let r = rig()
+    r.ctl.pointerDown(0); r.advance(2999)
+    assert.equal(r.fired, 0, '3초 전에 전환했다')
+    assert.equal(r.state.phase, 'holding')
+    assert.ok(r.state.elapsedMs > 2800 && r.state.elapsedMs < 3000, `진행 값이 따라가지 않는다: ${r.state.elapsedMs}`)
+    r.ctl.cancel()
+    assert.deepEqual(r.state, { phase: 'idle', elapsedMs: 0 }, '취소 뒤 막대가 0 이 아니다')
+    r.advance(10000)
+    assert.equal(r.fired, 0, '2999ms 에서 뗐는데 전환했다')
+    // 취소 뒤 다시 누르면 처음부터 3초
+    r.ctl.pointerDown(0); r.advance(2999); assert.equal(r.fired, 0, '누른 시간이 이월됐다'); r.advance(1); assert.equal(r.fired, 1, '3000ms 에 전환하지 않았다')
+    r.advance(10000); assert.equal(r.fired, 1, '전환이 두 번 불렸다')
+    // 마우스 오른쪽·가운데 버튼은 누름이 아니다
+    r = rig(); r.ctl.pointerDown(2); r.ctl.pointerDown(1); r.advance(5000); assert.equal(r.fired, 0)
+    // 잠금 상태 변화 = 취소 · 잠긴 동안 시작 불가
+    r = rig(); r.ctl.pointerDown(0); r.advance(1000); r.ctl.setEnabled(false); r.advance(5000); assert.equal(r.fired, 0, '잠겼는데 전환했다')
+    r.ctl.pointerDown(0); r.advance(5000); assert.equal(r.fired, 0, '잠긴 버튼이 눌렸다')
+    // 키보드 — Space·Enter 만 · 반복 이벤트는 시작도 재시작도 아니다 · 뗌 = 취소
+    for (const k of [' ', 'Enter']) {
+      r = rig()
+      assert.equal(r.ctl.keyDown(k, false), true); r.advance(2000); r.ctl.keyDown(k, true); r.advance(999); assert.equal(r.fired, 0); r.advance(1)
+      assert.equal(r.fired, 1, `${k} 반복 이벤트가 누름을 처음부터 다시 셌다`)
+      r = rig(); r.ctl.keyDown(k, false); r.advance(1000); assert.equal(r.ctl.keyUp(k), true); r.ctl.keyDown(k, true); r.advance(5000); assert.equal(r.fired, 0, `${k} 뗀 뒤 전환했다`)
+    }
+    r = rig(); assert.equal(r.ctl.keyDown('a', false), false); r.advance(5000); assert.equal(r.fired, 0, '다른 키로 전환했다')
+    // 전환이 끝나기 전에는 다시 시작하지 않는다 · 끝나면(실패 포함) 다시 누를 수 있다
+    let finish
+    r = rig(() => new Promise((res) => { finish = res }))
+    r.ctl.pointerDown(0); r.advance(3000); assert.equal(r.state.phase, 'firing')
+    r.ctl.cancel(); r.ctl.pointerDown(0); r.advance(9000)
+    assert.equal(r.fired, 1, '전환 진행 중 재진입했다')
+    assert.equal(r.state.phase, 'firing', '진행 중 취소가 상태를 되돌렸다')
+    finish(); await new Promise((res) => setImmediate(res))
+    assert.equal(r.state.phase, 'idle')
+    r.ctl.pointerDown(0); r.advance(3000); assert.equal(r.fired, 2)
+  })
+
+  const esbuild = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'frontend', 'node_modules', 'esbuild'))
+  const src = join(REPO_ROOT_PATH, 'gui', 'renderer', 'src').replace(/\\/g, '/')
+  const built = await esbuild.build({
+    stdin: {
+      contents: `export { createElement } from 'react'; export { renderToStaticMarkup } from 'react-dom/server'; export { default as SettingsView } from '${src}/components/SettingsView'; export { ModeSwitchView } from '${src}/components/ModeSwitch'`,
+      resolveDir: src, loader: 'ts',
+    },
+    bundle: true, write: false, outdir: 'go10-out', format: 'cjs', platform: 'node', logLevel: 'silent', jsx: 'automatic',
+    loader: { '.module.css': 'local-css' }, nodePaths: [join(REPO_ROOT_PATH, 'gui', 'node_modules')],
+    // useSyncExternalStore 는 서버 렌더에서 스냅샷 함수가 더 필요하다 — 배경 효과 설정만 고정값으로 바꾼다.
+    plugins: [{ name: 'stub-ambient', setup: (b) => b.onLoad({ filter: /ambientPref\.ts$/ }, () => ({ contents: 'export const useAmbientPref = () => [false, () => {}]', loader: 'js' })) }],
+  })
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', built.outputFiles.find((f) => f.path.endsWith('.js')).text)(mod, mod.exports, createRequire(import.meta.url))
+  const R = mod.exports
+  // 서버 렌더의 useLayoutEffect 경고(누름 버튼)만 거른다 — 다른 경고는 그대로 보인다.
+  const quiet = (fn) => {
+    const log = console.error
+    console.error = (m, ...a) => { if (!String(m).includes('useLayoutEffect does nothing on the server')) log(m, ...a) }
+    try { return fn() } finally { console.error = log }
+  }
+  const mkEnv = (over = {}) => ({
+    exists: true, readError: null, mode: 'paper', baseUrlMismatch: null, modeProblem: null, locked: false, lockReason: null, missingRequired: [],
+    fields: {}, paths: { repo: 'r', data: 'd' }, ...over,
+  })
+  const html = (env) => quiet(() => R.renderToStaticMarkup(R.createElement(R.SettingsView, {
+    settings: { env, loadError: null, busy: false, actionError: null, lastSave: null, switchOutcome: null, loginItem: null, reload() {}, save() {}, setPaperMode() {}, switchMode() {}, refreshLoginItem() {}, setLoginItem() {} },
+    onboarding: false, onClose() {},
+  })))
+  const section = (h, a) => { const i = h.indexOf(`data-kis-account="${a}"`); assert.ok(i >= 0, `${a} 계좌 섹션이 없다`); return h.slice(i, h.indexOf('</section>', i)) }
+  const inputs = (h) => h.match(/<input[^>]*>/g) ?? []
+  const reqCount = (h) => (h.match(/aria-label="필수"/g) ?? []).length
+  const SLOTS = ['APP_KEY', 'APP_KEY_EXPIRES', 'APP_SECRET', 'CANO', 'ACNT_PRDT_CD']
+
+  await check('G-GO10 ⓑ ★ 계좌 2섹션 — 순서 고정 · "사용 중" 원천 = env.mode · 필수 * 는 현재 계좌만 · 불명이면 10칸 전부 잠금 · 빈 필수는 현재 계좌 칸', () => {
+    for (const mode of ['paper', 'live']) {
+      const h = html(mkEnv({ mode }))
+      const idle = mode === 'paper' ? 'live' : 'paper'
+      assert.ok(h.indexOf('data-kis-account="paper"') < h.indexOf('data-kis-account="live"'), '섹션 순서가 모드에 따라 바뀐다')
+      for (const a of ['paper', 'live']) for (const s of SLOTS) assert.ok(section(h, a).includes(`id="env-KIS_${a.toUpperCase()}_${s}"`), `${a} 섹션에 ${s} 칸이 없다`)
+      assert.ok(!/id="env-KIS_(APP_KEY|APP_SECRET|CANO|ACNT_PRDT_CD|APP_KEY_EXPIRES)"/.test(h), '활성 키를 편집 칸으로 그렸다(저장하면 400)')
+      assert.match(section(h, mode), mode === 'live' ? /Settings_badgeBlocked[^>]*>▲ 사용 중</ : /Settings_chipInUse[^>]*>● 사용 중</)
+      assert.match(section(h, idle), />○ 대기</)
+      assert.ok(!section(h, idle).includes('사용 중'))
+      assert.deepEqual([reqCount(section(h, mode)), reqCount(section(h, idle))], [4, 0], '필수 표시가 현재 계좌 4칸이 아니다')
+    }
+    const u = html(mkEnv({ modeProblem: '거래 모드 판독 불가' }))
+    for (const a of ['paper', 'live']) {
+      assert.match(section(u, a), /모드 불명/)
+      assert.equal(inputs(section(u, a)).length, 5)
+      assert.ok(inputs(section(u, a)).every((i) => /\sdisabled=""/.test(i)), `모드 불명인데 ${a} 칸이 열려 있다`)
+    }
+    assert.equal(reqCount(section(u, 'paper')) + reqCount(section(u, 'live')), 0)
+    const miss = html(mkEnv({ mode: 'live', missingRequired: ['KIS_CANO'] }))
+    assert.ok(miss.includes('실전 계좌 계좌번호'), '빈 필수 항목이 채울 칸의 이름이 아니다')
+    const tag = (h, id) => inputs(h).find((i) => i.includes(`id="${id}"`))
+    assert.match(tag(miss, 'env-KIS_LIVE_CANO'), /inputMissing/, '빈 필수 칸이 표시되지 않는다')
+    assert.doesNotMatch(tag(miss, 'env-KIS_PAPER_CANO'), /inputMissing/)
+  })
+
+  const preview = (over = {}) => ({ ok: true, from: 'paper', to: 'live', allowed: true, blockers: [], warnings: [], target: { canoHead: '1234', productCode: '01', expires: null }, remoteChecked: false, ...over })
+  const view = (props) => quiet(() => R.renderToStaticMarkup(R.createElement(R.ModeSwitchView, { env: mkEnv(), busy: false, dirty: false, outcome: null, onSwitch() {}, onNormalize() {}, onRecheck() {}, preview: preview(), previewError: null, ...props })))
+  const holdTag = (h) => h.match(/<button[^>]*Settings_holdBtn[^>]*>/)?.[0]
+
+  await check('G-GO10 ⓒ ★ 전환 UI — 안내(계좌 앞 4자리·다음 START·되돌리기) · 차단 사유 그대로 + 비활성 · 잠금·미저장·판정 어긋남·롤백 실패 = 비활성 · live→paper 는 일반 버튼', () => {
+    const ok = view({})
+    assert.ok(holdTag(ok) && !/\sdisabled=""/.test(holdTag(ok)), '전환 가능한데 버튼이 잠겼다')
+    for (const w of ['1234****', '상품코드 01', '다음 데몬 START 부터 적용', '되돌리기', '3초간 눌러', '버튼이 대신하지 않습니다']) assert.ok(ok.includes(w), `안내에 "${w}" 가 없다`)
+    const reason = '보유 2종목이 남아 있습니다 — 전부 청산된 뒤 전환하십시오'
+    const blocked = view({ preview: preview({ allowed: false, blockers: [{ id: 'P5', reason }] }) })
+    assert.ok(blocked.includes(reason), '차단 사유가 보이지 않는다')
+    assert.match(holdTag(blocked), /\sdisabled=""/, '차단인데 버튼이 열려 있다')
+    for (const [name, props] of [
+      ['env 잠금', { env: mkEnv({ locked: true }) }],
+      ['busy', { busy: true }],
+      ['미저장 입력', { dirty: true }],
+      ['화면 모드와 판정 어긋남', { env: mkEnv({ mode: 'live' }) }],
+      ['롤백 실패', { outcome: { error: 'x', code: 500, rollbackFailed: true } }],
+    ]) assert.match(holdTag(view(props)), /\sdisabled=""/, `${name} 에서 버튼이 열려 있다`)
+    const err = '첫 줄 실패\n백업: C:/data/state.paper-20261223-101500'
+    const fail = view({ outcome: { error: err, code: 500, rollbackFailed: true } })
+    assert.ok(fail.includes(err), '실패 문구를 줄바꿈 그대로 보이지 않는다')
+    assert.match(fail, /Settings_preWrap/)
+    const done = view({ outcome: { ok: true, switched: true, from: 'paper', mode: 'live', envBackup: '.env.paper-X', stateBackup: 'state.paper-X', warnings: [] } })
+    assert.ok(done.includes('.env.paper-X') && done.includes('state.paper-X'), '백업 이름을 보이지 않는다')
+    const back = view({ env: mkEnv({ mode: 'live' }), preview: preview({ from: 'live', to: 'paper' }) })
+    assert.ok(!holdTag(back) && /<button[^>]*>모의\(paper\)로 전환<\/button>/.test(back), 'live→paper 가 일반 버튼이 아니다')
+    assert.ok(!view({ preview: preview({ from: null, to: null, allowed: false }) }).includes('Settings_switchBox'), '모드 불명인데 전환 버튼 상자가 있다')
+    assert.ok(view({ preview: null, previewError: '판독 실패' }).includes('판독 실패'))
+  })
+
+  await check('G-GO10 ⓓ 배선 — 뗌·이탈·pointercancel·blur·창 blur·언마운트 = 취소 · onClick 전환 0 · 누름 상수 1곳 · 미리보기 remote 0 · 렌더러 .env·TRADING_MODE 판독 0', () => {
+    const ms = rrCode('components', 'ModeSwitch.tsx')
+    const hb = ms.slice(ms.indexOf('function HoldButton('))
+    for (const ev of ['onPointerUp', 'onPointerLeave', 'onPointerCancel', 'onBlur']) {
+      assert.ok(hb.includes(`${ev}={() => hold.current?.cancel()}`), `${ev} 가 취소하지 않는다`)
+    }
+    assert.match(hb, /window\.addEventListener\('blur', onWindowBlur\)/)
+    assert.match(hb, /return \(\) => \{\s*window\.removeEventListener\('blur', onWindowBlur\)\s*ctl\.cancel\(\)/, '언마운트 취소가 없다')
+    assert.match(hb, /setEnabled\(!disabled\)/)
+    assert.match(hb, /keyDown\(e\.key, e\.repeat\)\) e\.preventDefault\(\)/)
+    assert.match(hb, /keyUp\(e\.key\)\) e\.preventDefault\(\)/)
+    assert.ok(!hb.includes('onClick'), '누름 버튼에 onClick 이 있다 — 클릭만으로 전환된다')
+    assert.equal((ms.match(/onSwitch\('live'\)/g) ?? []).length, 1, 'live 전환 호출 경로가 1곳이 아니다')
+    assert.match(ms, /<HoldButton disabled=\{disabled\} resetKey=\{preview\} onFire=\{\(\) => onSwitch\('live'\)\} \/>/)
+    assert.match(ms, /if \(window\.confirm\(paperSwitchConfirmText\(preview\.target, preview\.warnings\)\)\) void onSwitch\('paper'\)/, 'live→paper 확인창이 없다')
+    const all = readdirSync(src, { recursive: true }).map(String).filter((f) => /\.tsx?$/.test(f)).map((f) => [f, rrCode(f)])
+    assert.equal(all.reduce((n, [, c]) => n + (c.match(/LIVE_SWITCH_HOLD_MS\s*=[^=]/g) ?? []).length, 0), 1, '누름 상수가 1곳이 아니다')
+    assert.ok(!/\b3000\b/.test(ms), '누름 시간 리터럴 사본이 있다')
+    for (const [f, c] of all) {
+      assert.ok(!/previewModeSwitch\(\s*\{/.test(c), `${f} 가 미리보기에 옵션(remote)을 준다`)
+      assert.ok(!/(env\.|\.fields\??\.|\[['"])(TRADING_MODE|KIS_BASE_URL)\b|process\.env/.test(c), `${f} 가 모드를 직접 판독한다`)
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
 // L0 live 전환 — C1~C6 (G-LV1·G-LV3~G-LV7 · G-LV2 는 test-env-config.mjs · G-LV8 은 렌더러 블록)
 // docs/WORK-2026-12-22-live-transition-spec.md §7·§9. 역주입은 exit code 로만 판정한다(gates.md).
 // ---------------------------------------------------------------------------
@@ -38730,20 +38922,23 @@ console.log('\n후보 GO — 설정창 KIS 칸 모드 배지·문구·저장 전
     assert.equal(m.kisModeView('live', null), 'live')
     assert.equal(m.kisModeView('paper', '거래 모드 판독 불가'), 'unknown', '모드 불명을 paper 로 접었다')
     assert.equal(m.kisModeView('live', '셸 환경변수 모드 충돌'), 'unknown')
-    assert.match(m.kisModeBadge('paper'), /모의/)
-    assert.match(m.kisModeBadge('live'), /실전/)
-    assert.match(m.kisModeBadge('unknown'), /불명/)
-    for (const k of ['KIS_APP_KEY', 'KIS_CANO', 'KIS_ACNT_PRDT_CD']) {
-      assert.ok(m.kisHint(k, 'paper') && m.kisHint(k, 'live') && m.kisHint(k, 'paper') !== m.kisHint(k, 'live'), `${k} 문구가 모드별로 갈리지 않는다`)
+    // ⚠️ GO-2 가 바꾼 단언: KIS 섹션 1개의 모드 배지 → 계좌 2섹션의 "사용 중/대기" · 문구 축이 모드 → 섹션(보관 키).
+    assert.deepEqual(m.kisSectionBadge('paper', 'paper'), { text: '● 사용 중', tone: 'inUse' })
+    assert.deepEqual(m.kisSectionBadge('live', 'paper'), { text: '○ 대기', tone: 'idle' })
+    assert.deepEqual(m.kisSectionBadge('live', 'live'), { text: '▲ 사용 중', tone: 'inUseLive' })
+    assert.deepEqual(m.kisSectionBadge('paper', 'live'), { text: '○ 대기', tone: 'idle' })
+    for (const a of ['paper', 'live']) assert.match(m.kisSectionBadge(a, 'unknown').text, /불명/)
+    for (const k of ['APP_KEY', 'CANO', 'ACNT_PRDT_CD']) {
+      const [p, l] = [m.kisHint(`KIS_PAPER_${k}`), m.kisHint(`KIS_LIVE_${k}`)]
+      assert.ok(p && l && p !== l, `${k} 문구가 계좌별로 갈리지 않는다`)
     }
-    assert.match(m.kisHint('KIS_CANO', 'live'), /실계좌/, 'live 계좌번호 문구가 실계좌를 말하지 않는다')
-    assert.doesNotMatch(m.kisHint('KIS_CANO', 'live'), /모의투자 참가/, 'live 에 모의 전용 문구가 남았다(P2)')
-    assert.equal(m.kisHint('TELEGRAM_CHAT_ID', 'live'), null)
+    assert.match(m.kisHint('KIS_LIVE_CANO'), /실계좌/, '실전 계좌번호 문구가 실계좌를 말하지 않는다')
+    assert.doesNotMatch(m.kisHint('KIS_LIVE_CANO'), /모의투자 참가/, '실전 칸에 모의 전용 문구가 남았다(P2)')
+    assert.equal(m.kisHint('TELEGRAM_CHAT_ID'), null)
     const code = goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
     assert.match(code, /kisModeView\(env\.mode, env\.modeProblem\)/, '배지 원천이 env.mode·env.modeProblem 이 아니다')
-    assert.match(code, /kisModeBadge\(kisView\)/, 'KIS 섹션 배지가 없다')
-    assert.ok(!/KIS_FIELDS[\s\S]*?hint: '모의투자 참가/.test(code.slice(code.indexOf('const KIS_FIELDS'), code.indexOf('const KIS_PAPER_FIELDS'))), 'KIS_FIELDS 에 모의 고정 hint 가 남았다')
-    for (const f of ['kisMode.ts', 'SettingsView.tsx']) {
+    assert.match(code, /kisSectionBadge\(account, kisView\)/, '계좌 섹션 배지가 없다')
+    for (const f of ['kisMode.ts', 'SettingsView.tsx', 'ModeSwitch.tsx', 'holdSwitch.ts']) {
       const c = goCode('gui', 'renderer', 'src', 'components', f)
       assert.ok(!/TRADING_MODE|process\.env|\.env['"`]/.test(c), `${f} 가 모드를 직접 판독한다`)
     }
@@ -38751,80 +38946,568 @@ console.log('\n후보 GO — 설정창 KIS 칸 모드 배지·문구·저장 전
 
   await check('G-GO2 C3 저장 전 확인 — 앱키·시크릿·계좌번호 중 하나면 확인 · 그 밖은 없음 · 문구에 현재 모드명 · submit 배선', async () => {
     const m = await goKis()
-    for (const k of ['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO']) assert.equal(m.needsKisModeConfirm(['POLL_WATCH_SEC', k]), true, `${k} 저장에 확인이 없다`)
-    assert.equal(m.needsKisModeConfirm(['TELEGRAM_CHAT_ID', 'KIS_APP_KEY_EXPIRES']), false, 'KIS 키가 아닌 저장에 확인창이 뜬다')
-    assert.equal(m.needsKisModeConfirm([]), false)
+    // ⚠️ GO-2 가 바꾼 단언: 확인 대상 = 활성 키 → **현재 모드 계좌의 보관 키**(쉬는 계좌 저장은 데몬에 닿지 않는다).
+    for (const [view, p, idle] of [['paper', 'KIS_PAPER', 'KIS_LIVE'], ['live', 'KIS_LIVE', 'KIS_PAPER']]) {
+      for (const k of ['APP_KEY', 'APP_SECRET', 'CANO']) {
+        assert.equal(m.needsKisModeConfirm(['POLL_WATCH_SEC', `${p}_${k}`], view), true, `${p}_${k} 저장에 확인이 없다`)
+        assert.equal(m.needsKisModeConfirm([`${idle}_${k}`], view), false, `${view} 에서 쉬는 계좌 ${idle}_${k} 저장에 확인창이 뜬다`)
+      }
+      assert.equal(m.needsKisModeConfirm(['TELEGRAM_CHAT_ID', `${p}_APP_KEY_EXPIRES`, `${p}_ACNT_PRDT_CD`], view), false, '대상 밖 저장에 확인창이 뜬다')
+      assert.equal(m.needsKisModeConfirm([], view), false)
+    }
+    for (const k of ['KIS_PAPER_APP_KEY', 'KIS_LIVE_CANO']) assert.equal(m.needsKisModeConfirm([k], 'unknown'), true)
     assert.match(m.kisModeConfirmText('paper'), /모의\(paper\)/)
     assert.match(m.kisModeConfirmText('live'), /실전\(live\)/)
     assert.doesNotMatch(m.kisModeConfirmText('unknown'), /모의\(paper\)|실전\(live\)입니다/, '모드 불명 확인창이 특정 모드를 말한다')
     const code = goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
     const sub = code.slice(code.indexOf('const submit = async'), code.indexOf('const clearKey'))
-    const iConf = sub.indexOf('needsKisModeConfirm(Object.keys(updates))')
+    const iConf = sub.indexOf('needsKisModeConfirm(Object.keys(updates), kisView)')
     const iSave = sub.indexOf('await save(updates)')
     assert.ok(iConf > 0 && iSave > iConf && /window\.confirm\(kisModeConfirmText\(kisView\)\)\) return/.test(sub), '확인창이 저장 앞에 없다')
   })
 
-  await check('G-GO3 C4 분봉 수집용 모의 키 — main 화이트리스트 secret · paper·.env 없음·모드 오타 거부 · live 허용 · 화면은 live 에서만', async () => {
+  // ⚠️ GO-2 가 바꾼 단언(2026-12-22): 옛 "paper 에서 KIS_PAPER_* 저장 거부"(GO C4·Q3)는 폐지됐다 — 모의 보관 벌은 언제나 저장한다.
+  //    대신 활성 키 직접 저장이 400 이다(GO-2 C1-2). 화이트리스트는 보관 10키(키 이름 표 · 검증기 = kisFieldReason).
+  await check('G-GO3 C4→GO-2 보관 키 화이트리스트 — 보관 10키 · 앱키·시크릿 secret · paper·.env 없음에서 모의 벌 저장 허용 · 활성 키 400 · 모드 오타 409', async () => {
     const st = goCode('gui', 'main', 'settings.ts')
-    for (const k of ['KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET']) {
-      assert.match(st, new RegExp(`${k}: \\{ secret: true, validate: secretLike\\(`), `${k} 가 secret 화이트리스트에 없다`)
-    }
+    assert.match(st, /\[\.\.\.KIS_ACTIVE_KEYS\.filter\(\(k\) => k !== 'KIS_APP_KEY_EXPIRES'\), \.\.\.KIS_VAULT_KEY_LIST\]\.map\(/, 'FIELDS 가 보관 키 목록에서 오지 않는다')
+    assert.match(st, /\{ secret: isKisSecretSlot\(kisSlotOf\(k\)!\.active\), validate: \(v\) => kisFieldReason\(k, v\) \}/, 'KIS 칸 검증기·secret 원천이 envFile 1곳이 아니다')
+    assert.deepEqual(goEnv.KIS_VAULT_KEY_LIST, [
+      'KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET', 'KIS_PAPER_CANO', 'KIS_PAPER_ACNT_PRDT_CD', 'KIS_PAPER_APP_KEY_EXPIRES',
+      'KIS_LIVE_APP_KEY', 'KIS_LIVE_APP_SECRET', 'KIS_LIVE_CANO', 'KIS_LIVE_ACNT_PRDT_CD', 'KIS_LIVE_APP_KEY_EXPIRES',
+    ], '보관 키 이름 표가 스펙 §1 과 다르다')
+    for (const k of ['KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET', 'KIS_LIVE_APP_KEY', 'KIS_LIVE_APP_SECRET']) assert.equal(goEnv.isKisSecretSlot(goEnv.kisSlotOf(k).active), true, `${k} 가 secret 이 아니다`)
+    for (const k of ['KIS_PAPER_CANO', 'KIS_LIVE_ACNT_PRDT_CD', 'KIS_LIVE_APP_KEY_EXPIRES']) assert.equal(goEnv.isKisSecretSlot(goEnv.kisSlotOf(k).active), false, `${k} 가 secret 이다`)
+    assert.equal(goEnv.kisFieldReason('KIS_LIVE_CANO', '12a'), '실전 계좌번호: 숫자만 입력하세요.', '보관 키가 활성 검증기를 재사용하지 않는다')
+    assert.match(goEnv.kisFieldReason('KIS_PAPER_APP_KEY', 'short'), /8자 이상/)
+    assert.equal(goEnv.kisFieldReason('KIS_LIVE_APP_KEY_EXPIRES', '2027-02-30') !== null, true, '보관 만료일이 실재 날짜 검증을 지나지 않는다')
     const b = goEnv.modeBoundSaveBlock
     const paper = 'TRADING_MODE=paper\nKIS_BASE_URL=https://openapivts.koreainvestment.com:29443\n'
     const live = 'TRADING_MODE=live\nKIS_BASE_URL=https://openapi.koreainvestment.com:9443\n'
-    assert.equal(b(paper, null, ['KIS_PAPER_APP_KEY'])?.code, 400, 'paper 에서 모의 키 저장을 받았다')
-    assert.equal(b(null, null, ['KIS_PAPER_APP_SECRET'])?.code, 400, '.env 없음(paper)에서 모의 키 저장을 받았다')
-    assert.equal(b('TRADING_MODE=lvie\n', null, ['KIS_PAPER_APP_KEY'])?.code, 400, '모드 오타를 live 로 읽었다')
-    assert.equal(b(live, null, ['KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET']), null, 'live 에서 모의 키 저장이 막혔다')
-    assert.equal(b(paper, null, ['KIS_APP_KEY', 'KIS_CANO']), null, 'paper 에서 일반 KIS 저장이 막혔다')
-    assert.equal(b(paper, null, ['TELEGRAM_CHAT_ID']), null)
-    const r = b(paper, null, ['KIS_PAPER_APP_KEY'])
-    assert.ok(!/[A-Za-z0-9]{20,}/.test(r.error), '사유에 값처럼 보이는 문자열이 실렸다')
+    assert.equal(b(paper, null, { KIS_PAPER_APP_KEY: 'x' }), null, 'paper 에서 모의 보관 벌 저장이 막혔다(GO-2 — 옛 C4 거부 폐지)')
+    assert.equal(b(null, null, { KIS_PAPER_APP_SECRET: 'x' }), null, '.env 없음(paper)에서 모의 보관 벌 저장이 막혔다')
+    assert.equal(b(paper, null, { KIS_LIVE_APP_KEY: 'x', KIS_LIVE_CANO: '1' }), null, 'paper 에서 실전 보관 벌 저장이 막혔다')
+    assert.equal(b('TRADING_MODE=lvie\n', null, { KIS_PAPER_APP_KEY: 'x' })?.code, 409, '모드 오타에서 보관 벌을 받았다')
+    assert.equal(b(live, null, { KIS_PAPER_APP_KEY: 'x', KIS_PAPER_APP_SECRET: 'y' }), null, 'live 에서 모의 보관 벌 저장이 막혔다')
+    for (const k of ['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD', 'KIS_APP_KEY_EXPIRES']) {
+      const r = b(paper, null, { [k]: 'v' })
+      assert.equal(r?.code, 400, `활성 키 ${k} 직접 저장을 받았다`)
+      assert.match(r.error, /보관 벌\(모의\/실전 계좌\)에 저장하십시오/)
+    }
+    assert.equal(b(paper, null, { TELEGRAM_CHAT_ID: '1' }), null)
+    const r = b(paper, null, { KIS_APP_KEY: 'SECRETVALUE_ABCDEFGHIJKLMNOP' })
+    assert.ok(!r.error.includes('SECRETVALUE'), '사유에 값이 실렸다')
     const save = st.slice(st.indexOf('function saveEnv('), st.indexOf('\n}\n', st.indexOf('function saveEnv(')))
-    const iBlock = save.indexOf('modeBoundSaveBlock(readEnvText(roots.data), modeProblemOf(roots.data), Object.keys(clean))')
+    const iBlock = save.indexOf('modeBoundSaveBlock(readEnvText(roots.data), modeProblemOf(roots.data), clean)')
     const iWrite = save.indexOf('writeEnvKeys(')
     assert.ok(iBlock > 0 && iWrite > iBlock, 'saveEnv 가 쓰기 전에 modeBoundSaveBlock 을 거치지 않는다')
-    assert.match(goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx'), /\{kisView === 'live' && KIS_PAPER_FIELDS\.map\(renderField\)\}/, '모의 키 칸이 live 에서만 그려지지 않는다')
   })
 
-  await check('G-GO4 C5 마스킹 — MASK_KEYS 에 모의 키 2종 · live .env 의 모의 키 값이 자식 출력에서 가려진다', async () => {
+  await check('G-GO4 C5·GO-2 C1-6 마스킹 — MASK_KEYS 에 모의·실전 보관 앱키·시크릿 4종 · .env 의 보관 키 값이 자식 출력에서 가려진다', async () => {
     const cp = goReq(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'childProc.js'))
     const root = mkdtempSync(join(tmpdir(), 'go4-'))
     try {
-      const pk = 'PAPERKEYgo4' + Math.random().toString(36).slice(2, 12)
-      const ps = 'PAPERSECgo4' + Math.random().toString(36).slice(2, 12)
-      writeFileSync(join(root, '.env'), `TRADING_MODE=live\nKIS_PAPER_APP_KEY=${pk}\nKIS_PAPER_APP_SECRET=${ps}\n`)
+      const vals = ['PAPERKEYgo4', 'PAPERSECgo4', 'LIVEKEYgo4x', 'LIVESECgo4x'].map((p) => p + Math.random().toString(36).slice(2, 12))
+      const [pk, ps, lk, ls] = vals
+      writeFileSync(join(root, '.env'), `TRADING_MODE=paper\nKIS_PAPER_APP_KEY=${pk}\nKIS_PAPER_APP_SECRET=${ps}\nKIS_LIVE_APP_KEY=${lk}\nKIS_LIVE_APP_SECRET=${ls}\n`)
       cp.loadMaskTargets(root)
-      const out = cp.scrub(`수집 실패 appkey=${pk} secret=${ps}`)
-      assert.ok(!out.includes(pk), '모의 앱키가 가려지지 않았다')
-      assert.ok(!out.includes(ps), '모의 앱시크릿이 가려지지 않았다')
+      const out = cp.scrub(`수집 실패 appkey=${pk} secret=${ps} live=${lk}/${ls}`)
+      for (const v of vals) assert.ok(!out.includes(v), `보관 키 값이 가려지지 않았다: ${v.slice(0, 11)}`)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   })
 
-  await check('G-GO5 C6 모드 불명 잠금 — 판독 불가·셸 충돌이면 모드에 묶인 KIS 키 저장 409 · 지우기도 · 그 밖은 통과 · 화면 입력 잠금', async () => {
+  // ⚠️ GO-2 가 바꾼 단언: 모드 불명 잠금의 대상이 활성 키 → 보관 10키로 옮겼다(활성 키는 모드와 무관하게 400).
+  await check('G-GO5 C6 모드 불명 잠금 — 판독 불가·셸 충돌이면 보관 키 저장 409 · 지우기도 · 활성 키는 400 · 그 밖은 통과 · 화면 입력 잠금', async () => {
     const b = goEnv.modeBoundSaveBlock
     const paper = 'TRADING_MODE=paper\n'
     for (const reason of ['거래 모드 판독 불가', '셸 환경변수 모드 충돌']) {
-      for (const k of ['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD', 'KIS_PAPER_APP_KEY']) {
-        assert.equal(b(paper, reason, [k])?.code, 409, `${reason} 에서 ${k} 저장을 받았다`)
+      for (const k of goEnv.KIS_VAULT_KEY_LIST) {
+        assert.equal(b(paper, reason, { [k]: 'v' })?.code, 409, `${reason} 에서 ${k} 저장을 받았다`)
+        assert.equal(b(paper, reason, { [k]: null })?.code, 409, `${reason} 에서 ${k} 지우기를 받았다`)
       }
-      assert.equal(b(paper, reason, ['TELEGRAM_CHAT_ID', 'POLL_WATCH_SEC']), null, `${reason} 에서 KIS 밖 저장까지 막았다`)
+      assert.equal(b(paper, reason, { KIS_APP_KEY: 'v' })?.code, 400, `${reason} 에서 활성 키가 400 이 아니다`)
+      assert.equal(b(paper, reason, { TELEGRAM_CHAT_ID: '1', POLL_WATCH_SEC: '60' }), null, `${reason} 에서 KIS 밖 저장까지 막았다`)
     }
-    assert.match(b(paper, '셸 환경변수 모드 충돌', ['KIS_APP_KEY']).error, /셸/, '셸 충돌 안내가 셸을 말하지 않는다')
+    assert.match(b(paper, '셸 환경변수 모드 충돌', { KIS_PAPER_APP_KEY: 'v' }).error, /셸/, '셸 충돌 안내가 셸을 말하지 않는다')
     // 신규 설치(.env 없음) — 모드 불명이 아니라 paper 다. 여기가 불명이 되면 첫 키를 영영 못 넣는다(리뷰 권고 4).
     const fresh = mkdtempSync(join(tmpdir(), 'go5-'))
     try {
       assert.equal(goEnv.modeProblemOf(fresh, {}), null, '.env 없음이 모드 불명으로 읽힌다 — 신규 설치가 KIS 키를 못 넣는다')
-      assert.equal(b(goEnv.readEnvText(fresh), goEnv.modeProblemOf(fresh, {}), ['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD']), null, '신규 설치의 KIS 키 저장이 막혔다')
+      assert.equal(b(goEnv.readEnvText(fresh), goEnv.modeProblemOf(fresh, {}), { KIS_PAPER_APP_KEY: 'a', KIS_PAPER_APP_SECRET: 'b', KIS_PAPER_CANO: '1', KIS_PAPER_ACNT_PRDT_CD: '01' }), null, '신규 설치의 모의 계좌 저장이 막혔다')
     } finally {
       rmSync(fresh, { recursive: true, force: true })
     }
     const code = goCode('gui', 'renderer', 'src', 'components', 'SettingsView.tsx')
     assert.match(code, /const fieldLocked = locked \|\| \(!!f\.modeBound && kisView === 'unknown'\)/, '모드 불명 입력 잠금이 없다')
-    const kisArr = code.slice(code.indexOf('const KIS_FIELDS'), code.indexOf('const TELEGRAM_FIELDS'))
-    assert.equal((kisArr.match(/modeBound: true/g) || []).length, 6, '모드에 묶인 칸 표식이 6개가 아니다(앱키·시크릿·계좌·상품코드·모의 키 2)')
+    // 보관 10칸이 실제로 전부 잠기는지는 G-GO10 이 렌더 결과로 잰다.
+  })
+}
+// ---------------------------------------------------------------------------
+// 후보 GO-2 — 모의·실전 계좌 보관 2벌 + 활성 1벌 동기화 · GUI 모드 전환(양방향) (G-GO6~G-GO9 · G-GO10 은 아래 렌더러 블록)
+// docs/WORK-2026-12-22-go2-settings-split-accounts-mode-switch-spec.md §5. 임시 데이터 루트만 쓴다(실제 .env·state 무접촉).
+// 역주입은 exit code 로만 판정한다(gates.md).
+// ---------------------------------------------------------------------------
+console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전제·실행·롤백 (G-GO6~G-GO9)')
+{
+  const g2Read = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const g2Code = (...p) => g2Read(...p).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1')
+  const g2Req = createRequire(import.meta.url)
+  const g2Env = g2Req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'envFile.js'))
+  const g2Ms = g2Req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'modeSwitch.js'))
+  const g2Dc = g2Req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'daemonControl.js'))
+  const PAPER_URL = g2Env.BASE_URL_BY_MODE.paper
+  const LIVE_URL = g2Env.BASE_URL_BY_MODE.live
+  const kstToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date())
+  const kstPlus = (days) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date(Date.now() + days * 86_400_000))
+  // 가짜 값(시크릿처럼 생긴 문자열) — 출력·로그·알림에 이 값이 실리면 안 된다.
+  const PA = { key: 'PAPERAPPKEYg2xx01', sec: 'PAPERSECRETg2xx01', cano: '50001111', prdt: '01' }
+  const LV = { key: 'LIVEAPPKEYg2xx001', sec: 'LIVESECRETg2xx001', cano: '73339999', prdt: '22' }
+  /** 이행 전(보관 빈) paper .env + 실전 보관 벌(옵션). */
+  const paperEnv = ({ live = true, liveExp = null, extra = '' } = {}) =>
+    [
+      'TRADING_MODE=paper',
+      `KIS_BASE_URL=${PAPER_URL}`,
+      `KIS_APP_KEY=${PA.key}`,
+      `KIS_APP_SECRET=${PA.sec}`,
+      `KIS_CANO=${PA.cano}`,
+      `KIS_ACNT_PRDT_CD=${PA.prdt}`,
+      'KIS_APP_KEY_EXPIRES=2027-06-30',
+      ...(live ? [`KIS_LIVE_APP_KEY=${LV.key}`, `KIS_LIVE_APP_SECRET=${LV.sec}`, `KIS_LIVE_CANO=${LV.cano}`, `KIS_LIVE_ACNT_PRDT_CD=${LV.prdt}`] : []),
+      ...(liveExp ? [`KIS_LIVE_APP_KEY_EXPIRES=${liveExp}`] : []),
+      extra,
+      '',
+    ].join('\n')
+  const mkRoot = (envText, stateFiles = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'go2-'))
+    writeFileSync(join(root, '.env'), envText)
+    for (const [rel, body] of Object.entries(stateFiles)) {
+      mkdirSync(join(root, 'state', ...rel.split('/').slice(0, -1)), { recursive: true })
+      writeFileSync(join(root, 'state', ...rel.split('/')), body)
+    }
+    return root
+  }
+  /** 데이터 루트 스냅샷 — logs/ 제외(실패 이력 줄은 남는 것이 정상). 파일 경로 → 내용. */
+  const snap = (root) => {
+    const out = {}
+    const walk = (d, rel) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const r = rel ? `${rel}/${e.name}` : e.name
+        if (!rel && e.name === 'logs') continue
+        if (e.isDirectory()) { out[`${r}/`] = ''; walk(join(d, e.name), r) } else out[r] = readFileSync(join(d, e.name), 'utf8')
+      }
+    }
+    walk(root, '')
+    return out
+  }
+  const v = (root, k) => g2Env.valueOf(readFileSync(join(root, '.env'), 'utf8'), k)
+  const roots = (root) => ({ repo: REPO_ROOT_PATH, data: root })
+  const NO_SHELL = {}
+
+  await check('G-GO6 ★ 보관·활성 동기화 — 현재 벌 저장 = 활성 동시 갱신(같은 쓰기 1회 · 이행 복사) · 쉬는 벌 = 활성 불변 · 활성 직접 저장 400 · 만료일 정리 · 필수 지우기 400 · 기동만으로 .env 무변경', async () => {
+    const root = mkRoot(paperEnv({ live: false }))
+    try {
+      const t0 = readFileSync(join(root, '.env'), 'utf8')
+      assert.equal(g2Env.vaultPending(t0), true, '이행 전 .env 가 pending 이 아니다')
+      // 기동 경로(마스킹 적재·상태 판독·미리보기)는 .env 를 쓰지 않는다
+      g2Req(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'childProc.js')).loadMaskTargets(root)
+      await g2Ms.previewModeSwitch(roots(root), {}, { shellEnv: NO_SHELL })
+      assert.equal(readFileSync(join(root, '.env'), 'utf8'), t0, 'GUI 기동 경로가 .env 를 썼다(Q1 — 지연 이행)')
+      // ① 현재(paper) 벌의 앱키 저장 → 활성 동시 갱신 + 나머지 슬롯 이행 복사 + 옛 만료일 정리 — writeEnvKeys 1회
+      const clean = { KIS_PAPER_APP_KEY: 'NEWPAPERKEY_g2_0001' }
+      assert.equal(g2Env.modeBoundSaveBlock(t0, null, clean), null)
+      const upd = { ...clean, ...g2Env.kisVaultSaveUpdates(t0, clean) }
+      g2Env.writeEnvKeys(root, upd)
+      assert.equal(v(root, 'KIS_APP_KEY'), 'NEWPAPERKEY_g2_0001', '현재 벌 저장이 활성 키를 갱신하지 않았다(C1-3)')
+      assert.equal(v(root, 'KIS_PAPER_APP_KEY'), 'NEWPAPERKEY_g2_0001')
+      assert.deepEqual([v(root, 'KIS_PAPER_APP_SECRET'), v(root, 'KIS_PAPER_CANO'), v(root, 'KIS_PAPER_ACNT_PRDT_CD')], [PA.sec, PA.cano, PA.prdt], '첫 저장이 보관 벌을 활성 값으로 채우지 않았다(Q1 이행)')
+      assert.deepEqual([v(root, 'KIS_APP_SECRET'), v(root, 'KIS_CANO')], [PA.sec, PA.cano], '활성 나머지 슬롯이 바뀌었다')
+      assert.equal(v(root, 'KIS_APP_KEY_EXPIRES'), null, '키가 바뀌었는데 활성 만료일이 남았다(DL Q3)')
+      assert.equal(v(root, 'KIS_PAPER_APP_KEY_EXPIRES'), null, '키가 바뀌었는데 보관 만료일이 남았다')
+      assert.equal(g2Env.vaultPending(readFileSync(join(root, '.env'), 'utf8')), false, '첫 저장 뒤에도 pending 이다')
+      // ② 쉬는(live) 벌 저장 → 활성 불변 · 갱신분은 그 키뿐
+      const t1 = readFileSync(join(root, '.env'), 'utf8')
+      const idle = { KIS_LIVE_APP_KEY: LV.key, KIS_LIVE_CANO: LV.cano }
+      assert.deepEqual(g2Env.kisVaultSaveUpdates(t1, idle), idle, '쉬는 벌 저장이 다른 키를 건드린다')
+      g2Env.writeEnvKeys(root, { ...idle, ...g2Env.kisVaultSaveUpdates(t1, idle) })
+      for (const k of ['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD']) assert.equal(v(root, k), g2Env.valueOf(t1, k), `쉬는 벌 저장이 활성 ${k} 를 바꿨다`)
+      // ③ 활성 키 직접 저장 400 · 현재 벌 필수 지우기 400 · 쉬는 벌 지우기 허용
+      assert.equal(g2Env.modeBoundSaveBlock(t1, null, { KIS_CANO: '12345678' })?.code, 400)
+      assert.equal(g2Env.modeBoundSaveBlock(t1, null, { KIS_PAPER_CANO: null })?.code, 400, '현재 벌 필수 키 지우기를 받았다(활성이 함께 지워진다)')
+      assert.equal(g2Env.modeBoundSaveBlock(t1, null, { KIS_LIVE_CANO: null }), null, '쉬는 벌 지우기가 막혔다')
+      assert.equal(g2Env.modeBoundSaveBlock(t1, null, { KIS_PAPER_APP_KEY_EXPIRES: null }), null, '현재 벌 만료일 지우기가 막혔다(선택 항목)')
+      // ④ live 현재 · 이행 전(실전 보관 빈) — 실전 벌 저장이 활성 + 실전 보관을 채운다 · 모의 보관(분봉 수집 키)은 불변
+      const liveText = `TRADING_MODE=live\nKIS_BASE_URL=${LIVE_URL}\nKIS_APP_KEY=${LV.key}\nKIS_APP_SECRET=${LV.sec}\nKIS_CANO=${LV.cano}\nKIS_ACNT_PRDT_CD=${LV.prdt}\nKIS_PAPER_APP_KEY=${PA.key}\nKIS_PAPER_APP_SECRET=${PA.sec}\n`
+      const lu = g2Env.kisVaultSaveUpdates(liveText, { KIS_LIVE_ACNT_PRDT_CD: '01' })
+      assert.equal(lu.KIS_ACNT_PRDT_CD, '01', 'live 현재 벌 저장이 활성을 갱신하지 않았다')
+      assert.deepEqual([lu.KIS_LIVE_APP_KEY, lu.KIS_LIVE_CANO], [LV.key, LV.cano], 'live 이행 복사가 없다')
+      assert.ok(!('KIS_PAPER_APP_KEY' in lu), 'live 저장이 모의 보관(분봉 수집 키)을 건드렸다')
+      // ⑥ 어긋난 벌(리뷰 차단 3-A) — 활성에 실전 키가 남은 paper .env: 보관(모의) 키를 덮지 않고 409 · 어긋난 항목을 함께 넣으면 통과
+      const mixed = `TRADING_MODE=paper\nKIS_BASE_URL=${PAPER_URL}\nKIS_APP_KEY=${LV.key}\nKIS_APP_SECRET=${LV.sec}\nKIS_CANO=${LV.cano}\nKIS_ACNT_PRDT_CD=${LV.prdt}\nKIS_PAPER_APP_KEY=${PA.key}\nKIS_PAPER_APP_SECRET=${PA.sec}\nKIS_PAPER_CANO=${PA.cano}\nKIS_PAPER_ACNT_PRDT_CD=${PA.prdt}\n`
+      const mb = g2Env.modeBoundSaveBlock(mixed, null, { KIS_PAPER_APP_KEY_EXPIRES: '2027-01-01' })
+      assert.equal(mb?.code, 409, '활성·보관이 어긋났는데 저장을 받았다 — 모의 키가 백업 없이 사라진다')
+      for (const x of [PA.key, PA.sec, PA.cano, LV.key, LV.sec, LV.cano]) assert.ok(!mb.error.includes(x), '거부 사유에 값이 실렸다')
+      assert.deepEqual(g2Env.vaultMaterializeUpdates(mixed, 'paper'), {}, '어긋난 필수 보관 값을 덮는다')
+      const fix = { KIS_PAPER_APP_KEY: PA.key, KIS_PAPER_APP_SECRET: PA.sec, KIS_PAPER_CANO: PA.cano, KIS_PAPER_ACNT_PRDT_CD: PA.prdt }
+      assert.equal(g2Env.modeBoundSaveBlock(mixed, null, fix), null, '어긋난 항목을 다시 넣어도 막힌다(출구 없음)')
+      assert.equal(g2Env.kisVaultSaveUpdates(mixed, fix).KIS_APP_KEY, PA.key)
+      assert.equal(g2Env.modeBoundSaveBlock(mixed, null, { KIS_LIVE_CANO: LV.cano }), null, '쉬는 벌 저장까지 막는다')
+      assert.deepEqual(g2Env.vaultConflicts(mixed, 'paper').sort(), Object.keys(fix).sort(), '어긋난 칸 이름이 다르다')
+      const { stripTypeScriptTypes } = await import('node:module')
+      const km = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(g2Read('gui', 'renderer', 'src', 'components', 'kisMode.ts'))).toString('base64'))
+      assert.equal(km.draftIsDirty('KIS_PAPER_CANO', LV.cano, LV.cano, ['KIS_PAPER_CANO']), true, '어긋난 칸에 같은 값을 다시 넣으면 저장에서 빠진다 — 거부를 화면에서 풀 수 없다')
+      assert.deepEqual([km.draftIsDirty('KIS_PAPER_CANO', LV.cano, LV.cano, []), km.draftIsDirty('KIS_PAPER_CANO', ' ', LV.cano, ['KIS_PAPER_CANO']), km.draftIsDirty('KIS_PAPER_CANO', '1', '2', [])], [false, false, true])
+      assert.match(g2Code('gui', 'renderer', 'src', 'components', 'SettingsView.tsx'), /return draftIsDirty\(k, v, env\.fields\[k\]\?\.value, env\.kisVaultConflicts \?\? \[\]\)/, '화면이 draftIsDirty 를 쓰지 않는다')
+      assert.match(g2Code('gui', 'main', 'settings.ts'), /kisVaultConflicts: currentMode === null \? \[\] : vaultConflicts\(text, currentMode\)/)
+      // ⑦ 활성이 비고 보관만 있는 .env(3-B) — 보관을 지우지 않고 활성을 채운다
+      const vaultOnly = `TRADING_MODE=paper\nKIS_BASE_URL=${PAPER_URL}\nKIS_PAPER_APP_KEY=${PA.key}\nKIS_PAPER_APP_SECRET=${PA.sec}\nKIS_PAPER_CANO=${PA.cano}\nKIS_PAPER_ACNT_PRDT_CD=${PA.prdt}\n`
+      const vu = g2Env.kisVaultSaveUpdates(vaultOnly, { KIS_PAPER_CANO: '50002222' })
+      assert.ok(!Object.values(vu).includes(null), `활성이 비었다고 보관 값을 지운다: ${Object.keys(vu).filter((k) => vu[k] === null)}`)
+      assert.deepEqual([vu.KIS_APP_KEY, vu.KIS_APP_SECRET, vu.KIS_CANO, vu.KIS_ACNT_PRDT_CD], [PA.key, PA.sec, '50002222', PA.prdt], '빈 활성을 보관 값으로 채우지 않았다')
+      // ⑤ 배선 — saveEnv 의 writeEnvKeys 는 1회이고 동기화 갱신분이 그 안에 있다 · 동기화 원천은 envFile 1곳
+      const st = g2Code('gui', 'main', 'settings.ts')
+      const save = st.slice(st.indexOf('function saveEnv('), st.indexOf('\n}\n', st.indexOf('function saveEnv(')))
+      assert.equal((save.match(/writeEnvKeys\(/g) ?? []).length, 1, 'saveEnv 가 .env 를 두 번 이상 쓴다 — 그 사이 보관 ≠ 활성인 파일이 남는다')
+      assert.match(save, /vault = kisVaultSaveUpdates\(before, clean\)\n\s*writeEnvKeys\(roots\.data, \{\n\s*\.\.\.clean,\n\s*\.\.\.Object\.fromEntries\(expiryCleared\.map\(\(k\) => \[k, null\]\)\),\n\s*\.\.\.vault,\n\s*\.\.\.derived,/, '동기화 갱신분이 같은 writeEnvKeys 에 없다')
+      for (const f of readdirSync(join(REPO_ROOT_PATH, 'gui', 'main')).filter((x) => x.endsWith('.ts') && x !== 'envFile.ts')) {
+        const c = g2Code('gui', 'main', f)
+        const n = (c.match(/kisVaultSaveUpdates\(/g) ?? []).length + (c.match(/vaultMaterializeUpdates\(/g) ?? []).length
+        const want = f === 'settings.ts' ? 1 : f === 'modeSwitch.ts' ? 1 : 0
+        assert.equal(n, want, `${f} 의 보관·활성 쓰기 갱신분 호출이 ${n}건(기대 ${want}) — 활성을 쓰는 곳은 저장 동기화·전환 2곳뿐이다`)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-GO7 ★ 전환 전제 P1~P7 — 각 갈래 거부 + 거부 시 .env·state 바이트 불변 · P5 판독 실패 = 거부 · P6 미설정 통과(GET 0) / 오류·잔존 거부 · Q5 만료 거부·임박 경고', async () => {
+    const SB = 'SUPABASE_URL=https://example.supabase.co\nSUPABASE_SERVICE_ROLE_KEY=SERVICEROLEg2xx0001\n'
+    const nowIso = new Date().toISOString()
+    const yday = new Date(Date.now() - 86_400_000 * 2).toISOString()
+    let gets = 0
+    const probes = { sync: g2Dc.setSyncProbe, premarket: g2Dc.setPremarketProbe, postmarket: g2Dc.setPostmarketProbe, rollover: g2Dc.setRolloverProbe }
+    const selOk = (rows) => async () => { gets++; return { rows, error: null } }
+    const cases = [
+      ['정상(전제 전부 통과)', paperEnv(), {}, {}, null, null],
+      ['P1 데몬 가동(pid 생존)', paperEnv(), { 'daemon.pid': String(process.pid) }, {}, 'P1', null],
+      ['P1 상태 동기화 실행 중', paperEnv(), {}, {}, 'P1', 'sync'],
+      ['P2 모드 판독 불가', paperEnv().replace('TRADING_MODE=paper', 'TRADING_MODE=lvie'), {}, {}, 'P2', null],
+      ['P3 대상 벌 미등록', paperEnv({ live: false }), {}, {}, 'P3', null],
+      ['P3 대상 벌 형식 오류', paperEnv().replace(`KIS_LIVE_CANO=${LV.cano}`, 'KIS_LIVE_CANO=12a4'), {}, {}, 'P3', null],
+      ['P3(Q5) 대상 벌 만료일 지남', paperEnv({ liveExp: kstPlus(-1) }), {}, {}, 'P3', null],
+      ['P4 오늘 하트비트 + 장후 마커 없음', paperEnv(), { 'daemon-status.json': JSON.stringify({ mode: 'paper', dryRun: false, startedAt: nowIso, lastTickAt: nowIso }) }, {}, 'P4', null],
+      ['P4 오늘 마커가 미실행(dryRun null)', paperEnv(), {
+        'daemon-status.json': JSON.stringify({ mode: 'paper', dryRun: false, startedAt: nowIso, lastTickAt: nowIso }),
+        'postmarket-run.json': JSON.stringify({ date: kstToday, dryRun: null, startedAt: nowIso, finishedAt: nowIso, steps: {}, trigger: 'auto' }),
+      }, {}, 'P4', null],
+      ['P4 오늘 마커 단계 실패', paperEnv(), {
+        'daemon-status.json': JSON.stringify({ mode: 'paper', dryRun: false, startedAt: nowIso, lastTickAt: nowIso }),
+        'postmarket-run.json': JSON.stringify({ date: kstToday, dryRun: false, startedAt: nowIso, finishedAt: nowIso, steps: { settle: 'ok', leader: 'ok', rollover: 'failed', master: 'ok', sync: 'ok' }, trigger: 'auto' }),
+      }, {}, 'P4', null],
+      ['P4 통과 — 오늘 마커 완료', paperEnv(), {
+        'daemon-status.json': JSON.stringify({ mode: 'paper', dryRun: false, startedAt: nowIso, lastTickAt: nowIso }),
+        'postmarket-run.json': JSON.stringify({ date: kstToday, dryRun: false, startedAt: nowIso, finishedAt: nowIso, steps: { settle: 'ok', leader: 'skipped', rollover: 'ok', master: 'ok', sync: 'skipped' }, trigger: 'auto' }),
+      }, {}, null, null],
+      ['P4 통과 — 어제 하트비트', paperEnv(), { 'daemon-status.json': JSON.stringify({ mode: 'paper', dryRun: false, startedAt: yday, lastTickAt: yday }) }, {}, null, null],
+      ['P1 장전 브리핑 실행 중', paperEnv(), {}, {}, 'P1', 'premarket'],
+      ['P1 장후 정산 실행 중', paperEnv(), {}, {}, 'P1', 'postmarket'],
+      ['P1 재배치 실행 중', paperEnv(), {}, {}, 'P1', 'rollover'],
+      ['P3 떠나는 벌이 활성과 어긋남', paperEnv({ extra: 'KIS_PAPER_APP_KEY=OTHERPAPERKEY0001' }), {}, {}, 'P3', null],
+      ['P4 하트비트 손상', paperEnv(), { 'daemon-status.json': '{"mode": ' }, {}, 'P4', null],
+      ['P5 보유 1종목', paperEnv(), { 'positions.json': JSON.stringify({ positions: [{ ticker: '005930', qty: 1 }] }) }, {}, 'P5', null],
+      ['P5 판독 실패(손상)', paperEnv(), { 'positions.json': '{"positions": [' }, {}, 'P5', null],
+      ['P5 판독 실패(배열 아님)', paperEnv(), { 'positions.json': JSON.stringify({ positions: null }) }, {}, 'P5', null],
+      ['P5 통과 — 빈 배열', paperEnv(), { 'positions.json': JSON.stringify({ positions: [] }) }, {}, null, null],
+      ['P6 원격 실거래 보유 잔존', paperEnv({ extra: SB }), {}, { selectRows: selOk([{ ticker: '005930' }]) }, 'P6', null],
+      ['P6 원격 판독 오류', paperEnv({ extra: SB }), {}, { selectRows: async () => { gets++; return { rows: null, error: 'HTTP 500' } } }, 'P6', null],
+      ['P6 통과 — 원격 0행', paperEnv({ extra: SB }), {}, { selectRows: selOk([]) }, null, null],
+    ]
+    for (const [label, envText, stateFiles, deps, want, probe] of cases) {
+      const root = mkRoot(envText, stateFiles)
+      try {
+        if (probe) probes[probe](() => true)
+        const before = snap(root)
+        const p = await g2Ms.previewModeSwitch(roots(root), { remote: true }, { shellEnv: NO_SHELL, ...deps })
+        const ids = p.blockers.map((b) => b.id)
+        if (want === null) {
+          assert.deepEqual(ids, [], `${label}: 거부됐다 — ${JSON.stringify(p.blockers)}`)
+          assert.equal(p.allowed, true)
+        } else {
+          assert.ok(ids.includes(want), `${label}: ${want} 가 막지 않았다 — ${JSON.stringify(p.blockers)}`)
+          const r = await g2Ms.runModeSwitch(roots(root), 'live', { shellEnv: NO_SHELL, ...deps })
+          assert.equal(r.code, 409, `${label}: 전환이 거부되지 않았다 — ${JSON.stringify(r)}`)
+          assert.ok(r.blockers.some((b) => b.id === want), `${label}: 전환 거부 사유에 ${want} 가 없다`)
+          assert.deepEqual(snap(root), before, `${label}: 거부했는데 .env·state 가 바뀌었다`)
+        }
+        assert.deepEqual(snap(root), before, `${label}: 미리보기가 데이터 루트를 썼다`)
+        assert.ok(!JSON.stringify(p).includes(LV.key) && !JSON.stringify(p).includes(LV.sec) && !JSON.stringify(p).includes(LV.cano), `${label}: 미리보기에 키·계좌 값이 실렸다`)
+      } finally {
+        if (probe) probes[probe](() => false)
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // P6 의 await 도중 데몬이 떴다 → 재검사가 거부한다
+    {
+      const root = mkRoot(paperEnv({ extra: SB }), { 'settings.json': '{}' })
+      try {
+        const env0 = readFileSync(join(root, '.env'), 'utf8')
+        const r = await g2Ms.runModeSwitch(roots(root), 'live', {
+          shellEnv: NO_SHELL,
+          selectRows: async () => { writeFileSync(join(root, 'state', 'daemon.pid'), String(process.pid)); return { rows: [], error: null } },
+        })
+        assert.equal(r.code, 409, `원격 확인 도중 뜬 데몬을 놓쳤다: ${JSON.stringify(r)}`)
+        assert.ok(r.blockers.some((b) => b.id === 'P1'))
+        assert.equal(readFileSync(join(root, '.env'), 'utf8'), env0)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // P6 미설정 = 통과 + 원격 GET 0 · 미리보기 기본(remote 없음)도 GET 0
+    {
+      gets = 0
+      const root = mkRoot(paperEnv())
+      try {
+        const p = await g2Ms.previewModeSwitch(roots(root), { remote: true }, { shellEnv: NO_SHELL, selectRows: selOk([{ ticker: 'X' }]) })
+        assert.equal(p.allowed, true, '미러 미설정인데 P6 이 막았다')
+        const root2 = mkRoot(paperEnv({ extra: SB }))
+        try {
+          const p2 = await g2Ms.previewModeSwitch(roots(root2), {}, { shellEnv: NO_SHELL, selectRows: selOk([{ ticker: 'X' }]) })
+          assert.equal(p2.remoteChecked, false)
+        } finally {
+          rmSync(root2, { recursive: true, force: true })
+        }
+        assert.equal(gets, 0, `원격 GET 이 ${gets}건 — 미설정·기본 미리보기는 0 이어야 한다`)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // 안내문 재료 · Q5 임박 경고 · P7 같은 이름 백업
+    {
+      const root = mkRoot(paperEnv({ liveExp: kstPlus(10) }))
+      try {
+        const p = await g2Ms.previewModeSwitch(roots(root), {}, { shellEnv: NO_SHELL })
+        assert.deepEqual([p.from, p.to, p.allowed], ['paper', 'live', true])
+        assert.deepEqual(p.target, { canoHead: LV.cano.slice(0, 4), productCode: LV.prdt, expires: kstPlus(10) }, '안내문 재료(앞 4자리·상품코드·만료일)가 틀렸다')
+        assert.equal(p.warnings.length, 1, '만료 10일 전인데 경고가 없다(Q5)')
+        const fixed = new Date()
+        writeFileSync(join(root, `.env.paper-${g2Ms.switchStamp(fixed)}`), 'x')
+        const p7 = await g2Ms.previewModeSwitch(roots(root), {}, { shellEnv: NO_SHELL, now: () => fixed })
+        assert.ok(p7.blockers.some((b) => b.id === 'P7'), '같은 이름의 백업이 있는데 P7 이 막지 않았다')
+        assert.match(g2Ms.switchStamp(new Date('2026-12-22T07:04:05Z')), /^20261222-160405$/, '백업 시각이 KST YYYYMMDD-HHmmss 가 아니다')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // 소스 — P4 는 장후·재배치 모듈의 기존 판독(사본 금지) · P5 는 readPositionsPartition · P6 은 selectRows(positions·dry_run=eq.false)
+    const ms = g2Code('gui', 'main', 'modeSwitch.ts')
+    assert.match(ms, /const todayDryRun = rolloverStatus\(roots\)\.todayDryRun/, 'P4 가 rolloverStatus 를 쓰지 않는다')
+    assert.match(ms, /const m = readPostmarketMarker\(data\)/, 'P4 가 readPostmarketMarker 를 쓰지 않는다')
+    assert.match(ms, /readPositionsPartition\(data, false\)/, 'P5 가 readPositionsPartition 을 쓰지 않는다')
+    assert.match(ms, /sel<\{ ticker\?: unknown \}>\(roots\.data, 'positions', 'select=ticker&dry_run=eq\.false'\)/, 'P6 질의가 스펙과 다르다')
+    assert.ok(!/postmarket-run\.json|daemon-status\.json/.test(ms), 'modeSwitch.ts 가 장후 마커·하트비트를 직접 읽는다(사본)')
+    assert.ok(!/method:\s*'(POST|PATCH|DELETE)'/.test(ms), 'modeSwitch.ts 가 원격에 쓴다(S-R4 는 사람)')
+  })
+
+  await check('G-GO8 ★ 전환 실행 — paper→live→paper: .env 백업 · state 이름 변경 + 화이트리스트만(L0 S-R3 와 문자 단위 일치) · 블랙리스트 0 · 활성 5키 = 대상 벌 · childTradingEnv 통과 · 이력 1줄·알림 1건(값 0)', async () => {
+    // 화이트리스트 — L0 스펙 S-R3 행의 ⛔ 앞 백틱 목록과 상수가 같다
+    const l0 = g2Read('docs', 'WORK-2026-12-22-live-transition-spec.md')
+    const row = l0.split('\n').find((l) => l.startsWith('| S-R3 |'))
+    assert.ok(row && row.indexOf('화이트리스트만 복사') > 0 && row.indexOf('⛔') > row.indexOf('화이트리스트만 복사'), 'L0 스펙 S-R3 행·목록 경계를 찾지 못했다')
+    const docList = [...row.slice(row.indexOf('화이트리스트만 복사'), row.indexOf('⛔')).matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/\\$/, ''))
+    assert.deepEqual([...g2Ms.STATE_CARRY_OVER], docList, 'STATE_CARRY_OVER 가 L0 스펙 S-R3 화이트리스트와 다르다')
+    const yday = new Date(Date.now() - 86_400_000 * 2).toISOString()
+    const white = {
+      'settings.json': '{"s":1}', 'strategies.json': '{"t":1}', 'sync-base.json': '{"b":1}', 'regime.json': '{"r":1}',
+      'sector-map.json': '{"m":1}', 'candles/005930.json': '{"c":1}', 'candles/sub/x.json': '{"c":2}', 'leader-l1-alerts.json': '{}', 'key-expiry-alerts.json': '{}',
+    }
+    const black = {
+      'positions.json': JSON.stringify({ positions: [] }), 'positions.dryrun.json': JSON.stringify({ positions: [{ ticker: '1' }] }),
+      'trades.jsonl': '{"a":1}\n', 'trades-damage.json': '{}', 'daily-risk.json': '{}', 'daily-risk.dryrun.json': '{}',
+      'plan-2026-12-20.json': '{}', 'premarket-stage1-2026-12-20.json': '{}', 'snapshot.json': '{}', 'mirror-cursor.json': '{}',
+      'daemon-status.json': JSON.stringify({ mode: 'paper', dryRun: false, startedAt: yday, lastTickAt: yday }),
+      'kis-lease.json': '{}', 'notif-x.json': '{}', 'postmarket-run.json': JSON.stringify({ date: '2026-12-20' }), 'sync-last.json': '{}', 'backtest-collect-run.json': '{}',
+    }
+    const root = mkRoot(paperEnv({ liveExp: '2027-12-31' }), { ...white, ...black })
+    mkdirSync(join(root, 'cache'), { recursive: true })
+    writeFileSync(join(root, 'cache', 'keep.json'), '{"k":1}')
+    const sent = []
+    g2Dc._setTelegramNotifierForTest(async (m) => { sent.push(m) })
+    try {
+      const env0 = readFileSync(join(root, '.env'), 'utf8')
+      const r = await g2Ms.runModeSwitch(roots(root), 'live', { shellEnv: NO_SHELL })
+      assert.equal(r.ok, true, `paper→live 실패: ${JSON.stringify(r)}`)
+      assert.deepEqual([r.from, r.mode, r.switched], ['paper', 'live', true])
+      assert.match(r.envBackup, /^\.env\.paper-\d{8}-\d{6}$/)
+      assert.match(r.stateBackup, /^state\.paper-\d{8}-\d{6}$/)
+      assert.equal(readFileSync(join(root, r.envBackup), 'utf8'), env0, '.env 백업이 원본과 다르다')
+      // 상태 폴더 — 백업에 원본 전부 · 새 state 에는 화이트리스트만
+      for (const [rel, body] of Object.entries({ ...white, ...black })) assert.equal(readFileSync(join(root, r.stateBackup, ...rel.split('/')), 'utf8'), body, `백업에 ${rel} 가 없다`)
+      const fresh = Object.keys(snap(join(root, 'state'))).filter((k) => !k.endsWith('/')).sort()
+      assert.deepEqual(fresh, Object.keys(white).sort(), `새 state 가 화이트리스트만이 아니다: ${fresh}`)
+      for (const rel of Object.keys(black)) assert.ok(!existsSync(join(root, 'state', rel)), `블랙리스트 ${rel} 가 새 state 에 있다`)
+      assert.equal(readFileSync(join(root, 'cache', 'keep.json'), 'utf8'), '{"k":1}', 'cache/ 를 건드렸다')
+      // .env — 모드·주소·활성 5키 = 실전 벌 · 모의 벌 = 옛 활성(이행) · childTradingEnv 통과
+      assert.deepEqual([v(root, 'TRADING_MODE'), v(root, 'KIS_BASE_URL')], ['live', LIVE_URL])
+      assert.deepEqual(['KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD', 'KIS_APP_KEY_EXPIRES'].map((k) => v(root, k)), [LV.key, LV.sec, LV.cano, LV.prdt, '2027-12-31'], '활성 5키가 실전 보관 벌이 아니다')
+      assert.deepEqual(['KIS_PAPER_APP_KEY', 'KIS_PAPER_APP_SECRET', 'KIS_PAPER_CANO', 'KIS_PAPER_ACNT_PRDT_CD', 'KIS_PAPER_APP_KEY_EXPIRES'].map((k) => v(root, k)), [PA.key, PA.sec, PA.cano, PA.prdt, '2027-06-30'], '모의 보관 벌에 옛 활성(모의 계좌)이 남지 않았다')
+      const cte = g2Env.childTradingEnv(root, NO_SHELL)
+      assert.ok(cte.ok && cte.mode === 'live', `전환 뒤 childTradingEnv 가 통과하지 않는다: ${JSON.stringify(cte)}`)
+      // 이력 1줄 · 알림 1건 — 키·계좌 값 0
+      const log1 = readFileSync(join(root, 'logs', 'mode-changes.log'), 'utf8').trim().split('\n')
+      assert.equal(log1.length, 1, `이력이 ${log1.length}줄`)
+      assert.match(log1[0], /paper → live .*\.env 백업 \.env\.paper-/)
+      assert.equal(sent.length, 1, `알림이 ${sent.length}건`)
+      assert.match(sent[0], /모의\(paper\) → 실전\(live\)[\s\S]*다음 데몬 START 부터 적용/)
+      for (const s of [log1[0], sent[0]]) for (const x of [PA.key, PA.sec, PA.cano, LV.key, LV.sec, LV.cano]) assert.ok(!s.includes(x), `이력·알림에 값이 실렸다: ${x.slice(0, 6)}…`)
+
+      // live → paper (양방향 같은 규칙 · Q2) — 원래 모의 계좌로 돌아온다 · 새 state 는 다시 화이트리스트만
+      writeFileSync(join(root, 'state', 'positions.json'), JSON.stringify({ positions: [] }))
+      writeFileSync(join(root, 'state', 'trades.jsonl'), '{"live":1}\n')
+      const r2 = await g2Ms.runModeSwitch(roots(root), 'paper', { shellEnv: NO_SHELL })
+      assert.equal(r2.ok, true, `live→paper 실패: ${JSON.stringify(r2)}`)
+      assert.match(r2.envBackup, /^\.env\.live-/)
+      assert.deepEqual(Object.keys(snap(join(root, 'state'))).filter((k) => !k.endsWith('/')).sort(), Object.keys(white).sort(), 'live→paper 새 state 가 화이트리스트만이 아니다')
+      assert.equal(readFileSync(join(root, r2.stateBackup, 'trades.jsonl'), 'utf8'), '{"live":1}\n', '실전 원장이 백업에 남지 않았다')
+      assert.deepEqual(['TRADING_MODE', 'KIS_BASE_URL', 'KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD', 'KIS_APP_KEY_EXPIRES'].map((k) => v(root, k)), ['paper', PAPER_URL, PA.key, PA.sec, PA.cano, PA.prdt, '2027-06-30'], '왕복 뒤 활성이 원래 모의 계좌가 아니다')
+      assert.deepEqual([v(root, 'KIS_LIVE_APP_KEY'), v(root, 'KIS_LIVE_CANO')], [LV.key, LV.cano], '실전 보관 벌이 사라졌다')
+      assert.ok(g2Env.childTradingEnv(root, NO_SHELL).ok)
+      assert.equal(sent.length, 2)
+      assert.equal(readFileSync(join(root, 'logs', 'mode-changes.log'), 'utf8').trim().split('\n').length, 2)
+      // 소스 — settings.setMode 가 전환을 runModeSwitch 로 보낸다 · 옛 live 거부 문구 0
+      const st = g2Code('gui', 'main', 'settings.ts')
+      assert.match(st, /if \(strict\.ok && strict\.mode !== mode\) \{\n\s*const r = await runModeSwitch\(roots, mode\)/, 'setMode 가 다른 모드 요청을 전환으로 보내지 않는다')
+      assert.ok(!/실전 전환은 \.env 를 직접 편집합니다/.test(st), '옛 live 거부(L0 C4-7)가 남았다')
+    } finally {
+      g2Dc._setTelegramNotifierForTest(null)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-GO8b 장후 완료 뒤 전환 — 22:00 거짓 "장후 정산 미실행" 0 · 같은 날 재전환에도 유지 · 완료 기록이 없으면 경보는 산다', async () => {
+    const pm = createRequire(import.meta.url)(join(REPO_ROOT_PATH, 'gui', 'dist', 'main', 'postmarket.js'))
+    const now = new Date()
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(now)
+    const at = now.toISOString()
+    const steps = { settle: 'ok', leader: 'ok', rollover: 'ok', master: 'ok', sync: 'ok' }
+    const root = mkRoot(paperEnv({ liveExp: '2099-12-31' }), {
+      'positions.json': JSON.stringify({ positions: [] }),
+      'daemon-status.json': JSON.stringify({ mode: 'paper', dryRun: false, startedAt: at, lastTickAt: at }),
+      'postmarket-run.json': JSON.stringify({ date: day, dryRun: false, startedAt: at, finishedAt: at, steps, trigger: 'auto' }),
+    })
+    const late = { isTradingDay: () => true, kstParts: () => ({ hh: 22, mm: 1, isoDate: day }) }
+    const sent = []
+    g2Dc._setTelegramNotifierForTest(async (m) => { sent.push(m) })
+    pm._resetMissedLatchForTest()
+    try {
+      for (const to of ['live', 'paper']) {
+        const r = await g2Ms.runModeSwitch(roots(root), to, { shellEnv: NO_SHELL, now: () => now })
+        assert.equal(r.ok, true, `${to} 전환 실패: ${JSON.stringify(r)}`)
+        assert.ok(!existsSync(join(root, 'state', 'postmarket-run.json')), '장후 마커를 새 state 로 옮겼다')
+        sent.length = 0
+        assert.equal(await pm.tickPostmarket(roots(root), late, now), 'skipped', `${to} 전환 뒤 22:00 판정이 skipped 가 아니다`)
+        assert.equal(sent.length, 0, '거짓 미실행 알림이 나갔다')
+      }
+      // 대조 — 완료 기록이 없으면(또는 다른 날이면) 미실행 경보는 그대로 나간다
+      pm.writeSettledBeforeSwitch(root, '2000-01-01')
+      assert.equal(await pm.tickPostmarket(roots(root), late, now), 'missed')
+      assert.equal(sent.length, 1, '진짜 미실행 경보가 사라졌다')
+    } finally {
+      pm._resetMissedLatchForTest()
+      g2Dc._setTelegramNotifierForTest(null)
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-GO9b ★ 도중에 멈춘 전환 — 롤백 실패·강제 종료 뒤 START·재전환이 막히고 폴더 이름을 되돌리면 풀린다 · 2단계 실패는 무변경 · 상태 백업은 커밋 대상이 아니다', async () => {
+    const files = { 'settings.json': '{"s":1}', 'trades.jsonl': '{"a":1}\n' }
+    // ⓐ 이름 변경 실패 = 아무것도 안 바뀐다 · 표식도 안 남는다
+    {
+      const root = mkRoot(paperEnv(), files)
+      try {
+        const before = snap(root)
+        const r = await g2Ms.runModeSwitch(roots(root), 'live', { shellEnv: NO_SHELL, rename: () => { throw new Error('EPERM 주입') } })
+        assert.equal(r.code, 500)
+        assert.ok(!r.rollbackFailed)
+        assert.deepEqual(snap(root), before, '이름 변경 실패인데 데이터 루트가 바뀌었다')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // ⓑ .env 쓰기 실패 + 되돌리기 실패 — 백업 보존 · START 차단 · 재전환 거부 · 이름을 되돌리면 해제
+    {
+      const root = mkRoot(paperEnv(), files)
+      try {
+        const env0 = readFileSync(join(root, '.env'), 'utf8')
+        let n = 0
+        const r = await g2Ms.runModeSwitch(roots(root), 'live', {
+          shellEnv: NO_SHELL,
+          writeEnv: () => { throw new Error('주입된 쓰기 실패') },
+          rename: (a, b) => { if (n++ > 0) throw new Error('EPERM 주입'); renameSync(a, b) },
+        })
+        assert.equal(r.rollbackFailed, true, JSON.stringify(r))
+        assert.ok(n >= 3, `되돌리기를 다시 시도하지 않았다(${n}회)`)
+        const backup = readdirSync(root).find((x) => x.startsWith('state.paper-'))
+        assert.ok(backup && r.error.includes(backup), '화면 사유에 백업 이름이 없다')
+        assert.equal(readFileSync(join(root, backup, 'trades.jsonl'), 'utf8'), files['trades.jsonl'], '백업 원장이 상했다')
+        assert.equal(readFileSync(join(root, '.env'), 'utf8'), env0)
+        const st = g2Env.childTradingEnv(root, NO_SHELL)
+        assert.equal(st.ok, false, '도중에 멈춘 전환인데 START 를 막지 않는다')
+        assert.equal(st.reason, '모드 전환 미완료')
+        const again = await g2Ms.runModeSwitch(roots(root), 'live', { shellEnv: NO_SHELL })
+        assert.ok(again.blockers?.some((b) => b.id === 'P7'), '도중에 멈춘 상태에서 다시 전환했다')
+        rmSync(join(root, 'state'), { recursive: true, force: true })
+        renameSync(join(root, backup), join(root, 'state'))
+        assert.equal(g2Env.childTradingEnv(root, NO_SHELL).ok, true, '폴더 이름을 되돌렸는데도 막힌다')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // ⓒ 표식 손상 = 막는다 · .env 까지 쓴 뒤 표식만 남은 것 = 끝난 전환(통과)
+    {
+      const root = mkRoot(paperEnv(), files)
+      try {
+        writeFileSync(join(root, 'mode-switch.pending.json'), '{"to":')
+        assert.equal(g2Env.childTradingEnv(root, NO_SHELL).ok, false, '표식을 못 읽는데 통과했다')
+        mkdirSync(join(root, 'state.live-20260101-000000'))
+        g2Env.writePendingSwitch(root, { to: 'paper', stateBackup: 'state.live-20260101-000000' })
+        assert.equal(g2Env.childTradingEnv(root, NO_SHELL).ok, true, '끝난 전환을 미완료로 읽었다')
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    }
+    // ⓓ 리포가 데이터 루트인 PC — 백업·표식이 git 에 잡히지 않는다
+    for (const f of ['state.paper-20260101-000000/trades.jsonl', 'state.live-20260101-000000/positions.json', 'state.old/settings.json', '.env.live-20260101-000000', 'mode-switch.pending.json']) {
+      const g = spawnSync('git', ['check-ignore', '-q', f], { cwd: REPO_ROOT_PATH })
+      assert.equal(g.status, 0, `${f} 이 .gitignore 에 걸리지 않는다 — 원장·키가 커밋될 수 있다`)
+    }
+  })
+
+  await check('G-GO9 ★ 롤백 — 3단계(.env 쓰기) 실패 주입 시 state 원상(백업 폴더 0) · .env 원상 · 알림 0 · 롤백 실패 표식 없음', async () => {
+    const root = mkRoot(paperEnv(), { 'settings.json': '{"s":1}', 'trades.jsonl': '{"a":1}\n', 'candles/a.json': '{}' })
+    const sent = []
+    g2Dc._setTelegramNotifierForTest(async (m) => { sent.push(m) })
+    try {
+      const env0 = readFileSync(join(root, '.env'), 'utf8')
+      const state0 = snap(join(root, 'state'))
+      const r = await g2Ms.runModeSwitch(roots(root), 'live', {
+        shellEnv: NO_SHELL,
+        writeEnv: () => { throw new Error('주입된 쓰기 실패') },
+      })
+      assert.equal(r.code, 500, `쓰기 실패가 500 이 아니다: ${JSON.stringify(r)}`)
+      assert.ok(!r.rollbackFailed, '롤백이 실패로 표시됐다')
+      assert.match(r.error, /상태 폴더를 원래대로 되돌렸습니다/)
+      assert.deepEqual(snap(join(root, 'state')), state0, '3단계 실패 뒤 state 가 원상이 아니다')
+      assert.equal(readFileSync(join(root, '.env'), 'utf8'), env0, '3단계 실패 뒤 .env 가 원상이 아니다')
+      assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('state.') || n.startsWith('.env.')), [], '롤백 뒤 상태 백업 폴더·.env 백업 사본이 남았다')
+      assert.equal(sent.length, 0, '실패한 전환이 알림을 보냈다')
+      // 실패 뒤 정상 재시도가 가능하다(진행 중 플래그가 풀렸다 · 자동 재시도는 없다)
+      const again = await g2Ms.runModeSwitch(roots(root), 'live', { shellEnv: NO_SHELL })
+      assert.equal(again.ok, true, `실패 뒤 재시도가 막혔다: ${JSON.stringify(again)}`)
+    } finally {
+      g2Dc._setTelegramNotifierForTest(null)
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 }
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

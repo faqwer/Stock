@@ -3,7 +3,7 @@ import type { PremarketResponse, PremarketStatus } from '../hooks/usePremarket'
 import type { PostmarketResponse, PostmarketStatus } from '../hooks/usePostmarket'
 import type { RolloverResponse, RolloverStatus } from '../hooks/useRollover'
 import type { SyncAdoptResponse, SyncStatus } from '../hooks/useSync'
-import type { EnvState, SaveResult } from '../hooks/useSettings'
+import type { EnvState, ModeSwitchFail, ModeSwitchOk, ModeSwitchPreview, SaveResult } from '../hooks/useSettings'
 import type { CommissionVerdict, Mapping, StrategiesState, Strategy } from '../hooks/useStrategies'
 
 import type { BacktestWindowApi } from './backtest'
@@ -73,12 +73,14 @@ declare global {
     }
     /**
      * 로컬 설정(§7.1). **시크릿 값은 이 표면으로 내려오지 않는다** — `set: true/false`뿐이다.
-     * `setMode`는 `paper`만 받는다(GUI는 live로 전환하지 않는다).
+     * `setMode(mode)` — 현재 모드와 다르면 양방향 전환(후보 GO-2 · 전제 P1~P7 은 main 이 다시 판정) · 같은 paper 면 주소 정합 정리.
+     * `previewModeSwitch` — 쓰기 0. `{ remote: true }` 만 원격 GET 1건(P6) · ⛔ 폴링에 켜지 마라.
      */
     env: {
       read(): Promise<EnvState | IpcError>
       save(updates: Record<string, string | null>): Promise<SaveResult | IpcError>
-      setMode(mode: 'paper'): Promise<{ ok: true; mode: 'paper' } | IpcError>
+      setMode(mode: 'paper' | 'live'): Promise<{ ok: true; mode: 'paper'; switched: false } | ModeSwitchOk | ModeSwitchFail | IpcError>
+      previewModeSwitch(opts?: { remote?: boolean }): Promise<ModeSwitchPreview | IpcError>
     }
     settings: {
       openDataFolder(): Promise<{ ok: true } | IpcError>

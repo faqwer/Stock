@@ -415,6 +415,7 @@ export default function App() {
                 setFocusSection(null)
               }}
               focusSection={focusSection}
+              autoStartTime={daemon.status?.autoStart.triggerTime ?? null}
             />
           ) : undefined
         }
