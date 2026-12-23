@@ -1,4 +1,4 @@
-import { accessSync, appendFileSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, renameSync, rmSync, unlinkSync } from 'node:fs'
+import { accessSync, appendFileSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { analysisBusy } from './analysisBusy'
@@ -347,7 +347,7 @@ const failFrom = (blockers: ModeSwitchPreview['blockers']): ModeSwitchFail => ({
  *
  * 1. `.env` → `.env.<현재>-<시각>` 복사(원본 유지 · 같은 이름이 있으면 실패)
  * 1b. 진행 표식(`writePendingSwitch`) — 전환·롤백이 끝나야 지운다. 남아 있으면 모드 원천(`childTradingEnv`)이 START 를 막는다
- * 2. `state` → `state.<현재>-<시각>` 이름 변경(원자적) → 빈 `state` → 화이트리스트만 복사(`cache`·`logs` 무접촉)
+ * 2. `state` → `state.<현재>-<시각>` 이름 변경(원자적) → 빈 `state` → 화이트리스트만 복사(`cache`·`logs` 무접촉) → 보유 0 인 새 `positions.json`
  * 3. `.env` 1회 쓰기 — 모드·주소 + 활성 5키 = 대상 보관 벌 + 현재 보관 벌 := 현재 활성(이행 · 옛 계좌를 벌에 남긴다)
  * 4. 이력 1줄 · 마스킹 재적재 · 텔레그램 1건(best-effort · 값 0)
  *
@@ -443,6 +443,11 @@ async function execute(
         if (existsSync(src)) cpSync(src, resolve(stateDir, name), { recursive: true, force: false, errorOnExist: true })
       }
     }
+    // 보유 0 인 원장을 **새로** 적는다(⛔ 옛 파일 복사 금지 — `rolledOverAt` 이 따라온다). 뜻은 "시스템이 추적하는 보유 0" 이다 —
+    // 새 계좌 잔고는 여기서 보지 않는다(시스템 밖 보유는 데몬 기동 잔고 대조가 경보한다 · 파일이 없을 때와 같다).
+    // 파일이 없으면 1단계(`screen-candidates::readLiveHoldings`)가 보유를 미지로 보고 첫 매수 전까지 예산·정원 정렬을 건너뛴다(2026-12-23 실물).
+    stage = '빈 보유 파일 생성'
+    writeFileSync(resolve(stateDir, 'positions.json'), JSON.stringify({ updatedAt: new Date().toISOString(), positions: [] }, null, 2), { flag: 'wx', mode: 0o600 })
     // 3. .env 1회 쓰기 — 활성 5키 = 대상 보관 벌(비어 있는 만료일은 지운다) · 현재 보관 벌 := 현재 활성(이행).
     stage = '.env 쓰기'
     const active: Record<string, string | null> = {}

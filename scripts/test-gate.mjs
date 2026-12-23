@@ -39348,7 +39348,7 @@ console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전�
     assert.ok(!/method:\s*'(POST|PATCH|DELETE)'/.test(ms), 'modeSwitch.ts 가 원격에 쓴다(S-R4 는 사람)')
   })
 
-  await check('G-GO8 ★ 전환 실행 — paper→live→paper: .env 백업 · state 이름 변경 + 화이트리스트만(L0 S-R3 와 문자 단위 일치) · 블랙리스트 0 · 활성 5키 = 대상 벌 · childTradingEnv 통과 · 이력 1줄·알림 1건(값 0)', async () => {
+  await check('G-GO8 ★ 전환 실행 — paper→live→paper: .env 백업 · state 이름 변경 + 화이트리스트(L0 S-R3 와 문자 단위 일치) + 보유 0 인 새 원장 · 블랙리스트 0 · 활성 5키 = 대상 벌 · childTradingEnv 통과 · 이력 1줄·알림 1건(값 0)', async () => {
     // 화이트리스트 — L0 스펙 S-R3 행의 ⛔ 앞 백틱 목록과 상수가 같다
     const l0 = g2Read('docs', 'WORK-2026-12-22-live-transition-spec.md')
     const row = l0.split('\n').find((l) => l.startsWith('| S-R3 |'))
@@ -39361,11 +39361,21 @@ console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전�
       'sector-map.json': '{"m":1}', 'candles/005930.json': '{"c":1}', 'candles/sub/x.json': '{"c":2}', 'leader-l1-alerts.json': '{}', 'key-expiry-alerts.json': '{}',
     }
     const black = {
-      'positions.json': JSON.stringify({ positions: [] }), 'positions.dryrun.json': JSON.stringify({ positions: [{ ticker: '1' }] }),
+      'positions.json': JSON.stringify({ updatedAt: yday, positions: [], rolledOverAt: yday }), 'positions.dryrun.json': JSON.stringify({ positions: [{ ticker: '1' }] }),
       'trades.jsonl': '{"a":1}\n', 'trades-damage.json': '{}', 'daily-risk.json': '{}', 'daily-risk.dryrun.json': '{}',
       'plan-2026-12-20.json': '{}', 'premarket-stage1-2026-12-20.json': '{}', 'snapshot.json': '{}', 'mirror-cursor.json': '{}',
       'daemon-status.json': JSON.stringify({ mode: 'paper', dryRun: false, startedAt: yday, lastTickAt: yday }),
       'kis-lease.json': '{}', 'notif-x.json': '{}', 'postmarket-run.json': JSON.stringify({ date: '2026-12-20' }), 'sync-last.json': '{}', 'backtest-collect-run.json': '{}',
+    }
+    // 새 state = 화이트리스트 + 보유 0 인 새 원장. 없으면 1단계가 보유를 미지로 보고 예산·정원 정렬을 건너뛴다(2026-12-23 실물).
+    const freshList = [...Object.keys(white), 'positions.json'].sort()
+    const emptyLedger = (label) => {
+      const raw = readFileSync(join(root, 'state', 'positions.json'), 'utf8')
+      const p = JSON.parse(raw)
+      assert.equal(raw[0], '{', `${label} BOM 이 붙었다`)
+      assert.deepEqual(Object.keys(p).sort(), ['positions', 'updatedAt'], `${label} 새 원장이 옛 원장의 사본이다(rolledOverAt 등이 따라왔다)`)
+      assert.deepEqual(p.positions, [], `${label} 새 원장이 보유 0 이 아니다`)
+      assert.ok(Math.abs(Date.now() - Date.parse(p.updatedAt)) < 60_000, `${label} updatedAt 이 전환 시각이 아니다`)
     }
     const root = mkRoot(paperEnv({ liveExp: '2027-12-31' }), { ...white, ...black })
     mkdirSync(join(root, 'cache'), { recursive: true })
@@ -39383,8 +39393,9 @@ console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전�
       // 상태 폴더 — 백업에 원본 전부 · 새 state 에는 화이트리스트만
       for (const [rel, body] of Object.entries({ ...white, ...black })) assert.equal(readFileSync(join(root, r.stateBackup, ...rel.split('/')), 'utf8'), body, `백업에 ${rel} 가 없다`)
       const fresh = Object.keys(snap(join(root, 'state'))).filter((k) => !k.endsWith('/')).sort()
-      assert.deepEqual(fresh, Object.keys(white).sort(), `새 state 가 화이트리스트만이 아니다: ${fresh}`)
-      for (const rel of Object.keys(black)) assert.ok(!existsSync(join(root, 'state', rel)), `블랙리스트 ${rel} 가 새 state 에 있다`)
+      assert.deepEqual(fresh, freshList, `새 state 가 화이트리스트 + 빈 원장이 아니다: ${fresh}`)
+      emptyLedger('paper→live')
+      for (const rel of Object.keys(black)) if (rel !== 'positions.json') assert.ok(!existsSync(join(root, 'state', rel)), `블랙리스트 ${rel} 가 새 state 에 있다`)
       assert.equal(readFileSync(join(root, 'cache', 'keep.json'), 'utf8'), '{"k":1}', 'cache/ 를 건드렸다')
       // .env — 모드·주소·활성 5키 = 실전 벌 · 모의 벌 = 옛 활성(이행) · childTradingEnv 통과
       assert.deepEqual([v(root, 'TRADING_MODE'), v(root, 'KIS_BASE_URL')], ['live', LIVE_URL])
@@ -39400,13 +39411,14 @@ console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전�
       assert.match(sent[0], /모의\(paper\) → 실전\(live\)[\s\S]*다음 데몬 START 부터 적용/)
       for (const s of [log1[0], sent[0]]) for (const x of [PA.key, PA.sec, PA.cano, LV.key, LV.sec, LV.cano]) assert.ok(!s.includes(x), `이력·알림에 값이 실렸다: ${x.slice(0, 6)}…`)
 
-      // live → paper (양방향 같은 규칙 · Q2) — 원래 모의 계좌로 돌아온다 · 새 state 는 다시 화이트리스트만
-      writeFileSync(join(root, 'state', 'positions.json'), JSON.stringify({ positions: [] }))
+      // live → paper (양방향 같은 규칙 · Q2) — 원래 모의 계좌로 돌아온다 · 새 state 는 다시 화이트리스트 + 빈 원장
+      writeFileSync(join(root, 'state', 'positions.json'), JSON.stringify({ updatedAt: yday, positions: [], rolledOverAt: yday }))
       writeFileSync(join(root, 'state', 'trades.jsonl'), '{"live":1}\n')
       const r2 = await g2Ms.runModeSwitch(roots(root), 'paper', { shellEnv: NO_SHELL })
       assert.equal(r2.ok, true, `live→paper 실패: ${JSON.stringify(r2)}`)
       assert.match(r2.envBackup, /^\.env\.live-/)
-      assert.deepEqual(Object.keys(snap(join(root, 'state'))).filter((k) => !k.endsWith('/')).sort(), Object.keys(white).sort(), 'live→paper 새 state 가 화이트리스트만이 아니다')
+      assert.deepEqual(Object.keys(snap(join(root, 'state'))).filter((k) => !k.endsWith('/')).sort(), freshList, 'live→paper 새 state 가 화이트리스트 + 빈 원장이 아니다')
+      emptyLedger('live→paper')
       assert.equal(readFileSync(join(root, r2.stateBackup, 'trades.jsonl'), 'utf8'), '{"live":1}\n', '실전 원장이 백업에 남지 않았다')
       assert.deepEqual(['TRADING_MODE', 'KIS_BASE_URL', 'KIS_APP_KEY', 'KIS_APP_SECRET', 'KIS_CANO', 'KIS_ACNT_PRDT_CD', 'KIS_APP_KEY_EXPIRES'].map((k) => v(root, k)), ['paper', PAPER_URL, PA.key, PA.sec, PA.cano, PA.prdt, '2027-06-30'], '왕복 뒤 활성이 원래 모의 계좌가 아니다')
       assert.deepEqual([v(root, 'KIS_LIVE_APP_KEY'), v(root, 'KIS_LIVE_CANO')], [LV.key, LV.cano], '실전 보관 벌이 사라졌다')
@@ -39529,10 +39541,13 @@ console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전�
     try {
       const env0 = readFileSync(join(root, '.env'), 'utf8')
       const state0 = snap(join(root, 'state'))
+      let ledgerFirst = null
       const r = await g2Ms.runModeSwitch(roots(root), 'live', {
         shellEnv: NO_SHELL,
-        writeEnv: () => { throw new Error('주입된 쓰기 실패') },
+        writeEnv: () => { ledgerFirst = existsSync(join(root, 'state', 'positions.json')); throw new Error('주입된 쓰기 실패') },
       })
+      // 상태 폴더 준비(빈 원장 포함)는 .env 쓰기보다 먼저다 — 뒤로 가면 그 실패의 롤백이 state 만 되돌려 모드와 원장이 갈라진다
+      assert.equal(ledgerFirst, true, '.env 를 쓸 때 새 원장이 아직 없다')
       assert.equal(r.code, 500, `쓰기 실패가 500 이 아니다: ${JSON.stringify(r)}`)
       assert.ok(!r.rollbackFailed, '롤백이 실패로 표시됐다')
       assert.match(r.error, /상태 폴더를 원래대로 되돌렸습니다/)
@@ -39546,6 +39561,34 @@ console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전�
     } finally {
       g2Dc._setTelegramNotifierForTest(null)
       rmSync(root, { recursive: true, force: true })
+    }
+    // 새 원장 쓰기 자체의 실패도 같은 롤백이다 — 목록에 잠시 넣어 'wx' 충돌을 만든다(예외를 삼키면 전환이 성공해 버린다)
+    const root2 = mkRoot(paperEnv(), { 'settings.json': '{"s":1}', 'positions.json': JSON.stringify({ positions: [], rolledOverAt: 'x' }) })
+    g2Dc._setTelegramNotifierForTest(async () => {})
+    g2Ms.STATE_CARRY_OVER.push('positions.json')
+    try {
+      const before = snap(join(root2, 'state'))
+      const r = await g2Ms.runModeSwitch(roots(root2), 'live', { shellEnv: NO_SHELL })
+      assert.match(r.error ?? '', /빈 보유 파일 생성[\s\S]*원래대로 되돌렸습니다/, `새 원장 쓰기 실패가 롤백되지 않았다: ${JSON.stringify(r)}`)
+      assert.deepEqual(snap(join(root2, 'state')), before)
+      assert.equal(v(root2, 'TRADING_MODE'), 'paper')
+      assert.equal(g2Env.childTradingEnv(root2, NO_SHELL).ok, true, '롤백했는데 START 가 막혔다')
+    } finally {
+      g2Ms.STATE_CARRY_OVER.pop()
+      g2Dc._setTelegramNotifierForTest(null)
+      rmSync(root2, { recursive: true, force: true })
+    }
+    // 상태 폴더가 없던 설치에서도 새 원장은 생긴다
+    const root3 = mkRoot(paperEnv())
+    g2Dc._setTelegramNotifierForTest(async () => {})
+    try {
+      rmSync(join(root3, 'state'), { recursive: true, force: true })
+      const r = await g2Ms.runModeSwitch(roots(root3), 'live', { shellEnv: NO_SHELL })
+      assert.deepEqual([r.ok, r.stateBackup], [true, null], JSON.stringify(r))
+      assert.deepEqual(JSON.parse(readFileSync(join(root3, 'state', 'positions.json'), 'utf8')).positions, [])
+    } finally {
+      g2Dc._setTelegramNotifierForTest(null)
+      rmSync(root3, { recursive: true, force: true })
     }
   })
 }
