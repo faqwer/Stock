@@ -38902,7 +38902,7 @@ console.log('\nL0 live 전환 — 데몬 기동 정합·모드 원천·당일 �
 }
 // ---------------------------------------------------------------------------
 // 후보 GO — GUI 설정창 KIS 칸 모드별 표시 (G-GO1~G-GO5)
-// docs/WORK-2026-12-22-go-settings-mode-kis-fields-spec.md §5. 역주입은 exit code 로만 판정한다(gates.md).
+// docs/archive/WORK-2026-12-22-go-settings-mode-kis-fields-spec.md §5. 역주입은 exit code 로만 판정한다(gates.md).
 // ---------------------------------------------------------------------------
 console.log('\n후보 GO — 설정창 KIS 칸 모드 배지·문구·저장 전 확인·모의 키 칸·마스킹 (G-GO1~G-GO5)')
 {
@@ -39046,7 +39046,7 @@ console.log('\n후보 GO — 설정창 KIS 칸 모드 배지·문구·저장 전
 }
 // ---------------------------------------------------------------------------
 // 후보 GO-2 — 모의·실전 계좌 보관 2벌 + 활성 1벌 동기화 · GUI 모드 전환(양방향) (G-GO6~G-GO9 · G-GO10 은 아래 렌더러 블록)
-// docs/WORK-2026-12-22-go2-settings-split-accounts-mode-switch-spec.md §5. 임시 데이터 루트만 쓴다(실제 .env·state 무접촉).
+// docs/archive/WORK-2026-12-22-go2-settings-split-accounts-mode-switch-spec.md §5. 임시 데이터 루트만 쓴다(실제 .env·state 무접촉).
 // 역주입은 exit code 로만 판정한다(gates.md).
 // ---------------------------------------------------------------------------
 console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전제·실행·롤백 (G-GO6~G-GO9)')

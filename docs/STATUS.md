@@ -75,10 +75,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### `GO-2` GUI 설정 모의·실전 계좌 분리 + 모드 전환 버튼 — 구현·리뷰·실물 확인 (2026-12-23 · `59893b9` · [스펙](archive/WORK-2026-12-22-go2-settings-split-accounts-mode-switch-spec.md))
+
+`.env` = 보관 2벌(`KIS_PAPER_*`·`KIS_LIVE_*`) + 활성 1벌(`KIS_*` · 엔진이 읽는 유일한 벌 · 엔진 무변경) · 전환은 `gui/main/modeSwitch.ts`(양방향 전제 P1~P7 · 실전은 3초 길게 누르기 · `.env`·`state` 백업 뒤 교체 · 실패 시 롤백 · 중단되면 START 차단) · `G-GO6~10` · 선행 `GO`(`538d8ce`)도 함께 종결. ⚠️ 버튼이 있는 것은 `live` 승인이 아니다. 함께: `.claude/settings.json` 에 `.env` 계열 읽기 금지 규칙(Claude 파일 도구·`cat` 류만 막는다 · `node` 스크립트는 못 막는다).
+
 ### `GJ` KIS 토큰 무효 응답 시 캐시 폐기 + 재발급 — 구현·리뷰·실물 확인 (2026-12-20 · [스펙](archive/WORK-2026-12-20-gj-token-invalid-recovery-spec.md))
 
 실측(모의) 무효 = HTTP 500 `EGW00121` · 만료 = HTTP 500 `EGW00123` · 새 발급 뒤에도 옛 토큰은 만료 전까지 유효. `engine/kis/auth.mjs` 에 판정 `isTokenInvalidResponse`(msg_cd 동등 비교 1벌)·폐기 `noteTokenFailure`(캐시 토큰 == 실패 토큰일 때만 · 토큰당 1회 래치 · 원 요청 재시도 0 · 주문 POST 재전송 0)·사건 인출 `takeTokenInvalidations` · 조회·주문·예약주문·지수·1단계 오류 분기 한 줄 배선 · 데몬 `noticeTokenInvalid` 텔레그램 기동당 하루 1건 · `scripts/get-price.mjs` 자체 토큰 캐시 사본 제거(엔진 auth 사용 · 출력·종료 코드 불변) · `G-GJ1~7` · `G-BQ7` 해시 갱신.
-
-### `FT-E` 하락장 투매일 반등 — 구현·리뷰 (2026-12-14 · [스펙](WORK-2026-12-14-ft-downtrend-panic-rebound-spec.md))
-
-하락장 허용 목록 3키(사용자 승인 2026-12-14 · 합계 2종목·20%·−2% 불변) · `engine/panicRebound.mjs` · `scripts/panic-signal.mjs`(2단계 머리 · EI 뒤) · `build-plan` 별도 흐름(보유 중 새 신호 무시) · `apply-plan` 빈 익절 면제·신호 대조 · `rollover-lines` 투매 분기(손절 −7% 고정 · 5일째 장후 → 다음 날 시가) · 마이그레이션 0039(**미적용** — 배포 시) · 데몬 무변경 · `G-FT1~17` · 리뷰 차단 0. 투매 폭 정의 = 엔진 `adjustedSeries`(FT-3 덤프와 8일 차 · 2024~ 1일 · 사용자 확정). 남은 것: 두 PC 배포 → v39 → GUI 하락장 매핑 `[EI, 투매]` 사용자 선택 → 관측(거래 20건/6개월).

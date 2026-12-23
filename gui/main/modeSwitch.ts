@@ -39,7 +39,7 @@ import { heartbeatUnreadable, readPositionsPartition, rolloverStatus } from './r
 import { readConfig, selectRows } from './supabaseRead'
 
 /**
- * 후보 GO-2 C3 — GUI 거래 모드 전환(양방향) · 스펙 `docs/WORK-2026-12-22-go2-settings-split-accounts-mode-switch-spec.md`.
+ * 후보 GO-2 C3 — GUI 거래 모드 전환(양방향) · 스펙 `docs/archive/WORK-2026-12-22-go2-settings-split-accounts-mode-switch-spec.md`.
  *
  * electron 을 직접 import 하지 않는다(게이트가 임시 데이터 루트에서 값으로 돌린다). IPC 등록은 `settings.ts` 가 한다.
  *
