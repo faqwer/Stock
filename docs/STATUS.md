@@ -7,10 +7,12 @@
 
 ## 지금 무엇이 돌아가는가
 
-데몬(`paper`) + Supabase 미러 + [배포된 웹 뷰어](https://stock-faqwer.vercel.app/) +
+데몬 + Supabase 미러 + [배포된 웹 뷰어](https://stock-faqwer.vercel.app/) +
 **NSIS 설치본**(리포 없이 혼자 돈다). 웹과 설치본 모두 **실기기 실측을 마쳤다 — 재검증 대상이 아니다.**
 
-모드는 `paper`(KIS 모의)이고 `live` 는 미승인이다.
+**운영은 mini_pc 1대 · 모드는 `live`(실거래) L0 다** — 소액 실측(실계좌 100만 원) · 첫날 2026-12-24 · [스펙](WORK-2026-12-22-live-transition-spec.md).
+승인된 것은 L0 뿐이다(자금·PC·한도를 넓히는 것은 새 승인). 모의(`paper`) 운영은 멈췄고 메인 PC 는 무장 해제했다(GUI·데몬을 띄우지 않는다 · 스펙 §2.3).
+mini_pc 는 설치본이 아니라 **리포 GUI** 로 돈다 — 배포 = `git pull` + GUI 재시작(`npm start` 가 빌드까지 한다).
 
 **아침 3단계가 무인으로 돈다** — 08:00 1단계 · 08:55 데몬 자동 START · 09:03 2단계(데몬 가동 중 KIS 임대 guest · 지연 상한 09:20 · `BG-3`).
 `AUTO_TRIGGER_ENABLED = true`(`T6` · 2026-09-22 · `0a54ca6`)이고 ⛔ **끄는 것도 별도 커밋이다.**
@@ -23,8 +25,8 @@
 ✅ **아침 자동화는 운영 상태다 (`AG` 종결 · 2026-09-29).** 관측 3거래일(9/23·9/28·9/29)을 마쳤고, 2단계 시세·`apply-plan` 가격 검증은 일시 오류를 1회 재시도한다(`BE`·`BE-2`) · 1단계 지표는 KST 실행일 봉을 뺀 완성봉으로 계산한다(`BD`). 1단계는 KIS 일시 장애면 **마감까지 61초 간격으로 스스로 재시도**한다(`BH` · 2026-09-30). 그래도 최종 실패 텔레그램을 받으면 **09:03 전에** 수동 1단계로 복구한다. 자동 START 성공 알림은 **60초 생존 확인 뒤**에만 온다(`BC`). **다른 PC 에서 데몬이 살아 있으면 기동이 거부된다**(`BB` · `engine/hostGuard.mjs`).
 
 **이행 단계는 전부 닫혔다**(SystemDesign §12) — `0` → `0.5` → `1` Supabase 미러 → `2` 모바일 웹 조회
-→ `2.5` 설치본 전환 → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어. 남은 것은 `live` 승인
-스펙과 백로그다. **각 단계 끝에서 시스템이 정합적이었다** — 이 원칙은 앞으로의 작업에도 그대로 적용한다.
+→ `2.5` 설치본 전환 → `3` 명령 큐·STOP → `4` 전략 테이블화 → `5` 장애 방어. 남은 것은 `live` L0
+실측과 백로그다. **각 단계 끝에서 시스템이 정합적이었다** — 이 원칙은 앞으로의 작업에도 그대로 적용한다.
 
 ## 트리별 역할
 
@@ -39,7 +41,7 @@
   두는 이유는 트리 결합 없이 공유하기 위해서다 — **코드를 넣지 마라**(넣는 순간 `gui/` 와 `frontend/` 의
   빌드 설정이 얽힌다)
 - `scripts/` — 에이전트용 CLI + 장전 룰(`premarket.mjs`) + 동기화(`sync-state.mjs`) + 개장 확인(`market-open-probe.mjs`) + 회귀 테스트 **15종**([`COMMANDS.md`](COMMANDS.md)) + 분석 스크립트(`analysis/` · ⛔ `test-gate` 미등록)
-- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v36(데몬이 자동 적용 · 정산의 캔들·Market Pulse push 도 적용한다)
+- `supabase/` — 부트스트랩 1회분 + 마이그레이션 v1~v39(데몬이 자동 적용 · 정산의 캔들·Market Pulse push 도 적용한다)
   + `functions/notify-daemon-stale/`(감시자 경보를 텔레그램으로 보내는 Edge Function —
   **배포는 사용자 CLI**, `--no-verify-jwt`)
 - `frontend/` — Supabase 읽기 전용 웹 뷰어(Vite + React). 온보딩 · 메인(헤더·국면·일일리스크·보유/포착
@@ -79,10 +81,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### `GV`·`GW` 주문 접수 불명 · 포지션 저장 실패 · 재기동 뒤 매도 수량 원장 — 구현·리뷰·커밋 (2026-12-25 · `1d84abd` · [GV 스펙](WORK-2026-12-24-gv-order-unknown-result-spec.md) · [GW 스펙](WORK-2026-12-24-gw-held-qty-restart-spec.md))
+
+전체 코드 점검(2026-12-24)에서 나온 주문·손절 경로 결함 묶음이다(⛔ 떼어 배포하지 않는다). `GV` — 거부 근거가 없는 주문 응답은 실패가 아니라 **접수 불명**(`pendingOrder.status='unconfirmed'`)이고 체결 조회로 확정한다(재전송 0) · 포지션 저장이 실패하면 메모리로 감시를 잇는다. `GW` — 확정 뒤 매도 수량 원장 = **주문 전 보유 ± 체결**(재기동 뒤 남은 수량의 손절이 "보유 0" 으로 막히던 결함). `G-GV1~9`·`G-GW1~3` · test-gate 1211. ⏳ 첫 주문일·첫 매도 체결일 실물 확인 → 아카이브. 배포 전 코드에서 실제로 났는지는 미확인(mini_pc 로그 확인 = GW 스펙 §5-0). 이어지는 후보 `GX`·`GY` 는 백로그 🗓 `3-05`·`3-06`.
+
 ### `GO-2` GUI 설정 모의·실전 계좌 분리 + 모드 전환 버튼 — 구현·리뷰·실물 확인 (2026-12-23 · `59893b9` · [스펙](archive/WORK-2026-12-22-go2-settings-split-accounts-mode-switch-spec.md))
 
 `.env` = 보관 2벌(`KIS_PAPER_*`·`KIS_LIVE_*`) + 활성 1벌(`KIS_*` · 엔진이 읽는 유일한 벌 · 엔진 무변경) · 전환은 `gui/main/modeSwitch.ts`(양방향 전제 P1~P7 · 실전은 3초 길게 누르기 · `.env`·`state` 백업 뒤 교체 · 실패 시 롤백 · 중단되면 START 차단) · `G-GO6~10` · 선행 `GO`(`538d8ce`)도 함께 종결. ⚠️ 버튼이 있는 것은 `live` 승인이 아니다. 함께: `.claude/settings.json` 에 `.env` 계열 읽기 금지 규칙(Claude 파일 도구·`cat` 류만 막는다 · `node` 스크립트는 못 막는다).
-
-### `GJ` KIS 토큰 무효 응답 시 캐시 폐기 + 재발급 — 구현·리뷰·실물 확인 (2026-12-20 · [스펙](archive/WORK-2026-12-20-gj-token-invalid-recovery-spec.md))
-
-실측(모의) 무효 = HTTP 500 `EGW00121` · 만료 = HTTP 500 `EGW00123` · 새 발급 뒤에도 옛 토큰은 만료 전까지 유효. `engine/kis/auth.mjs` 에 판정 `isTokenInvalidResponse`(msg_cd 동등 비교 1벌)·폐기 `noteTokenFailure`(캐시 토큰 == 실패 토큰일 때만 · 토큰당 1회 래치 · 원 요청 재시도 0 · 주문 POST 재전송 0)·사건 인출 `takeTokenInvalidations` · 조회·주문·예약주문·지수·1단계 오류 분기 한 줄 배선 · 데몬 `noticeTokenInvalid` 텔레그램 기동당 하루 1건 · `scripts/get-price.mjs` 자체 토큰 캐시 사본 제거(엔진 auth 사용 · 출력·종료 코드 불변) · `G-GJ1~7` · `G-BQ7` 해시 갱신.
