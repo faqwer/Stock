@@ -16,7 +16,7 @@
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -10671,17 +10671,16 @@ check('G-E6i ★★ 원장 순수 함수 3종 — 키를 만들지 않고, 손�
   const led = initHeldQty([{ ticker: '005930', qty: 10 }])
   applyFillToHeldQty(led, { ticker: '999999', side: 'buy', filledQty: 5 })
   assert.equal(led.has('999999'), false, '원장이 모르던 티커에 키를 만들었다 — 추정 상한으로 손절이 깎인다')
-  applyFillToHeldQty(led, { ticker: '005930', side: 'buy', filledQty: 5 })
+  // 데몬이 낸 주문의 체결에는 주문 전 보유(baseQty)가 실린다 — 없는 체결의 규칙은 G-GW1 이 잰다
+  applyFillToHeldQty(led, { ticker: '005930', side: 'buy', filledQty: 5, baseQty: 10 })
   assert.equal(led.get('005930'), 15)
-  applyFillToHeldQty(led, { ticker: '005930', side: 'sell', filledQty: 4 })
+  applyFillToHeldQty(led, { ticker: '005930', side: 'sell', filledQty: 4, baseQty: 15 })
   assert.equal(led.get('005930'), 11)
-  applyFillToHeldQty(led, { ticker: '005930', side: 'sell', filledQty: 999 })
-  assert.equal(led.get('005930'), 0, '하한 0 이 아니다')
   applyFillToHeldQty(led, { ticker: '005930', side: 'sell', filledQty: -1 })
   assert.equal(led.has('005930'), false, '손상 체결량인데 키가 남았다 — 모르게 됐으면 미지로 되돌린다')
 
   // null 원장(=전 종목 미지)에서 던지지 않는다
-  assert.doesNotThrow(() => applyFillToHeldQty(null, { ticker: 'x', side: 'sell', filledQty: 1 }))
+  assert.doesNotThrow(() => applyFillToHeldQty(null, { ticker: 'x', side: 'sell', filledQty: 1, baseQty: 1 }))
   assert.doesNotThrow(() => forgetHeldQty(null, 'x'))
   const f = initHeldQty([{ ticker: '005930', qty: 10 }])
   forgetHeldQty(f, '005930')
@@ -19852,7 +19851,7 @@ console.log('\n후보 BN — trades.jsonl 손상 줄 (G-BN1~8)')
     const r = await boRun(`
       const un = (x = {}, p = {}) => pos(x, { orderId: null, orgNo: null, status: 'unconfirmed', unconfirmedSince: new Date(T0).toISOString(), unconfirmedReason: 'timeout', ...p })
       const U = { ordQty: 332, ccldQty: 166, ccldAmt: 7943100 }
-      const f = await ex.resolvePendingOrders([un()], opts(181))
+      const f = await ex.resolvePendingOrders([un()], opts(181, { bal: [{ ticker: '028050', qty: 166, avgPrice: 47850 }] }))
       out.filled = [f.positions[0]?.qty, f.positions[0]?.avgPrice, !!f.positions[0]?.pendingOrder, f.unconfirmedExpired.length]
       const n = await ex.resolvePendingOrders([un()], opts(181, { sum: { ordQty: 0, ccldQty: 0, ccldAmt: 0 } }))
       out.na = [n.positions.length, n.removed, n.unconfirmedExpired[0]?.outcome]
@@ -29777,7 +29776,7 @@ console.log('\n후보 DI-2 — 섹터 지도 웹 전파 (G-DI9~DI12 · G-DI17)')
   check('G-DI17 ★★ 종료 직전 확인(E3 ④) — while 루프 뒤 · stopMirror 바로 앞 1회 · 사이 await 0 · 두 break 와 stopMirror 사이 다른 종료 경로 0', () => {
     const main = di2Body(daemonSrc, 'async function main(')
     assert.match(main,
-      /await sleep\(Math\.max\(0, TICK_SEC \* 1000 - \(Date\.now\(\) - tickStart\)\)\)\n {2}\}\n\s*markSectorMapIfChanged\(\)\n {2}await stopMirror\(\{ mode: MODE, running: false \}\)\n/,
+      /await sleep\(Math\.max\(0, TICK_SEC \* 1000 - \(Date\.now\(\) - tickStart\)\)\)\n {2}\}\n\s*if \(unsavedPositions\) savePositions\(unsavedPositions\)\n {2}if \(unsavedPositions\) log\([^\n]*\)\n\s*markSectorMapIfChanged\(\)\n {2}await stopMirror\(\{ mode: MODE, running: false \}\)\n/,
       '★ 종료 직전 확인이 메인 루프 뒤 · stopMirror 바로 앞이 아니다')
     assert.equal(main.split('await stopMirror(').length - 1, 1, 'main 의 stopMirror 호출이 1곳이 아니다')
     const iStop = main.indexOf('await stopMirror(')
@@ -29787,7 +29786,8 @@ console.log('\n후보 DI-2 — 섹터 지도 웹 전파 (G-DI9~DI12 · G-DI17)')
     const tail = main.slice(iRemote, iStop)
     assert.ok(!/process\.exit|\breturn\b|throw /.test(tail), '두 break 와 stopMirror 사이에 다른 종료 경로가 있다')
     assert.equal(tail.split(CALL).length - 1, 1, '종료 구간의 확인 호출이 1회가 아니다')
-    assert.ok(!/await/.test(main.slice(main.indexOf(CALL, iEnd), iStop)), '확인 호출과 stopMirror 사이에 대기가 있다')
+    // GV R3-5 — 루프와 확인 사이에는 보유 기록 마지막 저장 두 줄만 온다. 대기 금지 구간도 그 줄부터로 넓힌다.
+    assert.ok(!/await/.test(main.slice(main.indexOf('if (unsavedPositions) savePositions(', iEnd), iStop)), '확인 호출과 stopMirror 사이에 대기가 있다')
   })
 
   await check('G-DI2-cal DAEMON_END_HHMM 소유자 = calendar.mjs(리터럴 1곳) · daemon.mjs 는 재export · 값 1540', async () => {
@@ -39590,6 +39590,872 @@ console.log('\n후보 GO-2 — 보관 2벌·활성 동기화·모드 전환 전�
       g2Dc._setTelegramNotifierForTest(null)
       rmSync(root3, { recursive: true, force: true })
     }
+  })
+}
+// ---------------------------------------------------------------------------
+// 후보 GV — 주문 접수 여부 불명 처리 · 포지션 저장 실패 방어 (G-GV1~G-GV9 · 같은 블록 끝에 후보 GW)
+// docs/WORK-2026-12-24-gv-order-unknown-result-spec.md §4
+//
+// 잠그는 것: KIS 가 거부라고 말한 근거가 없는 주문 응답은 전부 접수 불명(미확정 pending · 재전송 0) · 감사 기록·포지션 파일
+// 쓰기 실패가 접수된 주문을 잃지 않는다 · 불명 매도는 즉시 알리고 익일 청산 예약을 남긴다 · 불명 주문은 "이 주문의 체결" 일 때만
+// 확정한다(같은 날 앞 체결과 섞지 않는다) · 로그를 못 써도 데몬은 산다.
+// ★ 단언은 전부 **자식 프로세스 · 임시 STOCK_ROOT · 임시 TEMP · 127.0.0.1 가짜 서버** 위에서 실제 함수를 돌린다. 본체 함수는
+//   자기완결이다 — 본 게이트와 역주입(G-GV7)이 같은 함수를 돈다. 종료 코드 0 = 통과 · 3 = 단언 실패 · 그 밖 = 러너 고장.
+// ---------------------------------------------------------------------------
+console.log('\n후보 GV — 주문 접수 여부 불명 · 포지션 저장 실패 방어 (G-GV1~G-GV9)')
+{
+  const gvFiles = { order: ['engine', 'kis', 'order.mjs'], executor: ['engine', 'executor.mjs'], daemon: ['engine', 'daemon.mjs'] }
+  const gvUrls = Object.values(gvFiles).map((p) => pathToFileURL(join(REPO_ROOT_PATH, ...p)).href)
+  const gvSrc = Object.fromEntries(Object.entries(gvFiles).map(([k, p]) => [k, readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')]))
+
+  /** 자식 공통 머리 — 가짜 KIS 서버 + 외부 차단 fetch. `body` 는 아래 gv1~gv6·gv8 중 하나다. */
+  const gvMain = async (body, repo) => {
+    const { default: assert } = await import('node:assert/strict')
+    const fs = await import('node:fs')
+    const { createServer } = await import('node:http')
+    const { tmpdir } = await import('node:os')
+    const { join, resolve } = await import('node:path')
+    const root = process.env.STOCK_ROOT
+    if (resolve(tmpdir()) !== resolve(root)) process.exit(9) // 실제 KIS 토큰 캐시를 건드리지 않는다
+    // order: 주문 서버 접수 수 · bodies: 받은 주문 본문 · tokens: 토큰 발급 수 · queue: 다음 주문 응답(비면 정상 수락) · price: 시세 응답가
+    // ccld: 체결 조회 상세 행 · holdings: 잔고 행
+    const srv = { order: 0, bodies: [], tokens: 0, queue: [], price: 9400, ccld: [], holdings: [] }
+    const json = (res, b, status = 200) => {
+      res.writeHead(status, { 'content-type': 'application/json', tr_cont: 'E' })
+      res.end(JSON.stringify(b))
+    }
+    const ACCEPT = { rt_cd: '0', msg_cd: 'APBK0013', msg1: '주문 전송 완료 되었습니다.', output: { KRX_FWDG_ORD_ORGNO: '00950', ODNO: '0000012345', ORD_TMD: '090001' } }
+    const partial = (res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '500' })
+      res.write('{"rt_cd":"0",')
+    }
+    const code = (msg_cd, msg1, status) => (res) => json(res, { rt_cd: '1', msg_cd, msg1 }, status)
+    const REPLY = {
+      ok: (res) => json(res, ACCEPT),
+      ok500: (res) => json(res, ACCEPT, 500),
+      hang: () => {},
+      bodyHang: partial,
+      bodyCut: (res) => {
+        partial(res)
+        setTimeout(() => res.destroy(), 30)
+      },
+      html502: (res) => {
+        res.writeHead(502, { 'content-type': 'text/html' })
+        res.end(`<html>502 Bad Gateway${'.'.repeat(300)}GVTAIL</html>`)
+      },
+      empty200: (res) => {
+        res.writeHead(200)
+        res.end()
+      },
+      noRtCd: (res) => json(res, { msg_cd: 'APBK0013', msg1: '주문 전송 완료 되었습니다.' }),
+      noOdno: (res) => json(res, { ...ACCEPT, output: {} }),
+      noOutput: (res) => json(res, { ...ACCEPT, output: undefined }),
+      blankOdno: (res) => json(res, { ...ACCEPT, output: { ...ACCEPT.output, ODNO: '   ' } }),
+      e301_500: code('EGW00301', '연결 시간이 초과되었습니다. 직전 거래를 반드시 확인하세요.', 500),
+      e302_200: code('EGW00302', '거래시간이 초과되었습니다. 직전 거래를 반드시 확인하세요.', 200),
+      e302_500: code('EGW00302', '거래시간이 초과되었습니다. 직전 거래를 반드시 확인하세요.', 500),
+      e201: code('EGW00201', '초당 거래건수를 초과하였습니다.', 500),
+      acct: code('APBK1234', '모의투자 주문이 불가한 계좌입니다.', 200),
+      acctNoCode: code(undefined, '모의투자 주문이 불가한 계좌입니다.', 200),
+      tokenBad: code('EGW00121', '유효하지 않은 token 입니다.', 500),
+    }
+    const server = createServer((req, res) => {
+      let body = ''
+      req.on('data', (d) => (body += d))
+      req.on('end', () => {
+        const p = new URL(req.url, 'http://127.0.0.1').pathname
+        if (p.endsWith('/oauth2/tokenP')) return json(res, { access_token: `GVTOK-${++srv.tokens}`, expires_in: 86_400 })
+        if (p.endsWith('/trading/order-cash')) {
+          srv.order += 1
+          srv.bodies.push(JSON.parse(body))
+          return REPLY[srv.queue.shift() ?? 'ok'](res)
+        }
+        if (p.endsWith('/inquire-psbl-order')) return json(res, { rt_cd: '0', msg1: 'OK', output: { ord_psbl_cash: '999999999999' } })
+        if (p.endsWith('/inquire-price')) return json(res, { rt_cd: '0', output: { stck_prpr: String(srv.price), stck_prdy_clpr: '10000', stck_oprc: '10000' } })
+        if (p.endsWith('/inquire-daily-ccld')) return json(res, { rt_cd: '0', output1: srv.ccld, output2: { tot_ord_qty: '0', tot_ccld_qty: '0', tot_ccld_amt: '0' } })
+        if (p.endsWith('/inquire-balance')) return json(res, { rt_cd: '0', output1: srv.holdings, output2: [{}] })
+        return json(res, { rt_cd: '1', msg1: `게이트가 모르는 경로 ${p}` }, 404)
+      })
+    })
+    // fetch 는 몇몇 포트(3659·6000 등)로는 나가지 않는다('bad port') — 자동 할당이 거기 걸리면 다시 받는다. 자식을 25개 띄우는 게이트라 가끔 걸린다.
+    for (;;) {
+      await new Promise((r) => server.listen(0, '127.0.0.1', r))
+      if (await fetch(`http://127.0.0.1:${server.address().port}/`).then(() => true, () => false)) break
+      await new Promise((r) => server.close(r))
+    }
+    const base = `http://127.0.0.1:${server.address().port}`
+    process.env.KIS_BASE_URL = base
+    const sent = [] // 텔레그램 본문 — 네트워크로 나가지 않는다
+    const realFetch = globalThis.fetch
+    globalThis.fetch = async (u, init) => {
+      const url = String(u)
+      if (url.startsWith(`${base}/`)) return realFetch(u, init)
+      if (!url.startsWith('https://api.telegram.org/')) throw new Error('게이트 밖 URL')
+      sent.push(JSON.parse(init.body).text)
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 })
+    }
+    const lab = (rel) => import(new URL(rel, import.meta.url).href) // 사본 3파일(역주입 대상)
+    const real = (rel) => import(new URL(rel, repo).href)
+    try {
+      await body({ assert, fs, root, srv, sent, lab, real, daemonSrc: fs.readFileSync(join(root, 'engine', 'daemon.mjs'), 'utf8') })
+    } catch (e) {
+      console.error(e?.stack ?? String(e))
+      process.exit(e?.code === 'ERR_ASSERTION' ? 3 : 4)
+    }
+    process.exit(0)
+  }
+
+  const gvRun = async (body, over = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-gv-'))
+    try {
+      mkdirSync(join(root, 'engine', 'kis'), { recursive: true })
+      mkdirSync(join(root, 'state'))
+      // 세 파일만 사본이고 나머지 의존은 원본의 절대 URL 이다 — 사본끼리는 상대 경로 그대로 이어진다.
+      for (const [k, p] of Object.entries(gvFiles)) {
+        const at = pathToFileURL(join(REPO_ROOT_PATH, ...p))
+        const text = (over[k] ?? gvSrc[k]).replace(/from '(\.[^']+)'/g, (m, spec) => {
+          const u = new URL(spec, at).href
+          return gvUrls.includes(u) ? m : `from '${u}'`
+        })
+        writeFileSync(join(root, ...p), text)
+      }
+      writeFileSync(join(root, 'run.mjs'), `await (${gvMain})(${body}, ${JSON.stringify(pathToFileURL(REPO_ROOT_PATH).href)})\n`)
+      return await agRun([join(root, 'run.mjs')], {
+        ...agStubEnv(root, 'http://127.0.0.1:9'),
+        KIS_RATE_LIMIT_PER_SEC: '1000',
+        KIS_LIMITER_ROLE: '',
+        KIS_ORDER_TIMEOUT_MS: '1000',
+        ORDER_UNCONFIRMED_MAX_SEC: '',
+        POLL_HOLDING_SEC: '0',
+        MAX_DAILY_LOSS_PCT: '-5',
+        SUPABASE_URL: '',
+        SUPABASE_SERVICE_ROLE_KEY: '',
+        TELEGRAM_BOT_TOKEN: `123456:${'a'.repeat(35)}`,
+        TELEGRAM_CHAT_ID: '12345',
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const gvPass = async (body) => {
+    const r = await gvRun(body)
+    assert.equal(r.code, 0, `자식 exit ${r.code}\n${r.out.slice(-3000)}`)
+  }
+
+  // ── 판정표 (R1) — 실제 HTTP 응답 × 매수·매도 · 응답마다 서버 접수 1건(재전송 0)
+  const gv1 = async ({ assert, fs, root, srv, lab, real }) => {
+    const O = await lab('engine/kis/order.mjs')
+    const X = await lab('engine/executor.mjs')
+    const auth = await real('engine/kis/auth.mjs')
+    const cachedToken = () => Object.values(JSON.parse(fs.readFileSync(`${root}/kis-token-cache.json`, 'utf8')))[0]?.accessToken ?? null
+    const SIDES = [
+      ['buy', { ticker: '005930', qty: 3, price: 50_000 }],
+      ['sell', { ticker: '005930', qty: 3, market: true }],
+    ]
+    for (const [side, args] of SIDES) {
+      const call = async (reply) => {
+        srv.queue = [reply]
+        const n = srv.order
+        let r = null
+        let e = null
+        try {
+          r = await O[side](args)
+        } catch (x) {
+          e = x
+        }
+        assert.equal(srv.order - n, 1, `${side}·${reply}: 서버 접수 ${srv.order - n}건 — 주문은 한 번만 보낸다`)
+        return { r, e, at: `${side}·${reply}` }
+      }
+      for (const reply of ['ok', 'ok500']) {
+        const { r, e, at } = await call(reply)
+        assert.equal(e, null, `${at}: 수락을 오류로 던졌다 — ${e?.message}`)
+        assert.deepEqual([r.orderId, r.orgNo, r.side, r.qty, r.price], ['0000012345', '00950', side, 3, args.price ?? null], `${at}: 수락 결과가 다르다`)
+      }
+      for (const reply of ['hang', 'bodyHang', 'bodyCut', 'html502', 'empty200', 'noRtCd', 'noOdno', 'noOutput', 'blankOdno', 'e301_500', 'e302_200', 'e302_500']) {
+        const { r, e, at } = await call(reply)
+        assert.ok(e, `${at}: 접수 불명인데 수락으로 돌려줬다 — ${JSON.stringify(r)}`)
+        assert.equal(e.name, 'OrderTimeout', `${at}: 접수 불명이 일반 오류로 던져졌다(pending 이 남지 않는다) — ${e.name}: ${e.message}`)
+        assert.ok(e.message.includes('접수 여부 불명'), `${at}: ${e.message}`)
+        for (const s of [process.env.KIS_CANO, process.env.KIS_APP_KEY, 'GVTOK', '127.0.0.1', 'order-cash', 'GVTAIL']) {
+          assert.ok(!e.message.includes(s), `${at}: 오류 메시지에 ${s} 가 실렸다 — ${e.message}`)
+        }
+        if (reply.startsWith('e30')) assert.ok(e.message.includes(reply.startsWith('e301') ? 'EGW00301' : 'EGW00302'), `${at}: 메시지에 msg_cd 가 없다`)
+        if (reply === 'html502') assert.ok(e.message.includes('502'), `${at}: 메시지에 HTTP 상태가 없다`)
+      }
+      for (const [reply, msgCd, isAcct] of [['e201', 'EGW00201', false], ['acct', 'APBK1234', true], ['acctNoCode', null, true], ['tokenBad', 'EGW00121', false]]) {
+        const tokens = srv.tokens
+        const { e, at } = await call(reply)
+        assert.ok(e, `${at}: 거부인데 던지지 않았다`)
+        assert.notEqual(e.name, 'OrderTimeout', `${at}: KIS 확정 거부를 접수 불명으로 읽었다`)
+        assert.equal(e.msgCd, msgCd, `${at}: msgCd`)
+        assert.ok(e.msg1, `${at}: msg1 이 없다`)
+        assert.equal(X.isAccountOrderReject(e), isAcct, `${at}: 계좌 거부 판정(BP)`)
+        assert.equal(srv.tokens, tokens, `${at}: 주문 한 건에 토큰을 다시 받았다`)
+        const events = auth.takeTokenInvalidations()
+        if (reply === 'tokenBad') {
+          assert.equal(events.length, 1, `${at}: 토큰 무효 사건 ${events.length}건`)
+          assert.equal(cachedToken(), null, `${at}: 무효 토큰이 캐시에 남았다`)
+        } else assert.equal(events.length, 0, `${at}: 토큰 무효가 아닌데 폐기했다`)
+      }
+    }
+  }
+
+  // ── executor (R2 · R4-1) — 불명이면 미확정 pending · 감사 기록이 실패해도 pending 이 돌아온다
+  const gv2 = async ({ assert, fs, root, srv, lab }) => {
+    const X = await lab('engine/executor.mjs')
+    const sig = { side: 'sell', ticker: '005930', name: '게이트', qty: 3, market: true, price: null, reason: 'STOP_LOSS', strategyTag: 't', strategyKey: 'k' }
+    const trades = `${root}/state/trades.jsonl`
+    const stderr = []
+    const write = process.stderr.write
+    process.stderr.write = (s) => {
+      stderr.push(String(s))
+      return true
+    }
+    try {
+      for (const broken of [false, true]) {
+        if (broken) {
+          fs.rmSync(trades)
+          fs.mkdirSync(trades) // 파일 자리에 폴더 — append 가 던진다
+        }
+        for (const [reply, unknown] of [['ok', false], ['html502', true]]) {
+          const at = `${reply}${broken ? ' · 기록 실패' : ''}`
+          srv.queue = [reply]
+          stderr.length = 0
+          const r = await X.executeSignal(sig, { heldQty: 3, baseQty: 3 }).catch((e) => assert.fail(`${at}: 던졌다 — pending 이 사라진다: ${e.message}`))
+          assert.equal(r.pending?.status, unknown ? 'unconfirmed' : undefined, `${at}: pending 상태`)
+          assert.equal(r.pending.orderId, unknown ? null : '0000012345', `${at}: orderId`)
+          assert.deepEqual([r.pending.side, r.pending.qty, r.pending.market, r.pending.baseQty], ['sell', 3, true, 3], `${at}: pending 내용`)
+          assert.equal(!!r.timedOut, unknown, `${at}: timedOut`)
+          if (unknown) {
+            assert.ok(Number.isFinite(Date.parse(r.pending.unconfirmedSince)), `${at}: unconfirmedSince 가 없다(만료되지 않는다)`)
+            assert.ok(r.detail?.includes('접수 여부 불명') && r.detail.includes('502'), `${at}: detail — ${r.detail}`)
+          }
+          let row
+          if (broken) {
+            const line = stderr.find((l) => l.includes('trades.jsonl 기록 실패'))
+            assert.ok(line, `${at}: 못 쓴 줄이 stderr 에 없다`)
+            row = JSON.parse(line.slice(line.indexOf('{')))
+          } else row = JSON.parse(fs.readFileSync(trades, 'utf8').trim().split('\n').at(-1))
+          assert.deepEqual([row.ticker, row.side, row.qty, row.orderId, row.event], ['005930', 'sell', 3, r.pending.orderId, unknown ? 'ORDER_TIMEOUT' : undefined], `${at}: 감사 줄`)
+        }
+      }
+    } finally {
+      process.stderr.write = write
+    }
+  }
+
+  // ── 중복 매수 0 (F3 재현) — 첫 응답이 불명이어도 진입 판정 3회에 서버 접수 1건
+  const gv3 = async ({ assert, srv, lab, real }) => {
+    const X = await lab('engine/executor.mjs')
+    const R = await real('engine/risk.mjs')
+    const cand = { ticker: '900001', name: 'n', market: 'KOSDAQ', capitalBucket: 'satellite', budgetKRW: 10_030_000, entry: { mode: 'BREAKOUT', triggerPrice: 213_400, maxPrice: 215_600, splits: [{ price: 213_400, pctOfBudget: 100 }] } }
+    for (const first of ['bodyCut', 'html502', 'e302_500']) {
+      const holdings = []
+      const n = srv.order
+      srv.queue = [first]
+      let signals = 0
+      for (let i = 0; i < 3; i++) {
+        const sig = R.evaluateEntry(cand, 213_500, { holdings }, { allowNewEntry: true, maxPositions: 5 })
+        if (!sig) continue
+        signals += 1
+        try {
+          const r = await X.executeSignal(sig, { baseQty: 0 })
+          holdings.push({ ticker: sig.ticker, qty: sig.qty, avgPrice: sig.price, pendingOrder: r.pending })
+        } catch {
+          /* 데몬의 "진입 주문 실패" 갈래 — 로컬 기록 0 */
+        }
+      }
+      assert.ok(signals > 0, '진입 신호가 0건이다 — 픽스처가 아무것도 재지 않는다')
+      assert.equal(srv.order - n, 1, `첫 응답 ${first}: 서버 접수 ${srv.order - n}건 — 같은 종목을 두 번 샀다`)
+      assert.deepEqual(holdings.map((p) => p.pendingOrder?.status), ['unconfirmed'], `첫 응답 ${first}: 로컬에 미확정 보유가 없다`)
+    }
+  }
+
+  // ── 저장 실패 (R3) — savePositions·판독·재시도·tick 의 문서 판독부를 daemon.mjs 에서 뽑아 실제 파일 위에서 돌린다
+  const gv4 = async ({ assert, fs, root, real, daemonSrc: d }) => {
+    const { readJSON, writeJSON } = await real('engine/state.mjs')
+    const cut = (from, to, start = 0) => {
+      const i = d.indexOf(from, start)
+      assert.ok(i >= 0, `daemon.mjs 에서 ${from} 를 찾지 못했다`)
+      const j = d.indexOf(to, i)
+      assert.ok(j > i, `${from} 의 끝을 찾지 못했다`)
+      return d.slice(i, j + (to === '\n}\n' ? 2 : 0))
+    }
+    const block = cut('let unsavedPositions = null', '/**') + cut('function savePositions(', '\n}\n') + '\n' + cut('function currentPositions(', '\n}\n') + '\n' + cut('function retryUnsavedPositions(', '\n}\n')
+    const head = cut('  const positionsData = ', '  const regime = ', d.indexOf('async function tick() {'))
+    const F = `${root}/state/positions.json`
+    const make = () => {
+      const env = { marks: 0, logs: [], sent: [] }
+      const f = new Function(
+        'readJSON', 'writeJSON', 'POSITIONS_FILE', 'markPositions', 'log', 'notifySafe',
+        `const triggerLogged = new Set()\n${cut('function logTriggerOnce(', '\n}\n')}\n${block}\nfunction tickHead() {\n${head}\nreturn positionsData\n}\nreturn { savePositions, currentPositions, tickHead }`,
+      )
+      return Object.assign(env, f(readJSON, writeJSON, F, () => (env.marks += 1), (m) => env.logs.push(m), (m) => env.sent.push(m)))
+    }
+    const tickers = (doc) => doc.positions.map((p) => p.ticker)
+    const onDisk = () => tickers(JSON.parse(fs.readFileSync(F, 'utf8')))
+    const block_ = () => fs.mkdirSync(`${F}.tmp`) // 임시 파일 자리에 폴더 — writeJSON 이 던지고 원본 파일은 그대로다
+    const unblock = () => fs.rmdirSync(`${F}.tmp`)
+
+    // ⓐ 부재는 null 그대로 · tick 만 빈 문서를 준다
+    {
+      const e = make()
+      assert.equal(e.currentPositions(), null, '파일 부재를 빈 문서로 접었다(미러 지연 활성이 전삭제가 된다)')
+      assert.deepEqual(e.tickHead(), { updatedAt: null, positions: [] })
+    }
+    fs.writeFileSync(F, JSON.stringify({ positions: [{ ticker: 'A', qty: 1 }] }))
+    // ⓑ 실패 → 던지지 않는다 → 다음 tick 이 메모리를 잇는다 → 3회째 알림 1 · 4회째 0 → 회복하면 파일에 반영
+    {
+      const e = make()
+      const doc = e.tickHead()
+      assert.deepEqual(tickers(doc), ['A'])
+      doc.positions.push({ ticker: 'B', qty: 1 }) // 방금 산 종목
+      block_()
+      assert.doesNotThrow(() => e.savePositions(doc), '저장 실패가 tick 을 죽인다 — 방금 산 포지션이 사라진다')
+      assert.equal(e.marks, 1, '저장 실패에서 미러 갱신이 1회가 아니다')
+      for (let i = 0; i < 4; i++) e.savePositions(doc)
+      assert.equal(e.sent.length, 0, 'tick 시작 재시도가 아닌 저장 실패를 연속 실패로 셌다')
+      doc.positions = [...doc.positions, { ticker: 'C', qty: 1 }] // 저장 실패 뒤 같은 tick 의 변경
+      for (let i = 1; i <= 4; i++) {
+        assert.deepEqual(tickers(e.tickHead()), ['A', 'B', 'C'], `다음 tick(${i})이 메모리 문서를 잇지 않는다 — 산 종목이 사라졌다`)
+        assert.equal(e.sent.length, i < 3 ? 0 : 1, `재시도 ${i}회째 알림 ${e.sent.length}건`)
+      }
+      assert.ok(['끄지 말고', '손으로 고치지', '체결 확인이 안 돼'].every((x) => e.sent[0].includes(x)), `알림 문구: ${e.sent[0]}`)
+      assert.equal(e.logs.filter((l) => l.includes('저장 실패')).length, 1, `같은 사유 로그가 1줄이 아니다: ${e.logs}`)
+      assert.deepEqual(onDisk(), ['A'])
+      unblock()
+      e.tickHead()
+      assert.deepEqual(onDisk(), ['A', 'B', 'C'], '쓰기가 회복됐는데 파일에 반영되지 않았다')
+      assert.notEqual(e.currentPositions(), doc, '저장된 뒤에도 메모리 문서를 원본으로 쓴다')
+      block_()
+      e.savePositions(e.tickHead())
+      for (let i = 0; i < 4; i++) e.tickHead()
+      assert.equal(e.sent.length, 1, '저장 실패 알림이 프로세스당 1회가 아니다')
+      unblock()
+    }
+    // ⓒ 연속이 아니면 알리지 않는다
+    {
+      const e = make()
+      for (let k = 0; k < 2; k++) {
+        const doc = e.tickHead()
+        block_()
+        e.savePositions(doc)
+        e.tickHead()
+        e.tickHead()
+        unblock()
+        e.tickHead()
+      }
+      assert.equal(e.sent.length, 0, '회복이 낀 실패 2+2회를 연속 실패로 셌다')
+    }
+  }
+
+  // ── 불명 매도 (R4-2 · R5) — 실제 maybeHoldingPass(실주문 경로 · 가짜 서버)
+  const gv6 = async ({ assert, fs, root, srv, sent, lab }) => {
+    const D = await lab('engine/daemon.mjs')
+    const X = await lab('engine/executor.mjs')
+    const pos = (ticker, extra = {}) => ({ ticker, name: `게이트${ticker}`, market: 'KOSPI', qty: 5, avgPrice: 10_000, stopLoss: { price: 9_500 }, takeProfit: [], trailingStop: { active: false, trailPct: 3, peakPrice: null }, ...extra })
+    const alerts = async (t) => {
+      await new Promise((r) => setTimeout(r, 50)) // 알림은 기다리지 않고 나간다
+      return sent.filter((m) => m.startsWith('🚨 매도 접수 여부 불명') && m.includes(t)).length
+    }
+    const pass = async (doc, reply) => {
+      srv.queue = reply ? [reply] : []
+      const n = srv.order
+      await D.maybeHoldingPass(doc, 'REGULAR')
+      return srv.order - n
+    }
+    const expire = async (doc) => {
+      const r = await X.resolvePendingOrders(doc.positions, { now: Date.now() + 200_000 })
+      assert.deepEqual(r.unconfirmedExpired.map((u) => u.outcome), ['RELEASED'], '미확정 매도가 만료 해제되지 않았다')
+      doc.positions = r.positions
+    }
+    // ⓞ 패스 끝의 daily-risk 판독이 던져도 방금 낸 매도의 pending 은 파일에 남는다 (R3-7)
+    const risk = `${root}/state/daily-risk.json`
+    fs.mkdirSync(risk)
+    await D.maybeHoldingPass({ positions: [pos('068270')] }, 'REGULAR').catch(() => {})
+    fs.rmdirSync(risk)
+    assert.equal(srv.order, 1, '손절 매도가 나가지 않았다')
+    const saved = fs.existsSync(`${root}/state/positions.json`) ? JSON.parse(fs.readFileSync(`${root}/state/positions.json`, 'utf8')) : null
+    assert.equal(saved?.positions[0].pendingOrder?.orderId, '0000012345', '매도는 나갔는데 pending 이 저장되지 않았다 — 다음 패스가 또 판다')
+    assert.equal(await pass(saved), 0, '파일을 다시 읽은 다음 패스가 같은 매도를 또 냈다')
+    const eod = { reason: 'STALE_POSITION', scheduledAt: 'NEXT_OPEN' }
+    const doc = { positions: [pos('005930', { eodExit: eod })] }
+    // ⓐ 불명 → 예약 유지 · 즉시 알림 1 · 파일에도 그대로
+    assert.equal(await pass(doc, 'html502'), 1, 'eodExit 매도가 나가지 않았다')
+    assert.equal(doc.positions[0].pendingOrder?.status, 'unconfirmed', '접수 불명 매도에 미확정 pending 이 없다')
+    assert.deepEqual(doc.positions[0].eodExit, eod, '접수 불명인데 익일 청산 예약을 지웠다 — 미접수로 풀리면 다시 팔 주체가 없다')
+    assert.deepEqual(JSON.parse(fs.readFileSync(`${root}/state/positions.json`, 'utf8')).positions[0].eodExit, eod, '예약 유지가 파일에 저장되지 않았다')
+    assert.equal(await alerts('005930'), 1, '매도 접수 불명 알림이 등록 즉시 1건이 아니다')
+    assert.ok(sent.some((m) => m.includes('손절 감시가 멈춥니다') && m.includes('→ HTS')), '알림에 감시 정지·HTS 확인이 없다')
+    // ⓑ 미확정인 동안 재전송 0
+    assert.equal(await pass(doc), 0, '미확정 pending 이 있는데 다시 팔았다')
+    // ⓒ 만료 해제 → 다음 바퀴에 다시 판다 · 두 번째 불명은 알림 0
+    await expire(doc)
+    assert.equal(await pass(doc, 'bodyCut'), 1, '만료 해제 뒤 다시 팔지 않았다')
+    assert.deepEqual(doc.positions[0].eodExit, eod)
+    assert.equal(await alerts('005930'), 1, '같은 종목의 두 번째 불명이 또 알렸다')
+    // ⓓ 정상 전송이면 예약을 지운다
+    await expire(doc)
+    assert.equal(await pass(doc), 1)
+    assert.equal(doc.positions[0].pendingOrder?.orderId, '0000012345')
+    assert.equal('eodExit' in doc.positions[0], false, '정상 전송인데 예약이 남았다')
+    // ⓔ 손절도 같은 1곳을 지난다 · 정상 전송은 불명 알림 0
+    const sl = { positions: [pos('000660')] }
+    assert.equal(await pass(sl, 'e302_500'), 1, '손절 매도가 나가지 않았다')
+    assert.equal(sl.positions[0].pendingOrder?.status, 'unconfirmed')
+    assert.equal(await alerts('000660'), 1, '손절 매도의 접수 불명 알림이 1건이 아니다')
+    const ok = { positions: [pos('035420')] }
+    assert.equal(await pass(ok), 1)
+    assert.equal(await alerts('035420'), 0, '정상 전송에 접수 불명 알림이 나갔다')
+  }
+
+  // ── 확정 근거 (R6) — KIS 쪽 장부(받은 주문만 안다)에서 상세 행·합계·잔고를 계산해 실제 resolvePendingOrders 를 돌린다
+  const gv8 = async ({ assert, fs, root, lab }) => {
+    const X = await lab('engine/executor.mjs')
+    const TR = `${root}/state/trades.jsonl`
+    const T = '005930'
+    const Real = Date
+    let shift = 0
+    globalThis.Date = class extends Real {
+      constructor(...a) {
+        super(...(a.length ? a : [Real.now() + shift]))
+      }
+      static now() {
+        return Real.now() + shift
+      }
+    }
+    const clock = (iso) => (shift = Real.parse(iso) - Real.now())
+    const kst = (ms) => new Real(ms + 9 * 3_600_000).toISOString()
+    const ymd = (ms) => kst(ms).slice(0, 10).replaceAll('-', '')
+    const hms = (ms) => kst(ms).slice(11, 19).replaceAll(':', '')
+    /** 앞 체결로 세면 안 되는 줄 — 다른 종목 · 어제 · 드라이런 · 깨진 줄. 모든 장면의 기록이 이 줄들로 시작한다. */
+    const noise = () => {
+      const row = (agoH, x) => JSON.stringify({ ts: new Date(Date.now() - agoH * 3_600_000).toISOString(), ticker: T, orderId: 'NOISE', event: 'FILL_CONFIRMED', filledQty: 5, avgFillPrice: 12_000, dryRun: false, noise: true, ...x })
+      const rows = ['buy', 'sell'].flatMap((side) => [row(1, { side, ticker: '000660' }), row(24, { side }), row(1, { side, dryRun: true })])
+      return `${[...rows, '{"ts":"2026-12-28T09:'].join('\n')}\n`
+    }
+    const ledger = () =>
+      (fs.existsSync(TR) ? fs.readFileSync(TR, 'utf8').split('\n') : [])
+        .flatMap((l) => {
+          try {
+            return [JSON.parse(l)]
+          } catch {
+            return [] // 빈 줄 · 깨진 줄
+          }
+        })
+        .filter((r) => r.event === 'FILL_CONFIRMED' && !r.noise)
+
+    /** 장면 하나 — 보유 `base` 주(평단 10,000)로 시작한다. `got` = KIS 가 실제로 받은(=전량 체결된) 주문. */
+    const scene = (base) => {
+      fs.writeFileSync(TR, noise())
+      const got = []
+      const held = () => got.reduce((a, o) => a + (o.side === 'buy' ? o.qty : -o.qty), base)
+      let positions = base ? [{ ticker: T, name: '게이트', qty: base, avgPrice: 10_000 }] : []
+      return {
+        get pos() {
+          return positions[0] ?? null
+        },
+        /** 주문 1건. `id` 가 있으면 정상 접수 · 없으면 접수 불명(`accepted` = KIS 가 실제로 받았나). */
+        send({ side = 'sell', qty = 5, price, id = null, accepted = true, baseQty = held() }) {
+          const at = new Date().toISOString()
+          if (accepted) got.push({ id: id ?? 'NEW', side, qty, price, at: Date.now() })
+          const pendingOrder = { orderId: id, orgNo: id && '00950', side, qty, price: null, market: true, reason: 'X', submittedAt: at, attempts: 1, baseQty, ...(id ? {} : { status: 'unconfirmed', unconfirmedSince: at, unconfirmedReason: 'timeout' }) }
+          const p = positions[0] ?? { ticker: T, name: '게이트', qty: 0, avgPrice: price }
+          positions = [{ ...p, qty: side === 'buy' ? p.qty + qty : p.qty, pendingOrder }]
+        },
+        async check(sec, { rows = true, balance = true } = {}) {
+          shift += sec * 1000
+          const r = await X.resolvePendingOrders(positions, {
+            now: Date.now(),
+            fetchExecutions: async () => (rows ? got : []).map((o) => ({ orderId: o.id, orgOrderId: '0000000000', ticker: T, side: o.side, orderQty: o.qty, orderPrice: 0, filledQty: o.qty, avgFillPrice: o.price, canceled: false, orderDate: ymd(o.at), orderTime: hms(o.at) })),
+            fetchSummary: async ({ side, date }) =>
+              got.filter((o) => o.side === side && ymd(o.at) === date).reduce((a, o) => ({ ordQty: a.ordQty + o.qty, ccldQty: a.ccldQty + o.qty, ccldAmt: a.ccldAmt + o.qty * o.price }), { ordQty: 0, ccldQty: 0, ccldAmt: 0 }),
+            fetchBalance: async () => {
+              if (!balance) throw new Error('잔고 조회 실패')
+              return { positions: held() > 0 ? [{ ticker: T, qty: held(), avgPrice: 10_000 }] : [] }
+            },
+          })
+          positions = r.positions
+          return r
+        },
+        /** 확정해 체결 줄은 남겼는데 보유를 저장하기 전에 꺼졌다 켜졌다 — 보유 문서만 확정 전으로 돌아간다. */
+        async checkThenCrash(sec, o) {
+          const before = structuredClone(positions)
+          assert.deepEqual((await this.check(sec, o)).resolved, [T])
+          positions = before
+        },
+      }
+    }
+    const outcomes = (r) => r.unconfirmedExpired.map((u) => u.outcome)
+    /** 10주 보유 → 10:00 1차 익절 5주(11,000원)가 체결·확정된 뒤 `sec` 초가 지난 장면. */
+    const afterTp1 = async (sec) => {
+      clock('2026-12-28T10:00:00+09:00')
+      const s = scene(10)
+      s.send({ price: 11_000, id: 'TP1' })
+      assert.equal((await s.check(sec)).realizedPnlKRW, 5000)
+      assert.deepEqual([s.pos.qty, ledger().length], [5, 1])
+      return s
+    }
+
+    // ⓐ 앞 익절과 같은 수량의 손절이 불명·미접수 — 합계(주문 5·체결 5)는 앞 익절의 것이다
+    for (const [at, o, drop, base] of [
+      ['잔고·기록 다 있음', {}, false, {}],
+      ['잔고 조회 실패', { balance: false }, false, {}],
+      ['기준점 없음', {}, false, { baseQty: null }],
+      ['이 PC 에 앞 체결 기록 없음', {}, true, {}],
+    ]) {
+      const s = await afterTp1(3 * 3600)
+      s.send({ price: 9_000, accepted: false, ...base })
+      if (drop) fs.rmSync(TR)
+      await s.check(30, o)
+      const r = await s.check(170, o)
+      assert.deepEqual([r.resolved, s.pos?.qty, r.realizedPnlKRW, ledger().length], [[], 5, 0, drop ? 0 : 1], `${at}: 앞 익절의 체결을 이 손절의 체결로 읽었다 — 남은 실보유가 손절 감시 밖이다`)
+      assert.deepEqual([outcomes(r), !!s.pos.pendingOrder], [['RELEASED'], false], `${at}: 가드가 풀리지 않았다`)
+    }
+    // ⓑ 앞 매도 60초 안의 불명·미접수 — 앞 주문 행에 매칭하지 않는다
+    {
+      const s = await afterTp1(20)
+      s.send({ price: 9_000, accepted: false })
+      const r = await s.check(30)
+      assert.deepEqual([r.matchLog, r.resolved, s.pos?.qty], [[], [], 5], '이미 확정한 앞 주문에 매칭했다')
+      assert.deepEqual(outcomes(await s.check(170)), ['RELEASED'])
+    }
+    // ⓒ 같은 때 접수·체결 — 자기 행에 매칭한다
+    {
+      const s = await afterTp1(20)
+      s.send({ price: 9_000 })
+      const r = await s.check(30)
+      assert.deepEqual([r.matchLog.map((m) => m.orderId), r.resolved, s.pos, r.realizedPnlKRW], [['NEW'], [T], null, -5000], '자기 주문 행에 매칭하지 못했다')
+    }
+    // ⓓ 그날 첫 매도가 접수·체결 · 상세 행 없음 — 앞 체결이 없으면 지금처럼 요약으로 확정한다
+    for (const [at, o, base] of [
+      ['잔고 있음', {}, {}],
+      ['잔고 조회 실패', { balance: false }, {}],
+      ['기준점 없음', {}, { baseQty: null }],
+    ]) {
+      clock('2026-12-28T10:00:00+09:00')
+      const s = scene(5)
+      s.send({ price: 9_000, ...base })
+      const r = await s.check(200, { rows: false, ...o })
+      assert.deepEqual([r.resolved, s.pos, r.realizedPnlKRW], [[T], null, -5000], `${at}: 체결된 첫 매도를 확정하지 못했다`)
+    }
+    // ⓔ 앞 익절 + 접수·체결 · 상세 행 없음 — 이 주문 몫의 체결가(9,000)로 확정한다
+    {
+      const s = await afterTp1(3 * 3600)
+      s.send({ price: 9_000 })
+      const r = await s.check(200, { rows: false })
+      assert.deepEqual([r.resolved, s.pos, r.realizedPnlKRW, r.unpricedSells], [[T], null, -5000, []], '앞 체결이 섞인 날의 체결을 이 주문 몫으로 확정하지 못했다')
+    }
+    // ⓕ 같은 날 샀다 판 종목의 재진입이 미접수 — 없는 보유를 만들지 않고, 다음 거래일 체결 0 으로 정리한다
+    {
+      clock('2026-12-28T10:00:00+09:00')
+      const s = scene(0)
+      s.send({ side: 'buy', price: 10_000, id: 'B1' })
+      await s.check(30)
+      s.send({ price: 10_100, id: 'S1' })
+      await s.check(30)
+      assert.equal(s.pos, null)
+      shift += 3_600_000
+      s.send({ side: 'buy', price: 10_000, accepted: false })
+      const r = await s.check(200)
+      assert.deepEqual([outcomes(r), r.resolved, !!s.pos?.pendingOrder], [['ISOLATED'], [], true], '앞 매수의 체결을 재진입의 체결로 읽었다 — 없는 보유가 생긴다')
+      clock('2026-12-29T09:01:00+09:00')
+      const d2 = await s.check(0)
+      assert.deepEqual([d2.removed, s.pos, d2.buyFillsToNotify.map((b) => b.filledQty)], [[T], null, [0]], '다음 거래일에 체결 0 으로 정리되지 않았다')
+    }
+    // ⓖ 한 종목은 정상 체결 · 다른 종목은 불명 만료인 바퀴에서 기록 판독이 한 번 실패 — 체결 줄이 두 번 남지 않는다
+    {
+      const real = fs.default.readFileSync
+      const { syncBuiltinESMExports } = await import('node:module')
+      let reads = 0
+      let failAt = 0
+      fs.default.readFileSync = (p, ...a) => {
+        if (String(p).endsWith('trades.jsonl') && ++reads === failAt) throw Object.assign(new Error('EBUSY(주입)'), { code: 'EBUSY' })
+        return real(p, ...a)
+      }
+      syncBuiltinESMExports()
+      const seen = []
+      for (failAt of [1, 2]) {
+        fs.rmSync(TR, { force: true })
+        reads = 0
+        let threw = 0
+        const at = new Date(Date.now() - 200_000).toISOString()
+        const po = (x) => ({ orgNo: null, side: 'sell', qty: 5, price: null, market: true, submittedAt: at, attempts: 1, ...x })
+        let positions = [
+          { ticker: '000001', name: 'A', qty: 10, avgPrice: 1000, pendingOrder: po({ orderId: 'A1', baseQty: 10 }) },
+          { ticker: '000002', name: 'B', qty: 5, avgPrice: 1000, pendingOrder: po({ orderId: null, baseQty: 5, status: 'unconfirmed', unconfirmedSince: at, unconfirmedReason: 'timeout' }) },
+        ]
+        for (let i = 0; i < 2; i++) {
+          try {
+            positions = (
+              await X.resolvePendingOrders(positions, {
+                now: Date.now(),
+                fetchExecutions: async () => [{ orderId: 'A1', orgOrderId: '0000000000', ticker: '000001', side: 'sell', orderQty: 5, filledQty: 5, avgFillPrice: 1100, canceled: false }],
+                fetchSummary: async () => ({ ordQty: 0, ccldQty: 0, ccldAmt: 0 }),
+                fetchBalance: async () => ({ positions: [{ ticker: '000002', qty: 5, avgPrice: 1000 }] }),
+              })
+            ).positions
+          } catch (e) {
+            assert.equal(e.code, 'EBUSY', e.stack) // 데몬은 이 예외를 잡고 다음 바퀴에 다시 한다
+            threw += 1
+          }
+        }
+        failAt = 0
+        seen.push([ledger().length, positions.map((p) => `${p.qty}${p.pendingOrder ? '(가드)' : ''}`).join(' '), threw])
+      }
+      assert.deepEqual(seen, [[1, '5 5', 1], [1, '5 5', 0]], '기록 판독 실패 한 번에 다른 종목의 체결이 두 번 기록됐거나(실현손익 이중 계상) 그 실패를 삼켰다(앞 체결을 모른 채 확정한다)')
+    }
+    // ⓖ-2 불명 주문이 없는 바퀴는 기록을 읽지 않는다 — 판독 실패가 평소의 체결 확인을 막지 않는다
+    {
+      fs.rmSync(TR, { force: true })
+      fs.mkdirSync(TR) // 파일 자리에 폴더 — 읽으면 던진다(체결 0 확정이 아니라 미체결이라 쓰지도 않는다)
+      const at = new Date().toISOString()
+      const r = await X.resolvePendingOrders([{ ticker: T, name: '게이트', qty: 5, avgPrice: 1000, pendingOrder: { orderId: 'A1', orgNo: '00950', side: 'sell', qty: 5, price: null, market: true, submittedAt: at, attempts: 1, baseQty: 5 } }], {
+        now: Date.now(),
+        fetchExecutions: async () => [{ orderId: 'A1', orgOrderId: '0000000000', ticker: T, side: 'sell', orderQty: 5, filledQty: 0, avgFillPrice: 0, canceled: false }],
+      }).catch((e) => assert.fail(`불명 주문이 없는데 체결 기록을 읽었다 — ${e.message}`))
+      assert.deepEqual(r.stillPending, [T])
+      fs.rmdirSync(TR)
+    }
+    // ⓗ 확정 직후(보유 저장 전) 꺼졌다 켜짐 — 자기 체결 줄을 앞 체결로 빼지 않고 다시 확정한다
+    for (const side of ['buy', 'sell']) {
+      for (const rows of [true, false]) {
+        clock('2026-12-28T10:00:00+09:00')
+        const s = scene(side === 'buy' ? 0 : 5)
+        s.send({ side, price: 10_000 })
+        await s.checkThenCrash(rows ? 30 : 200, { rows })
+        const r = await s.check(60, { rows })
+        assert.deepEqual([r.resolved, outcomes(r), s.pos?.qty ?? 0], [[T], [], side === 'buy' ? 5 : 0], `${side} · 상세 행 ${rows ? '있음' : '없음'}: 확정 직후 재기동한 주문을 다시 확정하지 못했다 — 실보유의 손절 감시가 멈춘다`)
+      }
+    }
+    // ⓘ 앞 익절의 체결 줄이 그렇게 두 개인 날 — 한 번만 뺀다(주문번호 없이 확정된 익절도)
+    for (const id of ['TP1', null]) {
+      clock('2026-12-28T10:00:00+09:00')
+      const s = scene(15)
+      const o = { rows: id !== null }
+      s.send({ price: 11_000, id })
+      await s.checkThenCrash(id ? 30 : 200, o)
+      await s.check(60, o)
+      assert.deepEqual([s.pos?.qty, ledger().map((r) => r.orderId)], [10, [id, id]])
+      // 이어서 두 번 더 판다 — 마지막 것은 앞 체결이 둘이고, 번호 없는 체결끼리도 따로 센다
+      for (const left of [5, 0]) {
+        shift += 3_600_000
+        s.send({ price: 9_000 })
+        const r = await s.check(200, { rows: false })
+        assert.deepEqual([r.resolved, s.pos?.qty ?? 0, r.realizedPnlKRW], [[T], left, -5000], `주문번호 ${id ?? '없음'} · 남을 ${left}주: 앞 체결을 잘못 셌다 — 체결된 손절을 확정하지 못하거나 손익이 틀린다`)
+      }
+    }
+    // ⓙ 앞 익절의 체결가를 모르는 날 — 수량은 확정하고 손익은 모름으로 둔다
+    {
+      const s = await afterTp1(3 * 3600)
+      fs.writeFileSync(TR, fs.readFileSync(TR, 'utf8').replace('"avgFillPrice":11000', '"avgFillPrice":null'))
+      assert.equal(ledger()[0].avgFillPrice, null)
+      s.send({ price: 9_000 })
+      const r = await s.check(200, { rows: false })
+      assert.deepEqual([r.resolved, s.pos, r.realizedPnlKRW, r.unpricedSells], [[T], null, 0, [T]], '앞 익절의 체결가를 모르는데 이 손절의 손익을 지어냈다')
+    }
+  }
+
+  await check('G-GV1 ★★ 판정표 — 거부 근거가 없으면 접수 불명(OrderTimeout) · 근거가 있으면 확정 거부 · 주문번호가 있어야 수락 · 매수·매도 각 서버 접수 1건', () => gvPass(gv1))
+  await check('G-GV2 ★★ executor — 접수 불명 = 미확정 pending(던지지 않음 · detail) · trades.jsonl 기록이 실패해도 pending 반환 · 못 쓴 줄은 stderr', () => gvPass(gv2))
+  await check('G-GV3 ★★ 중복 매수 0 — 첫 응답이 본문 끊김·502·EGW00302 여도 진입 판정 3회에 서버 접수 1건', () => gvPass(gv3))
+  await check('G-GV4 ★★ 포지션 저장 실패 — 던지지 않음 · 다음 tick 이 메모리를 잇는다 · 회복 시 파일 반영 · tick 시작 재시도 연속 3회에 알림 1건 · 부재는 null', () => gvPass(gv4))
+
+  check('G-GV5 배선 — placeOrder 의 fetch·getToken 1회 · 불명 코드 = 공식 표 2개 · positions 판독은 기동 + 판독 함수 1곳 · 종료 직전 마지막 저장 · 보유 패스 끝의 일일 손실 기록', () => {
+    const count = (s, k) => s.split(k).length - 1
+    const po = sliceFnBody(gvSrc.order, 'async function placeOrder(')
+    assert.equal(count(po, 'fetch('), 1, 'placeOrder 의 fetch 가 1회가 아니다(재전송)')
+    assert.equal(count(po, 'getToken('), 1, 'placeOrder 의 getToken 이 1회가 아니다')
+    const set = /const ORDER_UNKNOWN_MSG_CDS = new Set\(\[([^\]]*)\]\)/.exec(gvSrc.order)
+    assert.deepEqual(set?.[1].match(/EGW\d+/g), ['EGW00301', 'EGW00302'], '접수 불명 코드 집합이 공식 표의 두 코드가 아니다 — 넓히면 손절 감시가 멈추는 날이 는다(Q2 ⓐ)')
+    const d = gvSrc.daemon
+    assert.equal(count(d, 'readJSON(POSITIONS_FILE)'), 2, 'positions 직접 판독이 기동 + currentPositions 2곳이 아니다 — 저장 못 한 메모리를 건너뛴다')
+    assert.ok(d.includes('const startupPositions = readJSON(POSITIONS_FILE)'), '기동 판독이 없다')
+    assert.ok(sliceFnBody(d, 'function currentPositions(').includes('unsavedPositions ?? readJSON(POSITIONS_FILE)'), 'currentPositions 가 메모리 문서를 먼저 보지 않는다')
+    assert.equal(count(d, 'writeJSON(POSITIONS_FILE'), 1, 'positions 쓰기가 savePositions 밖에도 있다')
+    for (const fn of ['async function tick() {', 'export async function lateBaseEquityPass(', 'async function main() {']) {
+      assert.equal(count(sliceFnBody(d, fn), 'currentPositions()'), 1, `${fn} 이 currentPositions 를 1회 부르지 않는다`)
+    }
+    assert.match(sliceFnBody(d, 'export async function maybeHoldingPass('), /\n {2}markDailyRiskIfChanged\(positionsData\)$/, 'markDailyRiskIfChanged 가 보유 패스의 마지막 문장이 아니다 — 저장 앞이면 매도가 겹치고(R3-7), 저장 블록 안이면 저장할 변경이 없는 패스의 트립·진입 건수가 화면에 안 간다')
+    const main = sliceFnBody(d, 'async function main() {')
+    const last = main.lastIndexOf('savePositions(unsavedPositions)')
+    assert.ok(last > main.indexOf('while (true) {') && last < main.indexOf('await stopMirror('), '정상 종료 경로에 마지막 저장이 없다(stopMirror 앞)')
+  })
+
+  await check('G-GV6 ★★ 불명 매도 — 등록 즉시 알림 1건(종목당 1회) · eodExit 예약은 불명이면 유지·정상 전송이면 제거 · 만료 해제 뒤 다시 매도 · 패스 끝 판독 실패에도 pending 저장', () => gvPass(gv6))
+
+  await check('G-GV8 ★★ 확정 근거 — 같은 날 앞 체결을 불명 주문의 체결로 읽지 않는다(잔고 실패·기준점 없음·기록 없음 포함) · 첫 주문은 지금처럼 확정 · 재진입 격리 · 기록 판독 실패에 이중 기록 0 · 확정 직후 재기동해도 다시 확정 · 앞 체결가를 모르면 손익도 모름', () => gvPass(gv8))
+
+  await check('G-GV9 ★★ 로그 쓰기 실패 — main 의 첫 문장이 출력 오류를 삼켜 데몬이 산다 · 그 문장이 없으면 죽는다(대조군)', () => {
+    const first = sliceFnBody(gvSrc.daemon, 'async function main() {').split('\n').slice(1).find((l) => l.trim() && !l.trim().startsWith('//'))
+    const root = mkdtempSync(join(tmpdir(), 'gate-gv9-'))
+    try {
+      const log = join(root, 'daemon.log')
+      writeFileSync(log, '')
+      const run = (head) => {
+        const fd = openSync(log, 'r') // 읽기 전용 — 쓰기가 실패한다(디스크 부족과 같은 스트림 오류)
+        const code = `${head}\nprocess.stdout.write('a\\n'); process.stderr.write('b\\n'); setTimeout(() => { process.stdout.write('c\\n'); setTimeout(() => process.exit(42), 50) }, 50)`
+        try {
+          return spawnSync(process.execPath, ['-e', code], { stdio: ['ignore', fd, fd], timeout: 30_000 }).status
+        } finally {
+          closeSync(fd)
+        }
+      }
+      assert.notEqual(run(''), 42, '대조군이 살아남았다 — 이 게이트가 아무것도 재지 않는다')
+      assert.equal(run(first), 42, `로그 쓰기 실패가 데몬을 죽인다 — main 의 첫 문장: ${first.trim()}`)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-GV7 ★★ 역주입 17종 — 본문 읽기 분리·불명 집합 비움·ODNO 검사 제거·저장 실패 throw·tick 파일 판독·예약 제거·불명 알림 제거·매칭 제외 제거·앞 체결 빼기 제거·잔고 대조 제거·루프 안 판독·저장 전 판독·자기 줄 포함·두 줄 다 세기(번호 있음·없음)·판독 실패 삼키기·체결가 모름을 0 으로를 exit code 로 잡는다', async () => {
+    const mutants = [
+      ['① 본문 읽기를 try 밖으로', 'order', [['    text = await res.text() //', '    //'], ['  let j = null\n  try {\n    j = JSON.parse(text)\n', '  text = await res.text()\n  let j = null\n  try {\n    j = JSON.parse(text)\n']], gv1],
+      ['② 불명 집합 비우기', 'order', [["new Set(['EGW00301', 'EGW00302'])", 'new Set()']], gv1],
+      ['③ ODNO 검사 제거', 'order', [[" && String(o?.ODNO ?? '').trim()", '']], gv1],
+      ['④ savePositions 가 던진다', 'daemon', [['    unsavedPositions = positionsData\n', '    throw e\n']], gv4],
+      ['⑤ tick 이 파일만 읽는다', 'daemon', [['  const positionsData = currentPositions() ?? { updatedAt: null, positions: [] }\n', '  const positionsData = readJSON(POSITIONS_FILE) ?? { updatedAt: null, positions: [] }\n']], gv4],
+      ['⑥ 불명인데 예약을 지운다', 'daemon', [[" && x.pendingOrder?.status !== 'unconfirmed'", '']], gv6],
+      ['⑦ 불명 매도 알림 제거', 'daemon', [['      if (!unknownSellNotified.has(sig.ticker)) {\n', '      if (false) {\n']], gv6],
+      ['⑧ 매칭에서 확정 주문번호 제외 제거', 'executor', [['        if (booked.has(e.orderId)) return false', '        if (false) return false']], gv8],
+      ['⑨ 앞 체결 빼기 제거', 'executor', [['      for (const r of bookedFills(ledger, p)) {\n', '      for (const r of []) {\n']], gv8],
+      ['⑩ 잔고 대조 제거', 'executor', [['    if (bySummary && !unconfirmed) return bySummary\n', '    if (bySummary) return bySummary\n']], gv8],
+      ['⑪ 확정 루프 안에서 기록을 읽는다', 'executor', [['      for (const r of bookedFills(ledger, p)) {\n', "      for (const r of bookedFills(readJSONLTolerant(statePath('trades.jsonl')).rows, p)) {\n"]], gv8],
+      ['⑫ 저장 전에 daily-risk 를 읽는다', 'daemon', [['  if (changed) {\n    positionsData.updatedAt = new Date().toISOString()\n    savePositions(positionsData)\n    lastPriceSaveSec = nowSec\n', '  markDailyRiskIfChanged(positionsData)\n  if (changed) {\n    positionsData.updatedAt = new Date().toISOString()\n    savePositions(positionsData)\n    lastPriceSaveSec = nowSec\n']], gv6],
+      ['⑬ 이 주문 자신의 체결 줄도 앞 체결로 센다', 'executor', [[' && Date.parse(r.ts) <= Date.parse(submittedAt)', '']], gv8],
+      ['⑭ 같은 주문의 두 줄을 두 번 센다', 'executor', [['byOrder.set(r.orderId ?? r.submittedAt ?? r.ts, r)', 'byOrder.set(r, r)']], gv8],
+      ['⑮ 주문번호 없는 두 줄을 두 번 센다', 'executor', [['r.orderId ?? r.submittedAt ?? r.ts', 'r.orderId ?? r.ts']], gv8],
+      ['⑯ 기록 판독 실패를 삼킨다', 'executor', [["readJSONLTolerant(statePath('trades.jsonl')).rows : []", "(() => { try { return readJSONLTolerant(statePath('trades.jsonl')).rows } catch { return [] } })() : []"]], gv8],
+      ['⑰ 앞 체결가 모름을 0 으로 메운다', 'executor', [['(r.avgFillPrice > 0 ? r.avgFillPrice : NaN)', '(r.avgFillPrice > 0 ? r.avgFillPrice : 0)']], gv8],
+    ]
+    const codes = await Promise.all(
+      mutants.map(async ([label, file, edits, body]) => {
+        let text = gvSrc[file]
+        for (const [from, to] of edits) {
+          assert.equal(text.split(from).length, 2, `역주입 "${label}" 앵커를 찾지 못했거나 유일하지 않다(${gvFiles[file].join('/')})`)
+          text = text.replace(from, () => to)
+        }
+        return [label, (await gvRun(body, { [file]: text })).code]
+      }),
+    )
+    // 3 = 단언 실패. 문법 오류·러너 고장(1·4·9)은 "잡았다" 가 아니다.
+    assert.deepEqual(codes, mutants.map(([label]) => [label, 3]), '역주입을 게이트가 단언으로 잡지 못했다')
+  })
+
+  // -------------------------------------------------------------------------
+  // 후보 GW — 재기동 뒤 매도 수량 원장의 이중 반영 (G-GW1~G-GW3 · 위 러너를 함께 쓴다)
+  // docs/WORK-2026-12-24-gw-held-qty-restart-spec.md §2
+  //
+  // 잠그는 것: 재기동 전에 낸 주문의 체결은 기동 잔고에 이미 들어 있다 — 원장의 지금 값에 더하거나 빼면 두 번 센다
+  // (10주 중 5주 익절 → 재기동 → 원장 0 → 남은 5주의 손절이 "보유 0" 으로 막힌다).
+  // -------------------------------------------------------------------------
+  console.log('\n후보 GW — 재기동 뒤 매도 수량 원장 (G-GW1~G-GW3)')
+
+  /** 원장 규칙을 잰다. `apply` = applyFillToHeldQty 또는 그 역주입본. */
+  const gwRule = (apply) => {
+    const after = (boot, fill) => {
+      const m = initHeldQty([{ ticker: 'T', qty: boot }])
+      const put = () => (apply(m, { ticker: 'T', ...fill }), m.get('T') ?? null)
+      const once = put()
+      assert.equal(put(), once, `같은 체결을 두 번 반영하니 값이 달라졌다: ${JSON.stringify({ boot, ...fill })}`)
+      return once
+    }
+    for (const [at, boot, fill, want] of [
+      ['10주 중 5주 익절이 체결된 뒤 재기동', 5, { side: 'sell', filledQty: 5, baseQty: 10 }, 5],
+      ['같은 때 기동 잔고가 그 체결을 아직 못 봤다', 10, { side: 'sell', filledQty: 5, baseQty: 10 }, 5],
+      ['전량 매도 뒤 재기동(잔고에 없음)', 0, { side: 'sell', filledQty: 10, baseQty: 10 }, 0],
+      ['기동 잔고 응답에 그 종목이 없다 — 남은 5주를 팔 수 있어야 한다', 0, { side: 'sell', filledQty: 5, baseQty: 10 }, 5],
+      ['매수 10주가 체결된 뒤 재기동', 10, { side: 'buy', filledQty: 10, baseQty: 0 }, 10],
+      ['매수가 4주만 체결된 채 재기동', 4, { side: 'buy', filledQty: 10, baseQty: 0 }, 10],
+      ['꺼진 사이 2주를 손으로 팔았다', 3, { side: 'sell', filledQty: 5, baseQty: 10 }, 3],
+      ['기준점이 실보유보다 작다(먼젓번 기동 잔고가 매수 10주 중 2주만 봤다) — 지금 잔고를 믿는다', 8, { side: 'sell', filledQty: 2, baseQty: 2 }, 8],
+      ['기준점 없는 매도 — 기동 잔고가 상한이다', 5, { side: 'sell', filledQty: 5, baseQty: null }, 5],
+      ['기준점 없는 매수 — 체결이 잔고에 얼마나 들었는지 모른다', 4, { side: 'buy', filledQty: 10, baseQty: null }, null],
+      ['0주로 취소된 매도', 10, { side: 'sell', filledQty: 0, baseQty: 10 }, 10],
+      ['보유보다 많이 팔렸다는 체결', 10, { side: 'sell', filledQty: 11, baseQty: 10 }, null],
+      ['손상 체결량', 10, { side: 'sell', filledQty: 2.5, baseQty: 10 }, null],
+    ]) assert.equal(after(boot, fill), want, at)
+    // 전수 — 주문 전 보유 B · 체결 F · 기동 잔고가 그중 seen 주를 봤다(null = 재기동 없음). 확정 뒤 손절 1회가 실보유를 다 팔아야 한다.
+    for (const side of ['buy', 'sell']) {
+      for (const B of side === 'buy' ? [0] : [1, 2, 3, 4, 5, 6]) {
+        for (let F = 0; F <= (side === 'buy' ? 6 : B); F++) {
+          const held = (n) => (side === 'buy' ? B + n : B - n)
+          for (const seen of [null, ...Array(F + 1).keys()]) {
+            for (const baseQty of seen === null ? [B] : [B, null]) {
+              const at = `${side} · 주문 전 ${B} · 체결 ${F} · 기동 잔고가 본 체결 ${seen ?? '(재기동 없음)'} · 기준점 ${baseQty}`
+              const led = after(held(seen ?? 0), { side, filledQty: F, baseQty })
+              if (seen === null) assert.equal(led, held(F), `${at}: 재기동이 없는데 원장이 실보유와 다르다`)
+              if (held(F) > 0) assert.equal(sellQtyGate(held(F), led), held(F), `${at}: 실보유 ${held(F)}주의 손절이 원장 ${led} 때문에 깎이거나 막혔다`)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ── 실제 기동 대조(가짜 잔고 서버) → 실제 tick 이 체결을 확정하고 손절한다 — 서버가 받은 매도 수량을 잰다
+  const gwTick = async ({ assert, fs, root, srv, lab }) => {
+    const Real = Date
+    let shift = Real.parse('2026-12-28T10:00:00+09:00') - Real.now()
+    globalThis.Date = class extends Real {
+      constructor(...a) {
+        super(...(a.length ? a : [Real.now() + shift]))
+      }
+      static now() {
+        return Real.now() + shift
+      }
+    }
+    const D = await lab('engine/daemon.mjs')
+    const T = '005930'
+    const FILE = `${root}/state/positions.json`
+    /** 주문이 전량 체결됐는데 확정하기 전에 재기동했다 · 가격은 손절선 아래. 반환 = [서버가 받은 매도 수량들, 그 매도의 기준점]. */
+    const restart = async (side, baseQty, qty) => {
+      shift += 60_000 // 체결 확인 간격(30초)
+      const held = side === 'buy' ? baseQty + qty : baseQty - qty
+      const pendingOrder = { orderId: 'P1', orgNo: '00950', side, qty, price: null, market: true, reason: 'X', submittedAt: new Date(Date.now() - 20_000).toISOString(), attempts: 1, baseQty }
+      const p = { ticker: T, name: '게이트', market: 'KOSPI', qty: side === 'buy' ? held : baseQty, avgPrice: 10_000, stopLoss: { price: 9_500 }, takeProfit: [], trailingStop: { active: false, trailPct: 3, peakPrice: null }, pendingOrder }
+      fs.writeFileSync(FILE, JSON.stringify({ positions: [p] }))
+      srv.holdings = [{ pdno: T, prdt_name: '게이트', hldg_qty: String(held), pchs_avg_pric: '10000' }]
+      srv.ccld = [{ odno: 'P1', orgn_odno: '', pdno: T, sll_buy_dvsn_cd: side === 'buy' ? '02' : '01', ord_qty: String(qty), tot_ccld_qty: String(qty), avg_prvs: '10000', cncl_yn: 'N' }]
+      const n = srv.bodies.length
+      await D.reconcileWithBroker([p])
+      await D.tick()
+      return [srv.bodies.slice(n).map((b) => b.ORD_QTY), JSON.parse(fs.readFileSync(FILE, 'utf8')).positions[0]?.pendingOrder?.baseQty]
+    }
+    assert.deepEqual(await restart('sell', 10, 5), [['5'], 5], '익절 5주가 체결된 채 재기동하니 남은 5주의 손절이 나가지 않았다')
+    assert.deepEqual(await restart('buy', 0, 10), [['10'], 10], '매수 10주가 체결된 채 재기동하니 다음 매도의 기준점이 실보유와 다르다 — 잔고로 체결을 확정할 수 없다')
+  }
+  const gwRun = (over = {}) => gvRun(gwTick, { ...over, daemon: `${over.daemon ?? gvSrc.daemon}\nexport { tick, reconcileWithBroker }\n` })
+
+  check('G-GW1 ★★ 원장 = 주문 전 보유 ± 체결 — 재기동·기준점 유무 전수에서 실보유를 다 판다 · 매도는 기동 잔고를 넘지 않는다 · 재기동이 없으면 실보유와 같다 · 두 번 반영해도 같다', () => gwRule(applyFillToHeldQty))
+
+  await check('G-GW2 ★★ 재기동 끝단 — 실제 기동 대조 → tick 확정 → 손절: 익절 뒤 남은 5주가 나간다 · 매수 뒤 기준점 = 실보유 10', async () => {
+    const r = await gwRun()
+    assert.equal(r.code, 0, `자식 exit ${r.code}\n${r.out.slice(-3000)}`)
+  })
+
+  await check('G-GW3 ★★ 역주입 7종 — 지금 값에 가감·기동 잔고 상한 제거·기준점 없는 매수 유지·기준점 없는 매도 모름·체결에서 baseQty 제거·원장에 없으면 0 으로 보기·틀린 기준점 믿기', async () => {
+    const edit = (src, from, to) => {
+      assert.equal(src.split(from).length, 2, `역주입 앵커를 찾지 못했거나 유일하지 않다: ${from}`)
+      return src.replace(from, () => to)
+    }
+    const RULE = "side === 'buy' ? base + q : Math.min(map.get(key) ?? Infinity, base - q)"
+    const KEEP = "  if (intact && side !== 'buy' && (!Number.isInteger(base) || map.get(key) > base)) return\n"
+    const additive = edit(gvSrc.daemon, RULE, "(map.get(key) ?? base) + (side === 'buy' ? q : -q)")
+    for (const [label, src] of [
+      ['① 지금 값에 가감', additive],
+      ['② 기동 잔고 상한 제거', edit(gvSrc.daemon, 'Math.min(map.get(key) ?? Infinity, base - q)', 'base - q')],
+      ['③ 기준점 없는 매수를 지금 값으로 둔다', edit(gvSrc.daemon, KEEP, "  if (intact && (!Number.isInteger(base) || (side !== 'buy' && map.get(key) > base))) return\n")],
+      ['④ 기준점 없는 매도를 모름으로 되돌린다', edit(gvSrc.daemon, KEEP, "  if (intact && side !== 'buy' && Number.isInteger(base) && map.get(key) > base) return\n")],
+      ['⑥ 원장에 없는 종목을 0주로 본다', edit(gvSrc.daemon, 'map.get(key) ?? Infinity', 'map.get(key) ?? 0')],
+      ['⑦ 기동 잔고보다 작은 기준점을 믿는다', edit(gvSrc.daemon, KEEP, "  if (intact && side !== 'buy' && !Number.isInteger(base)) return\n")],
+    ]) {
+      const fn = new Function(`return ${sliceFnBody(src, 'export function applyFillToHeldQty(').replace('export ', '')}\n}`)()
+      assert.throws(() => gwRule(fn), { code: 'ERR_ASSERTION' }, `${label}: 게이트가 잡지 못했다`)
+    }
+    const noBase = edit(gvSrc.executor, '      filledQty: appliedQty,\n      baseQty: Number.isInteger(p.pendingOrder.baseQty) ? p.pendingOrder.baseQty : null,\n', '      filledQty: appliedQty,\n      baseQty: null,\n')
+    const codes = await Promise.all([{ daemon: additive }, { executor: noBase }].map(async (o) => (await gwRun(o)).code))
+    assert.deepEqual(codes, [3, 3], '① 지금 값에 가감 · ⑤ 체결에서 baseQty 제거를 끝단 게이트가 단언으로 잡지 못했다')
   })
 }
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

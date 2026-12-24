@@ -17,14 +17,23 @@ import { httpTimeoutMs, timeoutMessage } from '../httpTimeout.mjs'
  *
  * ★ **조회(5초)보다 크다.** 주문 확정은 KIS 라우팅·거래소 접수까지 가야 응답이 오므로 조회보다 느리다.
  *   실측 없이 여유를 3~4배 잡아 오탐이 잦지 않게 한다. **오탐이 재시도를 유발하는 설계가 아니라**
- *   더 짧게 잡을 이유가 없다 — 타임아웃 시 `pendingOrder.status='unconfirmed'` 로 남기고 다음
- *   `resolvePendingOrders` 사이클이 KIS 체결 조회로 매칭한다(§②-2).
+ *   더 짧게 잡을 이유가 없다 — 접수 불명이면 `pendingOrder.status='unconfirmed'` 로 남기고 다음
+ *   `resolvePendingOrders` 사이클이 KIS 체결 조회로 매칭한다(§②-2). 응답 본문 수신까지 이 시간 안이다.
  *
- * ★ **`err.name = 'OrderTimeout'`** 이 executor·daemon 이 타임아웃 vs 일반 실패를 구분하는
- *   **유일한 분기 신호**다. 문구 매칭·`instanceof` 는 쓰지 않는다.
+ * ★ **`err.name = 'OrderTimeout'` = "KIS 가 주문을 받았는지 모른다"(접수 불명 · 후보 GV)** 이다. 이름과 달리
+ *   타임아웃만이 아니다 — 연결·본문 끊김, 비 JSON, 주문번호 없는 수락, 아래 코드 집합도 같다. executor·daemon 이
+ *   접수 불명 vs 확정 거부를 구분하는 **유일한 분기 신호**다. 문구 매칭·`instanceof` 는 쓰지 않는다.
  */
 const DEFAULT_ORDER_TIMEOUT_MS = 10_000
 const DEFAULT_CANCEL_TIMEOUT_MS = 10_000
+
+/**
+ * 코드가 있어도 접수 불명인 응답 (후보 GV Q2). KIS 공식 오류코드 표가 둘 다 "직전 거래를 반드시 확인하세요" 라고 적는다 —
+ * 00301 "연결 시간이 초과되었습니다" · 00302 "거래시간이 초과되었습니다"
+ * (https://apiportal.koreainvestment.com/faq-error-code · 2026-12-24 열람 · 실제 응답은 미관측).
+ * ⛔ 근거가 관측된 코드만 더한다 — 넓히면 그 종목 손절 감시가 멈추는 날이 는다.
+ */
+const ORDER_UNKNOWN_MSG_CDS = new Set(['EGW00301', 'EGW00302'])
 
 export function tradingConfig() {
   const cano = (process.env.KIS_CANO ?? '').trim()
@@ -74,7 +83,18 @@ async function placeOrder(side, { ticker, qty, price, market = false }, kis, tra
     EXCG_ID_DVSN_CD: 'KRX', // GK — 공식 예제 필수 · 모의는 KRX 만 · 미입력 기본값에 기대지 않는다
   }
   const timeoutMs = httpTimeoutMs('KIS_ORDER_TIMEOUT_MS', DEFAULT_ORDER_TIMEOUT_MS)
+  // 접수 불명 — "보냈는데 KIS 가 받았는지 모른다". 재전송하지 않는다(같은 tick 재발주 = 중복 주문 · §6.2).
+  // daemon 이 `pendingOrder.status='unconfirmed'` 로 남기고 다음 resolve 가 KIS 체결 조회로 매칭한다.
+  // ⛔ 사유에 요청 본문·헤더·URL 을 싣지 마라(계좌번호·토큰) — HTTP 상태·msg_cd·응답 본문 앞 200자까지만.
+  const unknown = (why) => {
+    const err = new Error(`KIS ${side} 주문 접수 여부 불명 — ${why}`)
+    err.name = 'OrderTimeout'
+    err.timeoutMs = timeoutMs
+    err.side = side
+    return err
+  }
   let res
+  let text
   try {
     res = await fetch(`${kis.baseUrl}/uapi/domestic-stock/v1/trading/order-cash`, {
       method: 'POST',
@@ -82,48 +102,48 @@ async function placeOrder(side, { ticker, qty, price, market = false }, kis, tra
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     })
+    text = await res.text() // 같은 try 다 — 헤더만 오고 본문이 멈추거나 끊긴 것도 접수 불명이다(GV R1)
   } catch (e) {
-    // "보냈는데 응답을 못 받은" 상태로 흘려보낸다. 여기서 재시도하지 않는다 — 접수 여부가
-    // 불명이라 같은 tick 재발주는 중복 주문 위험이다(§6.2). daemon 이 `OrderTimeout` 을 잡아
-    // `pendingOrder.status='unconfirmed'` 로 남기고 다음 resolve 가 KIS 체결 조회로 매칭한다.
-    const err = new Error(`KIS ${side} 주문 타임아웃 or 통신 오류: ${timeoutMessage(e, timeoutMs)}`)
-    err.name = 'OrderTimeout'
-    err.timeoutMs = timeoutMs
-    err.side = side
-    throw err
+    throw unknown(`${res ? `HTTP ${res.status} 본문 수신 실패` : '타임아웃 or 통신 오류'}: ${timeoutMessage(e, timeoutMs)}`)
   }
-  const text = await res.text()
-  let j = {}
+  let j = null
   try {
-    j = text ? JSON.parse(text) : {}
+    j = JSON.parse(text)
   } catch {
-    /* non-JSON */
+    /* 비 JSON·빈 본문 — 맨 아래 접수 불명으로 간다 */
   }
-  if (!res.ok || j?.rt_cd !== '0') {
-    // GJ — 토큰 무효면 캐시만 폐기한다. ⛔ 재발급·재전송 금지(접수 여부와 무관하게 주문은 한 번만 · §6.2).
-    noteTokenFailure(kis, token, j)
+  // ── 판정표 (GV R1) — 위에서부터 먼저 맞는 줄이 이긴다. 거부로 보려면 KIS 가 거부라고 말한 근거가 있어야 한다.
+  // 수락은 HTTP 상태를 보지 않는다. 주문번호가 없으면 수락으로 보지 않는다 — orderId 없는 pending 은 영영 안 풀린다.
+  const o = j?.output
+  if (j?.rt_cd === '0' && String(o?.ODNO ?? '').trim()) {
+    return {
+      side,
+      ticker,
+      qty,
+      price: market ? null : price,
+      market,
+      orderId: o.ODNO,
+      orgNo: o.KRX_FWDG_ORD_ORGNO ?? null,
+      orderTime: o.ORD_TMD ?? null,
+      trId,
+      submittedAt: new Date().toISOString(),
+    }
+  }
+  // GJ — 토큰 무효면 캐시만 폐기한다. ⛔ 재발급·재전송 금지(접수 여부와 무관하게 주문은 한 번만 · §6.2).
+  noteTokenFailure(kis, token, j)
+  const status = `${res.status}${j?.msg_cd ? ` ${j.msg_cd}` : ''}`
+  const noEvidence = `HTTP ${status}: ${text.slice(0, 200)}`
+  if (ORDER_UNKNOWN_MSG_CDS.has(j?.msg_cd)) throw unknown(noEvidence)
+  // `msg1` 만 있어도 거부다 — 계좌 거부 동결(BP)이 문구로 판정하고 그 msg_cd 는 미측정이다.
+  if (j?.rt_cd && j.rt_cd !== '0' && (j.msg_cd || j.msg1)) {
     // 코드·문구를 속성으로 싣는다 — 계좌 단위 영구 거부(후보 BP)를 종목 단위 거부와 구별한다.
     // 판정은 executor.isAccountOrderReject 가 한다. msg_cd 는 로그에도 남긴다(BP 실측 · 미측정).
-    const err = new Error(
-      `KIS ${side} 주문 실패 (${res.status}${j?.msg_cd ? ` ${j.msg_cd}` : ''}): ${j?.msg1 ?? text.slice(0, 200)}`,
-    )
+    const err = new Error(`KIS ${side} 주문 실패 (${status}): ${j?.msg1 ?? text.slice(0, 200)}`)
     err.msgCd = j?.msg_cd ?? null
     err.msg1 = j?.msg1 ?? null
     throw err
   }
-  const o = j.output ?? {}
-  return {
-    side,
-    ticker,
-    qty,
-    price: market ? null : price,
-    market,
-    orderId: o.ODNO ?? null,
-    orgNo: o.KRX_FWDG_ORD_ORGNO ?? null,
-    orderTime: o.ORD_TMD ?? null,
-    trId,
-    submittedAt: new Date().toISOString(),
-  }
+  throw unknown(noEvidence)
 }
 
 export function buy(args, kis = kisConfig(), trading = tradingConfig()) {

@@ -229,14 +229,57 @@ const MIRROR_RETRY_MSG = [
 ].join('\n')
 const mirrorRecoveredMsg = (min) => `✅ 웹 연결 복구 — 부팅 후 ${min}분\n웹 화면·원격 STOP·클라우드 감시자 재개`
 
+// 후보 GV R3 — 파일에 쓰지 못한 보유 문서. 있는 동안은 **이것이 원본**이고 다음 tick 이 이어 쓴다.
+// ⛔ 복사본을 두지 마라 — 같은 tick 의 뒤 변경(pending 부착·체결 반영)을 잃는다. 참조라야 그대로 따라온다.
+let unsavedPositions = null
+let unsavedRetryFails = 0 // tick 시작 재시도의 연속 실패(저장이 한 번이라도 되면 0)
+let unsavedAlerted = false // 텔레그램은 프로세스당 1회
+const UNSAVED_ALERT_FAILS = 3
+
 /**
  * 포지션 저장. **`positions.json` 쓰기는 반드시 여기를 지난다** — 미러 갱신을 호출부마다
  * 따로 붙이면 언젠가 한 곳을 빠뜨리고, 그때 웹 화면이 실제와 다른 보유를 보여준다.
  * `markPositions`는 동기이며 매핑만 한다(네트워크는 드레인 루프가 담당).
+ *
+ * ⛔ **파일 쓰기 실패를 던지지 마라** (GV R3) — 던지면 그 tick 의 메모리가 버려져 방금 산 포지션이 사라지고(중복 매수·
+ * 무감시 보유) 확정한 체결이 두 번 집계된다. Windows 에서는 다른 프로세스가 파일을 여는 순간 rename 이 `EPERM` 으로 진다.
  */
 function savePositions(positionsData) {
-  writeJSON(POSITIONS_FILE, positionsData)
+  try {
+    writeJSON(POSITIONS_FILE, positionsData)
+    unsavedPositions = null
+    unsavedRetryFails = 0
+  } catch (e) {
+    unsavedPositions = positionsData
+    const why = e.code ?? e.message
+    logTriggerOnce(`positions-save|${why}`, `⚠️ 보유 기록 저장 실패(${why}) — 메모리로 감시를 계속하고 다음 tick 에 다시 쓴다`)
+  }
   markPositions(positionsData)
+}
+
+/** 지금 유효한 보유 문서 — 못 쓴 문서가 있으면 그것, 없으면 파일. **파일이 없으면 `null` 그대로다**(부재 = 모름 · 기본값은 호출부). */
+function currentPositions() {
+  return unsavedPositions ?? readJSON(POSITIONS_FILE)
+}
+
+/**
+ * 못 쓴 보유 문서를 tick 시작에 1회 다시 쓴다 (GV R3-3·4). ⛔ 여기서 기다리며 반복하지 마라 — 동기 대기는 감시를 멈춘다.
+ * tick 은 정상 완료되므로 하트비트 경보가 울리지 않는다 — 연속 실패의 신호는 이 알림뿐이다.
+ */
+function retryUnsavedPositions() {
+  if (!unsavedPositions) return
+  savePositions(unsavedPositions)
+  if (!unsavedPositions) return
+  unsavedRetryFails += 1
+  if (unsavedRetryFails < UNSAVED_ALERT_FAILS || unsavedAlerted) return
+  unsavedAlerted = true
+  log(`🚨 보유 기록 저장 ${unsavedRetryFails}회 연속 실패 — 메모리로만 감시 중`)
+  notifySafe(
+    '🚨 보유 기록 저장 실패 — 파일에 쓰지 못하고 있습니다\n' +
+      '손절·익절 감시는 메모리로 계속합니다. 지금 데몬이 꺼지면 최근 보유 변경이 사라집니다.\n' +
+      '디스크가 가득 찼다면 주문이 걸린 종목은 체결 확인이 안 돼 감시가 멈춥니다.\n' +
+      '→ 데몬을 끄지 말고 보유 기록 파일을 손으로 고치지 마세요 — 디스크 여유 공간을 먼저 확인하세요',
+  )
 }
 
 // ---------- 하트비트 (GUI 관측 전용) ----------
@@ -561,6 +604,7 @@ let heldQtyByTicker = null
 let bootBalanceSummary = null
 const sellClampNotified = new Set() // 매도 수량 하향 알림은 종목당 하루 1회
 const noSellableQtyNotified = new Set() // 보유 0 차단 알림도 종목당 하루 1회
+const unknownSellNotified = new Set() // 매도 접수 불명 알림도 종목당 하루 1회 (GV R4-2)
 
 /**
  * 기동 잔고 스냅샷 → 원장. **`qty`(=hldg_qty)를 쓴다.**
@@ -580,29 +624,26 @@ export function initHeldQty(brokerPositions) {
 }
 
 /**
- * 확정 체결을 원장에 반영. **추정으로는 없던 키를 만들지 않는다** — 스냅샷에 없던 티커의 실보유는
- * 우리가 모르는 값이고(UNTRACKED 가능), 추정 상한으로 매도를 깎으면 손절이 부분 집행된다.
- * 예외는 체결에 `baseQty`(주문 전 브로커 보유 · 기동 스냅샷 + 확정 체결에서 온 값)가 정수로 실린
- * 경우 하나다(후보 BO R9) — 근거가 기동 잔고 원장(키 부재 = 0) + KIS 확정 체결이라 추정 상한이 아니고, 오늘 산 종목의 같은 날 매도가
- * `baseQty` 를 갖게 하는 전제다(없으면 두 번째 주문의 잔고 증분 확정이 불가능하다).
- * 체결 수량이 손상값이면 그 키를 지운다(= 모르게 됐다).
+ * 확정 체결을 원장에 반영한다 (GW). 확정 뒤 보유 = **주문 전 보유(`baseQty`) ± 체결수량** — 매도는 거기에 "기동 잔고를 넘지 않는다" 를 더한다.
+ * ⛔ 원장의 지금 값에 체결을 더하거나 빼는 식으로 되돌리지 마라 — 재기동 전에 낸 주문의 체결은 기동 잔고에 이미 들어 있어 두 번 세고
+ *    (10주 중 5주 익절 → 재기동 → 원장 0 → 남은 5주의 손절이 "보유 0" 으로 막힌다), 산 종목은 두 배로 센다. 재기동이 없으면 두 식이 같다 —
+ *    종목당 미체결은 하나라, 확정까지 원장은 주문을 낼 때의 값(= baseQty) 그대로다.
+ * `baseQty` 가 없으면(원장 없던 프로세스가 낸 주문) 체결이 지금 값에 들었는지 모른다 — 매도는 지금 값이 상한이라 그대로 두고, 매수는 모름으로 되돌린다.
+ * 매도에서 지금 값이 `baseQty` 보다 크면 `baseQty` 가 작게 틀렸거나(먼젓번 기동 잔고가 산 수량을 일부만 봤다) 앞선 매도가 아직 잔고에 안 보이는 것이다.
+ * 둘을 구분할 수 없어 지금 값을 둔다 — 앞의 경우에 빼면 남은 보유의 손절이 막힌다.
+ * **추정으로는 없던 키를 만들지 않는다** — 스냅샷에 없던 티커의 실보유는 우리가 모르는 값이고(UNTRACKED 가능), 추정 상한으로 매도를 깎으면
+ * 손절이 부분 집행된다. `baseQty` 는 기동 잔고 원장(키 부재 = 0)에서 온 값이라 추정이 아니고, 오늘 산 종목의 키를 만든다(후보 BO R9).
+ * 체결 수량이 손상값이거나 결과가 음수면 키를 지운다(= 모르게 됐다).
  */
 export function applyFillToHeldQty(map, fill) {
   if (!map) return
   const key = String(fill?.ticker)
-  const q = fill?.filledQty
-  if (!map.has(key)) {
-    if (!Number.isInteger(fill?.baseQty) || !Number.isInteger(q) || q < 0) return
-    const v = fill.baseQty + (fill.side === 'buy' ? q : -q)
-    if (v >= 0) map.set(key, v) // 음수 = 기준점이 틀렸다 → 미지로 남긴다
-    return
-  }
-  if (!Number.isInteger(q) || q < 0) {
-    map.delete(key)
-    return
-  }
-  const cur = map.get(key)
-  map.set(key, fill.side === 'buy' ? cur + q : Math.max(0, cur - q))
+  const { filledQty: q, baseQty: base, side } = fill ?? {}
+  const intact = Number.isInteger(q) && q >= 0
+  if (intact && side !== 'buy' && (!Number.isInteger(base) || map.get(key) > base)) return
+  const held = side === 'buy' ? base + q : Math.min(map.get(key) ?? Infinity, base - q)
+  if (intact && Number.isInteger(base) && held >= 0) map.set(key, held)
+  else map.delete(key)
 }
 
 /** 키 삭제 = 미지로 되돌림. 미확정 **매수** 상한 만료(접수 여부를 모르게 된 순간)가 부른다. */
@@ -833,7 +874,8 @@ async function tick() {
   if (phase === 'HOLIDAY') return
   if (phase === 'PRE_MARKET') return
 
-  const positionsData = readJSON(POSITIONS_FILE) ?? { updatedAt: null, positions: [] }
+  const positionsData = currentPositions() ?? { updatedAt: null, positions: [] }
+  retryUnsavedPositions()
   const regime = readJSON(REGIME_FILE) ?? { params: {} }
   // BG-2 규칙 31 ③ — 기동 시 국면이 stale 이었던 날, 데몬 가동 중 브리핑이 오늘 국면을 처음 쓰면 한도를
   //   **1회 · 강화 방향으로만** 다시 계산한다(예전엔 장중 브리핑 = STOP→START 재기동이 이 일을 했다).
@@ -875,7 +917,7 @@ async function tick() {
       const r = await resolvePendingOrders(positionsData.positions, { dryRun: DRY_RUN })
       positionsData.positions = r.positions
       realizedPnlToday += r.realizedPnlKRW
-      // 매도 수량 원장은 **확정 체결로만** 증감한다 (E-6 §4.2).
+      // 매도 수량 원장은 **확정 체결로만** 바뀐다 (E-6 §4.2 · 확정 뒤 값은 주문 전 보유에서 계산한다 — GW).
       for (const f of r.fills ?? []) applyFillToHeldQty(heldQtyByTicker, f)
       for (const f of r.fills ?? []) if (lossExitTickers && isLossExit(f)) lossExitTickers.add(String(f.ticker))
       // 후보 DT R8 — 실현에서 빠진 체결가 불명 매도. 원천은 fills(체결수량 > 0)뿐 — 0주 취소가 섞인 목록은 쓰지 않는다(P15).
@@ -1068,7 +1110,7 @@ async function tick() {
           continue
         }
         cashCheckFailStreak = 0
-        const { pending, timedOut } = result
+        const { pending, timedOut, detail } = result
         // ★ **미확정 매수도 낙관적으로 포지션을 만든다** (WORK-2026-08-25-order-timeout §③-3-a).
         //   접수됐으면 다음 resolve 사이클에 매칭돼 avgPrice·strategy_key·rationale 근거가 그대로
         //   실현손익 산정에 쓰인다. 매칭 못 하고 180초를 넘으면 resolvePendingOrders 가 요약·잔고로
@@ -1121,7 +1163,7 @@ async function tick() {
           //   않는다(§②-2). 매칭돼 체결이 확정되면 `buyFillsToNotify` 가 "매수 체결" 을 알리고(후보 CX),
           //   상한 만료는 `unconfirmedTimeoutMessage` 가 알린다.
           log(
-            `[${c.ticker}] 진입 주문 타임아웃 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`,
+            `[${c.ticker}] 진입 주문 접수 여부 불명 (${sig.qty}주 @ ${sig.market ? '시장가' : sig.price}) — 미확정 pending 등록${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''} — ${detail}`,
           )
           continue
         }
@@ -1271,9 +1313,11 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
           reasonLabel: eodExitLabel(p.eodExit.reason),
         })
         // 전송 성공 시에만 eodExit 제거. 실패 시 유지해 다음 tick 재시도(스펙 불변식).
+        // ⛔ 접수 불명(`unconfirmed`)이면 지우지 않는다 (GV R5) — 미접수로 풀리면 다음 바퀴가 다시 판다. 중복은 루프 앞
+        //   hasPendingOrder 가 막고, 체결이 확인되면 포지션째 사라진다.
         if (sent) {
           positionsData.positions = positionsData.positions.map((x) =>
-            x.ticker === p.ticker ? removeEodExit(x) : x,
+            x.ticker === p.ticker && x.pendingOrder?.status !== 'unconfirmed' ? removeEodExit(x) : x,
           )
           changed = true
         }
@@ -1370,16 +1414,13 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
     changed = (await runDailyLossExit(positionsData, nowSec)) || changed
   }
 
-  // 트립 래치·진입 건수는 체결 경로 밖에서도 바뀐다. 키가 같으면 무동작이라 매 패스 불러도 싸다.
-  markDailyRiskIfChanged(positionsData)
-
   if (changed) {
     positionsData.updatedAt = new Date().toISOString()
     savePositions(positionsData)
     lastPriceSaveSec = nowSec
   } else if (priceSaveDue({ changed, priceDirty, nowSec, lastPriceSaveSec })) {
     // 관측값 저장이 tick 을 죽이면 그 tick 의 진입·하트비트 스탬프가 사라진다(하트비트 파일과 같은 원칙).
-    // 실패하면 lastPriceSaveSec 를 올리지 않아 다음 패스가 재시도한다. 같은 사유는 1회만 적는다 —
+    // 파일 쓰기 실패는 savePositions 가(GV R3 · 다음 tick 이 다시 쓴다), 미러 매핑 예외는 미러의 guard 가 삼킨다 — 이 catch 는 그 둘이 바뀌는 날의 방어다. 같은 사유는 1회만 적는다 —
     // ⚠️ 로그는 원격 daemon_logs 로 가므로 10초마다 쌓이면 안 된다.
     try {
       positionsData.updatedAt = new Date().toISOString()
@@ -1389,6 +1430,10 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
       logTriggerOnce(`price-save|${e.message}`, `⚠️ 보유 현재가 저장 실패(다음 패스 재시도): ${e.message}`)
     }
   }
+
+  // 트립 래치·진입 건수는 체결 경로 밖에서도 바뀐다. 키가 같으면 무동작이라 매 패스 불러도 싸다.
+  // ⛔ 위 저장 블록 앞으로 옮기지 마라 (GV R3-7) — daily-risk 파일을 읽다 던지면 방금 낸 매도의 pending 이 저장되지 않아 같은 매도가 또 나간다.
+  markDailyRiskIfChanged(positionsData)
 }
 
 /**
@@ -1609,7 +1654,7 @@ async function executeSellSignal(sig, positionsData, ctx) {
   try {
     // 매도 수량 상한(E-6 §6.2). 원장이 모르면 null 이고 거동은 이 스펙 이전과 동일하다.
     const result = await executeSignal(sig, { dryRun: DRY_RUN, heldQty: heldQtyOf(sig.ticker), baseQty: baseQtyOf(heldQtyByTicker, sig.ticker, 'sell', positionsData.positions) })
-    const { pending, timedOut } = result
+    const { pending, timedOut, detail } = result
     // 매도는 현금 게이트를 거치지 않으므로 도달하지 않는 경로지만, attachPending(null)이
     // 기존 pendingOrder를 지워 멱등성 가드를 무력화하므로 막아 둔다.
     if (result.skipped || !pending) {
@@ -1656,8 +1701,19 @@ async function executeSellSignal(sig, positionsData, ctx) {
       // 확정 알림은 공통 경로(resolvePendingOrders 의 sellFillsToNotify · 후보 DA)가 내고, 주문 알림이 없었으므로
       // 그 통에 사유 줄을 싣는다(unconfirmed).
       log(
-        `[${sig.ticker}] 매도 주문 타임아웃 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''}`,
+        `[${sig.ticker}] 매도 주문 접수 여부 불명 (${sentQty}주 ${sig.market ? '시장가' : `@${sig.price}`}) — 미확정 pending 등록 (${sig.reason})${sig.unalignedPrice != null ? ` (호가 정렬 ${sig.unalignedPrice}→${sig.price})` : ''} — ${detail}`,
       )
+      // GV R4-2 — 등록 즉시 알린다. 미확정이 풀릴 때까지 hasPendingOrder 가 이 종목의 손절 판정을 건너뛴다 — 만료 알림(3분 뒤)만으로는
+      // 사람이 HTS 로 팔 시간을 잃는다. 오류 원문은 위 로그에만 싣는다. 모든 매도 사유가 이 1곳을 지난다.
+      if (!unknownSellNotified.has(sig.ticker)) {
+        unknownSellNotified.add(sig.ticker)
+        notifySafe(
+          `🚨 매도 접수 여부 불명 — ${ctx.name ?? sig.ticker}(${sig.ticker})\n` +
+            `KIS 가 매도 ${sentQty}주를 받았는지 모릅니다. 확인될 때까지 이 종목의 손절 감시가 멈춥니다.\n` +
+            `→ HTS 에서 체결을 확인하세요\n` +
+            `코드 ${sig.reason}`,
+        )
+      }
       return true // pending 등록 성공. 다음 tick 이 hasPendingOrder 로 스킵.
     }
     log(
@@ -1821,8 +1877,8 @@ function recordSellFailure(sig, name, detail, thrown = null) {
     return false
   }
   // 접수 불명 판정(DQ Q4-보완 · 이 1곳). 확정 거부의 유일한 근거는 kis/order.mjs 거부 분기가 싣는 msgCd 다 —
-  //   그 밖의 throw(수락 뒤 trades.jsonl append 실패 · 응답 본문 수신 중단 · 5xx 비JSON)는 KIS 가 이미 받았을 수
-  //   있어서, 재시도하면 같은 차수 익절이 겹쳐 나간다(1차 50% 가 겹치면 사실상 전량 매도). 단계 소비 + 사람 확인.
+  //   그 밖의 throw 는 KIS 가 이미 받았을 수 있어서(본문 중단·5xx 비JSON·append 실패는 GV 뒤로 order.mjs·executor 가
+  //   미확정 pending 으로 보낸다 — 이 갈래는 남는 throw 의 안전망이다), 재시도하면 같은 차수 익절이 겹쳐 나간다(1차 50% 가 겹치면 사실상 전량 매도). 단계 소비 + 사람 확인.
   //   ⛔ 재시도로 되돌리지 마라 · 카운터·sellFailStreak 를 올리지 않는다(Q3).
   if (thrown && !thrown.msgCd) {
     const key = takeProfitStageKey(sig.ticker, sig.reason)
@@ -2362,7 +2418,7 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
   // 종료 요청 중이면 KIS 1콜로 종료를 늦추지 않는다.
   if (!lateBase || baseEquityKRW > 0 || shutdownRequested) return
   try {
-    const positionsData = readJSON(POSITIONS_FILE) ?? { positions: [] }
+    const positionsData = currentPositions() ?? { positions: [] }
     // BN R6 — 관대한 판독(깨진 줄 하나로 영구 WAIT 가 되지 않게). 손상 판정(R2)은 기동 1회의 소유라
     // 여기서 부르지 않는다 — R4 이후 mtime 이 오늘로 바뀌어 기동과 다른 판정을 낸다.
     const todayRows = countTodayTradeRows(readJSONLTolerant(TRADES_FILE).rows, kstDate(), DRY_RUN)
@@ -2745,6 +2801,8 @@ export function bootAccountReport({ mode, dryRun, summary, dailyRisk, today, cas
 }
 
 async function main() {
+  // GV R7 — 로그 파일을 못 쓰면(디스크 부족) 출력 스트림의 'error' 가 데몬을 죽인다. 로그만 잃고 감시는 잇는다. ⛔ 첫 문장이어야 한다.
+  for (const s of [process.stdout, process.stderr]) s.on('error', () => {})
   // L0 C1 — **KIS·미러·hostGuard·잔고 대조·pid 락 전부 앞**이다. 실패한 기동이 원격·로컬 어디에도 흔적을 남기지
   // 않는다. `--dry-run` 에도 건다(드라이런도 시세는 실서버에서 받는다). ⛔ acquireLock 뒤로 옮기지 마라.
   // 던지면 main().catch → exit 1(⛔ process.exit 를 더하지 마라 — 종료 경로는 하나다).
@@ -3048,7 +3106,7 @@ async function main() {
         // 판독 실패·부재는 미지다 — 빈 목록으로 접으면 실거래 파티션에서 집합 안 티커를 지우는 DELETE 가 된다.
         let latePos = null
         try {
-          const p = readJSON(POSITIONS_FILE)
+          const p = currentPositions()
           if (p && Array.isArray(p.positions)) latePos = p
         } catch (e) {
           log(`⚠️  미러 지연 활성 — positions 판독 실패(재발행 건너뜀): ${e.message}`)
@@ -3108,6 +3166,9 @@ async function main() {
     // 그만큼 늦어지므로 소요 시간을 뺀 만큼만 쉰다.
     await sleep(Math.max(0, TICK_SEC * 1000 - (Date.now() - tickStart)))
   }
+  // GV R3-5 — 못 쓴 보유 문서를 마지막으로 1회 더 쓴다. 여기서도 지면 메모리와 함께 사라지므로 종목·수량을 로그에 남긴다.
+  if (unsavedPositions) savePositions(unsavedPositions)
+  if (unsavedPositions) log(`🚨 보유 기록을 파일에 쓰지 못한 채 종료 — 재기동 전에 HTS 와 대조 필요: ${unsavedPositions.positions.map((p) => `${p.ticker} ${p.qty}주`).join(', ') || '보유 0종목'}`)
   // 정상 종료 경로에서만 `running=false`를 남긴다. SIGINT·크래시·정전은 남길 수 없으므로
   // 웹의 생사 판정은 `last_seen_at` 신선도가 담당한다(§9.1).
   // 후보 DI-2 E3 ④ — 종료 직전 확인 1회(원격 STOP·15:40 두 break 가 모두 지난다). 마지막 tick 뒤에 쓰인 지도가

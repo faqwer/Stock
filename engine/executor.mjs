@@ -17,7 +17,7 @@
 import { buy, sell } from './kis/order.mjs'
 import { getBalance, getExecutions, getExecutionSummary, getOrderableCash, MAX_CCLD_PAGES } from './kis/balance.mjs'
 import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO } from './risk.mjs'
-import { appendJSONL, statePath } from './state.mjs'
+import { appendJSONL, readJSONLTolerant, statePath } from './state.mjs'
 
 /**
  * 미확정 pending 상한 (WORK-2026-08-25-order-timeout §③-4).
@@ -102,11 +102,25 @@ async function cashGate(signal) {
 }
 
 /**
+ * `executeSignal` 전용 감사 기록 (후보 GV R2). 이 시점의 주문은 KIS 가 받았거나 받았을 수 있다 — 기록 실패로 던지면
+ * pending 이 사라져 같은 종목을 두 번 사거나 보유가 손절 감시 밖에 남는다. 못 쓴 줄 전체를 stderr 에 남기고 계속한다.
+ * ⛔ 다른 곳에서 쓰지 마라 — `appendJSONL` 은 던지는 것이 맞는 호출부가 더 많다.
+ */
+function appendOrderRow(row) {
+  try {
+    appendJSONL(statePath('trades.jsonl'), row)
+  } catch (e) {
+    process.stderr.write(`[executor] 🚨 trades.jsonl 기록 실패 (${e?.code ?? e?.message}) — 못 쓴 줄: ${JSON.stringify(row)}\n`)
+  }
+}
+
+/**
  * 시그널 1건을 실행. 주문 성공 시 trades.jsonl에 append하고 pending 정보를 반환.
  * dryRun=true면 실제 주문 없이 로그만.
  * @returns { pending, trade, clampedFrom } 또는 막힌 경우 { skipped, reason, detail, pending: null, trade: null }
  *          — pending을 positions.json에 부착해야 다음 틱 중복 방지
  *          — `clampedFrom` 은 매도 수량이 하향된 경우의 **원래 수량**(없으면 undefined)
+ *          — 접수 불명이면 `timedOut: true` + `detail`(오류 메시지 · 로그 전용)이 붙고 pending 은 `unconfirmed` 다
  *
  * `heldQty` 는 daemon 이 기동 잔고로 만든 원장의 값이다(E-6 §4.2). **기본값 `null`(=미지)은
  * 필수다** — ⛔ `0` 으로 바꾸면 인자를 빠뜨린 호출부 하나가 **그날 매도를 전멸시킨다.**
@@ -164,7 +178,7 @@ export async function executeSignal(signal, { dryRun = false, heldQty = null, ba
       else if (signal.side === 'sell') orderResult = await sell(args)
       else throw new Error(`알 수 없는 side: ${signal.side}`)
     } catch (e) {
-      // POST 타임아웃 — "보냈는데 응답을 못 받음". 재시도하면 중복 주문 위험(§6.2).
+      // 접수 불명 — "보냈는데 KIS 가 받았는지 모른다"(판정은 order.mjs · GV R1). 재시도하면 중복 주문 위험(§6.2).
       // 미확정 pending 을 만들어 반환하고, 다음 resolve 사이클이 KIS 체결 조회로 매칭한다.
       // 매칭 성공하면 정상 확정, 상한(180초) 안에 매칭 못 하면 매수는 포지션 제거·매도는
       // pendingOrder 제거로 승격한다(§③-4).
@@ -185,8 +199,8 @@ export async function executeSignal(signal, { dryRun = false, heldQty = null, ba
           unconfirmedReason: 'timeout',
           baseQty: base,
         }
-        // 감사 로그. orderId 없이도 "이 시각에 타임아웃이 있었다" 는 사실을 남긴다.
-        appendJSONL(statePath('trades.jsonl'), {
+        // 감사 로그. orderId 없이도 "이 시각에 접수 불명이 있었다" 는 사실을 남긴다(이벤트 이름은 옛 그대로).
+        appendOrderRow({
           ts: nowIso,
           ticker: signal.ticker,
           side: signal.side,
@@ -203,7 +217,7 @@ export async function executeSignal(signal, { dryRun = false, heldQty = null, ba
           notified: false,
           event: 'ORDER_TIMEOUT',
         })
-        return { pending, trade: null, orderResult: null, timedOut: true, clampedFrom }
+        return { pending, trade: null, orderResult: null, timedOut: true, detail: e.message, clampedFrom }
       }
       throw e
     }
@@ -226,7 +240,7 @@ export async function executeSignal(signal, { dryRun = false, heldQty = null, ba
     dryRun,
     notified: false,
   }
-  appendJSONL(statePath('trades.jsonl'), trade)
+  appendOrderRow(trade)
 
   const pending = {
     orderId: orderResult.orderId,
@@ -425,6 +439,22 @@ function kstYmd(iso) {
   return new Date(ms + 9 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '')
 }
 
+/**
+ * 이 주문을 **내기 전에** 장부에 반영한 같은 날(KST)·종목·방향의 체결 (GV R6). 데몬이 체결을 수량에 반영하는 곳은 `FILL_CONFIRMED` 를
+ * 적은 직후 한 곳이라 이 줄이 원천이다. ⛔ 메모리 목록으로 바꾸지 마라 — 오전 익절 → 재기동 → 오후 손절에서 비어 있다.
+ * ⛔ 시각 조건을 빼지 마라 — 확정 줄을 적고 보유를 저장하기 전에 꺼지면, 이 주문 자신의 줄이 앞 체결로 빠져 실보유가 격리된다.
+ * 그렇게 다시 확정된 주문은 줄이 두 개라 주문당 한 번만 센다(주문번호가 없으면 그 줄에 적어 둔 제출 시각으로 묶는다).
+ */
+function bookedFills(rows, p) {
+  const { side, submittedAt } = p.pendingOrder
+  const byOrder = new Map()
+  for (const r of rows) {
+    if (r?.event !== 'FILL_CONFIRMED' || r.dryRun !== false || r.ticker !== p.ticker || r.side !== side) continue
+    if (kstYmd(r.ts) === kstYmd(submittedAt) && Date.parse(r.ts) <= Date.parse(submittedAt)) byOrder.set(r.orderId ?? r.submittedAt ?? r.ts, r)
+  }
+  return [...byOrder.values()]
+}
+
 /** 우리 취소 수락 뒤 요약·잔고 반영 지연을 배제하는 대기 (BU §3.1 정착 ① · T1 실측 확정 81초의 7배+). */
 export const ZERO_SETTLE_MS = 600_000
 
@@ -471,6 +501,8 @@ function fallbackDue(po, now) {
  *   `getExecutions` 결과에서 회수한다. 상한 만료 순간 요약·잔고로 한 번 더 확정을 시도하고(BO §3.4),
  *   `NOT_ACCEPTED` 증명일 때만 매수 포지션을 제거한다 — 그 밖의 매수는 **격리**(가드 유지)한다.
  *   매도는 기존대로 `pendingOrder` 만 제거해 손절 감시를 되살린다.
+ *   ⛔ **"이 주문의 체결" 일 때만 확정한다 (GV R6)** — KIS 체결 조회·요약은 그날 그 종목·방향 **전체**라 같은 날 앞 체결이 섞인다.
+ *   이미 확정한 주문번호에는 매칭하지 않고 · 합계에서 앞 체결을 빼고 · 잔고와 맞춰 본다. 셋은 막는 날이 다르다 — 하나도 빼지 마라.
  *
  * ★ **상세 행이 없는 주문번호 pending**(BO R3)은 60초부터 요약 → 잔고 증분으로 확정한다(R4·R5).
  *   못 하면 가드를 유지하고 180초에 격리 알림 1건 · 점검 상한 12회에 1건 더(R6).
@@ -523,6 +555,8 @@ export async function resolvePendingOrders(
   // 미확정 pending 이 있으면 executions 를 한 번 부르고 아래 fillOf 와 재사용한다 —
   // 같은 tick 안에서 API 두 번 부르지 않는다(§5.3 rate 예산).
   const anyUnconfirmed = positions.some((p) => p.pendingOrder?.status === 'unconfirmed')
+  // ⛔ 확정 루프 안에서 읽지 마라 (GV R6) — 도중에 던지면 먼저 확정한 종목의 체결 줄이 다음 바퀴에 한 번 더 남는다.
+  const ledger = !dryRun && anyUnconfirmed ? readJSONLTolerant(statePath('trades.jsonl')).rows : []
 
   let executions = null
   let fillOf
@@ -574,7 +608,9 @@ export async function resolvePendingOrders(
       const po = p.pendingOrder
       if (po?.status !== 'unconfirmed') continue
       const submitMs = Date.parse(po.submittedAt)
+      const booked = new Set(bookedFills(ledger, p).map((r) => r.orderId))
       const match = executions.find((e) => {
+        if (booked.has(e.orderId)) return false // 이미 확정한 앞 주문이다 (GV R6)
         // GK — 신 TR 은 취소를 별도 odno 행(같은 종목·수량 · 단가 0)으로 준다. 시장가는 가격 검사가 없어 그 행에
         // 매칭되면 orderId 가 취소 행 번호가 되고 체결 0·취소로 거짓 종료된다. ⛔ `!e.orgOrderId` 로 바꾸지 마라(원주문 행도 '0000000000').
         if (e.canceled) return false
@@ -650,17 +686,28 @@ export async function resolvePendingOrders(
       fallbackLog.push({ ticker: p.ticker, msg: `체결 요약 조회 실패: ${e?.message ?? e}` })
       return { reason: 'SUMMARY_ERROR', H: null }
     }
+    // GV R6 — 앞 체결을 뺀 나머지가 이 주문의 몫이다. 주문수량 합계는 "모름" 으로 둔다 — 체결 줄의 날짜는 확정 시각이라 더 뺄 수 있고,
+    //   그때 합계가 0 이 되면 거짓 "미접수 증명" 으로 실보유 매수를 지운다. 모름이면 잔고 증분까지 맞아야 확정된다.
+    if (unconfirmed) {
+      for (const r of bookedFills(ledger, p)) {
+        if (!(r.filledQty > 0)) continue
+        s = { ordQty: null, ccldQty: s.ccldQty - r.filledQty, ccldAmt: s.ccldAmt - r.filledQty * (r.avgFillPrice > 0 ? r.avgFillPrice : NaN) }
+      }
+    }
     // 전일 주문은 잔량이 구조적으로 소멸했다(당일 유효 · BU R5) — ⓐ 와 같은 사실이다.
     const noRemaining = !!po.noRemainingAt || date < kstYmd(po.checkedAt)
     const settled = isSettled(po, now)
     const c1 = classifyCcldSummary(s, po.qty, noRemaining)
-    if (c1.kind === 'FILLED' || c1.kind === 'CANCELED_ZERO') return { fill: c1, by: 'ccld-summary' }
+    const bySummary = c1.kind === 'FILLED' || c1.kind === 'CANCELED_ZERO' ? { fill: c1, by: 'ccld-summary' } : null
+    if (bySummary && !unconfirmed) return bySummary
     if (c1.kind === 'NOT_ACCEPTED' && unconfirmed) return { notAccepted: true }
     const B = Number.isInteger(po.baseQty) ? po.baseQty : null
     // 기준점이 없으면 잔고를 불러도 확정할 수 없다 — 호출하지 않는다(규칙 1 과 같은 결과 · 예산 절약).
     const bal = B === null ? null : await balanceOnce()
     const row = bal?.get(String(p.ticker))
     const H = bal ? (row?.qty ?? 0) : null
+    // GV R6 — 이 PC 에 앞 체결 기록이 없는 날(같은 날 PC 교체)은 위의 빼기가 못 막는다. 잔고가 그만큼 움직였는지 본다(못 보면 요약을 믿는다).
+    if (bySummary && (H === null || (po.side === 'buy' ? H - B : B - H) === c1.filledQty)) return bySummary
     const c2 = classifyBalanceDelta({
       side: po.side,
       Q: po.qty,
@@ -700,7 +747,7 @@ export async function resolvePendingOrders(
   const checked = []
   const isolated = []
   const isolatedGaveUp = []
-  // 확정 체결만 모은다 — daemon 의 매도 수량 원장이 이 값으로만 증감한다(E-6 §6.3).
+  // 확정 체결만 모은다 — daemon 의 매도 수량 원장이 이 값으로만 바뀐다(E-6 §6.3).
   const fills = []
   let realizedPnlKRW = 0
   for (const p of positions) {
@@ -855,9 +902,10 @@ export async function resolvePendingOrders(
       realizedPnl,
       capitalBucket: p.capitalBucket ?? null, // EF R4-5 — 재기동 시 단기 몫 실현손익 재생(부재·null = 단기 몫)
       ...(confirmedBy ? { confirmedBy } : {}), // 상세 행 없이 확정된 경로(BO §4)
+      ...(p.pendingOrder.orderId ? {} : { submittedAt: p.pendingOrder.submittedAt }), // 주문번호 없는 확정의 식별자 — bookedFills 가 쓴다(GV R6)
       dryRun, // 드라이런 체결이 실거래 집계에 섞이지 않게 하는 표식
     })
-    // baseQty 동봉 — 원장에 키가 없던 종목(오늘 산 종목)도 확정 체결로 키가 생긴다(BO R9).
+    // baseQty 동봉 — 확정 뒤 원장은 이 값에서 계산한다(GW). 원장에 없던 종목(오늘 산 종목)의 키도 이 값으로 생긴다(BO R9).
     fills.push({
       ticker: p.ticker,
       side: p.pendingOrder.side,
