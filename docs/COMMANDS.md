@@ -67,6 +67,11 @@ node -e "const fs=require('fs'),p=require('path'),r=process.env.STOCK_ROOT||'.';
 # 분석 — 후보 DM-0 장 전 거래량 순위 응답 정렬 기준(test-gate 미등록 · KIS 2회 · 데몬 가동 중 거부 · 거래일 07:45~07:55 · 산출 cache/vr-order/)
 node --env-file=.env scripts/analysis/vr-order-probe.mjs            # 응답 30행 덤프 + 칸별 정렬 판정 (+ KRX 대조 — 미게시면 생략)
 node --env-file=.env scripts/analysis/vr-order-probe.mjs --krx      # 08:21 KRX 게시 뒤 마지막 덤프를 KRX 전일 거래량 순위와 대조(KIS 0)
+# 분석 — 후보 GZ 0단계: 모의 계좌 1주 실측(test-gate 미등록 · 모의 키 전용 — 실전 주소·live 면 KIS 0건으로 끝난다 · STOCK_ROOT·BACKTEST_DATA_DIR 필수 · 데몬·재배치·계획 편성이 도는 PC 에서는 거부)
+#   사람이 창을 열어 켠다(같은 날 미리 켜 두면 시각까지 기다린다 · 끝날 때까지 창을 닫지 않는다) · 주문 기록 state/night/probe-<산 날>.json · 원문 cache/auction-probe/ · 12-30 과 개장이 늦는 날에는 사지 않는다
+node --env-file=C:\code\StockData\.env scripts/analysis/auction-probe.mjs pm      # 거래일 15:15 까지 시작 — 시세 45건 재기 · 005930 1주 지정가 매수(15:21:30) · 체결 확인(15:32) · KIS 약 55건
+node --env-file=C:\code\StockData\.env scripts/analysis/auction-probe.mjs am      # 다음 거래일 08:45 까지 시작 — 체결이 확인된 그 1주만 시장가 매도(08:50 · 거부되면 08:55 · 09:00:05) · 합격표 · KIS 3~5건
+node --env-file=C:\code\StockData\.env scripts/analysis/auction-probe.mjs check   # 합격표만 다시(KIS 0 · KRX 일봉만 받는다)
 # ⚠️ KRX 백테스트 원천의 정본 보관처는 mini_pc 리포 루트 backtest-data/(gitignore) — 분석 도구는 BACKTEST_DATA_DIR > backtest-data/ > cache/l-backtest/ 순으로 찾는다(scripts/analysis/bt-paths.mjs · 실행 첫 줄 [backtest-data] 로 확인) · 클라우드에서 받았으면 mini_pc 로 옮긴다(⛔ git·공유 금지 · docs/WORK-2026-11-04-dn-strategy-redesign-plan.md §13)
 # 분석 — 통합 계좌 백테스트(후보 DS·DU · KIS·LLM 0 · state/ 읽기 전용 · test-gate 는 G-DU* 만) — **평소에는 GUI "백테스트" 탭으로 돌린다**(전략 조합·기간·자금 선택 · 결과는 Supabase backtest_runs 누적 · 원천 폴더 지정 · KRX 에서 받기). 명령줄은 진단·복구용:
 node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --single --from 2024-01-02 --to 2026-11-02 --equity 100000000   # 현재 state/ 설정 1회(보수·낙관) · --settings-patch <json> 가상 조합 · --seed 출하 기본
