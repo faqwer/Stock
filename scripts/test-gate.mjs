@@ -40458,4 +40458,413 @@ console.log('\n후보 GV — 주문 접수 여부 불명 · 포지션 저장 실
     assert.deepEqual(codes, [3, 3], '① 지금 값에 가감 · ⑤ 체결에서 baseQty 제거를 끝단 게이트가 단언으로 잡지 못했다')
   })
 }
+// ── 후보 HA — AI 종목 고르기 기록 시험(주문 없음) ──────────────────────────
+{
+  const haRoot = join(import.meta.dirname, '..')
+  const HA = await import('./analysis/ai-pick.mjs')
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough, Writable } = await import('node:stream')
+  const haTmp = mkdtempSync(join(tmpdir(), 'gate-ha-'))
+  const at = (iso) => () => Date.parse(`${iso}+09:00`)
+  // 가짜 일봉 — 2026-12-29(화) 아침이 보는 것은 12-24·12-28 이 아니라 전전 거래일 12-24 까지다(12-25 는 쉰다).
+  const DAYS10 = ['20261211', '20261214', '20261215', '20261216', '20261217', '20261218', '20261221', '20261222', '20261223', '20261224']
+  const code = (i) => `${String(10000 + i)}0`
+  /** 행 = [코드,이름,시,고,저,종,거래량,거래대금,시총,_,_,전일대비] */
+  const row = (c, o = {}) => [c, o.name ?? `종목${c}`, o.open ?? 5000, 0, 0, o.close ?? 5000, 1, o.value ?? 1e9, 1e12, 0, 0, o.chg ?? 0]
+  const put = (dir, d, kospi, kosdaq) => {
+    writeFileSync(join(dir, `KOSPI-${d}.json`), JSON.stringify(kospi))
+    writeFileSync(join(dir, `KOSDAQ-${d}.json`), JSON.stringify(kosdaq))
+  }
+  const market = (scale = 1) => [
+    Array.from({ length: 20 }, (_, i) => row(code(i), { value: (100 - i) * 1e9 * scale })),
+    Array.from({ length: 20 }, (_, i) => row(code(20 + i), { value: (80 - i) * 1e9 * scale })),
+  ]
+  const mk = () => {
+    const root = mkdtempSync(join(haTmp, 'r-'))
+    const extDir = join(root, 'ext')
+    mkdirSync(extDir)
+    for (const d of DAYS10) put(extDir, d, ...market())
+    return { dir: join(root, 'out'), extDir }
+  }
+  const TICKERS = Array.from({ length: 30 }, (_, i) => code(i))
+  const item = (ticker, o = {}) => ({ ticker, confidence: 'low', reason: '뉴스 없음', ...o })
+  const good = (o = {}) => ({ risk: 'normal', riskReason: '특이 없음', picks: [0, 1, 2, 3, 4].map((i) => item(code(i))), avoid: [5, 6, 7].map((i) => item(code(i))), ...o })
+  const AUTH = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'pro' }
+  /** 가짜 claude — 부른 횟수와 보낸 글을 남긴다. */
+  const cli = ({ answer = good(), auth = AUTH, keySource = 'none', exit = 0 } = {}) => {
+    const calls = { main: 0, sent: '', env: null, args: null }
+    return {
+      calls,
+      spawnSyncImpl: () => ({ status: 0, stdout: JSON.stringify(auth) }),
+      spawnImpl: (_c, args, opts) => {
+        calls.main += 1
+        calls.args = args
+        calls.env = opts.env
+        const ch = new EventEmitter()
+        ch.pid = 1
+        ch.stdout = new PassThrough()
+        ch.stderr = new PassThrough()
+        ch.stdin = new Writable({ write(c, _e, cb) { calls.sent += c; cb() } })
+        let closed = false
+        const close = (c) => { if (!closed) { closed = true; ch.stdout.end(); setTimeout(() => ch.emit('close', c, null), 5) } }
+        ch.kill = () => close(null)
+        setImmediate(() => {
+          const lines = [
+            { type: 'system', subtype: 'init', apiKeySource: keySource, tools: [], mcp_servers: [], model: 'sonnet-test' },
+            { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'WebSearch', input: {} }] } },
+            { type: 'result', subtype: 'success', is_error: false, structured_output: answer },
+          ]
+          for (const l of lines) if (!closed) ch.stdout.write(`${JSON.stringify(l)}\n`)
+          setTimeout(() => close(exit), 5)
+        })
+        return ch
+      },
+    }
+  }
+  const noFetch = () => false
+  const run = (w, c, o = {}) => HA.pick({ ...w, nowMs: at('2026-12-29T08:20:00'), env: { PATH: '/x' }, fetchImpl: noFetch, spawnImpl: c.spawnImpl, spawnSyncImpl: c.spawnSyncImpl, ...o })
+  const saved = (w, f = '2026-12-29.json') => JSON.parse(readFileSync(join(w.dir, f), 'utf8'))
+
+  await check('G-HA1 ★ 답 검사 — 하나라도 어긋나면 통째로 버린다(부분 채택 0)', async () => {
+    const P = (o) => HA.parsePicks(JSON.stringify(o), TICKERS)
+    assert.deepEqual(P(good()), good())
+    const pk = good().picks
+    const bad = {
+      '4개': good({ picks: pk.slice(1) }),
+      '6개': good({ picks: [...pk, item(code(9))] }),
+      '피하기 2개': good({ avoid: good().avoid.slice(1) }),
+      '목록 밖': good({ picks: [item('999990'), ...pk.slice(1)] }),
+      '사기와 피하기 겹침': good({ avoid: [item(code(0)), item(code(6)), item(code(7))] }),
+      '같은 종목 두 번': good({ picks: [pk[1], ...pk.slice(1)] }),
+      '이유 빈칸': good({ picks: [item(code(0), { reason: ' ' }), ...pk.slice(1)] }),
+      '이유 201자': good({ picks: [item(code(0), { reason: '가'.repeat(201) }), ...pk.slice(1)] }),
+      '확신 없음': good({ picks: [{ ticker: code(0), reason: 'a' }, ...pk.slice(1)] }),
+      '모르는 위험도': good({ risk: 'high' }),
+      '위험도 이유 없음': good({ riskReason: '' }),
+      '가격을 덧붙임': good({ picks: [item(code(0), { price: 100 }), ...pk.slice(1)] }),
+      '키 하나 더': good({ note: 'x' }),
+    }
+    for (const [why, o] of Object.entries(bad)) assert.equal(P(o), null, why)
+    for (const t of ['', '{', 'null', '[]', undefined]) assert.equal(HA.parsePicks(t, TICKERS), null, `깨진 답: ${t}`)
+    assert.ok(P(good({ picks: [item(code(0), { reason: '가'.repeat(200) }), ...pk.slice(1)] })), '200자는 받는다')
+    const w = mk()
+    assert.equal(await run(w, cli({ answer: bad['4개'] })), 'INVALID')
+    assert.equal(saved(w).answer, undefined, '버린 답이 기록에 남았다')
+  })
+
+  await check('G-HA2 ★ 목록 — 전전 거래일까지만 본다(어제 파일이 있어도 같다) · 모자라면 NO_LIST 이고 AI 0', async () => {
+    const w = mk()
+    const c = cli()
+    assert.equal(await run(w, c), 'OK')
+    const a = saved(w)
+    assert.equal(a.listDate, '2026-12-24')
+    assert.deepEqual(a.list.map((x) => x.ticker), [...a.list].sort((x, y) => x.rank - y.rank).map((x) => x.ticker))
+    assert.deepEqual([a.list.length, a.list[0].ticker, a.list[29].rank], [30, code(0), 30])
+    const w2 = mk()
+    put(w2.extDir, '20261228', [row('777770', { value: 9e15 })], [row('888880', { value: 9e15 })])
+    await run(w2, cli())
+    assert.deepEqual(saved(w2).list, a.list, '어제 일봉이 목록을 바꿨다')
+    for (const [why, kill] of [['파일 없음', (d) => rmSync(join(d, 'KOSDAQ-20261222.json'))], ['빈 파일', (d) => writeFileSync(join(d, 'KOSPI-20261224.json'), '[]')]]) {
+      const w3 = mk()
+      kill(w3.extDir)
+      const c3 = cli()
+      const asked = []
+      assert.equal(await run(w3, c3, { fetchImpl: (f, t) => (asked.push([f, t]), false) }), 'NO_LIST', why)
+      assert.equal(c3.calls.main, 0, `${why}: AI 를 불렀다`)
+      assert.equal(asked.length, 1)
+      assert.equal(asked[0][1], '2026-12-24', '받는 끝 날짜가 전전 거래일이 아니다')
+    }
+    // 최근 10거래일을 메운다(목록에 쓰는 5일보다 앞도)
+    const w5 = mk()
+    rmSync(join(w5.extDir, 'KOSPI-20261211.json'))
+    const asked = []
+    assert.equal(await run(w5, cli(), { fetchImpl: (f, t) => (asked.push([f, t]), false) }), 'OK')
+    assert.deepEqual(asked, [['2026-12-11', '2026-12-24']])
+    // 마지막 날 하루만 거래가 터진 종목은 5일 평균으로는 못 들어온다
+    const w6 = mk()
+    put(w6.extDir, '20261224', [...market()[0], row('000070', { value: 200e9 })], market()[1])
+    assert.deepEqual(HA.buildList(HA.makeDays(w6.extDir), '2026-12-24'), a.list, '하루치 거래대금으로 줄을 세웠다')
+    // 우선주·스팩·리츠·싼 종목·쉰 종목은 뺀다
+    const day = HA.makeDays(mk().extDir)
+    const w4 = mk()
+    put(w4.extDir, '20261224', [...market()[0], row('000015', { value: 9e15 }), row('000020', { name: '가나스팩1호', value: 9e15 }), row('000030', { name: '가나리츠', value: 9e15 }), row('000040', { close: 999, value: 9e15 }), row('000050', { open: 0, value: 9e15 })], market()[1])
+    assert.deepEqual(HA.buildList(HA.makeDays(w4.extDir), '2026-12-24'), HA.buildList(day, '2026-12-24'))
+  })
+
+  await check('G-HA3 ★★ 과금 봉인 — 구독 확인 실패면 AI 0 · API 키 신호가 보이면 버린다 · 키는 자식에게 가지 않는다', async () => {
+    for (const auth of [{ ...AUTH, loggedIn: false }, { ...AUTH, authMethod: 'api_key' }, { ...AUTH, subscriptionType: null }, {}]) {
+      const w = mk()
+      const c = cli({ auth })
+      assert.equal(await run(w, c), 'BILLING_GUARD')
+      assert.equal(c.calls.main, 0)
+    }
+    const w = mk()
+    assert.equal(await run(w, cli({ keySource: 'ANTHROPIC_API_KEY' })), 'BILLING_GUARD')
+    assert.equal(saved(w).answer, undefined)
+    // 켜진 뒤 과금 신호로 막힌 것도 하루 두 번에 센다
+    assert.equal(await run(w, cli({ keySource: 'ANTHROPIC_API_KEY' })), 'BILLING_GUARD')
+    assert.equal(await run(w, cli()), 'LIMIT')
+    const c = cli()
+    await run(mk(), c, { env: { PATH: '/x', ANTHROPIC_API_KEY: 'k', KIS_APP_KEY: 'k', KRX_API_KEY: 'k' } })
+    assert.deepEqual(Object.keys(c.calls.env).filter((k) => /ANTHROPIC|KIS|KRX/.test(k)), [], '키가 AI 프로그램으로 넘어갔다')
+    assert.equal(c.calls.args[c.calls.args.indexOf('--tools') + 1], 'WebSearch,WebFetch')
+  })
+
+  await check('G-HA4 ★ 시각 — 08:57 이후 답은 LATE · 08:00~08:57 밖과 쉬는 날은 파일 0', async () => {
+    const w = mk()
+    let n = 0
+    const c = cli()
+    // 시작 시각을 읽는 동안은 08:56, AI 를 부른 뒤에는 08:57 이다.
+    assert.equal(await run(w, c, { nowMs: () => at(c.calls.main ? '2026-12-29T08:57:00' : '2026-12-29T08:56:00')() + n++ }), 'LATE')
+    assert.equal(saved(w).answer, undefined, '늦은 답이 기록에 남았다')
+    // 일봉을 받다가 08:57 을 넘기면 부르지 않는다
+    const w3 = mk()
+    rmSync(join(w3.extDir, 'KOSPI-20261211.json'))
+    const c3 = cli()
+    let t3 = '2026-12-29T08:56:30'
+    assert.equal(await run(w3, c3, { nowMs: () => at(t3)(), fetchImpl: () => ((t3 = '2026-12-29T08:57:30'), true) }), 'OUT_OF_HOURS')
+    assert.deepEqual([c3.calls.main, existsSync(w3.dir)], [0, false])
+    for (const [t, want] of [['2026-12-29T07:59:59', 'OUT_OF_HOURS'], ['2026-12-29T08:57:00', 'OUT_OF_HOURS'], ['2026-12-29T15:00:00', 'OUT_OF_HOURS'], ['2026-12-25T08:20:00', 'HOLIDAY'], ['2026-12-26T08:20:00', 'HOLIDAY']]) {
+      const w2 = mk()
+      const c2 = cli()
+      assert.equal(await run(w2, c2, { nowMs: at(t) }), want, t)
+      assert.deepEqual([c2.calls.main, existsSync(w2.dir)], [0, false], t)
+    }
+  })
+
+  await check('G-HA5 ★★ 하루 한 번만 정한다 — OK 뒤 다시 부르지 않는다 · 실패한 날만 한 번 더 · 도중에 꺼져도 두 번을 넘지 않는다', async () => {
+    const w = mk()
+    assert.equal(await run(w, cli()), 'OK')
+    const bytes = readFileSync(join(w.dir, '2026-12-29.json'), 'utf8')
+    const c = cli({ answer: good({ risk: 'danger' }) })
+    assert.equal(await run(w, c), 'DONE')
+    assert.deepEqual([c.calls.main, readFileSync(join(w.dir, '2026-12-29.json'), 'utf8') === bytes], [0, true])
+    const w2 = mk()
+    assert.equal(await run(w2, cli({ answer: {} })), 'INVALID')
+    assert.equal(await run(w2, cli(), { nowMs: at('2026-12-29T08:35:00') }), 'OK')
+    assert.deepEqual(saved(w2).attempts.map((x) => x.status), ['INVALID', 'OK'], '첫 시도가 사라졌다')
+    const w3 = mk()
+    for (const s of ['INVALID', 'INVALID', 'LIMIT']) assert.equal(await run(w3, cli({ answer: {} })), s)
+    // 부르기 전에 적은 STARTED 가 남은 채 꺼진 날
+    const w4 = mk()
+    mkdirSync(w4.dir)
+    const started = { startedAt: '2026-12-28T23:20:00.000Z', status: 'STARTED' }
+    writeFileSync(join(w4.dir, '2026-12-29.json'), JSON.stringify({ date: '2026-12-29', attempts: [started] }))
+    assert.equal(await run(w4, cli(), { nowMs: at('2026-12-29T08:22:00') }), 'BUSY')
+    assert.equal(await run(w4, cli({ answer: {} }), { nowMs: at('2026-12-29T08:35:00') }), 'INVALID')
+    assert.equal(await run(w4, cli(), { nowMs: at('2026-12-29T08:40:00') }), 'LIMIT')
+    // 깨진 기록은 덮어쓰지 않는다
+    const w5 = mk()
+    mkdirSync(w5.dir)
+    writeFileSync(join(w5.dir, '2026-12-29.json'), '{깨짐')
+    await assert.rejects(() => run(w5, cli()))
+    writeFileSync(join(w5.dir, '2026-12-29.json'), '')
+    await assert.rejects(() => run(w5, cli()), /비었다/)
+    assert.ok(HA.report({ ...w5, today: '2026-12-29' }).join().includes('깨진 기록 2026-12-29.json'))
+    // 일봉을 받는 사이 다른 실행이 남긴 답을 덮지 않는다
+    const w7 = mk()
+    rmSync(join(w7.extDir, 'KOSPI-20261211.json'))
+    const c7 = cli()
+    const other = JSON.stringify({ date: '2026-12-29', status: 'OK', attempts: [{ status: 'OK' }] })
+    const race = () => (mkdirSync(w7.dir), writeFileSync(join(w7.dir, '2026-12-29.json'), other), true)
+    assert.equal(await run(w7, c7, { fetchImpl: race }), 'DONE')
+    assert.deepEqual([c7.calls.main, readFileSync(join(w7.dir, '2026-12-29.json'), 'utf8')], [0, other])
+    // 시험 실행은 따로 남고 그날 기록을 막지 않는다
+    const w6 = mk()
+    assert.equal(await run(w6, cli(), { trial: true, nowMs: at('2026-12-29T21:00:00') }), 'OK')
+    assert.deepEqual(readdirSync(w6.dir), ['2026-12-29.trial.json'])
+    assert.ok(HA.report({ ...w6, today: '2026-12-29' }).includes('아직 기록이 없다'), '시험 실행을 셌다')
+  })
+
+  await check('G-HA6 ★ AI 에게 간 글 — 날짜와 코드·이름·시장뿐이고 코드 순서다(가격·거래대금·순위 0)', async () => {
+    const w = mk()
+    const c = cli()
+    await run(w, c)
+    const sent = JSON.parse(c.calls.sent.slice(c.calls.sent.indexOf('[')))
+    assert.ok(sent.every((x) => Object.keys(x).join() === 'ticker,name,market'), '세 가지 말고 다른 것이 갔다')
+    assert.deepEqual(sent.map((x) => x.ticker), saved(w).list.map((x) => x.ticker).sort())
+    assert.equal(c.calls.sent.slice(0, c.calls.sent.indexOf('[')), '오늘(KST) 2026-12-29 장 시작 전이다.\n종목 목록(JSON): ')
+  })
+
+  // 채점용 가짜 일봉 — 값은 손으로 셌다.
+  const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1e-12, `${why}: ${a} ≠ ${b}`)
+  check('G-HA7 ★★ 채점 — 분할·거래정지·상한가 시작·못 산 날·아직 없는 날을 손으로 계산한 값과 비교', () => {
+    const w = mk()
+    // 12-22 시가에 사서 12-23 시가에 판다(정지면 12-24 · 12-28 …)
+    const base = (over) => TICKERS.map((c, i) => over[i] ?? row(c, { open: 1000, close: 1000 })).filter(Boolean)
+    const at3 = (d, over) => put(w.extDir, d, base(over), [row('999990')])
+    at3('20261222', {
+      0: row(code(0), { open: 1000, close: 1100, chg: 100 }),
+      1: row(code(1), { open: 5000, close: 5000 }), // 다음 날 5:1 분할
+      2: row(code(2), { open: 1000, close: 1000 }), // 이틀 정지
+      3: row(code(3), { open: 1280, close: 1300, chg: 300 }), // 기준가 1000 에서 +28% 시작
+      4: row(code(4), { open: 0, close: 1000 }), // 정지 중
+      5: row(code(5), { open: 1000, close: 1000 }),
+      8: row(code(8), { open: 1000, close: 1000 }), // 하루 정지한 채 5:1 분할
+    })
+    at3('20261223', {
+      0: row(code(0), { open: 1050, close: 1000, chg: -100 }),
+      1: row(code(1), { open: 1100, close: 1000, chg: 0 }), // 기준가 1000 = 5000/5
+      2: row(code(2), { open: 0, close: 1000 }),
+      5: row(code(5), { open: 900, close: 900, chg: -100 }),
+      8: row(code(8), { open: 0, close: 1000 }),
+    })
+    at3('20261224', { 2: row(code(2), { open: 700, close: 700, chg: -300 }), 8: row(code(8), { open: 220, close: 200 }) })
+    const day = HA.makeDays(w.extDir)
+    const T = (i, d = '2026-12-22') => HA.tradeOf(day, d, code(i))
+    near(T(0).ret, 0.05, '보통 날')
+    near(T(0).intraday, 0.1, '낮')
+    near(T(0).night, 1050 / 1100 - 1, '밤')
+    near(T(1).ret, 0.1, '분할 — 1100×5/5000')
+    near(T(2).ret, -0.3, '하루 정지 뒤 시가')
+    near(T(8).ret, 0.1, '정지와 분할이 겹친 날 — 220×5/1000')
+    assert.deepEqual([T(2).halted, T(2).exit, T(0).halted, T(3), T(4), HA.tradeOf(day, '2026-12-22', '123450')], [true, '2026-12-24', false, 'NO_BUY', 'NO_BUY', 'NO_BUY'])
+    assert.equal(T(0, '2026-12-24'), 'WAIT', '다음 날 일봉이 없는데 채점했다')
+    const rec = { date: '2026-12-22', list: TICKERS.map((ticker, i) => ({ ticker, rank: i + 1 })), answer: good(), attempts: [{ init: { model: 'm' } }], noSearch: false }
+    const s = HA.scoreDay(day, rec)
+    near(s.pick, (0.05 + 0.1 - 0.3) / 3, '산 3종목만 평균')
+    near(s.list, (0.05 + 0.1 - 0.3 - 0.1 + 0.1) / 28, '목록도 같은 2종목을 뺀다')
+    near(s.net, s.pick - 0.002 - 0.000281054 - 0.001, '비용')
+    near(s.top, s.pick, '거래대금 상위 5')
+    near(s.avoid, -0.1 / 3, '피할 3종목')
+    assert.deepEqual([s.crash, s.halted], [[1, 3, 2, 28], 2])
+    // 5종목 모두 못 산 날 = 세지 않음 · 빈 일봉 = 기다림(쉰 날인지는 달력이 정한다)
+    const all = { ...rec, answer: good({ picks: [3, 4, 3, 4, 3].map((i) => item(code(i))) }) }
+    assert.equal(HA.scoreDay(day, all), 'VOID')
+    put(w.extDir, '20261222', [], [])
+    assert.equal(HA.scoreDay(HA.makeDays(w.extDir), rec), 'WAIT')
+    assert.equal(HA.scoreDay(day, { ...rec, date: '2026-12-25' }), 'VOID', '휴장으로 바뀐 날을 기다린다')
+    // 20거래일 넘게 거래가 없으면 마지막 종가로 끝낸다
+    const stuck = (iso) => new Map([['A', iso === '2026-06-01' ? { open: 1000, close: 1000, base: 1000 } : { open: 0, close: 200, base: 200 }]]) // 정지 중 5:1 분할
+    const z = HA.tradeOf(stuck, '2026-06-01', 'A')
+    assert.deepEqual([z.ret, z.halted], [0, true])
+    // 코스피 20일선 — 시가총액 가중 등락률. 큰 종목이 내리면 작은 종목이 올라도 아래다.
+    const idx = (big) => () => new Map([['A', { market: 'KOSPI', close: 100 + big, base: 100, cap: 9e12 }], ['B', { market: 'KOSPI', close: 100 - big, base: 100, cap: 1e12 }], ['C', { market: 'KOSDAQ', close: 1, base: 100, cap: 9e15 }]])
+    assert.deepEqual([HA.aboveMa20(idx(1), '2026-12-22'), HA.aboveMa20(idx(-1), '2026-12-22'), HA.aboveMa20(() => null, '2026-12-22')], [true, false, null])
+    const askedDays = []
+    HA.aboveMa20((d) => (askedDays.push(d), idx(1)()), '2026-12-22')
+    assert.deepEqual([askedDays.length, askedDays.at(-1)], [20, '2026-12-21'], '당일 값을 미리 봤다')
+    // 14일 오르고 6일 내렸다 — 시작보다는 높지만 20일 평균보다는 낮다
+    let nth = 0
+    assert.equal(HA.aboveMa20(() => idx(nth++ < 14 ? 2 : -2)(), '2026-12-22'), false)
+  })
+
+  check('G-HA7b ★ 250일 판정 — 여섯 조건·피하기 두 조건이 저마다 혼자서 떨어뜨린다', () => {
+    // 기본: 매일 목록보다 +0.5%p 안팎 · 비용 뒤 플러스
+    const day0 = (i, o = {}) => ({ diff: 0.005 + (i % 2 ? 0.01 : -0.01), net: 0.002, pick: 0.005, top: 0, list: 0, avoid: -0.01, crash: [1, 3, 1, 30], ...o })
+    const S = (f = () => ({})) => Array.from({ length: 250 }, (_, i) => day0(i, f(i)))
+    const up = (i) => i % 4 < 2
+    const J = (f, u = up) => HA.judge(S(f), Array.from({ length: 250 }, (_, i) => u(i)))
+    assert.deepEqual([J().pick, J().avoid], [[true, true, true, true, true, true], [true, true]])
+    assert.equal(J((i) => ({ diff: 0.0005 + (i % 2 ? 0.01 : -0.01) })).pick[0], false, '① t 2 미만')
+    assert.deepEqual(J(() => ({ net: -0.0001 })).pick, [true, false, true, true, true, true], '②')
+    assert.deepEqual(J(() => ({ top: 0.006 })).pick, [true, true, false, true, true, true], '③')
+    assert.equal(J((i) => (i < 125 ? { diff: 0.03 + (i % 2) * 0.01 } : { diff: -0.001 })).pick[3], false, '④ 두 구간만 플러스')
+    assert.equal(J((i) => ({ diff: i < 3 ? 0.9 : -0.001 })).pick[4], false, '⑤ 사흘이 만든 성적')
+    assert.equal(J((i) => ({ diff: up(i) ? 0.02 : -0.001 })).pick[5], false, '⑥ 한쪽 장에서만')
+    assert.equal(J(undefined, () => true).pick[5], false, '⑥ 한쪽 장이 없으면 통과가 아니다')
+    near(J((i) => ({ top: i === 0 ? null : 0.002 })).top, 0.003, '상위 5를 못 산 날을 0% 로 셌다')
+    assert.deepEqual(J(() => ({ crash: [1, 3, 9, 30] })).avoid, [false, true])
+    assert.deepEqual(J(() => ({ avoid: 0.01 })).avoid, [true, false])
+  })
+
+  check('G-HA8 ★★ 매매 경로에 닿지 않는다 · 60일·250일 밖에서는 성적을 찍지 않는다', () => {
+    const files = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (['node_modules', 'dist', 'release'].includes(e.name) ? [] : e.isDirectory() ? files(join(d, e.name)) : /\.(m?[jt]sx?|cjs)$/.test(e.name) ? [join(d, e.name)] : []))
+    const live = [...['engine', 'gui', 'frontend'].flatMap((d) => files(join(haRoot, d))), ...readdirSync(join(haRoot, 'scripts')).filter((f) => f.endsWith('.mjs') && f !== 'test-gate.mjs').map((f) => join(haRoot, 'scripts', f))]
+    assert.ok(live.length > 100, '훑은 파일이 너무 적다')
+    assert.deepEqual(live.filter((f) => readFileSync(f, 'utf8').includes('ai-pick')), [], '매매 경로가 AI 기록을 읽는다')
+    const src = readFileSync(join(haRoot, 'scripts', 'analysis', 'ai-pick.mjs'), 'utf8')
+    const imports = [...src.matchAll(/from '(\.[^']+)'/g)].map((m) => m[1])
+    assert.deepEqual(imports, ['../../engine/calendar.mjs', '../../engine/paths.mjs', '../../engine/state.mjs', '../enrich-candidates.mjs', '../llm-providers.mjs', './bt-paths.mjs'], '새로 가져다 쓴 모듈 — 주문·알림·KIS 가 아닌지 확인하라')
+
+    // 거래일 n개를 채운 가짜 기록 — 산 5종목만 매일 +1%
+    const w = mk()
+    mkdirSync(w.dir)
+    const all = []
+    for (let d = new Date('2026-01-02T12:00:00+09:00'); all.length < 260; d = nextTradingDay(d)) all.push(kstParts(d).isoDate)
+    const model = { init: { model: 'm' } }
+    for (const [i, d] of all.entries()) {
+      put(w.extDir, d.replaceAll('-', ''), TICKERS.map((c, k) => (k < 5 ? row(c, { open: 1000 + i, close: 1000 + i, chg: 1 }) : row(c, { open: 1000, close: 1000 }))), [row('999990')])
+    }
+    const protocol = HA.protocolOf()
+    const write = (from, to, o = {}) => { for (const d of all.slice(from, to)) writeFileSync(join(w.dir, `${d}.json`), JSON.stringify({ date: d, protocol, status: 'OK', list: TICKERS.map((ticker, k) => ({ ticker, rank: k + 1 })), answer: good(), attempts: [model], noSearch: false, ...o })) }
+    const R = (last) => HA.report({ ...w, today: all[last] }).join('\n')
+    write(0, 59)
+    assert.ok(!/%|t \d|\[60일|\[250일/.test(R(58)), '59일에 성적이나 점검이 나왔다')
+    write(59, 60)
+    assert.match(R(59), /\[60일 점검\] 계속 — 통과했다는 뜻이 아니다/)
+    assert.ok(!/%/.test(R(59)), '60일에 수익 숫자가 나왔다')
+    // 60일째의 다음 날 일봉이 아직 없으면 점검을 미룬다
+    const after = join(w.extDir, `KOSPI-${all[60].replaceAll('-', '')}.json`)
+    const keep = readFileSync(after)
+    rmSync(after)
+    assert.ok(!/\[60일/.test(R(59)), '채점이 안 끝났는데 점검을 냈다')
+    writeFileSync(after, keep)
+    const hole = join(w.extDir, `KOSPI-${all[30].replaceAll('-', '')}.json`)
+    const old = readFileSync(hole)
+    rmSync(hole)
+    assert.ok(R(59).includes(`일봉이 없는 날 ${all[30]}`), '빠진 일봉을 알리지 않는다')
+    writeFileSync(hole, old)
+    assert.ok(!/일봉이 없는 날/.test(R(59)))
+    write(60, 249)
+    assert.ok(!/%|\[250일/.test(R(248)), '249일에 성적이 나왔다')
+    write(249, 250)
+    assert.match(R(249), /\[250일 판정 · 고르기\]/)
+    // 60일을 본 뒤의 값은 앞 60일로 굳어 있다 — 뒤가 나빠져도 바뀌지 않는다
+    assert.ok(R(249).includes('[60일 점검] 계속'))
+    // 옛 지시문의 기록은 세지 않는다
+    write(0, 250, { protocol: 'old' })
+    assert.ok(R(249).includes('아직 기록이 없다'))
+    // 75거래일이 지나도 60일이 안 차면 중단 · 연속 실패 경고
+    write(0, 75, { status: 'FAILED' })
+    write(0, 50)
+    assert.match(R(74), /25거래일 연속 실패/)
+    assert.ok(!/75거래일이 지났는데/.test(R(74)), '75일째 아침 — 두 번째 예약이 남았는데 중단을 냈다')
+    assert.match(R(75), /⚠️ \[60일 점검\] 중단 — 75거래일이 지났는데/)
+    write(75, 100)
+    assert.match(R(99), /중단 — 75거래일/, '늦게 채운 60일이 중단을 뒤집었다')
+    assert.ok(!/계속/.test(R(99)))
+
+    // 산 5종목의 값을 바꿔 가며 끝까지 — 순위는 뒤집어 상위 5와 겹치지 않게 한다
+    const story = (price) => {
+      let was = null
+      for (const [i, d] of all.entries()) {
+        const big = Math.round(1e5 + 2e4 * Math.sin(i / 9)) // 코스피를 20일선 위아래로 흔드는 큰 종목
+        const p = price(i)
+        const idxRow = row('999980', { open: big, close: big, chg: big - (was?.big ?? big) })
+        idxRow[8] = 1e16
+        const rows = TICKERS.map((c, k) => (k < 5 ? row(c, { open: p, close: p, chg: p - (was?.p ?? p) }) : row(c, { open: 1000, close: 1000 })))
+        writeFileSync(join(w.extDir, `KOSPI-${d.replaceAll('-', '')}.json`), JSON.stringify([...rows, idxRow]))
+        was = { big, p }
+      }
+      return R(249)
+    }
+    write(0, 250, { list: TICKERS.map((ticker, k) => ({ ticker, rank: 30 - k })) })
+    assert.match(story((i) => 9000 - i * 20), /⚠️ \[60일 점검\] 중단 — 목록 평균보다 뚜렷이 나쁘다/)
+    assert.ok(!/250일/.test(R(249)), '중단된 시험의 250일 성적을 열었다')
+    const flip = story((i) => (i <= 60 ? 1000 + i * 10 : 1600 - (i - 60)))
+    assert.match(flip, /\[60일 점검\] 계속/, '앞 60일이 아니라 다른 60일을 봤다')
+    assert.match(flip, /\[250일 판정 · 고르기\] 실패/)
+    const win = story((i) => 1000 * 1.01 ** i)
+    assert.match(win, /\[250일 판정 · 고르기\] 통과/)
+    assert.match(win, /\[250일 판정 · 피하기\] 실패/)
+    const day = HA.makeDays(w.extDir)
+    const ups = all.slice(0, 250).map((d) => HA.aboveMa20(day, d))
+    const n = (v) => ups.filter((x) => x === v).length
+    assert.notEqual(n(true), n(false))
+    assert.ok(win.includes(`위 ${n(true)}일 `) && win.includes(`아래 ${n(false)}일 `) && win.includes(`모름 ${n(null)}일`), '20일선 위·아래가 뒤바뀌었다')
+  })
+
+  // 지문은 줄바꿈 방식에 흔들리지 않는다(git 이 CRLF 로 바꿔도 처음부터 다시 세지 않는다)
+  check('G-HA9 지시문 지문 — 줄바꿈이 달라도 같고 글자가 달라지면 다르다', () => {
+    const f = (s) => {
+      const p = join(haTmp, `p-${Math.random()}.md`)
+      writeFileSync(p, s)
+      return HA.protocolOf(p)
+    }
+    assert.equal(f('a\nb\n'), f('a\r\nb\r\n'))
+    assert.notEqual(f('a\nb\n'), f('a\nc\n'))
+  })
+  rmSync(haTmp, { recursive: true, force: true })
+}
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

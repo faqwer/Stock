@@ -72,6 +72,12 @@ node --env-file=.env scripts/analysis/vr-order-probe.mjs --krx      # 08:21 KRX 
 node --env-file=C:\code\StockData\.env scripts/analysis/auction-probe.mjs pm      # 거래일 15:15 까지 시작 — 시세 45건 재기 · 005930 1주 지정가 매수(15:21:30) · 체결 확인(15:32) · KIS 약 55건
 node --env-file=C:\code\StockData\.env scripts/analysis/auction-probe.mjs am      # 다음 거래일 08:45 까지 시작 — 체결이 확인된 그 1주만 시장가 매도(08:50 · 거부되면 08:55 · 09:00:05) · 합격표 · KIS 3~5건
 node --env-file=C:\code\StockData\.env scripts/analysis/auction-probe.mjs check   # 합격표만 다시(KIS 0 · KRX 일봉만 받는다)
+# 분석 — 후보 HA: AI 종목 고르기·피하기 기록(주문·KIS·텔레그램 0 · 실거래 계획 무반영 · 메인 PC 만 · Pro 구독 CLI 필요(2.1.259 이상 · claude.exe 가 PATH 에) · 기록 state/ai-pick/)
+node scripts/analysis/ai-pick.mjs pick --trial    # 시험 실행 — 아무 때나 · 세지 않는다 · AI 1회 · 모자란 일봉만 KRX 에서 받는다(하루 2건)
+node scripts/analysis/ai-pick.mjs pick            # 거래일 08:00~08:57 · 그날 OK 가 있으면 다시 묻지 않는다 · AI 는 하루 두 번까지
+node scripts/analysis/ai-pick.mjs report          # 진행 상황(호출 0) — 60일째 계속/중단 · 성적은 250일째에만
+#   평일 08:20·08:35 예약(PowerShell · 1회만 등록 · 결과와 ⚠️ 경고는 데이터 루트 logs/ai-pick.log · 끄기: Unregister-ScheduledTask -TaskName 'Stock AI Pick'):
+#   Register-ScheduledTask -TaskName 'Stock AI Pick' -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument '/c node C:\code\Stock\scripts\analysis\ai-pick.mjs pick >> %STOCK_ROOT%\logs\ai-pick.log 2>&1') -Trigger ('08:20','08:35' | ForEach-Object { New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $_ }) -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 12))
 # ⚠️ KRX 백테스트 원천의 정본 보관처는 mini_pc 리포 루트 backtest-data/(gitignore) — 분석 도구는 BACKTEST_DATA_DIR > backtest-data/ > cache/l-backtest/ 순으로 찾는다(scripts/analysis/bt-paths.mjs · 실행 첫 줄 [backtest-data] 로 확인) · 클라우드에서 받았으면 mini_pc 로 옮긴다(⛔ git·공유 금지 · docs/WORK-2026-11-04-dn-strategy-redesign-plan.md §13)
 # 분석 — 통합 계좌 백테스트(후보 DS·DU · KIS·LLM 0 · state/ 읽기 전용 · test-gate 는 G-DU* 만) — **평소에는 GUI "백테스트" 탭으로 돌린다**(전략 조합·기간·자금 선택 · 결과는 Supabase backtest_runs 누적 · 원천 폴더 지정 · KRX 에서 받기). 명령줄은 진단·복구용:
 node --max-old-space-size=8192 scripts/analysis/ds-account-run.mjs --single --from 2024-01-02 --to 2026-11-02 --equity 100000000   # 현재 state/ 설정 1회(보수·낙관) · --settings-patch <json> 가상 조합 · --seed 출하 기본
@@ -118,7 +124,7 @@ node scripts/seed-strategies.mjs
 #   막히면 GUI 에서 STOP 한 뒤 다시 돌린다 — 죽은 pid 파일은 자동 무시된다.
 
 # 회귀 테스트 (전부 오프라인 — 계정·네트워크 불필요 · 건수는 2026-09-30 실측)
-node scripts/test-gate.mjs                # 1211건(2026-12-24 · GV·GW · Linux 는 O-3 1건 ❌ 이 기준선 · ⚠️ 자정을 걸쳐 돌리면 장전 계획 게이트가 거짓 실패한다). 선행: npm --prefix gui run build:main
+node scripts/test-gate.mjs                # 1221건(2026-12-29 · HA · Linux 는 O-3 1건 ❌ 이 기준선 · ⚠️ 자정을 걸쳐 돌리면 장전 계획 게이트가 거짓 실패한다). 선행: npm --prefix gui run build:main
                                           #   Node 하한 22.13+/23.2+ (G-AT1 ⓓ 가 node:module.stripTypeScriptTypes 를 쓴다)
                                           #   (dueTrigger 케이스가 gui/dist/main/schedule.js를 읽는다)
                                           #   ⚠️ Linux(클라우드 컨테이너)에서는 O-3 "손자도 남지 않는다" 1건이 항상 ❌ — 환경 차이(아래 CLAUDE.md 함정) · 그 1건만이면 기준선이다

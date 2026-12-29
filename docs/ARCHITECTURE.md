@@ -85,6 +85,7 @@ LLM은 **판단이 필요한 곳에만** 쓴다. 반복·계산·감시는 전�
 |------|----------|------|------|------|
 | 08:00 · 09:03 | **없음** — `scripts/premarket.mjs` 룰 파이프라인 | — | **0** | 매일. LLM을 부르지 않는다 |
 | 08:0x (1단계 꼬리) | **없음** — `scripts/enrich-candidates.mjs` → `claude` CLI(Pro/Max 구독 로그인) | Sonnet 고정 | **0~1** | **옵트인**(`PREMARKET_LLM_PROVIDER=claude-cli` · 기본 꺼짐 · 운영 1대) · 자동 1단계 · 후보 ≥1 · 구독 양성 판정 통과 날만. **M1-S 섀도 — 계획 무반영**(후보 `M` · [스펙](archive/WORK-2026-10-19-m-llm-exclusion.md)) |
+| 08:20 (메인 PC · 예약) | **없음** — `scripts/analysis/ai-pick.mjs` → `claude` CLI(Pro/Max 구독 로그인) | Sonnet 고정 | **0~2** | 후보 `HA` 기록 시험을 켠 PC 만(보통 1 · 실패한 날 2). **주문·계획 무반영**([스펙](WORK-2026-12-29-ha-ai-pick-record-spec.md)) — 아래 운영일 상한에 넣지 않는다 |
 | 15:40 | `trade-strategist` | Opus | 0~1 | **국면 변경 or 룰 처리 불가 포지션이 있을 때만** |
 | 사용자 요청 시 | `git-release-manager` | Haiku | 0~1 | **커밋·배포를 요청했을 때만**(운영규칙 6) |
 
